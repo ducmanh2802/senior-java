@@ -13003,5 +13003,254 @@ CompletableFuture.supplyAsync(() -> blockingIoCall(), ioExecutor);
 - **2**: heap hay đầy là do leak/thiếu bộ nhớ; Epsilon làm tệ hơn vì không dọn gì.
 
 > Senior tip: Epsilon là công cụ chẩn đoán/đo lường, không phải GC production. Muốn đo allocation rate thực tế, kết hợp Epsilon với JFR hoặc async-profiler {{-e alloc}}. Còn service thật luôn dùng G1/ZGC/Parallel.`
+},
+{
+  id: 'qz-core-095', topic: 'core', level: 'senior',
+  q: `Bạn dùng {{HashMap<CacheKey, String>}} lưu cache, với CacheKey override equals/hashCode dựa trên field id kiểu int. Sau khi put, code khác vô tình sửa key.id = 999. Lúc sau map.get(key) trả về gì?`,
+  options: [
+    `Trả về value cũ vì HashMap dùng equals để tìm, và equals vẫn so sánh id (đã đổi) — key vẫn khớp`,
+    `Trả về null vì hashCode của key đã thay đổi, map tìm sai bucket, coi như key không tồn tại`,
+    `Ném IllegalStateException vì phát hiện key bị mutate sau khi put`,
+    `Trả về value cũ vì HashMap lưu cả key object gốc, mutation không ảnh hưởng bucket`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: trả về null vì hashCode thay đổi dẫn đến tìm sai bucket.**
+
+### Vì sao đúng
+- HashMap lưu entry theo **bucket** xác định bằng hashCode(). Khi put(key, value), key được đặt vào bucket hashCode(key) & (n-1).
+- Sau khi put, code sửa key.id = 999 → hashCode() thay đổi (vì override dùng id). Lúc get(key), map tính hashCode **mới** và tìm ở bucket **mới** → không tìm thấy entry cũ (vẫn ở bucket cũ) → trả null.
+- equals không bao giờ được gọi vì bucket sai; entry "mất" trong map (memory leak dạng logic).
+
+### Vì sao các phương án sai
+- **Trả về value cũ vì equals vẫn khớp**: get chỉ gọi equals **trong bucket đúng**; bucket sai thì không duyệt equals.
+- **Ném IllegalStateException**: HashMap **không kiểm tra** mutation key; đây là lỗi "lặng lẽ" rất hay gặp trên production.
+- **Lưu key gốc không ảnh hưởng bucket**: bucket tính từ hashCode lúc put; mutation thay đổi hashCode nên get tìm sai chỗ.
+
+> Senior tip: **key của HashMap/HashSet phải bất biến**. Dùng record, final field, hoặc defensive copy. Nếu bắt buộc mutable key, đừng sửa field tham gia equals/hashCode sau khi put; hoặc xoá rồi put lại. Bug này thường biểu hiện là "cache miss rate cao" hoặc "duplicate key trong map".`
+},
+{
+  id: 'qz-core-096', topic: 'core', level: 'senior',
+  q: `Service parse file CSV 100MB, mỗi dòng tạo String bằng substring. Heap dump cho thấy hàng triệu String cùng nội dung nhưng **khác object** (không cùng tham chiếu). Nguyên nhân và cách khắc phục?`,
+  options: [
+    `substring() (JDK 7+) **copy** mảng char nên tạo object mới; dùng String.intern() để đưa vào pool`,
+    `substring() (JDK 7+) **share** mảng char nên không tạo object mới; heap dump sai`,
+    `CSV parser dùng new String(bytes) tạo object mới; dùng String.valueOf(bytes) để tái dụng`,
+    `String pool tự động intern mọi literal; file CSV đọc từ disk không phải literal nên không intern`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: substring() JDK 7+ copy mảng char; dùng intern() để gom chung.**
+
+### Vì sao đúng
+- Từ **JDK 7u6**, String.substring **không còn share** mảng char[]/byte[] (compact strings) mà **copy** đúng range. Mục đích: tránh memory leak khi substring nhỏ giữ mảng lớn (ví dụ substring 10 char của file 100MB).
+- Do đó line.substring(0, 10) tạo **object String mới** mỗi lần, dù nội dung giống nhau → heap dump thấy hàng triệu object khác nhau.
+- Sửa: gọi .intern() trên substring để đưa vào **string pool** (tốn CPU, cần -XX:StringTableSize đủ lớn), hoặc dùng {{Map<String, String>}} cache thủ công, hoặc parse trực tiếp vào kiểu dữ liệu (int, enum) thay vì giữ String.
+
+### Vì sao các phương án sai
+- **substring share mảng**: đó là hành vi JDK 6/7u6 trở về trước; JDK 8+ đều copy.
+- **new String(bytes)**: đúng là tạo mới, nhưng substring cũng tạo mới; giải pháp không phải valueOf.
+- **Pool chỉ intern literal**: pool cũng chứa kết quả intern() runtime; không tự động intern dữ liệu đọc từ file.
+
+> Senior tip: intern() có chi phí (khóa pool, resize StringTable). Với dữ liệu lặp nhiều (mã quốc gia, trạng thái), cân nhắc enum hoặc Map cache. Nếu dùng intern, set -XX:StringTableSize=1000003 (số nguyên tố) để giảm xung đột. JFR event jdk.StringIntern giúp đo intern rate.`
+},
+{
+  id: 'qz-core-097', topic: 'core', level: 'senior', multi: true,
+  q: `Về autoboxing/unboxing và cache Integer/Long, phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    `Integer cache mặc định -128..127 (có thể mở rộng bằng {{-XX:AutoBoxCacheMax=<size>}}); Long cache cũng -128..127 trên HotSpot (từ JDK 8), nhưng spec không bảo đảm và không có flag mở rộng`,
+    `Integer a = 200; Integer b = 200; a == b luôn false vì ngoài cache`,
+    `Long c = 100L; Long d = 100L; c == d có thể true hoặc false tuỳ JVM implementation (Long cache không bắt buộc spec)`,
+    `Unboxing Integer null thành int ném NullPointerException; đây là lỗi compile-time`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: cache Long mặc định -128..127 và có thể mở rộng bằng flag; Long == Long hành vi tuỳ implementation.**
+
+### Vì sao đúng
+- **Integer cache**: spec **không yêu cầu** cache, nhưng **tất cả JDK phổ biến** (HotSpot, OpenJ9, GraalVM) cache -128..127. Mở rộng bằng -XX:AutoBoxCacheMax=2000 (chỉ áp dụng Integer, **không** áp dụng Long).
+- **Long cache**: HotSpot **cũng cache -128..127** cho Long (từ JDK 8), nhưng **không có flag mở rộng** và **spec không bảo đảm**. Do đó Long a = 100L; Long b = 100L; a == b có thể true (HotSpot) nhưng false trên JVM khác → **không bao giờ phụ thuộc**.
+- **Unboxing null**: Integer i = null; int x = i; ném NullPointerException **tại runtime** (không phải compile-time). Compiler cho phép vì kiểu Integer và int tương thích qua unboxing.
+
+### Vì sao các phương án sai
+- **a==b luôn false cho 200**: đúng trên HotSpot (ngoài cache) nhưng **không đảm bảo** bởi spec; một JVM có thể cache rộng hơn.
+- **Long cache có flag mở rộng**: flag AutoBoxCacheMax chỉ dành cho **Integer**, không có cho Long.
+- **Unboxing null là lỗi compile**: compiler **không** bắt lỗi này; nó sinh bytecode invokevirtual intValue() trên null → NPE runtime.
+
+> Senior tip: **không bao giờ dùng == cho Integer/Long**. Dùng equals hoặc unbox ra primitive (intValue()) rồi so sánh. Trong hot path (vòng lặp triệu lần), tránh autoboxing: dùng primitive array, IntSummaryStatistics, hoặc primitive collections (Eclipse Collections, fastutil).`
+},
+{
+  id: 'qz-core-098', topic: 'core', level: 'senior',
+  q: `try-with-resources khai báo 2 resource: try (A a = new A(); B b = new B()) { throw new RuntimeException("task fail"); }. A.close() ném IOException("close A fail"). Exception cuối cùng ném ra ngoài là gì?`,
+  options: [
+    `RuntimeException("task fail") — close exception bị bỏ qua`,
+    `IOException("close A fail") — close exception ghi đè exception gốc`,
+    `RuntimeException("task fail") có getSuppressed() chứa IOException("close A fail")`,
+    `IOException("close A fail") có getSuppressed() chứa RuntimeException("task fail")`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: exception gốc (task fail) ném ra, close exception vào suppressed.**
+
+### Vì sao đúng
+- Try-with-resources **đảm bảo close** mọi resource theo thứ tự **ngược** khai báo (B.close() trước, rồi A.close()).
+- Nếu body ném exception (RuntimeException), và **close cũng ném**, thì exception gốc được **giữ làm exception chính**, exception từ close được gắn vào bằng addSuppressed.
+- Kết quả: caller bắt được RuntimeException("task fail"), gọi e.getSuppressed() thấy IOException("close A fail").
+- Nếu **body không ném** nhưng close ném → exception close thành exception chính.
+
+### Vì sao các phương án sai
+- **Close exception bị bỏ qua**: ngược lại, nó được bảo toàn trong suppressed.
+- **Close exception ghi đè**: chỉ xảy ra khi body **không** ném exception.
+- **IOException là chính, RuntimeException suppressed**: ngược thứ tự; exception body luôn ưu tiên.
+
+> Senior tip: luôn log e.getSuppressed() khi bắt exception từ try-with-resources; nhiều bug mất nguyên nhân gốc vì chỉ log e.getMessage(). Nếu close có thể ném (IO, DB), cân nhắc try-catch bên trong close hoặc dùng Cleaner/AutoCloseable wrapper an toàn.`
+},
+{
+  id: 'qz-core-099', topic: 'core', level: 'senior',
+  q: `Method generic sau gây **heap pollution** khi gọi từ code legacy (raw type). Cách sửa an toàn nhất? 
+~~~java
+static <T> void addAll(List<T> list, T... items) {
+    for (T t : items) list.add(t);
+}
+~~~`,
+  options: [
+    `Thêm @SuppressWarnings("unchecked") tại method để tắt cảnh báo`,
+    `Thêm @SafeVarargs tại method (Java 7+) — cam kết không ghi vào mảng varargs theo kiểu không an toàn`,
+    `Đổi signature thành List<T> list, List<T> items để tránh varargs`,
+    `Ép kiểu (T[]) new Object[items.length] bên trong method`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @SafeVarargs cam kết method không gây heap pollution.**
+
+### Vì sao đúng
+- Generic varargs (T...) compile thành Object[] (erasure). Nếu method **ghi** vào mảng này (ví dụ items[0] = ...), và caller truyền mảng cụ thể (String[]), lúc runtime ArrayStoreException hoặc **heap pollution** (mảng String[] chứa Integer) → ClassCastException xa sau ở chỗ đọc.
+- @SafeVarargs (Java 7+) là annotation của **người viết method** khẳng định: "method này **không ghi** vào mảng varargs theo kiểu không an toàn". Compiler tin và **tắt cảnh báo** tại caller.
+- Trong ví dụ addAll chỉ **đọc** items (duyệt for-each) → an toàn → dùng @SafeVarargs.
+
+### Vì sao các phương án sai
+- **@SuppressWarnings("unchecked")**: chỉ ẩn cảnh báo tại **định nghĩa method**, không bảo vệ caller; caller vẫn nhận warning "unsafe varargs".
+- **Đổi thành List<T>**: thay đổi API, không cần thiết nếu chỉ đọc varargs.
+- **Ép kiểu Object[]**: vẫn là Object[]; ghi vào vẫn gây pollution; không giải quyết bản chất.
+
+> Senior tip: @SafeVarargs chỉ được dùng trên **final/static method** (không override) và **constructor**. Nếu method ghi vào varargs (items[i] = ...), **không được** dùng annotation này — sẽ che giấu bug thật. Xem Arrays.asList có annotation này vì chỉ đọc.`
+},
+{
+  id: 'qz-core-100', topic: 'core', level: 'senior', multi: true,
+  q: `Về final field và Java Memory Model (JMM), phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    `final field được JMM bảo đảm visibility an toàn (freeze action): constructor kết thúc → final field hiển thị đúng cho mọi thread đọc object đã publish đúng cách`,
+    `final field không thể thay đổi giá trị sau constructor; reflection setAccessible(true) cũng không sửa được`,
+    `final reference trỏ tới object mutable: field không đổi nhưng object bên trong có thể mutate; JMM không bảo vệ object con`,
+    `Publisher không cần synchronized/volatile khi gán object có final field vào shared reference; final field tự tạo happens-before`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: final field có freeze action (visibility an toàn); JMM không bảo vệ mutable object bên trong final reference.**
+
+### Vì sao đúng
+- **Final field semantics (JMM 17.5)**: Viết final field trong constructor → **freeze action** ở cuối constructor. Mọi thread nhìn thấy object **sau khi constructor xong** (publish đúng cách: volatile write, synchronized, final field của object khác, thread start) **đảm bảo thấy giá trị final field đúng**. Đây là cơ chế "safe publication" nhẹ.
+- **Mutable object trong final reference**: final List<String> list = new ArrayList(); — field list không gán lại được, nhưng list.add("x") **mutate object con**. JMM **không** có freeze action cho nội dung object con; visibility của mutation phụ thuộc happens-before khác (volatile, synchronized...).
+- **Reflection có thể sửa final**: Field.setAccessible(true); field.set(obj, newVal); **ghi đè** final field (trừ field primitive có giá trị constant-folded). Đây là "backdoor" dùng cho test/serialization, không phải thiết kế API.
+
+### Vì sao các phương án sai
+- **Reflection không sửa được**: sai; reflection phá vỡ final (trừ constant-folded primitive).
+- **Không cần synchronized/volatile khi publish**: sai; **publisher** vẫn cần happens-before (volatile/synchronized/thread start) để **object reference** hiển thị cho consumer. Final field chỉ bảo vệ **nội dung field** sau khi object đã thấy được.
+
+> Senior tip: dùng final field + **immutable object** (record, List.copyOf, Instant) thì publication an toàn chỉ cần gán vào volatile hoặc AtomicReference. Nếu object con mutable, hãy thêm happens-before cho việc mutate đó.`
+},
+{
+  id: 'qz-core-101', topic: 'core', level: 'senior',
+  q: `Method nhận List<Integer> và xoá phần tử chẵn. Caller truyền ArrayList và sau đó vẫn dùng list gốc. Code nào **không làm caller thấy side effect**?`,
+  options: [
+    `list.removeIf(n -> n % 2 == 0); // sửa trực tiếp trên list caller truyền vào`,
+    `list = new ArrayList<>(list); list.removeIf(n -> n % 2 == 0); // reassign biến param`,
+    `return list.stream().filter(n -> n % 2 != 0).collect(Collectors.toList()); // trả list mới`,
+    `Collections.removeIf(list, n -> n % 2 == 0); // dùng utility method`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: stream filter collect trả list mới, không đụng list gốc.**
+
+### Vì sao đúng
+- Java **pass-by-value**: tham số list là bản copy **tham chiếu** trỏ cùng ArrayList với caller.
+- **A) removeIf trên param**: sửa trực tiếp object dùng chung → caller thấy list đã xoá (side effect).
+- **B) reassign param**: {{list = new ArrayList<>(list)}} tạo bản copy, {{removeIf}} chạy trên bản copy → **list gốc của caller không bị thay đổi** (không có side effect đối với caller). Nhưng method trả void, caller không nhận được danh sách đã lọc → không đáp ứng mục đích "xoá phần tử chẵn" của method.
+- **C) stream filter collect**: tạo **pipeline mới**, không đụng list gốc, trả về **list mới** cho caller → đúng nhất.
+- **D) Collections.removeIf**: không tồn tại method này (removeIf là method của Collection interface).
+
+### Vì sao các phương án sai
+- **A**: gây side effect mutation trên object dùng chung.
+- **B**: reassign param không truyền list mới về cho caller; caller không có cách lấy kết quả.
+- **D**: API không tồn tại.
+
+> Senior tip: quy tắc thiết kế: **input collection chỉ đọc**, **output trả collection mới** (hoặc builder). Nên dùng List.copyOf ở đầu method nếu cần defensive copy. Tránh mutation param trong API public — là bug source hay gặp.`
+},
+{
+  id: 'qz-core-102', topic: 'core', level: 'senior',
+  q: `Record record Point(int x, int y) {} dùng làm key trong HashMap. Bạn thêm method distance() và override equals/hashCode tùy chỉnh (chỉ so x). Điều gì xảy ra?`,
+  options: [
+    `Record tự sinh equals/hashCode so tất cả component; override thủ công bị ignore`,
+    `Override thủ công thắng; record trở thành class thường, mất ưu đãi (toString, component accessor...)`,
+    `Compile error: record không cho phép override equals/hashCode`,
+    `Override thủ công thắng; component accessor (x(), y()) và toString vẫn giữ nguyên`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: override thủ công thắng; accessor/toString vẫn giữ.**
+
+### Vì sao đúng
+- Record **cho phép override** equals, hashCode, toString. Nếu bạn override, bản override được dùng; bản tự sinh bị bỏ qua. Đây là thiết kế cho phép tùy chỉnh (ví dụ so sánh theo subset component).
+- **Component accessor** (x(), y()) **không bị ảnh hưởng** — chúng luôn trả về component tương ứng, bất kể equals/hashCode thế nào.
+- **toString** nếu không override thì vẫn dùng bản tự sinh (Point[x=1, y=2]); override thì dùng bản tùy chỉnh.
+- **Canonical constructor** (compact constructor) vẫn chạy validation/normalization.
+
+### Vì sao các phương án sai
+- **Tự sinh không bị override**: ngược lại, override thủ công có độ ưu tiên cao hơn.
+- **Mất ưu đãi thành class thường**: record vẫn là record; chỉ equals/hashCode/toString bị tùy chỉnh.
+- **Compile error**: record **cho phép** override ba method này (JEP 395).
+
+> Senior tip: override equals/hashCode trong record **cẩn thận**: vi phạm contract (chỉ so x mà hashCode dùng x) làm HashMap hoạt động sai. Nếu cần so sánh khác, cân nhắc dùng Comparator thay vì đổi equals. Ghi chú rõ trong Javadoc khi override.`
+},
+{
+  id: 'qz-core-103', topic: 'core', level: 'senior', multi: true,
+  q: `Method generic <T> void process(T... items) được gọi từ code legacy (raw type) không có type argument. Cảnh báo nào xuất hiện và nghĩa là gì? (Chọn 2)`,
+  options: [
+    `warning: [unchecked] Possible heap pollution from parameterized vararg type`,
+    `warning: [unchecked] unchecked call to process(T...) as member of raw type`,
+    `error: generic varargs không tương thích với raw type`,
+    `Không có cảnh báo nào vì raw type bỏ qua generic`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: cả hai cảnh báo [unchecked] đều xuất hiện.**
+
+### Vì sao đúng
+- Khi gọi generic varargs method từ **raw type** (hoặc không có type argument), compiler phát hiện hai rủi ro **heap pollution**:
+  1. Tại **call site**: RawClass.process("a", "b") → warning "unchecked call to process(T...) as a member of the raw type" — compiler không biết T là gì, mảng varargs tạo là Object[], ép thành T[] không an toàn.
+  2. Tại **định nghĩa method**: javac báo "Possible heap pollution from parameterized vararg type" với method generic varargs không có @SafeVarargs (mảng varargs bị xóa kiểu ra Object[], có thể bị lưu trữ/truyền đi không an toàn) — xảy ra dù method chỉ đọc mảng.
+- Tại **call site** dùng raw type: báo "unchecked call to process(T...) as a member of the raw type".
+addAll chỉ đọc items nên semantic-an toàn, nhưng vẫn cần @SafeVarargs để tắt cả hai cảnh báo.
+
+### Vì sao các phương án sai
+- **Error**: chỉ là **warning** (unchecked), không phải error; code vẫn compile và chạy.
+- **Không cảnh báo**: raw type **không** bỏ qua generic varargs warning; đây là nơi heap pollution dễ xảy ra nhất.
+
+> Senior tip: không dùng raw type trong code mới. Nếu phải tương tác legacy, bọc trong method có @SafeVarargs (chỉ đọc) và @SuppressWarnings("unchecked") tại call site nhỏ nhất có thể. Migration: thêm type argument tường minh <String>process("a", "b").`
+},
+{
+  id: 'qz-core-104', topic: 'core', level: 'senior',
+  q: `Class Config có static final Map<String, String> DEFAULTS = Map.of("k", "v");. Code khác gọi Config.DEFAULTS.put("new", "val");. Điều gì xảy ra?`,
+  options: [
+    `Biên dịch lỗi: final field không thể gọi method mutation`,
+    `Runtime ném UnsupportedOperationException vì Map.of trả về map bất biến`,
+    `Thành công: final chỉ cấm gán lại reference, không cấm mutate object bên trong`,
+    `Runtime ném IllegalAccessError vì final field private`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: ném UnsupportedOperationException vì Map.of trả về map bất biến.**
+
+### Vì sao đúng
+- Map.of/Map.ofEntries (Java 9+) trả về **map bất biến** (immutable map). Gọi put, remove, clear, putAll... ném UnsupportedOperationException.
+- final trên field **chỉ cấm gán lại tham chiếu** (Config.DEFAULTS = ...), **không** cấm mutate object. Nếu DEFAULTS là new HashMap<>(...), put sẽ **thành công** và mutate map dùng chung → bug concurrency/share state.
+- Sự nhầm lẫn thường gặp: nghĩ final làm object trở nên immutable → không hiểu.
+
+### Vì sao các phương án sai
+- **Biên dịch lỗi**: compiler cho phép gọi method trên final field; chỉ cấm assignment.
+- **Thành công mutate**: đúng nếu map là HashMap, nhưng Map.of trả về map bất biến → ném exception.
+- **IllegalAccessError**: field public static final truy cập được bình thường; không liên quan access.
+
+> Senior tip: **final ≠ immutable**. Dùng Map.of/List.of/Set.of/List.copyOf để có immutable thật. Với config static, Map.of là lựa chọn tốt (thread-safe, không side effect). Nếu cần mutable, đừng dùng final field public; dùng Collections.unmodifiableMap wrapper hoặc defensive copy getter.`
 }
 )
