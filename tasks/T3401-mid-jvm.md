@@ -1,6 +1,6 @@
 # T3401 — 4 câu nền tảng mức mid (jvm) vào q-concurrency-jvm.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-concurrency-jvm.js`
 After: T3400
@@ -41,3 +41,5 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Đã thêm 4 câu mid: jvm-105, jvm-106, jvm-107, jvm-108 (sửa lỗi cú pháp template literal đóng). node --check OK.
+Reviewed-by: kilo (T3401R)

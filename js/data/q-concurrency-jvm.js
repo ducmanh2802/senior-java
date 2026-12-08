@@ -16692,5 +16692,375 @@ Công cụ dòng lệnh Java đọc file lớn, ghi kết quả bằng thread po
   ],
   tags: ['shutdown', 'shutdownNow', 'awaitTermination', 'ExecutorService', 'core']
 },
-);
+{
+  id: 'jvm-105',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Bạn giải thích stack và heap trong JVM là gì, và biến cục bộ, object, reference nằm ở đâu khi một method chạy?',
+  a: `**Tóm tắt:** Mỗi thread có một stack riêng chứa biến cục bộ và lần gọi method (kiểu vào sau ra trước); heap là vùng nhớ chung của toàn JVM chứa mọi object tạo bằng từ khóa new; reference là biến cục bộ nằm trên stack nhưng chỉ lưu địa chỉ của object trên heap. Hiểu rõ vị trí này là nền tảng để nắm garbage collection và câu senior jvm-104 (GC root).
 
+### Hiểu nhanh
+Hình ảnh đời thường: stack giống cuốn sổ nota dán liền nhau trên bàn làm việc của mỗi nhân viên (thread): viết ghi chú tạm vào, xong việc thì gỡ vế trên cùng ra. Heap giống kho hàng chung của toàn hiệu hàng — tất cả nhân viên đều lấy hàng từ kho, hàng mới nhập vào kho, hàng cũ bị dọn khi không ai cần. Reference giống phiếu chỉ vị trí hàng trong kho, được viết trên sổ nota của nhân viên, chứ không phải chính hàng hóa. Một câu nói rõ chỗ so sánh này không còn đúng: "Biến object chứa toàn bộ dữ liệu object" — sai, biến chỉ lưu reference (địa chỉ), dữ liệu object nằm riêng biệt trên heap.
+
+### Cơ chế từng bước
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- Thread (luồng): dòng thực thi nhỏ nhất của chương trình, mỗi thread có stack riêng, không đọc stack của thread khác.
+- Stack (ngăn xếp): vùng nhớ riêng của mỗi thread, lưu biến cục bộ và tham số khi gọi method; kiểu vào sau ra trước (LIFO).
+- Heap (đống): vùng nhớ chung của toàn JVM, lưu mọi object tạo bằng từ khóa new, tất cả thread đều truy cập được.
+- Reference (tham chiếu): biến lưu địa chỉ của object trên heap, không phải object bản thân.
+- Garbage collection (GC): quy trình tự động của JVM tìm object trên heap không còn ai tham chiếu để thu hồi bộ nhớ.
+- Frame (khung method): mỗi lần gọi method, JVM đẩy một frame lên stack chứa biến cục bộ của method đó; method xong thì frame bị tháo.
+
+Hoạt động từng bước:
+1. Method main gọi method tinhTien(int soTien).
+2. JVM đẩy frame của tinhTien lên stack của thread: biến cục bộ soTien và reference hoaDon nằm trong frame này.
+3. Lệnh new HoaDon() tạo object trên heap; JVM trả về địa chỉ object đó.
+4. Gán địa chỉ vào biến reference hoaDon (reference nằm trên stack của frame tinhTien, object nằm trên heap).
+5. Method tinhTien xong, JVM tháo frame khỏi stack; biến cục bộ biến mất, nhưng object trên heap vẫn ở đó cho đến khi GC thu hồi (nếu không còn reference nào trỏ tới).
+
+Sơ đồ vị trí biến cục bộ, object và reference:
+
+~~~flow
+title: Bien cu the, object va reference trong stack/heap
+dir: TB
+main[Method main goi tinhTien] -> push[Day frame tinhTien len stack thread]
+push -> stack[Stack cua thread: cac frame]
+stack -> local[Bien cu the o trong frame]
+local -> ref[hoaDon la reference luu o stack]
+ref -> heap[Object HoaDon o tren heap]
+heap -> gc[GC thu hoi object khong con reference]
+~~~
+
+Code mẫu (Java, có comment cho dòng quan trọng):
+
+~~~java
+public class TinhTien {
+    public static void main(String[] args) {
+        int soTien = 100_000;           // biến cục bộ, ở stack
+        HoaDon hd = new HoaDon();       // hd: reference ở stack; object new ở heap
+        hd.soTien = soTien;             // ghi vào field của object trên heap
+        inHoaDon(hd);                   // gọi method, thêm frame mới lên stack
+    }
+    static void inHoaDon(HoaDon hd) {
+        String ten = "ABC";             // ten: reference ở stack; chuỗi "ABC" ở heap
+    }
+}
+class HoaDon {
+    int soTien;
+}
+~~~
+
+### Lỗi người mới hay mắc
+Lỗi 1: Nghĩ biến object chứa toàn bộ dữ liệu object.
+- Triệu chứng: Gán hoaDon2 = hoaDon1, sửa hoaDon2.soTien mà hoaDon1.soTien cũng đổi theo.
+- Vì sao: Cả hai reference lưu ở stack nhưng trỏ đến cùng một object trên heap.
+- Sửa: Nếu muốn bản sao thực sự, phải tạo object mới và copy từng field (hoặc clone).
+
+Lỗi 2: Đệ quy không có điều kiện dừng, làm đầy stack.
+- Triệu chứng: JVM ném StackOverflowError sau khi gọi method liên tục.
+- Vì sao: Mỗi lần gọi method đẩy thêm một frame lên stack; stack của mỗi thread có kích thước cố định (ví dụ 1 MB), đầy rồi JVM ném lỗi.
+- Sửa: Viết đệ quy có điều kiện dừng rõ ràng, hoặc đổi sang vòng lặp; lỗi hết heap là OutOfMemoryError (xem câu senior jvm-004, jvm-101).
+
+### Ví dụ đời thực
+Ứng dụng web bán vé xe: mỗi request tạo object Ve (khoảng 2 KB) và biến cục bộ maVe (reference). 10.000 request đồng thời trên 10 thread: heap chứa 10.000 object khoảng 20 MB, stack mỗi thread chỉ vài KB lưu reference và tham số. Giảm heap từ -Xmx256M xuống -Xmx128M không ảnh hưởng stack; ngược lại tăng số thread thì heap không đổi mà RSS tăng vì mỗi thread thêm stack. Sau khi sửa lỗi giữ reference danh sách Ve ở static không bao giờ xóa, heap tăng đều 50 MB/tuần → OutOfMemoryError: Java heap space. Xem câu senior jvm-104 (GC root) và jvm-101 (heap, stack, metaspace).
+
+### Trả lời mẫu khi phỏng vấn
+"Stack là vùng nhớ riêng của mỗi thread, theo kiểu vào sau ra trước: khi gọi method, JVM đẩy một frame lên stack chứa biến cục bộ và tham số; method xong, frame bị tháo. Heap là vùng nhớ chung của toàn JVM, nơi lưu mọi object tạo bằng từ khóa new; tất cả thread đều truy cập heap và garbage collection tự động thu hồi object không còn ai dùng. Reference là biến cục bộ nằm trên stack nhưng chỉ lưu địa chỉ của object trên heap, không phải chứa dữ liệu object. Nhiều reference trên các stack khác có thể trỏ đến cùng một object heap. Ví dụ: HoaDon hd = new HoaDon() — hd là reference ở stack, object HoaDon nằm ở heap. Hiểu điều này giúp bạn dễ hiểu garbage collection, StackOverflowError (stack đầy do đệ quy quá sâu) và OutOfMemoryError (heap đầy). Tôi sẽ xem thêm câu senior jvm-104 về GC root và jvm-101 về sự khác biệt heap/stack/metaspace."
+
+> Senior tip: Để trả lời ở mức senior, hãy nêu rõ stack mỗi thread có kích thước cố định (-Xss), object lớn nên để trên heap, và static field là GC root giữ object sống suốt đời ứng dụng — xem câu senior jvm-104 (GC root và memory leak cơ bản) và jvm-101 (sự khác biệt heap/stack/metaspace cùng loại OutOfMemoryError gây ra).
+`,
+
+follow: [
+    'Vì sao mỗi thread có stack riêng nhưng tất cả thread dùng chung heap?',
+    'StackOverflowError và OutOfMemoryError khác nhau ở điểm nào?',
+    'GC root là gì, và object nào được garbage collection thu hồi?'
+  ],
+  tags: ['stack', 'heap', 'reference', 'garbage collection', 'core']
+},
+{
+  id: 'jvm-106',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Garbage collection (GC) trong Java làm gì, và tại sao cần stop-the-world (dừng ứng dụng) khi thu gom bộ nhớ?',
+  a: `**Tóm tắt:** GC là quy trình JVM tự động tìm và thu hồi object trên heap không còn được dùng nữa, giải phóng bộ nhớ cho object mới. Khi đánh dấu object còn dùng, JVM thường phải tạm dừng các thread ứng dụng (stop-the-world) để không thread nào thay đổi object trong lúc JVM đang duyệt; nếu không, JVM có thể đánh dấu nhầm và gây lỗi dữ liệu. Stop-the-world ngắn là bình thường; stop-the-world lâu làm ứng dụng giật, p99 cao — xem câu senior jvm-009.
+
+### Hiểu nhanh
+Hình ảnh đời thường: heap giống một kho hàng lớn; GC giống nhân viên kho dọn hàng hết hạn: nhìn qua kho, tìm hàng còn dùng và hàng hết hạn, rồi dọn hàng hết hạn ra để chỗ trống. Khi dọn, kho tạm đóng cửa (stop-the-world) trong vài đến vài chục millisecond để nhân viên kho đếm chính xác — nếu cửa mở và người lao động tiếp tục lấy hàng trong khi đếm, sẽ đếm nhầm, dọn nhầm hàng đang dùng. Một câu nói rõ chỗ so sánh này không còn đúng: "GC làm ứng dụng chạy nhanh hơn" — sai, GC tốn CPU và dừng ứng dụng; nó chỉ tránh ứng dụng chết do hết bộ nhớ.
+
+### Cơ chế từng bước
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- Garbage collection (GC): quy trình tự động của JVM tìm object trên heap không còn reachable (đạt được từ GC root) và thu hồi bộ nhớ.
+- Reachable (đạt được): object có đường đi từ một GC root (biến static, biến cục bộ trong stack đang chạy, v.v.).
+- GC root: điểm bắt đầu JVM duyệt để biết object nào còn dùng (xem câu senior jvm-104).
+- Stop-the-world: JVM tạm dừng tất cả thread ứng dụng (trừ các thread quan trọng của JVM) khi thực hiện một số bước GC.
+- Safepoint (điểm an toàn): vị trí trong code mà thread có thể dừng an toàn; JVM chờ mọi thread đến safepoint mới bắt pause (xem câu senior jvm-009).
+- Young generation (thế hệ trẻ): vùng heap chứa object mới tạo; GC ngắn (Minor GC) thường xảy ra ở đây.
+- Old generation (thế hệ già): vùng chứa object sống lâu; GC ở đây lâu hơn (Full GC, Mixed GC).
+- Promotion (thăng cấp): object sống qua đủ số lần Minor GC được chuyển từ young sang old.
+
+Hoạt động từng bước:
+1. Ứng dụng tạo object mới liên tục trên vùng young heap.
+2. Vùng young đầy → JVM kích hoạt Minor GC.
+3. JVM đánh dấu object còn reachable từ GC root; object không reachable là rác.
+4. Để đánh dấu chính xác, JVM dừng các thread ứng dụng (stop-the-world) và chờ chúng đến safepoint — thread đang chạy bytecode sẽ dừng ở bước tiếp theo, thread đang chờ I/O giữ nguyên vị trí.
+5. JVM sao chép object còn sống sang vùng khác, thu hồi vùng nhớ rác, rồi cho các thread ứng dụng tiếp tục chạy.
+6. Object ở young sống qua đủ số lần GC được thăng cấp lên old; khi old đầy → Full GC, pause lâu hơn.
+
+Sơ đồ vòng lặp Minor GC và stop-the-world:
+
+~~~flow
+title: Vong lap Minor GC va stop-the-world
+dir: TB
+app[Ung dung tao object moi tren young heap] -> full{Young heap con cho trong?}
+full -> co[Co: ung dung chay tiep]: co
+full -> khong[Khong: bat dau Minor GC]: khong
+khong -> stw[Dung ung dung: stop-the-world]
+stw -> mark[Danh dau object con reachable]
+mark -> sweep[Thu hoi bo nho doi tuong khong con dung]
+sweep -> prom[Doi tuong song duoc thang cap len old]
+prom -> resume[Mo khoa: ung dung chay tiep]
+resume -> app
+co -> app
+~~~
+
+Code minh hoạ (Java, có comment cho dòng quan trọng):
+
+~~~java
+public class VatChat {
+    public static void main(String[] args) {
+        for (int i = 0; i < 1000; i++) {
+            byte[] dem = new byte[1_000_000];  // tạo 1 MB object mỗi lần, ở heap
+            dem = null;                          // bỏ tham chiếu, object có thể được GC thu hồi
+        }
+        System.gc();                             // yêu cầu JVM chạy GC (không chắc chắc chạy luôn)
+        System.out.println("Da chay xong vong lap"); // in sau khi vòng lập kết thúc
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+Lỗi 1: Gọi System.gc() liên tục để "giải phóng bộ nhớ ngay".
+- Triệu chứng: Ứng dụng giật/lắc (p99 cao), CPU dành phần lớn cho GC.
+- Vì sao: System.gc() chỉ là yêu cầu, JVM có thể bỏ qua; gọi quá nhiều gây Full GC thường xuyên và stop-the-world dài.
+- Sửa: Để JVM tự quyết định; chỉ dùng System.gc() khi thực cần (ví dụ sau khi load dữ liệu lớn một lần), hoặc điều chỉnh flags GC.
+
+Lỗi 2: Giữ object trong static collection không bao giờ xóa, nghĩ GC sẽ thu hồi khi không dùng.
+- Triệu chứng: Heap tăng đều theo thời gian, sau vài giờ bị OutOfMemoryError: Java heap space.
+- Vì sao: Object vẫn có tham chiếu từ static field (là GC root), nên GC coi object còn reachable, không bao giờ thu hồi — đây là memory leak.
+- Sửa: Xóa phần tử khỏi collection khi không cần (hoặc dùng WeakHashMap/Caffeine có TTL), xem câu senior jvm-104.
+
+Lỗi 3: Nghĩ stop-the-world nghĩa là ứng dụng bị treo hoàn toàn và không thể khắc phục.
+- Triệu chứng: Mỗi Full GC làm ứng dụng ngừng phản hồi một vài giây, người dùng phàn nàn.
+- Vì sao: GC hiện đại (G1, ZGC) thực hiện phần lớn công việc nền (concurrent), chỉ dừng ứng dụng ở các bước ngắn; pause dài thường do heap quá nhỏ hoặc allocation rate quá cao.
+- Sửa: Chọn GC phù hợp (G1 cho latency trung bình, ZGC cho latency cực thấp), cấp heap đủ, theo dõi GC log (xem câu senior jvm-103, jvm-009).
+
+### Ví dụ đời thực
+API đặt vé xe bus: heap 2 GB, G1 GC, tạo khoảng 100 object nhỏ/mỗi request. Lúc bình thường Minor GC mỗi 30 giây, pause 8 ms, p99 API 120 ms. Sau chiến dịch giảm giá, traffic gấp 10 lần: allocation rate tăng, Minor GC mỗi 5 giây, pause 30 ms; Full GC lần đầu vì vùng old gần đầy, pause 1.200 ms, p99 API nhảy lên 1.500 ms, có người dùng thấy giao diện giật. Điều tra qua GC log: Full GC do promotion rate cao (object young sống lâu quá được đẩy lên old). Sửa: tăng -Xmx lên 4 GB, tuning -XX:MaxGCPauseMillis=200, p99 quay lại dưới 200 ms. Xem câu senior jvm-009 (đọc GC log) và jvm-011 (chiến lược GC cho latency nhạy).
+
+### Trả lời mẫu khi phỏng vấn
+"Garbage collection là quy trình tự động của JVM tìm và thu hồi object trên heap không còn được dùng nữa, giải phóng bộ nhớ cho object mới. Xác định object còn dùng bằng cách duyệt từ các GC root (biến static, biến cục bộ trong stack…); object không còn reachable được coi là rác và thu hồi. Để đánh dấu chính xác, JVM phải tạm dừng các thread ứng dụng ở một số bước — đó là stop-the-world. Nếu không dừng, thread đang chạy có thể thay đổi object trong khi JVM đang duyệt, gây đánh dấu nhầm và lỗi dữ liệu. Các GC hiện đại như G1 hay ZGC thực hiện phần lớn công việc nền (concurrent), chỉ dừng ứng dụng ở các bước ngắn và xác định, nên pause thường chỉ vài đến vài chục millisecond. Stop-the-world dài thường do heap quá nhỏ hoặc tạo object quá nhanh. Trong thực tế tôi theo dõi GC log: nếu pause Full GC xuất hiện liên tục hoặc heap sau GC tăng dần, đó là dấu hiệu memory leak, tôi lấy heap dump phân tích (câu senior jvm-004, jvm-104)."
+
+> Senior tip: Để trả lời ở mức senior, hãy nêu heap chia thế hệ (young/old), object được thăng cấp khi nào, và so sánh G1 vs ZGC (độ dự đoán được của pause so với throughput) — xem câu senior jvm-009 (stop-the-world, safepoint, đọc GC log) và jvm-021 (Minor GC, major GC, full GC). Tôi luôn đo pause p99, không chỉ average pause, vì người dùng cảm nhận p99.
+`,
+
+follow: [
+    'Vùng young heap và old heap khác nhau thế nào, object chuyển sang heap cũ khi nào?',
+    'Safepoint là gì, và JVM chờ thread đến safepoint như thế nào?',
+    'Stop-the-world dài thường do đâu, và cách giảm pause GC?'
+  ],
+  tags: ['GC', 'garbage collection', 'stop-the-world', 'young generation', 'old generation', 'core']
+},
+{
+  id: 'jvm-107',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Khi gặp OutOfMemoryError, bạn đọc thông báo lỗi như thế nào để biết là hết heap, hết metaspace hay không tạo được luồng native?',
+  a: `**Tóm tắt:** OutOfMemoryError (OOM) là JVM ném khi hết bộ nhớ của một vùng nhất định; mỗi loại có thông báo riêng: "Java heap space" = hết heap; "Metaspace" = hết vùng lưu metadata class; "unable to create native thread" = hệ điều hành không tạo được luồng native mới; "GC overhead limit exceeded" = JVM bỏ quá nhiều thời gian CPU cho GC nhưng thu hồi rất ít bộ nhớ. Đọc thông báo đúng là bước đầu để điều tra — xem câu senior jvm-004.
+
+### Hiểu nhanh
+Hình ảnh đời thường: máy tính như một căn hộ; heap là tủ để đựng đồ dùng hàng ngày (object), metaspace là sổ sách ghi chú về từng loại đồ (class metadata), native thread là nhân viên được thuê để làm việc (mỗi luồng Java cần không gian làm việc của hệ điều hành). Khi tủ hết chỗ → "Java heap space"; khi sổ sách viết hết trang → "Metaspace"; khi công ty không thuê thêm nhân viên vì luật giới hạn → "unable to create native thread". Một câu nói rõ chỗ so sánh này không còn đúng: "OutOfMemoryError nghĩa là máy hết RAM" — sai, OOM có nghĩa là một vùng nhất định của JVM hoặc hệ điều hành đã hết, không nhất thiết là toàn bộ RAM máy.
+
+### Cơ chế từng bước
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- Heap: vùng nhớ chung lưu mọi object tạo bằng new, kích thước quy định bởi -Xmx.
+- Metaspace: vùng nhớ ngoài heap lưu metadata của class đã load (tên class, method, constant pool), tăng khi load nhiều class.
+- Native thread (luồng native): luồng của hệ điều hành đi kèm mỗi luồng Java platform, cần stack riêng.
+- OutOfMemoryError (OOM): lỗi nghiêm trọng của JVM khi không thể cấp phát bộ nhớ, ứng dụng thường không phục hồi được.
+- GC overhead limit exceeded: cảnh báo JVM khi trên 98% thời gian CPU dành cho GC nhưng chỉ thu hồi dưới 2% heap.
+- StackOverflowError: khác OOM — stack của một thread đầy do đệ quy quá sâu, không phải hết heap.
+
+Bước đọc thông báo:
+1. Xem dòng đầu tiên của lỗi, ví dụ java.lang.OutOfMemoryError: Java heap space → biết vùng nào hết.
+2. "Java heap space": heap (-Xmx) đã đầy, GC không thu hồi đủ → kiểm tra object sống lâu (heap dump + MAT, xem câu senior jvm-004).
+3. "Metaspace": quá nhiều class được load (thư viện lớn, redeploy nhiều lần mà không khởi động lại container) → giảm số class load hoặc tăng -XX:MaxMetaspaceSize.
+4. "unable to create native thread": tạo quá nhiều luồng, hoặc hệ điều hành giới hạn số luồng (ulimit, container) → giảm số thread, xem câu senior concurrency-004, jvm-057.
+5. "GC overhead limit exceeded": JVM dành gần hết CPU cho GC, heap quá nhỏ so với allocation rate → tìm đoạn code tạo object quá nhiều (allocation profiling, xem câu senior jvm-075).
+6. Sau khi biết loại, lấy heap dump (jcmd <pid> GC.heap_dump) hoặc Native Memory Tracking để xác định chính xác object/luồng nào tốn bộ nhớ.
+
+Sơ đồ quy trình đọc thông báo OutOfMemoryError:
+
+~~~flow
+title: Doc thong bao OutOfMemoryError
+dir: TB
+start[Thay OutOfMemoryError trong log] -> read{Doc dong dau tien: loai OOM nao?}
+read -> heap{Java heap space}: co
+heap -> dump[Lay heap va dung MAT phan tich]
+read -> meta{Metaspace}: co
+meta -> meta2[Giam so class load hoac tang Metaspace]
+read -> native{unable to create native thread}: co
+native -> native2[Giam so luong thread, kiem tra ulimit]
+read -> gc{GC overhead limit exceeded}: co
+gc -> gc2[Tim code tao object qua nhieu]
+dump -> end[Xu ly nguyen nhan goc]
+meta2 -> end
+native2 -> end
+gc2 -> end
+~~~
+
+Code minh hoạ (Java, có comment cho dòng quan trọng):
+
+~~~java
+import java.util.ArrayList;
+import java.util.List;
+
+public class OomDemo {
+    public static void main(String[] args) {
+        List<byte[]> kho = new ArrayList<>();   // danh sách lưu tham chiếu, ở heap
+        while (true) {
+            kho.add(new byte[10_000_000]);      // thêm 10 MB mỗi lần -> OutOfMemoryError: Java heap space
+        }
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+Lỗi 1: Nghĩ OOM luôn do heap và tăng -Xmx vô tận.
+- Triệu chứng: Tăng -Xmx từ 2 GB lên 8 GB mà lỗi OOM vẫn quay lại sau vài giờ.
+- Vì sao: Có thể là Metaspace (quá nhiều class load) hoặc native thread (ulimit/container giới hạn), không liên quan heap.
+- Sửa: Đọc thông báo OOM trước, rồi chỉ tăng vùng đúng (MaxMetaspaceSize) hoặc giảm số thread.
+
+Lỗi 2: Giữ object trong static danh sách không xóa, sau đó bị OOM.
+- Triệu chứng: Heap tăng đều, OutOfMemoryError: Java heap space, heap dump cho thấy một collection giữ phần lớn bộ nhớ.
+- Vì sao: Static field là GC root, object được coi vẫn reachable, GC không thu hồi (xem câu senior jvm-104).
+- Sửa: Xóa phần tử khi không cần, hoặc dùng cache có thời gian hết hạn (Caffeine expireAfterWrite).
+
+Lỗi 3: Bỏ qua "GC overhead limit exceeded" và khởi động lại ứng dụng liên tục.
+- Triệu chứng: Container restart lặp đi lặp lại (CrashLoopBackOff), CPU 100% nhưng không xử lý được request.
+- Vì sao: JVM dành hầu hết thời gian cho GC, heap quá nhỏ so với tốc độ tạo object, khởi động lại không giải quyết nguyên nhân.
+- Sửa: Dùng profiler/JFR tìm đoạn code tạo object nhiều (allocation hotspot), rồi tối ưu code hoặc điều chỉnh heap/GC (xem câu senior jvm-075).
+
+### Ví dụ đời thực
+Service xử lý hình ảnh trên container: heap -Xmx1 GB, mỗi request đọc ảnh 5 MB vào mảng byte[] và lưu vào danh sách tạm để resize. Lúc traffic 500 request/giây: sau 2 phút heap đầy, OutOfMemoryError: Java heap space, pod restart. Heap dump (MAT) cho thấy mảng byte[] tạm chiếm 700 MB bộ nhớ vì danh sách tạm không xóa sau khi xử lý xong. Sửa: xử lý xong thì xóa danh sách, dùng stream thay vì lưu toàn bộ, p99 request giữ dưới 300 ms, không còn OOM trong 30 ngày theo dõi. Trường hợp khác: service load 200 thư viện JDBC/ORM, metaspace tăng đều, OutOfMemoryError: Metaspace sau mỗi redeploy (không khởi động lại container). Sửa: khởi động lại container mỗi redeploy và đặt -XX:MaxMetaspaceSize=512M làm phòng ngừa.
+
+### Trả lời mẫu khi phỏng vấn
+"OutOfMemoryError (OOM) là lỗi JVM ném khi hết bộ nhớ của một vùng nhất định, không nhất thiết là hết RAM máy. Tôi đọc dòng thông báo đầu tiên để biết vùng nào: "Java heap space" nghĩa là heap (-Xmx) đã đầy, thường do giữ object không cần thiết; "Metaspace" nghĩa là hết vùng lưu metadata class, hay xảy ra khi load quá nhiều class hoặc redeploy nhiều lần; "unable to create native thread" nghĩa là hệ điều hành không tạo được luồng native mới, do quá nhiều luồng hoặc giới hạn container/ulimit; "GC overhead limit exceeded" nghĩa là JVM dành gần hết CPU cho GC nhưng thu hồi rất ít bộ nhớ. Sau khi xác định loại, tôi lấy heap dump với jcmd và phân tích trong MAT, hoặc dùng Native Memory Tracking cho bộ nhớ ngoài heap. Tăng -Xmx chỉ giúp khi thực sự hết heap; với các loại OOM khác thì phải sửa nguyên nhân: giảm số thread, khởi động lại container, hoặc tối ưu code tạo object nhiều. Xem câu senior jvm-004 về chẩn đoán OOM bằng heap dump và MAT."
+
+> Senior tip: Để trả lời ở mức senior, hãy nêu heap dump analysis (cây dominator, retained size, đường đi đến GC root — câu senior jvm-004, jvm-104) và cờ -XX:+HeapDumpOnOutOfMemoryError để tự động dump khi lỗi xảy ra (câu senior jvm-015 về JVM flags baseline cho container).
+`,
+
+follow: [
+    'OutOfMemoryError: Java heap space khác Metaspace như thế nào?',
+    'Lỗi unable to create native thread xảy ra do đâu?',
+    'Tùy chọn JVM -XX:+HeapDumpOnOutOfMemoryError giúp gì?'
+  ],
+  tags: ['OutOfMemoryError', 'heap', 'metaspace', 'native thread', 'core']
+},
+{
+  id: 'jvm-108',
+  topic: 'jvm',
+  level: 'mid',
+  q: 'Vì sao ứng dụng Java thường chạy chậm ở những lần request đầu tiên, rồi chạy nhanh hơn sau một thời gian?',
+  a: `**Tóm tắt:** Lần đầu chạy, JVM phải nạp class (đọc .class, kiểm tra định dạng, chuẩn bị và khởi tạo trường static) và thực thi bytecode bằng trình dịch từng lệnh một, nên chậm. Khi một method được gọi nhiều lần, JIT compiler dịch bytecode đó thành mã máy của CPU và lưu vào cache; các lần sau chạy trực tiếp mã máy đã tối ưu nên nhanh hơn. Đây là nền tảng để hiểu câu senior jvm-060 (JIT C1/C2, tiered compilation) và jvm-007 (class loading).
+
+### Hiểu nhanh
+Hình ảnh đời thường: thành phố mới mở cửa. Ngày đầu, mọi lái xe đều phải tra bản đồ chi tiết cho mỗi con đường (dịch bytecode từng lệnh), nên đi chậm. Sau một tuần, lái xe ghi nhớ đường lái quen (JIT dịch method nóng thành mã máy, lưu lại), đi xe mượt và nhanh hơn. Một câu nói rõ chỗ so sánh này không còn đúng: "Java dịch mã một lần khi build rồi chạy nhanh như C++" — sai, Java dịch bytecode thành mã máy khi ứng dụng chạy (runtime), và tối ưu hóa diễn ra liên tục trong khi dùng.
+
+### Cơ chế từng bước
+Thuật ngữ (giải nghĩa ngay lần đầu xuất hiện):
+- Bytecode: mã trung gian Java dịch từ file .java, là thứ JVM đọc và thực thi.
+- ClassLoader (trình nạp class): thành phần JVM đọc file .class và nạp class vào bộ nhớ.
+- JIT (Just-In-Time compiler): dịch bytecode nóng thành mã máy của CPU khi ứng dụng đang chạy, thay vì dịch trước (AOT).
+- Interpreter (trình dịch): thực thi bytecode từng lệnh một, khởi động nhanh nhưng chạy chậm hơn mã máy.
+- Method nóng (hot method): method được gọi nhiều lần, JIT ưu tiên dịch thành mã máy tối ưu.
+- Warm-up (làm ấm): thời gian ứng dụng chạy để JIT phát hiện và dịch các method nóng.
+- Tiered compilation (biên dịch từng cấp): JVM dùng trình dịch nhanh (C1) trước, rồi dịch lại tối ưu hơn (C2) sau (xem câu senior jvm-060).
+
+Hoạt động từng bước:
+1. Lần đầu gọi method tinhTien(): JVM dùng ClassLoader nạp class (đọc .class, kiểm tra định dạng, chuẩn bị trường static, khởi tạo).
+2. Trình dịch thực thi bytecode của tinhTien() từng lệnh một → lần đầu chạy chậm.
+3. JVM đếm số lần gọi tinhTien(); khi vượt ngưỡng (ví dụ 10 000 lần), method được đánh dấu là nóng.
+4. JIT compiler dịch tinhTien() thành mã máy của CPU (x86-64 hoặc ARM) và lưu vào code cache.
+5. Lần sau gọi tinhTien(), CPU chạy trực tiếp mã máy đã dịch → nhanh hơn nhiều (có thể gấp 10-100 lần cho tính toán nặng).
+6. Class và mã máy đã dịch nằm trong bộ nhớ cho đến khi ứng dụng tắt, nên các lần request sau nhanh hơn ổn định.
+
+Sơ đồ từ lần đầu chạy đến chạy nhanh với JIT:
+
+~~~flow
+title: Tu lan dau chay den chay nhanh nhat JIT
+dir: TB
+start[Lan dau goi method] -> load[ClassLoader nap class]
+load -> interp[Trinh dien bytecode tung lenh mot]
+interp -> hot{Method goi qua ngưỡng lan?}
+hot -> chua[Chua: interpreter tiep tuc]: chua
+hot -> co[Co: danh dau method nog]: co
+co -> jit[JIT dich thanh may machine, luu cache]
+jit -> fast[Lan sau: CPU chay may machine da dich]
+fast -> end
+chua -> interp
+~~~
+
+Code minh hoạ (Java, có comment cho dòng quan trọng):
+
+~~~java
+public class ChayNhanhDan {
+    static int tinhTien(int soTien) {
+        int tong = 0;
+        for (int i = 0; i < 1000; i++) {   // vòng lặp nó, JIT sẽ dịch tối ưu khi gọi nhiều lần
+            tong += soTien + i;
+        }
+        return tong;
+    }
+    public static void main(String[] args) {
+        long start = System.nanoTime();
+        for (int i = 0; i < 200_000; i++) {   // gọi tinhTien nhiều lần để JIT dịch
+            tinhTien(100);
+        }
+        long end = System.nanoTime();
+        System.out.println("Thoi gian: " + (end - start) / 1_000_000 + " ms"); // lần đầu chậm, lần sau nhanh
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+Lỗi 1: Đo performance trên lần chạy đầu tiên (không làm ấm).
+- Triệu chứng: Kết quả benchmark lần đầu chậm gấp nhiều lần, kết luận sai về tốc độ thực tế.
+- Vì sao: Lần đầu JVM đang interpreter và nạp class, chưa có mã máy tối ưu; số đo chưa phản ánh trạng thái ổn định.
+- Sửa: Chạy method nhiều lần trước khi đo (warm-up), đo trung bình qua nhiều lần, dùng JMH thay vì vòng lặp + System.nanoTime thủ công (xem câu senior jvm-062).
+
+Lỗi 2: Nghĩ class chỉ được nạp khi ứng dụng khởi động.
+- Triệu chứng: Lỗi ClassNotFoundException/NoClassDefFoundError xuất hiện sau khi dùng tính năng mới, hoặc việc nạp class làm giật request đầu tiên dùng tính năng đó.
+- Vì sao: Java nạp class theo nhu cầu (lazy) khi class được dùng lần đầu, không phải nạp hết khi khởi động.
+- Sửa: Nếu cần khởi tạo sớm (để tránh giật request đầu), dùng cách nạp sớm hoặc CDS/AppCDS (xem câu senior jvm-017).
+
+Lỗi 3: Chạy Java trên máy khác architecture mà nghĩ file .class là mã máy.
+- Triệu chứng: Copy file .class sang máy khác chạy được, nhưng không hiểu tại sao.
+- Vì sao: File .class chứa bytecode độc lập với máy, JVM trên mỗi máy dịch bytecode phù hợp với CPU của nó ("viết một lần, chạy khắp nơi").
+- Sửa: Không cần sửa, chỉ cần hiểu JVM/platform tương thích (bytecode Java 17/21 cần JVM tương đương hoặc mới hơn).
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng online: request đầu tiên sau khi deploy dùng 800 ms (JVM nạp class Spring, Hibernate, interpreter chạy), request thứ 1.000 dùng 45 ms (code đã được JIT tối ưu). Đo bằng APM: latency trung bình 5 phút đầu sau deploy cao gấp 10 lần so với lúc ổn định. Team dự đoán sai SLO nếu không tính thời gian warm-up. Sửa: đối với quy trình quan trọng, chạy script warm-up gọi các endpoint phổ biến ngay sau deploy, hoặc dùng CDS/AppCDS để lưu mã đã dịch và khởi động nhanh hơn (xem câu senior jvm-017). Trong container Kubernetes, đặt readiness probe sau khi ứng dụng đã ấm để tránh gửi traffic trong lúc JIT vẫn dịch.
+
+### Trả lời mẫu khi phỏng vấn
+"Ứng dụng Java thường chậm ở những request đầu tiên vì JVM phải làm hai việc: nạp class bằng ClassLoader (đọc file .class, kiểm tra định dạng, chuẩn bị và khởi tạo trường static), rồi thực thi bytecode bằng trình dịch (interpreter) từng lệnh một — cả hai đều tốn thời gian. Khi một method được gọi nhiều lần, JIT compiler (biên dịch lúc chạy) nhận ra đây là method nóng, dịch bytecode thành mã máy của CPU và lưu vào code cache. Các lần gọi sau, CPU chạy trực tiếp mã máy đã tối ưu, nên ứng dụng chạy nhanh hơn ổn định — hiện tượng này gọi là warm-up (làm ấm). Các JVM hiện đại còn dùng tiered compilation: trình dịch nhanh (C1) ra mã ngay, rồi trình dịch tối ưu (C2) dịch lại tốt hơn sau. Vì vậy tôi không đo hiệu năng từ lần chạy đầu tiên, và sau deploy tôi đợi ứng dụng ấm trước khi đánh giá latency. Xem câu senior jvm-060 về JIT C1/C2 và tiered compilation, và jvm-007 về class loading."
+
+> Senior tip: Để trả lời ở mức senior, hãy nêu class loading theo mô hình cha-trước-con-sau (parent-first delegation), thời điểm trường static được khởi tạo, và deoptimization (JIT hủy mã tối ưu khi giả định sai, ví dụ kiểu dữ liệu thay đổi) — xem câu senior jvm-007 (class loading) và jvm-060 (JIT C1/C2, tiered compilation, deoptimization).
+`,
+
+follow: [
+    'ClassLoader nạp class theo thứ tự bao nhiêu bước, và bước nào xảy ra khi nào?',
+    'JIT compiler dịch bytecode thành mã máy lúc nào, và code cache là gì?',
+    'Tiered compilation (C1/C2) là gì, và tiện ích của nó?'
+  ],
+  tags: ['class loading', 'JIT', 'bytecode', 'warm-up', 'interpreter', 'core']
+}
+);
