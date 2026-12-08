@@ -15239,4 +15239,129 @@ Triển khai không downtime tôi lựa chọn theo rủi ro và hạ infra: blu
   tags: ['canary', 'blue-green', 'rolling-update', 'deployment', 'feature-flag', 'zero-downtime']
 }
 
+,
+{
+  id: 'design-099',
+  topic: 'design',
+  level: 'senior',
+  q: 'Trong hệ thống đặt lịch 50 phòng khám, bệnh nhân đặt lịch rồi muốn đổi sang bác sĩ khác trong cùng chuyên khoa và cùng ngày: thiết kế luồng reschedule không mất slot và không double booking?',
+  a: `**Tóm tắt:** Reschedule là transaction hai bước: hold slot mới trước, chỉ release slot cũ sau khi hold mới thành công, dùng idempotency key theo (appointmentId, newSlotId) và lock pessimistic trên slot mới để tránh race; compensation nếu bước sau fail.
+
+### Cơ chế và VÌ SAO
+1. **Bước 1 — Hold slot mới**: INSERT vào slot_hold với expires_at = now + 5 phút, status = HELD, idempotency_key = hash(appointmentId + newSlotId). Lock pessimistic (SELECT ... FOR UPDATE) trên row slot để tránh hai bệnh nhân cùng hold.
+2. **Bước 2 — Xác nhận**: nếu hold thành công, UPDATE appointment SET slot_id = newSlotId, status = CONFIRMED, và DELETE/expire hold cũ. Nếu hold fail (slot taken), giữ nguyên appointment cũ, trả lỗi cho client.
+3. **Tại sao hold mới trước?** Nếu release cũ trước mà hold mới fail → bệnh nhân mất cả slot cũ lẫn mới (trải nghiệm người dùng kém). Hold mới trước đảm bảo atomicity về mặt nghiệp vụ.
+4. **Idempotency**: client retry với cùng idempotency_key → server trả kết quả cũ, không tạo hold trùng.
+5. **Expiry worker**: quét slot_hold hết hạn mỗi 30s, release slot. Reschedule hold hết hạn → appointment giữ nguyên slot cũ (không bị mất).
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Pessimistic lock slot | Đơn giản, đúng | Contention cao nếu nhiều người cùng slot |
+| Optimistic lock + retry | Throughput cao | Client phải retry |
+| Saga + compensation | Linh hoạt | Phức tạp, eventual consistency |
+
+### Pitfall production
+- **Deadlock**: lock slot theo thứ tự slot_id tăng dần để tránh.
+- **Hold leak**: worker expiry phải chạy reliably; nếu down, slot bị lock mãi.
+- **Timezone**: slot lưu UTC, client hiển thị local; reschedule cross-day phải check timezone bệnh nhân.
+
+### Ví dụ đời thực
+Hệ thống 50 phòng khám, 200 reschedule/ngày. **Triệu chứng:** trước khi có hold mới trước, 3% reschedule làm bệnh nhân mất slot cũ (hold mới fail sau release cũ). **Sau fix:** hold mới trước + idempotency, tỷ lệ mất slot = 0, retry an toàn. Latency p99 reschedule 120ms (lock contention thấp).
+
+### Trả lời mẫu khi phỏng vấn
+Reschedule tôi thiết kế như transaction hai bước với hold mới trước: bệnh nhân chọn slot mới, server pessimistic lock row slot, insert slot_hold với expires_at 5 phút và idempotency key theo appointmentId+newSlotId. Nếu hold thành công thì update appointment sang slot mới và expire hold cũ; nếu fail thì giữ nguyên appointment cũ, trả lỗi. Idempotency key đảm bảo retry an toàn. Lock slot theo thứ tự id tăng dần tránh deadlock. Worker expiry quét hold hết hạn mỗi 30 giây để release slot, nhưng reschedule hold hết hạn không ảnh hưởng appointment gốc. Cách này đảm bảo không mất slot và không double booking; throughput đủ cho 200 reschedule/ngày với p99 120ms. Nếu scale lớn hơn, chuyển sang optimistic lock với retry client.
+
+> Senior tip: Luôn hold mới trước, release cũ sau. Đây là nguyên tắc compensation cơ bản: không bao giờ giải phóng tài nguyên cũ trước khi chắc chắn tài nguyên mới đã được giữ.
+`,
+  follow: [
+    'Nếu bệnh nhân reschedule nhiều lần liên tiếp, làm sao tránh spam hold và exhaustion slot?',
+    'Optimistic locking với version column khác pessimistic locking ở điểm nào về throughput và correctness?',
+    'Khi worker expiry down, slot bị lock mãi — fallback nào để tự recover?'
+  ],
+  tags: ['reschedule', 'slot-hold', 'idempotency', 'pessimistic-lock', 'compensation']
+},
+{
+  id: 'design-100',
+  topic: 'design',
+  level: 'senior',
+  q: 'Import file Excel 500.000 dòng: làm sao resume được khi job crash giữa chừng mà không import trùng hoặc bỏ sót dòng?',
+  a: `**Tóm tắt:** Chia Excel thành chunk theo row range, lưu checkpoint (job_id, last_processed_row, status) vào DB sau mỗi chunk; worker idempotent theo (job_id, row_number); khi crash, restart từ checkpoint, skip dòng đã xử lý.
+
+### Cơ chế và VÌ SAO
+1. **Parse streaming**: dùng POI đọc streaming theo mô hình sự kiện (SAX qua XSSFReader), đọc từng row mà không load toàn bộ workbook vào RAM (500k rows × 20 cột ≈ 200MB nếu load hết).
+2. **Chunking**: mỗi chunk = 1000 rows. Worker xử lý chunk, bulk insert vào DB với ON CONFLICT DO NOTHING (idempotent theo row_number).
+3. **Checkpoint**: sau mỗi chunk commit, UPDATE import_job SET last_row = end_row, status = RUNNING. Nếu crash, restart đọc checkpoint, skip rows ≤ last_row.
+4. **Idempotency**: PK = (job_id, row_number) trên bảng staging; re-process chunk không tạo duplicate.
+5. **Validation trước commit**: validate từng row (kiểu dữ liệu, FK tồn tại), lỗi ghi vào import_error với row_number; job tiếp tục, cuối cùng trả báo cáo lỗi.
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Checkpoint per chunk | Resume nhanh, ít duplicate | Cần transaction per chunk |
+| Checkpoint per row | Granular | Overhead DB cao |
+| Full re-process với idempotency | Đơn giản | Lâu nếu job lớn |
+
+### Pitfall production
+- **POI memory leak**: POI streaming reader phải close workbook; dùng try-with-resources.
+- **Partial chunk**: nếu crash giữa chunk, idempotency PK đảm bảo re-process an toàn.
+- **Order dependency**: nếu row N phụ thuộc row M (M < N), chunk boundary phải xử lý dependency; thường import phẳng rồi resolve FK sau.
+
+### Ví dụ đời thực
+Import 500k bệnh nhân từ Excel của bảo hiểm. **Triệu chứng:** job crash ở row 320k do OOM (heap 512MB). **Trước fix:** restart từ đầu, 2h import + duplicate risk. **Sau fix:** checkpoint per 1000 rows, restart từ 320k, hoàn thành trong 8 phút, 0 duplicate. Báo cáo lỗi: 47 rows invalid (email sai format), ghi import_error, job status = PARTIAL_SUCCESS.
+
+### Trả lời mẫu khi phỏng vấn
+Import 500k dòng tôi thiết kế với streaming parse và checkpoint. Dùng POI đọc streaming (SAX), không load workbook vào RAM. Chia thành chunk 1000 rows, mỗi chunk bulk insert vào staging table với PK (job_id, row_number) để idempotent. Sau mỗi chunk commit, update import_job.last_row. Nếu crash, restart từ checkpoint, skip rows đã xử lý. Validation per row ghi lỗi vào import_error nhưng không dừng job. Cách này resume nhanh, không duplicate, throughput ~1000 rows/giây trên DB bình thường. Pitfall: POI memory leak nếu không close workbook, và dependency giữa rows cần xử lý sau import. Tôi từng xử lý crash ở 320k row, restart 8 phút, 0 duplicate.
+
+> Senior tip: Checkpoint granularity là trade-off: chunk quá lớn → restart lâu; chunk quá nhỏ → overhead. 1000 rows là điểm cân bằng tối ưu cho hầu hết workload; đo thực tế để điều chỉnh.
+`,
+  follow: [
+    'POI đọc event-based (SAX) khác WorkbookFactory ở điểm nào về memory và API?',
+    'Nếu row N phụ thuộc row M (M > N trong file), xử lý ordering thế nào?',
+    'Bulk insert 1000 rows: dùng JDBC batch hay JPA saveAll? Khác nhau về performance thế nào?'
+  ],
+  tags: ['excel-import', 'checkpoint', 'streaming', 'idempotency', 'poi']
+},
+{
+  id: 'design-101',
+  topic: 'design',
+  level: 'lead',
+  q: 'Xuất hoá đơn điện tử gửi cơ quan thuế: thiết kế luồng ký số, gửi, retry với backoff, và đối soát khi response bị mất hoặc timeout?',
+  a: `**Tóm tắt:** Outbox pattern + Saga: tạo hoá đơn ở trạng thái PENDING, ký số async, gửi qua message queue với retry exponential backoff + jitter, lưu request/response correlation id; reconciliation job so sánh trạng thái local vs thuế mỗi 15 phút để phát hiện mismatch.
+
+### Cơ chế và VÌ SAO
+1. **Tạo hoá đơn**: INSERT invoice (status = PENDING) trong cùng transaction với business event (đơn hàng hoàn thành). Outbox table đảm bảo không mất event.
+2. **Ký số async**: worker đọc outbox, ký số XML bằng chữ ký số (HSM), lưu signed_xml, status = SIGNED.
+3. **Gửi thuế**: HTTP POST signed_xml đến API thuế, lưu correlation_id = invoice_id. Nếu timeout/5xx → retry với exponential backoff (1s, 2s, 4s, 8s, max 60s) + jitter. Nếu 4xx (validation fail) → status = FAILED, không retry.
+4. **Response handling**: thuế trả mã số hoá đơn (MST) → status = ACCEPTED, lưu tax_code. Nếu response bị mất (client timeout nhưng server đã xử lý) → reconciliation job query thuế theo correlation_id để xác nhận.
+5. **Reconciliation**: job chạy mỗi 15 phút, query thuế cho invoice PENDING/SIGNED > 10 phút, so sánh status. Mismatch → alert + manual review.
+
+### Bảng trade-off
+| Cách retry | Ưu | Nhược |
+|---|---|---|
+| Exponential backoff + jitter | Tránh thundering herd | Delay cao nhất |
+| Fixed interval | Đơn giản | Overload server khi nhiều retry đồng thời |
+| Circuit breaker | Bảo vệ downstream | Có thể drop request hợp lệ |
+
+### Pitfall production
+- **Double submit**: nếu retry gửi cùng invoice hai lần → thuế trả lỗi duplicate; dùng correlation_id để detect.
+- **Clock skew**: timestamp ký số phải dùng server time, không client time (thuế reject nếu skew > 5 phút).
+- **HSM bottleneck**: ký số là CPU-intensive, cần pool connection HSM; queue signing job riêng.
+- **Idempotency ở thuế**: API thuế thường idempotent theo correlation_id, nhưng không phải lúc nào cũng; phải đọc docs.
+
+### Ví dụ đời thực
+Hệ thống e-commerce 10k đơn/ngày, xuất hoá đơn cho thuế. **Triệu chứng:** 0.5% hoá đơn status = SIGNED mãi không chuyển ACCEPTED (response timeout). **Điều tra:** reconciliation job phát hiện 50 invoice mismatch, query thuế theo correlation_id → 48 đã accepted (response bị mất), 2 failed validation (MST sai). **Xử lý:** 48 update ACCEPTED, 2 retry với corrected data. Alert Slack cho đội ngũ tài chính. Sau fix thêm circuit breaker trên API thuế, retry storm giảm.
+
+### Trả lời mẫu khi phỏng vấn
+Xuất hoá đơn điện tử tôi thiết kế outbox + saga. Tạo invoice PENDING trong cùng transaction với đơn hàng. Worker ký số async qua HSM, status SIGNED. Gửi thuế qua queue với retry exponential backoff + jitter; 4xx không retry, 5xx/timeout retry. Lưu correlation_id để detect duplicate và reconciliation. Reconciliation job mỗi 15 phút query thuế cho invoice stuck > 10 phút, so sánh status, alert mismatch. Pitfall: double submit khi retry, clock skew ký số, HSM bottleneck. Tôi từng gặp 0.5% invoice stuck do response timeout, reconciliation phát hiện và recover 48/50. Cách này đảm bảo không mất hoá đơn và đối soát tự động.
+
+> Senior tip: Outbox pattern là bắt buộc khi cần consistency giữa DB local và external system. Không bao giờ publish event trực tiếp trong transaction; luôn ghi outbox cùng transaction rồi worker xử lý async.
+`,
+  follow: [
+    'Outbox pattern khác transactional outbox + CDC (Debezium) ở điểm nào về latency và coupling?',
+    'Khi API thuế rate limit 100 req/min, thiết kế throttling và prioritization thế nào?',
+    'HSM signing bottleneck: horizontal scale signing worker thế nào mà không expose private key?'
+  ],
+  tags: ['e-invoice', 'outbox', 'retry', 'reconciliation', 'saga', 'hsm']
+}
 );
