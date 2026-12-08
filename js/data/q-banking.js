@@ -9948,4 +9948,186 @@ Sổ cái kép của tôi thiết kế hai bảng: transaction_header và transa
   ],
   tags: ['double-entry ledger', 'debit credit', 'core banking', 'append-only', 'trial balance', 'ledger imbalance'],
 },
+{
+  id: 'banking-138',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tính lãi tiền gửi actual/365 khi năm nhuận và khách rút giữa kỳ: phân bổ lãi lũy kế thế nào để tổng khớp, làm tròn phần dư ra sao?',
+  a: `**Tóm tắt:** Dùng số ngày thực tế giữa hai ngày (actual days), mẫu số 365 cho cả năm nhuận; lãi lũy kế tính theo từng đoạn và làm tròn ở cấp giao dịch, phần dư phân bổ vào ngày cuối để tổng khớp sổ.
+
+### Actual/365 là gì
+Actual/365 nghĩa là lãi = gốc × lãi suất × (số ngày thực) / 365. Số ngày thực giữa 01/01 và 01/02 là 31. Năm nhuận vẫn chia cho 365 (quy ước actual/365 fixed); 365.25 là quy ước khác, không dùng cho actual/365 — quan trọng là nhất quán trong toàn hệ thống.
+
+### Vì sao phải phân bổ theo đoạn
+Khách có thể gửi ngày 15/01, rút một phần ngày 20/02, gửi thêm ngày 03/03. Mỗi đoạn có gốc khác nhau. Nếu tính tổng một lần từ đầu sẽ sai vì gốc thay đổi. Vì vậy hệ thống giữ bảng lãi lũy kế theo từng đoạn: mỗi thay đổi gốc tạo một dòng mới với ngày bắt đầu, gốc mới, lãi suất tại thời điểm đó.
+
+### Làm tròn và phần dư
+Lãi mỗi đoạn thường ra số lẻ (ví dụ 1234.5678). Nếu làm tròn xuống mỗi đoạn thì tổng sẽ thiếu vài đồng. Cách xử lý: tính lãi từng đoạn với độ chính xác cao (BigDecimal, scale 6-8), tổng các đoạn, rồi làm tròn một lần ở cấp giao dịch; phần dư (chênh lệch giữa tổng làm tròn và tổng thực) được cộng vào ngày cuối cùng hoặc dòng có gốc lớn nhất. Điều này đảm bảo tổng lãi trả cho khách khớp với tổng lãi tính được.
+
+### Ví dụ đời thực
+Ngân hàng X có 10.000 khách hàng tiền gửi kỳ hạn 6 tháng. Sau khi áp dụng phân bổ phần dư, chênh lệch tổng lãi giữa hệ thống và sổ kế toán giảm từ 2.3 triệu VND/tháng xuống còn 0. Báo cáo đối soát hàng ngày PASS 100%.
+
+### Trả lời mẫu khi phỏng vấn
+Khi interviewer hỏi về tính lãi, tôi bắt đầu bằng quy ước actual/365: lãi = gốc × lãi suất × số ngày thực / 365, và nhấn mạnh rằng năm nhuận vẫn chia cho 365 (actual/365 fixed); 365.25 là quy ước khác, không trộn lẫn, quan trọng là nhất quán. Sau đó giải thích cách xử lý thay đổi gốc giữa kỳ: mỗi thay đổi tạo một đoạn mới, tính lãi từng đoạn với BigDecimal độ chính xác cao, tổng lại và làm tròn một lần ở cấp giao dịch; phần dư phân bổ vào ngày cuối. Tôi cũng nêu pitfall: dùng double thay vì BigDecimal gây sai số tích lũy, và không phân bổ phần dư gây lệch đối soát. Kết thúc bằng ví dụ thực tế về giảm chênh lệch từ 2.3 triệu xuống 0.
+
+> Senior tip: Luôn dùng BigDecimal với scale đủ lớn (6-8) cho tính lãi, và có job đối soát hàng ngày so sánh tổng lãi hệ thống với sổ kế toán; nếu chênh lệch > 1 đồng thì alert ngay.
+
+### Code minh hoạ
+~~~java
+public BigDecimal calcInterest(List<Segment> segments) {
+    BigDecimal total = BigDecimal.ZERO;
+    for (Segment s : segments) {
+        long days = ChronoUnit.DAYS.between(s.start, s.end);
+        BigDecimal interest = s.principal
+            .multiply(s.rate)
+            .multiply(BigDecimal.valueOf(days))
+            .divide(new BigDecimal("365"), 8, RoundingMode.HALF_UP);
+        total = total.add(interest);
+    }
+    return total.setScale(2, RoundingMode.HALF_UP);
+}
+~~~
+
+### Khi nào dùng / không dùng
+Dùng actual/365 cho tiền gửi/tiền vay cá nhân và doanh nghiệp. Không dùng cho trái phiếu (thường actual/actual hoặc 30/360). Luôn ghi rõ quy ước trong hợp đồng.
+
+### Pitfall production
+- Dùng double gây sai số tích lũy theo thời gian.
+- Không xử lý phần dư gây lệch đối soát.
+- Thay đổi gốc giữa kỳ không tạo đoạn mới.
+
+### Follow-up
+- Làm thế nào xử lý lãi suất thả nổi thay đổi giữa kỳ?
+- Cách xử lý lãi khi khách rút một phần giữa kỳ?
+- Làm thế nào đối soát lãi với sổ kế toán hàng ngày?`,
+  follow: [
+    'Làm thế nào xử lý lãi suất thả nổi thay đổi giữa kỳ?',
+    'Cách xử lý lãi khi khách rút một phần giữa kỳ?',
+    'Làm thế nào đối soát lãi với sổ kế toán hàng ngày?'
+  ],
+  tags: ['interest', 'actual/365', 'rounding', 'leap year', 'deposit']
+},
+{
+  id: 'banking-139',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giờ cut-off giao dịch liên ngân hàng và ngày làm việc kế tiếp: khi cut-off thay đổi giữa ngày, giao dịch đang xử lý dở xử lý thế nào, làm sao tránh mất giao dịch?',
+  a: `**Tóm tắt:** Cut-off là thời điểm chốt danh sách giao dịch gửi đi trong ngày; giao dịch sau cut-off rolling sang ngày làm việc kế tiếp với holiday calendar; khi thay đổi cut-off giữa ngày, version hóa cut-off và xử lý giao dịch in-flight theo cut-off cũ.
+
+### Cut-off là gì
+Cut-off là thời điểm trong ngày mà sau đó các giao dịch không còn được đưa vào lô gửi đi trong ngày đó mà sẽ được gửi vào ngày làm việc kế tiếp. Ví dụ cut-off 16:00: giao dịch lúc 15:59 đi trong ngày, giao dịch lúc 16:01 đi ngày mai.
+
+### Vì sao cut-off thay đổi giữa ngày
+Ngân hàng đối tác có thể thay đổi giờ cut-off (ví dụ từ 16:00 thành 17:00). Hệ thống phải xử lý giao dịch đang in-flight (đang gửi đi) theo cut-off cũ để không mất giao dịch, đồng thời áp dụng cut-off mới cho giao dịch mới.
+
+### Cách xử lý
+1. Version hóa cut-off: mỗi cut-off có effective time. Khi thay đổi, tạo record mới với effective time.
+2. Giao dịch đã nhận trước effective time xử lý theo cut-off cũ.
+3. Giao dịch nhận sau effective time xử lý theo cut-off mới.
+4. Giao dịch đang in-flight (đang gửi) tiếp tục theo cut-off cũ, không bị gián đoạn.
+
+### Ngày làm việc kế tiếp và holiday calendar
+Ngày làm việc kế tiếp phải bỏ qua ngày nghỉ (cuối tuần, lễ). Hệ thống cần holiday calendar theo từng quốc gia/đối tác. Nếu ngày kế tiếp là ngày nghỉ, rolling tiếp.
+
+### Ví dụ đời thực
+Ngân hàng Y thay đổi cut-off từ 16:00 thành 17:00 từ ngày 01/03. Giao dịch lúc 16:30 ngày 28/02 (trước effective time) vẫn xử lý theo cut-off cũ (rolling sang 01/03). Giao dịch lúc 16:30 ngày 01/03 xử lý theo cut-off mới (vẫn trong ngày). Không mất giao dịch, không duplicate.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi về cut-off, tôi giải thích: cut-off là thời điểm chốt lô gửi đi trong ngày; giao dịch sau cut-off rolling sang T+1 với holiday calendar. Khi thay đổi cut-off giữa ngày, version hóa cut-off theo effective time, giao dịch trước effective time xử lý theo cut-off cũ, giao dịch sau xử lý theo cut-off mới, giao dịch in-flight tiếp tục không gián đoạn. Pitfall: không version hóa cut-off gây mất giao dịch hoặc duplicate. Kết thúc bằng ví dụ thực tế về thay đổi cut-off không mất giao dịch.
+
+> Senior tip: Luôn version hóa cut-off và có audit log cho mỗi thay đổi; test với scenario thay đổi cut-off giữa ngày để đảm bảo không mất giao dịch.
+
+### Code minh hoạ
+~~~java
+public CutOff getEffectiveCutOff(Instant receivedAt) {
+    return cutOffRepo.findLatestEffectiveBefore(receivedAt);
+}
+public LocalDate nextBusinessDay(LocalDate date, String calendar) {
+    LocalDate next = date.plusDays(1);
+    while (holidayCalendar.isHoliday(next, calendar)) next = next.plusDays(1);
+    return next;
+}
+~~~
+
+### Khi nào dùng / không dùng
+Dùng cho mọi giao dịch liên ngân hàng, clearing, settlement. Không áp dụng cho giao dịch nội bộ cùng ngân hàng (xử lý real-time).
+
+### Pitfall production
+- Không version hóa cut-off gây mất giao dịch.
+- Holiday calendar không cập nhật gây rolling sai ngày.
+- Giao dịch in-flight bị gián đoạn khi thay đổi cut-off.
+
+### Follow-up
+- Làm thế nào xử lý giao dịch đang in-flight khi thay đổi cut-off?
+- Cách test scenario thay đổi cut-off giữa ngày?
+- Làm thế nào đảm bảo không duplicate giao dịch khi rolling?`,
+  follow: [
+    'Làm thế nào xử lý giao dịch đang in-flight khi thay đổi cut-off?',
+    'Cách test scenario thay đổi cut-off giữa ngày?',
+    'Làm thế nào đảm bảo không duplicate giao dịch khi rolling?'
+  ],
+  tags: ['cut-off', 'business day', 'holiday calendar', 'T+1', 'settlement']
+},
+{
+  id: 'banking-140',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Tích hợp với core banking cũ qua lớp middleware/ESB: thiết kế timeout, đối soát và giới hạn throughput như thế nào để không làm sập core cũ?',
+  a: `**Tóm tắt:** Middleware/ESB đóng vai trò bảo vệ core banking cũ: timeout ngắn, circuit breaker, rate limit theo khả năng core, queue async cho tác vụ không critical, và đối soát cuối ngày để phát hiện sai lệch.
+
+### Core banking cũ là gì
+Core banking cũ thường là hệ thống monolith, xử lý đồng bộ, throughput thấp (vài trăm TPS), không hỗ trợ idempotency hay async. Tích hợp trực tiếp sẽ làm sập core khi tải cao.
+
+### Middleware/ESB làm gì
+Middleware/ESB đứng giữa kênh số (mobile, web) và core banking cũ. Nó nhận request, kiểm tra, transform, gọi core với timeout, nhận response, trả về cho kênh. Nếu core chậm hoặc lỗi, middleware xử lý fallback (queue, retry, thông báo).
+
+### Thiết kế timeout
+Timeout phải ngắn hơn SLA của kênh. Ví dụ kênh SLA 3s, core timeout 2s, middleware overhead 0.5s. Nếu core không trả về trong 2s, middleware trả lỗi hoặc queue async. Không để request treo lâu.
+
+### Giới hạn throughput
+Rate limit theo khả năng core: nếu core chịu được 200 TPS, middleware giới hạn 180 TPS (để lại buffer). Vượt ngưỡng thì queue hoặc trả lỗi "hệ thống bận". Không để core bị quá tải.
+
+### Đối soát
+Cuối ngày, middleware so sánh danh sách giao dịch đã gửi core với danh sách core trả về. Phát hiện giao dịch gửi nhưng core không nhận (timeout) hoặc core nhận nhưng middleware không nhận response. Xử lý thủ công hoặc auto-reconcile.
+
+### Ví dụ đời thực
+Ngân hàng Z tích hợp mobile banking với core cũ qua middleware. Sau khi áp dụng timeout 2s, rate limit 180 TPS, queue async cho báo cáo, số sự cố sập core giảm từ 5/tháng xuống 0. Đối soát cuối ngày phát hiện 0.01% giao dịch timeout, xử lý auto-reconcile thành công 99.9%.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi về tích hợp core cũ, tôi bắt đầu bằng vai trò middleware: bảo vệ core, transform, timeout, rate limit. Sau đó chi tiết: timeout ngắn hơn SLA kênh, rate limit theo khả năng core với buffer, queue async cho tác vụ không critical, đối soát cuối ngày. Pitfall: timeout quá dài làm kênh treo, rate limit quá cao làm sập core, không đối soát gây sai lệch tài chính. Kết thúc bằng ví dụ thực tế về giảm sự cố từ 5/tháng xuống 0.
+
+> Senior tip: Luôn có dashboard giám sát TPS thực tế so với ngưỡng, và alert khi đạt 80% ngưỡng; có runbook cho scenario core sập (chuyển sang mode degraded).
+
+### Code minh hoạ
+~~~java
+public Response callCore(Request req) {
+    return circuitBreaker.execute(() -> {
+        return coreClient.call(req, Duration.ofSeconds(2));
+    });
+}
+public boolean allowRequest() {
+    return rateLimiter.tryAcquire(1, Duration.ofMillis(100));
+}
+~~~
+
+### Khi nào dùng / không dùng
+Dùng cho mọi tích hợp với core banking cũ, legacy system. Không cần nếu core mới hỗ trợ async và high throughput.
+
+### Pitfall production
+- Timeout quá dài làm kênh treo.
+- Rate limit quá cao làm sập core.
+- Không đối soát gây sai lệch tài chính.
+- Không có fallback khi core sập.
+
+### Follow-up
+- Làm thế nào xử lý giao dịch timeout với core cũ?
+- Cách thiết kế degraded mode khi core sập?
+- Làm thế nào đối soát giao dịch giữa middleware và core?`,
+  follow: [
+    'Làm thế nào xử lý giao dịch timeout với core cũ?',
+    'Cách thiết kế degraded mode khi core sập?',
+    'Làm thế nào đối soát giao dịch giữa middleware và core?'
+  ],
+  tags: ['middleware', 'ESB', 'core banking', 'timeout', 'rate limit', 'reconciliation']
+}
 );
