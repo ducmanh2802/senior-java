@@ -4182,6 +4182,8 @@ window.DATA_INDEX = {
     ["lab-incident-060","incident","Chứng chỉ kubeadm hết hạn: kubectl báo x509 expired, API server không phản hồi","senior"],
     ["lab-incident-061","incident","Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
+    ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
+    ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

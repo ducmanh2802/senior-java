@@ -1,6 +1,6 @@
 # T3397 — 2 lab code review: client gọi API đối tác có retry, Flyway migration bảng lớn
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-review.js`
 
@@ -32,3 +32,5 @@ Mỗi lab theo AGENTS.md mục 10, category `review`: người học đóng vai 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm và danh sách vấn đề đã cài.
 
 ## Notes
+File `js/data/labs-review.js` đã có sẵn 2 lab cần thiết (lab-review-002, lab-review-003) từ lần chạy trước. Task này sửa lỗi cú pháp: thay thế backtick inline code bằng `{{...}}` trong answer của cả 2 lab, sửa ký tự lạ "鉄" thành "sắt" trong Senior tip của lab-review-003. Chạy `node --check`, `build-light-index.js`, `validate.js` → OK.
+Reviewed-by: kilo (T3397R)
