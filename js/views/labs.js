@@ -73,6 +73,7 @@
       'labs.catGc': 'GC & bộ nhớ',
       'labs.catSql': 'SQL',
       'labs.catIncident': 'Sự cố production',
+      'labs.catReview': 'Code review',
       'labs.artifactLabel': 'Artifact',
       'labs.wrapLines': 'Xuống dòng',
       'labs.wrapLinesOn': 'Đang xuống dòng',
@@ -152,6 +153,7 @@
       'labs.catGc': 'GC & memory',
       'labs.catSql': 'SQL',
       'labs.catIncident': 'Production incident',
+      'labs.catReview': 'Code review',
       'labs.artifactLabel': 'Artifact',
       'labs.wrapLines': 'Wrap lines',
       'labs.wrapLinesOn': 'Wrapping on',
@@ -168,8 +170,9 @@
     gc: { label: App.t('labs.catGc'), icon: '♻️' },
     sql: { label: App.t('labs.catSql'), icon: '🗄️' },
     incident: { label: App.t('labs.catIncident'), icon: '🔥' },
+    review: { label: App.t('labs.catReview'), icon: '🔍' },   // review a pull request: the code-review round of Senior/Lead interviews
   };
-  const CAT_ORDER = ['thread', 'gc', 'sql', 'incident'];
+  const CAT_ORDER = ['thread', 'gc', 'sql', 'incident', 'review'];
   const CAT_FILTERS = [{ id: 'all', label: App.t('labs.filterAllCat') }].concat(
     CAT_ORDER.map(id => ({ id: id, label: CATS[id].icon + ' ' + CATS[id].label })));
   const LEVEL_FILTERS = [
@@ -469,7 +472,7 @@
           theoryHtml(lab.id) +
           '<div class="lab-related">' + App.ui.relatedQuestions({
             ids: App.related ? App.related(lab.id, ['question']).map(x => x.id) : [],
-            topic: ({ thread: 'concurrency', gc: 'jvm', sql: 'sql', incident: 'microservices' })[lab.category] || '',
+            topic: ({ thread: 'concurrency', gc: 'jvm', sql: 'sql', incident: 'microservices', review: 'core' })[lab.category] || '',
             tags: lab.tags,
             limit: 4,
           }) + '</div>' +

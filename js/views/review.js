@@ -29,7 +29,7 @@
       'review.loadTexts': 'Hiện nội dung câu hỏi', 'review.saveDataHint': 'Đang bật tiết kiệm dữ liệu nên nội dung câu hỏi chưa được tải.',
       'review.exercise': 'Bài tập {n}: {title}', 'review.exerciseMeta': 'Bài tập Java tự chấm', 'review.minutes': '{n} phút',
       'review.diff.easy': 'Dễ', 'review.diff.medium': 'Trung bình', 'review.diff.hard': 'Khó',
-      'review.cat.thread': 'Thread dump', 'review.cat.gc': 'GC log', 'review.cat.sql': 'SQL / EXPLAIN', 'review.cat.incident': 'Sự cố production',
+      'review.cat.thread': 'Thread dump', 'review.cat.gc': 'GC log', 'review.cat.sql': 'SQL / EXPLAIN', 'review.cat.incident': 'Sự cố production', 'review.cat.review': 'Code review',
       'review.emptyTitle': 'Hôm nay không còn gì cần ôn',
       'review.doneToday': 'Hôm nay bạn đã chấm {n} mục.',
       'review.emptyNext': 'Lần ôn tiếp theo: {date}, {n} mục.',
@@ -66,7 +66,7 @@
       'review.loadTexts': 'Show question text', 'review.saveDataHint': 'Data Saver is on, so question text was not loaded.',
       'review.exercise': 'Exercise {n}: {title}', 'review.exerciseMeta': 'Self-graded Java exercise', 'review.minutes': '{n} min',
       'review.diff.easy': 'Easy', 'review.diff.medium': 'Medium', 'review.diff.hard': 'Hard',
-      'review.cat.thread': 'Thread dump', 'review.cat.gc': 'GC log', 'review.cat.sql': 'SQL / EXPLAIN', 'review.cat.incident': 'Production incident',
+      'review.cat.thread': 'Thread dump', 'review.cat.gc': 'GC log', 'review.cat.sql': 'SQL / EXPLAIN', 'review.cat.incident': 'Production incident', 'review.cat.review': 'Code review',
       'review.emptyTitle': 'Nothing left to review today',
       'review.doneToday': 'You rated {n} items today.',
       'review.emptyNext': 'Next review: {date}, {n} items.',
@@ -90,7 +90,7 @@
   const KINDS = [['question', '📚'], ['algo', '🧠'], ['lesson', '📖'], ['lab', '🔧'], ['bug', '🐞'], ['other', '🔁']];
   const ICON = { question: '📚', algo: '🧠', lesson: '📖', exercise: '✍️', lab: '🔧', bug: '🐞' };
   const SECTION = { question: 'question', algo: 'algo', lesson: 'lesson', exercise: 'lesson', lab: 'lab', bug: 'bug' };
-  const LAB_CATS = ['thread', 'gc', 'sql', 'incident'];
+  const LAB_CATS = ['thread', 'gc', 'sql', 'incident', 'review'];
   const DIFFS = ['easy', 'medium', 'hard'];
   const plain = s => String(s == null ? '' : s).replace(/\{\{|\}\}|\*\*/g, '').replace(/\s+/g, ' ').trim();
 

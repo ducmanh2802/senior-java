@@ -154,6 +154,8 @@ const THEMES = [
   { kind: 'sd', desc: '(1) **Chấm điểm tín dụng cho khoản vay tiêu dùng**: thu thập dữ liệu, chạy luật + model, giải thích kết quả, audit, phản hồi dưới 5 giây. (2) **Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên**: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell' },
   { kind: 'quiz', topic: 'autotest', desc: 'Selenium/Playwright: locator ổn định, explicit wait vs implicit wait, Page Object Model, test API bằng RestAssured, chạy song song, flaky test, báo cáo Allure, tích hợp CI' },
   { kind: 'q', topic: 'modern', n: 3, desc: 'record cho DTO và JPA projection (vì sao không dùng record làm entity), sealed interface + switch pattern xử lý kết quả thanh toán (Java 21), SequencedCollection và các API mới Java 21 hữu ích trong code nghiệp vụ' },
+  { kind: 'lab', category: 'review', desc: '(1) **PR "Thêm cache Redis cho trang sản phẩm"**: @Cacheable trên method private / self-invocation, key thiếu tham số locale nên trả nhầm ngôn ngữ, cache entity JPA lazy (LazyInitializationException khi đọc từ cache), không TTL, không evict khi cập nhật giá, Jackson serialize vòng lặp. (2) **PR "Job đối soát cuối ngày bằng @Scheduled"**: chạy trên cả 3 pod (không ShedLock), findAll() 2 triệu dòng vào heap, transaction bao cả job 40 phút, so sánh BigDecimal bằng equals, LocalDateTime.now() không theo múi giờ Asia/Ho_Chi_Minh, nuốt exception chỉ log.info' },
+  { kind: 'lab', category: 'review', desc: '(1) **PR "Consumer Kafka xử lý sự kiện thanh toán"**: enable.auto.commit=true rồi xử lý async nên mất message khi crash, không idempotent khi redeliver, gọi REST đồng bộ trong listener 2s/msg vượt max.poll.interval.ms, catch Exception rồi bỏ qua không DLT, log in cả số thẻ (PII). (2) **PR "API tìm kiếm khách hàng cho back-office"**: SQL nối chuỗi từ tham số sort (SQL injection), N+1 khi map sang DTO, trả entity có passwordHash ra JSON, không phân trang (Pageable) trả 300k dòng, @PreAuthorize thiếu nên nhân viên chi nhánh xem được khách chi nhánh khác' },
 ];
 
 function readState() { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return { next: 0, round: 0 }; } }
@@ -220,6 +222,14 @@ Nội dung: ${t.desc}.${again}
 
 Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng "### Liên hệ phỏng vấn"), 1–2 bài tập **Java thuần** tự chấm (chỉ JDK chuẩn, Java 17, không class public ngoài Main), tests ≥ 3 case deterministic, reference pass 100%, starter biên dịch được và không pass hết; 2–4 câu check; related là id câu hỏi có thật.`;
     extra = ' `node scripts/test-lessons.js` (reference pass hết, starter biên dịch được và không pass hết).';
+  } else if (t.kind === 'lab' && t.category === 'review') {
+    file = LAB_NEW_FILE(t.category); slug = 'auto-labs-review';
+    title = `2 lab code review (PR) vào ${file}`;
+    body = `Đọc AGENTS.md mục 10 (Debug lab), **đọc kỹ bài mẫu \`lab-review-001\`** và HẾT các lab trong \`js/data/${file}\` để không trùng tình huống. id \`lab-review-NNN\` nối tiếp số lớn nhất. Thêm **2 lab** (category \`review\`): người học đóng vai Senior review một pull request.
+
+${t.desc}.${again}
+
+Artifacts: 1 file \`PR-<số>.md\` (lang text: mô tả PR, tác giả, bối cảnh tải/SLA) + 2–3 file code Java/SQL/YAML **đang có lỗi** (lang java/sql/yaml, 40–120 dòng, đánh dấu \`// line N\` ở các dòng quan trọng để người học trích dẫn). Cài **6–9 vấn đề thật** trộn mức độ: ≥ 2 blocker (sai tiền/dữ liệu, bảo mật, concurrency, transaction), vài major (hiệu năng, resilience), vài minor (validate, đặt tên); code phải biên dịch được về mặt cú pháp, đúng API Spring Boot 3.x / Java 17–21. \`answer\` có: **Tóm tắt:** / ### Các vấn đề theo mức độ (bảng Mức | Dòng | Vấn đề | Hậu quả) / ### Bản sửa đề xuất (~~~java ≤ 30 dòng) / ### Test cần thêm trước khi approve / ### Cách viết comment review / kết bằng > Senior tip:. rubric 5–7 ý (mỗi blocker 1 ý); hints ≥ 2 tăng dần.`;
   } else if (t.kind === 'lab') {
     file = LAB_NEW_FILE(t.category); slug = 'auto-labs-' + t.category;
     title = `2 debug lab (${t.category}) vào ${file}`;

@@ -44,7 +44,7 @@
       exams: ['exams.js'],                                    // exam registry (#/exam)
       algos: ['algo.js'],
       companies: ['companies.js'],
-      labs: ['labs-thread.js', 'labs-gc.js', 'labs-sql.js', 'labs-sql-2.js', 'labs-incident.js'],
+      labs: ['labs-thread.js', 'labs-gc.js', 'labs-sql.js', 'labs-sql-2.js', 'labs-incident.js', 'labs-review.js'],
       lessons: ['lessons-collections.js', 'lessons-core.js', 'lessons-modern.js', 'lessons-concurrency.js',
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',

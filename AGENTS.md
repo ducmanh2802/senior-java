@@ -262,7 +262,7 @@ Mỗi bài cho người học dữ liệu thật (dump, log, plan…). Người 
 ```js
 {
   id: 'lab-thread-001',              // lab-<category>-NNN
-  category: 'thread',                // 'thread' | 'gc' | 'sql' | 'incident' (khớp với id và file)
+  category: 'thread',                // 'thread' | 'gc' | 'sql' | 'incident' | 'review' (khớp với id và file; review = code review một PR, mẫu lab-review-001)
   title: 'API treo sau giờ cao điểm',
   level: 'senior',                   // mid | senior | lead
   scenario: `markup: bối cảnh hệ thống, triệu chứng, số liệu (người học đọc trước)`,

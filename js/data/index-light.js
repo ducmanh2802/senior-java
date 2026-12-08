@@ -4164,6 +4164,7 @@ window.DATA_INDEX = {
     ["lab-incident-059","incident","etcd quorum loss: 2/3 node mất, etcdctl endpoint status/health, restore từ snapshot về 1-member cluster rồi re-add node","senior"],
     ["lab-incident-060","incident","Chứng chỉ kubeadm hết hạn: kubectl báo x509 expired, API server không phản hồi","senior"],
     ["lab-incident-061","incident","Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc","senior"],
+    ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

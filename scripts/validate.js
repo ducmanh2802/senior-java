@@ -220,13 +220,14 @@ for (const z of sandbox.window.ALGOS || []) {
 }
 
 // ---- debug labs ----
-const LAB_CATS = new Set(['thread', 'gc', 'sql', 'incident']);
+// review = code review of a pull request (labs-review.js, 2026-12-08): artifacts are the PR description + Java code
+const LAB_CATS = new Set(['thread', 'gc', 'sql', 'incident', 'review']);
 const seenLab = new Set();
 for (const z of sandbox.window.LABS || []) {
   const f = z.__file || 'labs', id = z.id || '(no id)';
-  if (!/^lab-(thread|gc|sql|incident)-\d{3}$/.test(z.id || '') || seenLab.has(z.id)) err(f, `lab id thiếu/trùng/sai dạng lab-<category>-NNN: ${id}`);
+  if (!/^lab-(thread|gc|sql|incident|review)-\d{3}$/.test(z.id || '') || seenLab.has(z.id)) err(f, `lab id thiếu/trùng/sai dạng lab-<category>-NNN: ${id}`);
   seenLab.add(z.id);
-  if (!LAB_CATS.has(z.category) || !String(z.id).startsWith('lab-' + z.category + '-')) err(f, `${id}: category phải khớp id (thread|gc|sql|incident)`);
+  if (!LAB_CATS.has(z.category) || !String(z.id).startsWith('lab-' + z.category + '-')) err(f, `${id}: category phải khớp id (thread|gc|sql|incident|review)`);
   // a split category (MANIFEST.labSplit) keeps each id range in its own file: #/labs/<id> loads only labFile(id)
   const wantFile = MANIFEST.labFile ? MANIFEST.labFile(z.id) : null;
   if (wantFile && z.__file && path.basename(z.__file) !== wantFile) err(f, `${id}: lab này phải nằm trong js/data/${wantFile} (xem labSplit trong js/core/data-manifest.js), không phải ${path.basename(z.__file)}`);
