@@ -1,6 +1,6 @@
 # T3406 — 4 câu nền tảng mức mid (security) vào q-security.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-security.js`
 
@@ -40,3 +40,6 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+Added: security-122, security-123, security-124, security-125 (4 mid questions). node --check OK. build-light-index blocked by pre-existing syntax error in q-spring-data.js (not owned).
+Reviewed-by: kilo (T3406R)

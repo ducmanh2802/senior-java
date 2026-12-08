@@ -10176,4 +10176,183 @@ Một app phát hành token đặt lại mật khẩu bằng {{Long.toHexString(
   ],
   tags: ['SecureRandom', 'Random', 'Token', 'OTP', 'Entropy', 'CSPRNG']
 },
+{
+  id: 'security-122',
+  topic: 'security',
+  level: 'mid',
+  q: 'Vì sao lưu mật khẩu bằng BCrypt chứ không MD5/SHA-256 hay AES? Hash và mã hoá khác nhau thế nào?',
+  a: `**Tóm tắt:** **Hash** là hàm một chiều, không thể đảo ngược; **mã hoá** là hai chiều, có thể giải mã nếu có key. Mật khẩu phải **hash** với **salt** và hàm **chậm** (bcrypt/Argon2) để brute-force tốn kém. MD5/SHA-256 quá nhanh, AES có thể giải mã nếu key lộ.
+
+### 1. Hash vs mã hoá
+- Hash: f(password) -> digest; không có inverse. Dùng để kiểm tra.
+- Mã hoá: E(password,key) -> ciphertext; D(ciphertext,key) -> password. Dùng khi cần lấy lại plaintext.
+
+### 2. Vì sao MD5/SHA-256 không dùng cho mật khẩu
+- MD5/SHA-256 được thiết kế nhanh -> GPU hash hàng tỷ/giây -> brute-force dễ. Không salt mặc định -> rainbow table.
+- bcrypt/Argon2 có cost factor và salt ngẫu nhiên mỗi user.
+
+### 3. Vì sao không dùng AES
+- AES có thể giải mã nếu key bị lộ -> toàn bộ mật khẩu lộ. Hash không thể đảo ngược.
+
+### 4. Ví dụ Java (Spring)
+~~~java
+@Bean
+PasswordEncoder passwordEncoder() {
+    return new BCryptPasswordEncoder(12); // cost 12
+}
+~~~
+
+### 5. Lỗi người mới hay mắc
+- Dùng MD5/SHA-1 vì nhanh -> brute force.
+- Dùng AES để giải mã khi cần -> key lộ = lộ pass.
+- Không salt -> rainbow table.
+
+### Ví dụ đời thực
+Một app lưu mật khẩu bằng MD5 không salt. Pentest dump DB, crack 90% mật khẩu trong vài giờ bằng rainbow table. Xử lý: migrate sang bcrypt cost 12, ép user đổi mật khẩu. Kết quả: brute-force không khả thi.
+
+### Trả lời mẫu khi phỏng vấn
+"Em phân biệt hash và mã hoá: hash một chiều dùng để kiểm tra, mã hoá hai chiều dùng khi cần lấy lại. Mật khẩu phải hash vì không ai cần biết mật khẩu gốc. Em dùng bcrypt/Argon2 vì có salt và cost làm brute-force chậm. MD5/SHA-256 quá nhanh, AES có thể giải mã nếu key lộ. Em không bao giờ lưu mật khẩu plaintext hay AES."
+
+> Senior tip: Nâng lên mức senior: chọn Argon2id (memory-hard) khi có RAM; bcrypt cost đo trên máy thật; migrate hash cũ bằng re-hash khi user login.`,
+  follow: [
+    'bcrypt cost factor là gì, chọn giá trị bao nhiêu?',
+    'Argon2id khác bcrypt ở điểm nào?',
+    'Làm sao migrate từ MD5 sang bcrypt an toàn?'
+  ],
+  tags: ['Hash', 'bcrypt', 'MD5', 'SHA-256', 'AES', 'Password']
+},
+{
+  id: 'security-123',
+  topic: 'security',
+  level: 'mid',
+  q: 'Session cookie vs JWT: lưu ở đâu, hết hạn và đăng xuất thế nào? Khi nào chọn cái nào?',
+  a: `**Tóm tắt:** **Session cookie**: server lưu state (session ID trong cookie HttpOnly), dễ revoke/logout, phù hợp web truyền thống. **JWT**: stateless, token tự chứa claims, khó revoke, phù hợp API/microservices. Lưu JWT ở HttpOnly cookie (không localStorage) để tránh XSS. Logout: session xoá server-side; JWT cần blacklist/short exp + refresh.
+
+### 1. Session cookie
+- Server tạo session, lưu server-side (Redis/DB), gửi cookie JSESSIONID. Mỗi request browser tự gửi cookie.
+- Hết hạn: server-side timeout. Đăng xuất: xoá session server-side.
+
+### 2. JWT
+- Token tự chứa user info + exp. Server không lưu state. Revoke khó -> dùng short-lived access token + refresh token.
+
+### 3. Lưu ở đâu
+- Cookie: HttpOnly, Secure, SameSite. JWT: nên lưu HttpOnly cookie (không localStorage vì XSS).
+
+### 4. Ví dụ Java (Spring)
+~~~java
+// Session: mặc định Spring Security dùng HttpSession
+// JWT: oauth2ResourceServer jwt
+~~~
+
+### 5. Lỗi người mới hay mắc
+- Lưu JWT ở localStorage -> XSS lấy cắp.
+- JWT không có exp -> vĩnh viễn.
+- Tắt CSRF khi dùng cookie session.
+
+### Ví dụ đời thực
+SPA lưu JWT ở localStorage. XSS lấy token -> chiếm tài khoản. Xử lý: chuyển sang HttpOnly cookie + CSRF token. Kết quả: token không đọc được từ JS.
+
+### Trả lời mẫu khi phỏng vấn
+"Em chọn session cookie cho web truyền thống vì dễ revoke và logout; JWT cho API/microservices vì stateless. Em luôn lưu JWT ở HttpOnly cookie, không localStorage. Với JWT em dùng short-lived access token + refresh token để revoke được. Em cân nhắc trade-off: session dễ quản lý nhưng cần shared store; JWT scale tốt nhưng revoke khó."
+
+> Senior tip: Nâng lên mức senior: BFF pattern, refresh token rotation, token binding, mTLS.`,
+  follow: [
+    'JWT lưu ở localStorage có vấn đề gì?',
+    'Làm sao revoke JWT đã phát hành?',
+    'Refresh token rotation là gì?'
+  ],
+  tags: ['Session', 'JWT', 'Cookie', 'Logout', 'XSS']
+},
+{
+  id: 'security-124',
+  topic: 'security',
+  level: 'mid',
+  q: 'SQL injection: ví dụ câu lệnh bị chèn và vì sao PreparedStatement chặn được? Khi nào vẫn nguy hiểm?',
+  a: `**Tóm tắt:** SQL injection xảy ra khi input người dùng được nối chuỗi vào SQL, cho phép thay đổi ý nghĩa câu lệnh. PreparedStatement tách code và data: SQL có chỗ trống ?, input chỉ là giá trị -> không thể chèn SQL. Vẫn nguy hiểm khi: ORDER BY động, tên bảng/cột động, LIKE với wildcard, stored procedure nối chuỗi.
+
+### 1. Ví dụ bị chèn
+~~~java
+// NGUY HIỂM: nối chuỗi
+String sql = "SELECT * FROM users WHERE username = '" + userInput + "'";
+// userInput = ' OR '1'='1 -> lấy tất cả user
+~~~
+
+### 2. Vì sao PreparedStatement chặn
+~~~java
+PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE username = ?");
+ps.setString(1, userInput); // input chỉ là giá trị, không parse SQL
+~~~
+- DB parse SQL trước, bind param sau -> input không ảnh hưởng cấu trúc.
+
+### 3. Khi nào vẫn nguy hiểm
+- ORDER BY column dynamic -> phải whitelist cột.
+- LIKE wildcard + userInput -> escape wildcard.
+- Tên bảng/cột từ input -> whitelist.
+
+### 4. Lỗi người mới hay mắc
+- Dùng PreparedStatement nhưng vẫn nối chuỗi ORDER BY.
+- Tưởng PreparedStatement bảo vệ mọi thứ.
+
+### Ví dụ đời thực
+App dùng PreparedStatement cho WHERE nhưng nối chuỗi ORDER BY. Attacker gửi sort param injection. Xử lý: whitelist cột sort. Kết quả: an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+"Em giải thích SQL injection là attacker chèn SQL qua input nối chuỗi. PreparedStatement chặn bằng cách tách code và data: SQL parse trước, bind param sau. Nhưng em vẫn cẩn thận với ORDER BY, LIKE, tên bảng động vì PreparedStatement không bảo vệ những chỗ đó, phải whitelist."
+
+> Senior tip: Nâng lên mức senior: parameterized query + whitelist + SAST + least privilege DB account.`,
+  follow: [
+    'PreparedStatement có bảo vệ ORDER BY không?',
+    'Stored procedure có bị SQL injection không?',
+    'Cách test SQL injection tự động?'
+  ],
+  tags: ['SQL Injection', 'PreparedStatement', 'Parameterized Query']
+},
+{
+  id: 'security-125',
+  topic: 'security',
+  level: 'mid',
+  q: 'HTTPS/TLS làm gì trong 3 bước đơn giản? Bắt tay, chứng chỉ, khoá phiên là gì?',
+  a: `**Tóm tắt:** TLS (Transport Layer Security) mã hoá dữ liệu giữa client và server qua 3 ý: (1) bắt tay (handshake): thoả thuận thuật toán và sinh khoá phiên; (2) chứng chỉ (certificate): server chứng minh danh tính qua CA; (3) khoá phiên (session key): mã hoá dữ liệu thực tế bằng khoá đối xứng nhanh. Kết quả: chống nghe lén và giả mạo.
+
+### 1. Giải thích thuật ngữ
+- TLS: giao thức mã hoá tầng transport (HTTPS = HTTP + TLS).
+- Handshake: quá trình client-server thoả thuận.
+- Certificate: chứng chỉ X.509 do CA cấp, chứa public key server.
+- Session key: khoá đối xứng dùng mã hoá dữ liệu.
+
+### 2. 3 bước đơn giản
+1. Client hello: gửi supported ciphers.
+2. Server hello + certificate: gửi cert, client verify CA.
+3. Key exchange: sinh session key.
+4. Sau đó dữ liệu mã hoá bằng session key (AES-GCM).
+
+### 3. Vì sao chứng chỉ quan trọng
+- Chứng minh server là chủ domain. Không verify -> MITM giả mạo.
+
+### 4. Ví dụ Java (Spring Boot)
+~~~properties
+server.ssl.enabled=true
+server.ssl.certificate=classpath:cert.pem
+server.ssl.private-key=classpath:key.pem
+~~~
+
+### 5. Lỗi người mới hay mắc
+- Tắt verify certificate (trust all) -> MITM.
+- Dùng TLS cũ (1.0/1.1) -> yếu.
+- Mixed content (HTTP trong HTTPS page) -> browser block.
+
+### Ví dụ đời thực
+App gọi API nội bộ tắt verify cert cho dễ test rồi deploy production. Attacker MITM lấy dữ liệu. Xử lý: bật verify, dùng CA nội bộ. Kết quả: an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+"Em giải thích TLS qua 3 bước: handshake thoả thuận thuật toán, chứng chỉ chứng minh danh tính server qua CA, và session key mã hoá dữ liệu thực tế. HTTPS = HTTP + TLS. Em luôn verify certificate, dùng TLS 1.2/1.3, tránh mixed content."
+
+> Senior tip: Nâng lên mức senior: mTLS, certificate pinning, OCSP, HSTS, TLS termination at load balancer.`,
+  follow: [
+    'TLS handshake chi tiết (ClientHello/ServerHello) là gì?',
+    'Certificate chain và CA hoạt động thế nào?',
+    'mTLS là gì và khi nào dùng?'
+  ],
+  tags: ['TLS', 'HTTPS', 'Certificate', 'Handshake', 'mTLS']
+},
 );
