@@ -3615,10 +3615,10 @@ class Order {
 }
 ~~~`,
   options: [
-    'N+1 do @OneToMany mặc định EAGER, nên Hibernate load toàn bộ items ngay khi lấy order',
-    'Do thiếu index trên cột order_id của order_item, chỉ cần thêm index là hết N+1',
-    'Do OSIV: tắt spring.jpa.open-in-view là số câu SELECT giảm ngay',
-    'N+1 select: do bên @OneToMany mặc định là LAZY, nên mỗi order phải chạy thêm một câu SELECT để nạp items; sửa bằng JOIN FETCH, @EntityGraph hoặc @BatchSize'
+    'N+1 do @OneToMany mặc định EAGER, Hibernate nạp toàn bộ items ngay trong câu SELECT đầu tiên cho order',
+    'Thiếu index trên cột order_id của bảng order_item là nguyên nhân; chỉ cần thêm index là N+1 biến mất hoàn toàn',
+    'Tắt spring.jpa.open-in-view (OSIV) sẽ làm giảm số câu SELECT ngay lập tức mà không cần sửa code',
+    'N+1 select: @OneToMany mặc định LAZY, mỗi order chạy thêm một SELECT nạp items; sửa bằng JOIN FETCH, @EntityGraph hoặc @BatchSize'
   ],
   answer: 3,
   explain: `**Đáp án đúng: N+1 select do @OneToMany mặc định LAZY, sửa bằng JOIN FETCH, @EntityGraph hoặc @BatchSize.**
@@ -3630,9 +3630,9 @@ class Order {
 - Ba cách sửa: {{join fetch o.items}} (một câu SQL), {{@EntityGraph}} (khai báo đồ thị tải kèm), hoặc {{@BatchSize}} (gom nhiều id vào một câu SELECT ... WHERE order_id IN (...)).
 
 ### Vì sao các phương án còn lại sai
-- **EAGER**: nếu EAGER thì đã load items ngay trong câu đầu, không có N+1 kiểu này (nhưng EAGER trên JPQL cũng gây N+1 khi Hibernate phải load bù từng order — xem câu qz-jpa-009).
+- **EAGER mặc định**: nếu EAGER thì đã load items ngay trong câu đầu, không có N+1 kiểu này (nhưng EAGER trên JPQL cũng gây N+1 khi Hibernate phải load bù từng order — xem câu qz-jpa-009).
 - **Thiếu index**: index làm **một** câu SELECT nhanh hơn, không làm giảm **số** câu. Vẫn 201 lần đi lại mạng.
-- **OSIV**: tắt OSIV làm session đóng sớm; khi template gọi getItems() sẽ ném LazyInitializationException, tức là vẫn N+1 nếu bạn load lười từng order trong service. OSIV không phải nguyên nhân.
+- **Tắt OSIV**: tắt OSIV làm session đóng sớm; khi template gọi getItems() sẽ ném LazyInitializationException, tức là vẫn N+1 nếu bạn load lười từng order trong service. OSIV không phải nguyên nhân gốc.
 
 ### Cách đo
 ~~~text
@@ -3712,10 +3712,10 @@ o.setStatus(OrderStatus.PAID);                    // KHÔNG gọi save
 ~~~
 Điều gì xảy ra khi commit?`,
   options: [
-    'Không có gì: thiếu orderRepo.save(o) nên thay đổi không được lưu',
+    'Không có gì xảy ra: thiếu orderRepo.save(o) nên thay đổi không được lưu xuống cơ sở dữ liệu',
     'Một câu UPDATE chạy lúc commit (dirty checking), vì flush mode mặc định là AUTO và UPDATE chỉ gồm các cột thực sự đổi',
-    'Một câu UPDATE chạy ngay tại dòng setStatus',
-    'Ném TransactionRequiredException vì không gọi save'
+    'Một câu UPDATE chạy ngay tại dòng setStatus, không chờ tới lúc commit',
+    'Ném TransactionRequiredException vì không gọi save để xác nhận thay đổi'
   ],
   answer: 1,
   explain: `**Đáp án đúng: một câu UPDATE lúc commit, do dirty checking; flush mode mặc định AUTO và chỉ cột đổi mới nằm trong câu UPDATE.**
@@ -3739,9 +3739,9 @@ o.setStatus(OrderStatus.PAID);                    // KHÔNG gọi save
   topic: 'jpa', level: 'senior',
   q: `Service (không có @Transactional) gọi repo.findById(id) trả về Order, rồi ở controller gọi order.getItems().count() để tính số sản phẩm. Exception nào xuất hiện?`,
   options: [
-    'Ném TransactionRequiredException ngay tại findById',
-    'Ném EntityNotFoundException vì items chưa được load',
-    'Không có exception nào, vì mọi quan hệ đều được load kèm trong cùng câu SELECT',
+    'Ném TransactionRequiredException ngay tại findById vì thiếu annotation @Transactional trên service',
+    'Ném EntityNotFoundException vì items chưa được load từ cơ sở dữ liệu',
+    'Không có exception nào, vì mọi quan hệ đều được load kèm trong cùng một câu SELECT mặc định',
     'Ném LazyInitializationException khi controller truy cập items, vì transaction đã kết thúc và session đóng khi repo.findById trả về; sửa bằng cách load items trong service đang mở transaction'
   ],
   answer: 3,
@@ -3771,8 +3771,8 @@ aRepo.save(a);                     bRepo.save(b);
 ~~~
 Kết quả của T2 là gì?`,
   options: [
-    'T2 bị chặn (block) cho tới khi T1 commit rồi mới đọc được bản ghi mới nhất',
-    'T2 ném StaleObjectStateException ngay khi gọi save vì version trong bộ nhớ đã cũ',
+    'T2 bị chặn (block) cho tới khi T1 commit xong rồi mới đọc được bản ghi mới nhất từ cơ sở dữ liệu',
+    'T2 ném StaleObjectStateException ngay khi gọi save vì version trong bộ nhớ đã cũ so với database',
     'T2 nhận OptimisticLockException (thường được Spring bọc thành ObjectOptimisticLockingFailureException): câu UPDATE kèm WHERE version = 7 không khớp vì version đã là 8',
     'T2 commit thành công và ghi đè balance của T1, vì Hibernate không so sánh version khi save'
   ],
@@ -3879,9 +3879,9 @@ public void addItem(OrderItem item) {
 Trong một transaction, code tạo order mới, gọi addItem(item) rồi orderRepo.save(order) và commit. Cột order_item.order_id nhận giá trị nào?`,
   options: [
     'NULL (hoặc lỗi constraint nếu cột NOT NULL), vì phía sở hữu quan hệ là OrderItem.order và nó không được gán',
-    'id của order, vì cascade ALL đã cập nhật khoá ngoại giúp',
-    'Item không được lưu, vì cascade chỉ áp dụng khi gọi itemRepo.save(item)',
-    'id của order, vì Hibernate tự đồng bộ hai phía của quan hệ hai chiều'
+    'id của order, vì cascade ALL đã tự động cập nhật khoá ngoại giúp khi persist order',
+    'Item không được lưu, vì cascade chỉ áp dụng khi gọi itemRepo.save(item) thay vì orderRepo.save(order)',
+    'id của order, vì Hibernate tự động đồng bộ hai phía của quan hệ hai chiều khi flush'
   ],
   answer: 0,
   explain: `**Đáp án đúng: order_id = NULL (hoặc vi phạm NOT NULL), vì owning side là OrderItem.order không được gán.**
@@ -3893,7 +3893,7 @@ Trong một transaction, code tạo order mới, gọi addItem(item) rồi order
 - Cách đúng là helper đồng bộ hai phía: {{items.add(item); item.setOrder(this);}}.
 
 ### Vì sao các phương án còn lại sai
-- **Tự đồng bộ**: Hibernate không tự làm (trừ khi bật bytecode enhancement với association management, ít dùng).
+- **Tự động đồng bộ**: Hibernate không tự làm (trừ khi bật bytecode enhancement với association management, ít dùng).
 - **Cascade cập nhật khoá ngoại**: cascade chỉ lan toả thao tác persist/remove, không ghi cột.
 - **Item không được lưu**: cascade ALL từ order vẫn persist item; chỉ cột order_id sai.
 
