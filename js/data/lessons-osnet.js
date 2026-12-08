@@ -1193,4 +1193,170 @@ class FakeClock {
   related: ['osnet-002'],
   tags: ['ephemeral port', 'TIME_WAIT', 'port exhaustion', 'tcp_tw_reuse', 'keep-alive', 'SO_REUSEADDR', 'BindException']
 }
+
+,
+{
+  id: 'lesson-osnet-004',
+  track: 'osnet', order: 4,
+  title: 'Connection pool nhìn từ Java: mượn, trả, timeout và kết nối hỏng',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích vì sao tạo kết nối TCP/DB mỗi request là đắt và pool giải quyết thế nào',
+    'Mô phỏng một pool có giới hạn, timeout khi mượn và trả kết nối hỏng',
+    'Biết các thông số HikariCP hay bị hỏi: maximumPoolSize, connectionTimeout, maxLifetime, leakDetectionThreshold'
+  ],
+  body: `**Tóm tắt:** Connection pool là một kho kết nối được tạo trước và tái sử dụng; mượn kết nối tốn microsecond thay vì millisecond, còn khi hết slot thì thread chờ có timeout thay vì tạo thêm kết nối.
+
+### Vì sao cần pool
+Tạo một kết nối TCP tới DB gồm: DNS/lookup, TCP handshake (1 RTT), TLS (1-2 RTT), rồi DB authentication và cấp session. Tổng thường **5-30 ms**. Nếu mỗi request đều tạo mới, 1000 RPS sẽ tạo 1000 connection/s → DB kẹt ở bước authentication và OS cạn ephemeral port. Pool giữ sẵn N kết nối đã handshake, request chỉ mượn (microsecond) rồi trả.
+
+### Pool hoạt động như thế nào
+~~~flow
+title: Mượn và trả kết nối
+dir: TB
+req[Request đến] -> borrow[mượn connection từ pool]
+borrow -> avail{Có slot rảnh?}
+avail -> use[Sử dụng connection]: có
+avail -> wait[Chờ tối đa connectionTimeout]: không
+wait -> to{Hết timeout?}
+to -> err[Ném SQLException: connection timeout]: có
+to -> borrow: chưa, có slot trả về
+use -> ok{Query OK?}
+ok -> ret[Trả connection về pool]: có
+ok -> bad[Đánh dấu connection hỏng, loại bỏ]: không
+bad -> create[Tạo connection mới bù slot]
+ret -> reuse[Connection sẵn sàng cho request sau]
+create -> reuse
+~~~
+
+### Các thông số HikariCP hay bị hỏi
+| Tình huống | Ý nghĩa | Giá trị gợi ý |
+|---|---|---|
+| maximumPoolSize | Số connection tối đa | (core_count × 2) + spindle_count; thường 10-20 |
+| connectionTimeout | Thời gian chờ mượn tối đa | 30000 ms (30s) |
+| maxLifetime | Tuổi thọ tối đa của một connection | phải nhỏ hơn timeout của firewall/DB (thường 30 phút) |
+| idleTimeout | Thời gian idle trước khi đóng | 600000 ms |
+| leakDetectionThreshold | Cảnh báo nếu connection không trả về | 60000 ms, chỉ nên bật dev/staging |
+
+> Nếu maxLifetime lớn hơn timeout của firewall giữa app và DB, firewall sẽ âm thầm đóng connection → app dùng connection "ma" → lỗi "Connection is closed" ngẫu nhiên.
+
+### Lỗi hay gặp
+- **Connection leak**: mượn nhưng không trả (quên close trong finally/try-with-resources). Pool cạn → mọi request timeout. Bật leakDetectionThreshold để log stack trace nơi mượn.
+- **Pool quá lớn**: 100 connection tới DB nhưng DB chỉ xử lý 20 query đồng thời → tranh chấp lock, context switch, chậm hơn pool nhỏ.
+- **Pool quá nhỏ**: queue dài, latency tăng, timeout.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Pool size nên là bao nhiêu?", "Làm sao phát hiện connection leak?", "maxLifetime đặt thế nào?". Trả lời theo bảng trên và công thức (core × 2 + spindle). Trong production, đặt maximumPoolSize theo công thức và giám sát connections_pending.`,
+  exercises: [
+    {
+      title: 'Mô phỏng connection pool có giới hạn',
+      prompt: 'Viết ConnectionPool với sức chứa capacity. borrow() trả về một connection (đại diện bằng int id) nếu còn slot; nếu hết slot thì chờ tối đa timeoutMs rồi ném TimeoutException nếu vẫn không có. release(id, broken) trả connection về pool; nếu broken=true thì loại bỏ và tạo mới slot. Dùng wait/notify hoặc BlockingQueue.',
+      starter: 'import java.util.concurrent.*;\n\nclass ConnectionPool {\n    private final int capacity;\n    private final long timeoutMs;\n    // TODO\n\n    ConnectionPool(int capacity, long timeoutMs) {\n        this.capacity = capacity;\n        this.timeoutMs = timeoutMs;\n    }\n\n    int borrow() throws InterruptedException, TimeoutException {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    void release(int id, boolean broken) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int size() { throw new UnsupportedOperationException("TODO"); }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }\n    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }\n    public static void main(String[] args) throws Exception {\n        check("borrow up to capacity", () -> {\n            ConnectionPool p = new ConnectionPool(2, 1000);\n            int a, b; try { a = p.borrow(); b = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            eq(2, p.size());\n            p.release(a, false); p.release(b, false);\n        });\n        check("timeout when exhausted", () -> {\n            ConnectionPool p = new ConnectionPool(1, 50);\n            int a; try { a = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            long t = System.currentTimeMillis();\n            try { p.borrow(); throw new AssertionError("expected timeout"); } catch (InterruptedException ignored) { }\n            catch (TimeoutException e) { /* ok */ }\n            long dt = System.currentTimeMillis() - t;\n            if (dt < 40) throw new AssertionError("did not wait: " + dt);\n            p.release(a, false);\n        });\n        check("broken connection replaced", () -> {\n            ConnectionPool p = new ConnectionPool(1, 1000);\n            int a; try { a = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            p.release(a, true);\n            int b; try { b = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            if (b == a) throw new AssertionError("should be a new slot");\n            p.release(b, false);\n        });\n        check("release unblocks waiter", () -> {\n            ConnectionPool p = new ConnectionPool(1, 1000);\n            int a; try { a = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            Thread t = new Thread(() -> { try { Thread.sleep(50); p.release(a, false); } catch (Exception e) {} });\n            t.start();\n            int b; try { b = p.borrow(); } catch (Exception e) { throw new RuntimeException(e); }\n            eq(1, p.size());\n            p.release(b, false);\n            try { t.join(); } catch (InterruptedException ignored) { }\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.concurrent.*;\n\nclass ConnectionPool {\n    private final int capacity;\n    private final long timeoutMs;\n    private final BlockingQueue<Integer> free = new LinkedBlockingQueue<>();\n    private int nextId = 0;\n\n    ConnectionPool(int capacity, long timeoutMs) {\n        this.capacity = capacity;\n        this.timeoutMs = timeoutMs;\n        for (int i = 0; i < capacity; i++) free.offer(nextId++);\n    }\n\n    int borrow() throws InterruptedException, TimeoutException {\n        Integer id = free.poll(timeoutMs, TimeUnit.MILLISECONDS);\n        if (id == null) throw new TimeoutException("connection timeout");\n        return id;\n    }\n\n    void release(int id, boolean broken) {\n        if (broken) {\n            free.offer(nextId++);\n        } else {\n            free.offer(id);\n        }\n    }\n\n    int size() { return capacity; }\n}',
+      hints: [
+        'Dùng BlockingQueue<Integer> làm kho slot; khởi tạo capacity slot.',
+        'borrow: free.poll(timeout, MILLISECONDS); null nghĩa là timeout.'
+      ],
+      explain: 'Dùng BlockingQueue.poll(timeout) vừa chờ vừa trả null khi hết thời gian, đơn giản và thread-safe. Khi connection hỏng, không trả id cũ mà tạo id mới bù slot (mô phỏng tạo connection mới). Trong code thật HikariCP còn test connection trước khi trả (connectionTestQuery) và theo dõi leak bằng stack trace.'
+    }
+  ],
+  check: [
+    {
+      q: 'Pool size tối ưu thường theo công thức nào (PostgreSQL/HikariCP)?',
+      options: ['Số user đồng thời', 'core_count × 2 + spindle_count', 'RAM / 100MB', 'Luôn là 100'],
+      answer: 1,
+      explain: 'Công thức của HikariCP: (core_count × 2) + spindle_count (spindle = số ổ đĩa). Pool quá lớn gây tranh chấp lock ở DB, pool nhỏ thì queue dài. Số user đồng thời không liên quan trực tiếp.'
+    },
+    {
+      q: 'maxLifetime nên đặt thế nào so với timeout của firewall/DB?',
+      options: ['Lớn hơn timeout firewall để connection sống lâu', 'Nhỏ hơn timeout firewall ít nhất vài phút', 'Bằng connectionTimeout', 'Không cần đặt'],
+      answer: 1,
+      explain: 'Nếu maxLifetime lớn hơn timeout âm thầm của firewall/DB, connection sẽ bị đóng giữa chừng → lỗi "Connection is closed". Đặt maxLifetime nhỏ hơn timeout firewall vài phút để pool tự thay connection trước.'
+    }
+  ],
+  related: ['osnet-002'],
+  tags: ['connection pool', 'HikariCP', 'timeout', 'leak']
+},
+{
+  id: 'lesson-osnet-005',
+  track: 'osnet', order: 5,
+  title: 'I/O multiplexing: event loop phục vụ nhiều kết nối không chặn',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu vì sao thread-per-connection không scale và I/O multiplexing giải quyết thế nào',
+    'Mô phỏng một event loop phục vụ nhiều kết nối bằng hàng đợi sự kiện',
+    'So sánh thread-per-connection và event loop về số thread và throughput'
+  ],
+  body: `**Tóm tắt:** I/O multiplexing dùng một (hoặc vài) thread để theo dõi nhiều socket và chỉ xử lý socket khi có dữ liệu sẵn sàng; thay vì mỗi kết nối một thread, event loop xử lý hàng nghìn kết nối với ít thread, tiết kiệm bộ nhớ và context switch.
+
+### Thread-per-connection: vì sao không scale
+Mô hình cổ điển: mỗi client connection → một thread. 10.000 kết nối = 10.000 thread. Mỗi thread tốn ~1MB stack (mặc định JVM), tổng ~10GB RAM chỉ cho stack, chưa kể context switch giữa 10.000 thread làm CPU bận rộn. Khi kết nối idle (chờ client gửi data), thread vẫn bị block ở read() và không làm gì.
+
+### I/O multiplexing: ý tưởng
+OS cung cấp select/poll/epoll (Linux) / kqueue (BSD) / IOCP (Windows): một lời gọi duy nhất trả về tập socket có dữ liệu sẵn sàng. Application chỉ xử lý những socket đó, không block ở socket idle.
+
+~~~flow
+title: Event loop với epoll
+dir: TB
+start[Event loop start] -> wait[epoll_wait: chờ socket sẵn sàng]
+wait -> ready{Có socket sẵn sàng?}
+ready -> cb[Chạy callback xử lý data]: có
+ready -> wait: không (timeout)
+cb -> reg[Đăng ký lại interest]
+reg -> wait
+~~~
+
+### Reactor pattern và các framework Java
+- **Netty**: event loop (NioEventLoop) dùng Selector (epoll) + thread pool cho task nặng. Mỗi channel đăng ký interest ops (READ/WRITE).
+- **Spring WebFlux**: trên Netty, non-blocking end-to-end.
+- **Virtual threads (Java 21)**: cho phép viết code blocking như thread-per-connection nhưng runtime map nhiều virtual thread lên ít platform thread; I/O blocking sẽ unmount virtual thread. Đây là con đường "blocking code, async performance".
+
+### So sánh
+| Tiêu chí | Thread-per-connection | Event loop (Netty) | Virtual threads |
+|---|---|---|---|
+| Số thread cho 10k conn | 10.000 | 8-16 (event loop) | 10.000 virtual, ít platform |
+| RAM cho stack | ~10GB | vài chục MB | nhỏ (virtual thread ~KB) |
+| Code style | blocking, dễ đọc | callback/Reactive, khó debug | blocking, dễ đọc |
+| CPU-bound task | tốt nếu pool lớn | phải offload sang worker pool | tốt |
+
+### Lỗi hay gặp
+- **Blocking trong event loop**: một handler gọi DB query blocking → block toàn bộ event loop → mọi connection chậm. Phải offload sang worker pool (Netty: execute in event executor group).
+- **Callback hell**: logic rẽ nhánh sâu. Dùng CompletableFuture/Reactor để flatten.
+- **Edge-triggered epoll**: nếu không đọc hết data trong một lần, socket sẽ không được thông báo lại cho đến khi có data mới → connection treo. Phải đọc đến EAGAIN.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Vì sao Netty nhanh?", "Khi nào dùng WebFlux thay Spring MVC?", "Virtual threads có thay thế Netty không?". Trả lời: Netty nhanh vì ít thread + epoll; WebFlux khi I/O-bound và cần scale connection; virtual threads giúp code blocking scale nhưng không thay thế được cho protocol-level control (backpressure, zero-copy).`,
+  exercises: [
+    {
+      title: 'Mô phỏng event loop phục vụ nhiều kết nối',
+      prompt: 'Viết EventLoop nhận các sự kiện ConnectionEvent(connId, type) trong đó type = READ hoặc WRITE. run(events) xử lý tuần tự: với READ, gọi handler.onRead(connId) và nếu handler trả về response thì enqueue WRITE event; với WRITE, gọi handler.onWrite(connId, data). Đếm số connection đã xử lý và trả về. Handler là interface bạn định nghĩa.',
+      starter: 'import java.util.*;\n\nenum EventType { READ, WRITE }\n\nclass ConnectionEvent {\n    int connId;\n    EventType type;\n    String data;\n    ConnectionEvent(int connId, EventType type) { this(connId, type, null); }\n    ConnectionEvent(int connId, EventType type, String data) { this.connId = connId; this.type = type; this.data = data; }\n}\n\ninterface Handler {\n    String onRead(int connId);\n    void onWrite(int connId, String data);\n}\n\nclass EventLoop {\n    // TODO\n    EventLoop(Handler handler) { }\n    int run(List<ConnectionEvent> initial) { throw new UnsupportedOperationException("TODO"); }\n}',      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }\n    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }\n    public static void main(String[] args) {\n        check("processes read events and writes response", () -> {\n            Handler h = new Handler() {\n                public String onRead(int c) { return "echo-" + c; }\n                public void onWrite(int c, String d) { }\n            };\n            EventLoop loop = new EventLoop(h);\n            List<ConnectionEvent> ev = List.of(new ConnectionEvent(1, EventType.READ), new ConnectionEvent(2, EventType.READ));\n            int n = loop.run(ev);\n            eq(2, n);\n        });\n        check("write event triggers onWrite", () -> {\n            List<String> written = new ArrayList<>();\n            Handler h = new Handler() {\n                public String onRead(int c) { return null; }\n                public void onWrite(int c, String d) { written.add(c + ":" + d); }\n            };\n            EventLoop loop = new EventLoop(h);\n            loop.run(List.of(new ConnectionEvent(3, EventType.WRITE, "hello")));\n            eq(List.of("3:hello"), written);\n        });\n        check("read with response enqueues write", () -> {\n            List<String> written = new ArrayList<>();\n            Handler h = new Handler() {\n                public String onRead(int c) { return "resp-" + c; }\n                public void onWrite(int c, String d) { written.add(d); }\n            };\n            EventLoop loop = new EventLoop(h);\n            loop.run(List.of(new ConnectionEvent(5, EventType.READ)));\n            eq(List.of("resp-5"), written);\n        });\n        check("empty input returns zero", () -> eq(0, new EventLoop(new Handler(){public String onRead(int c){return null;} public void onWrite(int c,String d){}}).run(List.of())));\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.*;\n\nenum EventType { READ, WRITE }\n\nclass ConnectionEvent {\n    int connId;\n    EventType type;\n    String data;\n    ConnectionEvent(int connId, EventType type) { this(connId, type, null); }\n    ConnectionEvent(int connId, EventType type, String data) { this.connId = connId; this.type = type; this.data = data; }\n}\n\ninterface Handler {\n    String onRead(int connId);\n    void onWrite(int connId, String data);\n}\n\nclass EventLoop {\n    private final Handler handler;\n    private final Queue<ConnectionEvent> queue = new LinkedList<>();\n\n    EventLoop(Handler handler) { this.handler = handler; }\n\n    int run(List<ConnectionEvent> initial) {\n        queue.addAll(initial);\n        int processed = 0;\n        while (!queue.isEmpty()) {\n            ConnectionEvent e = queue.poll();\n            if (e.type == EventType.READ) {\n                String resp = handler.onRead(e.connId);\n                if (resp != null) queue.offer(new ConnectionEvent(e.connId, EventType.WRITE, resp));\n                processed++;\n            } else {\n                handler.onWrite(e.connId, e.data);\n            }\n        }\n        return processed;\n    }\n}',
+      hints: [
+        'Dùng Queue<ConnectionEvent> làm hàng đợi sự kiện.',
+        'READ: gọi onRead; nếu trả về non-null thì enqueue WRITE event.'
+      ],
+      explain: 'Event loop là một vòng lặp xử lý hàng đợi sự kiện: mỗi sự kiện được xử lý tuần tự trên một thread. Mô hình này minh hoạ vì sao không cần thread per connection: một thread xử lý nhiều connection bằng cách xen kẽ các sự kiện. Trong code thật (Netty) hàng đợi là ring buffer và có nhiều event loop chạy song song trên nhiều core.'
+    }
+  ],
+  check: [
+    {
+      q: 'Vì sao event loop xử lý hàng nghìn connection với ít thread?',
+      options: ['Vì socket blocking nên thread không tốn CPU', 'Vì chỉ xử lý socket có dữ liệu sẵn sàng, idle connection không chiếm thread', 'Vì Java tự động tạo thread cho mỗi socket', 'Vì epoll tạo thread mới cho mỗi sự kiện'],
+      answer: 1,
+      explain: 'I/O multiplexing (epoll/select) cho biết socket nào có dữ liệu sẵn sàng; event loop chỉ xử lý những socket đó. Connection idle không block thread, nên ít thread phục vụ được nhiều connection.'
+    },
+    {
+      q: 'Điều gì xảy ra nếu gọi DB query blocking trong handler của event loop?',
+      options: ['Event loop tự động offload sang worker pool', 'Chỉ connection đó chậm, các connection khác vẫn nhanh', 'Toàn bộ event loop bị block, mọi connection chậm', 'JVM ném ConcurrentModificationException'],
+      answer: 2,
+      explain: 'Event loop là single-threaded: một handler blocking sẽ giữ thread, mọi sự kiện khác phải chờ. Phải offload tác vụ blocking sang worker pool (Netty: event executor group).'
+    }
+  ],
+  related: ['osnet-003'],
+  tags: ['event loop', 'epoll', 'Netty', 'I/O multiplexing', 'virtual threads']
+}
 );

@@ -3899,6 +3899,8 @@ window.DATA_INDEX = {
     {"id":"lesson-osnet-001","track":"osnet","order":1,"title":"TCP Connection Lifecycle & Backlog","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-osnet-002","track":"osnet","order":2,"title":"Connection Pool & Keep-Alive","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-osnet-003","track":"osnet","order":3,"title":"Ephemeral Port & TIME_WAIT","level":"lead","minutes":40,"ex":1},
+    {"id":"lesson-osnet-004","track":"osnet","order":4,"title":"Connection pool nhìn từ Java: mượn, trả, timeout và kết nối hỏng","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-osnet-005","track":"osnet","order":5,"title":"I/O multiplexing: event loop phục vụ nhiều kết nối không chặn","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-frontend-001","track":"frontend","order":1,"title":"TypeScript cho dev Java: kiểu dữ liệu, generic, null/an toàn và async/await","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-002","track":"frontend","order":2,"title":"Next.js App Router: thư mục app/, layout, page, Server Component và Client Component","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-003","track":"frontend","order":3,"title":"Gọi API Spring Boot: fetch ở server, cache/revalidate, biến môi trường và CORS","level":"senior","minutes":45,"ex":1},
