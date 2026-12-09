@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-09",
+  "intro": "Hôm nay JDK 28 chính thức bỏ preview primitive patterns, Spring thử nghiệm render HTML phía server bằng Compose, và loạt bài AWS về PostgreSQL (parallel query, pg_tle) đáng đọc cho dev backend.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "JDK 28 ngừng preview primitive patterns: code dùng sẽ không biên dịch được",
+      "title": "JDK 28: Discontinued Primitive Pattern Preview - Quality Outreach Heads-up",
+      "url": "https://inside.java/2026/12/08/quality-heads-up/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Từ JEP 455 (JDK 23) Java cho preview primitive patterns, nhưng JDK 28 early-access build 27 (ra ngày 4/12) đã gỡ tính năng này. Mã nguồn dùng {{instanceof float f}} hay {{case int value when ...}} sẽ không còn biên dịch và phải sửa lại. Bytecode build bằng EA cũ có thể vô tình chạy được trên build 27 nên cần rebuild sạch toàn bộ dependency. Record pattern với kiểu primitive khớp đúng component (chốt từ JDK 21) vẫn dùng bình thường.",
+      "why": "Team nào đang thử preview feature trên nhánh JDK mới sẽ gặp lỗi biên dịch; hiểu quy tắc 'bytecode preview chỉ chạy trên đúng feature version' giúp tránh lỗi khó hiểu trong CI.",
+      "interview_q": "Preview feature trong Java hoạt động thế nào và bạn quản lý rủi ro khi dùng chúng ở dự án production ra sao?",
+      "related": [],
+      "tags": ["jdk", "pattern-matching"]
+    },
+    {
+      "title_vi": "Spring thử nghiệm render trang HTML phía server bằng Compose HTML",
+      "title": "Fullstack rendering with Spring and Compose HTML",
+      "url": "https://spring.io/blog/2026/12/08/fullstack-rendering-with-spring-and-compose-html",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Sébastien Deleuze giới thiệu spring-compose-html, tích hợp thử nghiệm giữa Spring MVC/WebFlux và Compose HTML (bản Early Access của JetBrains). Trang được viết bằng hàm {{@Composable}} Kotlin có kiểu, render đầy đủ trên server, chỉ phần tương tác mới hydrate bằng Kotlin/Wasm hoặc Kotlin/JS. Không có template chạy lúc runtime nên tránh được SSTI, và bài nêu render nhanh khoảng 5–10 lần Thymeleaf/JMustache. Phần còn lại của ứng dụng vẫn viết được bằng Java.",
+      "why": "Là hướng thay thế cho Thymeleaf hoặc cặp REST + React với trang đơn giản; dev Java nên nắm ý tưởng server-side rendering + islands để đánh giá khi chọn kiến trúc UI.",
+      "interview_q": "Khi nào bạn chọn server-side rendering thay vì REST API + SPA, và trade-off về bảo mật, hiệu năng là gì?",
+      "related": ["spring-001"],
+      "tags": ["spring", "kotlin"]
+    },
+    {
+      "title_vi": "Hiểu parallel query trong PostgreSQL (Aurora/RDS), phần 1",
+      "title": "Understanding parallel query in Amazon Aurora PostgreSQL and Amazon RDS for PostgreSQL: Part 1",
+      "url": "https://aws.amazon.com/blogs/database/understanding-parallel-query-in-amazon-aurora-postgresql-and-amazon-rds-for-postgresql-part-1/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài giải thích PostgreSQL chia việc của từng plan node cho nhiều worker process: leader chạy truy vấn, các worker xử lý phần dữ liệu riêng, rồi Gather/Gather Merge gom kết quả. Tác giả minh hoạ bằng execution plan thật cho seq scan, index scan, aggregate, join và các tham số như {{max_parallel_workers_per_gather}}. Lưu ý planner tự chọn plan song song theo cost, nên với tải đồng thời cao có thể gây tăng vọt CPU.",
+      "why": "Khi tuning truy vấn từ ứng dụng Spring/JPA, biết khi nào planner dùng parallel plan giúp giải thích vì sao cùng một query chạy nhanh hoặc chậm thất thường theo lượng dữ liệu.",
+      "interview_q": "Một query chạy ổn ở môi trường test nhưng làm CPU DB tăng vọt trên production khi nhiều request đồng thời: bạn điều tra thế nào?",
+      "related": ["sql-001"],
+      "tags": ["postgresql", "performance"]
+    },
+    {
+      "title_vi": "Kiểm soát đăng nhập kiểu pg_hba trên RDS/Aurora PostgreSQL bằng hook clientauth của pg_tle",
+      "title": "Access control with Trusted Language Extensions for PostgreSQL",
+      "url": "https://aws.amazon.com/blogs/database/access-control-with-trusted-language-extensions-for-postgresql/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Trên RDS/Aurora bạn không sửa được {{pg_hba.conf}}, nên bài dùng hook {{clientauth}} của pg_tle (từ phiên bản 1.4.0). Hook chạy sau khi PostgreSQL đã đánh giá pg_hba và xác thực, thấy được user và địa chỉ client. Bạn lưu luật allow/deny trong một bảng riêng và từ chối kết nối theo từng user và mạng, bổ sung cho security group vốn chỉ chặn theo mạng.",
+      "why": "Giúp áp chính sách 'user nào được kết nối từ đâu' cho DB managed, hữu ích với hệ thống ngân hàng/fintech yêu cầu kiểm soát truy cập chặt.",
+      "interview_q": "Bạn kiểm soát ai được kết nối vào database managed trên AWS theo nhiều lớp (network, user, ứng dụng) như thế nào?",
+      "related": ["security-001"],
+      "tags": ["postgresql", "security"]
+    },
+    {
+      "title_vi": "AWS tổng kết đổi mới 2026 cho Aurora/RDS: express configuration, branching, tích hợp công cụ agent",
+      "title": "Rethink what's possible with AWS open source relational databases: Our 2026 innovations",
+      "url": "https://aws.amazon.com/blogs/database/rethink-whats-possible-with-aws-open-source-relational-databases-our-2026-innovations/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài tổng kết của AWS về Aurora và RDS năm 2026: express configuration tạo cluster Aurora PostgreSQL serverless trong vài giây (có hỗ trợ CloudFormation, chuyển vào VPC sau mà giữ endpoint), tích hợp với v0 của Vercel và Kiro, và AWS CDK Blocks cho phép test với PostgreSQL local rồi deploy lên AWS. Bài cũng nói tới database branching để thử nghiệm trên dữ liệu thật. Đây là bài định hướng của nhà cung cấp, nên nên đọc kèm release notes của từng tính năng.",
+      "why": "Giúp nắm xu hướng DB managed trên AWS khi thiết kế môi trường dev/test và chọn Aurora; phù hợp để trả lời câu hỏi về lựa chọn database trên cloud.",
+      "interview_q": "So sánh Aurora PostgreSQL serverless với RDS PostgreSQL thường: khi nào chọn cái nào cho dịch vụ Spring Boot của bạn?",
+      "related": ["aws-001"],
+      "tags": ["aws", "aurora"]
+    },
+    {
+      "title_vi": "Rút ngắn thời gian khởi động replica LLM trên EKS từ ~40 phút xuống ~3 phút",
+      "title": "Scaling LLM inference faster on Amazon EKS with NVIDIA ModelExpress and EFA",
+      "url": "https://aws.amazon.com/blogs/containers/scaling-llm-inference-faster-on-amazon-eks-with-nvidia-modelexpress-and-efa/",
+      "source": "AWS Containers Blog",
+      "category": "cloud",
+      "summary": "Scale-out LLM chậm vì mỗi replica phải tải checkpoint và biên dịch kernel. NVIDIA ModelExpress cho replica mới nhận trọng số GPU và artifact biên dịch trực tiếp từ replica đang chạy qua EFA/GPUDirect RDMA (NIXL, backend Libfabric) mà không qua CPU. Với vLLM trên EKS, bài đo thời gian khởi động giảm từ khoảng 39,6 phút xuống 2,9 phút (gần 13 lần) trong cấu hình được thử.",
+      "why": "Nếu backend Java của bạn gọi dịch vụ LLM tự host trên Kubernetes, thời gian khởi động replica quyết định khả năng autoscaling và rolling update.",
+      "interview_q": "Bạn thiết kế autoscaling cho một dịch vụ khởi động rất chậm (vài phút) trên Kubernetes như thế nào?",
+      "related": ["devops-001"],
+      "tags": ["kubernetes", "llm"]
+    }
+  ]
+}
