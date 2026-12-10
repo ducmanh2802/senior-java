@@ -663,5 +663,241 @@ Câu hỏi: Request xử lý > 30s (slow query, external call) -> Nginx proxy_re
 - **A (SAI logic):** {{proxy_read_timeout}} **CÓ** đóng client connection khi upstream im lặng. {{keepalive_timeout}} 75s > 60s đúng, nhưng không phải nguyên nhân case "request lâu > 30s".
 - **C:** TCP keepalive 2h quá lâu so với mọi application timeout.
 - **D:** Nginx hỗ trợ HTTP/1.1 keep-alive mặc định.`
+  },
+  {
+    id: 'qz-osnet-031',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java giữ HTTP keep-alive pool 60s. Bạn bật TCP keepalive ({{tcp_keepalive_time=30}}, {{tcp_keepalive_intvl=10}}, {{tcp_keepalive_probes=3}}) hy vọng phát hiện socket chết sớm hơn. Vì sao điều này KHÔNG giải quyết vấn đề "connection reset" do middleware (ALB/Nginx) idle timeout 30s?',
+    options: [
+      'TCP keepalive chạy ở tầng kernel, chỉ kiểm tra **đường truyền còn sống** (cáp, router), không biết middleware đã đóng connection gracefully (FIN/RST) ở tầng ứng dụng',
+      'TCP keepalive probe interval 10s quá thô, middleware timeout 30s đã đóng trước khi probe kịp chạy',
+      'Java HttpClient không đọc socket option TCP keepalive, cần set {{StandardSocketOptions.TCP_KEEPALIVE}} thủ công',
+      'Middleware idle timeout gửi RST chứ không FIN, TCP keepalive chỉ phát hiện FIN'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **TCP keepalive** và **Application idle timeout** hoạt động ở **2 tầng khác biệt** hoàn toàn:
+- **TCP keepalive (kernel)**: Chỉ chạy khi socket đã bật {{SO_KEEPALIVE}}. Sau {{tcp_keepalive_time}} (30s) không có traffic, kernel gửi probe (segment để bên kia ACK lại). Nếu peer ACK -> đường truyền OK. Nếu **không trả lời sau {{tcp_keepalive_probes}} lần** -> kernel coi connection **chết do lỗi mạng** (cáp đứt, router chết, máy peer mất điện không kịp gửi FIN/RST). **TCP keepalive KHÔNG biết** middleware đã chủ động đóng connection gracefully (gửi FIN/RST) vì timeout ứng dụng.
+- **Middleware idle timeout (ALB/Nginx)**: Đóng connection ở **tầng ứng dụng** (layer 7) sau 30s không request. Gửi **FIN** (hoặc RST) bình thường. Kernel ở phía client nhận FIN -> socket chuyển **CLOSE_WAIT** -> app đọc trả -1/EOF. **TCP keepalive probe chưa kịp chạy** (vẫn trong 30s đầu) -> không can thiệp.
+
+**Kết luận:** TCP keepalive **không thể** thay thế việc đặt **pool keep-alive < middleware idle timeout**. Nó chỉ bảo vệ trường hợp **peer biến mất mà không gửi FIN/RST** (mất điện, đứt mạng im lặng).
+
+**Tại sao các đáp án sai:**
+- **B:** Probe đầu tiên phải chờ đủ {{tcp_keepalive_time}} (30s) không traffic — đã ngang middleware timeout — chưa kể các probe tiếp theo cách nhau {{tcp_keepalive_intvl}}. Nhưng **bản chất** là TCP keepalive không hiểu application-level close: FIN của middleware được kernel xử lý ngay thành EOF, không cần probe.
+- **C:** Tên API trong phương án này bịa: không có {{StandardSocketOptions.TCP_KEEPALIVE}}. Bật/tắt keepalive dùng {{StandardSocketOptions.SO_KEEPALIVE}} (hoặc {{Socket.setKeepAlive(true)}}), mà **giá trị khởi tạo của {{SO_KEEPALIVE}} là FALSE** — không phải mặc định bật. Còn 3 thông số thời gian/số lần/interval của từng socket nằm ở {{jdk.net.ExtendedSocketOptions.TCP_KEEPIDLE}} / {{TCP_KEEPINTERVAL}} / {{TCP_KEEPCOUNT}} (Java 11+), và chỉ có tác dụng khi {{SO_KEEPALIVE}} đã bật. {{java.net.http.HttpClient}} không cung cấp trực tiếp các tùy chọn này trong builder.
+- **D:** Middleware thường gửi **FIN** (graceful close), không phải RST. TCP keepalive cũng không "phát hiện FIN" — kernel tự xử lý FIN.` 
+  },
+  {
+    id: 'qz-osnet-032',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'TLS 1.3 chỉ giữ 5 cipher suite AEAD: {{TLS_AES_128_GCM_SHA256}}, {{TLS_AES_256_GCM_SHA256}}, {{TLS_CHACHA20_POLY1305_SHA256}}, {{TLS_AES_128_CCM_SHA256}}, {{TLS_AES_128_CCM_8_SHA256}}. Đặc điểm nào SAI về thiết kế này?',
+    options: [
+      'Loại bỏ hoàn toàn RSA key exchange, chỉ dùng (EC)DHE forward secrecy. Không còn static RSA key transport',
+      'Loại bỏ CBC mode (BEAST, Lucky13), RC4, SHA-1, 3DES, export-grade, anonymous DH',
+      'Key exchange gộp vào ClientHello/ServerHello ({key_share}), bỏ ChangeCipherSpec, handshake 1 RTT',
+      'TLS 1.3 **bắt buộc** dùng {{TLS_AES_256_GCM_SHA256}} làm cipher duy nhất cho compliance; các cipher khác chỉ fallback'
+    ],
+    answer: 3,
+    explain: `**Đáp án đúng (D) — câu SAI:** TLS 1.3 **KHÔNG bắt buộc** {{AES_256_GCM}}. RFC 8446 quy định **5 cipher AEAD** ngang hàng, client/server **thương lượng** (negotiate) theo danh sách ưu tiên. {{CHACHA20_POLY1305}} ưu tiên trên thiết bị không có AES-NI (mobile, IoT). {{AES_128_GCM}} đủ an toàn cho hầu hết mục đích (128-bit security). Chính sách riêng của từng tổ chức có thể chọn AES-256, nhưng **protocol không ép buộc**.
+
+**Tại sao các đáp án khác ĐÚNG:**
+- **A:** RSA key exchange **không có forward secrecy** (private key lộ -> giải mã toàn bộ session quá khứ). TLS 1.3 chỉ cho (EC)DHE -> **forward secrecy bắt buộc**.
+- **B:** CBC mode dễ bị padding oracle (Lucky13), BEAST. RC4 yếu. SHA-1 collision. 3DES sweet32. Export-grade yếu **có chủ đích**. Anonymous DH không auth. **Tất cả bị loại**.
+- **C:** {{key_share}} extension mang public key (EC/DH) ngay Hello. Server Hello cũng mang key_share. **Key exchange hoàn tất trong 1 RTT**. ChangeCipherSpec không còn dùng để đổi cipher state như TLS 1.2 (một số bản cài vẫn gửi CCS giả để tương thích middlebox cũ — RFC 8446 phụ lục D.3 cho phép, nhưng đó không phải đổi cipher giữa handshake).` 
+  },
+  {
+    id: 'qz-osnet-033',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'HTTP/2 stream prioritization (priority tree: dependency + weight). Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Priority tree cho phép client biểu diễn dependency (stream A phụ thuộc B) và weight (trọng số chia bandwidth). Server **bắt buộc** tuân thủ để tránh priority inversion',
+      'HTTP/2 priority chỉ là **hint** (gợi ý). Server **không bắt buộc** tuân thủ; nhiều implementation (nginx, h2o, Envoy) dùng heuristic riêng hoặc bỏ qua',
+      'Exclusive flag ({{exclusive=true}}) cho phép chèn stream mới vào giữa dependency chain, dịch chuyển các con của parent cũ sang stream mới',
+      'Weight = 0 được dùng để đánh dấu stream "không quan trọng", server sẽ không cấp resource cho stream đó'
+    ],
+    answer: [1, 2],
+    explain: `**Đáp án đúng: B, C**
+
+**B:** HTTP/2 priority (RFC 7540 §5.3; nay RFC 9113 đã deprecate cơ chế tín hiệu này và khuyến khích cơ chế mở rộng RFC 9218 thay thế) **chỉ là hint**. Server tự do phân bổ resource. Thực tế mỗi triển khai tự quyết: có server thực thi cây dependency đầy đủ (ví dụ qua thư viện nghttp2), có server bỏ qua tín hiệu priority — chính code của Envoy ghi chú "Currently we do not do anything with stream priority".
+
+**C:** **Exclusive flag** cơ chế mạnh: stream mới {{exclusive=true}} + dependency=parent -> stream mới trở thành **con duy nhất** của parent, các con cũ của parent trở thành con của stream mới. Cho phép **chèn ưu tiên** động (ví dụ: user click tab mới -> stream mới exclusive=true dependency=root -> ưu tiên cao nhất, đẩy các stream khác xuống).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** "Server bắt buộc tuân thủ" **sai**. Priority là hint, không mandatory. Priority inversion (stream quan trọng bị chặn bởi stream không quan trọng) là rủi ro thực tế khi server không tuân thủ.
+- **D (SAI):** Weight **phạm vi 1–256** (RFC 7540 §5.3). **Không có weight 0**. Weight 1 = ít resource nhất, 256 = nhiều nhất. Stream "không quan trọng" dùng weight nhỏ (vd 1), không phải 0.` 
+  },
+  {
+    id: 'qz-osnet-034',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Pod Java resolve hostname qua CoreDNS (Cluster DNS). Bạn muốn JVM **bỏ qua /etc/resolv.conf search domain** và **ép buộc dùng FQDN** cho mọi lookup, không phụ thuộc config Pod. Cách nào ĐÚNG và đơn giản nhất?',
+    options: [
+      'Đặt {{networkaddress.cache.ttl=0}} để tắt cache, JVM sẽ hỏi DNS mỗi lần với tên gốc',
+      'Trong code, luôn dùng **FQDN tuyệt đối có dấu chấm cuối** ({{payment.namespace.svc.cluster.local.}}) thay vì tên ngắn. Dấu chấm cuối báo cho resolver cơ chế libc (glibc) rằng tên đã hoàn chỉnh -> **không thêm search domain**, thử trực tiếp',
+      'Mount {{/etc/resolv.conf}} custom vào Pod với {{ndots:1}} và search domain rỗng',
+      'Dùng {{dnsConfig}} trong Pod spec set {{options: [{name: ndots, value: "1"}]}}'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** Cách **đơn giản, không cần config infra, 100% trong tay dev**: Luôn dùng **FQDN tuyệt đối có dấu chấm cuối** ({{payment.namespace.svc.cluster.local.}}) trong code/config client.
+- Quy tắc glibc: tên **không** có dấu chấm cuối chỉ được thử nguyên văn trước khi số dấu chấm trong tên **≥ {{ndots}}** (Pod K8s mặc định {{ndots:5}}; tên {{payment.namespace.svc.cluster.local}} không chấm cuối mới có 4 dấu chấm < 5). Dưới ngưỡng này resolver thử lần lượt từng search domain trước, tên nguyên văn bị thử cuối cùng. Riêng tên **có dấu chấm cuối** là tên tuyệt đối: resolver hỏi đúng tên đó, **không qua search domain** bất kể {{ndots}}.
+- Vì vậy FQDN viết thường (không chấm cuối) chưa đủ để tránh chuỗi query thừa của tên ngắn (xem câu 012); phải cộng thêm dấu chấm cuối.
+- Không phụ thuộc {{ndots}}, {{search}}, {{dnsConfig}}, {{resolv.conf}} mount — chạy đúng mọi môi trường K8s.
+
+**Tại sao các đáp án sai/không tối ưu:**
+- **A:** {{networkaddress.cache.ttl}} chỉ kiểm soát **cache sau khi resolve xong**, không ảnh hưởng **cách resolver xây dựng query** (thêm search domain hay không).
+- **C:** Mount custom {{resolv.conf}} phức tạp, dễ sai (cần volume, initContainer), và **không portable** (dev/local/staging/prod config khác nhau).
+- **D:** {{dnsConfig}} {{ndots:1}} chỉ hạ ngưỡng số dấu chấm: tên có ≥ 1 dấu chấm được thử nguyên văn trước, nhưng tên ngắn 0 dấu chấm vẫn **thử lần lượt từng search domain** (có thể cả 3) trước khi thử nguyên văn — {{ndots}} không giới hạn số search domain còn 1. Cách này hữu ích cho tên có chấm nhưng không dấu chấm cuối, song vẫn phụ thuộc cấu hình Pod và không triệt để bằng dấu chấm cuối.` 
+  },
+  {
+    id: 'qz-osnet-035',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Container Java chạy cgroups v2. {{memory.max=4G}}, {{memory.high=3G}}, {{memory.swap.max=2G}}. App {{-Xmx3G}}. Dưới load, {{memory.current}} đạt 3.5G (vượt high), {{memory.swap.current}} 500M. App bị **throttle CPU nặng** nhưng **KHÔNG OOMKilled**. Giải thích?',
+    options: [
+      '{{memory.high}} là soft limit: vượt -> kernel **throttle** (reclaim page cache, swap out, delay allocation). App chậm do page fault/swap. {{memory.max}} (hard limit) chưa chạm -> không OOMKill',
+      '{{memory.swap.max=2G}} cho phép swap 2G. App dùng 3.5G RAM + 0.5G swap = 4G = max. Swap hoạt động như RAM ảo -> không OOM',
+      'Java {{-XX:+UseContainerSupport}} đọc {{memory.high}} làm heap limit, tự giảm Xmx -> tránh OOM',
+      'cgroups v2 **không có OOM killer**, chỉ có throttle. OOMKill chỉ có ở cgroups v1'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** cgroups v2 **2 ngưỡng memory** rõ rệt:
+- **memory.high (soft limit)**: Vượt -> kernel **throttle**: reclaim page cache, **swap out** (nếu {{memory.swap.max}} > 0), **delay allocation** (task sleep trong {{try_charge}}). CPU drop do thread block trên page fault/swap. **KHÔNG kill process**.
+- **memory.max (hard limit)**: Vượt -> **OOMKill** (SIGKILL, exit 137).
+
+Câu hỏi: {{memory.current=3.5G}} > {{memory.high=3G}} -> **throttle kích hoạt**. Kernel reclaim/swap -> latency cao, CPU thấp. {{memory.current=3.5G}} < {{memory.max=4G}} -> **chưa chạm hard limit** -> không OOMKill. {{memory.swap.current=500M}} < {{memory.swap.max=2G}} -> swap còn chỗ.
+
+**Tại sao các đáp án sai:**
+- **B:** Swap **KHÔNG** là "RAM ảo miễn phí". Swap out/in gây **major page fault** (ms) -> thread block -> throughput sụt. Ngoài ra phép cộng trong phương án sai cơ chế cgroup v2: v2 **tách accounting** RAM và swap (khác {{memsw}} gộp của v1) — {{memory.current}} đếm phần đang nằm RAM, {{memory.swap.current}} đếm riêng phần đã swap ra (trang swapcache đang resident được tính cả hai phía), và {{memory.max}} chỉ so với {{memory.current}} chứ không so với tổng RAM + swap.
+- **C:** JVM **KHÔNG** đọc {{memory.high}}. {{UseContainerSupport}} chỉ dùng {{memory.max}} của cgroup (hoặc {{memory.limit_in_bytes}} ở v1) làm cơ sở tính giới hạn heap mặc định qua {{MaxRAMPercentage}} khi không đặt tường minh {{-Xmx}}. {{memory.high}} hoàn toàn trong suốt với JVM.
+- **D:** cgroups v2 **VẪN CÓ OOM killer** ở {{memory.max}}. Chỉ khác v1: tách rõ soft/hard limit.` 
+  },
+  {
+    id: 'qz-osnet-036',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Server Java (Netty) dùng epoll edge-triggered (ET). Client biến mất im lặng: mất điện / đứt mạng, **không gói FIN/RST nào đến** server. Server {{epoll_wait}} **KHÔNG** báo event cho socket đó. Tại sao và cách khắc phục?',
+    options: [
+      'ET chỉ báo khi **trạng thái THAY ĐỔI** (rỗng->có data). Mạng đứt không có data đến -> không có thay đổi -> không báo. Cần đăng ký {{EPOLLRDHUP}} (Linux 2.6.17+) để phát hiện sớm khi peer shutdown phía ghi (FIN) — còn mất mát im lặng hoàn toàn thì phải dùng heartbeat/keepalive phía trên',
+      'ET buggy, nên chuyển sang level-triggered (LT) để nhận event đóng kết nối',
+      'Netty mặc định dùng LT, không bao giờ dùng ET cho server socket',
+      'Cần đăng ký {{EPOLLHUP}} + {{EPOLLERR}} thủ công; {{EPOLLRDHUP}} chỉ dành cho client'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **epoll ET (edge-triggered)** chỉ báo event khi kernel **nhìn thấy** trạng thái thay đổi (data đến, FIN đến, RST/lỗi xảy ra).
+- Cần phân biệt 2 kiểu "ngắt bất ngờ": **kill -9 / tiến trình peer chết trên máy còn sống** -> kernel của peer đóng mọi fd và gửi FIN (hoặc RST nếu còn data chưa đọc) -> socket phía server trở nên readable (EOF: {{recv}} trả 0 sau khi đọc hết data sẵn có) -> epoll **có** báo. Chỉ khi client **mất điện / đứt mạng im lặng** — không gói FIN/RST nào đến — kernel phía server không nhận thấy thay đổi nào (socket vẫn ESTABLISHED, recv buffer rỗng) -> **cả ET lẫn LT đều không báo event**. Socket "treo" mãi trong epoll set.
+- **EPOLLRDHUP** (Linux 2.6.17+): "Stream socket peer đóng kết nối **hoặc shutdown phía ghi**" — tức nhận được FIN. Cờ này chỉ được báo khi đã đưa vào interest mask lúc {{epoll_ctl}}; RST/lỗi đi qua {{EPOLLERR}}/{{EPOLLHUP}} (hai cờ này **luôn** được báo dù có đăng ký hay không). FIN đến cũng làm socket readable kể cả ở chế độ ET, nên chương trình ET bắt buộc đọc đến khi EAGAIN và xử lý {{recv}} = 0; {{EPOLLRDHUP}} là cách phát hiện half-close sớm (man page ghi rõ tiện ích này cho ET), không phải cơ chế duy nhất.
+
+**Tuy nhiên:** EPOLLRDHUP **KHÔNG** phát hiện **mạng đứt im lặng** (blackhole). Cần **kết hợp**:
+1. **Application-level heartbeat / idle timeout** (Netty {{IdleStateHandler}}) -> tự đóng socket nếu không traffic quá lâu.
+2. **TCP keepalive** (kernel) -> probe sau {{tcp_keepalive_time}}, hết số probes mà không có ACK thì kernel đánh dấu socket lỗi và đóng -> **EPOLLERR/EPOLLHUP** báo event.
+
+**Tại sao các đáp án sai:**
+- **B:** LT **cũng không** báo event khi không có gói nào đến. Điểm khác của LT chỉ là: khi FIN đã đến, socket readable (EOF) sẽ được báo đi báo lại cho đến khi ứng dụng đóng socket. Mạng đứt im lặng -> buffer rỗng, không FIN -> LT cũng im lặng.
+- **C:** Cần nói rõ theo phiên bản: **Netty 4.1** — native epoll transport ({{EpollEventLoopGroup}}, {{EpollServerSocketChannel}}) mặc định dùng ET ({{EpollMode.EDGE_TRIGGERED}}) như câu hỏi giả định. Từ **Netty 4.2**, {{EpollMode}} bị deprecated và Netty **luôn dùng LT**.
+- **D:** {{EPOLLHUP}} và {{EPOLLERR}} **không cần đăng ký thủ công** — kernel luôn báo khi xảy ra. {{EPOLLRDHUP}} dùng cho **cả client và server**, nhưng phải có trong interest mask mới được báo. Mask thường gặp: {{EPOLLIN | EPOLLRDHUP}} (các cờ HUP/ERR nếu có sẽ tự xuất hiện).` 
+  },
+  {
+    id: 'qz-osnet-037',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'TCP BBR (Bottleneck Bandwidth and Round-trip propagation time) congestion control so với CUBIC. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'BBR **không dựa vào packet loss** làm dấu hiệu congestion. BBR đo **BDP (Bandwidth-Delay Product)** = bottleneck bandwidth × min RTT, pace sending rate ≈ bandwidth, cwnd ≈ BDP',
+      'CUBIC dùng loss-based: tăng cwnd cho đến khi mất gói -> multiplicative decrease. BBR model-based: liên tục ước lượng bandwidth & RTT, không cần loss để điều chỉnh',
+      'BBR v1 luôn công bằng với CUBIC vì mất gói là tín hiệu chung: cả hai flow đều giảm cwnd theo cùng một hệ số khi mất gói, nên luôn chia đều băng thông trên cùng bottleneck',
+      'BBR yêu cầu **ECN (Explicit Congestion Notification)** bật trên router/switch và host mới hoạt động đúng; không có ECN thì BBR fallback về CUBIC'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+
+**A:** BBR **model-based**. Liên tục ước lượng:
+- **BtlBw** (bottleneck bandwidth): max delivery rate quan sát được.
+- **RTprop** (min RTT): RTT nhỏ nhất quan sát được (khi queue rỗng).
+Pacing rate dao động quanh BtlBw theo chu kỳ ProbeBW (gain 1.25 rồi 0.75, 1, 1, ... qua từng RTT; Startup dò nhanh hơn, Drain dùng gain thấp để xả queue). cwnd mục tiêu là bội số của BDP = BtlBw × RTprop (thường cwnd_gain = 2, riêng ProbeRTT giảm xuống 0.5×BDP). **Không dùng loss** làm signal ở BBRv1.
+
+**B:** CUBIC **loss-based**: hàm cubic tăng cwnd, mất gói -> cwnd × 0.7 (beta). BBRv1 **không giảm cwnd khi loss** (loss có thể do bit error, reorder, không phải congestion); pacing/cwnd của BBRv1 thay đổi theo ước lượng bandwidth/RTT và chu kỳ dò chứ không theo loss.
+
+**Tại sao các đáp án sai:**
+- **C (SAI):** Ngược lại mới đúng: vì BBRv1 loss-insensitive còn CUBIC cứ mất gói là rút cwnd, hai thuật toán **không** chia đều băng thông một cách công bằng — trong nhiều điều kiện (đặc biệt buffer nông/RED) BBRv1 chiếm phần lớn hơn hẳn và CUBIC bị lép vế rõ rệt. Đây là vấn đề coexistence/RTT-fairness đã được ghi nhận rộng rãi của BBRv1; BBRv2/v3 bổ sung phản ứng với loss/ECN để cải thiện phần nào, nhưng mức công bằng vẫn phụ thuộc kích thước buffer.
+- **D (SAI):** BBR **KHÔNG yêu cầu ECN**. BBR hoạt động tốt **không cần ECN** (ước lượng bandwidth qua delivery rate, RTT qua ACK timing). ECN giúp AQM (Active Queue Management) signal sớm hơn, BBR tận dụng ECN nếu có (BBR v2/v3), nhưng **không bắt buộc** và **không fallback về CUBIC** nếu thiếu ECN.` 
+  },
+  {
+    id: 'qz-osnet-038',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Hai process Java (Process A, Process B) cần chia sẻ **file descriptor** (socket đã accept) mà không copy data. Process A accept connection, chuyển fd cho Process B xử lý. Cơ chế Linux cho phép điều này?',
+    options: [
+      'Unix Domain Socket + **SCM_RIGHTS** (control message) gửi **file descriptor** qua {{sendmsg}}/{{recvmsg}}. Kernel duplicate fd vào process nhận (reference count++)',
+      'Shared memory ({{mmap}} {{MAP_SHARED}}) map cùng region, process B đọc socket buffer từ RAM chung',
+      '{{pidfd_getfd}} (Linux 5.6+) cho phép process B lấy fd của process A qua PID, không cần cooperation',
+      '{{socketpair}} tạo cặp socket connected, process A ghi data, process B đọc — fd tự động chia sẻ'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** **SCM_RIGHTS** (Socket Control Message - Rights Passing) là cơ chế chuẩn POSIX/Linux để **chuyển file descriptor giữa process** qua **Unix Domain Socket (AF_UNIX)**.
+- Process A (sender): Tạo UDS socketpair hoặc connect đến UDS server. Gọi {{sendmsg}} với {{cmsghdr}} type={{SCM_RIGHTS}}, payload = array {{int[]}} chứa fd (vd {{accept_fd}}).
+- Kernel: **Duplicate fd** vào file descriptor table của process nhận (reference count++). Process nhận nhận fd **mới** (số khác) nhưng trỏ đến **cùng struct file** (cùng socket, cùng offset, cùng state).
+- Process B (receiver): {{recvmsg}} lấy fd từ control message. Đã có fd hợp lệ, dùng {{read}}/{{write}}/{{epoll_ctl}} như bình thường.
+
+**Use case:** **Pre-fork / worker pool**: master accept -> phân phát fd cho worker bằng SCM_RIGHTS (mô hình cũng dùng trong systemd socket activation). **Zero-downtime deploy**: master cũ chuyển listener fd cho master mới. **Privilege separation**: Process root bind port 443 -> chuyển fd cho process unprivileged.
+
+**Tại sao các đáp án sai:**
+- **B:** {{mmap}} shared memory chia sẻ **data**, không chia sẻ **file descriptor / kernel object**. Socket buffer nằm trong kernel, không map được qua mmap.
+- **C:** {{pidfd_getfd}} (Linux 5.6+) đúng là **không cần process A hợp tác** (man page nêu rõ điểm khác này so với SCM_RIGHTS) — nhưng phương án bỏ qua điều kiện bắt buộc: caller cần lấy pidfd của A ({{pidfd_open}}), phải biết **số fd đích** trong A, và phải qua được kiểm tra quyền ptrace **PTRACE_MODE_ATTACH_REALCREDS** đối với A (thường cùng UID và process còn dumpable, hoặc có CAP_SYS_PTRACE trong user namespace liên quan; bị Yama {{ptrace_scope}}/LSM chặn thì EPERM). Với worker pool ngang hàng, nút thắt này khiến nó không phải cơ chế chuyển giao chủ động như SCM_RIGHTS.
+- **D:** {{socketpair}} tạo **2 socket connected** (full-duplex pipe). Dùng để **truyền data**, không truyền fd. Mỗi process có **riêng fd** trỏ đến **riêng socket** (khác struct file).` 
+  },
+  {
+    id: 'qz-osnet-039',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Linux Page Cache writeback: {{/proc/sys/vm/dirty_background_ratio=10}}, {{/proc/sys/vm/dirty_ratio=20}}, {{/proc/sys/vm/dirty_expire_centisecs=3000}} (30s). App ghi liên tục 500MB/s vào file ({{write}} syscall). RAM 64GB. Điều gì xảy ra?',
+    options: [
+      'Dirty page tích lũy. Vượt **dirty_background_ratio (10% = 6.4GB)** -> **background writeback** (flusher thread) bắt đầu flush ngầm. Vượt **dirty_ratio (20% = 12.8GB)** -> **caller thread (app) bị block** trong {{write}} để flush đồng bộ (throttle). dirty_expire_centisecs chỉ giới hạn page cũ nhất được flush',
+      'Dirty page tích lũy tới 20% (12.8GB) mới bắt đầu flush. Dưới ngưỡng này write không bao giờ block. dirty_expire_centisecs = thời gian page được giữ tối đa trước khi buộc flush',
+      'App ghi 500MB/s, 30s sau (dirty_expire) page cũ nhất bị buộc flush -> throughput giảm dần. dirty_ratio/dirty_background_ratio không tác dụng vì ghi quá nhanh',
+      'Kernel dùng **O_DIRECT** tự động cho write lớn, bỏ qua page cache -> không có dirty page, không bao giờ block'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** Linux **writeback throttling** 2 ngưỡng (tính % **dirtyable memory** — phần RAM trống + reclaimable, xấp xỉ coi như RAM khi máy còn trống):
+1. **dirty_background_ratio (mặc định 10%)**: Dirty page > 6.4GB -> **background flusher** ({{kworker}}, {{flush-*}}) **bắt đầu flush ngầm** (async). App {{write}} **không block**.
+2. **dirty_ratio (mặc định 20%)**: Dirty page > 12.8GB -> **caller thread (app) bị THROTTLE**: {{write}} syscall **block** cho đến khi dirty page giảm dưới ngưỡng (sync flush). **Latency spike** đột ngột.
+
+**dirty_expire_centisecs (3000 = 30s)**: Page dirty **lâu hơn 30s** -> **bắt buộc flush** ở lần flusher thức dậy kế tiếp (dù chưa chạm background ratio). Vai trò là chặn tuổi dirty tối đa, qua đó giới hạn lượng data có thể mất khi crash/power-loss — không phải "bắt đầu flush sau 30s".
+
+Câu hỏi: giả định đĩa flush **chậm hơn** tốc độ ghi 500MB/s (thiếu dữ kiện này thì không kết luận được) -> dirty tích lũy ròng ~13s chạm **background_ratio** -> flusher chạy ngầm; ~26s chạm **dirty_ratio** -> **app bị throttle trong write** (latency nhảy). Các trang cũ nhất quá 30s tuổi cũng bị buộc flush ở các lượt periodic writeback.
+
+**Tại sao các đáp án sai:**
+- **B:** Sai thứ tự: **background_ratio (10%) flush ngầm TRƯỚC**, **dirty_ratio (20%) block app SAU**. Không phải đợi 20% mới flush.
+- **C:** {{dirty_expire_centisecs}} là **page age limit**, không phải "bắt đầu flush sau 30s". Background ratio đã kích hoạt flush từ 13s.
+- **D:** {{O_DIRECT}} **KHÔNG tự động**. Cần open file với flag {{O_DIRECT}} hoặc {{fcntl}} {{F_SETFL}}. Mặc định write **QUA page cache**.` 
+  },
+  {
+    id: 'qz-osnet-040',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'SO_REUSEPORT (Linux 3.9+) cho phép nhiều socket bind cùng port. Kernel phân phối connection bằng hash 4-tuple. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Mỗi socket listen **riêng biệt** (riêng fd, riêng accept queue). Kernel hash 4-tuple (srcIP, srcPort, dstIP, dstPort) -> chọn socket. **Load balance ở kernel**, không cần user-space dispatcher',
+      'SO_REUSEPORT **chỉ dùng cho TCP**. UDP không hỗ trợ vì không có connection state',
+      'Kernel hash **không đảm bảo cân bằng hoàn hảo** (hash collision, flow size skew). Long-lived connection (gRPC, WebSocket) dồn vào 1 socket -> socket đó quá tải. Muốn tự quyết việc chọn socket thay vì hash mặc định, gắn chương trình BPF qua {{SO_ATTACH_REUSEPORT_EBPF}} (UDP từ Linux 4.5, TCP từ 4.6)',
+      'Khi restart service (rolling update), socket mới bind SO_REUSEPORT -> kernel **chuyển connection đang ESTABLISHED** sang socket mới (migration). Connection không đứt'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** **SO_REUSEPORT** = **Kernel-level load balancing**. Mỗi process/thread tạo socket listen riêng, set {{SO_REUSEPORT}}, bind cùng IP:port. Kernel duy trì **mảng socket**. Connection mới (SYN) -> hash 4-tuple -> chọn socket -> đặt vào **accept queue của socket đó**. Process gọi {{accept()}} trên socket của mình. **Zero user-space overhead**.
+
+**C:** Hash 4-tuple **stateless** -> **không biết flow size/duration**. 
+- **Hash collision**: 2 flow khác hash trùng -> cùng 1 socket.
+- **Flow size skew**: 1 flow lớn (gRPC long-lived, video streaming) dọn toàn bộ capacity của 1 socket, các socket khác rảnh.
+- **SO_ATTACH_REUSEPORT_EBPF** (UDP từ Linux 4.5, TCP từ 4.6; dạng cổ điển {{SO_ATTACH_REUSEPORT_CBPF}} có trước): gắn **chương trình BPF** vào reuseport group để tự chọn socket nhận gói. Chương trình phải trả index hợp lệ trong nhóm (loại socket-filter) hoặc dùng helper {{bpf_sk_select_reuseport}} (loại SK_REUSEPORT từ Linux 4.19). Lưu ý: kernel **không** tự động chọn socket ít tải nhất — muốn load-aware phải tự viết chương trình BPF đọc trạng thái socket theo các helper cho phép. (Tên {{SO_REUSEPORT_LB}} là của FreeBSD, không phải Linux.)
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** SO_REUSEPORT dùng được cho **cả TCP lẫn UDP ngay từ Linux 3.9** (man socket(7): "can be employed with both TCP and UDP sockets"); các mốc 4.5/4.6 là lúc cơ chế chọn socket bằng BPF ({{SO_ATTACH_REUSEPORT_EBPF}}) hỗ trợ UDP/TCP. Với UDP, "connection" = 4-tuple được hash để chọn socket nhận datagram; dùng cho DNS server, game server UDP scale horizontal.
+- **D (SAI):** **SO_REUSEPORT KHÔNG migrate connection đã ESTABLISHED**. Connection mới (SYN) sau khi socket mới bind -> hash đến socket mới. Connection **đã ESTABLISHED** vẫn gắn với socket cũ cho đến khi đóng. Rolling update: process cũ **giữ connection cũ** cho đến khi client disconnect / idle timeout. Process mới chỉ nhận connection **mới**. Không "chuyển connection đang chạy" (khác với TCP repair / socket migration phức tạp).` 
   }
 );
