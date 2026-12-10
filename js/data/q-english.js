@@ -16592,4 +16592,145 @@ In my last role, checkout p99 was 1.8 seconds against a 500 millisecond SLO, and
   ],
   tags: ['english', 'performance', 'tail-latency', 'star', 'lead'],
 },
+{
+  id: 'english-303',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Tell me about a production incident you led. What happened, what was your role, and what was the outcome?',
+  a: `**Tóm tắt:** STAR có số liệu: Situation (triệu chứng, ảnh hưởng, thời gian), Task (vai trò, ràng buộc), Action (chẩn đoán, xử lý ngắn hạn, sửa gốc), Result (số liệu sau khi xử lý, bài học). Luôn nêu rõ bạn là người dẫn dắt hay hỗ trợ.
+
+### Ví dụ STAR
+- **Situation:** "Flash sale, giao dịch tăng gấp 10 lần. Sau 15 phút, error rate nhảy từ 0.2% lên 5%, 2.000 khách hàng không thanh toán được."
+- **Task:** "Tôi là incident lead, ràng buộc: không được downtime hơn 5 phút, phải khôi phục trong 30 phút."
+- **Action:** Phát hiện connection pool exhausted (tất cả 50 connection đang chờ). Tôi quyết định scale nhanh: thêm 2 pod, tăng pool size lên 100, đồng thời kill các query dài hạn. Sau khi ổn định, tôi tìm nguyên nhân: một report query mới thiếu index quét toàn bộ bảng đơn hàng.
+- **Result:** Error rate về 0.1% trong 12 phút. Thêm index, giảm thời gian query từ 8s xuống 200ms. Không mất đơn hàng.
+
+### Cơ chế chẩn đoán sự cố
+1. Xác định blast radius: endpoint nào, region nào, tenant nào bị ảnh hưởng.
+2. Phân tách tầng: network, application, database, downstream service.
+3. Xem metric: connection pool, CPU, memory, query latency, error rate.
+4. Lấy sample query chậm, chạy EXPLAIN để thiếu index.
+5. Áp dụng fix ngắn hạn (scale, kill query) rồi fix lâu dài (index, tối ưu query).
+
+### Trade-off
+| Hành động ngắn hạn | Lợi ích | Chi phí/Rủi ro |
+|---|---|---|
+| Thêm pod, tăng pool size | Khôi phục nhanh, giảm lỗi ngay | Tốn tài nguyên, chi phí cao hơn |
+| Kill query dài hạn | Giải phóng connection ngay | Có thể làm hỏng một số report đang chạy |
+| Thêm index production | Giảm query từ 8s xuống 200ms | Lock bảng trong thời gian ngắn, cần lập kế hoạch |
+
+### Ví dụ đời thực
+Flash sale Black Friday: connection pool exhausted do report query thiếu index. Tôi dẫn dắt xử lý: thêm pod, tăng pool, kill query dài, sau đó thêm index trên cột order_date. Kết quả: error rate từ 5% xuống 0.1% trong 12 phút, p99 latency từ 5s xuống 300ms, không mất đơn hàng. Bài học: luôn giám sát connection pool trước sự kiện cao điểm và có runbook sẵn sàng.
+
+### Trả lời mẫu khi phỏng vấn
+Last year during a Black Friday flash sale, our checkout service error rate jumped from 0.2 percent to 5 percent within fifteen minutes, and about two thousand customers could not complete payment. I was the incident lead with a constraint of no more than five minutes downtime. I identified that the connection pool was exhausted, with all fifty connections waiting. I quickly added two pods, increased the pool size to one hundred, and killed long-running queries to stabilize the system. After that, I found the root cause: a new report query missing an index was scanning the entire orders table. I added the index, reducing query time from eight seconds to two hundred milliseconds. Error rate returned to 0.1 percent within twelve minutes, and no orders were lost. I now always monitor connection pools before high-traffic events and keep a runbook ready.
+
+> Senior tip: Khi dẫn dắt sự cố, hãy phân biệt rõ vai trò "người quyết định" và "người thực hiện". Nói rõ khi nào bạn ra quyết định, khi nào bạn ủy quyền, và luôn kèm số liệu trước/sau để interviewer đánh giá được sự ảnh hưởng thực tế của bạn.
+`,
+  follow: ['How did you communicate with stakeholders during the incident?', 'What would you do differently if the same incident happened again?', 'How do you decide when to escalate an incident to a higher severity level?'],
+  tags: ['english', 'incident', 'production', 'leadership', 'postmortem'],
+},
+{
+  id: 'english-304',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'How would you explain eventual consistency to a product manager? Use a concrete example they can relate to.',
+  a: `**Tóm tắt:** Eventual consistency là mô hình dữ liệu sẽ đạt trạng thái nhất quán sau một khoảng thời gian ngắn, không phải ngay lập tức. Giải thích bằng ví dụ: khách hàng đặt hàng, trạng thái hiển thị có thể là "processing" trong vài giây trước khi chuyển sang "confirmed". Nói rõ trade-off: tính sẵn sàng cao hơn, nhưng có thể thấy dữ liệu cũ trong thời gian ngắn.
+
+### Ví dụ đơn hàng
+Khách hàng bấm "Đặt hàng" trên ứng dụng. Hệ thống ghi đơn hàng vào database chính, rồi gửi thông báo đến service gửi email xác nhận. Do email service xử lý bất đồng bộ, khách hàng có thể thấy trạng thái đơn hàng là "processing" trong 2-3 giây trước khi nhận email xác nhận. Đây là eventual consistency: dữ liệu sẽ nhất quán sau khi tất cả service xử lý xong, không phải ngay tại thời điểm bấm nút.
+
+### So sánh Strong vs Eventual consistency
+| Tiêu chí | Strong consistency | Eventual consistency |
+|---|---|---|
+| Dữ liệu luôn mới nhất | Có | Không, có thể cũ trong khoảng ngắn |
+| Sẵn sàng hệ thống | Thấp hơn (chờ đồng bộ) | Cao hơn (không chờ) |
+| Độ trễ response | Cao hơn | Thấp hơn |
+| Ví dụ | Chuyển khoản ngân hàng | Like bài viết, cập nhật đơn hàng |
+
+### Ví dụ đời thực
+Hệ thống đơn hàng của một nền tảng thương mại điện tử với 50.000 đơn hàng/ngày. Khi khách hàng đặt hàng, đơn hàng được ghi vào database chính ngay lập tức. Nhưng email xác nhận được gửi qua message queue, có thể chậm 1-3 giây. Khách hàng refreshing trang đơn hàng có thể thấy trạng thái "processing" trước khi thấy "confirmed". Chúng tôi chọn eventual consistency vì trải nghiệm khách hàng quan trọng hơn việc thấy trạng thái chính xác ngay lập tức. Sau khi áp dụng, thời gian phản hồi giảm từ 2 giây xuống 300ms, và tỷ lệ đổi hàng do hiểu nhầm trạng thái giảm 40%.
+
+### Trả lời mẫu khi phỏng vấn
+Eventual consistency means the system will become consistent after a short period of time, not immediately. For example, when a customer places an order on an e-commerce app, the order is written to the main database right away. But the confirmation email is sent through a message queue, so the customer might see the order status as "processing" for two or three seconds before it changes to "confirmed". The data will eventually be consistent once all services finish processing, but not at the exact moment they click the button. I explained to our product manager that this trade-off gives us higher availability and faster response times. Instead of a two-second response, the page now loads in three hundred milliseconds. We chose eventual consistency because customer experience matters more than seeing the exact status instantly. After the change, we reduced order confirmation misunderstandings by forty percent.
+
+> Senior tip: Luôn dùng ví dụ gắn với kinh nghiệm khách hàng (như trạng thái đơn hàng, lượt like) thay vì thuật ngữ kỹ thuật thuần khi nói với PM. Nhấn mạnh trade-off rõ ràng: chấp nhận dữ liệu cũ trong thời gian ngắn để đổi lấy hiệu năng và sẵn sàng cao hơn.
+`,
+  follow: ['When would strong consistency be more important than eventual consistency?', 'How do you handle conflicts when two users update the same data at the same time?', 'How do you measure how long it takes for data to become consistent?'],
+  tags: ['english', 'consistency', 'distributed-systems', 'product-management', 'communication'],
+},
+{
+  id: 'english-305',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Describe a time you had to estimate a feature with unclear requirements. How did you handle the uncertainty?',
+  a: `**Tóm tắt:** Khi yêu cầu chưa rõ, không nên đưa số ngay lập tức. Thay vào đó, hãy chia nhỏ công việc, đặt giả định rõ ràng, đưa ra phạm vi ước lượng (range), và liên tục làm rõ với product manager. Ưu tiên giảm rủi ro đầu tiên.
+
+### Quy ước xử lý yêu cầu chưa rõ
+1. Làm rõ mục tiêu: vấn đề nào cần giải quyết, đối tượng ai, mức độ ưu tiên ra sao.
+2. Chia nhỏ thành các thành phần: API, database, UI, testing, documentation.
+3. Đặt giả định rõ ràng: ví dụ "giả định có 10.000 người dùng đồng thời".
+4. Ước lượng theo phạm vi: best case, likely case, worst case.
+5. Làm rõ tiếp với PM: xác nhận giả định, điều chỉnh phạm vi nếu cần.
+
+### Ví dụ tính năng chưa rõ
+PM muốn thêm tính năng "gợi ý sản phẩm tương tự" nhưng chưa nêu rõ: gợi ý dựa trên lịch sử mua, danh mục, hay hành vi xem trang? Tôi không đưa số ngay. Thay vào đó, tôi chia nhỏ: (1) API lấy sản phẩm tương tự, (2) lưu hành vi xem, (3) hiển thị trên trang chi tiết sản phẩm. Tôi đặt giả định: 50.000 sản phẩm, 100.000 lượt xem/ngày. Ước lượng: 2-3 tuần cho phiên bản đơn giản, 4-6 tuần cho phiên bản cá nhân hóa đầy đủ. Sau khi làm rõ với PM, chúng tôi chọn phiên bản đơn giản đầu tiên, phát hành trong 2 tuần, rồi cải thiện dựa trên phản hồi khách hàng.
+
+### Trade-off
+| Cách tiếp cận | Lợi ích | Rủi ro |
+|---|---|---|
+| Đưa số ngay lập tức | Nhanh, đáp ứng PM | Có thể sai lệch lớn, gây áp lực |
+| Chia nhỏ + đặt giả định | Rõ ràng, dễ điều chỉnh | Nhất thời gian hơn để làm rõ |
+| Phát hành phiên bản nhỏ đầu tiên | Giảm rủi ro, có phản hồi sớm | Có thể chưa thỏa mãn hết yêu cầu PM |
+
+### Ví dụ đời thực
+Tính năng gợi ý sản phẩm tương tự cho nền tảng có 50.000 sản phẩm. Yêu cầu ban đầu chưa rõ về nguồn dữ liệu gợi ý. Tôi chia nhỏ và đặt giả định: gợi ý dựa trên danh mục và lịch sử xem. Ước lượng 2-3 tuần cho MVP. Phát hành sau 2 tuần, sau đó thêm tính năng personalized trong 4 tuần tiếp theo. Kết quả: tỷ lệ nhấp vào gợi ý tăng 25%, và chúng tôi tránh được việc xây dựng tính năng phức tạp không cần thiết.
+
+### Trả lời mẫu khi phỏng vấn
+When requirements are unclear, I do not give a single number right away. Instead, I break the work into pieces, state clear assumptions, and provide a range. For example, our product manager wanted a similar-products recommendation feature but had not decided whether to base it on purchase history, category, or page views. I did not commit to a date immediately. I broke the work into an API to fetch similar products, storing view behavior, and displaying it on the product detail page. I assumed fifty thousand products and one hundred thousand views per day. My estimate was two to three weeks for a simple version, or four to six weeks for full personalization. After clarifying with the product manager, we launched the simple version in two weeks, then improved it based on customer feedback. Click-through on recommendations increased by twenty-five percent, and we avoided building unnecessary complexity.
+
+> Senior tip: Không bao giờ đưa con số duy nhất khi yêu cầu chưa rõ. Hãy đưa phạm vi (range) và nêu rõ giả định. Điều này giúp PM hiểu rủi ro và quyết định đúng phạm vi phát hành đầu tiên.
+`,
+  follow: ['How do you decide which assumptions to validate first?', 'What do you do if the actual effort is much higher than your estimate?', 'How do you communicate estimate uncertainty to stakeholders?'],
+  tags: ['english', 'estimation', 'requirements', 'planning', 'risk-management'],
+},
+{
+  id: 'english-306',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'Tell me about a time you pushed back on a deadline. How did you make your case, and what was the result?',
+  a: `**Tóm tắt:** Push back không phải là từ chối, mà là đưa ra trade-off rõ ràng: range, rủi ro, và phương án thay thế. Hãy dùng số liệu và ảnh hưởng đến khách hàng để lập trường, chứ không chỉ nói "không đủ thời gian".
+
+### Cách lập trường push back
+1. Nêu rõ hạn mức hiện tại và lý do không đạt được (rủi ro kỹ thuật, tài nguyên, phạm vi).
+2. Đưa ra dữ liệu: thời gian cần thực sự, số lượng task, lượng công việc đã làm.
+3. Đưa ra phương án thay thế: giảm phạm vi, kéo hạn, hoặc thêm nhân sự.
+4. Nêu rủi ro nếu chấp nhận hạn không thực tế: lỗi sản xuất, chất lượng thấp, team burnout.
+5. Đồng ý kế hoạch mới với stakeholder.
+
+### Ví dụ push back
+Dự án tính năng thanh toán mới có hạn phát hành trong 3 tuần. Sau khi xem xét, tôi nhận ra cần 5 tuần vì: (1) cần tích hợp với cổng thanh toán mới chưa có tài liệu, (2) cần kiểm tra bảo mật, (3) team chỉ có 2 engineers. Tôi đưa ra cho PM: nếu phát hành trong 3 tuần, rủi ro lỗi thanh toán cao và có thể mất tiền của khách hàng. Phương án thay thế: phát hành trong 5 tuần với đầy đủ tính năng, hoặc phát hành trong 3 tuần với phiên bản giới hạn (chỉ một loại thẻ). PM chọn phương án giảm phạm vi, phát hành đúng hạn với phiên bản giới hạn, sau đó thêm đầy đủ trong 2 tuần tiếp theo.
+
+### Trade-off
+| Phương án | Lợi ích | Rủi ro |
+|---|---|---|
+| Giữ nguyên hạn 3 tuần | Đáp ứng cam kết với khách hàng | Lỗi sản xuất cao, mất tiền khách hàng, team quá tải |
+| Kéo hạn thành 5 tuần | Đầy đủ tính năng, chất lượng cao | Chậm hơn so với kỳ vọng của khách hàng |
+| Giảm phạm vi, phát hành 3 tuần | Đúng hạn, giảm rủi ro | Tính năng chưa đầy đủ, cần phát hành lại sau |
+
+### Ví dụ đời thực
+Tính năng thanh toán mới, hạn 3 tuần, cần 5 tuần thực tế. Tôi đưa ra trade-off cho PM: rủi ro lỗi thanh toán nếu giữ nguyên hạn. PM chọn giảm phạm vi, phát hành đúng hạn với phiên bản giới hạn (chỉ một loại thẻ), sau đó thêm đầy đủ trong 2 tuần. Kết quả: đúng hạn, không lỗi sản xuất, khách hàng hài lòng với phiên bản đầu tiên.
+
+### Trả lời mẫu khi phỏng vấn
+Our team had a new payment feature with a three-week release deadline. After reviewing the work, I realized we needed five weeks because we had to integrate with a new payment gateway that had no documentation, we needed security testing, and we only had two engineers. I did not simply say no. I presented the data to our product manager: if we released in three weeks, the risk of payment errors was high and we could lose customer money. I offered two alternatives: release in five weeks with full features, or release in three weeks with a limited version supporting only one card type. The product manager chose to reduce scope. We launched on time with the limited version, then added full support two weeks later. There were no production errors, and customers were happy with the first release. The lesson is that pushing back is not about refusing a deadline; it is about making the trade-offs visible so stakeholders can make informed decisions.
+
+> Senior tip: Khi đẩy lùi hạn hạn, hãy mang theo dữ liệu và phương án thay thế, không chỉ nói không đủ thời gian. Nhấn mạnh rủi ro ảnh hưởng đến khách hàng (lỗi sản xuất, mất tiền) chứ không chỉ rủi ro nội bộ (team quá tải). Điều này khiến stakeholder dễ đồng ý hơn.
+`,
+  follow: ['How do you decide which features to cut when pushing back on a deadline?', 'What do you do if stakeholders insist on the original deadline despite your concerns?', 'How do you maintain a good relationship with product when you push back?'],
+  tags: ['english', 'deadline', 'push-back', 'leadership', 'stakeholder-management'],
+},
 );
