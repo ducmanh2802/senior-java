@@ -10496,5 +10496,408 @@ Ngắn hạn: giảm timeout xuống 2-5s, retry với backoff + idempotency. D�
     'Nêu phòng ngừa: alert, test hai chiều, code review.'
   ],
   tags: ['reentrantlock', 'trylock', 'lock-ordering', 'timeout', 'retry', 'deadlock']
+},
+{
+  id: 'lab-thread-055',
+  category: 'thread',
+  title: 'orTimeout 2 giây nhưng worker commonPool kẹt 120 giây: timeout ảo và retry khuếch đại',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PriceHub Aggregator** (Spring Boot 3.4, Java 21, pod Kubernetes giới hạn **4 vCPU** / 8 GiB, Tomcat {{max-threads=200}}) có endpoint {{GET /prices/aggregate?sku=...}} gọi **5 nhà cung cấp giá** bằng HTTP song song. Code dùng {{CompletableFuture.supplyAsync(() -> supplierClient.fetch(...))}} **không truyền executor**, rồi {{allOf(...).orTimeout(2, TimeUnit.SECONDS).join()}} để "đảm bảo không quá 2 giây". Mỗi nhà cung cấp bình thường trả lời trong 80–250 ms. {{RestTemplate}} cấu hình connect timeout 3 giây nhưng **read timeout 120 giây** (để tải file giá lớn ngày trước). Gateway phía client tự retry tối đa 3 lần khi gặp 504, khoảng cách 200 ms.
+
+**Triệu chứng:** Từ **14:05 ngày 03/12/2026**, một nhà cung cấp ({{NCC-X}}) sau bản deploy của họ mở kết nối nhưng **không trả response trong suốt phiên kết nối**, buộc phía ta phải chờ tới hạn read timeout 120 giây mới ngắt. Client thấy đúng dòng log "timeout after 2000ms" và nhận 504 sau 2 giây, nhưng ngay sau đó toàn bộ endpoint {{/prices/aggregate}} trả 504 hàng loạt, kể cả khi kiểm tra nhà cung cấp khỏe. CPU pod chỉ **~9%**, không lỗi JVM, không deadlock. Số liệu tự đo bằng {{ForkJoinPool.commonPool()}} lúc 14:06:12: **parallelism=3, activeThreadCount=3, queuedSubmissionCount=1.842** và tăng liên tục. Endpoint {{/actuator/health}} (trong đó có một health indicator tự viết gọi thử NCC-X bằng {{supplyAsync}}) cũng treo quá 10 giây nên readiness probe fail.
+
+**Dữ liệu thu thập:** Thread dump lúc 14:06:12 và log ứng dụng của pod bị ảnh hưởng.`,
+  artifacts: [
+    {
+      name: 'jstack-pricehub-140612.txt',
+      lang: 'text',
+      content: `2026-12-03 14:06:12
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS mixed mode, sharing):
+
+"ForkJoinPool-1-worker-1" #64 [81201] prio=5 os_prio=0 cpu=2410.55ms elapsed=48210.44s tid=0x00007f3a8c1d2000 nid=81201 runnable  [0x00007f3a3f7f6000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.5/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.5/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.5/NioSocketImpl.java:280)
+        at sun.nio.ch.NioSocketImpl.implRead(java.base@21.0.5/NioSocketImpl.java:304)
+        at sun.nio.ch.NioSocketImpl.read(java.base@21.0.5/NioSocketImpl.java:346)
+        at sun.nio.ch.NioSocketImpl$1.read(java.base@21.0.5/NioSocketImpl.java:796)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.5/Socket.java:1107)
+        at sun.net.www.http.HttpClient.parseHTTPHeader(java.base@21.0.5/HttpClient.java:860)
+        at sun.net.www.http.HttpClient.parseHTTP(java.base@21.0.5/HttpClient.java:665)
+        at sun.net.www.protocol.http.HttpURLConnection.getInputStream0(java.base@21.0.5/HttpURLConnection.java:1623)
+        at sun.net.www.protocol.http.HttpURLConnection.getResponseCode(java.base@21.0.5/HttpURLConnection.java:557)
+        at org.springframework.http.client.SimpleClientHttpRequest.executeInternal(SimpleClientHttpRequest.java:83)
+        at org.springframework.http.client.AbstractClientHttpRequest.executeInternal(AbstractClientHttpRequest.java:91)
+        at org.springframework.http.client.AbstractBufferingClientHttpRequest.executeInternal(AbstractBufferingClientHttpRequest.java:48)
+        at org.springframework.http.client.AbstractClientHttpRequest.execute(AbstractClientHttpRequest.java:80)
+        at org.springframework.web.client.RestTemplate.doExecute(RestTemplate.java:889)
+        at vn.pricehub.supplier.SupplierClient.fetchPrice(SupplierClient.java:74)
+        at vn.pricehub.pricing.PriceAggregator.lambda$fetchAll$0(PriceAggregator.java:71)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(java.base@21.0.5/CompletableFuture.java:1780)
+        at java.util.concurrent.CompletableFuture.asyncSupplyStage(java.base@21.0.5/CompletableFuture.java:1784)
+        at java.util.concurrent.ForkJoinTask.doInvoke(java.base@21.0.5/ForkJoinTask.java:373)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.5/ForkJoinPool.java:1700)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.5/ForkJoinWorkerThread.java:188)
+
+"ForkJoinPool-1-worker-2" #65 [81213] prio=5 os_prio=0 cpu=2388.10ms elapsed=48210.40s tid=0x00007f3a8c1d8000 nid=81213 runnable  [0x00007f3a3f9f7000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.5/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.5/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.5/NioSocketImpl.java:280)
+        at sun.nio.ch.NioSocketImpl.implRead(java.base@21.0.5/NioSocketImpl.java:304)
+        at sun.nio.ch.NioSocketImpl.read(java.base@21.0.5/NioSocketImpl.java:346)
+        at sun.nio.ch.NioSocketImpl$1.read(java.base@21.0.5/NioSocketImpl.java:796)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.5/Socket.java:1107)
+        at sun.net.www.http.HttpClient.parseHTTPHeader(java.base@21.0.5/HttpClient.java:860)
+        at sun.net.www.http.HttpClient.parseHTTP(java.base@21.0.5/HttpClient.java:665)
+        at sun.net.www.protocol.http.HttpURLConnection.getInputStream0(java.base@21.0.5/HttpURLConnection.java:1623)
+        at sun.net.www.protocol.http.HttpURLConnection.getResponseCode(java.base@21.0.5/HttpURLConnection.java:557)
+        at org.springframework.http.client.SimpleClientHttpRequest.executeInternal(SimpleClientHttpRequest.java:83)
+        at org.springframework.http.client.AbstractClientHttpRequest.executeInternal(AbstractClientHttpRequest.java:91)
+        at org.springframework.http.client.AbstractBufferingClientHttpRequest.executeInternal(AbstractBufferingClientHttpRequest.java:48)
+        at org.springframework.http.client.AbstractClientHttpRequest.execute(AbstractClientHttpRequest.java:80)
+        at org.springframework.web.client.RestTemplate.doExecute(RestTemplate.java:889)
+        at vn.pricehub.supplier.SupplierClient.fetchPrice(SupplierClient.java:74)
+        at vn.pricehub.pricing.PriceAggregator.lambda$fetchAll$0(PriceAggregator.java:71)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(java.base@21.0.5/CompletableFuture.java:1780)
+        at java.util.concurrent.CompletableFuture.asyncSupplyStage(java.base@21.0.5/CompletableFuture.java:1784)
+        at java.util.concurrent.ForkJoinTask.doInvoke(java.base@21.0.5/ForkJoinTask.java:373)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.5/ForkJoinPool.java:1700)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.5/ForkJoinWorkerThread.java:188)
+
+"ForkJoinPool-1-worker-3" #66 [81227] prio=5 os_prio=0 cpu=2290.77ms elapsed=48210.36s tid=0x00007f3a8c1de000 nid=81227 runnable  [0x00007f3a3fbf8000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.5/Native Method)
+        at sun.nio.ch.NioSocketImpl.park(java.base@21.0.5/NioSocketImpl.java:191)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.5/NioSocketImpl.java:280)
+        at sun.nio.ch.NioSocketImpl.implRead(java.base@21.0.5/NioSocketImpl.java:304)
+        at sun.nio.ch.NioSocketImpl.read(java.base@21.0.5/NioSocketImpl.java:346)
+        at sun.nio.ch.NioSocketImpl$1.read(java.base@21.0.5/NioSocketImpl.java:796)
+        at java.net.Socket$SocketInputStream.read(java.base@21.0.5/Socket.java:1107)
+        at sun.net.www.http.HttpClient.parseHTTPHeader(java.base@21.0.5/HttpClient.java:860)
+        at sun.net.www.http.HttpClient.parseHTTP(java.base@21.0.5/HttpClient.java:665)
+        at sun.net.www.protocol.http.HttpURLConnection.getInputStream0(java.base@21.0.5/HttpURLConnection.java:1623)
+        at sun.net.www.protocol.http.HttpURLConnection.getResponseCode(java.base@21.0.5/HttpURLConnection.java:557)
+        at org.springframework.http.client.SimpleClientHttpRequest.executeInternal(SimpleClientHttpRequest.java:83)
+        at org.springframework.http.client.AbstractClientHttpRequest.executeInternal(AbstractClientHttpRequest.java:91)
+        at org.springframework.http.client.AbstractBufferingClientHttpRequest.executeInternal(AbstractBufferingClientHttpRequest.java:48)
+        at org.springframework.http.client.AbstractClientHttpRequest.execute(AbstractClientHttpRequest.java:80)
+        at org.springframework.web.client.RestTemplate.doExecute(RestTemplate.java:889)
+        at vn.pricehub.supplier.SupplierClient.fetchPrice(SupplierClient.java:74)
+        at vn.pricehub.pricing.PriceAggregator.lambda$fetchAll$0(PriceAggregator.java:71)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(java.base@21.0.5/CompletableFuture.java:1780)
+        at java.util.concurrent.CompletableFuture.asyncSupplyStage(java.base@21.0.5/CompletableFuture.java:1784)
+        at java.util.concurrent.ForkJoinTask.doInvoke(java.base@21.0.5/ForkJoinTask.java:373)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.5/ForkJoinPool.java:1700)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.5/ForkJoinWorkerThread.java:188)
+
+"http-nio-8080-exec-31" #92 [81331] prio=5 os_prio=0 cpu=310.22ms elapsed=48211.02s tid=0x00007f3a8c1f2000 nid=81331 waiting on condition  [0x00007f3a3fdf9000]
+   java.lang.Thread.State: TIMED_WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000076d31a410> (a java.util.concurrent.ForkJoinPool)
+        at java.util.concurrent.locks.LockSupport.parkNanos(java.base@21.0.5/LockSupport.java:269)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.5/ForkJoinPool.java:3725)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.5/CompletableFuture.java:1905)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.5/CompletableFuture.java:1971)
+        at vn.pricehub.pricing.PriceAggregator.aggregate(PriceAggregator.java:88)
+        at vn.pricehub.pricing.PriceController.aggregate(PriceController.java:46)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor.runWorker(java.base@21.0.5/ThreadPoolExecutor.java:1130)
+
+"http-nio-8080-exec-44" #97 [81377] prio=5 os_prio=0 cpu=98.40ms elapsed=48211.55s tid=0x00007f3a8c1fa000 nid=81377 waiting on condition  [0x00007f3a3e0fa000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000076d31b208> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.5/CompletableFuture.java:1905)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.5/CompletableFuture.java:1950)
+        at vn.pricehub.ops.SupplierHealthIndicator.health(SupplierHealthIndicator.java:38)
+        at org.springframework.boot.actuate.health.HealthEndpointWebExtension.getHealth(org.springframework.boot.actuate@3.4.2/HealthEndpointWebExtension.java:61)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor.runWorker(java.base@21.0.5/ThreadPoolExecutor.java:1130)
+
+"ForkJoinPool-1 commonPool" #12 [80901] daemon prio=5 os_prio=0 cpu=42.10ms elapsed=48212.00s tid=0x00007f3a8c1b0000 nid=80901 waiting on condition  [0x00007f3a3d0f5000]
+   java.lang.Thread.State: WAITING (parking)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.5/ForkJoinPool.java:1700)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.5/ForkJoinWorkerThread.java:188)
+`
+    },
+    {
+      name: 'pricehub-app.log',
+      lang: 'text',
+      content: `2026-12-03 14:05:58.120  INFO 1 --- [http-nio-8080-exec-31] vn.pricehub.pricing.PriceController : aggregate start req=R-88121 sku=SKU-441 suppliers=5 attempt=1
+2026-12-03 14:06:00.121  WARN 1 --- [http-nio-8080-exec-31] vn.pricehub.pricing.PriceAggregator : req=R-88121 timeout after 2000ms, waiting supplier=NCC-X elapsedMs=2001
+2026-12-03 14:06:00.340  INFO 1 --- [http-nio-8080-exec-57] vn.pricehub.pricing.PriceController : aggregate start req=R-88127 sku=SKU-442 suppliers=5 attempt=2
+2026-12-03 14:06:01.002  INFO 1 --- [scheduling-1]          vn.pricehub.ops.PoolReporter        : commonPool parallelism=3 active=3 queuedSubmissions=312
+2026-12-03 14:06:02.341  WARN 1 --- [http-nio-8080-exec-57] vn.pricehub.pricing.PriceAggregator : req=R-88127 timeout after 2000ms, waiting supplier=NCC-X elapsedMs=2001
+2026-12-03 14:06:03.005  INFO 1 --- [scheduling-1]          vn.pricehub.ops.PoolReporter        : commonPool parallelism=3 active=3 queuedSubmissions=845
+2026-12-03 14:06:05.508  INFO 1 --- [http-nio-8080-exec-63] vn.pricehub.pricing.PriceController : aggregate start req=R-88140 sku=SKU-441 suppliers=5 attempt=3
+2026-12-03 14:06:10.007  INFO 1 --- [scheduling-1]          vn.pricehub.ops.PoolReporter        : commonPool parallelism=3 active=3 queuedSubmissions=1842
+2026-12-03 14:06:12.880  WARN 1 --- [http-nio-8080-exec-44] vn.pricehub.ops.SupplierHealthIndicator : health check supplier=NCC-X exceeded 10000ms budget
+2026-12-03 14:07:58.120  WARN 1 --- [ForkJoinPool-1-worker-1] vn.pricehub.supplier.SupplierClient : fetchPrice supplier=NCC-X sku=SKU-441 read timed out after 120000ms
+2026-12-03 14:08:00.121  WARN 1 --- [ForkJoinPool-1-worker-2] vn.pricehub.supplier.SupplierClient : fetchPrice supplier=NCC-X sku=SKU-442 read timed out after 120000ms
+2026-12-03 14:08:02.118  WARN 1 --- [ForkJoinPool-1-worker-3] vn.pricehub.supplier.SupplierClient : fetchPrice supplier=NCC-X sku=SKU-443 read timed out after 119998ms
+`
+    }
+  ],
+  questions: [
+    'Vì sao log báo "timeout after 2000ms" đúng giờ nhưng 3 worker commonPool vẫn kẹt trong socket read tới ~120 giây? {{orTimeout}} thực sự làm gì và không làm gì?',
+    'Chỉ ra bằng chứng từ jstack và log rằng cả 3 worker đều bị chiếm bởi cùng một nhà cung cấp chậm, và vì sao việc này lan sang {{parallelStream}} tính giảm giá và health check?',
+    'Tính bằng Little: cần bao nhiêu worker nếu mỗi lần gọi NCC-X giữ worker 120 giây ở tải 25 req/s? Bạn sửa thế nào (timeout thật, executor, retry) để 2 giây là 2 giây thật?'
+  ],
+  hints: [
+    'Tìm đủ 3 thread tên {{ForkJoinPool-1-worker-*}}: cả ba đều RUNNABLE ở {{NioSocketImpl.timedRead}} và đi xuống cùng {{SupplierClient.fetchPrice:74}} rồi {{CompletableFuture$AsyncSupply.run}}. Không có worker thứ tư.',
+    'Đối chiếu hai mốc thời gian của cùng một lần gọi: bắt đầu 14:05:58.120, "timeout" lúc 14:06:00.121, nhưng dòng kết thúc ở {{SupplierClient}} là 14:07:58.120 với {{elapsed=120000ms}}. Khoảng 118 giây chênh lệch đó là thời gian worker vẫn bị giữ sau khi caller đã bỏ cuộc.',
+    'Nhớ cơ chế bù trừ của ForkJoinPool: compensation thread chỉ được tạo khi worker tự chặn bằng {{managedBlock}} (ví dụ gọi {{join()}} trong worker). Chặn ở socket read thường thì pool không biết nên không tạo thêm worker nào.'
+  ],
+  answer: `**Tóm tắt:** {{orTimeout(2 giây)}} chỉ là hẹn giờ ở tầng {{CompletableFuture}}: nó làm future hoàn thành bằng ngoại lệ sau 2 giây để caller nhận lỗi sớm, chứ **không dừng được** lần gọi HTTP đồng bộ đang chạy. Worker commonPool vẫn bị giữ trong socket read tới khi **read timeout 120 giây** kích hoạt. Với pod 4 vCPU chỉ có **3 worker** commonPool, và gateway còn retry 3 lần, cả 3 worker bị NCC-X chiếm hết trong vài giây; mọi việc khác dùng chung commonPool ({{parallelStream}} tính giảm giá, health indicator) đều xếp hàng sau.
+
+### Nguyên nhân gốc
+
+Hãy đi từng mắt xích:
+
+1. **{{supplyAsync}} không truyền executor thì chạy trên commonPool.** CommonPool là bể thread dùng chung của toàn bộ JVM, mặc định tạo bởi {{ForkJoinPool.commonPool()}}. ForkJoinPool là bể thread thiết kế cho bài toán **CPU ngắn** (chia nhỏ việc tính toán rồi ghép lại, như sắp xếp song song), không phải cho I/O chờ mạng. Số worker = số lõi trừ 1: pod giới hạn 4 vCPU nên chỉ có **parallelism = 3**. Đây là 3 thread duy nhất mà {{supplyAsync}} mặc định và {{parallelStream}} dùng chung.
+2. **{{orTimeout}} đánh thức người chờ, không tắt được việc đang chạy.** {{orTimeout(2, SECONDS)}} đăng ký một hẹn giờ: hết 2 giây, future mà code đang chờ sẽ hoàn thành bằng {{TimeoutException}}. Nhưng task {{fetchPrice}} đang chạy trên worker là code đồng bộ: nó đang ngồi trong {{socketRead}} chờ dữ liệu từ NCC-X. Hẹn giờ không đóng được socket, không ngắt được thread ({{RestTemplate}} đồng bộ không kiểm tra cờ interrupt trong lúc chờ đọc), và task cũng không có điểm nào tự dừng. Worker chỉ được trả lại khi socket tự hết hạn ở **read timeout 120 giây** — lâu gấp 60 lần "deadline" 2 giây.
+3. **Mỗi request chiếm worker lâu gấp ~480 lần thiết kế.** Bình thường một lần gọi NCC-X mất 250 ms. Khi NCC-X treo, thời gian chiếm worker thành 120 giây. Luật Little (số việc đang chạy = tốc độ đến × thời gian giữ): ở 25 req/s, chỉ riêng NCC-X đã cần 25 × 120 = **3.000 worker**, trong khi chỉ có 3. Hàng đợi task gửi vào pool {{queuedSubmissionCount}} phình từ 312 lên 1.842 chỉ trong 9 giây.
+4. **Retry khuếch đại đúng phần tài nguyên đã cạn.** Gateway thấy 504 sau 2 giây (nhanh, tưởng là "đã bỏ cuộc sạch") nên retry lần 2, lần 3 cách nhau 200 ms. Mỗi lần retry lại gửi thêm một task NCC-X vào pool đã đầy. Đây là **retry amplification**: càng retry càng nhiều task treo xếp hàng, kể cả khi NCC-X có khỏe lại thì hàng đợi cũ vẫn phải chạy hết lượt 120 giây mới xả.
+5. **Lan sang tính năng không liên quan.** {{parallelStream}} tính giảm giá dùng chung commonPool nên không được chạy. Health indicator tự viết trong service cũng gọi {{supplyAsync}} vào cùng pool này, nên chờ mãi và làm readiness probe fail — pod bị rút khỏi Service, tải dồn sang pod còn lại, làm sự cố nặng thêm. CPU thấp (~9%) vì worker đang ngủ chờ socket, không phải đang tính toán.
+
+### Dẫn chứng
+
+- Ba thread {{ForkJoinPool-1-worker-1/2/3}} đều **RUNNABLE** ở {{sun.nio.ch.Net.poll}} → {{NioSocketImpl.timedRead}} → {{HttpClient.parseHTTPHeader}} → {{SupplierClient.fetchPrice(SupplierClient.java:74)}} → {{CompletableFuture$AsyncSupply.run}}. Cả 3 worker, cùng một đường gọi, cùng một nhà cung cấp. Không còn worker nào rảnh.
+- Thread {{http-nio-8080-exec-31}} đang {{TIMED_WAITING (parking)}} tại {{PriceAggregator.aggregate:88}} — đây là phía caller chờ {{allOf().orTimeout().get/join()}}, đã hết 2 giây và đang trả 504. Caller đã thoát, worker thì chưa.
+- Cùng một lần gọi có hai mốc thời gian mâu thuẫn nhau nếu chỉ nhìn log caller: bắt đầu **14:05:58.120**, báo timeout lúc **14:06:00.121** (đúng 2.001 ms), nhưng dòng kết thúc thật ở tầng {{SupplierClient}} là **14:07:58.120** với thời lượng 120.000 ms trên {{ForkJoinPool-1-worker-1}}. Lệch ~118 giây chính là khoảng worker bị giữ "âm thầm" sau khi caller đã bỏ cuộc.
+- {{queuedSubmissionCount}} tăng 312 → 845 → 1.842 trong 9 giây (log {{PoolReporter}}) chứng minh task đến nhanh hơn nhiều lần so với tốc độ xả 3 worker × (1 task/120 giây).
+- Thread health {{http-nio-8080-exec-44}} kẹt tại {{SupplierHealthIndicator.health:38}} chờ cùng một future, và log ghi vượt ngân sách 10.000 ms — bằng chứng sự cố lan ra ngoài endpoint giá.
+- Không có thread nào ở trạng thái BLOCKED và không có mục deadlock: đây không phải khóa chéo mà là **starvation** (đói tài nguyên) của một bể thread dùng chung.
+
+### Cách sửa
+
+**Ngắn hạn (30 phút):**
+
+1. Đặt **read timeout thật dưới deadline**: connect timeout 500 ms, read timeout 1.800 ms (dưới {{orTimeout}} 2 giây). Lúc đó socket tự ngắt đúng hạn và worker được trả lại; {{orTimeout}} chỉ còn là lớp bảo vệ phụ.
+2. **Tắt hoặc giảm retry** của gateway cho endpoint này (tạm 1 lần thử, và không retry khi lỗi là timeout của downstream). Gỡ NCC-X khỏi phép tổng hợp hoặc dùng giá cache cũ trong lúc họ treo, thay vì chờ đủ 5 nhà cung cấp.
+3. Restart pod chỉ để xả hàng đợi hiện tại, không phải cách sửa gốc — không có bước này thì hàng đợi 1.842 task vẫn phải chạy hết.
+
+**Dài hạn:**
+
+- **Cho I/O một executor riêng, có chặn (bounded).** Bể riêng cho việc gọi nhà cung cấp với số thread tính từ tải thật (25 req/s × 0,25 giây ≈ 6 thread trung bình; đặt core 16, max 32, hàng đợi 200) và chính sách từ chối rõ ràng khi đầy, thay vì hàng đợi vô hạn của commonPool. Truyền executor này vào **mọi** stage: {{supplyAsync(..., priceIo)}} và các {{thenApplyAsync(..., priceIo)}} phía sau (stage không có hậu tố Async mặc định chạy ngay trên thread vừa hoàn thành stage trước, dễ lặng lẽ quay lại commonPool).
+- **Deadline phải đặt ở nơi thực thi.** Trên Java 21 có thể dùng {{java.net.http.HttpClient.sendAsync}} (gửi bất đồng bộ thật: socket chờ được quản lý bởi selector của HttpClient, không chiếm thread của bạn khi chờ) hoặc giữ {{RestTemplate}} đồng bộ trên **virtual thread** ({{Executors.newVirtualThreadPerTaskExecutor()}}): mỗi lần gọi I/O là một virtual thread nhẹ, khi chặn ở socket read nó nhường carrier thread cho việc khác — nhưng vẫn phải đặt read timeout, vì virtual thread treo 120 giây vẫn là một lần gọi treo 120 giây ở tầng nghiệp vụ.
+- **Retry có ngân sách tổng:** chỉ retry với các lời gọi đọc không tạo dữ liệu mới (GET hỏi giá), giãn cách lũy tiến kèm nhiễu ngẫu nhiên (backoff + jitter), và tổng thời gian mọi lần thử cộng lại không vượt deadline của request gốc.
+- **Không chữa bằng cách tăng {{-Djava.util.concurrent.ForkJoinPool.common.parallelism}}.** Tăng số worker commonPool chỉ che triệu chứng (vẫn quá ít so với nhu cầu 3.000 khi downstream treo), lại đánh cắp CPU của các việc tính toán thật sự cần commonPool.
+
+~~~java
+// Bể riêng cho I/O gọi nhà cung cấp: có chặn, có tên thread rõ ràng khi đọc dump
+ThreadPoolExecutor priceIo = new ThreadPoolExecutor(
+        16, 32, 60, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(200),
+        r -> new Thread(r, "price-io"),
+        new ThreadPoolExecutor.AbortPolicy());
+
+// Timeout thật đặt ở HTTP client, ngắn hơn deadline của CompletableFuture
+RestTemplate rest = new RestTemplateBuilder()
+        .setConnectTimeout(Duration.ofMillis(500))
+        .setReadTimeout(Duration.ofMillis(1800))
+        .build();
+
+CompletableFuture<Price> f = CompletableFuture
+        .supplyAsync(() -> rest.getForObject(url, Price.class), priceIo)
+        .orTimeout(2, TimeUnit.SECONDS); // lớp vỏ phụ: socket đã tự ngắt ở 1,8 giây
+~~~
+
+### Phòng ngừa
+
+- Alert theo **{{ForkJoinPool.commonPool().getQueuedSubmissionCount()}}** và tỉ lệ activeThreadCount = parallelism kéo dài trên 30 giây — đây là tín hiệu sớm trước khi hàng đợi phình.
+- Mọi executor riêng đều đăng ký Micrometer metrics (active, queued, rejected) và đặt tên thread có tiền tố riêng để thread dump tự nói rõ chủ sở hữu.
+- Test tích hợp bắt buộc giả lập downstream treo: dựng một mock server giữ kết nối 120 giây, xác nhận endpoint vẫn trả lời trong deadline và số thread bị giữ không vượt ngân sách.
+- Quy tắc review: (1) cấm {{supplyAsync}} và {{parallelStream}} không truyền executor cho việc I/O; (2) mọi {{orTimeout}} phải kèm timeout thật ở tầng dưới ngắn hơn; (3) health indicator không dùng commonPool và có ngân sách riêng dưới 1 giây.
+- Khi dùng {{parallelStream}}, chỉ dùng cho biến đổi thuần CPU trên dữ liệu đã có trong bộ nhớ (sắp xếp, lọc, tính tổng), và cân nhắc truyền tham số parallelism qua {{ForkJoinPool}} riêng nếu cần giới hạn.
+
+> Senior tip: Hãy luôn hỏi "timeout này ngắt được cái gì?" với mọi lớp timeout. {{orTimeout}} chỉ ngắt **người chờ**, giống chuông báo hết giờ khiến bạn nộp bài giấy — nhưng đầu bút (thread đang chạy) vẫn viết tiếp cho tới khi mực hết. Muốn 2 giây là 2 giây thật thì hạn phải đặt ở socket/HTTP client, và muốn hệ sống sót khi một downstream treo thì mỗi downstream cần một bể thread riêng có chặn, để một nhà cung cấp chết không kéo theo cả hệ thống.`,
+  rubric: [
+    'Chỉ ra orTimeout chỉ hoàn thành future bằng TimeoutException cho caller chờ mà không dừng task HTTP đồng bộ; worker chỉ được giải phóng ở read timeout ~120 giây, trích đúng hai mốc 14:06:00.121 và 14:07:58.120.',
+    'Chỉ ra cả 3 worker ForkJoinPool-1-worker-1/2/3 đều RUNNABLE ở NioSocketImpl.timedRead tại SupplierClient.fetchPrice:74 qua CompletableFuture$AsyncSupply.run, và queuedSubmissionCount tăng tới 1.842.',
+    'Tính bằng Little: 25 req/s × 120 giây = 3.000 worker cần trong khi parallelism chỉ 3 (pod 4 vCPU), và retry 3 lần khuếch đại hàng đợi.',
+    'Đề xuất sửa gốc: read/connect timeout dưới deadline, executor I/O riêng có chặn truyền vào mọi stage (hoặc HttpClient.sendAsync/virtual thread), retry có ngân sách, không chữa bằng tăng common.parallelism; kèm phòng ngừa bằng alert queuedSubmissions và test downstream treo.'
+  ],
+  tags: ['commonpool', 'completablefuture', 'forkjoinpool', 'ortimeout', 'blocking-io', 'retry']
+},
+{
+  id: 'lab-thread-056',
+  category: 'thread',
+  title: 'Stripe lock 16 ô va chạm merchant: gần 200 thread BLOCKED chờ một thread đọc DB',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN SellerHub** (Spring Boot 3.4, Java 21, **3 pod** Kubernetes, mỗi pod Tomcat {{max-threads=200}}, Hikari pool 30, PostgreSQL 15) tạo hóa đơn bán hàng: mỗi merchant (người bán) cần một số hóa đơn tăng dần riêng. Vì {{synchronized}} trên từng merchant được tạo mới liên tục sẽ tốn bộ nhớ, đội dùng **striped lock** — một mảng cố định 16 object làm ổ khóa, khóa của một merchant chọn theo {{(merchantId.hashCode() & 0x7fffffff) % 16}}. Gateway định tuyến theo {{merchantId}} băm vào một pod cố định (merchant affinity) nên khóa JVM tạm đủ dùng trong một pod. Bên trong khối khóa, code gọi DB: lấy số lớn nhất hiện có, cộng 1, lưu hóa đơn, lưu bản ghi kiểm toán (audit).
+
+**Triệu chứng:** Lúc **09:41 ngày 05/12/2026** (flash sale của seller, merchant {{SHOP-TOP1}} chiếm ~65% lượng tạo hóa đơn), API tạo hóa đơn của pod {{sellerhub-7d9f8c-x2}} chậm từ ~15 ms lên timeout 30 giây. CPU pod ~18%, PostgreSQL không quá tải tổng thể. Tại thời điểm chụp dump, pod có **191 thread Tomcat chờ vào cùng một monitor** {{<0x000000076c4e1a20>}}; bảng {{invoices}} đã có 42 triệu dòng, trong đó riêng merchant nóng tích lũy khoảng 18 triệu dòng. Index trên bảng hiện chỉ có cột {{merchant_id}} (không kèm {{seq}}): khi bảng còn nhỏ câu {{MAX(seq)}} quét mọi dòng của một merchant vẫn chỉ mất vài ms, nhưng nay riêng phần của merchant nóng đã phình tới hàng chục triệu dòng. Các merchant ở ô khóa khác (ví dụ ô 6) vẫn tạo hóa đơn trong ~12 ms.
+
+**Dữ liệu thu thập:** Thread dump lúc 09:41:05, log ứng dụng và ảnh chụp {{pg_stat_activity}} trên PostgreSQL cùng thời điểm.`,
+  artifacts: [
+    {
+      name: 'jstack-sellerhub-094105.txt',
+      lang: 'text',
+      content: `2026-12-05 09:41:05
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS mixed mode, sharing):
+
+"http-nio-8080-exec-7" #118 [51207] prio=5 os_prio=0 cpu=1840.31ms elapsed=31742.10s tid=0x00007f45c91c2000 nid=51207 runnable  [0x00007f45c87f6000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.5/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.5/SocketInputStream.java:115)
+        at java.net.SocketInputStream.read(java.base@21.0.5/SocketInputStream.java:168)
+        at java.io.BufferedInputStream.fill(java.base@21.0.5/BufferedInputStream.java:244)
+        at java.io.BufferedInputStream.read(java.base@21.0.5/BufferedInputStream.java:278)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:301)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2078)
+        at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:303)
+        at org.postgresql.jdbc.PgStatement.executeQuery(PgStatement.java:1246)
+        at org.postgresql.jdbc.PgPreparedStatement.executeQuery(PgPreparedStatement.java:106)
+        at com.zaxxer.hikari.pool.ProxyPreparedStatement.executeQuery(ProxyPreparedStatement.java:97)
+        at vn.pay.sellerhub.invoice.InvoiceRepositoryImpl.findMaxSeq(InvoiceRepositoryImpl.java:63)
+        at vn.pay.sellerhub.invoice.InvoiceService.createInvoice(InvoiceService.java:118)
+        at vn.pay.sellerhub.invoice.InvoiceController.create(InvoiceController.java:41)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1594)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+        - locked <0x000000076c4e1a20> (a java.lang.Object)
+
+"http-nio-8080-exec-19" #130 [51219] prio=5 os_prio=0 cpu=96.12ms elapsed=31742.44s tid=0x00007f45c91d4000 nid=51219 waiting for monitor entry  [0x00007f45c87f7000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.sellerhub.invoice.InvoiceService.createInvoice(InvoiceService.java:112)
+        - waiting to lock <0x000000076c4e1a20> (a java.lang.Object)
+        at vn.pay.sellerhub.invoice.InvoiceController.create(InvoiceController.java:41)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1594)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+
+"http-nio-8080-exec-23" #134 [51223] prio=5 os_prio=0 cpu=88.47ms elapsed=31742.40s tid=0x00007f45c91e6000 nid=51223 waiting for monitor entry  [0x00007f45c87f8000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.sellerhub.invoice.InvoiceService.createInvoice(InvoiceService.java:112)
+        - waiting to lock <0x000000076c4e1a20> (a java.lang.Object)
+        at vn.pay.sellerhub.invoice.InvoiceController.create(InvoiceController.java:41)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1594)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+
+"http-nio-8080-exec-31" #142 [51231] prio=5 os_prio=0 cpu=91.03ms elapsed=31742.36s tid=0x00007f45c91f8000 nid=51231 waiting for monitor entry  [0x00007f45c87f9000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at vn.pay.sellerhub.invoice.InvoiceService.createInvoice(InvoiceService.java:112)
+        - waiting to lock <0x000000076c4e1a20> (a java.lang.Object)
+        at vn.pay.sellerhub.invoice.InvoiceController.create(InvoiceController.java:41)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1594)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+
+"http-nio-8080-exec-52" #161 [51281] prio=5 os_prio=0 cpu=1250.66ms elapsed=31742.90s tid=0x00007f45c9214000 nid=51281 runnable  [0x00007f45c87fa000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.5/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.5/SocketInputStream.java:115)
+        at java.net.SocketInputStream.read(java.base@21.0.5/SocketInputStream.java:168)
+        at org.postgresql.core.PGStream.receiveChar(PGStream.java:301)
+        at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2078)
+        at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:303)
+        at org.postgresql.jdbc.PgStatement.executeQuery(PgStatement.java:1246)
+        at org.postgresql.jdbc.PgPreparedStatement.executeQuery(PgPreparedStatement.java:106)
+        at com.zaxxer.hikari.pool.ProxyPreparedStatement.executeQuery(ProxyPreparedStatement.java:97)
+        at vn.pay.sellerhub.invoice.InvoiceRepositoryImpl.findMaxSeq(InvoiceRepositoryImpl.java:63)
+        at vn.pay.sellerhub.invoice.InvoiceService.createInvoice(InvoiceService.java:118)
+        at vn.pay.sellerhub.invoice.InvoiceController.create(InvoiceController.java:41)
+        - locked <0x000000076c4e1a60> (a java.lang.Object)
+`
+    },
+    {
+      name: 'sellerhub-app.log',
+      lang: 'text',
+      content: `2026-12-05 09:41:02.113  INFO 1 --- [http-nio-8080-exec-7]  v.p.s.invoice.InvoiceController : createInvoice merchant=SHOP-TOP1 stripe=3 tx=INV-55201
+2026-12-05 09:41:04.954  WARN 1 --- [http-nio-8080-exec-7]  v.p.s.invoice.InvoiceRepositoryImpl : slow query duration=2841ms sql=SELECT COALESCE(MAX(seq),0) FROM invoices WHERE merchant_id=?
+2026-12-05 09:41:05.002  INFO 1 --- [http-nio-8080-exec-7]  v.p.s.invoice.InvoiceController : createInvoice merchant=SHOP-TOP1 stripe=3 tx=INV-55201 done seq=884102 elapsedMs=2889
+2026-12-05 09:41:05.131  WARN 1 --- [scheduling-1]         v.p.s.invoice.LockWaitReporter : stripe=3 monitor=<0x000000076c4e1a20> waitingThreads=191
+2026-12-05 09:41:06.220  WARN 1 --- [http-nio-8080-exec-23] v.p.s.invoice.LockWaitReporter : merchant=SHOP-BEAUTY stripe=3 waitedMs=2904 before entering critical section
+2026-12-05 09:41:06.224  WARN 1 --- [http-nio-8080-exec-31] v.p.s.invoice.LockWaitReporter : merchant=SHOP-COFFEE stripe=3 waitedMs=2911 before entering critical section
+2026-12-05 09:41:06.317  INFO 1 --- [http-nio-8080-exec-52] v.p.s.invoice.InvoiceController : createInvoice merchant=SHOP-HOME stripe=6 tx=INV-55218 done seq=10247 elapsedMs=12
+2026-12-05 09:41:07.004  INFO 1 --- [scheduling-1]         v.p.s.invoice.LockWaitReporter : stripe=3 monitor=<0x000000076c4e1a20> waitingThreads=188
+2026-12-05 09:41:09.855  WARN 1 --- [http-nio-8080-exec-19] v.p.s.invoice.LockWaitReporter : merchant=SHOP-TOP1 stripe=3 waitedMs=2842 before entering critical section
+`
+    },
+    {
+      name: 'pg-stat-activity-0941.txt',
+      lang: 'text',
+      content: `pid  | datname   | usename   | application_name    | state  | wait_event_type | wait_event   | query_start                | query_duration | query
+4471  | sellerhub | sellerapp | sellerhub-7d9f8c-x2 | active | CPU           | (parallel seq scan) | 2026-12-05 09:41:02+07 | 2.84s          | SELECT COALESCE(MAX(seq),0) FROM invoices WHERE merchant_id = 'SHOP-TOP1'
+4472  | sellerhub | sellerapp | sellerhub-7d9f8c-x2 | active | IO            | DataFileRead    | 2026-12-05 09:41:02+07 | 2.79s          | SELECT COALESCE(MAX(seq),0) FROM invoices WHERE merchant_id = 'SHOP-TOP1'
+4480  | sellerhub | sellerapp | sellerhub-7d9f8c-x2 | idle in transaction | Client             | ClientRead        | 2026-12-05 09:41:01+07 | 0.00s          | BEGIN
+4511  | sellerhub | sellerapp | sellerhub-7d9f8c-x2 | idle in transaction | Client             | ClientRead        | 2026-12-05 09:41:03+07 | 0.00s          | BEGIN
+`
+    }
+  ],
+  questions: [
+    'Vì sao gần 200 thread BLOCKED trên cùng một monitor trong khi chỉ một thread RUNNABLE ở {{socketRead0}}? Thread đó giữ khóa gì và đang làm gì bên trong critical section?',
+    'Ba merchant khác nhau (SHOP-TOP1, SHOP-BEAUTY, SHOP-COFFEE) vì sao lại xếp hàng chung một khóa, còn SHOP-HOME ở ô 6 thì bình thường? Đây là hiện tượng gì của striped lock?',
+    'Điều gì khiến thời gian giữ khóa từ ~4 ms vọt lên 2.841 ms, và vì sao tăng số ô khóa lên 1.024 vẫn chưa phải cách sửa gốc? Nêu thiết kế đúng cho bài toán số hóa đơn theo merchant chạy trên 3 pod.'
+  ],
+  hints: [
+    'Ở thread giữ khóa {{http-nio-8080-exec-7}}: tìm dòng {{- locked <0x000000076c4e1a20>}} ở cuối stack và nhìn ngược lên {{InvoiceRepositoryImpl.findMaxSeq:63}} cùng {{InvoiceService.java:118}} — nó đang chờ PostgreSQL trả kết quả ngay trong lúc giữ monitor.',
+    'Đối chiếu log: cả SHOP-TOP1, SHOP-BEAUTY, SHOP-COFFEE đều có {{stripe=3}}, trong khi SHOP-HOME là {{stripe=6}} và chỉ mất 12 ms. Công thức băm {{(hash & 0x7fffffff) % 16}} chia thế giới merchant thành đúng 16 nhóm.',
+    'Nhìn log slow query 2.841 ms và ảnh chụp {{pg_stat_activity}}: hai session cùng chạy {{MAX(seq)}} kiểu parallel seq scan trên bảng 42 triệu dòng. Hỏi tiếp: index hiện có trên bảng chỉ gồm cột nào, và JVM lock có bảo vệ được gì giữa 3 pod khác nhau không?'
+  ],
+  answer: `**Tóm tắt:** Đây không phải deadlock mà là **convoy** (đoàn thread xếp hàng sau một thread chạy chậm). Striped lock chỉ có **16 ô khóa** dùng chung cho mọi merchant; tại thời điểm sự cố, ba merchant lớn (SHOP-TOP1, SHOP-BEAUTY, SHOP-COFFEE) tình cờ cùng rơi vào **ô số 3** nên xếp hàng sau cùng một monitor. Thread giữ ô khóa lại gọi DB **bên trong** critical section, mà câu {{MAX(seq)}} đã chậm từ vài ms lên 2.841 ms vì index trên bảng chỉ có {{merchant_id}} và merchant nóng đã tích lũy khoảng 18 triệu dòng. Kết quả: tốc độ tối đa của cả ô khóa chỉ còn khoảng 1/2,8 giây một hóa đơn, hàng đợi phình tới 191 thread. Sửa gốc là bỏ {{synchronized}} quanh DB bằng một câu SQL tăng số nguyên tử trong PostgreSQL và dựng lại index, không phải tăng số ô khóa.
+
+### Nguyên nhân gốc
+
+Đi từng tầng:
+
+1. **Striped lock là gì và đánh đổi ở đâu.** Thay vì tạo một object khóa riêng cho từng merchant (có hàng trăm nghìn merchant, khóa tạo rồi bỏ linh tinh sẽ rò bộ nhớ và sai lệch), đội tạo sẵn một mảng 16 object. Merchant nào cũng chọn ô khóa theo {{(merchantId.hashCode() & 0x7fffffff) % 16}}. Đánh đổi: chỉ cần hai merchant khác nhau băm ra cùng một ô (va chạm, hay gọi là **false contention** — tranh chấp giả) thì chúng bị khóa lẫn nhau dù nghiệp vụ chẳng liên quan gì. Với 16 ô và lưu lượng lệch hẳn về một merchant nóng, va chạm không phải chuyện hiếm: ở đây SHOP-TOP1, SHOP-BEAUTY và SHOP-COFFEE đều cho ra ô 3 (log ghi rõ {{stripe=3}} cho cả ba).
+2. **Critical section chứa I/O và I/O này đã chậm đi.** Bên trong {{synchronized}} ở dòng 112–118, code gọi DB hai lần: đọc {{MAX(seq)}} rồi lưu hóa đơn, cộng thêm lưu audit. Thời gian giữ khóa vì thế bằng đúng thời gian chờ PostgreSQL. Index hiện có trên bảng chỉ gồm cột {{merchant_id}}, không kèm {{seq}}: để tính {{MAX(seq)}} cho một merchant, PostgreSQL phải lấy **mọi dòng của merchant đó** (đọc cả cột {{seq}} từ heap) rồi mới tìm giá trị lớn nhất. Khi bảng còn nhỏ việc này chỉ mất vài ms, nhưng merchant nóng SHOP-TOP1 đã tích lũy khoảng 18 triệu dòng trong tổng số 42 triệu: câu truy vấn mất 2.841 ms dạng quét song song (log slow query và hai session song song trong {{pg_stat_activity}} xác nhận), trong khi merchant nhỏ như SHOP-HOME chỉ có vài nghìn dòng nên cùng một câu SQL chỉ mất ~12 ms.
+3. **Số học của hàng đợi.** Mỗi ô khóa xử lý tuần tự: tốc độ tối đa = 1 / thời gian giữ khóa ≈ 1 / 2,8 giây ≈ **0,36 hóa đơn/giây** cho toàn bộ ô 3. Tốc độ đến của ba merchant cộng lại trong flash sale cao hơn hàng chục lần, nên hàng đợi thread tăng vô hạn cho tới khi Tomcat hết thread (200) và các request xếp sau bắt đầu timeout. Chủ sở hữu khóa mỗi lần nhả ra lại bị thread kế tiếp (thường cũng chờ 2,8 giây để chạy tiếp câu chậm) thay thế — đoàn xe cứ thế nối dài.
+4. **Monitor không có quyền ưu tiên theo nghiệp vụ.** {{synchronized}} của JVM xếp hàng theo thứ tự đến, không phân biệt merchant nóng hay lạnh, và không có timeout: một merchant nhỏ ở ô 3 phải chờ sau hàng trăm request của SHOP-TOP1. Đây là lý do SHOP-BEAUTY và SHOP-COFFEE (chỉ là nạn nhân của va chạm băm) cũng treo ngang SHOP-TOP1.
+5. **Điểm sót nguy hiểm hơn: khóa JVM chỉ sống trong một pod.** Hệ thống có 3 pod và hiện đúng nhờ gateway băm merchant vào pod cố định. Nếu merchant affinity bị tắt, hoặc một pod chết và merchant chuyển sang pod khác, hai pod có thể cùng đọc một giá trị {{MAX(seq)}} rồi cùng cộng 1 — trùng số hóa đơn. Khóa trong JVM không bao giờ là đáp án cho tính đúng đắn xuyên nhiều instance.
+
+### Dẫn chứng
+
+- Thread {{http-nio-8080-exec-7}} ở trạng thái RUNNABLE trong {{SocketInputStream.socketRead0}} (Java hiển thị RUNNABLE cho cả thread đang chờ đọc socket cấp hệ điều hành) với stack {{PGStream.receiveChar}} → {{InvoiceRepositoryImpl.findMaxSeq:63}} → {{InvoiceService.createInvoice:118}}, và dòng cuối stack **{{- locked <0x000000076c4e1a20>}}** khẳng định chính thread này đang giữ monitor ô 3.
+- Các thread {{http-nio-8080-exec-19/23/31}} đều **BLOCKED (on object monitor)** ở đúng dòng {{InvoiceService.java:112}} với cùng dòng {{waiting to lock <0x000000076c4e1a20>}} — cổng vào khối khóa, chưa được chạy vào trong.
+- Log xác nhận va chạm băm: SHOP-TOP1, SHOP-BEAUTY, SHOP-COFFEE đều ghi {{stripe=3}} và thời gian chờ trước khi vào được critical section quanh 2.842–2.911 ms; trong khi SHOP-HOME ở {{stripe=6}} hoàn tất trong 12 ms. Chỉ một ô khóa bị tắc, các ô khác khỏe — dấu hiệu kinh điển của false contention do striped lock, không phải DB sập toàn cục.
+- Log slow query ghi thời lượng 2.841 ms cho chính câu {{SELECT COALESCE(MAX(seq),0) ...}} của thread giữ khóa (bắt đầu 09:41:02.113, kết thúc 09:41:05.002 — trùng thời điểm chụp dump), và {{pg_stat_activity}} cho thấy hai session cùng chạy câu này kiểu parallel seq scan từ 09:41:02.
+- {{LockWaitReporter}} ghi 191 thread chờ cùng monitor <0x000000076c4e1a20> — khớp với cảnh báo 200 thread Tomcat của pod.
+- Thread {{http-nio-8080-exec-52}} giữ monitor **khác** (<0x000000076c4e1a60>) và chạy cùng một câu SQL nhưng chỉ mất 12 ms vì merchant của nó chỉ có vài nghìn dòng: câu {{MAX(seq)}} với index chỉ có {{merchant_id}} phải quét mọi dòng của merchant, nên thời gian tỷ lệ với số dòng của riêng merchant đó — 18 triệu dòng của SHOP-TOP1 cho ra 2,8 giây, vài nghìn dòng của SHOP-HOME cho ra 12 ms. Đây cũng là bằng chứng thủ phạm là thời gian giữ khóa dài, không phải bản thân khóa.
+
+### Cách sửa
+
+**Ngắn hạn (phút):**
+
+1. Thêm index ghép cho câu truy vấn, dùng {{CREATE INDEX CONCURRENTLY}} để không khóa ghi bảng trong lúc tạo trên PostgreSQL 15 (lệnh này chạy ngoài transaction và xây index trên bản sao dữ liệu đang thay đổi). Index hiện tại chỉ có {{merchant_id}}; index mới gồm cả {{seq}}:
+
+~~~sql
+CREATE INDEX CONCURRENTLY idx_invoices_merchant_seq
+    ON invoices (merchant_id, seq DESC);
+~~~
+
+Với index này, {{MAX(seq)}} cho một merchant thành việc đọc phần tử cuối cùng của index, từ 2.841 ms xuống vài ms; hàng đợi 191 thread xả trong vài giây.
+
+2. Tăng số ô khóa 16 → 1.024 chỉ là thuốc giảm đau: giảm xác suất va chạm giữa các merchant khác nhau, nhưng **không** chữa được merchant nóng (SHOP-TOP1 vẫn phải tuần tự chính nó) và không chữa được câu SQL chậm. Chỉ làm bước này kèm index, không thay thế index.
+
+**Dài hạn (sửa gốc): bỏ khóa JVM, để PostgreSQL cấp số nguyên tử theo merchant.** Một bảng đếm riêng {{merchant_invoice_counter(merchant_id, next_seq)}} với khóa chính là merchant_id. Cấp số bằng một câu UPDATE nguyên tử; PostgreSQL tự khóa đúng một dòng của merchant đó trong transaction ngắn ngủi, đúng cả khi có 10 pod:
+
+~~~sql
+UPDATE merchant_invoice_counter
+   SET next_seq = next_seq + 1
+ WHERE merchant_id = ?
+RETURNING next_seq;
+~~~
+
+- Tăng số và INSERT hóa đơn nằm cùng một transaction: nếu transaction hủy giữa chừng, số vừa cấp bị bỏ qua (hóa đơn bị hụt một số). Cần ghi rõ trade-off này với nghiệp vụ kế toán: hụt số thường chấp nhận được, trùng số gần như không. Nếu nghiệp vụ cấm hụt số tuyệt đối thì phải chấp nhận đánh đổi hiệu năng khác (ví dụ một hàng đợi cấp số tập trung), không quay lại khóa JVM.
+- Đưa việc lưu audit ra ngoài đoạn cấp số: ghi sự kiện sau commit (hoặc qua outbox) thay vì giữ trong cùng critical section như code hiện tại, để đoạn giữ tài nguyên chung chỉ còn hai câu SQL ngắn.
+- Nếu trong tương lai vẫn cần khóa JVM cho một đoạn tính toán thuần bộ nhớ (không I/O), hãy khóa theo **đúng merchant** bằng {{ConcurrentHashMap<String, Object>}} kèm bộ đếm tham chiếu để dọn khóa khi không còn ai dùng, và chỉ giữ trong đoạn ngắn không gọi mạng/DB. Tuyệt đối không dùng striped lock ít ô cho khóa có lưu lượng lệch (skewed).
+
+### Phòng ngừa
+
+- Alert theo số thread BLOCKED trên cùng một monitor và thời gian chờ vào critical section (log định kỳ như {{LockWaitReporter}}): BLOCKED tăng vọt trong khi CPU thấp là chữ ký của convoy do khóa.
+- Theo dõi p99 của câu cấp số và cảnh báo khi {{pg_stat_activity}} xuất hiện seq scan trên bảng lớn; mọi migration gỡ index phải qua kiểm tra {{EXPLAIN}} trước khi triển khai.
+- Test tải phải mô phỏng **phân bố lệch**: một merchant chiếm 65% lưu lượng cộng nhiều merchant nhỏ va chạm cùng ô khóa, trên bảng dữ liệu quy mô thật (chục triệu dòng), chứ không chỉ tải đều.
+- Quy tắc review: cấm gọi DB/mạng bên trong {{synchronized}}; cấm striped lock dưới vài trăm ô cho khóa theo khóa nghiệp vụ; thiết kế khóa JVM phải trả lời được câu hỏi "nhiều pod thì sao".
+- Bỏ merchant affinity ở gateway như một đảm bảo tính đúng đắn: affinity chỉ là tối ưu định tuyến, không được là thành phần duy nhất ngăn trùng số hóa đơn.
+
+> Senior tip: Nguyên tắc ngón tay cái với mọi ổ khóa: **thời gian giữ khóa phải do bạn kiểm soát, không do đối tác quyết định.** Khi khóa bao quanh một lời gọi DB, tốc độ toàn hệ thống của phần được khóa bị ấn định bởi độ trễ của câu truy vấn chậm nhất — và chỉ cần một lần mất index là đoàn thread phía sau dài ra theo cấp số nhân. Striped lock mua được bộ nhớ rẻ bằng va chạm giả; nó chỉ hợp khi đoạn khóa ngắn, thuần CPU và lưu lượng phân bố đều. Còn cần đúng đắn theo từng khóa nghiệp vụ trên nhiều instance thì khóa thật nằm ở nơi dữ liệu nằm: một dòng trong PostgreSQL, khóa bằng chính transaction — ngắn, tự động và không cần xin phép thread nào khác.`,
+  rubric: [
+    'Chỉ ra convoy (không phải deadlock): thread http-nio-8080-exec-7 RUNNABLE ở socketRead0 tại InvoiceRepositoryImpl.findMaxSeq:63 và giữ monitor <0x000000076c4e1a20>, trong khi 191 thread BLOCKED ở InvoiceService.java:112 chờ cùng monitor.',
+    'Giải thích va chạm striped lock: SHOP-TOP1/SHOP-BEAUTY/SHOP-COFFEE cùng stripe=3 theo (hash & 0x7fffffff) % 16 nên tranh chấp giả, còn SHOP-HOME stripe=6 chỉ mất 12 ms.',
+    'Chỉ ra nguyên nhân thời gian giữ khóa vọt lên 2.841 ms: index trên bảng chỉ có merchant_id nên câu MAX(seq) phải quét mọi dòng của merchant nóng (khoảng 18 triệu dòng, log slow query và pg_stat_activity), và tính được tốc độ tối đa mỗi ô khóa ≈ 0,36 hóa đơn/giây.',
+    'Đề xuất sửa gốc: dựng lại index (merchant_id, seq) bằng CREATE INDEX CONCURRENTLY và bỏ synchronized quanh DB bằng UPDATE nguyên tử trên bảng đếm theo merchant (đúng cho 3 pod), nêu trade-off hụt số khi rollback; kèm phòng ngừa: alert BLOCKED cùng monitor, test tải lệch một merchant nóng, cấm I/O trong synchronized.'
+  ],
+  tags: ['striped-lock', 'synchronized', 'blocked', 'hot-key', 'lock-contention', 'postgresql']
 }
 );

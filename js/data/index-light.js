@@ -4012,6 +4012,8 @@ window.DATA_INDEX = {
     ["lab-thread-052","thread","InterruptedException bị nuốt: interrupt flag không được khôi phục, shutdown pod treo mãi, mất dữ liệu","senior"],
     ["lab-thread-053","thread","parallelStream cho I/O lam nghen ForkJoinPool.commonPool","senior"],
     ["lab-thread-054","thread","Deadlock khi chuyển tiền 2 chiều (ReentrantLock, lock theo id)","senior"],
+    ["lab-thread-055","thread","orTimeout 2 giây nhưng worker commonPool kẹt 120 giây: timeout ảo và retry khuếch đại","senior"],
+    ["lab-thread-056","thread","Stripe lock 16 ô va chạm merchant: gần 200 thread BLOCKED chờ một thread đọc DB","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
