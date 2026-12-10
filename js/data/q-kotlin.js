@@ -3630,5 +3630,235 @@ Một hệ thống bán hàng (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data 
 
   follow: ['Vì sao equals dùng getClass() == lại sai với Hibernate proxy?', 'orphanRemoval=true khác @OneToMany(orphanRemoval) với clear() thế nào?', 'Làm sao test orphanRemoval hoạt động đúng?'],
   tags: ['data class', 'JPA', 'Hibernate', 'toString', 'equals', 'hashCode', 'orphanRemoval', 'StackOverflowError']
+},
+{
+  id: 'kotlin-063', topic: 'kotlin', level: 'senior',
+  q: 'Kotlin gọi Java API nhận hay trả functional interface (Function, Consumer, Supplier) không có chú thích nullability. SAM conversion và platform type tương tác thế nào, và bạn thiết kế boundary thế nào để NPE không rò rỉ?',
+  a: `**Tóm tắt:** Java functional interface ({{Function<T,R}}}, {{Consumer<T}}}, {{Supplier<T}}}, …) không có annotation nullability trở thành **platform type** khi Kotlin nhìn thấy. SAM conversion cho phép truyền lambda Kotlin như implementation, nhưng parameter/return type của interface vẫn là platform type → null có thể lọt vào lambda hoặc null trả về từ lambda không bị compiler cấm. Hãy coi mọi functional interface từ Java như platform type, bọc adapter chuyển sang function type Kotlin ({{(T) -> R?}}), validate null một lần ở ranh giới.
+### Vì sao functional interface nguy hiểm hơn class thường
+Khi Java khai báo {{Function<String, Integer> parse(String s)}}, Kotlin thấy {{Function<String!, Int!>!}}: cả receiver, parameter, return type đều là platform type. SAM conversion trông an toàn (xem code block dưới), nhưng:
+- Nếu Java gọi function với {{null}} làm argument, lambda Kotlin nhận {{null}} mà không báo lỗi compile (vì parameter là platform type).
+- Nếu lambda Kotlin trả {{null}} (khi return type là platform type non-null như {{Int}}), Java nhận null và có thể ném NPE khi unboxing.
+- {{Consumer<T>}} có {{void accept(T t)}}: Kotlin thấy parameter {{T!}}, lambda có thể nhận null.
+- {{Supplier<T>}} có {{T get()}}: Kotlin thấy return {{T!}}, lambda trả null không bị cấm.
+### Cơ chế SAM conversion và platform type
+SAM conversion chỉ là syntactic sugar: lambda được biên dịch thành anonymous class implement {{Function}} (xem code block). Nhưng **kiểu của parameter và return vẫn do Java signature quyết định**. Kotlin compiler không chèn null-check vào bytecode của lambda vì platform type không bắt buộc.
+~~~kotlin
+// Java: Function<String, Integer> parser = s -> s == null ? 0 : s.length;
+// Kotlin caller:
+javaObj.setParser { it.length }           // SAM conversion: it là String! → có thể nhận null
+javaObj.setParser { it?.length ?: 0 }     // An toàn: xử lý null tường minh
+// Java gọi parser.apply(null) → lambda nhận null, it.length ném NPE
+~~~
+Với {{Consumer<T>}}:
+~~~kotlin
+javaObj.forEach { item -> println(item.name) }
+~~~
+— item là {{T!}}, nếu Java truyền null thì {{item.name}} ném NPE.
+### Thiết kế boundary an toàn
+1. **Không để functional interface từ Java lan vào domain**. Domain chỉ dùng function type Kotlin: {{(T) -> R?}} hoặc {{(T?) -> R}}.
+2. **Adapter wrapper**: tại ranh giới, bọc Java functional interface bằng hàm Kotlin validate null.
+~~~kotlin
+// Adapter: Java Function<String, Integer> -> Kotlin (String) -> Int?
+fun toKotlinParser(javaFn: java.util.function.Function<String, Integer>?): (String) -> Int? =
+    if (javaFn == null) { _ -> null }
+    else { s -> javaFn.apply(s) }   // s là String non-null theo function type Kotlin, không cần (và không nên) kiểm tra s == null; kết quả Integer! gán vào Int? nên null hai đầu vẫn được giữ là null
+~~~
+3. **Fail-fast ở adapter**: nếu Java truyền null vào Consumer, adapter throw IllegalArgumentException có context.
+4. **Contract test**: test adapter với Java mock truyền null, nhận null, và giá trị hợp lệ.
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Dùng SAM conversion trực tiếp | Ngắn gọn | Null lọt qua mà compiler không bắt, khó debug |
+| Adapter + function type Kotlin | An toàn, rõ ràng, testable | Boilerplate vài dòng |
+| @Nullable/@NonNull trên Java interface | Compiler Kotlin hiểu | Cần sửa code Java, không phải lúc nào cũng được |
+### Pitfall production
+- Lambda Kotlin trả {{null}} cho Java functional interface return non-null ({{Int}}), Java unboxing ném NPE ở chỗ gọi, stack trace không chỉ ra lambda.
+- {{Consumer}} từ Java nhận null từ nguồn ngoài (Kafka, DB), lambda Kotlin không kiểm tra → NPE sâu trong logic.
+- Method reference {{JavaClass::staticMethod}} làm SAM conversion: signature Java vẫn áp dụng, nullability không thay đổi.
+### Ví dụ đời thực
+Một service Kotlin tích hợp SDK Java của cổng thanh toán: SDK cung cấp {{setErrorHandler(Consumer<ErrorInfo>)}}. Team viết:
+~~~kotlin
+paymentSdk.setErrorHandler { err -> alert(err.code, err.message) }
+~~~
+- **Triệu chứng:** đợt cao điểm, 0,8% giao dịch ném {{NullPointerException}} tại {{err.message}} ({{err}} là {{null}}). Log chỉ thấy dòng lambda, không thấy SDK.
+- **Điều tra:** bật debug SDK, thấy một số lỗi hệ thống SDK tự tạo {{ErrorInfo}} với {{message = null}}. Kotlin lambda nhận {{err: ErrorInfo!}}, truy cập {{err.message}} → NPE.
+- **Nguyên nhân gốc:** SAM conversion che giấu platform type {{ErrorInfo!}}; team tin lambda parameter an toàn vì Kotlin non-null mặc định.
+- **Cách xử lý:** viết adapter {{toKotlinConsumer}} kiểm tra null trước khi dùng: {{if (err != null) alert(err.code, err.message ?: "unknown")}} ({{message}} cũng là platform type nên vẫn cần toán tử {{?:}}). Thêm contract test với fixture {{ErrorInfo(code=500, message=null)}}.
+- **Kết quả:** NPE biến mất, alert hiển thị "unknown" thay vì crash, tỷ lệ 500 từ SDK giảm từ 0,8% về 0.
+### Trả lời mẫu khi phỏng vấn
+"Java functional interface không annotation là platform type: parameter và return type đều {{T!}}. SAM conversion cho phép truyền lambda Kotlin nhưng không thêm null-check. Nếu Java truyền null vào Consumer, hoặc lambda Kotlin trả null cho Function return non-null, NPE nổ ở chỗ không ngờ. Tôi xử lý bằng adapter tại boundary: bọc Java functional interface thành function type Kotlin ({{(T) -> R?}}), validate null một lần (parameter null thì bỏ qua hoặc throw có context, return null thì chuyển thành nullable). Domain chỉ dùng function type Kotlin an toàn. Viết contract test cho adapter với cả trường hợp null. Trong dự án thanh toán, SDK truyền ErrorInfo có message=null gây 0,8% crash; adapter kiểm tra null đã dứt điểm."
+> Senior tip: coi Java functional interface như "hộp đen" platform type; mở hộp một lần duy nhất ở adapter, chuyển sang function type Kotlin có ngữ nghĩa null rõ ràng, đừng để SAM conversion lan vào domain.`,
+  follow: ['SAM conversion với method reference {{Class::method}} xử lý nullability thế nào?', 'Khi Java functional interface là generic ({{Function<T, R>}}), Kotlin reified type parameter giúp gì?', 'Bạn sẽ annotate nullability cho Java functional interface trong thư viện không sửa được source ra sao?'],
+  tags: ['null safety', 'platform types', 'SAM conversion', 'functional interface', 'Java interop', 'adapter']
+},
+{
+  id: 'kotlin-064', topic: 'kotlin', level: 'lead',
+  q: 'Trong Spring Boot 3, bạn chạy song song coroutine (cho module Kotlin mới) và virtual thread (cho module Java legacy) trong cùng ứng dụng. Bạn thiết kế kiến trúc context propagation, structured concurrency, testing và migration path thế nào để không tạo ra "hai thế giới" tách biệt?',
+  a: `**Tóm tắt:** Cùng một Spring Boot 3 app có thể chạy coroutine và virtual thread, nhưng hai mô hình có **context propagation**, **structured concurrency**, **cancellation** và **observability** khác biệt. Để không tạo "hai thế giới", hãy chọn **một mô hình chủ đạo cho request path**, bridge tường minh ở ranh giới module — state phía coroutine để trong **CoroutineContext**, state phía Java/virtual thread dùng **ScopedValue** (preview ở JDK 21–24, final ở JDK 25) và chỉ nối hai bên ở đoạn code blocking chạy liền trên một thread — và viết **contract test** kiểm tra propagation.
+### Hai mô hình context propagation
+| State | Coroutine | Virtual Thread |
+|---|---|---|
+| MDC/log context | {{MDCContext}} (CoroutineContext Element) | ThreadLocal (gắn virtual thread) / {{ScopedValue}} |
+| SecurityContext | CoroutineContext element tự quản (hoặc Micrometer Context Propagation) — ReactorContext chỉ dành cho reactive stack | ThreadLocal / {{ScopedValue}} |
+| Tenant/Request scope | CoroutineContext Element | ThreadLocal / {{ScopedValue}} |
+| Transaction | Suspend function + TransactionTemplate / ReactiveTransactionManager | @Transactional (ThreadLocal-bound) |
+### ScopedValue: chỉ nối được ở đoạn blocking cùng thread (preview JDK 21–24, final JDK 25)
+{{ScopedValue}} là giá trị bất biến theo **phạm vi động** (dynamic scope) gắn với **thread đang chạy**: virtual thread con (đặc biệt qua structured concurrency) **kế thừa** binding từ cha, nên hợp với phía Java/virtual thread. Lưu ý phiên bản: ở JDK 21–24 API vẫn là **preview** (cần {{--enable-preview}}, và tên method ở các preview đầu là {{runWhere}}/{{callWhere}}), đến **JDK 25 mới final** (JEP 506, dùng {{ScopedValue.where(...).run(...)}} như code dưới).
+Điểm mấu chốt hay bị hiểu sai: **ScopedValue không tự đi qua điểm suspend của coroutine được**. Coroutine suspend rồi resume có thể chạy trên thread khác, binding theo thread biến mất; cũng không thể gọi một hàm {{suspend}} bên trong lambda {{Runnable}} mà {{ScopedValue.where(...).run()}} nhận vì lambda đó không phải suspend lambda — extension kiểu dùng {{run()}} để bọc một suspend lambda ở trong với {{block: suspend () -> T}} **không biên dịch được**. Phía coroutine phải giữ state trong **CoroutineContext** (element tự định nghĩa, {{MDCContext}}, {{ThreadLocal.asContextElement}}…), rồi chỉ khi gọi code Java blocking (không suspend bên trong, ví dụ JDBC trên {{Dispatchers.IO}}) mới cài ScopedValue cho đúng đoạn chạy liền trên thread đó:
+~~~java
+// JDK 25 (final): ScopedValue cho request-scoped state phía Java/virtual thread.
+// JDK 21–24: preview, thêm --enable-preview (API preview dùng runWhere/callWhere).
+static final ScopedValue<String> REQUEST_ID = ScopedValue.newInstance();
+static final ScopedValue<String> TENANT = ScopedValue.newInstance();
+
+ScopedValue.where(REQUEST_ID, reqId).where(TENANT, tenant).run(() -> {
+    // code blocking chạy liền trên thread này (kể cả virtual thread con kế thừa) đều thấy REQUEST_ID.get()
+    handleRequest();
+});
+~~~
+Bridge đúng phía coroutine (lưu state trong CoroutineContext, cài ScopedValue chỉ quanh lời gọi blocking không suspend):
+~~~kotlin
+// Các ScopedValue dùng chung với phía Java (ở dự án thật đặt trong một holder class
+// để cả Java lẫn Kotlin cùng truy cập; JDK 25 final, JDK 21–24 là preview):
+val REQUEST_ID: ScopedValue<String> = ScopedValue.newInstance()
+val TENANT: ScopedValue<String> = ScopedValue.newInstance()
+
+class RequestContext(val requestId: String, val tenant: String) :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<RequestContext>
+}
+
+suspend fun requestContext(): RequestContext =
+    currentCoroutineContext()[RequestContext] ?: error("thiếu RequestContext trong CoroutineContext")
+
+// block KHÔNG suspend: toàn bộ block chạy liền trên một thread của Dispatchers.IO,
+// nên ScopedValue.where(...).run/call cài được và Java code đọc được REQUEST_ID/TENANT.
+suspend fun <T> callJavaBlocking(block: () -> T): T {
+    val ctx = requestContext()
+    return withContext(Dispatchers.IO) {
+        ScopedValue.where(REQUEST_ID, ctx.requestId)
+            .where(TENANT, ctx.tenant)
+            .call(ScopedValue.CallableOp { block() })
+    }
+}
+~~~
+### Structured concurrency: coroutineScope vs StructuredTaskScope
+- **Coroutine**: {{coroutineScope}} / {{supervisorScope}} tự hủy child khi cha hủy, {{CancellationException}} truyền tự động.
+- **Virtual thread**: {{StructuredTaskScope}} (preview từ JDK 21) — API JDK 21 có {{ShutdownOnFailure}}/{{ShutdownOnSuccess}}, từ JDK 22+ đã đổi sang {{StructuredTaskScope.open()}} kèm {{Joiner}}; hủy bằng {{Thread.interrupt()}}.
+**Không trộn scope trong cùng một request path**: nếu request bắt đầu bằng coroutine, giữ coroutineScope xuyên suốt; nếu bắt đầu bằng virtual thread, dùng StructuredTaskScope. Ranh giới module = ranh giới concurrency model.
+### Testing strategy
+| Mục đích | Coroutine | Virtual Thread |
+|---|---|---|
+| Unit test logic | {{runTest}} (virtual time, Turbine) | JUnit + {{ExecutorService}} ảo / {{StructuredTaskScope}} |
+| Integration test | {{@SpringBootTest}} + suspend controller | {{@SpringBootTest}} + virtual thread executor |
+| Contract test propagation | Test MDC/Security/tenant qua suspend | Test ScopedValue kế thừa virtual thread con |
+**Contract test bắt buộc**: một test giả lập request đi qua cả module coroutine và module virtual thread, assert requestId/tenant/security context không mất.
+### Migration path (strangler fig)
+1. **Baseline**: đo metrics hiện tại (latency, throughput, error rate) cho module Java legacy.
+2. **ScopedValue trước (phía Java)**: thêm ScopedValue cho state request trong module Java/virtual thread, bật virtual thread cho Tomcat/Async executor. Đảm bảo log/MDC/security context hoạt động. Đồng thời định nghĩa element tương ứng trong CoroutineContext cho phía Kotlin (xem phần bridge ở trên).
+3. **Module mới = coroutine**: module Kotlin mới dùng suspend/structured concurrency, **gọi module Java legacy qua adapter** (đọc state từ CoroutineContext rồi cài ScopedValue quanh lời gọi blocking, như {{callJavaBlocking}}).
+4. **Chuyển dần module Java**: khi module Java đủ ổn định ScopedValue, có thể rewrite sang coroutine hoặc giữ virtual thread tùy team skill.
+5. **Không big-bang**: mỗi module độc lập, boundary rõ ràng, contract test bảo vệ.
+### Pitfall production
+- Module coroutine gọi module Java blocking (JDBC) mà không đẩy sang {{Dispatchers.IO}} → chặn coroutine dispatcher.
+- Module virtual thread dùng {{ThreadLocal}} cho state → virtual thread con **không** tự kế thừa (khác ScopedValue), gây mất tenant/requestId.
+- Coroutine cancellation không propagate sang virtual thread task đang chạy → task "ma" tiếp tục tiêu tốn DB connection.
+- StructuredTaskScope preview API đổi giữa các JDK (JDK 21/22/23/24 khác nhau) → pin JDK version, test upgrade kỹ.
+### Ví dụ đời thực
+Hệ thống e-commerce (Spring Boot 3.2, JDK 21 — ScopedValue còn là preview, cần {{--enable-preview}}): module **Java legacy** (Order, Payment) dùng virtual thread + JDBC; module **Kotlin mới** (Recommendation, Notification) dùng coroutine + R2DBC/WebClient.
+- **Triệu chứng:** sau khi bật virtual thread cho Tomcat, log requestId mất ở 30% request đi qua module Kotlin; SecurityContext mất ở module Java khi gọi từ coroutine controller.
+- **Điều tra:** (1) Module Kotlin controller suspend resume trên thread khác → ThreadLocal requestId mất. (2) Module Java dùng ThreadLocal cho tenant, virtual thread con không kế thừa → tenant null.
+- **Nguyên nhân gốc:** Hai mô hình context propagation tách biệt, không có cầu nối chung.
+- **Cách xử lý:** (1) Định nghĩa {{RequestContext}} (requestId, tenant, security) một lần, lưu đồng thời vào CoroutineContext cho phía Kotlin và — ở ranh giới gọi Java blocking — cài thành ScopedValue (REQUEST_ID, TENANT, SECURITY). (2) Filter Servlet đọc header/security rồi tạo {{RequestContext}} đưa vào CoroutineContext của request (lưu ý: chỉ bọc lời gọi {{chain.doFilter(...)}} trong {{ScopedValue.where(...).run()}} thì chưa đủ, vì sau điểm suspend coroutine có thể resume trên thread khác và binding theo thread đã mất). (3) Module Kotlin đọc state từ {{currentCoroutineContext()[RequestContext]}}, gọi module Java qua {{callJavaBlocking}} như trên. (4) Module Java đọc qua {{REQUEST_ID.get()}}. (5) Viết contract test: request đi qua Kotlin controller → gọi Java service → gọi Kotlin repository, assert context toàn vẹn.
+- **Kết quả đo được:** Log requestId 100% request, SecurityContext không còn mất, thời gian debug incident giảm từ 25 xuống 8 phút. Module Java legacy vẫn chạy virtual thread, module Kotlin mới chạy coroutine, không rewrite lớn.
+### Trả lời mẫu khi phỏng vấn
+"Trong Spring Boot 3 chạy lai coroutine và virtual thread, hai mô hình có context propagation và structured concurrency khác nhau. Phía Java/virtual thread tôi dùng ScopedValue (preview ở JDK 21–24, final ở JDK 25) cho request-scoped state vì virtual thread con kế thừa được binding; nhưng ScopedValue không tự đi qua điểm suspend của coroutine — coroutine resume trên thread khác là mất binding, và cũng không gọi được hàm suspend bên trong Runnable của ScopedValue.where().run(). Nên phía Kotlin tôi giữ state (requestId, tenant, security) trong CoroutineContext element, chỉ khi gọi code Java blocking không suspend mới cài ScopedValue quanh lời gọi đó trên Dispatchers.IO. Ranh giới module = ranh giới concurrency model: request path nào bắt đầu bằng coroutine thì giữ coroutineScope, path nào bắt đầu bằng virtual thread thì dùng StructuredTaskScope, không trộn. Migration: baseline metrics → thêm ScopedValue phía Java và CoroutineContext element phía Kotlin trước → module mới coroutine gọi Java qua adapter → chuyển dần module Java. Contract test bắt buộc assert context không mất khi qua boundary. Trong dự án e-commerce, thiếu cầu nối gây mất requestId 30% và SecurityContext null; lưu state hai phía và bridge đúng ở ranh giới blocking đã dứt điểm, debug incident giảm 3 lần."
+> Senior tip: không cố gắng "chuẩn hoá" toàn app về một mô hình ngay lập tức — và cũng đừng tin ScopedValue tự xuyên qua suspension point của coroutine. Mỗi phía giữ state theo cơ chế của mình (CoroutineContext cho Kotlin, ScopedValue/ThreadLocal cho Java/virtual thread), bridge tường minh ở ranh giới blocking, contract test bảo vệ — mới là cách scale team và codebase an toàn.`,
+  follow: ['ScopedValue kế thừa sang virtual thread con khác ThreadLocal ở điểm nào?', 'Coroutine cancellation có propagate sang StructuredTaskScope task không?', 'Bạn viết contract test cho context propagation qua boundary coroutine/virtual thread ra sao?'],
+  tags: ['coroutine', 'virtual thread', 'Spring Boot 3', 'ScopedValue', 'context propagation', 'structured concurrency', 'migration', 'StructuredTaskScope']
+},
+{
+  id: 'kotlin-065', topic: 'kotlin', level: 'senior',
+  q: 'Data class làm JPA entity tương tác với Hibernate 6 bytecode enhancement (dirty checking, lazy loading) ra sao? Khi nào enhancement giúp, khi nào làm dữ liệu entity data class trở nên bất ổn định?',
+  a: `**Tóm tắt:** Hibernate 6 bytecode enhancement (qua {{hibernate-enhance-maven-plugin}} hoặc plugin Gradle {{org.hibernate.orm}}) chèn bytecode vào entity class để làm **dirty tracking** (entity tự ghi nhận attribute nào thay đổi thay vì Hibernate phải so snapshot) và **lazy attribute loading** (chặn truy cập getter/field để nạp attribute lazy khi cần dùng — đây là cơ chế theo attribute, khác với proxy subclass của entity). Data class có {{val}}/{{var}} trong primary constructor, {{copy()}}, {{equals}}/{{hashCode}} sinh tự động và class **final** — các đặc điểm này xung đột với enhancement và với chính yêu cầu của JPA (class không final để tạo proxy subclass, attribute không final, có constructor không tham số): {{val}} không có setter nên bytecode dirty-tracking không có điểm chặn ghi, {{copy()}} tạo instance mới ngoài persistence context nên thay đổi trên nó không tự được flush, class final thì không tạo được proxy subclass cho lazy loading của entity. Hãy dùng class thường {{open}} cho entity, bật enhancement cho performance, và tách DTO data class cho API.
+### Hibernate 6 bytecode enhancement là gì
+Hibernate 6 có thể enhance entity class tại build time (plugin Maven/Gradle) để:
+1. **Inline dirty tracking**: thay vì so sánh snapshot toàn bộ entity lúc flush, bytecode được chèn thêm interface {{SelfDirtinessTracker}} (cùng field tracker) và điểm chặn ở setter/ghi field, nên entity tự ghi nhận attribute nào thay đổi. Ở các bản 6.x gần đây hai flag {{enableDirtyTracking}}/{{enableLazyInitialization}} đã bị đánh dấu deprecated (chúng đang dần thành mặc định khi chạy plugin) nhưng vẫn được chấp nhận ở 6.4/6.5 mà ví dụ dưới dùng.
+2. **Lazy attribute loading**: chèn điểm chặn ở getter/truy cập field của các attribute lazy (ví dụ {{@Basic(fetch = LAZY)}} hoặc plural attribute) để nạp attribute đó (hoặc cả lazy group của nó) khi có người đọc lần đầu. Đây là lazy theo từng attribute, **khác** với cơ chế proxy của entity: để lazy-load một entity/association tham chiếu tới entity đó, Hibernate vẫn tạo **proxy subclass** bằng ByteBuddy chạy lúc runtime (entity phải không final); chỉ khi entity final mà implement interface và cấu hình {{@Proxy}} thì proxy mới implement interface đó thay vì subclass — đó không phải tính năng của enhancement.
+3. **Bidirectional association management**: tự đồng bộ hai phía quan hệ.
+### Data class xung đột với enhancement như thế nào
+| Đặc điểm data class | Xung đột với enhancement |
+|---|---|
+| {{val}} field trong primary constructor | Trở thành {{final}} field trong bytecode và **không có setter**: enhancement dirty-tracking chặn ở điểm ghi nên không ghi nhận được thay đổi của {{val}} (đổi giá trị chỉ qua copy bằng instance mới). Hibernate vẫn nạp được giá trị vào {{final}} field lúc hydration bằng reflection trong field-access hiện tại — nhưng điều đó vi phạm yêu cầu của đặc tả JPA (attribute không được final) và không đảm bảo tương lai, chứ không phải "không ghi được" tuyệt đối. |
+| {{var}} field trong primary constructor | Không {{final}}, có setter → dirty-tracking chặn được điểm ghi, **NHƯNG** data class sinh {{equals}}/{{hashCode}} dùng field này → thay đổi field làm hashCode đổi → entity "mất" khỏi {{PersistentSet}} (xem câu 062). |
+| {{copy()}} | Tạo instance **mới** ngoài persistence context: thay đổi trên instance copy không tự được flush (phải {{merge()}} đưa state copy vào managed instance, và lúc đó snapshot của managed instance vẫn phát hiện thay đổi và tăng {{@Version}} như thường). {{copy()}} tự nó không "bypass optimistic locking" — lỗi nằm ở việc code tưởng copy đã gắn với managed entity nên thay đổi tự xuống DB. |
+| Class **final** mặc định | Không tạo được **proxy subclass** (ByteBuddy) cho lazy loading entity/association → Hibernate trả thẳng POJO đã nạp đầy đủ thay vì proxy lười (trừ khi entity final cài đặt interface và dùng {{@Proxy}}). Đây là hạn chế của proxy runtime, không phải của enhancement lazy attribute. |
+| {{equals}}/{{hashCode}} sinh tự động | Dùng mọi property → cùng vấn đề hashCode thay đổi khi field mutable đổi. |
+### Khi nào enhancement "giúp" data class (và thực tế không)
+Nếu entity data class **chỉ có {{val}} immutable** (không có {{var}}, không có quan hệ, không có @Version): enhancement dirty-tracking không có điểm ghi nào để chặn nên gần như không có tác dụng, cũng không có association lazy nào cần proxy. Nhưng lúc này entity không phải JPA entity đúng nghĩa (business code không sửa được state mới trên managed instance theo cách thông thường) — chỉ phù hợp cho **read-only projection** hoặc **database view**.
+### Thiết kế an toàn: entity class thường + enhancement
+~~~kotlin
+// build.gradle.kts: bật enhancement
+hibernate {
+    enhancement {
+        enableLazyInitialization = true
+        enableDirtyTracking = true
+        enableAssociationManagement = true
+    }
+}
+
+// Entity: class thường, open, var field, equals/hashCode theo business key
+@Entity
+open class Order protected constructor() {
+    @Id @GeneratedValue var id: Long? = null
+    var code: String? = null                     // business key bất biến (nullable để equals/hashCode an toàn khi transient)
+    var status: OrderStatus = OrderStatus.NEW    // var: dirty checking hoạt động
+    @Version var version: Long = 0               // optimistic locking
+
+    @OneToMany(mappedBy = "order", fetch = FetchType.LAZY)
+    var items: MutableList<OrderItem> = mutableListOf()
+
+    override fun equals(o: Any?) = this === o || (o is Order && code != null && code == o.code)
+    override fun hashCode() = code?.hashCode() ?: 0
+    override fun toString() = "Order(code=$code)"
+}
+
+// DTO cho API: data class immutable, tách hẳn
+data class OrderDto(
+    val id: Long,
+    val code: String,
+    val status: OrderStatus,
+    val itemCount: Int
+)
+~~~
+Với entity class thường {{open}}, field {{var}}:
+- Dirty tracking theo dõi field {{status}} thay đổi → UPDATE chỉ có {{status}}, {{version}}.
+- Class {{open}} (không final) → Hibernate tạo được proxy subclass cho các association lazy như {{items}}; còn enhancement lazy attribute lo phần nạp từng attribute lazy khi truy cập.
+- {{equals}}/{{hashCode}} chỉ theo {{code}} bất biến → an toàn cho {{PersistentSet}}.
+- {{copy()}} không tồn tại → không bypass dirty checking.
+### Bảng so sánh
+| Cách | Dirty checking | Lazy proxy | Optimistic locking | Set membership |
+|---|---|---|---|---|
+| Data class (val/var) + enhancement | **Hạn chế** ({{val}} không có setter để chặn điểm ghi, thay đổi qua {{copy()}} nằm ngoài managed entity) | **Không có proxy subclass** (class final) | Chỉ đúng khi flush managed instance ({{copy()}} chưa merge thì thay đổi chưa xuống DB) | Hỏng (hashCode đổi) |
+| Class thường open + enhancement | **Hoạt động** (inline dirty tracking qua {{SelfDirtinessTracker}}) | **Hoạt động** (proxy subclass cho entity/association lazy + lazy attribute) | **Hoạt động** (version tăng) | An toàn (business key) |
+| Class thường open không enhancement | Snapshot diff | Proxy subclass (ByteBuddy) | Hoạt động | An toàn |
+### Pitfall production
+- Bật enhancement mà entity data class: build vẫn pass, nhưng các {{val}} không có setter nên inline dirty tracking không ghi nhận thay đổi; thay đổi qua {{copy()}} cũng không nằm trên managed instance. Hibernate vẫn flush được những gì snapshot của managed instance phát hiện, nhưng kỳ vọng "chỉ UPDATE cột dirty nhờ enhancement" không thành hiện thực — chỉ thấy khi bật log {{trace}} của Hibernate.
+- Dùng {{entity.copy(status = NEW_STATUS)}} trong service rồi tưởng đã sửa managed entity: instance copy không được persistence context quản lý nên không tự flush → DB không cập nhật (muốn áp dụng phải {{merge()}} copy vào managed instance; khi đó snapshot vẫn phát hiện thay đổi và {{@Version}} vẫn tăng).
+- Data class entity với @OneToMany Set: thay đổi field trong equals/hashCode → orphanRemoval không xoá, duplicate insert.
+- Quên {{open}} class (data class luôn final) → không tạo được proxy subclass → association lazy không lazy được như kỳ vọng (Hibernate trả POJO đầy đủ), dễ kéo theo N+1 hoặc tải thừa dữ liệu.
+### Ví dụ đời thực
+Hệ thống logistics (Spring Boot 3, Hibernate 6.4, Kotlin) bật enhancement cho performance. Entity {{Shipment}} khai báo {{data class Shipment(@Id val id, var status, var trackingCode, @Version val version)}}.
+- **Triệu chứng:** p99 UPDATE query time tăng 40% (UPDATE toàn bộ 25 cột thay vì 2 cột); một số shipment gọi {{copy(status = DELIVERED)}} xong mà trạng thái trong DB không đổi; {{LazyInitializationException}} khi truy cập {{shipment.items}} ngoài transaction.
+- **Điều tra:** Hibernate log {{trace}} cho thấy UPDATE vẫn gồm toàn bộ cột và các thay đổi qua {{copy()}} không xuất hiện trong flush vì instance copy không thuộc persistence context. {{LazyInitializationException}} là lỗi ranh giới transaction/session (truy cập collection lazy khi session đã đóng), không phải do enhancement. Các {{val}} như {{id}}/{{version}} không có setter nên inline dirty tracking không có điểm chặn ghi cho các field này.
+- **Nguyên nhân gốc:** Data class final (không tạo được proxy subclass cho entity), {{val}} không có setter cho dirty-tracking, và {{copy()}} tạo instance ngoài managed entity — cả ba cùng làm kỳ vọng enhancement/flush tự động không thành hiện thực.
+- **Cách xử lý:** đổi {{Shipment}} sang {{open class}} {{protected constructor()}}, {{var}} cho mọi field, sửa trực tiếp managed instance (không dùng {{copy()}} thay cho managed entity), {{equals}}/{{hashCode}} theo {{trackingCode}} (business key), tách {{ShipmentDto}} data class cho API. Bật lại enhancement, chạy test integration dirty checking.
+- **Kết quả đo được:** UPDATE query chỉ 2 cột (status, version) → p99 giảm từ 45ms xuống 12ms; association lazy hoạt động qua proxy subclass như kỳ vọng; thay đổi trên managed instance được flush và {{@Version}} tăng đúng, trạng thái không còn bị mất âm thầm.
+### Trả lời mẫu khi phỏng vấn
+"Hibernate 6 enhancement chèn bytecode thêm {{SelfDirtinessTracker}} và điểm chặn ở setter để làm inline dirty tracking, cùng cơ chế nạp lazy attribute khi truy cập — khác với proxy subclass bằng ByteBuddy lo lazy loading của entity. Data class xung đột: val không có setter nên dirty-tracking không chặn được điểm ghi; copy() tạo instance ngoài persistence context nên thay đổi không tự flush (merge vào thì snapshot vẫn phát hiện và version vẫn tăng); class final nên không tạo được proxy subclass; equals/hashCode toàn property nên hashCode đổi khi field mutable thay đổi. Tôi dùng entity class thường open, var field, sửa trực tiếp managed instance, equals/hashCode theo business key bất biến, tách DTO data class cho API. Bật enhancement thì UPDATE chỉ cột dirty và optimistic locking hoạt động đúng. Trong dự án logistics, data class entity khiến UPDATE toàn cột và thay đổi qua copy() không xuống DB; chuyển sang class thường đã dứt điểm, p99 UPDATE giảm 4 lần."
+> Senior tip: bật enhancement chỉ khi entity là class thường open với var field. Data class dành cho DTO/value object; enhancement lo dirty-tracking và lazy attribute, còn lazy loading của entity vẫn là proxy subclass — hai cơ chế khác nhau, đừng gộp làm một. Nếu team muốn dùng data class cho entity, hãy tắt kỳ vọng enhancement và chấp nhận snapshot dirty checking — nhưng đừng vừa dùng data class vừa mong enhancement/flush tự động xử lý thay đổi qua copy().`,
+  follow: ['Hibernate enhancement dirty tracking dùng SelfDirtinessTracker interface ra sao?', 'Data class entity với tất cả val (immutable) có dùng được enhancement không?', 'Làm sao verify enhancement đang hoạt động cho entity cụ thể?'],
+  tags: ['data class', 'JPA', 'Hibernate', 'bytecode enhancement', 'dirty checking', 'lazy loading', 'proxy', 'optimistic locking']
 }
 );
