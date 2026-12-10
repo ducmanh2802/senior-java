@@ -3609,6 +3609,8 @@ window.DATA_INDEX = {
     {"id":"lesson-design-020","track":"design","order":20,"title":"Outbox + Inbox: từ ghi đúng đến xử lý đúng một lần (effectively-once) với relay at-least-once và consumer dedup","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-design-021","track":"design","order":21,"title":"Vector clock: phát hiện ghi song song trong hệ phân tán","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-design-022","track":"design","order":22,"title":"URL frontier: hàng đợi URL cho web crawler với politeness và ưu tiên","level":"mid","minutes":30,"ex":1},
+    {"id":"lesson-design-023","track":"design","order":23,"title":"Registry thay switch: đăng ký trùng bị từ chối, kênh lạ có chính sách rõ ràng, đổi phí nóng bằng snapshot","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-design-024","track":"design","order":24,"title":"Điểm chết quyết định mất hay trùng: ma trận crash-point, poison event và ngân sách retry của relay","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-microservices-001","track":"microservices","order":1,"title":"Transactional outbox: không mất event giữa database và broker","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-microservices-002","track":"microservices","order":2,"title":"Idempotent consumer: chống duplicate và sự kiện cũ","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-microservices-003","track":"microservices","order":3,"title":"Saga orchestration: bù trừ khi quy trình nhiều service thất bại","level":"lead","minutes":30,"ex":1},

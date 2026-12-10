@@ -6349,4 +6349,294 @@ class Entry {
     ],
     ['design-095'])
   );
+(window.LESSONS = window.LESSONS || []).push(
+{
+  id: 'lesson-design-023', track: 'design', order: 23,
+  title: 'Registry thay switch: đăng ký trùng bị từ chối, kênh lạ có chính sách rõ ràng, đổi phí nóng bằng snapshot',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Giải thích được registry gồm ba mảnh ghép nào và vì sao thêm kênh mới không phải sửa code cũ',
+    'Nêu được hai chính sách cho kênh lạ (chết sớm và mặc định) và biết đường tiền phải chọn chính sách nào kèm bộ đếm cảnh báo',
+    'Mô tả được cơ chế snapshot bất biến gán nguyên tử để đổi phí nóng mà không restart và không để người đọc thấy trạng thái nửa vời',
+  ],
+  body: `**Tóm tắt:** Khi phí giao dịch phụ thuộc vào kênh (thẻ, ví, chuyển khoản...), đặt mỗi kênh thành một class {{FeeStrategy}} riêng và gom chúng vào một **registry** (sổ danh mục tra cứu {{Map}} từ tên kênh tới chiến lược). Thêm kênh mới chỉ thêm một class và một dòng đăng ký, không sửa code cũ. Bài này đi sâu vào ba quyết định vận hành mà chuỗi if/else không bao giờ buộc bạn suy nghĩ: đăng ký trùng phải bị từ chối ngay lúc khởi động, kênh lạ thì chết sớm hay dùng mặc định, và đổi phí tại chỗ bằng cách thay nguyên tử một **snapshot** (ảnh chụp đóng băng) thay vì sửa map đang có người đọc.
+
+### Thuật ngữ trong bài
+- **Strategy** (chiến thuật thay thế được): một interface mô tả một thuật toán, mỗi kênh cài đặt một bản riêng; mã gọi chỉ thấy interface.
+- **Factory** (xưởng tạo đối tượng): phần chịu trách nhiệm chọn/tạo đúng đối tượng theo yêu cầu đầu vào. Ở bài này registry vừa tra cứu vừa đóng vai trò xưởng.
+- **Registry** (sổ danh mục): cấu trúc tra cứu dựng sẵn lúc khởi động, kiểu như quầy lễ tân khách sạn tra loại phòng trong sổ tay thay vì đứng hỏi từng nhân viên.
+- **Snapshot** (ảnh chụp đóng băng): một bản sao map không sửa được tại thời điểm chụp; đọc từ snapshot luôn thấy một trạng thái nhất quán.
+- **Fail-fast** (chết sớm): phát hiện sai thì ném lỗi ngay tại chỗ sai, thay vì chạy tiếp và nổ ở nơi khác khó truy nguyên nhân.
+
+### Vì sao chuỗi if/else rạn nứt
+Bản đầu của tính phí thường là một hàm dài:
+
+~~~java
+long fee(String channel, long amount) {
+    if (channel.equals("CARD"))   return amount * 15 / 1000;        // 1,5%
+    if (channel.equals("WALLET")) return 2000 + amount * 5 / 1000;  // 2.000đ + 0,5%
+    if (channel.equals("BANK"))   return 5000;                      // cố định 5.000đ
+    return 0; // kênh lạ: âm thầm miễn phí — đây là cái bẫy
+}
+~~~
+
+Ba vấn đề tích luỹ theo số kênh. Một, **thêm kênh thứ tư phải sửa hàm này** trong khi mọi nơi gọi nó cũng ngầm giả định danh sách kênh (validator, tài liệu, test). Hai, mỗi nhánh trộn hai việc khác nhau: chọn thuật toán và tính tiền. Ba, nhánh cuối {{return 0}} biến lỗi chính tả ("CARDD") thành giao dịch miễn phí thay vì lỗi lộ ra ngay. Chuỗi if/else không sai cho hai kênh; nó sai ở chỗ chi phí thay đổi tăng theo số kênh trong khi người viết phải nhớ mọi điểm chạm.
+
+### Ba mảnh ghép của registry
+1. **Interface chiến lược**: {{FeeStrategy}} với {{channel()}} (tên kênh tự khai) và {{feeVnd(amount)}}. Tự khai tên kênh quan trọng: registry không cần biết trước danh sách kênh.
+2. **Các cài đặt**: {{CardFeeStrategy}} 1,5%, {{WalletFeeStrategy}} 2.000đ + 0,5%, {{BankFeeStrategy}} cố định 5.000đ. Mỗi class chỉ lo phí của kênh mình, xem được riêng trong test.
+3. **Registry**: giữ {{Map<String, FeeStrategy>}} trong một snapshot bất biến, chuẩn hoá tên kênh bằng chữ hoa, và trả lời {{feeFor(channel, amount)}}.
+
+Luồng gọi đi như sau: {{feeFor("WALLET", 100_000)}} tra snapshot theo "WALLET", tìm thấy {{WalletFeeStrategy}}, gọi {{feeVnd}} trả 2.500đ. Tra cứu là O(1) và không có if/else nào.
+
+~~~java
+// Số tiền 100.000đ:
+// CARD   -> 100000 * 15 / 1000        = 1.500đ
+// WALLET -> 2000 + 100000 * 5 / 1000  = 2.500đ
+// BANK   -> 5000                      = 5.000đ
+~~~
+
+### Đăng ký trùng phải chết ngay lúc khởi động
+Nếu hai class cùng khai kênh "CARD" (một bản thẻ nội địa, một bản thẻ quốc tế bị đặt trùng tên), map không thể chứa cả hai: một bản sẽ âm thầm ghi đè bản kia tuỳ thứ tự đăng ký — và phí tính sai im lặng trên production. Vì thế {{register}} phải kiểm tra: kênh đã có trong snapshot thì ném {{IllegalStateException}} ngay. Chết lúc khởi động là tốt nhất: lỗi lộ ra trong vài giây ở môi trường test/CI, thay vì sau ba tuần khi kế toán đối soát lệch tiền. Nguyên tắc này áp dụng cả khi nạp lại cấu hình: một gói đăng ký mới có trùng tên thì toàn bộ gói bị từ chối và snapshot cũ còn nguyên.
+
+### Kênh lạ: chết sớm hay mặc định?
+Đây là quyết định nghiệp vụ, không phải sở thích code:
+- **Tính tiền**: kênh lạ phải **fail-fast**. Một giao dịch không rõ kênh mà được tính phí mặc định 2% có thể làm sai doanh thu và lệch đối soát; ném {{IllegalArgumentException}} với tên kênh trong thông điệp để truy vết ngay. Kênh lạ ở đây thường là lỗi gõ sai hoặc đối tác gửi kênh chưa kịp đăng ký.
+- **Thông báo, gợi ý, phân loại phụ trợ**: dùng **chiến lược mặc định** (default strategy) rẻ hơn là chặn luồng chính; ví dụ kênh thông báo lạ rơi về mặc định "ghi log và bỏ qua".
+Bài tập dưới đây cài cả hai cổng: không đặt mặc định thì kênh lạ ném lỗi; đặt mặc định (2%) thì kênh lạ dùng nó. Lỗi hay gặp nhất trên production là đặt mặc định cho cả đường tiền để "chạy cho êm", rồi sáu tháng sau không ai biết bao nhiêu giao dịch đã rơi vào mặc định đó. Nếu có mặc định cho đường tiền, bắt buộc đếm và cảnh báo mỗi lần rơi vào nó.
+
+### Snapshot đóng băng và đổi phí nóng
+Giả sử cuối quý, phí thẻ đổi từ 1,5% lên 2% nhân dịp khuyến mãi. Cách tệ: sửa trực tiếp {{HashMap}} đang được nhiều luồng đọc — một luồng đọc đúng lúc map đang bị sửa có thể thấy bản ghi dở dang hoặc vòng lặp (lỗi kinh điển của HashMap khi nhiều luồng ghi đồng thời). Cách đúng trong bài tập: registry giữ một trường {{volatile Map snapshot}} bất biến. Đổi phí bằng cách dựng một map mới hoàn toàn rồi gán trường đó một lần:
+
+~~~java
+void reload(Collection<FeeStrategy> strategies) {
+    Map<String, FeeStrategy> next = new HashMap<>();
+    for (FeeStrategy s : strategies) {
+        String key = s.channel().toUpperCase(Locale.ROOT);
+        if (next.putIfAbsent(key, s) != null) throw new IllegalStateException("Trùng kênh: " + key);
+    }
+    snapshot = Map.copyOf(next); // gán nguyên tử: người đọc cũ giữ snapshot cũ, người đọc mới thấy bản mới
+}
+~~~
+
+{{volatile}} bảo đảm luồng khác nhìn thấy phép gán mới nhất; vì map mới bất biến và được dựng xong trước khi gán, không luồng nào đọc phải trạng thái nửa vời. Mỗi lời gọi {{feeFor}} chụp tham chiếu snapshot một lần vào biến cục bộ, nên một lần tính phí luôn nhất quán dù reload xảy ra giữa chừng — cùng một giao dịch không bao giờ bị nửa cũ nửa mới.
+
+### Thêm kênh mới: thêm một class và một dòng đăng ký
+Bài tập kiểm chứng điều này bằng một kênh "QR" không hề tồn tại trong mã registry: test tự định nghĩa cài đặt QR (1.000đ + 1%) và đăng ký vào, toàn bộ chạy đúng mà không sửa một dòng nào của registry. Đây là nguyên tắc mở để mở rộng, đóng để sửa (Open/Closed): hành vi mới đến bằng mã mới, không bằng sửa mã cũ vốn đang chạy đúng. Ngược lại, nếu mai mốt sửa công thức phí của WALLET, chỉ sửa mỗi {{WalletFeeStrategy}} và test của nó.
+
+| Cách tổ chức | Thêm kênh mới | Kênh lạ | Đổi phí nóng |
+|---|---|---|---|
+| Chuỗi if/else | Sửa hàm trung tâm | Tuỳ người viết nhánh cuối | Sửa code rồi restart |
+| switch trên enum | Sửa enum và mọi switch | Hiếm khi chạm tới | Restart |
+| Factory trả theo enum | Thêm hằng enum và nhánh factory | Ném lỗi nếu viết kỹ | Restart |
+| Registry và snapshot (bài này) | Thêm class và đăng ký | Fail-fast hoặc mặc định tuỳ cấu hình | reload không restart |
+
+### Khi nào KHÔNG nên dùng registry
+- Chỉ có **một hoặc hai biến thể cố định và không bao giờ thêm**: một {{switch}} expression đọc thẳng và biên dịch kiểm tra hết các nhánh còn rành mạch hơn.
+- Kênh là **tập đóng** do giao thức quy định (ví dụ mã lệnh của một sàn): enum và switch cho kiểu an toàn tại thời điểm biên dịch; registry chỉ kiểm tra lúc chạy.
+- Mỗi "chiến lược" khác nhau rất ít và dùng chung gần hết code: interface riêng cho từng cái chỉ tạo thêm file mà không có ghép nối nào để cắt.
+Registry đáng giá khi số biến thể tăng theo nghiệp vụ và chu kỳ sống của chúng độc lập với code gọi.
+
+### Ví dụ đời thực
+Một cổng thanh toán nội địa có 3 kênh. Tháng khuyến mãi, đội vận hành muốn đổi phí thẻ 1,5% xuống 1% trong 10 ngày rồi hoàn lại. Nếu dùng restart để đổi hằng số, cả cụm phải lăn restart giữa giờ cao điểm và có cửa sổ một bản tiến trình chạy phí cũ, một bản phí mới. Với snapshot reload, thao tác là một lời gọi nạp lại cấu hình: các giao dịch đang tính phí dở dùng snapshot cũ đến hết, giao dịch sau dùng phí mới; log ghi rõ thời điểm chuyển. Đối soát cuối ngày khớp từng đồng vì mỗi giao dịch ghi kèm kênh và mức phí đã áp dụng. Trường hợp tệ hơn đã xảy ra ở một team khác: cấu hình mặc định nuốt kênh mới "QR" trong sáu tuần — giao dịch QR chạy phí mặc định 2% thay vì 1% đã định, lệch khoảng 180 triệu đồng cho tới khi kế toán phát hiện qua đối soát. Bài học: mặc định phải đi kèm bộ đếm và cảnh báo, còn đường tiền thì thà chết sớm.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "loại bỏ chuỗi if/else theo loại bằng pattern nào, có những cạm bẫy gì?", hãy trả lời theo ba lớp: (1) mỗi loại là một cài đặt của cùng interface và registry tra cứu bằng tên tự khai, thêm loại mới không sửa code cũ; (2) ba cạm bẫy phải xử lý tường minh — đăng ký trùng bị từ chối ngay, kênh lạ có chính sách rõ ràng (tiền thì fail-fast, phụ trợ mới dùng mặc định và phải đếm số lần rơi vào mặc định), tên kênh được chuẩn hoá chữ hoa để "card" và "CARD" là một; (3) cập nhật cấu hình bằng snapshot bất biến gán nguyên tử trên trường volatile, một lần tính phí chụp snapshot một lần nên luôn nhất quán. Kết bằng câu hỏi ngược chất lượng cao: "kênh mới xuất hiện bao lâu một lần, và sai phí một tuần có bị phát hiện không?" — câu trả lời quyết định registry có đáng dùng hay switch là đủ.
+
+> Senior tip: trong code review, thứ tôi soi đầu tiên không phải interface có đẹp không mà là hai dòng xử lý trùng đăng ký và kênh lạ. Thiếu hai dòng đó, registry chỉ là chuỗi if/else được trang trí lại: vẫn tính sai phí im lặng, chỉ khó tìm hơn.`,
+  exercises: [{
+    title: 'Cài FeeRegistry: đăng ký trùng bị từ chối, kênh lạ fail-fast hoặc dùng mặc định, reload thay snapshot nguyên tử',
+    prompt: `Cài registry phí giao dịch chỉ dùng JDK chuẩn:\n- {{FeeStrategy}}: {{channel()}} và {{feeVnd(amountVnd)}}.\n- {{CardFeeStrategy}} kênh "CARD" phí 1,5% ({{amount * 15 / 1000}}); {{WalletFeeStrategy}} kênh "WALLET" phí 2.000đ + 0,5%; {{BankFeeStrategy}} kênh "BANK" phí cố định 5.000đ.\n- {{FeeRegistry}} với snapshot bất biến trong trường volatile:\n  - {{register(s)}}: chuẩn hoá kênh bằng chữ hoa; trùng kênh đã có thì ném {{IllegalStateException}} ngay, không âm thầm ghi đè.\n  - {{registerDefault(s)}}: đặt chiến lược mặc định cho kênh lạ.\n  - {{feeFor(channel, amount)}}: chụp snapshot một lần; tìm thấy kênh thì dùng nó; không có mà có mặc định thì dùng mặc định; không có cả hai thì ném {{IllegalArgumentException}} (fail-fast cho đường tiền). Tên kênh tra cứu không phân biệt hoa thường.\n  - {{reload(collection)}}: dựng map mới hoàn toàn (trùng tên trong gói mới thì ném lỗi và giữ nguyên snapshot cũ), rồi gán nguyên tử.\n  - {{currentSnapshot()}}: trả snapshot hiện tại để kiểm chứng.\nYêu cầu kiểm chứng: kênh QR mới tự định nghĩa trong test vẫn chạy đúng mà không sửa registry; snapshot cũ không đổi sau reload.`,
+    starter: 'import java.util.*;\n\ninterface FeeStrategy {\n    String channel();\n    long feeVnd(long amountVnd);\n}\n\nclass CardFeeStrategy implements FeeStrategy {\n    public String channel() { return "CARD"; }\n    public long feeVnd(long amountVnd) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass WalletFeeStrategy implements FeeStrategy {\n    public String channel() { return "WALLET"; }\n    public long feeVnd(long amountVnd) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass BankFeeStrategy implements FeeStrategy {\n    public String channel() { return "BANK"; }\n    public long feeVnd(long amountVnd) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass FeeRegistry {\n    private volatile Map<String, FeeStrategy> snapshot = Map.of();\n    private volatile FeeStrategy defaultStrategy;\n\n    void register(FeeStrategy s) { throw new UnsupportedOperationException("TODO"); }\n    void registerDefault(FeeStrategy s) { throw new UnsupportedOperationException("TODO"); }\n    long feeFor(String channel, long amountVnd) { throw new UnsupportedOperationException("TODO"); }\n    void reload(Collection<FeeStrategy> strategies) { throw new UnsupportedOperationException("TODO"); }\n    Map<String, FeeStrategy> currentSnapshot() { return snapshot; }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    static boolean throwsType(Class<? extends Throwable> type, Runnable r) { try { r.run(); return false; } catch (Throwable t) { return type.isInstance(t); } }\n    static FeeStrategy fixed(String channel, long flat, long bps) {\n        return new FeeStrategy() {\n            public String channel() { return channel; }\n            public long feeVnd(long amount) { return flat + amount * bps / 1000; }\n        };\n    }\n    public static void main(String[] args) {\n        try {\n            FeeRegistry reg = new FeeRegistry();\n            reg.register(new CardFeeStrategy());\n            reg.register(new WalletFeeStrategy());\n            reg.register(new BankFeeStrategy());\n            c("card fee 1.5% of 100000 = 1500", reg.feeFor("CARD", 100_000) == 1500);\n            c("wallet fee 2000 + 0.5% of 100000 = 2500", reg.feeFor("WALLET", 100_000) == 2500);\n            c("bank flat fee = 5000", reg.feeFor("BANK", 100_000) == 5000);\n            c("channel lookup ignores case", reg.feeFor("card", 100_000) == 1500);\n            c("unknown channel fails fast without default", throwsType(IllegalArgumentException.class, () -> reg.feeFor("CRYPTO", 100_000)));\n            c("duplicate registration rejected at startup", throwsType(IllegalStateException.class, () -> reg.register(new CardFeeStrategy())));\n            reg.registerDefault(fixed("DEFAULT", 0, 20));\n            c("unknown channel uses default 2%", reg.feeFor("CRYPTO", 100_000) == 2000);\n            reg.register(fixed("QR", 1000, 10));\n            c("new QR channel works via registration only", reg.feeFor("QR", 100_000) == 2000);\n            Map<String, FeeStrategy> before = reg.currentSnapshot();\n            reg.reload(List.of(new CardFeeStrategy(), new WalletFeeStrategy()));\n            c("after reload QR falls back to default", reg.feeFor("QR", 100_000) == 2000);\n            c("old snapshot unchanged after reload", before.containsKey("QR") && before.size() == 4);\n            c("duplicate inside reload rejected and old snapshot kept", throwsType(IllegalStateException.class, () -> reg.reload(List.of(new CardFeeStrategy(), new CardFeeStrategy()))) && reg.feeFor("CARD", 100_000) == 1500);\n        } catch (Throwable t) {\n            n++; System.out.println("FAIL unexpected exception: " + t);\n        }\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'import java.util.*;\n\ninterface FeeStrategy {\n    String channel();\n    long feeVnd(long amountVnd);\n}\n\nclass CardFeeStrategy implements FeeStrategy {\n    public String channel() { return "CARD"; }\n    public long feeVnd(long amountVnd) { return amountVnd * 15 / 1000; }\n}\n\nclass WalletFeeStrategy implements FeeStrategy {\n    public String channel() { return "WALLET"; }\n    public long feeVnd(long amountVnd) { return 2000 + amountVnd * 5 / 1000; }\n}\n\nclass BankFeeStrategy implements FeeStrategy {\n    public String channel() { return "BANK"; }\n    public long feeVnd(long amountVnd) { return 5000; }\n}\n\nclass FeeRegistry {\n    private volatile Map<String, FeeStrategy> snapshot = Map.of();\n    private volatile FeeStrategy defaultStrategy;\n\n    private static String norm(String channel) { return channel.toUpperCase(Locale.ROOT); }\n\n    void register(FeeStrategy s) {\n        Map<String, FeeStrategy> next = new HashMap<>(snapshot);\n        String key = norm(s.channel());\n        if (next.putIfAbsent(key, s) != null) throw new IllegalStateException("Duplicate channel: " + key);\n        snapshot = Map.copyOf(next);\n    }\n\n    void registerDefault(FeeStrategy s) { this.defaultStrategy = s; }\n\n    long feeFor(String channel, long amountVnd) {\n        Map<String, FeeStrategy> snap = snapshot;\n        FeeStrategy f = snap.get(norm(channel));\n        if (f != null) return f.feeVnd(amountVnd);\n        FeeStrategy d = defaultStrategy;\n        if (d != null) return d.feeVnd(amountVnd);\n        throw new IllegalArgumentException("Unknown channel: " + channel);\n    }\n\n    void reload(Collection<FeeStrategy> strategies) {\n        Map<String, FeeStrategy> next = new HashMap<>();\n        for (FeeStrategy s : strategies) {\n            String key = norm(s.channel());\n            if (next.putIfAbsent(key, s) != null) throw new IllegalStateException("Duplicate channel: " + key);\n        }\n        snapshot = Map.copyOf(next);\n    }\n\n    Map<String, FeeStrategy> currentSnapshot() { return snapshot; }\n}',
+    hints: [
+      'register: sao chép snapshot hiện tại vào HashMap mới, putIfAbsent trả về not-null nghĩa là trùng kênh thì ném IllegalStateException, xong mới gán lại trường volatile bằng Map.copyOf.',
+      'feeFor: chụp tham chiếu snapshot vào biến cục bộ trước khi tra; không tìm thấy thì thử defaultStrategy, vẫn không có thì ném IllegalArgumentException kèm tên kênh.',
+      'reload: dựng map mới hoàn toàn từ collection; trùng tên giữa chừng thì ném lỗi trước khi gán trường nên snapshot cũ còn nguyên.',
+      'Chuẩn hoá tên kênh bằng toUpperCase cả lúc đăng ký lẫn lúc tra cứu để "card" và "CARD" là một.',
+    ],
+    explain: `Ba điểm quyết định chất lượng của registry đều nằm ở lúc đăng ký và lúc tra cứu kênh lạ, không nằm ở công thức phí. Đăng ký dùng {{putIfAbsent}} trên bản sao snapshot: trùng kênh bị từ chối ngay bằng {{IllegalStateException}} nên hệ thống chết trong vài giây lúc khởi động chứ không tính sai phí im lặng ba tuần sau. Tra cứu chụp snapshot vào biến cục bộ một lần — một lời gọi {{feeFor}} luôn nhất quán dù {{reload}} xảy ra giữa chừng; reload dựng map mới xong mới gán trường volatile một lần (Map.copyOf là bất biến và publish an toàn). Kênh lạ không có mặc định thì ném {{IllegalArgumentException}}: với đường tiền đây là hành vi đúng vì phí sai im lặng nguy hiểm hơn lỗi lộ ra. Test kênh QR tự định nghĩa trong test và đăng ký vào chứng minh nguyên tắc mở để mở rộng: thêm kênh không sửa một dòng registry nào. Lỗi hay gặp: bỏ qua bước kiểm tra trùng và dùng {{put}} thẳng nên bản đăng ký sau âm thầm ghi đè bản trước; hoặc đặt mặc định cho đường tiền mà không đếm số lần rơi vào mặc định.`,
+  }],
+  check: [
+    {
+      q: 'Hai strategy cùng khai kênh "CARD" được đăng ký vào registry. Điều gì nên xảy ra?',
+      options: [
+        'Bản đăng ký sau âm thầm ghi đè bản trước',
+        'Registry ném IllegalStateException ngay lúc đăng ký (fail-fast)',
+        'Cả hai cùng được gọi và cộng phí lại',
+        'Hệ thống tự chọn bản có phí thấp hơn',
+      ],
+      answer: 1,
+      explain: 'Map không chứa được hai giá trị cho cùng một khoá, nên một bản sẽ ghi đè bản kia tuỳ thứ tự và phí bị tính sai im lặng. Đúng là từ chối ngay bằng putIfAbsent: lỗi lộ ra lúc khởi động trong vài giây thay vì lệch tiền sau ba tuần đối soát. Cộng phí và tự chọn bản rẻ hơn đều là hành vi bịa đặt không có trong hợp đồng registry.',
+    },
+    {
+      q: 'Giao dịch tiền gửi kênh "CRYPTO" chưa từng đăng ký, registry không đặt mặc định. Hành vi đúng cho đường tiền là gì?',
+      options: [
+        'Tính phí 0đ và cho qua',
+        'Dùng phí của kênh gần nhất trong bảng',
+        'Ném IllegalArgumentException với tên kênh để lộ lỗi ngay',
+        'Tự động đăng ký kênh CRYPTO với phí mặc định',
+      ],
+      answer: 2,
+      explain: 'Với đường tiền, phí sai im lặng (0đ hay phí mượn của kênh khác) nguy hiểm hơn lỗi lộ ra. Fail-fast buộc lỗi chính tả hay kênh đối tác chưa kịp đăng ký phải lộ ra tại chỗ. Miễn phí và mượn phí kênh khác đều làm sai doanh thu và lệch đối soát; tự đăng ký kênh mới biến lỗi cấu hình thành hành vi nghiệp vụ không ai phê duyệt.',
+    },
+    {
+      q: 'Một luồng đang gọi feeFor bằng snapshot cũ thì reload gán snapshot mới. Điều gì xảy ra với lần tính phí đang chạy?',
+      options: [
+        'Lần tính phí đang chạy buộc phải dừng và tính lại',
+        'Nó tiếp tục dùng snapshot cũ tới hết lần gọi này vì đã chụp tham chiếu vào biến cục bộ; lần gọi sau dùng bản mới',
+        'Map đang đọc bị sửa giữa chừng nên kết quả có thể nửa cũ nửa mới',
+        'Reload phải chờ mọi luồng đọc kết thúc mới được gán',
+      ],
+      answer: 1,
+      explain: 'Mỗi lời gọi chụp tham chiếu snapshot một lần vào biến cục bộ, và snapshot là bất biến nên không bao giờ bị sửa dưới chân người đọc. Reload chỉ thay tham chiếu của trường volatile: người đọc cũ giữ bản cũ tới hết lần gọi, người đọc mới thấy bản mới. Không có dừng-giữa-chừng, không có trạng thái nửa vời, cũng không cần khoá chờ.',
+    },
+    {
+      q: 'Thêm kênh thanh toán QR mới vào hệ thống registry. Cần thay đổi những đâu?',
+      options: [
+        'Sửa hàm feeFor thêm một nhánh if cho QR',
+        'Sửa enum kênh và mọi switch liên quan',
+        'Chỉ thêm một class cài đặt FeeStrategy cho QR và đăng ký vào registry',
+        'Không thêm được, registry đóng kín danh sách kênh',
+      ],
+      answer: 2,
+      explain: 'Đây là nguyên tắc mở để mở rộng, đóng để sửa: hành vi mới đến từ mã mới (class QR cài đặt interface, tự khai channel) cộng một dòng đăng ký. Registry và code gọi không đổi. Thêm nhánh if hay sửa enum switch là lối tổ chức cũ của chuỗi if/else.',
+    },
+  ],
+  related: ['architecture-003', 'architecture-002'],
+  tags: ['strategy', 'factory', 'registry', 'snapshot', 'fail-fast', 'open-closed'],
+},
+{
+  id: 'lesson-design-024', track: 'design', order: 24,
+  title: 'Điểm chết quyết định mất hay trùng: ma trận crash-point, poison event và ngân sách retry của relay',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Đọc được ma trận ba điểm chết của relay và nói đúng hậu quả mất/trùng của từng thứ tự gửi-đánh dấu',
+    'Giải thích được vì sao luôn gửi trước đánh dấu sau: trùng sửa được bằng dedup, mất thì không lần ra được',
+    'Xử lý được poison event bằng ngân sách thử lại có giới hạn cộng cách ly vào hàng đợi thư chết, không chặn đầu hàng đợi',
+  ],
+  body: `**Tóm tắt:** Outbox chỉ mới bảo đảm "ghi dữ liệu và ghi event trong cùng một transaction" (một thao tác ghi nhóm: hoặc tất cả cùng thành công, hoặc tất cả cùng huỷ). Phần còn lại — relay gửi event lên broker — có những điểm mà tiến trình có thể chết giữa chừng, và mỗi điểm cho một hậu quả khác nhau: mất event, trùng event, hay chặn cả hàng đợi. Bài này dựng ma trận điểm chết, vì sao relay luôn gửi trước rồi đánh dấu sau, và cách xử lý một event hỏng vĩnh viễn (poison event) bằng ngân sách thử lại giới hạn rồi cách ly, thay vì thử mãi mãi.
+
+### Thuật ngữ trong bài
+- **Relay** (bên phát): tiến trình đọc các event chưa gửi trong outbox, gửi lên message broker (hệ thống hàng đợi tin nhắn như Kafka), rồi đánh dấu đã gửi.
+- **Điểm chết (crash point)**: vị trí trong dãy bước "đọc, gửi, đánh dấu" mà tiến trình bị tắt đột ngột (mất điện, bị triển khai lại, sập).
+- **Poison event** (event độc): event hỏng vĩnh viễn — payload thiếu trường bắt buộc, sai schema — khiến mọi lần gửi đều bị từ chối, không phải lỗi tạm thời của mạng.
+- **Ngân sách thử lại (retry budget)**: số lần thử tối đa cho một event trước khi kết luận nó hỏng vĩnh viễn.
+- **Cách ly và hàng đợi thư chết (quarantine, DLQ)**: chuyển event đã hết ngân sách sang một nơi riêng để xem xét và phát lại bằng tay sau khi sửa dữ liệu gốc, thay vì để nó chặn đường của người khác.
+
+### Ba điểm chết, ba hậu quả
+Relay làm ba bước: đọc event chưa gửi, gửi lên broker, đánh dấu đã gửi trong outbox. Tiến trình có thể chết ở bất kỳ đâu:
+
+| Điểm chết | Gửi trước, đánh dấu sau | Đánh dấu trước, gửi sau |
+|---|---|---|
+| Trước khi gửi | Lượt sau gửi lại bình thường: không mất, không trùng | Đánh dấu xong thì chết: event bị coi là đã gửi nhưng chưa từng tới broker — mất vĩnh viễn |
+| Sau khi gửi, trước khi đánh dấu | Lượt sau đọc lại và gửi trùng một lần nữa | Không áp dụng vì đã đánh dấu từ trước |
+| Sau khi đánh dấu | Xong, không vấn đề | Xong, nhưng rủi ro nằm ở hàng trên |
+
+### Vì sao luôn gửi trước, đánh dấu sau
+Đọc bảng trên, thứ tự gửi-trước-đánh-dấu-sau là lựa chọn duy nhất không mất dữ liệu: cái giá là có thể gửi trùng khi chết đúng vào khe giữa hai bước. Trùng xử lý được ở phía nhận bằng khoá trùng theo định danh event (inbox, đã học ở bài Outbox và Inbox); mất thì không cách nào biết đường lần ra vì outbox đã ghi "đã gửi". Với hệ thống tiền và đơn hàng, **trùng còn sửa được, mất thì không**. Bài tập mô phỏng đúng khe này: broker nhận event xong thì ném lỗi giả lập sập tiến trình trước khi relay kịp đánh dấu; lượt chạy sau gửi lại, phía nhận đếm được hai lần giao thô nhưng chỉ áp dụng nghiệp vụ một lần nhờ cơ chế khử trùng theo eventId. Relay thật khi khởi động lại sẽ đọc các event chưa đánh dấu và đi tiếp — đó chính là cơ chế sống sót (recovery) của outbox.
+
+### Poison event và tắc nghẽn đầu hàng đợi
+Giả sử một đơn hàng có payload thiếu trường {{customerId}} do lỗi ghi dữ liệu ở một phiên bản cũ. Broker hay phía nhận từ chối event này ở mọi lần thử — không phải vì broker đang lỗi, mà vì chính event đó hỏng. Nếu relay cứ lặp lại event đầu hàng đợi bất tận (đọc theo thứ tự chèn nên nó luôn đứng đầu), toàn bộ event phía sau — đơn tốt, thanh toán tốt — bị chặn theo. Đây là tắc nghẽn đầu hàng đợi (head-of-line blocking): một xe hỏng giữa đường làm cả hàng xe sau đứng yên dù làn đường vẫn trống. Triệu chứng điển hình trên monitoring: độ trễ outbox (tuổi của event cũ nhất chưa gửi) tăng đều, số event chưa gửi phình to, nhưng relay vẫn "hoạt động" và CPU không cao.
+
+### Ngân sách thử lại và cách ly
+Cách xử lý chuẩn gồm ba mảnh:
+1. **Đếm số lần thử cho từng event** và đặt ngân sách tối đa, ví dụ 3 lần trong bài tập (production thường kèm giãn cách thời gian tăng dần giữa các lần thử — backoff: chờ 1 giây, 2 giây, 4 giây... để lỗi tạm thời tự lành, còn lỗi vĩnh viễn thì hết ngân sách nhanh hơn).
+2. **Hết ngân sách thì cách ly**: chuyển event vào hàng đợi thư chết kèm lý do lỗi cuối cùng và số lần thử, phát cảnh báo cho vận hành. Event cách ly không còn nằm trong danh sách chờ gửi.
+3. **Relay đi tiếp event sau trong cùng lượt**, không dừng cả lượt vì một event lỗi: trong bài tập, một event tốt đứng sau poison vẫn được giao ngay ở lượt đầu tiên.
+
+Sau khi sửa dữ liệu gốc (ví dụ bổ sung trường thiếu cho đơn đó), vận hành phát lại event từ hàng đợi thư chết bằng tay; event được gửi lại như một event thường. Điểm mấu chốt: cách ly là hành động có chủ đích và để lại dấu vết kiểm toán, chứ không phải âm thầm bỏ — bỏ âm thầm là mất dữ liệu có ngụy trang.
+
+~~~java
+// Vòng lặp cốt lõi của relay chống chịu điểm chết:
+for (OutboxEvent e : store.findPublishable(100)) {
+    try {
+        broker.send(e);              // gửi TRƯỚC
+        store.markSent(e.eventId()); // đánh dấu SAU khi broker đã nhận
+    } catch (SimulatedCrash crash) {
+        return; // tiến trình chết giữa chừng: dừng lượt này, event chưa đánh dấu sẽ được gửi lại
+    } catch (RuntimeException sendFailed) {
+        int attempts = store.incrementAttempts(e.eventId());
+        if (attempts >= maxAttempts) store.quarantine(e.eventId());
+        // không dừng lượt: đi tiếp event sau để poison không chặn hàng đợi
+    }
+}
+~~~
+
+### Cách ly có làm sai thứ tự nghiệp vụ?
+Câu hỏi hay bị sót: nếu event thứ hai của cùng một đơn (ví dụ "đơn đã đóng gói") bị cách ly mà event thứ ba ("đơn đã giao") vẫn được gửi đi trước, phía nhận thấy trạng thái đi ngược đời thực. Tuỳ mức độ nghiêm ngặt của nghiệp vụ: hệ thống tài chính thường **chặn cả chuỗi của cùng một aggregate** (một định danh nghiệp vụ, ví dụ một đơn hàng) khi một mắt xích bị cách ly, hoặc phía nhận tự sắp xếp lại theo số thứ tự trong event. Đánh đổi là đánh đổi giữa thông luồng (các đơn khác vẫn chạy) và nhất quán tuyệt đối trong một đơn. Bài tập giữ phạm vi đơn giản là thông luồng toàn cục, nhưng khi phỏng vấn hãy nêu rõ rủi ro này và cách bạn chọn tuỳ domain: tiền và kho thường chọn chặn theo aggregate, thông báo chọn thông luồng.
+
+### Ví dụ đời thực
+Một hệ thống đơn hàng thương mại điện tử ghi khoảng 40.000 event mỗi ngày vào outbox, relay đọc theo lô 100. Một đêm, một phiên bản ứng dụng cũ ghi thiếu {{customerId}} cho khoảng 300 đơn. Relay thử lại event đầu tiên bất tận và dừng ở đó; sau 2 giờ, hàng đợi phình lên khoảng 6.000 event chưa gửi, đội vận hành tưởng broker chết nên kiểm tra broker mất gần một giờ mới phát hiện broker khoẻ mạnh còn relay đang quay vòng trên một event hỏng. Xử lý đêm đó: dừng relay, cách ly thủ công event hỏng, relay thông lại toàn bộ hàng đợi sau 9 phút. Bài học được áp dụng thành quy định: ngân sách 5 lần thử với giãn cách, hết ngân sách tự cách ly kèm cảnh báo, và bảng điều khiển có hai chỉ số bắt buộc — tuổi của event chưa gửi cũ nhất và số event trong hàng đợi thư chết. Tuần sau, một sự cố tương tự tự cách ly sau 4 phút và không ai bị đánh thức giữa đêm.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "relay chết giữa chừng thì sao, event hỏng thì sao?", hãy trả lời theo ma trận điểm chết: (1) gửi trước đánh dấu sau nên khe chết nguy hiểm nhất sinh ra trùng chứ không sinh ra mất, và trùng được chặn bằng khử trùng phía nhận; đánh dấu trước gửi sau là phương án mất dữ liệu và không bao giờ được chọn cho đường tiền; (2) phân biệt lỗi tạm thời (mạng, broker bận — thử lại có giãn cách) với lỗi vĩnh viễn của chính event (poison) bằng ngân sách thử lại, hết ngân sách thì cách ly vào hàng đợi thư chết kèm cảnh báo thay vì chặn đầu hàng đợi; (3) nêu rủi ro thứ tự khi cách ly một mắt xích của aggregate và cách bạn chọn chặn-theo-aggregate hay thông-luồng tuỳ domain. Kết thúc bằng câu production: "tôi đo tuổi event chưa gửi cũ nhất và số thư chết mỗi sáng — hai con số đó nói relay có đang khoẻ không trước khi người dùng kịp kêu."
+
+> Senior tip: khi relay sự cố, đừng đầu tiên restart relay. Hãy nhìn event cũ nhất chưa gửi: nếu nó là một event hỏng được thử lại hàng nghìn lần, restart chỉ làm nó hỏng nhanh hơn. Cách ly nó trước, thông hàng đợi sau, rồi mới điều tra dữ liệu gốc.`,
+  exercises: [{
+    title: 'Mô phỏng relay chống điểm chết: crash sau khi gửi sinh trùng được khử, poison bị cách ly sau đủ ngân sách mà không chặn hàng đợi',
+    prompt: `Cài mô phỏng relay outbox chỉ dùng JDK chuẩn, không DB thật:\n- {{OutboxEvent}}: eventId, aggregateId, payload, attempts, sent, quarantined. {{OutboxStore}}: {{save}}, {{findPublishable(limit)}} theo thứ tự chèn (chưa gửi và chưa cách ly), {{markSent}}, {{incrementAttempts}} trả số lần thử mới, {{quarantine}}, {{deadLetters()}}, {{unsentCount()}}.\n- {{RecordingConsumer}}: {{onEvent(eventId, payload)}} ghi nhận giao hàng thô và áp dụng nghiệp vụ một lần duy nhất theo eventId (tập seen); {{appliedCount()}}, {{rawCount()}}.\n- {{FakeBroker}}: {{poison(ids...)}} thì luôn ném lỗi TRƯỚC khi giao (event hỏng vĩnh viễn); {{crashAfterDeliverOnce(ids...)}} thì giao cho consumer xong ném {{SimulatedCrash}} đúng một lần (mô phỏng chết sau khi gửi, trước khi relay kịp đánh dấu).\n- {{Relay.runOnce()}}: duyệt các event đăng tải được; gửi TRƯỚC, đánh dấu SAU; gặp {{SimulatedCrash}} thì dừng lượt này ngay (relay chết — lượt sau sẽ gửi lại các event chưa đánh dấu); gặp lỗi gửi thường thì tăng attempts, đạt ngân sách thì cách ly, rồi ĐI TIẾP event sau trong cùng lượt.\nYêu cầu: sau crash, event vẫn chưa gửi; lượt sau gửi lại làm giao thô thành 2 nhưng nghiệp vụ áp dụng đúng 1 lần; poison đứng đầu hàng không chặn các event tốt phía sau và bị cách ly đúng sau đủ ngân sách.`,
+    starter: 'import java.util.*;\n\nrecord OutboxEvent(String eventId, String aggregateId, String payload, int attempts, boolean sent, boolean quarantined) {\n    OutboxEvent(String eventId, String aggregateId, String payload) { this(eventId, aggregateId, payload, 0, false, false); }\n    OutboxEvent withSent() { return new OutboxEvent(eventId, aggregateId, payload, attempts, true, quarantined); }\n    OutboxEvent withAttempts(int a) { return new OutboxEvent(eventId, aggregateId, payload, a, sent, quarantined); }\n    OutboxEvent asQuarantined() { return new OutboxEvent(eventId, aggregateId, payload, attempts, sent, true); }\n}\n\nclass OutboxStore {\n    private final Map<String, OutboxEvent> byId = new LinkedHashMap<>();\n    void save(OutboxEvent e) { throw new UnsupportedOperationException("TODO"); }\n    List<OutboxEvent> findPublishable(int limit) { throw new UnsupportedOperationException("TODO"); }\n    void markSent(String eventId) { throw new UnsupportedOperationException("TODO"); }\n    int incrementAttempts(String eventId) { throw new UnsupportedOperationException("TODO"); }\n    void quarantine(String eventId) { throw new UnsupportedOperationException("TODO"); }\n    List<OutboxEvent> deadLetters() { throw new UnsupportedOperationException("TODO"); }\n    int unsentCount() { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass SimulatedCrash extends RuntimeException { }\n\ninterface Broker { void send(OutboxEvent e); }\n\nclass RecordingConsumer {\n    private final Set<String> seen = new HashSet<>();\n    private final List<String> applied = new ArrayList<>();\n    private final List<String> rawDeliveries = new ArrayList<>();\n    void onEvent(String eventId, String payload) { throw new UnsupportedOperationException("TODO"); }\n    int appliedCount() { throw new UnsupportedOperationException("TODO"); }\n    int rawCount() { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass FakeBroker implements Broker {\n    private final RecordingConsumer consumer;\n    private final Set<String> poisonIds = new HashSet<>();\n    private final Set<String> crashOnceIds = new HashSet<>();\n    FakeBroker(RecordingConsumer consumer) { this.consumer = consumer; }\n    FakeBroker poison(String... ids) { throw new UnsupportedOperationException("TODO"); }\n    FakeBroker crashAfterDeliverOnce(String... ids) { throw new UnsupportedOperationException("TODO"); }\n    public void send(OutboxEvent e) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass Relay {\n    private final OutboxStore store;\n    private final Broker broker;\n    private final int maxAttempts;\n    Relay(OutboxStore store, Broker broker, int maxAttempts) { this.store = store; this.broker = broker; this.maxAttempts = maxAttempts; }\n    void runOnce() { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] args) {\n        try {\n            OutboxStore store = new OutboxStore();\n            RecordingConsumer consumer = new RecordingConsumer();\n            FakeBroker broker = new FakeBroker(consumer);\n            Relay relay = new Relay(store, broker, 3);\n            store.save(new OutboxEvent("evt-1", "order-1", "OrderCreated"));\n            broker.crashAfterDeliverOnce("evt-1");\n            relay.runOnce();\n            c("after crash event still unsent (send-then-mark)", store.unsentCount() == 1);\n            c("consumer received raw delivery once before crash", consumer.rawCount() == 1);\n            relay.runOnce();\n            c("second run marks sent", store.unsentCount() == 0);\n            c("redelivery happened (raw = 2)", consumer.rawCount() == 2);\n            c("business applied exactly once thanks to dedup", consumer.appliedCount() == 1);\n\n            OutboxStore store2 = new OutboxStore();\n            RecordingConsumer consumer2 = new RecordingConsumer();\n            FakeBroker broker2 = new FakeBroker(consumer2);\n            Relay relay2 = new Relay(store2, broker2, 3);\n            store2.save(new OutboxEvent("poison-1", "order-9", "BrokenPayload"));\n            store2.save(new OutboxEvent("evt-2", "order-10", "GoodA"));\n            store2.save(new OutboxEvent("evt-3", "order-11", "GoodB"));\n            broker2.poison("poison-1");\n            relay2.runOnce();\n            c("good events after poison still delivered in same run", consumer2.appliedCount() == 2);\n            c("poison not quarantined yet after 1 attempt", store2.deadLetters().isEmpty());\n            relay2.runOnce();\n            relay2.runOnce();\n            c("poison quarantined after reaching max attempts (3)", store2.deadLetters().size() == 1 && store2.deadLetters().get(0).eventId().equals("poison-1"));\n            c("quarantined event no longer publishable", store2.unsentCount() == 0);\n            relay2.runOnce();\n            c("extra run changes nothing", consumer2.appliedCount() == 2 && consumer2.rawCount() == 2);\n        } catch (Throwable t) {\n            n++; System.out.println("FAIL unexpected exception: " + t);\n        }\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'import java.util.*;\n\nrecord OutboxEvent(String eventId, String aggregateId, String payload, int attempts, boolean sent, boolean quarantined) {\n    OutboxEvent(String eventId, String aggregateId, String payload) { this(eventId, aggregateId, payload, 0, false, false); }\n    OutboxEvent withSent() { return new OutboxEvent(eventId, aggregateId, payload, attempts, true, quarantined); }\n    OutboxEvent withAttempts(int a) { return new OutboxEvent(eventId, aggregateId, payload, a, sent, quarantined); }\n    OutboxEvent asQuarantined() { return new OutboxEvent(eventId, aggregateId, payload, attempts, sent, true); }\n}\n\nclass OutboxStore {\n    private final Map<String, OutboxEvent> byId = new LinkedHashMap<>();\n    void save(OutboxEvent e) { byId.put(e.eventId(), e); }\n    List<OutboxEvent> findPublishable(int limit) {\n        List<OutboxEvent> r = new ArrayList<>();\n        for (OutboxEvent e : byId.values()) {\n            if (!e.sent() && !e.quarantined()) r.add(e);\n            if (r.size() >= limit) break;\n        }\n        return r;\n    }\n    void markSent(String eventId) { OutboxEvent e = byId.get(eventId); if (e != null) byId.put(eventId, e.withSent()); }\n    int incrementAttempts(String eventId) {\n        OutboxEvent e = byId.get(eventId);\n        if (e == null) return 0;\n        int next = e.attempts() + 1;\n        byId.put(eventId, e.withAttempts(next));\n        return next;\n    }\n    void quarantine(String eventId) { OutboxEvent e = byId.get(eventId); if (e != null) byId.put(eventId, e.asQuarantined()); }\n    List<OutboxEvent> deadLetters() { return byId.values().stream().filter(OutboxEvent::quarantined).toList(); }\n    int unsentCount() { return (int) byId.values().stream().filter(e -> !e.sent() && !e.quarantined()).count(); }\n}\n\nclass SimulatedCrash extends RuntimeException { }\n\ninterface Broker { void send(OutboxEvent e); }\n\nclass RecordingConsumer {\n    private final Set<String> seen = new HashSet<>();\n    private final List<String> applied = new ArrayList<>();\n    private final List<String> rawDeliveries = new ArrayList<>();\n    void onEvent(String eventId, String payload) {\n        rawDeliveries.add(eventId);\n        if (seen.add(eventId)) applied.add(payload);\n    }\n    int appliedCount() { return applied.size(); }\n    int rawCount() { return rawDeliveries.size(); }\n}\n\nclass FakeBroker implements Broker {\n    private final RecordingConsumer consumer;\n    private final Set<String> poisonIds = new HashSet<>();\n    private final Set<String> crashOnceIds = new HashSet<>();\n    FakeBroker(RecordingConsumer consumer) { this.consumer = consumer; }\n    FakeBroker poison(String... ids) { poisonIds.addAll(Arrays.asList(ids)); return this; }\n    FakeBroker crashAfterDeliverOnce(String... ids) { crashOnceIds.addAll(Arrays.asList(ids)); return this; }\n    public void send(OutboxEvent e) {\n        if (poisonIds.contains(e.eventId())) throw new RuntimeException("poison: broker always rejects " + e.eventId());\n        consumer.onEvent(e.eventId(), e.payload());\n        if (crashOnceIds.remove(e.eventId())) throw new SimulatedCrash();\n    }\n}\n\nclass Relay {\n    private final OutboxStore store;\n    private final Broker broker;\n    private final int maxAttempts;\n    Relay(OutboxStore store, Broker broker, int maxAttempts) { this.store = store; this.broker = broker; this.maxAttempts = maxAttempts; }\n    void runOnce() {\n        for (OutboxEvent e : store.findPublishable(100)) {\n            try {\n                broker.send(e);\n                store.markSent(e.eventId());\n            } catch (SimulatedCrash crash) {\n                return;\n            } catch (RuntimeException sendFailed) {\n                int attempts = store.incrementAttempts(e.eventId());\n                if (attempts >= maxAttempts) store.quarantine(e.eventId());\n            }\n        }\n    }\n}',
+    hints: [
+      'Relay.runOnce: gửi trước bằng broker.send, thành công mới markSent. Gặp SimulatedCrash phải return ngay (dừng lượt) vì nó mô phỏng tiến trình chết — không được markSent và không được tăng attempts.',
+      'Lỗi gửi thường (poison): tăng attempts, đạt maxAttempts thì quarantine, rồi đi tiếp vòng lặp tới event sau — tuyệt đối không return hay throw ra ngoài.',
+      'FakeBroker.crashAfterDeliverOnce: giao cho consumer trước, rồi remove khỏi tập crashOnce và ném SimulatedCrash chỉ lần đầu (Set.remove trả về true đúng một lần).',
+      'RecordingConsumer.onEvent: luôn ghi rawDeliveries, chỉ thêm vào applied khi seen.add(eventId) lần đầu (khử trùng).',
+    ],
+    explain: `Điểm cốt lõi nằm ở thứ tự hai phép toán trong vòng lặp relay. Gửi trước rồi đánh dấu sau biến điểm chết nguy hiểm nhất thành trùng thay vì mất: broker đã giao hàng cho consumer nhưng relay chết trước khi markSent, lượt sau đọc lại event chưa gửi và gửi thêm một lần nữa — consumer khử trùng bằng tập seen theo eventId nên nghiệp vụ chỉ áp dụng một lần dù giao thô là hai. SimulatedCrash phải dừng cả lượt chạy vì nó mô phỏng tiến trình chết thật, khác hẳn lỗi gửi thường: lỗi thường chỉ tăng attempts của riêng event đó, đạt ngân sách thì cách ly, rồi relay đi tiếp các event sau trong cùng lượt nên poison ở đầu hàng không chặn được hàng đợi. Hai lỗi hay gặp nhất: (1) bắt mọi exception giống nhau và markSent sau khi catch — biến lỗi gửi thành mất event; (2) khi một event lỗi thì throw ra ngoài hoặc return khỏi runOnce — biến một event hỏng thành tắc nghẽn đầu hàng đợi cho toàn bộ hàng sau.`,
+  }],
+  check: [
+    {
+      q: 'Relay gửi event lên broker thành công nhưng chết trước khi đánh dấu đã gửi. Lượt sau điều gì xảy ra và vì sao chấp nhận được?',
+      options: [
+        'Event bị mất vì broker đã nhận nhưng relay chưa đánh dấu',
+        'Event được gửi lại một lần nữa: trùng được chặn ở phía nhận bằng khử trùng theo eventId, còn mất thì không lần ra được',
+        'Broker tự động huỷ event đã nhận khi relay chết',
+        'Outbox tự đánh dấu đã gửi khi timeout',
+      ],
+      answer: 1,
+      explain: 'Thứ tự gửi-trước-đánh-dấu-sau chấp nhận trùng để đổi lấy không mất: event vẫn ở trạng thái chưa gửi nên lượt sau gửi lại, phía nhận khử trùng theo eventId nên nghiệp vụ chỉ áp dụng một lần. Mất chỉ xảy ra ở thứ tự ngược lại (đánh dấu trước khi gửi). Broker không tự huỷ hay tự đánh dấu thay relay.',
+    },
+    {
+      q: 'Vì sao không bao giờ đánh dấu đã gửi trước rồi mới gửi lên broker?',
+      options: [
+        'Vì đánh dấu trước làm relay chậm hơn',
+        'Vì nếu chết giữa hai bước, outbox ghi đã gửi nhưng broker chưa từng nhận event — mất vĩnh viễn không cách nào lần ra',
+        'Vì broker không chấp nhận event đã đánh dấu',
+        'Vì tốn thêm một truy vấn cập nhật',
+      ],
+      answer: 1,
+      explain: 'Đánh dấu trước gửi sau biến điểm chết ngay sau khi đánh dấu thành mất dữ liệu vĩnh viễn: không còn bản ghi nào ở trạng thái chờ gửi để lần sau đọc lại. Trùng còn sửa được bằng dedup phía nhận, mất thì không. Các lý do còn lại hoặc sai sự thật hoặc không liên quan tới tính đúng đắn.',
+    },
+    {
+      q: 'Một poison event (payload hỏng vĩnh viễn) đứng đầu hàng đợi. Relay không có ngân sách thử lại sẽ gây ra điều gì?',
+      options: [
+        'Broker tự cách ly event hỏng sau vài giây',
+        'Relay lặp lại event đầu hàng bất tận, mọi event tốt phía sau bị tắc nghẽn đầu hàng đợi dù broker khoẻ mạnh',
+        'Event hỏng tự biến mất sau một giờ',
+        'Chỉ chậm thêm vài phần trăm, không đáng kể',
+      ],
+      answer: 1,
+      explain: 'Không có ngân sách và cách ly, relay theo thứ tự chèn luôn quay lại event hỏng ở đầu hàng: độ trễ outbox tăng đều, hàng đợi phình to, trong khi broker hoàn toàn khoẻ mạnh. Ngân sách thử lại giới hạn cộng cách ly vào hàng đợi thư chết kèm cảnh báo mới giải được tắc nghẽn này.',
+    },
+    {
+      q: 'Cách ly event thứ hai của một đơn hàng mà vẫn gửi event thứ ba của cùng đơn đó trước. Rủi ro là gì?',
+      options: [
+        'Không có rủi ro nào vì thứ tự event không quan trọng',
+        'Phía nhận thấy trạng thái đi ngược đời thực (đã giao trước khi đóng gói); tuỳ domain phải chặn cả chuỗi của aggregate đó hoặc sắp xếp lại theo số thứ tự',
+        'Broker sẽ tự giữ event thứ ba chờ event thứ hai',
+        'Outbox tự gửi lại event thứ hai trước',
+      ],
+      answer: 1,
+      explain: 'Cách ly một mắt xích mà thông các mắt xích sau phá vỡ thứ tự nghiệp vụ trong cùng một aggregate. Hệ thống tiền và kho thường chặn cả chuỗi của aggregate đó; thông báo thì thông luồng. Broker và outbox không tự giữ thứ tự thay nghiệp vụ.',
+    },
+  ],
+  related: ['design-005'],
+  tags: ['outbox-pattern', 'relay', 'crash-point', 'poison-event', 'retry-budget', 'dlq', 'head-of-line-blocking'],
+}
+);
+
 })();
