@@ -10606,5 +10606,219 @@ Nói "chưa ai dùng" chỉ có giá trị khi dựa trên nhật ký đầy đ�
     'Vì sao chuyển sang quyền ngắn hạn qua OIDC loại bỏ được cả lớp sự cố này thay vì chỉ giảm xác suất?'
   ],
   tags: ['API-Key-Leak', 'GitHub', 'Secret-Scanning', 'Key-Rotation', 'Blast-Radius', 'Incident-Response', 'CloudTrail']
+},
+{
+  id: 'security-129',
+  topic: 'security',
+  level: 'senior',
+  q: 'Xoay vòng mật khẩu DB trên production không downtime: làm sao Spring Boot + HikariCP nhận mật khẩu mới từ AWS Secrets Manager mà không làm đứt connection đang chạy?',
+  a: `**Tóm tắt:** Không reload toàn bộ context Spring. Tạo HikariDataSource mới với secret mới, warm-up connection, rồi swap atomic; connection cũ hết hạn tự nhiên; retry khi auth fail để chịu rotation race.
+
+### Vì sao xoay vòng là bài toán khó
+Mật khẩu tĩnh sống lâu trong Secret Manager thì rủi ro lộ cao. AWS Secrets Manager hỗ trợ rotation tự động (Lambda xoay) nhưng app đang giữ pool connection cũ. Nếu chỉ đổi env và restart → downtime. Nếu đổi secret rồi kill connection cũ → request đang chạy fail.
+
+### Cách làm từng bước
+1. **Secret Manager**: secret chứa username/password + host. Rotation Lambda tạo user mới (hoặc đổi password), test connection, promote. Giữ user cũ còn sống một cửa sổ (ví dụ 1 giờ) để request cũ kết thúc.
+2. **App**: không inject password vào datasource tĩnh. Dùng {{DataSource}} bean có thể rebuild. HikariCP hỗ trợ {{HikariDataSource}} rebuild bằng cách tạo instance mới.
+3. **Swap atomic**: {{AtomicReference<HikariDataSource>}}. Luồng request lấy datasource hiện tại. Khi rotation event (poll Secret Manager mỗi N phút hoặc nhận event), tạo datasource mới, warm-up (mở vài connection), set reference. Connection cũ được close sau khi không còn reference (try-with-resources / ref count).
+4. **Retry auth fail**: nếu rotation race → connection bị reject password cũ → catch {{SQLException}} SQLState 28P01/28000 → rebuild và retry 1 lần.
+5. **Health check**: actuator datasource health check cả primary.
+
+### Code minh họa
+~~~java
+public class RotatingDataSource implements DataSource {
+  private final AtomicReference<HikariDataSource> ref = new AtomicReference<>();
+  public void rotate(Secret s) {
+    HikariConfig c = new HikariConfig();
+    c.setJdbcUrl(s.url()); c.setUsername(s.user()); c.setPassword(s.pass());
+    c.setMaximumPoolSize(20);
+    HikariDataSource nds = new HikariDataSource(c);
+    // warm-up
+    try (Connection x = nds.getConnection()) { /* ping */ }
+    HikariDataSource old = ref.getAndSet(nds);
+    if (old != null) old.close(); // graceful: close pool, connection đang dùng trả về
+  }
+  public Connection getConnection() throws SQLException {
+    try { return ref.get().getConnection(); }
+    catch (SQLException e) {
+      if (isAuthError(e)) { rotate(fetchSecret()); return ref.get().getConnection(); }
+      throw e;
+    }
+  }
+}
+~~~
+
+### Bảng trade-off
+| Cách | Downtime | Phức tạp | Rủi ro |
+|---|---|---|---|
+| Restart app | Có (giây-phút) | Thấp | Request đang chạy fail |
+| Swap pool atomic | Không | Trung bình | Race rotation |
+| Dynamic credential (Vault DB engine) | Không | Cao | Lease TTL quản lý |
+
+### Pitfall production
+- Đóng pool cũ ngay → request đang dùng connection cũ bị SQLException. Phải để connection đang checkout sống đến close tự nhiên (Hikari close() chờ).
+- Rotation Lambda fail giữa chừng → DB có 2 user; app phải fallback secret cũ.
+- Cache secret trong JVM → rotation không propagate; phải poll hoặc event.
+- Secret Manager rate limit khi nhiều instance poll cùng lúc → dùng cache + jitter.
+
+### Ví dụ đời thực
+Hệ thống thanh toán 2000 TPS, rotation mỗi 24h. Trước: restart 30s → mất ~60k request queuing. Sau swap pool: 0 downtime, p99 không đổi, rotation time 8s.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không restart app để xoay mật khẩu. Em thiết kế datasource có thể rebuild: Secret Manager rotation tạo credential mới và giữ cũ một cửa sổ; app poll secret, tạo Hikari pool mới, warm-up, swap atomic reference. Pool cũ được close graceful để connection đang checkout không bị cắt. Nếu race rotation khiến auth fail, em catch SQLState tương ứng, fetch secret mới và retry một lần. Em cũng có health check datasource và fallback secret cũ nếu rotation Lambda fail. Cách này zero downtime; chi phí là quản lý lifecycle pool và retry. Nếu dùng Vault database secrets engine thì còn cấp credential TTL ngắn, nhưng phức tạp hơn."
+
+> Senior tip: Zero downtime rotation không phải magic, nó dựa vào "cửa sổ overlap" giữa credential cũ và mới. Nếu rotation Lambda không giữ user cũ sống đủ lâu, mọi thiết kế đều fail. Luôn test rotation trong staging với traffic thật.
+
+### Câu hỏi đào sâu thường gặp
+- HikariCP close() có block thread đang dùng connection không? Không, close pool chỉ ngừng cấp mới, connection đang checkout sống đến close().
+- Làm sao biết rotation đã thành công ở app? Health check + metric connection error rate.
+- Secret Manager rotation Lambda fail giữa chừng thì sao? Giữ secret cũ, alert, retry rotation.
+`,
+  follow: [
+    'Vault database secrets engine cấp credential TTL ngắn khác gì AWS Secrets Manager rotation?',
+    'Làm sao test rotation không downtime trong CI?',
+    'Nếu app có nhiều instance, ai trigger rotation và làm sao đồng bộ?'
+  ],
+  tags: ['Secret-Rotation', 'AWS-Secrets-Manager', 'HikariCP', 'Zero-Downtime', 'DataSource', 'Spring-Boot']
+},
+{
+  id: 'security-130',
+  topic: 'security',
+  level: 'senior',
+  q: 'Chống brute force OTP/login phân tán: thiết kế rate limit theo user + IP + device, lockout và chống OTP enumeration thế nào?',
+  a: `**Tóm tắt:** Kết hợp nhiều key (user, IP, device fingerprint, OTP value) trong Redis với bucket/token; lockout mềm tăng dần; OTP có entropy đủ và thời gian ngắn; chống enumeration bằng response thống nhất và delay.
+
+### Vì sao chỉ rate limit theo IP không đủ
+Attacker dùng botnet → mỗi IP ít request. Chỉ theo user → credential stuffing với nhiều user. Cần nhiều chiều và adaptive.
+
+### Thiết kế từng bước
+1. **Keys**: rl:login:ip:IP, rl:login:user:USER, rl:otp:USER:IP. Không đếm OTP value (tránh lộ). Dùng device fingerprint hash.
+2. **Algorithm**: sliding window hoặc token bucket trong Redis (Lua script atomic). Fixed window bị burst biên → dùng sliding window log hoặc leaky bucket.
+3. **Threshold**: per IP 10/5 phút; per user 5/5 phút; per (user+IP) 3/5 phút. Vượt → 429 + Retry-After.
+4. **Lockout mềm**: sau 5 fail → lock 15 phút tăng dần (exponential backoff max 24h). Không lock vĩnh viễn (DoS tài khoản).
+5. **OTP enumeration**: OTP 6 số = 1e6, brute trong 5 phút nếu 1000 req/phút. Cần: OTP TTL 3-5 phút, max 3-5 lần thử, sau đó invalidate và yêu cầu gửi mới; rate limit per OTP session.
+6. **Response thống nhất**: login fail và "user không tồn tại" trả cùng message + cùng thời gian (constant-time compare) để tránh user enumeration.
+7. **CAPTCHA/proof-of-work**: sau threshold, yêu cầu CAPTCHA hoặc JS challenge.
+8. **Device trust**: device fingerprint mới → OTP bắt buộc; device đã trust → có thể bỏ qua.
+
+### Code Lua Redis (atomic)
+~~~lua
+-- KEYS[1]=bucket key, ARGV[1]=limit, ARGV[2]=window_ms, ARGV[3]=now_ms
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+if c > tonumber(ARGV[1]) then return 0 end
+return 1
+~~~
+
+### Bảng trade-off
+| Chiều | Lợi | Hại |
+|---|---|---|
+| Per IP | Chặn bot đơn | Botnet bypass |
+| Per user | Chặn stuffing user | Attacker khóa tài khoản victim (DoS) |
+| Per device | Tốt UX | Fingerprint spoof |
+| Adaptive (risk score) | Linh hoạt | Phức tạp, tuning |
+
+### Pitfall production
+- Redis single point → nếu Redis down, fail open hay fail closed? Security: fail closed cho auth endpoint (reject) nhưng có fallback local cache.
+- Clock skew giữa instance → dùng Redis TIME.
+- OTP TTL quá dài + max retry cao → enumeration feasible.
+- Lockout vĩnh viễn → attacker khóa tài khoản competitor (DoS). Dùng soft lockout + CAPTCHA.
+- Không log attempt → không điều tra được. Log user, IP, device, result (không log OTP value).
+
+### Ví dụ đời thực
+Ngân hàng bị credential stuffing: 50k IP, mỗi IP 2 request. Rate limit per IP không bắt. Thêm per user + per (user, IP subnet /24) + device fingerprint → bắt 99% attacker, false positive 0.2% (user dùng VPN). OTP enumeration attempt: 1000 req/phút → max 5 thử/OTP → attacker phải gửi lại OTP 200 lần → bị rate limit gửi OTP (3/h).
+
+### Trả lời mẫu khi phỏng vấn
+"Em không dựa vào một chiều. Em thiết kế rate limit đa chiều: per IP, per user, per (user+IP subnet), per device fingerprint, trong Redis với Lua atomic để tránh race. Threshold khác nhau mỗi chiều. Sau ngưỡng fail, lockout mềm tăng dần có trần, không vĩnh viễn để tránh attacker khóa tài khoản victim. OTP có entropy 6 chữ số nhưng TTL 3 phút và max 5 lần thử, sau đó invalidate. Response login thống nhất message và thời gian để tránh user enumeration. Sau ngưỡng, yêu cầu CAPTCHA hoặc proof-of-work. Em cũng log attempt (không log OTP value) để điều tra. Nếu Redis down, auth endpoint fail closed với fallback local cache ngắn."
+
+> Senior tip: Security vs availability là trade-off thật. Fail closed an toàn nhưng có thể self-DoS khi Redis sự cố. Ghi điểm bằng cách nêu fail policy theo endpoint và có fallback cache local với TTL ngắn.
+
+### Câu hỏi đào sâu thường gặp
+- OTP 6 chữ số có đủ an toàn không? Phụ thuộc TTL + max retry + rate limit gửi. 6 chữ số với TTL 3 phút và max 5 thử là OK cho banking nếu có rate limit.
+- Làm sao chống attacker gửi OTP liên tục để spam user? Rate limit gửi OTP per user + per phone + cooldown 60s.
+- Device fingerprint có đáng tin không? Không hoàn toàn; dùng như signal, không phải trust boundary.
+`,
+  follow: [
+    'OTP enumeration: tính toán xác suất thành công với 6 chữ số, TTL 5 phút, max 5 thử?',
+    'Redis down thì auth endpoint xử lý thế nào để vừa an toàn vừa không self-DoS?',
+    'Làm sao phát hiện credential stuffing khi mỗi IP chỉ vài request?'
+  ],
+  tags: ['Brute-Force', 'Rate-Limiting', 'OTP', 'Lockout', 'Redis', 'Credential-Stuffing', 'Enumeration']
+},
+{
+  id: 'security-131',
+  topic: 'security',
+  level: 'lead',
+  q: 'Audit log không thể sửa (tamper-evident) cho hệ thống tài chính: thiết kế storage, hash chain, WORM và xử lý GDPR right-to-erase thế nào?',
+  a: `**Tóm tắt:** Audit log bất biến dùng hash chain per-tenant + Merkle tree batch, lưu WORM storage (S3 Object Lock), tách khỏi DB nghiệp vụ, ký số batch; GDPR xử lý bằng crypto-shredding key per user thay vì xóa bản ghi.
+
+### Vì sao audit log phải bất biến
+Quy định tài chính (PCI-DSS, SOX) yêu cầu audit trail không sửa/xóa. Nếu attacker có DB admin, họ có thể sửa log. Cần cryptographic proof.
+
+### Thiết kế từng bước
+1. **Separation**: audit log không nằm cùng DB nghiệp vụ. Ghi vào Kafka topic dedicated → consumer ghi WORM storage (S3 Object Lock Compliance mode, retention 7 năm). DB nghiệp vụ chỉ giữ reference.
+2. **Hash chain**: mỗi bản ghi audit có {{prevHash}} = SHA-256 của bản ghi trước (per-tenant partition). Bất kỳ sửa/xóa nào làm vỡ chain. Merkle tree theo batch (1000 events) để verify nhanh.
+3. **Ký số**: batch root hash ký bằng KMS (RSA/ECDSA). Public key công bố để auditor verify offline.
+4. **WORM**: S3 Object Lock Compliance mode không ai xóa được (kể cả root) trong retention. Glacier Deep Archive cho chi phí thấp.
+5. **Integrity check**: job định kỳ recompute hash chain và Merkle root; alert nếu mismatch.
+6. **GDPR right-to-erase**: không xóa bản ghi audit (vi phạm quy định). Thay vào đó crypto-shredding: PII trong audit log được mã hóa bằng key per-user (envelope encryption); khi user yêu cầu xóa, destroy key → dữ liệu không thể giải mã. Bản ghi audit vẫn còn (metadata) nhưng PII không đọc được. Legal basis: pseudonymization + retention obligation.
+
+### Sơ đồ flow
+~~~flow
+dir: LR
+app((App)) -> kafka[(Kafka audit topic)]
+kafka -> consumer((Audit Consumer))
+consumer -> s3[(S3 WORM Object Lock)]
+consumer -> kms((KMS Sign))
+auditor((Auditor)) -> s3
+auditor -> kms
+~~~
+
+### Code minh họa hash chain
+~~~java
+public record AuditEvent(String id, String tenant, String action, String actor,
+                        Instant ts, String prevHash, String hash) {}
+public String computeHash(AuditEvent e) {
+  String payload = e.id()+e.tenant()+e.action()+e.actor()+e.ts()+e.prevHash();
+  return sha256(payload);
+}
+// verify: recompute và so sánh; prevHash phải khớp bản ghi trước
+~~~
+
+### Bảng trade-off
+| Cách | Bất biến | Chi phí | Phức tạp |
+|---|---|---|---|
+| DB table + trigger | Thấp | Thấp | Thấp |
+| Hash chain DB | Trung bình | Thấp | Trung bình |
+| WORM + hash chain + KMS | Cao | Cao | Cao |
+| Blockchain | Rất cao | Rất cao | Rất cao |
+
+### Pitfall production
+- Hash chain per global → throughput bottleneck và single point. Partition per-tenant.
+- KMS signing mỗi event → cost cao và latency. Batch signing (Merkle root) mỗi N giây.
+- S3 Object Lock Compliance không xóa được kể cả khi nhầm → test retention policy kỹ trước.
+- GDPR: xóa bản ghi audit vi phạm retention. Crypto-shredding là compromise được chấp nhận; cần legal review.
+- Clock skew → timestamp không tin cậy. Dùng server time authoritative, không client time.
+- Audit log ghi đồng bộ với transaction nghiệp vụ → nếu audit fail, transaction rollback → availability giảm. Dùng outbox pattern: ghi audit event vào outbox cùng transaction, relay async.
+
+### Ví dụ đời thực
+Hệ thống chuyển tiền 500M/ngày. Auditor phát hiện 3 bản ghi audit bị sửa (DB admin). Hash chain phát hiện mismatch trong 5 phút. Merkle root đã ký KMS chứng minh. DB admin bị phát hiện. Sau đó chuyển sang WORM + crypto-shredding cho GDPR.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế audit log bất biến theo nhiều lớp. Tách khỏi DB nghiệp vụ, ghi qua Kafka vào S3 Object Lock Compliance mode với retention 7 năm. Mỗi bản ghi có hash chain per-tenant và Merkle tree per batch, batch root ký bằng KMS. Job định kỳ verify chain và alert mismatch. Để xử lý GDPR right-to-erase mà không vi phạm retention, em dùng crypto-shredding: PII mã hóa bằng key per-user, destroy key khi user yêu cầu xóa, bản ghi audit vẫn còn nhưng PII không giải mã được. Ghi audit dùng outbox pattern để không block transaction nghiệp vụ. Chi phí cao nhưng cần thiết cho tài chính."
+
+> Senior tip: Bất biến tuyệt đối (WORM + KMS) đắt và phức tạp. Ghi điểm bằng cách nêu khi nào đủ với hash chain trong DB (mid) và khi nào cần WORM (finance/compliance). Luôn có legal review cho GDPR compromise.
+
+### Câu hỏi đào sâu thường gặp
+- Hash chain per-tenant vs global: trade-off throughput vs tamper detection scope?
+- Crypto-shredding có thực sự đáp ứng GDPR không? Cần legal review; một số DPA yêu cầu xóa thực sự.
+- Outbox pattern cho audit log: làm sao đảm bảo at-least-once delivery mà không duplicate?
+`,
+  follow: [
+    'GDPR right-to-erase vs retention obligation: compromise nào được chấp nhận?',
+    'Làm sao verify integrity của audit log ở scale lớn (tỷ bản ghi)?',
+    'Outbox pattern cho audit log: at-least-once và idempotency?'
+  ],
+  tags: ['Audit-Log', 'Tamper-Evident', 'Hash-Chain', 'Merkle', 'WORM', 'S3-Object-Lock', 'KMS', 'GDPR', 'Crypto-Shredding', 'Outbox']
 }
 );
