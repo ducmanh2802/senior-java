@@ -6611,24 +6611,25 @@ Spring tạo proxy bao quanh bean, và mọi advice như {{TransactionIntercepto
 {
   id: 'qz-spring-055',
   topic: 'spring', level: 'mid',
-  q: 'Sự khác biệt cơ bản giữa PROPAGATION_REQUIRED và PROPAGATION_REQUIRES_NEW là gì?',
+  q: 'Sự khác biệt cơ bản giữa {{PROPAGATION_REQUIRED}} và {{PROPAGATION_REQUIRES_NEW}} là gì?',
   options: [
-    'REQUIRED dùng chung transaction hiện tại nếu có, REQUIRES_NEW luôn tạo transaction mới và suspend transaction cũ',
-    'REQUIRED luôn tạo transaction mới, REQUIRES_NEW dùng chung transaction cũ',
-    'REQUIRED chỉ hoạt động với SQL, REQUIRES_NEW hoạt động với mọi datasource',
-    'REQUIRED yêu cầu có transaction sẵn, nếu không sẽ ném Exception, REQUIRES_NEW thì không'
+    'REQUIRED dùng chung transaction hiện tại nếu có; REQUIRES_NEW luôn tạo transaction mới và treo transaction cũ',
+    'REQUIRED luôn tạo transaction mới ngay từ đầu; REQUIRES_NEW chỉ dùng chung transaction nếu đã có sẵn trong cùng thread',
+    'REQUIRED chỉ hoạt động với truy vấn SQL đơn giản; REQUIRES_NEW mới hỗ trợ đa datasource và distributed transaction',
+    'REQUIRED yêu cầu bắt buộc đã có transaction sẵn, không thì ném ngoại lệ; REQUIRES_NEW thì không có yêu cầu này'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: REQUIRED dùng chung transaction nếu có, REQUIRES_NEW luôn tạo mới và suspend cũ.**
+  explain: `**Đáp án đúng: REQUIRED dùng chung transaction hiện tại nếu có; REQUIRES_NEW luôn tạo transaction mới và treo transaction cũ.**
 
-### Vì sao đúng
-{{REQUIRED}} là mặc định: nếu đã có transaction, nó tham gia vào (cùng commit/rollback); nếu chưa có, nó tạo mới. {{REQUIRES_NEW}} luôn tạo transaction mới độc lập hoàn toàn: transaction cũ bị treo (suspended), transaction mới chạy, commit/rollback xong thì transaction cũ tiếp tục. Nó cực kỳ hữu ích cho việc cần commit dữ liệu log/audit **ngay cả khi** transaction nghiệp vụ chính sau đó bị rollback.
+### Vì sao đáp án đúng
+{{PROPAGATION_REQUIRED}} là chế độ truyền mặc định: nếu đã có transaction đang chạy, method sẽ tham gia vào transaction đó (cùng commit hoặc cùng rollback); nếu chưa có transaction nào, Spring sẽ tạo một transaction mới. {{PROPAGATION_REQUIRES_NEW}} thì luôn tạo một transaction **hoàn toàn độc lập**: transaction đang chạy (nếu có) sẽ bị treo lại (suspended), transaction mới chạy đến khi commit hoặc rollback xong, sau đó transaction cũ mới được tiếp tục. Điều này rất hữu ích khi bạn cần ghi log/audit **chắc chắn được lưu** ngay cả khi transaction nghiệp vụ chính sau đó bị rollback.
 
 ### Vì sao các phương án còn lại sai
-- **REQUIRED luôn tạo mới**: đó là hành vi của {{REQUIRES_NEW}}.
-- **REQUIRED yêu cầu có transaction**: đó là hành vi của {{MANDATORY}}.
+- **Phương án "REQUIRED luôn tạo transaction mới ngay từ đầu"**: đó chính là hành vi của {{REQUIRES_NEW}}, ngược với REQUIRED.
+- **Phương án "REQUIRED chỉ hoạt động với truy vấn SQL đơn giản"**: REQUIRED và REQUIRES_NEW đều hoạt động ở mức abstraction transaction, không giới hạn loại datasource.
+- **Phương án "REQUIRED yêu cầu bắt buộc đã có transaction sẵn"**: đó là hành vi của {{MANDATORY}} — REQUIRED thì tự tạo mới nếu chưa có.
 
-> Senior tip: {{REQUIRES_NEW}} có cái giá là tốn thêm connection từ pool cho transaction mới, nên đừng lạm dụng nó trong vòng lặp.`
+> Senior tip: {{REQUIRES_NEW}} tốn thêm một connection từ pool cho transaction mới, nên đừng lạm dụng nó trong vòng lặp hoặc các luồng xử lý hàng loạt.`
 },
 {
   id: 'qz-spring-056',
@@ -6681,58 +6682,73 @@ Vì {{REQUIRES_NEW}} tạo transaction riêng biệt (tách biệt hoàn toàn v
   topic: 'spring', level: 'mid',
   q: 'Bạn cần lấy dữ liệu từ một bean {{@Scope("request")}} bên trong một bean {{@Service}} singleton. Cách làm đúng là gì?',
   options: [
-    'Inject trực tiếp bean request vào service',
-    'Sử dụng @Lookup để xin instance mới từ container mỗi lần gọi',
-    'Dùng proxyMode = ScopedProxyMode.TARGET_CLASS trong scope request để singleton luôn nhận được instance đúng cho request hiện tại',
-    'Khai báo service cũng là scope request'
+    'Inject trực tiếp bean request scope vào service singleton',
+    'Sử dụng {{@Lookup}} để xin instance mới từ container mỗi lần gọi method',
+    'Dùng {{proxyMode = ScopedProxyMode.TARGET_CLASS}} trong định nghĩa scope request để singleton nhận đúng instance cho request hiện tại',
+    'Khai báo service cũng là scope request thay vì singleton'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Dùng ScopedProxyMode.TARGET_CLASS.**
+  explain: `**Đáp án đúng: Dùng {{proxyMode = ScopedProxyMode.TARGET_CLASS}} trong định nghĩa scope request để singleton nhận đúng instance cho request hiện tại.**
 
-### Vì sao đúng
-Khi singleton cần bean scope ngắn, Spring inject một proxy. Khi gọi method trên proxy, proxy tự tìm instance thật gắn với request hiện tại (qua {{ThreadLocal}} nội bộ của Spring).
+### Vì sao đáp án đúng
+Khi một bean singleton cần tham chiếu đến bean có scope ngắn hơn (như request, session), Spring không inject trực tiếp instance thật (vì singleton chỉ được khởi tạo một lần). Thay vào đó, Spring inject một **proxy** (đối tượng đại diện). Khi code trong singleton gọi method trên proxy này, proxy sẽ tự động tìm trong {{ThreadLocal}} nội bộ của Spring instance thật gắn liền với **request hiện tại** và ủy thác lời gọi đó. Nhờ vậy, mỗi request HTTP nhận được đúng dữ liệu của chính request đó.
 
 ### Vì sao các phương án còn lại sai
-- **Inject trực tiếp**: singleton chỉ lấy instance một lần, trỏ vào một instance request nào đó từ quá khứ, không đổi theo request hiện tại.
-- **@Lookup**: vẫn làm được nhưng rườm rà hơn proxy.
+- **Phương án "Inject trực tiếp bean request scope vào service singleton"**: Singleton chỉ lấy instance một lần lúc khởi tạo, trỏ mãi vào instance request nào đó từ quá khứ, không bao giờ đổi theo request hiện tại.
+- **Phương án "Sử dụng @Lookup"**: {{@Lookup}} vẫn làm được (container sẽ trả về instance mới mỗi lần gọi), nhưng rườm rà hơn cơ chế proxy sẵn có của Spring.
+- **Phương án "Khai báo service cũng là scope request"**: Làm vậy thì service không còn là singleton, mỗi request tạo một instance service mới — lãng phí tài nguyên và phá vỡ thiết kế singleton cho tầng service.
 
-> Senior tip: dùng proxy cho request scope rất tiện nhưng nhớ rằng nó dùng {{ThreadLocal}} nên không truyền được sang thread async.`
+> Senior tip: Proxy cho request scope rất tiện nhưng nhớ rằng nó dùng {{ThreadLocal}} nên **không truyền được sang thread async** ({{@Async}}, {{CompletableFuture}}). Khi cần dữ liệu request trong async task, hãy lấy giá trị trước rồi truyền qua tham số.`
 },
 {
   id: 'qz-spring-059',
   topic: 'spring', level: 'mid',
-  q: 'Một method {{@Async}} kiểu {{void}} ném exception. Điều gì xảy ra?',
+  q: 'Một method {{@Async}} kiểu trả về {{void}} ném exception trong lúc xử lý. Điều gì xảy ra?',
   options: [
-    'Exception được gửi tới AsyncUncaughtExceptionHandler (mặc định là logger), caller không biết gì',
-    'Exception được ném lại cho thread caller',
+    'Exception được gửi tới {{AsyncUncaughtExceptionHandler}} (mặc định là logger), caller không biết gì và coi như thành công',
+    'Exception được ném ngược lại cho thread của caller',
     'Exception làm rollback transaction của caller',
-    'Nuốt lỗi hoàn toàn, không có log'
+    'Exception bị nuốt hoàn toàn, không có dấu vết log nào'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Gửi tới AsyncUncaughtExceptionHandler, caller không biết.**
+  explain: `**Đáp án đúng: Exception được gửi tới {{AsyncUncaughtExceptionHandler}} (mặc định là logger), caller không biết gì và coi như thành công.**
 
-### Vì sao đúng
-Async chạy trên thread khác, không thuộc transaction của caller, lỗi cũng không truyền ngược.
+### Vì sao đáp án đúng
+Method {{@Async}} chạy trên một thread riêng biệt (thường từ thread pool), hoàn toàn tách biệt với thread của caller. Exception ném ra trong async task **không thể truyền ngược lại** cho caller vì hai thread độc lập. Spring bắt exception này và chuyển cho {{AsyncUncaughtExceptionHandler}} — mặc định là một handler chỉ ghi log. Caller không có {{Future}} để bắt lỗi, nên caller tiếp tục chạy bình thường và coi như việc gọi async đã thành công.
 
-> Senior tip: dùng {{CompletableFuture}} thay void để caller chủ động bắt lỗi qua {{exceptionally}}.`
+Điểm nguy hiểm: task async **không tham gia** transaction của caller (transaction gắn với thread). Nếu bạn gọi {{@Async}} bên trong một method {{@Transactional}}, task có thể chạy trước, trong hoặc sau khi caller commit; caller commit thành công trong khi task async lỗi — trạng thái không nhất quán.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Exception được ném ngược lại cho thread caller"**: Sai, method async chạy trên thread khác và lỗi không truyền ngược lại được.
+- **Phương án "Exception làm rollback transaction của caller"**: Sai, và đây chính là cái bẫy: task async không nằm trong transaction của caller nên lỗi của nó không thể rollback transaction đó.
+- **Phương án "Exception bị nuốt hoàn toàn, không có log"**: Sai, mặc định vẫn có log, nhưng nếu bạn cấu hình handler riêng thì có thể rơi vào tình huống nuốt lỗi — hãy cố tình log trong handler.
+
+> Senior tip: {{@Async}} chỉ nên dùng cho việc **không quan trọng với nghiệp vụ chính** (gửi email, ghi log, cập nhật thống kê). Nếu việc đó là bắt buộc phải thành công, hãy đưa nó vào hàng đợi bền vững (Kafka, RabbitMQ, SQS) để có retry và giám sát.`
 },
 {
   id: 'qz-spring-060',
   topic: 'spring', level: 'mid',
-  q: 'HikariCP maximum-pool-size được cấu hình quá lớn (ví dụ 1000) trên một database chỉ có 4 core. Hệ quả gì sẽ xảy ra?',
+  q: 'HikariCP {{maximum-pool-size}} được cấu hình quá lớn (ví dụ 1000) trên một database chỉ có 4 core. Hệ quả gì sẽ xảy ra?',
   options: [
     'Hiệu năng tăng mạnh do tận dụng được 1000 connection cùng lúc',
-    'Database treo do vượt quá số connection tối đa',
-    'Context switching tăng mạnh, latency tăng vọt do cạnh tranh CPU trên DB, hiệu năng giảm',
-    'Connection pool tự động điều chỉnh về 4 nên không ảnh hưởng'
+    'Database sẽ bị treo do vượt quá số connection tối đa cho phép',
+    'Context switching tăng mạnh, latency tăng vọt do cạnh tranh CPU trên database, hiệu năng thực tế giảm sút',
+    'Connection pool tự động điều chỉnh về mức phù hợp nên không ảnh hưởng'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Context switching tăng, latency tăng, hiệu năng giảm.**
+  explain: `**Đáp án đúng: Context switching tăng mạnh, latency tăng vọt do cạnh tranh CPU trên database, hiệu năng thực tế giảm sút.**
 
-### Vì sao đúng
-CPU chỉ xử lý được vài thread song song. Quá nhiều connection đồng nghĩa quá nhiều thread tranh chấp CPU trên DB để xử lý query, gây nghẽn (congested).
+### Vì sao đáp án đúng
+CPU database chỉ có thể xử lý song song được một số thread nhỏ (khoảng số core × 2). Khi cấu hình pool quá lớn (1000 connection), hàng trăm query cùng lúc tranh giành CPU, gây **context switching** liên tục, cache miss, và lock contention trên database. Kết quả là mỗi query chạy chậm hơn, throughput tổng thể giảm, và latency p99 tăng vọt. Đây là hiện tượng **"connection storm"**.
 
-> Senior tip: formula chuẩn: {{connections = ((core_count * 2) + effective_spindle_count)}}.`
+Công thức tham khảo thường dùng: {{connections = ((core_count * 2) + effective_spindle_count)}}. Với 4 core, pool hợp lý thường nằm khoảng 20–50 connection, không phải 1000.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "Hiệu năng tăng mạnh"**: Ngược lại, quá nhiều connection làm giảm hiệu năng do tranh chấp tài nguyên.
+- **Phương án "Database bị treo do vượt quá max connections"**: Nếu vượt quá {{max_connections}} của DB thì lỗi "too many connections", nhưng câu hỏi nói cấu hình pool lớn, chưa chắc đã vượt giới hạn DB. Vấn đề chính là hiệu năng, không phải sập.
+- **Phương án "Pool tự động điều chỉnh"**: HikariCP **không** tự động giảm {{maximum-pool-size}}; nó chỉ quản lý số connection tạo ra trong khoảng đã cấu hình.
+
+> Senior tip: Luôn đặt {{maximum-pool-size}} nhỏ hơn {{max_connections}} của database và chia cho số instance ứng dụng. Với PostgreSQL, để dành 20–30% connection cho tác vụ vận hành (backup, migration, monitoring).`
 },
 {
   id: 'qz-spring-061',
@@ -6757,38 +6773,48 @@ CPU chỉ xử lý được vài thread song song. Quá nhiều connection đồ
 {
   id: 'qz-spring-062',
   topic: 'spring', level: 'mid',
-  q: 'PROPAGATION_NESTED khác REQUIRES_NEW ở đâu?',
+  q: '{{PROPAGATION_NESTED}} khác {{REQUIRES_NEW}} ở đâu?',
   options: [
-    'NESTED tạo savepoint trong transaction hiện tại, REQUIRES_NEW tạo transaction hoàn toàn mới',
-    'NESTED và REQUIRES_NEW hoàn toàn giống nhau',
-    'NESTED không hỗ trợ rollback, REQUIRES_NEW hỗ trợ',
-    'REQUIRES_NEW yêu cầu database hỗ trợ xa, NESTED không cần'
+    'NESTED tạo savepoint trong transaction hiện tại; REQUIRES_NEW tạo transaction hoàn toàn mới (riêng biệt connection)',
+    'NESTED và REQUIRES_NEW hoàn toàn giống nhau về hành vi',
+    'NESTED không hỗ trợ rollback; REQUIRES_NEW mới hỗ trợ rollback',
+    'REQUIRES_NEW yêu cầu database hỗ trợ XA/2PC; NESTED không cần'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: NESTED tạo savepoint, REQUIRES_NEW tạo transaction mới.**
+  explain: `**Đáp án đúng: NESTED tạo savepoint trong transaction hiện tại; REQUIRES_NEW tạo transaction hoàn toàn mới (riêng biệt connection).**
 
-### Vì sao đúng
-{{NESTED}} dùng cơ chế {{SAVEPOINT}} của database trong transaction cha: nếu NESTED lỗi, chỉ phần savepoint đó rollback, cha vẫn tiếp tục được. {{REQUIRES_NEW}} là hai transaction độc lập (hai connection), cha rollback không ảnh hưởng con đã commit.
+### Vì sao đáp án đúng
+{{PROPAGATION_NESTED}} dùng cơ chế **SAVEPOINT** của database (JDBC 3.0+) bên trong transaction cha: khi method con ném exception, chỉ phần từ savepoint trở về sau bị rollback, transaction cha vẫn tiếp tục được. {{PROPAGATION_REQUIRES_NEW}} thì tạo ra **hai transaction độc lập hoàn toàn** (có thể dùng hai connection khác nhau): transaction con commit/rollback không ảnh hưởng transaction cha, và ngược lại. Nếu transaction cha rollback sau khi con đã commit, thay đổi của con vẫn ở lại — đây là khác biệt lớn nhất.
 
-> Senior tip: NESTED chỉ hỗ trợ JDBC và đòi hỏi DB hỗ trợ savepoint (như PostgreSQL).`
+### Vì sao các phương án còn lại sai
+- **Phương án "NESTED và REQUIRES_NEW giống nhau"**: Hoàn toàn sai, NESTED dùng savepoint trong cùng một transaction, REQUIRES_NEW tạo transaction mới.
+- **Phương án "NESTED không hỗ trợ rollback"**: Sai, NESTED hỗ trợ rollback về savepoint.
+- **Phương án "REQUIRES_NEW yêu cầu XA"**: Sai, REQUIRES_NEW không cần XA/2PC; nó chỉ suspend transaction hiện tại và mở transaction mới, XA chỉ cần khi phối hợp nhiều resource manager trong một transaction.
+
+> Senior tip: {{NESTED}} chỉ hỗ trợ qua JDBC (không hỗ trợ JTA) và đòi hỏi database phải hỗ trợ savepoint (PostgreSQL, MySQL, Oracle, SQL Server đều hỗ trợ). Với JPA/Hibernate, hãy dùng {{@Transactional(propagation = Propagation.NESTED)}} cẩn thận vì không phải provider nào cũng hỗ trợ.`
 },
 {
   id: 'qz-spring-063',
   topic: 'spring', level: 'mid',
-  q: 'Dùng FetchType.EAGER cho collection trong JPA có rủi ro gì?',
+  q: 'Dùng {{FetchType.EAGER}} cho collection trong JPA có rủi ro gì?',
   options: [
-    'Luôn gây ra LazyInitializationException',
-    'Dễ gây N+1 query và tải dữ liệu không cần thiết, làm chậm toàn bộ các truy vấn liên quan',
-    'Chỉ được dùng cho @OneToOne, không dùng được cho @OneToMany',
-    'Không có rủi ro gì, đây là cách tốt nhất để tránh lỗi Lazy'
+    'Luôn gây ra {{LazyInitializationException}} khi truy cập collection',
+    'Dễ gây N+1 query và tải dữ liệu không cần thiết, làm chậm toàn bộ các truy vấn liên quan đến entity cha',
+    'Chỉ được dùng cho {{@OneToOne}}, không dùng được cho {{@OneToMany}}',
+    'Không có rủi ro gì, đây là cách tốt nhất để tránh lỗi {{LazyInitializationException}}'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: Gây N+1 và tải dư thừa.**
+  explain: `**Đáp án đúng: Dễ gây N+1 query và tải dữ liệu không cần thiết, làm chậm toàn bộ các truy vấn liên quan đến entity cha.**
 
-### Vì sao đúng
-EAGER ép buộc Hibernate tải toàn bộ collection mỗi khi fetch entity cha, ngay cả khi bạn không cần tới collection đó, gây performance tệ hại và N+1 query trên danh sách.
+### Vì sao đáp án đúng
+{{FetchType.EAGER}} ép buộc Hibernate tải toàn bộ collection **mỗi khi** fetch entity cha, ngay cả khi business logic không cần đến collection đó. Khi truy vấn danh sách 100 entity cha, Hibernate sẽ thực hiện 100 câu SELECT riêng cho collection (hoặc một câu JOIN to) — đây chính là nguyên nhân **N+1 query** kinh điển. Hơn nữa, dữ liệu tải dư thừa tiêu tốn bandwidth, memory và CPU, làm chậm toàn bộ ứng dụng.
 
-> Senior tip: quy tắc là luôn dùng LAZY, cần dữ liệu gì thì dùng JOIN FETCH đúng truy vấn đó.`
+### Vì sao các phương án còn lại sai
+- **Phương án "Luôn gây LazyInitializationException"**: Ngược lại, EAGER tải ngay trong transaction nên **tránh** được LazyInitializationException, nhưng đổi lại là tải quá nhiều.
+- **Phương án "Chỉ dùng cho @OneToOne"**: Sai, EAGER dùng được cho cả {{@OneToMany}}, {{@ManyToMany}} (mặc định của {{@OneToOne}} và {{@ManyToOne}} chính là EAGER).
+- **Phương án "Không có rủi ro, cách tốt nhất"**: Sai hoàn toàn, đây là anti-pattern phổ biến. Quy tắc vàng: **luôn dùng LAZY**, cần dữ liệu gì thì dùng {{JOIN FETCH}}, {{EntityGraph}} hoặc {{@BatchSize}} cho đúng truy vấn đó.
+
+> Senior tip: Nếu đã dùng EAGER và muốn sửa, hãy đổi sang LAZY rồi thêm {{@EntityGraph}} hoặc {{JOIN FETCH}} ở các repository method cần collection đó. Đừng bật {{hibernate.enable_lazy_load_no_trans}} (Open Session In View) để che giấu vấn đề — nó giữ connection tới tầng view và gây nghẽn pool.`
 },
 {
   id: 'qz-spring-064',
@@ -6813,18 +6839,28 @@ Executor dùng core thread trước, nếu đầy thì đưa vào hàng đợi. 
   topic: 'spring', level: 'mid',
   q: 'HikariCP báo lỗi Connection leak. Nguyên nhân thường gặp nhất là gì?',
   options: [
-    'Không đóng connection trong khối finally khi dùng JDBC thuần',
-    'HikariCP quá chậm',
-    'Số lượng core CPU quá ít',
-    'Không dùng @Transactional'
+    'Không đóng connection trong khối finally khi dùng JDBC thuần (không dùng try-with-resources)',
+    'HikariCP quá chậm so với các pool khác',
+    'Số lượng core CPU của server quá ít',
+    'Không dùng {{@Transactional}} cho các method truy vấn dữ liệu'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Không đóng connection.**
+  explain: `**Đáp án đúng: Không đóng connection trong khối finally khi dùng JDBC thuần (không dùng try-with-resources).**
 
-### Vì sao đúng
-Connection không đóng được trả về pool thì pool dần cạn kiệt, dẫn đến lỗi timeout.
+### Vì sao đáp án đúng
+Connection leak xảy ra khi code lấy connection từ pool ({{dataSource.getConnection()}}) nhưng **không trả lại** pool sau khi dùng xong. Nguyên nhân phổ biến nhất:
+1. Dùng JDBC thuần: {{Connection conn = ds.getConnection();}} ... quên {{conn.close()}} trong {{finally}}.
+2. Exception xảy ra giữa chừng mà không có {{try-with-resources}} hoặc {{finally}} block.
+3. Spring {{@Transactional}} quản lý connection tự động, nhưng nếu bạn tự lấy connection bên ngoài transaction hoặc dùng {{DataSourceUtils.getConnection()}} mà không release thì leak.
 
-> Senior tip: dùng try-with-resources là cách duy nhất an toàn.`
+Khi connection bị leak, pool dần cạn kiệt ({{active connections}} tăng, {{idle}} giảm), các request mới bị chờ tới khi timeout ({{connection-timeout}}, mặc định 30s) rồi ném {{PoolException: Connection is not available}}.
+
+### Vì sao các phương án còn lại sai
+- **Phương án "HikariCP quá chậm"**: HikariCP là pool nhanh nhất hiện nay; chậm thường do query chậm hoặc pool cấu hình sai, không phải do bản thân pool.
+- **Phương án "Số core CPU quá ít"**: CPU ít làm chậm xử lý query, nhưng không gây connection leak — connection vẫn được trả về pool sau khi query xong.
+- **Phương án "Không dùng @Transactional"**: {{@Transactional}} giúp quản lý connection an toàn, nhưng không dùng nó không tự động gây leak nếu bạn vẫn dùng try-with-resources đúng cách.
+
+> Senior tip: Luôn dùng **try-with-resources** cho JDBC thuần: {{try (Connection conn = ds.getConnection())}}. Với Spring, ưu tiên {{JdbcTemplate}}, {{@Transactional}} hoặc {{TransactionTemplate}} — chúng tự quản lý connection lifecycle. Bật {{leak-detection-threshold=60000}} để HikariCP log stack trace nơi leak xảy ra.`
 },
 {
   id: 'qz-core-043',
@@ -6839,10 +6875,15 @@ Connection không đóng được trả về pool thì pool dần cạn kiệt, 
   answer: 2,
   explain: `**Đáp án đúng: Vi phạm hợp đồng: hai object bằng nhau phải có hashCode bằng nhau, dẫn đến không thể tìm thấy value dù key bằng nhau.**
 
-### Vì sao đúng
-{{HashMap}} dựa vào {{hashCode()}} để chọn bucket, sau đó mới dùng {{equals()}} để so sánh trong bucket. Nếu chỉ override {{equals()}}, hai object bằng nhau lại có hashCode khác nhau nên rơi vào hai bucket khác nhau: {{put}} lưu ở bucket này, còn {{get}} truyền vào object bằng nó lại đi tìm ở bucket kia nên nhận {{null}}.
+### Vì sao đáp án đúng
+{{HashMap}} hoạt động hai bước: đầu tiên dùng {{hashCode()}} để tính chỉ số **bucket** ({{hash(key) & (table.length - 1)}}), sau đó mới dùng {{equals()}} để so sánh trong bucket đó. Nếu chỉ override {{equals()}} mà không override {{hashCode()}}, hai object được {{equals()}} coi là bằng nhau sẽ có **hashCode khác nhau** (do kế thừa từ {{Object.hashCode()}} dựa trên địa chỉ bộ nhớ). Kết quả: {{put}} lưu entry ở bucket A, nhưng {{get}} với object bằng nó lại đi tìm ở bucket B → nhận {{null}}. Đây là vi phạm trực diện **hợp đồng equals/hashCode** của Java.
 
-> Senior tip: luôn dùng IDE tự động sinh equals/hashCode hoặc dùng Lombok {{@EqualsAndHashCode}}.`
+### Vì sao các phương án còn lại sai
+- **Phương án "HashMap dùng equals() làm tiêu chí chính"**: Sai, {{equals()}} chỉ được gọi *sau khi* đã đúng bucket nhờ {{hashCode()}}. Nếu luôn so sánh bằng {{equals()}} thì HashMap sẽ trở thành List, mất hết hiệu năng O(1).
+- **Phương án "Object vẫn tìm thấy nhờ hashCode mặc định"**: Sai, {{Object.hashCode()}} trả về giá trị khác nhau cho mỗi instance, nên hai object bằng nhau rơi vào bucket khác nhau.
+- **Phương án "HashMap ném lỗi ngay khi put"**: Sai, HashMap không kiểm tra hợp đồng này, nó chỉ im lặng lưu sai chỗ — bug âm thầm, khó phát hiện.
+
+> Senior tip: Luôn dùng IDE tự động sinh {{equals}}/{{hashCode}} (Generate → equals() and hashCode()) hoặc dùng Lombok {{@EqualsAndHashCode}}. Đừng bao giờ viết tay một trong hai mà quên cái kia.`
 },
 {
   id: 'qz-core-044',
