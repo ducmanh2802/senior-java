@@ -10856,13 +10856,13 @@ Khi mapper method có nhiều tham số, MyBatis cần biết tham số nào tư
   topic: 'db', level: 'lead',
   q: 'Khi nào nên dùng resultType thay vì resultMap?',
   options: [
-    'Luôn dùng resultType vì nhanh hơn resultMap',
-    'Kết quả truy vấn ánh xạ 1-1 với một class Java (hoặc kiểu nguyên thủy) và tên cột trùng tên thuộc tính',
-    'Chỉ khi có quan hệ lồng nhau',
-    'Chỉ khi tên cột khác tên thuộc tính'
+    'Luôn dùng resultType vì nhanh hơn resultMap trong mọi trường hợp dùng',
+    'Kết quả 1-1 với class Java, tên cột trùng tên thuộc tính nên tự map',
+    'Chỉ khi cần ánh xạ quan hệ lồng nhau: đối tượng con hoặc danh sách con',
+    'Chỉ khi tên cột trong DB khác hẳn tên thuộc tính của class Java đích'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: resultType khi kết quả ánh xạ 1-1 với class Java và tên cột trùng tên thuộc tính.**
+  explain: `**Đáp án đúng: Kết quả 1-1 với class Java, tên cột trùng tên thuộc tính nên tự map.**
 
 ### Vì sao đúng
 resultType là cách ngắn gọn: MyBatis tự ánh xạ từng cột kết quả vào thuộc tính cùng tên của class Java (hoặc kiểu nguyên thủy như Long, String) — phù hợp khi truy vấn trả về đối tượng đơn giản và tên cột database đã đặt khớp với tên thuộc tính (ví dụ cột ma_don vs thuộc tính maDon tùy cấu hình autoMapping, hoặc dùng cột cùng tên).
@@ -10892,13 +10892,13 @@ class DiscountTest {
 }
 ~~~`,
   options: [
-    'Test chỉ chạy 1 lần với bộ tham số đầu tiên, các bộ sau bị bỏ qua',
-    'Mỗi bộ Arguments là một lần chạy riêng (2 lần); tên hiển thị mặc định kèm chỉ số và giá trị tham số',
-    'Lỗi biên dịch vì @MethodSource không dùng được với @ParameterizedTest',
-    'Chạy 2 lần nhưng dùng chung một instance và một bộ tham số cho cả hai'
+    'Test chỉ chạy 1 lần với bộ tham số đầu tiên, các bộ sau bị bỏ qua hoàn toàn',
+    'Mỗi bộ Arguments chạy riêng (2 lần), tên mặc định kèm chỉ số và tham số',
+    'Lỗi biên dịch vì @MethodSource không dùng được cùng @ParameterizedTest đâu',
+    'Chạy 2 lần nhưng dùng chung một instance và một bộ tham số cho cả hai lần'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: mỗi bộ Arguments là một lần chạy riêng (2 lần); tên hiển thị mặc định kèm chỉ số và giá trị tham số.**
+  explain: `**Đáp án đúng: Mỗi bộ Arguments chạy riêng (2 lần), tên mặc định kèm chỉ số và tham số.**
 
 ### Vì sao đúng
 {{@ParameterizedTest}} biến một method test thành "khuôn" để chạy nhiều lần. Mỗi phần tử trong {{Stream}} của {{@MethodSource}} là một bộ tham số; ở đây có 2 phần tử {{Arguments.of(100, 10)}} và {{Arguments.of(200, 20)}} nên JUnit sinh ra **2 invocation** độc lập. Mỗi invocation được coi là một test riêng: nếu một bộ đỏ, bộ kia vẫn chạy, và báo cáo hiển thị dạng {{computes(int, int)[1] 100, 10}} để bạn biết bộ nào hỏng.
@@ -10919,13 +10919,13 @@ class DiscountTest {
   topic: 'testing', level: 'senior',
   q: 'Bạn cần khẳng định service đã gọi repository.save(...) với đúng object (ví dụ kiểm tra email đã chuẩn hoá). Mockito dùng công cụ nào?',
   options: [
-    'ArgumentCaptor dùng để giả lập giá trị trả về của mock',
-    'ArgumentCaptor chỉ dùng được với method void',
-    'ArgumentCaptor dùng để ép kiểu tham số',
-    'ArgumentCaptor lấy giá trị tham số thực sự truyền vào mock khi verify, rồi có thể assert trên giá trị đó'
+    'ArgumentCaptor dùng để giả lập giá trị trả về của mock khi stubbing method',
+    'ArgumentCaptor chỉ dùng được với method void, không bắt tham số được đâu',
+    'ArgumentCaptor dùng để ép kiểu tham số sang kiểu khác trước khi verify',
+    'ArgumentCaptor bắt tham số thật đã truyền vào mock khi verify để assert tiếp'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: ArgumentCaptor lấy giá trị tham số thực sự truyền vào mock khi verify, rồi có thể assert trên giá trị đó.**
+  explain: `**Đáp án đúng: ArgumentCaptor bắt tham số thật đã truyền vào mock khi verify để assert tiếp.**
 
 ### Vì sao đúng
 {{when(...).thenReturn(...)}} chỉ điều khiển **giá trị trả về**, còn {{ArgumentCaptor}} giúp **bắt lại tham số đầu vào** mà code đã truyền cho mock. Cách dùng điển hình:
@@ -10980,13 +10980,13 @@ Nếu không có exception hoặc sai loại, chính {{assertThrows}} đã fail 
   topic: 'testing', level: 'mid',
   q: 'Lớp test dùng {{@ExtendWith(MockitoExtension.class)}} (strict stubbing mặc định). Bạn khai báo {{when(repo.findById(1L)).thenReturn(...)}} nhưng test lại đi nhánh khác nên **không gọi** tới nó. Chuyện gì xảy ra?',
   options: [
-    'Test vẫn xanh vì stub thừa không ảnh hưởng',
-    'NullPointerException ngay khi khởi tạo mock',
-    'UnnecessaryStubbingException làm test fail, vì strict stubbing coi stub không dùng là lỗi cấu hình test',
-    'Mockito tự xoá stub và chạy tiếp bình thường'
+    'Test vẫn xanh vì stub thừa trong strict stubbing không ảnh hưởng kết quả đâu',
+    'NullPointerException ngay khi khởi tạo mock vì stub chưa được dùng tới',
+    'UnnecessaryStubbingException làm test fail vì stub không dùng là lỗi cấu hình test',
+    'Mockito tự xoá stub không dùng rồi chạy tiếp các test kế tiếp bình thường'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: UnnecessaryStubbingException làm test fail, vì strict stubbing coi stub không dùng là lỗi cấu hình test.**
+  explain: `**Đáp án đúng: UnnecessaryStubbingException làm test fail vì stub không dùng là lỗi cấu hình test.**
 
 ### Vì sao đúng
 Từ Mockito 2, {{MockitoExtension}} và {{MockitoJUnitRunner}} mặc định dùng **strict stubbing**. Triết lý: một stub mà test không bao giờ dùng thường là dấu hiệu test đang đi sai nhánh, hoặc setup thừa gây hiểu nhầm. Khi kết thúc, Mockito kiểm tra các stub đã khai báo; stub nào không được kích hoạt sẽ ném {{UnnecessaryStubbingException}} và **đánh dấu test thất bại** (hoặc lớp test thất bại tuỳ cấu hình). Thông điệp lỗi chỉ đúng dòng khai báo thừa, giúp bạn phát hiện test "xanh giả" do đi nhầm logic.
@@ -11064,13 +11064,13 @@ Lý do là **chi phí và độ tin cậy tăng dần theo chiều cao**: unit t
   topic: 'testing', level: 'lead',
   q: 'Bạn dùng {{Mockito.mockStatic(Utility.class)}}. Vì sao nên bọc trong try-with-resources với {{MockedStatic}}?',
   options: [
-    'Để tăng tốc độ chạy test',
-    'Vì mockStatic không mock được nếu thiếu try',
-    'Để biến static method thành instance method',
-    'MockedStatic cần được đóng (close) để gỡ mock khỏi thread hiện tại, tránh rò rỉ sang test khác chạy trên cùng thread'
+    'Để tăng tốc độ chạy test nhờ try-with-resources tối ưu việc tạo và đóng mock static',
+    'Vì mockStatic không mock được nếu thiếu try-with-resources bao quanh lời gọi đó',
+    'Để biến static method thành instance method có thể stub qua đối tượng mock đó',
+    'MockedStatic cần đóng (close) để gỡ mock khỏi thread hiện tại, tránh rò sang test khác'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: MockedStatic cần được đóng (close) để gỡ mock khỏi thread hiện tại, tránh rò rỉ sang test khác chạy trên cùng thread.**
+  explain: `**Đáp án đúng: MockedStatic cần đóng (close) để gỡ mock khỏi thread hiện tại, tránh rò sang test khác.**
 
 ### Vì sao đúng
 Static mocking (Mockito 3.4+) tạo một {{MockedStatic}} gắn với **thread hiện tại**. Chừng nào chưa đóng, mọi lời gọi static {{Utility.xxx()}} trên thread đó đều bị chặn và trả theo stub, kể cả ở test khác chạy sau. {{try-with-resources}} bảo đảm {{close()}} luôn được gọi (kể cả khi test ném exception):
@@ -11094,13 +11094,13 @@ Nếu quên đóng, kết quả phụ thuộc test nào chạy trước và có 
   topic: 'testing', level: 'lead',
   q: 'Đoạn code có điều kiện {{if (a && b)}}. Báo cáo JaCoCo cho 100% line coverage nhưng vẫn lọt bug. Chỉ số nào phát hiện tốt hơn?',
   options: [
-    'Line coverage, vì nó đếm từng dòng đã chạy',
-    'Branch coverage, vì đo từng nhánh true/false của điều kiện; 100% line vẫn có thể thiếu một nhánh của &&',
-    'Mutation coverage luôn bằng line coverage',
-    'Không chỉ số coverage nào có giá trị'
+    'Line coverage tốt hơn vì nó đếm chính xác từng dòng code đã được thực thi',
+    'Branch coverage đo từng nhánh true/false của điều kiện; line 100% vẫn thiếu nhánh &&',
+    'Mutation coverage luôn bằng line coverage khi mọi dòng đều đã chạy qua test',
+    'Không chỉ số coverage nào có giá trị vì mọi test đều có thể chứa bug tiềm ẩn'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: branch coverage, vì đo từng nhánh true/false của điều kiện; 100% line vẫn có thể thiếu một nhánh của &&.**
+  explain: `**Đáp án đúng: Branch coverage đo từng nhánh true/false của điều kiện; line 100% vẫn thiếu nhánh &&.**
 
 ### Vì sao đúng
 **Line coverage** chỉ hỏi "dòng {{if}} có được thực thi không" — chỉ cần điều kiện đúng một lần là dòng đó được tính, dù nhánh còn lại chưa từng chạy. **Branch coverage** (còn gọi decision/condition coverage tuỳ công cụ) hỏi "mỗi đường rẽ true và false đã được đi qua chưa". Với {{a && b}}, có tới 3–4 tổ hợp (a=false; a=true,b=false; a=true,b=true); line coverage có thể xanh trong khi tổ hợp {{a=true, b=false}} chưa được test — chính chỗ bug hay ẩn.
@@ -11177,16 +11177,16 @@ Rollback không phải viên đạn bạc: với DB thật dùng chung và test 
     topic: 'scenario', level: 'mid',
     q: 'API đặt hàng p99 nhảy từ 200 ms lên 8 giây đột ngột. Metric CPU và memory của pod vẫn bình thường. Bước điều tra đầu tiên đúng là gì?',
     options: [
-      'Restart pod ngay để khôi phục nhanh',
+      'Restart pod ngay để khôi phục dịch vụ nhanh trước đã',
       'Kiểm tra DB connection pool và slow query log',
-      'Tăng số replica pod',
-      'Bật debug log toàn bộ ứng dụng'
+      'Tăng số replica pod lên gấp đôi để chia tải hiện tại',
+      'Bật debug log toàn bộ ứng dụng rồi xem log chi tiết'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Kiểm tra DB connection pool và slow query log.**
 
 ### Vì sao đúng
-Khi CPU/memory bình thường nhưng latency tăng mạnh, rất thường nguyên nhân là **I/O chờ**: DB connection pool cạn, lock table, hoặc một query chậm mới xuất hiện (plan regress, thiếu index). Kiểm tra pool (Hikari active/idle/pending) và slow query là bước rẻ nhất, ít rủi ro nhất, và cho dữ liệu trực tiếp.
+p99 là ngưỡng độ trễ mà 99% request hoàn thành nhanh hơn hoặc bằng mức đó, chỉ 1% còn lại chậm hơn; pod là một bản đang chạy của ứng dụng trong Kubernetes. Khi CPU/memory bình thường nhưng latency tăng mạnh, nghi ngờ **I/O chờ** (chờ DB trả lời): DB connection pool cạn (Hikari không còn kết nối rảnh: active/idle/pending), lock table, hoặc một query chậm mới xuất hiện (plan regress, thiếu index). Ví dụ pool có 20 kết nối, cả 20 đều active và pending tăng liên tục thì request phải xếp hàng chờ 8 giây dù CPU vẫn thấp. Kiểm tra pool và slow query log là bước rẻ nhất, ít rủi ro nhất, và cho dữ liệu trực tiếp trước khi đụng vào hệ thống.
 
 ### Vì sao các phương án khác sai
 - **Restart pod**: xóa triệu chứng tạm thời, mất dấu vết điều tra; nếu nguyên nhân ở DB thì pod mới vẫn chậm.
@@ -11225,16 +11225,16 @@ Lỗi này nghĩa là app **đợi connection từ pool quá lâu**. Hai nguyên
   topic: 'scenario', level: 'lead',
     q: 'Consumer Kafka lag tăng từ 0 lên 2 triệu trong 10 phút sau deploy mới. Bước nào đúng đầu tiên?',
     options: [
-      'Tăng số partition topic',
+      'Tăng số partition topic để tăng song song xử lý',
       'Rollback deploy và kiểm tra log consumer mới',
-      'Tăng max.poll.records lên 10000',
-      'Restart toàn bộ consumer group'
+      'Tăng max.poll.records lên 10000 để lấy nhiều hơn',
+      'Restart toàn bộ consumer group để xóa trạng thái lag'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Rollback deploy và kiểm tra log consumer mới.**
 
 ### Vì sao đúng
-Lag tăng **đột ngột sau deploy** → nguyên nhân khả năng cao là code mới (xử lý chậm hơn, exception bị nuốt, hoặc poll loop bị block). Rollback nhanh để khôi phục SLA, đồng thời đọc log consumer mới để tìm nguyên nhân gốc (exception, slow DB call, GC pause).
+Lag là số bản ghi Kafka đã nằm ở topic nhưng consumer chưa xử lý kịp, đo bằng khoảng cách giữa offset mới nhất của topic và offset consumer đã xử lý. Lag tăng **đột ngột ngay sau deploy** thì nghi ngờ chính code mới: xử lý chậm hơn, exception bị nuốt khiến bản ghi bị bỏ qua lặng lẽ, hoặc vòng poll bị block vì một lời gọi DB chậm. Rollback (quay lại bản deploy cũ) khôi phục SLA nhanh nhất, đồng thời đọc log consumer mới để tìm nguyên nhân gốc (exception, slow DB call, GC pause) trước khi tiến lên lại.
 
 ### Vì sao các phương án khác sai
 - **Tăng partition**: không tăng throughput consumer ngay lập tức (cần rebalance, và consumer count phải đủ); không giải quyết code chậm.
@@ -11248,16 +11248,16 @@ Lag tăng **đột ngột sau deploy** → nguyên nhân khả năng cao là cod
     topic: 'scenario', level: 'mid',
     q: 'Sau deploy, heap usage tăng liên tục và OOM sau 2 giờ. GC log cho thấy Full GC không thu hồi được memory. Điều tra đầu tiên là gì?',
     options: [
-      'Tăng -Xmx gấp đôi',
+      'Tăng -Xmx gấp đôi để heap có thêm chỗ chứa và OOM chậm lại',
       'Chụp heap dump và phân tích retained size theo dominator tree',
-      'Tắt cache để giảm memory',
-      'Restart định kỳ mỗi giờ'
+      'Tắt cache để giảm memory dùng trong ứng dụng hiện tại ngay',
+      'Restart định kỳ mỗi giờ để dọn heap trước khi bị OOM xảy ra'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Chụp heap dump và phân tích retained size theo dominator tree.**
 
 ### Vì sao đúng
-Full GC không thu hồi memory → **memory leak** (object bị giữ reference). Heap dump ({{jmap -dump}} hoặc {{-XX:+HeapDumpOnOutOfMemoryError}}) + phân tích dominator tree (Eclipse MAT) cho thấy object nào giữ bao nhiêu memory và qua path nào. Đây là cách duy nhất xác định gốc rễ.
+Heap là vùng nhớ chứa các object Java đang sống, còn -Xmx là dung lượng tối đa của heap. Full GC (dọn toàn bộ heap) không thu hồi được nữa nghĩa là object vẫn còn được giữ **reference** (đường tham chiếu) ở đâu đó: đó là **memory leak** (rò rỉ bộ nhớ). Heap dump (ảnh chụp heap, lấy bằng {{jmap -dump}} hoặc cấu hình {{-XX:+HeapDumpOnOutOfMemoryError}}) cộng phân tích dominator tree (cây thống trị trong Eclipse MAT: nút cha nào bị xóa thì cả cụm con bị giải phóng) cho thấy loại object nào giữ bao nhiêu memory (retained size) và qua đường nào. Đây là cách duy nhất xác định gốc rễ trước khi sửa.
 
 ### Vì sao các phương án khác sai
 - **Tăng -Xmx**: chỉ trì hoãn OOM, không sửa leak; còn che vấn đề.
@@ -11296,16 +11296,16 @@ Cache stampede (thundering herd) xảy ra khi nhiều request cùng miss cache. 
     topic: 'scenario', level: 'mid',
     q: 'Một downstream service trả 503. Client có retry không backoff. Hiện tượng retry storm làm service càng quá tải. Bước xử lý đúng đầu tiên ở client là gì?',
     options: [
-      'Tăng số thread pool client',
+      'Tăng số thread pool client để xử lý các retry nhanh hơn',
       'Thêm exponential backoff + jitter và circuit breaker',
-      'Retry ngay lập tức với số lần lớn hơn',
-      'Tắt health check'
+      'Retry ngay lập tức với số lần lớn hơn để sớm lấy lại kết quả',
+      'Tắt health check để tránh loại bỏ downstream khi đang lỗi'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Thêm exponential backoff + jitter và circuit breaker.**
 
 ### Vì sao đúng
-Retry storm = retry đồng thời amplification. **Exponential backoff + jitter** rải retry ra thời gian, giảm peak. **Circuit breaker** ngừng gọi khi downstream đang fail, cho nó thời gian hồi phục và bảo vệ thread pool client.
+Downstream là service khác mà client đang gọi tới. Retry storm (bão thử lại) xảy ra khi downstream trả 503 (Service Unavailable, tạm quá tải) và hàng loạt client cùng thử lại ngay: số request nhân lên (amplification) khiến downstream càng sập sâu. **Exponential backoff + jitter** làm lần thử lại chậm dần (ví dụ chờ 0,1s rồi 0,2s, 0,4s) kèm ngẫu nhiên nhỏ để rải các client ra, giảm đỉnh tải. **Circuit breaker** (cầu dao mạch) ngừng gọi khi downstream đang fail liên tục, cho nó thời gian hồi phục và bảo vệ thread pool của client khỏi bị chiếm hết.
 
 ### Vì sao các phương án khác sai
 - **Tăng thread pool**: thêm fuel vào fire; downstream càng quá tải.
@@ -11319,16 +11319,16 @@ Retry storm = retry đồng thời amplification. **Exponential backoff + jitter
     topic: 'scenario', level: 'mid',
     q: 'JFR recording cho thấy method {{OrderService.calculateDiscount}} chiếm 60% CPU. Profiling flame graph xác nhận. Bước tiếp theo hợp lý nhất?',
     options: [
-      'Tăng CPU limit pod',
+      'Tăng CPU limit pod để method có thêm tài nguyên tính toán xử lý',
       'Tối ưu algorithm trong method đó (cache, giảm complexity)',
-      'Chuyển method sang async',
-      'Thêm index DB'
+      'Chuyển method sang async để CPU tính toán chạy nền không chặn API',
+      'Thêm index DB để truy vấn trong method chạy nhanh hơn nhiều'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Tối ưu algorithm trong method đó (cache, giảm complexity).**
 
 ### Vì sao đúng
-Flame graph đã xác định hot method consuming 60% CPU → **compute bottleneck**, không phải I/O. Tối ưu thuật toán (memoization, giảm độ phức tạp, tránh object churn) giải quyết gốc. Tăng CPU chỉ trì hoãn.
+JFR (Java Flight Recorder) là profiler ghi lại hoạt động của JVM; flame graph (biểu đồ ngọn lửa) vẽ các method tốn CPU nhất thành các vạch càng rộng càng tốn nhiều. Nếu flame graph đã xác định một hot method (method nóng) chiếm 60% CPU thì đây là **compute bottleneck** (nghẽn tính toán), không phải I/O chờ DB. Tối ưu thuật toán trong chính method đó (memoization: ghi nhớ kết quả đã tính, giảm độ phức tạp, tránh object churn: tạo thừa đối tượng) mới giải quyết gốc; tăng CPU chỉ trì hoãn.
 
 ### Vì sao các phương án khác sai
 - **Tăng CPU limit**: giảm triệu chứng, không sửa gốc; chi phí cao.
@@ -11342,16 +11342,16 @@ Flame graph đã xác định hot method consuming 60% CPU → **compute bottlen
     topic: 'scenario', level: 'mid',
     q: 'Một API trả 200 nhưng dữ liệu sai (stale). Cache Redis đang phục vụ dữ liệu cũ. Nguyên nhân đầu tiên cần kiểm tra là gì?',
     options: [
-      'TTL cache quá ngắn',
+      'TTL cache quá ngắn nên hết hạn sớm khi vừa đọc xong',
       'Cache invalidation không được gọi khi update DB',
-      'Redis cluster failover',
-      'Network latency cao'
+      'Redis failover khiến cache chuyển node và mất dữ liệu',
+      'Network latency cao làm việc đọc cache bị chậm hơn'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Cache invalidation không được gọi khi update DB.**
 
 ### Vì sao đúng
-Dữ liệu stale = cache không đồng bộ với DB. Nguyên nhân kinh điển: update DB thành công nhưng **không delete/refresh cache key** (hoặc invalidation thất bại). Kiểm tra code path update: có gọi cache.evict không, có transaction ordering issue không.
+Dữ liệu stale (cũ) nghĩa là cache (Redis, bộ nhớ tạm để đọc nhanh) không còn đồng bộ với DB. Nguyên nhân kinh điển: update DB thành công nhưng **không delete/refresh cache key** khi ghi (invalidation không được gọi, hoặc gọi thất bại). Ví dụ đổi email trong DB xong mà quên xóa key cache của user đó, API vẫn trả email cũ kèm mã 200. Cần kiểm tra đúng đường ghi: có gọi cache.evict không, và thứ tự transaction có làm bản ghi cũ bị ghi đè lại vào cache sau khi update không.
 
 ### Vì sao các phương án khác sai
 - **TTL quá ngắn**: sẽ gây cache miss nhiều, không gây stale.
@@ -11365,16 +11365,16 @@ Dữ liệu stale = cache không đồng bộ với DB. Nguyên nhân kinh đi�
     topic: 'scenario', level: 'mid',
     q: 'Pod bị OOMKilled mặc dù heap usage trong app chỉ 50% -Xmx. Nguyên nhân khả dĩ nhất là gì?',
     options: [
-      'Memory leak trong heap',
+      'Memory leak trong heap khiến heap phình to liên tục mỗi giờ trôi qua rõ rệt',
       'Native/off-heap memory (DirectByteBuffer, thread stack, Metaspace) vượt container limit',
-      'GC pause quá dài',
-      'CPU throttling'
+      'GC pause quá dài khiến tiến trình bị dừng lâu và bị hệ thống giết chết',
+      'CPU throttling làm pod bị giới hạn CPU và chạy chậm dần đều theo thời gian'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Native/off-heap memory (DirectByteBuffer, thread stack, Metaspace) vượt container limit.**
 
 ### Vì sao đúng
-Container limit áp dụng cho **RSS tổng** (heap + off-heap). Heap chỉ 50% -Xmx nhưng native memory (Netty DirectByteBuffer, thread stack mỗi thread ~1MB, Metaspace, JNI) có thể đẩy RSS vượt limit → OOMKilled. Cần đo RSS vs heap và rà off-heap.
+Container limit (giới hạn bộ nhớ của pod/container) áp dụng cho **RSS tổng** (toàn bộ RAM tiến trình dùng, gồm heap cộng phần ngoài heap). Heap chỉ 50% -Xmx nhưng bộ nhớ native/off-heap (ngoài heap, do mã native cấp phát: Netty DirectByteBuffer là buffer ngoài heap, thread stack mỗi thread khoảng 1MB, Metaspace chứa metadata của class) có thể đẩy RSS vượt limit và pod bị OOMKilled (kernel/container giết tiến trình vì hết RAM). Ví dụ -Xmx là 1GB, heap mới dùng 512MB nhưng RSS đã 1,1GB vượt limit 1GB. Cần đo RSS so với heap và rà soát phần off-heap.
 
 ### Vì sao các phương án khác sai
 - **Memory leak heap**: sẽ thấy heap tăng liên tục; không khớp "heap chỉ 50%".
@@ -11388,16 +11388,16 @@ Container limit áp dụng cho **RSS tổng** (heap + off-heap). Heap chỉ 50% 
     topic: 'scenario', level: 'mid',
     q: 'Một batch job xử lý 1 triệu bản ghi, chạy 4 giờ, rồi fail ở bản ghi 999999 do constraint violation. Cách thiết kế đúng là gì?',
     options: [
-      'Chạy lại từ đầu và hy vọng không gặp lỗi',
+      'Chạy lại từ đầu và hy vọng không gặp lỗi ở bản ghi cuối nữa',
       'Chia thành chunk nhỏ, idempotent, lưu checkpoint offset để resume',
-      'Tăng transaction timeout lên 4 giờ',
-      'Bỏ qua bản ghi lỗi và tiếp tục'
+      'Tăng transaction timeout lên 4 giờ để giữ nguyên giao dịch lớn',
+      'Bỏ qua bản ghi lỗi và tiếp tục để job hoàn thành đúng hạn chót'
     ],
     answer: 1,
     explain: `**Đáp án đúng: Chia thành chunk nhỏ, idempotent, lưu checkpoint offset để resume.**
 
 ### Vì sao đúng
-Batch lớn phải **resumable và idempotent**: xử lý theo chunk, lưu offset/checkpoint, nếu fail thì resume từ checkpoint. Idempotency đảm bảo retry không tạo duplicate. Đây là pattern chuẩn (Spring Batch chunk-oriented).
+Batch lớn phải **resumable** (chạy tiếp được) và **idempotent** (chạy lại cùng một phần không tạo bản ghi trùng): xử lý theo chunk (từng chùm nhỏ, ví dụ 1000 bản ghi một lần commit), lưu checkpoint/offset (vị trí đã xử lý xong) sau mỗi chùm. Fail ở bản ghi cuối sau 4 giờ thì chỉ resume từ checkpoint gần nhất thay vì chạy lại từ đầu, và phần đã xử lý chạy lại vẫn an toàn nhờ idempotent. Đây là pattern chuẩn (Spring Batch theo kiểu chunk-oriented).
 
 ### Vì sao các phương án khác sai
 - **Chạy lại từ đầu**: lãng phí 4 giờ; có thể fail lại ở cùng chỗ.
