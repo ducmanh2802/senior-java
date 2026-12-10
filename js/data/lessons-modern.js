@@ -4846,5 +4846,647 @@ Lỗi hay gặp: quên khởi tạo key {{false}} (thiếu key, khác partitioni
   related: ['modern-008', 'modern-016', 'modern-067'],
   tags: ['Stream', 'Collectors', 'groupingBy', 'partitioningBy', 'teeing', 'performance', 'vong for'],
 },
+{
+  id: 'lesson-modern-020',
+  track: 'modern',
+  order: 20,
+  title: 'Ghép chuỗi kiểm tra thanh toán bằng sealed Result: dừng ngay ở lỗi đầu (short-circuit), gom lỗi khi cần, và ánh xạ Result ra HTTP ở biên API',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Viết một chuỗi nhiều bước phụ thuộc nhau (phân tích số tiền → kiểm tra hạn mức → kiểm tra số dư → trừ tiền) trả về sealed Result, bước sau chỉ chạy khi bước trước thành công',
+    'Phân biệt short-circuit (dừng ở lỗi đầu tiên) với accumulate (gom mọi lỗi rồi trả một lượt) và chọn đúng theo ngữ cảnh',
+    'Ánh xạ Result thành HTTP status/body ở biên API bằng switch pattern có guard when (Java 21), để controller không phải ném hay lộ exception nghiệp vụ',
+  ],
+  body: `**Tóm tắt:** Một nghiệp vụ như trừ tiền có nhiều bước **phụ thuộc nhau**: phải phân tích được số tiền hợp lệ mới kiểm tra được hạn mức, phải qua hạn mức mới kiểm tra số dư, và chỉ trừ tiền khi mọi bước trước đều qua. Bài này dạy cách ghép các bước đó bằng một sealed Result (kết quả bị niêm phong): mỗi bước sai nghiệp vụ thì **dừng ngay** và trả về biến thể lỗi tương ứng (short-circuit), còn form nhập liệu nhiều trường độc lập thì lại nên **gom hết lỗi** (accumulate) để người dùng sửa một lần. Cuối bài, Result được ánh xạ ra HTTP status ở biên API bằng switch pattern có guard {{when}} trên Java 21.
+
+### Result là gì, nhắc lại trong 30 giây
+Result là kiểu trả về thay exception cho **lỗi nghiệp vụ dự đoán được**: thay vì ném, hàm trả một object thuộc sealed interface, trong đó mỗi biến thể là một khả năng duy nhất của kết quả. Với thanh toán, ta có ba khả năng:
+
+~~~java
+sealed interface PaymentResult permits Approved, Declined, InvalidInput {}
+
+record Approved(long chargedCents) implements PaymentResult {}
+record Declined(String code, boolean retryable) implements PaymentResult {}
+record InvalidInput(String reason) implements PaymentResult {}
+~~~
+
+- {{Approved}}: trừ tiền thành công, mang số tiền đã trừ.
+- {{Declined}}: bị từ chối vì lý do nghiệp vụ (hết số dư, vượt hạn mức), kèm mã lỗi và cờ {{retryable}} — thử lại có được không.
+- {{InvalidInput}}: dữ liệu đầu vào không hợp lệ (không phải số, số âm).
+
+Đây là "hợp đồng" tường minh: đọc chữ ký hàm là biết mọi kết quả có thể xảy ra, caller buộc phải xử lý hết thay vì quên mất một nhánh {{catch}}.
+
+### Ghép chuỗi short-circuit: bước sau phụ thuộc bước trước
+Hãy tưởng tượng các công tắc điện nối tiếp trong một mạch: công tắc đầu hở thì cả mạch hở, đèn không sáng, và ta không cần kiểm tra các công tắc sau. Ghép chuỗi kiểm tra cũng vậy. Nếu số tiền không phân tích được thành số, việc kiểm tra số dư là **vô nghĩa**; nếu đã vượt hạn mức thì cố trừ tiền là **nguy hiểm** (trừ nhầm hoặc trừ hai lần khi thử lại).
+
+Cách viết đơn giản và rõ nhất trên Java 17 là early return (trả sớm) bằng {{instanceof}} pattern:
+
+~~~java
+static PaymentResult process(String amountText, long balanceCents) {
+    long amount;
+    try {
+        amount = Long.parseLong(amountText);          // bước 1: phân tích
+    } catch (NumberFormatException | NullPointerException e) {
+        return new InvalidInput("Số tiền không hợp lệ");  // dừng ngay
+    }
+    if (amount <= 0) return new InvalidInput("Số tiền phải dương"); // dừng ngay
+    if (amount > LIMIT_CENTS) return new Declined("LIMIT_EXCEEDED", false); // dừng ngay
+    if (amount > balanceCents) return new Declined("INSUFFICIENT_FUNDS", false); // dừng ngay
+    return new Approved(amount);                        // mọi bước qua mới tới đây
+}
+~~~
+
+Nguyên tắc đặt tên cho hành vi này là **short-circuit** (điện tắt ngay khi gặp điểm hở đầu tiên): lỗi đầu tiên gặp được trả về và các bước sau **không chạy**. Đây chính là hành vi "dừng ở lỗi đầu" mà bài tập 1 bắt bạn viết.
+
+### Hai cách ghép khi tách hàm nhỏ: map và flatMap
+Khi mỗi bước tách thành một hàm riêng trả Result, việc ghép chuỗi được rút gọn bằng hai phép biến đổi trên một Result tổng quát {{Result<T>}} có hai biến thể {{Ok(value)}} và {{Err(code)}}:
+
+- {{map(f)}}: nếu là Ok thì áp {{f}} cho giá trị; nếu là Err thì giữ nguyên Err, không gọi {{f}}.
+- {{flatMap(f)}}: giống map nhưng {{f}} tự trả Result, nên dùng để nối bước trả Result vào bước trả Result (phân tích → kiểm tra → trừ tiền).
+
+~~~java
+// Minh hoạ ý tưởng generic (bài tập dùng sealed cụ thể để dễ kiểm tra)
+Result<Long> parsed = parseAmount(text);                 // Ok(amount) hoặc Err(...)
+Result<Long> checked = parsed.flatMap(a -> checkLimit(a));      // Err thì dừng, không gọi checkLimit
+Result<Long> charged = checked.flatMap(a -> charge(a, balance)); // Err thì dừng tiếp
+~~~
+
+flatMap tự động mang tính short-circuit: Err đi qua bao nhiêu bước cũng không kích hoạt bước nào. Điểm phải cẩn trọng: nếu một hàm con **ném** exception (ví dụ mất kết nối DB trong lúc trừ tiền) thì flatMap không bắt được — lỗi kỹ thuật đó vẫn lan ra ngoài như exception. Đó là ranh giới đúng: Result cho lỗi nghiệp vụ, exception cho lỗi hạ tầng (xem mục Pitfall).
+
+### Short-circuit hay accumulate: chọn theo ngữ cảnh
+
+| Ngữ cảnh | Chọn | Vì sao |
+|---|---|---|
+| Chuỗi thanh toán: phân tích → hạn mức → số dư → trừ tiền | Short-circuit | Bước sau phụ thuộc bước trước; chạy tiếp khi đã sai có thể trừ tiền nhầm |
+| Form đăng ký: tên, email, mật khẩu, số điện thoại | Accumulate | Các trường độc lập; gom hết lỗi để người dùng sửa một lần, khỏi qua lại nhiều vòng |
+| Kiểm tra từng dòng import | Accumulate theo dòng | Cần danh sách dòng lỗi kèm số dòng để đối chiếu, không dừng ở dòng đầu |
+
+ Accumulate thường được mô hình bằng một danh sách lỗi {{List<String>}} trong biến thể lỗi, còn short-circuit chỉ mang **một** lỗi đầu tiên. Đừng trộn hai cách trong cùng một chuỗi: nửa accumulate nửa short-circuit sẽ vừa thiếu thông tin vừa khó suy luận.
+
+### Ánh xạ Result ra HTTP ở biên API bằng switch có guard (Java 21)
+Service trả Result; controller (lớp nhận HTTP request và trả HTTP response) không nên ném exception nghiệp vụ lên trên rồi cầu may một exception handler xử lý. Thay vào đó, ánh xạ tường minh từng biến thể thành HTTP status:
+
+~~~java
+// Java 21: switch pattern matching với guard when
+record HttpResponse(int status, String body) {}
+
+static HttpResponse toResponse(PaymentResult r) {
+    return switch (r) {
+        case Approved(long charged) -> new HttpResponse(200, "OK " + charged);
+        case InvalidInput(String reason) -> new HttpResponse(400, reason);
+        case Declined(String code, boolean retryable) when retryable ->
+            new HttpResponse(503, "RETRYABLE " + code);   // tạm thời: client thử lại sau
+        case Declined(String code, boolean retryable) ->
+            new HttpResponse(402, "DECLINED " + code);    // từ chối dứt điểm: không thử lại
+    };
+}
+~~~
+
+Ba điểm kỹ thuật đáng chú ý:
+- **Guard {{when}}**: biểu thức boolean đặt sau pattern, dùng chính các biến đã bóc ra trong pattern (ở đây là {{retryable}}). Chỉ có trong switch pattern matching của Java 21; Java 17 phải viết if lồng bên trong nhánh.
+- **Thứ tự case**: case có guard phải đứng **trước** case tổng quát cùng kiểu, nếu không case sau thành không tới được (unreachable) và compiler báo lỗi.
+- **Exhaustiveness**: sealed hierarchy giúp compiler biết đủ ba biến thể; thiếu một nhánh là lỗi biên dịch, thêm biến thể mới {{Unavailable}} vào permits thì mọi switch cũ phải sửa ngay — đây là lưới an toàn mà if-else không có.
+
+Sơ đồ luồng xử lý:
+
+~~~flow
+title: Payment processing - short-circuit and HTTP mapping
+inp[Input amountText + balance] -> parse[Step 1: parse amount]
+parse -> check1{Valid?}
+check1 -> inv[InvalidInput - HTTP 400]: no
+check1 -> limit[Step 2: check limit]
+limit -> check2{Valid?}
+check2 -> dec[Declined - HTTP 402/503]: no
+check2 -> bal[Step 3: check balance, charge]
+bal -> ok[Approved - HTTP 200]: yes
+bal -> dec
+~~~
+
+### Ví dụ đời thực
+Cổng thanh toán của một ví điện tử trả hai loại từ chối khác hẳn nhau: ngân hàng bảo trì (thử lại sau vài phút sẽ được) và thẻ hết tiền thật (thử lại ngay cũng vô ích). Hệ thống cũ gom cả hai thành một {{PaymentException}} và controller trả **500** cho mọi từ chối. Hậu quả: khách tưởng hệ thống lỗi, gọi tổng đài quá tải, và ứng dụng di động tự retry mù quáng cả những từ chối dứt điểm — có khách bị cổng ngân hàng tạm khoá thẻ vì thử lại quá nhiều lần trong một phút. Sau khi chuyển sang sealed {{PaymentResult}} với cờ {{retryable}} và ánh xạ ở biên API (503 kèm mã RETRYABLE cho tạm thời, 402 cho dứt điểm), tỉ lệ khiếu nại "lỗi hệ thống" giảm mạnh trong số liệu minh hoạ nội bộ, và client chỉ retry khi được phép. Bài học: mã lỗi nghiệp vụ là dữ liệu, phải mang theo thông tin "có thử lại được không" chứ không gói chung vào một exception.
+
+### Pitfall
+- **Đưa lỗi hạ tầng vào Declined**: DB timeout hay mạng chập chờn trong lúc trừ tiền không phải từ chối nghiệp vụ. Nếu gói vào Declined(retryable=false), hệ thống tưởng khách hết tiền và mất giao dịch oan. Lỗi hạ tầng nên ném exception (để có stack trace cho điều tra) hoặc một biến thể riêng {{Unavailable}} với HTTP 503.
+- **Viết if-else quên một biến thể**: thêm biến thể mới vào sealed mà if-else cũ không có nhánh cho nó sẽ lặng lẽ rơi xuống else. Switch pattern trên Java 21 bắt lỗi này tại compile-time.
+- **Đặt case tổng quát trước case có guard**: case {{Declined(...)}} không guard đứng trước sẽ nuốt hết, case guard phía sau trở thành unreachable và compiler báo lỗi.
+- **Retry khi retryable=false**: từ chối dứt điểm (hết số dư, thẻ bị khoá) mà vẫn gọi lại cổng thanh toán vừa tốn chi phí vừa có thể làm khách bị khoá thẻ thêm.
+- **Nuốt lỗi bằng catch rồi trả Approved mặc định**: biến mọi sai thành thành công là thảm hoạ kiểm toán; Result chỉ có giá trị khi mọi nhánh lỗi đều được caller xử lý.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: short-circuit khác accumulate ở chỗ nào và khi nào chọn cái nào; map khác flatMap ra sao; guard when dùng để làm gì và vì sao case có guard phải đứng trước; exception handler chung ở controller so với ánh xạ tường minh Result ra HTTP thì cách nào rõ hợp đồng hơn; lỗi hạ tầng (DB timeout) nên đi qua Result hay exception; vì sao không retry mọi Declined. Bài tập 1 viết chuỗi short-circuit bằng Java 17 (instanceof), bài tập 2 viết hàm ánh xạ Result ra HTTP — trên Java 21 cùng hàm đó viết bằng switch có guard như trong thân bài.
+`,
+  exercises: [
+    {
+      title: 'Chuỗi thanh toán short-circuit: phân tích, hạn mức, số dư, trừ tiền',
+      prompt: 'Cho sealed interface {{PaymentResult}} với {{Approved(long chargedCents)}}, {{Declined(String code, boolean retryable)}}, {{InvalidInput(String reason)}}.\n\nViết {{PaymentFlow.process(String amountText, long balanceCents)}} theo đúng thứ tự short-circuit (gặp lỗi thì dừng ngay, không chạy bước sau):\n- {{amountText}} null, rỗng, hoặc không phân tích được thành số nguyên → {{InvalidInput}}\n- Số tiền <= 0 → {{InvalidInput}}\n- Số tiền vượt hạn mức giao dịch **20_000_000** xu → {{Declined("LIMIT_EXCEEDED", false)}}\n- Số tiền lớn hơn số dư → {{Declined("INSUFFICIENT_FUNDS", false)}}\n- Còn lại → {{Approved(amount)}}\n\nDùng {{instanceof}} pattern (Java 17), không ném exception cho các lỗi nghiệp vụ trên.',
+      starter: `sealed interface PaymentResult permits Approved, Declined, InvalidInput {}
+record Approved(long chargedCents) implements PaymentResult {}
+record Declined(String code, boolean retryable) implements PaymentResult {}
+record InvalidInput(String reason) implements PaymentResult {}
+
+class PaymentFlow {
+    static PaymentResult process(String amountText, long balanceCents) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("hop le -> Approved dung so tien", () -> {
+            PaymentResult r = PaymentFlow.process("1500000", 5_000_000L);
+            eq(true, r instanceof Approved);
+            eq(1_500_000L, ((Approved) r).chargedCents());
+        });
+        check("khong phai so -> InvalidInput", () -> {
+            eq(true, PaymentFlow.process("abc", 5_000_000L) instanceof InvalidInput);
+        });
+        check("null -> InvalidInput, khong nem exception", () -> {
+            eq(true, PaymentFlow.process(null, 5_000_000L) instanceof InvalidInput);
+        });
+        check("so am va bang 0 -> InvalidInput", () -> {
+            eq(true, PaymentFlow.process("-100", 5_000_000L) instanceof InvalidInput);
+            eq(true, PaymentFlow.process("0", 5_000_000L) instanceof InvalidInput);
+        });
+        check("vuot han muc -> Declined LIMIT_EXCEEDED khong retry", () -> {
+            PaymentResult r = PaymentFlow.process("25000000", 99_000_000L);
+            eq(true, r instanceof Declined);
+            Declined d = (Declined) r;
+            eq("LIMIT_EXCEEDED", d.code()); eq(false, d.retryable());
+        });
+        check("het so du -> Declined INSUFFICIENT_FUNDS", () -> {
+            PaymentResult r = PaymentFlow.process("5000000", 1_000_000L);
+            eq(true, r instanceof Declined);
+            eq("INSUFFICIENT_FUNDS", ((Declined) r).code());
+            eq(false, ((Declined) r).retryable());
+        });
+        check("dung han muc van duoc duyet", () -> {
+            PaymentResult r = PaymentFlow.process("20000000", 20_000_000L);
+            eq(true, r instanceof Approved);
+        });
+        check("short-circuit: so tien sai khong kiem tra so du", () -> {
+            eq(true, PaymentFlow.process("xyz", 0L) instanceof InvalidInput);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface PaymentResult permits Approved, Declined, InvalidInput {}
+record Approved(long chargedCents) implements PaymentResult {}
+record Declined(String code, boolean retryable) implements PaymentResult {}
+record InvalidInput(String reason) implements PaymentResult {}
+
+class PaymentFlow {
+    static final long LIMIT_CENTS = 20_000_000L;
+
+    static PaymentResult process(String amountText, long balanceCents) {
+        long amount;
+        try {
+            amount = Long.parseLong(amountText);
+        } catch (NumberFormatException | NullPointerException e) {
+            return new InvalidInput("Số tiền không hợp lệ");
+        }
+        if (amount <= 0) return new InvalidInput("Số tiền phải dương");
+        if (amount > LIMIT_CENTS) return new Declined("LIMIT_EXCEEDED", false);
+        if (amount > balanceCents) return new Declined("INSUFFICIENT_FUNDS", false);
+        return new Approved(amount);
+    }
+}`,
+      hints: [
+        'Phân tích bằng {{Long.parseLong}} trong try/catch; bắt cả {{NullPointerException}} vì parseLong(null) ném NPE.',
+        'Đúng thứ tự short-circuit: phân tích → dương → hạn mức 20_000_000 → số dư → Approved. Mỗi bước sai trả về biên bản lỗi ngay.',
+      ],
+      explain: 'Thứ tự bước là cốt lõi: phân tích hỏng thì không có số nào để so hạn mức hay số dư; vượt hạn mức thì không được trừ tiền dù số dư đủ. Early return giữ đúng short-circuit mà không cần biến tạm. {{Long.parseLong(null)}} ném {{NullPointerException}} (không phải {{NumberFormatException}}) nên phải bắt cả hai, hoặc kiểm tra null trước.\n\nLỗi hay gặp: kiểm tra số dư trước hạn mức (test vượt hạn mức nhưng hết số dư sẽ cho mã sai); quên chặn số <= 0 (số âm qua được bước số dư và bị "trừ" thành cộng tiền); ném exception thay vì trả InvalidInput khiến caller phải try/catch.',
+    },
+    {
+      title: 'Ánh xạ PaymentResult ra HTTP ở biên API',
+      prompt: 'Cho sealed {{PaymentResult}} như bài trước và {{record HttpResponse(int status, String body)}}. Viết {{HttpMapper.toResponse(PaymentResult r)}}:\n- {{Approved(charged)}} → status **200**, body là chuỗi OK cộng chargedCents (ví dụ OK 1500)\n- {{InvalidInput(reason)}} → status **400**, body là {{reason}}\n- {{Declined(code, retryable=true)}} → status **503**, body là RETRYABLE cộng code\n- {{Declined(code, retryable=false)}} → status **402**, body là DECLINED cộng code\n- {{r}} null → status **400**, body {{INVALID}}\n\nDùng {{instanceof}} pattern (Java 17). Đây là bản Java 17 của switch có guard {{when}} trong thân bài.',
+      starter: `sealed interface PaymentResult permits Approved, Declined, InvalidInput {}
+record Approved(long chargedCents) implements PaymentResult {}
+record Declined(String code, boolean retryable) implements PaymentResult {}
+record InvalidInput(String reason) implements PaymentResult {}
+record HttpResponse(int status, String body) {}
+
+class HttpMapper {
+    static HttpResponse toResponse(PaymentResult r) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("Approved -> 200 OK kem so tien", () -> {
+            HttpResponse h = HttpMapper.toResponse(new Approved(1500));
+            eq(200, h.status()); eq("OK 1500", h.body());
+        });
+        check("InvalidInput -> 400 kem reason", () -> {
+            HttpResponse h = HttpMapper.toResponse(new InvalidInput("So tien khong hop le"));
+            eq(400, h.status()); eq("So tien khong hop le", h.body());
+        });
+        check("Declined retryable -> 503 RETRYABLE", () -> {
+            HttpResponse h = HttpMapper.toResponse(new Declined("BANK_MAINTENANCE", true));
+            eq(503, h.status()); eq("RETRYABLE BANK_MAINTENANCE", h.body());
+        });
+        check("Declined khong retry -> 402 DECLINED", () -> {
+            HttpResponse h = HttpMapper.toResponse(new Declined("INSUFFICIENT_FUNDS", false));
+            eq(402, h.status()); eq("DECLINED INSUFFICIENT_FUNDS", h.body());
+        });
+        check("null -> 400 INVALID", () -> {
+            HttpResponse h = HttpMapper.toResponse(null);
+            eq(400, h.status()); eq("INVALID", h.body());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface PaymentResult permits Approved, Declined, InvalidInput {}
+record Approved(long chargedCents) implements PaymentResult {}
+record Declined(String code, boolean retryable) implements PaymentResult {}
+record InvalidInput(String reason) implements PaymentResult {}
+record HttpResponse(int status, String body) {}
+
+class HttpMapper {
+    static HttpResponse toResponse(PaymentResult r) {
+        if (r == null) return new HttpResponse(400, "INVALID");
+        if (r instanceof Approved a) return new HttpResponse(200, "OK " + a.chargedCents());
+        if (r instanceof InvalidInput i) return new HttpResponse(400, i.reason());
+        if (r instanceof Declined d) {
+            return d.retryable()
+                ? new HttpResponse(503, "RETRYABLE " + d.code())
+                : new HttpResponse(402, "DECLINED " + d.code());
+        }
+        throw new IllegalArgumentException("unknown result: " + r);
+    }
+}`,
+      hints: [
+        'Kiểm tra null trước vì {{instanceof}} với null luôn false.',
+        'Trong nhánh Declined, rẽ theo {{d.retryable()}}: đúng → 503, sai → 402. Đây là phần mà Java 21 viết bằng guard {{when retryable}}.',
+      ],
+      explain: 'Hàm này là "biên API": nó dịch kết quả nghiệp vụ sang giao thức HTTP một lần duy nhất, controller phía trên không cần biết PaymentResult. Nhánh null phải chặn đầu, không thì rơi xuống lệnh throw cuối với thông báo sai bản chất.\n\nTrên Java 21, cùng hàm viết bằng switch pattern có guard (xem thân bài): case Declined có {{when retryable}} phải đứng trước case Declined tổng quát. Lỗi hay gặp: quên rẽ retryable (mọi Declined cùng một status, client retry mù); để null rơi xuống nhánh cuối; dùng if-else trên sealed mà thiếu một biến thể khi hierarchy mở rộng — switch exhaustive sẽ bắt lỗi này.',
+    },
+  ],
+  check: [
+    {
+      q: 'Short-circuit khác accumulate ở điểm nào?',
+      options: [
+        'Short-circuit nhanh hơn nên luôn dùng',
+        'Short-circuit dừng ở lỗi đầu tiên; accumulate gom mọi lỗi rồi trả một lượt',
+        'Accumulate chỉ dùng cho exception',
+        'Short-circuit bỏ qua bước kiểm tra cuối cùng',
+      ],
+      answer: 1,
+      explain: 'Short-circuit trả về ngay lỗi đầu gặp và không chạy các bước sau — hợp chuỗi thanh toán phụ thuộc nhau. Accumulate chạy hết các bước độc lập và gom mọi lỗi — hợp form đăng ký để người dùng sửa một lượt. Short-circuit không "nhanh hơn nên luôn dùng": chọn theo việc bước sau có phụ thuộc bước trước hay không.',
+    },
+    {
+      q: 'Vì sao case Declined có guard when retryable phải đứng trước case Declined không guard trong switch pattern?',
+      options: [
+        'Để compiler chạy case guard trước cho nhanh',
+        'Vì case tổng quát đứng trước sẽ nuốt hết, khiến case guard không tới được và compiler báo lỗi unreachable',
+        'Vì guard chỉ được dùng một lần',
+        'Không bắt buộc, đặt đâu cũng được',
+      ],
+      answer: 1,
+      explain: 'Switch pattern xét case theo thứ tự: case Declined(...) không guard khớp mọi Declined, nên case guard phía sau không bao giờ tới được và Java báo lỗi unreachable pattern. Ngược lại guard trước, tổng quát sau là hợp lệ — đúng mẫu trong thân bài.',
+    },
+    {
+      q: 'Client nhận Declined với retryable=false thì nên làm gì?',
+      options: [
+        'Retry ngay tối đa 3 lần',
+        'Không retry: báo cho người dùng lý do từ chối dứt điểm',
+        'Đổi sang kênh thanh toán khác và trừ tiền lại',
+        'Ném exception lên controller',
+      ],
+      answer: 1,
+      explain: 'retryable=false nghĩa là thử lại cũng bị từ chối (hết số dư, thẻ bị khoá, vượt hạn mức): retry vô ích, tốn phí gọi cổng và có thể khiến ngân hàng khoá thẻ thêm. Chỉ retry (sau giãn cách) khi retryable=true như bảo trì tạm thời.',
+    },
+    {
+      q: 'Trong lúc trừ tiền, DB timeout thì nên xử lý thế nào trong mô hình Result này?',
+      options: [
+        'Gói thành Declined(retryable=false)',
+        'Trả Approved để khách không bị gián đoạn',
+        'Để exception hạ tầng lan ra (hoặc biến thể Unavailable riêng), không giả dạng từ chối nghiệp vụ',
+        'Bỏ qua, coi như trừ tiền thành công',
+      ],
+      answer: 2,
+      explain: 'Timeout là lỗi hệ thống bất thường, cần stack trace để điều tra và không được khẳng định nghiệp vụ nào (chưa chắc đã chưa trừ tiền). Gói thành Declined dứt điểm sẽ báo sai cho khách; coi như thành công là thảm hoạ kiểm toán. Result dành cho lỗi nghiệp vụ dự đoán được.',
+    },
+  ],
+  related: ['modern-008', 'modern-064', 'modern-069'],
+  tags: ['Result', 'sealed', 'pattern matching', 'guard', 'short-circuit', 'HTTP'],
+},
+{
+  id: 'lesson-modern-021',
+  track: 'modern',
+  order: 21,
+  title: 'Báo cáo import đơn hàng bằng partitioningBy + groupingBy giữ thứ tự + teeing trong một lượt duyệt — và vì sao stream thua vòng for trên danh sách nhỏ trong hot path',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Dùng partitioningBy tách dòng hợp lệ và dòng lỗi trong đúng một lượt duyệt, với cả hai key luôn có mặt kể cả khi một nhóm rỗng',
+    'Tính thống kê theo kênh bằng groupingBy dùng mapFactory LinkedHashMap để giữ thứ tự kênh xuất hiện lần đầu, với downstream teeing gộp đếm và cộng tiền',
+    'Giải thích vì sao stream chậm hơn vòng for khi pipeline được dựng lại trên danh sách nhỏ bên trong vòng lặp lồng, và khi boxing long thành Long; biết đo bằng JMH thay vì đoán',
+  ],
+  body: `**Tóm tắt:** Mỗi sáng, hệ thống import một file đơn hàng gồm hàng chục nghìn dòng, mỗi dòng có kênh bán (web, app, cửa hàng), số tiền và cờ hợp lệ đã kiểm tra trước. Báo cáo import cần hai thứ: tổng quan hợp lệ/lỗi của cả file, và thống kê theo từng kênh (số dòng, tổng tiền hợp lệ, tỉ lệ hợp lệ) **giữ nguyên thứ tự kênh xuất hiện lần đầu** trong file. Bài này dựng cả hai bằng partitioningBy và groupingBy kèm teeing trong một lượt duyệt, rồi đi sâu vào câu hỏi ngược lại: vì sao trên danh sách nhỏ nằm trong hot loop (vòng lặp chạy nóng, được gọi liên tục), vòng for lại nhanh hơn stream — và làm sao đo để kết luận thay vì đoán.
+
+### Bối cảnh và dữ liệu
+Sau bước kiểm tra từng dòng (bước ngoài phạm vi bài này), ta có danh sách các dòng đã gắn cờ hợp lệ:
+
+~~~java
+record ImportLine(String channel, long amountCents, boolean valid) {}
+record LineStats(long count, long totalCents) {}
+~~~
+
+Yêu cầu báo cáo:
+- Toàn file: bao nhiêu dòng hợp lệ, bao nhiêu dòng lỗi, tổng tiền từng loại.
+- Theo kênh: tổng số dòng, số dòng hợp lệ, tổng tiền hợp lệ — in theo thứ tự kênh xuất hiện lần đầu trong file (ví dụ WEB rồi APP rồi STORE, đúng như thứ tự đọc file).
+
+### partitioningBy: tách hai nhóm trong một lượt, luôn đủ hai key
+partitioningBy chia luồng thành đúng hai nhóm theo một điều kiện boolean: key {{true}} và key {{false}} **luôn có mặt** trong map kết quả, kể cả khi một nhóm rỗng (giá trị lúc đó là kết quả downstream trên luồng rỗng: danh sách rỗng, hoặc 0 với counting/summing). Đây là khác biệt hữu ích so với groupingBy theo cùng điều kiện, vốn chỉ tạo key cho nhóm có phần tử.
+
+~~~java
+Map<Boolean, LineStats> split = lines.stream().collect(Collectors.partitioningBy(
+    ImportLine::valid,
+    Collectors.teeing(
+        Collectors.counting(),
+        Collectors.summingLong(ImportLine::amountCents),
+        (count, total) -> new LineStats(count, total))));
+~~~
+
+Đọc mã trên như sau: mỗi dòng đi qua lớp partitioningBy một lần để chọn nhánh; trong mỗi nhánh, teeing gửi **cùng dòng đó** cho hai collector con (đếm và cộng tiền) rồi gộp hai kết quả thành một LineStats. Toàn file chỉ duyệt một lượt. Cách ngây thơ viết ba lần duyệt riêng (đếm hợp lệ, cộng tiền hợp lệ, đếm lỗi) cho cùng kết quả trên danh sách đã nằm trong RAM, nhưng tốn gấp ba lần số lần ghé mỗi phần tử; còn nếu nguồn là stream đọc file hay mạng — chỉ đọc được một lượt — thì cách một lượt là bắt buộc.
+
+### groupingBy giữ thứ tự: tham số mapFactory
+Báo cáo theo kênh phải giữ thứ tự xuất hiện lần đầu. groupingBy mặc định tạo HashMap, không đảm bảo thứ tự lặp. Overload ba tham số cho phép truyền nhà máy tạo map (mapFactory):
+
+~~~java
+record ChannelStats(long total, long validTotalCents) {}
+
+Map<String, ChannelStats> byChannel = lines.stream().collect(Collectors.groupingBy(
+    ImportLine::channel,
+    LinkedHashMap::new,                       // giữ thứ tự lần đầu xuất hiện của kênh
+    Collectors.teeing(
+        Collectors.counting(),
+        Collectors.filtering(ImportLine::valid, Collectors.summingLong(ImportLine::amountCents)),
+        (total, validTotal) -> new ChannelStats(total, validTotal))));
+~~~
+
+Ba chi tiết cần hiểu:
+- {{LinkedHashMap::new}} làm map kết quả lặp theo thứ tự chèn: kênh nào được put (gặp) trước thì đứng trước. Không có tham số này, thứ tự kênh trên báo cáo sẽ nhảy lung tung giữa các lần chạy.
+- {{filtering(predicate, downstream)}} (có từ Java 9) lọc phần tử trước khi đưa xuống downstream: chỉ dòng hợp lệ mới được đếm/cộng ở collector đó, các dòng còn lại bị bỏ qua mà không cần map thành giá trị giả.
+- Tỉ lệ thành công (nếu cần) có thể tính sau khi collect từ {{total}} và {{validCount}} (tính riêng), collector chỉ gom số thô.
+
+Sơ đồ luồng báo cáo:
+
+~~~flow
+title: Import report - one pass, keep channel order
+lines[Import lines] -> p[partitioningBy valid]
+p -> valid[true: valid lines]
+p -> invalid[false: invalid lines]
+valid -> s1[LineStats count + total]
+invalid -> s2[LineStats count + total]
+lines -> g[groupingBy channel - LinkedHashMap]
+g -> t[teeing: total, validCount, validTotal]
+~~~
+
+### Vì sao stream chậm hơn vòng for trên danh sách nhỏ: chi phí dựng pipeline
+Đây là góc ít được nhắc: stream không chậm vì "bản chất xấu", mà vì **mỗi lần gọi stream() là một lần dựng cả một pipeline** (đối tượng luồng, chuỗi Sink, lambda được bắt tham số). Chi phí cố định này có thể là vài trăm nano giây tới vài micro giây. Khi bạn tạo stream một lần trên 50 nghìn dòng cho báo cáo, chi phí đó không đáng kể. Nhưng khi bạn tạo stream **bên trong vòng lặp lồng** — ví dụ tính tổng tiền của từng giỏ hàng trong 10 nghìn đơn, mỗi giỏ chỉ có 3 mặt hàng — thì bạn dựng pipeline 10 nghìn lần cho 30 nghìn phần tử: chi phí dựng pipeline áp đảo chi phí tính toán thật. Vòng for trên mảng {{long[]}} không dựng gì cả: cộng thẳng vào biến nguyên thủy trong register (bộ nhớ tạm siêu nhanh của CPU).
+
+Hai nguồn chậm khác cần phân biệt:
+- **Boxing**: {{Stream<Long>.collect(summingLong(...))}} trả về {{Long}} (đối tượng đóng hộp số nguyên thủy). Với nguồn nguyên thủy như {{long[]}}, dùng {{Arrays.stream(longArray)}} cho LongStream và {{.sum()}} chạy trên số nguyên thủy trực tiếp, không đóng hộp.
+- **parallelStream trên dữ liệu nhỏ**: cơ chế chia việc của ForkJoinPool có chi phí tổ chức; với danh sách vài nghìn phần tử trở xuống, nó thường chậm hơn tuần tự. Thêm nữa, thứ tự phần tử bị xáo trộn và {{forEach}} cộng vào biến ngoài sẽ race condition (nhiều luồng cùng sửa một biến) nếu bạn viết ẩu.
+
+Bảng quyết định thực tế:
+
+| Tình huống | Chọn | Lý do |
+|---|---|---|
+| Báo cáo một lần trên dữ liệu vừa tới lớn, cần đọc dễ | Stream + Collectors | Chi phí pipeline không đáng kể so với số phần tử |
+| Hot loop: stream trên list nhỏ, gọi trong vòng lặp lồng | Vòng for trên mảng/List, biến nguyên thủy | Không dựng pipeline, không boxing |
+| Nguồn đã là mảng nguyên thủy | for, hoặc IntStream/LongStream | Tránh boxing như nhau |
+| Cần giữ thứ tự nhóm | groupingBy + LinkedHashMap factory, hoặc for + LinkedHashMap | HashMap mặc định không giữ thứ tự |
+
+### Đo đúng thay vì đoán: JMH
+Kết luận "stream chậm hơn" phải đến từ phép đo đàng hoàng, vì JIT (trình biên dịch nóng của JVM) thay đổi tốc độ rất nhiều sau giai đoạn warmup (làm nóng: chạy thử để JIT biên dịch các nhánh nóng). Cách đo chuẩn dùng JMH (thư viện benchmark của OpenJDK): chạy warmup trước, dùng kết quả vào một Blackhole (nơi "nuốt" kết quả để JIT không tối ưu bỏ phép tính chết), và đo trên dữ liệu giống production. Đo bằng một lần chạy lạnh với đồng hồ tay sẽ cho kết quả sai: lần đầu stream có vẻ chậm vì JIT chưa biên dịch, không phải vì pipeline đắt. Số liệu minh hoạ cho hot loop tính tổng giỏ nhỏ thường cho thấy vòng for trên mảng thắng stream boxed vài lần về thời gian mỗi lần gọi — nhưng con số cụ thể phụ thuộc máy và dữ liệu, luôn đo lại trên máy của mình.
+
+### Ví dụ đời thực
+Job import buổi sáng xử lý 50 nghìn dòng. Bản đầu viết ba lần duyệt stream riêng cho báo cáo tổng và một lần nữa mỗi lô 100 dòng trong lúc ghi dữ liệu, tạo hàng nghìn pipeline nhỏ; CPU của job tăng vọt trong giờ cao điểm. Sau khi rà soát: phần báo cáo cả file giữ một lần duyệt bằng partitioningBy/groupingBy/teeing (đúng một lượt, giữ đúng thứ tự kênh), còn phần tính nhanh trong vòng lặp theo lô chuyển sang vòng for dùng mảng long[] đếm tại chỗ. Thời gian job giảm rõ rệt ở phần lô nhỏ, báo cáo vẫn giữ nguyên định dạng và thứ tự kênh, ít lỗi hơn vì một lượt duyệt chỉ có một chỗ cần sửa đồng bộ. Bài học rút ra: stream cho báo cáo một lượt dữ liệu vừa — vòng for cho hot loop trên mảnh dữ liệu nhỏ.
+
+### Pitfall
+- **groupingBy mặc định mất thứ tự**: quên mapFactory LinkedHashMap thì cột kênh trên báo cáo nhảy thứ tự giữa các lần chạy, bị đối soát biểu mẫu bắt lỗi.
+- **Tự viết partition bằng for mà quên một key**: partitioningBy tự sinh cả true lẫn false; bản for tự viết phải khởi tạo sẵn cả hai, nếu không báo cáo thiếu nhóm lỗi khi file sạch hoàn toàn.
+- **Classifier trả null**: groupingBy theo channel ném NullPointerException nếu có dòng channel null; lọc hoặc gán kênh mặc định trước khi nhóm.
+- **parallelStream cho báo cáo có thứ tự**: xáo trộn thứ tự nhóm và dễ race khi cộng biến ngoài bằng forEach.
+- **Kết luận hiệu năng từ lần chạy lạnh**: không warmup, không Blackhole thì số đo chủ yếu đo JIT, không đo thuật toán.
+- **Duyệt lại nguồn chỉ đọc một lần**: stream từ Files.lines hay Iterator vẫn trả lời được lần duyệt đầu; biến nó vào danh sách hoặc collect ngay nếu cần dùng nhiều lần.
+
+> Senior tip: khi viết mã hot path, hỏi ba câu trước khi chọn stream: Dữ liệu bao nhiêu phần tử mỗi lần gọi? Nguồn có nguyên thủy hay không (tránh boxing)? Pipeline này được dựng lại bao nhiêu lần mỗi giây? Ba câu trả lời này quyết định stream hay for đáng tin hơn mọi lời đồn.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: partitioningBy khác groupingBy theo predicate ở điểm nào; làm sao giữ thứ tự nhóm trong groupingBy; filtering downstream dùng để làm gì; vì sao stream chậm hơn for trên danh sách nhỏ (chi phí pipeline theo lần gọi, boxing); parallelStream có bẫy gì về thứ tự và race; đo hiệu năng stream bằng JMH cần warmup và Blackhole ra sao. Bài tập 1 dựng báo cáo partition bằng stream; bài tập 2 dựng báo cáo theo kênh giữ thứ tự bằng groupingBy kèm mapFactory.
+`,
+  exercises: [
+    {
+      title: 'Báo cáo import: partitioningBy + teeing tách hợp lệ/lỗi trong một lượt',
+      prompt: 'Cho {{record ImportLine(String channel, long amountCents, boolean valid)}} và {{record LineStats(long count, long totalCents)}}. Viết {{ImportSplit.split(List<ImportLine> lines)}} trả về {{Map<Boolean, LineStats>}}:\n- Key {{true}}: các dòng hợp lệ; key {{false}}: các dòng lỗi.\n- Mỗi nhóm gồm số dòng và tổng amountCents của nhóm.\n- **Cả hai key luôn có mặt**, kể cả khi một nhóm rỗng (count 0, total 0).\n- Dùng một stream với {{partitioningBy}} và {{teeing}}.\n- Danh sách rỗng → map có hai key với count 0.',
+      starter: `record ImportLine(String channel, long amountCents, boolean valid) {}
+record LineStats(long count, long totalCents) {}
+
+class ImportSplit {
+    static Map<Boolean, LineStats> split(List<ImportLine> lines) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static ImportLine l(String ch, long amt, boolean v) {
+        return new ImportLine(ch, amt, v);
+    }
+    public static void main(String[] args) {
+        check("ca hai key luon co mat du danh sach rong", () -> {
+            Map<Boolean, LineStats> m = ImportSplit.split(List.of());
+            eq(true, m.containsKey(true)); eq(true, m.containsKey(false));
+            eq(0L, m.get(true).count()); eq(0L, m.get(false).totalCents());
+        });
+        check("tach hop le va loi dung", () -> {
+            Map<Boolean, LineStats> m = ImportSplit.split(List.of(
+                l("WEB", 1000, true), l("WEB", 500, false), l("APP", 2000, true)));
+            eq(2L, m.get(true).count()); eq(3000L, m.get(true).totalCents());
+            eq(1L, m.get(false).count()); eq(500L, m.get(false).totalCents());
+        });
+        check("toan hop le van co key false = 0", () -> {
+            Map<Boolean, LineStats> m = ImportSplit.split(List.of(l("APP", 700, true)));
+            eq(0L, m.get(false).count()); eq(0L, m.get(false).totalCents());
+            eq(1L, m.get(true).count()); eq(700L, m.get(true).totalCents());
+        });
+        check("toan loi van co key true = 0", () -> {
+            Map<Boolean, LineStats> m = ImportSplit.split(List.of(l("STORE", 300, false)));
+            eq(0L, m.get(true).count()); eq(1L, m.get(false).count());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record ImportLine(String channel, long amountCents, boolean valid) {}
+record LineStats(long count, long totalCents) {}
+
+class ImportSplit {
+    static Map<Boolean, LineStats> split(List<ImportLine> lines) {
+        return lines.stream().collect(Collectors.partitioningBy(
+            ImportLine::valid,
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.summingLong(ImportLine::amountCents),
+                (count, total) -> new LineStats(count, total))));
+    }
+}`,
+      hints: [
+        'Cấp ngoài: {{Collectors.partitioningBy(ImportLine::valid, downstream)}} — nó tự sinh cả hai key true và false.',
+        'Downstream {{teeing(counting(), summingLong(amountCents), (count, total) -> new LineStats(count, total))}} gom hai chỉ số trong một lượt lĩnh hội.',
+      ],
+      explain: 'partitioningBy gửi mỗi dòng vào đúng một nhánh theo cờ valid và luôn trả map đủ hai khóa, nên nhóm rỗng hiện ra 0 một cách tự nhiên — không cần getOrDefault hay khởi tạo tay. teeing ở downstream cho cả hai chỉ số (đếm, cộng tiền) cùng một lượt duyệt qua từng nhánh.\n\nLỗi hay gặp: dùng groupingBy theo predicate rồi quên key rỗng (map thiếu nhóm lỗi khi file sạch); teeing nhầm thứ tự tham số làm hoán đổi count và total; cộng tiền bằng double gây sai số làm tròn — tiền dùng long xu.',
+    },
+    {
+      title: 'Báo cáo theo kênh giữ thứ tự xuất hiện: groupingBy + LinkedHashMap + filtering',
+      prompt: 'Cho {{record ImportLine(String channel, long amountCents, boolean valid)}} và {{record ChannelStats(long total, long validTotalCents)}}. Viết {{ChannelReport.byChannel(List<ImportLine> lines)}} trả về map kênh → thống kê:\n- {{total}}: tổng số dòng của kênh; {{validTotalCents}}: **chỉ cộng amountCents của dòng hợp lệ**.\n- Map kết quả phải **lặp theo thứ tự kênh xuất hiện lần đầu** trong danh sách (ví dụ dòng đầu là APP thì APP đứng trước WEB).\n- Dùng {{groupingBy}} với mapFactory {{LinkedHashMap::new}} và downstream {{teeing}} kết hợp {{filtering}}.\n- Danh sách rỗng → map rỗng.',
+      starter: `record ImportLine(String channel, long amountCents, boolean valid) {}
+record ChannelStats(long total, long validTotalCents) {}
+
+class ChannelReport {
+    static Map<String, ChannelStats> byChannel(List<ImportLine> lines) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static ImportLine l(String ch, long amt, boolean v) {
+        return new ImportLine(ch, amt, v);
+    }
+    public static void main(String[] args) {
+        check("danh sach rong -> map rong", () -> {
+            eq(true, ChannelReport.byChannel(List.of()).isEmpty());
+        });
+        check("giu thu tu xuat hien lan dau", () -> {
+            Map<String, ChannelStats> m = ChannelReport.byChannel(List.of(
+                l("APP", 100, true), l("WEB", 200, true), l("APP", 300, true), l("STORE", 400, true)));
+            eq(List.of("APP", "WEB", "STORE"), new ArrayList<>(m.keySet()));
+        });
+        check("total dem moi dong, validTotal chi cong dong hop le", () -> {
+            Map<String, ChannelStats> m = ChannelReport.byChannel(List.of(
+                l("WEB", 1000, true), l("WEB", 9999, false), l("WEB", 500, true)));
+            ChannelStats s = m.get("WEB");
+            eq(3L, s.total()); eq(1500L, s.validTotalCents());
+        });
+        check("kenh toan loi co validTotal = 0", () -> {
+            Map<String, ChannelStats> m = ChannelReport.byChannel(List.of(
+                l("STORE", 700, false), l("STORE", 300, false)));
+            eq(2L, m.get("STORE").total()); eq(0L, m.get("STORE").validTotalCents());
+        });
+        check("nhieu kenh tach dung", () -> {
+            Map<String, ChannelStats> m = ChannelReport.byChannel(List.of(
+                l("WEB", 100, true), l("APP", 200, false)));
+            eq(2, m.size());
+            eq(100L, m.get("WEB").validTotalCents());
+            eq(0L, m.get("APP").validTotalCents());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record ImportLine(String channel, long amountCents, boolean valid) {}
+record ChannelStats(long total, long validTotalCents) {}
+
+class ChannelReport {
+    static Map<String, ChannelStats> byChannel(List<ImportLine> lines) {
+        return lines.stream().collect(Collectors.groupingBy(
+            ImportLine::channel,
+            LinkedHashMap::new,
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.filtering(ImportLine::valid, Collectors.summingLong(ImportLine::amountCents)),
+                (total, validTotal) -> new ChannelStats(total, validTotal))));
+    }
+}`,
+      hints: [
+        'Overload ba tham số: {{groupingBy(classifier, LinkedHashMap::new, downstream)}} — tham số giữa là mapFactory quyết định thứ tự.',
+        '{{filtering(ImportLine::valid, summingLong(...))}}: chỉ dòng hợp lệ mới vào phép cộng; {{counting()}} ở nhánh kia đếm mọi dòng.',
+      ],
+      explain: 'Điểm mấu chốt là tham số mapFactory: mặc định groupingBy dùng HashMap nên thứ tự không xác định; truyền {{LinkedHashMap::new}} thì kênh nào được gặp trước sẽ đứng trước trong map kết quả — đúng yêu cầu báo cáo. Nhánh downstream dùng teeing để vừa đếm tổng vừa cộng tiền hợp lệ trong một lượt vào từng nhóm, trong đó filtering đảm bảo dòng lỗi không lọt vào phép cộng.\n\nLỗi hay gặp: dùng groupingBy hai tham số rồi thắc mắc thứ tự thay đổi giữa các lần chạy; quên filtering khiến tiền lỗi bị cộng vào validTotalCents; dùng groupingBy khi channel có thể null (ném NullPointerException) — phải lọc trước.',
+    },
+  ],
+  check: [
+    {
+      q: 'Điểm khác biệt thực dụng của partitioningBy so với groupingBy theo cùng một predicate?',
+      options: [
+        'partitioningBy nhanh hơn',
+        'partitioningBy luôn trả đủ key true và false, kể cả nhóm rỗng',
+        'partitioningBy chia được tối đa 3 nhóm',
+        'partitioningBy trả về List',
+      ],
+      answer: 1,
+      explain: 'partitioningBy luôn chứa cả hai khóa Boolean; nhóm không phần tử vẫn có giá trị downstream trên luồng rỗng (0 với counting/summing). groupingBy chỉ tạo key cho nhóm có phần tử. Nó chỉ chia đúng 2 nhóm và vẫn trả Map.',
+    },
+    {
+      q: 'groupingBy giữ thứ tự kênh xuất hiện lần đầu bằng cách nào?',
+      options: [
+        'Tự động nếu downstream là Collectors.toList()',
+        'Dùng overload ba tham số với mapFactory là LinkedHashMap::new',
+        'Sắp xếp key bằng TreeMap',
+        'collect rồi stream().sorted()',
+      ],
+      answer: 1,
+      explain: 'Overload groupingBy(classifier, mapFactory, downstream) cho phép chọn kiểu map; LinkedHashMap giữ thứ tự chèn nên kênh gặp trước đứng trước. TreeMap sắp xếp theo thứ tự khóa, không phải thứ tự xuất hiện; groupingBy mặc định HashMap không đảm bảo thứ tự.',
+    },
+    {
+      q: 'Vì sao stream trên danh sách 3 phần tử trong vòng lặp lồng thường chậm hơn vòng for?',
+      options: [
+        'Vì stream luôn chạy đa luồng',
+        'Vì stream không được dùng mảng nguyên thủy',
+        'Vì chi phí dựng pipeline cố định mỗi lần gọi stream() áp đảo phần tính thật trên quá ít phần tử',
+        'Vì JIT tắt stream khi dữ liệu nhỏ',
+      ],
+      answer: 2,
+      explain: 'Mỗi lần gọi stream() dựng pipeline và chuỗi Sink với chi phí cố định; trên vài phần tử và gọi lại hàng nghìn lần, chi phí dựng áp đảo phép tính. Vòng for cộng thẳng vào biến nguyên thủy không dựng gì. Stream tuần tự mặc định; dữ liệu nguyên thủy dùng được IntStream/LongStream; và JIT không "tắt" stream.',
+    },
+    {
+      q: 'Bẫy nào đúng với parallelStream khi dùng cho báo cáo theo kênh?',
+      options: [
+        'Luôn nhanh hơn khi dữ liệu lớn',
+        'Thứ tự phần tử bị xáo trộn và forEach cộng biến ngoài có thể race condition',
+        'Không bao giờ được dùng parallelStream',
+        'Tự giữ thứ tự nhóm như LinkedHashMap',
+      ],
+      answer: 1,
+      explain: 'parallelStream chia việc cho ForkJoinPool: chi phí tổ chức lớn với dữ liệu nhỏ, thứ tự không đảm bảo, và cộng vào biến mutable từ forEach gây race. Chỉ cân nhắc khi đã đo và dữ liệu đủ lớn; muốn giữ thứ tự thì dùng tuần tự với LinkedHashMap factory.',
+    },
+  ],
+  related: ['modern-016', 'modern-067', 'modern-084'],
+  tags: ['Stream', 'partitioningBy', 'groupingBy', 'teeing', 'filtering', 'performance'],
+}
 );
 ;
