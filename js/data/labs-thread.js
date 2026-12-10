@@ -10899,5 +10899,669 @@ RETURNING next_seq;
     'Đề xuất sửa gốc: dựng lại index (merchant_id, seq) bằng CREATE INDEX CONCURRENTLY và bỏ synchronized quanh DB bằng UPDATE nguyên tử trên bảng đếm theo merchant (đúng cho 3 pod), nêu trade-off hụt số khi rollback; kèm phòng ngừa: alert BLOCKED cùng monitor, test tải lệch một merchant nóng, cấm I/O trong synchronized.'
   ],
   tags: ['striped-lock', 'synchronized', 'blocked', 'hot-key', 'lock-contention', 'postgresql']
+},
+{
+  id: 'lab-thread-057',
+  category: 'thread',
+  title: 'Virtual thread bị pin bởi synchronized trong Java 21 — carrier thread cạn, throughput không tăng',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Order** (Spring Boot 3.4, Java 21, pod 4 vCPU) migrate endpoint {{POST /orders}} từ platform thread sang virtual thread bằng {{Executors.newVirtualThreadPerTaskExecutor()}} để xử lý nhiều khách hàng đồng thời hơn. Code bên trong virtual thread gọi thư viện legacy ghi log audit dùng {{synchronized}} trên object chung:
+
+~~~java
+public void logAudit(String msg) {
+    synchronized (auditLock) {   // pin virtual thread!
+        auditWriter.write(msg);  // I/O đồng bộ ghi file
+    }
+}
+~~~
+
+Lúc tải ~2 000 req/s, throughput không tăng so với platform thread, p99 từ 50ms lên 2s, CPU pod ~40%. Thread dump cho thấy hàng trăm virtual thread ở trạng thái {{PINNED}} gắn liền với carrier thread của {{ForkJoinPool.commonPool}} (chỉ 3 carrier trên 4 vCPU), carrier thread bị chiếm hết bởi I/O ghi file đồng bộ trong khối {{synchronized}}.
+
+**Dữ liệu thu thập:** jstack lúc sự cố, metric virtual thread (active, pinned, carrier count), đoạn code order service.
+
+**Tóm tắt:** Virtual thread trong Java 21 bị **pin** (gắn bó) vào carrier thread khi thực hiện thao tác trong khối {{synchronized}} hoặc gọi native I/O chặn. Khi pin, virtual thread không nhường carrier cho virtual thread khác → carrier thread cạn (chỉ 3 carrier cho toàn pod) → các virtual thread khác xếp hàng chờ carrier → throughput sụt, dù CPU thấp. Sửa bằng cách tránh {{synchronized}} trong virtual thread, dùng {{ReentrantLock}} hoặc tách I/O ra executor riêng.
+
+### Nguyên nhân gốc
+
+Virtual thread được thiết kế nhẹ: hàng triệu virtual thread có thể chia sẻ một số nhỏ carrier thread (thường là số CPU core). Khi virtual thread chờ I/O, nó **unmount** từ carrier, carrier được nhường cho virtual thread khác. Điều này cho phép vài carrier thread phục vụ hàng ngàn virtual thread chờ I/O.
+
+Tuy nhiên, có hai trường hợp virtual thread **không unmount** mà bị **pin** vào carrier:
+1. Chạy trong khối {{synchronized}} (monitor enter/exit).
+2. Gọi native operation chặn (ví dụ {{FileInputStream.read}}, {{Socket.read}} trong một số impl).
+
+Khi pin, virtual thread giữ carrier thread mãi cho đến khi thoát khối {{synchronized}} hoặc native call xong. Nếu bên trong {{synchronized}} có I/O chặn (ghi file audit), carrier thread bị chiếm hết thời gian I/O, không unmount được. Với pod 4 vCPU, commonPool chỉ có 3 carrier thread. Hàng trăm virtual thread pin vào 3 carrier → carrier cạn → virtual thread mới không có carrier để chạy → xếp hàng chờ carrier. Throughput không tăng, thậm chí giảm so với platform thread vì có chi phí mounting/unmounting.
+
+### Dẫn chứng
+
+- Jstack: hàng trăm thread có trạng thái {{PINNED}} (Java 21 jstack in trạng thái này cho virtual thread), stack chứa {{java.lang.Object.wait}} hoặc {{java.io.FileOutputStream.writeBytes}} trong khi đang nằm trong {{synchronized}}. Tên thread có dạng {{virtual-thread-N}} gắn với carrier {{ForkJoinPool.commonPool-worker-0..2}}.
+- Carrier thread: chỉ 3 thread {{ForkJoinPool.commonPool-worker-0/1/2}} đều {{RUNNABLE}} tại {{FileOutputStream.writeBytes}} (ghi file audit sync), không carrier nào rảnh.
+- Metric: virtual thread active cao, pinned count = số carrier (3), carrier thread count = 3 không tăng được dù tải tăng.
+- CPU 40%: phần lớn do context switch giữa virtual thread trên cùng carrier, không phải business logic.
+- Throughput: không tăng khi tăng tải, p99 xấu hơn platform thread.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+- Thay {{synchronized}} bằng {{ReentrantLock}} trong đoạn ghi audit: {{ReentrantLock}} **không pin** virtual thread (virtual thread có thể unmount khi chờ lock).     Tuy nhiên nếu lock bị tranh giành lâu, virtual thread vẫn giữ carrier khi chờ lock — nên nên giữ critical section ngắn.
+- Nếu không thể tránh I/O trong critical section, tách đoạn ghi audit ra executor riêng (platform thread pool) để virtual thread không thực hiện I/O chặn.
+
+**Dài hạn (root cause fix):**
+~~~java
+// Không dùng synchronized trong virtual thread
+private final ReentrantLock auditLock = new ReentrantLock();
+
+public void logAudit(String msg) {
+    auditLock.lock();  // virtual thread có thể unmount khi chờ lock
+    try {
+        auditWriter.write(msg);  // vẫn I/O sync, nên tách ra executor riêng nếu có thể
+    } finally {
+        auditLock.unlock();
+    }
+}
+
+// Tốt hơn: đẩy I/O ghi audit ra executor riêng, virtual thread chỉ dispatch
+private final ExecutorService auditExecutor = Executors.newFixedThreadPool(8);
+
+public void logAudit(String msg) {
+    auditExecutor.execute(() -> {
+        synchronized (auditLock) {  // chạy trên platform thread, pin không ảnh hưởng virtual thread
+            auditWriter.write(msg);
+        }
+    });
+}
+~~~
+
+- **Quy tắc Java 21:** Trong virtual thread, **cấm** dùng {{synchronized}} bao quanh I/O (file, socket, DB). Dùng {{ReentrantLock}} nếu cần đồng bộ, và giữ critical section thuần CPU, ngắn.
+- **Monitoring:** Bật JVM flag {{-Djdk.tracePinnedThreads}} hoặc {{-Djdk.tracePinnedThreads=full}} để in stack trace khi virtual thread bị pin. Alert khi pinned count > 0 kéo dài.
+- **Thiết kế:** Virtual thread phù hợp cho I/O-blocking không dùng synchronized. Nếu code legacy dùng nhiều synchronized, hãy chạy trên platform thread executor, không phải virtual thread executor.
+
+### Phòng ngừa
+
+- **Code review:** Cấm {{synchronized}} bao quanh I/O trong code chạy trên virtual thread executor. Tìm hết các khối {{synchronized}} và đánh giá có I/O không.
+- **JVM flag:** Luôn bật {{-Djdk.tracePinnedThreads}} trong staging/production Java 21+ để phát hiện pin sớm.
+- **Load test:** Chạy tải cao trên virtual thread executor, đo pinned count và carrier thread utilization. Nếu pinned > 0 hoặc carrier cạn → có vấn đề.
+- **Dependency audit:** Thư viện legacy dùng synchronized trong callback/virtual thread cần được-wrap hoặc chạy trên platform thread.
+
+> Senior tip: Virtual thread không phải "bàn phím siêu tốc" cho mọi workload. Ưu thế lớn nhất là ở I/O-blocking cao độ **không có synchronized**. Một khối {{synchronized}} chứa I/O chặn trong virtual thread biến ưu thế nhẹ nhàng thành hạn chế nặng nề: carrier thread bị chiếm, virtual thread không thể unmount, throughput sụt. Luôn hỏi: "Code trong virtual thread này có chạy trong synchronized không? Có gọi I/O chặn không?". Nếu có cả hai, đó là địa điểm pin virtual thread.
+`,
+  artifacts: [
+    {
+      name: 'jstack-virtual-pin.txt',
+      lang: 'text',
+      content: `2026-12-10 14:30:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"virtual-thread-142" pinned, carrier="ForkJoinPool.commonPool-worker-0"
+   java.lang.Thread.State: RUNNABLE (pinned)
+        at java.io.FileOutputStream.writeBytes(java.base@21.0.4/Native Method)
+        at java.io.FileOutputStream.write(java.base@21.0.4/FileOutputStream.java:367)
+        at vn.pay.order.OrderService.logAudit(OrderService.java:33)
+
+"ForkJoinPool.commonPool-worker-0" #41 daemon prio=5 os_prio=0 cpu=42118.20ms elapsed=3601.55s tid=0x00007f4a102a1800 nid=27921 waiting on condition  [0x00007f4a0e5f5000]
+   Carrying virtual-thread-142
+        at java.io.FileOutputStream.writeBytes(java.base@21.0.4/Native Method)
+        at java.io.FileOutputStream.write(java.base@21.0.4/FileOutputStream.java:367)
+
+"ForkJoinPool.commonPool-worker-1" #42 daemon prio=5 os_prio=0 cpu=41880.11ms elapsed=3601.55s tid=0x00007f4a102a3000 nid=27923 waiting on condition  [0x00007f4a0e6f6000]
+   Carrying virtual-thread-201
+        at java.io.FileOutputStream.writeBytes(java.base@21.0.4/Native Method)
+
+"ForkJoinPool.commonPool-worker-2" #43 daemon prio=5 os_prio=0 cpu=18.44ms elapsed=3600.02s tid=0x00007f4a102aa8000 nid=27937 waiting on condition  [0x00007f4a0e2f2000]
+   Carrying virtual-thread-310
+        at java.io.FileOutputStream.writeBytes(java.base@21.0.4/Native Method)
+
+... (300 virtual-thread-N khac WAITING cho carrier, khong con carrier nao ranh)
+
+# Ghi chu on-call:
+#   Chi co 3 carrier thread (pod 4 vCPU, commonPool parallelism = availableProcessors - 1 = 3)
+#   Tat ca 3 carrier RUNNABLE o FileOutputStream.writeBytes (ghi file audit dong bo trong khoi synchronized)
+#   Hang tram virtual thread WAITING cho carrier, khong the unmount vi dang o trong khoi synchronized`
+    },
+    {
+      name: 'trace-pinned.log',
+      lang: 'text',
+      content: `Thread[#142,ForkJoinPool.commonPool-worker-0,5,CarrierThreads]
+    java.base/java.lang.VirtualThread$VThreadContinuation.onPinned(VirtualThread.java:183)
+    java.base/jdk.internal.vm.Continuation.onPinned0(Continuation.java:393)
+    java.base/java.lang.VirtualThread.parkOnCarrierThread(VirtualThread.java:677)
+    java.base/sun.nio.ch.FileDispatcher.write0(FileDescriptor.java:...)
+    java.base/sun.nio.ch.FileOutputStream.write(FileOutputStream.java:367)
+    vn.pay.order.OrderService.logAudit(OrderService.java:33) <== monitors:1
+
+Thread[#201,ForkJoinPool.commonPool-worker-1,5,CarrierThreads]
+    ... (cung onPinned, dau <== monitors:1 o frame OrderService.logAudit:33)
+
+# jdk.tracePinnedThreads in ra stack khi virtual thread bi pin, gan dau <== monitors:1 vao frame gan monitor gan nhat`
+    }
+  ],
+  questions: [
+    'Tai sao virtual thread bi pin khi chay trong khoi synchronized chua IO, va viec pin nay anh huong the nhien toi throughput?',
+    'Trong jstack chi co 3 carrier thread ForkJoinPool.commonPool-worker-0/1/2 deu RUNNABLE o FileOutputStream.writeBytes, con hang tram virtual-thread-N WAITING cho carrier - giai explain nhan dien nay.',
+    'Ban sua the nao (thay synchronized bang ReentrantLock, day IO ra executor rieng) va cach phat hien pin trong production?'
+  ],
+  hints: [
+    'Virtual thread thuong unmount khoi carrier khi cho IO, nhung neu dang giu monitor synchronized thi JVM khong the unmount -> ghim (pin) carrier.',
+    'Chi co 3 carrier (pod 4 vCPU, commonPool parallelism = 3). Moi carrier bi pin boi mot virtual thread dang ghi file sync -> khong con carrier cho virtual thread khac.',
+    'ReentrantLock khong pin virtual thread khi cho lock (dung LockSupport.park thich hop voi virtual thread); day IO ghi audit ra executor rieng thi virtual thread chi dispatch, khong thuc hien IO.'
+  ],
+  answer: `**Tóm tắt:** Virtual thread trong Java 21 bị **pin** (ghim) vào carrier thread khi thực hiện thao tác trong khối {{synchronized}} chứa I/O đồng bộ (ghi file audit). Khi pin, virtual thread không nhường carrier cho virtual thread khác → chỉ 3 carrier thread của pod 4 vCPU bị chiếm hết → hàng trăm virtual thread khác xếp hàng chờ carrier → throughput không tăng, p99 từ 50ms lên 2s, CPU chỉ ~40%. Sửa: tránh {{synchronized}} bao quanh I/O trong virtual thread, dùng {{ReentrantLock}} hoặc đẩy I/O ghi audit ra executor riêng.
+
+### Nguyên nhân gốc
+
+**Virtual thread là gì và vì sao cần:** Virtual thread (Java 21) là luồng ảo do JVM quản lý, rất nhẹ (vài KB), hàng triệu virtual thread có thể chia sẻ một số nhỏ **carrier thread** (thường bằng số CPU core). Khi virtual thread chờ I/O thông thường, nó **unmount** khỏi carrier, carrier được nhường cho virtual thread khác — điều này cho phép vài carrier phục vụ hàng ngàn virtual thread chờ I/O.
+
+**Hai trường hợp virtual thread KHÔNG unmount, bị pin:**
+1. Chạy trong khối {{synchronized}} (monitor enter/exit).
+2. Gọi native operation chặn (ví dụ file/socket read trong một số impl).
+
+Khi pin, virtual thread giữ carrier thread mãi cho đến khi thoát khối {{synchronized}} hoặc native call xong. Ở đây, {{logAudit}} dùng {{synchronized}} bao quanh {{auditWriter.write(msg)}} (ghi file đồng bộ) → virtual thread pin carrier trong suốt thời gian ghi file → 3 carrier bị chiếm hết → virtual thread mới không có carrier để chạy → xếp hàng chờ carrier. Throughput không tăng, thậm chí giảm so với platform thread vì có chi phí mounting/unmounting.
+
+**Ví dụ cụ thể:** Pod 4 vCPU → commonPool có 3 carrier. Lúc tải 2 000 req/s, hàng trăm virtual thread ghi file audit trong {{synchronized}} → mỗi carrier bị pin bởi một virtual thread đang chờ file I/O → không còn carrier rảnh → throughput sạtirse, p99 xấu hơn platform thread.
+
+### Dẫn chứng
+
+- Jstack: chỉ 3 thread {{ForkJoinPool.commonPool-worker-0/1/2}} đều {{RUNNABLE}} tại {{FileOutputStream.writeBytes}} (ghi file audit đồng bộ), không carrier nào rảnh. Hàng trăm {{virtual-thread-N}} ở trạng thái WAITING chờ carrier.
+- Trace pinning: dòng {{<== monitors:1}} tại frame {{OrderService.logAudit(OrderService.java:33)}} xác nhận virtual thread đang giữ monitor của {{synchronized}} khi bị pin.
+- Metric: virtual thread active cao, pinned count bằng số carrier (3), carrier thread count = 3 không tăng được dù tải tăng.
+- CPU 40%: phần lớn do context switch giữa virtual thread trên cùng carrier, không phải business logic.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+- Thay {{synchronized}} bằng {{ReentrantLock}} trong đoạn ghi audit: {{ReentrantLock}} **không pin** virtual thread (virtual thread có thể unmount khi chờ lock). Tuy nhiên nếu lock bị tranh giành lâu, virtual thread vẫn giữ carrier khi chờ lock — nên giữ critical section ngắn.
+- Nếu không thể tránh I/O trong critical section, tách đoạn ghi audit ra executor riêng (platform thread pool) để virtual thread không thực hiện I/O chặn.
+
+**Dài hạn:**
+
+~~~java
+private final ReentrantLock auditLock = new ReentrantLock();
+
+public void logAudit(String msg) {
+    auditLock.lock();  // virtual thread co the unmount khi cho lock
+    try {
+        auditWriter.write(msg);  // van I/O sync, nen day ra executor rieng neu co the
+    } finally {
+        auditLock.unlock();
+    }
+}
+
+// Day IO ghi audit ra executor rieng, virtual thread chi dispatch
+private final ExecutorService auditExecutor = Executors.newFixedThreadPool(8);
+
+public void logAudit(String msg) {
+    auditExecutor.execute(() -> {
+        synchronized (auditLock) {  // chay tren platform thread, pin khong anh huong virtual thread
+            auditWriter.write(msg);
+        }
+    });
+}
+~~~
+
+Quy tắc Java 21: trong virtual thread, **cấm** dùng {{synchronized}} bao quanh I/O (file, socket, DB). Dùng {{ReentrantLock}} nếu cần đồng bộ, và giữ critical section thuần CPU, ngắn.
+
+### Phòng ngừa
+
+- Code review: cấm {{synchronized}} bao quanh I/O trong code chạy trên virtual thread executor. Tìm hết các khối {{synchronized}} và đánh giá có I/O không.
+- JVM flag: luôn bật {{-Djdk.tracePinnedThreads}} trong staging/production Java 21+ để phát hiện pin sớm.
+- Load test: chạy tải cao trên virtual thread executor, đo pinned count và carrier thread utilization. Nếu pinned > 0 hoặc carrier cạn → có vấn đề.
+- Dependency audit: thư viện legacy dùng synchronized trong callback/virtual thread cần được-wrap hoặc chạy trên platform thread.
+
+> Senior tip: Virtual thread không phải "bàn phím siêu tốc" cho mọi workload. Ưu thế lớn nhất là ở I/O-blocking cao độ **không có synchronized**. Một khối {{synchronized}} chứa I/O chặn trong virtual thread biến ưu thế nhẹ nhàng thành hạn chế nặng nề: carrier thread bị chiếm, virtual thread không thể unmount, throughput sụt. Luôn hỏi: "Code trong virtual thread này có chạy trong synchronized không? Có gọi I/O chặn không?". Nếu có cả hai, đó là địa điểm pin virtual thread.
+`,
+  rubric: [
+    'Chỉ ra đúng: virtual thread bị pin bởi synchronized chứa I/O, carrier thread cạn (3 carrier trên 4 vCPU), virtual thread khác xếp hàng chờ carrier.',
+    'Trích dẫn artifact: jstack có nhiều thread PINNED, stack chứa FileOutputStream.writeBytes trong synchronized; carrier ForkJoinPool.commonPool-worker-0..2 đều RUNNABLE ghi file, không rảnh.',
+    'Giải thích cơ chế: virtual thread unmount khi chờ I/O thông thường, nhưng KHÔNG unmount khi trong synchronized/native call → pin → carrier không nhường cho virtual thread khác.',
+    'Đề xuất sửa: thay synchronized bằng ReentrantLock (không pin), hoặc đẩy I/O ra executor riêng; bật -Djdk.tracePinnedThreads để phát hiện pin.',
+    'Phòng ngừa: code review cấm synchronized bao quanh I/O trên virtual thread, JVM flag trace pinned, load test đo pinned count.'
+  ],
+  tags: ['virtual-thread', 'pinning', 'synchronized', 'carrier-thread', 'java21', 'fiber', 'throughput']
+},
+{
+  id: 'lab-thread-058',
+  category: 'thread',
+  title: 'ReentrantReadWriteLock viết đói do storm read lock — writer chờ vĩnh viễn, giá cũ hiển thị',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Catalog** (Spring Boot 3.4, Java 21, 3 pod, Tomcat 200 thread) quản lý danh mục sản phẩm. Đọc sản phẩm xảy ra nhiều gấp trăm lần so với viết (cập nhật giá, tồn kho). Team dùng {{ReentrantReadWriteLock}} để cho nhiều thread đọc song song, chỉ một thread viết:
+
+~~~java
+private final ReadWriteLock rwLock = new ReentrantReadWriteLock();
+private final Lock readLock = rwLock.readLock();
+private final Lock writeLock = rwLock.writeLock();
+
+public Product getProduct(String id) {
+    readLock.lock();
+    try { return products.get(id); }
+    finally { readLock.unlock(); }
+}
+
+public void updatePrice(String id, BigDecimal price) {
+    writeLock.lock();   // BUG: viết đói vì read lock storm
+    try { products.put(id, newProduct(price)); }
+    finally { writeLock.unlock(); }
+}
+~~~
+
+Lúc **14:30 ngày 10/12/2026** flash sale, hàng trăm khách đọc trang sản phẩm liên tục. Thread dump cho thấy **writer thread {{catalog-writer-1}} WAITING (parking) chờ write lock** hơn 30 giây, trong khi hàng chục reader thread giữ read lock xoay vòng (mỗi reader nhả rồi reader mới lại lấy). Giá sản phẩm không cập nhật kịp, khách mua bằng giá cũ, doanh nghiệp bị lỗ. CPU pod ~12%, không deadlock, DB rảnh.
+
+**Dữ liệu thu thập:** jstack lúc sự cố, log ứng dụng (writer waiting), metric read/write lock wait time.
+
+**Tóm tắt:** {{ReentrantReadWriteLock}} default **không công bằng** (non-fair): khi write lock đang chờ, các read lock mới đến **vẫn được phép lấy read lock** (vì read lock có thể chia sẻ). Điều này khiến write lock bị đói vĩnh viễn nếu luồng read liên tục. Writer chờ mãi, giá không cập nhật. Sửa bằng cách dùng {{ReentrantReadWriteLock(true)}} (fair mode) hoặc tách đường đọc/viết, dùng StampedLock, hoặc đẩy viết sang hàng đợi riêng.
+
+### Nguyên nhân gốc
+
+{{ReentrantReadWriteLock}} có hai chế độ:
+- **Non-fair (mặc định):** Khi write lock được release, write lock có ưu tiên cao hơn read lock, **nhưng** các read lock đang chờ trong queue **không bị chặn** bởi write lock đang chờ. Nên nếu luôn có thread đọc mới đến và lấy read lock, write lock (đang chờ trong queue) có thể bị delay vô hạn.
+- **Fair ({{new ReentrantReadWriteLock(true)}}):** Thread được cấp lock theo thứ tự đến. Write lock chờ sẽ chặn các read lock mới, nhưng throughput đọc giảm do phải xếp hàng.
+
+Ở đây, flash sale tạo ra hàng trăm request đọc/giây. Mỗi reader lấy read lock, đọc xong nhả, reader mới lại lấy. Write lock (giá) đang chờ trong queue nhưng không bao giờ đủ điều kiện lấy vì luôn có reader khác cầm read lock. Chain: writeLock.lock() → WAITING (parking) trên AQS queue → không bao giờ được grant.
+
+### Dẫn chứng
+
+- Jstack: {{catalog-writer-1}} {{WAITING (parking)}} tại {{java.util.concurrent.locks.LockSupport.park}} ← {{AbstractQueuedSynchronizer.acquire}} ← {{ReentrantReadWriteLock$WriteLock.lock}} ← {{CatalogService.updatePrice}}. Không thread nào đang giữ write lock (write lock không tồn tại, writer đang chờ grant).
+- Hàng chục reader thread {{catalog-reader-N}} ở các trạng thái khác nhau, số liệu log cho thấy read lock được lấy và nhả liên tục (mỗi vài ms một lượt).
+- Log: dòng WARN từ {{CatalogService}} ghi {{updatePrice waiting for write lock 30000ms}} — writer đã chờ 30 giây chưa lấy được lock.
+- Metric: write lock wait time tăng từ <1ms lên >30s, read lock acquire count cao (~500/s), write lock acquire count = 0 trong khoảng sự cố.
+- CPU 12%: thread chờ lock không tiêu CPU; không phải CPU bottleneck.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+- Khởi tạo lock ở chế độ công bằng: {{new ReentrantReadWriteLock(true)}} — write lock chờ sẽ chặn reader mới, writer cuối cùng lấy được lock. Trade-off: throughput đọc giảm một chút do reader cũng phải xếp hàng.
+- Hoặc giới hạn thời gian giữ read lock, đọc nhanh, tránh xử lý nặng trong read lock.
+
+**Dài hạn (root cause fix):**
+1. **StampedLock** (Java 8+): hỗ trợ optimistic read, không chặn writer nhiều như read lock storm. Code phức tạp hơn nhưng hiệu năng tốt hơn cho read-mostly.
+2. **Tách đường đọc/viết:** Viết ghi vào hàng đợi (Kafka/queue), consumer xử lý viết tuần tự. Đọc từ cache (Caffeine/Redis) không qua lock.
+3. **CopyOnWriteArrayList / ConcurrentHashMap:** Nếu danh sách sản phẩm không quá lớn, dùng cấu trúc không cần lock rõ ràng.
+4. **Versioning / optimistic concurrency:** Đọc không lock, viết dùng CAS hoặc DB version, xử lý conflict khi xảy ra.
+
+| Cách | Writer đói? | Throughput đọc? | Phức tạp |
+|------|-------------|-----------------|----------|
+| ReentrantReadWriteLock non-fair (hiện tại) | Có (đói) | Cao | Thấp |
+| ReentrantReadWriteLock fair | Không | Trung bình | Thấp |
+| StampedLock optimistic read | Không | Cao nhất | Cao |
+| Hàng đợi viết + cache đọc | Không | Cao nhất | Cao (thêm hạ tầng) |
+
+### Phòng ngừa
+
+- **Code review:** Khi dùng {{ReentrantReadWriteLock}}, phải quyết định fair vs non-fair và ghi nhận lý do. Nếu có writer và read volume cao, cân nhắc fair mode hoặc StampedLock.
+- **Monitoring:** Metric {{read_lock_wait_time}}, {{write_lock_wait_time}}, {{write_lock_acquire_count}}. Alert khi write lock wait > 1s hoặc write acquire = 0 trong khi read acquire > 0.
+- **Load test:** Mô phỏng read-heavy burst đồng thời với write, đo thời gian writer chờ read lock.
+- **Thay thế:** Nếu chỉ cần đọc/viết cấu trúc dữ liệu, ưu tiên {{ConcurrentHashMap}}, {{CopyOnWriteArrayList}} thay vì tự quản lý lock.
+
+> Senior tip: ReadWriteLock non-fair là "thủ phạm âm thầm" trong hệ thống đọc nhiều viết ít: write lock có thể đói vĩnh viễn vì read lock liên tục được cấp. Luôn đo thời gian chờ của viết, không chỉ đọc. Nếu viết quan trọng (giá, tồn kho), hãy dùng fair mode hoặc tốt hơn là tách đường viết sang hàng đợi riêng, đọc từ cache không qua lock.
+`,
+  artifacts: [
+    {
+      name: 'jstack-rwlock-starve.txt',
+      lang: 'text',
+      content: `2026-12-10 14:35:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"catalog-writer-1" #51 daemon prio=5 os_prio=0 cpu=120.45ms elapsed=3600.50s tid=0x00007fb0a91e4000 nid=30241 waiting on condition  [0x00007fb03affc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for <0x00000007b3a01c88> (a java.util.concurrent.locks.ReentrantReadWriteLock$NonfairSync)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:221)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@21.0.4/AbstractQueuedSynchronizer.java:754)
+        at java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock.lock(java.base@21.0.4/ReentrantReadWriteLock.java:959)
+        at vn.pay.catalog.CatalogService.updatePrice(CatalogService.java:51)
+
+"catalog-reader-7" #52 daemon prio=5 os_prio=0 cpu=312.44ms elapsed=3600.50s tid=0x00007fb0a9372000 nid=30242 runnable  [0x00007fb0372fc000]
+   java.lang.Thread.State: RUNNABLE
+        at vn.pay.catalog.CatalogService.getProduct(CatalogService.java:41)
+
+... (hang chuc catalog-reader-N lay/nha read lock lien ket, moi it it ms mot luot)
+
+# Ghi chu on-call:
+#   Chi co 1 thread catalog-writer-1 WAITING cho write lock, khong thread nao GHI write lock (writer dang cho grant)
+#   Hang chuc reader catalog-reader-N o cac trang thai khac nhau, read lock duoc lay va nha lien ket (moi it it ms mot luot)
+#   Khong co deadlock, chi la write lock bi do i boi read storm`
+    },
+    {
+      name: 'catalog-writer-starve.log',
+      lang: 'text',
+      content: `2026-12-10 14:30:00.112  INFO 1 --- [catalog-writer-1] vn.pay.catalog.CatalogService : updatePrice start product=P-999 newPrice=125000
+2026-12-10 14:30:30.003  WARN 1 --- [catalog-writer-1] vn.pay.catalog.CatalogService : updatePrice waiting for write lock 30000ms
+2026-12-10 14:31:00.000  WARN 1 --- [catalog-reader-12] vn.pay.catalog.CatalogService : getProduct read lock acquired count=450/s`
+    }
+  ],
+  questions: [
+    'Tai sao writer catalog-writer-1 cho write lock vin vi nhien reader lien ket lay/nha read lock?',
+    'Phan biet ReentrantReadWriteLock non-fair (mac dinh) va fair mode trong truong hop nay.',
+    'Sua the nao (fair mode, StampedLock, tach duong viet/doc) va trade-off cua moi cach?'
+  ],
+  hints: [
+    'Non-fair mode: write lock dang cho khong chan read lock moi -> read storm lam write doi vin vi nhien.',
+    'Fair mode: write lock cho se chan reader moi, nhung throughput doc giam.',
+    'StampedLock ho tro optimistic read, khong chan writer nhieu nhu read lock storm.'
+  ],
+  answer: `**Tóm tắt:** {{ReentrantReadWriteLock}} mặc định **không công bằng** (non-fair): khi write lock đang chờ, các read lock mới đến vẫn được phép lấy read lock (vì read lock có thể chia sẻ). Điều này khiến write lock bị đói vĩnh viễn nếu luồng read liên tục. Writer {{catalog-writer-1}} chờ write lock hơn 30 giây, giá sản phẩm không cập nhật kịp, khách mua bằng giá cũ. Sửa: dùng {{ReentrantReadWriteLock(true)}} (fair mode) hoặc tách đường đọc/viết, dùng StampedLock, hoặc đẩy viết sang hàng đợi riêng.
+
+### Nguyên nhân gốc
+
+**ReentrantReadWriteLock là gì và hai chế độ:** Là khóa cho phép nhiều thread đọc song song nhưng chỉ một thread viết độc quyền. Có hai chế độ:
+- **Non-fair (mặc định):** Khi write lock được release, write lock có ưu tiên cao hơn read lock, nhưng các read lock đang chờ trong queue không bị chặn bởi write lock đang chờ. Nên nếu luôn có thread đọc mới đến và lấy read lock, write lock (đang chờ trong queue) có thể bị delay vô hạn.
+- **Fair ({{new ReentrantReadWriteLock(true)}}):** Thread được cấp lock theo thứ tự đến. Write lock chờ sẽ chặn các read lock mới, nhưng throughput đọc giảm do reader cũng phải xếp hàng.
+
+**Ở đây:** Flash sale tạo ra hàng trăm request đọc/giây. Mỗi reader lấy read lock, đọc xong nhả, reader mới lại lấy. Write lock (giá) đang chờ trong queue nhưng không bao giờ đủ điều kiện lấy vì luôn có reader khác cầm read lock. Chain: writeLock.lock() → WAITING (parking) trên AQS queue → không bao giờ được grant. Đây là **write starvation** do read lock storm, không phải deadlock.
+
+### Dẫn chứng
+
+- Jstack: {{catalog-writer-1}} {{WAITING (parking)}} tại {{ReentrantReadWriteLock$WriteLock.lock}} ← {{CatalogService.updatePrice(CatalogService.java:51)}}. Không thread nào đang giữ write lock (writer đang chờ grant).
+- Hàng chục reader thread {{catalog-reader-N}} lấy/nhả read lock liên tục (mỗi vài ms một lượt).
+- Log: dòng WARN ghi {{updatePrice waiting for write lock 30000ms}} — writer đã chờ 30 giây chưa lấy được lock.
+- Metric: write lock wait time tăng từ <1ms lên >30s, read lock acquire count cao (~500/s), write lock acquire count = 0 trong khoảng sự cố.
+- CPU 12%: thread chờ lock không tiêu CPU; không phải CPU bottleneck.
+
+### Cách sửa
+
+**Ngắn hạn (hotfix):**
+- Khởi tạo lock ở chế độ công bằng: {{new ReentrantReadWriteLock(true)}} — write lock chờ sẽ chặn reader mới, writer cuối cùng lấy được lock. Trade-off: throughput đọc giảm một chút do reader cũng phải xếp hàng.
+- Hoặc giới hạn thời gian giữ read lock, đọc nhanh, tránh xử lý nặng trong read lock.
+
+**Dài hạn (root cause fix):**
+1. **StampedLock** (Java 8+): hỗ trợ optimistic read, không chặn writer nhiều như read lock storm. Code phức tạp hơn nhưng hiệu năng tốt hơn cho read-mostly.
+2. **Tách đường đọc/viết:** Viết ghi vào hàng đợi (Kafka/queue), consumer xử lý viết tuần tự. Đọc từ cache (Caffeine/Redis) không qua lock.
+3. **CopyOnWriteArrayList / ConcurrentHashMap:** Nếu danh sách sản phẩm không quá lớn, dùng cấu trúc không cần lock rõ ràng.
+4. **Versioning / optimistic concurrency:** Đọc không lock, viết dùng CAS hoặc DB version, xử lý conflict khi xảy ra.
+
+| Cách | Writer đói? | Throughput đọc? | Phức tạp |
+|------|-------------|-----------------|----------|
+| ReentrantReadWriteLock non-fair (hiện tại) | Có (đói) | Cao | Thấp |
+| ReentrantReadWriteLock fair | Không | Trung bình | Thấp |
+| StampedLock optimistic read | Không | Cao nhất | Cao |
+| Hàng đợi viết + cache đọc | Không | Cao nhất | Cao (thêm hạ tầng) |
+
+### Phòng ngừa
+
+- Code review: Khi dùng {{ReentrantReadWriteLock}}, phải quyết định fair vs non-fair và ghi nhận lý do. Nếu có writer và read volume cao, cân nhắc fair mode hoặc StampedLock.
+- Monitoring: Metric {{read_lock_wait_time}}, {{write_lock_wait_time}}, {{write_lock_acquire_count}}. Alert khi write lock wait > 1s hoặc write acquire = 0 trong khi read acquire > 0.
+- Load test: Mô phỏng read-heavy burst đồng thời với write, đo thời gian writer chờ read lock.
+- Thay thế: Nếu chỉ cần đọc/viết cấu trúc dữ liệu, ưu tiên {{ConcurrentHashMap}}, {{CopyOnWriteArrayList}} thay vì tự quản lý lock.
+
+> Senior tip: ReadWriteLock non-fair là "thủ phạm âm thầm" trong hệ thống đọc nhiều viết ít: write lock có thể đói vĩnh viễn vì read lock liên tục được cấp. Luôn đo thời gian chờ của viết, không chỉ đọc. Nếu viết quan trọng (giá, tồn kho), hãy dùng fair mode hoặc tốt hơn là tách đường viết sang hàng đợi riêng, đọc từ cache không qua lock.
+`,
+  rubric: [
+    'Chỉ ra đúng: ReentrantReadWriteLock non-fair, write lock đói vì read liên tục được cấp, writer WAITING chờ write lock >30s, không deadlock.',
+    'Trích dẫn artifact: catalog-writer-1 WAITING tại ReentrantReadWriteLock$WriteLock.lock; hàng chục reader lấy/nhả read lock liên tục; log updatePrice waiting 30s; write acquire = 0, read acquire cao.',
+    'Giải thích cơ chế non-fair: write lock đang chờ không chặn read lock mới → read storm làm write đói vĩnh viễn; fair mode chặn reader mới khi write đang chờ.',
+    'Đề xuất sửa: fair mode (new ReentrantReadWriteLock(true)), StampedLock, hoặc hàng đợi viết + cache đọc; nêu trade-off bảng.',
+    'Phòng ngừa: code review quyết định fair/non-fair, metric write_lock_wait_time, load test read-heavy burst + write.'
+  ],
+  tags: ['readwritelock', 'write-starvation', 'read-storm', 'fair-mode', 'stampedlock', 'concurrency']
+},
+{
+  id: 'lab-thread-059',
+  category: 'thread',
+  title: 'Batch job treo mãi vì CountDownLatch chưa countDown khi task con lỗi',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Reconcile** (Java 21, Spring Boot 3.4) chạy đối soát cuối ngày. Job chia 5 000 giao dịch thành 50 partition, gửi 50 task đến ExecutorService cố định 10 thread. Mỗi task xử lý xong gọi {{countDown()}} trên một {{CountDownLatch(50)}}; luồng chính gọi {{await()}} chờ tất cả xong rồi xuất báo cáo.
+
+{{CountDownLatch}} là bộ đồng bộ hóa Java đóng vai trò "cổng": khởi tạo với số N, mỗi {{countDown()}} giảm bộ đếm 1, thread gọi {{await()}} treo cho tới khi bộ đếm về 0 thì mới được tiếp tục.
+
+**Triệu chứng:** Lúc **02:00 ngày 10/12/2026**, job bắt đầu; 49 partition hoàn thành, nhưng partition thứ 31 lỗi timeout khi gọi API đối soát. Task đó ném exception và kết thúc **không gọi countDown**. Luồng chính gọi {{await()}} và chờ mãi: job hiển thị "đang chạy" vĩnh viễn, không xuất báo cáo, không exception mới sau đó. CPU pod ~5%, heap ổn định, executor threads đều rảnh, không deadlock.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc 02:15, log ứng dụng, metric executor.`,
+  artifacts: [
+    {
+      name: 'jstack-batch-hang.txt',
+      lang: 'text',
+      content: `2026-12-10 02:15:00
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"main" #1 [4097] prio=5 os_prio=0 cpu=1880.11ms elapsed=212.40s tid=0x00007f58ac028000 nid=4097 waiting on condition  [0x00007f58b33fe000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x0000000714a0f010> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.4/LockSupport.java:221)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireSharedInterruptibly(AbstractQueuedSynchronizer.java:2153)
+        at java.util.concurrent.CountDownLatch.await(CountDownLatch.java:213)
+        at vn.pay.reconcile.BatchJob.run(BatchJob.java:44)
+
+"reconcile-pool-1" #41 [4112] prio=5 os_prio=0 cpu=312.44ms elapsed=205.10s tid=0x00007f58ac11a000 nid=4112 waiting on condition  [0x00007f5865bfd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.4/Native Method)
+        - parking to wait for  <0x0000000714a10028> (a java.util.concurrent.LinkedBlockingQueue)
+        at java.util.concurrent.LinkedBlockingQueue.take(LinkedBlockingQueue.java:443)
+        at java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1070)
+        at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+        at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+... (reconcile-pool-2 den reconcile-pool-10 cung WAITING tai LinkedBlockingQueue.take, khong task nao dang chay)
+
+# Ghi chu on-call:
+#   executor threads het tat ca task (activeTaskCount = 0) nhung main van WAITING o CountDownLatch.await
+#   bo dem con lai 1 (can 50, da countDown 49)`
+    },
+    {
+      name: 'batch-hang.log',
+      lang: 'text',
+      content: `2026-12-10 02:00:15.118  INFO 1 --- [reconcile-pool-7] vn.pay.reconcile.PartitionTask : partition=31 start 50 giao dich
+2026-12-10 02:00:45.200  WARN 1 --- [reconcile-pool-7] vn.pay.reconcile.PartitionTask : partition=31 loi API doi soat timeout 30000ms
+2026-12-10 02:00:45.205 ERROR 1 --- [reconcile-pool-7] vn.pay.reconcile.PartitionTask : partition=31 exception java.sql.SQLException: Connection timeout (task ket thuc, KHONG goi countDown)
+2026-12-10 02:01:00.000  WARN 1 --- [main] vn.pay.reconcile.BatchJob : job van dang cho CountDownLatch, bo dem con lai 1 (can 50, da countDown 49)
+2026-12-10 02:15:00.000  WARN 1 --- [main] vn.pay.reconcile.BatchJob : van chua xoa sau 15 phut, activeTaskCount=0`
+    }
+  ],
+  questions: [
+    'Tai sao main thread WAITING ma tai CountDownLatch.await trong khi executor threads deu rang va khong co exception moi?',
+    'Vay sao khong co deadlock nhung job van treo? Dieu kien nao cua CountDownLatch bi vi pham?',
+    'Ban sua the nao (countDown trong finally, await co timeout) va cach test tai hien loi?'
+  ],
+  hints: [
+    'Nhìn jstack: main thread WAITING tai CountDownLatch.await, executor threads WAITING tai LinkedBlockingQueue.take (da xu ly xong task, khong con task moi).',
+    'Task partition 31 nem exception va ket thuc truoc khi countDown -> bo dem dung o 49/50, await() khong bao gia tra ve.',
+    'CountDownLatch khong duoc reset; mot task quên countDown = cho vinh vien. Sua bang countDown() trong finally hoac await(timeout).'
+  ],
+  answer: `**Tóm tắt:** Job đối soát chia 50 partition; mỗi task phải gọi {{countDown()}} khi xong. Partition 31 lỗi API đối soát, ném exception và kết thúc **không gọi countDown**, nên bộ đếm CountDownLatch dừng vĩnh viễn ở 49. Luồng chính gọi {{await()}} và WAITING mãi vì điều kiện "bộ đếm = 0" không bao giờ thành. Đây **không phải deadlock** (không có thread nào giữ lock để chờ), chỉ là chờ điều kiện không bao giờ xảy ra. Sửa: gọi {{countDown()}} trong {{finally}} và dùng {{await()}} có timeout.
+
+### Nguyên nhân gốc
+
+**CountDownLatch là gì và vì sao cần:** Là bộ đồng bộ hóa Java như một "cổng kéo". Khởi tạo với số N (ở đây 50). Mọi thread gọi {{countDown()}} giảm bộ đếm 1; thread gọi {{await()}} sẽ treo ở trạng thái WAITING cho tới khi bộ đếm về 0, lúc đó tất cả thread chờ được đánh thức lại. Main thread dùng nó làm điểm hẹn (rendezvous): chờ 50 partition xử lý xong mới tổng hợp và xuất báo cáo.
+
+**Hoạt động thế nào, bước một:**
+
+1. Main tạo {{CountDownLatch(50)}} và submit 50 task PartitionTask lên executor (10 thread).
+2. Mỗi task chạy xử lý một partition, xong gọi {{latch.countDown()}}. Bộ đếm giảm dần 50 -> 49 -> ... -> 0.
+3. Khi bộ đếm = 0, JVM đánh thức main thread đang {{await()}}, main tiếp tục xuất báo cáo.
+
+**Lỗi tại sao xảy ra:** Partition 31 gọi API đối soát bị timeout 30 giây, task ném {{java.sql.SQLException}} và kết thúc bất thường. Do code **không có {{finally}}**, dòng {{latch.countDown()}} sau xử lý không bao giờ chạy cho task này. Bộ đếm dừng vĩnh viễn ở 49 (chỉ thiếu 1), main thread WAITING mãi tại {{CountDownLatch.await}}. Executor threads xử lý xong các task còn lại rồi về hàng đợi {{LinkedBlockingQueue.take}}, nên CPU thấp, không deadlock, không exception mới — chỉ chờ mãi.
+
+### Dẫn chứng
+
+- Jstack: main thread {{WAITING (parking)}} tại {{CountDownLatch.await(CountDownLatch.java:213)}} ← {{BatchJob.run(BatchJob.java:44)}}.
+- Executor threads {{reconcile-pool-1..10}} đều {{WAITING}} tại {{LinkedBlockingQueue.take}} — đã rảnh, không task nào đang chạy.
+- Log: partition=31 ném exception SQLException, sau đó **không có dòng countDown**; dòng log cuối ghi "bo dem con lai 1 (can 50, da countDown 49)".
+- Metric: activeTaskCount = 0 nhưng job chưa xong — xác nhận chờ latch chứ không phải chờ task.
+
+### Cách sửa
+
+**Sửa gốc: countDown() luôn chạy trong {{finally}}:**
+
+~~~java
+public void run() {
+    try {
+        processPartition();           // co the loi
+    } catch (Exception e) {
+        log.error("Partition loi", e); // ghi loi, khong bo qua im lat
+    } finally {
+        latch.countDown();            // LUON giam bo dem, neu task co loi hay khong
+    }
+}
+~~~
+
+Với cách này, ngay cả khi partition lỗi, bộ đếm vẫn giảm về 0 và main thread được đánh thức.
+
+**Bảo vệ thêm: await có timeout.** Không bao giờ dùng {{await()}} không timeout trên production:
+
+~~~java
+boolean ok = latch.await(30, TimeUnit.SECONDS);
+if (!ok) {
+    log.error("CountDownLatch het han, con {} task chua xong", latch.getCount());
+    // xoa bao cao tam thoi, alert duy tri
+}
+~~~
+
+**Cách thay thế hiện đại:** Dùng {{CompletableFuture.allOf(futures).join()}} hoặc {{ExecutorService.invokeAll()}} với timeout — tránh quản lý bộ đếm tay.
+
+### Phòng ngừa
+
+- Code review: mọi {{CountDownLatch.countDown()}} phải nằm trong {{finally}} (hoặc trong tất cả nhánh {{catch}}).
+- Không swallow exception im lẽm: bắt exception phải ghi log và vẫn gọi {{countDown()}}.
+- Giám sát: alert khi {{await()}} không trả về trong ngưỡng (ví dụ > 2 chu kỳ).
+- Test tái hiện: viết test gửi task ném exception, assert job không treo vĩnh viễn (dùng {{assertTimeoutPreemptively}}).
+
+> Senior tip: CountDownLatch là "cổng một chiều" — một task quên countDown làm cổng khóa vĩnh viễn, không tự mở lại. Luôn đặt countDown trong finally và đừng bao giờ await() không timeout trên luồng production. Nếu cần khởi động lạiCountdown, hãy dùng {{CyclicBarrier}} hoặc {{Phaser}} thay vì cố reset CountDownLatch (lớp này không có phương thức reset).`,
+  rubric: [
+    'Chỉ ra main WAITING tai CountDownLatch.await, executor threads deu rang, khong co deadlock (khong co vong cho lock).',
+    'Trich dan jstack (main o CountDownLatch.await) va log (partition 31 loi SQLException, bo dem dung 49/50, khong co dong countDown sau loi).',
+    'De xua: countDown() trong finally, await(co timeout), hoac CompletableFuture.allOf / invokeAll thay quan ly bo dem tay.',
+    'Phong ngua: code review countDown o finally, ghi log exception, giiam sat await khong tra ve, test tai hien task loi.'
+  ],
+  tags: ['countdownlatch', 'await', 'batch', 'exception-handling', 'finally', 'thread-starvation', 'jstack']
+},
+{
+  id: 'lab-thread-060',
+  category: 'thread',
+  title: 'Consumer cho mai hoac doc hang trong khi sai wait() - notify() (if thay vi while, notify thay vi notifyAll)',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Routing** (Java 17, Spring Boot 3.2) tự triển khai hàng đợi task nội bộ dùng {{wait()}} / {{notify()}} trên monitor của hàng đợi:
+
+~~~java
+public synchronized Task take() {
+    if (queue.isEmpty()) {        // BUG: phai dung while
+        wait();
+    }
+    return queue.remove();
+}
+
+public synchronized void put(Task t) {
+    queue.add(t);
+    notify();                     // BUG: phai dung notifyAll()
+}
+~~~
+
+{{wait()}} / {{notify()}} / {{notifyAll()}} là phương thức của {{Object}} dùng đồng bộ hóa luồng qua monitor: {{wait()}} treo luồng hien tai va nhả monitor; {{notify()}} đánh thức một luồng đang {{wait()}} trên monitor đó; {{notifyAll()}} đánh thức tất cả luồng đang chờ.
+
+**Triệu chứng:** Lúc cao điểm, có 3 consumer thread và 1 producer. Producer put 3 item rồi gọi {{notify()}} lần cuối **trước khi** bất kỳ consumer nào gọi {{wait()}} → tín hiệu bị mất (lost wakeup). Consumer sau đó gọi {{take()}}, thấy hàng rỗng, gọi {{wait()}} và chờ mãi dù hàng đợi vẫn còn item. Còn trường hợp khác: consumer thức dậy do "spurious wakeup" (thức dậy mà không có {{notify()}}) trong khi hàng vẫn rỗng → {{queue.remove()}} ném {{NoSuchElementException}}. Kết quả: p99 API treo, một số task không bao giờ được xử lý, có exception lẻ tẻ.
+
+**Dữ liệu thu thập:** {{jcmd 1 Thread.print}} lúc sự cảnh, log ứng dụng.`,
+  artifacts: [
+    {
+      name: 'jstack-wait-notify.txt',
+      lang: 'text',
+      content: `2026-12-10 11:00:00
+Full thread dump OpenJDK 64-Bit Server VM (17.0.11+9-LTS-166 mixed mode, sharing):
+
+"consumer-1" #51 [5021] daemon prio=5 os_prio=0 cpu=2211.30ms elapsed=95101.92s tid=0x00007fb0a91e4000 nid=5021 waiting on condition  [0x00007fb03affd000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@17.0.11/Native Method)
+        at java.lang.Object.wait(java.base@17.0.11/Object.java:366)
+        at vn.pay.routing.TaskQueue.take(TaskQueue.java:22)
+
+"consumer-2" #52 [5022] daemon prio=5 os_prio=0 cpu=1987.04ms elapsed=95101.80s tid=0x00007fb0a9372000 nid=5022 waiting on condition  [0x00007fb0372fc000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@17.0.11/Native Method)
+        at java.lang.Object.wait(java.base@17.0.11/Object.java:366)
+        at vn.pay.routing.TaskQueue.take(TaskQueue.java:22)
+
+"producer-1" #53 [5023] daemon prio=5 os_prio=0 cpu=120.40ms elapsed=95100.10s tid=0x00007fb0a94a4000 nid=5023 runnable  [0x00007fb03bffc000]
+   java.lang.Thread.State: RUNNABLE
+        at vn.pay.routing.Producer.run(Producer.java:30)
+
+# Ghi chu on-call:
+#   3 consumer thread deu WAITING o Object.wait (TaskQueue.take hang 22)
+#   log co NoSuchElementException o TaskQueue.take (remove khoi hang rong) va item con lai nhung consumer dang wait`
+    },
+    {
+      name: 'routing-waitnotify.log',
+      lang: 'text',
+      content: `2026-12-10 10:58:00.112  INFO 1 --- [producer-1] vn.pay.routing.Producer : put task=T-1001
+2026-12-10 10:58:00.115  INFO 1 --- [producer-1] vn.pay.routing.Producer : put task=T-1002
+2026-12-10 10:58:00.118  INFO 1 --- [producer-1] vn.pay.routing.Producer : put task=T-1003 va goi notify()
+2026-12-10 10:58:01.003  WARN 1 --- [consumer-1] vn.pay.routing.TaskQueue : NoSuchElementException at TaskQueue.take (hang rong, remove that bai)
+2026-12-10 10:58:05.000  WARN 1 --- [consumer-2] vn.pay.routing.TaskQueue : con lai 1 task trong hang nhung consumer-2 dang wait o TaskQueue.take`
+    }
+  ],
+  questions: [
+    'Tai sao consumer cho ma tai Object.wait nhung hang/doi con item? Va tai sao take() lai nem NoSuchElementException tren hang rong?',
+    'Phan biet wait() o if va while; notify() va notifyAll(); spurious wakeup la gi?',
+    'Sua the nao va tai sao khong nen tu trien khai wait()/notify()?'
+  ],
+  hints: [
+    'wait() phai nam trong while (queue.isEmpty()) de kiem tra lai dieu kien sau khi thuc day.',
+    'notify() chi thuc day mot luong; notifyAll() thuc day tat ca consumer, moi luong kiem tra lai dieu kien trong while.',
+    'Spurious wakeup: luong thuc day ma khong co notify() — phai kiem tra lai dieu kien, khong duoc tuong tu thuc day la du lieu da sang.'
+  ],
+  answer: `**Tóm tắt:** Hàng đợi tự triển khai có hai lỗi cùng lúc: (1) {{wait()}} nằm trong {{if}} thay vì {{while}} → consumer thức dậy do "spurious wakeup" khi hàng vẫn rỗng, {{queue.remove()}} ném {{NoSuchElementException}}; (2) {{notify()}} thay vì {{notifyAll()}} → chỉ đánh thức một consumer, và trường hợp producer gọi {{notify()}} trước khi consumer gọi {{wait()}} thì tín hiệu bị mất (lost wakeup), consumer chờ mãi dù hàng còn item. Sửa: dùng {{while (queue.isEmpty()) wait()}} và {{notifyAll()}}, hoặc tốt hơn là dùng {{ArrayBlockingQueue}} đã xử lý đúng.
+
+### Nguyên stammen gốc
+
+**wait()/notify()/notifyAll() là gì và vì sao cần:** Là phương thức của {{Object}} để các luồng trao đổi tín hiệu qua "monitor" (ổ khóa gắn với mỗi object). {{wait()}} treo luồng hiện tại, nhả monitor, và đợi tín hiệu; {{notify()}} đánh thức **một** luồng đang chờ trên monitor đó; {{notifyAll()}} đánh thức **tất cả** luồng đang chờ. Ví dụ đời thường: phòng họp có một chiếc chìa khóa (monitor). {{wait()}} = bạn rời phòng, để chìa khóa ở bàn, ngồi chờ ngoài hành lang. {{notify()}} = chỉ gọi một người ngoài hành lang vào lấy chìa khóa. {{notifyAll()}} = gọi mọi người vào, mỗi người kiểm tra xem còn chìa khóa hay không.
+
+**Lỗi 1: wait() trong if (spurious wakeup).** Luồng consumer gọi {{take()}}, thấy {{queue.isEmpty()}} là true, gọi {{wait()}}. Sau đó consumer thức dậy mà **không** có producer nào gọi {{notify()}} — gọi là "spurious wakeup" (thức dậy giả), do JVM hoặc hệ điều hành có thể đánh thức luồng bất cứ lúc nào. Nếu code dùng {{if}}, consumer bỏ qua kiểm tra, tiếp tục chạy {{queue.remove()}} trên hàng rỗng → ném {{NoSuchElementException}}. Phải dùng {{while (queue.isEmpty()) wait()}} để mỗi lần thức dậy kiểm tra lại điều kiện.
+
+**Lỗi 2: notify() thay vì notifyAll() (lost wakeup).** {{notify()}} chỉ đánh thức một luồng ngẫu nhiên đang chờ. Trường hợp điển hình: producer put item và gọi {{notify()}} lúc **chưa có consumer nào gọi {{wait()}}** → tín hiệu bị mất hoàn toàn. Consumer sau đó gọi {{take()}}, thấy rỗng, gọi {{wait()}} và chờ mãi, dù hàng đợi vẫn có item. Nếu dùng {{notifyAll()}}, tất cả consumer thức dậy, mỗi kiểm tra lại trong {{while}}, thread nào thấy hàng không rỗng sẽ lấy item.
+
+**Ví dụ cụ thể:** Producer put T-1001, T-1002, T-1003 rồi notify() khi chưa có consumer wait → 3 tín hiệu bị mất thành 1 (hoặc 0). Consumer-1 và consumer-2 sau đó đều wait() → chỉ một được thức, kia chờ mãi.
+
+### Dẫn chứng
+
+- Jstack: consumer-1 và consumer-2 đều {{WAITING (parking)}} tại {{Object.wait(Object.java:366)}} ← {{TaskQueue.take(TaskQueue.java:22)}}.
+- Log: dòng {{NoSuchElementException at TaskQueue.take}} (xóa từ hàng rỗng) và dòng "con lai 1 task trong hang nhung consumer-2 dang wait" — hàng còn item nhưng consumer chờ.
+- Producer-1 đã chạy xong (RUNNABLE hoặc kết thúc), không còn gọi notify → không ai đánh thức consumer-2.
+
+### Cách sửa
+
+**Sửa code tự triển khai:**
+
+~~~java
+public synchronized Task take() {
+    while (queue.isEmpty()) {        // while, khong if
+        wait();
+    }
+    return queue.remove();
+}
+
+public synchronized void put(Task t) {
+    queue.add(t);
+    notifyAll();                     // thuc day tat ca consumer
+}
+~~~
+
+**Cách tốt hơn (khuyên dùng):** Không tự triển khai wait()/notify(). Dùng cấu trúc sẵn có của {{java.util.concurrent}}:
+- {{ArrayBlockingQueue}}: {{put()}} chặn khi đầy, {{take()}} chặn khi rỗng, đã xử lý đúng wait/notify bên trong.
+- {{ConcurrentLinkedQueue}}: không chặn, dùng khi không cần chờ.
+
+~~~java
+private final BlockingQueue<Task> queue = new ArrayBlockingQueue<>(1000);
+
+public void put(Task t) throws InterruptedException {
+    queue.put(t);
+}
+
+public Task take() throws InterruptedException {
+    return queue.take();
+}
+~~~
+
+### Phòng ngừa
+
+- Code review: cấm viết wait()/notify() tay trên hot path; nếu bắt buộc, wait() phải trong {{while}} và dùng {{notifyAll()}} (không phải {{notify()}}).
+- Ưu tiên {{java.util.concurrent}} (BlockingQueue, ConcurrentLinkedQueue, Semaphore, CountDownLatch) đã được kiểm định.
+- Test tải cao: giả lập nhiều consumer và producer cùng lúc để bịt lỗi lost wakeup và spurious wakeup.
+- Giám sát: số thread WAITING tại Object.wait bất thường là dấu hiệu hàng đợi tự triển khai bị lỗi.
+
+> Senior tip: wait()/notify() là công cụ thấp cấp và rất dễ sai (spurious wakeup, lost wakeup, quên kiểm tra điều kiện, notify sai luông). Quy tắc vàng: **không bao giờ tự viết wait()/notify() trên code nghiệp vụ** — dùng {{java.util.concurrent}}. Nếu phỏng vấn hỏi "sai lầm phổ biến nhất với wait()/notify()", hãy trả lời: dùng {{if}} thay vì {{while}} quanh {{wait()}}, và dùng {{notify()}} thay vì {{notifyAll()}} khiến một luồng có thể chờ mãi.`,
+  rubric: [
+    'Chỉ ra hai loi: wait() o if (spurious wakeup, remove hang rong -> NoSuchElementException) va notify() thay vi notifyAll() (lost wakeup, consumer cho ma hang con item).',
+    'Trich dan jstack (consumer WAITING o Object.wait tai TaskQueue.take) va log (NoSuchElementException, con lai task nhung consumer dang wait).',
+    'Giai explain wait()/notify()/notifyAll() qua monitor, spurious wakeup, tai sao while + notifyAll chuan.',
+    'De xua: while (queue.isEmpty()) wait(), notifyAll(), hoac dung ArrayBlockingQueue/ConcurrentLinkedQueue thay tu trien khai.'
+  ],
+  tags: ['wait-notify', 'notifyall', 'spurious-wakeup', 'monitor', 'concurrency', 'jstack', 'blockingqueue']
 }
 );
