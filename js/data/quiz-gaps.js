@@ -7060,6 +7060,244 @@ Provide reactive object giữ reactivity.
 - không thay thế store hoàn toàn.
 
 > Senior tip: provide reactive object + method.`
+},
+
+// ===================== remote =====================
+{
+  id: 'qz-remote-001',
+  topic: 'remote', level: 'senior',
+  q: `Bạn ở Việt Nam (UTC+7). Lúc 9:00 sáng bạn phát hiện yêu cầu trong ticket mơ hồ: chức năng gửi email nhắc khi tài khoản bị khóa, nhưng không rõ khóa do quản trị viên (admin) khóa hay khóa sau nhiều lần nhập sai mật khẩu. Người có quyền quyết định ở Mỹ mới vào ca sau khoảng 14 giờ nữa. Cách xử lý nào hợp lý nhất?`,
+  options: [
+    'Đoán một cách hiểu, code xong gửi đi; sai thì sửa sau khi có phản hồi',
+    'Viết câu hỏi trong ticket kèm hai cách hiểu, cách hiểu bạn tạm chọn, phần việc làm tiếp được ngay và hạn tự chốt giả định nếu chưa có trả lời; chỉ phần bị ảnh hưởng bởi câu hỏi mới tạm dừng',
+    'Dừng toàn bộ ticket, báo bị chặn và chờ trả lời rồi mới làm tiếp',
+    'Nhắn một câu rất ngắn qua chat cá nhân rồi chờ, không ghi bối cảnh vào ticket'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: hỏi bằng văn bản trong ticket, nêu giả định tạm thời, và chỉ dừng phần bị ảnh hưởng.**
+
+### Vì sao đúng
+**Async** là giao tiếp bất đồng bộ: hai bên không cần cùng online, mỗi tin nhắn phải tự chứa đủ bối cảnh để người đọc sau 14 giờ hiểu và trả lời ngay. Cách làm đúng gồm bốn phần: (1) nêu hai cách hiểu cụ thể, (2) ghi cách hiểu bạn tạm chọn và vì sao, (3) tiếp tục phần không phụ thuộc câu trả lời, ví dụ gửi email và ghi log, (4) đặt hạn rõ ràng, chẳng hạn nếu tới 9:00 sáng mai chưa trả lời thì mặc định theo cách hiểu đã ghi. Đồng nghiệp chỉ cần đọc 2 phút và bấm xác nhận hoặc sửa một dòng, không phải hỏi ngược lại.
+
+Ví dụ đời thường: giống gửi thư có ghi sẵn phương án mặc định và ngày tự áp dụng, thay vì chờ người nhận rồi mới bắt đầu làm.
+
+### Vì sao các phương án khác sai
+- **Đoán rồi code xong**: nếu đoán sai phía khóa tài khoản, bạn tốn một vòng sửa đúng vào lúc lệch múi giờ — chờ thêm khoảng 14 giờ nữa — và code sai có thể đã được người khác dùng làm nền.
+- **Dừng toàn bộ ticket**: phần gửi email, ghi log, cấu hình không hề phụ thuộc câu hỏi. Dừng tất cả lãng phí cả ngày làm việc của bạn.
+- **Chat ngắn không bối cảnh**: tin nhắn trôi trong hàng trăm tin chat, thiếu đường dẫn ticket và hai cách hiểu; người quyết định phải hỏi lại, thêm một đêm chờ nữa.
+
+> Senior tip: nguyên tắc là không để cả ngày làm việc của mình phụ thuộc vào một câu hỏi chỉ chặn một phần nhỏ. Tách phần bị chặn ra, làm phần còn lại, và biến câu hỏi thành lựa chọn đúng/sai để người trả lời chỉ cần một cú bấm.`
+},
+{
+  id: 'qz-remote-002',
+  topic: 'remote', level: 'mid',
+  multi: true,
+  q: `Bạn ước lượng một tính năng xong sau 3 ngày. Chiều ngày thứ nhất bạn phát hiện cổng xác thực của đối tác không kết nối được trong môi trường thử (sandbox: môi trường giả lập an toàn để thử, chưa phải hệ thống thật) và cách đăng nhập khác tài liệu đã đọc. Những hành động nào đúng trong tình huống này? (Chọn 2)`,
+  options: [
+    'Chờ đến hết ngày thứ ba rồi mới báo trễ, vì lỗi có thể tự hết và báo sớm sẽ làm mất uy tín',
+    'Báo ngay trong ngày thứ nhất: cập nhật ticket thêm bằng chứng (thời điểm lỗi, thông báo lỗi, việc đã thử) và nói rõ phần nào bị chặn',
+    'Trong buổi cập nhật tiến độ nói tính năng đã xong 80 phần trăm để quản lý yên tâm',
+    'Đưa khoảng ước lượng mới, ví dụ 2 đến 4 ngày, kèm phương án dự phòng như dùng bản giả lập (mock: chương trình giả thay thế hệ thống thật để thử tạm) và phương án cắt phạm vi',
+    'Âm thầm làm thêm mỗi tối để bù lại mà không báo ai, hy vọng tự đuổi kịp tiến độ'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: báo sớm kèm bằng chứng, và đưa khoảng ước lượng mới kèm phương án xử lý.**
+
+### Vì sao đúng
+Ước lượng là dự đoán có sai số, không phải lời hứa cứng. Giá trị của việc báo sớm là quản lý còn thời gian đổi thứ tự ưu tiên, xin hỗ trợ phía đối tác, hoặc cắt phạm vi. Báo ngay ngày thứ nhất kèm bằng chứng — lỗi kết nối lúc 15:40, thông báo lỗi cụ thể, đã thử đổi mạng và đổi khóa xác thực — biến thành một đầu việc xử lý được. Khoảng 2 đến 4 ngày trung thực hơn một con số tròn, vì nguyên nhân chưa rõ thì không ai đáng tin ở một số duy nhất; phương án dự phòng cho quản lý có lựa chọn ngay.
+
+### Vì sao các phương án khác sai
+- **Chờ hết ngày thứ ba**: khi đó quản lý mất cả cơ hội thương lượng với đối tác và sắp xếp việc khác; trễ hai ngày báo trước khác hẳn trễ báo đúng ngày phải giao.
+- **Nói xong 80 phần trăm**: phần trăm hoàn thành cảm tính không đo được; 80 phần trăm code đầu có thể dễ hơn 20 phần trăm còn lại gồm tích hợp và sửa lỗi.
+- **Âm thầm làm thêm**: che mất vấn đề hệ thống, làm bạn kiệt sức, và nếu vẫn trễ thì quản lý càng bất ngờ vì chưa bao giờ thấy tín hiệu cảnh báo.
+
+> Senior tip: quy tắc thực hành là báo rủi ro khi mới tiêu tốn khoảng một phần ba thời gian ước lượng, không phải khi trễ hạn đã chắc chắn. Tin xấu báo sớm kèm bằng chứng được đánh giá là chuyên nghiệp; tin xấu báo muộn bị tính là che giấu.`
+},
+{
+  id: 'qz-remote-003',
+  topic: 'remote', level: 'mid',
+  q: `Design doc (tài liệu thiết kế) cho tính năng thông báo realtime của bạn chỉ viết một câu: "Quyết định: dùng Kafka để gửi thông báo". Reviewer ở nước ngoài từ chối duyệt. Nội dung nào quan trọng nhất còn thiếu?`,
+  options: [
+    'Ảnh chụp màn hình giao diện và logo của công ty để tài liệu nhìn chuyên nghiệp',
+    'Danh sách toàn bộ thư viện Java có thể dùng kèm đường dẫn tài liệu của từng thư viện',
+    'Bối cảnh và vấn đề đo được, mục tiêu và phần không làm (non-goals), các phương án đã cân nhắc kèm đánh đổi, quyết định cần chốt và ai là người chốt',
+    'Vài trang lịch sử phát triển của công ty và giới thiệu thành viên nhóm'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: bối cảnh, mục tiêu và không mục tiêu, phương án kèm đánh đổi, quyết định và người chốt.**
+
+### Vì sao đúng
+Design doc, hay mở rộng thành **RFC** (Request for Comments: đề xuất gửi cả nhóm xin ý kiến trước khi làm), tồn tại để một nhóm lệch múi giờ ra quyết định mà không cần họp. Một câu kết luận không cho reviewer kiểm chứng được gì. Cần có: vấn đề đo được, ví dụ người dùng nhận thông báo trễ trung bình 8 phút trong giờ cao điểm; mục tiêu, ví dụ trễ dưới 2 giây ở tải hiện tại; không mục tiêu, ví dụ đợt này không làm thông báo ngoại tuyến; các phương án đã cân nhắc, ví dụ gửi trực tiếp từ máy chủ ứng dụng đơn giản nhưng dễ nghẽn, đối chiếu với hàng đợi tin nhắn (Kafka: hệ thống lưu và chuyển tin nhắn giữa các dịch vụ) chắc chắn hơn nhưng thêm vận hành; cuối cùng ghi rõ quyết định cần chốt là gì và ai chốt.
+
+### Vì sao các phương án khác sai
+- **Ảnh giao diện và logo**: làm đẹp tài liệu nhưng không giúp ai đánh giá tính đúng của quyết định.
+- **Liệt kê mọi thư viện**: đó là việc tra cứu cá nhân; reviewer cần biết vì sao phương án này thắng phương án kia, không cần danh mục.
+- **Lịch sử công ty**: không liên quan đến lựa chọn kỹ thuật và làm người đọc lệch múi giờ phải đọc dài vô ích.
+
+> Senior tip: một design doc tốt cho phép người mới vào nhóm đọc trong 10 phút là hiểu vì sao chọn cách này, và sau này khi phương án thay đổi người ta tra lại được đánh đổi năm xưa thay vì tranh luận lại từ đầu.`
+},
+{
+  id: 'qz-remote-004',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Chiều thứ sáu bạn viết báo cáo tuần gửi quản lý ở Mỹ. Những phần nào nên có trong báo cáo để quản lý nắm được tình hình mà không cần họp thêm? (Chọn 3)`,
+  options: [
+    'Việc đã xong kèm bằng chứng kiểm chứng được: liên kết bản đề xuất gộp code (pull request: đề xuất đưa code vào kho chung để được duyệt), liên kết demo, số bài kiểm tra đạt',
+    'Một câu chung chung rằng tuần này đã làm việc chăm chỉ và tiến độ đạt 90 phần trăm',
+    'Rủi ro và việc bị chặn: việc gì bị chặn, chờ ai, từ ngày nào, cần gì để gỡ và hạn xử lý đề xuất',
+    'Chép nguyên văn toàn bộ đoạn code đã sửa trong tuần vào báo cáo',
+    'Kế hoạch tuần tới gồm các việc ưu tiên theo thứ tự và điểm cần quản lý xác nhận'
+  ],
+  answer: [0, 2, 4],
+  explain: `**Đáp án đúng: việc xong có bằng chứng, rủi ro/bị chặn cụ thể, kế hoạch tuần tới kèm điểm cần xác nhận.**
+
+### Vì sao đúng
+Quản lý lệch múi giờ đọc báo cáo vào sáng thứ hai của họ và phải ra quyết định ngay. Ba phần trên trả lời đúng ba câu hỏi: đã xong thật không (liên kết pull request, demo chạy được, ví dụ 42 trên 42 bài kiểm tra đạt), có gì đang kẹt và cần ai gỡ (ví dụ chờ quyền truy cập kho dữ liệu từ thứ tư, cần quản lý nhắc nhóm hạ tầng trước thứ ba), tuần tới làm gì và cần quyết định gì từ quản lý. Mỗi mục ngắn, có liên kết, ai muốn kiểm chứng bấm vào là thấy.
+
+### Vì sao các phương án khác sai
+- **Câu chung chung và 90 phần trăm**: không kiểm chứng được, không cho quản lý hành động; phần trăm tự khai cũng hay bị thổi phồng vô tình.
+- **Chép toàn bộ code**: báo cáo thành bãi rác chữ; quản lý không đọc code qua báo cáo tuần, thứ họ cần là kết quả và rủi ro. Code nằm ở pull request kèm bình luận xem xét.
+
+> Senior tip: viết báo cáo tuần như viết cho người sẽ đọc nó lúc 7 giờ sáng sau cuối tuần và có 5 phút; tin nào cần họ hành động thì đặt lên trên cùng kèm hạn, đừng chôn ở cuối danh sách việc đã xong.`
+},
+{
+  id: 'qz-remote-005',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm của bạn gồm người ở Việt Nam (UTC+7) và bờ Tây nước Mỹ (UTC-7 khi có giờ tiết kiệm ánh sáng ban ngày). Cuộc họp cố định diễn ra lúc 21:00 giờ Việt Nam thứ ba hằng tuần; chỉ riêng bạn phải thức tối để họp, sau vài tháng bạn bắt đầu kiệt sức. Cách sắp xếp nào hợp lý nhất?`,
+  options: [
+    'Giữ nguyên lịch, vì mọi người đều phải có lúc bất tiện và bạn sẽ quen dần',
+    'Chuyển họp sang 9:00 giờ Việt Nam, để phía Mỹ họp lúc 19:00 tối hôm trước theo giờ của họ',
+    'Bỏ họp hoàn toàn, chỉ trao đổi qua tin nhắn ngắn khi cần',
+    'Thống nhất cửa sổ giờ trùng (overlap) 20:00 đến 23:00 giờ Việt Nam tức 6:00 đến 9:00 sáng bờ Tây, xoay phiên họp tránh một người luôn chịu bất tiện, mặc định trao đổi bất đồng bộ và ghi biên bản cho người vắng'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: chốt cửa sổ giờ trùng, xoay phiên bất tiện, và mặc định làm việc bất đồng bộ kèm biên bản.**
+
+### Vì sao đúng
+**Overlap** là khoảng giờ trùng mà hai bên thỏa thuận còn online để họp được, thường nằm ở rìa giờ làm việc chứ không nhất thiết cả hai đều đang trong giờ làm chính thức. Giờ Việt Nam hơn bờ Tây nước Mỹ 14 giờ khi Mỹ dùng UTC-7: 20:00 Việt Nam trừ 14 bằng 6:00 sáng bờ Tây, đến 23:00 Việt Nam là 9:00 sáng bờ Tây — tức rất sớm, sát trước giờ làm chính thức của họ và giờ tối chấp nhận được của bạn nếu chỉ thỉnh thoảng. Cuộc họp nhạy cảm không phải tuần nào cũng cần họp trực tiếp: việc thường xử lý bất đồng bộ, họp chỉ để tranh luận và quyết định, khi họp thì xoay người chịu buổi sớm và buổi tối, có biên bản để người vắng đọc và phản hồi sau. Lưu ý mùa đông Mỹ chuyển sang UTC-8, chênh tăng lên 15 giờ, cửa sổ dịch đi 1 giờ, cần thỏa thuận trước để không vỡ lịch.
+
+### Vì sao các phương án khác sai
+- **Giữ nguyên và chịu quen**: một phía chịu bất tiện vô thời hạn là công thức bỏ việc; họp tối hằng tuần còn ảnh hưởng sức khỏe và gia đình.
+- **Đẩy bất tiện sang phía kia 19:00 tối**: chỉ đổi người kiệt sức chứ không giải quyết gốc rễ; 19:00 cũng ngoài giờ làm của họ.
+- **Bỏ họp chỉ nhắn ngắn**: mất kênh xử lý tranh luận và xây quan hệ; các quyết định khó qua lại bằng tin nhắn ngắn dễ hiểu lầm mà không chốt được.
+
+> Senior tip: tính giờ trùng phải tính cả giờ tiết kiệm ánh sáng ban ngày của phía đối diện; nhiều nhóm vỡ lịch chỉ vì quên mốc chuyển mùa thu và mùa xuân ở Mỹ và châu Âu.`
+},
+{
+  id: 'qz-remote-006',
+  topic: 'remote', level: 'lead',
+  q: `Bạn nhận ca on-call (trực xử lý sự cố ngoài giờ làm việc) từ đồng nghiệp ở châu Âu. Một sự cố vẫn đang điều tra dở: API thanh toán có khoảng 5 phần trăm yêu cầu hết thời gian chờ (timeout: quá thời gian cho phép mà chưa có kết quả). Bàn giao nào là đúng chuẩn?`,
+  options: [
+    'Bàn giao bằng văn bản ngay trong kênh sự cố: dòng thời gian, triệu chứng đo được, đã thử gì và kết quả, giả thuyết còn lại, liên kết bảng giám sát và nhật ký, mốc kiểm tra tiếp theo và người đang giữ đầu mối',
+    'Nhắn một câu rằng đang có sự cố, xem trong kênh trao đổi là biết, rồi bàn giao qua loa bằng lời nói',
+    'Vào ca là khởi động lại toàn bộ các máy chủ của dịch vụ thanh toán cho chắc chắn, khỏi cần đọc bàn giao',
+    'Tắt các cảnh báo đang bắn để kênh yên tĩnh, chờ giờ làm việc hôm sau xem tiếp'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: bàn giao bằng văn bản đầy đủ trong kênh sự cố, để ca sau tiếp nối mà không lặp lại việc đã làm.**
+
+### Vì sao đúng
+Mô hình **follow-the-sun** (làm theo mặt trời: khi một khu vực hết giờ làm thì khu vực có mặt trời lên tiếp quản) chỉ hiệu quả nếu ngữ cảnh đi kèm. Bàn giao đạt chuẩn gồm: sự cố bắt đầu lúc nào và tỷ lệ lỗi đo được thay đổi ra sao, ví dụ 17:05 tỷ lệ hết thời gian chờ tăng từ 0,2 lên 5 phần trăm; đã thử gì và kết quả, ví dụ đã tăng số kết nối cơ sở dữ liệu không cải thiện, nên ca sau không thử lại; giả thuyết còn lại, ví dụ cổng thanh toán đối tác chậm; liên kết bảng giám sát (dashboard: màn hình hiển thị số liệu thời gian thực), nhật ký lỗi và mốc kiểm tra tiếp theo kèm người giữ đầu mối để liên lạc. Viết trong kênh sự cố thay vì tin nhắn riêng giúp tra cứu lại sau này khi viết báo cáo sau sự cố (postmortem: bản phân tích nguyên nhân và bài học sau sự cố).
+
+### Vì sao các phương án khác sai
+- **Nhắn qua loa**: ca sau mất thời gian tìm lại từ đầu, lặp các thử nghiệm đã thất bại đúng lúc sự cố cần xử lý nhanh.
+- **Khởi động lại toàn bộ**: hành động mù quáng có thể làm mất nhật ký trong bộ nhớ, ngắt các giao dịch đang dở và che mất nguyên nhân; khi nhiều người cùng làm vậy còn gây bão lỗi mới.
+- **Tắt cảnh báo**: tự mù trước sự cố đang xảy ra; người dùng vẫn bị lỗi còn nhóm thì tưởng mọi việc yên ổn.
+
+> Senior tip: chất lượng bàn giao ca trực đo bằng việc ca sau có bắt đầu xử lý được trong 5 phút đầu tiên hay không; nếu phải hỏi lại mọi thứ thì bàn giao đó coi như chưa xảy ra.`
+},
+{
+  id: 'qz-remote-007',
+  topic: 'remote', level: 'mid',
+  q: `Một khách hàng mới nhắn: hãy sửa lỗi API chậm, chưa rõ nguyên nhân, khoán trọn gói 500 đô la, xong mới trả tiền. Bạn nên trả lời và đề xuất thế nào?`,
+  options: [
+    'Nhận khoán trọn gói ngay, vì số tiền cố định thì phía mình không còn rủi ro gì',
+    'Từ chối mọi công việc không khoán trọn gói để khỏi phiền phức về sau',
+    'Đề xuất giai đoạn điều tra ngắn tính tiền theo giờ có trần chi phí, ví dụ tối đa 6 giờ, kèm báo cáo nguyên nhân ngắn rồi mới báo giá trọn gói phần sửa lỗi',
+    'Điều tra miễn phí một tuần trước để chứng minh năng lực, rồi khách sẽ tự thương lượng tiếp'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: bán một đợt điều tra ngắn theo giờ có trần, có báo cáo nguyên nhân, rồi mới báo giá trọn gói phần sửa.**
+
+### Vì sao đúng
+Chưa rõ nguyên nhân thì chưa ai biết việc sửa lớn hay nhỏ: có thể chỉ cần thêm một chỉ mục cơ sở dữ liệu mất một giờ, cũng có thể phải viết lại truy vấn và sửa cấu trúc dữ liệu mất hai tuần. Nhận trọn gói 500 đô la lúc này là tự ôm toàn bộ rủi ro không biết. Đợt điều tra có giới hạn (thường gọi là **spike**: một đợt thử có thời hạn cố định để làm rõ điều chưa biết) tính theo giờ với trần 6 giờ giúp cả hai bên an toàn: khách trả tối đa một khoản nhỏ có giới hạn, bạn có báo cáo nguyên nhân kèm ước lượng sửa trước khi chốt giá trọn gói. Đây là cách dùng đúng điểm mạnh của từng loại hợp đồng: theo giờ cho phần không rõ phạm vi, trọn gói cho phần đã rõ.
+
+### Vì sao các phương án khác sai
+- **Nhận trọn gói mù**: rủi ro nằm hết ở bạn; rơi vào trường hợp sửa hai tuần thì lỗ nặng, và áp lực giá khiến bạn dễ cắt xén chất lượng để kịp giao.
+- **Từ chối mọi việc không trọn gói**: tự loại mình khỏi các việc điều tra, cứu hộ vốn là nguồn khách tốt nhất của freelancer.
+- **Điều tra miễn phí một tuần**: tặng công sức chưa có cam kết nào, khách có thể lấy báo cáo miễn phí rồi đưa người khác làm; năng lực được chứng minh bằng báo cáo ngắn có trả phí, không phải bằng tuần làm không công.
+
+> Senior tip: câu mở đầu đàm phán hay dùng là nêu trần chi phí điều tra cùng phần việc bàn giao nếu khách không đi tiếp; con số trần cụ thể khiến khách yên tâm hơn lời hứa miệng không giới hạn.`
+},
+{
+  id: 'qz-remote-008',
+  topic: 'remote', level: 'lead',
+  q: `Một RFC (đề xuất xin ý kiến) chọn cơ sở dữ liệu đã có 18 bình luận tranh luận qua lại hơn một tuần mà chưa chốt, các bên ở nhiều múi giờ nên không ai trả lời kịp thời. Cách xử lý nào tháo được tắc nghẽn?`,
+  options: [
+    'Kéo dài thảo luận tới khi mọi người đồng thuận tuyệt đối mới thôi',
+    'Tự chọn phương án mình thích rồi khóa bình luận để việc được chốt nhanh',
+    'Tóm tắt các phương án và phản đối còn lại ở đầu RFC, chỉ định một người chịu trách nhiệm quyết định, đặt hạn chốt; sau hạn, nếu không còn phản đối ở mức chặn việc mới, chốt theo đề xuất và ghi lại quyết định kèm lý do',
+    'Mở cuộc họp lúc 2 giờ sáng giờ Việt Nam để ép mọi người chốt ngay trong đêm'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: tóm tắt điểm còn tranh luận, chỉ định người quyết định, đặt hạn chốt và ghi nhật ký quyết định.**
+
+### Vì sao đúng
+Người chịu trách nhiệm quyết định, thường gọi là **DRI** (directly responsible individual: một người cụ thể chịu trách nhiệm cá nhân cho quyết định), không có nghĩa là độc đoán; nghĩa là có một cái tên nhận phần việc tổng hợp cãi vã thành lựa chọn. Quy trình tháo tắc gồm: gộp các bình luận trùng thành vài phương án rõ ràng, ghi phản đối còn lại và mức độ của từng phản đối; đặt hạn, ví dụ chốt vào thứ sáu 17:00 giờ Berlin; sau hạn, chỉ còn phản đối nào thật sự chặn việc, tức là có bằng chứng phương án sẽ hỏng, mới mở lại; cuối cùng ghi quyết định và lý do ngay đầu tài liệu. Cách này tôn trọng cả người vắng mặt vì hạn được biết trước.
+
+### Vì sao các phương án khác sai
+- **Chờ đồng thuận tuyệt đối**: với nhóm phân tán, đồng thuận tuyệt đối gần như không bao giờ tới; dự án đứng chờ một tuần, hai tuần, rồi vẫn không ai quyết.
+- **Tự chọn và khóa bình luận**: được việc nhanh nhưng phá niềm tin; người có phản đối chính đáng sẽ làm việc chống đối ngầm hoặc rời nhóm.
+- **Họp lúc 2 giờ sáng**: đổi tắc nghẽn quyết định thành kiệt sức một phía, và người vắng mặt vì giờ giấc còn thiệt hơn.
+
+> Senior tip: hạn chốt cho RFC nên tính theo vài ngày làm việc của mọi múi giờ liên quan, kèm dòng mặc định rõ ràng rằng hết hạn mà không có phản đối chặn mới thì đề xuất được coi là đã duyệt; ghi vậy ngay từ đầu đỡ phải tranh luận về quy trình.`
+},
+{
+  id: 'qz-remote-009',
+  topic: 'remote', level: 'senior',
+  q: `Nhóm của bạn có vòng phản hồi xem xét code khoảng 12 giờ: bạn gửi đề xuất gộp code (pull request) buổi tối, người xem ở Mỹ đọc buổi sáng của họ, bạn nhận phản hồi sáng hôm sau. Một pull request dài 2.400 dòng của bạn đã qua ba vòng sửa vẫn chưa được duyệt. Cách làm nào giảm thời gian chờ hiệu quả nhất?`,
+  options: [
+    'Gộp thêm cả tính năng tiếp theo vào cùng pull request cho xong một lần đỡ mất công gửi nhiều lần',
+    'Gửi pull request lúc 23 giờ đêm và nhắn chờ người xem trả lời ngay trong đêm đó',
+    'Chỉ viết một dòng mô tả rằng đã thêm tính năng thông báo, nhờ mọi người xem giúp',
+    'Chia thành các lát dọc nhỏ độc lập xem xét được, mỗi pull request vài trăm dòng có kiểm tra và minh chứng chạy được riêng, gửi pull request đầu sớm và mô tả rõ bối cảnh, cách tự kiểm chứng, rủi ro cùng cách quay lại bản cũ nếu hỏng'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: chia lát dọc nhỏ, gửi sớm, mô tả pull request tự chứa đủ thông tin.**
+
+### Vì sao đúng
+Một **lát dọc** (vertical slice: phần việc chạy được trọn một luồng nhỏ, ví dụ người dùng nhận được một thông báo mẫu kèm kiểm tra tự động) cho phép người xem xét nắm được toàn bộ ý tưởng trong một pull request vài trăm dòng. Vòng phản hồi 12 giờ nghĩa là mỗi vòng qua lại tốn khoảng nửa ngày; pull request 2.400 dòng cần nhiều vòng vì người xem phải tải nhận thức lớn và dễ sót lỗi, nên chia nhỏ cắt số vòng. Mô tả tốt gồm: vì sao làm, cách tự kiểm chứng (đã chạy kiểm tra nào, có ảnh chụp hoặc video minh chứng), rủi ro còn lại và cách **rollback** (quay lại bản cũ an toàn) nếu hỏng khi đưa lên hệ thống thật. Gửi pull request đầu tiên sớm ngay cả khi chưa hoàn hảo giúp người xem góp ý kiến trúc trước khi bạn viết thêm.
+
+### Vì sao các phương án khác sai
+- **Gộp thêm tính năng**: pull request càng dài càng khó xem xét, một lỗi nhỏ chặn cả tính năng không liên quan, đúng nghịch của mục tiêu rút ngắn vòng phản hồi.
+- **Nhắn chờ trả lời trong đêm**: là đòi người ở múi giờ khác làm ngoài giờ; không bền và làm hỏng quan hệ, chưa kể ép trả lời vội dễ duyệt ẩu.
+- **Mô tả một dòng**: người xem phải tự mò ý đồ từ hàng trăm dòng code, tăng thời gian xem xét và câu hỏi qua lại, đúng thứ vòng 12 giờ không chịu nổi.
+
+> Senior tip: với nhóm lệch múi giờ, kích thước pull request là yếu tố kiểm soát được lớn nhất của tốc độ; đặt ngưỡng nội bộ vài trăm dòng và thói quen gửi bản nháp sớm khi đã có khung chính.`
+},
+{
+  id: 'qz-remote-010',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Bạn nhận việc khoán trọn gói (trả một khoản tiền cố định khi đạt từng cột mốc) làm một tính năng. Trước khi viết dòng code đầu tiên, những việc nào giúp tránh tranh cãi lúc nghiệm thu về sau? (Chọn 3)`,
+  options: [
+    'Viết tiêu chí nghiệm thu kiểm chứng được trước khi code: đầu vào mẫu, đầu ra mong đợi, các trường hợp biên, rồi để khách xác nhận bằng văn bản',
+    'Chỉ ghi làm giống ứng dụng mẫu rồi tự hiểu ý khách trong lúc làm',
+    'Gửi phiên bản chạy được demo theo từng cột mốc và ghi nhận khách đã duyệt từng phần bằng văn bản',
+    'Thỏa thuận trước phần ngoài phạm vi và quy trình yêu cầu thay đổi: việc phát sinh ngoài thỏa thuận sẽ báo giá riêng thay vì làm miễn phí',
+    'Chỉ trao đổi miệng qua cuộc gọi, không lưu lại bất cứ ghi nhận nào'
+  ],
+  answer: [0, 2, 3],
+  explain: `**Đáp án đúng: tiêu chí nghiệm thu kiểm chứng được xác nhận trước, demo duyệt từng cột mốc, và thỏa thuận phạm vi cùng quy trình thay đổi.**
+
+### Vì sao đúng
+Tranh cãi nghiệm thu thường không phải do code sai, mà do hai bên hiểu khác nhau từ đầu và không có bằng chứng chung. Tiêu chí nghiệm thu viết trước biến kỳ vọng thành thứ kiểm chứng được, ví dụ nhập mã giảm giá hết hạn thì đơn giữ nguyên giá và hiện thông báo lỗi quy định; trường hợp biên như giảm giá âm phải được nêu trước chứ không để mặc định. Demo từng cột mốc (milestone: cột mốc bàn giao được duyệt và thanh toán từng phần) giúp khách thấy sớm sự khác ý thay vì phát hiện ở cuối. Phần ngoài phạm vi và quy trình yêu cầu thay đổi, tức là khi phát sinh việc mới thì lập báo giá riêng thay vì tiện tay làm miễn phí hay cãi nhau, bảo vệ cả hai bên.
+
+### Vì sao các phương án khác sai
+- **Làm giống ứng dụng mẫu rồi tự hiểu**: giống ở mức nào, trường hợp nào được ngoại lệ, không bên nào kiểm chứng được; tới cuối mỗi người giữ một hình dung khác nhau.
+- **Chỉ trao đổi miệng không lưu vết**: trí nhớ lệch nhau sau vài tuần và lệch múi giờ khiến việc hỏi lại càng khó; khi tranh cãi, văn bản là bằng chứng duy nhất, lời nói qua cuộc gọi không truy cứu được.
+
+> Senior tip: hãy xin khách xác nhận tiêu chí nghiệm thu bằng một thư điện tử ngắn hoặc bình luận trong ticket kèm đường dẫn tài liệu; một dòng xác nhận văn bản giá trị hơn nhiều trang mô tả suông vì nó đóng dấu kỳ vọng của hai bên.`
 }
 
 );
