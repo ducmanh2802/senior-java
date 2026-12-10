@@ -5684,5 +5684,241 @@ Starter tat ca method ném {{UnsupportedOperationException}}("TODO"), test se th
     ],
     related: ['collections-012', 'collections-001'],
     tags: ['WeakHashMap', 'IdentityHashMap', 'weak reference', 'cache', 'identity'],
+  },
+  {
+    id: 'lesson-collections-021',
+    track: 'collections',
+    order: 21,
+    title: 'TreeMap va NavigableMap: sap xep theo key va cac phep tim kiem theo khoang',
+    level: 'senior',
+    minutes: 25,
+    goals: [
+      'Giai thich duoc TreeMap luu phan tu theo cay do-den va vi sao moi thao tac O(log n)',
+      'Dung floorEntry, ceilingEntry, subMap, headMap, tailMap dung cach',
+      'Tra bieu phi theo bac va tim khung gio trong bang TreeMap'
+    ],
+    body: `### TreeMap la mot cay do-den sap xep theo key
+
+{{TreeMap}} luu cac entry theo **thu tu key** (tang dan theo {{Comparable}} hoac {{Comparator}}), ben trong la **cay do-den** tu can bang. Moi thao tac {{get}}/{{put}}/{{remove}} deu O(log n) vi phai di tu goc xuong la.
+
+Khac voi {{HashMap}}:
+- {{HashMap}}: khong thu tu, O(1) trung binh, can {{equals}}/{{hashCode}}.
+- {{TreeMap}}: co thu tu, O(log n), can key {{Comparable}} hoac {{Comparator}}; key null khong duoc phep (tru khi dung Comparator xu ly null).
+
+### NavigableMap: tim kiem theo khoang
+
+{{TreeMap}} implement {{NavigableMap}}, bo sung nhieu phuong thuc huu ich:
+
+| Phuong thuc | Y nghia |
+|---|---|
+| {{floorEntry(k)}} | entry co key lon nhat **<= k** |
+| {{ceilingEntry(k)}} | entry co key nho nhat **>= k** |
+| {{lowerEntry(k)}} | entry co key **< k** (nghiem ngat) |
+| {{higherEntry(k)}} | entry co key **> k** (nghiem ngat) |
+| {{firstEntry()}} / {{lastEntry()}} | nho nhat / lon nhat |
+| {{subMap(from, to)}} | view cac entry trong khoang [from, to) |
+| {{headMap(to)}} / {{tailMap(from)}} | view phan truoc / sau |
+
+Cac phuong thuc {{*Map}} tra ve **view** (khong phai ban sao): sua view se anh huong map goc, va nguoc lai.
+
+### Tra bieu phi theo bac (floorEntry)
+
+Bieu phi chuyen tien theo bac: tu 0 den 10 trieu phi 5000, 10-50 trieu phi 10000, tren 50 trieu phi 20000. Dung {{floorEntry}} de tim bac phu hop voi so tien:
+
+~~~java
+NavigableMap<Long, Long> feeByTier = new TreeMap<>();
+feeByTier.put(0L, 5_000L);
+feeByTier.put(10_000_000L, 10_000L);
+feeByTier.put(50_000_000L, 20_000L);
+
+long amount = 35_000_000L;
+Map.Entry<Long, Long> tier = feeByTier.floorEntry(amount);  // key 10_000_000
+long fee = tier.getValue();   // 10000
+~~~
+
+{{floorEntry}} tra ve null neu khong co key <= amount (vi du amount am), nen can kiem tra null.
+
+### Tim khung gio trong
+
+Cho danh sach cac cuoc hop da dat (start, end), tim khung gio trong dau tien co do dai can thiet. Sap xep theo start bang TreeMap, roi duyet.
+
+~~~java
+TreeMap<Integer, Integer> bookings = new TreeMap<>();  // start -> end
+bookings.put(9, 10); bookings.put(11, 12); bookings.put(14, 16);
+int need = 1;   // can 1 gio trong
+int cursor = 9;  // bat dau ngay
+for (Map.Entry<Integer, Integer> e : bookings.entrySet()) {
+    if (e.getKey() - cursor >= need) { /* tim thay khung [cursor, cursor+need) */ break; }
+    cursor = Math.max(cursor, e.getValue());
+}
+~~~
+
+### Loi hay gap
+
+- Key null: {{TreeMap}} nem {{NullPointerException}} khi put null key (tru khi Comparator xu ly null).
+- Sua key sau khi put: cay sap xep theo key cu, entry "mat" khoi cay.
+- Dung {{subMap}} roi goi {{put}} voi key ngoai khoang: nem {{IllegalArgumentException}}.
+- Iterating va sua cay dong thoi: {{ConcurrentModificationException}}.
+
+### Lien he phong van
+
+Interviewer hay hoi: khi nao chon TreeMap thay vi HashMap, floorEntry dung de lam gi, subMap co phai ban sao khong, va vi sao key phai Comparable. Tra loi: chon TreeMap khi can du lieu sap xep hoac truy van theo khoang; floorEntry tra ve entry lon nhat <= k; subMap la view; key phai co thu tu.`,
+    exercises: [
+      {
+        title: 'Tra bieu phi theo bac bang floorEntry',
+        prompt: 'Hoan thanh class {{FeeTier}} co phuong thuc {{feeFor(amount)}} tra phi chuyen tien theo bang bac: 0-10 trieu phi 5000, 10-50 trieu phi 10000, >= 50 trieu phi 20000. Dung {{TreeMap}} va {{floorEntry}}. Neu amount am, nem {{IllegalArgumentException}}.',
+        starter: 'class FeeTier {\n    private final java.util.NavigableMap<Long, Long> tiers = new java.util.TreeMap<>();\n\n    FeeTier() {\n        // TODO: nap cac bac phi\n    }\n\n    long feeFor(long amount) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, java.util.function.Supplier<Boolean> r) {\n        total++;\n        try { if (r.get()) { passed++; System.out.println("PASS " + name); } else System.out.println("FAIL " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n    public static void main(String[] args) {\n        FeeTier f = new FeeTier();\n        check("0 -> 5000", () -> f.feeFor(0) == 5000);\n        check("9_999_999 -> 5000", () -> f.feeFor(9_999_999) == 5000);\n        check("10_000_000 -> 10000", () -> f.feeFor(10_000_000) == 10000);\n        check("49_999_999 -> 10000", () -> f.feeFor(49_999_999) == 10000);\n        check("50_000_000 -> 20000", () -> f.feeFor(50_000_000) == 20000);\n        check("100_000_000 -> 20000", () -> f.feeFor(100_000_000) == 20000);\n        boolean[] thrown = {false};\n        try { f.feeFor(-1); } catch (IllegalArgumentException e) { thrown[0] = true; }\n        check("negative throws", () -> thrown[0]);\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+        reference: 'class FeeTier {\n    private final java.util.NavigableMap<Long, Long> tiers = new java.util.TreeMap<>();\n\n    FeeTier() {\n        tiers.put(0L, 5_000L);\n        tiers.put(10_000_000L, 10_000L);\n        tiers.put(50_000_000L, 20_000L);\n    }\n\n    long feeFor(long amount) {\n        if (amount < 0) throw new IllegalArgumentException("amount < 0");\n        java.util.Map.Entry<Long, Long> e = tiers.floorEntry(amount);\n        if (e == null) throw new IllegalArgumentException("no tier");\n        return e.getValue();\n    }\n}',
+        hints: ['floorEntry(amount) tra ve entry co key lon nhat <= amount.', 'Kiem tra null truoc khi getValue.'],
+        explain: 'Dung TreeMap sap xep theo key (so tien). floorEntry tim bac phu hop. Kiem tra amount am. Trong thuc te, bieu phi co the thay doi theo ngay: dung subMap de lay cac bac trong mot khoang thoi gian.'
+      },
+      {
+        title: 'Tim khung gio trong dau tien',
+        prompt: 'Cho danh sach cac cuoc hop da dat (start, end) trong mot ngay (8-18), tim khung gio trong dau tien co do dai {{need}} gio. Tra ve start cua khung gio, hoac -1 neu khong co. Dung TreeMap<Integer,Integer> (start->end).',
+        starter: 'class FreeSlot {\n    static int find(java.util.TreeMap<Integer, Integer> bookings, int need) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name);\n    }\n    public static void main(String[] args) {\n        java.util.TreeMap<Integer, Integer> b1 = new java.util.TreeMap<>();\n        b1.put(9, 10); b1.put(11, 12); b1.put(14, 16);\n        check("gap 9? no, first free 10", FreeSlot.find(b1, 1) == 10);\n        java.util.TreeMap<Integer, Integer> b2 = new java.util.TreeMap<>();\n        b2.put(9, 12); b2.put(13, 15);\n        check("free 12-13", FreeSlot.find(b2, 1) == 12);\n        java.util.TreeMap<Integer, Integer> b3 = new java.util.TreeMap<>();\n        b3.put(9, 18);\n        check("full day -> -1", FreeSlot.find(b3, 1) == -1);\n        java.util.TreeMap<Integer, Integer> b4 = new java.util.TreeMap<>();\n        check("empty -> 8", FreeSlot.find(b4, 2) == 8);\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+        reference: 'class FreeSlot {\n    static int find(java.util.TreeMap<Integer, Integer> bookings, int need) {\n        int cursor = bookings.isEmpty() ? 8 : bookings.firstKey();\n        for (java.util.Map.Entry<Integer, Integer> e : bookings.entrySet()) {\n            if (e.getKey() - cursor >= need) return cursor;\n            cursor = Math.max(cursor, e.getValue());\n        }\n        if (18 - cursor >= need) return cursor;\n        return -1;\n    }\n}',
+        hints: ['Duyet theo thu tu start (TreeMap tu dong sap xep).', 'Cap nhat cursor = max(cursor, end) sau moi cuoc hop.'],
+        explain: 'TreeMap dam bao duyet theo thu tu start. Sau vong lap, kiem tra khoang con lai den 18h. Trong thuc te, can xu ly cuoc hop giao nhau (overlap) va cuoc hop ngoai gio (trước 8h hoac sau 18h).'
+      }
+    ],
+    check: [
+      {
+        q: 'floorEntry(k) tra ve gi?',
+        options: ['Entry co key nho nhat >= k', 'Entry co key lon nhat <= k', 'Entry co key nho nhat > k', 'Ban sao cua map trong [k, ...)'],
+        answer: 1,
+        explain: 'floor = san (duoi): key lon nhat <= k. ceiling la tran (tren): key nho nhat >= k.'
+      },
+      {
+        q: 'subMap(from, to) tra ve gi?',
+        options: ['Ban sao doc lap', 'View cua map goc trong [from, to)', 'View trong (from, to)', 'List cac key'],
+        answer: 1,
+        explain: 'subMap tra ve view (khong phai ban sao). Sua view anh huong map goc. Khoang mac dinh la [from, to) (bao gom from, loai to).'
+      },
+      {
+        q: 'TreeMap co cho key null khong (mac dinh)?',
+        options: ['Co', 'Khong, nem NullPointerException', 'Chi khi dung Comparator', 'Chi khi map rong'],
+        answer: 1,
+        explain: 'Mac dinh key phai Comparable, null khong Comparable nen nem NPE. Neu truyen Comparator xu ly null thi co the cho phep.'
+      }
+    ],
+    related: ['collections-004', 'collections-001'],
+    tags: ['TreeMap', 'NavigableMap', 'floorEntry', 'subMap', 'sorted map']
+  },
+  {
+    id: 'lesson-collections-022',
+    track: 'collections',
+    order: 22,
+    title: 'Iterator fail-fast va ConcurrentModificationException: sua cau truc dung cach',
+    level: 'mid',
+    minutes: 20,
+    goals: [
+      'Giai thich duoc vi sao ConcurrentModificationException xay ra (modCount)',
+      'Biet 3 cach sua cau truc an toan: iterator.remove, removeIf, copy-then-modify',
+      'Tranh loi sua cau truc trong for-each'
+    ],
+    body: `### Fail-fast la gi
+
+Khi ban dang lặp qua mot collection ({{for-each}}, {{Iterator}}) va dong thoi **sua cau truc** (them/xoa phan tu) bang cach khac iterator, Java nem {{ConcurrentModificationException}} (CME). Day la hanh vi **fail-fast**: phat hien loi som thay vi de du lieu hong.
+
+### Vi sao xay ra: modCount
+
+Ben trong {{ArrayList}}, {{HashMap}}... co mot bien {{modCount}} (modification count). Moi lan sua cau truc (add/remove), {{modCount}} tang len 1. Khi tao {{Iterator}}, no luu {{expectedModCount = modCount}}. Moi buoc {{next()}}, iterator kiem tra {{modCount == expectedModCount}}; neu khac, nem CME.
+
+~~~java
+List<String> list = new ArrayList<>(List.of("a", "b", "c"));
+for (String s : list) {          // dung iterator ngam
+    if (s.equals("b")) list.remove(s);   // sua cau truc truc tiep -> modCount tang
+}
+// lan next() tiep theo: modCount != expectedModCount -> CME
+~~~
+
+Luu y: CME **khong** dam bao phat hien moi truong hop sua cau truc dong thoi; no chi la "best effort". Mot so collection (concurrent) khong nem CME ma tra ve ket qua "weakly consistent".
+
+### 3 cach sua dung
+
+**1. iterator.remove()** — xoa phan tu hien tai qua iterator:
+
+~~~java
+Iterator<String> it = list.iterator();
+while (it.hasNext()) {
+    if (it.next().equals("b")) it.remove();   // remove qua iterator, cap nhat expectedModCount
+}
+~~~
+
+**2. removeIf (Java 8+)** — ngan gon nhat:
+
+~~~java
+list.removeIf(s -> s.equals("b"));
+~~~
+
+**3. Copy roi sua** — khi can sua phuc tap:
+
+~~~java
+List<String> copy = new ArrayList<>(list);
+for (String s : copy) { if (cond(s)) list.remove(s); }
+~~~
+
+### Loi hay gap
+
+- Sua cau truc trong for-each: CME.
+- Goi {{list.remove(obj)}} trong khi dang lặp: CME.
+- Dung {{removeIf}} nhung predicate co side-effect sua list: van CME.
+- {{ConcurrentModificationException}} cung xay ra khi 2 thread cung sua 1 ArrayList khong dong bo.
+
+### Lien he phong van
+
+Interviewer hay hoi: vi sao CME xay ra, modCount la gi, cach xoa phan tu dung, va su khac nhau giua fail-fast va weakly consistent. Tra loi: CME do modCount mismatch; xoa dung bang iterator.remove hoac removeIf; concurrent collection nhu CopyOnWriteArrayList/ConcurrentHashMap la weakly consistent, khong nem CME.
+
+### Them ve modCount va iterator
+
+{{modCount}} tang moi khi them/xoa/clear. {{expectedModCount}} luu khi tao iterator. Kiem tra chi trong next() va hasNext(), nen neu khong con phan tu thi khong nem. remove() chi duoc goi 1 lan sau next(). ListIterator.add/set khong lam modCount tang (set) hoac tang (add). Copy-on-write dung snapshot nen khong nem CME.
+
+### Vi du thuc te
+
+Trong code production, khi loc danh sach theo dieu kien, dung removeIf de don gian va an toan. Khi can sua gia tri trong luc duyet, dung ListIterator.set. Khi can thread-safety, dung CopyOnWriteArrayList (doc nhieu ghi it) hoac collection concurrent. Luon kiem tra null va kich thuoc rong.`,
+    exercises: [
+      {
+        title: 'Xoa cac so chan dung removeIf',
+        prompt: 'Hoan thanh {{removeEvens(list)}} xoa tat ca so chan trong list, tra ve so luong da xoa. Dung {{removeIf}}.',
+        starter: 'class Evens {\n    static int removeEvens(java.util.List<Integer> list) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name);\n    }\n    public static void main(String[] args) {\n        java.util.List<Integer> l1 = new java.util.ArrayList<>(java.util.List.of(1,2,3,4,5,6));\n        check("remove evens count", Evens.removeEvens(l1) == 3);\n        check("remaining", l1.equals(java.util.List.of(1,3,5)));\n        java.util.List<Integer> l2 = new java.util.ArrayList<>(java.util.List.of(1,3,5));\n        check("no evens", Evens.removeEvens(l2) == 0);\n        check("unchanged", l2.equals(java.util.List.of(1,3,5)));\n        java.util.List<Integer> l3 = new java.util.ArrayList<>();\n        check("empty", Evens.removeEvens(l3) == 0);\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+        reference: 'class Evens {\n    static int removeEvens(java.util.List<Integer> list) {\n        int before = list.size();\n        list.removeIf(n -> n % 2 == 0);\n        return before - list.size();\n    }\n}',
+        hints: ['removeIf tra ve boolean; dem so luong bang size truoc/sau.'],
+        explain: 'removeIf (Java 8+) la cach ngan gon nhat, xu ly iterator.remove ben trong. Predicate phai pure (khong side-effect).'
+      },
+      {
+        title: 'Xoa bang iterator.remove',
+        prompt: 'Hoan thanh {{removeNegatives(list)}} xoa tat ca so am bang {{Iterator.remove()}} (khong dung removeIf).',
+        starter: 'class Negatives {\n    static void removeNegatives(java.util.List<Integer> list) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, boolean ok) {\n        total++;\n        if (ok) { passed++; System.out.println("PASS " + name); }\n        else System.out.println("FAIL " + name);\n    }\n    public static void main(String[] args) {\n        java.util.List<Integer> l1 = new java.util.ArrayList<>(java.util.List.of(-1, 2, -3, 4));\n        Negatives.removeNegatives(l1);\n        check("remove negatives", l1.equals(java.util.List.of(2, 4)));\n        java.util.List<Integer> l2 = new java.util.ArrayList<>(java.util.List.of(1, 2, 3));\n        Negatives.removeNegatives(l2);\n        check("no negatives", l2.equals(java.util.List.of(1, 2, 3)));\n        java.util.List<Integer> l3 = new java.util.ArrayList<>(java.util.List.of(-1, -2));\n        Negatives.removeNegatives(l3);\n        check("all negatives", l3.isEmpty());\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+        reference: 'class Negatives {\n    static void removeNegatives(java.util.List<Integer> list) {\n        java.util.Iterator<Integer> it = list.iterator();\n        while (it.hasNext()) {\n            if (it.next() < 0) it.remove();\n        }\n    }\n}',
+        hints: ['Goi it.next() truoc, roi it.remove() neu dieu kien dung.', 'remove() chi duoc goi 1 lan sau moi next().'],
+        explain: 'iterator.remove() xoa phan tu vua tra ve boi next(), va cap nhat expectedModCount. Goi remove() 2 lan lien tiep (khong co next() o giua) nem IllegalStateException.'
+      }
+    ],
+    check: [
+      {
+        q: 'ConcurrentModificationException xay ra vi?',
+        options: ['Thread khac cung sua collection', 'modCount thay doi trong luc dang lap', 'Collection day', 'Key null'],
+        answer: 1,
+        explain: 'Khi sua cau truc (add/remove) trong luc dang lap qua iterator, modCount tang, khong khop expectedModCount -> CME. CME cung co the do thread khac, nhung nguyen nhan truc tiep la modCount mismatch.'
+      },
+      {
+        q: 'Cach xoa phan tu dung khi dang lap la?',
+        options: ['list.remove(obj) trong for-each', 'iterator.remove() hoac removeIf', 'list.clear() roi add lai', 'Dung index loop nguoc'],
+        answer: 1,
+        explain: 'iterator.remove() hoac removeIf cap nhat modCount dung cach. list.remove trong for-each gay CME.'
+      },
+      {
+        q: 'removeIf tra ve gi?',
+        options: ['void', 'boolean (co phan tu bi xoa khong)', 'so luong da xoa', 'List moi'],
+        answer: 1,
+        explain: 'removeIf tra ve boolean: true neu co it nhat mot phan tu bi xoa. De dem so luong, so sanh size truoc/sau.'
+      }
+    ],
+    related: ['collections-001', 'collections-002'],
+    tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'removeIf', 'fail-fast']
   }
 );

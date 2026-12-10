@@ -3431,6 +3431,8 @@ window.DATA_INDEX = {
     {"id":"lesson-collections-018","track":"collections","order":18,"title":"Tự cài danh sách fail-fast: modCount, expectedModCount và iterator đúng hợp đồng","level":"senior","minutes":30,"ex":2},
     {"id":"lesson-collections-019","track":"collections","order":19,"title":"Map view và danh sách cố kích thước: xoá qua entrySet/keySet, List.of và Arrays.asList","level":"mid","minutes":25,"ex":2},
     {"id":"lesson-collections-020","track":"collections","order":20,"title":"WeakHashMap va IdentityHashMap: cache theo tham chieu yeu va so sanh danh tinh","level":"senior","minutes":25,"ex":2},
+    {"id":"lesson-collections-021","track":"collections","order":21,"title":"TreeMap va NavigableMap: sap xep theo key va cac phep tim kiem theo khoang","level":"senior","minutes":25,"ex":2},
+    {"id":"lesson-collections-022","track":"collections","order":22,"title":"Iterator fail-fast va ConcurrentModificationException: sua cau truc dung cach","level":"mid","minutes":20,"ex":2},
     {"id":"lesson-core-001","track":"core","order":1,"title":"Exception: ranh giới lỗi, tài nguyên và suppressed exception","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-002","track":"core","order":2,"title":"Generics và PECS: variance an toàn ở compile time","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-core-003","track":"core","order":3,"title":"Immutable object và defensive copy","level":"senior","minutes":25,"ex":1},
