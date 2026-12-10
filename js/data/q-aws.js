@@ -9164,5 +9164,255 @@ Với hoá đơn 40.000 USD/tháng, tôi không cắt mù theo từng loại d�
     'Làm sao bắt buộc mọi team gán tag chi phí trên tài nguyên AWS?'
   ],
   tags: ['cost', 'unit cost', 'CUR', 'tag', 'showback', 'Savings Plans', 'Graviton', 'Spot', 'lead']
+},
+{
+  id: 'aws-130',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người có ba loại việc rất khác nhau: API thanh toán chạy 24/7 tải ổn định và nhạy cảm với độ trễ, job đối soát file chạy 25-40 phút mỗi đêm, và webhook đối tác chỉ vài chục nghìn sự kiện mỗi tháng nhưng hay bị gửi lại dồn dập. Bạn chọn ECS Fargate, Lambda hay EKS cho từng việc, tính điểm hoà vốn và vì sao không nên chọn một nền tảng duy nhất cho cả ba?',
+  a: `**Tóm tắt:** Đừng chọn một nền tảng cho cả hệ thống, hãy chọn theo **hình dạng tải** của từng việc. API thanh toán luôn ấm, giữ kết nối cơ sở dữ liệu lâu và chạy liên tục nên đặt trên ECS Fargate. Webhook thưa và ngắn thì đặt trên Lambda, trả tiền theo lần gọi và tự co về gần bằng không khi không có việc. Job 25-40 phút không đặt trên Lambda vì Lambda dừng cứng ở 15 phút mỗi lần gọi; đặt trên ECS Fargate dạng task chạy theo lịch rồi tự tắt. Với team không có người chuyên Kubernetes, EKS không mang lại lợi ích gì thêm mà chỉ thêm công vận hành cluster.
+
+### Hiểu nhanh bằng đời thường
+Hãy tưởng tượng đội xe của một quán cà phê. Xe tải chạy giao hàng cả ngày (API 24/7) phải luôn sẵn sàng và chở được hàng nặng. Xe máy giao hàng theo đơn lẻ (webhook) chỉ nổ máy khi có đơn, không có đơn thì không tốn xăng. Việc chở một kiện hàng lớn mất 40 phút (job đối soát) giống thuê xe tải theo chuyến: chạy xong tắt máy, không cần nuôi cả đội xe. Lambda giống xe máy giao đơn: rẻ khi đơn thưa, nhưng bị giới hạn một chuyến không quá 15 phút và phải nổ máy lại từ đầu mỗi chuyến (đó là cold start).
+
+### Thuật ngữ lần đầu gặp
+- **ECS Fargate**: AWS cho bạn chạy container mà không phải quản lý máy chủ ảo. Bạn khai báo cần bao nhiêu CPU và RAM, AWS tự cấp chỗ chạy, tự vá hệ điều hành.
+- **EKS**: dịch vụ Kubernetes có quản lý. Kubernetes là hệ điều hành quản lý container phân tán, mạnh nhưng đòi người hiểu mạng, phân quyền và nâng cấp cụm.
+- **Lambda**: hàm chạy theo sự kiện, AWS tự dựng môi trường khi có việc và dọn khi xong. Bạn chỉ trả tiền theo số lần gọi và thời gian chạy nhân với dung lượng bộ nhớ.
+- **Cold start**: lần gọi đầu tiên phải dựng môi trường và nạp ứng dụng Java, thường chậm vài giây, các lần sau nếu môi trường còn ấm thì nhanh.
+- **Provisioned concurrency**: trả tiền trước để giữ sẵn một số môi trường Lambda luôn ấm, đổi lại bớt cold start.
+- **Điểm hoà vốn**: mức tải mà tại đó chi phí của hai lựa chọn bằng nhau; dưới mức đó một lựa chọn rẻ hơn, trên mức đó lựa chọn kia rẻ hơn.
+- **Task định kỳ (RunTask)**: chạy một container một lần theo lịch rồi kết thúc, khác với service luôn chạy.
+
+### Cơ chế từng bước: vì sao mỗi việc hợp với một nền tảng
+1. **API chạy theo nạp JVM và giữ pool kết nối.** Spring Boot khởi động hết vài giây, HikariCP mở sẵn một tập kết nối tới PostgreSQL và tái sử dụng. Trên Fargate, task luôn ấm nên không có cold start, pool ổn định, độ trễ p99 dễ dự đoán. Trên Lambda, mỗi môi trường chạy lại có một pool riêng: traffic tăng làm nhân bản môi trường, tổng kết nối phình to có thể làm cạn kết nối của cơ sở dữ liệu, đúng lúc tải cao nhất.
+2. **Webhook thưa nên trả theo lần gọi rẻ hơn nuôi máy chờ.** Khoảng 40.000 sự kiện một tháng, mỗi sự kiện xử lý dưới một giây. Nuôi tối thiểu hai task Fargate cho tính sẵn sàng cao là trả tiền 730 giờ một tháng để chờ vài chục nghìn lần gọi. Lambda co về gần không và chỉ tính theo lần gọi.
+3. **Job dài không vừa khung 15 phút của Lambda.** Lambda có giới hạn cứng 15 phút cho mỗi lần gọi. Job đối soát 25-40 phút sẽ bị cắt ngang đúng phút 15, file xử lý chưa xong đã mất trạng thái. Fargate task chạy theo lịch không có giới hạn này, chạy xong tự tắt nên không tốn tiền lúc rảnh.
+4. **EKS chỉ đáng khi đã có đội chuyên Kubernetes.** EKS cộng thêm phí control plane khoảng 73 USD mỗi tháng cho mỗi cluster và đòi người lo nâng cấp, ingress, chính sách bảo mật cho pod. Team 6 người có Java giỏi nhưng không ai chuyên Kubernetes thì lợi ích của EKS (kinh tế theo quy mô nhiều đội dùng chung) chưa xuất hiện, còn chi phí con người thì có ngay.
+
+### Bảng quyết định theo hình dạng tải
+| Việc | Hình dạng tải | Chọn | Vì sao | Khi nào đổi quyết định |
+|---|---|---|---|---|
+| API thanh toán | Ổn định 24/7, p99 nhạy cảm | ECS Fargate service | Luôn ấm, pool kết nối ổn định, không cold start | Nếu traffic tụt xuống mức rất thấp thì mới xét lại |
+| Webhook đối tác | Thưa, ngắn, bùng theo đợt retry | Lambda | Co về gần không lúc rảnh, trả theo lần gọi | Nếu lên hàng triệu sự kiện đều đặn thì tính lại điểm hoà vốn với Fargate |
+| Job đối soát đêm | Dài 25-40 phút, chạy theo lịch | ECS Fargate RunTask | Không dính giới hạn 15 phút, chạy xong tắt | Nếu job rút xuống vài phút thì Lambda hoặc SQS + Lambda sẽ rẻ gọn hơn |
+| Nhiều đội dùng chung một hạ tầng lớn | Quy mô lớn, có chuyên gia K8s | EKS | Kinh tế quy mô, hệ sinh thái operator phong phú | Team nhỏ chưa có chuyên gia thì chưa nên |
+
+### Tính điểm hoà vốn bằng số cho dễ hình dung
+Lambda tính tiền theo số lần gọi cộng với thời gian chạy nhân bộ nhớ. Webhook 40.000 sự kiện một tháng, mỗi sự kiện 0,5 giây và 512 MB: phần thời gian chạy chỉ tốn chưa tới 1 USD một tháng, phần theo số lần gọi cũng chỉ tính bằng xu. Ngay cả khi bật provisioned concurrency giữ sẵn 3 môi trường ấm, tiền trả trước bộ nhớ vẫn chỉ vào khoảng 15-20 USD một tháng, rẻ hơn nuôi hai task Fargate tối thiểu chạy 24/7 làm chỗ chờ. Ngược lại API thanh toán 120 request mỗi giây trung bình tức hơn 300 triệu request một tháng: mô hình Lambda lúc này không còn rẻ operator và rủi ro cold start, trong khi 4 task Fargate 1 vCPU và 2 GB chạy liên tục chỉ vào khoảng 150-180 USD một tháng cộng thêm phần chia của ALB. Con số chính xác thay đổi theo region và kiến trúc CPU, nhưng hướng kết luận không đổi: tải liên tục nuôi sẵn rẻ hơn, tải thưa trả theo lần gọi rẻ hơn.
+
+### Ví dụ code: chạy job dài bằng Fargate RunTask rồi tự tắt
+~~~java
+// Job đối soát chạy 25-40 phút: không đặt trên Lambda vì giới hạn 15 phút.
+// ECS RunTask chạy đúng một task Fargate rồi kết thúc, trả tiền theo giờ chạy thực.
+var req = RunTaskRequest.builder()
+        .cluster("prod-cluster")
+        .taskDefinition("doi-soat:42")          // cùng một image Java với API
+        .launchType("FARGATE")
+        .count(1)
+        .networkConfiguration(NetworkConfiguration.builder()
+                .awsvpcConfiguration(AwsVpcConfiguration.builder()
+                        .subnets("subnet-rieng-1a", "subnet-rieng-1b") // private subnet, không IP công khai
+                        .securityGroups("sg-doi-soat")
+                        .assignPublicIp(AssignPublicIp.DISABLED)
+                        .build())
+                .build())
+        .build();
+var ketQua = ecs.runTask(req);
+if (!ketQua.hasFailures()) {
+    // Ghi lại ARN của task để theo dõi logs và cảnh báo nếu chạy quá 60 phút
+    log.info("doi-soat task da khoi dong: {}", ketQua.taskArns());
+}
+~~~
+
+### Lỗi hay gặp trên production
+- **Đặt job dài lên Lambda và tưởng sẽ xong trước 15 phút.** Triệu chứng: job luôn dừng đúng phút 15, file đối soát thiếu đoạn cuối. Cách tránh: đo thời gian chạy thật ở môi trường staging, quá 10 phút thì đưa sang Fargate RunTask ngay từ đầu.
+- **Đặt webhook thưa lên luôn-ấm service.** Triệu chứng: hoá đơn compute cố định dù traffic gần như bằng không cả tuần, mỗi đợt đối tác retry dồn dập lại phải tăng số task tối thiểu. Cách tránh: dùng Lambda cho webhook và viết mã xử lý ngắn, không giữ kết nối lâu.
+- **Cố chọn EKS cho đồng bộ.** Triệu chứng: team 6 người mất vài tuần học ingress, RBAC và nâng cấp cluster, tính năng nghiệp vụ chậm lại. Cách tránh: chọn nền tảng mà team vận hành được lúc 2 giờ sáng, không chọn theo danh tiếng.
+- **Nhầm provisioned concurrency là thuốc chữa mọi cold start.** Triệu chứng: đã bật giữ ấm Lambda mà API vẫn chậm vì mỗi môi trường ấm vẫn có pool kết nối riêng và khởi tạo Spring chậm. Cách tránh: giữ ấm chỉ tốt cho hàm ngắn tự chứa, không tốt cho API Spring Boot gắn cơ sở dữ liệu.
+
+### Ví dụ đời thực
+Một ví điện tử 6 người trước đây chạy cả ba việc trên ECS Fargate: API 4 task, webhook nuôi 2 task tối thiểu, job đối soát chạy như một service thường trực polling kiểm tra thư mục mỗi phút. Hoá đơn compute và ALB khoảng 310 USD một tháng nhưng CPU trung bình của hai nhóm webhook và job dưới 5%. Khi thử chuyển job sang Lambda, job bị cắt đúng phút 15 ba đêm liên tiếp, đội hiểu giới hạn này là cứng chứ không phải cấu hình. Họ chốt phương án lai: API giữ nguyên Fargate, webhook chuyển sang Lambda sau API Gateway, job đổi sang Fargate RunTask chạy 2 giờ đêm. Kết quả sau một tháng: compute giảm còn khoảng 225 USD, đêm đối soát không còn lỗi cắt giữa chừng, đợt đối tác retry 500 sự kiện mỗi phút được Lambda co giãn xử lý mà team không phải can thiệp tăng task. Tiết kiệm tiền là một phần, phần lớn hơn là mỗi việc nằm đúng chỗ và ít phải thức đêm chỉnh tay.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không chọn một nền tảng duy nhất vì ba việc có hình dạng tải khác hẳn nhau. API thanh toán chạy 24/7, nhạy cảm với độ trễ và cần pool kết nối ổn định, nên tôi đặt trên ECS Fargate vì task luôn ấm, không cold start và AWS lo vá hệ điều hành. Webhook đối tác chỉ vài chục nghìn sự kiện mỗi tháng, xử lý dưới một giây, nên tôi đặt trên Lambda để trả tiền theo lần gọi và co về gần không lúc rảnh, rẻ hơn nuôi task chờ 24/7. Job đối soát chạy 25 đến 40 phút nên không thể đặt trên Lambda vì giới hạn cứng 15 phút; tôi chạy bằng Fargate RunTask theo lịch, xong tự tắt. EKS rất mạnh nhưng với team 6 người không có chuyên gia Kubernetes, chi phí con người cho cluster, ingress và nâng cấp sẽ lớn hơn lợi ích. Tôi quyết định bằng số liệu tải và điểm hoà vốn, không bằng sở thích công nghệ."
+
+> Senior tip: câu hỏi này thực chất là bài toán hình dạng tải. Hãy luôn hỏi ba câu trước khi chọn nền tảng: tải liên tục hay thưa, một lần chạy dài hay ngắn, có giữ kết nối cơ sở dữ liệu lâu hay không. Trả lời được ba câu đó là tự nhiên ra quyết định, còn tranh cãi ECS hay EKS hay Lambda ngoài ba câu đó phần lớn là nói chuyện sở thích.`,
+  follow: [
+    'Provisioned concurrency giữ ấm Lambda có giải quyết được bài toán pool kết nối cho API Spring Boot không, vì sao?',
+    'Webhook tăng lên hàng triệu sự kiện mỗi tháng thì bạn tính lại điểm hoà vốn thế nào?',
+    'Team đã có platform Kubernetes dùng chung của công ty thì quyết định EKS có đổi không?'
+  ],
+  tags: ['ECS', 'Fargate', 'Lambda', 'EKS', 'RunTask', 'cold start', 'cost', 'team 6']
+},
+{
+  id: 'aws-131',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Bảng giao dịch DynamoDB của ví điện tử đang dùng partition key là ngày (TXN#yyyy-MM-dd) để tiện báo cáo cuối ngày. Giờ cao điểm trưa, ghi bị throttle hàng loạt dù bảng bật on-demand và dung lượng tổng còn dư. Bạn chẩn đoán nguyên nhân ra sao và sửa thiết kế khi hệ thống đang chạy production, không được dừng dịch vụ, theo từng bước nào?',
+  a: `**Tóm tắt:** Nguyên nhân là **hot partition**: mọi giao dịch của hôm nay đều có cùng một partition key theo ngày nên dồn vào một phân vùng duy nhất, chạm trần khoảng 1000 WCU của một phân vùng dù cả bảng còn dư sức. On-demand hay adaptive capacity không cứu được một partition key đơn lẻ. Cách sửa không phải đổi khoá tại chỗ (DynamoDB không cho sửa partition key của bảng đã có dữ liệu) mà là tạo bảng mới với partition key theo tài khoản, ghi song song sang cả hai bảng, di chuyển dữ liệu cũ, kiểm chứng bằng đối chiếu, rồi mới chuyển đọc sang bảng mới theo tỷ lệ tăng dần và giữ đường lui ít nhất hai tuần.
+
+### Hiểu nhanh bằng đời thường
+Hãy hình dung kho hàng chia thành nhiều kệ theo mã bưu chính. Partition key là mã mà hệ thống băm để quyết định kiện hàng nằm kệ nào. Nếu bạn dán nhãn mọi kiện hàng hôm nay bằng đúng một mã duy nhất là ngày hôm nay, cả kho chỉ dùng một kệ trong khi hàng chục kệ khác trống: người xếp hàng trước một kệ đến tắc đường. Adaptive capacity giống quản kho điều thêm người sang kệ đang tắc, nhưng cuối cùng một kệ cũng chỉ có từng ấy chỗ xếp, nên tắc vẫn tắc.
+
+### Thuật ngữ lần đầu gặp
+- **Partition key**: thuộc tính được băm để chọn phân vùng lưu dữ liệu. Cùng một giá trị luôn nằm cùng một phân vùng.
+- **Hot partition**: một phân vùng nhận quá nhiều lượt đọc hoặc ghi so với trần của nó, gây throttle dù các phân vùng khác còn rảnh.
+- **WCU và RCU**: đơn vị dung lượng ghi và đọc. Một phân vùng trần khoảng 1000 WCU ghi mỗi giây khi tính theo một partition key đơn lẻ.
+- **Adaptive capacity**: DynamoDB tự điều dung lượng chưa dùng từ phân vùng lạnh sang phân vùng nóng trong một giới hạn.
+- **Ghi song song (dual-write)**: ứng dụng ghi cùng một giao dịch vào cả bảng cũ và bảng mới trong giai đoạn chuyển đổi.
+- **Di chuyển dữ liệu cũ (backfill)**: chép dữ liệu lịch sử từ bảng cũ sang bảng mới, thường chạy nền với tốc độ ghi có kiểm soát.
+- **Chuyển đọc dần (cutover)**: đổi luồng đọc từ bảng cũ sang bảng mới theo tỷ lệ nhỏ rồi tăng dần, có thể quay lui nhanh.
+- **Đối chiếu (reconciliation)**: so khớp số lượng và tổng tiền giữa hai bảng theo ngày và theo tài khoản mẫu để chứng minh bảng mới không thiếu dữ liệu.
+
+### Cơ chế từng bước: vì sao trần một phân vùng không khoẻ được
+1. DynamoDB băm partition key để chọn phân vùng. Giá trị giống nhau luôn vào cùng một chỗ.
+2. Khoá theo ngày biến toàn bộ giao dịch trong ngày thành một giá trị duy nhất. Tới trưa, lượt ghi dồn vào đúng phân vùng của hôm nay.
+3. Một phân vùng có trần cứng khoảng 1000 WCU cho một partition key. Vượt trần thì DynamoDB trả lỗi ProvisionedThroughputExceededException, ứng dụng báo lỗi thanh toán dù bảng on-demand tổng dung lượng còn dư nhiều.
+4. Adaptive capacity chỉ mượn sức từ phân vùng lạnh trong một khoảng giới hạn và không phá được trần của một partition key đơn lẻ nhận toàn bộ tải.
+5. Vì DynamoDB không cho đổi partition key của bảng đã tồn tại, đường sửa duy nhất là bảng mới với khoá đúng từ đầu và một kế hoạch chuyển đổi an toàn.
+
+### Thiết bị kế bảng mới: khoá theo cách truy vấn, không theo ngày
+| Truy vấn thật | Khoá phù hợp | Vì sao |
+|---|---|---|
+| Lịch sử giao dịch của một tài khoản | Partition key là accountId, sort key là thời điểm và mã giao dịch | Gom giao dịch của một người và sắp xếp theo giờ rất nhanh |
+| Đối soát của một merchant trong ngày | GSI partition key là merchantId, sort key là thời điểm | Một chỉ mục phụ riêng, ghi bất đồng bộ |
+| Tra cứu đúng một giao dịch | GSI partition key là transactionId | Tra cứu đơn lẻ không cần quét bảng |
+| Báo cáo toàn hệ thống cuối ngày | Job chạy nền quét theo khoảng thời gian ở warehouse, không giữ trên bảng nóng | Báo cáo không nên quyết định khoá của bảng ghi |
+
+Khoá theo ngày nghe có lý cho báo cáo nhưng báo cáo là việc đọc một lần cuối ngày, còn ghi giao dịch là việc nóng cả ngày. Khoá phải phục vụ việc nóng trước.
+
+### Kế hoạch chuyển đổi sáu bước khi đang chạy thật
+1. **Tạo bảng mới song song.** Bảng mới dùng partition key là accountId, sort key là createdAt kèm transactionId. Thêm GSI theo merchantId và theo transactionId nếu nghiệp vụ cần.
+2. **Ghi song song có đường cứu.** Ứng dụng ghi bảng cũ là nguồn chính, đồng thời ghi bảng mới. Nếu ghi bảng mới lỗi, đưa sự kiện vào hàng đợi thử lại và ghi metric cảnh báo, không để lỗi bảng mới làm hỏng thanh toán đang chạy.
+3. **Di chuyển dữ liệu nóng.** Chép khoảng 45-60 ngày gần nhất bằng quét có kiểm soát tốc độ, tránh chép đúng giờ cao điểm. Dữ liệu cũ hơn giữ ở bảng cũ dạng chỉ đọc cho tra cứu kiểm toán hiếm gặp, hoặc chuyển kho lưu trữ riêng theo quyết định nghiệp vụ.
+4. **Đối chiếu trước khi tin.** Mỗi ngày so tổng số giao dịch và tổng tiền theo từng tài khoản mẫu lớn, so theo ngày toàn hệ thống. Lệch bao nhiêu phải giải thích được theo từng mã giao dịch cụ thể.
+5. **Chuyển đọc dần.** Chuyển 5 phần trăm lưu lượng đọc lịch sử sang bảng mới sau cờ tính năng, theo dõi độ trễ và lỗi, ổn định thì tăng 25, 50 rồi 100 phần trăm.
+6. **Giữ đường lui.** Ít nhất hai tuần giữ ghi song song và bảng cũ chỉ đọc để quay lui trong vài phút nếu phát hiện sai lệch. Chỉ xoá bảng cũ sau khi qua một kỳ đối soát tháng trọn vẹn.
+
+### Ví dụ code: ghi song song có hàng đợi cứu khi bảng mới lỗi
+~~~java
+// Ghi giao dich vao bang cu (nguon su that tam thoi) va bang moi.
+// Neu bang moi loi thi cho vao hang doi thu lai, khong lam hong thanh toan dang chay.
+public void ghiGiaoDich(Map<String, AttributeValue> itemCu, Map<String, AttributeValue> itemMoi) {
+    ddb.putItem(PutItemRequest.builder().tableName("transactions-old").item(itemCu).build());
+    try {
+        ddb.putItem(PutItemRequest.builder().tableName("transactions-new").item(itemMoi).build());
+    } catch (RuntimeException loi) {
+        // Dua vao SQS de mot job nen ghi lai bang moi trong vai phut
+        sqs.sendMessage(boYeuCauGhiLai(itemMoi));
+        baoCanhBao("ghi-bang-moi-that-bai", loi);
+    }
+}
+~~~
+
+### Lỗi hay gặp khi sửa khoá sai lúc hệ thống đang nóng
+- **Tưởng bật on-demand là hết throttle.** On-demand nới dung lượng tổng của bảng, nhưng trần của một partition key đơn lẻ vẫn còn. Triệu chứng: lỗi vẫn xuất hiện đúng giờ trưa dù hoá đơn on-demand tăng.
+- **Đổi khoá bằng cách sửa trực tiếp trên bảng cũ.** DynamoDB không hỗ trợ việc này. Triệu chứng: kế hoạch mơ hồ, tới lúc làm mới biết phải tạo bảng mới. Cách tránh: nói rõ ngay từ đầu là tạo bảng mới và chuyển đổi có giai đoạn.
+- **Ghi song song mà không có hàng đợi thử lại.** Triệu chứng: một lỗi thoáng qua ở bảng mới làm lệch dữ liệu âm thầm. Cách tránh: mọi lần ghi hụt đều vào hàng đợi và có cảnh báo đo được.
+- **Chuyển đọc 100 phần trăm trong một lần.** Triệu chứng: phát hiện lệch dữ liệu khi đã cắt đường lui. Cách tránh: chuyển theo tỷ lệ qua cờ tính năng và giữ bảng cũ ít nhất hai tuần.
+- **Chép dữ liệu cũ đúng giờ cao điểm.** Triệu chứng: việc chép tranh dung lượng ghi với traffic thật làm nghẽn thêm. Cách tránh: chép nền với tốc độ ghi có giới hạn và tránh khung giờ nóng.
+
+### Ví dụ đời thực
+Một ví điện tử ghi khoảng 3,5 triệu giao dịch mỗi ngày, giờ trưa đạt đỉnh khoảng 1.600 lượt ghi mỗi giây. Partition key theo ngày khiến mọi lượt ghi trưa dồn vào một phân vùng, vượt xa trần 1.000 WCU, khoảng 4 phần trăm request thanh toán bị throttle và phải thử lại. Đội mở CloudWatch và Contributor Insights: một phân vùng ăn trọn phần lớn dung lượng ghi của cả bảng trong khi các phân vùng còn lại gần như trống. Họ tạo bảng mới khoá theo accountId và thời điểm, ghi song song có hàng đợi cứu, chép nền 45 ngày dữ liệu nóng ngoài giờ cao điểm, đối chiếu tổng tiền theo ngày lệch phải bằng không trước khi chuyển đọc. Sau hai tuần chuyển dần, lỗi throttle giờ trưa biến mất, độ trễ ghi p99 còn khoảng 25 mili giây. Bảng cũ giữ chỉ đọc thêm một kỳ đối soát tháng rồi mới xoá. Bài học đắt nhất không nằm ở khoá mới, mà nằm ở việc dám giữ đường lui đủ lâu để không đánh cược cả hệ thống thanh toán vào một đêm chuyển đổi.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chẩn đoán hot partition trước: mọi giao dịch hôm nay cùng một partition key theo ngày nên dồn vào một phân vùng, chạm trần khoảng nghìn WCU của một partition key dù bảng on-demand còn dư dung lượng tổng. Adaptive capacity không cứu được trường hợp một khoá đơn lẻ nhận toàn bộ tải. DynamoDB không sửa được partition key trên bảng đã có dữ liệu, nên tôi tạo bảng mới với partition key là accountId và sort key là thời điểm kèm mã giao dịch, thêm GSI cho merchant và cho tra cứu đơn lẻ. Khi đang chạy production, tôi ghi song song vào cả hai bảng, lỗi ghi bảng mới được đưa vào hàng đợi thử lại thay vì làm hỏng thanh toán, rồi chép nền dữ liệu nóng ngoài giờ cao điểm. Tôi đối chiếu số lượng và tổng tiền theo ngày và theo tài khoản mẫu, chuyển đọc theo tỷ lệ 5, 25, 50 rồi 100 phần trăm sau cờ tính năng, và giữ bảng cũ chỉ đọc ít nhất hai tuần làm đường lui. Báo cáo cuối ngày không được quyết định khoá của bảng ghi, vì khoá phải theo truy vấn nóng nhất."
+
+> Senior tip: khi ai đó đề xuất partition key theo ngày, theo trạng thái hay theo bất kỳ giá trị chung nào có ít lựa chọn, hãy hỏi ngay mỗi giá trị đó nhận bao nhiêu lượt ghi ở giờ đỉnh. Cardinality thấp trên đường ghi nóng là công thức của hot partition, và sửa nó trên production luôn đắt hơn chọn khoá đúng ngay ngày đầu tiên thiết kế bảng.`,
+  follow: [
+    'Vì sao on-demand và adaptive capacity không cứu được partition key theo ngày?',
+    'Ghi song song bị lỗi một chiều thì đối chiếu và sửa lệch thế nào?',
+    'Khi nào nên giữ dữ liệu cũ ở bảng cũ thay vì chép toàn bộ sang bảng mới?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'hot partition', 'migration', 'dual-write', 'backfill', 'cutover']
+},
+{
+  id: 'aws-132',
+  topic: 'aws',
+  level: 'lead',
+  q: '(Lead) Hệ thống thanh toán active-passive hai vùng đặt mục tiêu RTO 10 phút và RPO dưới 5 giây. Ở buổi diễn tập failover đầu tiên, thời gian khôi phục thật đo được là 47 phút. Bạn mổ xẻ vì sao con số trên giấy không thành thật, đổi RPO giây thành số giao dịch bị đe doạ ra sao, và thiết kế lại vùng chờ thế nào để lần diễn tập sau đo được khoảng 13 phút?',
+  a: `**Tóm tắt:** RTO 10 phút trên giấy thường chết vì những món tưởng đã sẵn sàng ở vùng phụ nhưng thật ra chưa hề chạy thử: secret chưa được sao chép, khoá mã hoá KMS chưa tồn tại ở vùng phụ, ảnh container chưa có ở registry vùng phụ, hàng đợi và địa chỉ callback vẫn trỏ vùng chính, và DNS TTL còn dài. Một diễn tập trung thực bóc các món đó ra thành số phút cụ thể. RPO vài giây cũng phải đổi thành số giao dịch đang trên đường sao chép chưa tới vùng phụ, để nghiệp vụ thấy rủi ro bằng tiền chứ không phải bằng giây trừu tượng. Vùng chờ được thiết kế lại bằng kiểm tra sẵn sàng liên tục: bản thân vùng phụ tự kiểm chứng mọi phụ thuộc mỗi phút, để sự cố phát hiện ở buổi diễn tập thường ngày thay vì ở đêm thảm hoạ thật.
+
+### Hiểu nhanh bằng đời thường
+Vùng phụ giống chi nhánh dự phòng của ngân hàng: kho tiền sao chép liên tục, nhân viên chờ sẵn, nhưng chìa khoá két, sổ sách, đường dây điện thoại và biển hiệu phải tồn tại thật ở chi nhánh đó. Diễn tập failover là đóng cửa chi nhánh chính giả định và mở chi nhánh dự phòng xem có bán được giao dịch đầu tiên sau bao lâu. Nếu tới nơi mới phát hiện chìa khoá chưa được gửi sang, sổ sách để quên ở chi nhánh chính và biển hiệu vẫn chỉ về chi nhánh đã đóng cửa, thì thời gian mở cửa thật sẽ dài hơn mọi kế hoạch viết trên giấy.
+
+### Thuật ngữ lần đầu gặp
+- **Active-passive**: chỉ một vùng phục vụ request. Vùng còn lại là bản sao chờ sẵn, chỉ nhận traffic khi vùng chính hỏng.
+- **RTO (thời gian khôi phục mục tiêu)**: hạn chót hệ thống phải phục vụ lại được kể từ khi sự cố bắt đầu.
+- **RPO (điểm khôi phục mục tiêu)**: mức mất dữ liệu chấp nhận được đo bằng thời gian, ví dụ 5 giây nghĩa là phần giao dịch chưa sao chép trong tối đa 5 giây cuối có thể mất.
+- **Warm standby**: vùng phụ chạy thu nhỏ liên tục, thường hai task tối thiểu cho mỗi service, sẵn sàng scale lên khi cần.
+- **Pilot light**: vùng phụ gần như tắt, chỉ giữ dữ liệu và mã triển khai hạ tầng, khi cần mới dựng compute, rẻ nhưng khôi phục chậm.
+- **Replica ở vùng khác**: bản sao cơ sở dữ liệu ở vùng phụ nhận dữ liệu sao chép bất đồng bộ, muốn ghi thật phải thăng cấp nó thành chính.
+- **KMS**: dịch vụ quản lý khoá mã hoá của AWS. Khoá thuộc một vùng cụ thể, vùng phụ không tự dùng được khoá của vùng chính.
+- **Secrets Manager**: dịch vụ giữ mật khẩu và chứng chỉ. Secret phải được tạo sẵn hoặc sao chép sang vùng phụ thì ứng dụng ở đó mới đăng nhập được.
+- **Thăng cấp (promote)**: nâng bản sao cơ sở dữ liệu vùng phụ thành nguồn ghi chính thức.
+- **TTL DNS**: thời gian trình duyệt và máy khách giữ bản ghi địa chỉ cũ trong bộ nhớ đệm trước khi hỏi lại.
+
+### Bước 1: đổi RPO từ giây trừu tượng thành giao dịch bị đe doạ
+Hệ thống xử lý đỉnh 1.500 giao dịch mỗi giây. Lag sao chép bình thường 0,8 đến 2 giây nghĩa là tại thời điểm vùng chính mất đột ngột, khoảng 1.200 đến 3.000 giao dịch vừa ghi ở vùng chính chưa kịp tới vùng phụ. Lag vọt lên 20 giây trong lúc chạy job đối soát batch đêm thì con số đe doạ thành 30.000 giao dịch. Mục tiêu RPO dưới 5 giây ở giờ đỉnh đồng nghĩa chấp nhận tối đa khoảng 7.500 giao dịch ở trạng thái chưa rõ kết quả. Nghiệp vụ phải ký trên con số giao dịch và phải có quy trình đối soát với ngân hàng đối tác để xác định giao dịch nào thật sự đã trừ tiền, thay vì cãi nhau về vài giây trừu tượng. Đây là điểm khác biệt giữa diễn tập để báo cáo và diễn tập để ra quyết định.
+
+### Bước 2: mổ xẻ 47 phút đo được ở buổi diễn tập đầu tiên
+| Đoạn gây chậm | Số phút | Nguyên nhân thật |
+|---|---|---|
+| Phát hiện sự cố | 11 | Ngưỡng cảnh báo chờ 3 lần kiểm tra sức khoẻ liên tiếp, mỗi lần cách nhau vài phút, người trực lại do dự xác nhận |
+| Thăng cấp cơ sở dữ liệu | 9 | Bản sao còn đang đuổi lag, phải chờ bắt kịp trước khi cho ghi mới |
+| Task vùng phụ khởi động lỗi vòng lặp | 13 | Địa chỉ cơ sở dữ liệu hard-code trỏ vùng chính, secret ở vùng phụ chưa được sao chép, khoá KMS chưa tồn tại ở vùng phụ nên giải mã thất bại hàng loạt |
+| Khách hàng vẫn gọi vùng chính | 8 | TTL DNS đặt 300 giây, máy khách giữ địa chỉ cũ lâu hơn kế hoạch |
+| Kiểm chứng nghiệp vụ thủ công | 6 | Không có kịch bản kiểm tra tự động, đội mở tay từng màn hình xem có giao dịch mẫu hay không |
+| Tổng đo được | 47 | Mục tiêu trên giấy là 10 phút |
+
+Không một phút nào trong bảng trên do cơ sở dữ liệu tự thân chậm. Toàn bộ là phụ thuộc chưa được kiểm chứng ở vùng phụ và quy trình con người chưa được tự động hoá.
+
+### Bước 3: thiết kế lại vùng chờ để lỗi lộ ra mỗi ngày, không chờ thảm hoạ
+1. **Mọi phụ thuộc vùng phụ phải tồn tại từ trước.** Secret được sao chép sang vùng phụ, khoá KMS của vùng phụ được tạo sẵn, ảnh container được sao chép sang registry của vùng phụ, hàng đợi tin nhắn được dựng sẵn, tham số kết nối đọc từ cấu hình theo vùng chứ không nằm cứng trong mã.
+2. **Task thu nhỏ ở vùng phụ tự kiểm chứng liên tục.** Hai task tối thiểu không chỉ ngồi chờ mà mỗi phút kiểm tra giải mã được secret của vùng mình, đọc được cơ sở dữ liệu phụ, và quyền ghi khoá. Hỏng món nào thì cảnh báo nổ ngay hôm đó, khi chưa có sự cố.
+3. **Thăng cấp thành kịch bản tự động có đo giờ từng đoạn.** Mỗi hãng mục trong runbook đều bấm giờ: phát hiện, thăng cấp, scale compute, chuyển DNS, giao dịch mẫu đầu tiên thành công. Đoạn nào vượt ngân sách thời gian của nó thì thành việc tồn đọng có chủ sở hữu.
+4. **TTL DNS hạ xuống 60 giây từ trước**, và thứ tự chuyển đổi được viết rõ: xác nhận vùng chính đã bị cách ly trước khi cho vùng phụ ghi, tránh hai vùng cùng ghi thanh toán một lúc.
+5. **Diễn tập ngắn hàng tháng, diễn tập đầy đủ hằng quý.** Diễn tập ngắn chỉ thăng cấp bản sao lên môi trường thử của vùng phụ và chạy kiểm chứng tự động, không chuyển traffic khách thật.
+
+### Bảng chọn mức sẵn sàng của vùng phụ bằng tiền và thời gian
+| Mức | Vùng phụ có gì | RTO điển hình | Chi phí tăng thêm so với một vùng |
+|---|---|---|---|
+| Pilot light | Dữ liệu sao chép và mã hạ tầng, compute gần như tắt | 30 đến 60 phút | Khoảng 8 đến 15 phần trăm |
+| Warm standby được kiểm chứng liên tục | Bản sao cơ sở dữ liệu, hai task tối thiểu tự kiểm tra phụ thuộc, DNS TTL thấp | 10 đến 20 phút | Khoảng 30 đến 50 phần trăm |
+| Hot standby | Compute chạy gần đầy đủ như vùng chính | 2 đến 5 phút | Khoảng 70 đến 90 phần trăm |
+
+Bảng này là khung minh hoạ cho hệ thống có Aurora hoặc RDS sao chép và ECS ở hai vùng Singapore để đội hình dung thứ tự độ lớn. Điểm cốt yếu: trả thêm tiền mua thời gian khôi phục ngắn hơn, và mức warm chỉ đáng tiền khi phụ thuộc được kiểm chứng liên tục, còn warm trên giấy mà không kiểm chứng thì thực chất là pilot light đội lốt.
+
+### Ví dụ code: task vùng phụ tự kiểm chứng phụ thuộc của chính vùng mình
+~~~java
+// Endpoint san sang cua task thu nho o vung phu.
+// Moi phut mot job kiem tra goi endpoint nay: hong bat ky phu thuoc nao o vung phu
+// deu bao canh bao ngay hom do, thay vi cho den luc failover that.
+@GetMapping("/standby-ready")
+public Map<String, String> kiemTraVungPhu() {
+    var ketQua = new LinkedHashMap<String, String>();
+    ketQua.put("secret", thuGiaiMaSecretCuaVungNay());       // secret phai ton tai o vung phu
+    ketQua.put("database", thuDocBanSaoCoSoDuLieu());          // ban sao phai doc duoc
+    ketQua.put("kms", thuMaHoaMotDoanDuLieuMau());             // khoa o vung phu phai dung duoc
+    return ketQua;
+}
+~~~
+
+### Lỗi hay gặp khi dựng vùng chờ cho thanh toán
+- **Warm standby bằng danh sách tài nguyên, không bằng kiểm chứng.** Triệu chứng: console vùng phụ có đủ task và cơ sở dữ liệu nhưng task không đăng nhập được vì secret và khoá chưa sang. Cách tránh: kiểm chứng tự động theo phút kể trên.
+- **Cấu hình theo vùng nằm cứng trong mã.** Triệu chứng: đẩy mã lên vùng phụ là ứng dụng gọi về cơ sở dữ liệu của vùng chính đã chết. Cách tránh: mọi tham số theo vùng đi qua cấu hình được nạp lúc khởi động theo vùng.
+- **Để TTL DNS dài cho ổn định.** Triệu chứng: vùng phụ đã sẵn sàng mà khách vẫn đánh vào vùng chính thêm vài phút. Cách tránh: hạ TTL bản ghi chuyển vùng xuống 60 giây và chấp nhận thêm lượt truy vấn DNS không đáng kể.
+- **Failover mà không có giao dịch mẫu đo điểm cuối.** Triệu chứng: đội tuyên bố xong khi cơ sở dữ liệu thăng cấp xong, nhưng giao dịch đầu tiên thành công lại trễ thêm chục phút. Cách tránh: RTO đo tới giao dịch thật đầu tiên thành công ở vùng phụ, không đo tới bước trung gian.
+
+### Ví dụ đời thực
+Một cổng thanh toán đặt RTO 10 phút và RPO dưới 5 giây trong hồ sơ kiểm toán. Buổi diễn tập đầu tiên đo được 47 phút theo bảng mổ xẻ ở trên, đắt nhất là 13 phút task vùng phụ khởi động lỗi vì secret, khoá KMS và địa chỉ cơ sở dữ liệu chưa sẵn sàng ở vùng phụ. Đội dựng lại theo hướng kiểm chứng liên tục: secret sao chép sang vùng phụ, khoá riêng của vùng phụ tạo sẵn, ảnh sao chép registry, tham số theo vùng nạp từ cấu hình, task thu nhỏ tự kiểm tra phụ thuộc mỗi phút, TTL hạ còn 60 giây, runbook tự động bấm giờ từng đoạn và đo tới giao dịch mẫu thành công đầu tiên. Buổi diễn tập kế tiếp đo được 13 phút, trong đó phát hiện và thăng cấp chiếm phần lớn, không còn phút nào chết vì phụ thuộc chưa tồn tại. Chi phí vùng phụ warm khoảng cộng thêm 1.300 đến 1.500 USD mỗi tháng trên nền một vùng khoảng 2.800 USD, phần lớn là bản sao cơ sở dữ liệu và dung lượng sao chép liên vùng, compute chờ tối thiểu chỉ là phần nhỏ. Bài học mang về đội: RTO không mua được bằng cách viết runbook dài hơn, nó mua được bằng cách rút ngắn từng đoạn chậm đã đo được.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đo RTO tới giao dịch thật đầu tiên thành công ở vùng phụ, không đo tới lúc thăng cấp cơ sở dữ liệu xong. Ở buổi diễn tập đầu tiên, hệ thống của chúng tôi đạt mục tiêu 10 phút trên giấy nhưng đo thật được 47 phút, và bảng mổ xẻ cho thấy không phút nào do cơ sở dữ liệu tự thân chậm. Mười một phút ở khâu phát hiện vì ngưỡng cảnh báo lỏng, chín phút thăng cấp vì bản sao còn đuổi lag, mười ba phút task vùng phụ lỗi vòng lặp vì secret chưa sao chép, khoá KMS chưa tồn tại ở vùng phụ và địa chỉ cơ sở dữ liệu còn nằm cứng trỏ về vùng chính, tám phút vì TTL DNS còn 300 giây. Tôi đổi RPO từ giây sang giao dịch: ở đỉnh 1.500 giao dịch mỗi giây, lag hai giây nghĩa là khoảng ba nghìn giao dịch chưa rõ kết quả cần đối soát. Thiết kế lại gồm kiểm chứng phụ thuộc liên tục mỗi phút ngay trên task vùng phụ thu nhỏ, hâm nóng bằng kịch bản thăng cấp tự động bấm giờ từng đoạn, và diễn tập ngắn hàng tháng. Lần đo sau còn mười ba phút, và quan trọng hơn là mọi phút chậm đều có tên và có chủ."
+
+> Senior tip: vùng phụ chưa từng diễn tập thì không phải là vùng phụ, nó chỉ là một hoá đơn hạ tầng. Hãy cho task vùng phụ tự kiểm chứng secret, khoá mã hoá và bản sao cơ sở dữ liệu mỗi phút, và đo RTO tới giao dịch thật đầu tiên: hai việc đó biến thảm hoạ failover thành hạng mục vận hành thường ngày có số liệu.`,
+  follow: [
+    'Lag sao chép vọt lên trong giờ đỉnh thì bạn dùng giao dịch bị đe doạ để thuyết phục nghiệp vụ thay đổi RPO thế nào?',
+    'Secret và khoá KMS ở vùng phụ được chuẩn bị thế nào trước ngày đầu tiên đưa hệ thống lên?',
+    'Pilot light rẻ hơn warm standby bao nhiêu, và đánh đổi RTO ra sao?'
+  ],
+  tags: ['multi-region', 'active-passive', 'RPO', 'RTO', 'failover drill', 'warm standby', 'KMS', 'Secrets Manager', 'lead']
 }
 );
