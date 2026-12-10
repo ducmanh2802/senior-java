@@ -10047,56 +10047,44 @@ Yêu cầu đơn giản (GET, hoặc POST gửi form thông thường) không g�
   topic: 'frontend', level: 'mid',
   q: 'Dev Java cập nhật file JavaScript trên server nhưng người dùng refresh trang vẫn chạy code cũ, vì trình duyệt lưu file cũ trong cache (bản sao lưu lại để tải nhanh lần sau). Cách phổ biến để buộc trình duyệt tải file mới là gì?',
   options: [
-    'Thay đổi tên domain của server',
+    'Cấu hình server trả header Cache-Control với thời gian lưu cache rất dài cho file JavaScript, để trình duyệt dùng bản sao đã lưu lâu nhất có thể mà không kiểm tra phiên bản mới trên server',
     'Cache-busting: thêm tham số phiên bản vào URL file, ví dụ {{app.js?v=1.2}}, rồi tăng số phiên bản khi triển khai mới; trình duyệt coi đây là URL khác nên tải file mới thay vì dùng bản cache',
-    'Xoá toàn bộ dữ liệu trong cơ sở dữ liệu Spring Boot',
-    'Tắt JavaScript trong trình duyệt'
+    'Thay đổi tên domain của server sau mỗi lần triển khai để trình duyệt coi đây là trang khác, bỏ qua cache cũ và tải lại toàn bộ tài nguyên tĩnh từ đầu trên domain mới',
+    'Xoá dữ liệu trong cơ sở dữ liệu Spring Boot, hy vọng trình duyệt của mọi người dùng sẽ nạp lại file JavaScript mới nhất từ server thay vì dùng bản lưu cũ'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: cache-busting, kỹ thuật đổi URL của file để trình duyệt coi là file mới và tải lại.**
+  explain: `**Đáp án đúng: thêm tham số phiên bản vào URL file (cache-busting), ví dụ {{app.js?v=1.2}}, rồi tăng phiên bản khi triển khai mới.**
 
 ### Vì sao đúng
-
-Cache là trình duyệt lưu bản sao của file CSS, JavaScript, ảnh để không phải tải lại mỗi lần, giúp trang mở nhanh và tiết kiệm dữ liệu. Nhược điểm là khi bạn cập nhật code trên server, trình duyệt vẫn dùng bản cũ lưu trong cache.
-
-Cache-busting làm cache hết hiệu lực bằng cách đổi URL của file: thêm tham số truy vấn (query string) như {{app.js?v=1.2}} hoặc đổi tên file thành app.v1.2.js. Tham số ?v=1.2 nằm sau tên file, server thường bỏ qua khi tìm file, nhưng trình duyệt coi URL hoàn chỉnh là khóa cache, nên URL khác → tải file mới. Giống Maven/Gradle dùng phiên bản của artifact để không nhầm lẫn giữa các bản build.
-
-Khi triển khai phiên bản mới, tăng số phiên bản (ví dụ ?v=1.3), trình duyệt của mọi người dùng sẽ tải file mới.
+Trình duyệt dùng URL đầy đủ làm khóa cache, nên {{app.js?v=1.2}} và {{app.js?v=1.3}} được coi là hai file khác. Khi nhà phát triển tăng số phiên bản, trình duyệt sẽ tải file mới thay vì dùng bản lưu cũ. Đây là kỹ thuật phổ biến, đơn giản và không làm chậm trải nghiệm khi chưa có bản build mới.
 
 ### Vì sao các phương án còn lại sai
-- **Thay đổi tên domain**: không liên quan, domain là địa chỉ server, không giúp trình duyệt nhận biết file mới.
-- **Xoá dữ liệu cơ sở dữ liệu**: dữ liệu server không ảnh hưởng đến cache file JavaScript trong trình duyệt.
-- **Tắt JavaScript**: làm hỏng hầu hết giao diện hiện đại, không phải cách thực tế.
+- **Đặt thời gian lưu cache rất dài**: trình duyệt sẽ tiếp tục dùng bản sao đã lưu trong thời gian đó mà không kiểm tra server, nên người dùng vẫn chạy file JavaScript cũ; đây là nguyên nhân gây lỗi chứ không phải cách khắc phục.
+- **Thay đổi tên domain sau mỗi lần deploy**: domain là địa chỉ server, không giúp trình duyệt nhận biết file JavaScript nào đã cập nhật, và đổi domain liên tục là không thực tế.
+- **Xoá dữ liệu trong cơ sở dữ liệu Spring Boot**: dữ liệu lưu ở server không liên quan đến bản sao file JavaScript đang lưu trong trình duyệt của người dùng, nên không ảnh hưởng cache phía client.
 
-> Senior tip: kết hợp cache-busting với header Cache-Control của server; file thay đổi ít (thư viện) thì cache lâu, file main.js của frontend thì đổi phiên bản mỗi lần deploy.`
+> Senior tip: kết hợp cache-busting với header Cache-Control; file thư viện thay đổi ít thì cache lâu, còn file main.js của frontend đổi phiên bản mỗi lần deploy.`
 },
 {
   id: 'qz-frontend-021',
   topic: 'frontend', level: 'senior',
   q: 'Ứng dụng Vue 3 dùng Vue Router ở chế độ history mode (URL trên thanh địa chỉ không có dấu #, ví dụ /don-hang/123). Người dùng mở trực tiếp trang này rồi nhấn F5, server Spring Boot trả về 404. Nguyên nhân và cách sửa là gì?',
   options: [
-    'URL sai, phải thêm dấu # vào đầu đường dẫn',
-    'Không thể sửa, phải tắt nút refresh của trình duyệt',
+    'URL sai, nên thêm dấu # vào đầu đường dẫn (chế độ hash) để phần sau dấu # không được gửi đến server khi người dùng nhấn refresh, tránh lỗi 404; tuy nhiên URL ít đẹp hơn và mất lợi thế của history mode, đây chỉ là cách đổi sang chế độ định tuyến khác chứ không sửa cấu hình server cho history mode đang dùng',
+    'Không thể sửa, phải tắt nút refresh của trình duyệt để người dùng không bao giờ gửi yêu cầu thực sự đến server; đây là cách làm không thể thực hiện và không thân thiện với người dùng, vì người dùng luôn có thể nhấn F5 hoặc nhập URL trực tiếp vào thanh địa chỉ; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
     'History mode dùng HTML5 history API để thay đổi URL mà không reload trang; khi refresh, trình duyệt gửi yêu cầu /don-hang/123 đến server thực sự, server không có file này nên trả 404. Cách sửa: cấu hình server trả file index.html của frontend cho mọi đường dẫn không phải API và không phải file tĩnh (fallback), rồi Vue Router đọc URL và hiển thị trang đúng',
-    'Phải đổi sang chế độ hash mode và viết lại toàn bộ URL'
+    'Phải đổi sang chế độ hash mode và viết lại toàn bộ URL của ứng dụng để mỗi route có dấu #, khiến trình duyệt không gửi yêu cầu đến server; cách này hoạt động nhưng URL ít đẹp và mất đi lợi thế của history mode, không phải lựa chọn tối ưu khi đã dùng history mode; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: history mode gửi yêu cầu thực sự đến server khi refresh, nên server phải được cấu hình trả index.html cho mọi route của frontend.**
+  explain: `**Đáp án đúng: history mode dùng HTML5 history API để đổi URL không reload; khi refresh, trình duyệt gửi yêu cầu thực sự đến server, server không có file route nên trả 404, nên cấu hình server trả index.html cho mọi route frontend (fallback), rồi Vue Router đọc URL và hiển thị trang đúng.**
 
 ### Vì sao đúng
-
-History mode dùng history.pushState của trình duyệt để thay đổi URL trên thanh địa chỉ mà không gửi yêu cầu đến server (giống điều hướng trong ứng dụng đơn trang, single-page application). URL đẹp hơn (không có dấu #).
-
-Vấn đề xuất hiện khi người dùng refresh (nhấn F5): trình duyệt gửi yêu cầu /don-hang/123 đến server thực sự. Server Spring Boot không có endpoint hoặc file nào ở đường dẫn này, nên trả về 404 (không tìm thấy).
-
-Cách sửa: cấu hình server trả file index.html của frontend cho mọi đường dẫn không phải API và không phải file tĩnh (CSS, JavaScript, ảnh) — gọi là fallback. Sau khi nhận index.html, Vue Router đọc URL và hiển thị trang đúng. Ở Spring Boot có thể thêm controller forward đến index.html; trên nền tảng triển khai như Vercel, Netlify thì cấu hình rewrites.
-
-Chế độ hash mode (URL có dấu #, ví dụ /#/don-hang/123) không gặp vấn đề này vì phần sau dấu # không được gửi đến server, nhưng URL ít đẹp hơn.
+History mode dùng history.pushState để thay đổi URL trên thanh địa chỉ mà không gửi yêu cầu đến server, giúp URL đẹp (không có dấu #). Nhưng khi người dùng refresh (nhấn F5), trình duyệt gửi yêu cầu /don-hang/123 đến server thực sự. Server Spring Boot không có endpoint hoặc file nào ở đường dẫn này, nên trả 404. Cách sửa là cấu hình server trả file index.html của frontend cho mọi đường dẫn không phải API và không phải file tĩnh (fallback). Sau khi nhận index.html, Vue Router đọc URL và hiển thị trang đúng.
 
 ### Vì sao các phương án còn lại sai
-- **Thêm dấu #**: đây là hash mode, là cách khác chứ không phải sửa đúng vấn đề, và URL ít đẹp.
-- **Tắt nút refresh**: không thể và không thân thiện với người dùng.
-- **Đổi sang hash mode và viết lại URL**: làm việc thừa, history mode vẫn được khuyên dùng với cấu hình fallback đúng.
+- **Thêm dấu # vào đầu đường dẫn (chế độ hash)**: đây là cách thay thế chế độ định tuyến khác, phần sau dấu # không được gửi đến server nên không bị 404, nhưng URL ít đẹp hơn và mất lợi thế của history mode; cách này không sửa cấu hình server cho history mode hiện tại.
+- **Tắt nút refresh của trình duyệt**: không thể thực hiện và không thân thiện với người dùng, vì người dùng luôn có thể nhấn F5 hoặc nhập URL trực tiếp vào thanh địa chỉ.
+- **Đổi sang chế độ hash mode và viết lại toàn bộ URL**: cách này hoạt động nhưng URL ít đẹp và mất đi lợi thế của history mode, nên không phải là lựa chọn tối ưu khi đã dùng history mode.
 
 > Senior tip: hãy cấu hình fallback cho history mode ngay khi khởi tạo dự án, đừng để phát hiện lúc khách truy cập nhập URL trực tiếp hay gửi link cho đồng nghiệp.`
 },
@@ -10105,30 +10093,18 @@ Chế độ hash mode (URL có dấu #, ví dụ /#/don-hang/123) không gặp v
   topic: 'frontend', level: 'senior',
   q: 'Một thành phần Vue 3 dùng setInterval (hàm của trình duyệt chạy lại một lệnh định kỳ, ví dụ mỗi giây) để cập nhật đồng hồ. Khi người dùng rời khỏi trang, đồng hồ vẫn chạy sau bên lề và gây rò rỉ bộ nhớ. Dev nên làm gì?',
   options: [
-    'Để setInterval chạy mãi, trình duyệt sẽ tự động dừng khi tab không dùng',
-    'Viết setInterval trong file CSS',
-    'Không cần làm gì, Vue tự động dừng mọi setInterval khi chuyển trang',
+    'Để setInterval chạy mãi, trình duyệt sẽ tự động dừng timer khi tab không dùng nữa; sai vì timer không gắn với thành phần Vue nên vẫn chạy mãi',
+    'Viết setInterval trong file CSS để trình duyệt tự động dừng khi thành phần Vue bị xoá khỏi trang; CSS không dùng để chạy lệnh',
+    'Không cần làm gì, Vue tự động dừng mọi setInterval khi chuyển trang hoặc thành phần bị xoá khỏi DOM; đây là sai lầm',
     'Trong beforeUnmount (hook chạy trước khi thành phần bị xoá khỏi DOM), gọi clearInterval để dọn dẹp timer và giải phóng tài nguyên'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: dùng beforeUnmount để gọi clearInterval và dọn dẹp tài nguyên trước khi thành phần bị xoá.**
+  explain: `**Đáp án đúng: dùng beforeUnmount để gọi clearInterval và dọn dẹp timer trước khi thành phần bị xoá khỏi DOM.**
 
 ### Vì sao đúng
-
-setInterval(callback, 1000) là hàm của trình duyệt gọi lại callback mỗi 1000 mili giây, và trả về mã timer. Timer gắn với cửa sổ trình duyệt, **không gắn với thành phần Vue**, nên khi thành phần bị xoá khỏi trang, timer vẫn chạy mãi nếu không gọi clearInterval(ma_timer) để dừng.
+setInterval(callback, 1000) là hàm của trình duyệt gọi lại callback mỗi 1000 mili giây và trả về mã timer. Timer gắn với cửa sổ trình duyệt, **không gắn với thành phần Vue**, nên khi thành phần bị xoá khỏi trang, timer vẫn chạy mãi nếu không gọi clearInterval(ma_timer) để dừng.
 
 beforeUnmount là hook của Vue chạy ngay trước khi thành phần bị xoá khỏi DOM. Là lúc thích hợp để dọn dẹp: gọi clearInterval dừng timer, gỡ sự kiện trên window (ví dụ sự kiện cuộn trang), ngắt kết nối WebSocket. Giống @PreDestroy trong Spring bean dùng để đóng tài nguyên trước khi bean bị hủy.
-
-Ví dụ:
-~~~text
-let timerId = null;
-mounted() {
-  timerId = setInterval(() => { this.capNhatDongHo(); }, 1000);
-},
-beforeUnmount() {
-  if (timerId) clearInterval(timerId);
-}
-~~~
 
 Lỗi hay gặp: tạo và xoá thành phần lặp lại mà không dọn dẹp timer sẽ tạo nhiều timer chạy đồng bộ, gây rò rỉ bộ nhớ và đồng hồ của trang đã đóng vẫn cập nhật.
 
@@ -10145,22 +10121,20 @@ Lỗi hay gặp: tạo và xoá thành phần lặp lại mà không dọn dẹp
   topic: 'frontend', level: 'mid',
   q: 'Một danh sách bình luận render bằng v-for, mỗi bình luận có ô input để chỉnh sửa tên. Dev gán :key="index" theo vị trí trong mảng. Khi xóa bình luận ở giữa danh sách, điều gì xảy ra và cách khắc phục đúng là gì?',
   options: [
-    'Vue dùng index làm key nên xóa phần tử giữa không ảnh hưởng, các ô input giữ nguyên tên bình luận tương ứng',
+    'Vue dùng index làm key nên xóa phần tử giữa không ảnh hưởng, các ô input giữ nguyên tên bình luận tương ứng; key theo vị trí làm trạng thái tạm rớt vào phần tử khác khi danh sách thay đổi',
     'Khi xóa phần tử giữa, Vue gán lại key theo vị trí mới, khiến trạng thái của ô input (ví dụ chữ đang gõ) dính vào bình luận sai và hiển thị tên không khớp dữ liệu; nên dùng id duy nhất của bình luận từ server làm key',
-    'Vue không cho dùng index làm key và sẽ báo lỗi ngay khi biên dịch',
-    'Phải dùng key="index" để v-for biết thứ tự, id cơ sở dữ liệu không được dùng làm key'
+    'Vue không cho dùng index làm key và sẽ báo lỗi ngay khi biên dịch; Vue cho phép index làm key nhưng không khuyên dùng khi danh sách có thể thêm, xóa hoặc sắp xếp; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Phải dùng key="index" để v-for biết thứ tự, id cơ sở dữ liệu không được dùng làm key; id duy nhất là khuyến khích, index chỉ ổn khi danh sách tĩnh không có state tạm; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 1,
   explain: `**Đáp án đúng: khi xóa phần tử giữa, trạng thái ô input bị dính sai bình luận vì key theo vị trí; nên dùng id duy nhất làm key.**
 
 ### Vì sao đúng
-
 Key là dấu hiệu giúp Vue nhận diện từng phần tử trong danh sách sau khi dữ liệu thay đổi, giống số nhận dạng của từng tờ giấy trong một kho. Nếu key là index (vị trí), khi xóa bình luận ở giữa, các phần tử sau dịch lên một vị trí. Vue gán phần tử DOM ở vị trí i cho dữ liệu mới ở vị trí i, nên ô input và chữ đang gõ ở vị trí cũ vẫn ở đó, trong khi dữ liệu đã thành bình luận khác. Kết quả: chữ đang gõ bị lẫn vào bình luận sai, trải nghiệm người dùng hỏng.
 
 Ví dụ: danh sách [A(id 1), B(id 2), C(id 3)], người dùng đang gõ vào ô của B. Xóa A. Với key index, danh sách mới là [B, C], nhưng ô input ở vị trí 2 vẫn giữ chữ của B trong khi dữ liệu hiển thị là C. Với key là id duy nhất từ server, Vue biết chính xác bình luận id 1 bị xoá, chỉ xoá phần tử DOM đó, ô input của B và C giữ đúng bình luận của mình.
 
 ### Vì sao các phương án còn lại sai
-
 - **Xóa không ảnh hưởng**: sai, key theo vị trí sẽ làm trạng thái tạm (vị trí con trỏ, chữ đang gõ) rớt vào phần tử khác khi danh sách thay đổi.
 - **Vue báo lỗi dùng index**: sai, Vue cho phép index làm key nhưng không khuyên dùng khi danh sách có thể thêm, xóa hoặc sắp xếp.
 - **Phải dùng index, không được dùng id**: sai ngược lại; id duy nhất là khuyến khích, index chỉ ổn khi danh sách tĩnh không có state tạm ở mỗi mục.
@@ -10173,21 +10147,19 @@ Ví dụ: danh sách [A(id 1), B(id 2), C(id 3)], người dùng đang gõ vào 
   q: 'Trong Composition API của Vue 3, dev Java viết const dem = reactive(0), nút bấm tăng dem++ và hiển thị {{ dem }} trong template, nhưng số trên giao diện không đổi. Tại sao?',
   options: [
     'reactive chỉ hoạt động với đối tượng (dùng Proxy bao bọc), không thể biến kiểu nguyên thủy như số, chuỗi, boolean thành reactive; gán lại giá trị nguyên thủy không bị hệ thống reactivity theo dõi, nên nên dùng ref(0) và thay đổi qua dem.value++',
-    'reactive chỉ dùng được trong Options API, Composition API phải dùng ref',
-    'JavaScript chặn dem++ vì primitive là chỉ đọc',
-    'Phải khai báo dem trong data trước khi sử dụng reactive'
+    'reactive chỉ dùng được trong Options API, Composition API phải dùng ref; sai vì reactive dùng được cả trong Composition API, chỉ không dùng được với kiểu nguyên thủy như số hay chuỗi; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'JavaScript chặn dem++ vì primitive là chỉ đọc; sai, số nguyên thủy có thể gán lại, chỉ không thể làm reactive được nên biến dem chỉ lưu số mới cục bộ; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Phải khai báo dem trong data trước khi sử dụng reactive; data là của Options API, không áp dụng trong Composition API nên cách này không chạy được; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 0,
   explain: `**Đáp án đúng: reactive không biến kiểu nguyên thủy thành reactive, phải dùng ref cho số, chuỗi, boolean.**
 
 ### Vì sao đúng
-
 reactive trong Vue 3 tạo Proxy, một lớp bọc giúp theo dõi khi truy cập hoặc thay đổi thuộc tính. Proxy chỉ bao bọc được đối tượng (object). Kiểu nguyên thủy (number, string, boolean, null, undefined) được gán theo giá trị, không có đối tượng để gắn Proxy vào, nên const dem = reactive(0) không tạo ra giá trị reactive theo dõi được. Khi làm dem++, biến dem chỉ lưu số mới cục bộ, template không biết cần vẽ lại.
 
 Cách đúng: const dem = ref(0), truy cập và thay đổi qua dem.value++, template hiển thị {{ dem }} (Vue tự lấy .value khi render). ref dùng wrapper object có thuộc tính value, nên Proxy có thể theo dõi sự thay đổi.
 
 ### Vì sao các phương án còn lại sai
-
 - **reactive chỉ trong Options API**: sai, reactive dùng được cả trong Composition API, chỉ không dùng được với kiểu nguyên thủy.
 - **primitive là chỉ đọc**: sai, số nguyên thủy có thể gán lại, chỉ không thể làm reactive được.
 - **khai báo trong data**: data là của Options API, không áp dụng trong Composition API.
@@ -10199,16 +10171,15 @@ Cách đúng: const dem = ref(0), truy cập và thay đổi qua dem.value++, te
   topic: 'frontend', level: 'mid',
   q: 'Component có đối tượng reactive user = { profile: { ten: "An" } }. Dev viết watch(() => user.profile, callback) để phản hồi khi tên thay đổi, nhưng sửa user.profile.ten thì callback không chạy. Cách làm đúng là gì?',
   options: [
-    'watch không thể theo dõi đối tượng reactive, phải thay bằng computed',
-    'Phải đổi reactive sang ref cho đối tượng lồng nhau',
+    'watch không thể theo dõi đối tượng reactive, phải thay bằng computed; watch theo dõi được, chỉ cần cấu hình đúng getter hoặc deep để theo dõi thuộc tính lồng nhau',
+    'Phải đổi reactive sang ref cho đối tượng lồng nhau; ref và reactive không quyết định khả năng theo dõi thuộc tính lồng nhau nên đổi này không giải quyết vấn đề',
     'Thêm tùy chọn { deep: true } vào watch, hoặc viết watch(() => user.profile.ten, callback) theo dõi trực tiếp thuộc tính cần quan sát, vì watch mặc định chỉ so sánh tham chiếu của giá trị trả về',
-    'Watcher chỉ chạy một lần khi component tạo ra, không chạy lại sau đó'
+    'Watcher chỉ chạy một lần khi component tạo ra, không chạy lại sau đó; watch chạy lại mỗi khi giá trị được theo dõi thay đổi nên cách này không đúng; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 2,
   explain: `**Đáp án đúng: thêm { deep: true } vào watch, hoặc watch hàm getter trả về thuộc tính cần theo dõi.**
 
 ### Vì sao đúng
-
 watch theo dõi giá trị trả về của hàm getter. Với watch(() => user.profile, callback), getter trả về đối tượng profile. Vue so sánh tham chiếu đối tượng trước và sau. Khi chỉ thay đổi thuộc tính bên trong (user.profile.ten = "Binh"), đối tượng profile vẫn là đối tượng cũ (cùng tham chiếu), nên watcher không được kích hoạt.
 
 Cách khắc phục:
@@ -10218,7 +10189,6 @@ Cách khắc phục:
 computed khác watch ở chỗ computed tự động theo dõi mọi thuộc tính được đọc trong hàm get và tính lại khi chúng thay đổi, phù hợp để hiển thị giá trị suy ra. Watch dùng cho tác vụ phụ (gọi API, log, analytics).
 
 ### Vì sao các phương án còn lại sai
-
 - **watch không theo dõi reactive**: sai, watch theo dõi được, chỉ cần cấu hình đúng getter hoặc deep.
 - **đổi sang ref**: ref và reactive không quyết định khả năng theo dõi thuộc tính lồng nhau.
 - **chỉ chạy một lần**: sai, watch chạy lại mỗi khi giá trị được theo dõi thay đổi.
@@ -10259,24 +10229,22 @@ computed khác watch ở chỗ computed tự động theo dõi mọi thuộc tí
   topic: 'frontend', level: 'lead',
   q: 'Trong Composition API của Vue 3, dev muốn gọi API lấy dữ liệu ngay sau khi component hiển thị, và dọn dẹp timer hoặc sự kiện trên window trước khi component bị xoá. Nên dùng hook nào?',
   options: [
-    'onMounted chạy trước khi component được tạo, dùng để khai báo biến ban đầu',
-    'onMounted chạy lại mỗi khi dữ liệu trong component thay đổi',
-    'onMounted chỉ chạy khi hiển thị ở server-side rendering, không chạy trên trình duyệt',
+    'onMounted chạy trước khi component được tạo, dùng để khai báo biến ban đầu; sai, đó là giai đoạn trước setup hoặc onBeforeMount, onMounted cần DOM đã có để gọi API; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'onMounted chạy lại mỗi khi dữ liệu trong component thay đổi; sai, dữ liệu thay đổi thì onUpdated chạy, onMounted chỉ chạy một lần khi component tạo; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'onMounted chỉ chạy khi hiển thị ở server-side rendering, không chạy trên trình duyệt; sai, onMounted chạy trên trình duyệt khi client-side render; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
     'onMounted chạy sau khi component đã gắn vào DOM (lần duy nhất khi tạo), dùng để gọi API và truy cập phần tử HTML; onBeforeUnmount chạy trước khi component bị xoá, dùng để dọn dẹp timer và listener, tương tự @PreDestroy trong Spring'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: onMounted gọi API sau khi gắn vào DOM; onBeforeUnmount dọn dẹp trước khi component bị xoá.**
+  explain: `**Đáp án đúng: onMounted gọi API sau khi component đã gắn vào DOM; onBeforeUnmount dọn dẹp trước khi component bị xoá.**
 
 ### Vì sao đúng
-
 Composition API tổ chức code bằng hàm setup và các hook cycle đời:
 - onMounted: chạy sau khi component đã được chèn vào DOM. Là lúc an toàn để gọi API lấy dữ liệu ban đầu, đặt con trỏ vào ô input, đo kích thước phần tử. Mỗi component chỉ chạy onMounted một lần khi tạo.
-- onBeforeUnmount: chạy ngay trước khi component bị xoá khỏi DOM. Dùng để gọi clearInterval dừng timer, gỡ sự kiện trên window (ví dụ sự kiện cuộn trang), ngắt WebSocket. Giống @PreDestroy của Spring bean dùng để giải phóng tài nguyên trước khi bean bị hủy.
+- onBeforeUnmount: chạy ngay trước khi thành phần bị xoá khỏi DOM. Dùng để gọi clearInterval dừng timer, gỡ sự kiện trên window (ví dụ sự kiện cuộn trang), ngắt WebSocket. Giống @PreDestroy của Spring bean dùng để giải phóng tài nguyên trước khi bean bị hủy.
 
 Hook khác: onBeforeMount chạy trước khi gắn vào DOM (DOM chưa có), onUpdated chạy khi dữ liệu thay đổi và giao diện vẽ lại.
 
 ### Vì sao các phương án còn lại sai
-
 - **chạy trước khi tạo**: sai, đó là giai đoạn trước setup hoặc onBeforeMount; onMounted cần DOM đã có.
 - **chạy lại khi dữ liệu thay đổi**: sai, dữ liệu thay đổi thì onUpdated chạy; onMounted chỉ chạy một lần.
 - **chỉ chạy SSR**: sai, onMounted chạy trên trình duyệt khi client-side render.
@@ -10288,16 +10256,15 @@ Hook khác: onBeforeMount chạy trước khi gắn vào DOM (DOM chưa có), on
   topic: 'frontend', level: 'mid',
   q: 'Ứng dụng Vue 3 lưu access token (mã truy cập ngắn hạn) và refresh token (mã làm mới để lấy access token mới) sau khi đăng nhập. Khi API trả về 401 Unauthorized, dev muốn xử lý tập trung thay vì viết lại trong mỗi hàm gọi API. Cách làm đúng với axios interceptor là gì?',
   options: [
-    'Mỗi hàm gọi API tự bắt lỗi 401 và gọi endpoint làm mới token riêng lẻ',
-    'Access token không bao giờ hết hạn nên không cần interceptor',
+    'Mỗi hàm gọi API tự bắt lỗi 401 và gọi endpoint làm mới token riêng lẻ; dở dang, khó bảo trì, có thể gọi làm mới trùng lặp nhiều lần khi nhiều yêu cầu bị 401; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Access token không bao giờ hết hạn nên không cần interceptor; sai, access token thường ngắn hạn (phút) để giảm rủi ro nếu bị trộm; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
     'Response interceptor bắt lỗi 401, gọi endpoint làm mới token một lần, dùng access token mới để gửi lại yêu cầu cũ; nếu làm mới thất bại thì xoá token và chuyển về trang đăng nhập. Các yêu cầu khác bị 401 cùng lúc chờ lần làm mới duy nhất',
-    'Refresh token được gửi kèm mọi yêu cầu thay vì access token'
+    'Refresh token được gửi kèm mọi yêu cầu thay vì access token; refresh token chỉ dùng để lấy access token mới, không gửi kèm yêu cầu API thường ngày nên cách này sai; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 2,
   explain: `**Đáp án đúng: xử lý tập trung trong response interceptor, làm mới token một lần và gửi lại yêu cầu cũ.**
 
 ### Vì sao đúng
-
 Response interceptor của axios chạy cho mọi phản hồi (thành công hoặc lỗi) trước khi dữ liệu đến component. Dev viết một lần:
 - Khi nhận 401 từ API, interceptor gọi endpoint POST /auth/refresh kèm refresh token để lấy access token mới.
 - Nếu thành công, lưu access token mới, gán vào header Authorization của yêu cầu cũ rồi gửi lại yêu cầu đó.
@@ -10305,7 +10272,6 @@ Response interceptor của axios chạy cho mọi phản hồi (thành công ho�
 - Để tránh gọi endpoint làm mới nhiều lần khi nhiều yêu cầu bị 401 cùng lúc, giữ một promise làm mới duy nhất; các yêu cầu khác chờ promise đó hoàn tất rồi dùng token mới.
 
 ### Vì sao các phương án còn lại sai
-
 - **mỗi hàm tự gọi làm mới**: dở dang, khó bảo trì, có thể gọi làm mới trùng lặp nhiều lần.
 - **access token không hết hạn**: sai, access token thường ngắn hạn (phút) để giảm rủi ro nếu bị trộm.
 - **gửi refresh token mọi yêu cầu**: refresh token chỉ dùng để lấy access token mới, không gửi kèm yêu cầu API thường ngày.
@@ -10347,15 +10313,14 @@ Server Spring Boot cấu hình qua CorsRegistry (WebMvcConfigurer) hoặc @Cross
   q: 'Sau khi chạy npm run build (Vite) cho dự án Vue 3, dev nhận thư mục dist và copy vào thư mục src/main/resources/static của Spring Boot để triển khai. Phát biểu nào đúng về quá trình build và triển khai này?',
   options: [
     'dist là các file tĩnh (HTML, JavaScript, CSS đã được tối ưu, rút gọn và đổi tên có mã băm) có thể phục vụ trực tiếp bằng Spring Boot hoặc máy chủ lưu trữ tĩnh, không cần Node.js chạy ở production; npm run dev chỉ dùng khi phát triển',
-    'dist chứa mã nguồn Vue cần Node.js chạy ở production, giống như npm run dev',
-    'Phải đổi tên mọi file trong dist trước khi đưa vào Spring Boot',
-    'dist chỉ có một file index.html, các component Vue được sinh lại mỗi khi người dùng truy cập'
+    'dist chứa mã nguồn Vue cần Node.js chạy ở production, giống như npm run dev; sai, dist đã biên dịch xong thành file tĩnh nên không cần Node.js; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Phải đổi tên mọi file trong dist trước khi đưa vào Spring Boot; Vite đã tự đặt tên file kèm mã băm, không cần đổi thêm nữa; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'dist chỉ có một file index.html, các component Vue được sinh lại mỗi khi người dùng truy cập; dist chứa đầy đủ HTML, JavaScript, CSS và các tài nguyên tĩnh khác; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 0,
   explain: `**Đáp án đúng: dist là tập file tĩnh, phục vụ trực tiếp mà không cần Node.js ở production; npm run dev chỉ dành cho phát triển.**
 
 ### Vì sao đúng
-
 npm run build với Vite biên dịch các component Vue, JavaScript, CSS thành các file tĩnh trong thư mục dist: file HTML, file JavaScript và CSS đã được rút gọn (minify), đổi tên kèm mã băm (ví dụ app.a1b2.js) để trình duyệt cache hiệu quả. Những file này có thể đưa vào src/main/resources/static của Spring Boot (Spring Boot tự phục vụ file tĩnh), hoặc lên Nginx, Vercel, Amazon S3... Người dùng truy cập nhận file tĩnh, trình duyệt chạy JavaScript, không cần Node.js server ở phía production.
 
 npm run dev khởi động Vite dev server trên cổng như 5173, hỗ trợ tải lại khi lưu code (hot module replacement) — chỉ dùng trong môi trường phát triển, không nên chạy trên production.
@@ -10363,7 +10328,6 @@ npm run dev khởi động Vite dev server trên cổng như 5173, hỗ trợ t�
 Sau khi triển khai SPA, nếu dùng history mode (URL không dấu #), vẫn cần cấu hình Spring Boot trả file index.html cho mọi route không phải API và không phải file tĩnh, rồi Vue Router đọc URL và hiển thị trang đúng.
 
 ### Vì sao các phương án còn lại sai
-
 - **dist cần Node.js ở production**: sai, dist đã biên dịch xong thành file tĩnh.
 - **đổi tên mọi file**: sai, Vite đã tự đặt tên file kèm mã băm, không cần đổi thêm.
 - **chỉ có index.html**: sai, dist chứa đầy đủ HTML, JavaScript, CSS và các tài nguyên tĩnh.
@@ -10375,16 +10339,15 @@ Sau khi triển khai SPA, nếu dùng history mode (URL không dấu #), vẫn c
   topic: 'frontend', level: 'mid',
   q: 'Dev Java muốn truy cập phần tử HTML của ô input sau khi component Vue 3 hiển thị, rồi đặt con trỏ vào ô đó. Cách làm đúng trong Composition API là gì?',
   options: [
-    'Dùng ref() cho giá trị reactive (const so = ref(0)) và gắn vào ô input',
-    'Chỉ cần dùng document.getElementById, Vue cản việc truy cập DOM trực tiếp',
+    'Dùng ref() cho giá trị reactive (const so = ref(0)) và gắn vào ô input; ref() tạo state reactive, không phải tham chiếu đến phần tử DOM nên không lấy được phần tử input',
+    'Chỉ cần dùng document.getElementById, Vue cản việc truy cập DOM trực tiếp; có thể dùng nhưng không phải phong cách Vue, dễ lỗi khi component dùng nhiều lần; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
     'Dùng template ref: khai báo const inputEl = ref(null) trong setup, gắn ref="inputEl" lên phần tử template; sau khi component mounted, inputEl.value là phần tử DOM, gọi inputEl.value.focus() để đặt con trỏ',
-    'Template ref có sẵn giá trị ngay trong hàm setup trước khi component hiển thị'
+    'Template ref có sẵn giá trị ngay trong hàm setup trước khi component hiển thị; DOM chưa tồn tại khi setup chạy, template ref chỉ có giá trị sau mounted; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề'
   ],
   answer: 2,
   explain: `**Đáp án đúng: dùng template ref, khác với ref() dùng cho giá trị reactive.**
 
 ### Vì sao đúng
-
 Vue 3 có hai ý niệm khác nhau cùng dùng từ ref:
 - ref() (nhập từ vue): tạo giá trị reactive cho số, chuỗi, đối tượng, dùng để lưu state.
 - Template ref: thuộc tính ref trên phần tử trong template, dùng để tham chiếu trực tiếp đến phần tử DOM sau khi render.
@@ -10400,7 +10363,6 @@ onMounted(() => {
 Sau khi mounted, inputEl.value chính là phần tử HTML input trong DOM, nên gọi .focus() được. Trước khi mounted (trong setup), inputEl.value vẫn là null vì DOM chưa tạo.
 
 ### Vì sao các phương án còn lại sai
-
 - **ref() reactive gắn vào input**: ref() tạo state reactive, không phải tham chiếu đến phần tử DOM.
 - **document.getElementById**: có thể dùng nhưng không phải phong cách Vue, dễ lỗi khi component dùng nhiều lần hoặc render lại; template ref là cách khuyên dùng.
 - **có sẵn trong setup**: sai, DOM chưa tồn tại khi setup chạy, template ref chỉ có giá trị sau mounted.
@@ -10412,23 +10374,21 @@ Sau khi mounted, inputEl.value chính là phần tử HTML input trong DOM, nên
   topic: 'frontend', level: 'mid',
   q: 'Một thành phần cha muốn truyền dữ liệu xuống nhiều cấp thành phần cháu mà không phải truyền props qua mỗi cấp trung gian. Cách làm đúng trong Vue 3 là gì?',
   options: [
-    'Chỉ có props/emit, không có cách nào tránh truyền props qua nhiều cấp',
-    'Provide/inject chỉ truyền dữ liệu từ thành phần cháu lên tổ tiên',
-    'Dùng localStorage để chia sẻ dữ liệu giữa các thành phần',
+    'Chỉ có props/emit, không có cách nào tránh truyền props qua nhiều cấp; provide/inject đã giải quyết vấn đề này nên cách này sai; đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Provide/inject chỉ truyền dữ liệu từ thành phần cháu lên tổ tiên; chiều đúng là từ tổ tiên xuống cháu (provide ở trên, inject ở dưới); đây là sai lầm vì không giải quyết được nguyên nhân gốc rễ của vấn đề',
+    'Dùng localStorage để chia sẻ dữ liệu giữa các thành phần; localStorage dùng để lưu dữ liệu trình duyệt, không phải cơ chế truyền dữ liệu giữa component trong Vue',
     'Provide/inject: thành phần tổ tiên cung cấp dữ liệu bằng provide, thành phần cháu lấy dữ liệu bằng inject; truyền ref hoặc reactive để cháu có thể theo dõi sự thay đổi của dữ liệu'
   ],
   answer: 3,
   explain: `**Đáp án đúng: dùng provide/inject để chia sẻ dữ liệu theo chiều tổ tiên xuống cháu, tránh props drilling.**
 
 ### Vì sao đúng
-
 Props drilling là tình huống dữ liệu phải truyền qua nhiều cấp thành phần trung gian dù các cấp giữa không dùng đến, khiến code khó bảo trì. Provide/inject giải quyết:
 - Thành phần tổ tiên gọi provide('ten-khoa', giá trị) để cung cấp dữ liệu.
 - Thành phần cháu ở cấp sâu bất kỳ gọi inject('ten-khoa') để nhận dữ liệu, không cần các thành phần trung gian biết về dữ liệu đó.
 - Nếu muốn cháu phản ứng khi dữ liệu thay đổi, tổ tiên cung cấp ref hoặc reactive (ví dụ provide('userStore', userRef)), cháu inject ref đó và đọc .value, giao diện sẽ cập nhật khi giá trị đổi.
 
 ### Vì sao các phương án còn lại sai
-
 - **Không có cách nào tránh props drilling**: sai, provide/inject đã giải quyết.
 - **Provide/inject từ cháu lên tổ tiên**: sai, chiều đúng là từ tổ tiên xuống cháu (provide ở trên, inject ở dưới).
 - **localStorage**: dùng để lưu dữ liệu trình duyệt, không phải cơ chế truyền dữ liệu giữa component trong Vue, và không kích hoạt reactivity của component.
@@ -10442,12 +10402,12 @@ Props drilling là tình huống dữ liệu phải truyền qua nhiều cấp t
   q: 'Đoạn code Spring AI gọi LLM dưới đây có lỗi gì nghiêm trọng nhất?\n\n~~~java\nChatResponse r = chatModel.call(new Prompt(prompt));\nString out = r.getResult().getOutput().getContent();\nreturn objectMapper.readValue(out, ResultDto.class);\n~~~',
   options: [
     'Thiếu timeout cho lời gọi HTTP tới LLM, retry cả lỗi 4xx, và không validate output trước khi deserialize',
-    'Chỉ cần thêm @Retryable là đủ, các vấn đề còn lại không quan trọng',
-    'LLM luôn trả JSON hợp lệ nên không cần validate',
-    'Timeout mặc định của HTTP client là đủ cho mọi model'
+    'Chỉ cần thêm @Retryable là đủ, các vấn đề còn lại không quan trọng; retry mặc định có thể retry cả 4xx',
+    'LLM luôn trả JSON hợp lệ nên không cần validate; sai, mô hình có thể trả lỗi định dạng',
+    'Timeout mặc định của HTTP client là đủ cho mọi model; mặc định thường rất dài hoặc không có, không phù hợp'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Thiếu timeout cho lời gọi HTTP tới LLM, retry cả lỗi 4xx, và không validate output trước khi deserialize.**
+  explain: `**Đáp án đúng: thiếu timeout cho lời gọi HTTP tới LLM, retry cả lỗi 4xx, và không validate output trước khi deserialize.**
 
 ### Vì sao đúng
 Một lời gọi LLM là HTTP request có thể kéo dài nhiều giây; nếu không đặt timeout, thread bị treo và pool cạn kiệt. Ba lớp bảo vệ bắt buộc:
@@ -10492,13 +10452,13 @@ Chi phí = (input token × giá input + output token × giá output) / 1.000.000
   topic: 'ai', level: 'mid',
   q: 'Khi chunking tài liệu cho RAG, chọn chunk size thế nào là hợp lý nhất cho đa số trường hợp?',
   options: [
-    'Chunk càng lớn càng tốt để giữ toàn bộ ngữ cảnh',
-    'Chunk rất nhỏ (50 token) để tăng độ chính xác tìm kiếm',
+    'Chunk càng lớn càng tốt để giữ toàn bộ ngữ cảnh; embedding kém, tốn context',
+    'Chunk rất nhỏ (50 token) để tăng độ chính xác tìm kiếm; mất ngữ cảnh, nhiều chunk noise',
     'Khoảng 300-800 token, có overlap 10-20%, và cắt theo ranh giới tự nhiên (đoạn, tiêu đề)',
-    'Một chunk cho toàn bộ tài liệu'
+    'Một chunk cho toàn bộ tài liệu; không tìm kiếm được chi tiết nên cách này không hiệu quả cho RAG'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Khoảng 300-800 token, có overlap 10-20%, và cắt theo ranh giới tự nhiên (đoạn, tiêu đề).**
+  explain: `**Đáp án đúng: khoảng 300-800 token, có overlap 10-20%, và cắt theo ranh giới tự nhiên (đoạn, tiêu đề).**
 
 ### Vì sao đúng
 Chunk quá lớn làm embedding bị pha loãng và vượt context; chunk quá nhỏ mất ngữ cảnh. Overlap giúp không mất thông tin ở biên. Cắt theo ranh giới tự nhiên giữ coherence.
@@ -10516,12 +10476,12 @@ Chunk quá lớn làm embedding bị pha loãng và vượt context; chunk quá 
   q: 'Khi vector embedding đã được chuẩn hoá (norm = 1), cosine similarity và dot product cho kết quả xếp hạng như thế nào?',
   options: [
     'Cosine và dot product cho cùng thứ tự xếp hạng',
-    'Dot product luôn lớn hơn cosine',
-    'Cosine chính xác hơn dot product',
-    'Hai cái không liên quan'
+    'Dot product luôn lớn hơn cosine; giá trị tuyệt đối',
+    'Cosine chính xác hơn dot product khi chuẩn hoá',
+    'Hai cái không liên quan; chúng liên quan trực tiếp'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Cosine và dot product cho cùng thứ tự xếp hạng.**
+  explain: `**Đáp án đúng: cosine và dot product cho cùng thứ tự xếp hạng.**
 
 ### Vì sao đúng
 Cosine = dot/(norm_a*norm_b). Khi cả hai vector đã chuẩn hoá, norm=1 nên cosine = dot product. Thứ tự theo dot product chính là thứ tự theo cosine.
@@ -10529,7 +10489,7 @@ Cosine = dot/(norm_a*norm_b). Khi cả hai vector đã chuẩn hoá, norm=1 nên
 ### Vì sao các phương án còn lại sai
 - **Dot luôn lớn hơn**: sai về giá trị tuyệt đối không đổi thứ tự.
 - **Cosine chính xác hơn**: cùng thứ tự khi đã chuẩn hoá.
-- **Không liên quan**: chúng liên quan trực tiếp.
+- **Hai cái không liên quan**: chúng liên quan trực tiếp.
 
 > Senior tip: DB vector thường dùng cosine hoặc inner product; nếu embedding chuẩn hoá, inner product nhanh hơn và tương đương.`
 },
@@ -10564,12 +10524,12 @@ BM25 là lexical matching, mạnh với token chính xác. Vector search mạnh 
   q: 'RRF (Reciprocal Rank Fusion) được dùng để làm gì?',
   options: [
     'Gộp kết quả từ nhiều retriever bằng thứ hạng',
-    'Tính embedding',
-    'Huấn luyện model',
-    'Nén vector'
+    'Tính embedding; do model embedding tính toán vector',
+    'Huấn luyện model; không phải công việc của RRF',
+    'Nén vector; là quantization, không phải RRF'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Gộp kết quả từ nhiều retriever bằng thứ hạng.**
+  explain: `**Đáp án đúng: gộp kết quả từ nhiều retriever bằng thứ hạng.**
 
 ### Vì sao đúng
 RRF kết hợp danh sách kết quả từ nhiều nguồn (BM25, vector) bằng công thức dựa trên thứ hạng, không cần chuẩn hoá score.
@@ -10586,13 +10546,13 @@ RRF kết hợp danh sách kết quả từ nhiều nguồn (BM25, vector) bằn
   topic: 'ai', level: 'senior',
   q: 'Semantic cache threshold nên đặt thế nào?',
   options: [
-    'Threshold quá thấp làm cache miss nhiều; quá cao trả lời sai; cần eval trên dữ liệu thật',
-    'Luôn dùng 0.5',
-    'Không cần threshold',
-    'Threshold càng cao càng tốt'
+    'Threshold quá thấp dễ dùng lại đáp án sai; quá cao thì cache miss nhiều; cần eval trên dữ liệu thật',
+    'Luôn dùng 0.5; không phù hợp mọi domain nên không thể áp dụng đều đặn; cần đánh giá trên dữ liệu thật',
+    'Không cần threshold; sẽ trả lời sai vì không kiểm soát độ tương đồng; cần đánh giá trên dữ liệu thật',
+    'Threshold càng cao càng tốt; miss nhiều, mất lợi ích cache nên không nên đặt quá cao'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Threshold quá thấp làm cache miss nhiều; quá cao trả lời sai; cần eval trên dữ liệu thật.**
+  explain: `**Đáp án đúng: threshold quá thấp dễ dùng lại đáp án sai; quá cao thì cache miss nhiều; cần eval trên dữ liệu thật.**
 
 ### Vì sao đúng
 Threshold quyết định độ tương đồng tối thiểu để reuse cached answer. Cần cân bằng precision/recall trên eval set.
@@ -10600,7 +10560,7 @@ Threshold quyết định độ tương đồng tối thiểu để reuse cached
 ### Vì sao các phương án còn lại sai
 - **Luôn 0.5**: không phù hợp mọi domain.
 - **Không cần threshold**: sẽ trả lời sai.
-- **Càng cao càng tốt**: miss nhiều, mất lợi ích cache.
+- **Threshold càng cao càng tốt**: miss nhiều, mất lợi ích cache.
 
 > Senior tip: semantic cache hiệu quả nhất cho FAQ lặp lại.`
 },
@@ -10610,12 +10570,12 @@ Threshold quyết định độ tương đồng tối thiểu để reuse cached
   q: 'Prompt injection trong tài liệu RAG xảy ra khi nào?',
   options: [
     'Tài liệu chứa chỉ dẫn làm mô hình bỏ qua system prompt hoặc thực hiện hành động không mong muốn',
-    'Người dùng gõ sai chính tả',
-    'Model trả lời chậm',
-    'Token vượt giới hạn'
+    'Người dùng gõ sai chính tả; không liên quan đến vấn đề injection tài liệu; đây là sai lầm vì không giải quyết được',
+    'Model trả lời chậm; thuộc về hiệu năng, không phải prompt injection; đây là sai lầm vì không giải quyết được',
+    'Token vượt giới hạn; thuộc về context length, không phải prompt injection; đây là sai lầm vì không giải quyết được'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Tài liệu chứa chỉ dẫn làm mô hình bỏ qua system prompt hoặc thực hiện hành động không mong muốn.**
+  explain: `**Đáp án đúng: tài liệu chứa chỉ dẫn làm mô hình bỏ qua system prompt hoặc thực hiện hành động không mong muốn.**
 
 ### Vì sao đúng
 Nội dung retrieved có thể chứa instruction injection; cần sanitize, phân tách data vs instruction, và không cho model thực thi action từ tài liệu.
@@ -10633,12 +10593,12 @@ Nội dung retrieved có thể chứa instruction injection; cần sanitize, ph�
   q: 'Tool ghi dữ liệu (write) trong tool calling nên xử lý thế nào?',
   options: [
     'Yêu cầu xác nhận người dùng hoặc chạy dry-run/read-only trước, có audit log',
-    'Cho mô hình tự gọi tự do',
-    'Không cần validation',
-    'Retry vô hạn khi lỗi'
+    'Cho mô hình tự gọi tự do; nguy hiểm vì tool ghi có side effect',
+    'Không cần validation; injection nên phải có validation đầu vào',
+    'Retry vô hạn khi lỗi; cost/loop nên nên giới hạn số lần retry'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Yêu cầu xác nhận người dùng hoặc chạy dry-run/read-only trước, có audit log.**
+  explain: `**Đáp án đúng: yêu cầu xác nhận người dùng hoặc chạy dry-run/read-only trước, có audit log.**
 
 ### Vì sao đúng
 Tool ghi có side effect; cần human-in-the-loop, validation, rate limit, audit.
@@ -10656,12 +10616,12 @@ Tool ghi có side effect; cần human-in-the-loop, validation, rate limit, audit
   q: 'Khi nào nên dùng streaming response thay vì blocking?',
   options: [
     'Khi cần giảm perceived latency cho người dùng và hiển thị từng token',
-    'Khi cần JSON schema nghiêm ngặt',
-    'Khi cần retry dễ hơn',
-    'Khi cần tiết kiệm token'
+    'Khi cần JSON schema nghiêm ngặt; streaming khó parse partial nên không phù hợp',
+    'Khi cần retry dễ hơn; streaming khó retry nên không phải lúc này',
+    'Khi cần tiết kiệm token; không liên quan đến việc dùng streaming hay không'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: Khi cần giảm perceived latency cho người dùng và hiển thị từng token.**
+  explain: `**Đáp án đúng: khi cần giảm perceived latency cho người dùng và hiển thị từng token.**
 
 ### Vì sao đúng
 Streaming gửi token về ngay khi sinh, cải thiện UX. Blocking phù hợp khi cần parse JSON hoàn chỉnh.
@@ -10679,12 +10639,12 @@ Streaming gửi token về ngay khi sinh, cải thiện UX. Blocking phù hợp 
   q: 'MyBatis bật cache cấp session (L1) mặc định. Phát biểu nào về LocalCacheScope là đúng?',
   options: [
     'LOCAL_CACHE_SESSION (mặc định): cùng một SqlSession gọi select hai lần cùng một query → lần thứ hai đọc cache L1, thậm chí trả về cùng một object instance',
-    'Cache L1 được chia sẻ giữa tất cả SqlSession trong toàn bộ ứng dụng',
-    'Đặt LocalCacheScope = STATEMENT là không được phép',
-    'Cache L1 lưu kết quả mãi mãi cho dù SqlSession đã đóng'
+    'Cache L1 được chia sẻ giữa tất cả SqlSession trong toàn bộ ứng dụng; sai, L1 chỉ sống trong một SqlSession, cache chia sẻ là L2',
+    'Đặt LocalCacheScope = STATEMENT là không được phép; sai, STATEMENT là giá trị hợp lệ, cache chỉ tồn tại trong thời gian chạy một statement',
+    'Cache L1 lưu kết quả mãi mãi cho dù SqlSession đã đóng; sai, L1 huỷ theo SqlSession, không vĩnh viễn nên cách này không đúng'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: LOCAL_CACHE_SESSION (mặc định) → cùng SqlSession select lại cùng query thì đọc cache L1.**
+  explain: `**Đáp án đúng: LOCAL_CACHE_SESSION (mặc định) → cùng một SqlSession gọi select hai lần cùng query thì lần thứ hai đọc cache L1.**
 
 ### Vì sao đúng
 Cache cấp session (L1) của MyBatis gắn với **SqlSession** — đối tượng đại diện cho một phiên làm việc với database. Mặc định phạm vi là LOCAL_CACHE_SESSION: trong cùng một SqlSession, nếu bạn gọi select cùng một query hai lần, lần thứ hai MyBatis đọc kết quả từ cache L1, không truy vấn database lại, thậm chí trả về cùng một object instance. Khi SqlSession đóng, cache L1 của nó cũng bị huỷ.
@@ -10701,10 +10661,10 @@ Cache cấp session (L1) của MyBatis gắn với **SqlSession** — đối tư
   topic: 'db', level: 'mid',
   q: 'Chèn đơn hàng mới và cần lấy ID mà database sinh ra (cột identity hoặc sequence). Cách đúng trong MyBatis là gì?',
   options: [
-    'Sau <insert>, luôn gọi SELECT MAX(id) để lấy ID vừa chèn',
-    '<insert> không hỗ trợ lấy khóa sinh ra, chỉ dùng <selectKey>',
+    'Sau <insert>, luôn gọi SELECT MAX(id) để lấy ID vừa chèn; không an toàn dưới tải cao có thể bị sai',
+    '<insert> không hỗ trợ lấy khóa sinh ra, chỉ dùng <selectKey>; sai, <selectKey> là một cách, không phải cách duy nhất',
     '<insert useGeneratedKeys="true" keyProperty="id">: MyBatis gán giá trị khóa database sinh ra vào thuộc tính id',
-    'MyBatis không tương thích với cột identity/sequence'
+    'MyBatis không tương thích với cột identity/sequence; sai, MyBatis làm việc tốt với cột sinh khóa tự động của hầu hết database'
   ],
   answer: 2,
   explain: `**Đáp án đúng: <insert useGeneratedKeys="true" keyProperty="id"> cho MyBatis gán khóa sinh ra vào thuộc tính id.**
@@ -10751,9 +10711,9 @@ Cả hai đều kết hợp <if test="tên != null">tên = #{tên},</if> nên ch
   topic: 'db', level: 'lead',
   q: 'Dùng MyBatis cùng Spring Boot, gọi mapper interface được Spring inject. Ai mở/commit/rollback/đóng SqlSession?',
   options: [
-    'Code phải gọi sqlSession.commit() và close() thủ công ở mỗi method',
-    'MyBatis mở một SqlSession chung cho toàn bộ ứng dụng, không bao giờ đóng',
-    'Database tự mở và đóng SqlSession',
+    'Code phải gọi sqlSession.commit() và close() thủ công ở mỗi method; làm hỏng việc quản lý transaction của Spring',
+      'MyBatis mở một SqlSession chung cho toàn bộ ứng dụng, không bao giờ đóng; SqlSession không an toàn khi nhiều luồng gọi',
+    'Database tự mở và đóng SqlSession; database không biết SqlSession, đó là đối tượng trong ứng dụng Java',
     'Spring (MyBatis-Spring), gắn SqlSession với transaction @Transactional; code ứng dụng không tự mở/đóng'
   ],
   answer: 3,
@@ -10774,13 +10734,13 @@ Trong Spring Boot, MyBatis được cấu hình qua SqlSessionFactoryBean; mappe
   topic: 'db', level: 'mid',
   q: '<sql> trong MyBatis dùng để làm gì?',
   options: [
-    'Tạo bảng tạm trong database',
+    'Tạo bảng tạm trong database; <sql> không tạo đối tượng database nào, chỉ là mảnh văn bản SQL',
     'Định nghĩa một mảnh SQL có thể dùng lại bằng <include refid="..."> trong nhiều mapper',
-    'Lưu cache truy vấn vào bộ nhớ',
-    'Thay thế hoàn toàn câu lệnh <select>'
+    'Lưu cache truy vấn vào bộ nhớ; cache dùng <cache> hoặc cấu hình cấp hai, không phải <sql>',
+    'Thay thế hoàn toàn câu lệnh <select>; <sql> không thể đứng đơn độc, chỉ dùng làm thành phần'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: Định nghĩa mảnh SQL dùng lại bằng <include refid="...">.**
+  explain: `**Đáp án đúng: định nghĩa một mảnh SQL có thể dùng lại bằng <include refid="...">.**
 
 ### Vì sao đúng
 <sql> cho đặt tên một đoạn SQL (ví dụ các cột chọn, điều kiện lọc thường dùng), rồi các câu <select>/<insert>/<update>/<delete> khác dùng <include refid="ten_mau"> để chèn đoạn đó vào. Giúp tránh viết lại chung các mảnh SQL dài và dễ bảo trì: đổi tên cột ở một nơi là đủ.
@@ -10788,7 +10748,7 @@ Trong Spring Boot, MyBatis được cấu hình qua SqlSessionFactoryBean; mappe
 ### Vì sao các phương án còn lại sai
 - **Tạo bảng tạm**: <sql> không tạo đối tượng database nào, chỉ là mảnh văn bản SQL được chèn vào câu lệnh cha.
 - **Lưu cache**: cache dùng <cache> hoặc cấu hình cấp hai, không phải <sql>.
-- **Thay thế hoàn toàn <select>**: <sql> không thể đứng allein, chỉ dùng làm thành phần bên trong các câu lệnh mapper.
+- **Thay thế hoàn toàn <select>**: <sql> không thể đứng đơn độc, chỉ dùng làm thành phần bên trong các câu lệnh mapper.
 
 > Senior tip: dùng <sql> cho các mảnh lặp đi lặp lại nhiều lần (danh sách cột báo cáo, điều kiện phân quyền), đừng lạm dụng cho mọi câu query nhỏ vì làm mã khó đọc.`
 },
@@ -10798,12 +10758,12 @@ Trong Spring Boot, MyBatis được cấu hình qua SqlSessionFactoryBean; mappe
   q: 'Truy vấn trả về hàng triệu dòng, không muốn làm đầy bộ nhớ RAM bằng toàn bộ kết quả. Cách nào phù hợp?',
   options: [
     'Đặt fetchSize nhỏ và/hoặc dùng ResultHandler để xử lý từng dòng thay vì load toàn bộ kết quả vào danh sách Java',
-    'Luôn dùng resultType List để load hết rồi mới xử lý',
-    'Tắt fetchSize để load càng nhiều càng tốt',
-    'Chỉ dùng <select> kèm resultMap'
+    'Luôn dùng resultType List để load hết rồi mới xử lý; chính là cách gây OutOfMemoryError với tập kết quả lớn',
+    'Tắt fetchSize để load càng nhiều càng tốt; driver sẽ nỗ lực lấy toàn bộ kết quả một lần, nguy hiểm hơn',
+    'Chỉ dùng <select> kèm resultMap; resultMap chỉ ánh xạ cột sang thuộc tính, không thay đổi cách MyBatis lấy dữ liệu về RAM'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: fetchSize nhỏ và/hoặc ResultHandler xử lý từng dòng.**
+  explain: `**Đáp án đúng: đặt fetchSize nhỏ và/hoặc dùng ResultHandler để xử lý từng dòng.**
 
 ### Vì sao đúng
 Mặc định MyBatis lấy toàn bộ kết quả vào bộ nhớ Java (một danh sách object) — với hàng triệu dòng sẽ hết RAM (OutOfMemoryError). Hai cách tránh:
@@ -10847,13 +10807,13 @@ Mặc định MyBatis lấy toàn bộ kết quả vào bộ nhớ Java (một d
   topic: 'db', level: 'lead',
   q: 'StatementType trong MyBatis chi phối điều gì?',
   options: [
-    'Kiểu dữ liệu của tham số #{}',
-    'Cách map kết quả sang class Java',
+    'Kiểu dữ liệu của tham số #{}; kiểu tham số được suy ra từ giá trị Java / jdbcType',
+    'Cách map kết quả sang class Java; là vai trò của resultType/resultMap',
     'Cách MyBatis gửi SQL đến database: PreparedStatement, CallableStatement hay Statement',
-    'Mức cache L1/L2 được bật hay tắt'
+    'Mức cache L1/L2 được bật hay tắt; cấu hình riêng (cacheEnabled, LocalCacheScope, @Options useCache)'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Cách MyBatis gửi SQL đến database: PreparedStatement, CallableStatement hay Statement.**
+  explain: `**Đáp án đúng: cách MyBatis gửi SQL đến database: PreparedStatement, CallableStatement hay Statement.**
 
 ### Vì sao đúng
 StatementType chọn loại JDBC statement dùng để chạy SQL:
