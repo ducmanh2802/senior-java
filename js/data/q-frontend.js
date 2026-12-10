@@ -3727,5 +3727,111 @@ Tôi validate client theo ba tầng: kiểm tra ngay khi rời ô (bắt buộc,
   tags: ['form', 'validation', 'spring-boot', 'bean-validation', 'cross-field', 'async-validation'],
   follow: ['Bean Validation @AssertTrue kiểm tra chéo các trường như thế nào', 'debounce kiểm tra trùng email trước khi gửi', 'xử lý lỗi server map theo tên trường'],
 },
-);
+{
+  id: 'frontend-041',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Pinia quản lý state cho app Vue lớn như thế nào? Khi nào nên tách store theo domain, và cross-store action xử lý ra sao?',
+  a: `**Tóm tắt:** Pinia là store chính thức của Vue 3, mỗi store là một composition function trả về state/getters/actions. App lớn nên tách store theo domain (auth, cart, product) để tránh một store phình lớn; store có thể gọi store khác qua useXxxStore() trong action.
 
+### Cơ chế bên trong
+Pinia dựa trên Vue reactivity: state là ref/reactive, getter là computed, action là hàm thường. Khi component gọi store, Pinia inject dependency và theo dõi reactivity tự động. Store được tạo lazy khi first use.
+
+### Vì sao tách store
+Một store 40 field + 12 action khó test, khó reset, dễ coupling. Tách theo domain giúp reset theo phạm vi (logout reset auth + cart), dễ code-split.
+
+### Cross-store
+Trong action của cart store, gọi useAuthStore() để lấy userId; tránh import vòng tròn bằng gọi trong action, không ở top-level.
+
+### Persist & reset
+Pinia plugin persist để lưu localStorage; cần chọn field cần persist, không lưu toàn bộ (token không nên lưu localStorage). Reset dùng $reset() (Options API style) hoặc set state về initial.
+
+### Pitfall production
+- Store chứa UI state (modal open) trộn domain state -> khó reset.
+- Persist toàn bộ store làm lộ token.
+- Gọi useStore() ngoài setup (trong router guard) cần ensure Pinia đã install.
+
+### Ví dụ đời thực
+App thương mại 6 store: auth, catalog, cart, checkout, ui, notification. Logout action reset auth + cart + checkout, giữ catalog cache. Persist chỉ cart items (không token). Bundle size giảm 12% do code-split theo route.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách Pinia store theo domain, mỗi store giữ state/getters/actions của một bounded context. Cross-store gọi useXxxStore() bên trong action để tránh coupling top-level. Persist chọn field cần thiết, không lưu token vào localStorage. Reset theo phạm vi khi logout. Store chứa domain state, không UI state. Với app 6 store, logout reset 3 store, giữ cache catalog, bundle giảm 12%.
+
+> Senior tip: Store là domain state, không phải global dumping ground. UI state đặt trong component hoặc store UI riêng.
+`,
+  tags: ['frontend', 'vue', 'pinia', 'state-management'],
+  follow: ['Pinia plugin persist hoạt động như thế nào', 'cross-store action tránh circular import', 'reset store khi logout'],
+},
+{
+  id: 'frontend-042',
+  topic: 'frontend',
+  level: 'senior',
+  q: 'Bảng 10.000 dòng với chiều cao dòng động: virtual scroll hoạt động thế nào và khi nào dùng phân trang server?',
+  a: `**Tóm tắt:** Virtual scroll chỉ render các dòng trong viewport + buffer, dùng tổng chiều cao ảo và offset transform. Với chiều cao động cần đo thực tế và cache. Phân trang server phù hợp khi dữ liệu rất lớn hoặc cần sắp xếp/lọc phía server.
+
+### Cơ chế windowing
+Tính startIndex = floor(scrollTop / estimatedRowHeight), endIndex = startIndex + visibleCount + buffer. Render slice rows[startIndex:endIndex], set container height = totalRows * estimatedRowHeight, transform translateY(startIndex*height).
+
+### Chiều cao động
+Row height không cố định -> ước lượng ban đầu, sau mount đo getBoundingClientRect và cache theo index; nếu lệch, điều chỉnh offset và scroll position để tránh nhảy.
+
+### Phân trang server
+Khi > 100k dòng hoặc cần sort/filter DB: gửi page/size/sort/filter, nhận slice + total. Virtual scroll chỉ cho dữ liệu đã tải (client-side) hoặc infinite scroll.
+
+### Trade-off
+Virtual scroll: UX liên tục, tốn RAM cho data; khó với accessibility và print. Server pagination: nhẹ, SEO-friendly, nhưng UX gián đoạn.
+
+### Pitfall production
+- Ước lượng sai gây scroll giật.
+- Thiếu buffer gây flicker khi scroll nhanh.
+- Keyboard navigation/accessibility bị hỏng nếu không quản lý focus.
+- Infinite scroll không có tổng -> khó jump to page.
+
+### Ví dụ đời thực
+Bảng 10.000 log, row height 24-80px. Virtual scroll với buffer 10 dòng: DOM node từ 10k xuống 40, scroll 60fps. Sort/filter đẩy lên server vì cần index DB.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng virtual scroll với windowing, ước lượng height ban đầu và đo thực tế sau mount với cache theo index. Buffer 10 dòng tránh flicker. Với dữ liệu > 100k hoặc cần sort/filter DB, dùng phân trang server với page/size/sort. Virtual scroll tốt cho UX liên tục nhưng tốn RAM; server pagination nhẹ hơn. Pitfall: ước lượng sai gây giật, accessibility, infinite scroll khó jump. Với 10.000 log, DOM giảm từ 10k xuống 40 node, scroll 60fps.
+
+> Senior tip: Đừng virtual scroll dữ liệu chưa tải đủ; kết hợp infinite scroll + virtual window cho dataset lớn.
+`,
+  tags: ['frontend', 'vue', 'virtual-scroll', 'performance', 'pagination'],
+  follow: ['vue-virtual-scroller hoạt động như thế nào', 'đo chiều cao động và cache', 'accessibility với virtual scroll'],
+},
+{
+  id: 'frontend-043',
+  topic: 'frontend',
+  level: 'lead',
+  q: 'Form phức tạp validate đồng bộ client và server: map lỗi Bean Validation theo field như thế nào và xử lý race condition submit?',
+  a: `**Tóm tắt:** Client validate format/bắt buộc ngay khi rời ô; server dùng Jakarta Bean Validation @Valid và trả HTTP 400 với map field->message; client map lỗi theo tên property. Submit dùng idempotency key và seq để bỏ qua kết quả cũ, không xoá form khi lỗi.
+
+### Đồng bộ client-server
+Client: required, format, cross-field (password match). Server: @NotBlank, @Email, @Size, @AssertTrue, plus business rule (unique email). Client không quyết định hợp lệ, chỉ UX.
+
+### Map lỗi theo field
+Server trả object errors với key là tên field. Client set errors[field] = message, hiển thị dưới input. Tên field phải khớp property name (camelCase) giữa client và server; nếu rename, map sai.
+
+### Race condition submit
+Người dùng sửa form trong khi chờ response -> response cũ áp dụng cho data mới. Dùng submitSeq tăng mỗi lần submit; khi response về, nếu seq không khớp thì bỏ qua. Chỉ reset form khi submit thành công.
+
+### Debounce async validation
+Kiểm tra trùng email với debounce 400ms; hủy request cũ bằng AbortController.
+
+### Pitfall production
+- Map lỗi theo index mảng thay vì field name -> sai ô.
+- Xoá form khi lỗi server -> mất input.
+- Không debounce -> spam server.
+- Hiển thị lỗi cũ cho data mới.
+
+### Ví dụ đời thực
+Form 20 trường, 15k đăng ký/ngày. Debounce giảm request kiểm tra email từ 900 xuống 200/phút. Bean Validation trả lỗi theo field giảm 70% ticket hỗ trợ sai trường. Seq bỏ qua kết quả cũ khi user sửa email giữa lúc gửi.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi validate client ba tầng: format/bắt buộc on blur, cross-field, async unique với debounce 400ms và AbortController. Server dùng @Valid + BindingResult, sai trả 400 với map field->message; client set errors[field]. Submit tăng seq, response về kiểm tra seq khớp mới áp dụng, tránh race. Không xoá form khi lỗi. Với 15k đăng ký/ngày, debounce giảm request từ 900 xuống 200/phút, lỗi theo field giảm 70% ticket. Client chỉ hiển thị, server quyết định hợp lệ.
+
+> Senior tip: Validation client là UX, server là sự thật. Bean Validation chạy mọi entry point và trả lỗi theo field; client không tự quyết định.
+`,
+  tags: ['frontend', 'form', 'validation', 'bean-validation', 'race-condition'],
+  follow: ['@AssertTrue kiểm tra chéo field', 'AbortController hủy request cũ', 'idempotency key cho submit'],
+},
+);
