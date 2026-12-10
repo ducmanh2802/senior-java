@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-10",
+  "intro": "Hôm nay nổi bật là Spring AI có ModelGraphAgent (agent dạng đồ thị, thử nghiệm), Kueue 0.21 biết chờ Karpenter cấp node trước khi chạy job, và AWS thêm 88 proactive control chặn lỗi xoá tài nguyên khi triển khai bằng CloudFormation/CDK, kể cả do AI agent.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring AI ModelGraphAgent: agent chạy như một đồ thị có checkpoint",
+      "title": "Inside ModelGraphAgent: your agent as a graph",
+      "url": "https://spring.io/blog/2026/12/09/spring-ai-modelgraphagent",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "ModelGraphAgent là agent thử nghiệm trong dự án spring-ai-agent, nơi toàn bộ luồng điều khiển là một đồ thị gồm các node và cạnh có kiểu. Vòng lặp gọi tool chuẩn cũng là một đồ thị 3 node, số bước bị chặn bởi ngân sách lặp (mặc định 100). Trạng thái được lưu theo từng node bằng CheckpointFeature nên run bị crash có thể chạy tiếp, và có thể tạm dừng chờ người duyệt hàng ngày. Tác giả nói API còn thay đổi và dự kiến vào Spring AI 3.0.",
+      "why": "Agent trong production cần giới hạn bước, khả năng resume và điểm duyệt của con người; mô hình đồ thị + checkpoint cho thấy cách làm điều đó trong hệ sinh thái Spring thay vì tự viết vòng lặp.",
+      "interview_q": "Bạn thiết kế agent gọi tool trong production thế nào để giới hạn số bước, resume được sau khi crash và có bước duyệt của con người?",
+      "related": ["ai-036", "ai-029", "ai-017"],
+      "tags": ["spring-ai", "agent"]
+    },
+    {
+      "title_vi": "Spring Tools 5.5.0: Logical Structure view mới và plugin cho Claude Code, Codex, Copilot CLI, OpenCode",
+      "title": "Spring Tools 5.5.0 released",
+      "url": "https://spring.io/blog/2026/12/09/spring-tools-5-5-0-released",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Spring Tools 5.5.0 hỗ trợ VS Code, Claude Code, Cursor, Eclipse và Theia. Logical Structure view nay hiển thị cả phần tử từ dependency và làm nổi bật thay đổi theo thời gian thực, dù do bạn hay agent thực hiện. Bản này thêm biến thể cho Codex, Copilot CLI, OpenCode, cải thiện hiệu năng và bộ nhớ, cập nhật Eclipse 2026-12 và vá một lỗ hổng liên quan chế độ live information khi khởi động. Bản 5.6.0 dự kiến giữa tháng 3/2027.",
+      "why": "Nếu team dùng agent viết code Spring, công cụ giúp nhìn thấy bean/cấu trúc ứng dụng thay đổi ra sao là cách review nhanh hơn đọc diff; còn lỗ hổng là lý do nên cập nhật plugin.",
+      "interview_q": "Khi dùng AI agent sinh code Spring, bạn kiểm chứng thay đổi về bean, cấu hình và wiring thế nào trước khi merge?",
+      "related": ["spring-001"],
+      "tags": ["spring", "tooling"]
+    },
+    {
+      "title_vi": "Kueue v0.21 chờ Karpenter cấp node trước khi nhận job (CapacityBuffer)",
+      "title": "Kueue Now Works with Karpenter: Capacity-Aware Admission with CapacityBuffers",
+      "url": "https://kubernetes.io/blog/2026/12/08/kueue-karpenter-capacitybuffers/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Trước đây Kueue có thể nhận (admit) job khi quota còn nhưng node chưa tồn tại, khiến Pod Pending và giữ quota vô ích; job training phân tán còn làm worker đến sớm ngồi chờ GPU đắt tiền. Kueue v0.21 thêm admission check CapacityBuffer (alpha): Kueue tạo CapacityBuffer, Karpenter v1.14+ chuẩn bị chỗ, rồi Kueue mới admit. Hết timeout thì quota được trả lại và job quay về hàng đợi.",
+      "why": "Giúp hiểu khác biệt quota và capacity khi chạy batch/AI trên K8s autoscale, một lỗi thiết kế hay gặp khi gộp scheduler hàng đợi với autoscaler.",
+      "interview_q": "Quota của một queue và số node thực có khác nhau thế nào, và bạn xử lý việc admit job khi cluster chưa có node ra sao?",
+      "related": ["devops-018", "devops-048"],
+      "tags": ["kubernetes", "karpenter"]
+    },
+    {
+      "title_vi": "AWS thêm 88 proactive control cho CloudFormation và CDK để chặn lỗi xoá tài nguyên đang dùng",
+      "title": "Guardrails for AI agents: AWS managed proactive controls in CloudFormation and CDK",
+      "url": "https://aws.amazon.com/blogs/devops/guardrails-for-ai-agents-aws-managed-proactive-controls-in-cloudformation-and-cdk/",
+      "source": "AWS DevOps Blog",
+      "category": "devops",
+      "summary": "CloudFormation và CDK nay hỗ trợ 88 proactive control do AWS quản lý cho bảo vệ dữ liệu và business continuity, chạy trước khi bất kỳ tài nguyên nào bị thay đổi. Control kiểu in-use đọc hoạt động gần đây (ví dụ đọc/ghi bảng DynamoDB) để cảnh báo khi sắp xoá thứ còn được dùng. Mỗi control đặt được ở Warn, Fail hoặc Disabled; mặc định các control bảo vệ dữ liệu bật ở chế độ Warn. Tài nguyên có DeletionPolicy Retain không bị báo.",
+      "why": "Change set chỉ cho biết cái gì bị xoá chứ không biết có còn được dùng; với IaC do dev hoặc agent viết, lớp kiểm tra này giảm rủi ro mất dữ liệu production.",
+      "interview_q": "Bạn bảo vệ bảng DB production khỏi bị xoá nhầm qua pipeline IaC thế nào (DeletionPolicy, deletion protection, policy check, review change set)?",
+      "related": ["aws-015"],
+      "tags": ["cloudformation", "cdk"]
+    },
+    {
+      "title_vi": "Khởi động replica LLM trên EKS nhanh gấp ~13 lần với NVIDIA ModelExpress và EFA",
+      "title": "Scaling LLM inference faster on Amazon EKS with NVIDIA ModelExpress and EFA",
+      "url": "https://aws.amazon.com/blogs/containers/scaling-llm-inference-faster-on-amazon-eks-with-nvidia-modelexpress-and-efa/",
+      "source": "AWS Containers Blog",
+      "category": "cloud",
+      "summary": "Mỗi replica LLM mới phải tải checkpoint, nạp trọng số vào GPU và biên dịch kernel, khiến GPU rảnh nhiều phút khi scale-out. ModelExpress (thuộc NVIDIA Dynamo, dùng được với vLLM) chọn đường nạp tốt nhất: stream từ S3 hoặc nhận trọng số GPU-to-GPU từ replica đang chạy qua EFA bằng GPUDirect RDMA. Trong thử nghiệm với GLM 5.3 trên P6-B300, tái dùng cả trọng số lẫn artifact biên dịch giảm thời gian khởi động từ khoảng 39,6 phút xuống 2,9 phút.",
+      "why": "Nếu backend Java của bạn phụ thuộc dịch vụ LLM tự host, thời gian scale-out của replica quyết định khả năng chịu tải đột biến và chi phí GPU nhàn rỗi.",
+      "interview_q": "Dịch vụ inference LLM tự host trên K8s cần scale gấp khi tải tăng; bạn rút ngắn thời gian khởi động replica và xử lý traffic trong lúc chờ thế nào?",
+      "related": ["ai-021"],
+      "tags": ["eks", "llm"]
+    },
+    {
+      "title_vi": "AWS tổng kết 2026 cho database mã nguồn mở: Aurora express configuration, CDK Blocks, branching",
+      "title": "Rethink what’s possible with AWS open source relational databases: Our 2026 innovations",
+      "url": "https://aws.amazon.com/blogs/database/rethink-whats-possible-with-aws-open-source-relational-databases-our-2026-innovations/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Bài tổng hợp các cải tiến năm 2026 của Aurora và RDS. Với express configuration, dev tạo cluster Aurora PostgreSQL serverless trong vài giây, có thể tạo trong VPC hoặc chuyển vào VPC sau mà giữ nguyên endpoint. AWS CDK Blocks cho phép build và test với PostgreSQL local rồi triển khai lên AWS mà không đổi code ứng dụng, còn Aurora được cấp khi deploy. Bài cũng nhấn mạnh việc tạo môi trường database nhánh (branching) để thử nghiệm song song.",
+      "why": "Giúp bạn cập nhật các lựa chọn Aurora cho dev/test và cách đưa môi trường thử nghiệm lên production mà không viết lại cấu hình.",
+      "interview_q": "Bạn cho mỗi nhánh/PR một môi trường database riêng thế nào mà vẫn kiểm soát chi phí và dữ liệu nhạy cảm?",
+      "related": ["aws-005", "aws-019"],
+      "tags": ["aurora", "postgres"]
+    }
+  ]
+}
