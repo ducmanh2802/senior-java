@@ -16638,5 +16638,170 @@ PECS là nguyên tắc chọn wildcard. Java generics invariant nên List<Intege
 `,
   follow: ['Vì sao List<Integer> không phải subtype của List<Number>?', 'Wildcard capture helper pattern là gì?'],
   tags: ['generics', 'wildcard', 'PECS', 'lead']
+},
+{
+  id: 'modern-095',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record làm DTO nhận request và compact constructor: bạn validate dữ liệu ở đâu, và khi cần partial update (PATCH) thì record immutable nên xử lý thế nào để không mất field?',
+  a: `**Tóm tắt:** Record hợp làm DTO vì immutable, equals/hashCode/toString tự sinh, constructor canonical rõ ràng. Validation nên đặt trong compact constructor (Java 16+) để mọi instance hợp lệ ngay khi tạo. Với PATCH (cập nhật một phần), record không có setter, nên dùng pattern "with-er" hoặc builder: tạo bản sao record mới chỉ thay field được gửi, giữ nguyên field còn lại. Entity load lên rồi apply record mới.
+
+### Compact constructor và validation
+- Compact constructor không khai báo tham số; tự gán component sau khi chạy. Ví dụ kiểm tra email không rỗng, amount >= 0, date không null.
+- Nếu validation fail, throw IllegalArgumentException ngay, không để DTO không hợp lệ tồn tại.
+- Record component final, nên không thể mutate sau khi tạo; an toàn khi truyền qua các tầng.
+
+### Partial update (PATCH) với record
+- Client gửi JSON chỉ có vài field. Map vào record DTO với field null/Optional cho field không gửi.
+- Service load entity hiện tại, tạo entity mới hoặc apply từng field không null từ record vào entity.
+- Tránh gán null từ DTO vào entity (mất dữ liệu): chỉ apply field có giá trị.
+
+~~~java
+public record OrderPatchRequest(
+    String customer,
+    BigDecimal totalAmount,
+    LocalDateTime shippedAt
+) {
+    public OrderPatchRequest {
+        if (customer != null && customer.isBlank()) throw new IllegalArgumentException("customer blank");
+        if (totalAmount != null && totalAmount.signum() < 0) throw new IllegalArgumentException("amount < 0");
+    }
+    public OrderPatchRequest withCustomer(String c) { return new OrderPatchRequest(c, totalAmount, shippedAt); }
+}
+
+// Service
+Order order = orderRepo.findById(id).orElseThrow();
+if (patch.customer() != null) order.setCustomer(patch.customer());
+if (patch.totalAmount() != null) order.setTotalAmount(patch.totalAmount());
+if (patch.shippedAt() != null) order.setShippedAt(patch.shippedAt());
+orderRepo.save(order);
+~~~
+
+### Pitfall production
+- **Validation trong controller thay vì DTO:** dễ bỏ sót khi DTO được dùng ở nhiều chỗ (test, batch import). Compact constructor đảm bảo mọi instance hợp lệ.
+- **PATCH gán null làm mất dữ liệu:** luôn kiểm tra null trước khi apply. Dùng Optional hoặc sentinel để phân biệt "không gửi" vs "gửi null để xoá".
+- **Record không có setter nên không dùng làm entity:** xem câu modern-083.
+
+### Ví dụ đời thực
+API PATCH /orders/{id} nhận JSON {"customer":"An","shippedAt":"2026-..."} nhưng thiếu totalAmount. Nếu map trực tiếp vào entity và setTotalAmount(null), đơn mất tổng tiền, báo cáo doanh thu sai. Sửa: record DTO với field nullable, service chỉ apply field không null → dữ liệu an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng record làm DTO vì immutable và validation trong compact constructor đảm bảo mọi instance hợp lệ ngay khi tạo. Với PATCH, record không setter nên em dùng pattern with-er: tạo record mới chỉ thay field được gửi, giữ nguyên field còn lại. Service load entity rồi apply từng field không null từ record, tránh gán null làm mất dữ liệu. Em không dùng record làm entity vì immutable không dirty-check được."
+
+> Senior tip: compact constructor là nơi validate bất biến của DTO; kết hợp Jackson @JsonCreator để deserialize JSON thành record an toàn.`,
+  follow: [
+    'Compact constructor khác canonical constructor thế nào?',
+    'Jackson deserialize JSON vào record cần cấu hình gì?',
+    'Khi nào dùng with-er thay vì builder cho record?'
+  ],
+  tags: ['record', 'DTO', 'compact-constructor', 'validation', 'PATCH', 'java16', 'senior']
+},
+{
+  id: 'modern-096',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface + switch pattern cho kết quả thanh toán: xử lý retry/backoff theo loại kết quả, và exhaustiveness khi thêm trạng thái Chargeback.',
+  a: `**Tóm tắt:** Kết quả thanh toán là tập hữu hạn (Success, Declined, FraudSuspect, Pending, Timeout, Chargeback). Sealed interface niêm phong tập này; switch pattern quyết định hành động nghiệp vụ (ghi nhận, retry exponential backoff, escalate fraud, chờ webhook, timeout → retry). Guard when phân loại Declined theo mã lỗi (insufficient funds vs expired card). Khi thêm Chargeback, compiler báo lỗi mọi switch chưa xử lý, buộc cập nhật trước deploy.
+
+### Cơ chế
+1. **Sealed interface PaymentResult** với record con: Success(txId, amount), Declined(code, message), FraudSuspect(score, reason), Pending(txId), Timeout(txId, attempt).
+2. **Switch quyết định hành động:** Success → mark paid; Declined(code insufficient funds) → retry sau 1h; Declined(expired card) → notify customer; FraudSuspect(score>0.9) → block + escalate; Pending → chờ webhook; Timeout → retry exponential.
+3. **Guard when:** phân loại Declined theo code, tránh if-else lồng.
+4. **Exhaustiveness:** thêm Chargeback → compiler báo lỗi mọi switch, buộc xử lý refund + reopen ledger.
+
+~~~java
+public sealed interface PaymentResult
+    permits Success, Declined, FraudSuspect, Pending, Timeout {}
+
+public record Success(String txId, BigDecimal amount) implements PaymentResult {}
+public record Declined(String code, String message) implements PaymentResult {}
+public record FraudSuspect(double score, String reason) implements PaymentResult {}
+public record Pending(String txId) implements PaymentResult {}
+public record Timeout(String txId, int attempt) implements PaymentResult {}
+
+public PaymentAction handle(PaymentResult r) {
+    return switch (r) {
+        case Success s -> PaymentAction.MARK_PAID;
+        case Declined d when "INSUFFICIENT_FUNDS".equals(d.code()) -> PaymentAction.RETRY_1H;
+        case Declined d when "EXPIRED_CARD".equals(d.code()) -> PaymentAction.NOTIFY_CUSTOMER;
+        case Declined d -> PaymentAction.FAIL_FINAL;
+        case FraudSuspect f when f.score() > 0.9 -> PaymentAction.BLOCK_AND_ESCALATE;
+        case FraudSuspect f -> PaymentAction.MANUAL_REVIEW;
+        case Pending p -> PaymentAction.WAIT_WEBHOOK;
+        case Timeout t when t.attempt() < 3 -> PaymentAction.RETRY_EXPONENTIAL;
+        case Timeout t -> PaymentAction.FAIL_FINAL;
+    };
+}
+~~~
+
+### Pitfall production
+- **Dùng default trong switch sealed:** mất exhaustiveness, thêm Chargeback không bị nhắc.
+- **Guard when null:** code/message có thể null → NPE. Guard phải null-safe.
+- **Retry storm:** retry exponential cần cap attempt và jitter để tránh DDOS chính mình.
+- **Chargeback xử lý sai:** phải refund + reopen ledger + notify; thiếu nhánh Chargeback → tiền không hoàn.
+
+### Ví dụ đời thực
+Hệ thống thanh toán 50k giao dịch/ngày. Ban đầu dùng if-else theo string status. Khi thêm Chargeback (khách tranh chấp), một service quên cập nhật → tiền không hoàn, khoảng 80 giao dịch bị khiếu nại trong tháng. Refactor sang sealed + switch, thêm Chargeback compiler báo lỗi mọi switch, đội sửa hết trong một PR.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng sealed interface để niêm phong tập kết quả thanh toán (Success, Declined, FraudSuspect, Pending, Timeout, Chargeback), mỗi trạng thái là record. Switch pattern với guard when phân loại Declined theo mã lỗi và FraudSuspect theo score, quyết định retry/backoff/escalate. Exhaustiveness đảm bảo khi thêm Chargeback, mọi switch chưa xử lý báo lỗi compile, buộc xử lý refund + reopen ledger trước deploy. Em gom xử lý tại một domain service, tránh if-else rải rác."
+
+> Senior tip: sealed + record + pattern matching là algebraic data type của Java: record là product type, sealed là sum type, pattern matching gom dữ liệu ra. Compiler làm reviewer khi domain tiến hóa.`,
+  follow: [
+    'Khi nào chọn enum thay vì sealed interface cho kết quả thanh toán?',
+    'Retry exponential backoff nên cap attempt và jitter thế nào?',
+    'Guard when null-safe nên viết ra sao?'
+  ],
+  tags: ['sealed', 'pattern-matching', 'switch', 'java21', 'payment', 'retry', 'lead']
+},
+{
+  id: 'modern-097',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedMap trong audit log/event sourcing: lưu sự kiện theo thứ tự chèn, lấy sự kiện đầu/cuối, replay một khoảng thời gian, và các API Java 21 hữu ích trong code nghiệp vụ.',
+  a: `**Tóm tắt:** SequencedMap (Java 21) chuẩn hoá thao tác đầu/cuối cho map có thứ tự: firstEntry(), lastEntry(), pollFirstEntry(), pollLastEntry(), sequencedKeySet(), sequencedValues(), sequencedEntrySet(), reversed(). Dùng cho audit log/event sourcing: lưu sự kiện theo thứ tự chèn, lấy sự kiện đầu/cuối, replay khoảng. LinkedHashSet/LinkedHashMap implement SequencedCollection/SequencedMap. reversed() là view không copia.
+
+### Cơ chế
+1. **Audit log theo thứ tự:** LinkedHashMap là SequencedMap, lưu sự kiện theo thứ tự chèn. firstEntry() = sự kiện cũ nhất, lastEntry() = mới nhất.
+2. **Replay khoảng:** reversed().entrySet().stream().limit(N) lấy N sự kiện gần nhất mà không copia.
+3. **Xoá sự kiện cũ nhất khi vượt giới hạn:** pollFirstEntry() trả và xoá entry cũ nhất, bounded buffer.
+4. **Các API Java 21 hữu ích:** getFirst/getLast cho List/Deque, reversed() view, Stream.toList() (Java 16+) chỉ đọc, List.copyOf snapshot an toàn.
+
+~~~java
+SequencedMap<String, DomainEvent> audit = new LinkedHashMap<>();
+audit.put("E1", new OrderCreated("O1"));
+audit.put("E2", new OrderPaid("O1"));
+audit.put("E3", new OrderShipped("O1"));
+
+DomainEvent oldest = audit.firstEntry().getValue();   // E1
+DomainEvent newest = audit.lastEntry().getValue();    // E3
+
+// Replay 2 sự kiện gần nhất (không copia)
+List<DomainEvent> recent = audit.reversed().entrySet().stream()
+    .limit(2).map(Map.Entry::getValue).toList();
+
+// Bounded buffer: xoá sự kiện cũ nhất khi vượt 1000
+if (audit.size() > 1000) audit.pollFirstEntry();
+~~~
+
+### Pitfall production
+- **HashMap/HashSet không thứ tự:** không implement SequencedMap/SequencedCollection; cần LinkedHashMap/LinkedHashSet.
+- **reversed() là view:** nếu collection gốc bị sửa trong lúc stream, kết quả không ổn định; cần snapshot List.copyOf nếu truyền cho caller.
+- **firstEntry/lastEntry trên map rỗng:** ném NoSuchElementException; kiểm tra isEmpty trước.
+- **Stream.toList() trả danh sách bất biến:** không add/sort sau đó; cần sửa dùng collect(Collectors.toCollection(ArrayList::new)).
+
+### Ví dụ đời thực
+Hệ thống audit log lưu 10k sự kiện/ngày. Ban đầu dùng ArrayList + Collections.reverse mỗi lần tra cứu → copia liên tục, GC pressure cao, độ trễ 180ms. Chuyển sang LinkedHashMap (SequencedMap), tra cứu recent qua reversed().stream().limit(50) — view không copia, độ trễ giảm xuống 12ms, GC ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng SequencedMap (LinkedHashMap) cho audit log: lưu sự kiện theo thứ tự chèn, firstEntry/lastEntry lấy sự kiện đầu/cuối, reversed().stream().limit(N) replay khoảng mà không copia. pollFirstEntry() xoá sự kiện cũ nhất khi vượt giới hạn, bounded buffer. Các API Java 21 hữu ích: getFirst/getLast cho List/Deque, reversed() view, Stream.toList() chỉ đọc. Lưu ý HashMap/HashSet không có thứ tự nên không áp dụng; reversed là view nên snapshot nếu cần an toàn."
+
+> Senior tip: reversed() là view không phải copia — tận dụng cho stream pipeline lớn; nếu truyền cho caller hoặc lưu lâu, bao bọc List.copyOf() để tránh ảnh hưởng khi collection gốc thay đổi.`,
+  follow: [
+    'HashMap có phải SequencedMap không, và chọn map nào để có firstEntry/lastEntry?',
+    'reversed() là view hay bản sao, hệ quả khi collection gốc thay đổi?',
+    'Stream.toList() trả danh sách có thể sửa không, khi nào cần ArrayList?'
+  ],
+  tags: ['SequencedMap', 'SequencedCollection', 'Java 21', 'audit-log', 'event-sourcing', 'senior']
 }
 );
