@@ -7193,5 +7193,413 @@ Khác: lưu câu trả lời trước đó và dùng tìm kiếm ngữ nghĩa đ
 - **Lưu câu trả lời cũ**: đó là semantic cache (hoặc response cache), không phải prompt caching.
 - **Không giảm chi phí**: sai, phần prefix bị bỏ qua xử lý nên chi phí input giảm.
 
-> Senior tip: đặt system prompt cố định ở đầu, phần biến đổi (tên khách, lịch sử ngắn) sau đó, để prefix dài có thể được cache lại. Không đặt timestamp hay mã ngẫu nhiên trong phần prefix, nếu không cache sẽ không bao giờ hit.` }
+> Senior tip: đặt system prompt cố định ở đầu, phần biến đổi (tên khách, lịch sử ngắn) sau đó, để prefix dài có thể được cache lại. Không đặt timestamp hay mã ngẫu nhiên trong phần prefix, nếu không cache sẽ không bao giờ hit.` },
+{
+  id: 'qz-aws-114', topic: 'aws', level: 'senior', multi: true,
+  q: 'Một ứng dụng Java dùng SQS FIFO queue để xử lý đơn hàng. Mỗi đơn hàng cần được xử lý đúng thứ tự nhưng các đơn khác nhau có thể song song. Khi nào cần dùng MessageGroupId và MessageDeduplicationId, và sự khác biệt là gì? (Chọn 2)',
+  options: [
+    'MessageGroupId đảm bảo thứ tự trong từng nhóm: các message cùng group được xử lý lần lượt; các group khác nhau song song',
+    'MessageDeduplicationId loại bỏ message trùng lặp trong cửa sổ 5 phút dựa trên nội dung hoặc ID do client cung cấp',
+    'MessageGroupId dùng để loại bỏ message trùng, MessageDeduplicationId dùng để phân nhóm thứ tự',
+    'Cả hai đều không cần thiết nếu dùng SQS Standard vì Standard đã đảm bảo thứ tự và không trùng',
+    'Chỉ cần MessageGroupId, MessageDeduplicationId là tùy chọn và ít khi dùng'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** **MessageGroupId** xác định nhóm thứ tự: message cùng group xử lý tuần tự, group khác song song. **MessageDeduplicationId** (hoặc content-based dedup) loại trùng trong 5 phút. Hai khái niệm phục vụ mục đích khác nhau.
+
+### Cơ chế
+- **MessageGroupId**: SQS không giao message tiếp theo của group đang in-flight cho consumer khác. Ví dụ: {{orderId}} làm group → đơn cùng orderId xử lý theo thứ tự, đơn khác nhau song song.
+- **MessageDeduplicationId**: client cung cấp ID duy nhất (hoặc bật content-based dedup dùng SHA-256 body). SQS ghi nhớ ID trong 5 phút, message trùng ID bị loại.
+
+~~~java
+// Gửi message FIFO
+sqs.sendMessage(b -> b.queueUrl(url)
+    .messageGroupId(orderId)              // thứ tự theo đơn
+    .messageDeduplicationId(eventId)      // chống trùng khi retry
+    .messageBody(json));
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Đảo ngược vai trò**: GroupId = thứ tự, DedupId = chống trùng.
+- **Standard đã đảm bảo**: Standard là best-effort ordering và at-least-once (có trùng).
+- **Chỉ cần GroupId**: nếu producer có thể gửi trùng (retry network), thiếu dedup sẽ xử lý trùng đơn.
+
+> Senior tip: bật **content-based deduplication** trên queue để không phải sinh MessageDeduplicationId ở client; SQS tự hash body. Với throughput cao, cân nhắc high-throughput mode cho FIFO.`
+},
+{
+  id: 'qz-aws-115', topic: 'aws', level: 'senior',
+  q: 'Lambda Java 21 bật SnapStart nhưng cold start vẫn khoảng 800ms (mong đợi < 200ms). Init code load Spring context, kết nối RDS qua HikariCP, và khởi tạo {{Random}} cho ID đơn hàng. Nguyên nhân khả dĩ nhất là gì?',
+  options: [
+    'SnapStart không hoạt động với Java 21, chỉ hỗ trợ Java 11/17',
+    'HikariCP pool và {{Random}} được khởi tạo trong init → bị "đóng băng" trong snapshot; connection pool stale và Random cùng seed làm ID trùng. Cần reset qua CRaC {{afterRestore}} hook',
+    'Spring Boot không tương thích SnapStart, phải chuyển sang Quarkus/Micronaut',
+    'Cần bật Provisioned Concurrency thay vì SnapStart để cold start < 200ms'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SnapStart chụp snapshot **sau init**. Mọi state tạo lúc init (HikariCP pool đã mở connection, {{Random}} instance/seed, giá trị sinh trong init rồi cache) bị dùng chung ở mọi lần restore. Connection pool stale gây lỗi DB, các execution environment restore từ cùng snapshot có thể dùng chung chuỗi số của cùng một {{Random}} instance.
+
+### Vấn đề cụ thể
+- **HikariCP**: pool tạo trong init giữ connection cũ. Sau restore, connection có thể đã bị DB đóng (idle timeout) → {{Connection is closed}}.
+- **{{Random}} / giá trị sinh trong init**: một {{Random}} instance tạo trong init bị snapshot giữ nguyên trạng thái nội bộ → mọi execution environment restore từ cùng snapshot tiếp tục sinh cùng chuỗi nếu dùng lại instance đó. Giá trị sinh trong init rồi cache (ví dụ UUID tạo một lần lúc init) cũng bị dùng lại ở mọi môi trường. Ngược lại, {{UUID.randomUUID()}} / {{SecureRandom}} gọi **sau** restore không bị trùng: Lambda runtime tự reseed các CSPRNG này từ entropy hệ điều hành khi resume từ snapshot.
+
+### Sửa bằng CRaC hook
+~~~java
+import org.crac.Resource;
+import org.crac.Context;
+import org.crac.Core;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import java.util.Random;
+
+public class SnapStartHandler implements Resource {
+    private final HikariConfig config = buildConfig(); // cấu hình pool, không giữ connection sống
+    private HikariDataSource ds = new HikariDataSource(config);
+    private final Random random = new Random();
+
+    public SnapStartHandler() {
+        // Phải đăng ký với CRaC global context thì hook mới được Lambda gọi
+        Core.getGlobalContext().register(this);
+    }
+
+    @Override
+    public void beforeCheckpoint(Context<? extends Resource> c) throws Exception {
+        // Đóng pool trước snapshot để snapshot không giữ connection sống.
+        // HikariDataSource đã close thì không dùng lại được nữa.
+        if (ds != null) ds.close();
+    }
+
+    @Override
+    public void afterRestore(Context<? extends Resource> c) throws Exception {
+        // Tạo pool MỚI (không tái dùng instance đã close) và reseed Random
+        ds = new HikariDataSource(config);
+        random.setSeed(System.nanoTime() ^ Thread.currentThread().getId());
+    }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Java 21 không hỗ trợ**: SnapStart hỗ trợ Java 11, 17, 21 (Corretto).
+- **Spring Boot không tương thích**: Spring Boot 3.x hoạt động tốt với SnapStart (cần dependency {{org.crac:crac}} cho runtime hook tùy biến; từ Spring Framework 6.1 / Spring Boot 3.2 framework đã tích hợp CRaC qua cơ chế Lifecycle của beans).
+- **Provisioned Concurrency thay SnapStart**: PC tốn tiền liên tục; SnapStart miễn phí cho published version. Kết hợp cả hai khi cần latency cực thấp.
+
+> Senior tip: luôn audit các {{static}} field, {{Singleton}}, connection pool, {{Random}}, timestamp trong init. Với Spring (6.1+/Boot 3.2+), framework tự phối hợp Lifecycle của beans quanh checkpoint/restore khi có dependency {{org.crac:crac}} trên classpath — không có artifact {{spring-context-crac}}.`
+},
+{
+  id: 'qz-aws-116', topic: 'aws', level: 'senior', multi: true,
+  q: 'RDS PostgreSQL Multi-AZ failover mất 60-120 giây. Ứng dụng dùng HikariCP pool 20 connection. Khi failover xảy ra, client thấy lỗi gì và cách xử lý đúng? (Chọn 2)',
+  options: [
+    'Connection bị đóng: pgjdbc báo {{PSQLException: An I/O error occurred while sending to the backend}} (SQLSTATE 08006) hoặc {{connection has been closed}} khi standby promote. Cần retry logic với backoff',
+    'Failover trong vùng Multi-AZ là tức thì (0 giây) nên không cần retry',
+    'DNS endpoint RDS thay đổi IP nên client phải flush DNS cache mới kết nối được',
+    'HikariCP tự động nhận biết failover và reconnect ngay mà không cần config thêm',
+    'Thêm {{tcpKeepAlive=true}} và {{autoReconnect=true}} vào JDBC URL để Hikari tự recover'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Multi-AZ failover **không tức thì** (thường 60-120s). Standby promote, DNS endpoint CNAME trỏ sang IP mới. Connection cũ trong pool bị đứt. Với PostgreSQL, client thấy {{PSQLException: An I/O error occurred while sending to the backend}} (SQLSTATE 08006), connection closed, hoặc connection refused; {{Communications link failure}} là thông điệp của MySQL Connector/J, không phải pgjdbc.
+
+### Những gì xảy ra
+1. Primary fail → AWS phát hiện → promote standby.
+2. DNS record của endpoint RDS cập nhật trỏ sang IP standby mới (TTL thường 60s, client cache có thể lâu hơn).
+3. Connection pool (HikariCP) vẫn giữ connection cũ → mọi query trên connection đó fail.
+
+### Cách xử lý
+- **Retry với backoff**: catch exception, chờ 1-2s, retry (tối đa 3 lần). HikariCP có {{connectionTimeout}}, {{validationTimeout}}.
+- **Flush DNS cache**: giới hạn TTL cache DNS của JVM. Mặc định OpenJDK thường cache 30 giây khi không có SecurityManager; chỉ khi cấu hình đặt {{networkaddress.cache.ttl=-1}} (hoặc một số bản phân phối đặt vậy trong {{java.security}}) thì mới cache vĩnh viễn. AWS khuyến nghị TTL ngắn (vd 5 giây) cho endpoint hay đổi IP: đặt security property {{networkaddress.cache.ttl}} trong {{java.security}} / bằng {{Security.setProperty(...)}} sớm lúc khởi động, hoặc fallback bằng {{-Dsun.net.inetaddr.ttl=60}}.
+- **Test connection trước khi dùng**: HikariCP {{connectionTestQuery: SELECT 1}} + {{validationTimeout}}.
+
+~~~properties
+# application.properties
+spring.datasource.hikari.connection-test-query=SELECT 1
+spring.datasource.hikari.validation-timeout=3000
+spring.datasource.hikari.leak-detection-threshold=60000
+# JVM
+-Dsun.net.inetaddr.ttl=60
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Failover tức thì**: sai, 60-120s là chuẩn.
+- **Hikari tự recover**: Hikari validate connection khi borrow (bằng JDBC4 {{isValid}} hoặc {{connectionTestQuery}} nếu cấu hình) và loại bỏ connection chết, tạo connection mới tới endpoint hiện tại khi cần — nhưng nó **không** tự retry query/transaction đã fail giữa chừng lúc failover, nên tầng ứng dụng vẫn phải catch lỗi tạm thời và retry với backoff.
+- **autoReconnect=true**: **khuyến cáo KHÔNG dùng** (deprecated, gây rò rỉ connection, hành vi không xác định). Dùng retry ở tầng ứng dụng.
+
+> Senior tip: dùng **RDS Proxy** để giảm failover time (Proxy giữ connection đến DB, client chỉ reconnect đến Proxy). Với Hikari, đặt {{maximumPoolSize}} phù hợp và {{minimumIdle}} > 0 để có connection sẵn khi recover.`
+},
+{
+  id: 'qz-aws-117', topic: 'aws', level: 'senior',
+  q: 'S3 bucket bật S3 Intelligent-Tiering. Object 100 GB được upload, 30 ngày không truy cập, sau đó truy cập 1 lần, rồi lại 90 ngày không truy cập. Object sẽ chuyển tier như thế nào và chi phí thế nào?',
+  options: [
+    'Chuyển Frequent Access → Infrequent Access (30 ngày) → Archive Instant Access (90 ngày) → Deep Archive Access (180 ngày, nếu bật tier tùy chọn này). Mỗi lần truy cập kéo object về Frequent Access',
+    'Chỉ chuyển Infrequent Access sau 30 ngày không truy cập. Truy cập lần sau không chuyển tier. Chi phí theo tier hiện tại',
+    'Intelligent-Tiering không tự chuyển tier; phải cấu hình Lifecycle Policy thủ công',
+    'Object luôn ở Frequent Access vì Intelligent-Tiering chỉ giám sát, không di chuyển dữ liệu'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** S3 Intelligent-Tiering **tự động** theo dõi truy cập: 30 ngày không truy cập → Infrequent Access; 90 ngày → Archive Instant Access; 180 ngày → Deep Archive Access **nếu bật trước tier tùy chọn này** (mặc định chưa bật thì object không tự xuống Deep Archive). **Mỗi lần truy cập** object ở Frequent/Infrequent/Archive Instant kéo object về **Frequent Access**. Có phí giám sát nhỏ (~$0.0025/1k object/tháng cho object ≥ 128 KB). Intelligent-Tiering **không tính retrieval fee theo GB** như Standard-IA hay các Glacier storage class độc lập.
+
+### Các tier và ngưỡng
+(giá us-east-1, S3 Standard Frequent Access ~$0.023/GB/tháng làm mốc 100%)
+| Tier | Ngưỡng không truy cập | Chi phí lưu trữ (so với Standard) | Truy xuất |
+|---|---|---|---|
+| Frequent Access | mặc định | 100% (~$0.023/GB) | Không retrieval fee |
+| Infrequent Access | 30 ngày | ~54% (~$0.0125/GB) | Không retrieval fee |
+| Archive Instant Access | 90 ngày | ~17% (~$0.004/GB) | Không retrieval fee; truy cập millisecond, tự về Frequent Access |
+| Deep Archive Access (tùy chọn, phải bật) | 180 ngày | ~4% (~$0.00099/GB) | Phải RestoreObject trước: Standard trong ~12h, Bulk trong ~48h (không có Expedited); restore xong mới đọc được ở Frequent Access tạm thời |
+
+### Chi phí thực tế
+- Upload 100 GB → Frequent Access.
+- 30 ngày không truy cập → tự chuyển Infrequent Access (tiết kiệm ~40% lưu trữ).
+- Truy cập 1 lần → **kéo về Frequent Access** (không có retrieval fee của Intelligent-Tiering; chỉ trả lưu trữ ở Frequent Access + request GET như thường lệ).
+- 90 ngày không truy cập → Archive Instant Access.
+
+### Vì sao các phương án còn lại sai
+- **Truy cập không kéo về Frequent Access**: sai, truy cập **luôn** reset về Frequent Access.
+- **Cần Lifecycle Policy**: Intelligent-Tiering là tier tự động, không cần policy.
+- **Chỉ giám sát**: sai, nó thực sự chuyển object giữa các tier.
+
+> Senior tip: Intelligent-Tiering phù hợp khi **không biết trước** mô hình truy cập. Nếu biết object sẽ ít truy cập, dùng Standard-IA hoặc Glacier trực tiếp để tránh phí giám sát và chi phí kéo tier. Kiểm tra S3 Storage Lens để xem tier distribution.`
+},
+{
+  id: 'qz-aws-118', topic: 'aws', level: 'senior',
+  q: 'Pod EKS dùng IRSA (IAM Roles for Service Accounts) để truy cập DynamoDB. ServiceAccount annotate role ARN, nhưng Pod nhận lỗi {{AccessDenied}} khi gọi {{GetItem}}. Kiểm tra OIDC provider đã liên kết cluster. Nguyên nhân thường gặp và cách xác minh?',
+  options: [
+    'Thiếu trust policy condition {{sub: "system:serviceaccount:namespace:sa-name"}} trong IAM role. Kiểm tra bằng {{aws iam get-role}} và so khớp condition',
+    'Pod không có annotation {{eks.amazonaws.com/role-arn}}, do typo trong tên annotation',
+    'DynamoDB không hỗ trợ IRSA, chỉ hỗ trợ EC2 instance profile',
+    'Cần gắn {{AmazonDynamoDBFullAccess}} vào node group role thay vì task role'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** IRSA yêu cầu **trust policy** của IAM role chứa condition {{sub}} khớp chính xác {{system:serviceaccount:<namespace>:<serviceaccount>}}. Sai namespace, tên SA, hoặc thiếu condition → {{AccessDenied}}.
+
+### Trust policy đúng
+~~~json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "arn:aws:iam::123456789012:oidc-provider/oidc.eks.ap-southeast-1.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE" },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "oidc.eks.ap-southeast-1.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE:sub": "system:serviceaccount:production:my-app-sa"
+      }
+    }
+  }]
+}
+~~~
+
+### Cách xác minh
+~~~bash
+# 1. Kiểm tra role trust policy
+aws iam get-role --role-name MyAppDynamoRole --query 'Role.AssumeRolePolicyDocument'
+
+# 2. Kiểm tra ServiceAccount annotation
+kubectl get sa my-app-sa -n production -o yaml
+# metadata.annotations."eks.amazonaws.com/role-arn": "arn:aws:iam::123456789012:role/MyAppDynamoRole"
+
+# 3. Vào Pod kiểm tra env variable
+kubectl exec -it my-pod -- env | grep AWS
+# AWS_ROLE_ARN=arn:aws:iam::123456789012:role/MyAppDynamoRole
+# AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/secrets/eks.amazonaws.com/serviceaccount/token
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Thiếu annotation**: sẽ không có {{AWS_ROLE_ARN}} env, SDK fallback credential chain (có thể dùng node role).
+- **DynamoDB không hỗ trợ IRSA**: sai, mọi AWS SDK v2 hỗ trợ IRSA qua default credential chain.
+- **Gắn vào node role**: vi phạm least privilege; mọi Pod trên node cùng quyền.
+
+> Senior tip: EKS 1.24+ có **EKS Pod Identity** đơn giản hơn IRSA: không cần OIDC provider thủ công cho từng cluster, chỉ cần cài EKS Pod Identity Agent add-on, cho IAM role trust service principal {{pods.eks.amazonaws.com}} và tạo {{PodIdentityAssociation}} nối role với ServiceAccount (webhook cấu hình {{pod-identity-webhook}} trên cluster sẽ inject credential). Ưu tiên Pod Identity cho cluster mới.`
+},
+{
+  id: 'qz-aws-119', topic: 'aws', level: 'senior', multi: true,
+  q: 'Private subnet cần truy cập S3 và Secrets Manager mà không qua NAT. So sánh Gateway Endpoint (S3) và Interface Endpoint (Secrets Manager), phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Gateway Endpoint (S3) thêm route vào route table trỏ prefix list; traffic đi qua AWS backbone, **không tính phí data transfer qua endpoint**',
+    'Interface Endpoint (Secrets Manager) tạo ENI trong subnet, **tính phí theo giờ ENI + GB data**; traffic đi qua PrivateLink',
+    'Cả hai loại endpoint đều miễn phí hoàn toàn và không tạo ENI',
+    'Gateway Endpoint tạo ENI trong subnet giống Interface Endpoint',
+    'Interface Endpoint thêm route vào route table giống Gateway Endpoint'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** **Gateway Endpoint** (chỉ S3, DynamoDB): route table entry, miễn phí data transfer, không ENI. **Interface Endpoint** (PrivateLink, hầu hết service khác): ENI trong subnet, tính phí giờ + GB.
+
+### So sánh chi tiết
+| Đặc điểm | Gateway Endpoint | Interface Endpoint |
+|---|---|---|
+| Service hỗ trợ | S3, DynamoDB | Secrets Manager, SQS, KMS, CloudWatch Logs, ECR... |
+| Cơ chế | Prefix list trong route table | ENI (private IP) trong subnet |
+| Phí endpoint | **Miễn phí** | Theo giờ ENI + GB data processed |
+| DNS | Tự resolve qua prefix list | Private DNS → IP ENI |
+| Security Group | Không áp dụng (route table) | **Có** (gắn SG cho ENI) |
+
+### Vì sao các phương án còn lại sai
+- **Cả hai miễn phí**: Interface Endpoint có phí.
+- **Gateway tạo ENI**: sai, Gateway không tạo ENI, dùng route table.
+- **Interface thêm route**: sai, Interface dùng ENI + DNS, không route table prefix list.
+
+> Senior tip: hoá đơn NAT cao thường do thiếu **Gateway Endpoint cho S3**. Kiểm tra route table có {{vpce-xxx}} (prefix list S3) không. Với ECR pull image, cần **cả** Gateway S3 (layer) + Interface ECR (API).`
+},
+{
+  id: 'qz-aws-120', topic: 'aws', level: 'senior',
+  q: 'CloudWatch Alarm trên metric {{CPUUtilization}} của EC2: period 60s, evaluation periods 5, datapoints to alarm 3. CPU spike 95% trong 3 phút rồi về bình thường. Alarm có vào trạng thái ALARM không?',
+  options: [
+    'Có: 3 datapoint liên tiếp > 80% (trong 3 phút spike) thỏa "3 of 5" → ALARM',
+    'Không: cần 5 datapoint liên tiếp > 80% mới ALARM',
+    'Không: spike 3 phút chỉ tạo 2 datapoint (period 60s) nên không đủ 3',
+    'Có: spike 3 phút tạo 3 datapoint, nhưng "3 of 5" yêu cầu 3 datapoint **liên tiếp** mà spike có gián đoạn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** CloudWatch Alarm với {{Datapoints to Alarm = 3}}, {{Evaluation Periods = 5}}: alarm vào ALARM khi **có ít nhất 3 datapoint** (không nhất thiết liên tiếp) trong **5 datapoint gần nhất** vượt ngưỡng. Spike 3 phút = 3 datapoint (period 60s) > ngưỡng → ALARM.
+
+### Cơ chế "M of N"
+- **Evaluation Periods (N)**: cửa sổ xét = 5 datapoint gần nhất (5 phút với period 60s).
+- **Datapoints to Alarm (M)**: cần **ít nhất M** datapoint trong N datapoint đó vượt ngưỡng.
+- **Không yêu cầu liên tiếp**: M datapoint có thể rải rác trong cửa sổ N.
+
+~~~text
+Thời gian:     T-4m  T-3m  T-2m  T-1m  T (hiện tại)
+Datapoint:     OK    95%   95%   95%   OK
+Vượt ngưỡng:   0     1     1     1     0   → 3 datapoint vượt → ALARM
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Cần 5 datapoint liên tiếp**: đó là {{Datapoints to Alarm = 5}}, không phải 3.
+- **Chỉ 2 datapoint**: period 60s → 3 phút = 3 datapoint.
+- **Yêu cầu liên tiếp**: M of N **không** yêu cầu liên tiếp (trừ khi dùng {{TreatMissingData=breaching}} kết hợp đặc biệt).
+
+> Senior tip: dùng {{Datapoints to Alarm < Evaluation Periods}} để tránh false positive từ một đỉnh nhạy (noise). Với metric ít sample, đặt {{TreatMissingData=notBreaching}} để missing sample không đếm là vi phạm.`
+},
+{
+  id: 'qz-aws-121', topic: 'aws', level: 'senior',
+  q: 'S3 multipart upload: object 5 GB chia 100 part (50 MB/part). Upload phần nào bị ngắt giữa chừng. Bucket bật Lifecycle Policy {{AbortIncompleteMultipartUpload: 7 days}}. Điều gì xảy ra với các part đã upload?',
+  options: [
+    'Part đã upload được tự động gộp thành object sau 7 ngày',
+    'Part đã upload **vô thời hạn** tồn tại và tốn chi phí storage cho đến khi xóa thủ công hoặc Lifecycle {{AbortIncompleteMultipartUpload}} chạy (sau 7 ngày)',
+    'S3 tự động retry upload phần còn lại và hoàn tất object',
+    'Part bị xóa ngay khi upload ngắt, không tốn chi phí'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Multipart upload **không tự hoàn tất** khi ngắt. Các part đã upload (completed parts) **lưu vĩnh viễn** trong bucket, tốn chi phí storage, **không hiển thị trong ListObjects** (chỉ thấy upload qua {{ListMultipartUploads}}, xem parts của upload qua {{ListParts}}, hoặc qua S3 Inventory). Lifecycle {{AbortIncompleteMultipartUpload}} chỉ xóa upload **chưa hoàn tất** (in-progress) sau N ngày.
+
+### Chi phí ẩn
+- 100 part × 50 MB = 5 GB data "mồ côi" trong bucket.
+- Chi phí storage Standard ~$0.023/GB/tháng → ~$0.11/tháng cho dữ liệu không dùng được.
+- Không thấy trong Console/ListObjects → dễ quên.
+
+### Cách phát hiện và dọn
+~~~bash
+# Liệt kê multipart upload chưa hoàn tất
+aws s3api list-multipart-uploads --bucket my-bucket
+
+# Xem parts của một upload-id
+aws s3api list-parts --bucket my-bucket --upload-id <id>
+
+# Xóa upload cũ thủ công
+aws s3api abort-multipart-upload --bucket my-bucket --key <key> --upload-id <id>
+~~~
+
+### Lifecycle Policy
+~~~json
+{
+  "Rules": [{
+    "ID": "AbortIncompleteMPU",
+    "Status": "Enabled",
+    "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
+  }]
+}
+~~~
+Policy này chỉ abort upload **đang in-progress** (chưa complete) sau 7 ngày. Parts đã complete của upload bị abort **cũng bị xóa theo**.
+
+### Vì sao các phương án còn lại sai
+- **Tự gộp thành object**: S3 không tự complete multipart upload.
+- **Tự retry**: S3 không tự resume; client phải quản lý resume.
+- **Xóa ngay khi ngắt**: parts đã complete vẫn lưu lại; chỉ in-progress upload bị abort theo policy.
+
+> Senior tip: luôn bật {{AbortIncompleteMultipartUpload}} (7 ngày là hợp lý). Dùng S3 Inventory hoặc Storage Lens để audit định kỳ. Với upload lớn, client nên implement checkpoint/resume (lưu ETag của part đã upload).`
+},
+{
+  id: 'qz-aws-122', topic: 'aws', level: 'senior', multi: true,
+  q: 'EventBridge so với SNS/SQS: EventBridge có **Schema Registry** và **Archive/Replay**. Hai tình huống nào EventBridge phù hợp nhất? (Chọn 2)',
+  options: [
+    'Cần fan-out thông báo đơn giản đến email/SMS/Lambda (pub/sub thuần)',
+    'Microservices trao đổi event có schema chuẩn hóa, cần discover schema và validate phía producer/consumer bằng code binding',
+    'Cần lưu event 90 ngày và replay lại cho consumer mới hoặc sau khi sửa bug handler',
+    'Cần queue điểm-điểm (point-to-point) với visibility timeout và DLQ cho worker pool',
+    'Cần ordered processing theo partition key với replay capability'
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** EventBridge mạnh ở **event-driven architecture** phức tạp: **Schema Registry** (schema discovery, codegen, validate phía client) và **Archive/Replay** (lưu event, replay cho consumer mới/debug). SNS phù hợp pub/sub đơn giản; SQS phù hợp queue worker; Kinesis phù hợp ordered stream.
+
+### Khi nào dùng EventBridge
+- **Schema Registry**: định nghĩa schema cho event theo OpenAPI 3.0 hoặc JSON Schema Draft 4 (EventBridge Schema Registry không hỗ trợ Avro làm định dạng schema của chính nó); generate code (Java, Python, TS) cho producer/consumer; versioning schema. Lưu ý: EventBridge **không tự validate và reject** event sai schema khi publish — validate phải làm phía client (producer validate trước khi {{PutEvents}}, consumer validate bằng code binding/thư viện JSON Schema), hoặc chặn ở API Gateway nếu đi qua đó.
+- **Archive**: bật trên event bus, lọc pattern, lưu event (mặc định lưu vô hạn nếu không đặt {{RetentionDays}} — giá trị 0 nghĩa là giữ vô hạn; đặt số ngày cụ thể để tự xóa sau chừng đó ngày). Dùng {{StartReplay}} gửi lại event cũ → target xử lý lại (consumer mới, fix bug, backfill).
+- **Rule pattern matching**: route event theo content (field, prefix, suffix, numeric range, IP CIDR, exists).
+
+~~~json
+// Schema Registry example (OpenAPI)
+{
+  "openapi": "3.0.0",
+  "info": { "title": "OrderPlaced", "version": "1.0" },
+  "components": {
+    "schemas": {
+      "OrderPlaced": {
+        "type": "object",
+        "properties": {
+          "orderId": { "type": "string", "format": "uuid" },
+          "amount": { "type": "number" },
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/OrderItem" } }
+        },
+        "required": ["orderId", "amount"]
+      }
+    }
+  }
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Fan-out email/SMS**: SNS đơn giản hơn, tích hợp sẵn email/SMS protocol.
+- **Queue point-to-point**: SQS thiết kế cho competing consumers, visibility timeout, DLQ.
+- **Ordered processing + replay**: Kinesis Data Streams (shard, partition key, retention 365 ngày).
+
+> Senior tip: EventBridge **không** thay thế SQS/SNS/Kinesis; nó là **event bus** định tuyến. Kiến trúc điển hình: Service publish → EventBridge (rule + schema) → route tới SQS/SNS/Kinesis/Lambda/Step Functions.`
+},
+{
+  id: 'qz-aws-123', topic: 'aws', level: 'lead',
+  q: 'Kinesis Data Streams: producer ghi 5 MB/s vào stream 10 shard (mỗi shard 1 MB/s write). Partition key là {{userId}} nhưng 80% traffic từ 1 user (power user). Producer nhận {{ProvisionedThroughputExceededException}}. Giải pháp đúng và đủ là gì?',
+  options: [
+    'Tăng shard count lên 50 để chia tải (split shard)',
+    'Đổi partition key thành hash của {{userId}} kết hợp timestamp ngẫu nhiên để phân bố đều shard (random partition key), hoặc dùng **enhanced fan-out** để consumer đọc riêng',
+    'Chuyển sang Kinesis On-Demand mode tự scale shard',
+    'Ghi log lỗi và drop record khi exception, vì power user không thể chia nhỏ được'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** **Hot shard** do partition key phân bố lệch (80% traffic 1 user → 1 shard chạm trần 1 MB/s). Giải pháp gốc: **phân bố đều partition key** (hash + random suffix, hoặc compound key) để traffic chia đều 10 shard. Enhanced fan-out chỉ giúp **đọc**, không giải quyết ghi.
+
+### Tại sao hot shard
+- Kinesis route record theo hash(partition key) → shard.
+- 1 user = 1 partition key → tất cả record rơi vào **1 shard**.
+- Shard limit: 1 MB/s hoặc 1000 record/s write.
+- 5 MB/s vào 1 shard → vượt trần 5 lần → {{ProvisionedThroughputExceededException}}.
+
+### Giải pháp phân bố key
+1. **Compound key**: {{userId + "-" + UUID.randomUUID()}} hoặc {{userId + "-" + threadId}} → hash phân bố đều.
+2. **Random suffix**: {{userId + "-" + Random.nextInt(1000)}} → hash phân bố đều các shard, nhưng **mất đảm bảo thứ tự theo user** (Kinesis chỉ đảm bảo thứ tự trong từng shard, mà cùng một user giờ nằm rải rác nhiều shard).
+3. **Hash key**: dùng {{PartitionKey = Hash(userId + timestamp)}}.
+
+~~~java
+// Producer: compound key để phân bố đều shard
+String partitionKey = order.getUserId() + "-" + UUID.randomUUID();
+PutRecordRequest req = PutRecordRequest.builder()
+    .streamName("orders")
+    .partitionKey(partitionKey)
+    .data(SdkBytes.fromByteArray(jsonBytes))
+    .build();
+kinesis.putRecord(req);
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tăng shard lên 50**: tốn chi phí gấp 5, và power user vẫn dồn 80% vào 1 shard mới (vẫn hot shard).
+- **On-Demand mode**: tự scale shard nhưng **vẫn route theo partition key** → power user vẫn dồn 1 shard → vẫn exception (On-Demand có burst capacity nhưng không giải quyết phân bố).
+- **Drop record**: mất dữ liệu power user, không chấp nhận được.
+
+> Senior tip: luôn đo {{PutRecord.Success}} và {{PutRecord.ThrottledRecords}} theo partition key. Thiết kế key có cardinality cao (orderId, deviceId + random) khi không cần thứ tự theo entity. Nếu bắt buộc giữ thứ tự theo từng entity thì **không** được random partition key (compound key ngẫu nhiên chỉ giữ thứ tự trong shard, không giữ thứ tự toàn cục): phải chấp nhận entity dồn vào một shard và trần 1 MB/s của shard đó, tách power user/stream riêng, hoặc để consumer tự sắp xếp lại bằng sequence number.`
+}
 );
