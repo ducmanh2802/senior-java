@@ -23904,6 +23904,248 @@ Là một người dẫn dắt kỹ thuật, bạn không chỉ quét lỗi mà 
 "Em lấy CIS Benchmark làm chuẩn và chạy kube-bench định kỳ. Hardening gồm RBAC least privilege, PSA mức restricted, audit log tập trung chỉ ghi action ghi trên tài nguyên quan trọng, và encryption at rest cho etcd. Security là quá trình liên tục."
 
 > Senior tip: Shift-left: quét image bằng Trivy trong CI; kết hợp RBAC + NetworkPolicy default deny để defense in depth.`
-  }
+  },
+{
+  id: 'devops-265',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Pipeline CI của monorepo Java gồm 40 module Maven mất 25 phút mỗi pull request. Team đã bật cache thư viện và chỉ build module thay đổi nhưng thỉnh thoảng CI xanh giả: sửa một thư viện dùng chung xong, service phụ thuộc lại vỡ ở môi trường thật. Bạn đo bóc tách thời gian CI thế nào, và tính tập module phải build sao cho vừa xuống dưới 10 phút vừa không bỏ sót module phụ thuộc?',
+  a: `**Tóm tắt:** Đừng tối ưu mù quáng. Đo timeline từng đoạn trước, rồi rút ngắn đoạn nằm trên **đường găng (critical path)** — đoạn nối tiếp không chạy song song được. Tập module phải build gồm module thay đổi cộng mọi module **phụ thuộc trực tiếp và gián tiếp** vào nó; thư viện dùng chung đổi thì mọi dependent đều phải chạy lại integration test, nếu không CI xanh giả.
 
+### Từ gốc, giải thích như cho người mới
+- **CI (tích hợp liên tục)** là máy tự động kiểm tra code mỗi lần bạn gửi lên: biên dịch, chạy test, quét lỗi. Giống nhân viên kiểm hàng đứng ngay cửa xưởng: hàng lỗi bị chặn trước khi vào kho.
+- **Monorepo** là một kho chứa nhiều module (mã nguồn của nhiều service nhỏ) chung một chỗ. Ví dụ một repo có thư viện dùng chung {{shared-lib}} và các service {{order-api}}, {{payment-api}} đều dùng nó.
+- **Cache (bộ nhớ đệm)** là tủ đồ lưu sẵn thư viện đã tải về, lần sau khỏi tải lại qua mạng. Tủ có nhãn (key): nhãn sai thì lấy nhầm đồ cũ.
+- **Đồ thị phụ thuộc (dependency graph)** là bản đồ "ai dùng ai": {{shared-lib}} là nền, {{payment-api}} đứng trên nền đó. Nó thay đổi thì nhà trên nền phải kiểm tra lại.
+
+### Bước 1: Đo timeline, đừng đoán
+Lấy số liệu thật của 20 lần chạy gần nhất và bóc thành các đoạn nối tiếp. Một ví dụ điển hình của monorepo 40 module:
+
+| Đoạn | Trước | Sau tối ưu | Cách rút |
+|---|---|---|---|
+| Chờ runner trống | 3,0 phút | 1,0 phút | Tăng số runner song song giờ cao điểm |
+| Checkout code + cài JDK | 1,5 phút | 1,2 phút | Giữ nguyên, khó rút nhiều |
+| Tải dependency (cache miss) | 4,0 phút | 0,3 phút | Sửa nhãn cache (xem dưới) |
+| Biên dịch + unit test | 4,0 phút | 1,8 phút | Chỉ module thuộc tập ảnh hưởng |
+| Integration test | 7,0 phút | 3,4 phút | Chỉ module ảnh hưởng + dependent |
+| JaCoCo + Sonar nối tiếp | 3,0 phút | chạy song song | Tách job riêng, không chặn đường găng |
+| Build và đẩy image | 2,5 phút | 1,3 phút | Tái dùng layer Docker |
+| **Tổng đường găng** | **25 phút** | **khoảng 8,7 phút** | 1 + 1,2 + 1,8 + 3,4 + 1,3 |
+
+Điểm mấu chốt dễ hiểu nhầm: chạy song song nhiều job làm giảm **đường găng** (thời gian từ lúc bắt đầu đến lúc xong), chứ không làm giảm tổng lượng việc của máy. JaCoCo (đo độ bao phủ test) và Sonar (quét chất lượng code) vẫn chạy và vẫn chặn merge khi xong, nhưng chuyển sang job độc lập chạy cùng lúc với integration test thì không cộng thêm 3 phút vào đường găng.
+
+### Bước 2: Tập module phải build — vì sao "chỉ module đổi" là sai
+Quy tắc đúng: **tập ảnh hưởng = module thay đổi + tất cả module phụ thuộc vào nó (trực tiếp hoặc gián tiếp)**.
+- Sửa bên trong một service lá (leaf module, không ai phụ thuộc nó, ví dụ logic trong {{payment-api}}): chỉ build và test chính nó.
+- Sửa {{shared-lib}} (đổi chữ ký hàm public, đổi cấu hình dùng chung như cấu hình ghi log hay bộ chuyển đổi JSON): mọi service dùng nó đều vào tập ảnh hưởng, kể cả service không sửa dòng code nào. Đây là chỗ CI xanh giả.
+- Sửa file "cha" như parent POM hay danh mục phiên bản dùng chung (version catalog): coi như mọi module con đều đổi, vì phiên bản thư viện của chúng có thể đổi theo.
+
+~~~text
+shared-lib ──> order-api ──> api-gateway
+    │
+    └──────> payment-api
+Sửa shared-lib: tập ảnh hưởng = shared-lib + order-api + payment-api + api-gateway
+Sửa payment-api (đổi hợp đồng API): tập ảnh hưởng = payment-api + api-gateway (vì gateway tích hợp qua hợp đồng đó)
+~~~
+
+Với Maven, lệnh {{mvn -pl :payment-api -am ...}} có nghĩa: build module {{payment-api}} kèm các module mà nó phụ thuộc ({{ -am }} là "also make", làm cả phần nền trước). Ngược lại muốn tính dependents của một thư viện, ta lấy danh sách module khai báo dependency vào nó trong đồ thị — nhiều hệ CI tự suy ra từ cấu trúc thư mục và file {{pom.xml}}.
+
+### Bước 3: Nhãn cache đúng là nửa thời gian còn lại
+Cache miss triền miên thường do nhãn cache không chứa nội dung thật của thư viện: nhãn phải gồm mã băm (hash, một dấu vân tay ngắn của nội dung file) của {{pom.xml}} và file cấu hình kho thư viện, cộng phiên bản JDK. Nhãn chỉ theo tên nhánh sẽ lấy cache cũ của người khác hoặc tự hết hạn. Ngược lại, lưu cache lên máy chạy tạm (ephemeral runner, máy dùng xong là hủy) thì lần nào cũng lạnh: khi đó cần cache dùng chung từ xa (remote cache lưu trên kho đối tượng như S3) để nhiều runner chia sẻ kết quả biên dịch và test đã chạy.
+
+### Bảng trade-off
+
+| Cách làm | Thời gian CI | Rủi ro |
+|---|---|---|
+| Build hết 40 module mỗi pull request | 25 phút, chậm nhưng chắc | Dev ngại gửi code, chờ lâu |
+| Chỉ build module có file sửa | Nhanh nhất | Xanh giả: vỡ ở module phụ thuộc không ai test |
+| Module đổi + mọi dependent (đề xuất) | Khoảng 8–9 phút | Phải duy trì đồ thị phụ thuộc đúng |
+
+### Pitfall thực tế trên production
+- **Cache độc (poison)**: một job hỏng ghi kết quả bẩn lên cache dùng chung, mọi job sau dùng lại đồ bẩn đó. Chỉ cho job trên nhánh chính ghi cache từ xa, job pull request chỉ đọc.
+- **Đổi hành vi không đổi chữ ký**: thư viện dùng chung sửa cách ghi log hoặc cách chuyển đổi JSON mà không đổi tên hàm. Biên dịch vẫn xanh nhưng service phụ thuộc vỡ lúc chạy — vì vậy dependent bắt buộc chạy integration test, không chỉ biên dịch.
+- **Quên file cha**: sửa parent POM xong mà tập ảnh hưởng không tính các module con, lỗi phiên bản thư viện lọt qua tận môi trường SIT.
+
+### Ví dụ đời thực
+Một monorepo thương mại điện tử: CI 25 phút, cache nhãn theo tên nhánh nên tỉ lệ trúng cache chỉ 31%, download thư viện tốn 4 phút mỗi lần. Team sửa nhãn cache theo mã băm của {{pom.xml}}, chuyển JaCoCo và Sonar thành job song song, và tính tập ảnh hưởng gồm cả dependent. Tuần sau, một đợt sửa {{shared-lib}} đổi hành vi chuyển đổi số tiền (amount) từ số sang chuỗi: cách cũ "chỉ build module đổi" cho xanh, nhưng dependent {{payment-api}} được chạy integration test nên lỗi bị bắt ngay trong CI. Kết quả đo được: đường găng 8,7 phút, tỉ lệ trúng cache 92%, và không còn vụ vỡ hợp đồng (contract) ở môi trường thật trong quý đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Trước hết tôi không tối ưu theo cảm giác mà đo timeline từng đoạn của ít nhất hai mươi lần chạy gần nhất, vì thời gian chờ runner và tải thư viện thường chiếm nhiều hơn thời gian biên dịch thật. Tôi rút đường găng xuống dưới mười phút bằng ba việc: sửa nhãn cache theo mã băm của file cấu hình thư viện để hết tải lại toàn bộ dependency, chuyển quét chất lượng và đo độ bao phủ thành job song song không nối tiếp, và quan trọng nhất là tính đúng tập module ảnh hưởng. Tập đó gồm module thay đổi cộng mọi module phụ thuộc trực tiếp và gián tiếp, nên sửa thư viện dùng chung thì các service dùng nó vẫn phải chạy kiểm thử tích hợp. Cách chỉ build module có file thay đổi thì nhanh hơn vài phút nhưng tạo ra CI xanh giả, thứ mà tôi đã chứng kiến làm vỡ production. Đánh đổi là phải duy trì đồ thị phụ thuộc, nhưng đổi lại pipeline nhanh mà tín hiệu merge vẫn đáng tin."
+
+> Senior tip: Khi CI vẫn chậm bất thường, nhìn ba con số theo thứ tự: thời gian chờ runner, tỉ lệ trúng cache và thời gian của đoạn nối tiếp dài nhất. Đa số vụ "CI chậm bí ẩn" nằm ở một trong ba chỗ này chứ không nằm ở code của bạn — và nhớ cho job pull request chỉ được đọc cache từ xa, quyền ghi cache chỉ dành cho nhánh chính để tránh cache độc làm bẩn cả đội.`,
+  follow: [
+    'Tập module ảnh hưởng tính thế nào khi sửa parent POM hoặc thư viện dùng chung?',
+    'Cache của CI nên đặt nhãn (key) thế nào để không trúng cache cũ nhưng vẫn tái dùng được nhiều?',
+    'Khi nào nên chạy toàn bộ test suite thay vì chỉ module ảnh hưởng?'
+  ],
+  tags: ['CI', 'monorepo', 'Maven', 'cache', 'affected modules']
+},
+{
+  id: 'devops-266',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Image Spring Boot đã chuyển sang distroless, chạy non-root và quét CVE sạch, nhưng vừa lên production thì lỗi quyền ghi file: upload hồ sơ báo lỗi thư mục tạm, Pod không đọc được volume chứng từ. Bạn thiết kế Dockerfile cùng securityContext trên Kubernetes (non-root, read-only root filesystem, bỏ capability thừa) thế nào để image vừa nhỏ và an toàn vừa chạy được thật?',
+  a: `**Tóm tắt:** Chuyển image cuối sang **distroless non-root** và khóa chặt Pod bằng securityContext, nhưng phải khai báo rõ những chỗ app được ghi (chủ yếu là {{/tmp}} qua ổ đĩa tạm và thư mục riêng qua quyền nhóm) — cấu hình chặt mà không khai báo đường ghi thì app chết vì quyền, không phải vì bảo mật.
+
+### Từ gốc, giải thích như cho người mới
+- **Distroless** là image tối giản không có shell (cửa sổ lệnh) và không có công cụ cài gói; bên trong chỉ còn đúng hệ thống tối thiểu và JRE (máy ảo Java để chạy ứng dụng). Giống căn phòng chỉ có đúng đồ cần dùng, không có dao kéo thừa để kẻ gian lợi dụng.
+- **Non-root** nghĩa là chương trình chạy bằng tài khoản thường thay vì {{root}} (tài khoản có quyền cao nhất, muốn làm gì cũng được). UID 65532 là mã số của tài khoản {{nonroot}} (tài khoản thường không có quyền đặc biệt) mà biến thể {{:nonroot}} của image distroless dùng làm người dùng mặc định — đừng nhầm với 65534 của tài khoản {{nobody}}.
+- **CVE** là mã số của lỗi bảo mật đã được công bố kèm mức độ nghiêm trọng. Quét CVE là soi image xem có mang theo lỗi nào đã biết không.
+- **Read-only root filesystem** là ổ đĩa của container chỉ được đọc, không được ghi — như phòng trưng bày có kính chắn, khách nhìn và sờ được qua kính nhưng không cầm được đồ.
+- **Capability** là quyền đặc biệt của Linux như quyền mở cổng thấp hay quyền giả mạo người dùng khác; bỏ (drop) hết là cắt mọi quyền thừa.
+- **securityContext** là khai báo bảo mật của Pod trên Kubernetes: chạy bằng ai, có được ghi ổ đĩa không, bị cắt quyền gì.
+
+### Vì sao app Java vỡ quyền khi siết chặt
+Bình thường chạy root nên app muốn ghi đâu cũng được. Khi chuyển sang non-root cộng read-only, ba chỗ ghi quen thuộc lộ ra:
+1. **Thư mục tạm {{/tmp}}**: upload file nhiều phần (multipart) và máy chủ web nhúng Tomcat đều ghi file tạm; filesystem chỉ đọc thì ghi là lỗi ngay.
+2. **Thư mục trong image** như {{/app/logs}}: ghi log ra file trong image là thói quen cũ; trên Kubernetes log phải ra stdout (luồng xuất chuẩn) để hệ thống gom log đọc được.
+3. **Volume gắn từ ngoài** (ví dụ đĩa chứng từ): đĩa được tạo bởi root nên mặc định chỉ root đọc được; Pod non-root mở là bị chặn.
+
+### Thiết kế image và Pod
+
+~~~text
+Dockerfile (stage cuối, rút gọn):
+FROM gcr.io/distroless/java21-debian12:nonroot
+WORKDIR /app
+COPY --chown=65532:65532 app.jar /app/app.jar
+USER 65532:65532
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
+~~~
+
+~~~yaml
+Pod (securityContext cốt lõi):
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    fsGroup: 65532
+  containers:
+  - name: app
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+      seccompProfile:
+        type: RuntimeDefault
+    volumeMounts:
+    - name: tmp
+      mountPath: /tmp
+  volumes:
+  - name: tmp
+    emptyDir:
+      medium: Memory
+      sizeLimit: 512Mi
+~~~
+
+Giải thích từng dòng quan trọng:
+- {{USER 65532:65532}} và {{runAsUser}} phải khớp nhau: image khai báo chạy bằng 65532, Pod cũng ép như vậy để không ai đổi sang root.
+- {{fsGroup: 65532}} là chìa khóa cho volume chứng từ: Kubernetes đổi chủ các file trên đĩa gắn vào thành nhóm 65532, Pod non-root mới đọc ghi được.
+- {{emptyDir}} với {{medium: Memory}} là ổ RAM tạm cho {{/tmp}}: mất khi Pod tắt nên chỉ dùng cho file tạm của upload, tuyệt đối không chứa dữ liệu nghiệp vụ. Nhớ RAM này tính vào giới hạn bộ nhớ của container.
+- Dạng mảng của ENTRYPOINT (exec form) giúp Java là tiến trình số 1 và nhận được tín hiệu tắt máy {{SIGTERM}} để đóng kết nối êm; dạng chuỗi qua shell thì tín hiệu bị chặn giữa đường.
+
+### Bảng trade-off
+
+| Cách chạy | Tiện lợi | Rủi ro |
+|---|---|---|
+| Root + filesystem ghi tự do | Không lỗi quyền, dễ debug bằng shell | Lỗ hổng bị khai thác thì kẻ tấn công là chủ máy |
+| Non-root + read-only + khai báo đường ghi (đề xuất) | Bề mặt tấn công nhỏ, lỗi quyền lộ rõ ở staging | Phải liệt kê đủ chỗ ghi, debug không có shell sẵn |
+| Image đầy đủ JDK để dễ debug | Có {{jstack}}, {{jcmd}} trong container | Image nặng gấp đôi, CVE nhiều, khó qua cửa kiểm toán |
+
+### Pitfall thực tế
+- **Quên khai báo {{/tmp}}**: lỗi chỉ xuất hiện khi người dùng upload hồ sơ thật, ban đầu test bằng request nhỏ không dính thư mục tạm nên staging xanh giả.
+- **Ghi log ra file**: read-only thì ghi là chết; chuyển hết log ra stdout dạng JSON có cấu trúc.
+- **Vá CVE cho distroless**: image không có công cụ cài gói nên không vá nóng được; cách duy nhất là build lại với lớp nền mới. Đặt lịch rebuild hằng tuần cộng rebuild ngay khi có lỗi nghiêm trọng đã có bản vá, quét trong CI và chặn các lỗi nghiêm trọng sửa được, ngoại lệ phải có ngày hết hạn.
+- **Debug khi không có shell**: chuẩn bị trước bằng log tập trung, endpoint chẩn đoán nội bộ được bảo vệ và ephemeral container (container debug gắn tạm vào Pod) thay vì nhét JDK vào image production.
+
+### Ví dụ đời thực
+Một service hồ sơ khách hàng chuyển từ image JDK đầy đủ 470 MB, quét ra 84 CVE (12 nghiêm trọng), sang distroless non-root khoảng 230 MB còn 6 CVE nhẹ không có bản vá. Lần deploy đầu lên staging: upload hồ sơ 5 MB lỗi ghi thư mục tạm, Pod đọc volume chứng từ báo không có quyền. Nguyên nhân lần lượt là thiếu ổ tạm cho {{/tmp}} và đĩa gắn vào thuộc sở hữu root. Sửa bằng {{emptyDir}} giới hạn 512Mi cho {{/tmp}}, thêm {{fsGroup}} và chuyển log ra stdout; sau đó upload, đọc chứng từ và khởi động đều bình thường, đồng thời bật {{readOnlyRootFilesystem}} mà không còn lỗi quyền trong 30 ngày chạy production.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia việc thành hai lớp. Lớp image: build bằng JDK đầy đủ trong một stage riêng, stage cuối chỉ mang JRE tối giản dạng distroless và chạy bằng người dùng không phải root với mã số cố định, vào/ra bằng định dạng exec để Java nhận tín hiệu tắt máy đúng cách. Lớp Pod: tôi khóa bằng securityContext gồm cấm leo quyền, filesystem chỉ đọc, bỏ mọi capability thừa và hồ sơ seccomp mặc định. Phần dễ vỡ nhất là quyền ghi file, nên tôi khai báo tường minh các đường được ghi: thư mục tạm bằng ổ RAM giới hạn dung lượng, log đi ra stdout để gom tập trung, còn volume nghiệp vụ thì dùng quyền nhóm để người dùng không phải root đọc ghi được. Vì distroless không vá nóng được, tôi rebuild theo lịch và theo CVE nghiêm trọng, quét ở CI và đặt hạn cho mọi ngoại lệ. Kết quả là image nhỏ hơn một nửa, số CVE giảm mạnh và vẫn chạy thật ổn định."
+
+> Senior tip: Lỗi quyền non-root gần như luôn lộ ở staging nếu bạn test đúng ba việc: upload file thật, đọc volume gắn ngoài và ghi log. Đừng tắt read-only để chữa cháy lâu dài — chữa cháy bằng cách khai báo đúng đường ghi rồi đóng lại, nếu không lần kiểm toán bảo mật sau sẽ tính cả giai đoạn bạn mở toang.`,
+  follow: [
+    'Vì sao volume gắn vào Pod non-root báo không có quyền và fsGroup sửa thế nào?',
+    'Distroless không có shell thì vá CVE và debug production bằng cách nào?',
+    'emptyDir để trong RAM có hại gì với giới hạn bộ nhớ của container?'
+  ],
+  tags: ['Docker', 'distroless', 'non-root', 'securityContext', 'CVE']
+},
+{
+  id: 'devops-267',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Bạn là lead vận hành ba loại workload Java: HTTP API thanh toán, consumer Kafka xử lý giao dịch và batch đối soát chạy đêm. Hãy chọn 4 golden signals cho từng loại, đặt alert phân tầng page ngay và ticket trong giờ làm việc dựa trên triệu chứng người dùng cùng tín hiệu bão hòa dẫn trước, sao cho on-call không kiệt sức vì cảnh báo giả?',
+  a: `**Tóm tắt:** Bốn **golden signals** (bốn tín hiệu vàng) là thước đo chuẩn của Google SRE: độ trễ, lưu lượng, lỗi và mức bão hòa. Tôi đặt **tầng page** chỉ cho triệu chứng người dùng đã hoặc sắp bị ảnh hưởng, còn tín hiệu bão hòa — khói trước khi cháy — đi đường **ticket** để xử lý trong giờ làm việc trước khi thành sự cố.
+
+### Từ gốc, giải thích như cho người mới
+- **Latency (độ trễ)** là thời gian một việc đi từ đầu đến cuối, ví dụ request thanh toán mất bao nhiêu mili giây.
+- **Traffic (lưu lượng)** là lượng việc đến trong một giây: số request, số message Kafka, số bản ghi batch.
+- **Errors (lỗi)** là tỉ lệ việc thất bại mà người dùng cảm nhận được: request trả lỗi, message vào hộp thư chết (dead letter queue, nơi chứa message lỗi để xử lý sau), bản ghi đối soát lệch.
+- **Saturation (mức bão hòa)** là mức đầy của tài nguyên — như bình nước đang vơi trước khi cạn. Đây là tín hiệu **dẫn trước**: nó kêu trước khi người dùng bị ảnh hưởng.
+- **Page** là gọi điện đánh thức người trực on-call (người trực ca sự cố); **ticket** là tạo việc trong hàng đợi để xử lý giờ hành chính. Dùng sai tầng là nguyên nhân số một của mệt mỏi cảnh báo (alert fatigue).
+
+### Chọn tín hiệu theo từng loại việc
+
+| Tín hiệu | HTTP API thanh toán | Consumer Kafka | Batch đối soát đêm |
+|---|---|---|---|
+| Độ trễ | p99 thời gian request | Thời gian message chờ trong topic trước khi được xử lý | Tổng thời gian job so với hạn 05:30 |
+| Lưu lượng | Request/giây | Message xử lý/giây so với tốc độ đến | Số bản ghi đã xử lý mỗi phút |
+| Lỗi | Tỉ lệ 5xx + tỉ lệ giao dịch thất bại nghiệp vụ | Tỉ lệ xử lý lỗi, số message vào hộp thư chết | Số bản ghi đối soát lệch |
+| Bão hòa (dẫn trước) | Hàng chờ lấy kết nối DB (Hikari pending), hàng chờ thread pool, thời gian dừng thu gom rác (GC pause) | Độ trễ tồn đọng (lag: số message chưa xử lý) và tốc độ tăng của nó | Tiến độ phần trăm so với mốc thời gian kỳ vọng |
+
+Điểm cần nhấn khi phỏng vấn: consumer Kafka không có "người gọi request" nên tín hiệu quan trọng nhất không phải độ trễ HTTP mà là **lag**; batch ban đêm không có traffic thật nên tín hiệu sống còn là **tiến độ so với thời hạn**. Ép một bộ ngưỡng chung cho cả ba loại là sai ngay từ đầu.
+
+### Đặt alert phân tầng: page cho triệu chứng, ticket cho khói
+
+~~~yaml
+Alert mẫu (rút gọn, Prometheus):
+- alert: ApiErrorRatioPage
+  expr: http_5xx_ratio > 0.02
+  for: 5m
+  labels: { severity: page, service: payment-api }
+- alert: HikariPendingTicket
+  expr: hikaricp_connections_pending > 0
+  for: 10m
+  labels: { severity: ticket, service: payment-api }
+- alert: KafkaLagTicket
+  expr: kafka_consumer_lag > 100000
+  for: 15m
+  labels: { severity: ticket, service: tx-consumer }
+- alert: KafkaLagPage
+  expr: kafka_consumer_lag > 500000
+  for: 10m
+  labels: { severity: page, service: tx-consumer }
+- alert: BatchDeadlineRiskPage
+  expr: batch_deadline_risk == 1
+  for: 10m
+  labels: { severity: page, service: reconcile }
+~~~
+
+Ba nguyên tắc làm cho alert không gây mệt mỏi:
+1. **Thời gian chờ xác nhận (for)**: điều kiện phải đúng liên tục 5–15 phút mới bắn. Dao động vài chục giây bị bỏ qua, sự cố thật vẫn bị bắt chậm vài phút — đánh đổi xứng đáng.
+2. **Điều kiện kèm lượng tối thiểu**: service ít traffic mà 2 lỗi trên 100 request đã thành 2% — cộng thêm điều kiện số request tối thiểu trong cửa sổ để tỉ lệ phần trăm có ý nghĩa.
+3. **Mỗi alert có chủ sở hữu và runbook** (tài liệu xử lý từng bước): alert không có hành động rõ ràng thì xóa hoặc hạ xuống dashboard. Alert CPU cao hay heap cao là **nguyên nhân có thể có**, không phải triệu chứng — để trên dashboard, không gọi người.
+
+### Pitfall thực tế
+- **Alert theo nguyên nhân thay vì triệu chứng**: CPU trên 80% kêu cả đêm trong khi người dùng vẫn ổn; đến lúc người dùng bị ảnh hưởng thật thì không ai còn tin vào chuông.
+- **Bão hòa không có hành động**: cảnh báo hàng chờ kết nối DB phải kèm hành động cụ thể (kiểm tra transaction treo, cân nhắc tăng pool có giới hạn) không thì chỉ thêm nhiễu.
+- **Ngưỡng copy từ hệ thống khác**: ngưỡng lag Kafka của topic đông đúc đem sang topic thưa tạo ra hoặc quá nhạy hoặc câm hoàn toàn; ngưỡng phải suy từ tốc độ xử lý thật của consumer.
+- **Batch quên lịch**: job đối soát chạy ngày thường lúc 01:00 nhưng cuối tuần đổi lịch mà alert vẫn theo giờ cũ — hoặc báo động giả cuối tuần hoặc bỏ sót sự cố thật.
+
+### Ví dụ đời thực
+Trước khi chỉnh: on-call nhận khoảng 38 lượt page mỗi tuần, chỉ 3 lượt dẫn tới hành động thật, còn lại là CPU, heap và dao động ngắn tự hồi phục; người trực bắt đầu xem chuông như tiếng ồn. Sau khi phân tầng lại: page chỉ còn lỗi nghiệp vụ của API thanh toán, lag Kafka vượt mức lớn và nguy cơ trễ hạn batch; bão hòa (Hikari pending, lag tăng chậm, tiến độ batch chậm) đi đường ticket. Một sự cố thật được bắt theo đúng thiết kế này: sau một bản deploy, tốc độ xử lý của consumer Kafka giảm khiến lag tăng từ 2.000 lên 180.000 trong 40 phút — ticket bão hòa bắn ra ở phút 15, người trực thấy ngay nguyên nhân là truy vấn mới chậm trên PostgreSQL, sửa trước khi giao dịch của khách bị trễ tới 2 giờ như các lần trước. Kết quả đo được sau một quý: page giảm từ 38 xuống khoảng 4 mỗi tuần, tỉ lệ page dẫn tới hành động thật đạt khoảng 3 trên 4, thời gian phát hiện sự cố do khách hàng báo từ trung bình 25 phút xuống dưới 5 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn bốn golden signals cho từng loại workload chứ không dùng một bộ cho tất cả. Với HTTP API thanh toán là độ trễ p99, lưu lượng request, tỉ lệ lỗi bao gồm cả lỗi nghiệp vụ và mức bão hòa như hàng chờ kết nối cơ sở dữ liệu. Với consumer Kafka, tín hiệu bão hòa quan trọng nhất là độ tồn đọng và tốc độ tăng của nó, vì người dùng cảm nhận sự cố qua giao dịch bị xử lý muộn chứ không qua request nào. Với batch đối soát, tín hiệu sống còn là tiến độ so với hạn chót ban đêm. Tôi phân tầng rõ ràng: page chỉ dành cho triệu chứng người dùng đã hoặc sắp chịu ảnh hưởng, còn bão hòa đi đường ticket để xử lý trong giờ làm việc trước khi thành sự cố. Mọi alert đều có thời gian chờ xác nhận, điều kiện lưu lượng tối thiểu, người sở hữu và hướng dẫn xử lý. Nhờ vậy số lượt gọi đêm giảm mạnh mà sự cố thật lại được phát hiện sớm hơn qua làn khói bão hòa."
+
+> Senior tip: Khi rà soát alert, hỏi một câu duy nhất cho từng rule: "Nếu chuông này kêu lúc 3 giờ sáng, người trực có hành động cụ thể và khác đi trong 30 phút không?" Câu trả lời không thì hạ xuống ticket hoặc dashboard. Một đội on-call khỏe không phải đội có nhiều cảnh báo nhất, mà là đội tin vào từng tiếng chuông hiếm hoi của mình.`,
+  follow: [
+    'Vì sao consumer Kafka nên alert theo lag và tốc độ tăng lag thay vì CPU?',
+    'Saturation khác symptom ở chỗ nào và vì sao bão hòa thường đi đường ticket?',
+    'Alert tỉ lệ phần trăm cho service ít traffic hay báo giả xử lý thế nào?'
+  ],
+  tags: ['golden signals', 'alerting', 'on-call', 'Kafka lag', 'SRE']
+},
 );
