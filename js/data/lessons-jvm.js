@@ -10819,5 +10819,835 @@ Trên production: **dùng Caffeine {{AsyncCache}}** ({{Caffeine.newBuilder().max
   ],
   related: ['jvm-004', 'jvm-014', 'jvm-020', 'jvm-024', 'jvm-026'],
   tags: ['memory leak', 'CompletableFuture', 'async cache', 'Caffeine', 'future', 'pending', 'retained size', 'exception poisoning', 'async loading']
+},
+{
+  id: 'lesson-jvm-037',
+  track: 'jvm',
+  order: 37,
+  title: 'Phan tich thread dump virtual thread (Java 21+): phat hien pinning, carrier thread starvation, va structured concurrency',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hieu cau truc thread dump cua virtual thread: dang {{VirtualThread[#...]}} la {{Thread.toString()}} cua virtual thread chua dat ten, carrier thread mang ten scheduler rieng {{ForkJoinPool-1-worker-*}} (khong phai common pool), va cac trang thai cho that la {{WAITING}}/{{TIMED_WAITING}}',
+    'Nhap dien virtual thread pinning: virtual thread gan (pinned) vao carrier thread do {{synchronized}} tren Java 21-23, hoac do {{JNI}}/{{native method}}/foreign function tren moi phien ban, khien carrier thread bi cham khi no block',
+    'Phat hien carrier thread starvation: nhieu virtual thread pinned -> carrier thread bi cham het -> cac virtual thread khac khong du chay',
+    'Doc dump de dem so virtual thread pinned vs running, tim khoi code gay pinning, va phan biet voi blocking binh thuong ({{LockSupport.park}})',
+    'Hieu structured concurrency ({{StructuredTaskScope}}) trong dump: virtual thread con, exception handling, va shutdown'
+  ],
+  body: `**Tom tat:** Java 21+ dua ra virtual thread (Project Loom): nhieu virtual thread (nghin/nghin) chay tren it carrier thread do mot scheduler ForkJoinPool rieng quan ly (khong phai common pool). Dump that co cau truc khac biet: {{jstack}} hoac {{jcmd Thread.print}} chi liet ke carrier thread (ten dang {{ForkJoinPool-1-worker-*}}) kem dong "Carrying virtual thread #N" khi dang mount mot virtual thread, con {{jcmd <pid> Thread.dump_to_file}} moi liet ke ca cac virtual thread chua mount. Dang {{VirtualThread[#123]}} la dang {{Thread.toString()}} cua virtual thread chua dat ten (kem them {{@carrier}} khi dang mount), khong phai header cua moi dump. Neu virtual thread thuc thi trong vung khong the unmount (tren Java 21-23: {{synchronized}}; tren moi phien ban: native method, foreign function), no se **pinned** (gan) vao carrier hien tai - carrier khong the unmount no trong khi no dang o vung pinned do, nen neu no block tai do thi carrier cung bi cham theo. Bai hoc day cach doc dump virtual thread, dem pinned thread, tim carrier thread starvation, va phan biet pinning vs blocking binh thuong.
+  
+### 1) Virtual thread vs platform thread trong thread dump
+Platform thread (thread thuong): ten dang {{"http-nio-8080-exec-1" #123 ...}}.
+Virtual thread: {{Thread.toString()}} cua virtual thread chua dat ten co dang {{VirtualThread[#123]/runnable@ForkJoinPool-1-worker-1}} (so trong ngoac vuong la thread id, phan sau {{@}} la carrier dang mount neu co). Trong dump_to_file, header co dang {{#<tid> "" virtual ...}} (ten mac dinh rong neu chua dat ten, tu khoa {{virtual}} danh dau day la virtual thread). Virtual thread khong co OS thread rieng; no chay tren **carrier thread** cua scheduler ForkJoinPool rieng (FIFO), ten dang {{ForkJoinPool-1-worker-*}} (con so pool co the khac tuy thu tu khoi tao) - khac voi common pool (LIFO, parallelism mac dinh la so processor tru 1) cua parallel stream.
+  
+Khi virtual thread chay code Java thuong, no **mount** len carrier thread, va **unmount** khi block, yield hoac hoan thanh; carrier thread lay virtual thread khac. {{Thread.State}} cua virtual thread giong platform thread: {{RUNNABLE}} neu dang chay, {{WAITING}}/{{TIMED_WAITING}} neu dang park cho (sleep, await, join, I/O async). Token {{PARKING}} khong phai {{Thread.State}} that - no chi la token trang thai trong dinh dang rut gon cua bai tap ben duoi.
+
+### 2) Virtual thread pinning la gi
+Virtual thread bi **pinned** (gan) vao carrier thread khi dang thuc thi trong vung JVM khong the unmount:
+- Tren Java 21-23: thuc thi hoac block trong {{synchronized}} (da vao monitor, dang cho vao monitor, hoac dang {{Object.wait()}})
+- Tren moi phien ban: dang o trong native frame (JNI/native method) hoac foreign function (Project Panama, FFM), dac biet khi block trong do
+Tu Java 24 (JEP 491), {{synchronized}} khong con gay pinning nua vi JVM da ghi nhan monitor theo virtual thread thay vi carrier; native/foreign frame va class initialization van co the gay pinning.
+  
+Khi pinned va block, carrier thread **khong the unmount** virtual thread nay de chay virtual thread khac. Carrier thread bi "cam" o day cho den khi virtual thread thoat khoi vung gay pinning (neu chi chay CPU thuan trong vung do thi chua gay hai gi). Neu nhieu virtual thread pinned cung luc, carrier thread bi cham het -> **carrier thread starvation** (scheduler co the them compensation carrier toi gioi han {{jdk.virtualThreadScheduler.maxPoolSize}} trong mot so truong hop, nhung van can het khi vuot gioi han do).
+  
+Trong thread dump, virtual thread pinned van hien thi la {{RUNNABLE}} (vi no dang chay tren carrier thread), nhung stack frame se cho thay {{synchronized}} (Java 21-23) hoac native method. Carrier thread tuong ung cung {{RUNNABLE}} o cung vi tri.
+
+### 3) Pinning vs Blocking binh thuong - phan biet quan trong
+| Truong hop | Virtual thread state | Carrier thread state | Ghi chu |
+|---|---|---|---|
+| **Pinning** (Java 21-23: synchronized; moi ban: native/foreign) | RUNNABLE (trong synchronized/native) | RUNNABLE (cam o day) | Carrier thread KHONG the chay virtual thread khac |
+| **Blocking binh thuong** (LockSupport.park, await, sleep, async I/O) | WAITING/TIMED_WAITING (dang park) | RUNNABLE (chay virtual thread khac) | Carrier thread **the** unmount va chay virtual thread khac - **tinh nang coti** cua virtual thread |
+| **CPU-bound** | RUNNABLE (code Java thuong) | RUNNABLE | Carrier chay virtual thread den khi no yield/block/hoan thanh; scheduler khong preempt theo time-slice giua cac virtual thread tren cung carrier (OS van preempt carrier nhu OS thread binh thuong) |
+  
+> **Senior tip:** Tren Java 21-23, nhieu dev nham lan {{synchronized}} la "blocking" nen thay bang {{ReentrantLock}} de tranh pinning. Nhung {{ReentrantLock}} cung khong phai giai phap hoan toan (van co overhead). Tren Java 21-23 tot nhat la **tranh synchronized/JNI trong code chay tren virtual thread** - dung {{java.util.concurrent.locks}} (ReentrantLock, StampedLock) hoac channel/queue de giao tiep. Tu Java 24 (JEP 491) synchronized khong can thay chi vi pinning nua, nhung native block thi van nen tranh.
+
+### 4) Carrier thread starvation - dau hieu trong dump
+Khi co nhieu virtual thread pinned:
+- So carrier thread mac dinh = so {{Runtime.getRuntime().availableProcessors()}} (parallelism cua scheduler ForkJoinPool rieng, FIFO), chinh bang {{-Djdk.virtualThreadScheduler.parallelism}}; khac common pool (mac dinh so processor tru 1, LIFO).
+- Scheduler co the them compensation carrier toi {{jdk.virtualThreadScheduler.maxPoolSize}} (mac dinh lon nhat giua parallelism va 256) khi virtual thread block trong tinh huong khong unmount duoc; starvation xay ra khi ca cac compensation carrier cung bi pinned/block.
+- Tat ca carrier thread deu {{RUNNABLE}} o code {{synchronized}} (Java 21-23) hoac native.
+- Hang nghin virtual thread khac o trang thai cho ({{WAITING}}/{{TIMED_WAITING}}, dang park) nhung khong co carrier thread nao ranh de chay.
+- Metric: khong dung {{ForkJoinPool.commonPool().getQueuedTaskCount()}} (do common pool, khong phai scheduler cua virtual thread); dem virtual thread dang cho trong dump_to_file hoac theo doi JFR event {{jdk.VirtualThreadPinned}}.
+
+### 5) Structured concurrency trong dump
+{{StructuredTaskScope}} (preview tu Java 21 theo JEP 453, can {{--enable-preview}}; API thay doi giua cac ban 22-25 nen phai doc theo dung JDK dang dung) tao nhom virtual thread con. Trong dump:
+- Virtual thread cha (owner) va cac virtual thread con (children).
+- Voi chinh sach {{ShutdownOnFailure}} (mac dinh o Java 21): neu mot con fail, scope shutdown va cac con chua xong bi cancel/interrupt tu dong. Chinh sach khac (vi du {{ShutdownOnSuccess}}) thi nguoc lai: mot con thanh cong moi shutdown cac con con lai.
+- Stack trace se cho {{StructuredTaskScope}} frames.
+- O Java 21, owner goi {{join().throwIfFailed()}} de lay loi: exception cua con fail duoc nem len duoi dang {{ExecutionException}} voi exception goc la cause cua no (lay bang {{getCause()}} tu wrapper do); cac ban preview sau dung {{FailedException}} tuong tu. Ket qua cua tung subtask lay bang {{Subtask.get()}} sau khi {{join()}}.
+
+### 6) Quy trinh doc dump virtual thread
+1. **Dem virtual thread**: trong dump_to_file, loc cac entry co danh dau {{virtual}} (ten mac dinh rong neu chua dat ten, khong loc theo ten {{VirtualThread[#}}). Bai tap ben duoi dung dinh dang rut gon nen moi loc theo ten do. Tong so = so task dang chay/cho.
+2. **Dem carrier thread**: loc ten dang {{ForkJoinPool-<n>-worker}} cua scheduler (khong phai {{ForkJoinPool.commonPool-worker}}).
+3. **Tim virtual thread pinned**: tim frame {{VirtualThread.parkOnCarrierThread}} trong stack (dau hieu that cua pinning), hoac (tren Java 21-23) tim virtual thread {{RUNNABLE}} co stack chua {{synchronized}}, {{native}}, {{JNI}}, {{ForeignLinker}}.
+4. **Dem carrier thread busy**: carrier thread {{RUNNABLE}} o frame {{synchronized}} (Java 21-23)/native tuong ung, hoac co dong "Carrying virtual thread #N" ma virtual thread do khong tien trien.
+5. **Tinh ty le**: {{pinnedVirtualThreads / carrierThreads}}. Neu > 0.5 (mot nua carrier thread bi cam) -> nguy hiem.
+6. **Tim khoi code gay pinning**: lay method/class tu stack cua virtual thread pinned (vi du {{AccountService.transfer}} trong {{synchronized}} tren Java 21-23).
+7. **Kiem tra structured concurrency**: neu co {{StructuredTaskScope}} trong stack, kiem tra exception propagation.
+
+### 7) Vi du doi thuc
+He thong tai chinh, Java 21, 16 core -> scheduler mac dinh 16 carrier thread (parallelism = so processor), va co the them compensation carrier toi 256. Code dung {{synchronized}} trong {{AccountService.transfer}} (chuyen tien giua tai khoan). Peak 50k chuyen/giay. Moi chuyen tao 2 virtual thread (debit + credit), moi virtual thread goi {{transfer}} co {{synchronized}} tren 2 tai khoan roi block cho I/O. Trong vong vai giay: cac carrier lan luot bi pinned o {{synchronized}} (ke ca compensation toi 256), 100k+ virtual thread cho o {{WAITING}}. p99 nhay tu 10ms len 8s. Thread dump: cac carrier RUNNABLE o {{synchronized}}, nhieu VirtualThread WAITING. Khong co deadlock, khong co GC pause. Nguyen nhan: **pinning**. Sua: thay {{synchronized}} bang {{StampedLock}} (optimistic read) + {{ReentrantLock}} cho write, hoac chia khoa theo {{accountId}} (striped lock). Ket qua: carrier thread giai phong, p99 ve 12ms, throughput tang 10x. (Tren Java 24+ synchronized khong con gay pinning, nhung vi du nay dung Java 21.)
+
+### 8) Tra loi mau khi phong van
+"Virtual thread khong phai la 'thread mien phi' - no chay tren carrier thread cua scheduler co so luong mac dinh bang so processor. Neu ban dung {{synchronized}} tren Java 21-23, JNI, hoac native method trong virtual thread, no se **pinned** vao carrier thread, khien carrier do khong the unmount no khi no block; tu Java 24 synchronized khong con gay pinning, chi con native/foreign. Nhieu virtual thread pinned -> carrier thread starvation. Trong thread dump, ban se thay carrier RUNNABLE kem dong 'Carrying virtual thread', virtual thread pinned o parkOnCarrierThread, va hang nghin virtual thread WAITING cho. Giai phap: tren Java 21-23 tranh synchronized/JNI tren virtual thread; moi phien ban tranh block trong native; dung ReentrantLock/StampedLock/channel. StructuredTaskScope (preview tu Java 21) giup quan ly nhom virtual thread: voi ShutdownOnFailure, fail mot con -> shutdown cac con khac, loi duoc nem len qua join().throwIfFailed()."
+
+### 9) Loi hay gap
+- Dung {{synchronized}} trong virtual thread tren Java 21-23 (pinning).
+- Goi thu vien JNI khong support virtual thread (pinning).
+- Khong biet phan biet pinning vs blocking binh thuong -> bao dong sai.
+- Cho rang virtual thread vo han nen khong can lo queue/backpressure.
+- Khong theo doi metric carrier thread queue/running.
+
+### 10) Phong ngua
+- **Tren Java 21-23 mac dinh khong synchronized** trong code chay tren virtual thread. Dung {{ReentrantLock}}, {{StampedLock}}, {{Semaphore}}, {{CompletableFuture}}, channel. Tu Java 24 synchronized khong can tranh chi vi pinning.
+- Neu bat buoc synchronized (Java 21-23): gioi han critical section ngan nhat co the, khong goi I/O ben trong.
+- Tao executor rieng cho virtual thread ({{Executors.newVirtualThreadPerTaskExecutor()}} hoac {{Thread.ofVirtual().factory()}}); khong dua blocking task len {{ForkJoinPool.commonPool()}}.
+- Theo doi JFR event {{jdk.VirtualThreadPinned}} (ghi lai tung episode virtual thread bi block trong khi pinned kem thoi luong va ly do pinning - khong phai gauge dem so pinned hien tai) va {{jdk.VirtualThreadStart}}/{{jdk.VirtualThreadEnd}} (mac dinh tat); dem virtual thread cho/pinned tu {{jcmd Thread.dump_to_file}}.
+- Su dung {{StructuredTaskScope}} (API preview tu Java 21, can {{--enable-preview}}) cho fan-out/fan-in de tu dong cleanup khi co loi.
+
+### Lien he phong van`,
+  exercises: [
+    {
+      title: 'VirtualThreadDumpAnalyzer: phan tich dump virtual thread, dem pinned, tim carrier starvation',
+      prompt: `Cho mot thread dump text RUT GON rieng cho bai tap nay (khong phai dinh dang that cua jstack/jcmd Thread.dump_to_file: dump that dung ten carrier dang {{ForkJoinPool-1-worker-*}} va danh dau virtual thread bang tu khoa {{virtual}}). Trong dinh dang rut gon nay, moi thread bat dau bang dong header khong thut le, mo dau bang dau nhay kep. Virtual thread ten dang {{VirtualThread[#123]}}, carrier thread ten chua {{ForkJoinPool.commonPool-worker}} (token rut gon chi dung trong bai tap).
+      Viet class {{VirtualThreadDumpAnalyzer}}:
+      1. {{countVirtualThreads(dump)}}: so virtual thread (ten bat dau bang {{VirtualThread[#}}).
+      2. {{countCarrierThreads(dump)}}: so carrier thread (ten chua {{ForkJoinPool.commonPool-worker}}).
+      3. {{pinnedVirtualThreadNames(dump)}}: danh sach ten virtual thread dang **RUNNABLE** ma stack chua {{synchronized}}, {{native}} (ke ca chuoi "(Native Method)"), {{JNI}}, {{ForeignLinker}}, {{socketRead0}} hoac {{socketWrite0}} (day la pinned). Sap xep tang dan.
+      4. {{carrierThreadStates(dump)}}: map carrier thread name -> state (RUNNABLE/BLOCKED/WAITING/TIMED_WAITING/PARKING) cua carrier thread do.
+      5. {{starvationRisk(dump)}}: tra ve true neu **tat ca** carrier thread deu RUNNABLE VA co it nhat mot carrier thread o frame {{synchronized}}/{{native}}/{{JNI}}/{{ForeignLinker}} VA so virtual thread PARKING > so carrier thread * 10 (co hang cho lon).
+      Chi dung xu ly chuoi, khong regex.`,
+      starter: `import java.util.*;
+class VirtualThreadDumpAnalyzer {
+    static int countVirtualThreads(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static int countCarrierThreads(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static List<String> pinnedVirtualThreadNames(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static Map<String, String> carrierThreadStates(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean starvationRisk(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static String q(String s) { return "\\"" + s + "\\""; }
+    static String hdr(String name, String state) { return q(name) + " " + state; }
+    static String dump(String... lines) { return String.join("\\n", lines); }
+    static final String SYNC = "    at java.lang.Object.wait(Native Method)";
+    static final String PINNED_SYNC = "    at com.bank.AccountService.transfer(AccountService.java:45) // synchronized";
+    static final String PINNED_NATIVE = "    at java.net.SocketInputStream.socketRead0(Native Method)";
+    static final String PARK = "    at java.lang.Thread.park(LockSupport.java:341)";
+    public static void main(String[] args) {
+        check("dem virtual thread va carrier thread", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("VirtualThread[#2]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at java.util.concurrent.ForkJoinPool.runWorker(ForkJoinPool.java:1594)",
+                hdr("main", "RUNNABLE"),
+                "    at com.app.Main.main(Main.java:5)"
+            );
+            eq(2, VirtualThreadDumpAnalyzer.countVirtualThreads(d));
+            eq(1, VirtualThreadDumpAnalyzer.countCarrierThreads(d));
+        });
+        check("pinned virtual thread: RUNNABLE voi synchronized trong stack", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                PINNED_SYNC,
+                hdr("VirtualThread[#2]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                PINNED_SYNC
+            );
+            eq(List.of("VirtualThread[#1]"), VirtualThreadDumpAnalyzer.pinnedVirtualThreadNames(d));
+        });
+        check("pinned virtual thread: RUNNABLE voi native method", () -> {
+            String d = dump(
+                hdr("VirtualThread[#10]", "RUNNABLE"),
+                PINNED_NATIVE,
+                hdr("VirtualThread[#11]", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                PINNED_NATIVE
+            );
+            eq(List.of("VirtualThread[#10]"), VirtualThreadDumpAnalyzer.pinnedVirtualThreadNames(d));
+        });
+        check("khong pinned: RUNNABLE code Java thuong", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)"
+            );
+            eq(List.of(), VirtualThreadDumpAnalyzer.pinnedVirtualThreadNames(d));
+        });
+        check("carrierThreadStates tra ve state cua carrier thread", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("ForkJoinPool.commonPool-worker-2", "WAITING"),
+                "    at java.util.concurrent.ForkJoinPool.awaitWork(ForkJoinPool.java:1800)"
+            );
+            Map<String, String> m = VirtualThreadDumpAnalyzer.carrierThreadStates(d);
+            eq("RUNNABLE", m.get("ForkJoinPool.commonPool-worker-1"));
+            eq("WAITING", m.get("ForkJoinPool.commonPool-worker-2"));
+        });
+        check("starvationRisk: tat ca carrier RUNNABLE, co pinned, queue virtual thread lon", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                PINNED_SYNC,
+                hdr("VirtualThread[#2]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#3]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#4]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#5]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#6]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#7]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#8]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#9]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#10]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#11]", "PARKING"),
+                PARK,
+                hdr("VirtualThread[#12]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                PINNED_SYNC
+            );
+            eq(true, VirtualThreadDumpAnalyzer.starvationRisk(d));
+        });
+        check("starvationRisk: carrier khong RUNNABLE het -> false", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                PINNED_SYNC,
+                hdr("VirtualThread[#2]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                PINNED_SYNC,
+                hdr("ForkJoinPool.commonPool-worker-2", "WAITING"),
+                "    at java.util.concurrent.ForkJoinPool.awaitWork(ForkJoinPool.java:1800)"
+            );
+            eq(false, VirtualThreadDumpAnalyzer.starvationRisk(d));
+        });
+        check("starvationRisk: khong co pinned -> false", () -> {
+            String d = dump(
+                hdr("VirtualThread[#1]", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)",
+                hdr("VirtualThread[#2]", "PARKING"),
+                PARK,
+                hdr("ForkJoinPool.commonPool-worker-1", "RUNNABLE"),
+                "    at com.app.Task.run(Task.java:10)"
+            );
+            eq(false, VirtualThreadDumpAnalyzer.starvationRisk(d));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+class VirtualThreadDumpAnalyzer {
+    static final String[] PINNED_MARKERS = {
+        "synchronized", "native", "JNI", "ForeignLinker", "socketRead0", "socketWrite0"
+    };
+    static int countVirtualThreads(String dump) {
+        if (dump == null) return 0;
+        int n = 0;
+        for (String line : dump.split("\\n")) {
+            if (line.length() > 0 && line.charAt(0) == '"' && line.contains("VirtualThread[#")) n++;
+        }
+        return n;
+    }
+    static int countCarrierThreads(String dump) {
+        if (dump == null) return 0;
+        int n = 0;
+        for (String line : dump.split("\\n")) {
+            if (line.length() > 0 && line.charAt(0) == '"' && line.contains("ForkJoinPool.commonPool-worker")) n++;
+        }
+        return n;
+    }
+    static String threadName(String header) {
+        int end = header.indexOf('"', 1);
+        return end > 0 ? header.substring(1, end) : null;
+    }
+    static String stateFromHeader(String header) {
+        int end = header.indexOf('"', 1);
+        String rest = end > 0 ? header.substring(end + 1).trim() : "";
+        for (String s : new String[]{"RUNNABLE", "BLOCKED", "WAITING", "TIMED_WAITING", "PARKING"}) {
+            if (rest.startsWith(s)) return s;
+        }
+        return null;
+    }
+    static boolean isVirtualThread(String name) {
+        return name != null && name.startsWith("VirtualThread[#");
+    }
+    static boolean isCarrierThread(String name) {
+        return name != null && name.contains("ForkJoinPool.commonPool-worker");
+    }
+    static List<String> pinnedVirtualThreadNames(String dump) {
+        List<String> out = new ArrayList<>();
+        String current = null;
+        String state = null;
+        boolean isVirtual = false;
+        StringBuilder stack = new StringBuilder();
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                if (isVirtual && "RUNNABLE".equals(state) && isPinned(stack.toString())) {
+                    out.add(current);
+                }
+                current = threadName(line);
+                state = stateFromHeader(line);
+                isVirtual = isVirtualThread(current);
+                stack = new StringBuilder();
+                continue;
+            }
+            if (!isVirtual) continue;
+            String t = line.trim();
+            if (state == null && t.startsWith("java.lang.Thread.State:")) {
+                state = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                continue;
+            }
+            if (t.startsWith("at ")) stack.append(t).append("\\n");
+        }
+        if (isVirtual && "RUNNABLE".equals(state) && isPinned(stack.toString())) out.add(current);
+        Collections.sort(out);
+        return out;
+    }
+    static Map<String, String> carrierThreadStates(String dump) {
+        Map<String, String> m = new LinkedHashMap<>();
+        String current = null;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                current = threadName(line);
+                if (isCarrierThread(current)) {
+                    String st = stateFromHeader(line);
+                    if (st != null) m.put(current, st);
+                }
+                continue;
+            }
+        }
+        return m;
+    }
+    static boolean starvationRisk(String dump) {
+        int carrierTotal = 0;
+        int carrierRunnable = 0;
+        boolean hasPinnedCarrier = false;
+        int virtualParked = 0;
+        String current = null;
+        String state = null;
+        boolean isCarrier = false;
+        boolean isVirtual = false;
+        StringBuilder stack = new StringBuilder();
+        for (String raw : dump.split("\\n")) {
+            String line = raw.replace("\\r", "");
+            if (line.length() > 0 && line.charAt(0) == '"') {
+                if (isCarrier) {
+                    carrierTotal++;
+                    if ("RUNNABLE".equals(state)) {
+                        carrierRunnable++;
+                        if (isPinned(stack.toString())) hasPinnedCarrier = true;
+                    }
+                } else if (isVirtual && "PARKING".equals(state)) {
+                    virtualParked++;
+                }
+                current = threadName(line);
+                state = stateFromHeader(line);
+                isCarrier = isCarrierThread(current);
+                isVirtual = isVirtualThread(current);
+                stack = new StringBuilder();
+                continue;
+            }
+            if (isCarrier || isVirtual) {
+                String t = line.trim();
+                if (state == null && t.startsWith("java.lang.Thread.State:")) {
+                    state = t.substring("java.lang.Thread.State:".length()).trim().split(" ")[0];
+                    continue;
+                }
+                if (t.startsWith("at ")) stack.append(t).append("\\n");
+            }
+        }
+        if (isCarrier) {
+            carrierTotal++;
+            if ("RUNNABLE".equals(state)) {
+                carrierRunnable++;
+                if (isPinned(stack.toString())) hasPinnedCarrier = true;
+            }
+        } else if (isVirtual && "PARKING".equals(state)) {
+            virtualParked++;
+        }
+        return carrierTotal > 0 && carrierRunnable == carrierTotal && hasPinnedCarrier && virtualParked > carrierTotal * 10;
+    }
+    private static boolean isPinned(String stack) {
+        if (stack == null || stack.isEmpty()) return false;
+        for (String m : PINNED_MARKERS) if (stack.contains(m)) return true;
+        return false;
+    }
+}`,
+      hints: [
+        'Duyet tung dong, giu bien current ten thread, state, va stack trace (noi cac dong bat dau bang "at ").',
+        'Virtual thread: ten bat dau bang "VirtualThread[#". Carrier thread: ten chua "ForkJoinPool.commonPool-worker".',
+        'Pinned: virtual thread RUNNABLE ma stack chua tu khoa synchronized, native, JNI, ForeignLinker, socketRead0, socketWrite0.',
+        'Carrier thread state: lay tu header hoac dong "java.lang.Thread.State:".',
+        'starvationRisk: (1) tat ca carrier deu RUNNABLE, (2) co it nhat 1 carrier pinned, (3) virtual thread PARKING > carrierThread * 10.',
+        'Luu y: PARKING la token trang thai trong dinh dang rut gon cua bai tap nay (dump that dung WAITING/TIMED_WAITING cho virtual thread dang park); carrier thread scheduler that mang ten dang ForkJoinPool-<n>-worker-*, khac common pool.'
+      ],
+      explain: `Bai tap day cach tu dong phan tich thread dump virtual thread de phat hien pinning va carrier thread starvation - van de so 1 khi chuyen sang virtual thread.
+      1. **countVirtualThreads / countCarrierThreads**: dem so luong de biet ty le virtual/carrier.
+      2. **pinnedVirtualThreadNames**: tim virtual thread RUNNABLE nhung bi pinned (Java 21-23: synchronized; moi ban: native/foreign). Day la nguon goc cua starvation.
+      3. **carrierThreadStates**: xem trang thai tung carrier thread.
+      4. **starvationRisk**: heuristic: neu TAT CA carrier deu RUNNABLE (khong co carrier nao ranh), CO carrier pinned, VA co NHIEU virtual thread cho (PARKING > carrier*10) -> starvation.
+      Loi hay gap: nham token PARKING cua dinh dang rut gon voi Thread.State that (dump that dung WAITING/TIMED_WAITING); khong kiem tra stack de biet pinned; cho rang virtual thread vo han nen khong can lo queue.
+      Production: theo doi JFR event jdk.VirtualThreadPinned (episode virtual thread bi block trong khi pinned, kem duration va pinnedReason - khong phai gauge dem so pinned hien tai), jdk.VirtualThreadStart/jdk.VirtualThreadEnd (mac dinh tat), va dem virtual thread trong dump_to_file. Neu episode pinned dai hoac lap lai nhieu -> can sua code (Java 21-23: bo synchronized; moi ban: tranh block trong native/foreign).`
+    }
+  ],
+  check: [
+    {
+      q: 'Virtual thread trong thread dump Java 21+ co ten the nao?',
+      options: [
+        'http-nio-8080-exec-1',
+        'VirtualThread[#123]',
+        'ForkJoinPool.commonPool-worker-1',
+        'main'
+      ],
+      answer: 1,
+      explain: 'Dang {{VirtualThread[#123]}} la {{Thread.toString()}} cua virtual thread chua dat ten (so trong ngoac la thread id). Trong dump_to_file, virtual thread mac dinh co ten rong va duoc danh dau bang tu khoa "virtual". Platform thread van giu ten thuong (http-nio-, main, v.v.). Carrier thread cua scheduler ForkJoinPool rieng mang ten ForkJoinPool-1-worker-*; ForkJoinPool.commonPool-worker-* la worker cua common pool (parallel stream), khong phai carrier mac dinh.'
+    },
+    {
+      q: 'Virtual thread pinning xay ra khi nao?',
+      options: [
+        'Khi virtual thread goi LockSupport.park()',
+        'Khi virtual thread chay code Java thuong',
+        'Khi virtual thread thuc thi trong synchronized block, goi JNI, hoac native method',
+        'Khi virtual thread bi interrupt'
+      ],
+      answer: 2,
+      explain: 'Pinning = virtual thread gan (pinned) vao carrier thread hien tai, khong the unmount khi dang o vung gay pinning. Xay ra khi: tren Java 21-23 thi synchronized monitor enter / cho vao monitor / Object.wait; tren moi phien ban thi JNI call, native method hoac foreign function (Panama) bi block trong native frame. Tu Java 24 (JEP 491) synchronized khong con gay pinning. LockSupport.park la blocking binh thuong, KHONG gay pinning - carrier thread van unmount de chay virtual thread khac.'
+    },
+    {
+      q: 'Khi virtual thread blocking binh thuong (sleep, await, async I/O), carrier thread lam gi?',
+      options: [
+        'Bi cam, khong chay virtual thread khac',
+        'Unmount virtual thread do va chay virtual thread khac',
+        'Treo cung virtual thread do',
+        'Tao carrier thread moi'
+      ],
+      answer: 1,
+      explain: 'Day la tinh nang coti cua virtual thread: blocking binh thuong (LockSupport.park, Thread.sleep, async I/O) -> virtual thread chuyen sang cho (WAITING/TIMED_WAITING, token PARKING trong dinh dang rut gon cua bai tap), carrier thread UNMOUNT va lay virtual thread khac de chay. Luu y: Object.wait() tren Java 21-23 khong thuoc nhom nay vi no nam trong synchronized nen gay pinning; tu Java 24 (JEP 491) Object.wait moi unmount duoc. Khac voi pinning (synchronized tren Java 21-23, JNI/native block tren moi ban) ground carrier thread bi cam.'
+    },
+    {
+      q: 'Dau hieu carrier thread starvation trong thread dump la gi?',
+      options: [
+        'Tat ca carrier thread RUNNABLE, co it nhat mot o synchronized/native, va nhieu virtual thread PARKING',
+        'Tat ca virtual thread RUNNABLE',
+        'Carrier thread WAITING, virtual thread RUNNABLE',
+        'Co deadlock giua carrier thread'
+      ],
+      answer: 0,
+      explain: 'Carrier thread starvation: tat ca carrier thread deu ban (RUNNABLE) vi bi pinned o synchronized (Java 21-23) hoac native, khong con carrier nao ranh de chay virtual thread dang cho (WAITING/TIMED_WAITING, token PARKING trong bai tap). Queue virtual thread day (nhieu thread dang cho) ma khong co carrier nao ranh.'
+    }
+  ],
+  related: ['jvm-007', 'jvm-013', 'jvm-017', 'jvm-023', 'jvm-035'],
+  tags: ['thread dump', 'virtual thread', 'Project Loom', 'pinning', 'carrier thread', 'starvation', 'StructuredTaskScope', 'Java 21', 'synchronized', 'JNI']
+},
+{
+  id: 'lesson-jvm-038',
+  track: 'jvm',
+  order: 38,
+  title: 'Ro bo nho ThreadLocal trong thread pool: nhan dang, do retained size, sua boi remove() trong finally',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Hieu ThreadLocal la gi: map rieng cua moi thread, key la mot weak reference toi ThreadLocal instance, value la object luu tru (strong reference)',
+    'Nhap dien leak ThreadLocal trong thread pool: thread duoc reuse (ThreadPoolExecutor, ForkJoinPool), ThreadLocal khong bi xoa -> value giu mau, retained size tang dan',
+    'Phat hien leak qua heap dump: ThreadLocalMap entry retained size lon, path to GC root: thread -> threadLocals -> ThreadLocalMap -> entry -> value',
+    'Do retained size bang heap dump (MAT); dung jcmd GC.class_histogram de dem so instance (cot bytes o day la shallow size, khong phai retained size)',
+    'Sua boi: (1) luon goi ThreadLocal.remove() trong finally, (2) hieu key da la weak reference nen WeakReference cho value khong thay duoc remove(), (3) InheritableThreadLocal cho child thread, (4) don dep sau moi task bang afterExecute/finally (ThreadFactory khong lam duoc viec nay)'
+  ],
+  body: `**Tom tat:** {{ThreadLocal}} cho phep moi thread co mot bien "rieng" (thread-local variable). Nhung trong thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}, {{ExecutorService}}), thread duoc **reuse** (chay nhieu task lan luot). Neu task dat gia tri vao {{ThreadLocal}} ma khong {{remove()}} khi ket thuc, gia tri do **song mai** trong thread - giu tham chieu den object graph lon (request context, session, transaction, connection). Doi voi thread pool co 100 thread, moi thread giu 1MB ThreadLocal -> 100MB leak. Bai hoc day cach nhan dang leak ThreadLocal, do retained size bang heap dump va jcmd, va sua boi {{remove()}} trong finally ({{WeakReference}} cho value va {{ThreadFactory}} khong thay duoc remove()).
+
+### 1) ThreadLocal co che nhu the nao
+Moi {{Thread}} co field {{threadLocals}} (kieu {{ThreadLocal.ThreadLocalMap}}). Day la mot map: **key = mot weak reference toi ThreadLocal instance** (moi {{Entry}} ke thua {{WeakReference<ThreadLocal>}}), **value = object ban luu (strong reference)**.
+  
+~~~java
+// Thread.java (rut gon)
+ThreadLocal.ThreadLocalMap threadLocals;
+ThreadLocal.ThreadLocalMap inheritableThreadLocals;
+~~~
+  
+Khi ban goi {{threadLocal.set(value)}}, no dua vao map cua **thread hien tai**: {{threadLocals.put(this, value)}}.
+Khi goi {{threadLocal.get()}}, no lay tu map cua thread hien tai: {{threadLocals.get(this)}}.
+  
+> **Diem quan trong:** Key cua map la **mot weak reference toi ThreadLocal instance** (khong phai ten bien). Neu ban tao {{new ThreadLocal<>()}} moi moi lan va instance lam mat moi strong reference sau request (chi con o bien cuc bo), thi key bi GC thanh {{null}}, entry thanh stale, nhung value (strong reference trong entry) van bi giu den khi map expunge stale entry trong lan {{get()}}/{{set()}}/{{remove()}}/rehash tiep theo hoac thread chet. Neu instance van duoc giu o static field thi key khong bao gio stale, entry song mai nhu leak binh thuong.
+
+### 2) Tai sao thread pool gay leak ThreadLocal
+Thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}) tao mot so thread co dinh, sau do **reuse** chung cho nhieu task.
+  
+~~~java
+ExecutorService pool = Executors.newFixedThreadPool(10);
+ThreadLocal<UserContext> CTX = new ThreadLocal<>();
+
+pool.submit(() -> {
+    CTX.set(new UserContext(request)); // task 1 dat context
+    // ... xu ly ...
+    // QUEN CTX.remove()!
+});
+
+pool.submit(() -> {
+    // task 2 co the chay tren CUNG thread nay (pool reuse thread)
+    UserContext ctx = CTX.get(); // NHAN DUOC context cua task 1 neu cung thread!
+    // leak: context cu van o day, giu request, session, connection...
+});
+~~~
+  
+Vi thread duoc reuse, {{ThreadLocalMap}} cua thread **khong bi xoa** giua cac task. Entry {{CTX -> UserContext}} song mai den khi thread chet (pool shutdown) hoac {{remove()}} duoc goi. Weak key khong cuu duoc o day vi {{CTX}} la static field nen ThreadLocal instance luon co strong reference, key khong bao gio stale; chi co value trong map can {{remove()}}.
+
+### 3) Bien dang leak thuong gap
+1. **Request context leak**: {{ThreadLocal<RequestContext>}} luu {{HttpServletRequest}}, {{UserSession}}, {{Transaction}}. Moi request dat gia tri, khong remove -> thread giu request context cu. Request context co the giu {{InputStream}}, {{Connection}}, {{ResultSet}} -> retained size lon.
+2. **Transaction leak**: {{ThreadLocal<Transaction>}} khong remove sau commit/rollback -> giu connection, lock DB.
+3. **Key leak**: {{new ThreadLocal<>()}} duoc tao trong vong lap hoac moi request thi moi instance la mot key khac nhau. Neu instance sau do khong con strong reference nao, key (weak reference) bi GC thanh null va entry thanh stale: value van bi giu cho den lan expunge tiep theo cua map hoac khi thread chet, nen map tam thoi phinh len; neu instance bi giu o static/registry thi entry khong bao gio stale va leak vinh vien.
+4. **InheritableThreadLocal leak**: con thread nhan ban cac entry cua cha luc tao thread (value dung chung tham chieu). Neu con thread la pool thread song lau ma khong remove thi value lon van bi giu theo.
+
+### 4) Do retained size: heap dump va jcmd
+**Heap dump (Eclipse MAT):**
+- Dominator tree -> tim {{Thread}} instance (GC root).
+- Mo {{Thread.threadLocals}} -> {{ThreadLocalMap}} -> {{table}} (array Entry).
+- Moi {{Entry}}: {{key}} (ThreadLocal), {{value}} (object ban luu).
+- **Retained size** cua {{value}} = kich thuoc object + tat ca object no giu duy nhat.
+- Path to GC roots: {{Thread (GC root) -> threadLocals -> ThreadLocalMap -> table[i] -> value -> ...}}.
+
+**jcmd (khong can heap dump):**
+- {{jcmd <pid> GC.class_histogram}}: tim lop value (vi du {{UserContext}}, {{RequestContext}}) va dem so instance. Cot {{bytes}} o day la **shallow size** (kich thuoc cua chinh object, khong phai retained size) - retained size phai tinh tu heap dump bang MAT. Neu {{#instances}} tang khong ngung (vi du bang dung so thread pool du request da ket thuc) -> nghi ngo leak.
+- {{jcmd <pid> GC.heap_info}}: live data tang dan.
+- {{jcmd <pid> Thread.print -l}}: in "Locked ownable synchronizers" - khong in ThreadLocal truc tiep nhung co the thay thread state.
+
+> **Senior tip:** De danh gia nhanh tren production khong the lay heap dump: viet mot **JMX endpoint** hoac **Actuator endpoint** dem so entry ThreadLocalMap cua moi thread ({{Thread.getAllStackTraces().keySet()}} duyet tung thread, reflection lay {{threadLocals}} field, dem {{table.length}} va entry khac null). Luu y: tren Java 17+ reflection vao field private cua {{java.lang.Thread}} se nem {{InaccessibleObjectException}} neu khong co {{--add-opens java.base/java.lang=ALL-UNNAMED}} luc khoi dong JVM, nen production nen uu tien heap dump/MAT hoac JFR thay vi tu viet endpoint shell vao JDK internals. Alert neu tong entry > nguong.
+
+### 5) Cach sua: remove() la chuan; WeakReference/ThreadFactory khong thay duoc
+**Cach 1: Luon remove() trong finally (chuan, de hieu nhat)**
+~~~java
+ThreadLocal<UserContext> CTX = new ThreadLocal<>();
+try {
+    CTX.set(new UserContext(request));
+    // xu ly
+} finally {
+    CTX.remove(); // quan trong!
+}
+~~~
+
+**Cach 2: Vi sao WeakReference cho value khong phai cach sua chuan**
+{{ThreadLocalMap}} da weak o key va strong o value. Boc value trong {{WeakReference}} chi hop khi value van co strong reference o noi khac (vi du bien cuc bo dang dung den no); neu ThreadLocal la noi giu duy nhat thi sau GC {{get()}} co the tra {{null}} bat ky luc nao, va entry (chua {{WeakReference}} da bi clear) van o trong map den khi goi {{remove()}}. Vi vay weak value khong thay duoc {{remove()}} trong finally. Mau delegate (neu thuc su can) phai boc rieng nhu sau, khong the ke thua {{ThreadLocal<T>}} roi nhoi {{WeakReference}} vao cho {{T}}:
+~~~java
+class WeakValueLocal<T> {
+    private final ThreadLocal<WeakReference<T>> local = new ThreadLocal<>();
+    void set(T value) {
+        local.set(value == null ? null : new WeakReference<>(value));
+    }
+    T get() {
+        WeakReference<T> ref = local.get();
+        return ref == null ? null : ref.get();
+    }
+    void remove() { local.remove(); }
+}
+~~~
+
+**Cach 3: Don dep sau moi task bang afterExecute (ThreadFactory khong lam duoc viec nay)**
+{{ThreadFactory}} chi tao {{Thread}} cho worker; worker loop chay task lan luot tren cung thread, nen mot {{finally}} quanh {{Thread.run()}} trong ThreadFactory khong chay giua cac task. Don dep dung phai nam sau tung task: {{finally}} trong task/filter, hoac {{afterExecute}} cua executor, va chi xoa duoc cac ThreadLocal ma code biet ten:
+~~~java
+class CleaningExecutor extends ThreadPoolExecutor {
+    CleaningExecutor(int n) {
+        super(n, n, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+    }
+    @Override protected void afterExecute(Runnable r, Throwable t) {
+        try { CTX.remove(); } finally { super.afterExecute(r, t); }
+    }
+}
+~~~
+Xoa moi entry mot luc bang cach clear toan bo {{ThreadLocalMap}} can reflection vao field private {{threadLocals}} cua {{Thread}} (va bang {{table}} ben trong {{ThreadLocalMap}} la class package-private); tren Java 17+ dieu nay can {{--add-opens java.base/java.lang=ALL-UNNAMED}} va rat de vo khi JDK doi implementation, nen chi dung trong cong cu chan doan, khong dung lam co che don dep thuong xuyen.
+
+**Cach 4: Dung virtual thread ngan han (StructuredTaskScope la preview tu Java 21)**
+Virtual thread chet cung task nen {{ThreadLocalMap}} cua no cung mat cung thread. {{StructuredTaskScope}} (preview tu Java 21, can {{--enable-preview}}) dam bao cac subtask ket thuc truoc khi owner tiep tuc, nhung chinh no khong tu xoa ThreadLocal - viec do la do virtual thread chet di.
+
+### 6) Vi du doi thuc
+He thong e-commerce, {{ThreadPoolExecutor}} 50 thread. Filter {{RequestContextFilter}} dat {{ThreadLocal<RequestContext>}} chua {{HttpServletRequest}}, {{UserSession}}, {{ShoppingCart}}. Dev quen {{remove()}} trong finally. Peak 10k req/s. Sau 10 phut: heap 2GB -> 6GB, full GC 15s. Heap dump MAT: 50 thread, moi thread {{ThreadLocalMap}} co 1 entry {{RequestContext}} retained 40MB (giu request + session + cart). Tong retained 2GB. {{jcmd GC.class_histogram}} chi xac nhan co 50 instance {{RequestContext}} (bang so thread; cot {{bytes}} o day la shallow size), con so retained 40MB moi instance tinh tu heap dump/MAT. Sua: them {{CTX.remove()}} trong filter finally. Ket qua: heap on dinh 1.5GB, full GC bien mat.
+
+### 7) Tra loi mau khi phong van
+"ThreadLocal leak la van de kinh dien trong thread pool: thread duoc reuse, ThreadLocal khong tu dong xoa. Task dat gia tri (request context, transaction) ma khong goi remove() -> gia tri song mai trong thread, giu object graph lon. Toi phat hien bang heap dump MAT: Thread (GC root) -> threadLocals -> ThreadLocalMap -> value (RequestContext) retained 40MB moi thread. 50 thread = 2GB leak. jcmd GC.class_histogram cung cho thay so instance bang so thread (cot bytes la shallow size; retained size phai tinh tu heap dump). Sua: luon goi remove() trong finally. Production them: static analysis bat quen remove, don dep sau moi task bang afterExecute, hoac dung virtual thread ngan han (ThreadLocal chet cung thread). WeakReference cho value khong thay duoc remove()."
+
+### 8) Loi hay gap
+- Quen {{remove()}} trong finally (nhat la khi co exception).
+- Tao {{new ThreadLocal<>()}} moi moi request ma khong giu instance nao khac (key weak thanh stale, value bi giu den lan expunge tiep theo hoac thread chet).
+- Dung {{InheritableThreadLocal}} nhung khong clear o child thread.
+- Cho rang thread pool tu dong clear ThreadLocal (khong co).
+- Khong theo doi metric ThreadLocal entry count.
+
+### 9) Phong ngua
+- **Code convention**: moi {{ThreadLocal.set()}} bat buoc co try/finally/remove:
+~~~java
+CTX.set(val);
+try { /* work */ } finally { CTX.remove(); }
+~~~
+- **Static analysis**: SpotBugs/Error Prong co rule bat ThreadLocal khong remove.
+- **Metric**: endpoint dem ThreadLocal entry moi thread, alert neu > 100 entry/thread hoac tong > 10000.
+- **Don dep sau moi task**: finally trong task/filter hoac {{afterExecute}} cua executor ({{ThreadFactory}} chi tao thread, khong don dep giua cac task).
+- **Java 21+**: virtual thread ngan han chet cung task nen ThreadLocal tu dong mat; StructuredTaskScope la preview tu Java 21 (can {{--enable-preview}}), dung tuy nhu cau fan-out/fan-in.
+
+### Lien he phong van`,
+  exercises: [
+    {
+      title: 'ThreadLocalLeakDemo: mo phong leak ThreadLocal trong thread pool va sua boi remove',
+      prompt: `Viet hai class mo phong: {{LeakyThreadLocalTask}} (dat ThreadLocal khong remove) va {{SafeThreadLocalTask}} (remove trong finally). Su dung {{ThreadPoolExecutor}} co dinh 4 thread. Moi class da co san {{CountingThreadLocal}} boc {{ThreadLocal<byte[]>}} va dem so byte dang bi giu (cong khi {{set()}}, tru phan cu khi thay value, tru het khi {{remove()}}).
+      1. {{LeakyThreadLocalTask}}:
+         - Static {{CountingThreadLocal CONTEXT}} (luu byte array 1MB de mo phong request context lon).
+         - {{Runnable createLeakyTask()}}: tra ve Runnable dat {{CONTEXT.set(new byte[1_000_000])}}; KHONG goi remove.
+         - {{static long leakedBytes()}}: tra ve so byte dang bi giu, doc tu bo dem {{retained}} cua {{CONTEXT}}.
+      2. {{SafeThreadLocalTask}}:
+         - Static {{CountingThreadLocal CONTEXT}}.
+         - {{Runnable createSafeTask()}}: tra ve Runnable dat {{CONTEXT.set(new byte[1_000_000])}} trong try, {{CONTEXT.remove()}} trong finally.
+         - {{static long leakedBytes()}}: tuong tu.
+      3. Test: submit 20 task vao pool 4 thread, doi hoan thanh, kiem tra leakedBytes.
+      Ghi chu: bai tap khong dung reflection vao field private {{threadLocals}} cua {{Thread}} vi tren Java 17+ {{setAccessible(true)}} se nem {{InaccessibleObjectException}} neu khong co {{--add-opens java.base/java.lang=ALL-UNNAMED}}; retained size that tren production do bang heap dump/MAT.`,
+      starter: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+class LeakyThreadLocalTask {
+    static class CountingThreadLocal extends ThreadLocal<byte[]> {
+        final AtomicLong retained = new AtomicLong();
+        @Override public void set(byte[] v) {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.set(v);
+            if (v != null) retained.addAndGet(v.length);
+        }
+        @Override public void remove() {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.remove();
+        }
+    }
+    private static final CountingThreadLocal CONTEXT = new CountingThreadLocal();
+    static Runnable createLeakyTask() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static long leakedBytes() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+class SafeThreadLocalTask {
+    static class CountingThreadLocal extends ThreadLocal<byte[]> {
+        final AtomicLong retained = new AtomicLong();
+        @Override public void set(byte[] v) {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.set(v);
+            if (v != null) retained.addAndGet(v.length);
+        }
+        @Override public void remove() {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.remove();
+        }
+    }
+    private static final CountingThreadLocal CONTEXT = new CountingThreadLocal();
+    static Runnable createSafeTask() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static long leakedBytes() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.concurrent.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) throws Exception {
+        check("LeakyThreadLocalTask: sau 20 task tren pool 4 thread, co leak", () -> {
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 4, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+            for (int i = 0; i < 20; i++) pool.submit(LeakyThreadLocalTask.createLeakyTask());
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+            long leaked = LeakyThreadLocalTask.leakedBytes();
+            pool.shutdown();
+            try { pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+            eq(true, leaked >= 1_000_000L); // it nhat mot pool thread dang giu byte[1MB] chua remove
+            pool.shutdownNow();
+        });
+        check("SafeThreadLocalTask: sau 20 task, khong leak (remove trong finally)", () -> {
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 4, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+            for (int i = 0; i < 20; i++) pool.submit(SafeThreadLocalTask.createSafeTask());
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+            long leaked = SafeThreadLocalTask.leakedBytes();
+            pool.shutdown();
+            try { pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+            eq(true, leaked < 100_000L); // bo dem retained ve 0 vi remove() da chay sau moi task
+            pool.shutdownNow();
+        });
+        check("LeakyThreadLocalTask: submit nua, leak tang them", () -> {
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 0, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
+            for (int i = 0; i < 10; i++) pool.submit(LeakyThreadLocalTask.createLeakyTask());
+            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            long leaked1 = LeakyThreadLocalTask.leakedBytes();
+            for (int i = 0; i < 10; i++) pool.submit(LeakyThreadLocalTask.createLeakyTask());
+            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            long leaked2 = LeakyThreadLocalTask.leakedBytes();
+            eq(true, leaked2 >= leaked1); // khong giam
+            pool.shutdownNow();
+            try { pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+class LeakyThreadLocalTask {
+    static class CountingThreadLocal extends ThreadLocal<byte[]> {
+        final AtomicLong retained = new AtomicLong();
+        @Override public void set(byte[] v) {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.set(v);
+            if (v != null) retained.addAndGet(v.length);
+        }
+        @Override public void remove() {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.remove();
+        }
+    }
+    private static final CountingThreadLocal CONTEXT = new CountingThreadLocal();
+    static Runnable createLeakyTask() {
+        return () -> {
+            CONTEXT.set(new byte[1_000_000]);
+            // KHONG goi remove() - leak!
+        };
+    }
+    static long leakedBytes() {
+        return CONTEXT.retained.get();
+    }
+}
+class SafeThreadLocalTask {
+    static class CountingThreadLocal extends ThreadLocal<byte[]> {
+        final AtomicLong retained = new AtomicLong();
+        @Override public void set(byte[] v) {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.set(v);
+            if (v != null) retained.addAndGet(v.length);
+        }
+        @Override public void remove() {
+            byte[] old = get();
+            if (old != null) retained.addAndGet(-old.length);
+            super.remove();
+        }
+    }
+    private static final CountingThreadLocal CONTEXT = new CountingThreadLocal();
+    static Runnable createSafeTask() {
+        return () -> {
+            CONTEXT.set(new byte[1_000_000]);
+            try {
+                // lam viec gi do
+            } finally {
+                CONTEXT.remove(); // quan trong!
+            }
+        };
+    }
+    static long leakedBytes() {
+        return CONTEXT.retained.get();
+    }
+}`,
+      hints: [
+        'createLeakyTask: chi can CONTEXT.set(new byte[1_000_000]); khong co try/finally/remove.',
+        'createSafeTask: CONTEXT.set(...) trong try, CONTEXT.remove() trong finally.',
+        'leakedBytes: doc bo dem retained cua CountingThreadLocal (CONTEXT.retained.get()). CountingThreadLocal da lo phan dem: set() cong length cua value moi (sau khi tru length value cu tren cung thread neu co), remove() tru length value hien tai.',
+        'Test: ThreadPoolExecutor(4,4,...) submit 20 task. Leaky se co it nhat 4MB leak (4 thread * 1MB). Safe se bang 0 vi remove() da chay.',
+        'Luu y: khong dung reflection vao Thread.threadLocals - tren Java 17+ se nem InaccessibleObjectException khi khong co --add-opens java.base/java.lang=ALL-UNNAMED.'
+      ],
+      explain: `Bai tap mo phong leak ThreadLocal thuc te trong thread pool va kiem chung remove() giai quyet.
+      1. **LeakyThreadLocalTask**: moi task dat byte[1MB] vao ThreadLocal, khong remove. Thread pool 4 thread reuse cho 20 task -> moi thread giu 1 entry 1MB = 4MB leak. leakedBytes() doc bo dem retained (set cong, remove tru, thay value thi tru phan cu truoc).
+      2. **SafeThreadLocalTask**: tuong tu nhung co try/finally/remove(). Sau khi task chay xong, remove() xoa entry va bo dem -> leakedBytes() = 0.
+      3. **Vi sao khong reflection**: tren Java 17+, reflection vao field private threadLocals cua java.lang.Thread nem InaccessibleObjectException neu khong co --add-opens java.base/java.lang=ALL-UNNAMED, nen cach do trong bai tap nay se luon tra ve 0/-1 va khong kiem chung duoc gi. Path Thread -> threadLocals -> ThreadLocalMap -> table[i] -> value la duong MAT dung khi mo heap dump that tren production.
+      4. **Production**: khong nen dung reflection de do leak. Nen: (a) lay heap dump va doc retained size bang MAT, (b) SpotBugs/Error Prone bat ThreadLocal khong remove, (c) code convention bat buoc try/finally/remove.
+      5. **Java 21+**: virtual thread ngan han chet cung task -> ThreadLocal chet cung thread. StructuredTaskScope (preview tu Java 21) dam bao subtask ket thuc truoc khi owner tiep tuc, nhung khong tu xoa ThreadLocal.`
+    }
+  ],
+  check: [
+    {
+      q: 'ThreadLocal leak trong thread pool xay ra vi sao?',
+      options: [
+        'ThreadLocal khong thread-safe',
+        'Thread duoc reuse (chay nhieu task), ThreadLocal khong tu dong xoa giua cac task',
+        'ThreadLocal chi lam viec voi platform thread',
+        'ThreadLocal bi GC thu hoi som qua'
+      ],
+      answer: 1,
+      explain: 'Thread pool tao thread co dinh va reuse cho nhieu task. ThreadLocalMap nam trong thread, khong bi xoa khi task ket thuc. Neu task set gia tri ma khong remove(), gia tri do song mai trong thread -> leak.'
+    },
+    {
+      q: 'Trong heap dump MAT, path to GC roots cua ThreadLocal value leaked la gi?',
+      options: [
+        'Thread -> threadLocals -> ThreadLocalMap -> table -> Entry -> value',
+        'ThreadLocal -> value -> GC root',
+        'ThreadPoolExecutor -> queue -> task -> ThreadLocal -> value',
+        'ClassLoader -> ThreadLocal -> value'
+      ],
+      answer: 0,
+      explain: 'Thread la GC root (thread chay). threadLocals field tro den ThreadLocalMap. Map co table (array Entry). Entry chua key (mot weak reference toi ThreadLocal instance) va value (object leaked, strong reference). Value retained size = object + cac object no giu duy nhat.'
+    },
+    {
+      q: 'Cach nao KHONG phai giai phap chuan cho ThreadLocal leak?',
+      options: [
+        'Luon goi ThreadLocal.remove() trong finally block',
+        'Dat ThreadLocal la static field dung chung (mot instance duy nhat) thay vi tao moi moi request',
+        'Tao ThreadLocal moi moi request (new ThreadLocal<>())',
+        'Don dep sau moi task bang afterExecute/finally'
+      ],
+      answer: 2,
+      explain: 'Tao ThreadLocal moi moi request la cach lam sai: key la weak reference nen neu instance mat strong reference thi entry thanh stale va value bi giu den lan expunge tiep theo hoac thread chet, chua ke viec tao instance lien tuc lam bang map phinh len; neu instance bi giu o static/registry thi leak vinh vien. Giai phap chuan: mot ThreadLocal instance dung chung (thuong static) + remove() trong finally, don dep sau moi task bang afterExecute, hoac virtual thread ngan han. WeakReference cho value khong thay duoc remove().'
+    },
+    {
+      q: 'jcmd GC.class_histogram cho thay lop RequestContext co 50 instance (bang so thread pool). Tren heap dump MAT, retained size moi instance la 40MB. Day chi ro dieu gi?',
+      options: [
+        'RequestContext la singleton',
+        'ThreadLocal leak: moi thread giu mot RequestContext instance lon',
+        'ThreadPoolExecutor tao 50 RequestContext',
+        'GC khong chay dung'
+      ],
+      answer: 1,
+      explain: 'Histogram cho thay 50 instance (cot bytes o day la shallow size, khong phai retained size); retained 40MB tinh tu heap dump/MAT. Ket hop hai so lieu: so instance bang so thread ma retained moi instance lon (40MB) = dau hieu ThreadLocal leak. Moi thread giu mot RequestContext (chua request, session, cart) trong ThreadLocalMap, khong remove -> 50 thread * 40MB = 2GB leak.'
+    }
+  ],
+  related: ['jvm-004', 'jvm-014', 'jvm-020', 'jvm-024', 'jvm-026'],
+  tags: ['memory leak', 'ThreadLocal', 'thread pool', 'ThreadPoolExecutor', 'retained size', 'heap dump', 'MAT', 'remove', 'WeakReference', 'ThreadFactory']
 }
 );
