@@ -7602,4 +7602,193 @@ kinesis.putRecord(req);
 
 > Senior tip: luôn đo {{PutRecord.Success}} và {{PutRecord.ThrottledRecords}} theo partition key. Thiết kế key có cardinality cao (orderId, deviceId + random) khi không cần thứ tự theo entity. Nếu bắt buộc giữ thứ tự theo từng entity thì **không** được random partition key (compound key ngẫu nhiên chỉ giữ thứ tự trong shard, không giữ thứ tự toàn cục): phải chấp nhận entity dồn vào một shard và trần 1 MB/s của shard đó, tách power user/stream riêng, hoặc để consumer tự sắp xếp lại bằng sequence number.`
 }
+,
+{
+  id: 'qz-devops-194', topic: 'devops', level: 'mid',
+  q: 'Dockerfile multi-stage cho Spring Boot: tại sao nên copy jar vào layer riêng thay vì COPY . . ?',
+  options: [
+    'Vì cache layer dependencies để rebuild nhanh hơn',
+    'Vì image nhỏ hơn và bảo mật hơn',
+    'Vì bắt buộc cho Spring Boot 3',
+    'Vì JVM chỉ đọc jar ở layer cuối'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** multi-stage + layered jar giúp image nhỏ, không chứa build tools, và tận dụng cache layer dependencies.
+
+### Vì sao các phương án còn lại sai
+- **Cache layer dependencies**: đúng là lợi ích, nhưng cache layer là cơ chế, không phải lý do chính copy jar riêng; nếu chỉ copy jar mà không layered extract thì cache vẫn kém.
+- **Bắt buộc cho Spring Boot 3**: không bắt buộc, chỉ là best practice.
+- **JVM chỉ đọc jar ở layer cuối**: sai, JVM đọc jar ở bất kỳ layer nào được COPY.
+
+> Senior tip: dùng spring-boot build-image hoặc Dockerfile multi-stage với jdeps để cắt module JDK, giảm image.`
+},
+{
+  id: 'qz-devops-195', topic: 'devops', level: 'senior', multi: true,
+  q: 'Kubernetes liveness vs readiness probe: chọn 2 phát biểu đúng. (Chọn 2)',
+  options: [
+    'Liveness fail -> pod bị restart',
+    'Readiness fail -> pod bị xóa',
+    'Readiness fail -> pod không nhận traffic',
+    'Liveness check DB connection'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** liveness quyết định restart, readiness quyết định routing traffic.
+
+### Vì sao các phương án còn lại sai
+- **Readiness fail -> pod bị xóa**: sai, pod vẫn tồn tại, chỉ bị loại khỏi Service endpoints.
+- **Liveness check DB connection**: nguy hiểm, DB chập chờn sẽ restart pod liên tục.
+
+> Senior tip: readiness có thể check DB, liveness chỉ check HTTP 200 nhẹ. Dùng startupProbe cho app khởi động chậm.`
+},
+{
+  id: 'qz-devops-196', topic: 'devops', level: 'senior',
+  q: 'CPU requests/limits và throttling: pod có requests=500m, limits=1000m, đang dùng 1200m CPU. Điều gì xảy ra?',
+  options: [
+    'Pod bị kill (OOM)',
+    'CPU bị throttle xuống 1000m',
+    'Pod được migrate node',
+    'Không có gì, vượt limit cho phép burst'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** CPU là tài nguyên compressible: vượt limit -> throttle, không kill (khác memory).
+
+### Vì sao các phương án còn lại sai
+- **OOM kill**: chỉ xảy ra khi vượt memory limit, không phải CPU.
+- **Migrate node**: scheduler không tự migrate vì CPU throttle.
+- **Burst cho phép**: CPU không burst vượt limit; CFS quota cap tại limit.
+
+> Senior tip: đặt requests sát usage thực; limits quá thấp gây throttle ngầm. Dùng VPA để tune.`
+},
+{
+  id: 'qz-devops-197', topic: 'devops', level: 'senior',
+  q: 'Rolling update vs blue-green vs canary: khi nào chọn canary?',
+  options: [
+    'Khi cần zero-downtime và rollback tức thì',
+    'Khi muốn test version mới trên subset traffic trước khi full rollout',
+    'Khi DB schema thay đổi backward-incompatible',
+    'Khi chi phí hạ tầng phải tối thiểu'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** canary = rollout dần theo % traffic, quan sát metric, rồi promote hoặc rollback.
+
+### Vì sao các phương án còn lại sai
+- **Zero-downtime + rollback tức thì**: blue-green làm tốt hơn.
+- **DB schema backward-incompatible**: cần expand-contract pattern.
+- **Chi phí tối thiểu**: rolling update rẻ nhất.
+
+> Senior tip: canary cần metric-driven (error rate, latency p99) + automated promotion (Argo Rollouts).`
+},
+{
+  id: 'qz-devops-198', topic: 'devops', level: 'mid',
+  q: 'Helm values: override value khi install. Lệnh nào đúng?',
+  options: [
+    'helm install app chart/ --set image.tag=v2',
+    'helm install app chart/ --values v2',
+    'helm install app chart/ -f values.yaml --dry-run',
+    'helm upgrade app chart/ --reuse-values'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** --set key=val override trực tiếp; -f file.yaml load file.
+
+### Vì sao các phương án còn lại sai
+- **--values v2**: sai cú pháp, phải là -f/--values file.
+- **--dry-run**: chỉ render, không install.
+- **--reuse-values**: dùng cho upgrade giữ values cũ.
+
+> Senior tip: CI nên dùng -f values-prod.yaml + --set image.tag=SHA.`
+},
+{
+  id: 'qz-devops-199', topic: 'devops', level: 'mid',
+  q: 'GitHub Actions cache: cache node_modules theo lockfile. Key nào tốt nhất?',
+  options: [
+    'hashFiles("package-lock.json")',
+    'github.sha',
+    'runner.os',
+    'always()'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** cache key phải phản ánh nội dung dependencies; lockfile hash là chuẩn.
+
+### Vì sao các phương án còn lại sai
+- **github.sha**: thay đổi mỗi commit -> cache miss liên tục.
+- **runner.os**: quá rộng.
+- **always()**: không phải key.
+
+> Senior tip: dùng actions/cache với key runner.os-node-hashFiles và restore-keys fallback.`
+},
+{
+  id: 'qz-devops-200', topic: 'devops', level: 'senior', multi: true,
+  q: 'Prometheus metric types: chọn 2 metric nên dùng counter. (Chọn 2)',
+  options: [
+    'Số request HTTP total',
+    'Nhiệt độ CPU hiện tại',
+    'Số bytes đã gửi',
+    'Số connection đang mở'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** counter chỉ tăng (hoặc reset về 0), dùng cho tổng tích lũy; gauge lên/xuống.
+
+### Vì sao các phương án còn lại sai
+- **Nhiệt độ CPU**: gauge.
+- **Số connection đang mở**: gauge.
+
+> Senior tip: histogram/summary cho latency. Counter cần _total suffix và rate().`
+},
+{
+  id: 'qz-devops-201', topic: 'devops', level: 'lead',
+  q: 'Rolling update maxSurge/maxUnavailable: để đảm bảo không gián đoạn và nhanh, set thế nào?',
+  options: [
+    'maxSurge=25%, maxUnavailable=0',
+    'maxSurge=0, maxUnavailable=25%',
+    'maxSurge=100%, maxUnavailable=100%',
+    'maxSurge=0, maxUnavailable=0'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** maxUnavailable=0 đảm bảo luôn đủ pod serving; maxSurge>0 cho phép tạo pod mới trước khi xóa pod cũ.
+
+### Vì sao các phương án còn lại sai
+- **maxSurge=0, maxUnavailable=25%**: có downtime ngắn.
+- **100%/100%**: rollout quá nhanh.
+- **0/0**: deadlock.
+
+> Senior tip: với PDB minAvailable, kết hợp maxUnavailable=0.`
+},
+{
+  id: 'qz-devops-202', topic: 'devops', level: 'senior',
+  q: 'Kubernetes requests/limits memory: pod vượt memory limit thì sao?',
+  options: [
+    'Throttle CPU',
+    'OOMKilled, pod restart',
+    'Pod bị evict',
+    'Không có gì'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** memory là non-compressible: vượt limit -> OOMKiller kill container -> restart.
+
+### Vì sao các phương án còn lại sai
+- **Throttle CPU**: áp dụng cho CPU.
+- **Evict**: xảy ra khi node pressure.
+- **Không có gì**: sai.
+
+> Senior tip: set memory limit = request cho JVM, dùng -XX:MaxRAMPercentage.`
+},
+{
+  id: 'qz-devops-203', topic: 'devops', level: 'mid',
+  q: 'Docker layered jar Spring Boot: benefit chính của extract layers?',
+  options: [
+    'Giảm kích thước image',
+    'Cache dependencies layer, rebuild nhanh khi code thay đổi',
+    'Bảo mật hơn',
+    'Bắt buộc cho Kubernetes'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** extract layers tách dependencies và application -> cache hit cao.
+
+### Vì sao các phương án còn lại sai
+- **Giảm kích thước**: layering không giảm size đáng kể.
+- **Bảo mật**: không liên quan.
+- **Bắt buộc cho K8s**: không.
+
+> Senior tip: java -Djarmode=layertools -jar app.jar extract tạo 4 layer.`
+}
 );
