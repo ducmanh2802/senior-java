@@ -10130,4 +10130,67 @@ Dùng cho mọi tích hợp với core banking cũ, legacy system. Không cần 
   ],
   tags: ['middleware', 'ESB', 'core banking', 'timeout', 'rate limit', 'reconciliation']
 }
+,
+{
+  id: 'banking-141',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Doi soat cuoi ngay voi NAPAS: thiet ke pipeline xu ly file settlement den muon, trung, lech so tien?',
+  a: `**Tom tat:** Pipeline ingest idempotent theo checksum, parse, match theo key, auto-resolve lech nho, pending queue cho lech lon, bao cao maker-checker.
+
+### Ví dụ đời thực
+He thong nhan file settlement 23:30, co 3 dong trung; pipeline bo qua trung, auto-resolve 5 lech <= 1 VND, 2 lech lon dua queue.
+
+### Trả lời mẫu khi phỏng vấn
+Toi se trinh bay pipeline ingest idempotent, parse, match theo key, classify, auto-resolve tolerance nho, pending queue, bao cao maker-checker.
+
+> Senior tip: Luon luu checksum file va idempotency key; tolerance nen nho va co audit trail.`,
+  follow: ['Ban xu ly file settlement den muon the nao?', 'Ban xu ly lech lam tron ra sao?', 'Ban bao cao reconciliation cho maker-checker nhu the nao?'],
+  tags: ['reconciliation', 'NAPAS', 'settlement', 'pipeline']
+}
+  ,
+{
+  id: 'banking-142',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giao dich pending qua timeout: tra soat tu dong khong ra ket qua, xu ly the nao?',
+  a: `**Tom tat:** State machine PENDING -> QUERYING -> RESOLVED/FAILED; tra soat voi retry/backoff; neu khong ra ket qua thi escalate maker-checker va giu hold tien.
+
+### Ví dụ đời thực
+Giao dich pending 24h, tra soat 5 lan khong ra ket qua -> escalate maker-checker, giu hold tien.
+
+> Senior tip: Luon co SLA cho pending va audit trail day du.`,
+  follow: ['Ban thiet ke state machine cho pending the nao?', 'Ban xu ly hold tien khi pending qua han ra sao?', 'Ban bao cao escalation cho maker-checker nhu the nao?'],
+  tags: ['pending', 'timeout', 'state machine', 'hold']
+}
+  ,
+{
+  id: 'banking-143',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Han muc giao dich theo ngay phai chinh xac khi he thong chay nhieu instance gateway song song. Thiet ke the nao?',
+  a: `**Tom tat:** Dung atomic counter trong Redis voi Lua script hoac DB row lock; idempotency key; fallback khi Redis down; reconciliation dinh ky.
+
+### Ví dụ đời thực
+He thong 3 gateway instance, dung Redis cluster voi Lua script; khi Redis down fallback DB row lock.
+
+> Senior tip: Luon co fallback khi Redis down va reconciliation dinh ky de sua sai.`,
+  follow: ['Ban xu ly khi Redis down the nao?', 'Ban dam bao idempotency cho counter ra sao?', 'Ban reconciliation counter voi ledger nhu the nao?'],
+  tags: ['daily limit', 'concurrency', 'redis', 'atomic']
+}
+  ,
+{
+  id: 'banking-144',
+  topic: 'banking',
+  level: 'senior',
+  q: 'So cai kep: tong No phai bang tong Co theo tung loai tien. Thiet ke job kiem tra invariant the nao?',
+  a: `**Tom tat:** Job chay dinh ky kiem tra SUM(debit) = SUM(credit) theo currency; neu lech thi alert va freeze; dung hash chain de phat hien tampering.
+
+### Ví dụ đời thực
+Job chay 5 phut, phat hien lech 1000 VND o currency VND -> alert, freeze giao dich moi.
+
+> Senior tip: Job nen chay nhanh va co rollback plan.`,
+  follow: ['Ban xu ly khi phat hien lech the nao?', 'Ban thiet ke hash chain ra sao?', 'Ban freeze giao dich moi trong bao lau?'],
+  tags: ['ledger', 'invariant', 'double-entry', 'reconciliation']
+}
 );
