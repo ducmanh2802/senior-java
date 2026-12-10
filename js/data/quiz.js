@@ -7424,9 +7424,9 @@ orders  --(lỗi lần 1)-->  orders-retry-5s   (chờ 5s rồi thử lại)
   topic: 'microservices', level: 'senior',
   q: 'Topic {{orders-dlq}} tích 4.000 message lỗi. Đội đã sửa bug và muốn replay toàn bộ DLQ về topic {{orders}} để consumer xử lý lại. Điều kiện nào là **bắt buộc** để replay an toàn?',
   options: [
-    'Xoá topic {{orders}} trước khi replay để không bị trùng dữ liệu cũ',
-    'Tắt cơ chế idempotent của consumer trong lúc replay để chạy nhanh hơn',
-    'Đổi tên consumer group trước khi replay là đủ an toàn',
+    'Xoá toàn bộ dữ liệu trong topic {{orders}} trước khi replay, đồng thời reset offset consumer group về đầu, để message DLQ không bị trùng với dữ liệu cũ đã lưu',
+    'Tắt kiểm tra idempotent của consumer trong lúc replay để xử lý nhanh hơn, chấp nhận nguy cơ message bị xử lý trùng và trạng thái nghiệp vụ sai',
+    'Đổi tên consumer group trước khi replay là đủ an toàn, vì group mới sẽ không có offset cũ nên tự đọc lại topic từ đầu mà không ảnh hưởng dữ liệu',
     'Consumer chính phải idempotent theo {{eventId}} hoặc khoá nghiệp vụ, và khi replay phải giữ nguyên {{key}} để message vào đúng partition/đúng thứ tự; nếu không sẽ trùng hoặc xử lý sai thứ tự'
   ],
   answer: 3,
@@ -7510,9 +7510,9 @@ DLQ không phải thùng rác. Cần:
   q: 'Consumer RabbitMQ (Spring AMQP) xử lý message "trừ tồn kho" trong DB, sau đó mới gọi {{basicAck}}. Sự cố: consumer bị kill sau khi đã commit DB nhưng **trước** khi kịp ack. RabbitMQ sẽ làm gì và hệ quả là gì?',
   options: [
     'Message chưa được ack vẫn bị coi là "đang xử lý"; khi connection đóng, RabbitMQ giao lại message (redelivered = true) cho consumer khác → tồn kho bị trừ hai lần. Phải chống bằng khoá nghiệp vụ idempotent và chỉ ack sau khi commit DB',
-    'Message bị mất vĩnh viễn vì consumer đã nhận nó',
-    'RabbitMQ tự rollback transaction DB của consumer khi thấy consumer chết',
-    'Message tự động chuyển sang Dead Letter Exchange ngay khi consumer crash'
+    'Message bị mất vĩnh viễn vì consumer đã nhận nó, nên không cần làm gì thêm; RabbitMQ sẽ không giao lại message này cho bất kỳ consumer nào nữa',
+    'RabbitMQ tự rollback transaction DB của consumer khi thấy consumer chết, do broker và database dùng chung một transaction phân tán',
+    'Message tự động chuyển sang Dead Letter Exchange ngay khi consumer crash, mà không cần cấu hình reject/nack hay hết TTL'
   ],
   answer: 0,
   explain: `**Đáp án đúng: message chưa ack sẽ được giao lại, gây xử lý hai lần; phải idempotent.**
@@ -7555,10 +7555,10 @@ Consumer đã **commit DB** (trừ kho xong) rồi mới crash. Lần giao lại
   topic: 'microservices', level: 'lead',
   q: 'Hai consumer cùng nghe một queue RabbitMQ. Message có hai loại: nhanh (~5 ms) và chậm (~800 ms). Cấu hình {{basicQos(prefetchCount=250)}}. Quan sát: một consumer bận liên tục, consumer kia gần như rảnh, và message chậm bị dồn ứ. Nguyên nhân và cách sửa?',
   options: [
-    'Vì prefetch chỉ có tác dụng khi queue chỉ có một consumer duy nhất',
-    'Vì {{basicQos}} phải đặt ở phía publisher, đặt ở consumer là sai nên bị bỏ qua',
+    'Prefetch chỉ có tác dụng khi queue chỉ có một consumer duy nhất; nếu có nhiều consumer thì RabbitMQ bỏ qua cài đặt này và chia message ngẫu nhiên',
+    '{{basicQos}} phải đặt ở phía publisher, đặt ở consumer là sai nên broker sẽ bỏ qua hoàn toàn giá trị prefetch được cấu hình',
     'Prefetch quá lớn: broker đẩy trước tới 250 message chưa ack cho **mỗi** consumer, nên consumer nhanh ôm nhiều message chậm trong buffer nội bộ và xử lý lần lượt, consumer còn lại không còn message để làm. Giảm prefetch (ví dụ 1–20) hoặc tách queue theo loại việc để chia đều',
-    'RabbitMQ luôn chia message round-robin tuyệt đối nên prefetch không ảnh hưởng gì tới cân bằng tải'
+    'RabbitMQ luôn chia message round-robin tuyệt đối giữa mọi consumer, nên prefetch không ảnh hưởng gì tới cách phân bổ tải công việc'
   ],
   answer: 2,
   explain: `**Đáp án đúng: prefetch quá lớn làm mất cân bằng vì broker đẩy trước quá nhiều message cho từng consumer.**
@@ -7671,10 +7671,10 @@ CDC:     Debezium đọc WAL -> Kafka (Connect)
   topic: 'microservices', level: 'lead',
   q: 'Pipeline: Kafka → consumer tính lại số dư ví và ghi vào bảng {{wallets}}. Consumer commit offset sau mỗi message và vẫn có thể nhận lại message khi restart. Cách nào cho "hiệu ứng exactly-once" trên dữ liệu ví?',
   options: [
-    'Bật {{enable.idempotence=true}} cho consumer và đặt {{isolation.level=read_committed}} là đủ',
+    'Bật {{enable.idempotence=true}} cho consumer và đặt {{isolation.level=read_committed}} là đủ để đảm bảo hiệu ứng exactly-once, không cần thay đổi code ứng dụng',
     'Ghi idempotent bằng khoá tự nhiên: {{INSERT ... ON CONFLICT (wallet_id, event_seq) DO NOTHING}} cho bảng ledger, hoặc kiểm tra {{eventId}} trong **cùng transaction** với cập nhật số dư, để xử lý lại cùng một message cho kết quả không đổi',
-    'Dùng {{synchronized}} trong consumer để không bao giờ xử lý song song',
-    'Chia đều message cho nhiều consumer hơn để mỗi message chắc chắn chỉ được xử lý một lần'
+    'Dùng {{synchronized}} quanh khối xử lý JDBC trong consumer để không bao giờ xử lý song song, từ đó đảm bảo mỗi message chỉ xử lý một lần',
+    'Chia đều message cho nhiều consumer hơn để mỗi message chắc chắn chỉ được xử lý một lần, vì mỗi consumer nhận một phân đoạn độc lập'
   ],
   answer: 1,
   explain: `**Đáp án đúng: ghi idempotent theo khoá tự nhiên trong cùng transaction với cập nhật số dư.**
@@ -7728,10 +7728,10 @@ Nếu đầu ra cũng là Kafka (consume → transform → produce), có thể d
   topic: 'spring', level: 'senior',
   q: '@Service có method công khai {{placeOrder()}} gắn {{@Transactional}}. Bên trong {{placeOrder()}} gọi trực tiếp {{this.reserveStock()}}, cũng gắn {{@Transactional}}. Controller gọi {{placeOrder()}}. {{reserveStock()}} ném {{RuntimeException}}. Điều gì xảy ra với transaction?',
   options: [
-    'Chạy trong transaction riêng do Spring proxy tạo, rollback đúng khi {{reserveStock()}} lỗi',
+    'Chạy trong transaction riêng do Spring proxy tạo, rollback đúng khi {{reserveStock()}} lỗi, không ảnh hưởng đến transaction của {{placeOrder()}}',
     'Không chạy trong transaction riêng — gọi {{this.reserveStock()}} bỏ qua proxy, annotation bị bỏ qua; nhưng exception lan truyền ra ngoài nên transaction của {{placeOrder()}} vẫn rollback',
-    'Cả hai method cùng rollback vì chúng nằm trong cùng một bean và proxy',
-    '{{reserveStock()}} rollback riêng, còn {{placeOrder()}} vẫn commit bình thường'
+    'Cả hai method {{placeOrder()}} và {{reserveStock()}} cùng rollback vì chúng nằm trong cùng một bean và được cùng một proxy quản lý',
+    '{{reserveStock()}} rollback riêng theo annotation của nó, còn {{placeOrder()}} vẫn commit bình thường vì hai method độc lập'
   ],
   answer: 1,
   explain: `**Đáp án đúng: gọi this.reserveStock() bypass proxy, nên @Transactional trên nó không có tác dụng.**
@@ -7813,10 +7813,10 @@ public class OrderService {
   topic: 'spring', level: 'senior',
   q: '@Transactional công khai method {{process()}}. Bên trong method có try/catch bắt {{RuntimeException}} và return bình thường (không ném exception tiếp ra ngoài). Gọi process() từ bean khác qua proxy. Transaction sẽ rollback không?',
   options: [
-    'Rollback vì exception đã ném ra trong thân method, dù bị bắt sau đó',
-    'Không compile được vì @Transactional không cho dùng try/catch',
+    'Rollback vì exception đã ném ra trong thân method, dù sau đó bị catch và không ném ra ngoài',
+    'Không compile được vì @Transactional không cho phép sử dụng cấu trúc try/catch bên trong method',
     'Không rollback — proxy không nhìn thấy exception nên transaction commit bình thường',
-    'Rollback chỉ khi catch rồi ném lại exception khác'
+    'Rollback chỉ khi catch rồi ném lại exception khác, nếu return bình thường thì không rollback'
   ],
   answer: 2,
   explain: `**Đáp án đúng: không rollback, transaction commit bình thường.**
@@ -7851,10 +7851,10 @@ Lưu ý trường hợp khác: nếu transaction đã bị đánh dấu **rollba
   topic: 'spring', level: 'mid',
   q: 'Lớp @Service không implement interface, method {{doWork()}} được khai báo {{final}} và gắn {{@Transactional}}. Spring Boot dùng CGLIB proxy (mặc định khi bean không implement interface). Gọi {{doWork()}} từ bean khác. @Transactional có hiệu lực không?',
   options: [
-    'Có, CGLIB intercept được final method vì tạo subclass',
+    'Có, CGLIB intercept được final method vì sinh subclass tại runtime và override được mọi method',
     'Không — CGLIB sinh subclass và override method; method final không thể override nên annotation bị bỏ qua',
-    'Có, Spring tự chuyển sang JDK dynamic proxy khi gặp method final',
-    'Chỉ có hiệu lực nếu đặt {{@EnableAspectJAutoProxy(proxyTargetClass = false)}}'
+    'Có, Spring tự chuyển sang JDK dynamic proxy khi gặp method final để vẫn có thể intercept',
+    'Chỉ có hiệu lực nếu đặt {{@EnableAspectJAutoProxy(proxyTargetClass = false)}}, không thì CGLIB sẽ bỏ qua final method'
   ],
   answer: 1,
   explain: `**Đáp án đúng: không có hiệu lực, vì CGLIB không thể override method final.**
@@ -7889,9 +7889,9 @@ public class OrderService {
   topic: 'spring', level: 'senior',
   q: 'Một phương thức @Bean trong class @Configuration trả về đối tượng gắn {{@Scope("prototype")}}. Một bean @Service kiểu singleton inject đối tượng prototype này vào trường. Gọi method của service hai lần. Đối tượng prototype được tạo bao nhiêu instance?',
   options: [
-    'Hai instance vì mỗi lần gọi method service lại tạo prototype mới',
-    'Hai lần gọi tạo hai instance khác nhau',
-    'Không tạo instance nào vì prototype chỉ tạo khi gọi getBean thủ công',
+    'Hai instance vì mỗi lần gọi method service lại tạo prototype mới, nên hai lần gọi sẽ có đối tượng khác nhau',
+    'Hai lần gọi service tạo hai instance prototype khác nhau, mỗi instance trạng thái riêng biệt',
+    'Không tạo instance nào vì prototype chỉ được tạo khi gọi getBean thủ công, inject vào trường sẽ nhận null',
     'Một instance duy nhất — prototype được tạo một lần khi inject vào singleton và được chia sẻ sau đó (trừ khi dùng ObjectProvider hay scoped proxy)'
   ],
   answer: 3,
@@ -7932,10 +7932,10 @@ Nếu counter lưu trạng thái (ví dụ số lần gọi), trạng thái đó
   topic: 'spring', level: 'senior',
   q: '@Service có method công khai {{doAsync()}} gắn {{@Async}}. Trong cùng class, method {{run()}} gọi {{this.doAsync()}}. Lớp configuration đã gắn {{@EnableAsync}}. Gọi {{run()}} từ bean khác. {{doAsync()}} có chạy trên luồng riêng (không block caller) không?',
   options: [
-    'Chạy trên luồng riêng vì {{@EnableAsync}} đã bật',
+    'Chạy trên luồng riêng vì {{@EnableAsync}} đã bật, nên caller không bị block',
     'Không — gọi {{this.doAsync()}} bypass proxy, chạy đồng bộ trên luồng gọi, caller bị block',
-    'Chạy trên luồng riêng nhưng Spring tự tạo thread pool mặc định cho mọi method',
-    'Không compile được vì @Async bắt buộc phải có interface'
+    'Chạy trên luồng riêng nhưng Spring tự tạo thread pool mặc định cho mọi method có annotation @Async',
+    'Không compile được vì @Async bắt buộc phải có interface và không hoạt động với class thông thường'
   ],
   answer: 1,
   explain: `**Đáp án đúng: không chạy ngang hàng, vì this.doAsync() bỏ qua proxy và chạy đồng bộ.**
@@ -7974,9 +7974,9 @@ public class OrderService {
   q: 'Spring Boot tự động cấu hình DataSource qua {{DataSourceAutoConfiguration}}. Bạn tự định nghĩa @Bean {{DataSource}} trong class @Configuration của ứng dụng. {{DataSourceAutoConfiguration}} có tạo thêm DataSource không?',
   options: [
     'Không — {{@ConditionalOnMissingBean}} làm bỏ qua auto-config khi ứng dụng đã định nghĩa bean cùng loại',
-    'Có, tạo hai DataSource và Spring chọn bean của ứng dụng',
-    'Không vì {{DataSourceAutoConfiguration}} bị vô hiệu hóa mặc định',
-    'Tạo nhưng bị bean của ứng dụng override hoàn toàn, không ảnh hưởng gì'
+    'Có, tạo hai DataSource và Spring chọn bean của ứng dụng để sử dụng, bean auto-config bị bỏ qua',
+    'Không vì {{DataSourceAutoConfiguration}} bị vô hiệu hóa mặc định, chỉ bật khi bạn định nghĩa bean',
+    'Tạo DataSource nhưng bị bean của ứng dụng override hoàn toàn, không ảnh hưởng gì đến hoạt động'
   ],
   answer: 0,
   explain: `**Đáp án đúng: không tạo thêm, vì bean của ứng dụng đã thỏa mãn điều kiện.**
@@ -8097,10 +8097,10 @@ Spring sẽ tự dùng bean này cho @Async (tên bất kỳ, chỉ cần là du
   topic: 'spring', level: 'senior',
   q: '@Transactional(readOnly = true) method dùng Hibernate/JPA load entity, rồi gọi setter thay đổi field của entity. Commit transaction xong, cơ sở dữ liệu có bị cập nhật không?',
   options: [
-    'Có, Hibernate tự dirty-checking và cập nhật dù readOnly',
-    'Có nếu gọi {{entityManager.flush()}} trong method',
+    'Có, Hibernate tự dirty-checking và cập nhật xuống cơ sở dữ liệu dù transaction được đánh dấu readOnly',
+    'Có nếu gọi {{entityManager.flush()}} trong method, flush sẽ ghi thay đổi xuống DB ngay cả trong transaction readOnly',
     'Không — readOnly=true tắt flush tự động, đặt kết nối JDBC chỉ đọc; việc ghi bị từ chối (có thể ném SQLException "Connection is read-only")',
-    'Không compile được vì readOnly không cho gọi setter'
+    'Không compile được vì readOnly=true không cho phép gọi setter trên entity đã load'
   ],
   answer: 2,
   explain: `**Đáp án đúng: cơ sở dữ liệu không bị cập nhật, và attempt ghi có thể bị từ chối.**
@@ -8176,10 +8176,10 @@ public void run() {
 }
 ~~~`,
   options: [
-    `2000, vì synchronized đảm bảo chỉ một thread vào khối critical section tại một thời điểm`,
-    `Ít hơn 2000, vì đọc counter ra khỏi synchronized`,
-    `2000, vì synchronized tạo happens-before nhưng không bảo đảm atomic`,
-    `Không xác định, phụ thuộc vào thứ tự CPU chạy thread`
+    '2000, vì synchronized đảm bảo chỉ một thread vào khối critical section tại một thời điểm',
+    'Ít hơn 2000, vì đọc counter ra khỏi synchronized block nên có thể xảy ra race condition',
+    '2000, vì synchronized tạo happens-before nhưng thao tác đọc-sửa-ghi bên trong không nguyên tử',
+    'Không xác định, kết quả phụ thuộc vào thứ tự CPU lập lịch chạy hai thread'
   ],
   answer: 0,
   explain: `**Đáp án đúng: 2000, vì synchronized đảm bảo chỉ một thread vào khối critical section tại một thời điểm.**
@@ -8201,10 +8201,10 @@ Khối code nằm hoàn toàn bên trong {{synchronized (lock)}}. Mỗi lần m�
   topic: 'concurrency', level: 'mid',
   q: `Một CompletableFuture dùng orTimeout(2, TimeUnit.SECONDS). Sau 2 giây nếu chưa xong, future sẽ ở trạng thái gì và hành vi của join() ra sao?`,
   options: [
-    `Future bị cancel, join() ném CancellationException`,
-    `Future hoàn tất exceptionally với TimeoutException, join() ném CompletionException bọc TimeoutException`,
-    `Future vẫn đang chạy ngầm, join() block vô hạn`,
-    `Future hoàn tất bình thường với giá trị null, join() trả về null`
+    'Future bị cancel hoàn toàn, join() ném CancellationException và task chạy ngầm bị dừng ngay',
+    'Future hoàn tất exceptionally với TimeoutException, join() ném CompletionException bọc TimeoutException',
+    'Future vẫn đang chạy ngầm sau khi hết hạn, join() sẽ block vô hạn cho tới khi task xong',
+    'Future hoàn tất bình thường với giá trị null, join() trả về null mà không ném exception'
   ],
   answer: 1,
   explain: `**Đáp án đúng: Future hoàn tất exceptionally với TimeoutException, join() ném CompletionException bọc TimeoutException.**
