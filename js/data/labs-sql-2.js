@@ -6117,5 +6117,255 @@ SELECT * FROM users WHERE phone = $2 AND email IS DISTINCT FROM $1;
   tags: ['postgresql','query-plan','explain','or-condition','index','bitmapor','union-all','seq-scan','btree'],
 },
 
+  {
+  id: 'lab-sql-088',
+  category: 'sql',
+  title: 'Ép kiểu ngầm phá chỉ mục composite (phone, status): cột phone bigint so với tham số numeric',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống chăm sóc khách hàng **CareHub** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS). Bảng {{customers}} có 5 triệu dòng, chỉ mục composite {{idx_customers_phone_status}} trên {{(phone, status)}} với {{phone}} kiểu {{bigint}} (thiết kế cũ: lưu số điện thoại dạng số) và {{status}} kiểu {{varchar(20)}}. API tra cứu khách hàng theo số điện thoại và trạng thái: {{SELECT * FROM customers WHERE phone = $1 AND status = 'active'}}. Tham số {{phone}} gửi từ hệ thống kế toán cũ dưới dạng {{BigDecimal}} (kiểu {{numeric}}, do số điện thoại bị parse thành số thập phân rồi bind bằng {{setBigDecimal}}). Latency từ 15 ms lên **2,4 giây** trong giờ cao điểm, CPU RDS 92%.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM customers WHERE phone = 84901234567.0 AND status = 'active';
+                                                           QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on customers  (cost=0.00..145234.50 rows=1 width=210) (actual time=12.340..2412.560 rows=1 loops=1)
+   Filter: (((phone)::numeric = 84901234567::numeric) AND ((status)::text = 'active'::text))
+   Rows Removed by Filter: 4999999
+   Buffers: shared hit=125000 read=85000
+ Planning Time: 0.234 ms
+ Execution Time: 2412.678 ms
+-- Bảng 5 triệu dòng. Seq Scan đọc toàn bộ bảng -> 2,4 giây.
+-- Chỉ mục composite idx_customers_phone_status (phone, status) TỒN TẠI nhưng không được dùng.
+-- Vì cột phone (bigint) bị ép ngầm sang numeric, biểu thức (phone)::numeric không khớp chỉ mục B-tree trên phone (bigint).
+-- Cast bigint -> numeric là implicit, chiều ngược numeric -> bigint chỉ là assignment, nên planner chọn ép cột lên numeric.
+-- Toàn bộ chỉ mục composite bị bỏ qua, không chỉ cột phone.`,
+    },
+    {
+      name: 'explain-after.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM customers WHERE phone = 84901234567::bigint AND status = 'active';
+                                                           QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_customers_phone_status on customers  (cost=0.43..8.45 rows=1 width=210) (actual time=0.018..0.021 rows=1 loops=1)
+   Index Cond: ((phone = 84901234567::bigint) AND (status = 'active'::text))
+   Buffers: shared hit=4
+ Planning Time: 0.156 ms
+ Execution Time: 0.027 ms
+-- Sau khi bind/cast tham số về bigint: Index Scan, 0,027 ms (nhanh ~90.000x).
+-- Chỉ mục composite được dùng hoàn toàn, chỉ đọc 4 trang buffer.`,
+    },
+    {
+      name: 'schema-and-index.txt',
+      lang: 'text',
+      content: `carehub=# \d customers
+                                               Table "public.customers"
+      Column  |           Type           | Collation | Nullable | Default
+ ------------+--------------------------+-----------+----------+---------
+  id         | bigint                   |           | not null | generated always as identity
+  phone      | bigint                   |           |          |
+  status     | varchar(20)              |           |          |
+  name       | varchar(100)             |           |          |
+  created_at | timestamp without time zone |           |          |
+ Indexes:
+    "customers_pkey" PRIMARY KEY, btree (id)
+    "idx_customers_phone_status" btree (phone, status)
+-- Chỉ mục composite trên (phone, status). phone là cột đầu tiên, kiểu bigint.
+-- Truy vấn WHERE phone = ? AND status = 'active' có thể dùng chỉ mục này nếu tham số cùng kiểu bigint, không bị ép ngầm sang numeric.`,
+    },
+  ],
+  questions: [
+    'Vì sao chỉ mục composite (phone, status) không được dùng dù câu SQL có điều kiện status = ? và có chỉ mục? Chỉ ra chính xác dòng trong EXPLAIN chứng minh cột phone đã bị ép kiểu.',
+    'Vì sao "ép kiểu ngầm" xảy ra nếu dev không viết cast trong SQL? Giải thích cơ chế ép kiểu bigint → numeric khi tham số là numeric (BigDecimal).',
+    'Sửa thế nào và xác nhận bằng EXPLAIN ANALYZE? Tại sao cast ở vế tham số (::bigint) không phá chỉ mục nhưng cast ở vế cột lại phá?',
+  ],
+  hints: [
+    'PostgreSQL không có toán tử bigint = numeric trực tiếp. Cast bigint -> numeric là implicit, còn numeric -> bigint chỉ là assignment, nên planner chèn cast ngầm lên CỘT: (phone)::numeric = $1. Biểu thức này khác cột phone thuần, nên chỉ mục B-tree trên phone không khớp.',
+    'Khi cột dẫn đầu (phone) của chỉ mục composite bị bọc biểu thức, toàn bộ chỉ mục composite bị bỏ qua — PostgreSQL không thể dùng phần phone của chỉ mục để duyệt, cũng không thể dùng phần status.',
+    'Cast ở vế tham số: phone = $1::bigint hoặc WHERE phone = CAST($1 AS bigint). Chỉ cast một giá trị (hằng số), không biến đổi cột → chỉ mục vẫn dùng được.',
+  ],
+  answer: `**Tóm tắt:** Truy vấn {{WHERE phone = $1 AND status = 'active'}} trên bảng {{customers}} 5 triệu dòng, cột {{phone}} kiểu {{bigint}} nhưng tham số gửi dưới dạng {{BigDecimal}} ({{numeric}}). PostgreSQL **ép kiểu ngầm cột phone** (bigint → numeric) thành biểu thức {{(phone)::numeric = 84901234567::numeric}}, thấy rõ trong dòng {{Filter}} của EXPLAIN. Khi cột bị bọc biểu thức, chỉ mục B-tree trên {{phone}} không khớp → chỉ mục composite {{idx_customers_phone_status}} bị bỏ qua hoàn toàn → **Seq Scan** 5 triệu dòng, 2,4 giây. Sửa: bind tham số đúng kiểu {{bigint}} ({{Long}}/{{setLong}}), hoặc cast ở **vế tham số** {{phone = $1::bigint}}. Cast ở vế tham số chỉ ép giá trị đầu vào, không biến đổi cột → chỉ mục dùng được lại, truy vấn 0,027 ms (nhanh ~90.000x).
+
+### Kiến thức nền: implicit cast và chỉ mục composite
+**Ép kiểu ngầm (implicit cast)** là PostgreSQL tự động chuyển kiểu dữ liệu để so sánh hai giá trị khác kiểu, mà dev không viết rõ trong SQL. Khi cột là {{bigint}} và tham số là {{numeric}}, chỉ có cast {{bigint -> numeric}} là implicit (chiều ngược {{numeric -> bigint}} chỉ là assignment), nên PostgreSQL chọn ép cột về numeric → biểu thức {{(phone)::numeric}}. Chỉ mục B-tree lưu giá trị thô kiểu {{bigint}}, biểu thức {{(phone)::numeric}} là biểu thức khác → chỉ mục không khớp. Lưu ý chiều ngược lại không hề đối xứng: cột {{varchar}} so với tham số số thì PostgreSQL báo lỗi "operator does not exist", chứ không tự ép cột chữ sang số.
+
+Với **chỉ mục composite (phone, status)**, cột {{phone}} là cột dẫn đầu. Khi cột dẫn đầu bị bọc biểu thức (ép kiểu hoặc hàm), PostgreSQL không thể dùng bất kỳ phần nào của chỉ mục composite — không duyệt được theo phone, cũng không lọc được theo status trong chỉ mục. Đây khác với chỉ mục đơn: ngay cả chỉ mục đơn trên phone cũng bị bỏ qua khi cột bị ép kiểu.
+
+Ví dụ đời thường: Sách chỉ mục thư viện có 2 cột: (tên tác giả, tên sách). Bạn tìm "tác giả = A hoặc tác giả có mã số = 123" — nếu mã số tác giả là số và tên tác giả là chữ, bạn không thể tra cuốn chỉ mục theo tên tác giả vì điều kiện đã đổi kiểu. Toàn bộ cuốn chỉ mục bị bỏ qua, bạn phải quyển quyển kiểm tra (Seq Scan).
+
+### Nguyên nhân gốc, từng bước
+1. Hệ thống kế toán cũ gửi số điện thoại dưới dạng {{BigDecimal}} (ví dụ 84901234567.0) qua JDBC bằng {{setBigDecimal}}.
+2. Hibernate/JDBC bind tham số kiểu {{numeric}} vào câu {{WHERE phone = $1 AND status = 'active'}}.
+3. PostgreSQL không có toán tử {{bigint = numeric}} trực tiếp; cast {{bigint -> numeric}} là implicit còn chiều ngược chỉ là assignment, nên planner áp dụng **ép kiểu ngầm**: chuyển cột {{phone}} (bigint) sang {{numeric}} → biểu thức {{(phone)::numeric = $1}}.
+4. Biểu thức {{(phone)::numeric}} khác cột {{phone}} thuần → chỉ mục B-tree trên {{phone}} không khớp.
+5. Vì {{phone}} là cột dẫn đầu của chỉ mục composite {{idx_customers_phone_status}}, toàn bộ chỉ mục bị bỏ qua. PostgreSQL chọn **Seq Scan** đọc 5 triệu dòng.
+6. Lọc 4.999.999 dòng, Execution Time 2,412 ms, buffers 85.000 trang đọc từ đĩa.
+
+### Dẫn chứng
+- Artifact 1 (trước sửa): EXPLAIN cho **Seq Scan on customers**, dòng {{Filter: (((phone)::numeric = 84901234567::numeric) AND ((status)::text = 'active'::text))}}, {{Rows Removed by Filter: 4999999}}, {{Execution Time: 2412.678 ms}}. Chỉ mục {{idx_customers_phone_status}} tồn tại nhưng không xuất hiện trong plan.
+- Artifact 2 (sau sửa): bind/cast tham số về bigint → **Index Scan using idx_customers_phone_status**, {{Execution Time: 0.027 ms}}, chỉ 4 buffer hit.
+- Artifact 3: schema chỉ mục {{idx_customers_phone_status}} btree (phone, status), cột phone kiểu {{bigint}}.
+
+### Cách sửa
+1. **Bind tham số đúng kiểu bigint/Long** (khuyên dùng): Entity field phone kiểu {{Long}} (hoặc JDBC {{setLong}}), thay cho {{BigDecimal}}. Hai vế cùng kiểu bigint → không còn ép kiểu ngầm → chỉ mục dùng được ngay.
+2. **Nếu không sửa được entity**: cast ở vế tham số:
+   ~~~sql
+   SELECT * FROM customers WHERE phone = $1::bigint AND status = 'active';
+   ~~~
+   hoặc {{WHERE phone = CAST($1 AS bigint)}}. Cast chỉ ép giá trị tham số (một hằng số), không biến đổi cột → chỉ mục B-tree vẫn khớp.
+3. **Không ép kiểu ở vế cột**: không viết {{WHERE phone::numeric = $1}} hay {{WHERE CAST(phone AS numeric) = $1}} — điều này vẫn phá chỉ mục.
+4. **Kiểm tra lại**: EXPLAIN (ANALYZE, BUFFERS) trước/sau, so sánh Execution Time, Buffers, Rows Removed. Kích hoạt {{auto_explain}} hoặc {{pg_stat_statements}} để phát hiện sớm các câu có implicit cast.
+
+### Lỗi hay gặp
+- Giả sử "có chỉ mục composite là đủ" — chỉ mục không được dùng nếu cột dẫn đầu bị ép kiểu/hàm.
+- Cast ở vế cột (phone::numeric) để "vá" lỗi — vẫn phá chỉ mục vì biến đổi cột.
+- Quên kiểm tra kiểu tham số từ hệ thống kế toán cũ (BigDecimal/numeric) vs kiểu cột (bigint).
+- Dùng literal numeric có phần thập phân trong SQL thay vì tham số bind đúng kiểu: {{WHERE phone = 84901234567.0}} cũng gây implicit cast tương tự (literal nguyên thuần {{84901234567}} vừa trong bigint thì không).
+
+### Trả lời mẫu khi phỏng vấn
+"Truy vấn WHERE phone = $1 AND status = 'active' trên bảng customers 5 triệu dòng, cột phone bigint, chỉ mục composite (phone, status) không được dùng vì tham số phone gửi dưới dạng BigDecimal (numeric). PostgreSQL ép kiểu ngầm cột phone (bigint → numeric), biểu thức (phone)::numeric không khớp chỉ mục B-tree, toàn bộ chỉ mục composite bị bỏ qua → Seq Scan 2,4 giây. Dẫn chứng: EXPLAIN có dòng Filter ((phone)::numeric = ...). Sửa: bind tham số đúng kiểu Long/bigint, hoặc cast ở vế tham số phone = $1::bigint (không bao giờ cast ở vế cột). Sau sửa: Index Scan 0,027 ms. Với chỉ mục composite, cột dẫn đầu bị ép kiểu nghĩa là toàn bộ chỉ mục bị bỏ qua, không chỉ cột đó."
+
+### Phòng ngừa
+- Chuẩn hóa kiểu dữ liệu ở ranh giới app–DB: tham số phải cùng kiểu với cột đang truy vấn (ở đây {{bigint}}/Long thay cho numeric); dài hạn thì migrate cột phone sang {{varchar}} + field {{String}}.
+- Bật {{log_min_duration_statement}} và xem pg_stat_statements để bắt các câu có sequential scan trên bảng lớn.
+- Thêm {{auto_explain}} trong môi trường staging để log plan khi execution time vượt ngưỡng.
+- Code review SQL mới: phải kèm EXPLAIN (ANALYZE, BUFFERS) trên staging với dữ liệu tỉ lệ production; kiểm tra cột dẫn đầu của chỉ mục composite không bị cast/hàm.
+- Monitoring: alert khi có câu query trên bảng > 1 triệu dòng có Seq Scan (Rows Removed by Filter cao).
+
+> Senior tip: **Chỉ mục composite bị "mất cả" khi cột dẫn đầu bị ép kiểu.** Nhiều dev nghĩ chỉ mất phần tìm kiếm theo phone, còn status vẫn lọc được trong chỉ mục — sai. PostgreSQL không thể tách chỉ mục composite khi cột dẫn đầu không sargable. Luôn kiểm tra kiểu tham số, không chỉ tên cột. Và với số điện thoại: **đừng bao giờ lưu/truy vấn số điện thoại như số** — có mã quốc gia, có số dẫn đầu 0, có dấu cách/gạch ngang. Giữ dạng chuỗi từ đầu đến cuối, và khi đó nhớ bind tham số dạng chuỗi cho khớp kiểu cột.`,
+  rubric: [
+    'Nhận đúng nguyên nhân: tham số numeric khiến PostgreSQL ép kiểu ngầm cột phone (bigint → numeric), biểu thức (phone)::numeric không khớp chỉ mục B-tree',
+    'Dẫn chứng đúng: dòng Filter trong EXPLAIN có (phone)::numeric, Seq Scan 5 triệu dòng, chỉ mục composite tồn tại nhưng không dùng, Execution Time 2,4 giây',
+    'Giải thích đúng tại sao chỉ mục composite (phone, status) toàn bộ bị bỏ qua (cột dẫn đầu phone không sargable), không chỉ cột phone',
+    'Đề xuất sửa đúng: bind tham số đúng kiểu bigint/Long, hoặc cast ở vế tham số ($1::bigint); không bao giờ cast ở vế cột',
+    'Có phòng ngừa: chuẩn hóa kiểu app-DB, auto_explain, pg_stat_statements, code review kèm EXPLAIN, alert Seq Scan bảng lớn',
+  ],
+  tags: ['postgresql','index','implicit-cast','composite-index','bigint','numeric','sargable','explain-analyze'],
+},
+
+  {
+  id: 'lab-sql-089',
+  category: 'sql',
+  title: 'Deadlock giữa SELECT ... FOR UPDATE trên ví và INSERT giao dịch (FK check lấy FOR KEY SHARE)',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống thanh toán **PaySwift** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS). Bảng {{wallet}} (id, balance) và bảng {{transaction}} (id, wallet_id, amount, type) với khóa ngoại {{transaction.wallet_id}} tham chiếu {{wallet(id)}}. Code xử lý số dư dùng khóa bi quan: đọc ví bằng {{SELECT ... FOR UPDATE}} rồi mới UPDATE số dư. Hai luồng xử lý đồng thời trên hai ví khác nhau: (1) luồng thanh toán: khóa ví 101 bằng FOR UPDATE, UPDATE ví 101 trừ tiền rồi INSERT giao dịch cho ví 202; (2) luồng hoàn tiền: khóa ví 202 bằng FOR UPDATE, UPDATE ví 202 rồi INSERT giao dịch cho ví 101. Khoảng 0,3% giao dịch bị lỗi {{CannotAcquireLockException: deadlock detected}} (SQLSTATE 40P01), CPU RDS 12%, HikariCP không cạn pool.`,
+  artifacts: [
+    {
+      name: 'postgresql-deadlock.log',
+      lang: 'text',
+      content: `2026-05-15 14:30:02.117 +07 [21014] ERROR: deadlock detected
+2026-05-15 14:30:02.117 +07 [21014] DETAIL: Process 21014 waits for ShareLock on transaction 7715002; blocked by process 21031.
+2026-05-15 14:30:02.117 +07 [21014] DETAIL: Process 21031 waits for ShareLock on transaction 7715001; blocked by process 21014.
+2026-05-15 14:30:02.117 +07 [21014] HINT: See server log for wait events.
+2026-05-15 14:30:02.117 +07 [21014] CONTEXT: while locking tuple (0,12) in relation "wallet"
+2026-05-15 14:30:02.117 +07 [21014] STATEMENT: INSERT INTO transaction (id, wallet_id, amount, type) VALUES (90001, 202, 500000, 'PAYMENT')
+-- deadlock_timeout = 1s. "ShareLock on transaction" ở đây là backend đang chờ transaction kia kết thúc để lấy khóa HÀNG, không phải khóa bảng.
+-- Process 21014 (T1 thanh toán, xid 7715001) đã SELECT ví 101 FOR UPDATE (giữ khóa hàng FOR UPDATE trên wallet 101) và UPDATE balance, đang INSERT transaction cho ví 202: FK check cần FOR KEY SHARE trên hàng wallet 202, xung đột với FOR UPDATE của T2 -> chờ Process 21031 (xid 7715002).
+-- Process 21031 (T2 hoàn tiền, xid 7715002) đã SELECT ví 202 FOR UPDATE và UPDATE balance, đang INSERT transaction cho ví 101: FK check cần FOR KEY SHARE trên hàng wallet 101, xung đột với FOR UPDATE của T1 -> chờ Process 21014.
+-- Chu kỳ: 21014 giữ FOR UPDATE trên wallet 101 chờ wallet 202; 21031 giữ FOR UPDATE trên wallet 202 chờ wallet 101.`,
+    },
+    {
+      name: 'pg-locks.txt',
+      lang: 'text',
+      content: `-- 2026-05-15 14:30:01.500 +07 (chụp 617 ms trước khi detector báo deadlock)
+payswift=# SELECT pid, locktype, mode, granted, relation::regclass AS relation, transactionid, left(query,60) AS query
+FROM pg_locks JOIN pg_stat_activity USING (pid)
+WHERE pid IN (21014, 21031)
+ORDER BY pid, locktype, granted;
+   pid  | locktype    |       mode       | granted |    relation    | transactionid | query
+--------+-------------+------------------+---------+----------------+---------------+------------------------------------------------------------
+  21014 | relation    | RowExclusiveLock | t       | wallet         |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (90001, 202, ...)
+  21014 | relation    | RowShareLock     | t       | wallet         |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (90001, 202, ...)
+  21014 | relation    | RowExclusiveLock | t       | transaction    |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (90001, 202, ...)
+  21014 | transaction | ShareLock        | f       |                |      7715002  | INSERT INTO transaction (id, wallet_id, ...) VALUES (90001, 202, ...)
+  21031 | relation    | RowExclusiveLock | t       | wallet         |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (91001, 101, ...)
+  21031 | relation    | RowShareLock     | t       | wallet         |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (91001, 101, ...)
+  21031 | relation    | RowExclusiveLock | t       | transaction    |               | INSERT INTO transaction (id, wallet_id, ...) VALUES (91001, 101, ...)
+  21031 | transaction | ShareLock        | f       |                |      7715001  | INSERT INTO transaction (id, wallet_id, ...) VALUES (91001, 101, ...)
+-- Khóa cấp BẢNG đều granted=t và tương thích nhau (RowExclusiveLock của UPDATE/INSERT không xung đột RowShareLock của FK check) -> không phải nguyên nhân.
+-- Hàng chờ thật sự là locktype=transaction, granted=f: mỗi bên chờ transaction kia (xid của bên giữ khóa) kết thúc, vì khóa HÀNG không nằm trong pg_locks mà ghi trong tuple.
+-- Hàng wallet 101 đang giữ FOR UPDATE bởi T1 (21014, xid 7715001); FK check của T2 cần FOR KEY SHARE trên hàng đó -> xung đột -> T2 chờ xid 7715001.
+-- Hàng wallet 202 đang giữ FOR UPDATE bởi T2 (21031, xid 7715002); FK check của T1 cần FOR KEY SHARE trên hàng đó -> xung đột -> T1 chờ xid 7715002.
+-- Cả hai giữ FOR UPDATE hàng của mình và chờ FOR KEY SHARE hàng của nhau -> deadlock chéo 101 <-> 202.`,
+    },
+    {
+      name: 'app-payment.log',
+      lang: 'text',
+      content: `2026-05-15 14:30:02.119 WARN  [http-nio-8080-exec-42] c.p.payment.PaymentService : Payment fail tx=PAY-88213 wallet=101
+org.springframework.dao.CannotAcquireLockException: could not execute statement [ERROR: deadlock detected]
+  SQLState: 40P01
+  at c.p.payment.PaymentService.processPayment(PaymentService.java:84)
+-- T1 (PaymentService.java:84, luồng thanh toán): SELECT wallet 101 FOR UPDATE; UPDATE wallet SET balance = balance - 500000 WHERE id = 101; rồi INSERT transaction cho ví 202 (FK check chờ FOR KEY SHARE trên wallet 202).
+-- Transaction bị abort do deadlock, tiền chưa bị trừ (rollback toàn bộ transaction).
+-- Không có retry trên deadlock → giao dịch thất bại, khách hàng phải thử lại thủ công.`,
+    },
+  ],
+  questions: [
+    'Dựng wait-for cycle từ hai artifact (log deadlock + pg_locks): process 21014 và 21031 giữ/chờ lock gì, tại sao tạo thành chu kỳ chéo 101 ↔ 202.',
+    'Vì sao INSERT giao dịch lại cần khóa trên hàng cha ở bảng wallet? Giải thích cơ chế kiểm tra khóa ngoại (FK check) lấy FOR KEY SHARE trên hàng cha, nó xung đột với khóa nào và KHÔNG xung đột với khóa nào.',
+    'Sửa thế nào để loại bỏ deadlock (thứ tự khóa cố định) và xử lý transaction bị abort (retry/an toàn)?',
+  ],
+  hints: [
+    'Khi INSERT hàng vào bảng transaction có FK wallet_id tham chiếu wallet(id), PostgreSQL chạy kiểm tra nội bộ kiểu SELECT ... FROM wallet WHERE id = $1 FOR KEY SHARE để đảm bảo hàng cha tồn tại và khóa của nó không bị đổi trong lúc con đang được chèn. FOR KEY SHARE (khóa hàng) chỉ xung đột với FOR UPDATE (DELETE, UPDATE đổi khóa/unique, SELECT ... FOR UPDATE); nó tương thích với FOR NO KEY UPDATE — khóa hàng mà một UPDATE balance thông thường (không đổi khóa) lấy — và với chính FOR KEY SHARE.',
+    'T1 (21014): SELECT ví 101 FOR UPDATE → giữ khóa hàng FOR UPDATE trên wallet 101. INSERT transaction wallet_id=202 → FK check cần FOR KEY SHARE trên wallet 202 → chờ vì T2 giữ FOR UPDATE trên wallet 202. T2 (21031): SELECT ví 202 FOR UPDATE → giữ FOR UPDATE trên wallet 202. INSERT transaction wallet_id=101 → FK check cần FOR KEY SHARE trên wallet 101 → chờ vì T1 giữ FOR UPDATE trên wallet 101. Cả hai giữ FOR UPDATE và chờ FOR KEY SHARE → deadlock chéo. Chú ý: nếu chỉ UPDATE balance thuần (FOR NO KEY UPDATE) chứ không khóa trước bằng FOR UPDATE thì không có chu kỳ này.',
+    'Sửa gốc: hạ khóa đọc xuống SELECT ... FOR NO KEY UPDATE (hoặc bỏ bước khóa đọc, chỉ UPDATE balance) vì balance là cột thường không phải khóa — FOR NO KEY UPDATE tương thích với FOR KEY SHARE của FK check. Nếu bắt buộc FOR UPDATE (đổi khóa/xóa), luôn khóa cả hai ví theo thứ tự id cố định trước mọi INSERT. Bắt lỗi 40P01 và retry toàn transaction với backoff + jitter.',
+  ],
+  answer: `**Tóm tắt:** Hai transaction trên hai ví 101 và 202 khóa đọc ví của mình bằng {{SELECT ... FOR UPDATE}}, UPDATE số dư rồi INSERT giao dịch cho ví còn lại: T1 (thanh toán) khóa ví 101 rồi INSERT giao dịch cho ví 202; T2 (hoàn tiền) khóa ví 202 rồi INSERT giao dịch cho ví 101. Khi INSERT giao dịch, PostgreSQL kiểm tra khóa ngoại bằng khóa hàng **FOR KEY SHARE** trên hàng ví đích, xung đột với **FOR UPDATE** mà bước khóa đọc đã giữ. T1 giữ FOR UPDATE trên ví 101 và chờ FOR KEY SHARE trên ví 202; T2 giữ FOR UPDATE trên ví 202 và chờ FOR KEY SHARE trên ví 101 → tạo **wait-for cycle chéo**. PostgreSQL phát hiện sau {{deadlock_timeout}} (1 giây), abort một bên với {{SQLSTATE 40P01}}. Sửa gốc: hạ khóa đọc xuống **FOR NO KEY UPDATE** (tương thích với FOR KEY SHARE của FK check) vì balance không phải cột khóa; nếu bắt buộc FOR UPDATE thì **khóa cả hai ví theo thứ tự id cố định trước mọi INSERT**; bắt lỗi 40P01 và retry toàn transaction.
+
+### Kiến thức nền: phân biệt khóa bảng và khóa hàng, FK lấy FOR KEY SHARE
+PostgreSQL có hai tầng khóa khác nhau, hay bị nhầm: **khóa cấp bảng** (RowExclusiveLock, RowShareLock, ShareLock...) hiện trong {{pg_locks}} theo từng bảng, và **khóa cấp hàng** (FOR KEY SHARE, FOR NO KEY UPDATE, FOR UPDATE...) ghi trực tiếp trong tuple nên không hiện như khóa bảng trong {{pg_locks}} — khi chờ khóa hàng, backend chờ transaction đang giữ khóa kết thúc, nên deadlock log ghi "waits for ShareLock on transaction ...". Hai tầng này xung đột theo hai ma trận khác nhau: khóa bảng RowExclusiveLock (của INSERT/UPDATE trên bảng) tương thích với RowShareLock, trong khi khóa hàng FOR KEY SHARE (của FK check) chỉ xung đột với FOR UPDATE.
+Khi INSERT hàng vào bảng con có khóa ngoại tham chiếu bảng cha, PostgreSQL cần đảm bảo hàng cha tồn tại và khóa của nó không bị đổi trong khi hàng con đang được chèn. Nó chạy kiểm tra nội bộ tương đương {{SELECT 1 FROM wallet WHERE id = $1 FOR KEY SHARE}} nên lấy **FOR KEY SHARE** trên hàng cha. FOR KEY SHARE xung đột **chỉ** với FOR UPDATE (DELETE, UPDATE đổi cột khóa/unique, SELECT ... FOR UPDATE); nó **tương thích** với FOR NO KEY UPDATE — khóa hàng mà một UPDATE thông thường không đổi khóa (như trừ balance) lấy — và với FOR KEY SHARE của transaction khác. Vì vậy chỉ UPDATE balance thuần + INSERT con thì không tạo chu kỳ này; deadlock chỉ xuất hiện khi có thêm bước khóa bằng FOR UPDATE (hoặc DELETE/đổi khóa) trên hàng cha.
+
+Ví dụ đời thường: T1 muốn trừ tiền ví A rồi thêm giao dịch cộng tiền ví B (giữ khóa FOR UPDATE trên A, cần FOR KEY SHARE trên B qua FK). T2 muốn trừ tiền ví B rồi thêm giao dịch cộng tiền ví A (giữ FOR UPDATE trên B, cần FOR KEY SHARE trên A qua FK). Nếu cả hai chạy song song → T1 chờ T2, T2 chờ T1 → khóa chết.
+
+### Nguyên nhân gốc, từng bước
+1. Lúc 14:30:01.500, T1 (PaymentService) khóa đọc ví của mình: {{SELECT ... FROM wallet WHERE id = 101 FOR UPDATE}} rồi {{UPDATE wallet SET balance = balance - 500000 WHERE id = 101}} → giữ khóa hàng **FOR UPDATE** trên hàng wallet id=101 (bản thân câu UPDATE balance không đổi khóa chỉ lấy FOR NO KEY UPDATE, tương thích FK check — chính bước khóa đọc FOR UPDATE mới là phía xung đột).
+2. T2 (RefundService) làm tương tự với ví 202: {{SELECT ... FOR UPDATE}} rồi {{UPDATE wallet SET balance = balance - 300000 WHERE id = 202}} → giữ **FOR UPDATE** trên hàng wallet id=202.
+3. T1 thực hiện {{INSERT INTO transaction (wallet_id=202, ...)}} → FK check cần **FOR KEY SHARE** trên hàng wallet 202 → xung đột FOR UPDATE của T2 → chờ.
+4. T2 thực hiện {{INSERT INTO transaction (wallet_id=101, ...)}} → FK check cần **FOR KEY SHARE** trên hàng wallet 101 → xung đột FOR UPDATE của T1 → chờ.
+5. Chu kỳ: T1 giữ 101 chờ 202, T2 giữ 202 chờ 101 → deadlock detector phát hiện sau 1 giây, abort một bên.
+
+### Dẫn chứng
+- Artifact 1 (log server): {{ERROR: deadlock detected}} với DETAIL hai chiều: Process 21014 waits for ShareLock on transaction 7715002 (xid của T2, 21031); Process 21031 waits for ShareLock on transaction 7715001 (xid của T1, 21014). "ShareLock on transaction" là cách PostgreSQL ghi việc chờ một khóa hàng do transaction kia giữ. CONTEXT của victim là "while locking tuple in relation wallet", STATEMENT là câu INSERT đang chạy FK check.
+- Artifact 2 (pg_locks): mọi khóa cấp bảng của cả hai pid đều granted=t (RowExclusiveLock trên wallet/transaction, RowShareLock trên wallet) và tương thích nhau — khóa bảng không phải nguyên nhân. Hàng chờ granted=f là locktype=transaction: 21014 chờ xid 7715002, 21031 chờ xid 7715001, khớp chu kỳ FOR UPDATE ↔ FOR KEY SHARE chéo 101 ↔ 202. Khóa hàng FOR UPDATE/FOR KEY SHARE tự thân không hiện trong pg_locks.
+- Artifact 3 (log ứng dụng): {{CannotAcquireLockException}} tại {{PaymentService.java:84}}, SQLState 40P01, transaction bị abort (rollback, tiền chưa trừ).
+
+### Cách sửa
+1. **Hạ khóa đọc xuống FOR NO KEY UPDATE** (sửa gốc cho ca này): balance là cột thường, không đổi khóa, nên chỉ cần loại khóa yếu hơn — dùng {{SELECT ... FROM wallet WHERE id = ? FOR NO KEY UPDATE}} khi cần kiểm tra số dư trước khi trừ, hoặc bỏ bước khóa đọc và chỉ {{UPDATE ... SET balance = balance - ?}} (PostgreSQL tự lấy FOR NO KEY UPDATE). FOR NO KEY UPDATE vẫn tuần tự hóa các lần trừ tiền trên cùng một ví nhưng tương thích với FOR KEY SHARE của FK check → chu kỳ biến mất.
+2. **Nếu bắt buộc FOR UPDATE** (sẽ DELETE hoặc đổi cột khóa/unique): luôn khóa cả hai ví theo thứ tự id tăng dần (ví nhỏ trước, ví lớn sau) **trước mọi câu INSERT giao dịch**, trong mọi luồng code. Ví dụ: nếu tác động ví 101 và 202, luôn khóa 101 trước rồi 202. Transaction đến sau sẽ chờ ngay ở ví 101 thay vì giữ 202 rồi tạo chu kỳ.
+3. **Khóa đủ cả hai ví trước khi INSERT**: dùng {{SELECT * FROM wallet WHERE id IN (101, 202) ORDER BY id FOR UPDATE;}} để lấy FOR UPDATE trên cả hai hàng theo thứ tự id, rồi mới UPDATE và INSERT. Đừng chỉ sắp xếp thứ tự UPDATE/INSERT trong từng ví riêng lẻ — với FOR UPDATE, thứ tự khóa giữa **hai** ví mới quyết định có chu kỳ hay không.
+4. **Bắt lỗi 40P01 và retry toàn transaction**: Khi deadlock xảy ra, PostgreSQL abort transaction victim. Ứng dụng phải bắt lỗi 40P01, rollback, và retry toàn transaction (không chỉ retry câu INSERT) với backoff + jitter, giới hạn 3–5 lần.
+5. **Giữ transaction ngắn**: Không giữ transaction qua I/O hoặc gọi dịch vụ ngoài. Chỉ bao hàm các thao tác DB thật sự cần nguyên tử.
+
+### Lỗi hay gặp
+- Nhầm khóa bảng với khóa hàng: thấy {{RowExclusiveLock}} granted=t trên wallet trong pg_locks rồi kết luận "UPDATE xung đột FK" — sai cả tầng lẫn ma trận xung đột; FK check lấy khóa hàng FOR KEY SHARE, chỉ xung đột FOR UPDATE, còn UPDATE balance thuần lấy FOR NO KEY UPDATE nên tương thích.
+- Chỉ sửa thứ tự UPDATE/INSERT mà giữ {{SELECT ... FOR UPDATE}} ngược chiều giữa hai ví: FOR UPDATE vẫn xung đột FOR KEY SHARE của bên kia → vẫn deadlock. Phải hạ xuống FOR NO KEY UPDATE hoặc khóa cả hai ví theo thứ tự id trước mọi INSERT.
+- Tăng {{deadlock_timeout}}: chỉ làm request chờ lâu hơn rồi vẫn deadlock, không loại bỏ chu kỳ.
+- Tăng pool HikariCP: không phải cạn pool, deadlock là lỗi chéo khóa chứ không phải thiếu connection.
+- Retry chỉ câu UPDATE sau khi deadlock: transaction đã bị abort, không thể retry câu lẻ, phải retry toàn transaction.
+- Quên idempotency: retry toàn transaction có thể gây giao dịch trùng nếu chưa ghi nhận idempotency key.
+
+### Trả lời mẫu khi phỏng vấn
+"Hai transaction thanh toán và hoàn tiền trên ví 101 và 202 chạy song song, mỗi bên khóa đọc ví của mình bằng SELECT ... FOR UPDATE rồi UPDATE số dư, sau đó INSERT giao dịch cho ví còn lại. Khi INSERT, PostgreSQL kiểm tra khóa ngoại bằng FOR KEY SHARE trên hàng ví đích, mà FOR KEY SHARE chỉ xung đột với FOR UPDATE. Bên thanh toán giữ FOR UPDATE trên ví 101 chờ FOR KEY SHARE trên ví 202, bên hoàn tiền giữ FOR UPDATE trên ví 202 chờ FOR KEY SHARE trên ví 101 → deadlock chéo, PostgreSQL abort một bên với 40P01. Tôi sửa gốc bằng cách hạ khóa đọc xuống FOR NO KEY UPDATE vì balance không phải cột khóa, nên nó tương thích với FOR KEY SHARE của FK check; nếu buộc phải FOR UPDATE thì khóa cả hai ví theo thứ tự id trước mọi INSERT. Đồng thời bắt 40P01 retry toàn transaction với backoff. Tăng deadlock_timeout hoặc pool không giải quyết vì đây là chu kỳ khóa hàng chứ không phải thiếu tài nguyên, và các khóa bảng RowExclusiveLock trong pg_locks đều granted, tương thích nhau."
+
+### Phòng ngừa
+- Quy tắc vàng: **mọi transaction cập nhật nhiều hàng phải khóa theo thứ tự PK tăng dần** — viết helper dùng chung để khóa theo thứ tự đó, và cấm khóa bằng FOR UPDATE khi không đổi khóa/xóa (dùng FOR NO KEY UPDATE thay thế).
+- Ghi log deadlock với {{log_lock_waits = on}}, cảnh báo khi {{pg_stat_database.deadlocks}} tăng theo giờ.
+- Unit test đồng bộ: mô phỏng 2 luồng thanh toán cùng hai ví, khẳng định không deadlock sau khi áp dụng thứ tự khóa.
+- Ghi ledger append-only với idempotency key để retry an toàn sau deadlock.
+- Monitoring: alert deadlock count > ngưỡng, lock wait time > 200 ms, tỉ lệ retry 40P01.
+
+> Senior tip: **Deadlock với khóa ngoại là "bẫy ngầm" vì INSERT dường như không khóa bảng cha.** Nhiều dev chỉ nhìn thấy bước khóa ví của mình, quên rằng INSERT transaction qua FK cũng lấy FOR KEY SHARE trên hàng cha — và FOR KEY SHARE đó xung đột đúng với FOR UPDATE. Phân biệt hai tầng khóa là chìa khóa đọc artifact: khóa bảng (RowExclusiveLock...) hiện trong pg_locks và tương thích lẫn nhau, còn khóa hàng (FOR UPDATE / FOR KEY SHARE) chỉ lộ qua dòng chờ transaction trong deadlock log. Luôn quét toàn bộ transaction (cả khóa đọc lẫn INSERT) để tìm mọi hàng bị khóa, ưu tiên FOR NO KEY UPDATE cho cột thường, rồi sắp xếp theo id trước khi dùng FOR UPDATE. Và nhớ: deadlock không phải bug của PostgreSQL — đó là cơ chế bảo vệ dữ liệu. Mục tiêu là làm deadlock **rẻ và tự hồi phục**: thứ tự khóa cố định để không có chu kỳ, retry với backoff để lần sau thắng.`,
+  rubric: [
+    'Dựng đúng wait-for cycle chéo: T1 giữ wallet 101 chờ wallet 202 (từ FK check của INSERT), T2 giữ wallet 202 chờ wallet 101 (từ FK check của INSERT)',
+    'Giải thích đúng INSERT giao dịch cần FOR KEY SHARE trên hàng wallet cha qua FK check, FOR KEY SHARE chỉ xung đột với FOR UPDATE và tương thích với FOR NO KEY UPDATE của UPDATE balance thuần; phân biệt được khóa bảng RowExclusiveLock trong pg_locks không phải nguyên nhân',
+    'Đề xuất sửa đúng: hạ khóa đọc xuống FOR NO KEY UPDATE (hoặc bỏ khóa đọc) cho balance không đổi khóa; nếu bắt buộc FOR UPDATE thì khóa cả hai ví theo thứ tự id trước mọi INSERT; bắt 40P01 retry toàn transaction',
+    'Phản biện đúng tăng deadlock_timeout (chỉ chờ lâu hơn) và tăng pool (không cạn pool)',
+    'Có phòng ngừa: log_lock_waits, cảnh báo pg_stat_database.deadlocks, unit test đồng bộ, ledger append-only + idempotency key',
+  ],
+  tags: ['postgresql','deadlock','locking','foreign-key','for-key-share','for-update','for-no-key-update','row-lock','lock-ordering','wallet','transaction'],
+},
+
 );
 

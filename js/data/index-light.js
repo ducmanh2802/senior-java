@@ -4176,6 +4176,8 @@ window.DATA_INDEX = {
     ["lab-sql-085","sql","Connection storm sau deploy: pods × pool > max_connections, PostgreSQL từ chối kết nối mới, app cascade failure","senior"],
     ["lab-sql-086","sql","ALTER TABLE giờ cao điểm: AccessExclusiveLock treo API, hàng trăm query xếp hàng","senior"],
     ["lab-sql-087","sql","Query chậm do OR giữa 2 cột: Seq Scan dù có 2 index, sửa UNION ALL","senior"],
+    ["lab-sql-088","sql","Ép kiểu ngầm phá chỉ mục composite (phone, status): cột phone bigint so với tham số numeric","senior"],
+    ["lab-sql-089","sql","Deadlock giữa SELECT ... FOR UPDATE trên ví và INSERT giao dịch (FK check lấy FOR KEY SHARE)","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],
