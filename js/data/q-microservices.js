@@ -12819,6 +12819,224 @@ Tracing gắn traceId duy nhất theo yêu cầu qua nhiều service; mỗi bư�
     { type: 'doc', title: 'OpenTelemetry documentation', url: 'https://opentelemetry.io/docs/' },
     { type: 'doc', title: 'Micrometer Tracing documentation', url: 'https://micrometer.io/docs/tracing' }
   ]
+},
+{
+  id: 'microservices-154',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Ngân hàng có app mobile 3 triệu người dùng, khoảng 12% vẫn dùng bản app cách đây 2 năm và không thể ép họ nâng cấp ngay. Backend đổi trạng thái đơn từ PENDING sang IN_REVIEW và thêm field mới; app cũ không hiểu giá trị mới nên vỡ màn hình. Bạn kết hợp API Gateway với BFF-mobile thế nào để dịch dữ liệu theo phiên bản app (version adapter), tránh lộ field nội bộ nhạy cảm ra mobile, và kiểm chứng app cũ không vỡ trước khi backend thay đổi?',
+  a: `**Tóm tắt:** Gateway là cổng vào duy nhất lo xác thực, rate limit và đọc phiên bản app từ header để route đúng đường; BFF-mobile là lớp dịch (adapter) nằm sau gateway, đổi dữ liệu nội bộ mới nhất thành đúng hình dạng mà từng bản app hiểu được, đồng thời cắt bỏ field nội bộ không bao giờ cho ra client. App cũ gặp trạng thái IN_REVIEW sẽ nhận nhãn cũ ĐANG_XỬ_LÝ thay vì vỡ màn hình, và backend vẫn tự do tiến hóa schema mà không phải giữ tương thích với hàng chục bản app. Trước mỗi thay đổi backend, chạy bộ kiểm thử hợp đồng (contract test) kèm fixture payload của app cũ để phát hiện vỡ hợp đồng sớm, khi chưa có khách nào bị ảnh hưởng.
+
+### Hiểu nhanh
+Hãy hình dung tổng đài phiên dịch ở quầy giao dịch. Khách nói tiếng Việt cũ, hệ thống nội bộ đã đổi sang thuật ngữ mới; nhân viên tổng đài dịch hai chiều để khách không cần học lại thuật ngữ. Gateway giống cửa ra vào kiểm tra thẻ khách; BFF-mobile giống phòng phiên dịch ngay sau cửa. Nếu mỗi khách tự dịch riêng (Android tự dịch kiểu này, iOS tự dịch kiểu khác), sớm muộn hai bản dịch lệch nhau và một nhóm khách vỡ màn hình.
+
+### Thuật ngữ
+- **Enum (kiểu liệt kê)**: tập giá trị cố định, ví dụ trạng thái đơn chỉ có thể là PENDING, COMPLETED hoặc FAILED. Thêm một giá trị mới thì app cũ không biết hiển thị thế nào.
+- **Field (trường dữ liệu)**: một cột thông tin trong bản ghi, ví dụ {{status}} hay {{amountVnd}}. Field nội bộ là thông tin chỉ hệ thống dùng, ví dụ điểm rủi ro tín dụng — tuyệt đối không gửi ra app.
+- **Version adapter (bộ chuyển đổi phiên bản)**: đoạn mã nhận dữ liệu dạng mới nhất và ánh xạ xuống đúng dạng mà một bản app cụ thể hiểu được.
+- **Payload**: dữ liệu thực tế được gửi qua mạng trong một request/response.
+- **Contract test (kiểm thử hợp đồng)**: kiểm thử tự động khẳng định response vẫn đúng hình dạng mà client kỳ vọng, chạy trước khi deploy thay vì chờ khách báo lỗi.
+
+### Cơ chế từng bước
+1. **Gateway đọc phiên bản app và route**: app gửi kèm header {{X-App-Version}} (ví dụ 2.1.0). Gateway xác thực JWT một lần, rate limit theo khách hàng, rồi route request có app version cũ sang BFF-mobile với cấu hình adapter tương ứng. Vì sao cần gateway làm bước này: mọi client đều đi qua một cửa duy nhất, không phải sửa từng nơi.
+2. **BFF gọi backend và nhận dữ liệu mới nhất**: BFF gọi order-service như thường, backend trả trạng thái IN_REVIEW và các field mới. Backend không cần biết có bao nhiêu bản app ngoài kia — đó chính là lợi ích chính của adapter.
+3. **BFF dịch xuống mức app cũ hiểu được**: giá trị lạ được hạ cấp an toàn thành nhãn cũ gần nghĩa nhất, field mới bị bỏ qua, field cũ thiếu thì điền giá trị mặc định có chủ đích. App mới nhận dữ liệu gốc đầy đủ hơn qua cùng một BFF nhưng nhánh adapter khác.
+4. **BFF cắt field nội bộ trước khi trả**: điểm rủi ro, ghi chú nội bộ, mã nhân viên xử lý bị loại bỏ ngay tại BFF. Đây là lớp phòng thủ thứ hai sau kiểm soát truy cập ở backend: dù backend vô tình trả thừa, client vẫn không nhìn thấy.
+
+~~~seq
+title: Luồng app cũ qua gateway và BFF
+actors: App cũ | Gateway | BFF-mobile | Order
+App cũ -> Gateway: GET /orders kèm X-App-Version 2.1.0
+Gateway -> BFF-mobile: route theo version, đã xác thực JWT
+BFF-mobile -> Order: lấy đơn hàng mới nhất
+Order --> BFF-mobile: status IN_REVIEW, kèm field nội bộ
+note BFF-mobile: dịch IN_REVIEW thành ĐANG_XỬ_LÝ, cắt field nội bộ
+BFF-mobile --> Gateway: payload đúng dạng bản 2.1.0
+Gateway --> App cũ: trả response qua cổng vào duy nhất
+~~~
+
+~~~java
+// Dữ liệu nội bộ mới nhất từ backend (chỉ nằm trong hệ thống)
+record OrderCore(String id, String status, long amountVnd, int riskScore) {}
+// DTO (đối tượng truyền dữ liệu) trả cho app bản cũ 2.1.0
+record OrderMobileV1(String id, String statusLabel, long amountVnd) {}
+
+OrderMobileV1 toV1(OrderCore o) {
+    // App cũ chỉ biết vài nhãn cũ; giá trị lạ hạ cấp an toàn thay vì trả nguyên văn
+    String label = switch (o.status()) {
+        case "IN_REVIEW", "PENDING" -> "ĐANG_XỬ_LÝ";
+        case "COMPLETED" -> "HOÀN_TẤT";
+        default -> "ĐANG_XỬ_LÝ"; // kèm log cảnh báo để đội biết có giá trị chưa map
+    };
+    // Chỉ chép field cần cho màn hình; riskScore nội bộ dừng lại ở đây
+    return new OrderMobileV1(o.id(), label, o.amountVnd());
+}
+~~~
+
+### Ai làm gì — tránh chồng chéo trách nhiệm
+| Thành phần | Việc của nó | Không làm |
+|---|---|---|
+| Gateway | Xác thực, rate limit, đọc version, route | Không dịch dữ liệu nghiệp vụ |
+| BFF-mobile | Dịch theo version, cắt field nội bộ, gọn payload | Không tính lại nghiệp vụ (điểm, giảm giá) |
+| Backend | Sở hữu dữ liệu và nghiệp vụ mới nhất | Không biết các bản app cũ tồn tại |
+
+### Pitfall production hay gặp
+- **Để client tự hạ cấp enum**: Android và iOS sẽ map khác nhau, một nền tảng vỡ trước khi nền tảng kia phát hiện. Việc dịch phải có đúng một nơi chịu trách nhiệm.
+- **Tin header version một cách ngây thơ**: app tự khai version, nên adapter phải chịu được cả trường hợp header bị sửa tay — giá trị lạ ngoài danh sách đã biết thì trả dạng an toàn nhất thay vì lỗi 500.
+- **Adapter phình thành nơi chứa nghiệp vụ**: nếu BFF bắt đầu tự suy ra trạng thái mới, nó thành monolith thứ hai. Adapter chỉ dịch hình dạng, không đổi ý nghĩa nghiệp vụ.
+- **Quên fixture app cũ trong kiểm thử**: chỉ test với app mới nhất thì lỗi chỉ lộ ra trên máy khách thật, lúc đó đã chậm một nhịp xử lý sự cố.
+
+### Ví dụ đời thực
+Backend đổi enum và thêm field bắt buộc vào thứ Ba tuần đầu tháng. Nhóm order-service định deploy thẳng; trước đó BFF chạy contract test với fixture payload của app 2.1.0 và phát hiện 2 điểm không tương thích: giá trị IN_REVIEW và field mới bắt buộc. Nhóm bổ sung nhánh dịch trong BFF-mobile, deploy BFF trước, rồi mới deploy backend. Kết quả: tỉ lệ lỗi phía app cũ giữ nguyên ở mức nền 0,04% trong ngày deploy, trong khi nếu không có adapter, ước tính 360.000 người dùng bản cũ (12% của 3 triệu) gặp màn hình lỗi và bị tính là sự cố mức cao. Thời gian chuẩn bị cho thay đổi là nửa ngày của một kỹ sư thay vì một chiến dịch ép nâng cấp app kéo dài nhiều tuần.
+
+### Trả lời mẫu khi phỏng vấn
+Ngân hàng không thể ép ba triệu người dùng nâng cấp, nên tôi đặt API Gateway làm cổng vào duy nhất để xác thực và đọc phiên bản app từ header, còn BFF-mobile làm lớp dịch sau gateway. Backend tự do đổi enum và thêm field mới; BFF nhận dữ liệu mới nhất rồi hạ cấp xuống đúng dạng từng bản app hiểu được, ví dụ IN_REVIEW thành nhãn ĐANG_XỬ_LÝ cho app cũ, đồng thời cắt mọi field nội bộ như điểm rủi ro trước khi trả ra ngoài. Việc dịch đặt đúng một nơi nên Android và iOS không lệch nhau, và backend không cần biết các bản app cũ tồn tại. Trước mỗi thay đổi, tôi chạy contract test với fixture payload của app cũ để phát hiện vỡ hợp đồng trước khi deploy, deploy BFF trước backend sau. Trade-off là phải vận hành thêm một service và duy trì fixture cho các bản app còn nhiều người dùng, nhưng đổi lại backend tiến hóa độc lập mà không tạo sự cố hàng loạt.
+
+> Senior tip: Đếm người dùng theo version bằng telemetry thật, không đoán. Adapter chỉ đáng giữ cho các bản app còn trên ngưỡng khoảng vài phần trăm người dùng; dưới ngưỡng đó thì lên kế hoạch buộc nâng cấp có lộ trình thay vì duy trì adapter vô thời hạn cho một nhóm khách đã biến mất.`,
+  follow: [
+    'Backend thêm một giá trị enum hoàn toàn mới về ngữ nghĩa, không có nhãn cũ nào gần nghĩa — adapter hạ cấp thế nào cho an toàn?',
+    'Bạn đo tỉ lệ người dùng theo từng phiên bản app bằng dữ liệu nào, và khi nào quyết định ngừng hỗ trợ một bản cũ?',
+    'Field nội bộ bị lộ ra mobile qua BFF do ai chịu trách nhiệm chặn, và bạn kiểm tra điều đó tự động ra sao?'
+  ],
+  tags: ['api gateway', 'bff', 'mobile', 'versioning', 'api evolution']
+},
+{
+  id: 'microservices-155',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Hệ thống 15 service Java trên Kubernetes đang chạy Istio ở chế độ PERMISSIVE. Để đạt mốc bảo mật zero-trust, đội platform bật mTLS STRICT cho toàn cụm trong giờ làm việc và khoảng 20 phút sau payment-service báo lỗi hàng loạt 503 khi gọi một service nội bộ đã có sidecar, trong khi chính payment-service có pod cũ chưa được inject sidecar. Bạn xử lý sự cố thế nào để giảm thiệt hại nhanh nhất, vì sao bật STRICT toàn cụm cùng lúc là sai, và sau sự cố bạn quyết định giữ sidecar hay chuyển sang ambient mesh (ztunnel cộng waypoint) thế nào cho 15 service?',
+  a: `**Tóm tắt:** Việc đầu tiên trong sự cố là quay PeerAuthentication về PERMISSIVE bằng một thay đổi cấu hình, không phải deploy lại ứng dụng, để traffic plaintext hoạt động trở lại trong vài phút. Nguyên nhân là STRICT chỉ chấp nhận kết nối đã mã hóa hai chiều (mTLS), mà caller chưa có sidecar thì gửi kết nối thường và bị từ chối ngay từ bắt tay bảo mật, thành lỗi 503 hàng loạt. Bật STRICT toàn cụm cùng lúc sai vì nó biến một thay đổi bảo mật thành thay đổi có phạm vi nổ toàn hệ thống, trong khi pod cũ chưa restart thì chưa có sidecar và có cả workload ngoài mesh không bao giờ có sidecar. Sau sự cố, lộ trình đúng là bật STRICT từng namespace sau khi xác minh mọi caller đã có sidecar; với 15 service Java thuần, giữ sidecar kèm kỷ luật triển khai thường đơn giản hơn, còn ambient mesh chỉ đáng cân nhắc khi chi phí sidecar mỗi pod hoặc tốc độ rollout pod trở thành vấn đề đo được.
+
+### Hiểu nhanh
+Hãy tưởng tượng khu tòa nhà văn phòng. PERMISSIVE giống bảo vệ cho qua cổng cả người đeo thẻ lẫn người chưa đeo thẻ, chỉ ghi lại ai chưa đeo. STRICT giống khóa cổng điện tử từ chối mọi người chưa đeo thẻ. Nếu khóa cổng trước khi phát thẻ cho tất cả phòng, cả tòa nhà kẹt ngay trước cửa — không phải vì ứng dụng hỏng, mà vì quy tắc vào cổng thay đổi trước khi điều kiện vào cổng được chuẩn bị đủ.
+
+### Thuật ngữ
+- **mTLS (mutual TLS)**: mã hóa kết nối mà cả hai phía đều xuất trình chứng chỉ để xác thực lẫn nhau, không chỉ phía máy chủ như HTTPS thông thường.
+- **Sidecar**: container proxy chạy cùng pod ứng dụng, gánh việc mã hóa và chuyển tiếp mọi kết nối ra vào. Pod chưa được inject sidecar thì kết nối của nó là kết nối thường.
+- **PeerAuthentication**: cấu hình Istio quy định mức bắt buộc mTLS cho một namespace, gồm PERMISSIVE (chấp cả hai loại) và STRICT (chỉ chấp đã mã hóa).
+- **Ambient mesh**: mô hình Istio mới hơn gồm ztunnel chạy một bản trên mỗi node lo lớp mạng cơ bản, và waypoint proxy chỉ gắn cho service cần xử lý lớp ứng dụng. Không cần sidecar trong từng pod.
+- **Waypoint proxy**: proxy theo service trong ambient mesh, xử lý các tính năng lớp ứng dụng như định tuyến theo header hay authorization tinh vi.
+- **Zero-trust**: nguyên tắc không tin mặc định bất kỳ kết nối nội bộ nào, mọi kết nối đều phải xác thực và mã hóa.
+
+### Cơ chế từng bước
+1. **Dừng thiệt hại bằng cấu hình**: hạ PeerAuthentication về PERMISSIVE. Istiod phân phối cấu hình mới xuống các proxy trong khoảng dưới một phút, không cần restart pod hay deploy ứng dụng. Đây là đòn bẩy nhanh nhất vì sự cố nằm ở quy tắc cổng, không nằm trong mã ứng dụng.
+2. **Khoanh vùng nguyên nhân**: trong lúc traffic hồi phục, xác định caller nào gây lỗi bằng cách đối chiếu danh sách pod có sidecar ({{istioctl proxy-status}}) với log nguồn gọi. Caller payment-service gọi tới service đích mà bản thân payment chưa được inject lại từ lúc tạo pod, nên nó gửi kết nối thường vào cổng STRICT và bị từ chối.
+3. **Hiểu hai nhóm bị bỏ sót**: pod đang chạy từ trước lúc bật injection chỉ có sidecar sau khi restart; workload ngoài mesh như cronjob hay hệ thống lõi gọi vào cụm không bao giờ có sidecar. Cả hai nhóm đều bị STRICT chặn như nhau.
+4. **Lộ trình lại từ đầu**: bật STRICT theo từng namespace, bắt đầu bằng namespace ít rủi ro nhất, mỗi lần xác minh 100% caller đã có proxy và quan sát tỉ lệ lỗi ít nhất một chu kỳ cao điểm rồi mới mở rộng.
+
+~~~yaml
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: payment
+spec:
+  mtls:
+    # Chỉ đặt STRICT khi mọi caller vào payment đã có sidecar;
+    # cấu hình này cũng là nút quay lui nhanh nhất khi có sự cố
+    mode: PERMISSIVE
+~~~
+
+### Sidecar hay ambient cho 15 service — so sánh thẳng
+| Tiêu chí | Sidecar mỗi pod | Ambient (ztunnel + waypoint) |
+|---|---|---|
+| Tài nguyên nền | Mỗi pod thêm proxy (RAM, CPU), 15 service nhân lên nhiều lần | ztunnel một bản mỗi node, rẻ hơn nhiều ở cụm lớn |
+| Rollout thay đổi | Pod phải restart mới có proxy mới | Không cần đụng pod ứng dụng |
+| Tính năng lớp ứng dụng | Có sẵn trong mọi proxy | Chỉ service nào gắn waypoint mới có |
+| Độ trưởng thành vận hành | Mô hình lâu năm, tài liệu và kinh nghiệm nhiều | Mới hơn, cách debug khác, đội ngũ quen thuộc ít hơn |
+| Rủi ro điểm nghẽn | Phân tán theo từng pod | Waypoint tập trung theo service, phải định cỡ kỹ |
+
+### Vì sao bật STRICT toàn cụm cùng lúc là sai lầm quản trị
+Thay đổi cấu hình bảo mật có phạm vi toàn cụm là thay đổi một nút gạt cho toàn bộ hệ thống: sai một chỗ thì mọi caller chưa sẵn sàng đều lỗi cùng lúc, và giờ làm việc là lúc số khách bị ảnh hưởng lớn nhất. Sai lầm thứ hai là giả định injection đã áp cho mọi pod — thực tế chỉ pod tạo mới sau lúc bật injection mới có sidecar. Lỗi thứ ba là không có danh sách kiểm kê caller ngoài mesh, những thành phần không thể có sidecar theo thiết kế.
+
+### Pitfall production hay gặp
+- **Nhầm 503 do STRICT với lỗi ứng dụng**: người trực nhìn thấy payment-service lỗi hàng loạt sẽ điều tra mã nguồn thay vì quy tắc mTLS, mất thời gian quý nhất của sự cố.
+- **Quay lui bằng cách gỡ Istio**: tháo mesh là thay đổi lớn chậm và rủi ro; nút quay lui đúng là hạ một dòng cấu hình PeerAuthentication.
+- **Bật STRICT nhưng quên probe và shutdown**: sidecar làm chậm khởi động pod và giữ kết nối khi pod dừng; nếu không nới thời gian probe khởi động và cho proxy thời gian drain kết nối, Kubernetes sẽ giết pod oan và cắt request đang dở.
+- **Đổi mesh để trốn kỷ luật triển khai**: ambient giúp rollout nhẹ hơn thật, nhưng nếu đội không có quy trình kiểm kê caller và bật STRICT theo namespace thì đổi công nghệ nào cũng lặp lại sự cố tương tự ở dạng khác.
+
+### Ví dụ đời thực
+9 giờ 07 phút đội platform bật STRICT toàn cụm. Đến 9 giờ 27 phút tỉ lệ lỗi của luồng thanh toán tăng từ mức nền 0,2% lên 18%, phần lớn là 503 ở các kết nối bắt tay mTLS bị từ chối. Người chỉ huy sự cố ra lệnh hạ PeerAuthentication về PERMISSIVE lúc 9 giờ 34 phút; cấu hình lan truyền trong vài phút và tỉ lệ lỗi về mức nền trong khoảng 10 phút, tổng thời gian khách bị ảnh hưởng khoảng 25 phút với vài nghìn giao dịch phải thử lại. Điều tra sau sự cố cho thấy 3 trong 15 service có pod cũ chưa inject và 1 cronjob gọi vào cụm từ ngoài mesh — cả hai nhóm này không hề nằm trong danh sách kiểm kê trước khi bật STRICT. Kế hoạch sửa: kiểm kê caller bằng proxy-status và log kết nối, restart có kiểm soát để inject đủ sidecar, bật STRICT theo namespace theo thứ tự rủi ro thấp trước, và giữ nguyên mô hình sidecar vì 15 service Java thuần chưa đạt ngưỡng mà ambient bù được độ mới của nó.
+
+### Trả lời mẫu khi phỏng vấn
+Khi sự cố xảy ra tôi ưu tiên giảm thiệt hại trước điều tra. Payment báo 503 hàng loạt ngay sau khi bật mTLS STRICT toàn cụm, nên bước đầu tiên là hạ PeerAuthentication về PERMISSIVE, một thay đổi cấu hình lan truyền trong vài phút mà không cần deploy hay restart ứng dụng. Song song đó tôi khoanh vùng bằng danh sách pod có sidecar và log kết nối, phát hiện các caller chưa được inject và một cronjob ngoài mesh. Nguyên nhân gốc không phải lỗi ứng dụng mà là bật STRICT cùng lúc cho toàn cụm khi điều kiện sẵn sàng chưa đạt một trăm phần trăm. Lộ trình lại là bật STRICT theo từng namespace sau kiểm kê đầy đủ, quan sát mỗi bước qua một chu kỳ cao điểm. Về lâu dài, với mười lăm service Java tôi giữ sidecar vì mô hình này trưởng thành và rollout theo namespace đủ an toàn; ambient mesh chỉ đáng chuyển khi chi phí tài nguyên mỗi pod hoặc tốc độ rollout trở thành vấn đề đo được bằng số liệu, không phải bằng cảm giác.
+
+> Senior tip: Mọi thay đổi có phạm vi nổ toàn cụm phải có nút quay lui cấu hình một dòng và đã diễn tập trước. Nếu một thay đổi bảo mật không quay lui được trong năm phút bằng cấu hình, nó chưa sẵn sàng để bật trong giờ làm việc, dù mục tiêu zero-trust có chính đáng đến đâu.`,
+  follow: [
+    'Trước khi bật STRICT cho một namespace, bạn kiểm kê mọi caller bằng những nguồn dữ liệu nào để không sót workload ngoài mesh?',
+    'Ambient mesh gắn waypoint theo service: waypoint chậm hoặc quá tải sẽ ảnh hưởng ra sao, và bạn định cỡ nó thế nào?',
+    'Sidecar làm pod khởi động chậm và giữ kết nối khi dừng pod: bạn xử lý readiness probe và graceful shutdown ra sao?'
+  ],
+  tags: ['istio', 'service mesh', 'mtls', 'kubernetes', 'ambient mesh', 'incident']
+},
+{
+  id: 'microservices-156',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Hệ thống Spring Boot 3 bật OpenTelemetry và Micrometer Tracing cho HTTP và Kafka với sampling 100% vì cần thấy mọi lỗi. Hai tuần sau chi phí lưu trữ trace tăng gấp bốn, exporter OTLP bắt đầu làm chậm service lúc cao điểm, audit phát hiện số tài khoản khách hàng xuất hiện trong thuộc tính span, và consumer Kafka xử lý message theo lô (batch) nên cây trace phình thành hàng trăm span con. Bạn sửa thế nào: chọn sampling để vừa rẻ vừa giữ được trace lỗi, loại dữ liệu nhạy cảm khỏi span, xử lý span cho batch consumer, và giữ ngữ cảnh qua biên bất đồng bộ?',
+  a: `**Tóm tắt:** Sampling 100% mọi request là mua khả năng nhìn thấy toàn bộ bằng chi phí lưu trữ và đường truyền, nên hạ head sampling xuống khoảng 5–10% tại service và để tầng thu thập (collector) giữ lại toàn bộ trace lỗi bằng tail sampling; mọi quyết định lấy mẫu phải nhất quán theo traceId để trace không bị cắt giữa chừng. Số tài khoản tuyệt đối không được gắn làm thuộc tính span — gắn thay bằng mã giao dịch nội bộ, và đặt bộ lọc khử dữ liệu nhạy cảm tại collector như lớp phòng thủ cuối. Batch consumer không tạo một span con cho từng record trong lô, mà tạo một span cha cho cả lô, dùng liên kết (span link) tới ngữ cảnh của từng record của producer, giúp cây trace gọn mà vẫn truy vết được tới nguồn gốc từng message.
+
+### Hiểu nhanh
+Hãy tưởng tượng camera an ninh của tòa nhà. Quay mọi giây của mọi camera rồi lưu toàn bộ là tốn đĩa khủng khiếp; cách thực tế là ghi hình thường với mật độ thấp, nhưng tự động lưu trọn vẹn các đoạn có cảnh báo động. Thuộc tính span giống nhãn dán trên băng hình: dán số phòng và khung giờ thì tra cứu được, dán cả số tài khoản khách bên trong thì băng hình thành hồ sơ nhạy cảm dù không ai cố ý.
+
+### Thuật ngữ
+- **Trace sampling (lấy mẫu)**: quyết định giữ lại một tỉ lệ trace để phân tích, thay vì giữ mọi trace, nhằm kiểm soát chi phí.
+- **Head sampling**: quyết định ngay tại service đầu khi request đến, dựa trên traceId để mọi service ra cùng một quyết định.
+- **Tail sampling**: quyết định ở collector sau khi biết cả trace có lỗi hay chậm bất thường hay không, và giữ trọn những trace đó.
+- **Attribute (thuộc tính span)**: cặp khóa-giá trị gắn vào một span, ví dụ {{order.id}}. Gắn giá trị duy nhất ở mọi nơi làm số lượng chuỗi khác nhau phình to (cardinality cao) và đắt.
+- **Span link (liên kết span)**: mối liên hệ nhân quả giữa một span với một hoặc nhiều span cha khác nhau, dùng khi một bước xử lý nhiều nguồn như batch.
+- **Exporter backpressure**: khi đầu nhận (Jaeger hoặc collector) chậm, hàng đợi gửi span đầy lên; nếu không đặt giới hạn, việc gửi trace tranh chấp tài nguyên với request thật của khách.
+
+### Cơ chế từng bước
+1. **Chia sampling thành hai tầng**: service giữ 5–10% trace thường theo traceId nhất quán, còn collector áp tail sampling giữ 100% trace có lỗi hoặc latency vượt ngưỡng. Vì sao cần nhất quán theo traceId: nếu mỗi service tự tung xúc xắc, trace bị cắt đúng lúc cần xem cả hành trình.
+2. **Khử dữ liệu nhạy cảm tại nguồn và tại collector**: mã nguồn tuyệt đối không gắn số tài khoản làm attribute; chỉ gắn mã giao dịch nội bộ hoặc bản đã che. Collector thêm bộ lọc loại bỏ mọi khóa nhạy cảm lỡ bị gắn ở bất kỳ service nào, làm lưới an toàn cuối trước khi lưu trữ.
+3. **Set exporter không nằm trên đường của khách**: batch span processor gom span rồi gửi theo lô với timeout ngắn và hàng đợi có giới hạn; đầy hàng đợi thì bỏ qua span thay vì giữ request khách chờ. Trace là công cụ quan sát, không bao giờ được làm chậm giao dịch thật.
+4. **Batch consumer tạo một span cha cho cả lô**: consumer nhận header traceparent từ từng record của producer. Thay vì biến 500 record thành 500 span con của một cha tưởng tượng, consumer tạo một span cho thao tác xử lý lô, gắn span link tới context của từng record, và chỉ tạo span nghiệp vụ con cho các trường hợp đặc biệt như lỗi. Liên kết giữ được khả năng truy vết ngược tới producer mà cây trace vẫn đọc được.
+5. **Giữ ngữ cảnh qua biên bất đồng bộ**: context trong Micrometer và OpenTelemetry được lưu theo thread hiện tại; khi chuyển việc sang thread khác bằng executor hay CompletableFuture, phải chụp context ở nơi tạo việc và khôi phục ở thread đích (cơ chế context propagation của Micrometer). Quên bước này là trace con thành trace mồ côi không cha.
+
+~~~java
+// Batch consumer: một span cho cả lô, link tới context của producer
+void onBatch(List<ConsumerRecord<String, String>> batch) {
+    var firstCtx = extractContext(batch.get(0)); // đọc traceparent từ header Kafka
+    var batchSpan = tracer.spanBuilder("kafka.process.batch")
+            .addLink(firstCtx) // liên kết nhân quả, không ép quan hệ cha-con hàng loạt
+            .startSpan();
+    try (var scope = tracer.withSpan(batchSpan)) {
+        for (var rec : batch) {
+            processOne(rec); // chỉ tạo span con khi có lỗi hoặc nghiệp vụ đặc biệt
+        }
+    } finally {
+        batchSpan.end();
+    }
+}
+~~~
+
+### Phương án sampling cho hệ thống thanh toán
+| Phương án | Chi phí lưu trữ | Thấy được trace lỗi? | Rủi ro |
+|---|---|---|---|
+| 100% head sampling | Cao nhất, tăng tuyến tính theo traffic | Có, nhưng trả cho cả trace lành | Đắt, exporter nghẽn lúc cao điểm |
+| 5–10% head nhất quán | Thấp, kiểm soát được bằng tỉ lệ | May rủi theo tỉ lệ | Lỗi hiếm có thể lọt mẫu |
+| Head thấp cộng tail ở collector | Thấp cộng phần giữ lỗi | Gần như đầy đủ trace đáng học | Cần vận hành collector có cấu hình |
+
+### Pitfall production hay gặp
+- **Giữ 100% vì sợ sót lỗi, rồi trả giá bằng sự cố thật**: exporter nghẽn làm service chậm đúng giờ cao điểm, mục tiêu quan sát biến thành nguyên nhân của sự cố quan sát.
+- **Gắn định danh duy nhất ở mọi hop**: orderId hay số tài khoản làm attribute khắp nơi vừa tốn dung lượng vừa rò rỉ dữ liệu; attribute chỉ nên gắn ở span nghiệp vụ cấp cao nhất cần thiết cho điều tra.
+- **Bật instrumentation nhưng không kiểm tra header thật**: cấu hình phải được chứng minh bằng một message thử đi qua toàn bộ hành trình và thấy một cây trace duy nhất; tin vào tài liệu cấu hình suông là nguyên nhân trace gãy phổ biến nhất.
+- **Mất context ở thread pool**: executor riêng hay CompletableFuture không tự mang context, nên span con sinh ra ở thread đích trở thành mồ côi dù HTTP và Kafka đều đúng.
+
+### Ví dụ đời thực
+Sau hai tuần sampling 100%, dung lượng lưu trữ trace của cụm tăng gấp bốn do traffic cao điểm nhân với số span trên mỗi request, và thời gian p95 của service thanh toán tăng thêm khoảng 90 ms trong giờ cao điểm do hàng đợi exporter đầy. Đội observability hạ head sampling xuống 10% theo traceId, cấu hình collector giữ toàn bộ trace lỗi và trace chậm hơn ngưỡng, gắn giới hạn hàng đợi cho exporter, đồng thời thêm bộ lọc khử thuộc tính nhạy cảm tại collector. Với batch consumer, họ chuyển từ một span con cho mỗi record sang một span cho cả lô cộng span link. Kết quả sau hai tuần: dung lượng lưu trữ giảm khoảng 70% so với đỉnh, p95 trở về mức nền, audit không còn thấy số tài khoản trong trace, và tỉ lệ trace lỗi giữ được vẫn ở mức trên 99% nhờ tail sampling.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không giữ sampling một trăm phần trăm vì chi phí tăng tuyến tính theo traffic và exporter nghẽn sẽ làm chậm chính request của khách. Cách làm là head sampling thấp, khoảng năm đến mười phần trăm, quyết định nhất quán theo traceId để trace không bị cắt giữa các service, rồi để collector giữ toàn bộ trace lỗi và trace chậm bằng tail sampling. Dữ liệu nhạy cảm như số tài khoản không bao giờ gắn làm thuộc tính span, chỉ gắn mã giao dịch nội bộ, và collector có bộ lọc khử những khóa nhạy cảm lỡ xuất hiện như lớp phòng thủ cuối. Với consumer Kafka xử lý theo lô, tôi tạo một span cho cả lô và gắn span link tới ngữ cảnh của từng record thay vì sinh hàng trăm span con, nên vẫn truy vết được về producer mà cây trace vẫn gọn. Cuối cùng, context phải được chụp và khôi phục khi chuyển thread khác bằng cơ chế propagation của Micrometer, và tôi chứng minh bằng một request thử end-to-end thay vì tin cấu hình suông.
+
+> Senior tip: Đo chi phí tracing như một tính năng của khách hàng: ngân sách rõ ràng cho tỉ lệ mẫu, dung lượng lưu trữ và độ trễ exporter thêm vào. Tăng sampling phải kèm con số biện minh, và dữ liệu nhạy cảm bị cấm gắn thuộc tính ở mức quy ước của đội, không chỉ dựa vào việc từng lập trình viên nhớ.`,
+  follow: [
+    'Tail sampling ở collector khác head sampling ở service thế nào, và collector cần giữ trace trong bộ nhớ bao lâu để quyết định?',
+    'Gắn orderId làm thuộc tính ở mọi span gây hại gì về chi phí, và bạn chỉ gắn nó ở những span nào?',
+    'Consumer nhận batch 500 record thuộc 500 trace cha khác nhau: vì sao span link hợp lý hơn quan hệ cha-con?'
+  ],
+  tags: ['opentelemetry', 'micrometer tracing', 'spring boot 3', 'Kafka', 'sampling', 'observability']
 }
 );
 
