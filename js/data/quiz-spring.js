@@ -11309,51 +11309,55 @@ Prototype scope tạo instance mỗi request từ container, kể cả inject v�
   id: 'qz-spring-969',
   topic: 'spring', level: 'mid',
   q: '@Profile active?',
-  options: ['Bean chỉ tạo khi active', 'Luôn tạo', 'Tạo nhưng không inject', '@Conditional'],
+  options: ['Bean chỉ tạo khi active', 'Tạo bean dù không active', 'Tạo nhưng không inject', '@ConditionalOnMissingBean'],
   answer: 0,
-  explain: `**Đáp án đúng: chỉ tạo khi active.**
+  explain: `**Tóm tắt:** @Profile chỉ tạo và đăng ký bean khi profile đang khớp; nếu profile không active, bean bị bỏ qua hoàn toàn.
 
 ### Vì sao đúng
-@Profile đăng ký bean khi profile active.
+@Profile gắn vào bean hoặc lớp cấu hình. Spring chỉ tạo bean này vào ApplicationContext khi một profile được khai báo đang active (đặt qua spring.profiles.active, biến môi trường, hoặc @ActiveProfiles trong test). Nếu không profile nào khớp, bean không được tạo, do đó cũng không inject được.
 
 ### Vì sao các phương án còn lại sai
-- **Luôn tạo**: sai.
-- **Tạo nhưng không inject**: sai.
+- **Tạo bean dù không active**: trái ngược mục đích của @Profile, bean sẽ bị bỏ qua khi profile không active.
+- **Tạo nhưng không inject**: @Profile kiểm soát việc tạo/đăng ký bean, không kiểm soát inject; bean đã tạo vẫn có thể inject bình thường.
+- **@ConditionalOnMissingBean**: annotation khác, kiểm tra bean chưa tồn tại mới tạo, không liên quan đến profile active.
 
-> Senior tip: dùng @ActiveProfiles trong test.`
+> Senior tip: kết hợp @Profile với spring.profiles.active để phân tách môi trường dev/test/prod, tránh hard-code bean vào sai môi trường.`
 },
 {
   id: 'qz-spring-970',
   topic: 'spring', level: 'mid',
   q: 'Bảo vệ Actuator?',
-  options: ['Security + expose cần thiết', 'Expose all public', 'Disable security', 'Chỉ management port'],
+  options: ['Security + expose cần thiết', 'Mở toàn bộ endpoint Actuator', 'Tắt bảo mật cho Actuator', 'Chỉ dùng cổng management'],
   answer: 0,
-  explain: `**Đáp án đúng: security + expose cần thiết.**
+  explain: `**Tóm tắt:** Actuator hiển thị nhiều endpoint nhạy cảm (thông tin hệ thống, metrics, heap dump...), nên phải kết hợp bảo mật và chỉ expose những endpoint thực sự cần thiết.
 
 ### Vì sao đúng
-Actuator có endpoint nhạy cảm.
+Security + expose cần thiết nghĩa là thêm Spring Security vào classpath, cấu hình xác thực/phân quyền cho các endpoint Actuator, và chỉ set management.endpoints.web.exposure.include cho những endpoint cần (ví dụ health, info). Endpoint nhạy cảm như env, heapdump, threaddump không được expose công khai.
 
 ### Vì sao các phương án còn lại sai
-- **Expose all**: rò rỉ.
-- **Disable security**: nguy hiểm.
+- **Mở toàn bộ endpoint Actuator**: expose whole ('*') rò rỉ thông tin hệ thống, metrics, cấu hình cho attacker.
+- **Tắt bảo mật cho Actuator**: actuator endpoint không được bảo vệ, attacker có thể truy cập trực tiếp.
+- **Chỉ dùng cổng management**: chỉ tách cổng không đủ; vẫn cần authentication, phân quyền và chỉ expose endpoint cần thiết.
 
-> Senior tip: expose chỉ health/info/metrics.`
+> Senior tip: trên prod chỉ expose health và info; heapdump/threaddump chỉ cho nội bộ và cần xác thực chặt chẽ.`
 },
 {
   id: 'qz-spring-971',
   topic: 'spring', level: 'lead',
   q: 'private method @Transactional?',
-  options: ['Không intercept', 'Có', 'Có nếu CGLIB', 'Có nếu JDK proxy'],
+  options: ['Không intercept', 'Có, intercept hết', 'Có nếu CGLIB', 'Có nếu JDK proxy'],
   answer: 0,
-  explain: `**Đáp án đúng: không intercept.**
+  explain: `**Tóm tắt:** Phương án private không bị Spring intercept nên @Transactional trên method private không hiệu lực, transaction không bắt đầu.
 
 ### Vì sao đúng
-Proxy không intercept private.
+Spring @Transactional thực hiện qua proxy (JDK dynamic proxy cho interface, CGLIB cho class). Proxy chỉ intercept các public method được gọi từ bên ngoài bean. Khi một method private được gọi (ngay cả từ public method cùng class), lệnh gọi không đi qua proxy nên Spring không nhìn thấy, không bắt đầu transaction và không rollback.
 
 ### Vì sao các phương án còn lại sai
-- **Có/CGLIB/JDK**: đều sai.
+- **Có, intercept hết**: sai — proxy không intercept private method dù method đó có annotation.
+- **Có nếu CGLIB**: sai — CGLIB tạo subclass và override method, nhưng private method không thể bị override nên vẫn không intercept được.
+- **Có nếu JDK proxy**: sai — JDK proxy chỉ proxy interface, không thay đổi hành vi private method bên trong class.
 
-> Senior tip: method transactional phải public.`
+> Senior tip: nếu cần transactional cho method private, tách logic ra bean riêng và gọi qua bean đó, hoặc đặt @Transactional trên public method wrapper.`
 },
 {
   id: 'qz-spring-972',
@@ -11375,47 +11379,47 @@ Bypass proxy nên @Async bỏ qua.
 {
   id: 'qz-testing-061',
   topic: 'testing', level: 'mid',
-  q: `Test có method với {{@RepeatedTest(5)}} (lặp 5 lần) và mỗi lần cần database sạch. Về vòng đời JUnit 5, phát biểu nào đúng?`,
+  q: 'Test có method gắn @RepeatedTest(5) (lặp 5 lần) và mỗi lần cần database sạch. Về vòng đời JUnit 5, phát biểu nào đúng?',
   options: [
-    'Mỗi lần lặp được coi như một test riêng: JUnit tạo instance test class mới, chạy {{@BeforeEach}} → test → {{@AfterEach}} cho mỗi lần (mặc định)',
-    '{{@RepeatedTest}} chỉ chạy 1 lần, 4 lần còn lại bị bỏ qua nếu không có {{@TestFactory}}',
-    '5 lần lặp chia sẻ cùng một instance test class, {{@BeforeEach}}/{{@AfterEach}} chỉ chạy 1 lần trước và sau toàn bộ',
-    '{{@RepeatedTest}} bắt buộc phải dùng kèm {{@ParameterizedTest}}, không thể dùng đơn lẻ'
+    'Mỗi lần lặp là một test độc lập: JUnit tạo instance test class mới, chạy @BeforeEach → test → @AfterEach cho mỗi lần (mặc định)',
+    '@RepeatedTest chỉ chạy một lần, các lần lặp sau bị bỏ qua, bắt buộc dùng kèm @TestFactory mới có nhiều lần lặp',
+    '5 lần lặp chia sẻ cùng một instance test class, @BeforeEach/@AfterEach chỉ chạy một lần trước và sau toàn bộ lớp test',
+    '@RepeatedTest bắt buộc phải dùng kèm @ParameterizedTest, không thể dùng đơn lẻ cho bất kỳ test method nào'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: mỗi lần lặp là một test riêng, instance mới + {{@BeforeEach}}/{{@AfterEach}} chạy lại.**
+  explain: `**Tóm tắt:** Mỗi lần lặp của @RepeatedTest là một test hoàn toàn riêng biệt, có instance mới và vòng đời @BeforeEach/@AfterEach riêng.
 
 ### Vì sao đúng
-{{@RepeatedTest(n)}} lặp lại cùng một test method n lần. Mặc định JUnit 5 dùng vòng đời {{PER_METHOD}}: mỗi lần lặp (repetition) được thực thi như một test method độc lập → JUnit tạo **instance mới** của class test, chạy {{@BeforeEach}} → chạy test → chạy {{@AfterEach}}. Nhờ vậy database/state bị làm bẩn ở lần này không lan sang lần khác. Có thể inject {{RepetitionInfo}} để biết số thứ tự lần lặp và tổng số.
+@RepeatedTest(n) lặp lại cùng một test method n lần. Mặc định JUnit 5 dùng vòng đời PER_METHOD: mỗi lần lặp (repetition) được thực thi như một test method độc lập → JUnit tạo instance mới của class test, chạy @BeforeEach → chạy test → chạy @AfterEach. Nhờ vậy database/state bị làm bẩn ở lần này không lan sang lần khác. Có thể inject RepetitionInfo để biết số thứ tự lần lặp và tổng số.
 
-### Ví dụ số liệu
+### Ví dụ
 ~~~java
 @RepeatedTest(value = 5, name = "Lần {currentRepetition}/{totalRepetitions}")
-void testGoiApi() { ... } // chạy 5 lần, mỗi lần {{@BeforeEach}}/{{@AfterEach}} riêng
+void testGoiApi() { ... } // chạy 5 lần, mỗi lần @BeforeEach/@AfterEach riêng
 ~~~
 
 ### Vì sao các phương án còn lại sai
-- **Chạy 1 lần**: sai, {{@RepeatedTest}} chạy đủ n lần.
-- **Chia sẻ instance, {{@BeforeEach}} chạy 1 lần**: ngược lại, mặc định là instance mới mỗi lần. Chỉ khi dùng {{@TestInstance(Lifecycle.PER_CLASS)}} mới chia sẻ instance (xem câu qz-testing-046).
-- **Bắt buộc kèm {{@ParameterizedTest}}**: sai, dùng đơn lẻ hoàn toàn được. {{@ParameterizedTest}} chạy test với **input khác nhau**, {{@RepeatedTest}} chạy cùng input n lần (dùng kiểm tra ổn định, flaky, thời gian).
+- **@RepeatedTest chỉ chạy một lần**: sai, @RepeatedTest chạy đủ n lần theo khai báo.
+- **Chia sẻ instance, @BeforeEach chỉ chạy một lần**: ngược lại, mặc định là instance mới mỗi lần. Chỉ khi dùng @TestInstance(Lifecycle.PER_CLASS) mới chia sẻ instance (xem câu qz-testing-046).
+- **Bắt buộc kèm @ParameterizedTest**: sai, dùng đơn lẻ hoàn toàn được. @ParameterizedTest chạy test với input khác nhau, @RepeatedTest chạy cùng input n lần (dùng kiểm tra ổn định, flaky, thời gian).
 
-> Senior tip: dùng {{@RepeatedTest}} khi cần phát hiện lỗi ngẫu nhiên (race condition, flaky test) hoặc kiểm tra hành vi dưới tải nhẹ; không lạm dụng để làm chậm suite.`,
+> Senior tip: dùng @RepeatedTest khi cần phát hiện lỗi ngẫu nhiên (race condition, flaky test) hoặc kiểm tra hành vi dưới tải nhẹ; không lạm dụng để làm chậm test suite.`
 },
 {
   id: 'qz-testing-062',
   topic: 'testing', level: 'senior',
-  q: `Test cần ghi file tạm (ví dụ xuất PDF, ghi log) rồi kiểm tra nội dung. Cách an toàn nhất để file không đụng nhau giữa các test và tự dọn dẹp sau khi xong?`,
+  q: 'Test cần ghi file tạm (ví dụ xuất PDF, ghi log) rồi kiểm tra nội dung. Cách an toàn nhất để file không đụng nhau giữa các test và tự dọn dẹp sau khi xong?',
   options: [
-    'Ghi vào thư mục {{java.io.tmpdir}} của hệ thống, JVM tự xóa sau mỗi test',
-    '{{@TempDir}} (JUnit 5): JUnit cung cấp đường dẫn thư mục tách biệt cho mỗi test (hoặc class), tự xóa sạch khi test kết thúc',
-    'Tạo thư mục bằng {{Files.createTempDirectory}} trong {{@BeforeAll}}, không cần xóa lại',
-    'Ghi vào thư mục dự án (ví dụ {{target/test-output}}) để dễ kiểm tra sau khi chạy'
+    'Ghi vào thư mục java.io.tmpdir của hệ thống, nhiều test có thể đụng nhau và JVM không tự xóa file sau mỗi test',
+    'Dùng @TempDir (JUnit 5): JUnit cung cấp thư mục tách biệt cho mỗi test (hoặc class), tự xóa sạch khi test kết thúc',
+    'Tạo thư mục bằng Files.createTempDirectory trong @BeforeAll nhưng không xóa lại, để rác trong ổ cứng và chia sẻ cho cả class',
+    'Ghi vào thư mục dự án (ví dụ target/test-output) để dễ kiểm tra sau khi chạy, nhưng ô nhiễm source control và khác nhau giữa dev và CI'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: @TempDir — thư mục tách biệt, tự dọn dẹp.**
+  explain: `**Tóm tắt:** @TempDir tạo thư mục tạm thời riêng cho từng test method hoặc class, tự động xóa sau khi test kết thúc (pass hay fail đều xóa).
 
-### Cái gì và vì sao cần
-{{@TempDir}} là annotation của JUnit 5 để tạo **thư mục tạm thời riêng** cho test. Test chỉ cần khai báo field {{Path}} gắn {{@TempDir}} (hoặc tham số của method/lifecycle callback), JUnit tạo thư mục, test ghi file vào đó, và JUnit **xóa toàn bộ thư mục sau khi test kết thúc** (dù pass hay fail). Mục đích: test đọc/ghi file mà không ô nhiễm máy phát triển, không đụng nhau giữa các test chạy song song, và không để rác sau khi chạy xong.
+### Vì sao đúng
+@TempDir là annotation của JUnit 5 để tạo thư mục tạm thời **riêng biệt** cho test. Test chỉ cần khai báo field Path gắn @TempDir (hoặc tham số của method/lifecycle callback), JUnit tạo thư mục, test ghi file vào đó, và JUnit **xóa toàn bộ thư mục sau khi test kết thúc**. Mục đích: test đọc/ghi file mà không ô nhiễm máy phát triển, không đụng nhau giữa các test chạy song song, và không để rác sau khi chạy xong.
 
 ### Hoạt động thế nào
 ~~~java
@@ -11436,7 +11440,7 @@ class ExportTest {
 - **Files.createTempDirectory @BeforeAll không xóa**: để rác trong ổ cứng, và nếu tạo trong @BeforeAll thì cùng thư mục chia sẻ cho cả class.
 - **Thư mục dự án (target/...)**: ô nhiễm source control, khác nhau giữa môi trường dev và CI, dễ xóa nhầm source thật.
 
-> Senior tip: dùng @TempDir cho mọi test đọc/ghi file; tránh hard-code đường dẫn tuyệt đối (ví dụ C:/temp, /tmp) vì test sẽ hỏng trên hệ điều hành khác.`,
+> Senior tip: dùng @TempDir cho mọi test đọc/ghi file; tránh hard-code đường dẫn tuyệt đối (ví dụ C:/temp, /tmp) vì test sẽ hỏng trên hệ điều hành khác.`
 },
 {
   id: 'qz-testing-063',
@@ -11472,49 +11476,49 @@ assertEquals(..., spy.tinhTien());
 {
   id: 'qz-testing-064',
   topic: 'testing', level: 'mid',
-  q: `Dùng {{MockitoExtension}} của JUnit 5, bạn stub {{repo.findById(1)}} nhưng trong test KHÔNG gọi repo. Khi chạy test bị lỗi gì, và cách sửa đúng là gì?`,
+  q: 'Dùng MockitoExtension của JUnit 5, bạn stub repo.findById(1) nhưng trong test KHÔNG gọi repo. Khi chạy test bị lỗi gì, và cách sửa đúng là gì?',
   options: [
-    'Chạy bình thường, stub không được dùng không ảnh hưởng kết quả',
-    'Ném {{NoSuchElementException}} vì không tìm thấy stub',
-    'Ném {{UnnecessaryStubbingException}} vì MockitoExtension mặc định dùng {{STRICT_STUBS}}: stub không được dùng thì test fail',
-    'Bị bỏ qua test mà không báo lỗi gì'
+    'Chạy bình thường, stub không được dùng không ảnh hưởng kết quả, test vẫn pass và Mockito không báo cảnh báo nào',
+    'Ném NoSuchElementException vì không tìm thấy stub, nhưng đây là lỗi của Optional không phải của Mockito strict stubs',
+    'Ném UnnecessaryStubbingException vì MockitoExtension mặc định dùng STRICT_STUBS: stub không được dùng thì test fail',
+    'Bị bỏ qua test mà không báo lỗi gì, Mockito coi stub không dùng là bình thường, không ném exception và không fail test'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: UnnecessaryStubbingException do Strict Stubbing (mặc định của MockitoExtension với JUnit 5).**
+  explain: `**Tóm tắt:** MockitoExtension (JUnit 5) bật chế độ Strict Stubs mặc định: mọi stub phải được dùng ít nhất một lần, không thì ném UnnecessaryStubbingException.
 
-### Cái gì và vì sao cần
-Khi dùng {{@ExtendWith(MockitoExtension.class)}} (hoặc {{@MockitoSettings}}) với JUnit 5, Mockito mặc định hoạt động ở chế độ **strict stubs**: mọi stub bạn viết phải được **dùng ít nhất một lần** trong test (qua verify hoặc tương tác thực tế). Nếu có stub không dùng → Mockito ném {{UnnecessaryStubbingException}} và test fail. Mục đích bắt lỗi test "stub rác": người viết thêm stub cho trường hợp không bao giờ xảy ra, làm test thiếu ý nghĩa và dễ bỏ sót case thật.
+### Vì sao đúng
+Khi dùng @ExtendWith(MockitoExtension.class) (hoặc @MockitoSettings) với JUnit 5, Mockito mặc định hoạt động ở chế độ **strict stubs**: mọi stub bạn viết phải được **dùng ít nhất một lần** trong test (qua verify hoặc tương tác thực tế). Nếu có stub không dùng → Mockito ném UnnecessaryStubbingException và test fail. Mục đích bắt lỗi test "stub rác": người viết thêm stub cho trường hợp không bao giờ xảy ra, làm test thiếu ý nghĩa và dễ bỏ sót case thật.
 
 ### Cách sửa
 - Xóa stub không dùng, **hoặc**
-- Đánh dấu stub cho phép không dùng: {{Mockito.lenient().when(repo.findById(1)).thenReturn(...)}}
+- Đánh dấu stub cho phép không dùng: Mockito.lenient().when(repo.findById(1)).thenReturn(...)
 ~~~java
 lenient().when(repo.findById(1)).thenReturn(Optional.of(order));
 ~~~
-Dùng {{lenient()}} khi stub đó là dữ liệu mặc định cho nhiều case, không bắt buộc phải dùng trong test cụ thể.
+Dùng lenient() khi stub đó là dữ liệu mặc định cho nhiều case, không bắt buộc phải dùng trong test cụ thể.
 
 ### Vì sao các phương án còn lại sai
 - **Chạy bình thường**: đúng với Mockito mặc định (lenient), nhưng **không** đúng với MockitoExtension/JUnit 5 mặc định strict.
 - **NoSuchElementException**: không phải lỗi của Mockito trong trường hợp này.
 - **Bỏ qua lặng lẽ**: Mockito fail-fast, không bỏ qua.
 
-> Senior tip: strict stubbing là lưu ý tốt nhưng có thể làm test giòn nếu lạm dụng. Chỉ dùng {{lenient()}} cho stub thực sự không cần verify; mọi stub quan trọng vẫn nên được verify.`,
+> Senior tip: strict stubbing là lưu ý tốt nhưng có thể làm test giòn nếu lạm dụng. Chỉ dùng lenient() cho stub thực sự không cần verify; mọi stub quan trọng vẫn nên được verify.`
 },
 {
   id: 'qz-testing-065',
   topic: 'testing', level: 'senior',
-  q: `Dùng Testcontainers PostgreSQL trong {{@SpringBootTest}} (Spring Boot 3.1+). Cách đơn giản nhất để Spring tự nạp connection string, không phải viết {{@DynamicPropertySource}}?`,
+  q: 'Dùng Testcontainers PostgreSQL trong @SpringBootTest (Spring Boot 3.1+). Cách đơn giản nhất để Spring tự nạp connection string, không phải viết @DynamicPropertySource?',
   options: [
-    'Đặt {{spring.datasource.url}} trong {{application-test.yml}} trỏ tới localhost:5432',
-    'Thêm {{@ServiceConnection}} trên class test (cùng {{@Testcontainers}} + field {{@Container}}), Spring Boot tự lấy URL/tên/mật khẩu từ container',
-    'Chỉ cần field {{@Container}}, Spring Boot tự phát hiện container và cấu hình datasource',
-    'Phải viết {{@DynamicPropertySource}}, Spring Boot không có cách ngắn gọn hơn'
+    'Đặt spring.datasource.url trong application-test.yml trỏ tới localhost:5432, nhưng mất cách ly và phụ thuộc DB máy dev',
+    'Thêm @ServiceConnection trên class test (cùng @Testcontainers + field @Container), Spring Boot tự lấy URL/tên/mật khẩu từ container',
+    'Chỉ cần field @Container, Spring Boot tự phát hiện container và cấu hình datasource mà không cần @ServiceConnection',
+    'Phải viết @DynamicPropertySource cho mỗi trường, Spring Boot không có cách ngắn gọn hơn và @ServiceConnection không tồn tại'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: @ServiceConnection tự ánh xạ connection string từ Testcontainers container.**
+  explain: `**Tóm tắt:** @ServiceConnection (Spring Boot 3.1+) tự động ánh xạ thông tin kết nối từ Testcontainers container vào spring.datasource.*, loại bỏ @DynamicPropertySource thủ công.
 
-### Cái gì và vì sao cần
-{{@ServiceConnection}} (Spring Boot 3.1+) nói với Spring: "container Testcontainers này cung cấp dịch vụ (DB, broker...), hãy tự lấy thông tin kết nối và gán vào {{spring.datasource.*}}". Bạn vẫn cần {{@Testcontainers}} trên class và field {{@Container}} (ví dụ {{PostgreSQLContainer}}) để khởi động/đóng container, nhưng **không cần** {{@DynamicPropertySource}} viết tay cho URL/user/password.
+### Vì sao đúng
+@ServiceConnection nói với Spring: "container Testcontainers này cung cấp dịch vụ (DB, broker...), hãy tự lấy thông tin kết nối và gán vào spring.datasource.*". Bạn vẫn cần @Testcontainers trên class và field @Container (ví dụ PostgreSQLContainer) để khởi động/đóng container, nhưng **không cần** @DynamicPropertySource viết tay cho URL/user/password.
 
 ### Hoạt động thế nào
 ~~~java
@@ -11538,7 +11542,7 @@ Hỗ trợ nhiều dịch vụ: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Kafk
 - **Chỉ @Container**: container được quản lý vòng đời nhưng Spring chưa biết connection string, vẫn cần @DynamicPropertySource.
 - **Phải viết @DynamicPropertySource**: cách cũ (Spring Boot < 3.1), vẫn chạy được nhưng dài dòng hơn.
 
-> Senior tip: dùng @ServiceConnection cho ít boilerplate; kết hợp singleton container (xem câu qz-testing-047) khi nhiều class cùng cần DB để tiết kiệm thời gian khởi động.`,
+> Senior tip: dùng @ServiceConnection cho ít boilerplate; kết hợp singleton container (xem câu qz-testing-047) khi nhiều class cùng cần DB để tiết kiệm thời gian khởi động.`
 },
 {
   id: 'qz-testing-066',
@@ -11639,20 +11643,20 @@ Muốn test **chỉ chạy khi bật thủ công** → đặt biến môi trư�
 {
   id: 'qz-testing-069',
   topic: 'testing', level: 'senior',
-  q: `Test method có {{@Transactional}} (Spring rollback transaction khi test xong). Bạn muốn dữ liệu test ghi vào DB **giữ lại** sau khi kết thúc (ví dụ seed dữ liệu tham khảo). Làm thế nào?`,
+  q: 'Test method có @Transactional (Spring rollback transaction khi test xong). Bạn muốn dữ liệu test ghi vào DB **giữ lại** sau khi kết thúc (ví dụ seed dữ liệu tham khảo). Làm thế nào?',
   options: [
-    'Thêm {{@Rollback(false)}} (hoặc {{@Commit}} trên Spring Framework 5.2+/Boot 2.6+) → transaction commit thật, dữ liệu lưu lại trong DB',
-    '@Transactional test luôn rollback, không thể giữ dữ liệu sau test',
-    'Gọi {{em.clear()}} để dữ liệu được lưu vào DB thật',
-    'Dùng {{@BeforeEach}} tạo lại dữ liệu mỗi lần (không liên quan đến giữ dữ liệu)'
+    'Thêm @Rollback(false) (hoặc @Commit trên Spring Framework 5.2+/Boot 2.6+) → transaction commit thật, dữ liệu lưu lại trong DB',
+    '@Transactional test luôn rollback, không thể giữ dữ liệu sau test và không có cách nào để commit dữ liệu lại',
+    'Gọi em.clear() để dữ liệu được lưu vào DB thật, nhưng em.clear chỉ xóa persistence context không ảnh hưởng rollback',
+    'Dùng @BeforeEach tạo lại dữ liệu mỗi lần (không liên quan đến giữ dữ liệu) và dữ liệu vẫn bị rollback sau khi test kết thúc'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: @Rollback(false) hoặc @Commit để transaction commit thật.**
+  explain: `**Tóm tắt:** @Rollback(false) hoặc @Commit cho phép transaction test commit thật thay vì rollback, dữ liệu sẽ còn lại trong DB.
 
-### Cái gì và vì sao cần
-Khi test method dùng {{@Transactional}} (do Spring Test cung cấp), Spring mở transaction bao quanh test và **rollback** khi kết thúc → mục đích là test không để lại rác trong DB. Nhưng một số trường hợp bạn **muốn dữ liệu lưu lại** (ví dụ seed dữ liệu tham khảo, tạo user mẫu cho các test khác). Lúc đó:
-- {{@Rollback(false)}}: bảo Spring **không rollback** → transaction commit, dữ liệu còn trong DB.
-- {{@Commit}}: ghi rõ ý định commit, ý nghĩa tương tự.
+### Vì sao đúng
+Khi test method dùng @Transactional (do Spring Test cung cấp), Spring mở transaction bao quanh test và **rollback** khi kết thúc → mục đích là test không để lại rác trong DB. Nhưng một số trường hợp bạn **muốn dữ liệu lưu lại** (ví dụ seed dữ liệu tham khảo, tạo user mẫu cho các test khác). Lúc đó:
+- @Rollback(false): bảo Spring **không rollback** → transaction commit, dữ liệu còn trong DB.
+- @Commit: ghi rõ ý định commit, ý nghĩa tương tự.
 
 ### Ví dụ
 ~~~java
@@ -11665,55 +11669,55 @@ void seedDuLieuThamKhao() {
 ~~~
 
 ### Cảnh báo
-Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): test B đọc DB thấy hàng của test A. Nên dọn dẹp trong {{@AfterEach}}, dùng database riêng, hoặc chỉ seed một lần trong container tests.
+Dữ liệu lưu lại có thể **ô nhiễm test khác** (test pollution): test B đọc DB thấy hàng của test A. Nên dọn dẹp trong @AfterEach, dùng database riêng, hoặc chỉ seed một lần trong container tests.
 
 ### Vì sao các phương án còn lại sai
 - **Luôn rollback không thể giữ**: sai, @Rollback(false)/@Commit cho phép giữ.
 - **em.clear()**: chỉ xóa persistence context (cache L1), không ảnh hưởng transaction rollback của Spring Test.
 - **@BeforeEach**: tạo dữ liệu trước mỗi test nhưng vẫn bị rollback sau mỗi test.
 
-> Senior tip: dùng @Commit/@Rollback(false) liêmẫn, chỉ cho dữ liệu thực sự cần lưu (seed). Mọi test business vẫn nên rollback để suite chạy nhanh và độc lập.`,
+> Senior tip: dùng @Commit/@Rollback(false) liêmẫn, chỉ cho dữ liệu thực sự cần lưu (seed). Mọi test business vẫn nên rollback để suite chạy nhanh và độc lập.`
 },
 {
   id: 'qz-testing-070',
   topic: 'testing', level: 'senior',
-  q: `Test gọi REST API thật qua server nhúng ({{WebEnvironment.RANDOM_PORT}}). Library nào phù hợp nhất và lý do?`,
+  q: 'Test gọi REST API thật qua server nhúng (WebEnvironment.RANDOM_PORT). Library nào phù hợp nhất và lý do?',
   options: [
-    '{{WebTestClient}}: chỉ chạy được với WebFlux, không dùng được với Spring MVC',
-    '{{TestRestTemplate}} không hỗ trợ RANDOM_PORT, bắt buộc phải cổng cố định 8080',
-    'Cả hai giống hệt nhau, chọn tùy thích',
-    '{{TestRestTemplate}}: client đồng bộ (dựa trên RestTemplate), gọi HTTP thật, dùng được với MOCK, RANDOM_PORT và DEFINED_PORT — phù hợp Spring MVC'
+    'WebTestClient: chỉ chạy được với WebFlux, không dùng được với Spring MVC và không hỗ trợ gọi HTTP thật qua socket',
+    'TestRestTemplate không hỗ trợ RANDOM_PORT, bắt buộc phải dùng cổng cố định 8080 và dễ bị xung đột khi nhiều test chạy song song',
+    'Cả hai giống hệt nhau, chọn tùy thích và không có sự khác biệt nào về cách sử dụng hay kết quả trả về trong test Spring MVC',
+    'TestRestTemplate: client đồng bộ (dựa trên RestTemplate), gọi HTTP thật, dùng được với MOCK, RANDOM_PORT và DEFINED_PORT — phù hợp Spring MVC'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: TestRestTemplate — client đồng bộ đơn giản cho gọi HTTP thật trong test Spring MVC.**
+  explain: `**Tóm tắt:** TestRestTemplate là client đồng bộ đơn giản cho gọi HTTP thật trong test Spring MVC, hỗ trợ đầy đủ RANDOM_PORT để tránh xung đột cổng.
 
-### Cái gì và vì sao cần
-{{TestRestTemplate}} là wrapper xung quanh {{RestTemplate}}, do Spring Boot cung cấp để test API thật:
-- Dùng với {{@SpringBootTest(webEnvironment = RANDOM_PORT)}} (hoặc {{MOCK}}, {{DEFINED_PORT}}): nó lấy cổng thật của server nhúng và gửi HTTP request thật qua socket.
+### Vì sao đúng
+TestRestTemplate là wrapper xung quanh RestTemplate, do Spring Boot cung cấp để test API thật:
+- Dùng với @SpringBootTest(webEnvironment = RANDOM_PORT) (hoặc MOCK, DEFINED_PORT): nó lấy cổng thật của server nhúng và gửi HTTP request thật qua socket.
 - Phù hợp Stack servlet (Spring MVC), code đơn giản, đồng bộ.
-- Kết quả trả về {{ResponseEntity}} với status, header, body.
+- Kết quả trả về ResponseEntity với status, header, body.
 
-{{WebTestClient}} là client reactive (non-blocking) của Spring: chạy được với WebFlux, và cũng chạy được với MVC thông qua {{MockMvc}} (chế độ MOCK). API phong cách fluent ({{.get().uri(...).exchange()}}), linh hoạt nhưng phức tạp hơn cho trường hợp chỉ cần gọi HTTP thật đơn giản.
+WebTestClient là client reactive (non-blocking) của Spring: chạy được với WebFlux, và cũng chạy được với MVC thông qua MockMvc (chế độ MOCK). API phong cách fluent (.get().uri(...).exchange()), linh hoạt nhưng phức tạp hơn cho trường hợp chỉ cần gọi HTTP thật đơn giản.
 
 ### Vì sao các phương án còn lại sai
 - **WebTestClient chỉ WebFlux**: sai, nó cũng hỗ trợ Spring MVC (qua MockMvc), nhưng không phải lựa chọn đơn giản nhất ở đây.
 - **TestRestTemplate không hỗ trợ RANDOM_PORT**: sai, RANDOM_PORT là trường hợp chính thức dùng TestRestTemplate (giúp tránh đụng cổng 8080 khi chạy song song).
 - **Giống hệt nhau**: khác API (đồng bộ vs reactive), khác mức độ cấu hình.
 
-> Senior tip: chọn TestRestTemplate khi chỉ cần gọi API thật và kiểm tra status/JSON đơn giản; chọn WebTestClient khi cần stream SSE, WebSocket, hoặc test reactive. Luôn dùng RANDOM_PORT trong CI để tránh xung đột cổng.`,
+> Senior tip: chọn TestRestTemplate khi chỉ cần gọi API thật và kiểm tra status/JSON đơn giản; chọn WebTestClient khi cần stream SSE, WebSocket, hoặc test reactive. Luôn dùng RANDOM_PORT trong CI để tránh xung đột cổng.`
 },
 {
   id: 'qz-db-941',
   topic: 'db', level: 'lead',
-  q: `Transaction A ở mức READ COMMITTED đọc hàng đơn hàng id = 5, thấy trạng thái PENDING. Transaction B cập nhật hàng đó thành SHIPPED và commit. A đọc lại cùng hàng id = 5. A thấy gì?`,
+  q: 'Transaction A ở mức READ COMMITTED đọc hàng đơn hàng id = 5, thấy trạng thái PENDING. Transaction B cập nhật hàng đó thành SHIPPED và commit. A đọc lại cùng hàng id = 5. A thấy gì?',
   options: [
-    'Vẫn thấy PENDING, vì READ COMMITTED cũng giữ snapshot trong suốt transaction',
+    'Vẫn thấy PENDING, vì READ COMMITTED cũng giữ snapshot trong suốt transaction của A',
     'Thấy SHIPPED, vì mỗi câu lệnh trong READ COMMITTED lấy snapshot mới nhất đã commit tại thời điểm chạy',
-    'PostgreSQL báo serialization_failure và buột A phải retry',
-    'A bị tự động rollback vì dữ liệu đã đổi'
+    'PostgreSQL báo serialization_failure và buộc A phải retry, dù chỉ là thao tác đọc ở mức READ COMMITTED',
+    'A bị tự động rollback vì dữ liệu đã đổi, PostgreSQL hủy transaction của A khi có transaction khác ghi cùng hàng'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: A thấy SHIPPED, vì mỗi câu lệnh trong READ COMMITTED lấy snapshot mới nhất đã commit.**
+  explain: `**Tóm tắt:** Ở mức READ COMMITTED, mỗi câu SELECT chụp snapshot mới → A thấy SHIPPED sau khi B commit (non-repeatable read).
 
 ### Vì sao đúng
 READ COMMITTED là mức isolation mặc định của PostgreSQL. Ý tưởng: mỗi câu lệnh SQL nhìn thấy một snapshot (bức ảnh dữ liệu) chụp ở thời điểm câu lệnh bắt đầu, bao gồm tất cả thay đổi đã commit trước đó. Lần đọc đầu A thấy PENDING. Sau khi B commit SHIPPED, câu lệnh SELECT tiếp theo của A chụp snapshot mới → thấy SHIPPED. Hiện tượng này gọi là non-repeatable read (đọc lại không khớp) và là cho phép của READ COMMITTED theo tiêu chuẩn SQL.
@@ -11731,43 +11735,43 @@ COMMIT;
 - **serialization_failure**: lỗi này chỉ xảy ra ở mức SERIALIZABLE khi có xung đột ghi, không phải chỉ đọc ở READ COMMITTED.
 - **Tự động rollback**: PostgreSQL không rollback transaction của bạn chỉ vì dữ liệu bị transaction khác đổi.
 
-> Senior tip: READ COMMITTED phù hợp hầu hết giao diện người dùng, nhưng nếu business logic yêu cầu "đọc rồi tính toán rồi ghi dựa trên giá trị đã đọc" (ví dụ kiểm tra số dư trước khi trừ), READ COMMITTED không đủ — cần SELECT ... FOR UPDATE, câu UPDATE có điều kiện, hoặc mức isolation cao hơn kèm retry.`,
+> Senior tip: READ COMMITTED phù hợp hầu hết giao diện người dùng, nhưng nếu business logic yêu cầu "đọc rồi tính toán rồi ghi dựa trên giá trị đã đọc" (ví dụ kiểm tra số dư trước khi trừ), READ COMMITTED không đủ — cần SELECT ... FOR UPDATE, câu UPDATE có điều kiện, hoặc mức isolation cao hơn kèm retry.`
 },
 {
   id: 'qz-db-942',
   topic: 'db', level: 'lead',
-  q: `Hai transaction T1 và T2 cùng mức SERIALIZABLE đều đọc số dư tài khoản id = 7 (100 USD), rồi cả hai cùng trừ 50 USD và commit. PostgreSQL xử lý thế nào?`,
+  q: 'Hai transaction T1 và T2 cùng mức SERIALIZABLE đều đọc số dư tài khoản id = 7 (100 USD), rồi cả hai cùng trừ 50 USD và commit. PostgreSQL xử lý thế nào?',
   options: [
-    'Cả hai commit thành công, số dư cuối là 0 USD (mỗi transaction trừ một lần)',
-    'PostgreSQL khóa dòng để T2 chờ T1, không bao giờ báo lỗi 40001',
+    'Cả hai commit thành công, số dư cuối là 0 USD (mỗi transaction trừ một lần, lost update xảy ra)',
+    'PostgreSQL khóa dòng để T2 chờ T1, không bao giờ báo lỗi 40001 và chờ đến khi T1 commit hoặc rollback',
     'Một transaction bị PostgreSQL từ chối với mã SQLSTATE 40001, ứng dụng bắt lỗi và retry trong transaction MỚI',
-    'Mã 40001 chỉ xảy ra ở mức Read Committed'
+    'Mã 40001 chỉ xảy ra ở mức Read Committed, SERIALIZABLE không bao giờ phát hiện xung đột đọc-ghi'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: Một transaction nhận SQLSTATE 40001, ứng dụng bắt lỗi và retry trong transaction mới.**
+  explain: `**Tóm tắt:** Ở mức SERIALIZABLE, PostgreSQL dùng SSI phát hiện xung đột đọc-ghi → abort một transaction với lỗi 40001, ứng dụng phải retry trong transaction mới.
 
 ### Vì sao đúng
-SERIALIZABLE của PostgreSQL dùng SSI (Serializable Snapshot Isolation): theo dõi các phụ thuộc đọc-ghi giữa transaction. Nếu hai transaction cùng đọc dữ liệu rồi cùng ghi (rủi ro lost update), PostgreSQL phát hiện xung đột và abort một trong hai với lỗi could not serialize access due to concurrent update, mã SQLSTATE 40001. Transaction còn lại commit bình thường. Ứng dụng phải bắt lỗi 40001 và làm lại toàn bộ thao tác trong một transaction mới — không được retry trong transaction cũ vì transaction cũ đã bị đánh dấu abort.
+SERIALIZABLE của PostgreSQL dùng SSI (Serializable Snapshot Isolation): theo dõi các phụ thuộc đọc-ghi giữa transaction. Nếu hai transaction cùng đọc dữ liệu rồi cùng ghi (rủi ro lost update), PostgreSQL phát hiện xung đột và abort một trong hai với lỗi "could not serialize access due to concurrent update", mã SQLSTATE 40001. Transaction còn lại commit bình thường. Ứng dụng phải bắt lỗi 40001 và làm lại toàn bộ thao tác trong một transaction mới — không được retry trong transaction cũ vì transaction cũ đã bị đánh dấu abort.
 
 ### Vì sao các phương án còn lại sai
-- **Cả hai commit thành công**: nếu PostgreSQL để y hếp thì hai lượt trừ 50 đều ghi thành 50 (từ 100) thay vì 0 — lost update, vi phạm serializable.
+- **Cả hai commit thành công**: nếu PostgreSQL để y như vậy thì hai lượt trừ 50 đều ghi thành 50 (từ 100) thay vì 0 — lost update, vi phạm serializable.
 - **Khóa dòng không bao giờ báo 40001**: SSI không dùng pessimistic lock để chặn; nó cho chạy rồi phát hiện xung đột khi commit bằng lỗi 40001.
 - **40001 chỉ Read Committed**: ngược lại, 40001 đặc trưng của SERIALIZABLE (và Repeatable Read khi cập nhật dòng đã đổi); Read Committed đơn thuần không ngăn lost update.
 
-> Senior tip: khi dùng SERIALIZABLE hoặc Repeatable Read trên PostgreSQL, hãy bọc vòng retry ngoài method @Transactional (ví dụ Spring Retry quanh method), và giới hạn số lần thử để tránh vòng lặp vô hạn khi tranh chấp thực sự cao.`,
+> Senior tip: khi dùng SERIALIZABLE hoặc Repeatable Read trên PostgreSQL, hãy bọc vòng retry ngoài method @Transactional (ví dụ Spring Retry quanh method), và giới hạn số lần thử để tránh vòng lặp vô hạn khi tranh chấp thực sự cao.`
 },
 {
   id: 'qz-db-943',
   topic: 'db', level: 'mid',
-  q: `Bảng orders sau một sự kiện flash sale có hàng triệu hàng bị UPDATE/DELETE, dung lượng bảng tăng gấp hai nhưng số hàng thực tế không đổi. DBA cần giải phóng trống về hệ điều hành. Phát biểu nào đúng?`,
+  q: 'Bảng orders sau một sự kiện flash sale có hàng triệu hàng bị UPDATE/DELETE, dung lượng bảng tăng gấp hai nhưng số hàng thực tế không đổi. DBA cần giải phóng trống về hệ điều hành. Phát biểu nào đúng?',
   options: [
-    'VACUUM thường ngay lập tức trả toàn bộ dung lượng về hệ điều hành',
-    'VACUUM FULL có thể chạy trực tuyến, bảng vẫn đọc ghi bình thường trong suốt quá trình',
-    'VACUUM FULL chỉ rebuild index, không động vào bảng dữ liệu',
-    'VACUUM thường đánh dấu hàng đã xóa để tái sử dụng lại trong bảng; VACUUM FULL viết lại toàn bộ bảng để trả dung lượng về hệ điều hành, nhưng cần khóa toàn bảng (ACCESS EXCLUSIVE) nên nên chạy trong cửa sổ bảo trì'
+    'VACUUM thường ngay lập tức trả toàn bộ dung lượng về hệ điều hành, vì bảng được dọn sạch ngay và không còn chứa hàng đã xóa nào cả hay thu hồi không gian',
+    'VACUUM FULL có thể chạy trực tuyến, bảng vẫn đọc ghi bình thường trong suốt quá trình và không cần cửa sổ bảo trì hay ngừng dịch vụ hay ảnh hưởng người dùng',
+    'VACUUM FULL chỉ rebuild index, không động vào bảng dữ liệu và chỉ tác động lên cấu trúc index còn lại, dữ liệu hàng vẫn nguyên vẹn và không bị xóa',
+    'VACUUM thường đánh dấu hàng đã xóa để tái sử dụng; VACUUM FULL viết lại toàn bộ bảng để trả trống về hệ điều hành, cần khóa toàn bảng nên chạy trong cửa sổ bảo trì'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: VACUUM thường tái sử dụng không gian trong bảng; VACUUM FULL viết lại bảng để trả trống về hệ điều hành, nhưng khóa toàn bảng.**
+  explain: `**Tóm tắt:** VACUUM thường chỉ đánh dấu trống để tái dùng trong bảng; VACUUM FULL mới viết lại bảng trả trống về OS, nhưng khóa toàn bảng nên phải chạy lúc bảo trì.
 
 ### Vì sao đúng
 PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiên bản mới và đánh dấu hàng cũ là dead tuple. VACUUM thường quét bảng, đánh dấu khoảng trống của dead tuple để các INSERT sau này tái sử dụng, và cập nhật visibility map — nhưng **không trả dung lượng về hệ điều hành**. VACUUM FULL viết lại toàn bộ bảng và index vào tệp mới, rồi xóa tệp cũ, do đó trả trống về hệ điều hành. Làm vậy cần khóa ACCESS EXCLUSIVE trên bảng (không đọc được, không ghi được) trong toàn thời gian chạy, nên chỉ thực hiện trong cửa sổ bảo trì.
@@ -11777,7 +11781,7 @@ PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiê
 - **VACUUM FULL chạy trực tuyến, bảng vẫn đọc ghi bình thường**: sai, khóa toàn bảng nên bảng bị ngừng phục vụ trong lúc chạy.
 - **VACUUM FULL chỉ rebuild index**: sai, nó viết lại cả bảng dữ liệu.
 
-> Senior tip: nếu không thể ngừng bảng, có công cụ bên thứ ba (ví dụ pg_repack) viết lại bảng mà không giữ khóa lâu dài. Tránh để bảng bloat quá lâu vì ảnh hưởng hiệu năng quét và index-only scan.`,
+> Senior tip: nếu không thể ngừng bảng, có công cụ bên thứ ba (ví dụ pg_repack) viết lại bảng mà không giữ khóa lâu dài. Tránh để bảng bloat quá lâu vì ảnh hưởng hiệu năng quét và index-only scan.`
 },
 {
   id: 'qz-db-944',
@@ -11806,15 +11810,15 @@ PostgreSQL dùng MVCC: UPDATE/DELETE không xóa ngay hàng cũ, mà tạo phiê
 {
   id: 'qz-db-945',
   topic: 'db', level: 'senior',
-  q: `DBA tạo partial index: CREATE INDEX ON orders (created_at) WHERE status = 'PENDING'. Câu query sau đây planner có thể sử dụng index này?`,
+  q: 'DBA tạo partial index: CREATE INDEX ON orders (created_at) WHERE status = \'PENDING\'. Câu query sau đây planner có thể sử dụng index này?',
   options: [
     'Điều kiện WHERE của query có thể được chứng minh là khớp với điều kiện của index (ví dụ status bằng giá trị PENDING)',
-    'Mọi query lọc cột status đều dùng được partial index này',
-    'Partial index chỉ chứa một phần của cột, nên query phải SELECT đúng cột đó',
-    'Partial index tự động xóa khi không còn hàng nào thỏa điều kiện'
+    'Mọi query lọc cột status đều dùng được partial index này, dù điều kiện WHERE khác với giá trị khai báo của index',
+    'Partial index chỉ chứa một phần của cột, nên query phải SELECT đúng cột đó và không thể dùng cho các cột khác',
+    'Partial index tự động xóa khi không còn hàng nào thỏa điều kiện và không cần DROP INDEX để loại bỏ'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: chỉ khi điều kiện của query khớp (được chứng minh là thỏa) với điều kiện WHERE của index.**
+  explain: `**Tóm tắt:** Partial index chỉ dùng được khi điều kiện WHERE của query khớp (được planner chứng minh) với predicate của index.
 
 ### Vì sao đúng
 Partial index chỉ lưu các hàng thỏa điều kiện của nó, ví dụ chỉ hàng status = PENDING. Khi lập kế hoạch, PostgreSQL phải chứng minh mọi hàng trả về bởi query đều nằm trong điều kiện của index. Nếu query viết WHERE status = PENDING AND created_at < ..., planner thấy điều kiện status khớp nên có thể dùng index. Nếu query viết WHERE status IN (PENDING, PROCESSING), planner không thể đảm bảo mỗi hàng đều PENDING, nên bỏ qua partial index (trừ khi viết lại query).
@@ -11824,20 +11828,20 @@ Partial index chỉ lưu các hàng thỏa điều kiện của nó, ví dụ ch
 - **Chỉ chứa một phần cột**: đó là covering index (INCLUDE) hoặc expression index, không phải partial. Partial là lọc các hàng, không phải cột.
 - **Tự động xóa**: không có cơ chế này; index vẫn tồn tại cho đến khi DROP INDEX.
 
-> Senior tip: partial index cực kỳ hiệu quả cho trạng thái hiếm (ví dụ chỉ 0,1% hàng là PENDING): index nhỏ, nằm trong RAM, và hàng ghi trạng thái khác không làm cập nhật index. Lưu ý query phải viết điều kiện khớp đúng với predicate đã khai báo.`,
+> Senior tip: partial index cực kỳ hiệu quả cho trạng thái hiếm (ví dụ chỉ 0,1% hàng là PENDING): index nhỏ, nằm trong RAM, và hàng ghi trạng thái khác không làm cập nhật index. Lưu ý query phải viết điều kiện khớp đúng với predicate đã khai báo.`
 },
 {
   id: 'qz-db-946',
   topic: 'db', level: 'senior',
-  q: `Index: CREATE INDEX ON orders (customer_id) INCLUDE (status). Query SELECT status FROM orders WHERE customer_id = ?. Khi nào PostgreSQL có thể làm index-only scan (không đọc bảng)?`,
+  q: 'Index: CREATE INDEX ON orders (customer_id) INCLUDE (status). Query SELECT status FROM orders WHERE customer_id = ?. Khi nào PostgreSQL có thể làm index-only scan (không đọc bảng)?',
   options: [
-    'INCLUDE nghĩa là index chỉ chứa cột status, bỏ customer_id đi',
-    'Khi visibility map đánh dấu các trang là all-visible, PostgreSQL đọc toàn bộ cần từ index, chỉ nhịp heap cho các trang chưa all-visible; bảng ghi nhiều thì cần VACUUM thường xuyên',
-    'INCLUDE thay thế PRIMARY KEY',
-    'Index-only scan luôn nhanh hơn, bất kể bảng vừa ghi bao nhiêu hàng'
+    'INCLUDE nghĩa là index chỉ chứa cột status, bỏ customer_id đi và chỉ dùng cột status để tìm kiếm, customer_id bị bỏ qua hoàn toàn không còn dùng để lọc',
+    'Khi visibility map đánh dấu các trang all-visible, PostgreSQL đọc toàn bộ từ index, chỉ truy cập heap cho các trang chưa all-visible; bảng ghi nhiều cần VACUUM thường xuyên',
+    'INCLUDE thay thế PRIMARY KEY và không có ràng buộc duy nhất, nên index INCLUDE có thể đóng vai trò khóa chính và kiểm tra trùng lặp dữ liệu',
+    'Index-only scan luôn nhanh hơn, bất kể bảng vừa ghi bao nhiêu hàng và không phụ thuộc vào visibility map hay VACUUM mà luôn đọc toàn bộ từ index'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: khi visibility map cho biết trang all-visible, PostgreSQL đọc toàn bộ từ index, chỉ truy cập heap cho các trang chưa all-visible.**
+  explain: `**Tóm tắt:** Index-only scan xảy ra khi visibility map cho biết trang heap all-visible; nếu không thì PostgreSQL vẫn phải đọc heap, mất lợi ích.
 
 ### Vì sao đúng
 INCLUDE thêm cột vào phần lá của index mà không tham gia sắp xếp. Query cần customer_id (tìm kiếm) và status (trả về) — hai cột đều nằm trong index. Nếu visibility map cho biết tất cả tuple trên trang heap đều visible (đã được VACUUM), PostgreSQL không cần truy cập heap, gọi là index-only scan, tránh đọc ngẫu nhiên bảng. Bảng có nhiều UPDATE/DELETE → visibility map lỗi thời → heap fetches cao → cần VACUUM thường xuyên (hoặc autovacuum mạnh hơn cho bảng đó).
@@ -11847,53 +11851,53 @@ INCLUDE thêm cột vào phần lá của index mà không tham gia sắp xếp.
 - **INCLUDE thay thế PRIMARY KEY**: index bao gồm không ràng buộc duy nhất, không thay khóa chính.
 - **Luôn nhanh hơn bất kể ghi nhiều**: nếu visibility map lỗi thời, PostgreSQL vẫn phải đọc heap, index-only scan mất lợi ích; lại có chi phí bảo trì index lớn hơn khi ghi.
 
-> Senior tip: kiểm tra EXPLAIN (ANALYZE, BUFFERS), dòng Heap Fetches cho biết số lần vẫn phải đọc bảng. Heap Fetches cao nghĩa visibility map lạc hậu, cần chỉnh autovacuum cho bảng đó.`,
+> Senior tip: kiểm tra EXPLAIN (ANALYZE, BUFFERS), dòng Heap Fetches cho biết số lần vẫn phải đọc bảng. Heap Fetches cao nghĩa visibility map lạc hậu, cần chỉnh autovacuum cho bảng đó.`
 },
 {
   id: 'qz-db-947',
   topic: 'db', level: 'lead',
-  q: `Transaction T1 chạy SELECT * FROM orders WHERE id = 5 FOR UPDATE và chưa commit. Transaction T3 chạy cùng câu lệnh nhưng thêm NOWAIT. Điều gì xảy ra?`,
+  q: 'Transaction T1 chạy SELECT * FROM orders WHERE id = 5 FOR UPDATE và chưa commit. Transaction T3 chạy cùng câu lệnh nhưng thêm NOWAIT. Điều gì xảy ra?',
   options: [
-    'FOR UPDATE khóa toàn bộ bảng, T3 phải chờ',
-    'NOWAIT khiến T3 chờ vô thời hạn cho đến khi T1 commit',
+    'FOR UPDATE khóa toàn bộ bảng, T3 phải chờ và không thể đọc bất kỳ hàng nào cho đến khi T1 kết thúc',
+    'NOWAIT khiến T3 chờ vô thời hạn cho đến khi T1 commit hoặc rollback rồi mới tiếp tục',
     'FOR UPDATE khóa các hàng trả về cho đến khi T1 commit/rollback; NOWAIT báo lỗi ngay thay vì chờ',
-    'SELECT không bao giờ bị khóa, nên T3 đọc bình thường không bị ảnh hưởng'
+    'SELECT không bao giờ bị khóa, nên T3 đọc bình thường không bị ảnh hưởng, chỉ FOR UPDATE mới khóa hàng'
   ],
   answer: 2,
-  explain: `**Đáp án đúng: FOR UPDATE khóa hàng trả về đến hết transaction; NOWAIT báo lỗi ngay.**
+  explain: `**Tóm tắt:** FOR UPDATE khóa hàng đến hết transaction; NOWAIT khiến PostgreSQL báo lỗi ngay thay vì chờ (mã 55P03).
 
 ### Vì sao đúng
-SELECT ... FOR UPDATE lấy row-level lock (khoá hàng) trên các hàng query trả về, giữ đến khi transaction commit hoặc rollback. Transaction khác muốn UPDATE/DELETE hoặc cũng FOR UPDATE cùng hàng phải chờ. Nếu thêm FOR UPDATE NOWAIT, PostgreSQL không chờ: ngay lập tức báo lỗi could not obtain lock on row (mã 55P03), ứng dụng kịp quyết định retry hay bỏ qua. Đây là nền tảng của mẫu hàng đợi công việc (job queue) với SKIP LOCKED.
+SELECT ... FOR UPDATE lấy row-level lock (khóa hàng) trên các hàng query trả về, giữ đến khi transaction commit hoặc rollback. Transaction khác muốn UPDATE/DELETE hoặc cũng FOR UPDATE cùng hàng phải chờ. Nếu thêm FOR UPDATE NOWAIT, PostgreSQL không chờ: ngay lập tức báo lỗi "could not obtain lock on row" (mã 55P03), ứng dụng kịp quyết định retry hay bỏ qua. Đây là nền tảng của mẫu hàng đợi công việc (job queue) với SKIP LOCKED.
 
 ### Vì sao các phương án còn lại sai
-- **Khóa toàn bộ bảng**: FOR UPDATE chỉ khoá các hàng mà câu SELECT trả về, không phải LOCK TABLE.
+- **Khóa toàn bộ bảng**: FOR UPDATE chỉ khóa các hàng mà câu SELECT trả về, không phải LOCK TABLE.
 - **NOWAIT chờ vô thời hạn**: ngược lại, NOWAIT là không chờ whatsoever; chờ mặc định (không có NOWAIT/SKIP LOCKED) thì mới chờ đến hết lock timeout.
 - **SELECT không bao giờ bị ảnh hưởng**: SELECT thông thường đọc snapshot (MVCC) không bị writer chặn, nhưng SELECT ... FOR UPDATE là lệnh ghi lock, nó phối hợp với các transaction ghi khác.
 
-> Senior tip: dùng FOR UPDATE SKIP LOCKED khi nhiều worker cùng lấy việc từ hàng đợi — mỗi worker bỏ qua hàng đang bị khác khoá và lấy hàng khác, tránh xếp hàng chờ một hàng duy nhất.`,
+> Senior tip: dùng FOR UPDATE SKIP LOCKED khi nhiều worker cùng lấy việc từ hàng đợi — mỗi worker bỏ qua hàng đang bị khác khóa và lấy hàng khác, tránh xếp hàng chờ một hàng duy nhất.`
 },
 {
   id: 'qz-db-948',
   topic: 'db', level: 'lead',
-  q: `Ứng dụng dùng pg_advisory_lock(12345) trên một kết nối từ HikariCP để đảm bảo chỉ một instance chạy job migration. Ứ dụng bị crash trước khi gọi unlock. Điều gì xảy ra với khóa đó, và cách an toàn hơn là gì?`,
+  q: 'Ứng dụng dùng pg_advisory_lock(12345) trên một kết nối từ HikariCP để đảm bảo chỉ một instance chạy job migration. Ứng dụng bị crash trước khi gọi unlock. Điều gì xảy ra với khóa đó, và cách an toàn hơn là gì?',
   options: [
-    'Advisory lock gắn với một hàng dữ liệu, mất khi hàng đó đổi',
-    'pg_advisory_lock tự giải phóng khi transaction commit',
-    'Advisory lock chỉ tồn tại trong một session, không chia sẻ giữa các instance ứng dụng',
-    'pg_advisory_lock là khóa ở mức session: nếu session kết thúc mà không unlock rõ ràng (app crash), khóa vẫn còn; dùng pg_advisory_xact_lock (mức transaction) tự giải phóng khi commit/rollback an toàn hơn cho job scheduler'
+    'Advisory lock gắn với một hàng dữ liệu, mất khi hàng đó đổi và chỉ có hiệu lực trong cùng một bảng, không chia sẻ giữa các session hay instance ứng dụng và không giúp triển khai distributed lock',
+    'pg_advisory_lock tự giải phóng khi transaction commit và không liên quan đến session, nên an toàn dùng khi ứng dụng crash giữa chừng hay job scheduler bị gián đoạn bất ngờ',
+    'Advisory lock chỉ tồn tại trong một session, không chia sẻ giữa các instance ứng dụng và không giúp triển khai distributed lock trên cùng một database hay cluster khác',
+    'pg_advisory_lock là khóa ở mức session: nếu session kết thúc mà không unlock rõ ràng, khóa vẫn còn; dùng pg_advisory_xact_lock (mức transaction) tự giải phóng khi commit/rollback an toàn hơn cho scheduler'
   ],
   answer: 3,
-  explain: `**Đáp án đúng: session-level advisory lock vẫn còn nếu session không unlock rõ ràng; nên dùng transaction-level cho job scheduler.**
+  explain: `**Tóm tắt:** Session-level advisory lock vẫn còn nếu session không unlock rõ ràng; nên dùng transaction-level (pg_advisory_xact_lock) cho job scheduler.
 
 ### Vì sao đúng
 Advisory lock là khóa do ứng dụng tự quản lý trên một số nguyên (bigint), không gắn với hàng hay bảng nào. pg_advisory_lock(key) ở mức session: khóa giữ nguyên cho đến khi cùng session gọi pg_advisory_unlock(key) hoặc session ngắt kết nối. Nếu ứng dụng crash hoặc kết nối trả về pool mà quên unlock, khóa còn treo và các instance khác bị chặn (cho đến khi khởi động lại DB). pg_advisory_xact_lock(key) ở mức transaction: tự giải phóng khi transaction commit hoặc rollback, an toàn hơn cho mô hình job scheduler hay migration lock.
 
 ### Vì sao các phương án còn lại sai
-- **Gắn với hàng dữ liệu**: advisory lock không liên quan hàng/bản ghi; SELECT FOR UPDATE mới khoá hàng.
+- **Gắn với hàng dữ liệu**: advisory lock không liên quan hàng/bản ghi; SELECT FOR UPDATE mới khóa hàng.
 - **Tự giải phóng khi commit**: đúng với _xact_lock, không phải pg_advisory_lock mức session.
 - **Chỉ tồn tại trong một session, không chia sẻ**: advisory lock chính là cơ chế chia sẻ giữa các session/instance, đó mới là lý do dùng làm distributed lock trong một database.
 
-> Senior tip: advisory lock không tự hết hạn theo thời gian (trừ khi ngắt session), nên tránh dùng session-level trong mã ứng dụng có thể crash giữa chừng. Luôn có thời gian chờ hoặc dùng xact-lock, và theo dõi pg_locks để phát hiện khóa treo.`,
+> Senior tip: advisory lock không tự hết hạn theo thời gian (trừ khi ngắt session), nên tránh dùng session-level trong mã ứng dụng có thể crash giữa chừng. Luôn có thời gian chờ hoặc dùng xact-lock, và theo dõi pg_locks để phát hiện khóa treo.`
 },
 {
   id: 'qz-db-949',
@@ -11921,15 +11925,15 @@ Mỗi pod 30 kết nối, 3 pod = 90 kết nối đến một database cho phép
 {
   id: 'qz-db-950',
   topic: 'db', level: 'lead',
-  q: `Code xử lý database bằng JDBC thuần nhưng quên đóng Connection trong một nhánh xử lý lỗi. Sau một thời gian chạy, các request mới bị treo rồi báo timeout. Nguyên nhân gốc và cách sửa?`,
+  q: 'Code xử lý database bằng JDBC thuần nhưng quên đóng Connection trong một nhánh xử lý lỗi. Sau một thời gian chạy, các request mới bị treo rồi báo timeout. Nguyên nhân gốc và cách sửa?',
   options: [
-    'Connection bị rò rỉ (không đóng) làm HikariCP cạn kiệt: maximumPoolSize hết, request mới chờ trong hàng pending rồi timeout; sửa bằng DataSource/HikariCP và try-with-resources, không lưu Connection vào biến tĩnh',
-    'Tăng maximumPoolSize lên cao là cách xử lý tốt nhất',
-    'Connection leak chỉ xảy ra khi database restart',
-    'HikariCP tự đóng connection sau 30 giây dù code chưa đóng'
+    'Connection bị rò rỉ (không đóng) làm HikariCP cạn kiệt: maximumPoolSize hết, request mới chờ trong hàng pending rồi timeout; sửa bằng try-with-resources và không lưu Connection lâu dài',
+    'Tăng maximumPoolSize lên cao là cách xử lý tốt nhất, bù đắp rò rỉ nhưng dễ gây quá tải database khi nhiều request cùng truy cập và chạy song song',
+    'Connection leak chỉ xảy ra khi database restart, không liên quan đến việc code quên đóng kết nối trong try-with-resources hay finally, mà là do developer quên đóng kết nối sau mỗi lần dùng',
+    'HikariCP tự đóng connection sau 30 giây dù code chưa đóng, nên không cần lo lắng về rò rỉ connection và try-with-resources là dư thừa, HikariCP chỉ cảnh báo rò rỉ, không tự khắc phục'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: rò rỉ connection cạn kiệt pool, request mới chờ pending rồi timeout.**
+  explain: `**Tóm tắt:** Rò rỉ connection làm cạn kiệt pool, request mới chờ pending rồi timeout; sửa gốc bằng try-with-resources, không giữ connection lâu.
 
 ### Vì sao đúng
 Mỗi lần lấy Connection từ pool mà không đóng (thiếu try-with-resources hoặc finally: connection.close()), connection đó vẫn được tính là đang dùng cho đến khi ứng dụng khởi động lại. Sau một thời gian, số connection đang dùng đạt maximumPoolSize; mọi request mới phải chờ trong hàng đợi pool (connections_pending tăng) đến khi hết connectionTimeout (mặc định 30 giây) rồi báo timeout. Cách sửa: lấy Connection thông qua DataSource/HikariCP, luôn đóng trong try-with-resources, và không giữ Connection trong biến tĩnh hoặc class-level — mỗi đơn vị làm việc mở, dùng, đóng ngay.
@@ -11945,7 +11949,7 @@ try (Connection conn = dataSource.getConnection()) {
 - **Chỉ xảy ra khi database restart**: ngược lại, restart database mới làm kết nối treo bị đóng và pool reset, lỗi tạm thời biến mất mà nguyên nhân vẫn còn.
 - **HikariCP tự đóng sau 30 giây**: HikariCP đóng connection uất (idleTimeout) nhưng connection đang được code check out mà không đóng không tự thu hồi theo mặc định (cần bật leak detection riêng và nó chỉ cảnh báo, không tự sửa an toàn).
 
-> Senior tip: bật HikariCP leak detection (leakDetectionThreshold, ví dụ 60000 ms) ở môi trường dev/staging để phát hiện đoạn code quên đóng qua log, nhưng đó chỉ là cảnh báo; sửa gốc vẫn là try-with-resources và không giữ connection lâu dài.`,
+> Senior tip: bật HikariCP leak detection (leakDetectionThreshold, ví dụ 60000 ms) ở môi trường dev/staging để phát hiện đoạn code quên đóng qua log, nhưng đó chỉ là cảnh báo; sửa gốc vẫn là try-with-resources và không giữ connection lâu dài.`
 },
 {
   id: 'qz-api-076',
