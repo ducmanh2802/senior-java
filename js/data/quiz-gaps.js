@@ -6825,6 +6825,241 @@ Lead bảo vệ team và quản lý expectation.
 - **Bỏ testing**: rủi ro production.
 
 > Senior tip: protect the team, manage expectations.`
+},
+{
+  id: 'qz-frontend-123',
+  topic: 'frontend', level: 'senior',
+  q: 'Vue 3: ref vs reactive. Khi nào nên dùng ref và khi nào reactive?',
+  options: [
+    'ref cho primitive và gán lại toàn bộ object; reactive cho object và mutate property.',
+    'ref chỉ Composition API, reactive chỉ Options API.',
+    'reactive gán lại toàn bộ object vẫn reactive.',
+    'ref không unwrap trong template.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: ref cho primitive và gán lại toàn bộ object; reactive cho object và mutate property.**
+
+### Vì sao đúng
+ref bọc .value, reactive là proxy; gán lại reactive làm mất reactivity.
+
+### Vì sao các phương án khác sai
+- ref/reactive không phân theo API style.
+- reactive gán lại toàn bộ mất reactivity.
+- ref tự unwrap trong template.
+
+> Senior tip: default ref cho state đơn giản.`
+},
+{
+  id: 'qz-frontend-124',
+  topic: 'frontend', level: 'senior',
+  q: 'Vue 3: computed vs watch. Chọn câu đúng nhất.',
+  options: [
+    'computed dẫn xuất đồng bộ có cache; watch side-effect khi state đổi.',
+    'watch luôn đồng bộ.',
+    'computed hỗ trợ async cache tốt.',
+    'watchEffect không auto-track.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: computed dẫn xuất đồng bộ có cache; watch side-effect khi state đổi.**
+
+### Vì sao đúng
+computed cache và đồng bộ; watch cho side-effect.
+
+### Vì sao các phương án khác sai
+- watch có thể async.
+- computed async không cache tốt.
+- watchEffect tự track.
+
+> Senior tip: computed cho derived state.`
+},
+{
+  id: 'qz-frontend-125',
+  topic: 'frontend', level: 'mid',
+  multi: true,
+  q: 'Vue: key trong v-for. Hai phát biểu đúng? (Chọn 2)',
+  options: [
+    'key phải ổn định, duy nhất.',
+    'index làm key an toàn khi reorder.',
+    'Không key dùng in-place patch, có thể bug.',
+    'key có thể trùng.',
+    'key chỉ ảnh hưởng hiệu năng.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: key phải ổn định, duy nhất · Không key dùng in-place patch, có thể bug.**
+
+### Vì sao đúng
+key ổn định giúp reuse đúng.
+
+### Vì sao các phương án khác sai
+- index không an toàn khi reorder.
+- key trùng gây reuse sai.
+- key ảnh hưởng correctness.
+
+> Senior tip: luôn dùng id ổn định.`
+},
+{
+  id: 'qz-frontend-126',
+  topic: 'frontend', level: 'senior',
+  q: 'Vue 3: onUnmounted chạy khi nào?',
+  options: [
+    'Sau khi component remove khỏi DOM, để cleanup.',
+    'Trước mount, để fetch.',
+    'Chỉ khi router navigation.',
+    'Vue tự cleanup fetch.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Sau khi component remove khỏi DOM, để cleanup.**
+
+### Vì sao đúng
+onUnmounted chạy sau unmount.
+
+### Vì sao các phương án khác sai
+- trước mount là onBeforeMount.
+- v-if false cũng unmount.
+- Vue không tự cleanup fetch.
+
+> Senior tip: cleanup timer/listener.`
+},
+{
+  id: 'qz-frontend-127',
+  topic: 'frontend', level: 'senior',
+  q: 'Axios interceptor refresh token: pattern đúng?',
+  options: [
+    '401 → refresh → retry, queue song song.',
+    'Refresh trước mỗi call.',
+    'Lưu access token localStorage.',
+    'Không cần queue.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 401 → refresh → retry, queue song song.**
+
+### Vì sao đúng
+single-flight refresh + queue.
+
+### Vì sao các phương án khác sai
+- refresh trước mỗi call race.
+- localStorage XSS risk.
+- không queue nhiều refresh.
+
+> Senior tip: implement single-flight.`
+}
+
+,
+{
+  id: 'qz-frontend-128',
+  topic: 'frontend', level: 'senior',
+  q: 'CORS preflight với Spring Security: cần cấu hình gì?',
+  options: [
+    'Cho phép OPTIONS preflight và set CORS headers trước security filter.',
+    'Tắt CSRF là đủ.',
+    'Chỉ cần @CrossOrigin trên controller.',
+    'Preflight không cần Authorization header.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Cho phép OPTIONS preflight và set CORS headers trước security filter.**
+
+### Vì sao đúng
+Spring Security xử lý CORS trước auth filter.
+
+### Vì sao các phương án khác sai
+- CSRF khác CORS.
+- security filter chặn trước controller.
+- preflight vẫn cần CORS headers.
+
+> Senior tip: configure CorsFilter bean.`
+},
+{
+  id: 'qz-frontend-129',
+  topic: 'frontend', level: 'senior',
+  q: 'SPA fallback index.html khi deploy cùng Spring Boot: cách đúng?',
+  options: [
+    'Fallback route trả index.html cho path không phải API/static.',
+    '404 handler trả index.html cho mọi request.',
+    'Disable Spring MVC.',
+    'Set error page /error to index.html.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Fallback route trả index.html cho path không phải API/static.**
+
+### Vì sao đúng
+SPA routing cần fallback nhưng API/static xử lý riêng.
+
+### Vì sao các phương án khác sai
+- 404 handler làm API 404 thành HTML.
+- disable MVC mất backend.
+- error page không đúng semantic.
+
+> Senior tip: exclude /api.`
+},
+{
+  id: 'qz-frontend-130',
+  topic: 'frontend', level: 'senior',
+  multi: true,
+  q: 'Vue 3 performance: hai cách giảm re-render? (Chọn 2)',
+  options: [
+    'Dùng v-memo cho list lớn.',
+    'Dùng computed thay vì method trong template.',
+    'Luôn dùng deep watch.',
+    'Tạo object mới mỗi render.',
+    'Dùng key ổn định.'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: computed thay vì method · key ổn định.**
+
+### Vì sao đúng
+computed cache, key ổn định reuse DOM.
+
+### Vì sao các phương án khác sai
+- deep watch tốn.
+- object mới gây re-render.
+
+> Senior tip: computed + stable key.`
+},
+{
+  id: 'qz-frontend-131',
+  topic: 'frontend', level: 'mid',
+  q: 'Vue 3: v-if vs v-show. Khi nào dùng v-show?',
+  options: [
+    'Toggle thường xuyên, chi phí mount cao.',
+    'Remove khỏi DOM tiết kiệm memory.',
+    'Component lớn ít toggle.',
+    'Lazy load.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Toggle thường xuyên, chi phí mount cao.**
+
+### Vì sao đúng
+v-show chỉ toggle display.
+
+### Vì sao các phương án khác sai
+- remove khỏi DOM là v-if.
+- component lớn ít toggle là v-if.
+- lazy load là v-if.
+
+> Senior tip: toggle thường xuyên dùng v-show.`
+},
+{
+  id: 'qz-frontend-132',
+  topic: 'frontend', level: 'senior',
+  q: 'Vue 3: provide/inject. Lưu ý gì?',
+  options: [
+    'Provide reactive object để inject giữ reactivity; inject default value.',
+    'Provide primitive vẫn reactive tự động.',
+    'Inject mutate trực tiếp provided state.',
+    'provide/inject thay thế store hoàn toàn.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Provide reactive object để inject giữ reactivity; inject default value.**
+
+### Vì sao đúng
+Provide reactive object giữ reactivity.
+
+### Vì sao các phương án khác sai
+- primitive không reactive tự động.
+- inject nên qua method.
+- không thay thế store hoàn toàn.
+
+> Senior tip: provide reactive object + method.`
 }
 
 );
