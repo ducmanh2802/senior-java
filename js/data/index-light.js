@@ -3573,6 +3573,8 @@ window.DATA_INDEX = {
     {"id":"lesson-spring-024","track":"spring","order":24,"title":"@Async và thread pool: proxy, self-invocation và cấu hình executor","level":"senior","minutes":50,"ex":1},
     {"id":"lesson-spring-025","track":"spring","order":25,"title":"BeanFactoryPostProcessor: tùy biến bean definition trước khi tạo instance","level":"senior","minutes":50,"ex":1},
     {"id":"lesson-spring-026","track":"spring","order":26,"title":"@Async nâng cao: CompletableFuture composition, virtual thread và structured concurrency","level":"senior","minutes":55,"ex":2},
+    {"id":"lesson-spring-027","track":"spring","order":27,"title":"BeanPostProcessor nâng cao: thứ tự PriorityOrdered, thay bean và bẫy khởi tạo sớm","level":"senior","minutes":45,"ex":1},
+    {"id":"lesson-spring-028","track":"spring","order":28,"title":"@Async: tính pool bằng định luật Little, queue bounded và backpressure","level":"senior","minutes":50,"ex":1},
     {"id":"lesson-jpa-001","track":"jpa","order":1,"title":"Persistence context và dirty checking","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jpa-002","track":"jpa","order":2,"title":"N+1 query và tải association theo batch","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-jpa-003","track":"jpa","order":3,"title":"Optimistic locking với @Version","level":"senior","minutes":25,"ex":1},

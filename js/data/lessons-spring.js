@@ -8040,5 +8040,703 @@ Lỗi hay gặp: quên try-with-resources cho scope (task con rò rỉ); dùng r
       { q: 'Spring Boot 3.2+ bật virtual thread cho @Async bằng cấu hình nào?', options: ['spring.task.execution.pool.virtual=true', 'spring.threads.virtual.enabled=true', 'spring.async.virtual=true', 'spring.executor.virtual=true'], answer: 1, explain: 'Spring Boot 3.2+ dùng spring.threads.virtual.enabled=true để bật virtual thread cho @Async (và các executor khác). Cấu hình này làm AsyncAnnotationBeanPostProcessor dùng Executors.newVirtualThreadPerTaskExecutor() thay vì ThreadPoolTaskExecutor.' }
     ],
     related: ['spring-024', 'spring-021'], tags: ['@Async', 'CompletableFuture', 'composition', 'virtual thread', 'StructuredTaskScope', 'structured concurrency', 'Java 21', 'Spring Boot 3.2']
+  },
+  {
+    id: 'lesson-spring-027', track: 'spring', order: 27,
+    title: 'BeanPostProcessor nâng cao: thứ tự PriorityOrdered, thay bean và bẫy khởi tạo sớm', level: 'senior', minutes: 45,
+    goals: ['Mô tả ba nhóm thứ tự của BeanPostProcessor: PriorityOrdered, Ordered và không đặt thứ tự', 'Giải thích chuỗi truyền kết quả: before → init → after, processor trước đưa bean cho processor sau', 'Nhận diện bẫy khởi tạo sớm (early init) khi BeanPostProcessor tự inject bean nghiệp vụ', 'Cài container nhỏ: sắp xếp processor, thay bean, từ chối kết quả null hoặc sai kiểu, destroy chạy trên object đã init'],
+    body: `**Tóm tắt:** BeanPostProcessor (viết tắt BPP) là móc can thiệp Spring gọi trên **mọi** bean trong lúc tạo bean. Lesson-023 đã dạy hai method và vị trí tạo proxy. Bài này đi sâu vào bốn chỗ thực tế hay gây lỗi: (1) thứ tự chạy của nhiều BPP, (2) chuỗi truyền bean — kết quả của BPP trước là đầu vào của BPP sau, (3) BPP được **tạo sớm** nên nếu tự inject bean nghiệp vụ sẽ kéo cả bean đó khởi tạo sớm, và (4) mỗi processor được phép **thay** bean bằng object khác.
+
+### Nhắc lại ngắn gọn về vòng đời
+
+Để không phải nhớ thêm: bean singleton (mỗi context một instance duy nhất) đi qua chuỗi constructor → inject dependency (tiêm phụ thuộc qua constructor/field/setter) → {{postProcessBeforeInitialization}} → {{@PostConstruct}} → {{afterPropertiesSet()}} → {{postProcessAfterInitialization}} → sẵn sàng dùng. Thuật ngữ mới ở bài này:
+
+- **PriorityOrdered / Ordered**: hai interface trong Spring cho phép một bean tự xếp hạng thứ tự chạy trước/sau các bean cùng loại khác. Ví dụ đời thường: xếp hàng ở sân bay — nhóm ưu tiên (PriorityOrdered) luôn được gọi trước nhóm thường (Ordered), trong cùng nhóm thì theo số thứ tự ({{getOrder()}}), cuối cùng mới đến người không có số.
+- **Early init (khởi tạo sớm)**: một object bị tạo **trước thời điểm bình thường** trong tiến trình khởi động. Tưởng tượng xếp bàn tiệc: bạn bắt đầu dọn bàn chính thì bếp trưởng (BPP) bảo "mang món chính lên ngay", đầu bếp phải nấu món chính giữa lúc bếp chưa sẵn sàng.
+
+### Thứ tự chạy khi có nhiều BeanPostProcessor
+
+Một context thật có hàng chục BPP (Spring tự đăng ký sẵn để xử lý {{@PostConstruct}}, {{@Transactional}}, {{@Async}}, {{@Cacheable}}...). Chuỗi gọi tuân theo thứ tự:
+
+1. Bean implement {{PriorityOrdered}} chạy trước, trong nhóm này theo {{getOrder()}} tăng dần.
+2. Bean implement {{Ordered}} (nhưng không phải PriorityOrdered) chạy tiếp, cũng theo {{getOrder()}} tăng dần.
+3. Bean không implement interface nào chạy sau cùng, theo thứ tự đăng ký.
+
+Điểm dễ nhầm số 1: cả hai lượt {{postProcessBeforeInitialization}} và {{postProcessAfterInitialization}} đều đi theo **cùng thứ tự trên** (không đảo ngược ở lượt sau). Khác với interceptor AOP (bài lesson-spring-014/018) — ở đó advice "bọc" nhau nên ra vào đối xứng — BPP là chuỗi **biến đổi** tuần tự: mỗi processor nhận bean rồi trả (thường là) bean đó về cho processor kế tiếp.
+
+### Chuỗi truyền kết quả: vì sao phải gán lại bean
+
+~~~java
+Object bean = target;
+// before: kết quả processor trước là đầu vào processor sau
+for (BeanPostProcessor pp : processors) bean = pp.postProcessBeforeInitialization(bean, name);
+// init callback chạy trên object CUỐI CÙNG của chuỗi before
+invokeInitMethods(bean);
+for (BeanPostProcessor pp : processors) bean = pp.postProcessAfterInitialization(bean, name);
+~~~
+
+Ba hệ quả thực tế:
+
+- **Init chạy trên kết quả của chuỗi before.** Nếu một BPP ở lượt before trả về object thay thế (ví dụ bản ghi log bọc ngoài), method {{@PostConstruct}} chạy trên object thay thế đó, không phải target gốc.
+- **Object cuối chuỗi after mới là thứ được cache và inject đi nơi khác.** Nếu quên gán lại kết quả ((bean = pp.after(bean)) bị viết thành chỉ gọi mà bỏ kết quả), proxy bị mất lặng lẽ — đã nói ở lesson-023, và đây là bug "AOP không chạy" rất khó thấy bằng mắt.
+- **Destroy lại chạy trên object đã init**, tức kết quả cuối chuỗi before (trong mini container bài này). Lý do thiết kế: callback dọn tài nguyên phải chạy trên đúng instance đã mở tài nguyên lúc init. Nếu BPP ở lượt after bọc thêm lớp log/proxy, destroy không nên đi qua lớp đó — proxy có thể đã bị đóng hoặc thêm hành vi ngoài ý muốn. (Trên Spring thật, chi tiết này phụ thuộc cơ chế đăng ký disposable bean; nguyên tắc để nhớ là destroy bám theo instance đã init.)
+
+### Bẫy khởi tạo sớm: BPP tự inject bean nghiệp vụ
+
+BPP được tạo **rất sớm** trong lúc context khởi động — sớm hơn các bean nghiệp vụ thông thường — vì chính BPP phải can thiệp vào việc tạo các bean đó. Hệ quả:
+
+- Nếu BPP {{MetricsPostProcessor}} inject {{OrderRepository}} để đo thời gian query, Spring phải tạo {{OrderRepository}} **ngay lúc tạo BPP**, tức trước khi mọi BPP khác kịp xử lý bean đó.
+- Bean bị kéo ra sớm như vậy có thể **chưa được bọc proxy AOP** (proxy tạo ở lượt after của chính bean đó — vòng lặp khó tránh). Spring in cảnh báo quen thuộc: "BeanPostProcessor ... is not eligible for getting auto-proxying". Bean đó hoá ra không có {{@Transactional}}/{{@Cacheable}} dù nhìn vào code tưởng có.
+- Nặng hơn, kéo bean sớm còn có thể tạo ra early reference (tham chiếu nửa vời, bài lesson-spring-011) hoặc vòng phụ thuộc khó gỡ.
+
+Cách làm đúng: BPP chỉ phụ thuộc vào hạ tầng nhẹ (bộ đếm, logger, cấu hình đơn giản), **không** inject bean nghiệp vụ. Cần đo query thì dùng proxy của repository qua chính cơ chế BPP, hoặc dùng {{ObjectProvider}} tra cứu lười khi bean đã thật sự sẵn sàng — nhưng hiểu rằng sớm muộn gì cũng chạm giới hạn này.
+
+### Thay bean: quyền năng và hai lỗi chết người
+
+Một BPP được trả object **khác hẳn** thay vì bean gốc: bọc proxy (JDK/CGLIB), thay bằng bản trang trí (decorator = object bọc ngoài để thêm hành vi), hoặc thay bằng instance do cấu hình tạo sẵn. Hai lỗi chết người:
+
+- **Trả {{null}}**: Spring thật **giữ nguyên kết quả trước đó và dừng lượt còn lại** (các processor sau không được gọi) — processor tưởng mình đã thay/bọc bean nhưng thực ra bị bỏ qua lặng lẽ. Mini container ở bài tập này chặt hơn Spring thật: từ chối ngay bằng exception rõ ràng.
+- **Trả sai kiểu**: ví dụ bean đăng ký là {{Greeter}}, BPP trả {{String}} — lỗi chỉ lộ ra khi ai đó cast bean về {{Greeter}} trong lúc inject. Container tử tế phải kiểm tra {{type.isInstance(result)}} ngay và báo lỗi tại chỗ, kèm tên bean và processor gây ra.
+
+~~~flow
+title: Chuỗi BeanPostProcessor trên một bean
+dir: TB
+ctor[Constructor tạo bean] -> inj[Inject dependency]
+inj -> before[beforeInit: processor 1 -> 2 -> 3]
+before -> init[Init callback trên kết quả cuối]
+init -> after[afterInit: processor 1 -> 2 -> 3]
+after -> check{Kết quả null hoặc sai kiểu?}
+check -> err[Ném lỗi ngay, nêu tên bean]
+check -> cache[Cache object cuối, inject đi nơi khác]
+~~~
+
+### Ví dụ đời thực: BPP đo thời gian kéo sớm cả repository
+
+Một đội thêm {{TimingPostProcessor}} đo thời gian mọi method của {{@Service}}, trong BPP tự inject {{MeterRegistry}} (thư viện đo metric, nhẹ) và {{OrderRepository}} ("để tiện đo query"). Log khởi động xuất hiện cảnh báo "is not eligible for getting auto-proxying" cho {{OrderRepository}}. Từ đó mọi query của module đơn hàng không được tính vào metric, {{@Cacheable}} trên repository đứng im, đội tưởng cache hỏng. Triệu chứng khác: thời gian khởi động app tăng 4 giây vì repository và chuỗi connection bị kéo khởi tạo sớm theo đường vòng. Cách sửa: bỏ inject repository khỏi BPP, chỉ giữ {{MeterRegistry}}; việc đo query chuyển sang proxy repository do một BPP khác (không phụ thuộc bean nghiệp vụ) tạo. Kết quả: hết cảnh báo, metric đầy đủ, khởi động về 6 giây như cũ.
+
+- **Nhiều BPP ghi cùng một hành vi**: hai lớp log thời gian ở hai nhóm thứ tự khác nhau bọc chồng nhau — log nhân đôi mỗi method. Triệu chứng: mỗi lời gọi ra hai dòng log giống hệt. Cách sửa: rà thứ tự, gom về một BPP duy nhất cho một hành vi.
+- **BPP ném exception làm hỏng cả context**: một BPP ở lượt before ném {{RuntimeException}} — Spring truyền exception lên, context fail lúc khởi động dù bean nghiệp vụ không có lỗi. Cách sửa: BPP phải phòng thủ (bắt lỗi nội bộ, log cảnh báo, trả bean gốc) trừ khi lỗi là cấu hình sai không thể cứu.
+- **Thay bean bằng instance không qua constructor của container**: các field {{@Autowired}} trên instance thay thế **không được** inject lại sau đó, vì container đã chạy inject (populate) trên bean gốc **trước cả chuỗi before** — thay ở lượt before hay after đều như nhau. Object thay thế phải tự đầy đủ dependency, hoặc BPP tự autowire cho object thay thế.
+
+### Liên hệ phỏng vấn
+
+1. **Nhiều BeanPostProcessor cùng tồn tại thì chạy theo thứ tự nào?** — PriorityOrdered trước (theo order tăng dần), rồi Ordered (theo order tăng dần), rồi bean không có interface theo thứ tự đăng ký. Cả lượt before và after đều dùng cùng thứ tự.
+2. **Kết quả của BPP trước được dùng thế nào? Init callback chạy trên object nào?** — Chuỗi truyền kết quả: processor sau nhận đúng object processor trước trả về. Init ({{@PostConstruct}}/{{afterPropertiesSet}}) chạy trên kết quả cuối của chuỗi before; object cuối chuỗi after mới được cache và inject.
+3. **Vì sao không nên inject bean nghiệp vụ vào một BeanPostProcessor?** — BPP tạo rất sớm; inject bean nghiệp vụ kéo bean đó khởi tạo sớm, có thể chưa qua AOP proxy (cảnh báo "not eligible for getting auto-proxying") và gây vòng phụ thuộc nửa vời.
+4. **BPP trả null hoặc sai kiểu thì chuyện gì xảy ra?** — Null: Spring giữ kết quả trước đó và dừng lượt, các processor còn lại bị bỏ qua lặng lẽ; sai kiểu nổ trễ ở chỗ cast/inject. Mini container bài này kiểm tra ngay và báo lỗi kèm tên bean.
+
+> Senior tip: Khi AOP "mất tích" trên một bean, việc đầu tiên nên làm là tìm dòng log "not eligible for getting auto-proxying" và kiểm tra BPP nào vừa kéo bean đó ra sớm. Phần lớn sự cố kiểu này không nằm ở annotation, mà nằm ở thứ tự khởi tạo.`,
+    exercises: [{
+      title: 'Mini container: thứ tự processor, thay bean và destroy trên object đã init',
+      prompt: `Hoàn thiện {{MiniContainer}} — container mô phỏng chuỗi BeanPostProcessor của Spring với các quy tắc sau. Vật liệu có sẵn (không sửa): interface {{Processor}} gồm {{before}} / {{after}} và hai hàm xếp hạng {{category()}} / {{order()}} (mặc định category = 2, order = 0); annotation {{@Init}} / {{@Destroy}}; các fixture {{Greeter}}, {{LoudGreeter}} (kế thừa Greeter), {{Repo}}, {{BadInit}} và {{Recorder.LOG}} (danh sách tĩnh để ghi sự kiện).
+
+- {{register(Class)}}: đăng ký bean. {{addProcessor(Processor)}}: thêm processor.
+- Thứ tự chạy: sort processor theo category tăng dần (0 = PriorityOrdered, 1 = Ordered, 2 = không xếp hạng), trong cùng category theo order tăng dần; thứ tự đăng ký giữ nguyên khi hoà. Sort ổn định (stable sort) sẽ tự làm điều này.
+- {{get(Class)}}: singleton. Nếu chưa tạo: gọi constructor duy nhất, resolve tham số bằng {{get}} đệ quy; chạy chuỗi {{before}} (truyền kết quả nối tiếp); tìm và gọi method {{@Init}} (không tham số) trên **object của chuỗi before**, kể cả khi nó là lớp con thay thế — tìm từ lớp con lên lớp cha, lớp con thắng; chạy chuỗi {{after}}; cache và trả **object cuối cùng**.
+- Kiểm tra sau mỗi processor: kết quả null hoặc không phải instance của type đã đăng ký → ném {{IllegalStateException}} (nêu tên bean). Exception từ {{@Init}} phải được ném dưới dạng {{IllegalStateException}} có cause là exception gốc.
+- {{close()}}: gọi {{@Destroy}} trên **object đã init** (kết quả chuỗi before, trước chuỗi after), theo thứ tự ngược với thứ tự tạo bean. Một destroy ném lỗi không được chặn destroy của bean khác. Gọi close lần hai không làm gì; {{get}} sau close ném {{IllegalStateException}}.`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface Processor {
+    default Object before(Object bean, String name) { return bean; }
+    default Object after(Object bean, String name) { return bean; }
+    default int category() { return 2; }
+    default int order() { return 0; }
+}
+
+class Recorder { static final List<String> LOG = new ArrayList<>(); }
+
+class Greeter {
+    String hello() { return "hello"; }
+    @Init void init() { Recorder.LOG.add("greeter-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("greeter-destroy"); }
+}
+class LoudGreeter extends Greeter {
+    String hello() { return "HELLO"; }
+    @Init void init() { Recorder.LOG.add("loud-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("loud-destroy"); }
+}
+class Repo {
+    @Init void init() { Recorder.LOG.add("repo-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("repo-destroy"); }
+}
+class BadInit { @Init void init() { throw new IllegalStateException("boom"); } }
+
+class MiniContainer {
+    private final Set<Class<?>> defs = new HashSet<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> initTargets = new LinkedHashMap<>();
+    private final List<Processor> processors = new ArrayList<>();
+    private final Set<Class<?>> creating = new HashSet<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void addProcessor(Processor p) { throw new UnsupportedOperationException("TODO"); }
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void close() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static Processor rec(String tag, int cat, int ord) {
+    return new Processor() {
+      public int category() { return cat; }
+      public int order() { return ord; }
+      public Object before(Object bean, String name) { Recorder.LOG.add(tag + ":before:" + name); return bean; }
+      public Object after(Object bean, String name) { Recorder.LOG.add(tag + ":after:" + name); return bean; }
+    };
+  }
+  public static void main(String[] x) {
+    check("processor ordering by category then order", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class);
+      c.addProcessor(rec("plain", 2, 0));
+      c.addProcessor(rec("ord5", 1, 5));
+      c.addProcessor(rec("prio9", 0, 9));
+      c.addProcessor(rec("ord1", 1, 1));
+      c.get(Repo.class);
+      eq(new ArrayList<>(Recorder.LOG.subList(0, 4)),
+         List.of("prio9:before:Repo", "ord1:before:Repo", "ord5:before:Repo", "plain:before:Repo"));
+      eq(new ArrayList<>(Recorder.LOG.subList(5, 9)),
+         List.of("prio9:after:Repo", "ord1:after:Repo", "ord5:after:Repo", "plain:after:Repo"));
+    });
+    check("before replacement receives init callback", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(Greeter.class);
+      c.addProcessor(new Processor() {
+        public Object before(Object bean, String name) { return new LoudGreeter(); }
+      });
+      Greeter g = c.get(Greeter.class);
+      eq(g.hello(), "HELLO");
+      if (!Recorder.LOG.contains("loud-init") || Recorder.LOG.contains("greeter-init")) throw new AssertionError(Recorder.LOG);
+    });
+    check("after replacement is cached and returned", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(Greeter.class);
+      c.addProcessor(new Processor() {
+        public Object after(Object bean, String name) { return new LoudGreeter(); }
+      });
+      Greeter g = c.get(Greeter.class);
+      eq(g.hello(), "HELLO");
+      if (g != c.get(Greeter.class)) throw new AssertionError("not singleton");
+    });
+    check("null from processor is rejected", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class);
+      c.addProcessor(new Processor() { public Object after(Object bean, String name) { return null; } });
+      try { c.get(Repo.class); throw new AssertionError("expected failure"); }
+      catch (IllegalStateException ok) {}
+    });
+    check("wrong type from processor is rejected", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Greeter.class);
+      c.addProcessor(new Processor() { public Object after(Object bean, String name) { return "a string"; } });
+      try { c.get(Greeter.class); throw new AssertionError("expected failure"); }
+      catch (IllegalStateException ok) {}
+    });
+    check("init exception is wrapped with cause", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(BadInit.class);
+      try { c.get(BadInit.class); throw new AssertionError("expected failure"); }
+      catch (IllegalStateException e) {
+        if (e.getCause() == null || !"boom".equals(e.getCause().getMessage())) throw new AssertionError(e);
+      }
+    });
+    check("destroy runs on init target in reverse creation order", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class); c.register(Greeter.class);
+      c.addProcessor(new Processor() {
+        public Object after(Object bean, String name) {
+          return bean instanceof Greeter ? new LoudGreeter() : bean;
+        }
+      });
+      c.get(Repo.class); c.get(Greeter.class);
+      Recorder.LOG.clear();
+      c.close();
+      eq(Recorder.LOG, List.of("greeter-destroy", "repo-destroy"));
+    });
+    check("close idempotent and get after close fails", () -> {
+      MiniContainer c = new MiniContainer();
+      c.register(Repo.class); c.get(Repo.class); c.close(); c.close();
+      try { c.get(Repo.class); throw new AssertionError("expected failure"); }
+      catch (IllegalStateException ok) {}
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface Processor {
+    default Object before(Object bean, String name) { return bean; }
+    default Object after(Object bean, String name) { return bean; }
+    default int category() { return 2; }
+    default int order() { return 0; }
+}
+
+class Recorder { static final List<String> LOG = new ArrayList<>(); }
+
+class Greeter {
+    String hello() { return "hello"; }
+    @Init void init() { Recorder.LOG.add("greeter-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("greeter-destroy"); }
+}
+class LoudGreeter extends Greeter {
+    String hello() { return "HELLO"; }
+    @Init void init() { Recorder.LOG.add("loud-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("loud-destroy"); }
+}
+class Repo {
+    @Init void init() { Recorder.LOG.add("repo-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("repo-destroy"); }
+}
+class BadInit { @Init void init() { throw new IllegalStateException("boom"); } }
+
+class MiniContainer {
+    private final Set<Class<?>> defs = new HashSet<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> initTargets = new LinkedHashMap<>();
+    private final List<Processor> processors = new ArrayList<>();
+    private final Set<Class<?>> creating = new HashSet<>();
+    private boolean closed;
+
+    <T> void register(Class<T> type) { defs.add(type); }
+    void addProcessor(Processor p) { processors.add(p); }
+
+    private List<Processor> sortedProcessors() {
+        List<Processor> sorted = new ArrayList<>(processors);
+        sorted.sort(Comparator.comparingInt(Processor::category).thenComparingInt(Processor::order));
+        return sorted;
+    }
+
+    private void invokeAnnotated(Object bean, Class<? extends java.lang.annotation.Annotation> ann) {
+        for (Class<?> c = bean.getClass(); c != null; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(ann) && m.getParameterCount() == 0) {
+                    m.setAccessible(true);
+                    try { m.invoke(bean); }
+                    catch (InvocationTargetException e) {
+                        throw new IllegalStateException("callback failed: " + e.getCause(), e.getCause());
+                    } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+                    return;
+                }
+            }
+        }
+    }
+
+    private Object checked(Class<?> type, Object result, String name) {
+        if (result == null) throw new IllegalStateException("processor returned null for " + name);
+        if (!type.isInstance(result)) throw new IllegalStateException("processor returned wrong type for " + name + ": " + result.getClass());
+        return result;
+    }
+
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        if (singletons.containsKey(type)) return (T) singletons.get(type);
+        if (!defs.contains(type)) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        if (!creating.add(type)) throw new IllegalStateException("Cycle: " + type.getSimpleName());
+        try {
+            String name = type.getSimpleName();
+            Constructor<?> ctor = type.getDeclaredConstructors()[0];
+            Object[] args = Arrays.stream(ctor.getParameterTypes()).map(this::get).toArray();
+            ctor.setAccessible(true);
+            Object bean;
+            try { bean = ctor.newInstance(args); }
+            catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+            List<Processor> sorted = sortedProcessors();
+            for (Processor pp : sorted) bean = checked(type, pp.before(bean, name), name);
+            invokeAnnotated(bean, Init.class);
+            Object initTarget = bean;
+            for (Processor pp : sorted) bean = checked(type, pp.after(bean, name), name);
+            initTargets.put(type, initTarget);
+            singletons.put(type, bean);
+            return (T) bean;
+        } finally { creating.remove(type); }
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        List<Class<?>> types = new ArrayList<>(initTargets.keySet());
+        Collections.reverse(types);
+        for (Class<?> type : types) {
+            try { invokeAnnotated(initTargets.get(type), Destroy.class); }
+            catch (RuntimeException ignored) { /* một destroy lỗi không chặn bean khác */ }
+        }
+    }
+}`,
+      hints: ['Sắp xếp bằng bản sao của danh sách processor: {{Comparator.comparingInt(category).thenComparingInt(order)}}. {{List.sort}} là stable sort nên processor hoà nhau giữ thứ tự đăng ký.', 'Sau mỗi lần gọi processor phải gán lại: {{bean = pp.before(bean, name)}} và kiểm tra null / {{type.isInstance(bean)}} ngay.', 'Tìm method {{@Init}} / {{@Destroy}} bằng cách đi từ lớp của object thực tế lên lớp cha; lớp con được xét trước nên bản override thắng.', 'Ghi lại object đã init (kết quả cuối chuỗi before) vào map riêng để destroy; thứ tự destroy là ngược thứ tự chèn của map đó (LinkedHashMap).'],
+      explain: `Bài tập kiểm chứng bốn quy tắc của chuỗi BPP. Test thứ tự bắt cả hai lượt before và after phải cùng theo category → order (lesson-023 chưa kiểm tra điều này). Test thay bean ở lượt before xác nhận {{@Init}} chạy trên object thay thế — chính là hành vi Spring thật. Test null và sai kiểu xác nhận container báo lỗi ngay tại processor gây lỗi, kèm tên bean, thay vì nổ trễ ở nơi cast.
+
+Test destroy quan trọng nhất: Greeter được thay bằng LoudGreeter ở lượt after, nhưng close vẫn gọi greeter-destroy (object đã init), không phải loud-destroy. Lý do như trong body: destroy bám theo instance đã mở tài nguyên.
+
+Lỗi hay gặp:
+- Sort bằng {{HashMap}} hoặc không sort ổn định: thứ tự hoà bị xáo trộn, test thứ tự fail ngẫu nhiên.
+- Quên gán lại kết quả processor: proxy/bản thay thế bị mất, bean cache vẫn là object gốc.
+- Tìm {{@Init}} chỉ trên lớp đã đăng ký ({{type.getDeclaredMethods()}}, thay vì lớp của object): bản thay thế LoudGreeter không bao giờ được init.
+- Destroy trên object cuối chuỗi after: đi qua lớp bọc, sai ngữ nghĩa đã quy định.`
+    }],
+    check: [
+      { q: 'Ba processor: A không implement PriorityOrdered/Ordered, B là Ordered order=5, C là PriorityOrdered order=9. Thứ tự chạy ở lượt before?', options: ['C, B, A', 'B, C, A', 'A, B, C theo thứ tự đăng ký', 'C, A, B'], answer: 0, explain: 'PriorityOrdered (C) luôn trước Ordered (B, theo order tăng dần), rồi mới tới processor không xếp hạng (A). Giá trị order chỉ so sánh trong cùng nhóm; order=9 của nhóm PriorityOrdered vẫn trước order=5 của nhóm Ordered.' },
+      { q: 'Một BeanPostProcessor lượt before trả về object thay thế, lượt after trả bean gốc. {{@PostConstruct}} chạy trên object nào?', options: ['Object thay thế của lượt before', 'Bean gốc', 'Không chạy vì bean bị thay', 'Chạy trên cả hai'], answer: 0, explain: 'Init callback nằm giữa hai lượt và chạy trên kết quả cuối chuỗi before. Đây là chỗ nhiều người hiểu sai: @PostConstruct không phải lúc nào cũng chạy trên target gốc nếu một BPP đã thay bean ở lượt before.' },
+      { q: 'Vì sao inject bean nghiệp vụ vào BeanPostProcessor là bẫy?', options: ['BPP không được phép có dependency', 'BPP tạo sớm nên kéo bean nghiệp vụ khởi tạo sớm, có thể chưa qua AOP proxy', 'Spring cấm mọi inject vào BPP', 'Làm chậm khởi động đúng 1 giây'], answer: 1, explain: 'BPP phải tồn tại trước để can thiệp vào việc tạo bean khác. Inject bean nghiệp vụ buộc bean đó tạo ngay, trước khi các BPP kịp bọc proxy — Spring báo "not eligible for getting auto-proxying" và bean đó mất @Transactional/@Cacheable dù code có annotation.' },
+      { q: 'Container nên xử lý thế nào khi processor trả null?', options: ['Âm thầm dùng bean trước đó', 'Ném lỗi ngay tại processor, nêu tên bean', 'Cache null và để nơi dùng tự xử lý', 'Tạo bean trống thay thế'], answer: 1, explain: 'Trong mini container bài này: ném lỗi ngay tại processor, nêu tên bean, để lỗi lộ tại đúng điểm gây ra. (Spring thật khác: trả null thì giữ kết quả trước và dừng lượt đó — các processor sau không chạy; mini container cố ý chặt hơn.)' }
+    ],
+    related: ['spring-010', 'spring-011', 'spring-004'], tags: ['BeanPostProcessor', 'PriorityOrdered', 'Ordered', 'early init', 'lifecycle', 'proxy']
+  },
+  {
+    id: 'lesson-spring-028', track: 'spring', order: 28,
+    title: '@Async: tính pool bằng định luật Little, queue bounded và backpressure', level: 'senior', minutes: 50,
+    goals: ['Tính số thread cần thiết bằng định luật Little (thread = tốc độ đến × thời gian xử lý)', 'Giải thích vì sao ThreadPoolExecutor chỉ mở thread vượt core sau khi queue đầy', 'Chọn queue bounded và rejection policy để hệ thống quá tải có kiểm soát thay vì sập', 'Viết proxy @Async mô phỏng: chạy trên executor, quá tải thì caller chạy thay (CallerRunsPolicy)'],
+    body: `**Tóm tắt:** Bài lesson-spring-024 đã dạy cách @Async chạy qua proxy và cấu hình pool cơ bản. Bài này trả lời câu hỏi còn lại: pool **bao nhiêu thread thì đủ**, queue đầy thì **chuyện gì xảy ra**, và làm sao hệ thống quá tải vẫn đứng vững thay vì sập. Công cụ chính là **định luật Little** (Little\'s law): số thread đang bận trung bình = tốc độ công việc đến × thời gian xử lý trung bình một việc.
+
+### Vì sao cần tính, không đoán
+
+Thread pool (hồ thread, nhóm thread tái sử dụng) là tài nguyên hữu hạn. Đoán mò hai kiểu đều chết:
+
+- **Ít quá**: việc xếp hàng chờ, độ trễ tăng vọt, request timeout dù máy còn rỗi CPU.
+- **Nhiều quá**: mỗi thread tốn bộ nhớ stack (thread Java mặc định khoảng 512KB–1MB stack) và tranh nhau CPU; 2.000 thread là tự gây nghẽn bằng context switch (chuyển đổi ngữ cảnh giữa các thread).
+
+Định luật Little cho con số từ số liệu đo được, không phải cảm tính.
+
+- **λ (lambda)**: tốc độ việc đến, đơn vị việc/giây — ví dụ số email cần gửi mỗi giây.
+- **W**: thời gian xử lý trung bình một việc, đơn vị giây — ví dụ SMTP trả lời sau 2 giây.
+- **L**: số việc đang xử trong hệ thống tại một thời điểm, tính bằng số thread đang bận (nếu không có queue).
+
+Công thức: **L = λ × W**.
+
+### Ví dụ số liệu cụ thể
+
+Hệ thống đặt hàng gửi email xác nhận qua SMTP (giao thức gửi mail):
+
+- Giờ thường: λ = 83 email/giây (5.000 email/phút), W = 2 giây → L = 83 × 2 = **166 thread** đang bận trung bình. Pool 20 (mặc định Spring Boot {{core-size}} khi cấu hình qua {{spring.task.execution}} là 8) chỉ xử lý được 20 ÷ 2 = 10 email/giây — thiếu hụt 73 email/giây, queue phình 73/giây, đầy queue 5.000 sau khoảng 68 giây rồi bắt đầu từ chối.
+- Giờ cao điểm gấp 3: λ = 250/giây → cần L = 500 thread. Nhưng 500 thread IO-bound (chủ yếu chờ mạng) là hợp lý vì thread chỉ ngủ chờ socket, không đốt CPU — đây là lý do IO-bound dùng pool lớn còn CPU-bound thì không (CPU-bound: L tối đa nên bằng số nhân CPU, vượt qua chỉ gây tranh chấp).
+
+Lưu ý thực tế: Little cho giá trị **trung bình**. Production nên cộng biên an toàn 20–30% cho lúc đột biến, và quan trọng hơn là đo lại bằng metric {{executor.active}} / {{executor.queued}} của Micrometer (thư viện metric của Spring) thay vì tin công thức mù quáng.
+
+### Anatomy của ThreadPoolExecutor: core → queue → max → reject
+
+Đây là chỗ trực giác hay sai nhất. Khi một task được submit, {{ThreadPoolExecutor}} xử lý theo đúng thứ tự:
+
+~~~text
+1. Số thread đang chạy < corePoolSize?  -> tạo thread mới, chạy ngay
+2. Không -> thử đưa vào queue còn chỗ?   -> xếp hàng chờ
+3. Queue đầy -> số thread < maxPoolSize? -> tạo thread mới tới max
+4. Vẫn đầy -> gọi RejectionHandler (chính sách từ chối)
+~~~
+
+Hệ quả sốc với người mới: **{{maxPoolSize}} chỉ được dùng khi queue đã đầy**. Cấu hình core=20, max=200, queue=1000 nghe như "co giãn tới 200 thread" nhưng thực tế 200 thread chỉ xuất hiện sau khi có 1.000 việc đang chờ. Nếu không muốn hành vi đó, phải đặt queue nhỏ (hoặc 0, dùng {{SynchronousQueue}} nghĩa là không chờ — việc chỉ được nhận khi có thread rảnh ngay).
+
+Sơ đồ ASCII của bốn tầng:
+
+~~~text
+                +------------------+
+  task đến ---> | thread < core?   |--yes--> [chạy ngay]
+                +------------------+
+                         | no
+                +------------------+
+                | queue còn chỗ?   |--yes--> [xếp hàng]
+                +------------------+
+                         | no (queue đầy)
+                +------------------+
+                | thread < max?    |--yes--> [tạo thread, chạy ngay]
+                +------------------+
+                         | no
+                    [REJECT: tuỳ policy]
+~~~
+
+### Rejection policy: chọn cách chết có kiểm soát
+
+Khi cả pool lẫn queue đều đầy, {{RejectedExecutionHandler}} quyết định số phận task. Bốn lựa chọn của JDK:
+
+| Policy | Hành vi khi đầy | Hợp khi nào |
+|---|---|---|
+| {{AbortPolicy}} (mặc định) | Ném {{RejectedExecutionException}} cho caller | Caller tự bắt và xử lý (đếm metric, trả 503, ghi vào DB qua outbox) |
+| {{CallerRunsPolicy}} | Caller **tự chạy task** trên thread của mình | Backpressure tự nhiên: caller chậm lại, nguồn phát sinh việc tự giảm tốc |
+| {{DiscardPolicy}} | Âm thầm bỏ task | Việc "mất thì thôi" (metric mẫu, log phụ) — nguy hiểm vì không ai biết |
+| {{DiscardOldestPolicy}} | Bỏ task cũ nhất trong queue, nhận task mới | Stream dữ liệu tươi mới quan trọng hơn cũ — hiếm dùng |
+
+**Backpressure** (áp lực ngược) là ý tưởng: thay vì hệ thống sập, áp lực quá tải được đẩy ngược về phía phát sinh việc. {{CallerRunsPolicy}} làm đúng điều này cho @Async: producer (thường là HTTP thread) bị giữ lại chạy chính task bị từ chối, request của người dùng chậm đi nhưng không có task nào bị mất âm thầm và pool không bị tràn bộ nhớ.
+
+Đối chiếu với queue không giới hạn ({{queueCapacity = Integer.MAX_VALUE}}, mặc định của {{ThreadPoolTaskExecutor}} trong Spring khi không cấu hình): quá tải không bao giờ bị từ chối, việc "nằm chờ" tích lũy vô hạn trong heap (vùng bộ nhớ của JVM) cho tới khi {{OutOfMemoryError}}. Queue hữu hạn + policy rõ ràng là cách chết tử tế: hoặc chạy chậm, hoặc bị từ chối có ghi nhận.
+
+### Cơ chế từng bước: một lời gọi @Async khi pool quá tải
+
+1. Caller gọi qua proxy → proxy tạo task, gọi {{executor.execute(task)}}.
+2. Còn thread core rảnh → task chạy ngay trên đó.
+3. Hết thread core → task vào queue (nếu còn chỗ).
+4. Queue đầy và chưa đủ max → tạo thêm thread tới max.
+5. Mọi thứ đầy → policy xử lý: AbortPolicy ném exception ngay tại lời gọi (caller bắt được ngay, đồng bộ — khác với lỗi trong task chạy nền), CallerRunsPolicy chạy task **trên thread của caller lúc này**.
+6. Với CallerRunsPolicy, caller (HTTP thread) bị "mắc kẹt" trong task nền vài giây → request đó chậm, Tomcat bớt thread trống, request mới xếp hàng ở tầng trên — toàn bộ hệ thống tự chậm lại có thứ tự thay vì sập.
+
+### @Async + @Transactional và shutdown: hai góc còn lại
+
+- **Thread mới không mang transaction theo**: @Async chạy trên thread pool khác; transaction (đơn vị công việc nguyên tử trên DB) của caller không tự lan sang. Ghi bản ghi rồi gửi email trong cùng method @Transactional cũng có cửa sổ không nhất quán (email có thể đã gửi rồi commit mới thất bại và rollback); gửi email @Async **trước** khi transaction commit thì email có thể báo thành công cho đơn hàng bị rollback. Mẫu chuẩn là outbox: ghi sự kiện vào DB trong cùng transaction, tiến trình riêng đọc outbox và gửi.
+- **Shutdown phải chờ việc đang chạy**: khi app tắt, executor cần {{shutdown()}} + chờ {{awaitTermination}} có timeout. Spring Boot gọi destroy của {{ThreadPoolTaskExecutor}} khi context đóng; thời gian chờ task chạy xong cấu hình bằng {{spring.task.execution.shutdown.await-termination}} và {{spring.task.execution.shutdown.await-termination-period}}; không bật await-termination hoặc đặt period quá ngắn thì task dở dang bị cắt giữa chừng. Task quan trọng cần cơ chế bù (retry từ outbox) chứ không dựa vào tiến trình còn sống.
+
+### Lỗi hay gặp trên production
+
+- **Tin rằng max-size là trần hoạt động thường xuyên**: cấu hình core=10, max=200, queue=100k rồi ngạc nhiên vì thread luôn ở mức 10 và queue lúc nào cũng dài — latency thực ra là thời gian chờ trong queue. Cách sửa: hiểu thứ tự core → queue → max, hoặc giảm queue để max phát huy tác dụng.
+- **Queue vô hạn giấu quá tải**: hệ thống trông "khoẻ" (không lỗi) trong khi độ trễ xử lý việc nền tăng từ 2 giây lên 40 phút, email đến tay khách hàng sau cả tiếng. Cách sửa: queue bounded + alert trên queue size và tuổi của task cũ nhất.
+- **DiscardPolicy nuốt việc lặng lẽ**: thông báo thanh toán bị bỏ không dấu vết vì policy "cho tiện không lỗi". Triệu chứng: khách hàng báo không nhận thông báo, log không có gì. Cách sửa: cấm Discard cho việc nghiệp vụ; dùng CallerRuns hoặc Abort có metric.
+- **Pool IO và CPU dùng chung**: việc nén ảnh (CPU) chiếm hết thread, việc gọi API (IO) xếp hàng sau. Cách sửa: tách executor theo tính chất, tính pool từng loại bằng Little với W đo riêng.
+
+### Liên hệ phỏng vấn
+
+1. **Định luật Little dùng để tính gì? Cho ví dụ số.** — L = λ × W: số việc xử lý đồng thời trung bình = tốc độ đến × thời gian xử lý. Ví dụ 83 email/giây × 2 giây = 166 thread cần thiết; pool 20 chỉ đọ sức nổi 10 email/giây.
+2. **ThreadPoolExecutor hoạt động theo thứ tự nào khi nhận task?** — Dưới core thì tạo thread; hết core thì xếp queue; queue đầy mới mở thread tới max; đầy nữa thì gọi rejection handler. Vì vậy maxPoolSize chỉ có ý nghĩa khi queue nhỏ.
+3. **Queue không giới hạn có vấn đề gì?** — Quá tải bị giấu thành độ trễ tích lũy vô hạn trong heap, cuối cùng OutOfMemoryError. Nên dùng queue bounded (tính theo burst) + rejection policy rõ ràng.
+4. **CallerRunsPolicy khác AbortPolicy thế nào trong @Async?** — AbortPolicy ném RejectedExecutionException cho caller (tử tế nếu caller xử lý); CallerRunsPolicy bắt caller tự chạy task — tạo backpressure tự nhiên, không mất việc nhưng request chậm lại.
+5. **Vì sao không thể dựa vào @Async để gửi thông báo "sau khi commit" một cách an toàn?** — Thread async nằm ngoài transaction của caller; thông báo có thể ra trước commit, hoặc transaction rollback sau khi thông báo đã gửi. Dùng outbox pattern.
+
+> Senior tip: Ba metric phải nhìn cùng nhau là active threads, queue size và rejection count. Queue tăng mà active không đổi nghĩa là pool quá nhỏ so với Little; rejection tăng mà queue đầy liên tục nghĩa là downstream (SMTP, API đối tác) đang chậm — lúc đó tăng pool chỉ đẩy nghẽn sang nơi khác.`,
+    exercises: [{
+      title: 'Tính pool bằng Little và proxy @Async với CallerRuns khi bị từ chối',
+      prompt: `Hoàn thiện hai phần:
+
+1. {{PoolSizer}} — tính số thread và độ dài queue bằng định luật Little:
+   - {{threadsFor(arrivalsPerSecond, avgLatencySeconds)}}: trả {{ceil(λ × W)}}, tối thiểu 1. Tham số <= 0 → {{IllegalArgumentException}}.
+   - {{queueFor(arrivalsPerSecond, burstSeconds)}}: số việc tích lũy trong một đợt đột biến kéo dài {{burstSeconds}} giây: {{ceil(λ × burst)}}, tối thiểu 0 (burstSeconds = 0 được phép). λ <= 0 hoặc burst < 0 → {{IllegalArgumentException}}.
+
+2. {{AsyncGate.wrap(target, iface, executor, rejected)}} — proxy mô phỏng @Async dùng {{java.lang.reflect.Proxy}}:
+   - Method **không** có {{@Async}}: gọi target trực tiếp, unwrap exception của reflection.
+   - Method có {{@Async}} trả {{void}}: {{executor.execute(...)}} chạy nền; nếu bị {{RejectedExecutionException}} → tăng biến đếm {{rejected}}, rồi **tự chạy task ngay trên thread caller** (CallerRunsPolicy).
+   - Method có {{@Async}} trả {{CompletableFuture}}: bọc task (Callable) thành Supplier rồi chạy bằng {{CompletableFuture.supplyAsync(supplier, executor)}}, nếu target trả CompletableFuture thì "phẳng hoá" (flat — lấy kết quả bên trong thay vì future lồng future). Nếu bị từ chối khi submit: tăng đếm, chạy task ngay trên caller, trả future đã hoàn thành với kết quả.
+
+Vật liệu có sẵn (không sửa): annotation {{@Async}}; interface {{Worker}} với {{job}} (async, trả CompletableFuture), {{fire}} (async void), {{sync}} (thường); {{WorkerImpl}} ghi tên thread hiện tại + id vào {{Recorder.LOG}}.`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Async {}
+
+interface Worker {
+    @Async CompletableFuture<String> job(String id);
+    @Async void fire(String id);
+    String sync();
+}
+class WorkerImpl implements Worker {
+    public CompletableFuture<String> job(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + id);
+        return CompletableFuture.completedFuture(id);
+    }
+    public void fire(String id) { Recorder.LOG.add(Thread.currentThread().getName() + ":" + id); }
+    public String sync() { return "sync"; }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+class PoolSizer {
+    static int threadsFor(double arrivalsPerSecond, double avgLatencySeconds) { throw new UnsupportedOperationException("TODO"); }
+    static int queueFor(double arrivalsPerSecond, double burstSeconds) { throw new UnsupportedOperationException("TODO"); }
+}
+
+class AsyncGate {
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor, AtomicInteger rejected) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static ThreadFactory named(String name) { return r -> new Thread(r, name); }
+  public static void main(String[] x) throws Exception {
+    check("little law threads", () -> {
+      eq(PoolSizer.threadsFor(83, 2), 166);
+      eq(PoolSizer.threadsFor(50, 0.2), 10);
+      eq(PoolSizer.threadsFor(33, 0.1), 4);
+      eq(PoolSizer.threadsFor(0.5, 0.5), 1);
+    });
+    check("little law queue and validation", () -> {
+      eq(PoolSizer.queueFor(200, 3), 600);
+      eq(PoolSizer.queueFor(33, 0.1), 4);
+      eq(PoolSizer.queueFor(10, 0), 0);
+      try { PoolSizer.threadsFor(0, 1); throw new AssertionError(); } catch (IllegalArgumentException ok) {}
+      try { PoolSizer.threadsFor(1, 0); throw new AssertionError(); } catch (IllegalArgumentException ok) {}
+      try { PoolSizer.queueFor(0, 1); throw new AssertionError(); } catch (IllegalArgumentException ok) {}
+      try { PoolSizer.queueFor(1, -1); throw new AssertionError(); } catch (IllegalArgumentException ok) {}
+    });
+    check("async job runs on executor thread", () -> {
+      Recorder.LOG.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, new AtomicInteger());
+        eq(w.job("a").get(5, TimeUnit.SECONDS), "a");
+        if (!Recorder.LOG.contains("async-worker:a")) throw new AssertionError(Recorder.LOG);
+        eq(w.sync(), "sync");
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { ex.shutdownNow(); }
+    });
+    check("rejected void task runs on caller thread", () -> {
+      Recorder.LOG.clear();
+      AtomicInteger rejected = new AtomicInteger();
+      ThreadPoolExecutor ex = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+          new ArrayBlockingQueue<>(1), named("async-worker"), new ThreadPoolExecutor.AbortPolicy());
+      CountDownLatch started = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      ex.execute(() -> {
+        started.countDown();
+        try { release.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+      });
+      try {
+        if (!started.await(5, TimeUnit.SECONDS)) throw new AssertionError("blocker not started");
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, rejected);
+        w.fire("queued");
+        eq(rejected.get(), 0);
+        String caller = Thread.currentThread().getName();
+        w.fire("overflow");
+        eq(rejected.get(), 1);
+        if (!Recorder.LOG.contains(caller + ":overflow")) throw new AssertionError(Recorder.LOG);
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally {
+        release.countDown();
+        ex.shutdown();
+        try { ex.awaitTermination(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+      }
+    });
+    check("rejected future task runs inline after shutdown", () -> {
+      Recorder.LOG.clear();
+      AtomicInteger rejected = new AtomicInteger();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, rejected);
+      ex.shutdownNow();
+      try {
+        eq(w.job("after").get(5, TimeUnit.SECONDS), "after");
+      } catch (Exception e) { throw new AssertionError(e); }
+      eq(rejected.get(), 1);
+      String caller = Thread.currentThread().getName();
+      if (!Recorder.LOG.contains(caller + ":after")) throw new AssertionError(Recorder.LOG);
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Async {}
+
+interface Worker {
+    @Async CompletableFuture<String> job(String id);
+    @Async void fire(String id);
+    String sync();
+}
+class WorkerImpl implements Worker {
+    public CompletableFuture<String> job(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + id);
+        return CompletableFuture.completedFuture(id);
+    }
+    public void fire(String id) { Recorder.LOG.add(Thread.currentThread().getName() + ":" + id); }
+    public String sync() { return "sync"; }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+class PoolSizer {
+    static int threadsFor(double arrivalsPerSecond, double avgLatencySeconds) {
+        if (arrivalsPerSecond <= 0 || avgLatencySeconds <= 0) throw new IllegalArgumentException("bad args");
+        return Math.max(1, (int) Math.ceil(arrivalsPerSecond * avgLatencySeconds));
+    }
+    static int queueFor(double arrivalsPerSecond, double burstSeconds) {
+        if (arrivalsPerSecond <= 0 || burstSeconds < 0) throw new IllegalArgumentException("bad args");
+        if (burstSeconds == 0) return 0;
+        return (int) Math.ceil(arrivalsPerSecond * burstSeconds);
+    }
+}
+
+class AsyncGate {
+    @SuppressWarnings("unchecked")
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor, AtomicInteger rejected) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] { iface }, (proxy, method, args) -> {
+            if (!method.isAnnotationPresent(Async.class)) {
+                try { return method.invoke(target, args); }
+                catch (InvocationTargetException e) { throw e.getCause(); }
+            }
+            Callable<Object> task = () -> {
+                try { return method.invoke(target, args); }
+                catch (InvocationTargetException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    if (cause instanceof Error) throw (Error) cause;
+                    throw new RuntimeException(cause);
+                }
+            };
+            if (method.getReturnType() == void.class) {
+                try {
+                    executor.execute(() -> {
+                        try { task.call(); }
+                        catch (RuntimeException e) { throw e; }
+                        catch (Exception e) { throw new RuntimeException(e); }
+                    });
+                } catch (RejectedExecutionException rej) {
+                    rejected.incrementAndGet();
+                    task.call(); // CallerRunsPolicy: caller tự chạy
+                }
+                return null;
+            }
+            try {
+                java.util.function.Supplier<Object> supplier = () -> {
+                    try { return task.call(); }
+                    catch (RuntimeException e) { throw e; }
+                    catch (Exception e) { throw new CompletionException(e); }
+                };
+                return CompletableFuture.supplyAsync(supplier, executor)
+                    .thenCompose(v -> v instanceof CompletableFuture
+                        ? (CompletableFuture<Object>) v
+                        : CompletableFuture.completedFuture(v));
+            } catch (RejectedExecutionException rej) {
+                rejected.incrementAndGet();
+                Object v = task.call();
+                return v instanceof CompletableFuture ? v : CompletableFuture.completedFuture(v);
+            }
+        });
+    }
+}`,
+      hints: ['{{threadsFor}} là một công thức: {{Math.max(1, (int) Math.ceil(λ × W))}}; nhớ kiểm tra tham số trước khi tính.', '{{CompletableFuture.supplyAsync(supplier, executor)}} (supplier bọc Callable) ném {{RejectedExecutionException}} **đồng bộ ngay tại lời gọi** nếu executor đã shutdown hoặc AbortPolicy từ chối — bắt nó ở đây, không phải trong task.', 'Target trả CompletableFuture thì kết quả của task là một future lồng bên trong: dùng {{thenCompose}} để phẳng hoá, nếu không caller nhận future của future.', 'Ghi log thread bằng {{Thread.currentThread().getName()}} trong fixture — test phân biệt task chạy trên pool hay trên caller chính bằng tên thread.'],
+      explain: `Test rejection dùng ThreadPoolExecutor có chủ đích: core=1, queue=1, AbortPolicy. Task chặn giữ thread duy nhất (được đồng bộ bằng latch nên xác định, không phụ thuộc may rủi); task thứ hai vào queue; task thứ ba bị từ chối. Proxy bắt RejectedExecutionException, tăng bộ đếm và chạy task trên thread main — Recorder ghi đúng tên thread caller, nên test phân biệt được "chạy nền" và "chạy thay".
+
+Ba điểm khác với lesson-spring-024: (1) bài này kiểm tra **đường bị từ chối**, không phải đường thành công; (2) executor dùng AbortPolicy để proxy tự mô phỏng CallerRunsPolicy — trong Spring thật bạn thường đặt CallerRunsPolicy thẳng vào ThreadPoolTaskExecutor; (3) PoolSizer kiểm tra tính toán bằng công thức, kể cả trường hợp làm tròn lên và tham số không hợp lệ.
+
+Lỗi hay gặp:
+- Chỉ bắt RejectedExecutionException quanh {{executor.execute}} mà quên quanh {{supplyAsync}}: đường CompletableFuture nổ exception thay vì chạy inline.
+- Không phẳng hoá CompletableFuture: caller nhận future chứa future, {{get()}} trả về CompletableFuture thay vì String.
+- Tính Little bằng số nguyên chia trước khi nhân: mất độ chính xác, test làm tròn (33 × 0.1) bắt lỗi.`
+    }],
+    check: [
+      { q: 'λ = 200 email/giây, W = 0,5 giây. Theo định luật Little cần khoảng bao nhiêu thread đang bận trung bình?', options: ['10', '100', '400', 'Không tính được'], answer: 1, explain: 'L = λ × W = 200 × 0,5 = 100. Đây là số thread bận trung bình; thực tế cộng thêm biên 20–30% cho đột biến và đo lại bằng metric executor.active.' },
+      { q: 'ThreadPoolExecutor nhận task khi thread đang chạy đã bằng corePoolSize. Điều gì xảy ra tiếp theo?', options: ['Tạo thread mới tới maxPoolSize', 'Đưa task vào queue nếu còn chỗ', 'Từ chối task ngay', 'Tăng corePoolSize tự động'], answer: 1, explain: 'Thứ tự là core → queue → max → reject. Thread vượt core chỉ được tạo khi queue đầy, nên maxPoolSize gần như vô hình nếu queue cấu hình rất lớn.' },
+      { q: 'CallerRunsPolicy khác AbortPolicy thế nào khi pool và queue đều đầy?', options: ['CallerRuns bỏ task âm thầm, Abort chạy thay', 'CallerRuns ném exception, Abort chạy trên caller', 'CallerRuns bắt caller tự chạy task (backpressure), Abort ném RejectedExecutionException', 'Giống hệt nhau'], answer: 2, explain: 'AbortPolicy ném exception cho caller; CallerRunsPolicy giữ caller lại chạy chính task đó, tạo áp lực ngược tự nhiên. DiscardPolicy mới là loại bỏ âm thầm.' },
+      { q: 'Vì sao queue không giới hạn nguy hiểm hơn queue bounded dù trông "không bao giờ lỗi"?', options: ['Vì queue vô hạn luôn chậm hơn', 'Vì nó giấu quá tải thành độ trễ tích lũy trong heap tới OutOfMemoryError', 'Vì Spring cấm queue vô hạn', 'Vì thread không bao giờ được tạo thêm'], answer: 1, explain: 'Không từ chối nghĩa là việc xếp hàng vô hạn trong heap; hệ thống có vẻ chạy nhưng độ trễ việc nền tăng tới hàng chục phút rồi chết OOM. Queue bounded + policy biến quá tải thành tín hiệu đo được.' }
+    ],
+    related: ['spring-009', 'spring-003', 'spring-010'], tags: ['@Async', 'Little law', 'ThreadPoolExecutor', 'backpressure', 'CallerRunsPolicy', 'rejection']
   }
 );
