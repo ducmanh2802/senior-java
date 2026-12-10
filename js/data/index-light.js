@@ -4085,6 +4085,8 @@ window.DATA_INDEX = {
     ["lab-gc-055","gc","String.intern()ID khach hang: StringTable tang ma, heap OOM du khong co cache","senior"],
     ["lab-gc-056","gc","Parallel GC heap 24 GB: Full GC Ergonomics 6.2s do compact STW, không phải CFS throttle","senior"],
     ["lab-gc-057","gc","Structured JSON logging (Logstash encoder) cấp phát ~80 MB/s: ObjectMapper tạo JsonGenerator mỗi dòng log","senior"],
+    ["lab-gc-058","gc","Old Gen đầy do promotion cao -> Serial Full GC ngắt p99 trong sự kiện flash sale","senior"],
+    ["lab-gc-059","gc","WeakHashMap làm cache nhưng key bị strong reference -> Old Gen tăng đều, Full GC lặp","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],

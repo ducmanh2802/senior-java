@@ -11499,4 +11499,285 @@ log.info("Payment completed traceId={} userId={} status={} amount={} currency={}
     ],
     tags: ['logging', 'json', 'logstash-encoder', 'allocation-rate', 'young-gc', 'jfr', 'logback', 'async-appender', 'garbage-free', 'slf4j', 'jdk17', 'jackson', 'jsongenerator']
   }
+,
+{
+  id: 'lab-gc-058',
+  category: 'gc',
+  title: 'Old Gen đầy do promotion cao -> Serial Full GC ngắt p99 trong sự kiện flash sale',
+  level: 'senior',
+  scenario: `**Bối cảnh:** App **flash-sale** (Spring Boot 3.2, JDK 17, G1, -Xms8g -Xmx8g) chạy sự kiện giảm giá sốc. Mỗi đơn hàng tạo nhiều đối tượng tạm: CartItem, Voucher, Session, PaymentRequest. Traffic từ 500 req/s lên **8000 req/s** trong 10 phút. JVM: {{-Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}.
+
+**Triệu chứng:** Lúc **12:00 ngày 20/01/2027**, traffic đột ngột. p99 API tăng từ 200 ms lên **8-10 giây**, nhiều request timeout. GC log ghi nhận **Pause Full (Allocation Failure)** 6-9 giây, lặp lại mỗi 30-60 giây. CPU 8 core dùng 100% nhưng chỉ 1 thread Full GC chạy. Heap Old Gen 6.5 GB / 8 GB. Dev nghĩ "memory leak", đề xuất tăng heap 16 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17, heap histogram, đoạn code {{FlashSaleOrderService}}.`,
+  artifacts: [
+    {
+      name: 'gc-flash-sale.log',
+      lang: 'text',
+      content: `[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] CPUs: 8 total, 8 available
+[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] Memory: 16384M
+[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] Heap Region Size: 2M
+[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] Heap Min Capacity: 8G
+[2027-01-20T12:00:00.010+0700][0.010s][info][gc,init] Heap Max Capacity: 8G
+... (young GC bình thường trước 12:00) ...
+[2027-01-20T12:02:15.440+0700][135.440s][info][gc] GC(150) Pause Young (Normal) (G1 Evacuation Pause) 4200M->1800M(8192M) 23.401ms
+[2027-01-20T12:02:30.110+0700][150.110s][info][gc] GC(151) Pause Young (Normal) (G1 Evacuation Pause) 4500M->2100M(8192M) 28.100ms
+[2027-01-20T12:02:45.880+0700][165.880s][info][gc] GC(152) Pause Young (Normal) (G1 Evacuation Pause) 4800M->2400M(8192M) 31.200ms
+[2027-01-20T12:03:01.550+0700][181.550s][info][gc] GC(153) Pause Young (Normal) (G1 Evacuation Pause) 5200M->2900M(8192M) 38.400ms
+[2027-01-20T12:03:17.220+0700][197.220s][info][gc] GC(154) To-space exhausted
+[2027-01-20T12:03:17.221+0700][197.221s][info][gc] GC(155) Promotion failed
+[2027-01-20T12:03:17.221+0700][197.221s][info][gc,start] GC(156) Pause Full (Allocation Failure)
+[2027-01-20T12:03:17.221+0700][197.221s][info][gc,task] GC(156) Using 1 worker of 8 for full GC
+[2027-01-20T12:03:26.980+0700][206.980s][info][gc,phases] GC(156) Phase 1: Mark 2180.440ms
+[2027-01-20T12:03:29.160+0700][209.160s][info][gc,phases] GC(156) Phase 2: Sweep 420.110ms
+[2027-01-20T12:03:29.160+0700][209.160s][info][gc,heap] GC(156) Old regions: 1280->1150
+[2027-01-20T12:03:29.160+0700][209.160s][info][gc] GC(156) Pause Full (Allocation Failure) 6500M->5800M(8192M) 9880.330ms
+... (lặp lại Full GC Serial mỗi 45 giây) ...`
+    },
+    {
+      name: 'jmap-histo-1205.txt',
+      lang: 'text',
+      content: `$ jmap -histo 1 | head -15
+  num     #instances         #bytes  class name
+-----------------------------------------------
+ 1:       4500000     4200000000  vn.flashsale.model.CartItem
+ 2:       3200000     2100000000  vn.flashsale.model.Voucher
+ 3:       1800000      900000000  vn.flashsale.model.Session
+ 4:       1200000      600000000  vn.flashsale.model.PaymentRequest
+Total      10700000     7800000000`
+    },
+    {
+      name: 'FlashSaleOrderService.java',
+      lang: 'text',
+      content: `package vn.flashsale.service;
+
+import vn.flashsale.model.*;
+import java.util.*;
+
+@Service
+public class FlashSaleOrderService {
+
+    // Cache session người dùng trong HEAP, không hạn chế kích thước
+    private final Map<String, UserSession> sessionCache = new ConcurrentHashMap<>();
+
+    public Order placeOrder(OrderRequest req) {
+        UserSession session = sessionCache.get(req.getUserId());
+        if (session == null) {
+            session = new UserSession(req.getUserId());
+            sessionCache.put(req.getUserId(), session);
+        }
+
+        // Tạo nhiều đối tượng tạm cho mỗi đơn hàng
+        CartItem item = new CartItem(req.getProductId(), req.getQuantity());
+        Voucher voucher = voucherService.findByCode(req.getVoucherCode());
+        PaymentRequest payment = new PaymentRequest(req.getAmount(), req.getCurrency());
+
+        // Gộp session, item, voucher vào đơn hàng
+        Order order = new Order(session, item, voucher, payment);
+        return orderRepository.save(order);
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao G1 lại lùi về Pause Full (Allocation Failure) dùng chỉ 1 thread mặc dù CPU có 8 core?',
+    'Dẫn chứng từ GC log: To-space exhausted -> Promotion failed -> Pause Full (Allocation Failure), tại sao Old Gen chỉ giảm 6500M->5800M sau Full GC 9.8s?',
+    'Vì sao đây KHÔNG phải memory leak? Tăng heap 16 GB có giải quyết gốc không?'
+  ],
+  hints: [
+    'GC log: GC(154) To-space exhausted, GC(155) Promotion failed, GC(156) Pause Full (Allocation Failure) Using 1 worker of 8 → G1 không đủ Old Gen region trống để evacuation, lùi về Serial Full GC single thread.',
+    'Full GC Serial chỉ thu hồi ~700 MB (6500M->5800M), CartItem/Voucher/Session vẫn sống trong Old Gen → không phải leak, là live set lớn do promotion cao.',
+    'Tăng heap 16 GB chỉ dời thời điểm Full GC từ 3 phút lên 6-7 phút, pause Full GC Serial trên heap 16 GB lâu hơn (15-20 giây).'
+  ],
+  answer: `**Tóm tắt:** Trong sự kiện flash sale, traffic bursts tạo ra hàng triệu đối tượng tạm (CartItem, Voucher, Session). Nhiều đối tượng sống đủ lâu để được **promote từ Young lên Old Gen**. Old Gen ngày càng đầy, G1 không tìm đủ region trống để evacuation → {{To-space exhausted}} → {{Promotion failed}} → G1 lùi về {{Pause Full (Allocation Failure)}} dùng **1 thread**, pause 6-10 giây, p99 API ngầm. Old Gen sau Full GC chỉ giảm nhẹ (6500M->5800M) vì đối tượng vẫn đang được sử dụng (live set lớn), **không phải leak**. Sửa gốc: giảm tốc độ promotion (tăng Young Gen, dùng object pool), hoặc dùng ZGC không có Full GC Serial. Tăng heap chỉ trì hoãn.
+
+**To-space exhausted và Promotion failed**
+- Young GC Eden/Survivor đầy, cần evacuate đối tượng sống sang Survivor/Old Gen.
+- Nếu Old Gen không đủ region trống chứa đối tượng được promote → {{Promotion failed}}.
+- G1 không thể tiếp tục young GC bình thường → lùi về **Serial Full GC** (1 thread, stop-the-world, compact toàn bộ heap).
+
+**Dẫn chứng artifact**
+- GC(154): {{To-space exhausted}} (Eden không đủ chỗ evacuate).
+- GC(155): {{Promotion failed}} (Old Gen không đủ chỗ chứa đối tượng được promote).
+- GC(156): {{Pause Full (Allocation Failure)}} **Using 1 worker of 8** → chỉ 1 thread GC chạy, pause 9.8 giây.
+- Old regions: 1280->1150 (giảm 130 region, chỉ ~260 MB thu hồi) → live set lớn, không phải garbage.
+- jmap-histo: CartItem 4.5M instances ~4.2 GB, Voucher 3.2M ~2.1 GB → Old Gen bị chiếm đóng bởi đối tượng đơn hàng đang xử lý.
+
+**Tại sao KHÔNG phải memory leak**
+- Đối tượng CartItem, Voucher, Session vẫn được tham chiếu (trong sessionCache, order đang xử lý), là live set hợp lệ.
+- Old Gen dao động 5.8-6.5 GB, không tăng theo thời gian vĩnh viễn.
+- Nếu là leak, Old Gen sẽ tăng đến 8 GB và OOM, không dao động như vậy.
+
+**Tại sao tăng heap 16 GB không phải lời giải gốc**
+- Chỉ dời thời điểm Full GC đầu tiên từ 3 phút lên 6-7 phút.
+- Full GC Serial trên heap 16 GB: mark + sweep toàn bộ 16 GB, pause **15-20 giây**, thậm chí lâu hơn.
+- Vẫn là single thread, p99 vẫn ngầm khi Full GC xảy ra.
+
+**Sửa ngắn hạn**
+1. Tăng Young Gen: {{-XX:G1NewSizePercent=40}} (mặc định 20%) để đối tượng tạm được thu hồi ở Young, ít promote hơn.
+2. Giới hạn sessionCache: dùng Caffeine hoặc ConcurrentHashMap với kích thước tối đa, xoá session cũ sau 30 phút.
+3. Tái sử dụng đối tượng: object pool cho CartItem/PaymentRequest trong hot path.
+
+**Sửa dài hạn**
+1. Chuyển sang **ZGC**: {{-XX:+UseZGC -Xlog:gc*}} không có Full GC Serial, pause dưới 1 ms dù heap lớn.
+2. Nếu giữ G1: tuning {{-XX:G1HeapRegionSize=16m}} (tăng kích thước region cho toàn heap) để mỗi object lớn chiếm ít region hơn, giảm phân mảnh.
+3. Tách batch xử lý đơn hàng sang worker riêng, không nhét tất cả vào request thread.
+
+**Phòng ngừa**
+- Alert {{Pause Full (Allocation Failure)}} hoặc {{Promotion failed}} trong GC log.
+- Theo dõi Old Gen usage: nếu > 75% heap và tăng liên tục 10 phút → sắp Promotion failed.
+- Load test trước sự kiện: simulate 2x traffic, đo promotion rate và Old Gen growth.
+- Code review: cấm Map lưu trữ không giới hạn trong request-scoped service.
+
+> Senior tip: Promotion failed là "cái chết yên lặng" của G1 — khi Old Gen đầy, G1 bỏ qua tất cả tối ưu hóa (concurrent, parallel, region) và lùi về Serial Full GC single thread. Pause không phụ thuộc số core CPU. Quy tắc: **Old Gen phải luôn có 20-25% region trống**, nếu không G1 sẽ Promotion failed. Giảm promotion rate bằng cách tăng Young Gen hoặc giảm thời gian đối tượng sống trong Young.`,
+  rubric: [
+    'Phân biệt đúng: không phải memory leak, là Old Gen đầy do promotion cao, G1 lùi về Serial Full GC single thread.',
+    'Dẫn chứng GC log: To-space exhausted -> Promotion failed -> Pause Full (Allocation Failure) Using 1 worker of 8, pause 9.8s.',
+    'Chứng minh không leak: Old Gen 6500M->5800M chỉ giảm nhẹ, dao động không tăng vĩnh viễn.',
+    'Chỉ đúng nguyên nhân: traffic bursts -> nhiều đối tượng tạm được promote -> Old Gen đầy -> Promotion failed.',
+    'Đề xuất: tăng G1NewSizePercent, giới hạn session cache, chuyển ZGC hoặc tuning G1HeapRegionSize; giải thích tăng heap chỉ trì hoãn và pause lâu hơn.'
+  ],
+  tags: ['g1', 'promotion-failed', 'to-space-exhausted', 'serial-full-gc', 'old-gen', 'young-gen', 'flash-sale', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-059',
+  category: 'gc',
+  title: 'WeakHashMap làm cache nhưng key bị strong reference -> Old Gen tăng đều, Full GC lặp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** App **katalog sản phẩm** (Spring Boot 3.1, JDK 17, G1, -Xms4g -Xmx4g) dùng WeakHashMap làm cache cho metadata sản phẩm (giá, tồn kho, mô tả). Cache được khởi tạo khi service khởi động, mỗi sản phẩm có 1 entry. Traffic 3000 req/s, mỗi request đọc 5-10 sản phẩm.
+
+**Triệu chứng:** Sau 3 ngày chạy ổn định, Old Gen tăng đều từ 1.2 GB lên 3.5 GB / 4 GB. Full GC xảy ra mỗi 20-30 phút, pause 1.5-2 giây. p99 API tăng từ 80 ms lên 400 ms trong đợt Full GC. jmap -histo thấy 2 triệu instance {{ProductMetadata}} chiếm ~2.5 GB. Dev nghĩ "WeakHashMap sẽ tự dọn entry hết hạn", đề xuất tăng heap 8 GB.
+
+**Dữ liệu thu thập:** GC log, jmap -histo, đoạn code {{ProductCatalogService}}.`,
+  artifacts: [
+    {
+      name: 'gc-catalog.log',
+      lang: 'text',
+      content: `[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] CPUs: 4 total, 4 available
+[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] Memory: 8192M
+[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] Heap Region Size: 2M
+[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] Heap Min Capacity: 4G
+[2027-01-18T08:00:00.010+0700][0.010s][info][gc,init] Heap Max Capacity: 4G
+... (Old Gen tăng đều) ...
+[2027-01-18T10:15:22.104+0700][8722.104s][info][gc] GC(450) Pause Young (Normal) (G1 Evacuation Pause) 2800M->1200M(4096M) 12.401ms
+[2027-01-18T10:16:05.330+0700][8765.330s][info][gc] GC(451) Pause Mixed (G1 Evacuation Pause) 3100M->2900M(4096M) 45.200ms
+[2027-01-18T10:16:50.102+0700][8810.102s][info][gc] GC(452) Pause Mixed (G1 Evacuation Pause) 3300M->3100M(4096M) 52.100ms
+[2027-01-18T10:17:35.440+0700][8855.440s][info][gc] GC(453) Pause Full (G1 Generational Collection) 3500M->3300M(4096M) 1850.440ms
+... (Old Gen 1.2GB -> 3.5GB trong 3 ngày, không giảm về 1.2GB sau Full GC) ...`
+    },
+    {
+      name: 'jmap-histo-1020.txt',
+      lang: 'text',
+      content: `$ jmap -histo 1 | head -15
+  num     #instances         #bytes  class name
+-----------------------------------------------
+ 1:       2100000     2500000000  vn.catalog.model.ProductMetadata
+ 2:        500000      400000000  java.lang.String
+ 3:        300000      240000000  vn.catalog.model.ProductMetadata$1
+Total       2900000     3140000000`
+    },
+    {
+      name: 'ProductCatalogService.java',
+      lang: 'text',
+      content: `package vn.catalog.service;
+
+import vn.catalog.model.ProductMetadata;
+import java.util.*;
+
+@Service
+public class ProductCatalogService {
+
+    // WeakHashMap: entry sẽ bị xoá khi key không còn strong reference
+    private final WeakHashMap<String, ProductMetadata> cache = new WeakHashMap<>();
+
+    // Danh sách sản phẩm "hot" được pin trong bộ nhớ (strong reference)
+    private final List<String> hotProductIds = new CopyOnWriteArrayList<>();
+
+    public ProductMetadata getMetadata(String productId) {
+        ProductMetadata meta = cache.get(productId);
+        if (meta == null) {
+            meta = db.loadMetadata(productId);
+            cache.put(productId, meta);
+        }
+        return meta;
+    }
+
+    public void pinHotProduct(String productId) {
+        hotProductIds.add(productId); // strong reference -> key không bao giờ bị GC
+    }
+
+    public void loadAllHotProducts() {
+        List<String> ids = db.findAllProductIds(); // 500.000 sản phẩm
+        for (String id : ids) {
+            pinHotProduct(id); // TẤT CẢ sản phẩm được pin -> WeakHashMap không bao giờ dọn entry
+        }
+        for (String id : ids) {
+            getMetadata(id); // load tất cả vào cache
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao WeakHashMap không tự xoá entry khi productId đã không còn được dùng ở nơi khác?',
+    'Dẫn chứng từ jmap-histo: 2.1 triệu ProductMetadata, tại sao số lượng nhiều hơn số sản phẩm thực (500.000)?',
+    'Tăng heap 8 GB có giải quyết gốc không? Giải thích tại sao.'
+  ],
+  hints: [
+    'WeakHashMap chỉ xoá entry khi **key** (String productId) không còn strong reference nào. Trong code, hotProductIds giữ strong reference đến TẤT CẢ 500.000 productId -> key không bao giờ weak enough để bị xoá.',
+    'jmap-histo: 2.1 triệu ProductMetadata > 500.000 sản phẩm → mỗi sản phẩm có 4 entry (do load lại nhiều lần, key cũ không bị xoá, entry mới được thêm). Old Gen 3.5 GB / 4 GB.',
+    'Tăng heap 8 GB: Old Gen tăng từ 3.5 lên 8 GB, Full GC từ 20 phút thành 1 giờ, nhưng vẫn xảy ra và pause lâu hơn (3-4 giây trên heap 8 GB).'
+  ],
+  answer: `**Tóm tắt:** Service dùng {{WeakHashMap}} làm cache cho metadata sản phẩm, nhưng **key (String productId) được giữ strong reference** trong {{hotProductIds}} (danh sách sản phẩm hot). WeakHashMap chỉ xoá entry khi key không còn strong reference — vì tất cả productId đều được pin, entry không bao giờ bị xoá. Old Gen tăng đều từ 1.2 GB lên 3.5 GB, Full GC mỗi 20-30 phút, pause 1.5-2 giây. jmap-histo: 2.1 triệu ProductMetadata (gấp 4 lần số sản phẩm thực) do entry cũ không bị xoá, entry mới được thêm mỗi lần load. **Không phải leak truyền thống**, là weak reference không hoạt động vì key được strong reference ở nơi khác. Sửa gốc: không dùng WeakHashMap làm cache, dùng Caffeine với size-based eviction hoặc Time-based expiration. Tăng heap chỉ trì hoãn.
+
+**Tại sao WeakHashMap không dọn entry**
+- WeakHashMap giữ key bằng WeakReference. Entry bị xoá khi **key object** không còn strong reference nào ngoài WeakHashMap.
+- Trong code: {{hotProductIds.add(productId)}} giữ strong reference đến tất cả 500.000 productId.
+- Kết quả: key luôn strong reachable → WeakReference không enqueue → entry không bao giờ bị xoá.
+- Mỗi lần {{getMetadata}} gọi với productId đã có trong cache nhưng entry cũ vẫn ở đó, entry mới được thêm (hoặc WeakHashMap không ghi đóa được vì key cũ vẫn còn).
+
+**Dẫn chứng artifact**
+- GC log: Old Gen tăng đều 1.2 GB -> 3.5 GB trong 3 ngày, Full GC (G1 Generational Collection) 1.85 giây, Old Gen sau GC chỉ giảm 3500M->3300M (giảm nhẹ).
+- jmap-histo: **2.1 triệu ProductMetadata** ~2.5 GB, số lượng gấp 4 lần so với 500.000 sản phẩm thực → entry cũ không bị xoá.
+- ProductMetadata$1: 300.000 instance (anonymous class của lambda/inner class trong metadata).
+
+**Tăng heap 8 GB có giải quyết gốc? KHÔNG.**
+- Old Gen sẽ tăng từ 3.5 GB lên 8 GB trong khoảng 6-7 ngày, Full GC trở nên hiếm hơn nhưng pause dài hơn (3-4 giây trên heap 8 GB).
+- Vẫn là weak reference không hoạt động, entry không bao giờ bị xoá.
+
+**Sửa ngắn hạn**
+1. Xoá {{hotProductIds}} hoặc giới hạn kích thước (tối đa 1000 sản phẩm hot).
+2. Dùng {{ConcurrentHashMap}} với kích thước giới hạn + xoá thủ công khi không cần nữa.
+3. Khởi động lại service định kỳ (khuyến khích không, chỉ là workaround).
+
+**Sửa dài hạn (đúng kiến trúc)**
+1. Thay WeakHashMap bằng **Caffeine** (khuyên dùng nhất): size-based eviction (maximumSize), time-based expiration (expireAfterWrite/Access), statistics theo dõi hit rate.
+2. Hoặc dùng **Guava Cache** với cùng cơ chế eviction.
+3. Nếu phải dùng WeakHashMap: **không giữ strong reference đến key ở nơi khác**, chỉ dùng cho cache ngắn hạn, key không được pin trong list/set nào.
+~~~java
+// Caffeine thay WeakHashMap
+LoadingCache<String, ProductMetadata> cache = Caffeine.newBuilder()
+    .maximumSize(100_000)
+    .expireAfterWrite(Duration.ofMinutes(30))
+    .build(id -> db.loadMetadata(id));
+~~~
+
+**Phòng ngừa**
+- Code review: cấm WeakHashMap làm cache nếu key được strong reference ở nơi khác (list, set, static field).
+- Alert Old Gen tăng đều > 50 MB/giờ trong 3 giờ liên tiếp.
+- Theo dõi jmap-histo: số instance cache object không nên vượt quá số lượng thực thể business.
+- Load test: chạy 3 ngày, theo dõi Old Gen growth trend.
+
+> Senior tip: WeakHashMap không phải "cache tự dọn hết hạn" — nó chỉ dọn khi **key** bị bỏ quên bởi toàn bộ ứng dụng. Nếu bạn giữ key trong danh sách "hot items", WeakHashMap tương đương ConcurrentHashMap không có giới hạn kích thước. Dùng Caffeine với maximumSize + expireAfterWrite cho cache production, dùng WeakHashMap chỉ cho canonical mapping (ví dụ: Interner, listener registry) nơi key thực sự có thể bị GC.`,
+  rubric: [
+    'Phân biệt đúng: WeakHashMap chỉ xoá khi key không còn strong reference; hotProductIds giữ key -> entry không bao giờ bị xoá.',
+    'Dẫn chứng: jmap-histo 2.1 triệu ProductMetadata (gấp 4x 500.000 sản phẩm), Old Gen 1.2->3.5 GB, Full GC 1.85s, Old Gen chỉ giảm nhẹ sau GC.',
+    'Chỉ đúng nguyên nhân: WeakHashMap + strong reference key ở nơi khác = không dọn được entry.',
+    'Đề xuất: Caffeine với maximumSize/expireAfterWrite; hoặc xoá hotProductIds/giới hạn kích thước; giải thích tăng heap chỉ trì hoãn, pause lâu hơn.',
+    'Alert: Old Gen growth trend, WeakHashMap không dùng làm cache có strong reference key.'
+  ],
+  tags: ['weakhashmap', 'weak-reference', 'old-gen', 'full-gc', 'cache-leak', 'caffeine', 'jdk17', 'gc-tuning']
+}
 )
