@@ -13252,5 +13252,350 @@ addAll chỉ đọc items nên semantic-an toàn, nhưng vẫn cần @SafeVararg
 - **IllegalAccessError**: field public static final truy cập được bình thường; không liên quan access.
 
 > Senior tip: **final ≠ immutable**. Dùng Map.of/List.of/Set.of/List.copyOf để có immutable thật. Với config static, Map.of là lựa chọn tốt (thread-safe, không side effect). Nếu cần mutable, đừng dùng final field public; dùng Collections.unmodifiableMap wrapper hoặc defensive copy getter.`
+},
+// ===================== kotlin (T3427, vòng 8) =====================
+{
+  id: 'qz-kotlin-071', topic: 'kotlin', level: 'senior',
+  q: `Một API nhận {{userId}} có thể null từ request. Code xử lý ở ranh giới (boundary) như sau:
+~~~kotlin
+fun xuLy(userId: String?) {
+    val id = requireNotNull(userId) { "userId bắt buộc" }
+    println(id.length)
+}
+fun main() { xuLy(null) }
+~~~
+Điều gì xảy ra khi chạy?`,
+  options: [
+    `Ném NullPointerException, giống hệt toán tử {{!!}} vì cả hai đều ép kiểu null thành không null`,
+    `Ném IllegalArgumentException với thông báo "userId bắt buộc" ngay tại {{requireNotNull}}, chương trình dừng trước dòng {{println}}`,
+    `In "khong co" rồi mới ném exception, vì lambda thông báo chỉ chạy sau khi kiểm tra xong`,
+    `Lỗi biên dịch vì {{String?}} không gán được cho biến suy ra từ {{requireNotNull}}`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: ném IllegalArgumentException("userId bắt buộc") ngay tại {{requireNotNull}}.**
+
+### Vì sao đúng
+- **Null safety** là tính năng Kotlin phân biệt kiểu có thể null ({{String?}}) và kiểu chắc chắn không null ({{String}}), để lỗi null bị bắt ngay lúc biên dịch thay vì thành lỗi runtime.
+- {{requireNotNull}} là hàm chuẩn của Kotlin dùng để kiểm tra điều kiện "giá trị bắt buộc phải có": nếu giá trị là null thì nó ném **IllegalArgumentException**; hàm truyền vào trong ngoặc nhọn là lambda chỉ tạo thông báo lỗi, chỉ được chạy khi thực sự bị null.
+- Nếu không null, {{requireNotNull}} trả lại chính giá trị đó với kiểu không null, nên {{id.length}} biên dịch được.
+
+### Vì sao từng phương án sai
+- **Ném NullPointerException giống {{!!}}**: sai. {{!!}} khẳng định "chắc chắn không null" và ném NullPointerException khi đoán sai; còn {{requireNotNull}} là kiểm tra hợp lệ (validation) nên ném IllegalArgumentException kèm thông báo nghiệp vụ rõ ràng.
+- **Ném IllegalArgumentException với thông báo "userId bắt buộc" ngay tại requireNotNull**: đúng như phân tích ở trên.
+- **In "khong co" rồi mới ném**: sai, không có dòng in nào trước lệnh ném; lambda thông báo chạy ngay khi phát hiện null để tạo exception, không phải chạy sau.
+- **Lỗi biên dịch**: sai, chính mục đích của {{requireNotNull}} là chuyển {{String?}} thành {{String}} sau khi đã kiểm tra.
+
+> Senior tip: ở ranh giới hệ thống (API nhận request, đọc config, parse biến môi trường) hãy dùng {{requireNotNull}}/{{require}} để lỗi mang thông điệp nghiệp vụ và dừng sớm ngay tại nguồn. Tránh {{!!}} rải rác trong code nghiệp vụ: nó chỉ hoãn lỗi null thành NullPointerException ở chỗ khó truy vết.`
+},
+{
+  id: 'qz-kotlin-072', topic: 'kotlin', level: 'mid',
+  q: `Data class và hai phép so sánh {{==}} với {{===}}. Đoạn sau in ra gì?
+~~~kotlin
+data class DonHang(val id: Long, val ten: String)
+val a = DonHang(1L, "Ao")
+val b = a.copy()
+println(a == b)
+println(a === b)
+~~~`,
+  options: [
+    `true rồi true, vì copy() tạo bản giống hệt nên hai biến là cùng một đối tượng`,
+    `false rồi false, vì copy() tạo đối tượng khác nên cả nội dung cũng khác`,
+    `true rồi false, vì nội dung bằng nhau nhưng là hai đối tượng khác nhau`,
+    `false rồi true, vì {{===}} so sánh nội dung còn {{==}} so sánh địa chỉ bộ nhớ`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: true rồi false.**
+
+### Vì sao đúng
+- {{copy()}} của data class tạo một **đối tượng mới** với các thuộc tính được chỉ định bị thay đổi và các thuộc tính còn lại giữ nguyên. Ở đây {{b}} là bản sao mới của {{a}} với cùng id và tên.
+- {{a == b}} gọi hàm {{equals}} mà data class tự sinh: so sánh lần lượt các thuộc tính trong constructor chính (id và ten). Hai bản sao có cùng dữ liệu nên kết quả là **true**.
+- {{a === b}} là phép so sánh **định danh tham chiếu** (cùng một đối tượng trong bộ nhớ hay không, tương đương tính chất của phép {{==}} trên tham chiếu trong Java nếu không ghi đè equals). Vì {{b}} là đối tượng mới khác {{a}} nên kết quả là **false**. Hình dung đời thường: hai tờ giấy photocopy giống hệt nội dung nhưng là hai tờ giấy khác nhau.
+
+### Vì sao từng phương án sai
+- **true rồi true**: sai ở vế hai. Nội dung giống nhau không có nghĩa là cùng một đối tượng.
+- **false rồi false**: sai ở vế một. Data class sinh equals dựa trên thuộc tính nên bản sao bằng {{copy()}} vẫn bằng nhau.
+- **true rồi false**: đúng như phân tích ở trên.
+- **false rồi true**: sai vì đảo ngược ý nghĩa của hai phép so sánh.
+
+> Senior tip: với data class (dữ liệu giá trị) hãy mặc định dùng {{==}} để so sánh nội dung. Chỉ dùng {{===}} khi thực sự cần kiểm tra "cùng một đối tượng" (ví dụ singleton, hằng số dùng chung). Nhầm hai phép này là nguyên nhân kinh điển của bug "sao chép rồi mà vẫn không phân biệt được hai bản ghi".`
+},
+{
+  id: 'qz-kotlin-073', topic: 'kotlin', level: 'lead',
+  q: `Hàm mở (extension function) là hàm khai báo bên ngoài class nhưng gọi được như method của class đó, kiểu:{{fun String.inHoa()}}. Đoạn sau in ra gì?
+~~~kotlin
+open class DongVat
+class Cho : DongVat()
+fun DongVat.amThanh() = "am thanh chung"
+fun Cho.amThanh() = "gaugau"
+fun main() {
+    val dongVat: DongVat = Cho()
+    val cho: Cho = Cho()
+    println(dongVat.amThanh())
+    println(cho.amThanh())
+}
+~~~`,
+  options: [
+    `am thanh chung rồi gaugau, vì extension được chọn theo kiểu khai báo của biến`,
+    `gaugau rồi gaugau, vì đối tượng thực tế là Cho nên chạy extension của Cho`,
+    `Lỗi biên dịch vì không được khai báo hai extension cùng tên`,
+    `am thanh chung rồi am thanh chung, vì extension của lớp cha luôn thắng lớp con`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: am thanh chung rồi gaugau.**
+
+### Vì sao đúng
+- Extension function **không phải là thành viên thật** của class; về bản chất nó là hàm tĩnh cấp cao (top-level) nhận đối tượng làm tham số đầu tiên. Vì vậy nó **không có dispatch đa hình theo đối tượng thực tế lúc chạy** như method virtual.
+- Kotlin chọn extension nào **tại thời điểm biên dịch**, dựa trên **kiểu khai báo của biến**. Biến {{dongVat}} khai báo kiểu {{DongVat}} nên compiler chọn extension {{DongVat.amThanh()}} kể cả khi đối tượng thực là {{Cho}}.
+- Biến {{cho}} khai báo kiểu {{Cho}} nên compiler chọn extension cụ thể hơn {{Cho.amThanh()}}.
+
+Ví dụ đời thường: extension là nhãn dán lên hộp theo tên ghi trên nhãn ngoài (kiểu khai báo), không phải theo ruột đồ thật bên trong (kiểu lúc chạy).
+
+### Vì sao từng phương án sai
+- **am thanh chung rồi gaugau**: đúng như phân tích ở trên.
+- **gaugau rồi gaugau**: sai. Đó là hành vi của **method thành viên ảo (virtual member)** được ghi đè (override), không phải extension function.
+- **Lỗi biên dịch vì trùng tên**: sai. Khai báo extension cùng tên trên các kiểu khác nhau là hợp lệ; compiler chọn theo kiểu khai báo của biến gọi.
+- **am thanh chung rồi am thanh chung**: sai ở vế hai. Biến khai báo kiểu {{Cho}} sẽ chọn extension của {{Cho}} vì cụ thể hơn.
+
+> Senior tip: muốn hành vi đa hình thật theo đối tượng lúc chạy thì phải khai báo method thành viên {{open}} và ghi đè (override) ở lớp con. Extension chỉ nên dùng để bổ sung tiện ích cho kiểu có sẵn; đặt extension trùng tên với method ảo sẽ gây khó đọc và dễ hiểu nhầm khi review.`
+},
+{
+  id: 'qz-kotlin-074', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Scope function là hàm nhận một khối lambda (khối code ẩn danh truyền vào) và thực thi nó trong phạm vi của đối tượng, ví dụ {{let}}. Đoạn sau có những nhận định nào đúng? (Chọn 2)
+~~~kotlin
+val ten: String? = "An Nguyen"
+val ketQua = ten?.let { tenDayDu ->
+    tenDayDu.let {
+        it.length + tenDayDu.length
+    }
+}
+println(ketQua)
+~~~`,
+  options: [
+    `{{it}} trong let trong là chuỗi của let trong; tham số của let ngoài đã được đặt tên riêng nên vẫn dùng được trong này`,
+    `{{it}} trong let trong vẫn là tham số của let ngoài, nên đổi tên let ngoài không ảnh hưởng gì`,
+    `Đặt tên tham số cho lambda ngoài giúp truy cập giá trị ngoài khi đã lồng nhiều tầng let`,
+    `let trong trả về chính chuỗi gốc thay vì kết quả lambda, nên {{ketQua}} là String`,
+    `Không lồng được hai let vào nhau, đoạn code trên bị lỗi biên dịch`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: {{it}} thuộc về let trong cùng, và đặt tên lambda ở tầng ngoài giúp không bị mất giá trị khi lồng nhau.**
+
+### Vì sao đúng
+- Khi một lambda chỉ có một tham số mà không đặt tên, Kotlin tự gọi tham số đó là {{it}}. Trong let trong, {{it}} là chuỗi do chính let trong nhận (cũng là {{tenDayDu}} vì let trong nhận đúng giá trị đó).
+- Let ngoài đã đặt tên tham số tường minh là {{tenDayDu}}, nên giá trị ngoài không bị che khuất bởi {{it}} của tầng trong.
+- "An Nguyen" có 9 ký tự nên biểu thức trong cho 9 cộng 9 bằng 18, và {{let}} trả về kết quả lambda là số 18.
+
+### Vì sao từng phương án sai
+- **{{it}} trong let trong là chuỗi của let trong; tham số let ngoài đã đặt tên riêng nên vẫn dùng được**: đúng như phân tích ở trên.
+- **{{it}} trong vẫn là tham số let ngoài**: sai. Nếu không đặt tên cho let ngoài, {{it}} của let ngoài sẽ bị {{it}} của let trong che mất và thực tế không truy cập được.
+- **Đặt tên tham số let ngoài giúp truy cập giá trị ngoài**: đúng.
+- **let trong trả về chuỗi gốc**: sai. {{let}} trả về giá trị biểu thức cuối cùng trong lambda, ở đây là tổng độ dài kiểu Int.
+- **Không lồng được hai let**: sai. Lồng scope function là hợp lệ, chỉ cần cẩn thận với tên tham số mặc định.
+
+> Senior tip: quy tắc đọc code thực tế: cứ lồng từ tầng thứ hai trở đi thì đặt tên tham số tường minh cho lambda (ví dụ {{user ->}}, {{item ->}}) thay vì dựa vào {{it}}. Code lồng {{it}} nhiều tầng là nguyên nhân phổ biến khiến reviewer đọc nhầm biến trong các dự án Kotlin lớn.`
+},
+{
+  id: 'qz-kotlin-075', topic: 'kotlin', level: 'senior',
+  q: `Sealed class là hierarchy kiểu khép kín: compiler biết toàn bộ các lớp con có thể có. Hai cách dùng {{when}} sau khác nhau thế nào?
+~~~kotlin
+sealed class KetQua
+data class Ok(val giaTri: Int) : KetQua()
+object Loi : KetQua()
+
+fun xuLy(r: KetQua) {
+    when (r) {
+        is Ok -> println(r.giaTri)
+    }
+}
+fun tinh(r: KetQua): Int = when (r) {
+    is Ok -> r.giaTri
+}
+~~~`,
+  options: [
+    `Cả hai đều biên dịch được vì compiler tự bổ sung nhánh còn thiếu cho đối tượng Loi`,
+    `Cả hai đều lỗi biên dịch vì thiếu nhánh xử lý Loi và thiếu nhánh else`,
+    `XuLy lỗi biên dịch còn tinh thì biên dịch được, vì when dạng câu lệnh luôn phải đủ nhánh`,
+    `Hàm xuLy biên dịch được nhưng sẽ lặng lẽ bỏ qua khi gặp Loi; còn tinh lỗi biên dịch vì thiếu nhánh Loi và thiếu tính bao phủ (exhaustive)`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: câu lệnh when biên dịch được và bỏ qua Loi lặng lẽ, còn when biểu thức thiếu nhánh thì lỗi biên dịch.**
+
+### Vì sao đúng
+- {{when}} dùng làm **câu lệnh** (statement, không gán kết quả cho ai) chỉ thực thi nhánh khớp; nếu không nhánh nào khớp thì không làm gì cả. Nó không bắt buộc bao phủ hết mọi lớp con của sealed class nên hàm {{xuLy}} biên dịch được, nhưng khi truyền {{Loi}} vào thì không có gì xảy ra.
+- {{when}} dùng làm **biểu thức** (expression, như thân hàm {{tinh}} trả về Int) thì bắt buộc phải cho kết quả với mọi khả năng có thể. Vì sealed class cho compiler biết toàn bộ lớp con là {{Ok}} và {{Loi}}, thiếu nhánh {{Loi}} sẽ bị lỗi "when must be exhaustive" (phải bao phủ hết).
+- Lợi ích của sealed chính là tính bao phủ này: thêm một lớp con mới về sau sẽ làm mọi when biểu thức liên quan lỗi biên dịch cho đến khi được bổ sung.
+
+### Vì sao từng phương án sai
+- **Cả hai biên dịch được vì compiler tự bổ sung**: sai. Compiler không tự sinh nhánh; biểu thức thiếu nhánh thì bị từ chối.
+- **Cả hai lỗi biên dịch vì thiếu else**: sai ở hàm {{xuLy}}. When câu lệnh không cần bao phủ hết nên biên dịch được dù không có else.
+- **XuLy lỗi còn tinh được**: sai, ngược lại hoàn toàn.
+- **XuLy bỏ qua lặng lẽ, tinh lỗi exhaustive**: đúng như phân tích ở trên.
+
+> Senior tip: trong code nghiệp vụ, ưu tiên biến when thành biểu thức trả về kết quả để compiler ép xử lý đủ mọi trạng thái. When câu lệnh thiếu nhánh là lỗi lặng thinh nguy hiểm: khi thêm trạng thái mới (ví dụ trạng thái chờ duyệt) vào sealed class, hệ thống sẽ âm thầm không xử lý trạng thái đó mà không có lỗi nào trong lúc biên dịch.`
+},
+{
+  id: 'qz-kotlin-076', topic: 'kotlin', level: 'senior',
+  q: `Ứng dụng chạy coroutine trên máy 4 nhân xử lý 8 tác vụ chờ 1 giây. Đoạn sau cho hai phương án chờ khác nhau:
+~~~kotlin
+// Phương án A: trên Dispatchers.Default
+launch { Thread.sleep(1000); guiKetQua() }
+// Phương án B: trên Dispatchers.Default
+launch { delay(1000); guiKetQua() }
+~~~
+Thực tế thread pool mặc định của Default có số thread bằng số nhân CPU. Phương án nào đúng?`,
+  options: [
+    `Cả hai như nhau, vì cả Thread.sleep và delay đều chỉ là chờ và cùng giải phóng luồng hiện tại`,
+    `delay thắng: 8 coroutine treo đồng thời và cùng chạy tiếp sau khoảng 1 giây; còn Thread.sleep chiếm hết 4 luồng thật, 4 tác vụ sau phải chờ đợt đầu xong mới bắt đầu ngủ, tổng khoảng 2 giây`,
+    `Thread.sleep thắng: delay không cho coroutine chạy tiếp mà chỉ xếp hàng chờ CPU nên chậm hơn`,
+    `Cả hai đều bị lỗi vì không được chờ trong coroutine, phải dùng BlockingQueue`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: delay cho phép treo đồng thời cả 8 tác vụ, còn Thread.sleep làm nghẽn thread pool mặc định.**
+
+### Vì sao đúng
+- **Luồng và bộ điều phối (dispatcher)**: coroutine chạy trên một tập thread thật nằm trong thread pool. Dispatchers.Default mặc định tạo số thread bằng số nhân CPU (máy này là 4), là giới hạn vật lý đồng thời.
+- {{Thread.sleep}} là lệnh của Java **chặn chính thread thật** đang gọi nó. Thread bị giữ nguyên suốt 1 giây, không chạy được tác vụ nào khác. Với 8 tác vụ mà chỉ có 4 thread, 4 tác vụ còn lại nằm chờ trong hàng đợi rồi mới được ngủ tiếp một đợt nữa, tổng khoảng 2 giây.
+- {{delay}} là hàm suspend (hàm có thể tạm dừng coroutine mà không chặn thread): coroutine được **treo lại**, thread được trả về pool để chạy coroutine khác. Cả 8 coroutine đều treo cùng lúc, hết khoảng 1 giây chúng lần lượt được đánh thức, tổng khoảng 1 giây.
+
+### Vì sao từng phương án sai
+- **Cả hai như nhau và cùng giải phóng luồng**: sai. Chỉ delay giải phóng thread; Thread.sleep giữ thread.
+- **delay thắng như trên**: đúng.
+- **Thread.sleep thắng vì delay xếp hàng chờ CPU**: sai, delay không cần giữ CPU trong lúc chờ.
+- **Cả hai lỗi vì không được chờ trong coroutine**: sai. Chờ bằng delay là cách chuẩn của coroutine; chỉ Thread.sleep là lựa chọn gây nghẽn.
+
+> Senior tip: không bao giờ gọi Thread.sleep để chờ trong coroutine chạy trên Default hay Main. Với việc chờ thuần túy dùng delay; với I/O blocking có sẵn (driver cũ, file) thì chuyển sang Dispatchers.IO bằng withContext để không chiếm thread tính toán. Nghẽn pool kiểu này trên production biểu hiện thành độ trễ tăng vọt: mỗi đợt chờ 1 giây bị nhân đôi, nhân ba theo số tác vụ vượt quá số nhân CPU.`
+},
+{
+  id: 'qz-kotlin-077', topic: 'kotlin', level: 'lead', multi: true,
+  q: `Hủy coroutine (cancellation) trong Kotlin là hợp tác (cooperative): framework chỉ đặt cờ đã hủy, code đang chạy phải tự kiểm tra. Những nhận định nào đúng về đoạn sau? (Chọn 2)
+~~~kotlin
+val job = launch(Dispatchers.Default) {
+    while (true) {
+        // tính toán CPU nặng liên tục
+        // không gọi hàm suspend, không kiểm tra trạng thái hủy
+    }
+}
+job.cancel()
+~~~`,
+  options: [
+    `cancel() chỉ đánh dấu đã hủy; vòng lặp không có điểm kiểm tra nên thực tế không dừng được`,
+    `Thêm delay ngắn hoặc gọi ensureActive() trong vòng lặp sẽ giúp phát hiện trạng thái hủy và dừng`,
+    `cancel() ép dừng thread ngay lập tức giống Thread.stop() nên vòng lặp dừng tức thì`,
+    `Mọi hàm thường chạy trong coroutine đều tự động kiểm tra hủy ở mỗi lệnh`,
+    `delay() không liên quan tới hủy, delay chỉ để chờ I/O nên không giúp dừng vòng lặp`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: hủy là hợp tác (vòng lặp không kiểm tra thì không dừng) và thêm delay/ensureActive sẽ giúp dừng.**
+
+### Vì sao đúng
+- Khi gọi {{job.cancel()}}, framework chuyển trạng thái của job sang đã hủy và chờ coroutine tự kết thúc một cách có trật tự. Đây gọi là hủy hợp tác: quyền quyết định dừng nằm ở code đang chạy, không phải ở thread.
+- Các điểm suspend (delay, await, yield, suspend I/O) tự động kiểm tra trạng thái hủy khi quay lại và ném CancellationException nếu đã hủy.
+- {{ensureActive()}} là hàm kiểm tra tường minh: nếu coroutine đã bị hủy thì nó ném CancellationException ngay tại đó, giúp vòng lặp CPU dài tự nguyện dừng ở mốc kiểm tra tiếp theo.
+- Đặt một {{delay(1)}} hay {{yield()}} định kỳ trong vòng lặp cũng tạo điểm kiểm tra tương tự.
+
+### Vì sao từng phương án sai
+- **cancel() chỉ đánh dấu; vòng lặp không kiểm tra nên không dừng**: đúng như phân tích ở trên.
+- **Thêm delay/ensureActive giúp phát hiện hủy**: đúng.
+- **cancel() ép dừng thread tức thì giống Thread.stop()**: sai. Thread.stop() đã bị coi là không an toàn vì nó giải phóng khóa giữa chừng làm dữ liệu hỏng; coroutine hủy không làm việc đó.
+- **Mọi hàm thường tự kiểm tra hủy**: sai. Chỉ các điểm suspend và các hàm kiểm tra tường minh mới kiểm tra.
+- **delay không liên quan hủy**: sai. Delay là điểm suspend nên là điểm kiểm tra hủy mặc định, rất hay dùng trong vòng lặp dài.
+
+> Senior tip: trong vòng lặp xử lý dữ liệu lớn, đặt {{ensureActive()}} theo từng lô (chunk) để nút hủy có tác dụng trong vài mili giây thay vì chờ cả job chạy xong. Khi hứng CancellationException phải ném lại lên trên, tuyệt đối không nuốt nó trong catch-all, nếu không coroutine sẽ không bao giờ dừng đúng cách.`
+},
+{
+  id: 'qz-kotlin-078', topic: 'kotlin', level: 'mid',
+  q: `Kotlin có {{object}} là khai báo một singleton: một class chỉ có đúng một instance duy nhất, truy cập qua tên lớp. Muốn code Java cũ gọi trực tiếp {{BoNhoDem.tang()}} thay vì qua instance, gắn annotation nào?
+~~~kotlin
+object BoNhoDem {
+    @JvmStatic
+    fun tang(): Int = 1
+}
+~~~`,
+  options: [
+    `Java vẫn phải gọi {{BoNhoDem.INSTANCE.tang()}}, annotation không tạo thêm cách gọi nào`,
+    `Phải thêm companion object mới gọi được, chỉ đặt @JvmStatic lên object là không đủ`,
+    `Java gọi được {{BoNhoDem.tang()}} vì @JvmStatic sinh thêm method tĩnh chuyển tiếp trên class BoNhoDem`,
+    `Không thể gọi object của Kotlin từ Java, phải viết lại thành class thường`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: @JvmStatic làm Java gọi trực tiếp BoNhoDem.tang().**
+
+### Vì sao đúng
+- Object trong Kotlin được biên dịch thành một class có trường tĩnh {{INSTANCE}} giữ instance duy nhất. Mặc định Java phải gọi qua instance: {{BoNhoDem.INSTANCE.tang()}}.
+- Gắn {{@JvmStatic}} lên method trong object yêu cầu compiler sinh **thêm một phương thức tĩnh (static) cùng chữ ký trên chính class bao ngoài**. Method tĩnh này chỉ chuyển tiếp lời gọi sang instance thật, nên Java viết tự nhiên là {{BoNhoDem.tang()}}.
+- Code Kotlin gọi {{BoNhoDem.tang()}} vẫn hoạt động như cũ, không đổi hành vi.
+
+### Vì sao từng phương án sai
+- **Vẫn phải gọi INSTANCE**: chỉ đúng khi không có {{@JvmStatic}}.
+- **Phải thêm companion object**: sai. Companion object là singleton gắn với class khác; với object độc lập thì không cần và cũng không liên quan.
+- **Java gọi BoNhoDem.tang() nhờ @JvmStatic**: đúng như phân tích ở trên.
+- **Không gọi được từ Java**: sai. Object được biên dịch thành bytecode Java thông thường và gọi được.
+
+> Senior tip: cách kiểm tra nhanh nhất cho API dùng chung Java với Kotlin là viết một file Java nhỏ gọi thử đúng kiểu cũ cần dùng rồi biên dịch. Nếu phải thêm @JvmStatic nhiều chỗ, hãy xem lại thiết kế API: việc ép mọi cách gọi thành kiểu Java quá mức thường làm code Kotlin mất đi tính tường minh của singleton.`
+},
+{
+  id: 'qz-kotlin-079', topic: 'kotlin', level: 'mid',
+  q: `Kotlin cho phép tham số mặc định trong constructor, còn Java thì không. Đoạn sau được gọi từ Java như thế nào?
+~~~kotlin
+class DonHang @JvmOverloads constructor(
+    val id: Long,
+    val ten: String = "chua dat",
+    val tongTien: Long = 0L
+)
+~~~`,
+  options: [
+    `Java gọi được cả ba dạng: new DonHang(1L), new DonHang(1L, "Ao"), và new DonHang(1L, "Ao", 5000L)`,
+    `Java bắt buộc truyền đủ ba tham số, annotation chỉ có tác dụng khi Kotlin gọi Kotlin`,
+    `@JvmOverloads chỉ dùng cho function, đặt lên constructor sẽ bị lỗi biên dịch`,
+    `Java gọi new DonHang(1L) được nhưng hai tham số còn lại trở thành null thay vì giá trị mặc định`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Java gọi được cả ba dạng constructor nhờ các overload được sinh thêm.**
+
+### Vì sao đúng
+- Mặc định Kotlin chỉ sinh **một constructor JVM** nhận đủ tham số thật, cộng thêm một constructor tổng hợp nội bộ để xử lý giá trị mặc định khi gọi từ Kotlin. Java không nhìn thấy constructor tổng hợp đó nên phải truyền đủ.
+- {{@JvmOverloads}} đặt trên constructor yêu cầu compiler sinh thêm các constructor Java thật, lần lượt bỏ các tham số mặc định **ở cuối** danh sách: bỏ tongTien, rồi bỏ cả ten. Vì vậy Java có ba cách gọi như trong đáp án, và cách gọi ngắn dùng đúng giá trị mặc định đã khai báo ("chua dat" và 0L), không phải null.
+
+### Vì sao từng phương án sai
+- **Java gọi được cả ba dạng**: đúng như phân tích ở trên.
+- **Bắt buộc đủ ba tham số**: sai, đó là hành vi khi không gắn annotation.
+- **Chỉ dùng cho function**: sai. Annotation dùng được cho cả function lẫn constructor và property có tham số mặc định.
+- **Tham số còn lại thành null**: sai. Overload ngắn vẫn đi qua constructor đầy đủ với giá trị mặc định, nên nhận đúng "chua dat" và 0L.
+
+> Senior tip: các overload được sinh ra chỉ bỏ tham số mặc định từ cuối về trước, nên hãy đặt tham số có giá trị mặc định ở cuối constructor khi thiết kế API cho Java. Kiểm tra bằng javap trên file class đã biên dịch sẽ thấy đủ các chữ ký constructor, tránh phát hiện muộn khi đội Java không biên dịch được.`
+},
+{
+  id: 'qz-kotlin-080', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Data class dùng làm khóa trong HashSet, nhưng thuộc tính định danh lại khai báo bằng {{var}} (thay đổi được). Những nhận định nào đúng? (Chọn 2)
+~~~kotlin
+data class KhachHang(var id: Long, val ten: String)
+val tap = mutableSetOf<KhachHang>()
+val kh = KhachHang(1L, "An")
+tap.add(kh)
+kh.id = 2L
+~~~`,
+  options: [
+    `Sau khi đổi id, contains(kh) thường trả false dù phần tử vẫn còn trong tập, vì khóa đã sang bucket khác`,
+    `contains(kh) chắc chắn true vì kh.equals(kh) luôn đúng với chính nó`,
+    `Thuộc tính var trong constructor chính không tham gia hashCode, nên đổi id không ảnh hưởng gì`,
+    `Cách đổi id an toàn là remove khỏi tập trước khi sửa rồi add lại, hoặc tốt nhất để id là val bất biến`,
+    `HashSet tự cập nhật vị trí của khóa mỗi khi thuộc tính thay đổi`
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: đổi khóa làm phần tử "mất dấu" trong HashSet, và cách an toàn là tháo ra trước khi sửa hoặc dùng khóa bất biến.**
+
+### Vì sao đúng
+- Data class sinh hashCode và equals dựa trên mọi thuộc tính trong constructor chính, **kể cả thuộc tính khai báo bằng var**. Đổi {{id}} từ 1 sang 2 làm hashCode thay đổi.
+- HashSet tìm phần tử bằng cách tính hashCode hiện tại để nhảy tới bucket (ngăn chứa) tương ứng, rồi mới so equals trong ngăn đó. Sau khi đổi id, phép contains đi tới ngăn mới trong khi phần tử vẫn nằm ở ngăn cũ, nên thường trả false dù đối tượng vẫn còn trong tập và duyệt bằng vòng lặp vẫn thấy nó.
+- Hàm equals đúng với chính nó không cứu được trường hợp này vì quá trình tìm dừng lại ở bước chọn ngăn trước khi so sánh xảy ra.
+
+### Vì sao từng phương án sai
+- **contains thường false do sang bucket khác**: đúng như phân tích ở trên.
+- **contains chắc chắn true vì equals(kh, kh)**: sai. Tìm kiếm trong HashSet chọn ngăn bằng hashCode trước, equals chỉ chạy trong ngăn đã chọn.
+- **var trong constructor không tham gia hashCode**: sai. Khác với thuộc tính khai báo ở thân class (body) không tham gia, thuộc tính var ở constructor chính vẫn nằm trong hashCode đã sinh.
+- **Remove trước khi sửa rồi add lại, hoặc dùng val bất biến**: đúng.
+- **HashSet tự cập nhật vị trí**: sai. HashSet không có cơ chế theo dõi việc thuộc tính của khóa thay đổi sau khi đã thêm vào.
+
+> Senior tip: quy tắc vàng cho khóa của HashMap/HashSet: mọi trường tham gia equals/hashCode phải là bất biến. Với Kotlin hãy khai báo id bằng val, hoặc tách trường thay đổi nghiệp vụ ra khỏi định danh. Bug kiểu này trên production thường lộ diện dưới dạng cùng một khách hàng bị tạo trùng đơn vì hệ thống "không tìm thấy trong tập" dù dữ liệu rõ ràng vẫn còn đó.`
 }
 )
