@@ -24146,6 +24146,376 @@ Trước khi chỉnh: on-call nhận khoảng 38 lượt page mỗi tuần, ch�
     'Saturation khác symptom ở chỗ nào và vì sao bão hòa thường đi đường ticket?',
     'Alert tỉ lệ phần trăm cho service ít traffic hay báo giả xử lý thế nào?'
   ],
-  tags: ['golden signals', 'alerting', 'on-call', 'Kafka lag', 'SRE']
-},
+    tags: ['golden signals', 'alerting', 'on-call', 'Kafka lag', 'SRE']
+  },
+  {
+    id: 'devops-268',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Service thông báo Java giữ hàng nghìn kết nối SSE mở liên tục tới trình duyệt. Mỗi lần rolling update trên Kubernetes, kết nối bị cắt, lỗi 503 tăng vọt và client dồn dập reconnect. Bật server.shutdown=graceful vì sao không cứu được SSE, và bạn thiết kế rollout để drain kết nối dài hạn thế nào (giới hạn tuổi stream, preStop, readiness, client reconnect)?',
+    a: `**Tóm tắt:** SSE (Server-Sent Events) là kết nối HTTP mở liên tục để server đẩy sự kiện xuống trình duyệt mà không cần client hỏi lại, nên một request coi như không bao giờ kết thúc. Graceful shutdown của Spring Boot chỉ chờ request ngắn hoàn tất; gặp SSE đang treo thì hết thời gian chờ nó vẫn phải đóng cổng, rồi Kubernetes gửi SIGKILL. Muốn rollout êm phải làm stream **hữu hạn tuổi** (tự kết thúc sau 5–10 phút kèm mã reconnect), có **điểm drain chủ động** qua preStop để báo client chuyển sang Pod mới, readiness chuyển DOWN khi đang drain, và client reconnect theo backoff mũ có jitter kèm Last-Event-ID để nối lại và bù sự kiện đã lỡ.
+
+### Hiểu nhanh
+Hãy nghĩ tới một cuộc gọi điện thoại đang nói chuyện dở. Rolling update giống đổi ca tổng đài: nhân viên cũ phải nói nốt trong vài giây rồi cúp máy, người gọi tự bấm gọi lại sang tổng đài mới. Nếu tổng đài cũ cúp ngang khi chưa báo trước, hàng nghìn người gọi lại cùng một giây thì tổng đài mới nghẽn. Graceful shutdown mặc định giống câu "tôi sẽ chờ anh nói xong" nhưng không có giới hạn: người gọi SSE nói vô hạn, chờ mãi không xong nên cuối cùng bảo vệ toà nhà (SIGKILL khi hết grace period) vẫn phải lôi ra. Vì vậy phải hẹn trước: mỗi cuộc gọi tối đa nói 10 phút, tổng đài báo "sắp đổi ca, vui lòng gọi lại" rồi mới đóng cửa.
+
+### Thuật ngữ
+- **SSE**: giao thức một chiều server đẩy xuống qua một response HTTP bị treo mở; client tự reconnect khi đứt.
+- **Stream tuổi hữu hạn**: emitter có timeout (ví dụ 10 phút), hết giờ server chủ động complete và gửi event reconnect để client mở stream mới sang Pod còn sống.
+- **Drain (thoát nước)**: tình trạng Pod vẫn phục vụ stream cũ nhưng không nhận stream mới; readiness DOWN để Service ngừng route stream mới tới.
+- **preStop hook**: lệnh kubelet chạy trước SIGTERM; ở đây trỏ vào endpoint drain nội bộ để app bắt đầu cho stream cũ kết thúc có kiểm soát.
+- **Last-Event-ID**: mã số tăng dần client gửi kèm khi reconnect, để server phát lại các sự kiện đã bỏ lỡ trong khoảng đứt.
+- **Backoff có jitter**: client chờ tăng dần (1s, 2s, 4s...) cộng thêm một đoạn ngẫu nhiên, tránh hàng nghìn client gọi lại đúng cùng một mili giây.
+- **Grace period**: terminationGracePeriodSeconds, tổng thời gian từ lúc Pod bị xoá tới khi bị SIGKILL; preStop và thời gian shutdown đều nằm trong ngân sách này.
+
+### Vì sao graceful shutdown mặc định không cứu được SSE
+1. Spring Boot đặt {{server.shutdown=graceful}} sẽ ngừng nhận request mới và chờ request đang chạy tới hạn {{spring.lifecycle.timeout-per-shutdown-phase}} (thường 30 giây), sau đó buộc đóng web server. SSE là một request đang chạy **vĩnh viễn** nên chờ đủ 30 giây vẫn chưa xong, cổng bị đóng ngang.
+2. Kubernetes gỡ Pod khỏi EndpointSlice và gửi SIGTERM chạy **song song**; preStop không có, app không được báo trước để báo client. Tín hiệu đầu tiên app nhận là SIGTERM lúc đã quá muộn để thương lượng với hàng nghìn emitter.
+3. Hết grace period mặc định 30 giây, kubelet gửi SIGKILL: process chết ngay, không kịp gửi event cuối, không kịp commit hay ghi log đầy đủ.
+4. Hàng nghìn client không hẹn trước nên reconnect đồng loạt: tải auth, tải dựng lại stream và truy vấn bù sự kiện dồn vào vài giây, tạo 503, trông như hệ thống vừa sập dù chỉ là deploy bình thường.
+
+### Ba probe lúc rollout có stream dài
+| Probe | Lúc drain nên thế nào | Lý do |
+|---|---|---|
+| startup | Đã pass từ lâu, không liên quan | Chỉ che giai đoạn khởi động chậm |
+| readiness | Chuyển DOWN ngay khi bắt đầu drain | Service ngừng route stream mới tới Pod sắp chết |
+| liveness | Vẫn UP, chỉ kiểm tra nội tại | Stream cũ còn được phục vụ bình thường, không restart oan |
+
+Điểm cốt lõi: readiness DOWN khi drain **không** cắt stream cũ. Pod vừa không nhận stream mới, vừa cho stream cũ kết thúc trong vài giây có kiểm soát.
+
+### Thiết kế stream hữu hạn và drain chủ động
+~~~java
+@Component
+class StreamRegistry {
+    private final Set<SseEmitter> streams = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean draining = new AtomicBoolean(false);
+
+    SseEmitter open() {
+        if (draining.get()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        // Tuổi stream tối đa 10 phút: hết giờ tự đóng, client reconnect có kiểm soát
+        var emitter = new SseEmitter(10 * 60 * 1000L);
+        streams.add(emitter);
+        emitter.onCompletion(() -> streams.remove(emitter));
+        emitter.onTimeout(() -> streams.remove(emitter));
+        return emitter;
+    }
+
+    void beginDrain() { // preStop httpGet gọi tới đây trước SIGTERM
+        draining.set(true); // readiness indicator đọc cờ này và trả DOWN
+        streams.forEach(e -> {
+            try { e.send(SseEmitter.event().name("draining")); }
+            catch (IOException ignored) { /* client đã rời đi */ }
+            e.complete(); // đóng êm sau event báo trước, không chờ tới SIGKILL
+        });
+    }
+
+    boolean isDraining() { return draining.get(); }
+}
+~~~
+Ba lớp phòng thủ chồng nhau, thiếu một lớp vẫn có thể rớt ở lớp đó:
+
+1. **Giới hạn tuổi**: emitter timeout 10 phút cộng jitter ngẫu nhiên từng kết nối (8–12 phút) để stream tự luân phiên ngay cả ngoài giờ deploy, không dồn một mốc.
+2. **Drain chủ động**: preStop gọi endpoint drain nội bộ, app gửi event {{draining}} rồi complete từng stream; client nhận event này là reconnect sang Pod khác **trước** khi SIGTERM tới.
+3. **Ngân sách grace khớp nhau**: preStop gần như tức thì + đóng stream 5 giây + HTTP in-flight 15 giây + buffer, tổng khoảng 30 giây, nhỏ hơn grace period đặt 60 giây. Đặt grace ngắn hơn tổng này là tự cắt mình.
+
+~~~yaml
+spec:
+  replicas: 6
+  template:
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: notify
+          lifecycle:
+            preStop:
+              httpGet: { path: /internal/drain, port: 8080 }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+            failureThreshold: 3
+~~~
+Endpoint drain không có token của kubelet để xác thực nên phải nghe ở cổng nội bộ và chặn bằng NetworkPolicy (chỉ node/kubelet gọi được các đường {{/internal/*}}); để lộ cho Pod khác gọi là kẻ xấu tự drain cả cụm.
+
+### Client reconnect và bù sự kiện lỡ
+Chỉ server drain êm là chưa đủ, client phải nối lại có văn minh:
+
+~~~text
+mất kết nối hoặc nhận event draining
+  -> chờ backoff mũ có jitter: ngẫu nhiên trong [0, min(30s, 1s x 2^n)]
+  -> mở lại stream kèm header Last-Event-ID: 481516
+  -> server phát lại sự kiện sau 481516 từ kho lưu 15 phút, rồi nối tiếp realtime
+  -> nếu kho đã hết hạn hoặc lệch quá xa: client refetch toàn bộ trạng thái rồi mới nối stream
+~~~
+Kho sự kiện không nên nằm trong bộ nhớ của một Pod, vì Pod đó sắp chết. Gom sự kiện vào một broker dùng chung (ví dụ topic Kafka thông báo hoặc kênh pub/sub) với mã tăng dần, Pod mới replay được cho mọi client. Nếu hệ thống không có kho bù, phương án trung thực là client sau khi nối lại phải tải lại trạng thái đầy đủ, chấp nhận một khoảng trống hiển thị ngắn.
+
+### Bảng trade-off
+| Lựa chọn | Lợi | Đánh đổi |
+|---|---|---|
+| Stream vô hạn + chờ graceful | Đơn giản, không reconnect giữa chừng | Mỗi deploy cắt hàng nghìn kết nối, SIGKILL sau grace |
+| Stream hữu hạn 10 phút + jitter | Tự luân phiên đều, drain dễ đoán | Client reconnect vài lần mỗi giờ kể cả không deploy |
+| preStop sleep thụ động | Dễ cấu hình, không cần endpoint | App không báo trước cho client, hoàn toàn phụ thuộc tuổi stream |
+| preStop gọi drain endpoint | Báo trước, đóng êm trong vài giây | Thêm endpoint nội bộ phải bảo vệ bằng NetworkPolicy |
+| Grace period dài (120s) | An toàn cho request dài | Node giữ Pod sắp chết lâu, rollout và scale-down chậm |
+
+### Câu trả lời sai phổ biến
+- "Bật graceful là đủ": sai với mọi request không bao giờ kết thúc; graceful chỉ có nghĩa khi request có điểm kết thúc.
+- "Tăng terminationGracePeriodSeconds lên 10 phút": Pod treo 10 phút mỗi lần deploy, node kẹt tài nguyên, và đến lúc SIGKILL client vẫn cắt ngang như cũ.
+- "Readiness DOWN là cắt stream cũ": sai, readiness chỉ chặn stream mới; stream cũ do drain endpoint chủ động đóng có báo trước.
+- "Client cứ đứt thì gọi lại ngay": tạo reconnect storm; bắt buộc backoff mũ cộng jitter phân tán tải.
+
+### Lỗi hay gặp
+1. **Emitter không có timeout**: vài stream sống qua nhiều lần deploy vì client tự reconnect lại đúng Pod cũ qua kết nối còn sót. Cách tránh: luôn đặt tuổi tối đa cho emitter và cộng jitter từng kết nối.
+2. **Ngân sách thời gian không khớp**: timeout-per-shutdown-phase 30 giây + preStop 10 giây nhưng grace period chỉ 30 giây, Pod bị SIGKILL giữa chừng. Cách tránh: cộng mọi khoảng chờ thành một ngân sách rồi đặt grace lớn hơn ít nhất gấp đôi.
+3. **Drain xong không có kho bù**: client nối lại Pod mới nhưng mất sự kiện trong khoảng đứt; người dùng tưởng thông báo biến mất. Cách tránh: lưu sự kiện có mã tăng dần ở broker dùng chung, hoặc bắt client refetch trạng thái sau reconnect.
+4. **Endpoint drain mở cho mọi Pod trong cluster**: một Pod lỗi gọi drain bừa là tắt thông báo toàn cụm. Cách tránh: NetworkPolicy chỉ cho phép kubelet trên node gọi, và ghi audit log mỗi lần drain.
+
+### Ví dụ đời thực
+Triệu chứng: service thông báo qua SSE, 6 Pod giữ khoảng 2.400 kết nối (400 mỗi Pod). Mỗi lần deploy buổi chiều, dashboard hiện 503 vọt lên 4,2% trong 3 phút, CPU của các Pod mới chạm 95% vài chục giây đầu.
+
+Điều tra: log deploy cho thấy Pod cũ bị SIGKILL sau đúng 30 giây grace vì SSE chưa bao giờ kết thúc; log gateway ghi khoảng 2.400 request reconnect trong 2 giây (tải bình thường chỉ 15 request/giây), mỗi request phải tra token và dựng lại toàn bộ trạng thái từ đầu.
+
+Nguyên nhân gốc: stream vô hạn tuổi, không có preStop báo trước, ngân sách grace 30 giây ngắn hơn thời gian chờ graceful 30 giây cộng mọi khoảng trễ, và client reconnect ngay lập tức không jitter.
+
+Cách xử lý: giới hạn tuổi emitter 10 phút cộng jitter ngẫu nhiên, thêm preStop gọi endpoint drain để gửi event báo trước rồi đóng êm, readiness DOWN khi drain, grace period nâng lên 60 giây, client chuyển sang backoff mũ có jitter trần 30 giây kèm Last-Event-ID, sự kiện lưu ở broker dùng chung để replay 15 phút.
+
+Kết quả đo được: sau 20 lần deploy liên tiếp, 503 lúc rollout về 0%, reconnect phân tán trong khoảng 90 giây thay vì 2 giây, đỉnh reconnect khoảng 40 request/giây, độ trễ dựng lại stream p95 giảm từ 2 giây xuống 300ms.
+
+### Trả lời mẫu khi phỏng vấn
+SSE là bài toán đặc biệt vì một request không bao giờ tự kết thúc, nên graceful shutdown mặc định chờ đủ timeout rồi vẫn phải đóng cổng, sau đó Kubernetes SIGKILL và hàng nghìn client reconnect cùng lúc thành cơn bão. Em xử lý bằng ba lớp. Thứ nhất, em giới hạn tuổi stream ở mức 5 đến 10 phút cộng jitter, để kết nối tự luân phiên có kiểm soát cả ngoài giờ deploy. Thứ hai, em dùng preStop gọi endpoint drain nội bộ: app gửi event báo sắp đổi Pod rồi đóng êm từng stream, readiness chuyển DOWN để Service ngừng đưa stream mới tới. Thứ ba, em đặt ngân sách thời gian nhất quán, tổng preStop, đóng stream và HTTP đang chạy phải nhỏ hơn terminationGracePeriodSeconds. Client nhận event drain thì reconnect bằng backoff mũ có jitter và gửi Last-Event-ID để server phát lại sự kiện đã lỡ từ broker dùng chung. Trước đây mỗi lần deploy có 4,2% lỗi 503, sau khi áp dụng thì rollout 20 lần liên tiếp không lỗi và reconnect phân tán trong 90 giây.
+
+> Senior tip: Mọi cơ chế drain đều quy về một phép cộng ngân sách thời gian. Hãy viết ra giấy: preStop bao lâu, đóng stream bao lâu, HTTP đang chạy bao lâu, cộng lại phải nhỏ hơn terminationGracePeriodSeconds với dư địa ít nhất một nửa. Nếu tổng vượt grace, hệ thống sẽ bị SIGKILL cắt ngang bất kể bạn cấu hình graceful đẹp đến đâu.`,
+    follow: [
+      'WebSocket và file download lớn có cùng bài toán drain không, khác SSE ở điểm nào?',
+      'Không có broker dùng chung thì client reconnect sau khi Pod cũ chết sẽ mất những gì và bù thế nào?',
+      'Jitter nên thiết kế ra sao để 100.000 kết nối không bao giờ dồn vào một giây?'
+    ],
+    tags: ['SSE', 'Kubernetes', 'Graceful shutdown', 'preStop', 'Readiness probe', 'Rollout']
+  },
+  {
+    id: 'devops-269',
+    topic: 'devops',
+    level: 'senior',
+    q: 'Trước khi canary bản tính giá mới cho service thanh toán, team muốn thử nó trên lưu lượng thật mà không ảnh hưởng khách hàng. Traffic mirroring (shadow) khác canary thật ở đâu, vì sao không thể mirror thẳng một request POST thanh toán, và bạn thiết kế cổng SLO nào để quyết định cho lên canary hay tự rollback?',
+    a: `**Tóm tắt:** Traffic mirroring (nhân bản lưu lượng) là gateway gửi một bản sao của request thật sang bản mới chạy shadow, đáp án của bản shadow bị vứt đi và khách hàng chỉ nhận đáp án của bản cũ. Canary thật thì cho một tỉ lệ khách thật dùng bản mới và chịu hậu quả thật. Mirror thẳng POST thanh toán là thảm hoạ vì bản shadow sẽ ghi dữ liệu, gọi cổng thanh toán và gửi thông báo thật lần thứ hai; chỉ khi bản shadow có chế độ dry-run (chạy thử không tác dụng phụ) và đầu ra được so sánh với bản cũ trên đủ mẫu thì mới đủ điều kiện lên canary có cổng SLO và tự rollback.
+
+### Hiểu nhanh
+Hãy tưởng tượng thử một nhân viên thu ngân mới. **Shadow** giống cho bạn ấy đứng cạnh quan sát và tính thử lên giấy nháp mọi hoá đơn thật (mirror), giấy nháp bị xé bỏ, khách vẫn trả cho thu ngân cũ. **Dry-run** là quy định giấy nháp không được chạm vào két tiền, không được gọi khách, không được ghi sổ thật. **Canary** giống để bạn ấy tự phục vụ 1 trong 20 khách thật, có quản lý đứng cạnh theo dõi tỉ lệ lỗi và lập tức thay người nếu sai quá ngưỡng. Nhầm shadow với canary, hoặc quên quy định giấy nháp, là cách tạo ra hoá đơn trùng ngoài đời thật.
+
+### Thuật ngữ
+- **Mirroring / shadow**: gateway nhân một bản sao request gửi sang deployment shadow chạy song song; response shadow được ghi metric rồi bỏ đi, không trả cho khách.
+- **Dry-run (chạy thử khô)**: chế độ shadow được phép tính toán và trả đáp án giả lập nhưng mọi tác dụng phụ bị chặn: không ghi DB thật, không gọi cổng thanh toán, không gửi email hay tin nhắn, không publish Kafka thật.
+- **Tác dụng phụ**: mọi thay đổi ra ngoài request hiện tại, ví dụ trừ tiền, tạo đơn, tăng số dư; đây là thứ làm mirror POST nguy hiểm.
+- **Downstream stub**: bản giả của hệ thống phía dưới (cổng thanh toán, dịch vụ thuế) trả lời có kiểm soát cho shadow, thay vì gọi hệ thống thật.
+- **SLO**: mục tiêu mức dịch vụ đã cam kết, ví dụ tỉ lệ thành công 99,95% trong 30 ngày.
+- **Error budget**: phần sai được phép còn lại theo SLO, ví dụ 0,05% request được phép lỗi.
+- **Inconclusive (chưa đủ kết luận)**: trạng thái cổng tự động khi mẫu quá ít để kết luận xanh hay đỏ, hệ thống giữ nguyên tỉ lệ và chờ thêm dữ liệu thay vì đoán.
+
+### Shadow khác canary thật ở đâu
+| Khía cạnh | Shadow (mirror) | Canary thật |
+|---|---|---|
+| Ai nhận đáp án | Khác hàng nhận bản cũ, shadow bị bỏ | Một tỉ lệ khách nhận bản mới thật |
+| Tác dụng phụ | Phải bị chặn tuyệt đối bằng dry-run | Xảy ra thật như production |
+| Thứ so sánh được | Lệch đáp án, lệch độ trễ, tỉ lệ lỗi nội bộ | Lỗi khách hàng cảm nhận, SLO thật |
+| Tải hệ thống | Gấp đôi phần được mirror (đọc DB, CPU) | Chỉ thêm phần canary |
+| Rủi ro lớn nhất | Quên chặn tác dụng phụ, rò dữ liệu nhạy cảm trong bản sao | Lỗi thật chạm khách thật |
+
+### Vì sao mirror thẳng POST thanh toán là thảm hoạ
+Một request {{POST /payments}} không phải câu hỏi vô hại. Xử lý nó một lần đã gồm: trừ tiền trên cổng thanh toán, ghi giao dịch vào PostgreSQL, publish sự kiện, gửi biên lai. Mirror y nguyên sang bản mới là thực hiện toàn bộ chuỗi đó lần thứ hai với tiền thật. Chỉ thị "đáp án shadow bị vứt đi" không cứu được vì tiền đã trừ và đơn đã tạo trước khi đáp án sinh ra. Ba hàng rào bắt buộc trước khi mirror bất kỳ thao tác ghi nào:
+
+1. **Chế độ dry-run thật trong code**: một cờ cấu hình riêng của deployment shadow (không lấy từ header của khách gửi lên, vì header đó do kẻ tấn công kiểm soát). Mọi điểm chạm tiền, ghi DB nghiệp vụ, gửi thông báo, publish đều rẽ sang nhánh bỏ qua và ghi metric {{shadow_side_effect_skipped}}.
+2. **Xuống dòng bằng stub**: cổng thanh toán và các downstream có tác dụng phụ được thay bằng stub trả lời giả lập có kiểm soát, hoặc trỏ tới môi trường thử; tuyệt đối không dùng chung credential thanh toán thật.
+3. **Dữ liệu nhạy cảm bị che**: bản mirror chứa số thẻ, token, thông tin cá nhân. Phải loại header xác thực và trường nhạy cảm khỏi log shadow, giới hạn quyền đọc log, và cân nhắc chỉ mirror một tỉ lệ nhỏ (1–10%) thay vì 100%.
+
+~~~java
+@Component
+class PaymentGatewayClient {
+    private final boolean shadowMode; // inject từ config của deployment shadow, không từ request
+    private final MeterRegistry meters;
+
+    String charge(String orderId, long amountVnd) {
+        if (shadowMode) {
+            // Dry-run: chỉ ghi metric, không gọi cổng tiền thật, không ghi giao dịch
+            meters.counter("shadow_side_effect_skipped_total", "side", "charge").increment();
+            log.info("shadow charge skipped orderId={} amountVnd={}", orderId, amountVnd);
+            return "shadow-ok"; // đáp án giả lập để so sánh định dạng, không trả khách
+        }
+        return realClient.charge(orderId, amountVnd);
+    }
+}
+~~~
+Nguyên tắc vàng: shadow phải **không thể** gây tác dụng phụ ngay cả khi lập trình viên quên một chỗ, nên chặn ở tầng client dùng chung (một điểm nghẽn duy nhất) chứ không rải {{if shadow}} khắp nghiệp vụ.
+
+### Luồng mirror và so sánh
+~~~seq
+title: Mirror lưu lượng sang shadow, so sánh, rồi mới canary
+actors: Gateway | Live Cũ | Shadow | Stub Hạ Nguồn | Analysis
+Gateway -> Live Cũ:request thật tới khách
+Gateway -> Shadow:bản sao bất đồng bộ, đáp án bị bỏ
+Shadow -> Stub Hạ Nguồn:dry-run, không chạm tiền thật
+Shadow --> Analysis:status, độ trễ, mã lỗi của shadow
+Live Cũ --> Analysis:status, độ trễ, mã lỗi của bản cũ
+Analysis -> Analysis:lệch đáp án nhỏ hơn ngưỡng và đủ mẫu?
+Analysis --> Gateway:đạt thì mở canary 1 đến 5 phần trăm
+~~~
+Mirror chạy bất đồng bộ nên không cộng độ trễ cho khách: gateway gửi request cho bản cũ xong là trả lời, bản sao đi đường riêng. Đổi lại phải chấp nhận một độ trễ và một tỉ lệ rơi bản sao khi gateway quá tải; metric phải đếm cả số bản sao bị rơi để biết phép so sánh còn đáng tin không.
+
+### Cổng SLO từ shadow lên canary và tự rollback
+Shadow xanh chỉ chứng minh "bản mới tính giống bản cũ trên lưu lượng quan sát", chưa chứng minh chịu tải thật. Lên canary phải qua hai cổng:
+
+**Cổng 1, shadow đủ điều kiện vào canary:** tỉ lệ lệch đáp án (status khác hoặc trường tiền khác) dưới 0,1% trên tối thiểu 5.000 mẫu mirror, tỉ lệ 5xx nội bộ của shadow không cao hơn bản cũ quá 0,2 điểm phần trăm, và 0 tác dụng phụ bị chặn sót (metric {{shadow_side_effect_skipped_total}} tăng đúng kỳ vọng, không có lỗi gọi tiền thật trong log).
+
+**Cổng 2, canary tự động tiến hoặc rollback theo SLO:** với SLO thành công 99,95% (ngân sách lỗi 0,05%), cổng đo tỉ lệ lỗi của bản canary theo cửa sổ, nhưng bắt buộc kèm điều kiện đủ mẫu tuyệt đối:
+
+~~~text
+đủ mẫu khi: số request canary trong cửa sổ >= 1000
+fail khi:   tỉ lệ lỗi canary > 0,5% (gấp 10 lần ngân sách lỗi) trên mẫu đủ
+inconclusive khi: chưa đủ 1000 request -> giữ nguyên tỉ lệ, kéo dài cửa sổ, KHÔNG đoán xanh
+đạt khi:    đủ mẫu và tỉ lệ lỗi <= 0,5%, p99 không tệ hơn bản cũ quá 20%
+~~~
+Vì sao cần cả mẫu tuyệt đối lẫn tỉ lệ: lúc 2 giờ sáng traffic chỉ 20 request/phút, canary 5% nhận 1 request/phút, 10 phút chỉ có 10 request. Tỉ lệ lỗi 0% trên 10 mẫu không có nghĩa là an toàn, và 1 lỗi trên 10 mẫu thành 10% cũng không đủ để kết luận bản mới hỏng. Cổng không đủ mẫu phải ở trạng thái inconclusive, tự động kéo dài hoặc hẹn giờ cao điểm mới chạy canary, tuyệt đối không mặc định cho qua.
+
+Khi fail, controller rollout đưa 100% lưu lượng về bản cũ và giữ Pod canary thêm một lúc để lấy log; chỉ khi đạt đủ mẫu với tỉ lệ an toàn trong hai cửa sổ liên tiếp mới tăng tỉ lệ 5% lên 25% rồi 50%.
+
+### Lỗi hay gặp
+1. **Mirror cả POST mà không có dry-run**: tạo giao dịch trùng, trừ tiền hai lần ở downstream thật. Cách tránh: chặn tác dụng phụ ở một điểm nghẽn dùng chung, và mặc định chỉ mirror GET cho tới khi dry-run được kiểm chứng.
+2. **Dry-run điều khiển bằng header của client**: khách hoặc kẻ tấn công tự gắn header shadow là tắt được thanh toán thật trên bản live. Cách tránh: cờ shadow chỉ đến từ cấu hình của deployment, không bao giờ từ request.
+3. **Mirror 100% lưu lượng giờ cao điểm**: tải đọc DB và CPU nhân đôi, tự tạo sự cố bão hoà cho cả bản live. Cách tránh: mirror theo tỉ lệ 1–10% và có giới hạn tốc độ ở gateway.
+4. **So sánh đáp án thô từng byte**: sai thứ tự trường JSON hay khác dấu thời gian sinh ra lệch giả hàng loạt, che mất lệch thật. Cách tránh: so sánh các trường nghiệp vụ cốt lõi và status, bỏ qua trường thay đổi tự nhiên.
+5. **Cổng canary chỉ nhìn tỉ lệ phần trăm**: mẫu 10 request cho tỉ lệ xanh giả, bản lỗi lọt qua lúc 2 giờ sáng. Cách tránh: luôn kèm ngưỡng mẫu tuyệt đối và trạng thái inconclusive.
+
+### Ví dụ đời thực
+Triệu chứng: team chuẩn bị thay thuật toán tính phí; nếu vào thẳng canary 5% mà bản mới sai múi giờ, phí giao dịch lệch cho khách thật trong giờ cao điểm.
+
+Điều tra bằng shadow: gateway mirror 10% lưu lượng GET tính phí trong một ngày, khoảng 144.000 mẫu. So sánh trường phí và status với bản cũ phát hiện tỉ lệ lệch 0,8%, tập trung ở giao dịch qua nửa đêm do lệch múi giờ giữa máy chủ và cấu hình. Lỗi được sửa trước khi bất kỳ khách thật nào dùng bản mới.
+
+Nguyên nhân gốc được tìm ra nhờ shadow chứ không phải nhờ may mắn, nhưng suýt có sự cố ngược lại trước đó: trong lần thử đầu, team mirror cả POST tạo đơn mà bản shadow chưa bật dry-run, tạo ra 312 đơn nháp trùng trong DB thử nghiệm của downstream và gọi nhầm một endpoint cổng thanh toán ở chế độ thử. Sau khi chặn tác dụng phụ ở điểm nghẽn dùng chung và stub downstream, số tác dụng phụ thật từ shadow bằng 0 trong 30 ngày.
+
+Kết quả đo được: bản mới đạt cổng shadow (lệch dưới 0,1% trên 144.000 mẫu, 0 tác dụng phụ), lên canary 5% lúc cao điểm, 300.000 request đạt cổng mẫu với tỉ lệ lỗi 0,03% (dưới ngưỡng rollback 0,5%), tiến lên 100% sau 2 cửa sổ đạt; một lần canary khác bị cổng mẫu tuyệt đối giữ ở inconclusive suốt đêm vì traffic thấp, sáng ra mới đo đủ và đạt an toàn.
+
+### Trả lời mẫu khi phỏng vấn
+Em phân biệt rõ shadow và canary. Shadow là gateway nhân bản sao request sang bản mới, đáp án bị vứt đi, khách vẫn nhận bản cũ; canary là cho khách thật dùng bản mới theo tỉ lệ. Vì một request POST thanh toán xử lý một lần đã trừ tiền và ghi đơn, mirror thẳng sẽ tạo tác dụng phụ lần hai, nên em bắt buộc bản shadow chạy dry-run với cờ cấu hình riêng, chặn mọi điểm chạm tiền và ghi dữ liệu ở một client dùng chung, thay downstream bằng stub và che dữ liệu nhạy cảm trong log. Shadow chỉ chứng minh bản mới tính giống bản cũ nên em đặt cổng đủ mẫu, ví dụ lệch dưới 0,1% trên ít nhất 5.000 mẫu. Qua shadow mới lên canary có cổng SLO: tỉ lệ lỗi vượt gấp 10 lần ngân sách lỗi thì tự rollback, nhưng chưa đủ 1.000 request thì inconclusive và giữ nguyên tỉ lệ, không đoán xanh lúc traffic đêm thấp. Nhờ vậy lỗi múi giờ được phát hiện trên 144.000 mẫu shadow trước khi chạm khách thật.
+
+> Senior tip: Câu hỏi lọc ứng viên ở đây không phải "biết mirror không" mà là "mirror POST sẽ trừ tiền hai lần, anh chị xử lý thế nào". Đáp án ăn điểm là chặn tác dụng phụ ở một điểm nghẽn duy nhất bằng cờ cấu hình của deployment, stub downstream có tác dụng phụ, và cổng canary có cả ngưỡng mẫu tuyệt đối lẫn tỉ lệ lỗi — vì tỉ lệ phần trăm trên 10 mẫu lúc 2 giờ sáng không chứng minh được điều gì.`,
+    follow: [
+      'Shadow xanh nhưng canary thật vẫn có thể lỗi: những loại lỗi nào chỉ lộ khi khách thật dùng?',
+      'Mirror 10% lưu lượng đọc DB có thể tự gây bão hoà cho bản live, bạn giới hạn thế nào?',
+      'Cổng SLO canary đặt ngưỡng mẫu tuyệt đối bao nhiêu là đủ, tính theo lưu lượng nào?'
+    ],
+    tags: ['Shadow traffic', 'Traffic mirroring', 'Canary', 'SLO', 'Dry-run', 'Auto rollback']
+  },
+  {
+    id: 'devops-270',
+    topic: 'devops',
+    level: 'lead',
+    q: 'Bạn là lead nền tảng cho 20 team chạy Spring Boot trên Kubernetes qua 4 môi trường DEV, SIT, UAT, PROD. Một lần sửa tay ConfigMap ở PROD làm Pod CrashLoopBackOff 12 phút vì thiếu cấu hình bắt buộc, và mật khẩu DB từng bị commit nhầm vào Git. Bạn thiết kế quy trình promote cấu hình từ DEV lên PROD thế nào: cấu hình nào nằm trong Git, secret lấy từ đâu, kiểm tra tự động nào chặn lỗi trước khi chạm PROD, và rollback cấu hình độc lập với code ra sao?',
+    a: `**Tóm tắt:** Cấu hình không nhạy cảm đi qua Git dưới dạng **artifact có version** (bản đóng gói cố định không sửa tay), secret **không bao giờ nằm trong Git** mà do kho secret của từng môi trường cấp qua External Secrets Operator; pipeline bắt buộc render thử bản cuối cho từng môi trường, validate schema, quét secret và chạy kiểm tra khởi động với tên biến môi trường của PROD nhưng giá trị giả. Promote là di chuyển cùng một cặp image digest và config version qua các cổng phê duyệt, rollback cấu hình là quay lại config version trước đó bằng một lần deploy nguyên tử, không sửa tay trên cluster.
+
+### Hiểu nhanh
+Hãy nghĩ tới luân chuyển thuốc trong bệnh viện. **Config không nhạy cảm** giống toa thuốc ghi liều lượng: được lưu trong hồ sơ chung, ai cũng đọc và ký duyệt được. **Secret** giống thuốc gây nghiện thật có khoá: nằm trong két riêng từng khoa, y tá chỉ được nhận đúng liều cho bệnh nhân của mình. **Promotion** giống chuyển toa thuốc từ thực tập lên điều trị thật phải qua dược sĩ kiểm tra (validate trong CI) và bác sĩ ký (phê duyệt hai người cho PROD). Sửa toa thuốc trực tiếp trên giường bệnh nhân (kubectl edit ConfigMap ở PROD) là cấm, vì không ai kiểm tra và không quay lại được bản cũ một cách sạch.
+
+### Thuật ngữ
+- **Promotion (đưa lên môi trường cao hơn)**: di chuyển cùng một artifact đã kiểm chứng từ DEV qua SIT, UAT tới PROD, thay vì sửa cấu hình riêng ở từng nơi.
+- **Base và overlay**: base là cấu hình dùng chung (timeout, tên service), overlay là phần khác theo từng môi trường (URL, số replica); render là bước gộp base và overlay thành bản YAML cuối cùng sẽ deploy.
+- **Rendered manifest**: YAML cuối cùng sau render, chính là thứ CI phải validate vì lỗi thường nằm ở kết quả gộp chứ không nằm ở file gốc.
+- **Contract test cho cấu hình**: bài kiểm tra khởi động Spring Context với đủ tên biến môi trường bắt buộc (giá trị giả), bắt lỗi thiếu hoặc sai tên property trước khi lên PROD thật.
+- **Fail-fast**: ứng dụng chết ngay khi khởi động nếu thiếu cấu hình bắt buộc đã khai báo ràng buộc, thay vì chạy nửa vời rồi lỗi khó hiểu giữa transaction.
+- **Workload identity**: danh tính cấp cho Pod (trên EKS là IAM Role cho service account) để đọc secret của đúng môi trường mà không cần access key tĩnh dài hạn.
+- **Immutable config**: ConfigMap/Secret bất biến đã đóng version; đổi cấu hình là tạo version mới chứ không sửa tại chỗ.
+
+### Phân chia rạch ròi: cái gì vào Git, cái gì không
+| Loại | Nơi chứa sự thật | Cách vào Pod | Ai được đổi |
+|---|---|---|---|
+| Cấu hình không nhạy cảm (URL nội bộ, timeout, feature flag, số replica) | Git, theo overlay từng môi trường, qua pull request | ConfigMap bất biến có version | Qua PR, hai người duyệt cho PROD |
+| Secret (mật khẩu DB, API key, cert) | AWS Secrets Manager hoặc Vault, **một kho riêng cho từng môi trường** | External Secrets Operator đồng bộ xuống K8s Secret trong đúng namespace | Chỉ qua kho secret trung tâm, có audit log |
+| Giá trị giả để kiểm tra | CI dùng secret rác tự sinh trong pipeline | Chỉ tồn tại trong job kiểm tra rồi huỷ | Không ai, tự động |
+
+Quy tắc cốt lõi: Git trả lời câu hỏi "môi trường này muốn cấu hình gì" đối với phần không nhạy cảm, còn câu hỏi "mật khẩu là gì" chỉ kho secret của môi trường đó trả lời. Đưa cả hai câu vào Git là tự biến repo thành danh sách mật khẩu có lịch sử vĩnh viễn, xoá commit không xoá được quá khứ.
+
+### Pipeline kiểm tra bắt buộc trước khi chạm PROD
+Sửa tay ở PROD nguy hiểm vì không có lần kiểm tra nào đứng giữa tay người và hàng nghìn khách. Pipeline thay thế lần kiểm tra đó với bốn cổng chạy trên **rendered manifest của từng môi trường**, không chỉ file gốc:
+
+~~~text
+PR đổi config DEV/SIT/UAT/PROD
+  -> cổng 1: render helm template / kustomize build cho cả 4 môi trường
+  -> cổng 2: validate schema YAML bằng kubeconform, chặn trường sai tên
+  -> cổng 3: quét secret trong diff (gitleaks), chặn mọi chuỗi giống mật khẩu
+  -> cổng 4: contract test khởi động Spring với tên biến của PROD, giá trị giả
+  -> cổng 5: chính sách Kyverno chặn Secret chứa data dạng thô trong Git
+  -> duyệt hai người -> promote cùng cặp image digest + config version
+~~~
+Cổng 4 là cổng cứu sự cố trong câu hỏi. Dịch vụ khai báo các property bắt buộc bằng ràng buộc (ví dụ {{@NotBlank}} trên datasource url và username), CI chạy thử khởi động context với đúng bộ **tên** biến của PROD ({{APP_DATASOURCE_URL}}, {{APP_PAYMENT_API_BASE_URL}}...) nhưng giá trị rác. Thiếu một tên, sai một dấu gạch dưới, context fail ngay trong PR. Lỗi tương tự trên PROD thật sẽ thành CrashLoopBackOff trước mặt khách; trong CI nó chỉ là một job đỏ.
+
+~~~java
+// Ràng buộc khai báo trong code: thiếu là fail-fast lúc khởi động
+@ConfigurationProperties(prefix = "app")
+@Validated
+class AppConfig {
+
+    @NotBlank(message = "app.datasource-url là bắt buộc")
+    String datasourceUrl; // bắt từ APP_DATASOURCE_URL / configtree
+
+    @NotBlank(message = "app.payment-api-base-url là bắt buộc")
+    String paymentApiBaseUrl;
+
+    @Min(200)
+    int paymentTimeoutMs; // chặn cả giá trị vô lý như 0 hay âm
+}
+~~~
+Lưu ý quan trọng: ràng buộc này **không** chứa mật khẩu DB. Mật khẩu đi đường secret riêng, contract test chỉ cần biết khóa tồn tại (giá trị giả đủ dài), không cần và không được giữ mật khẩu thật trong CI.
+
+### Secret theo từng môi trường không lộ qua Git
+1. Mỗi môi trường một namespace riêng ({{dev-payments}}, {{prod-payments}}) và một đường secret riêng trong Secrets Manager (ví dụ tiền tố {{prod/payments/db}}).
+2. External Secrets Operator chạy với workload identity chỉ được đọc đúng tiền tố đó; RBAC của namespace chỉ cho operator ghi Secret, Pod chỉ đọc Secret của namespace mình.
+3. Pod nạp secret dạng **file mount** đọc bằng {{spring.config.import=optional:configtree:/etc/secrets/}}, không đặt mật khẩu vào biến môi trường (biến môi trường lộ qua tiến trình, log và trang quản trị).
+4. Xoay mật khẩu có cửa sổ chồng lấp: kho secret giữ hai mật khẩu tạm thời, Pod mới dùng mật khẩu mới theo rollout nguyên tử, Pod cũ còn dùng mật khẩu cũ trong ít phút, HikariCP tự tái tạo kết nối hết hạn. Cấm xoay kiểu đổi một phát là mọi kết nối cũ chết cùng lúc.
+5. Audit log ở kho secret trả lời được "ai đọc mật khẩu nào lúc mấy giờ"; Git không bao giờ trả lời được câu này cho dữ liệu nó không chứa.
+
+### Promote và rollback cấu hình độc lập với code
+- Một lần phát hành là một cặp bất biến: **image digest** (không phải tag như {{latest}}) cộng **config version** (ConfigMap bất biến kèm checksum gắn vào pod template). Di chuyển lên môi trường cao hơn là trỏ cặp đó sang môi trường tiếp theo sau khi đạt cổng kiểm tra và phê duyệt.
+- Rollback cấu hình là deploy lại config version trước đó: checksum đổi, Kubernetes rollout nguyên tử toàn bộ Pod sang cấu hình cũ, image giữ nguyên. Không sửa tay ConfigMap đang chạy vì cách đó trộn cấu hình cũ mới giữa các Pod và không có lịch sử để quay lại.
+- Rollback secret là quay phiên bản ở kho secret trung tâm, operator đồng bộ xuống trong 5 phút, Pod nhận qua file mount; kèm giữ cửa sổ hai mật khẩu để không đứt kết nối.
+- Nghiêm cấm sửa tay trên cluster bằng chính sách: Kyverno chặn tạo/sửa Secret dạng thô ở namespace PROD, Argo CD báo OutOfSync khi có drift (ngoại trừ phần data do operator quản lý), và mọi kubectl edit đều bị ghi audit.
+
+### Bảng trade-off
+| Cách làm | Lợi | Rủi ro |
+|---|---|---|
+| Sửa tay ConfigMap ở từng môi trường | Nhanh trong giờ khẩn cấp | Không kiểm tra, không lịch sử, cấu hình trôi lặng lẽ |
+| Một file cấu hình chung cho mọi môi trường | Ít file | URL và mật khẩu của PROD lẫn vào DEV, dễ promote nhầm |
+| Base cộng overlay trong Git, secret ngoài Git | Kiểm tra được bằng PR và CI, rollback sạch | Phải kỷ luật render và contract test |
+| Secret trong biến môi trường | Đơn giản với Spring | Lộ qua tiến trình và log, không reload khi xoay |
+
+### Lỗi hay gặp
+1. **Validate file gốc thay vì bản render**: overlay gộp sai tạo ra URL rỗng mà từng file riêng lẻ đều đúng. Cách tránh: mọi cổng kiểm tra chạy trên rendered manifest của từng môi trường.
+2. **Contract test dùng giá trị thật của PROD**: CI trở thành nơi giữ mật khẩu thật và rò rỉ qua log job. Cách tránh: chỉ dùng tên khóa thật với giá trị giả có độ dài hợp lệ.
+3. **Tag {{latest}} trong promote**: "cùng một bản" lên PROD thực ra là image khác với bản đã qua UAT. Cách tránh: promote theo digest bất biến.
+4. **Xoay mật khẩu đổi một phát**: mọi Pod giữ kết nối cũ cùng chết, 503 hàng loạt. Cách tránh: cửa sổ hai mật khẩu chồng lấp và rollout nguyên tử.
+5. **Cổng khẩn cấp không kiểm soát**: ai cũng sửa tay khi gấp rồi quên đưa ngược vào Git, từ đó trôi vĩnh viễn. Cách tránh: đường khẩn cấp vẫn tạo PR bổ sung trong ngày, drift của Argo CD nhắc cho tới khi xong.
+
+### Ví dụ đời thực
+Triệu chứng: 09:12, một lập trình viên sửa trực tiếp ConfigMap của PROD để đổi timeout; Pod mới khởi động CrashLoopBackOff vì overlay PROD thiếu khóa {{app.payment-api-base-url}} mà code mới bắt buộc, 12 phút PROD chập chờn, không có bản cũ để quay lại ngoài trí nhớ của người sửa.
+
+Điều tra: lịch sử rollout cho thấy Pod cũ bị thay dần bằng Pod mới không khởi động được; kiểm tra Git cho thấy khóa bị thiếu đã đúng ở DEV và SIT nhưng overlay PROD là bản sao tay từ nhiều tháng trước, không ai render thử lần nào.
+
+Nguyên nhân gốc: cấu hình PROD sống ngoài Git, không qua render, không qua contract test; lỗi thiếu khóa chỉ lộ khi Pod thật khởi động.
+
+Cách xử lý: toàn bộ overlay chuyển vào Git qua PR, bốn cổng CI gồm render cả 4 môi trường, validate schema, quét secret và contract test với tên biến PROD giá trị giả; secret chuyển sang Secrets Manager theo từng môi trường qua External Secrets Operator, mount dạng file; promote theo cặp image digest và config version, rollback bằng cách deploy lại config version trước.
+
+Kết quả đo được: ba tháng sau, hai PR đổi cấu hình bị cổng contract test chặn ngay tại PR vì thiếu khóa (mất 90 giây của CI thay vì 12 phút PROD), thời gian rollback cấu hình từ mò mẫm sửa tay xuống 3 phút, và cuộc rà soát Git không còn chuỗi nào giống mật khẩu sau vụ commit nhầm trước đó phải xoay toàn bộ mật khẩu bị lộ.
+
+### Trả lời mẫu khi phỏng vấn
+Em tách cấu hình thành hai đường độc lập. Phần không nhạy cảm như URL, timeout và feature flag sống trong Git dưới dạng base và overlay theo môi trường, qua pull request và hai người duyệt cho PROD; secret không bao giờ vào Git mà nằm trong kho riêng của từng môi trường, External Secrets Operator đồng bộ xuống namespace bằng workload identity và Pod nạp dạng file configtree, không qua biến môi trường. Trước khi chạm PROD, pipeline render thử manifest của cả bốn môi trường, validate schema, quét secret trong diff và chạy contract test khởi động Spring với đúng tên biến của PROD nhưng giá trị giả, để lỗi thiếu khóa chết trong PR chứ không thành CrashLoopBackOff trên production. Một lần phát hành là cặp image digest và config version bất biến được promote nguyên vẹn qua các môi trường; rollback cấu hình là rollout lại config version trước, độc lập với code. Kyverno và Argo CD chặn sửa tay trên cluster và báo drift, nên đường khẩn cấp duy nhất vẫn là một lần deploy có lịch sử. Sự cố thiếu khóa payment-api-base-url trước đây mất 12 phút giờ bị CI chặn trong 90 giây.
+
+> Senior tip: Đừng hỏi "cấu hình để ở đâu cho tiện", hãy hỏi "lỗi cấu hình nào sẽ lộ ra ở đâu". Nếu đáp án là "lộ ở PROD lúc 9 giờ sáng" thì kiến trúc đang thiếu một cổng. Render toàn bộ môi trường trong CI, contract test bằng tên khóa thật với giá trị giả, và coi một lần sửa PROD không có trong Git là một sự cố quy trình chứ không phải sự nhanh nhẹn.`,
+    follow: [
+      'Contract test cấu hình nên kiểm tra tới mức nào để không nhân bản toàn bộ negative test của production vào CI?',
+      'Khi cần đổi cấu hình khẩn cấp lúc nửa đêm, đường tắt hợp lệ nào không phá vỡ kỷ luật promote?',
+      'Drift detection với External Secrets Operator: phần nào Argo CD phải bỏ qua và phần nào phải báo động?'
+    ],
+    tags: ['GitOps', 'Configuration', 'Secret management', 'CI/CD', 'Promotion', 'Lead']
+  }
 );
