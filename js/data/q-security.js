@@ -10355,4 +10355,256 @@ App gọi API nội bộ tắt verify cert cho dễ test rồi deploy production
   ],
   tags: ['TLS', 'HTTPS', 'Certificate', 'Handshake', 'mTLS']
 },
+{
+  id: 'security-126',
+  topic: 'security',
+  level: 'senior',
+  q: 'Phân quyền back-office ngân hàng theo RBAC hay ABAC cho maker-checker: vì sao chỉ kiểm tra vai trò khi duyệt là chưa đủ, và bạn chặn người lập tự duyệt bằng mã nguồn, ràng buộc dữ liệu và kiểm thử thế nào?',
+  a: `**Tóm tắt:** **RBAC** (Role-Based Access Control — phân quyền theo vai trò) trả lời "người này thuộc nhóm nào", còn **ABAC** (Attribute-Based Access Control — phân quyền theo thuộc tính) trả lời "người này, với giao dịch này, trong hoàn cảnh này có được làm không". Với **maker-checker** (người lập — người duyệt, theo nguyên tắc bốn mắt) thì RBAC là lớp nền, ABAC quyết định theo dữ liệu, và chốt chặn cứng nhất nằm ở **luật chuyển trạng thái và ràng buộc dữ liệu**: người tạo giao dịch không bao giờ được duyệt chính giao dịch đó, bất kể sau này họ có thêm vai trò gì.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **RBAC**: thẻ phòng ban. Có thẻ "Checker" thì vào được phòng duyệt. Câu hỏi duy nhất là "bạn có thẻ không".
+- **ABAC**: ngoài thẻ, bảo vệ còn nhìn hồ sơ vụ việc: chi nhánh của bạn, số tiền, mức rủi ro khách hàng và tình huống. Một checker ở chi nhánh khác hoặc giao dịch vượt hạn mức có thể vẫn bị từ chối.
+- **Thuộc tính (attribute)**: thông tin kèm quyết định, ví dụ {{user.branchId}}, {{tx.amount}}, {{customer.riskLevel}}, {{action}}. ABAC là tập luật ghép các thuộc tính này lại.
+- **Maker-checker (four-eyes)**: giống kiểm toán hai người ký. Maker lập lệnh chuyển tiền, checker duyệt. Mục tiêu: một người không thể vừa tạo vừa thông qua để chiếm đoạt, và sai sót của một người bị người thứ hai bắt.
+
+### 2. Vì sao chỉ kiểm tra vai trò lúc duyệt là chưa đủ
+Chỉ viết {{hasRole(CHECKER)}} khi duyệt có ba lỗ hổng:
+1. **Vai trò thay đổi theo thời gian**: nhân viên lập giao dịch lúc là Maker, hai tuần sau được cấp tạm quyền Checker để thay người nghỉ phép, rồi tự duyệt chính giao dịch cũ của mình. Kiểm tra vai trò ở thời điểm duyệt cho qua, nhưng nguyên tắc bốn mắt đã bị phá.
+2. **Điều kiện nằm ở dữ liệu, không nằm ở người**: giao dịch trên 5 tỷ cần hai checker, khách VIP cần bộ phận tuân thủ, giao dịch ngoài chi nhánh phụ trách bị cấm. Đó là luật về {{amount}}, {{branch}}, {{customer}} — RBAC không diễn đạt được.
+3. **Chỉ ẩn nút trên giao diện không phải bảo mật**: kẻ gian gọi thẳng API duyệt. Chốt chặn phải nằm ở service và ở nơi ghi dữ liệu, không phải ở nút bấm.
+
+Cách nghĩ đúng: RBAC cho câu hỏi thô ("có phải checker không"), ABAC cho câu hỏi theo vụ việc ("checker này được duyệt giao dịch này không"), và điều kiện bất biến {{creatorId != approverId}} luôn đúng với mọi giao dịch đã tạo.
+
+### 3. Chặn tự duyệt ở tầng ghi dữ liệu
+~~~java
+// Duyệt phải là MỘT phép chuyển trạng thái có điều kiện, trong cùng một transaction
+@Transactional
+public void approve(long txId, long checkerId) {
+    // Lớp 1 (RBAC): chỉ checker mới gọi được — kiểm ở @PreAuthorize phía trên
+    // Lớp 2 (bất biến): người tạo không bao giờ tự duyệt, dùng creatorId đã đóng băng lúc tạo
+    Tx tx = txRepo.findByIdForUpdate(txId).orElseThrow();
+    if (tx.getCreatorId() == checkerId) {
+        throw new ForbiddenException("MAKER_CANNOT_CHECK_OWN_TX");
+    }
+    // Lớp 3 (ABAC): thuộc tính theo vụ việc — đúng chi nhánh, đúng hạn mức cần số người duyệt
+    if (tx.getBranchId() != currentUser.branchId()) {
+        throw new ForbiddenException("OUT_OF_BRANCH_SCOPE");
+    }
+    // Lớp 4 (chống đua): chỉ duyệt được khi đang PENDING và đúng phiên bản
+    int updated = txRepo.approveIfPending(txId, checkerId, tx.getVersion());
+    if (updated == 0) {
+        throw new ConflictException("TX_ALREADY_DECIDED"); // hai checker bấm cùng lúc: chỉ một người thắng
+    }
+}
+~~~
+- {{findByIdForUpdate}} khoá bản ghi trong transaction, tránh hai checker cùng đọc rồi cùng duyệt.
+- Cập nhật có điều kiện kèm trạng thái và phiên bản (optimistic locking) là chốt cuối: dù bỏ qua mọi kiểm tra phía trên, bản ghi đã duyệt không duyệt lại được, và {{creatorId}} không sửa được sau khi tạo.
+- Thêm ràng buộc ở PostgreSQL dạng cột: khi trạng thái đã duyệt thì {{approver_id <> creator_id}} bằng CHECK constraint, để cả khi có đường ghi khác (script vận hành, job) vẫn không tạo được giao dịch tự duyệt.
+- Thuộc tính ABAC lấy từ nguồn tin cậy (hồ sơ nhân viên, dữ liệu giao dịch đã lưu), **không** tin thuộc tính do client gửi lên như {{branchId}} trong request.
+
+~~~seq
+title: Maker-checker cho giao dich back-office
+actors: Maker | He thong | Checker
+Maker -> He thong: tao lenh (creatorId dong bang)
+He thong --> Maker: PENDING
+Checker -> He thong: duyet lenh
+He thong -> He thong: kiem tra creator khac approver
+He thong --> Checker: APPROVED hoac tu choi co ly do
+note Maker..Checker: vai tro la nen, thuoc tinh va bat bien moi chot chan
+~~~
+
+### 4. Bảng chọn RBAC, ABAC hay kết hợp
+| Tiêu chí | RBAC thuần | ABAC thuần | Kết hợp (khuyên dùng) |
+|---|---|---|---|
+| Câu hỏi quyết định | Bạn thuộc vai trò nào | Thuộc tính + hành động + môi trường | RBAC chặn lớp thô, ABAC xét vụ việc |
+| Ví dụ | Chỉ Checker được vào màn duyệt | Chỉ checker cùng chi nhánh, dưới hạn mức | Cả hai cùng đúng mới cho qua |
+| Khi đổi luật theo số tiền | Phải sửa code/role | Sửa luật, không đổi vai trò | Sửa tầng luật, giữ vai trò ổn định |
+| Rủi ro | Quá rộng theo thời gian | Luật rối, khó kiểm thử | Cần kiểm thử ma trận đầy đủ |
+
+### 5. Pitfall production
+- **Thuộc tính cũ trong token**: token chứa chi nhánh lúc đăng nhập; nhân viên chuyển chi nhánh mà token còn hạn dài thì vẫn duyệt như chi nhánh cũ. Giảm tuổi token hoặc tra lại thuộc tính nhạy cảm từ hệ thống hồ sơ khi duyệt.
+- **Dùng tên đăng nhập để so sánh**: tên có thể đổi hoặc tái sử dụng. So sánh bằng {{userId}} bất biến.
+- **Cấp quyền tạm không có ngày hết hạn**: vai trò thay người phải có hạn tự thu hồi, ghi nhật ký ai cấp và vì sao.
+- **Kiểm thử chỉ có ca người lạ duyệt hợp lệ**: thiếu ca âm tính "người tạo tự duyệt", "đã duyệt rồi duyệt lại", "khác chi nhánh" — ba ca này phải tự động trong CI.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Hệ thống back-office (khoảng 1.900 nhân viên vận hành, trung bình 480 giao dịch chờ duyệt mỗi ngày) phát hiện một nhân viên đã tự duyệt 11 giao dịch chuyển tiền nội bộ tổng trị giá 38 tỷ đồng trong 3 ngày, đều ở trạng thái hợp lệ trên màn hình.
+- **Điều tra**: Nhật ký cho thấy 11 giao dịch này do chính nhân viên đó lập cách đó 2 tuần. Trong thời gian gian lận, anh ta được cấp tạm vai trò Checker 5 ngày để thay người nghỉ. Code duyệt chỉ kiểm tra {{hasRole(CHECKER)}} tại thời điểm bấm, không so {{creatorId}} với người duyệt, và nút duyệt bị ẩn trên giao diện nên tưởng đã an toàn.
+- **Nguyên nhân gốc**: Thiếu bất biến maker-checker ở tầng nghiệp vụ và dữ liệu; kiểm tra vai trò động vô tình hợp thức hoá việc tự duyệt sau khi được cấp thêm quyền.
+- **Cách xử lý**: Thêm điều kiện {{creatorId != approverId}} trong transaction duyệt, cập nhật trạng thái có điều kiện kèm phiên bản, CHECK constraint ở PostgreSQL, thu hồi vai trò tạm theo hạn, và truy vấn hồi tố toàn bộ giao dịch 12 tháng có {{creatorId = approverId}} (phát hiện thêm 0 trường hợp ngoài 11 giao dịch trên).
+- **Kết quả đo được**: 11 giao dịch bị đóng băng để rà soát tài khoản đích trước khi giải ngân phần chưa chuyển; kiểm thử tự động với 3 ca âm tính (tự duyệt, duyệt trùng, khác chi nhánh) đều bị từ chối. Trong 6 tháng sau, không còn giao dịch nào có người tạo trùng người duyệt.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế phân quyền back-office theo hai lớp. RBAC trả lời câu hỏi thô là ai được vào luồng duyệt, ví dụ chỉ Checker mới gọi được API duyệt. ABAC trả lời câu hỏi theo từng giao dịch: checker có đúng chi nhánh phụ trách không, số tiền có vượt hạn mức một người duyệt không, khách hàng có thuộc diện cần tuân thủ duyệt thêm không. Nhưng quan trọng nhất với maker-checker không phải hai lớp đó, mà là bất biến người tạo không bao giờ tự duyệt. Em đóng băng creatorId lúc tạo, khi duyệt em so creatorId với người duyệt trong cùng transaction, kèm cập nhật trạng thái có điều kiện và phiên bản để hai checker không đua nhau duyệt trùng, và thêm ràng buộc ở tầng dữ liệu làm chốt cuối. Em từng xử lý một sự cố mà nhân viên được cấp tạm quyền Checker rồi tự duyệt giao dịch cũ của mình, nên nguyên tắc của em là vai trò có thể thay đổi theo thời gian, còn creatorId thì không. Em cũng luôn viết kiểm thử âm tính cho tự duyệt, duyệt trùng và khác chi nhánh."
+
+> Senior tip: Khi phỏng vấn, đừng dừng ở "dùng RBAC hay ABAC". Câu ghi điểm là chỉ ra **thời điểm kiểm tra**: vai trò kiểm lúc duyệt sẽ lọt khi quyền được cấp thêm sau lúc lập. Bất biến phải so với dữ kiện đã đóng băng lúc tạo giao dịch, và chốt cuối phải nằm ở phép ghi dữ liệu, không nằm ở giao diện hay chỉ một annotation.
+
+### Liên hệ khi không dùng maker-checker đơn giản
+Giao dịch giá trị rất lớn cần hai checker độc lập thì mô hình hoá thành trạng thái chờ: duyệt lần một chuyển sang {{PENDING_SECOND_APPROVAL}}, người duyệt đầu tiên cũng bị cấm duyệt lần hai, và người duyệt thứ hai phải khác cả người tạo lẫn người duyệt đầu. Đây vẫn là cùng một mẫu: mỗi quyết định đều so với nhật ký các actor đã tham gia, không chỉ so vai trò hiện tại.
+`,
+  follow: [
+    'Hai checker cùng bấm duyệt một giao dịch thì hệ thống xử lý thế nào để chỉ một người thắng mà không mất dữ liệu?',
+    'Thuộc tính ABAC lấy từ token lúc đăng nhập có rủi ro gì khi nhân viên chuyển chi nhánh giữa phiên?',
+    'Làm sao kiểm thử tự động toàn bộ ma trận phân quyền khi số vai trò và thuộc tính tăng lên hàng trăm tổ hợp?'
+  ],
+  tags: ['RBAC', 'ABAC', 'Maker-Checker', 'Phan-quyen', 'Segregation of Duties', 'Four-Eyes']
+},
+{
+  id: 'security-127',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bảo vệ PII trong backend Java khi vừa phải tra cứu theo số điện thoại/CCCD vừa tránh lộ qua log, API và file export: thiết kế mã hoá cột truy vấn được, masking từng đầu ra và cấp quyền xem rõ đầy đủ thế nào?',
+  a: `**Tóm tắt:** Ba lớp phải tách bạch: **mã hoá** bảo vệ dữ liệu khi nằm trong kho, **masking** (che một phần khi hiển thị) bảo vệ ở đầu ra, **phân quyền xem rõ** bảo vệ ở tầng truy cập. Vấn đề khó nhất là tra cứu: mã hoá ngẫu nhiên **AES-GCM** (thuật toán mã hoá có xác thực, mỗi lần mã hoá ra một bản mã khác nhau) thì không tìm được theo số điện thoại/CCCD, nên phải thêm **blind index** (chỉ mục mù — một giá trị băm có khoá để tra cứu mà không lộ dữ liệu gốc) hoặc **tokenization** (thay dữ liệu thật bằng một mã tham chiếu, dữ liệu thật nằm trong kho riêng).
+
+### 1. Giải thích thuật ngữ
+- **PII** (Personally Identifiable Information — thông tin định danh cá nhân): số điện thoại, CCCD, email, họ tên. Lộ PII là lộ danh tính, không chỉ lộ một trường dữ liệu.
+- **Masking**: che một phần, ví dụ {{0909***123}} — mắt người thấy đủ ngữ cảnh để xác minh mà không đọc trọn số.
+- **Blind index**: lưu thêm một giá trị băm có khoá (thường là HMAC — hàm băm có khoá bí mật) của bản đã chuẩn hoá. Tra cứu thì băm giá trị người nhập và tìm theo chỉ mục, không cần giải mã cả bảng.
+- **Tokenization**: bảng chứa một mã {{tok_xxxx}}, dữ liệu thật nằm ở kho riêng có phân quyền chặt. Ứng dụng nghiệp vụ dùng mã, chỉ dịch vụ tra cứu đặc biệt mới đổi mã ra dữ liệu thật.
+
+### 2. Vì sao mã hoá ngẫu nhiên không tra cứu được
+AES-GCM dùng {{IV}} (vector khởi tạo — số ngẫu nhiên đi kèm mỗi lần mã hoá) nên cùng một số điện thoại mã hoá 100 lần ra 100 bản mã khác nhau. Tốt cho bảo mật, tệ cho truy vấn: không có phép so sánh trực tiếp trong SQL, không đặt được UNIQUE, không tra cứu chính xác.
+
+Ba lựa chọn thay thế và cái giá của từng lựa chọn:
+| Phương án | Tra cứu được | Rủi ro chính |
+|---|---|---|
+| Blind index bằng HMAC | Tra cứu đúng bằng (equality) | Giá trị xác định: ai có khoá mới đoán được; phải bảo vệ khoá tra cứu riêng |
+| Mã hoá xác định (deterministic encryption) | Tra cứu đúng bằng | Cùng một giá trị cho cùng một bản mã: lộ mẫu tần suất, dễ dò từ điển với không gian nhỏ như số điện thoại |
+| Tokenization | Tra cứu bằng mã | Thêm kho dữ liệu thật và một bước nhảy khi cần dữ liệu gốc |
+
+Với số điện thoại/CCCD có không gian rất nhỏ so với mật khẩu, **không bao giờ** chỉ dùng SHA-256 thuần cho chỉ mục tra cứu: kẻ tấn công có được bảng băm có thể vét cạn toàn bộ không gian số điện thoại Việt Nam trong thời gian ngắn. HMAC với khoá nằm trong KMS (dịch vụ quản lý khoá của AWS — nơi sinh và giữ khoá, ứng dụng chỉ xin dùng) biến việc vét cạn thành bất khả thi nếu khoá chưa lộ.
+
+### 3. Thiết kế cụ thể từng bước
+1. **Chuẩn hoá trước khi lập chỉ mục**: số điện thoại {{+84 909 123 456}}, {{0909123456}} và {{84909123456}} là cùng một người. Chuẩn hoá về một dạng duy nhất rồi mới tính HMAC, nếu không tra ra hai kết quả cho cùng một khách.
+2. **Lưu hai cột**: cột mã hoá ngẫu nhiên để giải mã khi cần hiển thị đã được cấp quyền, cột blind index để tra cứu. Khoá tra cứu và khoá mã hoá là hai khoá khác nhau, xoay vòng độc lập.
+3. **Giải mã muộn nhất có thể**: repository trả về đối tượng đã mã hoá, tầng hiển thị mới giải mã khi thật sự cần và đã qua kiểm tra quyền. Phần lớn màn hình danh sách chỉ cần bản đã masking.
+4. **Xem rõ đầy đủ là một hành động có kiểm soát**: endpoint riêng, yêu cầu lý do và mã vé hỗ trợ, tự động hết quyền xem sau khoảng 15 phút, ghi nhật ký ai xem của ai vào lúc nào. Đây là mô hình **break-glass** (phá kính khẩn cấp — cơ chế cho phép vượt qua hạn chế khi có sự cố, nhưng để lại dấu vết và báo động).
+
+~~~java
+// Blind index: HMAC bằng khoá riêng trong KMS, chỉ để tra cứu đúng bằng
+public String blindIndex(String rawPhone) throws GeneralSecurityException {
+    String normalized = normalizeVnPhone(rawPhone); // +84909... và 0909... về cùng một dạng
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(lookupKeyFromKms(), "HmacSHA256"));
+    byte[] digest = mac.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+    return HexFormat.of().formatHex(digest); // lưu cột phone_bidx, không lưu số gốc ở dạng tra cứu được
+}
+// Mã hoá cột gốc bằng AES-GCM với IV ngẫu nhiên mỗi lần — phần này không dùng để tra cứu
+~~~
+
+### 4. Masking phải ở mọi đầu ra, không chỉ màn hình
+Masking một chỗ rồi quên chỗ khác là lỗi kinh điển:
+- **API**: mặc định trả bản đã che, ví dụ serialiser tuỳ biến cho trường điện thoại chỉ in 4 số cuối. Muốn xem rõ phải gọi endpoint xem rõ có kiểm quyền và có nhật ký.
+- **Log**: không bao giờ log nguyên đối tượng entity vì {{toString}} của nó thường in mọi trường. Chỉ ghi trường nghiệp vụ cần thiết, và vẫn che số điện thoại/CCCD ngay cả trong log, kể cả khi log là "nội bộ". Log tập trung (ELK, CloudWatch) thường giữ 90 ngày và có rất nhiều người đọc hơn bảng khách hàng.
+- **Exception và thông báo lỗi**: thông điệp lỗi chứa dữ liệu người dùng nhập. Vệ sinh thông điệp trước khi trả về client và trước khi ghi log đầy đủ.
+- **Export và báo cáo**: file tải xuống là một lần sao chép dữ liệu ra ngoài kiểm soát. Mặc định che, export rõ đầy đủ cần phê duyệt, có thời hạn hết hạn của file và ghi nhật ký.
+- **Công cụ giám sát (APM)**: tham số request và câu SQL hoàn chỉnh được ghi vào span. Tắt ghi tham số truy vấn ở nơi có PII, hoặc che trước khi gửi ra ngoài.
+
+Nguyên tắc: masking ở **tầng trình bày** (DTO trả về, dòng log), mã hoá ở **tầng lưu trữ**, phân quyền ở **tầng dịch vụ**. Ba lớp này trả lời ba câu khác nhau, không lớp nào thay thế lớp kia.
+
+### 5. Pitfall production
+- **Chỉ mục mù mà khoá nằm trong code hoặc cấu hình tĩnh**: lộ khoá tra cứu là lộ khả năng dò toàn bộ số điện thoại. Khoá phải nằm trong KMS/HSM, tách khỏi khoá mã hoá dữ liệu.
+- **Chuẩn hoá không nhất quán**: khách nhập hai định dạng, hệ thống tạo hai hồ sơ trùng. Chuẩn hoá phải dùng chung một hàm ở mọi đường ghi.
+- **Masking bằng thay thế một phần chuỗi gốc rồi log bản gốc ở chỗ khác**: một dòng log debug in nguyên đối tượng khách hàng ra file là đủ phá mọi masking ở DTO.
+- **Cho xem rõ bằng cách bỏ qua kiểm quyền khi "chỉ là tìm kiếm"**: tìm kiếm theo blind index vẫn trả dữ liệu thật cho người gọi nếu service tự giải mã. Tra cứu ra hồ sơ khác với hiển thị dữ liệu gốc.
+
+### Ví dụ đời thực
+- **Triệu chứng**: App quản trị có chức năng tìm khách theo số điện thoại. Đội bảo mật rà soát kho log tập trung (lưu 90 ngày, khoảng 40 nhân sự vận hành đọc được) và tìm thấy khoảng 212.000 số điện thoại và 31.000 số CCCD dạng rõ trong log ứng dụng, dù màn hình quản trị đã che số.
+- **Điều tra**: Màn hình dùng DTO đã masking nên không lộ. Nhưng ba chỗ khác ghi số gốc: một dòng log debug in nguyên entity khách hàng, log Hibernate ở mức TRACE ghi tham số bind khi truy vấn, và một endpoint export báo cáo trả file Excel đầy đủ cho mọi nhân sự có quyền xem danh sách.
+- **Nguyên nhân gốc**: Masking chỉ làm ở một đầu ra (màn hình), trong khi dữ liệu gốc đi qua log, SQL bind và export mà không có lớp che chung. Quyền xem log và quyền xuất báo cáo rộng hơn nhiều so với quyền xem hồ sơ khách.
+- **Cách xử lý**: (1) Thêm bộ lọc che PII cho log ở tầng ghi (che theo tên trường và mẫu số điện thoại/CCCD), tắt ghi tham số bind ở production. (2) Mặc định export bản đã che, export rõ cần phê duyệt và tự hết hạn tải xuống. (3) Chuyển cột điện thoại/CCCD sang mã hoá ngẫu nhiên kèm blind index HMAC để vẫn tìm kiếm được. (4) Xoá dữ liệu PII trong kho lưu log cũ theo quy trình và thu hẹp quyền đọc log.
+- **Kết quả đo được**: Sau khi vá, quét tự động kho log mới trong 30 ngày không còn số điện thoại/CCCD dạng rõ; tìm kiếm theo số điện thoại vẫn trả đúng hồ sơ nhờ blind index (độ trễ thêm dưới 5 ms cho một lần tra cứu điểm). Số lượt xem rõ đầy đủ giảm từ khoảng 1.200 ngày xuống còn khoảng 60 ngày có vé hỗ trợ đi kèm.
+
+### Trả lời mẫu khi phỏng vấn
+"Em tách bảo vệ PII thành ba lớp. Lớp lưu trữ dùng mã hoá AES-GCM cho cột điện thoại và CCCD, nhưng mã hoá ngẫu nhiên thì không tra cứu được, nên em lưu thêm blind index là HMAC bằng một khoá riêng trong KMS trên bản đã chuẩn hoá, để tìm kiếm đúng bằng mà không cần giải mã cả bảng và không tạo ra bảng băm có thể vét cạn như SHA-256 thuần. Lớp đầu ra thì masking ở mọi nơi, không chỉ màn hình: DTO trả về che bớt, log không in nguyên entity và che số ngay cả trong log nội bộ, tắt ghi tham số SQL chứa PII, file export mặc định cũng là bản đã che. Lớp truy cập thì xem rõ đầy đủ là một hành động riêng có lý do, có vé hỗ trợ, hết quyền sau khoảng 15 phút và ghi nhật ký. Em từng xử lý sự cố mà màn hình đã che nhưng log và export vẫn lộ hàng trăm nghìn số, nên bài học của em là phải rà soát mọi đường dữ liệu đi ra, chứ không chỉ giao diện."
+
+> Senior tip: Câu hỏi hay bị đánh lừa là "đã mã hoá cột rồi thì có cần masking không". Có — mã hoá bảo vệ khi mất kho dữ liệu, còn masking bảo vệ khi dữ liệu đang hợp lệ nhưng đi tới nơi không nên đến (log, màn hình của người không cần xem rõ, file tải xuống). Và với dữ liệu không gian nhỏ như số điện thoại, chỉ mục tra cứu xác định mà không có khoá bí mật mạnh thì chẳng khác nào lưu dữ liệu rõ dưới dạng khác.
+
+### Liên hệ với tokenization
+Khi một trường cần chia sẻ với đối tác hoặc dùng ở nhiều hệ thống, tokenization thường sạch hơn mã hoá cột: hệ thống nghiệp vụ chỉ thấy mã tham chiếu, còn dữ liệu thật nằm ở kho riêng với quyền truy cập tối thiểu. Đổi lại phải vận hành thêm kho đó và một bước tra đổi mã khi cần dữ liệu gốc.
+`,
+  follow: [
+    'Vì sao không dùng SHA-256 thuần làm blind index cho số điện thoại, và HMAC khác gì về mặt bảo vệ khi bảng bị lộ?',
+    'Chuẩn hoá số điện thoại không nhất quán gây hậu quả gì ngoài việc không tìm thấy khách?',
+    'Một dòng log in nguyên entity phá masking ở DTO như thế nào, và bạn chặn ở tầng nào cho chắc?'
+  ],
+  tags: ['PII', 'Blind Index', 'HMAC', 'Masking', 'Ma-hoa-cot', 'Tokenization', 'Break-Glass']
+},
+{
+  id: 'security-128',
+  topic: 'security',
+  level: 'lead',
+  q: 'API key bị commit lên GitHub public: trong 60 phút đầu bạn xác định thiệt hại, xoay khoá không gián đoạn và chứng minh kẻ tấn công chưa dùng khoá thế nào, thay vì chỉ xoá commit và revoke?',
+  a: `**Tóm tắt:** Xoá commit và revoke là hai việc đúng nhưng **chưa đủ và có thứ tự sai nếu làm máy móc**. Key đã lên GitHub public phải coi như **đã lộ hoàn toàn** (bất kỳ ai cũng kịp sao chép, xoá lịch sử không thu hồi được bản sao). Trong 60 phút đầu cần làm song song ba việc: **cô lập đặc quyền** của key, **săn dấu vết sử dụng** để trả lời "đã bị dùng chưa, dùng làm gì", và **xoay khoá không gián đoạn** bằng cửa sổ chấp nhận hai khoá. Revoke triệt để chỉ xong khi khoá mới đã thay thế khắp nơi và nhật ký đã đọc hết.
+
+### 1. Giải thích thuật ngữ và nguyên tắc nền
+- **Blast radius** (phạm vi ảnh hưởng): key này làm được những gì, chạm tới tài khoản và dữ liệu nào. Một key chỉ đọc số liệu công khai khác hẳn một key quản trị đám mây.
+- **Assume compromised** (coi như đã bị xâm nhập): không đặt cược vào hy vọng "chắc chưa ai thấy". GitHub công khai bị các bot quét secret liên tục, key dạng kéo dài có thể bị lấy trong vài phút; thời gian lộ thật là từ lúc push, không phải từ lúc phát hiện.
+- **Xoá lịch sử không phải khắc phục**: xoá commit, ép nhịp (force push) hay xoá repo chỉ là dọn dẹp. Bản sao ở máy clone, fork và cache vẫn tồn tại. Điều thu hồi được sức mạnh của key chỉ là **vô hiệu hoá key ở phía nhà cung cấp**, kèm săn dấu vết.
+- **Dual-key window** (cửa sổ hai khoá): trong thời gian chuyển đổi, hệ thống chấp nhận cả key cũ và key mới, mỗi key có {{keyId}} (mã định danh phiên bản) để nhật ký phân biệt được ai đang dùng bản nào. Hết cửa sổ thì tắt key cũ.
+
+### 2. 60 phút đầu, làm theo thứ tự ra quyết định
+1. **Phút 0 đến 5 — xác định đặc quyền trước khi đụng vào key.** Key gắn với quyền gì, tài khoản nào, có tạo được key con hay đổi chính sách không. Nếu key là khoá quản trị có thể tự nhân bản, **revoke ngay dù gây gián đoạn** — gián đoạn vài phút rẻ hơn để kẻ tấn công tạo đường quay lại. Nếu key chỉ có quyền hẹp và có thể xoay êm, đi theo cửa sổ hai khoá.
+2. **Phút 5 đến 20 — bảo toàn bằng chứng trước khi dọn dẹp.** Chụp lại commit, người push, thời gian push, các nhánh và fork; bật chế độ chỉ đọc cho nhà cung cấp nếu cần. Ghi lại dòng thời gian từ lúc push tới lúc phát hiện, đây là cửa sổ lộ thật.
+3. **Song song — săn dấu vết sử dụng.** Đọc nhật ký phía nhà cung cấp theo chính key đó: địa chỉ IP, tác nhân người dùng (user-agent), hành động, đối tượng bị chạm. Với AWS là CloudTrail (nhật ký ghi mọi lời gọi API và danh tính gọi), với dịch vụ bên thứ ba là trang nhật ký sử dụng key của họ. Yêu cầu nhà cung cấp hỗ trợ nếu không tự đọc được.
+4. **Xoay khoá.** Tạo key mới có quyền hẹp hơn, đưa vào trình quản lý bí mật (secret manager), để dịch vụ lấy key mới, theo dõi nhật ký chuyển từ {{keyId=v1}} sang {{keyId=v2}}, rồi mới revoke v1. Nếu có client đối tác dùng chung key, phải thông báo họ chuyển đổi trong cửa sổ đã hẹn trước khi cắt v1.
+5. **Rà soát hậu quả nếu có dấu hiệu dùng thật.** Liệt kê mọi hành động key đã thực hiện trong cửa sổ lộ: tạo tài nguyên, đổi chính sách, đọc dữ liệu nào. Vô hiệu hoá mọi thứ được tạo ra trong khoảng đó cho tới khi chứng minh vô hại, xoay tiếp các bí mật mà dữ liệu đã chạm tới có thể suy ra.
+6. **Thông báo và bài học.** Đánh giá nghĩa vụ thông báo theo loại dữ liệu chạm tới, và vá đường phát hiện: quét secret ở máy trạm, chặn push chứa secret đã biết, quét định kỳ toàn bộ kho.
+
+~~~java
+// Cửa sổ hai khoá: chấp nhận key theo keyId, ghi nhật ký để biết khi nào v1 không còn ai dùng
+public ApiPrincipal verify(String keyId, String presentedKey) {
+    StoredKey stored = keyRing.get(keyId); // v1 sắp hết cửa sổ, v2 là khoá mới
+    if (stored == null || stored.suspended()) {
+        throw new UnauthorizedException("UNKNOWN_OR_REVOKED_KEY");
+    }
+    if (!MessageDigest.isEqual(stored.hashOfCurrentSecret(), hash(presentedKey))) {
+        throw new UnauthorizedException("BAD_KEY");
+    }
+    metrics.counter("apikey.used", "keyId", keyId).increment(); // v1 về 0 mới cắt hẳn được
+    return stored.principal();
+}
+~~~
+
+### 3. Bảng quyết định revoke ngay hay xoay êm
+| Tình huống | Thứ tự đúng | Lý do |
+|---|---|---|
+| Key quản trị, tự tạo được key/phân quyền | Revoke ngay, chấp nhận gián đoạn ngắn | Để lâu là kẻ tấn công có đường quay lại độc lập với key đã lộ |
+| Key hẹp, nhiều client dùng chung | Tạo v2, chuyển client, revoke v1 khi nhật ký v1 về 0 | Cắt ngay gây gián đoạn cho đối tác mà không giảm rủi ro nếu đặc quyền hẹp |
+| Chưa rõ key làm được gì | Cô lập đặc quyền trước (thu hẹp chính sách), rồi xoay | Giảm thiệt hại tối đa trong lúc điều tra |
+| Đã thấy dấu hiệu dùng từ IP lạ | Revoke ngay và coi như xâm nhập, rà toàn bộ hành động | Không còn giả định "chưa bị dùng" nữa |
+
+### 4. Chứng minh "chưa bị dùng" khó hơn tưởng tượng
+Nói "chưa ai dùng" chỉ có giá trị khi dựa trên nhật ký đầy đủ của nhà cung cấp trong toàn cửa sổ lộ, đối chiếu được từng lời gọi là của hệ thống hợp lệ (IP dịch vụ, lịch gọi đều). Thiếu nhật ký thì kết luận đúng là "chưa có bằng chứng đã dùng", không phải "chắc chắn chưa dùng". Nếu không đọc được nhật ký, phải mặc định hành động phòng thủ mạnh hơn: thu hẹp đặc quyền, xoay các bí mật liên quan, theo dõi bất thường sau sự cố.
+
+### 5. Pitfall production
+- **Revoke trước khi tạo khoá thay thế**: dịch vụ chết giữa đêm vì không còn key hợp lệ, đội ứng cứu lại cuống và dễ cấp một key tạm quá rộng.
+- **Xoá commit rồi tuyên bố xong**: bản sao vẫn dùng được key cho tới khi revoke phía nhà cung cấp, và không ai đọc nhật ký sử dụng.
+- **Chỉ xoay key bị lộ mà quên key con**: nếu key cũ đủ quyền tạo key mới hoặc thẻ truy cập, kẻ tấn công có thể đã tạo đường quay lại; phải liệt kê và vô hiệu hoá mọi bí mật phái sinh trong cửa sổ lộ.
+- **Key dài hạn đặc quyền rộng là gốc rễ**: xử lý xong mà vẫn giữ mẫu key tĩnh như vậy thì sự cố chỉ là vấn đề thời gian. Hướng dài hạn là quyền hẹp, hạn ngắn, và với AWS thì dùng danh tính liên bang OIDC thay cho khoá tĩnh.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một kho GitHub công khai của công ty bị phát hiện chứa khoá truy cập AWS trong file cấu hình ở commit lúc 21:07 thứ Bảy, được phát hiện lúc 21:45 nhờ công cụ quét secret. Key có quyền đọc một kho lưu trữ báo cáo và quyền tạo khoá truy cập trên một tài khoản phụ.
+- **Điều tra**: Trong 30 phút đầu, đội ứng cứu bảo toàn commit và mốc thời gian, đồng thời đọc CloudTrail lọc theo khoá đã lộ từ 21:07. Kết quả: 214 lời gọi từ 3 địa chỉ IP lạ, trong đó có 2 lần tạo khoá truy cập mới và một loạt lời gọi liệt kê đối tượng trong kho báo cáo (bị chính sách từ chối phần lớn vì thiếu quyền đọc nội dung). Không có lời gọi tải dữ liệu thành công nào trong nhật ký. Hai khoá con được tạo trong cửa sổ lộ được xác định bằng thời gian và danh tính người gọi.
+- **Nguyên nhân gốc**: Khoá dài hạn để trong mã nguồn và cấp thừa quyền tạo khoá con; máy phát triển chưa bật quét secret trước khi commit, và kho công khai không bật chặn push chứa secret của nhà cung cấp đối tác.
+- **Cách xử lý**: Revoke khoá gốc và hai khoá con ngay đêm đó (chấp nhận dịch vụ báo cáo gián đoạn 12 phút), cấp khoá mới chỉ có quyền đọc đúng một kho, chuyển sang thực thi ngắn hạn qua vai trò IAM, vô hiệu hoá mọi phiên liên quan, và rà soát CloudTrail toàn bộ 7 tài khoản trong 24 giờ tiếp theo. Đồng thời bật quét secret ở giai đoạn commit, chặn push ở GitHub và quét lại toàn bộ kho công khai.
+- **Kết quả đo được**: Dịch vụ gián đoạn 12 phút trong đêm; nhật ký xác nhận không có lần đọc nội dung báo cáo thành công nào, nhưng vì có khoá con được tạo nên sự cố vẫn được xếp hạng nghiêm trọng và thông báo nội bộ theo quy trình. Sáu tháng sau, hai lần push chứa secret dạng khác bị chặn ngay tại máy phát triển trước khi lên GitHub.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi phát hiện API key lên GitHub public, em không bắt đầu bằng xoá commit vì việc đó không thu hồi được gì. Em coi key đã lộ hoàn toàn từ lúc push, nên việc đầu tiên là xác định đặc quyền: key làm được gì, có tự tạo được khoá con không. Nếu là khoá quản trị em revoke ngay dù gián đoạn, nếu quyền hẹp thì em mở cửa sổ hai khoá, cấp khoá mới hẹp hơn, theo dõi nhật ký từng keyId cho tới khi key cũ về không rồi mới cắt. Song song em bảo toàn bằng chứng và đọc nhật ký phía nhà cung cấp trong toàn bộ cửa sổ lộ để trả lời đã bị dùng chưa và dùng làm gì; nếu có dấu hiệu lạ thì vô hiệu hoá cả những thứ được tạo ra trong khoảng đó. Em cũng phân biệt rõ có bằng chứng chưa dùng với chắc chắn chưa dùng khi thiếu nhật ký. Sau sự cố em xử lý gốc rễ là khoá tĩnh đặc quyền rộng, chuyển sang quyền hẹp hạn ngắn và quét secret trước khi commit, chặn push chứa secret. Với em, xoá commit chỉ là dọn dẹp, khắc phục thật là thu hồi quyền và chứng minh bằng nhật ký."
+
+> Senior tip: Trình tự "revoke hay xoay trước" không có đáp án cố định — nó phụ thuộc đặc quyền của key. Ghi điểm bằng cách nêu điều kiện quyết định và bằng chứng cần có trước khi kết luận "chưa bị thiệt hại". Một khoá có thể tự nhân bản mà chờ xoay êm là sai lầm nghiêm trọng nhất trong cả quy trình.
+
+### Câu hỏi đào sâu thường gặp
+- Key chỉ có quyền gọi một API không nhạy cảm thì có cần thông báo ra ngoài không? Câu trả lời phụ thuộc dữ liệu API đó chạm tới và bằng chứng sử dụng, không phụ thuộc cảm giác lo lắng của đội ứng cứu.
+- Đã revoke rồi có cần đổi mật khẩu tài khoản nhà cung cấp không? Chỉ khi bằng chứng cho thấy tài khoản đó bị chạm tới hoặc dùng chung bí mật; đổi vô tội vạ làm loãng việc rà soát thật sự cần thiết.
+`,
+  follow: [
+    'Khoá bị lộ có quyền tạo khoá con thì việc kiểm tra phải mở rộng tới đâu và trong bao lâu?',
+    'Không đọc được nhật ký sử dụng của nhà cung cấp thì bạn kết luận và hành động thế nào?',
+    'Vì sao chuyển sang quyền ngắn hạn qua OIDC loại bỏ được cả lớp sự cố này thay vì chỉ giảm xác suất?'
+  ],
+  tags: ['API-Key-Leak', 'GitHub', 'Secret-Scanning', 'Key-Rotation', 'Blast-Radius', 'Incident-Response', 'CloudTrail']
+}
 );
