@@ -13343,6 +13343,353 @@ Release notes: "The java.util.Optional type is now better supported in SpEL expr
 ~~~
 
 > Senior tip: cải tiến này làm code SpEL ngắn gọn, an toàn hơn (tránh NoSuchElementException khi gọi .get() trên Optional.empty()), và nhất quán với cách Kotlin xử lý nullable types.`
+},
+{
+  id: 'qz-api-096',
+  topic: 'api', level: 'senior',
+  q: `Client gọi {{GET /api/v1/orders/42}} qua gateway (Nginx hoặc Envoy đóng vai trò cổng trung gian đứng trước các pod Spring Boot). Đúng lúc rolling deploy (cập nhật lần lượt từng máy chủ), một pod bị tắt giữa chừng khi đang xử lý request. Gateway ghi log "upstream prematurely closed connection" (kết nối tới máy chủ phía sau bị đóng sớm) và client nhận {{502 Bad Gateway}}. Kết luận nào đúng nhất về mã 502 này?`,
+  options: [
+    'Ứng dụng đã xử lý xong và tự trả 502 kèm body ProblemDetail để báo lỗi nghiệp vụ của đơn hàng',
+    '502 có nghĩa là gateway không còn upstream lành mạnh nào nên không chọn được máy chủ, giống hệt trường hợp 503',
+    '502 do gateway sinh ra khi kết nối tới upstream bị đóng đột ngột, bị reset, hoặc upstream trả response không hợp lệ, trước khi gateway nhận đủ response hoàn chỉnh',
+    '502 nghĩa là request của client sai cú pháp (ví dụ sai URL) nên gateway từ chối ngay trước khi chuyển xuống ứng dụng'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: 502 do gateway sinh ra khi upstream đóng kết nối đột ngột hoặc trả response hỏng, trước khi gateway kịp nhận đủ response.**
+
+### Tóm tắt
+**Gateway** (cổng trung gian) là máy đứng ở cửa ra vào hệ thống, nhận request từ client rồi chuyển tiếp xuống các máy chủ ứng dụng ở phía sau, giống lễ tân nhận thư rồi chuyển vào các phòng ban. Các máy phía sau đó gọi là **upstream** (phía thượng nguồn, nơi phát sinh dữ liệu thật). Khi upstream chết giữa chừng, gateway không cầm được lá thư trả lời hoàn chỉnh, nên tự nó viết giấy báo lỗi **502 Bad Gateway**.
+
+### Chuyện gì xảy ra từng bước
+1. Client gửi {{GET /orders/42}}.
+2. Gateway chọn một pod Spring Boot và chuyển request xuống.
+3. Đúng lúc đó pod bị tắt do deploy (đang nhận tín hiệu tắt máy), kết nối bị đóng khi response mới đi được nửa chừng.
+4. Gateway chỉ thấy kết nối đứt, không có status line và body hoàn chỉnh hợp lệ để chuyển lại cho client.
+5. Gateway tự sinh **502** và ghi log kiểu "upstream prematurely closed connection" hoặc "upstream reset".
+
+Đó không phải mã do code nghiệp vụ của bạn chủ động trả. Ứng dụng Spring tự ném ngoại lệ thì thường trả **500 Internal Server Error**, và gateway chuyển nguyên 500 đó lên trên, không tự đổi thành 502.
+
+### Vì sao các phương án còn lại sai
+- **Ứng dụng tự trả 502 kèm ProblemDetail báo lỗi nghiệp vụ**: sai trong tình huống này. Lỗi nghiệp vụ (số dư không đủ, email trùng) có body và mã do ứng dụng quyết định (thường 409/422), còn ở đây app đang chết giữa chừng, không kịp viết body nào cả. Đừng thấy chữ "Bad Gateway" ở body mà kết luận nghiệp vụ hỏng.
+- **Không còn upstream lành mạnh nên 502**: đó là việc của **503 Service Unavailable**: gateway nhìn vào kho upstream và thấy không còn máy nào khoẻ (hoặc mọi máy đều quá tải), nên không gửi request đi được. 502 khác ở chỗ gateway **đã gửi đi rồi**, nhưng phía nhận trả lời hỏng hoặc đứt giữa chừng.
+- **Client sai cú pháp nên 502**: request hỏng cú pháp ở cửa gateway thường bị trả **400**, gateway không cần gọi xuống app. Còn 502 là lỗi ở đoạn gateway đi xuống phía sau.
+
+### Phân biệt nhanh bốn mã hay nhầm
+| Mã | Ai sinh ra | Nghĩa là |
+|---|---|---|
+| 500 | Ứng dụng phía sau | App nhận request, chạy code và nổ lỗi nội bộ |
+| 502 | Gateway | Gateway chuyển tiếp xuống nhưng upstream đóng kết nối đột ngột hoặc trả response không hợp lệ |
+| 503 | Gateway hoặc app quá tải | Chưa có upstream lành mạnh để gửi, hoặc upstream báo đang quá tải tạm thời |
+| 504 | Gateway | Gateway chờ đủ lâu mà upstream không trả xong response trong thời hạn cho phép |
+
+### Client nên xử lý thế nào
+Với request đọc an toàn như GET, client có thể thử lại sau một khoảng chờ tăng dần (backoff). Với request ghi (POST tạo đơn, trừ tiền), phải cẩn thận hơn: pod chết sau khi đã ghi xuống database nhưng trước khi trả response thì client sẽ thấy 502 hoặc mất kết nối, mà đơn thực tế đã được tạo. Thử lại mù quáng có thể tạo đơn thứ hai. Cách an toàn là đối chiếu trạng thái trước (ví dụ GET lại theo mã tham chiếu client tự sinh), rồi mới quyết định gửi lại.
+
+> Senior tip: deploy gây 502 hàng loạt thường do thiếu tắt máy êm ái (graceful shutdown): đặt {{server.shutdown=graceful}} cho Spring Boot, cho pod thời gian rút khỏi vòng cân bằng rồi mới tắt hẳn (preStop hook). Giám sát nên tách riêng tỷ lệ 502/503/504 của gateway theo từng upstream, vì ba mã này chỉ đúng một nơi hỏng cụ thể chứ không phải lúc nào cũng là "server sập".`
+},
+{
+  id: 'qz-api-097',
+  topic: 'api', level: 'senior',
+  q: `Đối tác tải lên file CSV 180 MB gồm khoảng 2 triệu dòng để nhập dữ liệu sản phẩm. Phần kiểm tra định dạng file xong trong khoảng 2 giây, nhưng việc nhập hết vào database cần khoảng 8 phút. Gateway có timeout 30 giây. Cách phản hồi nào phù hợp nhất lúc nhận file?`,
+  options: [
+    'Trả ngay 202 Accepted kèm {{Location: /imports/imp-2026-001}}; client lần lượt gọi {{GET /imports/imp-2026-001}} (nhận 200 kèm status QUEUED/RUNNING/SUCCEEDED/FAILED) cho tới khi có kết quả',
+    'Giữ kết nối mở khoảng 8 phút, nhập xong hết rồi mới trả 201 Created kèm Location của file kết quả',
+    'Tăng timeout của gateway lên 600 giây và giữ nguyên luồng xử lý đồng bộ cũ, không cần cơ chế job chạy nền nào',
+    'Trả 200 OK ngay với body {{"status": "DONE"}} để client khỏi phải chờ, worker sẽ tự nhập dữ liệu ở nền sau đó'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: trả 202 ngay kèm Location của job, client poll (hỏi thăm lặp lại) trạng thái job bằng GET cho tới khi xong.**
+
+### Tóm tắt
+**Job bất đồng bộ** (việc làm nền) giống vào quán ăn gọi món chờ 8 phút: nhân viên quầy không giữ bạn đứng đó 8 phút, họ ghi phiếu, đưa bạn số phiếu, xong bếp làm lúc nào thì gọi số. **202 Accepted** chính là số phiếu đó: "tôi đã nhận việc, đang xếp hàng làm, chưa xong đâu".
+
+### Luồng đúng từng bước
+1. Server kiểm tra nhanh định dạng file và dung lượng trong khoảng 2 giây, thấy hợp lệ thì ghi một bản ghi job với trạng thái QUEUED (đang chờ trong hàng đợi) và đẩy việc vào hàng đợi.
+2. Server trả **202 Accepted** kèm {{Location: /imports/imp-2026-001}} trỏ tới trang trạng thái của riêng job này.
+3. Worker chạy nền đọc 2 triệu dòng, nhập vào database trong khoảng 8 phút, cập nhật trạng thái RUNNING rồi SUCCEEDED, hoặc FAILED kèm lý do nếu gặp dòng lỗi không cứu được.
+4. Client gọi {{GET /imports/imp-2026-001}} cách vài giây một lần (nên giãn dần: 2 giây, 5 giây, 10 giây) để đọc trạng thái. Đây là GET đọc trạng thái nên gọi lặp lại bao nhiêu lần cũng không tạo thêm job mới.
+
+Một điểm dễ nhầm: khi job chạy thất bại, response của GET vẫn là **200 OK** vì chính việc đọc trạng thái đã thành công, còn kết quả thất bại nằm trong body (status FAILED, kèm link tải file báo lỗi từng dòng). Đừng biến mỗi lần poll thất bại thành 500, nếu không client không phân biệt được "trang trạng thái hỏng" với "việc nhập hỏng".
+
+### Vì sao các phương án còn lại sai
+- **Giữ kết nối 8 phút rồi trả 201**: gateway timeout 30 giây sẽ cắt kết nối trước, client thấy 504 dù worker vẫn chạy tiếp thành một việc mồ côi không ai theo dõi. Ngoài ra giữ một kết nối và một luồng xử lý mở suốt 8 phút cho từng đối tác tải file sẽ đốt tài nguyên gateway và server một cách vô ích.
+- **Tăng timeout gateway lên 600 giây**: gỡ được triệu chứng ở một chỗ nhưng giữ nguyên bệnh: client, proxy trung gian, load balancer khác vẫn có thể cắt kết nối sớm hơn. Server vẫn phải treo một luồng xử lý cho một việc dài, và client không có cách nào biết tiến trình đang tới đâu.
+- **Trả 200 DONE ngay khi chưa làm**: nói dối trạng thái. 200 báo việc đã hoàn tất thành công, client sẽ đi đọc sản phẩm ngay trong khi database chưa có dòng nào. Khi worker thất bại thật, client cũng không còn kênh nào để biết.
+
+### 202 không phải lời cam kết thành công
+**202** chỉ hứa "đã nhận vào hàng đợi xử lý", không hứa kết quả cuối cùng. Job vẫn có thể FAILED vì file chứa dòng sai dữ liệu mà khâu kiểm tra nhanh lúc nhận chưa đọc tới. Vì vậy hợp đồng API cần nói rõ các trạng thái, client poll tới khi gặp trạng thái cuối (SUCCEEDED hoặc FAILED), và server cân nhắc thêm webhook (server gọi lại client khi xong) cho đối tác lớn để khỏi poll tốn request.
+
+> Senior tip: với tác vụ dài, hãy ghi trạng thái job xuống database thay vì chỉ để trong bộ nhớ của một pod, để khi pod đó khởi động lại thì job và lịch sử xử lý vẫn còn tra được. Đồng thời đặt hạn cho hàng đợi (job chờ quá lâu thì đánh dấu FAILED kèm lý do) để client không poll một việc đã chết từ đời nào.`
+},
+{
+  id: 'qz-api-098',
+  topic: 'api', level: 'mid',
+  multi: true,
+  q: 'Phát biểu nào đúng về tính idempotent (gọi lặp lại vẫn ra một hiệu ứng như gọi một lần) của DELETE so với các method khác? (Chọn 2)',
+  options: [
+    'DELETE là idempotent về hiệu ứng dự định: gọi lặp lại vẫn để resource ở trạng thái "không tồn tại", dù lần hai có thể trả 404 thay vì 204',
+    'DELETE là safe method giống hệt GET, vì cả hai đều không được thay đổi trạng thái của hệ thống',
+    'Muốn DELETE idempotent, server bắt buộc phải trả 204 giống hệt ở mọi lần gọi kể cả lần hai, không được trả 404',
+    'Client bị timeout khi DELETE mà chưa rõ server đã xoá hay chưa, retry DELETE là an toàn về trạng thái đích rồi kiểm tra lại bằng GET',
+    'Lần hai trả 404 chứng tỏ DELETE không idempotent, vì response khác hẳn lần một thì hiệu ứng cũng khác'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: DELETE idempotent theo hiệu ứng đích "không còn tồn tại", kể cả khi mã trạng thái lần hai khác lần một; và retry DELETE sau timeout là an toàn.**
+
+### Tóm tắt
+**Idempotent** hãy hiểu như bấm nút gọi thang máy: bấm một lần thang đến, bấm thêm ba lần nữa thang vẫn chỉ đến một lần đó, không có chuyện thang đến bốn lần. Với DELETE, "một hiệu ứng" là resource biến mất khỏi hệ thống. Gọi xoá lần một: nó biến mất. Gọi xoá lần hai, ba: nó vẫn không tồn tại. Đích cuối giống nhau nên idempotent, bất kể server có trả lời khác chữ một chút.
+
+### Vì sao hai phát biểu đúng
+- **Hiệu ứng đích giống nhau dù mã khác nhau**: lần một xoá trúng resource đang tồn tại nên server thường trả **204 No Content** (xoá xong, không có gì trả lại). Lần hai resource đã không còn, nhiều API trả **404 Not Found** vì không tìm thấy gì để xoá nữa. Response khác nhau nhưng trạng thái cuối của hệ thống giống hệt nhau: không còn resource đó. Định nghĩa idempotent xét **hiệu ứng lên trạng thái dữ liệu**, không xét việc hai response phải giống hệt từng byte. Kể cả bản ghi nhật ký kiểm toán có thêm dòng mới mỗi lần gọi (thời điểm gọi lần hai muộn hơn) cũng không làm mất tính idempotent về nghiệp vụ.
+- **Retry sau timeout là an toàn**: mạng ngắt đúng lúc server vừa xoá xong nhưng response chưa về tới client, client không biết đã xoá hay chưa. Gửi lại DELETE lần hai vẫn dẫn tới cùng một đích "không tồn tại", nên an toàn về mặt trạng thái. Sau đó client GET lại để xác nhận (nhận 404 là an tâm).
+
+Ví dụ đời thực: người dùng xoá mục yêu thích trên điện thoại (thiết bị A), đồng thời một thiết bị khác cũng xoá mục đó. Lần xoá thứ hai nhận 404. Đó là ứng xử bình thường, không phải lỗi hệ thống, và giao diện nên âm thầm coi mục đã mất là đã đạt mục đích xoá.
+
+### Vì sao ba phát biểu còn lại sai
+- **DELETE safe giống GET**: sai. **Safe** (an toàn không gây thay đổi) là tính chất chỉ đọc như GET, HEAD. DELETE làm thay đổi trạng thái thật (xoá dữ liệu) nên không safe. Idempotent và safe là hai khái niệm khác nhau: DELETE idempotent nhưng không safe, GET vừa safe vừa idempotent.
+- **Bắt buộc trả 204 giống hệt mọi lần**: sai, RFC không yêu cầu response giống hệt. Trả 404 ở lần hai là thực tiễn phổ biến và được chấp nhận, miễn là hiệu ứng đích không đổi.
+- **404 lần hai chứng tỏ không idempotent**: sai vì nhầm response với hiệu ứng. Muốn phán xét idempotent phải hỏi "gọi lặp lại có làm thay đổi thêm trạng thái nghiệp vụ không", không phải "mã HTTP và body có giống hệt không".
+
+### Đối chiếu nhanh với PUT, PATCH, POST
+- **PUT** (thay toàn bộ bằng nội dung gửi lên): gửi cùng một body nhiều lần, resource vẫn ở đúng trạng thái đó nên idempotent.
+- **PATCH**: tuỳ định dạng. Gửi một phần kiểu đặt giá trị cụ thể ("đặt tên thành Nam") lặp lại vẫn ra một kết quả, nhưng thao tác kiểu "tăng số lượng thêm 5" lặp lại sẽ tăng hoài nên không idempotent.
+- **POST tạo đơn hàng**: mỗi lần gọi là một đơn mới, gửi hai lần có hai đơn nên mặc định không idempotent.
+
+> Senior tip: khi viết test cho DELETE, hãy test cả kịch bản gọi hai lần liên tiếp và ghi rõ trong hợp đồng API lần hai trả 404 hay 204, để đội frontend không phải đoán mò và không báo lỗi giả mỗi khi người dùng xoá trùng trên hai thiết bị.`
+},
+{
+  id: 'qz-api-099',
+  topic: 'api', level: 'senior',
+  q: `Hai biên tập viên cùng sửa một bài viết qua API. Cả hai đều đọc bài lúc 10:00:00 GMT và nhận header {{Last-Modified: 10:00:00 GMT}}. Người A sửa lúc 10:00:00.800 và server cập nhật bài, nhưng do định dạng ngày HTTP chỉ hiển thị tới giây nên {{Last-Modified}} vẫn là 10:00:00. Người B gửi PATCH lúc 10:00:00.900 kèm điều kiện {{If-Unmodified-Since: 10:00:00 GMT}} ("chỉ cho sửa nếu bài chưa bị đổi sau mốc này"). Điều gì thực tế xảy ra và vì sao?`,
+  options: [
+    'Server chắc chắn trả 412 Precondition Failed vì bài viết đã thay đổi sau lần đọc của người B, bất kể hai người sửa gần nhau thế nào',
+    'Không chắc chắn: Last-Modified và If-Unmodified-Since chỉ chính xác tới giây, nên lần sửa của A trông như chưa đổi so với mốc của B và server cho B ghi đè lên thay đổi của A',
+    'Nguyên nhân gốc chắc chắn là lệch múi giờ GMT với giờ Việt Nam 7 tiếng khiến hai mốc thời gian bị so sánh sai lệch hoàn toàn',
+    'Người B quên gửi header điều kiện nên server mặc định bỏ qua kiểm tra và cho ghi trực tiếp'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: điều kiện theo thời gian tới giây có thể bị "qua mặt" khi hai lần sửa nằm trong cùng một giây, dẫn tới ghi đè mất dữ liệu của người khác.**
+
+### Tóm tắt
+**Last-Modified** (được sửa lần cuối lúc...) trong HTTP là một mốc thời gian kiểu đồng hồ treo tường chỉ nhảy theo giây: 10:00:00 rồi 10:00:01. Hai sự kiện sửa bài ở mốc .200 và .800 trong cùng giây 10:00:00 đều hiện thành một con số 10:00:00 giống hệt nhau.
+
+### Dòng thời gian từng bước
+1. 10:00:00.200: A và B cùng đọc bài, đều nhận mốc sửa cuối là 10:00:00 (vì lần sửa trước đó nằm trong giây này).
+2. 10:00:00.800: A gửi PATCH kèm {{If-Unmodified-Since: 10:00:00}}, mốc khớp nên được sửa. Bài được cập nhật, nhưng mốc hiển thị vẫn là 10:00:00 vì còn trong cùng giây.
+3. 10:00:00.900: B gửi PATCH kèm cùng điều kiện {{If-Unmodified-Since: 10:00:00}}. Server so sánh mốc điều kiện với mốc hiện tại: 10:00:00 bằng 10:00:00 nên tưởng bài chưa đổi, cho B ghi tiếp. Kết quả: thay đổi của A bị B ghi đè mất mát (lost update), dù cả hai đều "làm đúng thủ tục".
+
+Đây là lỗi kinh điển của điều kiện theo thời gian: công cụ đo chỉ có độ phân giải một giây, mà thao tác của con người và máy tính hoàn toàn có thể chen nhau trong một giây.
+
+### Vì sao các phương án còn lại sai
+- **Chắc chắn trả 412**: chỉ đúng khi lần sửa chen ngang cách lần đọc ít nhất một giây trọn vẹn (ví dụ A sửa lúc 10:00:01 trở đi, mốc hiện tại nhảy lên 10:00:01, điều kiện của B sai và server trả **412 Precondition Failed**). Trong cùng một giây như tình huống này, server không phân biệt được nên không thể chắc chắn chặn.
+- **Chắc chắn do lệch múi giờ GMT**: các mốc trong đề đều đã ghi rõ GMT, tức là giờ chuẩn quốc tế dựa trên giờ Greenwich, và server trừ một mốc đúng chuẩn thì so sánh mốc tuyệt đối vẫn đúng bất kể người đọc ở Việt Nam hay Anh. Lệch múi giờ chỉ thành lỗi nếu lập trình viên tự parse chuỗi ngày như giờ địa phương, nhưng đó không phải cơ chế gây lỗi ở đây: cùng một giây bị cắt ngắn mới là thủ phạm.
+- **B quên gửi header**: ngược với đề bài, B gửi đầy đủ {{If-Unmodified-Since}}. Bài học ở đây là gửi đúng thủ tục theo thời gian vẫn chưa đủ an toàn.
+
+### Cách sửa đúng
+Với thao tác ghi cần chống ghi đè, dùng **ETag mạnh** đi kèm {{If-Match}} thay vì mốc thời gian. ETag ở đây nên sinh từ một cột phiên bản (version) tăng dần mỗi lần sửa trong database: A sửa xong version nhảy từ 7 lên 8 ngay lập tức dù hai lần sửa cách nhau mili giây. B gửi {{If-Match: "8"}} trong khi mình chỉ biết "7" thì sai điều kiện và nhận 412 rõ ràng, không phụ thuộc độ phân giải đồng hồ. Mốc thời gian chỉ nên dùng để tiết kiệm băng thông khi đọc (If-Modified-Since), không nên làm chốt chặn cho việc ghi.
+
+> Senior tip: nếu hệ thống cũ đang dùng If-Unmodified-Since cho ghi, hãy chuyển dần sang ETag mạnh lấy từ cột version của JPA ({{@Version}}). Đừng cố vá bằng cách hạ độ phân giải phụ: vấn đề không phải "đồng hồ quay nhanh lên" mà là thời gian về bản chất có thể trùng và có thể bị lệch giữa các máy chủ.`
+},
+{
+  id: 'qz-api-100',
+  topic: 'api', level: 'lead',
+  multi: true,
+  q: 'API danh sách thông báo dùng cursor pagination (phân trang bằng dấu mốc giá trị, không dùng số trang). Phát biểu nào đúng về cursor trong thực tế vận hành? (Chọn 2)',
+  options: [
+    'Cursor thực chất mã hoá số trang và offset (ví dụ trang 7, bỏ qua 120 dòng), nên đổi limit giữa các trang sẽ làm lệch toàn bộ các trang sau',
+    'Đổi limit giữa các trang (20 rồi 50) không làm sai cursor, vì cursor neo theo giá trị khoá sắp xếp của phần tử cuối trang trước chứ không phụ thuộc kích thước trang',
+    'Server nên lấy userId nằm trong cursor do client tự gửi lên làm điều kiện lọc dữ liệu, vì cursor do client giữ thì đáng tin cậy như token đăng nhập',
+    'Client dùng lại cùng một cursor hai lần liên tiếp thì lần hai tự động nhảy sang trang kế tiếp, không bao giờ quay lại đúng trang cũ',
+    'Timestamp trong cursor phải giữ độ chính xác nguyên gốc của cột trong database; cắt xuống tới giây khi mã hoá có thể làm sót hoặc trùng các dòng ở đúng ranh giới'
+  ],
+  answer: [1, 4],
+  explain: `**Đáp án đúng: đổi limit giữa chừng không phá cursor vì cursor neo theo giá trị; và độ chính xác của timestamp trong cursor phải khớp cột gốc nếu không sẽ sót/trùng ở ranh giới.**
+
+### Tóm tắt
+**Cursor** (dấu mốc) hãy hình dung như kẹp sách đánh dấu theo **nội dung trang trước**, không đánh dấu "trang số x". Server chỉ cần ghi nhớ phần tử cuối cùng đã trao (thời điểm tạo và mã định danh của nó), trang sau là "mọi phần tử đứng sau dấu mốc đó theo thứ tự sắp xếp". Vì neo theo giá trị phần tử chứ không theo số lượng đã lấy, nhiều tính chất tự nhiên đi kèm.
+
+### Vì sao hai phát biểu đúng
+- **Đổi limit không phá cursor**: limit chỉ là "mỗi lần lấy bao nhiêu phần tử sau dấu mốc". Trang một lấy 20 phần tử, dấu mốc dừng ở phần tử thứ 20. Trang hai đổi limit thành 50 nghĩa là lấy 50 phần tử đứng sau dấu mốc đó. Tập phần tử không đổi, chỉ độ dài mỗi mẻ lưới khác nhau, giống đổi cỡ rổ khi đãi gạo vẫn đãi tiếp từ đúng chỗ cũ.
+- **Độ chính xác timestamp phải nguyên gốc**: cột thời gian trong PostgreSQL lưu tới vi giây (phần lẻ triệu của giây). Giả sử hai thông báo có lúc tạo 10:00:00.123456 và 10:00:00.654321. Nếu cursor chỉ giữ tới giây "10:00:00" rồi server truy vấn theo điều kiện thời điểm nhỏ hơn mốc đó, toàn bộ các dòng còn lại trong giây 10:00:00 sẽ bị bỏ sót hẳn. Ngược lại, nếu cắt ngắn rồi so sánh kèm mã định danh không nhất quán, các dòng ở ranh giới có thể xuất hiện ở cả hai trang (trùng). Nguyên tắc: cursor phải chứa đúng giá trị cần thiết để tái tạo ranh giới giữa hai trang một cách duy nhất, gồm cả cột sắp xếp đầy đủ độ chính xác và mã định danh làm nút phân định khi hai dòng trùng thời điểm.
+
+Ví dụ số liệu: một đợt ghi log dồn dập tạo 5.000 thông báo trong cùng một giây. Cắt timestamp xuống giây khiến dấu mốc của hàng nghìn dòng đầu tiên đều giống nhau, ranh giới trang sau bị mờ và hệ thống hoặc mất hàng loạt hoặc lặp hàng loạt.
+
+### Vì sao ba phát biểu còn lại sai
+- **Cursor mã hoá số trang/offset nên đổi limit là lệch**: đó là bản chất của phân trang theo vị trí (offset), không phải cursor. Cursor nhị phân theo giá trị nên không có khái niệm trang 7.
+- **Tin userId trong cursor như token**: cực kỳ nguy hiểm. Cursor là chuỗi client tự cầm và có thể sửa (đã mã hoá base64 thì bất kỳ ai giải mã được nội dung bên trong nếu không ký). Nếu server lấy danh tính hay điều kiện lọc quyền từ cursor, client sửa userId thành của người khác là đọc trộm được dữ liệu người khác. Danh tính luôn phải suy ra từ token đăng nhập đã được xác thực; cursor phải được coi là dữ liệu không tin được, lý tưởng nhất là có chữ ký (HMAC) để phát hiện bị sửa.
+- **Dùng lại cursor là nhảy trang**: GET theo cùng một cursor về bản chất là đọc lại cùng một cửa sổ dữ liệu đứng sau dấu mốc đó (trừ khi dữ liệu bị xoá/sửa ở giữa). Dùng lại hai lần cho cùng một kết quả, không tự động tiến trang. Tiến trang là việc client lấy dấu mốc mới từ response rồi mới gửi tiếp.
+
+> Senior tip: thiết kế cursor như một vật bất biến có phiên bản: bên trong gồm giá trị khoá sắp xếp đầy đủ độ chính xác, mã định danh phần tử cuối, và có thể cả phiên bản định dạng để sau này đổi cấu trúc mà không phá các dấu mốc cũ đang lưu trong ứng dụng di động của người dùng.`
+},
+{
+  id: 'qz-api-101',
+  topic: 'api', level: 'senior',
+  q: `Team thống nhất quy ước: cú pháp sai trả 400, còn ngữ nghĩa sai (các trường đọc riêng lẻ đều hợp lệ nhưng kết hợp lại vô lý hoặc vi phạm quy tắc nghiệp vụ) trả 422. Client gửi {{POST /trips}} với departDate là 2026-12-20, returnDate là 2026-12-18 (về trước khi đi) và passengers là 12 trong khi xe tối đa 8 người. Các chú thích từng trường (@NotNull, @Min) đều đạt. Handler hiện tại nối hai thông điệp lỗi thành một chuỗi trong detail của ProblemDetail nên frontend gắn lỗi sai ô và mất một lỗi. Cách trả lỗi nào đúng nhất trong tình huống này?`,
+  options: [
+    '400 Bad Request với detail nối chuỗi "returnDate trước departDate; passengers vượt quá 8", vì mọi lỗi kiểm tra đầu vào đều gom về 400 cho gọn',
+    '200 OK kèm body chứa danh sách lỗi để frontend tự hiển thị, không tạo chuyến nào cả nhưng vẫn coi như request thành công',
+    'Ném IllegalStateException từ service để Spring trả 500 kèm stack trace, frontend đọc stack trace để biết lỗi nào',
+    '422 với ProblemDetail có type trỏ tới lỗi kiểm chứng và extension errors gồm hai mục gắn đúng trường returnDate và passengers, kèm mã trạng thái trong body khớp mã trên đường truyền'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: 422 ProblemDetail với extension errors liệt kê từng trường sai, để frontend gắn lỗi đúng ô và không mất lỗi nào.**
+
+### Tóm tắt
+**ProblemDetail** (RFC 9457) là khuôn lỗi chuẩn gồm các trường type (loại lỗi), title (nhãn ngắn cho người đọc), status (mã HTTP), detail (mô tả lần hỏng cụ thể này), instance (định danh lần xảy ra). Ngoài năm trường chuẩn, API được thêm **extension member** (trường mở rộng), ví dụ trường {{errors}} là danh sách máy đọc được: trường nào sai, mã lỗi gì, thông điệp gì.
+
+### Vì sao tình huống này là lỗi chéo trường
+Từng trường đứng riêng đều đạt: departDate có giá trị, returnDate có giá trị, passengers không âm. Cái sai nằm ở **quan hệ giữa các trường** (ngày về trước ngày đi) và ở **quy tắc nghiệp vụ cần dữ liệu ngoài request** (sức chứa 8 so với yêu cầu 12). Kiểm tra từng trường bằng chú thích đơn lẻ không bắt được lớp này, đây là phần việc của tầng nghiệp vụ (service), và service có trách nhiệm **thu thập mọi lỗi rồi trả một lần**, không phải gặp lỗi đầu tiên là dừng.
+
+### Mẫu response đúng
+~~~json
+{
+  "type": "https://api.example.vn/problems/validation-failed",
+  "title": "Dữ liệu không hợp lệ",
+  "status": 422,
+  "detail": "2 trường chưa hợp lệ",
+  "instance": "/trips",
+  "errors": [
+    {"field": "returnDate", "code": "RETURN_BEFORE_DEPART", "message": "Ngày về phải sau ngày đi"},
+    {"field": "passengers", "code": "EXCEEDS_CAPACITY", "message": "Xe tối đa 8 người"}
+  ]
 }
+~~~
+
+Frontend chỉ cần duyệt mảng errors, lấy field để tô đỏ đúng ô nhập liệu, lấy code để chọn câu chữ dịch sẵn. Mã status trong body (422) phải trùng với mã trên đường truyền HTTP, nếu không log của gateway đếm theo mã đường truyền còn client đếm theo body sẽ lệch nhau và giám sát báo động sai.
+
+Về kỹ thuật Spring (Boot 3, Spring 6): trong {{@ControllerAdvice}} có thể tạo {{ProblemDetail.forStatus(422)}}, đặt type bằng URI riêng của team, rồi gắn extension qua {{setProperty("errors", danhSachLoi)}}. Trả trực tiếp đối tượng ProblemDetail đó thì Spring sẽ lấy mã HTTP từ trường status của chính nó, một nguồn sự thật duy nhất.
+
+### Vì sao các phương án còn lại sai
+- **400 nối chuỗi detail**: phá cả quy ước của team (đây là lỗi ngữ nghĩa nên 422) lẫn cấu trúc máy đọc được. Chuỗi văn xuôi không cho frontend biết lỗi dính vào ô nào, và khi thêm lỗi thứ ba thì câu chữ nối dài vô hạn không phân tách được.
+- **200 OK kèm danh sách lỗi**: khẳng định request thành công trong khi chuyến xe không hề được tạo. Mọi hệ thống giám sát, retry tự động và client đều hiểu 200 là đã xong, nên lỗi thật sẽ bị nuốt mất.
+- **500 kèm stack trace**: 500 là lỗi của server (code hỏng, database sập), còn ở đây server đang khoẻ và đang từ chối một request vô lý của client. Đưa stack trace ra ngoài còn lộ cấu trúc nội bộ cho bên ngoài, và mỗi request sai nghiệp vụ lại kích một báo động 500 giả.
+
+> Senior tip: khi thiết kế error cho validation nghiệp vụ, hãy ổn định ba thứ: mã type theo miền (ví dụ /problems/booking/...), code từng lỗi trong mảng errors, và thứ tự lỗi nhất quán (theo thứ tự field trong form). Frontend dựa vào đó để gắn lỗi và dịch ngôn ngữ, nên đổi code lỗi là một thay đổi phá vỡ hợp đồng không kém đổi tên trường dữ liệu.`
+},
+{
+  id: 'qz-api-102',
+  topic: 'api', level: 'mid',
+  q: `Endpoint công khai {{GET /api/v1/products}} (danh sách sản phẩm giống nhau với mọi người) trả {{Cache-Control: public, max-age=300}}: bản sao ở CDN (mạng lưới máy chủ trung chuyển bản sao gần người mua) tươi trong 5 phút. Trong giờ khuyến mãi, máy chủ gốc (origin) sập khoảng 2 phút. Nghiệp vụ chấp nhận cho khách thấy giá cũ thêm tối đa 60 giây **chỉ khi máy chủ gốc đang lỗi**, ngoài ra không được nới lỏng. Header nào đạt đúng yêu cầu?`,
+  options: [
+    'Cache-Control: public, max-age=300, must-revalidate',
+    'Cache-Control: public, max-age=360',
+    'Cache-Control: public, max-age=300, stale-if-error=60',
+    'Cache-Control: public, max-age=300, stale-while-revalidate=60'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: stale-if-error=60 — cho phép dùng bản cũ tối đa 60 giây chỉ khi đi hỏi máy chủ gốc bị lỗi.**
+
+### Tóm tắt
+Hãy hình dung siêu thị dán bảng giá (bản sao ở CDN, như các cửa hàng vệ tinh) còn kho tổng là máy chủ gốc giữ giá thật. Bảng giá ghi "đúng trong 5 phút" (max-age=300). Nếu hết 5 phút mà kho tổng đang đóng cửa sửa máy (lỗi), thì quản lý chấp nhận cửa hàng vệ tinh vẫn treo bảng cũ thêm 60 giây, không phải treo vô hạn.
+
+### Vì sao tổ hợp đúng đạt yêu cầu
+- {{public}}: cho phép cả CDN dùng chung và trình duyệt lưu bản sao.
+- {{max-age=300}}: trong 5 phút đầu, bản sao còn "tươi" (fresh), CDN trả thẳng không cần hỏi kho tổng.
+- {{stale-if-error=60}}: **stale** là bản sao đã quá hạn tươi. Chỉ thị này nói: khi bản sao đã stale mà việc hỏi lại máy chủ gốc gặp lỗi (không liên lạc được, hoặc gốc trả lỗi 5xx), CDN được phép trả bản cũ trong cửa sổ thêm 60 giây thay vì trả trang lỗi cho khách. Hết 60 giây đó mà gốc vẫn lỗi thì CDN phải trả lỗi thật, không được treo bảng cũ mãi.
+
+Ví dụ: gốc sập 2 phút trong giờ khuyến mãi. Khách vẫn xem được danh mục với giá chậm tối đa vài chục giây đầu và mua được hàng, thay vì màn hình trắng. Sau khi gốc sống lại, lần hỏi thăm kế tiếp sẽ làm tươi bản sao ngay.
+
+### Vì sao các phương án còn lại sai
+- **must-revalidate**: ngược yêu cầu. Chỉ thị này cấm dùng bản stale khi chưa hỏi lại gốc thành công; gốc sập thì CDN không được trả bản cũ mà phải báo lỗi (thường 504). Hợp với dữ liệu không được phép sai lệch như số dư tài khoản, không hợp với danh mục khuyến mãi.
+- **max-age=360**: chỉ là nới thời gian tươi từ 5 lên 6 phút trong mọi tình huống. Kể cả khi kho tổng đang khoẻ, khách vẫn thấy giá cũ tới phút thứ 6 mới đi hỏi lại. Nó không gắn việc dùng bản cũ với điều kiện "gốc đang lỗi" như yêu cầu.
+- **stale-while-revalidate=60**: cho phép CDN trả bản stale **ngay lập tức** khi vừa quá hạn, đồng thời đi hỏi lại gốc ở nền, kể cả khi gốc đang khoẻ. Khách sẽ quen thấy dữ liệu trễ một nhịp trong 60 giây đầu sau mỗi lần hết hạn, phá yêu cầu "chỉ dùng bản cũ khi gốc lỗi".
+
+> Senior tip: khi dùng stale-if-error, hãy bật thống kê "số lần trả stale do lỗi gốc" riêng ở CDN. Nếu con số này tăng vọt trong giờ bình thường, đó là dấu hiệu gốc đang chập chờn chứ không phải tính năng đang phát huy tác dụng.`
+},
+{
+  id: 'qz-api-103',
+  topic: 'api', level: 'senior',
+  q: `Endpoint công khai {{GET /api/v1/products}} trả response giống hệt cho mọi người và server đặt {{Cache-Control: max-age=60}}. Ứng dụng di động luôn gửi kèm {{Authorization: Bearer ...}} (kể cả khách chưa đăng nhập vẫn gửi token thiết bị). Vận hành thấy tỷ lệ trúng cache (cache hit) ở CDN gần như 0%, mọi request đều về máy chủ gốc dù catalog không cá nhân hoá. Nguyên nhân chuẩn HTTP nào giải thích hiện tượng này?`,
+  options: [
+    'Cache dùng chung (shared cache như CDN) không được lưu response của request có Authorization, trừ khi response ghi tường minh public, s-maxage hoặc must-revalidate; chỉ mình max-age là chưa đủ điều kiện',
+    'Trình duyệt di động không gửi kèm Authorization nên CDN không phân biệt được request nào có token, cần ép ứng dụng gửi lại đúng định dạng',
+    'max-age chỉ có hiệu lực khi đặt ở header của request do client gửi lên, đặt ở response từ server thì CDN bỏ qua',
+    'Cần thêm {{Vary: Authorization}} để CDN tách bản cache riêng theo từng token, khi đó mọi token đều trúng cache của chính mình'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: luật lưu trữ của shared cache với request có Authorization khiến max-age một mình không đủ để CDN nhận lưu response.**
+
+### Tóm tắt
+**Shared cache** (bộ nhớ đệm dùng chung) như CDN phục vụ một bản sao cho hàng nghìn người lạ, khác với bộ nhớ đệm riêng trong trình duyệt của từng người. Vì dùng chung, chuẩn HTTP (RFC 9111) đặt một chốt an toàn: nếu request có mang {{Authorization}} (thẻ chứng minh danh tính), cache dùng chung **mặc định không được lưu** response, vì rất có thể response đó chứa dữ liệu riêng của người gửi (số dư, đơn hàng của tôi) và lưu lại sẽ rò sang người sau.
+
+### Chuỗi sự việc từng bước
+1. App di động gửi {{GET /products}} kèm {{Authorization}} trong mọi request.
+2. Server trả catalog kèm {{Cache-Control: max-age=60}}.
+3. CDN đọc luật lưu trữ: request có Authorization, response chỉ có max-age, không có chữ nào cho phép lưu đối với cache dùng chung, nên CDN từ chối lưu và chuyển thẳng về gốc.
+4. Hệ quả: hit rate gần 0%, gốc chịu toàn bộ tải, đúng như vận hành đang thấy. Đây không phải lỗi CDN.
+
+Ba chữ được phép mở khoá việc lưu đối với request có Authorization là: {{public}} (response được phép cho mọi người thấy), {{s-maxage=...}} (thời gian tươi riêng cho cache dùng chung), hoặc {{must-revalidate}}. Có một trong ba thì CDN mới nhận lưu.
+
+### Vì sao các phương án còn lại sai
+- **Trình duyệt không gửi Authorization**: ngược sự thật trong đề bài, app có gửi kèm token trong mọi request. Vấn đề không nằm ở phía gửi mà ở luật phía nhận lưu.
+- **max-age phải đặt ở request**: sai vai trò. {{max-age}} trong response nói với cache "bản sao này tươi trong bấy lâu". Đặt ở request là chỉ thị khác mà client thỉnh thoảng dùng để ép hỏi lại, không liên quan tới việc CDN có được phép lưu hay không.
+- **Vary theo Authorization**: **Vary** khai báo "response thay đổi theo header này, hãy tách khoá cache theo nó". Tách theo từng token nghĩa là mỗi người một ngăn tủ riêng, không ai dùng chung được của ai, hit rate vẫn gần 0% (thậm chí tốn dung lượng hơn). Hơn nữa Vary không gỡ được luật cấm lưu phía trên.
+
+### Cách sửa có trách nhiệm
+Catalog thật sự giống nhau cho mọi người và không chứa dữ liệu cá nhân thì đặt {{Cache-Control: public, max-age=300}} (hoặc s-maxage riêng cho CDN nếu muốn trình duyệt tươi ngắn hơn). Nhưng phải xác minh trước: nếu response có giá riêng theo người, thông báo theo tài khoản, thì tuyệt đối không được gắn public, mà phải để {{private}} hoặc không cho cache dùng chung lưu. Muốn chắc ăn, tách endpoint công khai thật sự (không cần token) khỏi endpoint cá nhân cần đăng nhập, thay vì một endpoint gánh cả hai loại khách.
+
+> Senior tip: khi gặp tỷ lệ cache hit thấp bất thường, hãy đọc lại cả request lẫn response bằng một lần gọi thử (curl) thay vì chỉ nhìn cấu hình CDN. Sự kết hợp "request có Authorization + response thiếu public/s-maxage" là hai dòng header nằm ở hai phía nhưng cùng gây ra một triệu chứng, rất dễ bỏ sót nếu mỗi đội chỉ nhìn phần của mình.`
+},
+{
+  id: 'qz-api-104',
+  topic: 'api', level: 'lead',
+  q: `Service A (checkout) gọi service B (pricing) qua gRPC với khoảng 1.000 request/giây. Khi B quá tải, B trả nhanh mã UNAVAILABLE. Client của A đang cấu hình retry tự động 3 lần ngay lập tức không giãn cách. Sau vài phút, B sập hẳn. Lỗi nào trong thiết kế retry đã góp phần làm trầm trọng sự cố, và cách sửa nào đúng?`,
+  options: [
+    'Tăng số lần retry tự động lên 5 và bỏ giãn cách để nhanh chóng lấy được kết quả cho mọi request đang chờ',
+    'Giảm retry có giãn cách tăng dần kèm ngẫu nhiên (backoff + jitter), chỉ retry với lỗi tạm thời trên các RPC đọc được (idempotent), và không retry khi thời gian còn lại của deadline không đủ cho một vòng thử mới',
+    'Bỏ deadline ở phía client để mỗi lần thử có toàn quyền chờ B bao lâu cũng được, khi đó B sẽ có thêm thời gian tự hồi phục',
+    'Chuyển toàn bộ sang REST/JSON vì giao thức REST tự nó miễn nhiễm với hiện tượng khuếch đại tải do retry gây ra'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: retry tự động quá đà khuếch đại tải lên một hệ thống đang ốm — phải giới hạn retry, giãn cách ngẫu nhiên, chỉ retry lỗi tạm thời cho thao tác an toàn lặp lại, và tôn trọng deadline còn lại.**
+
+### Tóm tắt
+**Retry storm** (bão thử lại) giống cảnh cả toà nhà cùng lúc ấn nút thang máy hỏng: mỗi người ấn thêm tạo thêm tiếng bíp và việc cho hệ thống vốn đã quá tải, càng ấn càng tắc. Ở đây mỗi request gốc từ A bị thử tới 4 lần (gọi đầu cộng retry 3 lần), nên 1.000 request/giây của A biến thành tới 4.000 lần đập vào B đúng lúc B đang đuối.
+
+### Ba lớp phòng thủ cần có
+1. **Giới hạn số lần và giãn cách**: retry tối đa 1 đến 2 lần, mỗi lần chờ lâu dần theo hàm mũ (ví dụ 100ms, 200ms, 400ms) cộng thêm một đoạn ngẫu nhiên nhỏ (jitter) để hàng nghìn client không cùng thử lại đúng một giây. Khi B quá tải, phần lớn retry sẽ chạm vào lúc B đã rảnh hơn một chút thay vì dồn cục.
+2. **Chỉ retry đúng trường hợp**: chỉ retry các mã lỗi tạm thời (gRPC UNAVAILABLE, RESOURCE_EXHAUSTED) và chỉ trên các RPC có tính idempotent (gọi lặp lại cho cùng một hiệu ứng, kiểu đọc giá). RPC trừ tiền không idempotent mà retry mù có thể thu tiền hai lần khi B đã xử lý xong nhưng response bị mất trên đường về.
+3. **Tôn trọng deadline còn lại**: **deadline** là hạn chót tuyệt đối của cả cuộc gọi (ví dụ phải xong trong 2 giây kể từ đầu). Trước mỗi lần retry, client phải kiểm tra thời gian còn lại có đủ cho một vòng thử mới cộng thời gian chờ hay không; không đủ thì dừng ngay và trả lỗi cho người gọi, nhường tài nguyên cho request còn lành.
+
+Trong cấu hình retry của gRPC (service config), {{maxAttempts}} tính **tổng số lần thử kể cả lần đầu**, nên đặt 3 nghĩa là gọi đầu cộng tối đa 2 lần retry. Cần khai báo tường minh các mã được retry (retryableStatusCodes) và khoảng chờ (initialBackoff, maxBackoff), không để mặc định của thư viện tự quyết.
+
+### Vì sao các phương án còn lại sai
+- **Tăng retry lên 5, bỏ giãn cách**: nhân tải lên gấp 6 lần, chính là cơ chế gây bão. Hệ thống đang ốm sẽ bị dìm chết hẳn bởi chính các lần thử lại của khách hàng.
+- **Bỏ deadline**: deadline là cái phanh giữ cho một cuộc gọi chậm không treo vô hạn và nuốt hết luồng xử lý của A. Bỏ deadline khi B chậm chỉ làm A tắc theo, và khi B chết thì hàng nghìn luồng của A treo chờ không lối thoát.
+- **REST/JSON miễn nhiễm**: sai hoàn toàn. Khuếch đại tải do retry là hệ quả của chính sách thử lại phía client, áp dụng cho mọi giao thức. Đổi từ gRPC sang REST mà giữ nguyên retry 3 lần không giãn cách thì bão vẫn y nguyên, chỉ khác định dạng gói tin.
+
+> Senior tip: ngoài giới hạn từng client, hãy đặt ngân sách retry (retry budget): tổng số lần retry trong một cửa sổ thời gian không vượt quá một tỷ lệ nhỏ so với tổng số request thành công. Khi hệ thống đã vào vùng tỷ lệ lỗi cao, client tự động thắt chặt retry để phần lớn request mới hoặc đi thẳng một lần duy nhất hoặc bị từ chối nhanh, giữ lại tài nguyên ít ỏi cho giai đoạn hồi phục.`
+},
+{
+  id: 'qz-api-105',
+  topic: 'api', level: 'senior',
+  q: `Một request {{POST /orders}} đồng thời mắc bốn vấn đề: Content-Type là text/plain trong khi API chỉ nhận JSON, body JSON bị thiếu dấu đóng ngoặc nên vỡ cú pháp, trường quantity bằng -3, và email của tài khoản trùng với người đã đăng ký. HTTP chỉ cho phép một mã trạng thái trên đường truyền. Theo thứ tự kiểm tra từ ngoài vào trong hợp lý nhất, server nên phát hiện và trả mã nào trước?`,
+  options: [
+    '409 Conflict trước, vì xung đột với dữ liệu hiện tại là vấn đề quan trọng nhất cần báo cho client sửa ngay',
+    '422 Unprocessable Content trước, vì mọi trường trong body đều phải hợp lệ trước khi xét tới loại nội dung hay cú pháp của request',
+    'Một ProblemDetail gộp cả bốn mã trạng thái trong body để client tự chọn mã nào sẽ xử lý',
+    '415 Unsupported Media Type trước (sai loại nội dung), rồi 400 (cú pháp JSON vỡ), rồi 422 (quantity âm không hợp lý), và chỉ khi dữ liệu đã hợp lệ mới tới 409 (email trùng với trạng thái hiện tại)'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: kiểm tra từ ngoài vào trong — 415 loại nội dung, 400 cú pháp, 422 ngữ nghĩa, cuối cùng mới 409 xung đột trạng thái.**
+
+### Tóm tắt
+Hãy hình dung hàng kiểm tra ở cửa khẩu có bốn trạm nối tiếp. Trạm một xem hàng thuộc loại gì (đúng giấy tờ loại hàng không: đây là JSON hay thứ khác). Trạm hai mở gói ra xem bì có vỡ nát không (đọc được thành dữ liệu không). Trạm ba đọc nội dung bên trong và nhận xét hợp lý hay không (số lượng âm là vô lý). Trạm bốn mới đối chiếu sổ sách hiện tại (email này đã có người dùng chưa). Không qua được trạm trước thì trạm sau không có gì để làm.
+
+### Từng lớp và vì sao không thể đảo thứ tự
+- **415 Unsupported Media Type**: Content-Type là text/plain trong khi API chỉ nhận application/json. Server chưa biết phải dùng bộ giải mã nào để đọc body, nên mọi đánh giá sâu hơn đều bất khả thi. Trong Spring, khai báo {{consumes = "application/json"}} trên mapping sẽ tự sinh 415 cho trường hợp này trước khi vào code của bạn.
+- **400 Bad Request**: body đã đúng loại JSON nhưng thiếu dấu đóng ngoặc, bộ giải mã JSON ném lỗi đọc (HttpMessageNotReadableException trong Spring). Lúc này chưa tạo ra được đối tượng trường nào để kiểm tra, nên câu chuyện dừng ở cú pháp.
+- **422 Unprocessable Content**: JSON đọc ngon lành, quantity bằng -3 cũng là một số tử tế về mặt cú pháp, nhưng đặt hàng âm là vô lý về ngữ nghĩa. Đây là lớp kiểm chứng trường và quy tắc nghiệp vụ (theo quy ước của đề bài và của nhiều API, loại mã này dành cho ngữ nghĩa sai).
+- **409 Conflict**: chỉ khi dữ liệu vào đã hợp lệ về hình thức và ý nghĩa, server mới đối chiếu với trạng thái hiện tại trong database và phát hiện email đã bị chiếm. Xung đột trạng thái đứng cuối vì nó cần một request đã sạch hoàn toàn mới có ý nghĩa để so khớp.
+
+Thứ tự 422 trước 409 là quy ước thiết kế hợp lý (làm sạch đầu vào trước khi chạm database) và cần ghi rõ trong tài liệu API, chứ không phải luật của RFC cho mọi trường hợp độc lập. Nhưng hai lớp đầu là bất khả đảo: không thể đánh giá ngữ nghĩa của một body chưa đọc được, và không thể đọc một body sai loại nội dung.
+
+### Vì sao các phương án còn lại sai
+- **409 trước**: để báo email trùng, server phải đọc và hiểu được email từ một body hiện đang sai loại nội dung lẫn vỡ cú pháp. Không có dữ liệu sạch thì không có gì để đối chiếu với database.
+- **422 trước**: cũng vấp cùng lý do. Muốn nói quantity âm thì trước hết phải giải mã được quantity, mà body hiện tại chưa qua nổi khâu loại nội dung và cú pháp.
+- **Gộp bốn mã trong một ProblemDetail**: HTTP chỉ có một mã trạng thái trên đường truyền, và client, gateway, hệ thống giám sát đều phân nhánh xử lý theo mã đó. Nhét bốn mã vào body là tự tạo một giao thức riêng mà không công cụ chuẩn nào đọc được, đồng thời phá vỡ quy tắc "request chưa qua trạm một thì chưa được bàn tới sổ sách ở trạm bốn".
+
+> Senior tip: khi viết test hợp đồng cho API, hãy viết riêng một test cho mỗi lớp kiểm tra (sai Content-Type, JSON vỡ, trường âm, email trùng) để khoá chặt thứ tự này. Nếu sau này refactor đổi thứ tự vô tình, test sẽ báo ngay thay vì để frontend nhận phải mã lỗi khác với những gì tài liệu đã hứa.`
+},
 );
 
