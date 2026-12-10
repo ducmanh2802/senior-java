@@ -8749,23 +8749,20 @@ Queue có semantics ACK/nack, dead-letter, routing theo topic/exchange, phù h�
   q: 'Cache invalidation: dữ liệu sản phẩm thay đổi trong DB. Chiến lược nào đơn giản và an toàn nhất cho read-heavy?',
   options: [
     'Cache-aside: đọc từ cache, miss thì đọc DB và set cache; khi update DB thì xóa key cache.',
-    'Write-through: mọi write đi cache trước rồi DB.',
-    'Cache vĩnh viễn không expire.',
-    'Chỉ dùng DB, không cache.'
+    'Write-through: mọi write đi qua cache trước rồi mới xuống DB, tăng độ phức tạp invalidation.',
+    'Cache vĩnh viễn không expire, chấp nhận dữ liệu cũ.',
+    'Chỉ dùng DB, không cache, để DB chịu toàn bộ tải đọc.'
   ],
   answer: 0,
-  explain: `**Đáp án đúng: cache-aside: đọc từ cache, miss thì đọc DB và set cache; khi update DB thì xóa key cache.**
-
-### Tóm tắt
-Cache-aside (lazy loading) là pattern phổ biến: ứng dụng quản lý cache thủ công, xóa key khi dữ liệu thay đổi để lần đọc sau nạp lại.
+  explain: `**Đáp án đúng: Cache-aside: đọc từ cache, miss thì đọc DB và set cache; khi update DB thì xóa key cache.**
 
 ### Vì sao đúng
-Xóa key (invalidate) thay vì cập nhật cache tránh race condition giữa các write đồng thời. Đơn giản, dễ debug, phù hợp read-heavy.
+Cache-aside (lazy loading) là pattern phổ biến: ứng dụng quản lý cache thủ công, xóa key khi dữ liệu thay đổi để lần đọc sau nạp lại. Xóa key (invalidate) thay vì cập nhật cache tránh race condition giữa các write đồng thời. Đơn giản, dễ debug, phù hợp read-heavy.
 
 ### Vì sao các phương án còn lại sai
-- **Write-through**: mọi write phải qua cache, tăng latency write và phức tạp invalidation liên quan.
-- **Cache vĩnh viễn**: dữ liệu cũ mãi mãi.
-- **Không cache**: DB bị quá tải với read-heavy.
+- **Write-through: mọi write đi qua cache trước rồi mới xuống DB**: pattern này tăng latency write và phức tạp invalidation liên quan, không đơn giản như cache-aside.
+- **Cache vĩnh viễn không expire, chấp nhận dữ liệu cũ**: dữ liệu cũ mãi mãi không bao giờ được làm mới, vi phạm tính chính xác.
+- **Chỉ dùng DB, không cache, để DB chịu toàn bộ tải đọc**: DB bị quá tải với read-heavy, thiếu hiệu năng.
 
 > Senior tip: đặt TTL ngắn làm safety net phòng trường hợp quên invalidate.`
 },
@@ -8774,24 +8771,21 @@ Xóa key (invalidate) thay vì cập nhật cache tránh race condition giữa c
   topic: 'design', level: 'lead',
   q: 'Giao dịch chuyển tiền giữa 2 tài khoản ở 2 service khác nhau. Chọn saga hay 2PC?',
   options: [
-    '2PC vì đảm bảo atomic tuyệt đối.',
+    '2PC vì đảm bảo atomic tuyệt đối, chấp nhận chi phí lock và coupling.',
     'Saga với compensating transaction vì phù hợp microservices và tránh lock lâu.',
-    'Không cần transaction, eventual consistency là đủ.',
-    'Dùng distributed lock toàn cục.'
+    'Không cần transaction, eventual consistency là đủ, chấp nhận mất tiền.',
+    'Dùng distributed lock toàn cục, chấp nhận single point of failure.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: saga với compensating transaction vì phù hợp microservices và tránh lock lâu.**
-
-### Tóm tắt
-Saga chia giao dịch lớn thành các bước nhỏ, mỗi bước có hành động bù (compensating) nếu bước sau thất bại. 2PC (two-phase commit) khóa tài nguyên ở cả hai service trong quá trình commit.
+  explain: `**Đáp án đúng: Saga với compensating transaction vì phù hợp microservices và tránh lock lâu.**
 
 ### Vì sao đúng
-Trong microservices, 2PC giữ lock lâu, giảm availability và khó scale. Saga chấp nhận eventual consistency nhưng tăng resilience; compensating transaction hoàn tác khi lỗi.
+Saga chia giao dịch lớn thành các bước nhỏ, mỗi bước có hành động bù (compensating) nếu bước sau thất bại. 2PC (two-phase commit) khóa tài nguyên ở cả hai service trong quá trình commit. Trong microservices, 2PC giữ lock lâu, giảm availability và khó scale. Saga chấp nhận eventual consistency nhưng tăng resilience; compensating transaction hoàn tác khi lỗi.
 
 ### Vì sao các phương án còn lại sai
-- **2PC atomic tuyệt đối**: đúng về atomicity nhưng chi phí lock và coupling cao, không phù hợp service độc lập.
-- **Không cần transaction**: mất tiền hoặc tiền âm là không chấp nhận.
-- **Distributed lock toàn cục**: single point of failure và bottleneck.
+- **2PC vì đảm bảo atomic tuyệt đối, chấp nhận chi phí lock và coupling**: đúng về atomicity nhưng chi phí lock và coupling cao, không phù hợp service độc lập.
+- **Không cần transaction, eventual consistency là đủ, chấp nhận mất tiền**: mất tiền hoặc tiền âm là không chấp nhận được trong tài chính.
+- **Dùng distributed lock toàn cục, chấp nhận single point of failure**: single point of failure và bottleneck, giảm khả năng chịu lỗi.
 
 > Senior tip: thiết kế idempotent cho mỗi bước saga để retry an toàn.`
 },
@@ -8852,24 +8846,21 @@ Token bucket linh hoạt cho burst hợp lệ (ví dụ load trang). Leaky bucke
   topic: 'design', level: 'mid',
   q: 'Service A gọi service B đồng bộ. B chậm làm A treo thread. Giải pháp nào tốt nhất?',
   options: [
-    'Tăng thread pool của A lên rất lớn.',
-    'Dùng timeout + circuit breaker + fallback.',
-    'Retry vô hạn ngay lập tức.',
-    'Bỏ qua lỗi và trả 200.'
+    'Tăng thread pool của A lên rất lớn, chấp nhận rủi ro OOM.',
+    'Dùng timeout + circuit breaker + fallback để bảo vệ thread pool.',
+    'Retry vô hạn ngay lập tức, khuếch đại tải lên B.',
+    'Bỏ qua lỗi và trả 200, chấp nhận sai dữ liệu.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: dùng timeout + circuit breaker + fallback.**
-
-### Tóm tắt
-Timeout giới hạn thời gian chờ. Circuit breaker ngắt call khi lỗi nhiều, tránh cascading failure. Fallback trả về giá trị mặc định/degraded.
+  explain: `**Đáp án đúng: Dùng timeout + circuit breaker + fallback để bảo vệ thread pool.**
 
 ### Vì sao đúng
-Kết hợp ba cơ chế bảo vệ thread pool và hệ thống. Timeout giải phóng thread; circuit breaker tránh gọi service đã hỏng; fallback giữ UX.
+Timeout giới hạn thời gian chờ. Circuit breaker ngắt call khi lỗi nhiều, tránh cascading failure. Fallback trả về giá trị mặc định/degraded. Kết hợp ba cơ chế bảo vệ thread pool và hệ thống. Timeout giải phóng thread; circuit breaker tránh gọi service đã hỏng; fallback giữ UX.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng thread pool**: chỉ trì hoãn OOM, không giải quyết nguyên nhân.
-- **Retry vô hạn**: khuếch đại tải lên B.
-- **Bỏ qua lỗi**: trả sai dữ liệu, mất niềm tin.
+- **Tăng thread pool của A lên rất lớn, chấp nhận rủi ro OOM**: chỉ trì hoãn OOM, không giải quyết nguyên nhân.
+- **Retry vô hạn ngay lập tức, khuếch đại tải lên B**: làm tình trạng tồi tệ hơn bằng cách dồn thêm tải.
+- **Bỏ qua lỗi và trả 200, chấp nhận sai dữ liệu**: trả sai dữ liệu, mất niềm tin người dùng.
 
 > Senior tip: đặt timeout nhỏ hơn SLA người dùng; circuit breaker có half-open để thử phục hồi.`
 },
@@ -8878,24 +8869,21 @@ Kết hợp ba cơ chế bảo vệ thread pool và hệ thống. Timeout giải
   topic: 'design', level: 'lead',
   q: 'API cần trả danh sách rất lớn. Client scroll vô hạn. Thiết kế pagination nào scale tốt?',
   options: [
-    'Offset/limit với offset lớn.',
-    'Cursor-based (keyset) pagination theo id hoặc timestamp.',
-    'Load toàn bộ vào memory rồi trả.',
-    'Random page.'
+    'Offset/limit với offset lớn, buộc DB scan và discard nhiều dòng.',
+    'Cursor-based (keyset) pagination theo id hoặc timestamp, ổn định O(log n).',
+    'Load toàn bộ vào memory rồi trả, chấp nhận OOM và latency cao.',
+    'Random page, không deterministic, UX tệ.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: cursor-based (keyset) pagination theo id hoặc timestamp.**
-
-### Tóm tắt
-Cursor-based dùng điều kiện WHERE id > last_id ORDER BY id LIMIT n. Offset/limit dùng OFFSET lớn buộc DB scan nhiều dòng.
+  explain: `**Đáp án đúng: Cursor-based (keyset) pagination theo id hoặc timestamp, ổn định O(log n).**
 
 ### Vì sao đúng
-Keyset pagination ổn định O(log n) với index, không bị duplicate/missing khi dữ liệu thay đổi. Phù hợp infinite scroll.
+Cursor-based dùng điều kiện WHERE id > last_id ORDER BY id LIMIT n. Offset/limit dùng OFFSET lớn buộc DB scan nhiều dòng. Keyset pagination ổn định O(log n) với index, không bị duplicate/missing khi dữ liệu thay đổi. Phù hợp infinite scroll.
 
 ### Vì sao các phương án còn lại sai
-- **Offset lớn**: DB phải scan và discard nhiều dòng, chậm dần.
-- **Load toàn bộ**: OOM và latency cao.
-- **Random page**: không deterministic, UX tệ.
+- **Offset/limit với offset lớn, buộc DB scan và discard nhiều dòng**: DB phải scan và discard nhiều dòng, chậm dần theo độ sâu trang.
+- **Load toàn bộ vào memory rồi trả, chấp nhận OOM và latency cao**: OOM và latency cao, không scale.
+- **Random page, không deterministic, UX tệ**: không deterministic, UX tệ, không dùng được thực tế.
 
 > Senior tip: cursor phải opaque (encode base64) để client không phụ thuộc schema.`
 },
@@ -8930,24 +8918,21 @@ Partition theo user_id đảm bảo mọi event của một user được xử l
   topic: 'design', level: 'lead',
   q: 'Cache stampede: nhiều request đồng thời miss cache và cùng query DB. Cách giảm thiểu?',
   options: [
-    'Tăng TTL cache lên rất lớn.',
+    'Tăng TTL cache lên rất lớn, chỉ giảm tần suất không giải quyết stampede khi hết hạn.',
     'Dùng lock/mutex per key (single-flight) hoặc probabilistic early expiration.',
-    'Tắt cache.',
-    'Retry request ngay.'
+    'Tắt cache, để DB quá tải.',
+    'Retry request ngay, tăng tải lên DB.'
   ],
   answer: 1,
-  explain: `**Đáp án đúng: dùng lock/mutex per key (single-flight) hoặc probabilistic early expiration.**
-
-### Tóm tắt
-Cache stampede (thundering herd) xảy ra khi cache hết hạn và nhiều request cùng regenerate. Single-flight chỉ cho một request regenerate, các request khác chờ.
+  explain: `**Đáp án đúng: Dùng lock/mutex per key (single-flight) hoặc probabilistic early expiration.**
 
 ### Vì sao đúng
-Lock per key đảm bảo chỉ một query DB; probabilistic early expiration làm mới cache trước khi hết hạn, trải đều regenerate.
+Cache stampede (thundering herd) xảy ra khi cache hết hạn và nhiều request cùng regenerate. Single-flight chỉ cho một request regenerate, các request khác chờ. Lock per key đảm bảo chỉ một query DB; probabilistic early expiration làm mới cache trước khi hết hạn, trải đều regenerate.
 
 ### Vì sao các phương án còn lại sai
-- **Tăng TTL**: chỉ giảm tần suất, không giải quyết stampede khi hết hạn.
-- **Tắt cache**: DB quá tải.
-- **Retry**: tăng tải.
+- **Tăng TTL cache lên rất lớn, chỉ giảm tần suất không giải quyết stampede khi hết hạn**: chỉ giảm tần suất, không giải quyết stampede khi hết hạn.
+- **Tắt cache, để DB quá tải**: DB quá tải ngay lập tức.
+- **Retry request ngay, tăng tải lên DB**: làm tình trạng tồi tệ hơn.
 
 > Senior tip: kết hợp TTL jitter để tránh nhiều key hết hạn cùng lúc.`
 },
@@ -8959,12 +8944,12 @@ Lock per key đảm bảo chỉ một query DB; probabilistic early expiration l
     'QoS 1 đảm bảo exactly-once nên không thể trùng; không cần làm gì thêm.',
     'QoS 1 chỉ đảm bảo at-least-once: publisher sẽ gửi lại (cờ DUP) nên phía nhận có thể thấy hai bản; phải dedup theo id ổn định của bản ghi.',
     'Mất PUBACK làm broker mất luôn message, nên chỉ cần bật QoS 2 ở publisher là đủ.',
-    'Tăng keepalive lên 3600 giây để PUBACK không bị mất.'
+    'Tăng keepalive lên 3600 giây để PUBACK không bị mất, không liên quan đến QoS.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: QoS 1 là at-least-once, mất PUBACK sẽ gây gửi lại và có thể trùng — phải dedup theo id.**
 
-### Tóm tắt
+### Vì sao đúng
 MQTT (Message Queuing Telemetry Transport) là giao thức publish/subscribe nhẹ chạy trên TCP, rất phổ biến trong IoT và nhà máy. Broker là "tổng đài" trung gian nhận message từ publisher rồi chuyển cho subscriber. QoS (Quality of Service) có 3 mức: 0 at-most-once, 1 at-least-once, 2 exactly-once. QoS 1 chỉ hứa "không mất", không hứa "không trùng".
 
 ### Cơ chế: vì sao lại trùng
@@ -8976,11 +8961,11 @@ MQTT (Message Queuing Telemetry Transport) là giao thức publish/subscribe nh�
 ~~~text
 Publisher            Broker              Subscriber
    |-- PUBLISH id=42 -->|                     |
-   |                    |-- PUBLISH id=42 --->|  ban 1
+   |                    |-- PUBLISH id=42 --->|  bản 1
    |<---- PUBACK -------|                     |
-   |      (mat!)        |                     |
+   |      (mất!)        |                     |
    |-- PUBLISH id=42 -->|                     |
-   |      DUP=1         |-- PUBLISH id=42 --->|  ban 2 (TRUNG)
+   |      DUP=1         |-- PUBLISH id=42 --->|  bản 2 (TRÙNG)
    |<---- PUBACK -------|                     |
 ~~~
 
@@ -8995,9 +8980,9 @@ Một điểm hay bị hỏi: QoS hiệu lực của một luồng bằng min(Qo
 Một dây chuyền chiết rót báo sản lượng cao hơn PLC 3,7%. Truy vết thấy 1,8% bản ghi bị trùng rơi đúng các phút Wi-Fi chập chờn: gateway gửi QoS 1, PUBACK mất, gửi lại. Thêm unique index (device_id, seq) và bỏ qua bản trùng, số liệu về khớp PLC trong sai số 0,1%.
 
 ### Vì sao các phương án còn lại sai
-- **QoS 1 đảm bảo exactly-once**: sai bản chất. Exactly-once chỉ có ở QoS 2 và chỉ trong phạm vi giao thức MQTT; QoS 1 là at-least-once, tức là "có thể trùng".
-- **Chỉ cần bật QoS 2 ở publisher**: thiếu hai điều. Thứ nhất, QoS hiệu lực là min với QoS của subscription. Thứ hai, message có thể bị gửi lại bởi chính ứng dụng (retry, replay từ buffer), nên tầng nghiệp vụ vẫn phải idempotent. QoS 2 còn tốn thêm round-trip và buộc broker lưu trạng thái phiên.
-- **Tăng keepalive lên 3600 giây**: keepalive chỉ dùng để phát hiện client chết, không liên quan tới việc PUBACK có mất hay không. Tăng lên 3600 giây còn làm việc phát hiện máy offline chậm đi 1 giờ.
+- **Phương án "QoS 1 đảm bảo exactly-once nên không thể trùng"**: sai bản chất. Exactly-once chỉ có ở QoS 2 và chỉ trong phạm vi giao thức MQTT; QoS 1 là at-least-once, tức là "có thể trùng".
+- **Phương án "Mất PUBACK làm broker mất luôn message, chỉ cần bật QoS 2"**: thiếu hai điều. Thứ nhất, QoS hiệu lực là min với QoS của subscription. Thứ hai, message có thể bị gửi lại bởi chính ứng dụng (retry, replay từ buffer), nên tầng nghiệp vụ vẫn phải idempotent. QoS 2 còn tốn thêm round-trip và buộc broker lưu trạng thái phiên.
+- **Phương án "Tăng keepalive lên 3600 giây để PUBACK không bị mất"**: keepalive chỉ dùng để phát hiện client chết, không liên quan tới việc PUBACK có mất hay không. Tăng lên 3600 giây còn làm việc phát hiện máy offline chậm đi 1 giờ.
 
 > Senior tip: idempotency phải nằm ở tầng dữ liệu (unique index), không nằm ở tầng code kiểu if-not-exists — hai consumer chạy song song vẫn có thể cùng lọt qua bước kiểm tra.`
 },
@@ -9046,9 +9031,9 @@ Một trạm xử lý nước dùng QoS 1 cho lệnh "mở van xả" dạng togg
   q: 'Máy CNC ở xưởng mất kết nối Internet 40 phút. Gateway chạy trên máy tính công nghiệp cần không mất dữ liệu sản lượng và không được treo. Thiết kế nào đúng nhất?',
   options: [
     'Ghi từng bản ghi xuống bộ nhớ bền (SQLite/embedded queue) trước, gửi tuần tự khi có mạng, giới hạn dung lượng theo kiểu vòng và báo động khi gần đầy.',
-    'Giữ toàn bộ trong RAM vì 40 phút dữ liệu còn nhỏ, mất điện thì chấp nhận.',
-    'Bỏ bản ghi khi mất mạng, vì PLC vẫn giữ số đếm và có thể đọc lại sau.',
-    'Gọi API cloud liên tục, retry mỗi 10 ms cho tới khi thành công.'
+    'Giữ toàn bộ trong RAM vì 40 phút dữ liệu còn nhỏ, chấp nhận mất điện là mất dữ liệu.',
+    'Bỏ bản ghi khi mất mạng, vì PLC vẫn giữ số đếm và có thể đọc lại sau, không cần buffer.',
+    'Gọi API cloud liên tục, retry mỗi 10 ms cho tới khi thành công, đốt CPU và pin.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: ghi bền xuống buffer cục bộ trước, forward tuần tự khi có mạng, buffer có giới hạn và cảnh báo.**
@@ -9076,9 +9061,9 @@ Gateway --> Dashboard: canh bao neu buffer > 80%
 Khi mạng trở lại, gửi theo lô (batch) và theo thứ tự seq để cloud dựng lại đúng dòng thời gian; nếu gửi song song không thứ tự, biểu đồ có thể bị "nhảy lùi".
 
 ### Vì sao các phương án còn lại sai
-- **Giữ trong RAM**: mất dữ liệu khi mất điện hoặc OOM. Con số 12 triệu điểm ở trên cho thấy RAM không phải chỗ chứa an toàn.
-- **Bỏ bản ghi và đọc lại từ PLC**: bộ đếm trong PLC thường có giới hạn (16/32 bit), bị reset khi bảo trì, hoặc chỉ lưu tổng chứ không lưu được chi tiết theo thời điểm. Không thể tái tạo dữ liệu theo chu kỳ sản xuất.
-- **Retry mỗi 10 ms**: trong 40 phút sẽ có 240.000 lần gọi thất bại, đốt CPU và pin; khi mạng có lại, hàng loạt client cùng dồn sẽ làm nghẽn cloud (thundering herd). Đúng là dùng exponential backoff kèm jitter, batch và giới hạn số request đồng thời.
+- **Phương án "Giữ toàn bộ trong RAM, chấp nhận mất điện là mất dữ liệu"**: mất dữ liệu khi mất điện hoặc OOM. Con số 12 triệu điểm ở trên cho thấy RAM không phải chỗ chứa an toàn.
+- **Phương án "Bỏ bản ghi khi mất mạng, vì PLC vẫn giữ số đếm và có thể đọc lại sau, không cần buffer"**: bộ đếm trong PLC thường có giới hạn (16/32 bit), bị reset khi bảo trì, hoặc chỉ lưu tổng chứ không lưu được chi tiết theo thời điểm. Không thể tái tạo dữ liệu theo chu kỳ sản xuất.
+- **Phương án "Gọi API cloud liên tục, retry mỗi 10 ms cho tới khi thành công, đốt CPU và pin"**: trong 40 phút sẽ có 240.000 lần gọi thất bại, đốt CPU và pin; khi mạng có lại, hàng loạt client cùng dồn sẽ làm nghẽn cloud (thundering herd). Đúng là dùng exponential backoff kèm jitter, batch và giới hạn số request đồng thời.
 
 ### Ví dụ đời thực
 Một xưởng nhựa mất Internet 35 phút do nhà mạng bảo trì. Gateway bản cũ giữ queue trong RAM, tiến trình bị OOM restart và mất 35 phút dữ liệu của 9 máy ép. Bản mới ghi vào SQLite theo lô 500 bản ghi, giới hạn 2 GB (khoảng 3 ngày dữ liệu), cảnh báo ở 80%. Lần mất mạng sau, 100% bản ghi được đẩy lên trong 6 phút sau khi có mạng lại.
@@ -9138,10 +9123,10 @@ Một nhà máy chè: gateway ack PLC ngay khi nhận, ghi buffer sau 200 ms. M�
   topic: 'design', level: 'lead',
   q: 'Nhà máy có 2.000 cảm biến, mỗi cảm biến 10 giá trị/giây, cần lưu 2 năm và vẽ biểu đồ theo 1 giờ, 1 ngày, 1 tháng. Nên chọn nơi lưu nào?',
   options: [
-    'Một bảng PostgreSQL thông thường, mỗi giá trị một dòng, không đánh index.',
-    'Mỗi cảm biến một file CSV trên ổ đĩa, khi cần thì đọc và tự tính tổng hợp.',
+    'Một bảng PostgreSQL thông thường, mỗi giá trị một dòng, không đánh index, sequential scan chậm.',
+    'Mỗi cảm biến một file CSV trên ổ đĩa, khi cần thì đọc và tự tính tổng hợp, không có transaction.',
     'Time-series DB (TimescaleDB, InfluxDB…) hoặc PostgreSQL có partitioning theo thời gian + BRIN/extension, kèm retention và downsampling.',
-    'Redis làm nơi lưu chính vì Redis rất nhanh.'
+    'Redis làm nơi lưu chính vì Redis rất nhanh, nhưng RAM không đủ cho 1.200 tỉ điểm.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: dùng time-series DB, hoặc PostgreSQL được thiết kế đúng cho chuỗi thời gian.**
@@ -9164,9 +9149,9 @@ Với PostgreSQL thường, một dòng có overhead (header, index, WAL) khoả
 - **Nén và index theo thời gian**: BRIN index rất hợp với cột timestamp tăng đơn điệu.
 
 ### Vì sao các phương án còn lại sai
-- **Bảng PostgreSQL thường, không index**: truy vấn theo khoảng thời gian phải sequential scan hàng trăm triệu dòng; xoá dữ liệu cũ bằng DELETE tạo bloat và vacuum không theo kịp.
-- **Mỗi cảm biến một file CSV**: không có transaction, không truy vấn chéo nhiều cảm biến, dễ hỏng file khi ghi đồng thời, và tổng hợp 1 tháng phải đọc toàn bộ file. Không phù hợp môi trường nhiều tiến trình.
-- **Redis làm nơi lưu chính**: Redis giữ dữ liệu trong RAM (dù có persistence), 1,7 tỉ điểm/ngày vượt xa RAM khả thi về chi phí; Redis không phải nơi lưu trữ lâu dài và không có nén chuỗi thời gian như TSDB. Redis hợp làm cache cho giá trị mới nhất.
+- **Phương án "Một bảng PostgreSQL thông thường, không index, sequential scan chậm"**: truy vấn theo khoảng thời gian phải sequential scan hàng trăm triệu dòng; xoá dữ liệu cũ bằng DELETE tạo bloat và vacuum không theo kịp.
+- **Phương án "Mỗi cảm biến một file CSV, không có transaction"**: không có transaction, không truy vấn chéo nhiều cảm biến, dễ hỏng file khi ghi đồng thời, và tổng hợp 1 tháng phải đọc toàn bộ file. Không phù hợp môi trường nhiều tiến trình.
+- **Phương án "Redis làm nơi lưu chính, nhưng RAM không đủ cho 1.200 tỉ điểm"**: Redis giữ dữ liệu trong RAM (dù có persistence), 1,7 tỉ điểm/ngày vượt xa RAM khả thi về chi phí; Redis không phải nơi lưu trữ lâu dài và không có nén chuỗi thời gian như TSDB. Redis hợp làm cache cho giá trị mới nhất.
 
 ### Ví dụ đời thực
 Một nhà máy dệt lưu 800 cảm biến vào PostgreSQL thường. Sau 4 tháng, bảng 900 triệu dòng, dashboard 1 tuần mất 40 giây và autovacuum chạy liên tục. Chuyển sang TimescaleDB (hypertable theo tuần, nén chunk cũ hơn 7 ngày, continuous aggregate theo phút): cùng phần cứng, dashboard 1 tuần còn 300 ms, dung lượng giảm từ 1,8 TB xuống 210 GB.
@@ -9178,15 +9163,15 @@ Một nhà máy dệt lưu 800 cảm biến vào PostgreSQL thường. Sau 4 th�
   topic: 'design', level: 'lead',
   q: 'Vì sao time-series DB xử lý 100.000 điểm/giây tốt hơn RDBMS thông thường trên cùng phần cứng?',
   options: [
-    'Vì nó dùng GPU để tính toán các phép tổng hợp.',
+    'Vì nó dùng GPU để tính toán các phép tổng hợp, không phải CPU.',
     'Vì dữ liệu ghi nối đuôi được gom thành chunk theo khoảng thời gian, nén theo cột và tính tổng hợp sẵn, nên chỉ đọc phần cần thiết.',
-    'Vì nó bỏ hẳn transaction và không bao giờ ghi xuống đĩa.',
-    'Vì nó giữ toàn bộ dữ liệu trong RAM nên không cần ổ đĩa.'
+    'Vì nó bỏ hẳn transaction và không bao giờ ghi xuống đĩa, chấp nhận mất dữ liệu.',
+    'Vì nó giữ toàn bộ dữ liệu trong RAM nên không cần ổ đĩa, không bền vững.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: chunk theo thời gian + nén theo cột + tổng hợp sẵn.**
 
-### Tóm tắt
+### Vì sao đúng
 Dữ liệu cảm biến có hai đặc điểm vàng: (1) hầu như chỉ ghi nối đuôi (append-only theo thời gian), (2) truy vấn luôn theo khoảng thời gian và thường chỉ cần giá trị tổng hợp. TSDB được thiết kế quanh hai đặc điểm đó, còn RDBMS thông thường được thiết kế cho cập nhật ngẫu nhiên và join giao dịch.
 
 ### Ba cơ chế chính
@@ -9198,9 +9183,9 @@ Dữ liệu cảm biến có hai đặc điểm vàng: (1) hầu như chỉ ghi 
 Một hệ SCADA ghi 60.000 điểm/giây vào PostgreSQL thường: WAL sinh 400 MB/phút, checkpoint làm latency tăng vọt mỗi 5 phút, đĩa 4 TB đầy sau 6 tuần. Chuyển sang TSDB nén theo cột: WAL còn 30 MB/phút, cùng 60.000 điểm/giây nhưng CPU thấp hơn 40%, dữ liệu 6 tuần chỉ chiếm 300 GB.
 
 ### Vì sao các phương án còn lại sai
-- **Dùng GPU**: các TSDB phổ biến (InfluxDB, TimescaleDB, Prometheus) chạy trên CPU; GPU không giải quyết bài toán ghi và nén chuỗi thời gian.
-- **Bỏ transaction, không ghi đĩa**: TSDB vẫn có WAL hoặc cơ chế bền vững để không mất dữ liệu khi crash; chúng chỉ gom commit theo lô (batch commit) để giảm fsync. Nói "không bao giờ ghi đĩa" là sai và sẽ mất dữ liệu.
-- **Giữ toàn bộ trong RAM**: không hệ TSDB nghiêm túc nào làm vậy với dữ liệu 2 năm; chúng dùng cache cho chunk nóng và đĩa cho phần còn lại. Chỉ giữ trong RAM thì không thể lưu 1.200 tỉ điểm.
+- **Phương án "Vì nó dùng GPU để tính toán các phép tổng hợp, không phải CPU"**: các TSDB phổ biến (InfluxDB, TimescaleDB, Prometheus) chạy trên CPU; GPU không giải quyết bài toán ghi và nén chuỗi thời gian.
+- **Phương án "Vì nó bỏ hẳn transaction và không bao giờ ghi xuống đĩa, chấp nhận mất dữ liệu"**: TSDB vẫn có WAL hoặc cơ chế bền vững để không mất dữ liệu khi crash; chúng chỉ gom commit theo lô (batch commit) để giảm fsync. Nói "không bao giờ ghi đĩa" là sai và sẽ mất dữ liệu.
+- **Phương án "Vì nó giữ toàn bộ dữ liệu trong RAM nên không cần ổ đĩa, không bền vững"**: không hệ TSDB nghiêm túc nào làm vậy với dữ liệu 2 năm; chúng dùng cache cho chunk nóng và đĩa cho phần còn lại. Chỉ giữ trong RAM thì không thể lưu 1.200 tỉ điểm.
 
 > Senior tip: nút cổ chai của telemetry thường là số index update mỗi giây, không phải CPU. Khi thấy WAL và checkpoint tăng vọt, đó là dấu hiệu mô hình lưu trữ sai chứ không phải "cần mua máy khỏe hơn".`
 },
@@ -9209,15 +9194,15 @@ Một hệ SCADA ghi 60.000 điểm/giây vào PostgreSQL thường: WAL sinh 40
   topic: 'design', level: 'lead',
   q: 'Topic Kafka có 12 partition, key là machine_id. Một trạm hàn (40 mỏ hàn) phát dữ liệu gấp 20 lần máy khác và gây lag trên đúng một partition. Hướng xử lý nào đúng nhất?',
   options: [
-    'Tăng số partition lên 200 là xong, vì nhiều partition thì mọi key tự dàn đều.',
-    'Bỏ key (key = null) để dùng round-robin, chấp nhận mất thứ tự.',
-    'Tăng số consumer trong cùng group để chia tải partition đang lag.',
+    'Tăng số partition lên 200 là xong, vì nhiều partition thì mọi key tự dàn đều — không giải quyết hot key.',
+    'Bỏ key (key = null) để dùng round-robin, chấp nhận mất thứ tự giữa các message của cùng máy.',
+    'Tăng số consumer trong cùng group để chia tải partition đang lag — vô ích vì 1 partition chỉ 1 consumer.',
     'Dùng khóa chi tiết hơn (machine_id + line_id hoặc spindle_id) để dàn tải, hoặc tách riêng topic/consumer cho trạm đó khi vẫn cần thứ tự toàn máy.'
   ],
   answer: 3,
   explain: `**Đáp án đúng: làm khóa chi tiết hơn hoặc tách riêng luồng cho máy phát nhiều dữ liệu.**
 
-### Tóm tắt
+### Vì sao đúng
 Kafka chỉ bảo đảm thứ tự trong phạm vi một partition. Producer băm key để chọn partition: {{hash(key) % số partition}}. Vì vậy một key phát quá nhiều sẽ dồn hết vào một partition, và một partition chỉ được đọc bởi một consumer trong group — thêm consumer không giúp gì.
 
 ### Cơ chế và vì sao lag cục bộ
@@ -9239,9 +9224,9 @@ P-4..P-11            consumer-5..(ranh)
 - **Tăng số partition có kiểm soát**: chỉ hiệu quả nếu bạn tăng đồng thời số consumer và chấp nhận rằng hash(key) đổi, làm key cũ có thể sang partition mới (ảnh hưởng thứ tự tạm thời trong lúc chuyển).
 
 ### Vì sao các phương án còn lại sai
-- **Tăng lên 200 partition là xong**: tăng partition không tự làm một key dồn ít lại — vẫn là 1 key vào 1 partition, chỉ khác partition nào. Ngoài ra tăng partition làm thay đổi ánh xạ key, phá thứ tự đang có, và làm tăng số file mở/rebalance.
-- **key = null (round-robin)**: message của cùng một máy sẽ rải khắp partition, mất thứ tự, và các phép tính phụ thuộc thứ tự (đếm chu kỳ, phát hiện dừng máy) sai.
-- **Tăng consumer trong cùng group**: chỉ hữu ích khi số consumer nhỏ hơn số partition. Một partition vẫn chỉ do một consumer đọc, nên consumer thứ 13 sẽ ngồi không.
+- **Phương án "Tăng số partition lên 200 là xong, vì nhiều partition thì mọi key tự dàn đều — không giải quyết hot key"**: tăng partition không tự làm một key dồn ít lại — vẫn là 1 key vào 1 partition, chỉ khác partition nào. Ngoài ra tăng partition làm thay đổi ánh xạ key, phá thứ tự đang có, và làm tăng số file mở/rebalance.
+- **Phương án "Bỏ key (key = null) để dùng round-robin, chấp nhận mất thứ tự giữa các message của cùng máy"**: message của cùng một máy sẽ rải khắp partition, mất thứ tự, và các phép tính phụ thuộc thứ tự (đếm chu kỳ, phát hiện dừng máy) sai.
+- **Phương án "Tăng số consumer trong cùng group để chia tải partition đang lag — vô ích vì 1 partition chỉ 1 consumer"**: chỉ hữu ích khi số consumer nhỏ hơn số partition. Một partition vẫn chỉ do một consumer đọc, nên consumer thứ 13 sẽ ngồi không.
 
 ### Ví dụ đời thực
 Một nhà máy ô tô có 6 trạm hàn robot, mỗi trạm 30–50 mỏ. Topic 12 partition, lag 4 triệu message sau 2 giờ. Đổi key sang machine_id + spindle_id, lag về dưới 10.000 trong 15 phút; tầng tính OEE chuyển sang gộp theo machine_id sau khi đọc, chấp nhận trễ 5 giây.
@@ -9393,9 +9378,9 @@ Một nhà máy dược có 320 triệu dòng genealogy sau 2 năm. Truy vấn "
 Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trước cả hai vì đồng bộ.
 
 ### Vì sao các phương án còn lại sai
-- **C, A, B**: đặt macrotask trước microtask, ngược quy tắc event loop.
-- **B, C, A**: microtask không vượt qua code đồng bộ đang chạy trên luồng chính.
-- **A, B, C**: đảo ngược hoàn toàn; đồng bộ luôn chạy trước callback bất đồng bộ.
+- **Phương án "C, A, B"**: đặt macrotask trước microtask, ngược quy tắc event loop.
+- **Phương án "B, C, A"**: microtask không vượt qua code đồng bộ đang chạy trên luồng chính.
+- **Phương án "A, B, C"**: đảo ngược hoàn toàn; đồng bộ luôn chạy trước callback bất đồng bộ.
 
 > Senior tip: sự kiện click, lifecycle hook của Vue 3 cũng là macrotask. Cần chạy logic sau khi DOM render xong, hãy dùng nextTick của Vue, không nên giả sử Promise chạy ngay sau render.`
 },
@@ -9433,9 +9418,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
   explain: `**Đáp án đúng: ref cho phép gán lại toàn bộ đối tượng qua .value; reactive không thể gán lại toàn bộ đối tượng bằng toán tử gán.** ref bọc giá trị trong một đối tượng có thuộc tính .value. Để thay đổi, bạn gán state.value = du lieu moi; hệ thống reactivity theo dõi .value, nên giao diện cập nhật đúng. reactive tạo một proxy đối tượng; khi bạn làm state = du lieu moi (toán tử gán), bạn chỉ thay đổi biến cục bộ trỏ tới đối tượng mới, proxy cũ bị bỏ qua, giao diện không cập nhật. Với reactive, bạn chỉ được thay đổi các thuộc tính bên trong, ví dụ state.ten = moi.
 
 ### Vì sao các phương án còn lại sai
-- **Cả hai đều gán lại được**: reactive không theo dõi việc gán lại biến, chỉ theo dõi truy cập thuộc tính qua proxy.
-- **reactive gán lại được, ref không**: ngược lại; ref dùng .value mới gán lại được toàn bộ.
-- **Không gán lại được**: ref hoàn toàn gán lại được qua .value, đây là cách nên làm khi thay thế toàn bộ state.
+- **Phương án "Cả hai đều cho phép gán lại toàn bộ đối tượng và giao diện vẫn cập nhật bình thường"**: reactive không theo dõi việc gán lại biến, chỉ theo dõi truy cập thuộc tính qua proxy.
+- **Phương án "{{reactive}} cho phép gán lại toàn bộ đối tượng bằng toán tử gán, còn {{ref}} không thể"**: ngược lại; ref dùng .value mới gán lại được toàn bộ.
+- **Phương án "Không có khả năng gán lại toàn bộ đối tượng; phải thay đổi từng trường riêng lẻ"**: ref hoàn toàn gán lại được qua .value, đây là cách nên làm khi thay thế toàn bộ state.
 
 > Senior tip: khi cần gán lại toàn bộ đối tượng (ví dụ sau khi fetch API trả về object mới), hãy dùng ref. Dùng reactive khi chỉ cập nhật từng trường và tránh gán lại biến reactive.`
 },
@@ -9453,10 +9438,10 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
   explain: `**Đáp án đúng: Dùng computed, vì nó tính giá trị dựa vào các phụ thuộc, cache kết quả và chỉ tính lại khi phụ thuộc thay đổi, phù hợp với hiển thị tổng.** computed nhận một hàm get, trả về một giá trị reactive đã được cache. Vue tự động theo dõi các ref/reactive được đọc bên trong hàm get. Khi danh sách đơn hàng thay đổi, computed tính lại tổng tự động; nếu danh sách không thay đổi, Vue trả về giá trị đã cache, không tính lại. Điều này giống getter trong Java nhưng có cache dựa trên phụ thuộc.
 
 ### Vì sao các phương án còn lại sai
-- **computed chỉ dùng cho nguyên thủy**: computed hoạt động với mọi kiểu giá trị, bao gồm mảng và đối tượng.
-- **phải gọi chạy lại bằng tay**: computed là khai báo, Vue tự chạy lại khi phụ thuộc thay đổi, không cần gọi bằng tay.
-- **computed không truy cập ref khác**: computed có thể đọc mọi ref/reactive trong thành phần, Vue sẽ theo dõi chúng làm phụ thuộc.
-- **watch là lựa chọn duy nhất**: watch dùng cho tác vụ phụ như gọi API, lưu localStorage, không phải để tính giá trị hiển thị.
+- **Phương án "Dùng watch, vì computed chỉ dùng cho giá trị nguyên thủy, không dùng cho mảng"**: computed hoạt động với mọi kiểu giá trị, bao gồm mảng và đối tượng.
+- **Phương án "Dùng computed thì phải gọi hàm chạy lại bằng tay mỗi khi danh sách thay đổi"**: computed là khai báo, Vue tự chạy lại khi phụ thuộc thay đổi, không cần gọi bằng tay.
+- **Phương án "Dùng watch, vì computed không thể truy cập các ref khác trong thành phần"**: computed có thể đọc mọi ref/reactive trong thành phần, Vue sẽ theo dõi chúng làm phụ thuộc.
+- **Phương án "watch là lựa chọn duy nhất"**: watch dùng cho tác vụ phụ như gọi API, lưu localStorage, không phải để tính giá trị hiển thị.
 
 > Senior tip: dùng computed để tính giá trị hiển thị, dùng watch khi cần thực hiện tác vụ phụ (gọi API, gửi sự kiện analytics) sau khi giá trị thay đổi.`
 },
@@ -9474,9 +9459,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
   explain: `**Đáp án đúng: Mỗi lần người dùng gõ, sự kiện input được kích hoạt, Vue cập nhật ref ngay lập tức, và giá trị mới hiển thị lại trên ô input nếu có ràng buộc hai chiều.** v-model là cú pháp ngắn gọn của ràng buộc hai chiều: nó gắn giá trị của ref vào thuộc tính value của input và lắng nghe sự kiện input. Khi người dùng gõ, sự kiện input xảy ra, Vue gán giá trị mới vào ref. Ref thay đổi gây ra render lại, và nếu input vẫn gắn value bằng ref, giá trị trên ô input được đồng bộ. Điều này tương tự gắn dữ liệu vào form trong Spring MVC nhưng tự động hai chiều.
 
 ### Vì sao các phương án còn lại sai
-- **chỉ thay đổi khi nhấn Submit**: v-model cập nhật ref mỗi khi sự kiện input xảy ra (mỗi phím gõ), không chờ Submit.
-- **chỉ gửi từ ref sang input**: v-model là hai chiều, cả đọc giá trị từ input vào ref và gán giá trị từ ref lên input.
-- **mất dữ liệu khi render**: Vue cập nhật hiệu quả, không xóa nội dung input đang gõ trừ khi code tự làm vậy.
+- **Phương án "Giá trị của ref chỉ thay đổi khi nhấn nút Submit, không thay đổi khi gõ"**: v-model cập nhật ref mỗi khi sự kiện input xảy ra (mỗi phím gõ), không chờ Submit.
+- **Phương án "v-model chỉ gửi dữ liệu từ ref sang input, không đọc giá trị người dùng gõ vào"**: v-model là hai chiều, cả đọc giá trị từ input vào ref và gán giá trị từ ref lên input.
+- **Phương án "v-model làm mất toàn bộ dữ liệu đã nhập khi render lại thành phần"**: Vue cập nhật hiệu quả, không xóa nội dung input đang gõ trừ khi code tự làm vậy.
 
 > Senior tip: v-model dùng cho form inputs. Dùng v-model.trim hoặc v-model.number nếu muốn loại bỏ khoảng trắng hoặc chuyển sang số, tương tự annotation @RequestParam trong Spring nhưng xử lý ở client.`
 },
@@ -9580,9 +9565,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
   explain: `**Đáp án đúng: hàm dùng arrow function nên this lấy từ ngữ cảnh bên ngoài, không trỏ tới instance thành phần; hãy dùng hàm thông thường.** Trong JavaScript, this của hàm thông thường được xác định khi gọi, và trong Options API Vue gán this trỏ tới instance của thành phần. Nhưng arrow function không có this riêng; nó kế thừa this từ nơi hàm được định nghĩa (lexical this). Nếu định nghĩa arrow function ở cấp module hoặc ngoài instance, this sẽ không phải instance thành phần (thường là undefined ở strict mode), gây lỗi khi truy cập this.luuDonHang hay this.donHang. Cách sửa: khai báo methods bằng hàm thông thường, ví dụ methods: { luuDonHang() { ... } }, hoặc gán const vm = this trước khi vào callback. Điều này khác Java, nơi this luôn trỏ tới đối tượng hiện tại trong lớp.
 
 ### Vì sao các phương án còn lại sai
-- **chuyển sang arrow function**: arrow function lại làm this không phải instance, nên không sửa được lỗi.
-- **Vue không hỗ trợ methods**: Options API hoàn toàn hỗ trợ methods, đây là cách viết chuẩn.
-- **thêm vào data**: this undefined không phải do thiếu khai báo data, mà do cách hàm được định nghĩa.
+- **Phương án "Vì hàm là hàm thường, this luôn trùng với window; hãy chuyển sang arrow function để this trỏ tới thành phần"**: arrow function lại làm this không phải instance, nên không sửa được lỗi.
+- **Phương án "Lỗi do Vue không hỗ trợ methods trong Options API, phải dùng Composition API"**: Options API hoàn toàn hỗ trợ methods, đây là cách viết chuẩn.
+- **Phương án "Lỗi do this.luuDonHang không được khai báo trong data, cần thêm vào data trước khi gọi"**: this undefined không phải do thiếu khai báo data, mà do cách hàm được định nghĩa.
 
 > Senior tip: tránh dùng arrow function cho methods, watcher hay lifecycle hook trong Options API khi cần truy cập this của thành phần; dùng hàm thông thường.`
 },
@@ -9620,9 +9605,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
   explain: `**Đáp án đúng: {{==}} so sánh với ép kiểu, còn {{===}} so sánh đồng giá trị và đồng kiểu, không ép kiểu.** Toán tử {{==}} (loose equality) sẽ chuyển đổi kiểu dữ liệu trước khi so sánh, ví dụ 5 == "5" trả về true vì chuỗi "5" được ép thành số 5. Toán tử {{===}} (strict equality) không ép kiểu: cả giá trị và kiểu phải giống nhau, nên 5 === "5" trả về false. Đối với dev Java, điều này dễ gây nhầm lẫn vì Java yêu cầu kiểu khớp khi so sánh (trừ boxing), còn JavaScript cho phép {{==}} ép kiểu ngầm dẫn đến kết quả bất ngờ (ví dụ: "" == 0 là true).
 
 ### Vì sao các phương án còn lại sai
-- **{{==}} so sánh giá trị và kiểu, {{===}} so sánh chỉ giá trị**: hoàn toàn ngược lại; {{===}} mới cùng giá trị và cùng kiểu.
-- **hoạt động giống nhau**: khác nhau rõ rệt, đặc biệt khi so sánh các kiểu khác nhau như số và chuỗi.
-- **{{===}} chỉ dùng cho số**: {{===}} dùng cho mọi kiểu dữ liệu, không giới hạn số.
+- **Phương án "{{==}} và {{===}} hoạt động hoàn toàn giống nhau trong JavaScript hiện đại"**: khác nhau rõ rệt, đặc biệt khi so sánh các kiểu khác nhau như số và chuỗi.
+- **Phương án "{{===}} chỉ dùng cho số, {{==}} dùng cho chuỗi và đối tượng"**: {{===}} dùng cho mọi kiểu dữ liệu, không giới hạn số.
+- **Phương án "{{==}} so sánh giá trị và kiểu, {{===}} so sánh chỉ giá trị, ép kiểu trước khi so sánh"**: hoàn toàn ngược lại; {{===}} mới cùng giá trị và cùng kiểu.
 
 > Senior tip: luôn dùng {{===}} (và {{!==}}) trong code production để tránh kết quả bất ngờ từ ép kiểu, chỉ dùng {{==}} khi cố ý cần so sánh theo quy tắc ép kiểu của JavaScript.`
 },
@@ -9644,9 +9629,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
 - \${}: MyBatis thực hiện string substitution trực tiếp vào SQL trước khi gửi DB. Nếu đầu vào là chuỗi do user kiểm soát, attacker có thể chèn SQL.
 
 ### Vì sao các phương án còn lại sai
-- **Cả hai an toàn như nhau**: sai, \${} không an toàn.
-- **\${} an toàn hơn**: ngược lại.
-- **#{ chỉ dùng cho số**: #{ dùng cho mọi kiểu.
+- **Phương án "Cả hai an toàn như nhau, chỉ khác cách viết"**: sai, \${} không an toàn.
+- **Phương án "\${} an toàn hơn vì SQL được tạo trước rồi bind"**: ngược lại.
+- **Phương án "#{ chỉ dùng cho số, \${} dùng cho chuỗi"**: #{ dùng cho mọi kiểu.
 
 > Senior tip: luôn dùng #{ cho giá trị. \${} chỉ dùng cho tên bảng/cột/order by khi đã whitelist.`
 },
@@ -9690,9 +9675,9 @@ Vì microtask ưu tiên cao hơn macrotask, B chạy trước A. C chạy trư�
 resultMap định nghĩa cách map cột DB sang property Java, hỗ trợ nested object, collection, discriminator.
 
 ### Vì sao các phương án còn lại sai
-- Tạo bảng: DDL, không phải resultMap.
-- Cache: dùng <cache> hoặc second-level cache.
-- Validate input: không phải vai trò của resultMap.
+- **Phương án "Tạo bảng tự động"**: DDL, không phải resultMap.
+- **Phương án "Cache kết quả query"**: dùng <cache> hoặc second-level cache.
+- **Phương án "Validate input parameter"**: không phải vai trò của resultMap.
 
 > Senior tip: dùng resultMap khi tên cột và property khác nhau hoặc có quan hệ lồng.`
 },
@@ -9713,7 +9698,9 @@ resultMap định nghĩa cách map cột DB sang property Java, hỗ trợ neste
 Ví dụ lấy 100 order rồi mỗi order query customer → 101 query. Giải pháp: join fetch, batch loading, hoặc resultMap với nested select có fetchType.
 
 ### Vì sao các phương án còn lại sai
-- Lỗi syntax, pool, index không phải N+1.
+- **Phương án "Lỗi syntax SQL"**: không phải N+1.
+- **Phương án "Quá nhiều connection pool"**: không phải N+1.
+- **Phương án "Index bị thiếu"**: không phải N+1.
 
 > Senior tip: bật log SQL để đếm query; dùng @EntityGraph hoặc fetch join.`
 },
@@ -9803,9 +9790,9 @@ REUSE giữ lại PreparedStatement đã chuẩn bị để dùng lại trong c�
 Spring Boot auto-config MyBatis quét interface có @Mapper và tạo proxy bean.
 
 ### Vì sao các phương án còn lại sai
-- Phải dùng SqlSession: không cần nếu dùng mapper interface.
-- Chỉ XML: annotation cũng được.
-- Chỉ Spring Boot 2: Spring Boot 3 cũng hỗ trợ.
+- **Phương án "Không, phải dùng SqlSession thủ công"**: không cần nếu dùng mapper interface.
+- **Phương án "Chỉ khi dùng XML"**: annotation cũng được.
+- **Phương án "Chỉ trong Spring Boot 2"**: Spring Boot 3 cũng hỗ trợ.
 
 > Senior tip: dùng @MapperScan để quét package.`
 },
@@ -9814,10 +9801,10 @@ Spring Boot auto-config MyBatis quét interface có @Mapper và tạo proxy bean
   topic: 'frontend', level: 'lead',
   q: 'Một dự án giao diện người dùng (frontend, phần giao diện chạy trên trình duyệt) dùng TypeScript (ngôn ngữ thêm kiểu dữ liệu cho JavaScript, sau đó biên dịch ra JavaScript thuần). Dev Java nhận dữ liệu từ API (giao diện lập trình ứng dụng, backend cung cấp dữ liệu qua HTTP) mà chưa biết cấu trúc trước. Sự khác biệt giữa kiểu {{any}} và {{unknown}} là gì?',
   options: [
-    '{{any}} và {{unknown}} giống nhau: cả hai cho phép gán bất kỳ giá trị và gọi method bất kỳ mà TypeScript không báo lỗi',
-    '{{any}} cho phép gán bất kỳ giá trị và gọi method bất kỳ mà không kiểm tra kiểu, còn {{unknown}} cho phép gán bất kỳ giá trị nhưng phải kiểm tra kiểu (ví dụ dùng {{typeof}}) trước khi gọi method hoặc gán sang kiểu khác',
-    '{{unknown}} bắt buộc phải có giá trị ngay khi khai báo, còn {{any}} có thể để trống',
-    '{{any}} chỉ dùng cho tham số của hàm, {{unknown}} chỉ dùng cho kiểu trả về của hàm'
+    '{{any}} và {{unknown}} giống nhau: cả hai cho phép gán bất kỳ giá trị và gọi method bất kỳ mà TypeScript không báo lỗi — sai vì unknown vẫn kiểm tra.',
+    '{{any}} cho phép gán bất kỳ giá trị và gọi method bất kỳ mà không kiểm tra kiểu, còn {{unknown}} cho phép gán bất kỳ giá trị nhưng phải kiểm tra kiểu (ví dụ dùng {{typeof}}) trước khi gọi method hoặc gán sang kiểu khác.',
+    '{{unknown}} bắt buộc phải có giá trị ngay khi khai báo, còn {{any}} có thể để trống — sai vì unknown không bắt buộc gán ngay khi khai báo.',
+    '{{any}} chỉ dùng cho tham số của hàm, {{unknown}} chỉ dùng cho kiểu trả về của hàm — sai vì cả hai dùng được ở mọi nơi khai báo kiểu.'
   ],
   answer: 1,
   explain: `**Đáp án đúng: {{any}} tắt bỏ kiểm tra kiểu của TypeScript, còn {{unknown}} cho phép gán mọi giá trị nhưng yêu cầu kiểm tra kiểu trước khi sử dụng.**
@@ -9841,9 +9828,9 @@ if (typeof duLieu === 'object' && duLieu !== null && 'ten' in duLieu) {
 Với {{any}} thì dòng duLieu.ten được chấp nhận ngay, dù dữ liệu thực tế có thể là số và gây crash sau đó.
 
 ### Vì sao các phương án còn lại sai
-- **Giống nhau, không báo lỗi**: sai. {{unknown}} vẫn báo lỗi nếu bạn gọi method chưa kiểm tra kiểu.
-- **unknown bắt buộc gán ngay**: sai, quy tắc khởi tạo của {{unknown}} giống các kiểu khác, không bắt buộc gán ngay khai báo.
-- **any chỉ tham số, unknown chỉ trả về**: sai, cả hai dùng được ở mọi nơi khai báo kiểu (biến, tham số hàm, kiểu trả về, thuộc tính).
+- **Phương án "{{any}} và {{unknown}} giống nhau: cả hai cho phép gán bất kỳ giá trị và gọi method bất kỳ mà TypeScript không báo lỗi — sai vì unknown vẫn kiểm tra"**: sai. {{unknown}} vẫn báo lỗi nếu bạn gọi method chưa kiểm tra kiểu.
+- **Phương án "{{unknown}} bắt buộc phải có giá trị ngay khi khai báo, còn {{any}} có thể để trống — sai vì unknown không bắt buộc gán ngay khi khai báo"**: sai, quy tắc khởi tạo của {{unknown}} giống các kiểu khác, không bắt buộc gán ngay khai báo.
+- **Phương án "{{any}} chỉ dùng cho tham số của hàm, {{unknown}} chỉ dùng cho kiểu trả về của hàm — sai vì cả hai dùng được ở mọi nơi khai báo kiểu"**: sai, cả hai dùng được ở mọi nơi khai báo kiểu (biến, tham số hàm, kiểu trả về, thuộc tính).
 
 > Senior tip: dữ liệu từ API và từ bên ngoài hãy dùng {{unknown}} (hoặc định nghĩa interface đúng cấu trúc) rồi kiểm tra trước khi dùng; đừng dùng {{any}} "để xong việc", lỗi sẽ lạ mờ đến production mới hiện ra.`
 },
@@ -9889,10 +9876,10 @@ type TrangThai = 'cho_xac_nhan' | 'da_giao' | 'da_huy';   // kiểu union
   topic: 'frontend', level: 'mid',
   q: 'Một thành phần Vue 3 (khối giao diện riêng lẻ, ví dụ form đặt hàng) cần gọi API Spring Boot để load danh sách sản phẩm ngay khi hiển thị lần đầu, đồng thời cần đặt con trỏ vào ô nhập liệu sau khi giao diện đã vẽ xong. Dev nên đặt code trong hàm cycle đời nào?',
   options: [
-    'Trong data, vì data chứa toàn bộ dữ liệu của thành phần',
-    'Trong template (mã HTML), để gọi API trực tiếp khi vẽ giao diện',
-    'Trong mounted, vì lúc này thành phần đã gắn vào giao diện người dùng (DOM) nên có thể truy cập phần tử HTML, gọi API và hiển thị trạng thái loading cho người dùng chờ',
-    'Trong created, vì hàm này chạy sớm nhất trước khi thành phần gắn vào giao diện người dùng'
+    'Trong data, vì data chứa toàn bộ dữ liệu của thành phần — sai vì data chỉ khai báo trạng thái, không gọi API.',
+    'Trong template (mã HTML), để gọi API trực tiếp khi vẽ giao diện — sai vì template chỉ mô tả giao diện.',
+    'Trong mounted, vì lúc này thành phần đã gắn vào giao diện người dùng (DOM) nên có thể truy cập phần tử HTML, gọi API và hiển thị trạng thái loading cho người dùng chờ.',
+    'Trong created, vì hàm này chạy sớm nhất trước khi thành phần gắn vào giao diện người dùng — sai vì DOM chưa có nên không thể focus ô nhập.'
   ],
   answer: 2,
   explain: `**Đáp án đúng: mounted, vì component đã có DOM nên có thể truy cập phần tử HTML và gọi API kèm hiển thị loading.**
@@ -9959,10 +9946,10 @@ Lifecycle của Vue 3 gồm các giai đoạn chạy theo thứ tự cố địn
   topic: 'frontend', level: 'senior',
   q: 'Một dự án Vue 3 dùng axios (thư viện JavaScript gửi yêu cầu HTTP đến API) để gọi API Spring Boot. Mọi yêu cầu sau khi đăng nhập cần kèm header Authorization chứa JWT (mã thông báo xác thực, chuỗi ký hiệu cho server biết người dùng là ai). Dev nên dùng cách nào để không phải sửa lại từng hàm gọi API?',
   options: [
-    'Dùng axios interceptor (bộ chặn): viết một request interceptor một lần, axios sẽ gọi nó trước mỗi yêu cầu để gắn header Authorization vào mọi yêu cầu',
-    'Sửa thủ công mỗi hàm gọi API để thêm header Authorization',
-    'Dùng CORS để trình duyệt tự động thêm header JWT vào mỗi yêu cầu',
-    'Lưu JWT vào localStorage (kho lưu dữ liệu của trình duyệt) rồi axios tự động đọc và gắn header'
+    'Dùng axios interceptor (bộ chặn): viết một request interceptor một lần, axios sẽ gọi nó trước mỗi yêu cầu để gắn header Authorization vào mọi yêu cầu.',
+    'Sửa thủ công mỗi hàm gọi API để thêm header Authorization — dở dang, dễ quên, khó bảo trì khi có endpoint mới.',
+    'Dùng CORS để trình duyệt tự động thêm header JWT vào mỗi yêu cầu — CORS chỉ kiểm soát quyền truy cập, không tự gắn header.',
+    'Lưu JWT vào localStorage rồi axios tự động đọc và gắn header — axios không tự đọc localStorage, cần code gắn header.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: axios interceptor, bộ chặn được axios gọi tự động trước (request) hoặc sau (response) mỗi yêu cầu, xử lý tập trung ở một chỗ.**
@@ -9996,10 +9983,10 @@ Lỗi hay gặp: quên kiểm tra token có tồn tại hay không, hoặc gắn
   topic: 'frontend', level: 'senior',
   q: 'Một interceptor của axios bắt lỗi phản hồi API (ví dụ mã 401 Unauthorized, token hết hạn) và muốn điều hướng người dùng về trang đăng nhập. Dev nên viết xử lý này ở đâu?',
   options: [
-    'Viết lại trong mỗi hàm gọi API, bắt lỗi bằng try/catch mỗi lần',
-    'Trong file CSS để ẩn trang khi hiện lỗi',
-    'Chỉ ở backend Spring Boot, frontend không cần làm gì',
-    'Trong response interceptor của axios, xử lý tập trung ở một chỗ cho tất cả phản hồi lỗi'
+    'Viết lại trong mỗi hàm gọi API, bắt lỗi bằng try/catch mỗi lần — dở dang, dễ quên, khó bảo trì khi có endpoint mới.',
+    'Trong file CSS để ẩn trang khi hiện lỗi — CSS chỉ thay đổi hiển thị, không thể xử lý logic hay điều hướng.',
+    'Chỉ ở backend Spring Boot, frontend không cần làm gì — backend trả 401 nhưng frontend phải điều hướng người dùng.',
+    'Trong response interceptor của axios, xử lý tập trung ở một chỗ cho tất cả phản hồi lỗi.'
   ],
   answer: 3,
   explain: `**Đáp án đúng: response interceptor của axios, xử lý lỗi tập trung cho tất cả phản hồi.**
@@ -10032,10 +10019,10 @@ Tất cả thành phần gọi API sẽ được xử lý đều đặn khi toke
   topic: 'frontend', level: 'mid',
   q: 'Giao diện Vue 3 chạy trên http://localhost:5173 gọi API Spring Boot chạy trên http://localhost:8080. Hai hệ thống chạy trên cổng khác nhau nên là hai nguồn (origin) khác nhau. Trình duyệt gửi yêu cầu OPTIONS trước yêu cầu POST thật sự. Đây là gì?',
   options: [
-    'CORS preflight: trình duyệt hỏi server xem nguồn http://localhost:5173 có được phép gọi API hay không, trước khi gửi yêu cầu thật',
-    'Lỗi mạng, phải restart modem',
-    'Yêu cầu DNS để tìm địa chỉ IP của server',
-    'Yêu cầu SSL/TLS để mã hóa kết nối'
+    'CORS preflight: trình duyệt hỏi server xem nguồn http://localhost:5173 có được phép gọi API hay không, trước khi gửi yêu cầu thật.',
+    'Lỗi mạng, phải restart modem — không, trình duyệt chủ động gửi OPTIONS do quy tắc bảo mật.',
+    'Yêu cầu DNS để tìm địa chỉ IP của server — DNS dịch tên miền thành IP, không liên quan đến quyền gọi API.',
+    'Yêu cầu SSL/TLS để mã hóa kết nối — SSL/TLS mã hóa kết nối, không dùng để kiểm soát quyền truy cập giữa hai nguồn.'
   ],
   answer: 0,
   explain: `**Đáp án đúng: CORS preflight là trình duyệt hỏi phép server trước khi gửi yêu cầu thật.**
