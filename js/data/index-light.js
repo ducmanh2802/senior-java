@@ -4224,6 +4224,8 @@ window.DATA_INDEX = {
     ["lab-review-005","review","PR \"Xuất báo cáo giao dịch CSV cho kế toán\"","lead"],
     ["lab-review-006","review","PR \"Dockerfile + Kubernetes manifest cho order-service\"","senior"],
     ["lab-review-007","review","PR \"API dat ve flash sale gioi han 1.000 ve\"","lead"],
+    ["lab-review-008","review","PR \"Thêm cache Redis cho trang chi tiết sản phẩm\"","senior"],
+    ["lab-review-009","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
