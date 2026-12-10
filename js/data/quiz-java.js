@@ -13597,5 +13597,274 @@ kh.id = 2L
 - **HashSet tự cập nhật vị trí**: sai. HashSet không có cơ chế theo dõi việc thuộc tính của khóa thay đổi sau khi đã thêm vào.
 
 > Senior tip: quy tắc vàng cho khóa của HashMap/HashSet: mọi trường tham gia equals/hashCode phải là bất biến. Với Kotlin hãy khai báo id bằng val, hoặc tách trường thay đổi nghiệp vụ ra khỏi định danh. Bug kiểu này trên production thường lộ diện dưới dạng cùng một khách hàng bị tạo trùng đơn vì hệ thống "không tìm thấy trong tập" dù dữ liệu rõ ràng vẫn còn đó.`
+},
+// ===================== concurrency (vòng 8: T3438) =====================
+{
+  id: 'qz-concurrency-106', topic: 'concurrency', level: 'mid',
+  q: `Hệ thống chỉ phát tối đa 100 mã khuyến mãi cho 100 khách đầu tiên. Nhiều thread dùng chung biến {{AtomicInteger daPhat}} (khởi tạo 0). Đoạn code nào đảm bảo đúng 100 khách được phát mã, không phát thừa cho khách thứ 101?`,
+  options: [
+    `{{if (daPhat.get() < 100) { daPhat.incrementAndGet(); phatMa(); }}}`,
+    `{{if (daPhat.get() <= 100) phatMa(); daPhat.incrementAndGet();}}`,
+    `{{int ticket = daPhat.incrementAndGet(); if (ticket <= 100) phatMa();}}`,
+    `{{int ticket = daPhat.get(); if (ticket < 100) phatMa(); daPhat.incrementAndGet();}}`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: dùng giá trị trả về của {{incrementAndGet()}} làm "vé số" (ticket) nguyên tử rồi mới quyết định.**
+
+### Vì sao đúng
+- {{AtomicInteger}} (lớp nguyên tử trong {{java.util.concurrent.atomic}}) thực hiện phép tăng bằng cơ chế **CAS** (Compare-And-Swap: đọc giá trị hiện tại, cộng 1, ghi lại chỉ khi giá trị chưa bị ai đổi; đổi thì thử lại). Toàn bộ phép tăng là **một bước không chia cắt**.
+- Điểm mấu chốt không nằm ở giá trị cuối, mà ở **giá trị trả về**: {{incrementAndGet()}} trả về số **mới sau khi tăng**, và mỗi thread nhận một số **duy nhất** — thread thắng lượt đầu nhận 1, lượt kế nhận 2, cứ thế. Không có hai thread nào nhận cùng một ticket.
+- Vì vậy điều kiện {{ticket <= 100}} đúng cho đúng 100 thread đầu tiên mang ticket 1..100. Các thread mang ticket 101, 102... (bộ đếm vẫn tăng tiếp) đều bị loại, không phát thừa.
+
+### Vì sao các phương án còn lại sai
+- **Đọc trước rồi tăng sau ({{get()}} rồi {{incrementAndGet()}})**: đây là hai lệnh tách biệt, không phải một thao tác nguyên tử. Hai thread cùng đọc {{get()}} = 99, cùng thấy "chưa đủ 100", cùng tăng và cùng phát mã → phát thừa. Đây là lỗi cổ điển "kiểm tra-rồi-hành-động" (check-then-act).
+- **Kiểm tra {{<= 100}} ở phương án B**: cùng lỗi đọc-trước-tăng-sau, và ngưỡng {{<=}} càng làm lỏng thêm, có thể phát cho cả khách thứ 101.
+- **Phương án D**: lưu {{get()}} vào biến cục bộ không cứu được gì, vì giữa lúc đọc và lúc tăng, thread khác vẫn xen vào và thay đổi bộ đếm.
+
+> Senior tip: mẫu "lấy ticket nguyên tử rồi quyết định theo ticket" dùng được cho giới hạn số lượng, chặn tải tự thân (tự từ chối khi vượt hạn mức) và chọn đúng một thread thắng. Nếu nghiệp vụ bắt buộc bộ đếm không được vượt quá 100 (không chỉ việc phát mã), phải dùng vòng lặp CAS hoặc synchronized quanh cả khối kiểm tra-cộng.`,
+},
+{
+  id: 'qz-concurrency-107', topic: 'concurrency', level: 'lead',
+  q: `Một ngăn xếp lock-free (không dùng khóa, lặp CAS) giữ đỉnh ngăn bằng {{AtomicReference<Node> head}}. Thread T1 đọc được head = A và A.next = B, rồi bị tạm dừng trước khi thực hiện CAS. Trong lúc đó các thread khác lần lượt pop A, pop B, rồi push lại A (nhưng lúc này A.next = C). T1 tỉnh dậy và CAS head từ A sang B. Điều gì xảy ra, và cách xử lý chuẩn là gì?`,
+  options: [
+    `CAS thành công đúng dự định vì head vẫn là A — không sao cả`,
+    `Tự động an toàn vì {{AtomicReference}} dùng volatile nên mọi thread luôn thấy trạng thái mới nhất và không bị hỏng dữ liệu`,
+    `Chỉ cần thêm {{synchronized}} bọc quanh CAS là xử lý được triệt để mà vẫn giữ được thiết kế lock-free`,
+    `Đây là vấn đề ABA: dùng {{AtomicStampedReference}} gắn kèm một stamp (số phiên bản tăng mỗi lần cập nhật) và CAS cả cặp (tham chiếu, stamp); stamp đã khác nên CAS của T1 thất bại và phải thử lại từ đầu`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: vấn đề ABA, xử lý bằng {{AtomicStampedReference}} (tham chiếu + stamp).**
+
+### ABA là gì
+- CAS (Compare-And-Swap: "nếu giá trị hiện tại vẫn bằng giá trị kỳ vọng thì đổi, ngược lại thôi") chỉ so sánh **bằng nhau** của tham chiếu. Nó không biết tham chiếu đó đã từng bị lấy ra rồi đặt lại.
+- **ABA** là tình huống giá trị đi A → B → A: nhìn bên ngoài trước-sau giống hệt nhau (vẫn là A), nhưng ở giữa đã xảy ra thay đổi. Ví dụ đời thường: bạn nhìn thấy hộp thư vẫn còn nguyên vì không biết nó đã bị lấy đi rồi đặt lại một hộp khác giống hệt.
+- Trong kịch bản: T1 kỳ vọng "head là A, và A.next là B" nên dự định CAS head A → B. Nhưng A đã bị pop ra, B bị pop theo, rồi A được push lại với A.next = C. Khi T1 CAS, head đúng là A (qua được kiểm tra tham chiếu), nên nó trỏ head về B — một node **đã bị loại khỏi ngăn xếp** — làm hỏng cấu trúc: mất các node C..., có thể quay vòng vô hạn hoặc mất dữ liệu lặng lẽ.
+
+### Vì sao xử lý bằng stamp lại đúng
+- {{AtomicStampedReference}} lưu một **cặp** (tham chiếu, stamp nguyên). Bản thân lớp **không tự tăng stamp**: ở mỗi lần CAS, code gọi phải tự truyền stamp mới tăng lên (thường lấy stamp vừa đọc cộng 1; nhiều người gọi đó là số phiên bản).
+- CAS lúc này so cả hai: chỉ thành công khi cả tham chiếu lẫn stamp đều khớp kỳ vọng. Dù A quay lại, stamp hiện tại đã khác stamp T1 đọc lúc đầu (các lần pop/push ở giữa đều truyền stamp tăng dần) nên CAS của T1 thất bại → vòng lặp lock-free đọc lại từ đầu với trạng thái thật. ABA bị chặn tận gốc.
+
+### Vì sao các phương án còn lại sai
+- **"CAS thành công đúng dự định"**: sai nguy hiểm — thành công ở đây chính là hỏng dữ liệu, vì B không còn trong ngăn nữa.
+- **"AtomicReference dùng volatile nên an toàn"**: volatile chỉ đảm bảo nhìn thấy giá trị mới nhất tại thời điểm đọc, chứ không phát hiện được chuyện giá trị đã lặng lẽ quay vòng A → B → A.
+- **"Thêm synchronized và vẫn lock-free"**: mâu thuẫn — một khi đã khóa thì đó không còn là lock-free nữa; khóa được cả khối đọc-CAS thì né được ABA nhưng đánh đổi hiệu năng và bỏ luôn thiết kế gốc.
+
+> Senior tip: ABA là câu hỏi phân loại ứng viên senior/lead rất hay gặp khi nói về CAS và lock-free. Lưu ý Java quản lý bộ nhớ bằng GC (thu gom rác) nên không có lỗi kiểu dùng bộ nhớ đã giải phóng như C++, nhưng hỏng logic kiểu này vẫn xảy ra nguyên vẹn. {{AtomicMarkableReference}} chỉ có cờ boolean, **không** đủ cho ABA vì vẫn không phân biệt được số vòng quay.`,
+},
+{
+  id: 'qz-concurrency-108', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Thread main ghi biến thường {{plainData = 42}}, rồi submit một task vào {{ExecutorService}}; task đọc {{plainData}} rồi ghi biến thường dùng chung {{ketQua = 99}}. Main gọi {{future.get()}} rồi mới đọc {{ketQua}}. Những phát biểu nào đúng theo Java Memory Model? (Chọn 2)`,
+  options: [
+    `Hành động của main trước khi submit happens-before mọi hành động trong task, nên task chắc chắn thấy {{plainData = 42}}`,
+    `Main đọc {{ketQua}} **trước** khi gọi {{future.get()}} thì vẫn chắc chắn thấy 99, vì submit đã xảy ra trước đó`,
+    `Mọi hành động trong task happens-before lúc {{future.get()}} trả về thành công, nên sau {{get()}} main chắc chắn thấy {{ketQua = 99}}`,
+    `Bắt buộc phải khai báo cả hai biến là {{volatile}} thì mới đúng; nếu không, task có thể thấy {{plainData}} cũ dù đã có submit/get`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (A) submit tạo happens-before vào trong task; (C) hoàn thành task tạo happens-before ra cho {{get()}}.**
+
+### Happens-before là gì
+- **Happens-before** (quan hệ "xảy ra trước và được nhìn thấy") là cam kết của Java Memory Model: nếu hành động X happens-before hành động Y ở thread khác, thì mọi ghi của X đều **nhìn thấy được** bởi Y, không bị bộ nhớ đệm (cache) của CPU hay việc sắp xếp lại lệnh của JIT che mất. Đây là cách Java định nghĩa "an toàn để trao dữ liệu qua lại giữa các thread".
+- Hai cạnh của chuỗi thực thi qua ExecutorService đều được JMM bảo đảm sẵn:
+  1. Mọi hành động trước lần gọi submit/execute ở thread gửi **happens-before** hành động trong task. Nên task đọc {{plainData}} chắc chắn thấy 42, dù biến này là biến thường.
+  2. Mọi hành động trong task **happens-before** việc {{Future.get()}} trả về thành công ở thread nhận. Nên sau khi {{get()}} xong, main đọc {{ketQua}} chắc chắn thấy 99.
+- Chuỗi nối lại: ghi ở main → (submit) → đọc/ghi trong task → (get trả về) → đọc ở main. Đủ cả hai cạnh thì dữ liệu thường vẫn nhất quán, không cần volatile.
+
+### Vì sao các phát biểu còn lại sai
+- **Đọc trước {{get()}}**: trước khi {{get()}} trả về, chưa có cạnh happens-before nào nối task với main ở chiều ngược lại. Main đọc {{ketQua}} lúc này là race thuần túy: có thể thấy giá trị mới, có thể thấy giá trị cũ — không có gì bảo đảm.
+- **"Bắt buộc volatile"**: volatile là **đủ** nhưng không **cần thiết** khi đã có submit/get làm happens-before. Nói ngược lại: chính submit/get là cách trao dữ liệu chuẩn, còn volatile chỉ là một trong nhiều cách tạo happens-before.
+
+> Senior tip: các cạnh happens-before có sẵn của {{java.util.concurrent}} (đưa vào hàng đợi happens-before lấy ra ở {{BlockingQueue}}; {{countDown()}} happens-before {{await()}} trả về; mở khóa monitor happens-before khóa cùng monitor tiếp theo) đều theo cùng một nguyên lý: **bàn giao qua một công cụ đồng bộ thì dữ liệu đi kèm được nhìn thấy trọn vẹn**. Gặp lỗi "thread kia không thấy dữ liệu mới" trong thực tế, hãy kiểm tra xem hai bên có thực sự gặp nhau qua một cạnh happens-before nào không, thay vì vội thêm volatile khắp nơi.`,
+},
+{
+  id: 'qz-concurrency-109', topic: 'concurrency', level: 'mid',
+  q: `Một service cho Tomcat dùng 200 request thread; mỗi truy vấn cơ sở dữ liệu mất khoảng 50 ms; HikariCP (connection pool — tập kết nối tới cơ sở dữ liệu được tái dùng) đặt {{maximumPoolSize = 10}}. Throughput chỉ đạt khoảng 200 request/giây và CPU cơ sở dữ liệu mới dùng 30%. Đội vận hành tăng Tomcat lên 400 thread, nhưng throughput không tăng, latency tăng và log báo "Connection is not available". Nguyên nhân đúng nhất là gì?`,
+  options: [
+    `Số request thread vẫn là nút cổ; phải tăng tiếp lên 800 thread mới tăng được throughput`,
+    `Số truy vấn chạy song song thật bị chặn ở connection pool: tối đa 10 query cùng lúc, tức trần khoảng 10 / 0,050 giây = 200 query/giây; 400 thread chỉ xếp hàng chờ kết nối chứ không tăng song song thật`,
+    `CPU cơ sở dữ liệu còn 70% trống nên nghẽn không thể nằm ở tầng cơ sở dữ liệu; vấn đề phải ở mạng giữa hai tầng`,
+    `Đổi sang virtual thread (Java 21) với hàng nghìn thread sẽ giải quyết, vì virtual thread tự mở rộng số kết nối cơ sở dữ liệu`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: connection pool mới là trần song song thật, không phải số thread của Tomcat.**
+
+### Vì sao đúng
+- Mỗi request muốn chạy query phải **mượn một kết nối** từ HikariCP rồi trả lại khi xong. Pool chỉ có 10 kết nối nên tại mọi thời điểm tối đa 10 query chạy thật, dù có 200 hay 400 request thread.
+- Áp dụng quy tắc Little (số lượng đồng thời = throughput × thời gian chiếm giữ): 10 kết nối, mỗi query giữ kết nối 50 ms = 0,050 giây → trần throughput = 10 / 0,050 = **200 query/giây**. Con số này khớp đúng với throughput quan sát được.
+- Khi tăng Tomcat lên 400 thread, phần dư chỉ đứng chờ trong hàng đợi xin kết nối (thậm chí chờ tới hết hạn chờ kết nối — mặc định của HikariCP là 30 giây — rồi báo lỗi "Connection is not available"). Chúng chiếm thread, làm latency tăng, nhưng không tạo thêm một query song song nào. CPU cơ sở dữ liệu thấp là hệ quả: nó chỉ nhận tối đa 10 query đồng thời nên không có việc để đốt CPU.
+
+### Vì sao các phương án còn lại sai
+- **"Tăng tiếp thread"**: thêm thread chỉ làm hàng chờ xin kết nối dài thêm; trần 200 query/giây không đổi.
+- **"CPU thấp nên không nghẽn ở cơ sở dữ liệu"**: nhầm lẫn giữa nghẽn tại **tài nguyên** (cơ sở dữ liệu) và nghẽn tại **cổng vào tài nguyên** (connection pool). Trần nằm ở số kết nối được cấp phép, không phải sức mạnh của máy chủ cơ sở dữ liệu.
+- **"Virtual thread sẽ tự mở rộng kết nối"**: virtual thread (thread ảo nhẹ của Java 21) chỉ làm việc chờ I/O rẻ hơn; nó không sinh thêm kết nối nào. 10 kết nối vẫn là 10.
+
+### Muốn tăng throughput thật thì làm gì
+- Giảm thời gian giữ kết nối (query nhanh hơn, tránh giữ kết nối trong lúc gọi hệ thống ngoài), hoặc tăng {{maximumPoolSize}} **nhưng chỉ khi** cơ sở dữ liệu còn dư địa thật (CPU, bộ nhớ cho mỗi kết nối, số kết nối tối đa của máy chủ). Tăng mù quáng sẽ đẩy nghẽn xuống cơ sở dữ liệu và làm sập nó thay vì xử lý.
+
+> Senior tip: công thức đặt cỡ connection pool ban đầu: số kết nối cần ≈ throughput mục tiêu × thời gian query trung bình. Ví dụ muốn 1000 query/giây với query 50 ms cần khoảng 50 kết nối — và phải kiểm tra cơ sở dữ liệu chịu được 50 query đồng thời trước khi đặt. Khi điều tra sự cố kiểu này, hãy nhìn đồng thời ba biểu đồ: thread đang chờ kết nối, số kết nối đang dùng và số phiên chạy thật phía cơ sở dữ liệu.`,
+},
+{
+  id: 'qz-concurrency-110', topic: 'concurrency', level: 'senior',
+  q: `Từ một HTTP thread, bạn viết đoạn code sau và tưởng {{thenApply}} chạy bất đồng bộ trên nền:
+~~~java
+CompletableFuture<String> f = CompletableFuture.completedFuture("ok");
+f.thenApply(v -> { ghiAuditVaoDB(v); return v; });   // ghiAudit mất ~300 ms
+~~~
+Trong request thật, thao tác ghi audit lại chặn ngay HTTP thread khoảng 300 ms. Vì sao?`,
+  options: [
+    `{{thenApply}} luôn chạy trên {{ForkJoinPool.commonPool()}}, nên HTTP thread bị chặn vì pool chung đã đầy`,
+    `{{thenApply}} tự tạo một thread mới cho mỗi callback nhưng thread mới này kế thừa hạn chờ của HTTP thread`,
+    `Callback chỉ thực sự chạy khi có ai gọi {{join()}}; việc chặn xảy ra ở chỗ gọi {{join()}} chứ không phải lúc đăng ký`,
+    `Future đã hoàn thành ngay tại thời điểm đăng ký callback, và bản không *Async chạy đồng bộ ngay trên thread đăng ký (chính là HTTP thread); muốn chạy nền thật phải dùng {{thenApplyAsync}} kèm executor riêng`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: callback chạy ngay trên thread đăng ký vì future đã hoàn thành từ trước.**
+
+### Quy tắc chọn thread chạy callback
+- Các phương thức không có hậu tố *Async của CompletableFuture (như {{thenApply}}, {{thenAccept}}) **không** tự lên lịch chạy nền. Chúng chạy trên **thread nào hoàn thành giai đoạn trước**; và nếu giai đoạn trước **đã hoàn thành sẵn** lúc bạn đăng ký, thì chính thread đang đăng ký phải chạy callback luôn, ngay trong cuộc gọi {{thenApply}}.
+- {{completedFuture("ok")}} là future đã xong từ đầu. Nên dòng {{f.thenApply(...)}} không trả quyền điều khiển ngay: HTTP thread của Tomcat phải thực thi thân hàm ghi audit (300 ms) rồi mới đi tiếp. Người viết tưởng đang dùng lập trình bất đồng bộ nhưng thực chất là đồng bộ 100%.
+- Đối lập: với {{supplyAsync(..., executor)}} chưa xong, callback không *Async chạy trên thread của executor vừa hoàn thành giai đoạn trước. Đó là trường hợp hay gặp nên nhiều người mặc định "thenApply là chạy trên thread khác" — mặc định này vỡ khi future đã xong sẵn (đã kiểm chứng: đăng ký trên future đã hoàn thành thì callback chạy trên chính thread đăng ký).
+
+### Vì sao các phương án còn lại sai
+- **"Luôn commonPool"**: commonPool (ForkJoinPool dùng chung của JVM) chỉ xuất hiện với {{supplyAsync}} không truyền executor hoặc {{thenApplyAsync}} không truyền executor. {{thenApply}} thường không đụng tới nó.
+- **"Tự tạo thread mới"**: CompletableFuture không tạo thread mới cho mỗi stage; nó tái dùng thread hoàn thành stage trước hoặc thread đăng ký.
+- **"Chờ join mới chạy"**: callback chạy ngay khi điều kiện kích hoạt thỏa (future xong hoặc được đăng ký sau khi xong), bất kể có ai gọi {{join()}} hay không. {{join()}} chỉ chờ kết quả chứ không phải công tắc khởi động.
+
+> Senior tip: quy tắc thực hành: callback nào có thể chặn (gọi cơ sở dữ liệu, HTTP, ngủ) thì **luôn** dùng dạng *Async với executor riêng đặt tên rõ ràng, ví dụ {{thenApplyAsync(fn, ioExecutor)}}. Đừng để callback chặn chạy trên thread hoàn thành stage trước — thread đó có thể là HTTP thread hoặc thread của một pool dùng chung, và một callback chặn sẽ kéo theo cả chuỗi phía sau nó.`,
+},
+{
+  id: 'qz-concurrency-111', topic: 'concurrency', level: 'senior',
+  q: `Bước chính gọi API đối tác hoàn tất bằng một {{CompletableFuture<String>}}. Khi bước chính thất bại, bạn muốn **bất đồng bộ** gọi một API dự phòng (cũng trả về {{CompletableFuture<String>}}) và dùng kết quả dự phòng làm kết quả cuối, phẳng một lớp. Cách viết nào đúng?`,
+  options: [
+    `{{chinh.exceptionallyCompose(ex -> backupApi())}}`,
+    `{{chinh.exceptionally(ex -> backupApi())}} — hàm trả future nên kết quả cuối là future trong future, phải join hai lớp`,
+    `{{chinh.thenApply(v -> backupApi())}} — khi bước chính lỗi, thenApply bị bỏ qua nên API dự phòng không bao giờ chạy, và kết quả còn bị lồng lớp`,
+    `{{chinh.handle((v, ex) -> backupApi())}} — handle luôn phẳng hóa future do hàm trả về thành kết quả cuối`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: {{exceptionallyCompose}} (Java 12+).**
+
+### Hai họ hàm phục hồi khác nhau ở kiểu trả về
+- {{exceptionally(fn)}} nhận lỗi ở đầu vào và hàm của nó phải trả về **giá trị cuối cùng** (kiểu T). Nó hợp với phương án dự phòng đồng bộ, rẻ: trả chuỗi mặc định, đọc từ cache. Nếu hàm trả về một CompletableFuture, kiểu kết quả bị lồng thành CF của CF — sai ý đồ.
+- {{exceptionallyCompose(fn)}} (từ Java 12) nhận lỗi ở đầu vào nhưng hàm trả về một **CompletionStage** (thường là CompletableFuture của lời gọi dự phòng). Thư viện tự "phẳng hóa" (giống {{thenCompose}} ở nhánh thành công): kết quả cuối lấy từ future dự phòng, không lồng lớp. Đây chính là bản dành cho phục hồi bất đồng bộ.
+- Lưu ý về tham số lỗi: {{ex}} **không phải lúc nào cũng** là {{CompletionException}}. Nếu bước trước ném exception trong thân hàm, {{ex}} thường là {{CompletionException}} bọc lỗi gốc nên lấy bằng {{ex.getCause()}}; còn nếu future được hoàn thành lỗi trực tiếp (ví dụ {{failedFuture(ex)}} hay {{completeExceptionally(ex)}}), {{ex}} chính là exception gốc và {{getCause()}} sẽ là {{null}} (đã kiểm chứng cả hai trường hợp trên JDK 17). Muốn lấy lỗi thật để phân loại xử lý, hãy bóc lớp {{CompletionException}} nếu có thay vì cứ mặc định gọi {{getCause()}}.
+
+### Vì sao các phương án còn lại sai
+- **{{exceptionally}} trả future**: chạy được nhưng kết quả là CF<CF<String>>, người dùng cuối phải join hai lớp và rất dễ nhầm khi bảo trì.
+- **{{thenApply}}**: chỉ chạy khi giai đoạn trước **thành công**. Bước chính lỗi thì thenApply bị bỏ qua hoàn toàn, dự phòng không bao giờ được gọi — sai cả về điều kiện lẫn kiểu lồng lớp.
+- **{{handle}} trả future**: {{handle}} cũng yêu cầu hàm trả giá trị cuối (kiểu T); trả future vào thì lồng lớp tương tự exceptionally. {{handle}} mạnh ở chỗ xử lý được cả hai nhánh thành công/lỗi trong một hàm, nhưng không tự phẳng hóa.
+
+> Senior tip: vế thành công dùng {{thenCompose}} để phẳng hóa, vế thất bại dùng {{exceptionallyCompose}} — hai hàm này là một cặp. Khi phục hồi dự phòng cũng có thể thất bại, hãy nối tiếp thêm một {{exceptionally}} đồng bộ ở cuối làm chốt chặn trả giá trị mặc định, thay vì để lỗi dự phòng lan ra caller.`,
+},
+{
+  id: 'qz-concurrency-112', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Với {{ConcurrentHashMap}}, hàm remapping (hàm tính lại giá trị mới từ giá trị cũ) truyền vào {{compute}} / {{computeIfAbsent}} có những cơ chế ít người để ý. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `Nếu remapping function ném RuntimeException, entry của key đó bị xóa ngay để lần đọc sau không thấy dữ liệu cũ`,
+    `Nếu remapping function ném exception, exception lan thẳng ra cho caller (không bọc thêm) và mapping cũ của key được giữ nguyên; key chưa có thì vẫn vắng mặt sau khi ném`,
+    `Bên trong remapping function được tự do gọi {{compute}} cho chính key đó trên cùng map như gọi từ bên ngoài`,
+    `Trong lúc remapping chạy, khóa của bin (ngăn) chứa key đang được giữ nên các cập nhật cùng bin phải chờ; remapping phải ngắn và không làm I/O chậm`,
+    `Remapping function trả {{null}} sẽ lưu một value null vào entry của key`
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (B) ném exception thì giữ nguyên mapping cũ; (D) remapping chạy khi đang giữ khóa bin nên phải ngắn.**
+
+### Vì sao hai phát biểu này đúng
+- **Ném exception → không đổi mapping**: {{compute}} tính giá trị mới bằng remapping function rồi mới quyết định ghi hay xóa. Nếu hàm ném RuntimeException giữa chừng, bước ghi không bao giờ tới: exception lan thẳng cho caller (RuntimeException không bị bọc lại), entry cũ giữ nguyên giá trị, key chưa có thì vẫn chưa có. Đã kiểm chứng trên JDK 17: đặt a=5 rồi compute ném IllegalStateException thì a vẫn bằng 5. Đây là tính "tất cả hoặc không gì" ở mức một key.
+- **Khóa bin trong lúc tính**: để thao tác đọc-cũ-tính-mới-ghi là nguyên tử trên một key, ConcurrentHashMap phải giữ khóa của bin chứa key suốt thời gian remapping function chạy. Cập nhật key khác cùng bin, hoặc resize bảng, đều phải xếp hàng chờ. Hệ quả thực hành: remapping function phải ngắn, không gọi cơ sở dữ liệu/API chậm, không ngủ.
+
+### Vì sao các phát biểu còn lại sai
+- **"Ném thì xóa entry"**: sai như phân tích trên — ném exception là hủy giao dịch cho key đó, mapping cũ còn nguyên. Muốn xóa thật sự phải chủ động trả {{null}}.
+- **"Tự do gọi compute cùng key bên trong remapping"**: gọi đệ quy vào chính map đang bị khóa bin sẽ đổ vỡ: bản thân ConcurrentHashMap phát hiện và ném {{IllegalStateException}} với thông báo "Recursive update" (đã kiểm chứng trên JDK 17 với computeIfAbsent gọi put cùng key), hoặc treo chờ khóa. Remapping function tuyệt đối không được sửa chính map đó.
+- **"Trả null thì lưu value null"**: ConcurrentHashMap cấm value null; trả null mang ý nghĩa đặc biệt là **xóa entry** (hoặc không tạo entry nếu chưa có).
+
+> Senior tip: khi cần nạp dữ liệu chậm theo key, đừng nhét lời gọi I/O vào remapping function — hãy nạp ở ngoài rồi mới compute phần tăng/giảm thuần túy, hoặc dùng mẫu cache chứa CompletableFuture để nhiều thread cùng chờ một lần nạp. Và luôn đặt phần validation rẻ ở đầu remapping function: phần còn lại gần như không nên ném exception, vì người gọi khó đoán trạng thái entry sau khi một nửa logic đã chạy.`,
+},
+{
+  id: 'qz-concurrency-113', topic: 'concurrency', level: 'senior',
+  q: `Một registry giữ danh sách listener trong khối {{synchronized (registry)}}: thread dispatch vừa giữ khóa registry vừa gọi {{listener.onEvent(e)}} cho từng listener. Một listener xử lý đơn hàng lại gọi orderService khóa thêm {{orderLock}}. Trong khi đó thread khác đang giữ {{orderLock}} lại gọi registry để lấy snapshot, cần khóa registry. Thỉnh thoảng cả hai thread treo vĩnh viễn; thread dump thấy mỗi thread giữ một khóa và chờ khóa của đối phương. Nguyên nhân gốc và cách sửa đúng nhất là gì?`,
+  options: [
+    `Hai thread dùng chung một object nên synchronized tự gây deadlock; đổi object khóa sang chuỗi khác là hết`,
+    `Listener đăng ký trùng lặp khiến vòng lặp thông báo chạy vô hạn và tự khóa nhau`,
+    `Gọi code ngoài (callback) trong lúc đang giữ khóa tạo vòng chờ tròn: một bên giữ registry chờ orderLock, một bên giữ orderLock chờ registry; sửa bằng cách chụp snapshot danh sách trong khóa ngắn rồi nhả khóa mới gọi callback ("open call")`,
+    `Tăng thời gian chờ khóa của synchronized hoặc đặt thêm nhịp chờ (sleep) giữa hai khóa là đủ để tự hết deadlock`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: gọi alien code (code ngoài không kiểm soát) trong lúc giữ khóa → vòng chờ tròn.**
+
+### Điều gì xảy ra từng bước
+- **Alien code** là đoạn code do bên khác viết mà bạn không kiểm soát thứ tự khóa bên trong nó — ở đây là thân hàm {{onEvent}} của listener nghiệp vụ, vốn tự khóa thêm {{orderLock}}.
+- Thread dispatch: giữ khóa registry → gọi listener → listener xin orderLock. Thread xử lý đơn: giữ orderLock → xin khóa registry để chụp snapshot. Mỗi bên giữ một khóa và chờ khóa của bên kia: đúng mô hình vòng chờ tròn (circular wait) của deadlock — không bên nào nhả được vì không bên nào tiến được.
+- Vấn đề không nằm ở "dùng synchronized" hay "object khóa nào", mà ở việc **thứ tự nắm giữ hai khóa bị đảo ngược qua callback**. synchronized của một object là khóa hồi quy (reentrant) cho cùng thread, nhưng không cứu được hai thread nắm hai khóa theo hai thứ tự khác nhau.
+
+### Cách sửa chuẩn
+- Chụp snapshot danh sách listener trong khóa **ngắn**, nhả khóa, rồi mới gọi callback ngoài khóa (nguyên tắc "open call" — gọi code ngoài khi không cầm khóa):
+~~~java
+List<Listener> copy;
+synchronized (registry) { copy = List.copyOf(listeners); }
+for (Listener l : copy) l.onEvent(e);   // không còn giữ khóa nào
+~~~
+- Đánh đổi cần ghi rõ: listener đăng ký sau lúc chụp snapshot sẽ không nhận sự kiện lần này — chấp nhận được trong hầu hết hệ thống thông báo, và nên ghi vào tài liệu của registry.
+
+### Vì sao các phương án còn lại sai
+- **"Đổi object khóa"**: đổi tên/đối tượng khóa không thay đổi thứ tự nắm giữ hai khóa; vòng tròn vẫn hình thành.
+- **"Listener trùng lặp"**: trùng lặp gây thông báo thừa, không tạo ra trạng thái giữ-xoay-chờ của thread dump.
+- **"Thêm sleep / tăng thời gian chờ"**: synchronized không có tham số thời gian chờ, và ngủ thêm chỉ làm thay đổi xác suất gặp vòng tròn chứ không loại bỏ nó. Deadlock là lỗi logic, không phải lỗi tốc độ.
+
+> Senior tip: quy tắc production: khối khóa chỉ chứa thao tác thuần túy trên dữ liệu của chính bạn — không gọi I/O, không ngủ, không gọi interface/callback của người khác khi đang giữ khóa. Nếu bắt buộc gọi code ngoài, hãy chụp dữ liệu cần thiết, nhả khóa, gọi, rồi khóa lại để áp dụng kết quả (và kiểm tra lại điều kiện sau khi khóa lại, vì trạng thái có thể đã đổi trong lúc nhả khóa).`,
+},
+{
+  id: 'qz-concurrency-114', topic: 'concurrency', level: 'lead',
+  q: `Service Java 21 dùng virtual thread cho mỗi request. Một bước trong request gọi thư viện nén qua JNI (giao diện với code native biên dịch từ C/C++) và lời gọi native này có lúc chặn chờ xử lý khoảng 200 ms. Đội kỹ thuật nâng JDK 21 lên Java 24 với kỳ vọng JEP 491 diệt hết pinning, nhưng throughput vẫn sụt khi nhiều request cùng vào bước JNI và các carrier thread đều bận dù CPU thấp. Đánh giá nào đúng nhất?`,
+  options: [
+    `JEP 491 đã sửa mọi trường hợp pinning kể cả khi ở trong native frame, nên hiện tượng còn lại chắc chắn không phải pinning`,
+    `JEP 491 (Java 24) chỉ gỡ pinning cho khối {{synchronized}}; virtual thread đang ở trong native frame vẫn không unmount khỏi carrier được, nên bước JNI chặn phải được tách sang platform thread pool riêng hoặc thay bằng phương án khác, còn virtual thread vẫn dùng cho phần I/O thuần Java`,
+    `Cách sửa gốc là tăng số carrier thread lên gấp nhiều lần số lõi để bù cho số request bị pin`,
+    `Native method không bao giờ gây pinning vì code native chạy song song với JVM, không chiếm carrier thread`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: JEP 491 chỉ sửa synchronized; native frame vẫn pin carrier trên cả Java 24.**
+
+### Pinning và unmount là gì
+- **Virtual thread** (thread ảo nhẹ, Java 21) chạy trên một số ít **carrier thread** (platform thread thật, mặc định khoảng bằng số lõi). Khi virtual thread gặp thao tác chặn quen thuộc với JVM (đọc socket, ngủ, chờ khóa của {{java.util.concurrent}}), JVM **unmount** nó: gỡ nó khỏi carrier để carrier phục vụ virtual thread khác. Hàng nghìn virtual thread đang chờ I/O vì thế không tốn carrier nào.
+- **Pinning** là trường hợp không gỡ được: virtual thread bị "đinh" vào carrier, carrier bị chiếm suốt thời gian chặn dù CPU rảnh. Trên 8 lõi chỉ có khoảng 8 carrier, nên 8 request bị pin là hết chỗ cho mọi request khác cần carrier.
+- Hai nguồn pinning kinh điển: (1) đang giữ monitor của {{synchronized}} trên JDK 21–23; (2) đang chạy trong **native frame** (đang ở bên trong lời gọi native/JNI). JVM không thể treo giữa chừng một frame native rồi chuyển tiếp để việc khác chạy, vì phần điều khiển nằm ngoài tầm kiểm soát của nó.
+
+### JEP 491 sửa đúng cái gì
+- JEP 491 (Java 24) cho phép virtual thread unmount ngay cả khi đang giữ monitor {{synchronized}} — nguồn pinning số một trên JDK 21 biến mất, và đó là lý do nâng cấp thường giúp ích lớn.
+- Nhưng JEP 491 **không** đụng tới native frame: virtual thread chặn trong lời gọi JNI 200 ms vẫn giữ carrier suốt 200 ms trên cả Java 24. Nâng cấp xong mà vẫn sụt throughput đúng như kịch bản đã mô tả.
+
+### Vì sao các phương án còn lại sai
+- **"JEP 491 sửa mọi pinning"**: thổi phồng phạm vi của JEP; chỉ riêng nó đã là cải tiến lớn nhưng native vẫn còn nguyên.
+- **"Tăng số carrier bù lại được"**: carrier là thread thật của hệ điều hành; phình chúng lên gấp nhiều lần số lõi thì tốn bộ nhớ stack và chi phí chuyển ngữ cảnh, biến virtual thread thành platform thread trá hình. Đó là che triệu chứng, không phải sửa gốc, và trần vẫn là số carrier chứ không phải vô hạn.
+- **"Native không chiếm carrier"**: ngược sự thật — native frame chạy **ngay trên** chính carrier thread đó.
+
+> Senior tip: khi đo pinning trên production, xem sự kiện JFR {{jdk.VirtualThreadPinned}} kèm stack để biết pinning xảy ra ở đâu (monitor hay native, trong code của bạn hay trong thư viện). Với đoạn native chặn không tránh được, hãy bọc nó trong một platform thread pool có giới hạn riêng (bulkhead) và bắt buộc đặt timeout, để phần native chậm không kéo theo toàn bộ luồng request của virtual thread.`,
+},
+{
+  id: 'qz-concurrency-115', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Class cấu hình có hai trường đều khai báo volatile: {{volatile int timeoutMs}} và {{volatile int maxRetry}}. Thread reload gán timeoutMs mới rồi mới gán maxRetry mới. Thread request đọc timeoutMs trước rồi đọc maxRetry để gọi API. Dù cả hai đều volatile, request thỉnh thoảng dùng cặp lẫn lộn: timeout mới đi cùng retry cũ. Những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `Hai lần đọc volatile liên tiếp tạo thành một snapshot nguyên tử của cả hai trường nên cặp đọc được luôn nhất quán`,
+    `Volatile chỉ bảo đảm từng trường riêng lẻ (mỗi trường đều được thấy giá trị mới nhất và không bị sắp xếp lại lệch thứ tự với nhau theo chiều ghi-đọc), chứ không gộp hai trường thành một giao dịch; reload xen giữa hai lần đọc của request là thấy cặp lẫn cũ/mới`,
+    `Đã volatile cả hai trường thì thread đọc luôn thấy cả hai giá trị mới cùng lúc, vì mỗi lần ghi volatile đều làm trống bộ nhớ đệm của mọi thread`,
+    `Đóng gói cả hai giá trị vào một object cấu hình immutable rồi publish qua một volatile reference duy nhất cho snapshot nhất quán: request chỉ cần một lần đọc volatile vào object đó`
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: (B) volatile bảo đảm từng trường, không bảo đảm cả cặp; (D) một volatile reference tới object immutable cho snapshot nguyên tử.**
+
+### Vì sao cặp lẫn vẫn xảy ra dù cả hai đều volatile
+- Volatile có hai bảo đảm: mỗi lần đọc thấy giá trị mới nhất đã ghi của **chính trường đó**, và thứ tự ghi volatile này không bị đảo với lần đọc volatile sau đó trên cùng trường. Đó là bảo đảm cho **từng biến riêng lẻ**, không phải cho một nhóm biến.
+- Timeline gây lỗi: request đọc timeoutMs **cũ** → thread reload xen vào, gán xong cả timeoutMs mới lẫn maxRetry mới → request đọc maxRetry (**mới**): cặp lẫn lộn là timeout cũ đi cùng retry mới. Chiều ngược cũng xảy ra khi reload mới ghi timeoutMs mà chưa kịp ghi maxRetry: request đọc timeout **mới** rồi đọc retry vẫn **cũ** — đúng triệu chứng "timeout mới đi cùng retry cũ". Không phép đọc volatile nào ở đây sai — lỗi nằm ở kỳ vọng "đọc hai trường là một thao tác duy nhất".
+
+### Vì sao một volatile reference tới object immutable thì hết lỗi
+- Bọc cặp giá trị trong một object bất biến (không sửa được sau khi tạo, ví dụ một record gồm timeoutMs và maxRetry), rồi chỉ giữ **một** volatile reference tới object hiện hành. Việc publish là một lần ghi volatile duy nhất.
+- Request chỉ đọc đúng một lần volatile reference rồi dùng object đó cho cả hai giá trị. Nó hoặc nhận trọn object cũ, hoặc trọn object mới — không tồn tại trạng thái "một nửa" vì object bất biến không bị sửa từng phần. Reload tạo object mới hoàn toàn rồi thay tham chiếu.
+
+### Vì sao các phát biểu còn lại sai
+- **"Hai lần đọc volatile là snapshot nguyên tử"**: sai — nguyên tử là chuyện của một thao tác máy duy nhất; hai lần đọc là hai thao tác tách biệt, luôn có khe hở cho thread khác xen vào.
+- **"Ghi volatile làm trống bộ nhớ đệm của mọi thread nên đọc luôn thấy cả cặp mới"**: ghi volatile đẩy giá trị mới ra bộ nhớ chính và ngăn sắp xếp lại lệnh tại điểm đó, nhưng nó không khóa cứng cả nhóm trường, cũng không ngăn thread đọc xen qua đúng khoảnh khắc reload đang diễn ra dở.
+
+> Senior tip: nguyên tắc chung: bất biến nào gồm **nhiều trường phải nhất quán cùng nhau** thì phải đi qua một điểm đồng bộ duy nhất — một volatile reference tới snapshot bất biến, hoặc một khối synchronized ôm cả nhóm cập nhật lẫn đọc. Đừng rải volatile lên từng trường rồi kỳ vọng chúng tự động nhất quán theo cặp; đó là lỗi rất phổ biến khi "gia cố" đồng bộ cho code cũ chỉ bằng cách thêm volatile.`,
 }
 )
