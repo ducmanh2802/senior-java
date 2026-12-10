@@ -1973,5 +1973,202 @@ Triển khai Spring Boot trên EC2, cổng 8080. Sau deploy, instance mới báo
       'Mỗi socket TIME_WAIT tốn bao nhiêu bộ nhớ, và con số đó quan trọng khi nào?'
     ],
     tags: ['TCP', 'TIME_WAIT', 'BindException', 'SO_REUSEADDR', 'SO_REUSEPORT', 'rolling update', 'Address already in use']
+  },
+  {
+    id: 'osnet-034',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Service Java gọi database qua connection pool. Sau lần khởi động hoặc một đêm không có traffic, request sáng sáng lại bị "connection reset" vài lần rồi mới OK. Bạn nghi kết nối half-open: kernel và pool vẫn cho rằng socket sống, nhưng tường lửa giữa ứng dụng và database đã cắt kết nối rảnh. Hãy giải thích TCP keepalive là gì, hoạt động từng bước, tại sao mặc định của Linux (khoảng 2 giờ) không kịp phát hiện, và cách kết hợp keepalive với heartbeat ở mức ứng dụng.',
+    a: `**Tóm tắt:** TCP keepalive là cơ chế kernel gửi gói probe định kỳ trên socket rảnh để xác nhận peer còn sống; nếu không có ACK sau một số probe, kernel đóng kết nối. Mặc định Linux đợi khoảng hai giờ mới bắt probe, quá dài so với idle timeout của tường lửa/load balancer (thường vài phút), nên connection pool vẫn giữ socket "ma" và request đầu tiên bị reset. Cách dùng đúng: bật {{Socket.setKeepAlive(true)}}, hạ tcp_keepalive_time xuống 60–120 giây, và thêm heartbeat ở mức ứng dụng (ví dụ {{SELECT 1}}) để phát hiện peer còn ACK nhưng ứng dụng đã treo.
+
+### TCP keepalive hoạt động như thế nào
+Khi socket bật keepalive và không có giao thông trong khoảng {{tcp_keepalive_time}}, kernel gửi gói keepalive probe. Nếu peer trả ACK → kết nối vẫn sống, đếm lại thời gian idle. Nếu không phản hồi, kernel gửi lại probe mỗi {{tcp_keepalive_intvl}}, tối đa {{tcp_keepalive_probes}} lần; hết lượt thì kernel đóng socket và ứng dụng nhận lỗi ở lần read/write kế tiếp.
+
+### Vì sao mặc định là 2 giờ là quá dài
+Linux mặc định: tcp_keepalive_time = 7200 giây (2 giờ), intvl = 75 giây, probes = 9. Tổng thời gian phát hiện peer chết có thể hơn 2 giờ. Tường lửa giữa Java và database thường cắt kết nối rảnh sau 5–15 phút. Pool không biết, vẫn cho ứng dụng dùng socket đó → read nhận RST → "connection reset".
+
+### Keepalive TCP vs heartbeat ứng dụng vs keep-alive HTTP
+| Cơ chế | Ở tầng nào | Phát hiện gì | Phù hợp khi |
+|---|---|---|---|
+| TCP keepalive | Kernel (SO_KEEPALIVE) | Peer máy chết hoặc mạng đứt hoàn toàn | Kết nối dài, cần biết peer còn sống |
+| Heartbeat ứng dụng | Java (ví dụ SELECT 1, ping/pong) | Ứ dụng đích còn xử lý request hay đã treo | Database, API downstream, cần biết dịch vụ thực sự sống |
+| HTTP keep-alive | Ứ dụng (Connection: keep-alive) | Tái dùng kết nối cho nhiều request | Tiết kiệm handshake TCP/TLS, không dùng để phát hiện lỗi |
+
+### Cấu hình
+Linux (cần quyền root, giá trị áp dụng cho socket mới):
+~~~bash
+sysctl -w net.ipv4.tcp_keepalive_time=60
+sysctl -w net.ipv4.tcp_keepalive_intvl=15
+sysctl -w net.ipv4.tcp_keepalive_probes=3
+~~~
+Java (gọi ngay khi tạo socket):
+~~~java
+Socket socket = new Socket("db.example.com", 5432);
+socket.setKeepAlive(true);   // SO_KEEPALIVE: kernel gửi probe khi socket rảnh
+socket.setSoTimeout(5000);   // timeout đọc ứng dụng, riêng biệt với keepalive
+
+// Heartbeat ứng dụng: kiểm tra liên kết thực sự định kỳ
+long now = System.currentTimeMillis();
+if (now - lastSuccessfulQuery > 3 * 30_000L) {
+    connection.close();      // coi như kết nối đã half-open
+}
+~~~
+13 dòng. setKeepAlive bật cơ chế kernel; setSoTimeout chỉ đếm từ lần đọc gần nhất, không thay thế keepalive.
+
+### Pitfall production
+- Keepalive chỉ phát hiện **peer chết hoặc mạng đứt**. Nếu database vẫn ACK nhưng treo xử lý query, keepalive không báo sai → phải dùng heartbeat ứng dụng ({{SELECT 1}}) và query timeout.
+- Gói probe keepalive đi về phía peer; nếu tường lửa chặn probe, kernel không thấy ACK và có thể đóng kết nối đang tốt.
+- Đặt keepalive_time ngắn hơn idle timeout của tường lửa, nhưng không quá ngắn (dưới 15 giây) với hàng ngàn kết nối để tránh traffic probe đáng kể.
+
+### Ví dụ đời thực
+Ứng dụng gọi PostgreSQL qua HikariCP. Đêm hôm trước có bản backup, không có traffic user. Sáng hôm sau, 6% request đầu tiên bị {{java.sql.SQLTransientConnectionException}} connection reset, phục hồi sau 3–5 phút. tcpdump thấy tường lửa gửi RST cho kết nối idle hơn 15 phút. Xử lý: bật setKeepAlive(true), đặt tcp_keepalive_time=120 giây, thêm {{connectionTestQuery="SELECT 1"}} ở HikariCP (HikariCP tự kiểm tra kết nối khi mượn; không có flag {{testOnBorrow}} như DBCP). Kết quả: lỗi reset sáng sáng về 0, p95 request ổn định dưới 100 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"TCP keepalive là kernel gửi gói probe định kỳ trên socket rảnh để xác nhận peer còn sống; nếu không có ACK sau một số probe, kernel đóng kết nối. Mặc định Linux đợi khoảng hai giờ mới bắt probe, trong khi tường lửa thường cắt kết nối rảnh sau vài phút, nên pool vẫn giữ socket "ma" và request đầu tiên bị connection reset. Mình bật Socket.setKeepAlive(true), hạ tcp_keepalive_time xuống một đến hai phút, và thêm heartbeat ứng dụng (ví dụ {{SELECT 1}}) vì keepalive chỉ phát hiện peer chết, không phát hiện database vẫn ACK nhưng treo xử lý query. Trên Linux tôi chỉnh {{tcp_keepalive_time=60}} giây, {{tcp_keepalive_intvl=15}} giây và {{tcp_keepalive_probes=3}} để phát hiện trong khoảng hai phút. Nếu đặt quá ngắn trên hàng ngàn kết nối, lượng gói probe có thể làm bận firewall và kernel, nên không quá ngắn. Keepalive_time cũng phải ngắn hơn idle timeout của tường lửa, và không bỏ heartbeat cho database."
+
+> Senior tip: Keepalive không phải bảo bối võ lâm: đặt quá ngắn trên hàng ngàn kết nối tạo lượng gói probe đáng kể nhưng đủ làm bận firewall và kernel. Quy tắc: keepalive_time ngắn hơn idle timeout tường lửa, và không bỏ heartbeat ứng dụng cho database vì keepalive không biết query có đang treo không.`,
+    
+    follow: [
+      'Vì sao keepalive không phát hiện được database vẫn ACK nhưng query treo, và bạn giải quyết như thế nào?',
+      'TCP keepalive khác HTTP keep-alive ở điểm nào, và có thể thay thế lẫn nhau không?'
+    ],
+    tags: ['TCP keepalive', 'half-open', 'connection pool', 'PostgreSQL', 'HikariCP', 'sysctl']
+  },
+  {
+    id: 'osnet-035',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'Server Tomcat của bạn bị chậm hoặc từ chối kết nối mới khi bị SYN flood: tấn công gửi hàng triệu gói SYN nhưng không bao giờ trả lời SYN-ACK. Hãy giải thích SYN queue khác accept queue ra sao, SYN cookies hoạt động theo nguyên lý gì để server không cần lưu trạng thái, và cách giảm thiểu trên Linux (somaxconn, tcp_max_syn_backlog, tcp_syncookies, giới hạn tốc độ kết nối mới).',
+    a: `**Tóm tắt:** SYN queue lưu các kết nối đang bắt tay (đã nhận SYN, chưa nhận ACK), còn accept queue lưu kết nối đã bắt tay xong chờ ứng dụng gọi accept(). SYN flood làm đầy SYN queue, kernel từ chối SYN mới → client không nhận SYN-ACK và bị timeout (không phải connection refused). SYN cookies cho server trả lời SYN-ACK mà **không lưu trạng thái**: mã cookie trong SYN-ACK băm thông tin kết nối và khóa bí mật; khi client trả ACK, server chỉ cần verify cookie mới tạo kết nối. Giảm thiểu: bật tcp_syncookies, nâng backlog, giới hạn tốc độ SYN mới từ mỗi nguồn bằng iptables/nftables.
+
+### SYN queue và accept queue
+Khi client gọi connect(), kernel gửi SYN và đưa kết nối vào SYN queue (trạng thái SYN_RECV), chờ ACK của client. Nhận đủ ACK → kernel đưa vào accept queue (ESTABLISHED) chờ Tomcat gọi accept(). Độ dài accept queue = min(Tomcat accept-count, net.core.somaxconn). SYN queue được giới hạn bởi tcp_max_syn_backlog.
+
+### Tại sao SYN flood làm server đến chết
+Tấn công gửi hàng triệu SYN với source IP giả mạo, không bao giờ trả ACK. SYN queue đầy nhanh (mỗi entry giữ vài phút do retransmit SYN-ACK). Kernel không còn chỗ cho SYN của khách hàng thật → từ chối hoặc bỏ SYN mới → client không nhận phản hồi → connect timeout. Server CPU cũng tốn vì gửi SYN-ACK lại nhiều lần.
+
+### SYN cookies nguyên lý (không lưu trạng thái)
+~~~seq
+title: SYN cookie handshake
+actors: Client | Server
+Client -> Server: SYN (seq=x)
+Server -> Server: tính cookie = hash(src, dst, seq, khóa bí mật)
+Server -> Client: SYN-ACK (seq=cookie, ack=x+1), không lưu trạng thái
+Client -> Server: ACK (ack=cookie+1)
+Server -> Server: verify cookie; hợp lệ mới tạo kết nối
+~~~
+Server không lưu socket nửa mở trong SYN queue; cookie trong SYN-ACK mã hóa đủ thông tin để tái tạo kết nối khi ACK quay lại. Cookie cũng chứa MSS, window scale, timestamp. Kết quả: SYN flood không làm đầy bảng trạng thái kernel.
+
+### Giảm thiểu trên Linux
+- tcp_syncookies=1: bật SYN cookies (mặc định đã bật, kernel tự dùng khi SYN queue đầy).
+- net.core.somaxconn và net.ipv4.tcp_max_syn_backlog: nâng lên (ví dụ 4096) để xếp hàng nhiều kết nối hơn.
+- iptables/nftables: giới hạn SYN mới từ mỗi địa chỉ nguồn (ví dụ 100 kết nối/giây, burst 200) để chặn flood từ một IP.
+- Tomcat: accept-count không quá nhỏ, đồng thời phải xử lý đủ nhanh (max-connections/thread pool) chứ không chỉ kéo dài hàng chờ.
+
+### Mã Java
+~~~java
+ServerSocket server = new ServerSocket(8080, 200); // backlog gợi ý cho accept queue
+server.setReuseAddress(true);
+while (true) {
+    try (Socket client = server.accept()) {
+        // Xử lý kết nối; đừng giữ thread accept chờ I/O lâu
+    }
+}
+~~~
+backlog trong Java chỉ là gợi ý cho accept queue; SYN queue thực sự do kernel kiểm soát.
+
+### Pitfall production
+- SYN cookies chỉ bật khi cần (kernel tự kích hoạt khi SYN queue đầy); khi bật, một số tính năng TCP (window scale, timestamp) có thể bị hạn chế cho kết nối đó.
+- Nâng backlog không cứu nếu thread Tomcat/accept-count quá ít: accept queue đầy thì kernel vẫn không đẩy SYN-ACK mới vào hàng, client vẫn timeout.
+- Source IP giả mạo nghĩa iptables chặn theo IP nguồn có hiệu lực hạn chế; kết hợp với giới hạn tổng số kết nối mới trên network edge/load balancer.
+
+### Ví dụ đời thực
+Sự kiện flash sale: trafic liên kết mới lúc cao nhất 80.000 kết nối/giây, trong đó giả mạo. netstat -s cho thấy "SYNs to LISTEN sockets dropped" tăng và ứng dụng báo liên kết mới timeout 12%. Điều tra: ss -s SYN_RECV chạm tcp_max_syn_backlog. Xử lý: bật tcp_syncookies=1 (đã có), nâng somaxconn lên 4096, iptables limit 150 SYN/s từ mỗi IP nguồn tại load balancer. Kết quả: liên kết thật timeout từ 12% xuống dưới 0,5%, CPU kernel giảm 30%.
+
+### Trả lời mẫu khi phỏng vấn
+"SYN queue chứa kết nối đang bắt tay, còn accept queue chứa kết nối bắt tay xong chờ ứng dụng gọi accept. SYN flood gửi hàng SYN không trả ACK làm đầy SYN queue, kernel từ chối SYN mới và khách hàng thật bị connect timeout chứ không phải connection refused. SYN cookies giải quyết bằng cách server trả SYN-ACK chứa cookie băm từ thông tin kết nối và khóa bí mật, không lưu trạng thái; khi ACK quay lại, server verify cookie mới tạo kết nối. Trên Linux mình bật tcp_syncookies, nâng somaxconn và tcp_max_syn_backlog, và giới hạn tốc độ SYN mới từ mỗi nguồn bằng iptables. Cân nhắc: nâng backlog không giúp nếu thread accept không kịp lấy kết nối khỏi hàng, và SYN cookies có thể làm mất một số tính năng TCP (window scale, timestamp) cho kết nối đó, nên chỉ bật khi cần."
+
+> Senior tip: SYN cookies là biện pháp khẩn cấp khi SYN queue đầy, không phải muốn bật liên tục (một số trường TCP như window scale có thể bị bỏ qua cho kết nối cookie). Tấn công thực tế thường kết hợp SYN flood với nguồn IP thật từ botnet — lúc đó giới hạn SYN mỗi IP không đủ, cần DDoS protection ở edge (scrubbing center, AWS Shield, Cloudflare) chứ không chỉ tuning kernel.`,
+
+    follow: [
+      'SYN queue và accept queue khác nhau thế nào, và accept-count của Tomcat ảnh hưởng hang nào?',
+      'Khi nào tcp_syncookies tự bật, và trade-off khi bật là gì?',
+      'SYN flood với source IP giả mạo vs botnet IP thật cần xử lý khác nhau thế nào?'
+    ],
+    tags: ['SYN flood', 'SYN cookies', 'SYN queue', 'accept queue', 'somaxconn', 'iptables', 'DDoS']
+  },
+  {
+    id: 'osnet-036',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'API nội bộ yêu cầu latency cực thấp cho mỗi kết nối mới. Hãy giải thích TCP Fast Open (TFO, RFC 7413) làm gì, cookie TFO trao đổi như thế nào, tại sao chỉ an toàn cho request idempotent, và giới hạn khi triển khai (tường lửa loại bỏ option TFO, Java chưa có API chuẩn).',
+    a: `**Tóm tắt:** TCP Fast Open (TFO, RFC 7413) cho phép client gửi dữ liệu ứng dụng ngay trong gói SYN đầu tiên, giảm bớt 1 RTT so với handshake TCP thường (bắt tay 3 bước rồi mới gửi request). Kết nối đầu tiên: server trả TFO cookie (mã bảo mật) trong SYN-ACK; client lưu cookie. Kết nối sau: client gửi SYN kèm cookie và dữ liệu, server có thể xử lý request ngay trước khi handshake hoàn tất. Chỉ dùng cho request idempotent (GET) vì dữ liệu TFO có thể bị retransmit/replay. Java chưa có API chuẩn để bật TFO; cấu hình ở kernel (tcp_fastopen), và một số tường lửa/load balancer loại bỏ option TFO nên client phải fallback về handshake bình thường.
+
+### TCP Fast Open hoạt động như thế nào
+~~~text
+Không TFO:
+Client -> Server: SYN
+Server --> Client: SYN-ACK
+Client -> Server: ACK          (handshake xong, 1 RTT trôi qua)
+Client -> Server: GET /api
+Server --> Client: response    (request mới đi sau 1 RTT)
+
+Có TFO (kết nối thứ 2 trở đi):
+Client -> Server: SYN + TFO cookie + GET /api   (data đi kèm SYN, tỉnh 1 RTT)
+Server --> Client: response
+~~~
+
+Kết nối đầu tiên vẫn bắt tay thường; server kèm theo TFO cookie trong SYN-ACK. Client lưu cookie (gắn với địa chỉ server). Kết nối sau, client đính cookie vào SYN và kèm dữ liệu; server verify cookie rồi xử lý dữ liệu ngay.
+
+### Vì sao chỉ request idempotent
+Dữ liệu trong SYN TFO không có sự bảo vệ hoàn toàn như dữ liệu sau handshake: nếu gói SYN bị mất và client gửi lại, dữ liệu đó có thể được xử lý hai lần (replay). POST thanh toán không thể chấp nhận việc trừ tiền hai lần; GET đọc sản phẩm thì không ảnh hưởng trạng thái. Do đó TFO chỉ bật cho endpoint idempotent.
+
+### Java: chưa có API chuẩn
+JDK 17/21 không có API công khai để bật TFO trên Socket/HttpClient. Bật ở kernel:
+~~~bash
+# Cho phép client và server khởi động TFO (3 = cả hai)
+sysctl -w net.ipv4.tcp_fastopen=3
+# Xem trạng thái
+sysctl net.ipv4.tcp_fastopen
+~~~
+Sau đó ứng dụng Java kết nối như bình thường; kernel tự quản lý cookie và gửi dữ liệu kèm SYN nếu cả hai phía đều hỗ trợ.
+
+### Mã Java (kết nối thường, TFO do kernel lo)
+~~~java
+HttpClient client = HttpClient.newBuilder()
+    .connectTimeout(Duration.ofSeconds(2))
+    .build();
+HttpRequest request = HttpRequest.newBuilder()
+    .uri(URI.create("https://api.internal.example.com/order"))
+    .GET()
+    .build();
+// TFO không bật qua code Java; nếu kernel hỗ trợ, dữ liệu GET đầu tiên
+// có thể được gửi kèm SYN và tiết kiệm 1 RTT
+HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
+~~~
+13 dòng. TFO tự động nếu cả client và server bật tcp_fastopen; nếu một bên không hỗ trợ, kernel fallback về handshake thường, ứng dụng không cần đổi code.
+
+### Giới hạn khi triển khai
+- Một số tường lửa, NAT, load balancer cũ không nhận dạng option TFO trong SYN và loại bỏ hoặc chặn gói → client nhận RST hoặc timeout, rồi fallback về handshake thường. Việc fallback này tốn thêm thời gian nên nên đo thực tế trước khi bật toàn cục.
+- TFO cookie giữ lại trong thời gian nhất định; nếu địa chỉ IP của client thay đổi (di động chuyển WiFi sang 4G), cookie cũ không dùng được, bắt tay lại từ đầu.
+- Không bật TFO cho POST/PUT/DELETE/thanh toán; chỉ cho GET, tra cứu, health check idempotent.
+
+### Pitfall production
+Bật TFO cho tất cả API trừ một số endpoint ghi — sau đó dev mới ý ra endpoint "GET /report?xoa=tat-ca" tồn tại và dữ liệu TFO bị replay gây xử lý lặp. Luôn kiểm tra danh sách endpoint idempotent trước khi bật TFO, và coi TFO như tối ưu hóa latency chứ không phải tính năng cốt lõi.
+
+### Ví dụ đời thực
+API nội bộ giữa service gọi authentication service, RTT trung bình 8 ms. Đo trước khi bật TFO: p95 latency kết nối mới 25 ms (bao gồm handshake TCP + TLS). Sau khi bật tcp_fastopen=3 ở cả hai phía và chỉ cho endpoint GET /auth/token: p95 xuống 17 ms (tiết kiệm 1 RTT ~8 ms), phần trăm kết nối sử dụng TFO đạt 68%. Endpoint POST /thanh-toan giữ nguyên handshake thường.
+
+### Trả lời mẫu khi phỏng vấn
+"TCP Fast Open cho phép gửi dữ liệu ứng dụng trong gói SYN đầu tiên, tiết kiệm một RTT cho mỗi kết nối mới. Cơ chế: kết nối đầu tiên bắt tay thường, server kèm TFO cookie trong SYN-ACK; các kết nối sau client gửi SYN kèm cookie và dữ liệu, server verify cookie và xử lý ngay. Vì dữ liệu trong SYN có thể bị gửi lại và xử lý lặp, TFO chỉ an toàn cho request idempotent như GET. Java chưa có API chuẩn, nên mình bật tcp_fastopen=3 ở kernel; kernel tự quản lý cookie và fallback về handshake thường nếu một bên không hỗ trợ. Lưu ý một số tường lửa cũ loại bỏ option TFO, nên phải đo latency thực tế trước khi bật toàn cục. TFO tỏa sáng ở những nơi tạo liên kết mới nhiều (sidecar, API gateway) chứ không phải connection pool dài hạn (keep-alive đã tiết kiệm handshake). Hãy đo phần trăm kết nối dùng TFO trước khi tuyên bố thắng lợi."
+
+> Senior tip: TFO tỏa sáng ở những nơi tạo liên kết mới nhiều (service mesh sidecar, API gateway, kết nối ngắn hạn) chứ không phải connection pool dài hạn (keep-alive đã tiết kiệm handshake). Hãy đo phần trăm kết nối thực sự dùng TFO (metric TCPFastOpenActive trong /proc/net/netstat hoặc ss -n) trước khi tuyên bố thắng lợi.`,
+
+    follow: [
+      'TFO cookie bị mất hay hết hạn xảy ra khi nào, và client xử lý như thế nào?',
+      'Tại sao TFO không an toàn cho POST thanh toán, và replay attack diễn ra như thế nào?',
+      'TCP Fast Open và TLS 1.3 0-RTT có thể dùng cùng lúc không, và có redundancy không?'
+    ],
+    tags: ['TCP Fast Open', 'TFO', 'RFC 7413', 'handshake', 'latency', 'idempotent', 'sysctl']
   }
 );
