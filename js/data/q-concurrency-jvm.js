@@ -17062,5 +17062,141 @@ follow: [
     'Tiered compilation (C1/C2) là gì, và tiện ích của nó?'
   ],
   tags: ['class loading', 'JIT', 'bytecode', 'warm-up', 'interpreter', 'core']
+},
+{
+  id: 'jvm-109',
+  topic: 'jvm',
+  level: 'lead',
+  q: 'Service yêu cầu p99 dưới 10 ms, heap 4 GB, allocation 50 MB/s. Bạn chọn G1, ZGC hay Shenandoah? Đưa ra quyết định có số liệu và các flag cụ thể.',
+  a: `**Tóm tắt:** Với p99 dưới 10 ms và heap 4 GB trên JDK 21, Generational ZGC ({{-XX:+UseZGC -XX:+ZGenerational}}) thường là lựa chọn tốt nhất vì pause dưới 1 ms; G1 phù hợp khi cần throughput cao và pause 10–50 ms chấp nhận được; Shenandoah phù hợp JDK 17 với pause thấp nhưng overhead CPU cao hơn.
+
+### G1: throughput tốt, pause dự đoán được
+- G1 chia heap thành region 1–32 MB, pause = số region thu gom × thời gian mỗi region.
+- Với heap 4 GB và allocation 50 MB/s, G1 mixed GC thường pause 10–30 ms.
+- Flag: {{-XX:+UseG1GC -XX:MaxGCPauseMillis=10 -XX:G1HeapRegionSize=2m}}.
+- Khi p99 yêu cầu dưới 10 ms, G1 đôi khi vượt; cần giảm region size và tăng thread GC.
+
+### ZGC generational (JDK 21): pause dưới 1 ms
+- ZGC dùng colored pointer và load barrier; relocation concurrent, pause chỉ quét root (thường < 1 ms).
+- Generational (JDK 21) thêm young/old generation, giảm overhead so với ZGC non-gen (JDK 17).
+- Flag: {{-XX:+UseZGC -XX:+ZGenerational -XX:ZCollectionInterval=5 -XX:ZAllocationSpikeTolerance=2}}.
+- Overhead CPU: 5–15% so với G1; cần CPU headroom.
+
+### Shenandoah: pause thấp trên JDK 17
+- Shenandoah pause thường < 10 ms, overhead CPU cao hơn ZGC.
+- Flag: {{-XX:+UseShenandoahGC -XX:ShenandoahGCHeuristics=adaptive}}.
+- Trên JDK 21, ZGC generational thường được ưu tiên hơn Shenandoah.
+
+### Bảng quyết định
+| Yêu cầu p99 | Heap | JDK | Chọn |
+|---|---|---|---|
+| < 5 ms | ≥ 4 GB | 21+ | ZGC generational |
+| 5–50 ms | bất kỳ | 17+ | G1 |
+| < 10 ms | bất kỳ | 17 | Shenandoah |
+
+### Ví dụ đời thực
+Service thanh toán p99 SLO 8 ms trên JDK 21 heap 4 GB. Ban đầu G1 với MaxGCPauseMillis=8 vẫn thỉnh thoảng pause 25 ms → p99 40 ms. Đổi sang ZGC generational, p99 xuống 6 ms, CPU tăng 8% nhưng vẫn trong budget. Trade-off chấp nhận được vì SLO quan trọng hơn throughput.
+
+### Trả lời mẫu khi phỏng vấn
+"Với p99 dưới 10 ms và heap 4 GB trên JDK 21, tôi chọn Generational ZGC vì pause dưới 1 ms nhờ relocation concurrent và colored pointer. G1 phù hợp khi pause 10–50 ms chấp nhận được và cần throughput cao; Shenandoah phù hợp JDK 17 với pause thấp. Quyết định dựa trên SLO latency, heap size và phiên bản JDK. Tôi luôn đo thực tế bằng GC log và JFR trước khi chốt, vì overhead CPU của ZGC có thể ảnh hưởng throughput."
+
+> Senior tip: Không chọn GC theo trào lưu; đo pause distribution (p99, p99.9) bằng JFR GC phase event và so sánh throughput. ZGC overhead CPU có thể tăng 10–20% — cần headroom CPU.
+`,
+  follow: [
+    'ZGC generational khác ZGC non-gen ở điểm nào và overhead CPU thay đổi ra sao?',
+    'G1 mixed GC là gì và vì sao pause có thể vượt MaxGCPauseMillis?',
+    'Làm sao đo pause distribution chính xác bằng JFR?'
+  ],
+  tags: ['GC', 'ZGC', 'G1', 'Shenandoah', 'latency', 'lead']
+},
+{
+  id: 'jvm-110',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Pod Java limit 4 GB, -Xmx2 GB, heap chỉ dùng 1,2 GB nhưng RSS lên 3,8 GB rồi bị OOMKilled. Native memory, thread stack và direct buffer đóng góp ra sao?',
+  a: `**Tóm tắt:** RSS = heap + metaspace + thread stack + direct buffer + native library + JVM overhead. Pod bị kill vì tổng vượt limit, dù heap chưa đầy. Dùng NMT (Native Memory Tracking) để phân rã.
+
+### RSS gồm những gì
+- Heap: -Xmx (2 GB) nhưng committed có thể lớn hơn used.
+- Metaspace: class metadata, thường 100–300 MB.
+- Thread stack: mỗi thread mặc định 1 MB (Linux x86_64; 2 MB trên AArch64) — đây là dung lượng **reserved**, RSS/committed chỉ gồm các page stack đã được chạm tới nên thread nhàn rỗi tốn RSS ít hơn nhiều.
+- Direct buffer: ByteBuffer.allocateDirect, Netty buffer pool.
+- Native library: JNI, zlib, SSL, JNI agent.
+- JVM overhead: code cache, GC structures, symbol table.
+
+### Vì sao heap chưa đầy vẫn OOMKilled
+- Limit container = 4 GB, JVM không biết limit trừ khi UseContainerSupport.
+- Thread pool không giới hạn → tạo 2000 thread → 2 GB stack reserved, RSS tăng dần theo page đã chạm tới.
+- Direct buffer leak → native memory tăng.
+- Metaspace leak sau redeploy.
+
+### Chẩn đoán bằng NMT
+- Bật: {{-XX:NativeMemoryTracking=detail}}.
+- Xem: {{jcmd <pid> VM.native_memory summary}}.
+- Chi tiết theo category: Java Heap, Class, Thread, Code, GC, Compiler, Internal, Symbol, Native Memory Tracking, Arena Chunk, Logging, Arguments, Module.
+- So sánh committed vs RSS; chênh lệch lớn → native leak (JNI/allocator).
+
+### Flag quan trọng
+- {{-XX:MaxDirectMemorySize=512m}} giới hạn direct buffer.
+- {{-Xss512k}} giảm stack mỗi thread (cẩn thận StackOverflowError).
+- {{-XX:+UseContainerSupport}} (mặc định JDK 10+) để JVM đọc cgroup limit.
+
+### Ví dụ đời thực
+Pod limit 4 GB, -Xmx2 GB. Sau 3 ngày RSS 3,8 GB → OOMKilled. NMT cho thấy Thread committed 1,6 GB (3200 thread từ unbounded executor) và Direct 600 MB (Netty leak). Sửa: giới hạn thread pool 200, leak fix, MaxDirectMemorySize=512m. RSS ổn định 2,9 GB.
+
+### Trả lời mẫu khi phỏng vấn
+"Pod bị OOMKilled dù heap chưa đầy vì RSS là tổng heap + metaspace + thread stack + direct buffer + native. Với limit 4 GB và -Xmx2 GB, nếu tạo 3000 thread với stack reserve 1 MB/thread và chạy sâu, phần stack committed/RSS có thể lên tới hàng GB → vượt limit. Tôi bật NativeMemoryTracking=detail và chạy jcmd VM.native_memory summary để phân rã committed theo category. Sau đó đặt MaxDirectMemorySize, giảm Xss, giới hạn thread pool và bật UseContainerSupport. Quan trọng là heap sizing phải chừa chỗ cho native; quy tắc thumb: -Xmx = 60–70% container limit."
+
+> Senior tip: Luôn đặt -Xmx = 60–70% container limit; phần còn lại cho native. NMT có overhead ~5–10% performance, chỉ bật khi điều tra.
+`,
+  follow: [
+    'NativeMemoryTracking có overhead bao nhiêu và khi nào bật?',
+    'Làm sao phân biệt committed memory và RSS trong container?',
+    'Netty direct buffer pool hoạt động thế nào và vì sao leak?'
+  ],
+  tags: ['container', 'NMT', 'OOMKilled', 'native memory', 'direct buffer']
+},
+{
+  id: 'jvm-111',
+  topic: 'jvm',
+  level: 'senior',
+  q: 'Dùng JFR để tìm allocation hotspot trên production: continuous recording, event streaming và cách đọc kết quả.',
+  a: `**Tóm tắt:** JFR (Java Flight Recorder) ghi sự kiện JVM với overhead thấp (< 2%). Dùng continuous recording + event streaming để tìm allocation hotspot mà không restart ứng dụng.
+
+### Continuous recording
+- Bật khi khởi động: {{-XX:StartFlightRecording=disk=true,dumponexit=true,filename=/tmp/app.jfr,maxsize=500m,maxage=1h}}.
+- Hoặc runtime: {{jcmd <pid> JFR.start name=cont dumponexit=true filename=/tmp/cont.jfr maxage=1h maxsize=500m}} (bỏ qua {{duration}} thì recording không giới hạn thời gian; không đặt {{duration=0}}).
+- Ghi liên tục vào disk, giữ window thời gian gần nhất.
+
+### Event streaming (JDK 14+)
+- API: {{jdk.jfr.consumer.RecordingStream}}.
+- Lắng nghe event {{jdk.ObjectAllocationInNewTLAB}} và {{jdk.ObjectAllocationOutsideTLAB}}.
+- Cho phép xử lý real-time mà không ghi file.
+
+### Tìm allocation hotspot
+- Mở file .jfr bằng JMC (Java Mission Control).
+- Tab Memory → Allocation → theo class và stack trace.
+- Sắp xếp theo total size; top stack trace cho biết method tạo nhiều object.
+- Combine với method profiling (jdk.ExecutionSample) để thấy CPU.
+
+### Overhead và an toàn production
+- JFR overhead thường < 2% CPU, < 1% heap.
+- Chỉ bật event cần thiết; tắt profiling chi tiết nếu overhead cao.
+- JFR không cần agent bên ngoài; có sẵn trong JDK.
+
+### Ví dụ đời thực
+Service allocation 200 MB/s nhưng heap ổn định → GC nhiều. Bật JFR continuous 30 phút, JMC cho thấy 40% allocation từ {{ObjectMapper.writeObject}} tạo byte[] tạm. Sửa: reuse buffer và streaming serialization → allocation giảm 60%, GC pause giảm 3x.
+
+### Trả lời mẫu khi phỏng vấn
+"JFR là công cụ profiling có sẵn trong JDK với overhead thấp. Tôi bật continuous recording để giữ window gần nhất, hoặc dùng RecordingStream để stream event real-time. Để tìm allocation hotspot, tôi đọc event ObjectAllocationInNewTLAB/OutsideTLAB trong JMC, sắp xếp theo total size và stack trace. Kết hợp với method profiling để thấy method nào vừa allocate vừa consume CPU. JFR an toàn cho production vì overhead dưới 2%, không cần restart."
+
+> Senior tip: JFR recording có thể dump khi gặp OOM: {{-XX:+HeapDumpOnOutOfMemoryError}} kết hợp JFR dump on exit. Dùng jcmd JFR.dump để lấy snapshot tức thì mà không dừng ứng dụng.
+`,
+  follow: [
+    'ObjectAllocationInNewTLAB và OutsideTLAB khác nhau thế nào?',
+    'Làm sao stream JFR event real-time bằng RecordingStream?',
+    'JFR overhead được đo bằng cách nào?'
+  ],
+  tags: ['JFR', 'profiling', 'allocation', 'production']
 }
 );
