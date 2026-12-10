@@ -8919,5 +8919,250 @@ Tôi dùng Amazon CloudFront (CDN của AWS) để sao chép nội dung tĩnh (h
   refs: [
     { type: 'doc', title: 'Amazon CloudFront', url: 'https://aws.amazon.com/cloudfront/' }
   ]
+},
+{
+  id: 'aws-127',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế VPC cho hệ thống ngân hàng: ứng dụng Spring Boot trên ECS Fargate ở private subnet cần gọi S3 (lưu chứng từ) và Secrets Manager (lấy mật khẩu database) mà không qua Internet, đồng thời hệ thống cung cấp API tra cứu thanh toán cho đối tác doanh nghiệp qua AWS PrivateLink. Bạn chia subnet, cấu hình NAT Gateway, VPC endpoint và endpoint policy ra sao, và bảo mật cả hai chiều như thế nào?',
+  a: `**Tóm tắt:** VPC ngân hàng chia thành public subnet (ALB và NAT Gateway), private subnet (ứng dụng ECS) và data subnet (RDS, không ra Internet) trên 2-3 Availability Zone. Lời gọi nội bộ tới S3 và Secrets Manager đi qua VPC endpoint trong mạng AWS (gateway endpoint cho S3, interface endpoint cho Secrets Manager với private DNS), không qua NAT Gateway và không ra Internet. Đối tác gọi API ngân hàng qua AWS PrivateLink (VPC Endpoint Services) với Network Load Balancer trước API, Security Group và endpoint policy siết chặt. Ứng dụng Java dùng IAM role + AWS SDK để lấy secret, không hard-code credential.
+
+### Hiểu nhanh
+VPC giống một khu công nghiệp có tường rào. **Public subnet** là khu vực trước cổng, có đường ra đường phố lớn (Internet Gateway), chỉ đặt ALB và NAT Gateway. **Private subnet** là khu xưởng bên trong, nhân viên (ứng dụng) ở đây làm việc an toàn, không ai từ ngoài đường vào được trực tiếp; muốn gọi bên ngoài phải qua chốt bảo vệ một chiều (NAT Gateway). **Data subnet** là kho vật tư nhạy cảm (database), hoàn toàn kín, chỉ ứng dụng được vào. **VPC endpoint** là đường hầm riêng trong khu công nghiệp dẫn thẳng tới kho hàng của AWS (S3, Secrets Manager), không ra đường phố, không tốn phí NAT. **AWS PrivateLink** giống cửa kính phục vụ đối tác: đối tác đứng ngoài gọi vào kính này, nhân viên bên trong giao dịch, đối tác không được bước vào khu công nghiệp. Mọi giao dịch đều được ghi nhật ký (VPC Flow Logs, CloudTrail).
+
+### Thuật ngữ (giải thích từ gốc)
+- **VPC (Virtual Private Cloud)**: mạng riêng ảo của bạn trên AWS, tự quy hoạch dải IP (CIDR), subnet và route table.
+- **Subnet (mạng con)**: phân vùng nhỏ trong VPC, mỗi subnet nằm trong một Availability Zone (AZ).
+- **Availability Zone (AZ)**: một hoặc nhiều trung tâm dữ liệu tách biệt về điện và mạng trong một region; hỏng một AZ không làm hỏng AZ khác.
+- **Public subnet**: subnet có route ra Internet Gateway, dùng cho ALB và NAT Gateway, không đặt ứng dụng hay database nhạy cảm.
+- **Private subnet**: subnet không có route ra Internet Gateway, dùng cho ứng dụng, không bị truy cập trực tiếp từ Internet.
+- **Data subnet / isolated subnet**: subnet chỉ có route nội bộ, dùng cho RDS, không ra Internet.
+- **Internet Gateway (IGW)**: cổng hai chiều giữa VPC và Internet.
+- **NAT Gateway**: cho máy ở private subnet ra Internet (ví dụ tải bản vá), tính phí theo giờ và theo GB dữ liệu xử lý, chặn kết nối bắt đầu từ ngoài vào.
+- **VPC endpoint**: lối đi nội bộ từ VPC tới dịch vụ AWS mà không ra Internet. Gateway endpoint (S3, DynamoDB) gắn vào route table, miễn phí. Interface endpoint (PrivateLink) tạo card mạng ảo (ENI) trong subnet, tính phí theo giờ và theo GB, dùng cho Secrets Manager, KMS, ECR, CloudWatch Logs.
+- **Private DNS**: tên miền mặc định của dịch vụ AWS (ví dụ secretsmanager.ap-southeast-1.amazonaws.com) phân giải về IP private của endpoint trong VPC, nên SDK gọi như bình thường mà không đổi code và không ra Internet.
+- **Endpoint policy**: chính sách trên endpoint giới hạn principal (ai) và action (làm gì) được phép.
+- **AWS PrivateLink / VPC Endpoint Service**: cho phép dịch vụ của bạn (API ngân hàng) được gọi từ VPC khác hoặc từ đối tác ngoài, không qua Internet công cộng khi gọi từ VPC đối tác.
+- **Network Load Balancer (NLB)**: cân bằng tải lớp 4, giữ IP client, dùng làm điểm vào trước API trước khi tạo VPC Endpoint Service.
+- **Security Group**: tường lửa stateful gắn vào tài nguyên, nhớ kết nối đã cho vào thì tự cho phản hồi về.
+- **VPC Flow Logs**: ghi log mọi gói tin đi vào/ra card mạng ảo, dùng để điều tra sự cố bảo mật.
+
+### Cơ chế từng bước
+**1. Ứng dụng nội bộ gọi Secrets Manager và S3:**
+1. Task ECS (ví dụ 10.0.11.25 ở private subnet AZ-a) gọi Secrets Manager bằng AWS SDK với tên miền mặc định. Vì bật private DNS, tên miền này phân giải về IP của interface endpoint trong private subnet.
+2. Interface endpoint không dùng route prefix-list trong route table (prefix-list chỉ áp dụng cho gateway endpoint của S3/DynamoDB). IP private của endpoint nằm trong CIDR của VPC nên traffic đi theo route local nội bộ tới đúng card mạng (ENI) của endpoint, không qua NAT và không ra Internet.
+3. Security Group của endpoint chỉ cho phép ingress TCP 443 từ Security Group của task ECS.
+4. Endpoint chuyển yêu cầu vào Secrets Manager qua mạng nội bộ AWS; kết quả quay ngược cùng đường. Task không log mật khẩu ra màn hình hay file log.
+5. Khi task lưu file chứng từ lên S3: route table có route prefix-list S3 trỏ vào gateway endpoint, miễn phí, không tốn phí NAT theo GB.
+
+**2. NAT Gateway:**
+- Mỗi AZ một NAT Gateway đặt trong public subnet của chính AZ đó. Route table private của AZ nào trỏ tới NAT của AZ đó. Như vậy mất một AZ không làm mất khả năng ra Internet của các AZ còn lại, và tránh phí dữ liệu chéo AZ. NAT chỉ giữ lại cho traffic thật sự cần ra Internet, ví dụ gọi API đối tác nằm ngoài AWS.
+
+**3. Đối tác gọi API ngân hàng qua AWS PrivateLink:**
+1. Ngân hàng đặt API Spring Boot sau Network Load Balancer (NLB) trong private subnet.
+2. Tạo VPC Endpoint Service trỏ tới NLB, cho phép đối tác gửi yêu cầu kết nối (endpoint connection request).
+3. Đối tác tạo interface endpoint trong VPC của mình và gửi yêu cầu kết nối; phía cung cấp dịch vụ (ngân hàng) chấp nhận yêu cầu kết nối đó. Đối tác gọi API ngân hàng qua tên miền riêng (private DNS) mà không qua Internet công cộng.
+4. Endpoint policy trên VPC Endpoint Service giới hạn principal ARN của đối tác và action được phép; không tham chiếu chéo Security Group giữa hai VPC/account khác nhau (Security Group không tham chiếu được sang VPC khác). Phía ngân hàng chỉ expose NLB qua endpoint dịch vụ này, không mở ra Internet.
+5. VPC Flow Logs trên ENI của endpoint ghi lại lưu lượng kết nối, còn log ứng dụng/NLB ghi lại các lời gọi API (HTTP) từ đối tác; CloudTrail chỉ ghi các lời gọi API quản trị của AWS (ví dụ tạo/chấp nhận kết nối endpoint), không ghi nội dung lời gọi API nghiệp vụ đi qua PrivateLink.
+
+### Bảng thiết kế tham khảo
+| Tầng | Subnet | Có IGW | Có NAT | VPC endpoint | Dùng khi |
+|---|---|---|---|---|---|
+| ALB/NAT | public | Có | Có (mỗi AZ một cái) | Không | Chỉ ALB và NAT Gateway |
+| Ứng dụng | private | Không | Có (trỏ NAT cùng AZ) | S3 (gateway), Secrets Manager/KMS (interface) | Chạy Spring Boot, gọi dịch vụ AWS |
+| Database | data/isolated | Không | Không | Không | Chỉ ứng dụng gọi được, không ra Internet |
+
+### Mã Java: lấy secret và lưu file (không hard-code credential)
+~~~java
+// Lấy secret từ Secrets Manager qua VPC endpoint (private DNS bật, không đổi code)
+SecretsManagerClient sm = SecretsManagerClient.create();
+GetSecretValueResponse res = sm.getSecretValue(
+    GetSecretValueRequest.builder()
+        .secretId("prod/ngan-hang/mat-khau-db")
+        .build());
+String matKhau = res.secretString();   // KHÔNG log vào console hay file log
+
+// Lưu file chứng từ lên S3 qua gateway endpoint (miễn phí, không qua NAT)
+S3Client s3 = S3Client.create();
+PutObjectRequest putReq = PutObjectRequest.builder()
+    .bucket("chung-tu-ngan-hang")
+    .key("2026/12/HD-12345.pdf")
+    .build();
+s3.putObject(putReq, RequestBody.fromFile(Paths.get("HD-12345.pdf")));
+~~~
+SDK tự phân giải tên miền dịch vụ AWS sang IP private của VPC endpoint, nên code không cần biết endpoint là gì và không cần hard-code access key.
+
+### Lỗi hay gặp
+- **Tắt private DNS cho interface endpoint.** Triệu chứng: SDK phân giải tên dịch vụ về IP public, traffic ra Internet qua NAT (tốn phí) hoặc bị chặn nếu subnet không có NAT. Cách tránh: bật enableDnsSupport và enableDnsHostnames trên VPC, bật private DNS cho interface endpoint.
+- **Một NAT Gateway dùng chung cho nhiều AZ.** Triệu chứng: AZ chứa NAT gặp sự cố là toàn hệ mất đường ra Internet; ngày thường phát sinh phí chéo AZ. Cách tránh: mỗi AZ một NAT, route table private của AZ nào trỏ NAT của AZ đó.
+- **Thiếu endpoint policy.** Triệu chứng: mọi principal trong VPC (bao gồm task của team khác) đều có thể dùng endpoint. Cách tránh: chính sách endpoint giới hạn principal ARN và action, kết hợp bucket policy.
+- **Kéo Docker image và ship log qua NAT.** Triệu chứng: phí NAT tăng vọt mỗi lần deploy. Cách tránh: thêm interface endpoint cho ECR và CloudWatch Logs.
+- **PrivateLink: phía cung cấp quên chấp nhận kết nối endpoint.** Triệu chứng: đối tác tạo endpoint nhưng trạng thái là pendingAcceptance, gọi API bị timeout. Cách tránh: phía cung cấp (ngân hàng) chấp nhận kết nối trong console/API, và endpoint policy chỉ cho phép principal ARN của đối tác.
+
+### Ví dụ đời thực
+Hệ thống core banking mới: 6 task ECS Fargate, Spring Boot, lưu chứng từ lên S3, lấy mật khẩu database từ Secrets Manager, đồng thời cung cấp API tra cứu thanh toán cho 3 đối tác doanh nghiệp. Ban đầu team chỉ có một NAT Gateway chung cho hai AZ, chưa có VPC endpoint, và đối tác gọi API qua Internet công cộng. Triệu chứng: mỗi lần deploy, 6 task pull image 600 MB qua NAT và ship log qua NAT, phí NAT Gateway khoảng 1.800 USD/tháng; đối tác phàn nàn gọi API qua Internet bị chậm và lo bảo mật. Đội tra VPC Flow Logs: nhiều traffic tới dịch vụ AWS đi qua NAT, metric NatGatewayBytesProcessed tăng đều. Nguyên gốc: thiếu endpoint, NAT không chia theo AZ, API đối tác qua Internet công cộng. Xử lý: thêm gateway endpoint S3, interface endpoint Secrets Manager/KMS/ECR/CloudWatch Logs bật private DNS, đặt một NAT Gateway mỗi AZ, tạo VPC Endpoint Service trước NLB của API và chấp nhận kết nối từ 3 đối tác. Kết quả: phí NAT giảm xuống chỉ còn traffic ra Internet thật sự (khoảng 200 USD/tháng), ứng dụng gọi secret và lưu file không qua Internet, đối tác gọi API qua PrivateLink không qua Internet công cộng, và mất một AZ không làm ngắt kết nối egress của các AZ còn lại.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chia VPC ngân hàng thành ba tầng trên 2-3 AZ: public subnet chỉ dành cho ALB và NAT Gateway, private subnet chạy Spring Boot, và data subnet cho database không ra Internet. Mỗi AZ một NAT Gateway, route table private của AZ nào trỏ NAT của AZ đó, để mất một AZ không làm mất đường ra Internet của các AZ khác và tránh phí chéo AZ. Tất cả lời gọi S3, Secrets Manager và KMS đi qua VPC endpoint trong mạng AWS: S3 dùng gateway endpoint miễn phí, Secrets Manager và KMS dùng interface endpoint bật private DNS, kèm endpoint policy và Security Group chỉ cho phép task gọi endpoint. Đối tác doanh nghiệp gọi API ngân hàng qua AWS PrivateLink (NLB trước API, VPC Endpoint Service, chấp nhận kết nối từ đối tác), không qua Internet công cộng. Ứng dụng Java dùng IAM role + AWS SDK lấy secret từ Secrets Manager, không hard-code credential và không log mật khẩu. Bật VPC Flow Logs và CloudTrail để điều tra và kiểm tra.
+> Senior tip: hãy vẽ route table trước khi vẽ diagram. Phần lớn sự cố không gọi được S3/Secrets Manager là thiếu endpoint hoặc sai route, không phải do code. Với PrivateLink, nhớ chấp nhận kết nối endpoint từ phía đối tác và siết chặt endpoint policy theo ARN của đối tác, nếu không ai cũng có thể kết nối vào dịch vụ của bạn.`,
+  follow: [
+    'Vì sao NAT Gateway nên đặt một cái mỗi AZ dù tổn thêm tiền?',
+    'Private DNS của VPC endpoint đóng vai trò gì, và gì xảy ra nếu tắt nó?',
+    'AWS PrivateLink khác VPC peering ở điểm nào, và khi nào chọn PrivateLink để đối tác gọi API?'
+  ],
+  tags: ['VPC', 'subnet', 'NAT Gateway', 'VPC endpoint', 'PrivateLink', 'Secrets Manager', 'S3', 'ngân hàng']
+},
+{
+  id: 'aws-128',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Hệ thống ngân hàng dùng Aurora PostgreSQL với một writer và ba reader qua reader endpoint. Giao dịch chuyển tiền ghi vào writer, còn báo cáo và tra cứu số dư đọc từ reader để giảm tải writer. Khách vừa chuyển tiền xong mà ngay tra số dư lại thấy số cũ do replica lag. Bạn thiết kế Spring Boot route ghi vào writer và đọc vào reader ra sao, xử lý đọc-ngay-sau-ghi, cảnh báo replica lag, và ứng dụng cần làm gì sau khi Aurora failover?',
+  a: `**Tóm tắt:** Aurora cluster có một writer (nhận ghi) và nhiều reader (chỉ đọc, dùng chung storage, replica lag thường dưới 1 giây nhưng có thể cao hơn khi quá tải). Spring Boot dùng AbstractRoutingDataSource để chọn nguồn dữ liệu: ghi luôn đi tới writer, đọc đi tới reader qua reader endpoint. Để khách không thấy số dư cũ ngay sau khi chuyển tiền, ứng dụng ghi nhãn phiên làm việc (session) trong một khoảng thời gian sau khi ghi và đọc từ writer trong khoảng này. Cần cảnh báo replica lag (ví dụ vượt 5 giây) để tự động chuyển đọc về writer, và sau failover writer mới thì reader endpoint thay đổi thành viên, ứng dụng phải kết nối lại được (DNS TTL ngắn, HikariCP retry).
+
+### Hiểu nhanh
+Aurora giống một nhà hàng có một đầu bếp (writer) nhận đơn hàng, và nhiều trợ bếp (reader) sao chép menu cho khách xem. Khách gọi món mới (ghi), nhưng menu của trợ bếp vẫn chưa được cập nhật (đọc từ reader) nên khách thấy món cũ — đó là replica lag. Để khách không thấy món cũ, nhà hàng ghi nhãn phiên làm việc của khách: trong vài phút đầu sau khi gọi món, xem thông tin từ đầu bếp (đọc từ writer), sau đó mới lấy từ menu của trợ bếp.
+
+### Thuật ngữ (giải thích từ gốc)
+- **Aurora**: engine tương thích PostgreSQL/MySQL, storage tách khỏi compute, 6 bản dữ liệu trên 3 AZ.
+- **Writer endpoint (cluster endpoint)**: DNS luôn trỏ tới instance ghi hiện tại.
+- **Reader endpoint**: DNS cân bằng giữa các reader, chỉ dùng đọc.
+- **Instance endpoint**: DNS cố định của một instance cụ thể.
+- **Replica lag**: khoảng trễ giữa lúc ghi trên writer và lúc reader thấy dữ liệu.
+- **Read-your-writes**: đảm bảo người dùng sau khi ghi thì đọc thấy dữ liệu vừa ghi.
+- **AbstractRoutingDataSource**: lớp Spring chọn nguồn dữ liệu (writer/reader) theo một khóa (ví dụ thread-local).
+- **ThreadLocal**: lưu giá trị riêng cho mỗi luồng xử lý.
+- **DNS TTL**: thời gian client cache kết quả phân giải tên miền.
+- **HikariCP**: connection pool của Spring Boot.
+
+### Cơ chế từng bước
+1. Khách chuyển tiền: controller ghi giao dịch qua writer. Trước khi transaction bắt đầu (trước khi lấy connection), đặt khóa định tuyến = writer cho luồng hiện tại; AbstractRoutingDataSource chỉ chọn nguồn dữ liệu tại thời điểm lấy connection đầu transaction, đặt khóa sau khi transaction đã bắt đầu thì không còn tác dụng.
+2. Thread-local chỉ sống trong một request/transaction trên một luồng xử lý, nó không tự hết hạn sau 10 giây và không truyền sang request kế tiếp (request sau có thể chạy trên luồng khác trong thread pool). Sau khi transaction kết thúc phải xóa khóa (ví dụ trong finally hoặc afterCompletion) để không rò rỉ sang request khác dùng lại cùng luồng.
+3. Muốn khách tra số dư ở request kế tiếp vẫn thấy số mới, phải lưu mốc "vừa ghi" ở tầng bao quát hơn một request: ví dụ session/cookie gắn thời điểm ghi, hoặc cột updatedAt của tài khoản trong database. Request tra cứu đọc mốc đó: còn trong khoảng thời gian ngắn (ví dụ 10 giây, hoặc cho tới khi replica lag đã bắt kịp) thì định tuyến đọc sang writer, ngoài khoảng này thì đọc từ reader. Chỉ dựa vào thread-local là không đủ cho read-your-writes giữa hai request.
+4. Replica lag vượt ngưỡng: CloudWatch cảnh báo, ứng dụng tự động chuyển đọc về writer cho đến khi lag bình thường.
+5. Aurora failover: reader được promote thành writer mới, reader endpoint điều hướng thành viên mới, ứng dụng phải kết nối lại qua cluster endpoint (DNS TTL ngắn, Hikari timeout ngắn, retry idempotent).
+
+### Mã Java: chọn writer/reader bằng AbstractRoutingDataSource (≤ 30 dòng)
+~~~java
+public class RoutingDataSource extends AbstractRoutingDataSource {
+    private static final ThreadLocal<String> LOOKUP_KEY = ThreadLocal.withInitial(() -> "reader");
+
+    public void setWriter() { LOOKUP_KEY.set("writer"); }
+    public void clear() { LOOKUP_KEY.remove(); }
+
+    @Override protected Object determineCurrentLookupKey() {
+        return LOOKUP_KEY.get();
+    }
+}
+~~~
+Trong dịch vụ chuyển tiền: gọi routingDataSource.setWriter() trước khi transaction ghi bắt đầu, và xóa khóa khi transaction kết thúc (finally/afterCompletion). Thread-local chỉ áp dụng trong đúng request đó; để request tra cứu kế tiếp cũng đọc từ writer, lưu mốc thời điểm ghi ở session/cookie hoặc cột updatedAt như mô tả ở trên.
+
+### Cấu hình tham khảo (Spring Boot)
+~~~yaml
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10      # writer pool, không quá lớn
+      connection-timeout: 3000   # fail nhanh thay vì treo
+~~~
+Lưu ý: {{socket-timeout}} không phải thuộc tính của HikariCP; timeout chấp nhận ở tầng socket của JDBC là thuộc tính của driver (ví dụ tham số socketTimeout trong JDBC URL khi dùng PostgreSQL driver), đặt trong JDBC URL chứ không đặt dưới hikari. TTL cache DNS của JVM cũng đặt lúc khởi động JVM/hệ điều hành, không đặt trong file yaml này.
+Ghi luôn qua cluster endpoint (writer), không dùng instance endpoint cố định của một instance cụ thể.
+
+### Lỗi hay gặp
+- **Đọc từ reader ngay sau khi ghi.** Triệu chứng: khách thấy số dư cũ (replica lag). Cách xử lý: dùng session-based read-your-writes như trên, hoặc chấp nhận đọc dữ liệu cũ.
+- **Replica lag cao.** Triệu chứng: báo cáo thiếu dữ liệu mới nhất. Cách xử lý: đặt alarm CloudWatch ReplicaLag (ví dụ vượt 5 giây), chuyển đọc về writer khi lag cao.
+- **Dùng instance endpoint cố định để ghi.** Triệu chứng: sau failover app vẫn ghi vào instance cũ (đã thành reader), bị lỗi read-only. Cách xử lý: luôn ghi qua cluster endpoint.
+- **TTL DNS dài.** Triệu chứng: sau failover một số task vẫn kết nối IP cũ trong vài phút. Cách xử lý: đặt TTL cache DNS ngắn (ví dụ khoảng 5 giây) ở cấu hình JVM/hệ điều hành lúc khởi động, không đặt trong file yaml của ứng dụng.
+- **Connection storm sau failover.** Triệu chứng: nhiều task kết nối lại cùng lúc, cạn max_connections. Cách xử lý: pool nhỏ, retry có backoff, PgBouncer/RDS Proxy.
+
+### Ví dụ đời thực
+Hệ thống thanh toán ngân hàng dùng Aurora 1 writer + 3 reader. Triệu chứng: khách gọi API chuyển tiền thành công, gọi lại API tra số dư, thấy số chưa trừ → khách khiếu nại bị lỗi hệ thống. Điều tra: CloudWatch ReplicaLagAverage nhảy lên 8 giây lúc cao điểm; API tra số dư đọc qua reader endpoint. Nguyên gốc: replica lag + đọc ngay sau ghi từ reader. Xử lý: triển khai AbstractRoutingDataSource, ghi vào writer và gắn mốc ghi ở session để request tra cứu ngay sau đó đọc writer trong khoảng 10 giây, đặt alarm ReplicaLag vượt 5 giây chuyển đọc tạm về writer. Kết quả: tỷ lệ khách thấy số dư cũ giảm từ khoảng 4% xuống dưới 0.1%, CPU writer không tăng rõ vì chỉ một phần nhỏ giao dịch bị ảnh hưởng.
+
+### Trả lời mẫu khi phỏng vấn
+Aurora cluster có một writer nhận ghi và nhiều reader chỉ đọc qua reader endpoint, replica lag thường dưới một giây nhưng có thể cao hơn lúc quá tải. Tôi dùng AbstractRoutingDataSource trong Spring Boot: ghi luôn đi tới writer, đọc đi tới reader; để khách không thấy số dư cũ ngay sau khi chuyển tiền, tôi ghi nhãn session trong khoảng thời gian ngắn (ví dụ 10 giây) và đọc từ writer trong khoảng này, sau đó quay reader. Tôi đặt alarm replica lag (vượt 5 giây) để tự động chuyển đọc về writer, và luôn ghi qua cluster endpoint không phải instance endpoint cố định. Sau failover, writer mới được promote, reader endpoint thay đổi thành viên, ứng dụng phải kết nối lại: DNS TTL ngắn (5 giây), HikariCP connection-timeout ngắn (socketTimeout là thuộc tính của JDBC driver, đặt trong JDBC URL nếu cần), retry idempotent. Mục tiêu là khách không thấy lỗi hoặc dữ liệu cũ, không chỉ là thời gian failover trên console.
+> Senior tip: read-your-writes chỉ cần áp dụng cho các trang nhận thông tin sau khi khách vừa ghi (ví dụ tra số dư sau chuyển tiền, xem đơn hàng vừa đặt), không cần áp dụng cho toàn bộ hệ thống vì đọc từ writer luôn tốn kém hơn và đè tải writer. Luôn cảnh báo replica lag và test failover thực tế trên staging.`,
+  follow: [
+    'Replica lag là gì và ảnh hưởng thế nào đến tra số dư sau khi chuyển tiền?',
+    'AbstractRoutingDataSource chọn writer/reader theo thế nào, và thread-local có rủi ro gì không?',
+    'Sau Aurora failover, ứng dụng cần cấu hình gì để kết nối lại nhanh?'
+  ],
+  tags: ['Aurora', 'PostgreSQL', 'read replica', 'reader endpoint', 'AbstractRoutingDataSource', 'replica lag', 'failover', 'HikariCP']
+},
+{
+  id: 'aws-129',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hoá đơn AWS 40.000 USD/tháng của hệ thống Java ngân hàng. Thay vì cắt theo từng loại dịch vụ, bạn tính chi phí trên mỗi 1.000 giao dịch thanh toán và trên mỗi 1.000 request API của từng service, xếp hạng service đắt nhất trên mỗi đơn vị, sau đó lập kế hoạch cắt 30% theo thứ tự ưu tiên, dựng showback cho từng team và cảnh báo khi chi phí đơn vị tăng. Làm thế nào và theo thứ tự nào?',
+  a: `**Tóm tắt:** Không cắt mù theo tổng hoá đơn. Dùng CUR (Báo cáo Chi phí và Sử dụng chi tiết) gộp với tag (team, env, service) và metric CloudWatch (số giao dịch, số request) để tính "chi phí trên mỗi 1.000 giao dịch thanh toán" và "chi phí trên mỗi 1.000 request API" cho từng service. Xếp hạng service đắt nhất trên mỗi đơn vị, sau đó cắt 30% theo thứ tự: right-size theo p95 (không theo trung bình), chuyển Graviton cho service Java, Spot cho batch/đối soát, VPC endpoint thay NAT, S3 lifecycle/Intelligent-Tiering, Savings Plans chỉ sau khi right-size xong, tắt dev/staging ngoài giờ. Dựng showback/chargeback cho từng team, đặt AWS Budgets cảnh báo tổng chi phí/dự báo vượt ngưỡng và CloudWatch alarm trên metric unit cost tự tính để cảnh báo khi chi phí đơn vị tăng. Mỗi bước đều có số liệu trước/sau.
+
+### Hiểu nhanh
+Hoá đơn tổng giống số tiền chi cho cửa hàng toàn tháng, không biết món nào đắt. Unit cost giống tính "phải trả bao nhiêu tiền để bán được một chiếc áo" — nếu áo A bán 100 chiếc chi 5.000 USD, áo B bán 10 chiếc chi 4.000 USD, thì áo B là vấn đề thực sự dù tổng tiền ít hơn. Cắt chi phí theo unit cost nghĩa là tấn công món đắt nhất trên mỗi đơn vị kinh doanh, không phải cắt ngang theo tổng hoá đơn.
+
+### Thuật ngữ (giải thích từ gốc)
+- **CUR (Cost and Usage Report)**: báo cáo chi phí chi tiết nhất của AWS, đẩy vào S3.
+- **Cost allocation tag**: nhãn (team, env, service, cost-center) để chia phí cho từng nhóm.
+- **Cost Explorer**: dịch vụ xem và phân tích hoá đơn theo dịch vụ, tag, vùng.
+- **Unit cost**: chi phí trên một đơn vị kinh doanh (ví dụ mỗi 1.000 giao dịch, mỗi 1.000 request API).
+- **Right-sizing**: thay đổi kích thước tài nguyên khớp với mức sử dụng thực.
+- **p95**: giá trị dưới đó nằm 95% mẫu đo, dùng thay trung bình để tránh che giờ cao điểm.
+- **Savings Plans**: cam kết chi tiền mỗi giờ trong 1-3 năm để được giảm giá compute.
+- **Spot**: dung lượng EC2/Fargate dư, rẻ hơn nhiều nhưng có thể bị thu hồi 2 phút.
+- **Graviton**: chip ARM của AWS, giá trên hiệu năng tốt hơn x86 cùng thế hệ.
+- **AWS Budgets**: đặt ngưỡng chi phí và gửi cảnh báo khi vượt hoặc dự kiến vượt.
+- **Showback/chargeback**: báo cáo chi phí cho từng team (showback) hoặc trừ trực tiếp ngân sách team (chargeback).
+
+### Cơ chế từng bước
+1. Gán tag bắt buộc (team, env, service) trên mọi tài nguyên, bật CUR và Cost Explorer.
+2. Kết hợp CUR với số liệu kinh doanh: số giao dịch thanh toán từ log ứng dụng/CloudWatch metric, số request API.
+3. Tính unit cost từng service: chi phí AWS của service chia cho số đơn vị. Ví dụ service thanh toán chi 15.000 USD/tháng cho 6 triệu giao dịch → 2,50 USD trên mỗi 1.000 giao dịch (tức 2.500 USD trên mỗi 1 triệu giao dịch).
+4. Xếp hạng: service nào có unit cost cao nhất và chịu phần lớn tổng hoá đơn mới xử lý trước.
+5. Cắt theo thứ tự ưu tiên (xem bảng dưới).
+6. Dựng showback: mỗi tuần gửi báo cáo chi phí và unit cost cho từng team.
+7. Đặt AWS Budgets cảnh báo khi tổng chi phí vượt hoặc dự kiến vượt ngưỡng ngân sách; muốn cảnh báo theo unit cost thì tự tính metric unit cost (chi phí chia số giao dịch/request) và đặt CloudWatch alarm trên metric đó, vì Budgets chỉ theo dõi chi phí/sử dụng của AWS chứ không tự chia cho số liệu kinh doanh của hệ thống.
+
+### Bảng đòn bẩy cắt 30% (theo thứ tự)
+| Thứ tự | Đòn bẩy | Tác động | Lưu ý |
+|---|---|---|---|
+| 1 | Right-size theo p95 | Cao | Theo CloudWatch p95 CPU/memory 2-4 tuần, giảm bước nhỏ, theo dõi độ trễ p99 |
+| 2 | Chuyển Graviton cho Java | Cao | Kiểm tra thư viện native hỗ trợ ARM, thường giảm khoảng 20% |
+| 3 | Spot cho batch/đối soát | Cao | Chỉ workload không state, có checkpoint, chịu được thu hồi 2 phút |
+| 4 | VPC endpoint thay NAT | Trung bình | Traffic S3/Secrets Manager không qua NAT, giảm phí NAT theo GB |
+| 5 | S3 lifecycle / Intelligent-Tiering | Trung bình | Chuyển dữ liệu ít dùng sang lớp lưu rẻ hơn, xóa multipart upload dở dang |
+| 6 | Savings Plans cho phần nền | Trung bình | Chỉ sau khi right-size xong, cam kết phần nền chắc chắn chạy 24/7 |
+| 7 | Tắt dev/staging ngoài giờ | Thấp | Scheduled scaling về 0 ngoài giờ hành chính |
+
+### Mã Java: ghi metric số giao dịch để tính unit cost
+~~~java
+// Ghi số lượng giao dịch thanh toán thành công mỗi phút vào CloudWatch
+CloudWatchClient cw = CloudWatchClient.create();
+PutMetricDataRequest req = PutMetricDataRequest.builder()
+    .namespace("NganHang/ThanhToan")
+    .metricData(MetricDatum.builder()
+        .metricName("GiaoDichThanhCong")
+        .value(soGiaoDich)
+        .unit(StandardUnit.COUNT)
+        .build())
+    .build();
+cw.putMetricData(req);
+~~~
+Kết hợp với CUR: chi phí dịch vụ thanh toán trong tháng chia cho tổng số giao dịch = unit cost.
+
+### Lỗi hay gặp
+- **Cắt theo CPU trung bình.** Triệu chứng: giảm instance nhưng giờ cao điểm vẫn chậm, autoscale bổ thêm instance, tổng tiền không giảm. Cách xử lý: theo p95, không theo trung bình.
+- **Mua Savings Plans trước khi right-size.** Triệu chứng: cam kết trả tiền cho tài nguyên oversized. Cách xử lý: right-size xong mới mua cho phần nền.
+- **Quên tag.** Triệu chứng: Cost Explorer không biết tiền thuộc team nào, không ai chịu trách nhiệm. Cách xử lý: chính sách từ chối tạo tài nguyên không tag.
+- **Spot cho workload stateful không checkpoint.** Triệu chứng: bị thu hồi giữa chừng, chạy lại từ đầu, chi phí gấp đôi. Cách xử lý: Spot chỉ cho worker không state.
+
+### Ví dụ đời thực
+Hệ thống ngân hàng hoá đơn 40.000 USD/tháng. Dùng CUR + tag tính unit cost: service thanh toán chi 15.000 USD/tháng cho 6 triệu giao dịch (2,50 USD trên mỗi 1.000 giao dịch), service báo cáo chi 8.000 USD/tháng nhưng chỉ chạy 200 báo cáo (40 USD trên mỗi báo cáo — đắt bất thường). Đội xử lý: right-size RDS báo cáo (CPU p95 15%), chuyển báo cáo sang reader endpoint không phải writer, tắt instance báo cáo ngoài giờ, dùng Spot cho job đối soát đêm. Kết quả sau 8 tuần: hoá đơn về 28.000 USD (giảm 30%), chi phí service báo cáo giảm còn 2.400 USD/tháng cho 200 báo cáo (12 USD trên mỗi báo cáo), và mỗi team nhận showback hàng tuần để tự kiểm soát chi phí.
+
+### Trả lời mẫu khi phỏng vấn
+Với hoá đơn 40.000 USD/tháng, tôi không cắt mù theo từng loại dịch vụ mà tính chi phí theo đơn vị kinh doanh. Đầu tiên gán tag bắt buộc (team, env, service) và bật CUR để biết tiền chảy ở đâu, kết hợp với số liệu giao dịch từ CloudWatch để tính chi phí trên mỗi 1.000 giao dịch thanh toán và trên mỗi 1.000 request API của từng service. Xếp hạng service đắt nhất trên mỗi đơn vị, sau đó cắt theo thứ tự: right-size theo p95 (không theo trung bình), chuyển Graviton cho Java, Spot cho batch/đối soát, VPC endpoint thay NAT, S3 lifecycle xóa dữ liệu cũ, Savings Plans chỉ sau khi right-size xong, tắt dev/staging ngoài giờ. Xây dựng showback hàng tuần cho từng team, đặt AWS Budgets cảnh báo tổng chi phí và CloudWatch alarm trên metric unit cost tự tính khi chi phí đơn vị tăng. Trong ví dụ thực, các đòn bẩy cộng lại giảm hoá đơn về 28.000 USD (giảm 30%), và unit cost của báo cáo giảm từ 40 USD xuống 12 USD trên mỗi báo cáo.
+> Senior tip: unit cost hữu ích nhất khi đi kèm số liệu kinh doanh (số giao dịch, số request, số khách hoạt động). Chỉ tính chi phí AWS là không đủ: phải biết mỗi đơn vị chi phí bao nhiêu và tăng giảm thế nào. Luôn right-size trước, mới sau đó cam kết Savings Plans, và bắt buộc tag cho mọi tài nguyên mới.`,
+  follow: [
+    'Unit cost là gì và sao tốt hơn cắt chi phí theo từng loại dịch vụ trên hoá đơn tổng?',
+    'Savings Plans nên mua lúc nào trong quá trình cắt chi phí?',
+    'Làm sao bắt buộc mọi team gán tag chi phí trên tài nguyên AWS?'
+  ],
+  tags: ['cost', 'unit cost', 'CUR', 'tag', 'showback', 'Savings Plans', 'Graviton', 'Spot', 'lead']
 }
 );
