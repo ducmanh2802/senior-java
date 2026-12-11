@@ -1,6 +1,6 @@
 # T3506 — Làm rõ đề câu hỏi khó đọc (lô stems-02, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-02.json`
 
@@ -37,3 +37,6 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại đề cho 40/40 câu trong lô (sql-066, scenario-205, remote-010, scenario-200, ai-162, ai-166, jvm-069, devops-265, ai-167, osnet-035, devops-037, microservices-151, security-110, jvm-060, security-035, devops-036, remote-018, jpa-048, testing-056, sql-021, design-057, devops-247, devops-266, testing-058, scenario-211, testing-057, design-067, microservices-140, remote-074, sql-024, remote-025, remote-056, spring-124, sql-134, microservices-057, sql-019, osnet-031, concurrency-069, aws-130, devops-053) vào `logs/readability/out/stems-02.json`. Bỏ qua 0 câu: cả 40 đề gốc đều dài/dồn nhiều ý hỏi (đều >220 ký tự hoặc 3-5 ý con), không câu nào đạt ngưỡng đã rõ.
+- Mọi `q_new` dài 162-230 ký tự (dưới mục tiêu tối đa 260), giữ số liệu/tên tính năng khóa mà đáp án dựa vào, tối đa 2 ý hỏi nối tự nhiên.
+- Kiểm chứng: `node scripts/readability/check.js logs/readability/out/stems-02.json` in `OK — 40 dòng hợp lệ`. `node scripts/validate.js` còn báo lỗi ở path.js/index-light thuộc dữ liệu của lô khác (task này không sửa file js/ nào nên không liên quan).
