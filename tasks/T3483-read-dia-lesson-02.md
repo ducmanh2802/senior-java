@@ -1,6 +1,6 @@
 # T3483 — Thêm dấu tiếng Việt (lô dia-lesson-02: lesson-core-014, lesson-concurrency-014)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-02/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm: 2 mục (lesson-core-014__body, lesson-concurrency-014__body) trong `logs/readability/out/dia-lesson-02/`. Bỏ qua: 0.
+- `node scripts/readability/check.js logs/readability/out/dia-lesson-02` → `OK — 2 dòng hợp lệ (dia-lesson-02)`, không còn file chưa đổi.
+- Một số token gốc thiếu/sai chữ so với từ chuẩn (ví dụ "thap chi", "ranh gio", "khoong", "nhat qua", "xuoi", "doa", "duoa", "nhi", "Vien") đã được thêm dấu theo đúng chữ gốc để strip khớp bản cũ, nên integrator nên rà soát riêng các token này khi áp dụng (xem các file .txt).
+- `node scripts/validate.js` trên working tree vẫn báo lỗi có sẵn ngoài phạm vi lô này (q-java.js lỗi cú pháp/ký tự lạ và các related trỏ tới câu hỏi core/collections/modern — các file js/ không thuộc owned của task này). `bash scripts/verify-staged.sh HEAD` → `verify: OK (content-only, smoke skipped)`, xác nhận lỗi không do lô này gây ra.
