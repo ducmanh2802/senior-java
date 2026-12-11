@@ -4083,6 +4083,8 @@ window.DATA_INDEX = {
     ["lab-thread-058","thread","ReentrantReadWriteLock viết đói do storm read lock — writer chờ vĩnh viễn, giá cũ hiển thị","senior"],
     ["lab-thread-059","thread","Batch job treo mãi vì CountDownLatch chưa countDown khi task con lỗi","senior"],
     ["lab-thread-060","thread","Consumer cho mai hoac doc hang trong khi sai wait() - notify() (if thay vi while, notify thay vi notifyAll)","senior"],
+    ["lab-thread-061","thread","parallelStream cho I/O làm nghẽn cả service","senior"],
+    ["lab-thread-062","thread","Deadlock giữa transaction DB và lock JVM khi huỷ đơn","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],

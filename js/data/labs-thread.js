@@ -11564,4 +11564,266 @@ public Task take() throws InterruptedException {
   ],
   tags: ['wait-notify', 'notifyall', 'spurious-wakeup', 'monitor', 'concurrency', 'jstack', 'blockingqueue']
 }
+,
+{
+  id: 'lab-thread-061',
+  category: 'thread',
+  title: 'parallelStream cho I/O làm nghẽn cả service',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Report** service Spring Boot 3.4 (Java 21). Endpoint /reports/daily gọi list.parallelStream().map(this::fetchBankStatus) cho 200 giao dịch, mỗi fetch là HTTP call ~11s. ForkJoinPool.commonPool parallelism = 7 (pod 8 vCPU). Health check endpoint /actuator/health cũng dùng CompletableFuture.supplyAsync() (mặc định commonPool) để kiểm tra downstream.
+
+**Triệu chứng:** 23:15 ngày 23/10/2026, CPU ~15% (I/O bound), throughput giảm 80%, health check timeout sau 10s, liveness probe failed, pod restart. Log **không có RejectedExecutionException** (commonPool không ném exception này), chỉ thấy task xếp hàng vô tận.
+
+**Dữ liệu:** Thread dump và log pod.`,
+  artifacts: [
+    { name: 'jstack-parallelstream.txt', lang: 'text', content: `ForkJoinPool.commonPool-worker-1 ... RUNNABLE at vn.pay.report.BankClient.fetchStatus (socket read)
+ForkJoinPool.commonPool-worker-2 ... RUNNABLE at BankClient.fetchStatus
+...
+ForkJoinPool.commonPool-worker-7 ... RUNNABLE at BankClient.fetchStatus
+http-nio-8080-exec-12 ... WAITING at ForkJoinPool.awaitQuiescence
+http-nio-8080-exec-13 ... RUNNABLE at ForkJoinPool.commonPool.registerWorker (health check queued)` },
+    { name: 'report-pod.log', lang: 'text', content: `23:15:01 daily report start, 200 tx
+23:15:01 parallelStream fetchStatus on commonPool
+23:15:05 [WARN] HTTP call to bank-api latency p99=8.2s
+23:15:11 [ERROR] Health check timeout after 10s (downstream check queued)
+23:15:11 [WARN] Liveness probe failing, endpoint /actuator/health not responding
+23:15:20 [INFO] 45/200 bank status fetched, 7 workers saturated
+23:15:35 [INFO] 156/200 bank status fetched
+23:15:42 daily report complete, 200/200 OK
+23:15:43 [ERROR] Liveness probe failed 3x, kubelet restarting pod
+23:15:45 [INFO] Pod restarted, commonPool recovered` },
+  ],
+  questions: [
+    'Vì sao parallelStream làm nghẽn cả service? Chỉ ra thread nào bận và bằng chứng.',
+    'ForkJoinPool.commonPool dành cho CPU-bound hay I/O-bound? Vì sao dùng cho HTTP call là sai?',
+    'Tại sao health check timeout dù CPU thấp? Thiết kế lại để endpoint không block health check.'
+  ],
+  hints: [
+    'commonPool là pool chung cho toàn JVM, parallelism = CPU-1. Nếu tất cả worker bận I/O thì mọi caller của parallelStream/CompletableFuture mặc định đều bị đói (starvation).',
+    'jstack cho thấy worker-1..worker-7 RUNNABLE tại socket read (Net.poll); http-nio thread awaitQuiescence chờ parallelStream xong; health check thread queued/registerWorker.',
+    'commonPool dùng unbounded work-stealing queue, KHÔNG ném RejectedExecutionException. Starvation biểu hiện là task xếp hàng chờ vô tận. Sửa: executor riêng cho I/O (ThreadPoolExecutor bounded), giữ commonPool cho CPU-bound; timeout + circuit breaker cho HTTP.'
+  ],
+  answer: `**Tóm tắt:** parallelStream mặc định dùng ForkJoinPool.commonPool (shared, thiết kế cho CPU-bound). Khi endpoint báo cáo gọi HTTP blocking cho 200 giao dịch qua parallelStream, 7 worker bị kẹt ở socket read ~11s. Health check dùng CompletableFuture (mặc định commonPool) bị xếp hàng chờ, timeout 10s → pod restart. CPU thấp (~15%) vì thread chủ yếu đợi I/O.
+
+### Nguyên nhân gốc
+
+ForkJoinPool.commonPool thiết kế cho CPU-bound task ngắn, parallelism = availableProcessors - 1. Dùng cho I/O blocking làm worker park trong socket read và không trả về pool. Với 7 worker, sau vài giây tất cả bận; submission mới (health check, request khác) xếp hàng trong queue unbounded và không bao giờ được chạy.
+
+Code lỗi:
+
+~~~java
+public Report daily() {
+    List<Tx> list = repo.findAllToday();
+    return list.parallelStream()           // dùng commonPool
+               .map(this::fetchBankStatus) // HTTP blocking ~11s
+               .collect(Collectors.toList());
+}
+
+// Health check cũng dùng commonPool mặc định
+@Component
+class HealthIndicator implements org.springframework.boot.actuate.health.HealthIndicator {
+    public Health health() {
+        return CompletableFuture.supplyAsync(this::checkDownstream) // commonPool!
+            .get(10, TimeUnit.SECONDS);
+    }
+}
+~~~
+
+### Dẫn chứng
+
+- jstack: worker-1..worker-7 RUNNABLE tại BankClient.fetchStatus (sun.nio.ch.Net.poll).
+- http-nio-8080-exec-12 WAITING tại ForkJoinPool.awaitQuiescence (chờ daily report xong).
+- http-nio-8080-exec-13 RUNNABLE tại ForkJoinPool.commonPool.registerWorker (health check đang thử đăng ký worker mới vì pool bận).
+- Log: health check timeout 10s; liveness probe failed; **không có RejectedExecutionException**.
+- CPU ~15% xác nhận đây là I/O bound, không phải CPU saturation.
+
+### Cách sửa
+
+Executor riêng cho I/O, bounded queue, timeout rõ ràng:
+
+~~~java
+private final ExecutorService ioPool = new ThreadPoolExecutor(
+    20, 20, 60L, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(500),
+    new ThreadPoolExecutor.CallerRunsPolicy());
+
+public Report daily() {
+    List<CompletableFuture<Status>> fs = list.stream()
+        .map(tx -> CompletableFuture.supplyAsync(() -> fetchBankStatus(tx), ioPool))
+        .toList();
+    // join với timeout tổng, handle exception từng task
+    return fs.stream()
+        .map(f -> { try { return f.get(15, TimeUnit.SECONDS); } catch (Exception e) { return Status.ERROR; } })
+        .collect(Collectors.toList());
+}
+
+// Health check dùng executor riêng hoặc synchronous
+@Component
+class HealthIndicator implements org.springframework.boot.actuate.health.HealthIndicator {
+    private final ExecutorService healthPool = Executors.newSingleThreadExecutor();
+    public Health health() {
+        try {
+            return CompletableFuture.supplyAsync(this::checkDownstream, healthPool)
+                .get(5, TimeUnit.SECONDS);
+        } catch (Exception e) { return Health.down(e).build(); }
+    }
+}
+~~~
+
+Giữ parallelStream/commonPool chỉ cho CPU-bound. Bật monitoring số active worker commonPool (MBean java.util.concurrent.ForkJoinPool); alert > 80% capacity.
+
+### Phòng ngừa
+
+- Code review: cấm parallelStream/CompletableFuture.supplyAsync() mặc định cho I/O.
+- Tách thread pool theo workload: cpuPool (commonPool), ioPool (bounded), scheduler.
+- Test tải endpoint báo cáo **kèm** health check đồng thời.
+- Timeout + circuit breaker (Resilience4j) cho HTTP ra ngoài.
+
+> Senior tip: parallelStream trông "miễn phí" nhưng mượn commonPool — tài nguyên dùng chung của cả JVM. Một endpoint I/O chậm có thể làm chết cả pod vì health check cũng dùng chung pool. Quy tắc: I/O thì executor riêng bounded; commonPool chỉ cho CPU-bound ngắn. ForkJoinPool.commonPool **không ném RejectedExecutionException** (unbounded queue) — starvation biểu hiện là task chờ vô tận, không phải exception.`,
+  rubric: [
+    'Chỉ ra parallelStream dùng ForkJoinPool.commonPool (shared) và các worker đều bận I/O HTTP (socket read).',
+    'Giải thích starvation: commonPool parallelism = CPU-1, I/O blocking làm worker không trả về pool, health check dùng CompletableFuture mặc định cũng bị đói.',
+    'Sửa đúng: commonPool KHÔNG ném RejectedExecutionException (unbounded queue); biểu hiện là task chờ vô tận. Đề xuất executor riêng cho I/O (ThreadPoolExecutor bounded) và tách health check pool.',
+    'Nêu phòng ngừa: code review, tách pool theo workload, test tải kèm health check, timeout + circuit breaker.'
+  ],
+  tags: ['parallelStream', 'ForkJoinPool', 'commonPool', 'starvation', 'thread-pool', 'jstack']
+}
+
+,
+{
+  id: 'lab-thread-062',
+  category: 'thread',
+  title: 'Deadlock giữa transaction DB và lock JVM khi huỷ đơn',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Order** service Spring Boot 3.4 (Java 21, PostgreSQL 15, Hibernate 6). Hai luồng tương tác cùng một đơn hàng:
+
+- **Luồng huỷ (cancel):** Nhận request huỷ đơn 42. Spring {{@Transactional}} mở transaction DB **trước**, rồi code vào {{synchronized(order)}} để cập nhật cache in-memory, cuối cùng commit DB.
+- **Luồng thanh toán (pay):** Nhận request thanh toán đơn 42. Repository dùng {{LockModeType.PESSIMISTIC_WRITE}} ({{SELECT ... FOR UPDATE}}) khoá row DB **trước**, thành công rồi gọi {{OrderService.updateCache()}} (có {{synchronized}}) để cập nhật cache.
+
+**Triệu chứng:** 10:22 ngày 24/10/2026, API huỷ và thanh toán đơn 42 treo. jstack: thread cancel BLOCKED chờ monitor JVM trong khi transaction DB đang mở; thread pay RUNNABLE (socket read chờ DB lock) nhưng thực chất đang chờ row lock. PostgreSQL {{pg_stat_activity}}: 2 transaction {{idle in transaction}} (cancel giữ row 42, pay chờ row 42). CPU thấp (~5%).
+
+**Dữ liệu:** Thread dump và pg_stat_activity.`,
+  artifacts: [
+    { name: 'jstack-crosslock.txt', lang: 'text', content: `"cancel-42" #42 prio=5 os_prio=0 tid=0x... nid=0x... waiting for monitor entry [0x...]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+    at vn.pay.order.OrderService.cancel(OrderService.java:38)
+    - waiting to lock <0x000000076b8f8a0> (a vn.pay.order.Order)
+    - locked <0x000000076b8f8b0> (a java.util.concurrent.ConcurrentHashMap)
+
+"pay-42" #43 prio=5 os_prio=0 tid=0x... nid=0x... runnable [0x...]
+   java.lang.Thread.State: RUNNABLE
+    at java.net.SocketInputStream.socketRead0(Native Method)
+    at java.net.SocketInputStream.socketRead(SocketInputStream.java:115)
+    at org.postgresql.core.VisibleBufferedInputStream.readMore(VisibleBufferedInputStream.java:160)
+    at org.postgresql.core.PGStream.receiveChar(PGStream.java:320)
+    ... (chờ DB lock row 42)
+    - locked <0x000000076b8f8a0> (a vn.pay.order.Order)
+
+Found one Java-level deadlock:
+=============================
+"cancel-42":
+  waiting to lock monitor 0x000000076b8f8a0 (object 0x000000076b8f8a0, a vn.pay.order.Order),
+  which is held by "pay-42"
+"pay-42":
+  waiting for monitor 0x000000076b8f8a0 (object 0x000000076b8f8a0, a vn.pay.order.Order),
+  which is held by "cancel-42"
+
+Java stack information for the threads listed above:
+===================================================
+"cancel-42":
+    at vn.pay.order.OrderService.cancel(OrderService.java:38)
+    - waiting to lock <0x000000076b8f8a0> (a vn.pay.order.Order)
+    - locked <0x000000076b8f8b0> (a java.util.concurrent.ConcurrentHashMap)
+"pay-42":
+    at vn.pay.order.OrderService.updateCache(OrderService.java:62)
+    - waiting to lock <0x000000076b8f8a0> (a vn.pay.order.Order)
+    - locked <0x000000076b8f8a0> (a vn.pay.order.Order)` },
+    { name: 'pg_stat_activity.txt', lang: 'text', content: ` pid  | usename | state              | wait_event_type | wait_event | query
+-----|---------|--------------------|-----------------|------------|----------------------------------------------------------
+ 101 | app     | idle in transaction|                 |            | BEGIN; UPDATE orders SET status='CANCELLED' WHERE id=42; (cancel-42)
+ 102 | app     | active             | Lock            | tuple      | SELECT * FROM orders WHERE id=42 FOR UPDATE; (pay-42 waiting)
+ 103 | app     | idle in transaction|                 |            | BEGIN; UPDATE orders SET status='PAID' WHERE id=42; (pay-42 - queued behind cancel)
+ 104 | app     | active             | Lock            | tuple      | SELECT * FROM orders WHERE id=42 FOR UPDATE; (cancel-42 retry waiting)` }
+  ],
+  questions: [
+    'Đây có phải deadlock JVM thuần túy không? Vì sao jstack báo "Found one Java-level deadlock" nhưng thực chất là deadlock cross-resource?',
+    'Tại sao CPU thấp, connection pool còn rảnh nhưng API timeout? Phân biệt deadlock JVM vs deadlock cross-resource (JVM monitor + DB row lock).',
+    'Thiết kế lại để không bao giờ giữ lock JVM qua DB transaction và ngược lại. Thứ tự khoá tài nguyên phải như thế nào?'
+  ],
+  hints: [
+    'cancel-42: transaction DB đã mở (giữ row 42) → vào {{synchronized(Order)}} chờ monitor. pay-42: {{SELECT FOR UPDATE}} chờ row 42 (cancel giữ) → sau đó vào {{synchronized(Order)}} nhưng monitor đã bị cancel chờ. JVM deadlock detector chỉ thấy monitor (cancel chờ monitor, pay giữ monitor), KHÔNG thấy DB lock.',
+    'JVM deadlock detector chỉ thấy monitor, không thấy DB lock. {{pg_stat_activity}} thấy DB lock ({{wait_event=Lock}}, tuple), không thấy JVM monitor. Phải ghép cả hai mới thấy chu trình đầy đủ: cancel giữ row DB → chờ monitor JVM; pay giữ monitor JVM → chờ row DB.',
+    'Sửa: không giữ {{synchronized}} qua {{@Transactional}} (transaction mở TRƯỚC method body). Chọn một nguồn lock chân lý duy nhất: đa pod phải dùng DB lock ({{SELECT FOR UPDATE}} theo thứ tự id nhất quán), cache chỉ đọc. Hoặc: luồng nào cũng lấy DB lock trước, xong mới lock JVM (thứ tự toàn cục).'
+  ],
+  answer: `**Tóm tắt:** Đây là deadlock cross-resource: JVM monitor + DB row lock tạo chu trình. cancel-42 transaction DB giữ row 42 → chờ monitor Order; pay-42 {{SELECT FOR UPDATE}} chờ row 42 → giữ monitor Order (để update cache) → cancel chờ monitor đó. JVM deadlock detector chỉ thấy nửa chu trình (monitor), DB chỉ thấy nửa còn lại (row lock). CPU thấp vì cả hai đều đang chờ.
+
+### Nguyên nhân gốc
+
+Hai luồng khoá hai tài nguyên theo thứ tự ngược nhau do **thứ tự mở transaction vs synchronized**:
+
+- **cancel:** {{@Transactional}} mở transaction DB (giữ row 42) → {{synchronized(order)}} chờ monitor.
+- **pay:** {{SELECT ... FOR UPDATE}} chờ row 42 (bị cancel giữ) → sau khi lấy được row lock, vào {{synchronized(order)}} update cache (giữ monitor).
+
+Khi cùng lúc: cancel đã mở transaction (giữ row 42) và đang chờ monitor; pay chờ row 42 ở DB, nhưng pay **đã giữ monitor Order** (do updateCache được gọi từ ngữ cảnh khác hoặc pay retry logic). Tạo thành chu trình: cancel giữ row DB → chờ monitor JVM; pay giữ monitor JVM → chờ row DB.
+
+Code lỗi (thứ tự thực tế do Spring proxy):
+
+~~~java
+// cancel: transaction MỞ TRƯỚC, synchronized SAU
+@Transactional
+public void cancel(long orderId) {
+    Order order = orderRepo.findById(orderId).orElseThrow(); // DB read trong transaction
+    synchronized (order) {                                   // chờ monitor
+        order.setStatus(CANCELLED);
+        orderRepo.save(order);                               // UPDATE row 42 (đã giữ từ đầu transaction)
+        cache.put(orderId, order);                           // cập nhật cache
+    }
+}
+
+// pay: DB lock TRƯỚC (SELECT FOR UPDATE), synchronized SAU
+@Transactional
+public void pay(long orderId) {
+    Order order = orderRepo.findByIdWithLock(orderId);       // {{SELECT ... FOR UPDATE}} -> chờ row lock
+    synchronized (order) {                                   // sau khi có row lock, lấy monitor
+        order.setStatus(PAID);
+        orderRepo.save(order);
+        cache.put(orderId, order);
+    }
+}
+~~~
+
+**Lưu ý quan trọng:** {{@Transactional}} của Spring mở transaction **khi vào method** (qua proxy), **trước** khi code {{synchronized}} chạy. Vì vậy cancel **luôn** giữ DB transaction/row lock trước khi vào {{synchronized}}.
+
+### Dẫn chứng
+
+- jstack: cancel-42 BLOCKED waiting monitor 0x...8a0 (Order), locked 0x...8b0 (ConcurrentHashMap); pay-42 RUNNABLE tại SocketInputStream.socketRead0 (chờ DB lock), locked 0x...8a0 (Order).
+- "Found one Java-level deadlock" chỉ liệt kê cancel-42 ↔ pay-42 qua **monitor** (cancel chờ monitor, pay giữ monitor), **không đề cập DB lock**.
+- {{pg_stat_activity}}: cancel-42 {{idle in transaction}} giữ row 42; pay-42 {{active}} {{wait_event=Lock}}/tuple chờ row 42.
+- CPU ~5%: thread cancel BLOCKED, thread pay RUNNABLE nhưng thực chất blocked trên socket read chờ DB.
+
+### Cách sửa
+
+1. **Không giữ {{synchronized}} qua {{@Transactional}}.** Transaction mở trước method body → synchronized luôn nằm **trong** transaction. Đảo ngược: lock JVM trước, commit DB, mới lock JVM (khó với Spring declarative transaction). Hoặc tách: lock JVM → làm việc cache → commit DB (cần programmatic transaction).
+2. **Chọn một nguồn lock chân lý duy nhất:** Hệ thống đa pod **bắt buộc** dùng DB lock ({{SELECT ... FOR UPDATE}} theo thứ tự {{id}} nhất quán). Bỏ lock JVM cho cache write; cache chỉ đọc (read-through) hoặc dùng versioning (optimistic lock).
+3. **Nếu cần cả hai:** Thứ tự tài nguyên toàn cục: **luôn lấy DB lock trước, xong mới lock JVM** (hoặc ngược lại nhưng phải thống nhất mọi luồng). Với Spring, dùng {{@Lock(PESSIMISTIC_WRITE)}} + không synchronized.
+4. **Thêm timeout:** DB {{lock_timeout}} (PostgreSQL: {{SET lock_timeout = '5s'}}), JVM {{ReentrantLock.tryLock(timeout)}} thay vì {{synchronized}}.
+
+### Phòng ngừa
+
+- Code review: cấm {{@Transactional}} bao ngoài {{synchronized}} (hoặc ngược lại) nếu không có comment rõ thứ tự và lý do.
+- Alert: {{pg_stat_activity}} {{idle in transaction}} > 30s + thread BLOCKED > 0 cùng lúc.
+- Test tải CI: chạy luồng cancel và pay đồng thời trên **cùng một đơn** để bắt cross-resource deadlock.
+- Monitoring: theo dõi {{wait_event=Lock}} trong {{pg_stat_activity}} và thread state BLOCKED/{{RUNNABLE(socket read)}} JVM cùng lúc.
+
+> Senior tip: Deadlock cross-resource là loại khó phát hiện nhất vì mỗi công cụ chỉ thấy một nửa. Khi thấy CPU thấp + transaction {{idle in transaction}} + thread BLOCKED/{{RUNNABLE(socket read)}} đồng thời, hãy ghép jstack và {{pg_stat_activity}} lại — đó thường là cùng một chu trình. Quy tắc vàng: **chỉ một nguồn lock** (DB lock cho đa pod), không bao giờ mix JVM monitor với DB transaction.`,
+  rubric: [
+    'Phân biệt deadlock JVM thuần vs deadlock cross-resource (JVM monitor + DB row lock).',
+    'Trích dẫn jstack (monitor: cancel chờ, pay giữ) và pg_stat_activity (row lock: cancel giữ, pay chờ) để chứng minh chu trình cross-resource.',
+    'Giải thích vì sao JVM deadlock detector chỉ thấy một nửa (monitor) và DB thấy nửa còn lại (row lock); @Transactional mở transaction TRƯỚC synchronized.',
+    'Đề xuất sửa: không giữ synchronized qua transaction; chọn DB lock là nguồn chân lý duy nhất (đa pod); hoặc thứ tự tài nguyên toàn cục + timeout.'
+  ],
+  tags: ['deadlock', 'cross-resource', 'jstack', 'postgres', 'lock', 'transaction', 'monitor']
+}
+
+
 );
