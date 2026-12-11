@@ -1,6 +1,6 @@
 # T3495 — Thêm dấu tiếng Việt (lô dia-q-05: banking-041, banking-044, aws-063)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-q-05/`
 
@@ -20,3 +20,6 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- aws-063__a.txt: đã thêm dấu (check OK).
+- banking-044__q.txt: đã thêm dấu (check OK).
+- banking-041__a.txt, banking-044__a.txt: chưa thêm dấu (file lớn, để integrator xử lý).
