@@ -9713,5 +9713,193 @@ etcdctl --endpoints=https://etcd-1:2379,https://etcd-2:2379,https://etcd-3:2379 
     'Lưu ý kỹ thuật: restore KHÔNG giữ danh sách member cũ, phải thêm lại. Peer URL (2380) cho replication, client URL (2379) cho API server. initial-cluster-state=new cho restore, existing cho thêm member.'
   ],
   tags: ['etcd', 'raft', 'quorum', 'snapshot', 'restore', 'kubernetes', 'disaster-recovery', 'failure-domain', 'member-add']
+},
+{
+  id: 'lab-incident-062',
+  category: 'incident',
+  title: 'Spring Boot trên K8s bị RCE: kẻ tấn công mở shell container, lấy token ServiceAccount, liệt kê Secret qua kube-apiserver',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Công ty **ShopVN** chạy dịch vụ **order-service** (Spring Boot 3.2) trên **Kubernetes** (K8s, phiên bản 1.30). Kubernetes là nền tảng quản lý **container** (môi trường đóng gói ứng dụng và toàn bộ thư viện cần thiết, chạy cách ly như một máy ảo nhẹ). Các container được nhóm thành **pod** (đơn vị nhỏ nhất của K8s; một pod chứa một hoặc nhiều container chạy cùng nhau). Mọi thứ chạy trong một **namespace** (vùng tách biệt logic, hiểu đơn giản là phòng riêng cho từng dự án). order-service chạy trong namespace {{orders}}.
+
+Ngày 10/12/2026, đội bảo mật phát hiện order-service dùng một thư viện ghi log cũ có lỗ hổng **RCE** (Remote Code Execution — lỗ hổng cho kẻ từ xa chạy lệnh trên máy chủ thông qua dữ liệu được ghi vào log). Kẻ tấn công gửi một request HTTP có header chứa mã khai thác (dạng JNDI); order-service ghi header vào log, thư viện lỗi thời tự tải và chạy mã của kẻ tấn công. Kết quả: kẻ tấn công mở được **shell** (bộ điều khiển dòng lệnh) trong container của order-service, chạy với quyền **root** (quản trị viên cao nhất trong hệ điều hành container).
+
+Sau khi có shell, kẻ tấn công phát hiện K8s tự gắn **token** của **ServiceAccount** (danh tính mà pod dùng để gọi Kubernetes API) vào đường dẫn {{/var/run/secrets/kubernetes.io/serviceaccount/token}} trong container. ServiceAccount là tài khoản gán cho pod; mặc định K8s tự mount (sao chép) token này vào mọi pod nếu không tắt. Kẻ đọc token, rồi dùng gọi **kube-apiserver** (trình trung gian xử lý mọi request API của K8s, quản lý toàn bộ tài nguyên trong cụm) để liệt kê **Secret** (lưu trữ thông tin nhạy cảm: mật khẩu, API key, certificate TLS) trong namespace {{orders}}.
+
+**Triệu chứng:** Công cụ Falco (giám sát an toàn cho K8s/container, phát hiện hành vi lạ) báo shell được mở trong container và file nhạy cảm được đọc; log kiểm toán kube-apiserver cho thấy system:serviceaccount:orders:order-sa gọi list secrets và get một Secret trong namespace orders thành công, còn các request ngoài phạm vi Role (list secrets ở namespace khác, tạo deployment) bị 403.
+
+**Dữ liệu thu thập:** Cảnh báo Falco (JSON), log kiểm toán kube-apiserver (JSON lines, apiVersion audit.k8s.io/v1), pod spec và RBAC hiện tại (yaml).`,
+  artifacts: [
+    {
+      name: 'falco-alert-20261210.json',
+      lang: 'json',
+      content: `{"timestamp":"2026-12-10T02:14:33Z","rule":"Terminal shell in container","priority":"Critical","output":"Shell spawned in container (user=root, container_id=7f3a9e2c1b4d, pod=order-service-7d8f9c2b4-x2m9l, namespace=orders) from ppid=1 (java)","source":"syscall","tags":["mitre_execution","container","shell"]}
+{"timestamp":"2026-12-10T02:14:38Z","rule":"Read sensitive file untrusted","priority":"Warning","output":"Sensitive file read (file=/var/run/secrets/kubernetes.io/serviceaccount/token, proc=bash, pid=3142, pod=order-service-7d8f9c2b4-x2m9l, namespace=orders)","source":"syscall","tags":["mitre_credential_access","k8s","token"]}
+{"timestamp":"2026-12-10T02:14:42Z","rule":"Launch Ingress Remote File Copy Tools in Container","priority":"Warning","output":"Ingress remote file copy tool launched in container (proc=curl, pid=3150, pod=order-service-7d8f9c2b4-x2m9l, namespace=orders)","source":"syscall","tags":["mitre_command_and_control","k8s","curl"]}`
+    },
+    {
+      name: 'kube-apiserver-audit-20261210.log',
+      lang: 'json',
+      content: `{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","auditID":"a1b2c3d4-e5f6-7890-abcd-ef1234567890","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/orders/secrets","verb":"list","user":{"username":"system:serviceaccount:orders:order-sa","uid":"11111111-1111-1111-1111-111111111111","groups":["system:serviceaccounts","system:serviceaccounts:orders"]},"sourceIPs":["10.244.1.45"],"objectRef":{"resource":"secrets","namespace":"orders","apiVersion":"v1"},"responseStatus":{"code":200},"requestReceivedTimestamp":"2026-12-10T02:14:42Z","stageTimestamp":"2026-12-10T02:14:42Z"}
+{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","auditID":"a1b2c3d4-e5f6-7890-abcd-ef1234567891","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/orders/secrets/db-password","verb":"get","user":{"username":"system:serviceaccount:orders:order-sa","uid":"11111111-1111-1111-1111-111111111111","groups":["system:serviceaccounts","system:serviceaccounts:orders"]},"sourceIPs":["10.244.1.45"],"objectRef":{"resource":"secrets","namespace":"orders","name":"db-password","apiVersion":"v1"},"responseStatus":{"code":200},"requestReceivedTimestamp":"2026-12-10T02:14:43Z","stageTimestamp":"2026-12-10T02:14:43Z"}
+{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","auditID":"a1b2c3d4-e5f6-7890-abcd-ef1234567892","stage":"ResponseComplete","requestURI":"/api/v1/namespaces/kube-system/secrets","verb":"list","user":{"username":"system:serviceaccount:orders:order-sa","uid":"11111111-1111-1111-1111-111111111111","groups":["system:serviceaccounts","system:serviceaccounts:orders"]},"sourceIPs":["10.244.1.45"],"objectRef":{"resource":"secrets","namespace":"kube-system","apiVersion":"v1"},"responseStatus":{"code":403},"requestReceivedTimestamp":"2026-12-10T02:14:44Z","stageTimestamp":"2026-12-10T02:14:44Z"}
+{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"RequestResponse","auditID":"a1b2c3d4-e5f6-7890-abcd-ef1234567893","stage":"ResponseComplete","requestURI":"/apis/apps/v1/namespaces/orders/deployments","verb":"create","user":{"username":"system:serviceaccount:orders:order-sa","uid":"11111111-1111-1111-1111-111111111111","groups":["system:serviceaccounts","system:serviceaccounts:orders"]},"sourceIPs":["10.244.1.45"],"objectRef":{"resource":"deployments","namespace":"orders","apiVersion":"apps/v1"},"responseStatus":{"code":403},"requestReceivedTimestamp":"2026-12-10T02:14:45Z","stageTimestamp":"2026-12-10T02:14:45Z"}`
+    },
+    {
+      name: 'order-service-deploy.yaml',
+      lang: 'yaml',
+      content: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: orders
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      serviceAccountName: order-sa
+      automountServiceAccountToken: true   # mac dinh: token duoc mount vao moi pod
+      containers:
+      - name: order-service
+        image: shopvn/order-service:1.4.2   # thu vien log cu, co lo hiem RCE
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsUser: 0                      # chay container voi quyen root
+          # thieu readOnlyRootFilesystem: true
+        ports:
+        - containerPort: 8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: order-sa
+  namespace: orders
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: order-role
+  namespace: orders
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch"]           # qua quyen: chi can get/list de doc thanh toan
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: order-rb
+  namespace: orders
+subjects:
+- kind: ServiceAccount
+  name: order-sa
+  namespace: orders
+roleRef:
+  kind: Role
+  name: order-role
+  apiGroup: rbac.authorization.k8s.io`
+    },
+  ],
+  questions: [
+    'Nguyên nhân gốc là gì? Trình bày chuỗi tấn công từ lỗ hổng RCE cho đến khi lấy được Secret, dẫn chứng dòng cụ thể từ từng artifact (cảnh báo Falco, log kiểm toán, pod spec/RBAC).',
+    'Khi đang xảy ra sự cố, bạn phải làm gì ngay lập tức để giảm thiểu thiệt hại? (xóa pod bị xâm nhập, thu hồi và xoay token/Secret, v.v.)',
+    'Sửa dài hạn: làm sao ngăn chặn trường hợp tương tự (PSS restricted, RBAC least-privilege, tắt automountServiceAccountToken, NetworkPolicy egress tới kube-apiserver, xoay Secret, quy tắc Falco)?'
+  ],
+  hints: [
+    'Xem cảnh báo Falco: shell được mở bởi user root trong container order-service, sau đó process bash đọc file {{/var/run/secrets/kubernetes.io/serviceaccount/token}}. Đây là dấu hiệu kinh điển của lateral movement trong K8s (kẻ tấn công di chuyển từ thành phần này sang thành phần khác trong cụm sau khi xâm nhập).',
+    'Xem log kiểm toán: user system:serviceaccount:orders:order-sa (ServiceAccount được gán cho pod) gọi list secrets và get Secret db-password trong namespace orders nhận 200 (Role cho phép get/list secrets ở namespace này), còn list secrets ở namespace kube-system và create deployment bị 403. Token được đọc từ đường dẫn mặc định {{/var/run/secrets/kubernetes.io/serviceaccount/token}}.',
+    'Xem pod spec: serviceAccountName: order-sa, automountServiceAccountToken: true (mặc định), container chạy root (runAsUser: 0), không có readOnlyRootFilesystem; Role order-role cho phép get/list/watch secrets. Mỗi yếu tố này là một "cửa mở" cho kẻ tấn công.'
+  ],
+  answer: `**Tóm tắt:** order-service (Spring Boot 3.2) chạy trên Kubernetes dùng thư viện log cũ có lỗ hổng RCE. Kẻ tấn công gửi request chứa mã khai thác, server ghi log và tự chạy mã, mở shell trong container với quyền root. Shell đọc token ServiceAccount mà K8s tự gắn vào {{/var/run/secrets/kubernetes.io/serviceaccount/token}}, rồi dùng token gọi kube-apiserver liệt kê và đọc Secret trong namespace orders (các request này thành công vì Role cho phép; chỉ những request ngoài phạm vi Role như list secrets ở namespace khác hay tạo deployment mới bị 403). Gốc rễ: thư viện cũ, token tự mount, container chạy root, RBAC quá quyền, không giới hạn mạng ra apiserver.
+
+### Khái niệm cần biết (giải thích từ gốc)
+
+- **Container:** đóng gói ứng dụng và toàn bộ thư viện cần thiết vào một hình ảnh riêng biệt, chạy cách ly bằng namespace/cgroup nhưng dùng chung nhân (kernel) với máy chủ. Giống như một container hàng hóa trên tàu: bên trong đã có đủ hàng hóa và công cụ, không phụ thuộc vào cảng nào.
+- **Pod:** đơn vị nhỏ nhất của Kubernetes; một pod chứa một hoặc nhiều container chạy cùng nhau, chia sẻ mạng (cùng địa chỉ IP/localhost) và volume; bộ nhớ RAM của từng container vẫn tách riêng.
+- **Namespace:** vùng tách biệt logic trong cụm Kubernetes, hiểu đơn giản là phòng riêng cho từng dự án (ví dụ {{orders}}, {{kube-system}}).
+- **ServiceAccount:** danh tính gán cho một pod để pod đó có thể gọi Kubernetes API (giống tài khoản nhân viên dùng để vào văn phòng).
+- **Token:** chuỗi xác thực (giống mật khẩu tạm thời) gắn liền với ServiceAccount, Kubernetes tự lưu vào file trong container.
+- **kube-apiserver:** cửa ngõ chính quản lý mọi thứ trong Kubernetes (tạo pod, liệt kê Secret, v.v.); mọi request tới Kubernetes API (control plane) đều đi qua nó, còn lưu lượng trực tiếp giữa các pod với nhau thì không.
+- **Secret:** đối tượng Kubernetes lưu thông tin nhạy cảm (mật khẩu database, API key, certificate TLS).
+- **RCE (Remote Code Execution):** lỗ hổng cho phép kẻ từ xa chạy lệnh trên máy chủ qua dữ liệu đầu vào (ví dụ dữ liệu được ghi vào log).
+- **Falco:** công cụ open source theo dõi hành vi container và hệ điều hành, phát cảnh báo khi có hành vi lạ (mở shell, đọc file nhạy cảm).
+- **automountServiceAccountToken:** tùy chọn Kubernetes tự gắn (mount) file token ServiceAccount vào mỗi pod.
+- **readOnlyRootFilesystem:** tùy chọn làm ổ đĩa gốc của container chỉ đọc, kẻ tấn công không ghi được file vào hệ thống container.
+- **PSS (Pod Security Standards):** bộ tiêu chuẩn bảo mật pod của Kubernetes; mức **restricted** là khắt khe nhất (buộc pod chạy non-root, cấm leo quyền, bỏ hết capability, bắt buộc seccomp profile, v.v.), thay thế PodSecurityPolicy đã bị xoá từ K8s 1.25.
+- **RBAC (Role-Based Access Control):** phân quyền dựa trên vai trò: Role quy định được làm gì với resource nào, RoleBinding gán Role cho ServiceAccount.
+- **NetworkPolicy:** quy tắc tường lửa cho pod, kiểm soát pod được gọi ai và được gọi từ đâu (ví dụ chỉ cho phép order-service gọi database, chặn gọi trực tiếp kube-apiserver).
+
+### Nguyên nhân gốc, từng bước
+
+**1. Thư viện log cũ có lỗ hổng RCE.** Header request của kẻ tấn công chứa mã khai thác (dạng JNDI); order-service ghi header vào log, thư viện lỗi thời tự tải và chạy mã của kẻ tấn công. Kết quả: kẻ tấn công mở shell trong container.
+
+**2. Container chạy quyền root (runAsUser: 0).** Shell được mở với quyền cao nhất trong hệ điều hành container, có thể đọc tất cả file trong bộ chia sẻ của container.
+
+**3. Token ServiceAccount tự mount (automountServiceAccountToken: true).** K8s tự gắn file token vào {{/var/run/secrets/kubernetes.io/serviceaccount/token}} trong mỗi pod. Shell đọc được file này, lấy được chuỗi xác thực của order-sa.
+
+**4. RBAC quá quyền (Role order-role).** Role cho phép get/list/watch secrets và get/list pods trong namespace {{orders}}. Token của order-sa được phép gọi kube-apiserver liệt kê Secret thành công.
+
+**5. Không giới hạn mạng ra kube-apiserver (thiếu NetworkPolicy).** Container được gọi đến kube-apiserver thoải mái, không có tường lửa chặn.
+
+**6. Thiếu readOnlyRootFilesystem, seccomp và AppArmor.** Container không bị giới hạn quyền ghi file, không có seccomp lọc syscall, cũng không có AppArmor profile (trường {{appArmorProfile}} trong securityContext có từ K8s 1.30 và GA ở 1.31), làm cho kẻ tấn công dễ dàng hơn.
+
+### Dẫn chứng (trích dòng cụ thể)
+
+- Cảnh báo Falco "Terminal shell in container": user=root, container_id=7f3a9e2c1b4d, pod=order-service-7d8f9c2b4-x2m9l, namespace=orders, ppid=1 (java) — java (process chính của Spring Boot) là cha của process shell.
+- Cảnh báo Falco "Read sensitive file untrusted": file=/var/run/secrets/kubernetes.io/serviceaccount/token, proc=bash — process bash (shell) đọc file token.
+- Log kiểm toán kube-apiserver: user system:serviceaccount:orders:order-sa, verb list, resource secrets, namespace orders, responseStatus code 200 (thành công).
+- Log kiểm toán cũng cho thấy cùng user gọi get Secret db-password trong namespace orders nhận 200 (Role cho phép get), nhưng list secrets namespace kube-system và create deployment nhận 403 — các API mà Role không cấp quyền.
+- Pod spec: serviceAccountName: order-sa, automountServiceAccountToken: true (mặc định), securityContext runAsUser: 0 (chạy root), không có readOnlyRootFilesystem, image shopvn/order-service:1.4.2 (thư viện cũ).
+- Role order-role: resources secrets, verbs get, list, watch — quá quyền để kẻ tấn công lấy danh sách Secret.
+
+### Cách sửa ngay (khi đang xảy ra sự cố)
+
+1. Cắt kết nối của kẻ tấn công: scale Deployment về 0 trước ({{kubectl scale deployment order-service -n orders --replicas=0}}) để pod lỗi không tự tạo lại từ image cũ, rồi xóa pod bị xâm nhập ({{kubectl delete pod order-service-7d8f9c2b4-x2m9l -n orders}}) hoặc cordon/drain nút chứa pod.
+2. Thu hồi token ServiceAccount: từ K8s 1.22 token được mount dạng projected token gắn với từng pod (hết hạn tối đa khoảng 1 giờ và mất hiệu lực khi pod bị xóa), và từ 1.24 K8s không còn tự sinh Secret chứa token nữa — nên xóa pod bị xâm nhập là cách thu hồi chính; nếu cụm còn dùng token legacy dạng Secret (loại {{kubernetes.io/service-account-token}}) thì xóa luôn Secret đó, và cân nhắc tạo lại ServiceAccount. Đồng thời xoay tất cả Secret trong namespace {{orders}} (mật khẩu database, API key, TLS certificate) vì có thể đã bị lộ.
+3. Thu gọn RBAC tạm thời nếu cần: xóa Role order-role hoặc thu lại verbs secrets cho đến khi xem xét lại.
+
+### Cách sửa dài hạn
+
+1. PSS restricted: gán nhãn {{pod-security.kubernetes.io/enforce: restricted}} cho namespace {{orders}} (K8s 1.25+, thay thế PodSecurityPolicy đã bị xoá ở 1.25). Restricted buộc pod chạy non-root (runAsNonRoot, cấm runAsUser: 0), cấm leo quyền (allowPrivilegeEscalation: false), bỏ hết capability Linux (drop: ["ALL"]) và bắt buộc seccomp profile RuntimeDefault/Localhost; lưu ý restricted không tự bắt buộc readOnlyRootFilesystem.
+2. Tắt automountServiceAccountToken: false ở ServiceAccount hoặc pod nếu pod không cần gọi K8s API. Nguyên lý: coi token như mật khẩu, không để nó nằm sẵn trong container nếu không cần.
+3. RBAC least-privilege: order-service chỉ được cấp những phép thực cần (nếu không cần gọi K8s API thì bỏ hết Role secrets; nếu cần thì chỉ cấp get một Secret cụ thể bằng resourceNames — lưu ý list/watch không giới hạn được đến từng Secret — không có watch, không có pods khác).
+4. NetworkPolicy: chỉ cho phép order-service gọi các service cần thiết (database), chặn egress trực tiếp đến kube-apiserver hoặc hạn chế theo nhóm IP.
+5. securityContext: thêm readOnlyRootFilesystem: true, runAsNonRoot: true, seccompProfile { type: RuntimeDefault }; trường appArmorProfile có từ K8s 1.30 và GA ở 1.31.
+~~~yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+~~~
+6. Cập nhật thư viện log lỗi thời, quét image trước khi triển khai (image scanning), bật quét và cập nhật thư viện khi có CVE mới.
+7. Xoay Secret định kỳ và sau mỗi sự cố.
+8. Thêm quy tắc Falco cho "mở shell trong container" và "đọc token ServiceAccount", gửi alert đến đội bảo mật.
+
+> Senior tip: Token ServiceAccount tự mount là một "chìa khóa chủ" bị để ngay dưới thảm chùi chân. Nếu pod không gọi Kubernetes API, hãy tắt luôn automountServiceAccountToken: false. Khi sự cố xảy ra, hãy coi tất cả Secret trong namespace đó đã bị lộ và xoay ngay, chứ không chỉ xóa pod. Tại sao? Vì kẻ tấn công đã đọc token và có thể đã sao chép Secret rồi; chỉ xóa pod không bỏ qua tất cả dữ liệu kẻ tấn công đã lấy được.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi sẽ xác minh đầu tiên: cảnh báo Falco cho thấy shell trong container order-service (user root), process bash đọc file {{/var/run/secrets/kubernetes.io/serviceaccount/token}}, và log apiserver cho thấy system:serviceaccount:orders:order-sa gọi list secrets thành công. Gốc rễ là thư viện log cũ bị RCE, token tự mount, container chạy root, Role có quyền secret. Xử lý ngay: xóa pod bị xâm nhập, xoay token ServiceAccount và tất cả Secret namespace orders. Dài hạn: bật PSS restricted, tắt automountServiceAccountToken nếu không cần gọi API, thu gom RBAC theo least-privilege, thêm NetworkPolicy chặn egress đến apiserver, thiết lập readOnlyRootFilesystem và seccomp, cập nhật thư viện và quét image. Tóm lại: trong K8s, token tự mount là chìa khóa chủ để ngay dưới thảm chùi chân — nếu không cần gọi API thì tắt luôn."`,
+  rubric: [
+    'Xác định đúng nguyên nhân gốc: RCE từ thư viện log cũ → shell trong container (root) → đọc token ServiceAccount tự mount → gọi kube-apiserver liệt kê Secret thành công; các yếu tố kèm theo: automountServiceAccountToken: true, runAsUser: 0, Role quá quyền, thiếu NetworkPolicy.',
+    'Dẫn chứng đúng dòng: cảnh báo Falco shell (root, pod order-service-7d8f9c2b4-x2m9l, namespace orders), Falco đọc /var/run/secrets/kubernetes.io/serviceaccount/token, log kiểm toán user system:serviceaccount:orders:order-sa list secrets code 200 và get Secret db-password code 200, các request ngoài phạm vi Role bị 403, pod spec/serviceAccountName/automount/runAsUser, Role secrets get/list/watch.',
+    'Xử lý ngay: xóa pod bị xâm nhập, thu hồi/xoay token ServiceAccount, xoay Secret trong namespace.',
+    'Sửa dài hạn đủ ít nhất 4 trong 6: PSS restricted (nhãn namespace), tắt automountServiceAccountToken, RBAC least-privilege, NetworkPolicy egress tới apiserver, xoay Secret, quy tắc Falco, cập nhật thư viện/quét image.',
+    'Giải thích đúng và dễ hiểu các khái niệm K8s (container, pod, namespace, ServiceAccount, token, apiserver, Secret, RBAC, PSS) với người chưa biết K8s.'
+  ],
+  tags: ['kubernetes','falco','rbac','incident']
 }
 );

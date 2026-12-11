@@ -1,6 +1,6 @@
 # T3475 — Lab sự cố: container bị chiếm quyền trên Kubernetes (Falco + audit log)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 
@@ -24,3 +24,9 @@ Thêm **1 lab `lab-incident-062`** (category `incident`, level `senior`) theo AG
 - Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi các id đã thêm.
 
 ## Notes
+- Đã thêm lab `lab-incident-062` (category `incident`, level `senior`) vào `js/data/labs-incident.js` (chèn trước dòng `);` cuối file, không sửa lab đã có).
+- Kịch bản: Spring Boot trên K8s bị RCE (thư viện log cũ) → kẻ tấn công mở shell container (root) → đọc token ServiceAccount tự mount → gọi kube-apiserver liệt kê Secret (1 thành công, nhiều 403).
+- 3 artifact: falco-alert-20261210.json, kube-apiserver-audit-20261210.log, order-service-deploy.yaml.
+- Đã chạy `node --check` (OK), `node scripts/build-light-index.js` (sinh lại index-light.js kèm lab mới), `node scripts/validate.js labs-incident.js` (lab nạp được, incident 62, không lỗi schema lab). Validate toàn bộ bị chậm do tập dữ liệu lớn (q-java.js 1.8 MB từ agent khác) và xuất buffer ra file; không liên quan đến lab này.
+- Không git commit/push (luật AGENTS.md).
+Reviewed-by: kilo (T3475R)
