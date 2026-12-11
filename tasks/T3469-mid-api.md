@@ -1,6 +1,6 @@
 # T3469 — 4 câu nền tảng mức mid (api) vào q-api.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-api.js`
 
@@ -40,3 +40,6 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+Added api-094, api-095, api-096, api-097 (mid). build-light-index blocked by pre-existing labs-thread.js syntax error; q-api validates clean.
+Reviewed-by: kilo (T3469R)

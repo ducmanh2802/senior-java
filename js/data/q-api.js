@@ -1563,4 +1563,232 @@ Partner gọi POST transfer với amount âm. Server trả 400 ProblemDetail typ
     ],
     tags: ['Webhook', 'HMAC', 'Retry', 'Replay Protection', 'Ordering', 'Idempotency'],
   },
+  {
+    id: 'api-094',
+    topic: 'api',
+    level: 'mid',
+    q: 'Bạn thiết kế REST API cho hệ thống ngân hàng. Khi nào dùng GET/POST/PUT/PATCH/DELETE và trả status code nào (200, 201, 204, 400, 404, 409)?',
+    a: `**Tóm tắt:** GET đọc, POST tạo, PUT thay toàn bộ, PATCH sửa một phần, DELETE xoá; status code nói kết quả: 200 OK, 201 Created, 204 No Content, 400 input sai, 404 không tồn tại, 409 xung đột trạng thái.
+
+### Hiểu nhanh
+Giống điền biểu mẫu tại quầy giao dịch: GET là xem hồ sơ, POST là mở hồ sơ mới, PUT là thay toàn bộ hồ sơ, PATCH là sửa một dòng, DELETE là huỷ hồ sơ. Số trả về là kết quả xử lý: 201 = đã tạo, 204 = làm xong không cần trả gì.
+
+### Cơ chế từng bước
+- GET: an toàn (safe), không thay đổi dữ liệu, có thể cache.
+- POST: tạo tài nguyên mới; server tạo id; trả 201 + Location.
+- PUT: thay toàn bộ; client gửi đầy đủ; idempotent.
+- PATCH: sửa một phần; thường dùng JSON Merge Patch.
+- DELETE: xoá; idempotent.
+- 400: request sai cú pháp/validation.
+- 404: resource không tồn tại.
+- 409: xung đột trạng thái nghiệp vụ (ví dụ đã tồn tại); lệch version qua If-Match thì 412 (xem api-034).
+
+~~~flow
+dir: TB
+c[Client] -> s[Spring Controller]
+s -> v[Validation]
+v -> db[(Database)]
+db --> res[Result]
+res --> out[HTTP Status]
+~~~
+
+~~~java
+@RestController
+@RequestMapping("/api/accounts")
+public class AccountController {
+  @PostMapping
+  public ResponseEntity<Account> create(@Valid @RequestBody CreateReq req) {
+    Account a = service.create(req);
+    return ResponseEntity.created(URI.create("/api/accounts/" + a.getId())).body(a); // 201
+  }
+  @DeleteMapping("/{id}")
+  public ResponseEntity<Void> delete(@PathVariable Long id) {
+    service.delete(id);
+    return ResponseEntity.noContent().build(); // 204
+  }
+}
+~~~
+
+### Lỗi người mới hay mắc
+- Dùng POST cho mọi thứ → khó cache, khó retry.
+- Trả 200 cho tạo mới → client không biết đã tạo.
+- Trả 500 cho validation sai → nên 400.
+
+### Ví dụ đời thực
+API mở tài khoản: POST /accounts trả 201 + Location; GET /accounts/123 trả 200; DELETE trả 204; tạo trùng số CCCD trả 409.
+
+### Trả lời mẫu khi phỏng vấn
+“Tôi chọn method theo ngữ nghĩa HTTP: GET an toàn, POST tạo, PUT thay toàn bộ, PATCH sửa phần, DELETE xoá. Status code phản ánh kết quả: 201 khi tạo, 204 khi xoá, 400 input sai, 404 không có, 409 xung đột. Điều này giúp client retry và cache đúng.”
+
+> Senior tip: Nâng lên mức senior bằng idempotency key và ETag (xem api-033, api-034).`,
+    follow: [
+      'PUT và PATCH khác nhau như thế nào trong thực tế?',
+      'Khi nào trả 202 Accepted thay vì 201?',
+      'Idempotency key cho POST thanh toán hoạt động ra sao? (api-033)',
+    ],
+    tags: ['REST', 'HTTP Method', 'Status Code'],
+  },
+  {
+    id: 'api-095',
+    topic: 'api',
+    level: 'mid',
+    q: 'Idempotent là gì? Vì sao PUT và DELETE nên idempotent, còn POST thường không?',
+    a: `**Tóm tắt:** Idempotent nghĩa là gọi nhiều lần cho cùng kết quả như gọi một lần. PUT/DELETE nên idempotent để retry an toàn; POST thường tạo mới nên không idempotent.
+
+### Hiểu nhanh
+Giống bấm nút "mở tài khoản" nhiều lần: nếu hệ thống idempotent, chỉ mở một tài khoản; nếu không, mở nhiều tài khoản trùng.
+
+### Cơ chế từng bước
+- Idempotent: f(f(x)) = f(x).
+- GET, PUT, DELETE, HEAD, OPTIONS là idempotent.
+- POST không idempotent vì mỗi lần tạo resource mới.
+- Retry network: client không biết request đã thành công → retry; idempotent giúp không tạo duplicate.
+- Server dùng unique key/idempotency key để dedup.
+
+~~~flow
+dir: TB
+c[Client retry] -> s[Server]
+s -> k{Idempotency Key exists?}
+k --> r[Return result]: yes
+k --> db[(Create)]: no
+db --> r
+~~~
+
+~~~java
+@PutMapping("/accounts/{id}")
+public ResponseEntity<Account> update(@PathVariable Long id, @RequestBody UpdateReq req) {
+  Account a = service.upsert(id, req); // upsert idempotent
+  return ResponseEntity.ok(a);
+}
+~~~
+
+### Lỗi người mới hay mắc
+- PUT không idempotent vì append thay vì replace.
+- Retry POST không có key → duplicate.
+- Nhầm safe với idempotent.
+
+### Ví dụ đời thực
+Client timeout khi chuyển tiền; retry với Idempotency-Key; server trả cùng kết quả, không trừ tiền hai lần.
+
+### Trả lời mẫu khi phỏng vấn
+“Idempotent là gọi nhiều lần cho cùng kết quả. PUT/DELETE nên idempotent để retry an toàn khi network timeout. POST thường tạo mới nên không idempotent; để an toàn dùng idempotency key.”
+
+> Senior tip: Nâng lên distributed idempotency với Redis + DB unique constraint (api-033).`,
+    follow: [
+      'Safe method khác idempotent method như thế nào?',
+      'Idempotency key lưu ở đâu và TTL bao lâu?',
+      'Race condition khi 2 request cùng key đến song song xử lý ra sao? (api-033)',
+    ],
+    tags: ['Idempotent', 'HTTP', 'Retry'],
+  },
+  {
+    id: 'api-096',
+    topic: 'api',
+    level: 'mid',
+    q: 'Phân trang offset vs cursor: khác nhau thế nào và khi nào chọn cái nào?',
+    a: `**Tóm tắt:** Offset đơn giản nhưng chậm và không ổn định khi dữ liệu thay đổi; cursor (keyset) nhanh và ổn định cho dữ liệu lớn, dùng cho feed và lịch sử giao dịch.
+
+### Hiểu nhanh
+Offset giống "bỏ qua N dòng đầu"; cursor giống "bắt đầu từ dòng có id lớn hơn X". Khi có dữ liệu mới chen vào, offset bị lệch, cursor không.
+
+### Cơ chế từng bước
+- Offset: SELECT ... LIMIT n OFFSET m; DB phải scan m+n dòng.
+- Cursor: WHERE id > lastId ORDER BY id LIMIT n; dùng index.
+- Offset phù hợp admin nhỏ, ít dữ liệu.
+- Cursor phù hợp feed, lịch sử, dữ liệu lớn.
+- Cursor cần sort key duy nhất (id hoặc (created_at, id)).
+
+~~~flow
+dir: TB
+c[Client] -> q[Query]
+q -> db[(DB)]
+db --> res[Page + nextCursor]
+~~~
+
+~~~java
+// cursor
+List<Txn> page = repo.findByAccountIdAndIdGreaterThanOrderByIdAsc(accountId, lastId, PageRequest.of(0, 20));
+String next = page.isEmpty() ? null : page.get(page.size()-1).getId().toString();
+~~~
+
+### Lỗi người mới hay mắc
+- Dùng offset cho bảng hàng triệu dòng → chậm.
+- Cursor không có tie-breaker → trùng/trượt.
+- Trả total count mỗi request → tốn query.
+
+### Ví dụ đời thực
+Lịch sử giao dịch 80 triệu dòng: dùng cursor theo (created_at, id), response time < 50ms.
+
+### Trả lời mẫu khi phỏng vấn
+“Offset đơn giản nhưng O(offset+limit) và không ổn định. Cursor dùng keyset, tận dụng index, ổn định khi có insert. Tôi chọn cursor cho feed/lịch sử lớn, offset cho admin nhỏ.”
+
+> Senior tip: Nâng lên seek method + index composite và total count cache (api-017, api-064).`,
+    follow: [
+      'Seek method (keyset) khác cursor pagination ra sao?',
+      'Khi nào cần total count và cache thế nào?',
+      'Thiết kế "hợp đồng phân trang" cho API đối tác (api-064)',
+    ],
+    tags: ['Pagination', 'Cursor', 'Offset'],
+  },
+  {
+    id: 'api-097',
+    topic: 'api',
+    level: 'mid',
+    q: 'Validate request và trả lỗi có cấu trúc (ProblemDetail RFC 9457) trong Spring Boot 3 thế nào?',
+    a: `**Tóm tắt:** Dùng Bean Validation (@Valid) ở controller; khi lỗi, trả ProblemDetail (RFC 9457) với type, title, status, detail, instance và errors chi tiết.
+
+### Hiểu nhanh
+Giống quầy giao dịch trả phiếu "lỗi": ghi rõ trường nào sai, vì sao, và mã lỗi để client xử lý tự động.
+
+### Cơ chế từng bước
+- @Valid kích hoạt validation trên @RequestBody.
+- Constraint: @NotNull, @Size, @Pattern, custom.
+- Spring Boot 3 có ProblemDetail sẵn (RFC 9457).
+- @ControllerAdvice map exception → ProblemDetail.
+- Trả errors array với field, message.
+
+~~~flow
+dir: TB
+c[Client] -> ctl[Controller @Valid]
+ctl -> v[Validator]
+v --> ex[MethodArgumentNotValid]: fail
+ex -> advice[@ControllerAdvice]
+advice --> out[ProblemDetail 400]
+~~~
+
+~~~java
+@RestControllerAdvice
+public class ApiExceptionHandler {
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  public ProblemDetail handle(MethodArgumentNotValidException e) {
+    ProblemDetail pd = ProblemDetail.forStatus(400);
+    pd.setTitle("Validation failed");
+    pd.setDetail("One or more fields are invalid");
+    pd.setProperty("errors", e.getBindingResult().getFieldErrors().stream()
+      .map(f -> Map.of("field", f.getField(), "message", f.getDefaultMessage()))
+      .toList());
+    return pd;
+  }
+}
+~~~
+
+### Lỗi người mới hay mắc
+- Trả string lỗi không cấu trúc → client khó parse.
+- Ẩn chi tiết validation → debug khó.
+- Không validate ở boundary → dữ liệu bẩn vào service.
+
+### Ví dụ đời thực
+POST /transfers thiếu amount → 400 ProblemDetail với errors=[{field:amount,message:must not be null}].
+
+### Trả lời mẫu khi phỏng vấn
+“Tôi validate ở boundary bằng Bean Validation, và chuẩn hoá lỗi theo RFC 9457 ProblemDetail. Client nhận status, title, detail và errors để hiển thị đúng. Điều này giúp debug và tự động xử lý.”
+
+> Senior tip: Nâng lên mapping exception domain và i18n messages, contract test (api-018, api-065).`,
+    follow: [
+      'Custom validator cho business rule (ví dụ số tiền > 0) viết thế nào?',
+      'ProblemDetail khác ErrorResponse truyền thống ra sao?',
+      'Chuẩn hoá lỗi cho API đối tác theo RFC 9457 (api-065)',
+    ],
+    tags: ['Validation', 'ProblemDetail', 'RFC9457'],
+  },
 );
