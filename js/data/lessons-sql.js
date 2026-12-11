@@ -3503,11 +3503,6 @@ class WalletSim {
     public static void main(String[] args) throws Exception {
         WalletSim sim = new WalletSim();
 
-        check("lostUpdate often produces wrong result (not 50)", () -> {
-            int bal = sim.lostUpdate();
-            if (bal == 50) throw new AssertionError("lostUpdate accidentally got 50, run again to see race");
-        });
-
         check("pessimisticLock always produces 50", () -> {
             eq(50, sim.pessimisticLock(), "pessimisticLock");
         });
