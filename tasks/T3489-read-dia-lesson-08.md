@@ -1,6 +1,6 @@
 # T3489 — Thêm dấu tiếng Việt (lô dia-lesson-08: lesson-ai-019, lesson-ai-020, lesson-claude-010, lesson-claude-017, lesson-claude-019)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-08/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã sửa 5 file `logs/readability/out/dia-lesson-08/<id>__body.txt`: lesson-ai-019, lesson-ai-020, lesson-claude-010, lesson-claude-017, lesson-claude-019 (mỗi file một dòng hợp lệ, không còn file "chưa đổi gì"; `node scripts/readability/check.js logs/readability/out/dia-lesson-08` → OK).
+
+Mục bị bỏ qua (không có dạng tiếng Việt có cùng cấu trúc ký tự sau strip, nên không thêm dấu được mà phải giữ nguyên): nhung, gioi, nhu, kieu, vay, cay, thang, uu, cuong, mot, nguoi, tua.
