@@ -1,6 +1,6 @@
 # T3488 — Thêm dấu tiếng Việt (lô dia-lesson-07: lesson-jvm-038, lesson-jvm-039, lesson-jvm-040)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-07/`
 
@@ -20,3 +20,6 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm: 3 mục (lesson-jvm-038__body, lesson-jvm-039__body, lesson-jvm-040__body) — chỉ thêm dấu tiếng Việt, giữ nguyên chữ/cấu trúc/markup/whitespace.
+- Bỏ qua: 0 mục.
+- Kết quả: `node scripts/readability/check.js logs/readability/out/dia-lesson-07` → OK — 3 dòng hợp lệ.
