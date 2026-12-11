@@ -1,6 +1,6 @@
 # T3501 — Thêm dấu tiếng Việt (lô dia-lab-05: lab-incident-032, lab-review-005)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lab-05/`
 
@@ -20,3 +20,6 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã tạo file đầu ra cho lô dia-lab-05 (lab-incident-032: scenario, answer; lab-review-005: answer) qua show.js dump, rồi thêm dấu tiếng Việt vào các file .txt (chỉ thêm dấu, giữ nguyên cấu trúc, markup và code).
+- Số mục bỏ qua: các từ có no dấu theo nghĩa tiếng Anh/kỹ thuật hoặc không có dạng tiếng Việt có dấu (vd: ve, ma mo, hang, gan, giay, hiem, nhi, nhau) vì thay đổi sẽ làm strip(base) không trùng khít bản cũ.
