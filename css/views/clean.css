@@ -1,0 +1,38 @@
+/* View "clean": clean-code checker, refactoring katas, design patterns */
+.view-clean .cl-label { display: block; font-weight: 600; margin-bottom: 6px; }
+.view-clean .cl-editor { width: 100%; font-family: var(--mono); font-size: 13px; line-height: 1.5; tab-size: 4; white-space: pre; overflow: auto; background: var(--code-bg); }
+.view-clean .cl-actions { flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; align-items: center; }
+.view-clean .cl-h { font-size: 1.05rem; margin: 0 0 8px; }
+.view-clean .cl-score { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; }
+.view-clean .cl-ring { --c: var(--accent); flex: none; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--surface-2) 0); }
+.view-clean .cl-ring b { width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); font-size: 1.1rem; }
+.view-clean .cl-ring.cl-ok { --c: var(--ok); } .view-clean .cl-ring.cl-warn { --c: var(--warn); } .view-clean .cl-ring.cl-bad { --c: var(--bad); }
+.view-clean .cl-grade { font-weight: 700; margin: 0 0 2px; }
+.view-clean .cl-findings { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.view-clean .cl-f { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius); }
+.view-clean .cl-f.cl-high { border-left-color: var(--bad); } .view-clean .cl-f.cl-medium { border-left-color: var(--warn); } .view-clean .cl-f.cl-low { border-left-color: var(--accent); }
+.view-clean .cl-line { flex: none; font-family: var(--mono); min-width: 48px; }
+.view-clean .cl-none, .view-clean .cl-pass { color: var(--ok); font-weight: 600; }
+.view-clean .cl-rules ul { padding-left: 18px; display: grid; gap: 4px; }
+.view-clean .cl-rules summary { cursor: pointer; font-weight: 600; }
+.view-clean .cl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.view-clean .cl-card { display: block; color: inherit; text-decoration: none; }
+.view-clean .cl-card:hover { border-color: var(--accent); }
+.view-clean .cl-card h3 { font-size: 1rem; margin: 8px 0; }
+.view-clean .cl-card-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.view-clean .cl-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.view-clean .cl-tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.view-clean .cl-spot { border: 0; padding: 0; margin: 10px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.view-clean .cl-opt { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+.view-clean .cl-opt.cl-yes { border-color: var(--ok); background: var(--ok-soft); }
+.view-clean .cl-opt.cl-no { opacity: .7; }
+.view-clean .cl-mark { margin-left: auto; font-style: normal; font-weight: 700; }
+.view-clean .cl-hint { padding: 8px; margin: 6px 0; background: var(--warn-soft); border-radius: var(--radius); }
+.view-clean .cl-report, .view-clean .cl-run, .view-clean .cl-ai { margin-top: 10px; }
+.view-clean .cl-pat { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.view-clean .cl-pat li { line-height: 1.5; }
+.view-clean .cl-soon { color: var(--muted); font-style: italic; }
+.view-clean .cl-links { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.view-clean .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 480px) { .view-clean .cl-editor { font-size: 12px; } .view-clean .cl-score { gap: 10px; } }

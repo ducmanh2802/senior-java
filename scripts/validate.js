@@ -55,6 +55,7 @@ for (const f of files) {
   (sandbox.window.ALGOS || []).forEach(q => { q.__file = q.__file || f; });
   (sandbox.window.LABS || []).forEach(q => { q.__file = q.__file || f; });
   (sandbox.window.BUGS || []).forEach(q => { q.__file = q.__file || f; });
+  (sandbox.window.CLEAN || []).forEach(q => { q.__file = q.__file || f; });
   (sandbox.window.LESSONS || []).forEach(q => { q.__file = q.__file || f; });
 }
 
@@ -64,6 +65,17 @@ const LEVELS = new Set(['mid', 'senior', 'lead']);
 const REF_TYPES = new Set(['video', 'doc', 'article', 'book', 'course']);
 
 const Diagram = require(path.join(__dirname, '..', 'js', 'core', 'diagram.js'));
+/** refs [{type, title, url, note?}] of a question or lesson (AGENTS.md section 13); links: node scripts/check-links.mjs */
+function checkRefs(f, id, refs) {
+  if (refs === undefined) return;
+  if (!Array.isArray(refs) || refs.length > 5) { err(f, `${id}: refs phải là mảng ≤ 5 mục`); return; }
+  refs.forEach((r, i) => {
+    if (!r || !REF_TYPES.has(r.type)) err(f, `${id}.refs[${i}]: type phải là ${[...REF_TYPES].join('|')}`);
+    if (!r || typeof r.title !== 'string' || r.title.length < 3 || /[[\]]/.test(r.title)) err(f, `${id}.refs[${i}]: title thiếu hoặc chứa [ ]`);
+    if (!r || !/^https:\/\/[^\s()]+$/.test(r.url || '')) err(f, `${id}.refs[${i}]: url phải là https và không chứa khoảng trắng/ngoặc`);
+    Object.keys(r || {}).forEach(k => { if (!['type', 'title', 'url', 'note'].includes(k)) err(f, `${id}.refs[${i}]: field lạ "${k}"`); });
+  });
+}
 function checkMarkup(file, id, field, s) {
   if (typeof s !== 'string') return;
   for (const m of s.matchAll(/^~~~seq[^\n]*\n([\s\S]*?)^~~~/gm)) {   // ~~~seq diagrams must parse (js/core/diagram.js)
@@ -280,6 +292,34 @@ for (const z of sandbox.window.BUGS || []) {
   (z.hints || []).forEach((x, i) => checkMarkup(f, id, `hints[${i}]`, x));
 }
 
+// ---- clean-code refactoring katas (AGENTS.md section 18; runtime gate: node scripts/test-clean.js) ----
+{
+  const CLEAN_RULES = require('../js/core/cleancode.js').RULES;
+  const seen = new Set();
+  for (const z of sandbox.window.CLEAN || []) {
+    const f = z.__file || 'clean.js', id = z.id || '(no id)';
+    if (!/^clean-\d{3}$/.test(z.id || '') || seen.has(z.id)) err(f, `kata id thiếu/trùng/sai dạng clean-NNN: ${id}`);
+    seen.add(z.id);
+    if (!LEVELS.has(z.level)) err(f, `${id}: level phải là mid|senior|lead`);
+    if (!Number.isInteger(z.minutes) || z.minutes < 5 || z.minutes > 90) err(f, `${id}: minutes phải là số nguyên 5..90`);
+    ['title', 'story', 'starter', 'tests', 'reference', 'explain'].forEach(k => { if (!z[k] || typeof z[k] !== 'string') err(f, `${id}: thiếu ${k}`); });
+    if (typeof z.story === 'string' && z.story.length < 300) err(f, `${id}: story cần ≥ 300 ký tự (bối cảnh dự án + vì sao phải refactor + ràng buộc)`);
+    if (typeof z.explain === 'string' && (z.explain.length < 1200 || !/\*\*Tóm tắt:\*\*/.test(z.explain) || !/> Senior tip:/.test(z.explain))) err(f, `${id}: explain cần ≥ 1200 ký tự, mở đầu **Tóm tắt:** và có > Senior tip:`);
+    if (typeof z.tests === 'string' && (!/public\s+class\s+Main\b/.test(z.tests) || !/RESULT/.test(z.tests))) err(f, `${id}: tests phải có public class Main và in "RESULT passed/total"`);
+    if (z.starter === z.reference) err(f, `${id}: starter và reference giống hệt nhau`);
+    if (!Array.isArray(z.smells) || z.smells.length < 2) err(f, `${id}: smells cần ≥ 2 rule id của js/core/cleancode.js`);
+    else z.smells.forEach(s => { if (!CLEAN_RULES[s]) err(f, `${id}: smell "${s}" không phải rule id (xem App.clean.RULES)`); });
+    if (!Array.isArray(z.hints) || z.hints.length < 2) err(f, `${id}: cần ≥ 2 hints`);
+    if (!Array.isArray(z.rubric) || z.rubric.length < 3 || z.rubric.some(r => typeof r !== 'string' || r.length < 10)) err(f, `${id}: rubric cần ≥ 3 ý (chuỗi ≥ 10 ký tự)`);
+    (z.related || []).forEach(q => { if (!allQids.has(q)) err(f, `${id}: related "${q}" không có trong ngân hàng câu hỏi`); });
+    if (z.tags !== undefined && !Array.isArray(z.tags)) err(f, `${id}: tags phải là mảng`);
+    const allowed = new Set(['id', 'title', 'level', 'minutes', 'smells', 'story', 'starter', 'tests', 'reference', 'hints', 'explain', 'rubric', 'related', 'tags', '__file']);
+    Object.keys(z).forEach(k => { if (!allowed.has(k)) err(f, `${id}: field lạ "${k}"`); });
+    ['story', 'explain'].forEach(k => checkMarkup(f, id, k, z[k]));
+    (z.hints || []).forEach((x, i) => checkMarkup(f, id, `hints[${i}]`, x));
+  }
+}
+
 // ---- lessons (AGENTS.md section 12) ----
 const seenLesson = new Set();
 const questionIds = new Set((sandbox.window.QUESTIONS || []).map(q => q.id));
@@ -317,7 +357,8 @@ for (const z of sandbox.window.LESSONS || []) {
     checkMarkup(f, cid, 'q', c && c.q); checkMarkup(f, cid, 'explain', c && c.explain);
   });
   (z.related || []).forEach(r => { if (!questionIds.has(r)) err(f, `${id}: related "${r}" không phải id câu hỏi có thật`); });
-  const allowed = new Set(['id', 'track', 'order', 'title', 'level', 'minutes', 'goals', 'body', 'exercises', 'check', 'related', 'tags', '__file']);
+  const allowed = new Set(['id', 'track', 'order', 'title', 'level', 'minutes', 'goals', 'body', 'exercises', 'check', 'related', 'tags', 'refs', '__file']);
+  checkRefs(f, id, z.refs);
   Object.keys(z).forEach(k => { if (!allowed.has(k)) err(f, `${id}: field lạ "${k}"`); });
   checkMarkup(f, id, 'body', z.body);
   (z.goals || []).forEach((g, i) => checkMarkup(f, id, `goals[${i}]`, g));

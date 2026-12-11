@@ -28,9 +28,9 @@
       search: ['search-index.js'],
       questions: ['q-java.js', 'q-kotlin.js', 'q-concurrency-jvm.js', 'q-spring-data.js', 'q-sql.js', 'q-api.js',
         'q-security.js', 'q-microservices.js', 'q-system-design.js', 'q-scenario.js', 'q-banking.js', 'q-aws.js', 'q-ai.js',
-        'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js', 'q-osnet.js'],
+        'q-claude.js', 'q-primer.js', 'q-devops.js', 'q-soft.js', 'q-english.js', 'q-autotest.js', 'q-remote.js', 'q-frontend.js', 'q-osnet.js', 'q-patterns.js'],
       quiz: ['quiz.js', 'quiz-claude.js', 'quiz-java.js', 'quiz-spring.js', 'quiz-design.js', 'quiz-ops.js', 'quiz-gaps.js', 'quiz-autotest.js',
-        'quiz-cca-1.js', 'quiz-cca-2.js', 'quiz-cca-3.js', 'quiz-cca-4.js', 'quiz-cca-5.js', 'quiz-ccao-1.js', 'quiz-ccap-1.js', 'quiz-ccao-2.js', 'quiz-ccap-2.js', 'quiz-ccdv-1.js', 'quiz-ckad-1.js', 'quiz-ckad-2.js', 'quiz-osnet.js'],
+        'quiz-cca-1.js', 'quiz-cca-2.js', 'quiz-cca-3.js', 'quiz-cca-4.js', 'quiz-cca-5.js', 'quiz-ccao-1.js', 'quiz-ccap-1.js', 'quiz-ccao-2.js', 'quiz-ccap-2.js', 'quiz-ccdv-1.js', 'quiz-ckad-1.js', 'quiz-ckad-2.js', 'quiz-osnet.js', 'quiz-patterns.js'],
       // Per-file groups: one question file per topic, loaded only when the user opens that topic in #/bank or #/flash.
       // Named q:<file> (e.g. q:q-sql.js). The old 'questions' group is kept for routes that need the whole bank.
       'q:q-java.js': ['q-java.js'], 'q:q-kotlin.js': ['q-kotlin.js'],
@@ -40,7 +40,7 @@
       'q:q-scenario.js': ['q-scenario.js'], 'q:q-banking.js': ['q-banking.js'], 'q:q-aws.js': ['q-aws.js'],
       'q:q-ai.js': ['q-ai.js'], 'q:q-claude.js': ['q-claude.js'], 'q:q-devops.js': ['q-devops.js'],
       'q:q-soft.js': ['q-soft.js'], 'q:q-english.js': ['q-english.js'], 'q:q-autotest.js': ['q-autotest.js'],
-      'q:q-remote.js': ['q-remote.js'], 'q:q-frontend.js': ['q-frontend.js'], 'q:q-primer.js': ['q-primer.js'], 'q:q-osnet.js': ['q-osnet.js'], 'q:q-osnet.js': ['q-osnet.js'],
+      'q:q-remote.js': ['q-remote.js'], 'q:q-frontend.js': ['q-frontend.js'], 'q:q-primer.js': ['q-primer.js'], 'q:q-osnet.js': ['q-osnet.js'], 'q:q-patterns.js': ['q-patterns.js'],
       exams: ['exams.js'],                                    // exam registry (#/exam)
       algos: ['algo.js'],
       companies: ['companies.js'],
@@ -48,13 +48,14 @@
       lessons: ['lessons-collections.js', 'lessons-core.js', 'lessons-modern.js', 'lessons-concurrency.js',
         'lessons-spring.js', 'lessons-jpa.js', 'lessons-design.js', 'lessons-microservices.js', 'lessons-db.js',
         'lessons-jvm.js', 'lessons-sql.js', 'lessons-security.js', 'lessons-testing.js', 'lessons-api.js',
-        'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js'],
+        'lessons-devops.js', 'lessons-architecture.js', 'lessons-ai.js', 'lessons-claude.js', 'lessons-aws.js', 'lessons-banking.js', 'lessons-autotest.js', 'lessons-osnet.js', 'lessons-frontend.js', 'lessons-patterns.js'],
       sd: ['sd-problems.js'],
       drills: ['drills-shadow.js', 'drills-qa.js', 'drills-term.js'],
       glossary: ['glossary-dist.js', 'glossary-java.js', 'glossary-infra.js'],
       projects: ['projects.js'],
       sdlc: ['sdlc.js'],                                      // #/sdlc end-to-end SDLC simulation (window.SDLC)
       bugs: ['bugs.js'],                                      // #/bugs bug hunt: buggy project code + tests (window.BUGS)
+      clean: ['clean.js'],                                    // #/clean refactoring katas: smelly code + behaviour tests (window.CLEAN)
       toeic: ['toeic.js'],                                    // #/toeic TOEIC Speaking & Writing practice (window.TOEIC)
       ckad: ['ckad-mock-1.js', 'ckad-mock-2.js', 'ckad-mock-3.js', 'ckad-mock-4.js', 'ckad-labs-1.js', 'ckad-labs-2.js', 'ckad-labs-3.js'],   // #/ckad đề thực hành + lab CKAD (docs/CKAD-MOCK.md)
       'toeic-lr': ['toeic-tips.js', 'toeic-tips-sw.js', 'toeic-lr-1a.js', 'toeic-lr-1b.js', 'toeic-lr-1c.js', 'toeic-lr-1d.js', 'toeic-lr-1e.js', 'toeic-lr-2a.js', 'toeic-lr-2b.js', 'toeic-lr-2c.js', 'toeic-lr-2d.js', 'toeic-lr-2e.js', 'toeic-lr-3a.js', 'toeic-lr-3b.js', 'toeic-lr-3c.js', 'toeic-lr-3d.js', 'toeic-lr-3e.js'],   // #/toeic tab L&R + tips (docs/TOEIC-LR.md)
@@ -102,6 +103,7 @@
       toeiclr: ['toeic-lr'],                                  // #/toeiclr TOEIC Listening & Reading + tips 4 kỹ năng
       ckad: ['ckad'],                                         // #/ckad tổng quan + đề thực hành + lab
       bugs: ['bugs', 'index', 'glossary', 'related'],       // related-questions widget + 'Ôn lý thuyết' links
+      clean: ['clean', 'index', 'glossary'],                  // #/clean checker + katas; tab Design pattern lists lessons/questions from the light index
       // #/jobs/prep/<jobId>: JD study plan + knowledge summary; the view loads the q:<file> groups of the job's
       // focus topics itself (App.needTopics), so the route no longer waits for the whole bank
       'jobs/prep': ['glossary'],
@@ -115,7 +117,7 @@
     // Views are lazy too: route 'x' loads css/views/x.css + js/views/x.js on first visit (App.loadView).
     // index.html loads NO view file. Adding a view: add its name here (scripts/check-budget.js checks the files).
     views: ['dashboard', 'roadmap', 'bank', 'flash', 'quiz', 'exam', 'algo', 'mock', 'companies', 'labs', 'account',
-      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review'],
+      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review', 'clean'],
 
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],

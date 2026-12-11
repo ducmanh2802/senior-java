@@ -131,6 +131,8 @@
   // optional q.refs [{type, title, url, note?}] are appended once as a "learn more" section of the answer
   const REF_ICON = { video: '🎬', doc: '📘', article: '📝', book: '📕', course: '🎓' };
   let refsAppended = 0;   // questions arrive lazily (App.need): process only the not-yet-seen tail
+  const refsMd = refs => '\n\n### 📚 Tìm hiểu sâu hơn\n' + refs.map(r => '- ' + (REF_ICON[r.type] || '🔗') + ' [' +
+    String(r.title).replace(/[[\]]/g, '') + '](' + r.url + ')' + (r.note ? ' — ' + r.note : '')).join('\n');
   function questions() {
     const qs = window.QUESTIONS || [];
     if (refsAppended < qs.length) {
@@ -138,8 +140,7 @@
       refsAppended = qs.length;
       qs.slice(from).forEach(q => {
         if (!Array.isArray(q.refs) || !q.refs.length) return;
-        q.a += '\n\n### 📚 Tìm hiểu sâu hơn\n' + q.refs.map(r => '- ' + (REF_ICON[r.type] || '🔗') + ' [' +
-          String(r.title).replace(/[[\]]/g, '') + '](' + r.url + ')' + (r.note ? ' — ' + r.note : '')).join('\n');
+        q.a += refsMd(q.refs);
       });
     }
     return qs;
@@ -149,6 +150,8 @@
   /** Lessons sorted by track order then lesson order (AGENTS.md section 12). */
   function lessons() {
     const order = topics().map(t => t.id);
+    // lessons may carry refs too (videos/docs, AGENTS.md section 18): appended once to the end of the body
+    (window.LESSONS || []).forEach(l => { if (!l.__refs && Array.isArray(l.refs) && l.refs.length) { l.__refs = true; l.body += refsMd(l.refs); } });
     return (window.LESSONS || []).slice().sort((a, b) => order.indexOf(a.track) - order.indexOf(b.track) || a.order - b.order);
   }
   function topics() { return window.TOPICS || []; }

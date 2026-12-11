@@ -55,6 +55,8 @@ js/data/topics.js          # danh sách chủ đề                    (integrat
 js/data/q-*.js             # câu hỏi tự luận, mỗi topic thuộc đúng 1 file (xem topics.js) (task nội dung)
 js/data/quiz.js            # câu trắc nghiệm                       (T12)
 js/data/algo.js            # bài thuật toán (window.ALGOS)         (T14)
+js/data/clean.js           # bài refactor clean code (window.CLEAN) (task nội dung, mục 18)
+js/core/cleancode.js       # máy chấm clean code App.clean           (integrator)
 js/data/roadmap.js         # lộ trình 26 tuần (window.ROADMAP)     (integrator)
 js/views/<view>.js         # màn hình                              (task view)
 scripts/validate.js        # kiểm tra schema dữ liệu               (integrator)
@@ -382,3 +384,21 @@ Mỗi bài mô phỏng một **bug nghiêm trọng trên production** của mộ
 - Test phải **tái hiện bug một cách xác định** (dùng latch/barrier, fake repository đếm query, `Clock`/`Instant` cố định…), không dựa vào may rủi.
 - Chạy `node scripts/test-bugs.js`: reference pass hết (≥ 3 test), starter biên dịch được và **không** pass hết. Và `node scripts/validate.js` → OK.
 - Cùng quy tắc code như bài tập bài học (mục 12): chỉ JDK chuẩn, không class public ngoài `Main`, biên dịch được với Java 17.
+
+## 18. Clean code & Design pattern: `window.CLEAN` (`js/data/clean.js`, view `#/clean`)
+
+- `App.clean.check(src)` (`js/core/cleancode.js`, integrator sở hữu) là máy chấm clean code chạy trên trình duyệt, **không tốn lượt AI**: trả về `{score 0-100, grade A-D, findings[{rule, sev, line, msg, fix}], metrics}`. Danh sách rule: `App.clean.RULES`. Test: `node scripts/test-cleancode.js`.
+- Bài refactor (kata) mô phỏng code legacy **chạy đúng nhưng bẩn**: người học tìm smell, refactor, giữ test xanh. **Bài mẫu: `clean-001`; đọc kỹ trước khi viết.**
+```js
+{ id: 'clean-002', title, level: 'mid|senior|lead', minutes: 25,
+  smells: ['deep-nesting', 'magic-number'],   // id rule trong App.clean.RULES mà máy chấm PHẢI tìm thấy trong starter
+  story: `markup ≥ 300 ký tự: công ty hư cấu, vì sao phải refactor, ràng buộc (giữ chữ ký public…)`,
+  starter: 'Java: code bẩn, PASS hết test',     // test giữ hành vi: starter và reference đều pass 100%
+  tests: 'public class Main { ≥ 4 case PASS/FAIL, cuối cùng RESULT passed/total }',
+  reference: 'Java: code đã refactor, điểm clean ≥ 85, không finding mức high, hơn starter ≥ 15 điểm',
+  hints: ['≥ 2, tăng dần'], explain: `markup ≥ 1200 ký tự: **Tóm tắt:**, từng bước refactor, bảng trước/sau, ~~~flow nếu hợp, > Senior tip:`,
+  rubric: ['≥ 3 ý AI dùng để chấm'], related: ['id câu hỏi có thật'], tags: ['…'] }
+```
+- Chạy `node scripts/test-clean.js [id]` (JDK 17 thật + máy chấm) và `node scripts/validate.js` → OK. Cùng quy tắc code như mục 12.
+- Topic `patterns` (Design Patterns & Clean Code): câu hỏi trong `q-patterns.js`, bài học `lessons-patterns.js`, trắc nghiệm `quiz-patterns.js`. Bài học pattern có tiêu đề **bắt đầu bằng tên pattern GoF** (ví dụ `Strategy: …`) để tab `#/clean/patterns` tự gắn link.
+- Bài học (mục 12) được có `refs` giống câu hỏi (mục 13); app tự hiện "📚 Tìm hiểu sâu hơn" cuối bài. Bài pattern nên có ~~~flow cấu trúc class, ~~~seq luồng gọi khi hữu ích, và ≥ 1 video đã kiểm bằng `node scripts/check-links.mjs`.
