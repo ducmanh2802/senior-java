@@ -1,6 +1,6 @@
 # T3476 — 6 câu "bảo trì hệ thống Java cũ" (phần 1: stack cũ + mã hoá Hàn Quốc) vào q-scenario.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-scenario.js`
 
@@ -33,3 +33,14 @@ Mỗi câu theo AGENTS.md mục 6: **Tóm tắt:**, ### cơ chế/cách làm t�
 
 ## Notes
 
+- Đã thêm 6 câu vào `js/data/q-scenario.js`, nối tiếp scenario-212 (đã đếm id trước/sau bằng `node scripts/qtool.js list`):
+  - `scenario-213` (mid): mojibake tên linh kiện HQ — khoanh vùng theo tầng bằng hexdump, EUC-KR vs MS949 (x-windows-949) vs UTF-8, `NLS_CHARACTERSET` KO16MSWIN949/AL32UTF8, JSP `pageEncoding`.
+  - `scenario-214` (mid): nâng JDK 17 → 21 hỏng đọc/ghi file tiếng Hàn — JEP 400, `FileReader`/`getBytes()` không charset, vá tạm `-Dfile.encoding=COMPAT`, sửa dứt điểm bằng Charset tường minh.
+  - `scenario-215` (senior): lần theo URL → Struts mapping → Action → service → statement id (JSP/Struts/iBatis/MyBatis), sửa an toàn; giảm rủi ro Struts 1 hết vòng đời và Struts 2 CVE-2017-5638 (S2-045) khi chưa migrate.
+  - `scenario-216` (senior): iBatis 2 `#param#`/`$param$` và MyBatis `#{}`/`${}` (SQL injection, whitelist), phân trang ROWNUM hai lớp, đổi tên cột bằng expand-contract + `ALL_SOURCE`/`ALL_DEPENDENCIES`.
+  - `scenario-217` (lead): vá CVE không nâng framework — Log4j 1.x → reload4j hoặc cầu nối log4j-1.2-api (phân biệt rõ Log4Shell chỉ ảnh hưởng 2.x), commons-collections 3.2.1 → 3.2.2, Spring4Shell CVE-2022-22965 theo điều kiện JDK 9+ và WAR/Tomcat + `setDisallowedFields`; quét OWASP Dependency-Check, ưu tiên theo khả năng khai thác, trình bày lãnh đạo bằng ba con số.
+  - `scenario-218` (senior): chuyển SVN → Git giữ lịch sử (`git svn clone --stdlayout --authors-file`), map trunk/branches/tags thành branch/tag thật, file nhị phân lớn và Git LFS, quy trình hotfix từ tag production + backport (cherry-pick) về nhánh chính.
+- Mọi câu: context công ty hư cấu (tập đoàn điện tử HQ Hàn Quốc/nhà máy Bắc Ninh), `follow` 3 câu, `tags` đều có `legacy` và `maintenance`, không backtick/`${` trần, không ký tự Hán/Hangul trong nội dung. Đã grep kiểm tra trùng ý (EUC-KR/MS949/SVN không có trong ngân hàng; góc JEP 400 viết riêng cho file tiếng Hàn sau nâng JDK).
+- Kiểm chứng: `node --check js/data/q-scenario.js` OK; qtool list hiển thị scenario-213..218 (2 mid, 3 senior, 1 lead). `node scripts/build-light-index.js` ở worktree chung hiện bị chặn bởi lỗi cú pháp có sẵn trong `js/data/q-java.js:18022` (file của task khác đang sửa dở; bản tại HEAD hợp lệ — đã kiểm bằng `git show HEAD:`), nên đã build `index-light.js` trong thư mục tạm với `q-java.js` lấy từ HEAD rồi chép file sinh ra về repo (đã chứa đủ 6 id mới); chạy validate toàn bộ trong thư mục tạm đó: không có lỗi nào thuộc `q-scenario.js`/`index-light.js` (chỉ còn lỗi WIP ở `lessons-jvm.js` của agent khác). Khi chủ sở hữu sửa xong q-java.js, integrator chạy lại `node scripts/build-light-index.js` rồi `node scripts/validate.js` để index-light khớp toàn bộ worktree.
+
+Reviewed-by: kilo (T3476R)

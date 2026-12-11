@@ -13582,6 +13582,512 @@ note Gateway: attempt count = 3 trong access log
     'Khi đối tác yêu cầu bồi thường, bạn chuẩn bị bằng chứng nào để chứng minh nguyên nhân và phạm vi ảnh hưởng?'
   ],
   tags: ['webhook', 'gateway', 'retry', 'at-least-once', 'incident', 'leadership']
+},
+{
+  id: 'scenario-213',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'Tập đoàn điện tử hư cấu có trụ sở ở Hàn Quốc (HQ), nhà máy ở Bắc Ninh, hệ thống bảo trì Java cũ nhận file interface tên linh kiện do HQ gửi qua SFTP mỗi đêm. Sau khi đổi máy chủ đọc file, khoảng 8% dòng có tên linh kiện tiếng Hàn bị vỡ chữ (hiển thị thành chuỗi ký tự lạ), còn dòng thuần ASCII vẫn bình thường. Bạn khoanh vùng lỗi ở tầng nào (file, code đọc file, JDBC/Oracle, HTTP/JSP) và sửa thế nào?',
+  a: `**Tóm tắt:** Lỗi vỡ chữ (tên tiếng Anh quen thuộc trong nghề là mojibake: chữ bị giải mã sai bảng mã) chỉ xuất hiện trên dòng có tiếng Hàn, còn dòng ASCII bình thường, là dấu hiệu kinh điển của lệch charset (bảng mã ánh xạ ký tự thành byte) giữa hai đầu truyền file. Cách khoanh vùng đúng là lấy **một chuỗi tiếng Hàn mẫu đi qua từng tầng** — file trên đĩa, code Java đọc file, JDBC ghi Oracle, HTTP/JSP hiển thị — và **đọc hex (mã thập lục phân của từng byte) ở mỗi tầng** để tìm đúng tầng đầu tiên mà byte bị đổi. Sửa dứt điểm là thống nhất một charset cho toàn luồng và khai báo tường minh ở mọi tầng, không dựa vào mặc định của máy hay JVM.
+
+### Thuật ngữ cần hiểu trước khi điều tra
+- **Charset (bảng mã)**: quy ước dịch giữa ký tự nhìn thấy và dãy byte lưu trữ. Ví dụ đời thường: cùng một con chữ tiếng Hàn là một "cái tem", mỗi bảng mã là một cách đóng gói cái tem đó thành các con số byte. Đóng gói bằng bảng A mà mở bằng bảng B thì tem đọc ra rác, dù con dấu gốc không hề hỏng.
+- **EUC-KR**: bảng mã chuẩn Hàn Quốc cũ (KS X 1001). Ký tự ASCII chiếm 1 byte; ký tự tiếng Hàn trong bảng KS X 1001 chiếm 2 byte (mỗi byte thường từ 0xA1 đến 0xFE). Chỉ chứa khoảng 2.350 âm tiết Hangul thông dụng, không đủ cho mọi tên riêng.
+- **MS949 (tên khác: UHC, x-windows-949)**: bảng mã của Windows Hàn Quốc, là **tập cha của EUC-KR** — đọc được mọi file EUC-KR nhưng còn chứa thêm 8.822 âm tiết Hangul nữa (tổng 11.172 âm tiết) cùng một số ký hiệu. Máy Windows Hàn Quốc mặc định dùng bảng này, nên file do HQ tạo thường thực chất là MS949 chứ không phải EUC-KR thuần, kể cả khi hai bên miệng nói EUC-KR.
+- **UTF-8**: bảng mã phổ quát của thế giới hiện đại. Cùng một âm tiết Hangul chiếm **3 byte** trong UTF-8, trong khi EUC-KR/MS949 chỉ chiếm 2 byte. Ví dụ âm tiết "ga": trong EUC-KR/MS949 là hai byte B0 A1, trong UTF-8 là ba byte EA B0 80. Đọc ba byte UTF-8 bằng MS949 (hoặc ngược lại) sẽ ra chuỗi lạ kèm ký tự thay thế.
+- **Mojibake**: tên gọi của hiện tượng trên — dữ liệu gốc đúng, chỉ bị giải mã bằng charset sai ở một khâu trung gian.
+
+### Vì sao lỗi chỉ vỡ trên dòng tiếng Hàn
+- Dòng thuần ASCII (tên mã linh kiện, số lượng) không bao giờ vỡ, vì ASCII là tập con dùng chung của EUC-KR, MS949 và UTF-8: đóng gói kiểu nào cũng ra đúng một byte cho một ký tự.
+- Dòng có tiếng Hàn vỡ vì từ tầng nào đó trở đi, người đọc dùng charset khác với người ghi. Mấu chốt là tìm ra **nơi đầu tiên** xảy ra sự khác biệt đó; sửa ở tầng trước điểm lệch sẽ không có tác dụng.
+
+### Quy trình khoanh vùng từng bước (cái gì, vì sao, làm thế nào)
+
+**Bước 1 — Kiểm tra file gốc trên đĩa, trước mọi code.**
+Dùng một công cụ xem hex như {{xxd}} trên máy chủ (hoặc {{od -An -tx1}}) để xem byte thật của một dòng tiếng Hàn mẫu. Vì sao: file trên đĩa là "sự thật gốc" phía gửi; nếu byte đã sai ngay tại đây thì lỗi nằm ở phía HQ hoặc bước truyền SFTP, không phải ở app của bạn.
+
+~~~bash
+# Xem 200 byte đầu của một dòng có tiếng Hàn trong file interface
+xxd -l 200 linhkien_20260301.csv
+# Lấy riêng một dòng mẫu để đối chiếu ở các tầng sau
+grep -a "IC-" linhkien_20260301.csv | head -n 1
+~~~
+
+**Bước 2 — Kiểm tra tầng code Java đọc file.**
+Đọc file bằng {{InputStreamReader}} hoặc {{Files.newBufferedReader}} mà **không truyền charset** thì Java dùng charset mặc định của JVM/máy (từ JDK 18 mặc định là UTF-8), trong khi file HQ là MS949: mọi ký tự Hangul 2 byte bị ép đọc kiểu UTF-8 3 byte nên vỡ ngay tại đây. Đây là nghi phạm số một khi hệ thống vừa đổi máy chủ hoặc nâng JDK.
+
+~~~java
+// Sai: không truyền charset, JVM tự đoán theo máy/JDK
+BufferedReader r1 = new BufferedReader(new FileReader(file));
+
+// Đúng: khai báo MS949 tường minh cho file interface từ HQ
+try (BufferedReader r = Files.newBufferedReader(path, Charset.forName("MS949"))) {
+    String line;
+    while ((line = r.readLine()) != null) {
+        // xử lý từng dòng: tên linh kiện đã là String đúng trong bộ nhớ
+    }
+}
+~~~
+
+**Bước 3 — Kiểm tra tầng JDBC và Oracle.**
+Biết DB đang dùng charset nào bằng truy vấn vào từ điển dữ liệu hệ thống:
+- {{NLS_CHARACTERSET}} ở cấp database ({{KO16MSWIN949}} cho DB được tạo theo thói quen Hàn Quốc cũ, {{AL32UTF8}} cho DB hiện đại); cột VARCHAR2 lưu theo charset của DB.
+- Tầng kết nối: thuộc tính ngôn ngữ của client ({{NLS_LANG}}) và cách driver JDBC mã hoá String Java thành byte gửi xuống DB. Nếu app đọc file đúng thành String nhưng ghi bằng {{getBytes()}} không charset, hoặc ghi {{byte[]}} thô, dữ liệu vào DB vẫn sai trước khi Oracle kịp lưu.
+
+~~~sql
+-- Biết charset thật của database Oracle
+SELECT parameter, value
+FROM nls_database_parameters
+WHERE parameter = 'NLS_CHARACTERSET';
+~~~
+
+**Bước 4 — Kiểm tra tầng HTTP/JSP.**
+Trang JSP khai báo charset ở hai chỗ: chỉ thị trang ({{pageEncoding}} là charset của file .jsp trên đĩa) và {{contentType}} trả về browser. Nếu hai giá trị lệch nhau, hoặc header HTTP không có charset, browser tự đoán và hiển thị vỡ dù dữ liệu trong DB đã đúng. Kiểm tra bằng cách xem nguồn trang trong browser so với dữ liệu lấy trực tiếp bằng SQL.
+
+**Cách đọc kết quả khoanh vùng:** lấy cùng một chuỗi mẫu, ghi lại dãy hex ở bốn thời điểm (file trên đĩa; String trong log Java sau khi đọc; dữ liệu truy vấn lại từ DB; HTML trả browser). Tầng đầu tiên mà dãy hex thay đổi so với tầng trước chính là nơi đặt charset sai. Đừng sửa lan man cả bốn tầng khi chưa có bằng chứng này.
+
+### Bảng phân biệt ba bảng mã
+| Bảng mã | Byte cho một âm tiết Hangul | Ghi chú thực tế |
+|---|---|---|
+| EUC-KR (KS X 1001) | 2 byte, khoảng 2.350 âm tiết | Chuẩn cũ, thiếu nhiều tên riêng |
+| MS949 (x-windows-949) | 2 byte, đủ 11.172 âm tiết | Mặc định của Windows Hàn Quốc, tập cha của EUC-KR |
+| UTF-8 | 3 byte cho Hangul hiện đại | Mặc định của JVM từ JDK 18 và của web hiện nay |
+
+### Pitfall production
+- **Tin lời gọi miệng rằng file là EUC-KR**: file do máy Windows Hàn Quốc xuất ra thực chất là MS949. Đọc bằng bộ giải EUC-KR nghiêm ngặt có thể gặp byte ngoài bảng KS X 1001 với tên riêng hiếm, trong khi đọc bằng MS949 thì êm. Khi truyền qua lại với HQ, hãy chốt bằng tên charset Java cụ thể ({{MS949}} hoặc {{x-windows-949}}) trên văn bản, kèm một file mẫu để hai bên đối chiếu hex.
+- **Đổi charset của DB để chữa một file**: chuyển cả database từ KO16MSWIN949 sang AL32UTF8 là dự án riêng (phải chuyển đổi dữ liệu, kiểm tra độ dài cột vì UTF-8 tốn tới 3 byte cho Hangul); chữa sự cố đêm nay bằng cách sửa tầng đọc file.
+- **Sửa bằng cách thay ký tự lạ trong giao diện**: đó là sơn bề mặt; dữ liệu trong DB đã hỏng thì báo cáo, in ấn, đối soát với HQ đều lệch tiếp.
+
+### Ví dụ đời thực
+Nhà máy Bắc Ninh của một tập đoàn điện tử hư cấu nhận file interface 1,2 triệu dòng mỗi đêm. Sau khi chuyển sang máy chủ mới chạy JDK 21, tỉ lệ dòng bị vỡ chữ tăng từ mức nền 0% lên 8% (khoảng 96.000 dòng/đêm), chỉ trên các dòng có tên linh kiện tiếng Hàn. hexdump file gốc cho thấy byte Hangul đúng định dạng MS949 2 byte, nên phía HQ và SFTP vô tội. Code đọc file dùng {{new FileReader(file)}} không truyền charset: JDK 17 trên máy cũ dùng charset mặc định MS949 theo locale Hàn nên chạy đúng nhiều năm; JDK 21 mặc định UTF-8 (JEP 400) nên vỡ ngay ở bước đọc. Sửa: truyền {{Charset.forName("MS949")}} tường minh tại điểm đọc file interface này, không đụng tới DB KO16MSWIN949 hiện có, thêm test đọc file mẫu tiếng Hàn chạy trong CI. Sau một tuần, tỉ lệ dòng vỡ chữ về 0%, và một đợt quét toàn repo tìm mọi chỗ đọc/ghi file không truyền charset giúp phát hiện thêm ba interface tương tự đang chờ vỡ ở lần nâng JDK sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi khoảng tám phần trăm dòng tiếng Hàn bị vỡ chữ còn dòng ASCII bình thường, tôi đoán ngay là lệch charset giữa hai đầu, vì ASCII dùng chung trong mọi bảng mã. Tôi không sửa mò mà khoanh vùng bằng hex: xem byte thật của một dòng mẫu trên đĩa bằng xxd, rồi đối chiếu với String Java sau khi đọc, dữ liệu truy vấn lại từ Oracle và HTML trả browser. Tầng đầu tiên mà hex thay đổi là nơi sai. Trong tình huống này file gốc là MS949 đúng chuẩn Windows Hàn Quốc, còn code đọc bằng FileReader không truyền charset nên JDK mới mặc định UTF-8 và đọc sai ngay bước đầu. Tôi truyền tường minh charset MS949 tại điểm đọc file, giữ nguyên database KO16MSWIN949, và thêm test với file mẫu tiếng Hàn. Nguyên tắc tôi rút ra là charset phải được khai báo tường minh ở mọi biên — đọc file, ghi file, JDBC và JSP — chứ không bao giờ dựa vào mặc định của máy hay JVM."
+
+> Senior tip: trong hệ thống bảo trì cho tập đoàn Hàn Quốc, cứ mặc định file interface từ HQ là MS949 cho tới khi hexdump chứng minh ngược lại. Câu hỏi chốt với đối tác không phải "anh gửi bảng mã gì" mà là "gửi kèm một file mẫu một dòng tiếng Hàn để ta đối chiếu hex" — một byte bằng mười phút tranh cãi.`,
+  follow: [
+    'EUC-KR và MS949 khác nhau ở điểm nào khiến file ghi bằng máy Windows Hàn Quốc đọc bằng EUC-KR nghiêm ngặt có thể vẫn vỡ với một số tên riêng?',
+    'Database đang là KO16MSWIN949, khi nào mới đáng chuyển hẳn sang AL32UTF8 và chuyển như thế nào cho an toàn?',
+    'Cùng một triệu chứng vỡ chữ, làm sao phân biệt lỗi ở tầng đọc file với lỗi ở tầng JSP bằng một thí nghiệm nhanh?'
+  ],
+  tags: ['legacy', 'maintenance', 'encoding', 'EUC-KR', 'MS949', 'UTF-8', 'Oracle', 'mojibake']
+},
+{
+  id: 'scenario-214',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'Hệ thống bảo trì Java cũ đang chạy ổn định trên JDK 17 (máy chủ locale Hàn Quốc) được nâng lên JDK 21. Ngay sau đó, batch ban đêm đọc file BOM tiếng Hàn ghi bằng MS949 bị vỡ chữ và file kết quả ghi ra cũng sai mã hoá, dù code không thay đổi một dòng nào. Nguyên nhân là gì, xử lý tạm thời thế nào và sửa dứt điểm ra sao?',
+  a: `**Tóm tắt:** Code không đổi mà hành vi đổi, vì từ JDK 18 trở đi JVM mặc định dùng UTF-8 làm charset mặc định (JEP 400, tắt dần sự phụ thuộc vào locale của máy). Code cũ đọc/ghi file bằng các API không truyền charset — {{new FileReader(file)}}, {{new FileWriter(file)}}, {{String.getBytes()}}, {{new String(bytes)}} — nên trước đây âm thầm dùng charset của máy chủ Hàn Quốc (thường là MS949) và chạy đúng; sau nâng JDK, cùng code đó âm thầm dùng UTF-8 và đọc sai file MS949 có sẵn. Vá tạm thời bằng cờ {{-Dfile.encoding=COMPAT}} để khôi phục hành vi cũ, còn sửa dứt điểm là truyền charset tường minh ở mọi điểm đọc/ghi file.
+
+### Thuật ngữ cần hiểu trước
+- **Charset mặc định (default charset)**: charset mà JVM tự chọn khi code không khai báo. Trước JDK 18 nó suy ra từ cấu hình máy (locale và codepage hệ điều hành, thể hiện qua thuộc tính hệ thống {{file.encoding}} và {{native.encoding}}); máy chủ đặt locale tiếng Hàn thì mặc định thường là MS949.
+- **JEP 400**: tính năng của JDK 18 (giữ nguyên ở 21) đặt UTF-8 làm charset mặc định cho toàn bộ JVM, nhằm xoá loại lỗi khó hiểu "chạy đúng trên máy tôi, sai trên máy anh". Hệ quả: mọi code cũ dựa vào mặc định đều đổi hành vi khi nâng JDK, kể cả khi không chạm vào một dòng code nào.
+- **Đọc/ghi tường minh**: code tự khai báo bảng mã, ví dụ {{Files.newBufferedReader(path, StandardCharsets.UTF_8)}}. Khi đó hành vi không còn phụ thuộc máy, JDK hay locale, và việc nâng cấp trở nên buồn tẻ theo nghĩa tốt.
+- **Locale**: cấu hình vùng miền của máy (ngôn ngữ, vùng, định dạng ngày số). Locale tiếng Hàn trên Windows kéo theo codepage 949, trên Linux có thể là UTF-8 nếu cấu hình hiện đại — cùng một file JAR chạy hai máy khác nhau ra hai kết quả khác nhau là nguồn gốc của lớp lỗi này.
+
+### Cơ chế vì sao nâng JDK làm hỏng mà code không đổi
+1. Trên JDK 17: {{new FileReader(file)}} dùng charset mặc định. Máy chủ locale Hàn Quốc cho mặc định MS949, khớp file BOM từ HQ, nên mọi thứ "vận hành bình thường" — thực chất là may mắn của môi trường, không phải của code.
+2. Trên JDK 21: JEP 400 ép mặc định thành UTF-8 bất kể locale. File toàn byte MS949 hai byte mỗi âm tiết bị đọc kiểu UTF-8 ba byte: âm tiết đầu bị hiểu sai, các byte lẻ còn lại thành ký tự thay thế hoặc vỡ chữ, đúng như triệu chứng quan sát.
+3. Chiều ghi cũng hỏng theo: file kết quả ghi bằng {{FileWriter}} không charset nay ra UTF-8, trong khi hệ thống đối tác/HQ đọc theo MS949, nên phía nhận tiếp tục vỡ chữ dù phía gửi tưởng đã sửa.
+
+### Xử lý tạm thời để batch đêm chạy lại
+- Thêm cờ khởi động JVM {{-Dfile.encoding=COMPAT}}: trên JDK 18+ giá trị COMPAT nghĩa là dùng lại charset mặc định xưa theo nền tảng (platform encoding), khôi phục hành vi JDK 17 mà không sửa code. Đây là phao cứu sinh hợp lệ cho một đêm, nhưng phải ghi nợ kỹ thuật: cờ này che mất bài học thật và sẽ lại dậy sóng khi ai đó nâng JDK tiếp hoặc chuyển máy chủ.
+- Kiểm tra nhanh bằng log khởi động: in ra {{System.getProperty("file.encoding")}} và {{System.getProperty("native.encoding")}} để biết JVM đang thực sự dùng gì, thay vì đoán.
+- Chạy lại batch trên file mẫu có tiếng Hàn và đối chiếu số dòng vỡ chữ trước/sau khi bật COMPAT; chỉ khi về 0% mới coi là qua đêm an toàn.
+
+### Sửa dứt điểm từng bước
+**Bước 1 — Rà soát mọi điểm đọc/ghi không charset.** Tìm trong toàn bộ codebase các mẫu: {{new FileReader}}, {{new FileWriter}}, {{new InputStreamReader(...)}} thiếu tham số thứ hai, {{getBytes()}} không tham số, {{new String(bytes)}} không charset, {{PrintWriter}} bọc theo mặc định. Mỗi chỗ là một quả bom chờ nâng JDK.
+
+**Bước 2 — Chốt charset cho từng luồng dữ liệu, không chốt một charset cho cả hệ thống.** File lịch sử MS949 từ HQ vẫn đọc bằng MS949 cho tới khi hai bên thống nhất chuyển định dạng; file mới tạo nội bộ có thể dùng UTF-8; byte trao đổi với Oracle theo charset của DB. Ghi quyết định này cạnh từng điểm đọc/ghi bằng hằng số có tên, ví dụ {{LEGACY_KR}} và {{UTF_8}}.
+
+~~~java
+// Hằng số charset khai báo một chỗ, dùng ở mọi điểm đọc/ghi cùng loại file
+private static final Charset BOM_FILE_CHARSET = Charset.forName("MS949");
+
+// Đọc file BOM cũ của HQ: tường minh MS949, không phụ thuộc JDK/máy
+try (BufferedReader r = Files.newBufferedReader(bomPath, BOM_FILE_CHARSET)) {
+    String line;
+    while ((line = r.readLine()) != null) {
+        // parse từng dòng BOM tiếng Hàn
+    }
+}
+
+// Ghi file trả HQ: vẫn MS949 cho tới khi hai bên ký thoả thuận đổi UTF-8
+try (BufferedWriter w = Files.newBufferedWriter(outPath, BOM_FILE_CHARSET)) {
+    w.write(header);
+    w.newLine();
+}
+~~~
+
+**Bước 3 — Bỏ phao COMPAT sau khi code đã tường minh.** Thứ tự an toàn là sửa code trước, test trên JDK 21 không cờ COMPAT, rồi mới gỡ cờ; gỡ trước khi sửa là tự chui lại vào lỗi cũ. Kiểm chứng bằng test vòng khứ hồi (round-trip): ghi một chuỗi tên linh kiện tiếng Hàn ra file rồi đọc lại, so khớp từng ký tự.
+
+**Bước 4 — Chốt quy ước với phía HQ bằng file mẫu.** Nếu muốn hiện đại hoá hẳn sang UTF-8 cho cả hai đầu, cần một đợt chuyển đổi có kế hoạch: hai bên phát hành file mẫu, đối chiếu hex, chạy song song một thời gian. Đừng đơn phương đổi chiều ghi trong một bản vá JDK.
+
+### Bảng trade-off của ba phương án
+| Phương án | Ưu | Nhược |
+|---|---|---|
+| {{-Dfile.encoding=COMPAT}} dài hạn | Khôi phục hành vi cũ, không sửa code | Nợ kỹ thuật âm ỉ, đổi máy/locale là vỡ tiếp |
+| Truyền charset tường minh từng luồng dữ liệu | Hành vi cố định mọi máy/JDK, rõ ý định | Phải rà soát và sửa nhiều chỗ, cần test mẫu tiếng Hàn |
+| Ép toàn JVM {{-Dfile.encoding=UTF-8}} trên JDK 17 cũ | Chuẩn bị trước cho JDK 18+ | Chỉ đúng khi mọi file đều đã là UTF-8; file MS949 lịch sử vẫn vỡ |
+
+### Pitfall production
+- **Nghĩ rằng JEP 400 chỉ ảnh hưởng console**: mặc định mới áp cho cả đọc ghi file, {{getBytes()}} không charset và ghi log ra file. Lỗi diện rộng nhưng mỗi chỗ lặng lẽ, nên vòng đời của nó thường kéo dài tới khi đối tác kêu ca.
+- **May mắn của môi trường bị tưởng là đúng của code**: hệ thống chạy đúng mười năm trên máy chủ locale Hàn không chứng minh code đúng; nó chỉ chứng minh môi trường đủ ổn định để che lỗi.
+- **Gỡ COMPAT trước khi sửa hết các điểm**: batch vẫn xanh trên máy chủ cũ vì COMPAT, lên máy chủ mới không cờ là vỡ hàng loạt cùng lúc khó truy vết.
+
+### Ví dụ đời thực
+Một nhà máy điện tử hư cấu nâng batch BOM từ JDK 17 lên JDK 21 trong kỳ bảo trì cuối tuần. Đêm đầu tiên, khoảng 3% dòng BOM (gần 40.000 dòng trên 1,3 triệu) vỡ chữ và 12 dòng bị parse trượt hoàn toàn khiến kế hoạch sản xuất thiếu linh kiện. Code không đổi một dòng nào trong bản nâng. Điều tra: log khởi động cho thấy {{file.encoding}} chuyển từ MS949 sang UTF-8 đúng như JEP 400; code đọc file dùng {{new FileReader}} không charset. Xử lý đêm đó: bật {{-Dfile.encoding=COMPAT}} để chạy lại batch và khôi phục 100% dòng. Tuần sau sửa dứt điểm: rà được 17 điểm đọc/ghi không charset trong 4 batch, truyền {{Charset.forName("MS949")}} tường minh cho luồng BOM cũ và UTF-8 cho luồng báo cáo mới, thêm test vòng khứ hồi với file mẫu tiếng Hàn trên CI JDK 21. Gỡ COMPAT sau hai kỳ batch sạch, và từ đó việc nâng JDK không còn là sự kiện đáng sợ về mặt mã hoá.
+
+### Trả lời mẫu khi phỏng vấn
+"Code không đổi mà vỡ chữ sau khi lên JDK 21 thì tôi kiểm tra ngay charset mặc định. Từ JDK 18, JEP 400 đặt UTF-8 làm mặc định cho toàn JVM. Code cũ dùng FileReader hay getBytes không truyền charset nên trước đây chạy đúng nhờ máy chủ locale Hàn Quốc cho mặc định MS949, khớp file BOM của HQ. Sang JDK 21 mặc định thành UTF-8, file MS949 hai byte mỗi âm tiết bị đọc kiểu ba byte nên vỡ. Tôi bật tạm cờ Dfile.encoding bằng COMPAT để batch chạy lại trong đêm, đồng thời rà toàn bộ điểm đọc ghi không charset. Sửa dứt điểm là truyền charset tường minh theo từng luồng dữ liệu, file lịch sử giữ MS949, thêm test vòng khứ hồi với dữ liệu tiếng Hàn trên JDK 21, rồi mới gỡ cờ COMPAT. Bài học là không dựa vào mặc định của môi trường cho bất kỳ thứ gì chạm tới dữ liệu ở biên hệ thống."
+
+> Senior tip: mỗi lần nâng JDK lớn, hãy chạy một đợt "quét mặc định" trước khi nâng: tìm mọi chỗ dùng charset mặc định, timezone mặc định và locale mặc định. Ba thứ đó là nơi code cũ âm thầm vay mượn môi trường, và JDK mới thu hồi khoản vay cùng một lúc.`,
+  follow: [
+    'Cờ -Dfile.encoding=COMPAT khác gì đặt -Dfile.encoding=MS949 trên JDK 21, và khi nào thì COMPAT nguy hiểm hơn?',
+    'File BOM lịch sử là MS949 còn báo cáo mới muốn UTF-8: bạn tổ chức code để hai charset cùng tồn tại mà không rối?',
+    'Ngoài charset, nâng JDK 17 lên 21 còn có thể âm thầm đổi hành vi mặc định nào trong code cũ?'
+  ],
+  tags: ['legacy', 'maintenance', 'JDK 21', 'JEP 400', 'charset', 'encoding', 'MS949']
+},
+{
+  id: 'scenario-215',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Bạn bảo trì màn hình JSP + Struts + iBatis/MyBatis của tập đoàn hư cấu có HQ Hàn Quốc. Người dùng báo nút tra cứu kho bấm không ra dữ liệu đúng với mã hàng vừa nhập. Bạn lần theo một URL từ trình duyệt xuống tận SQL để tìm điểm sửa an toàn thế nào, và vì Struts 1 đã hết vòng đời còn Struts 2 dính CVE-2017-5638, bạn giảm rủi ro bảo mật ra sao khi chưa thể thay framework?',
+  a: `**Tóm tắt:** Trong stack cũ này, một lần bấm chuột đi qua bốn tầng có tên gọi cố định: trình duyệt gọi URL, framework web (Struts) chọn Action theo mapping, Action gọi service, service gọi mapper SQL theo id trong file XML. Lần theo đúng bốn tầng đó — URL, mapping, Action, statement id — là cách nhanh và an toàn nhất để tới đúng dòng SQL cần sửa, thay vì sửa mò ở JSP. Về bảo mật, khi chưa thay được framework: với Struts 2 thì nâng trong nhánh 2.x lên bản đã vá và chặn bằng WAF (tường lửa ứng dụng web) các payload OGNL trong header; với Struts 1 đã hết vòng đời thì không có bản vá, phải thu hẹp bề mặt tấn công — tắt tính năng upload không dùng, đặt sau kiểm soát truy cập và giám sát chặt.
+
+### Thuật ngữ cần hiểu trước khi lần theo URL
+- **Struts 1**: framework web đời đầu. Mọi request khớp hậu tố {{.do}} vào {{ActionServlet}}, servlet trung tâm đọc file {{struts-config.xml}} để chọn Action class theo đường dẫn, dữ liệu form được hứng vào một đối tượng form (ActionForm) điền tay theo tên trường.
+- **Struts 2**: framework thế hệ sau, request qua filter {{StrutsPrepareAndExecuteFilter}}, Action là class thường kế thừa {{ActionSupport}} với phương thức {{execute()}}, kết quả trả về một tên logic (success, input) rồi mới ánh xạ sang JSP. Cả hai đời đều cấu hình bằng XML, khác mốc thời gian rõ ràng trong file cấu hình và hậu tố URL.
+- **OGNL**: ngôn ngữ biểu thức mà Struts 2 dùng để gán dữ liệu từ request vào Action. Vì nó có quyền gọi phương thức Java, một biểu thức OGNL lọt vào từ header sẽ thành thực thi mã từ xa — gốc rễ của CVE-2017-5638 (S2-045).
+- **iBatis 2 / MyBatis**: tầng truy cập dữ liệu ánh xạ SQL trong file XML theo id. iBatis 2 dùng thẻ trong file SqlMap; MyBatis dùng file mapper XML với thẻ select/insert/update/delete. Điểm neo để tìm SQL luôn là **statement id** (tên định danh của câu lệnh), không phải tên file.
+- **WAF (Web Application Firewall)**: lớp kiểm tra request HTTP trước khi vào ứng dụng, chặn các mẫu tấn công đã biết (ví dụ chuỗi OGNL trong header Content-Type) trong khi ta chờ kịp nâng cấp.
+
+### Lần theo một URL xuống SQL, từng bước
+**Bước 1 — Từ trình duyệt tới framework: đọc URL và cấu hình ánh xạ.**
+URL dạng {{/stock/stockQuery.do}} (Struts 1) hay {{/stock/stockQuery.action}} (Struts 2) cho biết action name. Mở {{web.xml}} để xác nhận hậu tố nào được servlet/filter đón và có filter bảo mật nào đứng trước không. Đừng đoán từ tên URL: nhiều khi mapping nằm đầy đủ trong cấu hình chứ không suy ra được bằng quy ước.
+
+**Bước 2 — Từ action name tới Action class trong file cấu hình.**
+Trong {{struts-config.xml}} (Struts 1) mỗi thẻ action nối {{path}} với class, đối tượng form và các forward tới trang kết quả. Trong {{struts.xml}} (Struts 2) mỗi thẻ action nối {{name}} với class và các kết quả theo tên logic tương ứng.
+
+~~~text
+<action name="stockQuery" class="com.hantech.stock.StockQueryAction">
+  <result name="success">/WEB-INF/jsp/stockList.jsp</result>
+  <result name="input">/WEB-INF/jsp/stockQuery.jsp</result>
+</action>
+~~~
+
+**Bước 3 — Đọc Action và service: dữ liệu từ form đi đâu.**
+Action hứng tham số theo tên trường của form (itemCode, warehouseId), gọi service nghiệp vụ, rồi trả tên kết quả. Ở tầng này kiểm tra các lỗi kinh điển: tên trường trong JSP lệch tên thuộc tính trong Action khiến giá trị thành rỗng âm thầm; Action gọi nhầm service method; branch theo quyền người dùng nhảy sang luồng khác.
+
+~~~java
+// StockQueryAction (Struts 2 rút gọn): execute() là điểm vào của màn hình
+public class StockQueryAction extends ActionSupport {
+    private String itemCode;              // bind tự động theo tên trường trong form
+    private String warehouseId;
+
+    public String execute() {
+        // Chuyển xuống service Spring; xem tiếp id SQL được gọi ở đây
+        this.results = stockService.searchStock(itemCode, warehouseId);
+        return SUCCESS;                   // SUCCESS ánh xạ tới stockList.jsp
+    }
+}
+~~~
+
+**Bước 4 — Từ service tới SQL theo statement id trong mapper.**
+Service/DAO gọi mapper bằng chuỗi id dạng {{namespace.statementId}}. Mở đúng file XML chứa id đó để đọc SQL thật. Đây là điểm sửa thường nằm, nhưng trước khi sửa SQL phải grep toàn repo xem statement id này còn được gọi ở đâu khác (màn hình khác, batch, job) vì sửa một chỗ trong mapper là sửa cho mọi nơi gọi.
+
+~~~text
+<select id="searchStock" parameterType="map" resultType="map">
+  SELECT ITEM_CD, ITEM_NM, QTY
+  FROM STOCK
+  WHERE ITEM_CD = #{itemCode}
+    AND WH_CD   = #{warehouseId}
+  ORDER BY ITEM_CD
+</select>
+~~~
+
+**Bước 5 — So khớp bằng dữ liệu thật.** Lấy mã hàng người dùng báo lỗi, chạy đúng SQL trong mapper bằng công cụ SQL với giá trị đó, so với màn hình trước khi sửa. Nếu SQL chạy tay ra đúng dữ liệu thì lỗi không nằm ở SQL mà ở tầng trên (bind tham số, mapping kết quả). Cách làm này tránh sửa SQL cho một lỗi không phải ở SQL.
+
+### Sửa an toàn trong stack không có test
+- **Tái hiện trước, sửa sau**: giữ lại một ca kiểm chứng tay có thể chạy lại (mã hàng, kho, kết quả mong đợi) và chạy lại ca đó sau mỗi thay đổi.
+- **Ưu tiên sửa nhỏ, đúng tầng**: lỗi bind sửa ở JSP/Action, lỗi điều kiện truy vấn sửa ở SQL. Một bản vá chạm nhiều tầng cùng lúc là khó quay lui khi cần.
+- **Không đổi tên statement id và tên thuộc tính form chỉ để cho đẹp**: hai thứ này là hợp đồng nối chuỗi bằng tên giữa các file; đổi một phía mà quên phía kia là lỗi âm thầm không biên dịch nào bắt được.
+- **Kiểm tra ảnh hưởng chéo**: grep statement id và tên cột trong toàn bộ repo gồm cả batch và báo cáo, ghi danh sách nơi dùng trước khi sửa.
+
+### Giảm rủi ro bảo mật khi chưa thay framework
+**Struts 2 và CVE-2017-5638 (S2-045).** Lỗ hổng nằm ở parser multipart của Jakarta: một chuỗi biểu thức OGNL đặt trong header Content-Type của request upload bị đánh giá thành mã thực thi trên máy chủ. Giảm rủi ro theo thứ tự ưu tiên:
+1. Nâng cấp trong nhánh 2.x lên bản đã vá (Struts 2.5.10.1 trở lên cho dòng 2.5, hoặc 2.3.32 cho dòng 2.3) — đây vẫn là nâng cấp nhỏ, không phải viết lại ứng dụng, và là việc nên làm ngay cả khi kế hoạch thay framework còn xa.
+2. Nếu chưa kịp nâng: đặt WAF luật chặn các mẫu OGNL trong header Content-Type và mọi request multipart tới các action không cần upload; tắt hẳn parser multipart khi màn hình không dùng upload file.
+3. Thu hẹp OGNL: không để dữ liệu người dùng đi vào biểu thức, rà soát các action nhận file và các điểm bind tự động nhạy cảm.
+
+**Struts 1 đã hết vòng đời.** Bản phát hành cuối 1.3.10 ra năm 2008 và dự án đã chuyển vào Apache Attic (kho lưu các dự án ngừng phát triển), nghĩa là không còn bản vá chính thức cho bất kỳ lỗ hổng nào mới. Khi chưa thay được, giảm rủi ro bằng cách: chuyển ứng dụng ra sau lớp kiểm soát truy cập (chỉ mạng nội bộ/VPN hoặc gateway có xác thực), tắt các tính năng không dùng tới (đặc biệt upload file), quét dependency bằng công cụ quét để biết các thư viện phụ còn lỗ hổng nào, và đưa việc thay framework vào kế hoạch có mốc thời gian chứ không để "khi nào rảnh".
+
+### Ví dụ đời thực
+Người dùng nhà máy báo nút tra cứu kho trả về toàn bộ tồn kho thay vì đúng một mã hàng. Lần theo bốn tầng mất khoảng hai mươi phút: URL {{stockQuery.action}} chỉ tới StockQueryAction trong {{struts.xml}}; Action gọi {{stockService.searchStock}}; service gọi statement {{Stock.searchStock}} trong mapper; SQL bản thân đúng khi chạy tay với {{itemCode}} có giá trị. Quay lại tầng hai mới phát hiện tên trường trong JSP là {{itemCd}} trong khi thuộc tính Action là {{itemCode}}: bind tự động hụt, tham số vào SQL thành rỗng, và điều kiện lọc theo mã hàng bị bỏ qua theo thiết kế động của câu SQL. Sửa một chữ trong tên trường JSP, kèm grep xác nhận không màn hình nào khác dùng tên sai đó. Về bảo mật cùng đợt: quét cho thấy hệ thống hai màn hình Struts 2 ở bản 2.5.10 dính điều kiện S2-045, được nâng lên 2.5.33 trong một bản vá nhỏ độc lập và thêm luật WAF chặn OGNL trong Content-Type làm hàng rào tạm; phần Struts 1 còn lại được chuyển sau gateway xác thực nội bộ trong khi chờ kế hoạch thay thế.
+
+### Trả lời mẫu khi phỏng vấn
+"Với stack JSP Struts và iBatis hay MyBatis, tôi lần theo bốn tầng cố định. Trước hết URL và web.xml cho biết request vào servlet hay filter nào. Sau đó file cấu hình Struts nối action name với Action class và trang kết quả. Tiếp theo tôi đọc Action và service để biết tham số form đi đâu, và điểm gãy hay gặp là tên trường lệch tên thuộc tính khiến bind hụt âm thầm. Cuối cùng service gọi mapper theo statement id, tôi mở đúng id đó trong XML để đọc SQL và chạy tay với dữ liệu thật. Trước khi sửa, tôi grep statement id trong toàn repo để biết phạm vi ảnh hưởng, và giữ một ca kiểm chứng chạy lại được vì stack này thường không có test tự động. Về bảo mật, Struts 2 dính CVE-2017-5638 qua OGNL trong header Content-Type, tôi nâng trong nhánh 2.x lên bản vá và chặn tạm bằng WAF. Struts 1 đã hết vòng đời từ lâu nên không có bản vá, tôi thu hẹp bề mặt: đặt sau gateway xác thực, tắt upload không dùng và lên kế hoạch thay thế có mốc thời gian."
+
+> Senior tip: trong stack cũ, hai "hợp đồng nối chuỗi bằng tên" làm vỡ âm thầm nhiều nhất là tên trường form nối với thuộc tính Action và statement id nối service với mapper XML. Khi bảo trì và khi review PR, hãy grep từng cặp một trước khi tin rằng sửa xong đã an toàn; biên dịch xanh không chứng minh được hai hợp đồng này.`,
+  follow: [
+    'Struts 1 và Struts 2 khác nhau thế nào về cách request đi vào Action, và nhìn vào đâu trong repo để biết hệ thống đang dùng đời nào?',
+    'CVE-2017-5638 khai thác qua header nào của request upload, và vì sao nâng trong nhánh 2.x vẫn đáng làm dù về lâu dài phải thay framework?',
+    'Khi sửa SQL trong một mapper được nhiều màn hình và batch cùng gọi, bạn rà soát phạm vi ảnh hưởng bằng những thao tác cụ thể nào?'
+  ],
+  tags: ['legacy', 'maintenance', 'Struts', 'JSP', 'MyBatis', 'iBatis', 'security', 'CVE-2017-5638']
+},
+{
+  id: 'scenario-216',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Hệ thống cũ dùng iBatis 2 và MyBatis với mapper XML rải khắp nơi. Một đồng nghiệp mới đề xuất đổi cột CUSTOMER_NAME dài hơn thay cột CUST_NM cũ đang được hàng chục mapper, view, trigger và PL/SQL dùng, và trong lúc rà soát bạn thấy cả hai cú pháp tham số của iBatis/MyBatis lẫn nhau. Bạn giải thích khác biệt bảo mật của chúng thế nào, phân trang Oracle cũ làm ra sao, và phân tích ảnh hưởng việc đổi cột theo quy trình nào?',
+  a: `**Tóm tắt:** iBatis 2 dùng cú pháp dấu thăng cho tham số hoá an toàn và cú pháp đô la cho ghép chuỗi trực tiếp; MyBatis kế thừa đúng cặp phân biệt đó với cú pháp ngoặc nhọn. Tham số hoá đi qua PreparedStatement nên dữ liệu người dùng không bao giờ thành một phần của câu lệnh, còn ghép chuỗi thì có thể bị SQL injection (kỹ thuật chèn câu lệnh con qua ô nhập liệu). Phân trang trên Oracle cũ dùng ROWNUM bọc hai lớp view lồng nhau. Đổi tên một cột đang dùng khắp hệ thống không bao giờ là lệnh đổi tên một phát: phải làm theo chiến lược mở rộng rồi thu hẹp (expand-contract), có danh sách ảnh hưởng lấy từ grep toàn repo cộng với hai bảng từ điển ALL_SOURCE và ALL_DEPENDENCIES của Oracle.
+
+### Thuật ngữ cần hiểu trước
+- **Tham số hoá (parameter binding)**: giá trị được gửi xuống DB ở kênh riêng, gắn vào dấu hỏi chấm trong câu lệnh đã biên dịch sẵn tại DB. Ví dụ đời thường: bạn đưa giấy ghi tên cho nhân viên kho, họ chỉ đọc giá trị trên giấy chứ không viết nó vào nội dung đơn.
+- **SQL injection**: kẻ tấn công gõ vào ô nhập liệu một đoạn trông như SQL, và vì ứng dụng ghép chuỗi thẳng vào câu lệnh, đoạn đó được DB thực thi như lệnh thật — ví dụ đăng nhập vượt qua bằng một điều kiện luôn đúng.
+- **Statement id**: tên định danh của một câu lệnh trong file mapper XML (hoặc SqlMap của iBatis 2). Mọi nơi gọi SQL đều dùng id này, nên đổi SQL trong mapper là đổi hành vi cho mọi nơi gọi cùng id.
+- **ROWNUM**: số thứ tự tạm của Oracle gán cho dòng khi đọc ra, tính trước khi ORDER BY. Vì thế lọc ROWNUM trên một truy vấn đã sắp xếp là sai thứ tự, và phân trang Oracle đời cũ buộc phải bọc hai lớp view.
+- **Expand-contract (mở rộng rồi thu hẹp)**: thêm cột mới, chuyển dần mọi nơi đọc ghi sang cột mới, ổn định rồi mới xoá cột cũ. Đây là cách đổi schema (cấu trúc bảng) không gây downtime cho hệ đang chạy.
+
+### Cặp cú pháp tham số của iBatis 2 và MyBatis
+Cả hai framework đều có đúng hai cơ chế, chỉ khác ký hiệu:
+
+| Framework | Tham số hoá an toàn | Ghép chuỗi trực tiếp |
+|---|---|---|
+| iBatis 2 | {{#custId#}} | {{$custId$}} |
+| MyBatis | dấu thăng kèm tên tham số trong ngoặc nhọn | biến thể đô la trong ngoặc nhọn, ghép thẳng vào SQL |
+
+~~~text
+-- iBatis 2 / MyBatis tham số hoá: DB nhận dấu chấm hỏi và giá trị ở kênh riêng
+SELECT CUST_ID, CUST_NM
+FROM CUSTOMER
+WHERE CUST_ID = #{custId}      -- MyBatis; bản iBatis 2 viết là #custId#
+~~~
+
+Khi dùng cú pháp an toàn, driver gửi câu lệnh chứa dấu chấm hỏi xuống trước, giá trị đi kèm ở lần thực thi sau; DB không bao giờ hiểu giá trị nhập vào là cú pháp SQL, nên ô tìm kiếm chứa dấu nháy hay chữ OR đều chỉ là dữ liệu. Khi dùng cú pháp ghép chuỗi, ứng dụng lắp nguyên văn giá trị vào chuỗi SQL rồi mới gửi xuống: một giá trị dạng điều kiện luôn đúng sẽ làm câu lệnh đổi nghĩa.
+
+~~~sql
+-- Người dùng nhập vào ô tìm tên:  dang nhap bang chuoi chua OR 1=1
+-- Nếu mapper ghép chuỗi, truy vấn thành ra tương đương:
+SELECT * FROM CUSTOMER WHERE CUST_NM = '' OR '1' = '1'
+-- Kết quả: toàn bộ khách hàng, thay vì không có dòng nào khớp
+~~~
+
+Ghép chuỗi vẫn có chỗ dùng hợp lệ duy nhất: những phần SQL không thể tham số hoá như tên bảng, tên cột, hướng sắp xếp. Cách dùng an toàn là whitelist: chỉ cho phép một tập giá trị cố định ở phía ứng dụng và ánh xạ sang đoạn SQL viết sẵn, tuyệt đối không lắp thẳng chữ người dùng nhập vào.
+
+### Xem SQL thật khi gỡ lỗi
+Nhiều hệ cũ khó gỡ vì không ai biết SQL cuối cùng là gì. MyBatis cho phép bật log của mapper (cấu hình logImpl hoặc logger của package mapper ở mức DEBUG) để thấy câu lệnh với dấu chấm hỏi và danh sách giá trị riêng rẽ; iBatis 2 cũng có logging theo logger. Bật ở môi trường dev và khi điều tra sự cố có kiểm soát, tắt ở production thường trực vì log SQL chứa dữ liệu khách hàng và làm phình đĩa. Đọc log phải hiểu đúng: dấu chấm hỏi kèm danh sách giá trị mới là sự thật của lệnh đã chạy.
+
+### Phân trang với ROWNUM trên Oracle cũ
+Oracle trước bản 12c không có cú pháp OFFSET/FETCH phổ thông, nên pagination (chia trang) làm bằng ROWNUM bọc hai lớp: lớp trong sắp xếp và đánh số, lớp ngoài cắt đúng khoảng trang cần. Trang 2 với mỗi trang 10 dòng là khoảng số thứ tự từ 11 tới 20.
+
+~~~sql
+SELECT *
+FROM (
+  SELECT t.*, ROWNUM rn
+  FROM (
+    SELECT CUST_ID, CUST_NM
+    FROM CUSTOMER
+    WHERE DEL_FLG = 'N'
+    ORDER BY CUST_ID
+  ) t
+  WHERE ROWNUM <= 20              -- hết trang 2 nếu mỗi trang 10 dòng
+)
+WHERE rn > 10;                    -- bắt đầu trang 2
+~~~
+
+ROWNUM được gán theo thứ tự dòng đọc ra trước sắp xếp ở cùng lớp, nên sắp xếp phải nằm ở lớp trong nhất. Đây là chi tiết hay bị sửa sai khi người mới "đơn giản hoá" truy vấn thành một lớp và lọc ROWNUM ngoài ORDER BY: trang ra vẫn đủ dòng nhưng sai nội dung. Từ Oracle 12c trở lên có thể dùng OFFSET/FETCH rõ nghĩa hơn, nhưng hệ bảo trì cũ thường vẫn giữ mẫu ROWNUM vì DB chưa nâng cấp.
+
+### Phân tích ảnh hưởng khi đổi một cột đang dùng khắp hệ thống
+Đổi CUST_NM thành CUSTOMER_NAME nghe như sửa một chỗ, thực chất là đổi một hợp đồng dữ liệu. Quy trình an toàn:
+
+**Bước 1 — Lập danh sách mọi nơi nhắc tên cột cũ.** Grep toàn repo (kể cả thư mục script vận hành, file báo cáo, job batch, file tài liệu cấu hình) với tên cột cũ ở cả dạng hoa thường. Trong mapper XML và Java thì dễ thấy; chỗ dễ sót nhất là chuỗi SQL viết tay trong code và các câu truy vấn nằm ngoài repo (báo cáo tự chế của người dùng, lệnh vận hành tay).
+
+**Bước 2 — Hỏi Oracle xem mã nguồn lưu trong DB còn nhắc cột cũ không.** PL/SQL, view và trigger nằm trong DB chứ không nằm trong repo git của bạn. Hai bảng từ điển thường dùng là {{ALL_SOURCE}} (mã nguồn text của mọi object PL/SQL) và {{ALL_DEPENDENCIES}} (object nào phụ thuộc object nào).
+
+~~~sql
+-- Mọi dòng mã nguồn PL/SQL/view/trigger còn chứa tên cột cũ
+SELECT name, type, line, text
+FROM all_source
+WHERE UPPER(text) LIKE '%CUST_NM%';
+
+-- Các object phụ thuộc vào bảng CUSTOMER (view, procedure, trigger...)
+SELECT name, type, referenced_name, referenced_type
+FROM all_dependencies
+WHERE referenced_name = 'CUSTOMER';
+~~~
+
+**Bước 3 — Mở rộng trước (expand).** Thêm cột mới nullable (cho phép trống), chuyển đổi dữ liệu cũ sang, thêm cơ chế đồng bộ tạm trong giai đoạn chuyển (ghi kép từ ứng dụng hoặc trigger đồng bộ) để hai cột luôn khớp nhau trong khi các mapper chuyển dần.
+
+**Bước 4 — Chuyển đọc sang cột mới theo đợt.** Sửa mapper theo từng nhóm màn hình/batch, chạy kiểm chứng mỗi đợt, theo dõi log lỗi object không hợp lệ (INVALID) trong DB vì đổi cột làm view và PL/SQL phụ thuộc có thể mất hợp lệ cho tới khi biên dịch lại.
+
+**Bước 5 — Thu hẹp (contract) ở đợt cuối.** Khi không còn nơi nào trong danh sách nhắc cột cũ và đã qua một kỳ đối soát dài, mới xoá cột cũ. Xoá cột là bước không quay lui được bằng lệnh đơn giản nếu dữ liệu cũ chưa sao lưu đường hoàng.
+
+### Ví dụ đời thực
+Một hệ bảo trì đổi tên cột khách hàng từ viết tắt tám ký tự sang tên dài để chứa tên tiếng Hàn dài bị cắt bớt trong phiếu xuất kho. Lần rà soát đầu bằng grep repo tìm thấy 47 mapper nhắc cột cũ; truy vấn ALL_SOURCE tìm thêm 2 trigger đồng bộ, 3 view và 1 package PL/SQL phát phiếu không nằm trong repo ứng dụng — tổng 53 đầu mối, tức thiếu một phần ba nếu chỉ grep code. Đội ngũ đi theo expand-contract: thêm cột mới, backfill (điền dữ liệu cũ sang) trong một đêm, trigger đồng bộ hai chiều suốt giai đoạn chuyển, sửa mapper theo ba đợt màn hình trong sáu tuần, xác nhận ALL_SOURCE không còn dòng nào chứa tên cũ, rồi mới xoá cột cũ trong kỳ bảo trì quý. Không có downtime nào, và sự cố duy nhất là một báo cáo ngoài repo của phòng kế toán vẫn dùng tên cột cũ, được phát hiện trong tuần đối soát cuối trước khi xoá.
+
+### Trả lời mẫu khi phỏng vấn
+"iBatis 2 và MyBatis đều có hai cơ chế tham số. Cú pháp dấu thăng là tham số hoá qua PreparedStatement: câu lệnh tới DB với dấu chấm hỏi, giá trị đi kênh riêng, nên nhập liệu của người dùng không bao giờ thành cú pháp SQL. Cú pháp đô la lắp thẳng chuỗi vào SQL, dùng cho tên bảng hay cột sắp xếp, nhưng lắp thẳng nhập liệu của người dùng là mở cửa cho SQL injection. Phân trang Oracle cũ tôi bọc ROWNUM hai lớp view vì ROWNUM gán trước sắp xếp. Khi đổi một cột đang dùng ở hàng chục mapper kèm PL/SQL và trigger, tôi không đổi tên một phát. Tôi grep toàn repo, hỏi ALL_SOURCE xem mã nguồn trong DB còn nhắc cột cũ không, hỏi ALL_DEPENDENCIES xem object nào phụ thuộc bảng. Rồi đi expand-contract: thêm cột mới, đồng bộ dữ liệu, chuyển mapper dần, đối soát đủ lâu mới xoá cột cũ. Đổi schema trong hệ đang chạy là dự án dữ liệu, không phải một lần sửa code."
+
+> Senior tip: mọi lần đổi tên cột trong hệ cũ, hãy tìm ALL_SOURCE trước khi hứa tiến độ. Phần nguy hiểm nhất của việc đổi cột không nằm trong repo của bạn mà nằm trong DB: trigger, view và package PL/SQL không xuất hiện trước mắt người sửa nên là nơi gây sự cố production âm thầm nhất.`,
+  follow: [
+    'Trường hợp nào bắt buộc dùng cú pháp ghép chuỗi trong MyBatis, và bạn thiết kế whitelist cho nó ra sao?',
+    'Vì sao lọc ROWNUM ở cùng một lớp với ORDER BY lại cho trang sai, và mẫu hai lớp view tránh lỗi đó bằng cách nào?',
+    'ALL_SOURCE và ALL_DEPENDENCIES mỗi cái trả lời câu hỏi gì khác nhau khi đánh giá ảnh hưởng đổi một cột?'
+  ],
+  tags: ['legacy', 'maintenance', 'MyBatis', 'iBatis', 'SQL injection', 'Oracle', 'ROWNUM', 'schema']
+},
+{
+  id: 'scenario-217',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Bạn làm lead cho hệ thống Java cũ không nâng cấp được framework trong năm nay (Struts/Spring đời cũ, JDK 8, WAR trên Tomcat). Quét bảo mật báo hàng trăm CVE trên các thư viện cũ, trong đó có Log4j 1.x, commons-collections 3.2.1 và nguy cơ Spring4Shell. Không thay framework, bạn vá và ưu tiên xử lý ra sao, và thuyết trình với lãnh đạo thế nào?',
+  a: `**Tóm tắt:** Không nâng được framework không có nghĩa là không vá được. Ba đòn bẩy còn nguyên vẹn: thay các thư viện độc lập bằng bản đã vá hoặc bản thay thế tương thích (reload4j thay Log4j 1.x, commons-collections nâng 3.2.1 lên 3.2.2), chặn bằng cấu hình ở tầng ứng dụng (disallowed fields cho Spring4Shell), và đặt WAF làm hàng rào tạm. Hàng trăm CVE tìm thấy bằng máy quét phải được phân loại theo **khả năng khai thác thật trên hệ thống này** — điều kiện môi trường của CVE có thỏa không, đường mã có chạm tới thư viện không, dữ liệu người dùng có tới được không, hệ thống có phơi ra internet không — thay vì xếp hàng máy móc theo điểm CVSS trên giấy.
+
+### Thuật ngữ cần hiểu trước
+- **CVE**: mã định danh lỗ hổng đã công bố, ví dụ một lỗ hổng deserialization (huỷ tuần tự hoá) nổi tiếng trong commons-collections đời cũ. Mỗi CVE kèm điểm CVSS ước lượng độ nặng nói chung, nhưng độ nặng đó giả định điều kiện khai thác lý tưởng, không phải hệ thống cụ thể của bạn.
+- **OWASP Dependency-Check**: công cụ quét mã nguồn mở (miễn phí, do cộng đồng OWASP duy trì) đối chiếu danh sách jar trong dự án với cơ sở dữ liệu lỗ hổng NVD và xuất báo cáo. Nó trả lời "dùng bản nào, dính CVE nào", chứ không trả lời "có khai thác được thật không" — phần đó là việc của con người.
+- **Deserialization (huỷ tuần tự hoá)**: quá trình dựng lại đối tượng Java từ một chuỗi byte. Nếu chuỗi byte đó do kẻ tấn công kiểm soát và lớp đối tượng có sẵn chuỗi gọi hàm nguy hiểm (gadget chain), việc đọc một đoạn dữ liệu tưởng vô hại có thể thành thực thi mã từ xa.
+- **SBOM (Software Bill of Materials)**: danh mục thành phần phần mềm của một bản phát hành, kiểu hoá đơn của các jar đi kèm. Có SBOM thì khi một CVE mới nổ ra, ta trả lời trong vài giờ là hệ thống nào chạy bản nào còn thiếu, thay vì mò trong bóng tối.
+- **Exploitability (khả năng khai thác)**: mức độ một lỗ hổng cụ thể có đánh trúng được hay không xét điều kiện thật: phiên bản, JDK, cách đóng gói ứng dụng, tính năng có bật không, có phơi internet không.
+
+### Bước 1 — Có danh mục và quét để biết mình đang đứng đâu
+Chạy Dependency-Check trong pipeline (hoặc thủ công đợt đầu) trên bản phát hành production hiện tại, lưu báo cáo kèm SBOM theo từng bản phát hành:
+Chạy bằng câu lệnh Maven sau (đối với dự án Gradle dùng plugin tương đương):
+
+~~~bash
+# Quét toàn bộ dependency của bản production và xuất báo cáo HTML/JSON
+mvn org.owasp:dependency-check-maven:check -Dformat=ALL
+~~~
+
+Kết quả quét thường có hàng trăm dòng, gồm cả dương tính giả: jar bị đóng gói thừa không được nạp, code của thư viện không được gọi tới, hoặc CVE chỉ áp cho một tính năng không bật trên hệ thống. Bước tiếp theo là phân loại chứ không phải vá bừa theo thứ tự báo cáo.
+
+### Bước 2 — Phân loại theo bốn câu hỏi khai thác thật
+Với mỗi CVE nghiêm trọng, trả lời bằng bằng chứng, không bằng cảm giác:
+1. **Điều kiện môi trường của CVE có thỏa không?** Spring4Shell (CVE-2022-22965) chỉ khai thác được khi đủ cả: Spring MVC/WebFlux làm bind dữ liệu, JDK 9 trở lên, ứng dụng đóng gói WAR chạy trên Tomcat ngoài (điều kiện embedded có ngoại lệ riêng theo cách đóng gói). Hệ thống chạy JDK 8 đóng gói jar embedded thì CVE này không khai thác được dù CVSS cao chót vót — xếp hàng sau, không phải là bỏ qua vĩnh viễn.
+2. **Đường mã có chạm tới thư viện không?** Log4j 1.x mà ứng dụng chỉ dùng để ghi log file nội bộ khác hẳn một server nghe mạng dùng SocketServer của chính Log4j.
+3. **Dữ liệu không tin cậy có tới được điểm nguy hiểm không?** Thư viện deserialization nguy hiểm nhất khi ứng dụng nhận chuỗi byte từ ngoài internet rồi huỷ tuần tự hoá; nếu chuỗi đó không bao giờ rời mạng nội bộ thì cửa tấn công hẹp hơn nhiều.
+4. **Hệ thống có phơi ra ngoài không?** Cùng một CVE trên hệ thống đặt sau VPN nội bộ và trên hệ thống có địa chỉ internet công khai là hai mức ưu tiên khác nhau.
+
+### Bước 3 — Vá từng thư viện cụ thể khi chưa nâng framework
+**Log4j 1.x.** Dòng 1.2.x đã hết vòng đời từ giữa thập niên 2010 (bản cuối 1.2.17 ra năm 2012, dự án tuyên bố ngừng phát triển năm 2015), nên không có bản 1.x chính thức vá các CVE đời sau như CVE-2019-17571 trong SocketServer. Cần tách bạch một hiểu lầm phổ biến: Log4Shell (CVE-2021-44228) chỉ ảnh hưởng log4j-core 2.x, không phải 1.x — đừng để một đợt quét ồn ào làm lệch ưu tiên. Hai đường thay thế tương thích khi không sửa toàn bộ code log:
+- **reload4j**: bản fork được duy trì của Log4j 1.2.x, giữ nguyên package {{org.apache.log4j}} và API, thường chỉ cần thay jar trong build và kiểm thử hành vi ghi log (định dạng, mức log, file appender). Đây là lựa chọn nhẹ nhất cho hệ cũ.
+- **Cầu nối log4j-1.2-api**: lớp shim cung cấp API của 1.2 chạy trên nền log4j-core 2.x hiện đại. Đường này kéo theo bài toán xung đột logging binding (không được tồn tại hai binding cạnh tranh cùng lúc) và cần rà soát cấu hình, nên nặng hơn reload4j.
+
+**commons-collections 3.2.1 lên 3.2.2.** Bản 3.2.2 vá CVE-2015-7501, một gadget deserialization dựa trên InvokerTransformer cho phép chuỗi byte độc hại gọi lệnh hệ thống khi bị huỷ tuần tự hoá. Nâng jar là thay đổi nhỏ, nhưng phải kèm kiểm chứng: ứng dụng có endpoint nào nhận dữ liệu serialized từ ngoài không (nếu có thì đó mới là cửa khai thác thật, và nên gỡ), và test hồi quy các luồng dùng collection của thư viện.
+
+**Spring4Shell khi chưa nâng Spring.** Ngoài việc nâng lên bản đã vá (Spring Framework 5.3.18+/5.2.20+ trở lên) — vẫn là nâng cấp thư viện trong cùng framework chứ chưa phải thay framework — có thể chặn bằng cấu hình bind dữ liệu ngay trong ứng dụng:
+
+~~~java
+// Chặn tiền tố nguy hiểm trong bind dữ liệu: biện pháp cấu hình cho Spring4Shell
+@InitBinder
+public void initBinder(WebDataBinder binder) {
+    binder.setDisallowedFields("class.*", "Class.*", "*.class.*");
+}
+~~~
+
+Ba mẫu trên bịt đường bind tới thuộc tính class và classLoader — mắt xích đầu tiên của chuỗi khai thác — trong khi vẫn vá cùng lúc bằng WAF luật chặn các tham số bind chứa chuỗi class đáng ngờ làm hàng rào tạm.
+
+### Bước 4 — Trình bày với lãnh đạo bằng rủi ro, không bằng danh sách CVE
+Vai trò lead ở đây là dịch số lượng thành quyết định:
+- Báo cáo ba tầng: số CVE máy quét thấy, số CVE **khai thác được thật** sau phân loại, và số CVE đã vá kèm ngày. Lãnh đạo cần biết hai con số sau.
+- Với mỗi CVE còn tồn, viết một câu điều kiện: "còn tồn vì hệ thống chạy JDK 8 nên điều kiện của Spring4Shell chưa thỏa; nếu nâng JDK thì CVE này thành khẩn cấp và phải xử lý trước ngày nâng".
+- Xin ngân sách đúng phạm vi: một sprint vá thư viện độc lập và chặn cấu hình, tách bạch với dự án thay framework nhiều quý để không bị trói vào nhau.
+- Cam kết đo lại: chạy quét lại sau vá, lưu SBOM từng bản phát hành, đặt lịch quét định kỳ trong pipeline để CVE mới phát hiện trong thời gian ngắn nhất.
+
+### Ví dụ đời thực
+Một hệ bảo trì lõi nghiệp vụ chạy JDK 8, đóng gói jar nhúng, không phơi internet (người dùng truy cập qua VPN, cổng web đặt sau gateway xác thực). Đợt quét đầu cho 214 findings gồm CVE và các mục cần xem xét tay. Phân loại theo bốn câu hỏi còn lại 6 mục tới được thật. Xử lý trong hai sprint: thay Log4j 1.2.17 bằng reload4j bản duy trì mới nhất và kiểm thử log appender (hai thay đổi hành vi log được phát hiện khi test: một file pattern dùng cú pháp cũ và một appender socket không dùng tới được gỡ); nâng commons-collections3 từ 3.2.1 lên 3.2.2 đồng thời gỡ một endpoint nội bộ nhận dữ liệu serialized, vốn là cửa khai thác thật duy nhất của mục đó; Spring4Shell ghi nhận không thỏa điều kiện (JDK 8, không phải WAR trên Tomcat) nên xếp vào điều kiện tiên quyết của đợt nâng JDK sau, kèm luật WAF chặn mẫu bind class đáng ngờ làm hàng rào rẻ. Quét lại sau vá: findings tới được thật về 0, báo cáo lãnh đạo trình bày bằng ba con số kể trên và một đợt vá bằng thư viện đã chi, thay vì một danh sách 214 dòng không ai đọc hết.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi quét ra hàng trăm CVE trên stack cũ mà năm nay không thay được framework, tôi làm ba việc. Thứ nhất tôi có danh mục: chạy OWASP Dependency-Check trên bản production và lưu SBOM theo từng phát hành. Thứ hai tôi phân loại theo khả năng khai thác thật chứ không theo điểm CVSS: điều kiện môi trường của CVE có thỏa không, như Spring4Shell cần JDK 9 trở lên, WAR trên Tomcat và Spring bind dữ liệu; đường mã có chạm thư viện không; dữ liệu không tin cậy có tới được điểm nguy hiểm không; hệ thống có phơi internet không. Thứ ba tôi vá bằng những gì không cần thay framework: Log4j 1.2 đã hết vòng đời nên thay bằng reload4j giữ nguyên API, commons-collections nâng lên 3.2.2 đóng CVE-2015-7501, và với Spring4Shell tôi chặn cấu hình bằng disallowed fields cho tiền tố class trong lúc chờ nâng. Báo cáo với lãnh đạo tôi dùng ba con số: CVE máy quét thấy, CVE khai thác được thật, và CVE đã vá, kèm điều kiện để một CVE tồn đọng thành khẩn cấp. Vá thư viện độc lập là việc của sprint này, thay framework là dự án của năm sau, hai việc không được trói vào nhau."
+
+> Senior tip: một báo cáo quét bảo mật tốt hiếm khi kết thúc ở con số đầu tiên. Phần việc đáng giá nhất của lead là biến 214 dòng máy quét thành 6 quyết định có bằng chứng và một danh sách điều kiện kích hoạt: CVE nào sẽ thành khẩn cấp ngay khi một điều kiện thay đổi (nâng JDK, mở internet, bật tính năng mới). Rủi ro được diễn đạt thành điều kiện thì quản lý được tốt hơn rủi ro diễn đạt thành nỗi sợ.`,
+  follow: [
+    'Log4Shell CVE-2021-44228 có ảnh hưởng Log4j 1.x không, và vậy 1.x còn tồn CVE nào đáng vá bằng reload4j?',
+    'Spring4Shell cần đủ những điều kiện môi trường nào mới khai thác được, và hệ thống của bạn thiếu điều kiện nào?',
+    'Máy quét báo một CVE điểm cao nhưng code không chạm tới: bạn ghi quyết định chấp nhận rủi ro thế nào cho kiểm toán sau này?'
+  ],
+  tags: ['legacy', 'maintenance', 'security', 'CVE', 'Log4j', 'Spring4Shell', 'OWASP Dependency-Check', 'leadership']
+},
+{
+  id: 'scenario-218',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Kho lưu trữ SVN (Subversion) mười năm tuổi của dự án bảo trì cho tập đoàn hư cấu (bố cục trunk/branches/tags chuẩn, hàng chục nghìn revision, nhiều file nhị phân lớn như ảnh chụp và file mẫu) cần chuyển sang Git mà giữ được lịch sử. Bạn thực hiện chuyển đổi thế nào, xử lý ánh xạ nhánh/tag và file nhị phân, rồi thiết lập quy trình hotfix cho dự án bảo trì ra sao?',
+  a: `**Tóm tắt:** Chuyển SVN sang Git giữ lịch sử bằng công cụ {{git svn}} có sẵn trong Git: một lần clone có cấu trúc chuẩn với file ánh xạ tác giả (authors-file) để từng revision cũ mang đúng tên người commit, rồi biến các thư mục trunk/branches/tags thành nhánh và tag thật của Git. File nhị phân lớn là phần lịch sử tốn kém nhất của cả hai hệ thống và phải quyết định tường minh ngay từ đầu: giữ nguyên lịch sử thì chấp nhận repo lớn, còn Git LFS (Large File Storage) chỉ tối ưu cho file lớn tính từ nay về sau. Sau chuyển đổi, quy trình hotfix cho dự án bảo trì là: phát hành luôn từ một tag production, mở nhánh hotfix từ đúng tag đó, sửa và phát hành tag vá, rồi mang thay đổi về nhánh phát triển chính bằng cherry-pick.
+
+### Thuật ngữ cần hiểu trước
+- **SVN revision**: mỗi lần commit trong SVN được đánh một số thứ tự tăng dần dùng chung cho toàn kho (ví dụ r45210), khác với Git nơi mỗi commit có mã băm nội dung riêng. Giữ lịch sử khi chuyển nghĩa là mỗi revision cũ thành một commit Git truy vết được tới bản cũ của từng file.
+- **Standard layout (bố cục chuẩn)**: quy ước thư mục gốc của kho SVN gồm ba thư mục: {{trunk}} là dòng phát triển chính, {{branches}} chứa các nhánh, {{tags}} chứa các mốc phát hành. Công cụ git svn nhận diện bố cục này để tự dựng nhánh Git tương ứng.
+- **Authors-file**: file văn bản ánh xạ tài khoản SVN sang tên và email thật, mỗi dòng theo dạng tên đăng nhập bằng tên hiển thị kèm email trong ngoặc nhọn. Không có file này, lịch sử Git sẽ toàn tên tài khoản máy móc hoặc bị gộp thành một danh tính duy nhất.
+- **Git LFS**: cơ chế của Git lưu file lớn ở một kho phụ, trong cây thư mục Git chỉ giữ một con trỏ nhỏ. Nó làm nhẹ các lần clone về sau chứ không viết lại được quá khứ: file lớn đã nằm trong lịch sử chuyển đổi vẫn nằm nguyên trong clone đầu.
+- **Hotfix và backport**: hotfix là bản vá khẩn cấp ra production; backport là hành động mang chính bản sửa đó ngược về nhánh phát triển chính để lỗi không tái phát ở bản phát hành kế tiếp.
+
+### Chuẩn bị trước khi clone
+**Bước 1 — Trích danh sách tài khoản và lập authors-file.** Lấy nhật ký SVN dạng XML của toàn repo (hoặc một phần đại diện) để gom mọi tên đăng nhập từng xuất hiện, rồi điền tên và email thật cho từng người còn làm việc lẫn đã nghỉ. Đây là công việc tay tốn thời gian nhất nhưng quyết định chất lượng lịch sử về lâu dài: một khi đã clone xong và team bắt đầu commit trên Git, sửa lại ánh xạ tác giả sẽ là viết lại lịch sử.
+**Bước 2 — Rà soát svn:externals và file nhị phân.** SVN cho phép một thư mục trỏ sang thư mục ở kho khác (externals); git svn không chuyển đổi cơ chế này tự động, nên phải lập danh sách xử lý tay (thường chuyển thành một submodule của Git hoặc vendoring kèm ghi chú nguồn). Đồng thời thống kê các thư mục chứa file nhị phân lớn để quyết định chính sách LFS ngay từ commit đầu trên Git.
+**Bước 3 — Chọn thời điểm đóng băng ngắn.** Công bố cửa sổ khoá commit SVN vài giờ trong ngày bảo trì, tránh cảnh hai hệ cùng ghi trong lúc chuyển.
+
+### Thực hiện clone giữ lịch sử
+~~~bash
+# Clone toàn bộ lịch sử theo bố cục chuẩn, áp dụng file ánh xạ tác giả
+git svn clone --stdlayout --authors-file=authors.txt https://svn.example.local/repos/hantech-maintain hantech-maintain-git
+
+# Nếu kho rất lớn, có thể clone thử chỉ đoạn revision gần đây trước
+# rồi fetch tiếp phần còn lại: git svn fetch
+git svn fetch
+~~~
+
+Cờ {{--stdlayout}} bảo git svn rằng kho dùng bố cục trunk/branches/tags chuẩn; bỏ cờ này khi kho không theo bố cục chuẩn thì phải khai báo đường dẫn từng loại bằng tay. Với kho lớn, lần clone đầu là thao tác chạy nhiều giờ tới cả ngày tuỳ dung lượng: nên chạy trên máy khoẻ, qua đêm, và kiểm tra định kỳ bằng {{git svn info}} thay vì khởi động lại từ đầu khi mạng chập mạch. Tuỳ chọn {{--no-metadata}} giúp bản Git gọn bằng cách không ghi số revision SVN vào thông điệp commit, đổi lại mất sợi dây truy vết ngược từ một commit Git về đúng revision SVN — với dự án bảo trì hay đối chiếu với ticket cũ nên cân nhắc giữ metadata trong giai đoạn đầu.
+
+### Ánh xạ trunk, branches, tags sang Git
+Sau clone theo bố cục chuẩn, git svn tạo sẵn các remote-tracking branch: trunk thành {{origin/trunk}}, mỗi thư mục trong branches thành một nhánh remote, mỗi thư mục trong tags thành remote dạng {{origin/tags/<tên>}}. Việc cần làm là dựng các nhánh và tag thật mà team sẽ dùng:
+- Từ {{origin/trunk}} tạo nhánh mặc định của Git (thường đặt là {{main}} hoặc {{develop}} tuỳ quy ước của dự án).
+- Mỗi thư mục tags quan trọng (các bản production đã phát hành) được tạo thành annotated tag thật trong Git để làm mốc hotfix và mốc quay lui.
+- Các thư mục branches cũ đã đóng thì giữ làm nhánh lưu trữ hoặc chỉ tạo tag, tránh dựng hàng trăm nhánh sống ảo.
+
+~~~bash
+# Dựng nhánh phát triển chính từ trunk đã chuyển
+git branch develop origin/trunk
+git checkout develop
+
+# Dựng tag production thật từ thư mục tags của SVN, ví dụ bản 2.4.1
+git tag -a v2.4.1 origin/tags/release-2.4.1 -m "Production 2.4.1 tu SVN"
+~~~
+
+### Kiểm chứng lịch sử đã chuyển đúng
+- Đếm số commit Git so với số revision SVN trong nhật ký, chênh lệch phải giải thích được bằng các thư mục ngoài bố cục chuẩn.
+- Kiểm tra ngẫu nhiên vài thời điểm cũ: chọn commit của một năm trước, checkout và so nội dung file với bản xuất bằng {{svn export}} ở đúng revision đó.
+- Kiểm tra authors-file đã áp: nếu còn committer chưa có trong file, {{git svn}} sẽ dừng (abort) tại revision đó chứ không âm thầm ghi tài khoản lạ; bổ sung ánh xạ cho người đó rồi chạy lại lệnh cũ, quá trình chuyển đổi sẽ chạy tiếp từ chỗ dừng chứ không cần clone lại từ đầu.
+
+### Xử lý file nhị phân lớn
+SVN lưu một bản của file nhị phân ở mỗi revision đụng tới nó, và git svn mang toàn bộ quá khứ đó sang Git, nên repo sau chuyển thường phình theo tổng dung lượng lịch sử chứ không theo dung lượng hiện tại. Quyết định thực tế gồm ba lựa chọn:
+- **Giữ nguyên lịch sử**: chấp nhận repo lớn, mọi clone đầu tốn thời gian và dung lượng tương xứng. Phù hợp khi tổng lịch sử vẫn tải được trong ngân sách làm việc của team.
+- **Git LFS từ nay về sau**: đánh dấu các thư mục chứa ảnh, file mẫu lớn theo LFS ngay ở commit đầu trên Git để từ nay file mới không phình repo chính. Lịch sử cũ vẫn nằm trong bản clone chuyển đổi; LFS không thu nhỏ quá khứ.
+- **Cắt lịch sử bằng lọc**: dùng công cụ viết lại lịch sử để bỏ các thư mục nhị phân cũ khỏi quá khứ. Đây là thay đổi mã định danh của mọi commit cũ, chỉ nên làm một lần trước khi team chuyển hẳn sang Git, có thông báo toàn đội và không bao giờ làm sau khi đã có người dùng các mã commit mới.
+
+### Quy trình nhánh hotfix cho dự án bảo trì sau chuyển đổi
+1. **Mỗi bản production là một tag** (ví dụ {{v2.4.1}}). Đây là điểm xuất phát duy nhất của hotfix, không xuất phát từ nhánh phát triển hiện tại vốn đã chứa thay đổi chưa phát hành.
+2. **Mở nhánh hotfix từ đúng tag đó**, sửa tối thiểu, kiểm chứng bằng ca tái hiện lỗi và chạy hồi quy các màn hình liên quan.
+3. **Phát hành tag vá mới** (ví dụ {{v2.4.2}}) từ nhánh hotfix, triển khai, theo dõi log một kỳ quan sát trước khi đóng nhánh.
+4. **Backport về nhánh phát triển chính**: cherry-pick chính commit sửa lỗi sang develop (hoặc merge ngược theo quy ước đội) ngay trong cùng đợt, xử lý xung đột nếu có, và ghi rõ trong ticket là đã backport. Bước này là nơi hệ thống bảo trì chết lặng nếu bị quên: lỗi đã sửa ở production nhưng sống lại ở bản phát hành kế tiếp vì nhánh chính chưa từng nhận bản sửa.
+5. **Giữ nhánh phát hành song song khi cần**: dự án bảo trì đôi khi phải vá cả bản cũ đang chạy ở một nhà máy trong khi bản mới đã ra; khi đó mỗi dòng phát hành có nhánh release riêng xuất phát từ tag của nó, và mọi hotfix phải được mang tới mọi dòng còn sống, có danh sách kiểm tra chéo.
+
+### Ví dụ đời thực
+Một kho SVN mười năm của dự án bảo trì nhà máy có khoảng 96.000 revision và dung lượng lịch sử 38 GB, gồm nhiều thư mục ảnh chụp hiện trường và file mẫu. Authors-file được lập từ nhật ký XML với 214 tài khoản, gồm cả nhân viên đã nghỉ được map theo hồ sơ nhân sự. Lần clone theo bố cục chuẩn chạy qua đêm trong khoảng 7 giờ; sau clone, đếm commit khớp số revision trong nhật ký sau khi loại trừ vài thư mục ngoài bố cục chuẩn, và checkout ngẫu nhiên ba thời điểm cũ đối chiếu với svn export đều khớp từng file. Ba externals được xử lý tay thành submodule ghi rõ nguồn. Tag production của năm bản gần nhất được dựng thành annotated tag thật; các thư mục branches đã đóng được giữ làm nhánh lưu trữ. Chính sách Git LFS áp cho thư mục ảnh chụp từ commit đầu trên Git, chấp nhận rằng 38 GB quá khứ vẫn nằm trong bản clone đầu. Hai tháng sau chuyển đổi, đợt hotfix đầu tiên đi đúng quy trình: nhánh từ tag v2.4.1, phát hành v2.4.2, cherry-pick về develop trong cùng ngày; thời gian mang bản vá ngược về nhánh chính bằng quy trình cũ SVN được team ước tính trước đây là cả ngày tra soát, nay là khoảng ba mươi phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Chuyển SVN sang Git giữ lịch sử tôi dùng git svn clone với cờ stdlayout vì kho theo bố cục trunk branches tags chuẩn, và kèm authors-file để mỗi revision cũ mang đúng tác giả. Trước khi clone tôi trích toàn bộ tài khoản đăng nhập từ nhật ký XML lập bảng ánh xạ rồi mới chạy chuyển đổi, vì sửa ánh xạ sau này là viết lại lịch sử. Clone xong tôi dựng nhánh phát triển chính từ trunk, biến các tags production thành annotated tag thật, và giữ các nhánh cũ đã đóng làm lưu trữ. Kiểm chứng bằng đếm số commit so với nhật ký SVN và checkout vài thời điểm cũ đối chiếu với bản export. Với file nhị phân lớn tôi nói thẳng là LFS chỉ làm nhẹ tương lai, không thu nhỏ quá khứ, nên quyết định giữ lịch sử thì chấp nhận repo lớn ngay từ đầu. Về vận hành, mỗi bản production là một tag, hotfix luôn mở từ đúng tag đó, phát hành tag vá rồi cherry-pick về nhánh phát triển chính trong cùng đợt để lỗi không sống lại ở bản kế tiếp."
+
+> Senior tip: chi phí thật của việc chuyển SVN sang Git không nằm ở lệnh clone mà ở hai quyết định không làm lại được: bảng authors-file và việc có cắt lịch sử nhị phân hay không. Cả hai đều phải chốt trước khi team bắt đầu commit trên Git; lập lịch chuyển đổi mà không dành thời gian cho hai quyết định này là tự biến một cuối tuần kỹ thuật thành một dự án dọn dẹp kéo dài.`,
+  follow: [
+    'Authors-file thiếu map một tài khoản thì hậu quả lâu dài là gì, và vì sao phải lập nó từ nhật ký XML trước khi clone?',
+    'Git LFS có thu nhỏ được lịch sử file nhị phân đã mang từ SVN sang không, và lựa chọn nào là để cắt quá khứ đó?',
+    'Vì sao hotfix phải mở nhánh từ tag production chứ không từ nhánh phát triển chính, và backport để làm gì?'
+  ],
+  tags: ['legacy', 'maintenance', 'Git', 'SVN', 'migration', 'hotfix', 'branching']
 }
 
 );
