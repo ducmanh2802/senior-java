@@ -1,6 +1,6 @@
 # T3499 — Thêm dấu tiếng Việt (lô dia-lab-03: lab-sql-042, lab-sql-043)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lab-03/`
 
@@ -20,3 +20,4 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm dấu cho 2 file (lab-sql-042, lab-sql-043), check.js OK.
