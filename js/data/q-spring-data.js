@@ -25817,5 +25817,282 @@ Xử lý: rollback tag {{user_id}}; thêm {{MeterFilter.denyTag("user_id", "requ
     'Exemplars hoạt động thế nào trong Prometheus, và yêu cầu tối thiểu về version Prometheus/OpenTelemetry là gì?'
   ],
   tags: ['Micrometer', 'MeterFilter', 'Exemplars', 'high cardinality', 'SLO', 'Prometheus', 'observability', 'naming convention']
+},
+{
+  id: 'spring-158',
+  topic: 'spring',
+  level: 'mid',
+  q: '@Component, @Service, @Repository, @Controller khác nhau thế nào, và component scanning tìm class này ra như thế nào?',
+  a: `**Tóm tắt:** Cả bốn annotation đều là **stereotype** (định hình) – Spring quét chúng khi bật component scanning và đăng ký thành bean trong ApplicationContext. Chúng kế thừa từ {{@Component}} nên chức năng cốt lõi y hệt; khác nhau ở **ý nghĩa ngữ nghĩa** (semantic) và các **bộ xử lý chuyên biệt** mà Spring gắn thêm: {{@Repository}} thêm chuyển dịch exception persistence, {{@Controller}} gắn vào Spring MVC dispatch, {{@Service}} gắn nhãn tầng nghiệp vụ.
+### Hiểu nhanh
+Hãy tưởng tượng bạn đóng gói quà: {{@Component}} là hộp trơn; {{@Service}} dán nhãn "đồ dùng nhà bếp", {{@Repository}} dán nhãn "vật dụng bếp" (có thêm lớp đệm chống gãy), {{@Controller}} dán nhãn "đồ ăn" (có menu kèm). Người nhận (Spring) nhìn nhãn để biết bỏ vào ngăn nào, xử lý thế nào, nhưng bên trong vẫn là một bean.
+### Component scanning hoạt động như thế nào
+1. **Kích hoạt**: {{@ComponentScan}} (thường trên class chính có {{@SpringBootApplication}}) hoặc {{@ComponentScan(basePackages = "com.acme")}}.
+2. **Quét classpath**: Spring đọc metadata class (bằng ASM, không load class) tìm annotation {{@Component}} hoặc các annotation **meta-annotated** bằng nó ({{@Service}}, {{@Repository}}, {{@Controller}}, {{@Configuration}}, {{@RestController}}…).
+3. **Đăng ký BeanDefinition**: Với mỗi class khớp, Spring tạo **BeanDefinition** (công thức tạo bean: tên bean, class, scope, lazy, depends-on…), **chưa tạo object** lúc này.
+4. **Lọc**: Có thể include/exclude theo regex, annotation, type filter.
+5. **Khởi tạo bean**: Sau khi quét xong, container tạo instance theo BeanDefinition theo thứ tự phụ thuộc.
+### So sánh chi tiết
+| Annotation | Meta-annotation | Ý nghĩa chính | Xử lý đặc biệt của Spring |
+|---|---|---|---|
+| {{@Component}} | – | Bean chung, không rõ tầng | Không có xử lý thêm |
+| {{@Service}} | {{@Component}} | Tầng nghiệp vụ (business logic) | Không có xử lý thêm, nhưng **dễ tìm** khi review code / documentation |
+| {{@Repository}} | {{@Component}} | Tầng truy cập dữ liệu | **PersistenceExceptionTranslationPostProcessor** bọc exception JDBC/JPA thành {{DataAccessException}} (unchecked) – giúp service không phụ thuộc API DB cụ thể |
+| {{@Controller}} | {{@Component}} | Tầng web (Spring MVC) | **RequestMappingHandlerMapping** quét method có {{@RequestMapping}} để đăng ký endpoint |
+| {{@RestController}} | {{@Controller}} + {{@ResponseBody}} | REST API (trả JSON) | Gộp {{@ResponseBody}} vào mọi method, không cần ghi riêng |
+### Khi nào dùng cái nào
+- **{{@Repository}}**: class implement interface repository, dùng JdbcTemplate, JPA, MyBatis… – **bắt buộc** để exception được dịch.
+- **{{@Service}}**: class chứa logic nghiệp vụ, phối hợp repository, gọi service khác – **mặc định** cho tầng service.
+- **{{@Controller}}/{{@RestController}}**: class xử lý HTTP request – **bắt buộc** cho Spring MVC.
+- **{{@Component}}**: bean hạ tầng, util, listener, filter… không thuộc 3 tầng trên.
+### Pitfall production
+- **Quên {{@Repository}} trên DAO**: exception JDBC/JPA ném ra nguyên dạng ({{SQLException}}, {{PersistenceException}}) → service phải catch kiểu cụ thể → phụ thuộc vào triển khai DB. Thêm {{@Repository}} là đủ.
+- **Dùng {{@Component}} cho service**: chạy được nhưng reviewer không biết đâu là service, đâu là util. Quy tắc team: service **bắt buộc** {{@Service}}.
+- **Quét quá rộng**: {{@ComponentScan("com")}} quét toàn bộ classpath → khởi động chậm, đăng ký bean rác. Chỉ quét package của dự án: {{@ComponentScan("com.acme")}}.
+- **Trùng tên bean**: hai class khác package nhưng cùng tên simple class (ví dụ {{OrderService}}) → Spring dùng simple class name làm bean name mặc định → xung đột. Giải pháp: đặt {{@Service("orderServiceV2")}} hoặc đổi tên class.
+### Ví dụ đời thực
+Một dự án microservice có 3 module: {{order}}, {{payment}}, {{notification}}. Module {{payment}} có class {{PaymentRepository}} **không** có {{@Repository}} mà chỉ dùng {{@Component}}. Khi DB connection lỗi, {{SQLException}} ném ra tới {{PaymentService}}, service phải {{catch (SQLException e)}} → code phụ thuộc JDBC. Khi chuyển sang R2DBC, service phải sửa hết các catch. Thêm {{@Repository}} lên {{PaymentRepository}}: Spring tự bọc exception thành {{DataAccessException}}, service chỉ catch {{DataAccessException}} – chuyển DB không sửa service. Cùng lúc, team dùng {{@Component}} cho class {{EmailSender}} (gửi email) – đúng, vì nó là bean hạ tầng, không thuộc 3 tầng chính.
+### Trả lời mẫu khi phỏng vấn
+"Cả bốn đều là stereotype annotation, meta-annotated bằng @Component nên Spring component scanning tìm thấy và đăng ký thành bean như nhau. Khác nhau ở ý nghĩa: @Repository cho tầng data (có thêm exception translation thành DataAccessException), @Service cho tầng business, @Controller/@RestController cho tầng web (Spring MVC quét @RequestMapping). Component scanning do @SpringBootApplication bật, quét package hiện tại và con, đọc annotation bằng ASM (không load class), tạo BeanDefinition, rồi khởi tạo bean theo thứ tự phụ thuộc. Tôi luôn dùng đúng annotation cho đúng tầng: @Repository bắt buộc cho DAO, @Service cho business logic, @RestController cho API."
+> Senior tip: hãy coi stereotype annotation là **tài liệu thiết kế thi hành được**. Trong code review, nếu thấy class logic nghiệp vụ dùng @Component thì yêu cầu đổi @Service; class DAO thiếu @Repository là fail review – vì nó không chỉ là nhãn, @Repository kích hoạt PersistenceExceptionTranslationPostProcessor, một tính năng an toàn dữ liệu thực thụ.
+### Cơ chế từng bước: component scanning và BeanDefinition
+1. **@SpringBootApplication** bao gồm {{@ComponentScan}} (mặc định quét package của class chính và các package con).
+2. Spring dùng **ASM** đọc bytecode class file, tìm annotation có {{@Component}} trong hierarchy (bao gồm meta-annotation) – **không load class**, nên rất nhanh.
+3. Với mỗi class khớp, Spring tạo **BeanDefinition** chứa: tên bean (mặc định là simple class name camelCase), class name, scope (mặc định singleton), lazy init, depends-on, factory method…
+4. **BeanFactoryPostProcessor** (như {{ConfigurationClassPostProcessor}}) có thể sửa BeanDefinition trước khi tạo bean.
+5. Cuối cùng container tạo bean: resolve dependency → chọn constructor → tạo instance → inject → init callback → BeanPostProcessor (proxy AOP, transaction…).
+### Lưu ý về meta-annotation
+Bạn có thể tự định nghĩa annotation riêng kế thừa {{@Component}}:
+~~~java
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@Component
+public @interface UseCase { }
+~~~
+Sau đó dùng {{@UseCase}} thay {{@Service}} – Spring vẫn hiểu và đăng ký bean. Một số team dùng pattern này để phân loại use case ({{@QueryHandler}}, {{@CommandHandler}}) trong kiến trúc CQRS.
+`,
+  follow: [
+    'Tại sao @Repository giúp service không phụ thuộc vào JDBC/JPA exception cụ thể?',
+    'Component scanning dùng ASM thay vì reflection – lợi ích là gì?'
+  ],
+  tags: ['core', 'Component', 'Service', 'Repository', 'Controller', 'component scanning', 'stereotype', 'BeanDefinition']
+},
+{
+  id: 'spring-159',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Spring Boot đọc cấu hình từ application.yml/application.properties như thế nào? Profile (dev/prod) và @Value/@ConfigurationProperties dùng ra sao?',
+  a: `**Tóm tắt:** Spring Boot nạp cấu hình theo thứ tự ưu tiên rõ ràng: command line args → system properties → biến môi trường OS → file theo profile (application-{profile}.yml) → application.yml → default. **Profile** kích hoạt bộ cấu hình riêng cho môi trường. **{{@Value}}** đọc một property đơn lẻ; **{{@ConfigurationProperties}}** bind nhóm property theo prefix vào object type-safe, kèm validation.
+### Hiểu nhanh
+Cấu hình giống "luật chơi" cho app: luật mặc định trong {{application.yml}}, luật cho dev trong {{application-dev.yml}}, luật cho prod trong {{application-prod.yml}}. Khi chạy, app chọn bộ luật theo profile active. Để đọc luật, bạn dùng {{@Value}} (lấy một dòng) hoặc {{@ConfigurationProperties}} (lấy cả đoạn, tự chuyển kiểu, có validation).
+### Thứ tự ưu tiên nạp cấu hình (cao → thấp)
+1. Command line: {{--server.port=8081}}
+2. System properties: {{-Dserver.port=8081}}
+3. Biến môi trường OS: {{SERVER_PORT=8081}} (relaxed binding: {{server.port}} ↔ {{SERVER_PORT}})
+4. File profile (ví dụ application-prod.yml)
+5. {{application.yml}}
+6. {{@PropertySource}} / default properties trong code
+### Profile
+- Kích hoạt: {{--spring.profiles.active=prod}}, {{SPRING_PROFILES_ACTIVE=prod}}, hoặc {{spring.profiles.active}} trong {{application.yml}}.
+- File profile: {{application-dev.yml}}, {{application-prod.yml}}, {{application-test.yml}}… – chỉ các property khác nhau so với base mới cần ghi.
+- Có thể gộp nhiều profile: {{spring.profiles.active=dev,local-db}}.
+- **Lưu ý**: profile chỉ chọn *file* cấu hình, không thay đổi thứ tự ưu tiên bên trong file đó.
+### @Value – đọc property đơn lẻ
+~~~java
+@Service
+public class PaymentService {
+    @Value("\${payment.timeout:30s}")           // có default
+    private Duration timeout;
+
+    @Value("\${payment.provider}")              // bắt buộc, thiếu sẽ lỗi khởi động
+    private String provider;
+}
+~~~
+- Hỗ trợ SpEL:
+~~~java
+@Value("#{systemProperties['os.name']}")
+@Value("\${payment.retries:3}")
+~~~
+- Chuyển kiểu tự động: {{String}}, {{int}}, {{Duration}}, {{DataSize}}, {{URI}}, {{List<String>}} (comma-separated).
+### @ConfigurationProperties – bind nhóm property type-safe
+~~~java
+@ConfigurationProperties("payment")
+@Validated
+public record PaymentProperties(
+        @NotBlank String provider,
+        @Min(1) @Max(60) int timeoutSeconds,
+        @NotNull Duration retryDelay,
+        List<String> allowedCurrencies) { }
+~~~
+- Kích hoạt: {{@EnableConfigurationProperties(PaymentProperties.class)}} hoặc {{@ConfigurationPropertiesScan}}.
+- **Record + constructor binding** (Boot 3): không cần setter, immutable, an toàn.
+- **Validation**: {{@Validated}} + Bean Validation ({{@NotNull}}, {{@Min}}, {{@Size}}…) → app **fail lúc start** nếu config sai.
+- **Relaxed binding**: {{payment.timeout-seconds}} ↔ {{payment.timeoutSeconds}} ↔ {{PAYMENT_TIMEOUT_SECONDS}}.
+### Pitfall production
+- **Thiếu validation**: property sai (vd timeout = -5) app vẫn start, lỗi lúc chạy. Luôn dùng {{@Validated}} + annotation validation.
+- **Profile active bị ghi đè**: CI set {{SPRING_PROFILES_ACTIVE=staging}} nhưng script deploy cũ để sót {{SPRING_PROFILES_ACTIVE=prod}} trong env → app chạy config prod trên staging. Kiểm tra log khởi động: {{The following profiles are active: prod}}.
+- **@Value không có default mà property vắng**: app fail khởi động với {{Could not resolve placeholder}}. Dùng @Value với default hoặc {{@ConfigurationProperties}} với validation.
+- **Log lộ secret**: toString của record in toàn bộ field. Dùng {{@ToString(exclude = "apiKey")}} hoặc không log config object.
+### Ví dụ đời thực
+Dự án có {{application.yml}} (base), {{application-dev.yml}} (DB local H2), {{application-prod.yml}} (PostgreSQL + Redis). Dev chạy local: {{mvn spring-boot:run -Dspring.profiles.active=dev}} – app nạp base + dev, DB H2 lên ngay. CI build image, deploy staging: script set {{SPRING_PROFILES_ACTIVE=staging}} nhưng một env var cũ {{SPRING_PROFILES_ACTIVE=prod}} vẫn tồn tại trong shell → Spring ưu tiên system properties cao hơn biến môi trường OS → app nạp config prod (VNPay thật) thay vì staging (sandbox). Kết quả: 12 giao dịch thật bị tạo khi chạy test tự động. Sửa: (1) xoá env var cũ, chỉ dùng một biến duy nhất {{APP_PROFILE}}; (2) thêm sanity check {{@PostConstruct}}: nếu profile là prod mà hostname chứa {{staging}} thì fail ngay; (3) bật {{management.endpoint.env.show-values=NEVER}} (mặc định Boot 3) để actuator không lộ secret.
+### Trả lời mẫu khi phỏng vấn
+"Spring Boot nạp config theo thứ tự: command line → system properties → biến môi trường → file profile → application.yml → default. Profile chọn bộ config cho môi trường (dev/prod/test). @Value đọc một property, hỗ trợ default và SpEL. @ConfigurationProperties bind nhóm property theo prefix vào record, có validation @Validated – app fail ngay lúc start nếu config sai, type-safe, hỗ trợ Duration/DataSize/List. Relaxed binding cho phép payment.timeout-seconds, payment.timeoutSeconds, PAYMENT_TIMEOUT_SECONDS trỏ đến cùng một field. Tôi luôn dùng @ConfigurationProperties cho nhóm config, bật validation, và thêm sanity check profile khi deploy."
+> Senior tip: hãy coi cấu hình là **hợp đồng giữa app và môi trường**. Mỗi property nên có kiểu rõ ràng, có validation, và mặc định an toàn. Một mẹo hay: đặt toàn bộ config vào một package riêng và viết test khẳng định app **start được** với từng profile – bắt được lỗi config ngay trong CI thay vì lúc deploy. (Xem câu senior spring-014 để hiểu sâu hơn về externalized config, secret manager, rotation.)
+### Cơ chế từng bước: Boot nạp và merge cấu hình
+1. **SpringApplication.run()** tạo {{ConfigurableEnvironment}}.
+2. **PropertySource** được thêm theo thứ tự ưu tiên (cao → thấp): command line, system properties, OS env, file profile, {{application.yml}}, {{@PropertySource}}, defaults.
+3. **Profile activation**: {{spring.profiles.active}} xác định profile active; Boot thêm file profile vào PropertySource với thứ tự cao hơn base.
+4. **Relaxed binding**: {{Binder}} map tên property (kebab-case, snake_case, UPPER_SNAKE_CASE) sang field Java (camelCase).
+5. **@ConfigurationProperties**: {{ConfigurationPropertiesBindHandler}} bind property vào object (record/class), chạy validation nếu có {{@Validated}}.
+6. **PropertyPlaceholderConfigurer**: thay \${...} trong {{@Value}} và XML/YAML bằng giá trị đã resolve.
+### Lưu ý phiên bản
+- Spring Boot 3.x: record + constructor binding mặc định, {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} cho auto-config.
+- Spring Boot 2.x: cần {{@ConstructorBinding}} cho record, dùng {{spring.factories}} cho auto-config.
+`,
+  follow: [
+    'Relaxed binding map tên biến môi trường sang property như thế nào?',
+    'Vì sao nên dùng record cho @ConfigurationProperties thay vì class có setter?'
+  ],
+  tags: ['core', 'ConfigurationProperties', 'profile', 'Value', 'externalized config', 'relaxed binding', 'validation']
+},
+{
+  id: 'spring-160',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Spring tạo proxy cho @Transactional, @Async, @Cacheable như thế nào? Vì sao gọi method trong cùng class (self-invocation) thì proxy không chạy?',
+  a: `**Tóm tắt:** Spring dùng **proxy** (JDK dynamic proxy hoặc CGLIB) để chèn logic **cross-cutting** như transaction, async, cache. Proxy là một object "vỏ" bọc quanh bean thật (target), mọi lời gọi từ bên ngoài đi vào proxy trước, proxy chạy logic **cross-cutting** (mở transaction, submit task, kiểm tra cache) rồi gọi tiếp vào target. **Self-invocation** ({{this.method()}}) bỏ qua proxy vì lời gọi không đi qua object proxy.
+### Hiểu nhanh
+Hãy tưởng tượng bạn (client) muốn gửi thư cho nhân viên A (target). Thay vì giao trực tiếp, bạn giao cho **trung gian** (proxy). Trung gian: kiểm tra hộ chiếu (transaction), ghi log (cache), rồi chuyển thư cho A. Nếu A tự gọi mình (self-invocation) – A viết thư cho chính A – thì không qua trung gian, nên không có kiểm tra hộ chiếu, không ghi log.
+### Cơ chế tạo proxy
+1. **BeanPostProcessor** ({{AbstractAutoProxyCreator}}) chạy sau khi bean khởi tạo xong ({{postProcessAfterInitialization}}).
+2. Nếu bean có annotation **cross-cutting** ({{@Transactional}}, {{@Async}}, {{@Cacheable}}, {{@Retryable}}…), Spring tạo **proxy** cho bean đó.
+3. **Hai loại proxy**:
+   - **JDK dynamic proxy**: bean implement interface → proxy implements cùng interface, dùng {{InvocationHandler}}. Chỉ proxy được method trong interface.
+   - **CGLIB**: sinh subclass của bean (bytecode), override method. Proxy được cả method không trong interface. **Spring Boot mặc định dùng CGLIB** ({{spring.aop.proxy-target-class=true}}).
+4. Proxy được đăng ký trong container **thay cho bean thật**. Khi inject, bạn nhận proxy.
+### Self-invocation – tại sao proxy bị bỏ qua
+~~~java
+@Service
+public class OrderService {
+    public void placeOrder() {      // KHÔNG có @Transactional
+        saveOrder();                // SAI: this.saveOrder() -> không qua proxy
+    }                               // -> saveOrder chạy KHÔNG có transaction
+
+    @Transactional
+    public void saveOrder() { /* ... */ }
+}
+~~~
+- {{placeOrder}} gọi {{this.saveOrder()}} -> lời gọi đi thẳng vào **target object** (bean thật), **không qua proxy**.
+- Proxy chỉ chặn lời gọi **từ bên ngoài** (client inject proxy và gọi {{proxy.saveOrder()}}).
+- Tương tự: {{@Async}}, {{@Cacheable}}, {{@Retryable}} đều bị bỏ qua khi self-invocation.
+### Các trường hợp method KHÔNG được proxy
+| Loại method | JDK proxy | CGLIB |
+|---|---|---|
+| {{private}} | Không | Không |
+| {{final}} | Không | Không |
+| {{static}} | Không | Không |
+| Package-private / {{protected}} | Không (chỉ interface public) | **Có** (Spring 6+ / CGLIB mới) |
+### Cách khắc phục self-invocation
+1. **Tách sang bean khác (đúng nhất)**: {{saveOrder}} chuyển sang {{OrderRepositoryService}} riêng, inject vào {{OrderService}}. Mỗi service một trách nhiệm.
+2. **Inject chính mình qua proxy**: {{@Autowired @Lazy OrderService self;}} -> gọi {{self.saveOrder()}}. (Workaround, dùng khi không tách được ngay).
+3. **Dùng TransactionTemplate / programmatic**: kiểm soát transaction thủ công trong code, không cần proxy.
+### Pitfall production
+- **@Transactional trên method private**: Spring im lặng bỏ qua, không báo lỗi, transaction không tồn tại. Code review bắt buộc kiểm tra.
+- **Gọi @Async từ trong cùng class**: task chạy **đồng bộ** (blocking) thay vì async, không báo lỗi. Dễ bỏ lỡ khi test vì dev thấy task chạy xong.
+- **@Cacheable trên method helper nội bộ**: cache không hoạt động, mọi lần đều gọi DB.
+- **CGLIB + class final**: Spring không tạo được proxy -> bean dùng object thật -> annotation **cross-cutting** không chạy. Boot log cảnh báo nhưng app vẫn start.
+### Ví dụ đời thực
+Service {{OrderService}} có {{placeOrder()}} (không annotation) gọi {{this.saveOrder()}} (có {{@Transactional(REQUIRES_NEW)}}) để "mỗi đơn một transaction riêng". Thực tế: self-invocation bỏ qua proxy -> {{REQUIRES_NEW}} không hiệu lực -> tất cả đơn chạy chung transaction ngoài. Dưới tải, một đơn lỗi làm rollback cả lô 200 đơn. Cùng service: method {{auditLog()}} có {{@Async}} nhưng được gọi bằng {{this.auditLog()}} -> ghi log đồng bộ, làm chậm response 300ms. Sửa: tách {{saveOrder}} sang {{OrderPersistenceService}}, tách {{auditLog}} sang {{AuditService}}, inject vào {{OrderService}}. Kết quả: transaction tách biệt đúng, audit chạy async thật, response giảm từ 450ms xuống 150ms.
+### Trả lời mẫu khi phỏng vấn
+"Spring tạo proxy (JDK hoặc CGLIB) cho bean có @Transactional/@Async/@Cacheable. Proxy bọc bean thật, chèn logic **cross-cutting** trước/sau khi gọi method. Khi inject bean, bạn nhận proxy. Self-invocation (this.method()) bỏ qua proxy vì lời gọi đi thẳng vào target object, không qua proxy -> annotation trên method bị bỏ qua. Cách sửa: tách method sang bean riêng (đúng nhất), inject self qua @Lazy (workaround), hoặc dùng TransactionTemplate. Method private/final/static không được proxy. Tôi luôn tách service theo trách nhiệm để tránh self-invocation."
+> Senior tip: self-invocation là **lỗi thiết kế**, không phải bug của Spring. Nếu một class gọi method của chính nó và mong đợi logic **cross-cutting** chạy, nghĩa là class đó đang gộp hai trách nhiệm. Hãy tách ra – đó là refactor đúng hướng, vừa sửa bug vừa code sạch hơn. (Xem câu senior spring-004 cho chi tiết @Transactional, spring-006 cho AOP proxy, spring-010 cho @Async bẫy.)
+### Cơ chế từng bước: proxy được tạo và đăng ký
+1. Container tạo bean target (instance của class bạn viết).
+2. {{AbstractAutoProxyCreator}} (một {{BeanPostProcessor}}) chạy {{postProcessAfterInitialization}}.
+3. Kiểm tra bean có annotation **cross-cutting** hoặc pointcut khớp không.
+4. Nếu có: tạo proxy – JDK (implements interface) hoặc CGLIB (extends class). Proxy giữ reference đến target.
+5. **Đăng ký proxy vào container** thay cho target gốc. Tên bean giữ nguyên.
+6. Khi inject: {{@Autowired OrderService orderService}} -> nhận **proxy**.
+7. Lời gọi {{orderService.saveOrder()}} -> vào proxy -> interceptor chạy -> gọi target -> kết quả trả về proxy -> trả về caller.
+`,
+  follow: [
+    'Khi nào nên chọn JDK proxy thay vì CGLIB trong dự án Spring Boot?',
+    'Tại sao @Async và @Cacheable cũng chịu cùng hạn chế self-invocation với @Transactional?'
+  ],
+  tags: ['core', 'proxy', 'self-invocation', 'Transactional', 'Async', 'Cacheable', 'AOP', 'CGLIB', 'JDK proxy']
+},
+{
+  id: 'spring-161',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Bean scope trong Spring: singleton, prototype, request, session, application khác nhau thế nào? Inject prototype vào singleton gây ra vấn đề gì?',
+  a: `**Tóm tắt:** Scope quy định **số lượng instance** và **vòng đời** của bean. {{singleton}} (mặc định): 1 instance cho toàn ApplicationContext. {{prototype}}: instance mới mỗi lần được yêu cầu. {{request}}, {{session}}, {{application}}: gắn với vòng đời web. **Vấn đề kinh điển**: inject prototype vào singleton -> singleton chỉ nhận **một** instance prototype lúc khởi tạo, giữ mãi -> prototype biến thành singleton theo hành vi. Giải pháp: {{ObjectProvider}}, {{@Lookup}}, hoặc scoped proxy.
+### Hiểu nhanh
+Bean giống dụng cụ trong xưởng. {{singleton}}: một cái búa dùng chung cho cả xưởng. {{prototype}}: mỗi lần cần búa, quản lý cấp một cái mới. {{request}}: búa chỉ dành cho một đơn hàng (request), xong đơn trả lại. {{session}}: búa gắn với một khách hàng (session). {{application}}: búa dùng chung cho cả nhà xưởng (ServletContext). Vấn đề: xưởng (singleton) giữ một cái búa prototype mãi -> không còn là "mỗi lần một cái mới".
+### Bảng so sánh scope
+| Scope | Số instance | Vòng đời quản lý bởi Spring | Dùng cho |
+|---|---|---|---|
+| {{singleton}} | 1 / ApplicationContext | Có ({{@PreDestroy}} gọi khi shutdown) | Stateless service, repository, config |
+| {{prototype}} | Mới mỗi lần {{getBean}}/inject | **Không** ({{@PreDestroy}} không gọi) | Bean có state, task ngắn, processor |
+| {{request}} | 1 / HTTP request | Có (gắn với request) | Request-scoped data, form binding |
+| {{session}} | 1 / HTTP session | Có (gắn với session) | Giỏ hàng, user preferences |
+| {{application}} | 1 / ServletContext | Có | Cache toàn app, config chia sẻ |
+### Vì sao prototype trong singleton là bug
+Spring chỉ tạo prototype **một lần** – tại thời điểm singleton được khởi tạo. Từ đó singleton giữ reference tới instance đó suốt đời.
+~~~java
+@Service                                  // singleton
+public class ReportRunner {
+    private final ReportTask task;        // prototype inject lúc khởi tạo
+
+    public ReportRunner(ReportTask task) { this.task = task; }
+
+    public void run() {
+        task.execute();                   // luôn dùng CHÍNH instance đầu tiên
+    }
+}
+~~~
+Nếu {{ReportTask}} có state (counter, buffer), state bị chia sẻ giữa mọi lần gọi {{run()}} -> sai ngữ nghĩa "mỗi lần một instance".
+### Cách khắc phục
+1. **{{ObjectProvider}} (khuyên dùng)**: lấy instance mới **khi cần** bằng {{getObject()}}.
+~~~java
+@Service
+public class ReportRunner {
+    private final ObjectProvider<ReportTask> tasks;
+    public ReportRunner(ObjectProvider<ReportTask> tasks) { this.tasks = tasks; }
+    public void run() { tasks.getObject().execute(); }  // prototype mới mỗi lần
+}
+~~~
+2. **{{jakarta.inject.Provider}}**: chuẩn JSR-330, tương đương {{ObjectProvider}}, gọi {{get()}}.
+3. **{{@Lookup}}**: method trả về prototype, Spring sinh proxy để mỗi lần gọi tạo instance mới.
+~~~java
+@Service
+public class ReportRunner {
+    @Lookup
+    protected ReportTask createTask() { return null; }  // Spring override
+    public void run() { createTask().execute(); }
+}
+~~~
+4. **Scoped proxy** (cho request/session): {{@Scope(value = "request", proxyMode = ScopedProxyMode.TARGET_CLASS)}}. Singleton inject **proxy**, mỗi lần gọi method trên proxy tra instance của request hiện tại.
+### Pitfall production
+- **Prototype không có {{@PreDestroy}}**: connection, thread, file mở trong prototype sẽ rò rỉ nếu không tự dọn (try-with-resources). Spring 6 có cơ chế đăng ký destroy callback nhưng phức tạp.
+- **Singleton giữ state** (biến đếm, cache không đồng bộ) là nguyên nhân hàng đầu race condition. **Mặc định bean phải stateless**.
+- **Scoped proxy với prototype**: proxy tạo instance mới **mỗi lần gọi method** – thường không phải ý muốn. Dùng {{ObjectProvider.getObject()}} để chủ động.
+- **Prototype trong prototype**: có thể, nhưng dễ rối vòng đời. Cẩn thận.
+### Ví dụ đời thực
+Bean {{PriceCalculator}} giữ danh sách khuyến mãi đã áp dụng (state) được khai báo {{prototype}} để "mỗi lần một bản mới", nhưng inject vào {{CheckoutService}} singleton -> thực tế chỉ có **một** instance dùng chung cho mọi request. Dưới tải, khuyến mãi của khách này lẫn sang hoá đơn khách khác (~0.2% đơn giờ cao điểm). Sửa: bỏ state khỏi bean (truyền context qua tham số), các chỗ còn cần object có state thì tạo bằng {{ObjectProvider}} trong method. Thêm test gọi đồng thời 50 request với dữ liệu khác nhau và kiểm tra không lẫn.
+### Trả lời mẫu khi phỏng vấn
+"Singleton là một instance cho cả container (mặc định); prototype tạo instance mới mỗi lần container được yêu cầu; request/session/application gắn với vòng đời web. Vấn đề inject prototype vào singleton: tiêm chỉ xảy ra một lần lúc tạo singleton, nên singleton giữ mãi một instance prototype duy nhất, state bị chia sẻ. Khắc phục: dùng ObjectProvider.getObject() lấy instance mới khi cần, hoặc @Lookup, hoặc scoped proxy cho request/session. Cách tốt nhất thường là thiết kế bean singleton stateless, truyền dữ liệu qua tham số."
+> Senior tip: trong review code, hãy soi xem bean nào giữ state và bean nào được inject vào singleton. Quy tắc đơn giản: **bean mặc định phải stateless và thread-safe**; nếu cần state thì scope hẹp hơn (request/session) hoặc dùng cấu trúc chia sẻ an toàn (Atomic, ConcurrentHashMap). (Xem câu senior spring-003 cho chi tiết scoped proxy, ObjectProvider vs @Lookup, và prototype lifecycle.)
+### Cơ chế từng bước: Spring xử lý scope
+1. **Singleton**: container tạo bean lúc start (eager) hoặc lần đầu getBean (lazy), lưu trong cache {{singletonObjects}}. Các lần sau trả cached instance.
+2. **Prototype**: container **không cache**. Mỗi lần {{getBean}} hoặc inject: tạo instance mới -> init callback -> trả về. **Không** gọi destroy callback khi context đóng.
+3. **Request/Session/Application**: dùng **scoped proxy**. Container tạo proxy (CGLIB), inject proxy vào singleton. Mỗi lần gọi method trên proxy: tra instance thực trong scope hiện tại (request/session/servletContext) -> delegate. Nếu chưa có instance trong scope -> tạo mới, lưu vào scope.
+4. **ObjectProvider**: là một factory bean, {{getObject()}} delegate vào {{BeanFactory.getBean()}} với scope prototype -> nhận instance mới.
+`,
+  follow: [
+    'Tại sao Spring không gọi @PreDestroy cho bean prototype? Làm sao xử lý tài nguyên trong trường hợp đó?',
+    'Sự khác biệt giữa ObjectProvider và @Lookup khi nào nên dùng cái nào?'
+  ],
+  tags: ['core', 'bean scope', 'prototype', 'singleton', 'ObjectProvider', 'request scope', 'session scope', 'scoped proxy']
 }
 );

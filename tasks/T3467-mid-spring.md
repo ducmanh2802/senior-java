@@ -1,6 +1,6 @@
 # T3467 — 4 câu nền tảng mức mid (spring) vào q-spring-data.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-spring-data.js`
 After: T3459
@@ -41,3 +41,11 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Đã thêm 4 câu hỏi mid-level topic spring:
+- spring-158: @Component/@Service/@Repository/@Controller khác nhau thế nào và component scanning hoạt động ra sao
+- spring-159: Spring Boot đọc cấu hình từ application.yml, profile, @Value/@ConfigurationProperties
+- spring-160: Spring tạo proxy cho @Transactional/@Async/@Cacheable, self-invocation bypass proxy
+- spring-161: Bean scope (singleton/prototype/request/session/application), inject prototype vào singleton
+
+Validation OK cho 4 câu mới. Lỗi validate còn lại là pre-existing ở file khác (q-java.js, lessons-jvm.js, path.js).
+Reviewed-by: kilo (T3467R)
