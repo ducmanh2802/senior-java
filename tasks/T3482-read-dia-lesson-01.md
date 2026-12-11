@@ -1,6 +1,6 @@
 # T3482 — Thêm dấu tiếng Việt (lô dia-lesson-01: lesson-collections-020, lesson-collections-021, lesson-collections-022, lesson-core-010)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-01/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 4/4 mục (lesson-collections-020.body, lesson-collections-021.body, lesson-collections-022.body, lesson-core-010.body), bỏ qua 0 mục. Chỉ ghi đầu ra trong `logs/readability/out/dia-lesson-01/`, không sửa file `js/` nào.
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/dia-lesson-01` → `OK — 4 dòng hợp lệ (dia-lesson-01)` (không còn file chưa đổi).
+- `node scripts/validate.js` đã chạy nhưng báo nhiều lỗi có sẵn ở các file dữ liệu khác (q-java.js, related id của lessons/bugs…) — không liên quan tới lô này vì task chỉ ghi file trong `logs/readability/out/`; integrator xử lý khi áp dụng.
+- Lưu ý giữ nguyên chữ gốc (chỉ thêm dấu nên không đổi chữ): một số chỗ bản gốc sai/thiếu chữ khiến không thêm dấu được mà vẫn giữ strip trùng khớp, integrator cân nhắc sửa riêng khi áp dụng — 020: "vin viien" (ý là vĩnh viễn), "bao gi" (ý là bao giờ), tiêu đề "pham van" (giữ "pham", ý là phỏng vấn) và "Liet he" (gốc viết Liet thay vì Lien); core-010: "duy tra" giữ nguyên hai âm tiết không dấu.
