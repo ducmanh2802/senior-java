@@ -26094,5 +26094,546 @@ Bean {{PriceCalculator}} giữ danh sách khuyến mãi đã áp dụng (state) 
     'Sự khác biệt giữa ObjectProvider và @Lookup khi nào nên dùng cái nào?'
   ],
   tags: ['core', 'bean scope', 'prototype', 'singleton', 'ObjectProvider', 'request scope', 'session scope', 'scoped proxy']
-}
+},
+{
+  id: 'db-076',
+  topic: 'db',
+  level: 'mid',
+  q: 'Chỉ mục (index) trong cơ sở dữ liệu là gì, và tại sao thêm index giúp truy vấn đọc nhanh nhưng lại làm chậm thao tác ghi như INSERT, UPDATE, DELETE? Khi nào nên thêm index, khi nào không nên thêm?',
+  a: `**Tóm tắt:** Index giống mục lục cuối sách: cơ sở dữ liệu tìm dòng khớp qua cấu trúc B-tree thay vì quét hết từng trang, nên đọc nhanh. Mỗi index thêm vào nghĩa là mỗi lần {{INSERT}}/{{UPDATE}}/{{DELETE}}, cơ sở dữ liệu cũng phải cập nhật cả cây index, nên ghi chậm hơn và tốn nhiều dung lượng hơn. Nên chỉ thêm index cho cột thường dùng trong điều kiện {{WHERE}}, {{JOIN}}, {{ORDER BY}}, và tránh tạo quá nhiều index.
+
+### Hiểu nhanh
+Tưởng tượng cuốn sách 1000 trang không có mục lục: muốn tìm từ "deadlock" bạn phải lật từng trang từ đầu đến cuối — đó là full scan, quét toàn bộ bảng. Có mục lục, bạn mở đúng trang ngay sau vài lần lật — đó là index. Nhưng mỗi chương mới in sách cũng phải in lại mục lục, nên mục lục càng nhiều thì in sách càng lâu: index càng nhiều thì ghi dữ liệu càng chậm. Chỗ so sánh này không còn đúng khi nói "index càng nhiều thì truy vấn càng nhanh" — index quá nhiều vừa làm chậm ghi, vừa có thể khiến cơ sở dữ liệu chọn kế hoạch kém.
+
+### Thuật ngữ
+- **Full scan (quét toàn bộ bảng)**: đọc từng trang của bảng từ đầu đến cuối để tìm dòng khớp.
+- **Index scan (quét qua index)**: đi qua cây index để tìm đúng trang chứa dữ liệu.
+- **Page (trang)**: đơn vị đọc/ghi của ổ đĩa, 8KB ở PostgreSQL và 16KB ở InnoDB (MySQL); mỗi node của cây là một page.
+- **B-tree**: cây tìm kiếm cân bằng, mỗi node có nhiều con (fan-out), nên cây chỉ cao 3–4 tầng cho hàng trăm triệu khóa.
+- **Selectivity (tỉ lệ lọc)**: số giá trị khác nhau của cột so với tổng số dòng; cột có nhiều giá trị khác nhau (selectivity cao) lập chỉ mục hiệu quả hơn.
+
+### Cơ chế từng bước: tìm một dòng qua index
+~~~flow
+title: Truy vấn tìm đơn hàng của khách 42
+dir: LR
+app[Ứng dụng] -> full[Quét toàn bộ bảng: O(n)]
+app -> btree[B-tree index: O(log n)]
+btree -> leaf[Lá index: key + địa chỉ dòng]
+leaf -> heap[Đọc đúng dòng trong bảng]
+full -> heap: đọc từng dòng
+~~~
+1. **Không có index**: ứng dụng gửi câu {{SELECT ... WHERE customer_id = 42}}, cơ sở dữ liệu phải đọc từng trang bảng và kiểm tra mỗi dòng. Với bảng 100 triệu dòng, có thể đọc 1–2 triệu page.
+2. **Có index**: cơ sở dữ liệu đi từ gốc của cây B-tree xuống nhánh, rồi tới lá chứa key {{customer_id = 42}}. Mỗi node là một page nên chỉ cần đọc khoảng 4–5 page thay vì hàng triệu page. Nếu index chứa đủ cột cần lấy (covering index), cơ sở dữ liệu thậm chí không cần đọc bảng gốc.
+3. **Vì sao ghi chậm**: {{INSERT}} một đơn hàng mới nghĩa là chèn key vào đúng vị trí của **mọi** index của bảng; nếu một trang lá đầy, cơ sở dữ liệu phải tách trang (page split), tốn thời gian và ổ đĩa.
+
+### Ví dụ SQL
+~~~sql
+-- Tạo index cho cột thường dùng trong WHERE
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+
+-- Cơ sở dữ liệu có thể dùng index này
+SELECT id, status, total, created_at
+FROM orders
+WHERE customer_id = 42
+ORDER BY created_at DESC
+LIMIT 20;
+
+-- Xem kế hoạch thực thi: Index Scan thay vì Seq Scan
+EXPLAIN SELECT * FROM orders WHERE customer_id = 42;
+~~~
+
+### Lỗi người mới hay mắc
+1. **Thêm index cho mọi cột "cho chắc"**: triệu chứng – chậm insert, bảng lớn hơn, sao lưu lâu hơn. Sửa – chỉ giữ index có {{EXPLAIN}} chứng minh được dùng, dùng {{pg_stat_user_indexes}} (PostgreSQL) để tìm index không dùng ({{idx_scan}} = 0) rồi xóa.
+2. **Quên index trên cột khóa ngoại**: triệu chứng – join hoặc xóa bảng cha chậm vì phải quét bảng con. Sửa – tạo index cho cột {{customer_id}}, {{order_id}} dùng làm khóa ngoại.
+3. **Bọc cột trong hàm trong WHERE**: {{WHERE DATE(created_at) = '2026-01-01'}} khiến index trên {{created_at}} bị bỏ qua. Sửa – viết lại thành {{created_at >= '2026-01-01' AND created_at < '2026-01-02'}}.
+
+### Ví dụ đời thực
+Một khách VIP có 50.000 đơn, trong đó 12.000 đơn đã hoàn thành. Trước khi có index ghép, API {{WHERE customer_id = ? AND status = 'COMPLETED' ORDER BY created_at DESC LIMIT 20}} mất 800ms: với index một cột trên {{customer_id}}, cơ sở dữ liệu vẫn phải đọc 50.000 mục của khách này, vào bảng kiểm tra trạng thái (còn 12.000 dòng), rồi sắp xếp 12.000 dòng đó để biết lấy 20 dòng mới nhất. Sau khi tạo index ghép {{(customer_id, status, created_at)}}, cơ sở dữ liệu nhảy thẳng vào đoạn {{customer_id, status}} phù hợp rồi đọc ngược 20 mục theo {{created_at}} là xong. API xuống còn 8ms, số dòng đọc từ 50.000 xuống 20, CPU cơ sở dữ liệu giảm hơn 90%.
+
+### Trả lời mẫu khi phỏng vấn
+"Index giống mục lục cuối sách: mỗi lần đọc, cơ sở dữ liệu đi qua cây B-tree để tìm đúng trang chứa dữ liệu thay vì quét hết bảng, nên truy vấn có điều kiện WHERE, JOIN, ORDER BY chạy nhanh trong O(log n) thay vì O(n). Nhưng mỗi index thêm vào nghĩa là mỗi lần INSERT/UPDATE/DELETE cũng phải cập nhật cây index, nên ghi chậm hơn và tốn nhiều ổ đĩa hơn. Tôi chỉ thêm index cho cột thường dùng trong điều kiện lọc và sắp xếp, dùng EXPLAIN để kiểm chứng xem cơ sở dữ liệu thực sự dùng index hay không, và tránh index quá nhiều vì làm chậm ghi và sinh page split."
+> Senior tip: nếu muốn hiểu sâu hơn, hãy đọc câu db-001 (mức senior) về cấu trúc B-tree chi tiết, composite index theo quy tắc leftmost prefix, covering index và khi nào index không được dùng.`,
+  follow: [
+    'Vì sao bảng 100 triệu dòng chỉ cần đọc khoảng 4–5 page qua index thay vì hàng triệu page?',
+    'Index trên cột chỉ có 2–3 giá trị (ví dụ status) có ích gì không, và tại sao?'
+  ],
+  tags: ['core', 'index', 'B-tree', 'full scan', 'covering index', 'EXPLAIN']
+},
+{
+  id: 'db-077',
+  topic: 'db',
+  level: 'mid',
+  q: 'Transaction là gì, và bốn tính chất ACID (tính nguyên tử, nhất quán, độc lập, bền vững) nghĩa là gì trong thực tế? Hãy giải thích bằng ví dụ chuyển tiền giữa hai tài khoản.',
+  a: `**Tóm tắt:** Transaction gom nhiều thao tác ghi dữ liệu thành một đơn vị duy nhất: hoặc toàn bộ thành công (commit), hoặc toàn bộ bị hủy (rollback), không có trường hợp giữa. ACID là tên gọi bốn tính chất đảm bảo dữ liệu đúng: Atomicity (nguyên tử), Consistency (nhất quán), Isolation (độc lập), Durability (bền vững). Ví dụ chuyển tiền: trừ 100.000đ từ tài khoản A và cộng vào tài khoản B phải cùng thành công, không thể chỉ trừ A mà quên cộng B.
+
+### Hiểu nhanh
+Tưởng tượng sổ chi tiêu chung của hai bạn bè: bạn A rút 100.000đ từ ví A, bạn B cộng vào ví B. Nếu máy tính reset đúng khi đã trừ xong A nhưng chưa cộng B, sổ sẽ sai: tiền mất vờn vơ. Transaction giống hai người ký đồng ý vào cùng một sổ ghi chép: cả hai ghi xong mới đóng sổ; nếu ai đó bỏ cuộc giữa chừng, cả hai hành động đều bị hủy, sổ về đúng như cũ. Chỗ so sánh này không còn đúng khi nói 'transaction chậm nên hạn chế dùng': transaction giữ dữ liệu đúng, và chi phí của nó nhỏ hơn rất nhiều so với chi phí sửa dữ liệu sai.
+
+### Thuật ngữ
+- **Transaction (giao dịch)**: nhóm các thao tác ghi thành một đơn vị, thành công hết (commit) hoặc huỷ hết (rollback).
+- **Commit**: lệnh báo cơ sở dữ liệu lưu vĩnh viễn mọi thay đổi trong transaction.
+- **Rollback**: lệnh hủy mọi thay đổi của transaction, dữ liệu về trạng thái trước khi bắt đầu.
+- **Atomicity (tính nguyên tử)**: transaction là một nguyên tử, không tách được ra thành từng thao tác riêng lẻ.
+- **Consistency (tính nhất quán)**: dữ liệu luôn tuân theo các ràng buộc (ví dụ số dư không âm) trước và sau transaction.
+- **Isolation (tính độc lập)**: nhiều transaction chạy cùng lúc không làm ảnh hưởng lẫn nhau như thể chạy riêng lẻ.
+- **Durability (tính bền vững)**: sau khi commit, dữ liệu không bị mất ngay cả khi máy chủ mất điện.
+- **Undo log / redo log (WAL)**: nhật ký để khôi phục dữ liệu (InnoDB lưu giá trị cũ vào undo log; PostgreSQL ghi WAL trước khi ghi trang dữ liệu thật).
+
+### Cơ chế từng bước: chuyển tiền trong một transaction
+~~~seq
+title: Chuyển tiền giữa hai tài khoản
+actors: Ứng dụng | Cơ sở dữ liệu
+Ứng dụng -> Cơ sở dữ liệu: BEGIN
+Ứng dụng -> Cơ sở dữ liệu: UPDATE tai_khoan SET so_du = so_du - 100000 WHERE id = 'A'
+Ứng dụng -> Cơ sở dữ liệu: UPDATE tai_khoan SET so_du = so_du + 100000 WHERE id = 'B'
+Ứng dụng -> Cơ sở dữ liệu: COMMIT
+Cơ sở dữ liệu --> Ứng dụng: OK, chuyển tiền thành công
+~~~
+1. **{{BEGIN}}**: bắt đầu transaction. Từ đây mọi thay đổi vẫn chưa lưu vĩnh viễn, chỉ tồn tại trong transaction này.
+2. **Hai lệnh {{UPDATE}}**: trừ A, cộng B. PostgreSQL tạo phiên bản mới của mỗi dòng (bản cũ vẫn còn, được đánh dấu bằng xmin/xmax của MVCC) và ghi WAL (write-ahead log, nhật ký ghi trước) xuống ổ đĩa trước khi ghi trang dữ liệu thật — đây là cơ sở của tính bền vững.
+3. **{{COMMIT}}**: nếu cả hai lệnh đều OK, cơ sở dữ liệu chờ WAL được ghi xuống ổ đĩa (flush) rồi xác nhận commit; trang dữ liệu thật có thể ghi xuống sau. Nếu có lỗi (ví dụ câu UPDATE thứ hai vi phạm ràng buộc {{CHECK (so_du >= 0)}}), chạy {{ROLLBACK}}: các phiên bản dòng chưa commit bị bỏ qua, số dư của A trở lại như cũ. Lưu ý {{UPDATE}} vào một id không tồn tại không tự gây lỗi mà ảnh hưởng 0 dòng, nên ứng dụng phải kiểm tra số dòng cập nhật của mỗi lệnh và rollback nếu khác 1.
+4. **Tính độc lập**: mặc định PostgreSQL dùng mức READ COMMITTED, nên transaction khác chỉ thấy thay đổi sau khi A và B đã commit, không thấy trạng thái giữa chừng (tránh dirty read).
+
+### Ví dụ SQL
+~~~sql
+BEGIN;
+UPDATE tai_khoan SET so_du = so_du - 100000 WHERE id = 'A';
+UPDATE tai_khoan SET so_du = so_du + 100000 WHERE id = 'B';
+COMMIT;
+-- Nếu lệnh giữa vi phạm ràng buộc (ví dụ CHECK so_du >= 0): ROLLBACK;
+-- Nếu UPDATE B ảnh hưởng 0 dòng (id không tồn tại) thì không tự lỗi:
+-- ứng dụng phải kiểm tra số dòng cập nhật và ROLLBACK khi khác 1
+~~~
+
+### Lỗi người mới hay mắc
+1. **Quên {{BEGIN}}, để cơ sở dữ liệu tự commit mỗi câu lệnh (autocommit)**: triệu chứng – trừ xong A rồi chương trình lỗi trước khi cộng B, tiền bị mất một bên. Sửa – gom các thao tác liên quan vào {{BEGIN}} ... {{COMMIT}}.
+2. **Đọc–sửa–ghi không an toàn**: đọc số dư 100.000đ, tính toán ở ứng dụng, rồi ghi 20.000đ; hai giao dịch cùng lúc đều đọc 100.000đ, cả hai đều ghi 20.000đ (lost update). Sửa – dùng {{UPDATE tai_khoan SET so_du = so_du - 100000 WHERE id = ?}} nguyên tử, hoặc khóa tài khoản trước khi đọc.
+3. **Giữ transaction quá lâu (gọi API ngoài, gửi email trong transaction)**: triệu chứng – connection được giữ mở, pool cạn, các transaction khác bị chờ. Sửa – gọi API ngoài trước hoặc sau transaction, chỉ giữ transaction cho thao tác ghi database.
+
+### Ví dụ đời thực
+Dịch vụ ví điện tử ghi nhận 2–3 ca số dư âm mỗi ngày vào giờ cao điểm (khoảng 1.200 giao dịch rút tiền/giây). Điều tra bằng hai phiên psql chạy song song: cả hai đều đọc số dư 100.000đ của tài khoản A, mỗi bên trừ 80.000đ, rồi UPDATE ghi đè số dư thành 20.000đ — một giao dịch ghi đè mất giao dịch kia (lost update). Nguyên nhân: ứng dụng đọc số dư ở ứng dụng, tính toán, rồi ghi bằng giá trị đã tính, thay vì cập nhật nguyên tử. Sửa: dùng {{UPDATE tai_khoan SET so_du = so_du - :so_tien WHERE id = :id AND so_du >= :so_tien}} và kiểm tra số dòng bị ảnh hưởng; thêm ràng buộc {{CHECK (so_du >= 0)}} làm lưới an toàn cuối cùng. Sau khi deploy, ca số dư âm giảm về 0 trong 30 ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Transaction gom nhiều thao tác ghi thành một đơn vị: commit lưu vĩnh viễn, rollback hủy toàn bộ, không có trạng thái giữa. ACID gồm nguyên tử (toàn bộ thành công hoặc toàn bộ thất bại), nhất quán (dữ liệu tuân theo ràng buộc), độc lập (nhiều transaction cùng chạy không ảnh hưởng lẫn nhau), bền vững (dữ liệu đã commit không bị mất khi máy chết). Ví dụ chuyển tiền: trừ A và cộng B phải cùng thành công. Nếu có lỗi giữa chừng, rollback bỏ các phiên bản chưa commit (ở PostgreSQL; InnoDB dùng undo log), còn WAL được ghi xuống ổ đĩa trước khi commit đảm bảo dữ liệu đã commit tồn tại kể cả khi mất điện. Lỗi hay gặp là quên BEGIN làm mỗi câu lệnh commit riêng, và đọc–sửa–ghi ở ứng dụng gây mất cập nhật; tôi luôn dùng câu UPDATE nguyên tử và CHECK ràng buộc để bảo vệ dữ liệu."
+> Senior tip: mức độ isolation (READ COMMITTED, REPEATABLE READ, SERIALIZABLE) quyết định transaction khác thấy dữ liệu mới sớm hay muộn, và có ảnh hưởng lớn đến hiệu năng và deadlock. Hãy đọc câu db-002 (mức senior) về bốn mức isolation và MVCC của PostgreSQL so với MySQL InnoDB để trả lời phần nâng cao hơn.`,
+  follow: [
+    'Vì sao cần redo log (WAL) nếu dữ liệu đã được ghi vào bộ nhớ đệm?',
+    'Hai transaction cùng cập nhật một tài khoản mà không có khóa sẽ xảy ra gì, và cách khắc phục là gì?'
+  ],
+  tags: ['core', 'transaction', 'ACID', 'commit', 'rollback', 'isolation']
+},
+{
+  id: 'db-078',
+  topic: 'db',
+  level: 'mid',
+  q: 'N+1 query là gì, và bạn nhận diện hiện tượng này từ log SQL ra sao? Hãy sửa một trường hợp lấy danh sách đơn hàng rồi lấy sản phẩm của mỗi đơn.',
+  a: `**Tóm tắt:** N+1 query là hiện tượng chạy 1 query để lấy danh sách N dòng, rồi mỗi dòng lại chạy thêm 1 query để lấy dữ liệu liên quan, tổng cộng 1 + N query. Trong log SQL, bạn sẽ thấy cùng một câu SQL lặp lại N lần với tham số khác nhau (ví dụ mã đơn hàng khác nhau). Cách sửa phổ biến nhất là gộp thành 1 query dùng {{JOIN}}, hoặc lấy danh sách ID rồi truy vấn 1 lần duy nhất.
+
+### Hiểu nhanh
+Tưởng tượng bạn mua 100 cái kẹo ở 100 cửa hàng khác nhau: đi mua từng cái một (100 chuyến đi) chậm hơn đi mua cả 100 cái trong một cửa hàng lớn (1 chuyến). N+1 giống đi mua từng cái: query chính lấy 100 đơn hàng, rồi mỗi đơn lại chạy một query lấy sản phẩm. "Chỗ so sánh này không còn đúng khi nói 'chia thành nhiều query nhỏ thì code rõ ràng và dễ debug hơn' — rõ ràng về logic, nhưng ở quy mô lớn nó làm hệ thống chậm vì mỗi query là một lượt đi-quay lại mạng và đọc ổ đĩa.
+
+### Thuật ngữ
+- **N+1 query**: 1 query chính + N query con, N là số dòng trong kết quả chính.
+- **Log SQL (nhật ký truy vấn)**: file log ghi mọi câu SQL cơ sở dữ liệu thực thi, thường kèm thời gian và tham số.
+- **JOIN**: ghép hai bảng theo cột liên quan (ví dụ đơn hàng và sản phẩm qua mã đơn hàng) trong 1 câu SQL.
+- **Round-trip (lượt đi-quay lại)**: ứng dụng gửi câu SQL và chờ cơ sở dữ liệu trả kết quả; mỗi round-trip tốn từ vài phần của mili giây đến vài mili giây trong cùng trung tâm dữ liệu, hoặc hàng chục mili giây khi khác vùng.
+- **Prepared statement (câu lệnh đã chuẩn bị)**: câu SQL được gửi một lần và chạy lại nhiều lần với tham số khác nhau, thường xuất hiện trong log SQL cùng câu hỏi với giá trị khác nhau.
+
+### Cơ chế từng bước: phát hiện và sửa N+1
+~~~seq
+title: N+1 query khi lấy đơn hàng và sản phẩm
+actors: Ứng dụng | Cơ sở dữ liệu
+Ứng dụng -> Cơ sở dữ liệu: SELECT * FROM orders WHERE customer_id = 42
+Cơ sở dữ liệu --> Ứng dụng: 100 đơn hàng
+Ứng dụng -> Cơ sở dữ liệu: SELECT * FROM items WHERE order_id = ?
+Ứng dụng -> Cơ sở dữ liệu: SELECT * FROM items WHERE order_id = ?
+note Ứng dụng..Cơ sở dữ liệu: lặp 100 lần cho 100 đơn
+Ứng dụng -> Cơ sở dữ liệu: SELECT ... FROM orders o JOIN items i ON o.id = i.order_id
+Cơ sở dữ liệu --> Ứng dụng: 1 query duy nhất, đủ sản phẩm của 100 đơn
+~~~
+1. **Query chính**: {{SELECT * FROM orders WHERE customer_id = 42}} trả về 100 đơn hàng (1 query).
+2. **Vòng lặp ở ứng dụng**: ứng dụng lặp qua 100 đơn, mỗi lần chạy {{SELECT * FROM items WHERE order_id = <mã đơn>}} (100 query thêm). Tổng cộng 1 + 100 = 101 query.
+3. **Nhìn trong log SQL**: cùng câu {{SELECT * FROM items WHERE order_id = ?}} xuất hiện 100 lần với mã đơn khác nhau, thường đứng ngay sau câu lấy đơn hàng. Đây là dấu hiệu điển hình của N+1.
+4. **Sửa bằng {{JOIN}}**: viết 1 câu SQL ghép bảng đơn hàng và sản phẩm, cơ sở dữ liệu trả về tất cả trong một lượt round-trip.
+
+### Ví dụ SQL
+~~~sql
+-- Trước: 1 + N query (chậm)
+SELECT * FROM orders WHERE customer_id = 42;          -- 1 query
+-- trong vòng lặp Java:
+SELECT * FROM items WHERE order_id = 101;              -- lặp lại 100 lần
+-- Sau: 1 query JOIN
+SELECT o.id, o.total, i.sku, i.price
+FROM orders o
+JOIN items i ON o.id = i.order_id
+WHERE o.customer_id = 42;
+~~~
+
+### Lỗi người mới hay mắc
+1. **Truy cập dữ liệu liên quan trong vòng lặp**: triệu chứng – log SQL có cùng câu lặp lại hàng trăm lần, API chậm theo số dòng. Sửa – viết lại thành 1 query {{JOIN}} hoặc dùng bảng tạm/danh sách ID.
+2. **Quên index trên cột liên kết**: triệu chứng – mỗi query con {{WHERE order_id = ?}} quét toàn bộ bảng sản phẩm. Sửa – tạo index cho cột {{order_id}} (khóa ngoại).
+3. **{{SELECT *}} lấy cột không cần**: triệu chứng – đọc nhiều dữ liệu hơn cần thiết, tốn bộ nhớ và mạng. Sửa – chỉ chọn cột cần dùng trong {{SELECT}}.
+
+### Ví dụ đời thực
+Màn hình danh sách đơn hàng hiển thị 50 đơn mỗi trang, mỗi đơn có danh sách sản phẩm. Code lấy 50 đơn bằng 1 query, rồi lặp lấy sản phẩm của mỗi đơn. Vào giờ cao điểm với 20.000 đơn, API mất 2,8 giây: log SQL cho thấy 1 query lấy 20.000 đơn cộng 20.000 query con lấy sản phẩm, mỗi query con tốn khoảng 0,12ms chờ round-trip tuần tự, cộng dồn khoảng 2,4 giây. CPU cơ sở dữ liệu lên 85%, connection pool cạn (30/30). Sửa: dùng 1 query {{JOIN}} và chỉ chọn cột cần. Kết quả: API từ 2,8 giây xuống 45ms, số query từ 20.001 xuống 1, CPU cơ sở dữ liệu dưới 10%, pool ổn định 5/30.
+
+### Trả lời mẫu khi phỏng vấn
+"N+1 query là chạy 1 query lấy danh sách N dòng, rồi mỗi dòng lại chạy thêm 1 query lấy dữ liệu liên quan, tổng cộng 1 + N query. Trong log SQL, dấu hiệu là cùng một câu SQL lặp lại N lần với tham số khác nhau, thường là truy vấn lấy chi tiết của từng dòng. Cách sửa là gộp thành 1 query dùng JOIN, hoặc lấy tất cả ID cần thiết rồi truy vấn 1 lần. Tôi cũng luôn tạo index cho cột khóa ngoại dùng trong điều kiện JOIN để mỗi truy vấn con không quét toàn bộ bảng. Kinh nghiệm thực tế: một API danh sách đơn hàng từ 2,8 giây xuống 45ms khi chuyển sang JOIN và bỏ query trong vòng lặp."
+> Senior tip: trong Spring Data JPA, hiện tượng tương tự do lazy loading và được sửa bằng {{JOIN FETCH}}, {{@EntityGraph}}, {{@BatchSize}} hoặc DTO projection. Hãy đọc câu jpa-001 (mức senior) về N+1 trong JPA để trả lời phần nâng cao hơn.`,
+  follow: [
+    'Vì sao 1 query JOIN nhanh hơn 100 query nhỏ, mặc dù cả hai đọc cùng số lượng dữ liệu?',
+    'Nếu mỗi đơn hàng có 50 sản phẩm, JOIN sẽ trả về bao nhiêu dòng và có ảnh hưởng gì không?'
+  ],
+  tags: ['core', 'N+1', 'JOIN', 'log SQL', 'performance']
+},
+{
+  id: 'db-079',
+  topic: 'db',
+  level: 'mid',
+  q: 'Tại sao cần khóa chính (PRIMARY KEY), khóa ngoại (FOREIGN KEY) và các ràng buộc (UNIQUE, CHECK, NOT NULL) trong cơ sở dữ liệu nếu ứng dụng Java đã kiểm soát dữ liệu? Xét ví dụ xóa khách hàng đang có đơn hàng — ON DELETE RESTRICT và ON DELETE CASCADE khác nhau thế nào?',
+  a: `**Tóm tắt:** Ràng buộc trong cơ sở dữ liệu là lớp phòng thủ cuối cùng, áp dụng cho mọi ứng dụng kết nối, không chỉ một ứng dụng Java. Khóa chính xác định duy nhất mỗi dòng, khóa ngoại đảm bảo liên kết giữa các bảng hợp lệ, còn {{UNIQUE}}, {{CHECK}}, {{NOT NULL}} giữ dữ liệu sạch. Khi xóa khách hàng còn đơn hàng: {{ON DELETE RESTRICT}} chặn xóa và báo lỗi, {{ON DELETE CASCADE}} xóa theo cả đơn hàng liên quan.
+
+### Hiểu nhanh
+Tưởng tượng sổ ghi chép chi tiêu của một gia đình: mỗi dòng ghi phải có ngày, số tiền và phải ghi vào một thành viên cụ thể trong gia đình — không được để trống, không được ghi số tiền âm, và không được ghi chi tiêu cho một người không có trong gia đình. Các quy tắc này viết ở đầu sổ, ai viết sổ cũng phải tuân, không ai được thoát. "Chỗ so sánh này không còn đúng khi nói 'ứng dụng Java đã validate dữ liệu nên cơ sở dữ liệu không cần ràng buộc' — thường có nhiều ứng dụng, script và người quản trị kết nối cùng một cơ sở dữ liệu; lỗi ở một ứng dụng sẽ làm hỏng dữ liệu của tất cả mọi người.
+
+### Thuật ngữ
+- **PRIMARY KEY (khóa chính)**: cột hoặc tập cột nhận dạng duy nhất mỗi dòng, không được trùng và không được null.
+- **FOREIGN KEY (khóa ngoại)**: cột tham chiếu khóa chính (hoặc cột UNIQUE) của bảng khác, đảm bảo dữ liệu liên quan luôn tồn tại.
+- **UNIQUE**: giá trị của cột không được trùng nhau (ví dụ email khách hàng).
+- **CHECK**: điều kiện dữ liệu phải thỏa mãn (ví dụ số dư >= 0).
+- **NOT NULL**: cột không được để trống.
+- **ON DELETE RESTRICT / CASCADE**: quy tắc khi xóa dòng cha — chặn xóa nếu còn dòng con, hoặc xóa theo cả dòng con.
+
+### Cơ chế từng bước: xóa khách hàng khi còn đơn hàng
+~~~flow
+title: Xóa khách hàng khi còn đơn hàng
+dir: TB
+app[Ứng dụng] -> del{Xóa khách hàng?}
+del -> fk{Có đơn hàng liên quan?}: có
+fk -> block{Báo lỗi, không xóa}: RESTRICT
+fk -> casc[Xóa khách và xóa đơn]: CASCADE
+block -> notify[Thông báo người dùng]
+casc -> done[Xóa xong]
+~~~
+1. **Khai báo ràng buộc**: bảng đơn hàng có cột {{customer_id}} là khóa ngoại tham chiếu bảng khách hàng, với quy tắc {{ON DELETE RESTRICT}} hoặc {{ON DELETE CASCADE}}.
+2. **{{RESTRICT}}**: khi ứng dụng xóa khách hàng còn đơn hàng, cơ sở dữ liệu từ chối và báo lỗi (ví dụ "violate foreign key constraint"). Dữ liệu khách hàng và đơn hàng vẫn nguyên vẹn.
+3. **{{CASCADE}}**: cơ sở dữ liệu xóa khách hàng và xóa tự động tất cả đơn hàng của khách hàng đó. Hữu ích khi đơn hàng chỉ có ý nghĩa khi có khách hàng, nhưng nguy hiểm nếu vô tình xóa dữ liệu lịch sử.
+4. **Các ràng buộc khác**: {{NOT NULL}} từ chối dòng thiếu giá trị bắt buộc, {{UNIQUE}} tránh email trùng, {{CHECK}} chặn số tiền âm, {{PRIMARY KEY}} tránh dòng trùng lặp không biết là ai.
+
+### Ví dụ SQL
+~~~sql
+CREATE TABLE customers (
+    id BIGINT PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE
+);
+
+CREATE TABLE orders (
+    id BIGINT PRIMARY KEY,
+    customer_id BIGINT NOT NULL,
+    total DECIMAL(12, 2) NOT NULL CHECK (total >= 0),
+    CONSTRAINT fk_orders_customer
+        FOREIGN KEY (customer_id) REFERENCES customers(id)
+        ON DELETE RESTRICT
+);
+-- Xóa khách hàng còn đơn hàng: DB báo lỗi vi phạm khóa ngoại (RESTRICT)
+-- Đổi ON DELETE RESTRICT thành ON DELETE CASCADE: xóa khách và xóa hết đơn hàng của họ
+~~~
+
+### Lỗi người mới hay mắc
+1. **Xóa bảng cha trước bảng con**: triệu chứng – lỗi "violates foreign key constraint" khi xóa khách hàng. Sửa – xóa đơn hàng của khách trước, rồi xóa khách; hoặc dùng {{CASCADE}} nếu mục đích là xóa sạch dữ liệu liên quan.
+2. **Dùng {{CASCADE}} vô tình**: triệu chứng – xóa một khách hàng làm mất hàng ngàn đơn hàng lịch sử mà không hay biết. Sửa – dùng {{RESTRICT}} làm mặc định, chỉ dùng {{CASCADE}} khi chắc chắn dữ liệu con không còn ý nghĩa khi cha bị xóa.
+3. **Quên index cho cột khóa ngoại**: triệu chứng – join hai bảng hoặc xóa khách hàng chậm vì cơ sở dữ liệu quét toàn bộ bảng đơn hàng để tìm đơn của khách. Sửa – tạo index cho cột {{customer_id}}.
+
+### Ví dụ đời thực
+Hệ thống bán hàng có bảng khách hàng 1 triệu dòng và bảng đơn hàng 10 triệu dòng. Một yêu cầu support yêu cầu xóa khách hàng thử nghiệm đã đặt 3.000 đơn. Với {{RESTRICT}}, câu lệnh xóa bị từ chối ngay — an toàn vì dữ liệu đơn hàng vẫn còn để đối soát. Nếu dev đã đổi sang {{CASCADE}} để "xóa nhanh", 3.000 đơn hàng sẽ biến mất, báo cáo doanh thu tháng sai và team phải khôi phục từ bản sao lưu mất gần 1 giờ. Với {{RESTRICT}}, team phải xóa hoặc chuyển đơn hàng sang khách khác trước, rồi mới xóa khách — dữ liệu không bị mất, chỉ mất thêm vài phút làm việc thủ công.
+
+### Trả lời mẫu khi phỏng vấn
+"Ràng buộc trong cơ sở dữ liệu là lớp phòng thủ cuối cùng, không chỉ dành cho một ứng dụng Java: nhiều ứng dụng và script kết nối cùng một cơ sở dữ liệu, nên dữ liệu phải tự vệ chính nó. Khóa chính nhận dạng duy nhất mỗi dòng, khóa ngoại đảm bảo liên kết giữa các bảng luôn hợp lệ, {{UNIQUE}}/{{CHECK}}/{{NOT NULL}} giữ dữ liệu sạch. Khi xóa khách hàng còn đơn hàng, {{ON DELETE RESTRICT}} chặn xóa và báo lỗi để bảo vệ dữ liệu liên quan, còn {{ON DELETE CASCADE}} xóa theo cả đơn hàng — dùng hết sức cẩn thận. Tôi để {{RESTRICT}} làm mặc định, tạo index cho mỗi cột khóa ngoại để join và xóa không chậm, và chỉ dùng {{CASCADE}} khi dữ liệu con thực sự không có ý nghĩa độc lập."
+> Senior tip: trong JPA, {{@OneToMany}} có {{orphanRemoval}} và {{CascadeType.REMOVE}} xử lý xóa dữ liệu liên quan ở cấp ứng dụng, nhưng ràng buộc khóa ngoại ở cơ sở dữ liệu vẫn là lớp an toàn cuối cùng — hai cơ chế nên đi cùng nhau, không thay thế lẫn nhau. Hãy đọc câu jpa-006 (mức senior) về owning side, orphanRemoval và cascade để trả lời phần nâng cao hơn.`,
+  follow: [
+    'Vì sao {{PRIMARY KEY}} không được để null, còn {{UNIQUE}} có thể chứa null ở một số cơ sở dữ liệu?',
+    'Tại sao cần tạo index cho cột khóa ngoại khi cơ sở dữ liệu đã có khóa ngoại?'
+  ],
+  tags: ['core', 'PRIMARY KEY', 'FOREIGN KEY', 'UNIQUE', 'CHECK', 'NOT NULL', 'RESTRICT', 'CASCADE']
+},
+{
+  id: 'db-080',
+  topic: 'db',
+  level: 'mid',
+  q: 'Connection pool (ví dụ HikariCP) dùng để làm gì, và khi pool cạn (không còn kết nối trống) ứng dụng sẽ bị gì? Các tham số quan trọng nhất cần biết là gì?',
+  a: `**Tóm tắt:** Connection pool là hồ chứa các kết nối tới cơ sở dữ liệu đã được mở sẵn. Ứng dụng mượn kết nối từ pool, dùng xong thì thả lại thay vì mở và đóng kết nối mới cho mỗi thao tác, giúp ứng dụng nhanh hơn và giảm tải cho cơ sở dữ liệu. Khi pool cạn, nghĩa là tất cả kết nối đang được dùng, các request mới phải chờ trong hàng đợi; nếu chờ quá thời gian cho phép, ứng dụng bị lỗi Connection is not available, dẫn đến treo hoặc phản hồi cực chậm.
+
+### Hiểu nhanh
+Tưởng tượng một quán cafe có năm nhân viên, mỗi nhân viên tương ứng một kết nối tới cơ sở dữ liệu. Mỗi khách đến (mỗi request) được một nhân viên phục vụ, khách xong rồi đi thì nhân viên trải sẵn phục vụ khách khác. Nếu mười khách cùng đến nhưng chỉ năm nhân viên, năm khách phải chờ ghế trống; chờ quá lâu khách mất kiên nhẫn bỏ đi. Chỗ so sánh này không còn đúng khi nói thêm kết nối vô hạn thì phục vụ càng nhanh vì quá nhiều kết nối đồng thời sẽ làm cơ sở dữ liệu quá tải, hiệu năng chậm hơn thay vì nhanh hơn.
+
+### Thuật ngữ
+- Connection pool (hồ chứa kết nối): nhóm các kết nối đã mở sẵn, tái sử dụng thay vì mở mới mỗi lần.
+- HikariCP: thư viện connection pool phổ biến, nhẹ và nhanh, là mặc định của Spring Boot.
+- maximumPoolSize: số kết nối tối đa được giữ trong pool.
+- minimumIdle: số kết nối tối thiểu pool luôn giữ sẵn, chưa ai dùng cũng sẵn sàng.
+- connectionTimeout: thời gian tối đa một request chờ để lấy kết nối từ pool.
+- idleTimeout: thời gian một kết nối nhàn rỗi được giữ trong pool trước khi bị đóng bớt (nhưng không xuống dưới minimumIdle).
+- maxLifetime: thời gian tối đa một kết nối được giữ trước khi pool đóng và tạo kết nối mới thay thế.
+- validationTimeout: thời gian tối đa pool dành để kiểm tra một kết nối còn hoạt động hay không.
+
+### Cơ chế từng bước: lấy và thả kết nối
+~~~flow
+title: Luồng lấy và thả kết nối qua HikariCP
+dir: TB
+app[Ứng dụng] -> dec{Có kết nối trống?}
+dec -> conn[Trả kết nối sẵn]: có
+dec -> new[Tạo kết nối mới]: chưa đủ tối đa
+conn -> app: Dùng xong, gọi close()
+app -> pool: Thả kết nối về pool
+pool -> wait: Chờ trong hàng đợi
+wait -> err: Lỗi Connection is not available
+~~~
+1. Khởi động: HikariCP mở minimumIdle kết nối và giữ sẵn trong pool.
+2. Request đến: ứng dụng gọi DataSource.getConnection(). Pool trả một kết nối sẵn có, hoặc tạo mới nếu chưa đạt maximumPoolSize.
+3. Dùng xong: ứng dụng gọi connection.close(). Tại đây close() không đóng thật kết nối, mà chỉ thả kết nối về pool để ai khác tái sử dụng.
+4. Pool cạn: tất cả kết nối đang được dùng, request mới vào hàng đợi chờ tối đa connectionTimeout (mặc định 30 giây). Nếu hết thời gian vẫn không có kết nối trống, pool ném lỗi Connection is not available.
+5. Kết nối lỗi hoặc quá maxLifetime: pool đóng kết nối cũ và tạo kết nối thay thế, giữ pool khỏe mạnh.
+
+### Ví dụ SQL
+~~~sql
+-- Spring Boot application.properties
+spring.datasource.hikari.maximum-pool-size=20
+spring.datasource.hikari.minimum-idle=5
+spring.datasource.hikari.connection-timeout=30000
+spring.datasource.hikari.idle-timeout=600000
+spring.datasource.hikari.max-lifetime=1800000
+~~~
+
+### Lỗi người mới hay mắc
+1. maximumPoolSize đặt lớn quá cho vui: triệu chứng pool mở mười chục hoặc trăm kết nối, cơ sở dữ liệu bị quá tải, xử lý từng truy vấn chậm hơn vì phải chia sẻ CPU và bộ nhớ. Sửa đặt theo công thức số lõi CPU nhân số kết nối mỗi lõi cần, cộng chút dự phòng, thường từ 10 đến 30 đối với ứng dụng trung bình.
+2. Quên gọi connection.close(): triệu chứng kết nối bị rò rỉ (leak), pool dần cạn, sau một thời gian ứng dụng bắt đầu báo lỗi Connection is not available. Sửa luôn dùng try-with-resources để tự động gọi close().
+3. Giữ kết nối lâu quá (gọi API ngoài, gửi email trong khi đang giữ kết nối): triệu chứng kết nối bị kẹt, pool cạn nhanh. Sửa chỉ giữ kết nối trong thời gian thao tác cơ sở dữ liệu, gọi API ngoài trước hay sau khi lấy kết quả.
+
+### Ví dụ đời thực
+Hệ thống đặt vé có 30 pod chạy cùng lúc, mỗi pod cấu hình maximumPoolSize là 30, tổng cộng có tới 900 kết nối đến cơ sở dữ liệu. Vào giờ cao điểm, cơ sở dữ liệu chỉ chịu được khoảng 200 kết nối đồng thời, các kết nối dư bị chờ hoặc bị từ chối, toàn bộ hệ thống phản hồi chậm và một số pod bị khởi động lại do hết thời gian chờ. Điều tra log HikariCP cho thấy hàng trăm request chờ lấy kết nối trên 30 giây. Sửa giảm maximumPoolSize mỗi pod xuống 5, tổng cộng khoảng 150 kết nối, vừa sức chịu đựng của cơ sở dữ liệu, đồng thời thêm theo dõi số kết nối đang dùng và số request đang chờ. Kết quả thời gian phản hồi trung bình từ 2 giây xuống 300 miligiây, không còn lỗi Connection is not available.
+
+### Trả lời mẫu khi phỏng vấn
+Connection pool là hồ chứa các kết nối đã mở sẵn tới cơ sở dữ liệu, ứng dụng mượn kết nối dùng rồi thả lại thay vì mở mới mỗi lần, giúp xử lý nhanh và giảm tải cơ sở dữ liệu. HikariCP là thư viện phổ biến và là mặc định của Spring Boot. Khi pool cạn, tất cả kết nối đang được dùng, request mới chờ trong hàng đợi tối đa connectionTimeout (mặc định 30 giây), hết thời gian thì bị lỗi Connection is not available và ứng dụng có thể treo. Các tham số cần biết là maximumPoolSize, minimumIdle, connectionTimeout, idleTimeout, maxLifetime. Tôi đặt pool size theo số lõi CPU và sức chứa cơ sở dữ liệu, luôn dùng try-with-resources để tránh rò rỉ kết nối, và theo dõi số kết nối đang dùng và đang chờ để sớm phát hiện pool cạn.
+
+> Senior tip: hãy theo dõi số liệu của HikariCP (số kết nối đang dùng, số request đang chờ, thời gian chờ tối đa) và thiết lập cảnh báo khi pool thường xuyên cạn, đó là dấu hiệu ứng dụng cần tối ưu truy vấn hoặc tăng sức chứa cơ sở dữ liệu, chứ không chỉ đơn thuần là tăng maximumPoolSize vĩnh viễn. Nếu muốn nâng cao, hãy đọc câu db-031 (mức senior) về rủi ro khi giữ kết nối lâu trong transaction và advisory lock.`,
+  follow: [
+    'Tại sao không nên đặt maximumPoolSize bằng số lớn như 200 cho một ứng dụng trung bình?',
+    'Khi pool cạn, application có thể tự phục hồi sau khi tình trạng giảm tải không, hay cần khởi động lại?',
+    'Hãy đọc câu db-031 (mức senior) về rủi ro khi giữ kết nối lâu trong transaction và advisory lock.'
+  ],
+  tags: ['core', 'connection pool', 'HikariCP', 'maximumPoolSize', 'connectionTimeout']
+},
+{
+  id: 'db-081',
+  topic: 'db',
+  level: 'mid',
+  q: 'Khi ứng dụng Java kết nối tới cơ sở dữ liệu, chuyện gì xảy ra bên đường mạng, và tại sao dùng PreparedStatement an toàn hơn Statement trong việc ngăn chặn SQL injection?',
+  a: `**Tóm tắt:** Khi ứng dụng Java kết nối tới cơ sở dữ liệu, hai bên thiết lập kết nối TCP qua ba bước gọi là three-way handshake trước khi truyền dữ liệu. Dùng Statement ghép chuỗi SQL thủ công dễ bị SQL injection, kẻ tấn công chèn mã SQL vào dữ liệu nhập và làm hỏng hoặc trộm dữ liệu. PreparedStatement tách câu lệnh SQL khỏi dữ liệu, nên dữ liệu chỉ được coi là giá trị, không bao giờ được thực thi như lệnh SQL.
+
+### Hiểu nhanh
+Tưởng tượng bạn đến ngân hàng gửi tiền. Với Statement, bạn ghi trên một tờ giấy trống cả lệnh lẫn số tiền, ví dụ chuyển một triệu đồng cho ông A, và một kẻ xấu viết thêm sau là xóa toàn bộ tài khoản, ngân hàng thực thi cả hai. Với PreparedStatement, ngân hàng đã in sẵn mẫu form chuyển số tiền cho người nhận, bạn chỉ điền số liệu vào ô trống, ô đó chỉ được coi là dữ liệu chứ không phải lệnh, nên kẻ xấu không thể chèn lệnh xóa tài khoản. Chỗ so sánh này không còn đúng khi nói PreparedStatement luôn nhanh hơn Statement vì chỉ nhanh hơn khi chạy nhiều lần cùng một câu lệnh, cơ sở dữ liệu có thể lưu kế hoạch thực thi và tái sử dụng.
+
+### Thuật ngữ
+- TCP (giao thức điều khiển truyền tải): quy tắc cho hai máy tính gửi dữ liệu cho nhau tin cậy qua mạng.
+- Three-way handshake (tay ba tay): ba bước để hai máy thiết lập kết nối TCP trước khi truyền dữ liệu.
+- PreparedStatement: biểu mẫu SQL đã được chuẩn bị, chỗ trống dùng dấu hỏi (?) để điền dữ liệu sau.
+- Statement: đối tượng gửi câu SQL hoàn chỉnh, bao gồm cả dữ liệu, tới cơ sở dữ liệu.
+- SQL injection: kẻ tấn công chèn đoạn SQL vào dữ liệu nhập, làm cơ sở dữ liệu thực thi lệnh không mong muốn.
+- Connection (kết nối): đường dẫn logic giữa ứng dụng và cơ sở dữ liệu, dùng để gửi câu SQL và nhận kết quả.
+
+### Cơ chế từng bước: thiết lập kết nối và chạy SQL an toàn
+~~~seq
+title: Thiết lập kết nối và chạy SQL an toàn
+actors: Ứng dụng | Cơ sở dữ liệu
+Ứng dụng -> Cơ sở dữ liệu: SYN bat dau ket noi TCP
+Cơ sở dữ liệu --> Ứng dụng: SYN-ACK chap nhan
+Ứng dụng -> Cơ sở dữ liệu: ACK xac nhan ket noi da thiet lap
+Ứng dụng -> Cơ sở dữ liệu: Gui mau cau SQL voi dau ?
+Cơ sở dữ liệu --> Ứng dụng: da luu ke hoach thuc thi
+Ứng dụng -> Cơ sở dữ liệu: Gui gia tri thay dau ?
+Cơ sở dữ liệu --> Ứng dụng: ket qua truy van
+~~~
+1. Three-way handshake: ứng dụng gửi SYN, cơ sở dữ liệu trả SYN-ACK, ứng dụng trả ACK. Sau ba bước này, kết nối TCP được thiết lập và hai bên bắt đầu truyền dữ liệu.
+2. Prepare: ứng dụng gửi mẫu câu SQL SELECT * FROM users WHERE email = ? đến cơ sở dữ liệu. Cơ sở dữ liệu phân tích cú pháp, lưu kế hoạch thực thi, và chờ dữ liệu.
+3. Execute: ứng dụng gửi giá trị nguyenvana@example.com thay cho dấu hỏi. Cơ sở dữ liệu dùng kết quả đã lưu, chèn giá trị vào chỗ trống như dữ liệu thuần túy, không bao giờ hiểu nó là lệnh SQL.
+4. Kết quả: cơ sở dữ liệu trả về các dòng thỏa mãn, ứng dụng đọc qua ResultSet.
+
+### Ví dụ Java
+~~~java
+// CUONG: Statement, de bi SQL injection
+String sql = "SELECT * FROM users WHERE email = '" + email + "'";
+Statement stmt = conn.createStatement();
+ResultSet rs = stmt.executeQuery(sql);
+
+// DUNG: PreparedStatement, du lieu chi la gia tri, khong duoc thuc thi nhu lenh
+String sql2 = "SELECT * FROM users WHERE email = ?";
+PreparedStatement pstmt = conn.prepareStatement(sql2);
+pstmt.setString(1, email);
+ResultSet rs2 = pstmt.executeQuery();
+~~~
+
+### Lỗi người mới hay mắc
+1. Ghép chuỗi SQL bằng dấu cộng: triệu chứng ứng dụng chạy bình thường cho đến khi có dữ liệu chứa dấu nháy đơn, ví dụ tên khách O'Brien, gây lỗi cú pháp SQL; hoặc kẻ tấn công nhập ' OR '1'='1 vào ô tên, làm xóa bảng hoặc đăng nhập trái phép. Sửa luôn dùng PreparedStatement với dấu hỏi và setString, setInt.
+2. Quên đóng PreparedStatement và ResultSet: triệu chứng tài nguyên bị rò rỉ, sau một thời gian cơ sở dữ liệu hoặc ứng dụng hết kết nối. Sửa dùng try-with-resources để tự động đóng.
+3. Gọi executeQuery cho câu lệnh không trả về kết quả (INSERT, UPDATE, DELETE): triệu chứng ném SQLException (driver PostgreSQL báo không có kết quả trả về). Sửa dùng executeUpdate cho các câu lệnh ghi dữ liệu.
+
+### Ví dụ đời thực
+Hệ thống đăng nhập có form nhập email và mật khẩu. Một developer viết câu lệnh ghép chuỗi {{SELECT * FROM users WHERE email = '}} + email + {{' AND password = '}} + password + {{'}}. Một kẻ tấn công nhập vào ô email giá trị {{' OR '1'='1' -- }} (kèm dấu cách sau hai dấu trừ) và mật khẩu bất kỳ. Câu lệnh thành {{SELECT * FROM users WHERE email = '' OR '1'='1' -- ' AND password = 'anything'}}: phần sau {{--}} bị coi là chú thích SQL nên điều kiện mật khẩu bị bỏ qua, điều kiện {{'1'='1'}} luôn đúng nên truy vấn trả về người dùng đầu tiên và kẻ tấn công đăng nhập thành công mà không biết mật khẩu. Sau sự cố, team chuyển toàn bộ sang PreparedStatement với {{setString(1, email)}} và {{setString(2, password)}}, đồng thời bật log truy vấn để phát hiện sớm. Kết quả: không còn sự cố SQL injection trong 6 tháng, team thêm quy tắc code review cấm ghép chuỗi SQL.
+
+### Trả lời mẫu khi phỏng vấn
+Khi ứng dụng Java kết nối tới cơ sở dữ liệu, trước đó hai bên thiết lập kết nối TCP qua ba bước gọi là three-way handshake: ứng dụng gửi SYN, cơ sở dữ liệu trả SYN-ACK, ứng dụng gửi ACK. Sau khi kết nối sẵn sàng, ứng dụng gửi câu SQL và nhận kết quả. Tôi luôn dùng PreparedStatement thay vì Statement vì PreparedStatement tách câu lệnh SQL khỏi dữ liệu: mẫu câu được gửi trước với dấu hỏi cho trống, dữ liệu được điền sau và chỉ được coi là giá trị, không bao giờ được thực thi như lệnh SQL. Điều này chống SQL injection, ví dụ kẻ tấn công nhập {{' OR '1'='1}} vào ô đăng nhập. Câu Statement ghép chuỗi dễ bị lỗi này, còn PreparedStatement cũng nhanh hơn khi chạy nhiều lần cùng một câu lệnh vì cơ sở dữ liệu có thể dùng lại kế hoạch thực thi.
+
+> Senior tip: PreparedStatement chống SQL injection nhưng không chống được mọi vấn đề bảo mật: dữ liệu vẫn cần được kiểm tra tính hợp lệ (ví dụ email đúng định dạng, độ dài mật khẩu) và kiểm soát quyền truy cập (chỉ cho phép người dùng xem dữ liệu của chính mình). Nếu muốn nâng cao, hãy tìm hiểu về OWASP Top 10 và SQL injection ở cấp bảo mật (mức senior).`,
+  follow: [
+    'Tại sao Statement ghép chuỗi SQL dễ bị SQL injection, còn PreparedStatement không?',
+    'PreparedStatement có nhanh hơn Statement không, và tại sao?',
+    'Nếu muốn nâng cao, hãy tìm hiểu về OWASP Top 10 và SQL injection ở cấp bảo mật (mức senior).'
+  ],
+  tags: ['core', 'PreparedStatement', 'Statement', 'SQL injection', 'TCP', 'three-way handshake']
+},
+{
+  id: 'db-082',
+  topic: 'db',
+  level: 'mid',
+  q: 'Replication (sao chép) primary-replica là gì, khi nào nên dùng read replica, và vấn đề lớn nhất khi đọc từ replica là gì?',
+  a: `**Tóm tắt:** Replication là sao chép dữ liệu từ cơ sở dữ liệu chính (primary) sang một hoặc nhiều cơ sở dữ liệu phụ (replica). Ứng dụng ghi vào primary, và có thể đọc từ replica để giảm tải primary. Vấn đề lớn nhất là replication lag (trì trễ sao chép): dữ liệu vừa ghi vào primary chưa kịp sang replica, nên đọc từ replica có thể thấy dữ liệu cũ, không đọc được vừa ghi (read-your-writes inconsistency).
+
+### Hiểu nhanh
+Tưởng tượng một chi nhánh ngân hàng (primary) cập nhật sổ kế toán chính, rồi mỗi chiều nhân viên photocopy sổ đó gửi đến các điểm giao dịch (replica) để khách hàng hỏi số dư. Khách hàng đến điểm giao dịch xem số dư, nếu vừa nạp tiền ở chi nhánh chính nhưng bản sao chép chưa đến điểm giao dịch, khách thấy số dư cũ, chưa cập nhật. Khoảng thời gian chờ giữa lúc nạp và lúc bản sao chép đến chính là replication lag. Chỗ so sánh này không còn đúng khi nói thêm replica thì đọc cũng nhanh không giới hạn vì mỗi replica cần primary gửi dữ liệu, quá nhiều replica làm primary quá tải gửi bản sao chép.
+
+### Thuật ngữ
+- Replication (sao chép): cơ chế sao chép dữ liệu từ primary sang replica tự động.
+- Primary (nút chính): nhận tất cả thao tác ghi dữ liệu.
+- Replica / Secondary (nút phụ): nhận bản sao dữ liệu từ primary, thường chỉ đọc.
+- Replication lag (trì trễ sao chép): khoảng thời gian từ khi dữ liệu ghi vào primary đến khi replica nhận và áp dụng.
+- Read replica (replica đọc): replica dùng để phục vụ yêu cầu đọc, giảm tải primary.
+- Read-your-writes (đọc được vừa viết): tính chất sau khi ghi, đọc lại luôn thấy dữ liệu mới.
+
+### Cơ chế từng bước: ghi vào primary và đọc từ replica
+~~~seq
+title: Ghi vao primary va doc tu replica
+actors: Ung dung | Primary | Replica
+Ung dung -> Primary: INSERT don hang moi (ghi)
+Primary -> Replica: gui ban sao chep du lieu (binlog/WAL)
+Replica --> Primary: xac nhan da ap dung
+Ung dung -> Replica: SELECT don hang (doc)
+Replica --> Ung dung: ket qua (co the con du lieu cu neu bi lag)
+~~~
+1. Ghi: ứng dụng ghi dữ liệu vào primary (thêm, sửa, xóa). Primary ghi vào nhật ký của mình (binlog MySQL hoặc WAL PostgreSQL).
+2. Sao chép: primary gửi bản sao nhật ký cho replica (hoặc replica tự kéo).
+3. Áp dụng: replica ghi vào bản sao của mình, sau đó dữ liệu mới xuất hiện trên replica.
+4. Đọc: ứng dụng đọc từ replica. Nếu replication lag lớn (ví dụ replica bị chậm), dữ liệu đọc được có thể cũ hơn primary một số giây hoặc một số phút.
+
+### Vi du SQL
+~~~sql
+-- Cau hinh PostgreSQL primary (postgresql.conf)
+wal_level = replica
+max_wal_senders = 5
+-- Cau hinh replica (postgresql.conf hoac lenh khoi dong)
+primary_conninfo = 'host=primary-db port=5432 user=replicator password=...'
+-- Ung dung: ghi vao primary, doc tu replica qua connection string khac
+~~~
+
+### Lỗi người mới hay mắc
+1. Đọc từ replica ngay sau khi ghi: ứng dụng vừa đặt đơn hàng, rồi vào lịch sử đơn hàng không thấy đơn vừa đặt (đọc từ replica bị lag). Sửa đọc dữ liệu vừa ghi từ primary, hoặc đọc từ replica nhưng chấp nhận thấy dữ liệu cũ, hoặc đợi replica xác nhận đã áp dụng.
+2. Quên rằng replica chỉ đọc: ứng dụng cố tình ghi vào replica và bị lỗi cannot execute INSERT in a read-only transaction. Sửa mọi ghi dữ liệu phải vào primary, replica chỉ dùng cho báo cáo, dashboard, đọc thống kê.
+3. Quá nhiều replica: primary gửi bản sao chép cho mười replica, quá tải mạng và CPU, chính primary cũng chậm. Sửa chỉ tạo replica đủ số lượng cần đọc, hoặc dùng cache cho đọc nhiều.
+
+### Ví dụ đời thực
+Hệ thống bán hàng có primary và hai replica đọc. Vào giờ khuyến mãi, 50.000 lượt khách mỗi phút xem sản phẩm (đọc) nhưng chỉ 2.000 đơn mỗi phút (ghi). Team hướng các truy vấn xem sản phẩm sang hai replica, giảm tải primary từ 50.000 xuống 2.000 truy vấn mỗi phút. Nhưng một khách vừa mua hàng xong, nhấn vào lịch sử đơn hàng (đọc từ replica bị lag 5 giây), không thấy đơn vừa đặt và nghĩ đơn bị mất, gọi tổng đài khiếu nại. Điều tra replication lag khoảng 5 giây do replica chưa kịp áp dụng nhiều giao dịch ghi. Sửa đơn hàng vừa đặt đọc từ primary (hoặc hiển thị thông báo đơn hàng của bạn đang được xử lý), các phần khác đọc từ replica. Kết quả không còn khiếu nại đơn mất, và primary vẫn rảnh để phục vụ ghi dữ liệu.
+
+### Trả lời mẫu khi phỏng vấn
+Replication là sao chép dữ liệu từ cơ sở dữ liệu chính (primary) sang một hoặc nhiều cơ sở dữ liệu phụ (replica). Ứng dụng ghi vào primary, và có thể đọc từ replica để giảm tải primary, phù hợp cho trường hợp đọc nhiều hơn ghi. Vấn đề lớn nhất là replication lag: dữ liệu vừa ghi vào primary chưa kịp sao chép sang replica, nên đọc từ replica có thể thấy dữ liệu cũ, ví dụ khách vừa đặt đơn nhưng vào lịch sử không thấy. Tôi xử lý bằng cách đọc dữ liệu vừa ghi từ primary, và chỉ dùng replica cho báo cáo, dashboard, xem sản phẩm, ở những nơi chấp nhận thấy dữ liệu cũ một số giây. Nếu muốn nâng cao, hãy đọc câu db-039 (mức lead) về phân trang keyset và đọc từ replica cho xuất báo cáo lớn.
+
+> Senior tip: hãy theo dõi replication lag (PostgreSQL: pg_stat_replication, MySQL: SHOW REPLICA STATUS hoặc Seconds_Behind_Master) và thiết lập cảnh báo khi lag quá ngưỡng, ví dụ 5 giây. Nếu replica dùng cho báo cáo trọng yếu, hãy cân nhắc đọc từ primary cho dữ liệu cần nhất quán tức thời. Replication không phải là phương án thay thế sao lưu dự phòng: xóa nhầm dữ liệu trên primary cũng sẽ được sao chép sang replica, nên vẫn cần bản sao lưu định kỳ.`,
+  follow: [
+    'Tại sao replica thường chỉ được dùng cho đọc, không dùng cho ghi?',
+    'Replication lag lớn thường do gì, và bạn xử lý ra sao?',
+    'Nếu muốn mở rộng khi dữ liệu lớn hơn một máy chủ, hãy đọc câu db-039 (mức lead) về phân trang keyset và đọc từ replica cho xuất báo cáo lớn.'
+  ],
+  tags: ['core', 'replication', 'primary-replica', 'read replica', 'replication lag']
+},
+{
+  id: 'db-083',
+  topic: 'db',
+  level: 'mid',
+  q: 'Chuẩn hóa cơ sở dữ liệu (1NF, 2NF, 3NF) là gì, và khi nào chấp nhận chứa trùng dữ liệu (denormalize) để đọc nhanh hơn?',
+  a: `**Tóm tắt:** Chuẩn hóa là quy trình chia bảng lớn thành các bảng nhỏ hơn, liên kết bằng khóa chính và khóa ngoại, để loại bỏ dữ liệu trùng lặp và tránh lỗi khi sửa hoặc xóa dữ liệu. 1NF (bảng không chứa danh sách), 2NF (không phụ thuộc một phần vào khóa), 3NF (không phụ thuộc bắc cầu qua cột không phải khóa). Denormalize là cố tình chứa trùng dữ liệu để đọc nhanh, chấp nhận khó bảo trì dữ liệu hơn.
+
+### Hiểu nhanh
+Tưởng tượng sổ ghi chi tiêu của gia đình. Với chuẩn hóa, mỗi thành viên ghi vào sổ riêng, chỉ ghi mã số thành viên trong sổ chi tiêu, nên đổi tên thành viên chỉ cần sửa một chỗ. Với denormalize, ghi luôn tên thành viên vào mỗi dòng chi tiêu để đọc nhanh không cần tra sổ thành viên, nhưng đổi tên thành viên thì cần sửa hàng nghìn dòng. Chỗ so sánh này không còn đúng khi nói denormalize luôn làm đọc nhanh hơn — chỉ nhanh khi đọc nhiều hơn ghi, và denormalize làm ghi chậm và dễ bị dữ liệu không nhất quán.
+
+### Thuật ngữ
+- Chuẩn hóa (Normalization): chia bảng lớn thành các bảng nhỏ liên kết bằng khóa, để mỗi thông tin chỉ xuất hiện một lần.
+- 1NF (Hình thức chuẩn thứ nhất): mỗi ô chỉ chứa một giá trị, không chứa danh sách; mỗi dòng có khóa chính phân biệt duy nhất.
+- 2NF (Hình thức chuẩn thứ hai): thỏa mãn 1NF, và mỗi cột không phải khóa phụ thuộc đầy đủ vào toàn bộ khóa chính, không phụ thuộc một phần.
+- 3NF (Hình thức chuẩn thứ ba): thỏa mãn 2NF, và không có cột không phải khóa phụ thuộc vào cột không khóa khác.
+- Denormalize (Giả chuẩn hóa): cố tình trùng dữ liệu, gộp nhiều bảng thành một, để đọc không cần join nhiều bảng.
+- Khóa chính / khóa ngoại: định nghĩa ở câu db-079 (mức mid).
+
+### Cơ chế từng bước
+~~~flow
+title: Chuan hoa bang khach hang, don hang, san pham
+dir: LR
+khach[Khach hang] -> don[Don hang]: ma khach
+don -> chi[Chi tiet don]: ma don
+san[San pham] -> chi: ma san pham
+~~~
+1. 1NF: cột sản phẩm không được chứa danh sách máy in, laptop, điện thoại trong một ô. Tách ra bảng chi tiết đơn, mỗi dòng một sản phẩm.
+2. 2NF: bảng chi tiết đơn có khóa chính ghép (ma_don, ma_san_pham), cột ten_san_pham chỉ phụ thuộc vào ma_san_pham (một phần của khóa) nên tách ten_san_pham ra bảng san_pham.
+3. 3NF: bảng khach_hang có cột ma_buu_dien và thanh_pho, thanh_pho phụ thuộc vào ma_buu_dien (không phải khóa chính) nên vi phạm 3NF, tách ra bảng buu_dien.
+
+### Ví dụ SQL
+~~~sql
+-- Vi phạm 1NF: cột san_pham chứa danh sách
+CREATE TABLE don_hang_sai (
+    ma_don BIGINT PRIMARY KEY,
+    ten_khach VARCHAR(100),
+    san_pham VARCHAR(200)
+);
+-- Chuẩn hóa: tách ra các bảng (tạo bảng cha trước bảng con dùng khóa ngoại)
+CREATE TABLE khach_hang (
+    ma_khach BIGINT PRIMARY KEY,
+    ten_khach VARCHAR(100)
+);
+CREATE TABLE san_pham (
+    ma_san_pham BIGINT PRIMARY KEY,
+    ten_san_pham VARCHAR(100),
+    gia DECIMAL(12, 2)
+);
+CREATE TABLE don_hang (
+    ma_don BIGINT PRIMARY KEY,
+    ma_khach BIGINT,
+    ngay DATE,
+    FOREIGN KEY (ma_khach) REFERENCES khach_hang(ma_khach)
+);
+CREATE TABLE chi_tiet_don (
+    ma_don BIGINT,
+    ma_san_pham BIGINT,
+    so_luong INT,
+    PRIMARY KEY (ma_don, ma_san_pham),
+    FOREIGN KEY (ma_don) REFERENCES don_hang(ma_don),
+    FOREIGN KEY (ma_san_pham) REFERENCES san_pham(ma_san_pham)
+);
+~~~
+
+### Lỗi người mới hay mắc
+1. Chuẩn hóa quá mức: đọc một đơn hàng cần JOIN 5–6 bảng, truy vấn chậm. Sửa denormalize những bảng đọc rất nhiều và ghi hiếm, ví dụ lưu luôn tên khách hàng trong bảng đơn hàng nếu tên hiếm khi đổi.
+2. Lưu trùng dữ liệu và quên cập nhật hết: đổi tên khách hàng trong bảng khach_hang nhưng bảng don_hang còn tên cũ, dữ liệu mâu thuẫn. Sửa chuẩn hóa cho dữ liệu thay đổi thường xuyên, chỉ denormalize dữ liệu ít đổi (ví dụ mã quốc gia).
+3. Quên khóa chính cho bảng nối: chi tiết đơn hàng bị trùng dòng. Sửa đặt khóa chính ghép (ma_don, ma_san_pham).
+
+### Ví dụ đời thực
+Hệ thống bán hàng có một triệu đơn hàng và trăm sản phẩm. Ban đầu team denormalize: mỗi dòng đơn hàng chứa luôn tên sản phẩm để đọc đơn hàng không cần JOIN. Đọc nhanh, nhưng khi nhà bán đổi tên trăm sản phẩm, team cần cập nhật cả triệu dòng đơn hàng, mất gần 30 phút và trong khoảng đó giao diện hiển thị tên mới và tên cũ xen kẽ (dữ liệu không nhất quán). Sau đó team chuẩn hóa: tên sản phẩm chỉ lưu một lần trong bảng san_pham, đơn hàng chỉ lưu mã sản phẩm. Đổi tên sản phẩm chỉ cần sửa một dòng, áp dụng cho tất cả đơn. Để đọc đơn hàng kèm tên sản phẩm, team thêm view hoặc JOIN hai bảng, mất thêm 15 mili giây nhưng dữ liệu luôn nhất quán. Kết quả không còn lỗi tên sản phẩm sai, và chi phí duy trì giảm rõ rệt.
+
+### Trả lời mẫu khi phỏng vấn
+Chuẩn hóa là cách chia bảng lớn thành các bảng nhỏ liên kết bằng khóa chính và khóa ngoại, để mỗi thông tin chỉ được lưu một lần, tránh trùng lặp và sai sót khi sửa hoặc xóa. 1NF yêu cầu mỗi ô chỉ chứa một giá trị, 2NF yêu cầu cột không phải khóa phụ thuộc đầy đủ vào toàn bộ khóa chính, 3NF yêu cầu không có cột không phải khóa phụ thuộc vào cột không khóa khác. Ví dụ tên khách hàng không nên nằm trong bảng đơn hàng mà chỉ lưu mã khách hàng, đổi tên chỉ cần sửa một chỗ. Denormalize là cố tình chứa trùng dữ liệu để đọc nhanh, chỉ nên dùng khi đọc nhiều hơn ghi nhiều và dữ liệu trùng ít đổi. Tôi mặc định chuẩn hóa, và chỉ denormalize khi đo thấy truy vấn đọc thực sự chậm do JOIN quá nhiều bảng.
+
+> Senior tip: denormalize giúp đọc nhanh nhưng gây nặng trong việc ghi và duy trì tính nhất quán dữ liệu. Hệ thống thường chuẩn hóa cho dữ liệu giao dịch (đơn hàng, thanh toán), denormalize cho dữ liệu báo cáo và dashboard (đọc nhiều, ghi ít). Nếu muốn nâng cao, hãy đọc câu db-006 (mức lead) về replication, partitioning và sharding để mở rộng hệ thống khi dữ liệu lớn hơn một máy chủ có thể chứa được.`,
+  follow: [
+    '1NF, 2NF, 3NF khác nhau ở đâu, và một bảng có thể thỏa mãn 2NF mà không 3NF không?',
+    'Tại sao denormalize làm ghi chậm hơn, và khi nào chấp nhận điều đó?',
+    'Nếu muốn nâng cao, hãy đọc câu db-006 (mức lead) về replication, partitioning và sharding để mở rộng hệ thống khi dữ liệu lớn hơn một máy chủ.'
+  ],
+  tags: ['core', 'normalization', '1NF', '2NF', '3NF', 'denormalize']
+},
 );
