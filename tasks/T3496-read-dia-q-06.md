@@ -1,6 +1,6 @@
 # T3496 — Thêm dấu tiếng Việt (lô dia-q-06: ai-096)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-q-06/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 1/1 mục: `ai-096__a.txt` (thêm dấu toàn bộ phần không dấu; phần đã có dấu giữ nguyên). Bỏ qua 0 mục.
+- Kiểm chứng: `node scripts/readability/check.js logs/readability/out/dia-q-06` → `OK — 1 dòng hợp lệ (dia-q-06)`, không còn file chưa đổi gì. Đã chạy `node scripts/validate.js`: báo nhiều lỗi có sẵn của worktree dùng chung (lessons-modern/path.js related id, index-light cũ…) không liên quan lô này (lô chỉ ghi `logs/readability/out/dia-q-06/`, không sửa `js/`).
+- Lưu ý cho integrator: bản gốc không dấu có một số từ viết thiếu/sai chữ cái so với ý định rõ ràng, nhưng luật chỉ-thêm-dấu + strip() phải khớp nên giữ nguyên chữ cái và chỉ thêm dấu khớp nhất: `duoc`→`được` (khoảng 20 chỗ, ý định là “dùng” trong “người dùng”), `vay`→`vày` (3 chỗ, ý định “vài”), `Tra`→`Trả` (“Trải nghiệm”), `Dung`→`Đúng` (2 ô bảng, ý định có thể là “Dễ”), `thu`→`thư` (“Thông thường”), `tinh`→`tính` (“tốn request”), `ngau chua`→`ngẫu chưa`, `cong`→`công` (“hàng chờ trống”), `Don`→`Đơn` (“Đừng”), `doi doi`→`đối đổi`, `lang lang`→`lặng lặng`, và `nghaje` giữ nguyên không thêm dấu (không có dấu nào hợp lệ). Nên sửa các chỗ này ở lượt duyệt riêng, không lẫn vào lượt thêm dấu.
+
