@@ -4583,14 +4583,19 @@ Collection giống các loại tủ đồ: kệ sách đánh số ({{List}}, l�
 - **Sorted order**: duyệt ra theo thứ tự so sánh (Comparable/Comparator).
 
 ### Cây quyết định
-~~~text
-Lấy theo key?  ── có ──> Map: cần sorted? TreeMap : cần thứ tự chèn? LinkedHashMap : HashMap
-      │ không
-Chỉ hỏi "có/không", không trùng? ── có ──> Set: TreeSet / LinkedHashSet / HashSet
-      │ không
-Lấy/xoá ở hai đầu (FIFO/LIFO)? ── có ──> ArrayDeque (ưu tiên: PriorityQueue)
-      │ không
-Danh sách theo vị trí ──> ArrayList
+~~~flow
+title: Cây quyết định chọn collection
+dir: TB
+key{Lấy theo key?} -> sorted{Map: cần sorted?}: có
+sorted -> tm[TreeMap]: có
+sorted -> ord{Cần thứ tự chèn?}: không
+ord -> lhm[LinkedHashMap]: có
+ord -> hm[HashMap]: không
+key -> uniq{Chỉ hỏi có/không và không trùng?}: không
+uniq -> set[TreeSet / HashSet / LinkedHashSet]: có, dùng Set
+uniq -> ends{Lấy/xoá ở hai đầu (FIFO/LIFO)?}: không
+ends -> dq[ArrayDeque; cần ưu tiên: PriorityQueue]: có
+ends -> list[ArrayList]: không, lấy theo vị trí
 ~~~
 
 ### Áp dụng cho 5 bài
@@ -7769,9 +7774,14 @@ Một dịch vụ tính phí giao dịch của ví điện tử (khoảng 2 tri�
 4. **17→21:** tận dụng {{record/sealed/pattern}} để giảm code lỗi; thử **virtual thread** cho workload I/O-bound (xem {{modern-039}}: giới hạn bằng semaphore, cẩn thận {{ThreadLocal}}/pinning) và **đo** trước khi bật rộng.
 5. **CI song song và rollout:** matrix JDK (17,21) trong giai đoạn chuyển tiếp; staging smoke; deploy canary/blue-green; theo dõi metric 24-48h; rollback bằng image cũ.
 
-~~~text
-8 (LTS) --nâng deps/toolchain--> 11 (LTS) --encapsulation + jakarta--> 17 (LTS) --tận dụng VT/pattern--> 21 (LTS)
-   | đo baseline tại mỗi mốc |  quét jdeps/jdeprscan  |  canary + rollback  |
+~~~flow
+title: Lộ trình nâng cấp theo từng bản LTS
+dir: TB
+j8[Java 8 (LTS)] -> j11[Java 11 (LTS)]: nâng deps/toolchain
+j11 -> j17[Java 17 (LTS)]: strong encapsulation + jakarta
+j17 -> j21[Java 21 (LTS)]: tận dụng virtual thread/pattern
+base[Đo baseline] -> scan[Quét jdeps/jdeprscan] -> canary[Canary + rollback]
+group Lặp lại tại mỗi mốc: base, scan, canary
 ~~~
 
 ### Pitfall thực tế trên production
@@ -13629,7 +13639,7 @@ Dịch vụ đặt hàng gọi 3 hệ thống đối tác: tồn kho, giá, ki�
   id: 'core-082',
   topic: 'core',
   level: 'lead',
-  q: 'Viết hàm chuyển phần tử từ danh sách nguồn sang danh sách đích trong thư viện dùng chung: tại sao chọn {{List<? extends T>}} cho nguồn và {{List<? super T>}} cho đích, và tại sao khai báo {{List<?>}} rồi gọi {{add()}} lại bị lỗi biên dịch?',
+  q: 'Hàm chép phần tử từ list nguồn sang list đích trong thư viện dùng chung: vì sao nguồn nên là {{List<? extends T>}}, đích là {{List<? super T>}}, và vì sao gọi {{add()}} trên {{List<?>}} lại lỗi biên dịch?',
   a: `**Tóm tắt:** Áp dụng PECS: Producer Extends (nguồn chỉ đọc → {{? extends T}}), Consumer Super (đích chỉ ghi → {{? super T}}). Java coi generic là invariant: {{List<Integer>}} không phải subtype của {{List<Number>}}, wild-card mở rộng an toàn theo một chiều. Biến kiểu {{List<?>}} chỉ đọc được {{Object}} và **không thêm** phần tử (trừ null) vì kiểu "capture of ?" ẩn danh không thể viết ra — nếu cần ghi, để caller truyền kiểu rõ ràng qua generic method {{<T>}}.
 
 ### Cái gì - vì sao cần - cơ chế bên trong
@@ -14281,7 +14291,7 @@ Một dịch vụ Java nhận request có header {{Authorization: Bearer ...}} v
   id: 'core-087',
   topic: 'core',
   level: 'senior',
-  q: 'Trong Spring, {{@Transactional}} mặc định chỉ rollback với unchecked exception, không rollback với checked. Vì sao, và ba lỗi production hay gặp: (1) bắt exception bên trong method {{@Transactional}} rồi không rethrow nên transaction vẫn commit; (2) method {{@Transactional}} lồng nhau ném ra làm ngoài bắt rồi commit, gây {{UnexpectedRollbackException}}; (3) checked exception không rollback. Cách dùng {{rollbackFor}}/{{noRollbackFor}}, wrap giữ cause, và chọn checked vs unchecked ở tầng service?',
+  q: 'Vì sao {{@Transactional}} mặc định chỉ rollback với unchecked exception, và bạn xử lý các bẫy hay gặp thế nào (nuốt exception, {{UnexpectedRollbackException}} khi lồng nhau, checked exception không rollback)?',
   a: `**Tóm tắt:** {{@Transactional}} mặc định coi unchecked ({{RuntimeException}}, {{Error}}) là lỗi hệ thống nên rollback, còn checked là "lỗi nghiệp vụ caller có thể xử lý" nên commit. Ba bẫy production: nuốt exception trong method transaction làm dữ liệu commit sai; transaction lồng nhau đánh dấu rollback-only rồi bị ngoài bắt sẽ ném {{UnexpectedRollbackException}} lúc commit; checked exception không rollback. Sửa bằng {{rollbackFor}}, không nuốt lỗi, và cân nhắc checked vs unchecked theo ngữ cảnh.
 
 ### Vì sao mặc định như vậy
@@ -14352,7 +14362,7 @@ Một service rút tiền dùng hai câu UPDATE (trừ tài khoản nguồn, c�
   id: 'core-088',
   topic: 'core',
   level: 'lead',
-  q: '(Lead) Thiết kế API generic cho một hệ thống thật ({{Result<T>}}, event bus, converter registry, generic repository): áp dụng PECS thế nào với {{? extends}}/{{? super}}, variance của functional interface ({{Function<? super T, ? extends R>}}, {{Consumer<? super T>}}, {{Supplier<? extends T>}}), wildcard capture helper, giới hạn do erasure (không {{new T[]}}, không {{instanceof List<String>}}), và vì sao {{List<Object>}}/{{List<?>}} làm mất type safety?',
+  q: 'Khi thiết kế API generic như {{Result<T>}} hay event bus, bạn áp dụng PECS thế nào (variance của functional interface, capture helper, giới hạn erasure) và vì sao {{List<Object>}}/{{List<?>}} làm mất type safety?',
   a: `**Tóm tắt:** Khi thiết kế API generic, PECS (Producer Extends, Consumer Super) quyết định wildcard: tham số chỉ đọc dùng {{? extends T}}, chỉ ghi dùng {{? super T}}, đọc-ghi thì dùng {{T}} cụ thể. Functional interface cũng có variance: {{Supplier<? extends T>}} (producer), {{Consumer<? super T>}} (consumer), {{Function<? super T, ? extends R>}} (vào consumer, ra producer). Erasure giới hạn: không {{new T[]}}, không {{instanceof List<String>}}. {{List<Object>}}/{{List<?>}} phá type safety vì invariant và mất kiểu phần tử.
 
 ### PECS trong API thật

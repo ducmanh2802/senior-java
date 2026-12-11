@@ -11730,7 +11730,7 @@ Team phát hiện đơn hàng bị lưu mà không commit: method {{process()}} 
     id: 'scenario-189',
     topic: 'scenario',
     level: 'senior',
-    q: 'Hệ thống dùng Redis cache cho danh mục sản phẩm. Một key hot (sản phẩm bán chạy) hết TTL đúng giờ cao điểm, hàng nghìn request cùng miss và đánh vào PostgreSQL cùng lúc (cache stampede / thundering herd). DB CPU nhảy 100%, p99 API từ 50ms lên 5s. Bạn giải thích hiện tượng, các kỹ thuật chống stampede: single-flight (request coalescing), probabilistic early expiration (jitter TTL), stale-while-revalidate, mutex distributed lock, và làm sao chọn kỹ thuật phù hợp.',
+    q: 'Key Redis hot hết TTL giữa giờ cao điểm, hàng nghìn request cùng miss đánh vào PostgreSQL, p99 từ 50ms lên 5s. Bạn chống cache stampede thế nào (single-flight, jitter TTL, stale-while-revalidate, distributed lock), và chọn kỹ thuật nào khi nào?',
     a: `**Tóm tắt:** Cache stampede xảy ra khi key hot hết TTL, hàng nghìn request cùng miss → đồng loạt truy vấn DB, làm DB quá tải. Bản chất là **thiếu cơ chế điều phối**: chỉ một request nên truy xuất dữ liệu gốc, các request khác chờ kết quả. Kỹ thuật: (1) **Single-flight / request coalescing**: trong một JVM, dùng {{ConcurrentHashMap<key, CompletableFuture>}} gom request cùng key. (2) **Jitter TTL**: thêm random ±10-20% vào TTL để key không hết hạn cùng lúc. (3) **Stale-while-revalidate**: trả dữ liệu cũ (stale) ngay, refresh ngầm. (4) **Distributed mutex lock**: Redis {{SET key:lock NX EX 10s}} chỉ cho một instance rebuild cache. (5) **Cache warming**: nạp trước key hot trước giờ cao điểm.
 
 ### Single-flight (request coalescing) — hiệu quả nhất cho single-JVM
@@ -12779,7 +12779,7 @@ WMS của doanh nghiệp bán lẻ có 5 kho, mỗi kho 100 thiết bị cầm t
   id: 'scenario-202',
   topic: 'scenario',
   level: 'lead',
-  q: 'Hệ thống bán lẻ omnichannel có POS tại cửa hàng, website và kho trung tâm. Tồn kho được hiển thị lên website, khách đặt hàng online rồi lấy tại cửa hàng (click-and-collect), và POS bán trực tiếp tại quầy. Bạn thiết kế nguồn sự thật (source of truth) cho tồn kho thế nào, sự khác biệt giữa event sourcing và snapshot, độ trễ chấp nhận giữa các kênh, safety stock để tránh bán vượt (oversell), và POS làm việc offline rồi đồng bộ lại khi có mạng?',
+  q: 'Bán lẻ omnichannel có POS cửa hàng, website, kho trung tâm và click-and-collect. Bạn thiết kế tồn kho thế nào để không bán vượt (nguồn sự thật, event sourcing hay snapshot, độ trễ giữa kênh, safety stock, POS offline)?',
   a: `**Tóm tắt:** Tồn kho omnichannel có một **nguồn sự thật duy nhất** thường là DB trung tâm (hoặc kho trung tâm làm canonical), mỗi kênh (POS, website) giữ **local view** (bản sao tạm thời) và đồng bộ qua sự kiện. Event sourcing lưu mọi thay đổi tồn kho làm sự kiện, có thể replay để tính lại tồn kho; snapshot lưu số dư hiện tại, đọc nhanh hơn nhưng không có lịch sử chi tiết. Độ trễ giữa kênh nên dưới vài giây đến vài phút, tùy trường hợp. Safety stock là lượng tồn kho giữ lại không hiển thị lên website để đỡ tình huống tồn kho hệ thống sai mà đã bán. POS offline-first ghi giao dịch cục bộ, khi có mạng thì đẩy lên trung tâm và chờ xác nhận.
 
 ### Nguồn sự thật (source of truth)
@@ -12845,7 +12845,7 @@ Hệ thống có 50 cửa hàng, mỗi cửa hàng một máy POS, website trung
   id: 'scenario-203',
   topic: 'scenario',
   level: 'lead',
-  q: 'Bạn là Tech Lead của dự án WMS cho khách hàng nước ngoài. Khách yêu cầu các tính năng wave picking (nhặt theo đợt), FIFO/FEFO (hàng cũ/hàng hết hạn trước), cycle count (đếm tồn kho định kỳ). Bạn chuyển yêu cầu nghiệp vụ thành thiết kế kỹ thuật thế nào, áp dụng coding standard và code review ra sao, và khi khách tiếng Anh đưa yêu cầu mơ hồ bạn trao đổi như thế nào — kèm một vài mẫu câu tiếng Anh ngắn dùng trong trả lời mẫu?',
+  q: 'Làm Tech Lead dự án WMS (quản lý kho) cho khách nước ngoài với wave picking, FIFO/FEFO, cycle count: bạn chuyển yêu cầu thành thiết kế và giữ chất lượng code thế nào, và làm rõ yêu cầu mơ hồ bằng tiếng Anh ra sao (kèm vài mẫu câu)?',
   a: `**Tóm tắt:** Tech Lead không chỉ viết code, mà phải **dịch yêu cầu nghiệp vụ sang thiết kế kỹ thuật**: chia nhỏ tính năng, định nghĩa đầu vào/đầu ra, giới hạn và bài kiểm tra chấp nhận (acceptance criteria). Áp dụng coding standard (đặt tên, cấu trúc, xử lý lỗi, test) và code review theo checklist. Khi khách tiếng Anh đưa yêu cầu mơ hồ, hỏi làm rõ bằng câu ngắn, ghi lại sự đồng ý, và tránh gật đầu mà không hiểu. Kèm mẫu câu tiếng Anh thực tế dùng trong cuộc họp và email.
 
 ### Từ yêu cầu nghiệp vụ sang thiết kế kỹ thuật
@@ -13124,7 +13124,7 @@ Service Java 17, 8 pod, deploy 10:00 thêm validation mã giảm giá (coupon co
   id: 'scenario-206',
   topic: 'scenario',
   level: 'lead',
-  q: 'Hệ thống nhận webhook từ đối tác qua Kafka topic {{partner-webhook}} (12 partition, 3 consumer group instance). Đối tác báo nhận webhook trùng 3 lần cho cùng một giao dịch. Điều tra: consumer dùng CooperativeStickyAssignor, xử lý batch 100 record, commit offset sau khi xử lý xong batch. Một rebalance xảy ra giữa chừng batch (instance mất mạng 5 giây), gây reprocess toàn bộ batch chưa commit. Bạn thiết kế exactly-once inbound webhook thế nào?',
+  q: 'Consumer Kafka nhận webhook đối tác, xử lý theo batch 100 record và chỉ commit offset sau cả batch; một rebalance giữa batch làm cùng một webhook bị xử lý 3 lần. Vì sao, và bạn thiết kế exactly-once cho webhook inbound thế nào?',
   a: `**Tóm tắt:** Webhook trùng do **Kafka consumer rebalance + batch processing + offset commit sau batch** — khi rebalance, partition bị revoke, consumer mới nhận partition và đọc từ offset cũ (chưa commit), reprocess record đã xử lý. Giải pháp exactly-once: **transactional outbox (inbound) + idempotent consumer + per-record offset commit (hoặc EOS exactly_once_v2)**. Kết hợp: consumer đọc record → kiểm tra dedup key trong DB (INSERT ON CONFLICT) → nếu mới thì ghi outbox + business logic trong **cùng một transaction DB** → commit offset **từng record** (hoặc dùng Kafka Transactions EOS).
 ### Vì sao rebalance + batch + commit sau batch = trùng
 - Consumer config: {{max.poll.records=100}}, {{enable.auto.commit=false}}, commit offset thủ công **sau khi xử lý xong 100 record**.
@@ -13362,7 +13362,7 @@ Webhook trùng là bình thường vì delivery là at-least-once. Tôi sẽ th�
   id: 'scenario-210',
   topic: 'scenario',
   level: 'senior',
-  q: 'Bảng orders trên PostgreSQL production bị DROP nhầm lúc 15:00. Đội trực tạo lại bảng trống lúc 15:05 để mở lại dịch vụ, và 1.847 đơn mới đã ghi vào bảng này cho tới khi dừng ghi lúc 15:24. Song song, khôi phục PITR (point-in-time recovery — khôi phục tới một mốc thời gian trong quá khứ) dựng được bảng gốc trạng thái 14:59:59 trên instance riêng. Bạn hợp nhất hai nguồn dữ liệu này thế nào mà không mất đơn mới, không trùng khóa chính và không vỡ quan hệ với bảng thanh toán, đồng thời giao tiếp ra sao?',
+  q: 'Bảng orders bị DROP nhầm rồi được tạo lại trống, đã có 1.847 đơn mới ghi vào; bản khôi phục point-in-time nằm trên instance riêng. Bạn hợp nhất thế nào để không mất đơn, không trùng khóa chính, không vỡ liên kết thanh toán, và giao tiếp ra sao?',
   a: `**Tóm tắt:** Không restore đè lên production (sẽ mất 1.847 đơn mới) và không chèn thẳng bản dump vào (sẽ trùng khóa chính và gắn sai tiền). Hãy đóng băng ghi một lần nữa, giữ nguyên hai bản dữ liệu, nạp bản gốc khôi phục vào một schema tạm (staging) trên production, hợp nhất vào bảng đang sống bằng khóa nghiệp vụ ổn định thay vì id tự tăng, dựng lại quan hệ với bảng thanh toán bằng bảng ánh xạ id, rồi mới mở ghi sau khi đối chiếu số dòng và tổng tiền.
 
 ### Thuật ngữ cần nắm trước khi hợp nhất

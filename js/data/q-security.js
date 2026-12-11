@@ -2689,7 +2689,7 @@ API {{GET /api/statements/:statementId}} của một ví chỉ kiểm tra "đã 
   id: 'security-033',
   topic: 'security',
   level: 'senior',
-  q: 'Giải thích cơ chế bên trong Spring Security: request đi qua những thành phần nào từ khi vào Servlet container đến khi tới controller? DelegatingFilterProxy, FilterChainProxy, SecurityFilterChain và thứ tự filter hoạt động thế nào? Làm sao cấu hình nhiều SecurityFilterChain theo path?',
+  q: 'Một request đi qua Spring Security thế nào từ Servlet container tới controller (DelegatingFilterProxy, FilterChainProxy, SecurityFilterChain, thứ tự filter), và bạn cấu hình nhiều SecurityFilterChain theo path ra sao?',
   a: `**Tóm tắt:** Spring Security hoạt động như một chuỗi **Servlet Filter** (bộ lọc chạy trước controller). Luồng chính: Servlet container gọi {{DelegatingFilterProxy}} (đăng ký với container) → nó tìm bean {{FilterChainProxy}} trong Spring context → {{FilterChainProxy}} chọn đúng {{SecurityFilterChain}} theo path → chạy lần lượt các security filter (xác thực, phân quyền, CSRF...). Nhiều chain cho phép áp dụng rule khác nhau cho {{/api/**}} (stateless JWT) và {{/admin/**}} (form login + session).
 
 ### 1. Thuật ngữ nền (giải thích từ đầu)

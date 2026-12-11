@@ -11692,7 +11692,7 @@ Triệu chứng: Sau chiến dịch nhắc nạp tiền, tỷ lệ SMS delivered
   id: 'design-068',
   topic: 'design',
   level: 'lead',
-  q: 'Thiết kế hệ thống nhận và xử lý lệnh đặt chứng khoán chịu tải giờ mở cửa (ATO): trong 5 giây đầu phiên có 5.000 lệnh/giây từ 20.000 thiết bị, mỗi lệnh phải được xác thực, kiểm tra sức mua, đánh số thứ tự và khớp lệnh. Bạn thiết kế pipeline chịu tải đỉnh này, đảm bảo không mất lệnh, thứ tự đúng, và báo trạng thái về cho từng client. Giải thích vì sao không dùng cơ chế chống trùng kiểu "gửi lại cùng một lệnh" một cách ngây thơ.',
+  q: 'Phiên mở cửa (ATO): 5 giây đầu có 5.000 lệnh chứng khoán/giây. Bạn thiết kế pipeline nhận và khớp lệnh thế nào để không mất lệnh, đúng thứ tự, báo trạng thái cho client, và vì sao client tự gửi lại lệnh khi mất mạng dễ sinh lệnh trùng?',
   a: `**Tóm tắt:** Gateway tiếp nhận lệnh và **gán idempotency key + số thứ tự (sequence) ngay tại biên**, ghi vào một **log ghi-trước (write-ahead log, WAL)** bền vững theo lô (group commit) rồi mới xử lý. Xử lý gồm ba chặng tách rời: **pre-trade risk** (kiểm sức mua, hạn mức), **sequencer** (đánh số toàn cục theo mã), và **matching** (khớp trên order book RAM). Vì mỗi chặng đọc từ log tuần tự và ghi kết quả ra output, hệ thống **deterministic**: replay log là tái tạo được toàn bộ trạng thái. Không mất lệnh nhờ WAL + replication; thứ tự đúng nhờ một sequencer cho mỗi mã; báo trạng thái nhờ client lưu {{client_order_id}} và đối chiếu qua API/stream.
 
 ### 1. Vì sao 5.000 lệnh/giây ở ATO là bài toán khác thường

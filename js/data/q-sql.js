@@ -5855,7 +5855,7 @@ Một hệ thống chuyển tiền giữa hai tài khoản. Transaction A chuy�
   id: 'sql-064',
   topic: 'sql',
   level: 'senior',
-  q: 'Thiết kế soft delete cho bảng orders(id, user_id, status, deleted_at): unique constraint trên (user_id, order_code) chỉ áp dụng cho bản ghi **chưa xoá** (deleted_at IS NULL). PostgreSQL dùng partial unique index. MySQL không có partial index → cách thay thế. Query performance: index partial giúp SELECT WHERE deleted_at IS NULL nhanh hơn, nhưng JOIN cần chú ý. Migration từ hard delete sang soft delete an toàn như thế nào?',
+  q: 'Soft delete bằng {{deleted_at}} nhưng unique (user_id, order_code) chỉ áp cho bản ghi chưa xoá: bạn làm thế nào trên PostgreSQL và MySQL (không có partial index), và chuyển từ hard delete sang soft delete an toàn ra sao?',
   a: `**Tóm tắt:** Soft delete là "đánh dấu đã xoá" thay vì xoá thật: thêm cột {{deleted_at}}, khi xoá chỉ {{UPDATE ... SET deleted_at = now()}}. Vấn đề khó nhất là unique constraint: {{UNIQUE (user_id, order_code)}} sẽ không cho tạo lại mã đã xoá. PostgreSQL giải quyết bằng **partial unique index** với {{WHERE deleted_at IS NULL}}. MySQL không có partial index nên dùng **generated column** trả về NULL khi đã xoá, kết hợp unique index (MySQL cho phép nhiều NULL). Khi JOIN phải nhớ predicate {{deleted_at IS NULL}} để planner dùng được index.
 
 ### Vì sao cần soft delete
@@ -5918,7 +5918,7 @@ Một hệ thống bán hàng có bảng {{orders}} 80 triệu dòng. Trước �
   id: 'sql-065',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng events 500 triệu dòng: cần COUNT(*) real-time cho dashboard. Giải thích vì sao COUNT(*) chậm (MVCC, visibility check), và triển khai 3 giải pháp: (1) {{pg_class.reltuples}} ước lượng nhanh (không chính xác), (2) trigger duy trì counter chính xác trong bảng stats (write amplification), (3) HyperLogLog (extension {{hll}}) cho distinct count xấp xỉ. So sánh trade-off: độ chính xác, latency ghi/đọc, dung lượng, phức tạp vận hành.',
+  q: 'Bảng events 500 triệu dòng cần {{COUNT(*)}} real-time cho dashboard. Vì sao {{COUNT(*)}} chậm trên PostgreSQL, và bạn chọn giữa {{pg_class.reltuples}}, trigger đếm và HyperLogLog thế nào (độ chính xác, chi phí ghi/đọc, vận hành)?',
   a: `**Tóm tắt:** {{COUNT(*)}} trên bảng 500 triệu dòng chậm vì PostgreSQL không lưu sẵn "số dòng hiện tại": nó phải quét và kiểm tra visibility của từng dòng theo MVCC. Ba cách: (1) {{pg_class.reltuples}} — ước lượng cực nhanh nhưng không chính xác; (2) trigger duy trì bảng đếm — chính xác nhưng mỗi lần ghi phải cập nhật cùng một hàng, gây tranh chấp; (3) HyperLogLog — đếm distinct xấp xỉ với sai số nhỏ và bộ nhớ cố định, nhưng không thay thế được COUNT(*). Trên production thường kết hợp: số tổng dùng ước lượng, số unique dùng HLL, số chính xác chỉ chạy khi đối soát.
 
 ### Vì sao COUNT(*) chậm
@@ -6074,7 +6074,7 @@ API danh sách đơn hàng dùng {{OFFSET}} với pageSize 20. Khi người dùn
   id: 'sql-067',
   topic: 'sql',
   level: 'senior',
-  q: 'So sánh ba loại timeout trong PostgreSQL/Java: {{statement_timeout}} (hủy câu lệnh chạy quá lâu), {{lock_timeout}} (hủy khi chờ khóa quá lâu), {{idle_in_transaction_session_timeout}} (hủy session nhàn rỗi trong transaction). Cấu hình ở đâu (postgresql.conf, ALTER ROLE, SET LOCAL, HikariCP)? Khi nào dùng cái nào? Ví dụ: API đọc báo cáo đặt statement_timeout 30s, job ghi đặt lock_timeout 5s, connection pool đặt idle_in_transaction 60s. Java code set timeout per-request.',
+  q: 'So sánh {{statement_timeout}}, {{lock_timeout}} và {{idle_in_transaction_session_timeout}} trong PostgreSQL: khi nào dùng cái nào, và bạn cấu hình chúng ở đâu (role, {{SET LOCAL}}, HikariCP, theo từng request)?',
   a: `**Tóm tắt:** Ba timeout giải quyết ba vấn đề khác nhau. {{statement_timeout}} giới hạn thời gian **một câu lệnh** chạy, vượt quá thì PostgreSQL hủy câu đó ({{57014}}). {{lock_timeout}} giới hạn thời gian **chờ khóa**, vượt quá thì hủy câu lệnh ({{55P03}}). {{idle_in_transaction_session_timeout}} giới hạn thời gian session **nhàn rỗi trong transaction** (đã BEGIN nhưng chưa COMMIT), vượt quá thì đóng session. Chúng đặt ở postgresql.conf, {{ALTER ROLE/DATABASE}}, hoặc {{SET LOCAL}} cho từng request. Không có cái nào thay được cái nào.
 
 ### Ba timeout khác nhau ở đâu
@@ -6152,7 +6152,7 @@ Một API báo cáo chạy trên primary. Một ngày, một query join thiếu 
   id: 'sql-068',
   topic: 'sql',
   level: 'senior',
-  q: 'Chọn kiểu dữ liệu cho tiền tệ và thời gian: tiền dùng DECIMAL/NUMERIC(precision, scale) – precision bao nhiêu, scale bao nhiêu cho VND/USD/crypto? Thời gian dùng TIMESTAMPTZ (timestamp with time zone) – tại sao KHÔNG dùng TIMESTAMP (without time zone) và KHÔNG lưu epoch long trong BIGINT? Java: BigDecimal cho tiền, OffsetDateTime/Instant cho thời điểm, ZoneId cho múi giờ. Pitfall: {{NUMERIC(19,4)}} vs {{NUMERIC(38,18)}} cho crypto, rounding mode HALF_EVEN vs HALF_UP, timezone conversion ở DB vs Java.',
+  q: 'Bạn chọn kiểu dữ liệu nào cho tiền ở DB và Java (precision, scale cho VND, USD, crypto; rounding mode), và vì sao thời điểm nên lưu {{TIMESTAMPTZ}} thay vì {{TIMESTAMP}} hay epoch trong {{BIGINT}}?',
   a: `**Tóm tắt:** Tiền dùng {{NUMERIC}}/{{DECIMAL}} (số thập phân chính xác), không bao giờ {{FLOAT}}/{{DOUBLE}} vì float nhị phân không biểu diễn chính xác 0.1. Precision/scale chọn theo đơn vị: VND không lẻ dùng {{NUMERIC(19,0)}}, USD dùng {{NUMERIC(19,4)}}, crypto dùng {{NUMERIC(38,18)}} nếu lưu số token (nếu lưu đơn vị nhỏ nhất như wei thì cần precision lớn hơn nhiều). Làm tròn: tài chính thường {{HALF_UP}}, thống kê dùng {{HALF_EVEN}}. Thời gian dùng {{TIMESTAMPTZ}} (lưu UTC, hiển thị theo timezone), không dùng {{TIMESTAMP}} hay epoch BIGINT. Java: {{BigDecimal}} cho tiền, {{Instant}}/{{OffsetDateTime}} cho thời điểm.
 
 ### Tiền tệ: vì sao không dùng float
@@ -6196,7 +6196,7 @@ Một hệ thống ví lưu số dư bằng {{DOUBLE}}: sau 3 tháng, đối so�
   id: 'sql-069',
   topic: 'sql',
   level: 'senior',
-  q: 'Hai request cùng trừ 600 trên kho còn 1.000. Vì sao câu {{UPDATE stock SET qty = qty - 600 WHERE sku = ?}} không bị mất cập nhật, còn đoạn code đọc số dư về Java rồi {{UPDATE stock SET qty = ?}} lại mất 600? Giải thích cơ chế EvalPlanQual của PostgreSQL, và vì sao ở REPEATABLE READ câu UPDATE nhận lỗi 40001 thay vì ghi đè âm thầm.',
+  q: 'Hai request cùng trừ 600 trên kho còn 1.000: vì sao {{qty = qty - 600}} không mất cập nhật còn đọc về Java rồi {{SET qty = ?}} lại mất (cơ chế EvalPlanQual), và vì sao ở REPEATABLE READ câu UPDATE báo lỗi 40001 thay vì ghi đè?',
   a: `**Tóm tắt:** Ở READ COMMITTED, khi câu UPDATE gặp một dòng vừa bị transaction khác sửa, PostgreSQL chờ rồi **đọc lại phiên bản mới nhất của dòng và kiểm tra lại điều kiện WHERE** — đó là cơ chế EvalPlanQual (EPQ). Vì phép trừ nằm ngay trong câu UPDATE, nó luôn trừ trên số hiện tại nên không mất cập nhật. Nếu ứng dụng đọc số dư về Java, tính rồi ghi đè bằng giá trị tuyệt đối, database không biết con số đó tính từ bản cũ nên vẫn ghi đè: đó là lost update, xảy ra ở mọi isolation level. Ở REPEATABLE READ, nếu dòng đã bị sửa sau snapshot, câu UPDATE bị hủy với {{could not serialize access due to concurrent update}} ({{40001}}), tức PostgreSQL thà báo lỗi còn hơn âm thầm ghi đè.
 
 ### Hiểu đúng mô hình MVCC trước
@@ -6296,7 +6296,7 @@ Một sàn thương mại điện tử chạy flash sale: SKU hot còn 5.000 s�
   id: 'sql-070',
   topic: 'sql',
   level: 'senior',
-  q: 'Kiểm tra hiểu biết row lock của PostgreSQL: {{FOR UPDATE}}, {{FOR NO KEY UPDATE}}, {{FOR SHARE}}, {{FOR KEY SHARE}} khác nhau ở đâu (cho bảng xung đột)? Vì sao INSERT vào bảng con lấy KEY SHARE trên dòng cha, và thiếu index trên cột khóa ngoại thì DELETE cha bị chậm? {{FOR UPDATE}} dùng được với {{GROUP BY}}/{{DISTINCT}} không? Vì sao worker dùng {{SKIP LOCKED}} + {{LIMIT}} có thể nhận ít hơn N job?',
+  q: 'Bốn mức row lock của PostgreSQL (từ {{FOR UPDATE}} đến {{FOR KEY SHARE}}) khác nhau ở đâu, và gây bẫy gì khi dùng thật (INSERT bảng con khóa dòng cha, FK thiếu index, {{FOR UPDATE}} với {{GROUP BY}}, {{SKIP LOCKED}} nhận thiếu job)?',
   a: `**Tóm tắt:** PostgreSQL có bốn mức row lock: {{FOR UPDATE}} mạnh nhất (chặn mọi lock khác), {{FOR NO KEY UPDATE}} (mặc định của câu UPDATE thường), {{FOR SHARE}} (khóa chia sẻ, chặn ghi), {{FOR KEY SHARE}} (yếu nhất, chỉ chặn đổi/xóa khóa). Câu {{INSERT}} vào bảng con phải lấy {{FOR KEY SHARE}} trên dòng cha để khóa cha không bị xóa trong lúc kiểm tra. {{FOR UPDATE}} không dùng được với {{GROUP BY}}, {{DISTINCT}}, aggregate, {{UNION}} hay window function vì kết quả không còn ánh xạ 1-1 với dòng bảng. {{SKIP LOCKED}} bỏ qua dòng đang bị khóa, và vì PostgreSQL chỉ khóa đủ số dòng cần trả về, worker có thể nhận ít hơn {{LIMIT}} nếu row bị sửa/ xóa trong lúc chờ — nên phải lặp cho tới khi hết job.
 
 ### Row lock là gì
@@ -6398,7 +6398,7 @@ Một hệ thống gửi thông báo có 5 worker, mỗi vòng claim 10 job. B�
   id: 'sql-071',
   topic: 'sql',
   level: 'senior',
-  q: 'Sáu instance cùng chạy cron đối soát ví mỗi phút. Dùng advisory lock của PostgreSQL để chỉ một instance chạy (không thêm Redis hay ZooKeeper) như thế nào cho đúng? So sánh {{pg_try_advisory_lock}} (session) với {{pg_advisory_xact_lock}} (transaction): vì sao lock session trên HikariCP dễ rò rỉ, vì sao rollback không nhả, key bigint và hai int khác nhau ra sao, lock có phạm vi nào, có bị deadlock detection không, và khi nào KHÔNG nên dùng.',
+  q: 'Sáu instance cùng chạy cron đối soát ví mỗi phút: bạn dùng advisory lock PostgreSQL thế nào để chỉ một instance chạy, và cần lưu ý gì (lock session hay transaction, rò rỉ trên HikariCP, key, deadlock, khi nào không dùng)?',
   a: `**Tóm tắt:** Advisory lock là "ổ khóa do ứng dụng tự đặt tên": database không biết nó bảo vệ dữ liệu nào, chỉ giữ và nhả theo yêu cầu. Có hai mức: **session** (giữ tới khi unlock hoặc hết kết nối) và **transaction** (tự nhả khi COMMIT/ROLLBACK). Cho cron nhiều instance, cách an toàn nhất là {{pg_try_advisory_xact_lock}} trong đúng transaction làm việc, hoặc {{pg_try_advisory_lock}} + {{finally unlock}} trên một connection cố định. Lock có phạm vi **theo database** (không theo schema), nằm trong shared memory nên có giới hạn số lượng, và **có** tham gia deadlock detection như lock thường. Không dùng advisory lock cho bất biến ở mức dòng — hãy dùng unique constraint hoặc row lock.
 
 ### Advisory lock là gì
@@ -6493,7 +6493,7 @@ Một hệ thống ví điện tử có 6 instance chạy cron đối soát lúc
   id: 'sql-072',
   topic: 'sql',
   level: 'lead',
-  q: 'Một transaction REPEATABLE READ mở lúc 9:00 để chạy báo cáo, đến 17:00 vẫn chưa commit vì bug giữ connection; 18:00 bảng 2 tỷ dòng bloat 40 GB và autovacuum không dọn được. Vì sao một transaction CHỈ ĐỌC lại chặn VACUUM (snapshot horizon, {{backend_xmin}}, {{OldestXmin}})? Viết câu SQL phát hiện, và liệt kê các lớp phòng thủ: {{statement_timeout}}, {{idle_in_transaction_session_timeout}}, {{transaction_timeout}} (PostgreSQL 17), isolation cho báo cáo, {{SERIALIZABLE READ ONLY DEFERRABLE}}.',
+  q: 'Transaction REPEATABLE READ chạy báo cáo mở từ 9:00 đến 17:00 chưa commit, bảng 2 tỷ dòng bloat 40 GB. Vì sao transaction chỉ đọc lại chặn VACUUM, và bạn phát hiện, phòng thủ thế nào (timeout, isolation cho báo cáo)?',
   a: `**Tóm tắt:** VACUUM chỉ được xóa một bản (tuple) khi **không còn snapshot nào có thể nhìn thấy nó**. Một transaction REPEATABLE READ giữ snapshot từ câu lệnh đầu tiên tới lúc COMMIT/ROLLBACK; dù nó chỉ đọc và sau đó nằm im, snapshot vẫn còn, nên mọi bản mới hơn đều "có thể còn cần" và VACUUM phải để lại. Đó là **snapshot horizon**, theo dõi qua {{backend_xmin}} trong {{pg_stat_activity}}. Phòng thủ gồm: đặt timeout cho câu lệnh, cho trạng thái idle in transaction, cho cả transaction (PostgreSQL 17), chuyển báo cáo sang read replica, và theo dõi cảnh báo theo tuổi transaction.
 
 ### Vì sao VACUUM không xóa được bản cũ
@@ -6582,7 +6582,7 @@ Một hệ thống phân phối có bảng {{events}} 2 tỷ dòng, 1,2 TB. Báo
   id: 'sql-073',
   topic: 'sql',
   level: 'senior',
-  q: 'Hệ thống 8 service gọi nhau, lỗi 40001 xảy ra ở service giữ transaction. Đặt retry ở tầng nào để không bị "nhân đôi" retry (retry amplification)? Spring dịch {{40001}}, {{40P01}}, {{55P03}} thành exception nào? Vì sao retry bên trong {{@Transactional}} là vô ích? Viết code retry có ngân sách, deadline, jitter và idempotency key, và nêu bốn metric cần theo dõi.',
+  q: '8 service gọi nhau, lỗi serialization 40001 xảy ra ở service giữ transaction. Bạn đặt retry ở tầng nào để tránh retry chồng retry, và viết retry thế nào (exception Spring nào, vì sao ngoài {{@Transactional}}, ngân sách, jitter, idempotency key)?',
   a: `**Tóm tắt:** Chỉ nên retry ở **đúng một tầng** — tầng mở transaction. Nếu mỗi service đều retry, một request của khách có thể biến thành hàng chục lần gọi database (retry amplification) và làm sự cố nặng hơn. Spring dịch {{40001}} thành {{CannotSerializeTransactionException}}, {{40P01}} thành {{CannotAcquireLockException}}, {{55P03}} cũng thành {{CannotAcquireLockException}} (đều thuộc nhóm lỗi tạm thời). Retry phải nằm **ngoài** transaction: khi 40001 xảy ra, transaction đã bị đánh dấu lỗi, mọi câu sau sẽ nhận {{25P02}} (current transaction is aborted). Ngoài retry cần ngân sách, deadline, jitter, idempotency key và bốn metric để biết hệ thống đang retry mù hay retry có kiểm soát.
 
 ### Ba mã lỗi và exception Spring
@@ -6686,7 +6686,7 @@ Một hệ thống bán vé có 8 service. Khi một cụm database gặp xung �
   id: 'sql-074',
   topic: 'sql',
   level: 'lead',
-  q: 'Thiết kế API đặt phòng khách sạn và trừ kho flash sale. Vì sao "SELECT kiểm tra rồi INSERT" cho phép double-booking? Vì sao {{SELECT ... FOR UPDATE}} trên phòng không chặn được khi phòng chưa tồn tại? Ba lớp phòng thủ (unique/exclusion constraint, transaction + row lock, {{SERIALIZABLE}} + retry) hoạt động ra sao? Với SKU hot 100.000 request/phút, xử lý hàng nóng thế nào: chia bucket, reservation TTL, oversell buffer?',
+  q: 'Đặt phòng khách sạn và flash sale: vì sao SELECT kiểm tra rồi INSERT vẫn để lọt double-booking, kể cả có {{FOR UPDATE}} khi bản ghi chưa tồn tại, và bạn phòng thủ nhiều lớp thế nào, cả với SKU hot 100.000 request/phút?',
   a: `**Tóm tắt:** Double-booking xảy ra vì hai request cùng đọc "phòng còn trống" rồi cùng INSERT; không có gì ở database chặn. {{SELECT ... FOR UPDATE}} chỉ khóa **dòng đang tồn tại**, nên khi phòng chưa có bản ghi, nó không khóa gì. Lớp phòng thủ mạnh nhất là **ràng buộc ở database**: unique trên {{ (room_id, stay_date) }} cho từng đêm, hoặc exclusion constraint với {{tstzrange}} cho khoảng ngày; lớp hai là row lock trên phòng khi cần kiểm tra nhiều điều kiện; lớp ba là {{SERIALIZABLE}} + retry cho bất biến liên nhiều dòng. Với SKU nóng, một hàng bị khóa chỉ đạt vài trăm transaction/giây, nên phải chia bucket, dùng reservation có TTL và một buffer oversell nhỏ.
 
 ### Double-booking từng bước
@@ -8178,7 +8178,7 @@ Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_
   id: 'sql-090',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng orders (id, merchant_id, created_at, total_amount, status) có 500 triệu dòng. Lấy 20 đơn lớn nhất của một merchant trong tháng này: WHERE merchant_id = ? AND created_at >= ? AND created_at < ? ORDER BY total_amount DESC LIMIT 20. Chọn index (merchant_id, created_at DESC) hay (merchant_id, total_amount DESC), và tại sao?',
+  q: 'Bảng orders 500 triệu dòng, cần 20 đơn có total_amount lớn nhất của một merchant trong tháng này. Bạn chọn index (merchant_id, created_at DESC) hay (merchant_id, total_amount DESC), và vì sao?',
   a: `**Tóm tắt:** Dùng index (merchant_id, created_at DESC) khi khoảng tháng còn ít đơn: DB seek đúng merchant và tháng, sau đó Sort theo total_amount để lấy 20 lớn nhất. Dùng index (merchant_id, total_amount DESC) khi merchant có hàng trăm nghìn đơn/tháng và cần dừng sớm sau LIMIT 20: DB quét theo thứ tự tiền giảm dần, lọc ngày từng dòng, dừng khi đủ 20 đơn trong tháng. Không có cách nào luôn đúng — phụ thuộc tỷ lệ đơn tháng này so với lịch sử và mức độ tương quan giữa số tiền và thời gian; nếu vẫn chậm, tạo cả hai hoặc partial index cho merchant lớn, và luôn kiểm tra bằng EXPLAIN (ANALYZE, BUFFERS).
 
 ### Ba cách lập index
@@ -8231,7 +8231,7 @@ Hệ thống đơn hàng 500 triệu dòng, merchant lớn 500.000 đơn/tháng.
   id: 'sql-091',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng orders 500 triệu dòng, báo cáo cần id và total_amount của 50 đơn OPEN mới nhất của một merchant: SELECT id, total_amount FROM orders WHERE merchant_id = ? AND status = ? ORDER BY created_at DESC LIMIT 50. Index (merchant_id, status, created_at DESC) đã có, nhưng vẫn phải đọc heap lấy id và total_amount. Bạn thêm INCLUDE (id, total_amount) vào index được không, và khi index-only scan vẫn chậm?',
+  q: 'Bảng orders 500 triệu dòng có index (merchant_id, status, created_at DESC), nhưng query lấy id, total_amount của 50 đơn mới nhất vẫn phải đọc heap. Thêm INCLUDE (id, total_amount) có giúp không, và khi nào index-only scan vẫn chậm?',
   a: `**Tóm tắt:** Thêm INCLUDE (id, total_amount) vào index (merchant_id, status, created_at DESC) cho phép Index Only Scan: DB lấy id và total_amount từ lá index, không đọc bảng heap. Lưu ý index B-tree phụ KHÔNG chứa khóa chính id (nó chỉ lưu cột khóa + cột INCLUDE + ctid trỏ heap), nên phải INCLUDE cả id thì SELECT id mới không phải chạm heap. Nhưng index-only scan chỉ thực sự tránh heap khi visibility map đánh dấu trang all-visible (sau VACUUM); bảng orders ghi nhiều (UPDATE status PENDING sang DONE) làm visibility map cũ, Heap Fetches lớn, index-only scan vẫn chậm. INCLUDE chỉ dành cho cột nhỏ, query nóng; không INCLUDE cột lớn (payload JSONB, note TEXT) và không dùng cho SELECT *.
 
 ### Cơ chế từng bước và VÌ SAO
@@ -8287,7 +8287,7 @@ Bảng orders 500 triệu dòng, report top 50 đơn OPEN mỗi merchant. Index 
   id: 'sql-092',
   topic: 'sql',
   level: 'senior',
-  q: 'API merchant xem đơn hàng kiểu "tải thêm": WHERE merchant_id = ? AND status = ? ORDER BY created_at DESC, id DESC LIMIT 50, cursor là base64 của merchant_id, status, created_at, id của đơn cuối. Viết query trang tiếp theo, giải thích tại sao cursor phải đủ mọi cột ORDER BY plus khóa chính, và tại sao OFFSET chậm trên bảng 500 triệu dòng?',
+  q: 'API tải thêm đơn hàng của merchant sắp theo created_at DESC, id DESC, LIMIT 50 trên bảng 500 triệu dòng. Vì sao OFFSET chậm, và bạn viết query keyset cho trang tiếp thế nào (vì sao cursor phải có đủ cột ORDER BY cộng id)?',
   a: `**Tóm tắt:** OFFSET 200.000 buộc DB duyệt và bỏ qua 200.000 dòng trước khi trả 50 → chi phí tăng theo độ sâu, trang 10.000 mất hàng giây, và kém ổn định khi có đơn mới chèn. Keyset dùng điều kiện row constructor WHERE (merchant_id, status, created_at, id) < (:m, :s, :ts, :id) với index (merchant_id, status, created_at DESC, id DESC) → Index Scan định vị thẳng vị trí bắt đầu, chi phí gần như không đổi theo độ sâu. Cursor phải mã hóa đủ cột ORDER BY (merchant_id, status, created_at) cộng id làm tie-break; thiếu cột nào sẽ bỏ sót hoặc lặp đơn khi created_at trùng (nhiều đơn cùng mili-giây). Keyset chỉ hỗ trợ "tải thêm/trang sau", không nhảy trang ngẫu nhiên; UI cần số trang thì cache tổng số hoặc dùng OFFSET chỉ trên bảng nhỏ.
 
 ### Cơ chế từng bước
@@ -9124,7 +9124,7 @@ Bảng customer 500.000 dòng (id bigint), order_item 20 triệu dòng (customer
   id: 'sql-106',
   topic: 'sql',
   level: 'lead',
-  q: 'Bảng order 500 triệu dòng, index (status, merchant_id, created_at). Câu WHERE status = ? AND merchant_id = ? ORDER BY created_at DESC LIMIT 50 chạy 1,2 giây vì examine 180.000 dòng. Bạn đổi thứ tự cột và điều chỉnh query thế nào để rows examined giảm còn 24, Buffers từ 6.400 xuống 48? Khi nào PostgreSQL dùng BitmapAnd với 2 index rời?',
+  q: 'Bảng order 500 triệu dòng, index (status, merchant_id, created_at): query lọc status, merchant_id, ORDER BY created_at DESC LIMIT 50 quét 180.000 dòng, mất 1,2 giây. Bạn sửa index thế nào, và khi nào PostgreSQL dùng BitmapAnd với 2 index rời?',
   a: `**Tóm tắt:** Với index {{status, merchant_id, created_at}}, cột {{status}} ít chọn lọc (chỉ vài giá trị) đứng trước khiến quét nhiều entry không liên quan; đồng thời {{merchant_id}} đứng trước {{created_at}} nên không sắp xếp sẵn cho ORDER BY. Đổi thứ tự thành {{merchant_id, status, created_at}} để cột chọn lọc cao đứng trước (giảm entry), đồng thời vừa lọc theo {{merchant_id}} vừa sắp xếp {{created_at}} theo index. Hoặc tạo 2 index rời {{merchant_id}} và {{status, created_at}} rồi để PostgreSQL dùng {{BitmapAnd}}. Kết quả: examine giảm từ 180.000 xuống 24, Buffers từ 6.400 xuống 48, p95 từ 1,2 giây về 18 ms.
 
 ### Hiểu nhanh
@@ -9416,7 +9416,7 @@ Nhà máy 10 dây chuyền, 3 ca/ngày, 6 tháng dữ liệu (~54.000 bản ghi)
   id: 'sql-109',
   topic: 'sql',
   level: 'lead',
-  q: 'Hệ thống truy xuất nguồn gốc (traceability) lot sản phẩm: bảng lot(id, parent_lot_id, qty, created_at). Một lot con có thể phân tách từ nhiều lot cha (nhập nguyên liệu), và một lot cha có thể chia thành nhiều lot con (đóng gói). Viết recursive CTE tìm tất cả tổ tiên (cha, ông, cụ...) của một lot cho đến gốc, và tất cả hậu duệ (con, cháu...) từ một lot gốc. So sánh PostgreSQL recursive CTE vs Oracle CONNECT BY, và giải thích cycle detection.',
+  q: 'Truy xuất nguồn gốc lot sản phẩm, một lot có thể có nhiều lot cha và nhiều lot con: bạn viết recursive CTE tìm mọi tổ tiên và hậu duệ của một lot (kể cả phát hiện cycle) thế nào, và so với Oracle CONNECT BY thì khác gì?',
 a: `**Tóm tắt:** Recursive CTE (PostgreSQL/SQL Server) dùng {{WITH RECURSIVE}}: anchor (gốc) -> recursive term (lặp) -> UNION. Oracle {{CONNECT BY PRIOR}} ngắn gọn hơn nhưng ít portable. Cycle detection: PG14+ dùng mệnh đề {{CYCLE}} hoặc tự kiểm tra bằng {{ARRAY}} lưu đường đi; Oracle dùng {{NOCYCLE}} và {{CONNECT_BY_ISCYCLE}}. Đồ thị lot là DAG (có thể nhiều cha, nhiều con) -> cần CTE hai chiều (theo parent_lot_id và theo id).
 
 ### Schema lot traceability
@@ -10586,7 +10586,7 @@ Triệu chứng: admin dashboard ví điện tử (PostgreSQL 15, transaction 52
   id: 'sql-127',
   topic: 'sql',
   level: 'lead',
-  q: 'Hệ thống fintech 2 tỷ dòng giao dịch partition theo tháng (RANGE trên created_at). Cần: (1) tự động tạo partition mới hàng tháng, detach/archive partition cũ, (2) foreign key từ bảng order_items(transaction_id) tham chiếu bảng transaction (partitioned) – PostgreSQL không hỗ trợ FK TO partitioned table, thiết kế giải pháp, (3) query joining transaction (partitioned) với users (non-partitioned) – partition-wise join có hoạt động không? Thiết kế schema, migration, pg_partman config, và monitoring.',
+  q: 'Bảng giao dịch 2 tỷ dòng partition RANGE theo tháng trên created_at. Bạn thiết kế schema, migration, pg_partman và monitoring thế nào (tạo/archive partition tự động, FK từ order_items tới bảng partitioned, partition-wise join với users)?',
   a: `**Tóm tắt:** (1) Dùng **pg_partman** quản lý partition: {{CREATE EXTENSION pg_partman;}} cấu hình {{partman.create_parent}} RANGE tháng, {{retention}} 36 tháng, {{premake}} 3 partition tương lai. (2) FK TO partitioned table **không được hỗ trợ** – dùng **trigger BEFORE INSERT** trên order_items kiểm tra EXISTS trên transaction, hoặc **application-level check** (SELECT 1 FROM transaction WHERE id = $1 FOR SHARE). (3) Partition-wise join chỉ hoạt động khi **hai bảng cùng partition key, cùng partition method, cùng số partition**. users không partition → không partition-wise join; giải pháp: partition users theo hash(user_id) cùng bucket count, hoặc dùng **local join** trên từng partition transaction.
 
 ### Hiểu nhanh
@@ -10789,7 +10789,7 @@ Kết quả: Join partition-wise 16 cặp, từ 45 phút giảm xuống **3 phú
   id: 'sql-128',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng transaction(account_id, amount, created_at): cần lấy giao dịch mới nhất của mỗi tài khoản (latest per account). Nếu cùng một tài khoản có nhiều giao dịch cùng timestamp mới nhất thì lấy giao dịch có id lớn nhất. Viết query hiệu quả cho cả hai trường hợp: (1) lấy cho tất cả tài khoản, (2) lấy cho một tập tài khoản nhỏ (ví dụ 10 tài khoản đang xem dashboard). Giải thích tại sao LATERAL join tốt hơn window function ở trường hợp 2.',
+  q: 'Lấy giao dịch mới nhất của mỗi tài khoản (trùng timestamp thì lấy id lớn nhất): bạn viết query thế nào cho mọi tài khoản và cho 10 tài khoản trên dashboard, và vì sao với 10 tài khoản LATERAL join nhanh hơn window function?',
   a: `**Tóm tắt:** Câu "latest per account" khác "top-N per group": chỉ cần **một** dòng mỗi account, do đó **ROW_NUMBER()** với filter {{rn = 1}} là đúng (không dùng DENSE_RANK hay RANK). Tie-break bắt buộc: {{ORDER BY created_at DESC NULLS LAST, id DESC}} để deterministic. Cho **tất cả account**: window function + index {{(account_id, created_at DESC NULLS LAST, id DESC)}} đủ tốt. Cho **tập nhỏ account** (dashboard 10 account): **LATERAL join** {{CROSS JOIN LATERAL (SELECT … FROM transaction WHERE account_id = a.id ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1)}} đọc đúng 1 entry index mỗi account – tránh sort toàn bảng.
 
 ### Hiểu nhanh
@@ -10894,7 +10894,7 @@ Cách xử lý: đổi sang LATERAL, thêm index composite, set {{enable_nestloo
   id: 'sql-129',
   topic: 'sql',
   level: 'senior',
-  q: 'Phân trang 50 triệu bản ghi bằng keyset pagination (seek method) thay vì OFFSET. Cột sort là composite: {{created_at DESC, status ASC, id DESC}} trong đó {{status}} có thể NULL. Cần hỗ trợ **phân trang lùi** (previous page) và **filter** trên cột {{amount > 1000}} (không phải cột sort). Viết query cho trang đầu, trang tiếp, và trang trước. Giải thích cách xử lý NULL trong sort key và tại sao filter column khác sort column làm phức tạp keyset.',
+  q: 'Phân trang keyset 50 triệu dòng theo {{created_at DESC, status ASC, id DESC}} ({{status}} có thể NULL), có lọc {{amount > 1000}}: bạn viết query trang tiếp và trang trước thế nào, và xử lý NULL cùng filter không nằm trong sort key ra sao?',
   a: `**Tóm tắt:** Keyset pagination dùng **điều kiện WHERE trên khóa sort của dòng cuối trang trước** thay vì OFFSET. Với composite key {{(created_at DESC, status ASC, id DESC)}} có NULL: dùng {{ROW_NUMBER}} hoặc **chuẩn hóa NULL** ({{COALESCE(status, '')}} hoặc {{status IS NULL}} logic) để tạo khóa so sánh deterministic. **Previous page**: đảo ngược thứ tự sort và điều kiện so sánh ({{>}} thay {{<}}), rồi đảo kết quả lại ở ứng dụng. **Filter column ≠ sort column**: keyset chỉ hoạt động khi filter **không loại bỏ** dòng chốt (cursor); nếu filter có thể loại dòng cursor, phải dùng **subquery lấy cursor hợp lệ** hoặc chấp nhận skip/duplicate – không có giải pháp hoàn hảo mà không tốn chi phí.
 
 ### Hiểu nhanh
@@ -11032,7 +11032,7 @@ Cách xử lý: chuyển sang keyset pagination. Frontend gửi cursor {{created
   id: 'sql-130',
   topic: 'sql',
   level: 'senior',
-  q: 'PostgreSQL declarative partitioning theo tháng (RANGE) cho bảng transaction(created_at, user_id, amount, status). Giải thích: (1) Tại sao PRIMARY KEY **bắt buộc** chứa partition key {{created_at}}? (2) Query không có điều kiện trên {{created_at}} sẽ xảy ra gì? (3) Quy trình thêm partition tháng mới và DETACH partition cũ (retention) an toàn khi có bảng con tham chiếu qua FK (order_items → transaction). (4) Unique constraint trên {{(user_id, external_id)}} không chứa partition key – làm thế nào để enforce uniqueness?',
+  q: 'Bảng transaction PostgreSQL partition theo tháng trên {{created_at}}: vì sao PRIMARY KEY phải chứa cột này, và bạn xử lý thế nào (query thiếu {{created_at}}, DETACH partition có FK từ order_items, unique {{(user_id, external_id)}})?',
   a: `**Tóm tắt:** (1) PK phải chứa partition key vì PostgreSQL enforce uniqueness **trong từng partition** (local index); nếu PK không có {{created_at}}, hai dòng cùng {{id}} ở partition khác nhau sẽ không bị chặn ⇒ vi phạm uniqueness toàn cục. (2) Query thiếu {{created_at}} trong WHERE ⇒ **partition pruning thất bại**, planner quét **tất cả partition** (Merge Append / Append) ⇒ chậm gấp số partition lần. (3) Thêm partition: pg_partman tự động hoặc {{CREATE TABLE ... PARTITION OF ... FOR VALUES ...}}. DETACH an toàn: {{SET lock_timeout = '30s'; ALTER TABLE transaction DETACH PARTITION transaction_p2023_01;}} kèm trigger FK trên order_items dùng {{FOR SHARE}} để chặn DETACH khi còn tham chiếu. (4) Unique constraint không chứa partition key **không được tạo trực tiếp** trên partitioned table. Giải pháp: (a) unique index trên **bảng con** (mỗi partition tự enforce cục bộ – **không** bảo toàn cục bộ), (b) trigger BEFORE INSERT kiểm tra tất cả partition (chậm), (c) **khuyến nghị**: redesign khóa unique thành {{(created_at, user_id, external_id)}} hoặc dùng **central sequence + application-level check** + unique index trên bảng non-partitioned mapping.
 
 ### Hiểu nhanh
@@ -11593,7 +11593,7 @@ Bảng {{transaction}} 50 triệu dòng, admin cần "đến trang 2.000". OFFSE
   id: 'sql-136',
   topic: 'sql',
   level: 'lead',
-  q: 'Bạn partition bảng transaction 2 tỷ dòng theo tháng (RANGE trên created_at) nhưng nhiều query nóng vẫn quét mọi partition. Hãy liệt kê các nguyên nhân khiến {{partition pruning}} thất bại (hàm hoặc ép kiểu trên cột partition, điều kiện {{OR}}, bind parameter với generic plan, sự tồn tại của {{DEFAULT}} partition, điều kiện nằm trong subquery/join), cách phát hiện bằng {{EXPLAIN}}, và cách phòng ngừa ở mức quy trình (linter bắt buộc partition key, viết lại query).',
+  q: 'Bảng transaction 2 tỷ dòng đã partition theo tháng nhưng nhiều query nóng vẫn quét mọi partition. Vì sao partition pruning thất bại, và bạn phát hiện bằng {{EXPLAIN}}, phòng ngừa thế nào?',
   a: `**Tóm tắt:** Pruning chỉ hoạt động khi planner **chứng minh được** điều kiện WHERE loại trừ trọn vẹn một partition. Thất bại phổ biến: (1) hàm/ép kiểu trên created_at ({{date_trunc}}, {{::date}}) khiến planner không prune; (2) {{OR}} nối nhánh không prune; (3) bind parameter ở {{generic plan}} khiến planner không biết giá trị; (4) tồn tại {{DEFAULT}} partition nên planner buộc xét; (5) điều kiện nằm trong subquery/join không pushdown. Phát hiện bằng {{EXPLAIN}}: dòng {{Partitions selected: All}} thay vì con số. Phòng ngừa: viết range literal trên cột thô, bỏ default partition, thêm linter bắt buộc partition key trong mọi query nóng.
 
 ### Hiểu nhanh

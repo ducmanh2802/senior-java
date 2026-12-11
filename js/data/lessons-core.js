@@ -29,6 +29,20 @@ try (Resource outer = open("outer"); Resource inner = open("inner")) {
 
 Nếu {{work()}} ném exception chính A và {{inner.close()}} ném B, Java vẫn thử đóng outer; exception A được ném ra, B và lỗi đóng outer được gắn làm suppressed. Nếu thân không ném mà close ném, lỗi close đầu tiên trở thành lỗi chính. Duyệt {{getSuppressed()}} khi chẩn đoán lỗi cleanup; chỉ log exception chính có thể che mất file handle hoặc flush thất bại.
 
+~~~seq
+title: work() ném A, cả hai close() cũng lỗi
+actors: Khối try | outer | inner
+Khối try -> outer: mở outer (khai báo trước)
+Khối try -> inner: mở inner
+Khối try -> Khối try: work() ném A, A thành lỗi chính
+Khối try -> inner: close() inner trước, ngược thứ tự mở
+inner --> Khối try: ném B, Java gọi A.addSuppressed(B)
+Khối try -> outer: vẫn close() outer
+outer --> Khối try: ném C, Java gọi A.addSuppressed(C)
+note Khối try..inner: caller nhận A, A.getSuppressed() = [B, C]
+~~~
+Nếu {{work()}} chạy xong mà hai {{close()}} vẫn lỗi, B (lỗi close đầu tiên) thành lỗi chính và C nằm trong suppressed của B.
+
 ### Cơ chế từng bước của try-with-resources
 
 Khai báo tài nguyên trong ngoặc tròn của try, ví dụ {{try (Resource r = open())}}. Compiler dịch thành các khối {{try}} lồng nhau với {{finally}}:
@@ -158,6 +172,18 @@ Mảng Java covariant: {{Integer[]}} có thể gán cho {{Number[]}}, nhưng vi�
 
 ### Capture và giới hạn
 Wildcard là một kiểu ẩn mà compiler capture trong một lời gọi. Vì vậy {{dst.add(src.get(i))}} trong hàm copy hợp lệ khi cả hai được ràng buộc bởi cùng T: giá trị đọc có thể chuyển thành T và T luôn ghi được vào đích super T.
+
+~~~flow
+title: copy với T = Number: dữ liệu đi một chiều
+dir: TB
+li[List<Integer>] -> v((value: Number)): đọc ra Number
+ld[List<Double>] -> v: đọc ra Number
+v -> ln[List<Number>]: ghi Number vào
+v -> lo[List<Object>]: ghi Number vào
+group src (? extends Number), chỉ đọc: li, ld
+group dst (? super Number), chỉ ghi: ln, lo
+~~~
+Producer {{? extends T}} chỉ cho đọc ra, consumer {{? super T}} chỉ nhận ghi vào; cùng một T nối hai phía nên không cần cast.
 
 ~~~java
 static <T> void copy(List<? super T> dst, List<? extends T> src) {
@@ -448,6 +474,20 @@ BigDecimal lưu số dưới hai phần: **unscaled value** (số nguyên không
 3. **Làm tròn**: {{divide(divisor, 2, RoundingMode.HALF_UP)}} chọn 2 chữ số thập phân và làm tròn theo quy tắc business. HALF_UP làm tròn theo cách phổ biến; HALF_EVEN giảm thiên lệch khi cộng dồn nhiều lần.
 4. **Phân bổ tiền**: tính ở đơn vị nhỏ nhất (cent) bằng số nguyên, chia lấy phần nguyên và phần dư, rồi cộng phần dư vào các kỳ đầu theo thứ tự ổn định. Tổng các kỳ vẫn bằng tổng ban đầu, có thể kiểm tra lại.
 
+~~~flow
+title: Chia 10.00 thành 3 kỳ
+dir: TB
+amt((10.00)) -> r1[divide 3, scale 2, HALF_UP]: làm tròn từng kỳ
+r1 -> bad((3 × 3.33 = 9.99, thiếu 0.01))
+amt -> cent[Đổi ra 1000 cent]: tính bằng số nguyên
+cent -> qr[1000 chia 3: được 333, dư 1]
+qr -> parts[Các kỳ: 3.34, 3.33, 3.33]: 1 cent dư vào kỳ 1
+parts -> sum((Tổng 10.00, khớp))
+group Cách sai: r1, bad
+group Cách đúng: cent, qr, parts, sum
+~~~
+Tính ở đơn vị cent bằng số nguyên rồi giao phần dư cho kỳ đầu thì tổng các kỳ luôn bằng số tiền ban đầu.
+
 Ví dụ phân bổ 10.00 thành 3 kỳ:
 
 ~~~java
@@ -682,6 +722,20 @@ Khuôn an toàn cho một value type bất biến:
 ### Hợp đồng hashCode: tấm bản đồ tới bucket
 {{HashMap}} chỉ nhìn vào MỘT bucket cho một khoá: nó dùng {{hashCode}} để chọn bucket, rồi dùng {{equals}} để tìm trong danh sách của bucket đó. Suy ra quy tắc duy nhất: **nếu {{a.equals(b)}} thì {{a.hashCode() == b.hashCode()}}**. Vi phạm thì hai object "bằng nhau" nằm ở hai bucket khác nhau, {{get}} không bao giờ gặp nhau để mà so {{equals}}, kết quả là {{null}}.
 Chiều ngược lại được phép: hai object khác nhau CÓ THỂ cùng hashCode (gọi là va chạm). Cái giá không phải tính đúng đắn mà là tốc độ: cùng bucket thì chuỗi dài ra, {{get}} trong bucket thành O(n).
+
+~~~flow
+title: map.get(k): hashCode chọn bucket, equals xác nhận
+dir: TB
+g((get với key k)) -> b[Chỉ xét MỘT bucket]: k.hashCode() chọn
+b -> e{Bucket trống?}
+e -> miss1((Trả null)): có
+e -> q{Node này cùng hash và equals?}: không
+q -> hit((Trả value)): có
+q -> more{Còn node kế tiếp?}: không
+more -> q: có, xét node kế
+more -> miss2((Trả null)): không
+~~~
+Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket nên trả {{null}} dù {{a}} đã được put.
 
 ~~~java
 @Override public int hashCode() {                  // dùng ĐÚNG các field mà equals dùng
@@ -1994,6 +2048,16 @@ Trong Java, biến kiểu object lưu tham chiếu tới object, không chứa m
 ### Bất biến cần bảo vệ cả hai chiều
 Khi **nhận dữ liệu**, sao chép cấu trúc ngay trong constructor. Nếu không, caller vẫn giữ list gốc và sửa được nội dung. Khi **trả dữ liệu**, không được đưa một list mutable nội bộ ra ngoài; caller có thể sửa nó sau khi gọi getter. Với danh sách các chuỗi, {{List.copyOf}} tạo snapshot không sửa được: sửa list nguồn không làm snapshot thay đổi, và gọi add/remove trên snapshot ném {{UnsupportedOperationException}}.
 
+~~~flow
+title: Hai cách giữ field tags trong constructor
+dir: TB
+input((input của caller)) -> arr[ArrayList của caller]: trỏ tới
+bad((tags = input)) -> arr: SAI: cùng trỏ tới
+arr -> snap[List bất biến riêng]: List.copyOf sao chép
+good((tags = bản copy)) -> snap: ĐÚNG: chỉ trỏ bản copy
+~~~
+Với {{tags = input}}, lệnh {{input.add("urgent")}} đổi luôn dữ liệu request thấy; với bản copy, list gốc có đổi thì snapshot vẫn giữ nguyên.
+
 ~~~java
 final class RequestSnapshot {
     private final String requestId;
@@ -2205,6 +2269,19 @@ try {
 ~~~
 
 Khi in log, JVM sẽ hiển thị dòng "Caused by: ..." nối chuỗi nguyên nhân. Nếu bạn {{throw new X("msg")}} mà bỏ cause, hoặc bắt lỗi rồi ném lỗi mới không gắn cause, người điều tra production sẽ chỉ thấy triệu chứng ở tầng trên (ví dụ "500 lỗi thanh toán") mà mất manh mối gốc (timeout kết nối, unique constraint - ràng buộc duy nhất vi phạm, sai câu SQL).
+
+~~~seq
+title: Lỗi DB đi ngược lên các tầng, cause được giữ
+actors: Controller | Service | Repository | jdbc
+Controller -> Service: thanh toán đơn hàng orderId
+Service -> Repository: tải đơn hàng
+Repository -> jdbc: jdbc.query(sql, mapper, orderId)
+jdbc --> Repository: ném RuntimeException (ví dụ timeout)
+Repository --> Service: bọc: new PaymentStoreException(msg, e)
+Service --> Controller: không catch, lỗi tự đi tiếp lên
+note Controller: log 1 lần ở boundary, còn dòng Caused by gốc
+~~~
+Nếu wrap mà bỏ {{e}}, log chỉ còn triệu chứng ở tầng trên và mất dòng "Caused by" chỉ ra lỗi gốc.
 
 Sai lầm hay gặp: bắt {{Exception}} rồi {{return null}} hoặc nuốt lỗi im lặng — caller không phân biệt được "không có dữ liệu" với "hệ thống lỗi". Chỉ catch đúng loại lỗi bạn xử lý được; nếu không xử lý được thì bọc và ném tiếp.
 
@@ -2424,6 +2501,18 @@ Wildcard {{?}} biểu diễn "một kiểu nào đó chưa xác định". Compil
 | {{List<? extends T>}} | {{T}} | Không (trừ {{null}}) | Producer / nguồn |
 | {{List<? super T>}} | {{Object}} | {{T}} | Consumer / đích |
 
+~~~flow
+title: PECS: chọn khai báo cho một tham số
+dir: TB
+p((Tham số generic)) -> use{Hàm dùng nó để làm gì?}
+use -> ext[? extends T, producer]: chỉ đọc T ra
+use -> sup[? super T, consumer]: chỉ nhận T vào
+use -> exact[T cụ thể, ví dụ List<T>]: vừa đọc vừa ghi
+ext -> e1[src của copy, xs của max]: ví dụ
+sup -> e2[dst của copy, Comparator của max]: ví dụ
+~~~
+Ở mục sau, {{copy}} đọc từ src rồi ghi vào dst, còn {{max}} đọc từ xs và đưa từng cặp T cho Comparator so sánh.
+
 ### Ví dụ: copy và max an toàn kiểu
 Hàm {{copy}} đọc từ nguồn và ghi vào đích: nguồn là producer → {{extends}}, đích là consumer → {{super}}. Hàm {{max}} duyệt collection để đọc phần tử (producer → {{extends}}) và dùng {{Comparator}} (bộ so sánh) để so sánh hai phần tử (comparator "tiêu thụ" hai T để so sánh → {{super}}), nhờ đó {{Comparator<Number>}} hay {{Comparator<Object>}} vẫn dùng được để tìm max trong {{List<Integer>}}.
 
@@ -2628,6 +2717,18 @@ Vi {{HashMap}} chon bucket bang {{hashCode}} roi moi so {{equals}}, 1.0 va 1.00 
 HashSet dung {{hashCode}} roi {{equals}}: 1.0 va 1.00 hash khac nhau -> HashSet giu ca hai (hai phan tu "bang tri so").
 
 TreeSet dung {{compareTo}}, coi ket qua 0 la "da co roi": 1.0 compareTo 1.00 tra 0 -> TreeSet gop thanh mot phan tu, so thu hai bi bo im lang.
+
+~~~flow
+title: add 1.0 rồi add 1.00 vào Set
+dir: TB
+v((add 1.0 rồi 1.00)) -> hs[HashSet: hashCode rồi equals]
+v -> ts[TreeSet: chỉ hỏi compareTo]
+v -> fix[setScale(2) trước khi add]: cách sửa
+hs -> h2[Giữ cả hai: size 2]: scale khác nên hash khác
+ts -> t1[Bỏ 1.00 im lặng: size 1]: trả 0 nên coi là đã có
+fix -> f1[Cùng 1.00: hai Set đều size 1]
+~~~
+Cùng một cặp số nhưng hai loại Set cho kết quả ngược nhau; chuẩn hoá scale trước khi add thì cả hai thống nhất.
 
 ~~~java
 Set<BigDecimal> hashSet = new HashSet<>();

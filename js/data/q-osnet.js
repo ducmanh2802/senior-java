@@ -1978,7 +1978,7 @@ Triển khai Spring Boot trên EC2, cổng 8080. Sau deploy, instance mới báo
     id: 'osnet-034',
     topic: 'osnet',
     level: 'senior',
-    q: 'Service Java gọi database qua connection pool. Sau lần khởi động hoặc một đêm không có traffic, request sáng sáng lại bị "connection reset" vài lần rồi mới OK. Bạn nghi kết nối half-open: kernel và pool vẫn cho rằng socket sống, nhưng tường lửa giữa ứng dụng và database đã cắt kết nối rảnh. Hãy giải thích TCP keepalive là gì, hoạt động từng bước, tại sao mặc định của Linux (khoảng 2 giờ) không kịp phát hiện, và cách kết hợp keepalive với heartbeat ở mức ứng dụng.',
+    q: 'Sau một đêm không traffic, vài request đầu tới database bị connection reset vì tường lửa đã cắt kết nối rảnh. TCP keepalive hoạt động thế nào (vì sao mặc định 2 giờ của Linux không kịp), và bạn kết hợp nó với heartbeat ứng dụng ra sao?',
     a: `**Tóm tắt:** TCP keepalive là cơ chế kernel gửi gói probe định kỳ trên socket rảnh để xác nhận peer còn sống; nếu không có ACK sau một số probe, kernel đóng kết nối. Mặc định Linux đợi khoảng hai giờ mới bắt probe, quá dài so với idle timeout của tường lửa/load balancer (thường vài phút), nên connection pool vẫn giữ socket "ma" và request đầu tiên bị reset. Cách dùng đúng: bật {{Socket.setKeepAlive(true)}}, hạ tcp_keepalive_time xuống 60–120 giây, và thêm heartbeat ở mức ứng dụng (ví dụ {{SELECT 1}}) để phát hiện peer còn ACK nhưng ứng dụng đã treo.
 
 ### TCP keepalive hoạt động như thế nào

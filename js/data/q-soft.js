@@ -2863,7 +2863,7 @@ Tôi từng làm bài take-home đặt hàng với quản lý tồn kho: một s
   id: 'behavioral-028',
   topic: 'behavioral',
   level: 'senior',
-  q: 'Vòng phỏng vấn với engineering manager/HR thời layoff: bạn trả lời thế nào các câu "Bạn sẽ gắn bó bao lâu?", "Vì sao CV có 3 công ty trong 4 năm?", "Bạn đang phỏng vấn ở đâu khác?", và đọc tín hiệu công ty đang khó khăn ra sao?',
+  q: 'Phỏng vấn với engineering manager/HR mùa layoff: bạn trả lời thế nào các câu "Bạn sẽ gắn bó bao lâu?", "Vì sao CV có 3 công ty trong 4 năm?", "Bạn còn phỏng vấn ở đâu?", và nhận ra tín hiệu công ty đang gặp khó ra sao?',
   a: `**Tóm tắt:** Ở vòng này, công ty lo **bạn có ở lại không**, còn bạn cần biết **công ty có ổn định không**. Trả lời bằng **lý do nhất quán và bằng chứng**, không bằng lời hứa suông. Đồng thời quan sát các tín hiệu rủi ro: tuyển thay người vừa nghỉ, quy trình bị hoãn liên tục, phạm vi công việc mơ hồ, thưởng nhiều nhưng không chắc, ép nhận offer trong 24 giờ.
 
 ### Interviewer muốn đánh giá gì

@@ -1313,7 +1313,7 @@ I am willing to [fix specific issue] within [X days] if it is within the agreed 
   id: 'remote-013',
   topic: 'remote',
   level: 'senior',
-  q: 'Job Success Score (JSS) và review ảnh hưởng thế nào đến cơ hội nhận việc trên Upwork? Ở mức cơ chế (không cần thuộc công thức nội bộ), những gì có thể tác động tới JSS — ví dụ hợp đồng kết thúc không có feedback (phản hồi) hoặc hợp đồng dài không hoạt động? Bạn đóng hợp đồng đúng lúc và xin review lịch sự thế nào?',
+  q: 'Job Success Score (JSS) và review ảnh hưởng thế nào tới cơ hội nhận việc trên Upwork (kể cả hợp đồng đóng không feedback hay treo lâu không hoạt động), và bạn đóng hợp đồng, xin review lịch sự ra sao?',
   a: `**Tóm tắt:** **Job Success Score (JSS)** là điểm thể hiện lịch sử thành công của bạn trên Upwork (tính theo cơ chế của nền tảng, có thể thay đổi). Review công khai và **private feedback** (phản hồi riêng tư) đều là tín hiệu quan trọng; hợp đồng kết thúc trong trạng thái không tốt, kéo dài không hoạt động, hoặc các dấu hiệu quan hệ xấu có thể ảnh hưởng tiêu cực ở mức cơ chế. Cách tốt nhất để bảo vệ JSS là giao đúng scope, giao tiếp rõ, chủ động đóng hợp đồng khi đã hoàn tất (hoặc khi nên dừng), và xin review **lịch sự, không gây áp lực**.
 
 ### 1. Vì sao JSS và review quan trọng
@@ -2009,7 +2009,7 @@ my CV/portfolio: [link]. Best, [Your Name]
   id: 'remote-019',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn nhận được offer remote từ công ty nước ngoài: một bên đề nghị làm contractor (nhà thầu độc lập), bên khác đề nghị tuyển bạn qua EOR (Employer of Record — đơn vị đứng tên thuê thay ở Việt Nam). Bạn so sánh hợp đồng, bảo hiểm/nghỉ phép, thiết bị, thuế (nguyên tắc chung) như thế nào? Xuất invoice (hoá đơn yêu cầu thanh toán) hằng tháng ra sao — có mẫu invoice tiếng Anh tối giản nào?',
+  q: 'Bạn có hai offer remote: một làm contractor, một qua EOR (Employer of Record, bên đứng tên thuê bạn tại Việt Nam). Bạn so sánh thế nào (hợp đồng, bảo hiểm, nghỉ phép, thiết bị, thuế), và xuất invoice tiếng Anh hằng tháng ra sao?',
   a: `**Tóm tắt:** Contractor và nhân viên qua EOR khác nhau chủ yếu ở **ai đứng tên thuê bạn, ai chịu nghĩa vụ phúc lợi/bảo hiểm theo luật địa phương, và bạn chịu trách nhiệm hành chính đến đâu**. Contractor thường linh hoạt hơn nhưng bạn tự lo nhiều thứ (hợp đồng dịch vụ, invoice, thuế, bảo hiểm tự nguyện/riêng); qua EOR, bạn có hợp đồng địa phương do EOR quản lý, phúc lợi phụ thuộc gói EOR/thoả thuận. Dù hình thức nào, hãy đọc kỹ hợp đồng, chốt cách thanh toán, và hiểu nguyên tắc thuế tại Việt Nam (kê khai thu nhập, giữ chứng từ) — hỏi chuyên gia thuế/lao động cho trường hợp cụ thể.
 
 ### 1. Vì sao phải phân biệt rõ trước khi nhận offer
@@ -6995,7 +6995,7 @@ Thuật ngữ (giải thích lần đầu): **Characterization test** (test đ�
   id: 'remote-073',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài. Team cần đưa ra quyết định kiến trúc quan trọng (ví dụ: tách service thanh toán, đổi event bus từ Kafka sang Pulsar, hay chốt chuẩn giao tiếp giữa các service) mà nhiều team ở các múi giờ khác nhau đều có liên quan. Bạn viết Architecture Decision Record (ADR) như thế nào, chạy quy trình review và đạt consensus (đồng thuận) bất đồng bộ, và xử lý khi có ý kiến đối lập gay gắt?',
+  q: 'Team remote ở nhiều múi giờ cần chốt một quyết định kiến trúc lớn (ví dụ đổi Kafka sang Pulsar). Bạn viết ADR (Architecture Decision Record) và đạt đồng thuận bất đồng bộ thế nào, và xử lý ý kiến phản đối gay gắt ra sao?',
   a: `**Tóm tắt:** Architecture Decision Record (ADR — bản ghi quyết định kiến trúc) là tài liệu ngắn ghi lại một quyết định kiến trúc quan trọng: bối cảnh, quyết định, hệ quả, và các phương án đã xem xét. Khác với design doc tính năng, ADR mang tính vĩnh viễn, ảnh hưởng nhiều team/service, và thường khó đảo ngược. Với team phân tán múi giờ, bạn viết ADR đủ ngữ cảnh, dùng quy trình "propose → review async → resolve conflicts → record decision" có hạn chót, và ghi nhận cả ý kiến phản đối để sau này ai đọc hiểu được lý do chọn hướng này.
  
 ### 1. Vì sao cần ADR thay vì design doc thông thường
@@ -7195,7 +7195,7 @@ DB[(DB: script migration)]
   id: 'remote-075',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, on-call lúc 2 giờ sáng giờ Việt Nam. Hệ thống **vẫn trả HTTP 200** nhưng dữ liệu sai: đơn hàng bị tính sai tổng tiền (double charge hoặc missing discount), hoặc event gửi cho Data team thiếu field quan trọng khiến báo cáo sai. Bạn xử lý sự cố "data integrity" (toàn vẹn dữ liệu) này như thế nào: phát hiện, khôi phục, điều tra nguyên nhân gốc trong distributed system, và ngăn tái diễn?',
+  q: 'On-call remote lúc 2 giờ sáng: hệ thống vẫn trả HTTP 200 nhưng đơn bị tính sai tổng tiền, event gửi team Data thiếu field. Bạn xử lý sự cố toàn vẹn dữ liệu này thế nào (phát hiện, khôi phục, tìm nguyên nhân gốc, ngăn tái diễn)?',
   a: `**Tóm tắt:** Sự cố "hệ thống up nhưng dữ liệu sai" (data integrity incident) nguy hiểm hơn downtime vì **không có alert đỏ ngay lập tức** — khách hàng hoặc team Data mới phát hiện sau giờ/ngày. Xử lý khác sự cố downtime: ưu tiên **dừng ghi sai (stop the bleeding)** thay vì rollback service, **quantify tác động (đếm bao nhiêu record sai)** trước khi fix, **replay/backfill dữ liệu đúng**, và **thêm guardrail (rào chắn) tại source** chứ không chỉ patch symptom.
  
 ### 1. Vì sao data integrity incident khác downtime

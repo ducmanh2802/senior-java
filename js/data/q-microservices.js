@@ -3480,7 +3480,7 @@ Tôi thiết kế outbox để không mất event bằng cách ghi bản ghi ngh
   id: 'microservices-039',
   topic: 'microservices',
   level: 'senior',
-  q: 'Bạn vận hành SaaS đa tenant. So sánh schema-per-tenant, shared-schema + tenant_id và PostgreSQL RLS: chọn theo quy mô, chi phí, compliance thế nào? Pitfall câu query quên filter tenant gây leak xuyên tenant; phát hiện qua audit query log + index composite (tenant_id, ...); migration schema-per-tenant không chạy được lần lượt (N tenant x M migration) thì xử lý thế nào?',
+  q: 'SaaS đa tenant: bạn chọn schema-per-tenant, shared-schema + {{tenant_id}} hay PostgreSQL RLS (Row-Level Security) thế nào, và xử lý ra sao khi query quên filter tenant gây rò rỉ hoặc migration phải chạy N tenant × M lần?',
   a: `**Tóm tắt:** không có mô hình đúng cho mọi trường hợp: **schema-per-tenant** cô lập mạnh, dễ chứng minh compliance nhưng đắt và migration N × M; **shared-schema + tenant_id** rẻ, scale tới hàng nghìn tenant nhưng phụ thuộc kỷ luật query; **PostgreSQL RLS** là lớp an toàn ở DB đặt trên shared-schema, chặn cả câu query quên filter. Chọn theo số tenant, quy mô từng tenant, yêu cầu compliance và ngân sách vận hành. Rò rỉ xuyên tenant là sự cố P0, nên cần nhiều lớp: filter ở ORM, RLS, index bắt đầu bằng tenant_id, audit log và test tự động.
 
 ### Hiểu nhanh
@@ -3777,7 +3777,7 @@ Hợp đồng idempotency của tôi gồm: client sinh Idempotency-Key cho mỗ
   id: 'microservices-042',
   topic: 'microservices',
   level: 'lead',
-  q: 'Quyền sở hữu request (servlet request ownership): chứng cứ bảo vệ tránh agent khác reuse: đổi characterEncoding, đọc body dựng X-Forwarded-*, cơ chế khi có nhiều filter chain; nên dùng OncePerRequestFilter + RequestContextHolder @RequestScope bean; pitfall ThreadLocal không clear giữa thread pool, contaminasi giữa request cũ và request mới; dùng ServletRequest đã được wrap nhiều lớp (Tomcat ApplicationHttpRequest chỉ read-only); chỉ nên copy data mình cần thay vì giữ reference.',
+  q: 'Một {{HttpServletRequest}} được nhiều filter dùng chung và Tomcat tái sử dụng cho request sau. Vì sao tự ý đổi encoding, đọc body hay tin X-Forwarded-* lại gây lỗi, và bạn trích dữ liệu request an toàn thế nào?',
   a: `**Tóm tắt:** một {{HttpServletRequest}} được **nhiều filter/servlet dùng chung** trong một chuỗi xử lý, và container (Tomcat) **tái sử dụng object request** cho request sau. Component nào "chiếm hữu" request (đổi character encoding, đọc body, ghi attribute, tin header X-Forwarded-*) mà không bọc (wrap) hay sao chép, thì component khác sẽ thấy trạng thái sai. Quy tắc: dùng {{OncePerRequestFilter}}, đọc những gì cần **một lần ở biên**, chép vào một object bất biến (record) lưu trong request scope/ThreadLocal, **luôn clear trong finally**, và **không giữ reference** tới request ngoài vòng đời của nó (nhất là trong thread async).
 
 ### Hiểu nhanh
@@ -11436,7 +11436,7 @@ Trace bị đứt khi context không được truyền qua biên bất đồng b
   id: 'microservices-135',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống 12 service Java gọi nhau nội bộ đang dùng REST/JSON qua HTTP/1.1 và gặp chi phí serialize lớn cùng độ trễ cao ở luồng gọi dày. Bạn đánh giá chuyển sang **gRPC (protobuf + HTTP/2)** cho giao tiếp nội bộ: giải thích cơ chế bên trong (HTTP/2 multiplexing, protobuf wire format, deadline lan truyền, client-side load balancing, bốn kiểu streaming), quy tắc **schema evolution** của protobuf để không phá vỡ consumer cũ, và khi nào KHÔNG nên dùng gRPC?',
+  q: '12 service Java gọi nhau bằng REST/JSON qua HTTP/1.1, tốn CPU serialize và trễ cao ở luồng gọi dày. Bạn đánh giá chuyển sang gRPC thế nào (HTTP/2, protobuf, deadline, schema evolution), và khi nào không nên dùng gRPC?',
   a: `**Tóm tắt:** gRPC là khung gọi RPC (remote procedure call — gọi hàm trên máy khác như gọi hàm nội bộ) dùng protobuf (định dạng nhị phân gọn) trên HTTP/2 (phiên bản HTTP chạy được nhiều request song song trên một kết nối). Nó nhanh và nhỏ hơn REST/JSON, hợp cho gọi nội bộ dày; nhưng đòi hỏi công cụ, khó debug bằng curl, và không hợp khi client là trình duyệt hoặc cần cache HTTP. Quy tắc sống còn là **schema evolution**: chỉ thêm trường mới, không đổi số hiệu trường (field number) cũ, vì consumer cũ bỏ qua trường lạ.
 
 ### Hiểu nhanh
@@ -11686,7 +11686,7 @@ Tôi dùng offset/limit khi dữ liệu nhỏ và cần nhảy trang bất kỳ,
   id: 'microservices-138',
   topic: 'microservices',
   level: 'senior',
-  q: 'Frontend (web + mobile) than phiền phải gọi nhiều endpoint REST rồi tự ghép dữ liệu, và hay bị over-fetch (lấy thừa) hoặc under-fetch (thiếu). Team đề xuất **GraphQL BFF**. Bạn giải thích GraphQL hoạt động thế nào (schema, query, resolver), vì sao **N+1** xuất hiện và **DataLoader** giải quyết ra sao, dùng **persisted queries** kết hợp **query cost analysis** để chặn lạm dụng, và khi nào GraphQL BFF là lựa chọn tệ so với REST BFF?',
+  q: 'Team đề xuất GraphQL BFF để frontend thôi gọi nhiều REST endpoint rồi tự ghép dữ liệu. Bạn xử lý N+1 của resolver và chặn query lạm dụng thế nào (DataLoader, persisted query, query cost analysis), và khi nào GraphQL BFF tệ hơn REST BFF?',
   a: `**Tóm tắt:** GraphQL là ngôn ngữ truy vấn do client viết: client khai báo đúng các trường cần, server trả đúng hình dạng đó qua một endpoint duy nhất, nên hết over/under-fetch. Server thực thi bằng resolver (hàm lấy dữ liệu cho từng trường); nếu mỗi trường lại gọi DB riêng thì sinh N+1 (một query cha kéo N query con). **DataLoader** gom các lời gọi trong cùng một request rồi gộp thành một truy vấn. **Persisted queries** chỉ cho phép query đã đăng ký (chống client gửi query lạ), còn **query cost analysis** chặn query quá sâu/phức tạp. GraphQL BFF tệ khi chỉ có vài màn hình và dữ liệu ổn định — REST BFF đơn giản hơn.
 
 ### Hiểu nhanh
@@ -11775,7 +11775,7 @@ GraphQL cho client viết query chọn đúng trường, nên hết over/under-f
   id: 'microservices-139',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 20 service Java/Go trên Kubernetes đã cài Istio. Bạn thiết kế **zero-trust** (không tin bất kỳ kết nối nào mặc định) ở tầng L7: **PeerAuthentication** (mTLS STRICT/PERMISSIVE), **RequestAuthentication** (validate JWT tại sidecar), **AuthorizationPolicy** (RBAC theo claim, header, path, SPIFFE principal) và **certificate rotation** tự động. Giải thích cách debug khi sidecar trả 403 (RBAC) khác 503 (upstream) ra sao, và lộ trình nâng cấp control plane không downtime?',
+  q: 'Với 20 service trên Istio, bạn dựng zero-trust thế nào (PeerAuthentication, RequestAuthentication, AuthorizationPolicy, xoay cert), và vận hành ra sao (phân biệt lỗi 403 với 503, nâng cấp control plane không downtime)?',
   a: `**Tóm tắt:** Zero-trust với Istio gồm bốn lớp: PeerAuthentication bật mTLS (mã hoá hai chiều, mỗi bên xác thực bằng chứng chỉ), RequestAuthentication validate JWT ngay tại sidecar, AuthorizationPolicy làm tường lửa L7 theo claim/header/path/SPIFFE, và Istio CA tự xoay chứng chỉ ngắn hạn. Debug: 403 là policy từ chối (log RBAC access denied), 503 là upstream không sẵn sàng (no healthy upstream). Nâng cấp control plane không downtime bằng cơ chế revision: cài istiod mới song song, dán nhãn namespace chuyển dần, rollback bằng gỡ nhãn.
 
 ### Hiểu nhanh
@@ -11986,7 +11986,7 @@ Tôi chọn cache-aside cho đọc nhiều ghi ít vì đơn giản, nhưng ph�
   id: 'microservices-141',
   topic: 'microservices',
   level: 'senior',
-  q: 'Ngân hàng có app mobile và web (SPA React). Team đang cất access token trong localStorage của trình duyệt và bị audit bảo mật cảnh báo nguy cơ XSS đánh cắp token. Bạn phân tích vì sao BFF (Backend For Frontend) đóng vai "confidential client" giữ token ở phía server lại an toàn hơn, so sánh với cách mobile dùng PKCE, và thiết kế luồng đăng nhập web sao cho token không bao giờ chạm tới JavaScript của trình duyệt?',
+  q: 'SPA React của ngân hàng cất access token trong localStorage và bị audit cảnh báo XSS. Bạn thiết kế đăng nhập qua BFF (confidential client) thế nào để token không bao giờ chạm JavaScript, và cách này khác PKCE trên mobile ra sao?',
   a: `**Tóm tắt:** Cất token trong localStorage khiến bất kỳ đoạn JavaScript lạ nào (qua XSS) cũng đọc được token và gọi API thay người dùng. Mô hình an toàn cho web là **BFF làm confidential client**: trình duyệt chỉ giữ một cookie HttpOnly, còn access/refresh token nằm trong phiên server của BFF; BFF gọi backend bằng token đó rồi trả dữ liệu đã lọc. Mobile thì ngược lại, không tin được kho lưu trữ nên dùng **OAuth2 Authorization Code + PKCE** (không có client secret trong app). Điểm chung: token của hệ thống backend không bao giờ nằm ở nơi mã JavaScript của bên thứ ba đọc được.
 
 ### Hiểu nhanh
@@ -12061,7 +12061,7 @@ Với web SPA ngân hàng, tôi không để token trong localStorage vì XSS đ
   id: 'microservices-142',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 15 service Java trên Kubernetes đã có Istio. Trước khi cho payment-service bản mới chạy thật, team muốn (a) nhân bản (mirror) traffic thật sang bản mới để so sánh mà không ảnh hưởng khách, và (b) chủ động gây lỗi (fault injection) để kiểm thử khả năng chịu lỗi. Bạn thiết kế dùng VirtualService của Istio cho traffic mirroring và fault injection thế nào, đo lường kết quả ra sao, và cạm bẫy nào khiến mirroring trở nên nguy hiểm?',
+  q: 'Trước khi payment-service bản mới nhận traffic thật, bạn dùng VirtualService của Istio để mirror traffic và chèn lỗi (fault injection) thế nào, kể cả cách đo kết quả, và cạm bẫy nào khiến mirroring nguy hiểm?',
   a: `**Tóm tắt:** Istio VirtualService cho phép **mirror** một phần traffic thật sang một đích khác (bản mới) mà phản hồi cho khách vẫn đến từ bản gốc — gọi là shadow/dark launch; và **fault injection** chèn lỗi (trễ, abort mã HTTP) để kiểm thử circuit breaker, timeout, fallback. Mirror giúp so sánh kết quả và hiệu năng bản mới trên dữ liệu thật trước khi mở traffic; fault injection xác nhận hệ thống degrade đúng khi downstream lỗi. Cạm bẫy lớn nhất của mirror: bản mới vẫn nhận request ghi (POST chuyển tiền) nên phải chặn side-effect, nếu không sẽ nhân đôi giao dịch.
 
 ### Hiểu nhanh
@@ -12135,7 +12135,7 @@ Tôi dùng VirtualService của Istio cho hai việc. Traffic mirroring: route 1
   id: 'microservices-143',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3 dùng OpenTelemetry, truyền trace context qua HTTP và Kafka. Nhưng nhiều trace bị "gãy": service cha được lấy mẫu (sampled) mà service con lại không, hoặc ngược lại, nên không ghép được toàn bộ đường đi. Bạn giải thích vì sao sampling không nhất quán giữa các service làm gãy trace, dùng cơ chế nào (trace ID ratio based / consistent probability) để mọi service quyết định giống nhau, và dùng baggage truyền ngữ cảnh nghiệp vụ (tenant, tier) qua Kafka ra sao?',
+  q: 'Trace OpenTelemetry qua HTTP và Kafka bị gãy vì service cha được sampled còn service con thì không. Bạn làm mọi service quyết định sampling giống nhau thế nào, và truyền ngữ cảnh nghiệp vụ (tenant, tier) qua Kafka bằng baggage ra sao?',
   a: `**Tóm tắt:** Nếu mỗi service tự quyết định lấy mẫu độc lập (ví dụ random 10%), một request có thể được service A giữ nhưng service B bỏ, thành hai mảnh trace rời. Giải pháp là **consistent sampling theo trace ID**: quyết định dựa trên giá trị traceId (hash/ratio), nên mọi service thấy cùng traceId sẽ ra cùng quyết định giữ hoặc bỏ. OpenTelemetry hỗ trợ {{TraceIdRatioBased}} sampler và lan truyền cờ sampled qua header {{traceparent}} (cờ sampled) và Kafka record header. **Baggage** là cặp khóa-giá-trị nghiệp vụ (tenantId, userTier) đi kèm context, truyền qua HTTP header {{baggage}} và Kafka header, giúp service sau biết ngữ cảnh mà không cần tra cứu lại.
 
 ### Hiểu nhanh
@@ -12734,7 +12734,7 @@ Với mười lăm service Java chia ba đội, tôi không cài toàn cụm mes
   id: 'microservices-153',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống 10 service Spring Boot 3 gọi nhau qua HTTP và Kafka. Bạn triển khai OpenTelemetry + Micrometer Tracing: tạo span cho tác vụ kinh doanh (ví dụ đặt đơn hàng) gắn attribute orderId, traceId vào MDC để nối log, export OTLP về Jaeger, sampling head-based 10% kết hợp tail-based giữ trace lỗi; khi khách phàn nàn giao dịch chậm, tìm traceId theo mã giao dịch, xem span nào chiếm thời gian. Xử lý ra sao khi một service cũ không truyền traceparent (trace gãy, orphan span)?',
+  q: '10 service Spring Boot 3 gọi nhau qua HTTP và Kafka: bạn triển khai OpenTelemetry/Micrometer Tracing thế nào (span nghiệp vụ, traceId trong MDC, sampling) để lần ra giao dịch chậm, và xử lý ra sao khi service cũ không truyền traceparent?',
   a: `**Tóm tắt:** Tracing gắn traceId duy nhất theo yêu cầu qua nhiều service; mỗi bước là span có traceId, spanId, parentSpanId nên backend nối thành cây thời gian. Trên Spring Boot 3, agent OpenTelemetry tự động instrument HTTP và Kafka (không cần sửa code nhiều), Micrometer Tracing tạo span thủ công cho tác vụ kinh doanh và gắn attribute (orderId) — dùng attribute, không phải tag, để tránh cardinality cao. traceId ghi vào MDC nên mọi dòng log cùng request tìm được. Export OTLP về Jaeger hoặc AWS X-Ray. Sampling: head-based 10% ở đầu, tail-based ở collector giữ 100% trace lỗi và latency cao. Nếu service cũ không truyền traceparent, trace gãy thành orphan span; dùng correlationId (orderId) trong payload để nối log.
 
 ### Hiểu nhanh
@@ -12824,7 +12824,7 @@ Tracing gắn traceId duy nhất theo yêu cầu qua nhiều service; mỗi bư�
   id: 'microservices-154',
   topic: 'microservices',
   level: 'senior',
-  q: 'Ngân hàng có app mobile 3 triệu người dùng, khoảng 12% vẫn dùng bản app cách đây 2 năm và không thể ép họ nâng cấp ngay. Backend đổi trạng thái đơn từ PENDING sang IN_REVIEW và thêm field mới; app cũ không hiểu giá trị mới nên vỡ màn hình. Bạn kết hợp API Gateway với BFF-mobile thế nào để dịch dữ liệu theo phiên bản app (version adapter), tránh lộ field nội bộ nhạy cảm ra mobile, và kiểm chứng app cũ không vỡ trước khi backend thay đổi?',
+  q: 'Backend đổi trạng thái PENDING thành IN_REVIEW và thêm field, làm vỡ app ngân hàng bản cũ mà 12% người dùng còn dùng. Bạn dùng API Gateway và BFF-mobile thế nào để dịch dữ liệu theo phiên bản app, ẩn field nội bộ và kiểm chứng trước khi đổi?',
   a: `**Tóm tắt:** Gateway là cổng vào duy nhất lo xác thực, rate limit và đọc phiên bản app từ header để route đúng đường; BFF-mobile là lớp dịch (adapter) nằm sau gateway, đổi dữ liệu nội bộ mới nhất thành đúng hình dạng mà từng bản app hiểu được, đồng thời cắt bỏ field nội bộ không bao giờ cho ra client. App cũ gặp trạng thái IN_REVIEW sẽ nhận nhãn cũ ĐANG_XỬ_LÝ thay vì vỡ màn hình, và backend vẫn tự do tiến hóa schema mà không phải giữ tương thích với hàng chục bản app. Trước mỗi thay đổi backend, chạy bộ kiểm thử hợp đồng (contract test) kèm fixture payload của app cũ để phát hiện vỡ hợp đồng sớm, khi chưa có khách nào bị ảnh hưởng.
 
 ### Hiểu nhanh
@@ -12904,7 +12904,7 @@ Ngân hàng không thể ép ba triệu người dùng nâng cấp, nên tôi đ
   id: 'microservices-155',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 15 service Java trên Kubernetes đang chạy Istio ở chế độ PERMISSIVE. Để đạt mốc bảo mật zero-trust, đội platform bật mTLS STRICT cho toàn cụm trong giờ làm việc và khoảng 20 phút sau payment-service báo lỗi hàng loạt 503 khi gọi một service nội bộ đã có sidecar, trong khi chính payment-service có pod cũ chưa được inject sidecar. Bạn xử lý sự cố thế nào để giảm thiệt hại nhanh nhất, vì sao bật STRICT toàn cụm cùng lúc là sai, và sau sự cố bạn quyết định giữ sidecar hay chuyển sang ambient mesh (ztunnel cộng waypoint) thế nào cho 15 service?',
+  q: 'Chuyển Istio từ PERMISSIVE sang mTLS STRICT cho toàn cụm, 20 phút sau payment-service (còn pod chưa có sidecar) lỗi 503 hàng loạt. Bạn dập sự cố thế nào, và sau đó rút ra gì (vì sao bật cùng lúc là sai, giữ sidecar hay chuyển ambient mesh)?',
   a: `**Tóm tắt:** Việc đầu tiên trong sự cố là quay PeerAuthentication về PERMISSIVE bằng một thay đổi cấu hình, không phải deploy lại ứng dụng, để traffic plaintext hoạt động trở lại trong vài phút. Nguyên nhân là STRICT chỉ chấp nhận kết nối đã mã hóa hai chiều (mTLS), mà caller chưa có sidecar thì gửi kết nối thường và bị từ chối ngay từ bắt tay bảo mật, thành lỗi 503 hàng loạt. Bật STRICT toàn cụm cùng lúc sai vì nó biến một thay đổi bảo mật thành thay đổi có phạm vi nổ toàn hệ thống, trong khi pod cũ chưa restart thì chưa có sidecar và có cả workload ngoài mesh không bao giờ có sidecar. Sau sự cố, lộ trình đúng là bật STRICT từng namespace sau khi xác minh mọi caller đã có sidecar; với 15 service Java thuần, giữ sidecar kèm kỷ luật triển khai thường đơn giản hơn, còn ambient mesh chỉ đáng cân nhắc khi chi phí sidecar mỗi pod hoặc tốc độ rollout pod trở thành vấn đề đo được.
 
 ### Hiểu nhanh
@@ -12973,7 +12973,7 @@ Khi sự cố xảy ra tôi ưu tiên giảm thiệt hại trước điều tra.
   id: 'microservices-156',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3 bật OpenTelemetry và Micrometer Tracing cho HTTP và Kafka với sampling 100% vì cần thấy mọi lỗi. Hai tuần sau chi phí lưu trữ trace tăng gấp bốn, exporter OTLP bắt đầu làm chậm service lúc cao điểm, audit phát hiện số tài khoản khách hàng xuất hiện trong thuộc tính span, và consumer Kafka xử lý message theo lô (batch) nên cây trace phình thành hàng trăm span con. Bạn sửa thế nào: chọn sampling để vừa rẻ vừa giữ được trace lỗi, loại dữ liệu nhạy cảm khỏi span, xử lý span cho batch consumer, và giữ ngữ cảnh qua biên bất đồng bộ?',
+  q: 'Tracing OpenTelemetry với sampling 100%: chi phí lưu trace tăng gấp bốn, exporter làm chậm service, số tài khoản lọt vào span, batch consumer Kafka sinh hàng trăm span con. Bạn sửa thế nào mà vẫn giữ trace lỗi và context qua biên async?',
   a: `**Tóm tắt:** Sampling 100% mọi request là mua khả năng nhìn thấy toàn bộ bằng chi phí lưu trữ và đường truyền, nên hạ head sampling xuống khoảng 5–10% tại service và để tầng thu thập (collector) giữ lại toàn bộ trace lỗi bằng tail sampling; mọi quyết định lấy mẫu phải nhất quán theo traceId để trace không bị cắt giữa chừng. Số tài khoản tuyệt đối không được gắn làm thuộc tính span — gắn thay bằng mã giao dịch nội bộ, và đặt bộ lọc khử dữ liệu nhạy cảm tại collector như lớp phòng thủ cuối. Batch consumer không tạo một span con cho từng record trong lô, mà tạo một span cha cho cả lô, dùng liên kết (span link) tới ngữ cảnh của từng record của producer, giúp cây trace gọn mà vẫn truy vết được tới nguồn gốc từng message.
 
 ### Hiểu nhanh

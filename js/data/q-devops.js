@@ -5564,7 +5564,7 @@ metrics:
     id: 'devops-055',
     topic: 'devops',
     level: 'lead',
-    q: 'Công ty có 20 team, mỗi team tự build CI/CD pipeline riêng cho service Java. Kết quả: 20 cách deploy khác nhau, onboarding dev mới mất 2 tuần chỉ để hiểu pipeline, và incident do pipeline lỗi tăng. Bạn thiết kế một Internal Developer Platform (IDP) với "golden path" như thế nào? Làm sao để team tự nguyện dùng mà không bị coi là áp đặt từ trên xuống?',
+    q: '20 team tự dựng 20 kiểu CI/CD: dev mới mất 2 tuần mới hiểu pipeline, incident do pipeline tăng. Bạn thiết kế Internal Developer Platform với golden path thế nào, và làm sao để team tự nguyện dùng chứ không thấy bị áp đặt?',
     a: `**Tóm tắt:** **Internal Developer Platform (IDP)** là một lớp tự phục vụ (self-service) mà platform team xây dựng, giúp product team ship code nhanh mà không cần hiểu sâu hạ tầng. **Golden path** (đường mòn vàng) là "cách làm mặc định được hỗ trợ tốt nhất" — ví dụ: tạo service mới từ template → có sẵn CI/CD, observability, security scan, deploy lên Kubernetes — mọi thứ hoạt động trong 30 phút thay vì 2 tuần. Golden path không bắt buộc (team vẫn có thể đi đường khác), nhưng được thiết kế đủ tốt để team **muốn** dùng. Thành công phụ thuộc vào: giải quyết pain thật, co-design với team, đo lường adoption, và vận hành platform như một sản phẩm nội bộ.
 
 ### Thuật ngữ nền
@@ -11275,7 +11275,7 @@ Tình huống: app thanh toán Spring Boot chạy trên Kubernetes, team triển
     id: 'devops-122',
     topic: 'devops',
     level: 'senior',
-    q: 'Với ứng dụng Spring Boot chạy trên Kubernetes, bạn dùng ConfigMap và Secret thế nào? So sánh truyền qua biến môi trường (env) và mount file; vì sao đổi ConfigMap thì Pod không tự nhận cấu hình mới và cách xử lý (checksum annotation, rollout restart)? Giải thích vì sao Secret chỉ là base64 và các giải pháp an toàn hơn (encryption at-rest, External Secrets, Sealed Secrets).',
+    q: 'Với Spring Boot trên Kubernetes, bạn đưa ConfigMap và Secret vào Pod thế nào (env hay mount file, vì sao đổi ConfigMap mà Pod không nhận cấu hình mới), và bảo vệ Secret ra sao khi nó chỉ là base64?',
     a: `**Tóm tắt:** ConfigMap giữ cấu hình không nhạy cảm, Secret giữ dữ liệu nhạy cảm (mật khẩu, token). Cả hai có thể đưa vào Pod qua biến môi trường hoặc mount thành file; Spring Boot đọc {{application.yml}}/properties từ file mount rất tự nhiên, còn env map tốt với {{SPRING_*}}. Biến môi trường chỉ được đọc lúc tiến trình khởi động nên đổi ConfigMap/Secret không tự cập nhật Pod đang chạy — thường buộc rollout bằng checksum annotation hoặc {{kubectl rollout restart}}. Secret Kubernetes mặc định chỉ mã hoá base64 (không phải mã hoá bảo mật); cần bật encryption at-rest cho etcd và dùng External Secrets Operator hoặc Sealed Secrets để không lưu bản rõ trong Git.
 
 ### Hiểu nhanh
@@ -14079,7 +14079,7 @@ Tôi giảm chi phí log 70% bằng 3 động tác: (1) Sampling: ERROR/WARN 100
     id: 'devops-161',
     topic: 'devops',
     level: 'senior',
-    q: 'Micrometer export JVM metrics (heap, GC pause, thread) ra Prometheus nhưng cardinality bùng nổ do gắn {{pod}}, {{instance}}, {{job}} vào mọi metric. Bạn thiết kế: (1) recording rules giảm cardinality, (2) relabel_configs drop label không cần, (3) custom metric business SLI (payment success rate, order latency p99) thay vì chỉ metric hạ tầng, và (4) JFR event streaming để continuous profiling không qua metrics.',
+    q: 'JVM metrics từ Micrometer làm cardinality Prometheus bùng nổ vì label {{pod}}, {{instance}}, {{job}} gắn vào mọi metric. Bạn giảm cardinality thế nào ({{relabel_configs}}, recording rules), và thêm business SLI, JFR streaming ra sao?',
     a: `**Tóm tắt:** Cardinality JVM metrics kiểm soát bằng: Prometheus {{relabel_configs}} drop {{pod}}, {{instance}} (giữ {{service}}, {{namespace}}, {{container}}); recording rules pre-aggregate ({{rate(jvm_gc_pause_seconds_sum[5m])}} -> {{job:jvm_gc_pause:rate5m}}). Business SLI metric ({{payment_success_rate}}, {{order_p99_latency}}) quan trọng hơn metric GC. JFR event streaming (JDK 18+) đẩy event liên tục sang OTel Collector -> Tempo, thay thế sampling profiling truyền thống, không làm bùng cardinality metrics.
 
 ### Hiểu nhanh
@@ -14333,7 +14333,7 @@ Tôi kiểm soát cardinality JVM metrics bằng 4 lớp. Lớp 1: Prometheus re
     id: 'devops-162',
     topic: 'devops',
     level: 'senior',
-    q: 'App Spring Boot 3.2+ dùng CDS (Class Data Sharing) và AOT cache (JDK 24+, JEP 483) để giảm startup từ 60s xuống 8s. Bạn mô tả: (1) CDS archive tạo như thế nào trong CI (java -XX:ArchiveClassesAtExit), (2) AOT cache tạo như thế nào (spring.aot.enabled=true), (3) container image layout để mount archive/cache, (4) trade-off: CDS/AOT cache tăng image size, regeneration mỗi build, và incompatibility với một số agent (Java agent, JFR).',
+    q: 'Bạn tạo archive CDS (Class Data Sharing) và AOT cache (JEP 483, JDK 24+) trong CI rồi đóng vào image thế nào để Spring Boot khởi động từ 60s xuống 8s, và phải đánh đổi gì (image size, tái tạo mỗi build, Java agent, JFR)?',
     a: `**Tóm tắt:** CI build: (1) Chạy app đến lúc ContextRefreshedEvent, {{java -XX:ArchiveClassesAtExit=app-cds.jsa -jar app.jar}} tạo CDS archive. (2) Bật {{spring.aot.enabled=true}}, {{./mvnw spring-boot:build-image}} hoặc {{./mvnw package}} sinh AOT cache trong {{target/aot-cache/}}. (3) Image multi-stage copy {{app-cds.jsa}} và {{aot-cache/}} vào layer runtime, {{ENTRYPOINT ["java", "-XX:SharedArchiveFile=app-cds.jsa", "-XX:AOTCache=target/aot-cache", ...]}}. (4) Trade-off: image +50–100MB, CI build +2–5 phút, agent (New Relic, Datadog) có thể conflict với AOT cache — test kỹ trước khi bật prod.
 
 ### Hiểu nhanh
@@ -17744,7 +17744,7 @@ tags: ['SRE', 'Monitoring', 'Alert', 'Golden signals', 'SLO']
     id: 'devops-201',
     topic: 'devops',
     level: 'senior',
-    q: 'Service thanh toán Spring Boot chạy trên Kubernetes (6 replica, consume Kafka, kết nối PostgreSQL via HikariCP). Mỗi lần rolling update bạn vẫn thấy: (1) request đang xử lý bị đứt (connection reset), (2) Pod mới mất 90 giây mới Ready do Flyway migrate, (3) Kafka consumer group rebalance làm lag tăng vọt. Bạn thiết kế liveness/readiness/startup probe, preStop hook, PodDisruptionBudget, maxSurge/maxUnavailable như thế nào để rolling update thực sự zero-downtime?',
+    q: 'Mỗi lần rolling update service thanh toán (6 replica) lại đứt request, Pod mới mất 90 giây mới Ready vì Flyway, Kafka rebalance làm lag tăng vọt. Bạn cấu hình probe, preStop, PDB, maxSurge/maxUnavailable thế nào để thật sự zero-downtime?',
     a: `**Tóm tắt:** Rolling update zero-downtime cần phối hợp 4 cơ chế: (1) **startupProbe** cho phép Pod đủ thời gian chạy Flyway migrate (thường 60–180s) trước khi readiness/liveness bắt đầu kiểm tra, (2) **readinessProbe** chỉ trả OK khi app đã warm-up xong (JIT, pool, Kafka consumer join), gắn vào Service selector để traffic chỉ đi vào Pod ready, (3) **preStop hook + server.shutdown=graceful + terminationGracePeriodSeconds** cho Pod cũ hoàn tất request đang xử lý, flush Kafka offset, đóng HikariCP/DB connection trước SIGTERM, (4) **PodDisruptionBudget (minAvailable) + maxSurge/maxUnavailable** cân bằng số Pod đồng thời chạy để không giảm capacity dưới ngưỡng SLO. Thiếu một trong bốn là rolling update vẫn gây lỗi 5xx hoặc lag Kafka.
 
 ### Hiểu nhanh
@@ -17864,7 +17864,7 @@ Em thiết kế zero-downtime rolling update bằng 4 mỏ neo: startupProbe cho
     id: 'devops-202',
     topic: 'devops',
     level: 'lead',
-    q: 'Team dùng Argo Rollouts (hoặc Flagger) canary cho payment API: 5% → 25% → 50% → 100%, mỗi bước 10 phút. Hiện tại auto-rollback chỉ dựa trên error rate > 1%. Bạn thiết kế cơ chế phân tích canary dựa trên **SLO burn-rate** (error budget consumption), kết hợp **business metrics** (payment success rate, p99 latency), **statistical significance** (minimum sample size), và **multi-window burn-rate alerting** để rollback tự động chính xác, không flapping, không bỏ sót regression nhẹ?',
+    q: 'Canary payment API (Argo Rollouts) chỉ tự rollback khi error rate > 1%. Bạn thiết kế phân tích canary thế nào (SLO burn-rate nhiều cửa sổ, business metric, sample size tối thiểu) để rollback đúng, không flapping, không sót regression nhẹ?',
     a: `**Tóm tắt:** Canary auto-rollback production-grade không chỉ ngưỡng error rate > 1%. Cần: (1) **SLO-based burn-rate**: tính error budget consumption rate từ multi-window (1m, 5m, 15m, 1h) — burn rate > 14.4× (1h window) hoặc > 6× (5m window) mới trigger. (2) **Business SLI**: payment success rate < 99.9% (SLO 99.95%), p99 latency > 500ms (SLO 300ms). (3) **Statistical significance**: yêu cầu minimum sample size (ví dụ 1000 requests) trước khi quyết định, tránh rollback sai do noise. (4) **AnalysisTemplate** (Argo Rollouts) hoặc **MetricTemplate** (Flagger) với weighted scoring: error budget burn (50%), latency SLO (20%), business success rate (20%), resource saturation (10%). (5) **Cooldown & confirmation**: cần 2 window liên tiếp vượt ngưỡng + manual approval gate cho SEV1. Rollback chỉ khi composite score > threshold VÀ statistical power đủ.
 
 ### Hiểu nhanh
@@ -18073,7 +18073,7 @@ Em thiết kế canary auto-rollback dựa trên **SLO burn-rate multi-window** 
     id: 'devops-203',
     topic: 'devops',
     level: 'senior',
-    q: 'Công ty 30 service Spring Boot chạy 4 môi trường (DEV, SIT, UAT, PROD) trên Kubernetes. Hiện dùng ConfigMap/Secret plaintext trong Git repo (GitOps Argo CD). CISO yêu cầu: (1) không secret trong Git, (2) secret rotation tự động không restart app, (3) ngăn chặn secret leak qua log/heap dump/monitoring, (4) audit trail ai truy cập secret khi nào. Bạn thiết kế kiến trúc dùng **External Secrets Operator + AWS Secrets Manager (hoặc HashiCorp Vault)** kết hợp **ConfigMap reload via checksum annotation**, **Spring Cloud Config / @ConfigurationProperties refresh**, và **secret masking** như thế nào?',
+    q: '30 service Spring Boot trên Kubernetes để secret plaintext trong Git. Bạn thiết kế lại thế nào với External Secrets Operator + AWS Secrets Manager/Vault để rotation tự động, không lộ secret qua log/heap dump và có audit trail?',
     a: `**Tóm tắt:** Kiến trúc zero-secret-in-Git: **External Secrets Operator (ESO)** đồng bộ secret từ **AWS Secrets Manager / Vault** vào Kubernetes Secret (không bao giờ lưu secret trong Git). **ClusterSecretStore** xác thực bằng IAM role (IRSA) / Vault AppRole. **ExternalSecret** mapping tạo K8s Secret cho từng namespace/env. **ConfigMap reload** dùng checksum/config annotation + kubectl rollout restart tự động qua reloader hoặc wave controller. **Secret rotation**: ESO refreshInterval + Secret rotation Lambda/Vault rotation → K8s Secret update → reloader detect checksum thay đổi → rolling restart Pod (hoặc Spring Cloud Config @RefreshScope reload không restart cho config non-secret). **Leak prevention**: log masking (Logback pattern), heap dump sanitization (JVM -XX:+HeapDumpOnOutOfMemoryError + script scrub), metrics redaction (Prometheus relabel), audit qua CloudTrail / Vault audit device.
 
 ### Hiểu nhanh
@@ -18432,7 +18432,7 @@ Em thiết kế zero-secret-in-Git bằng External Secrets Operator kết hợp 
     id: 'devops-204',
     topic: 'devops',
     level: 'senior',
-    q: 'Service Spring Boot khởi động 90 giây (Flyway migration, classpath scanning, JIT warm-up). Rolling update maxSurge=1, maxUnavailable=0, startupProbe period=5s failureThreshold=30. Sau khi deploy, monitoring ghi nhận p99 tăng vọt 5 phút trong khi startup probe vẫn xanh. Bạn giải thích vì sao startup probe không ngăn chặn request vào Pod chưa sẵn sàng, và cấu hình probe + readiness + preStop thế nào để thực sự zero-downtime?',
+    q: 'Spring Boot khởi động 90 giây; sau rolling update, p99 tăng vọt 5 phút dù startupProbe vẫn xanh. Vì sao startupProbe không ngăn request vào Pod chưa sẵn sàng, và bạn cấu hình readiness, preStop thế nào để zero-downtime thật?',
     a: `**Tóm tắt:** startupProbe chỉ gating liveness/readiness — nó **không** ngăn Pod nhận traffic. Kubernetes tạo Pod, chạy startupProbe; khi startup pass, Pod chuyển sang chạy readinessProbe. Nếu readiness probe báo xanh (ví dụ chỉ check HTTP 200) **trước** khi warm-up xong, Pod vào EndpointSlice và nhận request khi JIT còn lạnh, p99 vọt. Cách đúng: startupProbe check liveness endpoint, readinessProbe check readiness endpoint KÈM custom warmup indicator, preStop sleep để chờ endpoint gỡ, graceful shutdown chờ in-flight, terminationGracePeriodSeconds > preStop + shutdown timeout.,
 
 ### Hiểu nhanh
@@ -18797,7 +18797,7 @@ Canary 5% pass mà 25% fail là vấn đề statistical significance: 5 RPS * 10
     id: 'devops-206',
     topic: 'devops',
     level: 'senior',
-    q: 'Service Java cần kết nối PostgreSQL. Thay vì password tĩnh trong Secret, bạn dùng HashiCorp Vault dynamic database credentials: Vault tạo user tạm TTL 1h cho mỗi Pod, Spring Cloud Vault inject credential. Pod restart lấy credential mới, nhưng HPA scale-out 10 Pod cùng lúc khiến Vault rate-limit và DB quá tải tạo user. Bạn thiết kế cached credential, lease renewal, và connection pool sizing thế nào để vừa an toàn vừa không sập khi scale?',
+    q: 'Mỗi Pod lấy credential PostgreSQL động từ Vault (user tạm TTL 1h); HPA scale-out 10 Pod cùng lúc làm Vault rate-limit và DB quá tải vì tạo user. Bạn thiết kế cache credential, lease renewal và pool sizing thế nào để không sập?',
     a: `**Tóm tắt:** Dynamic secret rất an toàn nhưng **không miễn phí**: mỗi credential là một lệnh {{CREATE ROLE}} trên PostgreSQL, tốn CPU/lock, và Vault có rate-limit. Service 10 replica cùng restart → 10 {{CREATE ROLE}} đồng thời + 10 connection pool mới → DB cạn connection. Giải pháp: (1) Vault {{lease}} TTL đủ dài (4-8h) + Spring Cloud Vault {{cache}} credential in-memory (không đọc Vault mỗi request); (2) HikariCP {{maximumPoolSize}} tính theo max replica: {{maxPool = maxReplica * poolPerPod}} nhỏ hơn {{max_connections}} của DB; (3) Pod dùng {{preStop}} hook {{revoke-self}} credential khi tắt; (4) Argo Rollouts {{step pause}} + {{canary}} scale chậm để tránh thundering herd; (5) {{Vault Agent sidecar}} hoặc {{CSI driver}} renew lease nền, app không lo expired credential.
 
 ### Hiểu nhanh
@@ -21015,7 +21015,7 @@ Tôi coi alert như code: phải có owner, có kiểm thử và có review. Tr�
   id: 'devops-234',
   topic: 'devops',
   level: 'senior',
-  q: 'Service Spring Boot khởi động 60–90 giây (Flyway migration, cache warm, JIT). Bạn cấu hình startupProbe, livenessProbe, readinessProbe như thế nào để: (a) bảo vệ khởi động chậm, (b) không restart oan khi GC pause hoặc JIT warm-up, (c) Pod mới chỉ nhận traffic sau khi warm-up xong, và (d) graceful shutdown với virtual thread (Java 21) hoạt động đúng? Giải thích tại sao đừng dùng livenessProbe kiểm tra DB.',
+  q: 'Service Spring Boot khởi động 60–90 giây: bạn cấu hình startup, liveness, readiness probe thế nào để không restart oan, chỉ nhận traffic sau warm-up và shutdown êm với virtual thread, và vì sao liveness không được kiểm tra DB?',
   a: `**Tóm tắt:** Ba probe có ba nhiệm vụ riêng: startupProbe che giai đoạn khởi động (Flyway, JIT), livenessProbe chỉ restart khi JVM treo (deadlock), readinessProbe gỡ traffic khi tạm thời không phục vụ được. Liveness **không bao giờ** kiểm tra DB — DB chậm 30 giây sẽ làm **tất cả Pod restart cùng lúc**, mất cache và dồn tải lên DB đang recover. Với Java 21 virtual thread, shutdown hook cần chờ carrier thread; cấu hình preStop sleep, terminationGracePeriodSeconds đủ lớn, và đừng đặt CPU limit quá chặt gây throttling khi JIT.
 
 ### Hiểu nhanh
@@ -21342,7 +21342,7 @@ Kết quả: 3 deploy canary liên tiếp: 0 rebalance storm (lag max 200), 0 du
   id: 'devops-236',
   topic: 'devops',
   level: 'senior',
-  q: 'Hệ thống 30 service Spring Boot, 4 môi trường (DEV, SIT, UAT, PROD). Team dùng External Secrets Operator (ESO) đồng bộ từ AWS Secrets Manager, nhưng gặp 3 vấn đề: (1) rotation mật khẩu DB gây 5xx vì HikariCP giữ connection cũ, (2) dev sửa secret trực tiếp trên AWS Console không qua Git → drift, (3) SOPS dùng cho Helm values file nhưng merge conflict trên ciphertext khó giải quyết. Bạn thiết kế quy trình quản lý secret đa môi trường: ESO refresh interval, rotation strategy (dual-user/overlap), drift detection, và SOPS pattern cho Helm values tách plain/sensitive.',
+  q: 'Team dùng External Secrets Operator với AWS Secrets Manager nhưng rotation mật khẩu DB gây 5xx (HikariCP giữ connection cũ), sửa tay trên Console gây drift, SOPS bị merge conflict trên ciphertext. Bạn thiết kế lại quy trình secret thế nào?',
   a: `**Tóm tắt:** Quản lý secret đa môi trường cần ba trụ cột: (1) **ESO** làm cầu nối Secrets Manager → K8s Secret, với {{refreshInterval}} phù hợp và **rotation dual-user** (AWS RDS hỗ trợ 2 user luân phiên) để HikariCP không bị connection lỗi. (2) **Drift detection**: Argo CD {{ignoreDifferences}} cho Secret do ESO quản lý + policy Kyverno cấm update Secret thủ công + CI check {{aws secretsmanager get-secret-value}} so với Git. (3) **SOPS cho Helm values**: tách file {{values.yaml}} (plain config) và {{values-secret.yaml}} (chỉ field nhạy cảm được SOPS encrypt), merge conflict chỉ xảy ra trên plaintext, ciphertext không bao giờ merge thủ công.
 
 ### Hiểu nhanh
@@ -21849,7 +21849,7 @@ Kết quả: Rotation 0 5xx (dual-user + maxLifetime), drift phát hiện < 30 p
   id: 'devops-240',
   topic: 'devops',
   level: 'senior',
-  q: 'Monorepo Java 60 module, CI 35 phút (Gradle). Flaky test 8% làm job retry nhiều lần, remote cache hit rate 40%, test không chạy song song tối ưu, và không có test impact analysis. Bạn rút gọn CI xuống dưới 10 phút bằng: (a) flaky test quarantine + auto-retry policy, (b) Gradle Enterprise / Develocity remote build cache + configuration cache, (c) test distribution (sharding) và predictive test selection (chỉ chạy test liên quan thay đổi), (d) module-level parallel execution với --max-workers và fork options. Giải thích tại sao không chỉ bật parallel mà không đo dependency graph.',
+  q: 'Monorepo Gradle 60 module, CI 35 phút, 8% test flaky, cache hit 40%. Bạn đưa CI xuống dưới 10 phút thế nào (quarantine flaky, remote cache, sharding, chọn test theo thay đổi), và vì sao bật parallel mà không đo dependency graph là chưa đủ?',
 a: `
 **Tóm tắt:** CI chậm không chỉ vì build chậm — flaky test gây retry, cache miss làm compile lại, test chạy đầy đủ trên thay đổi nhỏ, và parallel execution không thông minh làm CPU tranh chấp. Giải pháp hệ thống: (1) **Quarantine flaky test** vào suite riêng, auto-retry 2 lần với exponential backoff, metric flakiness rate < 1%. (2) **Remote build cache** (Gradle Enterprise/Develocity) cho compile/test output, **configuration cache** bỏ qua bước cấu hình, cache key ổn định nhờ reproducible build. (3) **Predictive test selection** (test impact analysis): Gradle Enterprise / Maven Surefire reporter + dependency graph → chỉ chạy test transitive depend trên file thay đổi. (4) **Test distribution** sharding: chia test suite theo historical duration cân bằng thời gian, chạy song song trên nhiều agent. (5) **Module parallel** {{--max-workers}} + {{forkOptions}} JVM riêng cho test, tránh GC contention. Kết quả: 35p → 8p p95.
 
@@ -22049,7 +22049,7 @@ CI 35 phút không chấp nhận được. Tôi đo từng stage: compile 12p, t
   id: 'devops-241',
   topic: 'devops',
   level: 'lead',
-  q: 'Team cần image Java 21 Spring Boot 3.3: kích thước < 50MB, khởi động < 2s (cold), bảo mật (non-root, read-only, no-shell, SBOM, SLSA provenance, cosign ký), và có thể debug production khi cần (jcmd, jstack, heap dump) mà không cài thêm tool. Bạn thiết kế image dùng: (a) jlink custom JRE + CDS (Class Data Sharing) + AOT compilation, (b) distroless base (gcr.io/distroless/java21-debian12) + debug sidecar pattern, (c) SBOM (Syft) + SLSA provenance (SLSA Build Level 3) + cosign keyless signing, (d) multi-arch (amd64/arm64) build. Giải thích tại sao không dùng {{jpackage}} hay {{native-image}} cho trường hợp này.',
+  q: 'Image Spring Boot 3.3 (Java 21) cần < 50MB, cold start < 2s, non-root, không shell, có SBOM và chữ ký, vẫn debug được bằng jcmd. Bạn thiết kế thế nào (jlink, CDS, distroless, debug sidecar) và vì sao không dùng {{jpackage}} hay {{native-image}}?',
   a: `
 **Tóm tắt:** Image < 50MB, cold start < 2s, bảo mật production-grade, có debug capability: dùng **jlink custom JRE** (chỉ module cần thiết, ~25MB) + **CDS** (AppCDS archive chia sẻ class metadata giữa process, giảm 30-50% startup) + **AOT compilation** (Spring AOT + GraalVM native-image-light hoặc Spring AOT processing) cho instant startup. Base **distroless java21-debian12** (non-root, read-only, no-shell, glibc tối thiểu). **Debug sidecar pattern**: Pod chính distroless, sidecar {{gcr.io/distroless/java21-debian12:debug}} (có jcmd, jstack, jmap, shell) share PID namespace + volume {{/tmp}} → {{kubectl debug}} attach sidecar, dùng jcmd trên PID 1. **SBOM** (Syft SPDX/JSON) + **SLSA Level 3 provenance** (build trên trusted builder, hermetic, reproducible) + **cosign keyless** (OIDC token, không quản lý private key). Multi-arch buildx. Không dùng {{jpackage}} (tạo installer, không phù hợp container) hay {{native-image}} (compile time 10-30p, closed-world assumption phá Spring proxy/AOP, reflection config maintenance gánh nặng) — Spring Boot 3.3 AOT + CDS cho startup < 2s đủ rồi.
 
@@ -22319,7 +22319,7 @@ Tôi thiết kế image production-grade theo 4 cột: (1) **Kích thước & st
   id: 'devops-242',
   topic: 'devops',
   level: 'senior',
-  q: 'Hệ thống 50 service, team 8 người on-call quay vòng. Alert fatigue: 200 alert/ngày, precision 12%, MTTD 45 phút cho P1. Bạn thiết kế hệ thống alert 4 golden signals (latency, traffic, errors, saturation) **mở rộng cho JVM** (GC pause, heap usage, thread pool queue, safepoint count) + **correlation alert** (gộp alert liên quan thành 1 incident) + **adaptive threshold** (seasonal baseline) + **notification routing** (PagerDuty cho P1, Slack cho P2/P3, email daily digest cho noise) + **synthetic canary** (blackbox probe mỗi 30s) để giảm noise 80% và MTTD < 5 phút. Giải thích tại sao alert chỉ ngưỡng tĩnh trên CPU/memory là không đủ.',
+  q: '50 service sinh 200 alert/ngày, chỉ 12% là sự cố thật, P1 mất 45 phút mới phát hiện. Bạn thiết kế lại alerting thế nào (golden signals cho JVM, gộp alert, adaptive threshold, routing, synthetic probe) và vì sao ngưỡng tĩnh CPU/memory không đủ?',
   a: `
 **Tóm tắt:** Alert fatigue xuất phát từ: alert ngưỡng tĩnh (CPU > 80%) không hiểu ngữ cảnh, thiếu golden signals thực sự quan trọng cho JVM (GC, heap, thread pool), mỗi sự cố sinh ra 20 alert riêng lẻ thay vì 1 incident, và notification gửi hết cho mọi người. Giải pháp: (1) **4 Golden Signals mở rộng JVM**: latency (p50/p99), traffic (RPS), errors (5xx rate), saturation (CPU, memory, **GC pause p99 > 500ms, heap old gen > 80%, thread pool queue > 100, safepoint count spike**). (2) **Correlation alert**: Alertmanager inhibition rules + grouping gộp alert cùng service/cùng nguyên nhân thành 1 incident (dedup 20→1). (3) **Adaptive threshold**: baseline seasonal (hourly/daily/weekly) từ Prometheus {{quantile_over_time}} + {{predict_linear}}, ngưỡng động = baseline + 3σ. (4) **Notification routing**: P1 (page PagerDuty, escalate 5p), P2 (Slack thread, acknowledge 15p), P3 (email daily digest), noise (log chỉ, không notify). (5) **Synthetic canary**: blackbox probe {{/health}}, {{/api/payment}} mỗi 30s từ 3 region, alert khi p99 > SLO hoặc error rate > 1%. Kết quả: alert/ngày 200→40, precision 12%→65%, MTTD P1 45p→4p.
 
@@ -22613,7 +22613,7 @@ Alert fatigue không phải do alert nhiều, mà do alert **không thông minh*
     id: 'devops-243',
     topic: 'devops',
     level: 'senior',
-    q: 'Monorepo Java 60 module, CI trung bình 25 phút mỗi pull request. Khi lập trình viên chỉ sửa một module, toàn bộ repository vẫn được build lại, cả 3000 thử nghiệm chạy tuần tự, và các giai đoạn kiểm tra (lint, thử nghiệm đơn vị, thử nghiệm tích hợp, quét bảo mật, đóng gói) chờ nhau theo thứ tự. Bạn thiết kế lại pipeline CI thế nào để rơi xuống dưới 10 phút, và vì sao không nên chỉ bật --parallel mà không đo đồ thị phụ thuộc module?',
+    q: 'Monorepo Java 60 module, CI 25 phút mỗi PR vì build lại toàn bộ, 3000 test chạy tuần tự, các stage chờ nhau. Bạn đưa CI xuống dưới 10 phút thế nào, và vì sao không nên chỉ bật {{--parallel}} khi chưa đo đồ thị phụ thuộc module?',
     a: `**Tóm tắt:** CI monorepo Java chậm vì build lại hết mọi module, chạy đầy đủ bộ test trên mỗi thay đổi nhỏ, và các giai đoạn chạy tuần tự. Giảm xuống dưới 10 phút bằng: chỉ build module bị ảnh hưởng qua {{git diff}} và đồ thị phụ thuộc module; cache Maven/Gradle theo hash file khóa thay vì theo nhánh; chia bộ test thành shard theo thời lượng lịch sử, chạy song song trên nhiều agent; chạy các giai đoạn CI song song; hủy lần chạy cũ khi commit mới trên cùng nhánh. Trade-off: cần nhiều agent CI và duy trì danh sách thử nghiệm flaky, nhưng vòng phản hồi developer rút gấp ba lần.
 
 ### Hiểu nhanh
@@ -22709,7 +22709,7 @@ CI 25 phút trên monorepo Java không thể chấp nhận được. Tôi đo t�
     id: 'devops-244',
     topic: 'devops',
     level: 'senior',
-    q: 'Image Spring Boot của team chạy dưới user root, dùng JDK đầy đủ khoảng 450 MB, có shell và chưa bao giờ được quét lỗ hổng. Sau khi dịch vụ bảo mật báo CVE Critical trong gói hệ điều hành của image base, team mất ba tuần mới build lại mọi image. Bạn chọn image base Java cho production và cấu hình container chạy an toàn thế nào? Khi image base bị CVE Critical, quy trình tự động từ phát hiện đến triển khai lại sản xuất chạy như thế nào, và làm sao đảm bảo image chạy trên sản xuất chính là image đã được quét?',
+    q: 'Image Spring Boot chạy root, dùng JDK đầy đủ 450 MB, có shell, chưa từng quét; một CVE Critical ở image base mất ba tuần mới vá xong. Bạn chọn base image và cấu hình container thế nào, và tự động vá CVE ra sao để PROD chạy đúng image đã quét?',
     a: `**Tóm tắt:** Production chỉ cần JRE, không cần JDK (trình biên dịch javac và công cụ build). Chọn base image tối giản (distroless JRE hoặc JRE trên Debian cắt bớt gói hệ điều hành), chạy user non-root, hệ thống tệp chỉ đọc, từ chối đặc quyền kernel, không có shell. Image được quét lỗ hổng trong CI (Trivy chặn CVE Critical/Cao có bản vá), gắn theo digest bất biến (mã băm sha256), và promote cùng một digest qua môi trường. Base image được theo dõi tự động: Dependabot/Renovate mở PR nâng digest khi bản vá ra, CI rebuild, quét lại, và triển khai lại. Debug sản xuất không ssh vào container (không có shell) mà dùng Actuator hoặc container tạm kèm JDK.
 
 ### Hiểu nhanh
@@ -22940,7 +22940,7 @@ Cảnh báo xử lý nền không thể sao chép từ cảnh báo API HTTP vì 
     id: 'devops-246',
     topic: 'devops',
     level: 'senior',
-    q: 'Service Spring Boot chạy cùng sidecar (Istio Envoy hoặc Cloud SQL Auth proxy). Mỗi lần rollout vẫn có 502/503 dù đã bật graceful shutdown và preStop. Vì sao sidecar phá thứ tự tắt, và native sidecar containers (Kubernetes 1.29+, restartPolicy: Always) giải quyết thế nào? Bạn cấu hình preStop, terminationGracePeriodSeconds và thứ tự shutdown ra sao?',
+    q: 'Pod Spring Boot có sidecar (như Envoy) vẫn lỗi 502/503 khi rollout dù đã bật graceful shutdown và preStop. Vì sao sidecar phá thứ tự tắt, và bạn sửa thế nào (native sidecar Kubernetes 1.29+, preStop, {{terminationGracePeriodSeconds}})?',
     a: `**Tóm tắt:** Sidecar là container phụ chạy cùng Pod (Envoy của service mesh, Cloud SQL Auth proxy, Vault agent...). Khi Pod bị xoá, kubelet gửi SIGTERM cho **mọi** container **cùng lúc**; Envoy tắt listener và thoát **trước** khi app kịp drain, nên request đang chạy bị cắt thành 502/503. Native sidecar (init container có restartPolicy: Always, Kubernetes 1.29+) khởi động **trước** app và tắt **sau cùng**, nên app drain xong thì proxy mới thoát. Kết hợp preStop sleep cho app, holdApplicationUntilProxyStarts cho lúc khởi động, và terminationGracePeriodSeconds đủ lớn.
 
 ### 1. Vì sao sidecar phá graceful shutdown
@@ -24412,7 +24412,7 @@ Em phân biệt rõ shadow và canary. Shadow là gateway nhân bản sao reques
     id: 'devops-270',
     topic: 'devops',
     level: 'lead',
-    q: 'Bạn là lead nền tảng cho 20 team chạy Spring Boot trên Kubernetes qua 4 môi trường DEV, SIT, UAT, PROD. Một lần sửa tay ConfigMap ở PROD làm Pod CrashLoopBackOff 12 phút vì thiếu cấu hình bắt buộc, và mật khẩu DB từng bị commit nhầm vào Git. Bạn thiết kế quy trình promote cấu hình từ DEV lên PROD thế nào: cấu hình nào nằm trong Git, secret lấy từ đâu, kiểm tra tự động nào chặn lỗi trước khi chạm PROD, và rollback cấu hình độc lập với code ra sao?',
+    q: 'Sửa tay ConfigMap ở PROD gây CrashLoopBackOff 12 phút, mật khẩu DB từng bị commit vào Git. Bạn thiết kế promote cấu hình DEV lên PROD thế nào (gì nằm trong Git, secret ở đâu, kiểm tra tự động nào), và rollback cấu hình độc lập với code ra sao?',
     a: `**Tóm tắt:** Cấu hình không nhạy cảm đi qua Git dưới dạng **artifact có version** (bản đóng gói cố định không sửa tay), secret **không bao giờ nằm trong Git** mà do kho secret của từng môi trường cấp qua External Secrets Operator; pipeline bắt buộc render thử bản cuối cho từng môi trường, validate schema, quét secret và chạy kiểm tra khởi động với tên biến môi trường của PROD nhưng giá trị giả. Promote là di chuyển cùng một cặp image digest và config version qua các cổng phê duyệt, rollback cấu hình là quay lại config version trước đó bằng một lần deploy nguyên tử, không sửa tay trên cluster.
 
 ### Hiểu nhanh

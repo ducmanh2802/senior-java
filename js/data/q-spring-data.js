@@ -7559,7 +7559,7 @@ ALTER TABLE orders ADD COLUMN note VARCHAR(255), ALGORITHM=INSTANT;
 },
 {
   id: 'db-037', topic: 'db', level: 'mid',
-  q: 'Màn hình "đơn hàng gần đây" chạy {{SELECT ... FROM orders WHERE customer_id = ? AND status = ? ORDER BY created_at DESC LIMIT 20}} mất 800ms dù đã có index trên {{customer_id}}. Bạn thiết kế index thế nào cho query có ORDER BY + LIMIT, thứ tự cột quyết định ra sao, và kiểm chứng bằng EXPLAIN thế nào?',
+  q: 'Query đơn hàng gần đây lọc {{customer_id}} và {{status}}, {{ORDER BY created_at DESC LIMIT 20}}, mất 800ms dù đã có index trên {{customer_id}}. Bạn thiết kế index với thứ tự cột thế nào, và kiểm chứng bằng EXPLAIN ra sao?',
   a: `**Tóm tắt:** Index chỉ trên {{customer_id}} giúp tìm đúng khách hàng, nhưng DB vẫn phải đọc **mọi** đơn của khách đó, lọc status rồi **sắp xếp** mới lấy 20 dòng. Index ghép {{(customer_id, status, created_at)}} đặt cột so sánh bằng trước, cột sắp xếp sau, nên DB đi thẳng tới đúng đoạn index đã có sẵn thứ tự, đọc 20 entry rồi dừng. Quy tắc: **bằng (=) trước, sắp xếp sau, khoảng (range) cuối**.
 
 ### Bước 1: vì sao index một cột chưa đủ
@@ -8864,7 +8864,7 @@ Xử lý: cho query báo cáo/đếm dùng {{em.setFlushMode(FlushModeType.COMMI
   id: 'jpa-043',
   topic: 'jpa',
   level: 'lead',
-  q: 'Ở quy mô lớn, bạn thiết kế chiến lược fetch (nạp dữ liệu quan hệ) thế nào: khi nào dùng EntityGraph ({{jakarta.persistence.fetchgraph}} vs {{loadgraph}}), khi nào chấp nhận tách query/batch, và vì sao {{hibernate.query.fail_on_pagination_over_collection_fetch}} là "công tắc an toàn"? Làm sao xử lý 2 collection dạng bag mà không che giấu lỗi dữ liệu?',
+  q: 'Bạn thiết kế chiến lược fetch thế nào (EntityGraph {{fetchgraph}} hay {{loadgraph}}, tách query/batch, bật {{hibernate.query.fail_on_pagination_over_collection_fetch}}), và xử lý 2 collection dạng bag ra sao mà không che giấu lỗi dữ liệu?',
   a: `**Tóm tắt:** Fetch strategy (chiến lược nạp) tốt là **đúng dữ liệu + kiểm soát số query + kiểm soát bộ nhớ**, không có một nút "fetch all". {{EntityGraph}} cho phép khai báo thuộc tính cần nạp theo từng use case: **fetchgraph** chỉ nạp những gì graph chỉ định (các attribute khác thường trở về LAZY theo spec semantics, nhưng cần kiểm chứng với provider/version), **loadgraph** nạp những gì chỉ định và vẫn tôn trọng fetch type còn lại theo mặc định — thực tế Hibernate có chi tiết tinh tế nên phải test. Với collection join + phân trang, {{hibernate.query.fail_on_pagination_over_collection_fetch}} buộc Hibernate ném lỗi thay vì âm thầm phân trang trong bộ nhớ (gây OOM/latency). Hai bag cùng fetch join gây {{MultipleBagFetchException}}; đổi sang {{Set}} chỉ an toàn khi bạn thiết kế {{equals/hashCode}} đúng cho entity và chấp nhận ngữ nghĩa không trùng/thứ tự.
 
 ### Bước 1: Thuật ngữ
@@ -19595,7 +19595,7 @@ Một service dùng chung tạo {{registry.counter("acme.api.calls", "path", uri
   id: 'spring-115',
   topic: 'spring',
   level: 'lead',
-  q: '(Lead) Bạn viết một starter nội bộ dùng cho 20 service: vài service là Spring MVC (servlet), vài service là WebFlux (reactive), vài service non-web (batch/job). Bạn thiết kế auto-configuration thế nào để mỗi loại chỉ nạp đúng phần của nó ({{@ConditionalOnWebApplication}}, {{@ConditionalOnClass}}, tách {{@Configuration}} lồng nhau) và cho phép tắt hẳn bằng {{spring.autoconfigure.exclude}}? Bẫy {{NoClassDefFoundError}} ở đây là gì?',
+  q: 'Starter nội bộ dùng cho 20 service gồm MVC, WebFlux và batch: bạn thiết kế auto-configuration thế nào để mỗi loại chỉ nạp đúng phần của nó, tắt được bằng {{spring.autoconfigure.exclude}}, và bẫy {{NoClassDefFoundError}} nằm ở đâu?',
   a: `**Tóm tắt:** Một starter phục vụ nhiều kiểu app phải chia auto-config thành các phần **có điều kiện theo loại ứng dụng và theo classpath**: {{@ConditionalOnWebApplication(type = SERVLET)}} chỉ nạp phần servlet, {{type = REACTIVE}} chỉ nạp phần WebFlux, {{type = NONE}} cho app non-web; {{@ConditionalOnClass}} để phần nào cần thư viện vắng mặt thì bỏ qua. Mỗi phần là một {{@Configuration}} lồng nhau để điều kiện độc lập. Cho phép opt-out bằng {{spring.autoconfigure.exclude}} (liệt kê tên class auto-config). Bẫy: đặt {{@ConditionalOnClass}} ở method với class literal của thư viện vắng mặt → {{NoClassDefFoundError}} khi nạp config; phải đặt ở class level hoặc dùng tên class dạng chuỗi.
 
 ### Vì sao phải chia theo loại app
@@ -19673,7 +19673,7 @@ Starter {{acme-common}} có một auto-config gộp bean servlet và bean reacti
   id: 'spring-116',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn phát hành một starter nội bộ dùng chung cho 20 service (MVC, WebFlux, batch). Khi nâng cấp starter, một service batch không start vì kéo bean WebFlux, một service MVC báo version conflict của thư viện HTTP client, và CI test starter không phát hiện. Bạn thiết kế quy trình release, versioning, test matrix và migration từ spring.factories sang META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports (Boot 3) như thế nào để tránh các sự cố này?',
+  q: 'Nâng starter nội bộ xong, service batch không start vì kéo bean WebFlux, service MVC conflict version HTTP client, CI không phát hiện. Bạn thiết kế lại release, versioning, test matrix và migration sang {{AutoConfiguration.imports}} thế nào?',
   a: `**Tóm tắt:** Một starter dùng chung nhiều loại app và nhiều team phải coi như một sản phẩm có lifecycle riêng: versioning semantic, test matrix đa chiều (loại app × phiên bản Boot × phiên bản Java), publish multi-module để tách phần bắt buộc và phần optional, và migration Boot 3 dùng AutoConfiguration.imports thay vì spring.factories. Quy tắc vàng: **không bao giờ** gộp dependency xung đột vào một module, và **luôn** test matrix đầy đủ trước khi release.
 ### Phân tách module theo độ phụ thuộc
 Thay vì một jar chứa tất cả, chia thành ba module Maven/Gradle:
@@ -19747,7 +19747,7 @@ Công ty 20 service, starter {{platform-common}} version 2.1.0 kéo {{netty-tran
   id: 'spring-117',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn dùng @ConfigurationProperties bind cấu hình phức tạp: nested object, List<Map<String, Duration>>, sealed interface cho đa hình cấu hình, và validation chéo (cross-field: nếu auth.type=OAUTH2 thì clientId+clientSecret bắt buộc, nếu type=JWT thì publicKey bắt buộc). Cách triển khai fail-fast lúc startup, test ApplicationContextRunner, và xử lý relaxed binding cho key Map chứa ký tự đặc biệt như thế nào?',
+  q: 'Bind cấu hình bằng {{@ConfigurationProperties}} ({{List<Map<String, Duration>>}}, sealed interface, validation chéo theo auth.type): làm sao fail-fast lúc startup và test bằng ApplicationContextRunner, và xử lý key Map có ký tự đặc biệt thế nào?',
   a: `**Tóm tắt:** @ConfigurationProperties kết hợp record immutable, @Validated, JSR-380 annotation, custom validator class-level (@AssertTrue) và sealed interface cho đa hình. Fail-fast đạt được nhờ validation chạy trong ConfigurationPropertiesBindingPostProcessor lúc context refresh. Relaxed binding tự map kebab-case/snake_case/UPPER_CASE sang camelCase, nhưng key Map chứa dấu chấm/gạch ngang cần @ConstructorBinding với tên parameter khớp sau khi relaxed.
 ### Cấu trúc record bất biến + sealed interface
 ~~~java
@@ -19869,7 +19869,7 @@ Hệ thống 15 service dùng starter {{security-config}} version 3.0. Cấu hì
   id: 'spring-118',
   topic: 'spring',
   level: 'lead',
-  q: 'Bạn là architect của platform observability cho 20 service Spring Boot 3. Thiết kế chuẩn đặt tên metric (namespace, đơn vị, hậu tố _total), bucket histogram cho SLO p99 < 500ms / p99.9 < 2s, exemplar liên kết trace, và MeterFilter tập trung chặn high-cardinality tag (userId, requestId, orderId) nhưng cho phép low-cardinality (region, channel, outcome). Làm sao enforce chuẩn này qua starter dùng chung, CI gate, và review tự động?',
+  q: 'Bạn đặt chuẩn metric cho 20 service Spring Boot 3 thế nào (tên, đơn vị, histogram bucket cho SLO p99 < 500ms, exemplar, MeterFilter chặn tag high-cardinality như userId), và enforce chuẩn đó qua starter dùng chung, CI gate ra sao?',
   a: `**Tóm tắt:** Chuẩn metric là hợp đồng giữa code và hệ thống quan sát. Tên metric: namespace chấm (http.server.requests, acme.order.processing), timer đơn vị giây (Micrometer tự đổi), counter tự thêm _total. Tag chỉ low-cardinality (tập hữu hạn). Histogram bucket tùy SLO: p99 < 500ms cần bucket mịn quanh 500ms; p99.9 < 2s cần bucket log-scale đến 2s. Exemplar bật histogram + Micrometer Tracing bridge. Enforce tập trung: starter cung cấp MeterFilter bean (ignoreTags, maximumAllowableTags, denyNameStartsWith), CI chạy test khẳng định metric quan trọng không có tag cấm, PR check tự động so sánh prometheus_tsdb_head_series trước/sau merge.
 ### Quy ước đặt tên (Micrometer + Prometheus)
 | Yếu tố | Quy tắc | Ví dụ |

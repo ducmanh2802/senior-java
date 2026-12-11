@@ -188,20 +188,16 @@ Hãy hình dung một quầy giao dịch ngân hàng. corePoolSize là số giao
 3. **Queue đầy** → tạo thread mới cho tới maximumPoolSize. Đây là "chế độ khẩn cấp" để xả tải.
 4. **Đã max và queue vẫn đầy** → gọi RejectedExecutionHandler.
 
-~~~text
-submit(task)
-   |
-   v
-threads < core ? --yes--> tạo thread mới
-   | no
-   v
-queue.offer ok ? --yes--> nằm chờ trong queue
-   | no (đầy)
-   v
-threads < max ? --yes--> tạo thread "thời vụ"
-   | no
-   v
-rejection policy
+~~~flow
+title: ThreadPoolExecutor xử lý submit(task)
+dir: TB
+submit[submit(task)] -> core{threads < core?}
+core -> newCore[Tạo thread mới, chạy task ngay]: có
+core -> offer{queue.offer ok?}: không
+offer -> queued[Nằm chờ trong queue]: có
+offer -> max{threads < max?}: không (đầy)
+max -> extra[Tạo thread "thời vụ"]: có
+max -> reject[Rejection policy]: không
 ~~~
 
 ### Constructor đầy đủ
@@ -469,12 +465,13 @@ Deadlock giống hai xe ô tô gặp nhau trên cây cầu một làn: mỗi xe 
 3. **No preemption** — không thể tước lock khỏi thread đang giữ. Phá bằng {{tryLock}} có timeout: chờ không được thì tự nhả.
 4. **Circular wait** — vòng: A chờ B, B chờ A. Phá bằng lock ordering — cách bền vững nhất.
 
-~~~text
-Thread-A: giữ lock(acc#1) ---- chờ ----> lock(acc#2)
-                ^                              |
-                |                              v
-Thread-B: chờ lock(acc#1) <---- giữ ---- lock(acc#2)
-  => vòng khép kín: không ai nhả, không ai tiến
+~~~flow
+title: Vòng chờ khép kín: không ai nhả, không ai tiến
+dir: TB
+ta((Thread-A)) -> l2[lock(acc#2)]: chờ
+l2 -> tb((Thread-B)): đang bị giữ bởi
+tb -> l1[lock(acc#1)]: chờ
+l1 -> ta: đang bị giữ bởi
 ~~~
 
 ### Phát hiện bằng thread dump
@@ -1100,13 +1097,20 @@ Hãy nghĩ tới một trưởng nhóm giao 3 việc cho 3 người rồi ngồi
 3. **Task mồ côi** sống lâu hơn request (không giới hạn vòng đời) — khó suy luận, có thể ghi dữ liệu sau khi request đã trả lỗi.
 4. **Không có khối scope** — không có một điểm "tới đây thì tất cả phải xong".
 
-~~~text
-CompletableFuture:                 StructuredTaskScope:
-request ──┬─ findUser   (lỗi!)     try (scope) {
-          ├─ fetchOrder (vẫn chạy)   fork findUser   (lỗi!)
-          └─ return lỗi              fork fetchOrder -> bị huỷ
-fetchOrder chạy tiếp sau khi        join -> ném lỗi
-request đã trả về (mồ côi)        } // ra khỏi khối: không còn subtask sống
+~~~flow
+title: Một subtask lỗi: CompletableFuture và StructuredTaskScope
+dir: TB
+r1[request] -> u1[findUser: lỗi!]
+r1 -> o1[fetchOrder: vẫn chạy]
+u1 -> e1[request trả về lỗi]
+o1 --> m1[fetchOrder mồ côi, vẫn chạy tiếp]: request đã trả về
+s2[try (scope)] -> u2[findUser: lỗi!]: fork
+s2 -> o2[fetchOrder: bị huỷ]: fork
+u2 -> o2: scope huỷ
+o2 -> j2[join: ném lỗi]
+j2 -> c2[Không subtask nào còn sống]: ra khỏi khối
+group CompletableFuture: r1, u1, o1, e1, m1
+group StructuredTaskScope: s2, u2, o2, j2, c2
 ~~~
 
 ### StructuredTaskScope (API Java 21–24)
@@ -1414,13 +1418,14 @@ Interrupt giống việc gõ cửa phòng và nói "anh dừng tay được rồ
 4. Task bắt exception: khôi phục cờ ({{Thread.currentThread().interrupt()}}), dọn tài nguyên trong finally, return.
 5. Executor thấy task kết thúc, thread được thu hồi; {{awaitTermination}} trả về true.
 
-~~~text
-cancel(true) --> interrupt() --> cờ = true
-                     |
-   đang take()/sleep()?  --yes--> InterruptedException (cờ bị xoá)
-                     |                  -> catch: interrupt() lại + dọn dẹp + thoát
-                     no (đang tính toán)
-                     -> task phải tự kiểm tra isInterrupted() sau mỗi vòng/lô
+~~~flow
+title: cancel(true) chỉ bật cờ: task phản ứng ra sao
+dir: TB
+cancel[cancel(true)] -> intr[interrupt()] -> flag[Cờ interrupt = true]
+flag -> blocked{Đang chờ ở take()/sleep()?}
+blocked -> ie[InterruptedException (cờ bị xoá)]: có
+ie -> handle[catch: interrupt() lại, dọn dẹp, thoát]
+blocked -> check[Mỗi vòng/lô: tự gọi isInterrupted()]: không, đang tính toán
 ~~~
 
 ### Cơ chế
@@ -1645,22 +1650,19 @@ if (r != null) System.out.println(r.bps);     // JMM cho phép in ra 0
 
 Hình dưới cho thấy cùng một câu lệnh {{current = new Rate(150)}} có hai kết cục: phần trên không có happens-before nên thread đọc thấy reference khác null nhưng field bên trong vẫn là 0; phần dưới volatile tạo quan hệ happens-before nên reader thấy đúng giá trị.
 
-~~~text
-KHÔNG an toàn: current là field thường -> không có happens-before
- Thread A (ghi)                          Thread B (đọc)
- 1) new Rate(150): @1.bps = 0
- 2) @1.bps = 150   --+
- 3) current = @1    --+--> JIT/CPU cho B thấy (3) trước (2) được
- 4) r = current ---------> @1 (khác null)
- 5) in r.bps ----------> 0        <- object "nửa vời"
-
-AN TOÀN: current là volatile -> (2) happens-before (3)
- Thread A (ghi)                          Thread B (đọc)
- 1) new Rate(150): @1.bps = 0
- 2) @1.bps = 150
- 3) current = @1    ==hb===> B thấy (3) thì chắc chắn đã thấy (2)
- 4) r = current ---------> @1
- 5) in r.bps ----------> 150      <- thấy đúng giá trị
+~~~seq
+title: current = new Rate(150): hai kết cục
+actors: Thread A | Bộ nhớ chung | Thread B
+note Thread A..Thread B: KHÔNG an toàn: current là field thường, thiếu happens-before
+Thread A -> Bộ nhớ chung: new Rate(150): cấp phát @1, bps = 0
+Thread A -> Bộ nhớ chung: @1.bps = 150
+Thread A -> Bộ nhớ chung: current = @1
+note Bộ nhớ chung..Thread B: JIT/CPU được phép cho B thấy bước 3 trước bước 2
+Bộ nhớ chung --> Thread B: r = current: được @1 (khác null)
+Bộ nhớ chung --> Thread B: in r.bps: ra 0, object "nửa vời"
+note Thread A..Thread B: AN TOÀN: current là volatile, bước 2 happens-before bước 3
+Bộ nhớ chung --> Thread B: r = current: được @1, chắc chắn đã thấy bước 2
+Bộ nhớ chung --> Thread B: in r.bps: ra 150, thấy đúng giá trị
 ~~~
 
 ### Các cách publish an toàn
@@ -2971,11 +2973,17 @@ JFR giống **hộp đen máy bay** gắn sẵn trong JVM: lúc nào cũng ghi l
 4. Chunk cũ hơn {{maxage}} hoặc vượt {{maxsize}} bị xoá — nên đĩa không bao giờ đầy với recording đã giới hạn.
 5. Khi cần, {{JFR.dump}} gom các chunk hiện có thành một file .jfr để phân tích.
 
-~~~text
-thread-1 buffer --+
-thread-2 buffer --+--> global buffer --> chunk 10:00 | chunk 10:10 | ... | chunk 16:00
-thread-N buffer --+                       (chunk cũ hơn maxage=6h bị xoá)
-                                         jcmd JFR.dump --> incident.jfr --> JMC / jfr
+~~~flow
+title: Event JFR đi từ thread tới file phân tích
+dir: TB
+t1[thread-1 buffer] -> gb[Global buffer]
+t2[thread-2 buffer] -> gb
+tn[thread-N buffer] -> gb
+gb -> ch[(File chunk: 10:00, 10:10 … 16:00)]: ghi định kỳ
+ch --> del[Chunk cũ hơn maxage=6h bị xoá]
+ch -> dump[jcmd JFR.dump]: khi có sự cố
+dump -> inc[incident.jfr] -> jmc[JMC / jfr]
+group Trong bộ nhớ JVM: t1, t2, tn, gb
 ~~~
 
 ### Bật trên production
@@ -3651,18 +3659,20 @@ Hãy nghĩ thread như một nhân viên trong văn phòng. NEW: đã ký hợp 
 - **IllegalThreadStateException**: lỗi khi gọi start() lần hai trên cùng một Thread.
 
 ### Sơ đồ chuyển trạng thái
-~~~text
-          start()                      run() kết thúc hoặc ném exception
-  NEW  ----------->  RUNNABLE  ------------------------------------>  TERMINATED
-                      |    ^
-   vào synchronized   |    |  giành được monitor
-   mà đang bị giữ     v    |
-                     BLOCKED
-
-  RUNNABLE  -- wait() / join() / park() ------------->  WAITING
-  RUNNABLE  -- sleep(ms) / wait(ms) / parkNanos() --->  TIMED_WAITING
-  WAITING, TIMED_WAITING -- notify, unpark, hết giờ, interrupt -->  RUNNABLE
-       (riêng wait(): phải giành lại monitor nên đi qua BLOCKED trước)
+~~~flow
+title: Chuyển trạng thái của thread
+dir: LR
+blk[BLOCKED]
+new[NEW] -> run[RUNNABLE]: start()
+blk -> run: giành được monitor
+run -> blk: synchronized bị giữ
+run -> wt[WAITING]: wait() / join() / park()
+run -> tw[TIMED_WAITING]: sleep(ms) / wait(ms) / parkNanos()
+run -> term[TERMINATED]: run() kết thúc hoặc ném exception
+wt -> run
+tw -> run: hết giờ, notify, unpark, interrupt
+wt -> blk: riêng wait(): lấy lại monitor
+group Chờ đánh thức: wt, tw
 ~~~
 
 ### Từng trạng thái
@@ -4200,9 +4210,13 @@ Kiểm tra affected rows: bằng 1 dùng thành công, bằng 0 đã hết lư�
 3. **Fair**: C bắt buộc xếp sau B. JVM phải unpark B, chờ OS lập lịch B (thường cỡ micro giây đến hàng chục micro giây) — trong thời gian đó lock nằm không, không ai dùng.
 4. Vì sao quan trọng: dưới tranh chấp cao, khoảng "lock nằm không" lặp lại ở mọi lần chuyển giao, nên throughput tổng của fair lock có thể thấp hơn nhiều.
 
-~~~text
-Non-fair: A nhả --> C (đang chạy) lấy ngay --> C nhả --> B (vừa thức) lấy
-Fair:     A nhả --> [chờ đánh thức B ... lock trống] --> B lấy --> C phải xếp sau
+~~~flow
+title: Lock được trao cho ai khi A nhả
+dir: TB
+n1[A nhả lock] -> n2[C (đang chạy sẵn) lấy ngay] -> n3[C nhả] -> n4[B (vừa thức) lấy]
+f1[A nhả lock] -> f2[Chờ đánh thức B, lock nằm trống] -> f3[B lấy] -> f4[C phải xếp sau]
+group Non-fair: n1, n2, n3, n4
+group Fair: f1, f2, f3, f4
 ~~~
 
 | | Deadlock | Livelock | Starvation |
@@ -11826,7 +11840,7 @@ Một service thanh toán chạy 6 pod, limits.cpu = 1 (quota 100 ms mỗi perio
   id: 'jvm-066',
   topic: 'jvm',
   level: 'senior',
-  q: 'Pod Java limit 2 GB, heap sau GC chỉ còn 700 MB nhưng thỉnh thoảng bị OOMKilled; working set vượt limit. Ngoài heap và native, những nguồn bộ nhớ nào bị tính vào container? Vì sao ghi file tạm vào emptyDir medium Memory hoặc log nhiều có thể giết pod dù heap nhỏ? Chẩn đoán và giảm thế nào?',
+  q: 'Pod Java limit 2 GB, heap sau GC chỉ 700 MB mà vẫn bị OOMKilled. Ngoài heap và native, còn gì bị tính vào bộ nhớ container (ví dụ emptyDir medium Memory, ghi log nhiều), và bạn chẩn đoán, giảm thế nào?',
   a: `**Tóm tắt:** "Bộ nhớ của container" trong cgroup không chỉ là heap. {{memory.current}} gồm bộ nhớ ẩn danh (anonymous: heap, thread stack, native JVM) cộng page cache cho file mà container đọc/ghi, cộng tmpfs (loại emptyDir medium: Memory) và một phần kernel. Page cache của file thường **reclaim được**: khi cgroup chạm ngưỡng, kernel bỏ bớt trang file sạch để lấy lại bộ nhớ. Nhưng tmpfs **không được reclaim như page cache** (không thể đơn giản drop và đọc lại từ đĩa); các trang tmpfs chỉ giải phóng khi bị swap ra (nếu hệ thống có swap) hoặc khi file bị xoá. Trên Kubernetes swap thường tắt, nên ghi 1 GB vào tmpfs là chiếm 1 GB RAM thật không thể lấy lại; cộng với heap, tổng vượt limit khiến kernel OOMKill pod dù heap vẫn thấp.
 
 ### Hiểu nhanh

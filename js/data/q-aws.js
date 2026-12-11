@@ -9016,7 +9016,7 @@ Tôi chia VPC ngân hàng thành ba tầng trên 2-3 AZ: public subnet chỉ dà
   id: 'aws-128',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống ngân hàng dùng Aurora PostgreSQL với một writer và ba reader qua reader endpoint. Giao dịch chuyển tiền ghi vào writer, còn báo cáo và tra cứu số dư đọc từ reader để giảm tải writer. Khách vừa chuyển tiền xong mà ngay tra số dư lại thấy số cũ do replica lag. Bạn thiết kế Spring Boot route ghi vào writer và đọc vào reader ra sao, xử lý đọc-ngay-sau-ghi, cảnh báo replica lag, và ứng dụng cần làm gì sau khi Aurora failover?',
+  q: 'Aurora PostgreSQL một writer, ba reader: khách vừa chuyển tiền tra số dư lại thấy số cũ do replica lag. Bạn route ghi/đọc trong Spring Boot và xử lý đọc-ngay-sau-ghi thế nào, và ứng dụng cần làm gì khi lag cao hoặc Aurora failover?',
   a: `**Tóm tắt:** Aurora cluster có một writer (nhận ghi) và nhiều reader (chỉ đọc, dùng chung storage, replica lag thường dưới 1 giây nhưng có thể cao hơn khi quá tải). Spring Boot dùng AbstractRoutingDataSource để chọn nguồn dữ liệu: ghi luôn đi tới writer, đọc đi tới reader qua reader endpoint. Để khách không thấy số dư cũ ngay sau khi chuyển tiền, ứng dụng ghi nhãn phiên làm việc (session) trong một khoảng thời gian sau khi ghi và đọc từ writer trong khoảng này. Cần cảnh báo replica lag (ví dụ vượt 5 giây) để tự động chuyển đọc về writer, và sau failover writer mới thì reader endpoint thay đổi thành viên, ứng dụng phải kết nối lại được (DNS TTL ngắn, HikariCP retry).
 
 ### Hiểu nhanh
