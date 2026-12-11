@@ -1,6 +1,6 @@
 # T3490 — Thêm dấu tiếng Việt (lô dia-lesson-09: lesson-banking-041, lesson-autotest-012)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-09/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 2 mục: `lesson-banking-041__body.txt`, `lesson-autotest-012__body.txt` (chỉ thêm dấu, giữ nguyên chữ/markup/xuống dòng). Bỏ qua 0 mục.
+- `node scripts/readability/check.js logs/readability/out/dia-lesson-09` → `OK — 2 dòng hợp lệ`.
+- Lưu ý integrator: vài từ trong bản gốc thiếu chữ cái so với nghĩa dự định (ví dụ banking-041: "thao", "ngoc", "dot", "sot", "let", "chun", "co che") nên dấu được chọn theo đúng skeleton để check strip() trùng khít ("thảo", "ngọc", "đột", "sót", "lét", "chùn", "có chế"); nếu sửa cả chữ thì cần đợt sửa riêng, ngoài phạm vi dia-only.
+- `node scripts/validate.js` vẫn báo lỗi ở các file khác trong worktree dùng chung (không thuộc 2 lesson này, không sửa vì ngoài Owns).
