@@ -6990,5 +6990,330 @@ Thuật ngữ (giải thích lần đầu): **Characterization test** (test đ�
     'Làm sao thuyết phục khách đầu tư thời gian viết characterization test thay vì đi thẳng vào viết tính năng mới?'
   ],
   tags: ['remote', 'legacy-code', 'refactoring', 'characterization-test', 'senior'],
-}
+},
+{
+  id: 'remote-073',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài. Team cần đưa ra quyết định kiến trúc quan trọng (ví dụ: tách service thanh toán, đổi event bus từ Kafka sang Pulsar, hay chốt chuẩn giao tiếp giữa các service) mà nhiều team ở các múi giờ khác nhau đều có liên quan. Bạn viết Architecture Decision Record (ADR) như thế nào, chạy quy trình review và đạt consensus (đồng thuận) bất đồng bộ, và xử lý khi có ý kiến đối lập gay gắt?',
+  a: `**Tóm tắt:** Architecture Decision Record (ADR — bản ghi quyết định kiến trúc) là tài liệu ngắn ghi lại một quyết định kiến trúc quan trọng: bối cảnh, quyết định, hệ quả, và các phương án đã xem xét. Khác với design doc tính năng, ADR mang tính vĩnh viễn, ảnh hưởng nhiều team/service, và thường khó đảo ngược. Với team phân tán múi giờ, bạn viết ADR đủ ngữ cảnh, dùng quy trình "propose → review async → resolve conflicts → record decision" có hạn chót, và ghi nhận cả ý kiến phản đối để sau này ai đọc hiểu được lý do chọn hướng này.
+ 
+### 1. Vì sao cần ADR thay vì design doc thông thường
+ - **Phạm vi**: Design doc tính năng giải quyết một vấn đề hẹp (một feature). ADR quyết định "luật chơi" cho cả hệ thống (ví dụ: mọi service giao tiếp qua async event, không sync HTTP giữa domain).
+ - **Thời gian sống**: Design doc hết hạn khi feature xong. ADR lưu giữ suốt đời hệ thống, dev mới đọc để hiểu tại sao kiến trúc lại như vậy.
+ - **Rủi ro**: Sai design doc → feature chậm. Sai ADR → nợ kỹ thuật lan khắp hệ thống, sửa tốn tháng.
+ - **Consensus**: Design doc thường chỉ cần reviewer đồng ý. ADR cần consensus đa team vì ảnh hưởng chéo.
+ 
+ Thuật ngữ (giải thích lần đầu): **ADR** (Architecture Decision Record) — bản ghi có cấu trúc: Title, Status (Proposed/Accepted/Deprecated/Superseded), Context, Decision, Consequences, Alternatives; **Consensus** (đồng thuận) — không phải mọi người đều thích, mà là không ai còn phản đối mạnh (disagree and commit); **Disagree and commit** — trình bày phản đối, nhưng nếu quyết định đã chốt thì cam kết hỗ trợ thi hành; **event bus** (bus sự kiện — kênh trung gian để service gửi/nhận thông báo như "đơn đã tạo" mà không gọi trực tiếp nhau, ví dụ Kafka là một event bus phổ biến); **monolith** (hệ thống nguyên khối — một ứng dụng Java duy nhất chứa nhiều domain như đơn hàng và thanh toán trong cùng một tiến trình); **saga pattern** (mẫu saga cho luồng nhiều bước qua nhiều service — chia thành các bước nhỏ, mỗi bước có thao tác bù khi bước sau thất bại, ví dụ thanh toán xong mà tạo đơn thất bại thì hoàn tiền bước bù); **PoC** (proof of concept — thử nghiệm nhỏ để chứng minh một ý khả thi trước khi làm thật); **benchmark** (đo hiệu năng mẫu bằng số liệu, ví dụ độ trễ và thông lượng); **runbook** (tài liệu vận hành — các bước xử lý sự cố viết sẵn, như "kiểm tra log nào trước, gọi ai khi nào"); **operational burden** (gánh nặng vận hành — công việc phải làm hằng ngày để hệ thống mới chạy ổn: trực khi lỗi, nâng cấp, vá bảo mật); **mandate** (thẩm quyền quyết định — quyền chính thức được chốt thay cho cả team).
+ 
+### 2. Cấu trúc ADR tối giản (tiếng Anh, dùng được ngay)
+ | Phần | Nội dung |
+ |---|---|
+ | Title | ADR-XXX: Tên quyết định (ví dụ: Use Pulsar for cross-domain events) |
+ | Status | Proposed / Accepted / Deprecated / Superseded by ADR-YYY |
+ | Context | Vấn đề hiện tại, ràng buộc, đâu là nỗi đau, tại sao phải quyết định ngay |
+ | Decision | Quyết định cụ thể, ngắn gọn (một câu khẳng định) |
+ | Consequences | Hệ quả: tích cực (gì được cải thiện), tiêu cực (chi phí, phức tạp, rủi ro), trung tính |
+ | Alternatives considered | Phương án A/B/C, trade-off từng cái, tại sao không chọn |
+ | Links | Design doc liên quan, RFC, ticket, benchmark |
+ | Date / Authors / Reviewers | Ngày, ai viết, ai review, ai approve |
+ 
+### 3. Quy trình consensus bất đồng bộ giữa các múi giờ (~~~seq)
+ ~~~seq
+ title: Quy trình ADR consensus bất đồng bộ
+ actors: Author | TeamA | TeamB | ArchLead
+ Author -> TeamA: Gửi ADR draft, ghi hạn chót review (ví dụ 5 ngày làm việc)
+ TeamA --> Author: Comment + vote (Approve / Request Changes / Abstain)
+ Author -> TeamB: Gửi ADR draft, ghi hạn chót review
+ TeamB --> Author: Comment + vote
+ Author -> Author: Tổng hợp, giải quyết conflict, cập nhật ADR
+ Author -> ArchLead: Xin approve cuối (nếu cần)
+ ArchLead --> Author: Approve hoặc yêu cầu sửa
+ Author -> All: Đánh dấu Status=Accepted, broadcast quyết định
+ note Author..All: Ý kiến phản đối được ghi vào mục "Dissenting opinions" của ADR
+ ~~~
+ 
+### 4. Viết ADR để reviewer ở múi giờ khác hiểu ngay và vote được
+ - **Context phải đủ**: Reviewer không phải mò code để hiểu vấn đề. Nêu metric cụ thể (latency p99, cost, incident count).
+ - **Decision phải testable**: "Chọn Pulsar" mờ. "Chuyển cross-domain events sang Pulsar cluster mới, giữ Kafka cho intra-domain, migrate trong 2 sprint" rõ.
+ - **Consequences nêu thẳng tiền/người/rủi ro**: "Tăng chi phí infra ~$2k/tháng, cần 1 devOps part-time maintain Pulsar, rủi ro data loss nếu migrate sai".
+ - **Gắn hạn chót UTC + múi giờ local**: "Review trước 2026-12-10 23:59 UTC (11/12 06:59 VN / 10/12 15:59 US-PT)".
+ - **Mặc định hành động**: "Nếu không có objection (phản đối mạnh) trước hạn chót, ADR chuyển sang Accepted".
+ 
+### 5. Xử lý ý kiến đối lập gay gắt (conflict resolution)
+ | Loại phản đối | Cách xử lý |
+ |---|---|
+ | Technical disagreement (trade-off khác) | Thêm benchmark/PoC nhỏ, cập nhật Consequences, mời chuyên gia domain review thêm |
+ | Risk concern (sợ rủi ro X) | Yêu cầu mitigation plan cụ thể, thêm vào ADR làm điều kiện accept |
+ | "Chưa đủ thông tin" | Mở rộng Context, delay hạn chót 2–3 ngày, không delay vô thời hạn |
+ | Political / territory (team không muốn chịu trách nhiệm) | Escalate lên Architect Lead / Engineering Manager, quyết định bởi người có mandate |
+ 
+ Quy tắc: **Disagree and commit**. Phản đối được ghi vào mục "Dissenting opinions" của ADR kèm tên người, lý do. Sau khi chốt, mọi người cam kết hỗ trợ. Không được phá bỏ quyết định sau này trừ khi có bằng chứng mới (Superseded by ADR mới).
+ 
+### 6. Pitfall production
+ - Viết ADR sau khi đã triển khai (post-hoc rationalization) → ADR thành trang trí, không giảm rủi ro.
+ - Không ghi "Alternatives considered" → dev sau không hiểu tại sao không chọn cách đơn giản hơn.
+ - Hạn chót review quá ngắn (1–2 ngày) hoặc quá dài (không có hạn) → hoặc bỏ sót ý kiến, hoặc project đứng yên.
+ - Chỉ gửi link Slack/Email không có cấu trúc vote → không rõ ai đồng ý/phản đối, consensus giả tạo.
+ - Không có quy trình Supersede → ADR cũ mâu thuẫn ADR mới, dev băn khoăn.
+ 
+### Ví dụ đời thực
+ **Tình huống:** Bạn làm remote cho công ty EU, team VN (UTC+7), team Đức (UTC+1), team Mỹ (UTC-7). Cần quyết định: tách service Payment ra khỏi monolith hay giữ nguyên. Team VN muốn tách (scale độc lập), team Đức lo operational burden, team Mỹ chưa có ý kiến.
+ 
+ **Triệu chứng:** Cuộc họp sync 1 giờ không chốt được vì ai cũng nói quan điểm, không ai có mandate quyết định. Sau cuộc họp, mọi người vẫn làm theo ý mình.
+ 
+ **Điều tra:** Vấn đề thiếu quy trình async có cấu trúc: không có ADR draft trước, không có voting rõ ràng, không có ai chịu trách nhiệm chốt.
+ 
+ **Nguyên nhân gốc:** Team dùng design doc process cho quyết định kiến trúc — thiếu Consequences tài chính/operational, thiếu Dissenting opinions, không có approve authority rõ.
+ 
+ **Cách xử lý:**
+ 1. Viết ADR draft: Context nêu incident gần đây (payment timeout làm sập cả monolith), Decision: "Extract Payment service, deploy riêng, communicate via async events", Consequences: +scale độc lập, -tăng 2 instance + Pulsar cluster, -cần saga pattern cho consistency.
+ 2. Gửi 3 team, hạn chót 5 ngày làm việc, vote: Approve / Request Changes / Abstain.
+ 3. Team Đức Request Changes: lo operational burden. Author thêm mitigation: "Team VN ownership 3 tháng đầu, runbook shared, on-call rotation chung".
+ 4. Team Mỹ Approve sau khi đọc mitigation. ArchLead Approve. ADR Status=Accepted.
+ 5. Ghi Dissenting opinions: "Team Đức: operational risk cao, cần review lại sau 6 tháng".
+ 
+ **Kết quả đo được:** Quy trình từ draft đến Accepted mất 6 ngày (trước đây 3 tuần không chốt). 3 team đều có voice, quyết định có dấu vết. Sau 6 tháng, review theo Dissenting opinion: operational burden thực tế thấp hơn dự kiến, giữ nguyên quyết định.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+ "Khi team phân tán múi giờ cần quyết định kiến trúc quan trọng, tôi không cố gắng kéo mọi người vào một cuộc họp sync — đó là cách chắc chắn thất bại. Tôi viết ADR (Architecture Decision Record) có cấu trúc: Context nêu metric và nỗi đau cụ thể, Decision ngắn gọn có thể test được, Consequences nêu thẳng tiền/người/rủi ro, Alternatives đã xem xét. Tôi gửi ADR cho các team liên quan kèm hạn chót review rõ ràng (ghi cả UTC và múi giờ local), yêu cầu vote Approve/Request Changes/Abstain. Nếu có phản đối gay gắt, tôi thêm mitigation plan hoặc PoC vào ADR, mời chuyên gia review, và escalate lên Architect Lead nếu cần. Quan trọng: mọi phản đối được ghi vào mục Dissenting opinions của ADR, và sau khi chốt áp dụng Disagree and commit — ai phản đối cũng cam kết hỗ trợ thi hành. Cách này giúp team VN, Đức, Mỹ đều có tiếng nói, quyết định có dấu vết, và không ai quay lại phá bỏ sau này."
+ 
+> Senior tip: ADR không phải để "có tài liệu" — nó là công cụ **giảm chi phí quyết định sau này**. Khi dev mới vào team đọc ADR và hiểu "ah, họ chọn Pulsar vì tại thời điểm đó họ cần một tính năng mà phương án cũ chưa đáp ứng tốt, mà nay điều kiện đã khác nên có thể Supersede", ADR đã hoàn thành sứ mệnh. Luôn có Status, luôn có Dissenting opinions, luôn có đường Supersede.
+`,
+  follow: [
+     'ADR đã Accepted nhưng 3 tháng sau phát hiện giả định sai (ví dụ chi phí Pulsar cao gấp 3 lần dự kiến). Bạn Supersede ADR cũ ra sao mà không làm mất niềm tin team?',
+     'Một team từ chối review ADR vì "không phải việc của chúng tôi" nhưng quyết định ảnh hưởng trực tiếp đến họ. Bạn xử lý thế nào?',
+     'Làm sao viết "Context" của ADR sao cho dev mới 6 tháng sau đọc hiểu được bối cảnh lúc đó, không phải đoán?'
+   ],
+   tags: ['remote', 'adr', 'architecture-decision', 'consensus', 'async', 'cross-team', 'senior'],
+ },
+ {
+  id: 'remote-074',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, nhận task mới phụ thuộc 3 team khác (DevOps cấp infra, Platform team cung cấp shared library, team Data định nghĩa schema event). Thay vì chờ bị chặn mới báo cáo, bạn chủ động map (ánh xạ) dependency, giao tiếp rủi ro sớm, và thương lượng timeline với các team này như thế nào để dự án không trượt deadline?',
+  a: `**Tóm tắt:** Phản ứng khi bị chặn (reactive) là muộn. Senior dev chủ động **map dependency (ánh xạ phụ thuộc) ngay khi nhận task**, xác định "critical path" (đường gãy — chuỗi task quyết định deadline), giao tiếp rủi ro với team phụ thuộc **trước khi bắt tay vào code**, và thương lượng timeline có "buffer" (đệm) thực tế. Mục tiêu là biến "bị chặn bất ngờ" thành "phụ thuộc được quản lý".
+ 
+### 1. Vì sao map dependency sớm (proactive) tốt hơn báo cáo khi bị chặn
+ - **Lead time**: DevOps cấp infra thường 3–10 ngày làm việc. Nếu bạn yêu cầu ngày deadline thì đã muộn.
+ - **Critical path**: Trong dự án, chỉ có 1–2 chuỗi task quyết định ngày xong. Nếu bạn không biết critical path chạy qua team nào, bạn không biết ưu tiên giao tiếp đâu.
+ - **Team khác cũng có sprint của họ**: Không drop everything giúp bạn. Cần align (căn chỉnh) vào sprint planning của họ.
+ - **Rủi ro ẩn**: Shared library có breaking change, schema event chưa finalize — phát hiện sớm thì còn kịp điều chỉnh thiết kế.
+ 
+ Thuật ngữ (giải thích lần đầu): **Dependency map** (bản đồ phụ thuộc) — sơ đồ/liệt kê task của bạn phụ thuộc ai, team kia deliverable gì, cần khi nào; **Critical path** — chuỗi task dài nhất quyết định ngày xong dự án, trễ 1 ngày = trễ deadline; **Buffer** (đệm) — thời gian dự phòng cho rủi ro (không phải padding — gia tăng vô lý); **Interface contract** — hợp đồng giao diện (API spec, event schema, config) giữa team, chốt sớm để code song song; **infra** (hạ tầng — máy chủ, mạng, tài khoản truy cập mà hệ thống chạy trên đó, do DevOps cấp); **DevOps** (team vận hành — lo hạ tầng, triển khai và quyền truy cập); **kickoff** (buổi khởi động — cuộc họp đầu khi bắt đầu việc mới); **sprint** (đợt làm việc ngắn, thường 2 tuần, team cam kết một số việc trong đợt đó); **staging** (môi trường thử giống môi trường thật để kiểm tra trước khi lên thật) và **sandbox** (môi trường thử của bên ngoài, ví dụ cổng thanh toán cho môi trường giả lập để test mà không mất tiền thật); **event schema** (định nghĩa cấu trúc thông báo — trường nào có mặt, kiểu gì, ví dụ sự kiện "thanh toán xong" gồm mã đơn, số tiền); **feature flag** (cờ tính năng — công tắc bật/tắt một tính năng từ xa mà không cần triển khai lại code); **breaking change** (thay đổi phá vỡ tương thích — sửa API/schema khiến code cũ gọi vào sẽ lỗi); **mock/stub** (giả lập — viết một bản giả đơn giản theo đúng contract để code của bạn chạy thử trong lúc bản thật chưa xong); **deliverable** (sản phẩm bàn giao — thứ cụ thể team kia phải giao, kèm ngày); **escalate** (đưa lên cấp quản lý — nhờ manager hai bên quyết khi tự thỏa thuận không đủ thẩm quyền).
+ 
+### 2. Bước 1: Vẽ dependency map ngay khi kickoff (~~~flow)
+ ~~~flow
+ title: Dependency map cho task "Thêm tính năng đặt lịch có thanh toán"
+ dir: TB
+ Task[Task: Đặt lịch + thanh toán]
+DevOps[DevOps: cấp infra staging]
+Platform[Platform: thư viện v2.x]
+Data[Data: schema sự kiện]
+DB[(DB: script migration)]
+ Task -> DevOps: Cần infra trước ngày D-10
+ Task -> Platform: Cần lib release trước ngày D-7
+ Task -> Data: Cần schema freeze trước ngày D-5
+ Task -> DB: Migration chạy D-3
+ group "Critical Path": DevOps, Platform, Task
+ ~~~
+ 
+ Cách làm: Mở ticket/task, liệt kê **mọi thứ ngoài kiểm soát của bạn** mà cần để bạn code/test/deploy. Mỗi dòng: tên dependency, team sở hữu, deliverable cụ thể, ngày cần (latest), ngày yêu cầu (earliest — có buffer).
+ 
+### 3. Bước 2: Chốt Interface Contract sớm (code song song, integrate sau)
+ - **API spec**: OpenAPI/Protobuf file, review và approve bởi cả 2 bên **trước khi code implementation**.
+ - **Event schema**: Avro/Protobuf/JSON Schema, đăng ký vào Schema Registry, versioning rõ ràng (v1, v2 compatible).
+ - **Config/Feature flag**: Key name, default value, owner team — chốt vào shared config repo.
+ 
+ Lợi ích: Bạn code giả lập (mock/stub) dựa trên contract, team kia code implementation song song. Khi cả hai xong, integrate thường chỉ mất vài giờ thay vì vài ngày.
+ 
+### 4. Bước 3: Giao tiếp rủi ro và thương lượng timeline (mẫu tiếng Anh)
+ ~~~text
+ Mẫu tin nhắn align timeline (gửi cho team phụ thuộc, cc manager):
+ Hi [Team Lead],
+ I am working on [Task/Ticket] targeting release on [Target Date].
+ This task depends on your team for: [cụ thể: infra / lib release / schema].
+ 
+ My critical path needs [deliverable] by [Date Need - buffer 2-3 days].
+ Your current sprint: [Sprint X ends Date]. Can we align to have [deliverable] ready by [Date]?
+ 
+ Risks I see if delayed: [buộc delay release / phải tắt feature flag / không test được trên staging].
+ Mitigation I propose: [mock/stub để code trước / tôi hỗ trợ review PR của bạn / giảm scope phase 1].
+ 
+ Please confirm or propose alternative by [Date - 2 days]. Thanks!
+ ~~~
+ 
+ Nguyên tắc: **Cụ thể, có ngày, có rủi ro, có mitigation, xin xác nhận bằng văn bản**. Không nói chung chung "cần sớm giúp em".
+ 
+### 5. Bước 4: Theo dõi và nhắc nhẹ theo nhịp (không spam)
+ | Thời điểm | Hành động |
+ |---|---|
+ | T-14 ngày (kickoff) | Gửi dependency map + align request |
+ | T-7 ngày | Check-in: "Mọi thứ on track cho [deliverable] ngày X không? Cần em support gì không?" |
+ | T-3 ngày | Nhắc nhẹ: "Còn 3 ngày đến ngày cần [deliverable]. Nếu có rủi ro delay, hãy báo sớm để em adjust plan." |
+ | T-1 ngày / Ngày cần | Nếu chưa có: Escalate lên manager của 2 bên kèm tác động cụ thể |
+ 
+### 6. Pitfall production
+ - Không vẽ dependency map → chỉ phát hiện thiếu infra/schema khi code xong, deadline ngay trước mắt.
+ - Yêu cầu "ASAP" hoặc "gấp" không có ngày cụ thể → team kia không ưu tiên được.
+ - Không chốt contract sớm → cả hai bên code theo giả định khác nhau, integrate mất ngày.
+ - Không có mitigation plan → khi team kia delay, bạn đứng yên chờ.
+ - Chỉ giao tiếp 1-1, không cc manager/stakeholder → khi trễ, không ai có ngữ cảnh để quyết định.
+ 
+### Ví dụ đời thực
+ **Tình huống:** Bạn nhận task "Tích hợp cổng thanh toán mới MoMo" (deadline 4 tuần). Phụ thuộc: DevOps (infra staging MoMo sandbox), Platform (shared lib PaymentClient v2 hỗ trợ MoMo), Data (event schema PaymentMoMoCallback).
+ 
+ **Triệu chứng:** Tuần 1 bạn code logic nghiệp vụ. Tuần 2 phát hiện Platform chưa release lib v2 (đang sprint khác). Tuần 3 DevOps mới cấp infra. Tuần 4 Data mới finalize schema. Bạn tích hợp 3 ngày trước deadline, bug liên tục, release trễ 1 tuần.
+ 
+ **Điều tra:** Bạn không map dependency tuần 1. Platform team không biết bạn cần lib v2 gấp. DevOps không có ticket. Data team không biết schema cần freeze khi nào.
+ 
+ **Nguyên nhân gốc:** Thiếu proactive dependency mapping và contract alignment ở kickoff.
+ 
+ **Cách xử lý (lần sau):**
+ 1. Tuần 1 (kickoff): Vẽ dependency map, gửi 3 team kèm ngày cần cụ thể (Platform: cần lib v2 RC trước ngày D-10; DevOps: infra trước D-12; Data: schema freeze trước D-8).
+ 2. Chốt OpenAPI spec MoMo callback + Avro schema PaymentMoMoCallback, đăng Schema Registry v1.
+ 3. Code logic nghiệp vụ dùng mock PaymentClient (implement interface từ shared lib) — không chờ lib thật.
+ 4. Check-in T-7, T-3: Platform confirm lib v2 RC ready D-9 (on track), DevOps confirm infra D-11 (on track), Data confirm schema freeze D-7 (on track).
+ 5. Tuần 3: Thay mock bằng lib thật, integrate staging, test end-to-end.
+ 
+ **Kết quả đo được:** Release đúng hạn. Số ngày integrate từ 3 ngày xuống 4 giờ. 3 team phụ thuộc đều biết trước kỳ vọng, không bị surprise.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+ "Khi nhận task phụ thuộc nhiều team, tôi không chờ bị chặn mới nói. Tôi vẽ dependency map ngay kickoff: liệt kê mọi thứ ngoài kiểm soát (infra, shared lib, schema, migration), team sở hữu, deliverable cụ thể, ngày cần có buffer 2–3 ngày. Tôi chốt Interface Contract (API spec, event schema, config) bằng văn bản trước khi code, để hai bên code song song — tôi dùng mock/stub, team kia làm implementation. Mỗi yêu cầu tôi đều ghi ngày cụ thể (không nói chung chung là cần gấp), nêu rõ nếu trễ thì tác động gì đến mốc phát hành và tôi đề xuất phương án giảm rủi ro như dùng mock để code trước hoặc giảm phạm vi giai đoạn một. Tôi gửi align request cụ thể: ngày cần, rủi ro nếu trễ, mitigation tôi đề xuất, xin xác nhận bằng văn bản cc manager. Tôi check-in nhịp T-7, T-3, T-1, nếu có rủi ro escalate sớm kèm tác động. Cách này biến 'bị chặn bất ngờ' thành 'phụ thuộc được quản lý', release đúng hạn, và team khác không cảm thấy bị ép buộc."
+ 
+> Senior tip: Hãy coi dependency map như một **artifact (sản phẩm) của sprint planning**, không phải việc riêng. Đính kèm dependency map vào ticket Jira/Linear, tag team phụ thuộc, để ai vào cũng thấy. Khi sprint planning của team kia, họ thấy ticket của bạn trong dependency của họ — đó là lúc họ ưu tiên tự nhiên mà không cần bạn nhắc nhở.`,
+  follow: [
+     'Platform team từ chối release lib v2 vào sprint này vì "không trong sprint goal". Bạn thương lượng và escalate ra sao?',
+     'Bạn phát hiện shared library có breaking change so với contract đã chốt. Bạn xử lý ngay lập tức và phòng ngừa tái diễn thế nào?',
+     'Làm sao ước lượng "buffer" thực tế (không phải padding) cho mỗi dependency dựa trên dữ liệu lịch sử của team đó?'
+   ],
+   tags: ['remote', 'dependency-mapping', 'proactive', 'critical-path', 'contract', 'alignment', 'senior'],
+ },
+ {
+  id: 'remote-075',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, on-call lúc 2 giờ sáng giờ Việt Nam. Hệ thống **vẫn trả HTTP 200** nhưng dữ liệu sai: đơn hàng bị tính sai tổng tiền (double charge hoặc missing discount), hoặc event gửi cho Data team thiếu field quan trọng khiến báo cáo sai. Bạn xử lý sự cố "data integrity" (toàn vẹn dữ liệu) này như thế nào: phát hiện, khôi phục, điều tra nguyên nhân gốc trong distributed system, và ngăn tái diễn?',
+  a: `**Tóm tắt:** Sự cố "hệ thống up nhưng dữ liệu sai" (data integrity incident) nguy hiểm hơn downtime vì **không có alert đỏ ngay lập tức** — khách hàng hoặc team Data mới phát hiện sau giờ/ngày. Xử lý khác sự cố downtime: ưu tiên **dừng ghi sai (stop the bleeding)** thay vì rollback service, **quantify tác động (đếm bao nhiêu record sai)** trước khi fix, **replay/backfill dữ liệu đúng**, và **thêm guardrail (rào chắn) tại source** chứ không chỉ patch symptom.
+ 
+### 1. Vì sao data integrity incident khác downtime
+ | Tiêu chí | Downtime (service down) | Data integrity (sai dữ liệu, service up) |
+ |---|---|---|
+ | Phát hiện | Alert ngay (p99, error rate, health check) | Muộn: khách phàn nàn, báo cáo sai, reconciliation fail |
+ | Tác động | Mất doanh thu trong lúc down | Sai lệch tài chính, pháp lý (tax, audit), niềm tin — ảnh hưởng lan man sau sự cố |
+ | Khôi phục | Rollback / restart / scale | Phức tạp: phải identify record sai, tính toán giá trị đúng, backfill, verify reconciliation |
+ | Tooling | Runbook, rollback script, feature flag | Cần: audit log, correlation ID, unique constraint ở DB, reconciliation job, backfill script |
+ 
+ Thuật ngữ (giải thích lần đầu): **Reconciliation** (đối soát) — so sánh dữ liệu giữa 2 hệ thống/nguồn để tìm sự chênh lệch; **Backfill** — chạy job ghi lại dữ liệu đúng cho các record cũ bị sai; **Unique constraint** (ràng buộc duy nhất ở database — quy tắc cấm trùng giá trị ở cột đã chỉ định, ví dụ mỗi đơn chỉ có một dòng thanh toán với cùng mã giao dịch của cổng thanh toán); **correlation ID** (mã định danh xuyên suốt một yêu cầu — cùng một mã gắn vào mọi dòng log của một đơn để lần theo từ đầu đến cuối); **downtime** (thời gian hệ thống ngừng hoạt động hoặc không trả lời được); **warehouse** (kho dữ liệu — nơi tổng hợp dữ liệu nhiều hệ thống để làm báo cáo); **race condition** (điều kiện đua nhau — hai thao tác chạy song song và kết quả sai tuỳ thứ tự ai xong trước); **DLQ** (dead letter queue — hàng đợi chờ xử lý lại cho thông báo lỗi); **postmortem** (báo cáo sau sự cố — ghi lại chuyện gì xảy ra, vì sao, sửa thế nào để không lặp lại); **feature flag** (cờ tính năng — công tắc bật/tắt tính năng từ xa không cần triển khai lại code); **callback** (lời gọi ngược từ cổng thanh toán — sau khi khách trả tiền xong, phía cổng thanh toán gọi lại API của bạn để báo kết quả, thay vì bạn tự hỏi lại); **downstream** (phía nhận tiếp theo — hệ thống ở dưới luồng nhận dữ liệu từ bạn, ví dụ team Data nhận event thanh toán); **transaction** (giao dịch — nhóm thao tác ghi dữ liệu được hiểu là cùng thành công hoặc cùng thất bại, không làm nửa vời). **Audit log** — log bất biến ghi ai/lúc nào/thay đổi gì trên dữ liệu quan trọng.
+ 
+### 2. Phát hiện sớm: Guardrail thay vì chờ phàn nàn
+ - **Reconciliation job định kỳ**: Mỗi giờ/ngày so sánh: tổng tiền đơn hàng trong Order Service vs Payment Service vs Ledger. Chênh lệch > ngưỡng → alert P1.
+ - **Schema validation ở consumer**: Data team consume event → validate required field, missing → alert + dead letter queue (DLQ), không để lỗi lặng lẽ vào warehouse.
+ - **Metric business-level**: Không chỉ p99 latency, mà theo dõi "orders with discount applied", "payment success rate per provider", "event completeness score".
+ - **Correlation ID xuyên suốt**: Mọi request từ API Gateway → Order → Payment → Inventory đều gắn cùng correlation ID, log-structured (JSON) để trace end-to-end.
+ 
+### 3. Quy trình xử lý lúc 2 sáng (6 bước)
+ ~~~text
+ Bước 1 — Xác nhận & Quantify: Nhận alert reconciliation / khách báo / Data team báo. KHÔNG rollback service ngay. Chạy query đếm: bao nhiêu record sai, tổng tiền chênh lệch bao nhiêu, từ khi nào.
+ Bước 2 — Stop the bleeding: Tắt feature flag tính năng gây lỗi (nếu isolate được), hoặc chặn write path tại entry point (API Gateway rate limit / reject request pattern lỗi). Giữ read path cho reconciliation.
+ Bước 3 — Thông báo stakeholder: Template có số liệu: "Phát hiện [số] đơn hàng tính sai tổng tiền từ [giờ] đến [giờ], chênh lệch ~[số] USD. Đã chặn ghi mới. Đang điều tra root cause. ETA fix [giờ]."
+ Bước 4 — Điều tra root cause (distributed trace): Dùng correlation ID trace luồng một đơn hàng sai. Xem logstructured: Order tạo -> gọi Payment -> nhận callback -> emit event. Tìm điểm divergence (điểm rẽ luồng sai).
+ Bước 5 — Fix & Backfill: Sửa code tại root cause (ví dụ: thiếu kiểm tra trạng thái đã xử lý ở callback, hoặc áp giảm giá sau khi đã thu tiền). Chạy backfill job: đọc record sai, tính đúng, update có audit log, verify reconciliation xanh.
+ Bước 6 — Postmortem & Guardrail: Viết postmortem blameless. Thêm guardrail: reconciliation alert chặt hơn, unique constraint trên mã giao dịch cổng thanh toán ở DB, unit test cho edge case, contract test cho event schema.
+ ~~~
+ 
+### 4. Ví dụ code Java: chốt thanh toán — áp giảm giá TRƯỚC khi thu tiền, chống xử lý trùng bằng trạng thái ở DB
+ ~~~java
+ @Service
+ @RequiredArgsConstructor
+ public class PaymentCallbackService {
+     private final PaymentRepository paymentRepo;
+     // chống trùng bằng unique constraint ở DB (provider_tx_id) + trạng thái COMPLETED
+     private final OrderService orderService;
+     private final AuditLogService auditLog;
+     private final EventPublisher eventPublisher;
+ 
+     public void handleCallback(PaymentCallbackRequest req) {
+         // 1. Chống xử lý trùng bằng trạng thái ngay trong DB, không cần khoá tạm bên ngoài
+ 
+         // Nếu payment đã COMPLETED (callback trước đã xử lý) thì bỏ qua lần này
+         boolean alreadyHandled = paymentRepo.existsByProviderTransactionIdAndStatus(req.getProviderTransactionId(), PaymentStatus.COMPLETED);
+         if (alreadyHandled) {
+             log.info("Duplicate callback ignored providerTxId={}", req.getProviderTransactionId());
+             return; // đã xử lý, trả 200 OK cho vendor
+         }
+ 
+         // 2. Load payment record, verify trạng thái
+         Payment payment = paymentRepo.findByProviderTransactionId(req.getProviderTransactionId())
+             .orElseThrow(() -> new IllegalStateException("Payment not found for " + req.getProviderTransactionId()));
+ 
+         if (payment.getStatus() == PaymentStatus.COMPLETED) {
+             log.warn("Payment already completed, duplicate callback ignored providerTxId={}", req.getProviderTransactionId());
+             return;
+         }
+ 
+         // 3. Áp giảm giá TRƯỚC khi thu tiền: số tiền ở payment phải khớp tổng SAU giảm giá.
+         //    Lệch thì dừng tại đây và để đối soát (reconciliation) báo động, không chốt sai.
+         OrderView order = orderService.getByPaymentId(payment.getId());
+         long expectedCents = order.subtotalCents() - order.discountCents();
+         if (payment.getAmountCents() != expectedCents) {
+             throw new IllegalStateException("Số tiền lệch sau giảm giá, paymentId=" + payment.getId());
+         }
+ 
+         // 4. Chốt tiền trong transaction (event và audit ở dưới nằm cùng transaction này)
+         payment.markCompleted(req.getPaidAt());
+         paymentRepo.save(payment);
+ 
+         // 5. Phát event cho downstream (Data, Inventory...) sau khi đã chốt xong
+         eventPublisher.publish(new PaymentCompletedEvent(payment.getId(), payment.getAmount(), payment.getOrderId()));
+ 
+         // 6. Audit log bất biến
+         auditLog.record("PAYMENT_COMPLETED", payment.getId(), Map.of(
+             "providerTxId", req.getProviderTransactionId(),
+             "amount", payment.getAmount()
+         ));
+     }
+ }
+ ~~~
+ 
+### 5. Pitfall production
+ - Rollback service ngay khi phát hiện dữ liệu sai → mất context điều tra, và read path cũng down, reconciliation không chạy được.
+ - Không quantify (đếm) tác động trước khi fix → fix xong không biết đã khắc phục hết chưa, hoặc fix sai chỗ khác.
+ - Backfill không có audit log → audit sau này không biết record này bị sửa bởi ai/lúc nào/lý do gì.
+ - Fix symptom (ví dụ: chạy script update số tiền) mà không fix root cause (thiếu kiểm tra trạng thái/trùng lặp ở callback, thứ tự áp giảm giá sai) → sai lặp lại.
+ - Không có reconciliation job → sự cố chỉ phát hiện khi khách khiếu nại hoặc báo cáo tháng sai.
+ 
+### Ví dụ đời thực
+ **Tình huống:** Bạn on-call cho hệ thống e-commerce tại Mỹ (VN 2 sáng). Reconciliation job chạy mỗi 15 phút báo lúc 02:20 VN: 47 đơn hàng trong Order Service có tổng tiền khác Payment Service (chênh lệch trung bình $12.50). Data team báo cáo doanh thu sai.
+ 
+ **Triệu chứng:** API trả 200, không error log. Khách hàng chưa phàn nàn (vừa mới đặt hàng).
+ 
+ **Điều tra:** Trace correlation ID của 1 đơn hàng sai: Order tạo -> gọi Payment -> Payment callback từ provider -> Order apply discount **sau** khi payment completed (race condition: callback đến nhanh hơn DiscountService xử lý). Kết quả: cổng thanh toán thu đủ giá gốc, giảm giá áp sau → tổng đơn nhỏ hơn số tiền đã thu.
+ 
+ **Nguyên nhân gốc:** (1) Callback thanh toán chưa kiểm tra trạng thái đã xử lý lưu ở DB, nên cổng thanh toán gửi lại callback (retry — gửi lại yêu cầu khi lần trước chưa rõ kết quả) có thể bị xử lý hai lần. (2) Discount apply async qua event, không đồng bộ với payment completion. (3) Không có reconciliation alert real-time.
+ 
+ **Cách xử lý:**
+ 1. Quantify: Query đếm 47 đơn hàng, tổng chênh lệch $587.50. Thời gian: 01:30–02:15 VN.
+ 2. Stop bleeding: Tắt feature flag "async discount apply", chuyển sang sync apply trong cùng transaction payment completion.
+ 3. Thông báo stakeholder: "47 đơn hàng bị thu đủ giá gốc trước khi áp mã giảm giá, tổng chênh lệch $587.50. Đã tắt áp giảm giá bất đồng bộ. Đang sửa dữ liệu đúng cho 47 đơn."
+ 4. Root cause: Race condition giữa PaymentCallback và DiscountAppliedEvent. Fix: apply discount **trước** charge, hoặc dùng saga pattern với compensation.
+ 5. Backfill: Script đọc 47 đơn hàng, tính đúng discount, update Order.total_amount, emit CorrectionEvent cho Data, ghi audit log.
+ 6. Guardrail: Thêm unique constraint trên mã giao dịch của cổng thanh toán ở DB, reconciliation job chạy 15 phút/lần, unit test race condition, contract test event schema.
+ 
+ **Kết quả đo được:** Backfill xong 02:55, reconciliation xanh 03:00. Stakeholder nhận báo cáo 03:10. Sự cố tương tự không tái diễn 4 tháng. Chi phí: $587 refund + 2h on-call.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+ "Khi phát hiện hệ thống up nhưng dữ liệu sai lúc 2 sáng, tôi không rollback service vì đó là cách mất bằng chứng. Tôi đầu tiên quantify: chạy query đếm bao nhiêu record sai, chênh lệch bao nhiêu tiền, từ khi nào. Tôi stop the bleeding bằng feature flag hoặc chặn write path tại entry point, giữ read path cho reconciliation. Tôi thông báo stakeholder có số liệu cụ thể. Tôi điều tra bằng correlation ID trace end-to-end trong distributed system để tìm divergence point. Tôi fix root cause (ví dụ: thêm unique constraint ở DB, sửa thứ tự áp giảm giá trước khi thu tiền), chạy backfill có audit log, verify reconciliation xanh. Postmortem blameless kèm guardrail: reconciliation alert chặt hơn, unique constraint bắt buộc cho mã giao dịch, contract test event schema. Cách này giải quyết triệt để thay vì patch symptom, và biến sự cố thành cơ hội cài hàng rào vĩnh viễn."
+ 
+> Senior tip: Data integrity incident là **"silent killer"**. Downtime thì ai cũng thấy, dữ liệu sai thì chỉ thấy khi đã lan rộng. Hãy đầu tư reconciliation job, audit log, correlation ID và unique constraint ở database **trước khi cần chúng** — chi phí cài đặt thấp, chi phí sửa sau sự cố cao gấp chục lần. Và luôn quantify trước khi fix: nếu không đếm được bao nhiêu record sai, bạn không biết khi nào đã xong.`,
+  follow: [
+     'Reconciliation job báo chênh lệch nhưng bạn không isolate được record nào sai (chỉ biết tổng). Bạn điều tra và backfill ra sao?',
+     'Feature flag tắt write path khiến khách không đặt được hàng mới trong lúc bạn backfill. Bạn cân bằng giữa "dừng ghi sai" và "giữ doanh thu đang chạy" thế nào?',
+     'Sau backfill, Data team báo cáo warehouse vẫn sai vì đã ingest event sai cũ. Bạn xử lý correction event cho downstream ra sao?'
+   ],
+   tags: ['remote', 'on-call', 'data-integrity', 'reconciliation', 'backfill', 'distributed-systems', 'lead'],
+ }
 );
