@@ -60,7 +60,7 @@ D: DynamoDB Streams chỉ ghi lại thay đổi mới sau khi bật, không dùn
     'Use S3 Inventory to list objects and AWS Lambda to copy them one by one'
   ],
   answer: 0,
-  explain: `**Tóm tắt:** S3 Batch Operations replication được thiết kế riêng để sao chép các đối tượng đã tồn tại trong nguồn sang vùng đích khi CRR chỉ複製 các đối tượng mới tải lên sau khi bật.
+  explain: `**Tóm tắt:** S3 Batch Operations replication được thiết kế riêng để sao chép các đối tượng đã tồn tại trong nguồn sang vùng đích khi CRR chỉ sao chép các đối tượng mới tải lên sau khi bật.
 
 Vì sao đáp án A đúng: S3 Batch Operations replication có thể quét toàn bộ bucket nguồn và replicate các đối tượng cũ lên bucket đích, thao tác ít nhất, không cần viết script hay quản lý trung gian.
 
@@ -88,7 +88,7 @@ D: S3 Inventory liệt kê đối tượng nhưng Lambda sao chép từng cái k
   multi: true,
   explain: `**Tóm tắt:** Để chịu được sự cố một Availability Zone, cần chạy database trên nhiều AZ (Multi-AZ) và có một read replica ở AZ khác để nâng lên làm primary khi cần, thay vì chỉ dựa vào bản sao lưu hàng ngày.
 
-Vì sao đáp án A và B đúng: Multi-AZ duy trì một replicaスタンby đồng bộ ở AZ khác, failover tự động khi AZ chính lỗi. Read replica ở AZ khác có thể được promote thủ công làm primary, phục vụ trường hợp cần khôi phục nhanh.
+Vì sao đáp án A và B đúng: Multi-AZ duy trì một replica standby đồng bộ ở AZ khác, failover tự động khi AZ chính lỗi. Read replica ở AZ khác có thể được promote thủ công làm primary, phục vụ trường hợp cần khôi phục nhanh.
 
 Vì sao các đáp án sai:
 C: snapshot thủ công hàng ngày chỉ khôi phục được đến thời điểm chụp, mất dữ liệu trong ngày và không tự failover.
@@ -141,7 +141,7 @@ Vì sao đáp án A đúng: mixed instances policy cho chạy linh hoạt On-Dem
 Vì sao các đáp án sai:
 B: Scheduled Reserved Instances đã bị Playback, không còn là lựa chọn hiện đại và không linh hoạt với Spot.
 C: Lambda không phù hợp xử lý batch dài hạn và có giới hạn thời gian chạy.
-D: EBS-optimized và ổ根 lớn hơn không ngăn việc instance bị thu hồi, job vẫn thất bại.
+D: EBS-optimized và ổ root lớn hơn không ngăn việc instance bị thu hồi, job vẫn thất bại.
 
 > Exam tip: Spot bị thu hồi với thông báo hai phút trỏ về mixed instances policy + capacity rebalancing trong Auto Scaling.`,
   services: ['Amazon EC2 Auto Scaling', 'Amazon EC2']
@@ -942,7 +942,7 @@ D: AWS Backup không dùng để giữ đối tượng S3 với legal hold.
   answer: 0,
   explain: `**Tóm tắt:** AWS Network Firewall là tường lửa do AWS quản lý cho VPC, có các nhóm quy trình trạng thái để kiểm tra và lọc lưu lượng mạng ở cấp gói tin, ít vận hành nhất.
 
-Vì sao đáp án A đúng: Network Firewall kiểm tra lưu lượng đi vào và ra VPC, chặn mối đe dọa ở cấp gói tin, không cần quản lý基礎 hạ tầng tường lửa.
+Vì sao đáp án A đúng: Network Firewall kiểm tra lưu lượng đi vào và ra VPC, chặn mối đe dọa ở cấp gói tin, không cần quản lý cơ sở hạ tầng tường lửa.
 
 Vì sao các đáp án sai:
 B: VPC Flow Logs chỉ ghi lại lưu lượng để phân tích sau này, không chặn mối đe dọa theo thời gian thực.

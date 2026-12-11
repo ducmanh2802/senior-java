@@ -304,7 +304,7 @@
 - **DX resiliency**: 1 DX connection = SPOF. HA = 2 DX connection tại 2 location khác nhau + VPN backup. DX Gateway + TGW cho multi-VPC/multi-region.
 - **BGP vs Static routing**: BGP cho failover tự động, route propagation. Static routing phải cấu hình thủ công, không scale. SAP/DOP ưu tiên BGP.
 - **Public VIF vs Private VIF vs Transit VIF**: Public VIF truy cập public AWS service (S3, DynamoDB public endpoint). Private VIF truy cập VPC qua VGW. Transit VIF truy cập TGW (multi-VPC, multi-account).
-- **Encryption**: VPN mặc định IPsec AES-256. DX **không mã hoá** (layer 1/2). Đề yêu cầu encryption trên DX → dùng MACsec (100 Gbps) hoặc IPsec tunnel поверх DX (tốn throughput).
+- **Encryption**: VPN mặc định IPsec AES-256. DX **không mã hoá** (layer 1/2). Đề yêu cầu encryption trên DX → dùng MACsec (100 Gbps) hoặc IPsec tunnel trên DX (tốn throughput).
 - **Failover time**: VPN failover ~30-60s (BGP hold timer). DX failover nhanh hơn nếu dùng BFD. Đề "RTO < 30s" → cân nhắc BFD + DX HA.`,
   ref: ['lab-071-site-to-site-vpn-architecture', 'lab-072-customer-gateway-va-virtual-private-gateway', 'lab-074-dynamic-bgp-vpn', 'lab-075-vpn-tunnel-failover', 'lab-077-direct-connect-virtual-interface', 'lab-078-direct-connect-gateway', 'lab-079-transit-vif-voi-transit-gateway'],
 },
@@ -1627,7 +1627,7 @@
   exams: ['sap-c02', 'dop-c02'],
   domains: ['sap-d3', 'dop-d4'],
   services: ['CloudWatch', 'SNS', 'EC2'],
-  goal: 'Sau lab này bạn hiểu CloudWatch metric là chỉ số đo đạc (ví dụ CPUUtilization là tỷ lệ CPU đang dùng) của dịch vụ AWS, cách tạo alarm (cảnh báo) khi metric vượt ngưỡng, và cách gửi thông báo qua SNS (Simple Notification Service — dịch vụ gửi tin nhắn/email). Đây là kỹ năng căn bản của vận hành và hay xuất hiện trong đề SAP/DOP về chủ đề監 sát và cảnh báo (Monitoring and Logging).',
+  goal: 'Sau lab này bạn hiểu CloudWatch metric là chỉ số đo đạc (ví dụ CPUUtilization là tỷ lệ CPU đang dùng) của dịch vụ AWS, cách tạo alarm (cảnh báo) khi metric vượt ngưỡng, và cách gửi thông báo qua SNS (Simple Notification Service — dịch vụ gửi tin nhắn/email). Đây là kỹ năng căn bản của vận hành và hay xuất hiện trong đề SAP/DOP về chủ đề giám sát và cảnh báo (Monitoring and Logging).',
   steps: [
     'Chọn một EC2 instance đã chạy (t3.micro nằm trong Free Tier cho lab). CloudWatch tự thu thập metric CPUUtilization mỗi 5 phút (basic monitoring) hoặc mỗi 1 phút nếu bật detailed monitoring.',
     'Mở CloudWatch → Alarms → Create alarm → Chọn metric EC2 → CPUUtilization của instance lab.',

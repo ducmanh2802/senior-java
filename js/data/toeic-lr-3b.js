@@ -131,7 +131,7 @@
         explain: `Đáp án đúng (D): "export the sales team's data ... send you the confirmation by Friday". (A) sai vì xóa quyền truy cập là bước sau, không phải việc của cô vào thứ Sáu (bẫy chi tiết). (B) sai vì không hủy đăng ký (bẫy mâu thuẫn). (C) sai vì không đàm phán với đội thiết kế (bẫy suy diễn).`
       }
     ],
-    vi: `Gói đăng ký phần mềm quản lý dự án của chúng ta hết hạn vào cuối tháng. — Chúng ta đã kiểm tra xem có đội nào không dùng nó chưa? — Đội thiết kế dùng mỗi ngày, nhưng đội bán hàng không đăng nhập đã mấy tuần. — Vậy hãy gia hạn chỉ số chỗ cần thiết và縮小 gói. — Tôi sẽ liên hệ nhà cung cấp tuần này để đàm phán giá thấp hơn. — Làm ơn cũng xuất dữ liệu của đội bán hàng trước khi xóa quyền truy cập của họ. — Tôi sẽ làm và gửi xác nhận cho bạn vào thứ Sáu.`,
+    vi: `Gói đăng ký phần mềm quản lý dự án của chúng ta hết hạn vào cuối tháng. — Chúng ta đã kiểm tra xem có đội nào không dùng nó chưa? — Đội thiết kế dùng mỗi ngày, nhưng đội bán hàng không đăng nhập đã mấy tuần. — Vậy hãy gia hạn chỉ số chỗ cần thiết và giảm gói. — Tôi sẽ liên hệ nhà cung cấp tuần này để đàm phán giá thấp hơn. — Làm ơn cũng xuất dữ liệu của đội bán hàng trước khi xóa quyền truy cập của họ. — Tôi sẽ làm và gửi xác nhận cho bạn vào thứ Sáu.`,
     vocab: ['subscription – gói đăng ký', 'expires – hết hạn', 'vendor – nhà cung cấp', 'remove their access – xóa quyền truy cập của họ']
   },
 

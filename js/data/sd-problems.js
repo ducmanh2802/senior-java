@@ -15589,7 +15589,7 @@ Công ty thu hộ điện nước 200 nhà cung cấp, trước đây gọi tra 
     'Nếu nhà cung cấp chỉ gửi file CSV hàng ngày và đôi khi đến trễ: bạn thiết kế SLA đối soát và cảnh báo ra sao?',
     'Khách tra cứu hoá đơn rồi hủy đơn trước khi thanh toán: bạn xử lý bill_inquiry PENDING còn dở ra sao?',
     'Hai khách thanh toán cùng một hoá đơn (mã khách trùng) cùng lúc: bạn ngăn chặn ra sao?',
-    'Nhà cung cấp đổi định dạng API độtاجئ: adapter chuẩn hóa và quarantine dữ liệu sai chạy ra sao?',
+    'Nhà cung cấp đổi định dạng API đột ngột: adapter chuẩn hóa và quarantine dữ liệu sai chạy ra sao?',
     'Đối soát phát hiện chênh lệch lớn (tiền mất): quy trình điều tra và khôi phục mà không tự sửa mù là gì?'
   ],
   related: ['design-005', 'sd-046']
@@ -15825,13 +15825,13 @@ Chuỗi 300 khách sạn tại Việt Nam tích hợp Booking.com, Agoda. Trư�
     { name: 'Estimation', minutes: 5, guide: `50 kho x 50.000 SKU = 2.5M bản ghi inventory. 200.000 đơn/ngày x 3 món/đơn = 600.000 order line/ngày. Peak 2.000 đơn/s = 6.000 line/s. Reserve: 2.000 đơn/s x 3 line = 6.000 reserve/s. Phân tuyến: 2.000 đơn/s, mỗi đơn tính khoảng cách 5 kho gần nhất -> 10.000 distance calc/s. Theo dõi: 5.000 shipper x cập nhật vị trí 5 giây/lần = 1.000 update/s. Kết luận: inventory là hot data (Redis), order line là luồng ghi chính (DB), phân tuyến tính toán nhẹ có thể cache, tracking dùng WebSocket/Server-Sent Events.` },
     { name: 'API & data model', minutes: 5, guide: `API: GET /products/{id}/availability?lat&lng -> {warehouse_id, available, eta}, POST /orders {items[], shipping_address, idempotency_key} -> {order_id, status, reserve_expires_at}, POST /orders/{id}/cancel, GET /orders/{id}/tracking. Shipper: POST /driver/location {lat, lng, heading, ts}. Bảng: warehouse(id, lat, lng, service_radius_km, capacity), inventory(warehouse_id, sku_id, available_qty, reserved_qty, version), order(id, customer_id, warehouse_id, status, reserve_expires_at, idempotency_key), order_line(id, order_id, sku_id, qty, warehouse_id), shipment(id, order_id, driver_id, status, pickup_warehouse, dropoff_lat, dropoff_lng, eta, created_at), driver_location(driver_id, lat, lng, heading, ts, status).` },
     { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> Order Service (reserve inventory atomic) -> Routing Service (chọn kho, gán shipper) -> Shipment Service (WebSocket tracking) -> Driver App. Inventory Service: Redis cache available_qty, DB transaction reserve. Routing Service: thuật toán greedy + constraint (kho trong radius, shipper available, ETA). Tracking: driver gửi vị trí 5s/lần -> Redis GEO -> WebSocket push client. Huỷ đơn: compensation inventory + shipment CANCELLED.` },
-    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Reserve hàng atomic: conditional UPDATE available_qty >= qty, version check. (2) Phân tuyến: scoring kho (khoảng cách, available, workload), scoring shipper (khoảng cách đến kho, tải hiện tại, rating), gán tối ưu. (3) Split đơn: một đơn chia nhiều kho khi không kho nào đủ全线, tạo sub-shipment. (4) Tracking realtime: driver location -> Redis GEO/H3 -> WebSocket broadcast client. (5) Huỷ đơn: state machine, compensation reserve, shipper đã đi lấy thì chờ shipper xác nhận huỷ. (6) COD: thu tiền, đối soát shipper.` }
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Reserve hàng atomic: conditional UPDATE available_qty >= qty, version check. (2) Phân tuyến: scoring kho (khoảng cách, available, workload), scoring shipper (khoảng cách đến kho, tải hiện tại, rating), gán tối ưu. (3) Split đơn: một đơn chia nhiều kho khi không kho nào đủ toàn bộ hàng, tạo sub-shipment. (4) Tracking realtime: driver location -> Redis GEO/H3 -> WebSocket broadcast client. (5) Huỷ đơn: state machine, compensation reserve, shipper đã đi lấy thì chờ shipper xác nhận huỷ. (6) COD: thu tiền, đối soát shipper.` }
   ],
   rubric: [
     'Tồn kho realtime: Redis cache available_qty, DB transaction reserve (conditional UPDATE + version)',
     'Giữ hàng 10 phút: reserve_expires_at, job compensation khi hết hạn',
     'Phân tuyến shipper: scoring kho (khoảng cách, available, workload) + scoring shipper (khoảng cách, tải, rating), gán tối ưu',
-    'Split đơn: khi không kho nào đủ全线, chia order_line theo kho, tạo sub-shipment',
+    'Split đơn: khi không kho nào đủ toàn bộ hàng, chia order_line theo kho, tạo sub-shipment',
     'Tracking realtime: driver location 5s/lần -> Redis GEO/H3 -> WebSocket/SSE push client',
     'Huỷ đơn: state machine order/shipment, compensation reserve, xử lý shipper đã đi lấy',
     'COD: thu tiền, đối soát shipper hàng ngày',
@@ -16028,7 +16028,7 @@ Sàn TMĐT 50 kho tại Việt Nam, trước đây reserve hàng trong DB không
 ### Trả lời mẫu khi phỏng vấn
 "Tôi thiết kế 3 trụ cột: reserve atomic, routing tối ưu, tracking realtime. Reserve: inventory Redis cache đọc realtime, ghi DB transaction SELECT FOR UPDATE khoá theo warehouse+sku tăng dần, conditional UPDATE available_qty >= qty + version check -> không oversell, reserve_expires_at 10 phút job compensation. Routing: sau CONFIRMED, scoring shipper = w1/độ gần kho + w2/(1-tải) + w3*rating, gán score cao nhất, không có shipper thì PENDING retry 30s. Split đơn: reserve chia line theo kho có hàng, tạo sub-shipment riêng. Tracking: driver GPS 5s -> Redis GEO/H3 -> WebSocket push client < 2s. Huỷ: state machine, compensation reserve theo trạng thái shipment. COD: driver thu tiền, đối soát hàng ngày. Giám sát oversell=0, routing p99<500ms, tracking lag<2s."
 
-> Senior tip: **H3 hexagonal grid** cho tracking và routing tốt hơn geohash: khoảng cách tâm đến 6 ô kề đều nhau, ring search tự nhiên (kRing), phù hợp tìm shipper trong bán kính. Và **split đơn** là trường hợp hay bị bỏ quên: một đơn 3 món, kho A có 2 món, kho B có 1 món -> phải chia 2 shipment, gán 2 shipper, tracking 2 gói riêng. Interviewer thường hỏi "một đơn lấy từ nhiều kho thì sao?" — nếu trả lời "chờ kho A đủ全线" thì sai, vì làm chậm SLA giao hàng.
+> Senior tip: **H3 hexagonal grid** cho tracking và routing tốt hơn geohash: khoảng cách tâm đến 6 ô kề đều nhau, ring search tự nhiên (kRing), phù hợp tìm shipper trong bán kính. Và **split đơn** là trường hợp hay bị bỏ quên: một đơn 3 món, kho A có 2 món, kho B có 1 món -> phải chia 2 shipment, gán 2 shipper, tracking 2 gói riêng. Interviewer thường hỏi "một đơn lấy từ nhiều kho thì sao?" — nếu trả lời "chờ kho A đủ toàn bộ hàng" thì sai, vì làm chậm SLA giao hàng.
 
 ### Follow-ups
 - 'Shipper offline giữa chặng (mất GPS 2 phút): tracking hiển thị thế nào và routing xử lý shipment đang IN_TRANSIT ra sao?'

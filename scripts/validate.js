@@ -26,6 +26,14 @@ const files = MANIFEST.allFiles();
 for (const f of fs.readdirSync(DATA)) if (!files.includes(f)) err(f, 'file không được khai báo trong js/core/data-manifest.js');
 for (const f of files) if (!fs.existsSync(path.join(DATA, f))) err(f, 'có trong js/core/data-manifest.js nhưng không tồn tại');
 if (new Set(files).size !== files.length) err('data-manifest.js', 'một file nằm trong nhiều group');
+// Stray foreign-script fragments (LLM artifacts such as "包括包括", "кредит", "แบบ": 25 found in 14 files on 2026-12-11).
+// Content is Vietnamese/English; Hangul stays allowed for Korean terms. Generated *index*.js files copy the sources: skipped.
+for (const f of files) {
+  if (/index/.test(f) || !fs.existsSync(path.join(DATA, f))) continue;
+  const t = fs.readFileSync(path.join(DATA, f), 'utf8');
+  const m = /[\u4e00-\u9fff\u3040-\u30ff\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]+/.exec(t);
+  if (m) err(f, 'dòng ' + t.slice(0, m.index).split('\n').length + ': ký tự lạ "' + m[0] + '" (Hán/Nhật/Cyrillic/Ả Rập/Thái, model chèn nhầm), thay bằng từ tiếng Việt hoặc tiếng Anh');
+}
 // index.html must load exactly the manifest's eager files (the rest is lazy via App.need)
 {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');

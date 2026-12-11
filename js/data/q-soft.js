@@ -13132,7 +13132,7 @@ Hãy tưởng tượng một nhà hàng ăn sáng:
 Áp dụng cho hệ thống Java:
 - **Máy chủ đơn:** chi phí thấp nhất, nếu hỏng thì dừng hàng giờ hoặc hàng ngày.
 - **Hai máy chủ (chủ–phụ):** chi phí khoảng gấp đôi một máy chủ, nếu một hỏng thì kia tiếp tục, dừng dưới 15 phút.
-- **Ba vùng جغرافية (multi-region):** chi phí gấp năm lần một máy chủ, dừng gần 0 và dữ liệu mất dưới 1 giây.
+- **Ba vùng địa lý (multi-region):** chi phí gấp năm lần một máy chủ, dừng gần 0 và dữ liệu mất dưới 1 giây.
 
 ### Số liệu chi phí và bảng trade-off
 Dưới đây là bảng ví dụ cho hệ thống Java đơn hàng (số liệu giả định để minh họa trade-off; số liệu thực tế tùy mỗi nhà cung cấp):

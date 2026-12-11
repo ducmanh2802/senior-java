@@ -1979,7 +1979,7 @@ process: [
   name: 'Samsung SDS Vietnam',
   type: 'bigtech',
   icon: '📱',
-  summary: 'Công ty nghiên cứu và phát triển phần mềm của Samsung tại Việt Nam. Cung cấp dịch vụ cho nhiều ngành包括包括 sản xuất, tài chính, IoT. Stack Java Spring Boot, Kafka, Kubernetes, Aurora, Elasticsearch. Review phỏng vấn sẵn sàng từ 2022.',
+  summary: 'Công ty nghiên cứu và phát triển phần mềm của Samsung tại Việt Nam. Cung cấp dịch vụ cho nhiều ngành như sản xuất, tài chính, IoT. Stack Java Spring Boot, Kafka, Kubernetes, Aurora, Elasticsearch. Review phỏng vấn sẵn sàng từ 2022.',
   stack: ['Java', 'Spring Boot', 'Kafka', 'Kubernetes', 'Aurora', 'Elasticsearch'],
   process: [
     { round: 'Vòng 1 — Online assessment', detail: 'Codility/HackerRank: 2–3 câu algorithm (easy–medium) + CS/DB trắc nghiệm 60–120 phút.' },

@@ -14,7 +14,7 @@
   explain: `**Tóm tắt:** DR cho 200 VM on-premises, RPO giây, RTO dưới 2 giờ, ít thay đổi on-premises, không giữ EC2 chơi → AWS Elastic Disaster Recovery (DRS).
 
 ### Vì sao A đúng
-- **AWS Elastic Disaster Recovery (DRS)** là dịch vụ phục hồi hóa tháp của AWS: cài đặt replication agent trên mỗi VM on-premises, AWS liên tục replicate dữ liệu về một **staging area** (vùng lưu tạm ở AWS, không chạy EC2 ứng dụng). Khi发生 sự cố hoặc tập huấn drill, bạn **launch recovery instance** từ các điểm phục hồi gần nhất → RPO tính bằng giây (replication liên tục gần real-time), RTO vài phút đến vài giờ. Không phải thay đổi ứng dụng on-premises nhiều, và không trả tiền cho EC2 idle liên tục.
+- **AWS Elastic Disaster Recovery (DRS)** là dịch vụ phục hồi hóa tháp của AWS: cài đặt replication agent trên mỗi VM on-premises, AWS liên tục replicate dữ liệu về một **staging area** (vùng lưu tạm ở AWS, không chạy EC2 ứng dụng). Khi xảy ra sự cố hoặc tập huấn drill, bạn **launch recovery instance** từ các điểm phục hồi gần nhất → RPO tính bằng giây (replication liên tục gần real-time), RTO vài phút đến vài giờ. Không phải thay đổi ứng dụng on-premises nhiều, và không trả tiền cho EC2 idle liên tục.
 
 ### Vì sao các phương án khác sai
 - **B:** AWS Application Migration Service (MGN) phục vụ **di chuyển vĩnh viễn** (rehost) lên AWS, không phải giải pháp DR quay lui. Ngoài ra giữ 200 EC2 chạy liên tục trong staging rất tốn kém, vi phạm "avoid paying for idle EC2".
@@ -235,7 +235,7 @@
   ],
   answer: [0, 1],
   multi: true,
-  explain: `**Tóm tắt:** CRR giữa 2 bucket thuộc 2 account khác nhau,複製 đối tượng, xóa ở source KHÔNG tạo delete marker ở destination → versioning cả 2 + bucket policy destination cấp quyền source + owner override.
+  explain: `**Tóm tắt:** CRR giữa 2 bucket thuộc 2 account khác nhau, sao chép đối tượng, xóa ở source KHÔNG tạo delete marker ở destination → versioning cả 2 + bucket policy destination cấp quyền source + owner override.
 
 ### Vì sao A, B đúng
 - **A:** CRR yêu cầu **versioning bật trên cả source và destination bucket**. Không có versioning thì CRR không hoạt động.
@@ -292,7 +292,7 @@
 ### Vì sao các phương án khác sai
 - **B:** Thay NAT gateway bằng internet gateway và gán public IP cho instances = lộ instances ra internet công khai (kém bảo mật) và không phải cách giảm phí NAT cho S3 đúng nghĩa.
 - **C:** PrivateLink interface endpoint cho S3 cũng có nhưng tính phí theo giờ (đắt hơn gateway endpoint miễn phí) và cần cập nhật endpoint SDK ứng dụng.
-- **D:** AWS Direct Connect là kết nối dedicated từ trung tâm dữ liệu đến AWS, chi phí cao và phức tạp,過剩 cho yêu cầu này.
+- **D:** AWS Direct Connect là kết nối dedicated từ trung tâm dữ liệu đến AWS, chi phí cao và phức tạp, quá mức cần thiết cho yêu cầu này.
 
 > Exam tip: Trafic private subnet đến S3/DynamoDB không cần NAT gateway → gateway VPC endpoint miễn phí, lưu lượng không rời mạng AWS. NAT gateway chỉ giữ lại cho trafic internet khác.`,
   services: ['Amazon VPC', 'AWS NAT Gateway', 'Amazon S3'],
@@ -497,7 +497,7 @@
 - **AWS Compute Optimizer** phân tích lịch sử sử dụng (CPU, bộ nhớ của EC2; thời gian chạy, bộ nhớ của Lambda) và khuyên loại instance, kích thước bộ nhớ Lambda, và khuyến nghị Savings Plans để giảm chi phí mà không cần đổi mã ứng dụng (ví dụ thay instance quá lớn bằng loại nhỏ hơn, giảm bộ nhớ Lambda quá lớn).
 
 ### Vì sao các phương án khác sai
-- **B:** CloudWatch alarm chỉ cảnh báo, cần can thiệp thủ công (xoá instance vào晚上) và không khuyên loại instance thích hợp.
+- **B:** CloudWatch alarm chỉ cảnh báo, cần can thiệp thủ công (xoá instance vào buổi tối) và không khuyên loại instance thích hợp.
 - **C:** AWS Trusted Advisor kiểm tra hạn mức dịch vụ (quota), an ninh, chi phí tổng quát, không phân tích lịch sử sử dụng chi tiết để gợi ý loại instance.
 - **D:** EC2 Auto Scaling target tracking điều chỉnh số lượng instances theo tỷ lệ CPU, không gợi ý giảm loại instance để tiết kiệm chi phí.
 

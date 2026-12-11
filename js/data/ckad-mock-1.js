@@ -382,7 +382,7 @@ kubectl patch deploy t07-dep -n t07 --type=json \\
 ~~~
 
 ### Vì sao
-{{readinessProbe}} quyết định Pod có nhận lưu lượng không; trỏ sai path thì Pod luôn 失败 (not Ready) và Service không route tới. Đổi về {{/}} (nginx trả 200) là đủ. Phân biệt với {{livenessProbe}} (thất bại thì restart) và {{startupProbe}} (chờ khởi động chậm).
+{{readinessProbe}} quyết định Pod có nhận lưu lượng không; trỏ sai path thì Pod luôn thất bại (not Ready) và Service không route tới. Đổi về {{/}} (nginx trả 200) là đủ. Phân biệt với {{livenessProbe}} (thất bại thì restart) và {{startupProbe}} (chờ khởi động chậm).
 
 > Mẹo: khi Pod không Ready, xem {{kubectl describe pod}} phần Events và {{kubectl logs}} để biết probe fail vì path sai hay app chưa listen.`,
       tags: ['probe', 'readiness', 'troubleshoot']

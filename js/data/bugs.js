@@ -9542,7 +9542,7 @@ class VectorIndex {
         VectorIndex idx = new VectorIndex(store, modelV1, "model-v1");
         idx.upsert("doc-1", 0, "hạn mức tín dụng là 500 triệu", Map.of());
         idx.upsert("doc-1", 1, "lãi suất 10% năm", Map.of());
-        idx.upsert("doc-2", 0, "quy trình duyệt кредит 3 ngày", Map.of());
+        idx.upsert("doc-2", 0, "quy trình duyệt cho vay 3 ngày", Map.of());
 
         // 2. Đổi sang model-v2: chunk MỚI dùng model-v2
         VectorIndex idxV2 = new VectorIndex(store, modelV2, "model-v2");
@@ -10379,7 +10379,7 @@ Khi hỏi "xử lý 429 thế nào cho không bị khoá API key", trả lời: 
   level: 'senior',
   severity: 'P1',
   minutes: 30,
-  story: `**Bối cảnh dự án:** Service {{PaymentGateway}} (Spring Boot 3.2, WebClient) gọi API ngân hàng bên thứ ba để xác thực thẻ. Cấu hình connection pool mặc định 200 kết nối, timeout 10 giây. Code dùng {{WebClient}}แบบ không đồng bộ, trả về {{Mono<PaymentResponse>}} nhưng **không subscribe** (hoặc subscribe nhưng không xử lý body khi lỗi), dẫn đến response body không được đọc hết -> kết nối không trả về pool.
+  story: `**Bối cảnh dự án:** Service {{PaymentGateway}} (Spring Boot 3.2, WebClient) gọi API ngân hàng bên thứ ba để xác thực thẻ. Cấu hình connection pool mặc định 200 kết nối, timeout 10 giây. Code dùng {{WebClient}} theo kiểu không đồng bộ, trả về {{Mono<PaymentResponse>}} nhưng **không subscribe** (hoặc subscribe nhưng không xử lý body khi lỗi), dẫn đến response body không được đọc hết -> kết nối không trả về pool.
   **Sự cố:** 09:30 ngày 12/11, ngân hàng bên thứ ba chậm phản hồi (trung bình 8 giây, đôi khi 30 giây). {{PaymentGateway}} nhận request, gửi đi, nhưng khi timeout hoặc exception xảy ra, code ném lỗi mà **không consume response body**. Mỗi request thất bại giữ một kết nối trong pool. 200 request/giây * 10% thất bại = 20 kết nối rò rỉ/giây. Sau 10 phút, pool 200 kết nối cạn hết -> mọi request mới bị chờ vô hạn ({{PoolAcquirePendingException}}). 12.000 giao dịch thanh toán bị từ chối.
   **Nhiệm vụ của bạn:**
   1. Đọc code {{HttpClient.call}} và log, tìm vì sao kết nối không trả về pool khi có lỗi/timeout.

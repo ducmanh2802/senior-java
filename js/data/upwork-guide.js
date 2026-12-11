@@ -382,7 +382,7 @@ Milestone fixed-price **phải** có 4 thành phần:
 | Thành phần | Ví dụ tốt | Ví dụ kém |
 |---|---|---|
 | **Deliverable** | "REST API checkout flow: POST /orders, GET /orders/{id}, webhook handler for VNPAY/MoMo" | "Payment integration" |
-| **Acceptance Criteria** | "1) Tạo đơn hàng thành công → return order_id. 2) Webhook VNPAY verify signature → update status. 3) Idempotency key防重复支付. 4) Unit + integration test coverage ≥ 80%. 5) Deploy staging, Swagger docs." | "Code works" |
+| **Acceptance Criteria** | "1) Tạo đơn hàng thành công → return order_id. 2) Webhook VNPAY verify signature → update status. 3) Idempotency key chống thanh toán trùng. 4) Unit + integration test coverage ≥ 80%. 5) Deploy staging, Swagger docs." | "Code works" |
 | **Deadline** | "7 calendar days from milestone funded date" | "ASAP", "1 week" |
 | **Price** | "$400 (funded before work starts)" | "Discuss later" |
  

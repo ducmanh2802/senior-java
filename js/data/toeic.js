@@ -642,7 +642,7 @@ The minutes will be sent by email on Wednesday.`,
   scene: `Trong phòng hội nghị công ty, sáu đồng nghiệp đang nhìn lên một màn hình lớn treo trên tường, trên màn hình đang hiển thị bảng biểu doanh thu. Một người đang chỉ vào màn hình bằng bút chỉ điểm.`,
   words: ["look at", "screen"],
   sample: "The team is looking at a large screen mounted on the conference-room wall.",
-  tips: ["Look at (nhìn vào) dùng khi người ta tập trung nhìn vào một đối tượng, khác với watch (xem sự kiện diễn biến theo thời gian).", "Mounted on (được gắn trên) là cụm hình容 quá khứ dùng như tính từ để mô tả màn hình được cố định trên tường."],
+  tips: ["Look at (nhìn vào) dùng khi người ta tập trung nhìn vào một đối tượng, khác với watch (xem sự kiện diễn biến theo thời gian).", "Mounted on (được gắn trên) là cụm phân từ quá khứ dùng như tính từ để mô tả màn hình được cố định trên tường."],
   tags: ["workplace"]
 },
 {
@@ -1396,9 +1396,9 @@ In conclusion, learning a foreign language early can be beneficial because it cr
 {
   id: "toeic-s2-010",
   part: "s2",
-  scene: `Ảnh chụp một khu vực làm việc chung (coworking space) rộng rãi. Nhiều bàn làm việc được xếp thành hàng, mỗi bàn có một màn hình máy tính và một chiếc đèn bàn. Ở giữa không gian, một nhóm ba người đang đứng حولها một bảng trắng lớn, một người đang viết bằng bút màu. Những người khác ngồi làm việc độc lập, một số đeo tai nghe. Phía sau là quầy cà phê với máy pha espresso và vài loại bánh. Trần nhà cao, có đèn treo và ống dẫn hơi lộ rõ.`,
+  scene: `Ảnh chụp một khu vực làm việc chung (coworking space) rộng rãi. Nhiều bàn làm việc được xếp thành hàng, mỗi bàn có một màn hình máy tính và một chiếc đèn bàn. Ở giữa không gian, một nhóm ba người đang đứng quanh một bảng trắng lớn, một người đang viết bằng bút màu. Những người khác ngồi làm việc độc lập, một số đeo tai nghe. Phía sau là quầy cà phê với máy pha espresso và vài loại bánh. Trần nhà cao, có đèn treo và ống dẫn hơi lộ rõ.`,
   sample: "This photo shows a spacious coworking space with rows of desks, each equipped with a monitor and a desk lamp. In the center, a group of three people is gathered around a large whiteboard, and one person is writing with a marker. Other members are working independently at their desks, some wearing headphones. In the background, there is a coffee bar with an espresso machine and pastries. The high ceiling has pendant lights and exposed ducts.",
-  tips: ["Coworking space là không gian làm việc chung; hãy dùng equipped with cho thiết bị trên bàn.", "Gathered around白板 (whiteboard) cho nhóm người quanh bảng; exposed ducts cho ống dẫn hơi lộ ra ngoài."]
+  tips: ["Coworking space là không gian làm việc chung; hãy dùng equipped with cho thiết bị trên bàn.", "Gathered around bảng trắng (whiteboard) cho nhóm người quanh bảng; exposed ducts cho ống dẫn hơi lộ ra ngoài."]
 },
 {
   id: "toeic-s2-011",
@@ -2745,7 +2745,7 @@ Thomas Nguyen`,
 {
   id: "toeic-w1-037",
   part: "w1",
-  scene: `Một thợ sửa chữa đang thay lốp xe cho khách tại gara. Xe được nâng lên bằng cريك thủy lực, thợ đang vặn bu lông bằngレンチ khô. Bên cạnh có lốp mới đã sẵn sàng lắp.`,
+  scene: `Một thợ sửa chữa đang thay lốp xe cho khách tại gara. Xe được nâng lên bằng kích thủy lực, thợ đang vặn bu lông bằng cờ lê. Bên cạnh có lốp mới đã sẵn sàng lắp.`,
   words: [
     "replace",
     "tire"
