@@ -1,6 +1,6 @@
 # T3405 — 4 câu nền tảng mức mid (sql) vào q-sql.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sql.js`
 
@@ -40,3 +40,7 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Reviewed-by: kilo (T3405R)
+
+- 2026-12-10 integrator: bản trước GHI ĐÈ cả q-sql.js (mất 11k dòng câu hỏi cũ) nên đã đưa về HEAD. Chỉ THÊM câu mới vào cuối mảng (dùng Edit, không Write cả file).
+- 2026-12-10 agent kilo (T3405): THÊM 4 câu mid-sql vào js/data/q-sql.js: sql-137 (Transaction & ACID, ví dụ chuyển tiền), sql-138 (Index B-tree & tại sao hàm/LIKE '%x%' không dùng index), sql-139 (INNER/LEFT JOIN, ví dụ 2 bảng khách hàng–đơn hàng), sql-140 (EXPLAIN ANALYZE: Seq Scan, Index Scan, rows, cost, actual time). node --check OK, build-light-index.js + build-related-index.js + build-search-index.js đã chạy, validate.js → "OK — không có lỗi."

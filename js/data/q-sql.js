@@ -11651,5 +11651,426 @@ Fintech 2 tỷ giao dịch, 28 partition tháng. 30% query nóng dùng {{date_tr
     'Làm sao viết linter/CI check bắt buộc partition key mà không chặn nhầm query admin?'
   ],
   tags: ['partitioning', 'partition pruning', 'EXPLAIN', 'generic plan', 'default partition', 'date_trunc', 'implicit cast', 'PostgreSQL', 'lead']
+},
+{
+  id: 'sql-137',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Transaction là gì, và ACID (Atomicity, Consistency, Isolation, Durability) có nghĩa là gì? Hãy giải thích bằng ví dụ chuyển tiền giữa hai tài khoản ngân hàng.',
+  a: `**Tóm tắt:** Transaction là một nhóm các thao tác đọc/ghi dữ liệu được coi như **một đơn vị duy nhất**: hoặc hoàn thành tất cả (commit), hoặc hủy bỏ hoàn toàn (rollback), không có chuyện làm nửa chừng. ACID là 4 tiêu chí đảm bảo transaction an toàn: **Atomicity** (vô phân chia – tất cả hoặc không gì cả), **Consistency** (tính nhất quán – dữ liệu luôn thoả mọi quy tắc ràng buộc), **Isolation** (độc lập – các transaction chạy song song không nhìn thấy tác động chưa commit của nhau), **Durability** (bền vững – dữ liệu đã commit sẽ không bị mất ngay cả khi máy mất điện).
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn chuyển 1 triệu VND từ tài khoản A sang tài khoản B qua ứng dụng ngân hàng. Nếu không có transaction, có thể xảy ra: tiền đã trừ ở A nhưng ứng dụng bị treo trước khi cộng ở B ⇒ tiền biến mất ở không gian. Với transaction, việc \"trừ A\" và \"cộng B\" được gói thành một đơn vị: hoặc cả hai thành công, hoặc cả hai hủy bỏ ⇒ số tiền tổng cộng trong hệ thống không bao giờ thay đổi do lỗi hệ thống.
+
+### Thuật ngữ
+- **Transaction (giao dịch)**: nhóm các thao tác database được xử lý như một đơn vị duy nhất.
+- **Commit**: xác nhận và lưu vĩnh viễn mọi thay đổi của transaction.
+- **Rollback**: hủy bỏ hoàn toàn, đưa database về trạng thái trước khi transaction bắt đầu.
+- **ACID**: 4 tiêu chí Atomicity, Consistency, Isolation, Durability.
+- **Atomicity (vô phân chia)**: tất cả thành công, hoặc không có gì xảy ra.
+- **Consistency (tính nhất quán)**: dữ liệu luôn thoả mọi ràng buộc (khóa chính, kiểm tra số dư…).
+- **Isolation (độc lập)**: transaction khác không thấy dữ liệu chưa commit của bạn.
+- **Durability (bền vững)**: sau khi commit, dữ liệu được ghi vào đĩa, không mất khi máy hỏng.
+- **Log ghi trước (WAL – Write Ahead Logging)**: PostgreSQL ghi thay đổi vào nhật ký trước khi viết dữ liệu thực, dùng để khôi phục sau sự cố.
+- **2PC (Two-Phase Commit)**: giao thức đảm bảo nhiều database cùng commit hoặc cùng hủy, dùng trong hệ thống phân tán.
+
+### Ví dụ chuyển tiền (tính toán từng bước)
+Bảng account(id, owner, balance). Chuyển 1.000.000 VND từ id=1 sang id=2.
+
+~~~sql
+BEGIN;                          -- bắt đầu transaction
+UPDATE account SET balance = balance - 1000000 WHERE id = 1;   -- trừ tiền tại A
+UPDATE account SET balance = balance + 1000000 WHERE id = 2;   -- cộng tiền tại B
+COMMIT;                         -- lưu vĩnh viễn nếu cả hai đều thành công
+~~~
+
+Nếu lệnh thứ hai bị lỗi (ví dụ id=2 không tồn tại), chạy {{ROLLBACK}}: lệnh thứ nhất cũng bị hoãn ⇒ tiền không bị trừ ở A.
+
+~~~text
+Trước: A=5.000.000, B=2.000.000  (tổng = 7.000.000)
+Sau commit: A=4.000.000, B=3.000.000  (tổng vẫn = 7.000.000 ✓)
+Nếu rollback: A=5.000.000, B=2.000.000  (giữ nguyên, không mất tiền)
+~~~
+
+### Chi tiết 4 chữ cái ACID
+
+**A – Atomicity (vô phân chia)**
+Transaction giống một chiếc túi:nil bạn mang tới siêu thị: hoặc túi đầy hàng và bạn thanh toán hết, hoặc túi rỗng và bạn bỏ ra ngoài. Database không cho phép \"nửa túi\". Nếu ứng dụng bị treo, điện áp mất, hoặc lệnh SQL thứ hai lỗi, database tự động rollback hoàn toàn.
+- Ví dụ sai nếu thiếu atomicity: trừ tiền tại A rồi ứng dụng crash trước khi cộng B ⇒ tiền mất 1 triệu.
+
+**C – Consistency (tính nhất quán)**
+Mọi ràng buộc của database phải luôn đúng trước và sau transaction. Ví dụ: cột balance có CHECK (balance >= 0) ⇒ không thể giao dịch làm số dư âm. Nếu transaction vi phạm, database từ chối commit.
+- Ví dụ: chuyển 5 triệu khi tài khoản chỉ còn 2 triệu ⇒ CHECK thất bại ⇒ rollback.
+
+**I – Isolation (độc lập)**
+Khi hai transaction chạy cùng lúc, mỗi transaction nhìn thấy database như thể mình là người duy nhất đang vận hành. Dữ liệu chưa commit của transaction này không hiển thị cho transaction kia.
+- Ví dụ: hai giao dịch cùng chuyển tiền từ tài khoản A cùng lúc. Nếu không có isolation, cả hai đều đọc số dư cũ 5 triệu, cả hai trừ 1 triệu, kết quả A còn 4 triệu thay vì 3 triệu (lost update).
+
+**D – Durability (bền vững)**
+Sau khi nhận thông báo COMMIT thành công, dữ liệu đã được ghi vào lưu trữ bền vững (đĩa). Ngay cả khi máy chủ bị mất điện ngay sau đó, dữ liệu vẫn còn khi khởi động lại.
+- PostgreSQL dùng WAL: ghi nhật ký thay đổi trước, rồi mới cập nhật dữ liệu chính. Sau sự cố, Postgre replay WAL để khôi phục.
+- Ví dụ: ngân hàng nhận \"giao dịch thành công\" từ ứng dụng di động, sau đó máy chủ hỏng ⇒ khi khôi phục, giao dịch đó vẫn được ghi nhận.
+
+### Cấp độ isolation (để biết thêm)
+PostgreSQL mặc định là **Read Committed**: mỗi câu lệnh chỉ nhìn thấy dữ liệu đã commit trước khi câu lệnh bắt đầu. Các cấp độ cao hơn (Repeatable Read, Serializable) ngăn được các hiện tượng đọc lại không đồng nhất nhưng tốn hiệu năng hơn. Mid-level cần nắm rõ Read Committed là đủ, biết có các cấp độ khác để tránh nhầm lẫn khi đọc code team.
+
+### Lỗi hay gặp
+1. **Quên BEGIN/COMMIT**: mỗi câu SQL chạy riêng (autocommit) ⇒ trừ tiền A thành công, cộng B lỗi ⇒ tiền bị mất.
+2. **Giao dịch quá lâu**: giữ lock nhiều dòng trong nhiều giây ⇒ các transaction khác bị chờ, hệ thống treo giờ cao điểm. Cách xử lý: chia thành các transaction ngắn, xử lý nghiệp vụ phức tạp ngoài database.
+3. **Tin rằng ứng dụng tự rollback khi crash**: không, database sẽ rollback transaction còn dang, nhưng logic nghiệp vụ (ví dụ email đã gửi) cần bù đắp riêng (saga/outbox pattern).
+
+### Trả lời miệng 1 phút
+"Transaction là nhóm các thao tác database được xử lý như một đơn vị duy nhất: hoặc thành công tất cả (commit), hoặc hủy bỏ hoàn toàn (rollback), không có việc làm nửa chừng. ACID gồm 4 tiêu chí: Atomicity đảm bảo tất cả hoặc không gì cả; Consistency đảm bảo dữ liệu luôn thoả mọi quy tắc ràng buộc như số dư không âm; Isolation đảm bảo các transaction chạy song song không nhìn thấy dữ liệu chưa commit của nhau; Durability đảm bảo dữ liệu đã commit được ghi vào đĩa, không bị mất khi máy hỏng. Ví dụ chuyển tiền: trừ tài khoản A và cộng tài khoản B phải được gói trong một transaction, nếu bước nào bị lỗi thì toàn bộ hủy bỏ, số tiền tổng cộng trong hệ thống không bao giờ thay đổi do lỗi hệ thống."
+
+### Ví dụ đời thực
+Triệu chứng: ứng dụng thanh toán (PostgreSQL 14, bảng {{account}}) có khiếu nại khách hàng \"tiền bị trừ nhưng ví điện tử chưa cộng\" vào khoảng 2h sáng, khi hệ thống chạy việc định kỳ đồng bộ số dư. Không có lỗi 500, giao diện ứng dụng vẫn bình thường.
+Điều tra: xem log ứng dụng thấy luồng code trừ tiền ở bảng {{transaction}} rồi gọi API cộng ví; nếu API chậm hết thời gian, code ném exception nhưng **không gọi rollback** ⇒ tiền đã bị trừ ở CSDL nhưng chưa cộng ví. Xem pg_stat_activity thấy nhiều transaction idle in transaction giữ lâu.
+Nguyên nhân gốc: thiếu transaction bao quanh hai thao tác \"trừ tiền + cộng ví\"; khi API chậm, transaction bị treo và tiền bị kẹt ở nửa chừng.
+Cách xử lý: gói hai thao tác vào {{BEGIN … COMMIT}}; nếu bất kỳ bước nào thất bại thì {{ROLLBACK}} hoàn toàn; thêm yêu cầu API cộng ví phải idempotent (chạy lại không bị công hai lần) để retry an toàn. Sau khi sửa, số khiếu nại \"tiền bị kẹt\" giảm xuống 0 trong tháng sau.
+
+### Trả lời mẫu khi phỏng vấn
+"Transaction là nhóm các thao tác database được xử lý như một đơn vị duy nhất: hoặc thành công tất cả (commit), hoặc hủy bỏ hoàn toàn (rollback), không có việc làm nửa chừng. ACID gồm Atomicity (tất cả hoặc không gì cả), Consistency (dữ liệu luôn thoả các ràng buộc), Isolation (các transaction song song không nhìn thấy dữ liệu chưa commit của nhau), Durability (dữ liệu đã commit được ghi vào đĩa, không mất khi máy hỏng). Ví dụ chuyển tiền giữa hai tài khoản: trừ tài khoản A và cộng tài khoản B phải được gói trong một transaction, nếu bước cộng lỗi thì toàn bộ hủy bỏ, số tiền tổng cộng không thay đổi. PostgreSQL đảm bảo durabilty bằng WAL – ghi nhật ký trước khi cập nhật dữ liệu chính."
+
+> Mid tip: câu trả lời tốt không chỉ liệt kê 4 chữ cái ACID, mà phải gắn từng chữ vào **hệ quả thực tế** nếu thiếu chữ đó (tiền bị mất, số dư sai, transaction khác thấy dữ liệu mid-way, dữ liệu biến mất sau mất điện). Nói thêm "PostgreSQL mặc định Read Committed" là điểm cộng cho vị trí mid.
+
+`,
+  follow: [
+    'Vì sao cần cả Atomicity và Durability – thiếu một trong hai sẽ xảy ra gì?',
+    'Read Committed là gì, và khác Repeatable Read ra sao?'
+  ],
+  tags: ['transaction', 'ACID', 'commit', 'rollback', 'isolation', 'durability', 'core']
+},
+{
+  id: 'sql-138',
+  topic: 'sql',
+  level: 'mid',
+  q: 'Index (chỉ mục) trong database là gì, và tại sao một số query dùng hàm hoặc LIKE "%x%" thì không dùng được index? Giải thích bằng ví dụ sách và mục lục.',
+  a: `**Tóm tắt:** Index là cấu trúc dữ liệu riêng (thường là B-tree) giúp database tìm hàng theo cột mà không phải quét toàn bộ bảng, giống mục lục sách giúp bạn tìm trang theo từ khóa. Index hiệu quả khi điều kiện trong WHERE là **cột thô** so sánh với giá trị cố định (ví dụ {{id = 10}}). Nếu bạn bọc cột trong hàm ({{date_trunc('month', created_at)}}) hoặc viết LIKE bắt đầu bằng ký tự wildcard ({{LIKE '%x%'}}), database không thể duyệt mục lục theo thứ tự ⇒ phải quét toàn bộ bảng (Seq Scan), query chậm hơn rất nhiều.
+
+### Hiểu nhanh
+Hình dung bạn mua một cuốn sách giáo khoa 500 trang và muốn tìm trang nói về \"transaction\". Nếu sách có **mục lục**, bạn chỉ cần tra từ khóa → thấy trang → lật trực tiếp, không cần đọc từng trang từ đầu. Index trong database chính là mục lục đó: database sắp xếp các giá trị cột theo thứ tự và lưu địa chỉ trang chứa hàng. Nếu bạn không có mục lục, bạn phải đọc mỗi trang từ trang 1 đến trang 500 ⇒ đó là Seq Scan (quét toàn bộ bảng).
+
+### Thuật ngữ
+- **Index (chỉ mục)**: cấu trúc dữ liệu riêng giúp database tìm hàng nhanh theo cột, không cần đọc toàn bộ bảng.
+- **B-tree**: loại index phổ biến nhất, lưu giá trị theo thứ tự tăng dần, tìm kiếm theo nhị phân (banyak nhánh, ít lần đọc đĩa).
+- **Seq Scan (quét trật tự)**: database đọc bảng từ đầu đến cuối, kiểm tra từng hàng.
+- **Index Scan**: database dùng index để tìm chỉ những hàng khớp, sau đó đọc trang dữ liệu tương ứng.
+- **Index Only Scan**: database trả kết quả chỉ bằng index, không cần đọc bảng.
+- **SARGable (có thể dùng index)**: điều kiện viết theo dạng index có thể hiểu (cột thô so sánh giá trị).
+- **Wildcard**: ký tự %% hoặc _ trong LIKE đại diện cho một hoặc nhiều ký tự bất kỳ.
+
+### Cơ chế B-tree bằng ví dụ mục lục
+Giả sử mục lục sách có các mục: A–C, D–G, H–L, M–R, S–Z. Bạn muốn tìm từ \"Transaction\":
+1. Xem mục M–R (vì T nằm trong khoảng) ⇒ bỏ qua nửa đầu sách.
+2. Trong phần M–R, xem trang con M–P, Q–R ⇒ chọn Q–R.
+3. Tiếp tục chia đôi đến khi tìm được trang chính xác.
+Mỗi bước bạn loại bỏ khoảng nửa số trang còn lại ⇒ tìm nhanh thay vì đọc 500 trang.
+
+Database làm tương tự với cột {{created_at}} hoặc {{id}}: index lưu các giá trị theo thứ tự, nên khi WHERE {{id = 10}} database đi thẳng đến nhánh chứa 10.
+
+### Khi index DÙNG được (SARGable)
+~~~sql
+-- Dùng được index trên cột created_at
+SELECT * FROM orders WHERE created_at >= '2026-03-01' AND created_at < '2026-04-01';
+
+-- Dùng được index trên cột status
+SELECT * FROM orders WHERE status = 'SHIPPED';
+
+-- Dùng được index (LIKE đầu chuỗi)
+SELECT * FROM products WHERE name LIKE 'iPhone%';
+~~~
+
+### Khi index KHÔNG dùng được
+
+**1. Bọc cột trong hàm**
+~~~sql
+-- SAI: hàm date_trunc 'beng' cột, database không biết giá trị thô
+SELECT * FROM orders WHERE date_trunc('month', created_at) = DATE '2026-03-01';
+~~~
+Vì sao: index lưu giá trị thô của {{created_at}}, không lưu \"tháng của created_at\". Để kiểm tra điều này, database phải tính date_trunc cho **mỗi hàng** rồi mới so sánh ⇒ phải quét toàn bộ bảng.
+Cách sửa: viết điều kiện trên cột thô, dùng khoảng nửa mở:
+~~~sql
+-- ĐÚNG: dùng được index
+SELECT * FROM orders
+WHERE created_at >= TIMESTAMP '2026-03-01 00:00:00'
+  AND created_at <  TIMESTAMP '2026-04-01 00:00:00';
+~~~
+
+**2. LIKE bắt đầu bằng %%**
+~~~sql
+-- SAI: không dùng index trên cột name
+SELECT * FROM products WHERE name LIKE '%iPhone%';
+~~~
+Vì sao: %% ở đầu nghĩa là \"có thể có bất kỳ ký tự nào trước\". Mục lục chỉ giúp tìm từ đầu chuỗi (ví dụ \"iPhone...\") chứ không giúp tìm từ giữa hoặc cuối (ví dụ \"...iPhone...\"). Database phải kiểm tra từng hàng.
+Cách sửa: nếu chỉ cần tìm từ đầu, dùng {{LIKE 'iPhone%'}}. Nếu thực sự cần tìm toàn văn, hãy dùng công cụ tìm kiếm chuyên biệt (Full-Text Search, Elasticsearch) thay vì LIKE.
+
+**3. Ép kiểu ngầm (implicit cast)**
+~~~sql
+-- SAI nếu cột là INTEGER và bạn truyền chuỗi: database ép cột sang text
+SELECT * FROM orders WHERE id = '10';
+~~~
+Vì sao: ép kiểu trên cột làm index không dùng được. Luôn truyền giá trị đúng kiểu (integer không nháy đơn).
+
+### Ví dụ số liệu (giả định)
+Bảng {{orders}} 1 triệu hàng, có index trên {{created_at}}.
+- Câu dùng index: **5 ms**, đọc 50 trang index + 100 trang dữ liệu.
+- Câu dùng {{date_trunc}} trên cột: **2 400 ms**, đọc toàn bộ 1 triệu hàng (Seq Scan).
+
+### Lỗi hay gặp
+1. **Viết {{WHERE YEAR(created_at) = 2026}}** ⇒ không dùng index, chậm trên bảng lớn. Cách sửa: dùng khoảng {{created_at >= '2026-01-01' AND created_at < '2027-01-01'}}.
+2. **Viết {{LIKE '%search%'}} cho tìm kiếm sản phẩm** ⇒ quét toàn bộ bảng, làm chậm trang chủ khi dữ liệu tăng. Cách sửa: dùng Full-Text Search hoặc giới hạn tìm theo đầu chuỗi.
+3. **Tạo quá nhiều index** ⇒ mỗi INSERT/UPDATE phải cập nhật mọi index, làm chậm ghi. Cách tạo: chỉ index cho các cột thường dùng trong WHERE, JOIN, ORDER BY.
+4. **Quên rằng index giúp đọc nhưng làm chậm ghi** ⇒ bảng ghi nhiều (log, sự kiện) nên giữ ít index.
+
+### Trả lời miệng 1 phút
+"Index trong database giống mục lục sách: giúp tìm hàng theo cột mà không cần đọc toàn bộ bảng. Index phổ biến nhất là B-tree, lưu giá trị theo thứ tự để tìm kiếm nhị phân. Index chỉ hiệu quả khi điều kiện WHERE là cột thô so sánh với giá trị cố định, như id = 10 hoặc created_at trong một khoảng. Nếu bạn bọc cột trong hàm (ví dụ date_trunc trên created_at) hoặc viết LIKE bắt đầu bằng %% (ví dụ '%iPhone%'), database không thể dùng mục lục vì giá trị trong index là giá trị thô, không phải giá trị sau hàm ⇒ phải quét toàn bộ bảng. Cách sửa là viết điều kiện trên cột thô, dùng khoảng nửa mở cho thời gian, và chỉ dùng LIKE '%chuỗi%' khi tìm kiếm từ đầu chuỗi; tìm kiếm giữa chuỗi nên dùng công cụ tìm kiếm toàn văn."
+
+### Ví dụ đời thực
+Triệu chứng: trang tìm kiếm đơn hàng (PostgreSQL 15, bảng {{orders}} 3 triệu dòng) có bộ lọc theo tháng; sau khi đơn hàng tăng gấp 3, p95 API tăng từ 120 ms lên 3,8 giây, CPU DB tới 90%.
+Điều tra: xem slow query log, chạy {{EXPLAIN (ANALYZE)}} thấy câu truy vấn dùng {{date_trunc('month', created_at) = DATE '2026-03-01'}} có plan "Seq Scan" và actual time 3,6 giây, đọc 3 triệu hàng. Mặc dù có index trên {{created_at}} nhưng hàm làm index không dùng được.
+Nguyên nhân gốc: bọc cột {{created_at}} trong hàm ⇒ index không áp dụng ⇒ Seq Scan toàn bảng.
+Cách xử lý: viết lại thành {{created_at >= TIMESTAMP '2026-03-01 00:00:00' AND created_at < TIMESTAMP '2026-04-01 00:00:00'}}. Kết quả: plan đổi thành Index Scan, actual time xuống còn 18 ms, CPU giờ cao điểm giảm từ 90% về 35%.
+
+### Trả lời mẫu khi phỏng vấn
+"Index là cấu trúc dữ liệu riêng (thường là B-tree) giúp database tìm hàng theo cột mà không phải đọc toàn bộ bảng, giống mục lục sách. Index hiệu quả khi điều kiện WHERE là cột thô so sánh giá trị cố định. Nếu bọc cột trong hàm như date_trunc hoặc viết LIKE bắt đầu bằng %%, database không thể duyệt mục lục theo thứ tự ⇒ phải quét toàn bộ bảng (Seq Scan). Cách sửa là viết điều kiện trên cột thô, dùng khoảng nửa mở cho thời gian, và chỉ dùng LIKE đầu chuỗi; tìm kiếm giữa chuỗi nên dùng Full-Text Search. Tôi từng sửa API tìm đơn hàng từ 3,8 giây xuống 18 ms bằng cách bỏ hàm date_trunc ra khỏi WHERE."
+
+> Mid tip: khi phỏng vấn, hãy nhấn mạnh **index chỉ giúp đọc, làm chậm ghi**. Nếu bảng ghi nhiều (log, sự kiện) thì tạo ít index, chỉ cho cột thực sự cần tìm. Và luôn kèm ví dụ số thực (ms before/after) nếu có – điều này khiến câu trả lời đi từ lý thuyết sang kinh nghiệm thực tế.
+
+`,
+  follow: [
+    'Vì sao LIKE "%x%" không dùng index nhưng LIKE "x%" thì dùng được?',
+    'Tạo quá nhiều index có vấn đề gì không?'
+  ],
+  tags: ['index', 'B-tree', 'SARGable', 'LIKE', 'function', 'Seq Scan', 'core']
+},
+{
+  id: 'sql-139',
+  topic: 'sql',
+  level: 'mid',
+  q: 'INNER JOIN và LEFT JOIN khác nhau thế nào? Hãy giải thích bằng ví dụ 2 bảng nhỏ (khách hàng và đơn hàng), và nêu lỗi sai thường gặp khi dùng LEFT JOIN.',
+  a: `**Tóm tắt:** {{INNER JOIN}} chỉ giữ các hàng có khớp ở **cả hai** bảng; {{LEFT JOIN}} giữ **tất cả** hàng bảng trái, và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải sẽ là NULL. Ví dụ: danh sách khách hàng kèm đơn hàng – INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi phổ biến: đặt điều kiện lọc cột bảng phải ở {{WHERE}} thì LEFT JOIN bị biến thành INNER JOIN, làm mất khách chưa có đơn.
+
+### Hiểu nhanh
+Hình dung bạn có hai sổ: sổ khách hàng (tên, số điện thoại) và sổ đơn hàng (mã đơn, khách mua, số tiền). INNER JOIN giống việc bạn lấy từng trang sổ khách hàng, tra sổ đơn hàng, và chỉ ghi lại khách **có ít nhất một đơn** ⇒ khách chưa mua bị mất đi. LEFT JOIN giống việc bạn lấy **mọi** trang sổ khách hàng, tra sổ đơn hàng, nếu không tìm đơn nào thì vẫn ghi tên khách, cột đơn hàng để trống (NULL) ⇒ không khách nào bị bỏ lỡ.
+
+### Thuật ngữ
+- **INNER JOIN**: chỉ giữ hàng có khớp ở cả hai bảng theo điều kiện ON.
+- **LEFT JOIN (outer join)**: giữ mọi hàng bảng trái; bảng phải trả NULL nếu không khớp.
+- **NULL**: giá trị \"chưa có / không xác định\"; LEFT JOIN sinh NULL ở cột bảng phải khi không có hàng khớp.
+- **Row explosion (nhân dòng)**: một khách có 3 đơn ⇒ sau JOIN ra 3 dòng, nhất là khi join thêm bảng thứ ba.
+- **Cartesian product (tích cartesian)**: JOIN không có điều kiện ON ⇒ mỗi hàng bảng trái ghép với **mọi** hàng bảng phải, số dòng explosión.
+
+### Ví dụ 2 bảng nhỏ
+Bảng {{customers}}:
+
+| id | full_name | phone |
+|---|---|---|
+| 1 | Nguyễn Văn A | 0901111111 |
+| 2 | Trần Thị B | 0902222222 |
+| 3 | Lê Văn C | 0903333333 |
+
+Bảng {{orders}}:
+
+| id | customer_id | amount | status |
+|---|---|---|---|
+| 101 | 1 | 500000 | SHIPPED |
+| 102 | 1 | 1200000 | DELIVERED |
+| 103 | 2 | 300000 | PENDING |
+
+Khách id=3 (Lê Văn C) chưa có đơn hàng.
+
+INNER JOIN:
+~~~sql
+SELECT c.full_name, o.amount, o.status
+FROM customers c
+INNER JOIN orders o ON o.customer_id = c.id;
+~~~
+Kết quả (chỉ khách đã mua):
+| full_name | amount | status |
+|---|---|---|
+| Nguyễn Văn A | 500000 | SHIPPED |
+| Nguyễn Văn A | 1200000 | DELIVERED |
+| Trần Thị B | 300000 | PENDING |
+(Lê Văn C biến mất)
+
+LEFT JOIN:
+~~~sql
+SELECT c.full_name, o.amount, o.status
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id;
+~~~
+Kết quả (tất cả khách, chưa mua là NULL):
+| full_name | amount | status |
+|---|---|---|
+| Nguyễn Văn A | 500000 | SHIPPED |
+| Nguyễn Văn A | 1200000 | DELIVERED |
+| Trần Thị B | 300000 | PENDING |
+| Lê Văn C | NULL | NULL |
+
+### Khi dùng cái nào
+- Dùng **INNER JOIN** khi bạn chỉ quan tâm đến những đối tượng có liên kết (ví dụ danh sách khách **đã từng đặt hàng**, muốn xem chi tiết đơn).
+- Dùng **LEFT JOIN** khi muốn xem **tất cả** đối tượng chủ thể và kèm theo thông tin liên kết nếu có (ví dụ danh sách **tất cả khách**, đánh dấu ai chưa mua để equipe chăm sóc gọi điện).
+
+### Lỗi sai thường gặp
+1. **Đặt điều kiện cột bảng phải ở WHERE ⇒ biến LEFT JOIN thành INNER JOIN**
+~~~sql
+-- SAI: muốn tất cả khách, nhưng o.amount > 1000000 ở WHERE làm khách chưa mua (amount NULL) bị loại
+SELECT c.full_name, o.amount
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id
+WHERE o.amount > 1000000;
+~~~
+Vì so sánh {{NULL > 1000000}} là UNKNOWN ⇒ dòng bị loại ⇒ khách Lê Văn C biến mất.
+Cách sửa: di chuyển điều kiện vào {{ON}} (nếu muốn giữ khách chưa mua) hoặc dùng NOT EXISTS / IS NULL cho khách chưa mua:
+~~~sql
+-- ĐÚNG: điều kiện vào ON, khách chưa mua vẫn giữ (amount NULL)
+SELECT c.full_name, o.amount
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.id AND o.amount > 1000000;
+~~~
+
+2. **Quên rằng LEFT JOIN sinh NULL ⇒ xử lý sai NULL ở ứng dụng**
+Mã Java đọc {{o.amount}} có thể null ⇒ NullPointerException nếu không kiểm tra. Luôn dùng {{COALESCE(o.amount, 0)}} hoặc kiểm tra null ở Java.
+
+3. **JOIN nhiều bảng ⇒ nhân dòng**
+Khách A có 3 đơn và 2 thẻ thanh toán ⇒ JOIN đơn và thẻ ra 6 dòng. Nếu bạn dùng {{COUNT(*)}} để đếm đơn hàng, kết quả sai. Cách sửa: đếm trước trong subquery riêng, hoặc dùng {{COUNT(DISTINCT o.id)}}.
+
+4. **JOIN thiếu điều kiện ON ⇒ tích cartesian**
+~~~sql
+SELECT * FROM customers, orders;   -- mỗi khách ghép mỗi đơn, số dòng = 3 × 3 = 9
+~~~
+Luôn ghi rõ {{ON}} (hoặc {{USING}}) để tránh explosion.
+
+### Trả lời miệng 1 phút
+"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT."
+
+### Ví dụ đời thực
+Triệu chứng: trang quản trị khách hàng (PostgreSQL 14, bảng {{customers}} 200.000 dòng, {{orders}} 1,5 triệu dòng) có nút \"Xuất Excel tất cả khách kèm đơn hàng gần nhất\"; sau khi dữ liệu tăng, file Excel bị trùng khách (một khách xuất 5 dòng vì có 5 đơn) và một số khách biến mất khỏi báo cáo.
+Điều tra: code dùng {{INNER JOIN orders}} ⇒ khách chưa mua bị mất; sau đó đổi sang {{LEFT JOIN}} nhưng đặt {{WHERE o.created_at >= ...}} ở ngoài ⇒ khách có đơn nhưng đơn cũ bị loại, cũng biến mất. Xem dữ liệu xuất thấy một khách xuất nhiều dòng do một khách có nhiều đơn.
+Nguyên nhân gốc: dùng INNER JOIN cho báo cáo cần tất cả khách, và đặt điều kiện thời gian ở WHERE thay vì ON ⇒ LEFT JOIN bị hỏng, không khớp yêu cầu \"tất cả khách\".
+Cách xử lý: dùng {{LEFT JOIN}} và đưa điều kiện {{o.created_at}} vào {{ON}}; nếu chỉ muốn một đơn gần nhất per khách, dùng {{DISTINCT ON (c.id)}} hay window function {{ROW_NUMBER}} ở subquery. Kết quả báo cáo đúng 200.000 dòng, mỗi khách một dòng (hoặc NULL nếu chưa mua).
+
+### Trả lời mẫu khi phỏng vấn
+"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT."
+
+> Mid tip: câu hỏi JOIN là câu hỏi cơ bản nhưng interviewer thường seguito \"vậy LEFT JOIN với điều kiện WHERE trên bảng phải thì ra sao?\" – hãy trả lời confidently: \"nó biến thành INNER JOIN, vì NULL không thoả điều kiện WHERE, trừ khi bạn đặt điều kiện vào ON\". Đó là điểm phân biệt giữa người chỉ biết cú pháp và người đã viết SQL production.
+
+`,
+  follow: [
+    'Vì sao đặt điều kiện cột bảng phải ở WHERE biến LEFT JOIN thành INNER JOIN?',
+    'LEFT JOIN nhiều bảng có thể nhân dòng: bạn xử lý COUNT thế nào?'
+  ],
+  tags: ['JOIN', 'INNER JOIN', 'LEFT JOIN', 'NULL', 'core']
+},
+{
+  id: 'sql-140',
+  topic: 'sql',
+  level: 'mid',
+  q: 'EXPLAIN ANALYZE là gì, và bạn đọc kết quả như thế nào? Hãy giải thích Seq Scan, Index Scan, rows, cost và actual time bằng ví dụ cụ thể.',
+  a: `**Tóm tắt:** {{EXPLAIN}} cho database \"dự đoán\" kế hoạch thực thi (plan) mà không chạy query; {{EXPLAIN ANALYZE}} chạy thực sự và in ra thời gian thực. Kết quả quan trọng nhất là **tên node** (Seq Scan, Index Scan…), **rows** (số hàng dự kiến vs thực tế) và **actual time** (thời gian thực milliseconds). Nếu rows thực tế lệch jauh rows dự kiến, hoặc có Seq Scan trên bảng lớn ⇒ query cần tối ưu (thêm index, viết lại điều kiện WHERE…).
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn đi mua sách ở thư viện. Th librarian có hai cách:
+- **Seq Scan**: duyệt quyển sách từ quyển đầu đến quyển cuối trên kệ, xem quyển nào có từ khóa bạn cần ⇒ chậm nếu kệ có ngàn quyển.
+- **Index Scan**: tra mục lục computer, thấy quyển nào cần ⇒ đi thẳng lấy quyển đó ⇒ nhanh.
+
+{{EXPLAIN ANALYZE}} giống việc bạn nhờ librarian ghi lại: \"Dùng cách nào, xem bao nhiêu quyển, mất bao nhiêu phút\". Từ đó bạn biết cách nào nhanh và cần cải thiện gì.
+
+### Thuật ngữ
+- **EXPLAIN**: lệnh PostgreSQL (và MySQL) in ra kế hoạch thực thi mà **không chạy** query.
+- **EXPLAIN ANALYZE**: chạy query thật và in ra thời gian thực tế kèm kế hoạch.
+- **Seq Scan**: quét từng hàng của bảng từ đầu đến cuối.
+- **Index Scan**: dùng index để tìm chỉ những hàng khớp, sau đó lấy dữ liệu.
+- **Index Only Scan**: lấy kết quả trực tiếp từ index, không đọc bảng.
+- **Bitmap Heap Scan**: dùng index xác định vùng chứa hàng, rồi đọc theo từng đợt (batch).
+- **rows**: số hàng dự kiến (EXPLAIN) hoặc thực tế (EXPLAIN ANALYZE).
+- **cost**: chi phí đơn vị ảo PostgreSQL dùng để so sánh kế hoạch (không phải ms).
+- **actual time**: thời gian thực tính bằng milliseconds (ms).
+- **Buffers**: số trang 8KB đọc từ bộ nhớ đệm/đĩa (shared hit = RAM, shared read = đĩa).
+
+### Đọc EXPLAIN ANALYZE theo ví dụ
+Bảng {{orders}} 1 triệu hàng, có index trên {{created_at}}.
+
+**Câu 1: không có index ⇒ Seq Scan**
+~~~sql
+EXPLAIN ANALYZE SELECT * FROM orders WHERE created_at >= '2026-03-01';
+~~~
+Kết quả (định dạng text):
+~~~text
+Seq Scan on orders  (cost=0.00..14537.00 rows=83333 width=56)
+  Filter: (created_at >= '2026-03-01'::date)
+  Actual rows=83333 loops=1
+  Planning Time: 0.123 ms
+  Execution Time: 325.456 ms
+~~~
+Đọc từng phần:
+- {{Seq Scan on orders}}: quét toàn bộ bảng orders.
+- {{cost=0.00..14537.00}}: chi phí ước lượng (chỉ dùng so sánh nội bộ, không phải ms).
+- {{rows=83333}}: database dự kiến trả 83.333 hàng.
+- {{Actual rows=83333}}: thực tế trả đúng số đó (dự kiến chuẩn).
+- {{Execution Time: 325.456 ms}}: thực sự mất 325 ms ⇒ chậm trên bảng lớn.
+
+**Câu 2: có index ⇒ Index Scan**
+Sau khi tạo index: {{CREATE INDEX idx_orders_created_at ON orders (created_at);}}
+~~~text
+Index Scan using idx_orders_created_at on orders  (cost=0.43..812.35 rows=83333 width=56)
+  Index Cond: (created_at >= '2026-03-01'::date)
+  Actual rows=83333 loops=1
+  Planning Time: 0.123 ms
+  Execution Time: 18.234 ms
+~~~
+- {{Index Scan using idx_orders_created_at}}: dùng index, không quét hết bảng.
+- {{Execution Time: 18.234 ms}}: giảm từ 325 ms xuống 18 ms ⇒ nhanh gấp 18 lần.
+
+### Bảng đọc nhanh các node phổ biến
+| Node | Nghĩa | Dấu hiệu tốt/xấu |
+|---|---|---|
+| Seq Scan | quét toàn bảng | Xấu nếu bảng lớn (> vài nghìn hàng) và chỉ cần vài hàng |
+| Index Scan | dùng index tìm hàng | Tốt khi chỉ lấy một phần nhỏ bảng |
+| Index Only Scan | chỉ đọc index | Rất tốt, không đọc bảng |
+| Bitmap Heap Scan | index xác định vùng rồi đọc tập | Tốt khi lấy khoảng phần trung bình bảng |
+| Nested Loop | lặp từng hàng ngoài, tra index trong | Tốt khi bảng ngoài nhỏ |
+| Hash Join | băm bảng nhỏ rồi quét bảng lớn | Tốt khi join hai bảng lớn |
+
+### rows dự kiến vs thực tế – dấu hiệu vấn đề
+Nếu {{rows}} (dự kiến) và {{Actual rows}} (thực tế) lệch nhiều (ví dụ dự kiến 10 hàng, thực tế 100.000 hàng) ⇒ thống kê bảng cũ hoặc estime sai ⇒ optimizer chọn kế hoạch xấu. Cách xử lý: chạy {{ANALYZE orders;}} để cập nhật thống kê.
+
+### cost là gì (không phải ms)
+{{cost}} là đơn vị ảo của PostgreSQL, dựa trên số trang đọc và CPU. Chỉ dùng để so sánh hai kế hoạch cho cùng một query: plan có cost thấp hơn thường được chọn. Không dùng cost để so sánh giữa hai query khác nhau, và không coi cost là milliseconds.
+
+### Buffers (nên bật)
+~~~sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE created_at >= '2026-03-01';
+~~~
+- {{shared hit}}: trang đọc từ RAM (nhanh).
+- {{shared read}}: trang đọc từ đĩa (chậm).
+Nếu shared read cao ⇒ dữ liệu không còn trong cache ⇒ query lần đầu chậm, lần sau nhanh.
+
+### Lỗi hay gặp
+1. **Chỉ đọc EXPLAIN, không đọc EXPLAIN ANALYZE**: EXPLAIN chỉ là dự đoán, có thể sai. Luôn dùng EXPLAIN ANALYZE để biết thời gian thực.
+2. **Quên rằng EXPLAIN ANALYZE chạy thật**: với query ghi dữ liệu (UPDATE/DELETE) nó sẽ thay đổi dữ liệu ⇒ chạy trên staging, không phải production trực tiếp.
+3. **Đừng nhìn đơn lẻ cost**: cost không phải ms. Hãy nhìn {{Execution Time}} và {{Actual rows}}.
+4. **Tín hiệu seq scan trên bảng nhỏ là bình thường**: bảng vài trăm hàng, Seq Scan nhanh hơn index vì không cần tra index hai lần.
+
+### Trả lời miệng 1 phút
+"EXPLAIN ANALYZE là lệnh của database để xem query thực sự chạy thế nào: dùng index hay quét toàn bảng, xem bao nhiêu hàng, mất bao nhiêu milliseconds. Kết quả quan trọng là tên node (Seq Scan hay Index Scan), số hàng dự kiến vs thực tế (rows/Actual rows) và Execution Time. Nếu thấy Seq Scan trên bảng lớn, hoặc Actual rows lệch jauh rows dự kiến ⇒ cần thêm index hoặc cập nhật thống kê bằng ANALYZE. cost chỉ là đơn vị ảo dùng so sánh kế hoạch, không phải thời gian thực. Ví dụ tôi từng thấy query xuống từ 325 ms còn 18 ms chỉ bằng cách thêm index trên cột lọc trong WHERE, chấm bằng EXPLAIN ANALYZE trước và sau."
+
+### Ví dụ đời thực
+Triệu chứng: trang báo cáo doanh thu (PostgreSQL 15, bảng {{orders}} 2 triệu dòng) p95 tăng từ 300 ms lên 4,2 giây sau kỳ khuyến mãi lớn. Dashboard DB ghi nhận CPU cao liên tục.
+Điều tra: chạy {{EXPLAIN (ANALYZE, BUFFERS)}} trên câu truy vấn nóng nhất thấy plan "Seq Scan on orders", Execution Time 4 100 ms, shared read 45 000 trang (đọc từ đĩa). Bảng có index trên {{created_at}} nhưng câu truy vấn dùng {{DATE(created_at)}} ⇒ hàm làm index không dùng được.
+Nguyên nhân gốc: bọc cột lọc trong hàm ⇒ index bỏ qua ⇒ Seq Scan quét 2 triệu hàng mỗi lần.
+Cách xử lý: viết lại thành khoảng nửa mở {{created_at >= '2026-11-01' AND created_at < '2026-12-01'}} ⇒ plan đổi thành Index Scan, Execution Time xuống 24 ms, shared hit thay vì shared read (dữ liệu trong RAM). CPU giờ cao điểm giảm từ 90% về 40%.
+
+### Trả lời mẫu khi phỏng vấn
+"EXPLAIN ANALYZE là lệnh của database để xem query thực sự chạy thế nào: dùng index hay quét toàn bảng, xem bao nhiêu hàng, mất bao nhiêu milliseconds. Kết quả quan trọng là tên node (Seq Scan hay Index Scan), số hàng dự kiến vs thực tế (rows/Actual rows) và Execution Time. Nếu thấy Seq Scan trên bảng lớn, hoặc Actual rows lệch jauh rows dự kiến ⇒ cần thêm index hoặc cập nhật thống kê bằng ANALYZE. cost chỉ là đơn vị ảo dùng so sánh kế hoạch, không phải thời gian thực. Tôi từng cải thiện báo cáo doanh thu từ 4,2 giây xuống 24 ms bằng cách viết lại điều kiện WHERE khỏi hàm và thêm index, chấm bằng EXPLAIN ANALYZE."
+
+> Mid tip: khi phỏng vấn, hãy nhấn mạnh **luôn chạy EXPLAIN ANALYZE, không chỉ EXPLAIN**, vì dự đoán đôi khi sai. Và hãy biết phân biệt {{cost}} (đơn vị ảo, chỉ so sánh plan) với {{Execution Time}} (thời gian thực ms). Nếu có thể, nhắc đến {{BUFFERS}} để biết dữ liệu đọc từ RAM hay từ đĩa – điều đó cho thấy vấn đề là thiếu index hay thiếu RAM.
+
+`,
+  follow: [
+    'Vì sao rows dự kiến và Actual rows lệch nhau nhiều là dấu hiệu xấu?',
+    'cost trong EXPLAIN có nghĩa là milliseconds không?'
+  ],
+  tags: ['EXPLAIN', 'EXPLAIN ANALYZE', 'Seq Scan', 'Index Scan', 'cost', 'rows', 'core']
 }
 );
