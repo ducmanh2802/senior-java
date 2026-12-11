@@ -1,6 +1,6 @@
 # T3505 — Làm rõ đề câu hỏi khó đọc (lô stems-01, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-01.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại 34/40 câu hỏi (q_new) trong `logs/readability/out/stems-01.json`, `node scripts/readability/check.js` → OK.
+- Bỏ qua 6 câu hỏi dạng "Review PR" (scenario-087, 090, 089, 092, 091, 088): đề đã ngắn ≤ 220 ký tự, tập trung 1 lỗi code, phù hợp flashcard.
