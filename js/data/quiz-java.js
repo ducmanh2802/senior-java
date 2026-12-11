@@ -13866,5 +13866,378 @@ for (Listener l : copy) l.onEvent(e);   // không còn giữ khóa nào
 - **"Ghi volatile làm trống bộ nhớ đệm của mọi thread nên đọc luôn thấy cả cặp mới"**: ghi volatile đẩy giá trị mới ra bộ nhớ chính và ngăn sắp xếp lại lệnh tại điểm đó, nhưng nó không khóa cứng cả nhóm trường, cũng không ngăn thread đọc xen qua đúng khoảnh khắc reload đang diễn ra dở.
 
 > Senior tip: nguyên tắc chung: bất biến nào gồm **nhiều trường phải nhất quán cùng nhau** thì phải đi qua một điểm đồng bộ duy nhất — một volatile reference tới snapshot bất biến, hoặc một khối synchronized ôm cả nhóm cập nhật lẫn đọc. Đừng rải volatile lên từng trường rồi kỳ vọng chúng tự động nhất quán theo cặp; đó là lỗi rất phổ biến khi "gia cố" đồng bộ cho code cũ chỉ bằng cách thêm volatile.`,
+},
+{
+  id: 'qz-core-105', topic: 'core', level: 'senior',
+  q: `Class {{Point}} và {{ColorPoint extends Point}} override {{equals}} theo kiểu {{instanceof}} (chỉ so các trường riêng). Đoạn code sau in ra gì, và điều đó vi phạm điều gì của contract equals/hashCode?
+~~~java
+class Point {
+    final int x, y;
+    Point(int x, int y) { this.x = x; this.y = y; }
+    @Override public boolean equals(Object o) {
+        return o instanceof Point p && p.x == x && p.y == y;
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(x, y); }
+}
+class ColorPoint extends Point {
+    final String color;
+    ColorPoint(int x, int y, String color) { super(x, y); this.color = color; }
+    @Override public boolean equals(Object o) {
+        return o instanceof ColorPoint cp && super.equals(cp) && cp.color.equals(color);
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(super.hashCode(), color); }
+}
+// main:
+Point p = new Point(1, 2);
+ColorPoint cp = new ColorPoint(1, 2, "đỏ");
+System.out.println(p.equals(cp) + " " + cp.equals(p));
+~~~`,
+  options: [
+    `true true — contract OK`,
+    `true false — cp.equals(p) là false, BẠT ĐỐ XỨNG`,
+    `false true`,
+    `false false`,
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** In ra {{true false}}: {{p.equals(cp)}} true (ColorPoint là Point), nhưng {{cp.equals(p)}} false (Point không phải ColorPoint). Quan hệ equals **không đối xứng** → HashSet/HashMap hành vi phụ thuộc thứ tự thêm phần tử → dedupe bị bỏ sót trên production.
+
+### Vì sao đúng
+- {{p.equals(cp)}}: {{cp instanceof Point}} → true, x và y bằng nhau → true.
+- {{cp.equals(p)}}: {{p instanceof ColorPoint}} → false → trả false ngay.
+- Kết quả in {{true false}}, vi phạm axioms đối xứng của equals ({{a.equals(b)}} ⇒ {{b.equals(a)}}).
+
+### Vì sao các phương án còn lại sai
+- **true true — contract OK**: chỉ đúng nếu cả hai chiều đều nhận đối tượng kia; ColorPoint từ chối Point cha.
+- **false true / false false**: {{p.equals(cp)}} chắc chắn true vì ColorPoint là subclasses Point.
+
+### Ví dụ đời thực
+~~~text
+Set<Point> s = new HashSet<>();
+s.add(cp);   // thêm ColorPoint
+s.add(p);    // p.equals(cp)=true → HashSet coi p trùng cp, BỎ QUA p
+// Nếu thêm p trước rồi cp: cp.equals(p)=false → cả hai đều ở lại set
+~~~
+Hai luồng xử lý đơn hàng khác nhau thêm theo thứ tự ngẫu nhiên → cùng dữ liệu được lưu hai lần → tính phí kép, báo cáo sai số liệu.
+
+> Senior tip: equals của lớp cha nên kiểm tra bằng {{getClass()}} (hoặc dùng phương thức {{canEqual}} tập trung logic) để giữ đối xứng khi có subclass; entity JPA (proxy là subclass tự sinh) nên equals theo ID ổn định hơn equals theo tất cả field của đối tượng đã load đầy đủ.`
+},
+{
+  id: 'qz-core-106', topic: 'core', level: 'mid',
+  q: `Bạn muốn mã hoá số thẻ trước khi ghi log. Đoạn code sau chạy xong thì log ghi gì?
+~~~java
+String card = "4111-2222-3333-4444";
+card.replace("4111", "****");
+System.out.println(card);
+~~~`,
+  options: [
+    `4111-2222-3333-4444`,
+    `****-2222-3333-4444`,
+    `****-****-****-****`,
+    `Lỗi compile`,
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** String **immutable** — object tạo xong không bao giờ thay đổi nội dung. {{replace(...)}} trả về một String mới đã thay thế, nhưng code quên gán lại cho {{card}}, nên biến vẫn trỏ object gốc và log in ra số thẻ đầy đủ: rò rỉ thông tin nhạy cảm.
+
+### Vì sao đúng
+- Mọi thao tác trên String ({{replace}}, {{concat}}, {{substring}}, {{toUpperCase}}, {{trim}}…) tạo String mới; object cũ giữ nguyên.
+- {{card.replace("4111", "****")}} tạo String mới {{****-2222-3333-4444}} rồi **bỏ đi** vì không gán vào biến nào.
+- {{System.out.println(card)}} in object gốc → số thẻ đầy đủ.
+
+### Vì sao các phương án còn lại sai
+- ******-2222-3333-4444**: đúng nếu viết {{card = card.replace(...)}}, nhưng code không gán lại.
+- **Lỗi compile**: replace trả String, không gán vẫn compile được.
+
+> Senior tip: bất cứ chỗ nào cần "mã hoá chỗ lại" trước khi log/lưu, nhớ gán kết quả, hoặc tốt hơn đừng lấy toàn bộ số thẻ vào bộ nhớ — dùng token/mask ngay ở ranh giới nhập liệu. String immutable nghĩa là "sửa chuỗi" là tạo chuỗi mới, không phải sửa chỗ đứng.`
+},
+{
+  id: 'qz-core-107', topic: 'core', level: 'mid',
+  q: `Bộ đếm kiểm tra số đơn đã xử lý. Đoạn code sau in ra gì, và tại sao có thể ngốn exception trên production khi khóa chưa có?
+~~~java
+Map<String, Integer> count = new HashMap<>();
+count.put("orders", 100);
+System.out.println(count.get("orders") == 100);
+System.out.println(count.get("missing") == 100);
+~~~`,
+  options: [
+    `true, true`,
+    `true, false`,
+    `true, rồi ném NullPointerException`,
+    `false, false`,
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Lần đầu true vì Integer 100 nằm trong cache (-128..127) và unboxing thành 100. Lần hai {{count.get("missing")}} trả {{null}}, tự động unboxing null → **NullPointerException**.
+
+### Vì sao đúng
+- {{count.get("orders")}} trả Integer 100; {{== 100}} trigger unboxing {{intValue()}} → 100 == 100 → true. Cùng với Integer cache nên cả {{==}} tham chiếu và giá trị đều khớp, nhưng tại đây quan trọng là unboxing thành primitive.
+- {{count.get("missing")}} trả null vì khóa không tồn tại. Dịch {{null == 100}} thành {{null.intValue() == 100}} → gọi method trên null → NPE.
+
+### Vì sao các phương án còn lại sai
+- **true, false**: unboxing null không thành false; nó ném exception trước khi so sánh.
+- **false, false**: Integer 100 trong cache và unboxing đúng giá trị → true.
+
+### Ví dụ đời thực
+~~~text
+// monitoring code
+if (metrics.get("failedLogin") == 1000) { sendAlert(); } // NPE khi khóa chưa có, bỏ qua cảnh báo
+~~~
+Production: metric chưa có → NPE làm bỏ qua toàn bộ block cảnh báo → sự cố không được thông báo.
+
+> Senior tip: đừng so sánh {{map.get(key) == intLiteral}} trực tiếp. Dùng {{map.getOrDefault(key, 0) == 100}} hoặc kiểm tra null trước; với wrapper, dùng {{equals}} khi so sánh tham chiếu có ý nghĩa.`
+},
+{
+  id: 'qz-core-108', topic: 'core', level: 'senior', multi: true,
+  q: `Stream xử lý file log, đoạn code sau không compile. Những phát biểu nào đúng? (Chọn 2)
+~~~java
+List<String> files = List.of("a.log", "b.log");
+files.stream().map(file -> {
+    return Files.readString(Path.of(file)); // IOException: checked exception
+});
+~~~`,
+  options: [
+    `Lambda không được ném IOException vì Function.apply không khai báo throws`,
+    `Method ném/gọi code ném checked exception bắt buộc try/catch hoặc throws`,
+    `RuntimeException cũng phải khai báo throws mới được ném`,
+    `Stream tự động gói checked exception thành UncheckedIOException`,
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Checked exception (IOException…) phải được xử lý tại compile time: try/catch hoặc khai báo throws. Functional interface như {{Function.apply()}} không có {{throws}} → lambda-body ném checked là lỗi biên dịch. Stream **không** tự động biến checked thành unchecked.
+
+### Vì sao đúng
+- A: {{Files.readString}} ném IOException; target type của lambda là {{Function<String, String>.apply}} không có {{throws}} → compiler báo "unreported exception IOException; must be caught or declared to be thrown".
+- B: Quy tắc ngôn ngữ: checked exception = Exception trừ RuntimeException và Error → bắt buộc xử lý. Unchecked (RuntimeException, Error) ném được thoải mái, không bắt buộc declares.
+
+### Vì sao các phương án còn lại sai
+- **RuntimeException cũng phải khai báo throws**: sai — unchecked exception ném được mà không declares.
+- **Stream tự động gói thành UncheckedIOException**: sai — Stream không làm vậy; code không compile, bạn phải tự bọc trong try/catch và ném lại UncheckedIOException.
+
+### Ví dụ đời thực
+~~~text
+ETL job đọc danh sách file trong stream, xử lý mỗi file. Vì code không compile, dev "tiện lợi" đổi sang catch-empty bên trong lambda → lỗi file bị nuốt, báo cáo thiếu hàng triệu dòng, phát hiện sau khi kwartal kết thúc.
+~~~
+
+> Senior tip: cần nhiều checked exception trong stream thì viết helper {{unchecked(Supplier<T>)}} ném lại dưới dạng RuntimeException, hoặc xử lý ngay bên trong lambda và log lỗi từng file thay vì làm toàn bộ job thất bại.`
+},
+{
+  id: 'qz-core-109', topic: 'core', level: 'lead',
+  q: `try-with-resources đảm bảo đóng resource, nhưng exception từ close() có thể thay đổi kết quả trả về. Đoạn code sau in ra gì / ném gì?
+~~~java
+static String process() {
+    try (Resource r = new Resource()) {
+        return "ok";
+    }
+}
+// Resource.close() ném IOException("disk full")
+~~~
+Với main gọi {{process()}} trong try/catch, kết quả quan sát được là gì?
+~~~java
+try { System.out.println(process()); } catch (Exception e) { System.out.println(e.getClass().getSimpleName()); }
+~~~`,
+  options: [
+    `in ok, exception close bị bỏ qua`,
+    `in IOException, giá trị "ok" bị hủy`,
+    `in ok rồi sau đó IOException`,
+    `Lỗi compile vì close throws checked`,
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Nếu try block kết thúc bình thường và trả về giá trị V, JVM vẫn gọi {{close()}} sau; nếu {{close()}} ném exception, exception đó **lan lên caller và giá trị V bị hủy** — không in được "ok".
+
+### Vì sao đúng (quy tắc JLS try-with-resources)
+1. Thân try chạy {{return "ok"}} → chuẩn bị kết quả V = "ok".
+2. Rồi mới gọi {{r.close()}} → ném IOException("disk full").
+3. Vì try hoàn tất bình thường, exception từ close **không được gắn là suppressed**; nó thay thế hoàn toàn kết quả → IOException lan lên, main in {{IOException}}.
+
+### Vì sao các phương án còn lại sai
+- **in ok, exception close bị bỏ qua**: chỉ đúng khi try block **không** ném và close cũng không ném. Close ném thì ghi đè kết quả.
+- **in ok rồi sau đó IOException**: Java chỉ ném một exception tại một thời điểm; "ok" không đi kèm exception.
+- **Lỗi compile**: {{close()}} throws IOException được try-with-resources xử lý, không phải lỗi compile.
+
+### Ví dụ đời thực
+~~~text
+public boolean placeOrder(...) { try (Connection c = ...) { return true; } }
+// close connection thất bại (mất mạng) → caller nhận IOException, chẳng còn biết đơn hàng đã ghi DB hay chưa
+~~~
+Code chi nhánh thành công nhưng lại ném exception do đóng resource sau cùng thất bại → gọi giả thấy thất bại và có thể retry đơn hàng → xử lý kép.
+
+> Senior tip: xử lý exception từ close() riêng (ví dụ try/catch trong finally hoặc log suppressed) và đừng để return value phụ thuộc vào close thành công. Khi close có thể thất bại, cân nhắc ghi log và trả về kết quả nghiệp vụ đã tính xong.`
+},
+{
+  id: 'qz-core-110', topic: 'core', level: 'senior', multi: true,
+  q: `Viết utility copy dữ liệu giữa các danh sách số. Những phát biểu nào đúng về wildcard? (Chọn 2)
+~~~java
+List<? extends Number> ext = new ArrayList<Integer>();
+// ext.add(Integer.valueOf(5));   // dòng A: compile lỗi
+Number n = ext.get(0);             // dòng B: OK
+
+List<? super Integer> sup = new ArrayList<Number>();
+sup.add(Integer.valueOf(5));       // dòng C: OK
+Object o = sup.get(0);             // dòng D: OK
+~~~`,
+  options: [
+    `Dòng A compile được vì Integer là con của Number`,
+    `Dòng B OK: get() trả Number; ext không add được gì ngoài null`,
+    `Dòng C OK: add Integer được; get() chỉ gán cho Object được`,
+    `sup.add("5") (String) cũng được vì List<? super Integer>`,
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** PECS: Producer Extends, Consumer Super. {{? extends Number}} = chỉ đọc an toàn (trả Number, không thêm gì ngoài null); {{? super Integer}} = chỉ ghi an toàn (thêm Integer được, đọc ra chỉ biết là Object).
+
+### Vì sao đúng
+- B: {{ext}} có thể chứa Integer, Double, … chưa biết chính xác → add bất cứ gì đều rủi ro kiểu (trừ null), chỉ get() ra thành Number.
+- C: {{sup}} chắc chắn là danh sách có thể chứa Integer → add Integer an toàn; get() chỉ có thể gán cho Object vì thực thể nào cũng được.
+
+### Vì sao các phương án còn lại sai
+- **Dòng A compile được vì Integer là con của Number**: wildcard {{? extends}} không cho add (trừ null) vì compiler không biết subtype cụ thể nào.
+- **sup.add("5") (String) cũng được vì List<? super Integer>**: {{? super Integer}} nghĩa là Integer hoặc super-class của Integer (Number, Object) — String không phải.
+
+### Ví dụ đời thực
+~~~text
+Viết method merge(List<? extends Number> src, List<? super Number> dst): đọc từ src, ghi vào dst — đúng PECS. Đảo ngược thì add vào src hoặc gán get() của dst thành Number đều bị lỗi compile, và đó là điều tốt: compiler chặn bug trước khi chạy.
+~~~
+
+> Senior tip: PECS dùng cho **tham số API**, không dùng làm kiểu trả về. Nếu method trả {{List<? extends Number>}} caller cũng khó dùng; hãy trả kiểu cụ thể hoặc Stream.`
+},
+{
+  id: 'qz-core-111', topic: 'core', level: 'mid',
+  q: `Static method bị "ghi đè" trong subclass thực ra là method hiding — gọi qua biến kiểu cha vẫn chạy bản cha. Đoạn code in ra gì?
+~~~java
+class Base {
+    static void log(String msg) { System.out.print("Base:" + msg); }
+}
+class Child extends Base {
+    static void log(String msg) { System.out.print("Child:" + msg); }
+}
+// main:
+Base b = new Child();
+b.log("x");
+Child c = new Child();
+c.log("x");
+~~~`,
+  options: [
+    `Base:xBase:x`,
+    `Child:xChild:x`,
+    `Lỗi compile: subclass không được khai báo lại static method`,
+    `Base:xChild:x`,
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Static method liên kết theo **kiểu khai báo của biến tại compile time** (static binding), không phải runtime type của object. Child.log "Ẩn" Base.log (hiding), không phải override.
+
+### Vì sao đúng
+- {{b}} khai báo kiểu Base → gọi {{Base.log}} → in {{Base:x}}, bất kể object thực sự là Child.
+- {{c}} kiểu Child → gọi {{Child.log}} → in {{Child:x}}.
+
+### Vì sao các phương án còn lại sai
+- **Base:xBase^x / Child:xChild^x**: bỏ qua sự khác biệt kiểu biến vs runtime object.
+- **Lỗi compile**: static method cùng tên trong subclass là hợp lệ (hiding); chỉ instance method mới có override.
+
+### Ví dụ đời thực
+~~~text
+Framework cung cấp Utils.log() static; dev viết subclass UtilsProd ghi đè static log. Code khác vẫn gọi Utils.log() (kiểu Utils) → log vẫn đi bản đầu, file log production không có thông tin mới, debug mấy giờ vẫn không thấy lý do.
+~~~
+
+> Senior tip: tránh static method cùng tên trong inheritance; dùng instance method polymorph hoặc composition. Static method không thể polymorphic.`
+},
+{
+  id: 'qz-core-112', topic: 'core', level: 'mid',
+  q: `Java pass-by-value áp dụng cho mảng (mảng là object): mutate phần tử thì caller thấy, gán lại tham chiếu thì không. Đoạn code in ra gì?
+~~~java
+int[] ids = {1, 2, 3};
+m(ids);
+System.out.println(java.util.Arrays.toString(ids));
+static void m(int[] x) {
+    x[0] = 99;   // mutate nội dung
+    x = new int[] {7, 8}; // gán lại tham chiếu cục bộ
+}
+~~~`,
+  options: [
+    `[7, 8, 3]`,
+    `[1, 2, 3]`,
+    `[99, 2, 3]`,
+    `[99, 8, 3]`,
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{x}} nhận bản sao của tham chiếu mảng. {{x[0] = 99}} viết vào cùng object mảng → caller thấy. {{x = new int[...]}} chỉ làm biến cục bộ {{x}} trỏ mảng mới → {{ids}} của caller không đổi.
+
+### Vì sao đúng
+- Bước 1: {{x}} và {{ids}} trỏ cùng mảng {{[1, 2, 3]}}; {{x[0] = 99}} → mảng thành {{[99, 2, 3]}}.
+- Bước 2: {{x}} trỏ sang mảng mới (gán lại tham chiếu cục bộ bằng mảng mới); {{ids}} vẫn trỏ mảng cũ.
+- {{java.util.Arrays.toString(ids)}} in {{[99, 2, 3]}}.
+
+### Vì sao các phương án còn lại sai
+- **[7, 8, 3]**: nhầm gán tham chiếu local với thay đổi mảng gọi.
+- **[1, 2, 3]**: quên rằng {{x[0] = 99}} mutate object dùng chung.
+- **[99, 8, 3]**: hỗn hợp hai sai lầm trên.
+
+> Senior tip: muốn method "thay thế" nội dung danh sách cho caller thì mutate trong chỗ (clear + addAll) hoặc trả về mảng/mới list rồi caller gán lại. Không gán lại tham số và mong caller thấy.`
+},
+{
+  id: 'qz-core-113', topic: 'core', level: 'senior',
+  q: `StringBuilder **không** override equals → equals mặc định là so sánh tham chiếu (identity). Dùng HashSet để khử trùng nội dung builder sẽ thất bại. Đoạn code in ra gì?
+~~~java
+Set<StringBuilder> set = new HashSet<>();
+StringBuilder a = new StringBuilder("log-error");
+StringBuilder b = new StringBuilder("log-error");
+set.add(a);
+set.add(b);
+System.out.println(set.size());
+~~~`,
+  options: [
+    `2`,
+    `1`,
+    `0`,
+    `Lỗi compile`,
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** StringBuilder không override equals/hashCode → equals mặc định của Object so sánh {{this == obj}}. Hai builder có nội dung giống hệt vẫn là hai object khác nhau → HashSet giữ cả hai, size = 2.
+
+### Vì sao đúng
+- {{a}} và {{b}} là hai instance riêng, có identity khác nhau.
+- HashSet.add tra cứu bằng hashCode + equals; equals mặc định trả false cho hai object khác nhau → cả hai được thêm.
+- In ra {{2}}.
+
+### Vì sao các phương án còn lại sai
+- **1**: chỉ đúng nếu equals so sánh nội dung (như String) — StringBuilder không làm vậy.
+- **0**: HashSet không từ chối phần tử trùng kiểu này.
+- **Lỗi compile**: StringBuilder là phần tử hoàn toàn hợp lệ.
+
+### Ví dụ đời thực
+~~~text
+Dedupe message log bằng HashSet<StringBuilder> để không ghi lỗi lặp lại → cả hai builder khác instance nên vẫn ghi duplicate, log sa chứng thành đống rác, team bỏ lỡ sự cố thật bị ngân kín bởi thông báo lặp.
+~~~
+
+> Senior tip: cần dedupe theo nội dung thì chuyển sang String ({{builder.toString()}}) trước khi bỏ vào HashSet, hoặc dùng LinkedHashSet<String>. Đối với value object, dùng record có equals/hashCode tự sinh.`
+},
+{
+  id: 'qz-core-114', topic: 'core', level: 'senior',
+  q: `TreeSet dùng comparator/natural ordering để sắp xếp, không dùng equals. Thêm null vào TreeSet<Integer> có natural ordering sẽ xảy ra gì?
+~~~java
+Set<Integer> ids = new TreeSet<>();
+ids.add(100);
+ids.add(null); // natural ordering gọi compareTo(null)
+System.out.println("không xảy ra exception");
+~~~`,
+  options: [
+    `In "không xảy ra exception"`,
+    `Ném NullPointerException khi add(null)`,
+    `null nằm đầu set, in thông báo`,
+    `Lỗi compile`,
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** TreeSet với natural ordering sắp xếp bằng Comparable.compareTo. {{compareTo(null)}} → NullPointerException, nên {{add(null)}} ném NPE ngay (TreeMap cũng vậy: null key với natural ordering bị cấm).
+
+### Vì sao đúng
+- {{Integer.compareTo(Integer)}} được gọi với đối số null → NPE.
+- Exception ném trước khi phần tử nào được thêm → sau câu {{add(null)}} sẽ không chạy tiếp, in thông báo không đạt.
+
+### Vì sao các phương án còn lại sai
+- **In "không xảy ra exception"**: {{add(null)}} đã ném exception, chương trình không đến dòng in.
+- **null nằm đầu set**: TreeSet không cho null natural ordering; chỉ TreeSet với comparator tuỳ chỉnh xử lý null được (và vẫn rủi ro).
+- **Lỗi compile**: add(Object) chấp nhận null kiểu-wise, lỗi nằm ở runtime.
+
+### Ví dụ đời thực
+~~~text
+Thu thập ID đơn hàng vào TreeSet<Integer> để sắp xếp và xử lý theo thứ tự. Một đơn có ID null do bug upstream → NPE làm mất toàn bộ batch thay vì bỏ qua đơn đó.
+~~~
+
+> Senior tip: đừng cho null vào TreeSet/TreeMap natural ordering; lọc null trước khi thêm, hoặc dùng Comparator nulls-first/lasts ({{Comparator.nullsFirst(Comparator.naturalOrder())}}). HashSet thì chấp nhận một null key.`
 }
 )
