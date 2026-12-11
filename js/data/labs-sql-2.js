@@ -6366,6 +6366,544 @@ Ví dụ đời thường: T1 muốn trừ tiền ví A rồi thêm giao dịch 
   ],
   tags: ['postgresql','deadlock','locking','foreign-key','for-key-share','for-update','for-no-key-update','row-lock','lock-ordering','wallet','transaction'],
 },
+  {
+  id: 'lab-sql-090',
+  category: 'sql',
+  title: 'Phân vùng bảng theo ngày: partition pruning thất bại do cast trên khóa phân vùng, query quét toàn bộ 365 partition',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống nhật ký hoạt động **AuditLog** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL 16.2). Bảng {{audit_events}} được phân vùng theo phạm vi (RANGE) trên cột {{event_ts}} ({{timestamptz}}): mỗi ngày một partition ({{audit_events_2026_01_01}}, {{audit_events_2026_01_02}}, ...), tổng 365 partition trong năm 2026. API tra cứu sự kiện chính dùng khoảng giá trị trên cột thô: {{SELECT * FROM audit_events WHERE event_ts >= $1 AND event_ts < $2}}, tham số bind kiểu {{timestamptz}} nên chỉ chạm 1 partition, khoảng 12 ms. Một báo cáo/test viết lại điều kiện theo ngày bằng cách bọc cột phân vùng trong biểu thức {{event_ts::date}}: {{SELECT * FROM audit_events WHERE event_ts::date >= DATE '2026-06-15' AND event_ts::date < DATE '2026-06-16'}}. Query này lại quét **365 partition**, latency lên **2,8 giây** và phải đọc toàn bộ khoảng 44 triệu dòng của bảng. EXPLAIN cho thấy {{Append}} gồm {{Seq Scan}} + {{Filter}} trên từng partition. Đội ngũ ban đầu tưởng bảng phân vùng bị hỏng hoặc planner chọn sai; cần tìm đúng điều kiện WHERE đã phá khả năng cắt bỏ partition.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM audit_events WHERE event_ts::date >= DATE '2026-06-15' AND event_ts::date < DATE '2026-06-16';
+                                                                  QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------
+  Append  (cost=0.00..4500000.00 rows=50000 width=240) (actual time=0.012..2812.345 rows=48231 loops=1)
+    ->  Seq Scan on audit_events_2026_01_01  (cost=0.00..12345.00 rows=100 width=240) (actual time=0.010..7.612 rows=0 loops=1)
+          Filter: ((event_ts::date >= '2026-06-15'::date) AND (event_ts::date < '2026-06-16'::date))
+          Rows Removed by Filter: 120000
+    ->  Seq Scan on audit_events_2026_01_02  (cost=0.00..12345.00 rows=100 width=240) (actual time=0.008..7.540 rows=0 loops=1)
+          Filter: ((event_ts::date >= '2026-06-15'::date) AND (event_ts::date < '2026-06-16'::date))
+          Rows Removed by Filter: 118000
+    ... (363 partition tương tự, đều Seq Scan, Filter, Rows Removed)
+    ->  Seq Scan on audit_events_2026_06_15  (cost=0.00..12345.00 rows=50000 width=240) (actual time=0.015..12.340 rows=48231 loops=1)
+          Filter: ((event_ts::date >= '2026-06-15'::date) AND (event_ts::date < '2026-06-16'::date))
+          Rows Removed by Filter: 2000
+    ->  Seq Scan on audit_events_2026_12_31  (cost=0.00..12345.00 rows=100 width=240) (actual time=0.007..7.901 rows=0 loops=1)
+          Filter: ((event_ts::date >= '2026-06-15'::date) AND (event_ts::date < '2026-06-16'::date))
+          Rows Removed by Filter: 125000
+  Planning Time: 45.678 ms
+  Execution Time: 2812.567 ms
+-- Planner KHÔNG prune partition: 365 partition đều được Append -> Seq Scan -> Filter.
+-- Planning Time 45 ms (cao do phải mở metadata 365 partition).
+-- Biểu thức event_ts::date nằm trên cột khóa phân vùng: planner so sánh ranh giới partition với cột event_ts thô, không so được với kết quả của ::date -> pruning thất bại.`,
+    },
+    {
+      name: 'explain-after.txt',
+      lang: 'text',
+      content: `EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM audit_events WHERE event_ts >= '2026-06-15 00:00:00+07'::timestamptz AND event_ts < '2026-06-16 00:00:00+07'::timestamptz;
+                                                                  QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on audit_events_2026_06_15  (cost=0.00..12345.00 rows=50000 width=240) (actual time=0.015..12.450 rows=48231 loops=1)
+   Filter: ((event_ts >= '2026-06-15 00:00:00+07'::timestamptz) AND (event_ts < '2026-06-16 00:00:00+07'::timestamptz))
+   Rows Removed by Filter: 2000
+ Planning Time: 0.234 ms
+ Execution Time: 12.567 ms
+-- Điều kiện đặt trực tiếp trên cột thô event_ts với hằng số tường minh ::timestamptz (hoặc tham số bind đúng kiểu timestamptz từ code Java) -> planner prune ngay khi lập kế hoạch, chỉ còn 1 partition.
+-- Với tham số $1/$2 chưa biết giá trị lúc lập kế hoạch, PostgreSQL 16 thực hiện runtime pruning ở đầu bước thực thi (đếm bằng thuộc tính Subplans Removed) rồi mới quét partition phù hợp.`,
+    },
+    {
+      name: 'partition-schema.txt',
+      lang: 'text',
+      content: `auditlog=# \d+ audit_events
+                                            Partitioned table "public.audit_events"
+    Column   |           Type           | Collation | Nullable | Default
+-------------+--------------------------+-----------+----------+---------
+  id         | bigint                   |           | not null |
+  event_ts   | timestamptz              |           | not null |
+  user_id    | bigint                   |           |          |
+  event_type | varchar(50)              |           |          |
+  payload    | jsonb                    |           |          |
+Partition key: RANGE (event_ts)
+Indexes:
+    "audit_events_pkey" PRIMARY KEY, btree (id, event_ts)
+    "audit_events_event_ts_idx" btree (event_ts)
+Partitions:
+    audit_events_2026_01_01 FOR VALUES FROM ('2026-01-01 00:00:00+07') TO ('2026-01-02 00:00:00+07')
+    audit_events_2026_01_02 FOR VALUES FROM ('2026-01-02 00:00:00+07') TO ('2026-01-03 00:00:00+07')
+    ...
+    audit_events_2026_12_31 FOR VALUES FROM ('2026-12-31 00:00:00+07') TO ('2027-01-01 00:00:00+07')
+-- 365 partition, mỗi partition ~120K dòng, tổng ~44M dòng.
+-- Partition key event_ts kiểu timestamptz. Ranh giá trị partition dùng literal timestamptz có timezone +07.`,
+    },
+    {
+      name: 'hibernate-query.log',
+      lang: 'text',
+      content: `2026-06-15 10:30:12.445 DEBUG [http-nio-8080-exec-12] o.h.SQL : select * from audit_events where event_ts >= ? and event_ts < ?
+2026-06-15 10:30:12.446 TRACE [http-nio-8080-exec-12] o.h.type.descriptor.sql.BasicBinder : binding parameter [1] as [TIMESTAMP_WITH_TIMEZONE] - [2026-06-15T00:00:00.000+07:00]
+2026-06-15 10:30:12.447 TRACE [http-nio-8080-exec-12] o.h.type.descriptor.sql.BasicBinder : binding parameter [2] as [TIMESTAMP_WITH_TIMEZONE] - [2026-06-16T00:00:00.000+07:00]
+-- Hibernate bind parameter đúng kiểu TIMESTAMP_WITH_TIMEZONE nên API chính prune đúng 1 partition.
+-- Query báo cáo/test thủ công viết event_ts::date (cast đặt lên cột khóa phân vùng) -> planner không so được với ranh giới partition -> quét tất cả partition.
+-- Lưu ý: literal không gõ kiểu như '2026-06-15 00:00:00+07' khi so với cột timestamptz được PostgreSQL suy ra đúng kiểu timestamptz; vấn đề ở đây là biểu thức bọc cột khóa, không phải literal.
+-- PostgreSQL 16: partition pruning cần điều kiện dạng cột khóa so trực tiếp với hằng số/tham số, không bọc cột khóa trong hàm/cast/biểu thức.`,
+    },
+  ],
+  questions: [
+    'Tại sao query báo cáo với event_ts::date lại quét 365 partition trong khi query trên cột thô event_ts với hằng số ::timestamptz (hoặc tham số bind đúng kiểu) lại prune đúng 1 partition? Chỉ ra chính xác biểu thức trong Filter của EXPLAIN và dòng artifact Hibernate làm bằng chứng.',
+    'Giải thích: partition pruning trong PostgreSQL hoạt động như thế nào, và vì sao cast/hàm đặt lên cột khóa phân vùng làm pruning thất bại? Vì sao literal không gõ kiểu so với cột timestamptz lại không phải nguyên nhân?',
+    'Sửa thế nào cho code Java (Hibernate/JPA) và cho query báo cáo/test thủ công để partition pruning luôn hoạt động?',
+  ],
+  hints: [
+    'Partition pruning cần điều kiện so sánh trực tiếp trên cột khóa phân vùng thô (không bọc hàm/cast): {{event_ts OP constant}} hoặc {{event_ts OP $param}} với hằng số/tham số đã đúng kiểu timestamptz. Khi cột bị bọc trong {{event_ts::date}} hay {{date(event_ts)}}, planner phải tính biểu thức cho từng dòng mới so được, không suy ra được partition nào chứa giá trị -> quét tất cả partition.',
+    'Literal không gõ kiểu {{\'2026-06-15 00:00:00+07\'}} khi so với cột {{timestamptz}} được PostgreSQL suy ra kiểu đích là timestamptz nên vẫn prune được; cái làm hỏng pruning là cast đặt lên cột khóa ({{event_ts::date}}). Viết lại thành khoảng trên cột thô: {{event_ts >= \'2026-06-15 00:00:00+07\'::timestamptz AND event_ts < \'2026-06-16 00:00:00+07\'::timestamptz}}.',
+    'Trong code: dùng parameterized query (Hibernate/JPA Criteria, @Query với tham số bind đúng kiểu timestamptz) — KHÔNG nối chuỗi vào SQL và không bọc cột khóa trong hàm. Test thủ công: dùng khoảng trên cột thô với hằng số {{::timestamptz}} tường minh, không viết {{event_ts::date = ...}}.',
+  ],
+  answer: `**Tóm tắt:** Bảng {{audit_events}} phân vùng RANGE theo {{event_ts}} (timestamptz), mỗi ngày 1 partition, 365 partition/năm. Query báo cáo viết điều kiện dạng {{event_ts::date >= DATE '2026-06-15' AND event_ts::date < DATE '2026-06-16'}}: cast {{::date}} đặt lên cột khóa phân vùng khiến planner không so được với ranh giới partition -> **partition pruning thất bại** -> {{Append}} + {{Seq Scan}} trên cả 365 partition, 2,8 giây, quét khoảng 44 triệu dòng. API chính đặt điều kiện trên cột thô {{event_ts}} với tham số bind đúng kiểu {{timestamptz}} (hoặc hằng số tường minh {{::timestamptz}}) -> planner cắt xuống đúng 1 partition, 12 ms. Sửa: luôn viết khoảng trên cột thô, tuyệt đối không bọc cột khóa trong hàm/cast như {{::date}} hay {{date(...)}}.
+### Kiến thức nền: Partition pruning cần điều kiện trên cột khóa thô
+**Partition pruning** (cắt bỏ partition) là tối ưu hóa quan trọng nhất của bảng phân vùng: planner chỉ mở metadata và truy cập các partition thực sự có thể chứa dữ liệu thỏa điều kiện WHERE. PostgreSQL pruning được khi điều kiện có dạng **cột khóa phân vùng so trực tiếp với hằng số/tham số**: {{event_ts OP hằng số}} hoặc {{event_ts OP $param}}, với OP là {{=, <, <=, >, >=, BETWEEN, IN}} trên khóa RANGE. Nếu cột khóa bị bọc trong **biểu thức** (hàm, cast lên cột như {{event_ts::date}}, {{date(event_ts)}}, {{extract(...)}}) thì planner không còn so được giá trị của cột thô với ranh giới partition nữa -> **pruning thất bại**, phải quét mọi partition ({{Append}} + {{Seq Scan}} từng partition). Phân biệt rõ hai phía của phép so sánh: cast đặt lên **hằng số** ({{'2026-06-15 00:00:00+07'::timestamptz}}) là vô hại, cast đặt lên **cột khóa** mới phá pruning. Một literal không gõ kiểu đứng cạnh cột {{timestamptz}} được PostgreSQL suy ra đúng kiểu {{timestamptz}} nên tự nó không làm hỏng pruning; lỗi nằm ở biểu thức bọc cột.
+Với tham số {{$1}} chưa biết giá trị lúc lập kế hoạch, PostgreSQL 16 pruning ở đầu bước thực thi (runtime pruning, xem thuộc tính {{Subplans Removed}} trong EXPLAIN ANALYZE) thay vì lúc lập kế hoạch, nhưng điều kiện vẫn phải đặt trên cột thô.
+Ví dụ đời thường: Thư viện chia sách theo ngày tháng (partition) theo **ngày trên bìa sách** (cột event_ts thô). Bạn yêu cầu "lấy sách có ngày trên bìa nằm trong khoảng 15/6" thì thủ thư biết ngay kệ cần mở. Nhưng bạn lại đổi yêu cầu thành "lấy sách mà **ngày in ra theo múi giờ của bạn** là 15/6" (event_ts::date) thì thủ thư không tra theo bìa được nữa, phải mở cả 365 kệ ra kiểm tra từng cuốn.
+### Nguyên nhân gốc, từng bước
+1. Bảng {{audit_events}} partition RANGE trên cột thô {{event_ts}} (timestamptz), mỗi ngày 1 partition, 365 partition/năm.
+2. API chính viết khoảng trên cột thô {{event_ts >= $1 AND event_ts < $2}}, tham số bind đúng kiểu timestamptz -> planner cắt đúng 1 partition (12 ms). Hibernate log xác nhận bind {{TIMESTAMP_WITH_TIMEZONE}}.
+3. Query báo cáo/test viết {{event_ts::date >= DATE '2026-06-15' AND event_ts::date < DATE '2026-06-16'}}: cast {{::date}} đặt lên cột khóa phân vùng.
+4. Cột bị bọc biểu thức nên planner không chứng minh được partition nào loại trừ được -> không prune partition nào: {{Append}} 365 partition, mỗi partition {{Seq Scan}} + {{Filter}} trên biểu thức {{event_ts::date}}.
+5. Planning Time 45 ms (mở metadata 365 partition), Execution Time 2,8 giây, quét toàn bộ khoảng 44 triệu dòng.
+6. Nguyên nhân không phải literal thiếu {{::timestamptz}}: literal không gõ kiểu cạnh cột timestamptz được suy ra đúng kiểu và vẫn prune được. Thứ phá pruning là vị trí đặt cast — lên cột khóa thay vì lên hằng số.
+### Dẫn chứng
+- Artifact 1: EXPLAIN query báo cáo -> {{Append}} 365 partition, mỗi partition {{Seq Scan}} + {{Filter: ((event_ts::date >= ...) AND (event_ts::date < ...))}}, {{Rows Removed by Filter}} cao, {{Planning Time: 45.678 ms}}, {{Execution Time: 2812.567 ms}}.
+- Artifact 2: Query trên cột thô với hằng số {{::timestamptz}} -> chỉ 1 {{Seq Scan}} trên {{audit_events_2026_06_15}}, {{Planning Time: 0.234 ms}}, {{Execution Time: 12.567 ms}}.
+- Artifact 3: Schema partition key {{event_ts}} {{timestamptz}}, ranh giới partition theo từng ngày của chính cột này.
+- Artifact 4: Hibernate log bind parameter {{TIMESTAMP_WITH_TIMEZONE}} đúng kiểu, khớp với API chính chạy nhanh.
+### Cách sửa
+1. **Code Java (Hibernate/JPA):** Luôn dùng parameterized query — {{@Query("SELECT a FROM AuditEvent a WHERE a.eventTs >= :start AND a.eventTs < :end")}}, CriteriaBuilder, QueryDSL. KHÔNG bao giờ {{String.format}} hay nối chuỗi literal timestamp vào SQL.
+2. **Test thủ công / query báo cáo (psql, pgAdmin, DBeaver):** viết khoảng trên cột thô, hằng số gõ tường minh {{::timestamptz}}:
+   ~~~sql
+   WHERE event_ts >= '2026-06-15 00:00:00+07'::timestamptz
+   AND event_ts < '2026-06-16 00:00:00+07'::timestamptz;
+   ~~~
+   Hoặc dùng chuẩn SQL: {{TIMESTAMP WITH TIME ZONE '2026-06-15 00:00:00+07'}}. Điểm mấu chốt là đặt điều kiện trên cột thô {{event_ts}}, không phải {{event_ts::date}}.
+3. **Kiểm tra pruning:** Chạy {{EXPLAIN (ANALYZE, BUFFERS)}} và kiểm tra chỉ còn partition mong đợi được thực thi; nếu dùng tham số $1/$2 thì xem thuộc tính {{Subplans Removed}} vì pruning xảy ra ở đầu bước thực thi.
+4. **Chuẩn hóa team:** Code review bắt buộc có EXPLAIN trên staging với dữ liệu tỉ lệ production; checklist: "Partition key có bị cast/hàm/biểu thức không?".
+### Lỗi hay gặp
+- Bọc cột khóa trong cast/hàm khi viết điều kiện theo ngày: {{WHERE event_ts::date = DATE '2026-06-15'}} hoặc {{WHERE date(event_ts) = '2026-06-15'}} -> biểu thức đặt trên cột khóa nên pruning thất bại và còn phụ thuộc múi giờ của session khi đổi timestamptz sang date. Phải viết khoảng trên cột thô: {{event_ts >= '2026-06-15 00:00:00+07'::timestamptz AND event_ts < '2026-06-16 00:00:00+07'::timestamptz}}.
+- Nối chuỗi giá trị vào SQL thay vì bind tham số ({{"WHERE event_ts >= '" + ts + "'"}}) -> mất kiểm soát kiểu và là lỗ hổng injection; dùng tham số bind đúng kiểu timestamptz.
+- Nhầm lẫn phía đặt cast: {{'2026-06-15'::timestamptz}} (cast hằng số) thì prune tốt, {{event_ts::date}} (cast cột) thì hỏng pruning — nhìn Filter trong EXPLAIN để biết cast đang nằm ở phía nào.
+- Kiểm tra pruning bằng EXPLAIN (không ANALYZE) với tham số $1/$2 chưa biết giá trị rồi kết luận không prune: với tham số, pruning xảy ra ở đầu bước thực thi, phải xem {{Subplans Removed}} trong EXPLAIN ANALYZE.
+### Trả lời mẫu khi phỏng vấn
+"Bảng audit_events partition RANGE theo event_ts (timestamptz), mỗi ngày 1 partition, 365 partition/năm. API chính viết khoảng trên cột thô event_ts với tham số bind đúng kiểu timestamptz nên planner cắt đúng 1 partition, 12 ms. Query báo cáo viết event_ts::date — cast đặt lên cột khóa phân vùng — nên planner không so được với ranh giới partition, pruning thất bại, quét cả 365 partition và khoảng 44 triệu dòng, 2,8 giây. Lưu ý literal không gõ kiểu cạnh cột timestamptz vẫn được suy ra đúng kiểu; thứ phá pruning là biểu thức bọc cột khóa. Sửa: giữ điều kiện trên cột thô dưới dạng khoảng event_ts >= start AND event_ts < end, hằng số gõ ::timestamptz hoặc tham số bind đúng kiểu, không bao giờ event_ts::date hay date(event_ts)."
+> Senior tip: **Partition pruning là "sống còn" của bảng phân vùng lớn.** Chỉ một {{event_ts::date}} đặt lên cột khóa là biến 12 ms thành 2,8 giây và quét khoảng 44 triệu dòng. Luôn kiểm tra EXPLAIN: nếu thấy Append nhiều partition + Seq Scan + Filter chứa biểu thức trên partition key ({{::date}}, {{date(...)}}, {{extract(...)}}) -> pruning đã hỏng. Quy tắc vàng: **đặt cast lên hằng số/tham số, không bao giờ đặt lên cột khóa phân vùng**; viết điều kiện ngày tháng dưới dạng khoảng trên cột thô. Với tham số chưa biết lúc lập kế hoạch, PostgreSQL 16 vẫn runtime pruning khi thực thi — xác nhận bằng {{Subplans Removed}}, đừng kết luận vội từ EXPLAIN thường. Và nhớ: Planning Time 45 ms (mở metadata 365 partition) đã là tín hiệu đỏ — production với 10.000 partition (partition theo giờ) sẽ làm planner chết ngất.
+`,
+  rubric: [
+    'Nhận đúng nguyên nhân: cast ::date đặt lên cột khóa phân vùng (event_ts::date) làm planner không so được với ranh giới partition nên pruning thất bại; phân biệt được cast lên hằng số/tham số thì vô hại và literal không gõ kiểu cạnh cột timestamptz tự nó vẫn prune được',
+    'Dẫn chứng đúng: EXPLAIN Append 365 partition Seq Scan + Filter chứa biểu thức event_ts::date, Planning Time 45 ms, Execution Time 2.8s; query trên cột thô chỉ 1 partition, 12 ms; Hibernate bind TIMESTAMP_WITH_TIMEZONE đúng kiểu',
+    'Giải thích đúng partition pruning cần điều kiện trên cột khóa thô so trực tiếp với hằng số/tham số; biểu thức bọc cột khóa làm pruning thất bại; với tham số thì pruning xảy ra lúc thực thi (Subplans Removed)',
+    'Đề xuất sửa đúng: viết khoảng trên cột thô event_ts với hằng số ::timestamptz tường minh hoặc tham số bind đúng kiểu, không dùng event_ts::date/date(event_ts), code Java parameterized query',
+    'Có phòng ngừa: code review checklist partition key, EXPLAIN trên staging, xem Subplans Removed với tham số, chuẩn hóa cách viết điều kiện ngày tháng',
+  ],
+  tags: ['postgresql','partitioning','partition-pruning','cast-on-partition-key','timestamptz','timestamp','planning-time','range-partition','explain-analyze'],
+},
+  {
+  id: 'lab-sql-091',
+  category: 'sql',
+  title: 'PgBouncer transaction pooling phá prepared statement / SET / temp table: Spring Boot HikariCP + PgBouncer lỗi "prepared statement does not exist"',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống **ShopAPI** (Spring Boot 3.3, HikariCP) kết nối PostgreSQL 15.4 qua **PgBouncer 1.21** ở chế độ **transaction pooling** ({{pool_mode = transaction}}). PgBouncer config: {{max_client_conn=10000}}, {{default_pool_size=100}}, {{max_db_connections=200}}, {{max_prepared_statements=0}} (tắt tính năng tracking prepared statement). HikariCP: {{maximumPoolSize=20}}, chưa đặt {{prepareThreshold}} của pgjdbc (mặc định 5), connection-init-sql chứa {{SET timezone = 'UTC'}} theo session. Deploy v2.5.0 thêm job xuất báo cáo chạy **autocommit từng câu lệnh** (ngoài một transaction bao quanh): {{CREATE TEMP TABLE tmp_report ...}} một câu, {{INSERT}} câu sau, và endpoint {{COPY (SELECT ...) TO STDOUT}} trong transaction. Sau deploy, log dâng tràn lỗi: {{ERROR: prepared statement "S_1" does not exist}}, {{ERROR: SET command cannot be used in transaction pooling mode}}, {{ERROR: temporary table "tmp_report" does not exist}}. CPU app 95% do retry, connection storm PgBouncer.`,
+  artifacts: [
+    {
+      name: 'pgbouncer.log',
+      lang: 'text',
+      content: `2026-09-20 14:15:22.112 LOG: C-0x55a1b2c3d4: prepared statement "S_1" does not exist
+2026-09-20 14:15:22.113 LOG: C-0x55a1b2c3d4: query: EXECUTE S_1 (88213)
+2026-09-20 14:15:22.114 LOG: C-0x55a1b2c3d4: prepared statement "S_2" does not exist
+2026-09-20 14:15:22.115 LOG: C-0x55a1b2c3d4: query: EXECUTE S_2 (88213, '2026-09-20 00:00:00+07')
+2026-09-20 14:15:23.221 LOG: C-0x55a1b2c3d5: SET command cannot be used in transaction pooling mode
+2026-09-20 14:15:23.222 LOG: C-0x55a1b2c3d5: query: SET timezone = 'UTC'
+2026-09-20 14:15:23.223 LOG: C-0x55a1b2c3d5: client 10.0.1.50:54321 unexpected EOF
+2026-09-20 14:15:24.331 LOG: C-0x55a1b2c3d6: temporary table "tmp_report" does not exist
+2026-09-20 14:15:24.332 LOG: C-0x55a1b2c3d6: query: INSERT INTO tmp_report SELECT * FROM orders WHERE created_at >= $1
+-- PgBouncer transaction pooling: mỗi transaction có thể chạy trên PostgreSQL connection khác nhau.
+-- Prepared statement được tạo trên connection A, nhưng EXECUTE chạy trên connection B -> "does not exist".
+-- SET theo session (không có LOCAL) không được hỗ trợ ở transaction pooling; SET LOCAL đặt trong transaction mới đúng phạm vi của nó.
+-- Temp table mặc định ON COMMIT PRESERVE ROWS chỉ sống trong session của backend đã tạo; job chạy autocommit từng câu lệnh nên CREATE và INSERT có thể rơi vào hai backend khác nhau.`,
+    },
+    {
+      name: 'app-shopapi.log',
+      lang: 'text',
+      content: `2026-09-20 14:15:22.116 ERROR [http-nio-8080-exec-42] c.s.ReportController : GET /api/v1/reports/export -> 500
+org.postgresql.util.PSQLException: ERROR: prepared statement "S_1" does not exist
+  at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:345)
+2026-09-20 14:15:23.224 ERROR [http-nio-8080-exec-43] c.s.ReportController : GET /api/v1/reports/export -> 500
+org.postgresql.util.PSQLException: ERROR: SET command cannot be used in transaction pooling mode
+2026-09-20 14:15:24.333 ERROR [http-nio-8080-exec-44] c.s.ReportController : GET /api/v1/reports/export -> 500
+org.postgresql.util.PSQLException: ERROR: temporary table "tmp_report" does not exist
+2026-09-20 14:15:25.112 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation or clock leap detected (housekeeper delta=12s).
+-- 3 loại lỗi cùng lúc: prepared statement, SET LOCAL, temp table.
+-- Tất cả do PgBouncer transaction pooling: không đảm bảo cùng một PostgreSQL connection cho toàn bộ session.
+-- App retry -> thread starvation -> connection storm.`,
+    },
+    {
+      name: 'hikari-config.yml',
+      lang: 'text',
+      content: `spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+      connection-init-sql: SET timezone = 'UTC'
+      # connection-init-sql chạy SET theo session mỗi khi Hikari tạo physical connection.
+      # Ở transaction pooling, SET theo session không được bảo đảm (xem pgbouncer.ini).
+    url: jdbc:postgresql://pgbouncer:6432/shopapi
+    # CHƯA đặt prepareThreshold (property của pgjdbc, truyền qua hikari.data-source-properties).
+    # Mặc định pgjdbc prepareThreshold=5: cùng một PreparedStatement thực thi lần thứ 5
+    # sẽ chuyển sang server-side prepared statement có tên (vd S_1) trên backend hiện tại.
+`,
+    },
+    {
+      name: 'pgbouncer.ini',
+      lang: 'text',
+      content: `[databases]
+shopapi = host=pg-primary port=5432 dbname=shopapi pool_mode=transaction max_db_connections=200
 
+[pgbouncer]
+listen_addr = *
+listen_port = 6432
+auth_type = md5
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = transaction
+max_client_conn = 10000
+default_pool_size = 100
+min_pool_size = 20
+reserve_pool_size = 10
+reserve_pool_timeout = 5
+max_prepared_statements = 0
+# max_prepared_statements = 0: tắt tracking protocol-level prepared statement ở transaction pooling.
+# Từ PgBouncer 1.21, đặt > 0 (vd 200) thì PgBouncer tự prepare lại statement trên backend mới khi EXECUTE.
+# NHƯNG: SET theo session, temp table PRESERVE ROWS dùng qua nhiều transaction, advisory lock theo session,
+# CURSOR WITH HOLD, LISTEN -> KHÔNG TƯƠNG THÍCH transaction pooling.
+# SET LOCAL trong transaction và temp table ON COMMIT DROP tạo-dùng-drop trong cùng một transaction thì được.
+# Cần: bật max_prepared_statements > 0 hoặc tắt prepared phía client (pgjdbc prepareThreshold=0),
+# HOẶC viết lại code không dùng các tính năng theo session ở trên.`,
+    },
+  ],
+  questions: [
+    'Tại sao PgBouncer transaction pooling làm prepared statement (protocol-level), SET theo session và temp table dùng qua nhiều transaction thất bại? Giải thích cơ chế: mỗi transaction lấy PostgreSQL connection có thể khác nhau, trạng thái session (prepared statement, SET, temp table) gắn với connection của backend chứ không theo client.',
+    'Phân biệt 3 chế độ PgBouncer: session, transaction, statement pooling. Khi nào dùng cái nào? Trade-off giữa tiết kiệm connection và tính năng PostgreSQL được hỗ trợ. Vì sao SET LOCAL trong transaction và temp table ON COMMIT DROP tạo-dùng cùng transaction vẫn chạy được?',
+    'Sửa thế nào cho ShopAPI: chọn một trong hai cho prepared statement (PgBouncer max_prepared_statements > 0, hoặc pgjdbc prepareThreshold=0 phía client), bỏ SET theo session (SET LOCAL trong transaction hoặc ALTER ROLE/DATABASE SET timezone), và sửa job báo cáo (temp table trong cùng transaction với ON COMMIT DROP hoặc CTE, COPY nằm trong transaction tường minh)?',
+  ],
+  hints: [
+    'Transaction pooling: PgBouncer gán PostgreSQL connection cho **mỗi transaction** (BEGIN...COMMIT) và thu hồi khi transaction kết thúc; transaction sau của cùng client có thể nhận backend khác. Trạng thái **theo session của backend** (prepared statement đã tạo, SET theo session, temp table còn sống qua transaction, session advisory lock, cursor WITH HOLD) vì thế không theo client. Ngược lại SET LOCAL và temp table ON COMMIT DROP nằm gọn trong một transaction — đúng phạm vi backend đang được ghim cho transaction đó — nên vẫn chạy được. Statement pooling tương tự nhưng cấp độ từng statement (autocommit) và cấm transaction đa câu lệnh. Session pooling: 1 client connection giữ 1 PostgreSQL connection suốt thời gian client kết nối -> hỗ trợ đầy đủ tính năng theo session nhưng tốn slot backend.',
+    'Prepared statement protocol-level: pgjdbc mặc định prepareThreshold=5, cùng một PreparedStatement thực thi tới lần 5 thì driver chuyển sang server-side prepared có tên (S_1) trên backend đang dùng. Transaction sau sang backend khác mà PgBouncer không tự prepare lại (max_prepared_statements=0) -> EXECUTE S_1 thất bại. Hai cách sửa: (1) PgBouncer 1.21+ đặt max_prepared_statements > 0 để PgBouncer track và tự prepare lại trên backend mới; (2) tắt prepared phía client bằng property prepareThreshold=0 của pgjdbc (đây là property của driver, không phải setting prepare_threshold của PgBouncer — PgBouncer không có setting đó).',
+    'SET theo session: bị PgBouncer từ chối/không bảo đảm ở transaction pooling (SET/RESET là Never trong bảng tương thích chính thức) và dù áp được cũng chỉ dính backend của transaction hiện tại. Thay bằng SET LOCAL đặt trong transaction (hiệu lực đúng transaction đó), hoặc mặc định cấp role/database bằng ALTER ROLE/DATABASE ... SET timezone (áp dụng mỗi lần backend đăng nhập). Lưu ý options=-c trong startup packet không được PgBouncer chuyển tiếp nên đừng dựa vào đó. Temp table: mặc định PostgreSQL là ON COMMIT PRESERVE ROWS — bảng sống theo session backend qua nhiều transaction, điều transaction pooling không bảo đảm khi job chạy autocommit từng câu lệnh; hãy tạo-dùng-drop trong cùng một transaction với ON COMMIT DROP, hoặc thay bằng CTE/bảng thật. COPY nằm trong một transaction tường minh thì chạy được qua transaction pooling vì backend được giữ suốt transaction đó.',
+  ],
+  answer: `**Tóm tắt:** ShopAPI dùng PgBouncer **transaction pooling** (tiết kiệm connection PostgreSQL: 200 slot cho 10.000 client). Transaction pooling gán PostgreSQL connection **mỗi transaction**; trạng thái theo session của backend (prepared statement protocol-level, SET theo session, temp table sống qua transaction) không theo client. Ba lỗi cùng một gốc: (1) pgjdbc vượt ngưỡng {{prepareThreshold}} mặc định tạo server-side prepared {{S_1}} trên backend A, transaction sau EXECUTE trên backend B trong khi PgBouncer {{max_prepared_statements=0}} không tự prepare lại -> {{prepared statement "S_1" does not exist}}; (2) {{SET timezone}} theo session không được hỗ trợ ở transaction pooling; (3) job báo cáo autocommit từng câu lệnh nên {{CREATE TEMP TABLE}} (mặc định {{ON COMMIT PRESERVE ROWS}}) và {{INSERT}} rơi vào hai transaction/backend khác nhau -> {{temporary table "tmp_report" does not exist}}. Sửa: bật {{max_prepared_statements > 0}} ở PgBouncer 1.21+ **hoặc** đặt pgjdbc {{prepareThreshold=0}}; bỏ session SET, dùng {{SET LOCAL}} trong transaction hoặc {{ALTER ROLE/DATABASE ... SET timezone}}; temp table tạo-dùng-drop cùng transaction với {{ON COMMIT DROP}} (hoặc CTE), COPY nằm trong transaction tường minh.
+### Kiến thức nền: PgBouncer 3 chế độ pooling và session state
+**PgBouncer** là connection pooler phía server. 3 chế độ:
+- **Session pooling** (mặc định): 1 client connection = 1 PostgreSQL connection suốt thời gian client kết nối. Hỗ trợ **đầy đủ** tính năng theo session: prepared statement, SET, temp table, advisory lock, CURSOR, LISTEN/NOTIFY. Số client kết nối đồng thời bị chặn bởi giới hạn connection phía server nên không tiết kiệm slot backend.
+- **Transaction pooling**: gán PostgreSQL connection cho **mỗi transaction** (BEGIN...COMMIT), thu hồi khi transaction kết thúc. Tiết kiệm slot PostgreSQL lớn (100 PG connection phục vụ 10.000 client). Tính năng theo session của backend giữa các transaction **không được bảo đảm**: SET theo session, temp table sống qua transaction, session advisory lock, CURSOR WITH HOLD không hoạt động. Ngoại lệ quan trọng: protocol-level prepared statement chạy được nếu bật {{max_prepared_statements > 0}} (PgBouncer 1.21+), còn SQL {{PREPARE}}/{{EXECUTE}} thì không. SET LOCAL trong transaction và temp table {{ON COMMIT DROP}} tạo-dùng cùng transaction vẫn chạy được vì nằm trọn trong phạm vi backend đang ghim cho transaction đó.
+- **Statement pooling**: gán PostgreSQL connection cho **mỗi statement** (chỉ dùng với autocommit, cấm transaction đa câu lệnh). Tiết kiệm nhất. Chỉ hỗ trợ query đơn giản, không transaction, không prepared statement kiểu SQL, không SET theo session, không temp table qua statement.
+
+Ma trận tương thích (transaction pooling, theo bảng tính năng chính thức của PgBouncer):
+| Tính năng | Hoạt động? | Giải pháp thay thế |
+|---|---|---|
+| Protocol-level prepared statement | Chỉ khi {{max_prepared_statements > 0}} | Bật {{max_prepared_statements}} (PgBouncer tự prepare lại trên backend mới), hoặc tắt phía client bằng pgjdbc {{prepareThreshold=0}} |
+| SQL PREPARE/EXECUTE | KHÔNG | Dùng prepared statement ở tầng protocol của driver, không gửi lệnh SQL PREPARE/EXECUTE |
+| SET theo session / RESET | KHÔNG (Never) | {{SET LOCAL}} trong transaction; timezone đặt cấp role/database bằng {{ALTER ROLE shopapi SET timezone = 'UTC'}} (áp dụng mỗi lần backend đăng nhập) |
+| Temp table | Chỉ trong cùng transaction | {{CREATE TEMP TABLE ... ON COMMIT DROP}} rồi dùng ngay trong transaction đó; hoặc CTE/bảng thật |
+| Advisory lock theo session | KHÔNG | Dùng {{pg_advisory_xact_lock}} nếu khóa chỉ cần sống trong một transaction |
+| CURSOR WITH HOLD | KHÔNG | Cursor thường (đóng trong transaction) dùng được; WITH HOLD thì không |
+| COPY TO STDOUT | CÓ, khi nằm trong transaction tường minh | Bọc COPY trong BEGIN...COMMIT để PgBouncer giữ backend suốt quá trình COPY |
+
+Ví dụ đời thường: Transaction pooling giống **đồ dùng công cộng** (xe bus công cộng). Bạn lên xe (transaction), để ví (prepared statement), đặt ghế (SET), để balo (temp table) trên ghế. Xuống xe (COMMIT) -> xe đưa người khác -> đồ của bạn mất. Session pooling giống **xe riêng** — đồ để lại vẫn còn, nhưng tốn chỗ đỗ (slot PostgreSQL) nhiều.
+### Nguyên nhân gốc, từng bước
+1. ShopAPI config PgBouncer {{pool_mode=transaction}}, {{max_prepared_statements=0}}; HikariCP chưa đặt pgjdbc {{prepareThreshold}} (mặc định 5) và {{connection-init-sql}} chứa session {{SET timezone = 'UTC'}}.
+2. Deploy v2.5.0 thêm job xuất báo cáo chạy autocommit từng câu lệnh ngoài một transaction bao quanh: {{CREATE TEMP TABLE tmp_report AS ...}} (không chỉ định ON COMMIT nên mặc định {{PRESERVE ROWS}}) rồi {{INSERT}} ở câu lệnh sau; endpoint báo cáo dùng {{COPY (SELECT ...) TO STDOUT}} trong transaction.
+3. Session SET: PgBouncer không hỗ trợ SET theo session ở transaction pooling -> lỗi {{SET command cannot be used in transaction pooling mode}}; kể cả khi được áp dụng, giá trị chỉ dính backend của transaction hiện tại, transaction sau sang backend khác là mất (và có thể rò sang client dùng chung backend đó).
+4. Prepared statement: cùng một PreparedStatement của Hibernate thực thi tới lần 5, pgjdbc chuyển sang server-side prepared có tên {{S_1}} trên backend A. Transaction sau có thể nhận backend B: client gửi {{EXECUTE S_1}} nhưng backend B chưa từng thấy S_1, còn PgBouncer với {{max_prepared_statements=0}} không tự prepare lại -> {{ERROR: prepared statement "S_1" does not exist}}.
+5. Temp table: trong autocommit, mỗi câu lệnh là một transaction ngầm. {{CREATE TEMP TABLE}} chạy và kết thúc transaction trên backend A (bảng PRESERVE ROWS còn sống trong session backend A); {{INSERT INTO tmp_report}} ở transaction sau rơi vào backend C không có bảng -> {{ERROR: temporary table "tmp_report" does not exist}}.
+6. COPY trong transaction tường minh tự nó không phải nguyên nhân: backend được giữ cho toàn bộ transaction nên COPY chạy được; nó chỉ gục theo khi đi cùng các lỗi session ở trên.
+7. App retry các lỗi trên -> thread starvation, CPU 95%, connection storm PgBouncer.
+### Dẫn chứng
+- Artifact 1 (PgBouncer log): 3 lỗi đặc trưng của tính năng theo session backend: {{prepared statement "S_1" does not exist}}, {{SET command cannot be used in transaction pooling mode}} với câu lệnh {{SET timezone}}, {{temporary table "tmp_report" does not exist}}.
+- Artifact 2 (App log): 3 lỗi 500 tương ứng, HikariCP thread starvation.
+- Artifact 3 (Hikari config): {{connection-init-sql}} chứa session SET; **thiếu** {{prepareThreshold}} nên pgjdbc dùng mặc định 5 và sẽ tạo named prepared statement.
+- Artifact 4 (PgBouncer config): {{pool_mode=transaction}} kèm {{max_prepared_statements=0}} (tắt tracking prepared statement), nên EXECUTE sang backend mới không được tự prepare lại.
+### Cách sửa
+1. **Prepared statement — chọn một trong hai:**
+   - **Cách A (khuyến nghị nếu muốn giữ lợi ích prepared phía server):** ở PgBouncer 1.21+, đặt {{max_prepared_statements}} thành số dương đủ lớn so với số câu lệnh thường dùng, ví dụ:
+   ~~~text
+   [pgbouncer]
+   pool_mode = transaction
+   max_prepared_statements = 200
+   ~~~
+   PgBouncer khi đó track prepared statement protocol-level của client và tự tạo lại (prepare) trên đúng backend sắp thực thi, nên {{S_1}} không còn "does not exist" khi đổi backend. Lưu ý cách này chỉ áp với prepared ở tầng protocol của driver, không áp với lệnh SQL {{PREPARE}}/{{EXECUTE}}.
+   - **Cách B (tắt prepared phía client):** đặt property {{prepareThreshold=0}} của pgjdbc qua HikariCP, driver không chuyển sang server-side prepared có tên nữa:
+   ~~~yaml
+   spring:
+     datasource:
+       url: jdbc:postgresql://pgbouncer:6432/shopapi
+       hikari:
+         maximum-pool-size: 20
+         data-source-properties:
+           prepareThreshold: 0
+   ~~~
+   Đây là property của pgjdbc — PgBouncer không có setting nào tên {{prepare_threshold}}. {{preferQueryMode=simple}} tắt cả extended protocol (gửi text query) nên mạnh hơn mức cần thiết khi chỉ muốn tắt named prepared; chỉ dùng khi có lý do riêng và chấp nhận đánh đổi đó.
+2. **Timezone — bỏ SET theo session:** gỡ {{SET timezone}} khỏi {{connection-init-sql}}. Trong transaction dùng {{SET LOCAL timezone = 'UTC'}} (hiệu lực đúng transaction, nơi backend đang được ghim), hoặc đặt mặc định một lần cho role/database:
+   ~~~sql
+   ALTER ROLE shopapi SET timezone = 'UTC';
+   ALTER DATABASE shopapi SET timezone = 'UTC';
+   ~~~
+   Hai lệnh này áp dụng mỗi lần một backend đăng nhập nên dùng được kể cả với transaction pooling. Đừng dựa vào {{options=-c timezone=UTC}} trong JDBC URL: startup parameter tùy ý đó không được PgBouncer chuyển tiếp (chỉ một số startup parameter như Timezone mới được PgBouncer track).
+3. **Viết lại job báo cáo:**
+   - **Temp table:** hoặc tạo-dùng-drop trong **cùng một transaction** với {{CREATE TEMP TABLE tmp_report (...) ON COMMIT DROP;}} rồi INSERT/COPY ngay trong transaction đó, hoặc thay bằng **CTE** (WITH tmp AS (...) SELECT ... FROM tmp), hoặc bảng thật có cột khóa theo phiên báo cáo và job dọn định kỳ. Nhớ mặc định của PostgreSQL là {{ON COMMIT PRESERVE ROWS}}, không phải DROP.
+   - **COPY TO STDOUT:** bọc trong transaction tường minh (BEGIN...COMMIT); khi đó PgBouncer giữ một backend cho toàn bộ COPY trong transaction pooling. Không cần {{assumeMinServerVersion}} cho việc này.
+4. **Nếu bắt buộc dùng tính năng theo session qua nhiều transaction** (session SET có chủ đích, temp table PRESERVE ROWS, session advisory lock, LISTEN...): chuyển PgBouncer sang **session pooling** ({{pool_mode=session}}), tăng giới hạn connection phía server cho phù hợp số client đồng thời, chấp nhận ít tiết kiệm connection hơn.
+### Lỗi hay gặp
+- Nhầm tên setting: {{prepare_threshold}} không phải setting của PgBouncer. Phía PgBouncer setting đúng là {{max_prepared_statements}} ({{0}} = tắt tracking, {{>0}} = bật tự prepare lại); {{prepareThreshold}} là property của pgjdbc (và {{prepare_threshold}} là tham số của một số client khác như psycopg). Gõ sai tên thì PgBouncer không hiểu mà client vẫn gửi named prepared.
+- Nhầm {{SET}} với {{SET LOCAL}}: session {{SET}} không được hỗ trợ ở transaction pooling; {{SET LOCAL}} thì dùng được **trong** transaction nhưng đặt SET LOCAL ngoài transaction (autocommit) sẽ vô hiệu vì không có transaction để neo.
+- Tưởng mặc định temp table là {{ON COMMIT DROP}}: mặc định PostgreSQL là {{ON COMMIT PRESERVE ROWS}} — bảng sống theo session của backend qua nhiều transaction. Tạo ở transaction này, dùng ở transaction sau sang backend khác là "does not exist". {{ON COMMIT DROP}} chỉ an toàn khi tạo và dùng ngay trong cùng một transaction.
+- Dùng SQL {{PREPARE}}/{{EXECUTE}} thay vì prepared ở tầng protocol: PgBouncer không track/đánh dấu lại SQL-level prepared nên vẫn hỏng dù đã bật {{max_prepared_statements}}.
+- Dùng {{hibernate.jdbc.use_get_generated_keys}} như một cách "tắt prepared statement": property này chỉ chọn cách lấy khóa tự sinh, không tắt cơ chế named server prepared của pgjdbc.
+- Dựa vào {{options=-c ...}} trong JDBC URL để đặt timezone qua PgBouncer: startup parameter tùy ý không được chuyển tiếp, giá trị không đến backend.
+- COPY để autocommit ngoài transaction tường minh trên PgBouncer cũ có thể lỗi/kẹt pool; đưa COPY vào BEGIN...COMMIT rõ ràng là thực hành an toàn.
+- Không test integration với PgBouncer transaction pooling trước khi deploy production.
+### Trả lời mẫu khi phỏng vấn
+"ShopAPI dùng PgBouncer transaction pooling (200 backend cho 10k client) nên mỗi transaction có thể chạy trên backend khác nhau; mọi trạng thái theo session của backend đều không đi theo client. Ba lỗi vừa rồi cùng một gốc: pgjdbc quá ngưỡng prepareThreshold mặc định tạo named prepared S_1 trên backend A, transaction sau EXECUTE trên backend B mà max_prepared_statements=0 nên không ai prepare lại; SET timezone theo session không được transaction pooling hỗ trợ; job báo cáo autocommit từng câu lệnh nên temp table PRESERVE ROWS tạo ở transaction ngầm này mà INSERT ở transaction ngầm sau sang backend khác. Sửa: hoặc bật max_prepared_statements>0 để PgBouncer tự prepare lại, hoặc tắt prepared phía client bằng prepareThreshold=0 của pgjdbc; bỏ session SET, dùng SET LOCAL trong transaction hoặc ALTER ROLE/DATABASE SET timezone; temp table ON COMMIT DROP dùng trong cùng transaction hoặc thay bằng CTE, COPY bọc trong transaction tường minh. Điểm cần nhớ: SET LOCAL và ON COMMIT DROP trong cùng transaction vẫn chạy được ở transaction pooling, chỉ tính năng sống qua transaction mới hỏng."
+> Senior tip: **Transaction pooling là "dao hai lưỡi": tiết kiệm connection cực tốt nhưng giết mọi trạng thái sống qua transaction.** Trước khi bật, phải audit codebase: có dùng session SET (kể cả trong connection-init-sql của pool), temp table PRESERVE ROWS qua nhiều transaction/statement autocommit, advisory lock theo session, CURSOR WITH HOLD, LISTEN, hay SQL PREPARE/EXECUTE không? Checklist sản xuất: (1) Prepared: bật {{max_prepared_statements > 0}} ở PgBouncer 1.21+ **hoặc** đặt pgjdbc {{prepareThreshold=0}} — nhớ {{prepare_threshold}} không phải setting của PgBouncer; (2) Timezone và các GUC theo session: dùng {{SET LOCAL}} trong transaction hoặc {{ALTER ROLE/DATABASE ... SET}}, đừng dựa vào {{options=-c}} vì PgBouncer không chuyển tiếp startup parameter tùy ý; (3) Temp table chỉ tạo-dùng-drop trong cùng transaction với {{ON COMMIT DROP}} (mặc định PostgreSQL là PRESERVE ROWS), còn lại thay bằng CTE/bảng thật; (4) COPY nằm trong transaction tường minh; (5) Test integration full cycle với PgBouncer transaction pooling trước khi lên production. Về sizing: tổng số backend PgBouncer mở cho một cặp (database, user) bị chặn bởi {{default_pool_size}}/{{max_db_connections}} của chính PgBouncer, không nhân với số pod như khi mỗi pod tự mở pool thẳng vào PostgreSQL — đó mới là lý do pool hai tầng này giảm tải cho DB.
+`,
+  rubric: [
+    'Giải thích đúng transaction pooling: mỗi transaction lấy backend có thể khác nhau nên trạng thái theo session của backend (named prepared, session SET, temp table sống qua transaction) không theo client; nêu được ngoại lệ SET LOCAL và ON COMMIT DROP trong cùng transaction vẫn chạy được',
+    'Phân biệt đúng 3 chế độ: session (hỗ trợ đầy đủ tính năng theo session, tốn slot backend), transaction (tiết kiệm slot, tính năng theo session qua transaction không được bảo đảm), statement (tiết kiệm nhất, chỉ autocommit, cấm transaction đa câu lệnh)',
+    'Đề xuất sửa đúng: prepared chọn một trong hai — PgBouncer 1.21+ bật max_prepared_statements > 0 để tự prepare lại, hoặc pgjdbc prepareThreshold=0 phía client (prepare_threshold không phải setting PgBouncer); bỏ session SET dùng SET LOCAL/ALTER ROLE-DATABASE SET; temp table ON COMMIT DROP cùng transaction hoặc CTE; COPY trong transaction tường minh',
+    'Phản biện đúng: Nếu bắt buộc tính năng theo session qua nhiều transaction -> chuyển session pooling (tăng giới hạn connection phía server)',
+    'Có lỗi hay gặp: nhầm tên setting PgBouncer/pgjdbc, nhầm SET với SET LOCAL, tưởng mặc định temp table là ON COMMIT DROP, dùng SQL PREPARE/EXECUTE, dựa vào options=-c qua PgBouncer, thiếu test integration',
+  ],
+  tags: ['postgresql','pgbouncer','transaction-pooling','session-pooling','statement-pooling','prepared-statement','set-local','temp-table','copy-tostdout','hikari','jdbc','spring-boot'],
+},
+{
+  id: 'lab-sql-092',
+  category: 'sql',
+  title: 'Trang phân trang OFFSET lớn chậm: OFFSET 100.000 quét và loại bỏ 100.000 dòng, sửa seek method (keyset pagination)',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống quản lý đơn hàng **OrderFlow** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{orders}} lưu **20 triệu dòng** (~6 GB heap + 2,5 GB index). Có chỉ mục {{idx_orders_created_id}} trên {{(created_at DESC, id DESC)}} để hỗ trợ danh sách đơn hàng mới nhất. API tra cứu đơn hàng phân trang:
+~~~sql
+SELECT * FROM orders ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET $1;
+~~~
+Trang đầu (OFFSET 0) nhanh khoảng **20 ms**. Nhưng khi khách hàng cuộn đến trang sâu (OFFSET 100.000) lại chậm khoảng **3.200 ms**, CPU RDS 70%. EXPLAIN ANALYZE cho thấy planner dùng Index Scan theo chỉ mục (không cần Sort vì thứ tự index khớp ORDER BY), nhưng node Index Scan trả **100.020 dòng** và node Limit chỉ giữ lại 20 dòng — nghĩa là PostgreSQL đã quét và loại bỏ 100.000 dòng trước khi trả kết quả. Càng đến trang sau, OFFSET lớn hơn, quét càng nhiều, chậm càng nhiều, chi phí tăng gần tuyến tính theo OFFSET.
+
+**Triệu chứng (20/09/2026).** GET /api/v1/orders?page=1 (OFFSET 0) → 20 ms. GET /api/v1/orders?page=5001 (OFFSET 100.000) → 3.200 ms. Buffers đọc khoảng 98.000 trang. Các trang sau càng chậm hơn, đe dọa làm quá tải DB khi khách hàng cuộn sâu liên tục.
+
+**Việc bạn có.** Hai artifact: EXPLAIN trước (OFFSET) và EXPLAIN sau (seek method), kèm log ứng dụng ghi latency từng trang. Hãy giải thích tại sao OFFSET lớn lại chậm dù có chỉ mục, và sửa sao cho latency không phụ thuộc vào độ sâu trang.`,
+  artifacts: [
+    {
+      name: 'explain-offset-100k.txt',
+      lang: 'text',
+      content: `-- 2026-09-20 10:15:00 +07, orderflow-primary (PostgreSQL 15.6)
+orderflow=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM orders ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET 100000;
+                                                               QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.43..3485.43 rows=20 width=120) (actual time=3180.123..3180.145 rows=20 loops=1)
+   Buffers: shared hit=98100 read=200
+   ->  Index Scan using idx_orders_created_id on orders  (cost=0.43..17427.15 rows=100020 width=120) (actual time=0.023..3180.098 rows=100020 loops=1)
+         Buffers: shared hit=98100 read=200
+ Planning Time: 0.234 ms
+ Execution Time: 3180.162 ms
+-- Index Scan quét 100.020 entries chỉ mục + fetch 100.020 heap tuple, rồi Limit bỏ qua 100.000 dòng giữ 20.
+-- Chi phí tăng theo OFFSET: đọc 98.100 trang buffer, thời gian 3.18 giây.`,
+    },
+    {
+      name: 'explain-seek-method.txt',
+      lang: 'text',
+      content: `-- Sau khi lấy cursor trang trước: created_at = '2026-09-19 23:59:59.999+07', id = 88213
+orderflow=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM orders
+WHERE (created_at, id) < ('2026-09-19 23:59:59.999+07', 88213)
+ORDER BY created_at DESC, id DESC LIMIT 20;
+                                                               QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.43..8.45 rows=20 width=120) (actual time=0.041..0.043 rows=20 loops=1)
+   Buffers: shared hit=8
+   ->  Index Scan using idx_orders_created_id on orders  (cost=0.43..8.45 rows=20 width=120) (actual time=0.031..0.035 rows=20 loops=1)
+         Index Cond: ((created_at, id) < ('2026-09-19 23:59:59.999+07'::timestamptz, 88213))
+         Buffers: shared hit=8
+ Planning Time: 0.156 ms
+ Execution Time: 0.046 ms
+-- Seek method: Index Cond trực tiếp, chỉ đọc 20 dòng, thời gian 0,046 ms, không phụ thuộc vào độ sâu trang.`,
+    },
+    {
+      name: 'app-orders-pagination.log',
+      lang: 'text',
+      content: `2026-09-20 10:14:55.112 INFO  [http-nio-8080-exec-12] c.o.OrderController : GET /api/v1/orders?page=1 -> 200 in 20 ms (OFFSET 0)
+2026-09-20 10:15:00.445 INFO  [http-nio-8080-exec-13] c.o.OrderController : GET /api/v1/orders?page=5001 -> 200 in 3201 ms (OFFSET 100000)
+2026-09-20 10:15:05.884 INFO  [http-nio-8080-exec-14] c.o.OrderController : GET /api/v1/orders?page=10001 -> 200 in 6450 ms (OFFSET 200000)
+-- Latency tăng gần tuyến tính theo OFFSET: 20 ms -> 3.200 ms -> 6.450 ms.
+-- Các trang sau càng chậm, CPU RDS 70% khi nhiều khách hàng cuộn sâu cùng lúc.`,
+    },
+  ],
+  questions: [
+    'Vì sao OFFSET lớn lại chậm dù có chỉ mục idx_orders_created_id khớp ORDER BY? Giải thích chính xác gì xảy ra ở node Index Scan và Limit.',
+    'Tính toán chi phí: OFFSET 100.000 có nghĩa là PostgreSQL quét bao nhiêu dòng chỉ mục và heap tuple trước khi giữ lại 20 dòng? Chi phí thay đổi thế nào khi OFFSET tăng gấp đôi?',
+    'Sửa bằng seek method (keyset pagination) thế nào? Viết lại SQL, giải thích tại sao chỉ đọc 20 dòng, và nêu hạn chế (không nhảy trang ngẫu nhiên).',
+  ],
+  hints: [
+    'OFFSET không bỏ qua trực tiếp trên chỉ mục theo cách miễn phí: PostgreSQL vẫn phải đi qua OFFSET + LIMIT entries của chỉ mục, fetch heap tuple tương ứng, rồi mới loại bỏ OFFSET dòng. Chi phí đọc buffer tăng tuyến tính theo OFFSET.',
+    'Seek method: nhớ cột cuối trang trước (created_at, id), dùng WHERE (created_at, id) < (cursor_created, cursor_id) ORDER BY ... LIMIT 20. PostgreSQL hỗ trợ so sánh ROW constructor trên B-tree -> Index Cond trực tiếp, chỉ quét 20 dòng.',
+    'Hạn chế seek method: không hỗ trợ "trang 5000" trực tiếp (chỉ đi tuần tự từ đầu), phù hợp cuộn vô hạn / xem thêm. Nếu cần nhảy trang, phải giữ danh sách cursor hoặc chấp nhận OFFSET cho trang đầu tiên rồi seek sau đó.',
+  ],
+  answer: `**Tóm tắt:** Câu phân trang {{SELECT * FROM orders ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET $1}} có chỉ mục {{idx_orders_created_id}} trên {{(created_at DESC, id DESC)}} nhưng OFFSET lớn vẫn chậm. PostgreSQL dùng Index Scan theo thứ tự chỉ mục, nhưng node Index Scan trả **100.020 dòng** và node Limit chỉ giữ lại 20 — nghĩa là quét 100.020 entries chỉ mục, fetch 100.020 heap tuple, rồi **loại bỏ 100.000 dòng**. Chi phí đọc buffer khoảng 98.100 trang, thời gian 3,18 giây, và tăng gần tuyến tính theo OFFSET (trang 10001 OFFSET 200.000 → 6,45 giây). Sửa: dùng **seek method / keyset pagination** — nhớ cột cuối trang trước (created_at, id), truy vấn {{WHERE (created_at, id) < (cursor_created, cursor_id) ORDER BY created_at DESC, id DESC LIMIT 20}}. PostgreSQL chuyển thành Index Cond trực tiếp trên chỉ mục B-tree, chỉ đọc 20 dòng → 0,046 ms, latency không phụ thuộc độ sâu trang. Hạn chế: không nhảy trang ngẫu nhiên ("trang 5000"), chỉ đi tuần tự, phù hợp cuộn vô hạn.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} 20 triệu dòng, chỉ mục {{idx_orders_created_id}} (created_at DESC, id DESC) khớp ORDER BY nên planner không cần Sort.
+2. Câu có OFFSET 100.000 + LIMIT 20. PostgreSQL đi qua chỉ mục từ đầu, fetch heap tuple theo thứ tự, đếm 100.000 dòng rồi bỏ qua, giữ 20 dòng cuối.
+3. Node Index Scan trả 100.020 dòng (100.000 bỏ + 20 giữ), node Limit giữ 20. Mỗi dòng heap cần đọc buffer -> 98.100 trang buffer, 3,18 giây.
+4. OFFSET càng lớn, quét càng nhiều, chi phí gần tuyến tính. Trang 10001 (OFFSET 200.000) → 6,45 giây. Nhiều khách hàng cuộn sâu cùng lúc -> CPU 70%, quá tải DB.
+5. Root cause: OFFSET không miễn phí — PostgreSQL phải thực tế đọc và loại bỏ OFFSET dòng trước khi trả LIMIT dòng, dù chỉ mục giúp tránh Sort.
+
+### Dẫn chứng
+- Artifact 1: EXPLAIN OFFSET 100.000 -> **Index Scan ... rows=100020**, **Limit ... rows=20**, **Buffers: shared hit=98100**, **Execution Time: 3180.162 ms**.
+- Artifact 2: EXPLAIN seek method -> **Index Cond: ((created_at, id) < ...)**, **rows=20**, **Buffers: shared hit=8**, **Execution Time: 0.046 ms**.
+- Artifact 3: latency 20 ms (OFFSET 0) -> 3.200 ms (OFFSET 100.000) -> 6.450 ms (OFFSET 200.000), tăng gần tuyến tính.
+
+### Cách sửa
+1. **Seek method / keyset pagination** (khuyên dùng):
+~~~sql
+-- Lấy cursor từ trang trước: (created_at_cuoi, id_cuoi)
+SELECT * FROM orders
+WHERE (created_at, id) < ($1, $2)
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+~~~
+   PostgreSQL hỗ trợ so sánh ROW constructor trên chỉ mục B-tree -> Index Cond trực tiếp -> chỉ đọc 20 dòng -> 0,046 ms.
+2. Giao diện: thay "trang N / OFFSET" bằng "xem thêm" (Load more) cuộn vô hạn, truyền cursor (created_at, id) của dòng cuối trang hiện tại.
+3. Nếu bắt buộc nhảy trang ngẫu nhiên: giữ OFFSET chỉ cho vài trang đầu (ví dụ OFFSET < 5000), sau đó chuyển seek; hoặc giữ danh sách cursor đã đi qua.
+4. **Đo lại**: EXPLAIN (ANALYZE, BUFFERS) trước/sau, so sánh Execution Time, Buffers, số rows node Index Scan. Đảm bảo Index Scan rows ≈ LIMIT, không phải OFFSET + LIMIT.
+
+### Phòng ngừa
+- Code review SQL phân trang: bắt buộc có EXPLAIN trên staging với dữ liệu tỉ lệ production; kiểm tra node Index Scan/Seq Scan rows không bao gồm OFFSET lớn.
+- Không dùng OFFSET lớn trên bảng > 1 triệu dòng; ưu tiên seek method cho cuộn vô hạn.
+- Theo dõi latency các trang sâu: nếu latency tăng theo OFFSET => đang bị tốn hao OFFSET.
+- Chuẩn hóa: chỉ mục composite khớp ORDER BY (created_at DESC, id DESC) để seek method dùng Index Cond, tránh Sort.
+
+> Senior tip: **OFFSET là "kẻ thù của phân trang sâu" — PostgreSQL vẫn phải đọc và ném đi OFFSET dòng trước khi trả LIMIT, chi phí tăng theo OFFSET chứ không phải theo kích thước trang.** Có chỉ mục thì tránh Sort, nhưng không tránh được việc đọc OFFSET heap tuple. Quy tắc vàng: phân trang sâu dùng seek method (keyset pagination) với cursor (cột ORDER BY), chỉ đọc LIMIT dòng, latency không phụ thuộc độ sâu. Giao diện hãy dùng "xem thêm" thay vì "trang N". Và nhớ: chỉ mục giúp tránh Sort, OFFSET giúp ném dữ liệu — hai việc khác nhau.`,
+  rubric: [
+    'Giải thích đúng: OFFSET lớn chậm vì PostgreSQL quét OFFSET + LIMIT entries chỉ mục, fetch heap tuple, rồi loại bỏ OFFSET dòng; chỉ mục tránh Sort nhưng không tránh đọc OFFSET heap tuple',
+    'Tính toán đúng: OFFSET 100.000 -> Index Scan rows=100.020 (quét 100.020, giữ 20), buffers ~98.100, chi phí gần tuyến tính theo OFFSET',
+    'Đề xuất sửa đúng: seek method WHERE (created_at, id) < (cursor_created, cursor_id) ORDER BY ... LIMIT 20, Index Cond trực tiếp, chỉ đọc 20 dòng, latency không phụ thuộc độ sâu',
+    'Nêu đúng hạn chế seek method: không nhảy trang ngẫu nhiên ("trang 5000"), chỉ đi tuần tự, phù hợp cuộn vô hạn',
+    'Có cách đo và phòng ngừa: EXPLAIN trước/sau, kiểm tra Index Scan rows ≈ LIMIT, code review bắt buộc EXPLAIN, chỉ mục composite khớp ORDER BY',
+  ],
+  tags: ['postgresql','pagination','offset','limit','seek-method','keyset-pagination','index-scan','explain-analyze','query-performance'],
+},
+{
+  id: 'lab-sql-093',
+  category: 'sql',
+  title: 'COUNT(*) chậm trên bảng lớn: Seq Scan toàn bộ bảng 50 triệu dòng 3 giây, đổi dùng reltuples ước lượng hoặc bảng đếm riêng',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống quản lý đơn hàng **OrderFlow** (Spring Boot 3.3, PostgreSQL 15.6 trên RDS, 8 vCPU / 64 GB RAM). Bảng {{orders}} lưu **50 triệu dòng** (~14 GB heap). Trang quản trị hiển thị thẻ "Tổng số đơn hàng" bằng câu:
+~~~sql
+SELECT COUNT(*) FROM orders;
+~~~
+Mỗi lần tải trang quản trị, PostgreSQL phải **Seq Scan toàn bộ bảng** để đếm chính xác từng dòng -> **3.200 ms**, đọc 1,8 triệu trang buffer, CPU RDS nhảy 95%. EXPLAIN ANALYZE cho thấy Aggregate -> Seq Scan on orders, rows=50.000.000, thời gian 3 giây. COUNT(*) chính xác không có lối tắt: nó phải đếm toàn bộ số dòng còn sống trong một lần chạy — kể cả khi planner chọn Index Only Scan trên index nhỏ nhất (nếu visibility map cho phép bỏ qua heap) thì nó vẫn quét toàn bộ index, chi phí tỷ lệ với số dòng, nên trên bảng 50 triệu dòng vẫn tốn giây.
+
+**Triệu chứng (21/09/2026).** GET /api/v1/admin/stats -> 3.200 ms mỗi lần. Các thao tác quản trị khác bị kéo theo vì CPU DB cao. DBA nghĩ thêm chỉ mục sẽ giải quyết: đúng là planner có thể dùng Index Only Scan trên index nhỏ nhất khi visibility map all-visible, nhưng lần chạy này planner vẫn chọn Seq Scan, và dù dùng index-only thì vẫn phải quét toàn bộ index 50 triệu entries chứ không đếm được trong O(1).
+
+**Việc bạn có.** Ba artifact: EXPLAIN trước (COUNT(*) chính xác), thống kê reltuples từ pg_class, và log ứng dụng. Hãy giải thích tại sao COUNT(*) chậm dù có chỉ mục, và đề xuất cách thay thế nhanh (ước lượng hoặc bảng đếm riêng) kèm trade-off.`,
+  artifacts: [
+    {
+      name: 'explain-count-before.txt',
+      lang: 'text',
+      content: `-- 2026-09-21 09:30:00 +07, orderflow-primary (PostgreSQL 15.6)
+orderflow=# EXPLAIN (ANALYZE, BUFFERS) SELECT COUNT(*) FROM orders;
+                                                               QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=1180234.50..1180234.51 rows=1 width=8) (actual time=3180.123..3180.125 rows=1 loops=1)
+   Buffers: shared hit=1800000 read=0
+   ->  Seq Scan on orders  (cost=0.00..1155234.50 rows=25000000 width=0) (actual time=0.012..2980.456 rows=50000000 loops=1)
+         Buffers: shared hit=1800000 read=0
+ Planning Time: 0.123 ms
+ Execution Time: 3180.162 ms
+-- COUNT(*) chính xác: lần chạy này planner chọn Seq Scan toàn bộ 50 triệu dòng (Execution Time 3,18 giây, đọc 1,8 triệu trang buffer). Có lúc planner chọn Index Only Scan trên index nhỏ nhất nếu visibility map all-visible, nhưng vẫn phải quét toàn bộ index.`,
+    },
+    {
+      name: 'pg-class-reltuples.txt',
+      lang: 'text',
+      content: `-- 2026-09-21 09:31:00 +07
+orderflow=# SELECT relname, reltuples::bigint AS est_rows, pg_size_pretty(pg_relation_size('orders')) AS heap_size
+FROM pg_class WHERE relname = 'orders';
+   relname  | est_rows  | heap_size
+-----------+-----------+-----------
+  orders   |  49872341 | 14 GB
+-- reltuples = 49.872.341 (≈ 50 triệu), lấy trong < 5 ms, là ước lượng từ lần ANALYZE gần nhất, không phải đếm chính xác.
+-- Muốn biết lần ANALYZE gần nhất, xem pg_stat_user_tables.last_autoanalyze (cột này không nằm trong truy vấn trên).`,
+    },
+    {
+      name: 'app-admin-stats.log',
+      lang: 'text',
+      content: `2026-09-21 09:29:58.112 INFO  [http-nio-8080-exec-12] c.o.AdminController : GET /api/v1/admin/stats -> 200 in 3201 ms (COUNT(*) orders)
+2026-09-21 09:30:01.445 INFO  [http-nio-8080-exec-13] c.o.AdminController : GET /api/v1/admin/stats -> 200 in 3198 ms (COUNT(*) orders)
+2026-09-21 09:30:05.884 WARN  [HikariPool-1 housekeeper] com.zaxxer.hikari.pool.HikariPool : Pool HikariPool-1 - Thread starvation or clock leap detected (housekeeper delta=6s).
+-- Mỗi lần tải trang quản trị COUNT(*) -> 3,2 giây, CPU RDS 95%, nhiều request cùng lúc -> HikariCP thread starvation.`,
+    },
+  ],
+  questions: [
+    'Vì sao COUNT(*) trên bảng {{orders}} 50 triệu dòng lại tốn 3 giây (lần chạy này planner chọn Seq Scan), và thêm chỉ mục B-tree giúp được bao nhiêu? Vai trò của index-only scan và visibility map ở đây là gì?',
+    'So sánh 3 phương án đếm: COUNT(*) chính xác (Seq Scan 3 giây), reltuples ước lượng (< 5 ms), bảng đếm riêng (chính xác, nhanh). Mỗi phương án trade-off gì về độ chính xác, chi phí ghi, độ trễ truy vấn?',
+    'Đề xuất triển khai cho trang quản trị: dùng reltuples cho thẻ "khoảng 50 triệu đơn", hay bảng đếm riêng cho con số chính xác? Luận trì và viết SQL cho phương án chọn.',
+  ],
+  hints: [
+    'COUNT(*) chính xác phải đếm mọi hàng còn sống theo snapshot (kiểm tra visibility xmin/xmax), nên không có phép đếm O(1). Nếu visibility map báo các trang heap đã all-visible, planner có thể dùng Index Only Scan trên index nhỏ nhất để đếm mà không vào heap — vẫn quét toàn bộ 50 triệu index entries, chỉ nhẹ hơn Seq Scan; các trang chưa all-visible vẫn phải vào heap kiểm tra, lúc đó planner thường chọn Seq Scan như trong artifact.',
+    'pg_class.reltuples lưu ước lượng số dòng từ ANALYZE, lấy trong < 5 ms nhưng không chính xác (sai vài trăm nghìn tùy mức thay đổi sau lần analyze cuối).',
+    'Bảng đếm riêng (counter table): cột count BIGINT, cập nhật cùng transaction khi INSERT/DELETE orders (UPDATE counter SET count = count + 1). Truy vấn count nhanh (1 hàng), chính xác, nhưng chi phí ghi thêm và cần xử lý transaction rollback (count cập nhật trong cùng transaction nên rollback tự động).',
+  ],
+  answer: `**Tóm tắt:** Câu {{SELECT COUNT(*) FROM orders}} trên bảng 50 triệu dòng (~14 GB heap): lần chạy này planner chọn **Seq Scan toàn bộ bảng** -> 3,18 giây, đọc 1,8 triệu trang buffer, CPU 95%. COUNT(*) chính xác không có lối tắt O(1): nó phải đếm mọi dòng còn sống với kiểm tra visibility/MVCC; nếu planner chọn được Index Only Scan trên index nhỏ nhất (khi visibility map ghi các trang heap đã all-visible) thì nó quét index thay vì heap — vẫn quét toàn bộ 50 triệu entries, chỉ nhẹ hơn chứ không tức thì, còn khi nhiều trang chưa all-visible thì planner chọn Seq Scan. Thay thế: (1) **reltuples** từ {{pg_class}} ước lượng số dòng trong < 5 ms (49.872.341 ≈ 50 triệu), đủ chính xác cho thẻ quản trị; hoặc (2) **bảng đếm riêng** (counter table) cập nhật cùng transaction -> chính xác và nhanh, nhưng chi phí ghi thêm. Không nên dùng COUNT(*) chính xác trên bảng lớn cho trang quản trị load thường xuyên.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng {{orders}} 50 triệu dòng, heap 14 GB. Có chỉ mục nhưng COUNT(*) cần đếm chính xác số hàng thỏa điều kiện (không có WHERE -> toàn bộ bảng).
+2. PostgreSQL COUNT(*) chính xác phải đếm mọi tuple còn sống theo snapshot của transaction (kiểm tra visibility dựa trên xmin/xmax), nên không tồn tại phép đếm O(1) từ metadata. Visibility map ghi trang heap nào đã all-visible: nếu bit all-visible được set, Index Only Scan dùng thẳng entry của index mà không vào heap; trang chưa set bit vẫn phải vào heap kiểm tra, làm index-only tốn kém và planner có thể chọn Seq Scan thay thế như lần chạy này.
+3. Vì vậy "thêm index" không phải thuốc chữa: cùng lắm planner chuyển từ quét heap 14 GB sang quét một index nhỏ hơn nhưng vẫn 50 triệu entries và phụ thuộc visibility map. Muốn truy vấn tức thì phải tránh đếm chính xác mỗi lần chạy (ước lượng reltuples hoặc bảng counter).
+4. EXPLAIN: Aggregate -> Seq Scan on orders, rows=50.000.000, Buffers 1.800.000, Execution Time 3,18 giây.
+5. Nhiều request quản trị cùng chạy COUNT(*) -> CPU 95%, HikariCP thread starvation (housekeeper delta 6 giây).
+
+### Dẫn chứng
+- Artifact 1: EXPLAIN **Aggregate -> Seq Scan on orders**, rows=50.000.000, **Buffers: shared hit=1800000**, **Execution Time: 3180.162 ms**, không có chỉ mục trong plan.
+- Artifact 2: {{reltuples}} = 49.872.341 (≈ 50 triệu), lấy < 5 ms, là ước lượng từ ANALYZE, heap 14 GB.
+- Artifact 3: GET /api/v1/admin/stats -> 3.200 ms, CPU RDS 95%, HikariCP thread starvation.
+
+### Cách sửa
+1. **Dùng reltuples ước lượng** (khuyên dùng cho thẻ quản trị "khoảng"):
+~~~sql
+SELECT reltuples::bigint AS estimated_count FROM pg_class WHERE relname = 'orders';
+~~~
+   Kết quả 49.872.341, < 5 ms, đủ chính xác để hiển thị "khoảng 50 triệu đơn hàng". Cần ANALYZE định kỳ để reltuples mới.
+2. **Bảng đếm riêng** (nếu cần chính xác):
+~~~sql
+CREATE TABLE order_counter (id INTEGER PRIMARY KEY, count BIGINT NOT NULL DEFAULT 0);
+INSERT INTO order_counter(id, count) VALUES (1, 0) ON CONFLICT DO NOTHING; -- seed 1 hàng tồn tại vĩnh viễn; thiếu dòng này UPDATE ... WHERE id = 1 sẽ cập nhật 0 hàng
+-- Khi INSERT orders: INSERT INTO orders (...) VALUES (...); UPDATE order_counter SET count = count + 1 WHERE id = 1;
+-- Khi DELETE: DELETE FROM orders WHERE ...; UPDATE order_counter SET count = count - 1 WHERE id = 1;
+-- Truy vấn: SELECT count FROM order_counter WHERE id = 1; (1 hàng, nhanh, chính xác)
+~~~
+   Cập nhật cùng transaction với orders -> chính xác. Chi phí ghi thêm (UPDATE counter mỗi đơn, và hàng counter duy nhất trở thành điểm tranh chấp khóa khi tải ghi rất cao), cần xử lý rollback (counter cập nhật trong cùng transaction orders nên rollback tự động).
+3. **Không dùng COUNT(*) chính xác** trên bảng lớn cho trang quản trị tải thường xuyên. Nếu cần số chính xác hiếm khi, chạy COUNT(*) ngoài giờ cao điểm và chấp nhận nó quét toàn bộ bảng/index. (HyperLogLog chỉ ước lượng số giá trị khác nhau, không dùng để đếm tổng số dòng.)
+4. **Kiểm tra statistics**: bật autovacuum analyze để reltuples mới; theo dõi pg_stat_user_tables.last_autoanalyze. Muốn giảm chi phí đếm chính xác, giữ VACUUM chạy để visibility map all-visible, khi đó planner có thể chọn Index Only Scan trên index nhỏ nhất thay cho Seq Scan (nhẹ hơn, vẫn tỷ lệ với số dòng).
+
+### Phòng ngừa
+- Code review SQL: COUNT(*) trên bảng > 1 triệu dòng phải được đánh giá, tránh dùng cho trang tải thường xuyên.
+- Trang quản trị: hiển thị reltuples ước lượng hoặc đếm từ bảng counter, không chạy COUNT(*) chính xác mỗi lần tải.
+- Monitoring: alert khi có câu COUNT(*) trên bảng lớn (pg_stat_statements, calls cao + total_time cao), alert CPU DB cao do Seq Scan bảng lớn.
+- Chuẩn hóa: documentation cho dev "COUNT(*) chính xác phải quét toàn bộ bảng hoặc index nhỏ nhất trên PostgreSQL, tránh trên bảng lớn ở hot path".
+
+> Senior tip: **COUNT(*) chính xác trên PostgreSQL không có đường tắt: dù planner chọn Seq Scan hay Index Only Scan trên index nhỏ nhất (khi visibility map all-visible), nó vẫn phải đếm toàn bộ số dòng, chi phí tăng theo kích thước bảng chứ không theo selectivity.** Thêm index chỉ giúp chuyển từ quét heap sang quét index nhỏ hơn — nhẹ hơn chứ không biến 3 giây thành 3 ms. Quy tắc vàng: trang quản trị/thống kê dùng reltuples (ước lượng, < 5 ms) hoặc bảng counter (chính xác, cập nhật cùng transaction), không chạy COUNT(*) chính xác mỗi lần tải. Nếu thực sự cần số chính xác hiếm khi, chạy ngoài giờ cao điểm. Đừng bao giờ để COUNT(*) trên bảng lớn nằm trong đường dẫn truy vấn thường xuyên (hot path) của ứng dụng.`,
+  rubric: [
+    'Giải thích đúng: COUNT(*) chính xác phải đếm mọi dòng còn sống (kiểm tra visibility/MVCC) nên không có lối tắt O(1); có thể dùng Index Only Scan trên index nhỏ nhất khi visibility map all-visible nhưng vẫn quét toàn bộ index, và planner có thể chọn Seq Scan khi heap fetches tốn kém',
+    'Dẫn chứng đúng: EXPLAIN Aggregate -> Seq Scan on orders rows=50.000.000, buffers 1.800.000, Execution Time 3.18 giây; reltuples 49.872.341 < 5 ms',
+    'Đề xuất đúng: reltuples từ pg_class cho ước lượng (thẻ quản trị), hoặc bảng đếm riêng cập nhật cùng transaction cho chính xác; viết SQL cả hai',
+    'Trả đúng trade-off: reltuples nhanh nhưng không chính xác (sai vài trăm nghìn); bảng counter chính xác và nhanh đọc nhưng chi phí ghi thêm và rollback tự động cùng transaction',
+    'Có phòng ngừa: code review COUNT(*) bảng lớn, monitoring pg_stat_statements/CPU, autovacuum analyze giữ reltuples mới, documentation',
+  ],
+  tags: ['postgresql','count','seq-scan','reltuples','pg-class','estimate','counter-table','query-performance','explain-analyze'],
+},
+ 
 );
 
