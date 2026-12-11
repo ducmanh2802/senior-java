@@ -4416,6 +4416,7 @@ window.DATA_INDEX = {
     ["bug-054","Sàn phái sinh: amend tăng khối lượng giữ nguyên ưu tiên thời gian (vi phạm price-time priority)","senior",[]],
     ["bug-055","Báo cáo gộp theo số tiền: 10.0 và 10.00 bị tách thành hai nhóm","mid",["core"]],
     ["bug-056","Chia phí thanh toán cho nhiều đối tác: làm tròn HALF_UP làm tổng lệch 1 đồng","mid",["core"]],
+    ["bug-057","Bản tin fixed-length EUC-KR bị lệch trường: substring theo vị trí ký tự thay vì vị trí byte","mid",["scenario"]],
   ],
   sd: [
     {"id":"sd-001","title":"Chuyển tiền liên ngân hàng qua Napas"},

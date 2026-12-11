@@ -11537,5 +11537,362 @@ Câu "chia 100 nghìn cho 3 người thế nào" kiểm tra bạn có nghĩ tớ
 > Senior tip: làm tròn tiền là bài toán phân bổ, không phải làm tròn số học. Luôn có một phần "gánh dư" và một assert tổng khớp; nếu không, mỗi giao dịch lệch 1 đồng, một tháng thành triệu.`,
   related: ['core-012'],
   tags: ['money', 'rounding', 'HALF_UP', 'allocation', 'BigDecimal']
+},
+{
+  id: 'bug-057',
+  title: 'Bản tin fixed-length EUC-KR bị lệch trường: substring theo vị trí ký tự thay vì vị trí byte',
+  domain: 'Sản xuất / Tích hợp hệ thống cũ',
+  level: 'mid',
+  severity: 'P2',
+  minutes: 25,
+  story: `**Bối cảnh dự án:** Nhà máy của một tập đoàn điện tử hư cấu ở Bắc Ninh nhận file giao diện từ trụ sở Hàn Quốc qua SFTP mỗi đêm. File dùng định dạng **fixed-length** (bản ghi dài cố định): không có dấu phân cách giữa các trường, mỗi trường chiếm một khoảng **byte** cố định và trường tiếp theo bắt đầu ngay tại byte đó. Cách nghĩ đời thường: giống ô nhập liệu trên biểu mẫu giấy — trường {{name}} nằm ở ô từ byte 20 đến 39, trường {{qty}} nằm ở ô từ byte 60 đến 69; trường nào cũng nằm đúng ô của nó bất kể nội dung dài hay ngắn, phần thừa đệm bằng khoảng trắng.
+
+Layout một bản ghi (tổng 110 byte):
+- {{code}}: byte 0-19 (20 byte) — mã sản phẩm, toàn ASCII
+- {{name}}: byte 20-59 (40 byte) — tên sản phẩm, có thể là tiếng Hàn
+- {{qty}}: byte 60-69 (10 byte) — số lượng
+- {{price}}: byte 70-84 (15 byte) — đơn giá
+- {{reserved}}: byte 85-109 (25 byte) — dự phòng
+
+Bảng mã (charset: quy ước đổi ký tự nhìn thấy thành dãy byte lưu trữ) là **EUC-KR**. Mỗi ký tự ASCII như chữ A hay số 9 chiếm đúng 1 byte, nhưng một âm tiết Hangul tiếng Hàn chiếm đúng 2 byte. Vì vậy "dài 40 byte" và "dài 40 ký tự" chỉ trùng nhau khi nội dung toàn ASCII.
+
+**Sự cố:** Một bản ghi đúng chuẩn từ HQ có tên tiếng Hàn gồm 6 âm tiết (12 byte, xem artifact {{reconcile-2026-11-22.txt}}). Code cũ giải mã cả bản ghi thành String rồi dùng {{substring}} với chỉ số lấy nguyên từ byte offset của layout. Hệ quả đo được trong đêm 22/11: file 10.000 bản ghi, đối soát với ERP thì 1.247 bản ghi (12,5%) sai tên hoặc số lượng, và **mọi** bản ghi sai đều có tên tiếng Hàn, còn bản ghi toàn ASCII đúng 100%. Chiều ngược lại, hàm ghi đệm theo số ký tự nên bản tin gửi trả HQ dài 116 byte thay vì 110 byte và bị từ chối toàn bộ.
+
+**Nhiệm vụ của bạn:**
+1. Đọc {{FixedLengthCodec.parse}} và {{format}} trong starter, tìm vì sao tiếng Hàn làm lệch mọi trường đứng sau nó và làm bản ghi dài quá.
+2. Sửa {{parse}}: cắt {{byte[]}} theo byte offset của layout trước, rồi giải mã từng trường riêng bằng {{Charset}} được truyền vào.
+3. Sửa {{format}}: mã hoá từng trường thành byte, đệm khoảng trắng cho đủ đúng số byte, và cắt trường quá dài tại ranh giới ký tự chứ không cắt đôi một ký tự 2 byte.
+4. Bấm **Chạy test**: test gồm bản ghi toàn ASCII (starter vẫn pass), tên Hàn làm lệch trường, format đủ đúng số byte và cắt chuỗi dài không làm vỡ ký tự.`,
+  artifacts: [
+    { name: 'fixed-length.log', lang: 'text', content: `2026-11-22 08:15:00.100 INFO  FixedLengthCodec: record bytes=110
+2026-11-22 08:15:00.101 DEBUG FixedLengthCodec: decoded String length=104 chars (110 bytes - 6 Hangul syllables, 2 bytes each)
+2026-11-22 08:15:00.102 DEBUG FixedLengthCodec: field code  substring(0, 20)  -> "PRD-2026-001" (OK)
+2026-11-22 08:15:00.103 DEBUG FixedLengthCodec: field name  substring(20, 60) -> "가나닭가슴살100" (qty bled into name)
+2026-11-22 08:15:00.104 DEBUG FixedLengthCodec: field qty   substring(60, 70) -> "25000" (price value shifted into qty)
+2026-11-22 08:15:00.105 DEBUG FixedLengthCodec: field price substring(70, 85) -> "" (blank)
+2026-11-22 08:15:00.106 ERROR Reconcile: name/qty mismatch count=1247/10000 (12.5%), all records with Korean names` },
+    { name: 'reconcile-2026-11-22.txt', lang: 'text', content: `KIỂM TOÁN FILE FIXED-LENGTH NGÀY 22/11/2026
+File đầu vào: KOREA_HQ_20261122.dat (EUC-KR, 110 byte/bản ghi, 10.000 bản ghi)
+Layout: code(20 byte) | name(40 byte) | qty(10 byte) | price(15 byte) | reserved(25 byte)
+
+Bản ghi kỳ vọng theo ERP của HQ:
+  code="PRD-2026-001"  name="가나닭가슴살"  qty=100  price=25000
+
+Code cũ parse ra:
+  code="PRD-2026-001"  (đúng, trường này đứng trước mọi chữ Hàn)
+  name="가나닭가슴살100"  (thừa đuôi "100" của trường qty)
+  qty=25000            (lấy nhầm giá trị của price)
+  price=               (rỗng)
+
+Số liệu đêm 22/11: 1.247/10.000 bản ghi sai tên hoặc số lượng. Mọi bản ghi sai đều có tên tiếng Hàn; 8.753 bản ghi còn lại (toàn ASCII) đúng tuyệt đối.
+Chiều ngược lại: file hệ thống tự sinh để trả HQ có bản ghi dài 116 byte thay vì 110 byte khi tên là tiếng Hàn, bị HQ từ chối toàn bộ.` }
+  ],
+  starter: `// ===== Hạ tầng đã có sẵn trong dự án, KHÔNG cần sửa =====
+import java.nio.charset.Charset;
+import java.util.Arrays;
+
+record FieldDef(String name, int byteOffset, int byteLength) {}
+
+class FixedLengthCodec {
+    private final FieldDef[] fields;
+    private final Charset charset;
+
+    FixedLengthCodec(FieldDef[] fields, Charset charset) {
+        this.fields = fields;
+        this.charset = charset;
+    }
+
+    // Parse bản ghi từ HQ thành các trường.
+    // LỖI: giải mã cả bản ghi thành String rồi dùng byteOffset/byteLength
+    // làm chỉ số ký tự trong substring. Cách này chỉ đúng khi bản ghi toàn ASCII,
+    // vì khi đó 1 ký tự = 1 byte nên hai hệ tọa độ trùng nhau.
+    String[] parse(byte[] record) {
+        String full = new String(record, charset);
+        String[] out = new String[fields.length];
+        for (int i = 0; i < fields.length; i++) {
+            FieldDef f = fields[i];
+            int start = f.byteOffset();
+            int end = Math.min(start + f.byteLength(), full.length());
+            out[i] = full.substring(start, end).trim();
+        }
+        return out;
+    }
+
+    // Ghi các trường thành bản ghi để gửi đi.
+    // LỖI: String.format đệm theo số KÝ TỰ, không theo số byte.
+    // Tên tiếng Hàn 6 âm tiết được đệm thành chuỗi 40 ký tự nhưng mã hoá EUC-KR
+    // thành 46 byte, nên cả bản ghi dài 116 byte thay vì 110 byte.
+    // Hàm cũng không cắt trường nào dài hơn bề rộng quy định.
+    byte[] format(String[] values) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < fields.length; i++) {
+            FieldDef f = fields[i];
+            String v = (i < values.length && values[i] != null) ? values[i] : "";
+            sb.append(String.format("%-" + f.byteLength() + "s", v));
+        }
+        return sb.toString().getBytes(charset);
+    }
+}`,
+  tests: `import java.nio.charset.Charset;
+import java.util.Arrays;
+
+public class Main {
+    static int passed = 0, total = 0;
+
+    static void check(String name, boolean ok, String detail) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name + ": " + detail);
+    }
+
+    static final Charset EUC_KR = Charset.forName("EUC-KR");
+    static final String KR_NAME = "가나닭가슴살"; // 6 âm tiết Hangul = 12 byte EUC-KR
+    static final FieldDef[] LAYOUT = {
+        new FieldDef("code", 0, 20),
+        new FieldDef("name", 20, 40),
+        new FieldDef("qty", 60, 10),
+        new FieldDef("price", 70, 15),
+        new FieldDef("reserved", 85, 25)
+    };
+
+    // Oracle độc lập: dựng bản ghi ĐÚNG chuẩn trực tiếp từ đặc tả byte,
+    // tuyệt đối không dùng FixedLengthCodec.format của code đang kiểm tra.
+    // Nếu dùng chính format() để sinh dữ liệu đầu vào cho parse(), hai lỗi
+    // bù trừ nhau và test sẽ xanh giả dù cả hai chiều đều sai.
+    static byte[] specRecord(Charset cs, String... values) {
+        int totalBytes = 0;
+        for (FieldDef f : LAYOUT) totalBytes += f.byteLength();
+        byte[] rec = new byte[totalBytes];
+        Arrays.fill(rec, (byte) 0x20);
+        int pos = 0;
+        for (int i = 0; i < LAYOUT.length; i++) {
+            byte[] b = values[i].getBytes(cs);
+            if (b.length > LAYOUT[i].byteLength()) {
+                throw new IllegalArgumentException("test value quá dài cho field " + LAYOUT[i].name());
+            }
+            System.arraycopy(b, 0, rec, pos, b.length);
+            pos += LAYOUT[i].byteLength();
+        }
+        return rec;
+    }
+
+    public static void main(String[] args) {
+        FixedLengthCodec codec = new FixedLengthCodec(LAYOUT, EUC_KR);
+
+        // 1. Bản ghi toàn ASCII dựng theo đặc tả: ASCII 1 ký tự = 1 byte nên
+        //    cả code lỗi lẫn code đúng đều phải pass ca này.
+        byte[] asciiRec = specRecord(EUC_KR, "PRD-001", "Chicken Breast", "100", "25000", "");
+        String[] p1 = codec.parse(asciiRec);
+        check("ascii_record_parse",
+            asciiRec.length == 110
+                && "PRD-001".equals(p1[0].trim())
+                && "Chicken Breast".equals(p1[1].trim())
+                && "100".equals(p1[2].trim())
+                && "25000".equals(p1[3].trim()),
+            "Bản ghi toàn ASCII phải parse đúng: " + Arrays.toString(p1));
+
+        // 2. Tên tiếng Hàn 12 byte trong field 40 byte. Starter substring theo
+        //    chỉ số ký tự nên name nuốt thêm đuôi qty, qty lấy nhầm price.
+        byte[] krRec = specRecord(EUC_KR, "PRD-2026-001", KR_NAME, "100", "25000", "");
+        String[] p2 = codec.parse(krRec);
+        check("korean_name_no_bleed",
+            "PRD-2026-001".equals(p2[0].trim())
+                && KR_NAME.equals(p2[1].trim())
+                && "100".equals(p2[2].trim())
+                && "25000".equals(p2[3].trim()),
+            "Tên Hàn không được tràn sang qty, qty/price phải đúng vị trí byte: " + Arrays.toString(p2));
+
+        // 3. Format phải đúng tuyệt đối 110 byte và từng lát byte đúng nội dung.
+        byte[] formatted = codec.format(new String[]{"PRD-003", KR_NAME, "100", "25000", ""});
+        boolean slicesOk = formatted.length == 110;
+        if (slicesOk) {
+            String codeF = new String(formatted, 0, 20, EUC_KR).trim();
+            String nameF = new String(formatted, 20, 40, EUC_KR).trim();
+            String qtyF = new String(formatted, 60, 10, EUC_KR).trim();
+            slicesOk = "PRD-003".equals(codeF) && KR_NAME.equals(nameF) && "100".equals(qtyF);
+        }
+        check("format_exact_byte_count", slicesOk,
+            "format phải trả đúng 110 byte và đúng nội dung từng field, thực tế " + formatted.length + " byte");
+
+        // 4. Cắt trường quá dài không được cắt đôi ký tự: giá trị gồm 1 ký tự
+        //    ASCII + 20 âm tiết Hangul = 41 byte, field chỉ rộng 40 byte.
+        //    Lát cắt byte 40 rơi giữa âm tiết thứ 20, nên kết quả đúng là giữ
+        //    1 ký tự ASCII + 19 âm tiết (39 byte) và đệm 1 khoảng trắng.
+        String overlong = "A" + "가".repeat(20);
+        String expectedName = "A" + "가".repeat(19);
+        byte[] truncRec = codec.format(new String[]{"PRD-004", overlong, "100", "25000", ""});
+        String[] p4 = codec.parse(truncRec);
+        check("truncate_no_broken_char",
+            truncRec.length == 110
+                && expectedName.equals(p4[1].trim())
+                && p4[1].indexOf('\\uFFFD') < 0
+                && "100".equals(p4[2].trim()),
+            "Cắt tại ranh giới ký tự, không vỡ ký tự, qty không bị lệch: name=" + p4[1] + " qty=" + p4[2]);
+
+        // 5. Charset được truyền vào qua constructor: MS949 (bản mở rộng của
+        //    EUC-KR, cũng 2 byte cho một âm tiết Hangul) phải chạy đúng.
+        Charset ms949 = Charset.forName("MS949");
+        FixedLengthCodec codec2 = new FixedLengthCodec(LAYOUT, ms949);
+        byte[] ms949Rec = specRecord(ms949, "PRD-005", KR_NAME, "100", "25000", "");
+        String[] p5 = codec2.parse(ms949Rec);
+        check("custom_charset_ms949",
+            KR_NAME.equals(p5[1].trim()) && "100".equals(p5[2].trim()),
+            "Phải hoạt động với Charset MS949 truyền vào: " + Arrays.toString(p5));
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `// ===== Hạ tầng đã có sẵn trong dự án, KHÔNG cần sửa =====
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.util.Arrays;
+
+record FieldDef(String name, int byteOffset, int byteLength) {}
+
+class FixedLengthCodec {
+    private final FieldDef[] fields;
+    private final Charset charset;
+
+    FixedLengthCodec(FieldDef[] fields, Charset charset) {
+        this.fields = fields;
+        this.charset = charset;
+    }
+
+    // FIX parse: cắt byte[] theo byte offset TRƯỚC, rồi mới giải mã từng
+    // trường. Mọi thao tác cắt/đo đều ở hệ tọa độ byte như giao thức quy định.
+    String[] parse(byte[] record) {
+        String[] out = new String[fields.length];
+        for (int i = 0; i < fields.length; i++) {
+            FieldDef f = fields[i];
+            int start = f.byteOffset();
+            if (start >= record.length) {
+                out[i] = "";
+                continue;
+            }
+            int end = Math.min(start + f.byteLength(), record.length);
+            // Bỏ khoảng trắng đệm cuối trường ngay ở tầng byte. Byte 0x20
+            // không bao giờ là byte đuôi của một ký tự EUC-KR/MS949/UTF-8
+            // (byte đuôi của các bảng mã này đều từ 0x80 trở lên).
+            int e = end;
+            while (e > start && record[e - 1] == 0x20) e--;
+            out[i] = new String(record, start, e - start, charset);
+        }
+        return out;
+    }
+
+    // FIX format: mã hoá từng trường thành byte[], cắt tại ranh giới ký tự
+    // nếu quá dài, đệm khoảng trắng 0x20 cho đủ đúng byteLength.
+    byte[] format(String[] values) {
+        int total = 0;
+        for (FieldDef f : fields) total += f.byteLength();
+        byte[] record = new byte[total];
+        Arrays.fill(record, (byte) 0x20);
+        int pos = 0;
+        for (int i = 0; i < fields.length; i++) {
+            FieldDef f = fields[i];
+            String v = (i < values.length && values[i] != null) ? values[i] : "";
+            byte[] bytes = v.getBytes(charset);
+            if (bytes.length > f.byteLength()) {
+                bytes = Arrays.copyOf(bytes, safePrefixLength(bytes, f.byteLength()));
+            }
+            System.arraycopy(bytes, 0, record, pos, bytes.length);
+            pos += f.byteLength();
+        }
+        return record;
+    }
+
+    // Tiền tố byte dài nhất không vượt max mà vẫn giải mã trọn vẹn thành
+    // ký tự hoàn chỉnh. Nếu lát cắt rơi giữa một ký tự nhiều byte, decoder
+    // đặt REPORT sẽ báo lỗi và ta lùi một byte rồi thử lại.
+    private int safePrefixLength(byte[] bytes, int max) {
+        CharsetDecoder decoder = charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        int safe = max;
+        while (safe > 0) {
+            try {
+                decoder.decode(ByteBuffer.wrap(bytes, 0, safe));
+                return safe;
+            } catch (CharacterCodingException ex) {
+                safe--;
+            }
+        }
+        return 0;
+    }
+}`,
+  hints: [
+    'Đọc artifact fixed-length.log: bản ghi 110 byte nhưng chuỗi giải mã dài 104 ký tự. Vì sao hụt đúng 6? Mỗi âm tiết Hangul chiếm 2 byte nhưng chỉ 1 vị trí ký tự, mà bản ghi kỳ vọng có 6 âm tiết ở trường name.',
+    'Đừng giải mã cả bản ghi rồi substring theo chỉ số ký tự. Hãy cắt byte[] theo byteOffset/byteLength trước (Arrays.copyOfRange hoặc constructor String nhận offset và length), rồi mới giải mã từng mảng byte con bằng Charset đã truyền vào.',
+    'Chiều ghi cũng phải tính bằng byte: mã hoá từng trường bằng getBytes(charset), đo độ dài mảng byte, đệm khoảng trắng 0x20 cho đủ byteLength. String.format đếm ký tự nên tên Hàn 6 âm tiết bị đệm thành 46 byte thay vì 40 byte.',
+    'Trường name rộng 40 byte, giá trị dài 41 byte gồm 1 ký tự ASCII và 20 âm tiết Hangul: lát cắt ở byte 40 rơi giữa âm tiết cuối. Hãy thử giải mã tiền tố bằng CharsetDecoder đặt CodingErrorAction.REPORT, còn báo lỗi thì lùi một byte. Giữ nguyên Charset truyền qua constructor, không dùng charset mặc định của máy.'
+  ],
+  rootCause: `**Tóm tắt:** Lỗi là nhầm hai hệ tọa độ. Layout của HQ định nghĩa vị trí trường bằng **byte** trong mảng {{byte[]}}, còn {{substring}} đánh chỉ số bằng **ký tự** trong {{String}}. Với EUC-KR, hai hệ tọa độ chỉ trùng khi mọi ký tự đều chiếm 1 byte, nên bug bị giấu hoàn toàn trên dữ liệu toàn ASCII và chỉ lộ ra ngay từ ký tự tiếng Hàn đầu tiên.
+
+- Bản ghi kỳ vọng dài 110 byte: trường {{name}} bắt đầu ở byte 20 và dài 40 byte, gồm tên tiếng Hàn 6 âm tiết (12 byte) rồi 28 khoảng trắng đệm.
+- Khi giải mã cả bản ghi, String còn 104 ký tự (110 trừ 6, vì mỗi âm tiết Hàn 2 byte nhưng chỉ 1 vị trí ký tự). Trong String, trường {{name}} thực tế chỉ nằm ở vị trí ký tự 20 đến 53 (34 ký tự: 6 âm tiết cộng 28 khoảng trắng đệm), chứ không phải 20 đến 59 như byte offset gợi ý.
+- Code cũ gọi {{substring(20, 60)}} cho {{name}} nên lấy thêm 6 ký tự đầu trường {{qty}} vào cuối tên: tên thành tên tiếng Hàn kèm đuôi "100" (xem artifact reconcile).
+- {{substring(60, 70)}} cho {{qty}} lấy 4 khoảng trắng cuối trường qty cộng phần đầu trường price, nên qty nhận giá trị "25000" của price; còn {{substring(70, 85)}} cho price toàn khoảng trắng nên thành rỗng. Sau ký tự Hàn đầu tiên, mọi chỉ số ký tự lệch dần đúng bằng số âm tiết đã đi qua.
+- Chiều ghi lỗi độc lập: {{String.format}} với mẫu %-40s đệm theo số ký tự. Tên 6 âm tiết thành chuỗi 40 ký tự (6 âm tiết cộng 34 khoảng trắng) nhưng mã hoá EUC-KR thành 12 cộng 34 bằng 46 byte, nên cả bản ghi thành 116 byte thay vì 110 byte và phía HQ đọc theo byte sẽ lệch hết từ trường tên trở đi.
+- Một cách sửa sai khác cần tránh: cắt byte thô bằng {{Arrays.copyOf(bytes, 40)}} khi trường quá dài. Nếu lát cắt rơi giữa 2 byte của âm tiết cuối, byte lẻ còn lại giải mã thành ký tự thay thế U+FFFD và dữ liệu hỏng âm thầm.
+
+Dẫn chứng: artifact fixed-length.log ghi chuỗi giải mã dài 104 ký tự trên bản ghi 110 byte; reconcile ghi 1.247 trên 10.000 bản ghi sai, trùng khớp đúng tập bản ghi có tên tiếng Hàn.
+
+**Nguyên nhân gốc:** nhầm lẫn vị trí byte với vị trí ký tự khi làm việc với bảng mã nhiều byte. Quy tắc đúng: giao thức fixed-length định nghĩa trường bằng byte offset và byte length thì phải thao tác trên {{byte[]}} và giải mã từng trường sau khi cắt, cả ở chiều đọc lẫn chiều ghi.`,
+  fix: `**Tóm tắt:** Tách bạch hai hệ tọa độ một cách triệt để: mọi thao tác cắt, đo độ dài và đệm đều làm trên {{byte[]}} theo layout byte, còn {{String}} chỉ xuất hiện sau khi đã cắt xong từng trường và được giải mã bằng charset tường minh. Chiều đọc: cắt byte rồi giải mã từng trường. Chiều ghi: mã hoá từng trường, cắt tại ranh giới ký tự nếu quá dài, đệm khoảng trắng 0x20 cho đủ đúng số byte.
+
+### Cách sửa trong bài
+1. **Parse:** với mỗi field, lấy đoạn byte từ {{byteOffset}} dài {{byteLength}} (chặn ở cuối mảng), bỏ khoảng trắng đệm cuối trường ở tầng byte, rồi giải mã bằng {{new String(record, start, length, charset)}}.
+2. **Format:** khởi tạo bản ghi toàn khoảng trắng 0x20 với độ dài bằng tổng byteLength, mã hoá từng giá trị bằng {{getBytes(charset)}}, nếu vượt bề rộng trường thì cắt về tiền tố giải mã trọn vẹn rồi copy vào đúng vị trí.
+3. **Charset:** giữ nguyên cách truyền {{Charset}} qua constructor ở bài này; mọi lần mã hoá/giải mã đều dùng nó, không dựa vào mặc định của máy hay JVM.
+~~~java
+// Parse: slice bytes first, then decode per field
+int e = end;
+while (e > start && record[e - 1] == 0x20) e--;
+out[i] = new String(record, start, e - start, charset);
+
+// Format: cắt tại ranh giới ký tự bằng CharsetDecoder đặt REPORT
+CharsetDecoder decoder = charset.newDecoder()
+    .onMalformedInput(CodingErrorAction.REPORT)
+    .onUnmappableCharacter(CodingErrorAction.REPORT);
+int safe = maxBytes;
+while (safe > 0) {
+    try {
+        decoder.decode(ByteBuffer.wrap(bytes, 0, safe));
+        break;
+    } catch (CharacterCodingException ex) {
+        safe--; // lát cắt rơi giữa một ký tự nhiều byte: lùi một byte
+    }
+}
+~~~
+
+### Vì sao không giải mã cả bản ghi rồi substring
+{{String.length()}} và {{substring}} đếm vị trí ký tự trong chuỗi Java, trong khi layout của đối tác đếm byte trên đường truyền và trên đĩa. Hai hệ tọa độ lệch nhau đúng bằng tổng số byte thừa của mọi ký tự nhiều byte đã đi qua: trong bài này lệch 6 đơn vị sau trường tên, nên mọi trường đứng sau đều đọc sai vị trí. Cách nghĩ đời thường: layout là các ô cố định trên biểu mẫu giấy tính bằng ô, còn substring là đếm ký tự viết tay trong ô — chữ Hàn viết một ký tự nhưng chiếm hai ô, đếm theo chữ thì các ô sau lệch hết. Đây cũng là lý do bug không lộ trên dữ liệu toàn ASCII: khi mỗi ký tự đúng 1 byte, hai hệ tọa độ trùng nhau.
+
+### So sánh EUC-KR, MS949, UTF-8 dưới góc độ fixed-length
+| Bảng mã | ASCII | Âm tiết Hangul | Lưu ý cho bản tin fixed-length |
+|---|---|---|---|
+| EUC-KR (KS X 1001) | 1 byte | 2 byte | Chuẩn cũ, chỉ chứa khoảng 2.350 âm tiết thông dụng, thiếu một số tên riêng |
+| MS949 (UHC, Windows-949) | 1 byte | 2 byte | Tập cha của EUC-KR: đọc được file EUC-KR và chứa thêm khoảng 8.822 âm tiết; máy Windows Hàn Quốc thường mặc định bảng này |
+| UTF-8 | 1 byte | 3 byte | Logic cắt byte giống hệt, nhưng byteLength của layout phải tính lại theo UTF-8 chứ không bê nguyên số từ EUC-KR sang |
+
+Ba bảng mã đều là bảng mã nhiều byte, nên nguyên tắc cắt byte trước rồi giải mã từng trường áp dụng như nhau; điều thay đổi chỉ là số byte cho cùng một giá trị. Với UTF-16 còn thêm chuyện BOM và thứ tự byte nên thực tế không ai dùng nó cho fixed-length trao đổi với hệ thống cũ.
+
+### JEP 400 và charset mặc định
+Từ Java 18, JEP 400 đặt UTF-8 làm charset mặc định cho toàn JVM thay vì suy ra từ locale của máy. Code dùng {{new String(bytes)}} hay {{getBytes()}} không truyền charset sẽ đổi hành vi âm thầm khi nâng JDK hay đổi máy chủ, kể cả khi không sửa một dòng code nào. Với file EUC-KR từ đối tác, sai một nhịp là toàn bộ ký tự Hàn vỡ thành chuỗi lạ. Vì vậy charset phải được khai báo tường minh tại mọi biên: ở bài này là tham số constructor, trên production là hằng số đặt cạnh từng điểm đọc/ghi file.
+
+### Cách viết test encoding mà không tự lừa mình
+- **Dựng dữ liệu đầu vào bằng một oracle độc lập viết từ đặc tả byte**, không dùng chính {{format()}} đang kiểm tra để sinh đầu vào cho {{parse()}}. Nếu hai chiều cùng sai theo một cách bù trừ (đệm theo ký tự ở chiều ghi, substring theo ký tự ở chiều đọc), test round-trip vẫn xanh dù dữ liệu trao đổi với đối tác sai hoàn toàn. Starter của bài này qua mặt đúng kiểu test đó nhưng fail ngay với bản ghi dựng theo đặc tả.
+- Bộ ca tối thiểu: toàn ASCII (để biết ca nền), có Hangul ở trường giữa (để lộ lệch vị trí), giá trị quá dài sao cho lát cắt rơi giữa ký tự (trường 40 byte, giá trị gồm 1 ký tự ASCII cộng 20 âm tiết bằng 41 byte, kỳ vọng giữ 1 ký tự ASCII cộng 19 âm tiết và không có ký tự thay thế), và một charset khác như MS949.
+- Kiểm tra cả **độ dài byte tuyệt đối** của bản ghi đầu ra (110 byte), chứ không chỉ giá trị sau khi parse lại: con số 116 byte đã nói lên lỗi đệm theo ký tự trước cả khi đọc nội dung.
+
+### Liên hệ phỏng vấn
+Câu hỏi kinh điển: "Hệ thống nhận file fixed-length mã hoá EUC-KR từ đối tác Hàn Quốc, bạn parse thế nào?" Trả lời theo trình tự: layout là hợp đồng tính bằng byte; không giải mã cả bản ghi rồi substring vì chỉ số ký tự sẽ lệch ngay sau ký tự Hàn đầu tiên; cắt mảng byte theo offset rồi giải mã từng trường bằng charset truyền tường minh; chiều ghi làm ngược lại, mã hoá từng trường, cắt tại ranh giới ký tự bằng bộ giải mã đặt REPORT, đệm khoảng trắng cho đủ byte; và nhắc thêm JEP 400 khiến charset mặc định không còn là chỗ dựa được từ Java 18.
+
+> Senior tip: Khi hai bên tranh cãi file là EUC-KR hay MS949, đừng tranh luận bằng lời: xin một bản ghi mẫu, hexdump vài chục byte đầu trường tên rồi đối chiếu với byte do Java sinh ra từ từng charset ứng viên. Một byte bằng mười phút tranh cãi. Và trong mọi ca điều tra fixed-length, kiểm tra độ dài byte tuyệt đối của bản ghi trước khi đọc nội dung — sai độ dài là đã khoanh được vùng lỗi.`,
+  related: ['scenario-213', 'scenario-214'],
+  tags: ['fixed-length', 'EUC-KR', 'MS949', 'encoding', 'byte vs char', 'parsing', 'legacy integration', 'Korean']
 }
 );
