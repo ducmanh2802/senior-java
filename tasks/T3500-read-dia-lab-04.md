@@ -1,6 +1,6 @@
 # T3500 — Thêm dấu tiếng Việt (lô dia-lab-04: lab-sql-047, lab-sql-081, lab-incident-031)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lab-04/`
 
@@ -20,3 +20,10 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm dấu cho 4 file trong `logs/readability/out/dia-lab-04/`:
+- lab-sql-047__answer.txt
+- lab-sql-081__scenario.txt
+- lab-sql-081__answer.txt
+- lab-incident-031__answer.txt
+
+Tất cả 4 file đều pass `node scripts/readability/check.js logs/readability/out/dia-lab-04` → OK. Không bỏ qua file nào.
