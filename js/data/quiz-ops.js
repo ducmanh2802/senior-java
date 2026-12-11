@@ -6038,6 +6038,281 @@ Delimiter {{<<<...>>>}} giúp model phân biệt ranh giới.
 - **Network không tối ưu được**: co-locate service, keep-alive, gRPC đều giảm network.
 > Senior tip: đặt **timeout cứng cho rerank** (ví dụ 150ms); nếu timeout → bỏ qua rerank, dùng kết quả vector search thô. Đo p99 rerank latency riêng biệt trên dashboard. Với 5000 QPS, cân nhắc cache rerank cho query lặp lại (query cache TTL 1h).` },
 {
+  id: 'qz-ai-081', topic: 'ai', level: 'senior',
+  q: 'RAG dùng Parent Document Retrieval: chunk nhỏ (200 token) cho embedding/search, nhưng đưa vào LLM là chunk cha lớn (1500 token). Lợi ích chính và rủi ro là gì?',
+  options: [
+    'Chỉ giúp giảm chi phí embedding; không ảnh hưởng chất lượng retrieval',
+    'Tăng recall vì vector nhỏ tập trung ý, nhưng tăng token input LLM và độ trễ nếu chunk cha quá lớn; cần cân bằng kích thước cha',
+    'Loại bỏ hoàn toàn nhu cầu rerank vì chunk cha đã đủ ngữ cảnh',
+    'Chunk cha luôn tốt hơn; không có rủi ro'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Parent Document Retrieval (small-to-big) tận dụng ưu điểm cả hai: vector nhỏ (child) retrieval chính xác ý cụ thể; chunk cha (parent) cung cấp ngữ cảnh đầy đủ cho LLM. Trade-off: token input tăng, độ trễ retrieval tăng do phải map child→parent.
+### Cơ chế
+1. Tài liệu gốc cắt thành **chunk cha** (ví dụ theo heading, 1500 token).
+2. Mỗi chunk cha cắt nhỏ thành **chunk con** (200 token, overlap 50).
+3. Embed **chunk con**; lưu mapping child_id → parent_id.
+4. Retrieve top-k child → lấy parent duy nhất tương ứng → đưa parent vào LLM.
+### Lợi ích
+- Vector nhỏ (child) không bị "pha loãng" nhiều chủ đề → recall@k cao hơn vector to.
+- LLM nhận ngữ cảnh đầy đủ (parent) thay vì mảnh vỡ → giảm hallucination do thiếu ngữ cảnh.
+### Rủi ro & cách giảm
+- **Token input tăng**: parent 1500 token × 5 parent = 7500 token; nếu parent quá to (4000+) thì lost in the middle quay lại. Giải pháp: giới hạn parent max ~1500-2000 token, hoặc tóm tắt parent trước khi đưa vào.
+- **Mapping child→parent trùng lặp**: nhiều child thuộc cùng parent → parent bị lặp. Cần deduplicate theo parent_id.
+- **Độ trễ**: thêm bước lookup parent. Với pgvector, có thể dùng JOIN hoặc application-level cache.
+### Ví dụ production
+Tài liệu chính sách 50 trang → parent = mỗi mục (heading 2), child = mỗi đoạn. Query "hạn mức bảo hiểm y tế" → child khớp chính xác đoạn 3.2 → parent đưa cả mục 3 (bao gồm 3.1, 3.2, 3.3) cho LLM.
+> Senior tip: đo recall@k trên child vs parent; nếu child recall cao nhưng parent recall thấp, có thể parent cắt quá to hoặc mapping sai. Parent-document retrieval là pattern mặc định của nhiều framework RAG hiện nay (LlamaIndex, LangChain).` },
+{
+  id: 'qz-ai-082', topic: 'ai', level: 'senior', multi: true,
+  q: 'Để phát hiện hallucination trong RAG, team chạy cùng một prompt 5 lần (temperature 0.7) và so sánh các câu trả lời. Hai phát biểu nào đúng về kỹ thuật Self-Consistency này? (Chọn 2)',
+  options: [
+    'Nếu 5 lần trả lời giống nhau → chắc chắn không hallucination',
+    'Nếu câu trả lời dao động mạnh giữa các lần → dấu hiệu model không chắc chắn / hallucination; cần cải thiện retrieval hoặc prompt',
+    'Self-Consistency chỉ hoạt động với temperature = 0',
+    'Chạy nhiều lần tốn chi phí; production nên chạy 1 lần temperature 0 và dùng citation check thay thế',
+    'Kết quả nhất quán giữa nhiều lần sampling (temperature > 0) là tín hiệu tin cậy mạnh hơn single-shot temperature 0'
+  ],
+  answer: [1, 4],
+  explain: `**Tóm tắt:** Self-Consistency sampling (chạy nhiều lần với temperature > 0) dùng sự nhất quán giữa các lần làm proxy cho độ tin cậy. Dao động mạnh → model không "chắc" → rủi ro hallucination cao. Nhất quán nhiều lần > single-shot temperature 0.
+### Cơ chế
+- Temperature 0: greedy, deterministic (trừ floating-point batch), nhưng có thể "bám" sai vào một token nhầm ngay từ đầu.
+- Temperature 0.7-1.0: khám phá không gian câu trả lời. Nếu mọi đường đi đều dẫn đến cùng kết luận → kết luận đó chắc chắn hơn.
+- Đo lường: exact match, semantic equivalence (BERTScore), hoặc LLM-as-judge so sánh cặp.
+### Ứng dụng production
+1. **Chạy 3-5 lần** cho query quan trọng (yêu cầu chính xác cao).
+2. **Aggregation**: majority vote cho classification; consensus cho Q&A.
+3. **Fallback**: nếu không đạt consensus (ví dụ < 60% đồng ý) → escalate human hoặc trả "không chắc chắn".
+### Chi phí
+3-5× chi phí inference. Chỉ bật cho query high-stakes (tài chính, y tế, pháp lý) hoặc khi eval cho thấy hallucination rate cao.
+> Senior tip: Self-Consistency không thay thế retrieval quality. Nếu retrieval kém, 5 lần sampling đều cùng hallucination (cùng nguồn sai). Luôn ưu tiên sửa retrieval trước.` },
+{
+  id: 'qz-ai-083', topic: 'ai', level: 'senior',
+  q: 'Tool calling: model trả về JSON tool_call nhưng arguments bị thiếu trường bắt buộc hoặc sai kiểu (ví dụ truyền string cho field int). Cách xử lý đúng tại application layer?',
+  options: [
+    'Gửi lại tool_call cho model kèm lỗi validation, yêu cầu sửa (retry loop)',
+    'Bỏ qua tool_call lỗi và tiếp tục sinh câu trả lời',
+    'Tự động điền giá trị mặc định cho trường thiếu và thực thi tool',
+    'Parse arguments thủ công bằng regex để sửa'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Tool call arguments **phải validate schema ngay tại app**. Nếu không hợp lệ, gửi trở lại model một message **tool** có content là lỗi validation (JSON schema error), để model tự sửa và gọi lại. Đây là pattern chuẩn của function calling.
+### Luồng xử lý chuẩn
+1. App nhận {{tool_calls}} từ model.
+2. Với mỗi call: {{JSON.parse(arguments)}} → validate với **JSON Schema** của tool (required fields, type, enum, format).
+3. Nếu valid: thực thi tool, thu kết quả.
+4. Nếu **invalid**: KHÔNG thực thi. Tạo **tool** message:
+~~~json
+{ "role": "tool", "tool_call_id": "call_abc", "content": "ValidationError: field 'quantity' required, type integer" }
+~~~
+5. Gửi lại toàn bộ history (kể cả tool message lỗi) cho model → model sinh {{tool_call}} sửa lỗi.
+5. Lặp lại tối đa N lần (ví dụ 3), sau đó fallback.
+### Vì sao đúng
+- Model "học" từ lỗi validation và tự sửa (few-shot effect trong context).
+- Không thực thi tool với tham số sai → tránh side-effect (gửi email sai, xoá data).
+- JSON Schema validation là nguồn sự thật duy nhất; model không tự validate được.
+### Vì sao các phương án còn lại sai
+- **Bỏ qua**: mất bước reasoning, model không biết tool thất bại.
+- **Điền mặc định**: side-effect nguy hiểm (quantity=1 thay vì 0, user_id=current_user...).
+- **Regex sửa**: không tin cậy, dễ vỡ khi schema đổi.
+> Senior tip: dùng thư viện validation (Zod, JSON Schema validator) thay vì tự viết. Log toàn bộ validation error để phân tích pattern lỗi model (thường lỗi ở field optional/required, enum case-sensitive).` },
+{
+  id: 'qz-ai-084', topic: 'ai', level: 'senior', multi: true,
+  q: 'RAG cho câu hỏi phức tạp ("So sánh chính sách nghỉ phép giữa bộ phận Kỹ thuật và Nhân sự"). Single query embedding thường hụt. Hai kỹ thuật nào cải thiện retrieval cho câu hỏi đa khía cạnh? (Chọn 2)',
+  options: [
+    'Query Rewriting: dùng LLM nhỏ sinh ra 2-3 sub-queries từ câu hỏi gốc, retrieve mỗi sub-query, gộp kết quả (RRF)',
+    'HyDE (Hypothetical Document Embeddings): LLM sinh một đoạn văn bản giả định trả lời câu hỏi, embed đoạn đó để search',
+    'Chỉ tăng top_k từ 5 lên 50',
+    'Chuyển sang chỉ dùng BM25 keyword search',
+    'Fine-tune embedding model trên toàn bộ corpus'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Câu hỏi phức tạp/đa khía cạnh cần **chia nhỏ** thành nhiều truy vấn đơn giản hơn. Query Rewriting và HyDE là hai kỹ thuật query expansion mạnh, không cần fine-tune.
+### Query Rewriting (Multi-Query Retrieval)
+1. LLM (nhỏ, nhanh, temperature 0) nhận câu hỏi gốc.
+2. Sinh 3-5 sub-queries bao quát các khía cạnh: "chính sách nghỉ phép bộ phận Kỹ thuật", "chính sách nghỉ phép bộ phận Nhân sự", "so sánh nghỉ phép Kỹ thuật vs Nhân sự".
+3. Retrieve từng sub-query (song song) → gộp bằng RRF → rerank → top-k.
+4. Lợi ích: từng sub-query embedding tập trung một khía cạnh → recall cao hơn query gốc "pha trộn".
+### HyDE (Hypothetical Document Embeddings)
+1. LLM sinh một **đoạn văn bản giả định** trả lời câu hỏi (không cần đúng sự thật, chỉ cần phong cách/vocabulary giống tài liệu đích).
+2. Embed đoạn giả định → search vector.
+3. Cơ chế: "giả định" và "tài liệu thật" nằm gần nhau trong không gian embedding vì cùng chủ đề, từ vựng.
+4. Hiệu quả đặc biệt với câu hỏi trừu tượng, ít từ khóa trùng khớp.
+### Kết hợp production
+Rewrite → HyDE cho mỗi sub-query → retrieve → RRF → rerank. Chi phí thêm: 1-2 LLM call nhỏ (rewriter/HyDE generator) - chấp nhận được cho quality gain.
+> Senior tip: cache kết quả query rewriting cho câu hỏi lặp lại. Với HyDE, temperature 0.3-0.5 cho generator tạo diversity. Đừng fine-tune embedding trừ khi có dữ liệu labeled lớn và retrieval baseline đã tối ưu.` },
+{
+  id: 'qz-ai-085', topic: 'ai', level: 'lead',
+  q: 'Hệ thống RAG 10k QPS, 80% query là lặp lại (câu hỏi tương tự). Kỹ thuật nào giảm chi phí LLM và độ trễ hiệu quả nhất mà không giảm chất lượng?',
+  options: [
+    'Semantic Caching: embed query, tìm trong cache vector (ANN) query tương tự (cosine > 0.95), trả kết quả cache kèm disclaimer',
+    'Tăng batch size LLM inference',
+    'Chuyển toàn bộ sang model nhỏ hơn',
+    'Tắt RAG, chỉ dùng model base knowledge'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** **Semantic Cache** (còn gọi Query Cache / LLM Cache) dùng vector similarity để phát hiện query tương đương ngữ nghĩa, trả kết quả đã cache thay vì gọi LLM. Với 80% query lặp lại, giảm chi phí và độ trễ gấp 4-5 lần.
+### Cơ chế
+1. Mỗi query người dùng → embed → tìm trong **cache vector DB** (HNSW/IVF) top-1.
+2. Nếu cosine similarity ≥ ngưỡng (thường 0.95-0.98) → **cache hit**: trả câu trả lời đã lưu, kèm metadata (timestamp, disclaimer "đây là câu trả lời cache").
+3. Nếu miss → chạy pipeline RAG đầy đủ → lưu (query_embedding, câu trả lời, context_id) vào cache.
+### Thiết kế quan trọng
+- **Ngưỡng similarity**: quá thấp → trả sai (query khác nhưng vector gần); quá cao → miss rate cao. A/B trên eval set.
+- **TTL & Invalidation**: cache hết hạn sau 1-24h; khi tài liệu nguồn cập nhật → invalidate cache liên quan (dùng document_id tag trong cache entry).
+- **Exact match trước**: hash(query) exact match trước khi semantic search (nhanh, chính xác cho query y hệt).
+- **Disclaimer**: UI hiển thị "Câu trả lời từ cache (cập nhật 2 giờ trước)" để người dùng biết.
+### Số liệu ước lượng
+10k QPS, 80% hit, LLM latency 500ms → cache latency 20ms (vector search) = tiết kiệm 400ms × 8000 QPS = 3.2M ms/s compute. Chi phí LLM giảm ~80%.
+### Rủi ro
+- Stale answer khi dữ liệu đổi nhưng cache chưa invalidate → mitigation: tag cache entry bằng {{doc_ids}} đã dùng, invalidate khi doc đó đổi.
+- Semantic collision: query "hủy đơn hàng" vs "hủy hợp đồng" vector gần nhưng ý khác → mitigation: ngưỡng cao + exact match ưu tiên.
+> Senior tip: GPTCache, LangChain LLM Cache, hoặc tự xây với Redis + pgvector/FAISS. Đo hit rate theo ngày; nếu < 30% thì xem lại ngưỡng hoặc query pattern.` },
+{
+  id: 'qz-ai-086', topic: 'ai', level: 'lead',
+  q: 'HNSW index production cần hỗ trợ insert/delete vector real-time (user upload/xoá tài liệu) mà không rebuild toàn bộ index. Đặc điểm nào của HNSW làm việc này thách thức?',
+  options: [
+    'HNSW không cho insert/delete; buộc rebuild hoàn toàn',
+    'Insert/delete làm graph mất tính "small world" và recall tụt dần; production thường dùng **incremental insert** kèm **periodic rebuild** hoặc **log-structured merge (LSM) index**',
+    'Chỉ delete gây vấn đề; insert thì an toàn',
+    'Dùng IVF thay HNSW là giải quyết xong'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** HNSW **hỗ trợ insert/delete dynamic** nhưng chất lượng graph giảm theo thời gian: insert ngẫu nhiên tạo cạnh không tối ưu; delete tạo "hố" (dangling edges) làm recall tụt. Production dùng hybrid: insert online + rebuild định kỳ / LSM-style.
+### Vấn đề cốt lõi
+- **Insert**: node mới chọn neighbor dựa trên graph hiện tại. Nếu graph đã "già" (nhiều insert/delete), neighbor selection kém → recall giảm.
+- **Delete**: xoá node nhưng các edge từ node khác trỏ tới nó vẫn tồn tại (dangling). Search bị "lạc" vào node đã xoá → wasted compute, recall giảm.
+- **Không có rebalancing tự động** như B-tree.
+### Chiến lược production
+1. **Online insert**: cho phép insert real-time (pgvector, Milvus, Qdrant, Weaviate đều hỗ trợ).
+2. **Soft delete**: đánh dấu {{deleted=true}}, filter lúc search; không xoá vật lý edge.
+3. **Compaction/Rebuild định kỳ**: rebuild index hoàn toàn sau N insert/delete (ví dụ 10% thay đổi hoặc hàng tuần). Zero-downtime: build index mới song song, swap atomic.
+4. **LSM-style (như RocksDB)**: nhiều segment HNSW nhỏ (immutable), merge định kỳ. Search query tất cả segment, merge kết quả. Insert chỉ ghi segment mới. Delete ghi tombstone. Compaction merge segment + apply tombstone.
+### So sánh
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Online insert + periodic rebuild | Đơn giản, hỗ trợ hầu hết vector DB | Recall giảm giữa các lần rebuild |
+| LSM-style segment | Recall ổn định, write throughput cao | Phức tạp, search chậm hơn (multi-segment) |
+### Kiểm soát
+Đo **recall@k trên eval set** sau mỗi rebuild. Nếu recall tụt > 2% so với baseline → rebuild sớm hơn.
+> Senior tip: mọi index HNSW (pgvector, Milvus, Qdrant…) đều suy giảm chất lượng sau nhiều lần insert/delete (cạnh không tối ưu, lỗ hổng graph), nên rebuild định kỳ hoặc dùng LSM-style + compaction tự động; workload write-heavy ưu tiên Milvus/Qdrant.` },
+{
+  id: 'qz-ai-087', topic: 'ai', level: 'senior',
+  q: 'Agent đa bước (multi-step) dùng pattern ReAct (Reasoning + Acting) gặp vòng lặp vô hạn: tool trả lỗi, model reason lại, gọi lại tool y hệt, lặp mãi. Cách ngăn chặn ở application layer?',
+  options: [
+    'Chỉ tăng max_steps lên 100',
+    'Đếm số lần gọi tool thất bại liên tiếp; vượt ngưỡng (ví dụ 3) → ép model trả lời cuối hoặc escalate human, không cho gọi tool nữa',
+    'Bắt model sinh toàn bộ plan trước rồi mới chạy (Plan-and-Execute) thay vì ReAct',
+    'Tắt tool calling, chỉ dùng RAG'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** ReAct agent dễ rơi vào **failure loop** khi tool liên tục lỗi và model không nhận ra. Cần **circuit breaker** ở app: giới hạn retry liên tiếp, bắt model chuyển sang mode trả lời/thông báo lỗi.
+### Cơ chế failure loop
+1. Model gọi tool {{search_db}} với query sai cú pháp.
+2. Tool trả {{ValidationError}}.
+3. Model reason: "thử query khác" → gọi lại {{search_db}} với query khác nhưng vẫn sai pattern.
+4. Lặp vô hạn cho tới max_steps.
+### Giải pháp application-layer (không đổi prompt)
+- **Retry counter per tool call**: {{consecutive_failures[tool_name]++}}. Nếu ≥ 3 → inject system message: "Tool {{search_db}} đã lỗi 3 lần liên tiếp. HÃY DỪNG GỌI TOOL NÀY. Trả lời dựa trên thông tin hiện có hoặc nói 'Tôi không thể truy xuất dữ liệu lúc này'."
+- **Global step budget**: max 10-15 steps tổng; vượt → force final answer.
+- **Tool error classification**: transient (timeout, rate limit) → retry với backoff; permanent (validation, permission) → không retry, báo model ngay.
+- **Observability**: log mọi {{tool_call}} + result + error type; alert khi failure rate > 5%.
+### ReAct vs Plan-and-Execute
+- **ReAct**: interleaved reason/act, linh hoạt nhưng dễ loop. Phù hợp task đơn giản (< 5 bước).
+- **Plan-and-Execute**: Planner sinh toàn bộ plan (danh sách step) trước; Executor chạy tuần tự, không reason giữa chừng. Khó loop hơn, dễ debug, nhưng kém linh hoạt khi gặp unexpected. Phù hợp task phức tạp, cần audit trail.
+### Kết hợp production
+Dùng ReAct cho task đơn giản + circuit breaker. Task phức tạp → Plan-and-Execute + human approval gate ở các step nhạy cảm.
+> Senior tip: circuit breaker per tool call quan trọng hơn global step limit. Một tool bị lỗi validation không nên chặn toàn bộ agent; chỉ chặn tool đó.` },
+{
+  id: 'qz-ai-088', topic: 'ai', level: 'lead',
+  q: 'Team cân nhắc fine-tune LoRA (Low-Rank Adaptation) cho model 7B để thích nghi domain y tế thay vì full fine-tuning. Trade-off chính và khi nào LoRA đủ?',
+  options: [
+    'LoRA train nhanh hơn, ít GPU VRAM hơn (chỉ train adapter ~1-4% params), nhưng capacity giới hạn; đủ cho domain adaptation (vocabulary, style), không đủ cho task mới hoàn toàn (reasoning mới, code generation)',
+    'LoRA chính xác như full fine-tuning nhưng rẻ hơn; luôn chọn LoRA',
+    'LoRA chỉ dùng cho inference, không train được',
+    'Full fine-tuning luôn tốt hơn; LoRA chỉ để demo'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** LoRA đóng băng base model, chỉ train **low-rank adapter matrices** (thường rank r=8-64, rank/α ratio). Giảm params trainable 10-100x → train trên 1-2 GPU consumer, nhanh 5-10x. Trade-off: **capacity giới hạn** bởi rank.
+### Khi nào LoRA đủ (Domain Adaptation)
+- Thích nghi **văn phong, thuật ngữ, format** domain (y tế, pháp lý, tài chính).
+- Base model đã có reasoning core; chỉ cần "dịch" sang domain language.
+- Dữ liệu fine-tune: 1k-10k samples chất lượng cao (instruction tuning).
+- Ví dụ: model 7B base → LoRA rank 16, alpha 32 → hiểu terminologies y tế, viết báo cáo bệnh án đúng format.
+### Khi nào CẦN Full Fine-tuning (hoặc Full Parameter Efficient Fine-Tuning như QLoRA 4-bit + LoRA)
+- Học **khả năng mới** base model không có: lập trình ngôn ngữ mới, reasoning phức tạp mới, modality mới.
+- Dữ liệu fine-tune lớn (>100k), task khác biệt mạnh với pre-training.
+- Cần thay đổi knowledge base cốt lõi (knowledge injection).
+### So sánh thực tế (7B model, A100 40GB)
+| | Full FT | LoRA (r=16) | QLoRA 4-bit + LoRA |
+|---|---|---|---|
+| VRAM | ~80GB (multi-GPU) | ~16GB (1 GPU) | ~8GB (1 GPU) |
+| Thời gian (10k samples) | 4-8h | 30-60min | 45-90min |
+| Quality (domain adaption) | 100% | ~95-98% | ~95-98% |
+| Quality (new capability) | 100% | ~70-80% | ~70-80% |
+### Lưu ý kỹ thuật
+- **Target modules**: thường chỉ {{q_proj, v_proj}} (attention) đủ; thêm {{k_proj, o_proj, gate_proj, up_proj, down_proj}} (MLP) nếu cần capacity hơn.
+- **Merge adapter**: sau train, merge LoRA weights vào base model để inference không overhead.
+- **Multiple LoRA**: serving có thể load nhiều LoRA adapter cho cùng base model (multi-tenant domain).
+> Senior tip: bắt đầu LoRA rank 8-16; nếu eval quality chưa đủ → tăng rank hoặc thêm target modules. Chỉ chuyển full FT khi LoRA rank max (64-128) vẫn chưa đạt.` },
+{
+  id: 'qz-ai-089', topic: 'ai', level: 'senior',
+  q: 'Inference LLM tự động sinh (autoregressive) bị chậm do decode tuần tự token-by-token. Speculative Decoding (giải mã suy đoán) tăng tốc như thế nào?',
+  options: [
+    'Dùng model nhỏ (draft model) sinh nhanh N token dự đoán, model lớn (target) verify song song N token trong 1 forward pass; chấp nhận token đúng, loại token sai → giảm số forward pass của model lớn',
+    'Chạy model lớn trên GPU nhiều hơn',
+    'Giảm vocab size để softmax nhanh hơn',
+    'Tăng batch size để throughput cao hơn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Speculative Decoding dùng **draft model nhỏ** (ví dụ 70M-1B params) sinh **nhiều token dự đoán** (N=4-8) trong 1 forward pass nhanh; **target model lớn** verify **toàn bộ N token cùng lúc** trong 1 forward pass (parallel verification). Token đúng được giữ, token sai dừng và resample. Giảm số forward pass của model lớn ~2-3x.
+### Cơ chế chi tiết
+1. Draft model (nhỏ, nhanh, có thể là distilled từ target) sinh token {{t1, t2, t3, t4}} autoregressive (nhanh vì model nhỏ).
+2. Target model nhận {{[prefix, t1, t2, t3, t4]}} → tính logits cho vị trí {{t1..t4}} **song song** (1 forward pass).
+3. So sánh: target probability của {{t1}} > ngưỡng? Giữ. {{t2}} given {{t1}} đúng? Giữ... Khi gặp token target reject → dừng, resample token đó từ target distribution, tiếp tục.
+4. Acceptance rate thường 70-90% → trung bình accept 3-4 token mỗi vòng → speedup 2-3x.
+### Yêu cầu
+- Draft model phải **đồng phân phối** với target (thường distilled từ target hoặc cùng tokenizer).
+- Verification step: target model forward pass trên sequence dài hơn (prefix + draft tokens) → KV cache lớn hơn, nhưng vẫn nhanh hơn decode tuần tự.
+- Không thay đổi chất lượng output (target model quyết định cuối).
+### Triển khai production
+- vLLM, TGI (Text Generation Inference), TensorRT-LLM hỗ trợ built-in.
+- Draft model: thường dùng **EAGLE** (feature-level draft, không cần token-level draft model riêng) hoặc **Medusa** (multiple decoding heads trên target model).
+- Speedup thực tế: 1.5-2.5x tùy acceptance rate, prompt length, hardware.
+### Trade-off
+- Thêm VRAM cho draft model (hoặc head).
+- Latency p99 có thể tăng nếu acceptance rate thấp (nhiều resample).
+- Không phù hợp cho streaming TTFT-critical (vẫn phải chờ verify).
+> Senior tip: đo acceptance rate trên workload thật; nếu < 50% thì draft model quá kém, cần train lại. Với RAG, acceptance rate thường cao vì context hạn chế output space.` },
+{
+  id: 'qz-ai-090', topic: 'ai', level: 'lead',
+  q: 'RAG production đã ổn định offline eval (recall@5=0.92, faithfulness=0.89). Triển khai online, user feedback cho thấy "trả lời đúng nhưng không giúp được việc". Metric offline nào thiếu và cách đo online?',
+  options: [
+    'Thiếu metric "user satisfaction"; dùng A/B test so với baseline, đo task completion rate, explicit feedback (thumbs up/down), và time-to-resolution',
+    'Thiếu metric latency; thêm p99 latency vào offline eval',
+    'Thiếu metric token count; giới hạn max_tokens',
+    'Offline eval đã đủ; user feedback chủ quan không đáng tin'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Offline eval đo **correctness** (đúng/sai theo ground truth), nhưng **không đo utility** (có giải quyết được vấn đề user không). "Đúng nhưng không giúp" = high correctness, low utility. Cần **online evaluation** (A/B test, user feedback, business metric).
+### Metric offline vs Online
+| | Offline (Golden Set) | Online (Production) |
+|---|---|---|
+| Retrieval | Recall@k, Precision@k, nDCG | Click-through rate trên citation, dwell time |
+| Generation | Faithfulness, Answer Correctness, BLEU | **Task Completion Rate**, **User Satisfaction (CSAT/NPS)**, **Thumbs up/down**, **Regeneration rate** |
+| System | Latency, Cost, Throughput | **Time-to-Resolution**, **Escalation Rate**, **Session Length** |
+### Tại sao "đúng nhưng không giúp"
+- Ground truth offline thường là "đáp án chuẩn" (factoid), nhưng user thực tế hỏi open-ended, cần hướng dẫn quy trình, không chỉ fact.
+- Faithfulness cao ≠ câu trả lời actionable. Ví dụ: user hỏi "làm sao reset mật khẩu?" → trả "theo chính sách, user có thể reset" (faithful) nhưng không cho link/hướng dẫn cụ thể → user vẫn phải hỏi thêm.
+### Cách đo Online (Production)
+1. **A/B Test**: random 50/50 user giữa baseline và new RAG. Đo **task completion** (user đạt mục tiêu: đặt hàng xong, ticket resolved, không tái hỏi trong 24h).
+2. **Explicit Feedback**: thumbs up/down trên mỗi câu trả lời; trọng số cao cho thumbs down + comment.
+3. **Implicit Signal**: regeneration rate (user bấm "thử lại" → thất bại), follow-up question similarity (user hỏi lại tương tự → câu trước chưa giúp), session length.
+4. **Business Metric**: deflection rate (giảm ticket support), conversion rate, average handle time.
+### Continuous Evaluation Loop
+Offline eval (mỗi PR) → Canary deploy (5% traffic) → Online metrics (24-48h) → Full rollout hoặc rollback.
+> Senior tip: xây **golden set có task goal** (không chỉ fact Q&A). Ví dụ: "User muốn biết quy trình xin nghỉ phép" → expected: có link form, deadline, người duyệt. Offline eval check các yếu tố này có trong output. Offline utility metric = proxy cho online task completion.` }
+,
+{
   id: 'qz-devops-134', topic: 'devops', level: 'mid',
   q: 'Dockerfile Spring Boot dùng {{COPY target/*.jar app.jar}} và image nặng. Cách tận dụng layered jar của Spring Boot để cache dependency tốt nhất là gì?',
   options: [
