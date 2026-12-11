@@ -1,6 +1,6 @@
 # T3473 — 4 câu Senior về bảo mật Kubernetes (CKS) vào q-devops.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-devops.js`
 After: T3470
@@ -31,3 +31,5 @@ Mỗi câu theo AGENTS.md mục 6: **Tóm tắt:**, ### cơ chế từng bước
 - Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi các id đã thêm.
 
 ## Notes
+Added devops-271..274 (4 questions: Falco runtime, kubelet hardening, RuntimeClass gVisor/Kata, Pod Security Standards). node --check OK; build-light-index regenerated.
+Reviewed-by: kilo (T3473R)

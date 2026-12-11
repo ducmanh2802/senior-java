@@ -24517,5 +24517,208 @@ Em tách cấu hình thành hai đường độc lập. Phần không nhạy c�
       'Drift detection với External Secrets Operator: phần nào Argo CD phải bỏ qua và phần nào phải báo động?'
     ],
     tags: ['GitOps', 'Configuration', 'Secret management', 'CI/CD', 'Promotion', 'Lead']
-  }
+  },
+{
+  id: 'devops-271',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Falco phát hiện shell mở trong container và đọc /etc/shadow thế nào? Khác gì Audit log của kube-apiserver, và hai nguồn này bổ trợ nhau ra sao khi điều tra sự cố?',
+  a: `**Tóm tắt:** Falco chạy ở tầng node, dùng eBPF/syscall để bắt hành vi runtime trong container (shell spawn, đọc file nhạy cảm, ghi vào /bin); audit log kube-apiserver ghi lại ai gọi API Kubernetes (create pod, exec, delete). Hai nguồn khác lớp và bổ sung nhau: Falco thấy "trong container đã làm gì", audit log thấy "ai đã thay đổi cluster".
+
+### Cơ chế từng bước
+
+Falco là một daemon chạy trên mỗi node (DaemonSet), đọc sự kiện syscall từ kernel qua eBPF (hoặc kernel module), sau đó so khớp với rule YAML. Mỗi rule có condition và output.
+
+~~~yaml
+# /etc/falco/falco_rules.local.yaml
+- rule: Shell spawned in container
+  desc: A shell was spawned in a container
+  condition: >
+    spawned_process and container and
+    proc.name in (bash, sh, zsh) and
+    not proc.pname in (kubelet, containerd)
+  output: >
+    Shell spawned (user=%user.name container=%container.name
+    image=%container.image.repository cmd=%proc.cmdline)
+  priority: WARNING
+
+- rule: Read sensitive file in container
+  desc: Read /etc/shadow inside container
+  condition: >
+    open_read and container and fd.name = /etc/shadow
+  output: "Sensitive file read (file=%fd.name container=%container.name)"
+  priority: CRITICAL
+~~~
+
+1. Falco thu thập syscall (execve, open, write...) theo thời gian thực.
+2. Rule engine đánh giá condition; nếu khớp thì phát sự kiện.
+3. Output gửi tới stdout, file, webhook, hoặc Falco Sidekick (chuyển tới Slack/SIEM).
+
+Audit log kube-apiserver là một file JSON trên control plane, ghi lại mọi request tới API server: ai (user/service account), làm gì (verb), trên resource nào, lúc nào, kết quả. Level cấu hình qua Audit Policy.
+
+### Ví dụ đời thực
+
+Sự cố: attacker lợi dụng lỗ hổng RCE trong app Java để mở shell trong container, rồi đọc /etc/shadow và cài reverse shell. Falco phát hiện ngay lập tức "Shell spawned in container" và "Read sensitive file". Audit log cho biết ai đã tạo Pod đó (service account nào, từ IP nào) và có exec vào Pod trước đó không. Kết hợp: Falco = "điều gì xảy ra trong container", audit = "ai thay đổi cluster và từ đâu".
+
+### Trả lời mẫu khi phỏng vấn
+
+Falco là runtime security ở node level, bắt syscall bất thường trong container; audit log là control-plane log ghi API call. Hai nguồn khác lớp và nên dùng cùng nhau: Falco phát hiện lateral movement trong Pod, audit log truy vết ai provisioning Pod và exec vào nó. Trong điều tra, bắt đầu từ Falco alert để biết hành vi, rồi query audit log theo service account và thời gian để tìm root cause.
+
+> Senior tip: Falco rule phải tinh chỉnh để tránh alert fatigue; bắt đầu với rule pack mặc định của Falco, sau đó disable rule gây noise và thêm exception cho process hợp lệ (ví dụ shell trong init container). Audit log nên bật ở level Metadata cho hầu hết resource, tránh RequestResponse cho Secret để không leak dữ liệu nhạy cảm.`,
+  follow: ['Falco Sidekick chuyển alert tới đâu và cách giảm noise?', 'Audit Policy level None/Metadata/Request/RequestResponse khác nhau thế nào?', 'Runtime security khác gì image scanning ở CI?'],
+  tags: ['Falco', 'Runtime security', 'Audit log', 'eBPF', 'Kubernetes', 'Senior']
+},
+{
+  id: 'devops-272',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Hardening kubelet: tắt anonymous auth và bật Webhook authorization. Vì sao authentication và authorization là hai cấu hình riêng, và cổng 10250 lộ ra ngoài thì nguy cơ gì?',
+  a: `**Tóm tắt:** Kubelet nhận request từ kube-apiserver và từ client trực tiếp. Authentication xác định "ai đang gọi"; authorization quyết định "được làm gì". Hai thứ tách biệt để có thể cắm cơ chế xác thực (cert, token) và phân quyền (Webhook tới API server) độc lập. Nếu cổng 10250 anonymous auth bật và không authorization, attacker có thể exec vào Pod hoặc đọc log/secret qua kubelet.
+
+### Cơ chế từng bước
+
+~~~yaml
+# kubelet config (KubeletConfiguration)
+authentication:
+  anonymous:
+    enabled: false
+  webhook:
+    enabled: true
+    cacheTTL: 2m
+authorization:
+  mode: Webhook
+~~~
+
+Hoặc qua flag: {{code --anonymous-auth=false}} và {{code --authorization-mode=Webhook}}.
+
+1. Request tới kubelet trên cổng 10250 (HTTPS).
+2. Authentication: kiểm tra client cert hoặc bearer token. Nếu anonymous enabled, request không credential vẫn được coi là user {{code system:anonymous}}.
+3. Authorization: nếu mode Webhook, kubelet gửi SubjectAccessReview tới kube-apiserver để hỏi "user này có quyền exec/logs trên Pod này không?".
+4. Chỉ khi cả hai pass thì request được xử lý.
+
+Vì sao tách: authentication có thể dùng cert, OIDC, service account token; authorization có thể là AlwaysAllow (dev), Webhook (prod), hoặc RBAC qua API server. Tách giúp thay thế từng phần mà không ảnh hưởng phần còn lại.
+
+### Ví dụ đời thực
+
+Cluster on-prem để kubelet anonymous auth = true và authorization = AlwaysAllow. Attacker trong cùng mạng gọi {{code https://node:10250/pods}} lấy danh sách Pod, rồi {{code /exec/...}} vào Pod chứa secret, trích xuất credential DB. Sau khi hardening: anonymous false + Webhook, request không credential trả 401; request có credential nhưng không có RBAC trả 403.
+
+### Trả lời mẫu khi phỏng vấn
+
+Kubelet là agent trên node, cổng 10250 là cửa sổ trực tiếp vào Pod. Authentication trả lời "bạn là ai" (cert/token), authorization trả lời "bạn được làm gì" (qua Webhook tới API server). Tắt anonymous auth ngăn request không credential; Webhook authorization đảm bảo chỉ kube-apiserver (hoặc user có RBAC) mới exec/logs. Cổng này nếu lộ ra internet hoặc mạng không tin cậy, attacker có thể takeover Pod.
+
+> Senior tip: Ngoài kubelet config, chặn cổng 10250 ở firewall/security group chỉ cho control plane và node; thu thập log truy cập của kubelet (request trực tiếp tới kubelet không ghi vào audit log của kube-apiserver); dùng kube-bench kiểm tra CIS benchmark tự động.`,
+  follow: ['Kubelet còn cổng 10255 (read-only; mặc định tắt khi kubelet chạy bằng config file với readOnlyPort 0) và 10248 (healthz) cần xử lý thế nào?', 'SubjectAccessReview là gì và cacheTTL ảnh hưởng gì?', 'Cách rotate kubelet client cert?'],
+  tags: ['Kubelet', 'Hardening', 'Authentication', 'Authorization', 'Kubernetes', 'Senior']
+},
+{
+  id: 'devops-273',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Cô lập workload không tin cậy bằng RuntimeClass + gVisor (runsc) hoặc Kata: trade-off hiệu năng/syscall và khi nào đáng dùng?',
+  a: `**Tóm tắt:** RuntimeClass cho phép chọn runtime container khác nhau cho Pod. gVisor (runsc) chặn syscall qua userspace kernel Sentry, tăng cô lập nhưng giảm hiệu năng I/O; Kata chạy mỗi Pod trong VM nhẹ. Dùng khi chạy code người dùng, multi-tenant, hoặc workload không tin cậy; không dùng cho workload hiệu năng cao.
+
+### Cơ chế từng bước
+
+1. Cài runtime trên node (gVisor runsc hoặc Kata).
+2. Đăng ký RuntimeClass trong cluster.
+
+~~~yaml
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: untrusted-job
+spec:
+  runtimeClassName: gvisor
+  containers:
+  - name: worker
+    image: myapp:1.0
+    securityContext:
+      runAsNonRoot: true
+~~~
+
+3. Kubelet chọn container runtime handler tương ứng khi tạo Pod.
+
+gVisor: Sentry chặn và xử lý syscall trong userspace, không cho container gọi trực tiếp kernel host. Hiệu năng: syscall-heavy và I/O (network, file) chậm hơn runc đáng kể; memory footprint lớn hơn.
+
+Kata: mỗi Pod chạy trong VM riêng với kernel riêng, cô lập mạnh hơn (kernel isolation) nhưng khởi động chậm hơn và tốn tài nguyên hơn.
+
+### Ví dụ đời thực
+
+SaaS cho phép khách upload code Java chạy trong sandbox. Dùng runc thông thường: container escape qua kernel vulnerability có thể compromise node. Chuyển sang gVisor: syscall bị chặn, escape khó hơn nhiều. Hiệu năng giảm ~30% throughput nhưng chấp nhận được vì workload ngắn. Với workload database high-throughput, giữ runc + hardened securityContext.
+
+### Trả lời mẫu khi phỏng vấn
+
+RuntimeClass là cơ chế chọn runtime per-Pod. gVisor tăng cô lập bằng userspace kernel Sentry với chi phí syscall/I/O; Kata dùng VM nhẹ. Đáng dùng cho multi-tenant, chạy code người dùng, job không tin cậy. Không dùng cho workload latency-sensitive hoặc I/O-heavy. Quyết định dựa trên threat model và benchmark thực tế.
+
+> Senior tip: gVisor không hỗ trợ mọi syscall; app dùng io_uring hoặc một số syscall có thể fail. Test kỹ workload trước khi rollout; kết hợp với seccomp profile để defense in depth.`,
+  follow: ['gVisor Sentry và Gofer khác nhau thế nào?', 'Kata Containers so với Firecracker microVM?', 'Cách benchmark overhead của gVisor?'],
+  tags: ['RuntimeClass', 'gVisor', 'Kata', 'Container runtime', 'Kubernetes', 'Senior']
+},
+{
+  id: 'devops-274',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Thu hẹp quyền Pod bằng Pod Security Standards và securityContext: privileged/baseline/restricted, và mount /var/run/docker.sock vào Pod nguy hiểm thế nào?',
+  a: `**Tóm tắt:** Pod Security Admission (PSA) thay PodSecurityPolicy từ 1.25, áp dụng qua label namespace (enforce/warn/audit). Ba profile: privileged (không giới hạn), baseline (chặn nguy hiểm cơ bản), restricted (hardened). securityContext cụ thể: runAsNonRoot, readOnlyRootFilesystem (hardening khuyến nghị thêm, không bắt buộc trong restricted), allowPrivilegeEscalation false, drop ALL capabilities, seccomp RuntimeDefault. Mount docker.sock cho Pod quyền điều khiển container runtime của node → takeover node.
+
+### Cơ chế từng bước
+
+Label namespace để bật PSA:
+
+~~~yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-a
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+~~~
+
+Pod hardened:
+
+~~~yaml
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: app
+    image: myapp:1.0
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+~~~
+
+1. PSA controller kiểm tra Pod khi create/update theo profile của namespace.
+2. Nếu vi phạm enforce profile → reject.
+3. warn/audit → cảnh báo hoặc ghi audit mà vẫn cho phép (dùng khi migrate).
+
+Mount {{code /var/run/docker.sock}}: Pod có socket của Docker daemon trên node, có thể chạy {{code docker run --privileged -v /:/host}} để mount filesystem host → đọc/ghi toàn bộ node, escape container. Đây là con đường takeover node phổ biến.
+
+### Ví dụ đời thực
+
+Team mount docker.sock vào Pod CI để build image. Attacker qua lỗ hổng app exec vào Pod, dùng docker.sock tạo container privileged mount host root, đọc /etc/shadow của node và SSH key. Sau migrate: namespace enforce restricted, remove docker.sock, dùng Kaniko/Buildah rootless trong Pod với securityContext hardened.
+
+### Trả lời mẫu khi phỏng vấn
+
+PSA thay PSP từ 1.25, cấu hình qua label namespace với 3 profile. Restricted yêu cầu non-root, no privilege escalation, drop caps, seccomp RuntimeDefault; readOnlyRootFilesystem là hardening bổ sung nên bật thêm chứ không phải yêu cầu của restricted. automountServiceAccountToken false ngăn Pod tự động có token API. Mount docker.sock trao quyền điều khiển runtime của node → container escape và node takeover. Dùng rootless build tool thay thế.
+
+> Senior tip: Khi migrate từ PSP sang PSA, bắt đầu với warn/audit ở restricted để thấy vi phạm mà không chặn, rồi chuyển enforce sau khi fix. Kết hợp với NetworkPolicy và RBAC tối thiểu để defense in depth.`,
+  follow: ['Seccomp RuntimeDefault khác Unconfined như thế nào?', 'AppArmor profile qua securityContext ở K8s 1.30?', 'Cách test Pod Security bằng kubectl dry-run?'],
+  tags: ['Pod Security', 'PSA', 'securityContext', 'Kubernetes', 'Lead']
+}
 );
