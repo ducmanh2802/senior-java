@@ -1,6 +1,6 @@
 # T3485 — Thêm dấu tiếng Việt (lô dia-lesson-04: lesson-jpa-011, lesson-jpa-022, lesson-jpa-031)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-04/`
 
@@ -20,3 +20,4 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm dấu cho 3 file: lesson-jpa-011__body.txt, lesson-jpa-022__body.txt, lesson-jpa-031__body.txt. Tất cả pass `node scripts/readability/check.js`. Lưu ý: lesson-jpa-011 body trong source hiện tại kết thúc ở "timeout." không có phần Senior tip, nên đã xóa phần Senior tip khỏi file sửa để khớp base letters.
