@@ -1,6 +1,6 @@
 # T3481 — 3 bài thuật toán kiểu "SW competency test" (mô phỏng, BFS trạng thái, backtracking) vào algo.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/algo.js`
 
@@ -29,3 +29,12 @@ Thêm **3 bài** `algo-NNN` (nối tiếp id lớn nhất), đủ `starter` + `t
 
 ## Notes
 
+- Đã thêm 3 bài vào `js/data/algo.js` (+499 dòng, thuần thêm, không sửa bài cũ; id nối tiếp sau algo-171):
+  - `algo-172` "Xe AGV chạy theo lệnh trong nhà máy" — medium, pattern Simulation: lưới có S/G/#/../băng chuyền, 6 luật xử lý từng lệnh (hết pin dừng, bị chặn không tốn pin, băng chuyền đẩy đúng 1 ô miễn phí kể cả khi pin vừa về 0, giao hàng dừng ngay), ví dụ chạy tay từng bước, trả `[hang, cot, pinConLai, giaoDuoc]`. 8 test case gồm biên.
+  - `algo-173` "Đường ngắn nhất tới trạm đích có trạm sạc pin" — medium, pattern BFS: trạng thái (hang, cot, pin), trạm sạc P hồi pin đầy, visited theo cả pin; solution giải thích vì sao đánh dấu đã thăm theo ô là sai + gợi ý tự cài queue bằng mảng vòng. 8 test case gồm biên (pin vừa đủ/thiếu 1, sạc không vô hạn).
+  - `algo-174` "Phân công việc cho các máy trong xưởng" — hard, pattern Backtracking: N việc cho M máy với ma trận xung đột, makespan tối thiểu, cắt nhánh bằng cận trên/cận dưới + sắp xếp giảm dần + đối xứng máy trống (cảnh báo không cắt trùng tải khi có xung đột). 8 test case gồm không phân được (-1), 1 máy, 0 việc.
+- Mỗi bài đủ `prompt` (tiếng Việt có dấu, bối cảnh tập đoàn điện tử HQ Hàn Quốc/nhà máy Bắc Ninh hư cấu), `hints`, `solution` (### Ý tưởng + ~~~java + bảng lỗi hay gặp/bẫy + ### Lưu ý khi phỏng vấn + Senior tip), `starter`, `tests` (≥5 case, PASS/FAIL/RESULT), `complexity`, `follow`.
+- Kiểm chứng: `node --check js/data/algo.js` OK; `node scripts/test-algos.js algo-172|173|174` → cả 3 bài 8/8 PASS ("Harness OK").
+- Validate: chạy trực tiếp trong worktree bị chặn bởi `js/data/q-java.js` lỗi cú pháp ở dòng 18022 (bản HEAD vẫn đúng cú pháp — đây là nội dung đang làm dở của agent khác, không thuộc task này; lỗi này cũng kéo theo loạt lỗi "related không tồn tại" do câu hỏi core không nạp được). Đã kiểm chứng thay thế trong thư mục tạm (toàn bộ worktree, riêng q-java.js lấy bản HEAD): `node scripts/build-light-index.js` chạy thành công, `node scripts/validate.js` **không có lỗi nào thuộc algo.js** (lỗi còn lại chỉ ở lessons-jvm.js/q-banking.js của task khác). Cần chạy lại `build-light-index.js` trong worktree thật sau khi q-java.js được sửa xong.
+
+Reviewed-by: verify-only (code/UI task)

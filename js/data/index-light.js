@@ -3507,6 +3507,9 @@ window.DATA_INDEX = {
     {"id":"algo-169","title":"Load Balancer: Round Robin + Least Connections (thread-safe)","difficulty":"medium","pattern":"Load Balancing"},
     {"id":"algo-170","title":"Smooth Weighted Round Robin (thuật toán nginx)","difficulty":"medium","pattern":"Load Balancing"},
     {"id":"algo-171","title":"Consistent Hashing có virtual node","difficulty":"hard","pattern":"Load Balancing"},
+    {"id":"algo-172","title":"Xe AGV chạy theo lệnh trong nhà máy","difficulty":"medium","pattern":"Simulation"},
+    {"id":"algo-173","title":"Đường ngắn nhất tới trạm đích có trạm sạc pin","difficulty":"medium","pattern":"BFS"},
+    {"id":"algo-174","title":"Phân công việc cho các máy trong xưởng","difficulty":"hard","pattern":"Backtracking"},
   ],
   lessons: [
     {"id":"lesson-collections-001","track":"collections","order":1,"title":"HashMap từ bên trong: hash, bucket, resize và hợp đồng equals/hashCode","level":"mid","minutes":25,"ex":2},

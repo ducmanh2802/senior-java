@@ -19484,6 +19484,505 @@ remove node0 -> key h=95 gio gap node1@50 => node1 (chi key cua node0 doi)
 }`,
   complexity: 'getNode O(log(replicas*n)), addNode/removeNode O(replicas log(replicas*n))',
   follow: ['Rendezvous hashing (HRW) so với consistent hash ring khác nhau ra sao?', 'Nếu muốn key của một máy chết được nhân bản sang nhiều máy (replication) thì làm thế nào?', 'Làm sao xử lý máy mới vào không "hút" quá nhiều key của máy đang tải cao?']
+},
+{
+  id: 'algo-172',
+  title: 'Xe AGV chạy theo lệnh trong nhà máy',
+  difficulty: 'medium',
+  pattern: 'Simulation',
+  tags: ['simulation', 'grid', 'agv'],
+  prompt: `Một tập đoàn điện tử có trụ sở chính ở Hàn Quốc, nhà máy ở Bắc Ninh. Trong nhà máy có **xe AGV** (Automated Guided Vehicle — xe tự hành chở hàng trong kho, chạy theo lệnh có sẵn chứ không cần người lái). Xe chạy trên **lưới** (grid) gồm các ô vuông. Viết hàm {{simulate}} mô phỏng toàn bộ chuỗi lệnh và trả về trạng thái cuối của xe. Đề kiểu này dài vì có nhiều luật nhỏ — sai một luật là toàn bộ kết quả sai, nên hãy đọc từng luật và đánh số trong đầu.
+
+### Các ký hiệu trên lưới
+- {{S}}: ô xuất phát (mỗi lưới đúng một ô {{S}}).
+- {{G}}: trạm đích (mỗi lưới tối đa một ô {{G}}).
+- {{#}}: vật cản (kệ hàng) — xe không vào được.
+- {{.}}: sàn trống, đi bình thường.
+- {{>}}, {{<}}, {{^}}, {{v}}: **băng chuyền** (conveyor belt — băng tải tự chạy trong nhà máy, giống băng tải hành lý ở sân bay). Mũi tên chỉ chiều băng chuyền sẽ đẩy xe.
+
+Hàng trên cùng là hàng 0, cột trái nhất là cột 0. Lệnh là chuỗi ký tự: {{U}} (lên, hàng giảm 1), {{D}} (xuống, hàng tăng 1), {{L}} (sang trái, cột giảm 1), {{R}} (sang phải, cột tăng 1).
+
+### Luật mô phỏng — thứ tự xử lý từng lệnh
+Mỗi lệnh xử lý đúng theo thứ tự 6 luật sau:
+1. Nếu pin đã bằng 0 thì **dừng hẳn mô phỏng**, bỏ qua mọi lệnh còn lại.
+2. Tính ô đích của bước đi. Nếu đích nằm **ngoài lưới** hoặc là vật cản {{#}}: xe đứng yên, **không tốn pin**, chuyển sang lệnh tiếp theo.
+3. Bước đi thành công: xe sang ô đích, pin giảm 1.
+4. Nếu ô xe vừa đứng là băng chuyền: băng chuyền **đẩy xe thêm đúng một ô** theo chiều mũi tên. Cú đẩy này **không tốn pin** và xảy ra **ngay cả khi pin vừa về 0 ở bước 3**. Chỉ đẩy **một lần duy nhất mỗi lệnh**: ô xe bị đẩy tới có là băng chuyền cũng không đẩy tiếp (tránh lặp vô hạn trên băng chuyền vòng tròn). Nếu ô bị đẩy tới nằm ngoài lưới hoặc là vật cản thì xe đứng lại ở ô băng chuyền.
+5. Sau bước đi và cú đẩy, nếu xe đang ở ô {{G}}: giao hàng thành công, **dừng mô phỏng ngay**, không xử lý các lệnh còn lại.
+6. Lệnh không thuộc tập {{U D L R}}: bỏ qua, không tốn pin.
+
+Trả về mảng {{[hang, cot, pinConLai, giaoDuoc]}}: vị trí cuối của xe theo (hàng, cột), pin còn lại, và {{giaoDuoc}} bằng 1 nếu xe đã giao hàng theo luật 5, ngược lại bằng 0.
+
+### Ví dụ chạy tay từng bước
+~~~text
+Lưới 3 hàng x 4 cột, pin ban đầu = 6, lệnh = "DDRRR":
+S . . .
+. # # .
+. . > G
+
+- D: (0,0) -> (1,0) là sàn trống, pin 6 -> 5
+- D: (1,0) -> (2,0) là sàn trống, pin 5 -> 4
+- R: (2,0) -> (2,1) là sàn trống, pin 4 -> 3
+- R: (2,1) -> (2,2) là băng chuyền '>', pin 3 -> 2,
+  băng chuyền đẩy sang phải tới (2,3) = G -> giao hàng, dừng.
+Kết quả: [2, 3, 2, 1]   (lệnh R cuối cùng bị bỏ qua)
+~~~
+
+Một tình huống bị chặn: từ ô (0,0) của lưới trên, lệnh {{R}} đi tới (0,1) bình thường; nhưng ở hàng 1, từ (1,0) lệnh {{R}} đụng vật cản ở (1,1) nên xe đứng yên và pin không bị trừ.
+
+### Ràng buộc
+- Lưới hình chữ nhật, tối đa 50 hàng và 50 cột.
+- Chuỗi lệnh tối đa 5000 ký tự; pin ban đầu từ 0 đến 10000.
+- Chữ ký hàm: {{public int[] simulate(char[][] grid, String commands, int battery)}}.`,
+  hints: [
+    'Viết bảng checklist 6 luật rồi dịch từng luật thành một khối xử lý trong vòng lặp lệnh; lỗi ở đề mô phỏng thường do quên một luật nhỏ chứ không do thuật toán.',
+    'Trạng thái của xe chỉ gồm bốn thứ: hàng, cột, pin còn lại và cờ đã giao chưa. Mọi lệnh chỉ đọc và ghi đúng các biến này.',
+    'Bước bị chặn (ngoài lưới hoặc vật cản) phải dừng xử lý lệnh đó ngay trước khi trừ pin; trừ pin trước khi kiểm tra vật cản là lỗi kinh điển.',
+    'Băng chuyền chỉ đẩy một lần rồi thôi; đừng viết vòng lặp đẩy liên tiếp, vì băng chuyền xếp thành vòng tròn sẽ đẩy qua đẩy lại không bao giờ dừng.'
+  ],
+  solution: `### Ý tưởng
+**Mô phỏng** (simulation) nghĩa là không có mẹo thuật toán nào cả: ta thay máy tính đóng vai xe AGV, làm lại từng lệnh đúng luật đề bài cho. Điểm khó của bài kiểu SW competency test không nằm ở thuật toán mà nằm ở **đọc hiểu và cài đặt không sót luật**. Cách làm chuẩn:
+
+1. Đọc đề một lượt, gạch chân từng luật nhỏ và đánh số (pin về 0 thì dừng, bị chặn không tốn pin, băng chuyền đẩy khi nào, giao hàng dừng ngay khi nào...).
+2. Xác định **trạng thái** (state — toàn bộ thông tin quyết định tương lai của hệ thống): ở đây là {{(hang, cot, pin)}} cộng cờ đã giao hàng.
+3. Với mỗi lệnh, thực hiện đúng thứ tự: kiểm tra pin → tính ô đích → ô đích hợp lệ mới trừ pin và di chuyển → xử lý băng chuyền → kiểm tra trạm đích.
+
+**Vì sao thứ tự trong một lệnh quan trọng đến vậy?** Vì các luật tương tác với nhau. Ví dụ: nếu kiểm tra giao hàng **trước** khi băng chuyền đẩy, ta sẽ bỏ sót trường hợp xe bước lên băng chuyền rồi được đẩy thẳng lên trạm đích. Nếu trừ pin **trước** khi kiểm tra vật cản, xe đụng tường vẫn bị trừ pin oan. Nếu vòng lặp băng chuyền không giới hạn một lần đẩy, hai ô băng chuyền quay mặt vào nhau sẽ đẩy xe qua lại vô hạn.
+
+Chạy tay ví dụ trong đề (lưới 3x4, lệnh {{DDRRR}}, pin 6) để thấy thứ tự đó: ba lệnh {{D}}, {{D}}, {{R}} đầu tốn 3 pin đi tới (2,1); lệnh {{R}} thứ tư tốn pin đi lên băng chuyền ở (2,2), rồi băng chuyền đẩy thêm một ô **miễn phí** lên trạm đích {{G}} ở (2,3) nên pin dừng ở 2 và trạng thái giao hàng = 1.
+
+~~~java
+class Solution {
+    public int[] simulate(char[][] grid, String commands, int battery) {
+        int r = -1, c = -1, gr = -1, gc = -1;
+        for (int i = 0; i < grid.length; i++) {
+            for (int j = 0; j < grid[i].length; j++) {
+                if (grid[i][j] == 'S') { r = i; c = j; }
+                else if (grid[i][j] == 'G') { gr = i; gc = j; }
+            }
+        }
+        int bat = battery;
+        int delivered = 0;
+        if (commands == null) commands = "";
+        for (int k = 0; k < commands.length(); k++) {
+            if (bat <= 0) break;                 // luat 1: het pin thi dung han
+            char cmd = commands.charAt(k);
+            int nr = r, nc = c;
+            if (cmd == 'U') nr--;
+            else if (cmd == 'D') nr++;
+            else if (cmd == 'L') nc--;
+            else if (cmd == 'R') nc++;
+            else continue;                        // luat 6: lenh la, bo qua
+            if (nr < 0 || nr >= grid.length || nc < 0 || nc >= grid[nr].length) continue; // ngoai luoi: bi chan
+            if (grid[nr][nc] == '#') continue;    // vat can: bi chan, khong ton pin
+            r = nr; c = nc; bat--;                // luat 3: buoc thanh cong, ton 1 pin
+            char cell = grid[r][c];
+            int pr = r, pc = c;
+            boolean conveyor = true;
+            if (cell == '>') pc++;
+            else if (cell == '<') pc--;
+            else if (cell == '^') pr--;
+            else if (cell == 'v') pr++;
+            else conveyor = false;
+            // luat 4: bang chuyen day dung 1 o, mien phi, khong noi tiep chuoi
+            if (conveyor && pr >= 0 && pr < grid.length && pc >= 0 && pc < grid[pr].length
+                    && grid[pr][pc] != '#') {
+                r = pr; c = pc;
+            }
+            if (r == gr && c == gc) { delivered = 1; break; }  // luat 5: giao hang, dung ngay
+        }
+        return new int[]{r, c, bat, delivered};
+    }
+}
+~~~
+
+### Lỗi hay gặp và cách tránh
+| Lỗi | Hậu quả | Cách tránh |
+|---|---|---|
+| Trừ pin trước khi kiểm tra vật cản | Đụng tường vẫn mất pin | Chỉ trừ pin sau khi chắc chắn bước đi hợp lệ |
+| Kiểm tra giao hàng trước cú đẩy băng chuyền | Bỏ sót trường hợp băng chuyền đẩy lên đích | Kiểm tra đích sau cả bước đi lẫn cú đẩy |
+| Đẩy băng chuyền bằng vòng lặp vô hạn | Treo máy trên băng chuyền vòng tròn | Đẩy đúng một lần bằng một khối if |
+| Quên luật dừng khi pin về 0 | Pin âm, xe đi tiếp vô lý | Kiểm tra pin ngay đầu mỗi lệnh |
+
+### Lưu ý khi phỏng vấn
+- Đề dài 1-2 trang là đặc trưng của vòng thi kiểu Hàn Quốc: hãy chủ động nói "em liệt kê các luật thành checklist rồi cài từng luật" — interviewer chấm kỷ luật đọc đề, không phải tốc độ gõ code.
+- Tự test tay ba trường hợp biên trước khi nộp: pin về 0 đúng lúc xe đứng trên băng chuyền, băng chuyền đẩy xe vào tường, và bước đi bị chặn không tốn pin.
+- Bài này không cần cấu trúc dữ liệu nào ngoài mảng; nếu tự tin, có thể nói thêm cách tách hàm xử lý một lệnh để dễ unit test.
+- Khi đề không nói rõ một trường hợp (ví dụ xe đứng trên băng chuyền mấy lệnh không nhúc nhích có bị đẩy không), hãy hỏi lại interviewer thay vì tự đoán.
+
+> Senior tip: Phần lớn bài rớt ở vòng SW không nằm ở thuật toán mà ở việc quên một "luật nhỏ" như bước bị chặn có tốn pin hay không. Sau khi code xong, dành 2 phút rà lại checklist luật từng dòng và test tay đúng các trường hợp biên đó.`,
+  starter: 'class Solution {\n    public int[] simulate(char[][] grid, String commands, int battery) {\n        // TODO: tra ve [hang, cot, pinConLai, giaoDuoc]\n        return new int[0];\n    }\n}',
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static char[][] grid(String... rows) {
+        char[][] g = new char[rows.length][];
+        for (int i = 0; i < rows.length; i++) g[i] = rows[i].toCharArray();
+        return g;
+    }
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + Arrays.deepToString(new Object[]{expected}) + " got " + Arrays.deepToString(new Object[]{actual}));
+    }
+    public static void main(String[] args) {
+        runSteps("den-dich", () -> eq("pos", new int[]{2,2,1,1}, new Solution().simulate(grid("S..","...","..G"), "DDRR", 5)));
+        runSteps("chan-vat-can-va-tuong", () -> eq("pos", new int[]{1,1,3,0}, new Solution().simulate(grid("S#.","...","..G"), "RUDR", 5)));
+        runSteps("bang-chuyen-khong-noi-chuoi", () -> eq("pos", new int[]{0,3,3,0}, new Solution().simulate(grid("S>>.G"), "RR", 5)));
+        runSteps("bang-chuyen-len-dich", () -> eq("pos", new int[]{0,2,2,1}, new Solution().simulate(grid("S>G"), "R", 3)));
+        runSteps("bang-chuyen-bi-chan", () -> eq("pos", new int[]{1,1,3,0}, new Solution().simulate(grid("S>#","..G"), "RD", 5)));
+        runSteps("het-pin-dung-lai", () -> eq("pos", new int[]{0,2,0,0}, new Solution().simulate(grid("S..G"), "RRR", 2)));
+        runSteps("bang-chuyen-day-khi-pin-ve-0", () -> eq("pos", new int[]{0,2,0,1}, new Solution().simulate(grid("S>G"), "R", 1)));
+        runSteps("bang-chuyen-doc", () -> eq("pos", new int[]{3,0,3,1}, new Solution().simulate(grid("S","v",".","G"), "DD", 5)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'O(rows*cols + commands) thoi gian, O(1) bo nho phu ngoai luoi dau vao',
+  follow: ['Nếu băng chuyền được đẩy liên tiếp nhiều ô (nối chuỗi) thì phải chống lặp vô hạn thế nào?', 'Nếu xe có thể quay đầu (lệnh quay lui về ô vừa từ) thì luật tốn pin thay đổi ra sao?', 'Làm sao cấu trúc code để thêm một loại ô mới (ví dụ ô sạc pin) mà không sửa vòng lặp chính?']
+},
+{
+  id: 'algo-173',
+  title: 'Đường ngắn nhất tới trạm đích có trạm sạc pin',
+  difficulty: 'medium',
+  pattern: 'BFS',
+  tags: ['bfs', 'grid', 'state-space', 'battery'],
+  prompt: `Một tập đoàn điện tử có trụ sở chính ở Hàn Quốc, nhà máy ở Bắc Ninh. **Xe AGV** (xe tự hành chở hàng trong kho, chạy trên lưới các ô vuông, không cần người lái) xuất phát ở ô {{S}} với **pin đầy**. Mỗi bước sang một ô kề (4 hướng lên/xuống/trái/phải) tốn **1 bước đi** và **1 đơn vị pin**. Trên sàn nhà máy có các **trạm sạc pin** (ô {{P}}): xe vừa bước vào ô {{P}} là pin hồi về đầy. Viết hàm tính **số bước ít nhất** để xe tới được trạm đích {{G}}, hoặc {{-1}} nếu không tới được.
+
+### Các ký hiệu trên lưới
+- {{S}}: ô xuất phát (đúng một ô).
+- {{G}}: trạm đích (tối đa một ô).
+- {{P}}: trạm sạc pin.
+- {{#}}: vật cản (kệ hàng), không vào được.
+- {{.}}: sàn trống.
+
+### Luật đi lại (đọc kỹ, nhiều luật nhỏ)
+1. Xe chỉ đi sang 4 ô kề, **không đi chéo**. Hàng trên cùng là hàng 0, cột trái nhất là cột 0.
+2. Sang một ô kề tốn 1 pin. Pin bằng 0 thì xe không đi tiếp được nữa (nhánh đường đi đó thất bại).
+3. Vào ô {{P}}: trừ 1 pin cho bước đi trước, sau đó pin hồi về **đầy bằng sức chứa bình pin**. Đứng yên trên ô {{P}} không tốn thêm pin.
+4. Không vào được ô {{#}} và không ra ngoài lưới.
+5. Tới ô {{G}} thành công kể cả khi pin vừa về 0 **đúng lúc** chạm {{G}}.
+6. Tham số {{battery}} vừa là **sức chứa tối đa của bình pin**, vừa là pin lúc xuất phát (xe luôn xuất phát với pin đầy).
+7. Nếu lưới không có {{S}} hoặc không có {{G}}: trả về {{-1}}.
+
+Trả về số bước ít nhất từ {{S}} tới {{G}}, hoặc {{-1}} nếu không tới được.
+
+### Ví dụ
+~~~text
+Ví dụ 1: lưới "S.P.G" (một hàng), battery = 2.
+(0,0) pin 2 -> (0,1) pin 1 -> (0,2) là trạm sạc, pin hồi về 2
+-> (0,3) pin 1 -> (0,4) là đích G, pin 0. Tổng 4 bước.
+Đáp án: 4. (Không qua trạm sạc thì pin 2 chỉ đi được tới cột 2.)
+
+Ví dụ 2: lưới "S..G" (một hàng).
+battery = 3 -> đi thẳng 3 bước, tới đích với pin 0. Đáp án: 3.
+battery = 2 -> đi tới (0,2) pin về 0, không bước tiếp được. Đáp án: -1.
+~~~
+
+### Ràng buộc
+- Lưới tối đa 30 hàng, 30 cột.
+- {{battery}} từ 0 đến 100.
+- Chữ ký hàm: {{public int minSteps(char[][] grid, int battery)}}.`,
+  hints: [
+    'Mỗi bước đi tốn đúng 1 nên đường ngắn nhất là bài toán BFS — nhưng trạng thái không chỉ là ô xe đang đứng: cùng một ô với pin khác nhau là hai trạng thái khác nhau.',
+    'Trạng thái đầy đủ gồm (hang, cot, pinHienTai). Pin chỉ nằm trong khoảng 0..battery nên tổng số trạng thái vẫn hữu hạn.',
+    'Khi bước vào ô trạm sạc, pin của trạng thái mới bằng sức chứa tối đa, không phải pin cũ trừ 1.',
+    'Đánh dấu đã thăm phải theo cả ba thành phần (hang, cot, pin); nếu chỉ đánh dấu theo ô, đường đi tới ô đó với pin cao hơn sẽ bị loại oan.'
+  ],
+  solution: `### Ý tưởng
+**BFS** (Breadth-First Search — duyệt theo từng lớp) mở rộng các đỉnh theo thứ tự khoảng cách tăng dần: xử lý tất cả ô cách điểm xuất phát 1 bước, rồi 2 bước, rồi 3 bước... Vì mọi bước đi đều tốn đúng 1, **lần đầu tiên chạm tới đích là đường ngắn nhất**. Đây là lựa chọn tự nhiên cho mọi bài "ít bước nhất trên lưới, mỗi bước chi phí bằng nhau".
+
+Điểm khó của bài này không phải BFS mà là **trạng thái** (state — toàn bộ thông tin cần để quyết định các bước tiếp theo). Trạng thái ở đây không chỉ là ô xe đứng, mà là bộ ba {{(hang, cot, pin)}}. Vì sao thiếu pin là sai? Hãy xét lưới một hàng {{S.P.G}} với bình pin 2: xe tới ô (0,1) bằng đường ngắn nhất (1 bước) với pin còn 1, và cũng có thể tới lại chính ô (0,1) sau khi quay lui từ trạm sạc với pin đầy 2. Hai lần tới cùng một ô nhưng khả năng đi tiếp hoàn toàn khác nhau: lần đầu chỉ đi tiếp được 1 ô, lần hai đi được 2 ô. Nếu đánh dấu "đã thăm ô (0,1)" ngay lần đầu, lần hai bị loại và bài toán trả lời sai. Ngược lại, nếu hai lần tới cùng một ô **cùng trạng thái pin** thì lần tới sau chắc chắn không tốt hơn (đi nhiều bước hơn mà pin như cũ), nên cắt bỏ được an toàn.
+
+**Không gian trạng thái** (state space — tập mọi trạng thái có thể) có tối đa {{hang * cot * (battery + 1)}}: lưới 30x30 với pin tối đa 100 là 90.900 trạng thái, mỗi trạng thái thử 4 hướng — chạy thoải mái. BFS trên không gian này:
+
+1. Hàng đợi (queue) chứa các trạng thái chưa khám phá, xếp theo số bước tăng dần.
+2. Lấy trạng thái đầu hàng đợi: nếu là ô đích {{G}} thì trả số bước (đảm bảo nhỏ nhất vì BFS). Nếu pin bằng 0 thì không sinh thêm trạng thái con.
+3. Với mỗi hướng trong 4 hướng: ô kề hợp lệ (không phải tường, trong lưới) sinh trạng thái mới. Pin mới = pin cũ trừ 1; **nếu ô kề là trạm sạc {{P}} thì pin mới = sức chứa tối đa**.
+4. Trạng thái nào đã thăm (đã ghi khoảng cách) thì bỏ qua; chưa thăm thì ghi khoảng cách và đưa vào cuối hàng đợi.
+
+Chạy tay ví dụ {{S.P.G}} pin 2: trạng thái khởi đầu là (0,0,pin=2) khoảng cách 0; lần lượt sinh (0,1,pin=1) khoảng cách 1; (0,2) là trạm sạc nên sinh (0,2,pin=2) khoảng cách 2 — lưu ý pin 2 chứ không phải 0; rồi (0,3,pin=1) khoảng cách 3; cuối cùng (0,4) là {{G}} ở khoảng cách 4, trả về 4.
+
+~~~java
+class Solution {
+    public int minSteps(char[][] grid, int battery) {
+        int R = grid.length, C = grid[0].length;
+        int sr = -1, sc = -1;
+        for (int i = 0; i < R; i++)
+            for (int j = 0; j < C; j++)
+                if (grid[i][j] == 'S') { sr = i; sc = j; }
+        if (sr < 0) return -1;
+        int B = battery;
+        // dist[r][c][pin]: so buoc it nhat de dat trang thai nay, -1 = chua tham
+        int[][][] dist = new int[R][C][B + 1];
+        for (int i = 0; i < R; i++)
+            for (int j = 0; j < C; j++)
+                Arrays.fill(dist[i][j], -1);
+        ArrayDeque<int[]> q = new ArrayDeque<>();
+        dist[sr][sc][B] = 0;                 // xuat phat voi pin day
+        q.add(new int[]{sr, sc, B});
+        int[] dr = {-1, 1, 0, 0};
+        int[] dc = {0, 0, -1, 1};
+        while (!q.isEmpty()) {
+            int[] cur = q.poll();
+            int r = cur[0], c = cur[1], pin = cur[2];
+            int d = dist[r][c][pin];
+            if (grid[r][c] == 'G') return d;  // BFS: lan dau cham dich la ngan nhat
+            if (pin == 0) continue;            // het pin: khong di tiep duoc
+            for (int k = 0; k < 4; k++) {
+                int nr = r + dr[k], nc = c + dc[k];
+                if (nr < 0 || nr >= R || nc < 0 || nc >= C) continue;
+                if (grid[nr][nc] == '#') continue;
+                int npin = pin - 1;
+                if (grid[nr][nc] == 'P') npin = B;   // tram sac: pin hoi ve day
+                if (dist[nr][nc][npin] >= 0) continue;
+                dist[nr][nc][npin] = d + 1;
+                q.add(new int[]{nr, nc, npin});
+            }
+        }
+        return -1;
+    }
+}
+~~~
+
+### Lưu ý khi phỏng vấn
+- Chốt ý nghĩa tham số pin với interviewer trước khi code: ở đây {{battery}} vừa là sức chứa vừa là pin khởi đầu. Nếu đề cho pin khởi đầu khác sức chứa thì cần thêm một tham số và trạng thái khởi đầu dùng pin khởi đầu.
+- Một số kỳ thi level cao hạn chế dùng thư viện sẵn: hãy luyện tự cài queue bằng **mảng vòng** (ring buffer — mảng dùng vòng tròn, đầu ghi đè cuối) thay cho {{ArrayDeque}}. Logic BFS không đổi, chỉ thay cấu trúc hàng đợi.
+- Lỗi hay gặp: cộng dồn pin ở trạm sạc thay vì hồi về đầy, hoặc sạc **trước** khi trừ pin cho bước đi (thứ tự này chỉ khác nhau khi bình pin = 1... thực ra sạc xảy ra sau bước đi nên pin mới luôn là đầy; đừng sạc rồi mới trừ).
+- Kiểm tra biên: pin = 0 → không đi được bước nào, trả {{-1}}; không có {{S}} hoặc {{G}} → {{-1}}; đích kề trạm sạc nhưng pin 1 vẫn không đủ nếu đích ở xa hơn 1 ô sau trạm sạc (sạc không phải vô hạn).
+
+> Senior tip: Câu hỏi đào sâu kinh điển cho bài này là "vì sao không đánh dấu đã thăm theo ô như BFS lưới thông thường?" — vì cùng một ô với pin khác nhau quyết định tương lai khác nhau. Trả lời gọn kèm ví dụ {{S.P.G}} là ăn điểm; nếu được, nói thêm rằng nếu muốn tối ưu hơn nữa, một trạng thái (ô, pin thấp) bị trạng thái khác (cùng ô, pin cao hơn, số bước ít hơn hoặc bằng) chi phối hoàn toàn và có thể cắt bỏ, nhưng BFS theo bộ ba trạng thái đã đủ nhanh cho ràng buộc 30x30.`,
+  starter: 'class Solution {\n    public int minSteps(char[][] grid, int battery) {\n        // TODO\n        return -1;\n    }\n}',
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static char[][] grid(String... rows) {
+        char[][] g = new char[rows.length][];
+        for (int i = 0; i < rows.length; i++) g[i] = rows[i].toCharArray();
+        return g;
+    }
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        runSteps("duong-thang", () -> eq("steps", 4, new Solution().minSteps(grid("S..","...","..G"), 10)));
+        runSteps("tuong-chan-het", () -> eq("steps", -1, new Solution().minSteps(grid("S#G"), 10)));
+        runSteps("phai-sac-mot-hang", () -> eq("steps", 4, new Solution().minSteps(grid("S.P.G"), 2)));
+        runSteps("duong-vong-qua-tram-sac", () -> eq("steps", 6, new Solution().minSteps(grid("S..#G","..P..","....."), 3)));
+        runSteps("pin-vua-du", () -> eq("steps", 3, new Solution().minSteps(grid("S..G"), 3)));
+        runSteps("pin-thieu-mot", () -> eq("steps", -1, new Solution().minSteps(grid("S..G"), 2)));
+        runSteps("sac-khong-vo-han-pin1", () -> eq("steps", -1, new Solution().minSteps(grid("SP.G"), 1)));
+        runSteps("sac-day-pin2", () -> eq("steps", 3, new Solution().minSteps(grid("SP.G"), 2)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'O(rows*cols*(battery+1)) trang thai, moi trang thai thu 4 huong',
+  follow: ['Vì sao đánh dấu đã thăm theo riêng ô (r, c) là sai? Cho ví dụ cụ thể.', 'Nếu mỗi ô có chi phí pin khác nhau (leo dốc tốn 2 pin) thì BFS có còn đúng không, dùng thuật toán gì?', 'Nếu pin không hồi về đầy mà hồi thêm đúng 2 đơn vị mỗi lần vào trạm sạc thì trạng thái thay đổi thế nào?']
+},
+{
+  id: 'algo-174',
+  title: 'Phân công việc cho các máy trong xưởng',
+  difficulty: 'hard',
+  pattern: 'Backtracking',
+  tags: ['backtracking', 'pruning', 'branch-and-bound', 'scheduling'],
+  prompt: `Một xưởng lắp ráp (thuộc tập đoàn điện tử có trụ sở ở Hàn Quốc, nhà máy ở Bắc Ninh) có {{N}} công việc cần làm và {{M}} máy giống hệt nhau (máy nào cũng làm được mọi việc với cùng tốc độ). Mỗi việc {{i}} mất {{times[i]}} phút. Một số cặp việc **xung đột** với nhau — ví dụ hai việc cùng cần một thiết bị đo duy nhất nên không thể xếp cùng một máy. Hãy phân mỗi việc cho đúng một máy sao cho **thời gian hoàn thành toàn bộ xưởng nhỏ nhất có thể**.
+
+**Makespan** (thời gian hoàn thành toàn bộ — làm mốc phải định nghĩa rõ) là tổng thời gian trên máy bận nhất: nếu máy A nhận việc tốn 8 + 7 phút, máy B nhận 6 + 5 + 4 phút, thì makespan = max(15, 15) = 15 (xưởng xong khi máy chậm nhất xong). Mục tiêu là makespan nhỏ nhất.
+
+### Luật phân công
+1. Mỗi việc gán cho **đúng một** máy. Máy không giới hạn tổng thời gian, không giới hạn số việc.
+2. {{conflict[i][j]}} bằng true nghĩa là việc {{i}} và việc {{j}} **không được cùng một máy**. Ma trận {{conflict}} có thể là {{null}} (không có xung đột nào); nếu có, đề đảm bảo ma trận đối xứng.
+3. Trả về makespan nhỏ nhất. Nếu không phân được (ví dụ 3 việc đôi một xung đột mà chỉ có 2 máy) thì trả về {{-1}}.
+4. Trường hợp biên: {{times}} rỗng hoặc null → trả về 0. {{machines}} nhỏ hơn hoặc bằng 0 trong khi có việc → trả về {{-1}}.
+
+### Ví dụ
+~~~text
+Ví dụ 1: times = [8, 7, 6, 5, 4], machines = 2, conflict = null.
+Tổng = 30. Chia {8,7} | {6,5,4} đều bằng 15. Đáp án: 15.
+
+Ví dụ 2: times = [9, 8, 7, 6], machines = 2,
+conflict[0][3] = conflict[1][2] = true (9 xung đột với 6; 8 xung đột với 7).
+Không xung đột thì chia 15 được bằng {9,6}|{8,7} — nhưng cả hai cặp đều bị cấm.
+Cách hợp lệ tốt nhất: {9,7} | {8,6} = max(16, 14) = 16. Đáp án: 16.
+~~~
+
+### Ràng buộc
+- {{times.length}} từ 0 đến 15, mỗi {{times[i]}} từ 1 đến 100.
+- {{machines}} từ 0 đến 4.
+- Chữ ký hàm: {{public int minMakespan(int[] times, int machines, boolean[][] conflict)}}.`,
+  hints: [
+    'Thử mọi cách gán là machines^N (4^15 là hơn một tỉ) nên phải tìm kiếm có cắt nhánh (pruning). Trước hết chạy một phương án tham lam để có cận trên ban đầu: việc lớn lần lượt vào máy nhẹ nhất còn nhận được.',
+    'Sắp xếp việc giảm dần theo thời lượng trước khi tìm kiếm; việc lớn vào trước giúp phát hiện sớm các nhánh không thể thắng.',
+    'Cận dưới của đáp án là max của (tổng thời gian chia đều cho số máy, việc dài nhất). Tìm được đáp án bằng cận dưới thì dừng hẳn.',
+    'Các máy trống là giống hệt nhau nên chỉ thử gán vào máy trống đầu tiên; còn khi hai máy đã có việc mà tổng tải bằng nhau thì chưa chắc đã giống nhau nếu có xung đột.',
+    'Nếu gán việc hiện tại vào một máy làm tổng máy đó lớn hơn hoặc bằng makespan tốt nhất đã biết thì cắt nhánh đó ngay.'
+  ],
+  solution: `### Ý tưởng
+Bài toán chia việc cho máy tối thiểu hoá makespan thuộc nhóm khó theo nghĩa thực hành: tổng số cách gán là {{machines^N}} — với 4 máy và 15 việc là hơn một tỉ cách, thử hết thì quá chậm. Giải pháp là **backtracking có cắt nhánh (branch and bound)**: tìm kiếm đệ quy gán từng việc một như đi cây, nhưng bỏ qua (cắt) cả những cây con chắc chắn không thắng được đáp án tốt nhất đã có. Ba công cụ cắt nhánh dùng ở đây:
+
+**1. Sắp xếp giảm dần + cận trên tham lam.** Việc dài nhất quyết định makespan nhiều nhất, nên gán chúng trước. Trước khi tìm kiếm, chạy một phương án tham lam: lần lượt đưa việc lớn vào máy nhẹ nhất còn nhận được việc đó (không vi phạm xung đột). Kết quả tham lam là **cận trên** (upper bound — đáp án chắc chắn đạt được, đáp án tối ưu không bao giờ lớn hơn). Nếu tham lam thất bại vì có việc không tìm được máy (do xung đột), cận trên đặt là vô cực và tìm kiếm vẫn chạy bình thường.
+
+**2. Cận dưới (lower bound — chặn dưới không thể tốt hơn).** Makespan không thể nhỏ hơn trung bình tải mỗi máy nên không nhỏ hơn trần của (tổng thời gian / số máy); đồng thời không thể nhỏ hơn việc dài nhất vì máy nhận việc đó phải chạy ít nhất chừng đó. Lấy max của hai số đó. **Nếu cận trên tham lam đã bằng cận dưới thì đó là đáp án tối ưu, dừng ngay không cần tìm kiếm.** Ví dụ việc [12,11,10,9,8,7,6,5,4,3,2,1] cho 3 máy: tổng 78, cận dưới = max(26, 12) = 26, và tham lam đạt đúng 26 nên chứng minh tối ưu trong O(N log N).
+
+**3. Cắt nhánh bằng cận trên hiện tại.** Trong tìm kiếm, nếu gán việc hiện tại vào một máy làm tổng tải của máy đó **lớn hơn hoặc bằng** makespan tốt nhất đã biết thì nhánh đó không thể tạo ra đáp án tốt hơn hẳn (makespan cuối cùng luôn ít nhất bằng tải của máy đó, và tải chỉ tăng thêm khi gán tiếp việc). Dùng dấu lớn hơn hoặc bằng, không phải lớn hơn thuần, để cắt mạnh hơn mà không mất đáp án tối ưu — vì ta chỉ cần một đáp án tốt nhất, không cần liệt kê mọi đáp án bằng nó.
+
+**Đối xứng máy trống:** các máy chưa nhận việc nào là giống hệt nhau (đều trống, chưa có xung đột với việc nào), nên việc hiện tại chỉ cần thử trên **máy trống đầu tiên**. Lưu ý quan trọng: luật này **không** mở rộng sang "hai máy có tổng tải bằng nhau thì bỏ qua máy thứ hai" khi có xung đột — vì tập việc trên hai máy khác nhau cho khả năng nhận việc tiếp theo khác nhau. Ví dụ máy A tải 5 chứa việc X xung đột với việc hiện tại, máy B tải 5 chứa việc Y không xung đột: tải bằng nhau nhưng chỉ B nhận được. Bỏ B vì "trùng tải với A" là lỗi kinh điển.
+
+Kiểm tra xung đột: giữ mảng {{assign}} ghi máy đã gán cho từng việc (theo thứ tự đã sắp xếp); việc hiện tại không vào được máy {{m}} nếu tồn tại việc đã gán vào {{m}} mà xung đột với nó. Vì việc đã sắp xếp lại, khi tra xung đột phải dùng chỉ số gốc của việc.
+
+Ví dụ cận dưới không đạt được: việc [6,6,6,6,6], 2 máy. Cận dưới = max(trần(30/2), 6) = 15, nhưng mọi tổng tải đều là bội của 6 nên 15 không thể đạt; tối ưu là 18 với cách chia 6+6+6 | 6+6. Tìm kiếm sẽ tự tìm ra 18 và cắt các nhánh còn lại.
+
+~~~java
+class Solution {
+    int best;
+    int lowerBound;
+    int machines;
+    int[] sortedTimes;
+    int[] order;
+    boolean[][] conflict;
+    int[] loads;
+    int[] assign;
+
+    public int minMakespan(int[] times, int machines, boolean[][] conflict) {
+        if (times == null || times.length == 0) return 0;
+        if (machines <= 0) return -1;
+        this.machines = machines;
+        this.conflict = conflict;
+        int n = times.length;
+        Integer[] idx = new Integer[n];
+        for (int i = 0; i < n; i++) idx[i] = i;
+        final int[] t = times;
+        Arrays.sort(idx, (a, b) -> Integer.compare(t[b], t[a]));  // viec lon nhat truoc
+        order = new int[n];
+        sortedTimes = new int[n];
+        long total = 0;
+        int mx = 0;
+        for (int i = 0; i < n; i++) {
+            order[i] = idx[i];
+            sortedTimes[i] = times[idx[i]];
+            total += sortedTimes[i];
+            mx = Math.max(mx, sortedTimes[i]);
+        }
+        // can duoi: max(tran(tong/M), viec dai nhat)
+        lowerBound = (int) Math.max((total + machines - 1) / machines, mx);
+        best = greedyBound();
+        if (best == lowerBound) return best;
+        loads = new int[machines];
+        assign = new int[n];
+        Arrays.fill(assign, -1);
+        dfs(0);
+        return best == Integer.MAX_VALUE ? -1 : best;
+    }
+
+    int greedyBound() {
+        int[] ld = new int[machines];
+        int[] as = new int[sortedTimes.length];
+        Arrays.fill(as, -1);
+        for (int pos = 0; pos < sortedTimes.length; pos++) {
+            int pick = -1;
+            for (int m = 0; m < machines; m++) {
+                if (blocked(pos, m, as)) continue;
+                if (pick < 0 || ld[m] < ld[pick]) pick = m;
+            }
+            if (pick < 0) return Integer.MAX_VALUE;
+            as[pos] = pick;
+            ld[pick] += sortedTimes[pos];
+        }
+        int mx = 0;
+        for (int v : ld) mx = Math.max(mx, v);
+        return mx;
+    }
+
+    boolean isConflict(int i, int j) {
+        if (conflict == null) return false;
+        if (i < conflict.length && j < conflict[i].length && conflict[i][j]) return true;
+        if (j < conflict.length && i < conflict[j].length && conflict[j][i]) return true;
+        return false;
+    }
+
+    boolean blocked(int pos, int mach, int[] as) {
+        int cur = order[pos];
+        for (int k = 0; k < pos; k++) {
+            if (as[k] == mach && isConflict(cur, order[k])) return true;
+        }
+        return false;
+    }
+
+    void dfs(int pos) {
+        if (best == lowerBound) return;
+        if (pos == sortedTimes.length) {
+            int mx = 0;
+            for (int v : loads) mx = Math.max(mx, v);
+            if (mx < best) best = mx;
+            return;
+        }
+        int t = sortedTimes[pos];
+        boolean triedEmpty = false;
+        for (int m = 0; m < machines; m++) {
+            if (loads[m] == 0) {
+                if (triedEmpty) continue;
+                triedEmpty = true;
+            }
+            if (loads[m] + t >= best) continue;   // cat nhanh: khong the tot hon best
+            if (blocked(pos, m, assign)) continue;
+            loads[m] += t;
+            assign[pos] = m;
+            dfs(pos + 1);
+            loads[m] -= t;
+            assign[pos] = -1;
+        }
+    }
+}
+~~~
+
+### Lưu ý khi phỏng vấn
+- Nói rõ giả định trước khi dùng đối xứng: các máy phải **giống hệt nhau** mới được bỏ qua máy trống thứ hai. Máy khác tốc độ thì bỏ luật này, chỉ giữ cắt nhánh bằng cận trên.
+- Sai sót hay gặp nhất: cắt nhánh trùng tải khi có xung đột (xem giải thích ở trên), hoặc quên tra xung đột bằng chỉ số gốc sau khi đã sắp xếp lại việc.
+- Test tay các biên: 1 máy (makespan bằng tổng), 0 việc (trả 0), xung đột toàn phần với ít máy hơn số việc xung đột (trả -1), và trường hợp cận dưới không đạt được như [6,6,6,6,6] với 2 máy.
+- Trung thực về độ phức tạp: trường hợp xấu nhất vẫn là hàm mũ theo số việc, cắt nhánh giúp thực tế chạy được với N = 15, M = 4 chứ không biến bài toán thành đa thức. Nếu interviewer hỏi thêm hướng tối ưu khác, có thể nhắc quy hoạch động theo tổng tải (DP trên bitmask/tổng) cho số máy cố định nhỏ.
+
+> Senior tip: Trong thực tế, bài toán chia tải cho máy thường được giải xấp xỉ bằng tham lam (như thuật toán LPT — Longest Processing Time: việc dài nhất vào máy rảnh nhất) cho sai số tối đa khoảng 4/3 so với tối ưu, và chỉ quay về tìm kiếm chính xác khi N nhỏ. Biết nói điều này thể hiện góc nhìn nghề nghiệp: chính xác tuyệt đối có giá, và bài toán 15 việc/4 máy chính là vùng mà tìm kiếm cắt nhánh có lãi.`,
+  starter: 'class Solution {\n    public int minMakespan(int[] times, int machines, boolean[][] conflict) {\n        // TODO\n        return -1;\n    }\n}',
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static boolean[][] conf(int n, int... pairs) {
+        boolean[][] m = new boolean[n][n];
+        for (int i = 0; i < pairs.length; i += 2) {
+            m[pairs[i]][pairs[i + 1]] = true;
+            m[pairs[i + 1]][pairs[i]] = true;
+        }
+        return m;
+    }
+    static void runSteps(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": threw " + t); }
+    }
+    static void eq(String what, Object expected, Object actual) {
+        if (!Objects.deepEquals(expected, actual))
+            throw new AssertionError(what + " expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        runSteps("chia-deu-2-may", () -> eq("mk", 15, new Solution().minMakespan(new int[]{8,7,6,5,4}, 2, null)));
+        runSteps("can-duoi-khong-dat-duoc", () -> eq("mk", 18, new Solution().minMakespan(new int[]{6,6,6,6,6}, 2, null)));
+        runSteps("ba-may", () -> eq("mk", 18, new Solution().minMakespan(new int[]{10,9,8,7,6,5,4,3}, 3, null)));
+        runSteps("vet-xung-dot-can", () -> eq("mk", 16, new Solution().minMakespan(new int[]{9,8,7,6}, 2, conf(4, 0,3, 1,2))));
+        runSteps("xung-dot-khong-co-phan-cong", () -> eq("mk", -1, new Solution().minMakespan(new int[]{5,5,5}, 2, conf(3, 0,1, 0,2, 1,2))));
+        runSteps("mot-may", () -> eq("mk", 12, new Solution().minMakespan(new int[]{3,4,5}, 1, null)));
+        runSteps("khong-co-viec", () -> eq("mk", 0, new Solution().minMakespan(new int[]{}, 2, null)));
+        runSteps("tim-kiem-cai-thien-greedy", () -> eq("mk", 18, new Solution().minMakespan(new int[]{8,7,6,5,4,3,3}, 2, null)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  complexity: 'Truong hop xau nhat O(machines^N) theo ham mu; cat nhanh bang can duoi/can tren va sap xep giam dan',
+  follow: ['Vì sao chỉ được bỏ qua máy trống thứ hai mà không được bỏ qua máy trùng tải khi có xung đột?', 'Nếu các máy khác tốc độ (máy nhanh xử lý việc nhanh hơn) thì định nghĩa makespan và cắt nhánh thay đổi thế nào?', 'Thuật toán tham lam LPT đảm bảo sai số tối đa bao nhiêu so với tối ưu, và khi nào thì nên dùng xấp xỉ thay vì tìm kiếm chính xác?']
 }
 );
 })();
