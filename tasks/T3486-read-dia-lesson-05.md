@@ -1,6 +1,6 @@
 # T3486 — Thêm dấu tiếng Việt (lô dia-lesson-05: lesson-db-015, lesson-db-027, lesson-jvm-015, lesson-jvm-016)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-05/`
 
@@ -20,3 +20,8 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 4/4 mục, bỏ qua 0: lesson-db-015__body, lesson-db-027__body, lesson-jvm-015__body, lesson-jvm-016__body (chỉ thêm dấu, giữ nguyên chữ/khoảng trắng/markup; riêng db-015 chỉ sửa các đoạn chưa có dấu: 2 dòng chú thích trong khối ~~~text, 3 dòng comment SQL, bảng tóm tắt).
+- `node scripts/readability/check.js logs/readability/out/dia-lesson-05` → `OK — 4 dòng hợp lệ`, không còn file chưa đổi.
+- `node scripts/validate.js` đã chạy nhưng báo lỗi có sẵn ở file js/data của agent khác trong worktree chung (vd q-java.js lỗi cú pháp + ký tự lạ, labs-incident.clean.js chưa khai báo manifest, nhiều related trỏ id không tồn tại, index-light cũ) — không lỗi nào thuộc 4 bài của lô này và task cấm sửa js/ nên không sửa; cổng kiểm của task (check.js) đã OK.
+- Lưu ý cho integrator: một số từ trong bản gốc đã sai chính tả sẵn nên khi chỉ thêm dấu vẫn đọc lạ, đã giữ nguyên chữ theo luật thêm-dấu: db-027 "khau nienc"→"khẩu niênc", "chuoi trong buai dai"→"chuỗi trong buài dài", "thit thu be"→"thịt thu bé", "nhan hon"→"nhàn hơn", "so sanhash"→"so sánhash" (thiếu khoảng trắng trong gốc), "tieu tieu"→"tiêu tiêu"; jvm-016 "Sau 1 tien trang"→"Sau 1 tiến trang". Các chỗ này cần sửa chữ ở một task khác nếu muốn.
+
