@@ -1,6 +1,6 @@
 # T3487 — Thêm dấu tiếng Việt (lô dia-lesson-06: lesson-jvm-037)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lesson-06/`
 
@@ -20,3 +20,6 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 1/1 mục (lesson-jvm-037__body): thêm dấu tiếng Việt toàn văn, giữ nguyên code/markup/thuật ngữ Anh; `node scripts/readability/check.js logs/readability/out/dia-lesson-06` → OK (1 dòng hợp lệ).
+- Bỏ qua: 0 mục. Lưu ý 1 từ viết tắt trong bản gốc "coti" (trong "tính năng coti") giữ nguyên vì mở thành "cốt lõi" sẽ đổi chữ, lệch strip; "**the**" trong bảng thành "**thể**" để giữ nguyên chữ cái (bản gốc thiếu "có").
+- `node scripts/validate.js` đã chạy nhưng báo lỗi có sẵn ở file ngoài phạm vi task này (vd q-java.js, labs-incident.js, path.js, index-light.js cũ) trong worktree dùng chung; task này không sửa file js/ nào nên không xử lý các lỗi đó.
