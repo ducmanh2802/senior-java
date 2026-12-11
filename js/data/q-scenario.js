@@ -13357,6 +13357,231 @@ Webhook trùng là bình thường vì delivery là at-least-once. Tôi sẽ th�
     'Cách xử lý partner không implement dedup được?'
   ],
   tags: ['webhook', 'idempotency', 'retry', 'backoff', 'at-least-once', 'delivery']
+},
+{
+  id: 'scenario-210',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Bảng orders trên PostgreSQL production bị DROP nhầm lúc 15:00. Đội trực tạo lại bảng trống lúc 15:05 để mở lại dịch vụ, và 1.847 đơn mới đã ghi vào bảng này cho tới khi dừng ghi lúc 15:24. Song song, khôi phục PITR (point-in-time recovery — khôi phục tới một mốc thời gian trong quá khứ) dựng được bảng gốc trạng thái 14:59:59 trên instance riêng. Bạn hợp nhất hai nguồn dữ liệu này thế nào mà không mất đơn mới, không trùng khóa chính và không vỡ quan hệ với bảng thanh toán, đồng thời giao tiếp ra sao?',
+  a: `**Tóm tắt:** Không restore đè lên production (sẽ mất 1.847 đơn mới) và không chèn thẳng bản dump vào (sẽ trùng khóa chính và gắn sai tiền). Hãy đóng băng ghi một lần nữa, giữ nguyên hai bản dữ liệu, nạp bản gốc khôi phục vào một schema tạm (staging) trên production, hợp nhất vào bảng đang sống bằng khóa nghiệp vụ ổn định thay vì id tự tăng, dựng lại quan hệ với bảng thanh toán bằng bảng ánh xạ id, rồi mới mở ghi sau khi đối chiếu số dòng và tổng tiền.
+
+### Thuật ngữ cần nắm trước khi hợp nhất
+- **WAL (Write-Ahead Log)**: nhật ký ghi lại từng thay đổi đã commit theo thứ tự, trước khi thay đổi đó được ghi vào bảng dữ liệu chính. Nhờ có WAL lưu trữ bên ngoài mà PITR mới quay được tới sát mốc 14:59:59 thay vì chỉ quay về bản sao lúc nửa đêm.
+- **Base backup**: ảnh chụp toàn bộ cơ sở dữ liệu tại một mốc; PITR là lấy bản này rồi cho máy áp lại (replay) WAL từ mốc đó tới thời điểm mục tiêu.
+- **RPO (Recovery Point Objective)**: lượng dữ liệu được phép mất, tính bằng thời gian lùi lại. **RTO (Recovery Time Objective)**: thời gian được phép để dịch vụ chạy lại. Ở đây RPO mục tiêu là 5 giây trước lệnh DROP, nhưng chỉ đạt được khi hợp nhất đúng cả phần ghi sau DROP.
+- **Khóa nghiệp vụ (business key)**: mã định danh ổn định của đơn hàng, ví dụ {{order_ref}} do hệ thống sinh lúc tạo đơn và không bao giờ đổi. Ngược lại, cột {{id}} tự tăng là khóa vật lý: tiện để tham chiếu trong máy, nhưng vô nghĩa khi so sánh hai bản dữ liệu khác nhau.
+
+### Vì sao hai cách làm vội đều gây thảm họa thứ hai
+- **Restore đè lên production**: cách nhanh nhất là ném bản gốc 39.986.412 dòng vào thay cho bảng hiện tại. Hậu quả: 1.847 đơn mới và toàn bộ dòng thanh toán tương ứng trong khoảng 15:05–15:24 biến mất, trong khi khách đã thấy trạng thái "đã đặt thành công".
+- **Chèn thẳng file dump vào bảng mới**: bảng mới tạo lúc 15:05 có sequence (bộ đếm tự tăng) bắt đầu lại từ 1, nên 1.847 đơn mới đang chiếm id 1…1.847, trùng đúng với 1.847 đơn đầu tiên của bản gốc. Chèn không vào được. Kịch bản tệ hơn là chèn được bằng cách tắt ràng buộc khóa chính: khi đó dòng thanh toán của đơn mới trỏ tới id vật lý, trùng với id của đơn gốc khác, tiền bị gắn sang sai đơn hàng — lỗi sai dữ liệu âm thầm, đối soát sau này mới phát hiện.
+
+### Luồng hợp nhất từng bước
+1. **Đóng băng ghi lần hai và chụp hiện trạng**: dừng API ghi, consumer và batch job; snapshot cả production hiện tại lẫn instance khôi phục. Bất kỳ dòng nào ghi vào trong lúc hợp nhất đều làm đếm số dòng thay đổi dưới chân bạn.
+2. **Đưa bản gốc vào sân tạm**: trên instance PITR, dừng ở 14:59:59 rồi xuất riêng bảng orders (dữ liệu thuần, không kèm index) và nạp vào schema {{staging}} ngay trên production. Bảng đang sống và bảng thanh toán không bị động vào ở bước này.
+3. **Phân loại bằng khóa nghiệp vụ**: so khớp theo {{order_ref}}, không theo {{id}}:
+~~~sql
+-- Chỉ có ở bản gốc: phần lớn bảng, sẽ được đưa vào bảng đang sống
+SELECT count(*) FROM staging.orders_restored r
+WHERE NOT EXISTS (SELECT 1 FROM orders n WHERE n.order_ref = r.order_ref);
+-- Chỉ có ở bản mới (sau DROP): giữ nguyên trong bảng đang sống, không đụng vào
+SELECT count(*) FROM orders n
+WHERE NOT EXISTS (SELECT 1 FROM staging.orders_restored r WHERE r.order_ref = n.order_ref);
+-- Xung đột cùng order_ref ở hai phía: kỳ vọng bằng 0, có dòng nào phải dừng lại soát tay
+SELECT count(*) FROM orders n JOIN staging.orders_restored r USING (order_ref);
+~~~
+4. **Chèn phần chỉ có ở bản gốc**: cho sequence của bảng đang sống tự cấp id mới, đồng thời ghi lại bảng ánh xạ {{id_map(old_id, new_id)}} cho mọi dòng chèn vào. Đây là cầu nối để xử lý quan hệ ở bước sau.
+5. **Nối lại bảng thanh toán theo thứ tự cha trước con**: dòng thanh toán chỉ có ở bản gốc phải đổi {{order_id}} từ id cũ sang id mới qua {{id_map}} trước khi chèn. Dòng thanh toán của 1.847 đơn mới giữ nguyên, vì đơn của chúng đang sống trong bảng hiện tại với id hiện tại. Hoán đổi thứ tự (nạp thanh toán trước khi có ánh xạ) là cách tạo ra hàng nghìn bản ghi mồ côi trỏ sai đơn.
+6. **Đặt lại bộ đếm và dựng lại index**: chạy {{setval}} cho sequence bằng id lớn nhất hiện có cộng một, nếu không lần ghi đầu tiên sau khi mở lại sẽ lại trùng khóa. Đoạn hợp nhất 40 triệu dòng nên chạy theo lô có commit từng phần và ghi log tiến độ.
+7. **Xác minh trước khi mở ghi**: đếm số dòng phải khớp phép cộng hai phía, tổng tiền theo ngày phải khớp cổng thanh toán, truy vấn tìm dòng thanh toán mồ côi phải trả về 0, và chạy thử một đơn ghi mẫu trên bản sao. Chỉ khi cả bốn phép kiểm này xanh mới mở lại đường ghi.
+
+### Bảng trade-off
+| Phương án | Mất dữ liệu | Rủi ro sai tiền | Thời gian |
+|---|---|---|---|
+| Restore đè lên production | mất 1.847 đơn mới | thấp | nhanh nhất, khoảng 15 phút |
+| Chèn thẳng dump, tắt khóa chính | không mất dòng | cao: tiền gắn sai đơn | nhanh nhưng khó gỡ |
+| Hợp nhất qua staging + bảng ánh xạ | không mất dòng nào nếu kiểm chứng đủ | thấp, có phép đối chiếu chặn | chậm nhất, khoảng 40 phút đóng băng |
+
+### Pitfall production
+- **Tạo lại bảng trống là phản trực giác**: nó giúp dịch vụ "sống lại" trong 5 phút nhưng tạo ra một lịch sử dữ liệu thứ hai phải trả giá bằng cả giờ hợp nhất. Trong runbook phải cấm động tác này: dừng ghi và chờ khôi phục mới là mặc định đúng.
+- **Sequence reset về 1** sau khi tạo lại bảng: nguồn trùng khóa chính kinh điển, kể cả khi không có sự cố DROP nào.
+- **Đơn thiếu order_ref**: các đơn legacy không có khóa nghiệp vụ phải phân loại phụ bằng khách hàng, số tiền và thời điểm, rồi soát tay từng dòng — bước này không được bỏ qua vì là nơi sót dữ liệu.
+- **Quên tắt consumer Kafka và batch**: hệ thống vẫn ghi vào bảng đang hợp nhất nếu chỉ khóa mỗi API.
+
+### Ví dụ đời thực
+Bảng scale 40 triệu dòng (khoảng 6,2 GB dữ liệu thuần), base backup lúc 13:00. 15:00 bị DROP, 15:05 tạo lại bảng trống, 1.847 đơn cùng 1.847 dòng thanh toán ghi vào tới 15:24. PITR replay WAL từ 13:00 tới 14:59:59 mất 13 phút, thu được 39.986.412 dòng. Đóng băng lại lúc 15:31, nạp bản gốc vào staging mất 17 phút. Phân loại: 39.986.412 dòng chỉ có ở bản gốc, 1.847 dòng chỉ có ở bản mới, 0 dòng xung đột theo {{order_ref}}; 12 đơn legacy thiếu mã được soát tay và xác nhận là đơn mới thật. Chèn và ánh xạ thanh toán xong lúc 16:08, tổng số dòng 39.988.259 đúng bằng tổng hai phía, tổng tiền đối chiếu cổng thanh toán lệch 0 đồng. Mở ghi lúc 16:15. Giao tiếp: cập nhật 15 phút một lần nêu rõ đã khôi phục tới 14:59:59, còn phải hợp nhất 1.847 đơn sau sự cố, ETA mở ghi được lùi một lần và nói rõ lý do thay vì hứa suông.
+
+### Trả lời mẫu khi phỏng vấn
+"Điểm khó của sự cố này không nằm ở PITR, mà ở chỗ đội trực đã tạo lại bảng trống nên bây giờ tồn tại hai lịch sử dữ liệu. Tôi đóng băng ghi lần nữa và chụp nguyên trạng cả hai phía. Bản gốc khôi phục tới 14:59:59 được nạp vào schema tạm trên production, không động vào bảng đang sống. Tôi phân loại bằng khóa nghiệp vụ order_ref chứ không dùng id tự tăng, vì id ở bảng mới đã bị reset và trùng với bản gốc. Phần chỉ có ở bản gốc được chèn vào bảng đang sống, sequence tự cấp id mới và tôi ghi bảng ánh xạ id cũ sang mới; dòng thanh toán của bản gốc được đổi order_id qua bảng ánh xạ này trước khi chèn, còn tiền của 1.847 đơn mới giữ nguyên. Xong tôi đặt lại sequence, đếm số dòng theo phép cộng hai phía, đối chiếu tổng tiền với cổng thanh toán và kiểm tra không còn dòng thanh toán mồ côi. Mở ghi chậm hơn một chút nhưng không mất đơn nào và không gắn sai tiền; sau sự cố tôi cấm tạo lại bảng trống trong runbook."
+
+> Senior tip: cứu một bảng sống lại bằng cách tạo bảng trống rỗng năm phút thì rẻ, nhưng hóa đơn hợp nhất phải trả bằng hàng chục phút đóng băng và rủi ro gắn sai tiền. Luật cứng trong runbook: phát hiện mất dữ liệu thì dừng ghi và giữ nguyên hiện trường; mọi dòng ghi thêm vào một bản dữ liệu mới đều là nợ kỹ thuật phát sinh ngay trong sự cố.`,
+  follow: [
+    'Nếu order_ref không có ràng buộc duy nhất từ đầu, bạn phân loại hai bản dữ liệu bằng gì và chấp nhận rủi ro nào?',
+    'Khi nào bạn chọn nâng cả instance PITR lên làm production thay vì hợp nhất từng bảng?',
+    'Làm sao thiết kế runbook để không ai tạo lại bảng trống giữa sự cố?'
+  ],
+  tags: ['PITR', 'postgresql', 'disaster-recovery', 'data-merge', 'incident', 'sequence']
+},
+{
+  id: 'scenario-211',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy bản mới, CPU của service tăng từ 30% lên 90% trên mọi pod, p99 tăng từ 210ms lên 680ms, traffic giữ nguyên 1.200 request/giây. Số TCP connection outbound mỗi phút nhảy từ khoảng 1.100 lên 71.800, tức gần như mỗi request mở một kết nối mới về một downstream. Bạn điều tra bằng JFR và async-profiler thế nào, tìm ra cơ chế gây tốn CPU nằm ở đâu và sửa ra sao?',
+  a: `**Tóm tắt:** Đồ thị cho thấy mỗi request đang trả thêm chi phí mở kết nối mới thay vì dùng lại kết nối có sẵn: mỗi lần bắt đầu một kết nối TLS mới phải thực hiện bắt tay bảo mật tốn CPU. JFR và async-profiler sẽ chỉ cột rộng ở họ package {{sun.security.ssl}} có method cha thuộc code mới; nguyên nhân thường là bản deploy tạo một HTTP client mới trong từng request thay vì dùng một client dùng chung duy nhất cho cả tiến trình.
+
+### Thuật ngữ cần hiểu để đọc đúng bằng chứng
+- **Bắt tay TLS (TLS handshake)**: chuỗi trao đổi ngay khi mở kết nối bảo mật — hai phía xác thực chứng chỉ của nhau, thương lượng thuật toán và tạo khóa phiên chung. Phần xác thực và tạo khóa dùng toán hạng nặng, tốn CPU hơn hẳn việc gửi vài KB dữ liệu sau đó. Giống việc thuê két sắt mới cho mỗi lần gửi một phong thư: phần đắt nhất là lúc thương lượng và kiểm chứng, không phải lúc bỏ thư vào.
+- **Connection pool (hồ chứa kết nối)**: kho chứa sẵn các kết nối đã mở để request sau dùng lại, đỡ phải bắt tay lại từ đầu. **Keep-alive** là quy ước giữ kết nối mở sau khi một request hoàn tất để tái sử dụng.
+- **Sampling (lấy mẫu thống kê)**: cả JFR và async-profiler đều không ghi lại mọi lệnh CPU, mà lấy mẫu stack trace nhiều lần mỗi giây rồi suy ra tỉ lệ. Cột càng rộng trong flame graph thì method đó chiếm càng nhiều mẫu, tức càng tốn thời gian CPU.
+
+### Vì sao "client mới mỗi request" lại đốt CPU đến thế
+- HTTP client trong Java 11+ ({{java.net.http.HttpClient}}) được thiết kế để tạo một lần và dùng chung toàn tiến trình: bên trong nó duy trì sẵn hồ kết nối, bộ chọn sự kiện mạng và hàng đợi. Tạo mới trong từng request là phá bỏ toàn bộ lợi ích đó.
+- Mỗi client mới không có kết nối nào để tái sử dụng, nên mỗi lần gọi downstream lại mở TCP mới và bắt tay TLS đầy đủ từ đầu. Chứng chỉ được xác thực lại, khóa phiên được tạo lại, toàn bộ phần việc nặng này nhân với 1.200 request mỗi giây.
+- Hệ quả profile: CPU dồn vào họ {{sun.security.ssl}} (cài đặt TLS của JDK) và phần mã gốc xử lý mật mã đi kèm, chứ không nằm ở logic nghiệp vụ. Đây là lý do tối ưu code nghiệp vụ trong tình huống này là chữa sai chỗ.
+
+### Điều tra từng bước, từ metric tới stack trace
+1. **Khoanh vùng bằng metric**: traffic không đổi mà số kết nối outbound mỗi phút tăng gấp 65 lần là dấu hiệu vật lý rõ nhất. Đồng thời kiểm tra hai nghi phạm hay bị nhầm: tỉ lệ lỗi không tăng (downstream không chậm), thời gian GC trong JFR thấp (không phải rác bộ nhớ). tỉ lệ kết nối mới trên tổng request tiến gần 1.0 là chữ ký của việc không tái sử dụng kết nối.
+2. **Thread dump kiểm chứng nhanh**: chụp ba lần cách nhau khoảng 10 giây bằng {{jstack}}. Nhiều thread request ở trạng thái RUNNABLE trong họ {{sun.security.ssl.SSLEngineImpl}} hoặc quanh lúc tạo kết nối, thay vì WAITING chờ đọc dữ liệu từ downstream, là bằng chứng việc bắt tay đang diễn ra liên tục.
+3. **async-profiler chế độ cpu**: chạy 60 giây để lấy flame graph:
+~~~bash
+./profiler.sh -e cpu -d 60 -f /tmp/cpu.html <pid>
+~~~
+Cột rộng nhất thuộc về họ {{sun.security.ssl}} và phần mật mã gốc đi kèm, với method cha là hàm gọi downstream mới thêm trong bản deploy. Đối chiếu với flame graph baseline trước deploy (nếu có ghi sẵn) sẽ thấy cột này vắng mặt hoàn toàn trước đó.
+4. **JFR xác nhận độc lập**: bắt recording 60 giây và in sự kiện mẫu thực thi:
+~~~bash
+jcmd <pid> JFR.start name=tls duration=60s filename=/tmp/tls.jfr
+jfr print --events jdk.ExecutionSample /tmp/tls.jfr
+~~~
+Stack mẫu dồn vào cùng họ SSL handshake, đồng thời các sự kiện thời gian GC chiếm tỉ lệ rất nhỏ, nên loại trừ được giả thuyết allocation. Bức tranh hai công cụ độc lập cùng chỉ về một họ method là lúc dừng đoán và quay sang đọc diff của bản deploy.
+5. **Đọc diff xác nhận nguyên nhân gốc**: trong tình huống điển hình, bản deploy đồng thời đổi downstream sang HTTPS và vô tình chuyển việc tạo HTTP client vào trong handler xử lý từng request (thường xuất phát từ ý định "mỗi request một client cho sạch"). Kiến trúc đúng là client dùng chung, còn HTTPS giữ nguyên vì nó là yêu cầu bảo mật, không phải thủ phạm.
+
+### Code lỗi và cách sửa
+~~~java
+// SAI: tạo HttpClient mới cho từng request -> mỗi lần lại bắt tay TLS từ đầu
+public DownstreamResponse callDownstream(Request r) throws Exception {
+    HttpClient client = HttpClient.newHttpClient();
+    var request = HttpRequest.newBuilder(uri).POST(body(r)).build();
+    return client.send(request, BodyHandlers.ofString());
+}
+
+// ĐÚNG: một HttpClient duy nhất dùng chung toàn tiến trình,
+// tự tái sử dụng kết nối trong hồ nội bộ, bắt tay TLS chỉ khi mở kết nối mới
+private static final HttpClient CLIENT = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(2))
+        .build();
+
+public DownstreamResponse callDownstream(Request r) throws Exception {
+    var request = HttpRequest.newBuilder(uri).POST(body(r)).build();
+    return CLIENT.send(request, BodyHandlers.ofString());
+}
+~~~
+- Với Spring, nguyên tắc tương đương là khai báo {{RestClient}} hoặc client HTTP bằng một bean duy nhất trong cấu hình ứng dụng, inject xuống nơi dùng, thay vì {{new}} trong method xử lý request.
+- Đặt timeout kết nối và timeout toàn request trên client dùng chung; dùng chung không có nghĩa là chờ vô hạn.
+
+### Bảng trade-off
+| Cách làm | Chi phí mỗi request | Rủi ro |
+|---|---|---|
+| Tạo client mới mỗi request | bắt tay TLS đầy đủ mỗi lần, CPU cao | đơn giản nhưng sập hiệu năng khi tải cao |
+| Một client dùng chung cả tiến trình | tái sử dụng kết nối, bắt tay chỉ khi mở mới | phải quản lý vòng đời và timeout một chỗ |
+| Tắt HTTPS để né bắt tay | rẻ nhất về CPU | hạ bảo mật dữ liệu trên đường truyền, không chấp nhận được |
+
+### Pitfall production
+- **Khởi động lại pod không chữa được gì**: tình trạng tái diễn ngay ở request đầu tiên vì nằm trong đường xử lý, không phải trạng thái tích lũy.
+- **Đổ lỗi cho downstream hoặc chứng chỉ**: chứng chỉ hợp lệ vẫn phải xác thực lại ở mỗi lần bắt tay mới; vấn đề là tần suất bắt tay, không phải chất lượng chứng chỉ.
+- **Chỉ tối ưu handshake mà quên timeout**: sau khi dùng chung client, nếu không đặt timeout thì một downstream treo sẽ giữ thread vô hạn; hồ kết nối dùng chung càng cần ngưỡng rõ ràng.
+- **Không có baseline flame graph**: không so sánh được trước/sau deploy thì điều tra chậm hơn nhiều; nên ghi JFR baseline định kỳ cho các service quan trọng.
+
+### Ví dụ đời thực
+Service 6 pod, hạn mức 1 vCPU mỗi pod, traffic 1.200 request/giây. Sau deploy lúc 10:00, CPU từ 340m lên 960m, p99 từ 210ms lên 680ms, số kết nối outbound từ khoảng 1.100 lên 71.800 mỗi phút, tỉ lệ lỗi và thời gian phản hồi của downstream không đổi. async-profiler bản thân 60 giây: khoảng 54% mẫu nằm trong họ bắt tay TLS với method cha là handler mới, phần còn lại rải rác ở tầng mạng nói chung; JFR cho kết quả tương tự và thời gian GC chỉ chiếm khoảng 4% CPU. Đọc diff thấy handler tự tạo client mới cho từng request. Sửa bằng một client dùng chung duy nhất và giữ nguyên HTTPS: trong 10 phút đầu số kết nối outbound tụt về khoảng 1.300 mỗi phút, CPU về 360m, p99 về 230ms. Sau sự cố, dashboard release bổ sung thêm tỉ lệ kết nối mới trên request và số lần bắt tay để bắt regression cùng loại ngay ở canary.
+
+### Trả lời mẫu khi phỏng vấn
+"Chìa khóa là con số kết nối: traffic không đổi mà mỗi phút mở thêm hàng chục nghìn kết nối mới, nên tôi nghi ngờ chi phí nằm ở khâu mở kết nối chứ không phải logic nghiệp vụ. Tôi kiểm tra bằng thread dump thấy nhiều thread request kẹt trong họ sun.security.ssl ở trạng thái chạy, rồi dùng async-profiler chế độ cpu trong sáu mươi giây: cột rộng nhất là bắt tay TLS với method cha thuộc handler mới thêm. JFR với sự kiện ExecutionSample xác nhận độc lập, đồng thời cho thấy thời gian GC rất thấp nên loại trừ được giả thuyết bộ nhớ. Đọc diff thì thấy bản deploy tạo HttpClient mới trong từng request, tức mỗi lần gọi downstream lại phải bắt tay TLS đầy đủ từ đầu thay vì tái sử dụng kết nối trong hồ. Tôi sửa bằng một client dùng chung duy nhất cho cả tiến trình, giữ nguyên HTTPS và đặt timeout rõ ràng. Kết nối mới mỗi phút tụt về mức cũ, CPU và p99 phục hồi, và tôi bổ sung tỉ lệ kết nối mới làm chỉ số canh trong canary."
+
+> Senior tip: khi CPU tăng mà traffic phẳng, hãy đếm những thứ nhân theo mỗi request: connection mới, lần bắt tay TLS, lần mở session. Trong flame graph, cột {{sun.security.ssl}} rộng bất thường chỉ sau một lần refactor "tạo client trong method cho gọn" là lỗi tôi gặp lại nhiều nhất; client HTTP là tài nguyên dùng chung cấp tiến trình, không phải đồ dùng một lần.`,
+  follow: [
+    'HttpClient dùng chung khác với tạo mới mỗi request ở những thành phần nội bộ nào?',
+    'TLS session resumption có cứu được trường hợp tạo client mới mỗi request không, và vì sao chưa đủ?',
+    'Dùng chung client nhưng đặt keep-alive và timeout thế nào để không giữ kết nối chết?'
+  ],
+  tags: ['CPU', 'JFR', 'async-profiler', 'TLS', 'HttpClient', 'connection-pool', 'performance']
+},
+{
+  id: 'scenario-212',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Đối tác báo họ nhận webhook cho cùng một giao dịch tới 3 lần, và cả 3 lần đều đến trong cùng một giây, cách nhau khoảng 120 mili giây. Log ở tầng ứng dụng của bạn chỉ ghi một lần gửi cho mỗi sự kiện, và chính sách retry đã cấu hình là chờ 5 giây rồi 30 giây chứ không phải 120 mili giây. Với vai trò lead, bạn tìm nguyên nhân ở tầng nào, sửa thế nào và chứng minh cho đối tác ra sao?',
+  a: `**Tóm tắt:** Khoảng cách 120 mili giây không khớp bất kỳ chính sách retry nào ở tầng ứng dụng, nên lần gửi trùng thứ hai và thứ ba không sinh ra từ publisher. Bằng chứng nằm ở access log của gateway hoặc cân bằng tải đặt trước service: gateway đang tự retry request POST khi gặp lỗi reset kết nối, với cấu hình hai lần retry phụ cộng một lần gốc thành đúng ba lần nhận. Sửa là tắt retry cho route webhook ở gateway, để publisher là lớp retry duy nhất có backoff, rồi chứng minh bằng dòng thời gian ba nguồn log khớp nhau từng mili giây.
+
+### Thuật ngữ cần thống nhất trước khi điều tra
+- **At-least-once (gửi ít nhất một lần)**: ngữ nghĩa mặc định của webhook qua HTTP. Bên gửi có thể gửi lại khi không chắc lần trước đã tới hay chưa, nên việc nhận trùng là hệ quả được thừa nhận của thiết kế, không phải lỗi hiếm. Trách nhiệm của hai phía là làm cho việc xử lý trùng trở nên vô hại.
+- **Lỗi mơ hồ (ambiguous failure)**: tình huống request đã tới máy đối tác và được xử lý, nhưng phản hồi bị mất trên đường về (reset kết nối, timeout phía gateway). Bên gửi không phân biệt được "chưa gửi thành công" với "đã thành công mà mất biên nhận", giống người gửi bưu kiện đã giao hàng nhưng con dấu biên nhận bị lạc — gửi lại lần hai là quyết định hợp lý cục bộ, nhưng sinh trùng ở đầu nhận.
+- **Access log của gateway**: nhật ký do lớp trung gian (ví dụ gateway kiểu Envoy hoặc cân bằng tải) ghi cho từng lần chuyển request lên upstream, thường có trường đếm số lần thử (attempt count) và cờ phản hồi. Đây là nguồn log hay bị bỏ sót nhất vì nó nằm ngoài service của bạn.
+
+### Vì sao con số 3 và khoảng cách 120 mili giây là dấu vết để lần theo
+- Ba lần nhận cách nhau khoảng 120 mili giây là nhịp của máy tự động chuyển tiếp lại ngay lập tức, không phải nhịp backoff 5 giây rồi 30 giây của ứng dụng cũng không phải nhịp một người vận hành bấm gửi lại bằng tay.
+- Log ứng dụng chỉ có một lần gửi cho mỗi sự kiện, tức tầng sinh ra trùng nằm **sau** điểm ghi log của bạn: trên đường request đi qua gateway, service mesh hoặc cân bằng tải trước khi tới đối tác.
+- Nếu nguyên nhân là nhiều instance publisher cùng đọc một hàng đợi (đã có bài riêng), ba lần gửi sẽ xuất phát từ ba tiến trình khác nhau vào các thời điểm lệch nhau theo chu kỳ quét. Ở đây cả ba lần đến từ cùng một đường chuyển tiếp trong cùng một giây, nên hướng điều tra đúng là cấu hình retry của tầng trung gian.
+
+### Điều tra bằng ba nguồn log ghép lại
+1. **Log publisher**: mỗi sự kiện có một dòng gửi, kèm event_id ổn định và thời điểm bắt đầu. Kết quả: một lần gửi duy nhất, khớp với chính sách backoff cấu hình. Tầng ứng dụng được loại trừ.
+2. **Access log của gateway**: tra theo cùng event_id hoặc trace id ở đúng thời điểm đó. Bằng chứng điển hình:
+
+| Thời điểm | Nguồn ghi | Nội dung |
+|---|---|---|
+| 14:03:22.100 | publisher | bắt đầu gửi event E1, attempt 1 |
+| 14:03:22.218 | gateway | chuyển lần 1 tới đối tác, nhận reset kết nối |
+| 14:03:22.340 | gateway | attempt count thành 2 sau khoảng 120 mili giây |
+| 14:03:22.462 | gateway | attempt count thành 3 sau khoảng 120 mili giây |
+| 14:03:22.470 | đối tác | ghi nhận lần nhận thứ ba của cùng event E1 |
+
+3. **Log phía đối tác**: ba request có cùng event_id và cùng nội dung, đến từ các địa chỉ egress của gateway trong cùng một giây. Đối tác nhận thật ba lần, không báo sai.
+4. **Đọc cấu hình gateway**: chính sách retry thường được viết một lần rồi áp cho mọi route theo mẫu dùng chung. Mẫu này được thiết kế cho các route GET đọc trạng thái (gọi lại là vô hại vì không ghi dữ liệu), với ngữ nghĩa kiểu retry khi reset hoặc lỗi tạm thời và số lần retry phụ bằng 2. Khi route webhook POST được thêm vào cùng mẫu mà không ai rà soát lại, gateway tự động nhân mỗi webhook thành ba lần giao hàng.
+- Cơ chế sinh trùng: lần chuyển đầu tiên tới được đối tác, đối tác xử lý xong nhưng kết nối bị reset trước khi phản hồi về tới gateway. Gateway chỉ thấy "lỗi reset", không biết request đã được xử lý, nên chuyển lại nguyên văn lần hai và lần ba. Mỗi lần chuyển lại đều mang cùng event_id vì đó là cùng một request gốc được phát lại, nên đối tác có dữ kiện để khử trùng về sau — nhưng thiệt hại ở tầng ghi nhận đã xảy ra trước đó.
+
+### Luồng lỗi nhìn bằng sơ đồ
+~~~seq
+title: Gateway tự retry tạo ba lần nhận
+actors: Publisher | Gateway | Đối tác
+Publisher -> Gateway: POST webhook E1 lần gốc
+Gateway -> Đối tác: chuyển request lần 1
+Đối tác -> Đối tác: xử lý E1 xong, mất phản hồi
+Gateway -> Đối tác: lỗi reset, retry lần 2 ngay
+Gateway -> Đối tác: retry lần 3 ngay
+note Gateway: attempt count = 3 trong access log
+~~~
+
+### Sửa ở tầng nào, theo thứ tự ưu tiên
+1. **Tắt retry cho route webhook ở gateway**: đặt số lần retry phụ bằng 0 cho riêng route POST webhook, hoặc chỉ cho phép retry khi kết nối chưa thiết lập được tới upstream (lúc đó request chắc chắn chưa rời gateway). Không tắt chính sách cho toàn bộ gateway, vì các route GET khác vẫn cần lớp đệm này che các lỗi chập mạch nhất thời.
+2. **Để publisher là lớp retry duy nhất**: mọi lần gửi lại đều đi qua chính sách backoff của ứng dụng (5 giây, 30 giây, 2 phút kèm jitter để tránh dồn dập), nơi event_id được giữ ổn định qua các lần thử. Một nơi retry duy nhất giúp đếm ngân sách thử tổng cộng một cách trung thực.
+3. **Rà soát toàn bộ ngân sách retry**: liệt kê mọi tầng có thể tự retry — code ứng dụng, HTTP client, service mesh, gateway, cân bằng tải — rồi nhân số lần thử tối đa của các tầng lại. Tích này chính là số lần tệ nhất một webhook có thể tới đối tác; nó phải nằm trong giới hạn hai phía đã thỏa thuận trong hợp đồng tích hợp.
+4. **Giữ lớp an toàn cuối ở đầu nhận**: event_id ổn định qua mọi lần thử để đối tác khử trùng theo khóa nghiệp vụ, và thỏa thuận đối tác trả mã 202 ngay sau khi ghi nhận bền vững thay vì xử lý đồng bộ xong mới phản hồi, giảm cửa sổ gây lỗi mơ hồ.
+5. **Thêm cảnh báo hồi quy cấu hình**: cảnh báo khi attempt count của route webhook lớn hơn 1 trong access log của gateway. Lỗi này là cấu hình, không phải code, nên chỉ test đơn vị sẽ không bao giờ bắt được nó.
+
+### Bảng trade-off
+| Nơi đặt retry | Ưu | Nhược |
+|---|---|---|
+| Gateway retry mọi route theo mẫu chung | che lỗi chập mạch tức thì, không sửa code | áp nhầm lên POST có tác dụng ghi, sinh trùng trong mili giây |
+| Publisher retry tập trung có backoff | kiểm soát số lần thử và khoảng cách, event_id ổn định | phản hồi chậm hơn vì chờ backoff |
+| Không retry tự động, chờ xử lý tay | đơn giản nhất về cấu hình | sự cố tạm thời thành trễ giao hàng hàng loạt |
+
+### Pitfall production
+- **Copy chính sách retry từ route GET sang route POST**: đọc lại không có tác dụng phụ nên retry vô hại; ghi qua webhook thì mỗi lần retry là một lần giao hàng thật. Đây là lỗi cấu hình nguy hiểm nhất vì bề mặt của nó trông rất hợp lý.
+- **Tăng timeout để chữa trùng**: không liên quan khi khoảng cách trùng là 120 mili giây; chữa đúng tầng mới hết bệnh.
+- **Chỉ đọc log của mình rồi kết luận đối tác báo sai**: thiếu access log của gateway là thiếu mắt xích quyết định, và tranh cãi với đối tác trong lúc thiếu bằng chứng làm mất uy tín của cả hai phía.
+- **Quên các route POST khác dùng chung mẫu**: sau khi sửa webhook, phải rà soát mọi route ghi dữ liệu đang kế thừa cùng chính sách retry của gateway.
+
+### Ví dụ đời thực
+Đối tác đối soát gửi bảng kê trong đó khoảng 0,8 phần trăm sự kiện trong một tuần (4.200 trên 525.000 sự kiện) xuất hiện đúng ba lần, mọi cụm ba lần đều nằm trong một giây. Publisher ghi đúng một lần gửi cho mỗi sự kiện và lịch sử cấu hình backoff đối chiếu khớp 5 giây, 30 giây. Access log của gateway cho thấy các cụm trùng có attempt count bằng 3 với khoảng cách khoảng 120 mili giây, và lịch sử thay đổi cấu hình chỉ ra mẫu retry dùng chung được áp cho route webhook hai tuần trước khi route này được tạo bằng cách sao chép từ một route GET có từ lâu. Sửa: đặt retry phụ bằng 0 cho route webhook ở gateway, giữ publisher làm lớp retry duy nhất và thêm cảnh báo attempt count lớn hơn 1. Kiểm chứng bằng môi trường dựng sẵn một đối tác giả lập reset kết nối sau khi xử lý: webhook chỉ được chuyển một lần ở tầng gateway, lần gửi lại nếu có diễn ra sau 5 giây từ publisher. Bốn tuần sau, tỉ lệ trùng ba lần bằng 0, và dòng thời gian ba nguồn log được gửi đối tác kèm báo cáo đóng sự cố, đối tác chấp nhận mức bồi thường dịch vụ đã cam kết mà không cần tranh cãi thêm.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không bắt đầu bằng cách tăng timeout hay thêm khử trùng, vì khoảng cách một trăm hai mươi mili giây giữa ba lần nhận không khớp chính sách backoff năm giây của ứng dụng. Tôi ghép ba nguồn log: publisher chỉ ghi một lần gửi, access log của gateway cho thấy attempt count bằng ba ở cùng thời điểm, và log của đối tác xác nhận nhận đủ ba lần cùng một event. Đọc cấu hình thì thấy gateway đang dùng mẫu retry chung thiết kế cho route GET, áp lên cả webhook POST: lần chuyển đầu tới được đối tác nhưng phản hồi bị reset, gateway không biết đã xử lý xong nên phát lại ngay hai lần nữa. Tôi tắt retry cho route webhook ở gateway, để publisher là lớp retry duy nhất với backoff có jitter, rà soát ngân sách retry của mọi tầng, và thêm cảnh báo khi attempt count của webhook vượt quá một. Cuối cùng tôi gửi đối tác dòng thời gian ba nguồn log khớp nhau để đóng sự cố bằng bằng chứng chứ không bằng lời nói."
+
+> Senior tip: mọi webhook POST đều cần một ngân sách retry được tính tường minh: nhân số lần thử tối đa của mọi tầng — ứng dụng, client, mesh, gateway, cân bằng tải — lại với nhau, con số đó là cam kết tệ nhất bạn đang đưa cho đối tác. Retry chỉ nên tồn tại ở một tầng duy nhất có backoff và event_id ổn định; các tầng còn lại phải tắt đối với request có tác dụng ghi.`,
+  follow: [
+    'Làm sao phân biệt trùng do gateway retry với trùng do nhiều instance publisher cùng gửi, chỉ bằng log?',
+    'Chính sách retry ở gateway vẫn nên giữ cho những loại route nào, và vì sao POST webhook thì không?',
+    'Khi đối tác yêu cầu bồi thường, bạn chuẩn bị bằng chứng nào để chứng minh nguyên nhân và phạm vi ảnh hưởng?'
+  ],
+  tags: ['webhook', 'gateway', 'retry', 'at-least-once', 'incident', 'leadership']
 }
 
 );
