@@ -16112,6 +16112,391 @@ Sàn TMĐT 50 kho tại Việt Nam, trước đây reserve hàng trong DB không
     '5 triệu ví, số dư chỉ đọc nhiều hơn ghi: bạn dùng read replica và cache số dư ra sao mà không bị lệch?'
   ],
   related: ['design-005', 'sd-094', 'sd-097']
+},
+{
+  id: 'sd-102',
+  title: 'Nền tảng form/khảo sát trực tuyến: form động có version, 1 triệu lượt trả lời/ngày, chống spam, xuất báo cáo và webhook',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế **nền tảng tạo form/khảo sát trực tuyến** (kiểu Google Forms, Typeform): chủ sở hữu **kéo-thả tạo câu hỏi** (text, chọn một/nhiều đáp án, thang điểm, ngày tháng, upload file có giới hạn dung lượng), **publish** ra link công khai để người ngoài điền không cần tài khoản, có **logic điều kiện** (chọn "có con" mới hiện câu hỏi về số con). Quy mô: **1 triệu lượt trả lời mỗi ngày**, đỉnh dồn khi đối tác gửi email/SMS mời hàng loạt. Yêu cầu khó: (1) chủ form vẫn **sửa form sau khi đã có trả lời** mà không làm hỏng dữ liệu cũ; (2) **chống spam/bot** điền khống làm sai báo cáo và đốt lưu trữ; (3) **xuất báo cáo** CSV/Excel cho form rất lớn mà không treo hệ thống; (4) **webhook** bắn sang CRM của khách khi có trả lời mới, kể cả khi CRM của khách tắt máy vài giờ. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: tạo form nháp (draft), publish thành phiên bản (version), sửa thì ra version mới, đóng form; trang điền công khai (ẩn danh hoặc đăng nhập tuỳ form), logic điều kiện, upload file đính kèm; xem trả lời, lọc theo thời gian/trạng thái spam; xuất báo cáo CSV/Excel; webhook khi có trả lời và khi export xong. Non-functional: gửi trả lời p99 dưới 500 ms, không mất trả lời hợp lệ, spam lọt báo cáo phải thấp, link công khai uptime 99,95%, dữ liệu cá nhân phải xoá được theo yêu cầu (GDPR). Hỏi rõ: một form tối đa bao nhiêu lượt trả lời, chủ form có sửa câu hỏi đã publish không (đây là câu hỏi quyết định thiết kế), form có cần chữ ký số/định danh người điền không, file upload tính trong hạn mức nào. Out-of-scope: thanh toán, phân tích cảm xúc bằng AI, xây dựng landing page.` },
+    { name: 'Estimation', minutes: 5, guide: `1.000.000 lượt/ngày = trung bình ~12 lượt/giây, nhưng giờ hành chính chiếm ~80% lưu lượng trong 8 giờ: 800.000 / 28.800 ~ 28 lượt/giây; lúc đối tác bắn email mời, đỉnh thêm x10 ~ 280 lượt/giây gửi vào. Mỗi trả lời 20 câu, JSON ~2 KB -> ~2 GB/ngày dữ liệu thô, 90 ngày ~180 GB. Điểm nghẽn thật không phải ghi 280 lượt/giây (PostgreSQL xử lý được) mà là: (1) file upload — giả sử 5% lượt kèm file 1 MB -> 50 GB/ngày, phải đi object storage riêng; (2) export một form viral 200.000 trả lời = ~400 MB JSON thô; (3) webhook 1 triệu event/ngày mà đối tác chậm. Kết luận: đường ghi chính (submit) rất nhẹ, bài toán nằm ở versioning, spam, export và webhook.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /forms (tạo draft), PUT /forms/{id}/draft, POST /forms/{id}/publish (sinh version mới, bất biến), GET /f/{slug} (trang điền công khai, trả schema version hiện hành để cache CDN), POST /f/{slug}/responses {form_version, answers, submit_token} -> {response_id, status}, GET /forms/{id}/responses?cursor= (phân trang theo submitted_at, id), POST /forms/{id}/exports {format, filters} -> 202 {export_id}, GET /exports/{id} (link tải S3 ký tạm thời), POST /forms/{id}/webhooks + GET /forms/{id}/webhook-deliveries. Bảng: form(id, owner_id, slug UNIQUE, status, current_version), form_version(form_id, version, schema JSONB, published_at, UNIQUE(form_id, version)), response(id, form_id, form_version, submitted_at, status RECEIVED/FLAGGED, submit_token UNIQUE theo form, raw JSONB), answer_flat(response_id, question_key, value_text, value_num, PRIMARY KEY (response_id, question_key)), webhook_delivery(id, event_id UNIQUE, form_id, endpoint, attempt, status, next_retry_at), export_job(id, form_id, status QUEUED/RUNNING/DONE/FAILED, s3_key, watermark_at, created_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Trình duyệt người điền -> CDN (cache trang/asset tĩnh theo slug+version) -> API gateway/WAF -> Form service -> PostgreSQL (ghi response JSONB gốc + outbox trong cùng transaction, trả 201 ngay). Sau đó async: Processor đọc outbox/Kafka (làm phẳng answer_flat cho báo cáo, chấm điểm spam, kiểm tra file trên S3) -> Analytics read model (answer_flat partition theo ngày/form) cho màn xem trả lời; Export worker streaming ghi CSV/Excel lên S3; Webhook dispatcher đọc webhook_delivery, ký HMAC, retry tăng dần, hết lượt thì vào hàng đợi chết (DLQ) để gửi lại tay từ trang quản trị. File upload: trình duyệt upload thẳng S3 bằng presigned URL, server chỉ xác nhận khi hoàn tất.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu bốn điểm khó: (1) Versioning form: publish tạo version mới không bao giờ UPDATE version cũ; mỗi câu hỏi có key ổn định (q1, q2...) tách khỏi nhãn hiển thị, sửa nhãn không vỡ báo cáo; response luôn gắn form_version; sửa câu hỏi thành bắt buộc chỉ áp dụng version mới. Server validate lại theo đúng schema của version đó (không tin trình duyệt: client tự ẩn câu hỏi vẫn có thể gửi thừa field, phải bỏ field không thuộc schema). (2) Chống spam nhiều lớp: trường bẫy (honeypot) ẩn với người thật, thời gian điền tối thiểu, điểm rủi ro theo IP/thiết bị/hành vi, chỉ hiện CAPTCHA khi rủi ro cao; trả lời nghi spam vào FLAGGED/quarantine, mặc định loại khỏi báo cáo nhưng không xoá. Nút gửi hai lần: submit_token do client sinh một lần cho mỗi lượt điền, gửi lại dùng lại token đó, UNIQUE(submit_token) khử trùng. (3) Export: job async, cố định mốc dữ liệu (watermark submitted_at) lúc tạo job để file nhất quán, streaming từng lô 1.000 dòng ghi S3, không nạp 400 MB vào RAM; giới hạn số export chạy đồng thời theo tenant. (4) Webhook: at-least-once, mỗi event có event_id để bên nhận khử trùng, ký HMAC-SHA256 bằng secret của endpoint, timeout ngắn 5 giây, retry 1 phút/5 phút/30 phút/2 giờ rồi DLQ, trang quản trị cho xem và gửi lại. Failure modes: sửa form giữa lúc đang điền, bot vượt CAPTCHA, CRM đối tác sập, export file quá lớn, S3 chập chờn.` }
+  ],
+  rubric: [
+    'Form có version bất biến: publish ra version mới, không UPDATE version cũ; response gắn form_version để báo cáo đúng cấu trúc tại thời điểm điền',
+    'Câu hỏi có key ổn định tách khỏi nhãn hiển thị: sửa nhãn/đổi thứ tự không làm vỡ dữ liệu cũ và công thức báo cáo',
+    'Server validate lại theo schema của đúng version: bỏ field thừa do client giấu câu hỏi nhưng vẫn gửi, không tin trình duyệt',
+    'Ghi response gốc (JSONB) + outbox cùng transaction rồi mới xử lý async (làm phẳng cho báo cáo, webhook, export)',
+    'Chống spam nhiều lớp theo rủi ro: honeypot, thời gian điền tối thiểu, điểm hành vi/IP/thiết bị; CAPTCHA chỉ khi rủi ro cao để không làm người thật bỏ form',
+    'Trả lời nghi spam vào trạng thái FLAGGED/quarantine: loại khỏi báo cáo mặc định nhưng giữ lại để khiếu nại và kiểm tra lại, không xoá thẳng',
+    'Chống gửi trùng bằng submit_token UNIQUE do client sinh theo lượt điền; gửi lại cùng token không tạo thêm trả lời',
+    'Export là job async có watermark cố định, streaming ghi ra S3 theo lô, link tải ký tạm thời; không nạp toàn bộ trả lời vào bộ nhớ',
+    'Webhook at-least-once với event_id để khử trùng, ký HMAC, timeout ngắn, retry tăng dần rồi DLQ và cho gửi lại từ trang quản trị',
+    'File upload đi thẳng object storage bằng presigned URL, server xác nhận dung lượng/loại file khi hoàn tất; tách file khỏi đường ghi câu trả lời',
+    'Giám sát: tỉ lệ gửi thành công theo form, tỉ lệ FLAGGED, thời gian chờ export, tỉ lệ webhook thành công và tuổi của delivery cũ nhất trong DLQ'
+  ],
+  reference: `**Tóm tắt:** Nền tảng form trực tuyến tưởng nhẹ (1 triệu lượt/ngày chỉ ~12 lượt/giây trung bình, đỉnh ~280/giây) nhưng khó ở **bốn chỗ**: (1) form **sửa sau khi đã publish** nên phải có **version bất biến** và câu hỏi có **key ổn định**; (2) **spam/bot** làm sai báo cáo nên chống theo **điểm rủi ro nhiều lớp**, chỉ hiện CAPTCHA khi nghi ngờ và cách ly (quarantine) thay vì xoá; (3) **export** form lớn phải là job **async streaming** ra S3 có mốc dữ liệu cố định; (4) **webhook** sang CRM của khách phải **at-least-once + retry + ký HMAC + DLQ** vì bên nhận có thể tắt máy. Đường submit chính chỉ ghi JSONB gốc + outbox rồi trả ngay, mọi việc nặng làm sau.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Form động (dynamic form):** form mà danh sách câu hỏi, thứ tự, câu nào bắt buộc được cấu hình bằng dữ liệu (schema JSON lưu trong DB), không phải viết cứng trong code; đổi form không cần deploy lại app.
+- **Version bất biến:** mỗi lần publish sinh một phiên bản mới, các phiên bản cũ không bao giờ bị sửa. Trả lời luôn ghi kèm số version của form lúc người ta điền.
+- **Key câu hỏi ổn định:** mã nội bộ của câu hỏi (ví dụ q3) không đổi dù chủ form sửa nhãn hiển thị hay đổi thứ tự. Báo cáo chạy theo key, không chạy theo chữ trên màn hình.
+- **Logic điều kiện (conditional logic):** câu hỏi chỉ hiện khi điều kiện trước đó đúng, ví dụ chọn "có con" mới hiện "bao nhiêu con".
+- **Webhook:** khi có sự kiện (trả lời mới), hệ thống của bạn chủ động gọi một URL HTTP của khách hàng (CRM) để báo, thay vì khách phải tự vào hỏi lại. Giống như bạn nhắn tin báo chứ không bắt khách ngồi canh cửa.
+- **At-least-once:** đảm bảo gửi ít nhất một lần, có thể gửi trùng khi mạng chập chờn; bên nhận phải khử trùng bằng event_id. Ngược với "exactly-once" (đúng một lần) vốn không làm được qua mạng thật.
+- **HMAC:** chữ ký bằng khoá bí mật tính trên nội dung gửi đi; bên nhận tính lại chữ ký và so khớp để chắc tin nhắn đúng do bạn gửi và không bị sửa giữa đường.
+- **Quarantine (cách ly):** cách ly trả lời nghi spam vào trạng thái FLAGGED: giữ dữ liệu, loại khỏi báo cáo mặc định, chờ người xem xét; không xoá ngay để tránh oan.
+- **DLQ (dead letter queue, hàng đợi thư chết):** nơi chứa các webhook gửi thất bại quá số lần retry, để con người xem và gửi lại bằng tay thay vì mất hẳn.
+- **Presigned URL:** link tải lên/tải xuống tạm thời do server cấp cho object storage (S3), trình duyệt dùng thẳng link đó mà không qua server ứng dụng.
+- **Watermark (mốc nước):** mốc thời gian dữ liệu cố định tại thời điểm tạo export; file xuất chỉ gồm trả lời tới mốc đó, kể cả khi đang xuất có thêm trả lời mới.
+
+### Yêu cầu và quy mô
+- Form động: kéo-thả tạo câu hỏi, publish ra link công khai, logic điều kiện, upload file giới hạn dung lượng.
+- 1 triệu lượt trả lời/ngày, đỉnh ~280 lượt/giây khi đối tác gửi thư mời hàng loạt.
+- Sửa form sau khi đã có trả lời; chống spam; xuất báo cáo lớn; webhook sang CRM kể cả khi CRM tắt máy.
+- Submit p99 dưới 500 ms, không mất trả lời hợp lệ, link công khai uptime 99,95%.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Trung bình ngày | 1.000.000 / 86.400 | ~12 lượt/giây |
+| Giờ hành chính (80% lưu lượng/8 giờ) | 800.000 / 28.800 | ~28 lượt/giây |
+| Đỉnh gửi thư mời (x10) | 28 x 10 | ~280 lượt/giây |
+| Dữ liệu câu trả lời/ngày | 1.000.000 x 2 KB | ~2 GB |
+| File upload/ngày (giả thiết 5% lượt, 1 MB/file) | 50.000 x 1 MB | ~50 GB |
+| Một export form viral (200.000 lượt) | 200.000 x 2 KB | ~400 MB thô |
+
+Kết luận: ghi 280 lượt/giây là việc nhẹ với PostgreSQL. Ba việc nặng thật: **file upload 50 GB/ngày** (phải tách object storage), **export 400 MB** (phải streaming async) và **webhook** tới hệ thống của khách (không kiểm soát được họ bật/tắt máy).
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE form (
+  id              UUID PRIMARY KEY,
+  owner_id        UUID NOT NULL,
+  slug            VARCHAR(60) UNIQUE NOT NULL,   -- đường link công khai /f/{slug}
+  title           VARCHAR(200) NOT NULL,
+  status          VARCHAR(12) NOT NULL,          -- DRAFT, PUBLISHED, CLOSED
+  current_version INT NOT NULL DEFAULT 0
+);
+CREATE TABLE form_version (
+  form_id      UUID NOT NULL,
+  version      INT NOT NULL,
+  schema       JSONB NOT NULL,    -- danh sách câu hỏi theo key ổn định q1, q2...
+  published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (form_id, version)  -- bất biến: chỉ INSERT, không UPDATE
+);
+CREATE TABLE response (
+  id            UUID PRIMARY KEY,
+  form_id       UUID NOT NULL,
+  form_version  INT NOT NULL,     -- version của form lúc người điền gửi
+  submitted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  status        VARCHAR(12) NOT NULL,  -- RECEIVED, FLAGGED
+  submit_token  VARCHAR(64) NOT NULL,  -- client sinh một lần/lượt điền
+  raw           JSONB NOT NULL,        -- đáp án gốc nguyên văn
+  UNIQUE (form_id, submit_token)       -- chống bấm gửi hai lần / gửi lại trùng
+);
+CREATE TABLE answer_flat (
+  response_id  UUID NOT NULL,
+  question_key VARCHAR(20) NOT NULL,   -- q1, q2... theo key ổn định
+  value_text   TEXT,
+  value_num    DOUBLE PRECISION,
+  PRIMARY KEY (response_id, question_key)
+);
+CREATE TABLE webhook_delivery (
+  id            UUID PRIMARY KEY,
+  event_id      UUID UNIQUE NOT NULL,  -- bên nhận khử trùng theo id này
+  form_id       UUID NOT NULL,
+  endpoint      VARCHAR(500) NOT NULL,
+  attempt       INT NOT NULL DEFAULT 0,
+  status        VARCHAR(12) NOT NULL,  -- PENDING, DELIVERED, FAILED, DEAD
+  next_retry_at TIMESTAMPTZ,
+  last_error    TEXT
+);
+CREATE TABLE export_job (
+  id           UUID PRIMARY KEY,
+  form_id      UUID NOT NULL,
+  fmt          VARCHAR(8) NOT NULL,    -- CSV, XLSX
+  status       VARCHAR(12) NOT NULL,   -- QUEUED, RUNNING, DONE, FAILED
+  watermark_at TIMESTAMPTZ NOT NULL,   -- mốc dữ liệu cố định lúc tạo job
+  s3_key       VARCHAR(500),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+- **Hai lớp dữ liệu trả lời:** {{raw}} JSONB là bản gốc bất biến để đối chiếu và khiếu nại; {{answer_flat}} (một dòng một câu trả lời) là bản đã làm phẳng do processor sinh chạy sau, phục vụ báo cáo lọc theo từng câu. Tách hai lớp này để đường submit luôn nhẹ (chỉ ghi một INSERT + một outbox) còn việc bóc tách câu trả lời làm async.
+- **Key tách khỏi nhãn:** schema lưu mỗi câu là {{key: "q3", label: "Bạn bao nhiêu tuổi?", type: "number"}}. Chủ form sửa nhãn thành "Độ tuổi của bạn" chỉ đổi label ở version mới; key q3 giữ nguyên nên báo cáo cũ vẫn đúng.
+- response phân vùng theo submitted_at khi bảng lớn; index (form_id, submitted_at, id) cho phân trang xem trả lời theo con trỏ (cursor), không dùng OFFSET sâu.
+
+### Kiến trúc
+~~~text
+Người điền (browser, không cần đăng nhập tuỳ cấu hình form)
+   | 1. GET /f/{slug} -> CDN cache theo slug+version hiện hành
+   | 2. POST /f/{slug}/responses (form_version, answers, submit_token)
+   v
+API gateway / WAF -> Form service (validate theo schema của đúng version)
+   | ghi response.raw + outbox CÙNG transaction rồi trả 201
+   | file đính kèm: browser -> presigned PUT thẳng S3 (không qua service)
+   v
+PostgreSQL (form, form_version bất biến, response, answer_flat, export, webhook_delivery)
+   ^                                   |
+   | processor async (đọc outbox):     | webhook dispatcher
+   | - làm phẳng answer_flat           | - ký HMAC, timeout 5 giây
+   | - chấm điểm spam -> FLAGGED?       | - retry tăng dần -> DLQ
+   | - xác nhận file trên S3            v
+   v                              CRM của khách (webhook)
+Export worker đọc answer_flat theo form_id + watermark
+   -> streaming từng lô 1.000 dòng -> S3 -> link tải ký tạm thời 24 giờ
+~~~
+
+~~~seq
+title: Gửi một trả lời và bắn webhook
+actors: Người điền | CDN | Form service | Postgres | Processor | Webhook | CRM
+Người điền -> CDN: mở link form (schema version hiện hành)
+Người điền -> Form service: POST responses (submit_token, answers)
+Form service -> Postgres: INSERT response + outbox cùng transaction
+Form service --> Người điền: 201 (đã nhận, response_id)
+Processor -> Postgres: làm phẳng answer_flat, chấm spam
+Processor -> Webhook: tạo delivery (event_id, payload, ký HMAC)
+Webhook -> CRM: POST webhook (timeout 5 giây)
+CRM --> Webhook: 200 (đã nhận, khử trùng theo event_id)
+~~~
+
+- **Submit trả ngay:** Form service chỉ làm validate + ghi một INSERT và một dòng outbox rồi trả 201. Làm phẳng, chấm spam, webhook chạy sau; CRM chậm hay processor nghẽn không làm người điền chờ.
+- **Validate ở server theo đúng version:** trình duyệt có thể bị sửa để gửi field của câu hỏi đã bị logic điều kiện ẩn, hoặc gửi sai kiểu dữ liệu. Server mở schema của form_version đi kèm, chỉ giữ field thuộc schema, sai thì từ chối kèm lỗi rõ ràng.
+- **File không qua service:** file 1 MB x 50.000 lượt/ngày mà đi qua API sẽ đốt băng thông và bộ nhớ. Trình duyệt upload thẳng S3 bằng presigned URL; khi hoàn tất server kiểm tra lại dung lượng và loại file (HEAD object) rồi mới gắn vào trả lời.
+
+### Điểm khó 1: sửa form đã publish mà không vỡ dữ liệu cũ
+
+- Publish không bao giờ UPDATE version cũ: tạo version n+1, chuyển current_version. Người đang điền dở form version 10 mà bấm gửi sau khi chủ form đã publish version 11: server vẫn chấp nhận và lưu kèm form_version=10, validator dùng schema 10.
+- Sửa một câu cũ (đổi từ chọn một đáp án thành chọn nhiều): chỉ có ý nghĩa ở version mới; dữ liệu version cũ giữ nguyên kiểu cũ khi báo cáo phân tích riêng theo version hoặc theo key (processor làm phẳng theo schema của từng version).
+- Đặt một câu hỏi cũ thành bắt buộc: bắt đầu áp dụng từ version mới; trả lời cũ không bị xét lại. Muốn siết chặt với người mở form từ nay trở đi thì publish version mới là xong.
+- Xoá câu hỏi khỏi form: ở version mới chỉ cần bỏ câu đó; dữ liệu cũ vẫn còn nguyên và vẫn xuất được khi lọc theo version cũ. Báo cáo "tổng hợp mọi version" phải quyết định một chính sách rõ (ví dụ gom theo key, câu đã xoá hiển thị cột trống) và ghi trong tài liệu cho chủ form.
+- Người mở form bị cache CDN giữ schema cũ vài phút: chấp nhận được vì server validate theo form_version client gửi kèm, không theo bản cache mới nhất.
+
+### Điểm khó 2: chống spam mà không đuổi người thật
+
+Spam ở form công khai có hai hình: bot tự động điền hàng loạt (làm sai số liệu khảo sát) và kẻ phá có chủ đích. Chống một lớp duy nhất đều hại:
+
+- **Hiện CAPTCHA cho mọi người:** người thật làm chậm và bỏ form (tỉ lệ hoàn thành giảm rõ rệt), còn bot thuê dịch vụ giải CAPTCHA vẫn lọt. Đây là lỗi kinh điển.
+- **Trường bẫy (honeypot):** thêm một ô nhập ẩn trong DOM (người thật không thấy, không gõ); bot điền mù mọi ô sẽ lấp cả ô bẫy -> dấu hiệu nghi ngờ mạnh, gần như không oan người thật.
+- **Thời gian điền tối thiểu:** 20 câu mà gửi trong 2 giây là máy; người thật cần vài chục giây. Dùng làm một điểm cộng vào điểm rủi ro, không dùng một mình để chặn (mạng chậm, điền sẵn nháp đều rối).
+- **Điểm rủi ro nhiều tín hiệu:** IP/tốc độ gửi theo form, thiết bị và trình duyệt bất thường, hành vi chuột/bàn phím trống trơn, danh sách chờ (blocklist) đã biết spam. Cộng điểm qua ngưỡng mới hiện CAPTCHA thử thách; qua ngưỡng cao hơn thì vẫn nhận nhưng cách ly.
+- **Cách ly thay vì xoá:** trả lời FLAGGED mặc định không vào báo cáo chính, chủ form xem được trong hộp cách ly và khôi phục nếu oan. Lý do: mọi bộ lọc đều có dương tính giả; xoá thẳng là mất bằng chứng và khiếu nại không còn gì để đối chiếu.
+- Ngoài ra còn giới hạn tần suất gửi theo IP và theo form ở gateway (giới hạn nhẹ, chỉ để bot tốc độ cao lộ diện sớm), và nút gửi trùng được xử lý bằng submit_token UNIQUE ở tầng dữ liệu chứ không trông chờ giao diện khoá nút bấm.
+
+### Điểm khó 3: xuất báo cáo lớn không treo hệ thống
+
+- Export đồng bộ (bấm nút là chờ server trả file) chết chắc với form 200.000 trả lời: kết nối HTTP treo hàng phút, server nạp ~400 MB vào RAM dễ OOM, một timeout của trình duyệt là phải làm lại từ đầu.
+- Cách làm đúng: tạo export_job (QUEUED) rồi trả ngay export_id; worker lấy job, đọc answer_flat theo từng lô 1.000 dòng (phân trang bằng con trỏ), ghi streaming ra file trên S3, xong thì DONE và cấp link tải ký tạm thời (ví dụ 24 giờ).
+- **Watermark cố định:** lúc tạo job ghi mốc submitted_at hiện tại; export chỉ tính trả lời tới mốc đó. Không có mốc này, file vừa xuất vừa có thêm dữ liệu sẽ lệch số so với màn hình xem trả lời cùng thời điểm, chủ form tưởng báo cáo sai.
+- Giới hạn số job chạy đồng thời theo mỗi tenant (ví dụ 2) để một khách xuất file khổng lồ không đói CPU của cả hệ thống; job xếp hàng thì báo rõ vị trí chờ.
+- Excel (.xlsx) có giới hạn cứng khoảng 1.048.576 dòng một sheet: form lớn hơn phải tự động tách nhiều sheet hoặc gợi ý CSV; đây là chi tiết thực tế hay bị quên tới khi khách báo file mở không lên.
+
+### Điểm khó 4: webhook khi CRM của khách tắt máy
+
+- Webhook là lời hứa "báo cho khách", mà khách có thể tắt CRM cuối tuần, đổi URL, hoặc trả lời chậm 30 giây. Nếu dispatcher cứ giữ kết nối chờ CRM, hàng đợi webhook nghẽn và trả lời mới không báo được nữa.
+- Thiết kế: mỗi event sinh một webhook_delivery với event_id duy nhất; dispatcher gọi POST với timeout ngắn (5 giây), ký HMAC-SHA256 trên body bằng secret của endpoint để CRM xác thực nguồn.
+- Thất bại thì retry tăng dần: 1 phút, 5 phút, 30 phút, 2 giờ, 12 giờ; sau khoảng 5 lần vẫn hỏng thì chuyển DEAD vào DLQ. Nghĩa là giao hàng **at-least-once**: có thể gửi trùng khi CRM nhận được nhưng trả lời timeout, nên payload mang event_id và tài liệu hướng dẫn khách khử trùng theo event_id đó.
+- Trang quản trị webhook cho chủ form xem từng delivery (thời gian gửi, mã trả về, lỗi), và nút **gửi lại** một delivery DEAD sau khi đã sửa URL. Không có nút này, mỗi lần CRM đối tác sửa cấu hình là một lần phải nhờ đội vận hành can thiệp tay vào DB.
+- Tách dispatcher theo tenant khi cần: một CRM chậm của khách lớn không được chiếm hết worker khiến khách nhỏ không nhận được webhook. Ở quy mô vừa, một hàng đợi + timeout 5 giây thường đã đủ; nói rõ điểm này khi phỏng vấn.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Chủ form sửa form giữa lúc khách đang điền | Khách gửi schema version cũ | Chấp nhận, lưu kèm form_version cũ, validate theo schema đó |
+| Bấm gửi hai lần / mạng retry | Trả lời trùng, báo cáo sai | submit_token UNIQUE theo form, gửi lại cùng token trả về response_id cũ |
+| Bot điền 80.000 lượt trong 20 phút | Sai báo cáo, tốn lưu trữ | Điểm rủi ro + cách ly FLAGGED, chỉ hiện CAPTCHA khi rủi ro cao |
+| CRM của khách tắt máy 2 ngày | Mất thông báo trả lời mới | Retry tăng dần, DEAD vào DLQ, gửi lại bằng tay sau khi khách sửa |
+| Export form 200.000 dòng đồng bộ | Timeout, OOM server | Job async + streaming + watermark, giới hạn job/tenant |
+| File upload giả dung lượng trong presigned URL | File lậu/trống lọt vào | Server HEAD object kiểm lại dung lượng và loại khi xác nhận hoàn tất |
+| S3 chập chờn lúc export | Job FAILED giữa chừng | Retry job từ đầu (đọc lại theo watermark nên kết quả nhất quán) |
+
+### Giám sát
+- Tỉ lệ gửi thành công theo form và theo version, p99 submit, tỉ lệ FLAGGED (tăng đột biến = đang bị bot hoặc bộ lọc bắt oan), số trả lời theo version để phát hiện form bị cache cũ lâu.
+- Export: thời gian chờ trong hàng đợi, thời gian chạy theo số dòng, tỉ lệ FAILED.
+- Webhook: tỉ lệ DELIVERED lần đầu, số delivery ở DEAD, tuổi của delivery PENDING cũ nhất (quá 1 giờ là phải có người nhìn), tỉ lệ 4xx/5xx/timeout theo endpoint.
+- Lưu trữ: dung lượng file upload/ngày theo tenant, dung lượng answer_flat, chi phí S3 theo form lớn.
+
+### Ví dụ đời thực
+Một nền tảng form phục vụ chuỗi bán lẻ khảo sát khách hàng sau mua: đối tác gửi SMS mời 500.000 khách lúc 9 giờ sáng, tạo đỉnh ~300 lượt/giây. Hai sự cố xảy ra cùng ngày. Thứ nhất, một form tuyển dụng dùng chung nền tảng bị bot điền 80.000 lượt trong 20 phút (bình thường 2.000 lượt/ngày); lúc đó hệ thống hiện CAPTCHA cho mọi người điền ở mọi form, tỉ lệ hoàn thành của form khảo sát bán lẻ tụt 12% vì người thật bị làm phiền. Nhóm sửa: (1) honeypot + thời gian điền tối thiểu + điểm rủi ro theo IP/thiết bị; (2) chỉ hiện CAPTCHA khi điểm rủi ro cao; (3) nghi ngờ thì cách ly FLAGGED và loại khỏi báo cáo, không xoá. Kết quả: spam lọt báo cáo dưới 0,5%, tỉ lệ hoàn thành của form bán lẻ về lại như cũ. Thứ hai, CRM của một đối tác trả lời webhook mất 30 giây, dispatcher giữ kết nối chờ nên webhook của mọi khách chậm theo, độ trễ báo trả lời mới lên 4 giờ. Nhóm sửa: timeout 5 giây, retry tăng dần, DLQ kèm nút gửi lại trên trang quản trị, và chuyển export Excel đồng bộ (vốn làm OOM với form 300.000 dòng) sang job async streaming có watermark. Độ trễ webhook p95 về 8 giây, export form lớn hoàn tất trong 3 phút thay vì timeout liên tục.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế nền tảng form theo bốn quyết định. Thứ nhất, form có version bất biến: mỗi lần publish sinh version mới, câu hỏi có key ổn định tách khỏi nhãn hiển thị, mỗi trả lời gắn form_version, nên chủ form sửa form thoải mái mà dữ liệu cũ vẫn đúng; server validate lại theo schema của đúng version đó. Thứ hai, đường submit rất nhẹ: 1 triệu lượt/ngày chỉ là khoảng 12 lượt/giây trung bình, đỉnh vài trăm, nên em chỉ ghi JSONB gốc cộng outbox trong cùng transaction rồi trả ngay, processor làm sau mới làm phẳng thành answer_flat cho báo cáo. Thứ ba, chống spam nhiều lớp theo điểm rủi ro: honeypot, thời gian điền tối thiểu, tín hiệu IP và thiết bị; CAPTCHA chỉ hiện khi rủi ro cao để không đuổi người thật, và trả lời nghi ngờ thì cách ly FLAGGED chứ không xoá, tránh oan. Thứ tư, export và webhook đều async: export là job streaming ra S3 với watermark cố định lúc tạo job, webhook at-least-once với event_id để khử trùng, ký HMAC, timeout ngắn, retry tăng dần rồi vào DLQ cho gửi lại tay. File upload cho đi thẳng S3 bằng presigned URL để không đốt băng thông của service. Em giám sát tỉ lệ FLAGGED, thời gian chờ export và tuổi của webhook chưa giao được."
+
+> Senior tip: trong bài form trực tuyến, câu hỏi bẫy nhất không phải "chịu mấy triệu lượt" mà là "khách đang điền dở thì chủ form sửa form, bạn xử lý sao?" và "bot điền khống thì báo cáo của khách sai ai chịu?". Trả lời được version bất biến + key ổn định + quarantine là qua được hai bẫy này. Và một kinh nghiệm xương máu: đừng hiện CAPTCHA cho mọi người để chống bot — bạn sẽ chống được bot nhưng đuổi luôn khách thật; chống spam tốt là chống theo rủi ro và cách ly để còn đường khiếu nại.`,
+  followups: [
+    'Khách đang điền form version 10 thì chủ form publish version 11 và đóng version 10: lượt điền đó gửi lên có được chấp nhận không, lưu version nào?',
+    'Chủ form đổi một câu từ "chọn một đáp án" thành "chọn nhiều đáp án": báo cáo tổng hợp cả hai version sẽ hiển thị và đếm thế nào?',
+    'Bộ lọc spam bắt oan cả một trường học dùng chung một IP NAT: bạn phát hiện và khôi phục hàng loạt từ FLAGGED ra sao?',
+    'CRM của khách bảo "chúng tôi chỉ nhận webhook đúng một lần": bạn giải thích và thiết kế phía nhận để họ tự khử trùng theo event_id thế nào?',
+    'Một form có 5 lượt trả lời/giây liên tục trong 3 ngày (viral): đường submit, export và webhook thay đổi ra sao?'
+  ],
+  related: ['design-028', 'design-067', 'sd-092']
+},
+{
+  id: 'sd-103',
+  title: 'Log tập trung cho 200 service: lưu nóng/lạnh 30 ngày, tìm kiếm nhanh, cảnh báo mất log và bài toán chi phí',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế **hệ thống log tập trung** cho công ty có **200 microservice** (đa số Java Spring Boot trên Kubernetes, vài hệ thống cũ). Mọi service ghi log JSON ra stdout. Log phải: (1) **tìm trong vài giây** theo service, mức log (level), traceId và từ khoá cho 7 ngày gần nhất; (2) vẫn **tìm được 30 ngày** khi điều tra sự cố cũ, chấp nhận chậm hơn; (3) **cảnh báo** cả khi tỉ lệ ERROR tăng lẫn khi một service **im lặng bất thường** (nghi mất log); (4) **không chứa secret/PII** (token, số thẻ, số CCCD) dù developer lỡ log ra; (5) giải thích được **tiền lưu 30 ngày tốn bao nhiêu và vì sao**. Quy mô: mỗi service trung bình 50 dòng log/giây. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: thu thập log của mọi pod kể cả khi pod restart, chuẩn hoá trường (thời gian, service, level, traceId, message, fields), tìm kiếm text + lọc theo thời gian/service/level/traceId, lưu 30 ngày rồi xoá có ghi nhận, cảnh báo tỉ lệ ERROR và cảnh báo vắng log (absence), trang xem chi phí theo team/service. Non-functional: ingest đỉnh gấp khoảng 4 lần trung bình vẫn không nghẽn, truy vấn 7 ngày p95 dưới 3 giây (có giới hạn kết quả), mất log dưới 0,1% số dòng ghi, không log secret/PII, chi phí dự đoán được theo tháng. Hỏi rõ: "lưu 30 ngày" là giữ tối thiểu hay phải xoá đúng ngày 30 vì tuân thủ, log kiểm toán/pháp lý có tách riêng không, ai trả tiền log của service nào (tính chi phí theo team). Phân biệt rõ log (dùng để debug, tìm kiếm theo text) với metric (số đo theo thời gian) và trace (dấu vết một request đi qua nhiều service) — bài này chỉ thiết kế log, hai thứ kia chỉ ghép qua traceId. Out-of-scope: thay thế APM/tracing, lưu log pháp lý 7 năm.` },
+    { name: 'Estimation', minutes: 5, guide: `200 service x 50 dòng/giây = 10.000 dòng/giây trung bình, đỉnh x4 = 40.000 dòng/giây. Một ngày: 10.000 x 86.400 = 864 triệu dòng. Mỗi dòng JSON ~400 byte -> ~346 GB/ngày thô, 30 ngày ~10,4 TB thô trước nén/index. Tầng nóng (hot) 7 ngày cần tìm nhanh: giả sử sau nén + index mục lục từ khoá còn ~250 byte/dòng -> 864 triệu x 7 x 250 byte ~ 1,5 TB bản chính (chưa tính replica). Tầng lạnh (cold) ngày 8-30 lưu file Parquet nén theo cột ~40 byte/dòng -> 864 triệu x 23 x 40 byte ~ 0,8 TB trên object storage (S3), rẻ hơn hot cả chục lần mỗi GB. Kết luận phải nói thành lời: giữ cả 30 ngày ở tầng nóng tốn gấp nhiều lần tiền mà 95% truy vấn chỉ đụng tới vài ngày gần nhất; tiền nằm ở tầng nóng (máy + index + replica), không nằm ở byte lạnh.` },
+    { name: 'API & data model', minutes: 5, guide: `Ứng dụng KHÔNG gọi API log, chỉ ghi stdout JSON; agent trên node (Fluent Bit dạng DaemonSet) thu thập và đẩy Kafka topic log.raw.v1 partition theo service. API cho người dùng: GET /search?q=&service=&level=&traceId=&from=&to=&limit= (tối đa 1.000 dòng, bắt buộc có khoảng thời gian), GET /search/export (job tải file khi cần nhiều dòng), GET /alerts, GET /costs?team= (chi phí theo service từ nhãn owner). Dòng log chuẩn hoá: @timestamp, service.name, service.version, k8s.namespace/pod, log.level, trace.id, message, error.type/error.stack, fields còn lại (đã che secret/PII), ingest_time do hệ thống đóng dấu. Chính sách vòng đời index (ILM): index theo ngày (logs-2026-12-10) -> hot 0-7 ngày -> chuyển lạnh ngày 8 -> xoá sau ngày 30. Bảng đếm dòng: ingest_counter(service, minute, agent_sent, processor_parsed) để đối soát mất log.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Pod ghi stdout JSON -> Agent DaemonSet trên mỗi node (buffer đĩa ngắn, gửi Kafka) -> Kafka (log.raw.v1, partition theo service, chỉ đệm khoảng 24 giờ không phải kho lưu trữ) -> Stream processor (parse JSON, gắn metadata namespace/pod/version, CHE secret/PII ngay tại đây, ghi ingest_counter). Processor rẽ ba nhánh độc lập: (1) Hot store OpenSearch/Loki 7 ngày có index từ khoá cho tìm nhanh; (2) Cold sink ghi Parquet hằng ngày lên S3 (giữ 30 ngày, độc lập với hot để hot chết vẫn không mất bằng chứng); (3) Alert engine đọc từ Kafka trước khi vào store, cộng thêm heartbeat đếm dòng theo service-phút để cảnh báo vắng log. UI tìm kiếm định tuyến theo khoảng thời gian: trong 7 ngày hỏi hot store, quá 7 ngày tạo job quét lạnh báo kết quả vài phút. Job lifecycle chạy nền chuyển và xoá index đúng hạn.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) Vì sao tách tầng nóng/lạnh: chi phí tầng nóng gồm máy tính index + đĩa SSD + replica, đắt hơn S3 cả chục lần/GB; dữ liệu truy vấn cũ rất hiếm (nêu giả thiết đo được: 95% truy vấn trong 48 giờ, 99% trong 7 ngày) nên ngày 8-30 chấp nhận tìm chậm bằng job quét Parquet. (2) Công thức chi phí và các đòn bẩy giảm tiền: tắt DEBUG ở production, bỏ trường thừa/JSON lồng sâu, sizing theo dòng thật, retention tách theo level nếu tuân thủ cho phép, hiển thị chi phí theo team (showback) để service ồn tự tiết chế. (3) Tìm nhanh: index theo ngày + partition theo service, truy vấn theo traceId đi index exact riêng, từ khoá tự do bắt buộc kèm khoảng thời gian và limit, timeout truy vấn để một câu tìm toàn cục không treo cluster. (4) Cảnh báo vắng log: so sánh dòng/phút của service với baseline cùng khung giờ, chỉ cảnh báo khi service đang có pod sẵn sàng; cảnh báo tỉ lệ ERROR tính trên tổng dòng cùng cửa sổ chứ không đếm tuyệt đối. (5) Che secret/PII ở processor trước cả hai nhánh lưu trữ, cộng quy tắc cấm log token/số thẻ ở phía ứng dụng và test trong CI. Failure modes: hot store sập (Kafka đệm, lạnh vẫn ghi), agent chết pod restart mất buffer chưa gửi, lệch đồng hồ pod, một service log cả số thẻ.` }
+  ],
+  rubric: [
+    'Phân biệt log với metric và trace; ứng dụng chỉ ghi stdout JSON, hạ tầng thu thập (agent + hàng đợi) chứ ứng dụng không tự đẩy log',
+    'Ước lượng có phép tính nối tiếp: 10.000 dòng/giây -> 864 triệu dòng/ngày -> ~346 GB/ngày thô -> tách chi phí hot 7 ngày và cold 23 ngày',
+    'Tách tầng nóng/lạnh có lý do đo được: nóng đắt vì máy index + SSD + replica, 95-99% truy vấn ở vài ngày gần nhất nên ngày 8-30 chấp nhận tìm chậm ở lạnh',
+    'Cold ghi độc lập từ processor (Parquet lên S3) để hot store sập vẫn giữ bằng chứng; lifecycle chuyển tầng và xoá đúng ngày 30 bằng chính sách vòng đời index',
+    'Che secret/PII ngay ở tầng processor trước cả hai nhánh lưu trữ, kèm quy tắc phía ứng dụng; không để dữ liệu nhạy cảm vào cả hot lẫn cold',
+    'Tìm kiếm có kỷ luật: bắt buộc khoảng thời gian, giới hạn số dòng, index theo ngày/service, traceId đi đường exact riêng, truy vấn lạnh là job async có báo tiến độ',
+    'Cảnh báo vắng log bằng baseline dòng/phút theo khung giờ và điều kiện pod sẵn sàng, tránh báo động giả ban đêm/deploy; cảnh báo ERROR theo tỉ lệ',
+    'Phát hiện mất log âm thầm bằng đối soát đếm dòng agent gửi vs processor nhận theo từng service/phút',
+    'Kiểm soát chi phí bằng đòn bẩy cụ thể: tắt DEBUG production, chuẩn hoá schema bỏ trường thừa, showback chi phí theo team từ nhãn service',
+    'Giám sát ingest lag theo partition, dung lượng hot/cold theo ngày, độ lệch đếm dòng, tỉ lệ truy vấn lạnh và chi phí ước tính theo service'
+  ],
+  reference: `**Tóm tắt:** Log tập trung cho 200 service là bài toán **thu thập không mất + tìm nhanh ở gần + tìm chậm ở xa + tiền rõ ràng**. Ba quyết định chính: (1) **tách tầng nóng/lạnh**: 7 ngày đầu ở hot store có index mục lục từ khoá để tìm trong vài giây, ngày 8-30 xuống lạnh Parquet trên S3 tìm bằng job chậm vài phút — vì tiền nằm ở tầng nóng chứ không nằm ở byte lạnh; (2) **che secret/PII ngay tại processor**, trước khi dữ liệu vào bất kỳ nơi lưu trữ nào; (3) **cảnh báo hai chiều**: tỉ lệ ERROR tăng và service im lặng bất thường (vắng log), cộng đối soát đếm dòng agent gửi/processor nhận để không mất log âm thầm. Ước lượng gốc: 10.000 dòng/giây = 864 triệu dòng/ngày = ~346 GB/ngày thô.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Log:** dòng chữ máy ghi lại một việc vừa xảy ra ("đã thanh toán đơn 123, mất 40 ms"). Dùng để đọc và tìm kiếm text khi điều tra.
+- **Metric (số đo):** con số theo thời gian như "CPU 70%", "500 request/giây". Dùng để vẽ biểu đồ và cảnh báo ngưỡng; khác log ở chỗ metric không đọc được nội dung từng việc.
+- **Trace (dấu vết):** hồ sơ của một request đi qua nhiều service, có một traceId chung để ghép các log rời rạc lại thành một hành trình. Log tập trung chứa traceId để tra ngược sang trace.
+- **Hot store (kho nóng):** nơi lưu gần đây có index để tìm trong vài giây; đắt vì phải có máy tính mục lục và đĩa tốc độ cao liên tục.
+- **Index (mục lục từ khoá):** cấu trúc giống mục lục cuối sách: mỗi từ khoá chỉ tới các dòng chứa nó, tìm theo từ khoá không phải quét toàn bộ dữ liệu.
+- **ILM (index lifecycle management, quản lý vòng đời index):** chính sách tự động chuyển index qua các tầng theo tuổi (nóng -> lạnh -> xoá) thay vì con người dọn tay.
+- **Parquet:** định dạng file lưu bảng dữ liệu kiểu cột, nén rất tốt, hợp để quét phân tích khối lượng lớn trên object storage; đổi lại không có index để tìm từng dòng tức thì.
+- **Heartbeat (nhịp tim):** tín hiệu đều đặn "tôi còn sống, vẫn đang ghi log" — ở đây suy ra từ số dòng log/phút của service; mất nhịp là dấu hiệu đường thu thập hoặc chính service có vấn đề.
+- **Backpressure (áp lực ngược):** khi hạ tầng dưới chậm, tín hiệu "chậm lại" lan ngược lên trên để không dồn ứ tới sập.
+- **Showback:** hiển thị chi phí cho đúng team/service tiêu thụ (chưa thu tiền thật, mới cho thấy để tự điều tiết), khác chargeback là thu tiền thật.
+- **Redaction (che dữ liệu):** thay phần nhạy cảm trong dòng log bằng dấu che, ví dụ thẻ 4111********1111, để giữ cấu trúc điều tra mà không lộ dữ liệu thật.
+
+### Yêu cầu và quy mô
+- 200 service, trung bình 50 dòng/giây/service = 10.000 dòng/giây; đỉnh gấp ~4 lần.
+- Tìm vài giây trong 7 ngày (theo service, level, traceId, từ khoá); tìm được 30 ngày với độ chậm chấp nhận được.
+- Cảnh báo tỉ lệ ERROR tăng và cảnh báo vắng log; không chứa secret/PII; chi phí theo tháng và theo team phải giải thích được.
+- Log là để điều tra, không thay metric/trace; hai hệ kia chỉ ghép qua traceId.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Dòng/giây trung bình | 200 x 50 | 10.000 |
+| Dòng/ngày | 10.000 x 86.400 | 864 triệu |
+| Thô/ngày (400 byte/dòng) | 864 triệu x 400 | ~346 GB |
+| Thô 30 ngày | 346 GB x 30 | ~10,4 TB |
+| Hot 7 ngày (250 byte/dòng sau nén + index) | 864 triệu x 7 x 250 byte | ~1,5 TB bản chính |
+| Cold 23 ngày (Parquet ~40 byte/dòng) | 864 triệu x 23 x 40 byte | ~0,8 TB trên S3 |
+| Đỉnh ingest | 10.000 x 4 | 40.000 dòng/giây |
+
+Cách đọc bảng tiền: 23 ngày lạnh chỉ ~0,8 TB file nén trên object storage (rẻ, tính bằng vài chục đô la/tháng theo giá phổ biến), trong khi 7 ngày nóng ~1,5 TB bản chính chưa kể replica và máy chạy cluster tìm kiếm liên tục — **tiền chủ yếu nằm ở tầng nóng**. Vì vậy kéo dài hot từ 7 lên 30 ngày gần như nhân bốn chi phí chính để phục vụ 1% truy vấn cũ, trong khi chuyển ngày 8-30 xuống lạnh chỉ tốn thêm một ít dung lượng S3. Đây là phép tính phải nói được thành lời khi phỏng vấn, kèm giả thiết rõ ràng (400 byte/dòng, 250 byte sau nén + index) vì giá máy thật lấy bảng giá hiện hành tại thời điểm tính tiền thật.
+
+### Kiến trúc
+~~~text
+Pod (app chỉ ghi stdout JSON, tắt DEBUG ở production)
+   v
+Agent DaemonSet trên mỗi node (đọc log của pod, buffer đĩa ngắn)
+   | partition theo service_name
+   v
+Kafka log.raw.v1 (đệm ~24 giờ, chịu được store chết tạm thời)
+   v
+Stream processor: parse + gắn metadata (namespace, pod, version)
+   | che secret/PII (token, thẻ, CCCD...) NGAY TẠI ĐÂY
+   | ghi ingest_counter(service, phút): agent_sent vs parsed
+   +--> Hot store 7 ngày: index theo ngày + từ khoá + traceId exact
+   +--> Cold sink: gom theo ngày -> file Parquet -> S3 (tổng 30 ngày)
+   +--> Alert engine (đọc ở Kafka): tỉ lệ ERROR + nhịp log/phút
+UI tìm kiếm: <= 7 ngày -> hot (vài giây, limit 1.000 dòng)
+             > 7 ngày  -> job quét lạnh (vài phút, báo tiến độ)
+ILM job: index ngày 8 chuyển lạnh, hết ngày 30 xoá kèm ghi nhận kiểm toán
+~~~
+
+~~~seq
+title: Một dòng log đi trong ngày đầu và ngày thứ mười
+actors: Pod | Agent | Kafka | Processor | Hot | S3
+Pod -> Agent: ghi một dòng JSON ra stdout
+Agent -> Kafka: gửi kèm nhãn service
+Kafka --> Processor: giao dòng log
+Processor -> Processor: gắn metadata và che PII
+Processor -> Hot: ghi dòng (dashboard tìm vài giây)
+Processor -> S3: ghi vào file Parquet theo ngày
+Người dùng -> Hot: tìm traceId trong 7 ngày (vài giây)
+Người dùng -> S3: tìm từ khoá ngày thứ mười (job vài phút)
+~~~
+
+- **Ứng dụng không tự đẩy log đi đâu cả:** app chỉ in ra stdout. Agent của hạ tầng thu, nên restart app, đổi ngôn ngữ app hay app nghẽn đều không làm app chết theo đường log. Đây là nguyên tắc tách bạch quan trọng nhất khi mở đầu bài.
+- **Kafka chỉ là đệm:** giữ khoảng 24 giờ để chịu khi hot store bảo trì/sập vài giờ. Dùng Kafka làm kho lưu 30 ngày vừa tốn đĩa replicate vừa không có index tìm kiếm — sai việc của nó.
+- **Nhánh lạnh độc lập:** file Parquet ngày hôm đó được ghi từ processor thẳng xuống S3, không phụ thuộc hot store. Hot sập cả ngày thì ngày hôm đó vẫn có bản lạnh để điều tra hôm sau (chấp nhận tìm chậm một ngày).
+
+### Vì sao không giữ cả 30 ngày ở tầng nóng
+
+- **Tiền:** như bảng trên, hot đắt vì máy phải chạy liên tục để index và trả lời tìm kiếm, cộng đĩa SSD và replica; lạnh trên S3 rẻ hơn cả chục lần mỗi GB. Giữ 30 ngày nóng là trả tiền 30 ngày để phục vụ thói quen truy vấn của 7 ngày.
+- **Hành vi truy vấn đo được:** ở hệ thống thật, phần lớn truy vấn log phục vụ điều tra sự cố đang nóng: khoảng 95% trong 48 giờ, khoảng 99% trong 7 ngày (đây là giả thiết cần đo lại bằng chính log truy vấn của hệ thống, không phải chân lý). Số còn lại là rà soát cũ, chậm vài phút hoàn toàn chấp nhận được.
+- **Đánh đổi phải nói rõ:** truy vấn lạnh quét file Parquet theo ngày và theo service (partition) nên cần thu hẹp khoảng thời gian; truy vấn từ khoá tự do toàn cục 30 ngày sẽ rất đắt và phải chạy job nền báo tiến độ, kèm giới hạn dòng. Đổi lại truy vấn theo traceId ở lạnh vẫn nhanh tương đối nhờ lọc theo ngày chạy của trace.
+- Tuỳ chọn ở giữa: warm tier — dữ liệu ngày 8-30 vẫn tìm được trên snapshot lạnh của hot store nhưng chậm và tốn ít máy hơn bản nóng. Nói như một phương án trung gian có giá, không phải mặc định.
+
+### Tìm nhanh: kỷ luật truy vấn quan trọng hơn máy to
+
+- **Bắt buộc khoảng thời gian:** tìm không có from/to là quét 6 tỷ dòng. API từ chối hoặc tự đặt mặc định 24 giờ gần nhất có ghi chú rõ.
+- **Index theo ngày và theo service:** dữ liệu chia theo từng ngày, trong ngày khoanh theo service.name; truy vấn "payment-service, hôm nay, ERROR" chỉ chạm đúng một ngăn nhỏ.
+- **traceId là đường riêng:** traceId là chuỗi exact ít giá trị trùng lặp nên vào index dạng từ khoá nguyên bản (keyword), không phân tích từ. Tìm theo traceId phải ra trong vài giây kể cả khi message không chứa từ đó.
+- **Từ khoá tự do là đường đắt:** câu tìm một từ phổ biến ("timeout") trong 7 ngày có thể khớp hàng chục triệu dòng. Giới hạn trả tối đa 1.000 dòng, có nút "tải thêm bằng job xuất file", và timeout truy vấn để một câu tìm tệ không treo cả cluster của người khác.
+- Lệch đồng hồ giữa các pod làm dòng log nhảy thời gian: processor đóng dấu ingest_time của chính hệ thống tại thời điểm nhận, tìm kiếm vận hành dùng ingest_time, còn thời gian pod ghi chỉ để tham khảo. Đây là chỗ hay bị quên khi đối soát sự cố xuyên máy.
+
+### Cảnh báo: ERROR tăng và im lặng đều nguy hiểm
+
+- **Tỉ lệ ERROR, không phải số tuyệt đối:** ERROR tăng gấp đôi có thể chỉ vì lưu lượng tăng gấp đôi. Cảnh báo so phần trăm ERROR trên tổng dòng cùng cửa sổ 5-10 phút, kèm ngưỡng tối thiểu số dòng để tránh nhiễu khi lưu lượng nhỏ.
+- **Cảnh báo vắng log (absence):** mỗi service có nhịp dòng/phút theo khung giờ. Nếu một service đang có pod sẵn sàng mà 10-15 phút không có dòng nào, hoặc nhịp tụt dưới 10% baseline cùng khung giờ hôm qua, cảnh báo. Đây là cách bắt lỗi "agent quên gắn cho namespace mới" hay "app treo ghi log im lặng" mà cảnh báo ERROR không bao giờ thấy vì không có gì để mà lỗi.
+- **Chống báo động giả:** ban đêm và cuối tuần nhịp thấp là bình thường nên dùng baseline theo khung giờ trong tuần; đang deploy thì nhịp có thể khựng vài phút nên có thời gian dung thứ; service không có traffic thật (job chạy theo lịch) phải đăng ký lịch nhịp riêng thay vì áp baseline chung.
+- Alert engine đọc dòng từ Kafka ngay sau processor che PII, chạy **trước** khi phụ thuộc hot store, để hot store chậm không làm cảnh báo chậm theo.
+
+### Chi phí: ba đòn bẩy thật sự
+
+1. **Giảm số dòng ghi:** DEBUG phải tắt ở production bằng cấu hình tập trung; một service bật DEBUG toàn cục có thể gấp ba lưu lượng của mình. Đây là đòn bẩy lớn nhất và rẻ nhất.
+2. **Giảm byte mỗi dòng:** chuẩn hoá schema chung (một lần khai báo trường cho 200 service), bỏ JSON lồng sâu và stacktrace lặp lại nguyên khối khi cùng một lỗi lặp hàng nghìn lần (gộp đếm "lỗi này đã xảy ra N lần trong phút này"). Chú ý: đây là giảm ở nguồn và ở processor, khác bài toán "bão log" là bảo vệ pipeline khi một service phát điên.
+3. **Showback theo team:** gắn nhãn owner/team cho từng service ngay từ metadata Kubernetes; trang chi phí quy dung lượng hot + số job lạnh + file S3 về đúng team. Khi một team thấy log của họ chiếm phần lớn hoá đơn, họ tự tắt DEBUG và gộp log — kỷ luật tiền thường đến từ việc nhìn thấy số, không cần thu tiền thật.
+
+### Không mất log âm thầm: đối soát đếm dòng
+
+- Agent ghi lại số dòng đã gửi theo từng service và phút (agent_sent); processor ghi số dòng parse được (parsed). Job đối soát so hai số: lệch trên ngưỡng (ví dụ 0,1%) thì cảnh báo kèm service cụ thể.
+- Nhờ đối soát này mới phân biệt được ba tình huống hay lẫn: app thật sự không ghi gì (không có dòng ở agent), đường truyền mất ở giữa (agent gửi nhiều hơn processor nhận), và processor parse lỗi JSON (agent_sent khớp số dòng vào Kafka nhưng parsed thiếu).
+- Pod bị xoá đột ngột (OOMKill, node chết) trước khi agent kịp gửi buffer trên đĩa: mất đúng đoạn log cuối của pod đó. Giảm thiểu bằng buffer ghi xuống đĩa của agent và gửi theo đợt ngắn, nhưng phải thừa nhận còn một cửa sổ mất nhỏ và đo nó bằng tỉ lệ đối soát, thay vì hứa "không mất một dòng nào" không thực tế.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Hot store sập/bảo trì | Tìm 7 ngày gián đoạn vài giờ | Kafka đệm 24 giờ, nhánh lạnh vẫn ghi, tìm lạnh thay thế tạm thời |
+| Một namespace quên gắn agent | Service không có log nào cả | Cảnh báo vắng log theo baseline + đối soát đếm dòng lệch 100% |
+| Pod lệch đồng hồ vài phút | Log chen sai thứ tự theo thời gian | Dùng ingest_time của processor làm mốc vận hành chính |
+| Developer log cả token/số thẻ | Rò PII vào cả hot lẫn lạnh | Che ở processor + quy tắc cấm log + test CI bắt mẫu token trong log thử |
+| Một câu tìm từ khoá toàn cục 30 ngày | Treo cluster, tốn máy quét lạnh | Bắt buộc khoảng thời gian, limit dòng, job lạnh async có tiến độ |
+| Service bật DEBUG ở production | Lưu lượng gấp ba, hoá đơn phình | Cấu hình log tập trung theo môi trường + showback chi phí theo team |
+| Pod chết trước khi agent gửi buffer | Mất đoạn log cuối của pod | Buffer đĩa + gửi đợt ngắn; đo bằng tỉ lệ đối soát, thừa nhận cửa sổ mất nhỏ |
+
+### Giám sát
+- Ingest lag theo partition của Kafka, độ lệch agent_sent vs parsed theo service/phút, dung lượng hot theo ngày và dung lượng Parquet tích luỹ, số truy vấn lạnh và thời gian hoàn thành.
+- Nhịp dòng/phút của từng service so baseline, tỉ lệ ERROR theo cửa sổ, tỉ lệ truy vấn bị timeout vì thiếu khoảng thời gian.
+- Chi phí ước tính theo ngày quy về team (dung lượng hot có replica + dung lượng S3 + máy cluster chia theo truy vấn), và danh sách service tốn nhất để xem xét.
+
+### Ví dụ đời thực
+Một công ty giữ toàn bộ 30 ngày log ở hot store cho "chắc ăn" rồi nhận hoá đơn hạ tầng tăng đều mỗi tháng mà không ai giải thích được. Nhóm vận hành đo log truy vấn thật trong 30 ngày: 96% truy vấn chạm 7 ngày gần nhất, chỉ 1,8% chạm quá 14 ngày. Họ chuyển sang ILM: 7 ngày nóng, ngày 8-30 xuống lạnh Parquet trên S3, hết ngày 30 xoá. Kết quả: dung lượng hot giảm khoảng 60%, hoá đơn liên quan log giảm khoảng 45% trong tháng đầu. Đánh đổi lộ ra ngay: một truy vấn điều tra sự cố 20 ngày trước từ khoá tự do phải chạy job lạnh 60-90 giây thay vì 2 giây, nên UI ghi rõ "kết quả lạnh, đang quét" và vẫn trả ngay các dòng trong 7 ngày trước. Cùng đợt đó, hệ thống đối soát đếm dòng bắt được một namespace mới không được gắn agent trong 3 giờ — trước đây lỗi này chỉ bị phát hiện nhiều ngày sau khi cần log để điều tra mà không có. Cảnh báo vắng log (nhịp 0 trong khi service có pod sẵn sàng) được thêm ngay sau sự cố đó, và tỉ lệ mất log đo bằng đối soát về dưới 0,05%.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế log tập trung theo ba lớp. Thu thập: app chỉ ghi stdout JSON, agent trên mỗi node gom và đẩy qua Kafka theo partition service; Kafka chỉ đệm khoảng một ngày để chịu khi kho nóng bảo trì, không dùng làm kho lưu trữ. Xử lý: processor parse, gắn metadata, che secret và PII ngay tại đây rồi rẽ ba nhánh độc lập: hot store bảy ngày có index từ khoá và traceId để tìm trong vài giây, cold sink ghi Parquet lên S3 cho ngày tám đến ba mươi để hot sập vẫn còn bằng chứng, và alert engine tính tỉ lệ ERROR cộng nhịp log mỗi phút. Con số cốt lõi em tính như này: 200 service nhân 50 dòng/giây là 10.000 dòng/giây, một ngày 864 triệu dòng, khoảng 346 GB thô; tiền nằm ở tầng nóng vì máy index và replica đắt hơn S3 cả chục lần, nên chín mươi chín phần trăm truy vấn ở bảy ngày gần nhất ở nóng còn lại xuống lạnh tìm chậm bằng job là chấp nhận được. Về mất log, em đối soát số dòng agent gửi và processor nhận theo từng service mỗi phút, và cảnh báo vắng log bằng baseline theo khung giờ để bắt cả trường hợp im lặng. Cuối cùng em showback chi phí theo team từ nhãn service, vì đòn bẩy giảm tiền lớn nhất là tắt DEBUG ở production và bỏ trường thừa chứ không phải mặc cả với nhà cung cấp."
+
+> Senior tip: khi phỏng vấn log tập trung, người non trả lời bằng tên sản phẩm (Elasticsearch, Loki, Splunk), người senior trả lời bằng phép tính 10.000 dòng/giây ra bao nhiêu TB và tiền nằm ở tầng nào. Câu hỏi production hay nhất của bài này là "làm sao bạn biết mình mất log?" — trả lời được đối soát đếm dòng agent gửi vs processor nhận cộng cảnh báo vắng log theo baseline là qua. Và đừng hứa không mất một dòng nào: pod chết trước khi agent gửi buffer luôn còn một cửa sổ mất nhỏ; senior là đo được cửa sổ đó và nói rõ nó nhỏ bao nhiêu.`,
+  followups: [
+    'Quy chế bắt buộc xoá log sau đúng 30 ngày vì dữ liệu cá nhân: bạn chứng minh với kiểm toán là đã xoá hết các bản copy ở hot, lạnh và backup thế nào?',
+    'Một team có log chiếm 40% chi phí toàn công ty nhưng bảo đó là nhu cầu nghiệp vụ: bạn thương lượng bằng dữ liệu và showback ra sao thay vì cắt thẳng?',
+    'Cần tìm theo traceId xuyên suốt 30 ngày trong lúc sự cố đang nóng: bạn làm truy vấn lạnh có đáp ứng được và UX báo tiến độ ra sao?',
+    'Cluster hot vẫn đắt dù đã xuống lạnh ngày 8: bạn soi tiếp vào các đòn bẩy nào (index mapping, replica, DEBUG, trường thừa) để giảm tiếp?',
+    'Thêm một trung tâm dữ liệu thứ hai và 200 service nữa: đường thu thập, nóng/lạnh và cảnh báo vắng log thay đổi ra sao?'
+  ],
+  related: ['design-019', 'design-070', 'sd-093']
 }
 ];
 
