@@ -1,6 +1,6 @@
 # T3471 — 4 câu nền tảng mức mid (osnet) vào q-osnet.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-osnet.js`
 
@@ -40,3 +40,7 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+- Thêm 4 câu `level: 'mid'`, topic `osnet` vào `js/data/q-osnet.js`: `osnet-037` (gõ URL: DNS → TCP → TLS → HTTP), `osnet-038` (TCP vs UDP), `osnet-039` (process vs thread ở Linux/JVM), `osnet-040` (connect timeout vs read timeout). Id nối tiếp sau `osnet-036`; mỗi câu có Tóm tắt, Hiểu nhanh, Cơ chế từng bước kèm sơ đồ seq/flow, code Java, Lỗi người mới hay mắc, Ví dụ đời thực, Trả lời mẫu, Senior tip dẫn sang câu senior liên quan (osnet-011/013/014/015/017/021/022/008).
+- Kiểm chứng: `node --check js/data/q-osnet.js` OK; validate trên worktree không có lỗi nào thuộc q-osnet/osnet-037..040. Lưu ý worktree chung đang bẩn do nhiều agent khác: `node scripts/build-light-index.js` trong worktree bị chặn bởi lỗi cú pháp ở `js/data/lessons-jvm.js` (file agent khác sửa dở, không thuộc task này). Đã kiểm chứng trên bản HEAD sạch trong thư mục tạm + file q-osnet của task: build-light-index thành công và `node scripts/validate.js` in `OK — không có lỗi.` (chỉ còn cảnh báo cũ). Integrator chạy lại `build-light-index.js` lúc tích hợp. Không commit.
+Reviewed-by: kilo (T3471R)

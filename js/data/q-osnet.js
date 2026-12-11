@@ -2170,5 +2170,254 @@ API nội bộ giữa service gọi authentication service, RTT trung bình 8 ms
       'TCP Fast Open và TLS 1.3 0-RTT có thể dùng cùng lúc không, và có redundancy không?'
     ],
     tags: ['TCP Fast Open', 'TFO', 'RFC 7413', 'handshake', 'latency', 'idempotent', 'sysctl']
+  },
+  {
+    id: 'osnet-037',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Bạn gõ https://example.com vào trình duyệt và nhấn Enter. Hãy mô tả từng bước: DNS lấy địa chỉ IP, TCP mở kết nối, TLS mã hóa dữ liệu, rồi HTTP gửi yêu cầu và nhận trả lời. Mỗi bước xảy ra ở đâu và dùng cổng nào?',
+    a: `**Tóm tắt:** Nhập URL rồi nhấn Enter, trình duyệt thực hiện 4 bước trên mạng: tra DNS để lấy địa chỉ IP, mở kết nối TCP, bắt tay TLS để mã hóa, rồi gửi yêu cầu HTTP và nhận trả lời. Mỗi bước phải thành công bước trước mới sang bước sau; nếu bước nào hỏng, trang sẽ không hiển thị.
+
+### Hiểu nhanh
+Gửi một bưu kiện từ nhà bạn đến nhà bạn bè ở thành phố khác. Đầu tiên bạn tra danh bạ để có địa chỉ (DNS), rồi gửi hàng qua đường sắt để chắc gói đến đúng (TCP), sau đó đóng gói vào hộp khóa để người giữa đường không đọc được (TLS), cuối cùng người bưu điện giao hàng và nhận xác nhận (HTTP). Ý tưởng "DNS giống danh bạ" không còn đúng khi một domain trỏ tới nhiều địa chỉ IP, hoặc IP thay đổi liên tục.
+
+### Cơ chế từng bước
+Bước 1 – Tra DNS (Domain Name System, hệ thống danh bạ Internet): trình duyệt hỏi DNS resolver (thường do nhà mạng cung cấp) về địa chỉ IP của example.com. Resolver trả về IP, ví dụ 93.184.216.34. DNS thường dùng UDP, cổng 53.
+Bước 2 – Mở kết nối TCP (Transmission Control Protocol): trình duyệt mở socket tới địa chỉ IP vừa nhận, cổng 443 (mặc định của HTTPS), và bắt tay ba bước: SYN, SYN-ACK, ACK. Sau bước này hai bên biết đối phương đang nghe và kết nối đã sẵn sàng.
+Bước 3 – Bắt tay TLS (Transport Layer Security): hai bên trao đổi chứng chỉ, xác thực danh tính server và thống nhất khóa mã hóa. Sau này mọi dữ liệu trên kết nối này đều được mã hóa, người nghe lén không đọc được.
+Bước 4 – Gửi HTTP (HyperText Transfer Protocol): trình duyệt gửi GET / qua kết nối đã mã hóa, server trả phản hồi, ví dụ 200 OK kèm mã HTML. Trình duyệt hiển thị trang.
+
+~~~seq
+title: From URL to page rendered
+actors: Browser | DNS | Server
+Browser -> DNS: ask IP example.com
+DNS --> Browser: return IP 93.184.216.34
+Browser -> Server: SYN open connection
+Server --> Browser: SYN-ACK
+Browser -> Server: ACK connection ready
+Browser -> Server: GET / over TLS
+Server --> Browser: 200 OK + HTML
+~~~
+
+~~~java
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+public class UrlCall {
+    public static void main(String[] args) throws Exception {
+        // shared client reuses connections across calls
+        HttpClient client = HttpClient.newHttpClient();
+        HttpRequest req = HttpRequest.newBuilder().uri(URI.create("https://example.com/")).GET().build();
+        HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+        System.out.println(res.statusCode() + " " + res.body().substring(0, Math.min(50, res.body().length())));
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Gán cứng IP trong code thay vì dùng domain.** Triệu chứng: sau khi server đổi IP (failover, CDN), ứng dụng vẫn kết nối IP cũ và bị lỗi. Vì sao: IP không vĩnh viễn, chỉ domain ổn định. Sửa: dùng hostname, để DNS resolver tra IP mỗi lần cần (hoặc tuân thủ TTL).
+2. **Dùng HTTP thay vì HTTPS (cổng 80 thay 443).** Triệu chứng: trình duyệt hoặc tường lửa chặn, dữ liệu đi dưới dạng văn bản rõ ràng, bất kỳ ai ở giữa đường cũng đọc được. Vì sao: HTTP không mã hóa. Sửa: luôn dùng https:// để bật TLS.
+3. **Ngỡ rằng DNS chỉ tra một lần và mãi mãi.** Triệu chứng: server đổi IP nhưng ứng dụng vẫn dùng IP cũ, như câu hỏi osnet-015. Vì sao: JVM cache kết quả DNS theo TTL. Sửa: hiểu TTL của JVM, đặt networkaddress.cache.ttl phù hợp nếu cần failover nhanh.
+
+### Ví dụ đời thực
+Một độc giả online nhập URL tin tức. Đo thời gian thực tế trên mạng nội bộ: tra DNS 12 ms, TCP và TLS bắt tay 45 ms (RTT khoảng 20 ms), nhận HTML đầu tiên 150 ms, tổng khoảng 200 ms. Các liên kết sau cùng domain dùng keep-alive (tái dùng kết nối) rơi xuống khoảng 30 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi nhập URL và nhấn Enter, trình duyệt làm 4 bước: tra DNS để chuyển tên miền thành địa chỉ IP, mở kết nối TCP qua bắt tay ba bước (SYN, SYN-ACK, ACK) thường là cổng 443 cho HTTPS, bắt tay TLS để trao chứng chỉ và thống nhất khóa mã hóa, rồi gửi yêu cầu HTTP và nhận trả lời như 200 OK. Mỗi bước phải thành công bước trước mới sang bước sau. DNS dùng cổng 53, TCP thường cổng 443, TLS cung cấp mã hóa, HTTP cung cấp nội dung trang. Nếu bước nào hỏng, trang sẽ không hiển thị."
+
+> Senior tip: Để trả lời trọn vẹn hơn mức mid, nhớ thêm: TLS bắt tay tốn CPU đáng kể nên nên tái dùng kết nối (keep-alive, xem câu hỏi osnet-014); nếu URL đúng mà lại báo lỗi chứng chỉ, hãy kiểm tra SNI (câu hỏi osnet-013); và muốn biết TLS 1.2 so với TLS 1.3 bắt tay mấy vòng khứ hồi, xem câu hỏi osnet-011 (mức senior).`,
+    follow: [
+      'DNS tra cứu dùng giao thức nào, cổng mấy, và TCP mới sau DNS tại sao?',
+      'Sau khi có IP, HTTPS dùng cổng mấy và bắt tay TLS làm gì?',
+      'Nếu muốn tối ưu hơn, TLS 1.2 và TLS 1.3 bắt tay mấy vòng khứ hồi (RTT)?'
+    ],
+    tags: ['DNS', 'TCP', 'TLS', 'HTTP', 'URL', 'cổng 443', 'cổng 53']
+  },
+  {
+    id: 'osnet-038',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'So sánh TCP và UDP: hai giao thức dùng cổng nào, điều gì xảy ra khi gói tin bị mất, và khi nào backend Java nên chọn TCP thay vì UDP, hay ngược lại?',
+    a: `**Tóm tắt:** TCP là giao thức đáng tin cậy: thiết lập kết nối, xác nhận đã nhận (ACK), gửi lại gói mất và đảm bảo thứ tự; UDP chỉ ném gói đi, không kết nối, không xác nhận và không đảm bảo thứ tự. Chọn TCP cho API web, cơ sở dữ liệu, tải file; chọn UDP cho DNS, phát video trực tiếp, trò chơi trực tuyến, VoIP nếu chấp nhận mất ít gói để đổi lấy độ trễ thấp.
+
+### Hiểu nhanh
+TCP giống thư bảo đảm có biên nhận: người nhận phải ký xác nhận, nếu thư mất thì bưu điện gửi lại, và thư đến đúng thứ tự. UDP giống thư thường: ném vào hộp thư, hy vọng đến, không ai ký xác nhận. Lời khuyên "luôn chọn UDP vì nhanh hơn" không còn đúng khi mất gói nhiều: lúc đó ứng dụng phải tự viết lại logic xác nhận, gửi lại, xếp thứ tự, đôi khi phức tạp và chậm hơn dùng TCP sẵn có.
+
+### Cơ chế từng bước
+- TCP (Transmission Control Protocol): trước khi truyền dữ liệu, hai bên bắt tay ba bước (SYN, SYN-ACK, ACK) để thiết lập kết nối. Mỗi gói có số thứ tự (sequence number); bên nhận gửi ACK xác nhận. Nếu gói mất, bên gửi gửi lại (retransmission). TCP cũng điều khiển luồng để bên chậm không bị tràn dữ liệu. Dùng cho cổng 80 (HTTP), 443 (HTTPS), 3306 (MySQL), 5432 (PostgreSQL).
+- UDP (User Datagram Protocol): không bắt tay, không kết nối. Mỗi gói (datagram) độc lập, đi đường riêng, có thể bị mất hoặc đến sai thứ tự mà không ai biết. Ứng dụng tự chịu trách nhiệm kiểm tra. Dùng cho cổng 53 (DNS), 123 (NTP), phát video, VoIP.
+
+~~~seq
+title: TCP guarantees delivery, UDP does not
+actors: Sender | Network | Receiver
+Sender -> Network: send packet 1 (TCP)
+Network --> Sender: ACK received
+Sender -> Network: send packet 1 (UDP, no ACK)
+Network -> Receiver: packet 1 (may be lost)
+Sender -> Network: send packet 2 (UDP)
+Network -> Receiver: packet 2 (may arrive after packet 1)
+~~~
+
+~~~java
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.Socket;
+
+public class TcpUdp {
+    public static void main(String[] args) throws Exception {
+        // TCP: connect before sending, guarantees delivery and order
+        Socket tcp = new Socket("example.com", 443);
+        tcp.getOutputStream().write("GET / HTTP/1.1".getBytes());
+        tcp.close();
+
+        // UDP: send immediately, no connection, no ACK, no order guarantee
+        DatagramSocket udp = new DatagramSocket();
+        byte[] payload = "DNS query".getBytes();
+        DatagramPacket pkt = new DatagramPacket(payload, payload.length, InetAddress.getByName("8.8.8.8"), 53);
+        udp.send(pkt);
+        udp.close();
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Dùng UDP cho việc phải đảm bảo đến đích (ví dụ gửi file cấu hình).** Triệu chứng: gói bị mất, file hỏng, ứng dụng không biết. Vì sao: UDP không xác nhận và không gửi lại. Sửa: dùng TCP, hoặc tự viết xác nhận và gửi lại ở ứng dụng.
+2. **Dùng TCP cho phát trực tiếp video, không chịu được chờ đơn lẻ.** Triệu chứng: một gói bị mất làm treo toàn bộ luồng phát (chặn hàng đầu hàng). Vì sao: TCP chờ gói mất gửi lại trước khi chuyển dữ liệu mới. Sửa: dùng UDP hoặc QUIC/HTTP/3 (xem câu hỏi osnet-017).
+3. **Sai lầm: cho rằng UDP không cần cổng vì không kết nối.** Triệu chứng: cấu hình tường lửa sai. Vì sao: cả TCP và UDP đều dùng cổng để phân biệt process; DNS dùng UDP cổng 53. Sửa: mở đúng cổng và giao thức trong tường lửa.
+
+### Ví dụ đời thực
+Service gọi API nội bộ qua TCP cổng 443: độ trễ trung bình 80 ms, đảm bảo trả lời đúng thứ tự. Phát trực tiếp video dùng UDP: mỗi gói khoảng 18 ms, mất 0,5% gói thì video hơi giật nhưng người dùng vẫn tiếp tục xem. Tra cứu DNS dùng UDP cổng 53: mỗi truy vấn khoảng 20 ms, không cần mở kết nối cho mỗi tên miền.
+
+### Trả lời mẫu khi phỏng vấn
+"TCP và UDP đều là giao thức truyền trên Internet nhưng dùng cho mục đích khác. TCP thiết lập kết nối, xác nhận đã nhận bằng ACK, gửi lại gói mất và giữ thứ tự, nên chọn cho API web, cơ sở dữ liệu hoặc tải file. UDP không kết nối, không xác nhận và không giữ thứ tự, nên nhanh hơn và chọn cho DNS, phát video, trò chơi trực tuyến, VoIP nếu chấp nhận mất ít gói để đổi lấy độ trễ thấp. Theo tôi, không có giao thức nào tốt hơn hết, chỉ cần chọn phù hợp với yêu cầu của ứng dụng."
+
+> Senior tip: TCP không phải luôn "an toàn hơn" và UDP không phải luôn "nhanh hơn" – chọn theo đặc điểm workload. Nếu hệ thống cần cả độ tin cậy của TCP và độ trễ thấp của UDP trên mạng mất gói, hãy xem HTTP/3 (QUIC) chạy trên UDP (câu hỏi osnet-017, mức senior)`,
+    follow: [
+      'TCP và UDP đều dùng cổng, nhưng TCP cần bắt tay ba bước còn UDP không – chi phí khác nhau thế nào?',
+      'Khi nào chọn UDP cho backend (DNS, phát video, VoIP) và khi nào phải chọn TCP (API, cơ sở dữ liệu)?',
+      'QUIC (HTTP/3) chạy trên UDP mà vẫn đáng tin cậy – nó làm gì khác so với TCP?'
+    ],
+    tags: ['TCP', 'UDP', 'cổng 53', 'cổng 443', 'ACK', 'datagram', 'head-of-line blocking']
+  },
+  {
+    id: 'osnet-039',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Process và thread khác nhau như thế nào ở cấp độ hệ điều hành Linux? Một ứng dụng Java chạy như thế nào: một process hay nhiều thread, và tại sao thread chia sẻ bộ nhớ còn process không?',
+    a: `**Tóm tắt:** Process là đơn vị chạy độc lập của hệ điều hành, mỗi process có không gian bộ nhớ riêng, tạo và chuyển đổi tốn tài nguyên cao. Thread là đơn vị chạy nhỏ nhất trong một process, các thread cùng process chia sẻ bộ nhớ, tạo và chuyển đổi nhanh. Một ứng dụng Java là một process JVM, bên trong có nhiều thread (luồng chính, luồng dọn rác GC, các luồng xử lý yêu cầu…).
+
+### Hiểu nhanh
+Process giống một căn hộ riêng: có tường, bếp, điện năng riêng, người căn hộ này không vào được căn hộ khác. Thread giống những người ở cùng một căn hộ: dùng chung bếp, tủ lạnh, điện năng; nếu một người hỏng bếp thì cả căn hộ chịu ảnh hưởng. Lời khuyên "luôn tạo nhiều thread vì nhẹ" không còn đúng khi quá nhiều thread gây chuyển ngữ cảnh cao (xem câu hỏi osnet-022 về chuyển ngữ cảnh).
+
+### Cơ chế từng bước
+- Process: hệ điều hành cấp một PID (mã số process), không gian địa chỉ ảo riêng và danh sách tập tin đang mở riêng. Hai process mặc định không truy cập bộ nhớ của nhau; nếu muốn trao đổi phải dùng cơ chế IPC (socket, pipe, bộ nhớ chung). Tạo process mới bằng fork() khá chậm và tốn RAM.
+- Thread: một process có thể chứa nhiều thread. Tất cả thread cùng process chia sẻ heap, mã code, dữ liệu toàn cục; mỗi thread chỉ có stack riêng. Tạo thread nhanh hơn nhiều (trên Linux, thread được kernel quản lý tương đối "nhẹ").
+- Java: ứng dụng Java chạy trong một process JVM. Khi bạn viết new Thread hay dùng thread pool (Tomcat, ExecutorService), các thread đó chia sẻ heap của JVM. Có thể xem danh sách thread bằng jstack hoặc Thread.getAllStackTraces().
+
+~~~flow
+title: Process vs thread in Linux OS
+PA((Process A, PID 100))
+TA1[Thread A1]
+TA2[Thread A2]
+PB((Process B, PID 200))
+PA -> TA1
+PA -> TA2
+TA1 <-> TA2: share heap
+PA <-> PB: via socket or pipe
+~~~
+
+~~~java
+public class ProcessThread {
+    public static void main(String[] args) throws Exception {
+        // create a new thread sharing the same heap as the main thread
+        Thread threadCon = new Thread(() -> {
+            System.out.println("Thread con ID: " + Thread.currentThread().getId());
+        });
+        threadCon.start(); // start the child thread
+        threadCon.join(); // wait for the child thread to finish
+        System.out.println("Thread chính ID: " + Thread.currentThread().getId());
+        System.out.println("Có CPU: " + Runtime.getRuntime().availableProcessors());
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Ngỡ rằng mỗi yêu cầu HTTP tạo một process mới.** Triệu chứng: ứng dụng chậm, tốn hàng trăm MB RAM cho mỗi yêu cầu. Vì sao: tạo process tốn tài nguyên nhiều hơn thread. Sửa: dùng thread pool, xử lý nhiều yêu cầu trên cùng một process JVM.
+2. **Chia sẻ biến giữa nhiều thread không đồng bộ.** Triệu chứng: kết quả tính toán sai, lỗi khó tái tạo. Vì sao: các thread cùng process chia sẻ heap, có thể ghi đè lên nhau (race condition). Sửa: dùng synchronized hoặc ReentrantLock để bảo vệ dữ liệu chia sẻ.
+3. **Ngỡ rằng process và thread là cùng một khái niệm.** Triệu chứng: cấu hình sai giới hạn thread/process trên Linux (ulimit). Vì sao: Linux quản lý PID (process) và TID (thread) khác nhau. Sửa: phân biệt rõ, theo dõi từng mức phù hợp.
+
+### Ví dụ đời thực
+Một ứng dụng Spring Boot là một process JVM, có heap 2 GB chia sẻ cho tất cả thread. Thread pool Tomcat với 200 thread xử lý 200 yêu cầu đồng thời, tất cả cùng đọc dữ liệu từ heap. Nếu tạo một process mới cho mỗi yêu cầu, mỗi process tốn riêng bộ nhớ JVM, ứng dụng sẽ chậm và hết RAM rất nhanh.
+
+### Trả lời mẫu khi phỏng vấn
+"Process là đơn vị chạy độc lập của hệ điều hành, mỗi process có bộ nhớ riêng và chuyển đổi giữa các process tốn nhiều tài nguyên. Thread là đơn vị nhỏ hơn, sống trong process, các thread cùng process chia sẻ bộ nhớ heap nên tạo và chuyển đổi nhanh hơn. Một ứng dụng Java là một process JVM, bên trong có nhiều thread như luồng chính, luồng dọn rác GC và các luồng xử lý yêu cầu từ thread pool. Thread nhẹ nhưng không miễn phí: quá nhiều thread gây chuyển ngữ cảnh cao, và Java 21 giới thiệu luồng ảo (virtual thread) để xử lý hàng triệu luồng nhẹ trên ít luồng hệ thống (xem câu hỏi osnet-021)."
+
+> Senior tip: Thread chia sẻ bộ nhớ nên tận dụng nhanh, nhưng cũng dễ gây race condition nếu không đồng bộ; và quá nhiều thread kernel làm tăng chuyển ngữ cảnh (câu hỏi osnet-022) và làm giảm p99. Luồng ảo trong Java 21 đưa nhiều luồng ảo lên ít luồng hệ thống (carrier thread), giúp ứng dụng IO-bound (nhiều tác vụ đọc/ghi mạng, đĩa) xử lý hàng triệu kết nối mà không làm quá tải hệ điều hành.`,
+    follow: [
+      'Process có PID riêng, thread thì được gọi là gì, và Linux lập lịch chúng như thế nào?',
+      'Tại sao tạo thread nhanh hơn tạo process nhiều lần?',
+      'Một ứng dụng Java là mấy process và mấy thread, bạn đếm và theo dõi chúng bằng công cụ nào?'
+    ],
+    tags: ['process', 'thread', 'PID', 'heap', 'stack', 'IPC', 'Java 21']
+  },
+  {
+    id: 'osnet-040',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'Một service Java gọi API khác. Phân biệt connect timeout và read timeout: mỗi loại chặn ở giai đoạn nào, thiếu thì hỏng ra sao, và tại sao service nên đặt cả hai thay vì chỉ một?',
+    a: `**Tóm tắt:** Connect timeout là thời gian chờ thiết lập kết nối TCP (đến khi nhận được SYN-ACK); read timeout là thời gian chờ nhận trả lời sau đã gửi yêu cầu. Thiếu connect timeout thì yêu cầu treo trước khi gửi gì đi; thiếu read timeout thì thread kẹt chờ trả lời mãi. Nên đặt cả hai để yêu cầu không bị treo vô hạn ở bất kỳ giai đoạn nào.
+
+### Hiểu nhanh
+Gọi điện thoại: connect timeout là đợi chuông và người kia nhấc máy; read timeout là đợi người kia trả lời sau khi bạn đã nói xong. Nếu chỉ đặt một loại, cuộc gọi vẫn có thể treo ở giai đoạn còn lại. Ý tưởng "chỉ cần đặt một timeout cho toàn bộ cuộc gọi" không còn đúng vì kết nối nhanh mà máy chủ xử lý chậm (hoặc ngược lại) cần giới hạn khác nhau.
+
+### Cơ chế từng bước
+Bước 1 – Connect timeout: ứng dụng gọi connect(), gửi gói SYN, chờ SYN-ACK từ server. Nếu không nhận được trong khoảng connect timeout (ví dụ 3 giây), Java ném SocketTimeoutException và ngắt kết nối. Điều này bắt được server chết, IP sai hoặc tường lửa từ chối.
+Bước 2 – Read timeout: sau khi kết nối và gửi yêu cầu (ví dụ GET /api), ứng dụng đọc phản hồi. Nếu không có dữ liệu đến trong khoảng read timeout (ví dụ 5 giây), Java ném SocketTimeoutException. Điều này bắt được server nhận yêu cầu nhưng xử lý quá chậm hoặc ngừng phản hồi.
+Bước 3 – Cấu hình Java: Socket.connect(addr, connectTimeout) cho connect timeout; socket.setSoTimeout(readTimeout) cho read timeout. HttpClient có connectTimeout và timeout riêng biệt.
+
+~~~seq
+title: Connect timeout and read timeout
+actors: App | Network | API server
+App -> Network: SYN open connection
+Network --> App: SYN-ACK (within connect timeout)
+App -> Network: GET /api
+Network --> App: 200 OK (within read timeout)
+~~~
+
+~~~java
+import java.net.Socket;
+
+public class Timeouts {
+    public static void main(String[] args) throws Exception {
+        Socket socket = new Socket();
+        socket.connect(new java.net.InetSocketAddress("api.example.com", 443), 3000); // connect timeout 3 giây
+        socket.setSoTimeout(5000); // read timeout 5 giây khi đọc phản hồi
+        // ... gửi yêu cầu và nhận dữ liệu ...
+        socket.close(); // đóng kết nối khi xong
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Không đặt connect timeout, dùng mặc định của hệ thống.** Triệu chứng: API bị treo 1–2 phút khi mạng yếu, toàn bộ thread pool treo theo. Vì sao: hệ thống mặc định chờ rất lâu cho SYN. Sửa: đặt connect timeout rõ ràng, thường là 1–3 giây cho API đồng bộ.
+2. **Chỉ đặt connect timeout, quên read timeout.** Triệu chứng: server nhận yêu cầu nhưng không trả lời, thread kẹt mãi, pool cạn dần. Vì sao: connect timeout chỉ kiểm soát bước bắt tay, không kiểm soát đọc phản hồi. Sửa: luôn đặt setSoTimeout cho việc đọc dữ liệu.
+3. **Dùng cùng giá trị cho cả hai timeout.** Triệu chứng: kết nối mạng chậm thì bị cắt ngay, hoặc server xử lý chậm nhưng timeout quá ngắn cắt yêu cầu hợp lệ. Vì sao: kết nối và xử lý phản hồi có tốc độ khác nhau. Sửa: đặt connect timeout ngắn, read timeout dựa trên SLO của API (ví dụ connect 2 giây, read 5 giây).
+
+### Ví dụ đời thực
+Service gọi API thanh toán: connect timeout 2 giây, read timeout 5 giây. Lúc mạng yếu, kết nối bị chặn nhanh sau 2 giây thay vì chờ 2 phút; lúc server xử lý chậm, đọc phản hồi dừng sau 5 giây. Tổng thời gian dưới 7 giây thay vì để yêu cầu treo vô hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Connect timeout là thời gian chờ thiết lập kết nối TCP, đến khi nhận SYN-ACK; thiếu nó thì yêu cầu treo trước khi gửi gì. Read timeout là thời gian chờ nhận phản hồi sau đã gửi yêu cầu; thiếu nó thì thread kẹt chờ trả lời mãi. Tôi đặt cả hai: connect timeout ngắn (khoảng 1–3 giây) để fail nhanh khi mạng yếu, và read timeout dựa trên SLO của API (ví dụ 5 giây). Ví dụ gọi API thanh toán, connect timeout 2 giây, read timeout 5 giây, tổng thời gian dưới 7 giây thay vì treo vô hạn."
+
+> Senior tip: Timeout chỉ khống chế kết nối TCP. Nếu dùng connection pool, còn cần pool acquire timeout để yêu cầu không xếp hàng vô hạn khi pool cạn (xem câu hỏi osnet-008, mức senior). Với cơ sở dữ liệu, read timeout ở client không hủy truy vấn đang chạy ở server, nên cần thêm statement/query timeout ở phía JDBC.`,
+    follow: [
+      'Connect timeout chờ điều gì, read timeout chờ điều gì, hai loại này tính riêng hay chung?',
+      'Nếu không đặt connect timeout, hệ thống mặc định chờ bao lâu và điều đó nguy hiểm như thế nào đối với API?',
+      'Dùng connection pool (HikariCP) thêm loại timeout thứ ba là gì, và tại sao timeout ở client không hủy truy vấn đang chạy trên cơ sở dữ liệu?'
+    ],
+    tags: ['connect timeout', 'read timeout', 'Socket', 'HttpClient', 'timeout', 'SYN', 'ACK']
   }
 );
