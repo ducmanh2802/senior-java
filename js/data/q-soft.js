@@ -13216,5 +13216,260 @@ Mỗi phần cần chi tiết và có số liệu. Không nói chung chung như 
     'Bạn làm sao cân bằng giữa tự viết code và dành thời gian mentor junior?'
   ],
   tags: ['presales', 'ownership', 'standard', 'mentoring', 'star', 'leadership', 'behavioral']
+},
+{
+  id: 'testing-096',
+  topic: 'testing',
+  level: 'mid',
+  q: 'Bạn giải thích cho một junior: unit test, integration test và end-to-end test khác nhau ở đâu? Với tính năng tính phí vận chuyển, bạn viết cả ba loại test đó như thế nào?',
+  a: `**Tóm tắt:** Ba loại test khác nhau ở **bao nhiêu mảnh thật** được chạy cùng nhau: unit test chạy **một mảnh nhỏ** (thường một class tính toán) một mình, integration test chạy **vài mảnh thật nối với nhau** (ví dụ service với database thật), còn end-to-end (E2E) chạy **toàn bộ hệ thống** như người dùng thật. Mảnh càng nhiều thì càng giống thật nhưng càng chậm và khó khoanh vùng lỗi.
+
+### Hiểu nhanh
+Hãy tưởng tượng kiểm tra trong bếp. Unit test giống nếm riêng một món vừa nấu. Integration test giống ăn món đó cùng cơm và nước chấm. E2E giống khách gọi món từ lúc vào cửa đến lúc thanh toán. So sánh này không còn đúng ở một điểm: càng chạy nhiều mảnh thật thì test càng chậm và dễ đỏ vì lý do không liên quan (mạng, thứ tự dữ liệu, chờ đợi).
+
+### Cơ chế từng bước
+Trước hết cần vài từ nền. **Unit test** kiểm tra một đơn vị nhỏ — thường một method hay class — với phụ thuộc bên ngoài thay bằng bản giả (dữ liệu trả lời đã biết trước) hoặc tránh hẳn. **Phụ thuộc** là thứ class cần để làm việc, ví dụ calculator cần bảng phí. **Integration test** nối hai mảnh thật trở lên: service gọi repository thật trên database thật, hoặc controller nhận request thật trả JSON thật. **E2E test** đi từ đầu như người dùng, qua các service liên quan, rồi nhìn kết quả cuối. **Flaky** là test lúc xanh lúc đỏ không do code đổi, thường vì phải chờ hoặc dùng dữ liệu dùng chung.
+
+Như vậy: unit bắt lỗi công thức, integration bắt lỗi nối dây, E2E bắt lỗi đứt luồng từ đầu đến cuối — đổi lại lần lượt chậm hơn và khó khoanh lỗi hơn.
+
+~~~flow
+title: Ba loại test khác nhau ở số mảnh thật
+dir: TB
+start[Một test bắt đầu] -> q{Có mảnh thật nào ngoài mảnh đang xét?}
+q -> unit[Unit: chỉ 1 mảnh, phần còn lại là giả]: không
+q -> integ[Integration: vài mảnh thật nối nhau]: có, nối trong
+q -> e2e[E2E: toàn luồng như người dùng]: có, toàn bộ
+unit -> u1[Nhanh, khoanh lỗi chính xác]
+integ -> i1[Thấy lỗi nối dây, chậm vừa]
+e2e -> e1[Giống thật nhất, chậm, dễ flaky]
+~~~
+
+Với tính năng phí vận chuyển: **unit test** cho hàm tính phí thuần (nhận trọng lượng và khu vực, trả phí) — thử đúng ngưỡng miễn phí ship, đơn trống, làm tròn. **Integration test** kiểm tra service lấy đúng biểu phí từ PostgreSQL thật và lưu kết quả xuống. **E2E** chỉ vài luồng sống còn: tạo đơn qua API, thanh toán, thấy trạng thái cuối đúng.
+
+### Ví dụ code
+~~~java
+// Unit test: chỉ test hàm tính phí thuần, không Spring, không DB
+@Test
+void fee_isZero_whenTotalReachesFreeShipThreshold() {
+    var calc = new ShippingFeeCalculator();      // class thuần, tự tạo được trong test
+    long fee = calc.fee(500_000, Zone.NATIONAL); // đúng ngưỡng miễn phí ship
+
+    assertThat(fee).isZero();                    // khẳng định giá trị cụ thể, không chỉ "không lỗi"
+}
+// Integration test: biểu phí đọc từ PostgreSQL thật qua repository, assert dòng phí trong DB.
+~~~
+
+### Lỗi người mới hay mắc
+- **Viết toàn bộ test ở dạng E2E**: bộ test chạy hàng chục phút, đỏ ngẫu nhiên; sửa bằng đẩy phần lớn ca xuống unit và integration, chỉ giữ vài E2E cho luồng sống còn.
+- **Gọi là unit test nhưng mock cả DB rồi chỉ verify thứ tự gọi**: query sai vẫn xanh vì DB là bản giả; sửa bằng chuyển ca đó thành integration test với DB thật.
+- **Integration test dùng chung dữ liệu không dọn**: chạy thứ tự khác là đỏ; sửa bằng mỗi test tự tạo dữ liệu riêng, dọn sau test (rollback hoặc xóa theo id riêng).
+
+### Ví dụ đời thực
+Một service đặt hàng có khoảng 300 test E2E là chủ lực; CI mất 38 phút, flaky khoảng 2 lần mỗi 10 lần chạy, dev tắt test để merge nhanh. Team phân loại lại: khoảng 240 ca thành unit (khoảng 40 giây), 45 ca thành integration với PostgreSQL thật (khoảng 4 phút), chỉ giữ 8 E2E cho tạo đơn và thanh toán (khoảng 3 phút). CI giảm xuống khoảng 8 phút, flaky gần như biến mất, và khi một query sai làm phí tính sai, integration test đỏ đúng ca thay vì cả tuần E2E đỏ lẫn lộn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi phân biệt ba loại test bằng số mảnh thật chạy cùng nhau. Unit test kiểm tra một class nhỏ một mình, phần còn lại là bản giả, nên chạy trong mili giây và đỏ là biết ngay lỗi ở đâu. Integration test nối vài mảnh thật như service với database thật để bắt lỗi query, mapping, transaction mà unit test không thấy. E2E chạy toàn luồng như người dùng, giống thật nhất nhưng chậm và dễ đỏ ngẫu nhiên, nên chỉ giữ cho vài luồng sống còn. Với phí vận chuyển: công thức tôi test đơn vị ở mọi ngưỡng, biểu phí đọc từ database tôi test tích hợp, và chỉ một E2E tạo đơn từ đầu đến cuối. Nhờ vậy bộ test vừa nhanh vừa chỉ đúng chỗ hỏng."
+
+> Senior tip: đây là nền để nâng lên **test pyramid** và chiến lược test cho Spring Boot service (testing-001, testing-040): pyramid là nhiều unit, ít E2E; service mỏng nhiều nối DB/HTTP thì nghiêng về testing trophy với nhiều integration test hơn. Chọn theo nơi bug thật sự xuất hiện là khác biệt giữa mid và senior.`,
+  follow: [
+    'Unit test chạy nhanh nhưng không bắt được lỗi mapping JSON — vì sao, và bạn bù bằng loại test nào?',
+    'Bạn giữ lại E2E cho những luồng nào thì xứng đáng, và mỗi luồng đó kiểm chứng điều gì?',
+    'Ở mức senior: với microservice Spring Boot mỏng, tỉ lệ pyramid còn đúng không, khi nào nghiêng về testing trophy?'
+  ],
+  tags: ['testing', 'unit-test', 'integration-test', 'e2e', 'test-pyramid']
+},
+{
+  id: 'testing-097',
+  topic: 'testing',
+  level: 'mid',
+  q: 'Đồng nghiệp nói cứ mock hết mọi phụ thuộc cho test nhanh và ổn định. Bạn giải thích mock là gì, và khi nào thì KHÔNG nên mock một thứ?',
+  a: `**Tóm tắt:** **Mock** là một đối tượng giả lập hành vi của thứ thật và **ghi lại cách nó được gọi tới**, để test kiểm chứng được cả kết quả lẫn lời gọi. Ta chỉ nên mock ở **ranh giới hệ thống** — những thứ ngoài tầm kiểm soát như cổng thanh toán hay đồng hồ; còn dữ liệu thuần và logic của chính mình thì dùng thật, nếu không test chỉ chứng minh bản giả chứ không chứng minh code đúng.
+
+### Hiểu nhanh
+Hãy tưởng tượng diễn tập một vở kịch mà một diễn viên vắng mặt: mock là người đứng thế vào vai đó, đọc thoại đúng kịch bản và diễn đúng chỗ, để buổi tập vẫn chạy. Chỗ so sánh không còn đúng ở một điểm: diễn viên đóng thế không tự nghĩ ra thoại mới, còn mock trong test cũng vậy — nó chỉ trả đúng thứ bạn đã dặn trước, nên nếu bạn dặn sai theo ý bạn muốn, test sẽ xanh dù code thật có thể sai.
+
+### Cơ chế từng bước
+Vài từ cần rõ. **Mock** (với Mockito là {{mock()}}) tạo bản giả của một class hay interface: bạn cấu hình nó trả về gì khi được gọi, rồi dùng {{verify}} kiểm tra nó đã được gọi đúng bao nhiêu lần, với tham số nào. Khác một chút, **stub** là bản giả chỉ trả dữ liệu mà không kiểm chứng lời gọi. **Ranh giới hệ thống** (boundary) là chỗ code chạm vào thế giới ngoài tầm kiểm soát: HTTP ra cổng thanh toán, message lên broker (hàng đợi tin nhắn giữa các hệ thống), đồng hồ hệ thống, dịch vụ bên thứ ba. Những thứ đó chậm, không ổn định hoặc tốn tiền thật nên không gọi trong unit test.
+
+Quy tắc quyết định: **thứ ngoài ranh giới, ta không kiểm soát được thì mock/stub; dữ liệu thuần hay logic của chính chương trình thì dùng thật hoặc fake** (bản triển khai rút gọn nhưng chạy thật, ví dụ repository lưu bằng {{HashMap}}).
+
+~~~flow
+title: Khi nào nên mock một phụ thuộc?
+dir: TB
+start[Đang xét một phụ thuộc] -> q{Nó có chạm ra ngoài hệ thống không?}
+q -> mock[MOCK ở ranh giới: cổng thanh toán]: có
+q -> real[Dùng thật/fake: Money, Voucher]: không
+start -> p{Đó là dữ liệu thuần chỉ chứa số/chữ?}
+p -> real
+mock -> note1[Chỉ verify khi lời gọi là hành vi chính]
+~~~
+
+Vì sao không mock dữ liệu thuần? Mock value object như {{Money}} (chỉ chứa số tiền và loại tiền) là tự cho nó trả đáp án bạn muốn nghe: test vòng tròn, xanh kể cả khi phép tính thật sai. Tương tự, mock repository rồi tưởng query đúng là sai lầm kinh điển: query chỉ được chứng minh trên database thật, tức integration test.
+
+### Ví dụ code
+~~~java
+// Dùng Money THẬT: nó là dữ liệu thuần, tính toán của nó là thứ đang cần kiểm chứng
+@Test
+void discount_isCapped_whenVoucherExceedsTotal() {
+    var voucher = new Voucher(Money.of(200_000));  // object thật, không mock
+    var fakeRepo = new InMemoryVoucherRepository(); // fake: chạy thật bằng HashMap
+    fakeRepo.save(voucher);
+
+    long payable = checkout.payable(Money.of(150_000), voucher);
+
+    assertThat(payable).isZero();  // giảm giá không vượt tổng tiền phải trả
+}
+// Chỉ cổng thanh toán (ở ngoài hệ thống) mới được mock trong test tích hợp của luồng này.
+~~~
+
+### Lỗi người mới hay mắc
+- **Mock cả POJO/value object**: test phải setup hàng loạt {{when(...).thenReturn(...)}} cho getter; sửa bằng tạo object thật bằng constructor/builder, chỉ vài dòng.
+- **Mock method nội bộ cùng class**: {{verify}} mãi không khớp dù code có gọi, vì {{this.method()}} không đi qua bản giả; sửa bằng assert kết quả quan sát được.
+- **Mock trả mọi thứ cho test "cho qua"**: đổi logic vẫn xanh vì đáp án do test tự dặn; sửa bằng dùng thật phần trong hệ thống, bản giả chỉ ở ranh giới ngoài.
+
+### Ví dụ đời thực
+Một module đặt hàng có khoảng 180 unit test, trung bình 7 mock mỗi test, có test setup tới 30 dòng {{when}}. Khi tách một class lớn thành hai (không đổi hành vi), khoảng 96 test đỏ vì thứ tự gọi nội bộ đổi; mất gần 2 ngày sửa setup. Sau đó team quy định chỉ mock cổng thanh toán và đồng hồ, {{Money}}/voucher/mapper dùng thật, repository dùng fake trong unit test và test query bằng integration test trên PostgreSQL thật. Test giảm còn khoảng 130, lần refactor lớn tiếp theo chỉ đỏ 4 test — đều là đổi hành vi thật.
+
+### Trả lời mẫu khi phỏng vấn
+"Mock là bản giả lập hành vi của một phụ thuộc và ghi lại cách nó được gọi, nên test kiểm chứng được cả kết quả lẫn lời gọi. Tôi chỉ mock ở ranh giới hệ thống, tức thứ ngoài tầm kiểm soát như cổng thanh toán hay đồng hồ, vì gọi thật trong unit test thì chậm và không ổn định. Dữ liệu thuần như tiền hay voucher và logic của chính chương trình thì tôi dùng thật hoặc fake. Nếu mock cả những thứ đó, test chỉ trả lại đáp án người viết tự dặn, nên đổi logic sai vẫn xanh. Dấu hiệu mock quá nhiều là mỗi test vài mock, hàng chục dòng setup, và refactor không đổi hành vi cũng đỏ hàng loạt. Lúc đó tôi thay bằng object thật hoặc fake, và chuyển kiểm chứng query xuống integration test với database thật."
+
+> Senior tip: quy tắc "chỉ mock ở ranh giới, bên trong dùng thật/fake" là nền cho **testing-003** (stub/mock/spy/fake) và **testing-057** (quyết định mock gì trong Spring Boot). Thêm một ý nữa là điểm cộng: test tự dặn đáp án thì không bắt được lỗi, và mutation testing đo được điều đó.`,
+  follow: [
+    'Stub và mock khác nhau ở chỗ nào khi dùng Mockito?',
+    'Repository của bạn nên là fake trong unit test hay database thật trong integration test, vì sao?',
+    'Ở mức senior: trong một Spring Boot service, bạn quyết định mock cái gì và tuyệt đối không mock cái gì?'
+  ],
+  tags: ['testing', 'mock', 'mockito', 'test-double', 'unit-test']
+},
+{
+  id: 'testing-098',
+  topic: 'testing',
+  level: 'mid',
+  q: 'Bạn nhận xét một unit test khó đọc: tên là {{test1}}, thân test trộn chuẩn bị, gọi code và kiểm tra lung tung. Bạn viết lại theo Given/When/Then (Arrange/Act/Assert) như thế nào?',
+  a: `**Tóm tắt:** Viết test dễ đọc là kể một câu chuyện ba nhịp: **Given** (đặt bối cảnh: chuẩn bị dữ liệu đầu vào), **When** (một hành động chính đang kiểm chứng), **Then** (kiểm chứng kết quả quan sát được bằng assertion cụ thể). Tên test phải tự nó nói rõ điều kiện và kết quả mong đợi, để người đọc và chính bạn khi test đỏ hiểu ngay chuyện gì sai mà không cần đoán.
+
+### Hiểu nhanh
+Một test tốt giống một câu chuyện ngắn có ba nhịp: "Giả sử kho còn đúng một chiếc áo. Khi khách đặt mua chiếc cuối cùng. Thì đơn được chấp nhận và tồn kho về không." Người đọc hiểu ngay vì chuyện đi theo mạch quen thuộc. Chỗ so sánh không còn đúng ở một điểm: câu chuyện chỉ để đọc cho hay, còn test còn phải chạy máy — mỗi nhịp phải ứng với code thật, và nhịp Then phải là một khẳng định đo được, không phải cảm giác "chắc là đúng".
+
+### Cơ chế từng bước
+Ba nhịp này còn có tên tiếng Anh khác là **Arrange-Act-Assert**: Arrange là sắp xếp đầu vào, Act là thực thi, Assert là khẳng định. **Assertion** là một lệnh khẳng định một điều phải đúng (ví dụ phí bằng 0), sai thì test đỏ ngay và báo rõ giá trị thật so với kỳ vọng. **Kết quả quan sát được** là thứ bên ngoài nhìn thấy được: giá trị trả về, trạng thái của object, file hay dòng dữ liệu đã ghi — khác với cách làm bên trong (đã gọi hàm nào bao nhiêu lần).
+
+Vì sao mỗi test chỉ nên có **một When**? Vì assertion đầu đỏ sẽ che kết quả của hành động sau, và không rõ test bảo vệ hành vi nào. Vì sao tên quan trọng? Tên là tài liệu sống: CI đỏ lúc nửa đêm, tên {{freeShipWhenTotalReachesThreshold}} cho biết ngay điều kiện hỏng, còn {{test1}} bắt buộc mở thân test ra đoán. Quy ước phổ biến: {{method_condition_expected}}.
+
+~~~flow
+title: Ba nhịp của một test dễ đọc
+dir: TB
+g[Given: chuẩn bị đầu vào] -> w[When: một hành động chính]
+w -> t[Then: khẳng định kết quả cụ thể]
+t -> ok{Kết quả khớp kỳ vọng?}
+ok -> pass[Test xanh, tên test là tài liệu]: có
+ok -> fail[Test đỏ: đọc tên test là rõ]: không
+~~~
+
+Kỹ thuật đi kèm là **assert giá trị cụ thể thay vì assert mơ hồ**: {{assertThat(fee).isZero()}} nói được phí sai thành bao nhiêu khi đỏ, còn {{assertThat(fee).isNotNull()}} xanh với cả phí 25.000 lẫn 0 đồng nên gần như không bảo vệ được gì.
+
+### Ví dụ code
+~~~java
+@Test
+void freeShip_whenTotalReaches500k() {
+    // Given: đơn hàng vừa đúng ngưỡng miễn phí ship 500.000đ
+    var order = new Order(Money.of(500_000), Zone.NATIONAL);
+    var calc = new ShippingFeeCalculator();
+
+    // When: tính phí vận chuyển cho đơn này
+    long fee = calc.fee(order);
+
+    // Then: phí bằng 0, khẳng định giá trị cụ thể thay vì chỉ "không lỗi"
+    assertThat(fee).isZero();
+}
+~~~
+
+### Lỗi người mới hay mắc
+- **Nhiều When trong một test**: test dài 60 dòng kiểm tra ba hành vi, assertion đầu đỏ che phần sau; sửa bằng tách ba test, mỗi test một When.
+- **Assertion mơ hồ**: {{assertNotNull}} xanh với gần mọi kết quả nên tính sai ngưỡng vẫn xanh; sửa bằng assert đúng giá trị kỳ vọng.
+- **Tên test theo số thứ tự**: CI đỏ phải mở test ra đoán; sửa bằng mẫu {{hanhDong_khiDieuKien_ketQuaMongDoi}}.
+
+### Ví dụ đời thực
+Một suite khoảng 900 test đặt tên {{test-order-12}}, {{test2}}, mỗi test dài trung bình 45 dòng với nhiều When. Một thay đổi tính phí làm 23 test đỏ, người trực mất khoảng 50 phút mới khoanh được lỗi thật. Team quy ước bắt buộc Given/When/Then và tên theo mẫu điều kiện — kết quả; trong ba tháng khoảng 300 test khó đọc nhất được viết lại dần. Lần sự cố tương tự sau đó CI chỉ đỏ đúng 3 test nói rõ ngưỡng, sửa một điều kiện {{>=}} trong khoảng 10 phút.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi viết test theo ba nhịp Given, When, Then. Given là chuẩn bị đầu vào rõ ràng, When là một hành động chính duy nhất, Then là assertion vào kết quả quan sát được, càng cụ thể càng tốt. Tôi tránh assert mơ hồ như chỉ kiểm tra không null, vì code tính sai vẫn xanh; tôi assert đúng giá trị kỳ vọng, ví dụ phí bằng 0 khi đơn vừa đúng ngưỡng. Tên test tôi đặt theo kiểu hành động, khi điều kiện nào, thì kết quả gì, để test đỏ là biết ngay chuyện gì hỏng. Mỗi test chỉ một When, vì assertion đầu đỏ sẽ che các hành vi còn lại. Test như vậy vừa là lưới an toàn khi refactor, vừa là tài liệu nghiệp vụ đọc được."
+
+> Senior tip: assertion cụ thể là nền cho **mutation testing** (testing-035, testing-053): mutant là bản code bị cấy lỗi nhỏ, chỉ test có assertion đủ mạnh mới giết được mutant — test mơ hồ để mutant sống sót dù coverage cao.`,
+  follow: [
+    'Vì sao mỗi test chỉ nên có một hành động chính (một When)?',
+    'AssertJ khác JUnit assert thông thường ở điểm nào khi viết Then?',
+    'Ở mức senior: coverage cao nhưng mutation testing vẫn báo nhiều mutant sống sót — liên quan gì tới cách bạn viết assertion?'
+  ],
+  tags: ['testing', 'given-when-then', 'arrange-act-assert', 'assertion', 'unit-test']
+},
+{
+  id: 'testing-099',
+  topic: 'testing',
+  level: 'mid',
+  q: 'Code của bạn có đoạn chọn ngẫu nhiên (gợi ý sản phẩm, chọn quà tặng, xáo thứ tự). Vì sao {{new Random()}} và {{Math.random()}} làm test khó tái hiện, và bạn dùng seed cùng việc tiêm {{Random}} như thế nào?',
+  a: `**Tóm tắt:** Cái gọi là ngẫu nhiên trong Java thực chất là **dãy giả ngẫu nhiên** sinh ra từ một công thức theo một điểm khởi đầu gọi là **seed** (hạt giống). Nếu code tự tạo {{new Random()}} bên trong, seed do máy tự chọn nên mỗi lần chạy một dãy khác và lỗi không tái hiện được; sửa bằng cách **tiêm một {{Random}} từ bên ngoài vào**: production để hệ thống tự chọn seed, test truyền seed cố định để dãy số hoàn toàn xác định.
+
+### Hiểu nhanh
+Hãy tưởng tượng một máy quay xổ số điện tử: nó không quay tay thật, nó quay theo một công thức rất nhanh được khởi tạo từ một con số bí mật lúc bật máy. Con số khởi đầu đó chính là seed. Chỗ so sánh không còn đúng ở một điểm: xổ số thật không ai biết công thức trước, còn dãy của {{Random}} thì ngược lại — biết seed là biết toàn bộ dãy sau đó, đó chính là sức mạnh để test tái hiện mà cũng là lý do không được dùng seed cố định cho việc cần bảo mật.
+
+### Cơ chế từng bước
+Vài từ nền cần rõ. **Giả ngẫu nhiên**: máy tính chạy một công thức toán cho dãy số trông ngẫu nhiên nhưng suy ra được từ điểm khởi đầu. **Seed** là số khởi đầu truyền vào {{new Random(seed)}}: cùng seed cho cùng dãy, khác seed cho dãy khác. **Tính xác định** nghĩa là cùng đầu vào luôn cho cùng đầu ra. **Tiêm phụ thuộc** là truyền {{Random}} vào qua constructor thay vì tự {{new Random()}} bên trong — cùng tư duy với tiêm {{Clock}}.
+
+Vì sao gọi trực tiếp gây rắc rối? Lỗi không tái hiện được: test đỏ một lần do chọn trúng phần tử biên, chạy lại xanh, không ai biết dữ liệu lỗi là gì. Cũng không kiểm chứng được với dữ liệu cụ thể nếu seed bị chôn trong code. Nếu việc chọn cần bảo mật (mã khuyến mãi, token), production phải dùng {{SecureRandom}} với seed hệ thống cấp; seed cố định chỉ được ở trong test.
+
+~~~flow
+title: Từ Random tự tạo tới Random được tiêm
+dir: TB
+bad[Code tự new Random()] -> bad2[Mỗi lần chạy một dãy khác]
+bad2 -> bad3[Lỗi ngẫu nhiên, không tái hiện được]
+good[Tiêm Random từ ngoài vào] -> prod{Đang chạy ở đâu?}
+prod -> p1[Production: hệ thống tự cấp seed]: production
+prod -> t1[Test: new Random(42) cố định]: test
+t1 -> t2[Cùng dãy mỗi lần chạy, tái hiện được]
+~~~
+
+Còn một cách kiểm chứng nữa không cần biết trước kết quả cụ thể: **assert theo tính chất**, ví dụ kết quả nằm trong danh sách cho phép, hai lượt chọn với cùng seed cho cùng dãy, không có phần tử nào bị trùng ngoài ý muốn. Tính chất đúng với cả seed khác nhau nên test bền khi đổi thuật toán lấy số.
+
+### Ví dụ code
+~~~java
+class GiftPicker {
+    private final Random random;          // tiêm vào, không tự new bên trong
+
+    GiftPicker(Random random) { this.random = random; }
+
+    String pick(List<String> gifts) {
+        return gifts.get(random.nextInt(gifts.size())); // chọn theo dãy của Random được tiêm
+    }
+}
+
+@Test
+void sameSeedProducesSameSequence() {
+    var gifts = List.of("ao", "mu", "tat", "khau-trang");
+    var a = new GiftPicker(new Random(42));  // seed cố định: dãy hoàn toàn xác định
+    var b = new GiftPicker(new Random(42));  // hai picker cùng seed phải cho cùng lựa chọn
+
+    assertThat(a.pick(gifts)).isEqualTo(b.pick(gifts));
+}
+~~~
+
+### Lỗi người mới hay mắc
+- **Assert giá trị cụ thể với Random không seed**: test xanh đỏ theo lần chạy, thường bị xóa hoặc chạy lại cho xanh; sửa bằng tiêm {{Random}} seed cố định, hoặc assert theo tính chất.
+- **Mang seed cố định lên production**: ai cũng đoán được toàn bộ dãy, mã khuyến mãi/mã xác thực lộ hàng loạt; sửa bằng production dùng {{SecureRandom}}, seed cố định chỉ ở trong test.
+- **{{Math.random()}} rải rác**: hàm tĩnh tự sinh, không có chỗ tiêm nên không kiểm soát được; sửa bằng gom về một {{Random}} tiêm qua constructor.
+
+### Ví dụ đời thực
+Tính năng chọn quà ngẫu nhiên ghi nhận khoảng 1 trên 40 lần chạy test bị đỏ, chạy lại xanh 100% nên team cho qua. Khi khách báo nhận quà sai danh sách, team không tái hiện được vì code dùng {{new Random()}} trực tiếp. Sau khi tiêm {{Random}} và ghi seed vào log mỗi lần chọn (chỉ để điều tra), họ tái hiện trong khoảng 15 phút với đúng seed đã ghi: lỗi là danh sách quà rỗng lúc nửa đêm khiến {{nextInt(0)}} ném ngoại lệ. Bản sửa kiểm tra danh sách rỗng trước khi chọn; 3 tháng sau không còn lần nào sai danh sách.
+
+### Trả lời mẫu khi phỏng vấn
+"Vấn đề cốt lõi là ngẫu nhiên trong Java là dãy giả ngẫu nhiên suy ra được từ seed. Nếu code tự new Random bên trong, seed mỗi lần chạy một kiểu nên test đỏ ngẫu nhiên và không tái hiện được lỗi. Cách làm của tôi là tiêm Random qua constructor: production để hệ thống tự cấp seed, dùng SecureRandom cho thứ cần bảo mật như mã khuyến mãi, còn test tôi truyền seed cố định để dãy xác định. Tôi cũng assert theo tính chất, ví dụ kết quả luôn nằm trong danh sách cho phép, để test bền khi đổi cách lấy số. Cùng tư duy với Clock: thứ không kiểm soát được thì tiêm vào, đừng gọi trực tiếp."
+
+> Senior tip: ghi seed khi fail là nền của **flaky test** (testing-036, testing-055) và **property-based testing** (testing-015): framework sinh hàng nghìn dữ liệu từ seed, thu nhỏ ca lỗi rồi in seed để chạy lại đúng ca đó.`,
+  follow: [
+    'Cùng seed thì ra cùng dãy — điều đó nguy hiểm thế nào nếu dùng cho mã khuyến mãi?',
+    'Khi nào bạn assert theo tính chất thay vì assert một giá trị cụ thể?',
+    'Ở mức senior: property-based testing dùng seed và thu nhỏ ca lỗi như thế nào để bạn tái hiện được lỗi?'
+  ],
+  tags: ['testing', 'random', 'seed', 'flaky', 'deterministic']
 }
 );
