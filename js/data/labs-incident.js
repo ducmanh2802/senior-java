@@ -9901,5 +9901,148 @@ securityContext:
     'Giải thích đúng và dễ hiểu các khái niệm K8s (container, pod, namespace, ServiceAccount, token, apiserver, Secret, RBAC, PSS) với người chưa biết K8s.'
   ],
   tags: ['kubernetes','falco','rbac','incident']
+},
+{
+  id: 'lab-incident-063',
+  category: 'incident',
+  title: 'Nâng JDK 11 lên 21 làm hỏng file đầu vào tiếng Hàn (MS949): tên khách thành "�", 4% bản ghi lệch trường',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Tập đoàn điện tử có trụ sở chính ở Hàn Quốc, nhà máy ở Bắc Ninh. Mỗi đêm job Java (Spring Boot, chạy trên server Linux) nhận file độ dài cố định (fixed-length) gửi từ HQ, mã hóa **MS949** (mã trang ký tự Hàn Quốc, mỗi chữ tiếng Hàn chiếm 2 byte). File chứa danh sách khách hàng, mỗi bản ghi 100 byte: 30 byte mã khách, 40 byte tên khách, 30 byte số điện thoại. Job đọc file, cắt trường ra, ghi vào CSDL và đối soát tiền với ngân hàng. Trước khi nâng cấp, job chạy trên **JDK 11** với cấu hình deploy ép {{-Dfile.encoding=MS949}} qua JAVA_TOOL_OPTIONS.
+
+**Triệu chứng:** Sau khi đội vận hành nâng server lên **JDK 21**, sáng hôm sau phát hiện:
+- Tên khách hàng tiếng Hàn trong CSDL hiện ký tự thay thế **"�"** (U+FFFD replacement character).
+- Khoảng **4% bản ghi** bị lệch trường: số điện thoại trộn vào cột tên, tên bị cắt giữa chừng.
+- Đối soát tiền phát hiện lệch, đội tài chính báo lại.
+Job không ném exception, chỉ ghi log WARN và tiếp tục chạy, nên vấn đề chỉ bị phát hiện hôm sau khi đối soát.
+
+**Dữ liệu thu thập:** Lệnh xxd vài dòng đầu file, log job có thời gian, output java -XshowSettings:properties -version trước và sau nâng JDK, đoạn code cũ đọc file, diff cấu hình triển khai JDK 11 → 21.`,
+  artifacts: [
+    {
+      name: 'xxd-head.txt',
+      lang: 'text',
+      content: `$ xxd -g 1 -l 120 khachhang.dat
+00000000: 4b 48 30 30 30 31 20 20 20 20 20 20 20 20 20 20  KH0001
+00000010: 20 20 20 20 20 20 20 20 20 20 20 20 20 20 b1 e8                ..
+00000020: b9 ce c1 d8 c0 cc bc ad bf ac b9 da c1 f6 c8 c6  ................
+00000030: c3 d6 bf ec c1 f8 20 20 20 20 20 20 20 20 20 20  ......
+00000040: 20 20 20 20 20 20 30 39 38 37 36 35 34 33 32 31        0987654321
+00000050: 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20
+00000060: 20 20 20 20 4b 48 30 30 30 32 20 20 20 20 20 20      KH0002
+00000070: 20 20 20 20 20 20 20 20
+# Byte 0-29: mã khách (KH0001 + dấu cách đệm), byte 30-69: tên khách (MS949, 2 byte/chữ Hàn):
+# bản ghi đầu có 12 chữ Hàn = 24 byte + 16 dấu cách đệm cho đủ 40 byte. Byte 70-99: số điện thoại.
+# Bản ghi thứ hai bắt đầu ở byte 100 (0x64), ngay trong dòng 0x60.`
+    },
+    {
+      name: 'job.log',
+      lang: 'text',
+      content: `2026-10-26 02:15:10 INFO  JobBatDau doc file khachhang.dat tổng 5000 bản ghi
+2026-10-26 02:15:12 WARN  Thay ký tự lỗi tại offset 30 ban ghi KH0001 (byte B1 không hợp lệ khi đứng một mình trong UTF-8)
+2026-10-26 02:15:12 WARN  Thay ký tự lỗi tại offset 32 ban ghi KH0001
+2026-10-26 02:15:12 WARN  Thay ký tự lỗi tại offset 34 ban ghi KH0001
+2026-10-26 02:15:13 WARN  Bản ghi KH0047 lệch trường: số điện thoại vào cột tên
+2026-10-26 02:15:13 WARN  Bản ghi KH0092 lệch trường: tên bị cắt
+2026-10-26 02:15:15 ERROR Doc xong 5000 bản ghi, có 198 bản ghi lỗi ký tự, 200 bản ghi lệch trường (4,00% số bản ghi)
+2026-10-26 02:15:15 INFO  Kết thúc job, không có exception nào`
+    },
+    {
+      name: 'showsettings-truoc.txt',
+      lang: 'text',
+      content: `$ java -XshowSettings:properties -version 2>&1 | grep -E "file.encoding|native.encoding|sun.jnu|java.version"
+Picked up JAVA_TOOL_OPTIONS=-Dfile.encoding=MS949
+java.version = 11.0.22
+file.encoding = MS949
+sun.jnu.encoding = MS949`
+    },
+    {
+      name: 'showsettings-sau.txt',
+      lang: 'text',
+      content: `$ java -XshowSettings:properties -version 2>&1 | grep -E "file.encoding|native.encoding|sun.jnu|java.version"
+java.version = 21.0.5
+file.encoding = UTF-8
+sun.jnu.encoding = MS949
+native.encoding = MS949`
+    },
+    {
+      name: 'DocFileCu.java',
+      lang: 'java',
+      content: `public class DocFileCu {
+    public void doc(File file) throws IOException {
+        // Không khai báo Charset -> dùng charset mặc định của JVM
+        try (Reader r = new FileReader(file)) {
+            char[] buf = new char[100];
+            int n = r.read(buf);
+            String line = new String(buf, 0, n);
+            // Cắt theo vị trí ký tự, không theo byte
+            String ma = line.substring(0, 30).trim();
+            String ten = line.substring(30, 70).trim();
+            String sdt = line.substring(70, 100).trim();
+            luuVaoCsdl(ma, ten, sdt);
+        }
+    }
+}
+`
+    },
+    {
+      name: 'diff-deploy-jdk11-jdk21.txt',
+      lang: 'text',
+      content: `--- a/deploy-job.conf (JDK 11)
++++ b/deploy-job.conf (JDK 21)
+@@ -1,4 +1,3 @@
+-JAVA_HOME=/usr/java/jdk-11.0.22
+-JAVA_TOOL_OPTIONS=-Dfile.encoding=MS949
++JAVA_HOME=/usr/java/jdk-21.0.5
+ JAVA_OPTS=-Xmx2g
+ TZ=Asia/Seoul`
+    }
+  ],
+  questions: [
+    'Nguyên nhân gốc là gì? Giải thích tại sao nâng JDK 11 lên JDK 21 làm tên khách hàng tiếng Hàn thành "�" và làm khoảng 4% bản ghi lệch, dẫn chứng dòng cụ thể từ các artifact.',
+    'Code cũ đọc file như thế nào, tại sao cách đọc đó sai với file có độ dài cố định (fixed-length) được mã hóa MS949?',
+    'Sửa ngắn hạn và dài hạn thế nào? Làm sao để phòng ngừa khi nâng JDK trong tương lai?'
+  ],
+  hints: [
+    'Xem hai artifact showsettings: trước nâng JDK file.encoding = MS949, sau nâng JDK file.encoding = UTF-8. JDK 18 (JEP 400) đổi Charset mặc định của JVM từ mã trang hệ thống sang UTF-8, nên job đọc file MS949 sai mã hóa. Lưu ý {{native.encoding}} và {{sun.jnu.encoding}} trong artifact sau vẫn là MS949: JEP 400 chỉ đổi charset mặc định ({{file.encoding}}), không đổi encoding theo locale (native) hay encoding dùng cho tên file/đường dẫn (sun.jnu.encoding).',
+    'Xem artifact xxd-head.txt: tên khách hàng nằm ở byte 30-69, mỗi chữ tiếng Hàn chiếm 2 byte (bản ghi đầu: 12 chữ Hàn = 24 byte, cộng 16 dấu cách đệm đủ 40 byte). Code cũ dùng {{new FileReader(file)}} không khai báo Charset, nên dùng mã hóa mặc định của JVM; sau nâng JDK nó đọc byte MS949 như UTF-8 và sinh ký tự thay thế "�".',
+    'Xem artifact job.log: "Thay ký tự lỗi tại offset 30 ban ghi KH0001 (byte B1 không hợp lệ khi đứng một mình trong UTF-8)" và "200 bản ghi lệch trường (4,00%)". Khi giải mã sai, một âm tiết Hàn (2 byte MS949) có thể thành 2 ký tự thay thế, hoặc 1 ký tự UTF-8 sai khác, nên độ dài chuỗi giải mã khác với khi đọc đúng MS949; việc cắt theo vị trí ký tự do đó không khớp byte offset 30/70, nên trường sau bị lệch ở những bản ghi có tiếng Hàn.'
+  ],
+  answer: `**Tóm tắt:** Nâng server từ JDK 11 lên JDK 21 thay đổi bảng mã mặc định của JVM từ MS949 sang UTF-8 (theo JEP 400, hiệu lực từ JDK 18). Job đọc file MS949 bằng {{new FileReader(file)}} không khai báo Charset, nên dùng mã hóa mặc định của JVM; các byte của chữ tiếng Hàn bị giải mã sai thành ký tự thay thế "�" (U+FFFD). Cùng lúc, job cắt trường cố định bằng {{substring}} theo vị trí ký tự, không theo byte offset như file thiết kế; giải mã sai làm độ dài chuỗi thay đổi theo từng bản ghi (mỗi âm tiết Hàn đúng là 1 ký tự từ 2 byte, nhưng khi đọc thành UTF-8 có thể thành 2 ký tự thay thế hoặc 1 ký tự sai khác), nên cửa sổ cắt ở những bản ghi có tiếng Hàn bị xê dịch so với byte offset 30/70 (số điện thoại trộn vào cột tên, tên bị cắt giữa chừng). Khoảng 4% bản ghi sai, job không ném exception nên chỉ phát hiện khi đối soát tiền hôm sau.
+
+### Nguyên nhân gốc
+- **Charset mặc định đổi (JEP 400):** JDK 18 trở đi, JVM mặc định là UTF-8 thay vì mã trang của hệ thống (ở đây là MS949 theo locale Hàn Quốc; trên JDK 11 deploy cũ còn ép thêm bằng {{-Dfile.encoding=MS949}}). {{new FileReader(file)}} không truyền Charset nên đọc file MS949 dưới UTF-8; chẳng hạn byte B1 tại offset 30 là continuation byte đứng một mình nên không hợp lệ trong UTF-8 và bị thay bằng "�".
+- **Cắt trường theo ký tự thay vì byte:** file có độ dài cố định theo byte (30/40/30 byte). Khi giải mã sai, một âm tiết Hàn (2 byte) có thể thành 2 ký tự thay thế (hoặc 1 ký tự UTF-8 không đúng với âm tiết đó), thay vì đúng 1 ký tự như khi đọc bằng MS949; {{substring(0, 30)}} cắt ở vị trí ký tự, không phải byte 30, nên ở những bản ghi có tiếng Hàn cửa sổ cắt bị xê dịch và trường tên/số điện thoại bị lệch.
+
+### Dẫn chứng từ artifact
+- showsettings-truoc.txt: JDK 11 có file.encoding = MS949 (bị ép bởi JAVA_TOOL_OPTIONS trong diff deploy), sun.jnu.encoding = MS949; không có dòng native.encoding vì property này chỉ xuất hiện từ JDK 17.
+- showsettings-sau.txt: JDK 21 có file.encoding = UTF-8, nhưng native.encoding và sun.jnu.encoding vẫn = MS949 — JEP 400 chỉ đổi charset mặc định, không đổi encoding theo locale (native) hay encoding dùng cho tên file/đường dẫn (sun.jnu.encoding); dòng JAVA_TOOL_OPTIONS đã bị gỡ trong diff deploy.
+- job.log: "Thay ký tự lỗi tại offset 30 ban ghi KH0001 (byte B1 không hợp lệ khi đứng một mình trong UTF-8)" và "200 bản ghi lệch trường (4,00% số bản ghi)".
+- xxd-head.txt: tên khách hàng nằm ở byte 30-69, 12 chữ Hàn = 24 byte (cộng 16 dấu cách đệm đủ 40 byte), bắt đầu ở offset 30 (0x1e); bản ghi thứ hai bắt đầu ở byte 100 (0x64).
+
+### Cách sửa
+Ngắn hạn: khởi động job với {{-Dfile.encoding=COMPAT}} qua JAVA_TOOL_OPTIONS (COMPAT chỉ dùng được trên JDK 18+: JVM dùng lại encoding theo locale, tức {{native.encoding}}; ở đây native.encoding vẫn là MS949 như artifact sau nên nó khôi phục hành vi JDK 11. Không dùng {{-Dfile.encoding=MS949}} trên JDK 18+ vì ngoài UTF-8 và COMPAT, các giá trị khác của {{file.encoding}} không được hỗ trợ).
+
+Dài hạn:
+1. Đọc file với Charset rõ ràng: {{new InputStreamReader(new FileInputStream(file), Charset.forName("MS949"))}}.
+2. Cắt trường theo **byte**: đọc file thành mảng byte ({{FileInputStream}}), lấy byte 0-29 (mã khách), 30-69 (tên), 70-99 (số điện thoại), sau đó mới {{new String(bytes, offset, len, Charset.forName("MS949"))}}.
+3. Thêm test hồi quy: file mẫu chứa tên tiếng Hàn nhiều âm tiết (như 12 chữ ở xxd-head.txt), kiểm tra chuỗi đọc được đúng và mỗi bản ghi đúng 100 byte.
+
+### Phòng ngừa
+- Kiểm tra bảng mã mặc định (file.encoding, native.encoding, sun.jnu.encoding) trên môi trường mới khi nâng JDK, và giữ cấu hình deploy cũ để rollback nhanh nếu dữ liệu lệch sau nâng cấp.
+- Chạy test hồi quy với dữ liệu tiếng Việt, tiếng Hàn trước khi đưa lên production.
+- Ghi chú yêu cầu Charset trong code đọc file (dùng Charset rõ ràng) và cắt trường theo byte.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi sẽ kiểm tra trước bảng mã của JVM trên cả hai môi trường bằng java -XshowSettings:properties -version. Từ JDK 18 (JEP 400), mặc định chuyển sang UTF-8, còn file đầu vào là MS949, nên {{new FileReader(file)}} không khai báo Charset đọc sai chữ tiếng Hàn thành ký tự thay thế "�". Vì job cắt trường theo ký tự thay vì byte, tên và số điện thoại bị lệch khoảng 4% bản ghi. Sửa ngắn hạn là -Dfile.encoding=COMPAT (vì native.encoding vẫn là MS949); sửa dài hạn là dùng Charset tường minh (MS949) và cắt trường theo byte, kèm test hồi quy với dữ liệu tiếng Hàn."
+
+> Senior tip: Khi nâng JDK, luôn kiểm tra bảng mã mặc định (file.encoding/sun.jnu.encoding) và chạy test hồi quy với dữ liệu tiếng Việt, tiếng Hàn, tiếng Nhật trước khi đưa lên production; lỗi encoding thường không ném exception mà hư dữ liệu lặng lẽ.`,
+  rubric: [
+    'Xác nhận đúng nguyên nhân gốc: JEP 400 (JDK 18+) đổi charset mặc định sang UTF-8, MS949 bị đọc sai; code cũ không khai báo Charset và cắt trường theo ký tự thay vì byte.',
+    'Dẫn chứng đúng từ artifact: showsettings-truoc/sau (file.encoding MS949 -> UTF-8, native.encoding/sun.jnu.encoding vẫn MS949 ở JDK 21), job.log (byte B1 tại offset 30 lỗi khi đọc UTF-8, 200 bản ghi lệch / 4,00%), xxd-head.txt (byte 30-69 tên khách, 12 chữ Hàn = 24 byte + 16 dấu cách đệm).',
+    'Sửa ngắn hạn hợp lý (-Dfile.encoding=COMPAT vì native.encoding vẫn MS949; không dùng -Dfile.encoding=MS949 trên JDK 18+) và dài hạn hợp lý (Charset tường minh MS949, cắt trường theo byte, test hồi quy dữ liệu tiếng Hàn).',
+    'Phòng ngừa hợp lý (checklist nâng JDK: kiểm tra file.encoding/native.encoding/sun.jnu.encoding; test hồi quy encoding; thu thập deploy quay lại nếu lỗi tái xuất hiện).',
+    'Giải thích đúng và dễ hiểu các khái niệm (Charset, replacement character U+FFFD, fixed-length, byte vs ký tự) cho người chưa biết.',
+    'Có một kịch bản production cụ thể với số liệu (tuỳ, tỷ lệ lệch, kết quả sau sửa).'
+  ],
+  tags: ['legacy', 'encoding', 'jdk', 'ms949', 'incident']
 }
 );

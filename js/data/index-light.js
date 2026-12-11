@@ -4349,6 +4349,7 @@ window.DATA_INDEX = {
     ["lab-incident-060","incident","Chứng chỉ kubeadm hết hạn: kubectl báo x509 expired, API server không phản hồi","senior"],
     ["lab-incident-061","incident","Mat quorum etcd: 2/3 node mat sau su co dien, cluster chi doc","senior"],
     ["lab-incident-062","incident","Spring Boot trên K8s bị RCE: kẻ tấn công mở shell container, lấy token ServiceAccount, liệt kê Secret qua kube-apiserver","senior"],
+    ["lab-incident-063","incident","Nâng JDK 11 lên 21 làm hỏng file đầu vào tiếng Hàn (MS949): tên khách thành \"�\", 4% bản ghi lệch trường","senior"],
     ["lab-review-001","review","PR \"API chuyển tiền nội bộ\": review trước khi merge","senior"],
     ["lab-review-002","review","PR \"Gọi API đối tác thanh toán qua RestClient, có retry\"","senior"],
     ["lab-review-003","review","PR \"Thêm cột + index cho bảng orders 50 triệu dòng\"","lead"],

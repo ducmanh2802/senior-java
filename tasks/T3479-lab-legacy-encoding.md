@@ -1,6 +1,6 @@
 # T3479 — Debug lab: nâng JDK làm hỏng file interface tiếng Hàn (labs-incident.js)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/labs-incident.js`
 After: T3475
@@ -26,4 +26,6 @@ Answer: nguyên nhân gốc JEP 400 (JDK 18 đổi Charset mặc định sang UT
 - Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi các id đã thêm.
 
 ## Notes
+Thêm lab-incident-063 (hoàn thiện từ lần chạy trước bị gián đoạn: thêm artifact diff cấu hình JDK 11 → 21, questions, hints, answer, rubric, tags).
 
+Reviewed-by: kilo (T3479R)
