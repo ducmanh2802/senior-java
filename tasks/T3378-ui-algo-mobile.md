@@ -1,11 +1,7 @@
 # T3378 — #/algo trên điện thoại: chip pattern một dòng vuốt ngang, danh sách phân trang
 
-Status: TODO
-Notes: Mobile (≤640px): pattern chip row horizontal scroll with active chip scrolled into view; difficulty/status filters in <details> "Bộ lọc khác" with summary; pagination 30 with "Xem thêm (còn N)"; search/filter resets page. Desktop keeps layout plus pagination.
-Agent: kilo
-Owns: `js/views/algo.js`, `css/views/algo.css`
-
-Đọc AGENTS.md (mục 2, 7) trước khi làm, rồi đọc cách T3371 làm cho #/labs (`js/views/labs.js`, `css/views/labs.css`): hàng chip vuốt ngang, `<details>` "Bộ lọc khác" có dòng tóm tắt, nút "Xem thêm (còn N)". Làm theo đúng mẫu đó.
+Status: DONE
+Notes: Mobile (≤640px): pattern chip row horizontal scroll with active chip scrolled into view; difficulty/status filters in <details> "Bộ lọc khác" with summary showing current selections; pagination 30 with "Xem thêm (còn N)"; search/filter resets page. Desktop keeps layout plus pagination. Fixed horizontal overflow by adding min-width: 0 to .algo-filters and .algo-chiprow, and max-width: 100% + overflow-x: auto to .algo-patterns .chips. Overrode flex-direction: column for .algo-patterns on mobile to keep it horizontal.
 
 ## Bối cảnh (integrator QA 07/12, 360×800)
 - Ô tìm kiếm + 15 chip pattern (có số đếm) xếp thành 7 dòng: màn hình đầu không thấy bài nào.
