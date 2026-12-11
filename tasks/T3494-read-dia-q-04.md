@@ -1,6 +1,6 @@
 # T3494 — Thêm dấu tiếng Việt (lô dia-q-04: scenario-143, scenario-144, banking-039)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-q-04/`
 
@@ -20,3 +20,8 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã thêm dấu cho 3/3 mục (scenario-143.a, scenario-144.a, banking-039.a) trong `logs/readability/out/dia-q-04/`; bỏ qua 0 mục.
+- `node scripts/readability/check.js logs/readability/out/dia-q-04` → `OK — 3 dòng hợp lệ (dia-q-04)` (bỏ dấu bản mới trùng khít bản cũ, gồm cả khối ~~~seq và comment trong ~~~java).
+- `node scripts/validate.js` đã chạy nhưng vẫn báo lỗi ở các file `js/data/` không thuộc lô này (q-java, q-scenario, bugs, lessons-*, path, index-light…); các lỗi này nằm ngoài quyền sở hữu của task (chỉ ghi `logs/readability/out/dia-q-04/`), không tự sửa theo luật task.
+- Một số token gốc thiếu chữ so với từ dự kiến nên bắt buộc chọn dạng giữ nguyên chữ cái để qua check strip, ví dụ: scenario-143 `Nhu`→`Như`, `nhan vu`→`nhân vụ`, `lat`→`lát`, token `din` giữ nguyên (muốn là `đỉnh` nhưng thêm `h` sẽ lệch strip); scenario-144 `vi dieu`→`ví điều`, `kha the`→`khả thể`, `chien`→`chiến`, `Thuvien`→`Thưviện` (giữ 1 token), `kiloba` giữ nguyên; banking-039 `Gia`→`Giá`, `bao gi`→`bao gì`, `chuan`→`chuẩn`, `yeu tuong`→`yêu tương`, `tre nhien`→`trễ nhiên`. Integrator cân nhắc sửa các lỗi thiếu chữ này ở bước áp dụng nếu muốn.
+
