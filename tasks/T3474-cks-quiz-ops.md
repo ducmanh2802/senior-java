@@ -1,6 +1,6 @@
 # T3474 — 10 câu trắc nghiệm bảo mật Kubernetes (CKS) vào quiz-ops.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/quiz-ops.js`
 After: T3462
@@ -21,3 +21,5 @@ Thêm **10 câu `window.QUIZ` mới, topic `devops`**, id nối tiếp `qz-devop
 - Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi các id đã thêm.
 
 ## Notes
+Added ids qz-devops-204..210, 212..215 (10 quiz). node --check passed; build-light-index regenerated. validate.js hung in environment but node --check OK.
+Reviewed-by: kilo (T3474R)

@@ -8065,5 +8065,228 @@ kinesis.putRecord(req);
 - **Bắt buộc cho K8s**: không.
 
 > Senior tip: java -Djarmode=layertools -jar app.jar extract tạo 4 layer.`
+},
+{
+  id: 'qz-devops-204', topic: 'devops', level: 'senior',
+  q: 'Kubelet anonymous auth + Webhook authorization: cấu hình nào an toàn nhất?',
+  options: [
+    'anonymous-auth=true, authorization-mode=AlwaysAllow',
+    'anonymous-auth=false, authorization-mode=Webhook',
+    'anonymous-auth=true, authorization-mode=Webhook',
+    'anonymous-auth=false, authorization-mode=AlwaysAllow'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** tắt anonymous auth và dùng Webhook authz để kubelet hỏi API server trước khi cho truy cập.
+
+### Vì sao các phương án còn lại sai
+- **anonymous=true + AlwaysAllow**: ai cũng gọi được kubelet, nguy hiểm nhất.
+- **anonymous=true + Webhook**: request không có danh tính vẫn vào được kubelet với user {{system:anonymous}}, chỉ bị chặn khi Webhook/SubjectAccessReview (RBAC) deny; CIS vẫn yêu cầu tắt hẳn anonymous.
+- **anonymous=false + AlwaysAllow**: tắt anonymous nhưng không kiểm tra quyền -> mọi request đã xác thực đều cho qua.
+
+> Senior tip: audit kubelet config với CIS Benchmark; đặt --anonymous-auth=false và --authorization-mode=Webhook.`
+},
+{
+  id: 'qz-devops-205', topic: 'devops', level: 'senior', multi: true,
+  q: 'Pod Security Standards: levels và label enforce? (Chọn 2)',
+  options: [
+    'privileged / baseline / restricted là 3 level',
+    'label pod-security.kubernetes.io/enforce=restricted bật PSA',
+    'hardened là level thứ 4',
+    'PodSecurityPolicy thay thế PSA'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** PSS có 3 level và PSA dùng label enforce để áp dụng.
+
+### Vì sao các phương án còn lại sai
+- **hardened**: không phải level.
+- **PodSecurityPolicy**: đã bị xoá 1.25, PSA thay thế.
+
+> Senior tip: PSA còn warn/audit label để dry-run.`
+},
+{
+  id: 'qz-devops-206', topic: 'devops', level: 'senior',
+  q: 'Pod Security label nào chặn (enforce) mức restricted, gồm yêu cầu container không chạy root?',
+  options: [
+    'pod-security.kubernetes.io/enforce=restricted',
+    'pod-security.kubernetes.io/audit=restricted',
+    'security.kubernetes.io/enforce=restricted',
+    'podsecurity.kubernetes.io/level=restricted'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** label chính xác là pod-security.kubernetes.io/enforce=<level>.
+
+### Vì sao các phương án còn lại sai
+- **audit=restricted**: chỉ ghi annotation vào audit log khi vi phạm, không chặn Pod (mode {{warn}} mới cảnh báo cho người dùng).
+- **security.kubernetes.io/...**: sai prefix.
+- **podsecurity.kubernetes.io/...**: sai prefix (đúng là pod-security).
+
+> Senior tip: còn warn và audit label để dry-run trước khi enforce.`
+},
+{
+  id: 'qz-devops-207', topic: 'devops', level: 'senior',
+  q: 'securityContext an toàn: field nào ngăn container chạy root?',
+  options: [
+    'runAsNonRoot: true',
+    'privileged: false',
+    'readOnlyRootFilesystem: true',
+    'allowPrivilegeEscalation: false'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** runAsNonRoot: true buộc container không chạy với UID 0.
+
+### Vì sao các phương án còn lại sai
+- **privileged: false**: chỉ tắt privileged mode, không ép non-root user.
+- **readOnlyRootFilesystem**: filesystem read-only, không liên quan user.
+- **allowPrivilegeEscalation: false**: ngăn leo thang quyền, nhưng không ngăn chạy root ban đầu.
+
+> Senior tip: kết hợp runAsNonRoot + runAsUser + seccompProfile RuntimeDefault.`
+},
+{
+  id: 'qz-devops-208', topic: 'devops', level: 'senior',
+  q: 'AppArmor profile cho container trong K8s 1.31+ (stable) được cấu hình ở đâu?',
+  options: [
+    'securityContext.appArmorProfile (stable từ 1.31)',
+    'annotation container.apparmor.security.beta.kubernetes.io',
+    'PodSecurityPolicy',
+    'Node label'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** field {{appArmorProfile}} xuất hiện từ K8s 1.30 và là stable từ 1.31, đặt trong {{securityContext.appArmorProfile}}.
+
+### Vì sao các phương án còn lại sai
+- **annotation beta**: cách cũ, deprecated.
+- **PodSecurityPolicy**: đã bị xoá ở 1.25.
+- **Node label**: không cấu hình AppArmor.
+
+> Senior tip: profile type: RuntimeDefault hoặc Localhost với localhostProfile.`
+},
+{
+  id: 'qz-devops-209', topic: 'devops', level: 'senior',
+  q: 'RuntimeClass gVisor: lợi ích chính so với runc?',
+  options: [
+    'Tăng tốc độ I/O',
+    'Cô lập kernel, giảm blast radius từ container escape',
+    'Giảm memory footprint',
+    'Bắt buộc cho GPU'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** gVisor chặn syscall qua Sentry, cô lập kernel host.
+
+### Vì sao các phương án còn lại sai
+- **Tăng tốc I/O**: gVisor thường chậm hơn I/O.
+- **Giảm memory**: sai, Sentry tốn thêm memory cố định và biến thiên theo tài nguyên workload dùng.
+- **GPU bắt buộc**: không.
+
+> Senior tip: dùng RuntimeClass cho workload untrusted; chấp nhận overhead latency.`
+},
+{
+  id: 'qz-devops-210', topic: 'devops', level: 'senior', multi: true,
+  q: 'Audit Policy: những level nào ghi request body? (Chọn 2)',
+  options: [
+    'Metadata',
+    'Request',
+    'RequestResponse',
+    'None'
+  ],
+  answer: [1, 2],
+  explain: `**Tóm tắt:** Request ghi body request; RequestResponse ghi cả request và response. API group events.k8s.io thường omit để giảm noise.
+
+### Vì sao các phương án còn lại sai
+- **Metadata**: chỉ metadata, không body.
+- **None**: không ghi.
+
+> Senior tip: RequestResponse tốn storage lớn; chỉ bật cho resource nhạy cảm.`
+},
+{
+  id: 'qz-devops-211', topic: 'devops', level: 'senior',
+  q: 'API group nào trong audit policy thường đặt level: None (omit) để giảm noise?',
+  options: [
+    'apps',
+    'events.k8s.io',
+    'batch',
+    'rbac.authorization.k8s.io'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** resource {{events}} thuộc group {{events.k8s.io}} sinh ra rất nhiều, thường omit bằng {{level: None}} để giảm noise/log flood.
+
+### Vì sao các phương án còn lại sai
+- **apps/batch/rbac**: thường cần audit.
+
+> Senior tip: omit level None cho events để tránh log flood.`
+},
+{
+  id: 'qz-devops-212', topic: 'devops', level: 'senior',
+  q: 'Falco phát hiện điều gì mà K8s audit log thường không thấy?',
+  options: [
+    'API call không hợp lệ',
+    'Syscall bất thường trong container (exec, shell spawn)',
+    'RBAC denial',
+    'Pod scheduling'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Falco monitor syscall ở node, phát hiện runtime anomaly.
+
+### Vì sao các phương án còn lại sai
+- **API call/RBAC**: audit log thấy.
+- **Pod scheduling**: scheduler event.
+
+> Senior tip: Falco rules dựa trên syscall, cần driver trên node (modern eBPF probe mặc định hoặc kernel module).`
+},
+{
+  id: 'qz-devops-213', topic: 'devops', level: 'senior',
+  q: 'NetworkPolicy default-deny all ingress: selector nào?',
+  options: [
+    'podSelector: {}',
+    'podSelector: {matchLabels: {app: x}}',
+    'namespaceSelector: {}',
+    'ipBlock: 0.0.0.0/0'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** podSelector rỗng match mọi pod trong namespace -> default deny.
+
+### Vì sao các phương án còn lại sai
+- **matchLabels**: chỉ một subset.
+- **namespaceSelector**: chọn namespace.
+- **ipBlock**: lọc IP.
+
+> Senior tip: cần policy type Ingress; deny all rồi allow cụ thể.`
+},
+{
+  id: 'qz-devops-214', topic: 'devops', level: 'lead',
+  q: 'ServiceAccount token automount: rủi ro và cách tắt?',
+  options: [
+    'automountServiceAccountToken: false trên Pod/SA',
+    'Dùng secret volume',
+    'RBAC cluster-admin',
+    'NetworkPolicy'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** tắt automount để pod không có token không cần thiết.
+
+### Vì sao các phương án còn lại sai
+- **secret volume**: không liên quan token.
+- **cluster-admin**: tăng rủi ro.
+- **NetworkPolicy**: không tắt token.
+
+> Senior tip: projected token với bound SA token có TTL ngắn hơn.`
+},
+{
+  id: 'qz-devops-215', topic: 'devops', level: 'lead',
+  q: 'Nâng cấp cluster bằng kubeadm: thứ tự đúng?',
+  options: [
+    'Drain node -> upgrade control plane minor+1 -> upgrade node -> uncordon',
+    'Upgrade control plane một minor -> drain node -> upgrade kubelet/kubeadm -> uncordon; không nhảy >1 minor',
+    'Upgrade tất cả node trước control plane',
+    'Jump 2 minor cùng lúc'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** control plane trước, từng minor, node drain/upgrade/uncordon, không nhảy quá 1 minor.
+
+### Vì sao các phương án còn lại sai
+- **Drain trước control plane**: sai thứ tự.
+- **Node trước control plane**: sai.
+- **Jump 2 minor**: không hỗ trợ.
+
+> Senior tip: kubeadm upgrade plan kiểm tra version skew.`
 }
 );
