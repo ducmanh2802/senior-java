@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-11",
+  "intro": "Hôm nay Spring Vault 4.1 / Spring Cloud Vault 5.1 biết cấp và tự xoay vòng chứng chỉ TLS qua SslBundle, JDK 28 bỏ hẳn primitive patterns (preview) khỏi bản build mới, và AWS khuyến nghị tắt parallel query tự động trên PostgreSQL cho workload OLTP.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring Vault: chứng chỉ TLS do Vault PKI cấp, tự xoay vòng qua SslBundle",
+      "title": "Managed Certificates with Spring Vault",
+      "url": "https://spring.io/blog/2026/12/10/vault-managed-certificates",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Phần hai của loạt bài về secret và chứng chỉ do Vault quản lý. Spring Vault 4.1 có {{VaultCertificateRequest}} và {{pkiOperations.issueCertificate(...)}} để lấy KeyStore/trust store từ PKI engine, cùng {{ManagedCertificate}} và {{CertificateContainer}} lên lịch xoay vòng trước khi hết hạn. Spring Cloud Vault 5.1 nối vào SslBundle của Spring Boot qua các property {{spring.cloud.vault.ssl.bundle.<name>}}, không cần file PEM hay keytool. Với mutual TLS, role client dùng client_flag=true, server đặt {{server.ssl.client-auth: need}} và Spring Security X.509 ánh xạ common name thành user.",
+      "why": "Chứng chỉ hết hạn là nguyên nhân sự cố production rất phổ biến; cách này chuyển việc cấp và xoay vòng cert thành cấu hình, kể cả cho mTLS giữa các service.",
+      "interview_q": "Bạn thiết kế mTLS giữa các microservice Spring Boot thế nào để chứng chỉ tự xoay vòng mà không cần restart hay gây downtime?",
+      "related": ["api-045", "aws-072", "aws-124"],
+      "tags": ["spring", "vault", "mtls"]
+    },
+    {
+      "title_vi": "JDK 28: primitive patterns (preview) bị ngừng, code dùng nó sẽ không biên dịch",
+      "title": "JDK 28: Discontinued Primitive Pattern Preview - Quality Outreach Heads-up",
+      "url": "https://inside.java/2026/12/08/quality-heads-up/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Tính năng preview primitive patterns không còn trong JDK 28 early-access build 27 (phát hành 4/12), nên source dùng nó sẽ không biên dịch và phải refactor. Bytecode preview chỉ chạy trên JDK cùng feature version, nhưng artifact biên dịch bằng build 26 trở về trước vẫn có thể chạy nhầm trên build 27, tình huống không ổn định cần clean build. Lý do: tính năng gắn với kiểm tra chuyển đổi không mất dữ liệu giữa kiểu nguyên thuỷ, còn Valhalla đang cân nhắc cách tích hợp với value type tự định nghĩa nên chưa chốt. Primitive trong record pattern khớp đúng kiểu (từ JDK 21) vẫn dùng được.",
+      "why": "Cho thấy preview feature có thể bị rút lại; team dùng {{--enable-preview}} trên nhánh JDK mới nên có pipeline build sạch và không đưa bytecode preview lên production.",
+      "interview_q": "Team bạn có được dùng preview feature của JDK trong code production không? Bạn quản lý rủi ro khi một preview bị rút lại như thế nào?",
+      "related": [],
+      "tags": ["jdk28", "preview"]
+    },
+    {
+      "title_vi": "Ron Pressler: runtime lớn như JVM không làm chương trình kém hiệu quả",
+      "title": "Big Runtimes Make Efficient Programs",
+      "url": "https://inside.java/2026/12/10/devoxxbelgium-big-runtimes-efficient-program/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Bài dựa trên bài nói của Ron Pressler tại Devoxx Belgium 2026. Ông cho rằng quan niệm runtime nhỏ thì chương trình nhanh là sai: biên dịch AOT và quản lý bộ nhớ thủ công hoặc xác định tĩnh sinh ra overhead đáng kể ở chương trình lớn. JIT compiler và GC dạng moving của JVM bù lại các overhead đó, nên JVM hợp với chương trình lớn. Bài nhấn mạnh đánh đổi giữa tiện lợi và hiệu năng phức tạp hơn nhiều so với cách nhìn đơn giản; bài không đưa số đo cụ thể.",
+      "why": "Giúp bạn lập luận khi được hỏi vì sao chọn JVM thay vì Go/Rust hoặc native image cho dịch vụ lớn, thay vì chỉ nói về thời gian khởi động.",
+      "interview_q": "So sánh JVM (JIT + GC) với native image hoặc Go/Rust cho một dịch vụ backend lớn: khi nào chọn cái nào và vì sao?",
+      "related": ["jvm-008", "jvm-038", "jvm-045"],
+      "tags": ["jvm", "jit", "gc"]
+    },
+    {
+      "title_vi": "AWS: nên tắt parallel query tự động trên PostgreSQL cho workload OLTP",
+      "title": "Parallel query in Amazon Aurora PostgreSQL and Amazon RDS for PostgreSQL, Part 2: Challenges, monitoring, and best practices",
+      "url": "https://aws.amazon.com/blogs/database/parallel-query-in-amazon-aurora-postgresql-and-amazon-rds-for-postgresql-part-2-challenges-monitoring-and-best-practices/",
+      "source": "AWS Database Blog",
+      "category": "cloud",
+      "summary": "Planner PostgreSQL tự chọn plan song song theo ước lượng chi phí nên cùng một câu query có thể đổi từ index scan nhanh sang parallel sequential scan khi tham số hoặc phân bố dữ liệu thay đổi, hoặc khi prepared statement chuyển sang generic plan sau 5 lần chạy. Mỗi worker là một backend process nên CPU và bộ nhớ nhân lên, vài query song song có thể cạn pool worker. AWS khuyến nghị với OLTP tắt parallel tự động (đặt max_parallel_workers_per_gather = 0) rồi chỉ bật có chọn lọc cho query phân tích, kèm cách theo dõi bằng CloudWatch Database Insights.",
+      "why": "Dev Java dùng prepared statement qua JDBC/Hibernate dễ gặp trường hợp generic plan làm query chậm đột ngột; hiểu cơ chế này giúp chẩn đoán sự cố khó tái hiện.",
+      "interview_q": "Một query chạy nhanh khi bạn thử tay nhưng chậm trong production vì dùng prepared statement. Bạn chẩn đoán và xử lý thế nào?",
+      "related": [],
+      "tags": ["postgresql", "aurora", "performance"]
+    },
+    {
+      "title_vi": "Terraform Enterprise 2.1: Terraform Policy GA, run task cấp project, tìm và import tài nguyên không quản lý",
+      "title": "Terraform Enterprise 2.1: Advancing governance, automation, and infrastructure operations",
+      "url": "https://www.hashicorp.com/blog/terraform-enterprise-21-advancing-governance-automation-and-infrastructure-operat",
+      "source": "HashiCorp Blog",
+      "category": "devops",
+      "summary": "Terraform Policy, framework policy-as-code viết bằng HCL chạy cạnh Sentinel và OPA, nay GA; với Stacks, policy chạy sau bước plan của mỗi deployment. Policy set có thể nhắm workspace theo tag (AND/OR), run task áp dụng ở cấp project. Tính năng No Code Search tìm tài nguyên chưa được quản lý và import qua UI, trang Actions cần Terraform 1.14 trở lên. Lệnh {{terraform stacks migrate}} còn thử nghiệm, tắt mặc định, không dùng cho production. Admin có thể khôi phục workspace/Stacks đã xoá và dùng Node Drain Status API.",
+      "why": "Policy-as-code và quản lý hạ tầng tập trung là phần dev backend senior thường phải phối hợp với team platform khi triển khai dịch vụ lên cloud.",
+      "interview_q": "Bạn kiểm soát thay đổi hạ tầng bằng Terraform ở nhiều team thế nào: policy-as-code, review plan và xử lý tài nguyên tạo tay ngoài Terraform?",
+      "related": ["aws-015"],
+      "tags": ["terraform", "iac", "policy"]
+    }
+  ]
+}

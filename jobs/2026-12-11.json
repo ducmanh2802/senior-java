@@ -1,0 +1,228 @@
+{
+  "date": "2026-12-11",
+  "intro": "Hôm nay có 8 tin Java Hà Nội còn hạn, gồm ngân hàng/tài chính (HPT, Techcombank, VNPAY), product (Wiinvent 35–45 triệu, Viettel Construction) và outsource khách Nhật/quốc tế (NTQ, VMO); HADA và Viettel Construction sắp hết hạn trong vài ngày. Phần freelance hôm nay bỏ qua vì API sàn không truy cập được từ môi trường chạy. Một số tin ghi \"(vẫn mở)\" là tin đã đăng trước đó nhưng tin gốc còn nhận hồ sơ.",
+  "editor": "claude",
+  "items": [
+    {
+      "title": "Chuyên gia Lập trình Phần mềm (Java) – mảng Tài chính Ngân hàng",
+      "company": "Công ty CP Dịch vụ Công nghệ Tin học HPT",
+      "url": "https://vn.joboko.com/viec-lam-chuyen-gia-lap-trinh-phan-mem-java-xvi6880524",
+      "source": "JobOKO",
+      "location": "Hà Nội (Đống Đa)",
+      "level": "senior",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "RESTful API",
+        "Microservices"
+      ],
+      "summary": "Tuyển Java Developer cho các dự án chuyển đổi số, quản lý tín dụng và tự động hoá quy trình nghiệp vụ trong lĩnh vực tài chính ngân hàng. Yêu cầu từ 3 năm kinh nghiệm Backend, Java, Spring Boot, thiết kế và tích hợp REST API, microservices, tham gia thiết kế kiến trúc và tối ưu hiệu năng, hỗ trợ SIT/UAT và vận hành production. Hạn nộp 31/01/2027.",
+      "prep": "Ôn Spring Boot, thiết kế REST API/microservices, tối ưu hiệu năng truy vấn; với domain tín dụng nên hiểu luồng phê duyệt khoản vay và tính nhất quán dữ liệu.",
+      "topics": [
+        "spring",
+        "microservices",
+        "banking",
+        "db"
+      ],
+      "tags": [
+        "banking",
+        "outsource"
+      ]
+    },
+    {
+      "title": "Java Backend Developer Senior",
+      "company": "Công ty TNHH MTV Công nghệ và Thương mại Wiinvent",
+      "url": "https://vn.joboko.com/viec-lam-java-backend-developer-senior-xvi6852944",
+      "source": "JobOKO",
+      "location": "Hà Nội (Yên Hòa, Cầu Giấy)",
+      "level": "senior",
+      "salary": "35–45 triệu",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Kafka",
+        "PostgreSQL",
+        "Redis",
+        "Elasticsearch",
+        "Kubernetes"
+      ],
+      "summary": "Vị trí senior backend yêu cầu 4–5 năm Java (ít nhất 2 năm Spring Boot), thiết kế hệ thống Microservices và Event-Driven, dùng message broker như Kafka. Cần CSDL quan hệ và NoSQL (Elasticsearch, Redis), Docker/Kubernetes, CI/CD, hiểu sâu về hiệu năng, concurrency, bảo mật. Có review code, thiết kế kiến trúc và mentor kỹ sư trẻ. Hạn nộp 21/12/2026.",
+      "prep": "Ôn event-driven với Kafka (delivery semantics, idempotency), concurrency, tuning PostgreSQL/Redis; chuẩn bị ví dụ mentor và quyết định kiến trúc có số liệu.",
+      "topics": [
+        "microservices",
+        "concurrency",
+        "db",
+        "devops"
+      ],
+      "tags": [
+        "product",
+        "event-driven"
+      ]
+    },
+    {
+      "title": "Java Developer (Middle/Senior) – Spring Boot",
+      "company": "Công ty CP Công nghệ HADA",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-middle-senior-spring-boot-3-nam-kinh-nghiem-tro-len-xvi6870456",
+      "source": "JobOKO",
+      "location": "Hà Nội (Phương Liệt, Thanh Xuân)",
+      "level": "mid",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Kafka",
+        "Redis",
+        "PostgreSQL",
+        "Docker/Kubernetes"
+      ],
+      "summary": "Dự án chuyển đổi số cho khách hàng bất động sản cao cấp. Yêu cầu từ 3 năm Java Spring Boot, cấu trúc dữ liệu và giải thuật, SQL/NoSQL, REST API, microservices, Redis, Kafka, ưu tiên kinh nghiệm hệ thống hiệu năng cao, độ trễ thấp. Phỏng vấn online một vòng với Technical Leader và PM. Hạn nộp 16/12/2026, sắp hết hạn.",
+      "prep": "Ôn cấu trúc dữ liệu và giải thuật, Spring Boot, cache Redis, Kafka cơ bản; chuẩn bị nói về hệ thống độ trễ thấp đã làm.",
+      "topics": [
+        "spring",
+        "microservices",
+        "db"
+      ],
+      "tags": [
+        "product"
+      ]
+    },
+    {
+      "title": "Lập trình viên Java (Leader) – khách hàng Nhật",
+      "company": "Công ty CP NTQ Solution",
+      "url": "https://vn.joboko.com/viec-lam-lap-trinh-vien-java-leader-xvi6870457",
+      "source": "JobOKO",
+      "location": "Hà Nội (Từ Liêm)",
+      "level": "lead",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Basic Design",
+        "Tiếng Nhật"
+      ],
+      "summary": "Vị trí leader đọc hiểu tài liệu yêu cầu tiếng Nhật và source Java của hệ thống hiện tại, đánh giá phạm vi ảnh hưởng, viết tài liệu thiết kế cơ bản và trao đổi trực tiếp với khách Nhật, phối hợp team offshore. Cần Java core, Spring/Spring Boot trình độ Middle trở lên và tiếng Nhật giao tiếp cơ bản trong công việc. Hạn nộp 17/12/2026.",
+      "prep": "Ôn phân tích tác động thay đổi, viết thiết kế cơ bản; chuẩn bị tự giới thiệu và giải thích phương án thiết kế bằng tiếng Nhật.",
+      "topics": [
+        "spring",
+        "design",
+        "behavioral"
+      ],
+      "tags": [
+        "offshore",
+        "japan"
+      ]
+    },
+    {
+      "title": "Java Developer (Midlevel/Senior/Lead) – Trung tâm CNTT",
+      "company": "Viettel Construction",
+      "url": "https://vn.joboko.com/viec-lam-java-developer-midlevel-senior-lead-xvi6809442",
+      "source": "JobOKO",
+      "location": "Hà Nội",
+      "level": "senior",
+      "skills": [
+        "Java",
+        "Java Web",
+        "Multithreading",
+        "Collections"
+      ],
+      "summary": "Trung tâm CNTT của Viettel Construction tuyển 2 Java Developer cho sản phẩm quản lý điều hành, bán hàng, CSKH và ERP. Cần từ 3 năm kinh nghiệm Java, thiết kế tổng thể và chi tiết module (màn hình, API, CSDL), triển khai và hỗ trợ sau triển khai, có thể quản lý nhóm lập trình. Tin ghi không yêu cầu tiếng Anh, phỏng vấn một vòng. Hạn nộp 12/12/2026, sắp hết hạn.",
+      "prep": "Ôn Java core (multithreading, Collections), thiết kế API và CSDL, hiệu năng; chuẩn bị ví dụ xử lý lỗi sau triển khai.",
+      "topics": [
+        "core",
+        "concurrency",
+        "api",
+        "db"
+      ],
+      "tags": [
+        "product",
+        "erp"
+      ]
+    },
+    {
+      "title": "Senior Java Developer (Good English) (vẫn mở)",
+      "company": "VMO - An ALTEN Company",
+      "url": "https://vn.joboko.com/viec-lam-senior-java-developer-good-english-xvi6812522",
+      "source": "JobOKO",
+      "location": "Hà Nội (Cầu Giấy, onsite)",
+      "level": "senior",
+      "salary": "Thỏa thuận",
+      "skills": [
+        "Java",
+        "Spring Boot",
+        "Hibernate",
+        "Kafka",
+        "TIBCO EMS",
+        "AWS/Azure"
+      ],
+      "summary": "Vị trí backend Java cho dự án quốc tế, yêu cầu từ 4 năm kinh nghiệm với Spring, Spring Boot, Hibernate, JDBC, API SOAP và REST. Cần Oracle hoặc PostgreSQL, NoSQL (MongoDB/CosmosDB), messaging như TIBCO EMS và Kafka, cloud AWS hoặc Azure, giám sát bằng Dynatrace/ELK. Làm giờ hành chính, hạn nộp 01/01/2027.",
+      "prep": "Ôn Spring Boot nâng cao, REST vs SOAP, Kafka delivery semantics, tối ưu truy vấn Oracle/PostgreSQL và bảo mật trên cloud. Chuẩn bị trả lời bằng tiếng Anh vì tin yêu cầu tiếng Anh tốt.",
+      "topics": [
+        "spring",
+        "api",
+        "db",
+        "aws",
+        "english"
+      ],
+      "tags": [
+        "outsource",
+        "english"
+      ]
+    },
+    {
+      "title": "Expert, Software Engineer Java Backend (vẫn mở)",
+      "company": "Ngân hàng TMCP Kỹ Thương Việt Nam (Techcombank)",
+      "url": "https://vn.joboko.com/viec-lam-expert-software-engineer-java-backend-xvi6615504?apply=true",
+      "source": "JobOKO",
+      "location": "Hà Nội (D'Capitale, Trần Duy Hưng)",
+      "level": "lead",
+      "salary": "Thỏa thuận",
+      "skills": [
+        "Java",
+        "Microservices",
+        "Observability",
+        "Design Patterns",
+        "Concurrency"
+      ],
+      "summary": "Vị trí cấp Expert (Manager) cho khối engineering ngân hàng: thiết kế kiến trúc mức thấp, mentor kỹ sư, code review và tài liệu kỹ thuật. Yêu cầu tối thiểu 5 năm trong đó 2 năm dẫn dắt nhóm, vững Java backend, SOLID, microservices, observability, hiệu năng và bảo mật. Hạn nộp 07/01/2027.",
+      "prep": "Chuẩn bị câu chuyện dẫn dắt team và quyết định kiến trúc có số liệu; ôn concurrency, tối ưu hiệu năng, monitoring/logging/tracing và bảo mật.",
+      "topics": [
+        "microservices",
+        "concurrency",
+        "design",
+        "behavioral",
+        "banking"
+      ],
+      "tags": [
+        "banking",
+        "lead"
+      ]
+    },
+    {
+      "title": "Lập trình Java (Hệ sinh thái) (vẫn mở)",
+      "company": "Công ty CP Giải pháp Thanh toán Việt Nam (VNPAY)",
+      "url": "https://vn.joboko.com/viec-lam-lap-trinh-java-he-sinh-thai-xvi6854885",
+      "source": "JobOKO",
+      "location": "Hà Nội (Láng Hạ, onsite)",
+      "level": "mid",
+      "salary": "Thỏa thuận",
+      "skills": [
+        "Java",
+        "Spring",
+        "PostgreSQL",
+        "Redis",
+        "Kafka/RabbitMQ",
+        "Docker"
+      ],
+      "summary": "Tuyển 7 vị trí lập trình Java cho khối Dịch vụ trực tuyến thuộc Technology Division. Cần Java core và Spring vững, SQL/PL-SQL, PostgreSQL và NoSQL (Redis, Elasticsearch, MongoDB), kinh nghiệm RabbitMQ hoặc Kafka, Docker, đọc được tài liệu tiếng Anh và biết dùng công cụ AI trong công việc. Hạn nộp 25/12/2026.",
+      "prep": "Ôn Spring, tối ưu SQL, cache với Redis, so sánh Kafka và RabbitMQ; với nghiệp vụ thanh toán nên ôn idempotency và đối soát.",
+      "topics": [
+        "spring",
+        "db",
+        "microservices",
+        "banking"
+      ],
+      "tags": [
+        "payment",
+        "fintech"
+      ]
+    }
+  ]
+}
