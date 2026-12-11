@@ -14239,5 +14239,331 @@ Thu thập ID đơn hàng vào TreeSet<Integer> để sắp xếp và xử lý t
 ~~~
 
 > Senior tip: đừng cho null vào TreeSet/TreeMap natural ordering; lọc null trước khi thêm, hoặc dùng Comparator nulls-first/lasts ({{Comparator.nullsFirst(Comparator.naturalOrder())}}). HashSet thì chấp nhận một null key.`
+},
+{
+  id: 'qz-modern-081', topic: 'modern', level: 'senior',
+  q: `Tập đoàn điện tử hư cấu có trụ sở ở Hàn Quốc và nhà máy ở Bắc Ninh. Một service Java 8 chạy trên máy chủ Windows đặt locale tiếng Hàn đọc file của nhà cung cấp mà không chỉ định Charset, chạy đúng nhiều năm. Nâng lên JDK 21 chạy trên Linux mà không sửa code thì tên linh kiện tiếng Hàn trong file EUC-KR hiển thị thành rác. Nguyên nhân phù hợp nhất là gì?`,
+  options: [
+    `Từ JDK 18 (JEP 400), charset mặc định của các API không ghi Charset là UTF-8; code cũ ngầm dựa vào MS949 của máy chủ Hàn Quốc cũ nên giờ giải mã sai bytes EUC-KR`,
+    `JDK 21 tự nhận diện encoding của file nên chỉ cần tắt tính năng tự nhận diện này đi là xong`,
+    `Đặt Locale mặc định của JVM là tiếng Hàn sẽ khôi phục charset mặc định MS949 trên JDK 21`,
+    `File EUC-KR không đọc được trên Linux nên bắt buộc chuyển file sang UTF-8 ở máy nhà cung cấp trước`,
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Từ JDK 18, **JEP 400** đặt charset mặc định của mọi API không truyền Charset là **UTF-8** trên mọi hệ điều hành. Code cũ không ghi Charset nên trước đây "đúng tình cờ" nhờ máy chủ Hàn Quốc dùng MS949 làm mặc định; sang JDK 21, bytes EUC-KR bị giải mã bằng UTF-8 nên thành rác.
+
+### Giải thích cho người mới
+- **Charset** là bảng ánh xạ giữa bytes (các con số 0-255 được lưu trong file) và ký tự đọc được. UTF-8 mã hoá mỗi ký tự bằng 1-4 bytes; EUC-KR dùng 2 bytes cho các ký tự tiếng Hàn; MS949 là bản mở rộng của EUC-KR được Windows tiếng Hàn dùng làm mặc định. Cùng một dãy bytes, đọc bằng bảng khác nhau sẽ ra chữ khác nhau — file thường không tự ghi mình dùng bảng nào.
+- Các API như {{new String(bytes)}}, {{bytes.getBytes()}}, {{new FileReader(file)}} khi không truyền Charset sẽ dùng charset mặc định của JVM, gọi là {{Charset.defaultCharset()}}.
+
+### Vì sao đúng
+- Trên JDK 8 máy chủ Windows locale Hàn, charset mặc định là MS949, trùng với dữ liệu nhà cung cấp nên đọc đúng dù code không ghi gì.
+- JEP 400 (JDK 18) đổi quy tắc: charset mặc định luôn là UTF-8 để hành vi giống nhau trên mọi máy. Bytes EUC-KR (ví dụ hai bytes cho một ký tự Hàn) đưa vào bộ giải mã UTF-8 sẽ không khớp nên sinh ký tự rác hoặc ký tự thay thế.
+- Sau JDK 18, thuộc tính hệ thống {{file.encoding}} phản ánh UTF-8, còn {{native.encoding}} mới là encoding theo hệ điều hành/locale của máy. Giá trị đặc biệt {{-Dfile.encoding=COMPAT}} tạm khôi phục hành vi cũ phụ thuộc locale/native encoding — đó chỉ là thuốc chuyển đổi, không phải cách sửa lâu dài.
+
+### Vì sao các phương án còn lại sai
+- **JDK tự nhận diện encoding**: JVM không tự đoán bảng mã của file. Ngoại lệ duy nhất là BOM ở đầu file cho vài loại UTF, còn file EUC-KR/MS949 không có dấu hiệu để nhận diện.
+- **Đặt Locale tiếng Hàn**: Locale ảnh hưởng định dạng ngày/số và các thuộc tính native, nhưng từ JDK 18 charset mặc định vẫn là UTF-8 bất kể Locale.
+- **Ép nhà cung cấp chuyển file sang UTF-8**: đổi được nguồn thì khỏi lỗi cho file đó, nhưng những file cũ và đối tác khác vẫn gửi EUC-KR; cách bền là code đọc phải biết bảng mã của dữ liệu mình nhận.
+
+### Ví dụ đời thực
+Nhà máy nhận file danh mục linh kiện đặt theo EUC-KR từ một đối tác cũ. Sau nâng cấp JDK, tên model tiếng Hàn thành rác trên báo cáo trong khi số liệu vẫn đúng vì là chữ số ASCII. Đối chiếu hex của file cho thấy bytes vẫn nguyên vẹn — lỗi nằm ở tầng giải mã, không phải file hỏng. Cách sửa: đọc file legacy bằng {{Files.readString(path, Charset.forName("MS949"))}} tường minh, còn file mới ghi ra dùng {{StandardCharsets.UTF_8}}.
+
+> Senior tip: khi nâng JDK qua mốc 18, rà soát toàn bộ các lời gọi {{new String(bytes)}}, {{getBytes()}}, {{new FileReader}}, {{new InputStreamReader(...)}} không truyền Charset — chúng là nợ ẩn phụ thuộc máy chủ. Mọi ranh giới đọc/ghi file và mạng phải ghi rõ Charset, đừng dựa vào mặc định của JVM.`,
+},
+{
+  id: 'qz-modern-082', topic: 'modern', level: 'senior', multi: true,
+  q: `Một service Java 8 được nâng lên JDK 17. Lúc build xuất hiện lỗi không tìm thấy package {{javax.xml.bind}} và {{javax.xml.ws}}, còn runtime thì lấy script engine JavaScript không được nữa. Những phát biểu nào đúng về nguyên nhân và cách thay thế? (Chọn 2)`,
+  options: [
+    `JAXB và JAX-WS bị xoá khỏi JDK 11 theo JEP 320; cần thêm dependency Jakarta XML Binding/JAX-WS (jakarta.xml.bind-api, jakarta.xml.ws-api) kèm implementation tương ứng`,
+    `Nashorn bị xoá ở JDK 15 theo JEP 372; script cũ phải chuyển sang engine ngoài như GraalJS hoặc viết lại bằng Java`,
+    `JDK 17 vẫn chứa sẵn package java.xml.bind trong module java.xml, chỉ cần import đúng là chạy`,
+    `Thêm cờ --add-modules java.xml.bind vào lệnh chạy JDK 17 sẽ khôi phục JAXB như trên JDK 8`,
+    `JAXB bị xoá vì JDK 17 cấm mọi xử lý XML nên phải tự viết parser bằng tay từ đầu`,
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: JEP 320 xoá JAXB/JAX-WS ở JDK 11 nên phải thêm dependency Jakarta; JEP 372 xoá Nashorn ở JDK 15 nên script phải chuyển engine hoặc viết lại bằng Java.**
+
+### Giải thích cho người mới
+- **JAXB** (Jakarta XML Binding, trước kia là Java Architecture for XML Binding) là thư viện ánh xạ tự động giữa object Java và văn bản XML bằng annotation, ví dụ class đánh dấu {{@XmlRootElement}} thì tự chuyển thành thẻ XML và ngược lại. **JAX-WS** làm việc tương tự cho web service theo chuẩn SOAP.
+- **Nashorn** là engine JavaScript chạy ngay trong JVM: chương trình Java tạo ra nó qua {{ScriptEngineManager}} rồi đưa mã JavaScript vào thực thi, thường dùng cho luật tính điểm động hay công thức cấu hình được mà không cần biên dịch lại.
+
+### Vì sao đúng
+- JEP 320 xoá các module {{java.xml.bind}} (JAXB), {{java.xml.ws}} (JAX-WS) và một số API ít dùng khác khỏi JDK 11 vì chúng đã tách thành các dự án Jakarta EE độc lập. Spring Boot 3 và JDK 17 mang sẵn bản Jakarta: thêm {{jakarta.xml.bind:jakarta.xml.bind-api}} cùng implementation như JAXB runtime của GlassFish là dùng lại được.
+- Nashorn bị deprecated ở JDK 11 (JEP 335) rồi bị xoá hẳn ở JDK 15 (JEP 372), kể cả công cụ dòng lệnh {{jjs}} đi kèm. Đường thay thế thực tế: nhúng engine ngoài như GraalJS và gọi qua JSR 223, hoặc dịch logic script sang Java thuần.
+
+### Vì sao các phương án còn lại sai
+- **JDK 17 vẫn chứa java.xml.bind**: module đã bị loại khỏi hình ảnh JDK, không còn package nào để import; lỗi build "package does not exist" là vì vậy.
+- **--add-modules khôi phục JAXB**: cờ này chỉ bật các module **có sẵn** trong JDK. Module không còn tồn tại trong bản JDK 17 thì không bật được bằng cờ nào.
+- **JDK 17 cấm XML**: JDK vẫn có parser XML chuẩn trong module {{java.xml}} (DOM, SAX, StAX). Chỉ riêng JAXB/JAX-WS được chuyển ra ngoài thành dependency Jakarta để phát triển độc lập.
+
+### Ví dụ đời thực
+Service tính chiết khấu lưu công thức dạng script trong cơ sở dữ liệu và chạy bằng Nashorn. Sau nâng cấp, {{getEngineByName("JavaScript")}} trả về null và cả luồng tính chiết khấu chết theo. Nhóm chuyển sang GraalJS cho các script nghiệp vụ cũ, đồng thời viết lại dần các script quan trọng bằng Java để có biên dịch kiểm tra và kiểm thử tự động.
+
+> Senior tip: trước khi nâng JDK qua các mốc 11 và 17, dùng công cụ rà soát dependency (ví dụ tính năng migrate của OpenRewrite hoặc chạy thử build với JDK mới trên CI) để lập danh sách API bị xoá gồm JAXB, JAX-WS, Nashorn, CORBA. Đây là lỗi phát hiện muộn rất tốn kém nếu chỉ biết khi đã chốt lịch phát hành.`,
+},
+{
+  id: 'qz-modern-083', topic: 'modern', level: 'lead',
+  q: `Một thư viện cũ xuất bản năm 2019 dùng reflection để đọc các trường private bên trong class của chính JDK (deep reflection). Chạy trên JDK 11 vẫn ổn, nhưng nâng lên JDK 17 thì ném {{InaccessibleObjectException}}. Cách xử lý nào đúng theo thứ tự ưu tiên?`,
+  options: [
+    `Bắt exception rồi nuốt lỗi đi, để thư viện tự chạy tiếp với giá trị mặc định bên trong`,
+    `Chỉ thêm cờ --add-exports java.base/java.util=ALL-UNNAMED là đủ cho deep reflection vào trường private`,
+    `Ưu tiên nâng cấp thư viện lên bản hỗ trợ JDK 17 và dùng API công khai; trong lúc chuyển đổi dùng tạm --add-opens cho đúng package bị chặn, đồng thời dùng jdeps --jdk-internals để rà soát jar nào còn chạm JDK internals`,
+    `Đặt lại cờ --illegal-access=permit như mặc định của JDK 11 trên JDK 17 để mở khoá toàn bộ`,
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Từ JDK 17, **JEP 403** siết chặt encapsulation: code bên ngoài không còn dùng reflection chui vào trường private của package nội bộ JDK được nữa. Cách bền là nâng thư viện dùng API công khai; {{--add-opens}} chỉ là biện pháp tạm thời có chọn lọc, còn {{jdeps --jdk-internals}} giúp tìm ra mọi jar đang vi phạm.
+
+### Giải thích cho người mới
+- **Deep reflection** là kỹ thuật gọi {{setAccessible(true)}} để đọc hoặc ghi cả field/method private của một class không thuộc quyền sở hữu của mình, "chui" qua lớp bảo vệ của ngôn ngữ.
+- **JDK internals** là các class/package nội bộ phục vụ việc cài đặt của JDK (ví dụ mảng nội bộ mà danh sách dùng để chứa phần tử). Chúng không được cam kết ổn định giữa các phiên bản.
+- **Strong encapsulation** (đóng gói mạnh) nghĩa là các package nội bộ không được export ra ngoài thì bị khoá: không chỉ biên dịch không truy cập được, mà cả reflection runtime cũng bị chặn.
+
+### Vì sao đúng
+- JDK 16 cảnh báo trước, JDK 17 (JEP 403) chặn hẳn: deep reflection vào package không mở của module {{java.base}} ném {{InaccessibleObjectException}}. Nhiều thư viện cũ (serialize, ánh xạ object, agent đo hiệu năng) dựa vào kỹ thuật này để thao tác nhanh với cấu trúc JDK.
+- Thứ tự xử lý đúng: trước hết nâng thư viện lên bản đã dùng API công khai của JDK 17 (đây là cách triệt để); khi chưa kịp, mở tạm đúng một package bằng {{--add-opens java.base/java.util=ALL-UNNAMED}} (cú pháp module/package=mục tiêu được mở) và ghi thành nợ kỹ thuật phải trả trước lần nâng JDK sau.
+- {{jdeps --jdk-internals <file.jar>}} liệt kê những lời gọi tới API nội bộ của JDK trong từng jar, giúp lập danh sách rà soát thay vì đoán mò từng lỗi runtime.
+
+### Vì sao các phương án còn lại sai
+- **Nuốt exception**: thư viện vẫn không đọc được dữ liệu nội bộ, nó chỉ im lặng chạy sai — dữ liệu bị thiếu hoặc sai mà không có tín hiệu nào.
+- **--add-exports là đủ**: export chỉ mở package cho việc biên dịch và truy cập API public lúc liên kết; nó không cho phép {{setAccessible}} vào field private, đó là việc của --add-opens.
+- **--illegal-access=permit**: cờ này bị loại bỏ khi JEP 403 có hiệu lực trên JDK 17; nó không tồn tại để mà đặt lại như JDK 11.
+
+### Ví dụ đời thực
+Một agent đo hiệu năng bản cũ đọc mảng phần tử nội bộ của danh sách JDK để thống kê. Sau nâng cấp, agent chết ngay khi khởi động và toàn bộ ứng dụng không lên được. Nhóm tạm mở đúng package bị chặn để khôi phục dịch vụ trong đêm, rồi lên lịch nâng agent lên bản chính thức hỗ trợ JDK 17 trong đợt phát hành tiếp theo.
+
+> Senior tip: --add-opens là thuốc giảm đau, không phải thuốc chữa. Mỗi dòng mở tạm phải được ghi trong danh sách nợ kỹ thuật kèm mốc JDK và kiểm tra lại ở mỗi lần nâng LTS, vì JDK có thể thu hẹp tiếp những gì đang mở. Chạy {{jdeps --jdk-internals}} trong CI từ sớm rẻ hơn rất nhiều so với xử lý sự cố lúc nửa đêm.`,
+},
+{
+  id: 'qz-modern-084', topic: 'modern', level: 'mid',
+  q: `Một service Spring Boot 2.7 trên Java 11 được nâng lên Spring Boot 3.x trên Java 17. Build báo lỗi không tìm thấy symbol ở các dòng import {{javax.persistence.Entity}} và những import {{javax.*}} khác. Cần nâng cấp đúng như thế nào?`,
+  options: [
+    `Chỉ nâng phiên bản Spring Boot, giữ nguyên import javax.* vì Boot 3 sẽ tự dịch sang jakarta ở runtime`,
+    `Thêm lại dependency javax.persistence-api bản cũ vào Boot 3 để các import cũ biên dịch được như trước`,
+    `Thêm cờ --add-opens javax.persistence=ALL-UNNAMED để mở package cũ cho thư viện dùng`,
+    `Đổi import sang namespace jakarta.* (jakarta.persistence, jakarta.servlet, jakarta.validation), nâng các thư viện theo Jakarta EE 9 trở lên và chạy trên JDK 17+ như Spring Framework 6 yêu cầu`,
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Spring Boot 3 chuyển từ Java EE sang **Jakarta EE**, trong đó toàn bộ prefix package được đổi từ {{javax.*}} thành {{jakarta.*}}. Hai tập package này khác nhau về tên nên code cũ không biên dịch được; phải đổi import và nâng thư viện đi kèm, kèm JDK 17 tối thiểu.
+
+### Giải thích cho người mới
+- **Namespace/package prefix** là phần đầu của tên package, ví dụ {{javax.persistence}} là package chứa các annotation của JPA. Khi đổi prefix thì tên đầy đủ của class đổi theo, dù logic bên trong gần như giống hệt.
+- Jakarta EE là tên mới của Java EE từ phiên bản 9: dự án chuyển quyền quản trị sang cộng đồng Eclipse Foundation nên phải đổi thương hiệu từ "javax" sang "jakarta" cho mọi package.
+
+### Vì sao đúng
+- Spring Framework 6 (đi kèm Spring Boot 3) yêu cầu JDK 17 và dùng Jakarta EE 9 trở lên: entity annotation nằm ở {{jakarta.persistence.Entity}}, servlet ở {{jakarta.servlet}}, bean-validation ở {{jakarta.validation}}, annotation chung ở {{jakarta.annotation}}.
+- Các thư viện nền cũng phải nâng theo: Hibernate 6 thay Hibernate 5, mọi thư viện bên thứ ba còn dùng {{javax.*}} đều phải có bản Jakarta tương ứng, nếu không sẽ lỗi biên dịch hoặc lỗi runtime không tìm thấy class.
+- Ngoài code Java, các file cấu hình XML cũng dùng namespace mới của Jakarta (ví dụ khai báo persistence), cần đổi cùng đợt để tránh lỗi khó hiểu lúc khởi động.
+
+### Vì sao các phương án còn lại sai
+- **Boot 3 tự dịch ở runtime**: không tồn tại lớp dịch này. Tên class trong bytecode là chuỗi cố định; import khác tên thì biên dịch thất bại ngay từ đầu.
+- **Thêm lại javax.persistence-api cũ**: hai thế hệ thư viện (javax và jakarta) không tương thích với nhau; trộn chúng vào một ứng dụng Boot 3 gây xung đột class và lỗi liên kết lúc chạy.
+- **--add-opens javax.persistence**: package {{javax.persistence}} không còn nằm trong các thư viện của Boot 3 để mà mở; cờ mở chỉ tác dụng lên module/package có thật trong JDK và dependency hiện có.
+
+### Ví dụ đời thực
+Một service quản lý kho nâng từ Boot 2.7 lên 3.2. Hơn 60 file phải đổi import theo đợt, cộng với việc nâng thư viện gửi mail và báo cáo lên bản Jakarta. Nhóm làm theo trình tự: nâng JDK lên 17, đổi import bằng tìm-thay hàng loạt có rà soát, chạy toàn bộ kiểm thử tích hợp trên môi trường thử trước khi phát hành.
+
+> Senior tip: đợt đổi javax sang jakarta là đợt đổi cơ học nhưng diện rộng: dùng tìm-thay có kiểm soát (ví dụ tính năng migrate của OpenRewrite) rồi biên dịch toàn bộ để bắt các thư viện bên thứ ba sót lại. Đừng nâng Boot 3 theo kiểu "nâng nửa vời" — trộn hai thế hệ dependency là nguồn lỗi runtime khó truy nhất.`,
+},
+{
+  id: 'qz-modern-085', topic: 'modern', level: 'senior', multi: true,
+  q: `Code cũ quản lý file handle bằng cách override {{finalize()}} để đóng file, đồng thời dùng Security Manager để sandbox các plugin không tin cậy. Khi chuyển lên JDK 17/21, những phương án thay thế nào đúng? (Chọn 2)`,
+  options: [
+    `Giữ nguyên finalize() và gọi System.gc() trước khi cần đóng file để ép bộ máy thu gom chạy sớm`,
+    `Đóng tài nguyên một cách xác định bằng try-with-resources/AutoCloseable ngay khi dùng xong; Cleaner chỉ làm lưới an toàn cuối cùng cho tài nguyên native`,
+    `Tiếp tục dựa vào Security Manager trên JDK 21 để sandbox plugin vì đây là cơ chế được khuyến nghị chính thức`,
+    `Sandbox plugin bằng cách ly tiến trình/container và giới hạn quyền ở tầng hệ điều hành, vì Security Manager đã deprecated for removal từ JDK 17 (JEP 411) và bị vô hiệu hoá vĩnh viễn ở JDK 24 (JEP 486)`,
+    `finalize() chạy ngay khi biến ra khỏi phạm vi sử dụng nên đảm bảo file được đóng trước khi object bị thu hồi`,
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: đóng tài nguyên bằng try-with-resources (kèm Cleaner làm lưới an toàn), và sandbox plugin bằng cách ly tiến trình/container thay cho Security Manager đã deprecated for removal.**
+
+### Giải thích cho người mới
+- **Tài nguyên native** là thứ nằm ngoài heap của Java như file handle, socket, bộ nhớ C cấp phát. Java không tự biết cách trả chúng, chương trình phải đóng tường minh.
+- {{finalize()}} là phương thức của lớp {{Object}} mà bộ máy thu gom (GC) gọi trước khi thu hồi object để dọn dẹp. Số phận của nó phụ thuộc hoàn toàn vào GC.
+- **Security Manager** là cơ chế của JVM kiểm tra quyền trước các thao tác nhạy cảm (đọc file, mở mạng...) dựa trên danh sách chính sách, từng được dùng để chạy code không tin cậy ngay trong cùng tiến trình.
+
+### Vì sao đúng
+- Try-with-resources đóng tài nguyên **xác định thời điểm**: khối lệnh dùng xong là đóng ngay, kể cả khi có exception. {{Cleaner}} (từ Java 9) là lưới an toàn chạy khi object không còn tham chiếu để giải phóng tài nguyên native sót lại — nó không thay thế việc đóng tường minh mà chỉ giảm hậu quả khi quên đóng.
+- Security Manager bị deprecated for removal ở JDK 17 theo JEP 411: từ JDK 18 đặt nó mặc định không được phép nếu không có cờ cho phép đặc biệt, và JEP 486 ở JDK 24 vô hiệu hoá vĩnh viễn. Không có cơ chế tương đương trong JVM; cách thay thế là cách ly ở cấp tiến trình/container, user hệ điều hành riêng, giới hạn quyền ở tầng OS.
+
+### Vì sao các phương án còn lại sai
+- **Gọi System.gc() để ép dọn**: đây chỉ là gợi ý, JVM có thể bỏ qua; hơn nữa thời điểm GC chạy không xác định nên không thể dựa vào nó để đóng file đúng lúc. finalize() còn có thể không bao giờ chạy nếu chương trình kết thúc trước.
+- **Security Manager vẫn được khuyến nghị trên JDK 21**: ngược lại, nó đã bị đánh dấu sắp bị loại bỏ từ JDK 17 và các phiên bản Security Manager mới đều không hỗ trợ nó như một cơ chế dài hạn.
+- **finalize() chạy khi ra khỏi phạm vi**: biến ra khỏi phạm vi chỉ làm mất tham chiếu; object có thể nằm chờ thu hồi rất lâu hoặc được hồi sinh trong chính finalize(). File handle vì thế có thể giữ lâu tới mức cạn giới hạn mở file.
+
+### Ví dụ đời thực
+Một service ghi file nhật ký theo lô dùng finalize() để đóng file. Sau đợt tải cao, số file handle mở tăng dần tới khi bị hệ điều hành từ chối mở thêm ("too many open files") dù code không hề rò rỉ biến. Chuyển sang try-with-resources ở mọi điểm đọc/ghi file đã giải quyết triệt để; finalize() bị xoá khỏi code.
+
+> Senior tip: finalize() bị deprecated for removal theo JEP 421 từ JDK 18 và không bao giờ được viết mới. Quy tắc thực tế: tài nguyên nào mở ra thì đóng bằng try-with-resources tại cùng một chỗ; Cleaner chỉ dành cho thư viện quản lý tài nguyên native và vẫn phải có đường đóng tường minh phía trên.`,
+},
+{
+  id: 'qz-core-115', topic: 'core', level: 'mid',
+  q: `Một class tiện ích dùng chung bộ định dạng ngày tháng cho toàn ứng dụng:
+~~~java
+private static final SimpleDateFormat FMT =
+        new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+public String stamp(Date d) { return FMT.format(d); }
+~~~
+Khi nhiều luồng gọi đồng thời, timestamp sinh ra bị sai lệch (năm của luồng này ghép với tháng của luồng khác), thỉnh thoảng còn ném NumberFormatException. Nguyên nhân và cách sửa đúng là gì?`,
+  options: [
+    `Biến Date đưa vào bị nhiều luồng đọc nên hỏng dữ liệu; phải chuyển Date thành String dùng chung`,
+    `SimpleDateFormat không thread-safe: format/parse dùng chung một Calendar nội bộ bị nhiều luồng sửa xen kẽ; thay bằng DateTimeFormatter bất biến dùng chung an toàn, hoặc tạo formatter mới cho từng lần dùng`,
+    `Chỉ cần khai báo biến FMT là volatile là đủ vì volatile đồng bộ mọi thao tác ghi vào bộ nhớ đệm`,
+    `SimpleDateFormat mặc định ở chế độ lenient nên phải tắt lenient đi là hết lỗi đa luồng`,
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{SimpleDateFormat}} **không thread-safe** vì bên trong nó dùng chung một đối tượng {{Calendar}} để tính toán rồi đọc kết quả ra. Nhiều luồng cùng sửa Calendar đó sẽ giẫm lên nhau. {{DateTimeFormatter}} của {{java.time}} (từ Java 8) là bất biến nên dùng chung một static là an toàn.
+
+### Giải thích cho người mới
+- **Thread-safe** nghĩa là một object dùng đồng thời từ nhiều luồng vẫn cho kết quả đúng. Object chỉ đọc dữ liệu không thay đổi thì an toàn; object có trạng thái nội bộ bị sửa qua lại thì không.
+- Khi gọi {{format(...)}} hay {{parse(...)}}, {{SimpleDateFormat}} không tính trực tiếp từ tham số mà ghi các trường ngày tháng vào một {{Calendar}} nội bộ dùng chung, sắp xếp lại, rồi mới đọc ra chuỗi kết quả.
+
+### Vì sao đúng
+- Luồng A format ngày 2024-01-15: ghi năm 2024 vào Calendar chung. Luồng B xen vào ghi năm 1999 và định dạng xong. Luồng A đọc tiếp được năm 1999 nhưng tháng ngày vẫn của mình — kết quả là timestamp lai tạp của hai luồng, đúng triệu chứng mô tả.
+- Với {{parse}}, hai luồng ghi/xoá trường của Calendar chung còn có thể tạo ra chuỗi số không hợp lệ nên ném lỗi phân tích.
+- {{DateTimeFormatter}} là immutable: mỗi lần format/parse đều dùng dữ liệu cục bộ rồi trả kết quả mới, không có trạng thái dùng chung để giẫm lên nhau. Tạo một instance static dùng cho toàn ứng dụng là an toàn và rẻ. Cách sửa thay thế khác: tạo {{SimpleDateFormat}} mới trong mỗi lần gọi (đúng nhưng tốn chi phí tạo object), hoặc giữ mỗi luồng một bản riêng bằng {{ThreadLocal}}.
+
+### Vì sao các phương án còn lại sai
+- **Date bị hỏng**: {{Date}} đưa vào chỉ được đọc; vấn đề nằm ở Calendar nội bộ của formatter chứ không phải ở tham số.
+- **volatile là đủ**: volatile chỉ đảm bảo một lần ghi/đọc biến nhìn thấy giá trị mới; nó không khoá chuỗi thao tác nhiều bước ghi-rồi-đọc vào Calendar nội bộ.
+- **Tắt lenient**: lenient liên quan tới việc có chấp nhận ngày "tháng 13" hay không khi parse; nó không liên quan tới việc nhiều luồng sửa chung trạng thái nội bộ.
+
+### Ví dụ đời thực
+Log của một nhà máy ghi timestamp bằng một formatter static dùng chung. Khi số luồng xử lý tăng lên giờ cao điểm, log xuất hiện ngày tháng nằm rải rác ở nhiều năm khác nhau khiến việc truy vết sự cố trở nên khó khăn. Nhóm đổi sang một {{DateTimeFormatter}} static dùng chung gắn với {{LocalDateTime}}; lỗi biến mất mà không phải thêm bất kỳ khoá nào.
+
+> Senior tip: mọi formatter dùng chung dạng static trong code cũ đều là ứng viên nghi phạm khi lỗi chỉ xuất hiện dưới tải đa luồng. Gặp {{SimpleDateFormat}} static trong codebase Java 8 trở lên, thay bằng {{DateTimeFormatter}} và chuyển dần {{Date}}/{{Calendar}} sang {{java.time}}; đó là sửa gốc, không phải vá triệu chứng bằng synchronized toàn cục.`,
+},
+{
+  id: 'qz-core-116', topic: 'core', level: 'mid',
+  q: `Đoạn code sau in ra gì?
+~~~java
+Integer a = Integer.valueOf(1000);
+Integer b = Integer.valueOf(1000);
+Integer c = Integer.valueOf(100);
+System.out.println((a == b) + " " + a.equals(b) + " " + (c == Integer.valueOf(100)));
+~~~`,
+  options: [
+    `true true true`,
+    `false false false`,
+    `false true true`,
+    `Không biên dịch được vì không dùng được == cho Integer`,
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** In ra {{false true true}}. Toán tử {{==}} với object so **địa chỉ tham chiếu** (cùng một object trong bộ nhớ hay hai object khác nhau), còn {{equals}} so giá trị bên trong. {{Integer.valueOf}} tái sử dụng object đã cache cho giá trị từ -128 đến 127, nên số 100 trùng instance còn số 1000 thì mỗi lần gọi là một object mới.
+
+### Giải thích cho người mới
+- Integer là **wrapper** của số nguyên int: nó bọc một giá trị int thành một object để đặt được vào các cấu trúc chỉ chứa object (như danh sách, map) và mang được giá trị null.
+- **Cache của Integer**: khi cần tạo Integer từ số nhỏ, {{Integer.valueOf}} trả về sẵn các instance dựng từ trước cho khoảng -128..127 thay vì tạo mới. Ngoài khoảng này, mỗi lần gọi tạo một object riêng.
+
+### Vì sao đúng
+- {{a == b}}: hai lời gọi {{valueOf(1000)}} nằm ngoài khoảng cache nên tạo hai object khác nhau; == so địa chỉ nên cho false dù giá trị đều là 1000.
+- {{a.equals(b)}}: equals so giá trị int bên trong hai Integer nên cho true.
+- {{c == Integer.valueOf(100)}}: 100 nằm trong khoảng cache nên cả hai biến đều trỏ tới cùng một instance sẵn có, == cho true.
+
+### Vì sao các phương án còn lại sai
+- **true true true**: chỉ đúng khi cả hai đều nằm trong khoảng cache; 1000 thì không.
+- **false false false**: phủ nhận cả equals lẫn trường hợp cache; equals của hai Integer cùng giá trị luôn true.
+- **Không biên dịch được**: == dùng được cho mọi kiểu tham chiếu; vấn đề là ngữ nghĩa so địa chỉ của nó, không phải lỗi cú pháp.
+
+### Ví dụ đời thực
+Code cũ kiểm tra mã trạng thái bằng {{status == 200}} trong đó status là Integer lấy từ header HTTP. Trên môi trường thử, nhóm vô tình kiểm tra với mã 100 nên qua, nhưng lên production mã 200 luôn khác instance nên điều kiện không bao giờ đúng và nhánh xử lý bị bỏ qua âm thầm. Cách sửa: dùng {{Objects.equals(status, 200)}} hoặc unbox có kiểm tra null trước.
+
+> Senior tip: không bao giờ dùng == để so sánh giá trị của wrapper (Integer, Long, Double...). Dùng {{equals}} hoặc {{Objects.equals}}; chỉ unbox thành int khi chắc chắn không null vì unbox null sẽ ném NullPointerException. Các lớp Byte, Short, Character và Long cũng có cache tương tự nên cùng một bẫy chờ sẵn.`,
+},
+{
+  id: 'qz-core-117', topic: 'core', level: 'senior',
+  q: `Code cũ dùng {{Vector}} làm danh sách đơn đặt hàng chỉ dùng nội bộ trong một method, {{Hashtable}} làm map tạm cục bộ, và {{StringBuffer}} để dựng chuỗi ngay trong method. Một đồng nghiệp đề xuất đổi cả ba sang {{ArrayList}}, {{HashMap}} và {{StringBuilder}} "cho hiện đại". Đánh giá nào đúng nhất?`,
+  options: [
+    `Đổi cả ba luôn giữ nguyên hành vi, kể cả khả năng chứa null và thứ tự khi lặp qua tập hợp`,
+    `StringBuffer trong một method chỉ một luồng dùng có một lỗi race đang chờ xảy ra, bắt buộc đổi sang StringBuilder mới sửa được`,
+    `Vector và Hashtable an toàn tuyệt đối cho cả thao tác ghép nhiều bước như kiểm tra-rồi-thêm vì mọi method của chúng đều synchronized`,
+    `Các lớp này synchronized từng method từ thời kỳ đầu của Java nên gây chi phí thừa khi object chỉ dùng trong một luồng; thay bằng ArrayList/HashMap/StringBuilder khi object bị confined là hợp lý, nhưng đổi field public trong API hoặc object thực sự chia sẻ nhiều luồng cần đánh giá lại trước`,
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** {{Vector}}, {{Hashtable}} và {{StringBuffer}} là ba lớp từ thời Java đầu tiên, mọi method đều có đồng bộ hoá (synchronized) bên trong. Khi object chỉ sống trong một luồng (được gọi là **confined**), lớp đồng bộ đó là chi phí thừa thuần tuý nên đổi sang bản không đồng bộ là hợp lý; nhưng đổi kiểu của field công khai hay object thực sự chia sẻ nhiều luồng thì cần đánh giá lại vì hành vi và an toàn thay đổi.
+
+### Giải thích cho người mới
+- **Synchronized từng method** nghĩa là mỗi lần gọi method, hệ thống phải tranh nhau một khoá trước khi vào và nhả khoá khi ra. Khi chỉ có một luồng dùng thì khoá này không bảo vệ được gì thêm mà vẫn tốn thời gian quản lý.
+- **Confined** nghĩa là object chỉ được một luồng chạm tới trong toàn bộ vòng đời của nó (ví dụ biến cục bộ trong một method). Object confined không có race để mà sửa.
+- {{StringBuilder}} có cùng cách sử dụng với {{StringBuffer}} (append chuỗi, không tạo chuỗi mới mỗi lần nối) nhưng bỏ đồng bộ hoá từng thao tác.
+
+### Vì sao đúng
+- Ba cặp thay thế giữ nguyên phần lớn hành vi cốt lõi: Vector/ArrayList đều là danh sách có thứ tự theo chỉ số; Hashtable/HashMap đều là map theo khoá; StringBuffer/StringBuilder đều append hiệu quả. Với object confined, bỏ synchronized chỉ còn lại lợi ích tốc độ, không mất an toàn vì vốn không có luồng thứ hai.
+- Nhưng có các điểm hành vi khác nhau cần kiểm tra trước khi đổi: Hashtable cấm cả khoá null lẫn giá trị null (ném NullPointerException) trong khi HashMap cho phép một khoá null và nhiều giá trị null. Vector tăng dung lượng gấp đôi mỗi lần hết chỗ còn ArrayList tăng theo hệ số nhỏ hơn, ảnh hưởng bộ nhớ với tập lớn.
+- Nếu kiểu của field là một phần của API công khai (field public, chữ ký method, hoặc được ghi xuống đĩa dạng serialize), đổi kiểu có thể làm vỡ code của người dùng thư viện ở mức nguồn hoặc nhị phân.
+- Nếu object **thực sự** được chia sẻ nhiều luồng, đổi sang bản không đồng bộ có thể tạo race mới: khi đó lựa chọn đúng là {{ConcurrentHashMap}} cho map, hoặc giữ lớp đồng bộ, hoặc bọc bằng {{Collections.synchronizedList/Map}}.
+
+### Vì sao các phương án còn lại sai
+- **Giữ nguyên mọi hành vi**: sai ở null (Hashtable ném NPE với null, HashMap chấp nhận) và ở một số chi tiết như tốc độ tăng dung lượng; đổi mà không kiểm tra các điểm này là nguyên nhân lỗi lặt vặt sau nâng cấp.
+- **StringBuffer cục bộ có race**: một object chỉ một luồng chạm tới thì không có luồng thứ hai để đua; đổi sang StringBuilder ở đây chỉ là tối ưu tốc độ nhỏ, không phải sửa lỗi đúng-sai.
+- **An toàn tuyệt đối cho thao tác ghép**: synchronized từng method chỉ bảo vệ từng lời gọi riêng lẻ. Chuỗi "kiểm tra chưa có rồi mới thêm" gồm hai lời gọi tách biệt vẫn bị xen luồng ở giữa, tạo điều kiện cho hai luồng cùng thêm trùng lặp.
+
+### Ví dụ đời thực
+Một vòng lặp dựng báo cáo CSV dùng StringBuffer cục bộ nối hàng triệu dòng. Đổi sang StringBuilder cho cải thiện đo được rõ rệt và không đổi kết quả. Ngược lại, danh sách đơn hàng dùng chung cho 20 luồng xử lý giữ nguyên Vector vì việc đổi sang ArrayList sẽ làm mất lớp bảo vệ từng thao tác, và nhóm phải bổ sung khoá ngoài cho thao tác kiểm-tra-rồi-thêm.
+
+> Senior tip: câu hỏi phỏng vấn hay đào sâu ở chữ "confined": thay lớp đồng bộ cũ bằng lớp hiện đại chỉ là tối ưu khi object bị giới hạn trong một luồng. Khi object thoát ra ngoài (public field, trả về cho caller, chia sẻ qua cache), hãy đánh giá lại từ đầu — ConcurrentHashMap cho map dùng chung thường là đáp án, không phải HashMap trần.`,
+},
+{
+  id: 'qz-core-118', topic: 'core', level: 'senior',
+  q: `Một service đọc file tên linh kiện từ hệ thống legacy của nhà cung cấp ở Hàn Quốc, dữ liệu được mã hoá bằng MS949. Code dùng {{new String(bytes)}} khi đọc và {{getBytes()}} khi ghi ngược lại cho hệ cũ, không truyền Charset. Chạy trên máy chủ locale tiếng Anh (mặc định UTF-8) thì tên linh kiện hiển thị thành rác, trong khi máy chủ cũ locale Hàn Quốc lại đọc đúng. Cách sửa đúng là gì?`,
+  options: [
+    `Thêm BOM của UTF-8 vào đầu file thì Java sẽ tự nhận diện và đọc dữ liệu MS949 đúng trở lại`,
+    `Truyền Charset tường minh ở cả hai chiều: new String(bytes, Charset.forName("MS949")) khi đọc dữ liệu legacy và getBytes(Charset.forName("MS949")) khi ghi cho hệ cũ; dữ liệu mới tạo ra dùng UTF-8 tường minh`,
+    `Chỉ cần đặt -Dfile.encoding=euc-kr trên JVM là đủ cho mọi trường hợp, không cần sửa code`,
+    `Dùng EUC-KR thay cho MS949 là luôn tương đương byte-for-byte với dữ liệu MS949`,
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Lỗi nằm ở chỗ code dùng overload không truyền Charset nên chương trình ngầm dùng charset mặc định của máy. Máy Hàn Quốc mặc định MS949 nên "đúng tình cờ", máy tiếng Anh mặc định UTF-8 nên giải mã sai. Cách sửa là truyền tường minh MS949 ở ranh giới với hệ legacy và UTF-8 cho dữ liệu mới.
+
+### Giải thích cho người mới
+- **MS949** (còn gọi là Windows-949 hay Unified Hangul Code) là bảng mã tiếng Hàn được Windows dùng làm mặc định; nó mở rộng EUC-KR, chứa thêm các ký tự tiếng Hàn mà EUC-KR không có.
+- **EUC-KR** là bảng mã tiếng Hàn chuẩn hoá trước đó, dùng 2 bytes cho mỗi ký tự thuộc tập chuẩn.
+- Các overload {{new String(bytes)}} và {{getBytes()}} không truyền Charset buộc JVM dùng charset mặc định, vốn phụ thuộc máy chủ trước JDK 18 và là UTF-8 từ JDK 18 trở đi (JEP 400).
+
+### Vì sao đúng
+- Đọc: bytes MS949 được giải mã bằng UTF-8 trên máy tiếng Anh sẽ không khớp bảng mã, sinh ký tự rác. Truyền {{Charset.forName("MS949")}} buộc bộ giải mã dùng đúng bảng của dữ liệu nguồn.
+- Ghi ngược: {{getBytes()}} mặc định UTF-8 sẽ mã hoá tên linh kiện bằng UTF-8, nhưng hệ legacy Hàn Quốc hiểu theo MS949 nên lại thành rác ở đầu nhận. Ghi cho hệ cũ phải dùng cùng MS949 tường minh.
+- Dữ liệu do chính service tạo ra (log, file xuất mới) nên dùng UTF-8 tường minh bằng {{StandardCharsets.UTF_8}} để các hệ thống hiện đại đọc được nhất quán, thay vì tiếp tục phụ thuộc mặc định của máy.
+
+### Vì sao các phương án còn lại sai
+- **Thêm BOM UTF-8**: BOM là dấu ở đầu file báo cho bộ đọc biết đây là UTF-8; file nguồn vẫn là MS949, thêm BOM không đổi bảng mã của phần còn lại mà còn có thể làm hỏng dữ liệu.
+- **-Dfile.encoding=euc-kr là đủ**: cờ này ép toàn cục charset mặc định theo một giá trị của máy, không phân biệt được dữ liệu nào là MS949, dữ liệu nào là UTF-8 mới. Từ JDK 18 giá trị đặt tuỳ ý cho file.encoding không còn là cách chuẩn để điều khiển hành vi này; dựa vào cờ JVM để sửa lỗi đọc/ghi là sửa ở tầng sai.
+- **EUC-KR tương đương MS949**: MS949 chứa thêm ký tự ngoài EUC-KR. Dữ liệu MS949 chứa các ký tự đó khi đọc bằng EUC-KR sẽ bị mất hoặc thay bằng ký tự thay thế, nên không thể thay thế qua lại tuỳ tiện.
+
+### Ví dụ đời thực
+Nhà máy ở Bắc Ninh nhận file đặt hàng từ hệ thống legacy đặt tại trụ sở Hàn Quốc. Sau khi chuyển service sang máy chủ mới, tên model thiết bị in thành rác trên tem nhãn dù số lượng đặt vẫn đúng. Truy vết cho thấy file nguồn không hề hỏng — bytes MS949 nguyên vẹn, chỉ có tầng giải mã của Java dùng sai bảng. Truyền MS949 tường minh ở đúng hai điểm đọc/ghi ranh giới đã sửa dứt điểm, còn các file xuất mới chuyển hẳn sang UTF-8.
+
+> Senior tip: mọi điểm chạm dữ liệu bytes từ hệ thống ngoài đều phải có Charset tường minh trong code review. Cấm dùng các overload không Charset bằng lint hoặc quy ước nhóm ranh giới: legacy vào thì giải mã bằng bảng của legacy, chuẩn hoá thành String ngay trong bộ nhớ, dữ liệu mới sinh ra ghi bằng UTF-8. Test nên có fixture bytes MS949 thật để không tái phát khi đổi máy chủ.`,
+},
+{
+  id: 'qz-core-119', topic: 'core', level: 'mid',
+  q: `Code cũ từ Java 8 mã hoá tài liệu đính kèm thành chuỗi Base64 để gửi qua email bằng lớp nội bộ {{sun.misc.BASE64Encoder}}. Khi nâng lên JDK 17, build báo package {{sun.misc}} không tồn tại. Cách thay thế đúng là gì?`,
+  options: [
+    `Giữ nguyên import và thêm cờ --add-opens java.base/sun.misc=ALL-UNNAMED thì lớp cũ sẽ quay lại`,
+    `Đổi sang java.util.Base64 nhưng vẫn tự cắt chuỗi mỗi 76 ký tự bằng tay cho mọi trường hợp gửi qua API nội bộ`,
+    `Dùng java.util.Base64.getEncoder().encodeToString(bytes) của API chính thức từ Java 8; và nếu cần định dạng email thì dùng Base64.getMimeEncoder()`,
+    `Tự viết thuật toán mã hoá Base64 từ đầu để không phụ thuộc thư viện nào nữa`,
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** {{sun.misc.*}} là API nội bộ của JDK, không được cam kết tương thích và đã bị loại bỏ khi JDK chuyển sang cấu trúc module. Lớp thay thế chính thức là {{java.util.Base64}} có từ Java 8, với {{getMimeEncoder()}} cho định dạng email cần xuống dòng.
+
+### Giải thích cho người mới
+- **Base64** là cách mã hoá bytes thành các ký tự chữ cái, chữ số và dấu cộng/gạch sượt để truyền qua các kênh chỉ chứa văn bản như email hoặc JSON, vì bytes thô có thể chứa ký tự điều khiển làm hỏng đường truyền.
+- Tiền tố {{sun.misc}} đánh dấu các lớp nội bộ của nhà sản xuất JDK, nằm ngoài API công khai có bảo đảm tương thích giữa các phiên bản.
+
+### Vì sao đúng
+- {{java.util.Base64}} là API chính thức từ Java 8: {{Base64.getEncoder().encodeToString(bytes)}} chuyển bytes thành một chuỗi Base64 một dòng; chiều ngược lại dùng {{Base64.getDecoder().decode(...)}}, có kiểm tra dữ liệu đầu vào chặt hơn bản nội bộ cũ.
+- Định dạng email có quy ước mỗi dòng tối đa khoảng 76 ký tự, bản {{sun.misc.BASE64Encoder}} cũ tự chèn xuống dòng cùng ký tự kết thúc. {{Base64.getMimeEncoder()}} tạo đúng kiểu xuống dòng MIME này cho email, còn encoder thường cho ra một dòng dài phù hợp với JSON hay URL (bản URL an toàn dùng {{getUrlEncoder()}}).
+
+### Vì sao các phương án còn lại sai
+- **--add-opens khôi phục lớp cũ**: cờ mở chỉ tác dụng lên package có thật trong JDK hiện tại. Lớp {{sun.misc.BASE64Encoder}} đã bị loại khỏi JDK từ thời module hoá, không còn trong bản JDK 17 để mà mở; vấn đề ở đây là class không tồn tại, không phải bị khoá truy cập.
+- **Tự cắt 76 ký tự bằng tay cho API nội bộ**: chèn xuống dòng là quy ước riêng của email/MIME; nhồi nó vào mọi đầu ra nội bộ sẽ làm hỏng các bên đọc kỳ vọng một chuỗi liền (mặc dù bộ giải mã thường bỏ qua khoảng trắng, đó là may rủi không nên dựa vào).
+- **Tự viết Base64 từ đầu**: tốn công không cần thiết và dễ sai ở các trường hợp biên (đệm dấu bằng, dữ liệu rỗng, ký tự thừa cuối chuỗi) trong khi API chuẩn đã có sẵn và được kiểm thử kỹ.
+
+### Ví dụ đời thực
+Một service gửi hoá đơn PDF đính kèm email mã hoá bằng lớp nội bộ cũ. Khi nâng JDK, build hỏng ở đúng dòng import đó. Nhóm thay bằng {{Base64.getMimeEncoder()}} để giữ nguyên định dạng xuống dòng mà hệ thống thư cũ chấp nhận, và bổ sung kiểm thử khứ hồi (mã hoá rồi giải mã) với dữ liệu dài hơn 57 bytes — ngưỡng mà xuống dòng MIME bắt đầu xuất hiện.
+
+> Senior tip: rà soát các import {{sun.misc.*}} và {{com.sun.*}} nội bộ trước mỗi lần nâng LTS bằng {{jdeps --jdk-internals}} — đây là nhóm lỗi compile xuất hiện hàng loạt trong các codebase lâu năm. Khi thay thế, nhớ kiểm tra khác biệt hành vi như xuống dòng, đệm ký tự và độ chặt của bộ giải mã bằng dữ liệu thật, đừng chỉ thay tên lớp rồi hy vọng giống hệt.`,
 }
 )
