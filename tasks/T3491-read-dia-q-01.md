@@ -1,6 +1,6 @@
 # T3491 — Thêm dấu tiếng Việt (lô dia-q-01: spring-102, db-081)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-q-01/`
 
@@ -20,3 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm: 2/2 mục (`spring-102__a.txt`, `db-081__a.txt`) — chỉ thêm dấu tiếng Việt, giữ nguyên chữ/markup/code. `node scripts/readability/check.js logs/readability/out/dia-q-01` → `OK — 2 dòng hợp lệ (dia-q-01)`.
+- Bỏ qua: 0 mục.
+- Lưu ý integrator: trong `db-081`, từ gốc `CUONG:` (comment Java, đối nghịch với `DUNG:` → `ĐÚNG:`) không rõ nghĩa; đã thêm dấu thành `CƯỜNG:` vì đây là từ có dấu khớp khung chữ CUONG và check.js yêu cầu bỏ dấu phải trùng khít bản cũ. Nếu muốn đổi hẳn thành nhãn `SAI:` thì cần sửa cả chữ ở bước áp dụng (ngoài phạm vi chỉ-thêm-dấu của lô này).
+- `node scripts/validate.js` đã chạy nhưng vẫn báo lỗi có sẵn ở các file khác do agent/worktree khác (q-java.js, q-scenario.js, bugs.js related, lessons-*, path.js, index-light.js cũ, labs-incident.clean.js chưa khai báo…); không có lỗi nào nhắc spring-102/db-081. Không sửa các file đó vì task chỉ sở hữu `logs/readability/out/dia-q-01/`.
