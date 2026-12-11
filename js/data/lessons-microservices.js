@@ -2493,7 +2493,17 @@ scheduler.schedule(() -> pending.add(jobId), delay, TimeUnit.MILLISECONDS);
   exercises: [
     {
       title: 'JobQueue cơ bản: submit, poll, complete, fail với retry',
-      prompt: 'Cài {{JobQueue}} quản lý job AI với 5 trạng thái: {{PENDING}}, {{RUNNING}}, {{DONE}}, {{FAILED}}, {{DEAD_LETTER}}.\n\nYêu cầu:\n- {{submit(prompt)}}: tạo job {{PENDING}}, trả {{jobId}} (UUID string).\n- {{poll()}}: lấy và đổi một job {{PENDING}} sang {{RUNNING}}, trả {{Job}}; nếu không có job {{PENDING}} trả {{null}}. Phải thread-safe.\n- {{complete(jobId, result)}}: đổi job sang {{DONE}}, lưu {{result}}.\n- {{fail(jobId, error)}}: tăng {{attempts}}. Nếu {{attempts < maxRetries}} → quay về {{PENDING}} (đẩy lại queue). Nếu {{attempts >= maxRetries}} → {{DEAD_LETTER}} lưu {{error}}.\n- {{get(jobId)}}: trả job hiện tại hoặc {{null}}.\n- {{getPendingCount()}}, {{getRunningCount()}}, {{getDoneCount()}}, {{getFailedCount()}}, {{getDeadLetterCount()}}: thống kê.\n\n{{Job}} là record: {{id, prompt, status, result, error, attempts, maxRetries, createdAt, updatedAt}}. Dùng {{ConcurrentHashMap}} + {{ConcurrentLinkedQueue}}.',
+      prompt: `Cài {{JobQueue}} quản lý job AI với 5 trạng thái: {{PENDING}}, {{RUNNING}}, {{DONE}}, {{FAILED}}, {{DEAD_LETTER}}.
+
+Yêu cầu:
+- {{submit(prompt)}}: tạo job {{PENDING}}, trả {{jobId}} (UUID string).
+- {{poll()}}: lấy và đổi một job {{PENDING}} sang {{RUNNING}}, trả {{Job}}; nếu không có job {{PENDING}} trả {{null}}. Phải thread-safe.
+- {{complete(jobId, result)}}: đổi job sang {{DONE}}, lưu {{result}}.
+- {{fail(jobId, error)}}: tăng {{attempts}}. Nếu {{attempts < maxRetries}} → quay về {{PENDING}} (đẩy lại queue). Nếu {{attempts >= maxRetries}} → {{DEAD_LETTER}} lưu {{error}}.
+- {{get(jobId)}}: trả job hiện tại hoặc {{null}}.
+- {{getPendingCount()}}, {{getRunningCount()}}, {{getDoneCount()}}, {{getFailedCount()}}, {{getDeadLetterCount()}}: thống kê.
+
+{{Job}} là record: {{id, prompt, status, result, error, attempts, maxRetries, createdAt, updatedAt}}. Dùng {{ConcurrentHashMap}} + {{ConcurrentLinkedQueue}}.`,
       starter: `import java.util.*;
 import java.util.concurrent.*;
 
@@ -2688,7 +2698,9 @@ class JobQueue {
         "{{fail()}}: tăng attempts, so sánh với maxRetries. Chưa hết retry → status PENDING, đẩy lại pending queue. Hết retry → DEAD_LETTER.",
         "Thống kê: stream lọc theo status (acceptably chậm cho demo; production dùng counter riêng)."
       ],
-      explain: "Job queue dùng CAS ({{jobs.replace(old, new)}}) để tránh race condition khi nhiều worker cùng poll. {{ConcurrentLinkedQueue}} không bounded, production nên dùng bounded queue hoặc semaphore chặn submit khi quá đầy. Retry logic đơn giản: đẩy lại pending ngay; production dùng delay queue ({{ScheduledExecutorService}}) hoặc priority queue với {{nextRunAt}} để thực hiện exponential backoff. DEAD_LETTER lưu error kèm ghi chú để dev điều tra. Thống kê dùng stream cho đơn giản; thực tế duy trì {{AtomicLong}} counter cho mỗi trạng thái cập nhật O(1).\n\nLỗi hay gặp: poll không kiểm tra status PENDING (job đã bị lấy/ hủy); fail không tăng attempts; complete/fail không kiểm tra job tồn tại; quên cập nhật updatedAt.",
+      explain: `Job queue dùng CAS ({{jobs.replace(old, new)}}) để tránh race condition khi nhiều worker cùng poll. {{ConcurrentLinkedQueue}} không bounded, production nên dùng bounded queue hoặc semaphore chặn submit khi quá đầy. Retry logic đơn giản: đẩy lại pending ngay; production dùng delay queue ({{ScheduledExecutorService}}) hoặc priority queue với {{nextRunAt}} để thực hiện exponential backoff. DEAD_LETTER lưu error kèm ghi chú để dev điều tra. Thống kê dùng stream cho đơn giản; thực tế duy trì {{AtomicLong}} counter cho mỗi trạng thái cập nhật O(1).
+
+Lỗi hay gặp: poll không kiểm tra status PENDING (job đã bị lấy/ hủy); fail không tăng attempts; complete/fail không kiểm tra job tồn tại; quên cập nhật updatedAt.`,
     },
     {
       title: 'Worker với MockLLM: xử lý job, mô phỏng lỗi tạm thời, retry thành công',
@@ -3166,7 +3178,13 @@ class ThreadPoolBulkhead {
   exercises: [
     {
       title: 'Bulkhead semaphore per host: tryAcquire, release, metrics',
-      prompt: 'Cài {{BulkheadRegistry}} quản lý {{Bulkhead}} cho từng host (string). Mỗi host có limit cấu hình (map host→maxConcurrent).\n\nYêu cầu:\n- {{Bulkhead}}: {{tryAcquire()}} (boolean, không block), {{release()}}, {{availablePermits()}}, {{getRejectedCount()}}, {{getAcquiredCount()}}, {{getName()}}.\n- {{BulkheadRegistry}}: {{acquire(host)}} → trả {{Bulkhead}} nếu tryAcquire true, ném {{BulkheadFullException}} nếu false. {{release(host)}} → gọi release trên bulkhead host đó. {{getMetrics(host)}} → map chứa: host, maxConcurrent, available, acquiredTotal, rejectedTotal.\n- Thread-safe, dùng {{Semaphore}}, {{AtomicLong}}.\n- {{BulkheadFullException}} extends {{RuntimeException}}.',
+      prompt: `Cài {{BulkheadRegistry}} quản lý {{Bulkhead}} cho từng host (string). Mỗi host có limit cấu hình (map host→maxConcurrent).
+
+Yêu cầu:
+- {{Bulkhead}}: {{tryAcquire()}} (boolean, không block), {{release()}}, {{availablePermits()}}, {{getRejectedCount()}}, {{getAcquiredCount()}}, {{getName()}}.
+- {{BulkheadRegistry}}: {{acquire(host)}} → trả {{Bulkhead}} nếu tryAcquire true, ném {{BulkheadFullException}} nếu false. {{release(host)}} → gọi release trên bulkhead host đó. {{getMetrics(host)}} → map chứa: host, maxConcurrent, available, acquiredTotal, rejectedTotal.
+- Thread-safe, dùng {{Semaphore}}, {{AtomicLong}}.
+- {{BulkheadFullException}} extends {{RuntimeException}}.`,
       starter: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -6370,10 +6388,122 @@ Circuit breaker là cầu chì thông minh: khi dependency liên tục lỗi, n�
   exercises: [
     {
       title: 'Tự viết circuit breaker 3 trạng thái',
-      prompt: 'Viết class {{CircuitBreaker}} nhận {{Clock clock}}, {{int failureThreshold}}, {{Duration openDuration}}, {{int halfOpenPermits}}. Phương thức {{boolean tryCall(Callable<T> action)}}: nếu Closed → chạy action, ghi nhận lỗi/thành công; nếu lỗi làm tỉ lệ vượt ngưỡng → Open. Nếu Open và chưa hết openDuration → trả false (không gọi). Nếu hết openDuration → chuyển Half-open, cho phép tối đa halfOpenPermits gọi thử. Half-open: gọi thành công đủ permits → Closed; gọi thất bại → Open.\n\nDùng Clock để lấy "thời gian hiện tại" để test được.',
-      starter: 'import java.time.*;\nimport java.util.concurrent.*;\n\nclass CircuitBreaker {\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    private final Clock clock;\n    private final int failureThreshold;\n    private final Duration openDuration;\n    private final int halfOpenPermits;\n\n    CircuitBreaker(Clock clock, int failureThreshold, Duration openDuration, int halfOpenPermits) {\n        this.clock = clock;\n        this.failureThreshold = failureThreshold;\n        this.openDuration = openDuration;\n        this.halfOpenPermits = halfOpenPermits;\n    }\n\n    State state() { return State.CLOSED; }\n\n    // trả về true nếu gọi được action và thành công; false nếu breaker mở (không gọi); ném exception nếu action ném\n    <T> boolean tryCall(Callable<T> action) throws Exception {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
-      tests: 'import java.time.*;\npublic class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }\n    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }\n    public static void main(String[] args) {\n        // Fixed clock mutable via array\n        class MutableClock extends Clock {\n            Instant now = Instant.parse("2026-01-01T00:00:00Z");\n            public ZoneId getZone(){return ZoneId.of("UTC");}\n            public Clock withZone(ZoneId z){return this;}\n            public Instant instant(){return now;}\n        }\n        MutableClock clock = new MutableClock();\n        CircuitBreaker cb = new CircuitBreaker(clock, 3, Duration.ofSeconds(10), 2);\n        check("starts closed", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));\n        // 2 failures not enough\n        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}\n        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}\n        check("still closed after 2 failures", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));\n        // 3rd failure opens\n        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}\n        check("opens after threshold", () -> eq(CircuitBreaker.State.OPEN, cb.state()));\n        // while open, calls rejected without invoking action\n        check("rejected while open", () -> {\n            boolean[] invoked = {false};\n            boolean r = false;\n            try { r = cb.tryCall(() -> { invoked[0]=true; return 1; }); } catch (Exception e){}\n            if (r) throw new AssertionError("should be rejected");\n            if (invoked[0]) throw new AssertionError("action should not be invoked");\n        });\n        // after openDuration, half-open\n        clock.now = clock.now.plusSeconds(11);\n        check("half-open after timeout", () -> eq(CircuitBreaker.State.HALF_OPEN, cb.state()));\n        // permit success closes\n        try { cb.tryCall(() -> 1); } catch (Exception ignored){}\n        try { cb.tryCall(() -> 1); } catch (Exception ignored){}\n        check("closes after permits succeed", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
-      reference: 'import java.time.*;\nimport java.util.concurrent.*;\n\nclass CircuitBreaker {\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    private final Clock clock;\n    private final int failureThreshold;\n    private final Duration openDuration;\n    private final int halfOpenPermits;\n    private State state = State.CLOSED;\n    private int consecutiveFailures = 0;\n    private Instant openedAt = null;\n    private int halfOpenSuccess = 0;\n    private int halfOpenAttempts = 0;\n\n    CircuitBreaker(Clock clock, int failureThreshold, Duration openDuration, int halfOpenPermits) {\n        this.clock = clock; this.failureThreshold = failureThreshold;\n        this.openDuration = openDuration; this.halfOpenPermits = halfOpenPermits;\n    }\n\n    State state() {\n        if (state == State.OPEN && clock.instant().isAfter(openedAt.plus(openDuration))) state = State.HALF_OPEN;\n        return state;\n    }\n\n    <T> boolean tryCall(Callable<T> action) throws Exception {\n        State s = state();\n        if (s == State.OPEN) return false;\n        if (s == State.HALF_OPEN) {\n            if (halfOpenAttempts >= halfOpenPermits) return false;\n            halfOpenAttempts++;\n        }\n        try {\n            action.call();\n            if (state == State.HALF_OPEN) {\n                halfOpenSuccess++;\n                if (halfOpenSuccess >= halfOpenPermits) { state = State.CLOSED; consecutiveFailures = 0; halfOpenSuccess = 0; halfOpenAttempts = 0; }\n            } else {\n                consecutiveFailures = 0;\n            }\n            return true;\n        } catch (Exception e) {\n            if (state == State.HALF_OPEN) { state = State.OPEN; openedAt = clock.instant(); halfOpenSuccess = 0; halfOpenAttempts = 0; }\n            else { consecutiveFailures++; if (consecutiveFailures >= failureThreshold) { state = State.OPEN; openedAt = clock.instant(); } }\n            throw e;\n        }\n    }\n}',
+      prompt: `Viết class {{CircuitBreaker}} nhận {{Clock clock}}, {{int failureThreshold}}, {{Duration openDuration}}, {{int halfOpenPermits}}. Phương thức {{boolean tryCall(Callable<T> action)}}: nếu Closed → chạy action, ghi nhận lỗi/thành công; nếu lỗi làm tỉ lệ vượt ngưỡng → Open. Nếu Open và chưa hết openDuration → trả false (không gọi). Nếu hết openDuration → chuyển Half-open, cho phép tối đa halfOpenPermits gọi thử. Half-open: gọi thành công đủ permits → Closed; gọi thất bại → Open.
+
+Dùng Clock để lấy "thời gian hiện tại" để test được.`,
+      starter: `import java.time.*;
+import java.util.concurrent.*;
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int failureThreshold;
+    private final Duration openDuration;
+    private final int halfOpenPermits;
+
+    CircuitBreaker(Clock clock, int failureThreshold, Duration openDuration, int halfOpenPermits) {
+        this.clock = clock;
+        this.failureThreshold = failureThreshold;
+        this.openDuration = openDuration;
+        this.halfOpenPermits = halfOpenPermits;
+    }
+
+    State state() { return State.CLOSED; }
+
+    // trả về true nếu gọi được action và thành công; false nếu breaker mở (không gọi); ném exception nếu action ném
+    <T> boolean tryCall(Callable<T> action) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    public static void main(String[] args) {
+        // Fixed clock mutable via array
+        class MutableClock extends Clock {
+            Instant now = Instant.parse("2026-01-01T00:00:00Z");
+            public ZoneId getZone(){return ZoneId.of("UTC");}
+            public Clock withZone(ZoneId z){return this;}
+            public Instant instant(){return now;}
+        }
+        MutableClock clock = new MutableClock();
+        CircuitBreaker cb = new CircuitBreaker(clock, 3, Duration.ofSeconds(10), 2);
+        check("starts closed", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));
+        // 2 failures not enough
+        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}
+        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}
+        check("still closed after 2 failures", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));
+        // 3rd failure opens
+        try { cb.tryCall(() -> { throw new RuntimeException("boom"); }); } catch (Exception ignored){}
+        check("opens after threshold", () -> eq(CircuitBreaker.State.OPEN, cb.state()));
+        // while open, calls rejected without invoking action
+        check("rejected while open", () -> {
+            boolean[] invoked = {false};
+            boolean r = false;
+            try { r = cb.tryCall(() -> { invoked[0]=true; return 1; }); } catch (Exception e){}
+            if (r) throw new AssertionError("should be rejected");
+            if (invoked[0]) throw new AssertionError("action should not be invoked");
+        });
+        // after openDuration, half-open
+        clock.now = clock.now.plusSeconds(11);
+        check("half-open after timeout", () -> eq(CircuitBreaker.State.HALF_OPEN, cb.state()));
+        // permit success closes
+        try { cb.tryCall(() -> 1); } catch (Exception ignored){}
+        try { cb.tryCall(() -> 1); } catch (Exception ignored){}
+        check("closes after permits succeed", () -> eq(CircuitBreaker.State.CLOSED, cb.state()));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.concurrent.*;
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int failureThreshold;
+    private final Duration openDuration;
+    private final int halfOpenPermits;
+    private State state = State.CLOSED;
+    private int consecutiveFailures = 0;
+    private Instant openedAt = null;
+    private int halfOpenSuccess = 0;
+    private int halfOpenAttempts = 0;
+
+    CircuitBreaker(Clock clock, int failureThreshold, Duration openDuration, int halfOpenPermits) {
+        this.clock = clock; this.failureThreshold = failureThreshold;
+        this.openDuration = openDuration; this.halfOpenPermits = halfOpenPermits;
+    }
+
+    State state() {
+        if (state == State.OPEN && clock.instant().isAfter(openedAt.plus(openDuration))) state = State.HALF_OPEN;
+        return state;
+    }
+
+    <T> boolean tryCall(Callable<T> action) throws Exception {
+        State s = state();
+        if (s == State.OPEN) return false;
+        if (s == State.HALF_OPEN) {
+            if (halfOpenAttempts >= halfOpenPermits) return false;
+            halfOpenAttempts++;
+        }
+        try {
+            action.call();
+            if (state == State.HALF_OPEN) {
+                halfOpenSuccess++;
+                if (halfOpenSuccess >= halfOpenPermits) { state = State.CLOSED; consecutiveFailures = 0; halfOpenSuccess = 0; halfOpenAttempts = 0; }
+            } else {
+                consecutiveFailures = 0;
+            }
+            return true;
+        } catch (Exception e) {
+            if (state == State.HALF_OPEN) { state = State.OPEN; openedAt = clock.instant(); halfOpenSuccess = 0; halfOpenAttempts = 0; }
+            else { consecutiveFailures++; if (consecutiveFailures >= failureThreshold) { state = State.OPEN; openedAt = clock.instant(); } }
+            throw e;
+        }
+    }
+}`,
       hints: [
         'State() phải tự kiểm tra thời gian để chuyển OPEN → HALF_OPEN.',
         'Half-open cần đếm số attempt đã cho phép, không chỉ success.'
@@ -6435,10 +6565,97 @@ Idempotency key là bắt buộc cho API thanh toán vì mạng không đáng ti
   exercises: [
     {
       title: 'Store idempotency key với in-flight dedup và payload hash',
-      prompt: 'Viết class {{IdempotencyStore}} với phương thức {{Result handle(String key, String payloadHash, Supplier<Result> processor)}}. Quy tắc:\n- Nếu key chưa có: đánh dấu in-flight, chạy processor, lưu kết quả, trả về.\n- Nếu key đang in-flight (chưa xong): ném {{InFlightException}}.\n- Nếu key đã completed với cùng payloadHash: trả kết quả đã lưu.\n- Nếu key đã completed nhưng payloadHash khác: ném {{PayloadMismatchException}}.\n\nDùng ConcurrentHashMap và conditional put (putIfAbsent) để dedup đồng thời.',
-      starter: 'import java.util.*;\nimport java.util.concurrent.*;\nimport java.util.function.*;\n\nclass IdempotencyStore {\n    static class Result { final int status; final String body; Result(int s, String b){status=s;body=b;} }\n    static class InFlightException extends RuntimeException {}\n    static class PayloadMismatchException extends RuntimeException {}\n\n    // TODO: implement\n    Result handle(String key, String payloadHash, Supplier<Result> processor) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
-      tests: 'import java.util.*;\nimport java.util.concurrent.*;\npublic class Main {\n    static int passed=0,total=0;\n    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}\n    public static void main(String[] args) {\n        IdempotencyStore s = new IdempotencyStore();\n        check("first call processes", () -> {\n            IdempotencyStore.Result r = s.handle("k1","h1", () -> new IdempotencyStore.Result(201,"order-1"));\n            if (r.status != 201 || !"order-1".equals(r.body)) throw new AssertionError("bad result");\n        });\n        check("repeat returns same result without processing", () -> {\n            boolean[] processed = {false};\n            IdempotencyStore.Result r = s.handle("k1","h1", () -> { processed[0]=true; return new IdempotencyStore.Result(201,"order-X"); });\n            if (processed[0]) throw new AssertionError("processor should not run");\n            if (!"order-1".equals(r.body)) throw new AssertionError("should return stored result");\n        });\n        check("payload mismatch throws", () -> {\n            try { s.handle("k1","h2", () -> new IdempotencyStore.Result(201,"x")); throw new AssertionError("should throw"); }\n            catch (IdempotencyStore.PayloadMismatchException e) {}\n        });\n        check("different key independent", () -> {\n            IdempotencyStore.Result r = s.handle("k2","h9", () -> new IdempotencyStore.Result(200,"ok"));\n            if (r.status != 200) throw new AssertionError("bad");\n        });\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
-      reference: 'import java.util.*;\nimport java.util.concurrent.*;\nimport java.util.function.*;\n\nclass IdempotencyStore {\n    static class Result { final int status; final String body; Result(int s, String b){status=s;body=b;} }\n    static class InFlightException extends RuntimeException {}\n    static class PayloadMismatchException extends RuntimeException {}\n\n    static class Entry {\n        volatile boolean done = false;\n        String payloadHash;\n        Result result;\n    }\n\n    private final ConcurrentHashMap<String, Entry> store = new ConcurrentHashMap<>();\n\n    Result handle(String key, String payloadHash, Supplier<Result> processor) {\n        Entry e = new Entry();\n        Entry existing = store.putIfAbsent(key, e);\n        if (existing != null) {\n            // wait for completion (simplified: spin with small sleep)\n            long deadline = System.currentTimeMillis() + 5000;\n            while (!existing.done && System.currentTimeMillis() < deadline) {\n                try { Thread.sleep(5); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }\n            }\n            if (!existing.done) throw new InFlightException();\n            if (!existing.payloadHash.equals(payloadHash)) throw new PayloadMismatchException();\n            return existing.result;\n        }\n        // we own it\n        e.payloadHash = payloadHash;\n        try {\n            Result r = processor.get();\n            e.result = r; e.done = true;\n            return r;\n        } catch (RuntimeException ex) {\n            store.remove(key);\n            throw ex;\n        }\n    }\n}',
+      prompt: `Viết class {{IdempotencyStore}} với phương thức {{Result handle(String key, String payloadHash, Supplier<Result> processor)}}. Quy tắc:
+- Nếu key chưa có: đánh dấu in-flight, chạy processor, lưu kết quả, trả về.
+- Nếu key đang in-flight (chưa xong): ném {{InFlightException}}.
+- Nếu key đã completed với cùng payloadHash: trả kết quả đã lưu.
+- Nếu key đã completed nhưng payloadHash khác: ném {{PayloadMismatchException}}.
+
+Dùng ConcurrentHashMap và conditional put (putIfAbsent) để dedup đồng thời.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class IdempotencyStore {
+    static class Result { final int status; final String body; Result(int s, String b){status=s;body=b;} }
+    static class InFlightException extends RuntimeException {}
+    static class PayloadMismatchException extends RuntimeException {}
+
+    // TODO: implement
+    Result handle(String key, String payloadHash, Supplier<Result> processor) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.*;
+import java.util.concurrent.*;
+public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}
+    public static void main(String[] args) {
+        IdempotencyStore s = new IdempotencyStore();
+        check("first call processes", () -> {
+            IdempotencyStore.Result r = s.handle("k1","h1", () -> new IdempotencyStore.Result(201,"order-1"));
+            if (r.status != 201 || !"order-1".equals(r.body)) throw new AssertionError("bad result");
+        });
+        check("repeat returns same result without processing", () -> {
+            boolean[] processed = {false};
+            IdempotencyStore.Result r = s.handle("k1","h1", () -> { processed[0]=true; return new IdempotencyStore.Result(201,"order-X"); });
+            if (processed[0]) throw new AssertionError("processor should not run");
+            if (!"order-1".equals(r.body)) throw new AssertionError("should return stored result");
+        });
+        check("payload mismatch throws", () -> {
+            try { s.handle("k1","h2", () -> new IdempotencyStore.Result(201,"x")); throw new AssertionError("should throw"); }
+            catch (IdempotencyStore.PayloadMismatchException e) {}
+        });
+        check("different key independent", () -> {
+            IdempotencyStore.Result r = s.handle("k2","h9", () -> new IdempotencyStore.Result(200,"ok"));
+            if (r.status != 200) throw new AssertionError("bad");
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class IdempotencyStore {
+    static class Result { final int status; final String body; Result(int s, String b){status=s;body=b;} }
+    static class InFlightException extends RuntimeException {}
+    static class PayloadMismatchException extends RuntimeException {}
+
+    static class Entry {
+        volatile boolean done = false;
+        String payloadHash;
+        Result result;
+    }
+
+    private final ConcurrentHashMap<String, Entry> store = new ConcurrentHashMap<>();
+
+    Result handle(String key, String payloadHash, Supplier<Result> processor) {
+        Entry e = new Entry();
+        Entry existing = store.putIfAbsent(key, e);
+        if (existing != null) {
+            // wait for completion (simplified: spin with small sleep)
+            long deadline = System.currentTimeMillis() + 5000;
+            while (!existing.done && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(5); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+            if (!existing.done) throw new InFlightException();
+            if (!existing.payloadHash.equals(payloadHash)) throw new PayloadMismatchException();
+            return existing.result;
+        }
+        // we own it
+        e.payloadHash = payloadHash;
+        try {
+            Result r = processor.get();
+            e.result = r; e.done = true;
+            return r;
+        } catch (RuntimeException ex) {
+            store.remove(key);
+            throw ex;
+        }
+    }
+}`,
       hints: [
         'Dùng ConcurrentHashMap.putIfAbsent để chỉ một thread "giành" key.',
         'Lưu payloadHash trong entry để so sánh khi repeat.'
@@ -7008,9 +7225,139 @@ Half-open là giai đoạn thăm dò: chỉ cho ít probe (1–3) gọi dependen
     {
       title: 'Breaker với probe limit',
       prompt: 'Viết class {{ProbeBreaker}} nhận {{Clock clock}}, {{Duration openDuration}}, {{int permits}}. Phương thức {{boolean tryCall(Callable<T> action)}} hoạt động như mô tả. Dùng Clock để kiểm tra thời gian.',
-      starter: 'import java.time.*;\nimport java.util.concurrent.*;\n\nclass ProbeBreaker {\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    private final Clock clock;\n    private final Duration openDuration;\n    private final int permits;\n\n    ProbeBreaker(Clock clock, Duration openDuration, int permits) {\n        this.clock = clock; this.openDuration = openDuration; this.permits = permits;\n    }\n\n    State state() { return State.CLOSED; }\n\n    <T> boolean tryCall(Callable<T> action) throws Exception {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
-      tests: 'import java.time.*;\npublic class Main {\n    static int passed=0,total=0;\n    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}\n    static void eq(Object e,Object a){if(!java.util.Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a);}\n    public static void main(String[] args){\n        class MC extends Clock { Instant now=Instant.parse("2026-01-01T00:00:00Z"); public ZoneId getZone(){return ZoneId.of("UTC");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }\n        MC clock=new MC();\n        ProbeBreaker cb=new ProbeBreaker(clock, Duration.ofSeconds(10), 2);\n        check("starts closed", () -> eq(ProbeBreaker.State.CLOSED, cb.state()));\n        check("opens after failures and rejects", () -> {\n            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            eq(ProbeBreaker.State.OPEN, cb.state());\n            boolean[] invoked = {false};\n            boolean r = false;\n            try { r = cb.tryCall(() -> { invoked[0]=true; return 1; }); } catch (Exception ignored) {}\n            if (r) throw new AssertionError("should reject");\n            if (invoked[0]) throw new AssertionError("action should not be invoked");\n        });\n        check("half-open allows limited probes", () -> {\n            clock.now = clock.now.plusSeconds(11);\n            boolean r1=false, r2=false, r3=false;\n            try { r1 = cb.tryCall(() -> 1); } catch (Exception ignored) {}\n            try { r2 = cb.tryCall(() -> 1); } catch (Exception ignored) {}\n            try { r3 = cb.tryCall(() -> 1); } catch (Exception ignored) {}\n            if (!r1) throw new AssertionError("first probe should be allowed");\n            if (!r2) throw new AssertionError("second probe should be allowed");\n            eq(ProbeBreaker.State.CLOSED, cb.state());\n            if (!r3) throw new AssertionError("breaker đã đóng, lần gọi tiếp được phép");\n        });\n        check("probe success closes breaker", () -> {\n            class MC2 extends Clock { Instant now=Instant.parse(\"2026-01-01T00:00:00Z\"); public ZoneId getZone(){return ZoneId.of(\"UTC\");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }\n            MC2 clock2 = new MC2();\n            ProbeBreaker cb2 = new ProbeBreaker(clock2, Duration.ofSeconds(10), 2);\n            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            clock2.now = clock2.now.plusSeconds(11);\n            try { cb2.tryCall(() -> 1); } catch (Exception ignored) {}\n            try { cb2.tryCall(() -> 1); } catch (Exception ignored) {}\n            eq(ProbeBreaker.State.CLOSED, cb2.state());\n        });\n        check("probe failure reopens breaker", () -> {\n            class MC3 extends Clock { Instant now=Instant.parse(\"2026-01-01T00:00:00Z\"); public ZoneId getZone(){return ZoneId.of(\"UTC\");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }\n            MC3 clock3 = new MC3();\n            ProbeBreaker cb3 = new ProbeBreaker(clock3, Duration.ofSeconds(10), 2);\n            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            clock3.now = clock3.now.plusSeconds(11);\n            try { cb3.tryCall(() -> 1); } catch (Exception ignored) {}\n            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}\n            eq(ProbeBreaker.State.OPEN, cb3.state());\n        });\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
-      reference: 'import java.time.*;\nimport java.util.concurrent.*;\n\nclass ProbeBreaker {\n    enum State { CLOSED, OPEN, HALF_OPEN }\n    private final Clock clock;\n    private final Duration openDuration;\n    private final int permits;\n    private final int failureThreshold = 3;\n    private State state = State.CLOSED;\n    private Instant openedAt;\n    private int consecutiveFailures = 0;\n    private int probeAttempts = 0;\n    private int probeSuccess = 0;\n\n    ProbeBreaker(Clock clock, Duration openDuration, int permits) {\n        this.clock = clock; this.openDuration = openDuration; this.permits = permits;\n    }\n\n    State state() {\n        if (state == State.OPEN && clock.instant().isAfter(openedAt.plus(openDuration))) {\n            state = State.HALF_OPEN;\n            probeAttempts = 0;\n            probeSuccess = 0;\n        }\n        return state;\n    }\n\n    <T> boolean tryCall(Callable<T> action) throws Exception {\n        State s = state();\n        if (s == State.OPEN) return false;\n        if (s == State.HALF_OPEN) {\n            if (probeAttempts >= permits) return false;\n            probeAttempts++;\n        }\n        try {\n            action.call();\n            if (state == State.HALF_OPEN) {\n                probeSuccess++;\n                if (probeAttempts >= permits) { // evaluate after all permits used\n                    if (probeSuccess == permits) { state = State.CLOSED; consecutiveFailures = 0; }\n                    else { state = State.OPEN; openedAt = clock.instant(); }\n                    probeAttempts = 0; probeSuccess = 0;\n                }\n            } else {\n                consecutiveFailures = 0;\n            }\n            return true;\n        } catch (Exception e) {\n            if (state == State.HALF_OPEN) { state = State.OPEN; openedAt = clock.instant(); probeAttempts = 0; probeSuccess = 0; }\n            else { consecutiveFailures++; if (consecutiveFailures >= failureThreshold) { state = State.OPEN; openedAt = clock.instant(); } }\n            throw e;\n        }\n    }\n}',
+      starter: `import java.time.*;
+import java.util.concurrent.*;
+
+class ProbeBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final Duration openDuration;
+    private final int permits;
+
+    ProbeBreaker(Clock clock, Duration openDuration, int permits) {
+        this.clock = clock; this.openDuration = openDuration; this.permits = permits;
+    }
+
+    State state() { return State.CLOSED; }
+
+    <T> boolean tryCall(Callable<T> action) throws Exception {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.time.*;
+public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}
+    static void eq(Object e,Object a){if(!java.util.Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a);}
+    public static void main(String[] args){
+        class MC extends Clock { Instant now=Instant.parse("2026-01-01T00:00:00Z"); public ZoneId getZone(){return ZoneId.of("UTC");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }
+        MC clock=new MC();
+        ProbeBreaker cb=new ProbeBreaker(clock, Duration.ofSeconds(10), 2);
+        check("starts closed", () -> eq(ProbeBreaker.State.CLOSED, cb.state()));
+        check("opens after failures and rejects", () -> {
+            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            eq(ProbeBreaker.State.OPEN, cb.state());
+            boolean[] invoked = {false};
+            boolean r = false;
+            try { r = cb.tryCall(() -> { invoked[0]=true; return 1; }); } catch (Exception ignored) {}
+            if (r) throw new AssertionError("should reject");
+            if (invoked[0]) throw new AssertionError("action should not be invoked");
+        });
+        check("half-open allows limited probes", () -> {
+            clock.now = clock.now.plusSeconds(11);
+            boolean r1=false, r2=false, r3=false;
+            try { r1 = cb.tryCall(() -> 1); } catch (Exception ignored) {}
+            try { r2 = cb.tryCall(() -> 1); } catch (Exception ignored) {}
+            try { r3 = cb.tryCall(() -> 1); } catch (Exception ignored) {}
+            if (!r1) throw new AssertionError("first probe should be allowed");
+            if (!r2) throw new AssertionError("second probe should be allowed");
+            eq(ProbeBreaker.State.CLOSED, cb.state());
+            if (!r3) throw new AssertionError("breaker đã đóng, lần gọi tiếp được phép");
+        });
+        check("probe success closes breaker", () -> {
+            class MC2 extends Clock { Instant now=Instant.parse(\"2026-01-01T00:00:00Z\"); public ZoneId getZone(){return ZoneId.of(\"UTC\");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }
+            MC2 clock2 = new MC2();
+            ProbeBreaker cb2 = new ProbeBreaker(clock2, Duration.ofSeconds(10), 2);
+            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb2.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            clock2.now = clock2.now.plusSeconds(11);
+            try { cb2.tryCall(() -> 1); } catch (Exception ignored) {}
+            try { cb2.tryCall(() -> 1); } catch (Exception ignored) {}
+            eq(ProbeBreaker.State.CLOSED, cb2.state());
+        });
+        check("probe failure reopens breaker", () -> {
+            class MC3 extends Clock { Instant now=Instant.parse(\"2026-01-01T00:00:00Z\"); public ZoneId getZone(){return ZoneId.of(\"UTC\");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }
+            MC3 clock3 = new MC3();
+            ProbeBreaker cb3 = new ProbeBreaker(clock3, Duration.ofSeconds(10), 2);
+            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            clock3.now = clock3.now.plusSeconds(11);
+            try { cb3.tryCall(() -> 1); } catch (Exception ignored) {}
+            try { cb3.tryCall(() -> { throw new RuntimeException(); }); } catch (Exception ignored) {}
+            eq(ProbeBreaker.State.OPEN, cb3.state());
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.concurrent.*;
+
+class ProbeBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final Duration openDuration;
+    private final int permits;
+    private final int failureThreshold = 3;
+    private State state = State.CLOSED;
+    private Instant openedAt;
+    private int consecutiveFailures = 0;
+    private int probeAttempts = 0;
+    private int probeSuccess = 0;
+
+    ProbeBreaker(Clock clock, Duration openDuration, int permits) {
+        this.clock = clock; this.openDuration = openDuration; this.permits = permits;
+    }
+
+    State state() {
+        if (state == State.OPEN && clock.instant().isAfter(openedAt.plus(openDuration))) {
+            state = State.HALF_OPEN;
+            probeAttempts = 0;
+            probeSuccess = 0;
+        }
+        return state;
+    }
+
+    <T> boolean tryCall(Callable<T> action) throws Exception {
+        State s = state();
+        if (s == State.OPEN) return false;
+        if (s == State.HALF_OPEN) {
+            if (probeAttempts >= permits) return false;
+            probeAttempts++;
+        }
+        try {
+            action.call();
+            if (state == State.HALF_OPEN) {
+                probeSuccess++;
+                if (probeAttempts >= permits) { // evaluate after all permits used
+                    if (probeSuccess == permits) { state = State.CLOSED; consecutiveFailures = 0; }
+                    else { state = State.OPEN; openedAt = clock.instant(); }
+                    probeAttempts = 0; probeSuccess = 0;
+                }
+            } else {
+                consecutiveFailures = 0;
+            }
+            return true;
+        } catch (Exception e) {
+            if (state == State.HALF_OPEN) { state = State.OPEN; openedAt = clock.instant(); probeAttempts = 0; probeSuccess = 0; }
+            else { consecutiveFailures++; if (consecutiveFailures >= failureThreshold) { state = State.OPEN; openedAt = clock.instant(); } }
+            throw e;
+        }
+    }
+}`,
       hints: ['State() phải tự chuyển OPEN→HALF_OPEN theo thời gian.'],
       explain: 'Lỗi hay gặp: quên reset counter khi fail, hoặc cho phép không giới hạn probe. Production dùng Resilience4j.'
     }
@@ -7063,9 +7410,91 @@ Idempotency key nâng cao cần fingerprint (SHA-256 canonical JSON), TTL (24h�
     {
       title: 'Store với fingerprint và TTL',
       prompt: 'Viết class {{TtlStore}} với Clock, ttlMs, phương thức {{Result handle(String key, String fingerprint, Supplier<Result> processor)}} theo quy tắc idempotency + TTL.',
-      starter: 'import java.time.*;\nimport java.util.concurrent.*;\nimport java.util.function.*;\n\nclass TtlStore {\n    static class Result { final int status; final String body; Result(int s,String b){status=s;body=b;} }\n    static class PayloadMismatch extends RuntimeException {}\n    static class InFlight extends RuntimeException {}\n    private final Clock clock;\n    private final long ttlMs;\n    TtlStore(Clock clock, long ttlMs){ this.clock=clock; this.ttlMs=ttlMs; }\n    Result handle(String key, String fingerprint, Supplier<Result> processor){ throw new UnsupportedOperationException("TODO"); }\n}',
-      tests: 'import java.time.*;\npublic class Main {\n    static int passed=0,total=0;\n    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}\n    public static void main(String[] args){\n        class MC extends Clock { Instant now=Instant.parse("2026-01-01T00:00:00Z"); public ZoneId getZone(){return ZoneId.of("UTC");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }\n        MC clock=new MC();\n        TtlStore s=new TtlStore(clock, 1000);\n        check("first processes", () -> { TtlStore.Result r=s.handle("k","f",()->new TtlStore.Result(201,"o")); if(r.status!=201) throw new AssertionError("bad"); });\n        check("repeat returns stored", () -> { boolean[] p={false}; TtlStore.Result r=s.handle("k","f",()->{p[0]=true;return new TtlStore.Result(201,"x");}); if(p[0]) throw new AssertionError("processed"); if(!"o".equals(r.body)) throw new AssertionError("not stored"); });\n        check("different fingerprint rejected", () -> {\n            TtlStore s2=new TtlStore(clock, 1000);\n            s2.handle("k","f1",()->new TtlStore.Result(201,"o"));\n            try { s2.handle("k","f2",()->new TtlStore.Result(201,"x")); throw new AssertionError("should reject"); }\n            catch (TtlStore.PayloadMismatch ok) {}\n        });\n        check("expired key treated as new", () -> {\n            MC clock2=new MC();\n            TtlStore s3=new TtlStore(clock2, 1000);\n            s3.handle("k","f",()->new TtlStore.Result(201,"first"));\n            clock2.now = clock2.now.plusMillis(1500);\n            boolean[] p={false};\n            TtlStore.Result r=s3.handle("k","f",()->{p[0]=true;return new TtlStore.Result(201,"second");});\n            if(!p[0]) throw new AssertionError("should process again");\n            if(!"second".equals(r.body)) throw new AssertionError("should return new result");\n        });\n        check("in-flight throws exception", () -> {\n            MC clock3=new MC();\n            TtlStore s4=new TtlStore(clock3, 1000);\n            CountDownLatch start=new CountDownLatch(1), done=new CountDownLatch(1);\n            AtomicReference<Throwable> err=new AtomicReference<>();\n            Thread th=new Thread(()->{try{s4.handle("k","f",()->{start.countDown();try{done.await();}catch(InterruptedException e){}return new TtlStore.Result(200,"x");});}catch(Throwable e){err.set(e);}});\n            th.start();\n            try{start.await();}catch(InterruptedException e){throw new AssertionError(e);}\n            try{s4.handle("k","f",()->new TtlStore.Result(200,"y"));throw new AssertionError("should reject");}\n            catch(TtlStore.InFlight ok){}\n            done.countDown();\n            try{th.join(1000);}catch(InterruptedException e){throw new AssertionError(e);}\n        });\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
-      reference: 'import java.time.*;\nimport java.util.concurrent.*;\nimport java.util.function.*;\n\nclass TtlStore {\n    static class Result { final int status; final String body; Result(int s,String b){status=s;body=b;} }\n    static class PayloadMismatch extends RuntimeException {}\n    static class InFlight extends RuntimeException {}\n    static class Entry { String fingerprint; Result result; long createdAt; boolean done; }\n    private final Clock clock;\n    private final long ttlMs;\n    private final ConcurrentHashMap<String,Entry> store=new ConcurrentHashMap<>();\n    TtlStore(Clock clock, long ttlMs){ this.clock=clock; this.ttlMs=ttlMs; }\n    Result handle(String key, String fingerprint, Supplier<Result> processor){\n        long nowMs=clock.instant().toEpochMilli();\n        Entry e=store.get(key);\n        if (e!=null && nowMs - e.createdAt >= ttlMs) { store.remove(key); e=null; }\n        if (e==null) {\n            Entry ne=new Entry(); ne.fingerprint=fingerprint; ne.createdAt=nowMs;\n            Entry prev=store.putIfAbsent(key,ne);\n            if (prev==null) {\n                try { Result r=processor.get(); ne.result=r; ne.done=true; return r; }\n                catch (RuntimeException ex){ store.remove(key); throw ex; }\n            } else { e=prev; }\n        }\n        if (!e.done) throw new InFlight();\n        if (!e.fingerprint.equals(fingerprint)) throw new PayloadMismatch();\n        return e.result;\n    }\n}',
+      starter: `import java.time.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class TtlStore {
+    static class Result { final int status; final String body; Result(int s,String b){status=s;body=b;} }
+    static class PayloadMismatch extends RuntimeException {}
+    static class InFlight extends RuntimeException {}
+    private final Clock clock;
+    private final long ttlMs;
+    TtlStore(Clock clock, long ttlMs){ this.clock=clock; this.ttlMs=ttlMs; }
+    Result handle(String key, String fingerprint, Supplier<Result> processor){ throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `import java.time.*;
+public class Main {
+    static int passed=0,total=0;
+    static void check(String n, Runnable r){total++;try{r.run();passed++;System.out.println("PASS "+n);}catch(Throwable t){System.out.println("FAIL "+n+": "+t);}}
+    public static void main(String[] args){
+        class MC extends Clock { Instant now=Instant.parse("2026-01-01T00:00:00Z"); public ZoneId getZone(){return ZoneId.of("UTC");} public Clock withZone(ZoneId z){return this;} public Instant instant(){return now;} }
+        MC clock=new MC();
+        TtlStore s=new TtlStore(clock, 1000);
+        check("first processes", () -> { TtlStore.Result r=s.handle("k","f",()->new TtlStore.Result(201,"o")); if(r.status!=201) throw new AssertionError("bad"); });
+        check("repeat returns stored", () -> { boolean[] p={false}; TtlStore.Result r=s.handle("k","f",()->{p[0]=true;return new TtlStore.Result(201,"x");}); if(p[0]) throw new AssertionError("processed"); if(!"o".equals(r.body)) throw new AssertionError("not stored"); });
+        check("different fingerprint rejected", () -> {
+            TtlStore s2=new TtlStore(clock, 1000);
+            s2.handle("k","f1",()->new TtlStore.Result(201,"o"));
+            try { s2.handle("k","f2",()->new TtlStore.Result(201,"x")); throw new AssertionError("should reject"); }
+            catch (TtlStore.PayloadMismatch ok) {}
+        });
+        check("expired key treated as new", () -> {
+            MC clock2=new MC();
+            TtlStore s3=new TtlStore(clock2, 1000);
+            s3.handle("k","f",()->new TtlStore.Result(201,"first"));
+            clock2.now = clock2.now.plusMillis(1500);
+            boolean[] p={false};
+            TtlStore.Result r=s3.handle("k","f",()->{p[0]=true;return new TtlStore.Result(201,"second");});
+            if(!p[0]) throw new AssertionError("should process again");
+            if(!"second".equals(r.body)) throw new AssertionError("should return new result");
+        });
+        check("in-flight throws exception", () -> {
+            MC clock3=new MC();
+            TtlStore s4=new TtlStore(clock3, 1000);
+            CountDownLatch start=new CountDownLatch(1), done=new CountDownLatch(1);
+            AtomicReference<Throwable> err=new AtomicReference<>();
+            Thread th=new Thread(()->{try{s4.handle("k","f",()->{start.countDown();try{done.await();}catch(InterruptedException e){}return new TtlStore.Result(200,"x");});}catch(Throwable e){err.set(e);}});
+            th.start();
+            try{start.await();}catch(InterruptedException e){throw new AssertionError(e);}
+            try{s4.handle("k","f",()->new TtlStore.Result(200,"y"));throw new AssertionError("should reject");}
+            catch(TtlStore.InFlight ok){}
+            done.countDown();
+            try{th.join(1000);}catch(InterruptedException e){throw new AssertionError(e);}
+        });
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+      reference: `import java.time.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+class TtlStore {
+    static class Result { final int status; final String body; Result(int s,String b){status=s;body=b;} }
+    static class PayloadMismatch extends RuntimeException {}
+    static class InFlight extends RuntimeException {}
+    static class Entry { String fingerprint; Result result; long createdAt; boolean done; }
+    private final Clock clock;
+    private final long ttlMs;
+    private final ConcurrentHashMap<String,Entry> store=new ConcurrentHashMap<>();
+    TtlStore(Clock clock, long ttlMs){ this.clock=clock; this.ttlMs=ttlMs; }
+    Result handle(String key, String fingerprint, Supplier<Result> processor){
+        long nowMs=clock.instant().toEpochMilli();
+        Entry e=store.get(key);
+        if (e!=null && nowMs - e.createdAt >= ttlMs) { store.remove(key); e=null; }
+        if (e==null) {
+            Entry ne=new Entry(); ne.fingerprint=fingerprint; ne.createdAt=nowMs;
+            Entry prev=store.putIfAbsent(key,ne);
+            if (prev==null) {
+                try { Result r=processor.get(); ne.result=r; ne.done=true; return r; }
+                catch (RuntimeException ex){ store.remove(key); throw ex; }
+            } else { e=prev; }
+        }
+        if (!e.done) throw new InFlight();
+        if (!e.fingerprint.equals(fingerprint)) throw new PayloadMismatch();
+        return e.result;
+    }
+}`,
       hints: ['Dùng Clock để lấy thời gian hiện tại.'],
       explain: 'Lỗi hay gặp: không kiểm tra TTL, không fingerprint. Production dùng DB/Redis.'
     }
@@ -8346,9 +8775,40 @@ Interviewer hay hỏi: retry và circuit breaker khác nhau thế nào, khi nào
   exercises: [{
     title: 'Circuit breaker với fallback và đếm rejected',
     prompt: 'Viết class CircuitBreaker có call(Callable) trả kết quả hoặc fallback khi breaker OPEN. Đếm số lần bị reject.',
-    starter: 'class CircuitBreaker {\n    private int failures=0, threshold=3;\n    private boolean open=false;\n    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {\n        if (open) { /* TODO */ return fallback.get(); }\n        try { T r=c.call(); failures=0; return r; } catch (Exception e) { /* TODO */ return fallback.get(); }\n    }\n    public boolean isOpen(){return open;}\n}',
-    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n    public static void main(String[] a){\n        CircuitBreaker cb=new CircuitBreaker();\n        for(int i=0;i<3;i++){ cb.call(()->{throw new RuntimeException("x");},()->-1); }\n        check("opens after threshold", cb.isOpen(), "not open");\n        int r=cb.call(()->42,()->-1);\n        check("fallback when open", r==-1, "got "+r);\n        CircuitBreaker cb2=new CircuitBreaker();\n        for(int i=0;i<3;i++){ cb2.call(()->{throw new RuntimeException("x");},()->-1); }\n        int r2=cb2.call(()->99,()->-1);\n        check("breaker open rejects new call", r2==-1, "got "+r2);\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
-    reference: 'class CircuitBreaker {\n    private int failures=0, threshold=3;\n    private boolean open=false;\n    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {\n        if (open) { return fallback.get(); }\n        try { T r=c.call(); failures=0; return r; } catch (Exception e) { failures++; if(failures>=threshold) open=true; return fallback.get(); }\n    }\n    public boolean isOpen(){return open;}\n}',
+    starter: `class CircuitBreaker {
+    private int failures=0, threshold=3;
+    private boolean open=false;
+    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {
+        if (open) { /* TODO */ return fallback.get(); }
+        try { T r=c.call(); failures=0; return r; } catch (Exception e) { /* TODO */ return fallback.get(); }
+    }
+    public boolean isOpen(){return open;}
+}`,
+    tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}
+    public static void main(String[] a){
+        CircuitBreaker cb=new CircuitBreaker();
+        for(int i=0;i<3;i++){ cb.call(()->{throw new RuntimeException("x");},()->-1); }
+        check("opens after threshold", cb.isOpen(), "not open");
+        int r=cb.call(()->42,()->-1);
+        check("fallback when open", r==-1, "got "+r);
+        CircuitBreaker cb2=new CircuitBreaker();
+        for(int i=0;i<3;i++){ cb2.call(()->{throw new RuntimeException("x");},()->-1); }
+        int r2=cb2.call(()->99,()->-1);
+        check("breaker open rejects new call", r2==-1, "got "+r2);
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+    reference: `class CircuitBreaker {
+    private int failures=0, threshold=3;
+    private boolean open=false;
+    public <T> T call(java.util.concurrent.Callable<T> c, java.util.function.Supplier<T> fallback) {
+        if (open) { return fallback.get(); }
+        try { T r=c.call(); failures=0; return r; } catch (Exception e) { failures++; if(failures>=threshold) open=true; return fallback.get(); }
+    }
+    public boolean isOpen(){return open;}
+}`,
     hints: ['Khi open, gọi fallback ngay.', 'Đếm failure và mở khi đạt threshold.'],
     explain: 'Khi breaker mở, mọi call đi fallback. Cần reset failure khi thành công.'
   }],
@@ -8408,9 +8868,38 @@ Interviewer hay hỏi: lưu idempotency ở đâu, TTL bao lâu, xử lý concur
   exercises: [{
     title: 'Idempotency store phân tán mô phỏng',
     prompt: 'Viết IdempotencyStore với begin(key, fingerprint) trả RUN/REPLAY/CONFLICT/IN_PROGRESS, complete(key, body), TTL.',
-    starter: 'class IdempotencyStore {\n    // TODO\n    public String begin(String key,String fp){return "RUN";}\n    public void complete(String key,String body){}\n    public String replay(String key){return null;}\n}',
-    tests: 'public class Main {\n    static int passed=0,total=0;\n    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}\n    public static void main(String[] a){\n        IdempotencyStore s=new IdempotencyStore();\n        check("first begin RUN", "RUN".equals(s.begin("k","fp")), "got "+s.begin("k","fp"));\n        s.complete("k","OK");\n        check("replay after complete", "OK".equals(s.replay("k")), "got "+s.replay("k"));\n        check("replay null chua co key", s.replay("khong-co")==null, "got "+s.replay("khong-co"));\n        System.out.println("RESULT "+passed+"/"+total);\n    }\n}',
-    reference: 'import java.util.*;\nclass IdempotencyStore {\n    private static class E{String fp,status,body; E(String f){fp=f;status="PENDING";}}\n    private final Map<String,E> m=new HashMap<>();\n    public String begin(String key,String fp){\n        E e=m.get(key);\n        if(e==null){m.put(key,new E(fp));return "RUN";}\n        if(!e.fp.equals(fp)) return "CONFLICT";\n        if("DONE".equals(e.status)) return "REPLAY";\n        return "IN_PROGRESS";\n    }\n    public void complete(String key,String body){E e=m.get(key); if(e!=null){e.status="DONE";e.body=body;}}\n    public String replay(String key){E e=m.get(key); return e==null?null:e.body;}\n}',
+    starter: `class IdempotencyStore {
+    // TODO
+    public String begin(String key,String fp){return "RUN";}
+    public void complete(String key,String body){}
+    public String replay(String key){return null;}
+}`,
+    tests: `public class Main {
+    static int passed=0,total=0;
+    static void check(String n,boolean ok,String d){total++; if(ok){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": "+d);}
+    public static void main(String[] a){
+        IdempotencyStore s=new IdempotencyStore();
+        check("first begin RUN", "RUN".equals(s.begin("k","fp")), "got "+s.begin("k","fp"));
+        s.complete("k","OK");
+        check("replay after complete", "OK".equals(s.replay("k")), "got "+s.replay("k"));
+        check("replay null chua co key", s.replay("khong-co")==null, "got "+s.replay("khong-co"));
+        System.out.println("RESULT "+passed+"/"+total);
+    }
+}`,
+    reference: `import java.util.*;
+class IdempotencyStore {
+    private static class E{String fp,status,body; E(String f){fp=f;status="PENDING";}}
+    private final Map<String,E> m=new HashMap<>();
+    public String begin(String key,String fp){
+        E e=m.get(key);
+        if(e==null){m.put(key,new E(fp));return "RUN";}
+        if(!e.fp.equals(fp)) return "CONFLICT";
+        if("DONE".equals(e.status)) return "REPLAY";
+        return "IN_PROGRESS";
+    }
+    public void complete(String key,String body){E e=m.get(key); if(e!=null){e.status="DONE";e.body=body;}}
+    public String replay(String key){E e=m.get(key); return e==null?null:e.body;}
+}`,
     hints: ['Dùng Map mô phỏng DB.', 'Trạng thái PENDING/DONE.'],
     explain: 'In-memory chỉ cho một JVM; production dùng DB/Redis với unique constraint.'
   }],
@@ -10202,5 +10691,536 @@ class IdempotencyStore {
   ],
   related: ['microservices-036'],
   tags: ['idempotency', 'payment', 'idempotency key', '409', 'TTL', 'Redis', 'UNIQUE constraint', 'claim', 'exactly-once effect', 'double charge']
+},
+{
+  id: 'lesson-microservices-043', track: 'microservices', order: 43,
+  title: 'Chia tải theo trọng số mượt (smooth weighted round-robin): instance khoẻ mới được chọn, instance nặng máy yếu được né', level: 'senior', minutes: 35,
+  goals: ['Giải thích service discovery và công việc của load balancer bằng ví dụ quầy thu ngân', 'Tính tay được chuỗi chọn của smooth weighted round-robin và vì sao nó mượt hơn chia thường', 'Phân biệt health check chủ động, loại instance theo lỗi thụ động, và client-side với server-side balancing'],
+  body: `**Tóm tắt:** Load balancer (bộ chia tải) là thành phần chọn một instance (một bản sao đang chạy của service) trong số nhiều bản sao cho mỗi request. Smooth weighted round-robin cho instance mạnh hơn tỉ lệ request cao hơn nhưng vẫn rải đều trong từng chu kỳ ngắn, và instance đang unhealthy (không khoẻ) bị loại khỏi vòng chọn.
+
+### Bài toán: một service, nhiều bản sao
+Khi lưu lượng tăng, một tiến trình Java duy nhất không gánh nổi, nên ta chạy **nhiều instance**: cùng một code, chạy trên nhiều máy hoặc nhiều pod (một pod là một đơn vị chạy của ứng dụng trên Kubernetes, hiểu đơn giản là một bản sao có vỏ bọc quản lý riêng), cùng nhận request. Câu hỏi mỗi request là: **gọi bản sao nào trong số các bản sao đang sống?**
+
+Để trả lời, client cần **service discovery** (khám phá dịch vụ): một registry (sổ đăng ký) cho biết các instance hiện có ở đâu (host và port). Ví dụ đời thường: siêu thị có nhiều quầy thu ngân (instance), một bảng chỉ dẫn nói quầy nào đang mở (registry), và nhân viên điều hướng chọn quầy cho mỗi khách (load balancer). Bảng chỉ dẫn phải cập nhật nhanh: quầy đóng cửa mà vẫn được chỉ tới thì khách xếp hàng ở quầy không có người.
+- **Instance** là một bản sao đang chạy của cùng một service, có địa chỉ riêng (host:port).
+- **Registry** là nơi các instance tự đăng ký khi khởi động và bị loại khi biến mất (ví dụ Eureka, Consul; trên Kubernetes, DNS của Service làm vai trò này).
+- **Load balancer** là thuật toán chọn instance cho từng request.
+
+### Chia đều ngây thơ và vì sao bùng nổ
+Cách đơn giản nhất là **round-robin**: lần lượt gọi instance 1, 2, 3, rồi quay lại 1. Nếu các máy mạnh yếu khác nhau, ta dùng trọng số (weight): máy mạnh gấp 5 thì nhận gấp 5 request. Cách ngây thơ là trải trọng số thành danh sách rồi đi vòng: A nhận trọng số 5, B và C bằng 1 thì chuỗi là {{A, A, A, A, A, B, C}} rồi lặp lại. Tỉ lệ dài hạn đúng (5/7, 1/7, 1/7) nhưng **dồn cục**: 5 request liên tiếp dồn vào A trước khi B, C được gọi. Với request đắt (query nặng, gọi DB chậm), cụm dồn này làm hàng đợi của A phình trong vài giây rồi lại trống, trong khi B, C rảnh — giống việc 5 khách cùng ùa vào một quầy thu ngân nhanh nhất trong khi hai quầy kia trống.
+
+**Smooth weighted round-robin** (chia tải theo trọng số một cách mượt, thuật toán do NGINX phổ biến) sửa đúng điểm này: vẫn giữ đúng tỉ lệ trọng số trong mỗi chu kỳ, nhưng rải các lượt của A xen kẽ B và C. Thuật toán cho mỗi instance giữ một con số {{currentWeight}}. Mỗi lần chọn:
+1. Cộng trọng số của từng instance vào {{currentWeight}} của nó (chỉ tính các instance đang khoẻ).
+2. Chọn instance có {{currentWeight}} cao nhất; hoà thì lấy instance đăng ký sớm hơn.
+3. Trừ **tổng trọng số của các instance khoẻ** khỏi {{currentWeight}} của instance vừa được chọn. Bước trừ này là "hình phạt" khiến instance vừa thắng không thắng tiếp ngay một cách tham lam.
+
+Chạy tay với A(5), B(1), C(1), tổng trọng số bằng 7, {{currentWeight}} khởi đầu đều bằng 0:
+
+| Lần gọi | currentWeight sau khi cộng (A, B, C) | Chọn | currentWeight của người thắng sau khi trừ 7 |
+|---|---|---|---|
+| 1 | 5, 1, 1 | A | A thành -2 |
+| 2 | 3, 2, 2 | A | A thành -4 |
+| 3 | 1, 3, 3 | B | B: hoà với C ở 3, B đăng ký trước nên thắng |
+| 4 | 6, -3, 4 | A | A thành -1 |
+| 5 | 4, -2, 5 | C | C thành -2 |
+| 6 | 9, -1, -1 | A | A thành 2 |
+| 7 | 7, 0, 0 | A | Cả ba về 0, bắt đầu chu kỳ mới |
+
+Chuỗi được chọn là {{A, A, B, A, C, A, A}}: đúng tỉ lệ 5-1-1 sau 7 lần, nhưng không có đoạn dồn 5 lần liên tiếp. Đây là điểm interviewer muốn nghe: **tỉ lệ đúng chưa đủ, phân bổ theo thời gian cũng quan trọng** vì hàng đợi và CPU đáp ứng theo cụm ngắn hạn.
+
+~~~flow
+title: Một request qua bộ chia tải
+dir: TB
+req[Request tới] -> reg[Đọc instance từ registry]
+reg -> health{Instance còn healthy?}
+health -> pick[Chọn theo trọng số đã làm mượt]: khoẻ
+health --> skip[Bỏ qua instance unhealthy]: không khoẻ
+skip -> pick
+pick -> call[Gọi instance được chọn]
+~~~
+
+### Ai chọn instance: client-side và server-side
+| Kiểu | Ai chọn | Ví dụ | Đổi lại phải chấp nhận |
+|---|---|---|---|
+| Client-side | Tiến trình gọi tự đọc registry rồi tự chọn | Spring Cloud LoadBalancer trong ứng dụng Java gọi Eureka/Consul | Mọi client phải có thư viện chia tải nhất quán; khó áp chính sách toàn cục |
+| Server-side | Một tầng trung gian đứng giữa (proxy, cloud load balancer) chọn thay | Kubernetes Service (kube-proxy chọn pod), Envoy làm gateway | Thêm một hop mạng; tầng trung gian là điểm phải scale và chịu lỗi riêng |
+
+Trên Kubernetes, cách mặc định là server-side: ứng dụng chỉ gọi tên DNS của Service, kube-proxy (thành phần chuyển tiếp trên mỗi node) phân phối xuống các pod đã qua **readiness probe** (kiểm tra sẵn sàng). Ưu điểm là code ứng dụng không phải biết gì về instance. Đánh đổi: với HTTP/2 và gRPC, một kết nối TCP được mở lâu và tái dùng cho rất nhiều request, nên bộ chia tải ở tầng kết nối (L4) chỉ chọn một lần lúc mở kết nối rồi "đứng yên" — một kết nối dài có thể dồn hết request vào một pod. Muốn chia theo từng request với gRPC thường cần proxy hiểu tầng ứng dụng (như Envoy) hoặc service ở chế độ headless để client tự chọn. Đây là câu hỏi đào sâu rất hay gặp.
+
+### Instance khoẻ hay yếu: hai cách nhìn
+- **Chủ động (active health check)**: định kỳ gọi một endpoint kiểm tra, ví dụ {{/actuator/health/readiness}} của Spring Boot Actuator. Ở Kubernetes, **readiness probe** lỗi thì pod bị gỡ khỏi danh sách được chọn (nhưng tiến trình không bị restart), còn **liveness probe** lỗi thì pod bị restart. Hai loại probe này khác nhau về hậu quả và không được gộp làm một.
+- **Thụ động (passive)**: đếm lỗi từ các request thật vừa gọi (timeout, HTTP 5xx liên tiếp). Vượt ngưỡng thì **eject** (loại tạm khỏi vòng chọn) trong một khoảng thời gian rồi cho thử lại. Envoy làm đúng kiểu này với tính năng outlier detection.
+
+Điểm tinh tế của production là **chống chớp tắt (flapping)**: một instance chập chờn lúc khoẻ lúc yếu sẽ bị loại rồi thêm lại liên tục, gây nhiễu cho registry và hàng đợi. Vì vậy cần ngưỡng (ví dụ lỗi liên tiếp N lần mới eject) và thời gian chờ (cooldown) trước khi thử lại, thay vì loại ngay ở lỗi đầu tiên. Trong bài tập dưới đây, trạng thái khoẻ được truyền sẵn qua {{setHealthy}} và mỗi lần tập khoẻ thay đổi, bộ nhớ đếm {{currentWeight}} được đặt lại về 0 để chuỗi chọn khởi đầu sạch — đơn giản hoá có chủ đích; production thường giữ bộ đếm và chỉ tính tổng trọng số trên các instance khoẻ.
+
+### Khi round-robin vẫn chưa đủ
+Round-robin đếm theo **số request**, nhưng request không đều nhau: một request báo cáo có thể tốn gấp 100 lần một request đọc cache. Hai hướng nâng cấp hay được nhắc trong phỏng vấn:
+- **Least connections / least request**: chọn instance đang có ít request xử lý nhất (Envoy có chính sách least_request). Phù hợp khi thời gian request lệch lớn.
+- **Power of two choices (P2C)**: chọn ngẫu nhiên 2 instance rồi lấy instance ít tải hơn trong hai cái đó. Rẻ về tính toán, phân bổ tốt một cách tự nhiên, được Finagle và nhiều hệ thống lớn dùng.
+
+### Ví dụ đời thực
+Một service sản phẩm có 3 instance: A là máy mới (trọng số 5), B và C là máy cũ (trọng số 1). Bộ chia tải cũ dùng chuỗi trải thẳng {{A,A,A,A,A,B,C}}. Giờ cao điểm 9h sáng, mỗi phút có khoảng 700 request báo cáo giá (đắt) xen lẫn request đọc nhẹ. Triệu chứng: CPU của A chạm 98% theo từng cụm vài giây, độ trễ p99 của toàn service lên 2,1 giây, trong khi B và C chỉ dùng 35–40% CPU. Điều tra: log phân bổ cho thấy 5 request nặng liên tiếp luôn rơi vào A trong đầu mỗi chu kỳ; A xử lý tuần tự nên hàng đợi nội bộ phình đúng các cụm đó. Nguyên nhân gốc: tỉ lệ dài hạn đúng nhưng phân bổ ngắn hạn dồn cục. Xử lý: chuyển sang smooth weighted round-robin cùng trọng số, không đổi phần cứng. Kết quả: CPU của A hạ xuống khoảng 82% đều hơn, B và C lên khoảng 60%, p99 giảm còn 480ms trong giờ cao điểm tương đương. Bài học: khi máy không đồng đều, câu hỏi đúng không chỉ là "chia tỉ lệ bao nhiêu" mà là "chia như thế nào theo thời gian".
+
+### Lỗi hay gặp trên production
+- **Triệu chứng:** một instance mới deploy đã nhận đầy request và chết ngay khi khởi động. **Nguyên nhân:** instance được đưa vào vòng chọn ngay khi đăng ký registry, trước khi nó sẵn sàng (chưa warm JIT, chưa kết nối DB xong). **Cách sửa:** chỉ công bố instance vào registry sau khi readiness đạt; thêm thời gian làm ấm (warm-up) đưa dần tỉ lệ request.
+- **Triệu chứng:** một pod bị lỗi mạng khiến mọi request tới nó timeout, nhưng bộ chia tải vẫn chia đều cho nó suốt nhiều phút. **Nguyên nhân:** chỉ có health check chủ động chậm (ví dụ 30 giây/lần) và không có loại trừ thụ động theo lỗi. **Cách sửa:** thêm eject theo lỗi liên tiếp từ request thật, kèm cooldown; theo dõi tỉ lệ instance bị loại bất thường.
+- **Triệu chứng:** hai instance khoẻ yếu như nhau về CPU nhưng độ trễ lệch hẳn nhau, request hay xếp hàng ở một instance chậm. **Nguyên nhân:** round-robin đếm số request trong khi chi phí request lệch (một instance ở xa hơn về mạng, hoặc một node bị ồn). **Cách sửa:** chuyển sang least-request hoặc P2C dựa trên số request đang chạy và độ trễ quan sát được.
+- **Triệu chứng:** service gRPC trên Kubernetes chạy một pod nóng còn các pod khác rảnh dù tổng tải thấp. **Nguyên nhân:** bộ chia tải tầng kết nối chọn pod một lần cho kết nối HTTP/2 dài hạn rồi tái dùng mãi. **Cách sửa:** dùng chia tải theo request (Envoy/Istio) hoặc headless Service để client tự chọn theo request.
+
+> Senior tip: khi debug sự cố "máy này nóng máy kia rảnh", hãy log lại chuỗi instance được chọn trong một cửa sổ ngắn (ví dụ 100 request đầu tiên) và so với trọng số kỳ vọng. Rất nhiều vụ việc hoá ra chỉ là phân bổ dồn cục hoặc kết nối dài bị ghim, chứ không phải thiếu năng lực tính toán.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** Round-robin thường và smooth weighted round-robin khác nhau ở đâu? **Trả lời ngắn:** Chia thường trải danh sách trọng số thành chuỗi liên tiếp (năm lần A rồi B, C) gây dồn cục; smooth cộng trọng số vào bộ đếm mỗi lượt, chọn lớn nhất rồi trừ tổng trọng số, nên tỉ lệ đúng trong ngắn hạn và rải đều theo thời gian.
+- **Hỏi:** Client-side và server-side load balancing chọn cái nào? **Trả lời ngắn:** Client-side (Spring Cloud LoadBalancer đọc registry) linh hoạt, cân bằng theo request, nhưng mọi client phải nhất quán; server-side (Kubernetes Service, Envoy) đơn giản cho ứng dụng, tập trung điều khiển, nhưng thường cân bằng theo kết nối nên khó với gRPC dài hạn.
+- **Hỏi:** Instance vừa lỗi một request đã phải loại ngay không? **Trả lời ngắn:** Không. Cần ngưỡng lỗi liên tiếp và cooldown để chống chớp tắt; readiness probe quyết định đưa vào/xoá khỏi vòng chọn chủ động, còn eject thụ động xử lý lỗi mạng và lỗi thật từ request.
+`,
+  exercises: [{
+    title: 'Cài smooth weighted round-robin với loại instance unhealthy',
+    prompt: `Cài {{WeightedBalancer}} chia request cho các instance theo smooth weighted round-robin (cộng trọng số vào bộ đếm của từng instance khoẻ, chọn instance có bộ đếm cao nhất — hoà thì lấy instance đăng ký sớm hơn — rồi trừ tổng trọng số của các instance khoẻ khỏi bộ đếm của instance vừa chọn).
+- {{add(id, weight)}}: đăng ký instance. {{weight}} phải lớn hơn 0 và {{id}} chưa từng đăng ký; ngược lại ném {{IllegalArgumentException}}.
+- {{setHealthy(id, healthy)}}: đánh dấu instance khoẻ/yếu. {{id}} chưa đăng ký thì ném {{IllegalArgumentException}}. Instance yếu không được chọn và trọng số của nó không tính vào tổng. Mỗi lần tập khoẻ thay đổi, đặt lại mọi bộ đếm về 0.
+- {{pick()}}: trả {{id}} của instance cho request này. Không còn instance khoẻ nào thì ném {{IllegalStateException}}. Mọi phương thức đều an toàn với nhiều luồng gọi đồng thời.`,
+    starter: `class WeightedBalancer {
+    private final Map<String, Integer> weights = new LinkedHashMap<>();
+    private final Map<String, Integer> current = new LinkedHashMap<>();
+    private final Set<String> unhealthy = new HashSet<>();
+
+    synchronized void add(String id, int weight) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    synchronized void setHealthy(String id, boolean healthy) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    synchronized String pick() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+ static int p=0,t=0; static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+ static void eq(Object a,Object b){if(!Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+ static List<String> picks(WeightedBalancer b,int n){List<String> out=new ArrayList<>();for(int i=0;i<n;i++)out.add(b.pick());return out;}
+ public static void main(String[] z){
+  ck("smooth sequence weights 5-1-1",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",5);b.add("B",1);b.add("C",1);eq(List.of("A","A","B","A","C","A","A"),picks(b,7));});
+  ck("equal weights rotate in order",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",1);b.add("B",1);b.add("C",1);eq(List.of("A","B","C","A","B","C"),picks(b,6));});
+  ck("unhealthy instance is skipped",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",10);b.add("B",1);b.add("C",1);b.setHealthy("A",false);eq(List.of("B","C","B","C"),picks(b,4));});
+  ck("healthy set change resets counters",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",1);b.add("B",1);b.add("C",1);eq("A",b.pick());b.setHealthy("B",false);eq(List.of("A","C","A"),picks(b,3));b.setHealthy("B",true);eq(List.of("A","B"),picks(b,2));});
+  ck("all unhealthy throws",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",1);b.setHealthy("A",false);try{b.pick();throw new AssertionError();}catch(IllegalStateException ok){}});
+  ck("invalid add rejected",()->{WeightedBalancer b=new WeightedBalancer();b.add("A",1);try{b.add("B",0);throw new AssertionError();}catch(IllegalArgumentException ok){}try{b.add("A",2);throw new AssertionError();}catch(IllegalArgumentException ok){}try{b.setHealthy("X",true);throw new AssertionError();}catch(IllegalArgumentException ok){}});
+  System.out.println("RESULT "+p+"/"+t);
+ }
+}`,
+    reference: `class WeightedBalancer {
+    private final Map<String,Integer> weights=new LinkedHashMap<>();
+    private final Map<String,Integer> current=new LinkedHashMap<>();
+    private final Set<String> unhealthy=new HashSet<>();
+    synchronized void add(String id,int weight){
+        if(weight<=0) throw new IllegalArgumentException("weight must be positive");
+        if(weights.containsKey(id)) throw new IllegalArgumentException("duplicate id");
+        weights.put(id,weight); current.put(id,0);
+    }
+    synchronized void setHealthy(String id,boolean healthy){
+        if(!weights.containsKey(id)) throw new IllegalArgumentException("unknown id");
+        if(healthy) unhealthy.remove(id); else unhealthy.add(id);
+        // Simplified: restart the smooth sequence whenever the healthy set changes.
+        current.replaceAll((k,v)->0);
+    }
+    synchronized String pick(){
+        String best=null; int bestVal=Integer.MIN_VALUE; int total=0;
+        for(Map.Entry<String,Integer> e:weights.entrySet()){
+            if(unhealthy.contains(e.getKey())) continue;
+            total+=e.getValue();
+            int next=current.get(e.getKey())+e.getValue();
+            current.put(e.getKey(),next);
+            if(next>bestVal){bestVal=next;best=e.getKey();} // strict > keeps earliest on ties
+        }
+        if(best==null) throw new IllegalStateException("no healthy instance");
+        current.put(best,current.get(best)-total);
+        return best;
+    }
+}`,
+    hints: ['Trong pick(), tính tổng trọng số chỉ trên các instance chưa nằm trong tập unhealthy.', 'Mỗi instance khoẻ: current cộng trọng số trước, so sánh bằng dấu lớn hơn hẳn ({{>}}) để instance đăng ký sớm thắng khi hoà.', 'Người được chọn bị trừ tổng trọng số; đó là bước tạo tính mượt.'],
+    explain: `Thuật toán cộng trọng số rồi trừ tổng trọng số cho người thắng khiến bộ đếm của instance vừa được chọn tụt xuống đủ sâu để các instance khác có lượt, nhưng instance nặng máy vẫn thắng đúng tỉ lệ trong mỗi chu kỳ bằng tổng trọng số. Thứ tự đăng ký đóng vai trò trọng tài khi hoà.
+
+Việc đặt lại bộ đếm khi tập khoẻ thay đổi là đơn giản hoá của bài tập: nó cho chuỗi xác định và dễ kiểm chứng. Production thường giữ bộ đếm, chỉ loại instance yếu khỏi vòng cộng và khỏi tổng trọng số, đồng thời có cooldown khi đưa instance trở lại để tránh chớp tắt.
+
+Lỗi hay gặp: trừ trọng số của chính instance thắng thay vì tổng trọng số (sẽ mất tính mượt và sai tỉ lệ), tính tổng trọng số trên cả instance yếu (làm lệch nhịp khi có instance bị loại), và so sánh bằng {{>=}} khiến instance đăng ký sau luôn thắng khi hoà, phá vỡ thứ tự vòng quay ở trọng số bằng nhau.`
+  }],
+  check: [
+    { q: 'Với trọng số A=5, B=1, C=1, smooth weighted round-robin chọn 7 request đầu theo thứ tự nào?', options: ['A, A, A, A, A, B, C', 'A, A, B, A, C, A, A', 'A, B, C, A, B, C, A', 'B, C, A, A, A, A, A'], answer: 1, explain: `Đúng (B): mỗi lượt cộng trọng số vào bộ đếm, chọn cao nhất rồi trừ tổng 7. Chuỗi ra A, A, B, A, C, A, A — đúng tỉ lệ 5-1-1 sau 7 lần nhưng rải đều. (A) là cách trải thẳng gây dồn cục. (C) là round-robin không trọng số. (D) ngược thứ tự cộng/trừ.` },
+    { q: 'Readiness probe thất bại trong Kubernetes có hậu quả trực tiếp nào?', options: ['Pod bị restart ngay', 'Pod bị gỡ khỏi danh sách endpoint được chọn nhưng tiến trình không bị restart', 'Service bị xoá', 'Pod bị chuyển sang trạng thái CrashLoopBackOff'], answer: 1, explain: `Đúng (B): readiness quyết định pod có nhận request qua Service hay không. Restart là việc của liveness probe. (A) và (D) mô tả liveness thất bại kéo dài. (C) sai vì probe không xoá Service.` },
+    { q: 'Vì sao gRPC trên Kubernetes mặc định dễ mất cân bằng tải?', options: ['gRPC không dùng được HTTP/2', 'Bộ chia tải tầng kết nối chọn pod một lần cho kết nối HTTP/2 dài hạn rồi tái dùng mãi cho nhiều request', 'Kubernetes cấm chạy gRPC', 'gRPC luôn là trạng thái unhealthy'], answer: 1, explain: `Đúng (B): kube-proxy ở tầng 4 cân bằng theo kết nối, mà HTTP/2 gộp nhiều request vào một kết nối lâu dài, nên một kết nối có thể ghim toàn bộ tải vào một pod. (A) sai vì gRPC chạy trên HTTP/2. (C) và (D) không liên quan.` },
+    { q: 'Instance bị loại ngay ở lỗi đầu tiên rồi thêm lại ngay khi hết lỗi gây hại gì?', options: ['Làm tăng tốc độ registry', 'Gây chớp tắt: registry và hàng đợi bị nhiễu, request dội qua lại giữa các instance', 'Giúp cân bằng tải tốt hơn', 'Không có hại gì'], answer: 1, explain: `Đúng (B): thiếu ngưỡng lỗi liên tiếp và cooldown khiến instance chập chờn liên tục ra vào vòng chọn. (A) sai vì thao tác ra vào registry là chi phí, không phải lợi ích. (C) sai vì phân bổ dao động mạnh làm độ trễ tệ hơn.` }
+  ],
+  related: ['microservices-011'],
+  tags: ['load balancing', 'service discovery', 'smooth weighted round-robin', 'health check', 'client-side', 'server-side']
+},
+{
+  id: 'lesson-microservices-044', track: 'microservices', order: 44,
+  title: 'Tiến hoá schema và tương thích ngược/tiến: thêm field thì ai deploy trước, xoá field thì ai redeploy trước', level: 'senior', minutes: 40,
+  goals: ['Định nghĩa đúng chiều backward và forward compatibility bằng cặp reader-writer', 'Chạy tay bộ kiểm tra: field nào vắng mặt thì đọc được, field nào đổi kiểu thì hỏng cả hai chiều', 'Suy ra thứ tự deploy producer-consumer từ loại tương thích thay vì nhớ vẹt'],
+  body: `**Tóm tắt:** Schema là hợp đồng định dạng của dữ liệu (field nào, kiểu gì, bắt buộc hay không). Vì producer (bên ghi dữ liệu) và consumer (bên đọc) không bao giờ nâng cấp cùng một giây, mọi thay đổi schema đều phải trả lời được hai câu: reader mới có đọc được dữ liệu cũ không (backward), và reader cũ có đọc được dữ liệu mới không (forward). Từ hai câu trả lời đó suy ra thứ tự deploy, không cần ghi nhớ máy móc.
+
+### Vì sao schema là hợp đồng, và vì sao hai bên luôn lệch phiên bản
+**Schema** là mô tả cấu trúc của một bản ghi: danh sách field (trường dữ liệu, ví dụ {{orderId}}), kiểu của từng field ({{string}}, {{int}}), và field đó **required** (bắt buộc luôn có giá trị) hay **optional** (vắng mặt vẫn chấp nhận được, reader tự dùng giá trị mặc định như null hoặc hằng số). Hãy tưởng tượng hai trạm xăng ký hợp đồng về loại nhiên liệu: chỉ cần một trạm đổi loại đầu bơm mà trạm kia thay cả hệ thống cùng lúc là không tưởng; thực tế hai trạm nâng cấp lệch nhau nhiều ngày.
+
+Trong hệ thống thật, độ lệch xuất hiện ở mọi nơi:
+- **Rolling deploy**: khi deploy bản mới của consumer, trong vài phút đến vài giờ vẫn có instance cũ và instance mới cùng chạy.
+- **Kafka và hàng đợi**: consumer có thể tụt lại (lag) hàng giờ, thậm chí replay (phát lại) dữ liệu cũ hàng ngày khi sự cố. Dữ liệu cũ còn nằm trong topic chờ được đọc bằng schema mới.
+- **Client bên thứ ba**: mobile app của người dùng nâng cấp chậm, có thể vài tuần mới lên bản mới.
+
+Vì vậy câu hỏi không bao giờ là "schema mới có đúng ý đồ nghiệp vụ không", mà là "schema mới có chui vừa vào một thế giới đang chạy lẫn lộn cũ và mới không".
+
+### Hai chiều tương thích, nhìn từ cặp reader-writer
+Mọi bài tập và mọi công cụ registry đều quy về một phép thử nguyên tố: **{{canRead(reader, writer)}}** — reader (bên đọc, dùng schema của nó để diễn giải) có đọc được dữ liệu do writer (bên ghi, dùng schema của nó để ghi) tạo ra không. Quy tắc của phép thử này, ở mức nguyên lý:
+1. Field mà reader **bắt buộc** (required): writer phải ghi nó, đúng kiểu. Writer thiếu field, hoặc writer ghi field đó ở dạng không bắt buộc (có thể vắng mặt ở từng bản ghi), đều là hỏng.
+2. Field mà reader **không bắt buộc** (optional): writer thiếu field thì reader dùng giá trị mặc định — vẫn đọc được.
+3. Field của writer mà reader không có: reader **bỏ qua** (tolerant reader — người đọc dễ tính, hàm lạ thì lờ đi). Đây là lý do thêm field mới thường sống được với consumer cũ.
+4. Cùng tên field mà khác kiểu: không đọc được ở chiều đó, bất kể required hay optional, vì cách diễn giải từng byte đã khác nhau.
+
+Từ phép thử nguyên tố suy ra hai chiều có tên hay gây nhầm:
+- **Backward compatibility** (tương thích ngược): **reader mới đọc được dữ liệu cũ** — tức {{canRead(schemaMới, schemaCũ)}}. Cái tên "ngược" là vì ta nhìn từ schema mới quay lại dữ liệu lịch sử. Đây là chiều mặc định của Schema Registry trong hệ sinh thái Kafka (Confluent): đăng ký schema mới sẽ bị từ chối nếu nó không đọc được dữ liệu cũ.
+- **Forward compatibility** (tương thích tiến): **reader cũ đọc được dữ liệu mới** — tức {{canRead(schemaCũ, schemaMới)}}.
+- **Full compatibility**: cả hai chiều đều đúng.
+
+~~~flow
+title: Hai chiều tương thích schema
+dir: LR
+oldw[Schema cũ ghi dữ liệu] -> newr[Reader mới đọc được?]: backward
+neww[Schema mới ghi dữ liệu] -> oldr[Reader cũ đọc được?]: forward
+~~~
+
+### Bảng quyết định: thay đổi nào hỏng chiều nào
+Áp dụng phép thử lên schema cũ gồm {{id: string (required), amount: int (required), note: string (required)}}:
+
+| Thay đổi ở schema mới | Backward (mới đọc cũ) | Forward (cũ đọc mới) | Vì sao |
+|---|---|---|---|
+| Thêm field optional | Đúng | Đúng | Reader mới thiếu dữ liệu cũ vẫn chịu được; reader cũ bỏ qua field lạ |
+| Thêm field required không có mặc định | Sai | Đúng | Dữ liệu cũ chưa từng có field bắt buộc đó; dữ liệu mới thì reader cũ lờ field lạ |
+| Xoá field required | Đúng | Sai | Reader mới không cần field đó nữa (dữ liệu cũ có thừa thì bỏ qua); reader cũ cần mà dữ liệu mới thiếu |
+| Xoá field optional | Đúng | Đúng | Cả hai bên đều chịu được việc vắng mặt |
+| Đổi kiểu một field (ví dụ {{amount}} từ int sang string) | Sai | Sai | Cùng tên khác cách diễn giải ở cả hai chiều |
+| Nới lỏng required thành optional | Đúng | Sai | Writer mới có thể bỏ sót field mà reader cũ bắt buộc phải có |
+| Siết optional thành required | Sai | Đúng | Reader mới bắt buộc field mà dữ liệu cũ có thể thiếu |
+
+Đọc bảng này, bạn tự suy ra thứ tự deploy mà không cần học thuộc:
+- Chỉ đạt backward (ví dụ xoá field required): **nâng cấp consumer trước**, để mọi reader đều là bản mới, rồi producer mới bắt đầu ghi theo schema mới.
+- Chỉ đạt forward (ví dụ thêm field required): **nâng cấp producer trước**, producer ghi field mới trong khi consumer cũ vẫn bỏ qua field lạ, rồi nâng cấp consumer sau.
+- Đạt full: thứ tự linh hoạt, nhưng vẫn tôn trọng rolling deploy.
+- Không đạt chiều nào (đổi kiểu): không có thứ tự deploy nào cứu được; cần đổi tên field, hoặc tạo topic/endpoint phiên bản mới và chuyển dần traffic.
+
+Đây là cùng một nguyên lý với **expand-contract** (mở rộng trước, thu hẹp sau) cho migration cơ sở dữ liệu: thêm cấu trúc mới song song với cũ, chuyển người đọc sang, cuối cùng mới gỡ cấu trúc cũ sau ít nhất một đợt deploy.
+
+### Ví dụ đời thực
+Một sàn thương mại điện tử có topic Kafka {{order.events}} gồm nhiều consumer, trong đó consumer {{shipping}} gửi email giao hàng. Team order thêm field {{discountAmount}} và tiện tay đổi kiểu {{amount}} từ số nguyên (đơn vị đồng) sang chuỗi có dấu phẩy phân cách hàng nghìn cho "dễ đọc", deploy producer lúc 10h sáng thứ Ba. Triệu chứng: 90 phút sau, lag của consumer shipping tăng từ 0 lên khoảng 3,2 triệu message, độ trễ email giao hàng vượt 2 giờ, và một dead letter topic (nơi chứa message lỗi để xử lý sau) bắt đầu phình. Điều tra: log của shipping đầy lỗi chuyển đổi kiểu cho field {{amount}}; vì lỗi thoát ra trước khi ghi nhận đã xử lý, message đầu bảng (poison pill — bản ghi hỏng khiến hàng đợi tắc vì mọi bản ghi sau đều bị chặn sau nó) không qua được, partition đứng yên, mọi message sau xếp hàng sau nó. Nguyên nhân gốc: đổi kiểu field là thay đổi không tương thích ở cả hai chiều, lại deploy producer trước trong lúc consumer còn chạy schema cũ và còn cả kho dữ liệu cũ chưa đọc. Xử lý: (1) rollback producer về schema cũ để dòng chảy thông lại, (2) sửa schema mới thành thêm field {{amountText}} dạng chuỗi **bên cạnh** {{amount}} cũ (thay đổi full-compatible), (3) bật kiểm tra tương thích BACKWARD trong Schema Registry để đăng ký schema đổi kiểu bị từ chối ngay từ pipeline CI, (4) consumer nào cần hiển thị thì tự định dạng từ {{amount}}. Kết quả: lag về 0 trong khoảng 15 phút sau rollback, không mất email nào vì message lỗi nằm ở dead letter topic chờ replay sau khi fix. Bài học: lỗi đắt nhất không nằm ở việc schema mới "sai", mà ở chỗ nó được deploy vào một thế giới mà mọi reader đều chưa sẵn sàng.
+
+### Bẫy tinh tế hơn cả đổi kiểu
+- **Đổi ý nghĩa chứ không đổi cấu trúc**: giữ nguyên tên và kiểu {{amount}} nhưng chuyển đơn vị từ đồng sang xu (cent). Schema vẫn tương thích hai chiều, máy không báo lỗi nào, nhưng tiền bị lệch 100 lần. Đây là **semantic breaking change** (thay đổi gãy về ngữ nghĩa), và chỉ contract test (kiểm thử hợp đồng giữa hai bên, kể cả định dạng và đơn vị) mới bắt được.
+- **Đổi tên field** thực chất là xoá field cũ cộng thêm field mới: nếu field đó required, bạn vừa tạo thay đổi chỉ-forward và mất dữ liệu cũ trong cùng một động tác.
+- **Thêm giá trị enum mới**: consumer cũ gặp giá trị chưa biết có thể ném lỗi nếu code dùng switch không có nhánh mặc định. Schema có qua, code có thể không qua.
+- **Thêm field optional mà quên giá trị mặc định**: ở Avro, field mới của reader phải có default để đọc dữ liệu cũ thiếu field đó; ở JSON thì kỷ luật tolerant reader là do con người lập trình, không phải parser tự sinh.
+
+Ở production, Schema Registry (đối với Avro/Protobuf trên Kafka) và consumer-driven contract testing (như Pact, trong đó consumer viết bài kiểm thử hợp đồng và provider phải đạt trong CI) là hai lớp chặn độc lập: registry chặn thay đổi cấu trúc gãy, contract test chặn thay đổi ngữ nghĩa và định dạng.
+
+### Lỗi hay gặp trên production
+- **Triệu chứng:** deploy producer mới xong thì hàng loạt consumer cũ lỗi parse và lag tăng vọt. **Nguyên nhân:** thay đổi chỉ đạt forward (thêm field required) nhưng lại deploy theo thói quen "producer trước" cho mọi thay đổi mà không kiểm tra chiều — trường hợp này producer trước là đúng về thứ tự, lỗi thật là field mới không có giá trị mặc định và consumer cũ có parser strict từ chối field lạ. **Cách sửa:** thêm field kèm mặc định, consumer cũ dùng tolerant reader bỏ qua field lạ, và kiểm tra tương thích trong CI trước khi deploy.
+- **Triệu chứng:** dữ liệu cũ trong topic bị replay bằng consumer mới thì vỡ hàng loạt. **Nguyên nhân:** thay đổi chỉ đạt forward mà consumer đã nâng cấp (ví dụ thêm field required rồi nâng consumer lên bắt buộc đọc field đó), dữ liệu cũ thiếu field. **Cách sửa:** với dữ liệu lịch sử, chọn thay đổi đạt backward hoặc có mặc định cho field mới; khi replay cần chế độ đọc đa phiên bản rõ ràng.
+- **Triệu chứng:** số tiền hiển thị lệch đúng 100 lần sau một đợt đổi schema "không gãy". **Nguyên nhân:** semantic breaking change — đổi đơn vị trong cùng một field. **Cách sửa:** đổi đơn vị thì đổi luôn tên field ({{amount}} thành {{amountMinor}}), kèm contract test kiểm tra miền giá trị.
+- **Triệu chứng:** rollback ứng dụng xong hệ thống vẫn hỏng. **Nguyên nhân:** schema đã đổi ở bước đi và dữ liệu mới đã được ghi theo schema mới; rollback code không rollback được dữ liệu. **Cách sửa:** mọi thay đổi schema phải tương thích với phiên bản ứng dụng trước đó (nguyên lý expand-contract), để lúc nào cũng quay lui được bằng code.
+
+> Senior tip: khi review một pull request đổi schema, hãy viết ra hai dòng {{canRead(mới, cũ)}} và {{canRead(cũ, mới)}} cùng quyết định đúng/sai và từ đó chốt thứ tự deploy. Hai dòng này trả lời được gần như mọi tranh cãi về "có gãy không" trong năm phút, thay vì tranh luận bằng cảm giác.
+
+### Liên hệ phỏng vấn
+- **Hỏi:** Backward và forward compatibility khác nhau thế nào, chiều nào là mặc định của Schema Registry? **Trả lời ngắn:** Backward là reader mới đọc được dữ liệu cũ ({{canRead}} mới trên dữ liệu của writer cũ) và đó là mặc định BACKWARD của Schema Registry trong Kafka. Forward là chiều ngược lại: reader cũ đọc được dữ liệu mới. Cả hai đều phải kiểm tra độc lập vì một thay đổi có thể đúng chiều này sai chiều kia.
+- **Hỏi:** Thêm một field bắt buộc mới thì deploy bên nào trước? **Trả lời ngắn:** Producer trước. Consumer cũ bỏ qua field lạ nên đọc được dữ liệu mới (forward đúng); sau đó nâng cấp consumer. Nhưng an toàn hơn là thêm field kèm giá trị mặc định để đạt cả hai chiều.
+- **Hỏi:** Xoá một field required thì sao? **Trả lời ngắn:** Chỉ backward đúng: consumer nâng cấp trước để không còn ai cần field đó, producer mới ngừng ghi. Đổi tên field thì tương đương xoá cộng thêm, phải xử lý như vậy.
+- **Hỏi:** Schema tương thích mà vẫn có thể gãy nghiệp vụ, đúng hay sai? **Trả lời ngắn:** Đúng. Đổi đơn vị tiền, đổi múi giờ, thêm giá trị enum đều là gãy về ngữ nghĩa mà kiểm tra cấu trúc không bắt được; cần contract test về định dạng và miền giá trị.
+`,
+  exercises: [{
+    title: 'Cài bộ kiểm tra tương thích schema hai chiều',
+    prompt: `Cài {{SchemaCompat}} mô hình hoá một schema bằng danh sách các {{Field(name, type, required)}}. Phép thử nguyên tố {{canRead(reader, writer)}} trả lời "reader dùng schema của mình có đọc được dữ liệu do writer ghi bằng schema của nó không", theo đúng các quy tắc sau:
+- Với mỗi field của reader: writer không có field cùng tên thì đọc được khi field đó optional, không đọc được khi nó required.
+- Writer có field cùng tên nhưng khác {{type}} thì không đọc được.
+- Reader bắt buộc field đó mà writer ghi nó ở dạng optional (từng bản ghi có thể thiếu) thì không đọc được.
+- Field của writer mà reader không có thì reader bỏ qua.
+Định nghĩa {{backwardCompatible(old, new)}} là reader mới đọc được dữ liệu cũ, {{forwardCompatible(old, new)}} là reader cũ đọc được dữ liệu mới, {{fullCompatible}} là cả hai chiều đúng. Trong mô hình này, coi hai {{type}} khác tên là khác kiểu (production có thêm quy tắc thăng cấp kiểu riêng của từng định dạng như Avro).`,
+    starter: `record Field(String name, String type, boolean required) {}
+record Schema(List<Field> fields) {}
+class SchemaCompat {
+    static boolean canRead(Schema reader, Schema writer) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean backwardCompatible(Schema oldSchema, Schema newSchema) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean forwardCompatible(Schema oldSchema, Schema newSchema) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean fullCompatible(Schema oldSchema, Schema newSchema) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+ static int p=0,t=0; static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+ static void yes(boolean v,String m){if(!v)throw new AssertionError(m);}
+ static void no(boolean v,String m){if(v)throw new AssertionError(m);}
+ static Field req(String n,String ty){return new Field(n,ty,true);}
+ static Field opt(String n,String ty){return new Field(n,ty,false);}
+ static Schema sch(Field... fs){return new Schema(List.of(fs));}
+ public static void main(String[] z){
+  Schema v1=sch(req("id","string"),req("amount","long"),req("note","string"));
+  ck("identical schema is full compatible",()->{yes(SchemaCompat.backwardCompatible(v1,v1),"backward");yes(SchemaCompat.forwardCompatible(v1,v1),"forward");yes(SchemaCompat.fullCompatible(v1,v1),"full");});
+  ck("adding optional field is full compatible",()->{Schema v2=sch(req("id","string"),req("amount","long"),req("note","string"),opt("discountId","string"));yes(SchemaCompat.backwardCompatible(v1,v2),"backward");yes(SchemaCompat.forwardCompatible(v1,v2),"forward");});
+  ck("adding required field breaks backward only",()->{Schema v2=sch(req("id","string"),req("amount","long"),req("note","string"),req("discountId","string"));no(SchemaCompat.backwardCompatible(v1,v2),"backward phai sai");yes(SchemaCompat.forwardCompatible(v1,v2),"forward phai dung");});
+  ck("removing required field breaks forward only",()->{Schema v2=sch(req("id","string"),req("amount","long"));yes(SchemaCompat.backwardCompatible(v1,v2),"backward phai dung");no(SchemaCompat.forwardCompatible(v1,v2),"forward phai sai");});
+  ck("changing a field type breaks both directions",()->{Schema v2=sch(req("id","string"),req("amount","string"),req("note","string"));no(SchemaCompat.backwardCompatible(v1,v2),"backward phai sai");no(SchemaCompat.forwardCompatible(v1,v2),"forward phai sai");no(SchemaCompat.fullCompatible(v1,v2),"full phai sai");});
+  ck("relaxing required to optional breaks forward only",()->{Schema v2=sch(req("id","string"),opt("amount","long"),req("note","string"));yes(SchemaCompat.backwardCompatible(v1,v2),"backward phai dung");no(SchemaCompat.forwardCompatible(v1,v2),"forward phai sai");});
+  ck("tightening optional to required breaks backward only",()->{Schema old=sch(req("id","string"),opt("note","string"));Schema nw=sch(req("id","string"),req("note","string"));no(SchemaCompat.backwardCompatible(old,nw),"backward phai sai");yes(SchemaCompat.forwardCompatible(old,nw),"forward phai dung");});
+  System.out.println("RESULT "+p+"/"+t);
+ }
+}`,
+    reference: `record Field(String name,String type,boolean required) {}
+record Schema(List<Field> fields) {}
+class SchemaCompat {
+    static boolean canRead(Schema reader,Schema writer){
+        Map<String,Field> byName=new HashMap<>();
+        for(Field f:writer.fields()) byName.put(f.name(),f);
+        for(Field needed:reader.fields()){
+            Field written=byName.get(needed.name());
+            if(written==null){
+                if(needed.required()) return false; // reader needs a field old data never wrote
+                continue; // optional and absent: reader uses its default
+            }
+            if(!written.type().equals(needed.type())) return false; // same name, different meaning on the wire
+            if(needed.required() && !written.required()) return false; // writer may omit what reader requires
+        }
+        return true; // writer-only fields are ignored by the tolerant reader
+    }
+    static boolean backwardCompatible(Schema oldSchema,Schema newSchema){
+        return canRead(newSchema,oldSchema); // new reader reads old data
+    }
+    static boolean forwardCompatible(Schema oldSchema,Schema newSchema){
+        return canRead(oldSchema,newSchema); // old reader reads new data
+    }
+    static boolean fullCompatible(Schema oldSchema,Schema newSchema){
+        return backwardCompatible(oldSchema,newSchema) && forwardCompatible(oldSchema,newSchema);
+    }
+}`,
+    hints: ['Đưa field của writer vào một map theo tên để tra cứu nhanh, rồi duyệt field của reader.', 'Ba điều kiện hỏng: writer thiếu field mà reader cần, khác kiểu cùng tên, reader cần mà writer chỉ ghi dạng optional.', 'Backward và forward chỉ là canRead với hai cặp reader-writer ngược nhau; đừng cài thuật toán hai lần.'],
+    explain: `Điểm hay gây nhầm là chiều của {{canRead}}: tham số đầu là schema của bên **đọc**, tham số sau là schema của bên **ghi**. Backward truyền reader mới trước, writer cũ sau; forward làm ngược lại. Viết hai hàm này bằng cách gọi lại {{canRead}} vừa giúp đúng chiều, vừa tránh lặp logic.
+
+Field lạ của writer bị bỏ qua là cơ chế sống còn của mọi thay đổi cộng thêm: nó biến việc thêm field optional thành thay đổi full-compatible. Ngược lại, field required của reader mà writer chỉ ghi optional vẫn là gãy, vì "optional" ở phía ghi nghĩa là từng bản ghi có thể thiếu, còn phía đọc bắt buộc thì không chịu được một bản ghi thiếu nào.
+
+Lỗi hay gặp: luận backward là "schema cũ đọc schema mới" (nhầm chiều), quên điều kiện required của writer (chỉ xét tên và kiểu nên cho qua trường hợp nới lỏng required), và coi đổi kiểu chỉ gãy một chiều. Trong production, bộ kiểm tra này chạy trong Schema Registry lúc đăng ký schema và trong CI qua contract test; bài tập mô hình hoá đúng phần cấu trúc, còn gãy ngữ nghĩa như đổi đơn vị tiền thì nằm ngoài schema và cần kiểm thử riêng.`
+  }],
+  check: [
+    { q: 'Backward compatibility của schema mới so với schema cũ nghĩa là gì?', options: ['Reader cũ đọc được dữ liệu mới', 'Reader mới đọc được dữ liệu cũ', 'Hai schema giống hệt nhau', 'Producer cũ đọc được response của consumer mới'], answer: 1, explain: `Đúng (B): backward nhìn từ schema mới quay lại dữ liệu cũ, tức canRead(schemaMới, schemaCũ), và là mặc định của Schema Registry. (A) là forward. (C) sai vì thêm field optional vẫn backward mà hai schema không giống nhau. (D) không liên quan vì producer không đọc dữ liệu của consumer.` },
+    { q: 'Schema mới thêm một field required (chưa có giá trị mặc định). Kết luận đúng là gì?', options: ['Backward đúng, forward sai', 'Cả hai chiều đều đúng', 'Backward sai, forward đúng; nên deploy producer trước', 'Cả hai chiều đều sai'], answer: 2, explain: `Đúng (C): dữ liệu cũ thiếu field bắt buộc nên reader mới không đọc được (backward sai); reader cũ bỏ qua field lạ của writer mới nên forward đúng, vì vậy producer nâng cấp trước rồi mới tới consumer. (A) ngược chiều. (B) sai vì backward sai. (D) sai vì reader cũ đọc được dữ liệu mới nhờ bỏ qua field lạ.` },
+    { q: 'Đổi kiểu của một field đang tồn tại (ví dụ amount từ long sang string) có hệ quả gì trong mô hình bài này?', options: ['Chỉ gãy chiều backward', 'Chỉ gãy chiều forward', 'Gãy cả hai chiều, không có thứ tự deploy nào cứu được', 'Không gãy chiều nào vì tên field không đổi'], answer: 2, explain: `Đúng (C): cùng tên nhưng khác kiểu là khác cách diễn giải ở cả hai chiều, nên reader mới lẫn reader cũ đều không đọc được phía còn lại. Cách xử lý thực tế là giữ field cũ và thêm field mới song song, hoặc tạo phiên bản topic/endpoint mới. (A) và (B) đúng cho các thay đổi thêm/xoá field. (D) sai vì kiểu là một phần của hợp đồng.` },
+    { q: 'Xoá một field required khỏi schema. Thứ tự deploy an toàn là gì?', options: ['Producer nâng cấp trước, consumer sau', 'Consumer nâng cấp trước, producer sau', 'Hai bên phải dừng hệ thống cùng lúc', 'Thứ tự nào cũng được vì không gãy gì'], answer: 1, explain: `Đúng (B): xoá field required chỉ đạt backward (reader mới đọc dữ liệu cũ vẫn được vì không cần field đó nữa), nên nâng cấp mọi consumer trước, rồi producer mới ngừng ghi field. (A) sẽ khiến reader cũ gặp dữ liệu mới thiếu field bắt buộc. (C) không cần thiết khi đã có thứ tự đúng. (D) sai vì forward bị gãy.` }
+  ],
+  related: ['microservices-021', 'microservices-014'],
+  tags: ['schema evolution', 'backward compatibility', 'forward compatibility', 'Schema Registry', 'expand-contract', 'contract testing']
 }
+,
+{
+  id: 'lesson-microservices-045', track: 'microservices', order: 45,
+  title: 'Consistent hashing ring: gán key cho node với xáo trộn tối thiểu', level: 'senior', minutes: 35,
+  goals: ['Hiểu vì sao modulo hash làm mất dữ liệu khi thêm node.', 'Cài consistent hashing với virtual node.', 'Xử lý node join/leave chỉ di chuyển 1/N key.'],
+  body: `**Tóm tắt:** Consistent hashing đặt node và key trên cùng một vòng tròn hash; mỗi key thuộc node kế tiếp theo chiều kim đồng hồ, nên thêm/bớt node chỉ ảnh hưởng các key lân cận.
+
+### Vì sao modulo hash hỏng khi scale
+Nếu key % N node, khi N đổi từ 4 sang 5, gần như mọi key đổi node, cache miss toàn bộ, DB quá tải.
+
+### Consistent hashing
+Hash node và key vào cùng không gian [0,2^32). Key thuộc node đầu tiên có hash >= key hash (wrap-around). Thêm node chỉ cắt một cung nhỏ, khoảng 1/N key di chuyển.
+
+### Virtual node
+Mỗi node vật lý tạo V node ảo trên ring (hash(nodeId+"#"+i)) để phân bố đều và tránh lỗ hổng khi node ít.
+
+### Ví dụ đời thực
+Redis Cluster dùng hash slot (16384 slot) thay vì ring thuần; nhưng ý tưởng tương tự: thêm node chỉ migrate một phần slot.
+
+### Trả lời mẫu khi phỏng vấn
+Consistent hashing giảm lượng key phải di chuyển từ gần như toàn bộ xuống khoảng 1/(N+1) tổng số key khi thêm một node thứ N+1; virtual node giúp phân bố đều và xử lý node năng lực khác nhau bằng trọng số.
+
+### Lỗi hay gặp
+- Quên virtual node → phân bố lệch, một node có thể nhận lượng key lệch xa mức trung bình 1/N.
+- Dùng hashCode Java thô (int có thể âm, phân bố kém) mà client/server chuẩn hóa khác cách → ring khác nhau.
+
+### So sánh
+Modulo hash đơn giản nhưng reshuffle toàn bộ; consistent hashing phức tạp hơn nhưng scale tốt.
+
+### Chi tiết thêm
+Consistent hashing còn hỗ trợ weight bằng cách tạo nhiều virtual node cho node mạnh hơn. Khi node rời, chỉ di chuyển key của nó. Trong production, kết hợp với replication để tránh mất dữ liệu. Hàm hash phải ổn định giữa các máy và các ngôn ngữ: mọi client và server phải dùng cùng một thuật toán cho cùng một chuỗi, nếu không mỗi bên tự vẽ một chiếc ring khác nhau và cùng một key sẽ được gán tới hai node khác nhau. Vì lý do đó, production thường dùng hàm hash cố định (ví dụ MD5 hoặc FNV) thay cho hashCode mặc định của tiến trình, vốn có thể thay đổi giữa các lần chạy ở một số ngôn ngữ.
+
+
+
+### Bảng trade-off
+Consistent hashing: thêm node ít reshuffle, nhưng metadata ring phức tạp. Modulo: đơn giản nhưng scale kém. Virtual node tăng độ đều nhưng tốn memory ring.
+
+Thêm node mới chỉ di chuyển khoảng 1/N tổng key, giúp cache hit rate cao. Virtual node giúp node mới nhận tải ngay lập tức mà không tạo điểm nóng (hot spot).
+
+Trong thực tế, consistent hashing còn dùng cho cache cluster và distributed storage. Theo dõi skew bằng metrics per node.
+
+Đo lường: số key per node, variance, và hot key. Nếu variance cao, tăng virtual node count.
+
+Tóm lại: consistent hashing là nền tảng cho scaling stateful service; virtual node là bắt buộc trong production.
+> Senior tip: Luôn đo phân bố key thực tế; lý thuyết đều nhưng hash function và dữ liệu lệch có thể tạo hot node.`,
+  exercises: [{
+    title: 'Cài ConsistentHashRing',
+    prompt: `Cài {{ConsistentHashRing}} với {{virtualNodes}} điểm ảo cho mỗi node vật lý trên ring. {{addNode(node)}} thêm mọi điểm ảo của node lên ring; {{removeNode(node)}} gỡ mọi điểm ảo của node; {{getNode(key)}} trả node sở hữu key (điểm ảo đầu tiên theo chiều kim đồng hồ từ hash của key, quay vòng về đầu ring khi vượt cuối ring), và trả {{null}} khi ring rỗng. Cùng một key phải luôn trả cùng một node khi ring không thay đổi.`,
+    starter: `import java.util.*;
+
+class ConsistentHashRing {
+    private final int virtualNodes;
+    private final TreeMap<Long,String> ring = new TreeMap<>();
+    public ConsistentHashRing(int virtualNodes){ this.virtualNodes=virtualNodes; }
+    public void addNode(String node){ throw new UnsupportedOperationException("TODO"); }
+    public void removeNode(String node){ throw new UnsupportedOperationException("TODO"); }
+    public String getNode(String key){ throw new UnsupportedOperationException("TODO"); }
+}`,
+    tests: `import java.util.*;
+public class Main {
+    static int p=0,t=0;
+    static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+    static void eq(Object a,Object b){if(!Objects.equals(a,b))throw new AssertionError(a+" != "+b);}
+    static void yes(boolean v,String m){if(!v)throw new AssertionError(m);}
+    public static void main(String[] a){
+        ck("empty ring returns null",()->{ConsistentHashRing r=new ConsistentHashRing(3);eq(null,r.getNode("k1"));});
+        ck("key maps to an added node deterministically",()->{ConsistentHashRing r=new ConsistentHashRing(50);r.addNode("n1");r.addNode("n2");String x=r.getNode("k1");yes("n1".equals(x)||"n2".equals(x),"unexpected node "+x);eq(x,r.getNode("k1"));});
+        ck("after removing a node every key goes to the remaining node",()->{ConsistentHashRing r=new ConsistentHashRing(50);r.addNode("n1");r.addNode("n2");r.removeNode("n1");for(int i=0;i<50;i++)eq("n2",r.getNode("key-"+i));});
+        ck("adding a node only takes keys from existing nodes",()->{ConsistentHashRing r=new ConsistentHashRing(50);r.addNode("n1");r.addNode("n2");Map<String,String> before=new HashMap<>();for(int i=0;i<200;i++)before.put("key-"+i,r.getNode("key-"+i));r.addNode("n3");int moved=0;for(int i=0;i<200;i++){String now=r.getNode("key-"+i);yes("n1".equals(now)||"n2".equals(now)||"n3".equals(now),"unknown "+now);if(!now.equals(before.get("key-"+i))){moved++;yes("n3".equals(now),"key moved to "+now+" instead of the new node");}}yes(moved>0,"no key moved to the new node");yes(moved<150,"too many keys moved: "+moved);});
+        System.out.println("RESULT "+p+"/"+t);
+    }
+}`,
+    reference: `import java.util.*;
+
+class ConsistentHashRing {
+    private final int virtualNodes;
+    private final TreeMap<Long,String> ring = new TreeMap<>();
+    public ConsistentHashRing(int virtualNodes){ this.virtualNodes=virtualNodes; }
+    // FNV-1a 64-bit: hàm hash cố định, kết quả giống nhau trên mọi JVM và mọi ngôn ngữ
+    private long h(String s){
+        long hash = 0xcbf29ce484222325L;
+        for(int i=0;i<s.length();i++){ hash ^= s.charAt(i); hash *= 0x100000001b3L; }
+        return hash;
+    }
+    public void addNode(String node){ for(int i=0;i<virtualNodes;i++){ ring.put(h(node+"#"+i), node); } }
+    public void removeNode(String node){ List<Long> ks=new ArrayList<>(); for(var e:ring.entrySet()) if(e.getValue().equals(node)) ks.add(e.getKey()); for(long k:ks) ring.remove(k); }
+    public String getNode(String key){ if(ring.isEmpty()) return null; long kh=h(key); var e=ring.ceilingEntry(kh); if(e==null) e=ring.firstEntry(); return e.getValue(); }
+}`,
+    hints: ['Dùng TreeMap để tìm node kế tiếp.', 'Virtual node tạo nhiều entry cùng node.'],
+    explain: `TreeMap.ceilingEntry tìm node đầu tiên >= key hash; wrap-around về firstEntry.`
+  }],
+  check: [
+    { q: 'Consistent hashing giảm reshuffle như thế nào?', options: ['Không reshuffle', 'Chỉ key lân cận node thêm/bớt', 'Reshuffle toàn bộ', 'Chỉ node master'], answer: 1, explain: 'Thêm node chỉ cắt một cung nhỏ.' },
+    { q: 'Virtual node dùng để làm gì?', options: ['Tăng throughput', 'Phân bố đều key', 'Giảm memory', 'Mã hóa'], answer: 1, explain: 'Tạo nhiều điểm trên ring cho mỗi node vật lý.' }
+  ],
+  related: ['microservices-001'],
+  tags: ['consistent hashing', 'virtual node', 'scaling']
+},
+{
+  id: 'lesson-microservices-046', track: 'microservices', order: 46,
+  title: 'Distributed lock với fencing token: tránh ghi cũ đè ghi mới', level: 'senior', minutes: 35,
+  goals: ['Hiểu stale lock problem.', 'Cấp fencing token đơn điệu.', 'Resource từ chối token cũ.'],
+  body: `**Tóm tắt:** Distributed lock phải cấp fencing token tăng dần; resource chỉ chấp nhận token lớn nhất từng thấy, ngăn client bị pause ghi đè sau khi lock hết hạn.
+
+### Stale lock
+Client A lấy lock, bị GC pause; lock hết hạn, client B lấy lock và ghi. A tỉnh dậy và ghi với token cũ, ghi cũ đè ghi mới.
+
+### Fencing token
+Lock manager phát token đơn điệu (long). Resource lưu maxTokenSeen; request với token không lớn hơn maxTokenSeen bị từ chối.
+
+### Ví dụ đời thực
+ZooKeeper sequential node cấp số thứ tự đơn điệu dùng làm fencing token; etcd revision cũng tăng đơn điệu tương tự.
+
+### Trả lời mẫu khi phỏng vấn
+Lock không đủ để bảo vệ resource; fencing token là cơ chế an toàn thực sự vì resource tự enforce thứ tự.
+
+### Lỗi hay gặp
+- Token không đơn điệu (reset khi restart) → token mới có thể không lớn hơn token cũ resource đã thấy, khiến lần lấy lock hợp lệ mới bị từ chối hoặc thứ tự bị phá vỡ.
+- Resource không lưu max token → fencing vô nghĩa.
+
+### So sánh
+Lock + fencing token an toàn hơn lock đơn thuần; nhưng cần resource hợp tác.
+
+### Chi tiết thêm
+Fencing token nên là số nguyên tăng dần toàn cục, không reset khi restart. Resource cần persist max token để sống sót qua restart. Kết hợp với version check ở DB để an toàn kép. Điểm mấu chốt là bước kiểm tra token phải nằm trong cùng một thao tác nguyên tử với thao tác ghi (ví dụ một câu UPDATE có điều kiện kèm cặp, hoặc transaction), chứ không tách thành kiểm tra ở một bước rồi ghi ở bước sau: hai request có thể chen nhau giữa hai bước đó và request cũ vẫn lọt qua sau khi request mới đã ghi.
+
+
+
+### Bảng trade-off
+Fencing token: an toàn nhưng cần resource hỗ trợ. Lock đơn thuần: đơn giản nhưng stale risk. Kết hợp version check là thực dụng.
+
+Fencing token phải được resource lưu bền vững; nếu resource restart, max token reset thì cần bootstrap từ DB. Kết hợp idempotency để an toàn kép.
+
+Trong thực tế, fencing token xuất hiện trong ZooKeeper, etcd, và DB sequence. Resource phải reject token cũ để tránh lost update.
+
+Đo lường: số reject do stale token, latency lock acquire, và contention. Nếu reject nhiều, client retry storm.
+
+Tóm lại: fencing token biến lock từ best-effort thành safety mechanism thực sự.
+
+Lock manager phải cấp token đơn điệu ngay cả khi restart; dùng DB sequence hoặc ZooKeeper. Resource persist max token.
+
+Kết hợp fencing token với optimistic locking (version field) để an toàn kép khi resource không enforce token.
+
+Tóm lại: distributed lock không an toàn nếu thiếu fencing token; resource phải tự enforce.
+
+Monitor: lock acquire latency, reject count, và contention ratio.
+
+Đây là kiến thức Senior quan trọng trong phỏng vấn.
+> Senior tip: Nếu resource không hỗ trợ fencing token, lock chỉ là best-effort, cần idempotency + version check.`,
+  exercises: [{
+    title: 'Cài LockManager + Resource',
+    prompt: `Cấp fencing token và enforce ở resource. {{LockManager.acquire(resource)}} cấp token số nguyên tăng đơn điệu cho mỗi lần lấy lock; {{Resource.write(token, value)}} chỉ chấp nhận ghi khi token lớn hơn mọi token đã ghi thành công trước đó (resource lưu {{maxToken}}), token nhỏ hơn hoặc bằng bị từ chối và trả {{false}}.`,
+    starter: `import java.util.*;
+
+class LockManager {
+    private long counter=0;
+    public long acquire(String resource){ return ++counter; }
+}
+
+class Resource {
+    private long maxToken=0;
+    public boolean write(long token, String value){ /* TODO */ return false; }
+}`,
+    tests: `public class Main {
+    static int p=0,t=0;
+    static void ck(String n,Runnable r){t++;try{r.run();p++;System.out.println("PASS "+n);}catch(Throwable e){System.out.println("FAIL "+n+": "+e);}}
+    static void yes(boolean v,String m){if(!v)throw new AssertionError(m);}
+    public static void main(String[] a){
+        LockManager lm=new LockManager();
+        Resource res=new Resource();
+        final long[] tok=new long[3];
+        ck("tokens increase monotonically",()->{tok[0]=lm.acquire("x");tok[1]=lm.acquire("x");yes(tok[1]>tok[0],"second token not greater");});
+        ck("first write accepted",()->yes(res.write(tok[0],"v1"),"first write rejected"));
+        ck("newer token write accepted and stale token rejected",()->{yes(res.write(tok[1],"v2"),"newer write rejected");yes(!res.write(tok[0],"old"),"stale write accepted");});
+        ck("even newer token still accepted after stale rejection",()->{tok[2]=lm.acquire("x");yes(res.write(tok[2],"v3"),"third write rejected");});
+        System.out.println("RESULT "+p+"/"+t);
+    }
+}`,
+    reference: `import java.util.*;
+
+class LockManager {
+    private long counter=0;
+    public synchronized long acquire(String resource){ return ++counter; }
+}
+
+class Resource {
+    private long maxToken=0;
+    public synchronized boolean write(long token, String value){ if(token<=maxToken) return false; maxToken=token; return true; }
+}`,
+    hints: ['Resource lưu maxTokenSeen.', 'Từ chối token nhỏ hơn max.'],
+    explain: `Token đơn điệu; resource enforce max token.`
+  }],
+  check: [
+    { q: 'Fencing token giải quyết vấn đề gì?', options: ['Tăng tốc lock', 'Ngăn client cũ ghi đè', 'Giảm contention', 'Thay thế lock'], answer: 1, explain: 'Resource từ chối token cũ.' },
+    { q: 'Resource cần lưu gì để enforce fencing?', options: ['Min token', 'Max token seen', 'Lock owner', 'TTL'], answer: 1, explain: 'So sánh token mới với max đã thấy.' }
+  ],
+  related: ['microservices-001'],
+  tags: ['distributed lock', 'fencing token', 'stale lock']
+}
+
 )
