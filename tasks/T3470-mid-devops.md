@@ -1,8 +1,8 @@
 # T3470 — 4 câu nền tảng mức mid (devops) vào q-devops.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
-Owns: `js/data/q-devops.js`
+Owns: `js/data/q-devops.md`
 
 ## Vì sao
 Ngân hàng câu hỏi có ~3.200 câu nhưng chỉ ~13% ở mức **mid** (mục tiêu AGENTS.md mục 6: ~25%); topic `devops` còn thấp hơn.
@@ -40,3 +40,10 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+Đã thêm 4 câu hỏi mid-level devops:
+- devops-275: Docker image vs container, Dockerfile multi-stage cho Spring Boot, layer cache
+- devops-276: Biến môi trường và secret không đưa vào image, cách đúng runtime secret, Docker secret, K8s Secret, ESO
+- devops-277: Pipeline CI/CD cơ bản cho Spring Boot với GitHub Actions, build once promote many
+- devops-278: Kubernetes requests/limits cho Java, QoS class, memory request=limit, CPU request, VPA recommender
+
+Tất cả đều pass `node --check`, `node scripts/validate.js` (chỉ lỗi pre-existing ở file khác, không lỗi ở 4 câu mới).
