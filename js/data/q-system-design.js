@@ -15364,4 +15364,148 @@ Xuất hoá đơn điện tử tôi thiết kế outbox + saga. Tạo invoice PE
   ],
   tags: ['e-invoice', 'outbox', 'retry', 'reconciliation', 'saga', 'hsm']
 }
+
+,
+{
+  id: 'architecture-096',
+  topic: 'architecture',
+  level: 'mid',
+  q: 'Vì sao chia controller/service/repository và mỗi lớp được phép làm gì?',
+  a: `**Tóm tắt:** Chia layer để tách trách nhiệm: controller HTTP, service nghiệp vụ, repository dữ liệu. Mỗi lớp chỉ làm việc của mình.
+
+### Hiểu nhanh
+Giống nhà hàng: phục vụ nhận order, bếp nấu, kho nguyên liệu.
+
+### Cơ chế từng bước
+1. Controller parse request, validate định dạng, gọi service.
+2. Service chứa business rule và transaction.
+3. Repository CRUD và query.
+
+~~~flow
+client[Client] -> ctrl[Controller]
+ctrl -> svc[Service]
+svc -> repo[Repository]
+repo -> db[(Database)]
+~~~
+
+### Lỗi người mới hay mắc
+- Service gọi HttpServletRequest -> khó test.
+- Repository chứa business rule -> đổi rule phải sửa query.
+
+### Ví dụ đời thực
+E-commerce: OrderController nhận POST, OrderService kiểm tra tồn kho, OrderRepository save. Test service mock repository chạy 200ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Controller nhận HTTP và validate định dạng, service chứa business rule và transaction, repository truy cập dữ liệu. Layer giúp test dễ: mock repository để test service không cần DB. Vi phạm thường: service biết HTTP, repository chứa business rule."
+
+> Senior tip: Nhắc Clean/Hexagonal và DDD aggregate khi hỏi sâu.
+`,
+  follow: ['Khi nào gộp service và repository?', 'Làm sao test service không cần DB thật?', 'Clean Architecture khác gì layer truyền thống?'],
+  tags: ['layered architecture', 'controller', 'service', 'repository', 'mid']
+},
+{
+  id: 'architecture-097',
+  topic: 'architecture',
+  level: 'mid',
+  q: 'Vì sao không nên trả entity JPA thẳng ra API và nên dùng DTO?',
+  a: `**Tóm tắt:** Entity gắn với schema DB, DTO gắn với contract API. Tách ra để thay đổi DB không làm vỡ client và tránh lộ dữ liệu nhạy cảm.
+
+### Hiểu nhanh
+Entity là bản vẽ kho, DTO là menu cho khách. Khách không cần thấy kho.
+
+### Cơ chế từng bước
+Entity có @Entity, @Column, quan hệ lazy. Jackson serialize entity -> N+1, LazyInitializationException, lộ field. DTO chỉ chứa field cần thiết, map trong service.
+
+~~~flow
+client[Client] -> ctrl[Controller]
+ctrl -> svc[Service]
+svc -> repo[Repository]
+repo -> db[(Database)]
+svc -> dto[DTO]
+dto -> ctrl
+~~~
+
+### Lỗi người mới hay mắc
+- Trả entity ra API -> LazyInitializationException khi session đóng.
+- @JsonIgnore dễ quên khi thêm field.
+
+### Ví dụ đời thực
+E-commerce trả Order entity: product bị hard delete -> proxy load fail. Tạo OrderResponse DTO với productId, productName -> 0 lỗi, response nhẹ 60%.
+
+### Trả lời mẫu khi phỏng vấn
+"Entity gắn schema DB, DTO gắn contract API. Tách giúp thay đổi DB không vỡ client, tránh lộ dữ liệu và N+1. Map trong service, controller chỉ trả DTO."
+
+> Senior tip: Nhắc câu senior về DDD entity/value object và boundary.
+`,
+  follow: ['DTO mapping nên ở controller hay service?', 'Khi nào dùng projection thay DTO?', 'Versioning API với DTO thế nào?'],
+  tags: ['dto', 'entity', 'jpa', 'api', 'mid']
+},
+{
+  id: 'architecture-098',
+  topic: 'architecture',
+  level: 'mid',
+  q: 'Dependency injection giải quyết vấn đề gì? Cho ví dụ test service không cần DB thật.',
+  a: `**Tóm tắt:** DI cho class nhận phụ thuộc từ bên ngoài qua constructor, thay vì tự new. Giúp test dễ bằng mock interface và đổi implementation không sửa service.
+
+### Hiểu nhanh
+Thay vì bếp tự mua nguyên liệu, kho cung cấp. Test bếp dùng nguyên liệu giả.
+
+### Cơ chế từng bước
+Service phụ thuộc interface Repository. Spring inject implementation. Test dùng Mockito @Mock Repository và @InjectMocks Service. Constructor injection final, immutable.
+
+~~~flow
+svc[Service] --> repo[Repository interface]
+repo --> jpa[JpaOrderRepository]
+repo --> mock[MockRepository in test]
+~~~
+
+### Lỗi người mới hay mắc
+- Field injection ẩn phụ thuộc, khó test.
+- Inject class concrete thay interface -> không mock được.
+
+### Ví dụ đời thực
+PaymentService inject PaymentRepository interface. Test 20 case nghiệp vụ chạy 200ms bằng Mockito; integration test còn 2 case happy path.
+
+### Trả lời mẫu khi phỏng vấn
+"DI cho class nhận phụ thuộc từ bên ngoài qua constructor. Test service không cần DB vì repository là interface, test cung cấp mock. Constructor injection ưu tiên vì final, immutable, test không cần Spring."
+
+> Senior tip: Nhắc Spring proxy và self-invocation khi hỏi sâu.
+`,
+  follow: ['Constructor vs field injection?', 'Circular dependency xử lý thế nào?', 'Spring @Primary/@Qualifier dùng khi nào?'],
+  tags: ['dependency injection', 'di', 'mockito', 'testing', 'mid']
+},
+{
+  id: 'architecture-099',
+  topic: 'architecture',
+  level: 'mid',
+  q: 'Package theo layer hay theo feature khi dự án lớn dần?',
+  a: `**Tóm tắt:** Layer (controller/service/repository) dễ lúc đầu nhưng rải rác khi lớn. Feature (order/, catalog/) gom theo nghiệp vụ, giảm coupling chéo. Dự án lớn nên feature-based.
+
+### Hiểu nhanh
+Layer là sắp xếp theo nghề (đầu bếp, phục vụ). Feature là sắp xếp theo món ăn (phở, bún).
+
+### Cơ chế từng bước
+Layer: package controller/, service/, repository/. Feature: order/api, order/domain, order/persistence. Giao tiếp qua public API hoặc event. shared/ chỉ chứa thứ dùng chung >=3 feature.
+
+~~~flow
+layer[Package by layer] -> many[Một tính năng rải nhiều package]
+feature[Package by feature] -> one[Một tính năng trong một package]
+~~~
+
+### Lỗi người mới hay mắc
+- shared/ phình thành layer thứ hai.
+- Coupling chéo: service A inject repo B.
+
+### Ví dụ đời thực
+Monolith 15 dev: thêm tính năng khuyến mãi từ 3 ngày xuống 4 giờ sau chuyển feature-based; conflict git giảm 90%.
+
+### Trả lời mẫu khi phỏng vấn
+"Layer gom theo vai trò kỹ thuật, dễ lúc đầu nhưng rải rác khi lớn. Feature gom theo nghiệp vụ, sửa chỉ mở 1 package, giảm coupling. Dự án >5 feature nên feature-based, đặt ArchUnit cấm import internal cross-feature."
+
+> Senior tip: Nhắc modular monolith và bounded context khi hỏi senior.
+`,
+  follow: ['Làm sao xử lý code dùng chung?', 'Feature A cần dữ liệu Feature B thì sao?', 'Khi tách microservice, feature-based giúp gì?'],
+  tags: ['package by feature', 'package by layer', 'modular monolith', 'mid']
+}
+
 );

@@ -1,6 +1,6 @@
 # T3403 — 4 câu nền tảng mức mid (architecture) vào q-system-design.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-system-design.js`
 After: T3402
@@ -41,3 +41,9 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+- 2026-12-10 integrator: bản trước làm hỏng cú pháp JS (backtick trong template literal / object cắt dở) nên file đã được đưa về HEAD. Làm lại từ đầu; inline code PHẢI dùng {{code}}, không backtick; chạy node --check <file> sau mỗi lần ghi.
+
+## Notes
+- Added architecture-096..099 (4 mid questions) to q-system-design.js.
+Reviewed-by: kilo (T3403R)
