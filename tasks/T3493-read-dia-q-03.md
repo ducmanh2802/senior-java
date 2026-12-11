@@ -1,6 +1,6 @@
 # T3493 — Thêm dấu tiếng Việt (lô dia-q-03: api-084, architecture-063, architecture-080)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-q-03/`
 
@@ -20,3 +20,6 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã thêm dấu cho 3 file: api-084__a.txt, architecture-063__a.txt, architecture-080__a.txt
+- Tất cả 3 file pass check.js (OK — 3 dòng hợp lệ)
+- Không bỏ qua file nào
