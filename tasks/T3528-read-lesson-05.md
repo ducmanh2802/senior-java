@@ -1,6 +1,6 @@
 # T3528 — Thêm sơ đồ cho bài học (lô lesson-05: lesson-concurrency-030, lesson-concurrency-031, lesson-concurrency-034, lesson-concurrency-036, lesson-concurrency-039, lesson-concurrency-042, lesson-concurrency-043, lesson-concurrency-044)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-05.json`
 
@@ -44,3 +44,14 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm sơ đồ cho 8/8 bài học trong lô lesson-05:
+- lesson-concurrency-030: Fan-out với deadline propagation và cancel khi lỗi
+- lesson-concurrency-031: Semaphore bulkhead acquire/release cơ chế
+- lesson-concurrency-034: Hai chính sách Structured Concurrency (ShutdownOnFailure vs ShutdownOnSuccess)
+- lesson-concurrency-036: Structured Concurrency Java 17 cơ bản (submit → get → cancel → shutdown)
+- lesson-concurrency-039: AdaptiveSemaphore vòng lặp điều chỉnh permit theo sức khỏe downstream
+- lesson-concurrency-042: Truyền ngữ cảnh traceId qua thread pool (chụp lúc submit, phục hồi, dọn finally)
+- lesson-concurrency-043: Bulkhead hai tầng client-first tránh bỏ đói
+- lesson-concurrency-044: Structured Concurrency lồng nhau lỗi cháu lan lên hủy cả cây
+
+Tất cả sơ đồ dùng `dir: TB`, tiếng Việt có dấu, 2-16 node, đúng cú pháp `~~~flow`. Đã chạy `node scripts/readability/check.js` → OK.
