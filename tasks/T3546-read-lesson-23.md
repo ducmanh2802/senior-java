@@ -1,6 +1,6 @@
 # T3546 — Thêm sơ đồ cho bài học (lô lesson-23: lesson-testing-011, lesson-testing-012, lesson-testing-013, lesson-testing-014, lesson-testing-018, lesson-testing-019, lesson-testing-020, lesson-testing-021)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-23.json`
 
@@ -44,3 +44,7 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8 mục, bỏ qua 0 mục: 011 (flow N+1: 101 vs 2 truy vấn), 012 (flow cây chọn tầng test), 013 (flow cây chọn fake/stub/spy/mock), 014 (flow ba mốc biên dueDate), 018 (flow một Instant hai múi giờ hai ngày lịch), 019 (seq rollback khi declined), 020 (flow timeline sliding expiration 0–22 phút), 021 (seq spy ghi tham số).
+- `node scripts/readability/check.js logs/readability/out/lesson-23.json` → `OK — 8 dòng hợp lệ`.
+- `node scripts/validate.js` treo quá 5 phút trong môi trường chạy task này (dừng sau dòng TOEIC, không in lỗi nào); lô này không sửa file nào trong `js/` nên không ảnh hưởng kết quả validate của integrator.
+
