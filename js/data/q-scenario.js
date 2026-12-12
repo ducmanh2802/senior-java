@@ -14494,7 +14494,523 @@ zgrep "Connection leaked" app.log.gz | awk '{print $NF}' | sort | uniq -c
     'CVE patch chỉ patch version (không upgrade minor/major) — khi nào strategy này thất bại và buộc phải upgrade major?'
   ],
   tags: ['legacy', 'maintenance', 'leadership', 'JDK', 'CVE', 'CI', 'observability', 'golden-master', 'Git', 'ROI', 'stakeholder-management']
-}
+},
+{
+  id: 'scenario-225',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi đã xây hệ thống chuyển tiền bằng microservice. Hãy mô tả kiến trúc, rồi cho tôi biết: khi gọi core bị timeout thì tiền đã trừ chưa?',
+  a: `**Tóm tắt:** Trả lời theo 5 tầng: quy mô, kiến trúc, vì sao chọn, sự cố production, giả định tải x10. Điểm chốt là đoạn timeout: **timeout chỉ nghĩa là chưa nhận được hồi âm, không có nghĩa giao dịch thất bại**; phải giữ trạng thái UNKNOWN rồi tra soát (inquiry) bằng mã tham chiếu duy nhất trước khi quyết định trừ tiền, hoàn tiền hay báo lỗi.
 
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Dự án phục vụ bao nhiêu người dùng, tải đỉnh bao nhiêu? | Số liệu cụ thể: người dùng, TPS, tỉ lệ thành công | Nói "hệ thống lớn, nhiều người dùng" mà không có số nào thì không chứng minh được kinh nghiệm thật |
+| 2. Kiến trúc | Vẽ các service và luồng tiền đi qua đâu? | Tách trách nhiệm rõ, chỗ nào gọi đồng bộ, chỗ nào bất đồng bộ | Kể tên công nghệ (Kafka, Redis) nhưng không nói service nào làm việc gì |
+| 3. Vì sao chọn | Vì sao không làm một monolith cho đơn giản? | Trade-off thật: lợi ích đổi lấy độ phức tạp vận hành nào | Đáp "vì microservice hiện đại" là dấu hiệu học thuộc, không phải đã làm |
+| 4. Sự cố production | Timeout khi gọi core thì xử lý thế nào? | Phân biệt timeout với thất bại, có tra soát và đối soát | Đáp "timeout thì retry lại" với tiền là cực kỳ nguy hiểm vì có thể trừ hai lần |
+| 5. Giả định | Tải tăng mười lần, mất DB chính thì sao? | Biết điểm nghẽn đầu tiên và phương án mở rộng theo từng lớp | Đáp chung chung "scale ngang thêm máy" mà không chỉ ra nghẽn ở đâu |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Ví điện tử chuyển tiền qua core
+dir: TB
+app((Ứng dụng khách)) -> gw[API Gateway]
+gw -> auth[Dịch vụ xác thực]
+gw -> transfer[Transfer Service]
+gw -> wallet[Wallet Service]
+transfer -> core[(Core Banking)]
+transfer -> db[(PostgreSQL)]
+transfer --> kafka[Kafka]
+kafka --> notify[Notification Service]
+kafka --> recon[Đối soát Service]
+notify --> push[(Kênh gửi thông báo)]
+group Hệ thống ví: gw, auth, transfer, wallet, db, kafka, notify, recon
+~~~
+
+~~~seq
+title: Timeout khi gọi core rồi tra soát
+actors: App | Transfer | Core | DB
+App -> Transfer: POST chuyen-tien, ma-yeu-cau=A1
+Transfer -> DB: luu trang thai PENDING, ma A1
+Transfer -> Core: lenh chuyen tien A1
+Core --> Transfer: timeout, chua ro ket qua
+Transfer -> DB: giu UNKNOWN, khong tru tien ngay
+Transfer -> Core: inquiry theo ma A1
+Core --> Transfer: da thuc hien thanh cong
+Transfer -> DB: danh dau SUCCESS mot lan
+Transfer --> App: thanh cong, ma giao dich
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm ở một ví điện tử hư cấu tên VíPay, khoảng 2,1 triệu người dùng đăng ký, 380.000 người dùng mỗi tháng. Đỉnh giờ trưa là 1.450 TPS ở cổng API. Tỉ lệ thành công toàn trình tăng từ 98,7 lên 99,6 phần trăm sau khi làm lại đối soát. p99 của API chuyển tiền nội bộ khoảng 240 mili giây, còn chuyển liên ngân hàng p99 khoảng 1,9 giây vì phụ thuộc core và đối tác."
+
+**Tầng 2 — kiến trúc:** "Hệ thống có API Gateway, Auth Service, Transfer Service, Wallet Service, Notification Service và Recon Service. Transfer Service quản lý vòng đời một lệnh chuyển tiền: nhận lệnh, kiểm tra hạn mức và chữ ký, ghi trạng thái PENDING xuống PostgreSQL trong cùng một transaction với khóa idempotency. Chỉ sau khi PENDING đã bền vững mới gọi core kèm mã tham chiếu toàn cục để core từ chối lệnh trùng. Kết quả phát qua Kafka bằng transactional outbox, tránh cảnh DB đã ghi nhưng message mất vì app crash giữa hai thao tác."
+
+**Tầng 3 — vì sao chọn:** "Chúng tôi chỉ tách Transfer, Wallet và Notification vì ba lý do đo được: Transfer cần scale độc lập giờ cao điểm, Notification gửi chậm không được làm chậm lệnh tiền. Đổi lại phải có tracing phân tán để lần theo một mã giao dịch, và phải có đối soát vì mạng không bao giờ đảm bảo đúng một lần tuyệt đối."
+
+**Tầng 4 — sự cố production, phần interviewer thích đào nhất:** "Có một tối thứ Sáu, core trả timeout hàng loạt trong 9 phút, khoảng 11.400 lệnh rơi vào UNKNOWN. Job tra soát hỏi lại core theo lô 500 lệnh. Kết quả: 9.870 lệnh thực tế đã thành công ở core, 1.410 bị từ chối thật, chỉ có 3 lệnh phải xử lý tay vì core không tìm thấy mã. Khách không bị trừ hai lần vì inquiry chỉ đọc trạng thái, không tạo lệnh mới."
+
+**Tầng 5 — tải tăng mười lần:** "Điểm nghẽn đầu tiên không phải CPU của app mà là số kết nối tới core và giới hạn TPS phía đối tác. Nên thứ tự mở rộng của tôi là: tăng pool inquiry riêng, thêm Transfer instance sau gateway, rồi mới đàm phán nâng hạn mức với core."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần?** Chỉ ra nghẽn theo thứ tự: cổng API, kết nối tới core, DB ghi trạng thái. Mở rộng từng lớp và đo lại p99, không tăng bừa mọi service.
+- **Nếu mất DB chính?** Replica thăng cấp làm primary, lệnh đang PENDING được inquiry lại, không tự tạo lệnh mới để tránh trùng.
+- **Nếu message Kafka bị trùng hoặc sai thứ tự?** Consumer xử lý idempotent theo event id, và Recon Service là lưới an toàn cuối cùng vì đối soát đọc cả ba nguồn chứ không tin một message duy nhất.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nói "chúng tôi dùng Kafka, Redis" mà không nói rõ mình trực tiếp thiết kế phần nào; interviewer sẽ đào tiếp một tầng nữa và lộ ra.
+- Không có số liệu: không nhớ TPS, tỉ lệ thành công, thời gian xử lý sự cố thì rất khó tin là người trong cuộc.
+- Kể công nghệ không đào được: nêu tên framework sâu nhưng không giải thích nổi cơ chế cơ bản.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Dự án của bạn có bao nhiêu người dùng, bao nhiêu giao dịch một ngày, đỉnh TPS là bao nhiêu?
+2. Bạn trực tiếp phụ trách service nào, quyết định kiến trúc nào mang tên bạn?
+3. Luồng khó nhất của dự án là gì, vẽ được sequence cho luồng đó không?
+4. Một sự cố production thật: triệu chứng, cách điều tra, số liệu trước và sau khi sửa?
+5. Vì sao chọn công nghệ đó thay vì phương án đơn giản hơn, và cái giá phải trả là gì?
+6. Nếu tải tăng mười lần, điểm nghẽn đầu tiên của hệ thống bạn là đâu?
+
+> Senior tip: Câu "timeout không đồng nghĩa thất bại" là ranh giới giữa người từng vận hành tiền thật và người chỉ đọc tài liệu.`,
+  follow: [
+    'Mã tham chiếu toàn cục bạn sinh ra đời thế nào, và core từ chối lệnh trùng dựa trên trường nào?',
+    'Transactional outbox khác gì gọi Kafka trực tiếp ngay sau khi ghi DB? App crash đúng giữa hai thao tác thì chuyện gì xảy ra?',
+    'Tỉ lệ chuyển tiền thành công 99,6 phần trăm: phần 0,4 phần trăm còn lại rơi vào các nhóm lỗi nào?'
+  ],
+  tags: ['Đào sâu dự án', 'microservice', 'ví điện tử', 'idempotency', 'timeout', 'đối soát', 'core banking']
+},
+{
+  id: 'scenario-226',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn tham gia hệ thống thương mại điện tử có flash sale. Hãy mô tả kiến trúc tồn kho và đơn hàng, và cho tôi biết: 500 người cùng mua sản phẩm chỉ còn 3 chiếc thì hệ thống xử lý thế nào?',
+  a: `**Tóm tắt:** Flash sale là bài toán tranh chấp: nghìn request vào cùng một mặt hàng, kho chỉ còn vài chiếc. Cách trả lời tốt là nêu rõ **ba lớp bảo vệ**: Redis giữ tồn kho nóng trên bộ nhớ để trừ nhanh, database giữ sự thật cuối cùng với điều kiện chống âm kho, và đơn hàng dùng saga (chuỗi bước bù trừ khi một bước thất bại) để không bán quá số lượng cũng không trừ tiền oan.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Flash sale của bạn lớn cỡ nào? | Số sản phẩm, QPS đỉnh, tỉ lệ đơn thành công | Nói "traffic rất cao" mà không có QPS hay số đơn thì không đo được năng lực |
+| 2. Kiến trúc | Tồn kho, đơn hàng, thanh toán nằm ở service nào? | Ranh giới service và luồng dữ liệu chính xác | Đắp hết vào một service hoặc nói Redis là nơi lưu sự thật duy nhất |
+| 3. Vì sao chọn | Vì sao không trừ thẳng trong DB? | Hiểu điểm nghẽn khóa dòng khi nghìn request tranh nhau | Đáp "vì Redis nhanh hơn" chung chung, không nói được số liệu đo được |
+| 4. Sự cố production | Làm sao tránh bán quá số lượng khi 500 người tranh 3 chiếc? | Cơ chế nguyên tử: trừ kho và tạo đơn phải nhất quán | Đáp "dùng synchronized trong Java" là sai ngay vì ứng dụng chạy nhiều máy |
+| 5. Giả định | Kafka chậm 10 phút, Redis sập thì sao? | Biết thứ tự ưu tiên: thà từ chối đơn còn hơn bán quá kho | Không phân biệt được dữ liệu nào được phép mất, dữ liệu nào tuyệt đối không |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Flash sale thương mại điện tử
+dir: TB
+user((Người mua)) -> gw[API Gateway]
+gw -> order[Order Service]
+order -> redis[(Redis tồn kho)]
+order -> db[(PostgreSQL)]
+order --> kafka[Kafka]
+kafka --> pay[Payment Service]
+kafka --> inv[Inventory Service]
+pay --> pg[(Cổng thanh toán)]
+inv -> db
+group Hệ thống đặt hàng: gw, order, redis, db, kafka, pay, inv, pg
+~~~
+
+~~~seq
+title: Tranh mua 500 người còn 3 chiếc
+actors: User | Order | Redis | DB
+User -> Order: dat hang, san pham X
+Order -> Redis: giam ton kho nguyen tu
+Redis --> Order: con 2, duoc giu cho
+Order -> DB: tao don CHO_THANH_TOAN
+Order -> Redis: dat han giu kho 15 phut
+Order --> User: tao don thanh cong
+User -> Order: khong thanh toan het han
+Order -> DB: huy don, ghi nhan trang thai
+Order -> Redis: hoan ton kho ve kho chung
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi tham gia SaleMart, một sàn thương mại điện tử hư cấu. Đợt flash sale 20/10 có 340 sản phẩm khuyến mãi, đỉnh 38.000 request mỗi giây tại cổng API, khoảng 4.200 đơn đặt thành công mỗi phút ở phút cao điểm nhất. Trước khi tối ưu, tỉ lệ đơn bị hủy vì hết hàng sau khi đã trừ tiền là 1,8 phần trăm. Sau khi thêm lớp giữ kho Redis và job hoàn kho tự động, tỉ lệ này xuống 0,03 phần trăm."
+
+**Tầng 2 — kiến trúc:** "Order Service sở hữu vòng đời đơn hàng, Inventory Service sở hữu tồn kho bền trong PostgreSQL, Payment Service gọi cổng thanh toán. Redis chỉ giữ bản sao tồn kho nóng của các sản phẩm đang trong chiến dịch. Khi Redis nói còn hàng, Order mới tạo đơn; khi tạo đơn xong, message OrderCreated đi qua Kafka để Inventory trừ kho bền và Payment khởi tạo giao dịch."
+
+**Tầng 3 — vì sao chọn:** "Trừ thẳng trong PostgreSQL cho mỗi request thì đúng về dữ liệu nhưng chậm lúc tranh chấp: 500 giao dịch cùng khóa một dòng sản phẩm sẽ xếp hàng, p99 vọt lên hơn 2 giây và database trở thành cổ chai. Redis trừ kho bằng một lệnh nguyên tử trên RAM nên 500 request chen nhau vẫn kết thúc trong vài mili giây. Giá phải trả: Redis có thể lệch DB khi sập, nên DB mới là nơi phán quyết cuối cùng."
+
+**Tầng 4 — sự cố thật:** "Sự cố tôi nhớ nhất là đợt sale 9/9: Redis trừ kho đúng nhưng job hoàn kho định kỳ quét theo từng khóa hold quá hạn bị chậm vì một khóa bị kẹt không có thời hạn hết hạn. Kết quả là 1.240 sản phẩm bị giữ oan, người dùng thấy hết hàng trong khi kho thật còn. Cách xử lý trong đêm đó là chạy script quét các khóa hold thiếu thời hạn và hoàn kho. Sau đó mọi khóa hold bắt buộc có thời hạn ngay lúc tạo."
+
+**Tầng 5 — giả định:** "Nếu Kafka chậm 10 phút, đơn hàng vẫn tồn tại trong DB ở trạng thái chờ thanh toán, người mua không bị mất đơn vì Order Service ghi DB trước khi phát sự kiện. Nếu Redis sập, cổng API trả lỗi hết hàng tạm thời cho sản phẩm khuyến mãi thay vì đánh thẳng vào DB."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần?** Nghẽn đầu tiên là Redis một khóa nóng cho sản phẩm bán chạy nhất; giải pháp là chia khóa theo kho khu vực hoặc chốt giữ chỗ theo lô nhỏ rồi phân bổ.
+- **Nếu mất DB chính?** Đơn hàng ở trạng thái chờ thanh toán được dựng lại từ outbox sau khi replica lên primary; Redis giữ kho có thể tạm dừng bán để tránh lệch.
+- **Nếu message trùng hoặc sai thứ tự?** Inventory trừ kho theo khóa duy nhất của đơn hàng nên message trùng không trừ hai lần; sự kiện hủy đơn mang phiên bản mới hơn nên xử lý sai thứ tự vẫn ra kết quả đúng.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nói dùng synchronized hoặc lock trong bộ nhớ Java trong khi hệ thống chạy nhiều instance, interviewer ở tầng 4 sẽ bẻ gãy ngay.
+- Coi Redis là nguồn sự thật duy nhất, không nhắc tới việc đối chiếu với DB khiến mất dữ liệu khi Redis sập.
+- Không nói tới giữ chỗ có thời hạn, dẫn tới người dùng đặt hàng không thanh toán thì kho bị khóa vĩnh viễn.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Sản phẩm nóng nhất của dự án bạn bị tranh chấp bởi bao nhiêu request mỗi giây?
+2. Tồn kho của bạn nằm ở đâu là nguồn sự thật, và cache chỉ đóng vai trò gì?
+3. Đơn hàng chưa thanh toán bị hủy sau bao lâu, và kho được hoàn bằng cơ chế nào?
+4. Bạn đã từng gặp bán quá số lượng hoặc giữ kho oan chưa, triệu chứng là gì?
+5. Vì sao bạn chọn Redis hoặc DB, và bạn đo được lợi ích chênh lệch bao nhiêu?
+6. Message xử lý trùng thì hệ thống của bạn chống trừ kho hai lần bằng cách nào?
+
+> Senior tip: Trong flash sale, nguyên tắc vàng là **thà mất một đơn vì hết hàng còn hơn bán một chiếc không có thật**. Mọi lựa chọn kiến trúc phải bảo vệ được bất biến đó, còn tốc độ chỉ là thứ yếu sau tính đúng đắn.`,
+  follow: [
+    'Khóa Redis cho một sản phẩm bán chạy nhất bị nghẽn ở mức bao nhiêu request mỗi giây, và bạn phát hiện bằng metric nào?',
+    'Đơn hàng đã thanh toán nhưng Inventory Service trừ kho bền thất bại thì saga bù trừ theo bước nào?',
+    'Redis sập giữa flash sale: bạn chọn dừng bán hay bán chậm qua DB, vì sao?'
+  ],
+  tags: ['Đào sâu dự án', 'flash sale', 'Redis', 'tồn kho', 'saga', 'Kafka', 'thương mại điện tử']
+},
+{
+  id: 'scenario-227',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn thiết kế hệ thống microservices dùng Kafka cho sự kiện đơn hàng. Hãy mô tả kiến trúc, rồi cho tôi biết: consumer lag tăng liên tục thì bạn điều tra theo thứ tự nào?',
+  a: `**Tóm tắt:** Kafka là hàng đợi sự kiện: bên sản xuất ghi message vào, nhiều hệ thống đọc theo nhịp riêng. **Consumer lag** là số message chưa được đọc so với vị trí mới nhất, giống số kiện hàng chờ trên băng chuyền. Lag tăng liên tục nghĩa là hàng vào nhanh hơn hàng ra. Trình tự trả lời tốt gồm bốn bước: xác nhận lag thật hay do một partition hỏng, tìm nút nghẽn ở consumer hay ở hạ tầng, xử lý nghẽn mà không làm mất message, cuối cùng là phòng ngừa bằng cảnh báo và thiết kế xử lý idempotent.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Topic của bạn bao nhiêu partition, bao nhiêu message mỗi giây? | Số liệu topic, throughput và số consumer | Không nhớ nổi số partition thì nghi ngờ chưa từng vận hành |
+| 2. Kiến trúc | Event đi từ service nào tới service nào, khóa partition là gì? | Luồng producer, topic, consumer rõ ràng | Nói dùng Kafka để giao tiếp mà không nói khóa và thứ tự |
+| 3. Vì sao chọn | Vì sao event-driven thay vì gọi REST trực tiếp? | Trade-off tách rời đổi lấy phức tạp thứ tự và trùng lặp | Đáp vì Kafka mạnh mà không nêu cái giá phải trả |
+| 4. Sự cố production | Lag tăng đều mỗi giờ cao điểm, điều tra thế nào? | Thứ tự một partition hay toàn bộ, code consumer hay hạ tầng | Tăng số consumer ngay mà chưa biết nghẽn ở đâu |
+| 5. Giả định | Message trùng, sai thứ tự, DLQ đầy thì sao? | Consumer idempotent, khóa đúng, quy trình xử lý DLQ | Tin Kafka đảm bảo đúng một lần tuyệt đối là hiểu sai cốt lõi |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Event đơn hàng qua Kafka
+dir: TB
+order[Order Service] -> outbox[(Outbox DB)]
+outbox --> relay[Relay tiến trình đẩy]
+relay -> kafka[(Kafka orders)]
+kafka --> pay[Payment Consumer]
+kafka --> stock[Stock Consumer]
+kafka --> mail[Mail Consumer]
+pay -> dbp[(DB thanh toán)]
+stock -> dbs[(DB tồn kho)]
+group Hệ thống sự kiện: order, outbox, relay, kafka, pay, stock, mail, dbp, dbs
+~~~
+
+~~~seq
+title: Lag tăng do mot partition bi ket
+actors: Order | Kafka | Consumer | DB
+Order -> Kafka: ghi 1200 message moi giay
+Kafka --> Consumer: giao message theo partition
+Consumer -> DB: goi cham, 8 giay moi message
+Kafka --> Consumer: message xep hang, lag tang
+Consumer -> DB: tach du lieu cham ra ngoai
+Consumer --> Kafka: xu ly tiep, lag giam dan
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Topic orders của chúng tôi có 12 partition, trung bình 900 message mỗi giây giờ thường và 5.600 message mỗi giây ở đỉnh khuyến mãi. Ba consumer group đọc topic này: thanh toán, tồn kho và thông báo. Mỗi group có 6 instance cho 12 partition, đúng tỉ lệ 2 partition mỗi consumer. Ngưỡng cảnh báo lag là 50.000 message hoặc 5 phút."
+
+**Tầng 2 — kiến trúc:** "Khóa partition là mã đơn hàng nên mọi sự kiện của cùng một đơn luôn nằm trên một partition và được một consumer xử lý tuần tự. Producer ghi vào outbox trước rồi relay bắn lên Kafka nên không mất sự kiện khi app crash. Consumer cam kết offset thủ công sau khi ghi DB thành công, vì cam kết tự động theo thời gian có thể đánh dấu đã đọc cả những message chưa xử lý xong khi app sập giữa chừng."
+
+**Tầng 3 — vì sao chọn:** "Trước khi có Kafka, Order gọi REST trực tiếp tới Payment và Stock. Khi Stock chậm 2 giây, toàn bộ luồng đặt hàng p99 vọt theo. Chuyển sang sự kiện giúp đặt hàng trả về ngay sau khi ghi DB và outbox, còn các hệ thống còn lại xử lý nền. Giá phải trả: message có thể trùng, không có thứ tự toàn cục giữa các partition, và phải tự thiết kế DLQ cùng quy trình replay."
+
+**Tầng 4 — sự cố thật:** "Một tối khuyến mãi, lag tăng đều 40.000 message mỗi phút. Tôi kiểm tra theo thứ tự: một là lag có tập trung ở một partition không, đáp án là partition 7 chiếm 78 phần trăm lag. Hai là consumer của partition 7 có exception lạ không, tìm thấy một khách hàng doanh nghiệp có đơn chứa 400 dòng hàng, việc tính phí mất 9 giây cho mỗi message. Kết luận nút nghẽn là dữ liệu lệch chứ không phải hạ tầng. Cách xử lý đêm đó là tách việc tính phí nặng ra xử lý bất đồng bộ trong nội bộ consumer và chuyển các đơn lớn sang làn riêng. Lag đưa về 0 trong 26 phút, sau đó chúng tôi thêm metric thời gian xử lý theo kích thước đơn."
+
+**Tầng 5 — giả định:** "Nếu số partition ít hơn số consumer thì consumer thừa sẽ đứng chơi, nên tăng partition phải đi kèm đánh giá thứ tự vì đổi số partition làm thay đổi khóa. Nếu DLQ đầy thì không xóa mà xử lý tay theo lô, vì xóa là mất dữ liệu nghiệp vụ."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu message bị trùng?** Consumer idempotent bằng event id trong DB, xử lý lại không tạo hai khoản thu hay hai lần trừ kho.
+- **Nếu message sai thứ tự?** Cùng một đơn dùng chung khóa partition nên thứ tự được giữ; chỉ khi đổi số partition mới phải dừng producer và drain hết topic cũ.
+- **Nếu tải vào tăng mười lần?** Tăng partition và consumer theo tỉ lệ, nhưng trước hết kiểm tra consumer có gọi DB chậm hay không, vì thêm consumer không cứu được một truy vấn chậm.
+
+### Lỗi hay gặp khi kể dự án
+
+- Cho rằng Kafka đảm bảo xử lý đúng một lần tuyệt đối, trong khi thực tế cần consumer idempotent mới đạt ngữ nghĩa đó.
+- Tăng số consumer khi lag tăng mà chưa kiểm tra một partition bị kẹt hay do dữ liệu lệch.
+- Cam kết offset tự động và mất message khi app crash giữa chừng.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Topic chính của dự án bạn có bao nhiêu partition, khóa partition là trường nào?
+2. Consumer group gồm những ai, mỗi consumer phụ trách bao nhiêu partition?
+3. Offset được commit khi nào, crash giữa xử lý thì chuyện gì xảy ra?
+4. Một lần lag tăng thật: bạn kiểm tra theo thứ tự các bước nào và kết luận ở đâu?
+5. Message trùng và sai thứ tự được hệ thống của bạn xử lý ra sao?
+6. DLQ của bạn chứa gì, ai xử lý, bao lâu xem xét lại một lần?
+
+> Senior tip: Khi lag tăng, đừng vội tăng consumer. Hãy hỏi trước ba câu: lag tập trung ở một partition hay mọi partition, consumer chậm ở DB hay ở logic nghiệp vụ, và một message độc có đang chặn cả hàng hay không. Ba câu này trả lời trong 5 phút tiết kiệm cả đêm đoán mò.`,
+  follow: [
+    'Đơn chứa 400 dòng hàng làm phình thời gian xử lý: bạn tách làn riêng theo tiêu chí nào để không phá vỡ thứ tự của đơn đó?',
+    'Replay từ DLQ sau khi đã sửa lỗi: làm sao tránh xử lý trùng với những message đã thành công một phần?',
+    'Khi nào bạn chấp nhận tăng số partition giữa chừng, và quy trình drain topic cũ diễn ra thế nào?'
+  ],
+  tags: ['Đào sâu dự án', 'Kafka', 'microservice', 'consumer lag', 'DLQ', 'outbox', 'idempotency']
+},
+{
+  id: 'scenario-228',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'CV của bạn ghi bạn bảo trì hệ thống Java 8, Spring Boot 2. Bạn hãy mô tả cách nâng cấp lên Java 17 và Spring Boot 3 mà không làm gãy hệ thống đang chạy thật?',
+  a: `**Tóm tắt:** Nâng cấp hệ thống cũ an toàn gồm bốn việc: đóng băng hành vi bằng test trước khi đổi phiên bản, nâng từng lớp một (JDK trước, framework sau), đổi javax sang jakarta ở đúng chỗ framework quy định, và triển khai theo đợt nhỏ có đường quay lui. Câu trả lời yếu là "sửa lỗi biên dịch rồi chạy lại". Câu trả lời mạnh nêu được số liệu trước và sau: thời gian build, tỉ lệ test pass, thời gian phản hồi của API.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Hệ thống cũ lớn cỡ nào, bao nhiêu module, có test không? | Số dòng code, số service, độ bao phủ test thật | Nói hệ thống lớn mà không biết bao nhiêu module là kể không thật |
+| 2. Kiến trúc | Hệ thống gồm những thành phần nào trước khi nâng cấp? | Sơ đồ các module và điểm tích hợp bên ngoài | Chỉ nêu phiên bản Java và Spring mà không vẽ được hệ thống |
+| 3. Vì sao chọn thứ tự | Vì sao nâng JDK trước Spring, hay làm ngược lại? | Lý do thứ tự: tách hai đợt rủi ro để dễ quay lui | Làm cả hai cùng lúc rồi lỗi không biết do lớp nào |
+| 4. Sự cố và khó khăn | Gặp lỗi biên dịch và lỗi hành vi nào khó nhất? | Ví dụ thật: đổi package, đổi mặc định của Hibernate | Chỉ kể lỗi thiếu dấu chấm phẩy, không có chiều sâu |
+| 5. Giả định | Nếu nâng cấp làm chậm hệ thống hoặc lỗi production thì sao? | Đo trước sau, feature flag, kế hoạch rollback cụ thể | Đáp có rollback chung chung mà không nói giữ bản cũ bao lâu |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Hệ thống legacy Java 8 trước nâng cấp
+dir: TB
+user((Người dùng nội bộ)) -> web[Ứng dụng web Java 8]
+web -> db[(Oracle cũ)]
+web -> file[(Lưu trữ tệp)]
+job[Batch đêm] -> db
+web --> mail[Hệ thống gửi mail]
+group Hệ thống hiện tại: web, db, file, job, mail
+~~~
+
+~~~seq
+title: Quy trình nâng cấp theo từng bước
+actors: Dev | CI | QA | Prod
+Dev -> CI: gui nhanh JDK 17, van Spring cu
+CI --> Dev: test pass, so sanh hanh vi
+Dev -> CI: doi javax sang jakarta tung module
+CI --> Dev: phat hien loi Hibernate 6
+Dev -> QA: ban staging de kiem thu tay
+QA --> Prod: phan tich rui ro, chot lich
+Prod --> Dev: deploy canary 5 phan tram
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Hệ thống tôi bảo trì là phần mềm quản lý kho nội bộ hư cấu, một ứng dụng Spring Boot 2.7 trên Java 8, khoảng 61.000 dòng code Java trong 4 module Maven, database Oracle. Đội có 5 dev và 2 QA. Độ bao phủ test tự động chỉ khoảng 6 phần trăm, phần lớn tính năng được kiểm thử tay. Build toàn bộ mất khoảng 7 phút, deploy tay khoảng 40 phút."
+
+**Tầng 2 — kiến trúc:** "Hệ thống có một ứng dụng web phục vụ màn hình nội bộ, một batch chạy đêm tính tồn kho và lập báo cáo, cùng các tích hợp gửi mail và đọc file từ hệ thống kế toán cũ. Trước khi nâng cấp, việc đầu tiên tôi làm không phải sửa code mà là dựng đường ống CI chạy trên môi trường giống production, vì không có CI thì không biết thay đổi nào làm gãy module nào."
+
+**Tầng 3 — vì sao chọn thứ tự:** "Chúng tôi tách nâng cấp làm hai đợt riêng biệt. Đợt một lên JDK 17 nhưng vẫn giữ Spring Boot 2.7, vì JDK 17 còn hỗ trợ phần lớn thư viện cũ và Spring Boot 2.7 chính thức hỗ trợ từ JDK 8 tới JDK 17. Đợt hai mới lên Spring Boot 3 và đổi javax sang jakarta. Tách hai đợt giúp khi có lỗi, chúng tôi biết lỗi do JDK hay do framework. Nhược điểm là tốn thêm một chu trình kiểm thử, khoảng 3 tuần, nhưng đổi lại mỗi đợt chỉ có một nhóm rủi ro."
+
+**Tầng 4 — khó khăn thật:** "Khó khăn lớn nhất ở đợt hai là Hibernate 6 thay đổi cách dịch một số truy vấn JPQL cũ và mặc định đặt tên cột khác, khiến hai báo cáo tồn kho lệch số nhỏ so với bản cũ dù dữ liệu không đổi. Cách xử lý là viết characterization test cho đúng hai báo cáo đó: chạy cùng một tập dữ liệu đầu vào trên bản cũ và bản mới, so sánh đầu ra từng ô. Sau khi chốt hành vi, chúng tôi mới sửa code và cho chạy song song trên staging 1 tuần. Kết quả build giảm từ 7 phút xuống 4 phút 20 giây nhờ JDK mới và cache dependency, tỉ lệ lỗi hồi quy trong quý đầu sau nâng cấp là 2 ticket, thấp hơn mức trung bình 5 ticket của các quý trước."
+
+**Tầng 5 — giả định:** "Nếu sau nâng cấp p99 tăng, chúng tôi so sánh với số liệu đã đo trước nâng cấp trong 2 tuần chứ không đoán cảm tính. Nếu lỗi nghiêm trọng, quay lui về bản Boot 2.7 đã đóng gói sẵn, vì schema database không thay đổi trong đợt nâng cấp này nên quay lui không cần khôi phục dữ liệu."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần sau nâng cấp?** Đo lại điểm nghẽn cũ, thường là truy vấn chậm đã có từ trước chứ không phải do phiên bản mới, rồi tối ưu truy vấn thay vì đổ lỗi cho framework.
+- **Nếu mất database khi đang nâng cấp?** Vì không đổi schema nên bản cũ vẫn đọc được dữ liệu, chỉ cần quay lui ứng dụng, không cần khôi phục.
+- **Nếu một thư viện cũ không có bản tương thích?** Đánh giá thay thế thư viện đó bằng phương án nhẹ hơn, hoặc giữ một tiến trình Java cũ riêng cho phần tích hợp thay vì ép cả hệ thống chờ.
+
+### Lỗi hay gặp khi kể dự án
+
+- Kể nâng cấp như bài tập sửa lỗi biên dịch, không nhắc tới test chốt hành vi và đo số liệu trước sau.
+- Gộp nâng JDK, nâng Spring và đổi schema database vào một đợt duy nhất, khiến không quay lui được.
+- Không biết Boot 2.7 hỗ trợ chạy trên JDK 17 nên thiếu mất phương án tách hai đợt an toàn.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống của bạn có bao nhiêu module, chạy Java và Spring phiên bản nào?
+2. Độ bao phủ test hiện tại là bao nhiêu, phần nào chưa có test tự động?
+3. Bạn sẽ nâng JDK trước hay framework trước, vì sao thứ tự đó an toàn hơn?
+4. Những thay đổi breaking nào của đợt nâng cấp bạn dự đoán sẽ gặp?
+5. Bạn đóng băng hành vi của phần nào bằng characterization test trước khi sửa?
+6. Thời gian build và deploy hiện tại là bao nhiêu, mục tiêu sau nâng cấp là gì?
+
+> Senior tip: Nâng cấp hệ thống cũ không khó ở kỹ thuật đổi phiên bản, mà khó ở tâm lý sợ hãi của cả đội vì không có test. Việc đáng giá nhất không phải là bản mới, mà là đường ống CI và vài chục characterization test cho các luồng tiền và báo cáo quan trọng nhất.`,
+  follow: [
+    'Vì sao tách nâng JDK và nâng Spring Boot làm hai đợt lại an toàn hơn, và bạn đo rủi ro giảm được thế nào?',
+    'Hibernate 6 đổi mặc định đặt tên cột: bạn phát hiện lệch số liệu báo cáo bằng cách nào?',
+    'Thư viện cũ không chạy trên JDK 17: bạn quyết định thay thế hay giữ tiến trình riêng dựa trên tiêu chí nào?'
+  ],
+  tags: ['Đào sâu dự án', 'legacy', 'Java 17', 'Spring Boot 3', 'jakarta', 'nâng cấp', 'characterization test']
+},
+{
+  id: 'scenario-229',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây hệ thống báo cáo chạy trên hàng triệu dòng. Hãy mô tả kiến trúc, rồi cho tôi biết: truy vấn báo cáo chậm 40 giây thì bạn tối ưu theo thứ tự nào?',
+  a: `**Tóm tắt:** Báo cáo và batch (xử lý hàng loạt theo lịch) khác API thông thường ở chỗ chúng quét rất nhiều dữ liệu và có thể chạy nền. Thứ tự tối ưu đúng là: đọc kế hoạch thực thi EXPLAIN để biết quét toàn bảng hay đã dùng index, sửa truy vấn và phân trang dạng keyset thay vì OFFSET sâu, chuyển công việc nặng ra khỏi giờ cao điểm bằng batch, và cuối cùng mới cân nhắc bảng tổng hợp sẵn hoặc tách kho đọc riêng.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Báo cáo quét bao nhiêu dòng, chạy bao lâu? | Số dòng, thời gian chạy, khung giờ cho phép | Không nhớ số dòng thì không chứng minh được đã tối ưu thật |
+| 2. Kiến trúc | Báo cáo đọc DB giao dịch hay kho riêng? | Tách đường đọc khỏi đường ghi và lý do chọn | Chạy báo cáo nặng trên DB giao dịch giờ cao điểm |
+| 3. Vì sao chọn | Vì sao không cứ thêm index cho nhanh? | Hiểu giá của index, khi nào quét toàn bảng lại rẻ hơn | Đáp cứ thêm index mọi cột là thiếu tư duy trade-off |
+| 4. Sự cố và tối ưu | Truy vấn 40 giây tối ưu theo thứ tự nào? | EXPLAIN trước, điều kiện lọc, phân trang, cuối cùng hạ tầng | Nhảy ngay vào tăng RAM mà chưa đọc kế hoạch truy vấn |
+| 5. Giả định | Dữ liệu tăng mười lần, job chạy hai instance thì sao? | Chia việc theo khoảng khóa, checkpoint để chạy lại | Một luồng đọc cả triệu dòng vào bộ nhớ gây hết bộ nhớ |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Báo cáo và batch dữ liệu lớn
+dir: TB
+db[(DB giao dịch)] --> cdc[Tiến trình đồng bộ]
+cdc --> wh[(Kho đọc báo cáo)]
+sched[Lập lịch đêm] -> batch[Spring Batch]
+batch -> wh
+batch -> out[(File báo cáo)]
+user((Người xem báo cáo)) -> api[API báo cáo]
+api -> wh
+group Tách đường đọc khỏi đường ghi: db, cdc, wh, batch, out, api
+~~~
+
+~~~seq
+title: Truy van cham 40 giay toi uu tung buoc
+actors: Dev | DB | Batch | User
+Dev -> DB: chay EXPLAIN truoc khi toi uu
+DB --> Dev: quet toan bang, khong dung index
+Dev -> DB: them loc theo ngay, dung keyset
+DB --> Dev: giam tu 40 giay xuong 3 giay
+Dev -> Batch: chuyen tong hop sang dem
+Batch --> User: sang doc bang tong hop san
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Hệ thống báo cáo doanh thu của chúng tôi hư cấu có bảng orders khoảng 84 triệu dòng, tăng thêm chừng 1,2 triệu dòng mỗi ngày. Báo cáo theo ngày chạy lúc 2 giờ sáng phải xong trước 5 giờ sáng để kế toán dùng. Trước khi tối ưu, một báo cáo theo chi nhánh mất 40 giây. Sau tối ưu, cùng báo cáo trả về trong 2,8 giây từ bảng tổng hợp, batch đêm rút từ 3 giờ 10 phút xuống 38 phút."
+
+**Tầng 2 — kiến trúc:** "Chúng tôi tách kho đọc báo cáo riêng khỏi DB giao dịch. Đường đồng bộ chạy nền chép thay đổi sang, còn bảng tổng hợp theo ngày và chi nhánh tính sẵn trong batch đêm. API báo cáo ban ngày chỉ đọc bảng tổng hợp nhỏ, nên ban ngày chấp nhận số liệu chậm một chút so với thời gian thực để đổi lấy tốc độ và không làm nghẽn DB giao dịch."
+
+**Tầng 3 — vì sao chọn:** "Nhiều người nghĩ cứ thêm index là xong, nhưng index trên bảng ghi liên tục làm chậm tốc độ ghi và tốn dung lượng, đôi khi gấp đôi kích thước bảng. Với báo cáo quét phần lớn dữ liệu theo ngày, việc tính sẵn bảng tổng hợp mỗi đêm rẻ hơn nhiều so với mỗi lần kế toán bấm nút lại quét 84 triệu dòng. Chúng tôi chỉ thêm index cho cột lọc thường xuyên trên đường đọc trực tiếp, ví dụ trạng thái đơn và ngày tạo."
+
+**Tầng 4 — tối ưu truy vấn 40 giây:** "Thứ tự tôi làm là bốn bước. Một, chạy EXPLAIN và thấy truy vấn quét toàn bảng vì điều kiện lọc nằm trên cột không có index và hàm bao quanh cột khiến index không dùng được. Hai, viết lại điều kiện thành khoảng ngày rõ ràng và bỏ hàm bao quanh cột. Ba, đổi phân trang OFFSET sâu sang keyset theo khóa chính, vì trang thứ mười nghìn trước đó phải đếm qua 300.000 dòng. Bốn, chuyển tổng hợp nặng sang batch đêm ghi bảng tổng hợp. Mỗi bước đo lại thời gian, tổng giảm từ 40 giây xuống 2,8 giây trên bảng tổng hợp và 11 giây nếu buộc quét bảng gốc trong trường hợp khẩn."
+
+**Tầng 5 — giả định:** "Nếu dữ liệu tăng mười lần, bảng tổng hợp theo ngày vẫn nhỏ nên đường đọc an toàn; batch được chia theo khoảng khóa ngày để chạy song song nhiều luồng. Nếu hai instance batch vô tình cùng chạy, khóa phân tán theo tên job ngăn instance thứ hai khởi động, checkpoint lưu tiến độ theo khoảng khóa để khi sập chỉ chạy lại phần chưa xong."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu dữ liệu tăng mười lần?** Bảng tổng hợp vẫn phát triển chậm, nhưng batch cần chia theo ngày và kiểm tra dung lượng, không để một job đọc toàn bộ vào bộ nhớ.
+- **Nếu mất kho đọc báo cáo?** Báo cáo tạm thời đọc DB giao dịch với giới hạn thời gian, ngoài giờ cao điểm, rồi đồng bộ lại từ mốc đã ghi.
+- **Nếu hai job chạy cùng lúc?** Khóa phân tán ngăn trùng, mỗi khoảng khóa có trạng thái riêng để chạy lại an toàn giữa chừng.
+
+### Lỗi hay gặp khi kể dự án
+
+- Không bao giờ nhắc EXPLAIN, chỉ biết thêm index hoặc tăng RAM server.
+- Dùng OFFSET sâu cho phân trang hàng triệu dòng, không biết keyset nhảy thẳng tới vị trí cần đọc.
+- Đọc toàn bộ dữ liệu vào bộ nhớ trong batch rồi mới xử lý, dẫn tới hết bộ nhớ khi dữ liệu tăng.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Bảng lớn nhất của bạn có bao nhiêu dòng và tăng bao nhiêu mỗi ngày?
+2. Báo cáo đọc từ DB nào, chạy lúc mấy giờ với thời hạn xong là khi nào?
+3. Lần gần nhất bạn đọc EXPLAIN, bạn nhìn thấy dấu hiệu quét toàn bảng ở đâu?
+4. Phân trang dùng OFFSET hay keyset, trang sâu nhất mất bao lâu?
+5. Phần nào được tính sẵn trong đêm, phần nào tính trực tiếp ban ngày?
+6. Batch có checkpoint không, sập giữa chừng thì chạy lại từ đâu?
+
+> Senior tip: Tối ưu báo cáo là trò chơi của thứ tự. Đọc EXPLAIN tốn 2 phút có thể tiết kiệm cả tuần thêm index sai chỗ. Và bảng tổng hợp tính sẵn trong đêm thường đáng giá hơn bất kỳ nâng cấp phần cứng nào cho người dùng ban ngày.`,
+  follow: [
+    'Hàm bao quanh cột lọc khiến index không được dùng: bạn viết lại điều kiện thành khoảng giá trị thế nào?',
+    'Bảng tổng hợp theo ngày tính sẵn nhưng số liệu ban ngày chậm một nhịp: bạn giải thích độ trễ đó với nghiệp vụ ra sao?',
+    'Hai instance batch cùng chạy bị khóa phân tán chặn: khóa hết hạn giữa chừng thì instance còn lại xử lý thế nào?'
+  ],
+  tags: ['Đào sâu dự án', 'batch', 'báo cáo', 'EXPLAIN', 'keyset pagination', 'Spring Batch', 'tối ưu truy vấn']
+},
+{
+  id: 'scenario-230',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Bạn là tech lead của một dự án mới. Hãy cho tôi biết: bạn chọn kiến trúc thế nào khi team bất đồng, xử lý nợ kỹ thuật ra sao, và ước lượng công việc kiểu gì cho sát?',
+  a: `**Tóm tắt:** Tech lead (trưởng nhóm kỹ thuật) không phải người code giỏi nhất, mà là người biến bất đồng thành quyết định có ghi lại lý do, biến nợ kỹ thuật thành hạng mục có thời hạn trả, và biến ước lượng từ cảm giác thành dữ liệu đo được của chính team. Hãy gắn với một dự án thật: một quyết định gây tranh cãi 3 tuần, một khoản nợ được trả sớm, một lần ước lượng sai.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Team bao nhiêu người, dự án phải ra mắt khi nào? | Quy mô team, thời hạn cứng, ràng buộc thật | Kể vai trò lead mà không nói team mấy người là mơ hồ |
+| 2. Kiến trúc | Bạn chọn kiến trúc nào và quyết định đó được chốt thế nào? | Phương án so sánh, tiêu chí, ADR được ghi lại | Đáp theo ý mình thắng đa số mà không có tiêu chí đo được |
+| 3. Vì sao chọn cách ra quyết định đó | Khi hai senior bất đồng 3 tuần thì bạn làm gì? | Thu hẹp bằng thử nghiệm nhỏ hoặc spike có thời hạn | Kể chuyện áp quyền của mình là dấu hiệu lead độc đoán |
+| 4. Sự cố và quản trị | Nợ kỹ thuật nào được trả vì sao, ước lượng sai lần nào? | Số liệu nợ, chi phí trì hoãn, bài học ước lượng | Chỉ nói sẽ refactor khi rảnh, không có kế hoạch trả nợ cụ thể |
+| 5. Giả định | Deadline bị rút ngắn một nửa thì bạn cắt gì trước? | Biết thứ tự ưu tiên: cốt lõi trước, tiện nghi sau | Cắt đều mọi thứ một chút khiến tính năng lõi cũng hỏng |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Quy trình ra quyết định kiến trúc
+dir: TB
+debat((Tranh luận trong team)) -> opt[Xem các phương án]
+opt -> spike[Chạy thử nghiệm nhỏ]
+spike -> metric{Đo được kết quả?}
+metric -> adr[Ghi ADR một trang]
+adr -> implement[Triển khai theo đợt]
+implement -> review{Đạt tiêu chí?}
+review -> adr: khong, sua lai quyet dinh
+review -> done[Chot va theo doi so lieu]
+group Quy trình quyết định: debat, opt, spike, metric, adr, implement, review, done
+~~~
+
+~~~seq
+title: Bat dong keo dai ba tuan duoc chot
+actors: Lead | Senior A | Senior B | PM
+Senior A -> Lead: de xuat goi REST dong bo
+Senior B -> Lead: de xuat su kien Kafka
+Lead -> PM: xin mot tuan spike hai phuong an
+Lead --> Senior A: lam thu REST cho mot luong
+Lead --> Senior B: lam thu Kafka cho luong do
+Lead -> PM: trinh so do do duoc va ADR
+PM --> Lead: chon phuong an, cat tinh nang phu
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm tech lead cho một dự án hư cấu về nền tảng đặt lịch khám, team 7 dev, 2 QA, 1 PM, phải ra mắt bản đầu trong 4 tháng vì đã ký hợp đồng với chuỗi phòng khám. Việc đầu tiên của tôi là thống nhất cách ra quyết định và cách ước lượng."
+
+**Tầng 2 — kiến trúc:** "Chúng tôi chọn modular monolith: một ứng dụng Spring Boot chia module rõ theo đặt lịch, thanh toán, thông báo, ranh giới kiểm tra bằng test kiến trúc. Team mới, tải vừa phải, cần ra mắt nhanh; tách microservice ngay sẽ tốn hạ tầng vận hành mà chưa có bằng chứng cần chia nhỏ. Module cần scale độc lập thì tách sau theo ranh giới sẵn có."
+
+**Tầng 3 — bất đồng trong team:** "Hai senior tranh luận 3 tuần việc hoàn tiền nên đi REST đồng bộ hay sự kiện Kafka. Tôi không bỏ phiếu mà xin PM cho một tuần spike: mỗi người làm thử một luồng hoàn tiền trên dữ liệu giả lập tải gấp 5 lần thực tế. Kết quả: REST đơn giản hơn nhưng khi cổng thanh toán chậm 2 giây thì luồng đặt lịch bị kéo theo; sự kiện tách rời tốt hơn, đổi lại thêm vận hành hàng đợi. Chúng tôi chọn sự kiện cho hoàn tiền và ghi lập luận vào ADR để sáu tháng sau không ai tranh luận lại từ đầu."
+
+**Tầng 4 — nợ kỹ thuật và ước lượng:** "Nợ lớn nhất chủ ý tạo ra: gửi mail trực tiếp trong luồng đặt lịch, chưa có hàng đợi. Tôi ghi nợ này kèm chi phí trì hoãn: gửi mail làm p99 đặt lịch tăng 300 mili giây. Chúng tôi trả nợ ngay sau đợt ra mắt đầu. Về ước lượng, lần sai nặng nhất là tính năng tích hợp lịch với hệ thống cũ của bệnh viện, ước 2 tuần nhưng mất 6 tuần vì chưa biết hệ thống cũ không có tài liệu và dữ liệu thật khác tài liệu. Từ đó mọi tích hợp chưa từng chạm tới đều phải spike 3 ngày trước khi ước lượng, và ước lượng luôn kèm khoảng tin cậy."
+
+**Tầng 5 — giả định:** "Nếu deadline bị rút một nửa, tôi cắt theo thứ tự đã thống nhất từ đầu: bỏ báo cáo nâng cao, bỏ thông báo qua nhiều kênh để giữ email, giữ nguyên đặt lịch, thanh toán và hoàn tiền vì đó là lõi đã cam kết trong hợp đồng, và tôi không cắt kiểm thử phần tiền."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu team vẫn bất đồng sau spike?** Đặt thời hạn chốt cứng và người chịu trách nhiệm cuối cùng, ghi rõ phương án bị loại và điều kiện mở lại quyết định.
+- **Nếu nợ kỹ thuật phình to không trả được?** Đóng băng tính năng mới một sprint trả nợ nguy hiểm nhất, trình PM bằng chi phí trì hoãn đo được.
+- **Nếu ước lượng sai gấp ba lần?** Báo sớm ngay khi phát hiện lệch, chia phần còn lại thành phần chắc chắn và phần rủi ro.
+
+### Lỗi hay gặp khi kể dự án ở vai lead
+
+- Kể quyết định kiến trúc như chiến thắng cá nhân, không nhắc tới phương án bị loại và vì sao nó thua.
+- Không có ADR hay bất kỳ văn bản quyết định nào, sáu tháng sau team lại tranh luận lại từ đầu.
+- Nói nợ kỹ thuật sẽ trả khi rảnh, trong khi lịch không bao giờ rảnh nên nợ đó chỉ phình lên.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Team của bạn có bao nhiêu người, bạn chịu trách nhiệm quyết định gì và quyết định gì không thuộc về bạn?
+2. Một quyết định kiến trúc bạn từng chốt: phương án nào bị loại và số liệu nào khiến nó thua?
+3. Bạn ghi quyết định ở đâu, đồng nghiệp mới vào có tìm lại được lý do không?
+4. Nợ kỹ thuật nguy hiểm nhất của dự án bạn là gì, chi phí trì hoãn của nó tính bằng số nào?
+5. Lần ước lượng sai nhất của bạn là bao nhiêu, nguyên nhân gốc là chưa biết điều gì?
+6. Khi bất đồng kéo dài, bạn dùng thử nghiệm hay bỏ phiếu, và thời hạn chốt là bao lâu?
+
+> Senior tip: Lead giỏi tạo quy trình để cả team sai ít đi theo thời gian: tranh luận được giới hạn bằng thử nghiệm đo được, quyết định được ghi lại để không tranh cãi lại, và ước lượng được hiệu chỉnh bằng dữ liệu của lần trước. Ba thứ đó đáng giá hơn mọi framework.`,
+  follow: [
+    'Modular monolith của bạn kiểm tra ranh giới module bằng test thế nào, và vi phạm ranh giới bị xử lý ra sao?',
+    'Spike một tuần cho hai phương án hoàn tiền: bạn đo những chỉ số nào để PM tin vào kết quả?',
+    'Nợ kỹ thuật gửi mail trực tiếp khiến p99 tăng 300 mili giây: bạn thuyết phục PM dành một đợt riêng để trả nợ bằng lập luận gì?'
+  ],
+  tags: ['Đào sâu dự án', 'tech lead', 'kiến trúc', 'ADR', 'nợ kỹ thuật', 'ước lượng', 'quyết định']
+}
 
 );
