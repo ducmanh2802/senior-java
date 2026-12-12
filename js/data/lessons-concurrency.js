@@ -4390,70 +4390,70 @@ Lưu ý: reference solution dùng index trong loop để gán {{"ERR-" + i}} khi
     'Viet dung co dung luong va cong bao ket qua an toan qua bien volatile',
   ],
   body: `### Tóm tắt
-Java Memory Model (JMM) la "hop dong" giua chuong trinh Java va phan cung/JIT: no quy dinh khi nao mot luong duoc phep thay gia tri ma luong khac vua ghi. Mac dinh, ghi cua luong A **khong** tu dong hien len ngay cho luong B — luong B co the thay gia tri cu, thap chi khong bao thoi thay thay doi. {{volatile}} tao quan he **happens-before** giua lan ghi va lan doc sau do tren cung bien, giup luong B chac chan thay gia tri moi nhat. Bai nay giai thich tu co ban: cache cua CPU, tai sao vong lap co the bi hoist thanh vo han, cac quy tac happens-before, va volatile dam bao / khong dam bao gi.
+Java Memory Model (JMM) là "hợp đồng" giữa chương trình Java và phần cứng/JIT: nó quy định khi nào một luồng được phép thấy giá trị mà luồng khác vừa ghi. Mặc định, ghi của luồng A **không** tự động hiện lên ngay cho luồng B — luồng B có thể thấy giá trị cũ, thấp chí không bao thời thấy thay đổi. {{volatile}} tạo quan hệ **happens-before** giữa lần ghi và lần đọc sau đó trên cùng biến, giúp luồng B chắc chắn thấy giá trị mới nhất. Bài này giải thích từ cơ bản: cache của CPU, tại sao vòng lặp có thể bị hoist thành vô hạn, các quy tắc happens-before, và volatile đảm bảo / không đảm bảo gì.
 
-### Vi sao luong B co the khong thay ghi cua luong A
-Moi nhan vien (core) cua CPU co cache rieng va mot vung doi goi **store buffer**. Khi luong A ghi mot bien, gia tri co the chi nam trong store buffer cua nhan vien A mot lat, con luong B chay tren nhan vien khac van doc gia tri cu tu cache cua minh. Ngoai ra, compiler/JIT co the **xep lai thu tu** cac lenh (reordering) miễn ket qua trong **mot** luong khong doi.
+### Vì sao luồng B có thể không thấy ghi của luồng A
+Mỗi nhân viên (core) của CPU có cache riêng và một vùng đợi gọi **store buffer**. Khi luồng A ghi một biến, giá trị có thể chỉ nằm trong store buffer của nhân viên A một lát, còn luồng B chạy trên nhân viên khác vẫn đọc giá trị cũ từ cache của mình. Ngoài ra, compiler/JIT có thể **xếp lại thứ tự** các lệnh (reordering) miễn kết quả trong **một** luồng không đổi.
 
-Ví du, doan code sau co the chay **mai mai** tren luong A:
+Ví dụ, đoạn code sau có thể chạy **mãi mãi** trên luồng A:
 ~~~java
 class Flag {
-    private boolean stop = false;   // BINH THUONG, khong volatile
-    void loop() { while (!stop) { /* lam viec nhe */ } }   // luong A
-    void stopNow() { stop = true; }                           // luong B goi
+    private boolean stop = false;   // BÌNH THƯỜNG, không volatile
+    void loop() { while (!stop) { /* làm việc nhé */ } }   // luồng A
+    void stopNow() { stop = true; }                           // luồng B gọi
 }
 ~~~
-Luong B gan stop = true, nhung luong A co the van quay vong mai vi:
-1. **JIT hoisting**: JIT thay than vong lap khong ghi {{stop}}, nen doc {{stop}} **mot lan** roi bien vong lap thanh {{if (!stop) while (true)}} — tu doa khong bao thoi doc lai bo nho.
-2. **Store buffer / cache rieng**: lenh ghi cua luong B co the con nam trong store buffer, chua flush ra RAM/cache chung.
-3. **Reordering**: hai lenh ghi vao hai bien khac co the duoc luong khac thay theo thu tu nghich lai.
+Luồng B gán stop = true, nhưng luồng A có thể vẫn quay vòng mãi vì:
+1. **JIT hoisting**: JIT thấy thân vòng lặp không ghi {{stop}}, nên đọc {{stop}} **một lần** rồi biến vòng lặp thành {{if (!stop) while (true)}} — từ đóa không bao thời đọc lại bộ nhớ.
+2. **Store buffer / cache riêng**: lệnh ghi của luồng B có thể còn nằm trong store buffer, chưa flush ra RAM/cache chung.
+3. **Reordering**: hai lệnh ghi vào hai biến khác có thể được luồng khác thấy theo thứ tự nghịch lại.
 
-Java khong bat ban hieu tung loai CPU. Thay vao do, JMM dua ra hop dong: neu hai thao tac co quan he **happens-before** thi ket qua cua thao tac truoc chac chan duoc thay boi thao tac sau. Khong co quan he do thi moi ket qua deu hop le, ke ca "khong bao thoi thay" — goi la **data race**.
+Java không bắt bạn hiểu từng loại CPU. Thay vào đó, JMM đưa ra hợp đồng: nếu hai thao tác có quan hệ **happens-before** thì kết quả của thao tác trước chắc chắn được thấy bởi thao tác sau. Không có quan hệ đó thì mọi kết quả đều hợp lệ, kể cả "không bao thời thấy" — gọi là **data race**.
 
-### Cac quy tac happens-before can thuoc
-| Quy tac | Nghia thuc te |
+### Các quy tắc happens-before cần thuộc
+| Quy tắc | Nghĩa thực tế |
 |---|---|
-| Program order | Trong **mot** luong, lenh truoc happens-before lenh sau |
-| Monitor lock | {{unlock}} mot monitor happens-before moi {{lock}} sau do tren **cung** monitor |
-| Volatile write/read | Ghi bien volatile happens-before moi lan doc sau do cua **cung** bien do |
-| Thread start | {{t.start()}} happens-before moi lenh trong luong {{t}} |
-| Thread join | Moi lenh trong {{t}} happens-before {{t.join()}} tra ve (hoac {{isAlive()}} tra ve false) |
-| Thread interrupt | {{t.interrupt()}} happens-before luc {{t}} phat hien bi interrupt |
-| Final field | Ghi field {{final}} trong constructor duoc thay dung boi luong nao nhan reference sau khi constructor xong (neu khong de lo {{this}}) |
-| Transitivity | A hb B va B hb C thi A hb C |
+| Program order | Trong **một** luồng, lệnh trước happens-before lệnh sau |
+| Monitor lock | {{unlock}} một monitor happens-before mọi {{lock}} sau đó trên **cùng** monitor |
+| Volatile write/read | Ghi biến volatile happens-before mọi lần đọc sau đó của **cùng** biến đó |
+| Thread start | {{t.start()}} happens-before mọi lệnh trong luồng {{t}} |
+| Thread join | Mọi lệnh trong {{t}} happens-before {{t.join()}} trả về (hoặc {{isAlive()}} trả về false) |
+| Thread interrupt | {{t.interrupt()}} happens-before lúc {{t}} phát hiện bị interrupt |
+| Final field | Ghi field {{final}} trong constructor được thấy đúng bởi luồng nào nhận reference sau khi constructor xong (nếu không để lộ {{this}}) |
+| Transitivity | A hb B và B hb C thì A hb C |
 
-Vi du "piggyback" tren volatile — bien {{data}} thong duoc bao ve nhi bien cong {{ready}} volatile:
+Ví dụ "piggyback" trên volatile — biến {{data}} thông được bảo vệ nhị biến cổng {{ready}} volatile:
 ~~~java
-int data;                    // bien thuong
-volatile boolean ready;      // bien "cong"
+int data;                    // biến thường
+volatile boolean ready;      // biến "cổng"
 
 data = 42;                   // (1) program order: (1) hb (2)
 ready = true;                // (2) ghi volatile
 
-if (ready) {                 // (3) doc volatile thay true: (2) hb (3)
-    System.out.println(data); // (4) ban cua: chac chan in 42
+if (ready) {                 // (3) đọc volatile thấy true: (2) hb (3)
+    System.out.println(data); // (4) bạn của: chắc chắn in 42
 }
 ~~~
-Dieu kien: luong B phai **doc chinh bien volatile do** va **thay gia tri** A vua ghi. Doc mot volatile khac thi khong co quan he happens-before nao.
+Điều kiện: luồng B phải **đọc chính biến volatile đó** và **thấy giá trị** A vừa ghi. Đọc một volatile khác thì không có quan hệ happens-before nào.
 
-### volatile dam bao gi, khong dam bao gi
-- **Visibility**: moi lan doc volatile lay gia tri moi nhat theo thu tu dong bo; JIT khong duoc cache no trong thanh ghi hay hoist ra khoi vong lap.
-- **Ordering**: lenh ghi thong thuong **truoc** mot lenh ghi volatile khong duoc di xuoi sau no; lenh doc thong thuong **sau** mot lenh doc volatile khong duoc di len truoc no.
-- **Atomic cho long/double**: ghi {{long}}/{{double}} thong thuong co the bi tach thanh hai nua 32 bit; khai bao volatile thi khong.
+### volatile đảm bảo gì, không đảm bảo gì
+- **Visibility**: mọi lần đọc volatile lấy giá trị mới nhất theo thứ tự đồng bộ; JIT không được cache nó trong thanh ghi hay hoist ra khỏi vòng lặp.
+- **Ordering**: lệnh ghi thông thường **trước** một lệnh ghi volatile không được đi xuôi sau nó; lệnh đọc thông thường **sau** một lệnh đọc volatile không được đi lên trước nó.
+- **Atomic cho long/double**: ghi {{long}}/{{double}} thông thường có thể bị tách thành hai nửa 32 bit; khai báo volatile thì không.
 
-Nhung volatile **khong** bien thao tac gop thanh nguyen tu. {{count++}} la ba buoc doc-cong-ghi; hai luong cung doc 5 roi cung ghi 6 van mot lan tang bi mat, du {{count}} la volatile. Can {{AtomicInteger}} hay {{synchronized}} cho viec do.
+Nhưng volatile **không** biến thao tác gộp thành nguyên tử. {{count++}} là ba bước đọc-cộng-ghi; hai luồng cùng đọc 5 rồi cùng ghi 6 vẫn một lần tăng bị mất, dù {{count}} là volatile. Cần {{AtomicInteger}} hay {{synchronized}} cho việc đó.
 
 ### Lỗi production hay gặp
-- **Co dung khong volatile** trong bean Spring hoac consumer Kafka tu viet: goi {{shutdown()}} ma luong khong dung, pod bi kill sau grace period va mat message dang xu ly. Loi nay thuong chi lo ra sau khi JIT da toi uu (chay lau), nen test ngan tren may dev van pass.
-- Dung {{volatile int counter}} roi {{counter++}}: so lieu metric thap hon thuc te tai tai cao.
-- **De lo {{this}} trong constructor** (dang ky listener, start luong trong constructor): luong khac thay object khi field {{final}} chua chac da duoc ghi.
-- Tin rang "x86 co memory model manh nen khong sao": JIT reordering va hoisting van xay ra tren x86, va con chay tren ARM (Graviton, Apple Silicon) voi memory model yeu hon.
-- Sua data race bang {{Thread.sleep}}: sleep khong tao quan he happens-before nao.
+- **Có dùng không volatile** trong bean Spring hoặc consumer Kafka tự viết: gọi {{shutdown()}} mà luồng không dừng, pod bị kill sau grace period và mất message đang xử lý. Lỗi này thường chỉ lộ ra sau khi JIT đã tối ưu (chạy lâu), nên test ngắn trên máy dev vẫn pass.
+- Dùng {{volatile int counter}} rồi {{counter++}}: số liệu metric thấp hơn thực tế tại tải cao.
+- **Để lộ {{this}} trong constructor** (đăng ký listener, start luồng trong constructor): luồng khác thấy object khi field {{final}} chưa chắc đã được ghi.
+- Tin rằng "x86 có memory model mạnh nên không sao": JIT reordering và hoisting vẫn xảy ra trên x86, và còn chạy trên ARM (Graviton, Apple Silicon) với memory model yếu hơn.
+- Sửa data race bằng {{Thread.sleep}}: sleep không tạo quan hệ happens-before nào.
 
-> Senior tip: muon kiem chung code co data race hay khong, dung duoa vao "chay thu thay dung". Hay chi ra **chuoi happens-before** tu lenh ghi toi lenh doc. Khong chi ra duoc thi code sai, du test co pass.
+> Senior tip: muốn kiểm chứng code có data race hay không, đừng dươa vào "chạy thử thấy đúng". Hãy chỉ ra **chuỗi happens-before** từ lệnh ghi tới lệnh đọc. Không chỉ ra được thì code sai, dù test có pass.
 
 ### Liên hệ phỏng vấn
-Cau hoi kinh dien: "volatile khac synchronized the nao?", "volatile count++ co thread-safe khong?", "vi sao co dung can volatile?", "luong nay co the khong dung khong?". Cau tra loi senior noi dung ten quy tac happens-before dang dung (volatile write/read, unlock/lock, start/join) thay noi chung chung "volatile doc thang tu RAM" — cach noi do sai ve ky thuat vi cache coherence cua CPU van hoat dong, van de nam o JIT, store buffer va reordering.`,
+Câu hỏi kinh điển: "volatile khác synchronized thế nào?", "volatile count++ có thread-safe không?", "vì sao cờ dừng cần volatile?", "luồng này có thể không dừng không?". Câu trả lời senior nói đúng tên quy tắc happens-before đang dùng (volatile write/read, unlock/lock, start/join) thay nói chung chung "volatile đọc thẳng từ RAM" — cách nói đó sai về kỹ thuật vì cache coherence của CPU vẫn hoạt động, vấn đề nằm ở JIT, store buffer và reordering.`,
   exercises: [
     {
       title: 'Sua loi visibility: co dung va cong bao ket qua an toan',
@@ -4635,95 +4635,95 @@ Lỗi hay gặp:
     'Dung invokeAll, xu ly exception cua task va shutdown pool dung cach (graceful shutdown)',
   ],
   body: `### Tóm tắt
-Tao mot **luong (thread)** cua he dieu hanh ton kem: moi luong co **stack** rieng (vung nho de luu bien cuc bo va loi goi ham, mac dinh khoang 1 MB), tao va huy phai goi he dieu hanh, va khi may co nhieu luong thi **chuyen nghia (context switch)** — luu trang thai luong nay, nap trang thai luong khac — lai ton CPU. Neu tao mot luong cho moi request, khi tai tang dot bien so luong tang khong gioi han toi khi **het bo nho (OutOfMemoryError)** hoac CPU chi con lo chuyen nghia. Thread pool giai quyet hai viec: **tai su dung** luong va **gioi han** so viec chay dong thoi. ExecutorService / ThreadPoolExecutor la cong cu chuan cua Java de lam viec nay.
+Tạo một **luồng (thread)** của hệ điều hành tốn kém: mỗi luồng có **stack** riêng (vùng nhớ để lưu biến cục bộ và lời gọi hàm, mặc định khoảng 1 MB), tạo và hủy phải gọi hệ điều hành, và khi máy có nhiều luồng thì **chuyển nghĩa (context switch)** — lưu trạng thái luồng này, nạp trạng thái luồng khác — lại tốn CPU. Nếu tạo một luồng cho mỗi request, khi tải tăng đột biến số luồng tăng không giới hạn tới khi **hết bộ nhớ (OutOfMemoryError)** hoặc CPU chỉ còn lo chuyển nghĩa. Thread pool giải quyết hai việc: **tái sử dụng** luồng và **giới hạn** số việc chạy đồng thời. ExecutorService / ThreadPoolExecutor là công cụ chuẩn của Java để làm việc này.
 
-### Vi sao can thread pool
-Hinh dung mot quay giao dich ngan hang. corePoolSize la so giao dich vien chinh thuc, queue la hang ghe cho, maximumPoolSize la tong so giao dich vien khi goi them nguoi lam thoi vu. Dieu bat ngo: ngan hang chi goi nguoi thoi vu khi **hang ghe cho da kin**, khong phai khi khach vua bat dau dong. Neu hang ghe dai vo han thi khong bao gi co nguoi thoi vu va khach cho mai (ban thanh OOM bo nho).
+### Vì sao cần thread pool
+Hình dung một quầy giao dịch ngân hàng. corePoolSize là số giao dịch viên chính thức, queue là hàng ghế chờ, maximumPoolSize là tổng số giao dịch viên khi gọi thêm người làm thời vụ. Điều bất ngờ: ngân hàng chỉ gọi người thời vụ khi **hàng ghế chờ đã kín**, không phải khi khách vừa bắt đầu dòng. Nếu hàng ghế dài vô hạn thì không bao gì có người thời vụ và khách chờ mãi (ban thành OOM bộ nhớ).
 
-### Sau tham so cua ThreadPoolExecutor
+### Sáu tham số của ThreadPoolExecutor
 ~~~java
 ThreadPoolExecutor pool = new ThreadPoolExecutor(
-    4,                                      // corePoolSize: so luong thong truc
-    8,                                      // maximumPoolSize: tran so luong
-    30, TimeUnit.SECONDS,                   // keepAlive: luong vuot core rang qua 30s thi bi huy
-    new ArrayBlockingQueue<>(100),          // workQueue: hang doi CO GIOU HAN
-     r -> { Thread t = new Thread(r, "order-worker"); t.setDaemon(true); return t; }, // ThreadFactory: dat ten de doc thread dump
-    new ThreadPoolExecutor.CallerRunsPolicy() // khi day het: thread goi tu chay task
+    4,                                      // corePoolSize: số luồng thong trực
+    8,                                      // maximumPoolSize: trần số luồng
+    30, TimeUnit.SECONDS,                   // keepAlive: luồng vượt core rang quá 30s thì bị hủy
+    new ArrayBlockingQueue<>(100),          // workQueue: hàng đợi CÓ GIOU HẠN
+     r -> { Thread t = new Thread(r, "order-worker"); t.setDaemon(true); return t; }, // ThreadFactory: đặt tên để đọc thread dump
+    new ThreadPoolExecutor.CallerRunsPolicy() // khi đầy hết: thread gọi tự chạy task
 );
 ~~~
 
-### Thu tu xu ly khi submit mot task (hay hoi nhat nhat)
-{{execute(task)}} qua ba buoc:
-1. So luong luong **< corePoolSize**: tao luong moi chay task nay ngay lap tuc, ngay luc khi co luong core khac dang rang.
-2. Nguoc lai: thu {{workQueue.offer(task)}}. Con cho thi task xep hang.
-3. Hang doi day: neu so luong luong **< maximumPoolSize** thi tao luong moi chay **ngay task nay**; neu da du max thi goi **RejectedExecutionHandler**.
+### Thứ tự xử lý khi submit một task (hay hỏi nhất nhất)
+{{execute(task)}} qua ba bước:
+1. Số lượng luồng **< corePoolSize**: tạo luồng mới chạy task này ngay lập tức, ngay lúc khi có luồng core khác đang rang.
+2. Ngược lại: thử {{workQueue.offer(task)}}. Còn chỗ thì task xếp hàng.
+3. Hàng đợi đầy: nếu số lượng luồng **< maximumPoolSize** thì tạo luồng mới chạy **ngay task này**; nếu đã đủ max thì gọi **RejectedExecutionHandler**.
 
-He tan quan trong:
-- Thread vuot core **duoc tao chi khi hang doi da day**. Voi hang doi khong gioi han, maximumPoolSize vo nghia: pool khong bao gi vuot core, task chat den trong RAM (bo nho trong).
-- Task duoc chay tai buoc 3 duoc chay **trước** cac task dang o trong hang doi, nen thu tu thuc thi khong phai FIFO tuyet doi (FIFO = vao truoc, ra truoc).
-- Voi {{SynchronousQueue}} (khong chua phan tu nao), {{offer}} chi thanh cong khi co luong dang cho nhan, nen gan het moi task deu tao luong moi toi max.
+Hệ tan quan trọng:
+- Thread vượt core **được tạo chỉ khi hàng đợi đã đầy**. Với hàng đợi không giới hạn, maximumPoolSize vô nghĩa: pool không bao gì vượt core, task chất đến trong RAM (bộ nhớ trong).
+- Task được chạy tại bước 3 được chạy **trước** các task đang ở trong hàng đợi, nên thứ tự thực thi không phải FIFO tuyệt đối (FIFO = vào trước, ra trước).
+- Với {{SynchronousQueue}} (không chứa phần tử nào), {{offer}} chỉ thành công khi có luồng đang chờ nhận, nên gần hết mọi task đều tạo luồng mới tới max.
 
-| Factory | Cau hinh thuc | Rui ro production |
+| Factory | Cấu hình thực | Rủi ro production |
 |---|---|---|
-| {{newFixedThreadPool(n)}} | core = max = n, {{LinkedBlockingQueue}} khong gioi han | Hang doi phinh toi OOM khi downstream cham; do tre tang ma khong ai bao loi |
-| {{newCachedThreadPool()}} | core 0, max {{Integer.MAX_VALUE}}, {{SynchronousQueue}}, keepAlive 60s | Tai dot bien tao hang nghin luong, het bo nho native |
-| {{newSingleThreadExecutor()}} | 1 luong, hang doi khong gioi han | Giong fixed: hang doi phinh |
-| {{newScheduledThreadPool(n)}} | hang doi delay khong gioi han | Task nem exception thi lich chay dinh ki cua no **dung im lang** |
+| {{newFixedThreadPool(n)}} | core = max = n, {{LinkedBlockingQueue}} không giới hạn | Hàng đợi phình tới OOM khi downstream chậm; độ trễ tăng mà không ai báo lỗi |
+| {{newCachedThreadPool()}} | core 0, max {{Integer.MAX_VALUE}}, {{SynchronousQueue}}, keepAlive 60s | Tải đột biến tạo hàng nghìn luồng, hết bộ nhớ native |
+| {{newSingleThreadExecutor()}} | 1 luồng, hàng đợi không giới hạn | Giống fixed: hàng đợi phình |
+| {{newScheduledThreadPool(n)}} | hàng đợi delay không giới hạn | Task ném exception thì lịch chạy định kì của nó **dừng im lặng** |
 
 ### Rejection policy
-| Policy | Hanh vi | Khi nao dung |
+| Policy | Hành vi | Khi nào dùng |
 |---|---|---|
-| {{AbortPolicy}} (mac dinh) | Nem {{RejectedExecutionException}} | API tra 503/429 ngay, de client retry |
-| {{CallerRunsPolicy}} | Thread goi {{execute}} tu chay task | Backpressure (ep ben gui cham lai) tu nhien cho producer noi bo |
-| {{DiscardPolicy}} | Bo task, khong bao gi | Nguoc lai khong nen; chi cho du lieu "mat cung duoc" |
-| {{DiscardOldestPolicy}} | Bo task cu nhat trong hang doi roi thu lai | Du lieu chi can ban moi nhat (vi tri GPS, gia) |
+| {{AbortPolicy}} (mặc định) | Ném {{RejectedExecutionException}} | API trả 503/429 ngay, để client retry |
+| {{CallerRunsPolicy}} | Thread gọi {{execute}} tự chạy task | Backpressure (ép bên gửi chậm lại) tự nhiên cho producer nội bộ |
+| {{DiscardPolicy}} | Bỏ task, không báo gì | Ngược lại không nên; chỉ cho dữ liệu "mất cũng được" |
+| {{DiscardOldestPolicy}} | Bỏ task cũ nhất trong hàng đợi rồi thử lại | Dữ liệu chỉ cần bản mới nhất (vị trí GPS, giá) |
 
-### Duong luong: bao nhieu luong la du
-- **CPU-bound** (tinh toan, nen, ma hoa): khoang so core ({{Runtime.getRuntime().availableProcessors()}}), them nhieu hon chi tang chuyen nghia.
-- **IO-bound** (nhieu thoi gian cho doc/ghi DB, mang, dia): cong thuc cua Brian Goetz: {{luong = core x (1 + thoi gian cho / thoi gian tinh)}}. Vi du 8 core, moi request cho DB 90 ms va tinh 10 ms: 8 x (1 + 9) = 80 luong.
-- Dinh luat Little: so viec dong thoi = throughput (so viec xong moi giay) x thoi gian xu ly moi viec. Can 400 request/s, moi request 100 ms thi khoang 40 viec chay song song. Nho gioi han phia sau: pool 80 luong nhung connection pool (pool ket noi DB) chi co 10 connection thi 70 luong se dung cho connection.
+### Đường luồng: bao nhiêu luồng là đủ
+- **CPU-bound** (tính toán, nén, mã hóa): khoảng số core ({{Runtime.getRuntime().availableProcessors()}}), thêm nhiều hơn chỉ tăng chuyển nghĩa.
+- **IO-bound** (nhiều thời gian chờ đọc/ghi DB, mạng, đĩa): công thức của Brian Goetz: {{luong = core x (1 + thoi gian cho / thoi gian tinh)}}. Ví dụ 8 core, mỗi request chờ DB 90 ms và tính 10 ms: 8 x (1 + 9) = 80 luồng.
+- Định luật Little: số việc đồng thời = throughput (số việc xong mỗi giây) x thời gian xử lý mỗi việc. Cần 400 request/s, mỗi request 100 ms thì khoảng 40 việc chạy song song. Nhớ giới hạn phía sau: pool 80 luồng nhưng connection pool (pool kết nối DB) chỉ có 10 connection thì 70 luồng sẽ đứng chờ connection.
 
 ### Exception: execute, submit, invokeAll
-- {{execute(r)}}: exception chet luong nhan vien (pool tao luong thay the) va duoc in boi uncaught exception handler.
-- {{submit(c)}}: exception bi **bo trong Future**; neu khong ai goi {{get()}} thi loi bien mat hoan toan, khong co log.
-- {{invokeAll(tasks)}}: chan den khi **moi** task xong, tra danh sach Future **cung thu tu**; {{get()}} tren Future cua task loi nem {{ExecutionException}} co cause la exception goc.
+- {{execute(r)}}: exception chết luồng nhân viên (pool tạo luồng thay thế) và được in bởi uncaught exception handler.
+- {{submit(c)}}: exception bị **bỏ trong Future**; nếu không ai gọi {{get()}} thì lỗi biến mất hoàn toàn, không có log.
+- {{invokeAll(tasks)}}: chặn đến khi **mọi** task xong, trả danh sách Future **cùng thứ tự**; {{get()}} trên Future của task lỗi ném {{ExecutionException}} có cause là exception gốc.
 
-### Graceful shutdown: ba buoc, khong bo sot
-Khi ung dung tat, can dung pool sinh hoa (khong mat task, khong treo JVM):
+### Graceful shutdown: ba bước, không bỏ sót
+Khi ứng dụng tắt, cần dừng pool sinh hoa (không mất task, không treo JVM):
 ~~~java
 ExecutorService pool = Executors.newFixedThreadPool(4);
 try {
-    // gui nhieu task...
+    // gửi nhiều task...
 } finally {
-    pool.shutdown();                          // 1. khong nhan task moi
+    pool.shutdown();                          // 1. không nhận task mới
     try {
-        if (!pool.awaitTermination(30, TimeUnit.SECONDS)) { // 2. cho task chay xong
-            pool.shutdownNow();               // 3. interrupt task con lai, tra list task chua chay
+        if (!pool.awaitTermination(30, TimeUnit.SECONDS)) { // 2. chờ task chạy xong
+            pool.shutdownNow();               // 3. interrupt task còn lại, trả list task chưa chạy
         }
     } catch (InterruptedException e) {
-        pool.shutdownNow();                   // bi interrupt khi cho -> shutdown ngay
-        Thread.currentThread().interrupt();   // khoi phuc co cho caller
+        pool.shutdownNow();                   // bị interrupt khi chờ -> shutdown ngay
+        Thread.currentThread().interrupt();   // khôi phục cờ cho caller
     }
 }
 ~~~
-- {{shutdown()}}: tu choi task moi ({{execute}} nem {{RejectedExecutionException}}), task da gui tiep tuc chay.
-- {{awaitTermination(timeout)}}: chan caller den khi pool rong hoac het timeout. Tra {{true}} neu xong het, {{false}} neu timeout.
-- {{shutdownNow()}}: co giong interrupt task dang chay ({{Thread.interrupt()}}), tra list task **chua bao gio chay** (dang o trong queue). Task dang chay **khong** tu dung neu khong tu kiem tra {{Thread.interrupted()}}.
-- Tu **Java 19**, {{ExecutorService}} la {{AutoCloseable}}: {{try (var pool = Executors.newFixedThreadPool(4))}} tu goi shutdown roi cho xong, dung duoc voi try-with-resources.
+- {{shutdown()}}: từ chối task mới ({{execute}} ném {{RejectedExecutionException}}), task đã gửi tiếp tục chạy.
+- {{awaitTermination(timeout)}}: chặn caller đến khi pool rỗng hoặc hết timeout. Trả {{true}} nếu xong hết, {{false}} nếu timeout.
+- {{shutdownNow()}}: có giống interrupt task đang chạy ({{Thread.interrupt()}}), trả list task **chưa bao giờ chạy** (đang ở trong queue). Task đang chạy **không** tự dừng nếu không tự kiểm tra {{Thread.interrupted()}}.
+- Từ **Java 19**, {{ExecutorService}} là {{AutoCloseable}}: {{try (var pool = Executors.newFixedThreadPool(4))}} tự gọi shutdown rồi chờ xong, dùng được với try-with-resources.
 
 Lỗi hay gặp:
-- Quen {{shutdown()}}: pool non-daemon (luong nen khong duoc phep giu JVM song) giu JVM khong thoat.
-- {{shutdownNow()}} ngay khong {{awaitTermination}}: task dang chay bi interrupt dot ngot, co the de lieu khong nhat quan.
-- Bat {{InterruptedException}} ma khong {{Thread.currentThread().interrupt()}}: caller khong biet bi interrupt, logic retry/shutdown bi gaya.
-- Task trong pool cho ket qua cua task khac **cung pool** (pool 4 luong, 4 task cha cung cho 4 task con o trong hang doi): thread starvation deadlock (ca 4 luong cha deu dung cho 4 luong con khong bao gio duoc chay vi het luong).
+- Quên {{shutdown()}}: pool non-daemon (luồng nền không được phép giữ JVM sống) giữ JVM không thoát.
+- {{shutdownNow()}} ngay không {{awaitTermination}}: task đang chạy bị interrupt đột ngột, có thể để liệu không nhất quán.
+- Bắt {{InterruptedException}} mà không {{Thread.currentThread().interrupt()}}: caller không biết bị interrupt, logic retry/shutdown bị gaya.
+- Task trong pool chờ kết quả của task khác **cùng pool** (pool 4 luồng, 4 task cha cùng chờ 4 task con ở trong hàng đợi): thread starvation deadlock (cả 4 luồng cha đều đứng chờ 4 luồng con không bao giờ được chạy vì hết luồng).
 
 ### Lỗi production hay gặp
-- Spring Boot auto-config task executor mac dinh core 8, **hang doi khong gioi han**, max {{Integer.MAX_VALUE}}: max khong bao gi duoc dung, {{@Async}} chat hang trieu task trong RAM khi downstream (dich vu phia sau) cham. Luon dat {{spring.task.execution.pool.queue-capacity}}.
-- Tao pool moi **trong moi request** roi quen shutdown: so luong luong tang dan toi khi {{OutOfMemoryError: unable to create native thread}}.
-- Khong dat ten luong: thread dump (anh chup trang thai cac luong) toan {{pool-7-thread-3}}, khong biet pool nao cua module nao.
+- Spring Boot auto-config task executor mặc định core 8, **hàng đợi không giới hạn**, max {{Integer.MAX_VALUE}}: max không bao gì được dùng, {{@Async}} chất hàng triệu task trong RAM khi downstream (dịch vụ phía sau) chậm. Luôn đặt {{spring.task.execution.pool.queue-capacity}}.
+- Tạo pool mới **trong mỗi request** rồi quên shutdown: số lượng luồng tăng dần tới khi {{OutOfMemoryError: unable to create native thread}}.
+- Không đặt tên luồng: thread dump (ảnh chụp trạng thái các luồng) toàn {{pool-7-thread-3}}, không biết pool nào của module nào.
 
 ### Liên hệ phỏng vấn
-Cau hoi kinh dien: "core 4, max 8, queue 100: task thu 5 chay o dau? task thu 105?" (thu 5 vao hang doi; thu 105 tao luong thu 5 vi hang day). Tra loi senior them: luon su dung hang doi co gioi han, chon rejection policy theo nghiep vu, dat ten luong, theo doi {{getActiveCount}}/{{getQueue().size()}} qua Micrometer (thu vien do metric cua Spring Boot), va shutdown co timeout khi ung dung tat.`,
+Câu hỏi kinh điển: "core 4, max 8, queue 100: task thứ 5 chạy ở đâu? task thứ 105?" (thứ 5 vào hàng đợi; thứ 105 tạo luồng thứ 5 vì hàng đầy). Trả lời senior thêm: luôn sử dụng hàng đợi có giới hạn, chọn rejection policy theo nghiệp vụ, đặt tên luồng, theo dõi {{getActiveCount}}/{{getQueue().size()}} qua Micrometer (thư viện đo metric của Spring Boot), và shutdown có timeout khi ứng dụng tắt.`,
   exercises: [
     {
       title: 'Chay mot batch nhieu task va shutdown dung cach',
@@ -7387,47 +7387,47 @@ Semaphore không gắn với thread: luồng A có thể acquire, luồng B rele
 
 ~~~java
 class PartnerClient {
-    private final Semaphore sem = new Semaphore(20);   // toi da 20 request dong thoi
+    private final Semaphore sem = new Semaphore(20);   // tối đa 20 request đồng thời
     Response call(Request req) throws Exception {
-        sem.acquire();              // cho neu da co 20 request dang chay
+        sem.acquire();              // chờ nếu đã có 20 request đang chạy
         try {
-            return doHttp(req);     // goi doi tac
+            return doHttp(req);     // gọi đối tác
         } finally {
-            sem.release();          // LUON nhan phan cap, ke ca khi nem exception
+            sem.release();          // LUÔN nhận phần cấp, kể cả khi ném exception
         }
     }
 }
 ~~~
 
-Diem then chot: release() phai nam trong finally. Neu doHttp() nem exception ma khong release, moi lan loi lam mat mot permit vinH viem. Sau 20 lan loi, Semaphore cap het permit, moi request sau do cho mai — service tu khoa minh, du CPU van rang.
+Điểm then chốt: release() phải nằm trong finally. Nếu doHttp() ném exception mà không release, mỗi lần lỗi làm mất một permit vinH viem. Sau 20 lần lỗi, Semaphore cấp hết permit, mọi request sau đó chờ mãi — service tự khóa mình, dù CPU vẫn rang.
 
-Semaphore mac dinh la unfair (khong cong bang): luong moi co the chen ngang truoc luong dang cho, throughput cao hon. Semaphore(20, true) la fair (FIFO), tranh khoi nguon luong nhung chua hon. Chon fair chi khi metric thay mot so luong bi doi nguyen luong lau dai.
+Semaphore mặc định là unfair (không công bằng): luồng mới có thể chèn ngang trước luồng đang chờ, throughput cao hơn. Semaphore(20, true) là fair (FIFO), tránh khỏi nguồn luồng nhưng chưa hơn. Chọn fair chỉ khi metric thấy một số luồng bị đói nguyên luồng lâu dài.
 
-tryAcquire(): lay phan cap neu con, KHONG cho, tra true/false. tryAcquire(200, MILLISECONDS): cho toi da 200 ms roi tra false. Dung de tra 503 ngay thay de de hang doi phin to (load shedding).
+tryAcquire(): lấy phần cấp nếu còn, KHÔNG chờ, trả true/false. tryAcquire(200, MILLISECONDS): chờ tối đa 200 ms rồi trả false. Dùng để trả 503 ngay thay để để hàng đợi phin to (load shedding).
 
-### Rate limiter: gioi han so request moi giay
-Semaphore giu so tac vu DANG CHAY. Neu moi request goi DB mat 200 ms, 20 request dong thoi tuong duong 100 request moi giay. Neu DB cham lai thanh 2 giay/request, cung 20 request dong thoi chi con 10 request moi giay. Vay Semaphore(20) khong cam ket 100 request moi giay — day la su khac nhau co ban voi rate limiter.
+### Rate limiter: giới hạn số request mỗi giây
+Semaphore giữ số tác vụ ĐANG CHẠY. Nếu mỗi request gọi DB mất 200 ms, 20 request đồng thời tương đương 100 request mỗi giây. Nếu DB chậm lại thành 2 giây/request, cùng 20 request đồng thời chỉ còn 10 request mỗi giây. Vậy Semaphore(20) không cam kết 100 request mỗi giây — đây là sự khác nhau cơ bản với rate limiter.
 
-Rate limiter (token bucket) dung cai xo chua toi da capacity vien bi. Mot voi rot refillPerSecond vien moi giay. Moi request lay 1 vien; khong con vien thi tu choi ngay.
-- capacity: co burst lon nhat (sau dem yên tin, xo day, co the don capacity request trong giay dau).
-- refillPerSecond: toc do trung bình ve lau dai.
+Rate limiter (token bucket) dùng cái xô chứa tối đa capacity viên bi. Một vòi rót refillPerSecond viên mỗi giây. Mỗi request lấy 1 viên; không còn viên thì từ chối ngay.
+- capacity: có burst lớn nhất (sau đêm yên tin, xô đầy, có thể đón capacity request trong giây đầu).
+- refillPerSecond: tốc độ trung bình về lâu dài.
 
-Ket hop Semaphore va rate limiter: Semaphore(20) la bulkhead (toi da 20 ket noi dong thoi toi doi tac), token bucket(100 req/s) la gioi han toc do. Hai lop bao vie doc lap.
+Kết hợp Semaphore và rate limiter: Semaphore(20) là bulkhead (tối đa 20 kết nối đồng thời tới đối tác), token bucket(100 req/s) là giới hạn tốc độ. Hai lớp bảo vie độc lập.
 
-### Loi production hay gap
-- Quen release() trong finally: permit rot, sau N lan loi service tu khoa minh.
-- Goi acquire() hai lan trong cung mot luong ma khong release giua hai lan: Semaphore khong reentrant theo thread => deadlock ngay lap tuc.
-- Dung Semaphore de bao ve du lieu dung chung: sai cong cu, dung ReentrantLock/synchronized.
-- Dat permit qua cao (vi du 1000): Semaphore khong con bao ve doi tac, doi tac bi DDoS boi chinh ban.
-- Fixed window counter lam rate limiter: cho phep gấp doi quota o bien cua soa (vi du 3 request cuoi giay 0 va 3 request dau giay 1 trong 0,15 giay). Sliding window hoac token bucket chinh hon.
+### Lỗi production hay gặp
+- Quên release() trong finally: permit rớt, sau N lần lỗi service tự khóa mình.
+- Gọi acquire() hai lần trong cùng một luồng mà không release giữa hai lần: Semaphore không reentrant theo thread => deadlock ngay lập tức.
+- Dùng Semaphore để bảo vệ dữ liệu dùng chung: sai công cụ, dùng ReentrantLock/synchronized.
+- Đặt permit quá cao (ví dụ 1000): Semaphore không còn bảo vệ đối tác, đối tác bị DDoS bởi chính bạn.
+- Fixed window counter làm rate limiter: cho phép gấp đôi quota ở biên cửa soa (ví dụ 3 request cuối giây 0 và 3 request đầu giây 1 trong 0,15 giây). Sliding window hoặc token bucket chính hơn.
 
-### Vi du doi thuc
-He thong thanh toan goi 3 downstream: DB, payment gateway, email. Payment gateway chiu toi da 20 ket noi dong thoi va 100 request moi giay. Dat Semaphore(20) rieng cho payment gateway + token bucket(100, 100). Khi gateway cham, chi toi da 20 thread goi no bi chan; DB va email van phuc vu binh thuong (bulkhead tranh cascading failure — su co lan truyen). Neu gateway bat dau tra 429, token bucket tu choi som, client nhan 503 kem Retry-After va retry sau backoff. So lieu do duoc: truoc khi gioi han, p99 goi gateway la 8 giay va co 4% loi 429; sau khi gioi han, p99 giam xuong 1,2 giay, loi 429 bien mat hoan toan.
+### Ví dụ đời thực
+Hệ thống thanh toán gọi 3 downstream: DB, payment gateway, email. Payment gateway chịu tối đa 20 kết nối đồng thời và 100 request mỗi giây. Đặt Semaphore(20) riêng cho payment gateway + token bucket(100, 100). Khi gateway chậm, chỉ tối đa 20 thread gọi nó bị chặn; DB và email vẫn phục vụ bình thường (bulkhead tránh cascading failure — sự cố lan truyền). Nếu gateway bắt đầu trả 429, token bucket từ chối sớm, client nhận 503 kèm Retry-After và retry sau backoff. Số liệu đo được: trước khi giới hạn, p99 gọi gateway là 8 giây và có 4% lỗi 429; sau khi giới hạn, p99 giảm xuống 1,2 giây, lỗi 429 biến mất hoàn toàn.
 
-### Tra loi mau khi phong vien
-"Toi dung Semaphore de lam bulkhead: moi doi tac downstream co Semaphore rieng voi so permit bang khang nang cua no, vi du 20 ket noi dong thoi. release() luon nam trong finally de khong rot permit. Neu can han so request moi giay, toi xep them token bucket o tren: capacity cho burst, refillPerSecond cho quota trung bình. Semaphore khong reentrant theo thread, nen mot luong khong duoc acquire hai lien tiep. Theo doi availablePermits: neu so permit giam dan khong hoi phuc, co loi rot permit. Ket hop circuit breaker: bulkhead gioi han concurrency, circuit breaker nga het downstream khi loi qua nhieu."
+### Trả lời mẫu khi phỏng vien
+"Tôi dùng Semaphore để làm bulkhead: mỗi đối tác downstream có Semaphore riêng với số permit bằng khang năng của nó, ví dụ 20 kết nối đồng thời. release() luôn nằm trong finally để không rớt permit. Nếu cần hạn số request mỗi giây, tôi xếp thêm token bucket ở trên: capacity cho burst, refillPerSecond cho quota trung bình. Semaphore không reentrant theo thread, nên một luồng không được acquire hai liên tiếp. Theo dõi availablePermits: nếu số permit giảm dần không hồi phục, có lỗi rớt permit. Kết hợp circuit breaker: bulkhead giới hạn concurrency, circuit breaker ngả hết downstream khi lỗi quá nhiều."
 
-> Senior tip: Khong bao gio dung Semaphore de bao ve bien dung chung (vi du dem so du tai khoan) — day cong viec cua lock hoac Atomic. Semaphore tra loi cau hoi "bao nhiêu vie cung chay", lock tra loi cau hoi "ai duoc vao doan code nay cung luc". Nham luan hai cau hoi la nguon cua deadlock va hong du lieu tren production.
+> Senior tip: Không bao giờ dùng Semaphore để bảo vệ biến dùng chung (ví dụ đếm số dư tài khoản) — đây công việc của lock hoặc Atomic. Semaphore trả lời câu hỏi "bao nhiêu vie cùng chạy", lock trả lời câu hỏi "ai được vào đoạn code này cùng lúc". Nhầm luan hai câu hỏi là nguồn của deadlock và hỏng dữ liệu trên production.
 `,
   exercises: [
     {

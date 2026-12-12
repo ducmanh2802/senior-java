@@ -9949,61 +9949,61 @@ Tôi dùng watermark + allowed lateness để xử lý late arrival, side output
 
 Ví dụ: ví có khách Lan và Minh. Sổ có ba tài khoản: POOLED (tổng cáp tại ngân hàng partner), CUST/lan (tài khoản con của Lan), CUST/minh (tài khoản con của Minh).
 
-| Thời điểm | Giao dịch | Tien trong POOLED | CUST/lan | CUST/minh | Tong CUST | Kiem tra invariant |
+| Thời điểm | Giao dịch | Tiền trong POOLED | CUST/lan | CUST/minh | Tổng CUST | Kiểm tra invariant |
 |---|---|---|---|---|---|---|
-| Ban dau | - | 0 | 0 | 0 | 0 | 0 = 0 OK |
-| Lan nap 1.000.000 | Dr POOLED 1tr / Cr CUST/lan 1tr | 1.000.000 | 1.000.000 | 0 | 1.000.000 | 1.000.000 = 1.000.000 OK |
-| Lan chuyen 300.000 cho Minh | Dr CUST/lan 300k / Cr CUST/minh 300k | 1.000.000 | 700.000 | 300.000 | 1.000.000 | 1.000.000 = 1.000.000 OK |
-| Minh rut 100.000 | Dr CUST/minh 100k / Cr POOLED 100k | 900.000 | 700.000 | 200.000 | 900.000 | 900.000 = 900.000 OK |
+| Ban đầu | - | 0 | 0 | 0 | 0 | 0 = 0 OK |
+| Lan nạp 1.000.000 | Dr POOLED 1tr / Cr CUST/lan 1tr | 1.000.000 | 1.000.000 | 0 | 1.000.000 | 1.000.000 = 1.000.000 OK |
+| Lan chuyển 300.000 cho Minh | Dr CUST/lan 300k / Cr CUST/minh 300k | 1.000.000 | 700.000 | 300.000 | 1.000.000 | 1.000.000 = 1.000.000 OK |
+| Minh rút 100.000 | Dr CUST/minh 100k / Cr POOLED 100k | 900.000 | 700.000 | 200.000 | 900.000 | 900.000 = 900.000 OK |
 
 **Nợ (Debit)** là phía tiền đi ra hoặc tăng tài sản; **Có (Credit)** là phía tiền vào. Ví dụ nạp tiền: tiền vào pooled, nên pooled ghi Nợ (tiền vào tài khoản assets của ví); đồng thời ví nợ Lan 1 triệu, nên CUST/lan ghi Có.
 
-Code luu so du theo quy uoc **Có trừ Nợ**. Voi tai khoan con khach, so du duong chinh la tien khach dang co trong vi. Voi POOLED, truong luu ngoc: tien thao con trong pooled bang -so du truong POOLED (vi tien nap vao pooled ghi No lam giam truong nay), va truong POOLED phai luon nho hon hoac bang 0.
+Code lưu số dư theo quy ước **Có trừ Nợ**. Với tài khoản con khách, số dư dương chính là tiền khách đang có trong ví. Với POOLED, trường lưu ngọc: tiền thảo còn trong pooled bằng -số dư trường POOLED (vì tiền nạp vào pooled ghi Nợ làm giảm trường này), và trường POOLED phải luôn nhỏ hơn hoặc bằng 0.
 
-### Bút toán kép và kiem tra truoc khi ghi
+### Bút toán kép và kiểm tra trước khi ghi
 
-Moi bút toán phai co it nhat hai dong, moi dong amount duong, va tong No bang tong Co. Neu lech duoc 1 dong duong thi tu choi toan bo (IllegalArgumentException), khong ghi dong nao.
+Mỗi bút toán phải có ít nhất hai dòng, mỗi dòng amount dương, và tổng Nợ bằng tổng Có. Nếu lệch được 1 dòng dương thì tự chối toàn bộ (IllegalArgumentException), không ghi dòng nào.
 
-Sau khi kiem tra can bang, he thong **mo phong** so du moi tung tai khoan trong mot Map tam (chua ghi vao so thuc):
-- Moi tai khoan con CUST/x: so du moi phai >= 0. Neu am thi tu choi (IllegalStateException): vi khong duoc de khach chi qua so tien co.
-- POOLED: tien thao bang -so du moi phai >= 0. Neu khong thi tu choi: pooled khong tien de rut.
-- Tai khoan khac: so du moi cung phai >= 0.
+Sau khi kiểm tra cân bằng, hệ thống **mô phỏng** số dư mới từng tài khoản trong một Map tạm (chưa ghi vào sổ thực):
+- Mỗi tài khoản con CUST/x: số dư mới phải >= 0. Nếu âm thì tự chối (IllegalStateException): vì không được để khách chi quá số tiền có.
+- POOLED: tiền thảo bằng -số dư mới phải >= 0. Nếu không thì tự chối: pooled không tiền để rút.
+- Tài khoản khác: số dư mới cũng phải >= 0.
 
-Chi khi moi kiem tra pass, he thong moi ap dung vao so thuc va ghi txId. Day la **giao dịch nguyên tử (atomic)**: kiem tra xen ke voi ghi se de ra nua so khi dong thu hai bi loi.
+Chỉ khi mọi kiểm tra pass, hệ thống mới áp dụng vào sổ thực và ghi txId. Đây là **giao dịch nguyên tử (atomic)**: kiểm tra xen kẽ với ghi sẽ để ra nửa sổ khi dòng thứ hai bị lỗi.
 
-### txId: idempotency, khong nap hai lan
+### txId: idempotency, không nạp hai lần
 
-Gateway hoac app co the gui lai yeu cau cung txId khi mang timeout (retry). txId la khoa duy nhat: da ghi roi thi no-op, tra false, khong them dong nao, khong cong tien. Khong co che chay nay thi mot nut bam doi hoac callback duoc gui lai hai lan la tien duoc nap/chuyen hai lan, that hai thuc.
+Gateway hoặc app có thể gửi lại yêu cầu cùng txId khi mạng timeout (retry). txId là khóa duy nhất: đã ghi rồi thì no-op, trả false, không thêm dòng nào, không cộng tiền. Không có chế chạy này thì một nút bấm đôi hoặc callback được gửi lại hai lần là tiền được nạp/chuyển hai lần, thật hại thực.
 
-### Bat invariant tong so
+### Bắt invariant tổng sổ
 
-pooledCash() bang -balance(POOLED) la tien thao con trong tong cap. customerTotal() tong so du moi tai khoan CUST/x. Bat invariant bat buoc: pooledCash() == customerTotal(). Moi dong khach nap vao phai co chu la mot sub-account; chuyen noi bo giua hai khach khong dot pooled nen tong khong doi. Neu lech thi co loi so, phai tra sot va sua theo quy trinh, KHONG duoc tu cat chinh so du de lam cho so bang nhau (vi phep kiem toan).
+pooledCash() bằng -balance(POOLED) là tiền thảo còn trong tổng cáp. customerTotal() tổng số dư mọi tài khoản CUST/x. Bất invariant bắt buộc: pooledCash() == customerTotal(). Mọi dòng khách nạp vào phải có chủ là một sub-account; chuyển nội bộ giữa hai khách không đột pooled nên tổng không đổi. Nếu lệch thì có lỗi sổ, phải tra sót và sửa theo quy trình, KHÔNG được tự cắt chỉnh số dư để làm cho sổ bằng nhau (vì phép kiểm toán).
 
-### Vi du dieu thuc
+### Ví dụ điều thực
 
-Vi khoi dong, pooled bang 0.
-- 09:00 Lan nap 2.000.000 (txId N1): pooled 2tr, lan 2tr, tong CUST 2tr, invariant OK.
-- 09:30 Lan chuyen 500.000 cho Minh (txId T1): pooled khong doi 2tr, lan 1.5tr, minh 500k, tong 2tr OK.
-- 10:00 Minh rut 200.000 (txId W1): pooled 1.8tr, minh 300k, lan 1.5tr, tong 1.8tr OK.
-- 10:30 Minh co rut 500.000 (chi co 300k): bi tu choi, so du khong doi.
-- 11:00 Gateway gui lai nap 2tr cua Lan cung txId N1: no-op, tra false, lan van 2tr (khong nap hai lan).
+Ví khởi động, pooled bằng 0.
+- 09:00 Lan nạp 2.000.000 (txId N1): pooled 2tr, lan 2tr, tổng CUST 2tr, invariant OK.
+- 09:30 Lan chuyển 500.000 cho Minh (txId T1): pooled không đổi 2tr, lan 1.5tr, minh 500k, tổng 2tr OK.
+- 10:00 Minh rút 200.000 (txId W1): pooled 1.8tr, minh 300k, lan 1.5tr, tổng 1.8tr OK.
+- 10:30 Minh có rút 500.000 (chỉ có 300k): bị tự chối, số dư không đổi.
+- 11:00 Gateway gửi lại nạp 2tr của Lan cùng txId N1: no-op, trả false, lan vẫn 2tr (không nạp hai lần).
 
-Cuoi gio: pooled 1.8tr = lan 1.5tr + minh 300k. So can bang, moi dong co chu.
+Cuối giờ: pooled 1.8tr = lan 1.5tr + minh 300k. Sổ cân bằng, mọi dòng có chủ.
 
-### Loi hay gap tren production
-1. Ghi bút toán mot chieu (vi chi Co khach khi nap quoc No pooled) → tong so lech, tien "sinh ra tu khong".
-2. Cho tai khoan con ve am → vi de khach chi qua so tien co, dan den pooled khong du thanh toan khi khach rut.
-3. Retry cung txId khong chen → nap/chuyen tien hai lan, that hai thuc.
-4. Tu cat chinh pooled de khop tong khach → phe va chung kiem toan, phai tra sot nguyen nhan thay thoi sua so.
-5. Dung so thuc (double) cho tien → sai so lam tron luỹ thanh lech so; dung long (don vi dong).
+### Lỗi hay gặp trên production
+1. Ghi bút toán một chiều (vì chỉ Có khách khi nạp quốc Nợ pooled) → tổng sổ lệch, tiền "sinh ra từ không".
+2. Cho tài khoản con về âm → ví để khách chi quá số tiền có, dẫn đến pooled không đủ thanh toán khi khách rút.
+3. Retry cùng txId không chèn → nạp/chuyển tiền hai lần, thật hại thực.
+4. Tự cắt chỉnh pooled để khớp tổng khách → phê và chứng kiểm toán, phải tra sót nguyên nhân thay thời sửa sổ.
+5. Dùng số thực (double) cho tiền → sai số làm tròn luỹ thành lệch sổ; dùng long (đơn vị đồng).
 
-### Lien he phong van
+### Liên hệ phỏng vấn
 
-**Cau hoi:** "Vi dien tu luu tien cua khach o dau, va tai sao tien trong tai khoan pooled phai bang tong tai khoan con?"
+**Câu hỏi:** "Ví điện tử lưu tiền của khách ở đâu, và tại sao tiền trong tài khoản pooled phải bằng tổng tài khoản con?"
 
-**Tra loi mau:** Tien cua khach khong nam trong tai khoan ngan hang rieng let tung nguoi, ma duoc pooled (tap trung) trong mot tai khoan tong cap tai ngan hang partner. So cua vi chi can ghi moi khach co bao nhieu tren tai khoan con cua minh. Moi giao dich la bút toán ke toan kep: nap tien ghi No pooled va Co tai khoan con; chuyen noi bo chi ghi No/Co giua hai tai khoan con, pooled khong dot; rut tien thi giam pooled va giam tai khoan con. Như nay so tien thao trong pooled phai luon bang tong so tien moi tai khoan con — day la bat invariant tong so, dung de phat hien loi som. TxId lam khoa idempotency de yeu cau gui lai do timeout khong nap hay chuyen tien hai lan. Tat ca so tien luu duoi dang long (don vi dong), khong dung double.
+**Trả lời mẫu:** Tiền của khách không nằm trong tài khoản ngân hàng riêng lét từng người, mà được pooled (tập trung) trong một tài khoản tổng cáp tại ngân hàng partner. Sổ của ví chỉ cần ghi mỗi khách có bao nhiêu trên tài khoản con của mình. Mỗi giao dịch là bút toán kế toán kép: nạp tiền ghi Nợ pooled và Có tài khoản con; chuyển nội bộ chỉ ghi Nợ/Có giữa hai tài khoản con, pooled không đột; rút tiền thì giảm pooled và giảm tài khoản con. Như này số tiền thảo trong pooled phải luôn bằng tổng số tiền mọi tài khoản con — đây là bất invariant tổng sổ, dùng để phát hiện lỗi sớm. TxId làm khóa idempotency để yêu cầu gửi lại do timeout không nạp hay chuyển tiền hai lần. Tất cả số tiền lưu dưới dạng long (đơn vị đồng), không dùng double.
 
-> Senior tip: Tren production, hay dat rang buoc UNIQUE tren txId o co so du lieu de hai yeu cau trung gui cung luc tren nhieu instance van chi ghi mot lan. Pool khong du tien va khach so du am phai bi chan cua vao, khong duoc de so ghi nua chun.
+> Senior tip: Trên production, hãy đặt ràng buộc UNIQUE trên txId ở cơ sở dữ liệu để hai yêu cầu trùng gửi cùng lúc trên nhiều instance vẫn chỉ ghi một lần. Pool không đủ tiền và khách số dư âm phải bị chặn cửa vào, không được để sổ ghi nửa chùn.
 `,
     exercises: [{
       title: 'WalletLedger: nap, chuyen noi bo, rut tien voi kiem tra can bang va so du am',

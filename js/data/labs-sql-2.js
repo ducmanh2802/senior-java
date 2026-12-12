@@ -59,35 +59,35 @@
     'Deadlock detector PostgreSQL chay sau deadlock_timeout (1 giay), phat hien chu ky cho va huy mot transaction (SQLState 40P01).',
     'Moi transaction bi huy phai retry toan bo transaction (bao quanh @Transactional) voi backoff + idempotency key, khong retry rieng cau lenh.',
   ],
-  answer: `**Tóm tắt:** Hai transaction xac nhan cung don {{ORD-2026-03-20-88421}} va cung san pham {{IPH-15}} khoá hai tai nguyen theo thu tu nguoc nhau: {{T1}} khoa don hang roi ton kho, {{T2}} khoa ton kho roi don hang. PostgreSQL phat hien chu ky cho (wait-for cycle) sau {{deadlock_timeout}} (1 giay) va huy mot transaction voi loi {{SQLState 40P01}}. Day la loi thiet ke: hai transaction khoá cung hai tai nguyen theo thu tu khong nhat quan. Sua: khoa theo thu tu co dinh (luon khoa don hang truoc, roi ton kho — hoac khoa toan he thong theo (bang, id) tang dan), retry toan bo transaction co backoff + idempotency key.
+  answer: `**Tóm tắt:** Hai transaction xác nhận cùng đơn {{ORD-2026-03-20-88421}} và cùng sản phẩm {{IPH-15}} khoá hai tài nguyên theo thứ tự ngược nhau: {{T1}} khoá đơn hàng rồi tồn kho, {{T2}} khoá tồn kho rồi đơn hàng. PostgreSQL phát hiện chu kỳ chờ (wait-for cycle) sau {{deadlock_timeout}} (1 giây) và huỷ một transaction với lỗi {{SQLState 40P01}}. Đây là lỗi thiết kế: hai transaction khoá cùng hai tài nguyên theo thứ tự không nhất quán. Sửa: khoá theo thứ tự cố định (luôn khoá đơn hàng trước, rồi tồn kho — hoặc khoá toàn hệ thống theo (bảng, id) tăng dần), retry toàn bộ transaction có backoff + idempotency key.
 
 ### Tự vấn: deadlock là gì
-**Deadlock** (khóa chết) xay ra khi hai hoac nhieu transaction moi giu mot khoa (tai nguyen) va dang cho khoa cua ben kia, tao thanh chu ky (cycle) trong do thi cho. PostgreSQL chay deadlock detector moi {{deadlock_timeout}} (mac dinh 1 giay); khi phat hien chu ky, no chon mot transaction lam **victim** (nguoi thau), rollback transaction do va tra loi {{SQLState 40P01}} (deadlock_detected). Transaction kia tuc tuc chay tiep.
+**Deadlock** (khoá chết) xảy ra khi hai hoặc nhiều transaction mỗi giữ một khoá (tài nguyên) và đang chờ khoá của bên kia, tạo thành chu kỳ (cycle) trong đồ thị chờ. PostgreSQL chạy deadlock detector mỗi {{deadlock_timeout}} (mặc định 1 giây); khi phát hiện chu kỳ, nó chọn một transaction làm **victim** (người thau), rollback transaction đó và trả lỗi {{SQLState 40P01}} (deadlock_detected). Transaction kia tuc tuc chay tiep.
 
-Row-level lock trong PostgreSQL: cau {{UPDATE ... WHERE id = ...}} lay **exclusive lock** tren dong (tuple), luu trong header tuple ({{xmax}} = transaction id), khong hien trong {{pg_locks}}. Transaction khac muon cap nhat cung dong phai cho **ShareLock** tren transaction id dang giu khoa — dien trong {{pg_locks}} voi {{mode = ShareLock, granted = f}}.
+Row-level lock trong PostgreSQL: câu {{UPDATE ... WHERE id = ...}} lấy **exclusive lock** trên dòng (tuple), lưu trong header tuple ({{xmax}} = transaction id), không hiện trong {{pg_locks}}. Transaction khác muốn cập nhật cùng dòng phải chờ **ShareLock** trên transaction id đang giữ khoá — dien trong {{pg_locks}} với {{mode = ShareLock, granted = f}}.
 
 ### Nguyên nhân gốc, từng bước
-1. Don {{ORD-2026-03-20-88421}} chua san pham {{IPH-15}}. Client gui lai don (retry) sau timeout -> hai request xac nhan chay song song.
-2. **T1** (pid 18421, xid 987653, nhánh "xác nhận bình thường"): {{UPDATE orders SET status = 'PAYING' WHERE id = 'ORD-2026-03-20-88421'}} → giữ khoá đơn ORD-88421. Sau đó {{UPDATE inventory SET quantity = quantity - 1 WHERE sku_id = 'IPH-15'}} → **cho khoá tồn kho** (được T2 giữ).
-3. **T2** (pid 18422, xid 987654, nhánh "đặt lại tồn kho"): {{UPDATE inventory SET quantity = quantity - 1 WHERE sku_id = 'IPH-15'}} → giữ khoá tồn kho IPH-15. Sau đó {{UPDATE orders SET status = 'PAYING' WHERE id = 'ORD-2026-03-20-88421'}} → **cho khoá đơn** (được T1 giữ).
-4. **Chu kỳ cho**: T1 giữ đơn chờ tồn kho; T2 giữ tồn kho chờ đơn. Khong ben nao nhá khoá → deadlock detector chay luc 14:22:15.841 (sau khoang 1 giay cho), chon T1 lam victim (vi T1 bat dau cho truoc), rollback T1.
+1. Đơn {{ORD-2026-03-20-88421}} chứa sản phẩm {{IPH-15}}. Client gửi lại đơn (retry) sau timeout -> hai request xác nhận chạy song song.
+2. **T1** (pid 18421, xid 987653, nhánh "xác nhận bình thường"): {{UPDATE orders SET status = 'PAYING' WHERE id = 'ORD-2026-03-20-88421'}} → giữ khoá đơn ORD-88421. Sau đó {{UPDATE inventory SET quantity = quantity - 1 WHERE sku_id = 'IPH-15'}} → **chờ khoá tồn kho** (được T2 giữ).
+3. **T2** (pid 18422, xid 987654, nhánh "đặt lại tồn kho"): {{UPDATE inventory SET quantity = quantity - 1 WHERE sku_id = 'IPH-15'}} → giữ khoá tồn kho IPH-15. Sau đó {{UPDATE orders SET status = 'PAYING' WHERE id = 'ORD-2026-03-20-88421'}} → **chờ khoá đơn** (được T1 giữ).
+4. **Chu kỳ chờ**: T1 giữ đơn chờ tồn kho; T2 giữ tồn kho chờ đơn. Không bên nào nhả khoá → deadlock detector chạy lúc 14:22:15.841 (sau khoảng 1 giây chờ), chọn T1 làm victim (vì T1 bắt đầu chờ trước), rollback T1.
 
 ### Dẫn chứng
-- Artifact 1 (log server): {{ERROR: deadlock detected}} tai PID 18421, kèm DETAIL hai chuong cua chu ky cho: **Process 18421 waits for ShareLock on transaction 987654; blocked by process 18422** va **Process 18422 waits for ShareLock on transaction 987653; blocked by process 18421**. Dòng {{CONTEXT: while locking tuple ... in relation inventory}} va {{STATEMENT: UPDATE inventory ... WHERE sku_id = 'IPH-15'}} cho T1 dang cho khoa ton kho; T2 log tuong tu cho don.
-- Artifact 2 (pg_stat_activity): PID 18421 (xid 987653) va 18422 (xid 987654) deu {{wait_event_type = Lock}}, {{wait_event = transactionid}} — dang cho ShareLock tren transaction cua ben kia.
-- Artifact 3 (log ung dung): {{CannotAcquireLockException}}, SQLState 40P01, don 88421 FAILED sau 56 ms, lan thu lai OK sau 58 ms (T2 chay tiep sau khi T1 rollback).
+- Artifact 1 (log server): {{ERROR: deadlock detected}} tại PID 18421, kèm DETAIL hai chướng của chu kỳ chờ: **Process 18421 waits for ShareLock on transaction 987654; blocked by process 18422** và **Process 18422 waits for ShareLock on transaction 987653; blocked by process 18421**. Dòng {{CONTEXT: while locking tuple ... in relation inventory}} và {{STATEMENT: UPDATE inventory ... WHERE sku_id = 'IPH-15'}} cho T1 đang chờ khoá tồn kho; T2 log tương tự cho đơn.
+- Artifact 2 (pg_stat_activity): PID 18421 (xid 987653) và 18422 (xid 987654) đều {{wait_event_type = Lock}}, {{wait_event = transactionid}} — đang chờ ShareLock trên transaction của bên kia.
+- Artifact 3 (log ứng dụng): {{CannotAcquireLockException}}, SQLState 40P01, đơn 88421 FAILED sau 56 ms, lần thử lại OK sau 58 ms (T2 chạy tiếp sau khi T1 rollback).
 
 ### Sơ đồ luồng
 ~~~seq
-title: Deadlock hai transaction xac nhan cung don cung luc
+title: Deadlock hai transaction xác nhận cùng đơn cùng lúc
 actors: T1 | T2 | orders | inventory | PostgreSQL
-T1 -> orders: khoa don ORD-88421
-T2 -> inventory: khoa ton kho IPH-15
-T1 -> inventory: khoa ton kho IPH-15 -> CHO
-T2 -> orders: khoa don ORD-88421 -> CHO
-note PostgreSQL: deadlock_timeout 1s, phat hien chu ky cho
-PostgreSQL -> T2: huy T2 (victim, 40P01)
-PostgreSQL -> T1: cap khoa ton kho, COMMIT
+T1 -> orders: khoá đơn ORD-88421
+T2 -> inventory: khoá tồn kho IPH-15
+T1 -> inventory: khoá tồn kho IPH-15 -> CHỜ
+T2 -> orders: khoá đơn ORD-88421 -> CHỜ
+note PostgreSQL: deadlock_timeout 1s, phát hiện chu kỳ chờ
+PostgreSQL -> T2: huỷ T2 (victim, 40P01)
+PostgreSQL -> T1: cấp khoá tồn kho, COMMIT
 ~~~
 
 ### Cách sửa ngắn hạn (hôm nay)
@@ -97,9 +97,9 @@ PostgreSQL -> T1: cap khoa ton kho, COMMIT
    orderRepo.markPaying(orderId);          // UPDATE orders ... WHERE id = ?
    inventoryRepo.decrease(skuId, qty);    // UPDATE inventory ... WHERE sku_id = ?
    ~~~
-   Cả hai nhánh code giờ khoá theo cùng thứ tự → không còn chu kỳ cho → không deadlock.
+   Cả hai nhánh code giờ khoá theo cùng thứ tự → không còn chu kỳ chờ → không deadlock.
 2. **Retry toàn bộ transaction:** bắt lỗi {{CannotAcquireLockException}} (Spring map từ SQLState 40P01) hoặc {{40001}} (serialization_failure), retry **toàn bộ transaction** (bọc bên ngoài {{@Transactional}}) 3 lần với exponential backoff + jitter (50 ms, 100 ms, 200 ms). Dùng {{@Retryable}} của Spring Retry trên method confirmOrder.
-3. **Idempotency key:** mỗi API xác nhận đơn phải có khóa lặp lại (ví dụ {{orderId}}) để retry an toàn, không tạo đơn kép khi client gửi lại.
+3. **Idempotency key:** mỗi API xác nhận đơn phải có khoá lặp lại (ví dụ {{orderId}}) để retry an toàn, không tạo đơn kép khi client gửi lại.
 
 ### Cách sửa dài hạn
 - **Helper khoá theo thứ tự toàn hệ thống:** viết {{LockHelper.lockInOrder(List<LockResource> resources)}} sắp xếp theo (tên bảng, id) tăng dần, dùng cho mọi transaction khoá nhiều dòng; cấm dev tự sort theo nghiệp vụ (category, promotion, ASC/DESC).
@@ -109,15 +109,15 @@ PostgreSQL -> T1: cap khoa ton kho, COMMIT
 - **Unit test concurrency:** mô phỏng 2 luồng xác nhận đơn có SKU chung, khẳng định không deadlock sau khi áp dụng sửa.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hai transaction xac nhan cung don va cung san pham khoá hai tai nguyen theo thu tu nguoc: T1 khoa don roi ton kho, T2 khoa ton kho roi don. PostgreSQL phat hien chu ky cho sau 1 giay, huy mot transaction (40P01). Day la loi thiet ke, khong phai loi cu PostgreSQL. Tua sua: (1) khoa theo thu tu co dinh (luon khoa don truoc, ton kho sau) trong tat ca nhanh code; (2) retry toan bo transaction 3 lan voi backoff + jitter; (3) idempotency key de retry khong tao don kep. Dai tien: helper khoa theo thu tu (bang, id) tang dan, SELECT FOR UPDATE ORDER BY o cua DB, thu nghiem dong bo."
+"Hai transaction xác nhận cùng đơn và cùng sản phẩm khoá hai tài nguyên theo thứ tự ngược: T1 khoá đơn rồi tồn kho, T2 khoá tồn kho rồi đơn. PostgreSQL phát hiện chu kỳ chờ sau 1 giây, huỷ một transaction (40P01). Đây là lỗi thiết kế, không phải lỗi cu PostgreSQL. Tua sửa: (1) khoá theo thứ tự cố định (luôn khoá đơn trước, tồn kho sau) trong tất cả nhánh code; (2) retry toàn bộ transaction 3 lần với backoff + jitter; (3) idempotency key để retry không tạo đơn kép. Dài tiền: helper khoá theo thứ tự (bảng, id) tăng dần, SELECT FOR UPDATE ORDER BY o cua DB, thử nghiệm đồng bộ."
 
 ### Phòng ngừa và monitoring
-- Bật {{log_lock_waits = on}}, {{deadlock_timeout = 1s}} (mac dinh); canh bao khi {{pg_stat_database.deadlocks}} tang theo gio.
-- Theo doi {{pg_stat_activity}} co {{wait_event_type = 'Lock'}} va {{wait_event = 'transactionid'}}; canh bao khi co phien cho khoá > 500 ms.
-- Unit test dong bo: mo phong 2 luong xac nhan don co SKU chung, khong dinh khong deadlock sau sua.
-- Dashboard: so deadlock/gio, p99 confirmOrder, ty le retry.
+- Bật {{log_lock_waits = on}}, {{deadlock_timeout = 1s}} (mặc định); cảnh báo khi {{pg_stat_database.deadlocks}} tăng theo giờ.
+- Theo dõi {{pg_stat_activity}} có {{wait_event_type = 'Lock'}} và {{wait_event = 'transactionid'}}; cảnh báo khi có phiên chờ khoá > 500 ms.
+- Unit test đồng bộ: mô phỏng 2 luồng xác nhận đơn có SKU chung, không định không deadlock sau sửa.
+- Dashboard: số deadlock/giờ, p99 confirmOrder, tỷ lệ retry.
 
-> Senior tip: **Thu tu khoa nhat quan la hop doi cua toan he thong**. Mot nhan code sap xep khac (category_name, promotion, ASC/DESC) du tao deadlock hiem gap, khoi tai hien. Quy tac cua toi: **moi transaction cap nhat nhieu dong phai khoa theo thu tu PK tang dan** — viet helper {{LockHelper.lockInOrder(skuIds)}} trung tam, cam dev tu sap xep. Va nho: deadlock khong phai bug cua PostgreSQL, no la co che bao ve du lieu; muc dich la lam cho no **re va tu hoi phuc** (thu tu khoa co dinh + retry + idempotency).`,
+> Senior tip: **Thứ tự khoá nhất quán là hợp doi của toàn hệ thống**. Một nhan code sắp xếp khác (category_name, promotion, ASC/DESC) đủ tạo deadlock hiếm gặp, khoi tai hien. Quy tắc của tôi: **mỗi transaction cập nhật nhiều dòng phải khoá theo thứ tự PK tăng dần** — viết helper {{LockHelper.lockInOrder(skuIds)}} trung tâm, cấm dev tự sắp xếp. Và nhớ: deadlock không phải bug của PostgreSQL, nó là cơ chế bảo vệ dữ liệu; mục đích là làm cho nó **rẻ và tự hồi phục** (thứ tự khoá cố định + retry + idempotency).`,
   rubric: [
     'Chỉ đúng nguyên nhân: hai transaction khoá cung hai tai nguyen (don ORD-88421 va ton kho IPH-15) theo thu tu nguoc, tao chu ky cho',
     'Dẫn chứng đúng: deadlock log Detail hai chuong chu ky (xid 987653/987654), pg_stat_activity wait_event=transactionid, log ung dung 40P01, T1 lam victim',
@@ -741,7 +741,7 @@ Indexes:
       'DELETE giữ RowShareLock trên orders trong toàn thời gian kiểm tra FK (trigger RI chạy SELECT ... FOR SHARE); RowShareLock TU THONG với RowExclusiveLock (INSERT/UPDATE). Nhưng do Seq Scan 30 triệu dòng mất 45 giây, RowShareLock được giữ lâu → các INSERT/UPDATE vẫn phải chờ do tranh chấp I/O và lock queue.',
       'Thêm chỉ mục CONCURRENTLY trên orders(customer_id): PostgreSQL dùng index để kiểm tra FK, Index Scan chỉ mất vài micro giây, RowShareLock chỉ giữ trong thời gian cực ngắn → không chặn ghi đơn hàng. CONCURRENTLY không khoá bảng.',
     ],
-    answer: `**Tóm tắt:** Câu {{DELETE FROM customers WHERE id = ?}} phải kiểm tra ràng khoá ngoại {{orders_customer_id_fkey}}: xem có đơn hàng nào tham chiếu khách hàng này không. Vì cột {{orders.customer_id}} **không có chỉ mục**, PostgreSQL phải **Seq Scan toàn bảng orders** (30 triệu dòng) để tìm dòng có {{customer_id = 'cust-98765'}}. DELETE trigger RI chay {{SELECT ... FOR SHARE}} trên orders, giu **RowShareLock** suot 45 giay kiem tra FK. RowShareLock TU THONG voi RowExclusiveLock (INSERT/UPDATE), nhung do Seq Scan lau, lock queue va I/O contention van gay cho. Sua: tao {{CREATE INDEX CONCURRENTLY idx_orders_customer ON orders(customer_id)}} -> PostgreSQL dung index kiem tra FK, xoa duoi 100 ms, RowShareLock chi giu micro giay, khong chan ghi don hang.
+    answer: `**Tóm tắt:** Câu {{DELETE FROM customers WHERE id = ?}} phải kiểm tra ràng khoá ngoại {{orders_customer_id_fkey}}: xem có đơn hàng nào tham chiếu khách hàng này không. Vì cột {{orders.customer_id}} **không có chỉ mục**, PostgreSQL phải **Seq Scan toàn bảng orders** (30 triệu dòng) để tìm dòng có {{customer_id = 'cust-98765'}}. DELETE trigger RI chạy {{SELECT ... FOR SHARE}} trên orders, giữ **RowShareLock** suốt 45 giây kiểm tra FK. RowShareLock TƯ THÔNG với RowExclusiveLock (INSERT/UPDATE), nhưng do Seq Scan lâu, lock queue và I/O contention vẫn gây chờ. Sửa: tạo {{CREATE INDEX CONCURRENTLY idx_orders_customer ON orders(customer_id)}} -> PostgreSQL dùng index kiểm tra FK, xóa dưới 100 ms, RowShareLock chỉ giữ micro giây, không chặn ghi đơn hàng.
 
 ### Kiến thức nền: ràng khoá ngoại và chi phí kiểm tra
 Khi bạn xoá (hoặc cập nhật khoá) một dòng ở bảng cha, PostgreSQL phải bảo đảm **không còn dòng nào ở bảng con tham chiếu tới nó** (ràng {{ON DELETE RESTRICT}} mặc định). Để kiểm tra, nó cần tìm trong bảng con mọi dòng có {{customer_id}} = giá trị vừa xoá.
@@ -751,14 +751,14 @@ Nếu cột khoá ngoại ở bảng con **có index**, việc tìm kiếm là {
 ### Nguyên nhân gốc, từng bước
 1. Cột {{orders.customer_id}} là khoá ngoại tham chiếu {{customers.id}}. Khi xoá một dòng trong {{customers}}, PostgreSQL phải xác minh không còn dòng nào trong {{orders}} tham chiếu đến khách hàng đó.
 2. Vì không có chỉ mục trên {{orders.customer_id}}, PostgreSQL không thể tra nhanh → phải **Seq Scan toàn bảng orders** (30 triệu dòng) cho mỗi xoá khách hàng. Node SubPlan 1 trong plan xác nhận: Seq Scan, actual time 44.985 giây, rows removed 29.999.988.
-3. Trigger RI (Referential Integrity) chay {{SELECT 1 FROM orders WHERE customer_id = $1 FOR SHARE}} de kiem tra FK. Cau nay lay **RowShareLock** tren bang orders. RowShareLock TU THONG voi RowExclusiveLock (INSERT/UPDATE), KHONG phai AccessShareLock.
-3. Tuy nhiên, do Seq Scan 30 triệu dòng mất 45 giây, RowShareLock được giữ trong suốt thời gian đó. Dù RowShareLock TU THONG với RowExclusiveLock, việc giữ lock lâu + I/O contention + lock queue khiến các INSERT/UPDATE vẫn bị chờ (wait_event = relation).
+3. Trigger RI (Referential Integrity) chạy {{SELECT 1 FROM orders WHERE customer_id = $1 FOR SHARE}} để kiểm tra FK. Câu này lấy **RowShareLock** trên bảng orders. RowShareLock TƯ THÔNG với RowExclusiveLock (INSERT/UPDATE), KHONG phai AccessShareLock.
+3. Tuy nhiên, do Seq Scan 30 triệu dòng mất 45 giây, RowShareLock được giữ trong suốt thời gian đó. Dù RowShareLock TƯ THÔNG với RowExclusiveLock, việc giữ lock lâu + I/O contention + lock queue khiến các INSERT/UPDATE vẫn bị chờ (wait_event = relation).
 4. Kết quả: xoá 1 dòng khách hàng làm chậm toàn bộ ghi đơn hàng, pg_stat_activity đầy các viễn cảnh chờ lock, gateway timeout.
 
 ### Dẫn chứng
 - Artifact 1: node **SubPlan 1 -> Seq Scan on orders (actual time=0.012..44985.567 rows=12 loops=1)** — quét 30 triệu dòng, tìm 12 đơn hàng của khách hàng, bỏ qua 29.999.988; **Execution Time: 44987.401 ms**.
 - Artifact 1: DELETE trên customers dùng Index Scan (0,045 ms) — nhanh, chậm thực sự là bước kiểm tra FK trên orders.
-- Artifact 2: pid 31105 (DELETE) giữ **RowShareLock** trên orders (granted = t); pid 31106/31107/31108 (INSERT/UPDATE orders) cần RowExclusiveLock (granted = f) → đang chờ. RowShareLock TU THONG với RowExclusiveLock, nhưng lock queue + I/O contention do Seq Scan lâu vẫn gây chờ.
+- Artifact 2: pid 31105 (DELETE) giữ **RowShareLock** trên orders (granted = t); pid 31106/31107/31108 (INSERT/UPDATE orders) cần RowExclusiveLock (granted = f) → đang chờ. RowShareLock TƯ THÔNG với RowExclusiveLock, nhưng lock queue + I/O contention do Seq Scan lâu vẫn gây chờ.
 - Artifact 3: ràng hoà {{orders_customer_id_fkey}} tồn tại, nhưng **không có chỉ mục** trên {{orders.customer_id}} (chỉ có orders_pkey trên id).
 
 ### Cách sửa ngắn hạn (hôm nay)
@@ -778,9 +778,9 @@ Nếu cột khoá ngoại ở bảng con **có index**, việc tìm kiếm là {
 - Test migration trên dữ liệu production-like: xoá khách hàng có nhiều đơn hàng nhất, đo thời gian trước và sau khi thêm chỉ mục FK.
 
 ### Trả lời mẫu khi phỏng vấn
-"Xoá một khách hàng trong bảng customers chạy 45 giây vì PostgreSQL phải kiểm tra ràng khoá ngoại trên bảng orders 30 triệu dòng, nhưng cột customer_id trong orders không có chỉ mục nên phải Seq Scan toàn bảng. Trigger RI chạy SELECT FOR SHARE, giữ RowShareLock trong 45 giây. Dù RowShareLock TU THONG với RowExclusiveLock, việc giữ lock lâu + I/O contention vẫn gây chờ. Sửa: tạo CREATE INDEX CONCURRENTLY trên orders(customer_id) → PostgreSQL dùng index kiểm tra FK, xoá dưới 100 ms, RowShareLock chỉ giữ micro giây, không chặn ghi đơn hàng. Luôn tạo chỉ mục cho cột khoá ngoại tham chiếu bảng lớn."
+"Xoá một khách hàng trong bảng customers chạy 45 giây vì PostgreSQL phải kiểm tra ràng khoá ngoại trên bảng orders 30 triệu dòng, nhưng cột customer_id trong orders không có chỉ mục nên phải Seq Scan toàn bảng. Trigger RI chạy SELECT FOR SHARE, giữ RowShareLock trong 45 giây. Dù RowShareLock TƯ THÔNG với RowExclusiveLock, việc giữ lock lâu + I/O contention vẫn gây chờ. Sửa: tạo CREATE INDEX CONCURRENTLY trên orders(customer_id) → PostgreSQL dùng index kiểm tra FK, xoá dưới 100 ms, RowShareLock chỉ giữ micro giây, không chặn ghi đơn hàng. Luôn tạo chỉ mục cho cột khoá ngoại tham chiếu bảng lớn."
 
-> Senior tip: Khoá ngoại không tự động đi kèm chỉ mục ở phía bảng con. Nhiều dev nghĩ FK đã có index — sai. Vì sao xoá/cập nhật dòng trong bảng cha lớn có thể kết thúc bằng Seq Scan toàn bảng con, làm treo hệ thống. Quy tắc vàng: **mọi FK tham chiếu bảng lớn phải có index ở bảng con**, và xoá cha nên kiểm tra EXPLAIN trước khi deploy. Lưu ý: FK check dùng {{SELECT ... FOR SHARE}} lay **RowShareLock** (khong phai AccessShareLock), RowShareLock TU THONG voi RowExclusiveLock — van de chi xuat hien khi Seq Scan lau giu lock lau.`,
+> Senior tip: Khoá ngoại không tự động đi kèm chỉ mục ở phía bảng con. Nhiều dev nghĩ FK đã có index — sai. Vì sao xoá/cập nhật dòng trong bảng cha lớn có thể kết thúc bằng Seq Scan toàn bảng con, làm treo hệ thống. Quy tắc vàng: **mọi FK tham chiếu bảng lớn phải có index ở bảng con**, và xoá cha nên kiểm tra EXPLAIN trước khi deploy. Lưu ý: FK check dùng {{SELECT ... FOR SHARE}} lấy **RowShareLock** (khong phai AccessShareLock), RowShareLock TƯ THÔNG với RowExclusiveLock — vấn đề chỉ xuất hiện khi Seq Scan lâu giữ lock lâu.`,
     rubric: [
       'Chỉ đúng nguyên nhân: xoá cha phải kiểm tra FK, không có chỉ mục trên cột con → Seq Scan toàn bảng con (30 triệu dòng), node SubPlan 1 là bằng chứng',
       'Dẫn chứng đúng: artifact 1 Seq Scan orders 44.985 giây rows removed 29.999.988; artifact 2 DELETE giữ RowShareLock orders, INSERT/UPDATE orders cần RowExclusiveLock bị chờ do lock queue + I/O contention từ Seq Scan lâu; artifact 3 không có index trên orders.customer_id',
@@ -5096,11 +5096,11 @@ Nếu chỉ cần lấy lại dữ liệu bảng transactions mà không quay lu
   category: 'sql',
   title: 'Replica lag 40 phan dam gia read-after-write: app doc tu replica nhan du lieu cu, khach khong thay don hang vua dat',
   level: 'senior',
-  scenario: `**Bo canh.** Nen thang ban le **RetailX** (Spring Boot 3.1, PostgreSQL 15.2, primary 1 replica doc tren RDS). Primary ghi don hang, replica doc phuc vu truy van tra cuu don ({{GET /api/v1/orders/<id>}}). Va gio cao diem 19:00–21:00, replica bi **lag 40 phut** so voi primary. Khach hang dat don tren ung dung, roi ngay lap tuc tra cuu don tren trang "Don hang cua toi" — nhung trang hien thi "Khong tim thay don hang" vi replica chua replay duoc INSERT don moi.
+  scenario: `**Bộ cánh.** Nên thăng bán lẻ **RetailX** (Spring Boot 3.1, PostgreSQL 15.2, primary 1 replica đọc trên RDS). Primary ghi đơn hàng, replica đọc phục vụ truy vấn tra cứu đơn ({{GET /api/v1/orders/<id>}}). Và giờ cao điểm 19:00–21:00, replica bị **lag 40 phút** so với primary. Khách hàng đặt đơn trên ứng dụng, rồi ngay lập tức tra cứu đơn trên trang "Đơn hàng của tôi" — nhưng trang hiển thị "Không tìm thấy đơn hàng" vì replica chưa replay được INSERT đơn mới.
 
-  **Trieu chung (2026-08-20).** {{pg_stat_replication}} tren primary cho thay {{replay_lag}} cua replica dat 40 phut, {{write_lag}} 5 giay, {{flush_lag}} 35 phut. {{pg_is_in_recovery()}} tren replica = true. App doc don tu replica qua connection pool read-only. Primary CPU 65%, replica CPU 85%, network giua primary-replica khong bi pag (no packet loss).
+  **Triệu chứng (2026-08-20).** {{pg_stat_replication}} trên primary cho thấy {{replay_lag}} của replica đạt 40 phút, {{write_lag}} 5 giây, {{flush_lag}} 35 phút. {{pg_is_in_recovery()}} trên replica = true. App đọc đơn từ replica qua connection pool read-only. Primary CPU 65%, replica CPU 85%, network giữa primary-replica không bị pag (no packet loss).
 
-  **Viec ban co.** Ba artifact: pg_stat_replication, patronictl list, va log ung dung ghi lai viec dat don roi doc lai khong thay. Hay xac nhan replica lag, giai thuc nguyen han, va sua ngan han/dai han de dam bao read-after-write consistency.`,
+  **Việc bạn có.** Ba artifact: pg_stat_replication, patronictl list, và log ứng dụng ghi lại việc đặt đơn rồi đọc lại không thấy. Hãy xác nhận replica lag, giải thức nguyên hán, và sửa ngắn hạn/dài hạn để đảm bảo read-after-write consistency.`,
   artifacts: [
     {
       name: 'pg-stat-replication.txt',
@@ -5142,47 +5142,47 @@ FROM pg_stat_replication;
     'Ngan han: doc don vua viet tu primary (session read-write hoac route /orders/{id} den primary), hoac dung synchronous_commit = remote_apply + synchronous_standby_names de dam bao commit chuan xac nhan tu replica.',
     'Dai han: kiem tra replica CPU/disk I/O, lam lon maintenance_work_mem, tranh query read-only danh hoc tran giao lap voi replay, xet partitioning hoac chi tiet luong WAL.',
   ],
-  answer: `**Tom tat:** Replica retailx-replica-01 bi lag 40 phut ({{replay_lag}}) so voi primary, do Bottleneck o phia replay (WAL da gui/ghi xong nhung chua ap dung). Khi ung dung ghi don order 998877 vao primary roi doc ngay tren replica, replica chua co don do -> 404. Sua ngan han: doc du lieu vua ghi tu primary (hoac bat synchronous commit), dai han: toi uu replay replica (I/O, cpu, long-running read-only transaction, WAL size).
+  answer: `**Tóm tắt:** Replica retailx-replica-01 bị lag 40 phút ({{replay_lag}}) so với primary, do Bottleneck ở phía replay (WAL đã gửi/ghi xong nhưng chưa áp dụng). Khi ứng dụng ghi đơn order 998877 vào primary rồi đọc ngay trên replica, replica chưa có đơn đó -> 404. Sửa ngắn hạn: đọc dữ liệu vừa ghi từ primary (hoặc bật synchronous commit), dài hạn: tối ưu replay replica (I/O, cpu, long-running read-only transaction, WAL size).
 
-### Kien thuc nen: Replication PostgreSQL va read-after-write
-PostgreSQL streaming replication: primary gui WAL den replica qua walsender, replica dung walreceiver nhan WAL roi apply. Co ba do tre:
-- {{write_lag}}: WAL da gui tu primary, da ghi vao OS cache cua replica (write_lsn).
-- {{flush_lag}}: WAL da flush ra o dia replica (flush_lsn).
-- {{replay_lag}}: WAL da duoc replay vao du lieu cua replica (replay_lsn), du lieu moi nhat ma replica thay.
+### Kiến thức nền: Replication PostgreSQL và read-after-write
+PostgreSQL streaming replication: primary gửi WAL đến replica qua walsender, replica dùng walreceiver nhận WAL rồi apply. Có ba độ trễ:
+- {{write_lag}}: WAL đã gửi từ primary, đã ghi vào OS cache của replica (write_lsn).
+- {{flush_lag}}: WAL đã flush ra ổ đĩa replica (flush_lsn).
+- {{replay_lag}}: WAL đã được replay vào dữ liệu của replica (replay_lsn), dữ liệu mới nhất mà replica thấy.
 
-Khi {{write_lag}} nho nhung {{replay_lag}} lon, nghia la WAL da den replica nhung replica khong kiep apply (bi chan boi transaction read-only chay dai, lock, I/O cao, hoac CPU thieu).
+Khi {{write_lag}} nhỏ nhưng {{replay_lag}} lớn, nghĩa là WAL đã đến replica nhưng replica không kiếp apply (bị chặn bởi transaction read-only chạy dài, lock, I/O cao, hoặc CPU thiếu).
 
-Read-after-write consistency: sau khi ghi tren primary, doc lai phai thay du lieu moi. Voi replica asynchronous, dieu nay khong duoc dam bao vi replica lag. Can doc tu primary hoac dung synchronous replication.
+Read-after-write consistency: sau khi ghi trên primary, đọc lại phải thấy dữ liệu mới. Với replica asynchronous, điều này không được đảm bảo vì replica lag. Cần đọc từ primary hoặc dùng synchronous replication.
 
-### Nguyen han goc, tung buoc
-1. App ghi INSERT order 998877 vao primary 19:42:10, commit, WAL flush tren primary.
-2. Primary gui WAL den replica (write_lag 5s — nhanh).
-3. Replica nhan WAL nhung chua apply duoc (replay_lag 40 phut) — replica dang ban chay cac truy van read-only lau, hoac I/O o dia replica bi drao, hoac co transaction chi doc giu snapshot cu.
-4. App doc order 998877 tu replica 19:42:11, replica chua co du lieu -> 404.
+### Nguyên hán gốc, từng bước
+1. App ghi INSERT order 998877 vào primary 19:42:10, commit, WAL flush trên primary.
+2. Primary gửi WAL đến replica (write_lag 5s — nhanh).
+3. Replica nhận WAL nhưng chưa apply được (replay_lag 40 phút) — replica đang bàn chảy các truy vấn read-only lâu, hoặc I/O ổ đĩa replica bị đrào, hoặc có transaction chỉ đọc giữ snapshot cũ.
+4. App đọc order 998877 từ replica 19:42:11, replica chưa có dữ liệu -> 404.
 
-### Dan chung
-- Artifact 1: {{replay_lag = 00:40:00}}, {{write_lag = 00:00:05}}, {{flush_lag = 00:35:00}}. WAL da den replica (write_lsn = sent_lsn) nhung chua apply (replay_lsn cach xa).
-- Artifact 2: Patroni hien thi replica lag 2.4GB (40 phut), replica van o trang thai Standby (streaming).
-- Artifact 3: order 998877 ghi 19:42:10, doc 19:42:11 nhan 404.
+### Dẫn chứng
+- Artifact 1: {{replay_lag = 00:40:00}}, {{write_lag = 00:00:05}}, {{flush_lag = 00:35:00}}. WAL đã đến replica (write_lsn = sent_lsn) nhưng chưa apply (replay_lsn cách xa).
+- Artifact 2: Patroni hiển thị replica lag 2.4GB (40 phút), replica vẫn ở trạng thái Standby (streaming).
+- Artifact 3: order 998877 ghi 19:42:10, đọc 19:42:11 nhận 404.
 
-### Cach sua ngan han
-1. **Doc du lieu vua ghi tu primary:** Trong session vua ghi, dat connection chi doc tu primary (khong dung pool read-only cho truy van theo ID vua tao). Vi du Spring: dung @Transactional(readOnly = false) cho flow dat don va tra cuu ngay sau.
-2. **Synchronous commit (neu can dam bao chat chinh):**
-   {{synchronous_commit = remote_apply}} va {{synchronous_standby_names = 'retailx-replica-01'}}. Khi commit, primary cho replica xac nhan da apply -> chac chan doc lai tren replica thay du lieu. Trade-off: commit cham hon, phu thuoc replica.
+### Cách sửa ngắn hạn
+1. **Đọc dữ liệu vừa ghi từ primary:** Trong session vừa ghi, đặt connection chỉ đọc từ primary (không dùng pool read-only cho truy vấn theo ID vừa tạo). Ví dụ Spring: dùng @Transactional(readOnly = false) cho flow đặt đơn và tra cứu ngay sau.
+2. **Synchronous commit (nếu cần đảm bảo chặt chính):**
+   {{synchronous_commit = remote_apply}} và {{synchronous_standby_names = 'retailx-replica-01'}}. Khi commit, primary chờ replica xác nhận đã apply -> chắc chắn đọc lại trên replica thấy dữ liệu. Trade-off: commit chậm hơn, phụ thuộc replica.
 
-### Cach sua dai han
-- **Toi uu replica:** giam CPU/disk I/O tren replica, tranh truy van read-only chay dai giu snapshot (long-running transaction lam cham VACUUM va replay WAL). Tang {{maintenance_work_mem}} neu replica tu vacuum.
-- **Kiem tra lock:** replica co transaction read-only giu AccessShareLock lau tren bang nong lam cham replay khong?
-- **Gioi han WAL:** neu replica lag do WAL qua lon va khong kiep nhan, xem con {{wal_keep_size}} hoac slot replication.
-- **Kien truc:** dung connection pool tach read/write rong rang, endpoint tra cuu don sau khi dat doc tu primary; can nhac sharding/partitioning neu bang don qua lon.
-- **Giam sat:** alert khi {{replay_lag}} > 30s, dashboard pg_stat_replication va pg_replication_slots.
+### Cách sửa dài hạn
+- **Tối ưu replica:** giảm CPU/disk I/O trên replica, tránh truy vấn read-only chạy dài giữ snapshot (long-running transaction làm chậm VACUUM và replay WAL). Tăng {{maintenance_work_mem}} nếu replica tự vacuum.
+- **Kiểm tra lock:** replica có transaction read-only giữ AccessShareLock lâu trên bảng nóng làm chậm replay không?
+- **Giới hạn WAL:** nếu replica lag do WAL quá lớn và không kiếp nhận, xem còn {{wal_keep_size}} hoặc slot replication.
+- **Kiến trúc:** dùng connection pool tách read/write rõng ràng, endpoint tra cứu đơn sau khi đặt đọc từ primary; cân nhắc sharding/partitioning nếu bảng đơn quá lớn.
+- **Giám sát:** alert khi {{replay_lag}} > 30s, dashboard pg_stat_replication và pg_replication_slots.
 
-### Cach da thu khong an
-- Restart replica: chi dung tam, replay tiep tuc cham neu nguyen han goc (query read-only dai, I/O) chua duoc sua.
-- Tang so replica: moi replica moi cung can replay WAL, khong giai quyet bottleneck replay cua replica hien tai.
-- Tang max_wal_senders: khong lien quan den toc do replay.
+### Cách đã thử không ăn
+- Restart replica: chỉ đứng tạm, replay tiếp tục chậm nếu nguyên hán gốc (query read-only dài, I/O) chưa được sửa.
+- Tăng số replica: mỗi replica mới cũng cần replay WAL, không giải quyết bottleneck replay của replica hiện tại.
+- Tăng max_wal_senders: không liên quan đến tốc độ replay.
 
-> Senior tip: Replica lag khong phai do "network chua" trong thuong truong RDS cung AZ. Neu write_lag nho nhung replay_lag lon, thu pham nam o phia replica: truy van chi doc chay lau giu snapshot, I/O o dia drao, hoac transaction chi doc khong commit/holos lau. Luon do ca ba write_lag, flush_lag, replay_lag de dinh loc chinh xac. Va dung bao toi dam bao read-after-write tren replica asynchronous neu khong doc tu primary hoac bat synchronous commit.`,
+> Senior tip: Replica lag không phải do "network chửa" trong thường trường RDS cùng AZ. Nếu write_lag nhỏ nhưng replay_lag lớn, thủ phạm nằm ở phía replica: truy vấn chỉ đọc chạy lâu giữ snapshot, I/O ổ đĩa đrào, hoặc transaction chỉ đọc không commit/hôlôs lâu. Luôn đo cả ba write_lag, flush_lag, replay_lag để định lộc chính xác. Và đừng bao tới đảm bảo read-after-write trên replica asynchronous nếu không đọc từ primary hoặc bật synchronous commit.`,
   rubric: [
     'Xac nhan dung replay_lag = 40p, write_lag = 5s, flush_lag = 35p; giai thuc duoc write_lag nho nhung replay_lag cao nghia van de o ben replica (replay cham), khong phai network gui WAL',
     'Phuong an ngan han: doc tu primary cho du lieu vua ghi, hoac synchronous_commit = remote_apply + synchronous_standby_names',

@@ -904,21 +904,21 @@ public class ReportController {
     'Streaming với fetch size / keyset pagination không nạp hết vào heap. DateTimeFormatter thread-safe không cần synchronization. CSV injection: ô bắt đầu bằng = + - @ cần escape đưa dấu ngoặc.',
     '@Async mặc định dùng Spring common pool, block tất cả task async khác. Phân quyền: kế toán chi nhánh chỉ được xem dữ liệu của chi nhánh mình (branchId từ security context, không lấy từ request param).',
   ],
-  answer: `**Tóm tắt:** PR co 3 blocker: findAll() nap 3 trieu dong vao heap (OOM, sai du lieu), CSV injection (o bat dau bang =, +, -, @), khong phan quyen (ke toan chi nhanh tai du lieu toan cong ty). Co 3 major: static SimpleDateFormat khong thread-safe, @Async khong cau hinh executor rieng (block common pool), file tam khong xoa (dia day). Co 1 minor: so tien format bang double (sai tien). Khong approve; de xuat ban sua va test cu the.
+  answer: `**Tóm tắt:** PR có 3 blocker: findAll() nap 3 triệu dong vao heap (OOM, sai dữ lieu), CSV injection (o bat dau bảng =, +, -, @), khong phân quyền (kế toan chi nhanh tải dữ lieu toan cong ty). Có 3 major: static SimpleDateFormat khong thread-safe, @Async khong cấu hình executor riêng (block common pool), file tạm khong xóa (dia day). Có 1 minor: so tiền format bảng double (sai tiền). Khong approve; đề xuat bản sửa và test củ the.
 
-### Cac van de theo muc do
+### Các vấn đề theo mục do
 
-| Muc | Dong | Van de | Hau qua |
+| Mục | Dong | Vấn đề | Hau qua |
 |---|---|---|---|
-| Blocker | ReportService 11 | findAll() nap 3 trieu dong vao heap | OutOfMemoryError khi bao cao lon, may chu bi gay het, tat ca pod dong |
-| Blocker | ReportService 19 / Transaction 5 | CSV injection (o bat dau bang =, +, -, @, chua escape) | Nguoi dung nhap note "=CMD|' /C calc'!A0" vao ghi chu; khi mo CSV bang Excel, lenh duoc chay trinh may chu |
-| Blocker | ReportController 14 / ReportService 10 | Khong phan quyen (khong @PreAuthorize, khong kiem tra branchId) | Ke toan chi nhanh A tai duoc du lieu toan cong ty, voi lieu nhan vien cua chi nhanh B |
-| Major | ReportService 7 | static SimpleDateFormat dung chung giua thread | SimpleDateFormat khong thread-safe; ngay thang ket qua sai ngau nhien khi nhieu user xuat cung luc |
-| Major | ReportService 9 | @Async khong cau hinh executor rieng | Dung Spring common pool; task xuat bao cao dam block tat ca task async khac |
-| Major | ReportService 24 | File tam khong xoa sau khi gui | Dia o day thoi gian dai, may chu khong khoi dong duoc |
-| Minor | Transaction 5 | So tien format bang double | Sai tien (0.1 + 0.2 != 0.3); ke toan doi soat khong khop |
+| Blocker | ReportService 11 | findAll() nap 3 triệu dong vao heap | OutOfMemoryError khi báo cao lớn, may chu bi gây hết, tất ca pod dong |
+| Blocker | ReportService 19 / Transaction 5 | CSV injection (o bat dau bảng =, +, -, @, chưa escape) | Người dùng nhập note "=CMD|' /C calc'!A0" vao ghi chu; khi mo CSV bảng Excel, lenh được chạy trình may chu |
+| Blocker | ReportController 14 / ReportService 10 | Khong phân quyền (khong @PreAuthorize, khong kiem tra branchId) | Kế toan chi nhanh A tải được dữ lieu toan cong ty, với lieu nhan viên của chi nhanh B |
+| Major | ReportService 7 | static SimpleDateFormat dùng chung giua thread | SimpleDateFormat khong thread-safe; ngày tháng kết qua sai ngau nhien khi nhiều user xuat cung lúc |
+| Major | ReportService 9 | @Async khong câu hinh executor riêng | Dùng Spring common pool; task xuat báo cao dam block tất ca task async khac |
+| Major | ReportService 24 | File tạm khong xóa sau khi gui | Dia o day thời gian dai, may chu khong khoi dong được |
+| Minor | Transaction 5 | So tiền format bảng double | Sai tiền (0.1 + 0.2 != 0.3); kế toan doi soat khong khớp |
 
-### Ban sua de xuat
+### Bản sửa đề xuat
 
 ~~~java
 @Service
@@ -930,7 +930,7 @@ public class ReportService {
     @Async("reportExecutor")
     public CompletableFuture<ReportFile> generateReport(String fromDate, String toDate, String branchId, String currentUserBranchId) {
         if (!currentUserBranchId.equals(branchId) && !isAdmin(currentUserBranchId)) {
-            throw new AccessDeniedException("Khong duoc xem du lieu chi nhanh khac");
+            throw new AccessDeniedException("Khong được xem dữ lieu chi nhanh khac");
         }
 
         Stream<Transaction> stream = transactions.streamByDateRange(fromDate, toDate, branchId, 5000);
@@ -938,7 +938,7 @@ public class ReportService {
         Path tempFile = Files.createTempFile("report-", ".csv");
         try (stream;
              PrintWriter writer = new PrintWriter(new FileWriter(tempFile.toFile()))) {
-            writer.println("ngay,ma_giao_dich,so_tien,loai,ghi_chu");
+            writer.println("ngày,ma_giao_dich,so_tien,loai,ghi_chu");
             stream.forEach(t -> writer.println(formatRow(t)));
         }
 
@@ -966,31 +966,31 @@ public class ReportService {
 }
 ~~~
 
-- @Async executor rieng: @EnableAsync + bean ThreadPoolTaskExecutor ten "reportExecutor" (core 4, max 8, queue 100), khong block common pool.
-- Tien: dung BigDecimal, khong Double. Format setScale(2, RoundingMode.HALF_UP).
-- Phan quyen: branchId lay tu security context (hien tai user), KHONG lay tu request param. @PreAuthorize("hasRole('ACCOUNTANT')") + kiem tra branchId.
-- File tam: xoa luon sau khi gui hoac dung deleteOnExit() / try-with-resources.
+- @Async executor riêng: @EnableAsync + bean ThreadPoolTaskExecutor tên "reportExecutor" (core 4, max 8, queue 100), khong block common pool.
+- Tiền: dùng BigDecimal, khong Double. Format setScale(2, RoundingMode.HALF_UP).
+- Phân quyền: branchId lay từ security context (hiện tải user), KHONG lay từ request param. @PreAuthorize("hasRole('ACCOUNTANT')") + kiem tra branchId.
+- File tạm: xóa luôn sau khi gui hoặc dùng deleteOnExit() / try-with-resources.
 - Streaming: fetchSize(5000) + keyset pagination (order by id, where id > lastId), khong findAll().
 
 ### Test can them truoc khi approve
 
-- Test OOM: mock repository tra 3 trieu dong, verify khong OutOfMemoryError (dung Stream + fetch size).
-- Test CSV injection: note = "=CMD|' /C calc'!A0", verify xuat duoc ngoac don ""=CMD..."".
-- Test phan quyen: user chi nhanh A goi branchId = B, verify tra 403 AccessDenied.
-- Test concurrency: 10 luong cung xuat bao cao, verify ngay thang khong bi sai.
-- Test @Async: verify chay tren executor "reportExecutor", khong block common pool.
-- Test file tam: verify file bi xoa sau khi xuat xong.
-- Test tien: amount = 10.005, verify format = 10.01 (BigDecimal HALF_UP, khong double).
+- Test OOM: mock repository tra 3 triệu dong, verify khong OutOfMemoryError (dùng Stream + fetch size).
+- Test CSV injection: note = "=CMD|' /C calc'!A0", verify xuat được ngoac dơn ""=CMD..."".
+- Test phân quyền: user chi nhanh A goi branchId = B, verify tra 403 AccessDenied.
+- Test concurrency: 10 luong cung xuat báo cao, verify ngày tháng khong bi sai.
+- Test @Async: verify chạy trên executor "reportExecutor", khong block common pool.
+- Test file tạm: verify file bi xóa sau khi xuat xong.
+- Test tiền: amount = 10.005, verify format = 10.01 (BigDecimal HALF_UP, khong double).
 
-### Cach viet comment review
+### Cách viết comment review
 
-- Blocker: "findAll() nap 3 trieu dong vao heap — OOM va may chu gay het. De xuat: Stream + fetchSize(5000) hoac keyset pagination."
-- Blocker: "CSV injection, o ghi chu bat dau bang = + - @ chua escape — Excel chay lenh khi mo file. De xuat: ngoac don cac o bat dau ki tu dac biet."
-- Blocker: "Khong phan quyen — ke toan chi nhanh tai du lieu toan cong ty. De xuat: branchId tu security context, kiem tra @PreAuthorize."
-- Major: "static SimpleDateFormat khong thread-safe — ngay thang sai ngau nhien. De xuat: DateTimeFormatter."
-- Major: "@Async khong cau hinh executor rieng — block common pool. De xuat: @Async("reportExecutor") + ThreadPoolTaskExecutor rieng."
+- Blocker: "findAll() nap 3 triệu dong vao heap — OOM và may chu gây hết. Đề xuat: Stream + fetchSize(5000) hoặc keyset pagination."
+- Blocker: "CSV injection, o ghi chu bat dau bảng = + - @ chưa escape — Excel chạy lenh khi mo file. Đề xuat: ngoac dơn các o bat dau ki từ dac biet."
+- Blocker: "Khong phân quyền — kế toan chi nhanh tải dữ lieu toan cong ty. Đề xuat: branchId từ security context, kiem tra @PreAuthorize."
+- Major: "static SimpleDateFormat khong thread-safe — ngày tháng sai ngau nhien. Đề xuat: DateTimeFormatter."
+- Major: "@Async khong câu hinh executor riêng — block common pool. Đề xuat: @Async("reportExecutor") + ThreadPoolTaskExecutor riêng."
 
-> Senior tip: Xuat bao cao ke toan la vay dem "sai tien" cua he thong. 4 quyen Then: 1) KHONG bao gio findAll() voi bang lon — luon streaming / pagination. 2) Tien luu BigDecimal, KHONG double / float. 3) CSV injection la thuc te: o bat dau bang = + - @ phai duoc escape hoac ngoac don. 4) Phan quyen kiem tra o service layer, khong chi o controller. Mot lan nhap nhap, minh thiet lap may chu bi day het o dia vi file bao cao CSV khong duoc xoa sau 2 nam chay — tu do, luon xoa file tam ngay sau khi su dung.`,
+> Senior tip: Xuat báo cao kế toan la vay dem "sai tiền" của he thông. 4 quyền Then: 1) KHONG báo giờ findAll() với bảng lớn — luôn streaming / pagination. 2) Tiền lưu BigDecimal, KHONG double / float. 3) CSV injection la thực te: o bat dau bảng = + - @ phải được escape hoặc ngoac dơn. 4) Phân quyền kiem tra o service layer, khong chi o controller. Một lan nhập nhập, minh thiết lap may chu bi day hết o dia vì file báo cao CSV khong được xóa sau 2 năm chạy — từ do, luôn xóa file tạm ngày sau khi sự dùng.`,
   rubric: [
     'Chi ra findAll() nap 3 trieu dong vao heap -> OOM / may chu gay het',
     'Chi ra CSV injection (o bat dau bang = + - @) -> Excel chay lenh nguy hiem',
@@ -1009,7 +1009,7 @@ public class ReportService {
   category: 'review',
   title: 'PR "Dockerfile + Kubernetes manifest cho order-service"',
   level: 'senior',
-  scenario: `Ban la Senior trong team **Platform** cua mot he thong dat hang tren mang (Spring Boot 3.3, Java 21, PostgreSQL 15, Kubernetes 1.28, 4 pod order-service sau Ingress NGINX). Mot dev mid mo PR them Dockerfile va Kubernetes manifest (Deployment, Service, ConfigMap, Secret) cho order-service moi. CI xanh (build image, unit test pass, Trivy scan khong co CRITICAL). Tech lead nhi ban review truoc khi merge vao nhanh release hom nay; order-service xu ly don hang truc tiep lien quan den tien, downtime khong duoc phep.`,
+  scenario: `Bạn là Senior trong team **Platform** của một hệ thống đặt hàng trên mạng (Spring Boot 3.3, Java 21, PostgreSQL 15, Kubernetes 1.28, 4 pod order-service sau Ingress NGINX). Một dev mid mở PR thêm Dockerfile và Kubernetes manifest (Deployment, Service, ConfigMap, Secret) cho order-service mới. CI xanh (build image, unit test pass, Trivy scan không có CRITICAL). Tech lead nhị bạn review trước khi merge vào nhánh release hôm nay; order-service xử lý đơn hàng trực tiếp liên quan đến tiền, downtime không được phép.`,
   artifacts: [
     { name: 'PR-5012.md', lang: 'text', content: `PR #5012  feat(infra): add Dockerfile + K8s manifests for order-service
 Author: huy.nguyen   Reviewers: you, lead.tran   Base: release/2026.12
@@ -1184,23 +1184,23 @@ stringData:
     'Chay root trong container: nguy co container escape. Image tag latest: khong the rollback, khong biet dang chay phien ban nao. -Xmx4g trong container limit 2Gi -> OOMKilled luon; phai dung -XX:MaxRAMPercentage=75.0. Liveness probe goi endpoint co kiem tra DB (include: db): DB cham -> restart tat ca pod -> cascade failure. StartupProbe goi /actuator/health/liveness (include db): DB ch lam startup fail lien tuc, pod khong the ready; readinessProbe goi /actuator/health/readiness (db) la chuan. Khong co preStop + shutdown=graceful -> request dang xu bi cat. Mat khau DB o ConfigMap (plain text) vi pham security. replicas: 1 -> khong HA.',
     'JVM: -XX:MaxRAMPercentage=75.0 tu dong tinh heap dua tren container memory limit. Probe: liveness chi kiem tra process song (khong goi DB), readiness kiem tra DB. preStop sleep 10s + shutdown=graceful de drain request. PodDisruptionBudget minAvailable: 50% cho rolling update an toan.',
   ],
-  answer: `**Tom tat:** PR co 4 blocker: chay USER root (container escape), -Xmx4g vuot container limit 2Gi (OOMKilled), liveness probe goi DB (DB cham -> restart ca fleet), mat khau DB luu o ConfigMap plain text. Co 3 major: image tag latest (khong rollback duoc), replicas: 1 (khong HA), khong co graceful shutdown + preStop (request bi cat khi deploy). Co 2 minor: startupProbe goi liveness endpoint co kiem tra DB (DB ch lam startup fail lien tuc), khong co PodDisruptionBudget. Khong approve; de xuat ban sua day du.
+  answer: `**Tóm tắt:** PR có 4 blocker: chạy USER root (container escape), -Xmx4g vượt container limit 2Gi (OOMKilled), liveness probe gọi DB (DB chậm -> restart cả fleet), mật khẩu DB lưu ở ConfigMap plain text. Có 3 major: image tag latest (không rollback được), replicas: 1 (không HA), không có graceful shutdown + preStop (request bị cắt khi deploy). Có 2 minor: startupProbe gọi liveness endpoint có kiểm tra DB (DB ch làm startup fail liên tục), không có PodDisruptionBudget. Không approve; đề xuất bạn sửa đầy đủ.
  
-### Cac van de theo muc do
+### Các vấn đề theo mức độ
  
-| Muc | Dong | Van de | Hau qua |
+| Mức | Dòng | Vấn đề | Hậu quả |
 |---|---|---|---|
-| Blocker | Dockerfile 16 | USER root (comment TODO chuyen non-root nhung chua lam) | Container escape neu co CVE kernel; attacker lay duoc host root |
-| Blocker | Dockerfile 20 / deployment.yaml 30 | JAVA_OPTS -Xmx4g -Xms4g ma container memory limit 2Gi | Heap 4Gi > limit 2Gi -> **OOMKilled** ngay khi khoi dong hoac duoi tai |
-| Blocker | application.yml 23 | liveness probe group include: db (goi health check DB) | DB cham / chay migration -> liveness fail -> K8s restart pod -> **restart dây chuyền ca fleet**, cascade failure |
-| Blocker | order-service-config.yaml 16 | Mat khau DB luu o ConfigMap plain text | Ai co quyen kubectl get cm -n production deu doc duoc mat khau DB |
-| Major | deployment.yaml 18 | Image tag **latest** | Khong biet dang chay phien ban nao, khong the rollback (latest luon tro den moi nhat), supply chain attack |
-| Major | deployment.yaml 8 | replicas: 1 | **Khong HA**: pod bi loi / node drain -> service downtime, khong phu hop voi order-service lien quan tien |
-| Major | application.yml 4 / deployment.yaml | server.shutdown=immediate, khong co preStop hook | Deploy moi: pod bi kill ngay, request dang xu ly bi cat (connection reset), don hang mat/tien sai |
-| Minor | deployment.yaml 24-33 | startupProbe goi /actuator/health/liveness (include db): DB ch lam startup fail lien tuc, pod khong the ready; readinessProbe goi /actuator/health/readiness (db,db-primary) la chuan | Startup chi nen kiem tra process (livenessState), readiness kiem tra DB; tach biet giu su co DB khong treo startup lien tuc |
-| Minor | deployment.yaml | Thieu PodDisruptionBudget | Rolling update / node maintenance co the kill het pod cung luc -> downtime |
+| Blocker | Dockerfile 16 | USER root (comment TODO chuyển non-root nhưng chưa làm) | Container escape nếu có CVE kernel; attacker lấy được host root |
+| Blocker | Dockerfile 20 / deployment.yaml 30 | JAVA_OPTS -Xmx4g -Xms4g mà container memory limit 2Gi | Heap 4Gi > limit 2Gi -> **OOMKilled** ngay khi khởi động hoặc dưới tải |
+| Blocker | application.yml 23 | liveness probe group include: db (gọi health check DB) | DB chậm / chạy migration -> liveness fail -> K8s restart pod -> **restart dây chuyền cả fleet**, cascade failure |
+| Blocker | order-service-config.yaml 16 | Mật khẩu DB lưu ở ConfigMap plain text | Ai có quyền kubectl get cm -n production đều đọc được mật khẩu DB |
+| Major | deployment.yaml 18 | Image tag **latest** | Không biết đang chạy phiên bản nào, không thể rollback (latest luôn trỏ đến mới nhất), supply chain attack |
+| Major | deployment.yaml 8 | replicas: 1 | **Không HA**: pod bị lỗi / node drain -> service downtime, không phù hợp với order-service liên quan tiền |
+| Major | application.yml 4 / deployment.yaml | server.shutdown=immediate, không có preStop hook | Deploy mới: pod bị kill ngay, request đang xử lý bị cắt (connection reset), đơn hàng mất/tiền sai |
+| Minor | deployment.yaml 24-33 | startupProbe gọi /actuator/health/liveness (include db): DB ch làm startup fail liên tục, pod không thể ready; readinessProbe gọi /actuator/health/readiness (db,db-primary) là chuẩn | Startup chỉ nên kiểm tra process (livenessState), readiness kiểm tra DB; tách biệt giữ sự cố DB không treo startup liên tục |
+| Minor | deployment.yaml | Thiếu PodDisruptionBudget | Rolling update / node maintenance có thể kill hết pod cùng lúc -> downtime |
  
-### Ban sua de xuat
+### Bản sửa đề xuất
  
 **Dockerfile (multi-stage, non-root, MaxRAMPercentage):**
  
@@ -1222,14 +1222,14 @@ USER 1000:1000                                   # non-root user
  
 COPY --from=builder /app/target/order-service-*.jar app.jar
  
-# Dung MaxRAMPercentage de JVM tu tinh heap dua tren container limit
+# Dùng MaxRAMPercentage để JVM tự tính heap dựa trên container limit
 ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0 -Djava.security.egd=file:/dev/./urandom"
  
 EXPOSE 8080
 ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"]
 ~~~
  
-**deployment.yaml (tag co dinh, replicas > 1, probe dung, preStop, graceful shutdown, PDB):**
+**deployment.yaml (tag cố định, replicas > 1, probe đúng, preStop, graceful shutdown, PDB):**
  
 ~~~yaml
 apiVersion: apps/v1
@@ -1255,7 +1255,7 @@ spec:
       terminationGracePeriodSeconds: 30          # cho preStop + graceful shutdown
       containers:
       - name: order-service
-        image: registry.example.com/order-service:v1.2.3   # tag co dinh (semver)
+        image: registry.example.com/order-service:v1.2.3   # tag cố định (semver)
         ports:
         - containerPort: 8080
         envFrom:
@@ -1294,7 +1294,7 @@ spec:
         lifecycle:
           preStop:
             exec:
-              command: ["sh", "-c", "sleep 10"]  # cho Ingress cap nhat endpoint, drain request
+              command: ["sh", "-c", "sleep 10"]  # cho Ingress cập nhật endpoint, drain request
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -1308,12 +1308,12 @@ spec:
       app: order-service
 ~~~
  
-**application.yml (shutdown=graceful, probe group khac biet):**
+**application.yml (shutdown=graceful, probe group khác biệt):**
  
 ~~~yaml
 server:
   port: 8080
-  shutdown: graceful                            # quan trong: drain request truoc khi dung
+  shutdown: graceful                            # quan trọng: drain request trước khi dừng
  
 spring:
   datasource:
@@ -1334,12 +1334,12 @@ management:
         enabled: true
       group:
         liveness:
-          include: livenessState               # chi kiem tra process song, KHONG goi DB
+          include: livenessState               # chỉ kiểm tra process sống, KHÔNG gọi DB
         readiness:
-          include: db,db-primary               # kiem tra DB de biet san sang phuc vu
+          include: db,db-primary               # kiểm tra DB để biết sẵn sàng phục vụ
 ~~~
  
-**ConfigMap (KHONG co mat khau, chi chua cau hinh khong nhay cam):**
+**ConfigMap (KHÔNG có mật khẩu, chỉ chứa cấu hình không nhạy cảm):**
  
 ~~~yaml
 apiVersion: v1
@@ -1356,7 +1356,7 @@ data:
       datasource:
         url: jdbc:postgresql://postgres:5432/orders
         username: "orders_user"
-        # password lay tu Secret
+        # password lấy từ Secret
       jpa:
         hibernate:
           ddl-auto: validate
@@ -1376,7 +1376,7 @@ data:
           include: db
 ~~~
  
-**Secret (chi chua mat khau, KHONG luu o ConfigMap):**
+**Secret (chỉ chứa mật khẩu, KHÔNG lưu ở ConfigMap):**
  
 ~~~yaml
 apiVersion: v1
@@ -1390,36 +1390,36 @@ stringData:
   DB_PASSWORD: "SuperSecretPassword123"
 ~~~
  
-- **JVM tuning**: {{-XX:MaxRAMPercentage=75.0}} tu dong dat heap = 75% container memory limit (2Gi -> ~1.5Gi heap), con lai cho Metaspace, Code Cache, thread stack, off-heap. {{-XX:InitialRAMPercentage=50.0}} de khoi dong nhanh hon. Khong bao gio hard-code -Xmx/-Xms trong K8s.
-- **Probe**: {{management.endpoint.health.probes.enabled=true}} bat probes. Liveness group {{include: livenessState}} (chi kiem tra process, khong goi DB). Readiness group {{include: db}} (kiem tra DB). Startup probe dung liveness endpoint de cho phep khoi dong lau hon.
-- **Graceful shutdown**: {{server.shutdown=graceful}} + {{terminationGracePeriodSeconds: 30}} + {{preStop: sleep 10}}. Quy trinh: SIGTERM -> preStop sleep 10s (Ingress cap nhat, khong gui request moi) -> Spring Boot graceful shutdown (ngung nhan request moi, cho request dang xu ly hoan thanh toi da 20s) -> SIGKILL.
-- **Image tag**: Luon dung semver co dinh (v1.2.3), khong bao gio {{latest}}. CI/CD gan tag tu Git tag.
-- **Replicas**: Toi thieu 3 cho HA, RollingUpdate maxUnavailable=0 (luon co pod san sang).
-- **PodDisruptionBudget**: {{minAvailable: 50%}} dam bao rolling update / node maintenance khong kill het pod.
+- **JVM tuning**: {{-XX:MaxRAMPercentage=75.0}} tự động đặt heap = 75% container memory limit (2Gi -> ~1.5Gi heap), còn lại cho Metaspace, Code Cache, thread stack, off-heap. {{-XX:InitialRAMPercentage=50.0}} để khởi động nhanh hơn. Không bao giờ hard-code -Xmx/-Xms trong K8s.
+- **Probe**: {{management.endpoint.health.probes.enabled=true}} bật probes. Liveness group {{include: livenessState}} (chỉ kiểm tra process, không gọi DB). Readiness group {{include: db}} (kiểm tra DB). Startup probe dùng liveness endpoint để cho phép khởi động lâu hơn.
+- **Graceful shutdown**: {{server.shutdown=graceful}} + {{terminationGracePeriodSeconds: 30}} + {{preStop: sleep 10}}. Quy trình: SIGTERM -> preStop sleep 10s (Ingress cập nhật, không gửi request mới) -> Spring Boot graceful shutdown (ngừng nhận request mới, cho request đang xử lý hoàn thành tối đa 20s) -> SIGKILL.
+- **Image tag**: Luôn dùng semver cố định (v1.2.3), không bao giờ {{latest}}. CI/CD gán tag từ Git tag.
+- **Replicas**: Tối thiểu 3 cho HA, RollingUpdate maxUnavailable=0 (luôn có pod sẵn sàng).
+- **PodDisruptionBudget**: {{minAvailable: 50%}} đảm bảo rolling update / node maintenance không kill hết pod.
  
-### Test can them truoc khi approve
+### Test cần thêm trước khi approve
  
-- **Build & scan**: Docker build -> Trivy scan khong CRITICAL/HIGH -> chay container local kiem tra {{ps aux}} la user 1000, khong phai root.
-- **OOM test**: Dat container memory limit 2Gi, chay load test 150 orders/s 10 phut -> verify khong OOMKilled, heap usage ~1.5Gi (MaxRAMPercentage hoat dong).
-- **Probe test**: Mock DB cham (sleep 5s) -> verify liveness KHONG fail (chi ping), readiness fail (K8s khong gui traffic), startup fail neu qua 150s.
-- **Graceful shutdown test**: Deploy canary, goi API don hang, rolling update -> verify 0 request bi cat (connection reset), tat ca tra 200/201.
-- **Rollback test**: Deploy tag v1.2.4 loi, rollback ve v1.2.3 bang {{kubectl rollout undo}} -> verify service binh thuong trong < 30s.
-- **Security test**: {{kubectl get cm order-service-config -n production -o yaml}} -> khong co password. {{kubectl get secret order-service-secrets -n production -o yaml}} -> co password (base64 encoded).
-- **PDB test**: {{kubectl drain node-x --ignore-daemonsets --delete-emptydir-data}} -> verify it nhat 2/3 pod van chay.
+- **Build & scan**: Docker build -> Trivy scan không CRITICAL/HIGH -> chạy container local kiểm tra {{ps aux}} là user 1000, không phải root.
+- **OOM test**: Đặt container memory limit 2Gi, chạy load test 150 orders/s 10 phút -> verify không OOMKilled, heap usage ~1.5Gi (MaxRAMPercentage hoạt động).
+- **Probe test**: Mock DB chậm (sleep 5s) -> verify liveness KHÔNG fail (chỉ ping), readiness fail (K8s không gửi traffic), startup fail nếu quá 150s.
+- **Graceful shutdown test**: Deploy canary, gọi API đơn hàng, rolling update -> verify 0 request bị cắt (connection reset), tất cả trả 200/201.
+- **Rollback test**: Deploy tag v1.2.4 lỗi, rollback về v1.2.3 bằng {{kubectl rollout undo}} -> verify service bình thường trong < 30s.
+- **Security test**: {{kubectl get cm order-service-config -n production -o yaml}} -> không có password. {{kubectl get secret order-service-secrets -n production -o yaml}} -> có password (base64 encoded).
+- **PDB test**: {{kubectl drain node-x --ignore-daemonsets --delete-emptydir-data}} -> verify ít nhất 2/3 pod vẫn chạy.
  
-### Cach viet comment review
+### Cách viết comment review
  
-- Blocker: "Dockerfile USER root -> container escape risk. **Bat buoc** chuyen sang {{USER 1000:1000}} (non-root user da tao o build stage)."
-- Blocker: "JAVA_OPTS -Xmx4g ma container limit 2Gi -> OOMKilled luon. Dung {{-XX:MaxRAMPercentage=75.0}} de JVM tu tinh heap dua tren limit."
-- Blocker: "Liveness probe group include: db -> DB cham lam restart ca fleet. Liveness chi kiem tra process song ({{include: livenessState}}), readiness moi kiem tra DB."
-- Blocker: "Mat khau DB o ConfigMap plain text -> ai co get cm deu doc duoc. **Bat buoc** chuyen sang Secret, ConfigMap chi chua cau hinh khong nhay cam."
-- Major: "Image tag latest -> khong rollback duoc, supply chain risk. Dung semver tag (v1.2.3) tu CI/CD."
-- Major: "replicas: 1 -> khong HA. Toi thieu 3, RollingUpdate maxUnavailable=0."
-- Major: "server.shutdown=immediate + khong preStop -> request dang xu bi cat. Dung shutdown=graceful + terminationGracePeriodSeconds=30 + preStop sleep 10s."
-- Minor: "startupProbe goi liveness endpoint co kiem tra DB (DB ch lam startup fail lien tuc). Startup chi kiem tra process (livenessState), readiness kiem tra DB (db)."
-- Minor: "Thieu PodDisruptionBudget. Them PDB minAvailable=50% cho rolling update an toan."
+- Blocker: "Dockerfile USER root -> container escape risk. **Bắt buộc** chuyển sang {{USER 1000:1000}} (non-root user đã tạo ở build stage)."
+- Blocker: "JAVA_OPTS -Xmx4g mà container limit 2Gi -> OOMKilled luôn. Dùng {{-XX:MaxRAMPercentage=75.0}} để JVM tự tính heap dựa trên limit."
+- Blocker: "Liveness probe group include: db -> DB chậm làm restart cả fleet. Liveness chỉ kiểm tra process sống ({{include: livenessState}}), readiness mới kiểm tra DB."
+- Blocker: "Mật khẩu DB ở ConfigMap plain text -> ai có get cm đều đọc được. **Bắt buộc** chuyển sang Secret, ConfigMap chỉ chứa cấu hình không nhạy cảm."
+- Major: "Image tag latest -> không rollback được, supply chain risk. Dùng semver tag (v1.2.3) từ CI/CD."
+- Major: "replicas: 1 -> không HA. Tối thiểu 3, RollingUpdate maxUnavailable=0."
+- Major: "server.shutdown=immediate + không preStop -> request đang xử bị cắt. Dùng shutdown=graceful + terminationGracePeriodSeconds=30 + preStop sleep 10s."
+- Minor: "startupProbe gọi liveness endpoint có kiểm tra DB (DB ch làm startup fail liên tục). Startup chỉ kiểm tra process (livenessState), readiness kiểm tra DB (db)."
+- Minor: "Thiếu PodDisruptionBudget. Thêm PDB minAvailable=50% cho rolling update an toàn."
  
-> Senior tip: **K8s cho Java Spring Boot** - 5 dieu luat sat: 1) **Luon chay non-root** (USER 1000:1000), readOnlyRootFilesystem=true neu co the. 2) **JVM heap tu container limit** ({{-XX:MaxRAMPercentage=75.0}}), KHONG hard-code -Xmx. 3) **Liveness khac Readiness**: liveness = process song (livenessState), readiness = san sang phuc vu (DB, cache). 4) **Graceful shutdown bat buoc** cho service co state/request: shutdown=graceful + preStop sleep + terminationGracePeriodSeconds. 5) **Secret rieng biet ConfigMap**, image tag semver, replicas >= 3 + PDB. Mot lan minh quan ly cluster, dev dat -Xmx4g trong limit 2Gi, deployment tag latest, replicas=1 -> sau deploy ca fleet OOMKilled, rollback khong duoc vi latest da cap nhat, downtime 45 phut, mat 2000 don hang. Tu do, checklist tren thanh "bat buoc" cho moi PR infra.`,
+> Senior tip: **K8s cho Java Spring Boot** - 5 điều luật sắt: 1) **Luôn chạy non-root** (USER 1000:1000), readOnlyRootFilesystem=true nếu có thể. 2) **JVM heap từ container limit** ({{-XX:MaxRAMPercentage=75.0}}), KHÔNG hard-code -Xmx. 3) **Liveness khác Readiness**: liveness = process sống (livenessState), readiness = sẵn sàng phục vụ (DB, cache). 4) **Graceful shutdown bắt buộc** cho service có state/request: shutdown=graceful + preStop sleep + terminationGracePeriodSeconds. 5) **Secret riêng biệt ConfigMap**, image tag semver, replicas >= 3 + PDB. Một lần mình quản lý cluster, dev đặt -Xmx4g trong limit 2Gi, deployment tag latest, replicas=1 -> sau deploy cả fleet OOMKilled, rollback không được vì latest đã cập nhật, downtime 45 phút, mất 2000 đơn hàng. Từ đó, checklist trên thành "bắt buộc" cho mọi PR infra.`,
   rubric: [
     'Chi ra chay USER root trong container -> container escape risk',
     'Chi ra -Xmx4g vuot container memory limit 2Gi -> OOMKilled, de xuat -XX:MaxRAMPercentage=75.0',
@@ -1438,7 +1438,7 @@ stringData:
   category: 'review',
   title: 'PR "API dat ve flash sale gioi han 1.000 ve"',
   level: 'lead',
-  scenario: `Ban la Lead trong team **Ticketing** cua mot he thong ban ve su kien (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 4 pod sau load balancer). Mot dev senior mo PR them API dat ve flash sale: 1.000 ve, moi user chi duoc dat 1 ve, het ve thi tra sold out. CI xanh (unit test pass). Tech lead nhi ban review truoc khi merge vao nhanh release hom nay; flash sale diem cao ~5.000 request/giay, sai so luong ve la sai tien truc tiep.`,
+  scenario: `Bạn là Lead trong team **Ticketing** của một hệ thống bán vé sự kiện (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7, 4 pod sau load balancer). Một dev senior mở PR thêm API đặt vé flash sale: 1.000 vé, mỗi user chỉ được đặt 1 vé, hết vé thì trả sold out. CI xanh (unit test pass). Tech lead nhị bạn review trước khi merge vào nhánh release hôm nay; flash sale điểm cao ~5.000 request/giây, sai số lượng vé là sai tiền trực tiếp.`,
   artifacts: [
     { name: 'PR-6045.md', lang: 'text', content: `PR #6045  feat(ticket): add flash sale ticket booking API (1000 tickets limit)
 Author: khoa.le   Reviewers: you, lead.pham   Base: release/2026.12
@@ -1596,24 +1596,24 @@ class TicketServiceTest {
     'Giai phap chinh xac: 1) Atomic DB: \`UPDATE events SET remaining_tickets = remaining_tickets - 1 WHERE id = ? AND remaining_tickets > 0\` tra ve row count (0 = het ve). 2) Pessimistic lock: `SELECT ... FOR UPDATE` tren Event. 3) Redis Lua script (atomic DECR + check). 4) Unique constraint (userId, eventId) tren bang Ticket. 5) @TransactionalEventListener(phase = AFTER_COMMIT) de publish event. 6) Retry template voi backoff cho OptimisticLockException.',
     'So sanh: Atomic DB update don gian, khong lock, hieu cao (1 round-trip). Pessimistic lock seq scan + lock row, cham hon. Redis Lua script rat nhanh nhung can cap nhat DB async (eventual consistency). Unique constraint la rung chuoi cuoi cung. Ket hop: Redis Lua de filter nhanh + atomic DB update de dam bao chinh xac + unique constraint de nguoc lai.',
   ],
-  answer: `**Tom tat:** PR co 4 blocker: check-then-act tren Redis/DB (race condition qua 4 pod: over-selling, mat ve), synchronized chi hieu luc trong 1 pod (4 pod van race neu dung), publish Kafka event TRUOC commit (rollback -> inconsistency), khong co unique constraint (userId, eventId) -> mot user dat duoc nhieu ve. Co 2 major: OptimisticLockException bat duoc nhung tra ve 500 khong retry, Event entity thieu @Version (lost update tren remainingTickets). Co 1 minor: test Mockito khong bat duoc loi concurrency/transaction thuc te. Khong approve; de xuat ban sua va test integration.
+  answer: `**Tóm tắt:** PR có 4 blocker: check-then-act trên Redis/DB (race condition qua 4 pod: over-selling, mất vé), synchronized chỉ hiệu lực trong 1 pod (4 pod vẫn race nếu dùng), publish Kafka event TRƯỚC commit (rollback -> inconsistency), không có unique constraint (userId, eventId) -> một user đặt được nhiều vé. Có 2 major: OptimisticLockException bắt được nhưng trả về 500 không retry, Event entity thiếu @Version (lost update trên remainingTickets). Có 1 minor: test Mockito không bắt được lỗi concurrency/transaction thực tế. Không approve; đề xuất bạn sửa và test integration.
  
-### Cac van de theo muc do
+### Các vấn đề theo mức độ
  
-| Muc | Dong | Van de | Hau qua |
+| Mức | Dòng | Vấn đề | Hậu quả |
 |---|---|---|---|
-| Blocker | Service 16-19, 28 | Check-then-act: doc Redis remaining, kiem tra > 0, sau do decrement | **Race condition**: 5.000 req/s doc cung gia tri 1000, deu giam -> over-selling (ban qua 1.000 ve) hoac mat ve |
-| Blocker | Service 11-12 | @Transactional tren bookFlashSale nhung logic check-then-act ngoai DB | Transaction khong bao gom check Redis -> khong the rollback neu loi sau decrement |
-| Blocker | Service 46 | @Transactional(readOnly = true) tren getRemainingTickets **nhung method nay khong duoc goi de ghi** (ok), tuy nhung **bookFlashSale khong co readOnly** -> van de nho hon. Van de that: **bookFlashSale co @Transactional nhung goi kafka.send TRONG transaction** | Kafka send truoc commit -> event duoc publish, sau do transaction rollback (vi loi DB) -> **inconsistency: he thong khac nhan event da dat ve ma DB khong co ve** |
-| Blocker | Service 40-41 | kafka.send() TRONG @Transactional (truoc commit) | Publish event truoc commit -> neu rollback sau do, event da bay di -> **du lieu khong dong bo giua he thong** |
-| Blocker | PR Notes / Ticket entity | Khong co **unique constraint (userId, eventId)** tren bang Ticket | Mot user goi API nhieu lan (hoac retry) -> luu nhieu Ticket cung eventId/userId -> **dat duoc nhieu ve** |
-| Major | Ticket entity | Event entity **thieu @Version** tren remainingTickets | Cap nhat remainingTickets bang {{event.setRemainingTickets(...) + save()}} -> lost update khi dong thoi (check-then-act tren DB fallback) |
-| Major | Service 35-37 / Exception handling | @Version tren Ticket bat OptimisticLockException nhung **khong co retry logic** | Race condition tren Ticket -> ném OptimisticLockException -> tra ve 500 cho user -> **user that bai ma ve con lai van co** |
-| Minor | Test | Unit test Mockito mock Redis/DB/Kafka -> **khong bat duoc loi concurrency, transaction, race condition thuc te** | CI xanh nhung production sai so luong ve |
+| Blocker | Service 16-19, 28 | Check-then-act: đọc Redis remaining, kiểm tra > 0, sau đó decrement | **Race condition**: 5.000 req/s đọc cùng giá trị 1000, đều giảm -> over-selling (bán quá 1.000 vé) hoặc mất vé |
+| Blocker | Service 11-12 | @Transactional trên bookFlashSale nhưng logic check-then-act ngoài DB | Transaction không bao gồm check Redis -> không thể rollback nếu lỗi sau decrement |
+| Blocker | Service 46 | @Transactional(readOnly = true) trên getRemainingTickets **nhưng method này không được gọi để ghi** (ok), tuy nhưng **bookFlashSale không có readOnly** -> vấn đề nhỏ hơn. Vấn đề thật: **bookFlashSale có @Transactional nhưng gọi kafka.send TRONG transaction** | Kafka send trước commit -> event được publish, sau đó transaction rollback (vì lỗi DB) -> **inconsistency: hệ thống khác nhận event đã đặt vé mà DB không có vé** |
+| Blocker | Service 40-41 | kafka.send() TRONG @Transactional (trước commit) | Publish event trước commit -> nếu rollback sau đó, event đã bay đi -> **dữ liệu không đồng bộ giữa hệ thống** |
+| Blocker | PR Notes / Ticket entity | Không có **unique constraint (userId, eventId)** trên bảng Ticket | Một user gọi API nhiều lần (hoặc retry) -> lưu nhiều Ticket cùng eventId/userId -> **đặt được nhiều vé** |
+| Major | Ticket entity | Event entity **thiếu @Version** trên remainingTickets | Cập nhật remainingTickets bằng {{event.setRemainingTickets(...) + save()}} -> lost update khi đồng thời (check-then-act trên DB fallback) |
+| Major | Service 35-37 / Exception handling | @Version trên Ticket bắt OptimisticLockException nhưng **không có retry logic** | Race condition trên Ticket -> ném OptimisticLockException -> trả về 500 cho user -> **user thất bại mà vé còn lại vẫn có** |
+| Minor | Test | Unit test Mockito mock Redis/DB/Kafka -> **không bắt được lỗi concurrency, transaction, race condition thực tế** | CI xanh nhưng production sai số lượng vé |
  
-### Ban sua de xuat
+### Bạn sửa đề xuất
  
-**Phuong an 1: Atomic DB update (khuyen nghi cho chinh xac cao, don gian):**
+**Phương án 1: Atomic DB update (khuyến nghị cho chính xác cao, đơn giản):**
  
 ~~~java
 @Service
@@ -1628,7 +1628,7 @@ public class TicketService {
 
     @Transactional
     public TicketResult bookFlashSale(Long eventId, Long userId) {
-        // 1. Atomic DB update: chi giam neu remaining_tickets > 0, tra ve so dong bi anh huong
+        // 1. Atomic DB update: chỉ giảm nếu remaining_tickets > 0, trả về số dòng bị ảnh hưởng
         int updated = jdbc.update(
             "UPDATE events SET remaining_tickets = remaining_tickets - 1 " +
             "WHERE id = ? AND remaining_tickets > 0",
@@ -1638,20 +1638,20 @@ public class TicketService {
             return new TicketResult(null, "SOLD_OUT");
         }
 
-        // 2. Luu Ticket (unique constraint (user_id, event_id) se chong duplicate)
+        // 2. Lưu Ticket (unique constraint (user_id, event_id) sẽ chống duplicate)
         Ticket ticket = new Ticket(eventId, userId);
         try {
-            tickets.saveAndFlush(ticket);   // flush de bat unique constraint violation ngay
+            tickets.saveAndFlush(ticket);   // flush để bắt unique constraint violation ngay
         } catch (DataIntegrityViolationException e) {
-            // User da dat ve -> rollback transaction, remaining_tickets da giam -> can compensate
-            // De phong: kiem tra truoc khi save (SELECT 1 FROM tickets WHERE user_id=? AND event_id=? FOR UPDATE)
-            throw new DuplicateBookingException("User da dat ve cho su kien nay");
+            // User đã đặt vé -> rollback transaction, remaining_tickets đã giảm -> cần compensate
+            // Đề phòng: kiểm tra trước khi save (SELECT 1 FROM tickets WHERE user_id=? AND event_id=? FOR UPDATE)
+            throw new DuplicateBookingException("User đã đặt vé cho sự kiện này");
         }
 
-        // 3. Gui event sau commit (neu transaction rollback, Kafka khong duoc gui)
+        // 3. Gửi event sau commit (nếu transaction rollback, Kafka không được gửi)
         eventPublisher.publishEvent(new TicketBookedEvent(ticket));
 
-        // 4. Cap nhat Redis cache (async, eventual consistency OK)
+        // 4. Cập nhật Redis cache (async, eventual consistency OK)
         String key = "flash:sale:" + eventId + ":remaining";
         redis.opsForValue().decrement(key);
 
@@ -1662,7 +1662,7 @@ public class TicketService {
     public void publishBookingEvent(TicketBookedEvent event) {
         Ticket ticket = event.getTicket();
         kafka.send("ticket.booked", ticket.getEventId().toString(),
-                "{\"ticketId\":" + ticket.getId() + ",\"userId\":" + ticket.getUserId() + "}");
+                "{"ticketId":" + ticket.getId() + ","userId":" + ticket.getUserId() + "}");
     }
 
     public static class TicketBookedEvent extends ApplicationEvent {
@@ -1680,10 +1680,10 @@ public class TicketService {
 }
 ~~~
  
-**Phuong an 2: Redis Lua script (toc do cao) + DB async reconcile:**
+**Phương án 2: Redis Lua script (tốc độ cao) + DB async reconcile:**
  
 ~~~java
-// Lua script: DECR neu remaining > 0, tra ve remaining moi (hoac -1 neu het)
+// Lua script: DECR nếu remaining > 0, trả về remaining mới (hoặc -1 nếu hết)
 private static final String LUA_BOOK = """
     local key = KEYS[1]
     local remaining = tonumber(redis.call('GET', key) or '0')
@@ -1701,29 +1701,29 @@ public TicketResult bookFlashSale(Long eventId, Long userId) {
         return new TicketResult(null, "SOLD_OUT");
     }
  
-    // Luu Ticket (unique constraint chong duplicate)
+    // Lưu Ticket (unique constraint chống duplicate)
     Ticket ticket = new Ticket(eventId, userId);
     try {
         tickets.saveAndFlush(ticket);
     } catch (DataIntegrityViolationException e) {
-        // Compensate: increment lai Redis (best effort)
+        // Compensate: increment lại Redis (best effort)
         redis.opsForValue().increment(key);
-        throw new DuplicateBookingException("User da dat ve");
+        throw new DuplicateBookingException("User đã đặt vé");
     }
  
     return new TicketResult(ticket.getId(), "BOOKED");
 }
  
-// Worker rieng (Scheduler @Scheduled moi 30s) dong bo Redis -> DB:
-// UPDATE events SET remaining_tickets = ? WHERE id = ? (lay tu Redis)
+// Worker riêng (Scheduler @Scheduled mỗi 30s) đồng bộ Redis -> DB:
+// UPDATE events SET remaining_tickets = ? WHERE id = ? (lấy từ Redis)
 ~~~
  
-**Phuong an 3: Pessimistic lock (SELECT ... FOR UPDATE) - dung khi can logic phuc tap trong transaction:**
+**Phương án 3: Pessimistic lock (SELECT ... FOR UPDATE) - dùng khi cần logic phức tạp trong transaction:**
  
 ~~~java
 @Transactional
 public TicketResult bookFlashSale(Long eventId, Long userId) {
-    // Khoa dong Event de check + giam remaining
+    // Khóa dòng Event để check + giảm remaining
     Event event = events.findByIdForUpdate(eventId).orElseThrow(); // SELECT ... FOR UPDATE
     if (event.getRemainingTickets() <= 0) {
         return new TicketResult(null, "SOLD_OUT");
@@ -1731,21 +1731,21 @@ public TicketResult bookFlashSale(Long eventId, Long userId) {
     event.setRemainingTickets(event.getRemainingTickets() - 1);
     events.save(event);
  
-    // Unique constraint chong duplicate user
+    // Unique constraint chống duplicate user
     Ticket ticket = new Ticket(eventId, userId);
     tickets.saveAndFlush(ticket);
  
     return new TicketResult(ticket.getId(), "BOOKED");
 }
  
-// Event entity can @Version de JPA khoa toi uu (optimistic) hoac FOR UPDATE (pessimistic)
+// Event entity cần @Version để JPA khóa tối ưu (optimistic) hoặc FOR UPDATE (pessimistic)
 @Entity
 public class Event {
     @Id private Long id;
     private String name;
     private int totalTickets;
     private int remainingTickets;
-    @Version private Long version;   // BAT BUOC cho optimistic lock
+    @Version private Long version;   // BẮT BUỘC cho optimistic lock
     // getters/setters
 }
  
@@ -1757,36 +1757,36 @@ public interface EventRepository extends JpaRepository<Event, Long> {
 }
 ~~~
  
-**Cau hinh chung bat buoc:**
+**Cấu hình chung bắt buộc:**
 - **Unique constraint**: {{ALTER TABLE tickets ADD CONSTRAINT uk_ticket_user_event UNIQUE (user_id, event_id);}}
-- **Event @Version**: Bat buoc cho optimistic lock JPA.
-- **Publish event SAU commit**: Dung {{@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)}} hoac **Outbox pattern** (luu event vao bang outbox trong cung transaction, worker doc outbox -> publish Kafka).
-- **Retry OptimisticLockException**: Dung {{RetryTemplate}} voi {{ExponentialBackOffPolicy}} (max 3 lan, initialInterval=50ms) cho cac van de optimistic lock.
-- **Idempotency key**: Client gui header {{Idempotency-Key}} (userId:eventId:requestId), server luu va kiem tra truoc khi xu ly.
+- **Event @Version**: Bắt buộc cho optimistic lock JPA.
+- **Publish event SAU commit**: Dùng {{@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)}} hoặc **Outbox pattern** (lưu event vào bảng outbox trong cùng transaction, worker đọc outbox -> publish Kafka).
+- **Retry OptimisticLockException**: Dùng {{RetryTemplate}} với {{ExponentialBackOffPolicy}} (max 3 lần, initialInterval=50ms) cho các vấn đề optimistic lock.
+- **Idempotency key**: Client gửi header {{Idempotency-Key}} (userId:eventId:requestId), server lưu và kiểm tra trước khi xử lý.
  
-### Test can them truoc khi approve
+### Test cần thêm trước khi approve
  
-- **Integration test Testcontainers PostgreSQL + Redis + Kafka (Testcontainers Kafka)**: 500 thread goi cung luc bookFlashSale(1L, userId) -> verify tong so ve BOOKED = 1000, khong over-selling, khong user nao dat duoc > 1 ve.
-- **Test unique constraint**: Goi 2 lan cung userId/eventId -> lan 2 tra DuplicateBookingException, tong ve = 1.
-- **Test sold out**: Goi 1.001 lan -> 1.000 BOOKED, 1 SOLD_OUT.
-- **Test event publish sau commit**: Mock Kafka, verify kafka.send CHI goi sau khi transaction commit (su dung TransactionSynchronizationManager hoac verify AFTER_COMMIT listener).
-- **Test OptimisticLockException retry**: Mock repository nem OptimisticLockException 2 lan sau do thanh cong -> verify retry 3 lan tra ve BOOKED.
-- **Test Redis Lua script atomic**: Chay 5.000 req/s vao Redis Lua -> verify DECR atomic, khong over-decrement.
-- **Load test k6/JMeter**: 5.000 req/s sustained 30s -> verify p99 < 200ms, 0 error, so ve chinh xac 1000.
-- **Chaos test**: Kill DB giua chua commit -> verify event KHONG duoc publish (AFTER_COMMIT).
+- **Integration test Testcontainers PostgreSQL + Redis + Kafka (Testcontainers Kafka)**: 500 thread gọi cùng lúc bookFlashSale(1L, userId) -> verify tổng số vé BOOKED = 1000, không over-selling, không user nào đặt được > 1 vé.
+- **Test unique constraint**: Gọi 2 lần cùng userId/eventId -> lần 2 trả DuplicateBookingException, tổng vé = 1.
+- **Test sold out**: Gọi 1.001 lần -> 1.000 BOOKED, 1 SOLD_OUT.
+- **Test event publish sau commit**: Mock Kafka, verify kafka.send CHỈ gọi sau khi transaction commit (sử dụng TransactionSynchronizationManager hoặc verify AFTER_COMMIT listener).
+- **Test OptimisticLockException retry**: Mock repository ném OptimisticLockException 2 lần sau đó thành công -> verify retry 3 lần trả về BOOKED.
+- **Test Redis Lua script atomic**: Chạy 5.000 req/s vào Redis Lua -> verify DECR atomic, không over-decrement.
+- **Load test k6/JMeter**: 5.000 req/s sustained 30s -> verify p99 < 200ms, 0 error, số vé chính xác 1000.
+- **Chaos test**: Kill DB giữa chưa commit -> verify event KHÔNG được publish (AFTER_COMMIT).
  
-### Cach viet comment review
+### Cách viết comment review
  
-- Blocker: "check-then-act tren Redis (doc remaining, kiem tra, decrement) -> race condition 5.000 req/s over-selling. **Bat buoc** dung atomic operation: DB {{UPDATE ... WHERE remaining > 0}} tra row count, HOAC Redis Lua script DECR+check atomic."
-- Blocker: "kafka.send() TRONG @Transactional truoc commit -> event publish nhung rollback sau do -> inconsistency. Di chuyen publish sang {{@TransactionalEventListener(phase = AFTER_COMMIT)}} hoac Outbox pattern."
-- Blocker: "Khong co unique constraint (userId, eventId) tren bang Ticket -> mot user dat nhieu ve. **Them unique constraint** la rung chuoi cuoi cung."
-- Blocker: "synchronized chi hieu luc 1 pod, 4 pod van race. Xoa synchronized, dung atomic DB / Redis Lua."
-- Blocker: "@Transactional(readOnly=true) tren getRemainingTickets OK, nhung bookFlashSale goi kafka.send trong transaction -> vi pham transaction boundary."
-- Major: "Event entity thieu @Version -> lost update tren remainingTickets. Them @Version."
-- Major: "OptimisticLockException bat duoc nhung khong retry -> user nhan 500. Them RetryTemplate (max 3, backoff 50ms) cho optimistic lock."
-- Minor: "Unit test Mockito khong bat duoc loi concurrency. Yeu cau integration test Testcontainers + k6 load test."
+- Blocker: "check-then-act trên Redis (đọc remaining, kiểm tra, decrement) -> race condition 5.000 req/s over-selling. **Bắt buộc** dùng atomic operation: DB {{UPDATE ... WHERE remaining > 0}} trả row count, HOẶC Redis Lua script DECR+check atomic."
+- Blocker: "kafka.send() TRONG @Transactional trước commit -> event publish nhưng rollback sau đó -> inconsistency. Di chuyển publish sang {{@TransactionalEventListener(phase = AFTER_COMMIT)}} hoặc Outbox pattern."
+- Blocker: "Không có unique constraint (userId, eventId) trên bảng Ticket -> một user đặt nhiều vé. **Thêm unique constraint** là rung chuối cuối cùng."
+- Blocker: "synchronized chỉ hiệu lực 1 pod, 4 pod vẫn race. Xóa synchronized, dùng atomic DB / Redis Lua."
+- Blocker: "@Transactional(readOnly=true) trên getRemainingTickets OK, nhưng bookFlashSale gọi kafka.send trong transaction -> vi phạm transaction boundary."
+- Major: "Event entity thiếu @Version -> lost update trên remainingTickets. Thêm @Version."
+- Major: "OptimisticLockException bắt được nhưng không retry -> user nhận 500. Thêm RetryTemplate (max 3, backoff 50ms) cho optimistic lock."
+- Minor: "Unit test Mockito không bắt được lỗi concurrency. Yêu cầu integration test Testcontainers + k6 load test."
  
-> Senior tip: **Flash sale / limited inventory** - 4 chot chuot: 1) **Atomic operation la vua**: {{UPDATE ... SET remaining = remaining - 1 WHERE remaining > 0}} (DB) hoac Redis Lua {{DECR + check}} - KHONG BAO GIO check-then-act. 2) **Unique constraint la rung chuoi cuoi cung** tren (userId, eventId) - DB luon chinh xac. 3) **Publish event SAU commit** (AFTER_COMMIT listener / Outbox) - khong bao gio publish trong transaction. 4) **Retry voi backoff** cho OptimisticLockException / Deadlock. Minh tung xu ly su co flash sale 10.000 ve, dev dung check-then-act Redis + synchronized -> over-selling 2.300 ve, phan tien hoan tra mat 2 tuan. Tu do, quy tac "atomic DB update + unique constraint + after-commit event" thanh tieu chuan bat buoc cho moi PR ticketing.`,
+> Senior tip: **Flash sale / limited inventory** - 4 chốt chuột: 1) **Atomic operation là vua**: {{UPDATE ... SET remaining = remaining - 1 WHERE remaining > 0}} (DB) hoặc Redis Lua {{DECR + check}} - KHÔNG BAO GIỜ check-then-act. 2) **Unique constraint là rung chuối cuối cùng** trên (userId, eventId) - DB luôn chính xác. 3) **Publish event SAU commit** (AFTER_COMMIT listener / Outbox) - không bao giờ publish trong transaction. 4) **Retry với backoff** cho OptimisticLockException / Deadlock. Mình từng xử lý sự cố flash sale 10.000 vé, dev dùng check-then-act Redis + synchronized -> over-selling 2.300 vé, phần tiền hoàn trả mất 2 tuần. Từ đó, quy tắc "atomic DB update + unique constraint + after-commit event" thành tiêu chuẩn bắt buộc cho mọi PR ticketing.`,
   rubric: [
     'Chi ra check-then-act tren Redis/DB -> race condition over-selling, de xuat atomic DB update hoac Redis Lua script',
     'Chi ra synchronized chi hieu luc 1 pod (4 pod race) -> xoa synchronized, dung atomic operation',

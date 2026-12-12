@@ -4187,13 +4187,13 @@ public void stop() {
     'Khi mot phuong thuc chan (Thread.sleep, Future.get, Object.wait) nhan interrupt, JVM xóa cờ interrupt va nem InterruptedException. Neu bat exception khong goi lai interrupt, nguoi goi sau nay khong biet thread da bi yeu cau dung.',
     'BatchWorker.run dung while (!Thread.currentThread().isInterrupted()) va bat InterruptedException ben trong → cờ bi xoa, dieu kien vong lap con lai true.'
   ],
-  answer: `**Tóm tắt:** Worker bat InterruptedException nhung khong xu ly → cờ interrupt bi xoa → yeu cau dung khong duoc tien thong → executor.awaitTermination tra ve false, JVM khong thoat. Sua: neu bat InterruptedException phai goi lai Thread.currentThread().interrupt() hoac thoat vong lap; khong bao giu nuot thong bao ngat.
+  answer: `**Tóm tắt:** Worker bắt InterruptedException nhưng không xử lý → cờ interrupt bị xóa → yêu cầu dừng không được tiến thông → executor.awaitTermination trả về false, JVM không thoát. Sửa: nếu bắt InterruptedException phải gọi lại Thread.currentThread().interrupt() hoặc thoát vòng lặp; không bao giữ nuốt thông báo ngắt.
 
 ### Nguyên nhân gốc
 
-Ngat (interrupt) la man hanh cua Java de yeu cau mot thread dung lam gi do. Mỗi thread co mot boolean cờ interrupt. Goi thread.interrupt() dat cờ=true. Cac phuong thuc chan (Thread.sleep, Object.wait, Future.get, ...) kiem tra cờ: neu cờ=true, chung xóa cờ ve false va nem InterruptedException. Sau khi nem, cờ=false.
+Ngắt (interrupt) là màn hành của Java để yêu cầu một thread dừng làm gì đó. Mỗi thread có một boolean cờ interrupt. Gọi thread.interrupt() đặt cờ=true. Các phương thức chặn (Thread.sleep, Object.wait, Future.get, ...) kiểm tra cờ: nếu cờ=true, chúng xóa cờ về false và ném InterruptedException. Sau khi ném, cờ=false.
 
-Vong lap cua worker:
+Vòng lặp của worker:
 ~~~java
 while (!Thread.currentThread().isInterrupted()) {
     try {
@@ -4201,29 +4201,29 @@ while (!Thread.currentThread().isInterrupted()) {
         process(t);
         Thread.sleep(100);
     } catch (InterruptedException e) {
-        log.warn("Worker bi gian doan, bo qua");  // BUG: swallow, khong re-interrupt
+        log.warn("Worker bị gián đoạn, bỏ qua");  // BUG: swallow, không re-interrupt
     }
 }
 ~~~
 
-Khi BatchJob.stop goi worker.interrupt():
-- Neu worker dang o queue.take() hoac Thread.sleep -> bi nem InterruptedException, cờ xóa ve false.
-- Catch block swallow (khong goi interrupt lai, khong break).
-- Vong lap kiem tra isInterrupted() → false → tiep tuc lam viec vinh vien.
-- Neu worker dang o process() (khong chan), interrupt chi dat cờ=true; nhung process() khong kiem tra cờ, va neu sau do vao catch hoac sleep, cờ bi xoa. Ket qua cung la worker khong dung.
+Khi BatchJob.stop gọi worker.interrupt():
+- Nếu worker đang ở queue.take() hoặc Thread.sleep -> bị ném InterruptedException, cờ xóa về false.
+- Catch block swallow (không gọi interrupt lại, không break).
+- Vòng lặp kiểm tra isInterrupted() → false → tiếp tục làm việc vĩnh viễn.
+- Nếu worker đang ở process() (không chặn), interrupt chỉ đặt cờ=true; nhưng process() không kiểm tra cờ, và nếu sau đó vào catch hoặc sleep, cờ bị xóa. Kết quả cũng là worker không dừng.
 
-Dung sai thuong gap: nhung InterruptedException de "bo qua" thi nhu xoa lan cuoi cua tien trinh tat — nguoi goi sau nay (BatchJob.stop) khong co biet thread da bi yeu cau dung, nen awaitTermination khoi bao timeout nhung worker con lai lam viec.
+Đúng sai thường gặp: nhưng InterruptedException để "bỏ qua" thì như xóa lần cuối của tiến trình tắt — người gọi sau này (BatchJob.stop) không có biết thread đã bị yêu cầu dừng, nên awaitTermination khởi báo timeout nhưng worker còn lại làm việc.
 
 ### Dẫn chứng
 
-- batch-worker-1 RUNNABLE o BatchWorker.process(BatchWorker.java:68) qua 3 dump — dang lam viec sau khi yeu dung.
-- main WAITING o ThreadPoolExecutor.awaitTermination <- BatchJob.stop(BatchJob.java:44) — chua worker bao gio thoat.
-- Metrics: awaitTerminationResult=false, activeTaskCount=3 sau 60 giay yeu cau dung, workerInterruptedCount=8 (da goi interrupt nhung khong co tac dung).
-- Khong co thread BLOCKED, khong deadlock, CPU thap (worker dang lam viec binh thuong) — loi o logic dung, khong o tai nguyen.
+- batch-worker-1 RUNNABLE ở BatchWorker.process(BatchWorker.java:68) qua 3 dump — đang làm việc sau khi yêu dừng.
+- main WAITING ở ThreadPoolExecutor.awaitTermination <- BatchJob.stop(BatchJob.java:44) — chưa worker bao giờ thoát.
+- Metrics: awaitTerminationResult=false, activeTaskCount=3 sau 60 giây yêu cầu dừng, workerInterruptedCount=8 (đã gọi interrupt nhưng không có tác dụng).
+- Không có thread BLOCKED, không deadlock, CPU thấp (worker đang làm việc bình thường) — lỗi ở logic dừng, không ở tài nguyên.
 
 ### Cách sửa
 
-**Cach 1 (khuyen nghich): Re-interrupt va thoat vong lap**
+**Cách 1 (khuyến nghịch): Re-interrupt và thoát vòng lặp**
 ~~~java
 public void run() {
     while (!Thread.currentThread().isInterrupted()) {
@@ -4232,33 +4232,33 @@ public void run() {
             if (t == null) break;
             process(t);
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); // phuc hoi cờ de nguoi goi sau biet
-            break;                              // thoat vong lap ngay
+            Thread.currentThread().interrupt(); // phục hồi cờ để người gọi sau biết
+            break;                              // thoát vòng lặp ngay
         }
     }
 }
 ~~~
 
-**Cach 2: Neu muon tiep tuc lam viec hien tai xong moi dung**
+**Cách 2: Nếu muốn tiếp tục làm việc hiện tại xong mới dừng**
 ~~~java
 } catch (InterruptedException e) {
     Thread.currentThread().interrupt();
-    // khong break, nhung process() va queue.take() can kiem tra isInterrupted() hoac bi ngat
+    // không break, nhưng process() và queue.take() cần kiểm tra isInterrupted() hoặc bị ngắt
 }
 ~~~
 
-**Cach 3: Khong bat InterruptedException o khoang khong can thiet; de no lan toi cao cap hoac su dung CompletableFuture / phuong thuc khong chan.**
+**Cách 3: Không bắt InterruptedException ở khoảng không cần thiết; để nó lan tới cao cấp hoặc sử dụng CompletableFuture / phương thức không chặn.**
 
-Quy tuc: bat InterruptedException phai co mot trong hai hanh dong — goi lai Thread.currentThread().interrupt() hoac ngoai lai / thoat vong lap. Khong bao giu nuot mat.
+Quy tục: bắt InterruptedException phải có một trong hai hành động — gọi lại Thread.currentThread().interrupt() hoặc ngoại lại / thoát vòng lặp. Không bao giữ nuốt mất.
 
 ### Phòng ngừa
 
-- Checkstyle / SpotBugs rule bao loi bat InterruptedException bo trong.
-- Code review: moi khoi catch (InterruptedException) phai co comment giai ly va hanh dong re-interrupt/break.
-- Uu tien CompletableFuture / StructuredTaskScope (Java 21) de quan ly tuong hop, tranh vuot qua interrupt.
-- Giám sát: alert khi executor.awaitTermination tra ve false hoac activeTaskCount khong giam sau yeu cau dung.
+- Checkstyle / SpotBugs rule báo lỗi bắt InterruptedException bỏ trong.
+- Code review: mọi khối catch (InterruptedException) phải có comment giải lý và hành động re-interrupt/break.
+- Ưu tiên CompletableFuture / StructuredTaskScope (Java 21) để quản lý tương hợp, tránh vượt qua interrupt.
+- Giám sát: alert khi executor.awaitTermination trả về false hoặc activeTaskCount không giảm sau yêu cầu dừng.
 
-> Senior tip: InterruptedException khong la "loi can bo qua" — no la yeu cau dung cua he thong. Luat vang: neu ban bat phai xu ly (re-interrupt hoac thoat); neu khong muon xu ly, khong bat. Khi review code thread pool, luon hoi "no dung ung duoc ngat nhat the nao?" — khoong co cau tra loi la loi thiet ke.
+> Senior tip: InterruptedException không là "lỗi cần bỏ qua" — nó là yêu cầu dừng của hệ thống. Luật vàng: nếu bạn bắt phải xử lý (re-interrupt hoặc thoát); nếu không muốn xử lý, không bắt. Khi review code thread pool, luôn hỏi "nó dừng ứng được ngắt nhất thế nào?" — khoong có câu trả lời là lỗi thiết kế.
 
   `,
   rubric: [

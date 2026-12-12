@@ -7364,23 +7364,23 @@ Sử dụng {{ConcurrentHashMap.computeIfAbsent(key, mappingFunction)}}. Mapping
     'Dung {{synchronized}} tren phuong thuc {{buy()}} de chi mot luong duoc thuc hien toan bo thao tac kiem tra + tru tien moi lan.',
     'Hoac dung khoa rieng cho moi tai khoan (per-account lock) de tranh chan toan bo tai khoan khi giao dich ma khac nhau.'
   ],
-  rootCause: `**Race condition kieu check-then-act.** Phuong thuc {{buy()}} kiem tra {{balance >= amount}} sau do moi tru {{balance -= amount}}. Hai luong cung goi voi so du 100, moi lenh 60: luong A doc 100 >= 60 (dung), luong B cung doc 100 >= 60 (dung) truoc khi A tru xong. Ca hai cung tru 60 -> so du -20. Ban chat la thao tac "doc so du + ghi so du moi" khong du bao bo boi khoa, nen hai luong cung di qua ngưỡng kiem tra.`,
-  fix: `### Cach sua trong bai
-Them tu khoa {{synchronized}} len phuong thuc {{buy()}}. Khi phuong thuc duoc danh dau synchronized, chi mot luong co the thuc hien phuong thuc do tren doi tuong {{TradingAccount}} tai mot thoi diem. Luong A kiem tra so du va tru tien hoan toan truoc khi luong B duoc phep vao. Ket qua: chi mot lenh mua 60 duoc chap nhan, so du con 40.
+  rootCause: `**Race condition kiểu check-then-act.** Phương thức {{buy()}} kiểm tra {{balance >= amount}} sau đó mới trừ {{balance -= amount}}. Hai luồng cùng gọi với số dư 100, mỗi lệnh 60: luồng A đọc 100 >= 60 (đúng), luồng B cũng đọc 100 >= 60 (đúng) trước khi A trừ xong. Cả hai cùng trừ 60 -> số dư -20. Bản chất là thao tác "đọc số dư + ghi số dư mới" không đủ bảo bở bởi khóa, nên hai luồng cùng đi qua ngưỡng kiểm tra.`,
+  fix: `### Cách sửa trong bài
+Thêm từ khóa {{synchronized}} lên phương thức {{buy()}}. Khi phương thức được đánh dấu synchronized, chỉ một luồng có thể thực hiện phương thức đó trên đối tượng {{TradingAccount}} tại một thời điểm. Luồng A kiểm tra số dư và trừ tiền hoàn toàn trước khi luồng B được phép vào. Kết quả: chỉ một lệnh mua 60 được chấp nhận, số dư còn 40.
 
-### Tren production thuc
-- San giao dich thuc dung khoa theo tai khoan (per-account lock) hoac khoa phan bo (Redis RedLock, database row-level SELECT ... FOR UPDATE) thay vi synchronized toan bo doi tuong, de giao dich cac ma khac nhau khong bi chan lan nhau.
-- Giao dich phai chay trong database transaction voi isolation level READ COMMITTED tro len, dung {{SELECT ... FOR UPDATE}} de khoa dong tai khoan khi kiem tra so du.
-- Cong them kiem tra dieu kien business o capa validation (vi du: so du con lai >= 0 sau khi tru) va event sourcing de khoi phuc trang thai khi xay ra loi.
-- Giams sat metric: so lenh bi tu choi do so du khong du, ty le lenh trung khop, thoi gian cho khoa.
+### Trên production thực
+- Sàn giao dịch thực dùng khóa theo tài khoản (per-account lock) hoặc khóa phân bố (Redis RedLock, database row-level SELECT ... FOR UPDATE) thay vì synchronized toàn bộ đối tượng, để giao dịch các mã khác nhau không bị chặn lẫn nhau.
+- Giao dịch phải chạy trong database transaction với isolation level READ COMMITTED trở lên, dùng {{SELECT ... FOR UPDATE}} để khóa dòng tài khoản khi kiểm tra số dư.
+- Cộng thêm kiểm tra điều kiện business ở câpa validation (ví dụ: số dư còn lại >= 0 sau khi trừ) và event sourcing để khôi phục trạng thái khi xảy ra lỗi.
+- Giáms sát metric: số lệnh bị từ chối do số dư không đủ, tỷ lệ lệnh trùng khớp, thời gian chờ khóa.
 
-### Phong ngua
-- Viet test dong thoi (concurrency test) voi CountDownLatch de phat hien race condition som.
-- Code review tap trung vao cac thao tac check-then-act tren trang thai chia se.
-- Su dung cac lop khong thay doi (immutable) hoac cau truc du lieu an toan luong (ConcurrentHashMap, AtomicLong) khi thich hop.
+### Phòng ngừa
+- Viết test đồng thời (concurrency test) với CountDownLatch để phát hiện race condition sớm.
+- Code review tập trung vào các thao tác check-then-act trên trạng thái chia sẻ.
+- Sử dụng các lớp không thay đổi (immutable) hoặc cấu trúc dữ liệu an toàn luồng (ConcurrentHashMap, AtomicLong) khi thích hợp.
 
-### Lien he phong vien
-- Race condition la gi? Vi du check-then-act tren so du tai khoan. Cach sua: synchronized, lock theo tai khoan, database transaction voi SELECT FOR UPDATE. Tra loi phai neu: (1) van de la khong nguyen tu, (2) synchronized/lock lam tron vien thao tac, (3) per-account lock vs global lock, (4) database isolation level va row-level lock.`,
+### Liên hệ phỏng viên
+- Race condition là gì? Ví dụ check-then-act trên số dư tài khoản. Cách sửa: synchronized, lock theo tài khoản, database transaction với SELECT FOR UPDATE. Trả lời phải nêu: (1) vấn đề là không nguyên tử, (2) synchronized/lock làm trọn viên thao tác, (3) per-account lock vs global lock, (4) database isolation level và row-level lock.`,
   related: ['concurrency-001'],
   tags: ['race condition', 'check-then-act', 'concurrency', 'trading']
 },

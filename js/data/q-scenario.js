@@ -8638,19 +8638,19 @@ public void xuLy(String maDonHang) {
 }
 ~~~
 
-### Bang trade-off
-| Phuong an | Uu diem | Nhu diem |
-| Virtual threads + synchronized | Doi voi code co san, thay doi it | Pinning lam cạn carrier, p99 tang |
-| Virtual threads + ReentrantLock | Khong pinning, su dung luong tot | Can sua code duong nóng |
-| Platform thread pool | Khong co van de pinning | Mot luong tốn khoảng 1 MB, so luong luong han che |
+### Bảng trade-off
+| Phương án | Ưu điểm | Như điểm |
+| Virtual threads + synchronized | Đối với code có sẵn, thay đổi ít | Pinning làm cạn carrier, p99 tăng |
+| Virtual threads + ReentrantLock | Không pinning, sử dụng luồng tốt | Cần sửa code đường nóng |
+| Platform thread pool | Không có vấn đề pinning | Một luồng tốn khoảng 1 MB, số lượng luồng hạn chế |
 
-### Loi hay gap
-- Su dung {{Executors.newVirtualThreadPerTaskExecutor()}} cho tat ca cac nhan vu bao gom tinh toan trong -> khong tang ket qua va co the lam chenh lech tai nguyen.
-- Quen coi virtual threads lam tat call khong block -> chung van block carrier neu gap synchronized hoac I/O nguyen ban.
-- Chua xem p99, trung bình lat 60ms che duoc p99 tang den giay.
+### Lỗi hay gặp
+- Sử dụng {{Executors.newVirtualThreadPerTaskExecutor()}} cho tất cả các nhân vụ bao gồm tính toán trong -> không tăng kết quả và có thể làm chênh lệch tài nguyên.
+- Quên coi virtual threads làm tắt call không block -> chúng vẫn block carrier nếu gặp synchronized hoặc I/O nguyên bản.
+- Chưa xem p99, trung bình lát 60ms che được p99 tăng đến giây.
 
-### Vi du doi thuc
-He thong xu ly 500.000 don hang/ngay, bật virtual threads trên Spring Boot 3.2 + Tomcat. p99 tu 60ms len 3,5 giay gio cao diem. Dieu tra bang JFR thay 88% thoi gian luong an o duoc dinh den carrier do phuong thuc {{kiemTraDonHang}} su dung {{synchronized}} tren doi tuong validator chung; jstack thay carrier thread RUNNABLE dang cho monitor. Sua: thay bang {{ReentrantLock}}, tach xu ly trong khoi khoa ra ngoai, dung {{ThreadLocal}} cho formatter. Ket qua: p99 ve 75ms, CPU 4 loi o o 35% o din.
+### Ví dụ đời thực
+Hệ thống xử lý 500.000 đơn hàng/ngày, bật virtual threads trên Spring Boot 3.2 + Tomcat. p99 từ 60ms lên 3,5 giây giờ cao điểm. Điều tra bằng JFR thấy 88% thời gian luồng ăn ở được dính đến carrier do phương thức {{kiemTraDonHang}} sử dụng {{synchronized}} trên đối tượng validator chung; jstack thấy carrier thread RUNNABLE đang chờ monitor. Sửa: thay bằng {{ReentrantLock}}, tách xử lý trong khối khóa ra ngoài, dùng {{ThreadLocal}} cho formatter. Kết quả: p99 về 75ms, CPU 4 lõi ở ở 35% ở din.
 
 ### Trả lời mẫu khi phỏng vấn
 "Virtual threads giảm chi phí luồng nhưng không tự động làm ứng dụng nhanh hơn. Khi p99 tăng sau khi bật, tôi nghi ngờ pinning: luồng ảo dính vào carrier vì mã dùng synchronized hoặc I/O nguyên bản, làm cạn số lượng carrier hạn chế. Tôi dùng JFR để bắt sự kiện jdk.ThreadPinning, dùng jstack và top -H để xác định carrier thread nào bị chiếm, rồi thay synchronized bằng ReentrantLock trên đường nóng và tách công việc tính toán nặng ra khỏi virtual thread. Quan trọng là không áp dụng virtual threads cho toàn bộ trước khi đo p99 trước/sau, vì trung bình có thể ẩn dấu hiệu."
@@ -8671,27 +8671,27 @@ He thong xu ly 500.000 don hang/ngay, bật virtual threads trên Spring Boot 3.
   a: `**Tóm tắt:** CPU 100% thường do một luồng Java bị kẹt tính toán liên tục — điển hình là mẫu regex kém thiết kế gây ReDoS (Regular Expression Denial of Service) hoặc vòng lặp vô hạn trong code. Cách tìm: dùng {{top -H -p PID}} để xem luồng hệ điều hành nào chiếm Processor, đổi mã số luồng sang hệ thập lục phân, rồi dùng {{jstack}} để xem stack trace của luồng đó và xác định chính xác hàm đang lặp vô hạn.
 
 ### Khái niệm cần biết
-- **Regex (bieu thuc chinh quy):** mo de tim kiem chuoi, vi dieu kiem tra email hay ma don hang.
-- **ReDoS:** Regular Expression Denial of Service — mau regex co cac khoi lap noi nhau (vi du {{(a+)+}}) tren chuoi dai khong khop, may regex thu vo so cach phan chia, CPU 100% trong giay hoac phut.
-- **Vong lap vo han:** lap khong co dieu kien dung hoac dieu kien khong bao giờ thanh false.
-- **top -H -p PID:** lenh Linux liet ke tung luong cua tien trinh Java, cot PID la ma luong he dieu hanh (thap phan), cot %CPU thay luong nao dang chay noi bat.
-- **jstack PID:** in danh sach luong Java va stack trace; moi luong co {{nid}} duoi dang thap luc phan (hexadecimal), vi du {{nid=0x3e8}}.
-- **Doi soat he thap luc phan:** lenh {{printf '%x' 1000}} in ra {{0x3e8}} (1000 thap phan bang 3e8 thap luc phan).
+- **Regex (biểu thức chính quy):** mở để tìm kiếm chuỗi, ví điều kiểm tra email hay mã đơn hàng.
+- **ReDoS:** Regular Expression Denial of Service — mẫu regex có các khối lặp nối nhau (ví dụ {{(a+)+}}) trên chuỗi dài không khớp, máy regex thử vô số cách phân chia, CPU 100% trong giây hoặc phút.
+- **Vòng lặp vô hạn:** lặp không có điều kiện dừng hoặc điều kiện không bao giờ thành false.
+- **top -H -p PID:** lệnh Linux liệt kê từng luồng của tiến trình Java, cột PID là mã luồng hệ điều hành (thập phân), cột %CPU thấy luồng nào đang chạy nổi bật.
+- **jstack PID:** in danh sách luồng Java và stack trace; mỗi luồng có {{nid}} dưới dạng thập lục phân (hexadecimal), ví dụ {{nid=0x3e8}}.
+- **Đối soát hệ thập lục phân:** lệnh {{printf '%x' 1000}} in ra {{0x3e8}} (1000 thập phân bằng 3e8 thập lục phân).
 
-### Buoc dieu tra
-1. Chay {{top -H -p PID_JAVA}}: tim luong %CPU gan 100%, ghi lai ma luong (vi du 4712).
-2. Doi ma luong sang thap luc phan: {{printf '%x' 4712}} ket qua {{0x1268}}.
-3. Chay {{jstack PID_JAVA}} va tim dong chua {{nid=0x1268}}: stack trace bi ket o ham nao, trang thai {{RUNNABLE}} khong thay doi giua hai lần dump cach nhau 5 giay.
-4. Neu stack khong ro, dung Java Flight Recorder (JFR) de xem mot hinh anh su kien CPU.
+### Bước điều tra
+1. Chạy {{top -H -p PID_JAVA}}: tìm luồng %CPU gần 100%, ghi lại mã luồng (ví dụ 4712).
+2. Đổi mã luồng sang thập lục phân: {{printf '%x' 4712}} kết quả {{0x1268}}.
+3. Chạy {{jstack PID_JAVA}} và tìm dòng chứa {{nid=0x1268}}: stack trace bị kẹt ở hàm nào, trạng thái {{RUNNABLE}} không thay đổi giữa hai lần dump cách nhau 5 giây.
+4. Nếu stack không rõ, dùng Java Flight Recorder (JFR) để xem một hình ảnh sự kiện CPU.
 
-### Vi du ma loi va sua
+### Ví dụ mã lỗi và sửa
 ~~~java
-// LOI: kiem tra tung lan goi, mau regex kha the gay ReDoS
+// LỖI: kiểm tra từng lần gọi, mẫu regex khả thể gây ReDoS
 public boolean hopLe(String ma) {
-    return ma.matches("^(a+)+$");   // chuoi 'aaaaaaaaaaa!' lam CPU 100%
+    return ma.matches("^(a+)+$");   // chuỗi 'aaaaaaaaaaa!' làm CPU 100%
 }
 
-// DUNG: bieu thuc duoc bieu hien mot lan, gioi han do dai, khong lap noi
+// ĐÚNG: biểu thức được biểu hiện một lần, giới hạn độ dài, không lặp nối
 private static final Pattern MA_DON_HANG = Pattern.compile("^[A-Z0-9]{1,20}$");
 
 public boolean hopLe(String ma) {
@@ -8700,32 +8700,32 @@ public boolean hopLe(String ma) {
 }
 ~~~
 
-Vong lap vo han:
+Vòng lặp vô hạn:
 ~~~java
-// LOI: thieu i++ -> vong vo han
+// LỖI: thiếu i++ -> vòng vô hạn
 int i = 0;
 while (i < items.size()) {
     xuLy(items.get(i));
 }
-// DUNG:
+// ĐÚNG:
 for (int i = 0, n = items.size(); i < n; i++) {
     xuLy(items.get(i));
 }
 ~~~
 
-### Vi du doi thuc
-API tim kiem don hang nhan tu khoa 'aaaaaaaaaaaaaaaa!' (16 ky tu a cua dau than). Mau regex '^(a+)+$' kiem tra ma don hang lam 4 bo xu ly chien len 100% CPU trong 45 giay, moi request tuong tu chung một core, p99 API tu 80ms len 20 giay. Restart pod khong cap phat vi yeu cau moi tiep tuc dieu tri. Dieu tra bang top -H thay luong 4712 o 99% CPU, jstack thay stack bi ket o java.util.regex.Pattern va Matcher, trang thai RUNNABLE khong thay doi. Sua: doi regex thanh '^[A-Za-z0-9]+$', bieu hien mot lan thanh {{static final Pattern}}, gioi han do dai dau vao it nhat 50 ky tu. Sau sua, cung dau vao xu ly duoi 2ms, CPU ve muc binh thuong.
+### Ví dụ đời thực
+API tìm kiếm đơn hàng nhận từ khóa 'aaaaaaaaaaaaaaaa!' (16 ký tự a của dấu than). Mẫu regex '^(a+)+$' kiểm tra mã đơn hàng làm 4 bộ xử lý chiến lên 100% CPU trong 45 giây, mỗi request tương tự chung một core, p99 API từ 80ms lên 20 giây. Restart pod không cấp phát vì yêu cầu mới tiếp tục điều trị. Điều tra bằng top -H thấy luồng 4712 ở 99% CPU, jstack thấy stack bị kẹt ở java.util.regex.Pattern và Matcher, trạng thái RUNNABLE không thay đổi. Sửa: đổi regex thành '^[A-Za-z0-9]+$', biểu hiện một lần thành {{static final Pattern}}, giới hạn độ dài đầu vào ít nhất 50 ký tự. Sau sửa, cùng đầu vào xử lý dưới 2ms, CPU về mức bình thường.
 
-### Bang trade-off
-| Phuong an | Uu diem | Nhu diem |
-| String.matches() | Ngan gon, de viet | Bieu hien regex moi lan goi, cham, de bi ReDoS |
-| Pattern static final | Bieu hien mot lan, nhanh, de kiem tra | Phai xu ly PatternSyntaxException o khoi tao |
-| Thuvien RE2J | Thoi gian thuc du bao, khong bi ReDoS | Them phu thuoc, thi gian tien xu ly it phai hon |
+### Bảng trade-off
+| Phương án | Ưu điểm | Như điểm |
+| String.matches() | Ngắn gọn, dễ viết | Biểu hiện regex mỗi lần gọi, chậm, dễ bị ReDoS |
+| Pattern static final | Biểu hiện một lần, nhanh, dễ kiểm tra | Phải xử lý PatternSyntaxException ở khởi tạo |
+| Thưviện RE2J | Thời gian thực dự bao, không bị ReDoS | Thêm phụ thuộc, thì gian tiền xử lý ít phải hơn |
 
-### Loi hay gap
-- Chua test regex voi chuoi dai khong khop (vi du 10.000 ky tu) truoc khi cong bo.
-- Quen gioi han do dai dau vao: chuoi nhieu tram kiloba ky tu cung lam regex cham.
-- Dung jstack mot lan lan cuoi khong du: vong vo han co the chay rat nhe, can dump hai lan cach nhau de xac nhan stack khong di chuyen.
+### Lỗi hay gặp
+- Chưa test regex với chuỗi dài không khớp (ví dụ 10.000 ký tự) trước khi công bố.
+- Quên giới hạn độ dài đầu vào: chuỗi nhiều trăm kiloba ký tự cũng làm regex chậm.
+- Dùng jstack một lần lần cuối không đủ: vòng vô hạn có thể chạy rất nhẹ, cần dump hai lần cách nhau để xác nhận stack không di chuyển.
 
 ### Trả lời mẫu khi phỏng vấn
 "Khi CPU 100% hoàn toàn do một luồng, tôi chính xác như thuật toán: top -H -p PID tìm luồng chạy nổi bật, đổi mã luồng ra thập lục phân bằng printf '%x', sau đó jstack tìm nid tương ứng và xem stack trace — nếu ở java.util.regex.Pattern/Matcher, đó là ReDoS; nếu ở vòng lặp của ứng dụng, đó là vòng vô hạn. Sửa bằng biểu diễn regex một lần, tránh mẫu lặp nhau, giới hạn độ dài đầu vào, và thêm điều kiện dừng bước cho vòng lặp. Để phát hiện sớm, em test regex với đầu vào địch đề dài 10.000 ký tự không khớp trước khi công bố."

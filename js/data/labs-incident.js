@@ -4053,7 +4053,7 @@ Bốn yếu tố cộng lại:
 
 **2. max.poll.records = 500 (mặc định).** Mỗi lần poll() trả tối đa 500 record, nên một batch mất 500 × 1.5 ≈ 750 giây.
 
-**3. max.poll.interval.ms = 300.000 ms (mặc định, 5 phút).** Đây là thời gian tối đa giữa hai lần gọi poll(). Nếu listener không gọi poll() kịp, coordinator coi consumer đã chết và yêu cầu consumer rời nhóm. Đây chính là thông điệp consumer poll timeout has expired trong log.max.poll.interval.ms kiểm tra **thread xử lý**: nếu thread xử lý không gọi poll() trong 300 giây, Kafka coi như thread bị treo.
+**3. max.poll.interval.ms = 300.000 ms (mặc định, 5 phút).** Đây là thời gian tối đa giữa hai lần gọi poll(). Nếu listener không gọi poll() kịp, coordinator coi consumer đã chết và yêu cầu consumer rời nhóm. Đây chính là thông điệp consumer poll timeout has expired trong log.max.poll.interval.ms kiem tra **thread xử lý**: nếu thread xử lý không gọi poll() trong 300 giây, Kafka coi như thread bị treo.
 
 **4. ack-mode batch:** Spring Kafka chỉ commit offset (ghi vị trí đã xử lý lên Kafka để không đọc lại) sau khi xử lý xong **toàn bộ** record của một lần poll(). Batch chưa xong trong 300 giây thì không bao giờ commit.
 
@@ -4078,31 +4078,31 @@ Topic có 12 partition, nên tối đa 12 consumer có việc làm. 6 pod × 2 =
 spring:
   kafka:
     consumer:
-      max-poll-records: 20               # 20 x 1.5 giay = 30 giay moi batch, du thua xa so voi 300 giay
+      max-poll-records: 20               # 20 x 1.5 giây = 30 giây mỗi batch, đủ thừa xa so với 300 giây
       properties:
-        max.poll.interval.ms: 600000     # them bien an toan khi ben ngoai cham chinh bat thuong
+        max.poll.interval.ms: 600000     # thêm biên an toàn khi bên ngoài chậm chính bất thường
 ~~~
 
-Sau khi doi, offset se bat dau nich. Khoang 500 ban ghi dau tien moi partition van phai goi lai API (moi loi goi khoang 1.5 giay); co the tam bo qua neu consumer tu luu ma don hang da xu ly thanh cong.
+Sau khi đổi, offset sẽ bắt đầu ních. Khoảng 500 bản ghi đầu tiên mỗi partition vẫn phải gọi lại API (mỗi lời gọi khoảng 1.5 giây); có thể tạm bỏ qua nếu consumer tự lưu mã đơn hàng đã xử lý thành công.
 
-**Dai han:**
+**Dài hạn:**
 
-- **Tai xu ly ra khoi thread listener:** consumer chi doc message va day vao hang doi noi bo (vi du Queue/Channel co gioi han), worker rieng goi API va ghi DB. poll() thi duoc goi lien tuc, khong bi vuot interval.
-- **Hoac xu ly song song theo ma don hang:** cung ma don hang thi tuan tu, ma khac thi song song trong mot partition, van giu thu tu theo tung don hang.
-- **Commit thuan xuyen hon:** doi ack-mode sang RECORD hoac COUNT/TIME de offset nhich nhanh, giam luong viec phai lam lai khi mat partition.
-- **CooperativeStickyAssignor:** rebalance tang dan, chi partition can di chuyen bi thu hoi, cac consumer van con van doc.
-- **Static membership** (group.instance.id = ten pod): rolling restart khong gay rebalance neu pod quay lai trong session.timeout.ms.
-- **Thiet ke so partition theo cong suat:** voi 1.5 giay moi message va 120 message/giay, can xu ly song song khoang 180 luong neu xu ly tuan tu, nen phai dung xu ly theo lo hoac song song theo ma don hang.
+- **Tải xử lý ra khỏi thread listener:** consumer chỉ đọc message và đẩy vào hàng đợi nội bộ (ví dụ Queue/Channel có giới hạn), worker riêng gọi API và ghi DB. poll() thì được gọi liên tục, không bị vượt interval.
+- **Hoặc xử lý song song theo mã đơn hàng:** cùng mã đơn hàng thì tuần tự, mã khác thì song song trong một partition, vẫn giữ thứ tự theo từng đơn hàng.
+- **Commit thuần xuyên hơn:** đổi ack-mode sang RECORD hoặc COUNT/TIME để offset nhích nhanh, giảm lượng việc phải làm lại khi mất partition.
+- **CooperativeStickyAssignor:** rebalance tăng dần, chỉ partition cần di chuyển bị thu hồi, các consumer vẫn còn vẫn đọc.
+- **Static membership** (group.instance.id = tên pod): rolling restart không gây rebalance nếu pod quay lại trong session.timeout.ms.
+- **Thiết kế số partition theo công suất:** với 1.5 giây mỗi message và 120 message/giây, cần xử lý song song khoảng 180 luồng nếu xử lý tuần tự, nên phải dùng xử lý theo lô hoặc song song theo mã đơn hàng.
 
-### Phong ngu va alert
+### Phòng ngự và alert
 
-- Alert khi lag chia cho toc do den vuot 60 giay (thoi gian cho cua hang doi, khong chi so message).
-- committed/s = 0 trong 5 phut van co message den: dau hieu chinh xac nhat cua livelock.
-- tbp_max vuot 70% max.poll.interval.ms.
-- So rebalance/gio lon hon 0 khi khong co deploy.
-- Ty le goi API ben ngoai that bai/cham: neu cao bat thuong nghia la listener dang xu ly lai.
+- Alert khi lag chia cho tốc độ đến vượt 60 giây (thời gian chờ của hàng đợi, không chỉ số message).
+- committed/s = 0 trong 5 phút vẫn có message đến: dấu hiệu chính xác nhất của livelock.
+- tbp_max vượt 70% max.poll.interval.ms.
+- Số rebalance/giơ lớn hơn 0 khi không có deploy.
+- Tỷ lệ gọi API bên ngoài thất bại/chậm: nếu cao bất thường nghĩa là listener đang xử lý lại.
 
-> Senior tip: Voi consumer goi he thong ben ngoai, toi luon tinh truoc max.poll.records nhan p99 latency cua ben ngoai trong truong hop xau nhat va giu duoi khoang mot nua max.poll.interval.ms. Thong diep consumer poll timeout has expired trong log nen duoc coi la su co, khong phai warning. Khong bao gab tra loi "lag cao" bang cach them pod truoc khi kiem tra so partition va xem offset co nich hay khong.`,
+> Senior tip: Với consumer gọi hệ thống bên ngoài, tôi luôn tính trước max.poll.records nhân p99 latency của bên ngoài trong trường hợp xấu nhất và giữ dưới khoảng một nửa max.poll.interval.ms. Thông điệp consumer poll timeout has expired trong log nên được coi là sự cố, không phải warning. Không bao gàb trả lời "lag cao" bằng cách thêm pod trước khi kiểm tra số partition và xem offset có ních hay không.`,
   rubric: [
     'Chỉ ra livelock: CURRENT-OFFSET dung yen giua hai lan describe (vi du orders.created-0 o 7180013), committed/s = 0, lag tang khoang 120 message/giay bang toc do den.',
     'Giai thich co che: 500 record x khoang 1.5 giay = 750 giay vuot max.poll.interval.ms 300 giay, consumer tu roi group (log poll timeout), CommitFailedException vi ack-mode batch chi commit sau ca batch, partition bat dau lai tu offset cu.',
@@ -4117,11 +4117,11 @@ Sau khi doi, offset se bat dau nich. Khoang 500 ban ghi dau tien moi partition v
   category: 'incident',
   title: 'Cache stampede khi key het hang thuc don: CPU DB 100%, hang chuc truy vun giong nhau',
   level: 'senior',
-  scenario: `**Bối cảnh:** ShopVN co service **report-service** (Spring Boot 3.3) phuc vu trang bao cao doanh thu hom nay cho quan ly. Ket qua duoc cache trong Redis (kho luu tru du lieu dang khoa-gia tri trong RAM, nhanh nhung bo nho han che) voi key **report:revenue:today**, TTL 24 gio (thoi gian song cua du lieu trong cache), het hang chinh xac luc 12:00 moi ngay — dung gio cao diem khi khoang 5.000 request/giay vao trang bao cao. Khi cache miss (khong tim thay du lieu trong cache), service chay mot truy van join 4 bang tren PostgreSQL 15 (co so du lieu quan li ma mo), khoang 420 ms khi DB rong.
+  scenario: `**Bối cảnh:** ShopVN có service **report-service** (Spring Boot 3.3) phục vụ trang báo cao doanh thu hôm này cho quan ly. Kết qua được cache trong Redis (kho lưu trữ dữ lieu đang khoa-giá tri trong RAM, nhanh những bộ nhỏ han che) với key **report:revenue:today**, TTL 24 giờ (thời gian sống của dữ lieu trong cache), hết hang chính xác lúc 12:00 mới ngày — dùng giờ cao điểm khi khoảng 5.000 request/giay vao trang báo cao. Khi cache miss (khong tìm thay dữ lieu trong cache), service chạy một truy vấn join 4 bảng trên PostgreSQL 15 (có so dữ lieu quan li ma mo), khoảng 420 ms khi DB rộng.
 
-**Trieu chung:** Luc 12:03 (3 phut sau khi key het hang), CPU DB len 100%, trang bao cao cham tu 150 ms len hon 20 giay, va hit ratio (ty le yeu cau duoc tra ve tu cache) roi tu 99.5% xuong gan 0%. Mot bo de xuan "tang TTL len 7 ngay" va mot bo de xuan khac "them jitter cho TTL" (tron ngau nhien thoi gian het hang).
+**Triệu chung:** Lúc 12:03 (3 phút sau khi key hết hang), CPU DB lên 100%, trang báo cao cham từ 150 ms lên hơn 20 giay, và hit ratio (ty le yêu cầu được tra ve từ cache) roi từ 99.5% xuống gan 0%. Một bộ đề xuân "tăng TTL lên 7 ngày" và một bộ đề xuân khac "them jitter cho TTL" (tron ngau nhien thời gian hết hang).
 
-**Du lieu thu thap:** Metric 10 giay quanh 12:00, Redis MONITOR (lay sample vai giay), log ung dung, pg_stat_activity va ma cau hinh cache.`,
+**Dữ lieu thu thập:** Metric 10 giay quanh 12:00, Redis MONITOR (lay sample vài giay), log ung dùng, pg_stat_activity và ma cấu hình cache.`,
   artifacts: [
     {
       name: 'grafana-12h00.txt',
@@ -4212,52 +4212,52 @@ RedisCacheManager cacheManager(RedisConnectionFactory cf) {
 
 **2. @Cacheable không khoá.** Mấy nghìn request thấy miss cùng lúc, mỗi request tự chạy truy vấn join 4 bảng. Không có cơ chế gộp nhiều request thành một lần nạp.
 
-**3. Thiếu làm mới trước khi hết hạn (refresh-ahead) và khoá theo key.** Cache chỉ là lưới an toàn, không phải cơ chế làm mới chính.
+**3. Thịếu làm mới trước khi hết hạn (refresh-ahead) và khoá theo key.** Cache chỉ là lưới an toàn, không phải cơ chế làm mới chính.
 
 ### Dẫn chứng
 
-- **Redis MONITOR:** hàng chục nghìn lệnh GET report:revenue:today trả về nil trong khoảng 20 giây sau 12:00:00, rồi khoảng 302 lệnh SET cùng key với PX 86400000 (TTL 24 giờ) từ 12:00:40 đến 12:00:50. Mỗi lệnh SET cũng đặt lại TTL theo lệnh cuối cùng.
+- **Redis MONITOR:** hàng chục nghìn lệnh GET report:revenue:today trả về nil trong khoảng 20 giây sau 12:00:00, rồi khoảng 302 lệnh SET cùng key với PX 86400000 (TTL 24 giờ) từ 12:00:40 đến 12:00:50. Mỗi lệnh SET cũng đặt lại TTL theo lệnh củối cùng.
 - **pg_stat_activity:** khoảng 341 + 39 + 20 = 400 session chạy đúng truy vấn join 4 bảng (341 dùng CPU, 39 chờ LWLock - loại chờ nội bộ của PostgreSQL, 20 chờ Lock) — đúng bằng giới hạn Hikari 20 kết nối × 20 pod. Mỗi kết nối idle (không làm gì) vẫn chiếm chỗ, và 400 truy vấn cùng chạy làm truy vấn 420 ms trở thành 15–20 giây vì tranh chấp CPU.
 - **Metric:** hit_ratio 99,5% → 0% lúc 12:00:20, miss/s từ 25 lên 4.166, db_query từ 0 lên 398/s, db_cpu 31% → 99%, report_p99 150 ms → 18,1 giây. Sau khi truy vấn đầu tiên xong và ghi vào Redis lúc 12:00:40, hit_ratio quay lại 99,2%.
 - **Nhiễu:** truy vấn khác (ví dụ xem chi tiết đơn hàng) có cache riêng, không bị ảnh hưởng.
 
-### Danh gia cac de xuat
+### Danh giá các đề xuat
 
-- **Tang TTL len 7 ngay:** chi lam dot stampede hiem hon (moi 7 ngay mot lan), moi dot van sap 20-30 giay. Du lieu bao cao cung co the cu toi 7 ngay. Khong giai quyet goc.
-- **Them jitter cho TTL:** co ich khi nhieu key cung nap roi cung het hang (vi du job warm-up nap 10.000 bao cao cung luc). O day chi mot key hot bi hang nghin request doc dong thoi, nen jitter khong thay doi gi.
+- **Tăng TTL lên 7 ngày:** chi làm đột stampede hiem hơn (mới 7 ngày một lan), mới đột vấn sap 20-30 giay. Dữ lieu báo cao cung có the củ toi 7 ngày. Khong giải quyết goc.
+- **Them jitter cho TTL:** có ich khi nhiều key cung nap roi cung hết hang (vì dữ job warm-up nap 10.000 báo cao cung lúc). O day chi một key hot bi hang nghin request doc dong thời, nên jitter khong thay doi gi.
 
-### Cach sua
+### Cách sửa
 
-**Ngan han (deploy trong ngay):**
+**Ngắn han (deploy trong ngày):**
 
-1. **@Cacheable(sync = true):** trong mot JVM, chi mot thread nap moi key, cac thread con lai cho ket qua. So truy van moi dot giam tu hang tram xuong toi da 20 (moi pod mot), DB chiu duoc. Luu ý: day la khoa trong mot JVM, khong phai khoa phan tan.
-2. **Lam moi truoc khi het hang (refresh-ahead):** job @Scheduled moi 10 phut goi phuong thuc co @CachePut cho bao cao hom nay, TTL van giu 24 gio lam luoi an toan. Trong dieu kien binh thuong, key khong bao giay het hang.
+1. **@Cacheable(sync = true):** trong một JVM, chi một thread nap mới key, các thread còn lai cho kết qua. So truy vấn mới đột giảm từ hang tram xuống toi da 20 (mới pod một), DB chiu được. Lưu ý: day la khoa trong một JVM, khong phải khoa phân tan.
+2. **Làm mới truoc khi hết hang (refresh-ahead):** job @Scheduled mới 10 phút goi phuong thực có @CachePut cho báo cao hôm này, TTL vấn giu 24 giờ làm lười an toan. Trong điều kien bình thuong, key khong báo giay hết hang.
 
 **Dai han:**
 
-- **Stale-while-revalidate (lam moi khi du lieu cu):** luu gia tri kem theo softExpireAt, TTL vat ly dai hon (vi du 7 ngay). Khi qua softExpireAt, mot request nhan khoa phan tan (SET lock:report:revenue:today <ma> NX PX 30000) va lam moi bat dong bo; moi request con lai van tra du lieu cu vai giay. Khong ai phai cho DB.
-- **Cache 2 tang:** Caffeine trong moi pod (refreshAfterWrite 30 giay, expireAfterWrite 4 gio) va Redis lam tang 2. Cach nay cung giam hang nghinh lenh GET/giay vao mot key Redis duy nhat (hot key cung lam qua tai mot shard Redis - mot phan doan cua cum Redis).
-- **Bao ve DB:** truy van trong dung ket noi DB rieng va nho (bulkhead: cach tach tai nguyen de mot tinh khong the ca het tai nguyen cua tinh khac), dat statement_timeout cho truy van doc, de trang bao cao khong ca het DB cua cac tinh khac.
+- **Stale-while-revalidate (làm mới khi dữ lieu củ):** lưu giá tri kem theo softExpireAt, TTL vat ly dai hơn (vì dữ 7 ngày). Khi qua softExpireAt, một request nhan khoa phân tan (SET lock:report:revenue:today <ma> NX PX 30000) và làm mới bat dong bộ; mới request còn lai vấn tra dữ lieu củ vài giay. Khong ai phải cho DB.
+- **Cache 2 tăng:** Caffeine trong mới pod (refreshAfterWrite 30 giay, expireAfterWrite 4 giờ) và Redis làm tăng 2. Cách này cung giảm hang nghinh lenh GET/giay vao một key Redis duy nhat (hot key cung làm qua tải một shard Redis - một phân đoạn của cum Redis).
+- **Báo ve DB:** truy vấn trong dùng kết nơi DB riêng và nhỏ (bulkhead: cách tạch tải nguyen đề một tinh khong the ca hết tải nguyen của tinh khac), dat statement_timeout cho truy vấn doc, đề trang báo cao khong ca hết DB của các tinh khac.
 
 ~~~java
-// Stale-while-revalidate don gian (mot JVM)
+// Stale-while-revalidate dơn gian (một JVM)
 CachedValue<RevenueReport> v = cache.get(key);
 if (v != null && v.softExpireAt().isAfter(now)) return v.data();
 if (v != null && lock.tryAcquire("lock:" + key, 10 giay)) {
-    refreshAsync(day);          // mot request lam moi
-    return v.data();            // con lai tra du lieu cu
+    refreshAsync(day);          // một request làm mới
+    return v.data();            // còn lai tra dữ lieu củ
 }
-return loadWithLockOrWait(day); // chua co gi: khoa va cho ngan
+return loadWithLockOrWait(day); // chưa có gi: khoa và cho ngắn
 ~~~
 
-### Phong ngu va alert
+### Phong ngu và alert
 
-- Alert khi miss/s cua mot cache tang dot bo (vi du tren 100 lan muc binh thuong) hoac hit ratio duoi 90% trong 30 giay.
-- Alert so lan chay truy van nap cache trong pg_stat_activity vuot ngương moi giay (binh thuong gan 0).
-- Nhan dien mau "loi dung phut key het hang": gan nhu luon la stampede.
-- Load test co tinh huong co yeu xoa hot key (lenh DEL) khi dang chiu tai cao.
+- Alert khi miss/s của một cache tăng đột bộ (vì dữ trên 100 lan mục bình thuong) hoặc hit ratio duoi 90% trong 30 giay.
+- Alert so lan chạy truy vấn nap cache trong pg_stat_activity vượt ngương mới giay (bình thuong gan 0).
+- Nhan dien mẫu "lỗi dùng phút key hết hang": gan như luôn la stampede.
+- Load test có tinh huong có yêu xóa hot key (lenh DEL) khi đang chiu tải cao.
 
-> Senior tip: Voi moi key nong (trang chu, bao cao, cau hinh), cau hoi dau tien toi dat ra la: "Khi key nay bi mat vao luc tai cao nhat thi dieu gi xay ra?" Cau tra loi duy chap nhan duoc la "mot tien trinh di nap lai, cac tien trinh con lai van dung du lieu cu". TTL nen la luoi an toan, khong phai co che lam moi chinh. Va hay nho: moi lenh SET se dat lai TTL: nhieu loader cung ghi se lam thoi gian het hang troi di, day la manh lau tot khi doc dashboard.`,
+> Senior tip: Với mới key nóng (trang chu, báo cao, cấu hình), câu hoi dau tiền toi dat ra la: "Khi key này bi mat vao lúc tải cao nhat thị điều gi xảy ra?" Câu tra lỗi duy chap nhan được la "một tiền trình di nap lai, các tiền trình còn lai vấn dùng dữ lieu củ". TTL nên la lười an toan, khong phải có che làm mới chính. Và hay nhỏ: mới lenh SET se dat lai TTL: nhiều loader cung ghi se làm thời gian hết hang troi di, day la manh lau tốt khi doc dashboard.`,
   rubric: [
     'Nhận diện cache stampede trên một hot key: key hết hạn, @Cacheable không khoá nên mọi request miss đều tự chạy truy vấn nặng; hàng chục đến hàng trăm truy vấn giống nhau cùng lúc (giới hạn bởi Hikari 20 × 20 pod) làm DB lên 100%.',
     'Dẫn chứng định lượng: hàng chục nghìn GET cùng key trong MONITOR, khoảng 302 lệnh SET cùng key, pg_stat_activity 400 session cùng truy vấn, hit_ratio 99,5% xuống 0%, miss/s 25 lên 4.166, db_cpu 99%.',

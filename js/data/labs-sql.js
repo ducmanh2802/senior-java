@@ -6633,29 +6633,29 @@ Ví dụ đời thường: chỉ mục giống mục lục sách theo số trang
 
 ### Dẫn chứng
 - Artifact 1 (câu chậm): dòng {{Filter: ((daily_limit)::numeric <= 5000000::numeric)}} cho thấy cột bị ép kiểu; {{Seq Scan on account_limit}} xác nhận chỉ mục không dùng; {{Rows Removed by Filter: 8412606}} nghĩa là 8,412,606 dòng bị đọc rồi loại bỏ; {{Buffers: shared hit=145210 read=118433}} (~263 nghìn trang) và {{Execution Time: 3877.204 ms}}.
-- Artifact 1 (câu viết lại): cung bang, cung dieu kien, chi cast tham so ve INTEGER → {{Index Scan using idx_account_limit_daily}}, {{Buffers: shared hit=12 read=2}}, {{Execution Time: 0.401 ms}}. Chenh lech khoang **9.600 lan** chi vi kieu tham so. Chi muc da co san va hoat dong tot — van de khong phai "thieu chi muc".
-- Artifact 2: chi muc {{idx_account_limit_daily}} btree tren {{daily_limit}} (INTEGER) da ton tai, idx_scan = 31.204 lan (cac cau viet dung kieu).
-- Artifact 3: log ung dung moi request kiem tra gioi han mat khoang 3,9 giay.
+- Artifact 1 (câu viết lại): cùng bảng, cùng điều kiện, chỉ cast tham số về INTEGER → {{Index Scan using idx_account_limit_daily}}, {{Buffers: shared hit=12 read=2}}, {{Execution Time: 0.401 ms}}. Chênh lệch khoảng **9.600 lần** chỉ vì kiểu tham số. Chỉ mục đã có sẵn và hoạt động tốt — vấn đề không phải "thiếu chỉ mục".
+- Artifact 2: chỉ mục {{idx_account_limit_daily}} btree trên {{daily_limit}} (INTEGER) đã tồn tại, idx_scan = 31.204 lần (các câu viết đúng kiểu).
+- Artifact 3: log ứng dụng mỗi request kiểm tra giới hạn mất khoảng 3,9 giây.
 
 ### Cách sửa ngắn hạn (hôm nay)
-- Sửa code gui tham so dung kieu {{INTEGER}}: {{Integer.valueOf(soTien.intValue())}} hoac {{ps.setInt(...)}}, viet {{WHERE daily_limit <= :soTienInt}}. Chi muc duoc dung ngay.
-- Neu khong sua duoc code ngay: viet {{WHERE daily_limit <= CAST(:soTien AS INTEGER)}} — ep kieu o **ve tham so**, chi mot gia tri, chi muc van duoc dung.
-- Them {{statement_timeout}} cho role kiem tra gioi han (vi du 2 giay) de cau sai kieu khong chiem DB lau khi client da bo.
+- Sửa code gửi tham số đúng kiểu {{INTEGER}}: {{Integer.valueOf(soTien.intValue())}} hoặc {{ps.setInt(...)}}, viết {{WHERE daily_limit <= :soTienInt}}. Chỉ mục được dùng ngay.
+- Nếu không sửa được code ngay: viết {{WHERE daily_limit <= CAST(:soTien AS INTEGER)}} — ép kiểu ở **vế tham số**, chỉ một giá trị, chỉ mục vẫn được dùng.
+- Thêm {{statement_timeout}} cho role kiểm tra giới hạn (ví dụ 2 giây) để câu sai kiểu không chiếm DB lâu khi client đã bỏ.
 
 ### Cách sửa dài hạn
-- **Khong doi cot {{daily_limit}} sang {{NUMERIC}}/{{BIGINT}}** neu khong bat buoc: tac dam toan bo schema, moi truy van khac dung cot nay, va migration tren bang 8 tram trieu dong tốn kém. Chi doi khi thiet ke moi yeu xu ly so thap phan thuc su.
-- Chuan hoa kieu du lieu o ran gio ung dung–DB: tien te luon {{BigDecimal}} o Java, nhung neu cot DB la {{INTEGER}} thi gui {{INTEGER}}; tránh gui {{BigDecimal}} vao cot so nguyen.
-- Quy tắc review: trong {{WHERE}} khong de ham hoac ep kieu tren cot da chi muc; PR co truy van moi phai kem {{EXPLAIN (ANALYZE, BUFFERS)}} tren staging co du lieu ti le production.
+- **Không đổi cột {{daily_limit}} sang {{NUMERIC}}/{{BIGINT}}** nếu không bắt buộc: tác dam toàn bộ schema, mọi truy vấn khác dùng cột này, và migration trên bảng 8 trăm triệu đồng tốn kém. Chỉ đổi khi thiết kế mới yêu xử lý số thập phân thực sự.
+- Chuẩn hóa kiểu dữ liệu ở ran gio ung dung–DB: tiền tệ luôn {{BigDecimal}} ở Java, nhưng nếu cột DB là {{INTEGER}} thì gửi {{INTEGER}}; tránh gửi {{BigDecimal}} vào cột số nguyên.
+- Quy tắc review: trong {{WHERE}} không để hàm hoặc ép kiểu trên cột đã chỉ mục; PR có truy vấn mới phải kèm {{EXPLAIN (ANALYZE, BUFFERS)}} trên staging có dữ liệu tỉ lệ production.
 
 ### Trả lời mẫu khi phỏng vấn
-"Cau kiem tra gioi han viet WHERE daily_limit <= :soTien voi cot daily_limit la INTEGER nhung tham so gui la BigDecimal (numeric). PostgreSQL khong doi kieu tham so, ma ep cot daily_limit ve numeric (xem dong Filter co ::numeric trong EXPLAIN), chi muc B-tree bo qua, plannner chon Seq Scan 8,4 tram tram dong, 3,8 giay. Sua: gui tham so kieu INTEGER hoac CAST tham so ve INTEGER (ep ve tham so), khong doi cot. Ly do khong doi cot sang NUMERIC/BIGINT: tac dam schema va migration tốn kém. Chuong trinh phai viet WHERE de cot o ve trai, tham so o ve phai, kieu tham so phai khop kieu cot."
+"Câu kiểm tra giới hạn viết WHERE daily_limit <= :soTien với cột daily_limit là INTEGER nhưng tham số gửi là BigDecimal (numeric). PostgreSQL không đổi kiểu tham số, mà ép cột daily_limit về numeric (xem dòng Filter có ::numeric trong EXPLAIN), chỉ mục B-tree bỏ qua, plannner chọn Seq Scan 8,4 tram tram dòng, 3,8 giây. Sửa: gửi tham số kiểu INTEGER hoặc CAST tham số về INTEGER (ép về tham số), không đổi cột. Lý do không đổi cột sang NUMERIC/BIGINT: tác dam schema và migration tốn kém. Chương trình phải viết WHERE để cột ở vế trái, tham số ở vế phải, kiểu tham số phải khớp kiểu cột."
 
 ### Phòng ngừa và monitoring
-- Bật {{pg_stat_statements}} va theo doi {{total_exec_time}} theo queryid; canh bao khi mot truy van tren bang lon chon Seq Scan hoac {{Rows Removed by Filter}} cao so voi dong tra ve.
-- Bật {{auto_explain}} voi {{auto_explain.log_min_duration = 500}}; canh bao khi plan doi tu {{Index Scan}} sang {{Seq Scan}}.
-- Kiem tra kieu tham so khi viet {{PreparedStatement}}: so tien, ma so, ngay thang deu phai dung kieu so voi cot.
+- Bật {{pg_stat_statements}} và theo dõi {{total_exec_time}} theo queryid; cảnh báo khi một truy vấn trên bảng lớn chọn Seq Scan hoặc {{Rows Removed by Filter}} cao so với dòng trả về.
+- Bật {{auto_explain}} với {{auto_explain.log_min_duration = 500}}; cảnh báo khi plan đổi từ {{Index Scan}} sang {{Seq Scan}}.
+- Kiểm tra kiểu tham số khi viết {{PreparedStatement}}: số tiền, mã số, ngày tháng đều phải đúng kiểu so với cột.
 
-> Senior tip: Khi EXPLAIN van Seq Scan da da co chi muc, hay hoi "dieu kien WHERE co ep kieu hoac bao ham cot khong?" — day la nguyen nhan phu nhat sau thong ke cu. Quy tac vang: viet truy de cot luon o ve trai, tham so/hang so o ve phai, kieu tham so phai khop kieu cot. Ep kieu hay de o ve tham so, khong o ve cot.`,
+> Senior tip: Khi EXPLAIN vẫn Seq Scan đã đã có chỉ mục, hãy hỏi "điều kiện WHERE có ép kiểu hoặc bao hàm cột không?" — đây là nguyên nhân phụ nhất sau thống kê cũ. Quy tắc vàng: viết truy để cột luôn ở vế trái, tham số/hằng số ở vế phải, kiểu tham số phải khớp kiểu cột. Ép kiểu hay để ở vế tham số, không ở vế cột.`,
   rubric: [
     'Chỉ đúng nguyên nhân gốc: tham số numeric khiến PostgreSQL ép kiểu cột INTEGER về numeric, dòng Filter có ::numeric trong EXPLAIN là bằng chứng, chỉ mục bị bỏ qua → Seq Scan',
     'Dẫn chứng đúng: so sánh hai EXPLAIN (tham số numeric → Seq Scan 3877 ms, rowsRemoved 8,4 triệu; cast tham số INTEGER → Index Scan 0,4 ms), chỉ ra dòng Filter có ::numeric',

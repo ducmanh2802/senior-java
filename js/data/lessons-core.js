@@ -1863,32 +1863,32 @@ final class OrderKey implements Comparable<OrderKey> {
         return tenant.equals(k.tenant) && order.equals(k.order);
     }
     @Override public int hashCode() {
-        // phai dung CUNG cac field nhu equals, neu khong HashMap se tim o bucket khac
+        // phải dùng CÙNG các field như equals, nếu không HashMap sẽ tìm ở bucket khác
         return Objects.hash(tenant, order);
     }
     @Override public int compareTo(OrderKey k) {
         int first = tenant.compareTo(k.tenant);
-        // so theo thu tu nhieu truong: chi khi field dau bang nhau moi sang field sau
+        // so theo thứ tự nhiều trường: chỉ khi field đầu bằng nhau mới sang field sau
         return first != 0 ? first : order.compareTo(k.order);
     }
 }
 ~~~
 
-Hai cau truc duy tra khoa theo duong di khac nhau:
+Hai cấu trúc duy tra khóa theo đường đi khác nhau:
 
 ~~~flow
-title: Hai duong tra cuu: HashMap va TreeMap
+title: Hai đường tra cứu: HashMap và TreeMap
 dir: TB
-key[Khoa k] -> hash{HashMap: hashCode()}
-hash -> bucket[Chon bucket]
+key[Khóa k] -> hash{HashMap: hashCode()}
+hash -> bucket[Chọn bucket]
 bucket -> eq{Equals trong bucket?}
-eq -> found[Tim thay]: co
-eq -> notfound[Khong tra ve]: khong
+eq -> found[Tìm thấy]: có
+eq -> notfound[Không tra về]: không
 key -> cmp{TreeMap: compareTo()}
-cmp -> tree[Di xuat cay theo thu tu]
-tree -> zero{Ket qua 0?}
-zero -> dup[Da co, thay gia tri]: co
-zero -> insert[Them moi]: khong
+cmp -> tree[Đi xuất cây theo thứ tự]
+tree -> zero{Kết quả 0?}
+zero -> dup[Đã có, thay giá trị]: có
+zero -> insert[Thêm mới]: không
 ~~~
 
 Ở đây mã tenant được xét trước; nếu giống nhau mới so mã đơn. Không dùng phép trừ để so số nguyên vì phép trừ có thể tràn và đảo thứ tự; dùng {{Integer.compare}} hoặc {{Long.compare}}. Với chuỗi, {{String.compareTo}} trả số âm, 0, hoặc số dương theo thứ tự từ điển; đừng phụ thuộc vào số âm/dương chính xác là bao nhiêu.
@@ -2693,30 +2693,30 @@ BigDecimal không lưu số dấu phẩy động như {{double}}. Mỗi giá tr�
 ~~~java
 BigDecimal mot = new BigDecimal("1.0");      // unscaled 10, scale 1
 BigDecimal mot00 = new BigDecimal("1.00");   // unscaled 100, scale 2
-System.out.println(mot.equals(mot00));       // false: scale 1 khac scale 2
-System.out.println(mot.compareTo(mot00));    // 0: tri so cung bang 1
+System.out.println(mot.equals(mot00));       // false: scale 1 khác scale 2
+System.out.println(mot.compareTo(mot00));    // 0: trị số cũng bằng 1
 ~~~
 
-Luu tu chuoi de giu chinh xac tung chu so. {{new BigDecimal(0.1)}} giu luon sai lech nhi phan cua {{double}}; phai viet {{new BigDecimal("0.1")}}.
+Lưu từ chuỗi để giữ chính xác từng chữ số. {{new BigDecimal(0.1)}} giữ luôn sai lệch nhị phân của {{double}}; phải viết {{new BigDecimal("0.1")}}.
 
-### equals so scale, compareTo bo qua scale
-{{equals}} tra true chi khi **ca hai** unscaled va scale giong nhau. Vi sao 1.0 (scale 1) khac 1.00 (scale 2). {{compareTo}} tra 0 khi tri so bang nhau, khong nhin scale: 1.0 compareTo 1.00 tra 0.
+### equals so scale, compareTo bỏ qua scale
+{{equals}} trả true chỉ khi **cả hai** unscaled và scale giống nhau. Vì sao 1.0 (scale 1) khác 1.00 (scale 2). {{compareTo}} trả 0 khi trị số bằng nhau, không nhìn scale: 1.0 compareTo 1.00 trả 0.
 
-Quy tắc dung trong tien te:
-- Chi so tri so (vi du "don hang du so tien khong"): dung {{compareTo}} == 0, hoac chuan hoa cung scale truoc.
-- Dung lam khoa {{HashMap}} hoac phan tu {{HashSet}}: phai chuan hoa scale truoc, bang khong hai so tri so bang nhau nhung scale khac se roi vao bucket khac nhau va bi coi la khoa khac.
+Quy tắc dùng trong tiền tệ:
+- Chỉ so trị số (ví dụ "đơn hàng đủ số tiền không"): dùng {{compareTo}} == 0, hoặc chuẩn hoá cùng scale trước.
+- Dùng làm khoá {{HashMap}} hoặc phần tử {{HashSet}}: phải chuẩn hoá scale trước, bằng không hai số trị số bằng nhau nhưng scale khác sẽ rơi vào bucket khác nhau và bị coi là khoá khác.
 
 ~~~java
-System.out.println(mot.hashCode());   // hash cua 1.0
-System.out.println(mot00.hashCode()); // hash cua 1.00, khong bang hash tren
+System.out.println(mot.hashCode());   // hash của 1.0
+System.out.println(mot00.hashCode()); // hash của 1.00, không bằng hash trên
 ~~~
 
-Vi {{HashMap}} chon bucket bang {{hashCode}} roi moi so {{equals}}, 1.0 va 1.00 co hash khac nhau -> roi vao bucket khac nhau -> {{get}} tra null dù key co tri so bang nhau.
+Vì {{HashMap}} chọn bucket bằng {{hashCode}} rồi mới so {{equals}}, 1.0 và 1.00 có hash khác nhau -> rơi vào bucket khác nhau -> {{get}} trả null dù key có trị số bằng nhau.
 
-### HashSet va TreeSet xu ly khac nhau
-HashSet dung {{hashCode}} roi {{equals}}: 1.0 va 1.00 hash khac nhau -> HashSet giu ca hai (hai phan tu "bang tri so").
+### HashSet và TreeSet xử lý khác nhau
+HashSet dùng {{hashCode}} rồi {{equals}}: 1.0 và 1.00 hash khác nhau -> HashSet giữ cả hai (hai phần tử "bằng trị số").
 
-TreeSet dung {{compareTo}}, coi ket qua 0 la "da co roi": 1.0 compareTo 1.00 tra 0 -> TreeSet gop thanh mot phan tu, so thu hai bi bo im lang.
+TreeSet dùng {{compareTo}}, coi kết quả 0 là "đã có rồi": 1.0 compareTo 1.00 trả 0 -> TreeSet gộp thành một phần tử, số thứ hai bị bỏ im lặng.
 
 ~~~flow
 title: add 1.0 rồi add 1.00 vào Set
@@ -2733,46 +2733,46 @@ Cùng một cặp số nhưng hai loại Set cho kết quả ngược nhau; chu�
 ~~~java
 Set<BigDecimal> hashSet = new HashSet<>();
 hashSet.add(new BigDecimal("1.0"));
-hashSet.add(new BigDecimal("1.00")); // duoc them: hash khac nhau
-// hashSet co 2 phan tu
+hashSet.add(new BigDecimal("1.00")); // được thêm: hash khác nhau
+// hashSet có 2 phần tử
 
 TreeSet<BigDecimal> treeSet = new TreeSet<>();
 treeSet.add(new BigDecimal("1.0"));
-treeSet.add(new BigDecimal("1.00")); // bi bo: compareTo tra 0
-// treeSet co 1 phan tu
+treeSet.add(new BigDecimal("1.00")); // bị bỏ: compareTo trả 0
+// treeSet có 1 phần tử
 ~~~
 
-Day la loi kinh dien: hai so tien "1.0 USD" va "1.00 USD" tri so bang nhau nhung trong HashSet van dem la 2, trong TreeSet lai con 1. Neu code dem so don hang duy nhất theo tien thi ket qua sai tuong ung voi collection chon.
+Đây là lỗi kinh điển: hai số tiền "1.0 USD" và "1.00 USD" trị số bằng nhau nhưng trong HashSet vẫn đếm là 2, trong TreeSet lại còn 1. Nếu code đếm số đơn hàng duy nhất theo tiền thì kết quả sai tương ứng với collection chọn.
 
-### Vien thuc te: chia tien va loi 1 xu
-Hoa don 10.000 VND chia cho 3 ky. {{10.000 / 3}} voi scale 0 va HALF_UP cho 3333 moi ky, tong ba ky la 9999, thieu 1. Phai lam tròn ro rang va phan bo phan du.
+### Viễn thực tế: chia tiền và lỗi 1 xu
+Hoá đơn 10.000 VND chia cho 3 kỳ. {{10.000 / 3}} với scale 0 và HALF_UP cho 3333 mỗi kỳ, tổng ba kỳ là 9999, thiếu 1. Phải làm tròn rõ ràng và phân bổ phần dư.
 
-RoundingMode là chinh sach lam tròn: HALF_UP lam tròn pho bien (0.5 len), HALF_EVEN giam thien lech khi cong don nhieu lan (chia cho so chan khi gan giua). Chia BigDecimal phai luon truyen scale va RoundingMode, bang khong {{divide}} nem {{ArithmeticException}} khi ket qua khong chia het (10 chia 3).
+RoundingMode là chính sách làm tròn: HALF_UP làm tròn phổ biến (0.5 lên), HALF_EVEN giảm thiên lệch khi cộng dồn nhiều lần (chia cho số chẵn khi gần giữa). Chia BigDecimal phải luôn truyền scale và RoundingMode, bằng không {{divide}} ném {{ArithmeticException}} khi kết quả không chia hết (10 chia 3).
 
 ~~~java
 BigDecimal tong = new BigDecimal("10000");
 BigDecimal motKy = tong.divide(BigDecimal.valueOf(3), 0, RoundingMode.HALF_UP); // 3333
-// 3333 * 3 = 9999, thieu 1 -> can phan bo xu cuoi cung cho mot ky
+// 3333 * 3 = 9999, thiếu 1 -> cần phân bổ xu cuối cùng cho một kỳ
 ~~~
 
-Chuan hoa scale cho tien te bang {{setScale}} ngay o ranh gio nhap lieu, roi giu scale do moi khoong. Khong dung {{stripTrailingZeros}} de dinh dang vi co the tao scale am (1E+3).
+Chuẩn hoá scale cho tiền tệ bằng {{setScale}} ngay ở ranh giờ nhập liệu, rồi giữ scale đó mọi khoong. Không dùng {{stripTrailingZeros}} để định dạng vì có thể tạo scale âm (1E+3).
 
-### Money record: equals, hashCode, compareTo nhat qua
-Record tu sinh {{equals}} va {{hashCode}} theo tat ca component, nhung **khong** tu sinh {{compareTo}}. Neu component la BigDecimal chua chuan hoa scale, Money("1.0", "USD") va Money("1.00", "USD") se khac nhau theo equals nhung bang nhau theo compareTo — hop contract vo, TreeSet gop nham.
+### Money record: equals, hashCode, compareTo nhất quá
+Record tự sinh {{equals}} và {{hashCode}} theo tất cả component, nhưng **không** tự sinh {{compareTo}}. Nếu component là BigDecimal chưa chuẩn hoá scale, Money("1.0", "USD") và Money("1.00", "USD") sẽ khác nhau theo equals nhưng bằng nhau theo compareTo — hợp contract vỡ, TreeSet gộp nhầm.
 
-Quy tắc: chuan hoa scale trong compact constructor (chay truoc khi gan field), vi du scale 2 cho tien te, roi viet compareTo so tien te truoc sau do moi so tien.
+Quy tắc: chuẩn hoá scale trong compact constructor (chạy trước khi gán field), ví dụ scale 2 cho tiền tệ, rồi viết compareTo so tiền tệ trước sau đó mới so tiền.
 
 ~~~java
 record Money(BigDecimal amount, String currency) implements Comparable<Money> {
     Money {
         amount = Objects.requireNonNull(amount, "amount");
         currency = Objects.requireNonNull(currency, "currency");
-        if (currency.length() != 3) throw new IllegalArgumentException("currency phai la ma 3 ky tu");
+        if (currency.length() != 3) throw new IllegalArgumentException("currency phải là mã 3 ký tự");
         for (int i = 0; i < 3; i++) {
             char c = currency.charAt(i);
-            if (c < 'A' || c > 'Z') throw new IllegalArgumentException("currency phai la chu hoa A-Z");
+            if (c < 'A' || c > 'Z') throw new IllegalArgumentException("currency phải là chữ hoa A-Z");
         }
-        amount = amount.setScale(2, RoundingMode.HALF_UP); // chuan hoa scale tai day
+        amount = amount.setScale(2, RoundingMode.HALF_UP); // chuẩn hoá scale tại đây
     }
     public int compareTo(Money other) {
         Objects.requireNonNull(other, "other");
@@ -2782,22 +2782,22 @@ record Money(BigDecimal amount, String currency) implements Comparable<Money> {
 }
 ~~~
 
-Sau chuan hoa, Money("1.0", "USD") va Money("1.00", "USD") cung amount 1.00 scale 2 -> equals true, hashCode bang, compareTo 0. HashSet giu mot phan tu, TreeSet gop dung, HashMap tim duoc key tao moi. Neu hai Money khac tien te thi compareTo khong 0 (so tien te truoc), TreeSet giu ca hai — nhat qua voi equals (cung khac nhau).
+Sau chuẩn hoá, Money("1.0", "USD") và Money("1.00", "USD") cùng amount 1.00 scale 2 -> equals true, hashCode bằng, compareTo 0. HashSet giữ một phần tử, TreeSet gộp đúng, HashMap tìm được key tạo mới. Nếu hai Money khác tiền tệ thì compareTo không 0 (so tiền tệ trước), TreeSet giữ cả hai — nhất quá với equals (cũng khác nhau).
 
-### Loi hay gap
-- So tien bang {{equals}} ma khong chuan hoa scale: 1.0 khac 1.00, HashMap khong tim thay key.
-- Dùng compareTo chi so tien, bo qua tien te: TreeSet gop USD 1000 va EUR 1000 thanh mot, mat tien im lang.
-- Chia BigDecimal thieu scale va RoundingMode: nem ArithmeticException.
-- {{new BigDecimal(double)}}: giu luon sai lech nhi phan ngay tu dau.
-- Viết record nhung quên compareTo, hoac viet compareTo khac field voi equals: HashSet/TreeSet hanh vi mau thuan.
+### Lỗi hay gặp
+- So tiền bằng {{equals}} mà không chuẩn hoá scale: 1.0 khác 1.00, HashMap không tìm thấy key.
+- Dùng compareTo chỉ so tiền, bỏ qua tiền tệ: TreeSet gộp USD 1000 và EUR 1000 thành một, mất tiền im lặng.
+- Chia BigDecimal thiếu scale và RoundingMode: ném ArithmeticException.
+- {{new BigDecimal(double)}}: giữ luôn sai lệch nhị phân ngay từ đầu.
+- Viết record nhưng quên compareTo, hoặc viết compareTo khác field với equals: HashSet/TreeSet hành vi mâu thuẫn.
 
 ### Senior tip:
-Khi thiet kế value type tien te, hãy chon mot quy tắc duy nhất: "tri so bang nhau va cung tien te thi bang nhau" roi ap dung quy tắc do dong thoi cho equals, hashCode va compareTo. Ep nhan vien moi ghi quy tắc nay vao comment tren class Money de ai sua sau nay khong vo tac pha hop contract.
+Khi thiết kế value type tiền tệ, hãy chọn một quy tắc duy nhất: "trị số bằng nhau và cùng tiền tệ thì bằng nhau" rồi áp dụng quy tắc đó đồng thời cho equals, hashCode và compareTo. Ép nhân viên mới ghi quy tắc này vào comment trên class Money để ai sửa sau này không vô tác phá hợp contract.
 
 ### Liên hệ phỏng vấn
-- Vì sao 1.0 và 1.00 khac nhau theo equals nhung bang nhau theo compareTo? → equals so ca so luon scale, compareTo chi so tri so.
-- HashSet va TreeSet voi BigDecimal xu ly ra sao, va tai sao khac nhau? → HashSet dung hashCode (gom scale) roi equals -> 1.0 va 1.00 la hai phan tu. TreeSet dung compareTo, ket qua 0 nghia la da co -> chi giu mot phan tu.
-- Lam sao de Money dung an toan trong HashSet/TreeSet/HashMap? → Chuan hoa scale trong constructor, viet compareTo tra 0 dung khi va chi khi equals tra true, dung cung cac field trong equals va hashCode.
+- Vì sao 1.0 và 1.00 khác nhau theo equals nhưng bằng nhau theo compareTo? → equals so cả số luôn scale, compareTo chỉ so trị số.
+- HashSet và TreeSet với BigDecimal xử lý ra sao, và tại sao khác nhau? → HashSet dùng hashCode (gồm scale) rồi equals -> 1.0 và 1.00 là hai phần tử. TreeSet dùng compareTo, kết quả 0 nghĩa là đã có -> chỉ giữ một phần tử.
+- Làm sao để Money dùng an toàn trong HashSet/TreeSet/HashMap? → Chuẩn hoá scale trong constructor, viết compareTo trả 0 đúng khi và chỉ khi equals trả true, dùng cùng các field trong equals và hashCode.
 `,
   exercises: [{
     title: 'Money record chuan hoa scale, equals/hashCode dung',

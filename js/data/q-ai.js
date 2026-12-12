@@ -6445,54 +6445,54 @@ Hệ thống tư vấn sản phẩm cho 5.000 người dùng. Ban đầu mọi y
   q: 'Gọi LLM ngay trong yêu cầu HTTP (gọi đồng bộ) so với đưa vào hàng đợi xử lý sau (job bất đồng bộ): mỗi cách dùng khi nào, và làm sao người dùng vẫn nhận được kết quả cho tác vụ mất vài phút?',
   a: `**Tóm tắt:** Gọi đồng bộ là ứng dụng đợi LLM trả lời trước khi phản hồi người dùng, phù hợp tác vụ nhanh dưới vài giây. Job bất đồng bộ là ghi yêu cầu vào hàng đợi, người dùng nhận mã theo dõi và được thông báo khi xong, phù hợp tác vụ dài từ vài phút trở lên. Cần chọn phù hợp để tránh treo kết nối và job bị quên.
 
-### Goi dong bo (sync request)
-- **Cái gì**: ung dung gui yeu cau toi LLM va dung thang tren ket noi HTTP, khong phan hoi cho nguoi duoc cho den khi co cau tra loi.
-- **Vì sao can**: nguoi duoc muon nhan cau tra loi ngay trong hop thoai, vi du hoi tin tuc.
-- **Hoat dong the nao**: trinh duyet -> yeu cau HTTP -> server goi LLM -> doi ket qua -> tra phan hoi HTTP. Thong thu co timeout (gioi han thoi gian doi), vi du 30 giay.
-- **Gioi han**: neu LLM mat 40 giay, ket noi HTTP co the bi ngat truoc khi xong; nhieu nguoi goi dong bo cung luc se can nguon ket noi cua server.
+### Gọi đồng bộ (sync request)
+- **Cái gì**: ứng dụng gửi yêu cầu tới LLM và đứng thẳng trên kết nối HTTP, không phản hồi cho người được cho đến khi có câu trả lời.
+- **Vì sao cần**: người được muốn nhận câu trả lời ngay trong hộp thoại, ví dụ hỏi tin tức.
+- **Hoạt động thế nào**: trình duyệt -> yêu cầu HTTP -> server gọi LLM -> đợi kết quả -> trả phản hồi HTTP. Thông thư có timeout (giới hạn thời gian đợi), ví dụ 30 giây.
+- **Giới hạn**: nếu LLM mất 40 giây, kết nối HTTP có thể bị ngắt trước khi xong; nhiều người gọi đồng bộ cùng lúc sẽ cạn nguồn kết nối của server.
 
-### Job bat dong bo (async job)
-- **Cái gì**: server nhan yeu cau, ghi vao hang doi (queue) va tra ma job cho nguoi duoc ngay. Mot nhan vien xu ly (worker) lay tu hang doi, goi LLM, luu ket qua. Nguoi duoc sau do tra ma job hoac nhan thong bao.
-- **Vì sao can**: tac vu nhu tom tat 50 trang hop dong va phan tich 10.000 email mat vay phut, khong the giu ket noi HTTP mo ca luc do.
-- **Hoat dong the nao**: nguoi duoc gui -> server ghi job (trang thai cho xu ly) -> tra ma job ngay -> worker lay job, goi LLM, luu ket qua -> nguoi duoc tra ma job xem ket qua.
+### Job bất đồng bộ (async job)
+- **Cái gì**: server nhận yêu cầu, ghi vào hàng đợi (queue) và trả mã job cho người được ngay. Một nhân viên xử lý (worker) lấy từ hàng đợi, gọi LLM, lưu kết quả. Người được sau đó trả mã job hoặc nhận thông báo.
+- **Vì sao cần**: tác vụ như tóm tắt 50 trang hợp đồng và phân tích 10.000 email mất vày phút, không thể giữ kết nối HTTP mở cả lúc đó.
+- **Hoạt động thế nào**: người được gửi -> server ghi job (trạng thái chờ xử lý) -> trả mã job ngay -> worker lấy job, gọi LLM, lưu kết quả -> người được trả mã job xem kết quả.
 
-### Kafka (hang doi tin nhan)
-Kafka la he thong luu va truyen tin qua hang doi: nhieu ung dung co the ghi va doc cung mot luong tin nhan, dung de noi cac he thong chay doc lap.
+### Kafka (hàng đợi tin nhắn)
+Kafka là hệ thống lưu và truyền tin qua hàng đợi: nhiều ứng dụng có thể ghi và đọc cùng một luồng tin nhắn, dùng để nối các hệ thống chạy độc lập.
 - Hữu ích khi nhiều worker cần xử lý cùng một hàng chờ, hoặc muốn giữ tin nhắn trong một thời gian để xử lý lại sau sự cố.
 - Nếu đội chưa có Kafka, hàng đợi trong cơ sở dữ liệu (dùng câu lệnh SQL lấy và đánh dấu đã xử lý) hoặc Redis cũng đủ cho giai đoạn đầu. Redis là kho lưu dữ liệu trong bộ nhớ, truy cập nhanh để lưu trạng thái tạm và hàng đợi nhỏ.
 
-### Lam nguoi duoc van biet ket qua
-- **Polling (tra cuu)**: ung dung nguoi duoc hoi lai server moi vay giay "job xong chua". Don gian nhung tinh request neu hoi qua nhieu.
-- **Webhook (thong bao ngau chua)**: server gui thong bao den dia chi cua ung dung khac khi xong. Phu hop he thong ngoai nhung can xu ly lai neu thong bao that bai.
-- **WebSocket / Server-Sent Events**: server day ket qua ngay khi co, nguoi duoc khong can hoi lai. Phu hop trang web hien dai.
+### Làm người được vẫn biết kết quả
+- **Polling (tra cứu)**: ứng dụng người được hỏi lại server mỗi vày giây "job xong chưa". Đơn giản nhưng tính request nếu hỏi quá nhiều.
+- **Webhook (thông báo ngẫu chưa)**: server gửi thông báo đến địa chỉ của ứng dụng khác khi xong. Phù hợp hệ thống ngoài nhưng cần xử lý lại nếu thông báo thất bại.
+- **WebSocket / Server-Sent Events**: server đẩy kết quả ngay khi có, người được không cần hỏi lại. Phù hợp trang web hiện đại.
 
-### Idempotency (khong xu ly trung)
-- **Cái gì**: viec xu ly cung yeu cau nhieu lan cho ket qua giong nhu xu ly mot lan.
-- **Vì sao can**: mang bi giat, worker co the nhan cung mot job hai lan; neu job tao giao dich thi se bi trung.
-- **Hoat dong the nao**: moi job nhan mot ma duy nhat (idempotency key). Worker truoc khi xu ly kiem tra xem ma da duoc xu ly chua; neu da co, bo qua.
+### Idempotency (không xử lý trùng)
+- **Cái gì**: việc xử lý cùng yêu cầu nhiều lần cho kết quả giống như xử lý một lần.
+- **Vì sao cần**: mạng bị giật, worker có thể nhận cùng một job hai lần; nếu job tạo giao dịch thì sẽ bị trùng.
+- **Hoạt động thế nào**: mỗi job nhận một mã duy nhất (idempotency key). Worker trước khi xử lý kiểm tra xem mã đã được xử lý chưa; nếu đã có, bỏ qua.
 
-### Bang doi doi
-| Tieu chi | Goi dong bo | Job bat dong bo |
+### Bảng đối đổi
+| Tiêu chí | Gọi đồng bộ | Job bất đồng bộ |
 |---|---|---|
-| Thoi gian thich hop | Duoi 30 giay | Tu vay phut tro len |
-| Tra nghiem nguoi duoc | Tra loi ngay | Nhan ma, doi thong bao |
-| Tinh on dinh | Dung bi treo neu LLM cham | Phuc hoi tot sau su co |
-| Van hanh | Dung go loi | Can theo doi hang cho va job loi |
+| Thời gian thích hợp | Dưới 30 giây | Từ vày phút trở lên |
+| Trả nghiệm người được | Trả lời ngay | Nhận mã, đợi thông báo |
+| Tính ổn định | Đúng bị treo nếu LLM chậm | Phục hồi tốt sau sự cố |
+| Vận hành | Đúng gỡ lỗi | Cần theo dõi hàng chờ và job lỗi |
 
-### Loi hay gap
-- Goi tac vu dai dong bo: nguoi duoc thay trang treo, ket noi bi ngat.
-- Khong co timeout: mot LLM cham can ca he thong.
-- Job bo quen: hang cho cong va khong ai xu ly loi.
-- Xu ly trung job: tao giao dich hai lan neu khong co idempotency key.
-- Khong bao loi cho nguoi duoc: job that bai lang lang, khach nghĩ da xong.
+### Lỗi hay gặp
+- Gọi tác vụ dài đồng bộ: người được thấy trang treo, kết nối bị ngắt.
+- Không có timeout: một LLM chậm cản cả hệ thống.
+- Job bỏ quên: hàng chờ công và không ai xử lý lỗi.
+- Xử lý trùng job: tạo giao dịch hai lần nếu không có idempotency key.
+- Không báo lỗi cho người được: job thất bại lặng lặng, khách nghĩ đã xong.
 
-### Vi du doi thuc
-He thong tom tat hop dong phap ly cho 200 nguoi duoc moi ngay. Ban dau goi LLM dong bo voi timeout 30 giay; hop dong dai mat 50 giay, 18% yeu cau that bai va nguoi duoc phai gui lai, lam doi so lan goi LLM. Doi chuyen sang job bat dong bo: nguoi duoc nhan ma job, worker xu ly trong trung binh 45 giay, ket qua luu va nguoi duoc tra ma. Sau mot thang: ty le that bai tu 18% xuong duoi 0,5%, so lan goi LLM giam gan mot nua vi khong con gui lai do loi treo. (So lieu minh hoa, tuong tu tai lieu va mo hinh.)
+### Ví dụ đời thực
+Hệ thống tóm tắt hợp đồng pháp lý cho 200 người được mỗi ngày. Ban đầu gọi LLM đồng bộ với timeout 30 giây; hợp đồng dài mất 50 giây, 18% yêu cầu thất bại và người được phải gửi lại, làm đội số lần gọi LLM. Đội chuyển sang job bất đồng bộ: người được nhận mã job, worker xử lý trong trung bình 45 giây, kết quả lưu và người được trả mã. Sau một tháng: tỷ lệ thất bại từ 18% xuống dưới 0,5%, số lần gọi LLM giảm gần một nửa vì không còn gửi lại do lỗi treo. (Số liệu minh họa, tương tự tài liệu và mô hình.)
 
 ### Trả lời mẫu khi phỏng vấn
-"Em khuyen goi dong bo khi tac vu hoan thanh duoi ba muoi giay va nguoi duoc can tra loi ngay, vi du hoi thoai chat. Voi tac vu dai hon, vi du tom tat tai lieu nhieu trang hoac phan tich hang nghin email, em dua vao hang doi job bat dong bo: server tra ma nhan dang ngay, worker xu ly sau, va nguoi duoc tra ma hoac nhan thong bao qua webhook. Moi job can ma duy nhat de chan xu ly trung khi mang giat. Neu doi chua co he thong hang doi nhu Kafka, co the bat dau bang hang doi trong co so du lieu hoac Redis. Quan trong la luon co timeout, theo doi job loi va bao ket qua ro rang cho nguoi duoc."
+"Em khuyến gọi đồng bộ khi tác vụ hoàn thành dưới ba mươi giây và người được cần trả lời ngay, ví dụ hội thoại chat. Với tác vụ dài hơn, ví dụ tóm tắt tài liệu nhiều trang hoặc phân tích hàng nghìn email, em đưa vào hàng đợi job bất đồng bộ: server trả mã nhận dạng ngay, worker xử lý sau, và người được trả mã hoặc nhận thông báo qua webhook. Mỗi job cần mã duy nhất để chặn xử lý trùng khi mạng giật. Nếu đội chưa có hệ thống hàng đợi như Kafka, có thể bắt đầu bằng hàng đợi trong cơ sở dữ liệu hoặc Redis. Quan trọng là luôn có timeout, theo dõi job lỗi và báo kết quả rõ ràng cho người được."
 
-> Senior tip: Don chi chon theo cong nghaje. Hay do do dai tac vu thuc the (phan vi p95) va dat gioi han cho; tac vu nao vuot qua gioi han thi chuyen sang job bat dong bo, kèm theo cach nguoi duoc biet ket qua va cach xu ly khi job that bai.
+> Senior tip: Đơn chỉ chọn theo công nghaje. Hãy đo độ dài tác vụ thực thể (phân vị p95) và đặt giới hạn cho; tác vụ nào vượt quá giới hạn thì chuyển sang job bất đồng bộ, kèm theo cách người được biết kết quả và cách xử lý khi job thất bại.
 
 `,
   follow: [

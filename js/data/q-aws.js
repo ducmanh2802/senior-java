@@ -4419,39 +4419,39 @@ Một task Fargate 1 GB chạy Spring Boot với Postgre qua Hikari. Mặc đị
 **MSK:** nhà phát triển dùng Kafka client gửi ProducerRecord vào topic/partition; consumer nhóm nhau theo group id, tự lưu offset, có thể đọc lại dữ liệu cũ (replay) trong thời gian lưu trữ của topic.
 
 ~~~java
-// SQS qua AWS SDK v2: gui va nhan tin nhan
+// SQS qua AWS SDK v2: gửi và nhận tin nhắn
 SqsClient sqs = SqsClient.create();
-sqs.sendMessage(b -> b.queueUrl(queueUrl).messageBody("{\"orderId\":123,\"action\":\"confirm\"}"));
+sqs.sendMessage(b -> b.queueUrl(queueUrl).messageBody("{"orderId":123,"action":"confirm"}"));
 List<Message> msgs = sqs.receiveMessage(b -> b.queueUrl(queueUrl).maxNumberOfMessages(10).waitTimeSeconds(20)).messages();
 for (Message m : msgs) {
-    // xu ly m.body()
-    // Quan trong: xoa tin nhah sau khi xu ly xong de khong nhan lai
+    // xử lý m.body()
+    // Quan trọng: xóa tin nhah sau khi xử lý xong để không nhận lại
     sqs.deleteMessage(b -> b.queueUrl(queueUrl).receiptHandle(m.receiptHandle()));
 }
 ~~~
 
-### Bang so sanh thuc duct
-| Tieu chi | SQS | Kinesis | MSK |
+### Bảng so sánh thực duct
+| Tiêu chí | SQS | Kinesis | MSK |
 |---|---|---|---|
-| Mo hinh | Hang doi tin nhan | Luong du lieu thoi gian thuc | Kafka quan ly |
-| Thu tu | Khong (trong FIFO co) | Trong moi shard | Trong moi partition |
-| Nguoi dung | Mot consumer xu ly mot tin nhan | Nhieu group doc cung shard | Nhieu group, tu quan ly offset |
-| Giu du lieu | Xoa sau khi xu ly | 1-365 ngay | 1-365 ngay, hoac lau hon |
-| Chi phi | Theo tin nhan | Theo shard thanh thang | Theo broker, storage, giay |
-| Dung khi nao | Tac vu ngam, email, thanh toan | Clickstream, log, IoT | Event sourcing, replay, Kafka |
+| Mô hình | Hàng đợi tin nhắn | Luồng dữ liệu thời gian thực | Kafka quản lý |
+| Thứ tự | Không (trong FIFO có) | Trong mỗi shard | Trong mỗi partition |
+| Người dùng | Một consumer xử lý một tin nhắn | Nhiều group đọc cùng shard | Nhiều group, tự quản lý offset |
+| Giữ dữ liệu | Xóa sau khi xử lý | 1-365 ngày | 1-365 ngày, hoặc lâu hơn |
+| Chi phí | Theo tin nhắn | Theo shard thanh thang | Theo broker, storage, giây |
+| Dùng khi nào | Tác vụ ngầm, email, thanh toán | Clickstream, log, IoT | Event sourcing, replay, Kafka |
 
-### Loi hay gap
-- **Visibility timeout SQS ngan hon thoi gian xu ly.** Trieu chung: cung tin nhan duoc xu ly hai lan (trung lap). Cach sua: dat timeout lon hon thoi gian xu ly toi da, hoac xoa tin nhan ngay sau khi xu ly xong, dung DLQ cho tin nhan that bai nhieu lan.
-- **Shard Kinesis qua it.** Trieu chung: ghi bi che chok (ProvisionedThroughputExceededException), can reshard de tang so shard.
-- **MSK consumer reset offset ve dau.** Trieu chung: doc lai du lieu cu, lam sai bao cao. Cach sua: luon luu offset, chi reset khi co y muon.
+### Lỗi hay gặp
+- **Visibility timeout SQS ngắn hơn thời gian xử lý.** Triệu chứng: cùng tin nhắn được xử lý hai lần (trùng lặp). Cách sửa: đặt timeout lớn hơn thời gian xử lý tối đa, hoặc xóa tin nhắn ngay sau khi xử lý xong, dùng DLQ cho tin nhắn thất bại nhiều lần.
+- **Shard Kinesis quá ít.** Triệu chứng: ghi bị che chok (ProvisionedThroughputExceededException), cần reshard để tăng số shard.
+- **MSK consumer reset offset về đầu.** Triệu chứng: đọc lại dữ liệu cũ, làm sai báo cáo. Cách sửa: luôn lưu offset, chỉ reset khi có ý muốn.
 
-### Vi du doi thuc
-He thong don hang 200 don/gio => SQS standard, mot consumer xu ly tu dong. Clickstream 5000 su kien/giay => Kinesis 5 shard (moi shard 1 MB/s ghi, 2 MB/s doc), hai group consumer (analytics va luu S3). He thong can replay lich su 7 ngay => MSK, topic giu du lieu 7 ngay, consumer doc lai tu bat dau khi can.
+### Ví dụ đời thực
+Hệ thống đơn hàng 200 đơn/giờ => SQS standard, một consumer xử lý tự động. Clickstream 5000 sự kiện/giây => Kinesis 5 shard (mỗi shard 1 MB/s ghi, 2 MB/s đọc), hai group consumer (analytics và lưu S3). Hệ thống cần replay lịch sử 7 ngày => MSK, topic giữ dữ liệu 7 ngày, consumer đọc lại từ bắt đầu khi cần.
 
 ### Trả lời mẫu khi phỏng vấn
-"Toi chon dich vu dua theo mot hang su kien co bao nhieu nguoi doc va can thu tu nhu the nao. SQS la hang doi don gian, mot tin nhan mot nguoi xu ly, phu hop cho tac vu ngam nhan gui email xac nhan don hang; neu thutu don hang quan trong va khong duoc trung lap, toi dung SQS FIFO voi message group id la ma don hang. Kinesis luu du lieu thanh cac shard, nhieu nhom consumer co the doc cung luong va giu thu tu trong moi shard, phu hop clickstream 5000 su kien/giay. MSK la Kafka quan ly, consumer tu quan ly offset, co the replay du lieu cu, toi chon khi can he thong Kafka va kiem soat offset chinh xac. Chi phi cung khac: SQS theo tin nhan, Kinesis theo shard, MSK theo broker va storage."
+"Tôi chọn dịch vụ dựa theo một hàng sự kiện có bao nhiêu người đọc và cần thứ tự như thế nào. SQS là hàng đợi đơn giản, một tin nhắn một người xử lý, phù hợp cho tác vụ ngầm nhận gửi email xác nhận đơn hàng; nếu thutu đơn hàng quan trọng và không được trùng lặp, tôi dùng SQS FIFO với message group id là mã đơn hàng. Kinesis lưu dữ liệu thành các shard, nhiều nhóm consumer có thể đọc cùng luồng và giữ thứ tự trong mỗi shard, phù hợp clickstream 5000 sự kiện/giây. MSK là Kafka quản lý, consumer tự quản lý offset, có thể replay dữ liệu cũ, tôi chọn khi cần hệ thống Kafka và kiểm soát offset chính xác. Chi phí cũng khác: SQS theo tin nhắn, Kinesis theo shard, MSK theo broker và storage."
 
-> Senior tip: voi du lieu clickstream, tinh thu tu thu tu trong shard nen chia shard theo ma nhan hang (userId) de su kien cua cung nguoi dung luu thu tu; chia theo ma ngau nhien se mat thu tu theo nguoi dung.
+> Senior tip: với dữ liệu clickstream, tính thứ tự thứ tự trong shard nên chia shard theo mã nhân hàng (userId) để sự kiện của cùng người dùng lưu thứ tự; chia theo mã ngẫu nhiên sẽ mất thứ tự theo người dùng.
 `,
   follow: [
     'Vì sao SQS standard không đảm bảo thứ tự, và FIFO khắc phục thế nào?',

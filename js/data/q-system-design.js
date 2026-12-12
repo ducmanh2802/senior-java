@@ -13206,30 +13206,30 @@ Em làm cho việc tách monolith có số liệu bằng cách đặt một rout
 
 ### Ví dụ ADR supersede (rút gọn)
 ~~~text
-# ADR-0021: Tach module Payment thanh service (supersedes ADR-0007)
+# ADR-0021: Tách module Payment thành service (supersedes ADR-0007)
 
 Status: Accepted (2026-11-20)
-Supersedes: ADR-0007 (giu modular monolith cho team 8 nguoi)
+Supersedes: ADR-0007 (giữ modular monolith cho team 8 người)
 Deciders: Backend team, SRE
 
 ## Context
-- ADR-0007 chot modular monolith voi review trigger:
-  "xem lai neu tai Payment > 5x phan con lai hoac p99 > 200ms".
-- 8 tuan sau: Payment 120 req/s (gap 8x), p99 310ms gay anh huong don hang.
-- Team van 8 nguoi, nhung 3 dev da chuyen sang truc Payment.
+- ADR-0007 chốt modular monolith với review trigger:
+  "xem lại nếu tải Payment > 5x phần còn lại hoặc p99 > 200ms".
+- 8 tuần sau: Payment 120 req/s (gấp 8x), p99 310ms gây ảnh hưởng đơn hàng.
+- Team vẫn 8 người, nhưng 3 dev đã chuyển sang trực Payment.
 
 ## Decision
-Tach Payment thanh service rieng qua Strangler Fig (architecture-079),
-3 dev so huu, co dashboard + SLO. Cac module khac giu monolith.
+Tách Payment thành service riêng qua Strangler Fig (architecture-079),
+3 dev sở hữu, có dashboard + SLO. Các module khác giữ monolith.
 
 ## Consequences
-Positive: scale doc lap, co lap loi thanh toan.
-Negative: +1 on-call rotation, chi phi van hanh +0,5 nguoi.
+Positive: scale độc lập, cô lập lỗi thanh toán.
+Negative: +1 on-call rotation, chi phí vận hành +0,5 người.
 ## What we learned
-ADR-0007 dung voi dieu kien 8 nguoi va tai deu; nay tai lech 8x.
+ADR-0007 đúng với điều kiện 8 người và tải đều; nay tải lệch 8x.
 
-## Review trigger moi
-Xem lai sau 1 quy neu on-call > 1 nguoi/quay hoac chi phi > 6%.
+## Review trigger mới
+Xem lại sau 1 quý nếu on-call > 1 người/quay hoặc chi phí > 6%.
 ~~~
 
 ### Bảng: giữ hay đảo quyết định

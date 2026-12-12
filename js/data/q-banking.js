@@ -2851,31 +2851,31 @@ Tổng Nợ và Tổng Có của giao dịch phải bằng nhau (2.000.000 = 2.0
 Giao dịch DB (transaction) là gói nhiều lệnh SQL thành một đơn vị: hoặc tất cả thành công (COMMIT) hoặc tất cả thất bại (ROLLBACK). Nếu hệ thống gián đoạn giữa lúc ghi hai dòng ledger, toàn bộ bị hủy, không để lại một dòng đơn lẻ gây mất tiền.
 
 ~~~seq
-title: Chuyen tien 2 tai khoan trong 1 transaction
-actors: App | Dich vu | LedgerDB
-App -> Dich vu: chuyen 2 trieu tu A sang B
-Dich vu -> LedgerDB: BEGIN
-Dich vu -> LedgerDB: khoa tai khoan co id nho hon truoc
-Dich vu -> LedgerDB: INSERT DEBIT A 2 trieu
-Dich vu -> LedgerDB: INSERT CREDIT B 2 trieu
-Dich vu -> LedgerDB: kiem tra tong No = tong Co
-Dich vu -> LedgerDB: COMMIT
-Dich vu --> App: thanh cong, co ma giao dich
+title: Chuyển tiền 2 tài khoản trong 1 transaction
+actors: App | Dịch vụ | LedgerDB
+App -> Dịch vụ: chuyển 2 triệu từ A sang B
+Dịch vụ -> LedgerDB: BEGIN
+Dịch vụ -> LedgerDB: khóa tài khoản có id nhỏ hơn trước
+Dịch vụ -> LedgerDB: INSERT DEBIT A 2 triệu
+Dịch vụ -> LedgerDB: INSERT CREDIT B 2 triệu
+Dịch vụ -> LedgerDB: kiểm tra tổng Nợ = tổng Có
+Dịch vụ -> LedgerDB: COMMIT
+Dịch vụ --> App: thành công, có mã giao dịch
 ~~~
-### Deadlock la gi va tranh nhu the nao
-Deadlock (vong cho khoa) xay ra khi giao dich G1 khoa tai khoan A roi cho khoa B, cung luc G2 khoa B roi cho A. Hai giao dich cho nhau ma, he thong phai huy mot ben.
-Vi du chuyen hai chieu dong thoi: G1 chuyen A-sang-B (khoa A truoc), G2 chuyen B-sang-A (khoa B truoc) -> deadlock.
+### Deadlock là gì và tránh như thế nào
+Deadlock (vòng chờ khóa) xảy ra khi giao dịch G1 khóa tài khoản A rồi chờ khóa B, cùng lúc G2 khóa B rồi chờ A. Hai giao dịch cho nhau mà, hệ thống phải hủy một bên.
+Ví dụ chuyển hai chiều đồng thời: G1 chuyển A-sang-B (khóa A trước), G2 chuyển B-sang-A (khóa B trước) -> deadlock.
 
-Cach sua: luon khoa hai tai khoan theo thu tu ma tai khoan tang dan (id nho truoc, id lon sau). Ca G1 va G2 deu khoa A truoc roi B, nen khong bao gi cho vong tron. Neu co so du lieu phat hien deadlock, no huy mot giao dich va ung dung co the retry sau khoang thoi gian ngan.
-### Tinh so du tu ledger: bang snapshot
-Ledger ghi tung but toan, bang co the tram trieu dong. Tinh so du bang SUM tat ca dong cua tai khoan moi lan doc la cham. Gia phap: bang so du snapshot (moi tai khoan mot dong: account_id, balance, version). Khi ghi ledger, cap nhat so du snapshot trong cung giao dich:
-- So du moi = so du cu - 2.000.000 (tai khoan A)
-- So du moi = so du cu + 2.000.000 (tai khoan B)
-Doc so du cho khach tu bang snapshot (nhanh), va hang ngay doc soat tong bang snapshot voi tong ledger de phat hien lech.
-### Code Java (yeu tuong)
+Cách sửa: luôn khóa hai tài khoản theo thứ tự mã tài khoản tăng dần (id nhỏ trước, id lớn sau). Cả G1 và G2 đều khóa A trước rồi B, nên không bao gì chờ vòng tròn. Nếu cơ sở dữ liệu phát hiện deadlock, nó hủy một giao dịch và ứng dụng có thể retry sau khoảng thời gian ngắn.
+### Tính số dư từ ledger: bảng snapshot
+Ledger ghi từng bút toán, bảng có thể trăm triệu dòng. Tính số dư bằng SUM tất cả dòng của tài khoản mỗi lần đọc là chậm. Giá pháp: bảng số dư snapshot (mỗi tài khoản một dòng: account_id, balance, version). Khi ghi ledger, cập nhật số dư snapshot trong cùng giao dịch:
+- Số dư mới = số dư cũ - 2.000.000 (tài khoản A)
+- Số dư mới = số dư cũ + 2.000.000 (tài khoản B)
+Đọc số dư cho khách từ bảng snapshot (nhanh), và hàng ngày đọc soát tổng bảng snapshot với tổng ledger để phát hiện lệch.
+### Code Java (yêu tương)
 ~~~java
 public void transfer(String from, String to, BigDecimal amount) {
-    // luon khoa hai tai khoan theo thu tu id tang dan de tranh deadlock
+    // luôn khóa hai tài khoản theo thứ tự id tăng dần để tránh deadlock
     String first = from.compareTo(to) < 0 ? from : to;
     String second = from.compareTo(to) < 0 ? to : from;
     db.update("BEGIN");
@@ -2888,13 +2888,13 @@ public void transfer(String from, String to, BigDecimal amount) {
     db.update("COMMIT");
 }
 ~~~
-### Loi hay gap
-- Khoa hai tai khoan theo thu tu ngau nhien (G1 khoa A truoc, G2 khoa B truoc) -> deadlock vao gio cao diem.
-- Ghi hai but ledger khong dong mot giao dich DB -> he thong bi giua chuan luot mot dong, so sai, khong phuc hoi duoc.
-- Tinh so du bang SUM toan bo ledger moi lan doc -> cham khi bang lon, khong thoa man thuc thoi.
-- Dung double cho tien -> sai so lam tron, so du le mot dong.
+### Lỗi hay gặp
+- Khóa hai tài khoản theo thứ tự ngẫu nhiên (G1 khóa A trước, G2 khóa B trước) -> deadlock vào giờ cao điểm.
+- Ghi hai bút ledger không đồng một giao dịch DB -> hệ thống bị giữa chuẩn lượt một dòng, sổ sai, không phục hồi được.
+- Tính số dư bằng SUM toàn bộ ledger mỗi lần đọc -> chậm khi bảng lớn, không thỏa mãn thực thời.
+- Dùng double cho tiền -> sai số làm tròn, số dư lẻ một dòng.
 ### Ví dụ đời thực
-Mot ngan hang xu ly 300.000 chuyen tien/ngay. Buoi chieu, he thong tre nhien nhieu giao dich loi deadlock. Dieu tra thay hai luong chuyen tien nguoc chieu (A->B va B->A) khong sap xep thu tu khoa tai khoan: G1 khoa A xong cho B, G2 khoa B xong cho A. Postgres huy mot giao dich, luong loi deadlock tang len 40 ca/ngay. Cach xu ly: sua code de luon khoa tai khoan co id nho hon truoc, them monitoring lock_wait. Ket qua: deadlock giam ve duoi 5 ca/ngay, giao dich chay lien lap trong gio cao diem.
+Một ngân hàng xử lý 300.000 chuyển tiền/ngày. Buổi chiều, hệ thống trễ nhiên nhiều giao dịch lỗi deadlock. Điều tra thấy hai luồng chuyển tiền ngược chiều (A->B và B->A) không sắp xếp thứ tự khóa tài khoản: G1 khóa A xong chờ B, G2 khóa B xong chờ A. Postgres hủy một giao dịch, luồng lỗi deadlock tăng lên 40 ca/ngày. Cách xử lý: sửa code để luôn khóa tài khoản có id nhỏ hơn trước, thêm monitoring lock_wait. Kết quả: deadlock giảm về dưới 5 ca/ngày, giao dịch chạy liên lặp trong giờ cao điểm.
 ### Trả lời mẫu khi phỏng vấn
 "Em thiết kế chuyển tiền theo sổ cái kép: mỗi giao dịch ghi hai bút toán, Nợ ở tài khoản gửi và Có ở tài khoản nhận, tổng Nợ bằng tổng Có, chỉ INSERT chứ không sửa dòng cũ. Để tránh deadlock khi nhiều giao dịch đụng cùng hai tài khoản, em luôn khóa hai hàng tài khoản theo thứ tự mã tăng dần (id nhỏ trước) trong một giao dịch DB, nên hai giao dịch chuyển ngược chiều không bao giờ chờ vòng tròn. Số dư hiển thị cho khách em lấy từ bảng số dư snapshot, được cập nhật trong cùng giao dịch với bút toán ledger; hằng ngày em đối soát tổng bảng snapshot với tổng ledger để phát hiện sai sớm. Tất cả số tiền đều dùng BigDecimal chứ không phải double."
 
@@ -3158,7 +3158,7 @@ Một ngân hàng nhận file Napas khoảng 100.000 dòng/ngày. Một ngày, l
   id: 'banking-044',
   topic: 'banking',
   level: 'lead',
-  q: 'Tham chieu du lieu (lai suat, phi, cut-off) co hieu luc theo ngay: lam sao luu phien ban, ai duoc thay doi, va audit trail khong sua duoc?',
+  q: 'Tham chiếu dữ liệu (lãi suất, phí, cut-off) có hiệu lực theo ngày: làm sao lưu phiên bản, ai được thay đổi, và audit trail không sửa được?',
   a: `**Tóm tắt:** Lãi suất tiền gửi, phí dịch vụ, giờ cut-off thay đổi theo thời gian. Không được lưu một giá trị duy nhất và ghi đè khi thay đổi, vì sổ cũ phải tính theo lãi suất ngày mở sổ. Cần lưu phiên bản (version) kèm ngày bắt đầu và ngày hết hiệu lực (effective_from, effective_to). Mọi thay đổi phải ghi ai, khi nào, từ giá trị gì sang giá trị gì vào audit trail append-only, không được sửa hoặc xóa. Chỉ người có quyền (ví dụ quản lý sản phẩm) mới được thay đổi, và mỗi bản ghi mới phải được duyệt trước khi có hiệu lực.
 ### Tham chieu du lieu la gi
 Tham chieu du lieu la du lieu quy tuc duoc nhieu giao dich su dung: bang lai suat theo tung ky han, bang phi, ngay gio cut-off, danh sach ngay nghi. Khac voi giao dich (moi khach mot dong), tham chieu du lieu it dong nhanh anh huong den tram trieu giao dich.

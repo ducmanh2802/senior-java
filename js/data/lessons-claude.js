@@ -2820,16 +2820,16 @@ Ví dụ settings an toàn:
 }
 ~~~
 
-Quyet dinh cho mot lenh shell co the ve nhu sau: deny luon uu tien allow, con lai hoi nguoi dung.
+Quyết định cho một lệnh shell có thể vẽ như sau: deny luôn ưu tiên allow, còn lại hỏi người dùng.
 
 ~~~flow
-title: Quyet dinh allow/deny cho lenh shell
+title: Quyết định allow/deny cho lệnh shell
 dir: TB
-lenh[Lenh shell] -> deny{Co deny pattern khop?}: co
-deny -> ketqua[DENY, chuc lenh]: co
-lenh -> allow{Co allow pattern khop?}: co
-allow -> ketqua: co
-allow -> ask[ASK, hoi nguoi dung]: khong
+lenh[Lệnh shell] -> deny{Có deny pattern khớp?}: có
+deny -> ketqua[DENY, chức lệnh]: có
+lenh -> allow{Có allow pattern khớp?}: có
+allow -> ketqua: có
+allow -> ask[ASK, hỏi người dùng]: không
 ~~~
 
 ### Nguyên tắc thiết kế
@@ -2837,15 +2837,15 @@ allow -> ask[ASK, hoi nguoi dung]: khong
 1. Mặc định deny các lệnh phá hủy và tải code từ mạng rồi chạy.
 2. Cho phép đọc/ghi trong repo, deny ghi ngoài repo.
 3. Đặt deny ở cấp user để bảo vệ mọi repo; đặt allow ở cấp project để team cùng dùng.
-4. Kiểm tra bằng lệnh thật: chạy /permissions trong Claude Code để xem effective rules.
+4. Kiểm trả bằng lệnh thật: chạy /permissions trong Claude Code để xem effective rules.
 
-### Vi du doi thuc
+### Ví dụ đời thực
 
 Team 6 dev dùng Claude Code. Trước đây mỗi người tự cấu hình, có người cho phép "Bash(*)" và vô tình xóa thư mục build. Sau khi chuyển sang settings.json ở cấp project với allow git/npm/test và deny rm/sudo/curl-pipe-bash, số lần lệnh nguy hiểm bị chặn là 14 lần trong 2 tuần, không còn sự cố mất dữ liệu. Thời gian onboarding dev mới giảm từ 1 ngày xuống 30 phút vì CLAUDE.md đã có sẵn lệnh build/test.
 
-### Tra loi mau khi phong vien
+### Trả lời mẫu khi phỏng vìên
 
-"Toi quan ly Claude Code cho team bang ba cap cau hinh. CLAUDE.md project commit chung, chua quy uoc code style, lenh build va test. CLAUDE.local.md khong commit, chua duong dan va tai khoan test ca nhan. settings.json project chua allow/deny cho tool va Bash theo pattern; deny thang allow khi trung. Toi deny rm -rf, sudo, curl pipe bash o cap user de bao ve moi repo, va allow git/npm/test o cap project de team cung dung. Moi dev co the mo rong allow o local nhung khong the bo deny o user. Toi kiem tra effective rules bang /permissions va co smoke test chay Claude Code headless trong CI."`,
+"Tôi quản lý Claude Code cho team bằng ba cấp cấu hình. CLAUDE.md project commit chung, chứa quy ước code style, lệnh build và test. CLAUDE.local.md không commit, chứa đường dẫn và tài khoản test cá nhân. settings.json project chứa allow/deny cho tool và Bash theo pattern; deny thắng allow khi trùng. Tôi deny rm -rf, sudo, curl pipe bash ở cấp user để bảo vệ mọi repo, và allow git/npm/test ở cấp project để team cùng dùng. Mỗi dev có thể mở rộng allow ở local nhưng không thể bỏ deny ở user. Tôi kiểm trả effective rules bằng /permissions và có smoke test chạy Claude Code headless trong CI."`,
   exercises: [
     {
       title: 'PermissionEvaluator: danh gia allow/deny theo pattern',
@@ -4703,10 +4703,10 @@ Một team có endpoint {{POST /orders}} hay trả về 500 khi khách đặt h�
   level: 'senior',
   minutes: 35,
   goals: ['Checklist review diff', 'Nhận diện lỗi agent hay mắc', 'Ghi PR template'],
-  body: `**Tóm tắt:** Agent viết nhanh nhưng hay mắc lại đúng vài lỗi kinh điển: nuốt exception, dùng EAGER fetch, query trong loop (N+1), log lộ dữ liệu nhạy cảm, test hình thức. Vì vậy review diff của agent là bắt buộc, theo một checklist cố định.
+  body: `**Tóm tắt:** Agent vìết nhanh nhưng hay mắc lại đúng vài lỗi kinh điển: nuốt exception, dùng EAGER fetch, query trong loop (N+1), log lộ dữ liệu nhạy cảm, test hình thức. Vì vậy review diff của agent là bắt buộc, theo một checklist cố định.
 
 ### Vì sao agent hay mắc lỗi hệ thống
-Agent học từ rất nhiều code mẫu, nên nó hay lặp lại các "mẫu" phổ biến kể cả mẫu xấu: {{try/catch}} rỗng, {{@OneToMany(fetch = EAGER)}}, gọi repository trong vòng {{for}}. Nó cũng hay viết test chỉ {{assertNotNull}} cho có. Những lỗi này lặp đi lặp lại, nên một checklist ngắn bắt được phần lớn. Vì các mẫu đó xuất hiện rất nhiều trong code công khai, agent coi chúng là chuẩn và lặp lại mà không biết đó là sai.
+Agent học từ rất nhiều code mẫu, nên nó hay lặp lại các "mẫu" phổ biến kể cả mẫu xấu: {{try/catch}} rỗng, {{@OneToMany(fetch = EAGER)}}, gọi repository trong vòng {{for}}. Nó cũng hay vìết test chỉ {{assertNotNull}} cho có. Những lỗi này lặp đi lặp lại, nên một checklist ngắn bắt được phần lớn. Vì các mẫu đó xuất hiện rất nhiều trong code công khai, agent coi chúng là chữẩn và lặp lại mà không biết đó là sai.
 
 ### Checklist review diff
 Đọc diff theo thứ tự:
@@ -4718,18 +4718,18 @@ Agent học từ rất nhiều code mẫu, nên nó hay lặp lại các "mẫu"
 6. **Test có thật không**: test có assert giá trị thật, hay chỉ assertNotNull.
 7. **Secret**: có hardcode key trong code không.
 
-Cac buoc trong checklist co sap xep thanh cay quyet dinh sau: neu bat duoc mot mau rui ro thi bao van de, nguoc lai diff duoc xet la sach.
+Các bước trong checklist có sắp xếp thành cây quyết định sau: nếu bắt được một mẫu rủi ro thì bảo văn để, ngược lại diff được xét là sạch.
 
 ~~~flow
-title: Cay quyet dinh review diff theo checklist
+title: Cây quyết định review diff theo checklist
 dir: TB
-diff[Doc diff] -> eager{Co FetchType.EAGER?}: co
-eager -> issue1[Bao van de: eager-fetch]: co
-eager -> loop{Co for va repository.find?}: khong
-loop -> issue2[Bao van de: query-in-loop]: co
-loop -> secret{Co password=?}: khong
-secret -> issue3[Bao van de: hardcoded-secret]: co
-secret -> clean[Diff sach, khong van de]: khong
+diff[Đọc diff] -> eager{Có FetchType.EAGER?}: có
+eager -> issue1[Bảo văn để: eager-fetch]: có
+eager -> loop{Có for và repository.find?}: không
+loop -> issue2[Bảo văn để: query-in-loop]: có
+loop -> secret{Có password=?}: không
+secret -> issue3[Bảo văn để: hardcoded-secret]: có
+secret -> clean[Diff sạch, không văn để]: không
 ~~~
 
 ### Lỗi hay gặp cụ thể
@@ -4746,7 +4746,7 @@ try {
 - {{log.info("card " + number)}}: lộ dữ liệu thẻ.
 
 ### Ví dụ đời thực
-Một PR của agent thêm {{findById}} trong vòng {{for}} để gắn tên user vào 200 đơn hàng: 1 query lấy đơn + 200 query lấy user = 201 câu SQL, API chậm từ 80ms lên 2s. Review diff theo checklist "N+1" bắt được ngay; sửa bằng {{findAllById}} gom 1 query. Đây là lỗi agent hay lặp vì code mẫu phổ biến viết như vậy, nên checklist N+1 luôn phải có trong mọi PR review.
+Một PR của agent thêm {{findById}} trong vòng {{for}} để gắn tên user vào 200 đơn hàng: 1 query lấy đơn + 200 query lấy user = 201 câu SQL, API chậm từ 80ms lên 2s. Review diff theo checklist "N+1" bắt được ngay; sửa bằng {{findAllById}} gom 1 query. Đây là lỗi agent hay lặp vì code mẫu phổ biến vìết như vậy, nên checklist N+1 luôn phải có trong mọi PR review.
 
 ### Ghi lại trong PR
 PR template nên có: "Agent wrote X%, I reviewed toàn bộ, I rewrote phần Y", kèm bằng chứng test (số test pass). Điều này minh bạch cho reviewer sau và cho chính bạn biết chỗ nào agent yếu.
@@ -4882,7 +4882,7 @@ Một dev dán {{sk_live_51H...}} vào prompt để nhờ agent viết code Stri
   level: 'senior',
   minutes: 40,
   goals: ['Guardrails cho payment code', 'Staging trước production', 'Test mode Stripe', 'Idempotency + signature'],
-  body: `**Tóm tắt:** Code thanh toán là nơi sai một li là mất tiền thật, nên không để agent tự ý đưa lên production. Bắt buộc: staging trước, test mode, {{idempotency key}} để retry an toàn, verify {{chữ ký webhook}}, và review hai người.
+  body: `**Tóm tắt:** Code thanh toán là nơi sai một lí là mất tiền thật, nên không để agent tự ý đưa lên production. Bắt buộc: staging trước, test mode, {{idempotency key}} để retry an toàn, verify {{chữ ký webhook}}, và review hai người.
 
 ### Vì sao payment nguy hiểm
 Một request trùng (do mạng chập, client retry) có thể khiến khách bị tính tiền hai lần. Một webhook giả mạo có thể đánh dấu đơn đã trả khi chưa trả. Vì tiền là thật, mọi thay đổi phải qua staging và review kỹ.
@@ -4899,23 +4899,23 @@ Stripe có chế độ test với {{sk_test_}}: thẻ {{4242 4242 4242 4242}} lu
 ### Webhook chữ ký
 Sau khi charge, Stripe gửi {{webhook}} (HTTP callback) báo kết quả. Bạn phải {{verify chữ ký}} bằng {{Webhook.constructEvent(payload, sigHeader, endpointSecret)}} để chắc chắn webhook thật sự từ Stripe. Lưu {{event.id}} với UNIQUE constraint để xử lý retry (Stripe gửi lại cùng event) và sai thứ tự (dùng trạng thái để bỏ qua event cũ).
 
-Quyen an toan cho code thanh toan co the ve nhu sau: deploy staging, charge test mode voi Idempotency-Key, nhan webhook, verify chu ky, luu event.id duy thi khong xu ly lai.
+Quyền an toàn cho code thanh toán có thể vẽ như sau: deploy staging, charge test mode với Idempotency-Key, nhận webhook, verify chữ ký, lưu event.id duy thì không xử lý lại.
 
 ~~~flow
-title: Guardrails cho code thanh toan (Stripe)
+title: Guardrails cho code thanh toán (Stripe)
 dir: TB
-start[Yeu cau charge] -> stage{Qua staging va test mode?}: khong
-stage -> deploy[Deploy staging, chay test mode]: khong
+start[Yêu cầu charge] -> stage{Qua staging và test mode?}: không
+stage -> deploy[Deploy staging, chạy test mode]: không
 deploy -> stage
-stage -> key[Sinh Idempotency-Key theo orderId]: co
-key -> charge[Goi Stripe ke header key]
-charge -> webhook[Nhan webhook Stripe]
-webhook -> sig{Verify chu ky?}
-sig -> reject[Tuc tuc webhook gia]: khong
-sig -> event{event.id da luu?}: co
-event -> skip[Bo qua, khong xu ly lai]: co
-event -> luu[Luu event.id UNIQUE, cap nhat don hang]: khong
-luu -> done[Thanh toan hoan tat]
+stage -> key[Sinh Idempotency-Key theo orderId]: có
+key -> charge[Gọi Stripe kè header key]
+charge -> webhook[Nhận webhook Stripe]
+webhook -> sig{Verify chữ ký?}
+sig -> reject[Tức tức webhook giả]: không
+sig -> event{event.id đã lưu?}: có
+event -> skip[Bỏ qua, không xử lý lại]: có
+event -> luu[Lưu event.id UNIQUE, cập nhật đơn hàng]: không
+luu -> done[Thanh toán hoàn tất]
 skip -> done
 ~~~
 
@@ -4923,7 +4923,7 @@ skip -> done
 Agent quên idempotency: client retry → hai lần charge. Review diff theo checklist (bài 17) bắt được vì thiếu Idempotency-Key. Đây là lý do payment luôn cần human review.
 
 ### Ví dụ đời thực
-Một app ví điện tử gọi Stripe charge khi khách bấm "Thanh toán". Mạng chập, client timeout và gửi lại request; server không có idempotency nên charge hai lần, khách bị trừ tiền gấp đôi, khiếu nại. Điều tra: log Stripe cho thấy hai charge cùng số tiền cách nhau 2s. Sửa: sinh {{Idempotency-Key}} theo {{orderId}}, lưu {{event.id}} UNIQUE để webhook retry không xử lý hai lần. Sau sửa, retry cùng key chỉ còn một charge. Đây là lỗi review bắt được trước khi lên prod nếu có checklist.
+Một app ví điện tử gọi Stripe charge khi khách bấm "Thanh toán". Mạng chập, client timeout và gửi lại request; server không có idempotency nên charge hai lần, khách bị trừ tiền gấp đôi, khiếu nại. Điều trả: log Stripe cho thấy hai charge cùng số tiền cách nhau 2s. Sửa: sinh {{Idempotency-Key}} theo {{orderId}}, lưu {{event.id}} UNIQUE để webhook retry không xử lý hai lần. Sau sửa, retry cùng key chỉ còn một charge. Đây là lỗi review bắt được trước khi lên prod nếu có checklist.
 
 ### Trả lời mẫu khi phỏng vấn
 "Với payment em không cho agent tự deploy prod. Mọi thay đổi lên staging và chạy test mode trước; em bắt buộc idempotency key để retry không charge trùng, verify chữ ký webhook bằng endpoint secret, lưu event.id UNIQUE để chống retry và sai thứ tự, và luôn review hai người."`,

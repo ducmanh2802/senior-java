@@ -5284,24 +5284,24 @@ Nhà hàng muốn test quy trình nhận đặt bàn. Hai cách: (a) chờ khác
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 
-@WireMockTest(httpPort = 8089)          // JUnit 5: tu khoi dong + tu don WireMock
+@WireMockTest(httpPort = 8089)          // JUnit 5: tự khởi động + tự dọn WireMock
 class PaymentGatewayTest {
 
     @Test void hangs_when_gateway_is_slow() {
         stubFor(post(urlEqualTo("/v1/charge"))
                 .withHeader("Authorization", equalTo("Bearer test-token"))
-                .inScenario("charge")                    // stateful: do ket qua theo buoc
+                .inScenario("charge")                    // stateful: đo kết quả theo bước
                 .whenScenarioStateIs("Started")
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\\"txn\\":\\"T-1\\",\\"status\\":\\"PENDING\\"}"))
-                .withFixedDelay(2500));                  // de test timeout cua client
+                .withFixedDelay(2500));                  // để test timeout của client
 
-        // Nhat hanh: client goi toi http://localhost:8089/v1/charge
+        // Nhật hành: client gọi tới http://localhost:8089/v1/charge
         verify(1, postRequestedFor(urlEqualTo("/v1/charge"))
                 .withHeader("Idempotency-Key", matching("^[0-9a-f-]{36}$")));
-        // verify bắt được lỗi mà không cần assert kqua: client gửi 2 request trùng lặp
+        // verify bắt được lỗi mà không cần assert kquả: client gửi 2 request trùng lặp
     }
 
     @Test void gateway_error_is_handled() {
@@ -5334,7 +5334,7 @@ page.route("**/api/orders", route -> route.fulfill(
                 .setContentType("application/json")
                 .setBody("[{\\"id\\":\\"O-1\\",\\"status\\":\\"PAID\\"}]")));
 
-// Lam hong yeu cau tai JS: de test canh bao mat ket noi
+// Làm hỏng yêu cầu tải JS: để test cảnh báo mất kết nối
 page.route("**/analytics.js", Route::abort);
 
 // Gửi storageState để mọi context đăng nhập sẵn, khỏi phải click form login
@@ -5370,7 +5370,7 @@ class OrderRepositoryIT {
     @Test void unique_index_blocks_duplicate_order() {
         // DB.getMappedPort() trả về cổng thật được Docker cấp phát (tránh xung đột cổng)
         try (Connection c = DriverManager.getConnection(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword())) {
-            // chèn 2 đơn trùng idempotency key -> lần 2 phai bi loi unique
+            // chèn 2 đơn trùng idempotency key -> lần 2 phải bị lỗi unique
         }
     }
 }
@@ -5382,14 +5382,14 @@ class OrderRepositoryIT {
 Dữ liệu là chỗ khiến stub/container vẫn fail khi song song. Builder cho phép khai báo ý định và tự lo phần còn lại:
 
 ~~~java
-static OrderDTO anOrder() {                     // "Object Mother": mac dinh hop le
+static OrderDTO anOrder() {                     // "Object Mother": mặc định hợp lệ
     String key = UUID.randomUUID().toString();
     return new OrderDTO("qa-" + key, "Hanoi", 199000, Status.DRAFT, key);
 }
 
 @Test void paid_order_shows_receipt() {
-    OrderDTO o = anOrder().toBuilder().status(Status.PAID).build();   // chi dieu chinh can thiet
-    String id = orderApi.create(o);                                   // tao qua API, khong qua UI
+    OrderDTO o = anOrder().toBuilder().status(Status.PAID).build();   // chỉ điều chỉnh cần thiết
+    String id = orderApi.create(o);                                   // tạo qua API, không qua UI
     page.navigate(config.baseUrl() + "/orders/" + id);
     assertThat(page.locator("#receipt")).isVisible();
 }
@@ -5397,19 +5397,19 @@ static OrderDTO anOrder() {                     // "Object Mother": mac dinh hop
 
 Ba nguyên tắc: **mỗi test tự tạo dữ liệu của nó** (không dựa vào "đơn có mã ORD-123 mà ai đó đã seed"), **khóa độc nhất** ({{UUID}}/suffix theo tên test) để chạy song song không xung đột ràng buộc unique, và **dọn dẹp idempotent** ở {{@AfterEach}} — dọn bằng API/SQL theo khóa của mình, đừng xóa cả bảng.
 
-### Luong mo mot test co virtualization
+### Luồng mở một test có virtualization
 
 ~~~seq
 title: Test thanh toán dùng WireMock và Testcontainers
 actors: Test | App | WireMock | Container
-Test -> Container: khoi dong Postgres va seed schema
-Test -> App: goi dich vu tao don hang
-App -> WireMock: POST /v1/charge voi Bearer token
+Test -> Container: khởi động Postgres và seed schema
+Test -> App: gọi dịch vụ tạo đơn hàng
+App -> WireMock: POST /v1/charge với Bearer token
 WireMock --> App: 200 PENDING sau delay 2500ms
-App --> Test: tra ve ma don hang
-Test -> WireMock: verify dung 1 lan goi
-Test -> Container: doc bang orders va doi chieu
-note Test..WireMock: stub cho phep tiem loi 500 va timeout
+App --> Test: trả về mã đơn hàng
+Test -> WireMock: verify đúng 1 lần gọi
+Test -> Container: đọc bảng orders và đối chiếu
+note Test..WireMock: stub cho phép tiêm lỗi 500 và timeout
 ~~~
 
 ### Bốn lỗi hay gặp

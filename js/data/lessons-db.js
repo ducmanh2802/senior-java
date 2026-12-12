@@ -3511,9 +3511,9 @@ Index {{(tenant_id, status, created_at)}}:
 ~~~text
 Index (tenant_id, status, created_at) — các entry đã sắp:
 (7, DONE,    2026-01-01)
-(7, PENDING, 2026-01-02)  <- seek bat dau khi tenant_id=7,status=PENDING
+(7, PENDING, 2026-01-02)  <- seek bắt đầu khi tenant_id=7,status=PENDING
 (7, PENDING, 2026-01-10)
-(7, PENDING, 2026-02-01)  <- range theo created_at di tiep lien tuc
+(7, PENDING, 2026-02-01)  <- range theo created_at đi tiếp liên tục
 (9, PENDING, 2026-01-03)
 ~~~
 
@@ -3524,12 +3524,12 @@ Ngay cả khi có index đúng cột, planner (bộ lập kế hoạch truy vấ
 
 1. **Hàm/biểu thức trên cột được index.** Index lưu giá trị gốc của cột; nếu WHERE biến đổi cột thì không khớp khóa.
 ~~~sql
--- khong dung index tren created_at (neu khong co index bieu thuc)
+-- không dùng index trên created_at (nếu không có index biểu thức)
 WHERE date(created_at) = DATE '2026-01-10'
--- cach viet giu index: so sanh tren cot goc
+-- cách viết giữ index: so sánh trên cột gốc
 WHERE created_at >= TIMESTAMP '2026-01-10 00:00:00'
   AND created_at <  TIMESTAMP '2026-01-11 00:00:00'
--- hoac tao expression index
+-- hoặc tạo expression index
 CREATE INDEX idx_orders_created_date ON orders ((date(created_at)));
 ~~~
 
@@ -3542,14 +3542,14 @@ CREATE INDEX idx_orders_created_date ON orders ((date(created_at)));
 5. **Planner ước lượng trả về quá nhiều hàng.** Khi selectivity thấp (lọc ra phần lớn bảng), sequential scan + đọc tuần tự rẻ hơn index scan + nhiều random heap fetch; đây là lựa chọn có chủ đích.
 
 ~~~text
-Bang tom tat nhanh:
-| Tinh huong                     | Index thuong dung duoc? | Cach xu ly                         |
+Bảng tóm tắt nhanh:
+| Tình huống                     | Index thường dùng được? | Cách xử lý                         |
 |--------------------------------|-------------------------|------------------------------------|
-| WHERE col = 1                  | Co                      | giu nguyen                         |
-| WHERE lower(col) = 'a'         | Khong (cot bi boc ham)  | expression index hoac so sanh goc  |
-| WHERE col LIKE 'abc%'          | Co (tien to co dinh)    | giu nguyen                         |
-| WHERE col LIKE '%abc'          | Khong                   | pg_trgm/GIN hoac thiet ke khac     |
-| WHERE col = $1, $1 la text     | Co the mat              | bind setLong hoac viet col = 1     |
+| WHERE col = 1                  | Có                      | giữ nguyên                         |
+| WHERE lower(col) = 'a'         | Không (cột bị bọc hàm)  | expression index hoặc so sánh gốc  |
+| WHERE col LIKE 'abc%'          | Có (tiền tố cố định)    | giữ nguyên                         |
+| WHERE col LIKE '%abc'          | Không                   | pg_trgm/GIN hoặc thiết kế khác     |
+| WHERE col = $1, $1 là text     | Có thể mất              | bind setLong hoặc viết col = 1     |
 ~~~
 
 ### Liên hệ phỏng vấn
@@ -7068,51 +7068,51 @@ PostgreSQL không bao giờ để bạn đọc dữ liệu chưa commit, nên di
     'Dem so thao tac: hash get, B-tree range lowerBound/upperBound, quet toan bo; so sanh tren cung mang',
     'Xac dinh khi nao duoc su dung hash index trong PostgreSQL va gioi han cua no'
   ],
-  body: `**Tom tat:** Hash index dung ham bam de nhay thang toi bucket chua khoa — cuc nhanh cho tra cuu dung khoa (WHERE cot {{=}} ?), nhung **khong dung cho khoang** ({{>}}, {{<}}, {{BETWEEN}}) va **khong ho tro ORDER BY**. B-tree giu khoa da sap xep, nen cung mot cau truc phuc vu ca tra cuu bang, truy van khoang va sap xep. Chon sai loai index: cau chay khoang tren hash index bi bo qua, database phai quet toan bo bang.
+  body: `**Tóm tắt:** Hash index dùng hàm băm để nhảy thẳng tới bucket chứa khóa — cực nhanh cho tra cứu đúng khóa (WHERE cột {{=}} ?), nhưng **không dùng cho khoảng** ({{>}}, {{<}}, {{BETWEEN}}) và **không hỗ trợ ORDER BY**. B-tree giữ khóa đã sắp xếp, nên cùng một cấu trúc phục vụ cả tra cứu bằng, truy vấn khoảng và sắp xếp. Chọn sai loại index: câu chạy khoảng trên hash index bị bỏ qua, database phải quét toàn bộ bảng.
 
-### Hash index hoat dong the nao
-Hash index tinh ma bam cua khoa, dung ma do de chon bucket, roi tim khoa trong bucket. Voi ham bam tot va du bucket, tra cuu bang trung binh tieu tieu O(1): chi vao dung bucket, so sanh vai khoa. Xau nhat O(N) neu moi khoa rong cung mot bucket (hash collisions). PostgreSQL chia bucket ra hai khi bucket overflow de giu chuoi ngan, va hash index duoc ghi WAL ke tu PostgreSQL 10 nen an toan khi crash (truoc PG 10 hash index khong crash-safe).
+### Hash index hoạt động thế nào
+Hash index tính mã băm của khóa, dùng mã đó để chọn bucket, rồi tìm khóa trong bucket. Với hàm băm tốt và đủ bucket, tra cứu bằng trung bình tiêu tiêu O(1): chỉ vào đúng bucket, so sánh vài khóa. Xấu nhất O(N) nếu mọi khóa rỗng cùng một bucket (hash collisions). PostgreSQL chia bucket ra hai khi bucket overflow để giữ chuỗi ngắn, và hash index được ghi WAL kể từ PostgreSQL 10 nên an toàn khi crash (trước PG 10 hash index không crash-safe).
 
-### B-tree nhu the nao
-B-tree luu khoa da sap trong cac node (tren PostgreSQL moi node la mot page 8 KB, fan-out cao nen cay chi 3-4 tang du ty hang). Tra cuu bang: di tu goc xuong la, so sanh khoa tai moi tang (~3-4 lan so sanh). Truy van khoang: dung lowerBound de tim bien duoi, roi duyet cac la theo thu tu khoa den bien tren. {{ORDER BY}} khoa index cung duoc thoa man truc tiep vi cac la da sap.
+### B-tree như thế nào
+B-tree lưu khóa đã sắp trong các node (trên PostgreSQL mỗi node là một page 8 KB, fan-out cao nên cây chỉ 3-4 tầng đủ tỷ hàng). Tra cứu bằng: đi từ gốc xuống lá, so sánh khóa tại mỗi tầng (~3-4 lần so sánh). Truy vấn khoảng: dùng lowerBound để tìm biên dưới, rồi duyệt các lá theo thứ tự khóa đến biên trên. {{ORDER BY}} khóa index cũng được thỏa mãn trực tiếp vì các lá đã sắp.
 
-### Bang so sanhash vs B-tree
+### Bảng so sánhash vs B-tree
 
-| Tinh chat | Hash index | B-tree |
+| Tính chất | Hash index | B-tree |
 |---|---|---|
-| Tra cuu bang ({{=}}) | Nhanh (O(1) trung binh) | Nhanh (O(chieu cao cay), ~3-4) |
-| Khoang ({{>}}, {{<}}, {{BETWEEN}}) | Khong ho tro, phai quet | Ho tro, di xuong roi quet la |
-| {{ORDER BY}} khoa index | Khong | Co |
-| Index hop nhieu cot (composite) | Khong co nghia tuong duong | Co, theo leftmost prefix |
-| Khi chon | Chi khi workload chinh tim bang khoa duy nhat | Mac dinh cho he thong OLTP |
+| Tra cứu bằng ({{=}}) | Nhanh (O(1) trung bình) | Nhanh (O(chiều cao cây), ~3-4) |
+| Khoảng ({{>}}, {{<}}, {{BETWEEN}}) | Không hỗ trợ, phải quét | Hỗ trợ, đi xuống rồi quét lá |
+| {{ORDER BY}} khóa index | Không | Có |
+| Index hợp nhiều cột (composite) | Không có nghĩa tương đương | Có, theo leftmost prefix |
+| Khi chọn | Chỉ khi workload chính tìm bằng khóa duy nhất | Mặc định cho hệ thống OLTP |
 
-### Co che tung buoc cua bai tap mo phong
-1. {{HashIndexSim.put(key, value)}}: bam khoa chon bucket, them hoac cap nhat trong bucket.
-2. {{HashIndexSim.get(key)}}: chon bucket, quet tuyen tinh trong bucket, tra ve value hoac null.
-3. {{HashIndexSim.rangeExamined(lo, hi)}}: hash index khong dung cho khoang -> phai xem het moi entry trong moi bucket, tra ve tong so entry.
-4. {{BTreeRangeSim.get(key)}}: lowerBound tim nhi phan, tra ve value neu khoi khop.
-5. {{BTreeRangeSim.rangeCount(lo, hi)}}: {{upperBound(hi) - lowerBound(lo)}}, moi buoc nhi phan tang bo dem so sanh (~log2(N)).
-6. So sanh: hash get nhanh nhung rangeExamined = N; B-tree rangeCount it phep so sanh va tra chinh xac.
+### Cơ chế từng bước của bài tập mô phỏng
+1. {{HashIndexSim.put(key, value)}}: băm khóa chọn bucket, thêm hoặc cập nhật trong bucket.
+2. {{HashIndexSim.get(key)}}: chọn bucket, quét tuyến tính trong bucket, trả về value hoặc null.
+3. {{HashIndexSim.rangeExamined(lo, hi)}}: hash index không dùng cho khoảng -> phải xem hết mọi entry trong mỗi bucket, trả về tổng số entry.
+4. {{BTreeRangeSim.get(key)}}: lowerBound tìm nhị phân, trả về value nếu khối khớp.
+5. {{BTreeRangeSim.rangeCount(lo, hi)}}: {{upperBound(hi) - lowerBound(lo)}}, mỗi bước nhị phân tăng bộ đếm so sánh (~log2(N)).
+6. So sánh: hash get nhanh nhưng rangeExamined = N; B-tree rangeCount ít phép so sánh và trả chính xác.
 
-### Vi du doi thuc
-Bang {{users}} 50 trieu hang. Dang nhap tra {{WHERE email = ?}}: hash index tra ve ket qua O(1) trung binh, nhe hon B-tree ve kich thuoc va chi phi ghi. Nhung sau khi dang nhap, trang quan tri can "danh sach nguoi dang ky trong 7 ngay" {{WHERE created_at >= '2026-01-01' ORDER BY created_at}} — hash index hoan toan khong dung duoc, planner quet toan bo bang (50 trieu hang) chao hang giay. Neu chi tao B-tree tren {{email}} thi dang nhap van nhanh (cung khoang 3-4 lan doc page) va cau khoang khac co the dung B-tree tren {{created_at}}. Kinh nghiem: mac dinh chon B-tree; hash chi khi workload thuc su chinh tim bang duy can va ban da doc du loi ich.
+### Ví dụ đời thực
+Bảng {{users}} 50 triệu hàng. Đăng nhập tra {{WHERE email = ?}}: hash index trả về kết quả O(1) trung bình, nhẹ hơn B-tree về kích thước và chi phí ghi. Nhưng sau khi đăng nhập, trang quản trị cần "danh sách người đăng ký trong 7 ngày" {{WHERE created_at >= '2026-01-01' ORDER BY created_at}} — hash index hoàn toàn không dùng được, planner quét toàn bộ bảng (50 triệu hàng) chào hàng giây. Nếu chỉ tạo B-tree trên {{email}} thì đăng nhập vẫn nhanh (cùng khoảng 3-4 lần đọc page) và câu khoảng khác có thể dùng B-tree trên {{created_at}}. Kinh nghiệm: mặc định chọn B-tree; hash chỉ khi workload thực sự chính tìm bằng duy cần và bạn đã đọc đủ lợi ích.
 
-### Loi hay gap tren production
-1. **Dung hash index cho cau khoang.** Trieu chung: cau {{WHERE created_at >= '2026-01-01'}} chao nhu khong co index. Nguyen chung: hash chi ho tro bang, planner bo qua hash index. Sua: tao B-tree tren cot do.
-2. **Ham bam kem gay collision day.** Trieu chung: get chua hon du kien. Nguyen chung: nhieu khoa cung bucket, chuoi trong buai dai. Sua: chon ham bam tot, du bucket (Postgre quan ly tu).
-3. **Hieu sai "index hop nhieu cot" cho hash.** Hash index khong co khau nienc leftmost prefix nhu B-tree composite. Sua: dung B-tree composite khi can loc theo nhieu cot.
-4. **Chi tao hash, sau can bao cao sap xep.** Trieu chung: {{ORDER BY}} van phai sort trong bo nho hoac dia. Sua: them B-tree hoac chap nhan sort.
+### Lỗi hay gặp trên production
+1. **Dùng hash index cho câu khoảng.** Triệu chứng: câu {{WHERE created_at >= '2026-01-01'}} chào như không có index. Nguyên chứng: hash chỉ hỗ trợ bằng, planner bỏ qua hash index. Sửa: tạo B-tree trên cột đó.
+2. **Hàm băm kém gây collision đầy.** Triệu chứng: get chưa hơn dự kiến. Nguyên chứng: nhiều khóa cùng bucket, chuỗi trong buài dài. Sửa: chọn hàm băm tốt, đủ bucket (Postgre quản lý tự).
+3. **Hiểu sai "index hợp nhiều cột" cho hash.** Hash index không có khẩu niênc leftmost prefix như B-tree composite. Sửa: dùng B-tree composite khi cần lọc theo nhiều cột.
+4. **Chỉ tạo hash, sau cần báo cáo sắp xếp.** Triệu chứng: {{ORDER BY}} vẫn phải sort trong bộ nhớ hoặc đĩa. Sửa: thêm B-tree hoặc chấp nhận sort.
 
 ### Pitfall production
-PostgreSQL hash index tu phien ban 10 da crash-safe (ghi WAL), nhung van chi ho tro toan tu bang va khong ho tro ordering. Truoc khi doi B-tree sang hash de "tiet kiem", hay do workload: phan tram cau bang mang khoang, kich thuoc index, va chi phi ghi. Thu tat he OLTP nen dung B-tree lam don vi index mac dinh.
+PostgreSQL hash index từ phiên bản 10 đã crash-safe (ghi WAL), nhưng vẫn chỉ hỗ trợ toán tử bằng và không hỗ trợ ordering. Trước khi đổi B-tree sang hash để "tiết kiệm", hãy đo workload: phần trăm câu bằng mang khoảng, kích thước index, và chi phí ghi. Thứ tất hệ OLTP nên dùng B-tree làm đơn vị index mặc định.
 
-> Senior tip: hash index la cong cu dac biet, khong phai "phiên ban nhe" cua B-tree. Neu chua chac, hay dung B-tree va kiem chinh bang {{EXPLAIN (ANALYZE, BUFFERS)}}.
+> Senior tip: hash index là công cụ đặc biệt, không phải "phiên bản nhẹ" của B-tree. Nếu chưa chắc, hãy dùng B-tree và kiểm chỉnh bằng {{EXPLAIN (ANALYZE, BUFFERS)}}.
 
-### Lien he phong van
-- **"Hash index va B-tree khac nhau o dau?"** -> Hash bam khoa vao bucket, tim bang O(1) trung binh, khong ho tro khoang va ORDER BY. B-tree giu khoa da sap, ho tro bang, khoang, ORDER BY va composite theo leftmost prefix.
-- **"Khi nao hash index nhan hon B-tree?"** -> Chi tim bang khoa duy can, ham bam tot, it collision; nhung khac biet thit thu be (~O(1) so voi ~3-4 lan doc page), con B-tree linh khoi hon nhieu.
-- **"Tai sao cau WHERE cot > 100 khong dung hash index?"** -> Hash khong giu thu tu khoa, khong biet bucket nao chua gia tri lon hon 100 ma khong xem het. Can B-tree.
-- **"PostgreSQL hash index co an toan khi crash khong?"** -> Tu PG 10 hash index duoc ghi WAL, an toan crash; truoc do khong duoc khuyen khich dung cho du lieu can ben.
+### Liên hệ phỏng vấn
+- **"Hash index và B-tree khác nhau ở đâu?"** -> Hash băm khóa vào bucket, tìm bằng O(1) trung bình, không hỗ trợ khoảng và ORDER BY. B-tree giữ khóa đã sắp, hỗ trợ bằng, khoảng, ORDER BY và composite theo leftmost prefix.
+- **"Khi nào hash index nhàn hơn B-tree?"** -> Chỉ tìm bằng khóa duy cần, hàm băm tốt, ít collision; nhưng khác biệt thịt thu bé (~O(1) so với ~3-4 lần đọc page), còn B-tree linh khối hơn nhiều.
+- **"Tại sao câu WHERE cột > 100 không dùng hash index?"** -> Hash không giữ thứ tự khóa, không biết bucket nào chứa giá trị lớn hơn 100 mà không xem hết. Cần B-tree.
+- **"PostgreSQL hash index có an toàn khi crash không?"** -> Từ PG 10 hash index được ghi WAL, an toàn crash; trước đó không được khuyến khích dùng cho dữ liệu cần bền.
 `,
   exercises: [{
     title: 'Hash index chi tra cuu bang, B-tree tra cuu duoc khoang',

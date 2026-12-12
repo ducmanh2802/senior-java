@@ -4759,51 +4759,51 @@ Trên production hãy dùng Caffeine ({{maximumWeight}}, {{expireAfterWrite}}, {
     'Phan biet pool can kiet voi downstream cham va voi deadlock',
     'Thiet ke nguong canh bao va cach xu ly: timeout, bulkhead, tang pool hop ly'
   ],
-  body: `**Tom tat:** Thread pool can kiet xay ra khi moi thread trong pool deu dang ban va queue day, nen request moi bi reject hoac cho qua timeout. Day la loi production pho bien khi downstream cham. Thread dump cho thay phan lon thread o cung mot cho (cho database/API) va pool khong con thread ranh.
+  body: `**Tóm tắt:** Thread pool cạn kiệt xảy ra khi mỗi thread trong pool đều đang bận và queue đầy, nên request mỗi bị reject hoặc chờ qua timeout. Đây là lỗi production phổ biến khi downstream chậm. Thread dump cho thấy phần lớn thread ở cùng một chỗ (chờ database/API) và pool không còn thread rảnh.
 
-### 1) Co che pool
-ExecutorService giu mot tap thread co dinh. Khi submit task, neu het thread ranh thi task vao queue. Khi queue day, reject. So thread toi da = maximumPoolSize. Neu task giu thread lau (cho I/O), pool can kiet nhanh.
+### 1) Cơ chế pool
+ExecutorService giữ một tập thread cố định. Khi submit task, nếu hết thread rảnh thì task vào queue. Khi queue đầy, reject. Số thread tối đa = maximumPoolSize. Nếu task giữ thread lâu (chờ I/O), pool cạn kiệt nhanh.
 
-### 2) Dau hieu
-- Metric: activeThreads == poolSize, queueSize tang, rejectedCount tang.
-- Thread dump: nhieu thread cung trang thai WAITING/BLOCKED tai cung method (socketRead0, jdbc).
-- CPU thap, latency cao.
+### 2) Dấu hiệu
+- Metric: activeThreads == poolSize, queueSize tăng, rejectedCount tăng.
+- Thread dump: nhiều thread cùng trạng thái WAITING/BLOCKED tại cùng method (socketRead0, jdbc).
+- CPU thấp, latency cao.
 
-### 3) Phan biet
-- Downstream cham: thread cho I/O, CPU thap, khong deadlock.
-- Deadlock: chu ky giu-cho, CPU thap.
-- Pool can kiet: queue day, reject, khong chu ky.
+### 3) Phân biệt
+- Downstream chậm: thread chờ I/O, CPU thấp, không deadlock.
+- Deadlock: chu kỳ giữ-chờ, CPU thấp.
+- Pool cạn kiệt: queue đầy, reject, không chu kỳ.
 
-### 4) Xu ly
-- Dat timeout cho downstream.
-- Bulkhead: tach pool cho cac downstream khac nhau.
+### 4) Xử lý
+- Đặt timeout cho downstream.
+- Bulkhead: tách pool cho các downstream khác nhau.
 - Circuit breaker khi downstream fail.
-- Tang pool can than: them thread tang context switch va memory.
+- Tăng pool cẩn thận: thêm thread tăng context switch và memory.
 
-### Lien he phong van
-Interviewer hoi: lam sao biet pool can kiet? Tra loi: metric active==max + queue day + dump cung cho; xu ly timeout/bulkhead.
+### Liên hệ phỏng vấn
+Interviewer hỏi: làm sao biết pool cạn kiệt? Trả lời: metric active==max + queue đầy + dump cùng chỗ; xử lý timeout/bulkhead.
 
-### 5) Vi du so lieu
-Pool size 20, queue 100, active 20, queue 100, rejected 5/phut. CPU 15%, latency p99 2s. Dump: 20 thread tai socketRead0.
+### 5) Ví dụ số liệu
+Pool size 20, queue 100, active 20, queue 100, rejected 5/phút. CPU 15%, latency p99 2s. Dump: 20 thread tại socketRead0.
 
-### Lien he phong van 2
-Interviewer hoi them: khi nao tang pool? Tra loi: khi CPU thap va downstream cham, tang pool chi tam thoi; can timeout va bulkhead.
+### Liên hệ phỏng vấn 2
+Interviewer hỏi thêm: khi nào tăng pool? Trả lời: khi CPU thấp và downstream chậm, tăng pool chỉ tạm thời; cần timeout và bulkhead.
 
-### 6) Them mot vi du so lieu thuc te
-He thong don hang co pool 50 thread, queue 200. Gio cao diem: active 50, queue 200, rejected 30/s. CPU 20%, latency p99 5s. Thread dump: 50 thread dang o ~~~text
+### 6) Thêm một ví dụ số liệu thực tế
+Hệ thống đơn hàng có pool 50 thread, queue 200. Giờ cao điểm: active 50, queue 200, rejected 30/s. CPU 20%, latency p99 5s. Thread dump: 50 thread đang ở ~~~text
 java.net.SocketInputStream.socketRead0
-~~~ va ~~~text
+~~~ và ~~~text
 oracle.jdbc.driver.T4CPreparedStatement.execute
-~~~. Khong co deadlock. Nguyen nhan: database cham (full table scan). Xu ly: them index, dat timeout query 2s, tang pool toi 100 tam thoi, su dung bulkhead tach pool doc/ghi.
+~~~. Không có deadlock. Nguyên nhân: database chậm (full table scan). Xử lý: thêm index, đặt timeout query 2s, tăng pool tới 100 tạm thời, sử dụng bulkhead tách pool đọc/ghi.
 
-### 7) Bien phap phong ngua
-- Metric: theo doi {{threadpool.active}}, {{threadpool.queue.size}}, {{threadpool.rejected}} tren Prometheus/Grafana.
-- Alert khi {{active == max}} va {{queue > 0.8 * maxQueue}} trong 1 phut.
-- Circuit breaker: khi downstream loi > 50% trong 10s, mo circuit, fallback luon tra ve loi nhanh khong tiep tuc cho.
-- Load test truoc khi deploy: kiem tra latency va rejection rate o tai trong 30 phut.
+### 7) Biện pháp phòng ngừa
+- Metric: theo dõi {{threadpool.active}}, {{threadpool.queue.size}}, {{threadpool.rejected}} trên Prometheus/Grafana.
+- Alert khi {{active == max}} và {{queue > 0.8 * maxQueue}} trong 1 phút.
+- Circuit breaker: khi downstream lỗi > 50% trong 10s, mở circuit, fallback luôn trả về lỗi nhanh không tiếp tục chờ.
+- Load test trước khi deploy: kiểm tra latency và rejection rate ở tải trong 30 phút.
 
-### Lien he phong van 3
-Interviewer hoi: neu tang pool thi rat? Tra loi: tang pool giam reject nhung tang context switch, memory, va co the lam cham database nua. Can ket hop timeout va circuit breaker.`,
+### Liên hệ phỏng vấn 3
+Interviewer hỏi: nếu tăng pool thì rất? Trả lời: tăng pool giảm reject nhưng tăng context switch, memory, và có thể làm chậm database nữa. Cần kết hợp timeout và circuit breaker.`,
   exercises: [
     {
       title: 'Dem thread theo trang thai trong pool',
@@ -4835,49 +4835,49 @@ Interviewer hoi: neu tang pool thi rat? Tra loi: tang pool giam reject nhung tan
     'Dung dominator tree de tim thu pham leak',
     'So sanh hai heap dump de thay tang truong'
   ],
-  body: `**Tom tat:** Heap dump la anh chup toan bo object trong heap. De tim leak, ban xem retained size (kich thuoc object + moi object chi no giu) va GC root (duong di tu root toi object). Dominator tree giup tim object giu nhieu bo nho nhat.
+  body: `**Tóm tắt:** Heap dump là ảnh chụp toàn bộ object trong heap. Để tìm leak, bạn xem retained size (kích thước object + mỗi object chỉ nó giữ) và GC root (đường đi từ root tới object). Dominator tree giúp tìm object giữ nhiều bộ nhớ nhất.
 
 ### 1) Shallow vs retained
-- Shallow size: kich thuoc chinh object.
-- Retained size: shallow + moi object ma chi object nay giu (dominated). Neu giai phong object, retained size la luong bo nho duoc tra lai.
+- Shallow size: kích thước chính object.
+- Retained size: shallow + mỗi object mà chỉ object này giữ (dominated). Nếu giải phóng object, retained size là lượng bộ nhớ được trả lại.
 
 ### 2) GC root
-GC root la diem xuat phat cua do thi reachability: static field, thread stack local, JNI reference, monitor. Object reachable tu root thi song. Leak thuong do root giu reference khong can thiet (static Map, ThreadLocal).
+GC root là điểm xuất phát của đồ thị reachability: static field, thread stack local, JNI reference, monitor. Object reachable từ root thì sống. Leak thường do root giữ reference không cần thiết (static Map, ThreadLocal).
 
 ### 3) Dominator tree
-Dominator tree to chuc object theo "ai giu ai": node A dominates B neu moi duong tu root den B deu qua A. Object co retained size lon o goc dominator tree la thu pham.
+Dominator tree tổ chức object theo "ai giữ ai": node A dominates B nếu mọi đường từ root đến B đều qua A. Object có retained size lớn ở gốc dominator tree là thủ phạm.
 
-### 4) So sanh hai dump
-Lay dump truoc va sau tai, so sanh histogram theo class: class nao tang dot bien la nghi pham. Ket hop voi GC root de xac nhan.
+### 4) So sánh hai dump
+Lấy dump trước và sau tải, so sánh histogram theo class: class nào tăng đột biến là nghi phạm. Kết hợp với GC root để xác nhận.
 
-### Lien he phong van
-Interviewer hoi: retained size la gi? Tra loi: luong bo nho bi giu boi object va khong the thu hoi neu object con song.
+### Liên hệ phỏng vấn
+Interviewer hỏi: retained size là gì? Trả lời: lượng bộ nhớ bị giữ bởi object và không thể thu hồi nếu object còn sống.
 
-### 5) Vi du so lieu
-Object A shallow 10, B 5, C 3; retained A = 18. Neu A bi giai phong, 18 don vi bo nho duoc tra lai.
+### 5) Ví dụ số liệu
+Object A shallow 10, B 5, C 3; retained A = 18. Nếu A bị giải phóng, 18 đơn vị bộ nhớ được trả lại.
 
-### Lien he phong van 2
-Interviewer hoi them: khac biet shallow va retained? Tra loi: shallow la kich thuoc chinh, retained la tong giu.
+### Liên hệ phỏng vấn 2
+Interviewer hỏi thêm: khác biệt shallow và retained? Trả lời: shallow là kích thước chính, retained là tổng giữ.
 
-### 6) Quy trinh thuc te: lay heap dump va phan tich
-1. Lay dump: ~~~bash
+### 6) Quy trình thực tế: lấy heap dump và phân tích
+1. Lấy dump: ~~~bash
 jcmd <pid> GC.heap_dump /tmp/heap.hprof
-~~~ (can chay cung user). Hoac ~~~bash
+~~~ (cần chạy cùng user). Hoặc ~~~bash
 jmap -dump:live,format=b,file=/tmp/heap.hprof <pid>
 ~~~.
-2. Mo bang Memory Analyzer Tool (MAT) hoac VisualVM.
-3. Chay {{Histogram}} -> tim class co so instance tang dot bien.
-4. Chon instance -> {{Merge Shortest Paths to GC Roots}} -> {{exclude weak/soft/phantom}} -> tim dominator.
-5. Xac dinh static field / ThreadLocal / cache map giu reference.
+2. Mở bằng Memory Analyzer Tool (MAT) hoặc VisualVM.
+3. Chạy {{Histogram}} -> tìm class có số instance tăng đột biến.
+4. Chọn instance -> {{Merge Shortest Paths to GC Roots}} -> {{exclude weak/soft/phantom}} -> tìm dominator.
+5. Xác định static field / ThreadLocal / cache map giữ reference.
 
-### 7) Vi du so lieu thuc te
-He thong co 2GB heap. Sau 1 tien trang: {{java.lang.String}} 1.2GB (50%), {{com.example.OrderCache$Entry}} 300MB (15%). MAT retained size cua {{OrderCache}} static field = 300MB. Cache khong gioi han them entry moi request, khong evict. Sua: chuyen sang Caffeine {{maximumWeight(200_000_000)}}, {{expireAfterWrite(10, MINUTES)}}.
+### 7) Ví dụ số liệu thực tế
+Hệ thống có 2GB heap. Sau 1 tiến trang: {{java.lang.String}} 1.2GB (50%), {{com.example.OrderCache$Entry}} 300MB (15%). MAT retained size của {{OrderCache}} static field = 300MB. Cache không giới hạn thêm entry mỗi request, không evict. Sửa: chuyển sang Caffeine {{maximumWeight(200_000_000)}}, {{expireAfterWrite(10, MINUTES)}}.
 
-### 8) So sanh hai dump
-Lay dump 1 (truc tiep sau khoi dong) va dump 2 (sau 1 tien). So sanh {{Histogram}}: class {{OrderCache$Entry}} tang tu 1,000 -> 50,000 instance. Retained size tang tu 6MB -> 300MB. Xac nhan leak o cache static.
+### 8) So sánh hai dump
+Lấy dump 1 (trực tiếp sau khởi động) và dump 2 (sau 1 tiến). So sánh {{Histogram}}: class {{OrderCache$Entry}} tăng từ 1,000 -> 50,000 instance. Retained size tăng từ 6MB -> 300MB. Xác nhận leak ở cache static.
 
-### Lien he phong van 3
-Interviewer hoi: retained size tinh the nao? Tra loi: shallow + tat ca object chi no giu (dominated). Neu object A giu B, B giu C, va khong co ai giu B/C nua, retained A = shallow A + retained B.`,
+### Liên hệ phỏng vấn 3
+Interviewer hỏi: retained size tính thế nào? Trả lời: shallow + tất cả object chỉ nó giữ (dominated). Nếu object A giữ B, B giữ C, và không có ai giữ B/C nữa, retained A = shallow A + retained B.`,
   exercises: [
     {
       title: 'Tinh retained size trong do thi object',
@@ -10834,78 +10834,78 @@ Trên production: **dùng Caffeine {{AsyncCache}}** ({{Caffeine.newBuilder().max
     'Doc dump de dem so virtual thread pinned vs running, tim khoi code gay pinning, va phan biet voi blocking binh thuong ({{LockSupport.park}})',
     'Hieu structured concurrency ({{StructuredTaskScope}}) trong dump: virtual thread con, exception handling, va shutdown'
   ],
-  body: `**Tom tat:** Java 21+ dua ra virtual thread (Project Loom): nhieu virtual thread (nghin/nghin) chay tren it carrier thread do mot scheduler ForkJoinPool rieng quan ly (khong phai common pool). Dump that co cau truc khac biet: {{jstack}} hoac {{jcmd Thread.print}} chi liet ke carrier thread (ten dang {{ForkJoinPool-1-worker-*}}) kem dong "Carrying virtual thread #N" khi dang mount mot virtual thread, con {{jcmd <pid> Thread.dump_to_file}} moi liet ke ca cac virtual thread chua mount. Dang {{VirtualThread[#123]}} la dang {{Thread.toString()}} cua virtual thread chua dat ten (kem them {{@carrier}} khi dang mount), khong phai header cua moi dump. Neu virtual thread thuc thi trong vung khong the unmount (tren Java 21-23: {{synchronized}}; tren moi phien ban: native method, foreign function), no se **pinned** (gan) vao carrier hien tai - carrier khong the unmount no trong khi no dang o vung pinned do, nen neu no block tai do thi carrier cung bi cham theo. Bai hoc day cach doc dump virtual thread, dem pinned thread, tim carrier thread starvation, va phan biet pinning vs blocking binh thuong.
+  body: `**Tóm tắt:** Java 21+ đưa ra virtual thread (Project Loom): nhiều virtual thread (nghìn/nghìn) chạy trên ít carrier thread do một scheduler ForkJoinPool riêng quản lý (không phải common pool). Dump thật có cấu trúc khác biệt: {{jstack}} hoặc {{jcmd Thread.print}} chỉ liệt kê carrier thread (tên dạng {{ForkJoinPool-1-worker-*}}) kèm dòng "Carrying virtual thread #N" khi đang mount một virtual thread, còn {{jcmd <pid> Thread.dump_to_file}} mới liệt kê cả các virtual thread chưa mount. Dạng {{VirtualThread[#123]}} là dạng {{Thread.toString()}} của virtual thread chưa đặt tên (kèm thêm {{@carrier}} khi đang mount), không phải header của mọi dump. Nếu virtual thread thực thi trong vùng không thể unmount (trên Java 21-23: {{synchronized}}; trên mọi phiên bản: native method, foreign function), nó sẽ **pinned** (gắn) vào carrier hiện tại - carrier không thể unmount nó trong khi nó đang ở vùng pinned đó, nên nếu nó block tại đó thì carrier cũng bị chậm theo. Bài học dạy cách đọc dump virtual thread, đếm pinned thread, tìm carrier thread starvation, và phân biệt pinning vs blocking bình thường.
   
 ### 1) Virtual thread vs platform thread trong thread dump
-Platform thread (thread thuong): ten dang {{"http-nio-8080-exec-1" #123 ...}}.
-Virtual thread: {{Thread.toString()}} cua virtual thread chua dat ten co dang {{VirtualThread[#123]/runnable@ForkJoinPool-1-worker-1}} (so trong ngoac vuong la thread id, phan sau {{@}} la carrier dang mount neu co). Trong dump_to_file, header co dang {{#<tid> "" virtual ...}} (ten mac dinh rong neu chua dat ten, tu khoa {{virtual}} danh dau day la virtual thread). Virtual thread khong co OS thread rieng; no chay tren **carrier thread** cua scheduler ForkJoinPool rieng (FIFO), ten dang {{ForkJoinPool-1-worker-*}} (con so pool co the khac tuy thu tu khoi tao) - khac voi common pool (LIFO, parallelism mac dinh la so processor tru 1) cua parallel stream.
+Platform thread (thread thường): tên dạng {{"http-nio-8080-exec-1" #123 ...}}.
+Virtual thread: {{Thread.toString()}} của virtual thread chưa đặt tên có dạng {{VirtualThread[#123]/runnable@ForkJoinPool-1-worker-1}} (số trong ngoặc vuông là thread id, phần sau {{@}} là carrier đang mount nếu có). Trong dump_to_file, header có dạng {{#<tid> "" virtual ...}} (tên mặc định rỗng nếu chưa đặt tên, từ khóa {{virtual}} đánh dấu đây là virtual thread). Virtual thread không có OS thread riêng; nó chạy trên **carrier thread** của scheduler ForkJoinPool riêng (FIFO), tên dạng {{ForkJoinPool-1-worker-*}} (con số pool có thể khác tùy thứ tự khởi tạo) - khác với common pool (LIFO, parallelism mặc định là số processor trừ 1) của parallel stream.
   
-Khi virtual thread chay code Java thuong, no **mount** len carrier thread, va **unmount** khi block, yield hoac hoan thanh; carrier thread lay virtual thread khac. {{Thread.State}} cua virtual thread giong platform thread: {{RUNNABLE}} neu dang chay, {{WAITING}}/{{TIMED_WAITING}} neu dang park cho (sleep, await, join, I/O async). Token {{PARKING}} khong phai {{Thread.State}} that - no chi la token trang thai trong dinh dang rut gon cua bai tap ben duoi.
+Khi virtual thread chạy code Java thường, nó **mount** lên carrier thread, và **unmount** khi block, yield hoặc hoàn thành; carrier thread lấy virtual thread khác. {{Thread.State}} của virtual thread giống platform thread: {{RUNNABLE}} nếu đang chạy, {{WAITING}}/{{TIMED_WAITING}} nếu đang park chờ (sleep, await, join, I/O async). Token {{PARKING}} không phải {{Thread.State}} thật - nó chỉ là token trạng thái trong định dạng rút gọn của bài tập bên dưới.
 
-### 2) Virtual thread pinning la gi
-Virtual thread bi **pinned** (gan) vao carrier thread khi dang thuc thi trong vung JVM khong the unmount:
-- Tren Java 21-23: thuc thi hoac block trong {{synchronized}} (da vao monitor, dang cho vao monitor, hoac dang {{Object.wait()}})
-- Tren moi phien ban: dang o trong native frame (JNI/native method) hoac foreign function (Project Panama, FFM), dac biet khi block trong do
-Tu Java 24 (JEP 491), {{synchronized}} khong con gay pinning nua vi JVM da ghi nhan monitor theo virtual thread thay vi carrier; native/foreign frame va class initialization van co the gay pinning.
+### 2) Virtual thread pinning là gì
+Virtual thread bị **pinned** (gắn) vào carrier thread khi đang thực thi trong vùng JVM không thể unmount:
+- Trên Java 21-23: thực thi hoặc block trong {{synchronized}} (đã vào monitor, đang chờ vào monitor, hoặc đang {{Object.wait()}})
+- Trên mọi phiên bản: đang ở trong native frame (JNI/native method) hoặc foreign function (Project Panama, FFM), đặc biệt khi block trong đó
+Từ Java 24 (JEP 491), {{synchronized}} không còn gây pinning nữa vì JVM đã ghi nhận monitor theo virtual thread thay vì carrier; native/foreign frame và class initialization vẫn có thể gây pinning.
   
-Khi pinned va block, carrier thread **khong the unmount** virtual thread nay de chay virtual thread khac. Carrier thread bi "cam" o day cho den khi virtual thread thoat khoi vung gay pinning (neu chi chay CPU thuan trong vung do thi chua gay hai gi). Neu nhieu virtual thread pinned cung luc, carrier thread bi cham het -> **carrier thread starvation** (scheduler co the them compensation carrier toi gioi han {{jdk.virtualThreadScheduler.maxPoolSize}} trong mot so truong hop, nhung van can het khi vuot gioi han do).
+Khi pinned và block, carrier thread **không thể unmount** virtual thread này để chạy virtual thread khác. Carrier thread bị "câm" ở đây cho đến khi virtual thread thoát khỏi vùng gây pinning (nếu chỉ chạy CPU thuần trong vùng đó thì chưa gây hại gì). Nếu nhiều virtual thread pinned cùng lúc, carrier thread bị chậm hết -> **carrier thread starvation** (scheduler có thể thêm compensation carrier tới giới hạn {{jdk.virtualThreadScheduler.maxPoolSize}} trong một số trường hợp, nhưng vẫn cạn hết khi vượt giới hạn đó).
   
-Trong thread dump, virtual thread pinned van hien thi la {{RUNNABLE}} (vi no dang chay tren carrier thread), nhung stack frame se cho thay {{synchronized}} (Java 21-23) hoac native method. Carrier thread tuong ung cung {{RUNNABLE}} o cung vi tri.
+Trong thread dump, virtual thread pinned vẫn hiển thị là {{RUNNABLE}} (vì nó đang chạy trên carrier thread), nhưng stack frame sẽ cho thấy {{synchronized}} (Java 21-23) hoặc native method. Carrier thread tương ứng cũng {{RUNNABLE}} ở cùng vị trí.
 
-### 3) Pinning vs Blocking binh thuong - phan biet quan trong
-| Truong hop | Virtual thread state | Carrier thread state | Ghi chu |
+### 3) Pinning vs Blocking bình thường - phân biệt quan trọng
+| Trường hợp | Virtual thread state | Carrier thread state | Ghi chú |
 |---|---|---|---|
-| **Pinning** (Java 21-23: synchronized; moi ban: native/foreign) | RUNNABLE (trong synchronized/native) | RUNNABLE (cam o day) | Carrier thread KHONG the chay virtual thread khac |
-| **Blocking binh thuong** (LockSupport.park, await, sleep, async I/O) | WAITING/TIMED_WAITING (dang park) | RUNNABLE (chay virtual thread khac) | Carrier thread **the** unmount va chay virtual thread khac - **tinh nang coti** cua virtual thread |
-| **CPU-bound** | RUNNABLE (code Java thuong) | RUNNABLE | Carrier chay virtual thread den khi no yield/block/hoan thanh; scheduler khong preempt theo time-slice giua cac virtual thread tren cung carrier (OS van preempt carrier nhu OS thread binh thuong) |
+| **Pinning** (Java 21-23: synchronized; mọi bản: native/foreign) | RUNNABLE (trong synchronized/native) | RUNNABLE (câm ở đây) | Carrier thread KHÔNG thể chạy virtual thread khác |
+| **Blocking bình thường** (LockSupport.park, await, sleep, async I/O) | WAITING/TIMED_WAITING (đang park) | RUNNABLE (chạy virtual thread khác) | Carrier thread **thể** unmount và chạy virtual thread khác - **tính năng coti** của virtual thread |
+| **CPU-bound** | RUNNABLE (code Java thường) | RUNNABLE | Carrier chạy virtual thread đến khi nó yield/block/hoàn thành; scheduler không preempt theo time-slice giữa các virtual thread trên cùng carrier (OS vẫn preempt carrier như OS thread bình thường) |
   
-> **Senior tip:** Tren Java 21-23, nhieu dev nham lan {{synchronized}} la "blocking" nen thay bang {{ReentrantLock}} de tranh pinning. Nhung {{ReentrantLock}} cung khong phai giai phap hoan toan (van co overhead). Tren Java 21-23 tot nhat la **tranh synchronized/JNI trong code chay tren virtual thread** - dung {{java.util.concurrent.locks}} (ReentrantLock, StampedLock) hoac channel/queue de giao tiep. Tu Java 24 (JEP 491) synchronized khong can thay chi vi pinning nua, nhung native block thi van nen tranh.
+> **Senior tip:** Trên Java 21-23, nhiều dev nhầm lẫn {{synchronized}} là "blocking" nên thay bằng {{ReentrantLock}} để tránh pinning. Nhưng {{ReentrantLock}} cũng không phải giải pháp hoàn toàn (vẫn có overhead). Trên Java 21-23 tốt nhất là **tránh synchronized/JNI trong code chạy trên virtual thread** - dùng {{java.util.concurrent.locks}} (ReentrantLock, StampedLock) hoặc channel/queue để giao tiếp. Từ Java 24 (JEP 491) synchronized không cần thay chỉ vì pinning nữa, nhưng native block thì vẫn nên tránh.
 
-### 4) Carrier thread starvation - dau hieu trong dump
-Khi co nhieu virtual thread pinned:
-- So carrier thread mac dinh = so {{Runtime.getRuntime().availableProcessors()}} (parallelism cua scheduler ForkJoinPool rieng, FIFO), chinh bang {{-Djdk.virtualThreadScheduler.parallelism}}; khac common pool (mac dinh so processor tru 1, LIFO).
-- Scheduler co the them compensation carrier toi {{jdk.virtualThreadScheduler.maxPoolSize}} (mac dinh lon nhat giua parallelism va 256) khi virtual thread block trong tinh huong khong unmount duoc; starvation xay ra khi ca cac compensation carrier cung bi pinned/block.
-- Tat ca carrier thread deu {{RUNNABLE}} o code {{synchronized}} (Java 21-23) hoac native.
-- Hang nghin virtual thread khac o trang thai cho ({{WAITING}}/{{TIMED_WAITING}}, dang park) nhung khong co carrier thread nao ranh de chay.
-- Metric: khong dung {{ForkJoinPool.commonPool().getQueuedTaskCount()}} (do common pool, khong phai scheduler cua virtual thread); dem virtual thread dang cho trong dump_to_file hoac theo doi JFR event {{jdk.VirtualThreadPinned}}.
+### 4) Carrier thread starvation - dấu hiệu trong dump
+Khi có nhiều virtual thread pinned:
+- Số carrier thread mặc định = số {{Runtime.getRuntime().availableProcessors()}} (parallelism của scheduler ForkJoinPool riêng, FIFO), chính bằng {{-Djdk.virtualThreadScheduler.parallelism}}; khác common pool (mặc định số processor trừ 1, LIFO).
+- Scheduler có thể thêm compensation carrier tới {{jdk.virtualThreadScheduler.maxPoolSize}} (mặc định lớn nhất giữa parallelism và 256) khi virtual thread block trong tình huống không unmount được; starvation xảy ra khi cả các compensation carrier cùng bị pinned/block.
+- Tất cả carrier thread đều {{RUNNABLE}} ở code {{synchronized}} (Java 21-23) hoặc native.
+- Hàng nghìn virtual thread khác ở trạng thái chờ ({{WAITING}}/{{TIMED_WAITING}}, đang park) nhưng không có carrier thread nào rảnh để chạy.
+- Metric: không dùng {{ForkJoinPool.commonPool().getQueuedTaskCount()}} (đo common pool, không phải scheduler của virtual thread); đếm virtual thread đang chờ trong dump_to_file hoặc theo dõi JFR event {{jdk.VirtualThreadPinned}}.
 
 ### 5) Structured concurrency trong dump
-{{StructuredTaskScope}} (preview tu Java 21 theo JEP 453, can {{--enable-preview}}; API thay doi giua cac ban 22-25 nen phai doc theo dung JDK dang dung) tao nhom virtual thread con. Trong dump:
-- Virtual thread cha (owner) va cac virtual thread con (children).
-- Voi chinh sach {{ShutdownOnFailure}} (mac dinh o Java 21): neu mot con fail, scope shutdown va cac con chua xong bi cancel/interrupt tu dong. Chinh sach khac (vi du {{ShutdownOnSuccess}}) thi nguoc lai: mot con thanh cong moi shutdown cac con con lai.
-- Stack trace se cho {{StructuredTaskScope}} frames.
-- O Java 21, owner goi {{join().throwIfFailed()}} de lay loi: exception cua con fail duoc nem len duoi dang {{ExecutionException}} voi exception goc la cause cua no (lay bang {{getCause()}} tu wrapper do); cac ban preview sau dung {{FailedException}} tuong tu. Ket qua cua tung subtask lay bang {{Subtask.get()}} sau khi {{join()}}.
+{{StructuredTaskScope}} (preview từ Java 21 theo JEP 453, cần {{--enable-preview}}; API thay đổi giữa các bản 22-25 nên phải đọc theo đúng JDK đang dùng) tạo nhóm virtual thread con. Trong dump:
+- Virtual thread cha (owner) và các virtual thread con (children).
+- Với chính sách {{ShutdownOnFailure}} (mặc định ở Java 21): nếu một con fail, scope shutdown và các con chưa xong bị cancel/interrupt tự động. Chính sách khác (ví dụ {{ShutdownOnSuccess}}) thì ngược lại: một con thành công mới shutdown các con còn lại.
+- Stack trace sẽ cho {{StructuredTaskScope}} frames.
+- Ở Java 21, owner gọi {{join().throwIfFailed()}} để lấy lỗi: exception của con fail được ném lên dưới dạng {{ExecutionException}} với exception gốc là cause của nó (lấy bằng {{getCause()}} từ wrapper đó); các bản preview sau dùng {{FailedException}} tương tự. Kết quả của từng subtask lấy bằng {{Subtask.get()}} sau khi {{join()}}.
 
-### 6) Quy trinh doc dump virtual thread
-1. **Dem virtual thread**: trong dump_to_file, loc cac entry co danh dau {{virtual}} (ten mac dinh rong neu chua dat ten, khong loc theo ten {{VirtualThread[#}}). Bai tap ben duoi dung dinh dang rut gon nen moi loc theo ten do. Tong so = so task dang chay/cho.
-2. **Dem carrier thread**: loc ten dang {{ForkJoinPool-<n>-worker}} cua scheduler (khong phai {{ForkJoinPool.commonPool-worker}}).
-3. **Tim virtual thread pinned**: tim frame {{VirtualThread.parkOnCarrierThread}} trong stack (dau hieu that cua pinning), hoac (tren Java 21-23) tim virtual thread {{RUNNABLE}} co stack chua {{synchronized}}, {{native}}, {{JNI}}, {{ForeignLinker}}.
-4. **Dem carrier thread busy**: carrier thread {{RUNNABLE}} o frame {{synchronized}} (Java 21-23)/native tuong ung, hoac co dong "Carrying virtual thread #N" ma virtual thread do khong tien trien.
-5. **Tinh ty le**: {{pinnedVirtualThreads / carrierThreads}}. Neu > 0.5 (mot nua carrier thread bi cam) -> nguy hiem.
-6. **Tim khoi code gay pinning**: lay method/class tu stack cua virtual thread pinned (vi du {{AccountService.transfer}} trong {{synchronized}} tren Java 21-23).
-7. **Kiem tra structured concurrency**: neu co {{StructuredTaskScope}} trong stack, kiem tra exception propagation.
+### 6) Quy trình đọc dump virtual thread
+1. **Đếm virtual thread**: trong dump_to_file, lọc các entry có đánh dấu {{virtual}} (tên mặc định rỗng nếu chưa đặt tên, không lọc theo tên {{VirtualThread[#}}). Bài tập bên dưới dùng định dạng rút gọn nên mới lọc theo tên đó. Tổng số = số task đang chạy/chờ.
+2. **Đếm carrier thread**: lọc tên dạng {{ForkJoinPool-<n>-worker}} của scheduler (không phải {{ForkJoinPool.commonPool-worker}}).
+3. **Tìm virtual thread pinned**: tìm frame {{VirtualThread.parkOnCarrierThread}} trong stack (dấu hiệu thật của pinning), hoặc (trên Java 21-23) tìm virtual thread {{RUNNABLE}} có stack chứa {{synchronized}}, {{native}}, {{JNI}}, {{ForeignLinker}}.
+4. **Đếm carrier thread busy**: carrier thread {{RUNNABLE}} ở frame {{synchronized}} (Java 21-23)/native tương ứng, hoặc có dòng "Carrying virtual thread #N" mà virtual thread đó không tiến triển.
+5. **Tính tỷ lệ**: {{pinnedVirtualThreads / carrierThreads}}. Nếu > 0.5 (một nửa carrier thread bị câm) -> nguy hiểm.
+6. **Tìm khối code gây pinning**: lấy method/class từ stack của virtual thread pinned (ví dụ {{AccountService.transfer}} trong {{synchronized}} trên Java 21-23).
+7. **Kiểm tra structured concurrency**: nếu có {{StructuredTaskScope}} trong stack, kiểm tra exception propagation.
 
-### 7) Vi du doi thuc
-He thong tai chinh, Java 21, 16 core -> scheduler mac dinh 16 carrier thread (parallelism = so processor), va co the them compensation carrier toi 256. Code dung {{synchronized}} trong {{AccountService.transfer}} (chuyen tien giua tai khoan). Peak 50k chuyen/giay. Moi chuyen tao 2 virtual thread (debit + credit), moi virtual thread goi {{transfer}} co {{synchronized}} tren 2 tai khoan roi block cho I/O. Trong vong vai giay: cac carrier lan luot bi pinned o {{synchronized}} (ke ca compensation toi 256), 100k+ virtual thread cho o {{WAITING}}. p99 nhay tu 10ms len 8s. Thread dump: cac carrier RUNNABLE o {{synchronized}}, nhieu VirtualThread WAITING. Khong co deadlock, khong co GC pause. Nguyen nhan: **pinning**. Sua: thay {{synchronized}} bang {{StampedLock}} (optimistic read) + {{ReentrantLock}} cho write, hoac chia khoa theo {{accountId}} (striped lock). Ket qua: carrier thread giai phong, p99 ve 12ms, throughput tang 10x. (Tren Java 24+ synchronized khong con gay pinning, nhung vi du nay dung Java 21.)
+### 7) Ví dụ đời thực
+Hệ thống tài chính, Java 21, 16 core -> scheduler mặc định 16 carrier thread (parallelism = số processor), và có thể thêm compensation carrier tới 256. Code dùng {{synchronized}} trong {{AccountService.transfer}} (chuyển tiền giữa tài khoản). Peak 50k chuyển/giây. Mỗi chuyển tạo 2 virtual thread (debit + credit), mỗi virtual thread gọi {{transfer}} có {{synchronized}} trên 2 tài khoản rồi block chờ I/O. Trong vòng vài giây: các carrier lần lượt bị pinned ở {{synchronized}} (kể cả compensation tới 256), 100k+ virtual thread chờ ở {{WAITING}}. p99 nhảy từ 10ms lên 8s. Thread dump: các carrier RUNNABLE ở {{synchronized}}, nhiều VirtualThread WAITING. Không có deadlock, không có GC pause. Nguyên nhân: **pinning**. Sửa: thay {{synchronized}} bằng {{StampedLock}} (optimistic read) + {{ReentrantLock}} cho write, hoặc chia khóa theo {{accountId}} (striped lock). Kết quả: carrier thread giải phóng, p99 về 12ms, throughput tăng 10x. (Trên Java 24+ synchronized không còn gây pinning, nhưng ví dụ này dùng Java 21.)
 
-### 8) Tra loi mau khi phong van
-"Virtual thread khong phai la 'thread mien phi' - no chay tren carrier thread cua scheduler co so luong mac dinh bang so processor. Neu ban dung {{synchronized}} tren Java 21-23, JNI, hoac native method trong virtual thread, no se **pinned** vao carrier thread, khien carrier do khong the unmount no khi no block; tu Java 24 synchronized khong con gay pinning, chi con native/foreign. Nhieu virtual thread pinned -> carrier thread starvation. Trong thread dump, ban se thay carrier RUNNABLE kem dong 'Carrying virtual thread', virtual thread pinned o parkOnCarrierThread, va hang nghin virtual thread WAITING cho. Giai phap: tren Java 21-23 tranh synchronized/JNI tren virtual thread; moi phien ban tranh block trong native; dung ReentrantLock/StampedLock/channel. StructuredTaskScope (preview tu Java 21) giup quan ly nhom virtual thread: voi ShutdownOnFailure, fail mot con -> shutdown cac con khac, loi duoc nem len qua join().throwIfFailed()."
+### 8) Trả lời mẫu khi phỏng vấn
+"Virtual thread không phải là 'thread miễn phí' - nó chạy trên carrier thread của scheduler có số lượng mặc định bằng số processor. Nếu bạn dùng {{synchronized}} trên Java 21-23, JNI, hoặc native method trong virtual thread, nó sẽ **pinned** vào carrier thread, khiến carrier đó không thể unmount nó khi nó block; từ Java 24 synchronized không còn gây pinning, chỉ còn native/foreign. Nhiều virtual thread pinned -> carrier thread starvation. Trong thread dump, bạn sẽ thấy carrier RUNNABLE kèm dòng 'Carrying virtual thread', virtual thread pinned ở parkOnCarrierThread, và hàng nghìn virtual thread WAITING chờ. Giải pháp: trên Java 21-23 tránh synchronized/JNI trên virtual thread; mọi phiên bản tránh block trong native; dùng ReentrantLock/StampedLock/channel. StructuredTaskScope (preview từ Java 21) giúp quản lý nhóm virtual thread: với ShutdownOnFailure, fail một con -> shutdown các con khác, lỗi được ném lên qua join().throwIfFailed()."
 
-### 9) Loi hay gap
-- Dung {{synchronized}} trong virtual thread tren Java 21-23 (pinning).
-- Goi thu vien JNI khong support virtual thread (pinning).
-- Khong biet phan biet pinning vs blocking binh thuong -> bao dong sai.
-- Cho rang virtual thread vo han nen khong can lo queue/backpressure.
-- Khong theo doi metric carrier thread queue/running.
+### 9) Lỗi hay gặp
+- Dùng {{synchronized}} trong virtual thread trên Java 21-23 (pinning).
+- Gọi thư viện JNI không support virtual thread (pinning).
+- Không biết phân biệt pinning vs blocking bình thường -> báo động sai.
+- Cho rằng virtual thread vô hạn nên không cần lo queue/backpressure.
+- Không theo dõi metric carrier thread queue/running.
 
-### 10) Phong ngua
-- **Tren Java 21-23 mac dinh khong synchronized** trong code chay tren virtual thread. Dung {{ReentrantLock}}, {{StampedLock}}, {{Semaphore}}, {{CompletableFuture}}, channel. Tu Java 24 synchronized khong can tranh chi vi pinning.
-- Neu bat buoc synchronized (Java 21-23): gioi han critical section ngan nhat co the, khong goi I/O ben trong.
-- Tao executor rieng cho virtual thread ({{Executors.newVirtualThreadPerTaskExecutor()}} hoac {{Thread.ofVirtual().factory()}}); khong dua blocking task len {{ForkJoinPool.commonPool()}}.
-- Theo doi JFR event {{jdk.VirtualThreadPinned}} (ghi lai tung episode virtual thread bi block trong khi pinned kem thoi luong va ly do pinning - khong phai gauge dem so pinned hien tai) va {{jdk.VirtualThreadStart}}/{{jdk.VirtualThreadEnd}} (mac dinh tat); dem virtual thread cho/pinned tu {{jcmd Thread.dump_to_file}}.
-- Su dung {{StructuredTaskScope}} (API preview tu Java 21, can {{--enable-preview}}) cho fan-out/fan-in de tu dong cleanup khi co loi.
+### 10) Phòng ngừa
+- **Trên Java 21-23 mặc định không synchronized** trong code chạy trên virtual thread. Dùng {{ReentrantLock}}, {{StampedLock}}, {{Semaphore}}, {{CompletableFuture}}, channel. Từ Java 24 synchronized không cần tránh chỉ vì pinning.
+- Nếu bắt buộc synchronized (Java 21-23): giới hạn critical section ngắn nhất có thể, không gọi I/O bên trong.
+- Tạo executor riêng cho virtual thread ({{Executors.newVirtualThreadPerTaskExecutor()}} hoặc {{Thread.ofVirtual().factory()}}); không đưa blocking task lên {{ForkJoinPool.commonPool()}}.
+- Theo dõi JFR event {{jdk.VirtualThreadPinned}} (ghi lại từng episode virtual thread bị block trong khi pinned kèm thời lượng và lý do pinning - không phải gauge đếm số pinned hiện tại) và {{jdk.VirtualThreadStart}}/{{jdk.VirtualThreadEnd}} (mặc định tắt); đếm virtual thread chờ/pinned từ {{jcmd Thread.dump_to_file}}.
+- Sử dụng {{StructuredTaskScope}} (API preview từ Java 21, cần {{--enable-preview}}) cho fan-out/fan-in để tự động cleanup khi có lỗi.
 
-### Lien he phong van`,
+### Liên hệ phỏng vấn`,
   exercises: [
     {
       title: 'VirtualThreadDumpAnalyzer: phan tich dump virtual thread, dem pinned, tim carrier starvation',
@@ -11290,79 +11290,79 @@ class VirtualThreadDumpAnalyzer {
     'Do retained size bang heap dump (MAT); dung jcmd GC.class_histogram de dem so instance (cot bytes o day la shallow size, khong phai retained size)',
     'Sua boi: (1) luon goi ThreadLocal.remove() trong finally, (2) hieu key da la weak reference nen WeakReference cho value khong thay duoc remove(), (3) InheritableThreadLocal cho child thread, (4) don dep sau moi task bang afterExecute/finally (ThreadFactory khong lam duoc viec nay)'
   ],
-  body: `**Tom tat:** {{ThreadLocal}} cho phep moi thread co mot bien "rieng" (thread-local variable). Nhung trong thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}, {{ExecutorService}}), thread duoc **reuse** (chay nhieu task lan luot). Neu task dat gia tri vao {{ThreadLocal}} ma khong {{remove()}} khi ket thuc, gia tri do **song mai** trong thread - giu tham chieu den object graph lon (request context, session, transaction, connection). Doi voi thread pool co 100 thread, moi thread giu 1MB ThreadLocal -> 100MB leak. Bai hoc day cach nhan dang leak ThreadLocal, do retained size bang heap dump va jcmd, va sua boi {{remove()}} trong finally ({{WeakReference}} cho value va {{ThreadFactory}} khong thay duoc remove()).
+  body: `**Tóm tắt:** {{ThreadLocal}} cho phép mỗi thread có một biến "riêng" (thread-local variable). Nhưng trong thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}, {{ExecutorService}}), thread được **reuse** (chạy nhiều task lần lượt). Nếu task đặt giá trị vào {{ThreadLocal}} mà không {{remove()}} khi kết thúc, giá trị đó **sống mãi** trong thread - giữ tham chiếu đến object graph lớn (request context, session, transaction, connection). Đối với thread pool có 100 thread, mỗi thread giữ 1MB ThreadLocal -> 100MB leak. Bài học dạy cách nhận dạng leak ThreadLocal, do retained size bằng heap dump và jcmd, và sửa bởi {{remove()}} trong finally ({{WeakReference}} cho value và {{ThreadFactory}} không thay được remove()).
 
-### 1) ThreadLocal co che nhu the nao
-Moi {{Thread}} co field {{threadLocals}} (kieu {{ThreadLocal.ThreadLocalMap}}). Day la mot map: **key = mot weak reference toi ThreadLocal instance** (moi {{Entry}} ke thua {{WeakReference<ThreadLocal>}}), **value = object ban luu (strong reference)**.
+### 1) ThreadLocal cơ chế như thế nào
+Mỗi {{Thread}} có field {{threadLocals}} (kiểu {{ThreadLocal.ThreadLocalMap}}). Đây là một map: **key = một weak reference tới ThreadLocal instance** (mỗi {{Entry}} kế thừa {{WeakReference<ThreadLocal>}}), **value = object bạn lưu (strong reference)**.
   
 ~~~java
-// Thread.java (rut gon)
+// Thread.java (rút gọn)
 ThreadLocal.ThreadLocalMap threadLocals;
 ThreadLocal.ThreadLocalMap inheritableThreadLocals;
 ~~~
   
-Khi ban goi {{threadLocal.set(value)}}, no dua vao map cua **thread hien tai**: {{threadLocals.put(this, value)}}.
-Khi goi {{threadLocal.get()}}, no lay tu map cua thread hien tai: {{threadLocals.get(this)}}.
+Khi bạn gọi {{threadLocal.set(value)}}, nó đưa vào map của **thread hiện tại**: {{threadLocals.put(this, value)}}.
+Khi gọi {{threadLocal.get()}}, nó lấy từ map của thread hiện tại: {{threadLocals.get(this)}}.
   
-> **Diem quan trong:** Key cua map la **mot weak reference toi ThreadLocal instance** (khong phai ten bien). Neu ban tao {{new ThreadLocal<>()}} moi moi lan va instance lam mat moi strong reference sau request (chi con o bien cuc bo), thi key bi GC thanh {{null}}, entry thanh stale, nhung value (strong reference trong entry) van bi giu den khi map expunge stale entry trong lan {{get()}}/{{set()}}/{{remove()}}/rehash tiep theo hoac thread chet. Neu instance van duoc giu o static field thi key khong bao gio stale, entry song mai nhu leak binh thuong.
+> **Điểm quan trọng:** Key của map là **một weak reference tới ThreadLocal instance** (không phải tên biến). Nếu bạn tạo {{new ThreadLocal<>()}} mỗi mỗi lần và instance làm mất mọi strong reference sau request (chi còn ở biến cục bộ), thì key bị GC thành {{null}}, entry thành stale, nhưng value (strong reference trong entry) vẫn bị giữ đến khi map expunge stale entry trong lan {{get()}}/{{set()}}/{{remove()}}/rehash tiếp theo hoặc thread chết. Nếu instance vẫn được giữ ở static field thì key không bao giờ stale, entry sống mãi như leak bình thường.
 
-### 2) Tai sao thread pool gay leak ThreadLocal
-Thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}) tao mot so thread co dinh, sau do **reuse** chung cho nhieu task.
+### 2) Tại sao thread pool gây leak ThreadLocal
+Thread pool ({{ThreadPoolExecutor}}, {{ForkJoinPool}}) tạo một số thread cố định, sau đó **reuse** chung cho nhiều task.
   
 ~~~java
 ExecutorService pool = Executors.newFixedThreadPool(10);
 ThreadLocal<UserContext> CTX = new ThreadLocal<>();
 
 pool.submit(() -> {
-    CTX.set(new UserContext(request)); // task 1 dat context
-    // ... xu ly ...
-    // QUEN CTX.remove()!
+    CTX.set(new UserContext(request)); // task 1 đặt context
+    // ... xử lý ...
+    // QUÊN CTX.remove()!
 });
 
 pool.submit(() -> {
-    // task 2 co the chay tren CUNG thread nay (pool reuse thread)
-    UserContext ctx = CTX.get(); // NHAN DUOC context cua task 1 neu cung thread!
-    // leak: context cu van o day, giu request, session, connection...
+    // task 2 có thể chạy trên CÙNG thread này (pool reuse thread)
+    UserContext ctx = CTX.get(); // NHẬN ĐƯỢC context của task 1 nếu cùng thread!
+    // leak: context cũ vẫn ở đây, giữ request, session, connection...
 });
 ~~~
   
-Vi thread duoc reuse, {{ThreadLocalMap}} cua thread **khong bi xoa** giua cac task. Entry {{CTX -> UserContext}} song mai den khi thread chet (pool shutdown) hoac {{remove()}} duoc goi. Weak key khong cuu duoc o day vi {{CTX}} la static field nen ThreadLocal instance luon co strong reference, key khong bao gio stale; chi co value trong map can {{remove()}}.
+Vì thread được reuse, {{ThreadLocalMap}} của thread **không bị xóa** giữa các task. Entry {{CTX -> UserContext}} sống mãi đến khi thread chết (pool shutdown) hoặc {{remove()}} được gọi. Weak key không cứu được ở đây vì {{CTX}} là static field nên ThreadLocal instance luôn có strong reference, key không bao giờ stale; chỉ có value trong map cần {{remove()}}.
 
-### 3) Bien dang leak thuong gap
-1. **Request context leak**: {{ThreadLocal<RequestContext>}} luu {{HttpServletRequest}}, {{UserSession}}, {{Transaction}}. Moi request dat gia tri, khong remove -> thread giu request context cu. Request context co the giu {{InputStream}}, {{Connection}}, {{ResultSet}} -> retained size lon.
-2. **Transaction leak**: {{ThreadLocal<Transaction>}} khong remove sau commit/rollback -> giu connection, lock DB.
-3. **Key leak**: {{new ThreadLocal<>()}} duoc tao trong vong lap hoac moi request thi moi instance la mot key khac nhau. Neu instance sau do khong con strong reference nao, key (weak reference) bi GC thanh null va entry thanh stale: value van bi giu cho den lan expunge tiep theo cua map hoac khi thread chet, nen map tam thoi phinh len; neu instance bi giu o static/registry thi entry khong bao gio stale va leak vinh vien.
-4. **InheritableThreadLocal leak**: con thread nhan ban cac entry cua cha luc tao thread (value dung chung tham chieu). Neu con thread la pool thread song lau ma khong remove thi value lon van bi giu theo.
+### 3) Biến dạng leak thường gặp
+1. **Request context leak**: {{ThreadLocal<RequestContext>}} lưu {{HttpServletRequest}}, {{UserSession}}, {{Transaction}}. Mỗi request đặt giá trị, không remove -> thread giữ request context cũ. Request context có thể giữ {{InputStream}}, {{Connection}}, {{ResultSet}} -> retained size lớn.
+2. **Transaction leak**: {{ThreadLocal<Transaction>}} không remove sau commit/rollback -> giữ connection, lock DB.
+3. **Key leak**: {{new ThreadLocal<>()}} được tạo trong vòng lặp hoặc mỗi request thì mỗi instance là một key khác nhau. Nếu instance sau đó không còn strong reference nào, key (weak reference) bị GC thành null và entry thành stale: value vẫn bị giữ cho đến lần expunge tiếp theo của map hoặc khi thread chết, nên map tạm thời phình lên; nếu instance bị giữ ở static/registry thì entry không bao giờ stale và leak vĩnh viễn.
+4. **InheritableThreadLocal leak**: con thread nhận bản các entry của cha lúc tạo thread (value dùng chung tham chiếu). Nếu con thread là pool thread sống lâu mà không remove thì value lớn vẫn bị giữ theo.
 
-### 4) Do retained size: heap dump va jcmd
+### 4) Đo retained size: heap dump và jcmd
 **Heap dump (Eclipse MAT):**
-- Dominator tree -> tim {{Thread}} instance (GC root).
-- Mo {{Thread.threadLocals}} -> {{ThreadLocalMap}} -> {{table}} (array Entry).
-- Moi {{Entry}}: {{key}} (ThreadLocal), {{value}} (object ban luu).
-- **Retained size** cua {{value}} = kich thuoc object + tat ca object no giu duy nhat.
+- Dominator tree -> tìm {{Thread}} instance (GC root).
+- Mở {{Thread.threadLocals}} -> {{ThreadLocalMap}} -> {{table}} (array Entry).
+- Mỗi {{Entry}}: {{key}} (ThreadLocal), {{value}} (object bạn lưu).
+- **Retained size** của {{value}} = kích thước object + tất cả object nó giữ duy nhất.
 - Path to GC roots: {{Thread (GC root) -> threadLocals -> ThreadLocalMap -> table[i] -> value -> ...}}.
 
-**jcmd (khong can heap dump):**
-- {{jcmd <pid> GC.class_histogram}}: tim lop value (vi du {{UserContext}}, {{RequestContext}}) va dem so instance. Cot {{bytes}} o day la **shallow size** (kich thuoc cua chinh object, khong phai retained size) - retained size phai tinh tu heap dump bang MAT. Neu {{#instances}} tang khong ngung (vi du bang dung so thread pool du request da ket thuc) -> nghi ngo leak.
-- {{jcmd <pid> GC.heap_info}}: live data tang dan.
-- {{jcmd <pid> Thread.print -l}}: in "Locked ownable synchronizers" - khong in ThreadLocal truc tiep nhung co the thay thread state.
+**jcmd (không cần heap dump):**
+- {{jcmd <pid> GC.class_histogram}}: tìm lớp value (ví dụ {{UserContext}}, {{RequestContext}}) và đếm số instance. Cột {{bytes}} ở đây là **shallow size** (kích thước của chính object, không phải retained size) - retained size phải tính từ heap dump bằng MAT. Nếu {{#instances}} tăng không ngừng (ví dụ bằng đúng số thread pool dù request đã kết thúc) -> nghi ngờ leak.
+- {{jcmd <pid> GC.heap_info}}: live data tăng dần.
+- {{jcmd <pid> Thread.print -l}}: in "Locked ownable synchronizers" - không in ThreadLocal trực tiếp nhưng có thể thay thread state.
 
-> **Senior tip:** De danh gia nhanh tren production khong the lay heap dump: viet mot **JMX endpoint** hoac **Actuator endpoint** dem so entry ThreadLocalMap cua moi thread ({{Thread.getAllStackTraces().keySet()}} duyet tung thread, reflection lay {{threadLocals}} field, dem {{table.length}} va entry khac null). Luu y: tren Java 17+ reflection vao field private cua {{java.lang.Thread}} se nem {{InaccessibleObjectException}} neu khong co {{--add-opens java.base/java.lang=ALL-UNNAMED}} luc khoi dong JVM, nen production nen uu tien heap dump/MAT hoac JFR thay vi tu viet endpoint shell vao JDK internals. Alert neu tong entry > nguong.
+> **Senior tip:** Để đánh giá nhanh trên production không thể lấy heap dump: viết một **JMX endpoint** hoặc **Actuator endpoint** đếm số entry ThreadLocalMap của mỗi thread ({{Thread.getAllStackTraces().keySet()}} duyệt từng thread, reflection lấy {{threadLocals}} field, đếm {{table.length}} và entry khác null). Lưu ý: trên Java 17+ reflection vào field private của {{java.lang.Thread}} sẽ ném {{InaccessibleObjectException}} nếu không có {{--add-opens java.base/java.lang=ALL-UNNAMED}} lúc khởi động JVM, nên production nên ưu tiên heap dump/MAT hoặc JFR thay vì tự viết endpoint shell vào JDK internals. Alert nếu tổng entry > ngưỡng.
 
-### 5) Cach sua: remove() la chuan; WeakReference/ThreadFactory khong thay duoc
-**Cach 1: Luon remove() trong finally (chuan, de hieu nhat)**
+### 5) Cách sửa: remove() là chuẩn; WeakReference/ThreadFactory không thay được
+**Cách 1: Luôn remove() trong finally (chuẩn, dễ hiểu nhất)**
 ~~~java
 ThreadLocal<UserContext> CTX = new ThreadLocal<>();
 try {
     CTX.set(new UserContext(request));
-    // xu ly
+    // xử lý
 } finally {
-    CTX.remove(); // quan trong!
+    CTX.remove(); // quan trọng!
 }
 ~~~
 
-**Cach 2: Vi sao WeakReference cho value khong phai cach sua chuan**
-{{ThreadLocalMap}} da weak o key va strong o value. Boc value trong {{WeakReference}} chi hop khi value van co strong reference o noi khac (vi du bien cuc bo dang dung den no); neu ThreadLocal la noi giu duy nhat thi sau GC {{get()}} co the tra {{null}} bat ky luc nao, va entry (chua {{WeakReference}} da bi clear) van o trong map den khi goi {{remove()}}. Vi vay weak value khong thay duoc {{remove()}} trong finally. Mau delegate (neu thuc su can) phai boc rieng nhu sau, khong the ke thua {{ThreadLocal<T>}} roi nhoi {{WeakReference}} vao cho {{T}}:
+**Cách 2: Vì sao WeakReference cho value không phải cách sửa chuẩn**
+{{ThreadLocalMap}} đã weak ở key và strong ở value. Bọc value trong {{WeakReference}} chỉ hợp khi value vẫn có strong reference ở nơi khác (ví dụ biến cục bộ đang dùng đến nó); nếu ThreadLocal là nơi giữ duy nhất thì sau GC {{get()}} có thể trả {{null}} bất kỳ lúc nào, và entry (chưa {{WeakReference}} đã bị clear) vẫn ở trong map đến khi gọi {{remove()}}. Vì vậy weak value không thay được {{remove()}} trong finally. Mẫu delegate (nếu thực sự cần) phải bọc riêng như sau, không thể kế thừa {{ThreadLocal<T>}} rồi nhồi {{WeakReference}} vào cho {{T}}:
 ~~~java
 class WeakValueLocal<T> {
     private final ThreadLocal<WeakReference<T>> local = new ThreadLocal<>();
@@ -11377,8 +11377,8 @@ class WeakValueLocal<T> {
 }
 ~~~
 
-**Cach 3: Don dep sau moi task bang afterExecute (ThreadFactory khong lam duoc viec nay)**
-{{ThreadFactory}} chi tao {{Thread}} cho worker; worker loop chay task lan luot tren cung thread, nen mot {{finally}} quanh {{Thread.run()}} trong ThreadFactory khong chay giua cac task. Don dep dung phai nam sau tung task: {{finally}} trong task/filter, hoac {{afterExecute}} cua executor, va chi xoa duoc cac ThreadLocal ma code biet ten:
+**Cách 3: Dọn dẹp sau mỗi task bằng afterExecute (ThreadFactory không làm được việc này)**
+{{ThreadFactory}} chỉ tạo {{Thread}} cho worker; worker loop chạy task lần lượt trên cùng thread, nên một {{finally}} quanh {{Thread.run()}} trong ThreadFactory không chạy giữa các task. Dọn dẹp đúng phải nằm sau từng task: {{finally}} trong task/filter, hoặc {{afterExecute}} của executor, và chỉ xóa được các ThreadLocal mà code biết tên:
 ~~~java
 class CleaningExecutor extends ThreadPoolExecutor {
     CleaningExecutor(int n) {
@@ -11389,36 +11389,36 @@ class CleaningExecutor extends ThreadPoolExecutor {
     }
 }
 ~~~
-Xoa moi entry mot luc bang cach clear toan bo {{ThreadLocalMap}} can reflection vao field private {{threadLocals}} cua {{Thread}} (va bang {{table}} ben trong {{ThreadLocalMap}} la class package-private); tren Java 17+ dieu nay can {{--add-opens java.base/java.lang=ALL-UNNAMED}} va rat de vo khi JDK doi implementation, nen chi dung trong cong cu chan doan, khong dung lam co che don dep thuong xuyen.
+Xóa mỗi entry một lúc bằng cách clear toàn bộ {{ThreadLocalMap}} cần reflection vào field private {{threadLocals}} của {{Thread}} (và bằng {{table}} bên trong {{ThreadLocalMap}} là class package-private); trên Java 17+ điều này cần {{--add-opens java.base/java.lang=ALL-UNNAMED}} và rất dễ vỡ khi JDK đổi implementation, nên chỉ dùng trong công cụ chẩn đoán, không dùng làm cơ chế dọn dẹp thường xuyên.
 
-**Cach 4: Dung virtual thread ngan han (StructuredTaskScope la preview tu Java 21)**
-Virtual thread chet cung task nen {{ThreadLocalMap}} cua no cung mat cung thread. {{StructuredTaskScope}} (preview tu Java 21, can {{--enable-preview}}) dam bao cac subtask ket thuc truoc khi owner tiep tuc, nhung chinh no khong tu xoa ThreadLocal - viec do la do virtual thread chet di.
+**Cách 4: Dùng virtual thread ngắn hạn (StructuredTaskScope là preview từ Java 21)**
+Virtual thread chết cùng task nên {{ThreadLocalMap}} của nó cũng mất cùng thread. {{StructuredTaskScope}} (preview từ Java 21, cần {{--enable-preview}}) đảm bảo các subtask kết thúc trước khi owner tiếp tục, nhưng chính nó không tự xóa ThreadLocal - việc đó là do virtual thread chết đi.
 
-### 6) Vi du doi thuc
-He thong e-commerce, {{ThreadPoolExecutor}} 50 thread. Filter {{RequestContextFilter}} dat {{ThreadLocal<RequestContext>}} chua {{HttpServletRequest}}, {{UserSession}}, {{ShoppingCart}}. Dev quen {{remove()}} trong finally. Peak 10k req/s. Sau 10 phut: heap 2GB -> 6GB, full GC 15s. Heap dump MAT: 50 thread, moi thread {{ThreadLocalMap}} co 1 entry {{RequestContext}} retained 40MB (giu request + session + cart). Tong retained 2GB. {{jcmd GC.class_histogram}} chi xac nhan co 50 instance {{RequestContext}} (bang so thread; cot {{bytes}} o day la shallow size), con so retained 40MB moi instance tinh tu heap dump/MAT. Sua: them {{CTX.remove()}} trong filter finally. Ket qua: heap on dinh 1.5GB, full GC bien mat.
+### 6) Ví dụ đời thực
+Hệ thống e-commerce, {{ThreadPoolExecutor}} 50 thread. Filter {{RequestContextFilter}} đặt {{ThreadLocal<RequestContext>}} chứa {{HttpServletRequest}}, {{UserSession}}, {{ShoppingCart}}. Dev quên {{remove()}} trong finally. Peak 10k req/s. Sau 10 phút: heap 2GB -> 6GB, full GC 15s. Heap dump MAT: 50 thread, mỗi thread {{ThreadLocalMap}} có 1 entry {{RequestContext}} retained 40MB (giữ request + session + cart). Tổng retained 2GB. {{jcmd GC.class_histogram}} chỉ xác nhận có 50 instance {{RequestContext}} (bằng số thread; cột {{bytes}} ở đây là shallow size), con số retained 40MB mỗi instance tính từ heap dump/MAT. Sửa: thêm {{CTX.remove()}} trong filter finally. Kết quả: heap ổn định 1.5GB, full GC biến mất.
 
-### 7) Tra loi mau khi phong van
-"ThreadLocal leak la van de kinh dien trong thread pool: thread duoc reuse, ThreadLocal khong tu dong xoa. Task dat gia tri (request context, transaction) ma khong goi remove() -> gia tri song mai trong thread, giu object graph lon. Toi phat hien bang heap dump MAT: Thread (GC root) -> threadLocals -> ThreadLocalMap -> value (RequestContext) retained 40MB moi thread. 50 thread = 2GB leak. jcmd GC.class_histogram cung cho thay so instance bang so thread (cot bytes la shallow size; retained size phai tinh tu heap dump). Sua: luon goi remove() trong finally. Production them: static analysis bat quen remove, don dep sau moi task bang afterExecute, hoac dung virtual thread ngan han (ThreadLocal chet cung thread). WeakReference cho value khong thay duoc remove()."
+### 7) Trả lời mẫu khi phỏng vấn
+"ThreadLocal leak là vấn đề kinh điển trong thread pool: thread được reuse, ThreadLocal không tự động xóa. Task đặt giá trị (request context, transaction) mà không gọi remove() -> giá trị sống mãi trong thread, giữ object graph lớn. Tôi phát hiện bằng heap dump MAT: Thread (GC root) -> threadLocals -> ThreadLocalMap -> value (RequestContext) retained 40MB mỗi thread. 50 thread = 2GB leak. jcmd GC.class_histogram cũng cho thấy số instance bằng số thread (cột bytes là shallow size; retained size phải tính từ heap dump). Sửa: luôn gọi remove() trong finally. Production thêm: static analysis bắt quên remove, dọn dẹp sau mỗi task bằng afterExecute, hoặc dùng virtual thread ngắn hạn (ThreadLocal chết cùng thread). WeakReference cho value không thay được remove()."
 
-### 8) Loi hay gap
-- Quen {{remove()}} trong finally (nhat la khi co exception).
-- Tao {{new ThreadLocal<>()}} moi moi request ma khong giu instance nao khac (key weak thanh stale, value bi giu den lan expunge tiep theo hoac thread chet).
-- Dung {{InheritableThreadLocal}} nhung khong clear o child thread.
-- Cho rang thread pool tu dong clear ThreadLocal (khong co).
-- Khong theo doi metric ThreadLocal entry count.
+### 8) Lỗi hay gặp
+- Quên {{remove()}} trong finally (nhất là khi có exception).
+- Tạo {{new ThreadLocal<>()}} mỗi mỗi request mà không giữ instance nào khác (key weak thành stale, value bị giữ đến lần expunge tiếp theo hoặc thread chết).
+- Dùng {{InheritableThreadLocal}} nhưng không clear ở child thread.
+- Cho rằng thread pool tự động clear ThreadLocal (không có).
+- Không theo dõi metric ThreadLocal entry count.
 
-### 9) Phong ngua
-- **Code convention**: moi {{ThreadLocal.set()}} bat buoc co try/finally/remove:
+### 9) Phòng ngừa
+- **Code convention**: mỗi {{ThreadLocal.set()}} bắt buộc có try/finally/remove:
 ~~~java
 CTX.set(val);
 try { /* work */ } finally { CTX.remove(); }
 ~~~
-- **Static analysis**: SpotBugs/Error Prong co rule bat ThreadLocal khong remove.
-- **Metric**: endpoint dem ThreadLocal entry moi thread, alert neu > 100 entry/thread hoac tong > 10000.
-- **Don dep sau moi task**: finally trong task/filter hoac {{afterExecute}} cua executor ({{ThreadFactory}} chi tao thread, khong don dep giua cac task).
-- **Java 21+**: virtual thread ngan han chet cung task nen ThreadLocal tu dong mat; StructuredTaskScope la preview tu Java 21 (can {{--enable-preview}}), dung tuy nhu cau fan-out/fan-in.
+- **Static analysis**: SpotBugs/Error Prong có rule bắt ThreadLocal không remove.
+- **Metric**: endpoint đếm ThreadLocal entry mỗi thread, alert nếu > 100 entry/thread hoặc tổng > 10000.
+- **Dọn dẹp sau mỗi task**: finally trong task/filter hoặc {{afterExecute}} của executor ({{ThreadFactory}} chỉ tạo thread, không dọn dẹp giữa các task).
+- **Java 21+**: virtual thread ngắn hạn chết cùng task nên ThreadLocal tự động mất; StructuredTaskScope là preview từ Java 21 (cần {{--enable-preview}}), dùng tùy nhu cầu fan-out/fan-in.
 
-### Lien he phong van`,
+### Liên hệ phỏng vấn`,
   exercises: [
     {
       title: 'ThreadLocalLeakDemo: mo phong leak ThreadLocal trong thread pool va sua boi remove',

@@ -5408,8 +5408,8 @@ Loi hay gap: dung for-each tren {{keySet()}} roi {{map.remove}} nem {{Concurrent
       'Biet IdentityHashMap dung == thay vi equals/hashCode, phu hop duyet do thi va proxy',
       'Phan biet weak key va weak value, va tai sao WeakHashMap khong tu don ngay lap tuc',
     ],
-    body: `### WeakHashMap: key la tham chieu yeu
-{{WeakHashMap}} la mot {{Map}} ma key duoc bo trong {{WeakReference}}. Khi mot key khong con strong reference o bat cu dau ngoai chinh map, GC se xoa weak reference => entry bi loai bo o lan truy cap ke tiep (hoac trong {{expungeStaleEntries}}).
+    body: `### WeakHashMap: key là tham chiếu yếu
+{{WeakHashMap}} là một {{Map}} mà key được bỏ trong {{WeakReference}}. Khi một key không còn strong reference ở bất cứ đâu ngoài chính map, GC sẽ xóa weak reference => entry bị loại bỏ ở lần truy cập kế tiếp (hoặc trong {{expungeStaleEntries}}).
 
 ~~~java
 Map<Class<?>, Meta> cache = new WeakHashMap<>();
@@ -5418,45 +5418,45 @@ Meta getMeta(Class<?> clazz) {
 }
 ~~~
 
-- Entry: key goi trong {{WeakReference}}, value giu **strong reference**.
-- GC chi xoa key khi khong con strong reference khac. **Khong tu don ngay lap tuc**: entry cu the van duoc {{size()}} tinh cho den khi ban tin duoc don.
-- Value **khong** weak. Neu value giu strong reference ngươc ve key, key se khong bao gi bi GC (vong tham chieu strong).
-- {{null}} key va {{null}} value deu duoc phep.
-- Khong thread-safe.
+- Entry: key gói trong {{WeakReference}}, value giữ **strong reference**.
+- GC chỉ xóa key khi không còn strong reference khác. **Không tự dọn ngay lập tức**: entry cụ thể vẫn được {{size()}} tính cho đến khi bản tin được dọn.
+- Value **không** weak. Nếu value giữ strong reference ngược về key, key sẽ không bao gi bị GC (vòng tham chiếu strong).
+- {{null}} key và {{null}} value đều được phép.
+- Không thread-safe.
 
-Use case dien hinh: luu metadata cho {{Class}} (vi du annotation, thong tin reflection). Khi {{ClassLoader}} unload class, key mat strong reference => entry tu bien mat, tranh rot bo nho metaspace.
+Use case điển hình: lưu metadata cho {{Class}} (ví dụ annotation, thông tin reflection). Khi {{ClassLoader}} unload class, key mất strong reference => entry tự biến mất, tránh rớt bộ nhớ metaspace.
 
-### IdentityHashMap: so sanh theo danh tinh
-{{IdentityHashMap}} dung {{==}} (danh tinh/object identity) thay vi {{equals}}/{{hashCode}} de dinh danh key. Hai object khac nhau du co noi dung giong het nhau van la hai key khac.
+### IdentityHashMap: so sánh theo danh tính
+{{IdentityHashMap}} dùng {{==}} (danh tính/object identity) thay vì {{equals}}/{{hashCode}} để định danh key. Hai object khác nhau dù có nội dung giống hệt nhau vẫn là hai key khác.
 
 ~~~java
 Map<LabeledNode, String> byContent = new HashMap<>();
-byContent.put(new LabeledNode("A"), "mot");   // a1
-byContent.put(new LabeledNode("A"), "hai");   // a2 co equals bang a1 -> ghi de
+byContent.put(new LabeledNode("A"), "một");   // a1
+byContent.put(new LabeledNode("A"), "hai");   // a2 có equals bằng a1 -> ghi đè
 // byContent.size() == 1
 
 Map<LabeledNode, String> byIdentity = new IdentityHashMap<>();
-byIdentity.put(new LabeledNode("A"), "mot");
+byIdentity.put(new LabeledNode("A"), "một");
 byIdentity.put(new LabeledNode("A"), "hai");
-// byIdentity.size() == 2 (hai key khac nhau theo ==)
+// byIdentity.size() == 2 (hai key khác nhau theo ==)
 ~~~
 
-Use case: duyet do thi (tranh hai nut "bang theo noi dung" bi coi la mot), proxy, mock framework, va bat cu noi dau can phan biet object theo dia chi bo nho thay vi gia tri. Khong thread-safe.
+Use case: duyệt đồ thị (tránh hai nút "bằng theo nội dung" bị coi là một), proxy, mock framework, và bất cứ nơi đâu cần phân biệt object theo địa chỉ bộ nhớ thay vì giá trị. Không thread-safe.
 
 ### Weak key vs weak value
-- WeakHashMap chi lam **key** yeu. Value con strong => neu value chua strong reference ngươc ve key, key khong bao gi bi GC.
-- Muon ca hai yeu thi can tu quan ly {{WeakReference}} cho value (vi du gia tri la {{WeakReference<Du lieu lon>}}).
+- WeakHashMap chỉ làm **key** yếu. Value còn strong => nếu value chứa strong reference ngược về key, key không bao gi bị GC.
+- Muốn cả hai yếu thì cần tự quản lý {{WeakReference}} cho value (ví dụ giá trị là {{WeakReference<Dữ liệu lớn>}}).
 
-### Vi dieu thuc
-Mot container DI luu metadata Reflection cho hang nghin {{Class}}. Dung {{HashMap}} thi metadata ton vin viien cung container, ngay khi class da bi unload => rot bo nho metaspace. Dung {{WeakHashMap<Class<?>, Meta>>}} thi khi class khong con duoc dung o dau khac, entry tu bien mat o lan truy cap ke. Canh bao: neu {{Meta}} giu strong reference ngươc ve {{Class}}, key se khong bao gi bi thu gom — phai kiem tra ca hai chieu.
+### Ví điều thực
+Một container DI lưu metadata Reflection cho hàng nghìn {{Class}}. Dùng {{HashMap}} thì metadata tồn vin viien cùng container, ngay khi class đã bị unload => rớt bộ nhớ metaspace. Dùng {{WeakHashMap<Class<?>, Meta>>}} thì khi class không còn được dùng ở đâu khác, entry tự biến mất ở lần truy cập kế. Cảnh báo: nếu {{Meta}} giữ strong reference ngược về {{Class}}, key sẽ không bao gi bị thu gom — phải kiểm tra cả hai chiều.
 
-### Tra loi mau khi pham van
-"WeakHashMap la map co key la weak reference: khi key khong con strong reference o noi khac, GC se xoa entry, rat hop cache metadata cho Class de tranh rot metaspace khi ClassLoader unload. Nhuoc diem la khong tu don ngay, size co the chua chinh xac, va value khong phai weak nen viec value giu strong ref ve key se chan GC. IdentityHashMap dung == thay vi equals/hashCode, dung can phan biet hai object co noi dung giong nhau, vi du duyet do thi. Ca hai khong thread-safe."
+### Trả lời mẫu khi pham vấn
+"WeakHashMap là map có key là weak reference: khi key không còn strong reference ở nơi khác, GC sẽ xóa entry, rất hợp cache metadata cho Class để tránh rớt metaspace khi ClassLoader unload. Nhược điểm là không tự dọn ngay, size có thể chưa chính xác, và value không phải weak nên việc value giữ strong ref về key sẽ chắn GC. IdentityHashMap dùng == thay vì equals/hashCode, dùng cần phân biệt hai object có nội dung giống nhau, ví dụ duyệt đồ thị. Cả hai không thread-safe."
 
-> Senior tip: WeakHashMap giai thich rot bo nho do key, khong phai do value. Neu value la object lon va giu strong reference ngươc ve key, ban van rot bo nho — hiem kiem tra ca hai chieu hoac dung WeakReference cho value cung. IdentityHashMap chi dung khi thuc can so sanh theo dia chi, dung dung lam "HashMap nhanh hon" vi muc dich khac nhau.
+> Senior tip: WeakHashMap giải thích rớt bộ nhớ do key, không phải do value. Nếu value là object lớn và giữ strong reference ngược về key, bạn vẫn rớt bộ nhớ — hiếm kiểm tra cả hai chiều hoặc dùng WeakReference cho value cũng. IdentityHashMap chỉ dùng khi thực cần so sánh theo địa chỉ, đừng dùng làm "HashMap nhanh hơn" vì mục đích khác nhau.
 
-### Liet he pham van
-Cau hay hoi: "WeakHashMap tu xoa entry ngay khi key khong con duoc tham chieu khong?" (khong, chi khi GC chay va khi truy cap/expunge), "Value trong WeakHashMap co yeu khong?" (khong, chi key yeu), "IdentityHashMap khac HashMap o diem nao khi class da override equals?" (HashMap dung equals, IdentityHashMap dung ==, nen hai object noi dung giong nhau la 1 key trong HashMap nhung 2 key trong IdentityHashMap), "Ca hai co thread-safe khong?" (khong). Hai bai tap duoi day bat ban viet IdentityHashMap cho do thi va WeakHashMap cho cache co ban.`,
+### Liet he pham vấn
+Câu hay hỏi: "WeakHashMap tự xóa entry ngay khi key không còn được tham chiếu không?" (không, chỉ khi GC chạy và khi truy cập/expunge), "Value trong WeakHashMap có yếu không?" (không, chỉ key yếu), "IdentityHashMap khác HashMap ở điểm nào khi class đã override equals?" (HashMap dùng equals, IdentityHashMap dùng ==, nên hai object nội dung giống nhau là 1 key trong HashMap nhưng 2 key trong IdentityHashMap), "Cả hai có thread-safe không?" (không). Hai bài tập dưới đây bắt bạn viết IdentityHashMap cho đồ thị và WeakHashMap cho cache cơ bản.`,
     exercises: [
       {
         title: 'Duyet do thi bang IdentityHashMap de phan biet nut cung noi dung',
@@ -5697,33 +5697,33 @@ Starter tat ca method ném {{UnsupportedOperationException}}("TODO"), test se th
       'Dung floorEntry, ceilingEntry, subMap, headMap, tailMap dung cach',
       'Tra bieu phi theo bac va tim khung gio trong bang TreeMap'
     ],
-    body: `### TreeMap la mot cay do-den sap xep theo key
+    body: `### TreeMap là một cây đỏ-đen sắp xếp theo key
 
-{{TreeMap}} luu cac entry theo **thu tu key** (tang dan theo {{Comparable}} hoac {{Comparator}}), ben trong la **cay do-den** tu can bang. Moi thao tac {{get}}/{{put}}/{{remove}} deu O(log n) vi phai di tu goc xuong la.
+{{TreeMap}} lưu các entry theo **thứ tự key** (tăng dần theo {{Comparable}} hoặc {{Comparator}}), bên trong là **cây đỏ-đen** tự cân bằng. Mỗi thao tác {{get}}/{{put}}/{{remove}} đều O(log n) vì phải đi từ gốc xuống lá.
 
-Khac voi {{HashMap}}:
-- {{HashMap}}: khong thu tu, O(1) trung binh, can {{equals}}/{{hashCode}}.
-- {{TreeMap}}: co thu tu, O(log n), can key {{Comparable}} hoac {{Comparator}}; key null khong duoc phep (tru khi dung Comparator xu ly null).
+Khác với {{HashMap}}:
+- {{HashMap}}: không thứ tự, O(1) trung bình, cần {{equals}}/{{hashCode}}.
+- {{TreeMap}}: có thứ tự, O(log n), cần key {{Comparable}} hoặc {{Comparator}}; key null không được phép (trừ khi dùng Comparator xử lý null).
 
-### NavigableMap: tim kiem theo khoang
+### NavigableMap: tìm kiếm theo khoảng
 
-{{TreeMap}} implement {{NavigableMap}}, bo sung nhieu phuong thuc huu ich:
+{{TreeMap}} implement {{NavigableMap}}, bổ sung nhiều phương thức hữu ích:
 
-| Phuong thuc | Y nghia |
+| Phương thức | Ý nghĩa |
 |---|---|
-| {{floorEntry(k)}} | entry co key lon nhat **<= k** |
-| {{ceilingEntry(k)}} | entry co key nho nhat **>= k** |
-| {{lowerEntry(k)}} | entry co key **< k** (nghiem ngat) |
-| {{higherEntry(k)}} | entry co key **> k** (nghiem ngat) |
-| {{firstEntry()}} / {{lastEntry()}} | nho nhat / lon nhat |
-| {{subMap(from, to)}} | view cac entry trong khoang [from, to) |
-| {{headMap(to)}} / {{tailMap(from)}} | view phan truoc / sau |
+| {{floorEntry(k)}} | entry có key lớn nhất **<= k** |
+| {{ceilingEntry(k)}} | entry có key nhỏ nhất **>= k** |
+| {{lowerEntry(k)}} | entry có key **< k** (nghiêm ngặt) |
+| {{higherEntry(k)}} | entry có key **> k** (nghiêm ngặt) |
+| {{firstEntry()}} / {{lastEntry()}} | nhỏ nhất / lớn nhất |
+| {{subMap(from, to)}} | view các entry trong khoảng [from, to) |
+| {{headMap(to)}} / {{tailMap(from)}} | view phần trước / sau |
 
-Cac phuong thuc {{*Map}} tra ve **view** (khong phai ban sao): sua view se anh huong map goc, va nguoc lai.
+Các phương thức {{*Map}} trả về **view** (không phải bản sao): sửa view sẽ ảnh hưởng map gốc, và ngược lại.
 
-### Tra bieu phi theo bac (floorEntry)
+### Trả biểu phí theo bậc (floorEntry)
 
-Bieu phi chuyen tien theo bac: tu 0 den 10 trieu phi 5000, 10-50 trieu phi 10000, tren 50 trieu phi 20000. Dung {{floorEntry}} de tim bac phu hop voi so tien:
+Biểu phí chuyển tiền theo bậc: từ 0 đến 10 triệu phí 5000, 10-50 triệu phí 10000, trên 50 triệu phí 20000. Dùng {{floorEntry}} để tìm bậc phù hợp với số tiền:
 
 ~~~java
 NavigableMap<Long, Long> feeByTier = new TreeMap<>();
@@ -5736,33 +5736,33 @@ Map.Entry<Long, Long> tier = feeByTier.floorEntry(amount);  // key 10_000_000
 long fee = tier.getValue();   // 10000
 ~~~
 
-{{floorEntry}} tra ve null neu khong co key <= amount (vi du amount am), nen can kiem tra null.
+{{floorEntry}} trả về null nếu không có key <= amount (ví dụ amount âm), nên cần kiểm tra null.
 
-### Tim khung gio trong
+### Tìm khung giờ trống
 
-Cho danh sach cac cuoc hop da dat (start, end), tim khung gio trong dau tien co do dai can thiet. Sap xep theo start bang TreeMap, roi duyet.
+Cho danh sách các cuộc họp đã đặt (start, end), tìm khung giờ trống đầu tiên có độ dài cần thiết. Sắp xếp theo start bằng TreeMap, rồi duyệt.
 
 ~~~java
 TreeMap<Integer, Integer> bookings = new TreeMap<>();  // start -> end
 bookings.put(9, 10); bookings.put(11, 12); bookings.put(14, 16);
-int need = 1;   // can 1 gio trong
-int cursor = 9;  // bat dau ngay
+int need = 1;   // cần 1 giờ trống
+int cursor = 9;  // bắt đầu ngay
 for (Map.Entry<Integer, Integer> e : bookings.entrySet()) {
-    if (e.getKey() - cursor >= need) { /* tim thay khung [cursor, cursor+need) */ break; }
+    if (e.getKey() - cursor >= need) { /* tìm thấy khung [cursor, cursor+need) */ break; }
     cursor = Math.max(cursor, e.getValue());
 }
 ~~~
 
-### Loi hay gap
+### Lỗi hay gặp
 
-- Key null: {{TreeMap}} nem {{NullPointerException}} khi put null key (tru khi Comparator xu ly null).
-- Sua key sau khi put: cay sap xep theo key cu, entry "mat" khoi cay.
-- Dung {{subMap}} roi goi {{put}} voi key ngoai khoang: nem {{IllegalArgumentException}}.
-- Iterating va sua cay dong thoi: {{ConcurrentModificationException}}.
+- Key null: {{TreeMap}} ném {{NullPointerException}} khi put null key (trừ khi Comparator xử lý null).
+- Sửa key sau khi put: cây sắp xếp theo key cũ, entry "mất" khỏi cây.
+- Dùng {{subMap}} rồi gọi {{put}} với key ngoài khoảng: ném {{IllegalArgumentException}}.
+- Iterating và sửa cây đồng thời: {{ConcurrentModificationException}}.
 
-### Lien he phong van
+### Liên hệ phỏng vấn
 
-Interviewer hay hoi: khi nao chon TreeMap thay vi HashMap, floorEntry dung de lam gi, subMap co phai ban sao khong, va vi sao key phai Comparable. Tra loi: chon TreeMap khi can du lieu sap xep hoac truy van theo khoang; floorEntry tra ve entry lon nhat <= k; subMap la view; key phai co thu tu.`,
+Interviewer hay hỏi: khi nào chọn TreeMap thay vì HashMap, floorEntry dùng để làm gì, subMap có phải bản sao không, và vì sao key phải Comparable. Trả lời: chọn TreeMap khi cần dữ liệu sắp xếp hoặc truy vấn theo khoảng; floorEntry trả về entry lớn nhất <= k; subMap là view; key phải có thứ tự.`,
     exercises: [
       {
         title: 'Tra bieu phi theo bac bang floorEntry',
@@ -5818,66 +5818,66 @@ Interviewer hay hoi: khi nao chon TreeMap thay vi HashMap, floorEntry dung de la
       'Biet 3 cach sua cau truc an toan: iterator.remove, removeIf, copy-then-modify',
       'Tranh loi sua cau truc trong for-each'
     ],
-    body: `### Fail-fast la gi
+    body: `### Fail-fast là gì
 
-Khi ban dang lặp qua mot collection ({{for-each}}, {{Iterator}}) va dong thoi **sua cau truc** (them/xoa phan tu) bang cach khac iterator, Java nem {{ConcurrentModificationException}} (CME). Day la hanh vi **fail-fast**: phat hien loi som thay vi de du lieu hong.
+Khi bạn đang lặp qua một collection ({{for-each}}, {{Iterator}}) và đồng thời **sửa cấu trúc** (thêm/xóa phần tử) bằng cách khác iterator, Java ném {{ConcurrentModificationException}} (CME). Đây là hành vi **fail-fast**: phát hiện lỗi sớm thay vì để dữ liệu hỏng.
 
-### Vi sao xay ra: modCount
+### Vì sao xảy ra: modCount
 
-Ben trong {{ArrayList}}, {{HashMap}}... co mot bien {{modCount}} (modification count). Moi lan sua cau truc (add/remove), {{modCount}} tang len 1. Khi tao {{Iterator}}, no luu {{expectedModCount = modCount}}. Moi buoc {{next()}}, iterator kiem tra {{modCount == expectedModCount}}; neu khac, nem CME.
+Bên trong {{ArrayList}}, {{HashMap}}... có một biến {{modCount}} (modification count). Mỗi lần sửa cấu trúc (add/remove), {{modCount}} tăng lên 1. Khi tạo {{Iterator}}, nó lưu {{expectedModCount = modCount}}. Mỗi bước {{next()}}, iterator kiểm tra {{modCount == expectedModCount}}; nếu khác, ném CME.
 
 ~~~java
 List<String> list = new ArrayList<>(List.of("a", "b", "c"));
-for (String s : list) {          // dung iterator ngam
-    if (s.equals("b")) list.remove(s);   // sua cau truc truc tiep -> modCount tang
+for (String s : list) {          // dùng iterator ngầm
+    if (s.equals("b")) list.remove(s);   // sửa cấu trúc trực tiếp -> modCount tăng
 }
-// lan next() tiep theo: modCount != expectedModCount -> CME
+// lần next() tiếp theo: modCount != expectedModCount -> CME
 ~~~
 
-Luu y: CME **khong** dam bao phat hien moi truong hop sua cau truc dong thoi; no chi la "best effort". Mot so collection (concurrent) khong nem CME ma tra ve ket qua "weakly consistent".
+Lưu ý: CME **không** đảm bảo phát hiện mọi trường hợp sửa cấu trúc đồng thời; nó chỉ là "best effort". Một số collection (concurrent) không ném CME mà trả về kết quả "weakly consistent".
 
-### 3 cach sua dung
+### 3 cách sửa đúng
 
-**1. iterator.remove()** — xoa phan tu hien tai qua iterator:
+**1. iterator.remove()** — xóa phần tử hiện tại qua iterator:
 
 ~~~java
 Iterator<String> it = list.iterator();
 while (it.hasNext()) {
-    if (it.next().equals("b")) it.remove();   // remove qua iterator, cap nhat expectedModCount
+    if (it.next().equals("b")) it.remove();   // remove qua iterator, cập nhật expectedModCount
 }
 ~~~
 
-**2. removeIf (Java 8+)** — ngan gon nhat:
+**2. removeIf (Java 8+)** — ngắn gọn nhất:
 
 ~~~java
 list.removeIf(s -> s.equals("b"));
 ~~~
 
-**3. Copy roi sua** — khi can sua phuc tap:
+**3. Copy rồi sửa** — khi cần sửa phức tạp:
 
 ~~~java
 List<String> copy = new ArrayList<>(list);
 for (String s : copy) { if (cond(s)) list.remove(s); }
 ~~~
 
-### Loi hay gap
+### Lỗi hay gặp
 
-- Sua cau truc trong for-each: CME.
-- Goi {{list.remove(obj)}} trong khi dang lặp: CME.
-- Dung {{removeIf}} nhung predicate co side-effect sua list: van CME.
-- {{ConcurrentModificationException}} cung xay ra khi 2 thread cung sua 1 ArrayList khong dong bo.
+- Sửa cấu trúc trong for-each: CME.
+- Gọi {{list.remove(obj)}} trong khi đang lặp: CME.
+- Dùng {{removeIf}} nhưng predicate có side-effect sửa list: vẫn CME.
+- {{ConcurrentModificationException}} cũng xảy ra khi 2 thread cùng sửa 1 ArrayList không đồng bộ.
 
-### Lien he phong van
+### Liên hệ phỏng vấn
 
-Interviewer hay hoi: vi sao CME xay ra, modCount la gi, cach xoa phan tu dung, va su khac nhau giua fail-fast va weakly consistent. Tra loi: CME do modCount mismatch; xoa dung bang iterator.remove hoac removeIf; concurrent collection nhu CopyOnWriteArrayList/ConcurrentHashMap la weakly consistent, khong nem CME.
+Interviewer hay hỏi: vì sao CME xảy ra, modCount là gì, cách xóa phần tử đúng, và sự khác nhau giữa fail-fast và weakly consistent. Trả lời: CME do modCount mismatch; xóa đúng bằng iterator.remove hoặc removeIf; concurrent collection như CopyOnWriteArrayList/ConcurrentHashMap là weakly consistent, không ném CME.
 
-### Them ve modCount va iterator
+### Thêm về modCount và iterator
 
-{{modCount}} tang moi khi them/xoa/clear. {{expectedModCount}} luu khi tao iterator. Kiem tra chi trong next() va hasNext(), nen neu khong con phan tu thi khong nem. remove() chi duoc goi 1 lan sau next(). ListIterator.add/set khong lam modCount tang (set) hoac tang (add). Copy-on-write dung snapshot nen khong nem CME.
+{{modCount}} tăng mỗi khi thêm/xóa/clear. {{expectedModCount}} lưu khi tạo iterator. Kiểm tra chỉ trong next() và hasNext(), nên nếu không còn phần tử thì không ném. remove() chỉ được gọi 1 lần sau next(). ListIterator.add/set không làm modCount tăng (set) hoặc tăng (add). Copy-on-write dùng snapshot nên không ném CME.
 
-### Vi du thuc te
+### Ví dụ thực tế
 
-Trong code production, khi loc danh sach theo dieu kien, dung removeIf de don gian va an toan. Khi can sua gia tri trong luc duyet, dung ListIterator.set. Khi can thread-safety, dung CopyOnWriteArrayList (doc nhieu ghi it) hoac collection concurrent. Luon kiem tra null va kich thuoc rong.`,
+Trong code production, khi lọc danh sách theo điều kiện, dùng removeIf để đơn giản và an toàn. Khi cần sửa giá trị trong lúc duyệt, dùng ListIterator.set. Khi cần thread-safety, dùng CopyOnWriteArrayList (đọc nhiều ghi ít) hoặc collection concurrent. Luôn kiểm tra null và kích thước rỗng.`,
     exercises: [
       {
         title: 'Xoa cac so chan dung removeIf',

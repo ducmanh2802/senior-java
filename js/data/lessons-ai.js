@@ -5809,54 +5809,54 @@ Gợi ý: dùng {{HashSet}}.`,
     'Gop ket qua BM25 va vector bang RRF (k=60) de tan dung ca hai.',
     'Cai dat Bm25Index.search va Rrf.fuse deterministic trong Java thuan.',
   ],
-  body: `**Tom tat:** Vector search (tim kiem vector: so sanh embedding - vector nhung) gioi gan nghia nhung bo sot tu khoa chinh xac nhu ma san pham PRD-1234 hoac ma loi ECONNRESET. BM25 la thuat toan xep hang tu khoa kinh dien (giong Elasticsearch/Lucene), tinh diem theo tf (tan suat tu trong tai lieu), idf (do hiem cua tu trong toan bo tap), va do dai tai lieu. Gop BM25 + vector bang RRF (Reciprocal Rank Fusion): moi tai lieu nhan 1/(k+rank) tu moi danh sach, tong lai -> tai lieu xuat hien o ca hai duoc thuong. k=60 la mac dinh pho bien.
+  body: `**Tóm tắt:** Vector search (tìm kiếm vector: so sánh embedding - vector nhúng) giỏi gần nghĩa nhưng bở sót từ khóa chính xác như mã sản phẩm PRD-1234 hoặc mã lỗi ECONNRESET. BM25 là thuật toán xếp hạng từ khóa kinh điển (giống Elasticsearch/Lucene), tính điểm theo tf (tần suất từ trong tài liệu), idf (độ hiếm của từ trong toàn bộ tập), và độ dài tài liệu. Gộp BM25 + vector bằng RRF (Reciprocal Rank Fusion): mỗi tài liệu nhận 1/(k+rank) từ mỗi danh sách, tổng lại -> tài liệu xuất hiện ở cả hai được thưởng. k=60 là mặc định phổ biến.
 
-### 1. Vi sao vector search bo sot ma?
-Embedding nen y nghia thanh vector; cac tu hiem (ma) bi hoa tan vao ngu canh. "PRD-1234 bi loi" va "san pham XYZ bi loi" co the co vector gan nhau. Khi nguoi dung hoi "PRD-1234", vector search tra ve san pham khac cung "bi loi". Can lexical search (tim kiem tu vung chinh xac) de bat dung ma.
+### 1. Vì sao vector search bở sót mã?
+Embedding nén ý nghĩa thành vector; các từ hiếm (mã) bị hòa tần vào ngữ cảnh. "PRD-1234 bị lỗi" và "sản phẩm XYZ bị lỗi" có thể có vector gần nhau. Khi người dùng hỏi "PRD-1234", vector search trả về sản phẩm khác cùng "bị lỗi". Cần lexical search (tìm kiếm từ vựng chính xác) để bắt dùng mã.
 
-### 2. BM25 - cong thuc va tung thanh phan
-Cho truy van q gom cac tu t, tai lieu d:
+### 2. BM25 - công thức và từng thành phần
+Cho truy vấn q gồm các từ t, tài liệu d:
 score(d,q) = sum over t in q of IDF(t) * [ f(t,d)*(k1+1) / ( f(t,d) + k1*(1 - b + b*|d|/avgdl) ) ]
 
-- f(t,d): tf = so lan t xuat hien trong d.
-- |d|: do dai d (so tu). avgdl: do dai trung binh cua moi tai lieu.
-- k1 (thuong 1.2-2.0): bao hoa tf.
-- b (thuong 0.75): kiem soat chuan hoa theo do dai.
-- IDF(t) = ln( (N - n(t) + 0.5) / (n(t) + 0.5) + 1 ), N = so tai lieu, n(t) = so tai lieu chua t.
+- f(t,d): tf = số lần t xuất hiện trong d.
+- |d|: độ dài d (số từ). avgdl: độ dài trung bình của mỗi tài liệu.
+- k1 (thường 1.2-2.0): bảo hòa tf.
+- b (thường 0.75): kiểm soát chữẩn hóa theo độ dài.
+- IDF(t) = ln( (N - n(t) + 0.5) / (n(t) + 0.5) + 1 ), N = số tài liệu, n(t) = số tài liệu chứa t.
 
-### 3. Vi du tinh tay 3 tai lieu
-D1: "loi PRD-1234 thanh toan" (3 tu)
-D2: "loi thanh toan the" (3 tu)
-D3: "huong dan su dung the" (4 tu)
+### 3. Ví dụ tính tay 3 tài liệu
+D1: "lỗi PRD-1234 thanh toán" (3 từ)
+D2: "lỗi thanh toán thẻ" (3 từ)
+D3: "hướng dẫn sử dụng thẻ" (4 từ)
 avgdl = (3+3+4)/3 = 10/3 ~ 3.33. N=3.
-Truy van "loi thanh toan": tu "loi" n=2, "thanh toan" n=2.
-IDF("loi") = ln((3-2+0.5)/(2+0.5)+1)=ln(1.5/2.5+1)=ln(1.6)=0.47.
-IDF("thanh toan") tuong tu = 0.47.
+Truy vấn "lỗi thanh toán": từ "lỗi" n=2, "thanh toán" n=2.
+IDF("lỗi") = ln((3-2+0.5)/(2+0.5)+1)=ln(1.5/2.5+1)=ln(1.6)=0.47.
+IDF("thanh toán") tương tự = 0.47.
 k1=1.5, b=0.75.
-D1: f("loi")=1, f("thanh toan")=1, |d|=3.
-Diem "loi": 0.47 * [1*(2.5)/(1+1.5*(1-0.75+0.75*3/3.33))].
+D1: f("lỗi")=1, f("thanh toán")=1, |d|=3.
+Điểm "lỗi": 0.47 * [1*(2.5)/(1+1.5*(1-0.75+0.75*3/3.33))].
 Denominator: 1 + 1.5*(0.25+0.675)=1+1.5*0.925=2.3875. Numerator 2.5. factor=1.047. contribution=0.492.
-"thanh toan" tuong tu=0.492. Tong D1=0.984.
-D2: tuong tu =0.984.
-D3: f ca hai =0 -> 0. Vay D1,D2 dong hang, D3 thap.
+"thanh toán" tương tự=0.492. Tổng D1=0.984.
+D2: tương tự =0.984.
+D3: f cả hai =0 -> 0. Vậy D1,D2 đồng hạng, D3 thấp.
 
-### 4. RRF gop BM25 + vector
-Moi he thong tra top-N theo thu tu. RRF score(d) = sum over lists L of 1/(k + rank_L(d)), rank bat dau tu 1. k=60 lam muot. Tai lieu xuat hien cao o ca hai danh sach duoc thuong lon; tai lieu chi xuat hien o mot danh sach van duoc diem nhung thap hon.
+### 4. RRF gộp BM25 + vector
+Mỗi hệ thống trả top-N theo thứ tự. RRF score(d) = sum over lists L of 1/(k + rank_L(d)), rank bắt đầu từ 1. k=60 làm mượt. Tài liệu xuất hiện cao ở cả hai danh sách được thưởng lớn; tài liệu chỉ xuất hiện ở một danh sách vẫn được điểm nhưng thấp hơn.
 
-Vi du: vector list [A,B,C], BM25 list [B,D,A]. k=60.
+Ví dụ: vector list [A,B,C], BM25 list [B,D,A]. k=60.
 A: 1/(60+1)+1/(60+3)=0.0164+0.0159=0.0323.
-B: 1/(60+2)+1/(60+1)=0.0161+0.0164=0.0325 -> B thang nhe.
-C: 0.0159. D: 0.0161. Ket qua [B,A,D,C] (theo diem giam dan, hoa thi id tang dan).
+B: 1/(60+2)+1/(60+1)=0.0161+0.0164=0.0325 -> B thắng nhẹ.
+C: 0.0159. D: 0.0161. Kết quả [B,A,D,C] (theo điểm giảm dần, hòa thì id tăng dần).
 
-### 5. Khi nao dung gi
-- BM25: truy van chua ma/ID/ten rieng/tu khoa chinh xac.
-- Vector: truy van tu nhien, dong nghia.
-- Hybrid (RRF): hau het production RAG nen dung hybrid de Recall@k cao hon.
+### 5. Khi nào dùng gì
+- BM25: truy vấn chứa mã/ID/tên riêng/từ khóa chính xác.
+- Vector: truy vấn tự nhiên, đồng nghĩa.
+- Hybrid (RRF): hầu hết production RAG nên dùng hybrid để Recall@k cao hơn.
 
-### Lien he phong van
-Tra loi "Lam sao RAG khong bo sot ma san pham?": giai thich embedding hoa tan tu hiem, them BM25 lexical, gop bang RRF k=60, do Recall@k tren golden set. Trade-off: hybrid ton them chi phi va do tre; phai chuan hoa tokenization (lowercase, tach dau gach ngang) nhat quan giua index va query.
+### Liên hệ phỏng vấn
+Trả lời "Làm sao RAG không bở sót mã sản phẩm?": giải thích embedding hòa tần từ hiếm, thêm BM25 lexical, gộp bằng RRF k=60, độ Recall@k trên golden set. Trade-off: hybrid tốn thêm chi phí và độ trễ; phải chữẩn hóa tokenization (lowercase, tách dấu gạch ngang) nhất quán giữa index và query.
 
-> Senior tip: BM25 cua Lucene dung IDF smoothing khac mot chut; khi cai tay phai khop convention test. Luon lowercase va tokenize nhat quan; neu khong, IDF sai hoan toan.`,
+> Senior tip: BM25 của Lucene dùng IDF smoothing khác một chút; khi cài tay phải khớp convention test. Luôn lowercase và tokenize nhất quán; nếu không, IDF sai hoàn toàn.`,
   exercises: [
     {
       title: 'Bm25Index.search va Rrf.fuse',
@@ -6078,42 +6078,42 @@ class Rrf {
     'Cai dat Mmr.select deterministic trong Java thuan.',
     'Biet khi nao dung MMR vs don gian lay top-k.',
   ],
-  body: `**Tom tat:** Top-k vector search thuong tra ve k chunk gan giong nhau (vi du 5 doan deu noi "phi thuong nien 300k"), gay lang phi context va giam da dang thong tin. MMR (Maximal Marginal Relevance) chon tung chunk tiep theo toi da hoa: lambda * relevance(chunk, query) - (1-lambda) * max_similarity(chunk, da chon). lambda=0.7-0.9 thien ve lien quan; lambda thap thien ve da dang. Ket qua vua lien quan vua bao phu nhieu khia canh.
+  body: `**Tóm tắt:** Top-k vector search thường trả về k chunk gần giống nhau (ví dụ 5 đoạn đều nói "phí thường niên 300k"), gây lãng phí context và giảm đa dạng thông tin. MMR (Maximal Marginal Relevance) chọn từng chunk tiếp theo tối đa hóa: lambda * relevance(chunk, query) - (1-lambda) * max_similarity(chunk, đã chọn). lambda=0.7-0.9 thiên về liên quan; lambda thấp thiên về đa dạng. Kết quả vừa liên quan vừa bảo phù nhiều khía cạnh.
 
-### 1. Van de da dang
-Neu 5 chunk top-k deu noi cung mot y, LLM nhan ngu canh du thua va co the bo sot thong tin khac (vi du dieu kien mien phi nam dau). Can re-ranking (xep hang lai) can bang lien quan va da dang.
+### 1. Vấn đề đa dạng
+Nếu 5 chunk top-k đều nói cùng một ý, LLM nhận ngữ cảnh dư thừa và có thể bở sót thông tin khác (ví dụ điều kiện miễn phí nằm đầu). Cần re-ranking (xếp hạng lại) cân bằng liên quan và đa dạng.
 
-### 2. Cong thuc MMR
-Cho tap ung vien C, da chon S (rong ban dau):
+### 2. Công thức MMR
+Cho tập ứng vìên C, đã chọn S (rỗng ban đầu):
 MMR = argmax_{c in C\\S} [ lambda * sim(c, query) - (1-lambda) * max_{s in S} sim(c, s) ]
-Khi S rong, phan da dang = 0. Lap cho den khi chon du k. sim thuong la cosine similarity giua embedding. Neu lambda=1 -> chi lay lien quan (giong top-k). lambda=0 -> chi da dang (it dung).
+Khi S rỗng, phần đa dạng = 0. Lặp cho đến khi chọn đủ k. sim thường là cosine similarity giữa embedding. Nếu lambda=1 -> chỉ lấy liên quan (giống top-k). lambda=0 -> chỉ đa dạng (ít dùng).
 
-### 3. Vi du
-Query "phi the". Ung vien:
+### 3. Ví dụ
+Query "phí thẻ". Ứng vìên:
 A relevance 0.9, B relevance 0.85, C relevance 0.8.
-sim(A,B)=0.95 (rat giong), sim(A,C)=0.3, sim(B,C)=0.25.
+sim(A,B)=0.95 (rất giống), sim(A,C)=0.3, sim(B,C)=0.25.
 lambda=0.7.
-Buoc 1: chon A (relevance cao nhat) -> S={A}.
-Buoc 2: MMR(B)=0.7*0.85 - 0.3*0.95 = 0.595-0.285=0.310. MMR(C)=0.7*0.8 - 0.3*0.3 = 0.56-0.09=0.470. Chon C (da dang hon).
-Buoc 3: chi con B -> chon B.
-Ket qua [A,C,B] thay vi [A,B,C] - tranh hai chunk gan giong nhau lien tiep.
+Bước 1: chọn A (relevance cao nhất) -> S={A}.
+Bước 2: MMR(B)=0.7*0.85 - 0.3*0.95 = 0.595-0.285=0.310. MMR(C)=0.7*0.8 - 0.3*0.3 = 0.56-0.09=0.470. Chọn C (đa dạng hơn).
+Bước 3: chỉ còn B -> chọn B.
+Kết quả [A,C,B] thay vì [A,B,C] - tránh hai chunk gần giống nhau liên tiếp.
 
-### 4. Khi nao dung MMR
-- Context window han che, can bao phu nhieu khia canh.
-- Tai lieu co nhieu doan lap lai (FAQ, policy).
-- Khong can khi da dedup chunk truoc (vi du chunking tot + dedup exact/near-duplicate).
+### 4. Khi nào dùng MMR
+- Context window hạn chế, cần bảo phủ nhiều khía cạnh.
+- Tài liệu có nhiều đoạn lặp lại (FAQ, policy).
+- Không cần khi đã dedup chunk trước (ví dụ chunking tốt + dedup exact/near-duplicate).
 
-### 5. Bien the va luu y trien khai
-- **Lambda tuning**: bat dau 0.7, do tren golden set; neu ket qua thieu da dang giam lambda, neu lac de tang.
-- **Near-duplicate dedup**: truoc MMR, loai chunk trung lap gan (cosine > 0.95) de giam kich thuoc ung vien.
-- **Max sim metric**: co the dung max cosine hoac max dot product (neu embedding chuan hoa thi tuong duong).
-- **Chi phi**: MMR O(k * N * d) voi d la so chieu, nhung N nho (top-20/50) nen re.
-- **Do luong**: do Recall@k va coverage (so khia canh duy nhat trong top-k) de chung minh MMR cai thien chat luong.
+### 5. Biến thể và lưu ý triển khai
+- **Lambda tuning**: bắt đầu 0.7, đo trên golden set; nếu kết quả thiếu đa dạng giảm lambda, nếu lạc đề tăng.
+- **Near-duplicate dedup**: trước MMR, loại chunk trùng lặp gần (cosine > 0.95) để giảm kích thước ứng vìên.
+- **Max sim metric**: có thể dùng max cosine hoặc max dot product (nếu embedding chữẩn hóa thì tương đương).
+- **Chi phí**: MMR O(k * N * d) với d là số chiều, nhưng N nhỏ (top-20/50) nên rẻ.
+- **Độ lượng**: đo Recall@k và coverage (số khía cạnh duy nhất trong top-k) để chứng minh MMR cải thiện chất lượng.
 
-### Lien he phong van
-Tra loi "Lam sao tranh 5 chunk giong nhau trong RAG?": neu MMR voi lambda, re-rank sau retrieve, trade-off lien quan vs da dang, do Recall@k va coverage. Neu lambda qua thap, ket qua da dang nhung kem lien quan -> tra loi sai.
+### Liên hệ phỏng vấn
+Trả lời "Làm sao tránh 5 chunk giống nhau trong RAG?": nếu MMR với lambda, re-rank sau retrieve, trade-off liên quan vs đa dạng, đo Recall@k và coverage. Nếu lambda quá thấp, kết quả đa dạng nhưng kém liên quan -> trả lời sai.
 
-> Senior tip: MMR chay tren tap ung vien nho (top-20/50) de re; sim dung embedding da co san, khong goi model them. Co the thay cosine bang dot product neu embedding da chuan hoa.`,
+> Senior tip: MMR chạy trên tập ứng vìên nhỏ (top-20/50) để re; sim dùng embedding đã có sẵn, không gọi model thêm. Có thể thay cosine bằng dot product nếu embedding đã chữẩn hóa.`,
   exercises: [
     {
       title: 'Mmr.select',

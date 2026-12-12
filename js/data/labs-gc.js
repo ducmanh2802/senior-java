@@ -3687,7 +3687,7 @@ public class TransactionHistoryService {
   ],
   answer: `**Tóm tắt:** Đây là **mixed GC quá dài do heap quá lớn so với live set**, không phải rò rỉ bộ nhớ và không phải Full GC. Heap 12 GB, vùng 4 MB → 3072 vùng; live set thực sau mixed GC chỉ khoảng 3 GB (khoảng 750–1152 vùng old chứa dữ liệu sống). Mỗi chu kỳ mixed, G1 phải copy đối tượng sống từ nhiều vùng old sang vùng mới; vì mỗi vùng còn chứa khoảng 40–60% đối tượng sống, chi phí evacuate cao, pause 850–950 ms. CPU còn dư vì đây là pause dừng toàn bộ ứng dụng, không phải thiếu CPU. Lộ trình: ngay lập tức {{-XX:MaxGCPauseMillis=100}} và giảm heap xuống 6–8 GB; ngắn hạn giảm allocation rate; dài hạn nâng JDK 21, dùng ZGC generational.
 
-### Doc GC log buoc buoc
+### Đọc GC log bước bước
 
 | Dòng log | Ý nghĩa |
 |---|---|
@@ -3700,13 +3700,13 @@ public class TransactionHistoryService {
 
 Vì sao mixed GC phải copy nhiều: old gen có 768 vùng, mỗi vùng 4 MB, tổng khoảng 3 GB. G1 chỉ chọn vùng "nhiều rác nhất" (garbage-first), nhưng nếu object sống phân tán đều (mỗi vùng 40–60% sống), gần như mọi vùng đều phải dọn, và mỗi vùng phải copy 1,6–2,4 MB object sống sang vùng mới. 256 vùng × khoảng 2 MB ≈ 500 MB object phải copy, với 8 worker mất khoảng 700 ms — khớp {{Evacuate Collection Set: 710.4ms}}. Tổng pause 830 ms, khớp p99 900 ms trên dashboard.
 
-### Tai sao heap 12 GB lam pause dai
+### Tại sao heap 12 GB làm pause dài
 
 - **IHOP 45%:** G1 chỉ bắt đầu concurrent mark khi old gen vượt 45% heap (khoảng 5,4 GB). Ở đây old khoảng 3 GB, dưới ngưỡng, nhưng chu kỳ khởi động vì young gần đầy (dòng {{Concurrent Start}} ở young GC). Khi chu kỳ đã bắt đầu, G1 dọn dần vùng old trong các mixed GC.
 - **Young quá lớn:** với heap 12 GB, G1 chọn Eden khoảng 620 vùng (khoảng 2,4 GB) để young GC ít hơn. Young GC thưa nhưng sau đó là mixed GC với nhiều vùng old.
 - **Live set nhỏ so với heap:** 3 GB live / 12 GB heap = 25%. Phần còn lại là "khoảng trống" G1 phải quản lý, làm mỗi quyết định (chọn vùng, kích thước young) thiên về "gom nhiều để bù".
 
-### Ba lua chon
+### Ba lựa chọn
 
 **Option A: {{-XX:MaxGCPauseMillis=100}} (hoặc 200)**
 - Cơ chế: G1 giảm kích thước young và số vùng old dọn mỗi mixed GC để cố gắng đạt mục tiêu pause. Kết quả: mixed GC ngắn hơn (khoảng 100–200 ms) nhưng **nhiều lần hơn**, tổng thời gian GC có thể tăng (throughput giảm).
@@ -3726,43 +3726,43 @@ Vì sao mixed GC phải copy nhiều: old gen có 768 vùng, mỗi vùng 4 MB, t
 - Nhược: không phải lời giải cho pause dài; cần thay đổi code (giảm object tạm trong hot path).
 - Khi nào dùng: luôn nên làm, nhưng không thay thế A hoặc B.
 
-**De xuat lo trinh:**
+**Đề xuất lộ trình:**
 1. **Ngay:** đặt {{-XX:MaxGCPauseMillis=100}}, giảm {{-Xmx}} xuống 8 GB (vẫn gấp hơn 2 lần live set 3 GB), đo lại. Thay đổi nhỏ, rủi ro thấp.
-2. **Ngan han:** toi uu hot path de giam allocation (audit log bat dong bo, lay theo trang thay het bo, tai su dung ObjectMapper), giam tan suat young va mixed GC.
-3. **Dai han:** tang len **JDK 21**, bat **ZGC generational**, do p99 va CPU. Neu CPU tang qua 10%, can nhac giu G1 voi heap 8 GB + MaxGCPauseMillis=100.
+2. **Ngắn hạn:** tối ưu hot path để giảm allocation (audit log bất đồng bộ, lấy theo trang thay hết bộ, tái sử dụng ObjectMapper), giảm tần suất young và mixed GC.
+3. **Dài hạn:** tăng lên **JDK 21**, bật **ZGC generational**, đo p99 và CPU. Nếu CPU tăng quá 10%, cân nhắc giữ G1 với heap 8 GB + MaxGCPauseMillis=100.
 
-### Khong phai leak va khong phai Full GC
+### Không phải leak và không phải Full GC
 
-- old_after_mixed o dinh khoang 3 GB (3.02, 3.04, 3.01 GB) -> live set khong tang theo thoi gian, khong co rò rỉ heap.
-- Khong co {{Pause Full}} trong log -> van de khong o Full GC.
-- CPU 40–55% con du -> khong thieu CPU, van de o do dai pause stop-the-world.
+- old_after_mixed ở đỉnh khoảng 3 GB (3.02, 3.04, 3.01 GB) -> live set không tăng theo thời gian, không có rò rỉ heap.
+- Không có {{Pause Full}} trong log -> vấn đề không ở Full GC.
+- CPU 40–55% còn dư -> không thiếu CPU, vấn đề ở độ dài pause stop-the-world.
 
-### Cach sua trong code (vi du)
+### Cách sửa trong code (ví dụ)
 
 ~~~java
 @Service
 public class TransactionHistoryService {
 
     private final TransactionRepository repo;
-    private final ObjectMapper mapper = new ObjectMapper();   // dung chung, khong tao moi request
-    private final AuditLogger auditLogger;                    // gui log bat dong bo, khong block request
+    private final ObjectMapper mapper = new ObjectMapper();   // dùng chung, không tạo mới request
+    private final AuditLogger auditLogger;                    // gửi log bất đồng bộ, không block request
 
     public TransactionPage history(String accountId, Pageable page) {
-        TransactionPage page = repo.findByAccount(accountId, page);   // lay theo trang, khong load toan bo
-        auditLogger.log("history", accountId, page.getTotalElements()); // khong serialize toan bo trang
+        TransactionPage page = repo.findByAccount(accountId, page);   // lấy theo trang, không load toàn bộ
+        auditLogger.log("history", accountId, page.getTotalElements()); // không serialize toàn bộ trang
         return page;
     }
 }
 ~~~
 
-### Alert va monitoring
+### Alert và monitoring
 
-- Canh bao khi {{gc_pause_p99}} > 200 ms trong 5 phút (hiện tại 800+ ms).
-- Canh bao khi {{rate(jvm_gc_pause_seconds_sum)}} > 0.1 (10% thoi gian la GC).
-- Theo doi allocation tren moi request; neu tang dot bien sau deploy, kiem tra code.
-- Neu mixed GC > 200 ms lien tuc, dat MaxGCPauseMillis hoac chuyen ZGC.
+- Cảnh báo khi {{gc_pause_p99}} > 200 ms trong 5 phút (hiện tại 800+ ms).
+- Cảnh báo khi {{rate(jvm_gc_pause_seconds_sum)}} > 0.1 (10% thời gian là GC).
+- Theo dõi allocation trên mỗi request; nếu tăng đột biến sau deploy, kiểm tra code.
+- Nếu mixed GC > 200 ms liên tục, đặt MaxGCPauseMillis hoặc chuyển ZGC.
 
-> Senior tip: Voi dich vu latency thap, **heap lon khong luon tot**. Live set 3 GB thi heap 6–8 GB la du; heap 12 GB lam moi mixed GC phai quan ly nhieu vung hon, pause dai hon. Khi thay mixed GC 800 ms nhung CPU du, khong nghĩ "thieu CPU" hay "leak" — hãy nhìn **Old regions** trong GC log va tinh: so vung x % object song x kich thuc vung = luong phai copy. Neu con so lon, hoac giam heap, hoac chuyen ZGC.`,
+> Senior tip: Với dịch vụ latency thấp, **heap lớn không luôn tốt**. Live set 3 GB thì heap 6–8 GB là đủ; heap 12 GB làm mỗi mixed GC phải quản lý nhiều vùng hơn, pause dài hơn. Khi thấy mixed GC 800 ms nhưng CPU dư, không nghĩ "thiếu CPU" hay "leak" — hãy nhìn **Old regions** trong GC log và tính: số vùng x % object sống x kích thực vùng = lượng phải copy. Nếu con số lớn, hoặc giảm heap, hoặc chuyển ZGC.`,
   rubric: [
     'Giai thich dung co che mixed GC dai: heap 12 GB vung 4 MB, old khoang 768 vung (~3 GB) thom, moi mixed copy khoang 500 MB object song, Evacuate Collection Set 700+ ms -> pause 800-900 ms; CPU du vi la stop-the-world.',
     'Lien he cau hinh: IHOP 45%, MaxGCPauseMillis mac dinh 200 ms, live set 3 GB/12 GB = 25%; giai thich vi sao G1 chon young lon va gom nhieu vung old moi mixed.',
@@ -5265,17 +5265,17 @@ Young GC: moi 300 ms, pause 50-80 ms, GC CPU 38%`
       'JFR cho thay StringBuilder la top allocation, tu thread xu ly request, ma code tao StringBuilder tam trong moi dong log.',
       'Phep cong chuoi voi + luon duoc tinh toan truoc khi goi log.debug, ngay khi DEBUG bi tat. Dung placeholder {} cua SLF4J de tham so chi duoc danh gia khi DEBUG bat.'
     ],
-    answer: `**Tom tat:** Ung dung dung phep cong chuoi (+) trong log.debug, tao ra StringBuilder tam thoi cho moi dong log ngay khi DEBUG bi tat. Cap phat khoang 6 GB/phut gat Young GC moi 300 ms, pause 50-80 ms, GC CPU 38%. Heap dung on dinh 2.5 GB chung minh khong co memory leak. Sua bang placeholder {} cua SLF4J va tu chon boc bang isDebugEnabled. Khong nen tang heap.
+    answer: `**Tóm tắt:** Ứng dụng dùng phép cộng chuỗi (+) trong log.debug, tạo ra StringBuilder tạm thời cho mỗi dòng log ngay khi DEBUG bị tắt. Cấp phát khoảng 6 GB/phút gặt Young GC mỗi 300 ms, pause 50-80 ms, GC CPU 38%. Heap đứng ổn định 2.5 GB chứng minh không có memory leak. Sửa bằng placeholder {} của SLF4J và tự chọn bọc bằng isDebugEnabled. Không nên tăng heap.
 
-### Nguyen nhan goc
+### Nguyên nhân gốc
 
-Trong Java, phep cong chuoi voi + duoc compiler dich thanh new StringBuilder().append(...).toString(). Moi lan goi:
+Trong Java, phép cộng chuỗi với + được compiler dịch thành new StringBuilder().append(...).toString(). Mỗi lần gọi:
 
-log.debug("Da xu ly don " + orderId + " cua khach " + customerName + " tong " + total);
+log.debug("Đã xử lý đơn " + orderId + " của khách " + customerName + " tổng " + total);
 
-may ao tao mot StringBuilder va nhieu String trung gian, roi goi log.debug. Neu Logback dang o muc INFO, debug message bi bo qua, nhung StringBuilder da duoc tao va phai duoc GC. Voi 5-10 dong log moi request va hang ngan request/giay, cap phat dat vay GB/phut, Eden vung nhanh day, Young GC kich hoat moi 300 ms.
+máy ảo tạo một StringBuilder và nhiều String trung gian, rồi gọi log.debug. Nếu Logback đang ở mức INFO, debug message bị bỏ qua, nhưng StringBuilder đã được tạo và phải được GC. Với 5-10 dòng log mỗi request và hàng ngàn request/giây, cấp phát đạt vậy GB/phút, Eden vùng nhanh đầy, Young GC kích hoạt mỗi 300 ms.
 
-### Dan chung
+### Dẫn chứng
 
 GC log:
 
@@ -5285,43 +5285,43 @@ GC log:
 [2026-11-20T14:00:00.600+0700][0.600s][info][gc] GC(2) Pause Young (Allocation Failure) 890M->212M(4096M), 0.058s
 ~~~
 
-- Young GC moi 300 ms chinh xac (0.000, 0.300, 0.600, 0.900, 1.200, 1.500 giay).
-- 850M->210M(4096M): sau moi GC chi con song 210 MB, heap 4 GB con rat trong, khong het day ma la Eden day do cap phat cao.
-- Pause 50-80 ms, GC CPU 38%, phan lon CPU dung cho GC thay vi xu ly request.
+- Young GC mỗi 300 ms chính xác (0.000, 0.300, 0.600, 0.900, 1.200, 1.500 giây).
+- 850M->210M(4096M): sau mỗi GC chỉ còn sống 210 MB, heap 4 GB còn rất trống, không hết đầy mà là Eden đầy do cấp phát cao.
+- Pause 50-80 ms, GC CPU 38%, phần lớn CPU dùng cho GC thay vì xử lý request.
 
 JFR:
-- StringBuilder: 1840 MB, 46 trieu instances, tu thread http-nio-8080-exec.
+- StringBuilder: 1840 MB, 46 triệu instances, từ thread http-nio-8080-exec.
 - String[]: 950 MB.
-- Cap phat: 6 GB/phut.
+- Cấp phát: 6 GB/phút.
 
-Heap dung on dinh 2.5 GB, khong tang thoi gian, khong co memory leak.
+Heap đứng ổn định 2.5 GB, không tăng thời gian, không có memory leak.
 
-### Cach sua
+### Cách sửa
 
-1. Dung placeholder {} cua SLF4J:
+1. Dùng placeholder {} của SLF4J:
 ~~~java
-log.debug("Da xu ly don {} cua khach {} tong {} luc {}", orderId, customerName, total, now);
+log.debug("Đã xử lý đơn {} của khách {} tổng {} lúc {}", orderId, customerName, total, now);
 ~~~
-Voi SLF4J, cac tham so chi duoc chuyen thanh chuoi khi DEBUG bat. Neu Logback o muc INFO, khong tao StringBuilder nao.
+Với SLF4J, các tham số chỉ được chuyển thành chuỗi khi DEBUG bật. Nếu Logback ở mức INFO, không tạo StringBuilder nào.
 
-2. Tu chon: boc bang isDebugEnabled cho doi tuong tốn kém de tao chuoi:
+2. Tự chọn: bọc bằng isDebugEnabled cho đối tượng tốn kém để tạo chuỗi:
 ~~~java
 if (log.isDebugEnabled()) {
-    log.debug("Da xu ly don {} cua khach {} tong {}", orderId, customerName, expensiveToString());
+    log.debug("Đã xử lý đơn {} của khách {} tổng {}", orderId, customerName, expensiveToString());
 }
 ~~~
-isDebugEnabled tránh goi expensiveToString() khi DEBUG tat.
+isDebugEnabled tránh gọi expensiveToString() khi DEBUG tắt.
 
-3. Khong nen dung phep cong + trong log.debug, log.info, ngay khi muc log bi tat.
+3. Không nên dùng phép cộng + trong log.debug, log.info, ngay khi mức log bị tắt.
 
-### Phong ngua
+### Phòng ngừa
 
-- Code review: cam phep cong chuoi (+) trong cac lenh log.debug/log.info/log.trace.
-- Theo doi cap phat va Young GC tan suat qua JFR / GC log; Young GC duoi 1 giay mot lan la binh thuong, moi 300 ms la bat thuong.
-- Alert khi GC CPU 20% lien tuc.
-- Trong production, de Logback o muc INFO hoac WARN, chi bat DEBUG tam thoi khi debug su co.
+- Code review: cấm phép cộng chuỗi (+) trong các lệnh log.debug/log.info/log.trace.
+- Theo dõi cấp phát và Young GC tần suất qua JFR / GC log; Young GC dưới 1 giây một lần là bình thường, mỗi 300 ms là bất thường.
+- Alert khi GC CPU 20% liên tục.
+- Trong production, để Logback ở mức INFO hoặc WARN, chỉ bật DEBUG tạm thời khi debug sự cố.
 
-> Senior tip: Phep cong chuoi trong log.debug la ke giet silencio cua throughput, heap khong rot rinh nhung cap phat cao lam GC CPU tieu tốn 30-40%. Luon dung placeholder {} cua SLF4J, no mien phi khi DEBUG tat. Neu doi tuong log tốn kém de tao chuoi, boc bang isDebugEnabled. Tang heap khong sua van de cap phat, chi lam Young GC it lan hon nhung moi lan dai hon.`,
+> Senior tip: Phép cộng chuỗi trong log.debug là kẻ giết silencio của throughput, heap không rột rình nhưng cấp phát cao làm GC CPU tiêu tốn 30-40%. Luôn dùng placeholder {} của SLF4J, nó miễn phí khi DEBUG tắt. Nếu đối tượng log tốn kém để tạo chuỗi, bọc bằng isDebugEnabled. Tăng heap không sửa vấn đề cấp phát, chỉ làm Young GC ít lần hơn nhưng mỗi lần dài hơn.`,
     rubric: [
       'Giai thich dung co che: phep cong + trong log.debug tao StringBuilder tam ngay khi DEBUG bi tat.',
       'Dang chung GC log: Young GC moi 300 ms, pause 50-80 ms, 850M->210M(4096M) chi con 210 MB, heap con trong.',
@@ -10801,16 +10801,16 @@ public class OrderAsyncService implements OrderAsyncServiceInterface {
     category: 'gc',
     title: 'ThreadLocal giữ buffer to trong pool luong: heap tang dan, Full GC lap',
     level: 'senior',
-    scenario: `**Bo canh:** VinaShip van hanh service route-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 4 vCPU, gioi han bo nho 6Gi) tinh duong di giao hang cho don hang. De khoan truyen doi tuong nguc canh qua nhieu tang, team dung mot ThreadLocal tich giu RouteContext cua moi luong. Moi RouteContext chua danh sach diem dung (stops) va mot byte[] ban ve tuyen duong (khoang 100 KB). Pod co 200 luong Tomcat (maxThreads). Luu luong on dinh khoang 600 request/giay, moi luong xu ly khoang 3 request/giay.
+    scenario: `**Bộ cảnh:** VinaShip van hành service route-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 4 vCPU, giới hạn bộ nhỏ 6Gi) tinh duong đi giao hang cho đơn hang. Để khôan truyen đối tuong ngục cảnh qua nhiều tăng, team dùng một ThreadLocal tich giu RouteContext của moi luồng. Moi RouteContext chứa danh sách điểm dùng (stops) và một byte[] ban về tuyen duong (khoảng 100 KB). Pod có 200 luồng Tomcat (maxThreads). Lưu luồng on dinh khoảng 600 request/giay, moi luồng xu ly khoảng 3 request/giay.
 
 Thuat nghia giai thich:
-- ThreadLocal: bien luu gia tri rieng cho moi luong. Gia tri dat vao ThreadLocal chi luong do moi doc duoc, dung de truyen du lieu khong can truyen tham so qua tung ham.
-- ThreadLocalMap: moi luong giu mot ban do noi bo chua cac muc ThreadLocal -> gia tri. Chu y: khoa (ThreadLocal object) la tham kiem yeu (weak reference), nhung gia tri (value) la tham kiem manh — value se ton tai loi khi muc con trong ban do.
-- GC root: luong (java.lang.Thread) la goc (root) cua GC; moi thong luong giu, bao gom ThreadLocalMap va gia tri trong no, duoc coi la con song va khong bi GC thu hoi.
+- ThreadLocal: biến lưu giá trí rieng cho moi luồng. Giá trí dat vao ThreadLocal chi luồng do moi doc được, dùng để truyen du lieu không can truyen tham số qua tung ham.
+- ThreadLocalMap: moi luồng giu một ban do noi bộ chứa các muc ThreadLocal -> giá trí. Chu y: khoa (ThreadLocal object) là tham kiểm yêu (weak reference), nhung giá trí (value) là tham kiểm mạnh — value se ton tai lỗi khi muc con trong ban do.
+- GC root: luồng (java.lang.Thread) là gốc (root) của GC; moi thong luồng giu, bao gom ThreadLocalMap và giá trí trong no, được coi là con song và không bi GC thu hoi.
 
-Trieu chung: Tu 10:00-16:00 ngay 15/01/2027 (ca lam viec cao diem), heap Old Gen sau moi GC tang dan: 1,2 GB -> 2,1 GB -> 3,0 GB, du luu luong khong doi va khong co ban dich moi. Young GC hiem (khoang moi 20 giay), nhung Old Gen sau GC khong ve day cu. Co Pause Full (G1 Compaction Pause) khoang 2 giay, p99 API route tang tu 120 ms len 1,4 giay. Khong co OutOfMemoryError ngay lap tuc, nhung pod sap het heap. Dev nghi memory leak va de xac tang heap len 8 GB.
+Trieu chung: Tu 10:00-16:00 ngày 15/01/2027 (ca làm viec cao điểm), heap Old Gen sau moi GC tăng dần: 1,2 GB -> 2,1 GB -> 3,0 GB, du lưu luồng không đối và không có ban dịch moi. Young GC hiem (khoảng moi 20 giay), nhung Old Gen sau GC không về day cu. Có Pause Full (G1 Compaction Pause) khoảng 2 giay, p99 API route tăng tu 120 ms len 1,4 giay. Không có OutOfMemoryError ngày lap tức, nhung pod sap hết heap. Dev nghi memory leak và để xác tăng heap len 8 GB.
 
-Du lieu thu cap: Hai lan jcmd 1 GC.class_histogram cach nhau 2 giay, GC log, thread dump, metric heap theo gio, va ma nghia RouteContext va RouteService.`,
+Du lieu thu cấp: Hai lan jcmd 1 GC.class_histogram cách nhau 2 giay, GC log, thread dump, metric heap theo gio, và ma nghia RouteContext và RouteService.`,
     artifacts: [
       {
         name: 'class-histogram-2-samples.txt',
@@ -10843,61 +10843,61 @@ Du lieu thu cap: Hai lan jcmd 1 GC.class_histogram cach nhau 2 giay, GC log, thr
     'Thread dump: 200 luong http-nio-8080-exec-XX, moi luong trong dominator tree giu mot RouteContext. So Entry bang so luong (200), khong tang, nhung gia tri (Stop, [B) tang.',
     'Heap trend: old_gen_after_gc 1200 -> 1900 -> 2600 -> 3000 MB, khong ve day cu. Leak thi day tang; day la leak do ThreadLocal giu.',
     ],
-    answer: `**Tom tat:** Day la roi riet bo nho do ThreadLocal. RouteService.CTX la mot ThreadLocal static, gia tri la tham kiem manh, va code khong bao giu goi CTX.remove(). Moi luong Tomcat (200 luong) giu mot RouteContext rieng; ben trong stops chi duoc addAll() theo moi request, khong bao giu clear(). Ket qua: RouteContext cua moi luong phinh to dan theo thoi gian, giu khoang 100 KB-1 MB byte[] (mapSnapshot) va hang tram Stop. Vi luong la GC root va CTX static, GC khong bao giu thu hoi cac doi tuong nay. Old Gen sau GC tang tu 1,2 GB len 3,0 GB trong 2 giay, gay Full GC va p99 tang. Sua goc: goi CTX.remove() trong cuoi sau moi request va c.stops.clear() (hoac tao RouteContext moi moi request, khong dung ThreadLocal); khong tang heap.
+    answer: `**Tom tat:** Day là roi riet bộ nhỏ do ThreadLocal. RouteService.CTX là một ThreadLocal static, giá trí là tham kiểm mạnh, và code không bao giu goi CTX.remove(). Moi luồng Tomcat (200 luồng) giu một RouteContext rieng; ben trong stops chi được addAll() theo moi request, không bao giu clear(). Ket qua: RouteContext của moi luồng phinh to dần theo thoi gian, giu khoảng 100 KB-1 MB byte[] (mapSnapshot) và hang tram Stop. Vi luồng là GC root và CTX static, GC không bao giu thu hoi các đối tuong nay. Old Gen sau GC tăng tu 1,2 GB len 3,0 GB trong 2 giay, gay Full GC và p99 tăng. Sửa gốc: goi CTX.remove() trong cuối sau moi request và c.stops.clear() (hoặc tao RouteContext moi moi request, không dùng ThreadLocal); không tăng heap.
 
-### Nguyen nhan goc: ThreadLocal va GC root
+### Nguyen nhan gốc: ThreadLocal và GC root
 
-1. ThreadLocal luu gia tri rieng luong. Khi goi CTX.get(), JVM tra ve RouteContext gom voi luong hien tai. Neu luong A dat RouteContext A, luong B doc duoc RouteContext B, khong anh huong lan nhau. Dieu nay co ich de truyen nguc canh request khong can truyen tham so qua tung ham.
+1. ThreadLocal lưu giá trí rieng luồng. Khi goi CTX.get(), JVM tra về RouteContext gom với luồng hiện tai. Neu luồng A dat RouteContext A, luồng B doc được RouteContext B, không anh huong lan nhau. Dieu nay có ich để truyen ngục cảnh request không can truyen tham số qua tung ham.
 
-2. Gia tri trong ThreadLocalMap la tham kiem manh. Ban do noi bo cua luong (ThreadLocalMap) giu cac muc Entry. Khoa (ThreadLocal object) la tham kiem yeu: neu doi tuong ThreadLocal khong con ai tham kiem, muc co the duoc dor khi ban do tiep can. Nhung gia tri (value) la tham kiem manh: value ton tai loi khi muc con trong ban do. O day CTX la static final, nen doi tuong ThreadLocal CTX luong duoc giu (GC root qua class) -> khoa khong bao giu bi thu -> gia tri RouteContext cung khong bao giu bi thu.
+2. Giá trí trong ThreadLocalMap là tham kiểm mạnh. Ban do noi bộ của luồng (ThreadLocalMap) giu các muc Entry. Khoa (ThreadLocal object) là tham kiểm yêu: neu đối tuong ThreadLocal không con ai tham kiểm, muc có the được dor khi ban do tiep can. Nhung giá trí (value) là tham kiểm mạnh: value ton tai lỗi khi muc con trong ban do. O day CTX là static final, nen đối tuong ThreadLocal CTX luồng được giu (GC root qua class) -> khoa không bao giu bi thu -> giá trí RouteContext cung không bao giu bi thu.
 
-3. Luong la GC root. Moi luong Tomcat (java.lang.Thread) la goc cua GC. Thread.threadLocals -> ThreadLocalMap -> Entry.value (RouteContext) -> stops (ArrayList) -> Stop -> mapSnapshot (byte[]). Tat ca nam trong duong dan den GC root, nen GC coi chung la con song va khong bao giu dor.
+3. Luồng là GC root. Moi luồng Tomcat (java.lang.Thread) là gốc của GC. Thread.threadLocals -> ThreadLocalMap -> Entry.value (RouteContext) -> stops (ArrayList) -> Stop -> mapSnapshot (byte[]). Tat ca nam trong duong dần den GC root, nen GC coi chung là con song và không bao giu dor.
 
-4. stops chi them, khong xoa. c.stops.addAll(fetchStops(orderId)) them 5-20 Stop moi request. RouteContext duoc dung lai cho cung mot luong (vi withInitial tra ve cung doi tuong), nen stops don dan qua hang nghìn request. Moi Stop kem mapSnapshot khoang 500 KB, mot luong xu ly 3 request/giay -> moi giay moi luong giu them hang MB, 200 luong tich luuy hang chuc MB moi phut.
+4. stops chi them, không xóa. c.stops.addAll(fetchStops(orderId)) them 5-20 Stop moi request. RouteContext được dùng lai cho cung một luồng (vi withInitial tra về cung đối tuong), nen stops đơn dần qua hang nghìn request. Moi Stop kem mapSnapshot khoảng 500 KB, một luồng xu ly 3 request/giay -> moi giay moi luồng giu them hang MB, 200 luồng tich luuy hang chuc MB moi phut.
 
-### Dan chung tu artifact
+### Dần chung tu artifact
 
-| Chung cer | Gia tri / dong trich | Nghia |
+| Chung cer | Giá trí / dong trich | Nghia |
 |---|---|---|
-| Histogram Sample 1 | ThreadLocal$ThreadLocalMap$Entry: 200 instance | Bang so luong Tomcat (200), moi luong mot muc |
-| Histogram Sample 2 | ThreadLocal$ThreadLocalMap$Entry: van 200 instance | So luong khong doi, roi riet khong phai do tao luong moi |
-| Histogram Sample 1 -> 2 | vn.shipnow.route.Stop: 412.000 -> 1.680.000; [B: 2,4 trieu -> 8,9 trieu | Du lieu trong RouteContext cua moi luong tang gap 4-7 lan |
-| Thread dump | 200 luong http-nio-8080-exec-XX, dominator: Thread -> ThreadLocalMap -> Entry -> RouteContext -> stops -> Stop -> [B | GC root la luong, giu RouteContext vin vi th |
-| Heap trend | old_gen_after_gc: 1200 -> 1900 -> 2600 -> 3000 MB, khong ve day cu | Live set tang do ThreadLocal giu, khong phai loi do luong |
+| Histogram Sample 1 | ThreadLocal$ThreadLocalMap$Entry: 200 instance | Bang số luồng Tomcat (200), moi luồng một muc |
+| Histogram Sample 2 | ThreadLocal$ThreadLocalMap$Entry: van 200 instance | Số luồng không đối, roi riet không phải do tao luồng moi |
+| Histogram Sample 1 -> 2 | vn.shipnow.route.Stop: 412.000 -> 1.680.000; [B: 2,4 trieu -> 8,9 trieu | Du lieu trong RouteContext của moi luồng tăng gap 4-7 lan |
+| Thread dump | 200 luồng http-nio-8080-exec-XX, dominator: Thread -> ThreadLocalMap -> Entry -> RouteContext -> stops -> Stop -> [B | GC root là luồng, giu RouteContext vin vi th |
+| Heap trend | old_gen_after_gc: 1200 -> 1900 -> 2600 -> 3000 MB, không về day cu | Live set tăng do ThreadLocal giu, không phải lỗi do luồng |
 
-### Cach sua
+### Cách sửa
 
-Ngan han (deploy ngay):
-1. Goi CTX.remove() trong cuoi sau moi request, de RouteContext cua luong co the duoc GC khi khong dung.
-2. Trong compute(), goi c.stops.clear() dau tien (hoac tao RouteContext moi) de khong don stop cu.
+Ngan hạn (deploy ngày):
+1. Goi CTX.remove() trong cuối sau moi request, để RouteContext của luồng có the được GC khi không dùng.
+2. Trong compute(), goi c.stops.clear() dau tien (hoặc tao RouteContext moi) để không đơn stop cu.
 
 ~~~java
 public RouteResult compute(String orderId) {
     RouteContext c = CTX.get();
     try {
-        c.stops.clear();                              // khong don stops cu
+        c.stops.clear();                              // không đơn stops cu
         c.stops.addAll(fetchStops(orderId));
         c.routePolyline = encodePolyline(...);
         return buildResult(c);
     } finally {
-        CTX.remove();                                 // QUAN TRONG: giai phong nguc canh cua luong
+        CTX.remove();                                 // QUAN TRONG: giai phong ngục cảnh của luồng
     }
 }
 ~~~
 
-Dai han:
-- Tran dung ThreadLocal de giu doi tuong lon (byte[], danh sach) trong luong pool; coi no nhu bien cu local (tao moi, dung xong tha).
-- Gioi han maxThreads (Tomcat) de so ThreadLocal giu phai kiem soat.
-- Them code review: cam ThreadLocal.withInitial() giu gia tri lon neu khong co remove() tuong ung; yeu cuoi goi remove().
+Dài hạn:
+- Tran dùng ThreadLocal để giu đối tuong lớn (byte[], danh sách) trong luồng pool; coi no nhu biến cu local (tao moi, dùng xong tha).
+- Giới hạn maxThreads (Tomcat) để số ThreadLocal giu phải kiểm soat.
+- Them code review: cam ThreadLocal.withInitial() giu giá trí lớn neu không có remove() tuong ung; yêu cuối goi remove().
 
 ### Phong ngua
 
-- Code review: cam gia tri lon (byte[], List, Bitmap) trong ThreadLocal tru khi co remove() ro rang.
-- Static analysis: tim ThreadLocal.withInitial va ThreadLocal.set khong co remove() cung pham vi.
-- Gian sat: alert khi old_gen_after_gc tang dan qua 2-3 lan lay mau trong luu luong on dinh; thread dump khi nghi leak, xem dominator tree cua java.lang.Thread.
-- Kiem thu: chay soak test nhieu giay voi luu luong thuc, quan sát histogram ThreadLocal$ThreadLocalMap$Entry va gia tri giu boi luong.
+- Code review: cam giá trí lớn (byte[], List, Bitmap) trong ThreadLocal tru khi có remove() ro rang.
+- Static analysis: tim ThreadLocal.withInitial và ThreadLocal.set không có remove() cung pham vi.
+- Gian sat: alert khi old_gen_after_gc tăng dần qua 2-3 lan lay mau trong lưu luồng on dinh; thread dump khi nghi leak, xem dominator tree của java.lang.Thread.
+- Kiểm thu: chay soak test nhiều giay với lưu luồng thực, quan sát histogram ThreadLocal$ThreadLocalMap$Entry và giá trí giu boi luồng.
 
-> Senior tip: Roi riet ThreadLocal rat kho nhin tu heap dump don le vi doi tuong bi giu boi luong, khong phai bo map static thuong. Khi thay Old Gen sau GC tang dan, luu luong khong doi, hãy lay thread dump va xem dominator tree cua java.lang.Thread — neu thay ThreadLocalMap giu doi tuong lon, ban da tim roi riet. Luon coi ThreadLocal nhu bien to cuc cua luong: gi gi vao luong, luong giu ma den khi ban goi remove() hoac luong chet.`,
+> Senior tip: Roi riet ThreadLocal rat kho nhin tu heap dump đơn le vi đối tuong bi giu boi luồng, không phải bộ map static thuong. Khi thay Old Gen sau GC tăng dần, lưu luồng không đối, hãy lay thread dump và xem dominator tree của java.lang.Thread — neu thay ThreadLocalMap giu đối tuong lớn, ban da tim roi riet. Luôn coi ThreadLocal nhu biến to cuc của luồng: gi gi vao luồng, luồng giu ma den khi ban goi remove() hoặc luồng chet.`,
     rubric: [
     'Nhan xet duong roi riet ThreadLocal: gia tri la tham kiem manh, CTX static (GC root), luong la GC root, khong goi CTX.remove().',
     'Dan chung: so Entry bang so luong (200) khong tang, nhung gia tri (Stop, [B, RouteContext) tang gap 4-7 lan giua hai histogram; thread dump cho thay Thread giu RouteContext qua ThreadLocalMap.',
@@ -10912,16 +10912,16 @@ Dai han:
     category: 'gc',
     title: 'String.intern()ID khach hang: StringTable tang ma, heap OOM du khong co cache',
     level: 'senior',
-    scenario: `**Bo canh:** IDVerify van hanh service id-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 2 vCPU, gioi han bo nho 4Gi) xac thuc danh tinh khach hang. De "tiet kiem bo nho", team goi string.intern() cho moi chuoi do khach cung cap (so CMND/CCCD, so dien thoai, email) truoc khi luu hoac so sanh. Hy nghia cac chuoi trung nhau chi luu mot ban. Luu luong on dinh khoang 2000 request/giay, moi request intern khoang 3 chuoi, trong do khoang 5% la chuoi moi chua duoc thay (ID khach hang moi, so dien thoai moi).
+    scenario: `**Bộ cảnh:** IDVerify van hành service id-api (Spring Boot 3.3, JDK 17.0.11, G1, -Xms4g -Xmx4g), pod 2 vCPU, giới hạn bộ nhỏ 4Gi) xác thực danh tinh khach hang. Để "tiet kiểm bộ nhỏ", team goi string.intern() cho moi chuỗi do khach cung cấp (số CMND/CCCD, số dien thoai, email) trước khi lưu hoặc số sánh. Hy nghia các chuỗi trùng nhau chi lưu một ban. Lưu luồng on dinh khoảng 2000 request/giay, moi request intern khoảng 3 chuỗi, trong do khoảng 5% là chuỗi moi chứa được thay (ID khach hang moi, số dien thoai moi).
 
 Thuat nghia giai thich:
-- String.intern(): phuong thuc cua java.lang.String dua chuoi vao StringTable (bang noi bo cua JVM). Neu chuoi da co trong bang, tra ve ban da co; neu chua, dua chuoi moi vao bang va tra ve ban do. Muc dich: cac chuoi noi dung giong nhau dung chung mot doi tuong, de == so sanh nhanh va tiet kiem bo nho.
-- StringTable: bang bam noi bo cua JVM (khong phai doi tuong Java thuong), giu tham kiem manh den cac chuoi da intern. Moi bucket la mot day chuyen cac chuoi. Cac muc trong StringTable khong bao giu duoc xoa tuong cho den khi JVM tat.
-- GC root: StringTable la goc (root) cua GC; moi chuoi interned duoc StringTable giu la con song vin vi trong vong day JVM, khong bi GC thu hoi.
+- String.intern(): phuong thực của java.lang.String dua chuỗi vao StringTable (bang noi bộ của JVM). Neu chuỗi da có trong bang, tra về ban da có; neu chứa, dua chuỗi moi vao bang và tra về ban do. Muc dịch: các chuỗi noi dùng giong nhau dùng chung một đối tuong, để == số sánh nhanh và tiet kiểm bộ nhỏ.
+- StringTable: bang bam noi bộ của JVM (không phải đối tuong Java thuong), giu tham kiểm mạnh den các chuỗi da intern. Moi bucket là một day chuyen các chuỗi. Các muc trong StringTable không bao giu được xóa tuong cho den khi JVM tat.
+- GC root: StringTable là gốc (root) của GC; moi chuỗi interned được StringTable giu là con song vin vi trong vòng day JVM, không bi GC thu hoi.
 
-Trieu chung: Tu ngay 10/02/2027 sau khi bat tinh nang intern(), heap Old Gen sau moi GC tang dan theo ngay: 1,2 GB -> 2,0 GB -> 2,9 GB trong 3 ngay, du luu luong va so khach hang hoat dong khong tang dot bien. Khong co Full GC lien truc ngay dau, nhung sau 3 ngay heap gan day, Pause Young dai dan (vi nhieu String/char[] phai quet), cuoi cung java.lang.OutOfMemoryError: Java heap space. Heap dump cho th java.lang.String va mang ky tu (byte[] compact string trong JDK 9+) chua phan lon. Dev nghi "cache rieng re" va de xac tang heap len 8 GB.
+Trieu chung: Tu ngày 10/02/2027 sau khi bat tinh nang intern(), heap Old Gen sau moi GC tăng dần theo ngày: 1,2 GB -> 2,0 GB -> 2,9 GB trong 3 ngày, du lưu luồng và số khach hang hoạt dong không tăng dot biến. Không có Full GC lien truc ngày dau, nhung sau 3 ngày heap gan day, Pause Young dài dần (vi nhiều String/char[] phải quet), cuối cung java.lang.OutOfMemoryError: Java heap space. Heap dump cho th java.lang.String và mang ky tu (byte[] compact string trong JDK 9+) chứa phan lớn. Dev nghi "cache rieng re" và để xác tăng heap len 8 GB.
 
-Du lieu thu cap: Ba lan jcmd 1 GC.class_histogram (moi ngay mot lan), heap dump (Eclipse MAT), thread dump, metric heap theo ngay, va ma nghia IdService.`,
+Du lieu thu cấp: Ba lan jcmd 1 GC.class_histogram (moi ngày một lan), heap dump (Eclipse MAT), thread dump, metric heap theo ngày, và ma nghia IdService.`,
     artifacts: [
       {
         name: 'class-histogram-3-days.txt',
@@ -10954,48 +10954,48 @@ Du lieu thu cap: Ba lan jcmd 1 GC.class_histogram (moi ngay mot lan), heap dump 
     'Histogram: java.lang.String va [B tang tuyen tinh moi ngay (950k -> 3,2 trieu -> 5,6 trieu), khop so chuoi duy nhau interned moi ngay.',
     'Thread stack cua IdService.register goi idNumber.intern(), phone.intern(), email.intern() cho moi request; khong co cache ung dung nao xoa chuoi cu.',
     ],
-    answer: `**Tom tat:** Day la roi riet bo nho do String.intern(). IdService.register() goi intern() cho moi chuoi do khach cung cap (so CMND, dien thoai, email). intern() dua chuoi vao StringTable - bang noi bo cua JVM, la GC root, giu tham kiem manh va khong bao giu xoa muc. Moi so CMND/dien thoai/email duy nhau duoc intern() mot lan thi nam vin vi trong heap (mot doi tuong String + mang ky tu). So khach hang moi moi ngay khong gioi han -> StringTable phinh to dan -> heap tang 800 MB/ngay -> OOM sau 3 ngay. Sua goc: KHONG intern() chuoi do khach cung cap/unbounded; chi intern() mot tu dien nho va co dinh (vi du ma trang thai); neu can tru xuat chuoi, dung Caffeine cache co maximumSize va TTL; khong tang heap.
+    answer: `**Tom tat:** Day là roi riet bộ nhỏ do String.intern(). IdService.register() goi intern() cho moi chuỗi do khach cung cấp (số CMND, dien thoai, email). intern() dua chuỗi vao StringTable - bang noi bộ của JVM, là GC root, giu tham kiểm mạnh và không bao giu xóa muc. Moi số CMND/dien thoai/email duy nhau được intern() một lan thi nam vin vi trong heap (một đối tuong String + mang ky tu). Số khach hang moi moi ngày không giới hạn -> StringTable phinh to dần -> heap tăng 800 MB/ngày -> OOM sau 3 ngày. Sửa gốc: KHÔNG intern() chuỗi do khach cung cấp/unbounded; chi intern() một tu dien nhỏ và có dinh (vi du ma trang thai); neu can tru xuat chuỗi, dùng Caffeine cache có maximumSize và TTL; không tăng heap.
 
-### Nguyen nhan goc: String.intern() va StringTable
+### Nguyen nhan gốc: String.intern() và StringTable
 
-1. String.intern() la gi. Khi goi s.intern(), JVM tra cuu StringTable. Neu chuoi co noi dung giong s da nam trong bang, tra ve doi tuong String da co trong bang (de a.intern() == b.intern() khi noi dung giong). Neu chua co, JVM dua s vao bang va tra ve s. Muc dich la chia su doi tuong String cho cac chuoi noi dung giong nhau, giup so sanh bang == va tiet kiem bo nho khi co nhieu ban sao cua cung noi dung.
+1. String.intern() là gi. Khi goi s.intern(), JVM tra cuu StringTable. Neu chuỗi có noi dùng giong s da nam trong bang, tra về đối tuong String da có trong bang (để a.intern() == b.intern() khi noi dùng giong). Neu chứa có, JVM dua s vao bang và tra về s. Muc dịch là chia su đối tuong String cho các chuỗi noi dùng giong nhau, giup số sánh bang == và tiet kiểm bộ nhỏ khi có nhiều ban sao của cung noi dùng.
 
-2. StringTable la GC root, khong xoa muc. StringTable la cau truc noi bo cua JVM (khong phai doi tuong Java thuong), duoc coi la goc (root) cua GC. Moi chuoi duoc intern() duoc StringTable giu boi tham kiem manh. StringTable khong co co che eviction/TTL: mot khi chuoi vao bang, no ton tai den khi JVM tat. Vi sao intern() chuoi do khach cung cap (moi khach mot so CMND khac nhau) tuong duong them muc vao mot bang khong bao giu xoa - roi riet chinh nhung chac chan.
+2. StringTable là GC root, không xóa muc. StringTable là cau truc noi bộ của JVM (không phải đối tuong Java thuong), được coi là gốc (root) của GC. Moi chuỗi được intern() được StringTable giu boi tham kiểm mạnh. StringTable không có có che eviction/TTL: một khi chuỗi vao bang, no ton tai den khi JVM tat. Vi sao intern() chuỗi do khach cung cấp (moi khach một số CMND khac nhau) tuong duong them muc vao một bang không bao giu xóa - roi riet chinh nhung chac chan.
 
-3. Moi chuoi duy nhau = mot String + mot mang ky tu vin vi. Trong JDK 9+, String dung byte[] (compact string) thay vi char[]. Mot chuoi interned giu: doi tuong String (dau moi, khoang 24 byte) + mang byte[] chua noi dung (khoang kich thuoc chuoi). So CMND khoang 20 ky tu, dien thoai khoang 10, email khoang 30 -> moi request intern 3 chuoi -> khoa tram byte retained. Neu 5% request la chuoi moi (2000 rps x 5% x 3 truong = 300 chuoi duy nhau/giay) -> khoang 100 KB/s -> khoang 8,6 GB/ngay neu moi chuoi deu moi; thuc it hon nhung van tang hang tram MB moi ngay, khop voi heap tang 800 MB/ngay.
+3. Moi chuỗi duy nhau = một String + một mang ky tu vin vi. Trong JDK 9+, String dùng byte[] (compact string) thay vi char[]. Một chuỗi interned giu: đối tuong String (dau moi, khoảng 24 byte) + mang byte[] chứa noi dùng (khoảng kich thuoc chuỗi). Số CMND khoảng 20 ky tu, dien thoai khoảng 10, email khoảng 30 -> moi request intern 3 chuỗi -> khoa tram byte retained. Neu 5% request là chuỗi moi (2000 rps x 5% x 3 truong = 300 chuỗi duy nhau/giay) -> khoảng 100 KB/s -> khoảng 8,6 GB/ngày neu moi chuỗi deu moi; thực it hơn nhung van tăng hang tram MB moi ngày, khop với heap tăng 800 MB/ngày.
 
-4. GC khong giup. StringTable la GC root, nen cac chuoi interned luong duoc coi la con song. Young GC, Full GC deu khong thu hoi chung. Heap sau GC (day) tang dan moi ngay, day dau hieu kinh dien cua StringTable phinh.
+4. GC không giup. StringTable là GC root, nen các chuỗi interned luồng được coi là con song. Young GC, Full GC deu không thu hoi chung. Heap sau GC (day) tăng dần moi ngày, day dau hiệu kinh dien của StringTable phinh.
 
-### Dan chung tu artifact
+### Dần chung tu artifact
 
-| Chung cer | Gia tri / dong trich | Nghia |
+| Chung cer | Giá trí / dong trich | Nghia |
 |---|---|---|
-| Histogram ngay 1->3 | java.lang.String: 950.000 -> 3.200.000 -> 5.600.000 instance | So chuoi interned tang tuyen tinh moi ngay |
-| Histogram ngay 1->3 | [B: 950.000 -> 3.200.000 -> 5.600.000 instance (mang ky tu cua String) | Moi String di kem mot mang ky tu, tang cung nhiep |
-| MAT Dominator | StringTable -> 5,6 trieu java.lang.String, retained khoang 2,3 GB | StringTable la GC root giu moi chuoi interned |
-| Heap trend | old_gen_after_gc: 1200 -> 2000 -> 2900 MB, tang khoang 800 MB/ngay, khong ve day cu | Live set do StringTable tang, khong phai loi do luong |
-| Code | IdService.register() goi idNumber.intern(), phone.intern(), email.intern() | Nguon intern() chuoi do khach cung cap |
+| Histogram ngày 1->3 | java.lang.String: 950.000 -> 3.200.000 -> 5.600.000 instance | Số chuỗi interned tăng tuyen tinh moi ngày |
+| Histogram ngày 1->3 | [B: 950.000 -> 3.200.000 -> 5.600.000 instance (mang ky tu của String) | Moi String đi kem một mang ky tu, tăng cung nhiep |
+| MAT Dominator | StringTable -> 5,6 trieu java.lang.String, retained khoảng 2,3 GB | StringTable là GC root giu moi chuỗi interned |
+| Heap trend | old_gen_after_gc: 1200 -> 2000 -> 2900 MB, tăng khoảng 800 MB/ngày, không về day cu | Live set do StringTable tăng, không phải lỗi do luồng |
+| Code | IdService.register() goi idNumber.intern(), phone.intern(), email.intern() | Nguon intern() chuỗi do khach cung cấp |
 
-### Cach sua
+### Cách sửa
 
-Ngan han (deploy ngay):
-1. Bo tat ca intern() cho chuoi do khach cung cap (idNumber, phone, email). Dung chuoi thuong, so sanh bang .equals().
-2. Neu vie can deduplication chuoi, dung Caffeine cache co maximumSize va expireAfterWrite, KHONG phai String.intern().
-3. Gioi han so chuoi duy nhau interned moi ngay (vi du chi intern ma trang thai, ma giao dich co dinh).
+Ngan hạn (deploy ngày):
+1. Bộ tat ca intern() cho chuỗi do khach cung cấp (idNumber, phone, email). Dùng chuỗi thuong, số sánh bang .equals().
+2. Neu vie can deduplication chuỗi, dùng Caffeine cache có maximumSize và expireAfterWrite, KHÔNG phải String.intern().
+3. Giới hạn số chuỗi duy nhau interned moi ngày (vi du chi intern ma trang thai, ma giao dịch có dinh).
 
-Dai han:
-- Quy tuc code: chi intern() chuoi tu mot tap hop nho, co dinh, duoc kiem soat (vi du enum, ma trang thai, cau truc). KHONG intern() chuoi do khach nhap, chuoi tao tu ID ngau nhien, chuoi co cardinality cao.
-- Neu can tra cuu nhanh chuoi, dung Map<String, ...> hoac Caffeine co maximumSize + TTL, va xoa muc cu.
-- Code review: cam .intern() tren bien co the do khach cung cap hoac cardinality cao; kiem tra tung goi .intern().
+Dài hạn:
+- Quy tức code: chi intern() chuỗi tu một tap hop nhỏ, có dinh, được kiểm soat (vi du enum, ma trang thai, cau truc). KHÔNG intern() chuỗi do khach nhập, chuỗi tao tu ID ngau nhien, chuỗi có cardinality cao.
+- Neu can tra cuu nhanh chuỗi, dùng Map<String, ...> hoặc Caffeine có maximumSize + TTL, và xóa muc cu.
+- Code review: cam .intern() tren biến có the do khach cung cấp hoặc cardinality cao; kiểm tra tung goi .intern().
 
 ### Phong ngua
 
-- Code review: cam .intern() tru khi con thuc can va tu dien nho.
-- Static analysis: tim goi .intern() va danh gia nguon chuoi (do khach cung cap hay noi bo co dinh).
-- Gian sat: alert khi java.lang.String instance trong histogram tang dan qua nhieu lan lay mau; alert khi heap sau GC tang dan trong luu luong on dinh.
-- Kiem thu: chay soak test nhieu ngay voi du lieu moi moi request, quan sat histogram java.lang.String va heap sau GC.
+- Code review: cam .intern() tru khi con thực can và tu dien nhỏ.
+- Static analysis: tim goi .intern() và danh giá nguon chuỗi (do khach cung cấp hay noi bộ có dinh).
+- Gian sat: alert khi java.lang.String instance trong histogram tăng dần qua nhiều lan lay mau; alert khi heap sau GC tăng dần trong lưu luồng on dinh.
+- Kiểm thu: chay soak test nhiều ngày với du lieu moi moi request, quan sat histogram java.lang.String và heap sau GC.
 
-> Senior tip: String.intern() la "bat co co dien" cua JVM: nghe nhu viec tiet kiem bo nho, nhung StringTable la GC root khong bao giu xoa, nen intern() chuoi co cardinality cao (ID khach hang, ma giao dich, token) la roi riet chac chan. Quy tuc vang: chi intern() chuoi tu mot tap hop nho va co dinh; chuoi do nguoi dung nhap, intern() la viet ten moi khach vao mot bang khong bao giu xoa. Khi thay java.lang.String la top cua histogram va tang dan moi ngay, hãy kiem tra .intern() truoc khi danh heap.`,
+> Senior tip: String.intern() là "bat có có dien" của JVM: nghe nhu viec tiet kiểm bộ nhỏ, nhung StringTable là GC root không bao giu xóa, nen intern() chuỗi có cardinality cao (ID khach hang, ma giao dịch, token) là roi riet chac chan. Quy tức vang: chi intern() chuỗi tu một tap hop nhỏ và có dinh; chuỗi do nguoi dùng nhập, intern() là viết ten moi khach vao một bang không bao giu xóa. Khi thay java.lang.String là top của histogram và tăng dần moi ngày, hãy kiểm tra .intern() trước khi danh heap.`,
     rubric: [
     'Nhan xet duong roi riet String.intern(): StringTable la GC root giu tham kiem manh, muc khong bao giu duoc xoa, chuoi duy nhau nam vin vi trong heap.',
     'Dan chung: histogram 3 ngay cho th java.lang.String va [B tang tuyen tinh (950k -> 3,2 trieu -> 5,6 trieu) moi ngay; MAT cho th StringTable giu 5,6 trieu String; heap sau GC tang khoang 800 MB/ngay khong ve day cu.',

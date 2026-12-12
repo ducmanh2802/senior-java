@@ -15667,13 +15667,13 @@ Một hệ thống danh mục sản phẩm dùng {{@Cacheable}} + {{@Transaction
 Thứ tự rút gọn của {{AbstractAutowireCapableBeanFactory.doCreateBean}}:
 
 ~~~text
-1. createBeanInstance  -> chon constructor, resolve tham so (@Autowired hoac constructor duy nhat)
-2. populateBean        -> postProcessProperties cua cac InstantiationAwareBeanPostProcessor
+1. createBeanInstance  -> chọn constructor, resolve tham số (@Autowired hoặc constructor duy nhất)
+2. populateBean        -> postProcessProperties của các InstantiationAwareBeanPostProcessor
                           (AutowiredAnnotationBeanPostProcessor cho @Autowired/@Inject/@Value,
                            CommonAnnotationBeanPostProcessor cho @Resource)
 3. initializeBean      -> Aware -> postProcessBeforeInitialization -> @PostConstruct
                           -> afterPropertiesSet -> init-method -> postProcessAfterInitialization
-4. bean san sang
+4. bean sẵn sàng
 ~~~
 
 Hệ quả thực tế: {{@PostConstruct}} luôn thấy field đã được inject, vì injection xảy ra ở bước 2. Nhưng nếu bạn cần một bean khác **chưa** được tạo (ví dụ một BeanPostProcessor), Spring buộc phải tạo nó sớm — đó là nguồn của lỗi "bean created twice" hoặc mất proxy.
@@ -15705,24 +15705,24 @@ public class OrderService {
     private final OrderRepository repo;
     private final MeterRegistry metrics;
 
-    // 1 constructor duy nhat -> Spring 4.3+ tu dong inject, khong can @Autowired
+    // 1 constructor duy nhất -> Spring 4.3+ tự động inject, không cần @Autowired
     public OrderService(OrderRepository repo, MeterRegistry metrics) {
         this.repo = repo;
         this.metrics = metrics;
     }
 
-    @Autowired(required = false)                 // khong co bean -> null, khong nem loi
+    @Autowired(required = false)                 // không có bean -> null, không ném lỗi
     private FraudClient fraudClient;
 
     @Autowired
-    private Map<String, Notifier> notifiers;     // tat ca bean Notifier, key = ten bean
+    private Map<String, Notifier> notifiers;     // tất cả bean Notifier, key = tên bean
 }
 ~~~
 
 Và cách an toàn hơn cho phần "có thể không có":
 
 ~~~java
-private final ObjectProvider<FraudClient> fraud;      // luon khong null, tra lười
+private final ObjectProvider<FraudClient> fraud;      // luôn không null, trả lười
 
 OrderService(OrderRepository repo, MeterRegistry metrics, ObjectProvider<FraudClient> fraud) {
     this.repo = repo;
@@ -15731,7 +15731,7 @@ OrderService(OrderRepository repo, MeterRegistry metrics, ObjectProvider<FraudCl
 }
 
 void check(Order o) {
-    fraud.getIfAvailable(() -> FraudClient.disabled())   // co bean thi lay, khong co thi dung mac dinh
+    fraud.getIfAvailable(() -> FraudClient.disabled())   // có bean thì lấy, không có thì dùng mặc định
          .score(o);
 }
 ~~~
@@ -26445,13 +26445,13 @@ Tưởng tượng bạn đến ngân hàng gửi tiền. Với Statement, bạn 
 ~~~seq
 title: Thiết lập kết nối và chạy SQL an toàn
 actors: Ứng dụng | Cơ sở dữ liệu
-Ứng dụng -> Cơ sở dữ liệu: SYN bat dau ket noi TCP
-Cơ sở dữ liệu --> Ứng dụng: SYN-ACK chap nhan
-Ứng dụng -> Cơ sở dữ liệu: ACK xac nhan ket noi da thiet lap
-Ứng dụng -> Cơ sở dữ liệu: Gui mau cau SQL voi dau ?
-Cơ sở dữ liệu --> Ứng dụng: da luu ke hoach thuc thi
-Ứng dụng -> Cơ sở dữ liệu: Gui gia tri thay dau ?
-Cơ sở dữ liệu --> Ứng dụng: ket qua truy van
+Ứng dụng -> Cơ sở dữ liệu: SYN bắt đầu kết nối TCP
+Cơ sở dữ liệu --> Ứng dụng: SYN-ACK chấp nhận
+Ứng dụng -> Cơ sở dữ liệu: ACK xác nhận kết nối đã thiết lập
+Ứng dụng -> Cơ sở dữ liệu: Gửi mẫu câu SQL với dấu ?
+Cơ sở dữ liệu --> Ứng dụng: đã lưu kế hoạch thực thi
+Ứng dụng -> Cơ sở dữ liệu: Gửi giá trị thay dấu ?
+Cơ sở dữ liệu --> Ứng dụng: kết quả truy vấn
 ~~~
 1. Three-way handshake: ứng dụng gửi SYN, cơ sở dữ liệu trả SYN-ACK, ứng dụng trả ACK. Sau ba bước này, kết nối TCP được thiết lập và hai bên bắt đầu truyền dữ liệu.
 2. Prepare: ứng dụng gửi mẫu câu SQL SELECT * FROM users WHERE email = ? đến cơ sở dữ liệu. Cơ sở dữ liệu phân tích cú pháp, lưu kế hoạch thực thi, và chờ dữ liệu.
@@ -26460,12 +26460,12 @@ Cơ sở dữ liệu --> Ứng dụng: ket qua truy van
 
 ### Ví dụ Java
 ~~~java
-// CUONG: Statement, de bi SQL injection
+// CƯỜNG: Statement, dễ bị SQL injection
 String sql = "SELECT * FROM users WHERE email = '" + email + "'";
 Statement stmt = conn.createStatement();
 ResultSet rs = stmt.executeQuery(sql);
 
-// DUNG: PreparedStatement, du lieu chi la gia tri, khong duoc thuc thi nhu lenh
+// ĐÚNG: PreparedStatement, dữ liệu chỉ là giá trị, không được thực thi như lệnh
 String sql2 = "SELECT * FROM users WHERE email = ?";
 PreparedStatement pstmt = conn.prepareStatement(sql2);
 pstmt.setString(1, email);
@@ -26511,27 +26511,27 @@ Tưởng tượng một chi nhánh ngân hàng (primary) cập nhật sổ kế 
 
 ### Cơ chế từng bước: ghi vào primary và đọc từ replica
 ~~~seq
-title: Ghi vao primary va doc tu replica
-actors: Ung dung | Primary | Replica
-Ung dung -> Primary: INSERT don hang moi (ghi)
-Primary -> Replica: gui ban sao chep du lieu (binlog/WAL)
-Replica --> Primary: xac nhan da ap dung
-Ung dung -> Replica: SELECT don hang (doc)
-Replica --> Ung dung: ket qua (co the con du lieu cu neu bi lag)
+title: Ghi vào primary và đọc từ replica
+actors: Ứng dụng | Primary | Replica
+Ứng dụng -> Primary: INSERT đơn hàng mới (ghi)
+Primary -> Replica: gửi bản sao chép dữ liệu (binlog/WAL)
+Replica --> Primary: xác nhận đã áp dụng
+Ứng dụng -> Replica: SELECT đơn hàng (đọc)
+Replica --> Ứng dụng: kết quả (có thể còn dữ liệu cũ nếu bị lag)
 ~~~
 1. Ghi: ứng dụng ghi dữ liệu vào primary (thêm, sửa, xóa). Primary ghi vào nhật ký của mình (binlog MySQL hoặc WAL PostgreSQL).
 2. Sao chép: primary gửi bản sao nhật ký cho replica (hoặc replica tự kéo).
 3. Áp dụng: replica ghi vào bản sao của mình, sau đó dữ liệu mới xuất hiện trên replica.
 4. Đọc: ứng dụng đọc từ replica. Nếu replication lag lớn (ví dụ replica bị chậm), dữ liệu đọc được có thể cũ hơn primary một số giây hoặc một số phút.
 
-### Vi du SQL
+### Ví dụ SQL
 ~~~sql
--- Cau hinh PostgreSQL primary (postgresql.conf)
+-- Cấu hình PostgreSQL primary (postgresql.conf)
 wal_level = replica
 max_wal_senders = 5
--- Cau hinh replica (postgresql.conf hoac lenh khoi dong)
+-- Cấu hình replica (postgresql.conf hoặc lệnh khởi động)
 primary_conninfo = 'host=primary-db port=5432 user=replicator password=...'
--- Ung dung: ghi vao primary, doc tu replica qua connection string khac
+-- Ứng dụng: ghi vào primary, đọc từ replica qua connection string khác
 ~~~
 
 ### Lỗi người mới hay mắc
@@ -26573,11 +26573,11 @@ Tưởng tượng sổ ghi chi tiêu của gia đình. Với chuẩn hóa, mỗi
 
 ### Cơ chế từng bước
 ~~~flow
-title: Chuan hoa bang khach hang, don hang, san pham
+title: Chuẩn hóa bảng khách hàng, đơn hàng, sản phẩm
 dir: LR
-khach[Khach hang] -> don[Don hang]: ma khach
-don -> chi[Chi tiet don]: ma don
-san[San pham] -> chi: ma san pham
+khach[Khách hàng] -> don[Đơn hàng]: mã khách
+don -> chi[Chi tiết đơn]: mã đơn
+san[Sản phẩm] -> chi: mã sản phẩm
 ~~~
 1. 1NF: cột sản phẩm không được chứa danh sách máy in, laptop, điện thoại trong một ô. Tách ra bảng chi tiết đơn, mỗi dòng một sản phẩm.
 2. 2NF: bảng chi tiết đơn có khóa chính ghép (ma_don, ma_san_pham), cột ten_san_pham chỉ phụ thuộc vào ma_san_pham (một phần của khóa) nên tách ten_san_pham ra bảng san_pham.
