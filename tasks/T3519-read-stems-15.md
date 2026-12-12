@@ -1,6 +1,6 @@
 # T3519 — Làm rõ đề câu hỏi khó đọc (lô stems-15, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-15.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+36/40 câu đã viết lại q_new vào logs/readability/out/stems-15.json (check.js: OK — 36 dòng hợp lệ, max 200 ký tự). Bỏ qua 4 câu đã rõ (≤ 220 ký tự và ≤ 2 ý hỏi): kotlin-045 (204), testing-016 (204), collections-019 (203), core-068 (139). Quy tắc đã tuân thủ: gộp thành tối đa 2 ý hỏi, giữ dữ kiện đáp án (con số, tên sản phẩm/công nghệ), bỏ tiền tố (Lead)/(Case study SA), {{code}} chỉ cho tên class/method/config/lệnh, 1 dòng, có dấu Tiếng Việt, không backtick/${.
