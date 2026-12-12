@@ -15,8 +15,12 @@ next_task() {
   local f id dep
   local all; all=$(grep -l '^Status: TODO$' tasks/T*.md)
   [ -z "$all" ] && return 1                              # no files: grep -L/-l would read stdin and hang
+  # ids listed in logs/priority (one per line, in order) go first (2026-12-12: tasks are otherwise taken in file-name
+  # order, so new tasks waited behind dozens of older ones); a listed task that is DONE or blocked is simply skipped
+  local pri="" p
+  for p in $(tr -d '\r' < logs/priority 2>/dev/null); do pri="$pri $(echo "$all" | grep "^tasks/$p-" | head -1)"; done
   # translation (i18n) tasks go last: user "phần dịch để xuống cuối"
-  for f in $(grep -L 'js/i18n/' $all 2>/dev/null) $(grep -l 'js/i18n/' $all 2>/dev/null); do
+  for f in $pri $(grep -L 'js/i18n/' $all 2>/dev/null) $(grep -l 'js/i18n/' $all 2>/dev/null); do
     id=$(basename "$f" | cut -d- -f1)
     case "$id" in *R) continue ;; esac                       # review tasks belong to autopilot
     [ -n "$ONLY" ] && ! echo " $ONLY $(tr "

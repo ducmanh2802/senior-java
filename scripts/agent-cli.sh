@@ -46,6 +46,8 @@ run_agent() {
   wait "$pid"
 }
 echo "[$(date +%T)] start $id ($runner) backup=$bak"
+run_with() {   # $1 = prompt
+local prompt="$1"
 case "$runner" in
   # Claude Code (user's subscription): non-interactive, edits allowed, shell limited to read/check commands; when the
   # usage limit is hit the task stays TODO and worker.sh retries after BACKOFF, i.e. it resumes after the reset by itself
@@ -61,7 +63,23 @@ case "$runner" in
   kiro)   run_agent "$LOCALAPPDATA/Kiro-Cli/kiro-cli.exe" chat --no-interactive --trust-workspace --model "${KIRO_MODEL:-minimax-m2.5}" --trust-tools=fs_read,fs_write,execute_bash "$prompt" ;;   # Kiro Free plan (50 credits/month)
   *) echo "unknown runner $runner"; exit 1 ;;
 esac
+}
+run_with "$prompt"
 code=$?
+# Self-fix (2026-12-12): a task marked DONE gets scripts/check-owned.js (syntax, stray CJK, validate errors of its own
+# files, new lessons/katas' Java tests 3x). Errors go back to the SAME agent, at most FIX_ROUNDS more runs, so autopilot
+# no longer parks it as Verify-failed for the integrator. Still failing: the errors are noted in the task file.
+for round in $(seq 1 "${FIX_ROUNDS:-2}"); do
+  grep -q '^Status: DONE' "$file" || break
+  chk=$(node scripts/check-owned.js "$file" 2>&1) && { echo "[$(date +%T)] check-owned $id: OK"; break; }
+  echo "[$(date +%T)] check-owned $id: lỗi, agent sửa lại (vòng $round)"
+  fixp="Bạn là agent đã làm task $id (file $file). Task đã ghi DONE nhưng kiểm tra tự động (node scripts/check-owned.js $file) còn lỗi dưới đây. Đọc AGENTS.md, sửa ĐÚNG các lỗi này trong file task sở hữu, giữ nguyên phần nội dung đúng, không xoá nội dung người khác, không git commit. Chạy lại 'node scripts/check-owned.js $file' tới khi in 'check-owned: OK', rồi giữ Status: DONE. Luật 8-9 AGENTS.md vẫn áp dụng. LỖI:
+$(echo "$chk" | head -c 6000)"
+  run_with "$fixp" >> /dev/null 2>&1
+  sed -i 's/^Status: DONE[ —:-].*$/Status: DONE/' "$file"
+  [ "$round" = "${FIX_ROUNDS:-2}" ] && ! node scripts/check-owned.js "$file" > /dev/null 2>&1 &&
+    printf '\nSelf-check còn lỗi sau %s vòng sửa (%s):\n%s\n' "$round" "$(date +%F\ %T)" "$(echo "$chk" | head -c 1500)" >> "$file"
+done
 owned_by() { local t; for t in tasks/"$1"-*.md; do [ -f "$t" ] && grep -m1 '^Owns:' "$t" | grep -o '`[^`]*`' | tr -d '`'; done; }   # all files with this id: two tasks may share an id
 keep=" $(owned_by "$id" | tr '\n' ' ') $file "
 # runs in progress: registry entries younger than 6 h (an entry left by a run killed with -9 expires)

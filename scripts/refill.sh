@@ -54,6 +54,12 @@ once() {
 }
 
 if [ "${1:-}" = --loop ]; then
+  # one loop at a time (2026-12-12: two refill loops ran side by side): the PID in logs/refill.pid wins while it is alive
+  p=$(cat logs/refill.pid 2>/dev/null)
+  if [ -n "$p" ] && [ "$p" != "$$" ] && ps -ef | awk -v p="$p" '$2 == p' | grep -q 'refill.sh'; then
+    log "another refill loop runs (PID $p): exit"; exit 0
+  fi
+  echo $$ > logs/refill.pid
   log "loop started (MIN=$MIN BATCH=$BATCH every ${EVERY}s)"
   while true; do once; sleep "$EVERY"; done
 else

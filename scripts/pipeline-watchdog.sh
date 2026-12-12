@@ -97,6 +97,12 @@ once() {
 }
 
 if [ "${1:-}" = --loop ]; then
+  # one loop at a time (2026-12-12): the PID in logs/pipeline-watchdog.pid wins while it is alive
+  p=$(cat logs/pipeline-watchdog.pid 2>/dev/null)
+  if [ -n "$p" ] && [ "$p" != "$$" ] && ps -ef | awk -v p="$p" '$2 == p' | grep -q 'pipeline-watchdog.sh'; then
+    log "another watchdog loop runs (PID $p): exit"; exit 0
+  fi
+  echo $$ > logs/pipeline-watchdog.pid
   log "started (check every ${EVERY}s, limit ${WATCH_MIN} min)"
   while true; do once; sleep "$EVERY"; done
 else once; fi
