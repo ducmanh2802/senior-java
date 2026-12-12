@@ -2644,7 +2644,7 @@ Tôi để page, size, sort, q trên URL để chia sẻ và F5 được. Với 
   id: 'frontend-030',
   topic: 'frontend',
   level: 'senior',
-  q: 'Trong Vue 3 bạn thường viết lặp lại loading/error/data cộng onUnmounted abort ở mỗi component. Hãy thiết kế một composable useAsyncResource dùng chung: phải hủy request khi rời màn hình, bỏ qua response đến sau khi đã có request mới hơn, giữ dữ liệu cũ khi đang tải, và trả về data, error, loading, reload. Giải thích vì sao dùng shallowRef và markRaw, và vì sao gọi reload không được tạo vòng lặp.',
+  q: 'Thiết kế composable useAsyncResource cho Vue 3: hủy request khi rời màn hình, bỏ response đến sau khi đã có request mới hơn, giữ data cũ khi đang tải, trả về data/error/loading/reload. Giải thích vì sao dùng shallowRef và markRaw, và vì sao reload không được tạo vòng lặp.',
   a: `**Tóm tắt:** Composable useAsyncResource gom ba việc mà mọi màn hình gọi API đều lặp lại: giữ trạng thái loading, error, data; hủy request khi rời màn hình; và bỏ qua response đến sau khi đã có request mới hơn. Điểm cốt lõi là mỗi lần chạy được đánh số phiên; chỉ phiên mới nhất được ghi vào state, còn AbortController hủy phần việc ở tầng mạng để tiết kiệm băng thông và tránh cập nhật state sau khi component đã bị hủy.
 
 ### Vì sao cần một composable riêng
@@ -2880,7 +2880,7 @@ Tôi giữ form là một reactive object với mảng lines, mỗi dòng có id
   id: 'frontend-032',
   topic: 'frontend',
   level: 'senior',
-  q: 'Một Pinia store trong dự án Vue phình thành 40 field và 12 action, dùng cho cả giỏ hàng, thanh toán và trang admin. Bạn chia lại thế nào, khi nào dùng storeToRefs, SSR mỗi request phải làm gì để không lẫn dữ liệu người dùng, và logout thì reset ra sao?',
+  q: 'Pinia store 40 field, 12 action dùng cho giỏ hàng, thanh toán và admin: chia lại theo miền thế nào, khi nào dùng storeToRefs? SSR mỗi request làm gì để không lẫn dữ liệu người dùng, và logout reset ra sao?',
   a: `**Tóm tắt:** Chia store theo miền nghiệp vụ giống như backend chia service: cart, checkout, session, ui; store chỉ giữ state, getter suy diễn và action gọi API. Dấu hiệu god store là nhiều màn hình không liên quan dùng chung một file, action gọi nhiều API khác nhau, và phải reset thủ công sau khi logout. Với SSR, mỗi request phải tạo một Pinia instance riêng, vì nếu dùng biến toàn cục thì người dùng A đọc được state của người dùng B. Setup store không có $reset, phải tự viết hàm reset.
 
 ### Cơ chế bên trong Pinia
@@ -2998,7 +2998,7 @@ Tôi chia store theo miền như backend chia service: cart, checkout, session, 
   id: 'frontend-033',
   topic: 'frontend',
   level: 'lead',
-  q: 'SPA lưu JWT thế nào cho an toàn? So sánh localStorage, sessionStorage, biến trong bộ nhớ và cookie HttpOnly; trình bày luồng refresh token có rotation và phát hiện tái sử dụng, single-flight khi nhiều request cùng 401, CSRF khi dùng cookie, và vì sao guard ở client không phải là bảo mật.',
+  q: 'SPA lưu JWT thế nào cho an toàn (localStorage, sessionStorage, bộ nhớ, cookie HttpOnly)? Luồng refresh token cần rotation, phát hiện tái sử dụng, single-flight khi nhiều request cùng 401 và CSRF ra sao, và vì sao guard ở client không phải là bảo mật?',
   a: `**Tóm tắt:** Nơi lưu token quyết định mô hình đe dọa: localStorage tiện nhưng mọi lỗ hổng XSS đều đọc được token và gửi về máy kẻ tấn công; cookie HttpOnly chặn JavaScript đọc nhưng trình duyệt tự đính kèm cookie nên mở cửa cho CSRF; biến trong bộ nhớ an toàn nhất với XSS nhưng mất sau F5. Kiến trúc thường dùng là access token ngắn hạn 5–15 phút giữ trong bộ nhớ, refresh token dài hạn trong cookie HttpOnly cộng Secure cộng SameSite, mỗi lần refresh xoay token, và nếu token cũ bị dùng lại thì thu hồi cả chuỗi.
 
 ### Cơ chế, từng bước
@@ -3624,7 +3624,7 @@ Tôi dùng virtual scroll cho bảng 10.000 dòng: chỉ render các dòng nằm
   id: 'frontend-040',
   topic: 'frontend',
   level: 'lead',
-  q: 'Form đăng ký phức tạp có kiểm tra chéo các trường (mật khẩu và nhập lại mật khẩu), kiểm tra trùng email bất đồng bộ trước khi gửi, và server trả lỗi theo từng trường bằng Bean Validation. Bạn thiết kế validate như thế nào và xử lý lỗi server đúng trường khi form đã thay đổi giữa lúc chờ phản hồi?',
+  q: 'Form đăng ký phức tạp có kiểm tra chéo (mật khẩu và nhập lại) và kiểm tra trùng email bất đồng bộ, server trả lỗi theo từng trường bằng Bean Validation. Bạn thiết kế validate thế nào và xử lý lỗi server đúng trường khi form đã thay đổi giữa lúc chờ phản hồi?',
   a: `**Tóm tắt:** Validate client theo ba tầng: kiểm tra ngay khi rời ô (bắt buộc, định dạng), kiểm tra chéo các trường (mật khẩu và nhập lại phải khớp), kiểm tra trùng email/username bất đồng bộ với debounce 400 mili-giây trước khi gửi. Chỉ gửi form khi toàn bộ hợp lệ. Server dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Size và @AssertTrue cho kiểm tra chéo) trả HTTP 400 kèm map lỗi từng trường. Client nhận lỗi, ánh xạ theo tên trường và hiển thị dưới ô tương ứng; nếu người dùng đã sửa form trong khi chờ phản hồi, bỏ qua kết quả cũ hoặc chỉ áp dụng lỗi cho trường chưa đổi.
 
 ### Ba tầng validate client, từng bước

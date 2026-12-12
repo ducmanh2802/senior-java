@@ -4,7 +4,7 @@
   id: 'sql-001',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng employee(id, full_name, dept_id, salary): cần tìm người có mức lương cao thứ 2 trong mỗi phòng ban (nếu có nhiều người cùng mức lương thì lấy hết). Bạn viết SQL thế nào? DENSE_RANK, RANK và ROW_NUMBER khác nhau ra sao?',
+  q: 'Bảng employee(id, full_name, dept_id, salary): tìm người lương cao thứ hai mỗi phòng ban (cùng mức thì lấy hết) bằng SQL nào? DENSE_RANK, RANK và ROW_NUMBER khác nhau ra sao?',
   a: `**Tóm tắt:** Dùng window function {{DENSE_RANK() OVER (PARTITION BY dept_id ORDER BY salary DESC)}} rồi lọc {{rank = 2}} ở **lớp ngoài**. {{DENSE_RANK}} xếp hạng **theo giá trị** nên hai người cùng lương vẫn cùng hạng – đúng nghĩa "mức lương thứ 2". {{RANK}} nhảy số (1, 1, 3) nên nếu có hai người cùng lương cao nhất thì **không tồn tại hạng 2**. {{ROW_NUMBER}} luôn cho 1, 2, 3… không trùng, nên lấy đúng một người mỗi phòng ban.
 
 ### Hiểu nhanh
@@ -511,7 +511,7 @@ Cách xử lý: đổi sang {{ROW_NUMBER() OVER (PARTITION BY customer_id ORDER 
   id: 'sql-006',
   topic: 'sql',
   level: 'senior',
-  q: 'Cần viết query sao kê tài khoản: mỗi giao dịch hiển thị số dư đầu kỳ, phát sinh nợ/có, số dư cuối kỳ và số dư lũy kế (running balance). Bảng transaction(id, account_id, type IN/OUT, amount, created_at). Số dư đầu kỳ là số dư sau giao dịch trước đó (hoặc 0 nếu là giao dịch đầu tiên).',
+  q: 'Viết query sao kê trên transaction(id, account_id, type IN/OUT, amount, created_at): hiển thị số dư đầu kỳ (từ giao dịch trước, đầu tiên là 0), phát sinh nợ/có và số dư cuối kỳ/lũy kế thế nào?',
   a: `**Tóm tắt:** Dùng window function {{SUM() OVER (PARTITION BY account_id ORDER BY created_at, id ROWS UNBOUNDED PRECEDING)}} để tính số dư lũy kế. Số dư cuối kỳ của dòng trước **chính là** số dư đầu kỳ của dòng sau ⇒ lấy {{LAG(running_balance) OVER (...)}} hoặc dùng {{SUM(...) OVER (...) - amount * sign}} tùy cách tổ chức cột.
 
 ### Hiểu nhanh
@@ -1031,7 +1031,7 @@ Cách xử lý: tạo index {{CREATE INDEX idx_cat_parent ON category(parent_id)
   id: 'sql-010',
   topic: 'sql',
   level: 'senior',
-  q: 'Cần upsert (INSERT nếu chưa có, UPDATE nếu đã có) bản ghi vào bảng account_balance(account_id, currency, balance, updated_at) với khóa duy nhất (account_id, currency). Viết câu lệnh cho PostgreSQL (ON CONFLICT) và Oracle (MERGE). Giải thích race condition khi tự viết SELECT → INSERT/UPDATE.',
+  q: 'Cần upsert (INSERT nếu chưa có, UPDATE nếu đã có) vào account_balance, khóa duy nhất (account_id, currency). Viết lệnh PostgreSQL ({{ON CONFLICT}}) và Oracle ({{MERGE}}) thế nào, và vì sao SELECT rồi INSERT/UPDATE dính race condition?',
   a: `**Tóm tắt:** Upsert bằng một câu lệnh ở DB: PostgreSQL {{INSERT … ON CONFLICT (account_id, currency) DO UPDATE …}}, Oracle {{MERGE INTO … USING … ON (…) WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT …}}. Tự viết {{SELECT}} check tồn tại rồi {{INSERT}}/{{UPDATE}} **có race condition**: hai luồng cùng thấy "chưa có" → cả hai INSERT → unique violation hoặc dữ liệu sai.
 
 ### Hiểu nhanh
@@ -1160,7 +1160,7 @@ Cách xử lý: viết native query {{INSERT INTO account_balance ... ON CONFLIC
   id: 'sql-011',
   topic: 'sql',
   level: 'mid',
-  q: 'Trong SQL, NULL không bằng NULL. Giải thích COUNT(*) vs COUNT(col) vs COUNT(DISTINCT col) khi cột có NULL. Tại sao SUM(col) trả về NULL thay vì 0 khi tất cả giá trị là NULL? ORDER BY … ASC/DESC đặt NULL ở đâu?',
+  q: 'SQL: NULL không bằng NULL. Giải thích COUNT(*) vs COUNT(col) vs COUNT(DISTINCT col) khi cột có NULL. SUM trả NULL thay vì 0 khi toàn NULL? ORDER BY ASC/DESC đặt NULL ở đâu?',
   a: `**Tóm tắt:** NULL = "chưa biết/không có giá trị" – không bằng bất cứ giá trị nào, kể cả NULL. {{COUNT(*)}} đếm **tất cả dòng**; {{COUNT(col)}} chỉ đếm dòng **col NOT NULL**; {{COUNT(DISTINCT col)}} đếm giá trị **khác nhau** (loại NULL). {{SUM}}/{{AVG}} bỏ qua NULL nhưng trả **NULL** nếu **tất cả** dòng đều NULL (không có giá trị để tính). PostgreSQL/Oracle coi NULL **lớn nhất** ({{ASC}} → NULL cuối, {{DESC}} → NULL đầu); MySQL/SQL Server coi NULL **nhỏ nhất** ({{ASC}} → NULL đầu, {{DESC}} → NULL cuối) – luôn ghi rõ {{NULLS FIRST/LAST}} ở DB hỗ trợ.
 
 ### Hiểu nhanh
@@ -1622,7 +1622,7 @@ Cách xử lý: sửa query thành {{WHERE created_at >= TIMESTAMPTZ '2026-03-01
   id: 'sql-015',
   topic: 'sql',
   level: 'mid',
-  q: 'Bạn chạy {{EXPLAIN (ANALYZE, BUFFERS)}} cho câu query lọc đơn hàng và nhận được plan in {{Seq Scan on orders}} kèm dòng {{Rows Removed by Filter: 19980000}}, chỗ khác lại là {{Index Only Scan}}. Đọc plan giúp tôi: từng dòng trong plan nói lên điều gì, khi nào {{Seq Scan}} lại là lựa chọn đúng, và {{Index Only Scan}} khác {{Index Scan}} ở đâu?',
+  q: 'Đọc {{EXPLAIN (ANALYZE, BUFFERS)}} thấy {{Seq Scan on orders}} kèm {{Rows Removed by Filter: 19980000}}, chỗ khác là {{Index Only Scan}}. Từng dòng plan nói gì, khi nào {{Seq Scan}} là đúng, {{Index Only Scan}} khác {{Index Scan}} ở đâu?',
   a: `**Tóm tắt:** {{EXPLAIN}} in ra **cây node**, thực thi từ lá lên gốc; mỗi node có hai hàng: cost/rows/width (ước lượng trước khi chạy) và actual time/rows (đo khi chạy thật). {{Seq Scan}} đọc tuần tự toàn bộ bảng, {{Index Scan}} seek theo index rồi lấy dòng từ heap, {{Index Only Scan}} chỉ đọc index. Dòng {{Rows Removed by Filter: X}} là số dòng **đã đọc rồi bị vứt** ⇒ X rất lớn nghĩa là "đọc gần cả bảng để trả về vài chục nghìn dòng".
 
 ### Hiểu nhanh
@@ -1715,7 +1715,7 @@ Cách xử lý: tạo index {{CREATE INDEX CONCURRENTLY idx_ord_status_created O
   id: 'sql-016',
   topic: 'sql',
   level: 'mid',
-  q: 'Hai hệ thống export đơn hàng ra {{staging_order_a}} và {{staging_order_b}} với cùng khoá {{order_id}}. Bạn cần đối soát và tách đúng 4 nhóm: khớp nhau, chỉ có ở A, chỉ có ở B, có cả hai nhưng **số tiền lệch**. Viết query thế nào, vì sao {{FULL OUTER JOIN}} tiện hơn hai lần anti-join, và khi nào thì dùng {{EXCEPT}}?',
+  q: 'Hai bảng {{staging_order_a}} và {{staging_order_b}} cùng khoá {{order_id}} cần tách 4 nhóm: khớp, chỉ ở A, chỉ ở B, và lệch số tiền. Bạn viết query thế nào, và vì sao {{FULL OUTER JOIN}} tiện hơn hai lần anti-join?',
   a: `**Tóm tắt:** {{FULL OUTER JOIN}} hai bảng theo khóa, {{COALESCE}} hai khóa lại (dòng thiếu một phía thì khóa bên kia là NULL) rồi phân loại bằng {{CASE}} – cả **4 nhóm ra trong một lần quét**. Hai lần anti-join chỉ cho hai nhóm "thiếu", muốn so giá trị lại phải join thêm lần nữa.
 
 ### Hiểu nhanh
@@ -1819,7 +1819,7 @@ Cách xử lý: thêm {{CREATE UNIQUE INDEX ON staging_order_a (order_id)}} và 
   id: 'sql-017',
   topic: 'sql',
   level: 'senior',
-  q: 'Plan của bạn ghi {{rows=12000000}} nhưng {{actual rows=20000}} – planner ước lượng sai gấp 600 lần và chọn sai plan, trong khi bạn đã chạy {{ANALYZE}}. Giải thích planner PostgreSQL ước số dòng bằng những thống kê nào ({{pg_stats}}), những tình huống nào khiến estimate lệch dù statistics mới, và bạn xử lý ra sao?',
+  q: 'Plan ghi {{rows=12000000}} nhưng actual chỉ 20000, ước sai gấp 600 lần dù đã {{ANALYZE}}. Planner PostgreSQL dùng thống kê nào trong {{pg_stats}}, vì sao vẫn lệch và bạn xử lý ra sao?',
   a: `**Tóm tắt:** Planner ước **selectivity** cho từng điều kiện WHERE từ thống kê do {{ANALYZE}} sinh ra ({{most_common_vals}}, {{histogram_bounds}}, {{n_distinct}}, {{null_frac}}, {{correlation}} trong {{pg_stats}}), **nhân các tỉ lệ lại** rồi nhân với {{reltuples}} của bảng. Lệch lớn thường do cột **tương quan** (mất giả định độc lập), phân phối **lệch mạnh** (giá trị cần tìm nằm ngoài top giá trị hay gặp), thống kê cũ giữa hai lần nạp dữ liệu, và **generic plan** với {{PreparedStatement}}.
 
 ### Hiểu nhanh
@@ -1993,7 +1993,7 @@ Cách xử lý: tạo partial index {{CREATE INDEX CONCURRENTLY idx_msg_unread O
   id: 'sql-019',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng {{app_session(user_id, start_ts, end_ts)}} ghi phiên dùng app; các phiên **có thể chồng lên nhau** (nhiều thiết bị, client gửi sai thứ tự). Cần gộp các khoảng chồng lấp thành phiên thống nhất cho mỗi user ({{MIN(start_ts)}}, {{MAX(end_ts)}}) rồi tính tổng thời gian online. Viết query thế nào, và nó khác gì so với gaps-and-islands cho chuỗi ngày liên tiếp?',
+  q: 'Bảng {{app_session}} có phiên chồng lấp giữa thiết bị. Viết query gộp khoảng chồng thành phiên thống nhất mỗi user, tính tổng thời gian online, và khác gaps-and-islands chuỗi ngày liên tiếp thế nào?',
   a: `**Tóm tắt:** Với khoảng **chồng lấp** thì mẹo {{ngày - row_number}} không dùng được. Thay vào đó dùng **island marker bằng max tích luỹ**: nếu {{start_ts}} của dòng hiện tại vượt quá {{MAX(end_ts)}} của **mọi dòng trước nó** thì mở đảo mới, ngược lại gộp vào đảo đang mở. Cộng cờ rồi {{SUM}} tích luỹ thành số đảo ({{grp}}), cuối cùng {{GROUP BY user_id, grp}}.
 
 ### Hiểu nhanh
@@ -2117,7 +2117,7 @@ Giả sử ba phiên chồng nhau rồi một phiên rời: [1,10], [2,3], [5,6]
   id: 'sql-020',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng {{sales(region, product, sale_date, amount)}}: phòng kinh doanh cần báo cáo gồm tổng theo {{(region, product)}}, tổng theo {{region}}, tổng theo {{product}} và tổng cộng – tất cả trong **một** lần quét thay vì bốn câu {{UNION ALL}}. Bạn viết thế nào, {{GROUPING()}} dùng để làm gì, và {{ROLLUP}} khác {{GROUPING SETS}}/{{CUBE}} ra sao?',
+  q: 'Bảng {{sales}} cần tổng theo {{region, product}}, theo {{region}}, theo {{product}} và tổng cộng trong một lần quét: viết thế nào, {{GROUPING()}} để làm gì, {{ROLLUP}} khác {{GROUPING SETS}} và {{CUBE}} ra sao?',
   a: `**Tóm tắt:** Dùng {{GROUP BY GROUPING SETS (...)}}, {{ROLLUP}} hoặc {{CUBE}} – planner gom **nhiều cấp tổng hợp vào một lần đọc dữ liệu**, thay vì quét bốn lần. Cột nào bị gộp thì giá trị là NULL ⇒ phân biệt NULL "tổng" với NULL thật bằng {{GROUPING(col)}}.
 
 ### Hiểu nhanh
@@ -2211,7 +2211,7 @@ Hệ thống POS chuỗi siêu thị có bảng {{sales}} ~220 triệu dòng/nă
   id: 'sql-021',
   topic: 'sql',
   level: 'lead',
-  q: 'Bạn viết query có nhiều {{WITH}} (CTE) và thấy nó chậm hẳn so với cách viết bằng subquery; trường hợp khác thì CTE lại nhanh hơn. Giải thích PostgreSQL xử lý {{WITH}} trong planner thế nào – optimization fence, inline từ bản 12, {{MATERIALIZED}}/{{NOT MATERIALIZED}} – và khi nào bạn chủ động ép hay không ép, đặc biệt với CTE tham chiếu hai lần hay chứa aggregate nặng.',
+  q: 'Query {{WITH}} (CTE) trong PostgreSQL đôi khi chậm hơn subquery, khi khác lại nhanh hơn. Planner xử lý CTE thế nào (optimization fence, inline từ bản 12, {{MATERIALIZED}}), và khi nào bạn chủ động ép hay không ép?',
   a: `**Tóm tắt:** Trước PostgreSQL 12, **mọi CTE là optimization fence**: planner không nhìn vào bên trong, thực thi đúng một lần, lưu kết quả (materialized) rồi dùng lại. Từ PostgreSQL 12, planner **được phép inline** CTE thành subquery (giống viết lồng) nếu nó chỉ được tham chiếu một lần và là SELECT thuần ⇒ điều kiện lọc của query ngoài đẩy được vào trong, planner tự do chọn join order. {{MATERIALIZED}} / {{NOT MATERIALIZED}} là công tắc bắt buộc ép planner theo ý bạn.
 
 ### Hiểu nhanh
@@ -2294,7 +2294,7 @@ Nền tảng đặt vé có bảng {{orders}} ~50 triệu dòng, truy vấn tra 
   id: 'sql-022',
   topic: 'sql',
   level: 'lead',
-  q: 'Báo cáo trên bảng 400 triệu dòng của bạn luôn chạy bằng một worker duy nhất dù máy còn nhiều core rảnh. Giải thích PostgreSQL quyết định chạy song song thế nào (mô hình chi phí, node {{Gather}}), những điều kiện planner không thể chạy song song, bạn chỉnh gì – và khi nào thì **không** nên ép song song.',
+  q: 'Báo cáo trên bảng 400 triệu dòng luôn chạy bằng một worker dù máy nhiều core rảnh. PostgreSQL quyết định chạy song song thế nào (mô hình chi phí, node {{Gather}}), khi nào planner không thể song song, bạn chỉnh gì — và khi nào không nên ép song song?',
   a: `**Tóm tắt:** Parallel query là **cost-based**, không phải công tắc bật/tắt: planner tính chi phí cho phương án chia việc ({{parallel_setup_cost}} + {{parallel_tuple_cost}} + lợi ích chia nhỏ bước quét) rồi so với phương án tuần tự. Chọn song song thì plan có node {{Gather}} (hoặc {{Gather Merge}} khi phải gộp kết quả theo thứ tự). Số core rảnh **không tự nhiên** làm plan song song – nếu bạn thấy một worker duy nhất thì hoặc chi phí không đủ, hoặc có điều kiện cấm parallel.
 
 ### Hiểu nhanh
@@ -2388,7 +2388,7 @@ Hệ thống phân tích bán hàng chạy PostgreSQL 15 trên máy 8 vCPU, bả
   id: 'sql-023',
   topic: 'sql',
   level: 'mid',
-  q: 'Bảng {{customer}} và {{orders}} (một khách nhiều đơn). Bạn giải thích INNER JOIN, LEFT JOIN, FULL JOIN và CROSS JOIN bằng dữ liệu cụ thể thế nào? Vì sao báo cáo "tổng tiền đơn hàng và tổng tiền thanh toán theo khách" bị gấp đôi khi join thêm bảng {{payment}}, và sửa ra sao?',
+  q: 'Với bảng {{customer}} và {{orders}}, giải thích INNER/LEFT/FULL/CROSS JOIN bằng dữ liệu cụ thể thế nào? Vì sao báo cáo tổng tiền đơn và thanh toán theo khách bị gấp đôi khi join thêm {{payment}}, và sửa ra sao?',
   a: `**Tóm tắt:** JOIN ghép dòng của hai bảng theo điều kiện {{ON}}. INNER chỉ giữ cặp khớp; LEFT giữ **mọi** dòng bảng trái, phía phải không khớp thì điền NULL; FULL giữ cả hai phía; CROSS ghép mọi dòng với mọi dòng. Báo cáo bị gấp đôi vì join hai bảng con một-nhiều cùng lúc làm **nhân dòng** (fan-out): 2 đơn x 3 lần thanh toán = 6 dòng, SUM cộng lặp. Cách sửa: **gộp (aggregate) từng bảng con trước rồi mới join**.
 
 ### Hiểu nhanh
@@ -2477,7 +2477,7 @@ Hệ thống bán lẻ có 1,2 triệu khách, 8 triệu đơn ({{orders}}) và 
   id: 'sql-024',
   topic: 'sql',
   level: 'mid',
-  q: 'Code Java của bạn kiểm tra "email đã tồn tại chưa" rồi mới INSERT, nhưng production vẫn xuất hiện hai tài khoản trùng email, và có đơn hàng trỏ tới khách đã bị xoá. Vì sao kiểm tra ở tầng ứng dụng không đủ? Bạn dùng PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK, NOT NULL thế nào để database tự bảo vệ dữ liệu?',
+  q: 'Java kiểm tra email chưa tồn tại rồi mới INSERT nhưng production vẫn trùng email, đơn hàng trỏ tới khách đã xóa. Vì sao kiểm tra ở app không đủ, và bạn dùng các constraint DB thế nào để database tự bảo vệ?',
   a: `**Tóm tắt:** Kiểm tra "đọc rồi mới ghi" ở Java có **khe hở thời gian**: hai request cùng đọc thấy "chưa có", cùng INSERT, thế là trùng. Constraint trong database được kiểm tra **ngay lúc ghi, có khoá**, nên không thể bị vượt qua dù có bao nhiêu instance hay script chạy tay. Quy tắc: luật dữ liệu bất biến (duy nhất, tham chiếu, miền giá trị) để DB đảm bảo; Java chỉ kiểm tra trước để báo lỗi thân thiện và **bắt exception** từ DB.
 
 ### Hiểu nhanh
@@ -2561,7 +2561,7 @@ Một nền tảng thương mại điện tử chạy 6 pod Spring Boot sau load
   id: 'sql-025',
   topic: 'sql',
   level: 'mid',
-  q: 'Bạn thiết kế bảng giao dịch cho ví điện tử. Cột số tiền nên dùng kiểu gì và vì sao không dùng FLOAT/DOUBLE? Cột thời gian nên là {{timestamp}} hay {{timestamptz}} (PostgreSQL), {{DATETIME}} hay {{TIMESTAMP}} (MySQL), và map sang kiểu Java nào?',
+  q: 'Thiết kế bảng giao dịch ví điện tử: cột tiền nên dùng kiểu gì và vì sao không FLOAT/DOUBLE? Cột thời gian chọn {{timestamp}} hay {{timestamptz}} (PostgreSQL), {{DATETIME}} hay {{TIMESTAMP}} (MySQL), và map sang kiểu Java nào?',
   a: `**Tóm tắt:** Tiền dùng {{NUMERIC(p,s)}}/{{DECIMAL(p,s)}} (số thập phân chính xác) và {{BigDecimal}} trong Java; FLOAT/DOUBLE lưu số nhị phân gần đúng nên 0.1 + 0.2 không bằng 0.3. Thời điểm xảy ra sự kiện (giao dịch, đăng nhập) trên PostgreSQL dùng {{timestamptz}}, map sang {{Instant}}/{{OffsetDateTime}}; {{timestamp}} không múi giờ chỉ dành cho "giờ trên đồng hồ treo tường" như giờ mở cửa. Trên MySQL, TIMESTAMP tự đổi theo múi giờ nhưng chỉ tới năm 2038, DATETIME không đổi múi giờ: hay chọn DATETIME và quy ước luôn lưu UTC.
 
 ### Hiểu nhanh
@@ -2649,7 +2649,7 @@ Nhìn thấy số kỳ lạ như 50000.0000000001: FLOAT lưu nhị phân gần 
   id: 'sql-026',
   topic: 'sql',
   level: 'mid',
-  q: 'Trong một transaction PostgreSQL, câu INSERT thứ hai lỗi, và mọi câu sau đó đều báo {{current transaction is aborted, commands ignored until end of transaction block}}. Bạn giải thích autocommit, BEGIN/COMMIT/ROLLBACK, SAVEPOINT hoạt động thế nào, PostgreSQL và MySQL xử lý lỗi giữa transaction khác nhau ra sao, và vì sao transaction mở quá lâu lại nguy hiểm?',
+  q: 'Trong PostgreSQL, INSERT thứ hai lỗi thì các câu sau đều bị báo transaction đã aborted. autocommit, BEGIN/COMMIT/ROLLBACK, SAVEPOINT hoạt động thế nào, khác MySQL ra sao, và vì sao không nên mở transaction quá lâu?',
   a: `**Tóm tắt:** Mặc định mỗi câu SQL tự là một transaction (autocommit). {{BEGIN}} mở transaction nhiều câu, {{COMMIT}} ghi vĩnh viễn, {{ROLLBACK}} huỷ tất cả. PostgreSQL coi **một lỗi bất kỳ** làm hỏng cả transaction: các câu sau bị từ chối cho tới khi ROLLBACK (hoặc ROLLBACK TO SAVEPOINT). MySQL InnoDB với đa số lỗi chỉ huỷ **câu bị lỗi**, transaction vẫn tiếp tục (trừ deadlock: huỷ cả transaction). Transaction mở lâu giữ khoá, chặn người khác và cản dọn dẹp dữ liệu cũ, nên phải giữ transaction ngắn.
 
 ### Hiểu nhanh
@@ -2741,7 +2741,7 @@ Nhìn thấy 40 kết nối ở trạng thái "idle in transaction", mỗi kết
   id: 'sql-027',
   topic: 'sql',
   level: 'mid',
-  q: 'Đơn hàng đang nằm ở hai bảng {{orders}} (6 tháng gần nhất) và {{orders_archive}} (cũ hơn). Bạn cần một danh sách gộp, rồi cần tìm khách "mua cả năm 2025 lẫn 2026" và khách "đã mua 2025 nhưng chưa quay lại 2026". Bạn dùng UNION, UNION ALL, INTERSECT, EXCEPT thế nào, chúng khác nhau ra sao và bẫy nào hay gặp?',
+  q: 'Đơn hàng nằm ở {{orders}} (6 tháng gần nhất) và {{orders_archive}} (cũ hơn). Gộp hai bảng, tìm khách mua cả 2025 lẫn 2026 và khách mua 2025 chưa quay lại 2026 thế nào bằng UNION, UNION ALL, INTERSECT, EXCEPT? Khác nhau ra sao, bẫy nào hay gặp?',
   a: `**Tóm tắt:** Các phép tập hợp ghép **kết quả của hai câu SELECT** theo chiều dọc (chồng dòng lên nhau), khác JOIN ghép theo chiều ngang. {{UNION ALL}} nối hai kết quả, giữ nguyên dòng trùng, rẻ nhất; {{UNION}} nối rồi **loại trùng** (tốn sort/hash); {{INTERSECT}} lấy dòng có ở **cả hai**; {{EXCEPT}} lấy dòng có ở bên trái mà **không** có ở bên phải. Mặc định dùng UNION ALL, chỉ dùng UNION khi thật sự cần loại trùng.
 
 ### Hiểu nhanh
@@ -2848,7 +2848,7 @@ Báo cáo mới ra đúng danh sách khách cần gửi; EXCEPT tự khử trùn
   id: 'sql-028',
   topic: 'sql',
   level: 'senior',
-  q: 'Mỗi đêm bạn nhận bảng {{staging_price(sku, price)}} 2 triệu dòng và phải cập nhật giá vào {{product}}, đồng thời đánh dấu hết hạn các đơn PENDING quá 30 ngày (khoảng 5 triệu dòng). Bạn viết UPDATE ... FROM / UPDATE JOIN / DELETE USING thế nào, làm sao để chạy an toàn trên production mà không khoá bảng lâu?',
+  q: 'Mỗi đêm nhận {{staging_price(sku, price)}} 2 triệu dòng để cập nhật giá vào {{product}}, đồng thời đánh dấu hết hạn đơn PENDING quá 30 ngày (khoảng 5 triệu dòng). Viết UPDATE ... FROM / UPDATE JOIN / DELETE USING thế nào để an toàn, không khoá bảng lâu?',
   a: `**Tóm tắt:** Cập nhật từ bảng khác dùng {{UPDATE ... FROM}} (PostgreSQL) hoặc {{UPDATE ... JOIN}} (MySQL), một câu set-based thay vì vòng lặp Java từng dòng. Để an toàn: (1) xem trước bằng SELECT cùng điều kiện, (2) bảo đảm mỗi dòng đích khớp **tối đa một** dòng nguồn, (3) bỏ qua dòng không đổi ({{IS DISTINCT FROM}}), (4) với hàng triệu dòng thì **chia lô** vài nghìn dòng mỗi transaction để không giữ khoá lâu và không gây replication lag.
 
 ### Hiểu nhanh
@@ -2958,7 +2958,7 @@ Lặp cho tới khi số dòng bị ảnh hưởng bằng 0. Mỗi lô khoá ch�
   id: 'sql-029',
   topic: 'sql',
   level: 'senior',
-  q: 'Kế toán yêu cầu số hoá đơn phải liên tục, không được nhảy số (HD-2026-000001, 000002...), nhưng bảng dùng sequence/AUTO_INCREMENT và thỉnh thoảng bị nhảy từ 105 lên 107. Vì sao sequence luôn có thể có lỗ hổng? Bạn thiết kế việc cấp số không lỗ hổng thế nào, và cái giá về hiệu năng là gì?',
+  q: 'Kế toán đòi số hoá đơn liên tục không nhảy số (HD-2026-000001, 000002...), nhưng sequence/AUTO_INCREMENT thỉnh thoảng nhảy từ 105 lên 107. Vì sao sequence luôn có lỗ hổng, bạn cấp số không lỗ thế nào và cái giá hiệu năng là gì?',
   a: `**Tóm tắt:** Sequence được thiết kế để **nhanh và không chặn nhau**, nên số đã cấp **không bao giờ được trả lại** khi transaction rollback; vì vậy lỗ hổng là bình thường. Muốn số liên tục, dùng **bảng bộ đếm** và tăng số **trong cùng transaction** với việc tạo hoá đơn: rollback thì bộ đếm cũng rollback. Cái giá: mọi giao dịch cùng một dãy số phải **xếp hàng** qua một dòng bị khoá, nên throughput bị giới hạn bởi thời gian giữ khoá.
 
 ### Hiểu nhanh
@@ -3044,7 +3044,7 @@ Cùng transaction nên insert thất bại thì số 106 cũng rollback, không 
   id: 'sql-030',
   topic: 'sql',
   level: 'lead',
-  q: 'Hệ thống cần biết "giá (hoặc biểu phí) của sản phẩm tại một thời điểm bất kỳ trong quá khứ", hỗ trợ đặt giá mới có hiệu lực từ ngày tương lai, và tuyệt đối không có hai mức giá chồng lên nhau. Bạn thiết kế bảng lịch sử có hiệu lực (valid_from/valid_to) thế nào, truy vấn "as of" ra sao, và để database chặn chồng lấp trên PostgreSQL và MySQL thế nào?',
+  q: 'Cần biết giá tại một thời điểm bất kỳ trong quá khứ, đặt giá hiệu lực từ ngày tương lai mà không hai mức giá chồng nhau. Thiết kế bảng valid_from/valid_to và truy vấn as-of thế nào, DB chặn chồng lấp trên PostgreSQL, MySQL ra sao?',
   a: `**Tóm tắt:** Mỗi mức giá là một dòng có **khoảng hiệu lực nửa mở** [from, to): to = NULL nghĩa là còn hiệu lực. Truy vấn "as of t" lấy dòng có {{from <= t < to}}. Đổi giá = trong một transaction **đóng** dòng hiện tại và **chèn** dòng mới. PostgreSQL chặn chồng lấp ở mức DB bằng kiểu {{tstzrange}} và **exclusion constraint**; MySQL không có tính năng này nên phải tuần tự hoá việc ghi theo sản phẩm (khoá dòng cha) và kiểm tra chồng lấp trong cùng transaction. Đơn hàng vẫn phải **chụp lại giá** lúc mua, không tra lịch sử khi in hoá đơn.
 
 ### Hiểu nhanh
@@ -3135,7 +3135,7 @@ Hệ thống bán lưu niệm thay đổi giá theo mùa: áo 200.000 VND từ 0
   id: 'sql-031',
   topic: 'sql',
   level: 'senior',
-  q: 'Planner PostgreSQL chọn index hay sequential scan dựa vào thống kê thế nào? Selectivity, n_distinct, histogram và extended statistics (CREATE STATISTICS) giải thích ra sao, và khi nào planner chọn sai?',
+  q: 'Planner PostgreSQL chọn index hay sequential scan dựa vào thống kê nào (Selectivity, n_distinct, histogram)? Khi nào planner chọn sai, và extended statistics (CREATE STATISTICS) giúp gì?',
   a: `**Tóm tắt:** Planner ước lượng số dòng trả về (cardinality) bằng thống kê cột: **n_distinct** (số giá trị khác nhau), **histogram** (phân bố giá trị), **correlation** (độ sắp xếp so với heap). Nếu ước lượng << tổng số dòng, chọn index scan; nếu ~ toàn bảng, chọn seq scan. Khi các cột có **tương quan** (city + zip), planner mặc định nhân selectivity từng cột → ước lượng sai → phải dùng {{CREATE STATISTICS}}.
 
 ### Thống kê PostgreSQL lưu ở đâu
@@ -4953,7 +4953,7 @@ tags: ['pagination', 'keyset', 'cursor', 'OFFSET', 'PostgreSQL', 'index']
   id: 'sql-054',
   topic: 'sql',
   level: 'senior',
-  q: 'Bạn đặt maximumPoolSize của HikariCP bao nhiêu cho một service Java 17 kết nối PostgreSQL 8 vCPU? Giải thích công thức, cách đo bằng load test, và những metric nào cho biết pool quá nhỏ hay quá lớn?',
+  q: 'HikariCP maximumPoolSize bao nhiêu cho service Java 17 kết nối PostgreSQL 8 vCPU? Công thức, cách đo bằng load test, và metric nào cho biết pool quá nhỏ hay quá lớn?',
   a: `**Tóm tắt:** Điểm khởi đầu là công thức của PostgreSQL/HikariCP: {{connections ≈ (số nhân vật lý × 2) + số đĩa hiệu dụng}}. Với 8 vCPU và SSD, con số xung quanh 17 connection đang hoạt động là hợp lý, không phải 100. Nhưng con số cuối cùng phải đo: tăng pool chỉ tăng throughput tới khi database bão hoà, sau đó latency tăng còn CPU database có thể giảm vì tranh chấp. Theo dõi active/idle/pending, connectionTimeout và thời gian giữ connection để biết pool quá nhỏ hay quá lớn.
 
 ### Vì sao pool lớn không tốt hơn
@@ -5580,7 +5580,7 @@ tags: ['pg_stat_statements', 'performance', 'N+1', 'PostgreSQL', 'EXPLAIN', 'mon
   id: 'sql-061',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng events(user_id, event_name, event_ts, properties JSONB): cần tính thời gian giữa hai sự kiện liên tiếp của cùng user (ví dụ: "view_product" → "add_to_cart"), và phân tích funnel chuyển đổi theo session (session = các sự kiện cách nhau ≤ 30 phút). Viết query dùng LAG, FIRST_VALUE và frame clause. Giải thích RANGE vs ROWS khi event_ts có trùng giá trị.',
+  q: 'Bảng events(user_id, event_name, event_ts, properties JSONB): tính khoảng cách giữa \'view_product\' và \'add_to_cart\' liên tiếp của cùng user, gom session cách nhau tối đa 30 phút. Viết query bằng LAG, FIRST_VALUE và frame clause, và giải thích RANGE vs ROWS khi event_ts trùng giá trị.',
   a: `**Tóm tắt:** Dùng {{LAG(event_ts) OVER (PARTITION BY user_id ORDER BY event_ts)}} lấy timestamp sự kiện trước, trừ ra {{interval}} là thời gian chờ giữa hai sự kiện liên tiếp. Session hóa: tính gap = {{event_ts - LAG(event_ts) OVER (...)}}, nếu gap > 30 phút thì bắt đầu session mới; gán {{session_id}} bằng running count {{SUM(CASE WHEN gap > INTERVAL '30 minutes' THEN 1 ELSE 0 END) OVER (PARTITION BY user_id ORDER BY event_ts ROWS UNBOUNDED PRECEDING)}}. Funnel chuyển đổi: trong mỗi (user_id, session_id), dùng {{FIRST_VALUE(CASE WHEN event_name = 'add_to_cart' THEN 1 ELSE 0 END) OVER (PARTITION BY user_id, session_id ORDER BY event_ts ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)}} để đánh dấu session có add_to_cart. {{ROWS}} frame an toàn khi timestamp trùng vì tính theo vị trí dòng vật lý; {{RANGE}} gom peer rows (cùng giá trị ORDER BY) nên FIRST_VALUE có thể trả giá trị từ dòng peer chứ không phải dòng đầu tiên thực sự.
 
 ### Hiểu nhanh
@@ -5682,7 +5682,7 @@ Khi phỏng vấn, hãy vẽ sơ đồ: "Event A (10:00) → Event B (10:05) →
   id: 'sql-062',
   topic: 'sql',
   level: 'senior',
-  q: 'Giải thích CTE (WITH) trong PostgreSQL: nó là "optimization fence" (rào cản tối ưu) như thế nào? Khi nào CTE tốt hơn subquery, khi nào lại tệ hơn? Viết recursive CTE duyệt đồ thị có hướng (không phải cây) để tìm tất cả đường đi từ node A đến node B, phòng vòng lặp bằng path array.',
+  q: 'Trong PostgreSQL, CTE ({{WITH}}) từng là rào cản tối ưu thế nào, khi nào tốt hơn subquery và khi nào tệ hơn? Viết recursive CTE tìm mọi đường từ A đến B trong đồ thị có hướng, phòng vòng lặp bằng mảng path.',
   a: `**Tóm tắt:** Trong PostgreSQL, CTE (WITH) là một câu SELECT con có tên. Từ phiên bản 12, nếu CTE không đệ quy, không có side-effect và chỉ được tham chiếu **một lần**, planner **inline** nó vào truy vấn ngoài; ngược lại nó được **materialize** (chạy thành bảng tạm riêng). "Optimization fence" (rào cản tối ưu) là chuyện của PostgreSQL 11 trở về trước: khi đó mọi CTE đều materialize, predicate từ truy vấn cha không thể đẩy vào trong. Recursive CTE thì luôn materialize. Với đồ thị có hướng, dùng recursive CTE cộng mảng {{path}} để loại vòng lặp.
 
 ### CTE thực chất là gì
@@ -5994,7 +5994,7 @@ Một dashboard hiển thị "tổng số event hôm nay" và "số user hoạt 
   id: 'sql-066',
   topic: 'sql',
   level: 'senior',
-  q: 'Phân trang keyset (cursor-based) trên bảng orders(customer_id, created_at, id) với sort nhiều cột: {{ORDER BY created_at DESC, id DESC}}. Client gửi cursor là base64 của {{created_at|id}}. Viết query next page và previous page. Giải thích tại sao cursor phải chứa **đầy đủ** các cột sort + tie-break PK, và làm sao để page trước/ sau ổn định khi có INSERT song song vào giữa cursor.',
+  q: 'Viết query next/previous page cho phân trang keyset trên orders (sort {{created_at DESC, id DESC}}): vì sao cursor phải chứa đủ cột sort + tie-break PK, và page ổn định thế nào khi có INSERT song song?',
   a: `**Tóm tắt:** Keyset pagination (phân trang theo con trỏ) dùng điều kiện so sánh trên chính các cột sắp xếp thay vì {{OFFSET}}. Trang tiếp theo: {{WHERE (created_at, id) < (:cursor_ts, :cursor_id) ORDER BY created_at DESC, id DESC LIMIT 21}} (lấy 21 để biết còn trang sau, trả 20). Trang trước: đảo chiều so sánh và {{ORDER BY}} rồi reverse ở ứng dụng. Cursor phải chứa **đủ** mọi cột trong {{ORDER BY}} cộng khóa chính, vì thiếu tie-break sẽ bỏ sót hoặc lặp dòng khi có giá trị trùng. Keyset không ổn định tuyệt đối khi có INSERT song song; muốn "đóng băng" thì thêm mốc thời gian {{anchor_ts}} hoặc dùng snapshot REPEATABLE READ.
 
 ### Vì sao OFFSET chậm
@@ -6196,7 +6196,7 @@ Một hệ thống ví lưu số dư bằng {{DOUBLE}}: sau 3 tháng, đối so�
   id: 'sql-069',
   topic: 'sql',
   level: 'senior',
-  q: 'Hai request cùng trừ 600 trên kho còn 1.000: vì sao {{qty = qty - 600}} không mất cập nhật còn đọc về Java rồi {{SET qty = ?}} lại mất (cơ chế EvalPlanQual), và vì sao ở REPEATABLE READ câu UPDATE báo lỗi 40001 thay vì ghi đè?',
+  q: 'Hai request cùng trừ 600 trên kho còn 1.000: vì sao {{qty = qty - 600}} không mất cập nhật còn đọc về Java rồi {{SET qty = ?}} lại mất, và REPEATABLE READ báo lỗi 40001 thay vì ghi đè?',
   a: `**Tóm tắt:** Ở READ COMMITTED, khi câu UPDATE gặp một dòng vừa bị transaction khác sửa, PostgreSQL chờ rồi **đọc lại phiên bản mới nhất của dòng và kiểm tra lại điều kiện WHERE** — đó là cơ chế EvalPlanQual (EPQ). Vì phép trừ nằm ngay trong câu UPDATE, nó luôn trừ trên số hiện tại nên không mất cập nhật. Nếu ứng dụng đọc số dư về Java, tính rồi ghi đè bằng giá trị tuyệt đối, database không biết con số đó tính từ bản cũ nên vẫn ghi đè: đó là lost update, xảy ra ở mọi isolation level. Ở REPEATABLE READ, nếu dòng đã bị sửa sau snapshot, câu UPDATE bị hủy với {{could not serialize access due to concurrent update}} ({{40001}}), tức PostgreSQL thà báo lỗi còn hơn âm thầm ghi đè.
 
 ### Hiểu đúng mô hình MVCC trước
@@ -7166,7 +7166,7 @@ VACUUM dọn dead tuple do MVCC để tái sử dụng chỗ và cập nhật vi
   id: 'sql-080',
   topic: 'sql',
   level: 'senior',
-  q: 'Thiết kế schema ledger cho ví điện tử: bảng entries (gía trị, tài khoản, loại), bảng accounts (số dư hiện tại, phiên bản), và bảng balance_snapshot (điểm kiểm tra hàng ngày). Giải thích cơ chế ghi entries + cập nhật accounts trong một transaction, vì sao cần balance_snapshot cho đối soát nhanh, và cách rebuild snapshot khi phát hiện lệch.',
+  q: 'Thiết kế ledger ví điện tử với {{entries}}, {{accounts}} và {{balance_snapshot}}: ghi entries và cập nhật số dư trong một transaction, snapshot giúp đối soát nhanh và rebuild khi lệch thế nào?',
   a: `**Tóm tắt:** Ledger dùng double-entry: mỗi giao dịch tạo ít nhất hai bản ghi trong {{entries}} (debit/credit) cùng {{transaction_id}}, và cập nhật {{accounts.balance}} + {{accounts.version}} trong cùng một transaction. Bảng {{balance_snapshot}} lưu số dư cuối ngày để đối soát O(1) thay vì SUM hàng triệu entries. Khi lệch, rebuild bằng cách chạy lại entries từ snapshot gần nhất hoặc dùng window function.
  
 ### Schema ledger cốt lõi
@@ -8951,7 +8951,7 @@ public void transfer(long from, long to, BigDecimal amount) { ... }
   id: 'sql-104',
   topic: 'sql',
   level: 'lead',
-  q: 'Bảng customer 40 triệu dòng, bảng orders 800 triệu dòng. Bạn viết "tìm khách chưa từng đặt hàng" bằng NOT IN (subquery) và thấy kết quả trả về rỗng dù chắc chắn có khách chưa mua; khi đổi sang NOT EXISTS thì có kết quả và nhanh gấp 60 lần. Vì sao rỗng, vì sao chậm, và đọc EXPLAIN thế nào để phân biệt?',
+  q: 'Bảng customer 40 triệu dòng, bảng orders 800 triệu dòng. Viết tìm khách chưa từng đặt hàng bằng NOT IN (subquery) trả về rỗng; đổi sang NOT EXISTS có kết quả và nhanh gấp 60 lần. Vì sao rỗng, vì sao chậm, và đọc EXPLAIN thế nào để phân biệt?',
   a: `**Tóm tắt:** {{NOT IN}} với subquery mà cột chứa {{NULL}} **luôn trả rỗng** cho toàn bộ kết quả, vì trong logic ba trị của SQL, {{x <> NULL}} là {{UNKNOWN}} (không phải TRUE), và "không có dòng nào thỏa" nghĩa là loại sạch. Ngay cả khi cột {{NOT NULL}}, PostgreSQL cũng không biến {{NOT IN (subquery)}} thành {{Hash Anti Join}} — nó chạy subquery dạng {{SubPlan}} (thực thi lại cho từng dòng) hoặc {{Hash SubPlan}} một lần rồi so từng dòng, rất chậm. {{NOT EXISTS}} mới được planner hạ thành {{Hash Anti Join}} đúng nghĩa: build hash từ bảng nhỏ, probe một lượt. Đọc {{EXPLAIN}}: {{NOT IN}} cho {{SubPlan}} hoặc {{Hash SubPlan}}; {{NOT EXISTS}} cho {{Hash Anti Join}}.
 
 ### Hiểu nhanh
@@ -9036,7 +9036,7 @@ Bảng customer 40 triệu dòng, orders 800 triệu dòng, 2% đơn có {{custo
   id: 'sql-105',
   topic: 'sql',
   level: 'senior',
-  q: 'Hai bảng customer (id bigint) và order_item (customer_id varchar) khai báo cùng "mã khách" nhưng lệch kiểu; tương tự cột name dùng collation en_US.utf8 ở bảng này và C ở bảng kia. Câu JOIN giữa chúng không dùng index và chạy 45 giây trên 20 triệu dòng. Triệu chứng, cách đọc EXPLAIN, và cách sửa?',
+  q: 'Hai bảng customer (id bigint) và order_item (customer_id varchar) khai báo cùng "mã khách" nhưng lệch kiểu. Câu JOIN giữa chúng không dùng index và chạy 45 giây trên 20 triệu dòng. Triệu chứng, cách đọc EXPLAIN, và cách sửa thế nào?',
   a: `**Tóm tắt:** Khi cột JOIN lệch kiểu ({{bigint}} vs {{varchar}}) hoặc lệch collation ({{en_US.utf8}} vs {{C}}), DB phải **cast/normalize** một trong hai cột trước khi so sánh, khiến index trên cột đó **không dùng được** — planner chuyển sang {{Seq Scan}} + {{Nested Loop}} hoặc {{Hash Join}} đọc toàn bảng. Triệu chứng: query chậm đột ngột, EXPLAIN cho thấy {{Seq Scan}} ở cả hai bảng, không có {{Index Scan}}/{{Index Only Scan}} trên cột join. Cách sửa: **đồng bộ kiểu và collation** ngay trong schema ( migration ), hoặc thêm cột dẫn xuất đúng kiểu rồi index, hoặc diễn đạt lại query với cast tường minh đặt ở phía "một chiều" để không chặn index.
 
 ### Hiểu nhanh
@@ -9300,7 +9300,7 @@ Dự án chuyển từ Oracle sang PostgreSQL: code dùng {{NVL}} -> đổi {{CO
   id: 'sql-108',
   topic: 'sql',
   level: 'senior',
-  q: 'Một nhà máy có 3 ca (sáng/chiều/đêm), 10 dây chuyền. Viết query dùng window function tính: (1) sản lượng tích lũy theo ca trong ngày, (2) hiệu suất so với ca trước (delta %), (3) phát hiện ca nào giảm > 20% so với trung bình 7 ca gần nhất (rolling 7 shifts). Giải thích ROWS vs RANGE, FIRST_VALUE/LAST_VALUE, LAG/LEAD, NTILE.',
+  q: 'Nhà máy có 3 ca/ngày, 10 dây chuyền: viết query dùng window function tính sản lượng tích lũy, chênh lệch so với ca trước và ca giảm hơn 20% so với trung bình 7 ca gần nhất (kèm {{ROWS}}/{{RANGE}}, {{LAG}}, {{FIRST_VALUE}}, {{NTILE}}).',
 a: `**Tóm tắt:** Window function cho phép tính toán trên cửa sổ dòng mà không GROUP BY làm mất chi tiết. Dùng {{SUM() OVER (PARTITION BY line_id, shift_date ORDER BY shift_id ROWS UNBOUNDED PRECEDING)}} cho tích lũy; {{LAG()}} so với ca trước; {{AVG() OVER (...) ROWS BETWEEN 6 PRECEDING AND CURRENT ROW}} cho trung bình 7 ca gần nhất; {{NTILE(3)}} phân chia hiệu suất 3 ca/ngày. {{ROWS}} đếm dòng vật lý, {{RANGE}} đếm theo giá trị ORDER BY (chỉ dùng cho số/ngày, không dùng cho timestamp có duplicate).
 
 ### Schema mẫu
@@ -9599,7 +9599,7 @@ tags: ['recursive CTE', 'WITH RECURSIVE', 'CONNECT BY', 'traceability', 'lot', '
   id: 'sql-110',
   topic: 'sql',
   level: 'senior',
-  q: 'Phân trang keyset (cursor-based) cho API danh sách đơn hàng 50 triệu dòng: sort {{ORDER BY created_at DESC, id DESC}} với index {{(created_at, id)}}. Cursor là base64 của {{created_at|id}}. Viết query next page và previous page. Giải thích tại sao keyset ổn định hơn OFFSET khi có INSERT song song, và cách xử lý khi cần "nhảy tới trang 100" trong UI admin.',
+  q: 'API danh sách đơn 50 triệu dòng dùng keyset pagination với cursor base64 của {{created_at|id}}: viết query trang sau/trước thế nào, vì sao ổn định hơn OFFSET khi có INSERT song song, và xử lý nhảy tới trang 100 ra sao?',
 a: `**Tóm tắt:** Keyset pagination dùng điều kiện so sánh tuple {{WHERE (created_at, id) < (:ts, :id)}} thay vì {{OFFSET}}. Next page: {{ORDER BY created_at DESC, id DESC LIMIT 21}} (lấy 21 để biết còn trang sau). Previous page: đảo chiều so sánh và {{ORDER BY}}, reverse ở app. Keyset không ổn định tuyệt đối khi có INSERT song song giữa cursor; muốn "đóng băng" thêm mốc {{anchor_ts}} hoặc dùng snapshot REPEATABLE READ. Với UI cần nhảy trang, dùng OFFSET trên view/materialized view đã cache, hoặc hybrid: keyset cho infinite scroll, OFFSET cho trang đầu/cuối với tổng số đã cache.
 
 ### Hiểu nhanh
@@ -9685,7 +9685,7 @@ API danh sách đơn hàng dùng OFFSET với pageSize 20. Khi user kéo tới t
   id: 'sql-111',
   topic: 'sql',
   level: 'senior',
-  q: 'Partition bảng transaction theo tháng (range partition on created_at) trong PostgreSQL: unique constraint trên (account_id, transaction_code) thế nào, query thiếu điều kiện partition key bị chậm ra sao, và migration từ bảng thường sang partition zero-downtime như thế nào?',
+  q: 'Partition bảng transaction theo tháng (range partition on created_at) trong PostgreSQL. Unique constraint trên (account_id, transaction_code) thế nào, query thiếu điều kiện partition key bị chậm ra sao, và migration từ bảng thường sang partition zero-downtime như thế nào?',
 a: `**Tóm tắt:** Partition range theo tháng biến bảng khổng lồ thành nhiều bảng con; planner **partition pruning** loại partition dựa trên điều kiện hằng trên created_at. Unique index trên bảng partition **bắt buộc chứa partition key** (created_at), nên không đảm bảo unique toàn cục trên (account_id, transaction_code) – cần application-level check hoặc trigger. Query thiếu điều kiện created_at phải quét **tất cả partition**, chậm hơn bảng đơn do chi phí Append. Migration zero-downtime: tạo bảng partition, nạp dữ liệu theo lô, đổi tên trong transaction ngắn với lock_timeout.
 
 ### Hiểu nhanh
@@ -9792,7 +9792,7 @@ Bảng transaction 2,4 tỷ dòng, 6,8TB. Query 7 ngày mất 48 giây; DELETE d
   id: 'sql-112',
   topic: 'sql',
   level: 'senior',
-  q: 'Bảng transaction(account_id, amount, type IN/OUT, created_at): cần báo cáo "giao dịch mới nhất mỗi tài khoản" kèm theo "số dư luỹ kế tính từ đầu" và "khoảng cách đến giao dịch trước đó". Viết query dùng ROW_NUMBER, SUM OVER và LAG. Giải thích frame clause ROWS vs RANGE khi created_at có giá trị trùng nhau.',
+  q: 'Bảng giao dịch có account_id, amount, type IN/OUT, created_at. Viết query lấy giao dịch mới nhất mỗi tài khoản kèm số dư luỹ kế và khoảng cách đến giao dịch trước bằng ROW_NUMBER, SUM OVER, LAG; vì sao chọn frame ROWS hay RANGE khi created_at trùng?',
   a: `**Tóm tắt:** Dùng CTE với window function: {{ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, id DESC)}} để đánh dấu giao dịch mới nhất (rn = 1); {{SUM(delta) OVER (PARTITION BY account_id ORDER BY created_at, id ROWS UNBOUNDED PRECEDING)}} tính running balance; {{LAG(created_at) OVER (PARTITION BY account_id ORDER BY created_at, id)}} lấy timestamp giao dịch trước. Frame {{ROWS}} an toàn khi created_at trùng vì đếm theo vị trí dòng vật lý; {{RANGE}} gom peer rows (cùng timestamp) làm kết quả LAG/SUM không xác định.
 
 ### Hiểu nhanh
@@ -10067,7 +10067,7 @@ Ví điện tử 2 tỷ giao dịch. Query account_id thiếu created_at 12 giâ
   id: 'sql-122',
   topic: 'sql',
   level: 'senior',
-  q: 'Báo cáo doanh thu cần so sánh doanh thu tháng này với tháng trước, tháng cùng năm ngoái, và tính phần trăm thay đổi; cùng lúc cần top 10% khách theo doanh thu (NTILE) và doanh thu tích lũy theo ngày (SUM OVER với frame RANGE INTERVAL). Viết một truy vấn dùng nhiều window function, giải thích frame clause RANGE vs ROWS khi ORDER BY là DATE, và tại sao LAG/LEAD an toàn hơn subquery tương quan.',
+  q: 'Báo cáo doanh thu: so sánh tháng này/trước/năm ngoái (% thay đổi), top 10% khách (NTILE), running total theo ngày (SUM OVER RANGE INTERVAL). Giải thích frame RANGE vs ROWS khi ORDER BY DATE, và tại sao LAG/LEAD an toàn hơn subquery tương quan.',
 a: `**Tóm tắt:** Một truy vấn có thể dùng LAG/LEAD cho so sánh chu kỳ, NTILE(10) cho phân vị, SUM OVER với frame RANGE INTERVAL '1 day' PRECEDING cho running total theo ngày, và FIRST_VALUE/LAST_VALUE cho min/max trong cửa sổ. Frame clause RANGE với ORDER BY DATE tính theo giá trị (gộp cùng ngày), ROWS tính theo vị trí dòng. LAG/LEAD an toàn hơn subquery vì optimizer có thể push predicate và dùng index, còn subquery thường bị thực thi lại cho mỗi dòng.
 
 ### 1. LAG/LEAD so sánh chu kỳ
@@ -10191,7 +10191,7 @@ Báo cáo executive dashboard: doanh thu ngày, MoM/YoY, rolling 30 ngày, top 1
   id: 'sql-123',
   topic: 'sql',
   level: 'senior',
-  q: 'API lịch sử giao dịch 50 triệu dòng hỗ trợ sắp xếp tuỳ chọn (created_at, amount, status) và lọc tuỳ chọn (khoảng ngày, trạng thái). Thiết kế keyset pagination (cursor) cho trường hợp này: cursor encode những cột nào, index composite như thế nào, xử lý NULL trong ORDER BY, và khi nào cần hybrid approach (keyset + COUNT estimate).',
+  q: 'API lịch sử giao dịch 50 triệu dòng, sắp xếp tuỳ chọn (created_at, amount, status) và lọc theo ngày/trạng thái: thiết kế keyset pagination thế nào (cursor encode cột nào, index composite, NULL trong ORDER BY, khi nào cần hybrid + ước lượng COUNT)?',
 a: `**Tóm tắt:** Cursor phải encode đủ cột ORDER BY theo thứ tự + khóa chính (tie-break), ví dụ base64(JSON({sort: 'amount_desc', created_at: '...', amount: 12300, status: 'DONE', id: 456})). Index composite phải khớp từng sort order: (amount DESC, created_at DESC, id DESC), (status, created_at DESC, id DESC), v.v. NULL trong ORDER BY: dùng NULLS LAST/FIRST tường minh và cursor encode giá trị sentinel. Hybrid: keyset cho navigation, COUNT(*) OVER() hoặc pg_class.reltuples estimate cho total pages.
 
 ### 1. Cursor opaque encode toàn bộ sort key
@@ -10337,7 +10337,7 @@ API mobile ví điện tử: 50 triệu giao dịch, 3 sort order, filter ngày/
   id: 'sql-124',
   topic: 'sql',
   level: 'lead',
-  q: 'Bảng events 5 tỷ dòng (event_type, user_id, payload jsonb, created_at) cần partition: 90% truy vấn lọc theo created_at (time-series), 10% truy vấn lọc theo user_id (per-user analysis). Thiết kế sub-partitioning (RANGE created_at + HASH user_id), partition-wise join với bảng users, pg_partman retention policy per sub-partition, và migration zero-downtime từ bảng đơn sang sub-partition.',
+  q: 'Bảng events 5 tỷ dòng: 90% query lọc theo created_at, 10% lọc theo user_id. Thiết kế sub-partitioning (RANGE created_at + HASH user_id), partition-wise join với bảng users, pg_partman retention per sub-partition, và migration zero-downtime từ bảng đơn.',
 a: `**Tóm tắt:** Sub-partitioning: RANGE created_at (monthly) -> HASH user_id (16 buckets) cho 16 sub-partition/tháng (192 cho 12 tháng). Partition-wise join với users (partitioned by HASH user_id 16 buckets) loại bỏ shuffle. pg_partman quản lý RANGE cha, retention policy khác nhau cho sub-partition (raw 3 tháng, aggregated 2 năm). Migration: tạo bảng sub-partitioned, backfill lô keyset, trigger sync CDC, swap rename; DETACH CONCURRENTLY không hỗ trợ sub-partition (PG 15/16), dùng partition-level detach.
 
 ### 1. Sub-partitioning DDL
@@ -11404,7 +11404,7 @@ Partition theo RANGE(created_at) chia bảng lớn thành partition nhỏ, parti
   id: 'sql-134',
   topic: 'sql',
   level: 'senior',
-  q: 'Trong window function, ba chế độ frame {{ROWS}} / {{RANGE}} / {{GROUPS}} khác nhau thế nào, và {{EXCLUDE}} dùng để làm gì? Cho ví dụ tính số dư luỹ kế và "trung bình 5 giao dịch gần nhất KHÔNG tính giao dịch hiện tại" trên bảng transaction. Vì sao frame mặc định hay gây sai số mà EXPLAIN không báo lỗi?',
+  q: 'Frame {{ROWS}}/{{RANGE}}/{{GROUPS}} và {{EXCLUDE}} trong window function khác nhau thế nào? Cho ví dụ số dư lũy kế và trung bình 5 giao dịch gần nhất không tính hiện tại, vì sao frame mặc định gây sai im lặng?',
   a: `**Tóm tắt:** Frame (khung cửa sổ) quyết định "những dòng nào" mà hàm aggregate được phép nhìn thấy ở mỗi dòng. {{ROWS}} đếm theo **số dòng vật lý**, {{RANGE}} gộp các dòng **cùng giá trị ORDER BY** (peer rows) nên coi chúng như một vị trí, {{GROUPS}} đếm theo **nhóm giá trị trùng** (mỗi mốc giá trị là một nhóm). {{EXCLUDE}} loại bớt dòng khỏi frame: {{EXCLUDE CURRENT ROW}}, {{EXCLUDE GROUP}}, {{EXCLUDE TIES}}, {{EXCLUDE NO OTHERS}}. Bẫy kinh điển: khi có ORDER BY mà không ghi frame, mặc định là {{RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}} → nếu nhiều giao dịch cùng timestamp thì số dư luỹ kế bị cộng dồn nhiều lần, **sai im lặng** vì câu query vẫn chạy bình thường.
 
 ### Hiểu nhanh (giải thích thuật ngữ từ đầu)
@@ -11498,7 +11498,7 @@ Hệ thống ví điện tử (PostgreSQL 15, bảng {{transaction}} 60 triệu 
   id: 'sql-135',
   topic: 'sql',
   level: 'senior',
-  q: 'Keyset pagination không nhảy được tới trang tuỳ ý, nhưng product vẫn yêu cầu nút "đến trang 50" trên bảng 50 triệu dòng. Thiết kế cách hỗ trợ nhảy trang ngẫu nhiên mà vẫn nhanh: dùng bảng {{landmark}} (sparse index lưu khoá sort mỗi N dòng) kết hợp keyset. Giải thích cơ chế, chi phí maintenance, và trade-off so với OFFSET thuần và keyset thuần.',
+  q: 'Keyset pagination không nhảy trang tuỳ ý, nhưng UI cần nút đến trang 50 trên bảng 50 triệu dòng. Thiết kế landmark kết hợp keyset thế nào, chi phí maintenance ra sao, và trade-off với OFFSET/keyset thuần?',
   a: `**Tóm tắt:** Tạo bảng {{txn_landmark}} lưu **khoá sort** (created_at, id) tại mỗi mốc 1000 dòng — một "index thưa" (sparse index) chỉ lưu 1/1000 dòng. Muốn tới trang 50 (dòng thứ ~1000), tra landmark của block gần nhất phía trước (1 index seek) rồi chạy keyset tiến thêm tối đa 1000 dòng. Chi phí nhảy trang thành {{O(block + page)}} thay vì {{O(offset)}} của OFFSET. Trade-off: thêm 1 bảng nhỏ + một job cập nhật landmark, đổi lại nhảy trang nhanh và vẫn dùng được index.
 
 ### Hiểu nhanh

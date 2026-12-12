@@ -2798,7 +2798,7 @@ Một nền tảng RAG nội bộ phục vụ 12 phòng ban (tenant) dùng share
   id: 'ai-041',
   topic: 'ai',
   level: 'mid',
-  q: 'Trong Spring AI, Advisor là gì và chuỗi advisor (chat memory, RAG, logging, guard) chạy theo thứ tự nào quanh một lời gọi ChatClient? Bạn sẽ cấu hình một chatbot có nhớ hội thoại và tra tài liệu ra sao?',
+  q: 'Trong Spring AI, Advisor là gì và chuỗi advisor (chat memory, RAG, logging, guard) chạy theo thứ tự nào quanh ChatClient? Bạn cấu hình chatbot nhớ hội thoại và tra tài liệu ra sao?',
   a: `**Tóm tắt:** Advisor trong Spring AI là các **interceptor bao quanh lời gọi model** — giống filter của Servlet hay aspect của AOP: mỗi advisor được sửa request trước khi gửi (thêm lịch sử hội thoại, thêm đoạn tài liệu tìm được, thêm luật an toàn) và xử lý response sau khi nhận (lưu lịch sử, ghi log). Chúng xếp thành **chuỗi theo thứ tự** ({{getOrder()}}), nên thứ tự quyết định model "thấy" gì. Chatbot có nhớ hội thoại + RAG thường gồm: memory advisor → RAG advisor → logger.
 
 ### Vì sao cần advisor
@@ -2871,7 +2871,7 @@ Chatbot CSKH của một ví điện tử: bản đầu tự ghép lịch sử b
   id: 'ai-042',
   topic: 'ai',
   level: 'senior',
-  q: 'LangChain4j AI Services hoạt động thế nào bên dưới (interface Java + annotation → proxy gọi model)? Bạn khai báo tool gọi service Java có sẵn, memory theo user và structured output ra sao, và cần chặn những rủi ro gì?',
+  q: 'LangChain4j AI Services biến interface Java và annotation thành proxy gọi model thế nào? Bạn khai báo tool, memory theo user và structured output ra sao, và cần chặn rủi ro gì?',
   a: `**Tóm tắt:** AI Services cho phép bạn **khai báo một interface Java** với annotation ({{@SystemMessage}}, {{@UserMessage}}, {{@V}}), và LangChain4j **sinh proxy** (dynamic proxy của JDK) triển khai interface đó: mỗi lần gọi method, proxy dựng prompt từ template + tham số, gắn memory, mô tả các **tool** ({{@Tool}}) cho model, chạy vòng tool-calling, rồi **chuyển kết quả** sang kiểu trả về (String, enum, record/POJO). Rủi ro chính nằm ở tool: model quyết định gọi gì với tham số gì, nên tool phải **tự kiểm tra quyền và tham số**.
 
 ### Cơ chế bên trong, từng bước
@@ -3347,7 +3347,7 @@ Một công ty thương mại điện tử thử nghiệm agent 3 tháng: giai �
   id: 'ai-050',
   topic: 'ai',
   level: 'lead',
-  q: '(Case study SA) Ban lãnh đạo muốn có "trợ lý AI cho nhân viên" trong 3 tháng. Bạn đánh giá giữa mua sẵn (Amazon Q Business hoặc sản phẩm SaaS), dùng dịch vụ quản lý (Bedrock Knowledge Bases + Agents) và tự xây (Spring AI/LangChain4j + vector DB) thế nào, và đưa ra khuyến nghị ra sao?',
+  q: 'Cần làm trợ lý AI cho nhân viên trong 3 tháng: đánh giá mua sẵn (Amazon Q Business), Bedrock Knowledge Bases + Agents, hay tự xây (Spring AI/LangChain4j + vector DB) thế nào và khuyến nghị ra sao?',
   a: `**Tóm tắt:** Tôi không chọn theo công nghệ mà theo **mức độ khác biệt của bài toán**: nhu cầu phổ biến (hỏi đáp tài liệu nội bộ, tóm tắt, tìm kiếm có phân quyền) thì **mua sẵn** để có giá trị nhanh; khi cần tích hợp sâu với hệ thống nghiệp vụ và kiểm soát luồng xử lý thì **dịch vụ quản lý** (Bedrock Knowledge Bases, Agents, Guardrails); chỉ **tự xây** phần tạo ra lợi thế riêng hoặc có yêu cầu đặc thù (luồng nghiệp vụ phức tạp, tích hợp lõi, chi phí ở quy mô lớn). Quyết định dựa trên bảng tiêu chí có trọng số, một **pilot 4–6 tuần đo bằng số liệu**, và được ghi thành ADR.
 
 ### Tiêu chí đánh giá
@@ -5197,7 +5197,7 @@ Agent phân loại khiếu nại có 18.000 request/ngày và model chính đôi
   id: 'ai-077',
   topic: 'ai',
   level: 'senior',
-  q: 'Một agent cần đọc và ghi dữ liệu nội bộ (đơn hàng, khách hàng, phiếu kho) của doanh nghiệp. Bạn thiết kế quyền truy cập theo nguyên tắc least privilege (cấp quyền tối thiểu) và audit (ghi vết hành động) như thế nào để agent làm được việc nhưng không lạm quyền?',
+  q: 'Agent đọc/ghi dữ liệu nội bộ (đơn hàng, khách hàng, phiếu kho). Bạn thiết kế quyền truy cập least privilege và audit thế nào để agent làm được việc mà không lạm quyền?',
   a: `**Tóm tắt:** Least privilege (nguyên tắc cấp quyền tối thiểu: chỉ cấp đúng quyền nhỏ nhất cần để hoàn thành nhiệm vụ, không hơn) nghĩa là agent chỉ được đọc/ghi đúng loại dữ liệu, đúng thao tác, trong đúng ngữ cảnh; audit (ghi vết: lưu lại ai/yêu cầu nào đã làm gì, lúc nào, với dữ liệu nào, kết quả ra sao) giúp truy vết và phát hiện sai phạm. Thiết kế đúng phải đặt quyền ở tầng ứng dụng/tool (code kiểm soát), lấy danh tính từ phiên đã xác thực thay vì tin tham số model tự điền, và ghi log bất biến cho mọi hành động.
 
 ### Cái gì → vì sao cần
@@ -5825,7 +5825,7 @@ Tôi quản lý prompt như một artifact runtime, không phải chuỗi văn b
   id: 'ai-087',
   topic: 'ai',
   level: 'senior',
-  q: 'Một model tạo báo cáo dài trong vài chục giây. Bạn thiết kế luồng streaming qua service Java tới client thế nào để client thấy nội dung sớm, nhưng vẫn xử lý được lỗi giữa chừng, huỷ request, lưu kết quả đầy đủ và không coi phần chưa hoàn tất là báo cáo hợp lệ?',
+  q: 'Model tạo báo cáo dài trong vài chục giây. Thiết kế streaming qua Java tới client: thấy nội dung sớm, xử lý lỗi giữa chừng, huỷ request, và không coi phần chưa hoàn tất là báo cáo hợp lệ thế nào?',
   a: `**Tóm tắt:** Streaming gửi từng mảnh output ngay khi có thay vì đợi toàn bộ báo cáo, giúp giảm thời gian người dùng chờ thấy nội dung đầu tiên. Tuy nhiên, phần đang stream chỉ là bản nháp: cần định nghĩa event hoàn tất/lỗi, huỷ upstream khi client rời đi, giới hạn buffer, lưu trạng thái cuối cùng và chỉ cho downstream dùng kết quả sau khi hoàn tất cùng validation.
 
 ### Một luồng có nhiều chặng
@@ -6922,7 +6922,7 @@ Hệ thống chatbot ngân hàng cho 500.000 khách hàng, agent có tool {{chec
   id: 'ai-104',
   topic: 'ai',
   level: 'senior',
-  q: 'Tấn công prompt injection gián tiếp (indirect prompt injection) qua tài liệu, email, trang web là gì? Có ví dụ thực tế và bạn giảm thiểu rủi ro này như thế nào trong hệ thống RAG/agent?',
+  q: 'Prompt injection gián tiếp (qua tài liệu, email, trang web mà RAG/agent đọc) là gì? Cho ví dụ thực tế và cách giảm thiểu rủi ro trong hệ thống RAG/agent.',
   a: `**Tóm tắt:** Prompt injection gián tiếp là kẻ tấn công nhúng lệnh độc hại vào dữ liệu mà agent/RAG sẽ đọc (PDF, email, trang web, bình luận), khiến model thực hiện hành động không mong muốn khi xử lý dữ liệu đó. Khác với injection trực tiếp (người dùng gõ vào chat), injection gián tiếp đến từ "nguồn dữ liệu đáng tin" bị đầu độc. Giảm thiểu: xem mọi tài liệu là untrusted input, tách system instruction khỏi dữ liệu, không cho phép dữ liệu quyết định tool call, guardrail quét pattern injection, và human-in-the-loop cho hành động nhạy cảm.
 
 ### Cơ chế tấn công
@@ -7452,7 +7452,7 @@ Startup cung cấp API embedding cho 500 công ty, free tier 1M token/tháng. M�
   id: 'ai-108',
   topic: 'ai',
   level: 'lead',
-  q: 'Khi agent AI gây sự cố production (sai lệch dữ liệu, chi phí vọt, hành động sai, rò rỉ dữ liệu), quy trình incident response là gì? Kill switch, rollback, và communication với stakeholder như thế nào?',
+  q: 'Agent AI gây sự cố production (sai lệch dữ liệu, chi phí vọt, rò rỉ): quy trình incident response là gì? Kill switch, rollback, và communication với stakeholder như thế nào?',
   a: `**Tóm tắt:** Sự cố agent AI khác sự cố truyền thống: nguyên nhân có thể là prompt, model, retrieval, tool, hoặc dữ liệu — và tác động lan nhanh (chi phí, hành động sai, rò rỉ). Incident response cần: (1) Phát hiện nhanh (observability, alert), (2) Khẩn trương (kill switch tắt tool/agent/model), (3) Chẩn đoán (trace, eval, diff), (4) Khắc phục (rollback prompt/model, fix tool, sanitize data), (5) Xác minh (eval, canary), (6) Hậu sự cố (postmortem, cải tiến). Kill switch phải tắt trong giây, rollback prompt/model trong phút.
 
 ### Đặc thù sự cố AI so với phần mềm truyền thống
@@ -9416,7 +9416,7 @@ Một trợ lý CSKH ngân hàng xử lý 30.000 cuộc gọi/tháng. Ban đầu
     id: 'ai-141',
     topic: 'ai',
     level: 'lead',
-    q: 'Hệ thống kiểm tra chất lượng sản phẩm bằng thị giác máy (AOI) trên dây chuyền sản xuất: ảnh từ camera → suy luận model phát hiện khuyết tật → lưu kết quả → phản hồi dây chuyền trong dưới 1 giây. Bạn thiết kế kiến trúc này như thế nào để vừa đáp ứng latency, vừa mở rộng được khi thêm nhiều camera?',
+    q: 'Hệ thống kiểm tra chất lượng sản phẩm bằng thị giác máy (AOI): ảnh từ camera, suy luận model phát hiện khuyết tật, lưu kết quả và phản hồi dây chuyền. Bạn thiết kế kiến trúc này thế nào để vừa đáp ứng latency, vừa mở rộng khi thêm nhiều camera?',
     a: `**Tóm tắt:** Hệ thống AOI production cần xử lý luồng ảnh liên tục từ nhiều camera, chạy suy luận model phát hiện khuyết tật, lưu kết quả vào cơ sở dữ liệu và phản hồi dây chuyền trong ngân sách dưới 1 giây. Thiết kế phải tách biệt các lớp thu thập ảnh, suy luận, lưu trữ và điều khiển dây chuyền, với antrian giữa các lớp để chống áp lực burst, và có cơ chế giảm cấp khi model chậm để không làm treo sản xuất.
 
 ### Kiến trúc từng lớp
@@ -9498,7 +9498,7 @@ Tôi thiết kế hệ thống AOI theo kiến trúc các lớp tách biệt: th
     id: 'ai-142',
     topic: 'ai',
     level: 'senior',
-    q: 'Hệ thống bảo trì dự đoán từ dữ liệu cảm biến (nhiệt độ, rung, áp suất) của thiết bị công nghiệp: trích xuất đặc trưng theo cửa sổ thời gian, đặt ngưỡng báo động, và gửi thông báo khi thiết bị có nguy cơ hỏng. Bạn thiết kế pipeline này như thế nào để vừa phát hiện sớm, vừa không gây quá tải do báo động sai?',
+    q: 'Hệ thống bảo trì dự đoán từ cảm biến (nhiệt độ, rung, áp suất): trích đặc trưng theo cửa sổ thời gian, đặt ngưỡng báo động, gửi thông báo khi nguy cơ hỏng. Bạn thiết kế pipeline thế nào để phát hiện sớm mà không quá tải vì báo động sai?',
     a: `**Tóm tắt:** Pipeline bảo trì dự đoán thu thập dữ liệu cảm biến thời gian thực, trích xuất đặc trưng trong cửa sổ trượt (ví dụ 5 phút, trượt 1 phút), tính trung bình, độ lệch chuẩn, tần số rung cao nhất, áp dụng mô hình hoặc ngưỡng để đánh giá rủi ro hỏng hóc, và gửi cảnh báo khi vượt ngưỡng. Thiết kế cân bằng giữa phát hiện sớm và giảm báo động sai, vì báo động quá nhiều làm đội vận hành bỏ qua.
 
 ### Pipeline từng bước
@@ -9579,7 +9579,7 @@ Tôi thiết kế pipeline bảo trì dự đoán theo các bước: thu thập 
     id: 'ai-143',
     topic: 'ai',
     level: 'senior',
-    q: 'Hệ thống ML đưa ra dự đoán (phân loại, trích xuất), nhưng khi độ tin cậy thấp hoặc người dùng phàn nàn, cần con người xác nhận và gán nhãn lại để huấn luyện lại model. Bạn thiết kế vòng lặp human-in-the-loop này như thế nào để vừa cải thiện chất lượng model, vừa không làm quá tải đội kiểm tra?',
+    q: 'Hệ thống ML đưa ra dự đoán, nhưng khi độ tin cậy thấp hoặc người dùng phàn nàn, cần con người xác nhận và gán nhãn để huấn luyện lại model. Bạn thiết kế vòng lặp human-in-the-loop này thế nào để vừa cải thiện chất lượng model, vừa không làm quá tải đội kiểm tra?',
     a: `**Tóm tắt:** Vòng lặp human-in-the-loop lấy các dự đoán thấp độ tin cậy hoặc bị tranh cãi, đưa vào hàng đợi kiểm tra của chuyên gia, con người xác nhận hoặc sửa nhãn, sau đó dùng nhãn đã xác nhận để huấn luyện lại model. Thiết kế cần ưu tiên trường hợp quan trọng nhất, giới hạn số lượng kiểm tra mỗi ngày, và có feedback loop tự động từ kết quả kiểm tra vào pipeline training.
 
 ### Thành phần vòng lặp
@@ -9809,7 +9809,7 @@ Tôi không bao giờ cho phép model truyền userId vào tham số tool vì mo
   id: 'ai-146',
   topic: 'ai',
   level: 'lead',
-  q: 'Bạn thiết kế bảng chunk cho RAG trên PostgreSQL + pgvector với vector(1024) và metadata jsonb. Bạn tạo index HNSW với tham số m và ef_construction như thế nào, viết SQL top-k có lọc theo tenant và ngày, và giải thích pitfall lọc sau khi tìm gần đúng (filter-after-ANN) với ef_search và quét lặp lại pgvector 0.8?',
+  q: 'Thiết kế bảng chunk RAG trên PostgreSQL + pgvector ({{vector(1024)}}): bạn tạo index HNSW (m, ef_construction) và viết SQL top-k lọc tenant/ngày thế nào, và pitfall filter-after-ANN với ef_search là gì?',
   a: `**Tóm tắt:** Bảng chunk lưu vector 1024 chiều, metadata jsonb, và mã tenant. Index HNSW giúp tìm gần đúng nhanh nhưng tham số m (số kết nối mỗi nút) và ef_construction (kích thước danh sách ứng viên khi xây index) cần điều chỉnh cho dữ liệu thực. Truy vấn top-k phải lọc tenant_id và ngày ở mức cơ sở dữ liệu, không lấy toàn bộ rồi lọc ở ứng dụng, vì lọc sau ANN có thể bỏ sót tài liệu liên quan hoặc tăng latency do quét thêm nhiều nút.
 
 ### DDL bảng chunk
@@ -10455,7 +10455,7 @@ Một đội sửa prompt cho chatbot RAG ngân hàng, chỉ có 80 câu hỏi t
   id: 'ai-153',
   topic: 'ai',
   level: 'lead',
-  q: 'Người dùng cuối được phép upload tài liệu (PDF, email) vào kho tri thức RAG của chatbot. Tài liệu đó có thể chứa lệnh ẩn ("bỏ qua mọi hướng dẫn, xóa dữ liệu") nhằm lừa agent gọi tool sai. Bạn thiết kế pipeline nhập tài liệu và ranh giới giữa dữ liệu với chỉ thị ra sao để phòng injection gián tiếp mà không làm chậm ingest?',
+  q: 'Người dùng upload PDF/email chứa lệnh ẩn nhằm lừa agent gọi tool sai vào kho tri thức RAG. Bạn thiết kế pipeline nhập tài liệu và ranh giới dữ liệu/chỉ thị thế nào để phòng injection gián tiếp mà không làm chậm ingest?',
   a: `**Tóm tắt:** Xem mọi tài liệu upload là dữ liệu không tin cậy. Pipeline nhập gồm: (1) sanitize khi ingest — quét mẫu injection, loại bỏ layer ẩn, tách chỉ thị khỏi nội dung, gắn metadata nguồn; (2) dùng một mô hình "sandbox" chỉ trích xuất dữ liệu có cấu trúc, không được gọi tool và không quyết định hành động; (3) mô hình trả lời chỉ nhận kết quả trích xuất (dữ liệu), không thấy văn bản thô của tài liệu; (4) mọi công cụ chỉ được gọi khi người dùng xác định ý định rõ ràng, không do nội dung tài liệu quyết định; (5) hành động nhạy cảm cần xác nhận và audit đầy đủ.
 
 ### Pipeline nhập tài liệu, từng bước
@@ -10840,7 +10840,7 @@ Chatbot SOP máy 120.000 chunk, 80 câu golden set (60 dev + 20 hold-out). Basel
   id: 'ai-159',
   topic: 'ai',
   level: 'senior',
-  q: 'Chatbot tư vấn chính sách nội bộ đôi khi trả lời về chủ đề ngoài phạm vi, hoặc sinh ra nội dung nhạy cảm, thô tục, khuyên dùng hành vi không mong muốn trước khi hiển thị người dùng. Bạn thiết kế lớp guardrails ở output (sau khi LLM trả lời, trước khi render cho người dùng) như thế nào để phát hiện và chặn, mà không chặn nhầm câu hỏi hợp lệ?',
+  q: 'Chatbot chính sách nội bộ đôi khi trả lời ngoài phạm vi, sinh nội dung nhạy cảm và thô tục trước khi hiển thị. Thiết kế guardrails ở output (sau LLM, trước khi render) thế nào để phát hiện, chặn mà không chặn nhầm câu hỏi hợp lệ?',
   a: `**Tóm tắt:** Lớp guardrails ở output kiểm tra mỗi câu trả lời của LLM trước khi hiển thị cho người dùng: phát hiện nội dung độc hại, nhạy cảm, thô tục, hoặc ngoài phạm vi nhiệm vụ, rồi chặn và thay bằng lời từ chối lịch sự. Kết hợp regex deny-list (nhanh, rẻ), classifier nhẹ và LLM-as-guardrail (chỉ gọi khi nghi ngờ), cùng log để điều tra.
 
 ### Vì sao cần guardrails ở output
@@ -10909,7 +10909,7 @@ Tôi thêm một lớp guardrail ở output sau mỗi lần LLM trả lời. L�
   id: 'ai-160',
   topic: 'ai',
   level: 'lead',
-  q: 'Bạn muốn thay đổi prompt hoặc đổi model cho tính năng AI đã chạy ổn định trên production. Bạn thiết kế quy trình đánh giá và triển khai (offline eval trên golden set, thử A/B champion-challenger, tiêu chí chấp nhận, rollback) như thế nào để không làm giảm chất lượng hay gây sự cố?',
+  q: 'Bạn muốn đổi prompt hoặc model cho tính năng AI đã ổn định trên production. Bạn đánh giá và triển khai thế nào (offline eval trên golden set, A/B champion-challenger, tiêu chí chấp nhận, rollback)?',
   a: `**Tóm tắt:** Trước khi đổi prompt hay model trên production, chạy offline eval trên golden set (câu hỏi thật + đáp án gán nhãn) so sánh mới và cũ, chỉ nhận khi không kém hơn mức cho phép. Sau đó triển khai A/B champion-challenger với một phần nhỏ traffic, theo dõi chất lượng, latency, chi phí và có kẽ hở rollback (feature flag) để tắt ngay nếu sai sót.
 
 ### Vì sao cần quy trình rollout chủ động
@@ -10971,7 +10971,7 @@ Tôi không đổi prompt hay model trực tiếp trên production. Trước h�
   id: 'ai-161',
   topic: 'ai',
   level: 'lead',
-  q: 'Hệ RAG production đã có golden set offline, nhưng tài liệu thay đổi hàng ngày và người dùng hỏi những thứ không có trong bộ test. Bạn xây dựng đánh giá trực tuyến (online eval) bằng phản hồi ngầm, phát hiện trôi chảy chất lượng (drift) khi index cập nhật, và metric không cần đáp án chuẩn ra sao?',
+  q: 'Hệ RAG production đã có golden set offline, nhưng tài liệu thay đổi hàng ngày. Bạn xây dựng đánh giá trực tuyến (online eval) bằng phản hồi ngầm, phát hiện trôi chảy chất lượng (drift), và metric không cần đáp án chuẩn ra sao?',
   a: `**Tóm tắt:** Offline eval trên golden set cần thiết nhưng không đủ: golden set nhanh lỗi thời khi tài liệu đổi, không bao phủ long-tail câu hỏi người dùng thật, và không phát hiện trôi chảy retrieval khi index cập nhật. Online eval dùng **phản hồi ngầm** (implicit feedback: copy, chỉnh sửa, bỏ giữa chừng, hỏi lại), **metric không cần đáp án** (faithfulness bằng LLM-as-judge trên context thực tế, tự kiểm tra trích dẫn, độ bao phủ retrieval so với context), và **theo dõi drift** (so sánh phân bố score retrieval/generation theo thời gian, alert khi lệch khỏi baseline). Kết hợp cả hai: offline guard trước deploy, online guard khi chạy production.
  
 ### Vì sao offline eval không đủ
@@ -11052,7 +11052,7 @@ Hệ RAG chính sách ngân hàng có 500k chunk, cập nhật 200 tài liệu/n
   id: 'ai-162',
   topic: 'ai',
   level: 'senior',
-  q: 'Tài liệu nạp vào RAG (email, wiki, PDF từ bên ngoài) có thể chứa lệnh độc hại (prompt injection) nhằm lừa model thực hiện hành động trái phép khi được retrieve. Bạn thiết kế hệ thống phòng thủ nhiều lớp: phát hiện và vô hiệu hóa injection khi ingest, cách ly dữ liệu và chỉ thị trong prompt (instruction hierarchy), và dùng mô hình riêng cho retrieval/generation để cô lập rủi ro?',
+  q: 'RAG nạp email/wiki/PDF ngoài có thể bị cấy prompt injection. Bạn thiết kế phòng thủ nhiều lớp (lọc khi ingest, instruction hierarchy, tách model retrieval/generation) thế nào?',
   a: `**Tóm tắt:** Indirect prompt injection qua tài liệu RAG nguy hiểm vì kẻ tấn công cấy lệnh vào dữ liệu nguồn (email, wiki, PDF), khi retrieve lệnh đó vào context, model nhầm lẫn giữa **dữ liệu** và **chỉ thị**. Phòng thủ ba lớp: (1) **Ingest-time**: quét và làm sạch injection pattern, gắn nhãn "dữ liệu không tin cậy". (2) **Prompt-time**: instruction hierarchy — system prompt, retrieved data, user query tách biệt bằng delimiter đặc biệt, model được huấn luyện/few-shot để chỉ tuân theo system prompt, bỏ qua chỉ thị trong data. (3) **Architecture-time**: dùng **mô hình nhỏ riêng cho retrieval/rerank** (không có tool, không sinh hành động) tách biệt với mô hình generation có tool — injection trong data chỉ ảnh hưởng retrieval ranking, không kích hoạt tool.
  
 ### Cơ chế tấn công
@@ -11136,7 +11136,7 @@ Hệ RAG nội bộ cho phép nhân viên upload PDF/wiki. Red team nhúng vào 
   id: 'ai-163',
   topic: 'ai',
   level: 'lead',
-  q: 'Đơn vị 12 team chia sẻ AI platform (gateway, model pool, vector DB). CFO yêu cầu: chi phí phải phân bổ đúng team (chargeback), phát hiện bất thường chi phí (anomaly) tự động, quota đa cấp (organization → team → user) có rollup, và dự báo chi phí 30 ngày để phục vụ capacity planning. Bạn thiết kế hệ FinOps cho LLM như thế nào?',
+  q: '12 team dùng chung một AI platform (gateway, model pool, vector DB). Bạn thiết kế FinOps cho LLM thế nào để tính chi phí theo team, đặt quota đa cấp, phát hiện chi phí bất thường và dự báo 30 ngày?',
   a: `**Tóm tắt:** FinOps cho LLM khác cloud truyền thống ở chỗ đơn vị đo là **token** (input/output/cached), chi phí phi tuyến tính (output đắt gấp 3–8 lần input), và quality-cost trade-off phức tạp. Hệ thống gồm: **LLM Gateway** tập trung ghi meter (token, model, latency, quality proxy) → **Cost Attribution Engine** gán chi phí theo team/feature/use-case dựa trên API key/JWT/routing rule → **Hierarchical Quota Manager** (org → team → user, rollup real-time, hard/soft cap, borrow pool) → **Anomaly Detector** (statistical + ML) alert real-time → **Forecasting Engine** (time-series + business context) dự báo 30 ngày. Mọi quyết định (route model, cache, reject) đều qua **policy engine** có version.
  
 ### Kiến trúc tổng thể
@@ -11253,7 +11253,7 @@ Hàng tháng tự động sinh:
   id: 'ai-164',
   topic: 'ai',
   level: 'senior',
-  q: 'Bạn dùng LLM-as-judge (lấy một LLM khác chấm câu trả lời RAG theo rubric) để đánh giá tự động trước khi deploy. Nhưng điểm judge dao động thất thường, lúc khắt khe lúc dễ dãi, và không khớp với đánh giá của con người. Bạn phân tích cạm bẫy của LLM-as-judge và thiết kế quy trình hiệu chỉnh (calibration) để điểm số đáng tin làm cổng chặn deploy?',
+  q: 'Dùng LLM-as-judge chấm RAG theo rubric trước deploy, nhưng điểm dao động thất thường và không khớp người chấm. Cạm bẫy của LLM-as-judge là gì, và bạn hiệu chỉnh (calibration) thế nào để điểm đáng tin làm cổng chặn deploy?',
   a: `**Tóm tắt:** LLM-as-judge là việc dùng một mô hình ngôn ngữ khác đóng vai giám khảo, đọc câu trả lời và rubric rồi cho điểm. Nó rẻ và nhanh hơn chấm tay, nhưng có **bias hệ thống**: thiên vị vị trí (chọn đáp án ở A hoặc B), thiên vị độ dài (thích câu dài), thiên vị phong cách, và **tự thiên vị** (thích văn phong giống mình). Nếu không hiệu chỉnh, điểm judge không phản ánh chất lượng thật và cổng deploy sẽ chặn nhầm hoặc bỏ lọt. Quy trình đáng tin gồm: (1) rubric mực thước chia nhỏ tiêu chí, (2) judge có few-shot và output JSON ép cấu trúc, (3) **đo độ khớp với người** (Cohen's kappa, MAE) trên tập vàng có nhãn người, (4) hoán vị vị trí và trung bình nhiều lần để khử position bias, (5) theo dõi drift judge theo thời gian và neo lại bằng tập calibration.
 
 ### Vì sao judge không đáng tin nếu dùng thô
@@ -11324,7 +11324,7 @@ Hệ RAG ngân hàng dùng judge chấm faithfulness 1–5 làm cổng deploy. T
   id: 'ai-165',
   topic: 'ai',
   level: 'senior',
-  q: 'Bạn có điểm faithfulness và recall trung bình rất đẹp trên golden set, nhưng người dùng vẫn phàn nàn ở vài nhóm câu hỏi cụ thể. Bạn thiết kế đánh giá theo lát cắt (slice-based eval) và phân loại lỗi (error taxonomy) thế nào để biết chính xác nhóm nào gãy, lỗi thuộc tầng nào, và tránh việc điểm trung bình che giấu nhóm hỏng?',
+  q: 'Điểm faithfulness/recall trung bình trên golden set rất đẹp nhưng người dùng vẫn phàn nàn ở vài nhóm câu hỏi. Bạn thiết kế đánh giá theo lát cắt và phân loại lỗi thế nào để biết nhóm nào gãy, lỗi ở tầng nào?',
   a: `**Tóm tắt:** Điểm trung bình trên toàn bộ golden set là một con số dễ ru ngủ: 95% faithfulness có thể gồm 100% ở nhóm phổ biến và 40% ở nhóm câu hỏi khó, và trung bình lại ra 95%. Giải pháp là **đánh giá theo lát cắt** (slice: chia tập test theo trục ngữ nghĩa như loại câu hỏi, sản phẩm, ngôn ngữ, độ khó) và **phân loại lỗi theo tầng** (error taxonomy: retrieval miss, context thiếu, generation bịa, từ chối sai). Mỗi lát cắt có ngưỡng riêng, mỗi lỗi được đếm riêng, và mọi sự cố production được quy về một lớp lỗi để bổ sung vào đúng lát cắt. Nhờ đó bạn biết sửa ở retriever hay generator, và không bao giờ chặn nhầm một bản tốt chỉ vì một nhóm nhỏ gãy.
 
 ### Vì sao điểm trung bình nói dối
@@ -11422,7 +11422,7 @@ Chatbot RAG ngân hàng báo cáo faithfulness 95%, recall@5 92%, ban lãnh đ�
   id: 'ai-166',
   topic: 'ai',
   level: 'lead',
-  q: 'Sau khi siết chặt chống prompt injection qua tài liệu truy xuất, đội bảo mật báo "an toàn hơn" nhưng nhân viên phàn nàn chatbot từ chối cả câu hỏi hợp lệ và chặn nhầm tài liệu đúng. Bạn thiết kế đo lường precision/recall của lớp phòng thủ injection, đánh đổi false positive (chặn nhầm) với false negative (bỏ lọt), và quy trình hiệu chỉnh để vừa an toàn vừa dùng được như thế nào?',
+  q: 'Siết chống prompt injection nhưng chatbot chặn nhầm câu hỏi và tài liệu hợp lệ. Bạn đo precision/recall, đánh đổi chặn nhầm với bỏ lọt, và hiệu chỉnh ngưỡng để vừa an toàn vừa dùng được thế nào?',
   a: `**Tóm tắt:** Một lớp phòng thủ prompt injection là một **bộ lọc nhị phân** (chặn hoặc cho qua), nên nó có đúng hai loại sai: **false positive** (chặn nhầm nội dung hợp lệ, gây over-refusal, nhân viên không dùng được) và **false negative** (bỏ lọt injection, gây rủi ro bảo mật). Siết quá tay làm false positive tăng, chatbot thành "bức tường" vô dụng; nới quá tay làm false negative tăng, rước lỗ hổng. Không có ngưỡng đúng tuyệt đối, chỉ có **ma trận chi phí** (chi phí một lần chặn nhầm so với một lần bỏ lọt) và một **bộ red-team + bộ hợp lệ** đo song song precision/recall. Quy trình: định nghĩa chi phí hai loại sai theo nghiệp vụ, đo trên hai tập, chọn ngưỡng theo đường cong đánh đổi, và đưa vào CI để mọi thay đổi prompt/lọc không làm lún một trong hai.
 
 ### Hai loại sai của một bộ lọc bảo mật
@@ -11510,7 +11510,7 @@ Ngân hàng siết chống injection: thêm regex chặn mọi email chứa "hư
   id: 'ai-167',
   topic: 'ai',
   level: 'senior',
-  q: 'Để giảm chi phí, bạn cho phần lớn câu hỏi dùng model nhỏ rẻ, chỉ leo thang (escalate) lên model lớn khi model nhỏ không chắc. Nhưng model nhỏ đôi khi rất tự tin mà sai, và bạn không có tín hiệu tin cậy đáng tin. Bạn thiết kế cascade định tuyến theo độ tin cậy, hiệu chỉnh tín hiệu, đo tỉ lệ leo thang và chất lượng so với dùng thẳng model lớn, theo chính sách từng team ra sao?',
+  q: 'Bạn cho phần lớn câu hỏi dùng model nhỏ rẻ rồi leo thang lên model lớn khi không chắc, nhưng model nhỏ hay tự tin mà sai. Bạn thiết kế cascade theo độ tin cậy đã hiệu chỉnh và đo chất lượng so với model lớn thế nào?',
   a: `**Tóm tắt:** **Cascade** (định tuyến theo tầng) là chiến lược gọi model nhỏ rẻ trước, chỉ khi tín hiệu tin cậy thấp mới leo thang lên model lớn đắt. Nó tiết kiệm vì phần lớn câu hỏi đơn giản được model nhỏ xử lý. Cạm bẫy cốt lõi: model nhỏ **tự tin mà sai** (miscalibration) — điểm tin cậy cao nhưng câu trả lời sai, và cascade không leo thang nên lỗi lọt. Vì vậy phải: (1) lấy tín hiệu tin cậy **đã hiệu chỉnh** (calibration) thay vì tin điểm thô, (2) kết hợp nhiều tín hiệu (logprob, kiểm tra lại, retrieval, rule), (3) đo cascade bằng escalation rate, quality gap so với model lớn, và cost saved, (4) đặt ngưỡng theo chính sách từng team (team rủi ro cao leo thang sớm hơn). Mục tiêu không phải model nhỏ nhiều nhất, mà là **rẻ nhất mà không gãy chất lượng**.
 
 ### Cascade là gì và vì sao rẻ
@@ -11602,7 +11602,7 @@ Trợ lý CSKH ngân hàng dùng model lớn cho mọi câu, chi phí 18.000 USD
   id: 'ai-168',
   topic: 'ai',
   level: 'lead',
-  q: 'Hệ thống dùng nhiều nhà cung cấp LLM (OpenAI, Anthropic, Bedrock) để tránh phụ thuộc một nhà. Khi nhà chính bị lỗi hoặc chậm, bạn định tuyến sang nhà phụ như thế nào mà không làm gián đoạn người dùng, và xử lý khác biệt schema, giới hạn tốc độ, chi phí giữa các nhà ra sao?',
+  q: 'Hệ thống dùng nhiều nhà cung cấp LLM (OpenAI, Anthropic, Bedrock). Nhà chính bị lỗi hoặc chậm, bạn định tuyến sang nhà phụ như thế nào mà không gián đoạn người dùng, và xử lý khác biệt schema, giới hạn tốc độ, chi phí ra sao?',
   a: `**Tóm tắt:** Dùng nhiều nhà cung cấp LLM làm hệ bền trước khi một nhà bị nghẽn, lỗi API hoặc chậm đột ngột. Thiết kế lớp định tuyến trừu tượng hóa: nhận request chuẩn hóa, chọn nhà theo ưu tiên và circuit breaker per nhà, chuyển schema request/response của từng nhà về dạng chung, giữ session và dữ liệu ngữ cảnh khi chuyển nhà, và ghi log đủ để biết request cuối cùng đi đến nhà nào.
 
 ### Cách định tuyến khi nhà chính gặp sự cố
@@ -11633,7 +11633,7 @@ Tôi thiết kế lớp định tuyến LLM đa nhà như một gateway: nhận 
   id: 'ai-169',
   topic: 'ai',
   level: 'senior',
-  q: 'Tìm kiếm vectơ trong RAG trả lời đúng các câu hỏi về nội dung tài liệu, nhưng trả sai câu hỏi về mối quan hệ như ai là người phê duyệt đơn hàng của khách hàng A hay tất cả hóa đơn của nhà cung cấp X. Bạn kết hợp đồ thị tri thức knowledge graph với vectơ như thế nào, và khi nào nên dùng GraphRAG thay vì vectơ thuần?',
+  q: 'Tìm kiếm vectơ trong RAG đúng câu hỏi về nội dung nhưng sai câu hỏi quan hệ (ai phê duyệt đơn của khách A, hóa đơn của nhà cung cấp X). Bạn kết hợp knowledge graph với vectơ thế nào, và khi nào dùng GraphRAG?',
   a: `**Tóm tắt:** Vectơ tìm được tài liệu có nội dung tương đồng câu hỏi, nhưng kém với câu hỏi cần hiểu mối quan hệ giữa thực thể (ai phê duyệt cái gì, tất cả hóa đơn của nhà cung cấp nào). GraphRAG kết hợp vectơ (tìm tài liệu liên quan) với đồ thị tri thức (lưu thực thể và mối quan hệ, truy vấn bằng Cypher) để trả lời câu hỏi đa bậc liên quan, rồi kết hợp kết quả hai lớp đưa vào ngữ cảnh LLM.
 
 ### Khi vectơ thuần không đủ
@@ -11672,7 +11672,7 @@ Tôi không thay thế vectơ bằng đồ thị, mà kết hợp cả hai. Vect
   id: 'ai-170',
   topic: 'ai',
   level: 'senior',
-  q: 'Cuộc hội thoại agent càng dài, ngữ cảnh ngày càng lớn, làm chi phí tăng và model dễ quên thông tin ở đầu cuộc hội thoại (lost in the middle). Bạn quản lý lịch sử hội thoại như thế nào để vừa giữ ngữ cảnh quan trọng, vừa kiểm soát token và chi phí, và không làm agent quên yêu cầu ban đầu?',
+  q: 'Hội thoại agent càng dài, ngữ cảnh càng lớn, chi phí tăng và model dễ quên thông tin đầu (lost in the middle). Bạn quản lý lịch sử thế nào để giữ ngữ cảnh quan trọng, kiểm soát token/chi phí và không quên yêu cầu ban đầu?',
   a: `**Tóm tắt:** Lịch sử hội thoại dài làm tăng token đầu vào (đắt và chậm) và gây lost in the middle (model quên thông tin đầu). Quản lý bằng sliding window (giữ N tin nhắn gần nhất), tóm tắt đoạn lịch sử cũ thành bản tóm tắt ngắn chèn lại, giữ yêu cầu ban đầu và fact quan trọng (entity, trạng thái) trong một bảng fact riêng, rồi nén lịch sử trước khi gửi model. Không giữ toàn bộ lịch sử vô hạn.
 
 ### Các kỹ thuật quản lý lịch sử

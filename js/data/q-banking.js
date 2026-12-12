@@ -1753,7 +1753,7 @@ SLA 99.95% của bạn không thể độc lập nếu đường ra hệ thống
   id: 'banking-023',
   topic: 'banking',
   level: 'mid',
-  q: 'Vì sao hệ thống ngân hàng không nên UPDATE trực tiếp cột số dư (balance) trong bảng tài khoản khi có giao dịch, mà nên dùng sổ cái ghi từng bút toán (double-entry)? Hãy giải thích bằng một ví dụ race condition (hai giao dịch chạy đồng thời tranh nhau cập nhật cùng một tài khoản).',
+  q: 'Vì sao ngân hàng không UPDATE trực tiếp cột balance khi có giao dịch mà dùng sổ cái double-entry? Giải thích bằng ví dụ race condition khi hai giao dịch cập nhật cùng một tài khoản.',
   a: `**Tóm tắt:** UPDATE trực tiếp số dư (ví dụ {{UPDATE accounts SET balance = balance - 100 WHERE id = ?}}) làm mất lịch sử, khó kiểm toán, và dễ sai khi hai giao dịch chạy đồng thời đọc cùng một số dư cũ. Sổ cái double-entry (ghi sổ kép: mỗi bút toán ghi ít nhất 2 dòng, một bên Nợ/Debit và một bên Có/Credit, tổng luôn bằng 0) lưu mọi biến động thành dòng bất biến (append-only), từ đó tính lại số dư bất cứ lúc nào và phát hiện lệch.
 ### "UPDATE số dư trực tiếp" nghĩa là gì
 Cách làm đơn giản nhất khi chuyển tiền: đọc số dư tài khoản A, trừ đi 100.000, ghi lại. Trong SQL trông như:
@@ -2175,7 +2175,7 @@ Một hệ thống ví điện tử đang tính phí giao dịch: mỗi giao d�
   id: 'banking-028',
   topic: 'banking',
   level: 'senior',
-  q: 'Batch EOD (End Of Day - xử lý cuối ngày) và cut-off time trong ngân hàng là gì? Bạn thiết kế batch EOD như thế nào để chạy đúng thứ tự, an toàn khi chạy lại (idempotent), và không làm hỏng dữ liệu nếu bị gián đoạn giữa chừng?',
+  q: 'Batch EOD và cut-off time trong ngân hàng là gì? Bạn thiết kế batch EOD chạy đúng thứ tự, idempotent và an toàn khi bị gián đoạn giữa chừng thế nào?',
   a: `**Tóm tắt:** **Cut-off time** là mốc giờ "chốt sổ" — giao dịch sau mốc này được hạch toán vào ngày nghiệp vụ hôm sau. **EOD (End Of Day)** là chuỗi batch job chạy sau cut-off để tổng hợp, tính lãi/phí, đối soát, chốt số dư, chuyển ngày nghiệp vụ. Thiết kế an toàn cần: phụ thuộc thứ tự rõ ràng, từng bước idempotent (chạy lại cho kết quả như chạy một lần), checkpoint để restart từ bước lỗi, và cô lập dữ liệu theo ngày nghiệp vụ.
 ### Cut-off time và ngày nghiệp vụ
 **Cut-off time** (giờ chốt): mốc thời gian cố định. Ví dụ cut-off 23:00 — giao dịch 22:59 thuộc ngày nghiệp vụ T, giao dịch 23:01 thuộc T+1 (dù cùng ngày dương lịch). **Ngày nghiệp vụ** (business date) là "ngày sổ sách" của ngân hàng, khác với ngày giờ hệ thống. Nhiều kênh có cut-off khác nhau (chuyển khoản nội bộ, Napas, thẻ quốc tế) — đặc tả phải rõ từng loại.
@@ -3733,7 +3733,7 @@ Kết quả: không còn khiếu nại lãi sai, kiểm toán chấp nhận báo
   id: 'banking-051',
   topic: 'banking',
   level: 'senior',
-  q: 'Thiết kế hệ thống tài khoản kế toán (chart of accounts) cho ngân hàng số: cấu trúc 5 bậc, cách map giao dịch vào tài khoản Nợ/Có, và vì sao phải có sub-ledger riêng cho từng loại sản phẩm (tiền gửi, vay, thẻ...) trước khi tổng hợp lên general ledger?',
+  q: 'Thiết kế chart of accounts cho ngân hàng số: cấu trúc 5 bậc và map giao dịch vào Nợ/Có thế nào? Vì sao phải có sub-ledger riêng cho mỗi sản phẩm (tiền gửi, vay, thẻ) trước khi tổng hợp lên general ledger?',
   a: `**Tóm tắt:** Chart of accounts (bảng hệ thống tài khoản kế toán) là danh sách có cấu trúc phân cấp các tài khoản mà ngân hàng dùng để ghi nhận mọi giao dịch. Ngân hàng thường dùng hệ thống 5 bậc: 1xxx = tài sản (tiền mặt, cho vay, đầu tư), 2xxx = nợ phải trả (tiền gửi khách hàng, nợ vay), 3xxx = vốn chủ sở hữu, 4xxx = doanh thu, 5xxx = chi phí. Mỗi giao dịch phải map ít nhất 2 tài khoản: một tài khoản Nợ (debit) và một tài khoản Có (credit), đảm bảo tổng Nợ = tổng Có.
 ### Cấu trúc 5 bậc
 
@@ -6786,7 +6786,7 @@ Một ngân hàng có core banking cũ xử lý tối đa 30 TPS. Trong giờ ca
   id: 'banking-090',
   topic: 'banking',
   level: 'senior',
-  q: `Bạn thiết kế quy trình đối soát cuối ngày giữa sổ core và file settlement hàng ngày của NAPAS/đối tác thanh toán như thế nào? Hãy nói rõ chuẩn hóa file, khóa khớp, phân loại break (lệch), xử lý tự động và thủ công, và đặc biệt xử lý khi số tiền khớp nhưng phí/service charge do đối tác khấu trừ khác kỳ vọng.`,
+  q: `Bạn thiết kế đối soát cuối ngày giữa sổ core và file settlement của NAPAS/đối tác thế nào: chuẩn hóa file, khóa khớp, phân loại break (lệnh lệch), xử lý tự động và thủ công — nhất là khi tiền khớp nhưng phí khấu trừ khác kỳ vọng?`,
   a: `**Tóm tắt:** Đối soát cuối ngày là quy trình khớp từng giao dịch giữa sổ của ngân hàng chúng ta và file settlement (báo cáo kết quả thanh toán) hàng ngày của đối tác thanh toán — NAPAS, ngân hàng liên kết hay ngân hàng đại lý nước ngoài — để phát hiện khoản tiền lệch (break). Mỗi dòng trong file của đối tác phải khớp với một dòng trong sổ của chúng ta qua mã tham chiếu duy nhất; nếu khớp thì hoàn tất, nếu lệch thì phân loại và xử lý theo quy trình. Đặc biệt, khi số tiền khớp nhưng số tiền thực tế nhận được ít hơn vì đối tác khấu trừ phí khác kỳ vọng, không được xem đây là lỗi giao dịch thông thường, mà phải đối soát fee riêng biệt và điều chỉnh sổ qua bút toán mới có người duyệt.
 
 ### Đối soát cuối ngày là gì (giải thích từ đầu)
@@ -6887,7 +6887,7 @@ Một ngân hàng đối soát cuối ngày với NAPAS: 10.000 giao dịch ngà
   id: 'banking-091',
   topic: 'banking',
   level: 'senior',
-  q: `Trong hệ thống chuyển tiền liên ngân hàng, giao dịch có thể bị treo ở trạng thái PENDING do lỗi phía chính hệ thống (ví dụ job crash giữa chừng sau khi đã ghi hold tiền nhưng chưa gửi lệnh đến NAPAS). Bạn thiết kế xử lý thế nào để phát hiện, khôi phục, và không để tiền bị hold vĩnh viễn?`,
+  q: `Chuyển tiền liên ngân hàng: giao dịch treo PENDING vì job crash sau khi đã ghi hold tiền nhưng chưa gửi lệnh tới NAPAS. Bạn thiết kế phát hiện, khôi phục thế nào để không để tiền bị hold vĩnh viễn?`,
   a: `**Tóm tắt:** Giao dịch treo (PENDING) là giao dịch đã tạo hold tiền nhưng chưa chốt kết quả (chưa gửi được lệnh đến đối tác, hoặc gửi được nhưng mất kết nối trước khi nhận phản hồi). Timeout hoặc lỗi hệ thống **không có nghĩa là thất bại** — chỉ là chưa biết kết quả. Thiết kế đúng: giữ trạng thái chờ, giữ hold tiền, không tự động hoàn hay retry mù, phát hiện qua job reconcile hàng giờ, khôi phục bằng outbox/saga, liên hệ đối tác ngoài hệ thống nếu cần, chỉ hoàn tiền khi có xác nhận thất bại hoặc quá thời hạn.
 
 ### Vì sao giao dịch treo nguy hiểm
@@ -6976,7 +6976,7 @@ Một ngân hàng số xử lý chuyển khoản liên ngân hàng qua NAPAS. M�
   id: 'banking-092',
   topic: 'banking',
   level: 'lead',
-  q: `Khách hàng có nhiều loại hạn mức giao dịch theo ngày (hạn mức tổng ngày, hạn mức theo kênh chuyển tiền, hạn mức gửi đến thụ hưởng mới) cộng dồn với nhau. Khi nhiều request song song, bạn thiết kế kiểm tra và trừ hạn mức như thế nào để không vượt bất kỳ loại nào, và khi giao dịch thất bại thì giải phóng đúng tất cả các hold đã đặt?`,
+  q: `Khách có nhiều hạn mức ngày cộng dồn (tổng ngày, theo kênh, gửi thụ hưởng mới): nhiều request song song thì kiểm tra và trừ hạn mức thế nào để không vượt bất kỳ loại nào, và khi thất bại giải phóng đúng hold đã đặt ra sao?`,
   a: `**Tóm tắt:** Hạn mức theo ngày yêu cầu tổng giao dịch của khách trong một ngày nghiệp vụ không vượt ngưỡng. Khi có nhiều loại hạn mức cộng dồn, mỗi giao dịch phải kiểm tra **tất cả** các loại liên quan (ví dụ tổng ngày + theo kênh + theo thụ hưởng mới) và chỉ được chấp nhận nếu **cả ba** đều còn đủ. Phép kiểm tra và trừ hạn mức phải nguyên tử (check-and-reserve trong một bước) cho mọi loại liên quan, dùng DB atomic update hoặc khóa phù hợp, cùng với idempotency key để retry không trừ hạn mức hai lần. Khi giao dịch thất bại, phải giải phóng đúng tất cả các hold đã đặt cho giao dịch đó.
 
 ### Bài toán và vì sao "đọc rồi ghi" bị lỗi
@@ -7071,7 +7071,7 @@ Một ngân hàng số có 500.000 khách, giờ cao điểm lương về có 20
   id: 'banking-093',
   topic: 'banking',
   level: 'senior',
-  q: `Mỗi giao dịch trong sổ cái kép phải cân bằng (tổng nợ = tổng có), nhưng trên hệ thống lớn vẫn có thể xảy ra sai lệch do bug hoặc lỗi giữa chừng. Bạn thiết kế job reconcile định kỳ kiểm tra tổng nợ = tổng có toàn hệ thống như thế nào, phát hiện sai sớm, và xử lý khi phát hiện sai?`,
+  q: `Sổ cái kép phải cân bằng tổng nợ bằng tổng có nhưng vẫn có thể sai lệch trên hệ thống lớn. Bạn thiết kế job reconcile định kỳ kiểm tra toàn hệ thống, phát hiện sai sớm và xử lý khi phát hiện sai thế nào?`,
   a: `**Tóm tắt:** Sổ cái kép ghi mỗi giao dịch thành ít nhất hai bút toán (Nợ và Có) và tổng Nợ phải bằng tổng Có cho mỗi giao dịch. Tuy nhiên, trên hệ thống lớn, sai lệch vẫn có thể xảy ra do bug, lỗi giữa chừng, hoặc race condition. Vì vậy cần một job reconcile định kỳ kiểm tra tổng Nợ = tổng có toàn hệ thống (không chỉ mỗi giao dịch), phát hiện sai sớm, và xử lý bằng bút toán điều chỉnh mới (append-only) có người duyệt (maker-checker), không được sửa trực tiếp số liệu cũ.
 
 ### Tổng nợ = tổng có là gì (giải thích từ đầu)
@@ -7507,7 +7507,7 @@ Một ngân hàng đối soát với NAPAS: 10.000 giao dịch ngày T, tổng 5
   id: 'banking-101',
   topic: 'banking',
   level: 'senior',
-  q: 'Giao dịch PENDING đã giữ hold tiền và giảm số dư khả dụng; khách bấm "Thử lại" khi giao dịch đang xử lý — thiết kế khóa giao dịch đang chạy trên mỗi tài khoản (in-flight lock), idempotency key, và job giải phóng hold khi PENDING quá hạn, tránh tiền bị kẹt hay trừ hai lần.',
+  q: 'Giao dịch PENDING đã hold tiền, khách bấm Thử lại tạo giao dịch mới. Bạn thiết kế in-flight lock trên tài khoản, idempotency key, và job giải phóng hold quá hạn để tránh trừ hai lần hay tiền bị kẹt?',
   a: `**Tóm tắt:** Giao dịch PENDING đã giữ hold tiền và giảm số dư khả dụng. Khách bấm "Thử lại" khi giao dịch đang xử lý có thể tạo giao dịch mới và trừ tiền hai lần. Thiết kế phải khóa giao dịch đang chạy trên mỗi tài khoản (in-flight lock), dùng idempotency key, tính số dư khả dụng đúng bao gồm hold PENDING, và có job giải phóng hold khi PENDING quá hạn, không để tiền kẹt vĩnh viễn.
 
 ### Vì sao PENDING nguy hiểm với retry
@@ -7574,7 +7574,7 @@ Một ngân hàng số không có in-flight lock. Giờ cao điểm khách bấm
   id: 'banking-102',
   topic: 'banking',
   level: 'senior',
-  q: 'Hạn mức giao dịch theo ngày dùng chung cho nhiều thẻ/tài khoản (doanh nghiệp, họ đình) — nhiều request song đồng thời từ các thẻ khác nhau cùng kiểm tra và trừ hạn mức chung nguyên tử, không được vượt hạn mức tổng; khi giao dịch thất bại, giải phóng đúng tất cả hold đã đặt.',
+  q: 'Hạn mức giao dịch theo ngày dùng chung cho nhiều thẻ/tài khoản. Nhiều request song đồng thời từ các thẻ khác nhau cùng kiểm tra và trừ hạn mức chung nguyên tử, không được vượt tổng; khi thất bại, giải phóng đúng tất cả hold. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** Hạn mức giao dịch theo ngày có thể dùng chung cho nhiều thẻ/tài khoản của cùng một khách hàng (ví dụ tài khoản doanh nghiệp, họ đình). Nhiều request song đồng thời từ các thẻ khác nhau phải cùng kiểm tra và trừ hạn mức chung nguyên tử, không được vượt hạn mức tổng. Khi giao dịch thất bại, phải giải phóng đúng tất cả hold đã đặt cho giao dịch đó.
 
 ### Hạn mức chung và race condition
@@ -7651,7 +7651,7 @@ Một công ty chứng khoán có 50.000 khách doanh nghiệp, mỗi khách có
   id: 'banking-103',
   topic: 'banking',
   level: 'lead',
-  q: 'Sổ cái kép đa tiền tệ: một giao dịch có bút toán nợ bằng VND và bút toán có bằng USD, tỷ giá ghi vào thời điểm tạo bút toán; tổng nợ và tổng có phải cân bằng sau khi quy đổi về tiền báo cáo (VND). Job reconcile định kỳ kiểm tra tổng nợ = tổng có toàn hệ thống, và job revalue cuối ngày khi tỷ giá thay đổi.',
+  q: 'Sổ cái kép đa tiền tệ: một giao dịch nợ VND, có USD, tỷ giá ghi lúc tạo bút toán; tổng nợ bằng tổng có sau quy đổi về VND. Bạn thiết kế job reconcile định kỳ và job revalue cuối ngày thế nào, xử lý ra sao khi phát hiện lệch?',
   a: `**Tóm tắt:** Sổ cái kép đa tiền tệ: một giao dịch có bút toán nợ bằng VND và bút toán có bằng USD, tỷ giá ghi vào thời điểm tạo bút toán. Tổng Nợ và Tổng Có phải cân bằng sau khi quy đổi về tiền báo cáo (VND). Job reconcile định kỳ kiểm tra tổng nợ = tổng có toàn hệ thống, và job revalue cuối ngày khi tỷ giá thay đổi. Mọi điều chỉnh là bút toán mới append-only, có maker-checker, không sửa dòng cũ.
 
 ### Sổ cái kép đa tiền tệ
@@ -8979,7 +8979,7 @@ Một ngân hàng có core banking cũ xử lý tối đa 30 TPS. Trong giờ ca
   id: 'banking-123',
   topic: 'banking',
   level: 'senior',
-  q: 'Đối soát ba bên (three-way reconciliation): sub-ledger của core ↔ sổ cái kế toán GL ↔ file đối tác NAPAS khác gì đối soát hai bên, và vì sao tổng ba sổ khớp mà từng tài khoản vẫn lệch? Bạn thiết kế khóa khớp và xử lý break ba bên như thế nào?',
+  q: 'Đối soát ba bên (sub-ledger của core ↔ GL ↔ file đối tác NAPAS) khác gì đối soát hai bên, vì sao tổng ba sổ khớp mà từng tài khoản vẫn lệch, và bạn thiết kế khóa khớp và xử lý break ba bên thế nào?',
   a: `**Tóm tắt:** Đối soát hai bên chỉ so sổ của mình với sổ đối tác. Đối soát ba bên thêm một tầng: {{sub-ledger}} (sổ chi tiết từng tài khoản khách trong core) phải khớp {{GL}} (sổ cái kế toán tổng hợp), và GL lại phải khớp file đối tác. Ba sổ có thể cùng khớp ở tổng nhưng lệch ở từng tài khoản, vì một sai lệch ở tài khoản A có thể bị bù trừ bởi sai lệch ngược ở tài khoản B — tổng vẫn đẹp. Vì vậy phải khớp theo từng khóa (mã giao dịch + tài khoản), không chỉ so tổng.
 ### Ba sổ là gì (giải thích từ đầu)
 - **Sub-ledger**: sổ chi tiết trong core, mỗi dòng là một biến động của một tài khoản khách (ví dụ "khách A +1.000.000").
@@ -9733,7 +9733,7 @@ Middleware/ESB bảo vệ core cũ bằng timeout ngắn hơn SLA kênh, circuit
   id: 'banking-134',
   topic: 'banking',
   level: 'senior',
-  q: 'Cuối ngày (EOD), ngân hàng phải đối soát dữ liệu giao dịch chuyển khoản liên ngân hàng với NAPAS và ngân hàng đối tác. Hệ thống nội bộ và NAPAS mỗi bên giữ một bản sao riêng, có thể lệch do timeout, phản hồi mất, hoặc sai số liệu. Bạn thiết kế quy trình đối soát ra sao, từ thu xuất dữ liệu đến xử lý lệch và audit?',
+  q: 'Cuối ngày, ngân hàng đối soát chuyển khoản liên ngân hàng với NAPAS và đối tác, hai bên có thể lệch do timeout, mất phản hồi hoặc sai số liệu. Bạn thiết kế quy trình từ thu xuất dữ liệu, so khớp đến xử lý lệch và audit thế nào?',
   a: `**Tóm tắt:** Cuối ngày, ngân hàng phải đối soát dữ liệu giao dịch chuyển khoản liên ngân hàng với NAPAS và các ngân hàng đối tác. Mỗi bên giữ một bản sao riêng, có thể lệch do timeout, phản hồi mất, hoặc sai số liệu. Quy trình đúng: thu xuất báo cáo giao dịch từ hệ thống nội bộ và từ NAPAS/đối tác, so khớp theo mã tham chiếu duy nhất (transaction ID), phân loại lệch, xử lý tự động khi quy tắc rõ, đưa phần còn lại vào hàng đợi thủ công maker-checker, và lưu audit trail đầy đủ.
 ### Thu xuất dữ liệu
 Hệ thống nội bộ xuất báo cáo tất cả giao dịch liên ngân hàng trong ngày (business_date T): transaction_id, ngân_hang_gửi, ngân_hang_nhận, số_tiền, loại_giao_dịch, thời_gian, trạng_thái, mã_phản_hồi. NAPAS/đối tác xuất báo cáo tương tự theo cùng ngày nghiệp vụ. Cả hai phải dùng cùng định dạng file (CSV hoặc XML theo mẫu NAPAS quy định) và cùng múi giờ để so khớp chính xác.
@@ -9778,7 +9778,7 @@ Quy trình đối soát EOD của tôi với NAPAS bắt đầu bằng việc th
   id: 'banking-135',
   topic: 'banking',
   level: 'senior',
-  q: 'Giao dịch bị timeout và treo trong trạng thái PENDING quá hạn (ví dụ 24h, 48h hoặc 7 ngày) sau khi tra soát vẫn không rõ kết quả. Tiền người gửi đang bị hold (tạm giữ) nhưng chưa chốt ledger. Bạn thiết kế quy trình xử lý giao dịch treo ra sao để không làm khách mất tiền và không gây trùng tiền?',
+  q: 'Giao dịch bị timeout và treo trong trạng thái PENDING quá hạn (ví dụ 24h, 48h hoặc 7 ngày). Tiền người gửi đang bị hold (tạm giữ) nhưng chưa chốt ledger. Bạn thiết kế quy trình xử lý giao dịch treo ra sao để không làm khách mất tiền và không gây trùng tiền?',
   a: `**Tóm tắt:** Giao dịch bị timeout và treo trong trạng thái PENDING quá hạn sau khi tra soát vẫn không rõ kết quả. Tiền người gửi đang bị hold (tạm giữ khỏi available balance) nhưng chưa chốt ledger. Nếu để treo vĩnh viễn, khách không thể dùng tiền đó; nếu hoàn tiền muộn mà core đã xử lý thành công, sẽ gây trùng tiền. Cần chính sách TTL rõ ràng, job xử lý định kỳ, và quy trình leo thăng cho trường hợp không xác định.
 ### Tại sao giao dịch treo
 Sau khi timeout, giao dịch chuyển sang PENDING_INQUIRY và tiền bị hold. Job inquiry chạy theo backoff (30s, 2p, 10p, 1h, 4p, 12p...) để hỏi core trạng thái. Nếu inquiry vẫn trả UNKNOWN sau nhiều lần, giao dịch treo vô thời hạn. Nguyên nhân: core không phản hồi, mạng gián đoạn, hoặc idempotency key không được core hỗ trợ.

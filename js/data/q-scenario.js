@@ -2915,7 +2915,7 @@ Hệ thống duyệt khoản vay: khi nhân viên nhấn duyệt, service gọi 
   id: 'scenario-059',
   topic: 'scenario',
   level: 'senior',
-  q: 'API {{GET /orders?size=50}} chạy 40ms ở môi trường dev nhưng 900ms ở production, và lúc cao điểm HikariCP báo hết connection. Service không có {{@Transactional}} nào trên luồng đọc, và log khởi động có cảnh báo {{spring.jpa.open-in-view is enabled by default}}. Bạn xử lý thế nào?',
+  q: 'API {{GET /orders?size=50}} chạy 40ms ở dev nhưng 900ms ở production, cao điểm HikariCP hết connection, không có {{@Transactional}} ở luồng đọc và có cảnh báo open-in-view. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** Spring Boot bật **Open Session In View (OSIV)** mặc định: EntityManager mở suốt request, nên khi Jackson serialize entity và chạm vào quan hệ lazy, Hibernate âm thầm bắn thêm query, tạo **N+1 ẩn** ngoài tầng service. Xác minh bằng Hibernate statistics/log SQL đếm query mỗi request; sửa bằng {{spring.jpa.open-in-view=false}}, tải dữ liệu cần thiết bằng fetch join/{{@EntityGraph}}/DTO projection trong service có {{@Transactional(readOnly = true)}}, và không trả entity ra controller.
 
 ### Hiểu nhanh
@@ -3012,7 +3012,7 @@ API danh sách đơn hàng {{GET /orders?size=50}}: ở dev chạy 40ms vì ch�
   id: 'scenario-060',
   topic: 'scenario',
   level: 'mid',
-  q: 'Khách hàng phản ánh thỉnh thoảng tải PDF hoá đơn thì thấy **tên và số tiền của người khác**. Không tái hiện được trên máy dev, chỉ xảy ra lúc đông người. Code {{InvoiceService}} là một {{@Service}} có field {{currentInvoice}} và một {{SimpleDateFormat}}. Bạn xử lý thế nào?',
+  q: 'Tải PDF hóa đơn thỉnh thoảng thấy tên/số tiền của khách khác, chỉ xảy ra lúc đông người. InvoiceService ({{@Service}}) có field currentInvoice và SimpleDateFormat. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** bean {{@Service}} mặc định là **singleton**: chỉ có một object dùng chung cho mọi request đang chạy song song. Field có thể thay đổi (mutable) như {{currentInvoice}} hay {{SimpleDateFormat}} trở thành **dữ liệu dùng chung giữa các thread**, gây race condition và rò dữ liệu giữa khách hàng. Sửa bằng cách đưa state vào biến cục bộ/tham số, dùng class bất biến và thread-safe ({{DateTimeFormatter}}), rồi coi đây là sự cố lộ dữ liệu cần đánh giá phạm vi.
 
 ### Hiểu nhanh
@@ -3123,7 +3123,7 @@ Chức năng tải PDF hoá đơn: khoảng 1 hoá đơn mỗi 20.000 lại in t
   id: 'scenario-061',
   topic: 'scenario',
   level: 'senior',
-  q: 'Sau khi tăng dữ liệu cache warm-up, pod Spring Boot mới không bao giờ lên được: {{kubectl get pods}} báo {{CrashLoopBackOff}}, RESTARTS tăng đều, không có {{OOMKilled}}. Ngoài ra pod đang chạy thỉnh thoảng bị restart đúng lúc có Full GC dài. Bạn điều tra và cấu hình probe thế nào?',
+  q: 'Sau khi tăng dữ liệu cache warm-up, Pod Spring Boot mới bị CrashLoopBackOff (không OOMKilled), Pod đang chạy thỉnh thoảng restart lúc Full GC dài. Bạn điều tra và cấu hình probe thế nào?',
   a: `**Tóm tắt:** **liveness probe** đang giết pod: lúc khởi động app cần ~90 giây nhưng liveness bắt đầu kiểm tra sau 30 giây và cho phép thất bại 3 lần × 10 giây, nên kubelet kill container trước khi app kịp sẵn sàng; tương tự, một lần GC pause dài làm probe timeout liên tiếp. Xác minh bằng {{kubectl describe pod}} (Events "Liveness probe failed"), {{kubectl logs --previous}} và GC log. Sửa bằng **startupProbe** cho giai đoạn khởi động, liveness nhẹ chỉ kiểm tra "process còn sống" với timeout/threshold hợp lý, và readiness riêng cho việc nhận traffic.
 
 ### Hiểu nhanh
@@ -3476,7 +3476,7 @@ Tình huống: service pricing chạy trên node 8 core, pod limit 1 core, reque
   id: 'scenario-065',
   topic: 'scenario',
   level: 'senior',
-  q: 'Consumer group {{invoice-sync}} (6 instance, topic 12 partition) cứ vài phút lại rebalance, lag tăng từ 0 lên 2 triệu, và log đầy {{CommitFailedException}}. Mỗi message cần gọi API bên ngoài mất 0.5–1 giây. Bạn chẩn đoán và sửa "rebalance storm" này thế nào?',
+  q: 'Consumer group {{invoice-sync}} (6 instance, 12 partition) rebalance vài phút, lag 0 → 2 triệu, log {{CommitFailedException}}. Mỗi message gọi API ngoài 0.5–1 giây. Chẩn đoán và sửa "rebalance storm" thế nào?',
   a: `**Tóm tắt:** consumer lấy về tối đa {{max.poll.records}} (mặc định 500) message mỗi lần {{poll()}}; xử lý 500 × 1 giây = 500 giây, vượt {{max.poll.interval.ms}} (mặc định 300.000ms = 5 phút), nên client tự rời group, gây rebalance; offset của lô đó không commit được ({{CommitFailedException}}), lô bị giao lại và lặp lại. Sửa bằng cách **giảm số record mỗi poll** để thời gian xử lý một lô nằm xa dưới giới hạn, tăng tốc xử lý (song song có kiểm soát, timeout API), chỉ tăng {{max.poll.interval.ms}} khi đã hiểu hệ quả; dùng cooperative rebalancing và static membership để rebalance ít đau hơn.
 
 ### Hiểu nhanh
@@ -3659,7 +3659,7 @@ Tình huống: topic {{orders}}, partition 3 đứng yên ở offset 18.234 tron
   id: 'scenario-067',
   topic: 'scenario',
   level: 'lead',
-  q: 'Consumer lag của topic {{payment-events}} tăng đều mỗi ngày giờ cao điểm (từ 0 lên 700 nghìn), tối mới về 0, và tuần sau đỉnh lại cao hơn. Không có lỗi, không rebalance. Team đề xuất "thêm pod consumer". Bạn phân tích năng lực xử lý và đưa ra kế hoạch thế nào?',
+  q: 'Lag topic {{payment-events}} tăng đều mỗi giờ cao điểm (0 → 700 nghìn), tối về 0, tuần sau đỉnh cao hơn. Không lỗi, không rebalance. Bạn phân tích năng lực xử lý và đưa ra kế hoạch thế nào?',
   a: `**Tóm tắt:** lag tăng đều mà không lỗi nghĩa là **tốc độ vào lớn hơn tốc độ xử lý** ở giờ cao điểm. Cần đo hai con số: message vào mỗi giây và năng lực xử lý tối đa của group = số consumer **thực sự có partition** × (1 / thời gian xử lý mỗi message). Thêm pod chỉ có ích khi số consumer còn ít hơn số partition; nếu nút cổ chai là DB/API phía sau thì thêm pod còn làm tệ hơn. Kế hoạch: đo, tìm nút cổ chai, tối ưu xử lý (batch, bỏ round-trip thừa), rồi mới scale partition/consumer có tính toán, kèm alert lag theo **thời gian**.
 
 ### Hiểu nhanh
@@ -3815,7 +3815,7 @@ Tình huống: công ty có 40 service chạy Java 8 và Java 11, lên Java 21 t
   id: 'scenario-069',
   topic: 'scenario',
   level: 'lead',
-  q: 'Bạn phụ trách nâng một monolith Spring Boot 2.7 (Hibernate 5, Spring Security 5, Sleuth) lên Spring Boot 3. Bản build đầu tiên có hơn 800 lỗi biên dịch, và sau khi sửa xong thì staging xuất hiện lỗi 404 lạ, ID sinh ra bị trùng, và mất trace. Bạn lập kế hoạch và xử lý từng nhóm vấn đề thế nào?',
+  q: 'Bạn nâng monolith Spring Boot 2.7 (Hibernate 5, Security 5, Sleuth) lên Spring Boot 3: bản build đầu có hơn 800 lỗi biên dịch, staging lại lỗi 404 lạ, ID trùng và mất trace. Bạn lập kế hoạch và xử lý từng nhóm vấn đề thế nào?',
   a: `**Tóm tắt:** Spring Boot 3 yêu cầu **Java 17+**, dựa trên **Spring Framework 6** và **Jakarta EE** (gói {{javax.*}} của Java EE đổi thành {{jakarta.*}}), đi kèm **Hibernate 6** và **Spring Security 6**. Phần lớn 800 lỗi biên dịch là đổi namespace, làm được bằng công cụ (OpenRewrite). Những lỗi nguy hiểm là **thay đổi hành vi không báo lỗi biên dịch**: Spring MVC 6 bỏ khớp dấu gạch chéo cuối URL (gây 404), Hibernate 6 đổi cách sinh ID/sequence, Sleuth không còn được hỗ trợ (thay bằng Micrometer Tracing). Đi theo lộ trình: lên 2.7 mới nhất và hết deprecation, chạy công cụ migrate, sửa hành vi theo checklist, test đối chiếu, canary.
 
 ### Hiểu nhanh
@@ -3899,7 +3899,7 @@ Tình huống: monolith Spring Boot 2.7 (Hibernate 5, Spring Security 5, Sleuth)
   id: 'scenario-070',
   topic: 'scenario',
   level: 'lead',
-  q: 'Sau release backend lúc 10 giờ, crash rate của app Android bản 3.2 (chiếm 30% người dùng) tăng từ 0,1% lên 18%. Nguyên nhân: API đổi tên field {{fullName}} thành {{name}} và thêm giá trị enum {{PARTIALLY_SHIPPED}}. App mobile không thể "rollback" như backend. Bạn xử lý sự cố và thiết kế quy trình để không lặp lại thế nào?',
+  q: 'Sau release lúc 10 giờ, crash rate app Android 3.2 (30% người dùng) tăng 0,1% lên 18% vì API đổi {{fullName}} thành {{name}} và thêm enum {{PARTIALLY_SHIPPED}}. Bạn xử lý sự cố và thiết kế quy trình để không lặp lại thế nào?',
   a: `**Tóm tắt:** xử lý sự cố trước: **rollback hoặc bật lại field cũ ngay** ở backend (đây là bên duy nhất đổi được nhanh), xác nhận crash rate giảm. Sau đó xây quy tắc tiến hoá API cho client không kiểm soát được: **chỉ thay đổi theo kiểu thêm vào** (additive), giữ field cũ đến khi phần trăm traffic của app cũ dưới ngưỡng (expand → migrate → contract), client là **tolerant reader** (bỏ qua field lạ, enum lạ thành UNKNOWN), versioning khi buộc phải phá vỡ, contract test chạy trong CI, và cơ chế **phiên bản tối thiểu/buộc cập nhật** cho app.
 
 ### Hiểu nhanh
@@ -4071,7 +4071,7 @@ Tháng 11/2023, service order lên Java 21 + Spring Boot 3.2, bật {{spring.thr
   id: 'scenario-072',
   topic: 'scenario',
   level: 'senior',
-  q: '22 giờ tối thứ Bảy, request vào {{POST /api/auth/login}} tăng từ 50 lên 3.000 request/giây, 98% trả 401, CPU các pod auth lên 95% và người dùng thật không đăng nhập được. Sáng hôm sau có 40 khách báo tài khoản bị đổi số điện thoại. Mỗi IP chỉ gửi vài request. Bạn xử lý thế nào?',
+  q: '22 giờ tối thứ Bảy, {{POST /api/auth/login}} tăng từ 50 lên 3.000 request/giây, 98% trả 401, CPU pod auth 95%, mỗi IP vài request; sáng sau 40 khách bị đổi số điện thoại. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** đây là **credential stuffing**: kẻ tấn công thử cặp email/mật khẩu bị lộ từ site khác, mỗi tài khoản chỉ thử 1 lần, qua hàng chục nghìn IP proxy, nên rate limit theo IP và khoá theo số lần sai đều không bắt được. Xử lý theo thứ tự: chặn ở biên (WAF rate-based + bot rule, challenge), giới hạn theo tín hiệu tổng hợp (tỉ lệ fail toàn cục, số username khác nhau trên mỗi IP/ASN, fingerprint), đồng thời **cứu tài khoản đã bị chiếm** (thu hồi session, buộc đặt lại mật khẩu, khoá đổi số điện thoại), rồi dài hạn là MFA, kiểm tra mật khẩu đã lộ và step-up khi thao tác nhạy cảm.
 
 ### Hiểu nhanh
@@ -4608,7 +4608,7 @@ Kết quả đo được: sau 6 tuần, số page giảm từ ~300 xuống ~18/t
   id: 'scenario-079',
   topic: 'scenario',
   level: 'mid',
-  q: '2 giờ sáng, service report chạy trên VM báo {{java.io.IOException: No space left on device}}, ghi file tạm thất bại và app ngừng nhận request. On-call đã {{rm}} file log 40 GB nhưng {{df -h}} vẫn báo 100%. Bạn xử lý thế nào, và làm sao để không tái diễn (cả trên VM và Kubernetes)?',
+  q: '2 giờ sáng, service report trên VM báo No space left on device, đã xoá log 40 GB nhưng {{df -h}} vẫn 100%. Bạn xử lý thế nào, và phòng ngừa tái diễn trên cả VM và Kubernetes?',
   a: `**Tóm tắt:** xoá file đang được process mở **không giải phóng dung lượng**: Linux chỉ xoá tên file, dữ liệu còn đó cho tới khi process đóng file. Tìm bằng {{lsof +L1}}, giải phóng bằng cách truncate qua {{/proc/<pid>/fd}} hoặc restart process. Nguyên nhân gốc thường là log không có giới hạn tổng dung lượng (Spring Boot mặc định {{total-size-cap}} = 0, tức không giới hạn) cộng với một vòng lặp log exception. Phòng ngừa: rolling policy có {{max-file-size}}, {{max-history}}, {{total-size-cap}}; trên Kubernetes thì log ra stdout và đặt giới hạn {{ephemeral-storage}}; alert theo **tốc độ đầy** chứ không chỉ theo phần trăm.
 
 ### Hiểu nhanh
@@ -4692,7 +4692,7 @@ Kết quả đo được: dung lượng {{/var}} ổn định dưới 60% trong 
   id: 'scenario-080',
   topic: 'scenario',
   level: 'lead',
-  q: '20 giờ tối thứ Sáu, tỉ lệ thanh toán thành công giảm từ 99% xuống 60%. Trong 15 phút, 9 kỹ sư nhảy vào cùng một kênh chat, mỗi người debug một hướng, có người đã restart DB replica mà không báo ai, CSKH không biết trả lời khách, CEO nhắn riêng hỏi bạn. Bạn nhận vai điều phối (incident commander) thế nào?',
+  q: '20 giờ thứ Sáu, tỉ lệ thanh toán thành công giảm 99% xuống 60%. Trong 15 phút, 9 kỹ sư debug mỗi người một hướng, có người restart DB replica không báo ai, CSKH không biết trả lời, CEO nhắn hỏi bạn. Bạn nhận vai điều phối sự cố (incident commander) thế nào?',
   a: `**Tóm tắt:** việc đầu tiên của incident commander (IC) **không phải debug** mà là tạo trật tự: tuyên bố mức độ, nhận vai IC, giao vai rõ ràng (người dẫn kỹ thuật, người lo giao tiếp, người ghi chép), một kênh duy nhất, **mọi thay đổi production phải báo trước trong kênh**. Ưu tiên **giảm tác động trước, tìm nguyên nhân sau** (rollback, tắt feature flag, failover). Cập nhật trạng thái theo nhịp cố định (ví dụ 30 phút) bằng mẫu có sẵn, và chính thức đóng sự cố bằng tiêu chí rõ ràng.
 
 ### Hiểu nhanh
@@ -4780,7 +4780,7 @@ Kết quả đo được: tác động giảm còn ~28 phút ở mức lỗi n�
   id: 'scenario-081',
   topic: 'scenario',
   level: 'lead',
-  q: 'Một kỹ sư 1 năm kinh nghiệm chạy migration {{CREATE INDEX}} trên bảng {{orders}} 80 triệu dòng lúc 10 giờ sáng, khoá ghi bảng 40 phút, không ai đặt được hàng. Trưởng phòng muốn postmortem "ghi rõ ai làm sai để rút kinh nghiệm". Bạn viết postmortem không đổ lỗi thế nào và nói gì với trưởng phòng?',
+  q: 'Một kỹ sư 1 năm kinh nghiệm chạy migration {{CREATE INDEX}} trên bảng {{orders}} 80 triệu dòng lúc 10 giờ sáng, khoá ghi bảng 40 phút. Trưởng phòng muốn postmortem "ghi rõ ai làm sai". Bạn viết postmortem không đổ lỗi thế nào và nói gì với trưởng phòng?',
   a: `**Tóm tắt:** postmortem không đổ lỗi (blameless) **không có nghĩa là không ai chịu trách nhiệm**; nó có nghĩa là hỏi "**hệ thống nào cho phép** một thao tác bình thường gây sập 40 phút?" thay vì "ai sai?". Lý do thực dụng: khi bị nêu tên, mọi người giấu thông tin, và lần sau một người khác sẽ mắc đúng lỗi đó vì hệ thống không đổi. Postmortem gồm: tóm tắt, tác động có số liệu, timeline, nguyên nhân và các yếu tố góp phần, điều gì làm tốt, **action item có người sở hữu và hạn chót**. Với trưởng phòng, tôi chuyển mục tiêu "rút kinh nghiệm" sang "**không để ai lặp lại được**", và đó là việc của hệ thống.
 
 ### Hiểu nhanh
@@ -4860,7 +4860,7 @@ Kết quả đo được: ~3.100 đơn thất bại được đối soát và x�
   id: 'scenario-082',
   topic: 'scenario',
   level: 'lead',
-  q: 'Hai senior trong team bạn tranh luận 3 tuần về thiết kế luồng hoàn tiền: một người muốn event-driven qua Kafka, người kia muốn gọi REST đồng bộ kèm outbox. PR bị comment qua lại 60 lần, các thành viên khác chờ, sprint trễ. Bạn là lead, xử lý thế nào?',
+  q: 'Hai senior tranh luận 3 tuần về luồng hoàn tiền (Kafka event-driven vs REST đồng bộ kèm outbox), PR bình luận 60 lần, sprint trễ. Bạn là lead, xử lý thế nào?',
   a: `**Tóm tắt:** vấn đề không còn là kỹ thuật mà là **thiếu cơ chế ra quyết định**. Tôi: (1) rút cuộc tranh luận khỏi PR; (2) xác định loại quyết định (dễ hay khó đảo ngược) để biết cần đầu tư bao nhiêu; (3) thống nhất **tiêu chí trước, phương án sau**, viết thành ADR ngắn; (4) nếu dữ liệu còn thiếu thì làm spike có thời hạn và tiêu chí đo; (5) nói rõ **ai quyết** và hạn chót; (6) sau quyết định, "disagree and commit", ghi lại điều kiện để xem xét lại. Song song, nói chuyện riêng với từng người.
 
 ### Hiểu nhanh
@@ -4940,7 +4940,7 @@ Kết quả: sau khi triển khai, hoàn tiền xử lý trong vòng 5 phút, 0 
   id: 'scenario-083',
   topic: 'scenario',
   level: 'lead',
-  q: 'Còn 6 tuần đến ngày ra mắt tính năng trả góp, ngày này đã hứa với đối tác ngân hàng và marketing đã chạy quảng cáo. Team 5 người mới xong khoảng 55% việc; theo tốc độ thực tế, phần còn lại cần 10 tuần. PM vẫn nói "cố gắng thêm giờ là kịp". Bạn xử lý thế nào?',
+  q: 'Còn 6 tuần ra mắt tính năng trả góp (đã hứa đối tác, quảng cáo chạy). Team 5 người xong 55%, phần còn lại cần 10 tuần theo tốc độ thực tế. PM bảo thêm giờ là kịp. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** báo tin xấu **sớm, bằng số liệu, kèm phương án**: dựng dự báo từ tốc độ thực tế (không phải ước lượng lạc quan), đưa ra 3–4 lựa chọn có trade-off rõ (cắt scope, dời ngày, ra mắt từng phần sau feature flag, thêm người có giới hạn), đề xuất một phương án và để người có quyền quyết định. Thường đáp án là **giữ ngày, cắt scope** theo MoSCoW: giữ "lát cắt" đi trọn luồng nghiệp vụ chính, chuyển phần còn lại sang đợt 2. Không chấp nhận "làm thêm giờ" làm kế hoạch, và không cắt chất lượng (test, bảo mật, đối soát) với tính năng liên quan tiền.
 
 ### Hiểu nhanh
@@ -5184,7 +5184,7 @@ Kết quả: phát hiện thiếu idempotency key trước khi merge, sửa kị
   id: 'scenario-086',
   topic: 'scenario',
   level: 'lead',
-  q: 'Kỹ sư duy nhất hiểu module đối soát thanh toán vừa báo nghỉ việc, còn 4 tuần. Module chạy batch mỗi đêm, mỗi tháng có 2–3 lần lệch số phải xử lý tay, và chỉ anh ấy biết cách. Bạn lên kế hoạch chuyển giao kiến thức thế nào để không có sự cố sau khi anh ấy đi?',
+  q: 'Kỹ sư duy nhất hiểu module đối soát thanh toán nghỉ việc, còn 4 tuần. Batch đêm, lệch số 2–3 lần/tháng xử lý tay, chỉ anh ấy biết. Kế hoạch chuyển giao kiến thức 4 tuần để không có sự cố, làm thế nào?',
   a: `**Tóm tắt:** đây là rủi ro "**bus factor = 1**" đã thành hiện thực. Kế hoạch 4 tuần dựa trên **làm thật** chứ không chỉ họp: tuần 1 kiểm kê kiến thức và rủi ro; tuần 2 người nhận **quan sát** (shadow) mọi việc thật; tuần 3 **đảo vai** (reverse shadow): người nhận làm, người cũ chỉ quan sát; tuần 4 người nhận tự xử lý, người cũ chỉ là phương án dự phòng. Đầu ra đo được: runbook cho từng loại lệch, người nhận tự xử lý ít nhất một ca lệch thật, và có ít nhất **hai** người nắm module. Song song, nói chuyện thẳng thắn với người sắp nghỉ để có sự hợp tác thật.
 
 ### Hiểu nhanh
@@ -7509,7 +7509,7 @@ Thông tin cần thiết **không có trong prompt hay trong code**: nó nằm t
   id: 'scenario-126',
   topic: 'scenario',
   level: 'lead',
-  q: '(Case study – quyết định kiến trúc) Ban giám đốc muốn ra mắt tính năng "mua trước trả sau" trong 6 tuần để kịp đối thủ. Hệ thống hiện tại không có phân hệ tín dụng. Bạn đưa ra các phương án, phân tích rủi ro và khuyến nghị thế nào — và chịu trách nhiệm cho khuyến nghị đó ra sao?',
+  q: 'Ban giám đốc muốn ra mắt tính năng mua trước trả sau trong 6 tuần, hệ thống chưa có phân hệ tín dụng. Bạn đưa ra phương án, phân tích rủi ro và khuyến nghị thế nào, và chịu trách nhiệm cho khuyến nghị ra sao?',
   a: `**Tóm tắt:** Nhiệm vụ của Lead không phải nói "không kịp" hay "được", mà là **đưa ra 2–3 phương án có thể thực hiện**, mỗi phương án nêu rõ **phạm vi, rủi ro, chi phí, cái giá phải trả về sau**, rồi **khuyến nghị một phương án** kèm điều kiện thành công và điểm dừng. Quyết định được ghi thành **ADR**, có người duyệt, và tôi theo dõi các rủi ro đã nêu sau khi ra mắt. AI có thể liệt kê phương án; nó không biết đối tác nào đã ký hợp đồng, đội nào đang quá tải, và không chịu trách nhiệm khi khuyến nghị sai.
 
 ### Bước 1 — Làm rõ "thành công" nghĩa là gì
@@ -7554,7 +7554,7 @@ Quyết định phụ thuộc vào **thông tin không công khai** (hợp đồ
   id: 'scenario-127',
   topic: 'scenario',
   level: 'lead',
-  q: '(Case study – chỉ huy sự cố) 21:05 tối thứ Sáu, tỉ lệ thanh toán thất bại tăng từ 0,5% lên 30%. Có ba giả thuyết: bản deploy lúc 20:30, cổng thanh toán đối tác đang chậm, và DB đang chạy job bảo trì. Bạn là người chỉ huy sự cố. Bạn điều phối, ra quyết định và giao tiếp thế nào trong 60 phút đầu?',
+  q: '21:05 tối thứ Sáu, tỉ lệ thanh toán thất bại tăng từ 0,5% lên 30%. Có ba giả thuyết: bản deploy lúc 20:30, cổng thanh toán đối tác đang chậm, và DB đang chạy job bảo trì. Bạn điều phối, ra quyết định và giao tiếp thế nào trong 60 phút đầu?',
   a: `**Tóm tắt:** Người chỉ huy sự cố (incident commander) **không tự đi debug** — họ **điều phối**: chia vai trò, cho các giả thuyết được kiểm tra **song song**, ưu tiên **giảm thiệt hại** trước khi tìm nguyên nhân, ra quyết định khi thông tin chưa đầy đủ (rollback là hành động có thể đảo ngược, rẻ), và **giao tiếp đều đặn** với các bên. AI có thể gợi ý giả thuyết; nó không gọi được đối tác lúc 9 giờ tối, không quyết định được việc dừng một job của DBA, và không chịu trách nhiệm cho quyết định.
 
 ### 0–10 phút: tổ chức
@@ -7705,7 +7705,7 @@ AI làm tăng lượng code cần kiểm soát; người có kinh nghiệm produ
   id: 'scenario-130',
   topic: 'scenario',
   level: 'senior',
-  q: '(Case study – vận hành hạ tầng) Một thay đổi Terraform nhỏ (đổi tên một tham số của RDS do AI gợi ý "cho chuẩn") được merge; terraform plan có dòng "must be replaced" nhưng không ai đọc kỹ. Pipeline apply suýt xoá và tạo lại DB production. Bạn xử lý và thiết kế lại quy trình thay đổi hạ tầng thế nào?',
+  q: 'Một thay đổi Terraform nhỏ (đổi tên một tham số của RDS do AI gợi ý "cho chuẩn") được merge; terraform plan có dòng must be replaced. Pipeline apply suýt xoá và tạo lại DB production. Bạn xử lý và thiết kế lại quy trình thay đổi hạ tầng thế nào?',
   a: `**Tóm tắt:** Thay đổi hạ tầng có **phạm vi ảnh hưởng lớn** và nhiều thao tác **không đảo ngược được** (xoá DB, đổi mạng, đổi IAM). Quy trình an toàn cần nhiều lớp: **bảo vệ tài nguyên quan trọng ngay trong code** ({{prevent_destroy}}, deletion protection), **plan được kiểm tra tự động** bằng policy-as-code (chặn mọi hành động destroy/replace trên tài nguyên quan trọng), **người duyệt đọc plan** chứ không chỉ đọc diff code, **tách state và quyền** theo môi trường, và **backup đã kiểm chứng**. Lần này may nhờ deletion protection; quy trình không được phụ thuộc vào may mắn.
 
 ### Điều gì đã xảy ra
@@ -8183,7 +8183,7 @@ Tám pod {{payment-api}}, một pod trên node {{ip-10-0-3-14}} trả 500 {{Unkn
   id: 'scenario-137',
   topic: 'scenario',
   level: 'senior',
-  q: 'Hệ thống ghi thời gian giao dịch bằng {{LocalDateTime}} và lưu vào cột {{TIMESTAMP}} của PostgreSQL (không lưu múi giờ). Khách hàng khiếu nại lịch sử giao dịch hiển thị sai giờ khi hệ thống chuyển sang server ở múi giờ khác, và giao dịch vào lúc chuyển giờ mùa hè bị trống hoặc xuất hiện hai lần. Nguyên nhân và cách sửa?',
+  q: 'Hệ thống lưu {{LocalDateTime}} vào cột {{TIMESTAMP}} (không múi giờ): giờ hiển thị sai khi đổi múi giờ server, giao dịch lúc chuyển giờ mùa hè bị trống hoặc trùng. Nguyên nhân và cách sửa là gì?',
   a: `**Tóm tắt:** {{LocalDateTime}} chỉ là ngày giờ trên tường đồng hồ tường (năm, tháng, ngày, giờ, phút, giây), không biết mình đang ở múi giờ nào. Nếu lưu giá trị thô này vào cột {{TIMESTAMP}} của PostgreSQL, giờ hiển thị sẽ thay đổi tùy theo múi giờ của server hoặc của phiên kết nối, và vào thời điểm chuyển giờ mùa hè một thời điểm local có thể không tồn tại hoặc xuất hiện hai lần. Cách đúng là lưu thời điểm duy nhất bằng {{Instant}} vào cột {{TIMESTAMPTZ}}, rồi quy đổi sang múi giờ của khách hàng chỉ khi hiển thị.
 
 ### Các khái niệm cần biết
@@ -8402,7 +8402,7 @@ Dịch vụ thanh toán thêm metric api_calls{user_id} để theo dõi từng k
   id: 'scenario-140',
   topic: 'scenario',
   level: 'senior',
-  q: 'API tổng hợp thông tin đơn hàng gọi 3 dịch vụ trong bộ (kho, vận chuyển, khuyến mãi) bằng {{CompletableFuture.allOf(cf1, cf2, cf3).join()}}. Khi dịch vụ vận chuyển bị chậm 30 giây, toàn bộ luồng xử lý của API bị kẹt, p99 tăng gấp 20 và các API khác trong cùng service cũng lỗi 503. Nguyên nhân và cách xử lý?',
+  q: 'API tổng hợp đơn hàng gọi 3 dịch vụ (kho, vận chuyển, khuyến mãi) bằng {{CompletableFuture.allOf(cf1, cf2, cf3).join()}}. Vận chuyển chậm 30 giây khiến p99 tăng gấp 20 và API khác cũng lỗi 503. Nguyên nhân và cách xử lý?',
   a: `**Tóm tắt:** {{.join()}} (hoặc {{.get()}}) đợi luồng gọi cho đến khi tác vụ hoàn tất. {{allOf()}} chỉ hoàn tất khi **tất cả** các tác vụ nhập vào hoàn tất, nếu một bị chậm, {{allOf()}} bị chậm theo và {{.join()}} giữ luồng mà không có thời gian chờ được đặt. Luồng web (Tomcat) có số lượng hạn chế (ví dụ 200), nếu mỗi luồng đều đang {{.join()}} cho dịch vụ chậm, request mới không còn luồng xử lý, toàn bộ service lỗi, không chỉ API tổng hợp.
 
 ### Các khái niệm cần biết
@@ -8461,7 +8461,7 @@ API tổng hợp đơn hàng gọi 3 dịch vụ, p99 bình thường 300ms. Khi
   id: 'scenario-141',
   topic: 'scenario',
   level: 'senior',
-  q: 'Lập trình viên sử dụng {{danhSach.parallelStream().map(...)}} để tính phí cho 10.000 đơn hàng trong một request API. API nhanh người ít dùng, nhưng khi nhiều người cùng gọi, toàn bộ API trong service cũng chậm, dùng CPU server chỉ 40%. Nguyên nhân và cách xử lý?',
+  q: 'parallelStream() tính phí 10.000 đơn hàng trong request API: ít người nhanh, nhiều người cùng gọi thì toàn service chậm, CPU chỉ 40%. Nguyên nhân và cách xử lý?',
   a: `**Tóm tắt:** {{parallelStream()}} chạy công việc song song trên {{ForkJoinPool.commonPool()}}, nhóm luồng dùng chung của toàn bộ JVM (số lượng mặc định = số lớp CPU trừ 1). Trong request web, các luồng Tomcat gửi nhiệm vụ vào nhóm chung rồi **đợi cho đến khi xong**. Nếu nhiều request cùng tính toán nặng, nhóm chung bị đầy, luồng Tomcat không còn luồng nhận request mới, toàn service chậm, dùng CPU thấp (các luồng đang chờ, không tính toán).
 
 ### Các khái niệm cần biết
@@ -8524,7 +8524,7 @@ Server 8 lớp, nhóm chung 7 luồng; Tomcat 200 luồng. 3 nhân viên cùng x
   id: 'scenario-142',
   topic: 'scenario',
   level: 'senior',
-  q: 'Hệ thống sử dụng PostgreSQL chính (primary) và một bản sao chỉ đọc (read replica) để giảm tải cơ sở dữ liệu. Khách hàng cập nhật số điện thoại rồi tải lại trang, nhưng lại thấy số điện thoại cũ. Vào giờ cao điểm, độ trễ sao chép giữa primary và replica tăng lên 10 giây. Nguyên nhân và thiết kế sao cho khách luôn thấy dữ liệu mới nhất sau khi chỉnh sửa xong?',
+  q: 'Sau khi sửa số điện thoại trên primary, khách tải lại trang lại thấy số cũ vì replica lag 10 giây lúc cao điểm. Nguyên nhân là gì và bạn thiết kế đọc-ghi thế nào để khách luôn thấy dữ liệu mới nhất?',
   a: `**Tóm tắt:** Read replica chỉ đọc, dữ liệu được sao chép từ primary sau khi ghi xong trên primary. Việc sao chép không tức thì, có thể chậm một số giây đến một số phút (replication lag). Sau khi khách sửa dữ liệu, nếu đọc ngay lúc đó thấy replica vẫn chưa nhận dữ liệu mới, khách thấy dữ liệu cũ. Cách sửa: ghi trên primary, sau đó trong khoảng thời gian ngắn (ví dụ 5 giây) đọc lại từ primary cho cùng một phiên làm việc; các lần đọc khác đọc replica và chấp nhận dữ liệu có thể cũ. Dữ liệu tiền tệ (số dư, ví) luôn đọc primary, không bao giờ đọc replica để ra quyết định nghiệp vụ.
 
 ### Các khái niệm cần biết
@@ -10582,7 +10582,7 @@ Nhà máy sản xuất thiết bị gia dụng: ERP (SAP) gửi 500 work order m
   id: 'scenario-172',
   topic: 'scenario',
   level: 'senior',
-  q: 'Màn hình tra cứu hóa đơn trong hệ thống Vue + Spring Boot + PostgreSQL mất khoảng 8 giây, các màn khác vẫn nhanh. Bạn không được phép chỉ kết luận "DB chậm" — hãy trình bày cách lần theo từ browser DevTools, qua API, đến EXPLAIN ANALYZE để tìm nguyên nhân gốc và cách sửa.',
+  q: 'Màn tra cứu hóa đơn mất 8 giây, màn khác vẫn nhanh. Bạn lần theo từ DevTools (TTFB), qua trace (số câu SQL), đến EXPLAIN ANALYZE BUFFERS để tìm nguyên nhân gốc và sửa thế nào?',
   a: `**Tóm tắt:** chia bài toán thành bốn tầng có số đo riêng — browser (request nào chậm, TTFB bao nhiêu), backend (một request sinh bao nhiêu câu SQL, span nào dài), database (plan thật, số dòng quét, I/O), rồi mới sửa. Kinh nghiệm: chậm một màn hình thường là N+1 query, thiếu index đúng thứ tự, phân trang OFFSET sâu hoặc count(*) toàn bảng; muốn chứng minh phải đọc EXPLAIN ANALYZE BUFFERS trên chính câu query đó.
 
 ### Làm rõ yêu cầu
@@ -10656,7 +10656,7 @@ Một hệ thống hóa đơn 40 triệu dòng: màn tra cứu p95 8,4 giây, p5
   id: 'scenario-173',
   topic: 'scenario',
   level: 'senior',
-  q: 'Sau khi deploy bản frontend Vue mới, một số user gặp màn trắng với lỗi "Failed to fetch dynamically imported module", user khác vẫn dùng bình thường; hard refresh thì hết. Cùng lúc, một nhóm app mobile cũ bắt đầu nhận 400 từ API. Bạn chẩn đoán hai hiện tượng này thế nào và phòng ngừa ra sao?',
+  q: 'Deploy frontend Vue mới, một số user màn trắng lỗi Failed to fetch dynamically imported module (hard refresh thì hết), cùng lúc app mobile cũ nhận 400 từ API. Bạn chẩn đoán hai hiện tượng này thế nào và phòng ngừa ra sao?',
   a: `**Tóm tắt:** đây là hai lỗi khác nhau: (1) cache của browser hoặc CDN trộn index.html mới với chunk JS cũ đã bị xoá — sửa bằng cache-control đúng (index.html không cache, asset có hash thì cache vĩnh viễn) và giữ asset của release trước ít nhất một bản; (2) API breaking change hoặc lệch phiên bản khi deploy — sửa bằng hợp đồng additive, version và triển khai backend trước. Chẩn đoán bằng Network, Console và diff deploy, không đoán.
 
 ### Hiện tượng 1: cache bundle
@@ -11091,7 +11091,7 @@ Tôi chạy hai môi trường đồng thời: blue chạy bản cũ, green ch�
   id: 'scenario-179',
   topic: 'scenario',
   level: 'senior',
-  q: 'Tác vụ tạo báo cáo hàng ngày trong hệ thống bán hàng chạy trực tiếp trong request HTTP, nên khoảng 30 giây rồi gateway trả 504, đồng thời chiếm thread Tomcat và làm chậm các API khác. Bạn thiết kế chuyển sang xử lý bất đồng bộ ({{async job}}) thế nào?',
+  q: 'Tạo báo cáo hàng ngày chạy trong request HTTP (~30 giây, gateway trả 504, chiếm thread Tomcat làm chậm các API khác). Chuyển sang xử lý bất đồng bộ ({{async job}}) thế nào?',
   a: `**Tóm tắt:** Tác vụ chạy lâu không được để chạy trong luồng xử lý request, vì request sẽ treo, gateway trả 504 và một luồng Tomcat bị chiếm suốt thời gian tác vụ, làm cạn pool thread và kéo cả service xuống. Cách đúng là tách thành hai phần: API nhận yêu cầu, lưu một bản ghi vào bảng {{jobs}} (cột {{status}}, {{attempts}}, {{heartbeat_at}}, {{locked_by}}), trả {{jobId}} ngay cho client; worker riêng lấy job bằng {{SELECT ... FOR UPDATE SKIP LOCKED}}, xử lý theo batch, cập nhật tiến độ ({{checkpoint}}) và ghi file kết quả vào nơi chia sẻ, rồi cập nhật trạng thái {{DONE}}. Một tiến trình riêng gọi {{reaper}} quét job {{IN_PROGRESS}} mà {{heartbeat}} quá hạn, coi worker đã chết và đem job về {{PENDING}} để worker khác lấy lại. Client gọi API status để hỏi tiến độ và tải file. Chọn queue theo nấc: bảng DB cho ít job, Redis/SQS/RabbitMQ/Kafka cho nhiều job và phân tán.
 
 ### Các khái niệm cần biết
@@ -11669,7 +11669,7 @@ Hệ thống thanh toán gửi webhook thanh toán thành công cho đối tác 
     id: 'scenario-188',
     topic: 'scenario',
     level: 'senior',
-    q: 'Một service Spring Boot gọi method @Transactional từ cùng class (self-invocation), dẫn đến transaction không được mở. Bạn giải thích cơ chế proxy-based AOP của Spring, tại sao self-invocation bỏ qua proxy, và các cách khắc phục bao gồm: tách class, AspectJ compile-time weaving, @Transactional trên interface.',
+    q: 'Một method {{@Transactional}} được gọi từ cùng class (self-invocation) thì transaction không mở. Vì sao self-invocation bỏ qua proxy của Spring AOP, và bạn khắc phục thế nào (tách class, AspectJ weaving, hay đặt trên interface)?',
     a: `**Tóm tắt:** Spring AOP dùng proxy (JDK dynamic proxy hoặc CGLIB) chặn lời gọi từ **bên ngoài** bean. Khi code trong cùng instance gọi method khác ({{this.otherMethod()}}), lời gọi không đi qua proxy → {{@Transactional}} bị bỏ qua, transaction không mở, dẫn đến lỗi {{TransactionRequiredException}} hoặc dữ liệu không commit. Cách khắc phục: (1) tách method ra class riêng và inject, (2) dùng AspectJ compile-time weaving (LTW) thay proxy, (3) khai báo {{@Transactional}} trên interface và inject bằng interface type (chỉ hoạt động với JDK dynamic proxy).
 
 ### Cơ chế proxy-based AOP
@@ -11856,7 +11856,7 @@ Hệ thống bán hàng 6 pod, key {{product:12345}} (iPhone 15) nhận 4.000 re
     id: 'scenario-190',
     topic: 'scenario',
     level: 'lead',
-    q: 'Hệ thống microservices dùng Saga pattern cho quy trình đặt hàng (Order → Payment → Inventory → Shipping). Service Payment thất bại (ví dụ: thẻ hết hạn, gateway timeout) SAU KHI Inventory đã reserve kho thành công. Bạn thiết kế compensation transaction (hoàn kho, huỷ đơn), xử lý partial failure, idempotency, và cách monitor saga state để phát hiện saga bị kẹt (stuck) hoặc compensation thất bại.',
+    q: 'Saga đặt hàng (Order→Payment→Inventory→Shipping): Payment fail SAU khi Inventory đã reserve. Thiết kế compensation (reverse order), idempotency key, saga state machine persisted, retry/timeout compensation, monitoring dashboard (STUCK, COMPENSATING).',
     a: `**Tóm tắt:** Saga là chuỗi local transaction, mỗi bước có compensation transaction ngược lại. Khi bước sau thất bại, chạy compensation theo thứ tự ngược (reverse order) để rollback trạng thái. Yêu cầu cốt lõi: {{idempotency key}} cho mọi bước, saga state machine persisted (database hoặc event store), timeout/retry cho compensation, và monitoring dashboard theo dõi saga state ({{RUNNING}}, {{COMPENSATING}}, {{COMPLETED}}, {{FAILED}}, {{STUCK}}).
 
 ### Saga choreography vs orchestration
@@ -12003,7 +12003,7 @@ Hệ thống điện tử: Order → Payment.reserve → Inventory.reserve → P
   id: 'scenario-191',
   topic: 'scenario',
   level: 'senior',
-  q: 'Dữ liệu của một khách hàng lớn bị hỏng logic (sai số dư) phát hiện lúc 11:00, nhưng không ai biết chính xác bắt đầu sai từ lúc nào; DB dùng chung (multi-tenant) 2TB với hàng trăm khách khác. Bạn khôi phục thế nào cho đúng một khách mà không downtime cả cụm, và giao tiếp ra sao?',
+  q: 'Dữ liệu một khách lớn bị sai số dư phát hiện lúc 11:00, không rõ bắt đầu sai từ lúc nào; DB multi-tenant 2TB dùng chung hàng trăm khách. Bạn khôi phục đúng một khách mà không downtime cả cụm, và giao tiếp ra sao?',
   a: `**Tóm tắt:** đây không phải sự cố "xoá lúc 15:00" mà là **hỏng logic âm thầm, không rõ mốc bắt đầu** — việc đầu tiên là **khoanh cửa sổ thời gian** bằng cách dò ngược WAL/log (LSN theo dòng bị sai) chứ không đoán; sau đó **không restore cả cụm** mà PITR một bản sao sang instance tạm, trích riêng dữ liệu của khách đó rồi vá ngược vào production theo lô có kiểm soát; song song thông báo cho khách, pháp chế và on-call theo mốc thời gian rõ ràng.
 
 ### Vì sao bài này khó hơn "xoá bảng lúc 15:00"
@@ -12179,7 +12179,7 @@ Service Java 17, 6 pod, sau deploy 10:00 CPU từ 320m lên 940m (limit 1 vCPU),
   id: 'scenario-193',
   topic: 'scenario',
   level: 'lead',
-  q: 'Đối tác báo nhận cùng một webhook (cùng event_id) tới 3 lần. Điều tra cho thấy KHÔNG phải do retry/timeout mà do hệ thống của bạn chạy nhiều instance publisher đọc chung bảng outbox. Bạn tìm nguyên nhân gốc và sửa thế nào để không phát trùng, kể cả khi có 2 publisher cùng lúc?',
+  q: 'Đối tác nhận cùng một webhook (cùng event_id) tới 3 lần do nhiều publisher đọc chung bảng outbox, không phải retry/timeout. Bạn tìm nguyên nhân gốc và sửa thế nào để không phát trùng khi 2 publisher chạy cùng lúc?',
   a: `**Tóm tắt:** đây là **double-publish do nhiều instance outbox cùng đọc một hàng chưa được "claim"** — hai (hoặc ba) publisher cùng thấy {{status=PENDING}} và cùng gửi trước khi kịp đánh dấu. Sửa gốc bằng **claim nguyên tử** ({{SELECT ... FOR UPDATE SKIP LOCKED}} hoặc lease có fencing) để mỗi hàng chỉ một publisher sở hữu; kết hợp idempotency key (event_id) để bên nhận dedup; và **không đánh dấu published trước khi gửi xong** mà theo đúng thứ tự claim → gửi → mark.
 
 ### Vì sao "3 lần" chứ không phải "2 lần"
@@ -12642,7 +12642,7 @@ public void onWebhook(Webhook w) {
   id: 'scenario-200',
   topic: 'scenario',
   level: 'senior',
-  q: 'ERP và đối tác bên ngoài gửi đơn hàng vào WMS qua file CSV sẵn sàng hàng giờ, EDI và API REST. Dữ liệu đến bị trùng, thiếu mã SKU, số lượng âm, mã đơn trùng giữa các kênh. Bạn thiết kế lớp tiếp nhận thế nào để WMS không xử lý trùng đơn, không accept đơn lỗi lầm silently, và đối soát số lượng nhận thực tế với ASN (Advance Shipping Notice — thông báo giao hàng trước) của đối tác?',
+  q: 'Đơn từ ERP/đối tác vào WMS qua CSV, EDI, REST bị trùng, thiếu SKU, số âm, trùng mã giữa kênh. Bạn thiết kế lớp tiếp nhận chống trùng, không nuốt đơn lỗi, và đối soát với ASN thế nào?',
   a: `**Tóm tắt:** Xây dựng **anti-corruption layer** (ACL — lớp chống tổn hóa, đóng vai trò ngăn cách hệ thống bên ngoài với domain nội bộ) làm cổng vào duy nhất: chuẩn hóa dữ liệu, validate nghiệp vụ, deduplicate theo mã đơn + kênh, rồi đẩy vào hàng đợi xử lý. Đối soát nhận thực tế với ASN bằng **tolerance** (dung sai số lượng) và sinh sự kiện chênh lệch để người kho xử lý, không chặn đơn vào hệ thống.
 
 ### Vì sao cần anti-corruption layer
@@ -12711,7 +12711,7 @@ Hệ thống WMS nhận đơn từ 3 đối tác qua SFTP (file CSV), EDI và AP
   id: 'scenario-201',
   topic: 'scenario',
   level: 'senior',
-  q: 'Trong WMS, lệnh nhặt hàng (picking command) gửi xuống thiết bị cầm tay theo khu vực kho cần ưu tiên cao và TTL (thời gian sống) ngắn — nếu không nhặt kịp thì hủy lệnh. Cùng lúc, luồng tồn kho (inventory) cần replay và audit toàn bộ lịch sử thay đổi. Bạn so sánh Kafka và RabbitMQ cho hai luồng này, khi nào chọn cái nào, dùng cả hai được không, và đảm bảo ordering theo SKU/vị trí kho ra sao?',
+  q: 'WMS: lệnh nhặt (ưu tiên cao, TTL ngắn, hủy nếu quá hạn) vs luồng tồn kho (replay, audit, ordering theo SKU/location). So sánh Kafka vs RabbitMQ, khi nào chọn cái nào, dùng cả hai được không, đảm bảo ordering như thế nào?',
   a: `**Tóm tắt:** Kafka phù hợp với luồng tồn kho cần **replay, audit, thứ tự theo SKU/location** nhờ phân vùng (partition) và lưu lại lịch sử sự kiện; RabbitMQ phù hợp với lệnh nhặt cần **đưa nhanh, ưu tiên, TTL, hủy nếu quá hạn** nhờ hàng đợi có mức ưu tiên và thời gian sống thông điệp. Dùng cả hai: RabbitMQ cho lệnh nhặt real-time, Kafka cho sự kiện tồn kho và audit; nối qua một service trung gian nếu cần đồng bộ trạng thái.
 
 ### Kafka — cho luồng tồn kho (replay + audit)
@@ -12934,7 +12934,7 @@ Dự án WMS cho khách bán lẻ Hoa Kỳ, khách yêu cầu "hệ thống nh�
   id: 'scenario-204',
   topic: 'scenario',
   level: 'senior',
-  q: 'Hệ thống multi-tenant (đa thuê bao) dùng chung một bảng orders 50 triệu dòng. Lúc 15:00 một kỹ sư chạy DELETE WHERE tenant_id = 123 (xoá nhầm dữ liệu của một tenant) thay vì WHERE tenant_id = 456. Bạn khôi phục dữ liệu tenant 123 thế nào mà không ảnh hưởng dữ liệu mới của các tenant khác, và giao tiếp ra sao?',
+  q: '{{DELETE}} nhầm {{tenant_id=123}} trong bảng orders 50 triệu dòng lúc 15:00 (đáng lẽ 456). Bạn khôi phục dữ liệu tenant 123 thế nào mà không ảnh hưởng dữ liệu mới của tenant khác, và giao tiếp ra sao?',
   a: `**Tóm tắt:** Khác với xoá cả bảng, xoá một tenant trong multi-tenant **không thể restore đè lên production** vì đó sẽ xoá mất dữ liệu mới của 99 tenant khác. Giải pháp: PITR dựng instance phụ tới mốc trước 15:00, {{pg_dump --table=orders --where="tenant_id=123"}} chỉ dữ liệu tenant 123, nạp vào bảng tạm trên production, đối chiếu row count/checksum với replica/đối tác, rồi {{INSERT ... ON CONFLICT DO NOTHING}} merge ngược. Giao tiếp: xác định scope chỉ tenant 123, ETA theo dung lượng dữ liệu tenant đó.
 ### Làm rõ yêu cầu
 - Xác nhận chính xác: **DELETE có WHERE tenant_id = 123** (xoá theo tenant) hay **DROP TABLE** (xoá cả bảng)? Scope ảnh hưởng bao nhiêu dòng, tenant nào?
@@ -13014,7 +13014,7 @@ Hệ thống SaaS multi-tenant 100 tenant, bảng orders 50 triệu dòng. 15:00
   id: 'scenario-205',
   topic: 'scenario',
   level: 'senior',
-  q: 'Sau deploy bản mới lúc 10:00, CPU service Java 17 tăng từ 30% lên 95% trên mọi pod, p99 từ 180ms lên 1.2s, throughput giảm 40%. GC log không có Full GC, heap sau GC ổn định, allocation rate bình thường. Thread dump cho thấy hầu hết thread http-nio đang RUNNABLE trong java.util.regex.Pattern.match. Bạn điều tra bằng JFR/async-profiler thế nào và sửa lỗi catastrophic backtracking?',
+  q: 'Sau deploy 10:00, CPU 30% lên 95%, p99 180ms lên 1.2s, throughput giảm 40%, thread kẹt trong {{Pattern.match}}. Bạn điều tra bằng JFR/async-profiler và sửa catastrophic backtracking thế nào?',
   a: `**Tóm tắt:** CPU 95% + throughput giảm + thread dump tập trung ở {{Pattern.match}} = **catastrophic backtracking** (quay lùi tổn thương) trong regex mới thêm. Regex như {{(a+)+}} hoặc {{(.*)*}} trên input xấu khiến engine thử hàng triệu đường đi. Điều tra: {{async-profiler}} {{-e cpu}} flame graph cột rộng ở {{Pattern.match}} → JFR {{jdk.ExecutionSample}} xác nhận method nào gọi regex → đọc code regex + input thực tế → sửa thành possessive quantifier / atomic group / thay bằng parse thủ công.
 ### Vì sao "CPU cao + throughput giảm + Pattern.match" = regex backtracking
 - **Code nóng bình thường**: method nghiệp vụ chiếm CPU, throughput giữ nguyên.
@@ -13425,7 +13425,7 @@ Bảng scale 40 triệu dòng (khoảng 6,2 GB dữ liệu thuần), base backup
   id: 'scenario-211',
   topic: 'scenario',
   level: 'senior',
-  q: 'Sau deploy bản mới, CPU của service tăng từ 30% lên 90% trên mọi pod, p99 tăng từ 210ms lên 680ms, traffic giữ nguyên 1.200 request/giây. Số TCP connection outbound mỗi phút nhảy từ khoảng 1.100 lên 71.800, tức gần như mỗi request mở một kết nối mới về một downstream. Bạn điều tra bằng JFR và async-profiler thế nào, tìm ra cơ chế gây tốn CPU nằm ở đâu và sửa ra sao?',
+  q: 'Sau deploy, CPU tăng từ 30% lên 90%, p99 từ 210ms lên 680ms dù traffic giữ 1.200 request/giây, còn kết nối outbound mỗi phút nhảy từ 1.100 lên 71.800. Bạn dùng JFR/async-profiler tìm cơ chế đốt CPU và sửa thế nào?',
   a: `**Tóm tắt:** Đồ thị cho thấy mỗi request đang trả thêm chi phí mở kết nối mới thay vì dùng lại kết nối có sẵn: mỗi lần bắt đầu một kết nối TLS mới phải thực hiện bắt tay bảo mật tốn CPU. JFR và async-profiler sẽ chỉ cột rộng ở họ package {{sun.security.ssl}} có method cha thuộc code mới; nguyên nhân thường là bản deploy tạo một HTTP client mới trong từng request thay vì dùng một client dùng chung duy nhất cho cả tiến trình.
 
 ### Thuật ngữ cần hiểu để đọc đúng bằng chứng

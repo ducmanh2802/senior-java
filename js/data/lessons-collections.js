@@ -326,6 +326,18 @@ es[size = newSize] = null;                             // không gán null = gi�
 
 {{System.arraycopy}} là intrinsic rất nhanh (gần như memmove), nhưng vẫn là **O(n - i)**: xoá ở đầu list 1 triệu phần tử là dịch gần 1 triệu ô. {{add(index, e)}} cũng vậy, theo chiều ngược lại. Còn xoá ở **cuối** thì không phải dịch gì: O(1).
 
+~~~flow
+title: Xoá giữa mảng: dồn phần tử sau lên trước
+dir: TB
+start{Xoá ở ô cuối cùng?}
+start -> cheap[Chỉ gán null ô cuối]: có
+start -> shift[Dịch phần tử phía sau lên một ô]: không
+shift -> nullo[Ô cuối đặt null để GC thu hồi]
+nullo -> done((Xong))
+cheap -> done
+~~~
+Xoá ở cuối không phải dịch nên rẻ, ngược lại xoá ở đầu buộc dịch gần như cả mảng.
+
 | Thao tác | Độ phức tạp | Vì sao |
 |---|---|---|
 | {{get(i)}} / {{set(i, e)}} | O(1) | truy cập mảng theo chỉ số |
@@ -580,6 +592,21 @@ Java 7 chia map thành 16 **Segment** (mỗi segment là một ReentrantLock). J
 3. **Bin đang được chuyển khi resize** (node đầu là {{ForwardingNode}}, hash = MOVED): thread này **giúp** chuyển dữ liệu sang bảng mới rồi mới put. Resize được nhiều thread chia nhau làm, mỗi thread nhận một dải bin.
 4. **Bin đã có node**: {{synchronized}} trên **node đầu của bin đó**, rồi duyệt danh sách (hoặc cây đỏ-đen nếu bin đã treeify, cùng ngưỡng 8/64 như HashMap) để ghi đè hoặc thêm node.
 5. Tăng bộ đếm phần tử bằng CAS; khi tranh chấp cao thì đếm trên nhiều ô {{CounterCell}} (giống {{LongAdder}}).
+
+~~~flow
+title: put trong ConcurrentHashMap: CAS hay khoá bin
+dir: TB
+puts[put(key, value)] -> empty{Bin trống?}
+empty -> cas[CAS ghi node mới, không khoá]: có
+cas -> cnt[Tăng bộ đếm bằng CAS]
+empty -> moved{Node đầu là ForwardingNode?}: không
+moved -> help[Giúp resize sang bảng mới]: có
+help -> puts: thử lại từ đầu
+moved -> lock[synchronized trên node đầu bin]: không
+lock -> cnt
+cnt -> done((Xong))
+~~~
+Đa số put rơi vào nhánh CAS rẻ; chỉ khi tranh chấp cùng bin mới phải khoá trên node đầu bin đó.
 
 ~~~java
 // Ý tưởng putVal (rút gọn từ JDK, không phải code đầy đủ)
@@ -944,6 +971,21 @@ Lỗi hay gặp khác: dùng {{HashSet}} làm value rồi trả thẳng ra ngoà
   ],
   body: `### TreeMap là cây nhị phân tìm kiếm tự cân bằng
 {{TreeMap}} lưu mỗi entry trong một node có {{key}}, {{value}}, con trái, con phải, cha và một bit màu. Quy tắc của cây tìm kiếm: mọi key ở nhánh trái **nhỏ hơn** node, mọi key ở nhánh phải **lớn hơn**. Để tìm một key, ta xuất phát từ gốc, so sánh rồi rẽ trái hoặc phải, mỗi bước loại bỏ được cả một nhánh.
+
+~~~flow
+title: Tìm trong cây: mỗi bước bỏ một nhánh
+dir: TB
+root[Đứng ở node gốc] -> cmp{Key bằng node hiện tại?}
+cmp -> hit((Tìm thấy key)): có
+cmp -> dirq{Key nhỏ hơn hay lớn hơn?}: không
+dirq -> left[Sang trái: key nhỏ hơn]: nhỏ hơn
+dirq -> right[Sang phải: key lớn hơn]: lớn hơn
+left -> cmp: còn node
+right -> cmp: còn node
+left -> miss((Không có key)): hết node
+right -> miss: hết node
+~~~
+Cây cân bằng giữ chiều cao ngắn nên mỗi lần tìm chỉ cần vài chục lần so sánh thay vì duyệt cả danh sách.
 
 Nếu chỉ chèn ngây thơ, dữ liệu đã sắp xếp sẽ biến cây thành một "danh sách" lệch hẳn sang một bên (O(n)). TreeMap dùng **cây đỏ-đen**: sau mỗi lần chèn/xoá, nó tô lại màu và xoay node để giữ chiều cao không quá khoảng 2·log2(n). Kết quả: {{get}}, {{put}}, {{remove}}, {{floorKey}}... đều **O(log n) trong trường hợp xấu nhất**. Một triệu key chỉ cần khoảng 20 đến 40 lần so sánh.
 
@@ -1609,6 +1651,18 @@ Lỗi hay gặp:
 
 ### modCount và expectedModCount: gốc của ConcurrentModificationException
 Mỗi {{ArrayList}}, {{HashMap}}, {{LinkedHashMap}}, {{TreeMap}} đều có một field {{int modCount}} tăng lên mỗi lần **thay đổi cấu trúc**: {{add}}, {{remove}}, {{clear}}, {{put}} một key **chưa có** trong map. Khi bạn gọi {{iterator()}}, iterator chép {{modCount}} vào {{expectedModCount}} của riêng nó, rồi so hai giá trị ở mỗi bước:
+
+~~~flow
+title: Iterator phát hiện sửa cấu trúc nhờ modCount
+dir: TB
+sinh[Iterator được tạo] -> chep[Chép modCount lúc bắt đầu]
+chep -> nxt[next được gọi]
+nxt -> bang{modCount còn bằng expected?}
+bang -> lay[Lấy phần tử kế tiếp]: có
+bang -> cme((Ném ConcurrentModificationException)): không
+lay -> nxt: gọi tiếp
+~~~
+Chỉ next() kiểm tra modCount, còn hasNext() thì không, nên có trường hợp (ví dụ xoá phần tử kế cuối) vòng lặp kết thúc mà không ném lỗi, dù code vẫn sai.
 
 ~~~java
 // Phóng thích HashMap.KeyIterator.nextNode() va ArrayList.Itr.next()
@@ -2485,6 +2539,25 @@ Trong OpenJDK 17, bảng bucket được cấp phát lười: tạo {{new HashMa
 3. Nếu bucket trống, tạo node. Nếu đã có node, so hash trước để loại nhanh phần lớn ứng viên, sau đó dùng {{equals}} để xác nhận key. Cùng hash **không đồng nghĩa** cùng key.
 4. Nếu key đã có, thay value; nếu chưa, thêm node và có thể resize khi số phần tử vượt threshold.
 
+~~~flow
+title: put: hash chọn bucket, equals xác nhận key
+dir: TB
+put[put(key, value)] -> hash[Tính hash và trộn bit cao]
+hash -> idx[Tính index bằng mask]
+idx -> empty{Bucket trống?}
+empty -> newn[Tạo node mới]: có
+empty -> walk{Duyệt node, so hash rồi equals}: không
+walk -> same{Đã có key này?}
+same -> over[Ghi đè value cũ]: có
+same -> them[Thêm node vào cuối bucket]: chưa có
+newn -> grow{Vượt threshold?}
+them -> grow
+grow -> resize[Resize: gấp đôi bảng]: có
+grow -> done((Xong)): không
+resize -> done
+~~~
+Hash chỉ chọn bucket và thu hẹp ứng viên; equals mới quyết định ghi đè hay thêm node mới.
+
 ~~~java
 Map<String, Integer> counts = new HashMap<>();
 counts.put("tea", 1);          // hash → bucket → node mới
@@ -2761,6 +2834,17 @@ Thêm D, cần bỏ 1: loại C
 Với giới hạn **số entry**, subclass có thể override {{removeEldestEntry}} và trả về {{size() > maxEntries}}; callback được gọi sau {{put}} để bỏ entry đầu nếu vượt ngưỡng. Đây là cách ngắn cho cache đơn giản.
 
 Với **weight budget**, một lần thêm có thể buộc bỏ nhiều entry. Ví dụ budget 6; cache đang có A=2, B=2, C=2; thêm D=4 làm tổng 10. Cần bỏ B và C (cũ nhất) mới còn A+D=6. {{removeEldestEntry}} chỉ quyết định bỏ entry già nhất sau lần put, nên vòng lặp iterator rõ ràng hơn: trừ trọng lượng entry đầu, {{iterator.remove()}}, lặp tới khi tổng không vượt budget.
+
+~~~flow
+title: Vượt budget: loại entry cũ nhất lặp lại
+dir: TB
+them[Thêm entry mới, tổng vượt budget] -> dau[Lấy entry ở đầu: cũ nhất]
+dau -> bo[Bỏ entry và trừ trọng lượng]
+bo -> vuot{Tổng còn vượt budget?}
+vuot -> dau: có, bỏ tiếp
+vuot -> dung((Vừa budget, dừng)): không
+~~~
+Vì một entry mới có thể nặng, cần lặp lại việc loại entry đầu cho tới khi tổng trọng lượng vừa budget.
 
 ### Ví dụ code: cache có trọng lượng
 ~~~java
@@ -3067,6 +3151,19 @@ Lưu ý: duyệt {{PriorityQueue}} bằng iterator/for-each **không** cho thứ
 3. Nếu {{heap.size() > k}}, bỏ phần tử nhỏ nhất: {{poll()}}. Như vậy heap luôn giữ tối đa K phần tử lớn nhất tính đến hiện tại.
 4. Sau khi duyệt hết, heap chứa đúng K phần tử lớn nhất. Lấy ra và sắp xếp theo yêu cầu.
 
+~~~flow
+title: Top-K bằng min-heap kích thước K
+dir: TB
+doc[Đọc phần tử x tiếp theo] -> offer[offer(x) vào heap]
+offer -> vuot{Heap vượt K phần tử?}
+vuot -> poll[poll bỏ phần tử nhỏ nhất]: có
+poll -> con{Còn phần tử chưa đọc?}
+vuot -> con: không
+con -> doc: có, đọc tiếp
+con -> done((Heap giữ K phần tử lớn nhất)): không
+~~~
+Đầu heap là ngưỡng nhỏ nhất trong nhóm ứng viên, nên phần tử mới phải lớn hơn ngưỡng mới ở lại được.
+
 ~~~java
 PriorityQueue<Integer> minHeap = new PriorityQueue<>(); // min-heap mặc định
 for (int x : nums) {
@@ -3361,6 +3458,17 @@ Ta muốn giữ K phần tử lớn nhất đã gặp. Trong nhóm K phần tử
 ### Phần 1: floorEntry tra biểu phí theo bậc
 Biểu phí theo số lượng: 0-100: 5.0, 101-500: 4.0, 501-1000: 3.0, >1000: 2.5. Với TreeMap<Integer, Double> tier, key là ngưỡng dưới inclusive. floorEntry(qty) trả entry có key lớn nhất <= qty.
 
+~~~flow
+title: floorEntry(qty) chọn bậc có key lớn nhất ≤ qty
+dir: TB
+q[floorEntry(qty)] -> t[Cây đỏ-đen]
+t -> n{Có khóa ≤ qty?}
+n -> v[Entry có khóa lớn nhất ≤ qty]: có
+n -> z[null]: không
+v -> r[Giá trị của bậc]
+~~~
+floorEntry(qty) trả entry có key lớn nhất ≤ qty, hoặc null nếu qty nhỏ hơn mọi key.
+
 ~~~java
 TreeMap<Integer, Double> tier = new TreeMap<>();
 tier.put(0, 5.0); tier.put(101, 4.0); tier.put(501, 3.0); tier.put(1001, 2.5);
@@ -3486,6 +3594,17 @@ removeIf tự quản lý iterator và modCount, an toàn.
 4. Stream filter tạo list mới: list = list.stream().filter(...).collect(Collectors.toList()).
 
 ### Fail-fast vs Fail-safe vs Weakly consistent
+
+~~~flow
+title: Ba kiểu iterator khi collection bị sửa
+dir: TB
+ff[ArrayList, HashMap] -> ffi[Iterator fail-fast]: sửa không qua iterator
+ffi -> cme((Ném ConcurrentModificationException))
+cow[(CopyOnWriteArrayList)] -> snap[Iterator duyệt bản snapshot]: không ném CME
+chm[(ConcurrentHashMap)] -> weak[Iterator weakly consistent]: không ném CME
+~~~
+ArrayList/HashMap ném CME khi sửa không qua iterator; các collection concurrent thì iterator không ném CME (snapshot hoặc weakly consistent).
+
 - ArrayList/HashMap/TreeSet: **fail-fast** iterator, ném CME khi phát hiện sửa đổi cấu trúc.
 - CopyOnWriteArrayList/CopyOnWriteArraySet: **fail-safe (snapshot)** iterator, làm việc trên bản sao tại thời điểm tạo, không ném CME, phù hợp đọc nhiều ghi ít.
 - ConcurrentHashMap/ConcurrentSkipListMap: **weakly consistent** iterator, có thể thấy một số thay đổi xảy ra sau khi tạo, không ném CME, phù hợp đa luồng hiệu năng cao.
@@ -3557,6 +3676,14 @@ Service lọc request theo blacklist IP: mỗi request đến, duyệt danh sác
 
 ### Range query với subMap
 Đếm số đơn hàng có giá trong [100, 500) dùng subMap(from, true, to, false).size() hoặc duyệt.
+
+~~~flow
+title: subMap(from, true, to, false) lấy khoảng giá
+dir: TB
+m[Map giá và số đơn] -> r[subMap view: giá từ 100 đến dưới 500]
+r -> t[Duyệt values() để cộng count]
+~~~
+subMap(from, true, to, false) chọn phạm vi [100, 500) rồi duyệt values() để cộng count.
 
 ~~~java
 TreeMap<Integer, Integer> priceCount = new TreeMap<>();
@@ -3653,6 +3780,17 @@ Khi gọi list.iterator(), iterator.expectedModCount = list.modCount. Mỗi next
 Hai thread cùng sửa ArrayList: thread A đang duyệt, thread B add -> modCount thay đổi -> thread A next() ném CME. Nhưng CME là best-effort, không đảm bảo luôn ném; có thể thấy dữ liệu sai im lặng. Vì vậy không dùng CME để đồng bộ; dùng collection thread-safe.
 
 ### Pattern an toàn
+
+~~~flow
+title: Bốn cách an toàn khi sửa lúc duyệt
+dir: TB
+a[Duyệt bản sao snapshot] -> ok((Không ném CME))
+b[removeIf] -> ok
+c[Duyệt chỉ số từ cuối rồi remove] -> ok
+d[Collection weakly consistent] -> ok
+~~~
+Mỗi cách hoặc không sửa cấu trúc collection đang được iterator duyệt, hoặc dùng iterator không kiểm tra modCount, nên không ném CME.
+
 1. Snapshot copy: for (X x : new ArrayList<>(list)) { ... } duyệt trên bản sao; sửa list gốc không ảnh hưởng.
 2. removeIf: list.removeIf(pred) tự quản lý iterator.
 3. Thu thập rồi xóa từ cuối lên đầu: indices sort desc, remove.
@@ -3715,6 +3853,18 @@ Job scheduler duyệt danh sách job đang chạy để cancel theo điều ki�
     body: `**Tóm tắt:** {{TreeMap}} là một {{Map}} (bản đồ, cấu trúc tra cứu khóa → giá trị) giữ các cặp khóa-giá trị đã **sắp xếp theo khóa**, giống danh bạ điện thoại in sách đã xếp theo bảng chữ cái. Ngoài tra cứu chính xác O(log n), nó còn trả lời "phần tử gần nhất" và "khoảng giá trị". {{NavigableMap}} là giao diện mở rộng {{SortedMap}} (Map đã sắp xếp), thêm các phương thức dò theo thứ tự như {{floorEntry}}/{{ceilingEntry}} và các view khoảng {{subMap}}/{{headMap}}/{{tailMap}}. Bài viết đi từ ý tưởng cây đỏ-đen đến hai bài toán thực tế: tra biểu phí theo bậc và tìm khung giờ trống trong lịch, rồi chỉ ra lỗi comparator và vấn đề đa luồng.
 
 ### TreeMap và cây đỏ-đen: bản đồ đã sắp xếp
+
+~~~flow
+title: floorEntry(qty) chọn bậc có ngưỡng lớn nhất ≤ qty
+dir: TB
+q[floorEntry(qty)] -> t[Cây đỏ-đen]
+t -> n{Có khóa ≤ qty?}
+n -> v[Entry có ngưỡng lớn nhất ≤ qty]: có
+n -> z[null]: không
+v -> r[Giá trị của bậc]
+~~~
+floorEntry(qty) trả entry có ngưỡng lớn nhất ≤ qty, hoặc null nếu qty nhỏ hơn mọi ngưỡng.
+
 **{{TreeMap}} là gì?** Một loại {{Map}} mà mọi khóa luôn được xếp theo thứ tự tăng dần, nên bạn không cần quét toàn bộ bản đồ để tìm một khóa hoặc dò các khóa lân cận.
 
 **Cây đỏ-đen (red-black tree) là gì?** Cây nhị phân tìm kiếm tự cân bằng: mỗi nút lưu một khóa, có nút trái nhỏ hơn và nút phải lớn hơn; mỗi nút tô màu đỏ hoặc đen. Sau mỗi lần thêm/xoá, {{TreeMap}} đổi màu và xoay nút để chiều cao cây không vượt quá khoảng 2 × log2(số nút). Vậy 1.000.000 khóa chỉ cần khoảng 20-40 lần so sánh để tìm, thêm hoặc xoá. Mọi thao tác {{get}}, {{put}}, {{remove}} của {{TreeMap}} là **O(log n)** trong trường hợp xấu nhất, chậm hơn {{HashMap}} trung bình O(1) nhưng đổi lại có thứ tự và tra cứu gần nhất.
@@ -4140,6 +4290,16 @@ while (it.hasNext()) {
 
 Quan trọng: {{set()}} chỉ hợp lệ sau một {{next()}}/{{previous()}} thành công và tối đa một lần cho mỗi lần di chuyển; gọi lại {{set()}} trước khi di chuyển ném {{IllegalStateException}}. {{set()}} **thay giá trị ô có sẵn**, số phần tử không đổi nên **không làm modCount nhảy** — do đó được phép sửa giá trị trong khi đang lặp mà không bị CME.
 
+~~~flow
+title: ListIterator.set() chỉ hợp lệ sau next()/previous()
+dir: TB
+it[ListIterator] -> n{Đã next() hoặc previous() thành công?}
+n -> s[set(hoa) tại con trỏ]: có
+n -> e[IllegalStateException]: gọi set() trước khi di chuyển
+s -> d[Số phần tử không đổi]
+~~~
+set() thay giá trị ô có sẵn, số phần tử không đổi nên không làm modCount nhảy.
+
 ### 4. Không muốn lo CME: lặp qua một bản sao
 Nếu bên trong vòng lặp bạn cần **thêm/xoá phần tử của chính list đó** (ví dụ xử lý đơn hàng mới sinh ra thêm đơn hàng), hãy lặp qua một bản sao:
 
@@ -4376,6 +4536,17 @@ Lỗi hay gặp:
 
 ### floorEntry trả lời "tại thời điểm T"
 Ý tưởng: khóa là mốc thời gian có hiệu lực, value là giá trị áp dụng từ mốc đó. {{floorEntry(T)}} trả về entry có khóa **lớn nhất mà ≤ T** — chính giá trị đang có hiệu lực tại T. Nếu T nhỏ hơn mọi mốc thì trả về {{null}} (chưa có dữ liệu), phải kiểm tra null.
+
+~~~flow
+title: floorEntry(T) trả giá trị đang có hiệu lực tại T
+dir: TB
+q[floorEntry(T)] -> t[Cây đỏ-đen]
+t -> n{Có khóa ≤ T?}
+n -> v[Entry có khóa lớn nhất ≤ T]: có
+n -> z[null]: không
+v -> r[Giá trị đang hiệu lực tại T]
+~~~
+floorEntry(T) trả entry có khóa lớn nhất ≤ T, hoặc null nếu T nhỏ hơn mọi khóa.
 
 ~~~java
 NavigableMap<Long, Long> rate = new TreeMap<>();
@@ -4727,6 +4898,17 @@ public E next() {
 
 Ba hệ quả hay bị trả lời sai:
 - **Một thread cũng ném được CME.** Đây là cơ chế bắt lỗi logic, không phải race: {{list.remove(o)}} trong for-each làm {{modCount}} nhảy, iterator phát hiện ở {{next()}} kế.
+
+~~~flow
+title: next() kiểm tra modCount trước khi trả phần tử
+dir: TB
+n[next()] -> c{modCount == expectedModCount?}
+c -> k[Trả phần tử tiếp theo]: có
+c -> x[ConcurrentModificationException]: không
+k -> d[Iterator tiếp tục]
+~~~
+Nếu modCount thay đổi không qua iterator thì ném CME ở next().
+
 - **Không phải mọi thao tác đều bị cấm.** {{list.set(i, x)}} và {{entry.setValue(v)}} **không** đổi {{modCount}}, nên vẫn an toàn khi đang lặp.
 - **Code sai có thể im lặng.** Kiểm tra nằm trong {{next()}}; nếu phần tử bị xoá là phần tử **cuối cùng** được duyệt thì không còn {{next()}} nào để ném. Vòng lặp dừng, kết quả đúng, test xanh — đến khi dữ liệu thêm một dòng thì sự cố.
 
@@ -5103,6 +5285,17 @@ Lỗi hay gặp:
     body: `### Map view: cửa sổ nhìn vào bản gốc
 Các method {{entrySet()}}, {{keySet()}} và {{values()}} của {{Map}} trả về **view** (cửa sổ) nhìn vào bản đồ gốc, không phải bản sao. Thêm/sửa/xoá qua view đều tác động ngay bản gốc, và ngược lại:
 
+~~~flow
+title: Map view là cửa sổ vào bản gốc
+dir: TB
+goc[(HashMap gốc)] -> view[entrySet / keySet / values]
+view -> sua[Sửa qua view: removeIf, remove]
+sua -> goc: bản gốc đổi theo
+goc -> hien[View thấy ngay thay đổi]: put trên bản gốc
+hien -> view: dữ liệu mới nhất
+~~~
+Sửa qua view hay sửa trực tiếp trên bản gốc đều thấy ở cả hai phía, vì view chỉ là cửa sổ trỏ vào cùng một dữ liệu.
+
 - {{map.entrySet().removeIf(e -> e.getValue().isExpired())}}: xoá các entry thoả điều kiện, bản gốc bị thu nhỏ.
 - {{map.keySet().remove("user-1")}}: xoá entry có key "user-1" khỏi bản gốc.
 - {{map.values().removeIf(v -> v == null)}}: xoá entry có value null.
@@ -5410,6 +5603,17 @@ Loi hay gap: dung for-each tren {{keySet()}} roi {{map.remove}} nem {{Concurrent
     ],
     body: `### WeakHashMap: key là tham chiếu yếu
 {{WeakHashMap}} là một {{Map}} mà key được bỏ trong {{WeakReference}}. Khi một key không còn strong reference ở bất cứ đâu ngoài chính map, GC sẽ xóa weak reference => entry bị loại bỏ ở lần truy cập kế tiếp (hoặc trong {{expungeStaleEntries}}).
+
+~~~flow
+title: WeakHashMap: khi nào entry biến mất?
+dir: TB
+key[Key của entry] -> strong{Còn strong ref ở nơi khác?}
+strong -> alive[Entry còn sống]: còn
+strong -> gc[GC dọn WeakReference]: không còn
+gc -> next[Lần truy cập kế tiếp]: dọn entry cũ
+next -> gone((Entry tự biến mất))
+~~~
+Entry không luôn biến mất ngay: chỉ khi GC đã dọn weak reference và map được truy cập để dọn entry cũ.
 
 ~~~java
 Map<Class<?>, Meta> cache = new WeakHashMap<>();
@@ -5738,6 +5942,17 @@ long fee = tier.getValue();   // 10000
 
 {{floorEntry}} trả về null nếu không có key <= amount (ví dụ amount âm), nên cần kiểm tra null.
 
+~~~flow
+title: floorEntry(35 triệu) chọn bậc phí nào?
+dir: TB
+amt[amount = 35.000.000] -> cay[Cây TreeMap: 0, 10tr, 50tr]
+cay -> cand{Có key <= amount?}
+cand -> pick[Key lớn nhất <= amount: 10tr]: có
+cand -> retNull((Trả null)): không
+pick -> fee[Tier 10tr: phí 10000]
+~~~
+floorEntry lấy mốc lớn nhất không vượt số tiền, nên 35 triệu rơi vào bậc bắt đầu từ 10 triệu.
+
 ### Tìm khung giờ trống
 
 Cho danh sách các cuộc họp đã đặt (start, end), tìm khung giờ trống đầu tiên có độ dài cần thiết. Sắp xếp theo start bằng TreeMap, rồi duyệt.
@@ -5825,6 +6040,16 @@ Khi bạn đang lặp qua một collection ({{for-each}}, {{Iterator}}) và đ�
 ### Vì sao xảy ra: modCount
 
 Bên trong {{ArrayList}}, {{HashMap}}... có một biến {{modCount}} (modification count). Mỗi lần sửa cấu trúc (add/remove), {{modCount}} tăng lên 1. Khi tạo {{Iterator}}, nó lưu {{expectedModCount = modCount}}. Mỗi bước {{next()}}, iterator kiểm tra {{modCount == expectedModCount}}; nếu khác, ném CME.
+
+~~~flow
+title: modCount lệch thì next() ném CME
+dir: TB
+sua[Sửa cấu trúc: add / remove] -> mc[modCount tăng lên 1]
+mc -> cmp{modCount == expectedModCount?}
+cmp -> cme((Ném ConcurrentModificationException)): sai
+cmp -> ok[Tiếp tục duyệt]: đúng
+~~~
+Iterator phát hiện lệch khi gọi next(), nên vòng lặp sửa trực tiếp thường nổ ở bước duyệt kế tiếp.
 
 ~~~java
 List<String> list = new ArrayList<>(List.of("a", "b", "c"));

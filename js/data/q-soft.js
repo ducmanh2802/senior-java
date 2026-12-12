@@ -4,7 +4,7 @@
   id: 'testing-001',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn thiết kế chiến lược test cho một Spring Boot service (đơn hàng + thanh toán) thế nào? Test pyramid hay testing trophy? Khi nào dùng unit test, slice test ({{@WebMvcTest}}, {{@DataJpaTest}}) và full context ({{@SpringBootTest}})?',
+  q: 'Chiến lược test cho Spring Boot service đơn hàng và thanh toán: nên theo test pyramid hay testing trophy, và khi nào dùng unit test, slice test ({{@WebMvcTest}}, {{@DataJpaTest}}) và full context ({{@SpringBootTest}})?',
   a: `**Tóm tắt:** Với service Spring Boot, dùng **hình kim tự tháp có phần giữa dày**: nhiều unit test cho logic, **slice test làm tầng giữa** (Web / JPA / Redis), và rất ít E2E. Tỉ lệ thực tế 70% unit, 25% slice, 5% E2E, và CI dưới 10 phút là mục tiêu — vì test mà team không kịp chờ thì team sẽ bỏ qua.
 
 ### Test pyramid vs testing trophy
@@ -353,7 +353,7 @@ Một dịch vụ giảm giá (Spring Boot 3.1) có test concurrency kiểm tra 
   id: 'testing-006',
   topic: 'testing',
   level: 'mid',
-  q: 'Bao nhiêu code coverage là đủ? Vì sao coverage cao vẫn có bug? Mutation testing (PIT) khác coverage ở chỗ nào và bạn dùng nó thế nào trong CI?',
+  q: 'Bao nhiêu code coverage là đủ, và tại sao coverage cao vẫn có bug? Bạn dùng Mutation testing (PIT) thế nào trong CI, và nó khác coverage ở chỗ nào?',
   a: `**Tóm tắt:** Coverage đo **dòng code đã được thực thi**, chứ không đo "test có bắt được lỗi không". 80% coverage vẫn có thể đi kèm 0% assertion có ý nghĩa. Mutation test đo giá trị thật bằng cách **cố tình làm hỏng code** rồi xem test có phát hiện không — nên nó là metric bổ trợ, không thay thế coverage.
 
 ### Coverage nào là đủ?
@@ -1252,7 +1252,7 @@ Vào tuần thứ ba tại công ty mới, tôi nhận phản hồi từ bộ ph
   id: 'testing-011',
   topic: 'testing',
   level: 'senior',
-  q: 'Service của bạn publish event lên Kafka và consume event từ service khác. Bạn test producer/consumer thế nào — Testcontainers, embedded Kafka hay mock? Làm sao test được phần bất đồng bộ (message đến trễ, consume lỗi, retry) một cách đáng tin?',
+  q: 'Service của bạn publish event lên Kafka và consume event từ service khác. Bạn test producer/consumer thế nào — Testcontainers, embedded Kafka hay mock — và test phần bất đồng bộ (message đến trễ, consume lỗi, retry) đáng tin ra sao?',
   a: `**Tóm tắt:** Kafka cần **ba tầng test**: unit test cho logic ánh xạ event (mock {{KafkaTemplate}}), **embedded Kafka** cho hành vi consumer (topic thật, consumer group thật), và **Testcontainers Kafka** cho luồng gần production. Với phần bất đồng bộ, chìa khóa là **chờ theo điều kiện** bằng Awaitility chứ không {{Thread.sleep}}, và phải test cả **đường lỗi** (retry, DLT, poison message) chứ không chỉ happy path.
 
 ### Ba tầng test cho Kafka
@@ -1397,7 +1397,7 @@ Một dự án Spring Boot 3.1 (Java 17, Gradle, 1.200 test) có CI chạy 22 ph
   id: 'testing-013',
   topic: 'testing',
   level: 'senior',
-  q: 'Làm sao test phân quyền và bảo mật trong Spring Boot — {{@WithMockUser}}, test IDOR (đổi id trong URL để đọc dữ liệu của người khác), và test với JWT thật? Những lỗi phân quyền nào hay lọt vào production nhất?',
+  q: 'Test phân quyền/bảo mật Spring Boot: @WithMockUser, test IDOR (đổi id URL đọc data người khác), test JWT thật. Lỗi phân quyền nào hay lọt production nhất?',
   a: `**Tóm tắt:** Test bảo mật phải có **ba tầng**: unit test cho logic phân quyền ở tầng service (dùng {{@WithMockUser}}), slice web cho controller + filter chain (MockMvc + spring-security-test), và integration test với **JWT thật** để chứng minh token được parse, hợp lệ và bị từ chối đúng cách. Điểm mấu chốt: **test negative quan trọng hơn test positive** — API chỉ được test với user hợp lệ là API chưa được test.
 
 ### Ba tầng test bảo mật
@@ -2628,7 +2628,7 @@ Tôi từng hỗ trợ xử lý incident API đặt hàng chậm trên productio
   id: 'behavioral-024',
   topic: 'behavioral',
   level: 'lead',
-  q: 'Cùng một câu hỏi kỹ thuật, câu trả lời của mid và của senior/lead khác nhau ở đâu? Bạn thể hiện "seniority" thế nào khi trả lời, ví dụ với câu "Bạn sẽ cache danh mục sản phẩm thế nào?"',
+  q: 'Cùng một câu hỏi kỹ thuật, đáp án của mid và senior/lead khác nhau ở đâu? Bạn thể hiện seniority thế nào, ví dụ với câu cache danh mục sản phẩm?',
   a: `**Tóm tắt:** Seniority không nằm ở việc biết nhiều tên công nghệ, mà ở **5 lớp** đi kèm câu trả lời: **bối cảnh và giả định, trade-off có cái giá, số liệu, vận hành (đo, cảnh báo, sự cố), rủi ro và đường lui**. Lead thêm một lớp: **ảnh hưởng tới team và lộ trình triển khai**.
 
 ### Interviewer muốn đánh giá gì
@@ -2863,7 +2863,7 @@ Tôi từng làm bài take-home đặt hàng với quản lý tồn kho: một s
   id: 'behavioral-028',
   topic: 'behavioral',
   level: 'senior',
-  q: 'Phỏng vấn với engineering manager/HR mùa layoff: bạn trả lời thế nào các câu "Bạn sẽ gắn bó bao lâu?", "Vì sao CV có 3 công ty trong 4 năm?", "Bạn còn phỏng vấn ở đâu?", và nhận ra tín hiệu công ty đang gặp khó ra sao?',
+  q: 'Phỏng vấn HR mùa layoff: bạn trả lời thế nào các câu \'gắn bó bao lâu\', \'vì sao CV có 3 công ty trong 4 năm\', \'còn phỏng vấn ở đâu\', và nhận ra tín hiệu công ty đang gặp khó ra sao?',
   a: `**Tóm tắt:** Ở vòng này, công ty lo **bạn có ở lại không**, còn bạn cần biết **công ty có ổn định không**. Trả lời bằng **lý do nhất quán và bằng chứng**, không bằng lời hứa suông. Đồng thời quan sát các tín hiệu rủi ro: tuyển thay người vừa nghỉ, quy trình bị hoãn liên tục, phạm vi công việc mơ hồ, thưởng nhiều nhưng không chắc, ép nhận offer trong 24 giờ.
 
 ### Interviewer muốn đánh giá gì
@@ -3141,7 +3141,7 @@ Kết quả: Suite 300 test repository chậm hơn H2 khoảng tám đến mư�
   id: 'testing-026',
   topic: 'testing',
   level: 'senior',
-  q: 'Giải thích cơ chế contract testing giữa hai service: pact file, provider state, verification và Pact Broker liên kết với nhau thế nào? Vì sao nó chặn được breaking change ngay trong CI, và nó không bắt được gì?',
+  q: 'Cơ chế contract testing: pact file, provider state, verification, Pact Broker liên kết thế nào? Vì sao chặn breaking change trong CI, và nó KHÔNG bắt được gì?',
   a: `**Tóm tắt:** Contract test gồm **ba artefact**: file **pact** (consumer mô tả "tôi cần request này thì trả response kia"), **provider state** (dữ liệu cần chuẩn bị trước mỗi interaction) và **verification result** (provider báo "tôi đã đáp ứng pact đó"). **Pact Broker** là nơi chứa cả ba theo version commit. Consumer CI publish pact → provider CI kéo pact về, chạy test thật của chính mình với request giả lập → ghi kết quả. Chỉ cần provider trả lời khác pact, build của provider **đỏ trước khi deploy**, và gate {{can-i-deploy}} chặn cả hai phía.
 
 ### Ba artefact và vai trò từng cái
@@ -5527,7 +5527,7 @@ Một sàn thương mại điện tử deploy bản mới của service tính gi
   id: 'behavioral-045',
   topic: 'behavioral',
   level: 'senior',
-  q: 'Một thành viên trong team liên tục làm việc kém hiệu quả: chậm deadline, chất lượng code thấp, gây ảnh hưởng tới cả sprint. Bạn là senior, chưa phải quản lý trực tiếp. Bạn xử lý thế nào để cải thiện tình hình mà không phá vỡ quan hệ và không đổ gánh nặng lên người khác?',
+  q: 'Thành viên team làm kém: chậm deadline, code yếu, ảnh hưởng sprint. Bạn là senior (chưa phải manager). Xử lý thế nào để cải thiện mà không phá quan hệ, không đổ gánh cho người khác?',
   a: `**Tóm tắt:** Xử lý hiệu suất kém (performance issue — khi kết quả công việc liên tục không đạt kỳ vọng đã thống nhất) cần quy trình có cấu trúc: ghi nhận hành vi cụ thể bằng số liệu, trao đổi 1-1 để tìm nguyên nhân gốc, lập kế hoạch cải thiện có mục tiêu đo được và mốc thời gian, hỗ trợ tích cực, rồi leo thang có bằng chứng nếu không tiến triển. Mục tiêu không phải "phạt" mà là giúp người đó thành công hoặc đưa ra quyết định công bằng cho team.
 
 ### Thuật ngữ cần hiểu
@@ -5597,7 +5597,7 @@ Team 7 người phát triển hệ thống cho vay số (digital lending — cho
   id: 'behavioral-046',
   topic: 'behavioral',
   level: 'lead',
-  q: 'PM (Product Manager — người quản lý sản phẩm, chịu trách nhiệm ưu tiên tính năng và deadline) đưa ra deadline bạn đánh giá là vô lý: không thể hoàn thành với chất lượng an toàn. Bạn phản biện thế nào mà vẫn giữ quan hệ hợp tác và không bị coi là "không làm được"?',
+  q: 'PM đưa ra deadline bạn đánh giá vô lý (không thể hoàn thành với chất lượng an toàn). Bạn phản biện thế nào mà vẫn giữ quan hệ hợp tác và không bị coi là không làm được?',
   a: `**Tóm tắt:** Phản biện deadline không phải nói "không" mà là **đàm phán dựa trên dữ liệu**: làm rõ phạm vi và tiêu chí thành công, ước lượng có căn cứ, chỉ ra rủi ro cụ thể (bảo mật, nợ kỹ thuật, lỗi production), và đề xuất phương án (cắt scope, chia giai đoạn, thêm người có điều kiện). Mục tiêu là đạt kết quả kinh doanh tốt nhất trong ràng buộc thật, không phải thắng tranh luận.
 
 ### Thuật ngữ cần hiểu
@@ -6220,7 +6220,7 @@ Nếu cả hai phương án đều khó, anh chị cho em biết phần nào lin
   id: 'testing-049',
   topic: 'testing',
   level: 'senior',
-  q: 'Trong một Spring Boot service, bạn vẽ ranh giới giữa unit test, integration test và end-to-end (E2E) test như thế nào? Vì sao đặt nhầm ranh giới (ví dụ coi mọi thứ là integration test) lại khiến suite chậm, dễ flaky và khó bảo trì?',
+  q: 'Vẽ ranh giới unit test, integration test và end-to-end test trong Spring Boot service thế nào? Vì sao đặt nhầm ranh giới khiến suite chậm, dễ flaky và khó bảo trì?',
   a: `**Tóm tắt:** **Unit test** kiểm tra một đơn vị nhỏ (một class/hàm) trong cô lập, không I/O thật, chạy mili giây. **Integration test** kiểm tra sự phối hợp giữa code của bạn với một thành phần thật (DB, broker, framework Spring, HTTP) ở ranh giới hẹp. **E2E test** chạy xuyên nhiều thành phần (thường qua HTTP/UI) như người dùng thật. Ranh giới đúng giúp test nhanh, ổn định và chỉ ra nguyên nhân lỗi chính xác; đặt nhầm ranh giới làm CI chậm, test phụ thuộc môi trường và đội mất niềm tin.
 
 ### Các khái niệm cần nắm (giải thích cho người mới)
@@ -6473,7 +6473,7 @@ Một đội backend (Spring Boot 3.2, Postgres 15, Kafka) có 320 integration t
   id: 'testing-052',
   topic: 'testing',
   level: 'mid',
-  q: 'Code của bạn phụ thuộc vào thời gian hiện tại ({{LocalDateTime.now()}}, {{Instant.now()}}, hạn token, lịch hết hạn). Vì sao gọi thời gian trực tiếp khiến test khó và flaky? Bạn thiết kế code và test bằng {{java.time.Clock}} như thế nào để kiểm soát được "bây giờ"?',
+  q: 'Code gọi trực tiếp {{LocalDateTime.now()}}/{{Instant.now()}} phụ thuộc thời gian hiện tại. Vì sao cách này khiến test khó và flaky, và bạn thiết kế với {{Clock}} thế nào để kiểm soát thời gian trong test?',
   a: `**Tóm tắt:** Gọi {{LocalDateTime.now()}}/{{Instant.now()}} trực tiếp lấy thời gian thật của máy, nên kết quả phụ thuộc vào thời điểm chạy, múi giờ và tốc độ máy — test dễ sai ranh giới ngày/giờ và trở nên flaky. Giải pháp là **tiêm (inject) một {{java.time.Clock}}** (đồng hồ trừu tượng) vào code: production dùng đồng hồ hệ thống, test dùng {{Clock.fixed(...)}} hoặc đồng hồ điều khiển được để "đóng băng" hoặc tua thời gian một cách xác định.
 
 ### Khái niệm nền tảng
@@ -6564,7 +6564,7 @@ Một service cấp mã OTP và token đặt lại mật khẩu (Spring Boot 3.2
   id: 'testing-053',
   topic: 'testing',
   level: 'senior',
-  q: 'Mutation testing (kiểm thử đột biến) là gì và công cụ như PIT hoạt động ra sao? Nó bổ sung cho code coverage như thế nào, chi phí/giới hạn là gì, và bạn đưa mutation testing vào quy trình của team thực tế ra sao?',
+  q: 'Mutation testing là gì, PIT hoạt động ra sao, nó bổ sung cho code coverage như thế nào, và bạn đưa vào quy trình team thực tế ra sao (chi phí, phạm vi, ngưỡng)?',
   a: `**Tóm tắt:** **Mutation testing** (kiểm thử đột biến) đánh giá "chất lượng" của test bằng cách cố ý tạo ra các phiên bản code bị sửa nhỏ (**mutant** — đột biến, ví dụ đổi {{>}} thành {{>=}}, bỏ điều kiện) rồi chạy test: nếu test fail thì mutant bị "giết" (killed, tốt), nếu test vẫn pass thì mutant "sống sót" (survived, xấu vì test không bắt được lỗi). Nó bổ sung cho **code coverage** (độ phủ: đo dòng/nhánh được chạy qua) vì coverage cao không chứng minh test có assertion đúng. Chi phí chạy cao nên thường áp dụng có chọn lọc.
 
 ### Khái niệm nền tảng
@@ -6633,7 +6633,7 @@ Một module tính giá và khuyến mãi (domain thuần, 120 class, 480 unit t
   id: 'testing-054',
   topic: 'testing',
   level: 'senior',
-  q: 'Test flaky do phụ thuộc thứ tự chạy hoặc chia sẻ trạng thái (shared state) xảy ra như thế nào? Bạn phát hiện, cô lập và phòng ngừa loại flaky này trong JUnit 5 và CI ra sao ({{@TestMethodOrder}}, dữ liệu dùng chung, static mutable, parallel)?',
+  q: 'Test flaky do phụ thuộc thứ tự chạy hoặc chia sẻ trạng thái (shared state) xảy ra như thế nào, và bạn phát hiện, cô lập và phòng ngừa loại flaky này trong JUnit 5 và CI ra sao ({{@TestMethodOrder}}, dữ liệu dùng chung, static mutable, parallel)?',
   a: `**Tóm tắt:** Test phụ thuộc **thứ tự** hoặc **trạng thái chia sẻ** (shared state: dữ liệu/biến dùng chung giữa test) sẽ pass khi chạy theo một trình tự nhưng fail khi chạy khác thứ tự, chạy song song, hoặc chạy lẻ. Nguyên nhân thường là test ghi vào DB/biến static mà không dọn, hoặc giả định dữ liệu do test khác tạo. Phòng ngừa bằng cách làm mỗi test tự thiết lập và tự dọn dữ liệu, không dùng trạng thái toàn cục mutable, và chủ động chạy ngẫu nhiên thứ tự/ song song để phát hiện sớm.
 
 ### Khái niệm nền tảng
@@ -6722,7 +6722,7 @@ Một module quản lý đơn hàng (Spring Boot 3.2, Postgres, 260 integration 
   id: 'testing-055',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn điều tra một test flaky do yếu tố thời gian (timeout, clock, scheduler, async) như thế nào để tìm nguyên nhân gốc? Trình bày cách phân loại nguyên nhân, kỹ thuật tái hiện ổn định và các cách sửa (Awaitility, clock ảo, điều khiển scheduler) thay vì tăng timeout mù quáng.',
+  q: 'Test flaky do yếu tố thời gian (timeout, clock, scheduler, async). Bạn điều tra tìm nguyên nhân gốc thế nào, phân loại nguyên nhân, tái hiện ổn định và sửa (Awaitility, clock ảo, điều khiển scheduler) thay vì tăng timeout mù quáng?',
   a: `**Tóm tắt:** Flaky do thời gian đến từ việc test giả định "việc X sẽ xong trong Y mili giây" hoặc phụ thuộc giờ thật, trong khi CI chậm/đổi múi giờ/lập lịch khác máy dev. Điều tra bằng cách **phân loại** (đợi async, đồng hồ thật, timeout quá chặt, scheduler), **tái hiện** (chạy lặp, làm chậm CPU, cố định clock), rồi **sửa tận gốc**: chờ theo điều kiện với {{Awaitility}}, tiêm {{Clock}} cố định, điều khiển scheduler/virtual time — tránh chỉ nới timeout vì nó che triệu chứng và làm suite chậm.
 
 ### Khái niệm nền tảng
@@ -6804,7 +6804,7 @@ Một service xử lý thanh toán bất đồng bộ (Spring Boot 3.2, {{@Async
   id: 'testing-056',
   topic: 'testing',
   level: 'lead',
-  q: 'Với vai trò lead, bạn xây dựng chiến lược xử lý test flaky (chập chờn) ở quy mô tổ chức như thế nào: cách phát hiện và đo lường (quarantine, flake rate), phân loại nguyên nhân, quy trình sửa, và cơ chế ngăn flaky mới (quality gate, văn hóa, công cụ)? Làm sao cân bằng giữa tốc độ giao hàng và độ tin cậy của CI?',
+  q: 'Với vai trò lead, bạn xây chiến lược xử lý test flaky quy mô tổ chức thế nào (đo flake rate, quarantine, phân loại nguyên nhân, quality gate), và cân bằng tốc độ giao hàng với độ tin cậy CI ra sao?',
   a: `**Tóm tắt:** Ở quy mô tổ chức, test flaky không chỉ là lỗi kỹ thuật mà là vấn đề **niềm tin và năng suất**: mỗi lần CI đỏ giả làm dev rerun, chờ đợi và ngừng tin tín hiệu đỏ/thật. Chiến lược của lead gồm: **đo lường** (flake rate, theo dõi theo test), **cô lập/quarantine** có kiểm soát để bảo vệ đường chính, **phân loại và sửa tận gốc** theo nhóm nguyên nhân, và **ngăn chặn** bằng quy tắc, công cụ và văn hóa (sở hữu, thời hạn sửa, không "rerun đến khi xanh").
 
 ### Khái niệm nền tảng
@@ -6867,7 +6867,7 @@ Một tổ chức 6 squad (tổng ~40 dev, monorepo dịch vụ Java, 4.200 test
   id: 'testing-057',
   topic: 'testing',
   level: 'senior',
-  q: 'Trong unit test, bạn quyết định mock cái gì và tuyệt đối không mock cái gì? Giải thích nguyên tắc "không mock thứ bạn không sở hữu" (don’t mock what you don’t own), vì sao mock {{RestTemplate}}/{{KafkaTemplate}} khiến test xanh nhưng bug vẫn lọt, và bạn tổ chức adapter + fake + integration test như thế nào?',
+  q: 'Mock cái gì, tuyệt đối không mock cái gì trong unit test? Nguyên tắc không mock thứ không sở hữu, vì sao mock {{RestTemplate}}/{{KafkaTemplate}} làm test xanh giả, và bạn tổ chức adapter + fake + integration test thế nào?',
   a: `**Tóm tắt:** Chỉ mock những **interface do chính bạn sở hữu** (thường là một adapter mỏng bọc thư viện bên ngoài); **không mock class của thư viện/framework** như {{RestTemplate}}, {{KafkaTemplate}}, {{JdbcTemplate}}, vì mock chỉ chứng minh "bạn gọi mock theo đúng kịch bản bạn tự viết", không chứng minh hành vi thật khi có HTTP, serialization hay SQL thật. Thực tế: unit test dùng **fake in-memory** cho repository của mình, integration test dùng **WireMock/MockRestServiceServer** cho HTTP và **Testcontainers** cho DB/Kafka.
 
 ### 1) Vì sao mock thư viện là "test tự nói chuyện với chính mình"
@@ -6958,7 +6958,7 @@ Một service thanh toán (Spring Boot 3.3, 10 dev) có 180 unit test, hầu h�
   id: 'testing-058',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn dùng Testcontainers với PostgreSQL để kiểm chứng những hành vi mà H2/embedded không kiểm chứng được (upsert ON CONFLICT, FOR UPDATE SKIP LOCKED, advisory lock, jsonb, timestamptz, collation, sequence)? Bạn tổ chức container, migration và dữ liệu thế nào để test vừa đúng vừa không flaky khi chạy song song?',
+  q: 'Bạn dùng Testcontainers + PostgreSQL để kiểm chứng hành vi H2 không mô phỏng được (upsert, khóa hàng, jsonb). Tổ chức container dùng chung, migration, cô lập dữ liệu thế nào để test đúng và không flaky khi chạy song song?',
   a: `**Tóm tắt:** PostgreSQL trong container là "một chương trình khác" so với H2 (một CSDL viết bằng Java, chạy nhúng trong JVM và chỉ mô phỏng một phần SQL): chỉ DB thật mới chứng minh đúng cú pháp dialect, ngữ nghĩa khóa hàng, transaction isolation và kiểu dữ liệu. Nguyên tắc vận hành: **một container dùng chung** cho cả suite, migration chạy một lần, và dữ liệu được cô lập bằng transaction rollback hoặc truncate/dữ liệu duy nhất để test không phụ thuộc thứ tự.
 
 ### 1) Vì sao H2 không thay thế được PostgreSQL
@@ -7059,7 +7059,7 @@ Một hệ thống gửi email theo hàng đợi dùng {{SELECT ... FOR UPDATE S
   id: 'testing-059',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn viết test cho tình huống hai request cùng lúc (mua sản phẩm cuối cùng, tăng version optimistic lock, unique constraint email) như thế nào để test deterministic và chứng minh race condition? Vì sao chạy tuần tự hoặc dùng {{Thread.sleep}} không chứng minh được gì, và làm sao tránh test flaky?',
+  q: 'Viết test cho hai request cùng lúc tranh mua sản phẩm cuối, đụng optimistic lock và unique email sao cho deterministic và chứng minh được race condition? Vì sao chạy tuần tự hay {{Thread.sleep}} không chứng minh được, và làm sao tránh flaky?',
   a: `**Tóm tắt:** Race condition chỉ xảy ra khi hai thread cùng nằm trong "vùng nguy hiểm" trước khi một trong hai commit. Test phải **buộc hai thread gặp nhau tại một điểm** bằng {{CountDownLatch}}/{{CyclicBarrier}}, chạy trong {{ExecutorService}} có timeout, rồi assert kết quả cuối (số bản ghi, ngoại lệ, version) — chạy tuần tự luôn xanh, còn {{Thread.sleep}} chỉ là may rủi.
 
 ### 1) Ba chuyện hay bị nhầm là một
@@ -7167,7 +7167,7 @@ Một chiến dịch flash sale 10:00 (Spring Boot 3.3, PostgreSQL 15, 2 instanc
   id: 'testing-060',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn test một REST API Spring Boot ở mức nào là đủ: {{MockMvc}}, {{TestRestTemplate}} hay {{WebTestClient}}? Làm sao kiểm tra "hợp đồng HTTP" (status code, cấu trúc JSON, lỗi validation, header) mà không viết test vừa chậm vừa dễ vỡ?',
+  q: 'Test REST API Spring Boot ở mức nào là đủ: {{MockMvc}}, {{TestRestTemplate}} hay {{WebTestClient}}? Làm sao kiểm tra hợp đồng HTTP (status, JSON, validation, header) mà không viết test chậm và dễ vỡ?',
   a: `**Tóm tắt:** Chọn theo câu hỏi "tôi đang kiểm chứng cái gì": {{MockMvc}} cho mapping/validation/JSON trong JVM (nhanh, không mở port); {{TestRestTemplate}} khi cần đi qua filter, serialization và server thật; {{WebTestClient}} cho API reactive hoặc khi muốn gọi bằng client thật. Test hợp đồng bằng **assert tối thiểu những gì client phụ thuộc**, không so sánh cả JSON bằng chuỗi.
 
 ### 1) Ba công cụ, ba cơ chế
@@ -7256,7 +7256,7 @@ Một API {{/api/orders}} có 220 test {{@WebMvcTest}} đều xanh, nhưng produ
   id: 'testing-061',
   topic: 'testing',
   level: 'lead',
-  q: 'Ở vai trò lead: coverage dòng lệnh đạt 85% nhưng bug lọt production vẫn tăng, CI mất 22 phút và tỷ lệ flaky 12%. Bạn có một quý và ngân sách hạn chế: bạn đo gì, ưu tiên đầu tư vào đâu (coverage, mutation, flaky, contract test, tốc độ CI) và chứng minh với quản lý bằng con số nào?',
+  q: 'Coverage 85% nhưng bug lọt production tăng, CI 22 phút, flaky 12%. Với một quý và ngân sách hạn chế, bạn đo gì, ưu tiên đầu tư vào đâu (mutation, flaky, contract test, CI) và chứng minh với quản lý bằng con số nào?',
   a: `**Tóm tắt:** Coverage chỉ đo "code đã chạy qua", không đo "hành vi đã được kiểm tra": 85% mà bug vẫn tăng nghĩa là test đang chạy nhưng **assert sai chỗ** hoặc thiếu ở module rủi ro. Tôi đo bằng **escaped defects theo module**, **mutation score của module lõi**, **diff coverage của PR**, **flake rate**, **thời gian CI**, rồi ưu tiên theo "thiệt hại do lỗi × xác suất" thay vì một con số coverage toàn cục.
 
 ### 1) Vì sao coverage cao vẫn lọt bug
@@ -7692,7 +7692,7 @@ Kết quả: di dời hết 8 service trong 6 tuần, **zero downtime**, lỗi d
   id: 'behavioral-060',
   topic: 'behavioral',
   level: 'senior',
-  q: 'Sau khi xử lý xong sự cố production, bạn viết RCA (Root Cause Analysis) như thế nào? Cấu trúc tài liệu, phương pháp 5 Whys, và làm sao để RCA không thành văn kiện "cho có" mà thực sự ngăn chặn lặp lại?',
+  q: 'Sau sự cố production, bạn viết RCA (Root Cause Analysis) thế nào? Cấu trúc tài liệu, phương pháp 5 Whys, và làm sao để RCA thật sự ngăn chặn lặp lại chứ không chỉ là văn kiện?',
   a: `**Tóm tắt:** RCA không phải là văn bản mô tả sự cố — là **công cụ thay đổi hệ thống**. Một RCA tốt có 4 phần bắt buộc: timeline có mốc giờ chính xác, phân tích nguyên nhân gốc bằng 5 Whys (không dừng ở "ai sai"), danh sách hành động khắc phục (corrective actions) có chủ sở hữu và hạn chót, và cơ chế kiểm tra hiệu quả sau triển khai. Mục tiêu: cùng một nguyên nhân không bao giờ gây sự cố lần hai.
 
 ### Interviewer muốn đánh giá gì
@@ -8001,7 +8001,7 @@ Team Data/AI cần real-time fraud score cho API thanh toán (p99 < 100ms). Hi�
   id: 'testing-062',
   topic: 'testing',
   level: 'senior',
-  q: 'Làm sao viết test tích hợp cho một Spring Boot service ghi đơn hàng vào PostgreSQL và publish sự kiện lên Kafka, dùng Testcontainers cho cả hai? Container dùng chung cho cả suite, và làm sao dữ liệu của các test không nhiễm nhau?',
+  q: 'Test tích hợp Spring Boot service ghi đơn vào PostgreSQL và publish sự kiện lên Kafka, dùng Testcontainers cho cả hai. Container dùng chung toàn suite và dữ liệu test không nhiễm nhau bằng cách nào?',
   a: `**Tóm tắt:** Test tích hợp chạy trên **PostgreSQL thật và Kafka thật** thông qua Testcontainers (các container Docker), không dùng H2 hay embedded broker, nên bắt được lỗi chỉ xuất hiện trên production như sai dialect SQL, sai serialization, hoặc consumer group rebalance. Để suite chạy nhanh, dùng **singleton container** (một Postgres và một Kafka dùng chung toàn bộ suite) và bật **testcontainers.reuse.enable=true** trên máy dev; mỗi test tự sinh dữ liệu có mã duy nhất và dọn dẹp sau mình để các test không nhiễm nhau.
 
 **Dialect** là cách mỗi cơ sở dữ liệu viết SQL (kiểu dữ liệu, hàm, cách sắp xếp chuỗi). **Serialization** là quá trình chuyển đối tượng Java thành chuỗi byte để gửi qua Kafka, rồi ngược lại. **Consumer group rebalance** là Kafka chia lại phân vùng topic giữa các consumer khi có consumer tham gia hoặc rời nhóm.
@@ -10002,7 +10002,7 @@ Service đơn hàng (Spring Boot 3.2, PostgreSQL 15, Kafka 3.x). Triệu chứng
   id: 'testing-070',
   topic: 'testing',
   level: 'senior',
-  q: '@WebMvcTest, @DataJpaTest và @SpringBootTest khác nhau ở chỗ nào, và sao slice test xanh mà production lại lỗi? Bạn chia bộ test của một service Spring Boot thành các tầng thế nào?',
+  q: '{{@WebMvcTest}}, {{@DataJpaTest}} và {{@SpringBootTest}} khác nhau ở chỗ nào, sao slice test xanh mà production lại lỗi? Bạn chia bộ test Spring Boot thành các tầng thế nào?',
   a: `**Tóm tắt:** Ba annotation nạp **khác nhau về phạm vi Spring context**: {{@WebMvcTest}} chỉ nạp tầng web, {{@DataJpaTest}} chỉ nạp tầng JPA, {{@SpringBootTest}} nạp **toàn bộ ứng dụng**. Slice test xanh nhưng production lỗi thường do khoảng trống giữa slice và thực tế: bảo mật (filter chain không đầy đủ), ran giới transaction (isolation, propagation), và hành vi flush của EntityManager.
 
 ### Giải thích thuật ngữ
@@ -10325,7 +10325,7 @@ Junior 8 tháng kinh nghiệm được giao module thanh toán VNPAY/MoMo. Vấn
   id: 'testing-073',
   topic: 'testing',
   level: 'senior',
-  q: 'Testcontainers trong CI runner không có Docker: service của bạn cần PostgreSQL + Kafka để test tích hợp, nhưng runner CI không cài Docker sẵn. Bạn chạy test tích hợp trên database và message broker thật như thế nào, quản lý thời gian khởi động, và có nên bật reuse container trên CI không?',
+  q: 'CI runner không có Docker nhưng service cần PostgreSQL + Kafka để test tích hợp. Bạn chạy test trên DB và broker thật thế nào, quản lý thời gian khởi động, và có nên bật reuse container trên CI không?',
   a: `**Tóm tắt:** Testcontainers cần Docker để khởi động container trong test, nhưng nhiều runner CI (GitHub Actions self-hosted, runner nội bộ) không cài Docker sẵn. Khi service cần PostgreSQL + Kafka để test tích hợp, bạn có hai lựa chọn chính: GitHub Actions service containers (Postgres và Kafka chạy như sidecar cùng pod với job) hoặc remote Docker (Testcontainers kết nối tới Docker host từ xa). Thời gian khởi động container (Postgres 5–10 giây, Kafka 10–20 giây) phải tính vào budget CI, và reuse container chỉ bật ở máy dev, tắt trên CI để mỗi job bắt đầu từ môi trường sạch.
 
 ### Service containers vs Testcontainers trong CI không có Docker
@@ -10503,7 +10503,7 @@ Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validatio
   id: 'testing-075',
   topic: 'testing',
   level: 'senior',
-  q: 'Hai team phát triển service riêng (ví dụ order-service và payment-service) giao tiếp qua Kafka thay vì HTTP REST. Contract test cho sự kiện Kafka (event contract) hoạt động thế nào, và hai team hợp tác như thế nào để breaking change trên topic (đổi kiểu trường, xoá trường) bị chặn ở CI?',
+  q: 'Order-service và payment-service giao tiếp qua Kafka thay vì REST: contract test cho event Kafka hoạt động thế nào, và hai team chặn breaking change trên topic (đổi kiểu, xoá trường) ở CI ra sao?',
   a: `**Tóm tắt:** Contract test kiểm tra hợp đồng API giữa hai service mà không cần triển khai cả hai. Với giao tiếp qua Kafka, hợp đồng là event contract: tên topic, schema của message (các trường, kiểu dữ liệu), và consumer group id. Nhà cung cấp (producer) đăng ký schema lên Schema Registry, phía tiêu thụ (consumer) kiểm tra message dựa theo schema. Breaking change trên topic (đổi kiểu trường, xoá trường cần thiết) bị chặn ở CI trước khi producer deploy.
 
 ### Event contract trong Kafka
@@ -10632,7 +10632,7 @@ follow: [
   id: 'testing-077',
   topic: 'testing',
   level: 'senior',
-  q: 'Testcontainers cho Kafka (KRaft mode) trong CI: bạn quản lý thời gian khởi động broker, isolation giữa các test (topic, consumer group), và schema registry integration như thế nào? Có nên bật reuse container trên CI, và khi nào Testcontainers Kafka chậm hơn service containers?',
+  q: 'Test Kafka bằng Testcontainers (KRaft) trên CI: quản lý thời gian khởi động broker, isolation topic/consumer group và Schema Registry thế nào, có nên bật reuse container, và khi nào chậm hơn service container?',
   a: `**Tóm tắt:** Kafka KRaft mode trong Testcontainers khởi động chậm hơn PostgreSQL (10–20 giây vs 5–10 giây) vì phải bầu leader, tạo partition nội bộ. CI nhanh cần: **singleton broker dùng chung toàn bộ suite**, **topic và consumer group id duy nhất mỗi test (UUID)**, **chờ broker sẵn sàng bằng waitingFor** thay vì sleep, và **tắt reuse trên CI**. Schema Registry chạy container riêng, producer test verify schema, consumer test deserialize theo schema.
 
 ### Kafka KRaft trong Testcontainers — khác biệt với ZooKeeper cũ
@@ -10718,7 +10718,7 @@ Testcontainers Kafka KRaft trong CI: broker khởi động 10–20 giây do elec
   id: 'testing-078',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn nói @WebMvcTest/@DataJpaTest đủ cho hầu hết test. Nhưng trong Spring Boot 3, khi nào slice test BỎ SÓT lỗi production mà CHỈ @SpringBootTest mới bắt được? Cụ thể: Security filter chain tùy chỉnh (JWT), AOP aspect (@Transactional, @Retryable), @Async event listener, và transaction propagation — slice test mock service nên aspect không áp dụng.',
+  q: 'Khi nào slice test trong Spring Boot 3 bỏ sót lỗi production mà chỉ {{@SpringBootTest}} bắt được, như security filter chain JWT, AOP ({{@Transactional}}, {{@Retryable}}), {{@Async}} và transaction propagation?',
   a: `**Tóm tắt:** Slice test (@WebMvcTest, @DataJpaTest) nạp một phần ApplicationContext nên nhanh (1–4 giây), nhưng **không nạp đủ cơ chế hạ tầng**. Những thứ như **SecurityFilterChain tùy chỉnh (JWT filter, CORS filter)**, **AOP aspect (@Transactional, @Retryable, @Cacheable)**, **@Async event listener**, **transaction propagation** chỉ hoạt động đúng trong full context. Nếu chỉ dùng slice, các lỗi ở tầng infra này lọt qua test và hiện ra production.
 
 ### Slice test nạp gì, bỏ qua gì — bảng chi tiết
@@ -10816,7 +10816,7 @@ Slice test (@WebMvcTest, @DataJpaTest) nhanh và đủ cho controller, validatio
   id: 'testing-079',
   topic: 'testing',
   level: 'senior',
-  q: 'Hai team phát triển service riêng giao tiếp bằng Kafka event (không phải HTTP). Contract testing cho event-driven (event contract) hoạt động thế nào: Schema Registry, Avro/Protobuf, backward/forward compatibility, và consumer-driven vs provider-driven? Breaking change trên topic (đổi kiểu trường, xoá trường) bị chặn ở CI như thế nào?',
+  q: 'Contract testing Kafka event-driven: Schema Registry, Avro/Protobuf, compatibility (BACKWARD/FORWARD/FULL), consumer-driven vs provider-driven. Breaking change (đổi kiểu, xoá trường) bị chặn ở CI producer như thế nào?',
   a: `**Tóm tắt:** Contract testing cho Kafka event-driven dùng **Schema Registry** làm trung tâm: producer đăng ký schema (Avro/Protobuf) cho topic, consumer lấy schema để deserialize. **Compatibility check** (BACKWARD, FORWARD, FULL, NONE) chạy trong CI của producer: nếu producer ghi message lệch compatibility rule, build đỏ và chặn merge. Hai team hợp tác qua **schema version** và **subject naming strategy** (TopicNameStrategy mặc định).
 
 ### Event contract trong Kafka — thành phần cốt lõi
@@ -10897,7 +10897,7 @@ Khi hai team giao tiếp bằng Kafka event, tôi dùng event contract với Sch
   id: 'testing-080',
   topic: 'testing',
   level: 'lead',
-  q: 'Làm lead, bạn xây dựng quy trình loại bỏ flaky test ở quy mô team 15 dev, 3000 test: automated detection (CI dashboard), quarantine pipeline với ticket + owner + deadline 7 ngày, metrics (flaky rate, change failure rate), và culture (cấm retry che flaky, reward fixing root cause). Bạn triển khai từng bước như thế nào và đo hiệu quả bằng chỉ số nào?',
+  q: 'Đội 15 dev với 3000 test bị flaky làm mất niềm tin vào CI. Bạn xây quy trình diệt flaky test thế nào (phát hiện tự động trên CI, quarantine có owner và hạn 7 ngày, cấm retry che lỗi), và đo hiệu quả bằng chỉ số nào?',
   a: `**Tóm tắt:** Flaky test là **nợ kỹ thuật của cả team**, không phải lỗi một người. Ở quy mô 15 dev, 3000 test, việc sửa từng con flaky theo kiểu "ai thấy sửa nấy" không scale. Cần **hệ thống**: automated detection trên CI dashboard, **quarantine pipeline** bắt buộc ticket + owner + deadline 7 ngày, metrics theo dõi (flaky rate, change failure rate, MTTR), và **văn hóa cấm retry che triệu chứng**. Mục tiêu: flaky rate < 1%, change failure rate giảm, team tin vào pipeline.
 
 ### Bước 1: Automated detection — CI dashboard
@@ -11232,7 +11232,7 @@ Là lead, tôi không sửa flaky bằng retry. Tôi dựng dashboard flaky scor
   id: 'testing-085',
   topic: 'testing',
   level: 'senior',
-  q: 'CI của bạn chuyển sang chạy trên runner Kubernetes, không còn Docker daemon sẵn như máy dev. Bạn vẫn muốn dùng Testcontainers cho PostgreSQL và Kafka. Bạn chạy container thế nào (docker:dind, rootless, Testcontainers Cloud), xử lý Ryuk, image pull chậm và registry riêng ra sao, và có nên bật reuse container trên CI không?',
+  q: 'CI chạy trên runner Kubernetes không có Docker daemon, bạn vẫn muốn dùng Testcontainers cho PostgreSQL và Kafka. Bạn cấp container runtime thế nào (dind/rootless/Testcontainers Cloud) và xử lý Ryuk, pull image và reuse ra sao?',
   a: `**Tóm tắt:** Testcontainers cần một **container runtime** (Docker daemon) để khởi chạy container. Trên runner Kubernetes không có daemon đó, nên bạn phải chọn một trong ba cách: **docker:dind sidecar** (một container chạy daemon riêng), **rootless Docker/Podman**, hoặc **Testcontainers Cloud** (daemon ở xa). Kèm theo là ba bài toán vận hành: **Ryuk** (tiến trình dọn container) phải truy cập được socket, **image pull** làm test chậm, và **registry riêng** cần cấu hình xác thực. Reuse container gần như không bao giờ bật trên CI vì mỗi job là môi trường sạch.
 
 ### Vì sao Testcontainers cần Docker daemon
@@ -11292,7 +11292,7 @@ Một team chuyển CI từ VM có Docker sang runner Kubernetes (GitLab, 4 job 
   id: 'testing-086',
   topic: 'testing',
   level: 'senior',
-  q: 'Trong slice test Spring Boot ({{@WebMvcTest}}, {{@DataJpaTest}}), vì sao service/repository của bạn bị thay bằng mock, và {{@MockitoBean}} có hành vi reset gì giữa các test? Khi nào slice test buộc phải {{@Import}} bean thật, và khi nào chỉ {{@SpringBootTest}} mới đúng?',
+  q: 'Trong slice test ({{@WebMvcTest}}, {{@DataJpaTest}}), vì sao service/repository bị thay bằng mock và {{@MockitoBean}} reset thế nào giữa các test? Khi nào phải {{@Import}} bean thật, khi nào chỉ {{@SpringBootTest}} mới đúng?',
   a: `**Tóm tắt:** Slice test chỉ nạp **một lát cắt** của context: {{@WebMvcTest}} nạp tầng web (controller, filter, Jackson, validation) nhưng **không** nạp {{@Service}}/{{@Repository}}, nên bạn phải khai báo chúng bằng {{@MockitoBean}}. {{@MockitoBean}} (Spring Boot 3.4+, thay {{@MockBean}}) **tự reset sau mỗi test method**, gây bất ngờ "mock trả null ở test thứ hai". Khi logic cần kiểm chứng nằm ở bean bị mock, slice test vô dụng — phải {{@Import}} bean thật hoặc chuyển sang {{@SpringBootTest}}.
 
 ### Slice test nạp gì, bỏ gì
@@ -11364,7 +11364,7 @@ Một service đặt hàng (Spring Boot 3.4) có 180 test {{@WebMvcTest}}. Tri�
   id: 'testing-087',
   topic: 'testing',
   level: 'lead',
-  q: 'Hai team phát triển order-service và payment-service deploy độc lập, mỗi bên nhịp release khác nhau. Là lead, bạn tổ chức contract test bằng Pact Broker thế nào để một bên đổi API không làm hỏng bên kia, dùng pending pact và can-i-deploy ra sao, và provider state được setup thế nào?',
+  q: 'Order-service và payment-service deploy độc lập: tổ chức contract test bằng Pact Broker, pending pact, can-i-deploy và provider state thế nào để đổi API không phá nhau?',
   a: `**Tóm tắt:** Với hai team deploy độc lập, contract test phải là **quy trình tổ chức** chứ không chỉ là test. Consumer publish pact (kỳ vọng của mình) lên **Pact Broker** kèm version theo branch/commit; provider chạy **pactVerify** để chứng minh mình đáp ứng; **can-i-deploy** là cổng chặn deploy — chỉ cho phép lên môi trường nếu version đó tương thích với mọi consumer đang chạy ở đó. **Pending pact** cho consumer "đi trước" mà không làm đỏ build provider. **Provider state** là dữ liệu nền cho mỗi interaction.
 
 ### Luồng giữa hai team (consumer-driven)
@@ -11421,7 +11421,7 @@ Hai team order/payment deploy độc lập. Triệu chứng: sau khi payment đ�
   id: 'testing-088',
   topic: 'testing',
   level: 'senior',
-  q: 'Flaky test do thời gian và thứ tự chạy: bạn phát hiện thế nào (chạy random order, lặp lại), phân biệt flaky do chia sẻ trạng thái với flaky do async/thread pool, và sửa ra sao bằng {{@ResourceLock}}, {{@Isolated}}, Clock injection thay vì tăng timeout?',
+  q: 'Flaky test do thời gian/thứ tự chạy: phát hiện (random order, lặp lại) và phân biệt do chia sẻ trạng thái với async/thread pool thế nào? Sửa bằng {{@ResourceLock}}, {{@Isolated}}, Clock injection thay vì tăng timeout?',
   a: `**Tóm tắt:** Flaky do thời gian và thứ tự đến từ ba nguồn: **giờ thật** ({{LocalDateTime.now()}}), **chia sẻ trạng thái** (static, DB, file, thread pool), và **phụ thuộc thứ tự** (test B cần dữ liệu test A tạo). Phát hiện bằng **chạy random order** và **lặp lại nhiều lần**; sửa gốc bằng **Clock injection**, **{{@ResourceLock}}/{{@Isolated}}** để tuần tự hoá truy cập tài nguyên chung, và **Awaitility** thay {{Thread.sleep}} — không che bằng tăng timeout.
 
 ### Phân biệt hai loại flaky
@@ -11643,7 +11643,7 @@ Một dịch vụ báo cáo ({{Spring Boot}} 3, {{PostgreSQL}} 15) có junior m�
   id: 'testing-089',
   topic: 'testing',
   level: 'senior',
-  q: 'Bạn thiết kế chiến lược test cho hệ thống chuyển tiền (money transfer) thế nào? Tỉ lệ và thứ tự unit, integration, contract, E2E là bao nhiêu, và bạn ưu tiên test gì trước khi merge?',
+  q: 'Bạn thiết kế chiến lược test cho hệ thống chuyển tiền thế nào: tỉ lệ và thứ tự unit, integration, contract, E2E ra sao, ưu tiên test gì trước khi merge?',
   a: `**Tóm tắt:** Với hệ thống chuyển tiền, tôi dùng **kim tự tháp có phần giữa dày** nhưng **thứ tự ưu tiên khác pyramid truyền thống**: unit test (logic idempotency, validation) chạy trước để lọc lỗi nhanh, slice test (repository, REST client) cho đường biên DB/HTTP, contract test cho hợp đồng ngân hàng/cổng thanh toán, và E2E smoke test cho luồng chuyển tiền toàn vẹn. Tỉ lệ thực tế: 65% unit, 25% slice/integration, 5% contract, 5% E2E. Mục tiêu: CI dưới 8 phút, bắt được lỗi chuyển tiền trùng, sai số dư, và timeout cổng thanh toán trước khi merge.
 
 ### Phân tầng test cho money transfer
@@ -11736,7 +11736,7 @@ class TransferServiceTest {
   id: 'testing-090',
   topic: 'testing',
   level: 'senior',
-  q: 'Làm sao test tính idempotency và retry của service gọi ngân hàng/cổng thanh toán bằng WireMock? Bạn mô phỏng lỗi mạng, timeout, 5xx, và 429 thế nào để đảm bảo retry đúng số lần, không trùng giao dịch, và circuit breaker hoạt động?',
+  q: 'Test idempotency và retry của service gọi ngân hàng/cổng thanh toán bằng WireMock thế nào? Bạn mô phỏng timeout, 5xx, 429 ra sao để retry đúng số lần, không trùng giao dịch và circuit breaker hoạt động?',
 a: `**Tóm tắt:** Test idempotency và retry cần **ba tầng**: unit test logic idempotency key (không phụ thuộc WireMock), integration test với **WireMock stub có trạng thái** để mô phỏng chuỗi lỗi → thành công, và test circuit breaker/resilience4j với WireMock delay. Chìa khóa là WireMock **stateful stub** (scenario) để trả 500 hai lần rồi 200, hoặc delay tăng dần, và assert **kết quả nghiệp vụ** (chỉ 1 giao dịch, idempotency key được consume đúng) chứ không chỉ assert số lần gọi HTTP.
 
 ### WireMock stateful stub cho chuỗi lỗi
@@ -12019,7 +12019,7 @@ Line 48: removed call to Math::round              SURVIVED
   id: 'testing-092',
   topic: 'testing',
   level: 'senior',
-  q: 'Testcontainers Kafka trong CI: bạn quản lý broker KRaft mode (startup time, leader election), resource limits (CPU/RAM), network isolation, và integration với Schema Registry như thế nào? Khi nào chọn EmbeddedKafka thay vì Testcontainers, và trade-off là gì?',
+  q: 'Dùng Testcontainers Kafka trong CI: bạn quản lý KRaft mode, giới hạn CPU/RAM, cách ly mạng và tích hợp Schema Registry thế nào, và khi nào chọn EmbeddedKafka thay vì Testcontainers?',
   a: `**Tóm tắt:** Kafka KRaft mode trong Testcontainers khởi động chậm hơn PostgreSQL (10–20 giây vs 5–10 giây) vì phải bầu controller election. CI nhanh cần: **singleton broker dùng chung toàn bộ suite**, **topic và consumer group id duy nhất mỗi test (UUID)**, **chờ broker sẵn sàng bằng waitingFor log "broker started"** thay vì sleep, **resource limits** (CPU/RAM) để tránh OOM trên runner nhỏ, và **Schema Registry container riêng** chờ HTTP 200. EmbeddedKafka chỉ phù hợp test đơn vị nhanh, không tái hiện được KRaft election, rebalance, hay partition leadership.
 
 ### Kafka KRaft trong Testcontainers — khác biệt với ZooKeeper cũ
@@ -12113,7 +12113,7 @@ Line 48: removed call to Math::round              SURVIVED
   id: 'testing-093',
   topic: 'testing',
   level: 'senior',
-  q: 'Slice test (@WebMvcTest, @DataJpaTest) kết hợp Testcontainers: @MockitoBean (Spring Boot 3.4+) hành vi reset như thế nào giữa các test? @AutoConfigureTestDatabase pitfalls khi dùng Testcontainers PostgreSQL. Transaction isolation và security filter chain testing bị slice test bỏ sót như thế nào?',
+  q: 'Slice test kết hợp Testcontainers: {{@MockitoBean}} reset thế nào giữa các test, {{@AutoConfigureTestDatabase}} có bẫy gì với PostgreSQL, và vì sao transaction isolation, security filter chain bị slice test bỏ sót?',
   a: `**Tóm tắt:** Slice test chỉ nạp **một lát cắt** ApplicationContext nên nhanh (1–4 giây), nhưng **không nạp đủ cơ chế hạ tầng**. {{@MockitoBean}} (Spring Boot 3.4+, thay {{@MockBean}}) **tự reset sau mỗi test method** — test B không thấy stub của test A. {{@AutoConfigureTestDatabase(replace=Replace.NONE)}} bắt buộc khi dùng Testcontainers PostgreSQL, nếu không Spring Boot sẽ vẫn nhúng H2. Security filter chain (JWT, CORS), AOP aspect (@Transactional, @Retryable), @Async listener, và transaction propagation **chỉ hoạt động đúng trong full context**.
  
 ### @MockitoBean reset — cái bẫy ít ai để ý

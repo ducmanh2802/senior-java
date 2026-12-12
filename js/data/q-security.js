@@ -212,7 +212,7 @@ Giá trị của annotation phải là hằng compile-time nên không nối bi�
   id: 'security-003',
   topic: 'security',
   level: 'senior',
-  q: 'JWT: cấu trúc 3 phần, HS256 vs RS256 chọn cái nào khi nào? Validate những claim nào bắt buộc? Cách thu hồi token và refresh token rotation?',
+  q: 'JWT: cấu trúc 3 phần, HS256 vs RS256 chọn khi nào? Validate claim bắt buộc và cách thu hồi token + refresh token rotation thế nào?',
   a: `**Tóm tắt:** JWT gồm **Header.Payload.Signature**. Dùng **RS256** (asymmetric) cho hệ thống phân tán/microservices — public key verify, private key sign; **HS256** (symmetric) chỉ dùng cho monolith đơn giản. Validate bắt buộc: {{exp}}, {{nbf}}, {{iat}}, {{iss}}, {{aud}}, {{sub}}. Thu hồi token: dùng **denylist (blocklist)** trong Redis với TTL = {{exp - now}}, hoặc **token version** trong DB. Refresh token rotation: mỗi lần dùng refresh token cũ → revoke, cấp cặp mới (access + refresh), phát hiện reuse → revoke toàn bộ chuỗi.
 
 ### Cấu trúc JWT
@@ -605,7 +605,7 @@ SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {
   id: 'security-007',
   topic: 'security',
   level: 'senior',
-  q: 'XSS: Stored/Reflected/DOM-based khác nhau thế nào? Output encoding và CSP phòng chống ra sao? API JSON trả về có bị XSS không?',
+  q: 'XSS Stored, Reflected và DOM-based khác nhau thế nào? Output encoding và CSP phòng chống thế nào, và API JSON trả về có bị XSS không?',
   a: `**Tóm tắt:** **Stored XSS**: payload lưu trong DB, thực thi khi victim xem trang. **Reflected XSS**: payload trong URL/param, phản xạ ngay trong response. **DOM-based**: payload không chạm server, JS client-side render unsafe. **Phòng thủ**: Output encoding (context-aware) + **CSP** (Content-Security-Policy) defense-in-depth. **API JSON** không bị XSS trực tiếp ({{Content-Type: application/json}}), nhưng nguy hiểm nếu frontend render unsafe ({{innerHTML}}, {{dangerouslySetInnerHTML}}).
 
 ### Ba loại XSS
@@ -799,7 +799,7 @@ Hệ thống ngân hàng có endpoint {{/api/v1/accounts/<id>/transactions}}. At
   id: 'security-009',
   topic: 'security',
   level: 'senior',
-  q: 'Mật mã cơ bản cho dev: hashing vs encryption vs encoding — khác nhau thế nào? AES-GCM, RSA, khi nào dùng cái nào? Quản lý key như thế nào?',
+  q: 'Hashing vs encryption vs encoding khác nhau thế nào? AES-GCM và RSA dùng khi nào? Bạn quản lý key thế nào?',
   a: `**Tóm tắt:** **Encoding** (Base64, URL encoding) — chuyển đổi format, **không bảo mật**, ai cũng decode được. **Hashing** (bcrypt, SHA-256, Argon2) — một chiều, không đảo ngược, dùng cho mật khẩu, integrity check. **Encryption** (AES-GCM, RSA) — hai chiều, có key thì decrypt được, dùng cho dữ liệu cần đọc lại (số thẻ, PII). **AES-GCM** cho symmetric encryption (data at rest, large data). **RSA** cho asymmetric (key exchange, digital signature, small data). Key management: **Vault/KMS/HSM**, rotation, versioning, separation of duties.
 
 ### Hashing vs Encryption vs Encoding
@@ -2833,7 +2833,7 @@ public class SecurityConfig {
   id: 'security-034',
   topic: 'security',
   level: 'senior',
-  q: 'JWT hoạt động thế nào ở mức cơ chế? So sánh RS256 và HS256 (ai giữ khoá, khi nào dùng). Giải thích tấn công alg=none và algorithm confusion. kid và JWKS rotation dùng ra sao? Làm sao thu hồi JWT khi bản chất nó stateless?',
+  q: 'JWT hoạt động thế nào, {{RS256}} và {{HS256}} khác nhau ở ai giữ khoá và khi nào dùng từng loại (kể cả tấn công {{alg=none}}/algorithm confusion, {{kid}} và xoay vòng JWKS)? Làm sao thu hồi khi JWT stateless?',
   a: `**Tóm tắt:** JWT (JSON Web Token) là một chuỗi tự chứa thông tin (claims) được **ký số** để bên nhận kiểm tra tính toàn vẹn mà không cần hỏi server phát hành — giống con dấu trên giấy: ai cũng đọc được nội dung, nhưng chỉ người có dấu thật mới đóng được. **HS256** dùng 1 khoá bí mật chung (nhanh, đơn giản) còn **RS256** dùng cặp khoá công khai/riêng (service chỉ cần public key để verify). Hai lỗ hổng kinh điển là **alg=none** (chấp nhận token không ký) và **algorithm confusion** (ép server dùng public key như khoá HMAC). Thu hồi JWT stateless không "xoá" được token cũ, nên dùng **access token TTL ngắn + refresh token xoay vòng lưu DB + phát hiện tái sử dụng**.
 
 ### 1. Cấu trúc JWT và chữ ký hoạt động thế nào
@@ -2938,7 +2938,7 @@ JWT tự chứa claim nên service verify **offline** — đây là ưu điểm 
   id: 'security-035',
   topic: 'security',
   level: 'lead',
-  q: 'Giải thích OAuth2 Authorization Code + PKCE từng bước: dữ liệu nào đi qua đâu, {{state}} và {{code_verifier}} chống được tấn công gì? Vì sao implicit flow bị bỏ? Khi service A cần gọi service B thay mặt user, token exchange (RFC 8693) giải quyết ra sao?',
+  q: 'Luồng OAuth2 Authorization Code + PKCE hoạt động từng bước thế nào, {{state}}/{{code_verifier}} chống tấn công gì, vì sao implicit flow bị bỏ, và token exchange (RFC 8693) giúp A gọi thay mặt user qua B ra sao?',
   a: `**Tóm tắt:** **Authorization Code + PKCE** là luồng OAuth2 chuẩn cho web/mobile: app chuyển user sang trang đăng nhập của Authorization Server (AS), AS trả về một **code** dùng một lần, app đổi code lấy token ở kênh back-channel (server-to-server). **PKCE** ({{code_verifier}}/{{code_challenge}}) chứng minh "đứa đổi code chính là đứa xin code", chống đánh cắp code trên mobile/SPA. **Implicit flow** bị bỏ vì trả token thẳng lên front-channel (URL/fragment) dễ rò rỉ và không có cách xác minh client. **Token exchange** (RFC 8693) cho phép service đổi token của user lấy token phạm vi hẹp hơn để gọi service khác, tránh truyền nguyên token gốc qua nhiều tầng.
 
 ### 1. OAuth2 giải quyết vấn đề gì (bối cảnh đời thường)
@@ -3039,7 +3039,7 @@ Service A -> Service B: Authorization: Bearer <access_token_moi>
   id: 'security-036',
   topic: 'security',
   level: 'senior',
-  q: 'Lưu mật khẩu an toàn: bcrypt và Argon2id hoạt động bên trong thế nào (cấu trúc hash, cost factor, tham số memory/time/parallelism)? Pepper khác salt ở điểm nào? DelegatingPasswordEncoder trong Spring Security dùng prefix ra sao và giúp nâng cấp hash dần (rehash on login) thế nào?',
+  q: 'So sánh bcrypt (cost factor) và Argon2id (memory/time/parallelism) hoạt động bên trong. Pepper khác salt ở điểm nào? DelegatingPasswordEncoder dùng prefix ra sao và giúp rehash on login thế nào?',
   a: `**Tóm tắt:** Mật khẩu **không bao giờ** được mã hoá để giải ngược lại, mà phải **băm bằng hàm chậm chuyên dụng** (password hashing). **bcrypt** dùng thuật toán Blowfish với **cost factor** (làm chậm theo lũy thừa 2) và tự nhúng salt vào chuỗi hash; **Argon2id** (khuyến nghị hiện nay) còn tiêu tốn **bộ nhớ** (memory-hard) nên GPU/ASIC khó bẻ hơn. **Salt** là giá trị ngẫu nhiên gắn mỗi mật khẩu (chống rainbow table), lưu công khai cùng hash; **pepper** là bí mật dùng chung, lưu tách khỏi DB (ví dụ trong KMS). **DelegatingPasswordEncoder** gắn prefix (như prefix dạng {{bcrypt}} trong giá trị lưu) vào hash để nhận diện thuật toán và hỗ trợ **nâng cấp dần**: khi user đăng nhập thành công bằng hash cũ, hệ thống băm lại bằng thuật toán mới rồi cập nhật.
 
 ### 1. Thuật ngữ nền
@@ -3168,7 +3168,7 @@ public void login(String username, String rawPassword) {
   id: 'security-037',
   topic: 'security',
   level: 'senior',
-  q: 'SSRF (Server-Side Request Forgery) là gì và nguy hiểm thế nào trong backend Java? Hãy giải thích cơ chế tấn công từng bước (kể cả truy cập metadata cloud), các dạng bypass thường gặp, và cách phòng trong Java (allowlist, chặn IP private, kiểm tra redirect/DNS).',
+  q: 'SSRF là gì và nguy hiểm thế nào trong backend Java? Cơ chế tấn công từng bước, các dạng bypass, và cách phòng trong Java (allowlist, chặn IP private, kiểm tra redirect/DNS) là gì?',
   a: `**Tóm tắt:** **SSRF** (Server-Side Request Forgery — giả mạo yêu cầu từ phía server) xảy ra khi attacker điều khiển được URL mà **server** của bạn đi gọi ra ngoài. Vì request xuất phát từ server (nằm trong mạng nội bộ, có quyền truy cập dịch vụ nội bộ), attacker có thể đọc dữ liệu nội bộ hoặc metadata cloud (vd. AWS {{169.254.169.254}}) để lấy credential. Phòng SSRF không chỉ là "chặn localhost": phải **allowlist đích đến** (host/scheme/port), resolve DNS rồi **chặn IP private/link-local/loopback** ở cả bước kết nối, tắt/bị kiểm soát redirect, và giới hạn giao thức.
 
 ### 1. Cơ chế tấn công từng bước
@@ -3289,7 +3289,7 @@ public final class SafeFetcher {
   id: 'security-038',
   topic: 'security',
   level: 'lead',
-  q: 'Giải thích TLS/mTLS giữa các microservice ở mức cơ chế: bắt tay (handshake) TLS 1.2/1.3 diễn ra từng bước thế nào, certificate chain được xác thực ra sao, và làm sao xoay vòng (rotate) chứng chỉ không gây downtime? Trong Java/Spring Boot, các cấu hình {{keyStore/trustStore}} và lỗi thường gặp là gì?',
+  q: 'TLS/mTLS giữa các microservice: handshake TLS 1.2/1.3 và xác thực certificate chain diễn ra thế nào, xoay chứng chỉ không downtime ra sao, và cấu hình {{keyStore}}/{{trustStore}} trong Java hay lỗi gì?',
   a: `**Tóm tắt:** **TLS** (Transport Layer Security — bảo mật tầng vận chuyển) mã hoá kênh truyền và xác thực server; **mTLS** (mutual TLS) bắt **cả client lẫn server** trình chứng chỉ, nên service nào cũng phải chứng minh danh tính — phù hợp giao tiếp nội bộ zero-trust. Handshake trao đổi phiên bản/cipher, xác thực **certificate chain** (chuỗi chứng chỉ) về một CA tin cậy, rồi sinh khoá phiên để mã hoá dữ liệu. **Rotation không downtime** đòi hỏi: cấp cert mới trước khi cert cũ hết hạn, nạp song song (overlap), và reload động (hot reload) thay vì restart đột ngột. Trong Java, {{keyStore}} giữ chứng chỉ/khoá riêng của chính service, {{trustStore}} giữ CA/service mà nó tin.
 
 ### 1. Thuật ngữ nền
@@ -3405,7 +3405,7 @@ spring:
   id: 'security-039',
   topic: 'security',
   level: 'senior',
-  q: 'XXE (XML External Entity) là gì, cơ chế khai thác từng bước ra sao (đọc file nội bộ, SSRF qua XML)? Trong Java, làm sao cấu hình an toàn cho {{DocumentBuilderFactory}}/{{SAXParserFactory}}/{{XMLInputFactory}} và các thư viện phổ biến để chặn XXE?',
+  q: 'XXE (XML External Entity) là gì, bị khai thác từng bước thế nào để đọc file nội bộ hay SSRF qua XML? Trong Java, bạn cấu hình an toàn cho {{DocumentBuilderFactory}}, {{SAXParserFactory}}, {{XMLInputFactory}} thế nào để chặn XXE?',
   a: `**Tóm tắt:** **XXE** (XML External Entity — thực thể ngoài của XML) là lỗ hổng xảy ra khi trình phân tích XML (XML parser) được phép xử lý **entity/DOCTYPE do attacker nhúng vào**. Attacker chèn khai báo {{<!ENTITY ... SYSTEM "file:///...">}} để parser tự đọc file nội bộ (vd. {{/etc/passwd}}, file cấu hình có secret) hoặc gửi request ra ngoài (SSRF), rồi chèn nội dung vào chỗ ứng dụng phản hồi. Phòng XXE trong Java: **tắt DTD và external entities** trên mọi parser ({{DocumentBuilderFactory}}, {{SAXParserFactory}}, {{XMLInputFactory}}/StAX, {{TransformerFactory}}, {{SchemaFactory}}) — cấu hình mặc định của từng thư viện/phên bản khác nhau, nên phải đặt rõ ràng.
 
 ### 1. XML entity là gì (nền tảng)
@@ -3494,7 +3494,7 @@ XXE là lỗi khi XML parser resolve external entity do attacker chèn trong DOC
   id: 'security-040',
   topic: 'security',
   level: 'lead',
-  q: 'Java deserialization không an toàn là gì, cơ chế khai thác gadget chain hoạt động thế nào (tại sao chỉ cần object stream bị điều khiển cũng có thể dẫn tới thực thi lệnh)? {{ObjectInputFilter}} (JEP 290) giảm rủi ro ra sao, và chiến lược phòng thủ dài hạn cho hệ thống dùng Java là gì?',
+  q: 'Deserialization Java không an toàn là gì, chuỗi gadget chain khai thác object stream bị điều khiển để thực thi lệnh thế nào, {{ObjectInputFilter}} (JEP 290) giảm rủi ro ra sao, và phòng thủ dài hạn cho hệ thống Java là gì?',
   a: `**Tóm tắt:** **Java deserialization** là cơ chế biến chuỗi byte (object stream) trở lại thành object Java ({{ObjectInputStream.readObject}}). Lỗ hổng xảy ra khi ứng dụng **deserialize dữ liệu không tin cậy**: attacker chế chuỗi byte sao cho trong quá trình khôi phục object, các phương thức "ma thuật" ({{readObject/readResolve}}) của những class có sẵn trên classpath bị gọi nối tiếp nhau thành **gadget chain**, cuối cùng đạt hành vi nguy hiểm (thực thi lệnh, ghi file, gọi JNDI). **{{ObjectInputFilter}} (JEP 290, Java 9+)** cho phép allowlist class được deserialize để chặn chain, nhưng là lớp giảm thiểu — phòng thủ bền vững là **không deserialize dữ liệu không tin cậy** và dùng định dạng dữ liệu an toàn (JSON/Protobuf).
 
 ### 1. Cơ chế deserialization và vì sao nguy hiểm
@@ -3950,7 +3950,7 @@ Một dịch vụ lưu 4 triệu số định danh đã mã hóa bằng một DE
   id: 'security-047',
   topic: 'security',
   level: 'senior',
-  q: 'Bạn thiết kế logging cho backend Java thế nào để hỗ trợ điều tra sự cố nhưng không làm lộ password, access token, PII hoặc dữ liệu thanh toán? Vì sao redaction ở một chỗ thường chưa đủ?',
+  q: 'Thiết kế logging backend Java thế nào để điều tra được sự cố mà không lộ password, access token, PII hay dữ liệu thanh toán? Vì sao chỉ redaction ở một chỗ thường chưa đủ?',
   a: `**Tóm tắt:** Log cần đủ ngữ cảnh để trả lời hệ thống đã làm gì, nhưng không nên chứa bí mật hoặc dữ liệu cá nhân không cần thiết. Thiết kế an toàn bắt đầu bằng allowlist trường log, loại bỏ hoặc che dữ liệu nhạy cảm tại nguồn, giới hạn quyền truy cập và thời gian lưu, rồi kiểm thử cả log ứng dụng lẫn proxy/tracing/error reporting. Redaction tập trung hữu ích nhưng không cứu được mọi đường ghi log hoặc dữ liệu đã bị sao chép.
 
 ### 1. Chọn dữ liệu trước khi ghi
@@ -5523,7 +5523,7 @@ RegisteredClientRepository registeredClientRepository(JdbcTemplate jdbc) {
   id: 'security-065',
   topic: 'security',
   level: 'senior',
-  q: 'Trong OIDC, {{id_token}} và {{access_token}} khác nhau thế nào? Khi nào dùng cái nào, {{nonce}} để làm gì, và vì sao không được dùng {{id_token}} để gọi API? Mô hình BFF giải quyết ra sao?',
+  q: 'Trong OIDC, {{id_token}} và {{access_token}} khác nhau thế nào và khi nào dùng cái nào (kèm vai trò của {{nonce}} và vì sao không dùng id_token gọi API)? Mô hình BFF giải quyết ra sao?',
   a: `**Tóm tắt:** {{id_token}} là JWT chứa **danh tính user** ({{sub}}, {{name}}, {{email}}), do client (app) xác thực để biết "đây là ai"; {{access_token}} là **vé gọi API** do resource server kiểm tra để cho phép thao tác "được làm gì". {{nonce}} gắn id_token với request đăng nhập để chống replay. Tuyệt đối **không** dùng {{id_token}} làm Bearer gọi API (audience sai, không có quyền resource). Mô hình BFF giữ token ở backend, SPA chỉ giữ session cookie.
 
 ### Phân biệt id_token và access_token
@@ -8881,7 +8881,7 @@ policies:
   id: 'security-103',
   topic: 'security',
   level: 'lead',
-  q: 'Ngân hàng back-office phát hiện 17 giao dịch do chính người lập tự duyệt (maker = checker) vì tài khoản có cả hai vai trò. Bạn thiết kế lại phân quyền RBAC + ABAC thế nào để cưỡng chế tách biệt nhiệm vụ (segregation of duties), dual approval cho giao dịch lớn và recertification định kỳ?',
+  q: 'Phát hiện 17 giao dịch maker = checker do một tài khoản có cả hai vai trò. Bạn thiết kế RBAC + ABAC thế nào để cưỡng chế tách nhiệm vụ, dual approval và recertification định kỳ?',
   a: `**Tóm tắt:** RBAC (quyền theo vai trò) chỉ cho khung cơ bản maker/checker, nhưng **tách biệt nhiệm vụ (SoD) phải cưỡng chế ở tầng code** bằng cách so sánh danh tính người lập và người duyệt, không chỉ kiểm tra vai trò. ABAC (quyền theo thuộc tính) bổ sung rule động: ngưỡng số tiền cần dual approval, ngoài giờ cần cấp trên, theo chi nhánh. Chống tái diễn bằng **recertification** (rà soát role chồng chéo định kỳ) và job quét vi phạm maker = checker mỗi ngày.
 
 ### 1. Vì sao RBAC đơn thuần không đủ
@@ -9413,7 +9413,7 @@ GRANT INSERT, SELECT ON audit_event TO app_role;   -- KHÔNG UPDATE/DELETE/TRUNC
   id: 'security-109',
   topic: 'security',
   level: 'senior',
-  q: 'Method security trong Spring Security 6: @EnableMethodSecurity bật @PreAuthorize/@PostAuthorize/@PostFilter; cách dùng bean tuỳ chỉnh trong SpEL (@authz.canView(#id)), AuthorizationManager thay AccessDecisionManager, @PostFilter tốn kém ra sao, và bẫy self-invocation qua proxy là gì?',
+  q: 'Spring Security 6 bật {{@EnableMethodSecurity}} thế nào? Bean SpEL ({{@authz.canView(#id)}}), {{AuthorizationManager}}, chi phí {{@PostFilter}} và bẫy self-invocation ra sao?',
   a: `**Tóm tắt:** Spring Security 6 dùng {{@EnableMethodSecurity}} để bật bảo vệ cấp phương thức (method security). {{@PreAuthorize}} kiểm tra trước khi chạy, {{@PostAuthorize}} sau khi có kết quả, {{@PostFilter}} lọc tập hợp trả về. SpEL có thể gọi bean ({{@authz.canView(#id)}}) nhưng khó test và có thể gây N+1. {{AuthorizationManager}} thay thế {{AccessDecisionManager}} cũ, cho phép.compose quyết định. {{@PostFilter}} load toàn bộ rồi mới lọc — dữ liệu lớn hãy lọc ở query. Gọi method nội bộ trong cùng bean ({{this.method()}}) bỏ qua proxy nên bỏ qua kiểm tra — đây là lỗi kinh điển.
 ### 1. @EnableMethodSecurity và các annotation
 - {{@EnableMethodSecurity}} bật {{prePostEnabled=true}} mặc định, hỗ trợ {{@PreAuthorize}}, {{@PostAuthorize}}, {{@PreFilter}}, {{@PostFilter}}.
@@ -9492,7 +9492,7 @@ public class OrderService {
   id: 'security-110',
   topic: 'security',
   level: 'senior',
-  q: 'Spring Authorization Server: khi nào nên tự host thay vì dùng Keycloak/Cognito/Auth0? Các endpoint chính (/.well-known/, /oauth2/authorize, /oauth2/token, /oauth2/jwks, /oauth2/introspect, /oauth2/revoke), cách lưu client/consent trong DB, xoay vòng JWK (key rotation), và rủi ro vận hành (operation burden) là gì?',
+  q: 'Khi nào tự host Spring Authorization Server thay vì Keycloak/Cognito/Auth0? Endpoint chính, lưu client/consent vào DB, xoay vòng JWK và gánh nặng vận hành của nó là gì?',
   a: `**Tóm tắt:** Spring Authorization Server (SAS) là thư viện Spring chính thức xây Authorization Server (OAuth2/OIDC) chạy nhúng trong ứng dụng Java. **Chỉ tự host khi**: cần kiểm soát hoàn toàn data (luật dữ liệu Việt Nam yêu cầu data residency), tích hợp chặt logic nghiệp vụ tùy biến, hoặc chi phí SaaS (Auth0/Cognito) quá cao đối với lượng user lớn. **Trade-off**: phải tự lo HA, backup, rotation, patch CVE, monitoring, disaster recovery — gánh nặng vận hành lớn. Các endpoint cốt lõi: {{/.well-known/openid-configuration}} (discovery), {{/oauth2/authorize}}, {{/oauth2/token}}, {{/oauth2/jwks}}, {{/oauth2/introspect}}, {{/oauth2/revoke}}. Client/consent lưu trong {{JdbcRegisteredClientRepository}} (bảng {{oauth2_registered_client}}, {{oauth2_authorization_consent}}). JWK rotation: sinh key mới, thêm vào JWKS, chờ overlap TTL access token, rồi gỡ key cũ.
 ### 1. Khi nào chọn tự host (SAS) vs SaaS (Keycloak/Auth0/Cognito)
 | Tiêu chí | Tự host (SAS) | SaaS (Keycloak/Auth0/Cognito) |
@@ -9550,7 +9550,7 @@ public class OrderService {
   id: 'security-111',
   topic: 'security',
   level: 'lead',
-  q: 'Pattern BFF (Backend-for-Frontend) cho SPA: oauth2Login + session phía server + token relay (Spring Cloud Gateway) so với SPA tự giữ access token trong memory/localStorage. So sánh CSRF, SameSite cookie, logout lan truyền (single logout), và khi nào chọn BFF?',
+  q: 'BFF cho SPA (oauth2Login + session server + token relay qua Gateway) so với SPA tự giữ token (memory/localStorage). So sánh CSRF, SameSite cookie, logout lan truyền, khi nào chọn BFF?',
   a: `**Tóm tắt:** **BFF (Backend-for-Frontend)** là backend nhẹ cùng origin với SPA, giữ access/refresh token ở server-side session, SPA chỉ nhận session cookie {{HttpOnly; Secure; SameSite=Lax}}. Token relay: BFF đính {{Authorization: Bearer <access_token>}} khi gọi downstream API (Spring Cloud Gateway filter hoặc {{WebClient}} interceptor). So với SPA giữ token: BFF **giảm bề mặt tấn công XSS** (token không ở JS), **CSRF protection bằng synchronizer token** (cookie {{XSRF-TOKEN}} + header {{X-XSRF-TOKEN}}), **logout lan truyền** qua session invalidation + token revocation. Trade-off: thêm hop network, stateful session tại BFF, cần sticky session hoặc shared session store (Redis).
 ### 1. Hai kiến trúc so sánh
 | Đặc điểm | SPA giữ token (localStorage/memory) | BFF + Session Cookie |
@@ -9722,7 +9722,7 @@ Tôi thiết kế defense in depth: pre-commit gitleaks, GitHub push protection,
   id: 'security-115',
   topic: 'security',
   level: 'senior',
-  q: 'Trong Spring Boot chạy trên AWS, bạn thay mật khẩu DB tĩnh bằng AWS IAM database authentication (RDS): app sinh token ngắn hạn 15 phút làm mật khẩu. Cơ chế bên trong, vì sao token sinh lúc khởi động lại hỏng sau 15 phút, và tích hợp HikariCP thế nào cho đúng?',
+  q: 'AWS IAM database authentication (RDS): app sinh token 15 phút làm mật khẩu DB. Cơ chế bên trong, vì sao token sinh lúc khởi động hỏng sau 15 phút, và tích hợp HikariCP thế nào cho đúng?',
   a: `**Tóm tắt:** **IAM database authentication** (xác thực DB bằng IAM) cho phép app dùng một **token ngắn hạn** (TTL mặc định 15 phút) do AWS ký thay cho mật khẩu; token phải được sinh **ngay lúc tạo kết nối vật lý**, không phải lúc khởi động. Vì token hết hạn sau 15 phút, nếu sinh một lần lúc boot thì khi pool tạo kết nối mới sau đó (scale-out, evict) sẽ dùng token cũ → lỗi "authentication failed".
 
 ### 1. Vì sao cần bỏ mật khẩu tĩnh
@@ -9792,7 +9792,7 @@ Ngân hàng chuyển từ mật khẩu DB tĩnh (xoay mỗi quý, từng lộ qu
   id: 'security-116',
   topic: 'security',
   level: 'senior',
-  q: 'Hệ thống của bạn bị tấn công bằng cách bấm sai mật khẩu có chủ đích để KHÓA tài khoản của người dùng (account lockout DoS). Thiết kế lại chống brute-force sao cho vừa chặn kẻ tấn công vừa không cho phép khóa tài khoản người khác? So sánh hard lockout, progressive delay, CAPTCHA, và cách đếm số lần thử cho OTP.',
+  q: 'Kẻ tấn công cố tình bấm sai mật khẩu để khóa tài khoản người dùng (account lockout DoS). Bạn thiết kế lại chống brute-force thế nào để vẫn chặn tấn công mà không cho khóa tài khoản người khác (so sánh hard lockout, progressive delay, CAPTCHA, cách đếm OTP)?',
   a: `**Tóm tắt:** **Hard lockout** (khóa cứng tài khoản sau N lần sai) chặn được brute-force nhưng mở ra **account lockout DoS**: kẻ tấn công chỉ cần biết username là khóa được tài khoản nạn nhân. Giải pháp: **progressive delay** (tăng độ trễ theo số lần sai) + **CAPTCHA** + **self-unlock qua email**, và với OTP thì đếm số lần thử **theo từng challenge** (sai 5 lần → vô hiệu OTP đó, buộc xin lại) thay vì khóa user.
 
 ### 1. Account lockout DoS là gì
@@ -9851,7 +9851,7 @@ Ngân hàng khóa cứng sau 5 lần. Kẻ tấn công dò username VIP rồi b�
   id: 'security-117',
   topic: 'security',
   level: 'lead',
-  q: 'Audit log tài chính dùng hash chain tuyến tính thì mỗi lần kiểm tra một bản ghi phải đi hết chuỗi, và không chứng minh được log không bị viết lại lịch sử. Bạn thiết kế log minh bạch (transparency log) bằng Merkle tree: inclusion proof, consistency proof và neo ngoài (external anchor) hoạt động thế nào?',
+  q: 'Audit log tài chính dùng hash chain tuyến tính thì kiểm tra phải đi hết chuỗi và không chứng minh được log không bị viết lại lịch sử. Bạn thiết kế transparency log bằng Merkle tree thế nào: inclusion proof, consistency proof và neo ngoài hoạt động ra sao?',
   a: `**Tóm tắt:** **Merkle tree** gom các bản ghi thành lá, băm từng cặp lên tới một **gốc** (root); **inclusion proof** chứng minh một bản ghi nằm trong log bằng O(log n) phép băm, **consistency proof** chứng minh root mới chỉ là phần mở rộng thêm vào của root cũ (không viết lại lịch sử). Neo **root đã ký** ra ngoài (S3 Object Lock WORM hoặc log công khai) để chặn split-view.
 
 ### 1. Vì sao hash chain tuyến tính chưa đủ

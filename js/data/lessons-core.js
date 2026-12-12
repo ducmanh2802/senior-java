@@ -3175,6 +3175,17 @@ Dữ liệu locale (CLDR — bộ dữ liệu ngôn ngữ của Unicode) thay đ
 3. **So vị trí với độ dài**: nếu {{pos.getIndex() != text.length()}} thì còn ký tự chưa đọc → ném {{IllegalArgumentException}}.
 4. **Trả giá trị số**: {{n.doubleValue()}} cho double, hoặc dùng BigDecimal nếu cần chính xác tiền (xem bài BigDecimal).
 
+~~~flow
+title: Parse tiền an toàn: phải đọc hết chuỗi
+dir: TB
+inp[Chuỗi tiền đầu vào] -> fmt[Chọn NumberFormat theo locale]
+fmt -> parse[Gọi parse kèm ParsePosition]
+parse -> het{ParsePosition tới cuối chuỗi?}
+het -> ok((Trả về giá trị số)): có
+het -> loi((Báo lỗi, còn ký tự rác)): không
+~~~
+Locale quyết định dấu thập phân và dấu nhóm, còn ParsePosition cho biết đã đọc hết chuỗi hay còn ký tự rác.
+
 ### Ví dụ đời thực
 Một cổng thanh toán nhận file CSV từ đối tác Đức với cột số tiền {{1.234,5}}. Code cũ parse bằng {{Double.parseDouble}} (luôn hiểu chấm là thập phân) với {{1.234,5}} ném {{NumberFormatException}}, không đọc được 1234.5. Sau khi sửa dùng {{NumberFormat.getInstance(Locale.GERMANY)}} với kiểm tra đọc hết chuỗi, tiền khớp 100%, và một test tự động chặn hồi quy.
 

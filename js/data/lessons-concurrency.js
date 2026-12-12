@@ -4423,6 +4423,19 @@ Java không bắt bạn hiểu từng loại CPU. Thay vào đó, JMM đưa ra h
 | Transitivity | A hb B và B hb C thì A hb C |
 
 Ví dụ "piggyback" trên volatile — biến {{data}} thông được bảo vệ nhị biến cổng {{ready}} volatile:
+
+~~~flow
+title: Cơ chế piggyback qua volatile
+dir: TB
+w((Luồng A ghi)) -> d2[data = 42]
+d2 -> r[ready = true (volatile write)]
+r -> read{Luồng B đọc ready?}
+read -> see[Thấy true]: có
+read -> wait[Tiếp tục chờ]: không
+see -> out[Đọc data: chắc chắn 42]
+~~~
+Luồng B phải đọc đúng biến volatile ready và thấy giá trị A vừa ghi; khi đó việc ghi data trước đó cũng được thấy.
+
 ~~~java
 int data;                    // biến thường
 volatile boolean ready;      // biến "cổng"
@@ -4654,6 +4667,20 @@ ThreadPoolExecutor pool = new ThreadPoolExecutor(
 
 ### Thứ tự xử lý khi submit một task (hay hỏi nhất nhất)
 {{execute(task)}} qua ba bước:
+
+~~~flow
+title: execute(task) qua 3 bước quyết định
+dir: TB
+task[execute(task)] -> core{< corePoolSize?}
+core -> new1[Tạo luồng mới chạy ngay]: có
+core -> q{workQueue còn chỗ?}: không
+q -> wait[Xếp hàng chờ]: có
+q -> mx{< maximumPoolSize?}: không
+mx -> new2[Tạo luồng mới chạy task này]: có
+mx -> rej((Từ chối theo policy)): không
+~~~
+Chỉ khi hàng đợi đã đầy và đã đủ maximumPoolSize, task mới bị từ chối; hàng đợi vô hạn làm maximumPoolSize vô nghĩa.
+
 1. Số lượng luồng **< corePoolSize**: tạo luồng mới chạy task này ngay lập tức, ngay lúc khi có luồng core khác đang rang.
 2. Ngược lại: thử {{workQueue.offer(task)}}. Còn chỗ thì task xếp hàng.
 3. Hàng đợi đầy: nếu số lượng luồng **< maximumPoolSize** thì tạo luồng mới chạy **ngay task này**; nếu đã đủ max thì gọi **RejectedExecutionHandler**.
@@ -5421,6 +5448,19 @@ Cách cũ để vượt trần này là lập trình bất đồng bộ ({{Compl
 Một virtual thread gồm hai phần: một **continuation** (trạng thái thực thi: stack frame, vị trí đang chạy) và phần còn lại là object Java bình thường trên heap (vùng nhớ dùng chung để cấp phát object). JDK có một scheduler riêng — mặc định là một {{ForkJoinPool}} ở chế độ FIFO (vào trước, chạy trước) — gồm các **carrier thread** (mặc định số carrier bằng {{availableProcessors()}}, trên máy 8 core là 8). Khi virtual thread chạy, nó được **mount** lên một carrier: các frame của nó chạy trên stack của carrier đó.
 
 Khi virtual thread gọi một thao tác chặn mà JDK đã viết lại cho virtual thread (đọc/ghi socket, {{Thread.sleep}}, {{BlockingQueue.take}}, {{ReentrantLock.lock}}, {{LockSupport.park}}...), JDK **unmount** nó: copy các frame cần thiết lên heap, trả carrier cho virtual thread khác. Khi dữ liệu về (socket sẵn sàng, timer hết), virtual thread được đưa lại vào hàng đợi scheduler và mount lên **một carrier bất kỳ** — không cần carrier cũ. Đó là lý do 1.000 virtual thread đang chờ chỉ tốn vài MB heap và 8 carrier vẫn rảnh để chạy việc khác.
+
+~~~flow
+title: Vòng mount/unmount của virtual thread
+dir: TB
+vt((Virtual thread)) -> mount[Mount lên carrier]
+mount -> run[Chạy code chặn bình thường]
+run -> blk{Gặp thao tác chờ IO?}
+blk -> unm[Unmount: trả carrier, nằm trên heap]: có
+blk -> run: không
+unm -> wait[Chờ trên heap, carrier rảnh]
+wait -> mount: dữ liệu về, mount lại
+~~~
+Khi chờ, virtual thread nằm trên heap và carrier chạy việc khác; khi dữ liệu về, nó mount lại lên bất kỳ carrier nào.
 
 ~~~java
 // Java 21: mỗi task một virtual thread, không cần nghĩ tới kích thước pool
@@ -7996,7 +8036,20 @@ Khi fan-out, dùng deadline tổng; mỗi con get(timeout). Khi một con lỗi,
 ### Cách đo lường
 Theo dõi số future bị cancel và thời gian trung bình. Nếu cancel nhiều, xem lại timeout và retry policy. Ghi log deadline để debug.
 
-> Senior tip: ghi log số future bị cancel để theo dõi lãng phí tài nguyên.`,  exercises: [
+> Senior tip: ghi log số future bị cancel để theo dõi lãng phí tài nguyên.
+
+~~~flow
+title: Fan-out với deadline chung, lỗi thì cancel hết
+dir: TB
+sub[Submit các task thành Future] -> get[get(timeout còn lại) từng Future]
+get -> ex{Có lỗi hoặc timeout?}
+ex -> gom[Gom kết quả các Future]: không
+ex -> can[cancel(true) các Future còn lại]: có
+can -> sd[pool.shutdownNow()]
+sd -> err((Ném lỗi lên cha))
+~~~
+Sơ đồ minh hoạ luồng: submit các task, chờ từng Future với deadline chung; một Future lỗi/timeout sẽ cancel các Future còn lại và shutdown pool.
+`,  exercises: [
     {
       title: 'Fan-out với huỷ khi lỗi',
       prompt: `Viết method fanOut(callables) chạy song song, nếu một callable ném exception thì huỷ các cái còn lại và ném exception đó.`,
@@ -8124,6 +8177,22 @@ Công ty logistik gọi API đối tác để in vận đơn: quota đối tác 
 
 ### Liên hệ phỏng vấn
 Câu hỏi hay: Semaphore khác RateLimiter ở điểm nào?; Bạn có Semaphore(20), mỗi call 200 ms, throughput tối đa là bao nhiêu?; release() sai đường thể hiện gì?. Trả lời senior: Semaphore giới hạn số tác vụ đang chạy cùng lúc (bulkhead), RateLimiter giới hạn số tác vụ mỗi đơn vị thời gian; throughput xấp xỉ số permit chia thời gian mỗi call (ví dụ 20 chia 0,2 giây bằng 100 req/s) và chỉ đúng khi mọi call đều chờ permit; release() phải nằm trong finally để tránh rò vé. Nếu đối tác chậm, Semaphore bảo vệ đối tác nhưng làm tăng độ chờ của hệ thống bạn, lúc đó cần fail-fast hoặc hàng đợi có giới hạn ở phía trước.
+
+~~~flow
+title: Semaphore bulkhead: acquire → call → release
+dir: TB
+req[Request đến] -> acquire{permits.acquire()}
+acquire -> wait[Chờ ở acquire]: permit = 0
+acquire -> call[Gọi đối tác]: permit > 0
+call -> ok[Trả kết quả]: thành công
+call -> err[Ném exception]: lỗi
+ok -> release[permits.release()]
+err -> release
+release -> done[Request xong]
+wait -> acquire: permit trả về
+~~~
+Sơ đồ minh hoạ cơ chế Semaphore: request acquire permit, có thì gọi đối tác, không thì chờ; finally luôn release để trả vé.
+
 `,
   exercises: [
     {
@@ -8924,7 +8993,21 @@ Một trang so sánh giá gọi ba đối tác qua API. Trước đây dùng Com
 "Structured concurrency có hai chính sách dừng. ShutdownOnFailure: một con lỗi thì hủy hết, dùng khi cần đủ mọi mảnh. ShutdownOnSuccess: một con thành công thì hủy hết, dùng khi cần một kết quả đủ tốt như best price. Trên Java 17 tôi làm first-success bằng CompletionService để lấy con hoàn thành trước, có deadline chung, cancel(true) phần còn lại khi có người thắng, và chỉ ném lỗi khi mọi con đều lỗi. Luôn get có timeout để một con treo không kéo cả nhóm treo."
 
 ### Liên hệ phỏng vấn
-Interviewer hay hỏi: "StructuredTaskScope có gì khác ExecutorService?"; "ShutdownOnSuccess dùng khi nào?"; "vì sao CompletionService thay vì duyệt Future?"; "cancel(true) có dừng được task đang chạy không?". Trả lời senior nêu đúng hai chính sách, lý do dùng CompletionService (thứ tự hoàn thành), và giới hạn của cancel(true) (chỉ interrupt, task phải tự kiểm tra).`,
+Interviewer hay hỏi: "StructuredTaskScope có gì khác ExecutorService?"; "ShutdownOnSuccess dùng khi nào?"; "vì sao CompletionService thay vì duyệt Future?"; "cancel(true) có dừng được task đang chạy không?". Trả lời senior nêu đúng hai chính sách, lý do dùng CompletionService (thứ tự hoàn thành), và giới hạn của cancel(true) (chỉ interrupt, task phải tự kiểm tra).
+
+~~~flow
+title: Hai chính sách của StructuredTaskScope
+dir: TB
+fork[scope.fork nhiều task] -> pol{Chọn chính sách?}
+pol -> f[ShutdownOnFailure]: cần tất cả thành công
+pol -> s[ShutdownOnSuccess]: cần một kết quả đầu tiên
+f -> f2[Lỗi đầu tiên: cancel task còn lại]
+f2 -> f3[join rồi throwIfFailed]
+s -> s2[Thành công đầu: cancel task còn lại]
+s2 -> s3[join rồi result lấy kết quả đó]
+~~~
+Sơ đồ so sánh: ShutdownOnFailure dừng khi bất kỳ task nào lỗi; ShutdownOnSuccess dừng khi bất kỳ task nào thành công.
+`,
   exercises: [
     {
       title: 'FirstSuccess: lấy kết quả đầu tiên thành công, hủy phần còn lại',
@@ -9281,7 +9364,22 @@ Một aggregator gọi 3 service (pricing, inventory, shipping) để tổng h�
 ### Trả lời mẫu khi phỏng vấn
 Trên Java 17, structured concurrency được mô phỏng bằng ExecutorService + Future + timeout + cancel(true). Mỗi task là một Future có timeout chung; khi một task lỗi hoặc quá hạn, tôi hủy các task còn lại bằng cancel(true) và luôn shutdownNow() trong finally. Điều này tránh orphan task và đảm bảo cha không kết thúc trước khi mọi con đã xong hoặc bị hủy. Lưu ý cancel chỉ hiệu quả khi task con chịu phản ứng với interrupt.
 
-> Senior tip: luôn shutdownNow() trong finally; và đảm bảo task con không nuốt InterruptedException thì cancel(true) mới thực sự dừng được chúng.`,
+> Senior tip: luôn shutdownNow() trong finally; và đảm bảo task con không nuốt InterruptedException thì cancel(true) mới thực sự dừng được chúng.
+
+~~~flow
+title: Structured concurrency trên Java 17: get(timeout) rồi cancel
+dir: TB
+pool[ExecutorService] -> sub[submit từng task, nhận Future]
+sub -> get[f.get(timeout) từng Future]
+get -> ex{Có exception hoặc timeout?}
+ex -> ok[Gom kết quả]: không
+ex -> can[cancel(true) các Future còn lại]: có
+ok -> fin[finally: pool.shutdownNow()]
+can -> fin
+fin -> out((Trả kết quả hoặc ném lỗi))
+~~~
+Sơ đồ minh hoạ quy trình: submit tất cả task, get có timeout từng Future, một lỗi thì cancel tất cả và shutdownNow trong finally.
+`,
     exercises: [
       {
         title: 'Hủy các tác vụ còn lại khi một tác vụ lỗi',
@@ -9795,6 +9893,25 @@ Hệ thống thanh toán gọi ngân hàng đối tác. Bình thường Semaphor
 ### Trả lời mẫu khi phỏng vấn
 "Bulkhead tĩnh không thích ứng được khi downstream degrade. Tôi thiết kế AdaptiveSemaphore: theo dõi error rate, p99, health check; unhealthy thì giảm permit mạnh (shed load), healthy thì tăng dần với exponential backoff (warm-up). Kết hợp Circuit Breaker để phản ứng ngay khi downstream fail. minPermits đảm bảo không shed hoàn toàn. Luôn emit metric khi permit thay đổi để operation theo dõi. Điều này tránh cascading failure và retry storm khi phục hồi."
 > Senior tip: Đừng tự viết AdaptiveSemaphore cho production nếu có Resilience4j Bulkhead + Circuit Breaker đã tích hợp sẵn. Hiểu nguyên lý để config đúng: bulkhead.maxConcurrentCalls dynamic via CircuitBreaker.onStateTransition.
+
+~~~flow
+title: AdaptiveSemaphore: chỉnh permit theo sức khỏe downstream
+dir: TB
+sch[Scheduler chạy định kỳ] -> ev[Đánh giá sức khỏe downstream]
+cb[Circuit Breaker: OPEN, HALF_OPEN, CLOSED] --> ev: map sang trạng thái
+ev -> st{Trạng thái?}
+st -> un[UNHEALTHY: giảm permit, reset backoff]
+st -> de[DEGRADED: giữ nguyên permit]
+st -> he{HEALTHY: đủ lâu từ lần chỉnh trước?}
+he -> inc[Tăng permit dần, tăng backoff]: đủ
+he -> keep[Giữ nguyên permit]: chưa
+un -> em[Emit metric]
+de -> em
+inc -> em
+keep -> em
+~~~
+Sơ đồ luồng điều chỉnh permit: scheduler định kỳ evaluate health, giảm mạnh khi unhealthy, tăng dần có backoff khi healthy, nghe trạng thái từ Circuit Breaker.
+
 ### Liên hệ phỏng vấn
 `,
     exercises: [
@@ -10758,7 +10875,24 @@ Phải chụp **lúc submit** (trên thread cha), không phải lúc task bắt 
 - Dùng {{InheritableThreadLocal}}: chỉ truyền khi **tạo** thread mới, **không** truyền qua pool (thread đã tồn tại từ trước) — sai lầm phổ biến khi "chuyển sang executor cho nhanh".
 
 ### Liên hệ phỏng vấn
-Câu hay gặp: "structured concurrency là gì, làm trên Java 17 ra sao?", "vì sao log của task con mất traceId, sửa thế nào?", "InheritableThreadLocal có truyền qua thread pool không?". Trả lời ăn điểm: định nghĩa structured concurrency bằng vòng đời và hủy dây chuyền; chỉ ra ThreadLocal không tự truyền qua thread khác; mô tả khuôn chụp-lúc-submit, phục hồi-trong-con, dọn-trong-finally; và giải thích InheritableThreadLocal chỉ đúng khi tạo thread mới nên vô dụng với pool.`,
+Câu hay gặp: "structured concurrency là gì, làm trên Java 17 ra sao?", "vì sao log của task con mất traceId, sửa thế nào?", "InheritableThreadLocal có truyền qua thread pool không?". Trả lời ăn điểm: định nghĩa structured concurrency bằng vòng đời và hủy dây chuyền; chỉ ra ThreadLocal không tự truyền qua thread khác; mô tả khuôn chụp-lúc-submit, phục hồi-trong-con, dọn-trong-finally; và giải thích InheritableThreadLocal chỉ đúng khi tạo thread mới nên vô dụng với pool.
+
+~~~flow
+title: Truyền ngữ cảnh (traceId) cho task con trong structured concurrency
+dir: TB
+parent[Thread cha] -> snapshot[Sao chép context (traceId=abc)]
+snapshot -> submit[submit(task, capturedContext)]
+submit -> pool[ExecutorService]
+pool -> child[Thread con từ pool]
+child -> restore[Phục hồi context vào ThreadLocal]
+restore -> work[Chạy task con]
+work -> log[Log có traceId=abc]
+work -> fin[finally block]
+fin -> restoreOld[Khôi phục context cũ của thread con]
+restoreOld -> done[Task xong, thread sẵn sàng cho task sau]
+~~~
+Sơ đồ 3 bước: chụp context lúc submit (thread cha), phục hồi lúc chạy (thread con), dọn dẹp trong finally để không rò ngữ cảnh.
+`,
     exercises: [
       {
         title: 'ContextPool: bọc executor để truyền ngữ cảnh ThreadLocal cho task con, không rò sang task sau',
@@ -11128,6 +11262,20 @@ Cổng thanh toán cho phép 20 request song song. Bạn có 3 client: web, mobi
 
 > Senior tip: đừng đặt hạn mức client theo cảm giác; đo phân vị p99 của từng client rồi đặt hạn mức quanh đó, và luôn giám sát {{availablePermits()}} để phát hiện rò.
 
+~~~flow
+title: Bulkhead hai tầng: client permit trước, global sau
+dir: TB
+t[Task của một client] -> c{Còn client permit?}
+c -> w[Chờ client permit, chưa giữ global]: hết
+w --> c: permit được trả về
+c -> g{Còn global permit?}: còn
+g -> run[Chạy task]: còn
+g -> gw[Chờ global permit]: hết
+gw --> g: permit được trả về
+run -> rel[Release global rồi release client]
+~~~
+Sơ đồ acquire client-first: task chờ client permit CHƯA giữ global permit, nên client khác vẫn xin được global và chạy. Global-first thì ngược lại.
+
 ### Liên hệ phỏng vấn
 Câu hay gặp: "một Semaphore(20) có đủ khi có nhiều client không?", "vì sao thứ tự acquire lại quan trọng?", "làm sao chứng minh không bỏ đói và không rò permit?". Trả lời ăn điểm: nêu hai tầng, chỉ ra bẫy global-first vi phạm hold-and-wait, mô tả client-first, và cách test tất định bằng CountDownLatch cùng hai đợt liên tiếp.`,
     exercises: [
@@ -11496,6 +11644,25 @@ API tổng hợp báo giá: root gọi pricing và inventory song song; pricing 
 "Structured concurrency lồng nhau nghĩa là mỗi task con có thể lại là một scope; cha chỉ xong khi cả cây xong. Trên Java 17 tôi cho mỗi scope một pool riêng để tránh cha–con tranh thread, submit mọi con, {{get(timeout)}} từng cái với deadline chung; khi một cái lỗi hoặc quá hạn thì {{cancel(true)}} mọi cái còn lại và ném lên, finally {{shutdownNow}}. Một lỗi ở cháu tự động lan lên vì mỗi cấp đều áp dụng cùng khuôn. Ở Java 21 thì {{StructuredTaskScope}} làm điều này sẵn."
 
 > Senior tip: {{cancel(true)}} chỉ là **yêu cầu** dừng; task không hợp tác vẫn chạy, nên luôn có {{get(timeout)}} làm chốt cứng cho cả cây.
+
+~~~flow
+title: Structured Concurrency lồng nhau: lỗi cháu lan lên hủy cả cây
+dir: TB
+root[Root Scope pool=3] -> c0[Child0 Scope pool=2]
+root -> c1[Child1]
+root -> c2[Child2]
+c0 -> gc0[Grandchild0]
+c0 -> gc1[Grandchild1]
+gc1 -> err[Ném lỗi]
+err -> c0fail[Child0 Future lỗi]
+c0fail -> rootCancel[Root cancel c1, c2]
+rootCancel -> c1cancel[c1.cancel(true)]
+rootCancel -> c2cancel[c2.cancel(true)]
+c1cancel -> rootErr[Root ném lỗi]
+c2cancel -> rootErr
+rootErr -> client[Client nhận lỗi]
+~~~
+Sơ đồ cây scope lồng nhau: lỗi ở grandchild1 lan lên child0, root hủy child1 và child2, cuối cùng ném lỗi lên client. Mỗi scope có pool riêng.
 
 ### Liên hệ phỏng vấn
 Câu hay gặp: "structured concurrency có lồng nhau không, làm trên Java 17 ra sao?", "vì sao mỗi scope cần pool riêng?", "một lỗi ở task cháu ảnh hưởng thế nào tới cha?". Trả lời ăn điểm: mô tả cây, pool riêng mỗi scope, deadline chung, cancel lan theo cấu trúc, và chốt {{get(timeout)}} cho task không hợp tác.`,

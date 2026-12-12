@@ -3947,7 +3947,7 @@ Ví dụ khác về sleep: service thanh toán gọi core banking API trong {{sy
   id: 'concurrency-024',
   topic: 'concurrency',
   level: 'senior',
-  q: '{{synchronized}} trên static method, instance method và block khác nhau thế nào (class lock vs object lock)? Hai thread cùng lúc gọi một static synchronized method và một instance synchronized method của cùng class thì có chặn nhau không?',
+  q: '{{synchronized}} trên static method, instance method và block khác nhau thế nào (class lock vs object lock), và hai thread cùng lúc gọi static synchronized và instance synchronized của cùng class có chặn nhau không?',
   a: `**Tóm tắt:** synchronized luôn khoá **một object cụ thể**. Instance method khoá {{this}}; static method khoá object {{Class}} ({{Foo.class}}); block khoá object bạn chỉ định. Lock khác nhau thì không chặn nhau: static synchronized và instance synchronized của cùng class chạy song song được. Đây thường chính là bug khi cả hai cùng sửa một field static. Tương tự, hai instance khác nhau gọi instance synchronized cũng không chặn nhau.
 
 ### Hiểu nhanh
@@ -4062,7 +4062,7 @@ Ví dụ khác: service chuyển tiền dùng {{synchronized (fromAccount)}} {{s
   id: 'concurrency-025',
   topic: 'concurrency',
   level: 'lead',
-  q: '{{count++}} chạy từ nhiều thread cho kết quả sai: vì sao? Nêu các cách sửa trong một JVM, và khi service chạy nhiều instance (trừ tồn kho, đếm lượt dùng voucher) thì bạn làm thế nào với DB hoặc Redis?',
+  q: '{{count++}} chạy từ nhiều thread cho kết quả sai: vì sao? Sửa trong một JVM thế nào, và khi nhiều instance (trừ tồn kho, đếm voucher) bạn làm thế nào với DB hoặc Redis?',
   a: `**Tóm tắt:** {{count++}} gồm ba bước đọc, cộng, ghi và không nguyên tử. Hai thread cùng đọc một giá trị cũ thì một lần cộng bị mất (lost update). {{volatile}} không sửa được vì nó chỉ đảm bảo visibility. Trong một JVM có thể dùng {{synchronized}}/Lock, {{AtomicInteger.incrementAndGet()}} (CAS), hoặc {{LongAdder}} khi ghi nhiều đọc ít. Khi chạy nhiều instance thì mọi lock trong JVM đều vô dụng: phải đưa phép kiểm tra và cập nhật về chính nơi lưu dữ liệu, như một câu {{UPDATE}} có điều kiện trong DB, optimistic locking bằng version, {{SELECT ... FOR UPDATE}}, hoặc {{DECR}}/Lua script trên Redis.
 
 ### Hiểu nhanh
@@ -5736,7 +5736,7 @@ Một nhóm gắn OpenTelemetry Java agent ({{-javaagent}}) cho các service Spr
   id: 'jvm-076',
   topic: 'jvm',
   level: 'lead',
-  q: 'Service xử lý file lớn dùng {{ByteBuffer.allocateDirect}} và thỉnh thoảng gặp {{OutOfMemoryError}} về direct buffer memory dù heap còn trống. Vì sao bộ nhớ direct "không được trả", và Foreign Function & Memory API (Java 22) với {{Arena}} thay đổi cách quản lý off-heap ra sao?',
+  q: 'Service dùng {{ByteBuffer.allocateDirect}} xử lý file lớn, OOM direct buffer dù heap trống. Vì sao direct không được trả, và Foreign Function & Memory API với {{Arena}} (Java 22) đổi quản lý off-heap thế nào?',
   a: `**Tóm tắt:** {{allocateDirect}} cấp bộ nhớ ngoài heap, nhưng vùng đó chỉ được giải phóng khi **object ByteBuffer nhỏ trên heap** bị GC thu gom và Cleaner của nó chạy. Heap rảnh thì GC ít chạy, nên hàng GB off-heap có thể bị giữ bởi buffer đã "chết" nhưng chưa được dọn; chạm {{-XX:MaxDirectMemorySize}} (mặc định bằng max heap) thì JVM ném OOM. FFM API (JEP 454, chính thức ở Java 22, preview ở Java 21) cho phép cấp phát off-heap gắn với một {{Arena}} và giải phóng **xác định** khi đóng arena, có kiểm tra biên và chặn dùng sau khi giải phóng. Thường cách sửa tốt nhất lại đơn giản hơn: đừng cấp buffer mới cho mỗi request, hãy pool hoặc stream qua buffer cố định.
 
 ### Vì sao direct buffer "dính"
@@ -6047,7 +6047,7 @@ Một service quản lý hạn mức khuyến mãi (promotion quota) có class {
   id: 'concurrency-033',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn cần rate limiter trong một instance: mỗi API key tối đa 100 request/giây, cho phép burst 200, bị gọi khoảng 50.000 lần/giây từ nhiều thread. Bạn cài token bucket thread-safe thế nào (synchronized hay CAS), lưu state theo key ra sao và tránh những bẫy nào?',
+  q: 'Mỗi API key tối đa 100 request/giây, burst 200, bị gọi khoảng 50.000 lần/giây từ nhiều thread trong một instance. Bạn cài token bucket thread-safe thế nào (synchronized hay CAS), lưu state theo key ra sao và tránh những bẫy nào?',
   a: `**Tóm tắt:** Token bucket chỉ cần hai số cho mỗi key: số token hiện có và thời điểm nạp gần nhất. Không cần thread nạp token định kỳ: mỗi lần gọi tính "lười" số token được cộng thêm theo thời gian đã trôi. Hai số phải đổi **cùng nhau**, nên gói chúng vào một record bất biến và cập nhật bằng vòng CAS trên {{AtomicReference}}, hoặc đơn giản dùng {{synchronized}} trên từng bucket (vùng găng chỉ vài phép tính nên cũng ổn). State theo key đặt trong {{ConcurrentHashMap}} có giới hạn và cơ chế dọn key cũ. Đồng hồ dùng {{System.nanoTime()}}, không dùng {{currentTimeMillis()}}.
 
 ### Thuật toán
@@ -6697,7 +6697,7 @@ Một dịch vụ định giá (pricing service) dùng {{ConcurrentHashMap<Strin
   id: 'concurrency-040',
   topic: 'concurrency',
   level: 'lead',
-  q: 'Resize của {{ConcurrentHashMap}} chạy **song song** như thế nào: một bảng đang nới bị khoá ở đâu, vì sao các thread khác vẫn ghi được, "nhiều thread cùng giúp chuyển" hoạt động ra sao, và vì sao {{size()}} được tính bằng một mảng cell thay vì một biến?',
+  q: 'Resize {{ConcurrentHashMap}} chạy song song thế nào: bảng đang nới bị khoá ở đâu, vì sao các thread khác vẫn ghi được và cùng giúp chuyển chunk ra sao? Vì sao {{size()}} tính bằng mảng cell thay vì một biến?',
   a: `**Tóm tắt:** Resize không đóng bảng. Thread phát hiện bảng đầy dùng CAS trên {{sizeCtl}} để **claim** quyền resize (mã hoá thêm resizeStamp để phát hiện ai đang làm), tạo bảng mới gấp đôi rồi chia bảng cũ thành các **chunk** liên tiếp nhau; bất kỳ thread nào tình cờ đi qua một bucket đã chuyển (node có hash = MOVED) đều có thể **nhận một chunk về làm** ({{helpTransfer}}) — kể cả thread chỉ gọi {{get}} hay {{size}}. Bucket đã chuyển để lại một {{ForwardingNode}} trỏ sang bảng mới nên đọc vẫn đúng trong lúc resize. Đếm phần tử cũng chia để trị: {{baseCount}} + một mảng {{CounterCell}} được đệm cache line (đúng mô hình của LongAdder/Striped64), vì vậy {{size()}}/{{mappingCount()}} là tổng của các cell tại một thời điểm, **không phải** một phép đọc nguyên tử tuyến tính.
 
 ### Hiểu nhanh
@@ -7113,7 +7113,7 @@ Một service xử lý thanh toán (payment) nhận 5.000 request/giây, mỗi r
   id: 'concurrency-045',
   topic: 'concurrency',
   level: 'lead',
-  q: '{{synchronized}} được cài đặt bên trong JVM ra sao: mark word của object chứa gì, chuyện gì xảy ra ở fast path không tranh chấp, khi nào lock bị inflate thành ObjectMonitor, vì sao biased locking bị gỡ ở JDK 18, và flag/debug nào cho phép bạn thấy điều đó?',
+  q: '{{synchronized}} trong JVM: mark word chứa gì, fast path không tranh chấp diễn ra thế nào, khi nào lock inflate thành ObjectMonitor? Vì sao biased locking bị gỡ JDK 18, và flag/debug thấy điều đó?',
   a: `**Tóm tắt:** Mọi object Java đều có một **mark word** 64 bit ở đầu header, chứa (tuỳ trạng thái) identity hash code, 4 bit "age" cho GC và **2 bit trạng thái khoá**. Không ai khoá → bit "unlocked", {{monitorenter}} chỉ là một CAS đổi mark word sang **thin lock** (stack lock): JVM ghi "displaced mark word" cũ vào một {{LockRecord}} trong frame của thread đang giữ lock — **không cấp phát object nào**, không syscall, và reenter chỉ tăng một counter. Khi có thread thứ hai tranh chấp thật, lock bị **inflate** thành **ObjectMonitor** (fat lock) với {{_owner}}, {{_EntryList}} (thread BLOCKED) và {{_WaitSet}} (thread WAITING sau {{wait()}}); {{notify()}} chuyển waiter từ _WaitSet về _EntryList chứ không trao lock. **Biased locking** — tối ưu cho code mà lock chỉ ever thuộc một thread — bị deprecated ở JDK 15 (JEP 374) và **gỡ ở JDK 18**, vì chi phí revocation (phải dừng cả JVM tại safepoint để "tước" lock) và vì nó vô dụng với code hiện đại.
 
 ### Hiểu nhanh
@@ -9700,7 +9700,7 @@ tags: ['JMM', 'volatile', 'happens-before', 'release/acquire', 'double-checked l
   id: 'concurrency-063',
   topic: 'concurrency',
   level: 'senior',
-  q: 'ThreadPoolExecutor dùng chung một thread cho nhiều task khác nhau. Nếu task A đặt giá trị vào ThreadLocal rồi task B chạy trên cùng thread đó sau khi A xong, B có thấy giá trị của A không? Vì sao, và phải xử lý thế nào để tránh rò rỉ dữ liệu giữa các task?',
+  q: '{{ThreadPoolExecutor}} dùng chung thread cho nhiều task. Nếu task A đặt giá trị vào {{ThreadLocal}}, task B chạy sau trên cùng thread có thấy không, vì sao và xử lý thế nào để tránh rò rỉ?',
   a: `**Tóm tắt:** ThreadLocal gắn giá trị vào thread, không phải vào task. Trong thread pool, thread được tái dùng cho nhiều task liên tiếp, nên giá trị ThreadLocal mà task A đặt vào sẽ còn tồn tại khi task B chạy trên cùng thread đó. Để tránh rò rỉ, phải gọi {{remove()}} trong khối {{finally}} sau mỗi lần dùng.
 
 ThreadLocal triển khai bằng một Map trong mỗi thread (ThreadLocalMap), key là đối tượng ThreadLocal, value là giá trị bạn đặt. Khi thread pool tái dùng thread, Map này không bị xóa giữa các task. Nếu task A đặt userId vào ThreadLocal và không remove, task B chạy tiếp trên cùng thread sẽ đọc được userId cũ — lỗi trộn lẫn dữ liệu giữa các request.
@@ -9742,7 +9742,7 @@ Service gọi API thanh toán dùng ThreadLocal lưu correlationId để log. Ba
   id: 'concurrency-064',
   topic: 'concurrency',
   level: 'senior',
-  q: 'CompletableFuture chuỗi nhiều bước bằng thenApply/thenCompose. Nếu bước trước ném exception, các bước sau có chạy không? exceptionally, handle, whenComplete khác nhau ra sao, và dùng cái nào khi nào?',
+  q: 'CompletableFuture chuỗi nhiều bước (thenApply/thenCompose): bước trước ném exception thì bước sau chạy không? exceptionally, handle và whenComplete khác nhau thế nào, dùng cái nào khi nào?',
   a: `**Tóm tắt:** Khi một CompletableFuture hoàn tất thất bại (exceptional completion), các bước tiếp theo trong chuỗi (thenApply, thenCompose, thenAccept) sẽ bị bỏ qua và exception lan truyền xuống cuối. exceptionally dùng để khôi phục giá trị, handle để truy cập đồng thời kết quả và lỗi, whenComplete để tác dụng phụ (log, đo lường) mà không thay đổi kết quả.
 
 CompletableFuture mô hình hóa một giá trị có thể có hoặc chưa có, kèm theo trạng thái hoàn tất hoặc thất bại. Khi bạn gọi {{thenApply(fn)}}, fn chỉ chạy nếu future trước đó hoàn tất thành công. Nếu trước đó ném exception, fn không được gọi, và exception được gắn vào future hiện tại. Chuỗi tiếp tục lan truyền exception cho đến khi gặp {{exceptionally}} hoặc {{handle}}, mới có thể "bắt" và chuyển thành giá trị thành công.
@@ -9867,7 +9867,7 @@ Hệ thống ghi log sự kiện, đếm tổng số request lỗi mỗi giây. 
   id: 'concurrency-067',
   topic: 'concurrency',
   level: 'mid',
-  q: 'Thread.sleep() ném InterruptedException. Khi bắt InterruptedException, phải làm gì với cờ ngắt (interrupt status)? Vì sao không nên "nuốt" exception, và cách đọc lại cờ ngắt là gì?',
+  q: '{{Thread.sleep()}} ném {{InterruptedException}}: khi bắt exception này bạn phải làm gì với cờ ngắt, vì sao không nên nuốt exception, và đọc lại cờ ngắt bằng cách nào?',
   a: `**Tóm tắt:** Khi một thread bị ngắt (interrupt) trong khi đang chờ (sleep, wait, join), JVM ném InterruptedException và đồng thời xóa cờ ngắt (đặt về false). Việc bắt exception mà không ghi lại cờ ngắt làm mã gọi phía trên không biết thread đã bị yêu cầu dừng, dẫn đến ứng dụng không thể dừng đúng cách. Phải gọi {{Thread.currentThread().interrupt()}} để phục hồi cờ ngắt sau khi bắt exception.
 
 Mỗi thread Java có một cờ boolean interrupt status. Khi gọi {{thread.interrupt()}}, cờ này được đặt thành true. Các phương thức blocking ({{Thread.sleep}}, {{Object.wait}}, {{Thread.join}}, {{LockSupport.parkNanos}}, v.v.) kiểm tra cờ này; nếu true, chúng xóa cờ và ném InterruptedException. Sau khi ném exception, cờ là false, nên mã gọi phía trên không thể biết thread đã bị ngắt nếu không gọi lại {{interrupt()}}.
@@ -9907,7 +9907,7 @@ Mỗi thread Java có một cờ boolean interrupt status. Khi gọi {{thread.in
   id: 'jvm-053',
   topic: 'jvm',
   level: 'senior',
-  q: 'ClassLoader tuân theo mô hình delegation cha-trước-con-sau (parent-first). Nếu bạn muốn các lớp cùng tên nhưng khác phiên bản được load bởi nhiều ClassLoader khác nhau, phải xử lý thế nào? Và tại sao redeploy ứng dụng trong Tomcat có thể gây ClassCastException cho cùng một lớp?',
+  q: 'ClassLoader theo delegation cha-trước-con-sau: muốn nhiều phiên bản cùng lớp do các ClassLoader khác nhau nạp thì xử lý thế nào, và vì sao redeploy Tomcat gây {{ClassCastException}} cho cùng một lớp?',
   a: `**Tóm tắt:** Mô hình delegation cha-trước-con-sau nghĩa là khi một ClassLoader được yêu cầu load một lớp, nó yêu cầu trước ClassLoader cha load trước; chỉ khi cha không thể load, con mới tự load. Điều này đảm bảo các lớp cốt lõi (java.lang.String, v.v.) chỉ có một bản sao trong JVM. Nếu muốn nhiều phiên bản cùng lớp tồn tại, phải phá vỡ mô hình này (ví dụ ClassLoader con load trước cha). Redeploy trong Tomcat gây ClassCastException vì ClassLoader cũ và mới đều load cùng một lớp, nhưng JVM coi chúng là loại khác nhau do ClassLoader khác nhau.
 
 Mỗi ClassLoader có một tham chiếu đến ClassLoader cha. Khi {{loadClass(name)}} được gọi:
@@ -10050,7 +10050,7 @@ OSR (On-Stack Replacement) cho phép JVM thay thế một method đang chạy tr
   id: 'concurrency-068',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn thiết kế pipeline xử lý 12.000 message/giây từ Kafka, ghi xuống DB với tốc độ chỉ 10.000/giây. Chọn loại {{BlockingQueue}} nào ({{ArrayBlockingQueue}}, {{LinkedBlockingQueue}}, {{DelayQueue}}, {{PriorityBlockingQueue}}, {{SynchronousQueue}}), dung lượng bao nhiêu, và xử lý ra sao khi hàng đợi đầy?',
+  q: 'Pipeline xử lý 12.000 message/giây từ Kafka, ghi xuống DB chỉ 10.000/giây. Chọn loại {{BlockingQueue}} nào (ArrayBlockingQueue, LinkedBlockingQueue, DelayQueue, PriorityBlockingQueue, SynchronousQueue), dung lượng bao nhiêu, và xử lý ra sao khi hàng đợi đầy?',
   a: `**Tóm tắt:** {{BlockingQueue}} là hàng đợi an toàn khi nhiều thread cùng dùng, có thêm hành vi chờ: {{put()}} chờ khi hàng đợi đầy, {{take()}} chờ khi hàng đợi rỗng. Năm loại hay dùng khác nhau ở cấu trúc và ngữ nghĩa: {{ArrayBlockingQueue}} (mảng vòng, bắt buộc có giới hạn, một lock), {{LinkedBlockingQueue}} (danh sách liên kết, hai lock, mặc định KHÔNG giới hạn), {{DelayQueue}} (chỉ lấy được khi hết hạn trễ), {{PriorityBlockingQueue}} (lấy theo mức ưu tiên), {{SynchronousQueue}} (không có chỗ chứa, giao tay trực tiếp). Chọn theo hình dạng workload, và tính dung lượng bằng định luật Little chứ không đoán.
 
 ### Hàng đợi thường khác hàng đợi blocking ở đâu
@@ -10159,7 +10159,7 @@ tags: ['BlockingQueue', 'producer-consumer', 'backpressure', 'ArrayBlockingQueue
   id: 'concurrency-069',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Một tác vụ cần đồng thời ba thứ: (a) giới hạn tối đa 50 request đang gọi API đối tác, (b) chờ đúng 8 shard trả kết quả rồi tổng hợp, (c) 4 worker chạy 3 vòng xử lý theo lô và phải gặp nhau ở cuối mỗi vòng. Bạn chọn {{Semaphore}}, {{CountDownLatch}}, {{CyclicBarrier}} hay {{Phaser}} cho từng phần, và giải thích vì sao (ai nhả, đếm cái gì, dùng lại được không)?',
+  q: 'Tác vụ cần giới hạn 50 request gọi đối tác, chờ 8 shard trả kết quả, 4 worker gặp nhau cuối 3 vòng lô. Chọn Semaphore, CountDownLatch, CyclicBarrier hay Phaser cho từng phần thế nào, vì sao (ai nhả, đếm gì, tái dùng được không)?',
   a: `**Tóm tắt:** Bốn công cụ này giải quyết bốn bài toán khác nhau, đừng dùng lẫn: {{Semaphore}} đếm "số chỗ vào" nên nhiều thread có thể cùng vào (tối đa N), {{CountDownLatch}} đếm "số sự kiện đã xảy ra" và chỉ dùng được một lần, {{CyclicBarrier}} cho N thread gặp nhau rồi cùng đi tiếp và lặp lại được nhiều vòng, {{Phaser}} là barrier nhiều pha cho phép số thành viên thay đổi. Trong ví dụ: Semaphore cho (a), CountDownLatch cho (b), CyclicBarrier cho (c) khi số worker cố định, Phaser khi số worker thay đổi theo lô.
 
 ### Bốn câu hỏi để chọn đúng công cụ
@@ -10272,7 +10272,7 @@ tags: ['Semaphore', 'CountDownLatch', 'CyclicBarrier', 'Phaser', 'AQS', 'BrokenB
   id: 'concurrency-070',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Giải thích từng tham số của {{ThreadPoolExecutor}} ({{corePoolSize}}, {{maximumPoolSize}}, {{keepAliveTime}}, {{workQueue}}, {{threadFactory}}, {{handler}}), thứ tự quyết định "tạo thread hay xếp hàng" trong {{execute()}}, và chọn {{RejectedExecutionHandler}} nào cho API request và cho batch job? Bạn đo pool bằng chỉ số nào?',
+  q: 'Giải thích 6 tham số ThreadPoolExecutor, thứ tự quyết định trong execute() (tạo thread hay xếp hàng). Chọn RejectedExecutionHandler nào cho API request và cho batch job? Đo pool bằng chỉ số nào?',
   a: `**Tóm tắt:** {{ThreadPoolExecutor}} lưu trạng thái trong một số nguyên {{ctl}}: 3 bit cao là trạng thái vòng đời (RUNNING, SHUTDOWN, STOP, TIDYING, TERMINATED), 29 bit thấp là số worker đang chạy. {{execute()}} quyết định theo đúng thứ tự: còn dưới {{corePoolSize}} thì tạo thread mới; ngược lại thử xếp vào queue; nếu queue từ chối thì tạo thêm thread đến {{maximumPoolSize}}; nếu vẫn không được thì gọi {{RejectedExecutionHandler}}. Hệ quả quan trọng: queue không giới hạn làm {{maximumPoolSize}} trở nên vô nghĩa.
 
 ### Sáu tham số và ý nghĩa thật
@@ -10383,7 +10383,7 @@ tags: ['ThreadPoolExecutor', 'RejectedExecutionHandler', 'workQueue', 'thread po
   id: 'concurrency-071',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn gọi {{shutdownNow()}} nhưng task vẫn chạy tiếp, còn một task khác đang đọc socket thì không dừng dù đã bị interrupt. Bạn thiết kế thế nào để dừng thread đúng cách: kiểm tra cờ ở đâu, khôi phục cờ ra sao, chỗ nào interrupt không có tác dụng, và bạn chứng minh bằng dữ liệu gì từ thread dump?',
+  q: 'Bạn gọi {{shutdownNow()}} nhưng task vẫn chạy tiếp. Bạn thiết kế thế nào để dừng thread đúng cách: kiểm tra cờ, khôi phục cờ, chỗ nào interrupt không có tác dụng, và bạn chứng minh bằng dữ liệu gì từ thread dump?',
   a: `**Tóm tắt:** Interrupt là một **yêu cầu hợp tác**, không phải lệnh dừng cưỡng chế. Mỗi thread có một cờ boolean {{interrupt status}}; các method chờ ({{sleep}}, {{wait}}, {{join}}, {{park}}, {{BlockingQueue.take}}) kiểm tra cờ, **xoá cờ** rồi ném {{InterruptedException}}. Vì cờ bị xoá, code bắt exception phải gọi {{Thread.currentThread().interrupt()}} để khôi phục, nếu không tầng trên không biết thread đã bị yêu cầu dừng. Có những điểm chờ không kiểm tra cờ (vào {{synchronized}}, đọc socket, gọi JDBC không timeout), nên interrupt không dừng được chúng — phải dùng timeout hoặc đóng tài nguyên.
 
 ### Vòng đời của cờ interrupt
@@ -10495,7 +10495,7 @@ tags: ['interrupt', 'InterruptedException', 'interrupt status', 'shutdownNow', '
   id: 'concurrency-072',
   topic: 'concurrency',
   level: 'lead',
-  q: 'Bạn cần đếm khoảng 2 triệu sự kiện mỗi giây trên 32 vCPU và đọc con số đó mỗi giây để hiển thị lên dashboard. Chọn {{AtomicLong}} hay {{LongAdder}}? Giải thích {{Striped64}}, ước lượng chi phí bộ nhớ, cho biết khi nào {{LongAdder}} là lựa chọn sai, và bạn đo bằng cách nào?',
+  q: 'Đếm khoảng 2 triệu sự kiện/giây trên 32 vCPU, đọc số mỗi giây lên dashboard: chọn {{AtomicLong}} hay {{LongAdder}}, {{Striped64}} hoạt động thế nào và tốn bộ nhớ bao nhiêu, khi nào {{LongAdder}} là lựa chọn sai, đo bằng cách nào?',
   a: `**Tóm tắt:** {{AtomicLong}} là một ô nhớ duy nhất được cập nhật bằng vòng lặp CAS: đọc giá trị, tính giá trị mới, thử ghi; ai thua thì thử lại. Khi 32 thread cùng ghi một ô, phần lớn thời gian CPU bị đốt vào việc thử lại chứ không phải việc đếm. {{LongAdder}} chia gánh nặng ra nhiều ô ({{Cell}}) theo dạng "striped": mỗi thread ghi vào ô riêng, lúc đọc mới cộng tất cả. Ghi song song nhanh hơn nhiều lần, nhưng đọc chậm hơn và không phải ảnh chụp tức thời; {{LongAdder}} cũng không có CAS.
 
 ### AtomicLong hoạt động thế nào, từng bước
@@ -10621,7 +10621,7 @@ tags: ['AtomicLong', 'LongAdder', 'Striped64', 'CAS', 'false sharing', 'contenti
   id: 'jvm-056',
   topic: 'jvm',
   level: 'senior',
-  q: 'Sau mỗi lần deploy, p99 latency của service cao gấp 3 lần trong 5 phút đầu rồi giảm dần; sau vài tuần throughput ổn định vẫn thấp hơn kỳ vọng. Bạn giải thích hiện tượng bằng tiered compilation ({{C1}}, {{C2}}, tier 0–4, OSR, deoptimization) và đề xuất quy trình warm-up cùng cách đo lường nào?',
+  q: 'Sau deploy, p99 cao gấp 3 trong 5 phút đầu rồi giảm dần; throughput vài tuần sau vẫn thấp. Bạn giải thích bằng tiered compilation ({{C1}}, {{C2}}, OSR, deoptimization) và đề xuất warm-up cùng cách đo thế nào?',
   a: `**Tóm tắt:** JVM khởi động bằng trình thông dịch (interpreter), sau đó dùng bộ biên dịch theo tầng: C1 (client) biên dịch nhanh nhưng code kém tối ưu, C2 (server) biên dịch chậm hơn nhưng tối ưu mạnh. Code được "làm nóng" dần: chạy vài trăm lần thì lên C1 có profiling, chạy vài nghìn lần thì lên C2. Vì vậy 5 phút đầu sau deploy là giai đoạn JVM đang biên dịch, không phải giai đoạn code của bạn chậm. Giải pháp: warm-up có kiểm soát trước khi nhận traffic thật, đo bằng JFR, và không so sánh benchmark khi chưa đủ warm-up.
 
 ### Bốn tầng, mỗi tầng làm gì
@@ -10719,7 +10719,7 @@ tags: ['JIT', 'tiered compilation', 'C1', 'C2', 'OSR', 'deoptimization', 'warm-u
   id: 'jvm-057',
   topic: 'jvm',
   level: 'senior',
-  q: 'Pod Java trên Kubernetes đặt {{requests: 1 CPU}}, {{limits: 2 CPU}} và {{memory limit: 2 GiB}}, nhưng pod bị {{OOMKilled}} và thỉnh thoảng p99 tăng gấp đôi. Giải thích JVM container-aware hoạt động thế nào (cgroup v1/v2, {{MaxRAMPercentage}}, {{ActiveProcessorCount}}), vì sao đặt {{Xmx}} bằng memory limit là sai, và bạn chứng minh bằng số liệu nào?',
+  q: 'Pod Java đặt memory limit 2 GiB vẫn bị {{OOMKilled}} và p99 tăng gấp đôi. JVM container-aware đọc cgroup v1/v2, {{MaxRAMPercentage}} và {{ActiveProcessorCount}} thế nào, vì sao đặt {{Xmx}} bằng limit là sai và chứng minh thế nào?',
   a: `**Tóm tắt:** Từ JDK 10 (và 8u191), JVM đọc giới hạn của cgroup để biết container được bao nhiêu bộ nhớ và CPU, thay vì đọc RAM vật lý của máy. {{MaxRAMPercentage}} (mặc định 25) quyết định heap tối đa theo giới hạn bộ nhớ, còn {{Runtime.availableProcessors()}} quyết định số luồng GC, số luồng JIT và kích thước common pool của ForkJoin. Đặt {{Xmx}} bằng memory limit là sai vì ngoài heap còn metaspace, code cache, stack của thread, direct buffer và bộ nhớ nội bộ của JVM: tổng RSS vượt limit thì kernel giết container ({{OOMKilled}}, exit code 137), chứ JVM không kịp ném {{OutOfMemoryError}} và không có heap dump.
 
 ### cgroup v1 và v2: JVM đọc ở đâu
@@ -10986,7 +10986,7 @@ Một cụm Tomcat chạy 4 webapp, đội vận hành redeploy 1 app mỗi ngà
   id: 'jvm-060',
   topic: 'jvm',
   level: 'senior',
-  q: 'JIT compiler (bộ biên dịch lúc chạy: HotSpot chuyển bytecode nóng thành mã máy tối ưu) đôi khi phải "deoptimization" (thoái hóa: bỏ bản mã máy tối ưu và quay về chạy thông dịch) và call site megamorphic (điểm gọi đa hình nhiều dạng) khiến hiệu năng giảm. Cơ chế deoptimization và megamorphic call site hoạt động thế nào, vì sao lại cần, và bạn xử lý trên production ra sao?',
+  q: 'JIT đôi khi phải deoptimization và call site megamorphic làm giảm hiệu năng. Cơ chế deoptimization và megamorphic hoạt động thế nào, vì sao cần, và bạn xử lý trên production ra sao?',
   a: `**Tóm tắt:** JIT (như C2 của HotSpot) tối ưu dựa trên **giả định suy ra từ profile** (thống kê lúc chạy), ví dụ "chỗ này chỉ thấy một kiểu" (monomorphic) nên inline thẳng. Khi giả định sai ở runtime (class mới được nạp, kiểu thực tế khác), JVM phải deoptimization: dừng tại safepoint, ném bỏ mã tối ưu, khôi phục trạng thái interpreter và chạy lại đúng. Call site megamorphic là điểm gọi ảo (virtual call) thấy quá nhiều kiểu nhận, nên không inline/dispatch nhanh được và rơi về tra cứu chậm, làm mất lợi ích JIT.
 
 ### 1. Deoptimization là gì và vì sao cần
@@ -11054,7 +11054,7 @@ Một service tính giá khuyến mãi xử lý 50.000 đơn/giây. Sau khi bậ
   id: 'jvm-061',
   topic: 'jvm',
   level: 'senior',
-  q: 'Escape analysis (phân tích thoát: JIT xác định object có "thoát" khỏi phạm vi method/thread hay không) cho phép scalar replacement (thay object bằng các biến vô hướng) và lock elision (bỏ khóa). Bạn đo và xác minh các tối ưu này bằng JMH như thế nào để biết chúng thực sự xảy ra chứ không chỉ là ảo tưởng?',
+  q: 'Escape analysis (JIT xét object có thoát khỏi method hay thread không) cho phép scalar replacement và lock elision. Bạn đo và xác minh các tối ưu này bằng JMH thế nào để biết chúng thực sự xảy ra chứ không phải ảo tưởng?',
   a: `**Tóm tắt:** Escape analysis (EA) là phân tích của C2: nếu một object không thoát khỏi method (NoEscape) hoặc không thoát khỏi thread (ArgEscape nhưng không global), JIT có thể bỏ allocation bằng scalar replacement (thay các field bằng biến cục bộ, giữ trên thanh ghi/stack) và bỏ khóa đồng bộ không cần thiết (lock elision). Nhưng EA là tối ưu suy đoán, phụ thuộc ngữ cảnh inline; để chứng minh nó xảy ra, bạn phải đo bằng JMH (Java Microbenchmark Harness: bộ khung đo vi hiệu năng của OpenJDK) kết hợp kiểm tra allocation rate và xem log/flag JIT, chứ không được suy ra từ code nguồn.
 
 ### 1. Ba mức thoát và tối ưu tương ứng
@@ -11130,7 +11130,7 @@ public class EscapeBench {
   id: 'jvm-062',
   topic: 'jvm',
   level: 'senior',
-  q: 'Viết micro-benchmark bằng vòng lặp và {{System.nanoTime()}} thường cho kết quả sai lệch trên JVM. JMH (Java Microbenchmark Harness) dùng đúng cách cần những yếu tố nào (warmup, fork, Blackhole, tránh dead-code elimination), và bạn thiết kế một benchmark tin cậy ra sao?',
+  q: 'Viết micro-benchmark bằng vòng lặp + System.nanoTime() thường sai. JMH dùng đúng cần yếu tố nào (warmup, fork, Blackhole, tránh DCE), và thiết kế benchmark tin cậy ra sao?',
   a: `**Tóm tắt:** JVM không chạy code theo cách cố định: nó thông dịch, rồi JIT biên dịch theo profile, inline, gộp hằng, và loại bỏ code không có tác dụng quan sát được (dead-code elimination). Vòng {{for}} + {{nanoTime()}} thường đo nhầm warm-up, bị JIT xóa mất phần cần đo, hoặc bị nhiễu giữa các lần chạy. JMH (bộ khung đo vi hiệu năng do OpenJDK cung cấp) giải quyết bằng warmup có kiểm soát, {{@Fork}} tách JVM, {{Blackhole}}/giá trị trả về để giữ code sống, chọn mode/time hợp lý và báo kết quả kèm sai số.
 
 ### 1. Vì sao đo thủ công hay sai trên JVM
@@ -11209,7 +11209,7 @@ Một đội so sánh hai cách nối chuỗi trong util: (A) {{+}} trong vòng 
   id: 'jvm-063',
   topic: 'jvm',
   level: 'senior',
-  q: 'Process Java dùng RSS (Resident Set Size: bộ nhớ thực tế process chiếm trong RAM) 3 GB nhưng heap chỉ 1 GB và {{jstat}} cho thấy heap ổn. Làm sao dùng Native Memory Tracking (NMT) để tìm phần bộ nhớ ngoài heap bị rò rỉ, phân biệt các vùng (metaspace, thread stack, direct buffer, code cache, allocator) và xử lý?',
+  q: 'Process Java RSS 3 GB nhưng heap chỉ 1 GB, {{jstat}} cho thấy heap ổn. Bạn dùng Native Memory Tracking (NMT) thế nào để tìm rò rỉ ngoài heap, phân biệt metaspace, thread stack, direct buffer, code cache và xử lý ra sao?',
   a: `**Tóm tắt:** RSS của JVM gồm heap cộng bộ nhớ native do JVM quản lý (metaspace, thread stack, code cache, GC, symbol, internal) cộng vùng cấp phát native mà JVM chỉ theo dõi phần hạt nhân (direct buffer qua {{Bits}}) và cộng phần hoàn toàn ngoài tầm nhìn JVM (JNI, thư viện native, phân mảnh/arena của {{malloc}} như glibc). NMT (Native Memory Tracking: cơ chế theo dõi bộ nhớ native của JVM) cho biết JVM nghĩ nó đang dùng bao nhiêu ở từng hạng mục; bằng cách so sánh baseline và diff, bạn xác định hạng mục nào tăng. Nếu NMT ổn mà RSS vẫn tăng, thủ phạm nằm ngoài JVM (thường là allocator fragmentation hoặc thư viện native).
 
 ### 1. Bật và sử dụng NMT
@@ -11277,7 +11277,7 @@ Một service Spring Boot (heap {{-Xmx1g}}) trên Kubernetes bị OOMKilled vì 
   id: 'jvm-064',
   topic: 'jvm',
   level: 'lead',
-  q: 'GraalVM Native Image (biên dịch ứng dụng Java thành file thực thi native, chạy không cần JVM) hứa hẹn khởi động nhanh và ít bộ nhớ cho Spring Boot. Bạn đánh đổi những gì so với chạy trên JVM (HotSpot), những giới hạn kỹ thuật thực tế là gì, và khi nào bạn chọn native image, khi nào giữ JVM?',
+  q: 'GraalVM Native Image biên dịch Java thành file native, khởi động nhanh và ít bộ nhớ cho Spring Boot. Bạn đánh đổi gì so với HotSpot JVM, giới hạn kỹ thuật thực tế là gì, và khi nào chọn native image, khi nào giữ JVM?',
   a: `**Tóm tắt:** GraalVM Native Image dùng AOT (ahead-of-time: biên dịch trước khi chạy, tại thời điểm build) để tạo binary native, cho thời gian khởi động rất nhanh (mili giây tới vài trăm ms) và footprint bộ nhớ thấp hơn, phù hợp serverless/scale-to-zero và CLI. Đổi lại: không có JIT nên throughput đỉnh thường thấp hơn HotSpot sau warm-up, thời gian build dài và tốn RAM, mô hình đóng (closed-world) gây khó khăn với reflection/resource/proxy động, và việc quan sát/gỡ lỗi khác JVM. Với Spring Boot 3.x (có Spring AOT và hỗ trợ chính thức), native khả thi cho nhiều dịch vụ, nhưng không phải lựa chọn mặc định.
 
 ### 1. Cơ chế khác biệt cốt lõi: AOT closed-world vs JIT open-world
@@ -11341,7 +11341,7 @@ Một nền tảng có 40 microservice Spring Boot 3.2: 6 service xử lý webho
   id: 'concurrency-073',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn tổng hợp hồ sơ khách hàng từ 5 service con bằng {{CompletableFuture.allOf}}, và một service hay lỗi (khoảng 3% request). Làm sao trả về 4 phần thành công kèm danh sách service lỗi thay vì ném một cục {{CompletionException}}? So sánh cách này với {{anyOf}} và với {{allOf(...).join()}} trực tiếp.',
+  q: 'Bạn tổng hợp hồ sơ khách hàng từ 5 service con bằng {{CompletableFuture.allOf}}. Làm sao trả về 4 phần thành công kèm danh sách service lỗi thay vì ném {{CompletionException}}, và so sánh với {{anyOf}} và {{allOf(...).join()}}?',
   a: `**Tóm tắt:** {{allOf}} chờ TẤT CẢ future hoàn tất rồi mới hoàn tất chính nó; nếu một nhánh hoàn tất "thất bại", allOf cũng hoàn tất thất bại, và {{join()}} ném {{CompletionException}} — làm mất kết quả của 4 nhánh đã thành công. Để gom kết quả từng phần, hãy "chuẩn hoá" từng nhánh thành một kiểu kết quả chung bằng {{handle((v, ex) -> ...)}} (thành công → giá trị, lỗi → cờ lỗi + nguyên nhân) TRƯỚC khi đưa vào allOf. Khi đó không nhánh nào còn ở trạng thái lỗi, allOf luôn thành công, và bạn phân loại ok/error sau khi join.
 
 ### Vì sao allOf làm mất kết quả khi một nhánh lỗi
@@ -11471,7 +11471,7 @@ Dịch vụ tổng hợp gọi 3 API, ban đầu chỉ đặt orTimeout(2 s) cho
   id: 'concurrency-075',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Một pipeline có 3 bước phụ thuộc nhau (A→B→C) và 2 nhánh độc lập (D, E) phải chạy song song với nhau và với chuỗi A→B→C; cuối cùng ghép tất cả. Bạn tổ chức bằng {{thenCompose}}, {{thenCombine}} và {{allOf}} thế nào? Chỉ ra chỗ nào tuần tự, chỗ nào song song, và lỗi hay gặp.',
+  q: 'Pipeline 3 bước phụ thuộc (A→B→C) và 2 nhánh độc lập (D, E) chạy song song, cuối cùng ghép hết. Bạn tổ chức bằng {{thenCompose}}, {{thenCombine}} và {{allOf}} thế nào? Chỗ nào tuần tự, chỗ nào song song, lỗi hay gặp?',
   a: `**Tóm tắt:** {{thenCompose}} = flatMap cho bước PHỤ THUỘC (kết quả bước trước là đầu vào bước sau) — các bước này chạy TUẦN TỰ (A xong mới B, B xong mới C). {{thenCombine}} ghép HAI future độc lập; {{allOf}} chờ NHIỀU future độc lập. Với hai nhánh độc lập D, E: chạy bằng {{supplyAsync}} trên cùng executor (song song với nhau và với chuỗi). Cuối cùng dùng allOf (hoặc thenCombine nếu chỉ hai) để ghép kết quả cuối của chuỗi với D và E. Tổng thời gian ≈ max(A+B+C, D, E), không phải tổng của tất cả.
 
 ### Sơ đồ
@@ -11536,7 +11536,7 @@ Pipeline "tạo hoá đơn": A = validate đơn (30 ms) → B = tính giá (50 m
   id: 'concurrency-076',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Service dùng {{CompletableFuture}} để gọi song song nhiều bước, nhưng log trong các bước async mất {{traceId}} (MDC) và trace trên APM bị đứt. Vì sao mất, và bạn truyền context thế nào cho đúng (kể cả khi dùng virtual thread)? So sánh copy MDC thủ công với thư viện context-propagation.',
+  q: 'Dùng {{CompletableFuture}} gọi song song nhưng log async mất {{traceId}} (MDC), trace trên APM bị đứt. Vì sao mất context, và bạn truyền context thế nào (copy thủ công hay context-propagation)?',
   a: `**Tóm tắt:** {{MDC}} của SLF4J (và context của OpenTelemetry/Micrometer) lưu trong {{ThreadLocal}} — mỗi thread một bản. Khi bạn chuyển việc sang thread khác (executor của CompletableFuture), thread đó không có giá trị của thread gốc, nên log mất traceId và span đứt. Cách đúng: chụp (capture) context ở thread gốc, rồi cài lại (restore) trên thread chạy task, và luôn dọn bằng finally. Có thể làm thủ công (copy MDC) hoặc dùng thư viện {{io.micrometer:context-propagation}} (ContextSnapshot + ThreadLocalAccessor) để tự động cho MDC, OTel, security...
 
 ### Vì sao mất context
@@ -11626,7 +11626,7 @@ Order service gọi 3 bước qua CompletableFuture. Log trong bước async kh�
   id: 'concurrency-077',
   topic: 'concurrency',
   level: 'lead',
-  q: 'So sánh {{CompletableFuture}}, {{StructuredTaskScope}} (structured concurrency, preview) và {{virtual thread}} cho bài toán "gọi song song N service con rồi tổng hợp". Khi nào chọn cái nào? Nêu tiêu chí: huỷ dây chuyền, lan truyền lỗi, stack trace, vòng đời tài nguyên, độ chín API.',
+  q: 'So sánh {{CompletableFuture}}, {{StructuredTaskScope}} (structured concurrency) và {{virtual thread}} cho fan-out N service: khi nào chọn cách nào, xét huỷ dây chuyền, lan truyền lỗi và độ chín API?',
   a: `**Tóm tắt:** cả ba chạy việc đồng thời nhưng khác mô hình: CompletableFuture là ghép nối bất đồng bộ (composition), mạnh về pipeline biến đổi dữ liệu nhưng yếu về huỷ/lan truyền lỗi và dễ có task mồ côi; structured concurrency (StructuredTaskScope) là khối có ranh giới — ra khỏi scope thì mọi subtask phải xong, một subtask lỗi thì huỷ các subtask còn lại, hợp với fan-out; virtual thread là đơn vị thực thi (một thread nhẹ cho mỗi task) giải quyết nghẽn khi nhiều blocking call, thường dùng chung với hai cái trên (mỗi subtask chạy trên một VT).
 
 ### Bảng so sánh
@@ -12021,7 +12021,7 @@ Service tìm kiếm, heap 8 GB, allocation rate 1,8 GB/s, young GC mỗi 400 ms,
   id: 'jvm-068',
   topic: 'jvm',
   level: 'lead',
-  q: 'Bạn chọn G1 hay ZGC cho service heap 32 GB, allocation rate khoảng 1,5 GB/s, SLO p99 dưới 50 ms, pod 4 vCPU. Bạn phân tích log thế nào để biết đây là vấn đề pause hay vấn đề throughput (GC không theo kịp), CPU sát trần ảnh hưởng ra sao, và khi nào ZGC làm mọi thứ tệ hơn?',
+  q: 'Chọn G1 hay ZGC cho heap 32 GB, allocation 1.5 GB/s, SLO p99 < 50 ms, pod 4 vCPU. Bạn phân tích GC log để biết pause problem hay throughput problem, CPU headroom ảnh hưởng ra sao, và khi nào ZGC tệ hơn G1?',
   a: `**Tóm tắt:** Trước khi chọn collector, hãy phân loại sự cố: **pause problem** (GC dừng ứng dụng lâu, p99 spike trùng pause) hay **concurrent throughput problem** (GC chạy liên tục, allocation stall, evacuation failure vì không theo kịp tốc độ cấp phát). G1 tối ưu pause mềm nhưng heap lớn và allocation cao dễ có mixed GC pause và to-space exhausted; ZGC dọn gần như đồng thời nên pause dưới mili giây, nhưng cần **CPU headroom** để chạy concurrent GC và **heap dư** để relocate. Nếu CPU đã sát trần, ZGC có thể rơi vào allocation stall và làm throughput cùng tail latency tệ hơn cả G1. Chọn theo phân loại và headroom, không theo bảng pause suông.
 
 ### Hiểu nhanh
@@ -12094,7 +12094,7 @@ Service gợi ý giá, heap 32 GB, allocation 1,5 GB/s, SLO p99 dưới 50 ms, p
   id: 'jvm-069',
   topic: 'jvm',
   level: 'senior',
-  q: 'Heap sau GC tăng đều khoảng 400 MB mỗi 2 giờ, gần như chắc chắn leak. Bạn mở MAT nhưng Leak Suspects không chỉ ra nghi phạm rõ. Bạn phân tích thế nào: so sánh hai heap dump, Histogram delta, OQL, immediate dominators, và Path to GC Roots loại weak/soft/phantom? Khi nào dùng jcmd GC.class_histogram thay vì dump đầy đủ?',
+  q: 'Heap sau GC tăng khoảng 400 MB mỗi 2 giờ nhưng Leak Suspects của MAT không chỉ rõ ai giữ. Bạn dùng hai heap dump, Histogram delta, OQL, Path to GC Roots thế nào, khi nào thay dump bằng {{jcmd GC.class_histogram}}?',
   a: `**Tóm tắt:** Leak Suspects là heuristic: nó mạnh với một object khổng lồ giữ mọi thứ, nhưng **yếu với leak phân tán** (hàng trăm nghìn object nhỏ, ví dụ cache từ từ phình) hoặc leak "có chủ đích" (một cache lớn vẫn đang dùng). Khi đó quy trình đúng là: xác nhận leak qua heap sau GC, chụp **hai** dump cách nhau vài giờ, dùng **Histogram Delta** để thấy class nào tăng cả về số instance lẫn byte, dùng **OQL** để lọc instance cụ thể, xem **immediate dominator** và **retained size**, rồi **Path to GC Roots** loại weak/soft/phantom để tìm ai giữ. Nhẹ hơn: {{jcmd GC.class_histogram}} cho bảng đếm theo class mà không cần dump toàn bộ.
 
 ### Hiểu nhanh
@@ -12483,7 +12483,7 @@ Service xuất báo cáo: mỗi báo cáo nặng 800 ms CPU, và trong lúc dự
   id: 'concurrency-086',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn chọn {{BlockingQueue}} nào cho một pipeline producer–consumer: {{ArrayBlockingQueue}}, {{LinkedBlockingQueue}}, {{SynchronousQueue}}, {{PriorityBlockingQueue}} hay {{DelayQueue}}? Và làm sao tạo backpressure đúng cách mà không chặn vô hạn cũng không âm thầm mất dữ liệu?',
+  q: 'Pipeline producer–consumer chọn {{BlockingQueue}} nào ({{ArrayBlockingQueue}}, {{LinkedBlockingQueue}}, {{SynchronousQueue}}, {{PriorityBlockingQueue}}, {{DelayQueue}}), và tạo backpressure thế nào để không chặn vô hạn, không mất dữ liệu âm thầm?',
   a: `**Tóm tắt:** Mỗi loại {{BlockingQueue}} trả lời một câu hỏi khác nhau: có giới hạn hay không, một hay hai lock, có lưu trữ hay handoff trực tiếp, có sắp xếp theo độ ưu tiên/thời gian không. Với pipeline cần an toàn, chọn queue **có giới hạn**, biến việc "đầy" thành tín hiệu rõ ràng (chặn producer, trả 429, hoặc ghi xuống log bền vững), và luôn đo {{remainingCapacity}} để biết mình đang gần vỡ.
 
 ### Thuật ngữ trước đã
@@ -13495,7 +13495,7 @@ Tôi bật JFR continuous với profile settings, xem Top Allocators và stack t
   id: 'jvm-082',
   topic: 'jvm',
   level: 'lead',
-  q: 'Safepoint không chỉ dùng cho GC: tại sao p99 có lúc spike vài giây dù GC pause ngắn, và RevokeBias (thu hồi biased lock) đóng vai trò gì? Biased locking đã tắt mặc định từ JDK 15, còn cần lo lắng không?',
+  q: 'Safepoint không chỉ dùng GC: tại sao p99 spike vài giây dù GC pause ngắn, và bạn còn cần lo lắng RevokeBias/biased locking từ JDK 15 không?',
   a: `**Tóm tắt:** JVM dừng mọi thread Java tại safepoint không chỉ khi GC, mà còn để dọn dẹp, deoptimization, và thu hồi biased lock (RevokeBias). Nếu một thread không kịp đến safepoint—vì đang trong native code, vòng lặp dài không gọi method, hoặc bị hệ điều hành không cấp CPU lâu—các thread khác phải chờ, gây STW spike mà GC log không ghi pause. Từ JDK 15 biased locking tắt mặc định nên RevokeBias hiếm, nhưng safepoint cleanup và safepoint timeout vẫn xảy ra.
 
 ### Cơ chế safepoint, từng bước
@@ -14876,7 +14876,7 @@ Service API heap 16 GB, allocation 800 MB/s, chạy G1: CPU 40%, throughput 12.0
   id: 'jvm-090',
   topic: 'jvm',
   level: 'senior',
-  q: 'Pod Java không đặt {{Xmx}} mà dùng {{MaxRAMPercentage}}, heap sau GC ổn định nhưng RSS cứ tăng dần theo số thread rồi bị OOMKilled. Vì sao {{glibc malloc arena}} làm RSS phình dù heap không leak, {{MALLOC_ARENA_MAX}} là gì, và dùng NMT baseline diff để chứng minh ra sao?',
+  q: 'Pod Java dùng MaxRAMPercentage, heap sau GC ổn định nhưng RSS tăng theo thread rồi OOMKilled. Vì sao glibc malloc arena làm RSS phình, MALLOC_ARENA_MAX là gì, và dùng NMT baseline diff chứng minh ra sao?',
   a: `**Tóm tắt:** Nhiều malloc/free nhỏ từ nhiều thread khiến glibc (thư viện cấp phát bộ nhớ mặc định trên Linux) tạo nhiều **arena** (vùng cấp phát riêng cho từng nhóm thread) và không trả bộ nhớ đã free về cho hệ điều hành, làm RSS (resident set size — RAM thực process chiếm) phình theo số thread dù heap Java ổn định. {{MALLOC_ARENA_MAX}} giới hạn số arena để giảm phình. Để chứng minh đây là native chứ không phải heap leak, dùng **NMT baseline diff**: chụp mốc bộ nhớ native rồi so sánh sau vài giờ; phần chênh giữa RSS và tổng NMT chính là arena.
 
 ### Hiểu nhanh
@@ -14942,7 +14942,7 @@ Pod limit 4 GB, {{MaxRAMPercentage=70}} ⇒ heap ~2,8 GB, heap sau GC ổn đị
   id: 'jvm-091',
   topic: 'jvm',
   level: 'lead',
-  q: 'Allocation trung bình thấp nhưng thỉnh thoảng p99 spike vài giây rồi hết; bật JFR continuous recording rồi dump sau sự cố lại không thấy gì vì số liệu đã bị làm mượt. Dùng {{JFR event streaming}} ({{jfr stream}} / {{EventStream}}) để bắt spike trực tiếp thế nào, và bẫy sampling của {{jdk.ObjectAllocationSample}} là gì?',
+  q: 'Allocation trung bình thấp nhưng thỉnh thoảng p99 latency vọt vài giây rồi hết; dump JFR continuous recording sau sự cố không thấy gì vì số liệu đã bị làm mượt. Dùng {{JFR event streaming}} ({{jfr stream}} / {{EventStream}}) bắt spike trực tiếp thế nào, và bẫy sampling của {{jdk.ObjectAllocationSample}} là gì?',
   a: `**Tóm tắt:** Continuous recording ghi theo chunk rồi mới dump nên khi bạn dump sau sự cố, file chỉ còn giá trị đã gộp/làm mượt, spike vài giây bị chìm. **JFR event streaming** (JDK 16+) đẩy event ra **ngay khi phát sinh** theo thời gian thực, nên bạn thấy đúng giây allocation vọt. Nhưng {{jdk.ObjectAllocationSample}} chỉ **lấy mẫu** theo tần suất giới hạn (throttle mặc định 150 mẫu/giây ở profile default) nên bỏ sót hot path nhỏ; phải dùng thêm {{jdk.ObjectAllocationInNewTLAB}} / {{OutsideTLAB}} và async-profiler alloc để bắt đủ.
 
 ### Hiểu nhanh
@@ -16009,7 +16009,7 @@ Chạy 2 năm trên Intel c5.xlarge ổn định. Migrate sang Graviton2 (ARM c6
   id: 'jvm-098',
   topic: 'jvm',
   level: 'senior',
-  q: 'Ứng dụng Spring Boot 3.3 chạy trên JDK 21/24, tôi muốn dùng AOT cache để rút ngắn thời gian khởi động. Hãy trình bày quy trình tạo archive (training run, giải nén jar, {{-XX:SharedArchiveFile}}), AOT cache của JDK 24 (JEP 483) và JDK 25 sắp tới (JEP 514, 515) lưu cái gì khác với CDS cổ điển, vì sao archive phải tạo với cùng JDK và classpath, và số liệu startup trước/sau thường như thế nào?',
+  q: 'Spring Boot 3.3 JDK 21/24 dùng AOT cache (CDS/JEP 483/514/515): quy trình tạo archive (training run, jarmode=tools, ArchiveClassesAtExit), AOT cache lưu gì khác CDS, archive phải cùng JDK/classpath, số liệu startup trước/sau.',
   a: `**Tóm tắt:** CDS (Class Data Sharing) lưu sẵn class đã parse vào một archive (.jsa), JVM nạp archive nhanh hơn nhiều so với đọc từng file .class. Từ JDK 24 (JEP 483) AOT cache mở rộng CDS: lưu class đã được load và link sẵn (chưa chỉ parse), và JDK 25 sắp tới (JEP 514, JEP 515) quy trình tạo gọn hơn ({{-XX:AOTCacheOutput}}, một bước thay vì hai) và lưu thêm method profile để JIT có dữ liệu warm-up ngay từ đầu. Trên Spring Boot 3.3+, quy trình CDS thực tế: giải nén jar bằng {{java -Djarmode=tools -jar app.jar extract}}, chạy training run với {{-Dspring.context.exit=onRefresh}} để ứng dụng khởi động xong thì thoát và ghi archive ({{-XX:ArchiveClassesAtExit=/app/app-cds.jsa}}), rồi chạy production với {{-XX:SharedArchiveFile=/app/app-cds.jsa}}. Archive chỉ dùng được với đúng bản JDK, cùng kiến trúc phần cứng/hệ điều hành và classpath nhất quán; lệch thì JVM bỏ qua archive (chỉ in cảnh báo, không lỗi), nên phải tạo archive trong chính bước build Docker image. Startup thường giảm vài chục phần trăm, ví dụ service Spring Boot trung bình trên container 2 vCPU: từ 12 giây xuống khoảng 5 giây.
 
 ### Thuật ngữ
@@ -16080,7 +16080,7 @@ Service Spring Boot 3.3 xử lý thanh toán trên EKS (pod 2 vCPU, 4 GB, JDK 24
   id: 'jvm-099',
   topic: 'jvm',
   level: 'senior',
-  q: 'Spring Boot 3.3 dùng Spring AOT để chuẩn bị GraalVM native image. Hãy giải thích mô hình closed-world, tại sao reflection, dynamic proxy và nạp resource động phải được khai báo trước (RuntimeHints, {{@RegisterReflectionForBinding}}), vì sao {{@Profile}} và {{@ConditionalOnProperty}} bị "đóng băng" lúc build, làm sao kiểm thử bằng {{nativeTest}}, và khi nào KHÔNG đáng chuyển sang native image?',
+  q: 'Spring Boot 3.3 AOT cho GraalVM native image: mô hình closed-world, reflection/dynamic proxy/resource động phải khai báo trước (RuntimeHints, @RegisterReflectionForBinding), @Profile/@ConditionalOnProperty bị đóng băng lúc build, nativeTest, khi nào KHÔNG đáng chuyển native.',
   a: `**Tóm tắt:** Native image biên dịch AOT theo mô hình closed-world: phân tích tĩnh từ hàm main, chỉ đưa code "đạt được" (reachable) vào binary, khởi động hàng chục mili giây và dùng ít RAM vì không cần JVM, metaspace hay JIT. Đổi lại: mọi reflection, dynamic proxy, nạp resource và serialization động phải được khai báo trước qua reachability metadata; Spring AOT sinh phần lớn hint, nhưng thư viện ít phổ biến vẫn phải tự khai báo. {{@Profile}} và {{@ConditionalOnProperty}} được đánh giá lúc build, nên không thể đổi profile hay tập bean khi chạy như trên JVM. {{nativeTest}} của Spring Boot chạy kiểm thử trực tiếp trên binary native để phát hiện sớm lỗi reflection/sai lệch chỉ trùng. Chỉ chuyển khi khởi động/RAM thực sự là nút thắt; với service chạy lâu cần throughput đỉnh, giữ JVM.
 
 ### Thuật ngữ
@@ -16170,7 +16170,7 @@ Ngược lại, hàm xử lý ảnh trên serverless (scale-to-zero, burst 5.000
   id: 'jvm-100',
   topic: 'jvm',
   level: 'lead',
-  q: 'Đội mình triển khai ba loại workload khác nhau: API REST chạy lâu trên EKS, hàm serverless scale-to-zero, và CLI/job ngắn chạy định kỳ. Hãy so sánh JIT + CDS/AOT cache, CRaC và GraalVM native image theo thời gian khởi động, RSS, throughput đỉnh, chi phí build và độ phức vận hành, rồi chọn phương án cho từng workload kèm lý do (có bảng số liệu).',
+  q: 'So sánh JIT kèm CDS/AOT cache, CRaC và GraalVM native image (khởi động, RSS, throughput đỉnh, chi phí build, độ phức vận hành) cho API REST chạy lâu, serverless scale-to-zero và CLI/job ngắn. Chọn phương án nào cho từng workload, vì sao?',
   a: `**Tóm tắt:** Không có giải pháp tối ưu cho tất cả workload. JIT + CDS/AOT cache: khởi động trung bình (vài giây), RSS trung bình, throughput đỉnh cao, build nhanh, vận hành quen thuộc → API chạy lâu. CRaC (Coordinated Restore at Checkpoint): chụp snapshot JVM đã warm-up, restore trong vài trăm mili giây, giữ được JIT profile, nhưng cần JDK hỗ trợ CRaC (Azul Zulu, BellSoft Liberica…), Linux + CRIU, hook đóng/mở kết nối ({{org.crac.Resource}}), snapshot chứa secret/token → bảo vệ như dữ liệu nhạy cảm → hợp serverless nếu nền tảng hỗ trợ. Native image: khởi động khoảng 50–200 mili giây, RSS thấp, build lâu và nhiều RAM, throughput đỉnh thường thấp hơn JIT, closed-world → hợp CLI/job ngắn và hàm serverless không cần peak throughput. Chọn theo workload: API lâu → JIT + CDS/AOT cache; Lambda scale-to-zero → native image (hoặc CRaC nếu được hỗ trợ); CLI ngắn → native image nếu thư viện tương thích, không thì jar + CDS.
 
 ### Thuật ngữ

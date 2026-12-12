@@ -2665,7 +2665,7 @@ Hệ thống ngân hàng vận hành trên Oracle, phát triển chạy PostgreS
   id: 'spring-016',
   topic: 'spring',
   level: 'senior',
-  q: 'Sau khi đơn hàng được commit, hệ thống cần gửi email xác nhận và cộng điểm thưởng. Bạn dùng {{@EventListener}} và {{@TransactionalEventListener}} khác nhau thế nào? Vì sao event có thể bị mất khi service crash, và khi nào bắt buộc phải dùng outbox pattern?',
+  q: 'Sau commit đơn hàng, hệ thống gửi email xác nhận và cộng điểm thưởng. Bạn dùng {{@EventListener}} và {{@TransactionalEventListener}} khác nhau thế nào, và khi nào phải dùng outbox pattern vì event bị mất khi crash?',
   a: `**Tóm tắt:** Spring event là cơ chế **in-process, đồng bộ, không bền vững**. {{@EventListener}} chạy **trước khi commit** nên side effect có thể đã xảy ra rồi transaction mới rollback; {{@TransactionalEventListener(phase = AFTER_COMMIT)}} được đăng ký như callback của transaction nên chỉ chạy **sau khi commit thành công**, bị bỏ qua nếu rollback. Cả hai đều **không bền vững** – process chết giữa chừng thì event mất, nên side effect có giá trị tiền phải dùng **transactional outbox**.
 
 ### So sánh hai kiểu listener
@@ -2789,7 +2789,7 @@ Hệ thống bán lẻ cache danh mục sản phẩm bằng Redis, đọc 2000 l
   id: 'spring-018',
   topic: 'spring',
   level: 'senior',
-  q: 'Service của bạn cần gọi 5 API bên ngoài (cổng thanh toán, địa chỉ, thông báo). Với Spring Boot 3, bạn chọn {{RestClient}}, {{WebClient}} hay HTTP interface ({{@HttpExchange}}) thế nào? Timeout và connection pool cấu hình ra sao để không bị treo request?',
+  q: 'Cần gọi 5 API ngoài (thanh toán, địa chỉ, thông báo): với Spring Boot 3, bạn chọn {{RestClient}}, {{WebClient}} hay {{@HttpExchange}} thế nào, và cấu hình timeout/pool ra sao để không treo request?',
   a: `**Tóm tắt:** Spring Boot 3 cho ba lựa chọn: {{RestClient}} (đồng bộ, fluent, là hướng mới thay cho {{RestTemplate}}), {{WebClient}} (non-blocking, trả {{Mono}}/{{Flux}}), và **HTTP interface** – khai báo client như một interface có {{@HttpExchange}}, {{@GetExchange}}, {{@PostExchange}}, Spring sinh proxy implementation.
 
 ### Ba lựa chọn
@@ -3156,7 +3156,7 @@ Kết quả: gọi API từ trình duyệt thành công, p95 yêu cầu trước
   id: 'jpa-010',
   topic: 'jpa',
   level: 'senior',
-  q: 'Một API trả về đơn hàng kèm danh sách sản phẩm và lịch sử thanh toán. Bạn chọn chiến lược fetch nào: {{JOIN FETCH}}, {{@EntityGraph}} hay {{@BatchSize}}? Vì sao fetch hai collection kiểu {{List}} cùng lúc lại gây {{MultipleBagFetchException}}, và xử lý thế nào?',
+  q: 'API trả đơn hàng kèm sản phẩm và lịch sử thanh toán. Bạn chọn {{JOIN FETCH}}, {{@EntityGraph}} hay {{@BatchSize}}, và vì sao fetch hai collection {{List}} cùng lúc gây {{MultipleBagFetchException}}, xử lý ra sao?',
   a: `**Tóm tắt:** Ba chiến lược fetch khác nhau ở **thời điểm** và **cách sinh SQL**. {{JOIN FETCH}} và {{@EntityGraph}} đều tạo **một** câu SQL có {{LEFT JOIN}}, nên Hibernate đã biết trước dữ liệu con và không sinh query nào thêm – nhưng SQL phình to và **không** dùng được cùng lúc với phân trang. {{@BatchSize}} giữ quan hệ ở trạng thái lazy, nhưng khi truy cập collection sẽ gom nhiều lần tải thành query {{IN}} theo lô (N collection cần khoảng N / batch size query thay vì N). {{MultipleBagFetchException}} xảy ra vì khi join **hai** collection kiểu {{List}} (bag), tập kết quả là **tích Descartes** – một đơn có 3 sản phẩm và 2 lần thanh toán thành 6 dòng – mà Hibernate không thể ánh xạ 6 dòng đó về 2 collection {{List}} cùng lúc.
 
 ### Ba chiến lược
@@ -4031,7 +4031,7 @@ Khi gọi {{repo.findByCustomerId(1L, PageRequest.of(0, 20))}}, Spring Data sinh
   id: 'db-012',
   topic: 'db',
   level: 'senior',
-  q: 'PostgreSQL dùng MVCC: một {{UPDATE}} tạo ra một phiên bản dòng mới thì điều gì xảy ra với dữ liệu cũ? VACUUM, bloat và transaction ID wraparound liên quan gì đến nhau, và transaction dài gây hại ra sao?',
+  q: 'PostgreSQL MVCC: UPDATE tạo phiên bản dòng mới, dữ liệu cũ ra sao, và VACUUM/bloat/wraparound liên quan thế nào? Transaction dài gây hại thế nào?',
   a: `**Tóm tắt:** Trong MVCC của PostgreSQL, mỗi dòng mang {{xmin}} (transaction id tạo ra nó) và {{xmax}} (transaction id xoá/cập nhật nó). Mỗi lần {{UPDATE}} tạo **một tuple mới** và đánh dấu tuple cũ bằng {{xmax}} – dữ liệu cũ **không bị xoá ngay**, nó thành **dead tuple** và chỉ được dọn khi {{VACUUM}} chạy. Tích luỹ dead tuple tạo ra **bloat**. Song song, transaction id là 32 bit (~4,3 tỷ); nếu vòng sắp hết mà tuple cũ chưa được "đóng băng" thì xảy ra **wraparound** và PostgreSQL có thể **từ chối nhận lệnh ghi**. **Transaction dài là thủ phạm của cả hai**.
 
 ### Hiểu nhanh
@@ -6569,7 +6569,7 @@ spring:
 },
 {
   id: 'spring-035', topic: 'spring', level: 'senior',
-  q: 'Flyway phân biệt versioned (V__) và repeatable (R__) migration thế nào? Checksum trong bảng history có tác dụng gì, bạn xử lý lỗi "checksum mismatch" ra sao, và có bao giờ được sửa lại file migration đã chạy?',
+  q: 'Flyway phân biệt versioned (V__) và repeatable (R__) migration thế nào? Checksum trong bảng history có tác dụng gì, xử lý lỗi \'checksum mismatch\' ra sao, và có bao giờ được sửa file migration đã chạy?',
   a: `**Tóm tắt:** Versioned (V__) chạy đúng một lần theo thứ tự phiên bản; repeatable (R__) chạy lại khi nội dung thay đổi và luôn sau các versioned còn thiếu. Checksum ghi vào bảng {{flyway_schema_history}}; lỗi "checksum mismatch" nghĩa là file đã đổi sau khi đã chạy - cách xử lý chuẩn là **thêm migration mới**, không sửa file cũ; {{repair}} chỉ dùng khi có chủ ý và review.
 
 ### Hai kiểu và checksum
@@ -6662,7 +6662,7 @@ Không cần bean riêng thì chỉnh yaml: {{spring.jackson.serialization.*}}, 
 },
 {
   id: 'spring-037', topic: 'spring', level: 'senior',
-  q: 'Serialise một entity Hibernate ra JSON: một endpoint trả response có thêm "hibernateLazyInitializer", endpoint khác nổ StackOverflowError vì quan hệ hai chiều. Proxy Hibernate tương tác với Jackson ra sao, cấu hình lớp an toàn nào cần thiết, và vì sao DTO projection vẫn là lựa chọn bền?',
+  q: 'Serialize entity Hibernate ra JSON gặp {{hibernateLazyInitializer}} và StackOverflowError do quan hệ hai chiều: proxy Jackson ra sao, cấu hình an toàn nào cần thiết, vì sao DTO projection bền hơn?',
   a: `**Tóm tắt:** Relation LAZY chưa fetch là một proxy Hibernate (subclass sinh runtime); Jackson serialise qua getter nên gọi lên proxy: hoặc kích hoạt lazy load khi session còn mở (N+1 ngay lúc serialise), hoặc {{LazyInitializationException}} khi session đã đóng, hoặc lộ property nội bộ {{hibernateLazyInitializer}}/{{handler}}. Quan hệ hai chiều không cắt một phía tạo vòng đệ quy vô hạn - StackOverflowError. JSON nên do DTO mô tả; annotation trên entity chỉ là lớp mạng an toàn.
 
 ### Proxy gặp Jackson ra sao
@@ -6708,7 +6708,7 @@ Vòng đệ quy hai chiều trên entity cũ có thể dùng {{@JsonManagedRefer
 },
 {
   id: 'spring-038', topic: 'spring', level: 'lead',
-  q: 'Service chạy ổn ở local nhưng ở prod, lần boot sau nổ "Migration checksum mismatch", còn một vài route ít dùng báo "column does not exist". Schema prod đã trôi lệch khỏi các file migration: drift hình thành ra sao, bạn xử lý thế nào khi nó lộ ra, và chính sách nào ngăn nó lặp lại?',
+  q: 'Local ổn nhưng prod boot nổ Migration checksum mismatch, vài route báo column does not exist. Schema prod lệch khỏi migration (drift) hình thành thế nào, xử lý ra sao và ngăn lặp lại thế nào?',
   a: `**Tóm tắt:** Schema drift là khi DB thật của một môi trường khác với cái các file migration mô tả: một ALTER chạy tay để dập sự cố, script của service khác, merge trễ, hay restore cũ. Nó lộ theo hai bản mặt: boot fail tại validate (checksum mismatch) hoặc lỗi runtime "column does not exist" trên một đường API ít đi. Tôi xử lý bằng quy trình so-diff - forward-fix - repair có review, và ngăn lặp bằng chính sách "schema chỉ đi qua migration" kèm flyway validate trong CI.
 
 ### Drift hình thành theo đường nào
@@ -7008,7 +7008,7 @@ Second-level cache chia sẻ entity/collection giữa các Session, phù hợp d
 
 {
   id: 'jpa-028', topic: 'jpa', level: 'mid',
-  q: 'Bạn thêm file data.sql để seed dữ liệu nhưng app không nạp; một lần khác script chạy trước Flyway nên lỗi bảng chưa tồn tại. Script SQL init của Boot (schema.sql/data.sql, {{spring.sql.init.mode}}) chạy khi nào, {{spring.jpa.defer-datasource-initialization}} giải quyết gì, và vì sao với hệ thật nên chọn một đường duy nhất cho schema?',
+  q: '{{data.sql}} không được nạp, một lần script chạy trước Flyway nên chưa có bảng: {{spring.sql.init.mode}} chạy khi nào, {{spring.jpa.defer-datasource-initialization}} giải quyết gì, và vì sao hệ thật nên chỉ chọn một đường cho schema?',
   a: `**Tóm tắt:** Boot có ba cơ chế dựng schema/seed chồng nhau: Hibernate {{ddl-auto}}, script init ({{schema.sql}}/{{data.sql}}) và công cụ migration (Flyway). Trộn cả ba là nguồn lỗi thứ tự kinh điển. Hai điểm mấu chốt: {{spring.sql.init.mode}} mặc định embedded nên trên DB thật data.sql không chạy cho tới khi bật {{always}}; còn {{spring.jpa.defer-datasource-initialization}} dời script chạy sau schema của Hibernate. Khi có Flyway, schema và seed cần nhất quán thuộc về migration.
 
 ### Mỗi cơ chế chạy lúc nào
@@ -7099,7 +7099,7 @@ Index GIN tạo trong migration cho những mẫu query thật sự cần; mỗi
 },
 {
   id: 'db-031', topic: 'db', level: 'senior',
-  q: 'Một job chạy mỗi 5 phút trên 3 pod phải chạy đúng một instance. Team định dùng file lock trên volume chung; bạn đề xuất Postgres advisory lock: {{pg_try_advisory_lock}} khác {{pg_advisory_xact_lock}} thế nào, rủi ro gì với connection pool, và so với SKIP LOCKED queue hay ShedLock thì chọn khi nào?',
+  q: 'Một job chạy mỗi 5 phút trên 3 pod phải chạy đúng một instance. Bạn đề xuất Postgres advisory lock {{pg_try_advisory_lock}} khác {{pg_advisory_xact_lock}} thế nào, rủi ro gì với connection pool, và so với SKIP LOCKED hay ShedLock thì chọn khi nào?',
   a: `**Tóm tắt:** Advisory lock là khoá không gắn vào bảng nào, Postgres cấp theo key số 64-bit bạn tự chọn (ví dụ hash tên job). Session-level ({{pg_advisory_lock}}/{{pg_try_advisory_lock}}) giữ đến khi unlock hoặc connection đóng; transaction-level ({{pg_advisory_xact_lock}}) tự nhả khi COMMIT/ROLLBACK. Với connection pool, rủi ro lớn nhất là lấy và nhả khoá trên hai connection khác nhau - gói phần công việc trong một transaction là cách né cả hai. File lock trên volume chung không đáng tin cho môi trường nhiều pod.
 
 ### Hiểu nhanh
@@ -7193,7 +7193,7 @@ Hệ thống chốt báo cáo hôm qua gửi email mỗi lúc 08:00 trên 3 repl
 },
 {
   id: 'db-032', topic: 'db', level: 'senior',
-  q: 'Bảng {{orders}} trên MySQL InnoDB đang dùng {{CHAR(36)}} UUIDv4 làm PRIMARY KEY; khi lên 200 triệu dòng, insert chậm dần và buffer pool hit rate tụt. Vì sao kiểu ID lại ảnh hưởng tới hiệu năng ghi như vậy, và bạn chọn giữa auto-increment, UUIDv4, UUIDv7/ULID, Snowflake thế nào?',
+  q: 'Bảng orders trên MySQL InnoDB dùng {{CHAR(36)}} UUIDv4 làm PRIMARY KEY; lên 200 triệu dòng insert chậm dần, buffer pool hit tụt. Vì sao kiểu ID ảnh hưởng ghi, và chọn auto-increment/UUIDv4/UUIDv7/ULID/Snowflake thế nào?',
   a: `**Tóm tắt:** Trong InnoDB, PRIMARY KEY chính là clustered index: dòng dữ liệu nằm trong lá B+tree, sắp theo PK. ID tăng dần thì mọi insert dồn vào trang cuối (ghi tuần tự, trang đầy ~15/16); UUIDv4 ngẫu nhiên thì mỗi insert rơi vào một trang bất kỳ, gây page split, trang chỉ đầy 1/2 đến 15/16, và cần cả index nằm trong RAM. Thêm nữa, mọi secondary index đều chứa PK, nên PK 36 byte làm mọi index phình ra. Chọn ID có thứ tự theo thời gian (BIGINT, UUIDv7, Snowflake), lưu dạng nhị phân gọn.
 
 ### Bước 1: clustered index lưu dữ liệu thế nào
@@ -7266,7 +7266,7 @@ PostgreSQL lưu bảng dạng heap (dòng không sắp theo PK), nên UUIDv4 ch�
 },
 {
   id: 'db-033', topic: 'db', level: 'senior',
-  q: 'Trên MySQL InnoDB (REPEATABLE READ), hai request đặt cùng một ghế chạy: {{SELECT ... WHERE seat_id = 15 FOR UPDATE}}, không thấy dòng nào, rồi {{INSERT}}. Thỉnh thoảng một request bị lỗi 1213 Deadlock. Giải thích gap lock / next-key lock gây ra deadlock này, đọc {{SHOW ENGINE INNODB STATUS}} thế nào, và sửa ra sao?',
+  q: 'Hai request trên MySQL InnoDB (REPEATABLE READ) cùng {{SELECT ... FOR UPDATE}} ghế 15 không thấy dòng rồi {{INSERT}}, thỉnh thoảng deadlock 1213. Vì sao gap lock gây ra, đọc trạng thái InnoDB thế nào và sửa ra sao?',
   a: `**Tóm tắt:** Ở REPEATABLE READ, khi locking read tìm một key không tồn tại, InnoDB khoá **khoảng trống (gap)** quanh vị trí đó để chặn phantom. Gap lock của hai transaction không xung đột nhau, nên cả hai cùng giữ được; nhưng INSERT cần **insert intention lock**, mà khoá này xung đột với gap lock của bên kia. Hai bên chờ nhau thì deadlock. Sửa bằng cách INSERT thẳng và bắt lỗi duplicate key (dựa vào unique index), hoặc dùng READ COMMITTED, và luôn có retry.
 
 ### Bước 1: InnoDB có những loại khoá dòng nào
@@ -7340,7 +7340,7 @@ Cách đọc: {{lock_mode X}} = next-key lock; {{locks rec but not gap}} = recor
 },
 {
   id: 'db-034', topic: 'db', level: 'senior',
-  q: 'Trên PostgreSQL mặc định READ COMMITTED, code Java đọc số dư, tính trong app rồi {{UPDATE account SET balance = :newBalance}}, và thỉnh thoảng mất tiền. Khi hai transaction cùng sửa một dòng, PostgreSQL xử lý thế nào ở READ COMMITTED, REPEATABLE READ và SERIALIZABLE? Bạn sửa và retry ra sao?',
+  q: 'Code Java đọc số dư, tính trong app rồi ghi bằng {{UPDATE account SET balance = :newBalance}}, thỉnh thoảng mất tiền. PostgreSQL xử lý hai transaction sửa cùng dòng thế nào ở READ COMMITTED, REPEATABLE READ và SERIALIZABLE, và bạn sửa, retry ra sao?',
   a: `**Tóm tắt:** Ở READ COMMITTED, UPDATE gặp dòng đang bị người khác sửa sẽ **chờ**, rồi khi bên kia commit thì **đánh giá lại điều kiện WHERE trên phiên bản mới** và cập nhật tiếp. Nó không kiểm tra lại giá trị bạn đã đọc trước đó trong app, nên "đọc, tính, ghi" bị lost update. Sửa bằng UPDATE nguyên tử ({{balance = balance - 100}}), khoá dòng ({{FOR UPDATE}}), optimistic version, hoặc isolation cao hơn; hai mức cao hơn báo lỗi SQLSTATE 40001 và **bắt buộc retry cả transaction**.
 
 ### Bước 1: lost update xảy ra thế nào
@@ -7482,7 +7482,7 @@ Replica dùng slot sẽ không mất WAL, nhưng replica lag lớn đồng nghĩ
 },
 {
   id: 'db-036', topic: 'db', level: 'lead',
-  q: 'Bạn chạy {{ALTER TABLE orders ADD COLUMN note VARCHAR(255)}} (online DDL, ALGORITHM=INSTANT) trên MySQL 8 lúc 10 giờ sáng. Câu lệnh treo, và trong vài giây mọi API đọc/ghi bảng {{orders}} đều treo theo, connection pool cạn. Chuyện gì đã xảy ra, bạn cứu sự cố thế nào, và đặt timeout gì để không lặp lại?',
+  q: 'Chạy {{ALTER TABLE orders ADD COLUMN note VARCHAR(255)}} (ALGORITHM=INSTANT) trên MySQL 8 lúc 10 giờ sáng: câu lệnh treo, mọi API trên bảng {{orders}} treo theo, pool cạn. Chuyện gì đã xảy ra, cứu thế nào và đặt timeout gì để không lặp lại?',
   a: `**Tóm tắt:** Một transaction dài (thường là phiên "Sleep" quên commit) đang giữ **metadata lock (MDL)** dạng shared trên bảng. ALTER TABLE, dù INSTANT, vẫn cần MDL exclusive trong chốc lát nên phải chờ; và vì yêu cầu exclusive đang xếp hàng, **mọi câu lệnh mới trên bảng cũng xếp hàng sau nó**. Cứu: tìm và KILL phiên đang giữ transaction (hoặc huỷ ALTER). Phòng: {{lock_wait_timeout}} ngắn cho phiên DDL, cảnh báo transaction dài, timeout ở tầng app và DB.
 
 ### Bước 1: metadata lock là gì
@@ -7625,7 +7625,7 @@ MySQL: trước có {{Using filesort}} trong cột Extra; sau là {{Backward ind
 },
 {
   id: 'db-038', topic: 'db', level: 'senior',
-  q: 'Job đồng bộ cần ghi 2 triệu dòng giá sản phẩm mỗi đêm (dòng nào có rồi thì cập nhật) và đang chạy mất 3 giờ bằng vòng lặp {{save()}} từng dòng. Bạn tăng tốc thế nào ở tầng JDBC/SQL: batch, multi-row insert, COPY, upsert {{ON CONFLICT}} / {{ON DUPLICATE KEY UPDATE}}, và những bẫy nào cần biết?',
+  q: 'Job ghi 2 triệu dòng giá mỗi đêm (có rồi thì cập nhật) bằng vòng lặp {{save()}} từng dòng mất 3 giờ. Bạn tăng tốc bằng batch, multi-row insert, COPY và upsert ({{ON CONFLICT}}, {{ON DUPLICATE KEY UPDATE}}) thế nào, và cần tránh bẫy nào?',
   a: `**Tóm tắt:** Thời gian chủ yếu mất vào **round-trip mạng và commit từng dòng**, không phải vào việc ghi. Gom thành batch (JDBC {{addBatch}}), bật driver viết lại thành multi-row insert ({{reWriteBatchedInserts}} cho PostgreSQL, {{rewriteBatchedStatements}} cho MySQL), commit theo lô vài nghìn dòng, và dùng upsert một câu thay cho "SELECT rồi INSERT/UPDATE". Với nạp thô số lượng rất lớn, {{COPY}} (PostgreSQL) là nhanh nhất.
 
 ### Bước 1: tiền đi đâu
@@ -7697,7 +7697,7 @@ COPY bỏ qua gần như toàn bộ chi phí từng câu lệnh. MySQL tương �
 },
 {
   id: 'db-039', topic: 'db', level: 'lead',
-  q: 'Bạn cần export 5 triệu dòng giao dịch từ PostgreSQL mỗi đêm cho bộ phận đối soát. Phiên bản hiện tại dùng {{LIMIT 1000 OFFSET n}} và càng về cuối càng chậm, có đêm chết giữa chừng phải chạy lại từ đầu. Ở tầng database và JDBC, bạn thiết kế lại thế nào: keyset, streaming cursor, checkpoint/resume, đọc từ replica?',
+  q: 'Export 5 triệu dòng giao dịch PostgreSQL mỗi đêm bằng {{LIMIT 1000 OFFSET n}} càng về cuối càng chậm, chết giữa chừng phải chạy lại. Bạn thiết kế lại ở tầng DB và JDBC (keyset, streaming, checkpoint/resume, replica) thế nào?',
   a: `**Tóm tắt:** OFFSET buộc DB đọc rồi **vứt bỏ** n dòng mỗi trang, nên tổng chi phí tăng theo bình phương. Thay bằng **keyset** ({{WHERE (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT 5000}}): mỗi trang là một lần nhảy index, chi phí gần như hằng số, và khoá cuối của trang chính là **checkpoint** để chạy tiếp sau sự cố. Streaming cursor (fetchSize) cho một query duy nhất nhưng giữ transaction mở suốt quá trình; đọc từ replica để không ảnh hưởng primary nhưng phải xử lý xung đột recovery.
 
 ### Bước 1: vì sao OFFSET chậm dần
@@ -8627,7 +8627,7 @@ Suite 900 test mất 24 phút. Log cho thấy context được khởi tạo **63
   id: 'jpa-038',
   topic: 'jpa',
   level: 'senior',
-  q: 'Dirty checking (cơ chế tự phát hiện thay đổi) trong Hibernate hoạt động bên trong như thế nào: snapshot được lưu ở đâu, so sánh diễn ra lúc nào, chi phí với persistence context lớn ra sao? Bytecode enhancement và read-only hint giúp gì?',
+  q: 'Dirty checking trong Hibernate hoạt động bên trong như thế nào: snapshot được lưu ở đâu, so sánh diễn ra lúc nào, chi phí với persistence context lớn ra sao, và Bytecode enhancement cùng read-only hint giúp gì?',
   a: `**Tóm tắt:** Dirty checking (kiểm tra "bẩn" - tự phát hiện entity nào đã bị sửa) hoạt động dựa trên **snapshot** (ảnh chụp trạng thái lúc load): khi Hibernate nạp một entity vào persistence context (ngữ cảnh bền vững - vùng nhớ tạm của một phiên làm việc với DB, giống "sổ nháp" theo dõi mọi object đang quản lý), nó lưu một bản sao mảng giá trị các trường. Lúc flush (đồng bộ thay đổi xuống DB), Hibernate duyệt từng entity managed (đang được quản lý), so sánh giá trị hiện tại với snapshot từng trường; nếu khác thì sinh câu {{UPDATE}}. Persistence context càng lớn thì duyệt và so sánh càng tốn CPU/bộ nhớ. **Bytecode enhancement** (cải tiến bytecode - Hibernate sửa mã đã biên dịch của entity để gắn cơ chế theo dõi) cho phép dirty tracking (theo dõi thay đổi) trực tiếp, giảm so sánh; **read-only hint** báo Hibernate bỏ snapshot/không dirty-check cho truy vấn chỉ đọc.
 
 ### Bước 1: "Cái gì" - snapshot và identity map
@@ -8712,7 +8712,7 @@ Job closing ngày đọc 50.000 đơn hàng, cập nhật trạng thái thành "
   id: 'jpa-039',
   topic: 'jpa',
   level: 'senior',
-  q: 'Flush (đồng bộ persistence context xuống DB) và ActionQueue (hàng đợi hành động) trong Hibernate hoạt động thế nào? FlushMode AUTO nghĩa là gì, và vì sao thứ tự insert → update → delete trong ActionQueue có thể gây lỗi unique constraint khi bạn xoá rồi thêm lại cùng key trong một transaction?',
+  q: 'Flush và ActionQueue trong Hibernate hoạt động thế nào, {{FlushMode.AUTO}} nghĩa là gì, và vì sao thứ tự insert, update, delete có thể gây lỗi unique constraint khi xoá rồi thêm lại cùng key trong một transaction?',
   a: `**Tóm tắt:** Flush (đồng bộ) là lúc Hibernate chuyển các thay đổi trong persistence context (vùng nhớ quản lý entity) thành câu SQL theo **ActionQueue** (hàng đợi hành động nội bộ). Với {{FlushMode.AUTO}} (mặc định), Hibernate tự flush trước commit và trước một số query cần kết quả nhất quán. ActionQueue thực thi theo thứ tự cố định: **insert → update → (collection) → delete** (theo nhóm hành động); nếu trong cùng transaction bạn xóa một dòng rồi tạo dòng mới có **cùng unique key** (khóa duy nhất, ví dụ email unique), INSERT có thể chạy trước DELETE → DB báo vi phạm unique constraint dù về logic bạn "đã xóa trước".
 
 ### Bước 1: Thuật ngữ nền tảng
@@ -8794,7 +8794,7 @@ Chức năng đổi email khách hàng: code xóa hàng cũ (remove) rồi lưu 
   id: 'jpa-042',
   topic: 'jpa',
   level: 'senior',
-  q: 'FlushMode (chế độ flush) AUTO hoạt động thế nào, đặc biệt là auto-flush trước khi chạy JPQL/HQL? Persistence context có thể gây "thấy dữ liệu mình vừa sửa trong bộ nhớ" ra sao, và vì sao đôi khi bạn gặp flush ngoài ý muốn làm chậm request?',
+  q: 'FlushMode (chế độ flush) AUTO hoạt động thế nào, đặc biệt là auto-flush trước khi chạy JPQL/HQL, và persistence context có thể gây "thấy dữ liệu mình vừa sửa trong bộ nhớ" ra sao, vì sao đôi khi bạn gặp flush ngoài ý muốn làm chậm request?',
   a: `**Tóm tắt:** {{FlushMode.AUTO}} (mặc định của Hibernate/JPA trong nhiều cấu hình) cho phép Hibernate **tự flush** trước commit và **trước khi thực thi JPQL/HQL** nếu thay đổi trong persistence context có thể ảnh hưởng kết quả truy vấn (thường xét theo bảng/không gian entity liên quan). Điều này giúp query nhìn thấy thay đổi chưa commit trong cùng unit of work, nhưng có thể gây flush tốn kém hoặc lỗi ràng buộc sớm. {{FlushMode.COMMIT}} chỉ flush lúc commit, còn {{MANUAL}} (chỉ có ở Hibernate) chỉ flush khi gọi {{flush()}}; cả hai — nhanh hơn cho luồng đọc nhưng dễ trả kết quả "cũ" so với thay đổi trong bộ nhớ.
 
 ### Bước 1: Thuật ngữ
@@ -9113,7 +9113,7 @@ Xử lý: tắt L2 cache cho bảng dữ liệu thay đổi liên tục như gi�
   id: 'jpa-046',
   topic: 'jpa',
   level: 'senior',
-  q: 'Hibernate 6 xử lý query thế nào qua SQM (Semantic Query Model - mô hình ngữ nghĩa truy vấn) và query plan cache (cache kế hoạch truy vấn)? {{hibernate.query.in_clause_parameter_padding}} giải quyết vấn đề gì, và bạn cần lưu ý gì khi bật?',
+  q: 'Hibernate 6 xử lý query thế nào qua SQM và query plan cache, {{hibernate.query.in_clause_parameter_padding}} giải quyết vấn đề gì, và bạn cần lưu ý gì khi bật?',
   a: `**Tóm tắt:** Từ Hibernate 6, HQL/Criteria được phân tích thành **SQM** (cây ngữ nghĩa gắn với model entity), sau đó chuyển thành **SQL AST** và SQL cuối cùng; kế hoạch biên dịch (plan) có thể được **cache** để tránh parse/translate lặp lại. Vấn đề thực tế: câu {{IN (:ids)}} với số lượng tham số thay đổi tạo ra **nhiều SQL text khác nhau** → nhiều plan/statement cache entry (ở Hibernate và/hoặc DB) → tốn bộ nhớ, giảm hiệu quả. {{hibernate.query.in_clause_parameter_padding}} (mặc định **bật** từ Hibernate 6.2, có thể tắt nếu cần) **đệm** số tham số {{IN}} lên các kích thước "bậc" (power-of-two hoặc mức padding) để tái dùng SQL/plan.
 
 ### Bước 1: Thuật ngữ
@@ -9192,7 +9192,7 @@ Xử lý: bật {{hibernate.query.in_clause_parameter_padding}} (mặc định b
   id: 'jpa-047',
   topic: 'jpa',
   level: 'lead',
-  q: 'Batch insert (ghi hàng loạt) trong Hibernate 6: vì sao id {{IDENTITY}} (DB tự tăng) phá batching, cách dùng {{SEQUENCE}} + pooled/pooled-lo optimizer (bộ tối ưu cấp id theo "bể") hoạt động thế nào, và bạn kiểm chứng/tuning trên production ra sao khi có quan hệ cha-con và ràng buộc?',
+  q: 'Batch insert Hibernate 6: vì sao {{IDENTITY}} phá batching, và {{SEQUENCE}} + pooled/pooled-lo optimizer hoạt động thế nào? Kiểm chứng/tuning trên production (quan hệ cha-con, ràng buộc) ra sao?',
   a: `**Tóm tắt:** JDBC batching chỉ hiệu quả khi Hibernate gửi được **nhiều statement cùng loại liên tiếp**. Với {{GenerationType.IDENTITY}}, DB sinh id **sau INSERT** nên Hibernate truyền thống phải {{insert}} từng row để lấy generated key → **khó gom batch** theo cách mong muốn (PostgreSQL 10+ hỗ trợ {{INSERT ... RETURNING}} cho phép batch một phần, MySQL thì không). Với {{SEQUENCE}}, Hibernate lấy id **trước** (gọi sequence), có thể gán id vào entity và gom nhiều {{INSERT}}; **pooled optimizer** ({{@SequenceGenerator}} với {{allocationSize > 1}}, Hibernate dùng pooled strategy phù hợp) xin DB một "bể" giá trị (increment step) và cấp phát trong bộ nhớ, giảm round-trip gọi sequence. Trên production cần đo round-trip, thứ tự insert ({{order_inserts}}), cascade cha-con, và thống nhất {{allocationSize}} với {{INCREMENT BY}} của sequence.
 
 ### Bước 1: Thuật ngữ
@@ -9282,7 +9282,7 @@ Xử lý: chuyển sang {{GenerationType.SEQUENCE}} với {{@SequenceGenerator(a
   id: 'jpa-048',
   topic: 'jpa',
   level: 'senior',
-  q: 'ActionQueue (hàng đợi hành động) của Hibernate flush theo thứ tự insert→update→delete: ngoài case {{remove()}}+{{persist()}} cùng unique key, những biến thể "góc sâu" nào gây vi phạm unique/FK (thay thế phần tử {{orphanRemoval}} collection, đổi natural key, soft delete với partial unique index, constraint {{DEFERRABLE}} trên PostgreSQL), và bạn xử lý đúng cách thế nào?',
+  q: 'ActionQueue của Hibernate flush insert trước delete gây lỗi unique/FK khi xóa rồi thêm lại cùng khóa. Các biến thể {{orphanRemoval}}, đổi natural key, soft delete, {{DEFERRABLE}} xử lý đúng cách thế nào?',
   a: `**Tóm tắt:** Hibernate gom thay đổi managed rồi flush theo **ActionQueue** (nhóm insert, update, collection, delete… theo quy tắc nội bộ nhằm an toàn FK và tối ưu). Thứ tự thực thi **không** bám theo thứ tự bạn gọi method Java; một hệ quả nổi tiếng là **INSERT có thể chạy trước DELETE**, nên "xóa rồi thêm lại" cùng **unique constraint** (ràng buộc duy nhất - DB cấm trùng giá trị) có thể fail trong cùng transaction. Góc sâu: (1) {{orphanRemoval}} collection thay phần tử cùng business key, (2) đổi **natural key** (khóa nghiệp vụ như mã/email) khi còn tham chiếu, (3) soft delete ({{@SQLDelete}}/cờ {{deleted_at}}) biến "DELETE SQL" thành UPDATE nhưng unique thường vẫn áp cho cả dòng đã xóa mềm nếu index thiết kế sai, (4) PostgreSQL {{DEFERRABLE INITIALLY DEFERRED}} dời kiểm tra unique đến cuối transaction (giúp case hiếm) nhưng đổi thời điểm lỗi và tăng độ phức tạp. Xử lý chuẩn: {{flush()}} tường minh đúng điểm, ưu tiên UPDATE/merge theo id ổn định, thiết kế partial unique index cho soft delete, và viết integration test trên DB thật.
 
 ### Bước 1: Thuật ngữ (từ gốc)
@@ -9431,7 +9431,7 @@ Xử lý cuối: giữ query cha phân trang lấy 50 id đơn (an toàn với p
   id: 'db-040',
   topic: 'db',
   level: 'senior',
-  q: 'Chỉ mục B-tree hoạt động bên trong thế nào: trang (page), fan-out, chiều cao cây, quét chỉ mục (index-only scan) và visibility map của PostgreSQL? Tại sao khóa chính UUID v4 ngẫu nhiên làm chỉ mục phình to và chậm hơn so với UUID v7 hay khóa tăng dần?',
+  q: 'B-tree bên trong hoạt động thế nào (page, fan-out, chiều cao cây, index-only scan, visibility map)? Vì sao khóa chính UUID v4 ngẫu nhiên làm chỉ mục phình to, chậm hơn UUID v7 hay khóa tăng dần?',
   a: `**Tóm tắt:** Chỉ mục B-tree (hiện đại thường là biến thể B+tree) là cây cân bằng, mỗi nút của cây là một trang dữ liệu (page) – 8KB ở PostgreSQL, 16KB ở InnoDB/MySQL. Mỗi trang chứa vài trăm khóa nên cây chỉ cao 3–4 tầng cho hàng trăm triệu dòng, và tìm một dòng chỉ tốn vài lần đọc trang thay vì quét bảng. Nút lá được nối thành danh sách nên truy vấn khoảng (BETWEEN) và sắp xếp cũng tận dụng được chỉ mục. Composite index tuân theo quy tắc "cột trái nhất trước" (leftmost prefix): index (a, b, c) giúp khi lọc theo a, hoặc a và b, nhưng thường không giúp khi chỉ lọc theo b. Covering index chứa đủ cột mà câu hỏi cần nên cơ sở dữ liệu trả kết quả chỉ từ chỉ mục, không đọc bảng (index-only scan). PostgreSQL dùng visibility map (bản đồ đánh dấu trang heap mà mọi dòng đều hiển thị) để biết một trang chỉ mục có thể trả lời mà không nhìn vào bảng heap. UUID v4 ngẫu nhiên ghi vào các trang khắp nơi → tách trang (page split), chỉ mục phình lớn, hiệu quả bộ nhớ đệm kém; UUID v7 có thứ tự theo thời gian và khóa BIGINT tăng dần ghi liền kề ở mép phải → nhỏ gọn, ghi nhanh.
 
 ### Trang, fan-out, chiều cao cây
@@ -9489,7 +9489,7 @@ Xử lý: thiết kế lại khóa chính dùng {{BIGINT GENERATED BY DEFAULT AS
   id: 'db-041',
   topic: 'db',
   level: 'lead',
-  q: 'Commit trong cơ sở dữ liệu được bền vững thế nào: WAL, fsync và checkpoint? Tham số synchronous_commit và full_page_writes nghĩa gì, và vì sao nhiều giao dịch ghi lại làm checkpoint spikes (biến cố ghi ổ đĩa)?',
+  q: 'Commit bền vững nhờ WAL, fsync, checkpoint. synchronous_commit và full_page_writes nghĩa gì, và sao nhiều giao dịch ghi lại làm checkpoint spikes?',
   a: `**Tóm tắt:** Khi ứng dụng lệnh COMMIT, cơ sở dữ liệu không trả "thành công" trước khi nhật ký thay đổi (WAL – Write-Ahead Log, hay redo log ở MySQL) đã được ghi xuống ổ cứng qua fsync; trang dữ liệu thực sự được ghi chậm sau bởi quy trình nền. Đây là lý do commit bền vững: mất điện sau khi nhận thông báo thành công, dữ liệu đã an toàn trong WAL và có thể replay lại khi khởi động. synchronous_commit quyết định commit chờ đến đâu: on (chờ fsync trên primary, an toàn nhất, chậm nhất), remote_write (chờ replica nhận WAL), remote_apply (chờ replica áp dụng xong, chậm nhất nhưng đọc replica ngay sau commit không lạc), off (không chờ, nhanh nhất nhưng có thể mất giao dịch vừa commit khi mất điện). full_page_writes ghi toàn bộ ảnh chụp trang vào WAL lần đầu trang bị sửa sau mỗi checkpoint, để phòng trang bị "rách" (torn page) khi hệ thống ngừng đột ngột giữa lúc ghi trang 8KB. Checkpoint spikes là hiện tượng nhiều trang đã sửa cùng lúc bị đẩy xuống đĩa trong khoảng thời gian ngắn → ổ đĩa bị ép, latency truy vấn nhảy cao.
 
 ### WAL và fsync, từng bước
@@ -9548,7 +9548,7 @@ Xử lý: tăng {{max_wal_size}} lên 4 GB để checkpoint giãn ra, giữ {{ch
   id: 'db-042',
   topic: 'db',
   level: 'senior',
-  q: 'Trong MySQL InnoDB, tại sao chỉ mục phụ luôn dẫn trở lại chỉ mục nhóm, và gap lock / next-key lock ở mức REPEATABLE READ lại gây deadlock khi nhiều yêu cầu chèn dữ liệu cùng lúc? Đọc SHOW ENGINE INNODB STATUS thế nào để tìm nguyên nhân, và sửa thế nào?',
+  q: 'MySQL InnoDB: vì sao chỉ mục phụ luôn dẫn trở lại chỉ mục nhóm, và gap lock/next-key lock ở REPEATABLE READ gây deadlock khi chèn đồng thời? Bạn đọc {{SHOW ENGINE INNODB STATUS}} thế nào để tìm nguyên nhân và sửa ra sao?',
   a: `**Tóm tắt:** InnoDB lưu bảng dưới dạng chỉ mục nhóm (clustered index): nút lá của chỉ mục theo khóa chính chứa toàn bộ dữ liệu dòng, nên tìm theo khóa chính chỉ cần đi qua một cây. Chỉ mục phụ lưu các khóa của nó kèm giá trị khóa chính, nên đọc qua chỉ mục phụ mất hai bước: tìm trong chỉ mục phụ để có khóa chính, rồi tra clustered index để lấy toàn bộ dòng. Ở mức REPEATABLE READ (mặc định MySQL), InnoDB dùng khoá khoảng (gap lock) để chặn các dòng mới chèn vào khoảng đã đọc, và khoá next-key lock (khoá khoảng cộng bản ghi) để chặn cả bản ghi hiện tại. Deadlock khi chèn thường đến từ hai mẫu: (1) nhiều giao dịch cùng chèn một khóa duy nhất mà giao dịch giữ khóa đó rollback, các giao dịch đang chờ cùng giữ shared lock rồi cùng xin exclusive lock; (2) hai batch chèn/cập nhật các khóa theo thứ tự ngược nhau. MySQL chọn một giao dịch làm bị thương (victim), rollback và trả lỗi 1213 (SQLSTATE 40001); ứng dụng phải bắt lỗi và thử lại bằng giao dịch mới.
 
 ### Chỉ mục nhóm và chỉ mục phụ
@@ -9678,7 +9678,7 @@ Xử lý: tắt {{spring.jpa.open-in-view}}, load dữ liệu trong service bằ
   id: 'db-044',
   topic: 'db',
   level: 'senior',
-  q: 'Replication lag là gì, và sao sau khi ghi xong ứng dụng đọc replica lại không thấy dữ liệu vừa ghi? Bạn đo lag thế nào, và đảm bảo "đọc lại chính dữ liệu mình vừa ghi" (read-your-writes) trong Spring thế nào?',
+  q: 'Replication lag là gì, sao ghi xong đọc replica không thấy dữ liệu vừa ghi? Đo lag thế nào, và đảm bảo read-your-writes trong Spring thế nào?',
   a: `**Tóm tắt:** Replication lag là khoảng thời gian giữa khi giao dịch commit trên primary (node ghi) và khi dữ liệu đó được ghi vào replica (node chỉ đọc). Vì nó, người dùng vừa chuyển tiền xong làm mới màn hình mà không thấy giao dịch – bản ghi chưa kịp được dẫn truyền từ primary sang replica. Dẫn truyền vật lý (streaming replication, mặc định PostgreSQL/MySQL) hoạt động bất đồng bộ: primary viết WAL/redo log, rồi đưa các bản ghi WAL qua mạng cho replica replay. Vì vậy commit trên primary trả thành công ngay, không cần chờ replica; lag có thể là vài miligiây đến vài phút tùy tải và tốc độ ổ đĩa replica. Đảm bảo đọc lại chính dữ liệu mình vừa ghi (read-your-writes) bằng ba cách: đọc từ primary ngay sau khi ghi của chính người dùng đó, route dính session (sticky routing) trong một thời gian nhẹ sau khi ghi, hoặc chờ replica phát sinh đến vị trí WAL (LSN) đã ghi trước khi cho đọc replica. Dữ liệu tài chính (số dư, trạng thái đơn) nên luôn đọc primary.
 
 ### Dẫn truyền từng bước
@@ -10397,7 +10397,7 @@ Sau deploy, endpoint thanh toán không còn rollback dù service vẫn có {{@T
   id: 'spring-057',
   topic: 'spring',
   level: 'senior',
-  q: 'Trong @Configuration, khi nào proxyBeanMethods=false làm hai lần gọi @Bean tạo ra hai object khác nhau? Bạn thiết kế cấu hình để giữ đúng singleton mà không phụ thuộc vào proxy thế nào?',
+  q: '{{@Configuration(proxyBeanMethods = false)}}: khi nào hai lần gọi {{@Bean}} trực tiếp tạo hai object khác nhau, và bạn giữ đúng singleton mà không phụ thuộc proxy bằng cách nào?',
   a: `**Tóm tắt:** {{@Configuration(proxyBeanMethods = true)}} mặc định dùng proxy để một lời gọi trực tiếp giữa các phương thức {{@Bean}} được điều hướng qua container, nhờ đó vẫn lấy bean đã quản lý. Khi đặt {{false}}, Spring không chặn lời gọi Java thông thường giữa các method; gọi trực tiếp method @Bean có thể tạo object mới. Cách ít bất ngờ nhất là truyền dependency qua tham số method.
 
 ### “Singleton” nghĩa là gì trong trường hợp này
@@ -10572,7 +10572,7 @@ Checkout ghi “PAYMENT_CAPTURED” trong REQUIRES_NEW rồi cập nhật order.
   id: 'jpa-049',
   topic: 'jpa',
   level: 'senior',
-  q: 'Trong một transaction, first-level cache khiến entity được quản lý không giống kết quả query mới nhất từ DB như thế nào? Bạn xử lý flush, clear hoặc refresh ra sao khi trộn JPA với bulk/native SQL?',
+  q: 'First-level cache trong transaction khiến entity khác kết quả query mới nhất từ DB như thế nào? Xử lý flush, clear, refresh ra sao khi trộn JPA với bulk/native SQL?',
   a: `**Tóm tắt:** First-level cache là persistence context gắn với một EntityManager/Session; nó giữ entity đã nạp theo khóa và bảo đảm cùng một identity trong phạm vi context. {{flush}} đẩy thay đổi đang chờ xuống DB, {{clear}} bỏ trạng thái quản lý trong context, còn {{refresh}} nạp lại một entity từ DB. Bulk JPQL/native SQL thường cập nhật DB mà không đồng bộ các object đang được quản lý, nên có thể tạo trạng thái cũ trong bộ nhớ.
 
 ### Một object Java và một hàng DB là hai lớp trạng thái
@@ -10794,7 +10794,7 @@ Một starter nội bộ tạo client bên thứ ba dù ứng dụng không cấ
   id: 'spring-061',
   topic: 'spring',
   level: 'senior',
-  q: 'Khi bật virtual thread trong Spring Boot 3.2+ ({{spring.threads.virtual.enabled=true}} trên Java 21+), connection pool (ví dụ HikariCP) và các tài nguyên bị giới hạn bị ảnh hưởng thế nào? Bạn cấu hình và đo lường ra sao để không làm hệ thống tệ hơn?',
+  q: 'Khi bật virtual thread trong Spring Boot 3.2+ ({{spring.threads.virtual.enabled=true}} trên Java 21+), connection pool như HikariCP bị ảnh hưởng thế nào? Bạn cấu hình và đo lường ra sao để hệ thống không tệ hơn?',
   a: `**Tóm tắt:** Virtual thread (luồng ảo: luồng nhẹ do JVM quản lý, có thể gắn/bỏ gắn trên ít carrier thread — luồng OS thật) giúp phục vụ rất nhiều request I/O blocking (chờ DB, HTTP, file) đồng thời mà không tốn một thread nền tảng cho mỗi request. Nhưng connection pool (bể kết nối: tập kết nối DB tái sử dụng có giới hạn, ví dụ HikariCP mặc định tối đa 10) không tự giãn theo số virtual thread, nên concurrency cao hơn có thể chỉ chuyển nút thắt sang "chờ lấy connection", làm latency đuôi tệ hơn. Cần giới hạn đồng thời ở biên tài nguyên, theo dõi hàng đợi pool và kiểm tra pinning (bị ghim: virtual thread giữ carrier thread, mất lợi ích).
 
 ### Cái gì — vì sao cần hiểu tác động lên pool
@@ -11521,7 +11521,7 @@ Hệ thống hủy đơn hàng hàng loạt: admin chọn 5000 đơn → bulk UP
   id: 'spring-063',
   topic: 'spring',
   level: 'senior',
-  q: 'Spring Boot 3.x hỗ trợ trả lỗi theo chuẩn Problem Details (RFC 9457, kế thừa RFC 7807) như thế nào? Bạn thiết kế API lỗi nhất quán với {{ProblemDetail}} và {{@ControllerAdvice}} ra sao để client dễ xử lý và không lộ thông tin nhạy cảm?',
+  q: 'Spring Boot 3.x hỗ trợ trả lỗi theo chuẩn Problem Details (RFC 9457, kế thừa RFC 7807) như thế nào, và bạn thiết kế API lỗi nhất quán với {{ProblemDetail}} và {{@ControllerAdvice}} ra sao để client dễ xử lý và không lộ thông tin nhạy cảm?',
   a: `**Tóm tắt:** Problem Details (RFC 9457) là chuẩn JSON mô tả lỗi HTTP với các trường {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}} và cho phép mở rộng. Spring Framework 6 / Boot 3 hỗ trợ {{ProblemDetail}} và content-type {{application/problem+json}}; dùng {{@RestControllerAdvice}} để map exception nghiệp vụ/validation thành lỗi có cấu trúc, mã lỗi ổn định và thông điệp an toàn.
 
 ### Cái gì — vì sao cần chuẩn lỗi
@@ -11592,7 +11592,7 @@ Hệ thống thanh toán có 12 API trả lỗi khác cấu trúc, một endpoin
   id: 'spring-064',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn triển khai observability (khả năng quan sát hệ thống) cho ứng dụng Spring Boot 3.x với Micrometer Observation và distributed tracing (truy vết phân tán) như thế nào? Metrics, traces, logs liên kết ra sao và cần lưu ý gì ở production?',
+  q: 'Bạn triển khai observability cho ứng dụng Spring Boot 3.x với Micrometer Observation và distributed tracing thế nào? Metrics, traces, logs liên kết ra sao và cần lưu ý gì ở production?',
   a: `**Tóm tắt:** Observability dựa trên ba tín hiệu: metrics (số đo tổng hợp như latency, tỉ lệ lỗi), traces (vết một request đi qua các service), logs (sự kiện chi tiết). Spring Boot 3 dùng Micrometer Observation API làm lớp trừu tượng: một observation có thể sinh cả timer metric lẫn span trace; Micrometer Tracing + bridge (OpenTelemetry hoặc Brave) truyền {{traceId/spanId}} qua HTTP/message và đưa vào MDC để log liên kết. Cần cấu hình sampling, propagation và kiểm soát chi phí.
 
 ### Cái gì — vì sao cần
@@ -11725,7 +11725,7 @@ API báo cáo đọc 50.000 Order: thiếu {{readOnly=true}} khiến Hibernate g
   id: 'db-057',
   topic: 'db',
   level: 'senior',
-  q: 'Trong Spring Data JPA, bạn so sánh phân trang bằng {{Page}}, {{Slice}} và keyset pagination (phân trang theo khóa/cursor) như thế nào? Ảnh hưởng tới truy vấn {{count}} và hiệu năng khi bảng lớn ra sao, và khi nào chọn cách nào?',
+  q: 'Trong Spring Data JPA, khi nào chọn {{Page}}, {{Slice}} hay keyset pagination, và truy vấn {{count}} ảnh hưởng hiệu năng bảng lớn thế nào?',
   a: `**Tóm tắt:** {{Page}} trả dữ liệu kèm tổng số phần tử (thường chạy thêm {{COUNT}}), {{Slice}} biết có trang tiếp theo không (lấy {{size+1}}) nhưng không đếm tổng, còn keyset/cursor pagination dùng điều kiện trên cột đã sắp xếp (ví dụ {{WHERE (created_at,id) < (...)}}) để nhảy thẳng bằng index, ổn định và nhanh ở trang sâu. Bảng lớn và luồng "cuộn tiếp" nên ưu tiên {{Slice}} hoặc keyset; cần tổng số trang mới dùng {{Page}}.
 
 ### Cái gì — vì sao khác nhau
@@ -11841,7 +11841,7 @@ Thêm cột {{NOT NULL DEFAULT}} vào bảng {{orders}} 40 triệu dòng trong m
   id: 'spring-065',
   topic: 'spring',
   level: 'lead',
-  q: 'Bạn thiết kế graceful shutdown (tắt ứng dụng êm, không cắt ngang request) cho ứng dụng Spring Boot 3.x chạy trên Kubernetes như thế nào? Cần phối hợp những thành phần nào để giảm lỗi khi deploy/scale-down, và các bẫy thường gặp là gì?',
+  q: 'Bạn thiết kế graceful shutdown cho ứng dụng Spring Boot 3.x chạy trên Kubernetes, cần phối hợp những thành phần nào để giảm lỗi khi deploy/scale-down, và các bẫy thường gặp là gì?',
   a: `**Tóm tắt:** Graceful shutdown nghĩa là khi nhận tín hiệu dừng, ứng dụng ngừng nhận request mới, chờ request đang xử lý hoàn tất trong thời hạn, rồi đóng tài nguyên. Spring Boot 3 hỗ trợ {{server.shutdown=graceful}} cho web server; trên Kubernetes phải phối hợp rút Pod khỏi Service (readiness/endpoints), {{preStop}}, {{terminationGracePeriodSeconds}}, và tắt consumer/scheduler/thread pool theo đúng thứ tự và timeout.
 
 ### Cái gì — vì sao cần
@@ -12147,7 +12147,7 @@ Job báo cáo doanh thu ban đêm chạy một câu {{UPDATE accounts SET ...}} 
   id: 'spring-072',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn thiết kế retry cho một API ghi (chuyển tiền, tạo đơn) bằng {{@Retryable}}: retry exception nào, backoff ra sao, và làm sao retry không tạo bản ghi trùng? Vì sao không đặt {{@Retryable}} trên cùng method với {{@Transactional}}?',
+  q: 'Thiết kế retry cho API ghi (chuyển tiền, tạo đơn) bằng {{@Retryable}}: retry exception nào, backoff ra sao, làm sao không tạo bản ghi trùng? Vì sao không đặt {{@Retryable}} cùng method với {{@Transactional}}?',
   a: `**Tóm tắt:** Retry chỉ dành cho lỗi **tạm thời** (timeout, 502/503, connection reset), không retry lỗi 4xx hay lỗi nghiệp vụ. {{@Retryable}} chạy qua proxy AOP nên phải đặt ở bean ngoài, **không** cùng method với {{@Transactional}} (nếu cùng, retry nằm trong transaction đã hỏng). Để không nhân đôi tác dụng, operation ghi phải **idempotent**: client gửi {{Idempotency-Key}}, server lưu khoá và kết quả trong bảng có unique constraint.
 
 ### Retry: cơ chế
@@ -12226,7 +12226,7 @@ Cổng thanh toán 8.000 giao dịch/ngày; 0,6% request timeout. Code cũ retry
   id: 'jpa-055',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn dùng {{SEQUENCE}} với {{allocationSize}} để batch insert: {{pooled}} và {{pooled-lo}} khác nhau thế nào? Vì sao {{allocationSize}} phải khớp {{INCREMENT BY}} của sequence, và làm sao phát hiện id bị trùng hoặc nhảy cách?',
+  q: 'Bạn dùng {{SEQUENCE}} với {{allocationSize}} để batch insert: {{pooled}} và {{pooled-lo}} khác nhau thế nào, vì sao phải khớp {{INCREMENT BY}}, và phát hiện id trùng/nhảy cách ra sao?',
   a: `**Tóm tắt:** {{allocationSize = N}} nghĩa là Hibernate **xin trước một lô N id** rồi cấp phát trong bộ nhớ, mỗi lần xin chỉ tốn một round-trip tới DB. {{pooled}} giả định DB sequence tăng đúng N mỗi lần {{nextval}} nên phải tạo sequence với {{INCREMENT BY N}}; {{pooled-lo}} không cần đổi DB nhưng id có dạng {{hi * N + lo}} và **có khoảng trống**. Sai lệch giữa allocationSize và INCREMENT BY là nguyên nhân kinh điển của {{duplicate key}} trên production.
 
 ### Cơ chế từng bước
@@ -12304,7 +12304,7 @@ Job nhập 200.000 đơn mỗi đêm, 3 pod, batch 500. {{allocationSize = 100}}
   id: 'jpa-056',
   topic: 'jpa',
   level: 'senior',
-  q: 'Với quan hệ {{@OneToMany}} hai chiều, ai là owning side, vì sao chỉ thêm phần tử vào collection mà không set phía con thì khoá ngoại không được ghi, và Hibernate sinh thứ tự INSERT/UPDATE nào? Khi nào nên bỏ hẳn collection khỏi entity?',
+  q: 'Với quan hệ {{@OneToMany}} hai chiều, ai là owning side, vì sao chỉ thêm phần tử vào collection mà không set phía con thì khoá ngoại không được ghi, và Hibernate sinh thứ tự INSERT/UPDATE nào, khi nào nên bỏ hẳn collection khỏi entity?',
   a: `**Tóm tắt:** Owning side là phía **giữ khoá ngoại**, thường là {{@ManyToOne}} ở entity con; {{mappedBy}} đánh dấu phía còn lại là "gương" (inverse side). Hibernate chỉ ghi khoá ngoại theo owning side, nên phải set **cả hai phía**: {{order.getItems().add(item)}} và {{item.setOrder(order)}}. Với bidirectional đúng cách, Hibernate insert child kèm FK (không có UPDATE thừa); với unidirectional {{@OneToMany}} cộng {{@JoinColumn}}, Hibernate insert child rồi UPDATE FK – mỗi dòng hai câu SQL.
 
 ### Ai giữ khoá ngoại
@@ -12455,7 +12455,7 @@ Màn hình sửa đơn gửi cả danh sách mới; code gọi {{order.setItems(
   id: 'spring-073',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn thiết kế health check cho service chạy trên Kubernetes: liveness, readiness và startup khác nhau thế nào? Cấu hình health group của Actuator ra sao, và khi DB hoặc Kafka chậm thì probe nên fail hay không?',
+  q: 'Thiết kế health check cho service trên K8s: liveness, readiness, startup khác nhau thế nào? Cấu hình health group Actuator ra sao, khi DB/Kafka chậm thì probe nên fail hay không?',
   a: `**Tóm tắt:** **Liveness** trả lời "process có cần restart không" → chỉ kiểm tra process, **không** kiểm tra dependency. **Readiness** trả lời "có nhận traffic không" → kiểm tra dependency thiết yếu (DB, cache) và trạng thái {{ReadinessState}}. **Startup** cho app khởi động chậm (JVM, nạp dữ liệu) trước khi liveness và readiness bắt đầu. Actuator cung cấp {{/actuator/health/liveness}}, {{/actuator/health/readiness}}, và cho phép tự khai báo **health group**.
 
 ### Vì sao phải tách
@@ -12548,7 +12548,7 @@ readinessProbe:
   id: 'jpa-058',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn bật second-level cache của Hibernate cho các bảng danh mục (tiền tệ, thuế, danh mục sản phẩm). Một thời gian sau, vài màn hình hiển thị dữ liệu cũ (ví dụ tỷ giá đã đổi) trong khi DB đã cập nhật. Giải thích vì sao dữ liệu bị cũ (stale data), cơ chế invalidation của Hibernate, và bạn phát hiện, phòng ngừa thế nào?',
+  q: 'Bật second-level cache Hibernate cho bảng danh mục, một thời gian sau màn hình hiển thị dữ liệu cũ (tỷ giá đã đổi) trong khi DB đã cập nhật. Vì sao dữ liệu bị stale, invalidation hoạt động thế nào và bạn phát hiện, phòng ngừa ra sao?',
   a: `**Tóm tắt:** Second-level cache (L2) là bản sao dữ liệu entity theo ID, dùng chung giữa các Session trong **một JVM**. Hibernate chỉ tự cập nhật hoặc vô hiệu cache khi việc ghi **đi qua chính Hibernate**. Nếu dữ liệu bị sửa ngoài Hibernate (SQL tay, job ETL, service khác), hoặc ở **node khác** trong cụm nhiều JVM, hoặc trong "cửa sổ" mà chiến lược cache cho phép, cache sẽ trả dữ liệu cũ. Muốn dùng L2 an toàn, phải trả lời được ba câu: ai làm cache hết hạn, dữ liệu cũ tối đa bao lâu thì chấp nhận, và đo hit ratio ở đâu.
 
 ### L2 cache hoạt động thế nào (nhắc lại ngắn)
@@ -12606,7 +12606,7 @@ Bảng {{currency_rate}} 40 dòng, đọc 8.000 lần/phút, mỗi ngày cập n
   id: 'jpa-059',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn bật query cache (hibernate.cache.use_query_cache) để giảm tải DB cho các câu truy vấn danh sách hay chạy. Nhưng DB vẫn bị bắn liên tục và p99 không giảm. Giải thích query cache lưu gì, vì sao nó vẫn miss, và những pitfall khiến query cache gần như vô dụng.',
+  q: 'Bật query cache Hibernate nhưng DB vẫn bị bắn liên tục và p99 không giảm. Query cache lưu gì, tại sao vẫn miss, và những pitfall khiến nó gần như vô dụng?',
   a: `**Tóm tắt:** Query cache **không lưu entity**, nó lưu **danh sách ID** (và giá trị scalar) kèm một "timestamp theo bảng". Khi **bất kỳ** bản ghi nào trong bảng bị ghi qua Hibernate, **toàn bộ** kết quả query cache liên quan bảng đó bị vô hiệu (invalidation thô, theo bảng, không theo dòng). Hơn nữa, để query cache có lợi bạn **phải** bật L2 cache cho entity; nếu không, mỗi lần "cache hit" vẫn phải SELECT từng entity theo ID từ DB. Bảng ghi thường xuyên thì query cache gần như luôn miss, chỉ tốn overhead.
 
 ### Query cache lưu gì
@@ -12677,7 +12677,7 @@ Bảng {{config}} 800 dòng, câu {{select * from config where group = :g}} ch�
   id: 'jpa-060',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn cần thêm vào entity một giá trị tính sẵn (ví dụ tồn kho = tổng nhập − tổng xuất, hoặc điểm uy tín khách hàng) mà không muốn viết thêm query ở service. @Formula và @Subselect của Hibernate làm được gì, khác nhau thế nào, và những cái bẫy khi dùng?',
+  q: 'Thêm giá trị tính sẵn vào entity (ví dụ tồn kho = tổng nhập - tổng xuất) không viết query ở service: {{@Formula}} và {{@Subselect}} của Hibernate làm được gì, khác nhau thế nào? Những cái bẫy khi dùng là gì?',
   a: `**Tóm tắt:** Cả hai đều ánh xạ một **giá trị đọc-only** vào entity. {{@Formula}} chèn một **biểu thức SQL** vào câu SELECT của entity (một cột "ảo"), còn {{@Subselect}} ánh xạ cả entity vào **một câu SELECT** (giống view). Cả hai **không ghi được** (Hibernate không sinh INSERT/UPDATE cho chúng) và không có cột thật trong bảng. @Formula tính trên từng dòng entity, @Subselect thay thế toàn bộ nguồn dữ liệu của entity.
 
 ### @Formula: cơ chế
@@ -12810,7 +12810,7 @@ Dashboard doanh thu gọi {{findByOrderByTotalDesc}} trả entity {{Order}} (12 
   id: 'jpa-062',
   topic: 'jpa',
   level: 'senior',
-  q: 'Một endpoint phân trang dùng JOIN FETCH một collection chậm dần và ăn heap khi trang tăng; log Hibernate in cảnh báo HHH90003004 "firstResult/maxResults specified with collection fetch; applying in memory". Giải thích vì sao Hibernate phân trang trong bộ nhớ, làm sao phát hiện sớm và chặn, và so sánh các cách sửa.',
+  q: 'Endpoint phân trang dùng JOIN FETCH collection chậm dần, ăn heap và log Hibernate cảnh báo HHH90003004 về phân trang trong bộ nhớ. Vì sao Hibernate không phân trang ở SQL được, và bạn sửa thế nào?',
   a: `**Tóm tắt:** Khi câu truy vấn có {{join fetch}} một collection (to-many), SQL bị **nhân dòng**: một đơn có 10 sản phẩm thành 10 dòng SQL cho một đơn. {{LIMIT}}/{{OFFSET}} của SQL cắt theo **dòng SQL**, không phải theo số đơn, nên cắt sai. Hibernate không thể uỷ quyền phân trang cho DB, buộc phải tải **toàn bộ** tập kết quả về JVM rồi phân trang trong bộ nhớ (in-memory pagination), và in cảnh báo HHH90003004 (Hibernate 6; HHH000104 ở Hibernate 5). Đây là nguyên nhân OOM và latency tăng theo offset.
 
 ### To-one khác to-many ở đâu
@@ -13059,7 +13059,7 @@ Hệ thống thanh toán 12 pod, deploy rolling. Ban đầu team dùng chung {{/
   id: 'spring-083',
   topic: 'spring',
   level: 'senior',
-  q: 'HikariCP trong Spring Boot: bạn đặt {{maximumPoolSize}}, {{minimumIdle}}, {{connectionTimeout}}, {{maxLifetime}}, {{leakDetectionThreshold}} dựa trên công thức nào? Khi pool cạn do Open Session In View hoặc transaction dài, bạn điều tra và khắc phục theo thứ tự nào?',
+  q: 'Bạn đặt các tham số HikariCP ({{maximumPoolSize}}, {{minimumIdle}}, {{connectionTimeout}}, {{maxLifetime}}, {{leakDetectionThreshold}}) theo công thức nào, và khi pool cạn do Open Session In View hay transaction dài bạn điều tra thế nào?',
   a: `**Tóm tắt:** Kích thước pool không lấy theo số thread của ứng dụng mà theo tải thật. Ước lượng nhanh bằng định luật Little: số connection cần trung bình = throughput (req/s) × thời gian giữ connection (giây). Quy tắc kinh nghiệm của HikariCP: pool ≈ (số core của DB × 2) + số đĩa hiệu dụng, thường bắt đầu 10–20 trên mỗi instance; tổng pool của mọi instance (kể cả lúc autoscale) phải nhỏ hơn {{max_connections}} của DB, chừa ~20% cho admin, backup và replication. Mặc định của HikariCP là {{maximumPoolSize=10}}, {{connectionTimeout=30s}}, {{idleTimeout=10 phút}}, {{maxLifetime=30 phút}}, {{leakDetectionThreshold=0}} (tắt). Khi pool cạn: xem {{hikaricp.connections.pending}} và {{active}}, đối chiếu trace để tìm transaction dài hoặc OSIV, sửa gốc trước, chỉ sau đó mới tính tăng pool.
 
 ### Công thức sizing pool
@@ -13316,7 +13316,7 @@ Hệ thống microservice 15 service, mỗi service 3 profile (dev, staging, pro
   id: 'spring-086',
   topic: 'spring',
   level: 'senior',
-  q: 'Micrometer Observation API: bạn tạo custom observation cho một business operation thế nào, thêm tag low-cardinality, record exception, và dùng exemplar để nối metric sang trace? High-cardinality tag là bài gì?',
+  q: 'Micrometer Observation API: tạo custom observation cho business operation, thêm tag low-cardinality, record exception, dùng exemplar nối metric sang trace? High-cardinality tag là bài gì?',
   a: `**Tóm tắt:** Micrometer Observation API là lớp trừu tượng chung cho instrumentation: một Observation sinh ra cả metric (timer) và span (qua bridge Micrometer Tracing — OpenTelemetry hoặc Brave). Bạn tạo observation thủ công bằng {{ObservationRegistry}} hoặc khai báo bằng {{@Observed}}, gắn tag **low-cardinality** ({{orderType}}, {{channel}}, {{businessOutcome}}), record exception vào span, rồi bật exemplar để từ biểu đồ p99 trên Grafana bấm sang đúng trace của request chậm. High-cardinality tag ({{userId}}, {{orderId}}, {{sessionId}}) làm số time series bùng nổ: Prometheus phải giữ một series cho mỗi giá trị, dẫn tới OOM và chi phí ingest tăng hàng chục lần — đó là "bài" phải trả.
 
 ### Observation hoạt động thế nào
@@ -13425,7 +13425,7 @@ Xử lý: bỏ {{userId}} khỏi metric tag, chuyển sang span attribute bằng
   id: 'spring-087',
   topic: 'spring',
   level: 'senior',
-  q: 'Structured logging trong Spring Boot 3: bạn cấu hình Logback/Log4j2 xuất JSON, thêm correlation ID ({{traceId}}/{{spanId}}) từ MDC, mask field nhạy cảm và đặt log level per-package thế nào? File appender và console appender trong container khác nhau ra sao?',
+  q: 'Trong Spring Boot 3, bạn cấu hình structured logging xuất JSON với correlation ID ({{traceId}}/{{spanId}}) từ MDC, mask field nhạy cảm và log level per-package thế nào, và file appender khác console appender ra sao trong container?',
   a: `**Tóm tắt:** Spring Boot 3 mặc định dùng Logback; để log JSON có thể dùng {{logback-spring.xml}} với {{LogstashEncoder}}, hoặc đơn giản hơn từ Boot 3.4 là đặt {{logging.structured.format.console=logstash}} (hoặc {{ecs}}) và không cần thêm dependency. Correlation ID {{traceId}}/{{spanId}} do Micrometer Tracing tự đưa vào MDC (không phải bạn bật bằng property nào), nên chỉ cần khai báo chúng trong pattern hoặc để encoder nhúng MDC vào JSON. Masking field nhạy cảm (password, token, creditCard) làm bằng {{ClassicConverter}} hoặc {{jsonGeneratorDecorator}}. Container nên log ra stdout để log shipper (Fluent Bit, Vector, Datadog agent) thu thập; file appender chỉ dùng khi có sidecar đọc file, và phải tự lo rotation để không đầy disk.
 
 ### Vì sao cần structured logging
@@ -13657,7 +13657,7 @@ follow: [
 },
 {
   id: 'spring-047', topic: 'spring', level: 'senior',
-  q: 'Spring Boot Actuator chia health thành liveness và readiness group. Bạn cấu hình thế nào để liveness chỉ báo process còn sống (không bao giờ restart pod khi DB chậm), readiness báo sẵn sàng nhận traffic, và xử lý graceful shutdown khi pod bị gỡ khỏi Service?',
+  q: 'Spring Boot Actuator chia health thành liveness và readiness group. Bạn cấu hình thế nào để liveness chỉ báo process còn sống (không restart pod khi DB chậm), readiness báo sẵn sàng nhận traffic, và xử lý graceful shutdown khi pod bị gỡ khỏi Service?',
   a: `**Tóm tắt:** Bật {{management.endpoint.health.probes.enabled=true}} để Actuator cung cấp {{/actuator/health/liveness}} và {{/actuator/health/readiness}}. Nhóm liveness chỉ include {{livenessState}} (trạng thái tiến trình), không bao giờ đưa DB hay dependency bên ngoài vào -- nếu DB chậm mà thuộc liveness, kubelet sẽ restart pod hàng loạt, gây sự cố lan rộng. Nhóm readiness include {{readinessState}} và các dependency bắt buộc như {{db}}, {{redis}}, health indicator tự viết cho dịch vụ quan trọng; mỗi check phải có timeout ngắn (100-500ms) để probe không treo. Khi graceful shutdown, Spring Boot chuyển readiness sang {{REFUSING_TRAFFIC}}, pod bị gỡ khỏi Service; thêm {{preStop}} sleep 5-10 giây và đặt {{terminationGracePeriodSeconds}} lớn hơn timeout shutdown để request đang xử lý kịp hoàn tất.
 ### Cơ chế
 Spring Boot 2.3+ tách health thành hai nhóm thông qua {{HealthEndpointGroups}}. Mặc định liveness chỉ kiểm tra {{livenessState}} (luôn UP trừ khi ứng dụng chủ động set DOWN), readiness kiểm tra {{readinessState}} (mặc định UP) cộng các component đã đăng ký. Cấu hình qua properties:
@@ -14732,7 +14732,7 @@ Import 100k đơn hàng từ CSV hàng ngày. V1: Hibernate {{persist}} từng d
   id: 'jpa-070',
   topic: 'jpa',
   level: 'senior',
-  q: 'Hai request cùng sửa một đơn hàng: {{@Version}} chặn ghi đè âm thầm thế nào, và retry phải đặt ở đâu (controller / service / repository) mới thực sự đọc lại state mới? Vì sao retry bên trong {{@Transactional}} là vô nghĩa?',
+  q: 'Hai request cùng sửa một đơn hàng: {{@Version}} chặn ghi đè âm thầm thế nào, retry đặt ở đâu (controller/service/repository) mới đọc lại state mới, vì sao retry trong {{@Transactional}} vô nghĩa?',
   a: `**Tóm tắt:** {{@Version}} biến mỗi câu {{UPDATE}} thành câu có điều kiện {{WHERE id = ? AND version = ?}} và tăng version; nếu version đã bị người khác đổi thì 0 dòng được cập nhật và Hibernate ném {{OptimisticLockException}} thay vì ghi đè âm thầm. Nhưng retry chỉ có ý nghĩa khi nó nằm **ngoài** transaction: mỗi lần thử lại phải mở một transaction mới để đọc lại version mới nhất rồi mới sửa. Đặt retry bên trong cùng {{@Transactional}} là vô nghĩa, vì transaction đã bị đánh dấu rollback-only và bạn vẫn đang giữ nguyên connection và khoá cũ.
 
 ### Cơ chế: @Version thực sự làm gì ở tầng SQL
@@ -14826,7 +14826,7 @@ Một hệ thống quản lý kho: hai nhân viên cùng mở modal sửa số l
   id: 'jpa-071',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn bật {{hibernate.jdbc.batch_size = 50}} nhưng batch insert vẫn không nhanh hơn: làm sao phát hiện batch đang bị tắt ngầm? Giải thích vì sao {{IDENTITY}} buộc insert từng dòng, SEQUENCE + pooled giúp gì, và kiểm chứng batching bằng số liệu thế nào.',
+  q: 'Bật {{hibernate.jdbc.batch_size = 50}} nhưng batch insert không nhanh hơn: phát hiện batch bị tắt ngầm thế nào? Vì sao {{IDENTITY}} buộc insert từng dòng, SEQUENCE + pooled giúp gì, và kiểm chứng batching bằng số liệu?',
   a: `**Tóm tắt:** Batch bị "tắt ngầm" thường vì Hibernate phải {{insert}} ngay từng dòng để lấy generated key — điều bắt buộc khi dùng {{GenerationType.IDENTITY}} (DB sinh id sau INSERT, không thể biết trước nên không gom được). Cách phát hiện: bật {{hibernate.generate_statistics}} và xem {{getPrepareStatementCount}}, hoặc dùng datasource-proxy/log để đếm số câu {{INSERT}} thực tế so với số dòng. Sửa bằng {{SEQUENCE}} + {{allocationSize}} (pooled optimizer) để Hibernate biết id trước, gom nhiều insert vào một batch; kèm {{order_inserts}} và {{flush}}/{{clear}} theo chunk.
 
 ### Bước 1: Vì sao IDENTITY phá batch
@@ -15138,7 +15138,7 @@ API "lịch sử giao dịch" của ví điện tử dùng {{PageRequest(page, 2
   id: 'spring-095',
   topic: 'spring',
   level: 'senior',
-  q: 'BeanFactoryPostProcessor và BeanPostProcessor khác nhau ở đâu? Khi tự viết một BeanPostProcessor, vì sao log hiện cảnh báo "not eligible for getting processed by all BeanPostProcessors" và nó nguy hiểm thế nào?',
+  q: 'BeanFactoryPostProcessor và BeanPostProcessor khác nhau ở đâu? Viết BeanPostProcessor thì log cảnh báo \'not eligible for getting processed by all BeanPostProcessors\' — nó nguy hiểm thế nào?',
   a: `**Tóm tắt:** Hai loại "hậu xử lý" này chạy ở hai thời điểm hoàn toàn khác nhau. **BeanFactoryPostProcessor (BFPP)** chạy khi container vừa đọc xong danh sách định nghĩa bean và **trước khi tạo bất kỳ bean thường nào**: nó chỉ sửa được "bản thiết kế" ({{BeanDefinition}} — tên class, property, scope, init method), chưa có object thật nào tồn tại. **BeanPostProcessor (BPP)** chạy **quanh bước khởi tạo của từng bean**: nó nhận object thật và được phép trả về một object khác — đây chính là nơi Spring AOP thay bean bằng proxy. Hệ quả: container phải tạo xong toàn bộ BPP **trước** khi tạo các bean nghiệp vụ, nên mọi thứ mà BPP inject vào bị tạo "quá sớm" — trước khi đủ BPP đăng ký — và cảnh báo trong log chính là dấu hiệu của việc đó.
 
 ### Khác nhau ở đâu
@@ -15206,7 +15206,7 @@ Một team viết BPP {{TenantBeanPostProcessor}} để gán {{tenantId}} cho m�
   id: 'spring-096',
   topic: 'spring',
   level: 'senior',
-  q: 'Bean trong Spring là object thật hay proxy? Bạn kiểm tra bằng cách nào, và vì sao {{@Transactional}} đặt đúng chỗ vẫn âm thầm không chạy (final class, final method, inject sai kiểu)?',
+  q: 'Bean Spring bạn nhận được là object thật hay proxy, kiểm tra bằng cách nào? Vì sao {{@Transactional}} đặt đúng chỗ vẫn âm thầm không chạy (final class/method, inject sai kiểu)?',
   a: `**Tóm tắt:** Bean bạn nhận từ container thường là **proxy**, không phải object gốc, vì Spring bọc lại ở {{BeanPostProcessor.postProcessAfterInitialization}} để chèn transaction, cache, async, security. Spring Boot 3 mặc định dùng **CGLIB** ({{spring.aop.proxy-target-class=true}}) nên proxy là **lớp con** của class thật; tên class chứa {{...$$SpringCGLIB$$0}}, còn JDK dynamic proxy có tên kiểu {{jdk.proxy2.$Proxy42}}. Kiểm tra bằng {{AopUtils.isAopProxy(bean)}} và {{AopProxyUtils.ultimateTargetClass(bean)}}. Ba nguyên nhân làm {{@Transactional}} im lặng không chạy: method {{final}} (CGLIB không override được), gọi nội bộ qua {{this}} (không qua proxy), và inject theo kiểu cụ thể khi proxy lại là JDK proxy theo interface.
 
 ### Proxy được tạo thế nào
@@ -15462,7 +15462,7 @@ Một team viết starter nội bộ {{observability-starter}} tạo bean {{Mete
   id: 'spring-100',
   topic: 'spring',
   level: 'senior',
-  q: 'Khi tích hợp thư viện bên thứ ba hoặc một lớp chỉ biết được kiểu lúc chạy, bạn dùng {{@Bean}} hay viết một {{FactoryBean}}? Hai cách khác nhau ở cơ chế nào, khi inject Spring trả về cái gì, và bẫy nào làm app khởi động ra hai instance hoặc không resolve được theo kiểu?',
+  q: 'Tích hợp thư viện bên thứ ba hoặc lớp chỉ biết kiểu lúc chạy: dùng {{@Bean}} hay {{FactoryBean}}, cơ chế khác nhau thế nào, khi inject Spring trả về cái gì, và bẫy nào gây hai instance hoặc không resolve được theo kiểu?',
   a: `**Tóm tắt:** {{@Bean}} là "một method trong class cấu hình: Spring gọi method đó và giữ lại object trả về". {{FactoryBean}} là "một bean đóng vai nhà máy: khi bạn inject kiểu T, Spring trả về {{getObject()}}; khi bạn inject {{FactoryBean}} hoặc gọi {{getBean("&ten")}}, bạn nhận chính nhà máy". Cả hai đều được Spring quản lý vòng đời và đều có thể bị bọc proxy AOP, nhưng FactoryBean cho bạn quyền quyết định object được tạo lúc nào, với kiểu gì, và có cache hay không. Phần lớn trường hợp hãy dùng {{@Bean}}; chỉ viết FactoryBean khi tích hợp thư viện/framework, hoặc khi kiểu thật chỉ biết được vào lúc chạy.
 
 ### 1. @Bean: Spring gọi method rồi giữ kết quả
@@ -15660,7 +15660,7 @@ Một hệ thống danh mục sản phẩm dùng {{@Cacheable}} + {{@Transaction
   id: 'spring-102',
   topic: 'spring',
   level: 'senior',
-  q: '{{@Autowired}} được xử lý bởi thành phần nào bên trong Spring? Hãy mô tả từng bước từ lúc bean được tạo tới lúc field được gán, vì sao constructor injection được khuyến nghị, và những kiểu inject như {{Map<String, T>}}, {{Optional}}, {{ObjectProvider}} hoạt động khác thường ra sao?',
+  q: '{{@Autowired}} do thành phần nào xử lý, từ lúc tạo bean tới lúc field được gán diễn ra thế nào, vì sao khuyến nghị constructor injection, và các kiểu inject như {{Map<String, T>}}, {{Optional}}, {{ObjectProvider}} khác thường ra sao?',
   a: `**Tóm tắt:** {{@Autowired}} không phải "ma thuật của JVM": nó do một BeanPostProcessor tên {{AutowiredAnnotationBeanPostProcessor}} xử lý ở giai đoạn {{postProcessProperties}} (Spring 5.1+; trước đây là {{postProcessPropertyValues}}). Post-processor này đọc các field/method có annotation, dựng một {{InjectionMetadata}} rồi **cache theo class**, và với từng điểm inject nó gọi {{DefaultListableBeanFactory.resolveDependency}}. Constructor injection chạy **trước** bước đó, ngay trong {{createBeanInstance}}, nên nó là một phần của việc tạo object chứ không phải gán bổ sung sau khi tạo. Đó là lý do constructor injection fail nhanh, bất biến và dễ test hơn field injection.
 
 ### 1. Vị trí chính xác trong vòng đời bean
@@ -15772,7 +15772,7 @@ Một service quản lý đơn hàng có 14 field {{@Autowired}}, trong đó {{F
   id: 'spring-103',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn cần gọi 5 API đối tác song song rồi tổng hợp kết quả. Bạn dùng {{CompletableFuture.supplyAsync}}, {{@Async}} trả về {{CompletableFuture}}, hay tự tạo executor? Hãy giải thích {{ForkJoinPool.commonPool}}, cách gom lỗi và đặt timeout, và vì sao một stage lỗi có thể làm cả luồng treo hoặc làm nghẽn việc khác trong JVM.',
+  q: 'Bạn cần gọi 5 API đối tác song song rồi tổng hợp. Dùng {{CompletableFuture.supplyAsync}}, {{@Async}} hay executor riêng, và vì sao {{ForkJoinPool.commonPool}} nguy hiểm kèm timeout, gom lỗi thế nào?',
   a: `**Tóm tắt:** {{CompletableFuture.supplyAsync(fn)}} mà không truyền executor sẽ chạy trên {{ForkJoinPool.commonPool()}} — pool dùng chung của cả JVM, số worker mặc định là {{số CPU - 1}}, thread tên {{ForkJoinPool.commonPool-worker-N}}. Pool này được thiết kế cho tính toán CPU ngắn và không chặn, nên gọi HTTP/DB trên đó là "chiếm chỗ" của người khác. Với I/O, hãy truyền executor riêng (hoặc dùng {{@Async}} trả {{CompletableFuture}} để Spring chọn executor đã cấu hình), gom bằng {{allOf}}, đặt timeout bằng {{orTimeout}}, và biến lỗi thành giá trị mặc định bằng {{exceptionally}} thay vì để {{join}} ném {{CompletionException}} giữa luồng.
 
 ### 1. Ba lựa chọn và executor thực sự chạy
@@ -15869,7 +15869,7 @@ Một aggregator báo giá chứng khoán gọi 5 API đối tác bằng {{suppl
   id: 'spring-104',
   topic: 'spring',
   level: 'lead',
-  q: 'Hệ thống ngân hàng của bạn có 2 schema: {{core}} (PostgreSQL chính) và {{ledger}} (sổ cái). Bạn cấu hình 2 {{DataSource}}, 2 {{EntityManagerFactory}}, 2 {{JpaTransactionManager}} thế nào để @Transactional mặc định không ghi nhầm DB? Hai DB khác nhau thì giao dịch có atomic không?',
+  q: 'Ngân hàng có 2 schema {{core}} và {{ledger}}: cấu hình 2 {{DataSource}}, 2 {{EntityManagerFactory}}, 2 {{JpaTransactionManager}} thế nào để {{@Transactional}} không ghi nhầm DB, và giao dịch hai DB có atomic không?',
   a: `**Tóm tắt:** Spring Boot chỉ auto-configure JPA khi có **đúng một** {{DataSource}} ứng viên: {{HibernateJpaConfiguration}} và {{JpaRepositoriesAutoConfiguration}} dùng {{@ConditionalOnSingleCandidate(DataSource.class)}}. Khi bạn khai báo hai DataSource mà không cái nào {{@Primary}}, điều kiện đó sai và Boot **không** tạo {{EntityManagerFactory}} — app chết với thông báo "required a bean of type EntityManagerFactory that could not be found". Cách làm đúng: mỗi DB một cặp {{LocalContainerEntityManagerFactoryBean}} + {{JpaTransactionManager}} với tên riêng, một cái {{@Primary}}, {{@EnableJpaRepositories}} với {{basePackages}} kèm {{entityManagerFactoryRef}} và {{transactionManagerRef}} tách riêng, và ghi sổ cái bằng {{@Transactional("ledgerTx")}}. Hai DB khác nhau **không** có transaction chung: muốn atomic phải XA/2PC, còn {{ChainedTransactionManager}} chỉ là best-effort 1PC.
 
 ### 1. Vì sao Boot "rút lui" khi có hai DataSource
@@ -15971,7 +15971,7 @@ Một core banking 12 service, 40.000 giao dịch/ngày, thêm {{ledgerDataSourc
   id: 'jpa-075',
   topic: 'jpa',
   level: 'senior',
-  q: 'Job đêm xử lý 200.000 đơn hàng bằng Hibernate: bạn gọi {{flush()}} mỗi 500 bản ghi nhưng heap vẫn tăng đều rồi nổ {{OutOfMemoryError}}. Vì sao flush không giải phóng bộ nhớ? First-level cache giữ những gì, và bạn sửa job thế nào?',
+  q: 'Job đêm xử lý 200.000 đơn bằng Hibernate, gọi {{flush()}} mỗi 500 bản ghi mà heap vẫn tăng rồi nổ {{OutOfMemoryError}}. Vì sao flush không giải phóng bộ nhớ, first-level cache giữ gì, và bạn sửa job thế nào?',
   a: `**Tóm tắt:** {{flush()}} chỉ **đẩy SQL xuống database**, không đưa entity ra khỏi persistence context. First-level cache (bộ nhớ đệm cấp 1, tức chính persistence context của một {{EntityManager}}) vẫn giữ hai thứ cho mỗi entity: tham chiếu mạnh tới object, và một **bản sao snapshot giá trị các trường** để dirty checking (so sánh để biết entity có bị sửa). Bộ nhớ vì thế tăng tuyến tính theo số dòng đã xử lý. Muốn giải phóng phải {{clear()}}: gọi {{flush()}} rồi {{clear()}} mỗi lô. Với job thuần chép dữ liệu, {{StatelessSession}} hoặc JDBC batch còn nhẹ hơn vì không giữ context và không dirty check.
 
 ### 1. First-level cache thực chất là gì
@@ -16049,7 +16049,7 @@ Job import hoá đơn từ file CSV 200.000 dòng chạy trên pod heap 1 GB. Sa
   id: 'jpa-076',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn cập nhật giá 300.000 sản phẩm bằng cách load entity, set giá mới và để dirty checking ghi xuống. Đã bật {{hibernate.jdbc.batch_size = 100}} nhưng log vẫn in 300.000 câu {{UPDATE}} riêng lẻ. Vì sao batch không hoạt động với UPDATE, và cấu hình nào để nó thật sự gộp?',
+  q: 'Cập nhật giá 300k sản phẩm bằng dirty checking, bật batch_size=100 nhưng log vẫn 300k UPDATE riêng lẻ. Vì sao batch không hoạt động, cấu hình nào để gộp thật?',
   a: `**Tóm tắt:** batch của JDBC chỉ gộp được các câu **cùng một câu SQL** và **liền nhau** trong một lần gửi. Hibernate sinh UPDATE theo thứ tự entity bị dirty, nên các UPDATE xen kẽ (sản phẩm 1, 2, 1, 3...) làm câu SQL đổi qua lại và driver phải gửi từng câu. Bật {{hibernate.order_updates = true}} để Hibernate sắp xếp UPDATE theo câu SQL trước khi flush; với entity có {{@Version}} còn phải bật thêm {{hibernate.batch_versioned_data = true}}. Nếu nghiệp vụ không cần đọc lại từng dòng, một câu {{UPDATE}} JPQL là nhanh nhất.
 
 ### 1. Batch ở tầng JDBC nghĩa là gì
@@ -16130,7 +16130,7 @@ Job cập nhật bảng giá 300.000 sản phẩm chạy 26 phút mỗi đêm, g
   id: 'jpa-077',
   topic: 'jpa',
   level: 'senior',
-  q: 'Hai chức năng cùng trừ tồn kho của một SKU. Bạn dùng {{@Lock(LockModeType.PESSIMISTIC_WRITE)}} trên repository. Lock này khoá cái gì, giữ bao lâu, vì sao request đôi lúc treo 30 giây hoặc ném deadlock, và bạn cấu hình timeout cùng thứ tự khoá thế nào?',
+  q: 'Hai chức năng cùng trừ tồn kho SKU dùng {{@Lock(LockModeType.PESSIMISTIC_WRITE)}}: lock này khoá cái gì, giữ bao lâu? Vì sao request đôi khi treo 30 giây hoặc deadlock, và cấu hình timeout cùng thứ tự khoá thế nào?',
   a: `**Tóm tắt:** {{PESSIMISTIC_WRITE}} sinh ra {{SELECT ... FOR UPDATE}} — một **khoá dòng ở tầng database**, giữ từ lúc câu lệnh chạy tới lúc transaction commit hoặc rollback. Nó không khoá đọc (PostgreSQL dùng MVCC nên người đọc vẫn thấy bản cũ), chỉ chặn người **ghi** cùng dòng. Vì vậy "treo 30 giây" thường là transaction khác đang giữ khoá quá lâu, còn deadlock là hai transaction khoá hai dòng theo thứ tự ngược nhau. Cách chữa: giữ transaction ngắn, khoá theo thứ tự id cố định, đặt lock timeout và trả lỗi nhanh thay vì chờ vô hạn.
 
 ### 1. Lock này thực sự làm gì
@@ -16228,7 +16228,7 @@ Flash sale một SKU: 4 pod, mỗi request trừ tồn kho bằng {{@Lock(PESSIM
   id: 'jpa-078',
   topic: 'jpa',
   level: 'lead',
-  q: '(Lead) Bạn làm endpoint export 5 triệu dòng giao dịch kèm tên khách hàng. Dùng entity với {{findAll()}} thì {{OutOfMemoryError}}; map sang DTO trong vòng lặp thì log có 5.000.001 câu SELECT. Bạn thiết kế lại endpoint này thế nào, và làm sao chặn N+1 tái diễn ngay trong CI?',
+  q: 'Endpoint export 5 triệu dòng giao dịch kèm tên khách hàng: findAll() gây OutOfMemoryError, map DTO trong vòng lặp sinh 5 triệu SELECT (N+1). Bạn thiết kế lại endpoint thế nào, và chặn N+1 tái diễn trong CI?',
   a: `**Tóm tắt:** Hai lỗi có cùng gốc: **tải entity vào bộ nhớ rồi mới xử lý**. {{findAll()}} giữ 5 triệu entity trong persistence context và trong {{List}}; còn khi map DTO trong vòng lặp, mỗi lần chạm {{order.getCustomer().getName()}} là một quan hệ lazy nên sinh thêm một SELECT (N+1: 1 câu lấy đơn + N câu lấy khách hàng). Thiết kế đúng cho báo cáo là: **không dùng entity**, đọc theo lô bằng DTO projection (một câu JOIN sẵn tên khách), ghi file ngay khi có lô, mỗi lô một transaction ngắn. Chặn tái diễn bằng test khẳng định **số statement không tỉ lệ với số dòng**, đo qua Hibernate Statistics.
 
 ### 1. Vì sao findAll() nổ và vì sao DTO mapping lại thành N+1
@@ -16490,7 +16490,7 @@ Job nhập 3 triệu dòng sổ cái chạy trên pod heap 1 GB. Bản đầu d�
   id: 'jpa-081',
   topic: 'jpa',
   level: 'lead',
-  q: '(Lead) Hai chức năng cùng trừ tồn kho của một SKU hot dùng {{@Version}}. Khi 500 request mỗi phút cùng ghi, bạn thấy hàng nghìn {{OptimisticLockException}} mỗi phút và retry làm CPU tăng vọt. Vì sao optimistic lock lại khuếch đại tải, và bạn thiết kế lại thế nào?',
+  q: 'Hai chức năng cùng trừ tồn kho SKU hot dùng {{@Version}}, 500 request/phút cùng ghi gây hàng nghìn {{OptimisticLockException}} và retry làm CPU tăng vọt. Vì sao, và bạn thiết kế lại thế nào?',
   a: `**Tóm tắt:** Optimistic lock **phát hiện** mất mát cập nhật chứ không ngăn: nhiều transaction cùng đọc một {{@Version}}, cùng tính rồi cùng ghi; chỉ một câu {{UPDATE ... WHERE version = ?}} thành công, số còn lại thấy 0 dòng bị thay đổi và ném {{OptimisticLockException}}. Nếu retry ngay trong vòng lặp hẹp, mỗi request thất bại lại đọc-ghi lại, tạo **retry storm**: càng nhiều người thử, càng nhiều người thua, CPU và số câu SQL tăng theo cấp số nhân. Giải pháp gồm ba tầng: giữ transaction thật ngắn, retry có giới hạn kèm backoff và jitter, và nếu tranh chấp quá cao thì đổi thiết kế — tách counter thành nhiều dòng, ghi tuần tự qua hàng đợi, hoặc dùng pessimistic lock có timeout cho đúng một dòng nóng.
 
 ### 1. Optimistic lock hoạt động thế nào
@@ -18451,7 +18451,7 @@ Service dùng chung {{acme-observability-starter}}. Một team thêm tag {{order
   id: 'spring-108',
   topic: 'spring',
   level: 'senior',
-  q: 'Khi một bean auto-configuration không được tạo (hoặc bị override) trong Spring Boot 3, bạn dùng cách nào để đọc báo cáo condition evaluation và xác định đúng nguyên nhân — bật debug mode, đọc AutoConfigurationReport, và xử lý bean overriding thế nào?',
+  q: 'Bean auto-configuration không tạo được (hoặc bị override) trong Spring Boot 3: đọc báo cáo condition evaluation (debug mode, AutoConfigurationReport) để xác định nguyên nhân thế nào? Xử lý bean overriding thế nào?',
   a: `**Tóm tắt:** Spring Boot auto-configuration chỉ tạo bean khi mọi điều kiện {{@ConditionalOn...}} khớp. Khi bean "biến mất" hoặc bị override, nguyên nhân thường là thiếu classpath, property sai, hoặc bean cùng tên đã có trước. Cách chẩn đoán chuẩn: bật {{debug=true}} hoặc {{--debug}} để in **Condition Evaluation Report** (Positive/Negative matches) lúc startup, cùng endpoint {{/actuator/conditions}}; bật {{spring.main.allow-bean-definition-overriding=true}} chỉ để điều tra, sau đó sửa tên bean hoặc dùng {{@ConditionalOnMissingBean}}.
 
 ### Auto-config chạy thế nào (tóm tắt)
@@ -18989,7 +18989,7 @@ Mỗi service chỉ có một @Transactional method public, gọi qua proxy, kh�
   id: 'spring-112',
   topic: 'spring',
   level: 'senior',
-  q: 'Trong một use case, bạn vừa ghi database vừa gọi API bên ngoài (cổng thanh toán). Nếu API thành công nhưng transaction DB rollback, hoặc DB commit nhưng API lỗi, hệ thống lệch dữ liệu. Bạn thiết kế thế nào cho tin cậy? (Outbox, idempotency key, compensation, AFTER_COMMIT)',
+  q: 'Một use case vừa ghi database vừa gọi API bên ngoài (cổng thanh toán): API thành công nhưng DB rollback, hoặc DB commit nhưng API lỗi, hệ thống lệch dữ liệu. Bạn thiết kế thế nào cho tin cậy ({{Outbox}}, {{idempotency key}}, {{compensation}}, {{AFTER_COMMIT}})?',
   a: `**Tóm tắt:** Ghi database rồi gọi API ngoài trong cùng một use case là bài toán "dual-write" (ghi kép): hai hệ thống không thể commit hoặc rollback cùng nhau, nên luôn có một khe hở gây lệch dữ liệu. Cách chuẩn là **Outbox pattern** (mẫu hộp thư đi): ghi cả dữ liệu nghiệp vụ lẫn một dòng thông điệp cần gửi vào **cùng một transaction DB**; một worker đọc hộp thư và gọi API, dùng **idempotency key** (khoá chống gửi trùng) để gửi lại an toàn, và **compensation** (bù trừ) để đối soát khi thất bại.
 
 ### Vì sao "ghi DB rồi gọi API" trong một transaction là sai
@@ -19170,7 +19170,7 @@ Ngân hàng số cần audit mọi thay đổi email khách hàng. Ban đầu d�
   id: 'jpa-096',
   topic: 'jpa',
   level: 'lead',
-  q: 'Bảng users có unique(email) và dùng soft delete (@SQLDelete/@SQLRestriction). Một user xoá mềm, user mới đăng ký cùng email bị chặn. Bạn xử lý thế nào? (partial unique index, đưa deleted_at vào khóa, khôi phục bản ghi, và bẫy @SQLRestriction không áp dụng cho native query)',
+  q: 'Bảng users có unique(email) và soft delete ({{@SQLDelete}}/{{@SQLRestriction}}). User bị xoá mềm, user mới đăng ký cùng email bị chặn. Bạn xử lý thế nào (partial unique index, đưa deleted_at vào khóa, khôi phục bản ghi), và bẫy {{@SQLRestriction}} không áp dụng cho native query là gì?',
   a: `**Tóm tắt:** Soft delete (xoá mềm) giữ bản ghi cũ và đánh dấu đã xoá, nhưng unique constraint trên email không biết điều đó: nó vẫn thấy bản ghi đã xoá và chặn user mới. Có bốn cách xử lý: (1) **partial unique index** chỉ áp dụng cho dòng chưa xoá, (2) đưa **deleted_at vào khóa unique**, (3) **khôi phục** bản ghi cũ khi đăng ký lại, (4) đổi unique thành **unique theo (email, deleted_at)**. Đồng thời phải nhớ @SQLRestriction chỉ áp dụng cho SQL do Hibernate sinh (find, JPQL/HQL, Criteria), không áp dụng cho native query.
 
 ### Vì sao unique(email) chặn user mới
@@ -19238,7 +19238,7 @@ SaaS 200.000 user. Soft delete bật, unique(email) giữ nguyên. Một campaig
   id: 'jpa-097',
   topic: 'jpa',
   level: 'lead',
-  q: 'Bạn cần nhập 1 triệu đơn hàng từ file CSV vào PostgreSQL, mỗi đơn có productId của sản phẩm đã có sẵn. Làm sao cấu hình Hibernate 6 để insert chạy batch nhanh, và lỗi gì xảy ra nếu trong vòng lặp bạn gọi productRepo.findById(id) cho mỗi đơn, hoặc gán đối tượng Product đã tách (detached) vào đơn hàng kèm cascade persist?',
+  q: 'Nhập 1 triệu đơn hàng từ CSV vào PostgreSQL ({{productId}} đã có sẵn). Làm sao cấu hình Hibernate 6 để batch insert nhanh, và lỗi gì nếu gọi {{findById}} mỗi đơn hoặc gán Product detached kèm cascade persist?',
   a: `**Tóm tắt:** Batch insert là chèn hàng loạt nhiều dòng bằng ít lần gọi database nhất có thể. Nhập 1 triệu đơn, hai sai lầm tiêu biểu là: trong vòng lặp gọi findById để lấy đối tượng sản phẩm thì sinh thêm một triệu câu SELECT (vấn đề N+1, mỗi lần đọc thêm một lượt yêu cầu-kết quả), hoặc gán đối tượng Product đã tách (detached) lên đơn hàng kèm cascade = PERSIST, lúc đó Hibernate cố insert lại sản phẩm từ đầu, gây trùng khóa chính hoặc ghi đè dữ liệu dùng chung. Cách làm đúng: dùng {{em.getReference()}} để nhận proxy chỉ có id (không truy vấn database), hoặc gán trực tiếp cột khóa ngoại productId; sinh id trước bằng {{SEQUENCE}} kèm {{pooled optimizer}} (allocationSize phải khớp INCREMENT BY của sequence trong database), bật {{hibernate.jdbc.batch_size}} và {{hibernate.order_inserts}}, sau đó persist theo chunk, gọi {{flush()}} rồi {{clear()}} mỗi 500–1000 dòng để persistence context (bộ nhớ đệm cấp 1 gắn với một transaction) không phình to. Nếu không cần callback vòng đời của entity, {{JdbcTemplate.batchUpdate}} nhanh hơn Hibernate persist nhiều lần.
 
 ### Thuật ngữ liên quan
@@ -19447,7 +19447,7 @@ Bảng {{Category}} 1.200 bản ghi, thay đổi trung bình một lần mỗi t
   id: 'spring-113',
   topic: 'spring',
   level: 'senior',
-  q: '{{@ConfigurationProperties}} bind {{List}} và {{Map}} thế nào (YAML list theo thứ tự, properties theo chỉ số [0], key của map), {{@DefaultValue}} dùng ra sao, và vì sao list khai báo trong application-prod.yml lại **thay thế** list ở application.yml chứ không gộp — pitfall này gây lỗi gì và xử lý thế nào?',
+  q: '{{@ConfigurationProperties}} bind {{List}} và {{Map}} thế nào (YAML theo thứ tự, properties theo [0], key map), {{@DefaultValue}} dùng ra sao, và vì sao list ở application-prod.yml thay thế list ở application.yml chứ không gộp — gây lỗi gì, xử lý thế nào?',
   a: `**Tóm tắt:** {{@ConfigurationProperties}} bind được cả {{List}} (danh sách có thứ tự) và {{Map}} (bản đồ tra theo key) chứ không chỉ field đơn. List bind theo **thứ tự/chỉ số**: YAML viết gạch đầu dòng, file properties viết {{app.servers[0].host}}; Map bind theo **key** ({{app.limits.gold}}). {{@DefaultValue}} (chỉ dùng với constructor binding) cấp giá trị mặc định khi property thiếu. Bẫy lớn ít người để ý: list/map khai ở file profile **ghi đè hoàn toàn** list/map ở {{application.yml}} chứ **không cộng dồn** — nên môi trường prod dễ âm thầm mất bớt phần tử.
 
 ### List bind thế nào
@@ -19520,7 +19520,7 @@ Hệ thống định tuyến theo 5 region, khai {{app.routes}} (list 5 phần t
   id: 'spring-114',
   topic: 'spring',
   level: 'senior',
-  q: 'Trong service dùng chung {{MeterRegistry}}, một bạn tạo {{Counter}}/{{Timer}} ngay trong method xử lý request, tag theo {{path}} hoặc {{userId}}. Điều gì xảy ra với registry (bộ nhớ) và với Prometheus, vì sao gọi là rò rỉ meter, và bạn viết lại thế nào bằng {{FunctionCounter}}, {{TimeGauge}}, {{gauge}} hoặc cache meter để không phình?',
+  q: 'Tạo {{Counter}}/{{Timer}} trong mỗi request với tag {{path}}/{{userId}} trong {{MeterRegistry}} dùng chung gây hậu quả gì cho registry và Prometheus, và viết lại bằng {{FunctionCounter}}, {{TimeGauge}}, {{gauge}} hoặc cache meter thế nào?',
   a: `**Tóm tắt:** Mỗi meter (bộ đếm/thước đo) bạn tạo đều được {{MeterRegistry}} **giữ lại vĩnh viễn** trong một Map theo {{Meter.Id}} (tên + tổ hợp tag). Tạo meter mới mỗi request với tag thay đổi ({{path}}, {{userId}}) khiến Map lớn vô hạn → tốn heap, sinh hàng triệu time series, Prometheus OOM. Cách đúng: tạo meter **một lần** lúc khởi tạo bean (hoặc cache theo key **hữu hạn**), và với giá trị thay đổi liên tục thì dùng {{gauge}}/{{TimeGauge}}/{{FunctionCounter}} — loại đo qua hàm, không giữ state thủ công.
 
 ### Vì sao tạo meter mỗi request là rò rỉ
@@ -20008,7 +20008,7 @@ Hệ thống 20 service dùng starter {{platform-data}} version 3.1. Starter đ�
   id: 'spring-120',
   topic: 'spring',
   level: 'senior',
-  q: '{{@ConfigurationProperties}} bind config vào object có kiểu, {{@Validated}} fail-fast lúc khởi động, và cái bẫy giá trị mặc định "đúng kiểu nhưng sai nghiệp vụ" (timeout = 0 chờ vô hạn, pool size = 0 không có kết nối). Làm sao bắt lỗi config ngay lúc start thay vì để lỗi chạy production?',
+  q: '{{@ConfigurationProperties}} bind config vào object có kiểu, {{@Validated}} fail-fast lúc khởi động, nhưng giá trị mặc định có thể đúng kiểu mà sai nghiệp vụ (timeout 0, pool size 0). Làm sao bắt lỗi config ngay lúc start thay vì để chạy production?',
   a: `**Tóm tắt:** {{@ConfigurationProperties}} gán giá trị từ application.yml / biến môi trường vào một object Java có kiểu (record hoặc class) — gọi là binding type-safe. Kèm {{@Validated}}, app sẽ **fail ngay lúc khởi động** nếu config sai kiểu hoặc sai ràng buộc, thay vì để lỗi lặng hiện ra ở production. Cái bẫy lớn nhất là giá trị mặc định "đúng kiểu nhưng sai nghiệp vụ": timeout = 0 có nghĩa chờ vô hạn, pool size = 0 có nghĩa không có kết nối nào — type validation không bắt được, cần ràng buộc nghiệp vụ thêm.
 
 ### Bind type-safe
@@ -20164,7 +20164,7 @@ Nội bộ 20 service, mỗi service xử lý hàng triệu đơn hàng/ngày. M
   id: 'jpa-100',
   topic: 'jpa',
   level: 'lead',
-  q: 'Entity Order có cột notes CLOB vài kilobyte nhưng màn hình danh sách không hiển thị cột đó. Hibernate vẫn SELECT cột lớn vào mỗi hàng, làm phình response và RAM. {{@Basic(fetch = FetchType.LAZY)}} giúp gì, và tại sao cần bytecode enhancement? DTO projection có thể thay thế hoàn toàn không?',
+  q: 'Cột notes CLOB vài KB không hiển thị ở danh sách nhưng Hibernate vẫn SELECT mỗi hàng, làm phình response, RAM. {{@Basic(fetch = FetchType.LAZY)}} giúp gì, vì sao cần bytecode enhancement, DTO projection thay thế hoàn toàn được không?',
   a: `**Tóm tắt:** {{@Basic(fetch = FetchType.LAZY)}} bảo Hibernate chỉ nạp cột lớn (notes CLOB, attachment BLOB) khi ứng dụng thật sự truy cập getter, thay vì SELECT cả cột mỗi lần load entity. Nhưng Hibernate 6 chỉ thực sự hoãn nạp cột sau khi bytecode enhancement (cải thiện bytecode tại build) chia cột thành "lazy group"; nếu không enhancement, Hibernate bỏ qua {{fetch = LAZY}} trên {{@Basic}} và nạp đầy đủ mà không báo lỗi. DTO projection là cách đơn giản hơn và an toàn hơn cho màn hình danh sách.
 
 ### Cơ chế từng bước
@@ -20319,7 +20319,7 @@ Lỗi phát sinh: dev cập nhật handlingFee nhưng quên rằng {{@SecondaryT
   id: 'jpa-102',
   topic: 'jpa',
   level: 'senior',
-  q: 'Khách hàng có danh sách tags và email liên hệ (giá trị thuần, không có vòng đời riêng). Bạn dùng {{@ElementCollection}} lưu vào bảng phụ, hay tạo entity Tag/Email riêng với {{@ManyToOne}}? Trade-off và pitfall?',
+  q: 'Khách hàng có danh sách tags và email (giá trị thuần, không vòng đời riêng). Dùng @ElementCollection hay entity riêng @ManyToOne? Trade-off và pitfall?',
   a: `**Tóm tắt:** {{@ElementCollection}} ánh xạ tập giá trị thuần (String, số, embeddable đơn giản) vào bảng riêng nhưng phần tử không phải entity: không có id riêng, không có vòng đời riêng, không cascade từ chủ sở hữu. Hibernate xóa toàn bộ phần tử cũ rồi chèn lại khi collection thay đổi. Nếu phần tử cần được truy cập độc lập, có version, hoặc dùng chung cho nhiều chủ sở hữu, hãy dùng entity riêng với {{@ManyToOne}}.
 
 ### Cơ chế từng bước
@@ -20603,7 +20603,7 @@ Second-level cache của Hibernate chỉ xóa khỏi cache khi dữ liệu đư�
   id: 'spring-122',
   topic: 'spring',
   level: 'senior',
-  q: 'Bạn được giao viết một Spring Boot starter nội bộ dùng chung cho 20 service: bean được đăng ký mặc định, nhưng mỗi service có thể tắt hoặc thay thế bean đó. Hãy thiết kế auto-configuration, chọn các annotation @Conditional… phù hợp và chứng minh starter không bị ghi đè bean của service?',
+  q: 'Bạn viết một Spring Boot starter nội bộ dùng chung cho 20 service: bean được đăng ký mặc định, nhưng mỗi service có thể tắt hoặc thay thế bean đó. Bạn thiết kế auto-configuration, chọn các annotation @Conditional... nào, và chứng minh starter không ghi đè bean của service thế nào?',
   a: `**Tóm tắt:** Starter nội bộ dùng chung cho 20 service nên chia làm hai artifact: module autoconfigure chứa {{@AutoConfiguration}} và {{@ConfigurationProperties}}, module starter chỉ là pom phụ thuộc vào autoconfigure. Mọi bean do starter đăng ký phải kèm {{@ConditionalOnMissingBean}} để service có thể tự định nghĩa bean thay thế; dùng {{@ConditionalOnClass}}/{{@ConditionalOnProperty}} để từng service bật/tắt tính năng. Sinh file {{spring-configuration-metadata.json}} bằng {{spring-boot-configuration-processor}} để IDE gợi ý thuộc tính, và viết test chứng minh khi service định nghĩa bean cùng kiểu thì starter nhường đường.
 
 ### Cấu trúc starter
@@ -20688,7 +20688,7 @@ Hệ thống 20 service dùng starter emit metric lệnh gọi Redis. Ban đầu
   id: 'spring-123',
   topic: 'spring',
   level: 'senior',
-  q: 'Trong một hệ thống 20 service dùng chung starter nội bộ, bạn dùng {{@ConfigurationProperties}} bind cấu hình phức tạp: nested object, List<Map<String, Object>>, Duration, DataSize, và custom type (ví dụ URI template). Validation group cho profile dev/test/prod xử lý ra sao, và relaxed binding có cái bẫy nào khi bind từ environment variable?',
+  q: '20 service dùng chung starter, {{@ConfigurationProperties}} bind cấu hình phức tạp (nested, {{List<Map<String, Object>>}}, Duration, DataSize, custom type): validation group dev/test/prod xử lý ra sao, relaxed binding từ env var có bẫy nào?',
   a: `**Tóm tắt:** {{@ConfigurationProperties}} bind type-safe từ property source (YAML, env var, CLI args) vào record/class. Với cấu hình phức tạp: **nested object** bind đệ quy, **collection/map** cần chú ý generic type erasure, **Duration/DataSize** dùng ISO-8601/chuỗi kích thước, **custom type** cần {{Converter<String, T>}}. Validation group tách rule theo profile. **Relaxed binding** từ env var có quy tắc riêng: {{acme.kafka.bootstrap-servers}} ↔ {{ACME_KAFKA_BOOTSTRAP_SERVERS}}, nhưng **Map/List** và **nested object** từ env var rất dễ sai.
  
 ### Bind nested object và collection
@@ -20843,7 +20843,7 @@ Lưu ý: {{DataSize}} parse case-insensitive, {{Duration}} shorthand chỉ hỗ 
   id: 'spring-124',
   topic: 'spring',
   level: 'lead',
-  q: 'Bạn thiết kế observability platform cho 20 service Spring Boot 3 gửi metric về một Prometheus chung. Làm sao dùng Micrometer Observation API tạo custom observation cho business operation, gắn exemplars (trace ID) để nối metric-trace-log, dùng MeterFilter kiểm soát cardinality, và định nghĩa SLO-based alert (error budget burn rate) thay vì alert ngưỡng đơn giản?',
+  q: '20 service Boot 3 chung một Prometheus: dùng Observation API tạo custom observation, gắn exemplar trace ID, MeterFilter chặn cardinality và alert theo error budget thế nào?',
   a: `**Tóm tắt:** Observability hiện đại không chỉ là metric/log/trace riêng lẻ mà là **liên kết ba trụ cột**. Micrometer **Observation API** (Boot 3.2+) thay thế Meter API thủ công: tự động đo latency, gắn trace ID làm **exemplar**, và cho phép custom attribute. **MeterFilter** chặn/rewrite tag gây high cardinality **tại nguồn** trước khi đẩy ra Prometheus. **SLO-based alert** dùng error budget burn rate (multi-window, multi-burn-rate) thay vì alert "error rate > 5%" – giảm false positive và phù hợp với SRE practice.
  
 ### Observation API vs Meter API
@@ -21238,7 +21238,7 @@ Startup fintech dùng Redis làm "database chính" cho ví điện tử: {{INCRB
   id: 'db-075',
   topic: 'db',
   level: 'senior',
-  q: '"Redis chết thì backend không được chết": phân loại theo use case — cache (fail-open, đọc DB có bulkhead/limit), distributed lock (fail-closed hoặc fallback DB row lock), rate limit (fail-open có local limiter), session; timeout Lettuce, circuit breaker Resilience4j, Sentinel/Cluster failover; số liệu thật.',
+  q: 'Redis chết thì backend không được chết: với cache, distributed lock, rate limit và session, khi Redis down bạn fail-open hay fail-closed thế nào, cấu hình timeout, circuit breaker và failover ra sao?',
   a: `**Tóm tắt:** Nguyên tắc vàng: **Redis là phụ trợ, không phải single point of failure**. Khi Redis down, backend phải sống sót theo chiến lược phù hợp từng use case: **Cache** -> fail-open (đọc DB, có bulkhead/rate limit bảo vệ DB), **Distributed lock** -> fail-closed (từ chối request) hoặc fallback DB row lock ({{SELECT FOR UPDATE}}), **Rate limit** -> fail-open có local limiter (token bucket in-memory), **Session** -> fail-open (đọc DB/token store, hoặc yêu cầu đăng nhập lại). Cấu hình client: timeout Lettuce (command, socket), circuit breaker Resilience4j, Sentinel/Cluster failover handling. Số liệu thực: failover 1-3s, timeout 500ms-2s, DB tải tăng 3-10x khi cache miss storm.
 ### Thuật ngữ
 - **Fail-open**: lỗi -> cho phép tiếp tục (với chế độ giảm cấp), ưu tiên availability.
@@ -21810,7 +21810,7 @@ WebFlux dùng event loop với rất ít thread, nên một blocking call trên 
   id: 'spring-127',
   topic: 'spring',
   level: 'senior',
-  q: 'Giải thích backpressure trong Reactor và cách xử lý khi producer nhanh hơn consumer: {{onBackpressureBuffer}}, {{onBackpressureDrop}}, {{onBackpressureLatest}}, {{limitRate}}. Xử lý lỗi với {{retryWhen(Retry.backoff)}} và {{timeout}}. Test bằng {{StepVerifier}} với virtual time thế nào?',
+  q: 'Khi producer nhanh hơn consumer, Reactor xử lý backpressure thế nào (buffer, drop, latest, limitRate), và bạn dùng {{retryWhen}}, {{timeout}}, {{StepVerifier}} ra sao?',
   a: `**Tóm tắt:** **Backpressure** là cơ chế consumer báo cho producer số phần tử nó chịu được (gọi {{request(n)}}); nếu producer vượt quá, ta dùng {{onBackpressureBuffer}} (đệm), {{onBackpressureDrop}} (bỏ), {{onBackpressureLatest}} (giữ mới nhất), hoặc {{limitRate}} (chặn nhịp). Xử lý lỗi bằng {{retryWhen(Retry.backoff)}} (thử lại có giãn cách) và {{timeout}} (giới hạn thời gian). Test bằng {{StepVerifier}} kết hợp {{withVirtualTime}} để "tua" thời gian mà không chờ thật.
 
 ### 1. Backpressure là gì
@@ -21954,7 +21954,7 @@ Reactive không có ThreadLocal nên transaction phải đi theo luồng: tôi d
   id: 'spring-129',
   topic: 'spring',
   level: 'mid',
-  q: 'Spring TestContext cache lưu application context theo "khoá cấu hình" là gì? {{@MockitoBean}} (Boot 3.4+), {{@DirtiesContext}}, profile khác nhau ảnh hưởng thế nào đến số lần context khởi tạo, và cách đo/giảm số context trong test suite?',
+  q: 'Spring TestContext cache lưu application context theo "khoá cấu hình" là gì, {{@MockitoBean}}, {{@DirtiesContext}}, profile khác nhau ảnh hưởng thế nào đến số lần context khởi tạo, và cách đo/giảm số context trong test suite?',
   a: `**Tóm tắt:** Spring TestContext **cache** application context theo một "khoá cấu hình" (context cache key) bao gồm: danh sách lớp cấu hình, profile đang active, property override, danh sách {{@MockitoBean}}/{{@MockitoSpyBean}}, initializer, và {{@ContextConfiguration}} attributes. Hai test class có **khóa giống hệt nhau** dùng chung một context; chỉ cần **khác một mock**, profile, hay property là Spring tạo context mới (5–20 giây/lần). {{@DirtiesContext}} buộc huỷ context sau test (hoặc sau class), ép lần sau phải tạo lại. Từ Spring Framework 6.2 / Boot 3.4, {{@MockBean}}/{{@SpyBean}} deprecated, thay bằng {{@MockitoBean}}/{{@MockitoSpyBean}} – hành vi cache key y hệt.
 
 ### 1. Cái gì – Context cache key gồm những gì
@@ -22092,7 +22092,7 @@ Cache size mặc định 32 ({{spring.test.context.cache.maxSize}}), LRU evictio
   id: 'spring-130',
   topic: 'spring',
   level: 'senior',
-  q: '{{@ServiceConnection}} (Boot 3.1+) kết hợp Testcontainers so với {{@DynamicPropertySource}} truyền thống khác nhau thế nào? Container dùng chung (shared container), chạy song song an toàn, và Testcontainers ở dev time (spring-boot-testcontainers, TestApplication) hoạt động ra sao?',
+  q: '{{@ServiceConnection}} (Boot 3.1+) kết hợp Testcontainers khác {{@DynamicPropertySource}} truyền thống thế nào, và giúp container dùng chung, chạy song song an toàn (kể cả ở dev time với {{TestApplication}}) ra sao?',
   a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) là abstraction **khai báo kết nối dịch vụ** (PostgreSQL, Kafka, Redis, MongoDB, LocalStack...) mà Spring tự hiểu cách cấu hình property cho bạn – không cần tự viết {{@DynamicPropertySource}} set {{spring.datasource.url}}, {{spring.kafka.bootstrap-servers}}, v.v. Khi kết hợp Testcontainers, {{@ServiceConnection}} cho phép **container dùng chung (shared)** giữa nhiều test class/profile, **chạy song song an toàn** (parallel-safe) nhờ cơ chế **reusable container** của Testcontainers, và từ Boot 3.2 có **spring-boot-testcontainers** module + **TestApplication** để bật Testcontainers ngay cả khi **chạy ứng dụng ở dev mode** ({{mvn spring-boot:run}}, IDE run) – không chỉ trong test.
 
 ### 1. Trước Boot 3.1: {{@DynamicPropertySource}} – thủ công, dễ sai, container không shared
@@ -22520,7 +22520,7 @@ Bug bị bắt: Dev thêm {{@PreAuthorize("hasRole('ADMIN')")}} cho endpoint adm
   id: 'spring-132',
   topic: 'spring',
   level: 'senior',
-  q: 'Spring Batch 5 xử lý một job chunk-oriented thế nào: JobRepository, JobInstance, JobExecution, StepExecution, ExecutionContext đóng vai trò gì, cơ chế restart bằng ExecutionContext chạy ra sao, và skip/retry policy cấu hình như nào? So sánh thay đổi từ Batch 4 (JobBuilder nhận JobRepository, không còn JobBuilderFactory).',
+  q: 'Spring Batch 5 xử lý job chunk-oriented thế nào (vai trò JobRepository, JobInstance, JobExecution, StepExecution, ExecutionContext)? Restart bằng ExecutionContext và skip/retry cấu hình ra sao, khác Batch 4 điểm nào?',
   a: `**Tóm tắt:** Spring Batch 5 job chunk-oriented chạy qua: JobRepository lưu metadata (JobInstance, JobExecution, StepExecution), ExecutionContext giữ state để restart, skip/retry policy cho phép bỏ qua hoặc thử lại item lỗi. Batch 5 thay đổi lớn: JobBuilder/StepBuilder nhận JobRepository trong constructor, bỏ JobBuilderFactory/StepBuilderFactory, API fluent hơn và type-safe.
  
 ### Kiến trúc job chunk-oriented
@@ -22981,7 +22981,7 @@ Kết quả: CI fail nhanh khi dev mới import internal class; diagram PlantUML
   id: 'spring-135',
   topic: 'spring',
   level: 'lead',
-  q: 'Spring Modulith Event Publication Registry ({{@ApplicationModuleListener}}, bảng {{event_publication}}, republish on failure) so với custom outbox pattern và Kafka transactional outbox: khác biệt, trade-off, và roadmap externalize events ra message broker?',
+  q: 'Spring Modulith Event Publication Registry ({{@ApplicationModuleListener}}, bảng {{event_publication}}, republish on failure) so với custom outbox và Kafka transactional outbox: khác biệt, trade-off, và roadmap externalize events ra broker?',
   a: `**Tóm tắt:** Spring Modulith 1.2+ cung cấp **Event Publication Registry** built-in: {{@ApplicationModuleListener}} consume event, framework tự persist event vào bảng {{event_publication}} (trong cùng transaction nghiệp vụ), cơ chế republish lúc khởi động ({{PersistentApplicationEventMulticaster}}, bật bằng {{spring.modulith.events.republish-outstanding-events-on-restart}}) đọc event chưa hoàn tất và publish lại (retry). So với custom outbox (tự viết bảng + poller) và Kafka transactional outbox (Kafka transaction + producer), Modulith giải pháp **đơn giản, zero-dependency broker**, phù hợp modular monolith; externalize ra Kafka khi cần scale, multi-consumer, event replay, ordering guarantee.
 
 ### 1. Modulith Event Publication Registry cơ chế
@@ -23108,7 +23108,7 @@ Hệ thống fintech modular monolith 6 module: {{wallet}}, {{ledger}}, {{kyc}},
   id: 'jpa-109',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn bật {{hibernate.jdbc.batch_size = 100}} cho job nhập 1 triệu dòng bằng Hibernate 6 nhưng throughput vẫn thấp và {{pg_stat_activity}} cho thấy nhiều backend chờ trên quan hệ sequence. Vì sao để {{allocationSize}} mặc định (1) khiến sequence thành điểm nghẽn, {{CREATE SEQUENCE ... CACHE}} giúp gì, và hai lớp đệm {{allocationSize}} (Hibernate) với {{CACHE}} (PostgreSQL) khác nhau ra sao?',
+  q: 'Batch insert 1M dòng Hibernate 6 bật batch_size=100 vẫn chậm, pg_stat_activity chờ sequence. allocationSize=1 mặc định khiến sequence nghẽn, CREATE SEQUENCE CACHE giúp gì, allocationSize (Hibernate) và CACHE (PostgreSQL) khác nhau tầng nào?',
   a: `**Tóm tắt:** Batch insert chỉ gom được câu INSERT khi Hibernate biết id trước; nếu {{allocationSize}} để mặc định là 1, Hibernate phải gọi {{nextval}} trên sequence cho **mỗi dòng**, biến sequence thành điểm nối tiếp (mọi backend xếp hàng lấy khoá trên cùng một trang). {{CREATE SEQUENCE ... CACHE n}} cho mỗi backend giữ sẵn một khối n giá trị, các lần {{nextval}} kế tiếp chạy trong bộ nhớ, không mở khoá và không ghi WAL. {{allocationSize}} chia id ở tầng Hibernate (trong một process), còn {{CACHE}} chia giá trị ở tầng backend PostgreSQL — hai lớp độc lập, cùng mục tiêu giảm số lần chạm sequence.
 
 ### Cơ chế từng bước
@@ -23166,7 +23166,7 @@ Hệ thống ghi log thiết bị 8 pod, mỗi pod pool 20 connection, giờ cao
   id: 'jpa-110',
   topic: 'jpa',
   level: 'senior',
-  q: 'Màn hình "sản phẩm bán chạy" cần dữ liệu mà {{@Query}} JPQL constructor expression không diễn tả gọn: xếp hạng bằng {{ROW_NUMBER()}}, lọc theo cột tính từ trường {{JSONB}}, kèm CTE. Bạn vẫn muốn trả DTO projection — chọn native query + {{JdbcClient}}/{{Tuple}} hay interface projection, map sang record thế nào, và ảnh hưởng tới phân trang ({{countQuery}}) cùng trade-off so với JPQL?',
+  q: 'Màn hình \'sản phẩm bán chạy\' cần ROW_NUMBER(), lọc JSONB, CTE mà JPQL constructor không diễn tả. Chọn native query + JdbcClient/Tuple hay interface projection map sang record, ảnh hưởng countQuery phân trang, trade-off vs JPQL.',
   a: `**Tóm tắt:** JPQL constructor expression {{select new Dto(...)}} chỉ dịch được sang SQL chuẩn, không diễn tả gọn được window function, CTE hay hàm riêng của DB. Khi màn hình cần những thứ đó, vẫn giữ DTO projection nhưng viết native query rồi map sang record/interface projection bằng {{JdbcClient}} (Spring 6.1+) hoặc {{Tuple}}. Đổi lại, Spring Data không tự suy được {{countQuery}} cho native query phân trang, nên phải khai báo tường minh; native SQL cũng không portable giữa các DB.
 
 ### Cơ chế từng bước
@@ -23246,7 +23246,7 @@ Màn hình "sản phẩm bán chạy" cần top-200 theo doanh thu, xếp hạng
   id: 'jpa-111',
   topic: 'jpa',
   level: 'lead',
-  q: '(Lead) Bạn được yêu cầu chứng minh second-level cache của Hibernate thực sự giảm tải DB trước khi bật cho 20 service. Bạn đo bằng gì ({{CacheRegionStatistics}}: hit/miss/put/eviction), ngưỡng hit ratio nào là đủ, và vì sao chiến lược {{READ_WRITE}} có thể khiến 2LC chậm hơn không cache dưới tải ghi cao? Bạn quyết định thế nào?',
+  q: '(Lead) Bạn phải chứng minh second-level cache của Hibernate thực sự giảm tải DB trước khi bật cho 20 service. Bạn đo bằng gì (CacheRegionStatistics: hit/miss/put/eviction), ngưỡng hit ratio nào là đủ, và vì sao READ_WRITE có thể khiến 2LC chậm hơn không cache dưới tải ghi cao? Bạn quyết định thế nào?',
   a: `**Tóm tắt:** Second-level cache (2LC) không miễn phí, phải đo bằng số liệu. Bật {{hibernate.generate_statistics}} (hoặc metrics của cache provider) rồi đọc {{CacheRegionStatistics}}: hitCount, missCount, putCount, evictionCount và hitRatio = hit/(hit+miss). Hit ratio thấp (thường dưới khoảng 80%) nghĩa là phần lớn request vẫn chạm DB mà còn tốn công kiểm tra cache ⇒ lỗ. {{READ_WRITE}} dùng "soft lock" ba pha (đánh dấu item, commit DB, cập nhật cache) nên mỗi lần ghi thêm thao tác; dưới tải ghi cao, 2LC có thể chậm hơn không cache. Quyết định dựa trên hit ratio, p99 latency và DB QPS đo trước/sau, không dựa trên cảm nhận.
 
 ### Cơ chế đo lường
@@ -23466,7 +23466,7 @@ Dịch vụ thanh toán gọi cổng thẻ qua HTTP. Lần đầu gọi bị l�
   id: 'spring-138',
   topic: 'spring',
   level: 'senior',
-  q: 'Spring Framework 7 và Spring Boot 4 hỗ trợ versioning API nguyên gốc và HTTP service client khai báo qua interface. Tôi cấu hình phiên bản qua header/path/query/media type thế nào, khác cách tự làm trước đây ra sao, và khi nào chọn client khai báo thay cho RestTemplate hay Feign?',
+  q: 'Spring Framework 7/Boot 4 có API versioning nguyên gốc và HTTP service client. Bạn cấu hình version (header/path/query/media type) thế nào, khác cách làm trước đây ra sao, và khi nào chọn client khai báo thay RestTemplate hay Feign?',
   a: `**Tóm tắt:** Spring Framework 7 / Spring Boot 4 cung cấp API Versioning nguyên gốc: cấu hình phiên bản qua header (ví dụ API-Version), query, media type hoặc path ({version}) bằng Java config {{ApiVersionConfigurer}}; đánh dấu method bằng thuộc tính {{version}} trên {{@GetMapping}}/{{@RequestMapping}}, hỗ trợ baseline ("1.2+") và header lỗi thời (Deprecation/Sunset theo RFC 8594/9745). Côté client, dùng {{ApiVersionInserter}} trên {{RestClient}}/{{WebClient}} và thuộc tính {{version}} trên {{@HttpExchange}}. HTTP service client cho phép khai báo client qua interface ({{@HttpExchange}}), framework tự sinh proxy; có thể nhóm các client chia chung cấu hình (client group) bằng {{@ImportHttpServices}}. Trước đây, dev tự viết filter/interceptor đọc header version và tách controller theo phiên bản. Về client HTTP: RestTemplate đã được Spring công bố deprecate (tài liệu 7.0 ghi deprecated, kế hoạch @Deprecated từ 7.1 và gỡ ở 8.0), Feign qua Spring Cloud OpenFeign; client khai báo là lựa chọn mới cho API REST rõ ràng.
 
 ### Thuật ngữ cần nắm
@@ -23572,7 +23572,7 @@ Hệ thống đơn hàng có API lấy đơn hàng phiên bản 1, sau đó ra p
   id: 'spring-139',
   topic: 'spring',
   level: 'lead',
-  q: 'Spring Boot 4 và Spring Framework 7 chuyển an toàn null (null safety) sang JSpecify: {{@Nullable}}, {{@NullMarked}} thay cho {{org.springframework.lang}}. Ngữ nghĩa type-use khác nhau thế nào (ví dụ mảng Object @Nullable []), kiểm tra lúc build bằng NullAway ra sao, lợi ích với Kotlin, và lộ trình áp dụng cho codebase lớn?',
+  q: 'Spring Boot 4 chuyển null safety sang JSpecify ({{@Nullable}}, {{@NullMarked}}) thay annotation cũ. Ngữ nghĩa type-use (ví dụ {{@Nullable Object[]}}) khác thế nào, kiểm tra bằng NullAway ra sao, và áp dụng cho codebase lớn thế nào?',
   a: `**Tóm tắt:** Từ Spring Framework 7 và Spring Boot 4, Spring dùng JSpecify ({{@Nullable}}, {{@NullMarked}}) thay cho các annotation null safety cũ trong {{org.springframework.lang}} (bị đánh dấu lỗi thời). JSpecify là **type-use annotation**: đánh dấu trực tiếp trên kiểu dữ liệu, nên vị trí đặt rất quan trọng — ví dụ {{@Nullable Object[]}} có nghĩa phần tử của mảng có thể null còn mảng không, ngược lại {{Object @Nullable []}} có nghĩa mảng có thể null còn phần tử không. Để kiểm tra khi build, dùng NullAway với {{NullAway:OnlyNullMarked=true}}. Kotlin 2 là nền tảng mới của Framework 7/Boot 4 và tự dịch JSpecify sang null safety của Kotlin, giúp chấm dứt "platform type". Lộ trình cho codebase lớn: đánh giá, annotate theo gói package, bật cảnh báo IDE, cấu hình NullAway vào CI, sửa dần từng phần.
 
 ### Thuật ngữ cần nắm
@@ -23723,7 +23723,7 @@ Một suite 200 test dùng {{@SpringBootTest}} với {{@WebEnvironment.RANDOM_PO
   id: 'spring-141',
   topic: 'spring',
   level: 'senior',
-  q: 'Từ Spring Boot 3.1, {{@ServiceConnection}} kết nối Testcontainers khác {{@DynamicPropertySource}} như thế nào, và tại sao container dùng chung, chạy song song an toàn, và Testcontainers ở dev time (spring-boot-testcontainers, TestApplication) lại quan trọng?',
+  q: 'Từ Spring Boot 3.1, {{@ServiceConnection}} khác {{@DynamicPropertySource}} như thế nào? Container dùng chung, chạy song song an toàn, và Testcontainers ở dev time (spring-boot-testcontainers, TestApplication) quan trọng thế nào?',
   a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) tự phát hiện container Testcontainers đang chạy (qua Docker hoặc Testcontainers cloud), lấy cổng/host thực tế, và tạo bean {{ConnectionDetails}} (ví dụ {{JdbcConnectionDetails}}) mà auto-config ưu tiên hơn property như {{spring.datasource.url}}, bạn không cần viết code. {{@DynamicPropertySource}} (trước đó) yêu cầu bạn tự bắt container, lấy cổng, rồi đăng ký property thủ công. {{@ServiceConnection}} gọn hơn, ít sai sót hơn, và hỗ trợ Testcontainers ở dev time qua module {{spring-boot-testcontainers}} (class {{TestApplication}} khởi động container cùng ứng dụng). Container dùng chung (singleton static) và Testcontainers chạy song song an toàn vì mỗi container cổng động, không bị xung đột cổng.
 
 ### {{@ServiceConnection}} vs {{@DynamicPropertySource}}
@@ -24589,7 +24589,7 @@ Kết quả: cache hit rate {{Category}} 99.9%, {{Product}} 92%, latency p99 ổ
   id: 'spring-149',
   topic: 'spring',
   level: 'lead',
-  q: 'Bạn thiết kế một Spring Boot starter nội bộ dùng cho 20 service: cấu trúc multi-module thế nào, cách viết auto-configuration có điều kiện tùy chỉnh, test bằng ApplicationContextRunner, và quy trình nâng cấp từ spring.factories (Boot 2) sang .imports (Boot 3)?',
+  q: 'Thiết kế Spring Boot starter nội bộ cho 20 service: cấu trúc multi-module (api/autoconfigure/bom), viết {{@Conditional}} tùy chỉnh, test bằng {{ApplicationContextRunner}}, và nâng cấp spring.factories (Boot 2) sang .imports (Boot 3) thế nào?',
   a: `**Tóm tắt:** Starter nội bộ cho 20 service cần tách thành 3 module: {{starter-api}} (interface, annotation, properties), {{starter-autoconfigure}} (auto-config class, condition), {{starter-bom}} (quản lý version). Viết {{@Conditional}} tùy chỉnh implement {{Condition}} để quyết định bean có được đăng ký không. Test auto-config bằng {{ApplicationContextRunner}} với các scenario: có/không có classpath dependency, user tự define bean, property bật/tắt. Nâng cấp Boot 2→3: đổi {{META-INF/spring.factories}} (key {{EnableAutoConfiguration}}) thành {{META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}} (mỗi dòng một class), annotation {{@EnableAutoConfiguration}} thay bằng {{@AutoConfiguration}}, và chạy test matrix để đảm bảo backward compatibility.
 
 ### Cấu trúc multi-module starter
@@ -25186,7 +25186,7 @@ acme-starters/
   id: 'spring-153',
   topic: 'spring',
   level: 'senior',
-  q: 'Một service cần đọc cấu hình phức tạp: danh sách cổng thanh toán có nested object, duration, data size, và validation chéo giữa các field. @ConfigurationProperties bind ra sao, validation groups dùng khi nào, và cách test configuration binding tách biệt khỏi Spring context?',
+  q: 'Service đọc cấu hình phức tạp: danh sách cổng thanh toán nested object, duration, data size, validation chéo field. {{@ConfigurationProperties}} bind ra sao, validation groups dùng khi nào, và test binding tách biệt khỏi Spring context?',
   a: `**Tóm tắt:** {{@ConfigurationProperties}} bind cấu hình vào **record** (Boot 3 constructor binding) hoặc class có setter. Kiểu dữ liệu mạnh: {{Duration}}, {{DataSize}}, {{Period}}, {{URI}} – viết {{30s}}, {{512KB}}, {{P30D}} rất rõ ràng. Validation: {{@Validated}} trên record/class + annotation Jakarta ({{@NotNull}}, {{@Min}}, {{@Size}}, {{@Pattern}}) – app **fail lúc start** nếu config sai. Validation groups ({{groups = OnCreate.class}}) tách bộ luật theo ngữ cảnh. Test binding tách biệt: dùng {{ConfigurationPropertiesBindingPostProcessor}} hoặc {{Binder}} của Spring Boot mà không cần {{@SpringBootTest}}.
 
 ### Record ConfigurationProperties – mẫu chuẩn
@@ -26099,7 +26099,7 @@ Bean {{PriceCalculator}} giữ danh sách khuyến mãi đã áp dụng (state) 
   id: 'db-076',
   topic: 'db',
   level: 'mid',
-  q: 'Chỉ mục (index) trong cơ sở dữ liệu là gì, và tại sao thêm index giúp truy vấn đọc nhanh nhưng lại làm chậm thao tác ghi như INSERT, UPDATE, DELETE? Khi nào nên thêm index, khi nào không nên thêm?',
+  q: 'Chỉ mục (index) là gì, và tại sao thêm index giúp đọc nhanh nhưng làm chậm ghi (INSERT/UPDATE/DELETE)? Khi nào nên thêm index, khi nào không nên?',
   a: `**Tóm tắt:** Index giống mục lục cuối sách: cơ sở dữ liệu tìm dòng khớp qua cấu trúc B-tree thay vì quét hết từng trang, nên đọc nhanh. Mỗi index thêm vào nghĩa là mỗi lần {{INSERT}}/{{UPDATE}}/{{DELETE}}, cơ sở dữ liệu cũng phải cập nhật cả cây index, nên ghi chậm hơn và tốn nhiều dung lượng hơn. Nên chỉ thêm index cho cột thường dùng trong điều kiện {{WHERE}}, {{JOIN}}, {{ORDER BY}}, và tránh tạo quá nhiều index.
 
 ### Hiểu nhanh
@@ -26290,7 +26290,7 @@ Màn hình danh sách đơn hàng hiển thị 50 đơn mỗi trang, mỗi đơn
   id: 'db-079',
   topic: 'db',
   level: 'mid',
-  q: 'Tại sao cần khóa chính (PRIMARY KEY), khóa ngoại (FOREIGN KEY) và các ràng buộc (UNIQUE, CHECK, NOT NULL) trong cơ sở dữ liệu nếu ứng dụng Java đã kiểm soát dữ liệu? Xét ví dụ xóa khách hàng đang có đơn hàng — ON DELETE RESTRICT và ON DELETE CASCADE khác nhau thế nào?',
+  q: 'Vì sao cần khoá chính, khoá ngoại và ràng buộc {{UNIQUE}}, {{CHECK}}, {{NOT NULL}} trong cơ sở dữ liệu nếu ứng dụng Java đã kiểm soát dữ liệu? Xét xóa khách còn đơn hàng: {{ON DELETE RESTRICT}} và {{ON DELETE CASCADE}} khác nhau thế nào?',
   a: `**Tóm tắt:** Ràng buộc trong cơ sở dữ liệu là lớp phòng thủ cuối cùng, áp dụng cho mọi ứng dụng kết nối, không chỉ một ứng dụng Java. Khóa chính xác định duy nhất mỗi dòng, khóa ngoại đảm bảo liên kết giữa các bảng hợp lệ, còn {{UNIQUE}}, {{CHECK}}, {{NOT NULL}} giữ dữ liệu sạch. Khi xóa khách hàng còn đơn hàng: {{ON DELETE RESTRICT}} chặn xóa và báo lỗi, {{ON DELETE CASCADE}} xóa theo cả đơn hàng liên quan.
 
 ### Hiểu nhanh

@@ -47,7 +47,7 @@ Nếu Tomcat accept chậm (thread bận), accept queue đầy: kernel **im lặ
     id: 'osnet-002',
     topic: 'osnet',
     level: 'senior',
-    q: 'Service Java của bạn gọi HTTP ra ngoài không bật keep-alive, lúc cao điểm báo "Cannot assign requested address". Hãy giải thích TIME_WAIT là gì, ai giữ nó, vì sao cạn ephemeral port, và {{tcp_tw_reuse}} khác {{tcp_tw_recycle}} ở điểm nào (vì sao recycle đã bị xoá)?',
+    q: 'Gọi HTTP không keep-alive, cao điểm báo Cannot assign requested address. TIME_WAIT chiếm ephemeral port đến khi nào, và {{tcp_tw_reuse}} khác {{tcp_tw_recycle}} ở điểm nào (vì sao recycle đã bị xoá)?',
     a: `**Tóm tắt:** **TIME_WAIT** là trạng thái socket ở **phía chủ động đóng** (gọi close trước), kéo dài ~60 giây (2×MSL) trên Linux để các gói trễ không làm hỏng kết nối mới. Khi mỗi request mở/đóng một kết nối mới tới **cùng một IP:port đích**, mỗi vòng để lại một socket TIME_WAIT chiếm một **ephemeral port**; dải cổng tạm (~28–32 nghìn) cạn nhanh → {{BindException: Cannot assign requested address}}. {{tcp_tw_reuse=1}} cho phép **kết nối đi ra** tái dùng socket TIME_WAIT (an toàn tương đối, cần timestamps); {{tcp_tw_recycle}} (đã bị **xoá từ kernel 4.12**) từng làm hỏng client sau NAT vì dựa vào timestamp để loại gói "cũ" theo từng host.
 
 ### Hiểu nhanh
@@ -597,7 +597,7 @@ Service A (Spring Boot) gọi service B (gRPC) qua mTLS. Deploy service B versio
     id: 'osnet-013',
     topic: 'osnet',
     level: 'mid',
-    q: 'Một server Java chạy nhiều domain (api.a.com, api.b.com) trên cùng một IP:443. Client gọi https://api.a.com nhưng server trả chứng chỉ của api.b.com. Hãy giải thích SNI (Server Name Indication) là gì, tại sao thiếu SNI thì server trả sai cert, và client Java bật SNI như thế nào.',
+    q: 'Trên cùng IP:443, server Java nhận cả api.a.com và api.b.com nhưng client gọi api.a.com lại nhận chứng chỉ của api.b.com. SNI là gì, vì sao thiếu SNI trả sai cert, và client Java bật SNI thế nào?',
     a: `**Tóm tắt:** **SNI (Server Name Indication)** là extension trong **ClientHello** cho client báo tên domain (hostname) mình muốn kết nối **trước khi** server chọn chứng chỉ. Nếu client **không gửi SNI**, server không biết domain nào được yêu cầu và thường trả **chứng chỉ mặc định** (thường là domain đầu tiên cấu hình) → client verify hostname thất bại. Java ({{SSLSocket}}, {{SSLEngine}}, {{HttpClient}}, {{WebClient}}) **mặc định bật SNI** (từ JDK 7) khi dùng hostname để tạo socket; nếu dùng IP trực tiếp thì không gửi SNI (RFC 6066 không cho phép IP trong SNI), hoặc custom {{SSLContext}} có thể tắt SNI.
 
 ### Hiểu nhanh
@@ -654,7 +654,7 @@ Team cấu hình 2 domain trên 1 nginx: {{api.a.com}} và {{api.b.com}}, cùng 
     id: 'osnet-014',
     topic: 'osnet',
     level: 'mid',
-    q: 'Service Java của bạn mở hàng nghìn kết nối TLS/ngày tới cùng một downstream. CPU tăng vọt, latency cao. Hãy ước lượng chi phí CPU của TLS handshake so với data transfer, và giải thích connection reuse (keep-alive, session resumption, connection pool) giúp giảm chi phí như thế nào.',
+    q: 'Service Java mở hàng nghìn kết nối TLS/ngày tới cùng một downstream, CPU và latency tăng vọt. Handshake tốn CPU thế nào so với truyền dữ liệu, và connection reuse giảm chi phí ra sao?',
     a: `**Tóm tắt:** TLS handshake tốn **CPU đáng kể** do phép toán khóa công khai (ECDHE, RSA signature verification). 1 handshake TLS 1.3 (ECDHE) ~0,5–2 ms CPU trên CPU hiện đại; 1 handshake TLS 1.2 ~1–3 ms. So với transfer data (AES-GCM ~0,01 ms/KB), handshake **gấp 50–200 lần** chi phí mỗi byte. **Connection reuse** (HTTP keep-alive + TLS session resumption + connection pool) loại bỏ handshake cho request tiếp theo, giảm CPU 80–95% và latency 1 RTT.
 
 ### Hiểu nhanh
@@ -720,7 +720,7 @@ Service gọi payment API 500 RPS. Ban đầu dùng {{HttpClient.newHttpClient()
     id: 'osnet-015',
     topic: 'osnet',
     level: 'senior',
-    q: 'Service Java trên AWS gọi RDS PostgreSQL. Khi RDS failover (primary đổi sang standby), IP thay đổi nhưng ứng dụng vẫn connect tới IP cũ và timeout. Hãy giải thích DNS resolve trong JVM (networkaddress.cache.ttl), tại sao cache gây lỗi khi failover, và cách cấu hình TTL phù hợp.',
+    q: 'Service Java gọi RDS PostgreSQL; khi failover IP thay đổi nhưng app vẫn kết nối tới IP cũ và timeout. DNS trong JVM ({{networkaddress.cache.ttl}}) gây lỗi thế nào, và cấu hình TTL phù hợp ra sao?',
     a: `**Tóm tắt:** JVM cache kết quả DNS lookup (IP address) theo **{{networkaddress.cache.ttl}}** (mặc định: **vĩnh viễn -1** nếu security manager bật, hoặc **30 giây** nếu không). Khi **RDS/ELB failover**, DNS record (CNAME) trỏ sang IP mới, nhưng JVM vẫn giữ IP cũ trong cache → connect tới IP cũ (đã không còn primary) → timeout. Cách sửa: đặt **{{networkaddress.cache.ttl=60}}** (hoặc thấp hơn như 10–30s cho HA quan trọng) và **{{networkaddress.cache.negative.ttl=10}}** (cache thất bại lookup) qua system property hoặc {{java.security}} file.
 
 ### Hiểu nhanh
@@ -795,7 +795,7 @@ Service order-service gọi RDS Aurora PostgreSQL cluster endpoint. Một lần 
     id: 'osnet-016',
     topic: 'osnet',
     level: 'mid',
-    q: 'Pod Java trong Kubernetes gọi service khác bằng tên ngắn (ví dụ {{payment}} thay vì {{payment.namespace.svc.cluster.local}}). Request đôi khi chậm 5 giây lúc khởi động. Hãy giải thích ndots trong {{/etc/resolv.conf}}, search domain làm tăng latency ra sao, và cách khắc phục.',
+    q: 'Pod Java trong K8s gọi service bằng tên ngắn (payment thay vì FQDN), request đôi khi chậm 5 giây lúc khởi động. Bạn giải thích ndots trong /etc/resolv.conf, search domain làm tăng latency ra sao, và khắc phục thế nào?',
     a: `**Tóm tắt:** Trong Kubernetes, {{/etc/resolv.conf}} của Pod có **{{ndots:5}}** (mặc định) và **search domain** ({{namespace.svc.cluster.local}}, {{svc.cluster.local}}, {{cluster.local}}). Khi gọi tên ngắn {{payment}} (có 0 dấu chấm < ndots), resolver **thử lần lượt** {{payment.namespace.svc.cluster.local}}, {{payment.svc.cluster.local}}, {{payment.cluster.local}} trước khi thử {{payment}} gốc. Mỗi lần thử là một DNS query; nếu server không trả lời nhanh (timeout, retry), tổng thời gian cộng dồn lên **5 giây**. Cách sửa: dùng **FQDN** ({{payment.namespace.svc.cluster.local}}) hoặc giảm {{ndots}} ({{ndots:1}}) trong Pod spec {{dnsConfig}}.
 
 ### Hiểu nhanh
@@ -1343,7 +1343,7 @@ pidstat -w -p 1234 1
     id: 'osnet-023',
     topic: 'osnet',
     level: 'senior',
-    q: 'User Mode và Kernel Mode là gì? Tại sao code Java không thể tự ghi file hay gửi gói tin mạng mà phải qua Syscall (System Call)? Bạn hãy mô tả cách dùng {{strace}} để "soi" những gì JVM đang yêu cầu OS làm.',
+    q: 'User Mode và Kernel Mode khác nhau thế nào, và tại sao Java phải gọi Syscall (gọi hệ thống) để ghi file hoặc gửi gói tin mạng? Dùng {{strace}} thế nào để xem JVM yêu cầu OS làm gì?',
     a: `**Tóm tắt:** CPU chạy ở hai chế độ để bảo vệ hệ thống: **User Mode** (chế độ hạn chế, dành cho ứng dụng) và **Kernel Mode** (chế độ đặc quyền, dành cho OS). Ứng dụng Java chạy ở User Mode, không có quyền chạm vào phần cứng (disk, NIC). Khi cần ghi file hay gửi network, JVM phải thực hiện một **Syscall** để yêu cầu Kernel làm hộ. Chuyển đổi giữa hai mode này (mode switch) tốn chi phí và là lý do các thao tác I/O luôn chậm hơn tính toán trên RAM.
 
 ### Hiểu nhanh
@@ -1726,7 +1726,7 @@ Nếu thấy các số này lớn và tăng liên tục trong lúc app chậm, c
     id: 'osnet-031',
     topic: 'osnet',
     level: 'senior',
-    q: 'Service Java gọi API downstream, p99 latency bình thường 50 ms nhưng thỉnh thoảng nhảy lên 2-3 giây, trong khi CPU và RAM server bình thường. Mạng bị mất gói khoảng 1%. Hãy giải thích TCP phát hiện mất gói ra sao (triple duplicate ACK, fast retransmit, RTO), tại sao congestion window phản ứng khác nhau tùy cách phát hiện, và bạn chẩn đoán và xử lý như thế nào?',
+    q: 'p99 gọi downstream thỉnh thoảng nhảy từ 50ms lên 2-3 giây, CPU/RAM bình thường, mạng mất gói khoảng 1%. TCP phát hiện mất gói và congestion window phản ứng thế nào, bạn chẩn đoán và xử lý ra sao?',
     a: `**Tóm tắt:** TCP phát hiện mất gói bằng **triple duplicate ACK** (3 ACK trùng) → **fast retransmit**, hoặc **RTO** (timeout) khi không còn ACK nào về. Hai cơ chế này tác động khác nhau đến **congestion window (cwnd)**: fast retransmit chỉ **giảm cwnd một nửa** và vào **fast recovery** (tăng tuyến tính); RTO mới **co cwnd về 1 MSS** và vào **slow start** (tăng mũ). Mất gói 1% làm p99 nhảy vọt vì RTO lâu (mặc định ~1s, gấp đôi mỗi lần) và slow start chậm hồi phục throughput.
 
 ### Hiểu nhanh
@@ -1900,7 +1900,7 @@ Service gọi API đối tác mới tích hợp: 5% cuộc gọi báo {{java.net
     id: 'osnet-033',
     topic: 'osnet',
     level: 'lead',
-    q: 'Khởi động lại service Java (Spring Boot/Tomcat) sau khi deploy báo "java.net.BindException: Address already in use: bind", dù service cũ đã dừng. Hãy giải thích TIME_WAIT ở phía server, tại sao cổng bị "kẹt" vài phút, SO_REUSEADDR và SO_REUSEPORT khác nhau thế nào, và cách triển khai khởi động lại không downtime.',
+    q: 'Restart service Java sau deploy báo {{BindException: Address already in use}} dù service cũ đã dừng. Vì sao TIME_WAIT làm cổng bị kẹt vài phút, {{SO_REUSEADDR}} khác {{SO_REUSEPORT}} thế nào, và restart không downtime ra sao?',
     a: `**Tóm tắt:** Khi server chủ động đóng kết nối, socket ở phía server vào trạng thái **TIME_WAIT** (~60 giây trên Linux, hằng số TCP_TIMEWAIT_LEN) để chờ các gói trễ. Các socket này giữ cổng cục bộ (ví dụ 8080), nên instance mới bind lại cùng cổng bị {{java.net.BindException: Address already in use}} trong thời gian đó. **SO_REUSEADDR** cho phép bind lại cổng đang TIME_WAIT (nếu không còn kết nối ESTABLISHED); **SO_REUSEPORT** (Linux 3.9+) cho phép nhiều socket bind cùng cổng/IP và kernel phân phối kết nối. Khởi động không downtime dùng **rolling update** (instance mới sẵn sàng trước, cũ dừng sau) kết hợp readiness probe.
 
 ### Hiểu nhanh
@@ -2038,7 +2038,7 @@ if (now - lastSuccessfulQuery > 3 * 30_000L) {
     id: 'osnet-035',
     topic: 'osnet',
     level: 'lead',
-    q: 'Server Tomcat của bạn bị chậm hoặc từ chối kết nối mới khi bị SYN flood: tấn công gửi hàng triệu gói SYN nhưng không bao giờ trả lời SYN-ACK. Hãy giải thích SYN queue khác accept queue ra sao, SYN cookies hoạt động theo nguyên lý gì để server không cần lưu trạng thái, và cách giảm thiểu trên Linux (somaxconn, tcp_max_syn_backlog, tcp_syncookies, giới hạn tốc độ kết nối mới).',
+    q: 'Server Tomcat bị SYN flood làm chậm hoặc từ chối kết nối mới. SYN queue khác accept queue thế nào, SYN cookies không lưu trạng thái ra sao, và bạn giảm thiểu trên Linux bằng {{tcp_syncookies}} cùng backlog thế nào?',
     a: `**Tóm tắt:** SYN queue lưu các kết nối đang bắt tay (đã nhận SYN, chưa nhận ACK), còn accept queue lưu kết nối đã bắt tay xong chờ ứng dụng gọi accept(). SYN flood làm đầy SYN queue, kernel từ chối SYN mới → client không nhận SYN-ACK và bị timeout (không phải connection refused). SYN cookies cho server trả lời SYN-ACK mà **không lưu trạng thái**: mã cookie trong SYN-ACK băm thông tin kết nối và khóa bí mật; khi client trả ACK, server chỉ cần verify cookie mới tạo kết nối. Giảm thiểu: bật tcp_syncookies, nâng backlog, giới hạn tốc độ SYN mới từ mỗi nguồn bằng iptables/nftables.
 
 ### SYN queue và accept queue
@@ -2101,7 +2101,7 @@ Sự kiện flash sale: trafic liên kết mới lúc cao nhất 80.000 kết n�
     id: 'osnet-036',
     topic: 'osnet',
     level: 'senior',
-    q: 'API nội bộ yêu cầu latency cực thấp cho mỗi kết nối mới. Hãy giải thích TCP Fast Open (TFO, RFC 7413) làm gì, cookie TFO trao đổi như thế nào, tại sao chỉ an toàn cho request idempotent, và giới hạn khi triển khai (tường lửa loại bỏ option TFO, Java chưa có API chuẩn).',
+    q: 'API nội bộ cần latency thấp mỗi kết nối mới. Giải thích TCP Fast Open (TFO, RFC 7413) làm gì, cookie trao đổi ra sao, tại sao chỉ an toàn cho request idempotent, và giới hạn triển khai (firewall loại option TFO, Java chưa API chuẩn)?',
     a: `**Tóm tắt:** TCP Fast Open (TFO, RFC 7413) cho phép client gửi dữ liệu ứng dụng ngay trong gói SYN đầu tiên, giảm bớt 1 RTT so với handshake TCP thường (bắt tay 3 bước rồi mới gửi request). Kết nối đầu tiên: server trả TFO cookie (mã bảo mật) trong SYN-ACK; client lưu cookie. Kết nối sau: client gửi SYN kèm cookie và dữ liệu, server có thể xử lý request ngay trước khi handshake hoàn tất. Chỉ dùng cho request idempotent (GET) vì dữ liệu TFO có thể bị retransmit/replay. Java chưa có API chuẩn để bật TFO; cấu hình ở kernel (tcp_fastopen), và một số tường lửa/load balancer loại bỏ option TFO nên client phải fallback về handshake bình thường.
 
 ### TCP Fast Open hoạt động như thế nào
@@ -2306,7 +2306,7 @@ Service gọi API nội bộ qua TCP cổng 443: độ trễ trung bình 80 ms, 
     id: 'osnet-039',
     topic: 'osnet',
     level: 'mid',
-    q: 'Process và thread khác nhau như thế nào ở cấp độ hệ điều hành Linux? Một ứng dụng Java chạy như thế nào: một process hay nhiều thread, và tại sao thread chia sẻ bộ nhớ còn process không?',
+    q: 'Process và thread khác nhau thế nào trên Linux (bộ nhớ riêng/chung, tạo và chuyển đổi)? App Java là một process hay nhiều thread, và vì sao thread cùng process chia sẻ bộ nhớ còn process thì không?',
     a: `**Tóm tắt:** Process là đơn vị chạy độc lập của hệ điều hành, mỗi process có không gian bộ nhớ riêng, tạo và chuyển đổi tốn tài nguyên cao. Thread là đơn vị chạy nhỏ nhất trong một process, các thread cùng process chia sẻ bộ nhớ, tạo và chuyển đổi nhanh. Một ứng dụng Java là một process JVM, bên trong có nhiều thread (luồng chính, luồng dọn rác GC, các luồng xử lý yêu cầu…).
 
 ### Hiểu nhanh

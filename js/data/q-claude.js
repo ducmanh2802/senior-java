@@ -1204,7 +1204,7 @@ Dữ liệu sống (tồn kho, ticket) --> MCP server / tool có kiểm soát qu
   id: 'claude-019',
   topic: 'claude',
   level: 'lead',
-  q: 'Agent Skills của Claude là gì? Trong một doanh nghiệp lớn, bạn xây và quản lý Skill (ví dụ "viết báo cáo chất lượng theo chuẩn công ty", "review code theo guideline nội bộ") thế nào?',
+  q: 'Agent Skills của Claude là gì? Trong doanh nghiệp lớn, bạn xây và quản lý Skill (viết báo cáo theo chuẩn công ty, review code theo guideline nội bộ) thế nào?',
   a: `**Tóm tắt:** Một **Skill** là một **thư mục** chứa file {{SKILL.md}} (phần đầu có {{name}} và {{description}}, phần thân là hướng dẫn chi tiết), có thể kèm script, template, tài liệu tham khảo. Claude (trong **Claude Code** và **ứng dụng Claude**) chỉ đọc **tên và mô tả** của mọi skill lúc đầu, rồi **chỉ nạp nội dung đầy đủ khi tác vụ cần**. Cơ chế này gọi là **progressive disclosure**: có thể cài nhiều skill mà không tốn context.
 
 Skill dùng được trong **Claude Code**, **ứng dụng Claude** và qua API (kèm công cụ code execution). Với doanh nghiệp, Skill là cách **đóng gói quy trình và tiêu chuẩn của công ty** thành thứ tái sử dụng, có kiểm soát phiên bản.
@@ -1871,7 +1871,7 @@ Bật {{strict: true}} trên tool (strict tool use) để sampling bị ràng bu
   id: 'claude-027',
   topic: 'claude',
   level: 'senior',
-  q: 'tool_choice có những giá trị nào? Code cũ của team dùng tool_choice {"type": "tool"} để ép Claude luôn trả JSON qua một tool; khi chuyển sang model Opus mới thì bị lỗi 400. Vì sao và bạn sửa thế nào?',
+  q: 'tool_choice có các giá trị nào? Code cũ ép tool_choice {"type": "tool"} để Claude trả JSON qua tool; sang model Opus mới thì lỗi 400. Vì sao và sửa thế nào?',
   a: `**Tóm tắt:** {{tool_choice}} có 4 kiểu: {{auto}} (mặc định khi có tools, model tự quyết có gọi tool không), {{any}} (bắt buộc gọi một tool bất kỳ), {{tool}} (bắt buộc gọi đúng tool có tên chỉ định), {{none}} (cấm gọi tool, mặc định khi không có tools). Trên **model Opus mới, model Sonnet mới, model suy luận mạnh nhất** (và các model mới khác), {{any}} và {{tool}} **trả lỗi 400**: không còn "ép gọi tool". Cách sửa: dùng {{auto}} + {{strict: true}} cho tool, hoặc dùng **structured outputs** nếu mục đích thật chỉ là lấy JSON đúng schema.
 
 ### Mỗi giá trị hoạt động thế nào
@@ -2110,7 +2110,7 @@ Gồm hai phần: {{mcp_servers}} (thông tin kết nối) và một entry {{mcp
   id: 'claude-030',
   topic: 'claude',
   level: 'mid',
-  q: 'Bạn đặt nội dung gì vào system prompt, nội dung gì vào user turn? Vì sao docs khuyên dùng XML tag để cấu trúc prompt, và một prompt tốt cho chatbot hỗ trợ khách hàng trông thế nào?',
+  q: 'Bạn đặt nội dung gì vào system prompt, nội dung gì vào user turn? Vì sao dùng XML tag để cấu trúc prompt, và prompt chatbot hỗ trợ khách hàng tốt trông thế nào?',
   a: `**Tóm tắt:** **System prompt** chứa những thứ **ổn định cho mọi lượt**: vai trò, quy tắc, giọng văn, chính sách, định dạng đầu ra. **User turn** chứa thứ **thay đổi theo từng yêu cầu**: câu hỏi, tài liệu của lần này, dữ liệu đầu vào. **XML tag** (vd {{<instructions>}}, {{<context>}}, {{<document>}}) giúp Claude phân biệt rõ đâu là hướng dẫn, đâu là dữ liệu, đâu là ví dụ, nên giảm hiểu nhầm, nhất là khi prompt dài và trộn nhiều loại nội dung.
 
 ### Vì sao tách như vậy

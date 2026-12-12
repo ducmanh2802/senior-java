@@ -3379,7 +3379,7 @@ Khi khách hàng import danh mục 2.000 cấp (dữ liệu bất thường), re
   id: 'core-026',
   topic: 'core',
   level: 'lead',
-  q: 'Access modifier: {{protected}} và package-private thực sự hoạt động thế nào (kể cả bẫy khi truy cập qua reference kiểu cha)? Vì sao field nên {{private}}, và bạn dùng visibility để giữ ranh giới module trong codebase lớn thế nào?',
+  q: '{{protected}} và package-private hoạt động thế nào, kể cả bẫy khi truy cập qua reference kiểu cha? Vì sao field nên {{private}}, và bạn dùng visibility để giữ ranh giới module trong codebase lớn thế nào?',
   a: `**Tóm tắt:** Có 4 mức: {{private}} (chỉ trong class), package-private/không ghi gì (cùng package), {{protected}} (cùng package **cộng** lớp con ở package khác, nhưng lớp con chỉ truy cập được qua reference kiểu của chính nó), {{public}} (mọi nơi, nếu module export package). Field nên {{private}} để class tự giữ invariant và đổi được cách lưu trữ mà không làm vỡ code khác. Ở mức kiến trúc, package-private là công cụ rẻ nhất để giấu implementation của một module nghiệp vụ.
 
 ### Bảng truy cập
@@ -4826,7 +4826,7 @@ Case khác: đồng nghiệp dùng {{map.entrySet().removeIf(e -> e.getValue() =
   id: 'collections-025',
   topic: 'collections',
   level: 'senior',
-  q: 'Bạn biết trước sẽ nạp 100.000 phần tử vào {{HashMap}} và {{ArrayList}}. Có nên khai báo initial capacity không, tính thế nào cho đúng? Vì sao {{new HashMap<>(100_000)}} chưa chắc tránh được resize, và {{HashMap.newHashMap}} (Java 19) giải quyết gì?',
+  q: 'Bạn sẽ nạp trước 100.000 phần tử vào {{HashMap}} và {{ArrayList}}. Có nên khai báo initial capacity không, tính thế nào cho đúng, vì sao {{new HashMap<>(100_000)}} chưa chắc tránh resize và {{HashMap.newHashMap}} (Java 19) giải quyết gì?',
   a: `**Tóm tắt:** Nên khai báo khi biết trước kích thước và dữ liệu đủ lớn (hàng chục nghìn phần tử trở lên, hoặc code nóng chạy liên tục). Với {{ArrayList}}, {{new ArrayList<>(n)}} là đủ. Với {{HashMap}}, tham số constructor là **số bucket**, không phải số phần tử: map resize khi số phần tử vượt {{capacity × 0.75}}, nên phải truyền khoảng {{n / 0.75}}. Java 19 thêm {{HashMap.newHashMap(n)}}, {{HashSet.newHashSet(n)}}, {{LinkedHashMap.newLinkedHashMap(n)}} nhận thẳng **số phần tử dự kiến** và tự tính.
 
 ### Hiểu nhanh
@@ -4963,7 +4963,7 @@ Guideline team: 8 quy tắc ngắn, mỗi quy tắc 1 dòng + ví dụ sai/đún
   id: 'modern-017',
   topic: 'modern',
   level: 'mid',
-  q: 'Bạn review đoạn code {{orders.stream().filter(...).forEach(o -> result.add(o.id()))}} và một chỗ khác dùng mảng một phần tử {{int[] total}} để cộng dồn trong lambda. Code này sai hoặc rủi ro ở đâu, và bạn viết lại thế nào cho đúng tinh thần Stream API?',
+  q: 'Bạn review stream dùng lambda sửa biến ngoài ({{result.add}} hoặc mảng {{int[] total}} cộng dồn). Code này rủi ro ở đâu, và viết lại thế nào cho đúng Stream API?',
   a: `**Tóm tắt:** Lambda trong stream nên là **hàm thuần**: chỉ nhận input và trả output, không sửa biến bên ngoài (side-effect). Đổ kết quả vào {{result.add}} hay cộng vào {{total[0]}} chạy được ở stream tuần tự nhưng **sai khi chuyển sang parallel** (mất phần tử, tổng sai, có thể ném exception), khó đọc và khó test. Viết lại bằng các thao tác có sẵn: {{map(...).toList()}}, {{collect(...)}}, {{mapToLong(...).sum()}}, {{reduce}}.
 
 ### Hiểu nhanh
@@ -5034,7 +5034,7 @@ Map<String, Long> countByCity = orders.stream()
   id: 'modern-018',
   topic: 'modern',
   level: 'mid',
-  q: 'Team đang dùng Lombok {{@Data}}, {{@Value}}, {{@Builder}} ở khắp nơi và có người đề xuất chuyển sang {{record}}. Với DTO request/response, value object (Money, Email), class cấu hình và JPA entity, bạn chọn record, Lombok hay class viết tay? Vì sao?',
+  q: 'Team dùng Lombok {{@Data}}, {{@Value}}, {{@Builder}} khắp nơi, có người đề xuất chuyển sang {{record}}. Với DTO, value object (Money, Email), class cấu hình và JPA entity, bạn chọn cái nào và vì sao?',
   a: `**Tóm tắt:** {{record}} (Java 16) là lựa chọn mặc định cho dữ liệu **bất biến**: DTO, value object, class cấu hình ({{@ConfigurationProperties}}), projection. Lombok {{@Value}} gần giống record nhưng là thư viện ngoài; {{@Data}} sinh setter nên tạo object mutable, chỉ hợp khi framework cần setter. JPA entity giữ là **class thường** (có thể dùng vài annotation Lombok an toàn như {{@Getter}}), không dùng record và tránh {{@Data}}. {{@Builder}} vẫn hữu ích khi object có nhiều field tuỳ chọn.
 
 ### Hiểu nhanh
@@ -5098,7 +5098,7 @@ public record Email(String value) {
   id: 'modern-019',
   topic: 'modern',
   level: 'mid',
-  q: 'Form đăng ký nhận chuỗi người dùng dán vào có khoảng trắng lạ, xuống dòng, và bạn cần sinh nội dung email có định dạng. Bạn dùng các String API từ Java 11 trở đi ({{strip}}, {{isBlank}}, {{lines}}, {{repeat}}, {{formatted}}...) thế nào, và {{strip()}} khác {{trim()}} ra sao?',
+  q: 'Chuỗi người dùng dán vào có khoảng trắng lạ, xuống dòng. Bạn dùng String API Java 11+ (strip, isBlank, lines, repeat, formatted) thế nào, và strip() khác trim() ra sao?',
   a: `**Tóm tắt:** {{trim()}} chỉ cắt các ký tự có mã nhỏ hơn hoặc bằng U+0020 (space và ký tự điều khiển ASCII), còn {{strip()}} (Java 11) cắt mọi ký tự mà {{Character.isWhitespace}} coi là khoảng trắng, kể cả khoảng trắng Unicode như U+3000 hay U+2003. {{isBlank()}} kiểm tra chuỗi rỗng hoặc toàn khoảng trắng, {{lines()}} tách dòng thành Stream, {{repeat(n)}} lặp chuỗi, {{formatted(...)}} (Java 15) là {{String.format}} viết gọn. Lưu ý: cả {{strip}} lẫn {{trim}} đều **không** cắt non-breaking space U+00A0.
 
 ### Hiểu nhanh
@@ -5163,7 +5163,7 @@ String body = "Xin chào %s, đơn %d đã giao.".formatted(name, orderId);
   id: 'modern-020',
   topic: 'modern',
   level: 'mid',
-  q: 'Bạn cần tính ngày đến hạn "sau 1 tháng", số ngày quá hạn, và nhắc lịch "cùng giờ ngày mai" cho khách ở nhiều múi giờ. Dùng {{Period}}, {{Duration}}, {{ChronoUnit}} thế nào? Các bẫy cuối tháng, DST và định dạng {{YYYY}} là gì, và bạn test code phụ thuộc thời gian ra sao?',
+  q: 'Cần tính ngày đến hạn \'sau 1 tháng\', số ngày quá hạn và nhắc \'cùng giờ ngày mai\' cho khách nhiều múi giờ: dùng {{Period}}, {{Duration}}, {{ChronoUnit}} thế nào, tránh bẫy cuối tháng/DST/{{YYYY}} ra sao, và test code phụ thuộc thời gian thế nào?',
   a: `**Tóm tắt:** {{Period}} đo khoảng thời gian **theo lịch** (năm, tháng, ngày), {{Duration}} đo **thời lượng chính xác** (giây, nano). Cộng tháng dùng {{plusMonths}}/{{Period}} (31/1 + 1 tháng = 29/2 năm nhuận, tự kẹp về ngày cuối tháng); đếm ngày dùng {{ChronoUnit.DAYS.between}}. "Cùng giờ ngày mai" ở vùng có DST phải dùng {{plusDays(1)}} trên {{ZonedDateTime}}, không phải cộng 24 giờ. Định dạng năm dùng {{yyyy}}, không dùng {{YYYY}} (năm theo tuần). Code phụ thuộc "bây giờ" nhận {{Clock}} qua constructor để test cố định thời gian.
 
 ### Hiểu nhanh
@@ -5236,7 +5236,7 @@ new DueService(fixed).isOverdue(LocalDate.of(2024, 12, 31)); // true: ở VN đ�
   id: 'modern-021',
   topic: 'modern',
   level: 'mid',
-  q: 'Bạn cần truyền logic tuỳ biến (kiểm tra, chuyển đổi, tạo object) vào một method dùng chung. Khi nào dùng sẵn {{Function}}, {{Predicate}}, {{Supplier}}, {{Consumer}}, {{UnaryOperator}}, khi nào dùng bản primitive như {{IntPredicate}}, và ghép chúng bằng {{andThen}}, {{compose}}, {{Predicate.not}} thế nào? Khi nào nên tự định nghĩa interface?',
+  q: 'Khi nào dùng Function/Predicate/Supplier/Consumer/UnaryOperator vs bản primitive (IntPredicate...), ghép bằng andThen/compose/Predicate.not, và khi nào tự định nghĩa @FunctionalInterface?',
   a: `**Tóm tắt:** Gói {{java.util.function}} có sẵn các "hình dạng" hàm phổ biến: {{Function<T, R>}} (T vào, R ra), {{Predicate<T>}} (T vào, boolean ra), {{Supplier<T>}} (không vào, T ra), {{Consumer<T>}} (T vào, không ra), {{UnaryOperator<T>}}/{{BinaryOperator<T>}} (cùng kiểu vào ra). Bản primitive ({{IntPredicate}}, {{ToLongFunction}}...) tránh boxing ở code nóng. Ghép hàm bằng {{andThen}}/{{compose}}, ghép điều kiện bằng {{and}}/{{or}}/{{negate}}/{{Predicate.not}} (Java 11). Tự định nghĩa {{@FunctionalInterface}} khi cần **tên nghiệp vụ rõ nghĩa**, cần ném checked exception hoặc có nhiều hơn 2 tham số.
 
 ### Hiểu nhanh
@@ -5316,7 +5316,7 @@ interface FeeCalculator {                  // tên nghiệp vụ rõ hơn BiFunc
   id: 'modern-022',
   topic: 'modern',
   level: 'senior',
-  q: 'Bạn có nhiều loại phương thức thanh toán (thẻ, ví, chuyển khoản). Khi nào bạn đặt logic vào method ghi đè trong từng class (đa hình), khi nào dùng sealed interface + record + {{switch}} pattern matching (Java 21) bên ngoài? Trade-off khi thêm loại mới và thêm thao tác mới là gì?',
+  q: 'Với các phương thức thanh toán (thẻ, ví, chuyển khoản), khi nào đặt logic vào method ghi đè từng class, khi nào dùng sealed interface, record và {{switch}} pattern matching của Java 21? Trade-off thêm loại mới/thêm thao tác mới là gì?',
   a: `**Tóm tắt:** Đây là bài toán kinh điển "thêm loại hay thêm thao tác". **Đa hình** (mỗi class tự cài method) dễ **thêm loại mới** (thêm class, không sửa code cũ) nhưng mỗi khi **thêm thao tác** phải sửa mọi class. **Sealed + switch pattern matching** thì ngược lại: thêm thao tác chỉ là viết thêm một method có {{switch}}, còn thêm loại mới bắt compiler chỉ ra mọi {{switch}} cần sửa. Chọn đa hình cho hành vi gắn chặt với đối tượng và tập loại mở; chọn sealed + switch khi tập loại **đóng, ổn định** và có nhiều thao tác khác nhau nằm ở các tầng khác nhau (tính phí, hiển thị, báo cáo, mapping).
 
 ### Hiểu nhanh
@@ -5392,7 +5392,7 @@ static BigDecimal fee(Pay p) {
   id: 'modern-023',
   topic: 'modern',
   level: 'senior',
-  q: 'Trong stream, bạn gọi một method ném checked exception ({{Files.readString}}, gọi API trả {{IOException}}) và code không biên dịch. Bạn xử lý thế nào: bọc unchecked, sneaky throw, hay gom lỗi thành kết quả? Khi xử lý 10.000 file mà vài file lỗi thì nên làm gì?',
+  q: 'Trong stream, gọi {{Files.readString}} ném {{IOException}} khiến code không biên dịch. Bạn bọc unchecked, sneaky throw hay gom lỗi thành kết quả, và khi xử lý 10.000 file có vài file lỗi thì làm gì?',
   a: `**Tóm tắt:** Các functional interface chuẩn ({{Function}}, {{Consumer}}...) không khai báo {{throws}}, nên lambda không được ném checked exception. Có ba hướng: (1) **bọc thành unchecked** ({{UncheckedIOException}}) khi một lỗi nghĩa là dừng cả lô; (2) **biến lỗi thành dữ liệu** (một record kết quả thành công/thất bại) khi cần xử lý tiếp các phần tử còn lại và báo cáo phần lỗi; (3) **quay về vòng for** khi logic lỗi phức tạp. Tránh "sneaky throw" vì nó lừa compiler và làm caller không biết phải bắt lỗi gì.
 
 ### Hiểu nhanh
@@ -7094,7 +7094,7 @@ Một API công khai cho partner truyền {{filterKey}} (chuỗi tự do) để 
   id: 'collections-034',
   topic: 'collections',
   level: 'senior',
-  q: 'modCount và expectedModCount hoạt động thế nào bên trong iterator? Vì sao fail-fast có thể im lặng trong đa luồng, và thao tác nào thực sự không gây ConcurrentModificationException?',
+  q: '{{modCount}} và {{expectedModCount}} của iterator hoạt động thế nào? Vì sao fail-fast có thể im lặng trong đa luồng, và thao tác nào không gây {{ConcurrentModificationException}}?',
   a: `**Tóm tắt:** {{modCount}} là một {{int}} **không volatile**, tăng khi có thay đổi cấu trúc; mỗi iterator giữ {{expectedModCount}} và so sánh ở từng bước. Hai điều ít người nói rõ: (1) phát hiện CME là best-effort nên trong môi trường đa luồng nó có thể **im lặng không ném** và bạn nhận kết quả sai thay vì lỗi; (2) không phải mọi sửa đổi đều là "thay đổi cấu trúc" — {{setValue}} hay {{put}} lên key đã có **không** tăng modCount nên không gây CME.
 
 ### Cơ chế ở mức field
@@ -8979,7 +8979,7 @@ Một job tính điểm xếp hạng duyệt 5 triệu bản ghi, cộng dồn �
   id: 'collections-042',
   topic: 'collections',
   level: 'senior',
-  q: 'Khi chọn cấu trúc dữ liệu trong Java Collections, bạn dựa vào độ phức tạp thời gian/không gian và đặc tính truy cập như thế nào? Hãy so sánh các lựa chọn phổ biến (ArrayList, LinkedList, HashSet/HashMap, TreeSet/TreeMap, ArrayDeque) theo tình huống thực tế.',
+  q: 'Chọn cấu trúc dữ liệu Java Collections dựa vào độ phức tạp thời gian/không gian và đặc tính truy cập như thế nào? So sánh ArrayList, LinkedList, HashMap/HashSet, TreeMap/TreeSet, ArrayDeque theo tình huống thực tế.',
   a: `**Tóm tắt:** Chọn cấu trúc dữ liệu là cân bằng giữa độ phức tạp Big-O (cách chi phí tăng theo kích thước n), tính chất truy cập (ngẫu nhiên, tuần tự, đầu/cuối, theo khoá, có thứ tự sắp xếp), và chi phí thực tế (bộ nhớ, cache locality - dữ liệu nằm gần nhau trong RAM nên CPU đọc nhanh). Không có cấu trúc "nhanh nhất mọi việc": ArrayList thường thắng truy cập ngẫu nhiên/duyệt, HashMap thắng tra cứu theo khoá trung bình O(1), TreeMap giữ thứ tự sắp xếp với O(log n), ArrayDeque thắng hàng đợi/ngăn xếp.
 
 ### Độ phức tạp là gì (nhắc nhanh)?
@@ -9461,7 +9461,7 @@ Payment service ném {{InsufficientFundsException}} (checked) khi số dư khôn
   id: 'modern-054',
   topic: 'modern',
   level: 'senior',
-  q: 'Kết hợp Sequenced Collections (Java 21) và Record Patterns (Java 21) để xử lý danh sách có thứ tự các bản ghi domain như thế nào? Hãy cho ví dụ dùng {{reversed()}}, {{getFirst}}/{{getLast}}, và pattern matching deconstruct record ngay trong switch expression.',
+  q: 'Kết hợp Sequenced Collections và Record Patterns (Java 21) xử lý danh sách có thứ tự bản ghi domain thế nào? Ví dụ {{reversed()}}, {{getFirst}}/{{getLast}}, deconstruct record trong switch expression.',
   a: `**Tóm tắt:** Java 21 đưa **Sequenced Collections** ({{SequencedCollection}}, {{SequencedSet}}, {{SequencedMap}}) thống nhất API đầu/cuối ({{getFirst}}, {{getLast}}, {{addFirst}}, {{addLast}}, {{reversed}}), và **Record Patterns** cho phép deconstruct record ngay trong {{instanceof}}/{{switch}}. Kết hợp cả hai: duyệt {{SequencedCollection<Record>}} theo thứ tự hoặc ngược, lấy phần tử đầu/cuối, và switch expression exhaustive deconstruct từng record để xử lý nghiệp vụ gọn gàng.
 
 ### Sequenced Collections - tóm tắt API mới
@@ -9543,7 +9543,7 @@ Hệ thống đơn hàng lưu lịch sử 50.000 sự kiện trong {{LinkedHashS
   id: 'core-053',
   topic: 'core',
   level: 'senior',
-  q: 'Viết {{equals}}/{{hashCode}} cho class trong hierarchy kế thừa (inheritance) như thế nào để đảm bảo symmetry (đối xứng), transitivity (bắc cầu) và consistent with equals? Hãy giải thích canEqual pattern và tại sao {{instanceof}} check trong equals thường vi phạm contract khi có subclass.',
+  q: 'Viết {{equals}}/{{hashCode}} trong hierarchy kế thừa thế nào để giữ symmetry và transitivity, nhất quán với equals? Giải thích canEqual pattern và vì sao {{instanceof}} trong equals vi phạm contract khi có subclass.',
   a: `**Tóm tắt:** {{equals}} trong inheritance khó vì phải giữ **symmetry** ({{a.equals(b) == b.equals(a)}}) và **transitivity** ({{a=b && b=c ⇒ a=c}}). Dùng {{instanceof}} trong cha thường phá symmetry khi con thêm field: cha {{equals}} con true (chỉ so sánh field cha), nhưng con {{equals}} cha false (so sánh thêm field con). Giải pháp: **canEqual pattern** ({{protected boolean canEqual(Object other)}}) — cha kiểm tra {{other.canEqual(this)}}, con override trả {{false}} khi so với cha, hoặc dùng **composition over inheritance** cho value object.
 
 ### Vấn đề symmetry với instanceof
@@ -9793,7 +9793,7 @@ Hệ thống legacy dùng Java RMI truyền {{Serializable}} command object. Pen
   id: 'collections-043',
   topic: 'collections',
   level: 'lead',
-  q: 'HashMap không an toàn khi nhiều thread put đồng thời, nhất là khi kích hoạt resize (tăng kích thước bảng băm). Giải thích tại sao capacity phải là lũy thừa của 2, load factor 0.75, treeify khi bucket quá đông, và có gì xảy ra khi hai thread resize cùng lúc.',
+  q: 'HashMap nhiều thread put đồng thời, nhất là khi resize: tại sao capacity lũy thừa 2, load factor 0.75, treeify khi bucket quá đông? Hai thread resize cùng lúc xảy ra gì?',
   a: `**Tóm tắt:** HashMap lưu phần tử vào các bucket theo chỉ số {{hash & (capacity - 1)}}; capacity lũy thừa 2 làm phép & nhanh và phân phối đều. Khi số phần tử vượt {{capacity * loadFactor}} (mặc định 0.75), HashMap resize gấp đôi và rehash toàn bộ phần tử. Bucket quá đông (≥ 8 phần tử) chuyển từ danh sách liên kết sang cây đỏ đen (treeify) để tra cứu O(log n) thay vì O(n). HashMap **không thread-safe**: hai thread resize cùng lúc có thể mất dữ liệu / ghi đè (JDK 8+) hoặc tạo vòng lặp vô hạn (JDK 7). Chia sẻ HashMap giữa thread phải đồng bộ hoặc dùng {{ConcurrentHashMap}}.
 
 ### Cách HashMap tính chỉ số bucket và tại sao capacity lũy thừa 2
@@ -11858,7 +11858,7 @@ User user = objectMapper.readValue(jsonBytes, User.class);
   id: 'modern-064',
   topic: 'modern',
   level: 'senior',
-  q: 'Dùng sealed interface và switch pattern matching (Java 17–21) để mô hình hoá trạng thái (state) của đơn hàng/thanh toán trong dự án thật như thế nào? Vì sao cách này tốt hơn chuỗi {{if (status == ...)}} rải rác?',
+  q: 'Dùng sealed interface + record + switch pattern matching (Java 17-21) mô hình hoá trạng thái đơn hàng/thanh toán ra sao? Vì sao cách này tốt hơn chuỗi if/else rải rác?',
   a: `**Tóm tắt:** {{sealed interface}} (niêm phong interface: chỉ cho phép một danh sách class/record cố định được implements/extends) kết hợp {{record}} (class dữ liệu bất biến, tự sinh constructor/getter/equals/hashCode) và {{switch}} có pattern matching cho phép mô hình hoá mỗi trạng thái thành một kiểu riêng, mang đúng dữ liệu của trạng thái đó. Compiler (trình biên dịch) kiểm tra tính đầy đủ (exhaustive): quên xử lý một trạng thái sẽ không biên dịch được, nên bớt bug rò rỉ trạng thái so với {{enum}} + {{if/else}} rải rác.
 
 ### Thuật ngữ (giải thích lần đầu)
@@ -12608,7 +12608,7 @@ Hệ thống xử lý sự kiện thanh toán lưu mã giao dịch đã xử lý
   id: 'modern-069',
   topic: 'modern',
   level: 'mid',
-  q: 'Đơn hàng có trạng thái (chờ xử lý, đã thanh toán, đang giao, đã giao, đã hủy) và mỗi trạng thái kèm theo dữ liệu khác nhau; team hiện đang dùng chuỗi if-else với instanceof và ép kiểu, thêm trạng thái mới dễ quên case. Java 21 record pattern và pattern matching cho switch giúp gì, và kiểm tra đầy đủ (exhaustive) là gì?',
+  q: 'Đơn hàng có nhiều trạng thái kèm dữ liệu khác nhau, team đang dùng if-else với {{instanceof}} và ép kiểu nên thêm trạng thái dễ quên case. Java 21 record pattern và pattern matching cho {{switch}} giúp gì, kiểm tra exhaustive là gì?',
   a: `**Tóm tắt:** Java 21 (tính năng ổn định, final từ Java 21, JEP 440 và JEP 441) cho phép "tháo" (deconstruct — lấy các thành phần bên trong) một record ngay trong {{instanceof}} và nhánh {{case}} của {{switch}}: cùng lúc kiểm tra kiểu và gán biến thành phần, không cần ép kiểu thủ công. Kết hợp với {{sealed}} (kiểu che hạn, final từ Java 17), compiler biết tất cả loại con được phép và kiểm tra tính đầy đủ lúc biên dịch — thiếu nhánh báo lỗi biên dịch, thay thế visitor pattern và if-else chain đầy đặn.
 
 ### Cái gì - vì sao cần - hoạt động
@@ -12752,7 +12752,7 @@ Hệ thống core banking 14 dịch vụ Java 8 + Spring Boot 2.3 nâng lên Jav
   id: 'modern-072',
   topic: 'modern',
   level: 'mid',
-  q: 'Trong buổi phỏng vấn Java 21, người hỏi "Bạn có dùng tính năng mới nào của Java 21 không?" Nếu ứng viên nhắc string templates (nội suy chuỗi) hay structured concurrency (công việc có cấu trúc), ứng viên nên trả lời như thế nào để không hiểu sai trạng thái tính năng?',
+  q: 'Phỏng vấn hỏi bạn dùng tính năng mới nào của Java 21; nếu nhắc string templates hay structured concurrency, bạn nên trả lời thế nào để không nói nhầm trạng thái ổn định/preview của chúng?',
   a: `**Tóm tắt:** Không phải tính năng mới của Java 21 đều ổn định dùng production. Record pattern, pattern matching switch, sequenced collections, virtual thread là TÍNH NĂNG ỔN ĐỊNH (final) từ Java 21. String templates (JEP 430/459) chỉ preview ở Java 21 và 22, rồi bị RÚT hoàn toàn trước JDK 23 — không có JDK chính thức nào có tính này. Structured concurrency (StructuredTaskScope) và ScopedValue còn PREVIEW ở Java 21 (cần bật --enable-preview); ScopedValue chính thức từ Java 25 (JEP 506), StructuredTaskScope vẫn tiền hóa. Trong phỏng vấn, ứng viên nên nhấn mạnh tính năng ổn định đã dùng, và nếu nhắc preview phải nói rõ trạng thái, không khuyến khích production.
 
 ### Cái gì - vì sao cần - hoạt động
@@ -12847,7 +12847,7 @@ Dịch vụ kiểm tra đơn hàng cần p99 thấp. Dùng G1, thỉnh thoảng 
   id: 'core-070',
   topic: 'core',
   level: 'senior',
-  q: 'Tại sao tiền tệ trong Java phải dùng BigDecimal thay double/float? Làm tròn tiền theo quy tắc ngân hàng (bankers rounding) là gì, và áp dụng như thế nào khi tính thuế, giảm giá, chia tiền giữa nhiều tài khoản?',
+  q: 'Vì sao tiền tệ trong Java phải dùng BigDecimal thay double/float? Bankers rounding là gì, và áp dụng ra sao khi tính thuế, giảm giá, chia tiền giữa nhiều tài khoản?',
   a: `**Tóm tắt:** Không bao giờ dùng double hay float để lưu tiền vì dấu ký số floating point bị sai sót (0.1 + 0.2 != 0.3), có thể sai một xu và sắp xếp lỗi khi tính toán lặp nhiều lần. Dùng BigDecimal với định dạng toàn bộ (scale định định) và chọn chế độ làm tròn phù hợp (ROUND_HALF_UP cho tiền, ROUND_HALF_EVEN cho banker's rounding), luôn thực hiện phép nhân chia bằng BigDecimal, không chuyển qua double giữa chừng.
 
 ### Cái gì và làm tròn tiền
@@ -12904,7 +12904,7 @@ dịch vụ thanh toán điện tử dùng double để lưu số dư. Một gia
   id: 'core-071',
   topic: 'core',
   level: 'senior',
-  q: 'Lớp đối tượng bất biến (immutable) là gì, và sao nó an toàn luồng (thread-safe) cần đồng bộ? Cách xây dựng lớp immutable trong Java, và những trường hợp cần sao chép vệ phòng thủ (defensive copy) là gì?',
+  q: 'Lớp đối tượng bất biến (immutable) tại sao an toàn luồng mà không cần đồng bộ? Bạn xây dựng lớp immutable trong Java thế nào, và trường hợp nào cần sao chép vệ phòng thủ (defensive copy)?',
   a: `**Tóm tắt:** Đối tượng bất biến là đối tượng trạng thái không thể thay đổi sau khi tạo. Tất cả cột là private final, không có setter, phương thức trả về đối tượng mới thay đổi. Với trạng thái bất biến (không có trường biến có thể thay đổi), không luồng nào có thể thay đổi trạng thái của đối tượng khác luồng đang đọc, nên không cần đồng bộ (synchronized/Lock) và không có race condition.
 
 ### Cơ chế hoạt động
@@ -13063,7 +13063,7 @@ Dịch vụ thanh toán gọi API ngoài. Nếu lỗi kết nối (IOException) 
   id: 'core-074',
   topic: 'core',
   level: 'senior',
-  q: 'Tại sao equals/hashCode của entity JPA không được dùng ID (primary key) và không được sử dụng cột lazy load? Chọn khoá nghiệp vụ (business key) như thế nào, và lỗi gì xảy ra nếu hashCode thay đổi khi entity được thêm vào HashSet/HashMap?',
+  q: 'Tại sao equals/hashCode của entity JPA không được dùng ID (primary key) và không được dùng cột lazy load, bạn chọn khoá nghiệp vụ (business key) như thế nào, và lỗi gì xảy ra nếu hashCode thay đổi khi entity được thêm vào HashSet/HashMap?',
   a: `**Tóm tắt:** Entity JPA cần equals/hashCode đúng đắn ở collection (HashSet, HashMap) để tránh trùng lặp. ID (primary key) không được dùng vì ID null ở trạng thái transient (chưa lưu), và ID có thể thay đổi sau khi merge. Cột lazy load (Proxy/Collection) không được dùng vì khởi tạo (fetch) bất tiện, gây lỗi trong equals/hashCode. Dùng khoá nghiệp vụ (các cột duy nhất, không null, không thay đổi) ví dụ email, mã số thuế, và hashCode phải được tính từ những cùng cột, không thay đổi trong thời gian entity ở collection.
 
 ### Cơ chế hoạt động
@@ -13703,7 +13703,7 @@ Thư viện báo cáo nội bộ có hàm xuất dữ liệu ra Excel: ban đầ
   id: 'collections-058',
   topic: 'collections',
   level: 'senior',
-  q: 'Đồng nghiệp dùng {{LinkedHashMap}} với {{accessOrder = true}} làm LRU cho một cache dùng chung, nhiều luồng cùng đọc/ghi. Tải thấp chạy đúng, nhưng khi tải cao thỉnh thoảng ném {{ConcurrentModificationException}}, có lúc cache phình vượt giới hạn rồi OOM, có lúc một thread treo. Vì sao, và bạn thiết kế lại một LRU thread-safe trong một JVM thế nào?',
+  q: 'Đồng nghiệp dùng {{LinkedHashMap}} với {{accessOrder=true}} làm LRU cache nhiều luồng: tải cao thì {{ConcurrentModificationException}}, cache phình gây OOM, có lúc thread treo. Vì sao, và bạn thiết kế lại LRU thread-safe thế nào?',
   a: `**Tóm tắt:** {{LinkedHashMap}} với {{accessOrder = true}} không an toàn đa luồng vì {{get}} cũng **sửa** danh sách liên kết nội bộ (đưa entry vừa truy cập ra cuối), nên "đọc" thực chất là "ghi" — nhiều luồng cùng lúc làm hỏng con trỏ danh sách, gây {{ConcurrentModificationException}}, mất entry (cache phình vượt max) hoặc tạo vòng lặp (treo). Cách sửa: chấp nhận một khoá cho LRU nhỏ; với tải cao dùng cấu trúc phân mảnh theo khoá (striped) hoặc thư viện như Caffeine; đừng bọc {{synchronizedMap}} cho cache đọc nhiều.
 
 ### LRU là gì
@@ -13771,7 +13771,7 @@ refs: [
   id: 'collections-059',
   topic: 'collections',
   level: 'senior',
-  q: 'Bạn cần đếm top-K sản phẩm bán chạy từ một luồng sự kiện (mỗi sự kiện là một lần mua, hàng triệu sự kiện mỗi giờ). Bạn dùng {{HashMap}} để đếm tần suất và {{PriorityQueue}} để giữ top-K. Hãy giải thích vì sao cần cả hai, hai cái bẫy lớn (số đếm thay đổi theo thời gian, và gộp top-K khi dữ liệu nằm trên nhiều consumer) và cách xử lý đúng?',
+  q: 'Đếm top-K sản phẩm bán chạy từ hàng triệu sự kiện mua/giờ bằng {{HashMap}} và {{PriorityQueue}}: vì sao cần cả hai, và xử lý đúng hai bẫy (số đếm thay đổi theo thời gian, gộp top-K trên nhiều consumer) thế nào?',
   a: `**Tóm tắt:** {{HashMap}} ánh xạ từ mã sản phẩm tới số lần mua để tích luỹ tần suất, vì bạn không thể giữ toàn bộ hàng triệu sự kiện; {{PriorityQueue}} dạng min-heap kích thước K giữ K sản phẩm có số lần mua lớn nhất với chi phí O(n log K), bộ nhớ O(K). Hai bẫy: (1) số đếm thay đổi theo thời gian nên entry trong heap bị "cũ", phải tính lại heap từ bảng đếm mỗi cửa sổ; (2) khi dữ liệu nằm trên nhiều consumer, phải **cộng dồn số đếm theo mã sản phẩm rồi mới lấy top-K**, không phải lấy top-K cục bộ rồi trộn.
 
 ### Vì sao cần cả HashMap lẫn PriorityQueue
@@ -13846,7 +13846,7 @@ refs: [
   id: 'collections-060',
   topic: 'collections',
   level: 'lead',
-  q: '(Lead) Bạn review API của một service: một người đề xuất luôn trả {{List.copyOf}}, người khác phản đối "copy mỗi lần gọi tốn kém, dùng {{Collections.unmodifiableList}} cho nhanh", người thứ ba nhớ ra có chỗ trả {{List.of}}. Bạn quyết định thế nào cho từng tình huống, và vì sao?',
+  q: 'Review API: một người đề xuất luôn trả {{List.copyOf}}, người khác muốn {{Collections.unmodifiableList}} cho nhanh, chỗ khác lại dùng {{List.of}}. Bạn quyết định cho từng tình huống thế nào, vì sao?',
   a: `**Tóm tắt:** Không có một lựa chọn đúng cho mọi nơi — chọn theo ba câu hỏi: (1) cần **bất biến thật** hay chỉ **view chỉ đọc**; (2) dữ liệu có **null** không; (3) chi phí **copy** có đáng không. Nguyên tắc của lead: ở biên service trả cho caller, mặc định trả **bản sao bất biến** ({{List.copyOf}}/{{Set.copyOf}}/{{Map.copyOf}}) để có snapshot ổn định và chặn caller sửa; {{Collections.unmodifiableList}} chỉ dùng nội bộ khi **cố ý** muốn caller thấy cập nhật mới nhất; {{List.of}} khi danh sách cố định, không null, ngắn.
 
 ### Ba lựa chọn và ngữ nghĩa chính xác
@@ -14060,7 +14060,7 @@ Queue xử lý đơn hàng cần retry đơn cuối: {{getLast()}} + {{removeLas
   id: 'core-083',
   topic: 'core',
   level: 'senior',
-  q: 'G1 GC string deduplication (XX:+UseStringDeduplication) là gì, hoạt động thế nào, khi nào bật, và khác gì compact strings (Latin-1/UTF-16) trong Java 9+? Trade-off CPU và bộ nhớ ra sao?',
+  q: 'G1GC string deduplication ({{XX:+UseStringDeduplication}}) là gì, khác compact strings (Latin-1/UTF-16, Java 9+) ở đâu, khi nào nên bật và đánh đổi CPU/bộ nhớ ra sao?',
   a: `**Tóm tắt:** G1 string deduplication là tính năng GC tự động hợp nhất các đối tượng String có cùng nội dung (char[]/byte[]) để giảm bộ nhớ heap, bật bằng -XX:+UseStringDeduplication với G1. Khác compact strings (Java 9+) là compact strings chọn encoding Latin-1 cho chuỗi chỉ ASCII để tiết kiệm bộ nhớ khi tạo, còn deduplication là GC dọn chuỗi trùng lặp ở runtime. Bật khi ứng dụng có nhiều chuỗi lặp lại và bộ nhớ heap lớn; chi phí CPU thêm trong GC cycle.
 
 ### Cơ chế hoạt động
@@ -14171,7 +14171,7 @@ Dịch vụ thanh toán gọi DB và API đối tác. Nếu SQLException bị đ
   id: 'core-085',
   topic: 'core',
   level: 'lead',
-  q: '(Lead) Generic wildcard PECS: Producer Extends, Consumer Super. Khi nào dùng ? extends và ? super trong API collection/generic, ví dụ copy từ List sang List, và lỗi hay gặp với List<Object> và wildcard capture?',
+  q: 'Wildcard PECS (Producer Extends, Consumer Super): khi nào dùng {{? extends}} và {{? super}} cho API collection, ví dụ copy từ {{List<? extends T>}} sang {{List<? super T>}}, và lỗi với {{List<Object>}} cùng wildcard capture là gì?',
   a: `**Tóm tắt:** PECS (Producer Extends, Consumer Super) là nguyên tắc chọn wildcard: nếu generic type chỉ để đọc (producer) dùng ? extends T; nếu chỉ để ghi (consumer) dùng ? super T; nếu cả đọc và ghi thì không dùng wildcard (dùng T). Ví dụ copy(List<? extends T> src, List<? super T> dest): src là producer, dest là consumer. Lỗi hay gặp: List<Object> không phải supertype của List<String> (invariance), wildcard capture khi gọi method cần type cụ thể, và không thể add vào List<? extends T> (trừ null).
 
 ### Cơ chế hoạt động
@@ -15488,7 +15488,7 @@ API reporting: method exportRows(List<? extends Row> rows) cho phép caller truy
   id: 'modern-086',
   topic: 'modern',
   level: 'senior',
-  q: 'Khi nâng cấp một dự án Spring Boot lớn, bạn có nên đưa code lên module system (JPMS) không? Giải thích module-info, exports vs opens, requires transitive/static, classpath vs module path, unnamed/automatic module, split package, và vì sao Spring/Hibernate cần opens cho reflection.',
+  q: 'Nâng cấp Spring Boot có nên lên JPMS ({{module-info.java}}) không? Phân biệt exports/opens, classpath/module path, automatic/unnamed module, split package thế nào, vì sao Spring/Hibernate cần opens?',
   a: `**Tóm tắt:** JPMS (Java Platform Module System - hệ thống module chính thức của Java 9) thêm một tầng đóng gói nằm trên cả package: mỗi module khai báo trong {{module-info.java}} những package nào {{exports}} (cho module khác truy cập kiểu) và {{opens}} (cho phép reflection). Phần lớn dự án Spring Boot chạy trên **classpath** (gồm unnamed module - module không tên) nên không cần module-info; chỉ khi lên **module path** (module có tên) mới phải khai báo, và khi đó Spring/Hibernate dùng reflection đọc field private nên bắt buộc {{opens}}. Split package (hai module cùng chứa một package trùng tên) là lỗi hay gặp nhất khi modularize.
 
 ### Thuật ngữ (giải thích lần đầu)
@@ -15564,7 +15564,7 @@ Một công ty fintech có service {{payment-core}} khoảng 180.000 dòng, 40 p
   id: 'modern-087',
   topic: 'modern',
   level: 'senior',
-  q: 'Bạn dùng jdeps và jlink như thế nào để dựng một custom runtime (runtime tự tạo) cho image Docker chạy Spring Boot, trong khi fat jar vẫn chạy trên classpath? --add-modules gồm những gì, đo kích thước image trước/sau ra sao, và bẫy thiếu module (jdk.crypto.ec, java.naming) là gì?',
+  q: 'Dùng {{jdeps}} và {{jlink}} dựng custom runtime cho image Docker chạy Spring Boot fat jar trên classpath thế nào (gồm {{--add-modules}} gì, đo kích thước trước/sau), và bẫy thiếu {{jdk.crypto.ec}}, {{java.naming}} là gì?',
   a: `**Tóm tắt:** {{jdeps}} phân tích jar/class để biết code dùng module JDK nào; {{jlink}} ghép một tập module thành một runtime nhỏ gọn. Với Spring Boot fat jar chạy trên classpath, jdeps không tự suy ra hết nên thường phải liệt kê module bằng tay ({{--add-modules java.base,java.sql,java.naming,jdk.crypto.ec,...}}). Runtime jlink thường giảm image từ khoảng 480MB xuống khoảng 200MB, nhưng thiếu module (TLS mất {{jdk.crypto.ec}}, JNDI mất {{java.naming}}) gây lỗi lúc chạy chứ không lúc build.
 
 ### Thuật ngữ (giải thích lần đầu)
@@ -15643,7 +15643,7 @@ Một team chạy 30 service Spring Boot trên base image {{eclipse-temurin:17-j
   id: 'modern-088',
   topic: 'modern',
   level: 'lead',
-  q: '(Lead) Strong encapsulation từ JDK 17 (JEP 403, cờ --illegal-access bị gỡ) ảnh hưởng thế nào khi lên Java 17/21? Bạn chẩn đoán InaccessibleObjectException ra sao, và sửa đúng bằng cách nâng thư viện hoặc --add-opens có phạm vi hẹp thay vì mở toang?',
+  q: 'Strong encapsulation từ JDK 17 (JEP 403, cờ {{--illegal-access}} bị gỡ) ảnh hưởng thế nào khi lên Java 17/21? Bạn chẩn đoán {{InaccessibleObjectException}} ra sao và sửa đúng bằng nâng thư viện hay {{--add-opens}} hẹp thay vì mở toang?',
   a: `**Tóm tắt:** Từ Java 16 (JEP 396) strong encapsulation bật mặc định, và Java 17 (JEP 403) gỡ hẳn cờ {{--illegal-access}}; mọi truy cập reflection vào API nội bộ JDK ({{sun.*}}, các package không {{opens}}) ném {{InaccessibleObjectException}}. Chẩn đoán bằng cách đọc message (nêu rõ module/package bị chặn) cộng {{jdeps --jdk-internals}}; sửa đúng theo thứ tự: nâng thư viện, rồi {{--add-opens}} hẹp cho đúng package bằng {{ALL-UNNAMED}} kèm ticket, rồi {{--add-exports}}; tránh mở toang {{java.base}} hay cả module.
 
 ### Thuật ngữ (giải thích lần đầu)
@@ -15715,7 +15715,7 @@ Một ngân hàng lên Java 17 với 14 service. Triệu chứng: 3 service kh�
   id: 'modern-089',
   topic: 'modern',
   level: 'senior',
-  q: 'Hệ thống backend đang chạy Java 21, và bạn được hỏi có nên nâng lên Java 25 LTS (phiên bản hỗ trợ dài hạn, ra mắt tháng 9/2025). Giải thích Stream Gatherers (JEP 485), Scoped Values (JEP 506), Flexible Constructor Bodies (JEP 513) và Module Import Declarations (JEP 511) giải quyết vấn đề gì, và trạng thái final của từng tính năng trong JDK 25.',
+  q: 'Backend đang Java 21, có nên lên Java 25 LTS (9/2025)? Stream Gatherers (JEP 485), Scoped Values (JEP 506), Flexible Constructor Bodies (JEP 513) và Module Import Declarations (JEP 511) giải quyết gì, trạng thái final trong JDK 25 của từng tính năng là gì?',
   a: `**Tóm tắt:** Java 25 là LTS kế tiếp Java 21 (GA 16/9/2025). Cho backend, bốn tính năng đáng lưu ý đã final: Stream Gatherers (JEP 485, final JDK 24) cho phép tự định nghĩa thao tác stream phức tạp, Scoped Values (JEP 506, final JDK 25) chia sẻ giá trị bất biến trong luồng ảo, Flexible Constructor Bodies (JEP 513, final JDK 25) cho phép code trước lệnh super() trong constructor, và Module Import Declarations (JEP 511, final JDK 25) cho phép import cả module thay vì từng class.
 
 Thuật ngữ (giải thích lần đầu):
@@ -15799,7 +15799,7 @@ Hệ thống xử lý đơn hàng, khoảng hai triệu đơn mỗi ngày, mỗi
   id: 'modern-090',
   topic: 'modern',
   level: 'senior',
-  q: 'Sau Java 24 (JEP 491), từ khóa {{synchronized}} không còn ghim luồng ảo vào luồng Träger (carrier thread - luồng hệ điều hành thực sự chở luồng ảo). Điều này thay đổi thế nào lời khuyên "thay {{synchronized}} bằng {{ReentrantLock}}" từ Java 21, và trường hợp nào luồng ảo vẫn bị ghim (native frame/JNI, tải class, khởi tạo class)?',
+  q: 'Sau Java 24 (JEP 491), {{synchronized}} không còn ghim luồng ảo vào carrier thread: điều này thay đổi lời khuyên thay bằng {{ReentrantLock}} từ Java 21 thế nào, và trường hợp nào luồng ảo vẫn bị ghim (native frame/JNI, tải và khởi tạo class)?',
   a: `**Tóm tắt:** Từ JDK 24, {{synchronized}} không còn pin virtual thread vào carrier thread trong hầu hết mọi trường hợp, vì JVM quản lý bản quyền đối tượng (monitor) độc lập với carrier và cho phép virtual thread unmount/re-mount ngay bên trong {{synchronized}}. Do đó, không còn bắt buộc đổi sang {{ReentrantLock}} chỉ vì scalability với virtual thread; chọn {{synchronized}} cho khóa đơn giản và {{ReentrantLock}} chỉ khi cần tính năng cao hơn. Một số trường hợp vẫn pin: stack chứa native frame (tải class, khởi tạo class static, chờ class được khởi tạo) và native code qua JNI/FFM gọi lại Java bị chặn.
 
 Thuật ngữ (giải thích lần đầu):
@@ -15879,7 +15879,7 @@ Hệ thống gọi API đối tác qua HTTP, khoảng 3.000 request mỗi giây,
   id: 'modern-091',
   topic: 'modern',
   level: 'lead',
-  q: 'Bạn là tech lead, cần nâng 20 dịch vụ Spring Boot từ Java 21 lên Java 25 LTS. Hãy trình bày ma trận tương thích cần kiểm tra (Spring Boot, Hibernate, agent APM, Lombok/ByteBuddy), vai trò của Compact Object Headers (JEP 519) trong việc giảm heap, và cách đo trước/sau cùng chiến lược rollout canary.',
+  q: 'Bạn là tech lead, cần nâng 20 dịch vụ Spring Boot từ Java 21 lên Java 25 LTS. Ma trận tương thích cần kiểm tra (Spring Boot, Hibernate, agent APM, Lombok/ByteBuddy), vai trò Compact Object Headers (JEP 519), và cách đo trước/sau với rollout canary thế nào?',
   a: `**Tóm tắt:** Nâng 20 dịch vụ Spring Boot từ Java 21 lên Java 25 LTS là thay đổi cấu trúc, không chỉ đổi số phiên bản trong Dockerfile. Trước hết kiểm tra ma trận tương thích từng thành phần (Spring Boot, Hibernate/Jakarta Persistence, agent APM, Lombok/ByteBuddy...), đo baseline hiệu năng trước và sau khi nâng, dùng Compact Object Headers (JEP 519, JDK 25) để giảm kích thước header mỗi object trên heap, rồi rollout canary: nâng một phần nhỏ dịch vụ/traffic trước, theo dõi, mới mở rộng toàn hệ thống, và giữ khả năng rollback về Java 21.
 
 Thuật ngữ (giải thích lần đầu):
@@ -16163,7 +16163,7 @@ Hệ thống xuất 500.000 hóa đơn/tháng. Ban đầu tiền lưu dưới ha
   id: 'modern-093',
   topic: 'modern',
   level: 'lead',
-  q: 'Hệ thống đối soát cuối ngày nhận hàng ngàn kết quả thanh toán từ đối tác (thành công / thất bại / chờ xử lý / lỗi). Bạn thiết kế sealed interface + record + switch Java 21 xử lý kết quả này như thế nào, và cách tránh trừ tiền hai lần khi đối tác gửi thông báo trùng là gì?',
+  q: 'Đối soát cuối ngày nhận hàng ngàn kết quả thanh toán (thành công/thất bại/chờ/lỗi). Bạn thiết kế {{sealed interface}} + {{record}} + {{switch}} Java 21 xử lý kết quả này thế nào, và tránh trừ tiền hai lần khi đối tác gửi thông báo trùng?',
   a: `**Tóm tắt:** sealed interface {{PaymentResult}} permits {{ThanhCong}}, {{ThatBai}}, {{ChoXuLy}}, {{Loi}}; mỗi record mang dữ liệu khác nhau. Switch pattern + guard {{when}} quyết định hành động (đối soát tự động, thông báo khách hàng, retry chỉ lỗi tạm thời, poll chờ xử lý); idempotency key + deduplicate tránh xử lý trùng thông báo từ đối tác; exhaustive bắt lỗi compile khi đối tác thêm mã kết quả mới.
 
 ### Thuật ngữ (giải thích lần đầu)
@@ -16236,7 +16236,7 @@ public PaymentAction handle(PaymentResult result, Set<String> processed) {
   id: 'modern-094',
   topic: 'modern',
   level: 'senior',
-  q: 'Hàng đợi xử lý lại thanh toán thất bại: mỗi giờ có hàng trăm giao dịch lỗi cần retry. Bạn thiết kế hàng đợi bằng SequencedCollection Java 21 sao cho giao dịch lỗi mới nhất được xử lý trước, lấy phần tử tiếp theo xử lý, và giới hạn bộ nhớ (xoá phần tử cũ nhất khi vượt ngưỡng). Lưu ý gì khi vận hành production?',
+  q: 'Hàng đợi retry thanh toán thất bại có hàng trăm giao dịch lỗi mỗi giờ. Bạn thiết kế bằng {{SequencedCollection}} Java 21 sao cho giao dịch mới nhất được xử lý trước, lấy phần tử tiếp theo và xóa cũ nhất khi vượt ngưỡng bộ nhớ thế nào?',
   a: `**Tóm tắt:** Dùng {{LinkedList}} (hoặc {{ArrayDeque}}) làm {{SequencedCollection}}: {{addFirst()}} chèn lỗi mới nhất lên đầu (xử lý trước), {{getFirst()}} lấy phần tử tiếp theo xử lý, {{removeLast()}} xoá lỗi cũ nhất khi vượt ngưỡng (ví dụ 50.000). Kiểm tra {{isEmpty()}} trước {{getFirst()}} tránh {{NoSuchElementException}}; {{reversed()}} là view duyệt ngược không copy để xuất báo cáo; không dùng {{HashSet}} vì không đảm bảo thứ tự.
 
 ### Cái gì - vì sao cần - cơ chế bên trong
@@ -16460,7 +16460,7 @@ Một app ngân hàng có 1.200 key thông báo, bản {{messages_vi.properties}
   id: 'core-097',
   topic: 'core',
   level: 'senior',
-  q: '{{NumberFormat}}/{{DecimalFormat}}/{{CompactNumberFormat}} và {{DateTimeFormatter.ofLocalizedDate}}: hiển thị tiền VND/USD, làm tròn, và khác biệt dữ liệu CLDR giữa JDK 8 → 17 → 21 (ví dụ khoảng trắng hẹp trong định dạng giờ) làm vỡ test/parse — bạn xử lý thế nào?',
+  q: '{{NumberFormat}}, {{DecimalFormat}} và {{DateTimeFormatter.ofLocalizedDate}} định dạng số tiền/ngày theo locale, nhưng dữ liệu CLDR thay đổi giữa JDK 8, 17, 21 làm vỡ test/parse. Bạn xử lý thế nào?',
   a: `**Tóm tắt:** {{NumberFormat.getCurrencyInstance(locale)}} format tiền theo locale (ký hiệu, dấu phân tách, vị trí ký hiệu); {{DecimalFormat}} cho pattern tùy biến; {{CompactNumberFormat}} (Java 12+) viết gọn "1,2K"/"3M"; {{DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)}} format ngày theo locale. Tất cả dựa trên dữ liệu locale CLDR của JDK, mà dữ liệu này đổi giữa các bản JDK (8 → 17 → 21), nên chuỗi in ra đổi theo (ví dụ khoảng trắng hẹp U+202F trước AM/PM), làm test so sánh chuỗi và parse vỡ.
 
 ### NumberFormat: format tiền theo locale

@@ -1878,7 +1878,7 @@ Một công ty tuyển SDET bằng câu hỏi lý thuyết Selenium và bài t�
   id: 'autotest-031',
   topic: 'autotest',
   level: 'senior',
-  q: 'Playwright for Java chạy bên trong như thế nào: từ code test Java đến trình duyệt thực sự đi qua những lớp nào (Playwright client, driver Node.js, Chromium/Firefox/WebKit)? BrowserContext là gì, vì sao cô lập tốt, và vì sao Playwright thường nhanh và ít flaky hơn Selenium WebDriver?',
+  q: 'Playwright for Java vận hành bên trong thế nào, từ code test qua client và driver Node.js tới Chromium/Firefox/WebKit? {{BrowserContext}} là gì, vì sao cô lập tốt, và vì sao Playwright nhanh, ít flaky hơn Selenium?',
   a: `**Tóm tắt:** **Playwright for Java** không nói chuyện trực tiếp với trình duyệt bằng HTTP như Selenium WebDriver. Code Java gọi **Playwright client** (thư viện {{com.microsoft.playwright}}) → client khởi chạy và giao tiếp với một **driver Node.js** (process đi kèm Playwright) → driver dùng **giao thức gốc của từng engine trình duyệt** (Chrome DevTools Protocol cho Chromium, giao thức riêng cho Firefox/WebKit) để điều khiển **Chromium/Firefox/WebKit** thật. **Browser** là tiến trình trình duyệt; **BrowserContext** là một "hồ sơ duyệt" cô lập (cookie, localStorage, cache, session) bên trong cùng Browser. Playwright thường nhanh/ít flaky vì chờ theo **actionability** (tự đợi phần tử sẵn sàng tương tác) và giữ kênh điều khiển gọn, nhưng flaky nghiệp vụ (dữ liệu, race API) vẫn có thể xảy ra.
 
 ### Vì sao cần hiểu kiến trúc bên trong
@@ -1986,7 +1986,7 @@ Một team Java chuyển từ Selenium sang Playwright for Java cho 200 test UI.
   id: 'autotest-032',
   topic: 'autotest',
   level: 'senior',
-  q: 'Playwright auto-wait, actionability checks và web-first assertions ({{assertThat(locator)}} tự retry) hoạt động thế nào? Timeout cấu hình ra sao, vì sao gần như không cần explicit wait, và khi nào vẫn cần {{waitForResponse}}/{{waitForURL}}?',
+  q: 'Playwright auto-wait, actionability checks và web-first assertions ({{assertThat(locator)}} tự retry) hoạt động thế nào, bao gồm timeout cấu hình ra sao, vì sao gần như không cần explicit wait, và khi nào vẫn cần {{waitForResponse}}/{{waitForURL}}?',
   a: `**Tóm tắt:** Playwright **auto-wait** (tự chờ) trước khi thao tác: {{click()}}, {{fill()}}, {{check()}}… chỉ thực hiện khi phần tử đạt **actionability** (có thể tương tác: gắn DOM, hiện, ổn định, nhận sự kiện, enabled…). **Web-first assertions** như {{assertThat(locator).hasText(...)/isVisible()}} thuộc {{PlaywrightAssertions}} **tự thử lại (retry)** đến khi điều kiện đúng hoặc hết timeout, thay vì đọc giá trị một lần rồi so sánh. Timeout có thể đặt toàn cục ({{setDefaultTimeout}}), cho assertion ({{setDefaultAssertionTimeout}}), hoặc từng thao tác. Nhờ vậy **gần như không cần explicit wait** kiểu "tìm rồi sleep/đợi tay" như Selenium ({{autotest-005}}), nhưng vẫn cần {{waitForResponse}}/{{waitForURL}}/{{waitForCondition}} khi bạn phải đồng bộ với **sự kiện nghiệp vụ/mạng** mà actionability không đại diện.
 
 ### Auto-wait là gì (giải thích từ gốc)
@@ -2374,7 +2374,7 @@ Team test ứng dụng ngân hàng có luồng thanh toán nhúng iframe của c
   id: 'autotest-035',
   topic: 'autotest',
   level: 'lead',
-  q: '(Lead) Debug test Playwright fail trên CI: dùng Trace Viewer ({{tracing.start/stop}}, {{show-trace}}), video, screenshot, codegen ra sao? Bạn thiết kế chiến lược artifact và quy trình triage flaky cho team như thế nào?',
+  q: 'Debug test Playwright fail trên CI bằng Trace Viewer, video, screenshot và codegen thế nào? Bạn thiết kế chiến lược artifact và quy trình triage flaky cho team ra sao?',
   a: `**Tóm tắt:** Test fail trên **CI** (Continuous Integration – hệ thống chạy test tự động mỗi lần đẩy code) khó hơn local vì không có màn hình người ngồi xem. Playwright cung cấp **artifact** (tài liệu/vết để điều tra): **trace** (bản ghi tương tác, DOM snapshot, network, console) xem bằng **Trace Viewer** ({{tracing.start/stop}}, mở bằng {{npx playwright show-trace}} hoặc công cụ tương đương), **video**, **screenshot**. **codegen** giúp sinh locator/hành động mẫu để tái hiện hoặc viết lại bước mong manh. Ở mức lead: chuẩn hoá **khi nào thu artifact** (luôn trên failure, có thể sampling), **lưu ở đâu/bao lâu**, **quy ước đặt tên gắn build+test**, và **quy trình triage flaky** (phân loại, owner, sửa gốc, theo dõi tỉ lệ) để team không "rerun cho xanh".
 
 ### Vì sao CI fail khó debug

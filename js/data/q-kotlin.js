@@ -1986,7 +1986,7 @@ Một API gateway Spring Boot 3.2 chuyển từ Tomcat thread pool (200 luồng)
 },
 {
   id: 'kotlin-038', topic: 'kotlin', level: 'senior',
-  q: 'Plugin kotlin-jpa sinh constructor không tham số cho entity Kotlin, nhưng constructor đó không chạy khối init và initializer: thuộc tính non-null có thể tạm thời null khi Hibernate vừa tạo entity, bạn thiết kế entity Kotlin có constructor nghiệp vụ ra sao?',
+  q: 'kotlin-jpa sinh constructor không tham số cho entity Kotlin (không chạy init/initializer): thuộc tính non-null tạm thời null khi Hibernate tạo entity. Thiết kế entity Kotlin có constructor nghiệp vụ thế nào?',
   a: `**Tóm tắt:** Constructor không tham số do plugin kotlin-jpa (no-arg) sinh ra chỉ gọi được qua reflection, **không chạy** khối init và initializer của thuộc tính; Hibernate tạo đối tượng trống rồi gán trường từ ResultSet sau đó. Thuộc tính non-null có thể tạm thời là null, và invariant đặt trong init không được Hibernate tôn trọng. Hãy kết hợp constructor protected không tham số (dành cho JPA) với constructor nghiệp vụ, dùng kiểu nullable cho trường Hibernate gán sau, và kiểm tra equals/hashCode ổn định sau khi persist.
 
 ### Constructor sinh bởi kotlin-jpa
@@ -3015,7 +3015,7 @@ Một hệ thống khách hàng thân thiết (Spring Boot 3, Kotlin) gọi CRM 
   id: 'kotlin-055',
   topic: 'kotlin',
   level: 'lead',
-  q: 'Bạn bật {{spring.threads.virtual.enabled=true}} trong Spring Boot 3.2 nhưng throughput không tăng như kỳ vọng. Vì sao? Cờ này áp dụng cho những executor nào, và so với chuyển sang coroutine thì khác nhau ra sao?',
+  q: 'Bật spring.threads.virtual.enabled=true nhưng throughput không tăng. Cờ này áp dụng cho executor nào, không áp dụng cho cái nào, và khác gì so với chuyển sang coroutine?',
   a: `**Tóm tắt:** Cờ {{spring.threads.virtual.enabled=true}} chỉ đổi **một số executor do Spring Boot tự cấu hình** (application task executor, {{@Async}}, bộ xử lý request của Tomcat) sang virtual thread; nó **không** đụng tới HikariCP connection pool, executor bạn tự tạo bằng {{Executors.newFixedThreadPool}}, {{ForkJoinPool.commonPool}}/{{parallelStream}}, hay Kafka listener. Nếu nút thắt là DB pool hoặc executor tự tạo, bật cờ không cải thiện gì. Coroutine thì phải sửa code nhưng cho structured concurrency và cancellation tự động.
 
 ### Cờ này thực sự làm gì
@@ -3151,7 +3151,7 @@ Một hệ thống hoá đơn (Spring Boot 3, Hibernate 6, Kotlin) dùng {{data 
 },
 {
   id: 'kotlin-057', topic: 'kotlin', level: 'senior',
-  q: 'Bạn tích hợp thư viện Java trả về {{Stream<Optional<T>>}} hoặc dùng {{Optional}} làm kiểu trả về. Null safety của Kotlin có bảo vệ bạn không, và bạn chuyển đổi sang kiểu Kotlin an toàn ({{Sequence<T?>}}, {{List<T>}}) ra sao để tránh NPE và {{NoSuchElementException}}?',
+  q: 'Null safety của Kotlin có bảo vệ bạn khi dùng {{Optional}}/{{Stream<Optional<T>>}} của Java không, và bạn chuyển sang kiểu Kotlin an toàn ({{List<T>}}, {{Sequence<T?>}}) thế nào để tránh NPE và {{NoSuchElementException}}?',
   a: `**Tóm tắt:** Kotlin null safety **không** tự động bảo vệ khi gọi Java Stream/Optional vì chúng là object thường, không phải kiểu ngôn ngữ. {{Optional<T>}} từ Java nhìn Kotlin như {{Optional<T!>!}} (platform type), {{Stream<T>}} là {{Stream<T!>!}}. Việc gọi {{opt.get()}} hoặc {{stream.findFirst().get()}} khi rỗng ném {{NoSuchElementException}}; {{opt.orElse(null)}} trả null nhưng kiểu vẫn là platform type. Hãy chuyển đổi ngay ở ranh giới: {{opt.toKotlinNullable()}}, {{stream.toList()}}, {{stream.map(Optional::get).filterNotNull()}}.
  
 ### 1. Vì sao Kotlin null safety không áp dụng
@@ -3567,7 +3567,7 @@ Một API tổng hợp hồ sơ (Spring Boot 3.2, Kotlin, coroutine) gọi 3 dow
   id: 'kotlin-062',
   topic: 'kotlin',
   level: 'senior',
-  q: 'Bạn dùng {{data class}} làm JPA entity có quan hệ hai chiều {{@OneToMany}}/{{@ManyToOne}}. {{toString()}}/{{equals()}} sinh tự động gây {{StackOverflowError}} khi log, và {{PersistentSet}} dùng {{equals}}/{{hashCode}} của phần tử nên field mutable làm hỏng {{orphanRemoval}}. Vì sao và bạn thiết kế thế nào?',
+  q: 'Bạn dùng {{data class}} làm JPA entity hai chiều {{@OneToMany}}/{{@ManyToOne}}: {{toString()}}/{{equals()}} sinh tự động gây {{StackOverflowError}} khi log, field mutable làm hỏng {{orphanRemoval}}. Vì sao và bạn thiết kế thế nào?',
   a: `**Tóm tắt:** Data class sinh {{toString}}/{{equals}}/{{hashCode}} trên mọi property; với quan hệ hai chiều, {{toString}} của cha in con, {{toString}} của con in cha → đệ quy vô hạn → {{StackOverflowError}} khi log. {{equals}} cũng đệ quy qua collection hai chiều. Ngoài ra Hibernate dùng {{equals}}/{{hashCode}} của phần tử cho {{PersistentSet}} ({{@OneToMany Set}}), nên data class với field mutable làm {{hashCode}} đổi sau khi thêm/sửa → {{set.remove()}}/{{contains()}} hỏng, {{orphanRemoval}} không xoá được orphan hoặc thêm trùng. Hãy dùng class thường, {{toString}} chỉ in business key, {{equals}}/{{hashCode}} theo id/business key bất biến, và không đưa collection lazy vào.
 
 ### 1. toString đệ quy
@@ -3694,7 +3694,7 @@ paymentSdk.setErrorHandler { err -> alert(err.code, err.message) }
 },
 {
   id: 'kotlin-064', topic: 'kotlin', level: 'lead',
-  q: 'Trong Spring Boot 3, bạn chạy song song coroutine (cho module Kotlin mới) và virtual thread (cho module Java legacy) trong cùng ứng dụng. Bạn thiết kế kiến trúc context propagation, structured concurrency, testing và migration path thế nào để không tạo ra "hai thế giới" tách biệt?',
+  q: 'Bạn nối coroutine (Kotlin mới) và virtual thread (Java legacy) trong Spring Boot 3 thế nào về context propagation, structured concurrency, testing và migration để tránh hai thế giới tách biệt?',
   a: `**Tóm tắt:** Cùng một Spring Boot 3 app có thể chạy coroutine và virtual thread, nhưng hai mô hình có **context propagation**, **structured concurrency**, **cancellation** và **observability** khác biệt. Để không tạo "hai thế giới", hãy chọn **một mô hình chủ đạo cho request path**, bridge tường minh ở ranh giới module — state phía coroutine để trong **CoroutineContext**, state phía Java/virtual thread dùng **ScopedValue** (preview ở JDK 21–24, final ở JDK 25) và chỉ nối hai bên ở đoạn code blocking chạy liền trên một thread — và viết **contract test** kiểm tra propagation.
 ### Hai mô hình context propagation
 | State | Coroutine | Virtual Thread |
@@ -3780,7 +3780,7 @@ Hệ thống e-commerce (Spring Boot 3.2, JDK 21 — ScopedValue còn là previe
 },
 {
   id: 'kotlin-065', topic: 'kotlin', level: 'senior',
-  q: 'Data class làm JPA entity tương tác với Hibernate 6 bytecode enhancement (dirty checking, lazy loading) ra sao? Khi nào enhancement giúp, khi nào làm dữ liệu entity data class trở nên bất ổn định?',
+  q: 'Data class làm JPA entity tương tác với Hibernate 6 bytecode enhancement (dirty checking, lazy loading) ra sao? Enhancement giúp hay làm data class bất ổn định, khi nào?',
   a: `**Tóm tắt:** Hibernate 6 bytecode enhancement (qua {{hibernate-enhance-maven-plugin}} hoặc plugin Gradle {{org.hibernate.orm}}) chèn bytecode vào entity class để làm **dirty tracking** (entity tự ghi nhận attribute nào thay đổi thay vì Hibernate phải so snapshot) và **lazy attribute loading** (chặn truy cập getter/field để nạp attribute lazy khi cần dùng — đây là cơ chế theo attribute, khác với proxy subclass của entity). Data class có {{val}}/{{var}} trong primary constructor, {{copy()}}, {{equals}}/{{hashCode}} sinh tự động và class **final** — các đặc điểm này xung đột với enhancement và với chính yêu cầu của JPA (class không final để tạo proxy subclass, attribute không final, có constructor không tham số): {{val}} không có setter nên bytecode dirty-tracking không có điểm chặn ghi, {{copy()}} tạo instance mới ngoài persistence context nên thay đổi trên nó không tự được flush, class final thì không tạo được proxy subclass cho lazy loading của entity. Hãy dùng class thường {{open}} cho entity, bật enhancement cho performance, và tách DTO data class cho API.
 ### Hibernate 6 bytecode enhancement là gì
 Hibernate 6 có thể enhance entity class tại build time (plugin Maven/Gradle) để:

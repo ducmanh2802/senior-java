@@ -243,7 +243,7 @@ Mỗi service sẵn sàng 99,9%:
     { type: 'doc', title: 'Pattern: Saga', url: 'https://microservices.io/patterns/data/saga.html' },
     { type: 'doc', title: 'Saga distributed transactions pattern (Azure)', url: 'https://learn.microsoft.com/en-us/azure/architecture/reference-architectures/saga/saga' },
   ],
-  q: 'Một nghiệp vụ phải ghi dữ liệu ở 3 service khác nhau. Vì sao không dùng 2PC? Bạn thiết kế Saga theo choreography và orchestration như thế nào, và compensation xử lý failure ra sao?',
+  q: 'Vì sao không dùng 2PC khi một nghiệp vụ phải ghi dữ liệu ở 3 service, và bạn thiết kế Saga (choreography/orchestration, compensation khi failure) thế nào?',
   a: `**Tóm tắt:** 2PC (two-phase commit) bắt mọi participant giữ lock và chờ coordinator quyết định; khi mạng có sự cố hay coordinator chết, participant bị **kẹt lock**. Nó đánh đổi availability và throughput để lấy nhất quán tức thời, quá đắt với workload online và nhiều broker/DB không hỗ trợ. Thay vào đó dùng **Saga**: chuỗi transaction cục bộ, mỗi bước có **compensation** (hành động bù) để lùi lại khi bước sau thất bại.
 
 ### Hiểu nhanh
@@ -3694,7 +3694,7 @@ Tôi coi tenant bị suspend là trạng thái nghiệp vụ được dự liệ
   id: 'microservices-041',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hợp đồng idempotency cho lệnh ghi: idempotency key client gửi, TTL, store (Redis + fallback DB), scope theo {tenantId, endpoint, key}. Chuyện gì xảy ra khi 2 request cùng key đồng thời (đang in-flight chưa set state là gì); trả 409 vs đợi/số hoá; sai lầm có khi actor trạng thái "PENDING" im lặng -> double-process.',
+  q: 'Thiết kế hợp đồng idempotency cho lệnh ghi: client gửi key, lưu theo tenant/endpoint/key với TTL, store Redis và fallback DB. Hai request cùng key đến đồng thời thì xử lý thế nào để không double-process (trừ tiền hai lần)?',
   a: `**Tóm tắt:** hợp đồng idempotency gồm: client sinh **Idempotency-Key** cho mỗi lệnh ghi; server lưu theo scope {{(tenantId, endpoint, key)}} kèm **hash payload**, trạng thái và response, có **TTL** (ví dụ 24h); store là Redis (nhanh) có DB làm nguồn bền. Điểm mấu chốt là **claim nguyên tử** (Redis SET NX hoặc unique constraint ở DB): khi 2 request cùng key tới đồng thời, chỉ một request được xử lý; request kia nhận **409 + Retry-After** (hoặc chờ có giới hạn), còn request tới sau khi đã xong nhận lại **đúng response cũ**. Sai lầm kinh điển: "check rồi mới set" trạng thái PENDING, hai request cùng thấy "chưa có" và cùng chạy, gây trừ tiền hai lần.
 
 ### Hiểu nhanh
@@ -3873,7 +3873,7 @@ Tôi xem request là object dùng chung trong cả filter chain và còn bị To
   id: 'microservices-043',
   topic: 'microservices',
   level: 'senior',
-  q: 'Partial success khi xoá: API xoá bản ghi phụ thuộc nhiều nguồn (DB + object store + downstream), người dùng muốn "xoá 1 lô"; chiến lược orchestration: mark-for-delete + saga compensating; trả 207 Multi-Status với danh sách từng id status; auditable; phân biệt 409 khi còn khoá; tránh "im lặng xoá nửa vời" rồi cron dọn dẹp nhiệm vụ "cleanup orphan".',
+  q: 'Xoá bản ghi ở DB, object store và downstream không thể nguyên tử; người dùng xoá một lô, có lúc thành công nửa vời. Bạn thiết kế mark-for-delete kèm saga, trả 207 theo từng id, 409 khi còn khoá và audit thế nào để tránh im lặng xoá nửa vời chờ cron dọn?',
   a: `**Tóm tắt:** xóa một bản ghi có dữ liệu ở nhiều nơi (DB + object store như S3 + service downstream) **không thể nguyên tử**. Cách làm: **mark-for-delete** (soft delete, trạng thái PENDING_DELETE) trong DB trước, rồi một orchestrator/saga xóa từng nguồn với retry, idempotency, DLQ và audit; chỉ **hard delete** khi mọi nguồn đã xóa. Với xóa theo lô, trả **207 Multi-Status** kèm trạng thái **từng id** (hoặc 202 nếu xử lý bất đồng bộ), dùng **409** cho id còn bị khóa/ràng buộc nghiệp vụ. Tránh "im lặng xóa nửa vời" rồi trông chờ cron dọn rác.
 
 ### Hiểu nhanh
@@ -4047,7 +4047,7 @@ Tôi hiểu server có quyền nghĩa là status code phải nói đúng sự th
   id: 'microservices-045',
   topic: 'microservices',
   level: 'senior',
-  q: 'Multi-tenancy rate limit & quota theo tenant: token bucket per-tenant trong Redis (Lua), tenant "noisy neighbor" toàn bộ native pool cần giới hạn; advisory nên trả 429 có Retry-After + bật X-RateLimit-*; riêng internal service calls có thể dùng circuit-breaker.',
+  q: 'Rate limit & quota theo tenant dùng token bucket per-tenant trong Redis (Lua): thiết kế thế nào, trả 429 kèm Retry-After/X-RateLimit-* ra sao, và gọi nội bộ dùng circuit-breaker như thế nào?',
   a: `**Tóm tắt:** dùng **token bucket theo tenant** lưu trong Redis, cập nhật bằng **Lua script** để "đọc–tính–ghi" là một thao tác nguyên tử, nhờ vậy một tenant ồn ào (noisy neighbor) không thể chiếm hết connection pool, thread và DB của mọi người. Khi vượt hạn mức trả **429 Too Many Requests** kèm **Retry-After** và các header **X-RateLimit-***; giới hạn đặt theo tier (Free/Pro/Enterprise). Với call nội bộ giữa các service, rate limit theo tenant ở gateway kết hợp **bulkhead + circuit breaker** theo dependency ở service.
 
 ### Hiểu nhanh
@@ -4217,7 +4217,7 @@ DB-per-tenant:     100 DB × (backup + alert + nâng cấp version) → cần au
   id: 'microservices-047',
   topic: 'microservices',
   level: 'senior',
-  q: 'Kafka ghi mọi message xuống đĩa nhưng một broker vẫn chịu được hàng trăm MB/s. Hãy đi theo một record từ lúc tới leader đến lúc consumer đọc được: log segment, page cache, zero-copy, ISR, {{acks}} và {{min.insync.replicas}}. Cấu hình nào quyết định mất hay không mất dữ liệu?',
+  q: 'Kafka ghi message xuống đĩa nhưng broker vẫn chịu được hàng trăm MB/s. Hãy đi theo một record từ lúc tới leader đến lúc consumer đọc được: log segment, page cache, zero-copy, ISR, {{acks}} và {{min.insync.replicas}}. Cấu hình nào quyết định mất hay không mất dữ liệu?',
   a: `**Tóm tắt:** Kafka nhanh vì chỉ **append tuần tự** vào file segment, để **page cache của OS** làm bộ đệm thay vì heap JVM, gửi dữ liệu cho consumer bằng **zero-copy (sendfile)** và xử lý theo **batch nén**. Độ bền không đến từ fsync mà từ **replication**: với RF=3, {{acks=all}} và {{min.insync.replicas=2}}, một record chỉ được xác nhận khi ít nhất 2 replica trong ISR đã có nó, nên mất 1 broker không mất dữ liệu.
 
 ### 1. Partition là một thư mục chứa các segment
@@ -4316,7 +4316,7 @@ Thêm {{unclean.leader.election.enable=false}} (mặc định): không cho repli
   id: 'microservices-048',
   topic: 'microservices',
   level: 'senior',
-  q: 'Producer gửi 20.000 event/giây, mỗi event 1 KB, nhưng throughput thấp và CPU broker cao vì quá nhiều request nhỏ. Bạn giải thích đường đi bên trong {{KafkaProducer}} (partitioner, record accumulator, sender thread) và tuning {{batch.size}}, {{linger.ms}}, nén, {{max.in.flight.requests.per.connection}} thế nào mà không làm mất thứ tự?',
+  q: 'Producer 20.000 event/giây (1 KB/event), throughput thấp vì request nhỏ: {{KafkaProducer}} (partitioner, accumulator, sender) ra sao, tune {{batch.size}}, {{linger.ms}}, {{max.in.flight.requests.per.connection}} và nén thế nào để không mất thứ tự?',
   a: `**Tóm tắt:** {{send()}} không gửi ngay: record được serialize, chọn partition, rồi bỏ vào **batch theo partition** trong record accumulator; một **sender thread** riêng gom các batch đã đầy hoặc đã chờ đủ {{linger.ms}} thành request gửi tới broker. Tăng {{linger.ms}} (5–20 ms) và {{batch.size}} (64–256 KB) cộng nén {{lz4}}/{{zstd}} giúp ít request hơn, nén tốt hơn. Thứ tự vẫn đúng nhờ **idempotent producer** (mặc định từ Kafka 3.0) với tối đa 5 request in-flight.
 
 ### Đường đi của một record
@@ -4400,7 +4400,7 @@ Transaction ({{transactional.id}}) đi xa hơn: ghi nhiều partition và commit
   id: 'microservices-049',
   topic: 'microservices',
   level: 'lead',
-  q: 'Team muốn dùng Kafka làm hàng đợi job (gửi email, render PDF, mỗi job 1–60 giây) vì "đã có sẵn Kafka". Vì sao consumer group truyền thống không hợp với work queue? Queues for Kafka (share group, KIP-932) giải quyết được gì và còn hạn chế gì?',
+  q: 'Team muốn dùng Kafka làm hàng đợi job vì "đã có sẵn Kafka". Vì sao consumer group truyền thống không hợp với work queue, Queues for Kafka (share group, KIP-932) giải quyết được gì và còn hạn chế gì?',
   a: `**Tóm tắt:** Consumer group gán **cả partition cho một consumer** và chỉ lưu **một offset** cho mỗi partition, nên một job chậm chặn mọi job phía sau (head-of-line blocking), số worker tối đa bằng số partition, và không có ack/retry/hẹn giờ cho từng message. **Share group** (KIP-932) cho nhiều consumer cùng lấy record từ một partition và xác nhận **từng record**, nhưng không giữ thứ tự, và tính năng mới ở Kafka 4.x nên phải kiểm tra trạng thái phát hành trước khi dùng production.
 
 ### Vấn đề 1: head-of-line blocking theo partition
@@ -4473,7 +4473,7 @@ Một hệ thống xuất PDF nhận 25 job/s vào topic {{pdf-jobs}} có 12 par
   id: 'microservices-050',
   topic: 'microservices',
   level: 'lead',
-  q: 'Bạn cấu hình Kafka topic thanh toán với {{replication.factor=3}}, {{acks=all}}, {{min.insync.replicas=2}}. Hãy giải thích cơ chế replication từng bước: leader/follower, ISR, high watermark, và những kịch bản nào vẫn có thể **mất dữ liệu đã ack** hoặc **mất dữ liệu chưa kịp ack**?',
+  q: 'Kafka topic thanh toán dùng {{replication.factor=3}}, {{acks=all}}, {{min.insync.replicas=2}}. Giải thích replication (leader/follower, ISR, high watermark) từng bước, và khi nào vẫn mất dữ liệu đã ack hay chưa ack?',
   a: `**Tóm tắt:** Mỗi partition có 1 **leader** (nhận đọc/ghi) và các **follower** sao chép log từ leader; **ISR** (In-Sync Replicas) là tập replica đang bắt kịp leader. Với {{acks=all}} + {{min.insync.replicas=2}}, producer chỉ nhận ack khi leader và ít nhất 1 follower khác đã ghi vào log cục bộ. **High watermark** (HWM) là offset cao nhất mà mọi replica trong ISR đã có; consumer chỉ đọc tới HWM. Mất dữ liệu đã ack vẫn xảy ra nếu {{unclean.leader.election.enable=true}} và mọi ISR chết, buộc bầu một follower lạc hậu làm leader.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -4563,7 +4563,7 @@ Topic {{payments}} có ba replica trên B1, B2, B3, dùng {{acks=all}} và {{min
   id: 'microservices-051',
   topic: 'microservices',
   level: 'senior',
-  q: 'Giải thích cơ chế **idempotent producer** ({{PID}}, sequence number, epoch) và **Kafka transactions** (read-process-write exactly-once). Khi nào EOS vẫn **không** đảm bảo exactly-once end-to-end, đặc biệt khi có side effect ra ngoài Kafka (gọi REST, ghi DB)?',
+  q: 'Idempotent producer ({{PID}}, sequence number) và Kafka transactions (read-process-write exactly-once): hoạt động thế nào? Khi nào EOS không đảm bảo exactly-once end-to-end (gọi REST, ghi DB)?',
   a: `**Tóm tắt:** Idempotent producer gán mỗi producer một **PID** (Producer ID) và đánh **sequence number** tăng dần cho từng (PID, partition); broker chỉ chấp nhận sequence đúng kế tiếp nên retry không tạo bản trùng. Kafka **transactions** mở rộng điều này: dùng {{transactional.id}} + **transaction coordinator** để ghi nguyên tử vào nhiều partition và commit offset consumer (read-process-write), đạt exactly-once **trong phạm vi Kafka**. Nhưng nếu bước xử lý gọi REST/ghi DB/email, Kafka không kiểm soát được side effect đó — retry vẫn có thể thực hiện side effect hai lần.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -4692,7 +4692,7 @@ Một worker thanh toán đọc {{orders}}, gọi payment gateway, ghi event {{p
   id: 'microservices-052',
   topic: 'microservices',
   level: 'senior',
-  q: 'Sau khi deploy, consumer group Kafka liên tục **rebalance**: lag tăng vọt, throughput rơi, log đầy {{CommitFailedException}}. Giải thích cơ chế rebalance (eager vs cooperative-sticky), vai trò {{max.poll.interval.ms}} / {{session.timeout.ms}}, và cách dùng **static membership** để dừng rebalance loop.',
+  q: 'Sau khi deploy, consumer group Kafka liên tục rebalance: lag tăng vọt, throughput rơi. Bạn giải thích cơ chế rebalance (eager vs cooperative-sticky), vai trò {{max.poll.interval.ms}} / {{session.timeout.ms}}, và static membership để dừng rebalance loop?',
   a: `**Tóm tắt:** **Rebalance** là quá trình consumer group phân chia lại partition cho các member khi nhóm thay đổi (join/leave/crash/topic thêm partition). Kiểu **eager** thu hồi hết partition rồi gán lại (stop-the-world tạm thời); **cooperative-sticky** (incremental) chỉ thu hồi/gán phần thay đổi nên ít gián đoạn. {{max.poll.interval.ms}} quá ngắn so với thời gian xử lý batch khiến consumer bị coi là "chết" -> bị đá khỏi group -> rebalance -> tạo **rebalance loop**. **Static membership** ({{group.instance.id}}) cho phép instance restart trong cửa sổ timeout mà không kích hoạt rebalance.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -4792,7 +4792,7 @@ Sau một bản deploy, group {{invoice-workers}} có lag tăng đến 1,8 tri�
   id: 'microservices-053',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống đơn hàng cần xử lý các sự kiện của **cùng một orderId theo đúng thứ tự**. Bạn giải thích vì sao dùng partition key đảm bảo thứ tự, điều gì xảy ra khi **hot partition** (một key quá lớn), và vì sao đưa message lỗi sang **retry topic** có thể **đảo thứ tự**? Cách xử lý?',
+  q: 'Sự kiện cùng {{orderId}} phải đúng thứ tự: vì sao partition key đảm bảo thứ tự, điều gì xảy ra khi hot partition, và vì sao retry topic có thể đảo thứ tự? Bạn xử lý thế nào?',
   a: `**Tóm tắt:** Kafka chỉ đảm bảo thứ tự **trong một partition**. Gửi message với **key = orderId** -> cùng key luôn vào cùng partition (băm - hash) nên các sự kiện của một đơn hàng được xử lý tuần tự. **Hot partition** xảy ra khi một key chiếm lượng lớn traffic, làm một partition/consumer quá tải. **Retry topic** tách message lỗi ra topic khác để không chặn partition chính, nhưng message lỗi (event A) bị đẩy sang retry trong khi event B (cùng order) tiếp tục chạy ở main -> **đảo thứ tự**. Xử lý bằng: per-key blocking, retry tại chỗ có giới hạn, hoặc state machine chấp nhận lệch thứ tự.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -4878,7 +4878,7 @@ Sau khi bật non-blocking retry cho {{orders}}, hệ thống ghi nhận 240 đ�
   id: 'microservices-054',
   topic: 'microservices',
   level: 'lead',
-  q: 'Bạn dùng **Outbox + CDC (Debezium)** để phát event từ PostgreSQL ra Kafka. Hãy giải thích cơ chế **đọc WAL** từng bước, làm sao giữ **thứ tự theo aggregate**, và thiết kế **dedup phía consumer** (inbox/dedup table) để xử lý duplicate khi connector restart.',
+  q: 'Outbox + CDC (Debezium) phát event PostgreSQL ra Kafka: đọc WAL từng bước, giữ thứ tự theo aggregate thế nào, và thiết kế dedup phía consumer (inbox/dedup table) xử lý duplicate khi connector restart thế nào?',
   a: `**Tóm tắt:** Debezium kết nối PostgreSQL qua **logical replication**: DB ghi mọi thay đổi vào **WAL** (Write-Ahead Log); Debezium dùng **replication slot** để stream các thay đổi đã commit theo thứ tự WAL, dùng **LSN** làm vị trí. Ghi order row + outbox row trong **cùng transaction** đảm bảo cả hai xuất hiện cùng thứ tự commit. Đặt **Kafka key = aggregateId** để mọi event của một aggregate vào cùng partition (giữ thứ tự theo aggregate). CDC là **at-least-once** (restart có thể phát lại), nên consumer cần **inbox/dedup table** (lưu eventId đã xử lý, unique) trong cùng transaction với nghiệp vụ.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -5060,7 +5060,7 @@ Kết quả: tổng lag 120.000, nhưng P2 đơn lẻ kẹt 80.000, các partiti
   id: 'microservices-056',
   topic: 'microservices',
   level: 'lead',
-  q: 'Sự cố mất điện luân phiên làm cụm Kafka 3 broker (RF=3) chỉ còn 1 broker sống, và dữ liệu đã được producer ack trước đó bị mất sau khi cụm phục hồi. Hãy truy vết **chính xác** cơ chế gây mất: ISR co rút, {{unclean.leader.election.enable}}, high watermark bị truncate, và nêu bộ cấu hình + quy trình vận hành để ngăn lặp lại.',
+  q: 'Cụm Kafka 3 broker (RF=3) chỉ còn 1 broker sống sau mất điện luân phiên, dữ liệu đã được ack lại mất khi phục hồi. Hãy truy vết cơ chế (ISR co rút, unclean leader election, high watermark bị truncate) và nêu cấu hình ngăn lặp lại.',
   a: `**Tóm tắt:** Kịch bản điển hình: follower lần lượt chậm/rớt -> **ISR co** còn mỗi leader; nếu {{min.insync.replicas}} không đủ chặt, dữ liệu "đã ack" có thể chỉ nằm ở leader. Khi leader chết và {{unclean.leader.election.enable=true}}, một follower **lạc hậu** được bầu làm leader -> **high watermark** bị hạ xuống theo LEO follower mới, và các offset vượt HW trên log cũ bị **truncate** khi broker cũ quay lại. Message từng được ack coi như committed biến mất. Ngăn bằng: {{acks=all}}, {{min.insync.replicas=2}}, {{unclean.leader.election.enable=false}}, RF>=3.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -5142,7 +5142,7 @@ Sự cố thực tế: cụm Kafka 3 broker (RF=3), topic "payments", cấu hìn
   id: 'microservices-057',
   topic: 'microservices',
   level: 'senior',
-  q: 'Một luồng Kafka dùng **transactional producer** (EOS) để consume-transform-produce. Dù Kafka báo commit thành công, downstream vẫn thỉnh thoảng thấy **tác dụng lặp** (gửi thông báo hai lần, ghi bản ghi trùng ở hệ ngoài). Giải thích vì sao **EOS trong Kafka không bao phủ side effect ngoài Kafka**, và bạn thiết kế effectively-once ra sao khi phải gọi HTTP/ghi DB?',
+  q: 'Luồng Kafka consume-transform-produce dùng transactional producer (EOS) nhưng downstream vẫn thấy tác dụng lặp ở HTTP/DB ngoài. Vì sao EOS không bao phủ side effect ngoài Kafka, và bạn thiết kế effectively-once thế nào?',
   a: `**Tóm tắt:** Kafka transactions đảm bảo ghi topic output + commit offset input là **nguyên tử trong Kafka** (nhờ transaction coordinator, control marker, {{read_committed}}). Nhưng mọi thứ ngoài Kafka — HTTP call, ghi DB, gửi email — nằm ngoài tầm kiểm soát của coordinator: coordinator không thể rollback một HTTP đã gửi. Nếu xử lý gọi HTTP rồi crash trước {{commitTransaction}}, lần retry sẽ **gọi HTTP lần nữa**. Vì vậy cần **effectively-once** = at-least-once + **idempotency ở biên** (idempotency key, dedup/inbox, upsert) cho mọi side effect ngoài.
 
 ### Hiểu nhanh (ví dụ đời thường)
@@ -5413,7 +5413,7 @@ Trang chi tiết sản phẩm có p99 450 ms, recommendation p99 tăng lên 1,8 
   id: 'microservices-061',
   topic: 'microservices',
   level: 'lead',
-  q: 'Một chiến dịch làm lưu lượng tăng gấp bốn; queue của API dài dần, latency tăng và các service phụ thuộc lần lượt timeout. Bạn tìm điểm bắt đầu của cascading failure và thiết kế load shedding, giới hạn queue, ưu tiên request thế nào để giữ luồng quan trọng?',
+  q: 'Lưu lượng tăng gấp bốn, queue API dài dần, latency tăng, service phụ thuộc timeout lần lượt. Tìm điểm bắt đầu cascading failure và thiết kế load shedding, giới hạn queue, ưu tiên request giữ luồng quan trọng thế nào?',
   a: `**Tóm tắt:** Cascading failure là quá tải ở một thành phần lan sang thành phần khác qua queue, thread và retry, khiến năng lực toàn chuỗi sụp dù ban đầu chỉ có một bottleneck. Load shedding chủ động từ chối công việc không thể xử lý kịp, giới hạn queue/concurrency và giữ năng lực cho request quan trọng thay vì nhận mọi request rồi để chúng timeout muộn.
 
 ### Vì sao queue dài nguy hiểm?
@@ -5742,7 +5742,7 @@ Hệ thống đặt vé có 6 hop (gateway → order → inventory → payment �
   id: 'microservices-066',
   topic: 'microservices',
   level: 'mid',
-  q: 'Quản lý cấu hình tập trung trong microservices như thế nào? So sánh Spring Cloud Config, Kubernetes ConfigMap/Secret và lưu cấu hình trong environment variable; làm sao xử lý thay đổi cấu hình và bảo vệ secret?',
+  q: 'Quản lý cấu hình tập trung trong microservices: so sánh Spring Cloud Config, K8s ConfigMap/Secret, env variable; xử lý thay đổi cấu hình và bảo vệ secret như thế nào?',
   a: `**Tóm tắt:** Cấu hình (URL DB, timeout, feature flag) nên **tách khỏi code và image** để cùng một bản build chạy được ở nhiều môi trường. Quản lý tập trung giúp hàng chục service đổi cấu hình nhất quán, có lịch sử và kiểm soát truy cập. Ba cách phổ biến: **environment variable** (đơn giản, 12-factor), **ConfigMap/Secret** (native Kubernetes), **Spring Cloud Config** (server đọc git, phân phối qua HTTP). Secret (mật khẩu, token) phải mã hóa, giới hạn quyền đọc, và ưu tiên dùng secret manager/External Secrets thay vì để lộ trong git.
 
 ### Thuật ngữ (giải thích nhanh)
@@ -5980,7 +5980,7 @@ Nền tảng giao hàng có 1 topic {{order.events}} với 3 producer team và 9
   id: 'microservices-069',
   topic: 'microservices',
   level: 'lead',
-  q: 'Bạn chia nhỏ một monolith thành microservices như thế nào? Làm sao xác định ranh giới service (bounded context theo DDD), chọn phần tách trước và thực hiện an toàn không gây gián đoạn?',
+  q: 'Bạn chia nhỏ monolith thành microservices thế nào: xác định ranh giới theo bounded context (DDD), chọn phần tách trước và chuyển đổi an toàn không gián đoạn ra sao?',
   a: `**Tóm tắt:** Tách monolith không phải "cắt code theo thư mục" mà là **cắt theo ranh giới nghiệp vụ**. Dùng **DDD (Domain-Driven Design, thiết kế hướng miền)** để tìm **bounded context** (ngữ cảnh giới hạn: nơi một mô hình và ngôn ngữ có nghĩa nhất quán), biến mỗi context thành ứng viên service có dữ liệu và vòng đời riêng. Thực hiện tăng dần bằng **Strangler Fig** (bọc và thay thế từng phần) thay vì viết lại toàn bộ (big bang).
 
 ### Thuật ngữ (giải thích nhanh)
@@ -6262,7 +6262,7 @@ Một nền tảng pháp lý cho upload hợp đồng để tóm tắt. Ban đ�
   id: 'microservices-072',
   topic: 'microservices',
   level: 'lead',
-  q: 'Dịch vụ AI chậm dần: p95 từ 1,5 giây lên 6 giây. Bạn thiết kế timeout, circuit breaker, retry và fallback thế nào để request nghiệp vụ không chết theo? Ngưỡng do ai quyết định và dựa trên số liệu gì?',
+  q: 'Dịch vụ AI chậm dần (p95 1,5s → 6s). Thiết kế timeout, circuit breaker, retry và fallback để request không chết theo; ngưỡng do ai quyết định, dựa trên số liệu gì?',
   a: `**Tóm tắt:** Đặt **ngân sách thời gian (deadline) cho cả request** rồi chia ngược cho từng bước, không đặt timeout rời rạc 5 giây ở mọi hop. Lời gọi LLM phải có **connect timeout ngắn và read/total timeout** theo SLO, **circuit breaker** để ngừng gọi khi downstream rác, **retry có giới hạn và backoff** chỉ cho lỗi tạm thời (429, 5xx — không retry 4xx), và một **chuỗi fallback giảm dần**: model lớn, model nhỏ, cache, luật mặc định. Người dùng cuối phải nhận được câu trả lời có ích, dù kém hơn, thay vì lỗi 500.
 
 ### Thuật ngữ (giải thích nhanh)
@@ -6458,7 +6458,7 @@ Một SaaS có 40 tenant dùng chung tính năng tóm tắt email. Ban đầu ch
   id: 'microservices-074',
   topic: 'microservices',
   level: 'senior',
-  q: 'Một request đi qua service nghiệp vụ rồi AI gateway rồi nhà cung cấp LLM. Bạn log và trace thế nào để khi request chậm hoặc tốn tiền bất thường, bạn trả lời được: của tenant nào, model nào, bao nhiêu token, có phải cache miss không? Cái gì tuyệt đối không được log?',
+  q: 'Request đi qua service nghiệp vụ rồi AI gateway tới nhà cung cấp LLM. Bạn log và trace thế nào để biết tenant, model, số token và cache miss khi request chậm hoặc tốn tiền bất thường, và tuyệt đối không log gì?',
   a: `**Tóm tắt:** Gắn **trace và span xuyên biên**: request nghiệp vụ tạo span gốc, AI gateway tạo span con cho lần gọi LLM với các thuộc tính chuẩn (model, token vào/ra, latency, có cache hit), và **log có cấu trúc JSON** chứa trace id, span id, tenant, service, model, chi phí, hash của prompt. Tuyệt đối **không log nguyên prompt và response**, vì chúng thường chứa dữ liệu cá nhân và làm log phình to; thay bằng hash, độ dài, số token và một request id để truy vết có kiểm soát. Với bất đồng bộ qua Kafka, phải **truyền trace context trong message header** để chuỗi trace không bị đứt.
 
 ### Thuật ngữ (giải thích nhanh)
@@ -6640,7 +6640,7 @@ Một công ty dùng model của nhà cung cấp qua alias (ví dụ "claude-son
   id: 'microservices-076',
   topic: 'microservices',
   level: 'senior',
-  q: 'Sau một lần rebalance, cùng một message bị xử lý hai lần, còn vài message thì biến mất. Giải thích quan hệ giữa thời điểm commit offset và ack mode của Spring Kafka (BATCH, RECORD, MANUAL, MANUAL_IMMEDIATE), auto-commit, và commit khi partition bị thu hồi. Bạn chọn cấu hình nào cho consumer ghi database?',
+  q: 'Sau rebalance, cùng một message bị xử lý hai lần, vài message biến mất. Thời điểm commit offset và ack mode của Spring Kafka (BATCH, RECORD, MANUAL, MANUAL_IMMEDIATE), auto-commit liên quan thế nào? Bạn chọn cấu hình nào cho consumer ghi database?',
   a: `**Tóm tắt:** Kafka không "làm mất" message; cái quyết định là **thời điểm commit offset so với thời điểm side effect hoàn tất**. Xử lý xong nhưng chưa commit thì đọc lại, tức là lặp. Commit trước khi xử lý xong thì mất. Spring Kafka mặc định tắt auto-commit và commit theo **ack mode** (mặc định BATCH: commit offset cao nhất của batch sau khi listener trả về). Với consumer ghi DB, tôi dùng @Transactional cộng BATCH (hoặc MANUAL), không bao giờ ack bên trong transaction, và vẫn thêm dedup theo event id, vì at-least-once là bản chất của messaging.
 
 ### Hiểu nhanh
@@ -6870,7 +6870,7 @@ Kết quả: sau ba ngày DLT về 0, đối soát khớp 100%, không có sự 
   id: 'microservices-078',
   topic: 'microservices',
   level: 'senior',
-  q: 'Order service cần trạng thái và hạn mức của khách hàng để chốt đơn, nhưng customer service hay timeout. Bạn dùng event-carried state transfer để mỗi service giữ bản sao dữ liệu tham chiếu thế nào? Giải thích snapshot cộng delta, version để chống event cũ, rebuild, và xử lý khi dữ liệu bị xoá theo yêu cầu GDPR.',
+  q: 'Order service cần trạng thái/hạn mức khách hàng để chốt đơn nhưng customer service hay timeout. Bạn dùng event-carried state transfer để giữ bản sao tham chiếu thế nào (snapshot + delta, version, rebuild, xóa theo GDPR)?',
   a: `**Tóm tắt:** Event-carried state transfer nghĩa là thay vì gọi API hỏi dữ liệu mỗi lần, mỗi service **nghe event và giữ một bản sao cục bộ chỉ đọc** của đúng những field nó cần. Bản sao gồm snapshot ban đầu cộng các event thay đổi (delta), mỗi bản ghi có version để bỏ qua event cũ và event trùng. Đổi lại: dữ liệu có thể cũ vài trăm mili giây, tốn lưu trữ, phải có cách rebuild, và phải xử lý việc xoá dữ liệu theo GDPR.
 
 ### Hiểu nhanh
@@ -7058,7 +7058,7 @@ Sau đó team dựng dashboard DAU theo version, sunset client dưới 3.0 (0,3%
   id: 'microservices-080',
   topic: 'microservices',
   level: 'lead',
-  q: 'Đặt timeout thế nào cho đúng? Vì sao "lấy p99 rồi nhân đôi" hay "mặc định 5 giây cho mọi hop" đều sai, và budget phải chia ra sao giữa HTTP client, HikariCP, JDBC và Kafka? Bạn dựa vào số liệu nào?',
+  q: 'Vì sao đặt timeout theo kiểu lấy p99 rồi nhân đôi hay mặc định 5 giây mọi hop đều sai, và bạn dựa vào số liệu nào để chia budget giữa HTTP client, HikariCP, JDBC và Kafka?',
   a: `**Tóm tắt:** Timeout là **quyết định về cái giá của việc chờ**, không phải một hằng số. Tôi đặt theo phân phối latency thật của từng hop (p99 và p99.9), trừ thời gian đã tiêu, rồi chia budget xuống từng tầng: connect, lấy connection từ pool, chờ lock, chạy câu lệnh, đọc response. Quy tắc: timeout của tầng trên phải nhỏ hơn tổng thời gian xấu nhất của tầng dưới, và timeout chỉ có tác dụng khi có giới hạn concurrency (bulkhead); không thì timeout chỉ biến "chậm" thành "lỗi hàng loạt".
 
 ### Hiểu nhanh
@@ -7496,7 +7496,7 @@ Với lỗi tạm thời như database downtime, tôi không để listener ch�
   id: 'microservices-085',
   topic: 'microservices',
   level: 'lead',
-  q: 'Team của bạn gửi event dạng JSON lên Kafka không dùng Schema Registry. Một ngày consumer cũ bắt đầu lỗi sau khi producer thêm field mới. Bạn thiết kế quy trình thay đổi schema JSON thế nào cho an toàn, backward compatible, và nhiều team deploy độc lập?',
+  q: 'Producer thêm field JSON trên Kafka (không Schema Registry) làm lỗi consumer cũ. Thay đổi schema thế nào cho an toàn, backward compatible, và nhiều team vẫn deploy độc lập?',
   a: `**Tóm tắt:** Không có Schema Registry thì contract nằm trong chính payload: mỗi event mang trường schemaVersion, consumer là "tolerant reader" (bỏ qua field lạ), producer chỉ thêm field có giá trị mặc định, không đổi nghĩa field cũ, đổi đơn vị phải tạo field mới, và xóa field phải qua giai đoạn deprecate. Mỗi thay đổi đi kèm contract test với mẫu payload cũ và mới, và consumer trước producer.
 
 ### Thuật ngữ
@@ -7700,7 +7700,7 @@ Exactly-once thực sự từ đầu đến cuối qua mạng không thể: bên
   id: 'microservices-088',
   topic: 'microservices',
   level: 'lead',
-  q: 'Monolith 500k dòng có bảng users, products dùng chung bởi 3 module (đơn hàng, catalog, marketing). Khi tách sang microservices, làm sao chia bảng dùng chung mà không tạo distributed monolith, và bạn hiệu chuẩn ranh giới bounded context nào đủ lớn, không tách quá mảnh ra sao?',
+  q: 'Monolith có bảng users, products dùng chung bởi 3 module. Khi tách microservices, bạn chia bảng dùng chung thế nào để không tạo distributed monolith, và hiệu chuẩn ranh giới bounded context nào đủ lớn, không quá mảnh?',
   a: `**Tóm tắt:** mỗi bảng phải có **đúng một chủ sở hữu** (service ghi dữ liệu đó); service khác đọc qua API hoặc nhận bản sao qua event. Bảng dùng chung chia thành hai loại: **dữ liệu tham chiếu** (quốc gia, danh mục sản phẩm) có thể replicate bản sang mỗi service; **dữ liệu giao dịch** (đơn hàng của khách) chỉ sở hữu bởi service đơn hàng. Ranh giới bounded context đủ lớn khi module có thể thay đổi và deploy độc lập, ít join với phần còn lại; quá nhỏ thì tạo distributed monolith, quá lớn thì khó scale.
 
 ### Thuật ngữ
@@ -7768,7 +7768,7 @@ Quy tắc vàng: bắt đầu tách ở context có **ranh giới rõ, ít join,
   id: 'microservices-089',
   topic: 'microservices',
   level: 'senior',
-  q: 'Màn hình home của app mobile cần dữ liệu từ 5 service (đơn hàng, sản phẩm, khuyến mãi, khách hàng, thông báo). Bạn thiết kế BFF tổng hợp thành 1 API thế nào, sao cho khi promotion-service lỗi thì toàn bộ màn hình không bị hỏng, và payload nhỏ dành cho mobile?',
+  q: 'Màn hình home mobile gọi 5 service (đơn hàng, sản phẩm, khuyến mãi, khách hàng, thông báo). Thiết kế BFF gộp thành 1 API: khi promotion-service lỗi thì màn hình vẫn hiện, payload nhỏ cho mobile, làm thế nào?',
   a: `**Tóm tắt:** **BFF (Backend For Frontend)** là backend riêng cho một loại giao diện (mobile, web), gộp nhiều API backend thành 1 response có đúng hình dạng màn hình cần. Mỗi cuộc gọi downstream của BFF phải có **timeout riêng**, **circuit breaker riêng** và **fallback riêng**: promotion-service lỗi thì màn hình vẫn hiện, chỉ mất khuyến mãi; không phải cả màn hình trắng. Payload chỉ lấy trường mobile cần, không trả toàn bộ đối tượng backend.
 
 ### Thuật ngữ
@@ -8153,7 +8153,7 @@ Hệ thống ví điện tử có 40 event {{payment.captured}} mỗi giây, 6 i
   id: 'microservices-094',
   topic: 'microservices',
   level: 'senior',
-  q: 'Bạn cần phát event từ DB ra Kafka. So sánh transactional outbox với CDC (Debezium đọc WAL) và polling publisher (job quét bảng outbox bằng SELECT ... FOR UPDATE SKIP LOCKED): mỗi cách hoạt động ra sao, chi phí vận hành thế nào, và bạn chọn theo tiêu chí nào?',
+  q: 'Bạn cần phát event từ DB ra Kafka. So sánh transactional outbox, CDC (Debezium đọc WAL) và polling publisher (SELECT ... FOR UPDATE SKIP LOCKED): mỗi cách hoạt động ra sao, chi phí vận hành thế nào, và bạn chọn theo tiêu chí nào?',
   a: `**Tóm tắt:** Cả hai cách đều bắt đầu từ **transactional outbox**: ghi dữ liệu nghiệp vụ và dòng outbox trong cùng một transaction DB, nên không còn "double write" giữa DB và Kafka. Khác nhau ở khâu đưa dòng outbox ra Kafka: **CDC** đọc log giao dịch của DB (WAL của PostgreSQL, binlog của MySQL) nên không phải quét bảng, độ trễ thấp, nhưng cần Debezium/Kafka Connect và phải vận hành replication slot; **polling publisher** là một job định kỳ quét bảng outbox bằng {{SELECT ... FOR UPDATE SKIP LOCKED}}, đơn giản, không phụ thuộc log DB, nhưng độ trễ bằng chu kỳ quét và tạo tải lên DB. Tôi chọn theo thông lượng, độ trễ, số event và năng lực vận hành của team.
 
 ### Hiểu nhanh
@@ -9800,7 +9800,7 @@ Kafka chỉ đảm bảo thứ tự trong partition, nên partition key = machin
   id: 'microservices-116',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hai service cùng chạy nhiều pod, cùng lúc có 2 request xử lý cùng một đơn hàng (trừ tồn kho, cấp mã giảm giá). Bạn dùng distributed lock với Redis. Giải thích SET NX PX, vì sao lock hết hạn khi việc chưa xong, Redisson watchdog gia hạn, fencing token, và vì sao Redlock gây tranh cãi.',
+  q: '2 request cùng xử lý một đơn hàng trên nhiều pod (trừ tồn kho, cấp mã giảm giá): Redis lock với {{SET NX PX}}, watchdog và fencing token hoạt động thế nào, vì sao hết hạn sớm, Redlock gây tranh cãi?',
   a: `**Tóm tắt:** Distributed lock là một "chiếc chìa khóa" chung đặt trên Redis để nhiều pod không xử lý cùng một tài nguyên cùng lúc. Dùng {{SET key value NX PX 10000}} để chỉ một pod chiếm được khóa; NX nghĩa là chỉ set khi key CHƯA tồn tại. Khóa có TTL để không treo vĩnh viễn khi pod chết, nhưng TTL có thể hết trước khi việc xong nên phải gia hạn (Redisson watchdog). Fencing token (số thứ tự tăng dần) chặn "zombie" ghi đè dữ liệu cũ. Redlock (nhiều Redis độc lập) chống sập cụm nhưng bị Martin Kleppmann phản biện vì phụ thuộc đồng hồ.
 
 ### Kiến thức cần biết trước
@@ -9904,7 +9904,7 @@ Hệ thống flash sale 2 triệu request/phút cho 5.000 sản phẩm. Dùng SE
   id: 'microservices-117',
   topic: 'microservices',
   level: 'senior',
-  q: 'Service A gọi service B hàng nghìn request mỗi giây. Một lập trình viên tạo HttpClient mới cho mỗi request. Triệu chứng: CPU tăng, latency p99 tăng, thỉnh thoảng lỗi "Cannot assign requested address". Giải thích keep-alive, connection pool, ephemeral port và TIME_WAIT, và cách tái sử dụng kết nối.',
+  q: 'Service A gọi service B hàng nghìn request mỗi giây. Triệu chứng: CPU tăng, latency p99 tăng, thỉnh thoảng lỗi "Cannot assign requested address". Giải thích keep-alive, connection pool, ephemeral port và TIME_WAIT, và cách tái sử dụng kết nối thế nào?',
   a: `**Tóm tắt:** Mỗi request tạo kết nối TCP mới phải bắt tay 3 bước và nếu là HTTPS thì bắt tay TLS tốn thêm 1-2 vòng cùng CPU. Khi đóng, phía chủ động đóng giữ cổng ở trạng thái TIME_WAIT khoảng 60 giây. Cổng nguồn (ephemeral) chỉ khoảng 28 nghìn, nên tạo kết nối liên tục sẽ cạn cổng và báo "Cannot assign requested address". Giải pháp là tái sử dụng kết nối qua HTTP keep-alive cộng connection pool, giới hạn số kết nối và đặt timeout hợp lý.
 
 ### Kiến thức cần biết trước
@@ -10601,7 +10601,7 @@ OPC-UA là chuẩn client–server cho PLC, có AddressSpace giàu metadata và 
   id: 'microservices-125',
   topic: 'microservices',
   level: 'lead',
-  q: 'MES ghi sản lượng thực tế, ERP ghi kế hoạch và chứng từ. Mạng giữa gateway–MES–ERP đôi khi đứt, đôi khi chậm. Thiết kế end-to-end để đảm bảo **không mất bản ghi** và **không trùng bản ghi** sản lượng giữa MES và ERP, kể cả khi retry, replay, network partition.',
+  q: 'MES ghi sản lượng, ERP ghi kế hoạch/chứng từ; mạng giữa chúng đôi khi đứt/chậm. End-to-end đảm bảo không mất, không trùng bản ghi sản lượng MES–ERP (retry, replay, partition) thế nào?',
   a: `**Tóm tắt:** Đây là bài toán **exactly-once effect xuyên 3 hệ thống** (Máy → Gateway → MES → ERP). Không có giao thức nào cho exactly-once end-to-end qua mạng, nên xây bằng **idempotency key toàn cục + write-ahead log ở mỗi nhảy + reconciliation tự động**. Chuỗi: Máy (OPC-UA/MQTT) → Edge Gateway (buffer local, sequence per machine) → MES (ingest API, idempotency key = machineId+seq, ghi DB + outbox) → ERP (middleware, IDoc/BAPI với correlationId, dedup) → Cloud (reconciliation job so sánh MES vs ERP per machine per shift). Mỗi nhảy: **ACK sau khi đã persist an toàn**, **retry với backoff**, **dead letter queue cho poison pill**, **monitoring lag per machine**.
   
 ### Hiểu nhanh
@@ -10819,7 +10819,7 @@ Tôi xây exactly-once effect xuyên ba hệ thống bằng idempotency key toà
   id: 'microservices-126',
   topic: 'microservices',
   level: 'senior',
-  q: 'Một ứng dụng ngân hàng có cả app mobile và web cần gọi nhiều service backend (đơn hàng, khách hàng, khuyến mãi, thông báo). Bạn phân biệt API Gateway và BFF (Backend For Frontend) trong bối cảnh này, và thiết kế sao cho mobile nhận payload gọn, web nhận dữ liệu phong phú, cùng không bị lỗi service backend làm hỏng cả hai giao diện?',
+  q: 'App ngân hàng mobile và web cùng gọi nhiều service backend: phân biệt API Gateway và BFF thế nào, thiết kế cho mobile nhận payload gọn, web nhận dữ liệu phong phú, và lỗi một service backend không làm hỏng cả hai giao diện ra sao?',
   a: `**Tóm tắt:** API Gateway là cổng vào duy nhất ở ranh giới phía bắc-nam: xác thực JWT, rate limit theo khách hàng, routing, terminate TLS. BFF là backend riêng cho từng loại giao diện (mobile, web), gộp nhiều API backend thành một response có đúng hình dạng màn hình cần. Trong ngân hàng, mobile cần payload nhỏ do dữ liệu di động đắt và màn hình nhỏ; web cần dữ liệu phong phú cho dashboard lớn. Thiết kế: gateway một chỗ xử lý auth và route theo path (api/mobile/* sang BFF-mobile, api/web/* sang BFF-web); mỗi BFF fan-out song song tới các service backend với timeout và circuit breaker riêng, fallback theo từng trường, payload cắt gọt cho client đó. Nếu promotion-service lỗi thì mobile chỉ mất phần khuyến mãi, không phải toàn bộ màn hình trắng.
 
 ### Cơ chế từng bước
@@ -10881,7 +10881,7 @@ Tôi phân biệt API Gateway và BFF theo vai trò: gateway là cổng vào duy
   id: 'microservices-127',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống có 15 service Java trên Kubernetes, team phàn nàn mọi thay đổi phải deploy vài service cùng lúc và bảo mật yêu cầu mã hóa mọi kết nối nội bộ. Bạn đánh giá Istio service mesh có đáng cài không, và trade-off giữa Istio với Resilience4j + Kubernetes NetworkPolicy là gì?',
+  q: '15 service Java trên Kubernetes, mọi thay đổi phải deploy nhiều service cùng lúc và mã hóa mọi kết nối nội bộ. Bạn đánh giá Istio đáng cài không, và trade-off với Resilience4j + NetworkPolicy là gì?',
   a: `**Tóm tắt:** Với 15 service, Istio nằm ở ranh giới "đáng cân nhắc chứ chưa chắc bắt buộc". Service mesh chèn sidecar proxy (Envoy) cạnh mỗi pod để xử lý mTLS, retry, timeout, cân bằng tải, telemetry mà không sửa code, nhưng trả giá là thêm một mạng nhảy, tốn RAM/CPU mỗi pod và phải vận hành control plane. Nếu hệ thống chỉ Java, ít service, chưa có yêu cầu zero-trust nội bộ hay traffic shifting phức tạp thì Resilience4j trong code cộng NetworkPolicy là đủ và đơn giản hơn. Istio đáng cài khi cần mTLS mọi nơi mà không sửa code, nhiều ngôn ngữ, hoặc cần canary/traffic shifting chính xác theo header.
 
 ### Cơ chế từng bước
@@ -11006,7 +11006,7 @@ Distributed tracing cho tôi cái nhìn end-to-end của một request đi qua n
   id: 'microservices-129',
   topic: 'microservices',
   level: 'senior',
-  q: 'App mobile ngân hàng cần offline-first, delta sync khi mở app, và không thể ép user cập nhật (app store review 2 tuần). Web thì deploy liên tục. BFF-mobile và BFF-web khác nhau thế nào ở authentication (PKCE vs session), feature flag, caching, real-time (push vs SSE), và chiến lược versioning khi mobile cũ vẫn gọi API?',
+  q: 'App mobile ngân hàng cần offline-first, delta sync và không ép cập nhật (review 2 tuần), web lại deploy liên tục. BFF-mobile và BFF-web khác nhau thế nào về auth (PKCE vs session), feature flag, caching, real-time (push vs SSE) và versioning?',
   a: `**Tóm tắt:** BFF-mobile và BFF-web không chỉ khác payload mà khác **vòng đời triển khai** và **ràng buộc client**. Mobile: OAuth2 PKCE + refresh token, feature flag nhúng trong binary (remote config), cache cục bộ SQLite cho offline-first, delta sync qua {{If-None-Match}}/{{ETag}}, push notification (FCM/APNs) cho real-time, versioning bắt buộc backward compatible vì không ép cập nhật. Web: session cookie hoặc JWT trong memory, feature flag từ CDN/config server, cache HTTP/Redis, SSE/WebSocket cho real-time, versioning có thể breaking vì deploy cùng lúc. Gateway dùng chung auth/rate-limit, nhưng BFF tách biệt hoàn toàn.
 
 ### Cơ chế từng bước
@@ -11084,7 +11084,7 @@ Mobile và web khác bản chất ở chỗ mobile không ép được user cậ
   id: 'microservices-130',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 15 service Java trên Kubernetes, chi phí cloud tăng 30% quý trước. Team đề xuất Istio để mTLS và traffic shifting. Bạn phân tích chi phí thực (sidecar RAM/CPU, eBPF sidecar-less), so sánh Istio/Linkerd/Cilium, và quyết định dùng hay không dùng mesh dựa trên số liệu nào?',
+  q: '15 service Java trên Kubernetes, chi phí cloud tăng 30%; team đề xuất Istio cho mTLS và traffic shifting. Bạn phân tích chi phí thực, so sánh Istio/Linkerd/Cilium, và quyết định dùng mesh hay không dựa trên số liệu nào?',
   a: `**Tóm tắt:** Service mesh không miễn phí. Istio (Envoy sidecar) tốn **150–300 MB RAM + 0,1–0,3 vCPU mỗi pod** cho sidecar, cộng control plane (istiod 1–2 GB RAM). Với 15 service × 6 pod = 90 pod, thêm **~15–25 GB RAM cluster** chỉ cho proxy. Cilium eBPF sidecar-less giảm 70% overhead (chạy trong kernel, không sidecar) nhưng yêu cầu kernel ≥ 5.10 và node access. Linkerd (Rust proxy) nhẹ hơn Istio (~50 MB RAM/pod) nhưng ít feature traffic shifting. Quyết định dựa trên: **chi phí sidecar so với saving từ mTLS tự động, canary an toàn, debug time**. Nếu team chưa có canary phức tạp, không yêu cầu zero-trust nội bộ bắt buộc, Resilience4j + NetworkPolicy + cert-manager tự động hóa TLS là rẻ hơn và đơn giản hơn.
 
 ### Chi phí thực tế (số liệu production)
@@ -11144,7 +11144,7 @@ Tôi không cài mesh vì "có vẻ hiện đại". Tôi đo overhead thực: Is
   id: 'microservices-131',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3.2+ dùng virtual thread, CompletableFuture, và Reactor WebFlux. Bạn thiết lập OpenTelemetry Java agent + Micrometer Tracing sao cho trace context không bị đứt qua mọi biên bất đồng bộ (virtual thread, @Async, CompletableFuture, Reactor, Kafka), và dùng exemplars để liên kết metric với trace?',
+  q: 'Spring Boot 3.2+ dùng virtual thread, {{CompletableFuture}}, Reactor WebFlux. Bạn cấu hình OpenTelemetry + Micrometer sao cho trace không đứt qua biên bất đồng bộ và Kafka, và dùng exemplars nối metric với trace thế nào?',
   a: `**Tóm tắt:** Spring Boot 3.2+ Micrometer Tracing + OpenTelemetry Java agent tự instrument WebMVC, WebClient, Kafka, @Async, CompletableFuture, Reactor — nhưng **trace context propagation** qua virtual thread, custom executor, và reactive chain cần cấu hình đúng. Quan trọng: **OpenTelemetry Java agent** (tự động) vs **Micrometer Tracing bridge** (manual) — agent xử lý context propagation cho virtual thread, {{ExecutorService}}, {{CompletableFuture}}, Reactor {{contextWrite}} tự động; bridge cần config {{ObservationRegistry}} + {{ContextPropagatingExecutor}}. Exemplars (tính năng của Micrometer + Prometheus/OTLP) gắn {{traceId}}/{{spanId}} vào các điểm dữ liệu của metric dạng histogram/timer, cho phép nhảy từ dashboard metric (p99 > 500ms) đến trace chậm.
 
 ### Cơ chế từng bước
@@ -11241,7 +11241,7 @@ Spring Boot 3.2+ tôi dùng **OpenTelemetry Java agent** thay vì manual Microme
   id: 'microservices-132',
   topic: 'microservices',
   level: 'senior',
-  q: 'Ngân hàng có app mobile (3 triệu người dùng) và web (dashboard nhân viên). BFF-mobile và BFF-web đã tách riêng. Một downstream (promotion-service) bị chậm 4 giây trong giờ cao điểm. Bạn thiết kế **timeout budget, circuit breaker, fallback và partial degradation** sao cho mobile vẫn trả màn hình home trong < 1 giây mà không làm mất dữ liệu quan trọng, và giải thích vì sao không nên để gateway tự retry?',
+  q: 'BFF-mobile phải trả home < 1s khi promotion-service chậm 4s. Bạn thiết kế timeout budget, circuit breaker, fallback mảng rỗng, partial degradation, và giải thích tại sao gateway KHÔNG nên tự retry?',
   a: `**Tóm tắt:** BFF-mobile phải trả màn hình home trong < 1 giây nên tổng timeout budget không được vượt 800 ms. Mỗi downstream có timeout riêng (promotion 300 ms, order 500 ms, customer 400 ms) chạy song song; promotion chậm sẽ bị timeout và fallback mảng rỗng thay vì chờ 4 giây. Circuit breaker mở khi tỉ lệ lỗi vượt ngưỡng để tránh gọi promotion liên tục. Gateway không retry vì retry ở gateway chồng với retry ở BFF sẽ nhân bội lỗi (retry storm) và làm chậm downstream thêm.
 
 ### Cơ chế từng bước
@@ -11309,7 +11309,7 @@ BFF-mobile phải trả màn hình home trong < 1 giây nên tôi đặt tổng 
   id: 'microservices-133',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống có 15 service Java trên Kubernetes, chi phí cloud tăng 30% quý trước. Team đề xuất cài Istio để "giảm chi phí và tăng observability". Bạn đánh giá Istio có thực sự giảm chi phí không, trade-off với Kubernetes NetworkPolicy + Prometheus/Grafana + OpenTelemetry, và lộ trình áp dụng an toàn nếu quyết định cài?',
+  q: '15 service Java trên Kubernetes, chi phí cloud tăng 30% quý trước; team đề xuất Istio để giảm chi phí và tăng observability. Bạn đánh giá Istio có giảm chi phí không, trade-off với NetworkPolicy/Prometheus/OpenTelemetry và lộ trình cài an toàn thế nào?',
   a: `**Tóm tắt:** Istio không trực tiếp giảm chi phí; nó thêm sidecar mỗi pod tốn RAM/CPU và phải vận hành control plane. Chi phí cloud tăng 30% thường do over-provisioning, không có autoscaling, hoặc lãng phí tài nguyên — Istio không giải quyết những vấn đề này. Istio đáng cài khi cần mTLS mọi nơi không sửa code, canary traffic shifting theo header, hoặc đa ngôn ngữ. Trade-off với NetworkPolicy + Prometheus + OTel là Istio gộp mTLS + retry + telemetry vào mesh nhưng trả giá tài nguyên và complexity; nếu chỉ cần observability thì OTel + Prometheus đủ và rẻ hơn.
 
 ### Cơ chế từng bước
@@ -11359,7 +11359,7 @@ Istio không trực tiếp giảm chi phí; nó thêm sidecar mỗi pod tốn RA
   id: 'microservices-134',
   topic: 'microservices',
   level: 'senior',
-  q: 'Hệ thống Spring Boot 3 có 8 service giao tiếp qua HTTP và Kafka. Một request đặt hàng đi qua order-service → inventory-service (HTTP) → payment-service (Kafka async). Bạn thiết lập **OpenTelemetry + Micrometer Tracing** thế nào để trace không bị đứt ở biên bất đồng bộ (Kafka header, @Async, thread pool), và dùng **tail-based sampling** để giữ trace lỗi/latency cao mà không tốn quá nhiều storage?',
+  q: '8 service Spring Boot 3 dùng HTTP + Kafka. Bạn thiết lập OpenTelemetry + Micrometer Tracing sao cho trace không đứt ở biên async (Kafka header, @Async, thread pool), và dùng tail-based sampling giữ trace lỗi/latency cao mà không tốn storage?',
   a: `**Tóm tắt:** Trace bị đứt khi context không được truyền qua biên bất đồng bộ: Kafka record header, @Async, thread pool tự tạo. Giải pháp: producer ghi trace context vào Kafka record header; consumer đọc header và tạo child span; với @Async và thread pool tự tạo, dùng ContextPropagatingTaskDecorator hoặc wrap executor để propagate MDC và trace context. Tail-based sampling giữ trace lỗi và latency cao (p99) bằng cách buffer span ở collector và quyết định sau khi thấy toàn bộ trace, thay vì quyết định ngay ở đầu (head-based). Trade-off: tail-based cần bộ đệm lớn và latency quyết định cao hơn, nhưng giữ được trace "đáng tiền".
 
 ### Cơ chế từng bước
@@ -11529,7 +11529,7 @@ Tôi chọn gRPC cho giao tiếp nội bộ dày vì protobuf nhỏ và HTTP/2 m
   id: 'microservices-136',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống 15 service Java trên Kubernetes. Team muốn cài Istio service mesh để mã hóa kết nối nội bộ và chuyển traffic canary. Bạn đánh giá Istio đáng cài không, chi phí thực là gì, sidecar vs không sidecar ra sao, và lộ trình áp dụng an toàn nếu quyết định cài.',
+  q: 'Hệ thống 15 service Java trên Kubernetes muốn cài Istio service mesh (mã hóa nội bộ, traffic canary). Istio đáng cài không, chi phí thực là gì, và lộ trình áp dụng an toàn thế nào?',
   a: `**Tóm tắt:** Với 15 service, Istio không tự động giảm chi phí; nó thêm sidecar mỗi pod (khoảng 150–300 MB RAM) và control plane cần vận hành. Chỉ đáng cài khi bắt buộc mã hóa hai chiều nội bộ không sửa code, cần chuyển traffic canary theo header/cookie, hoặc có nhiều ngôn ngữ. Nếu chỉ Java, ít service, Resilience4j trong code cộng NetworkPolicy lọc lưu lượng là đủ và rẻ hơn. Vận hành mesh an toàn: bật mTLS chế độ PERMISSIVE trước, quan sát một đến hai tuần, mới chuyển sang STRICT; retry chỉ ở một tầng để tránh chồng chéo; sidecar cần giới hạn tài nguyên và theo dõi crash loop.
 
 ### Hiểu nhanh
@@ -11605,7 +11605,7 @@ Nền tảng ngân hàng số có 15 service Java trên Kubernetes, lưu lượn
   id: 'microservices-137',
   topic: 'microservices',
   level: 'senior',
-  q: 'API danh sách đơn hàng của bạn có hàng chục triệu bản ghi. Client than phiền trang sâu (offset lớn) ngày càng chậm, và dữ liệu bị lặp hoặc thiếu khi có bản ghi mới chèn giữa các lần tải. Bạn so sánh **offset/limit** với **cursor/keyset (seek) pagination**, giải thích vì sao offset lớn chậm, thiết kế cursor ổn định (sort key + tie-breaker, cursor mờ opaque), và khi nào vẫn chấp nhận offset?',
+  q: 'API orders hàng chục triệu dòng: offset/limit trang sâu chậm và lặp/thiếu khi chèn bản ghi mới. So sánh với cursor/keyset pagination, thiết kế cursor opaque (sort key + tie-breaker), khi nào vẫn chấp nhận offset.',
   a: `**Tóm tắt:** Offset/limit phân trang bằng cách bỏ qua N dòng đầu rồi lấy M dòng, nên trang càng sâu (offset lớn) database càng phải quét và bỏ nhiều, rất chậm. Keyset (cursor/seek) phân trang bằng "lấy các dòng đứng sau vị trí lần trước" theo một khóa sắp xếp, nên luôn đi tiếp từ chỗ dừng, nhanh và ổn định. Cursor nên là chuỗi mờ (opaque) chứa sort key + tie-breaker để chống lặp/thiếu khi dữ liệu chèn giữa chừng. Vẫn dùng offset khi cần nhảy tới trang bất kỳ và dữ liệu gần như tĩnh.
 
 ### Hiểu nhanh
@@ -11906,7 +11906,7 @@ Zero-trust với Istio là bốn lớp: PeerAuthentication bật mTLS STRICT, Re
   id: 'microservices-140',
   topic: 'microservices',
   level: 'senior',
-  q: 'Danh mục sản phẩm của bạn đọc nhiều ghi ít. p99 tăng vọt khi **cache miss hàng loạt (stampede)** và khi một key nóng hết hạn. Bạn so sánh **cache-aside, write-through, write-behind**, thiết kế **multi-tier (Caffeine L1 + Redis L2)**, chống **cache stampede** (single-flight, TTL jitter, logical expiry) và xử lý **cache invalidation** khi dữ liệu đổi ở service khác?',
+  q: 'p99 tăng vọt khi cache stampede và key nóng hết hạn trên catalog đọc nhiều ghi ít. So sánh cache-aside/write-through/write-behind thế nào, và thiết kế multi-tier Caffeine+Redis chống stampede, invalidate ra sao?',
   a: `**Tóm tắt:** Cache-aside (lazy) đọc cache trước, miss thì đọc DB rồi ghi cache; đơn giản nhưng miss đầu tiên đắt và dễ stampede. Write-through ghi đồng thời cache và DB; nhất quán hơn nhưng mỗi ghi chậm hơn. Write-behind ghi cache trước rồi đẩy DB sau; nhanh nhưng có thể mất dữ liệu nếu cache chết. Multi-tier dùng Caffeine (L1 trong JVM, nanosecond) + Redis (L2 dùng chung). Chống stampede bằng single-flight (chỉ một luồng tải, các luồng chờ), TTL jitter (rải hạn) và logical expiry (trả giá trị cũ, làm mới ngầm). Invalidation khi service khác đổi dữ liệu: dùng event (Kafka) hoặc version key.
 
 ### Hiểu nhanh
@@ -12579,7 +12579,7 @@ Em không chạy Eureka trên Kubernetes vì DNS + Service đã đủ: pod đăn
   id: 'microservices-151',
   topic: 'microservices',
   level: 'senior',
-  q: 'App mobile ngân hàng cần màn hình tổng hợp gọi 4 backend (khách hàng, tài khoản, giao dịch gần đây, thông báo) với tổng SLO 800 ms. Bạn thiết kế BFF-mobile: chia ngân sách latency từng backend, làm gì khi một backend chậm hơn budget, dùng request collapsing cho nhiều request app cùng dữ liệu, đặt circuit breaker ở đâu, và canary BFF mới ra sao mà không làm ảnh hưởng khách?',
+  q: 'App mobile ngân hàng cần màn hình tổng hợp 4 backend với SLO 800 ms. Bạn thiết kế BFF-mobile: chia ngân sách latency, xử lý backend chậm, request collapsing, circuit breaker và canary BFF mới thế nào?',
   a: `**Tóm tắt:** BFF-mobile gộp 4 backend thành một response nhẹ cho app. Tổng SLO 800 ms chia thành ngân sách từng backend (ví dụ khách hàng 200 ms, tài khoản 250 ms, giao dịch 200 ms, thông báo 150 ms). Mọi cuộc gọi có timeout và circuit breaker riêng tại BFF. Khi tổng thời gian đã tiêu gần hết 800 ms, hủy các cuộc gọi còn lại và trả dữ liệu đã có (partial degradation). Request collapsing gộp nhiều request app cùng dữ liệu thành một gọi backend. Canary BFF: gateway định tuyến một phần traffic theo phiên bản app sang BFF mới, chỉ mở rộng khi lỗi và độ trễ về 0.
 
 ### Hiểu nhanh
@@ -12667,7 +12667,7 @@ Tôi thiết kế BFF-mobile gộp 4 backend thành một response nhẹ cho app
   id: 'microservices-152',
   topic: 'microservices',
   level: 'lead',
-  q: 'Nền tảng ngân hàng số có 15 service Java trên Kubernetes, chia làm 3 đội phát triển. Bảo mật yêu cầu mã hóa hai chiều mọi kết nối nội bộ (mTLS) và cần chuyển traffic canary theo header. Bạn đánh giá Istio service mesh đáng cài không: so sánh chi phí sidecar (RAM, latency mỗi nhảy, control plane) với Resilience4j + NetworkPolicy, khi nào cài, khi nào không, và lộ trình nếu quyết định cài.',
+  q: '15 service Java K8s 3 đội: đánh giá Istio đáng cài không (mTLS, canary theo header). So sánh chi phí sidecar (RAM, latency, control plane) vs Resilience4j+NetworkPolicy, khi nào cài, khi nào không, lộ trình an toàn.',
   a: `**Tóm tắt:** Với 15 service Java, 3 đội, yêu cầu mTLS và canary theo header, Istio có thể đáng xem xét nhưng không nên cài toàn cụm ngay. Sidecar tốn khoảng 150-300 MB RAM mỗi pod và thêm 1-3 ms latency mỗi nhảy; control plane (istiod) cần đội SRE vận hành. Nếu chỉ cần định tuyến và lọc lưu lượng pod, Kubernetes Service + NetworkPolicy + Resilience4j đã đủ và rẻ hơn. Chỉ cài Istio khi bắt buộc mTLS mọi nơi mà không sửa code, cần canary theo header/cookie, hoặc sắp có nhiều ngôn ngữ. Nếu cài: thí điểm một namespace, mTLS PERMISSIVE trước, retry chỉ ở một tầng, giới hạn tài nguyên sidecar, mở rộng từng namespace.
 
 ### Hiểu nhanh

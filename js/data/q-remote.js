@@ -297,7 +297,7 @@ Score (fit+client+competition): [x]/9  → Decision: [SEND / SKIP] | Reason: [..
   id: 'remote-004',
   topic: 'remote',
   level: 'senior',
-  q: 'Khi tìm việc trên Upwork, bạn gặp các tình huống: (1) khách rủ chuyển sang Telegram/WhatsApp ngay, (2) gửi file "test task" lạ, (3) nhờ đứng tên/cho thuê tài khoản, (4) đề nghị trả ngoài nền tảng hoặc bằng crypto, (5) gửi séc rồi đòi hoàn lại tiền thừa. Bạn nhận biết, xử lý và từ chối thế nào?',
+  q: 'Khi tìm việc trên Upwork, bạn gặp các tình huống: khách rủ chuyển sang Telegram/WhatsApp ngay, gửi file test lạ, nhờ đứng tên tài khoản, đề nghị trả ngoài nền tảng bằng crypto, hoặc gửi séc rồi đòi hoàn lại tiền thừa. Bạn nhận biết, xử lý và từ chối thế nào?',
   a: `**Tóm tắt:** Các tình huống trên là **mẫu lừa đảo/phishing phổ biến** nhắm vào freelancer: mục tiêu là lấy tiền, chiếm tài khoản, cài mã độc, hoặc kéo bạn ra khỏi vùng bảo vệ của nền tảng. Nguyên tắc an toàn: **giữ giao tiếp và thanh toán trên Upwork** (đến khi hợp đồng cho phép kênh khác theo điều khoản), không chạy file/không đăng nhập link lạ, không cho thuê/cho mượn tài khoản, không bao giờ "hoàn tiền thừa". Từ chối lịch sự, rõ ràng, và báo cáo (report) ngay trên nền tảng.
 
 ### 1. Vì sao phải giữ mọi thứ trên nền tảng (cơ chế bảo vệ)
@@ -391,7 +391,7 @@ any payment adjustments through Upwork support. I will pause work on this conver
   id: 'remote-005',
   topic: 'remote',
   level: 'senior',
-  q: 'Cùng là gửi proposal trên Upwork, bạn viết khác nhau thế nào giữa một job dài hạn/dự án lớn (nhiều tháng, nhiều phần) và một job nhỏ (vài giờ đến vài ngày)? Bạn dùng câu hỏi screening, đính kèm gì, và giữ độ dài ra sao?',
+  q: 'Gửi proposal Upwork: job nhỏ vài giờ đến vài ngày và job dài hạn nhiều tháng khác nhau thế nào, và bạn dùng câu hỏi screening, đính kèm gì, giữ độ dài ra sao?',
   a: `**Tóm tắt:** Job nhỏ cần proposal **ngắn, cụ thể, hành động ngay** (chứng minh bạn hiểu vấn đề và có thể bắt đầu). Job dài hạn/dự án lớn cần proposal **thể hiện tư duy hệ thống và giảm rủi ro** (làm rõ phạm vi, đề xuất lộ trình/milestone, cách giao tiếp, giả định). Ở cả hai, câu hỏi screening (câu hỏi sàng lọc) dùng để làm rõ scope và chứng minh năng lực; đính kèm phải "đúng đích" (1 case study/link sát vấn đề), và độ dài vừa đủ để đọc trong 60–90 giây.
 
 ### 1. Vì sao hai loại job cần cách viết khác
@@ -838,7 +838,7 @@ Nguyên tắc README: nêu vấn đề nó giải quyết, cách chạy, nơi xe
   id: 'remote-009',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn là dev Java đang đi làm full-time tại Việt Nam và muốn bắt đầu freelance trên Upwork. Bạn xây chiến lược 6 tháng đầu như thế nào: mục tiêu hợp đồng/review, khi nào chuyển từ job nhỏ sang hợp đồng dài, khi nào cân nhắc agency profile, và làm sao cân bằng với full-time (hợp đồng lao động về làm thêm/bảo mật)?',
+  q: 'Bạn làm full-time tại Việt Nam, muốn freelance trên Upwork. Bạn xây chiến lược 6 tháng đầu thế nào: mục tiêu hợp đồng/review, khi nào chuyển job nhỏ sang dài hạn hay cân nhắc agency, và cân bằng ràng buộc full-time ra sao?',
   a: `**Tóm tắt:** Chiến lược 6 tháng đầu không phải "kiếm thật nhiều ngay", mà là **xây bằng chứng + quy trình làm việc bền vững** mà không đốt cầu với công việc full-time. Đặt mục tiêu theo giai đoạn (job nhỏ rõ scope → review chất lượng → hợp đồng dài hạn), chuyển giai đoạn dựa trên tín hiệu (review, tỉ lệ được mời lại, effective rate), chỉ cân nhắc **agency profile** khi bạn có năng lực giao hàng ổn định và hiểu trách nhiệm quản lý. Song song, kiểm tra hợp đồng lao động và nghĩa vụ bảo mật/xung đột lợi ích trước khi nhận bất kỳ job ngoài nào.
 
 ### 1. Vì sao cần chiến lược (và vì sao phải tính ràng buộc full-time)
@@ -933,7 +933,7 @@ Chuyển khi **đủ tín hiệu**, không chuyển vì sốt ruột:
   id: 'remote-010',
   topic: 'remote',
   level: 'mid',
-  q: 'Bạn nhận được một dự án backend Java 4 tuần trên Upwork (xây REST API quản lý đơn hàng cho shop nhỏ). Bạn nên chọn hourly (trả theo giờ) hay fixed-price (trọn gói theo milestone/cột mốc)? Cơ chế bảo vệ thanh toán của từng loại hoạt động thế nào, bạn chia milestone ra sao, và cần làm gì trước khi viết dòng code đầu tiên?',
+  q: 'Nhận dự án REST API 4 tuần trên Upwork: chọn hourly hay fixed-price theo milestone, escrow bảo vệ thanh toán thế nào, và cần chốt gì trước khi viết code đầu tiên?',
   a: `**Tóm tắt:** **Hourly** (hợp đồng trả theo giờ) phù hợp khi phạm vi chưa rõ vì bạn được trả theo thời gian thực ghi nhận; **fixed-price** (hợp đồng trọn gói) phù hợp khi phạm vi rõ, đầu ra đo được — bạn chia thành **milestone** (cột mốc: một phần việc có đầu ra và thời điểm bàn giao) và dùng **escrow** (ký quỹ — khách nạp tiền cho từng cột mốc trước, bạn nhận khi cột mốc được duyệt). Với dự án 4 tuần có thể mô tả rõ, fixed-price chia milestone nhỏ thường cân bằng rủi ro; nhưng trước khi code, bạn phải chốt phạm vi, tiêu chí nghiệm thu, giả định và kênh giao tiếp bằng văn bản.
 
 ### 1. Vì sao chọn sai loại hợp đồng lại nguy hiểm
@@ -1062,7 +1062,7 @@ Please reply with "confirmed" or any changes you would like. Thanks, [Your Name]
   id: 'remote-011',
   topic: 'remote',
   level: 'mid',
-  q: 'Bạn đang làm hợp đồng fixed-price trên Upwork. Giữa chừng, khách nhắn: "thêm giúp một tính năng nhỏ nữa, chắc nhanh thôi". Bạn nhận diện scope creep (phạm vi bị nới lỏng) và trả lời thế nào để vừa giữ quan hệ tốt vừa không làm miễn phí — kèm mẫu email/tin nhắn xin thêm milestone hoặc change request (yêu cầu thay đổi)?',
+  q: 'Bạn làm fixed-price trên Upwork, giữa chừng khách nhắn thêm một tính năng nhỏ cho nhanh. Bạn nhận diện scope creep và trả lời thế nào để giữ quan hệ tốt mà không làm miễn phí, kèm mẫu tin nhắn xin change request?',
   a: `**Tóm tắt:** **Scope creep** (phạm vi bị nới lỏng) là khi công việc mới được thêm dần vào hợp đồng nhưng không cập nhật thời gian/tiền/tiêu chí nghiệm thu. "Nhỏ" chỉ là cảm giác — với backend, một tính năng tưởng nhỏ có thể chạm DB, xác thực, test, migration. Cách xử lý chuyên nghiệp: ghi nhận nhu cầu, đánh giá tác động, đề xuất **change request** (yêu cầu thay đổi có ước lượng) hoặc milestone mới, và xin xác nhận bằng văn bản trên Upwork trước khi làm.
 
 ### 1. Vì sao "thêm một cái nhỏ" lại gây hại
@@ -1188,7 +1188,7 @@ Mẫu C chỉ dùng khi bạn **chủ động chọn** tặng một thay đổi 
   id: 'remote-012',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn đang làm hợp đồng trên Upwork. Client chậm duyệt milestone (fixed-price), không phản hồi, hoặc yêu cầu hoàn tiền (refund) / mở dispute (tranh chấp). Bạn xử lý theo quy trình nào, giữ bằng chứng ra sao (tin nhắn trên nền tảng, commit, demo), và dùng mẫu câu nào để giao tiếp?',
+  q: 'Trên Upwork, client chậm duyệt milestone, không phản hồi hoặc yêu cầu refund hay mở dispute. Bạn xử lý theo quy trình nào, giữ bằng chứng ra sao, và dùng mẫu câu giao tiếp nào?',
   a: `**Tóm tắt:** Khi thanh toán bị kẹt, mục tiêu là **giải quyết có cấu trúc và dựa trên bằng chứng**, không phải tranh cãi cảm tính. Với fixed-price, hiểu cơ chế escrow/milestone và thời hạn phản hồi theo chính sách; với hourly, giữ work diary và ghi chú rõ. Mọi trao đổi quan trọng phải nằm **trên Upwork** (tin nhắn, hợp đồng, milestone). Giữ bằng chứng: yêu cầu đã chốt, tiêu chí nghiệm thu, bàn giao (commit/tag, demo video, hướng dẫn chạy), và mốc thời gian. Nếu có dispute, trình bày sự thật ngắn gọn, có trích dẫn bằng chứng. (Cơ chế dispute/hoàn tiền có quy trình và điều kiện cụ thể, thay đổi theo thời gian — luôn kiểm tra trang hỗ trợ Upwork.)
 
 ### 1. Vì sao phải "làm việc trên giấy" ngay từ đầu
@@ -1419,7 +1419,7 @@ a clear scope. Wishing you the best with the project. Best, [Your Name]
   id: 'remote-014',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là freelancer ở Việt Nam (UTC+7) làm việc với client ở Mỹ hoặc châu Âu, lệch 7–12 giờ. Bạn thiết lập quy trình làm việc hằng ngày thế nào: báo cáo tiến độ bất đồng bộ (async), demo video ngắn (Loom), sắp xếp giờ trùng nhau (overlap), và chọn kênh liên lạc trong nền tảng?',
+  q: 'Freelancer Việt Nam (UTC+7) làm việc với client Mỹ hoặc châu Âu, lệch 7–12 giờ. Bạn thiết lập quy trình làm việc hằng ngày thế nào: báo cáo tiến độ bất đồng bộ, demo video ngắn, cửa sổ overlap, chọn kênh liên lạc?',
   a: `**Tóm tắt:** Làm việc lệch 7–12 giờ thành công hay thất bại phụ thuộc vào **async (bất đồng bộ — không cần hai bên online cùng lúc)** kỷ luật, không phụ thuộc vào việc bạn thức khuya mỗi ngày. Hãy thiết lập: cập nhật tiến độ viết rõ theo mẫu, gửi demo video ngắn (ví dụ Loom — công cụ quay màn hình chia sẻ link; dùng công cụ tương đương nếu bạn quen) cho những gì cần nhìn thấy, giữ một **cửa sổ overlap** (giờ trùng nhau) nhỏ cố định cho việc thực sự cần realtime, và ưu tiên kênh liên lạc **trên Upwork** cho trao đổi quan trọng để có bằng chứng; kênh ngoài chỉ dùng khi phù hợp điều khoản/hợp đồng.
 
 ### 1. Vì sao lệch múi giờ là bài toán giao tiếp, không phải bài toán sức chịu đựng
@@ -1539,7 +1539,7 @@ Does this work for you? Best, [Your Name]
   id: 'remote-015',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là freelancer Java ở Việt Nam nhận thanh toán từ Upwork (USD). Bạn rút tiền về Việt Nam bằng những phương thức phổ biến nào (ở mức cơ chế), phí/tỷ giá phát sinh ở từng bước ra sao, nguyên tắc kê khai thuế TNCN (thuế thu nhập cá nhân) là gì, và bạn lưu chứng từ thế nào?',
+  q: 'Freelancer Java Việt Nam nhận USD từ Upwork. Bạn rút tiền về Việt Nam bằng phương thức nào (cơ chế), phí/tỷ giá mỗi bước ra sao, nguyên tắc kê khai thuế TNCN, và lưu chứng từ thế nào?',
   a: `**Tóm tắt:** Tiền bạn kiếm trên Upwork thường đi qua nhiều bước: **khách trả → Upwork xử lý (trừ phí dịch vụ) → số dư khả dụng → bạn rút về Việt Nam qua phương thức bạn chọn**. Mỗi bước có thể phát sinh phí hoặc chênh lệch tỷ giá. Phương thức rút cụ thể, phí, thời gian và mức hỗ trợ **thay đổi theo thời gian và theo quốc gia** — luôn kiểm tra trang chính thức Upwork (Get Paid / Fees) và điều kiện của ngân hàng/đối tác tại thời điểm bạn rút. Về thuế ở Việt Nam: nguyên tắc chung là thu nhập từ nước ngoài có thể thuộc đối tượng phải kê khai/nộp thuế TNCN; hãy giữ đầy đủ chứng từ và hỏi chuyên gia thuế/kế toán, **không tự suy đoán thuế suất**.
 
 ### 1. Vì sao phải hiểu "chuỗi tiền" chứ không chỉ nhìn con số trên hợp đồng
@@ -1655,7 +1655,7 @@ Thư mục chứng từ gợi ý (lưu bản sao an toàn, sao lưu):
   id: 'remote-016',
   topic: 'remote',
   level: 'lead',
-  q: 'Sau khi làm tốt trên Upwork, client nhắn: "Em ơi làm trực tiếp với anh, bỏ Upwork đi cho đỡ phí". Bạn xử lý thế nào? Hãy giải thích điều khoản chống lách nền tảng (non-circumvention) ở mức cơ chế, rủi ro nếu vi phạm, khi nào việc làm ngoài nền tảng có thể hợp lệ (kiểm tra trang Upwork), và đưa mẫu trả lời tiếng Anh.',
+  q: 'Client nhắn làm trực tiếp, bỏ Upwork đi cho đỡ phí. Bạn xử lý thế nào: giải thích non-circumvention, rủi ro vi phạm, khi nào làm ngoài nền tảng hợp lệ và mẫu trả lời tiếng Anh ra sao?',
   a: `**Tóm tắt:** Đề nghị "bỏ Upwork để đỡ phí" chạm trực tiếp vào **non-circumvention / chống lách nền tảng** (điều khoản hạn chế việc đưa quan hệ thanh toán/công việc ra ngoài để né cơ chế và phí của nền tảng) và làm bạn mất các lớp bảo vệ (escrow, quy trình dispute, bằng chứng trên nền tảng). Rủi ro gồm: không được trả tiền mà không có bảo vệ, vi phạm điều khoản (có thể ảnh hưởng tài khoản), và rắc rối về hợp đồng/thuế. Cách xử lý đúng: trả lời lịch sự nhưng rõ ràng, giữ mọi thứ trên Upwork; nếu muốn làm ngoài nền tảng về sau, chỉ xem xét khi đáp ứng điều kiện/chương trình chuyển đổi mà Upwork cho phép tại thời điểm đó — **phải kiểm tra trang chính thức Upwork**, không tự suy đoán.
 
 ### 1. Vì sao client đề nghị (và vì sao nghe có vẻ hấp dẫn)
@@ -1767,7 +1767,7 @@ Best, [Your Name]
   id: 'remote-017',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn muốn phát triển từ freelancer đơn lẻ trên Upwork thành đối tác dài hạn của khách (retainer/hợp đồng hằng tháng) hoặc xây agency nhỏ. Bạn thiết kế retainer, NDA, điều khoản sở hữu mã nguồn (IP) và bàn giao (README/runbook) thế nào, và giữ chất lượng ra sao khi nhận nhiều khách cùng lúc?',
+  q: 'Từ freelancer Upwork, bạn muốn thành đối tác dài hạn (retainer hằng tháng) hoặc xây agency nhỏ. Bạn thiết kế retainer, NDA, điều khoản sở hữu mã nguồn (IP) và bàn giao (README/runbook) thế nào, và giữ chất lượng khi nhận nhiều khách?',
   a: `**Tóm tắt:** Đi từ freelancer lên **retainer** (hợp đồng duy trì dịch vụ theo tháng/gói giờ) hoặc **agency** (nhóm cung cấp dịch vụ) là bước chuyển từ "bán giờ lẻ" sang "bán kết quả và năng lực vận hành". Bạn cần: gói retainer có phạm vi và ranh giới rõ, **NDA** (thỏa thuận bảo mật) khi xử lý thông tin nhạy cảm, điều khoản **IP ownership** (sở hữu trí tuệ/mã nguồn) được chốt bằng văn bản, quy trình bàn giao (README/runbook) để không phụ thuộc cá nhân, và hệ thống quản lý chất lượng/công suất khi chạy nhiều khách. (Mẫu hợp đồng/pháp lý dưới đây là khung tham chiếu để thảo luận — không thay thế tư vấn luật sư.)
 
 ### 1. Vì sao mô hình cần thay đổi khi bạn "lớn lên"
@@ -1905,7 +1905,7 @@ Week of [date] — [Client/Project]
   id: 'remote-018',
   topic: 'remote',
   level: 'mid',
-  q: 'Ngoài Upwork, bạn là dev Java 4 năm ở Việt Nam muốn làm remote cho công ty nước ngoài. Những con đường phổ biến là gì (tuyển trực tiếp, nền tảng tuyển chọn developer, công ty Việt Nam làm cho khách nước ngoài, contractor qua EOR)? So sánh thu nhập, ổn định và quy trình vào như thế nào để chọn con đường phù hợp?',
+  q: 'Dev Java 4 năm ở Việt Nam muốn remote cho công ty nước ngoài ngoài Upwork (tuyển trực tiếp, nền tảng vetted, ODC, hay contractor qua EOR). So sánh thu nhập, ổn định và quy trình vào để chọn đường phù hợp thế nào?',
   a: `**Tóm tắt:** Không chỉ có marketplace (chợ việc tự do) như Upwork — bạn có thể đi tuyển trực tiếp, qua nền tảng tuyển chọn (vetted platform — nền tảng sàng lọc kỹ trước khi giới thiệu ứng viên), làm tại công ty Việt Nam nhưng dự án cho khách nước ngoài (outsourcing/ODC — trung tâm phát triển thuê ngoài), hoặc làm contractor (nhà thầu độc lập — làm theo hợp đồng dịch vụ, không phải nhân viên) thông qua EOR (Employer of Record — đơn vị đứng tên thuê thay ở quốc gia của bạn). Mỗi con đường đánh đổi khác nhau giữa thu nhập tiềm năng, ổn định, mức tự do và độ khó khi ứng tuyển.
 
 ### 1. Vì sao cần biết nhiều con đường
@@ -2134,7 +2134,7 @@ Một dev Java ở Việt Nam nhận hai offer remote cho cùng một sản ph�
   id: 'remote-020',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn ứng tuyển vị trí Java backend remote cho công ty nước ngoài. Quy trình phỏng vấn điển hình gồm recruiter screen, take-home, live coding bằng tiếng Anh, system design và culture fit. Bạn chuẩn bị gì cho từng vòng, và dùng mẫu câu "think aloud" (nói to suy nghĩ) như thế nào khi live coding?',
+  q: 'Bạn ứng tuyển Java backend remote cho công ty nước ngoài: recruiter screen, take-home, live coding tiếng Anh, system design, culture fit. Bạn chuẩn bị gì cho từng vòng và dùng mẫu câu think aloud thế nào khi live coding?',
   a: `**Tóm tắt:** Quy trình phỏng vấn remote thường kiểm tra 4 lớp: **phù hợp cơ bản** (recruiter screen), **năng lực tự làm** (take-home — bài tập về nhà), **tư duy và giao tiếp dưới áp lực** (live coding — code trực tiếp khi có người xem), **tư duy thiết kế hệ thống** (system design), và **cách làm việc cùng người khác** (culture fit — mức phù hợp văn hoá/cách làm việc). Chuẩn bị theo từng vòng, luyện giải thích bằng tiếng Anh, và khi live coding hãy "think aloud" (nói to suy nghĩ — diễn đạt bạn đang hiểu gì, đang chọn hướng nào, vì sao) thay vì im lặng gõ code.
 
 ### 1. Vì sao quy trình có nhiều vòng
@@ -2312,7 +2312,7 @@ Một dev Java 4 năm nộp CV cho vị trí backend remote (giả định minh 
   id: 'remote-022',
   topic: 'remote',
   level: 'senior',
-  q: 'Trong phỏng vấn remote cho công ty nước ngoài, bạn được hỏi "What is your expected salary?" hoặc phải đưa ra mức rate mong muốn. Bạn chuẩn bị và trả lời thế nào bằng tiếng Anh, khi nào nên nói trước, và làm sao đàm phán mà không tự làm yếu vị thế của mình?',
+  q: 'Trong phỏng vấn remote cho công ty nước ngoài, bạn được hỏi {{What is your expected salary?}} Bạn chuẩn bị, khi nào nên nói số trước và đàm phán thế nào bằng tiếng Anh mà không tự làm yếu vị thế?',
   a: `**Tóm tắt:** Câu hỏi lương/rate là cuộc đàm phán thông tin: ai đưa số trước có thể bị "neo giá" (anchoring — mốc đầu tiên ảnh hưởng cả thương lượng). Chiến lược tốt là **chuẩn bị khoảng giá dựa trên nghiên cứu và nhu cầu của bạn**, trả lời linh hoạt theo bối cảnh, hỏi lại về range ngân sách/level của role, và chỉ chốt số khi bạn hiểu phạm vi công việc. Đàm phán bằng tiếng Anh cần rõ ràng, lịch sự, dựa trên giá trị và dữ liệu — không xin lỗi vì có kỳ vọng hợp lý.
 
 ### 1. Vì sao câu này khó (đặc biệt với người Việt)
@@ -2397,7 +2397,7 @@ Một dev Java 4 năm ở Việt Nam phỏng vấn cho vị trí contractor remo
   id: 'remote-023',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn làm việc trong team remote phân tán múi giờ (distributed team). Bạn giao tiếp bất đồng bộ (async — không cần phản hồi ngay, không cần họp realtime) như thế nào qua cập nhật hằng ngày, design doc (tài liệu thiết kế), PR description (mô tả pull request) và cách hỏi khi bị chặn? Cho ví dụ tiếng Anh tốt/kém.',
+  q: 'Bạn làm remote trong team phân tán múi giờ. Bạn giao tiếp bất đồng bộ thế nào qua cập nhật hằng ngày, design doc và PR description, và khi bị chặn (blocked) bạn hỏi ra sao? Cho ví dụ tiếng Anh tốt và kém.',
   a: `**Tóm tắt:** Trong team phân tán, giao tiếp bất đồng bộ hiệu quả giúp công việc tiến lên dù mọi người không online cùng lúc. Chìa khoá là **viết rõ, đủ ngữ cảnh, có hành động tiếp theo**: cập nhật hằng ngày nêu đã làm/đang làm/bị chặn; design doc chốt vấn đề, phương án, trade-off; PR description giải thích vì sao thay đổi và cách kiểm tra; khi bị chặn (blocked — không tự tiến triển được vì phụ thuộc người/thông tin khác), bạn nêu rõ cần gì, từ ai, và deadline tác động. Viết tốt thay thế được nhiều cuộc họp không cần thiết.
 
 ### 1. Vì sao async quan trọng trong team remote
@@ -2611,7 +2611,7 @@ Một dev Java 4 năm mới vào team quốc tế (remote, làm với tech lead 
   id: 'remote-025',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn làm remote cho công ty nước ngoài bằng laptop cá nhân, truy cập hệ thống khách qua VPN. Bạn phải đảm bảo bảo mật và tuân thủ (compliance): thiết bị cá nhân vs thiết bị công ty, VPN/2FA, dữ liệu khách hàng (GDPR ở mức nguyên tắc), NDA, và rủi ro conflict of interest (xung đột lợi ích) khi làm cùng lúc nhiều nơi. Bạn thiết lập quy tắc làm việc an toàn thế nào?',
+  q: 'Làm remote cho khách nước ngoài bằng laptop cá nhân qua VPN vào hệ thống khách. Bạn thiết lập quy tắc an toàn (thiết bị, VPN/2FA, dữ liệu khách/GDPR, NDA, conflict of interest) thế nào?',
   a: `**Tóm tắt:** Làm remote cho khách nước ngoài đồng nghĩa bạn trở thành một phần của "bề mặt tấn công" (attack surface — các điểm có thể bị tấn công) của họ. Bạn phải giảm rủi ro rò rỉ dữ liệu và truy cập trái phép bằng: tách biệt thiết bị/môi trường làm việc, dùng VPN (mạng riêng ảo — đường hầm mã hoá để truy cập mạng nội bộ) và 2FA (xác thực hai yếu tố — đăng nhập cần thêm mã/thiết bị thứ hai), xử lý dữ liệu khách theo nguyên tắc tối thiểu cần biết, tuân thủ NDA (thoả thuận bảo mật), và minh bạch về conflict of interest (làm hai nơi có xung đột). Đây là nguyên tắc chung về bảo mật/tuân thủ, không thay thế chính sách bảo mật hoặc tư vấn pháp lý của từng công ty.
 
 ### 1. Vì sao dev phải quan tâm (không chỉ đội security)
@@ -3147,7 +3147,7 @@ Job 4: (0,0,0,0)=0 → BỎ.  Job 5: (2,1,1,1)=5 → GỬI nếu có bằng ch�
   id: 'remote-029',
   topic: 'remote',
   level: 'senior',
-  q: 'Workshop — bài toán giá: bạn đang có lương full-time (giả định) và muốn chuyển sang freelance Upwork. Hãy quy ra hourly rate cần đặt bằng cách tính số giờ bill được thực tế, trừ thời gian không tính tiền, phí nền tảng, phí rút tiền, thuế/bảo hiểm (nguyên tắc). Có bảng tính mẫu với số giả định.',
+  q: 'Bạn có lương full-time và muốn chuyển sang freelance Upwork. Từ thu nhập ròng mục tiêu, bạn tính hourly rate cần đặt thế nào khi chỉ tính giờ bill được, sau khi trừ phí nền tảng, rút tiền, thuế và bảo hiểm? Có bảng tính mẫu giả định.',
   a: `**Tóm tắt:** Hourly rate "nghe ổn" chưa chắc đủ sống. Bạn phải tính theo **thu nhập ròng mục tiêu** chia cho **giờ billable thực tế** (giờ khách trả), rồi cộng ngược các chi phí: phí dịch vụ nền tảng, phí rút tiền/chuyển đổi, thuế và bảo hiểm tự đóng (nguyên tắc). Bảng tính giả định dưới đây cho thấy vì sao một người cần ~1.500 USD ròng/tháng có thể phải đặt rate niêm yết cao hơn nhiều so với "lương/giờ" nhìn bề ngoài.
 
 ### 1. Thuật ngữ (giải thích gốc)
@@ -3731,7 +3731,7 @@ Thu nhập freelance biến động. Nhiều freelancer Việt bắt đầu vớ
   id: 'remote-034',
   topic: 'remote',
   level: 'mid',
-  q: 'Ngoài Upwork, bạn có thể tìm việc freelance/remote Java qua những kênh nào (nền tảng tuyển chọn kỹ sư có vòng sàng lọc, freelance marketplace khác, LinkedIn, giới thiệu, cộng đồng open-source)? So sánh ưu/nhược điểm và kênh nào phù hợp từng giai đoạn sự nghiệp — không bịa số liệu của từng nền tảng.',
+  q: 'Ngoài Upwork, bạn có thể tìm việc freelance/remote Java qua những kênh nào (nền tảng tuyển chọn kỹ sư, freelance marketplace khác, LinkedIn, giới thiệu, cộng đồng open-source)? So sánh ưu/nhược điểm và kênh nào phù hợp từng giai đoạn sự nghiệp?',
   a: `**Tóm tắt:** "Kênh" là nơi bạn gặp khách/việc. Ngoài Upwork (freelance marketplace — chợ việc tự do, hai bên tự tìm và thoả thuận trên nền tảng), còn có nền tảng tuyển chọn kỹ sư có vòng sàng lọc (vetted platform — bạn phải vượt bài test/phỏng vấn trước khi được giới thiệu dự án), marketplace khác (cơ chế tương tự Upwork nhưng quy mô/luật/đối tượng khác), LinkedIn (mạng nghề nghiệp — tìm job, xây hồ sơ, được recruiter liên hệ), giới thiệu/referral (người quen/khách cũ giới thiệu bạn), và cộng đồng open-source (đóng góp dự án mã nguồn mở — mã công khai, ai cũng xem/sửa được). Không kênh nào "tốt nhất": chọn theo giai đoạn (mới bắt đầu cần bằng chứng, đã có uy tín cần kênh chất lượng/đòn bẩy).
 
 ### 1. Thuật ngữ gốc
@@ -4019,7 +4019,7 @@ or issues caused by third-party/client changes are excluded and may be quoted se
   id: 'remote-037',
   topic: 'remote',
   level: 'senior',
-  q: 'Khi làm freelance trực tiếp với khách quốc tế, bạn tạo invoice (hoá đơn yêu cầu thanh toán) như thế nào, dùng điều khoản Net 15/30 và đặt cọc ra sao, nhận tiền quốc tế ở mức cơ chế cần lưu ý gì (phí chuyển đổi, phí rút), và lưu chứng từ thế nào để phục vụ kê khai thuế?',
+  q: 'Freelance trực tiếp khách quốc tế: tạo invoice thế nào, dùng Net 15/30 và đặt cọc ra sao, nhận tiền quốc tế lưu ý phí chuyển đổi/phí rút, lưu chứng từ phục vụ kê khai thuế?',
   a: `**Tóm tắt:** **Invoice** (hoá đơn yêu cầu thanh toán — tài liệu bạn gửi để khách trả tiền cho dịch vụ đã thoả thuận) phải rõ: ai bán/ai mua, dịch vụ gì, số tiền, thời hạn trả. **Net 15/30** nghĩa là khách trả trong 15/30 ngày kể từ ngày invoice; **đặt cọc (deposit)** là trả trước để giảm rủi ro. Nhận tiền quốc tế qua các dịch vụ chuyển tiền/ví có cơ chế khác nhau: chú ý phí chuyển, **phí chuyển đổi ngoại tệ** (FX — đổi USD sang VND mất chênh lệch/ phí), và phí rút về ngân hàng. Lưu đầy đủ chứng từ (hợp đồng/SOW, invoice, xác nhận thanh toán, sao kê) để phục vụ kê khai — **thuế/pháp lý Việt Nam chỉ nêu nguyên tắc chung, hãy hỏi chuyên gia/kế toán**.
 
 ### 1. Thuật ngữ gốc
@@ -4299,7 +4299,7 @@ Nguyên tắc: tham chiếu cam kết đã có (SOW/retainer), đưa lựa chọ
   id: 'remote-040',
   topic: 'remote',
   level: 'lead',
-  q: '(lead) Bạn muốn chuyển từ freelancer "bán giờ" sang bán dịch vụ: productize (gói dịch vụ cố định như "API performance audit"), retainer hằng tháng, hoặc thuê thêm người/lập nhóm nhỏ. Thiết kế, định giá ở mức cơ chế, và rủi ro chất lượng/pháp lý là gì?',
+  q: 'Chuyển từ freelancer bán giờ sang bán dịch vụ: productize (gói dịch vụ cố định, ví dụ API performance audit), retainer hằng tháng, thuê thêm người. Thiết kế, định giá ở mức cơ chế, và rủi ro chất lượng/pháp lý là gì?',
   a: `**Tóm tắt:** "Productize" (dịch vụ hoá gói — biến dịch vụ tuỳ biến thành gói cố định, quy trình lặp lại) và **retainer** (phí duy trì hằng tháng cho một năng lực/công suất) giúp bạn thoát khỏi bán giờ đơn thuần: khách mua **kết quả/phạm vi rõ**, bạn được đòn bẩy nếu quy trình tốt. Thuê thêm người/lập nhóm nhỏ tăng công suất nhưng tạo rủi ro **chất lượng** (bạn chịu trách nhiệm đầu ra) và **pháp lý/hợp đồng** (phụ thuộc, bảo mật, IP, ai ký với khách). Thiết kế theo: gói có ranh giới, quy trình lặp, giá theo giá trị/công suất (không bịa con số thị trường), và hợp đồng/vận hành rõ.
 
 ### 1. Thuật ngữ gốc
@@ -5380,7 +5380,7 @@ Khách xem portfolio, hiểu ngay bạn đã từng giải quyết bài toán t�
   id: 'remote-054',
   topic: 'remote',
   level: 'mid',
-  q: 'Thị trường freelance cho dev Java hiện nay: ít job hơn hay chỉ dịch chuyển? Job nhỏ, đơn giản (CRUD, script) bị AI thay thế như thế nào, còn job phức tạp thì sao, và điều đó có ý nghĩa gì với người mới vào nghề?',
+  q: 'Thị trường freelance Java: ít job hơn hay dịch chuyển? Job CRUD/script bị AI thay thế ra sao, job phức tạp thì sao, và ý nghĩa với người mới?',
   a: `**Tóm tắt:** Thị trường không hẳn "ít job" một cách đồng đều — nó đang **dịch chuyển**. Nhiều nghiên cứu và dữ liệu nền tảng cho thấy nhóm job dễ tự động hoá (viết nội dung, code đơn giản) giảm số lượng sau khi công cụ AI sinh code phổ biến, cạnh tranh tăng, nhưng các job còn lại **phức tạp hơn và trả cao hơn**. Với người mới, điều quan trọng không phải "cạnh tranh với AI để làm CRUD giá rẻ", mà là học cách giải quyết bài toán phức tạp đủ để khách còn cần con người.
 
 ### 1. Dịch chuyển chứ không biến mất hoàn toàn
@@ -5531,7 +5531,7 @@ Lời khuyên thực tế:
   id: 'remote-056',
   topic: 'remote',
   level: 'senior',
-  q: 'Các ngách Java ít người làm mà khách cần trên remote: nâng cấp hệ thống cũ (Java 8 → 17/21, Spring Boot 2 → 3, javax → jakarta), tối ưu hiệu năng và chi phí cloud, tích hợp thanh toán, sửa sự cố production, cứu dự án dở dang/prototype AI cần đưa lên production, tích hợp LLM vào Java (Spring AI, LangChain4j, RAG). Khách là ai, từ khoá tìm kiếm, cần chứng minh gì?',
+  q: 'Ngách Java remote ít người làm: nâng cấp hệ thống cũ, tối ưu cloud, tích hợp thanh toán/LLM, cứu dự án dở dang. Khách là ai, tìm bằng từ khóa nào, và bạn chứng minh năng lực ra sao?',
   a: `**Tóm tắt:** Thay vì "Java backend general", hãy chọn **1 ngách hẹp** mà ít dev Việt nam quan tâm nhưng khách thực tế cần. Mỗi ngách đều có "nỗi đau" cụ thể (pain point), khách sẵn sàng trả cao hơn để giảm rủi ro, và bạn có thể chứng minh bằng case study nhỏ thay vì bằng 5 năm kinh nghiệm trên tất cả mọi thứ.
 
 ### 1. Bảng ngách ít cạnh tranh và nhu cầu thực tế
@@ -5597,7 +5597,7 @@ Kết quả: p95 ~120ms (-93%), số query giảm từ ~150 xuống 2/trang
   id: 'remote-057',
   topic: 'remote',
   level: 'senior',
-  q: 'Dùng AI để làm freelance nhanh và tốt hơn (không phải gửi proposal hàng loạt): nghiên cứu job, soạn khung proposal rồi tự viết lại, sinh test, review code, viết tài liệu; ranh giới đạo đức và bảo mật (không đưa mã nguồn/dữ liệu khách lên công cụ AI khi chưa được phép); client có nhận ra proposal do AI viết không?',
+  q: 'Bạn dùng AI hỗ trợ freelance (nghiên cứu job, soạn proposal, sinh test, review code) nhưng không spam hàng loạt. Ranh giới đạo đức/bảo mật khi đưa dữ liệu khách lên AI là gì, và client có nhận ra proposal do AI viết không?',
   a: `**Tóm tắt:** Mục đích dùng AI là **tăng chất lượng và tiết kiệm thời gian** cho công việc thực tế, KHÔNG phải tự động hoá spam. AI giúp bạn đọc nhanh, suy nghĩ rõ, kiểm tra lỗi. Ranh giới quan trọng nhất: **bảo mật dữ liệu khách hàng**. Nhiều khách có thể nhận ra proposal AI nếu quá chung chung, thiếu chi tiết, không nhắc đến vấn đề cụ thể trong job.
 
 ### 1. Cách dùng AI đúng cách cho freelance
@@ -5675,7 +5675,7 @@ Khách giỏi thường chú ý đến việc bạn **hiểu đúng vấn đề 
   id: 'remote-058',
   topic: 'remote',
   level: 'lead',
-  q: '(lead) Chiến lược bền vững 2–3 năm cho freelance remote: định vị là người giải quyết vấn đề kinh doanh (không phải "gõ code theo giờ"), xây khách dài hạn và referral, đa dạng kênh (Upwork + LinkedIn + mạng lưới), cập nhật kỹ năng AI, mốc kiểm tra định kỳ. Làm thế nào để giảm phụ thuộc vào đấu giá?',
+  q: 'Chiến lược bền vững 2–3 năm cho freelance remote: định vị là người giải quyết vấn đề kinh doanh (không phải "gõ code theo giờ"), xây khách dài hạn và referral, đa dạng kênh (Upwork + LinkedIn + mạng lưới). Làm thế nào để giảm phụ thuộc vào đấu giá?',
   a: `**Tóm tắt:** Mục tiêu cuối cùng không phải "có nhiều job nhất", mà là **xây dựng nguồn khách ổn định**. Thay vì đấu giá giá rẻ hàng tháng, bạn cần định vị thành "người giải quyết vấn đề kinh doanh cụ thể", chuyển từ hourly sang retainer (hợp đồng theo tháng), xây dựng referral (giới thiệu) và đa dạng kênh để không phụ thuộc hoàn toàn vào Upwork.
 
 ### 1. Chuyển từ "người gõ code" sang "người giải quyết vấn đề"
@@ -5835,7 +5835,7 @@ App do AI tạo (đôi khi gọi "vibe-coded app" — app được dựng rất 
   id: 'remote-060',
   topic: 'remote',
   level: 'senior',
-  q: 'Một founder (người sáng lập startup) nhờ bạn "cứu" một app do AI code (ví dụ dựng bằng công cụ AI, stack Node.js/TypeScript + database). Bạn là Java backend dev 4 năm, chưa quen stack này. Bạn tiếp cận audit (đánh giá/kiểm tra có hệ thống) ban đầu thế nào để tìm rủi ro bảo mật, dữ liệu, hiệu năng và chi phí mà không hứa quá mức?',
+  q: 'Một founder nhờ bạn \'cứu\' app do AI code (Node.js/TypeScript + database) dù bạn là Java backend 4 năm và chưa quen stack này: tiếp cận audit ban đầu thế nào để tìm rủi ro bảo mật, dữ liệu, hiệu năng và chi phí mà không hứa quá mức?',
   a: `**Tóm tắt:** Audit (kiểm tra có hệ thống) một app do AI code không phải là đọc hết mã rồi "sửa cho đẹp". Mục tiêu là tìm **rủi ro có hậu quả lớn nhất trước**: lộ dữ liệu/secret (khóa bí mật như API key, mật khẩu DB), lỗi xác thực/phân quyền, truy vấn database nguy hiểm, và chi phí hạ tầng tăng vọt. Dù bạn mạnh Java, bạn vẫn audit được ở tầng "backend fundamentals" (nguyên lý backend chung): luồng request → auth → business logic → database → dịch vụ ngoài. Bắt đầu bằng discovery (khám phá phạm vi), chạy checklist ưu tiên, và xuất báo cáo có bằng chứng + mức độ nghiêm trọng + đề xuất theo milestone — đồng thời nói rõ giới hạn kiến thức stack.
 
 ### 1. Thuật ngữ gốc (giải thích lần đầu)
@@ -6095,7 +6095,7 @@ App AI thường bỏ sót: (1) **Egress cost** (chi phí xuất dữ liệu) �
   id: 'remote-063',
   topic: 'remote',
   level: 'senior',
-  q: 'Ngoài bảo mật và tốc độ, app do AI code thường có vấn đề về toàn vẹn dữ liệu (dữ liệu đúng, không mâu thuẫn) và kiến trúc. Bạn kiểm tra schema/migration, transaction, và xử lý lỗi như thế nào? Hãy đưa ví dụ một lỗi "âm tiền/đơn trùng" và cách mô tả hướng sửa.',
+  q: 'App do AI code: vấn đề toàn vẹn dữ liệu và kiến trúc. Kiểm tra schema/migration, transaction, xử lý lỗi thế nào? Ví dụ lỗi "âm tiền/đơn trùng" và hướng sửa.',
   a: `**Tóm tắt:** **Toàn vẹn dữ liệu** (data integrity — dữ liệu luôn đúng quy tắc nghiệp vụ, không mâu thuẫn) là thứ người dùng chỉ chú ý khi nó hỏng: đơn hàng trùng, số dư âm, trạng thái kẹt. App AI code hay thiếu ràng buộc ở database, dùng transaction (giao dịch — nhóm thao tác "cùng thành công hoặc cùng thất bại") không đúng chỗ, và xử lý lỗi hời hợt (nuốt lỗi, không retry an toàn). Khi audit, bạn kiểm tra schema/migration (script đổi cấu trúc DB), luồng ghi quan trọng, và tính **idempotency** (gọi lại cùng thao tác không tạo kết quả trùng).
 
 ### 1. Thuật ngữ gốc
@@ -6459,7 +6459,7 @@ Hàng rào tối thiểu (bất kể stack):
   id: 'remote-067',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, cần team ở múi giờ khác (ví dụ Châu Âu/Mỹ) review design doc (tài liệu thiết kế) trước khi triển khai tính năng mới. Bạn viết design doc và quy trình review bất đồng bộ (không cần họp realtime) như thế nào để team review kịp, không bỏ sót ý kiến, và chốt quyết định rõ ràng?',
+  q: 'Làm remote lệch múi giờ với team Châu Âu/Mỹ: viết design doc và quy trình review bất đồng bộ trước khi triển khai tính năng thế nào để review kịp, không bỏ sót ý kiến và chốt quyết định rõ ràng?',
   a: `**Tóm tắt:** Design doc là tài liệu viết ra trước khi code, mô tả vấn đề, giải pháp và trade-off (đánh đổi) để đồng nghiệp xem xét. Với team làm remote lệch múi giờ, bạn không đợi họp chung mà gửi doc để mọi người đọc và comment khi thức dậy, sau đó chốt quyết định bằng văn bản. Mục tiêu là viết đủ ngữ cảnh, gắn hạn chót, tổng hợp ý kiến và ghi nhận quyết định vào doc/ticket để không bỏ sót.
 
 ### 1. Vì sao cần viết design doc trước khi code
@@ -6548,7 +6548,7 @@ Khi nào dùng: async cho tài liệu thiết kế, sửa nhẹ; sync (họp 15�
   id: 'remote-068',
   topic: 'remote',
   level: 'senior',
-  q: 'Làm remote cho công ty nước ngoài, công việc của bạn bị chặn vì cần team khác (ví dụ DevOps cấp quyền truy cập, hay team Backend B sửa API) hoàn thành một phần. Bạn báo cáo tiến độ và xử lý tình trạng bị chặn như thế nào để dự án không trễ, manager vẫn nắm rõ tình trạng, và team kia không cảm thấy bị chấn chóc?',
+  q: 'Làm remote, việc bị chặn vì chờ DevOps cấp quyền hay team Backend sửa API. Bạn báo cáo tiến độ và xử lý thế nào để không trễ hạn, manager nắm rõ tình hình mà vẫn giữ quan hệ tốt với team kia?',
   a: `**Tóm tắt:** Khi bị chặn (blocked — không thể tiếp tục vì phụ thuộc người khác/thông tin khác), bạn không được im lặng đến ngày deadline. Thay vào đó, bạn vẫn báo cáo tiến độ thường xuyên theo mẫu Done / Doing / Blocker / Next, nêu rõ cần gì từ ai, hạn chót tác động, và escalate (đưa lên cấp quản lý) đúng cấp với lựa chọn + tác động khi quá hạn. Mục tiêu là trong suốt (transparency), giữ niềm tin, và không đổ lỗi team kia.
 
 ### 1. Vì sao không được im lặng khi bị chặn
@@ -6637,7 +6637,7 @@ note You..Mgr: Escalate đưa tác ảnh + lựa chọn để manager quyết đ
   id: 'remote-069',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn là dev Java làm remote cho công ty nước ngoài, lần lượt on-call (trực kỹ thuật) theo giờ Việt Nam. Lúc 2 giờ sáng, hệ thống sinh lỗi (ví dụ API thanh toán timeout). Bạn xử lý sự cố như thế nào: nhận cảnh báo, khôi phục dịch vụ, giao tiếp stakeholder, viết postmortem, và bảo vệ sức khỏe/lịch on-call tiếp theo?',
+  q: 'Làm remote, bạn trực on-call lúc 2 giờ sáng và API thanh toán timeout. Bạn khôi phục dịch vụ, giao tiếp stakeholder, viết postmortem và bảo vệ sức khỏe cho lịch trực tiếp theo thế nào?',
   a: `**Tóm tắt:** On-call là vai trò trực kỹ thuật chịu trách nhiệm xử lý sự cố production (hệ thống đang chạy cho khách thật) ngoài giờ hành chính. Khi sự cố xảy ra lúc 2 sáng giờ VN, ưu tiên đầu tiên là khôi phục dịch vụ (mitigate — làm giảm thiệt hại nhanh), sau đó điều tra nguyên nhân, giao tiếp stakeholder theo đúng kênh, và viết postmortem (báo cáo sự cố) để ngăn tái diễn. Đồng thời bạn phải bảo vệ sức khỏe và lịch on-call để không kiệt sức (burnout — cạn kiệt tinh thần/thể chất do quá tải kéo dài).
 
 ### 1. On-call là gì và tại sao cần
@@ -6759,7 +6759,7 @@ public class PaymentController {
   id: 'remote-070',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài. Một API của bên thứ ba (cổng thanh toán, xác thực, SMS) mà hệ thống phụ thuộc đột ngột gián đoạn, trả lỗi 502/504 liên tục trong ca trực của bạn. Bạn xử lý thế nào để hệ thống của mình không sập theo, giữ trải nghiệm người dùng, và thông báo khách hàng/đội ngũ như thế nào?',
+  q: 'API bên thứ ba (cổng thanh toán, xác thực, SMS) đột ngột trả lỗi 502/504 liên tục trong ca trực của bạn: xử lý thế nào để hệ thống không sập theo, giữ trải nghiệm người dùng, và thông báo khách hàng/đội ngũ ra sao?',
   a: `**Tóm tắt:** Khi API bên thứ ba (third-party API — dịch vụ do công ty khác cung cấp) gián đoạn, hệ thống của bạn có thể bị kéo theo sập nếu gọi đồng bộ và chờ phản hồi vô thời hạn. Cách xử lý đúng là **giảm mức suy giảm khéo léo (graceful degradation)**: hệ thống vẫn chạy, tính năng phụ thuộc vendor bị tắt tạm hoặc xếp hàng đợi, người dùng thấy thông báo rõ ràng, và bạn thông báo khách hàng/đội ngũ kịp thời.
 
 ### 1. Vì sao hệ thống của bạn bị sập theo vendor
@@ -6844,7 +6844,7 @@ public PaymentResponse pay(PaymentRequest req) {
   id: 'remote-071',
   topic: 'remote',
   level: 'lead',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, sắp kết thúc hợp đồng (hoặc chuyển dự án). Bạn phải chuyển giao kiến thức (knowledge handover) về hệ thống đã xây/maintain cho team khách hàng hoặc dev kế nhiệm, để họ vận hành tự stand và không bị kéo lại hỗ trợ sau khi bạn nghỉ việc. Bạn làm gì, giao gì, và bảo vệ quyền lợi bản thân như thế nào?',
+  q: 'Bạn là dev remote sắp hết hợp đồng và phải bàn giao hệ thống cho team khách hoặc người kế nhiệm để họ tự vận hành, không kéo bạn hỗ trợ sau khi nghỉ. Bạn giao những gì, chuyển giao thế nào và bảo vệ quyền lợi ra sao?',
   a: `**Tóm tắt:** Knowledge handover (chuyển giao kiến thức) là quá trình truyền toàn bộ thông tin cần thiết để người khác vận hành hệ thống thay bạn: kiến trúc, code, quy trình, quyền truy cập, tài liệu. Mục tiêu là triệt thoái "bus factor" (rủi ro chỉ có một người biết hết hệ thống), khách/kế nhiệm vận hành tự stand, và bạn không bị kéo lại sửa lỗi miễn phí sau khi rời dự án.
 
 ### 1. Vì sao handover quan trọng (đặc biệt làm remote)
@@ -6921,7 +6921,7 @@ DB PostgreSQL trên AWS RDS, migration qua Flyway, quyền truy cập AWS/ GitHu
   id: 'remote-072',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, vừa nhận dự án mới nhưng code là legacy (đã viết bởi team khác, ít tài liệu, ít test, bạn không phải người viết). Bạn tiếp cận hiểu và thay đổi code này một cách an toàn như thế nào, và giới thiệu cải tiến dần dần mà không làm hỏng hệ thống đang chạy?',
+  q: 'Bạn là dev remote mới vào dự án legacy (code cũ của team khác, ít tài liệu và test). Bạn tiếp cận, hiểu và sửa đổi an toàn thế nào để cải tiến dần mà không làm hỏng hệ thống đang chạy?',
   a: `**Tóm tắt:** Legacy code (mã di truyền — code cũ đã có, ít test, ít tài liệu, bạn không phải người viết) là tình huống phổ biến khi vào dự án remote mới. Nguyên tắc cốt yếu: **không viết lại từ đầu, mà hiểu rồi cải tiến dần (improve incrementally)**, dựa trên test và quan sát, tránh "big bang rewrite". Mục tiêu là giữ hệ thống chạy ổn định, rồi dần tái cấu trúc những phần nguy hiểm.
 
 ### 1. Vì sao legacy code dễ gây rủi ro
@@ -7092,7 +7092,7 @@ Thuật ngữ (giải thích lần đầu): **Characterization test** (test đ�
   id: 'remote-074',
   topic: 'remote',
   level: 'senior',
-  q: 'Bạn là Java backend dev làm remote cho công ty nước ngoài, nhận task mới phụ thuộc 3 team khác (DevOps cấp infra, Platform team cung cấp shared library, team Data định nghĩa schema event). Thay vì chờ bị chặn mới báo cáo, bạn chủ động map (ánh xạ) dependency, giao tiếp rủi ro sớm, và thương lượng timeline với các team này như thế nào để dự án không trượt deadline?',
+  q: 'Làm remote, task phụ thuộc DevOps (infra), Platform (shared library) và Data (schema event). Bạn chủ động map dependency, báo rủi ro sớm và thương lượng timeline thế nào để không trượt deadline?',
   a: `**Tóm tắt:** Phản ứng khi bị chặn (reactive) là muộn. Senior dev chủ động **map dependency (ánh xạ phụ thuộc) ngay khi nhận task**, xác định "critical path" (đường gãy — chuỗi task quyết định deadline), giao tiếp rủi ro với team phụ thuộc **trước khi bắt tay vào code**, và thương lượng timeline có "buffer" (đệm) thực tế. Mục tiêu là biến "bị chặn bất ngờ" thành "phụ thuộc được quản lý".
  
 ### 1. Vì sao map dependency sớm (proactive) tốt hơn báo cáo khi bị chặn

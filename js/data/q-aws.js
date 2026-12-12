@@ -2375,7 +2375,7 @@ Phía service, phần deploy an toàn nằm trong {{deploymentConfiguration}}: {
   id: 'aws-026',
   topic: 'aws',
   level: 'mid',
-  q: 'Team cần đưa API lên domain api.shop.vn với HTTPS, đứng sau ALB. Bạn cấu hình Route 53 và ACM thế nào: bản ghi alias khác CNAME ra sao, TTL nên đặt bao nhiêu, chứng chỉ được xác thực và gia hạn thế nào, và những lỗi nào khiến khách vẫn thấy cảnh báo chứng chỉ?',
+  q: 'api.shop.vn HTTPS đứng sau ALB: cấu hình Route 53 và ACM thế nào, alias khác CNAME ra sao, TTL bao nhiêu, và chứng chỉ xác thực/gia hạn ra sao?',
   a: `**Tóm tắt:** Tạo **hosted zone** cho {{shop.vn}} trên Route 53 và trỏ nameserver của nhà đăng ký tên miền về đó; xin chứng chỉ **ACM** cho {{api.shop.vn}} bằng **DNS validation** (thêm một bản ghi CNAME, ACM tự gia hạn chừng nào bản ghi còn đó và cert còn được dùng); gắn cert vào listener 443 của ALB, listener 80 redirect sang 443; cuối cùng tạo bản ghi **alias A** {{api.shop.vn}} → ALB. Alias khác CNAME ở chỗ dùng được ở **zone apex** ({{shop.vn}}), Route 53 tự theo IP thay đổi của ALB và không tính phí truy vấn tới tài nguyên AWS.
 
 ### Hiểu nhanh
@@ -2447,7 +2447,7 @@ Trình duyệt ─ TLS (SNI: api.shop.vn) ─► ALB :443  cert ACM CN=api.shop.
   id: 'aws-027',
   topic: 'aws',
   level: 'mid',
-  q: 'Lúc 14:05 một dev chạy nhầm DELETE thiếu điều kiện WHERE trên bảng orders của RDS PostgreSQL production, xoá 120.000 dòng; các bảng khác vẫn đang nhận ghi. Bạn khôi phục thế nào bằng automated backup, point-in-time recovery và snapshot, và vì sao không thể "restore đè" lên instance đang chạy?',
+  q: 'Lúc 14:05 dev chạy nhầm DELETE thiếu WHERE trên orders (RDS PostgreSQL production), xoá 120.000 dòng; bảng khác vẫn nhận ghi. Bạn khôi phục bằng automated backup/PITR/snapshot thế nào và vì sao không restore đè instance đang chạy?',
   a: `**Tóm tắt:** RDS **luôn restore ra một instance MỚI** — nó không quay ngược instance đang chạy. Cách làm: dùng **point-in-time recovery (PITR)** tạo instance tạm ở thời điểm ngay trước lệnh xoá (lệnh chạy lúc 14:05:12 thì chọn **14:05:00**), rồi **chỉ chép bảng orders** (hoặc đúng 120.000 dòng bị xoá) từ instance tạm về production, sau đó xoá instance tạm. Không restore đè cả DB vì các bảng khác vẫn nhận ghi sau 14:05 — đè lên là mất dữ liệu đúng của chúng.
 
 ### Hiểu nhanh
@@ -2604,7 +2604,7 @@ Code trên chỉ có tác dụng khi ESM có {{FunctionResponseTypes = ReportBat
   id: 'aws-029',
   topic: 'aws',
   level: 'senior',
-  q: 'Service Spring Boot chạy 4 task trên ECS có một job @Scheduled đối soát giao dịch lúc 23:30 giờ Việt Nam. Sau khi scale lên 4 task, job chạy 4 lần và sinh 4 file đối soát. Bạn sửa thế nào: ShedLock, tách job ra EventBridge Scheduler gọi ECS task/Lambda, hay cách khác? So sánh và chọn.',
+  q: '4 task ECS cùng chạy một job {{@Scheduled}} đối soát lúc 23:30 nên sinh 4 file. Bạn sửa bằng ShedLock, tách EventBridge Scheduler, hay cách khác: chọn cách nào và vì sao?',
   a: `**Tóm tắt:** {{@Scheduled}} chạy trong **mỗi** instance, nên 4 task là 4 lần chạy. Có hai hướng: (1) giữ job trong service và dùng **khoá phân tán** như **ShedLock** (khoá trong DB) để chỉ một instance chạy; (2) **tách job khỏi service**: **EventBridge Scheduler** (cron có múi giờ, retry, DLQ) kích hoạt **ECS RunTask** hoặc **Lambda** chạy job một lần. Job ngắn, nhẹ, gắn chặt với service thì ShedLock là đủ; job nặng, quan trọng (đối soát tài chính) thì tách ra lịch quản lý được. Dù cách nào, job phải **idempotent** vì lịch vẫn có thể kích hoạt hơn một lần.
 
 ### Hiểu nhanh
@@ -2690,7 +2690,7 @@ void reconcile() {
   id: 'aws-030',
   topic: 'aws',
   level: 'lead',
-  q: 'Bạn dẫn dắt việc đưa hệ thống on-premise (12 service Spring Boot trên VM, một Oracle 3 TB) lên AWS trong 9 tháng, downtime cutover tối đa 1 giờ. Bạn chọn chiến lược cho từng phần thế nào (rehost, replatform, refactor…), di chuyển database ra sao, và lên kế hoạch cutover, rollback thế nào?',
+  q: 'Đưa hệ thống on-premise (12 service Spring Boot trên VM, một Oracle 3 TB) lên AWS trong 9 tháng, downtime cutover tối đa 1 giờ. Bạn chọn chiến lược từng phần (rehost, replatform, refactor...), di chuyển database và lên kế hoạch cutover/rollback thế nào?',
   a: `**Tóm tắt:** Phân loại từng thành phần theo **7 R** (retire, retain, rehost, relocate, repurchase, replatform, refactor) dựa trên giá trị nghiệp vụ và rủi ro — đa số service Spring Boot đi **replatform** (container lên ECS/EKS, đổi cấu hình, không viết lại), chỉ refactor chỗ thật sự có lý do. Database dùng **AWS DMS** chạy **full load + CDC** (đồng bộ thay đổi liên tục) để cutover chỉ còn vài phút dừng ghi; quyết định Oracle → RDS for Oracle (ít rủi ro) hay → Aurora PostgreSQL (tiết kiệm license, tốn công chuyển schema/PLSQL) là quyết định riêng. Cutover theo **runbook có diễn tập**, tiêu chí go/no-go rõ, và đường **rollback** (giữ on-prem đồng bộ ngược) trong vài ngày đầu.
 
 ### Hiểu nhanh
@@ -4154,7 +4154,7 @@ Lần mở bán đầu tiên không có waiting room: trong 90 giây, Lambda ch�
   id: 'aws-058',
   topic: 'aws',
   level: 'lead',
-  q: '(Case study SA) Core thanh toán của ngân hàng chạy ở một region AWS. Cơ quan quản lý yêu cầu RTO 30 phút, RPO dưới 1 phút khi mất cả region, nhưng ngân sách DR chỉ bằng 25% chi phí hiện tại. Bạn chọn chiến lược DR nào và chứng minh nó hoạt động ra sao?',
+  q: 'Core thanh toán trên một region AWS: RTO 30 phút, RPO dưới 1 phút khi mất cả region, ngân sách DR chỉ 25% chi phí hiện tại. Bạn chọn chiến lược DR nào và chứng minh nó hoạt động ra sao?',
   a: `**Tóm tắt:** Với RTO 30 phút và RPO dưới 1 phút, **backup & restore** (RPO giờ, RTO nhiều giờ) không đạt, **active-active** đạt nhưng vượt ngân sách và đòi hỏi ứng dụng xử lý ghi đa region. Lựa chọn hợp lý là **pilot light / warm standby thu nhỏ**: **dữ liệu sao chép liên tục** (Aurora Global Database, S3 Replication), hạ tầng ở region phụ **dựng sẵn bằng IaC nhưng chạy tối thiểu** (cụm ECS/EKS 0–2 task, scale khi failover), chuyển hướng bằng **Route 53 Application Recovery Controller**, và **diễn tập định kỳ có bấm giờ** để chứng minh con số.
 
 ### So sánh bốn chiến lược
@@ -4199,7 +4199,7 @@ Lần diễn tập đầu tiên mất **2 giờ 10 phút**: secret của Secrets
   id: 'aws-059',
   topic: 'aws',
   level: 'lead',
-  q: '(Case study SA) Đội phân tích chạy truy vấn báo cáo trực tiếp trên Aurora production làm chậm giao dịch. Họ cần dữ liệu gần thời gian thực (trễ dưới 5 phút) cho dashboard và mô hình rủi ro. Bạn thiết kế đường đưa dữ liệu sang nền tảng phân tích trên AWS thế nào?',
+  q: 'Đội phân tích chạy báo cáo trực tiếp trên Aurora production làm chậm giao dịch, cần dữ liệu trễ dưới 5 phút cho dashboard. Bạn thiết kế đường đưa dữ liệu sang nền tảng phân tích trên AWS thế nào?',
   a: `**Tóm tắt:** Tách **OLTP** khỏi **phân tích** bằng **CDC** (Change Data Capture — đọc log thay đổi của DB thay vì truy vấn bảng): lựa chọn đơn giản nhất là **Aurora zero-ETL integration với Amazon Redshift** (dữ liệu tự sao chép sang Redshift trong vài giây, không phải viết pipeline); nếu cần data lake mở và nhiều nguồn, dùng **Debezium (MSK Connect) hoặc DMS** đẩy thay đổi qua Kafka/Kinesis vào **S3 dạng bảng Apache Iceberg**, truy vấn bằng Athena/Redshift/Spark. Thêm lớp **quản trị dữ liệu**: che dữ liệu cá nhân, phân quyền theo cột/dòng (Lake Formation), catalog.
 
 ### Vì sao không chạy báo cáo trên replica là đủ
@@ -4755,7 +4755,7 @@ Ba microservice (đơn hàng, thanh toán, kho) ở namespace riêng nhau, mỗi
   id: 'aws-068',
   topic: 'aws',
   level: 'senior',
-  q: 'Triển khai bản Spring Boot mới lên ECS Fargate sau ALB: rolling update mặc định của ECS không đủ khi bản mới chạy được nhưng trả sai dữ liệu, và migration database phải chạy trước bản mới. Bạn dùng CodeDeploy blue/green như thế nào, và rollback tự động khi xảy ra lỗi 5xx ra sao?',
+  q: 'Triển khai Spring Boot mới lên ECS Fargate sau ALB: rolling mặc định không phát hiện bản chạy được nhưng trả sai dữ liệu, migration phải chạy trước. Bạn dùng CodeDeploy blue/green và rollback tự động khi 5xx thế nào?',
   a: `**Tóm tắt:** CodeDeploy blue/green chạy bản mới (green) cùng lúc với bản cũ (blue), chuyển traffic qua ALB theo tỷ lệ (canary 10% rồi 100%), và tự quay về bản cũ nếu báo cáo báo động CloudWatch (tỷ lệ 5xx, độ trễ p99) vượt ngưỡng. Rolling update thuần của ECS chỉ biết đã task healthy chưa, không phát hiện được bản "chạy được nhưng trả sai dữ liệu".
 
 ### Hiểu nhanh
@@ -4832,7 +4832,7 @@ Một đội vận hành hệ thống đơn hàng Spring Boot trên ECS Fargate,
   id: 'aws-069',
   topic: 'aws',
   level: 'lead',
-  q: 'Hệ thống event-driven Java xử lý sự kiện tài chính: đơn hàng cần thứ tự theo từng tài khoản, clickstream cần xem lại dữ liệu trong 30 ngày, và nhiều nhóm cùng dùng cùng lượng sự kiện. Bạn chọn Kinesis Data Streams hay Amazon MSK (Kafka managed), và trade-off vận hành ra sao?',
+  q: 'Hệ thống event-driven Java: đơn hàng cần thứ tự theo từng tài khoản, clickstream xem lại 30 ngày, nhiều nhóm cùng dùng sự kiện. Bạn chọn Kinesis Data Streams hay MSK, và trade-off vận hành ra sao?',
   a: `**Tóm tắt:** Kinesis Data Streams là stream managed đơn giản: dữ liệu ghi vào shard, giữ tối đa 365 ngày, mỗi consumer đọc độc lập qua con trỏ của mình, tích hợp sẵn với Lambda. MSK là Kafka managed đầy đủ tính năng (consumer group, compacted topic, Kafka Connect, MirrorMaker), phức tạp hơn về vận hành nhưng linh hoạt hơn cho nhiều consumer và hệ sinh thái tại Kafka. Chọn Kinesis khi muốn ít vận hành và xử lý thời gian gần thực tại; chọn MSK khi đội đã có kinh nghiệm Kafka hoặc cần nhiều consumer phức tạp, compacted topic, hoặc kết nối hệ thống ngoài qua Connect.
 
 ### Hiểu nhanh
@@ -4912,7 +4912,7 @@ Hệ thống thanh toán gửi sự kiện giao dịch vào Kinesis với partit
   id: 'aws-070',
   topic: 'aws',
   level: 'senior',
-  q: 'Bạn muốn xây dựng pipeline nhẹ trên DynamoDB: khi đơn hàng chuyển sang trạng thái giao hàng thì gửi email thông báo, và tự động xóa dữ liệu cũ sau 90 ngày. Bạn dùng DynamoDB Streams + Lambda và TTL như thế nào, giới hạn item 400 KB và thay đổi schema ảnh hưởng gì?',
+  q: 'Đơn hàng chuyển sang giao hàng thì gửi email, và xóa dữ liệu cũ sau 90 ngày trên DynamoDB. Dùng DynamoDB Streams + Lambda và TTL thế nào; giới hạn item 400 KB và thay đổi schema ảnh hưởng gì?',
   a: `**Tóm tắt:** DynamoDB Streams chép mọi thay đổi item (bản mới/cũ) theo thứ tự trong mỗi partition, Lambda đọc stream và xử lý (gửi email, cập nhật chỉ mục tìm kiếm); TTL tự động xóa item sau thời gian cấu hình không tốn WCU. Giới hạn cần biết: item tối đa 400 KB, stream giữ dữ liệu 24 giờ, thay đổi schema (thêm trường mới) phải cập nhật cả người ghi và người đọc.
 
 ### Hiểu nhanh
@@ -5041,7 +5041,7 @@ Hàm Lambda Java nhận webhook thanh toán, đã bật SnapStart, gọi qua API
   id: 'aws-072',
   topic: 'aws',
   level: 'senior',
-  q: 'Ứng dụng Spring Boot cần đọc mật khẩu database từ Secrets Manager và rotation tự động mỗi 30 ngày. Bạn viết code lấy secret và reload trong runtime không đóng việc reset như thế nào, cửa sổ dual-credential là gì, và tại sao không lưu secret trong biến môi trường của task definition?',
+  q: 'Spring Boot đọc mật khẩu DB từ Secrets Manager, rotation 30 ngày: lấy secret và reload runtime không restart thế nào, dual-credential window là gì, vì sao không lưu trong biến môi trường?',
   a: `**Tóm tắt:** Dùng AWS Secrets Manager caching client (hoặc Spring Cloud AWS) để lấy secret một lần và cache trong bộ nhớ có TTL, client tự phát hiện bản mới và refresh; rotation RDS tạo mật khẩu mới, cập nhật database, giữ cả mật khẩu cũ và mới trong khoảng thời gian chuyển giao (dual-credential) nên ứng dụng không gián đoạn. Không lưu secret trong biến môi trường/task definition vì giá trị bị lụt qua CloudFormation, console và dump tiến trình.
 
 ### Hiểu nhanh
@@ -5751,7 +5751,7 @@ Một công ty fintech 6 người chạy 12 service trên 4 EC2 m5.xlarge chung,
   id: 'aws-085',
   topic: 'aws',
   level: 'senior',
-  q: 'Bạn thiết kế bảng giao dịch (transactions) trên DynamoDB cho hệ thống thanh toán. Mỗi giao dịch có transactionId, accountId, merchantId, amount, status, createdAt. Bạn chọn partition key và sort key thế nào để tránh hot partition, và vì sao không dùng transactionId làm partition key?',
+  q: 'Bạn thiết kế bảng giao dịch DynamoDB cho thanh toán: chọn partition key và sort key thế nào để tránh hot partition, vì sao không dùng transactionId làm partition key?',
   a: `**Tóm tắt:** Với bảng giao dịch, **không** dùng transactionId (giá trị ngẫu nhiên, phân tán tốt nhưng không gom nhóm được) làm partition key nếu bạn cần truy vấn "lấy mọi giao dịch của một tài khoản" hoặc "mọi giao dịch của một merchant trong hôm nay". Hãy chọn partition key theo **cách bạn truy vấn nhiều nhất** — thường là accountId hoặc merchantId — và sort key là createdAt (hoặc một timestamp) để gom các giao dịch cùng nhóm và sắp xếp theo thời gian. Vấn đề hot partition xuất hiện khi một tài khoản/merchant quá lớn (ví dụ merchant Shopee), và cách chữa là **write sharding** (thêm hậu tố ngẫu nhiên) hoặc tách entity lớn sang quy tắc riêng.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -5813,7 +5813,7 @@ Một ví điện tử dùng partition key = transactionId (UUID) cho bảng gia
   id: 'aws-086',
   topic: 'aws',
   level: 'lead',
-  q: 'Hệ thống thanh toán thẻ chạy ở region chính (ap-southeast-1) với Aurora PostgreSQL. Bạn thiết kế multi-region active-passive: region phụ (ap-southeast-3) làm standby. Bạn chọn RPO/RTO cụ thể bao nhiêu, cấu hình ra sao, và chi phí tăng thêm khoảng bao nhiêu?',
+  q: 'Thanh toán thẻ (Aurora, ap-southeast-1): thiết kế multi-region active-passive, region phụ ap-southeast-3 làm standby. Chọn RPO/RTO bao nhiêu, cấu hình thế nào, chi phí tăng khoảng bao nhiêu?',
   a: `**Tóm tắt:** **Active-passive** nghĩa là chỉ region chính phục vụ request; region phụ chạy ở chế độ chờ (standby), dữ liệu được sao chép liên tục sang, và khi region chính chết thì promote region phụ lên. Với thanh toán thẻ, tôi đặt **RPO dưới 5 giây** (Aurora Global Database thường lag dưới 1 giây) và **RTO dưới 10 phút** (đã dựng sẵn hạ tầng IaC, chỉ cần promote DB + trỏ Route 53 + scale compute). Chi phí tăng khoảng 30-50% so với một region: Aurora Global Database cộng thêm chi phí lưu trữ và I/O ở region phụ, compute standby chạy tối thiểu (1-2 task thay vì toàn bộ), cộng Route 53 ARC và data transfer.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -6349,7 +6349,7 @@ Một cổng thanh toán số xử lý khoảng 2.000 giao dịch/giây, dữ li
   id: 'aws-093',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống Spring Boot mới của team 6 người gồm API thanh toán chạy 24/7 (tải ổn định) và job đối soát giao dịch chạy 1–2 giờ mỗi đêm. Nên chạy toàn bộ trên ECS Fargate, hay tách job sang Lambda hay EKS? So sánh chi phí thật và gánh nặng vận hành ra sao?',
+  q: 'Team 6 người có API thanh toán 24/7 tải ổn định và job đối soát 1–2 giờ mỗi đêm. Nên chạy tất cả trên ECS Fargate, hay tách job sang Lambda hay EKS? So sánh chi phí thật và gánh nặng vận hành thế nào?',
   a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes, mặc định chạy cả API và job trên ECS Fargate. Lambda không chạy được job trên 15 phút một lần, EKS đắt về thời gian con người; chi phí lớn nhất là vận hành, không phải hoá đơn AWS.
 
 ### Hiểu nhanh
@@ -6417,7 +6417,7 @@ Một hệ thống thanh toán của startup 6 người: API xác nhận đơn h
   id: 'aws-094',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng sự kiện thanh toán (payment events) trên DynamoDB dùng cho kiểm toán: mỗi sự kiện có merchantId, eventType, eventTime, eventId. Bạn chọn partition key và sort key thế nào để tránh hot partition khi một merchant lớn có hàng triệu sự kiện trong ngày, và GSI đóng vai trò gì?',
+  q: 'Bảng payment events trên DynamoDB (merchantId, eventType, eventTime, eventId), một merchant lớn có hàng triệu sự kiện mỗi ngày. Bạn chọn partition key và sort key tránh hot partition thế nào, và GSI đóng vai trò gì?',
   a: `**Tóm tắt:** Partition key = merchantId, sort key = eventTime#eventId để lấy sự kiện của một merchant theo thời gian. Nếu merchant lớn ghi hàng triệu sự kiện/ngày vào một partition, thêm shard suffix (merchantId#0..9) và đọc scatter-gather. GSI theo eventType phục vụ truy vấn "tất cả sự kiện loại X", nhưng key ít giá trị khác nhau (như PAYMENT_SUCCESS) dễ tạo hot partition riêng và thậm chí throttle ngược bảng chính.
 
 ### Hiểu nhanh
@@ -6483,7 +6483,7 @@ Một ví điện tử tổ chức flash sale: merchant A sinh 5 triệu sự ki
   id: 'aws-095',
   topic: 'aws',
   level: 'lead',
-  q: '(Lead) Hệ thống thanh toán chạy active-passive hai vùng (ap-southeast-1 chính, ap-southeast-3 phụ). Khi vùng chính hỏng, giao dịch đang triển khai (in-flight) xử lý ra sao, RPO/RTO đặt cụ thể bao nhiêu, và quy trình failback có kiểm soát như thế nào?',
+  q: 'Thanh toán active-passive hai vùng (ap-southeast-1 chính, ap-southeast-3 phụ): vùng chính hỏng, giao dịch in-flight xử lý ra sao, RPO/RTO đặt cụ thể bao nhiêu? Quy trình failback có kiểm soát như thế nào?',
   a: `**Tóm tắt:** Active-passive: chỉ vùng chính ghi giao dịch; vùng phụ Aurora Global Database standby (lag thường dưới 1 giây → RPO gần 0). Giao dịch in-flight khi vùng mất có thể bị mất hoặc bị gửi lại → idempotency key do khách hàng sinh, vùng phụ chỉ ghi sau khi xác nhận vùng chính đã chết (fencing). RTO khoảng 10 phút (promote DB, scale compute, chuyển Route 53). Failback có kiểm soát, không tự động, xác nhận dữ liệu trước khi chuyển ngược. Chi phí vùng phụ 30-50% (warm standby), giảm được bằng pilot light.
 
 ### Hiểu nhanh
@@ -6577,7 +6577,7 @@ Một cổng thanh toán xử lý 2.000 giao dịch/giây, dữ liệu Aurora ap
   id: 'aws-096',
   topic: 'aws',
   level: 'senior',
-  q: 'Thiết kế VPC cho hệ thống ngân hàng: ứng dụng Spring Boot chạy ECS Fargate trong private subnet, RDS PostgreSQL trong data subnet, cần pull Docker image, ghi log, đọc Secrets Manager và lưu file lên S3 — không muốn traffic ra Internet nếu không bắt buộc. Bạn thiết kế subnet, NAT Gateway và VPC endpoint ra sao, và vì sao?',
+  q: 'Thiết kế VPC ngân hàng: ECS Fargate ở private subnet, RDS ở data subnet, cần pull image, ghi log, đọc Secrets Manager, lưu S3 mà không ra Internet nếu không bắt buộc. Bạn thiết kế subnet, NAT Gateway và VPC endpoint ra sao?',
   a: `**Tóm tắt:** VPC chia thành 2–3 Availability Zone. Mỗi AZ có public subnet (ALB và NAT Gateway), private subnet (ứng dụng ECS) và data subnet (RDS, không route ra Internet). NAT Gateway đặt trong public subnet của chính AZ đó; route table của private subnet ở AZ nào trỏ tới NAT của AZ đó. Thêm gateway endpoint cho S3 (miễn phí) và interface endpoint cho Secrets Manager có bật private DNS trong private subnet, rồi gắn Security Group chỉ cho phép task ECS gọi endpoint. Như vậy task đọc secret, ghi log CloudWatch và lưu file lên S3 không qua Internet, không qua NAT; NAT chỉ giữ lại cho việc thật sự cần, ví dụ gọi API đối tác nằm ngoài AWS. Endpoint policy giới hạn principal và action được phép.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -6827,7 +6827,7 @@ Với hóa đơn 40.000 USD, em không cắt mù mà làm theo thứ tự. Đầ
   id: 'aws-099',
   topic: 'aws',
   level: 'lead',
-  q: 'Một task ECS trong VPC ngân hàng bị chiếm quyền qua lỗ hổng RCE của một thư viện. Kẻ tấn công cố đọc toàn bộ tài liệu khách hàng trên S3 rồi đẩy ra ngoài. Bạn thiết kế VPC endpoint policy, bucket policy, KMS key policy và điều kiện aws:SourceVpce ra sao để chặn rò rỉ dữ liệu ngay cả khi credential của task đã bị lộ?',
+  q: 'Task ECS trong VPC ngân hàng bị chiếm qua RCE, kẻ tấn công dùng credential của task để đọc tài liệu trên S3 rồi đẩy ra ngoài. Bạn thiết kế endpoint/bucket/KMS policy với {{aws:SourceVpce}} thế nào để chặn dù credential đã lộ?',
   a: `**Tóm tắt:** Khi một task bị chiếm, kẻ tấn công đã có credential tạm của task role, nên chỉ dựa vào IAM là không đủ. Phòng thủ theo lớp: gắn điều kiện {{aws:SourceVpce}} (chỉ cho phép request đi qua VPC endpoint của ngân hàng) vào cả bucket policy lẫn endpoint policy; giới hạn KMS key policy theo {{aws:PrincipalOrgID}} và điều kiện khóa mã hoá; bịt đường ra Internet (private subnet + endpoint, không NAT cho S3); và phát hiện bất thường bằng CloudTrail + GuardDuty. Mục tiêu: credential bị lộ vẫn không đọc được dữ liệu và không đẩy được ra ngoài.
 
 ### Hiểu nhanh
@@ -7072,7 +7072,7 @@ Em bắt đầu bằng việc đọc code, không chỉ nhìn bảng giá AWS. C
   id: 'aws-102',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống Spring Boot của team 6 người chạy trên ECS Fargate đã sáu tháng, traffic tăng từ 200 lên 1.500 request/giây sau khuyến mãi và hoá đơn AWS tăng gấp ba. Bạn phân tích chi phí theo từng dịch vụ (compute, ALB, NAT Gateway, CloudWatch Logs, RDS Proxy) và quyết định có nên chuyển phần workload sang Lambda hay EKS không?',
+  q: 'Spring Boot trên ECS Fargate: traffic tăng 200 lên 1.500 request/giây, hoá đơn AWS tăng gấp ba. Bạn phân tích chi phí theo từng dịch vụ (compute, ALB, NAT Gateway, CloudWatch Logs, RDS Proxy) thế nào và có nên chuyển sang Lambda hay EKS không?',
   a: `**Tóm tắt:** Sau sáu tháng vận hành, traffic tăng từ 200 lên 1.500 request/giây và hoá đơn AWS tăng gấp ba. Tôi phân tích chi phí theo từng dịch vụ (compute, ALB, NAT Gateway, CloudWatch Logs, RDS Proxy), giữ ECS Fargate cho API 24/7, chỉ coi Lambda cho tác vụ ngắn thất thường, và không chọn EKS vì team không có SRE Kubernetes.
 
 ### Cái gì và vì sao chi phí tăng gấp ba
@@ -7126,7 +7126,7 @@ Sau sáu tháng, traffic tăng từ 200 lên 1.500 request/giây và hoá đơn 
   id: 'aws-103',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng giao dịch thanh toán trên DynamoDB của ví điện tử: mỗi giao dịch có transactionId, merchantId, accountId, amount, status, createdAt. Một merchant lớn tổ chức flash sale ghi 5.000 giao dịch/giây vào cùng một partition key merchantId gây hot partition. Bạn thiết kế partition key, sort key, write sharding và đọc scatter-gather thế nào, và khi nào nên tách merchant lớn sang bảng thay vì shard?',
+  q: 'DynamoDB bảng giao dịch ví điện tử: merchant lớn flash sale ghi 5.000 giao dịch/giây vào cùng partition key merchantId gây hot partition. Bạn thiết kế partition key, sort key, write sharding và đọc scatter-gather thế nào, và khi nào tách merchant lớn sang bảng riêng thay vì shard?',
   a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1.000 WCU ghi mỗi giây. Merchant flash sale ghi 5.000 giao dịch/giây vào partition key merchantId khiến một phân vùng nóng và bị throttle dù bảng còn sức. Tôi thiết kế partition key theo truy vấn chính (merchantId hoặc accountId), sort key createdAt để lấy lịch sử theo thời gian, GSI cho transactionId và accountId; merchant lớn gây hot partition thì dùng write sharding (merchantId#0-9) và đọc scatter-gather, nhưng đọc dashboard thường xuyên thì scatter-gather 10 Query rất tốn RCU và phức tạp — lúc đó nên tách merchant lớn sang bảng riêng hoặc dùng cache thay vì shard.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -7304,7 +7304,7 @@ Với hệ thống thanh toán, tôi chọn active-passive thay vì active-activ
   id: 'aws-105',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống ngân hàng chạy trên ECS Fargate trong VPC riêng. Để ngăn rò rỉ dữ liệu (data exfiltration) và kiểm soát traffic ra ngoài, bạn thiết kế egress filtering thế nào: AWS Network Firewall, Route 53 Resolver DNS Firewall, Security Group, NACL và VPC Flow Logs phối hợp ra sao?',
+  q: 'Ngân hàng chạy ECS Fargate trong VPC riêng cần ngăn rò rỉ dữ liệu và kiểm soát traffic ra ngoài. Bạn thiết kế egress filtering thế nào (Network Firewall, DNS Firewall, Security Group, NACL, Flow Logs)?',
   a: `**Tóm tắt:** Defense-in-depth cho egress: Security Group/NACL là tường lửa đầu tiên; Route 53 Resolver DNS Firewall chặn truy vấn tên miền lạ; AWS Network Firewall ở subnet riêng làm inspection sâu (TLS inspection, IPS) với rule allow-list domain/IP; VPC Flow Logs ghi lại toàn bộ traffic để điều tra. NAT Gateway chỉ cho các subnet đã được kiểm soát đi qua; mọi traffic ra Internet đi qua firewall subnet, không có đường tắt.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -7387,7 +7387,7 @@ tags: [
   id: 'aws-106',
   topic: 'aws',
   level: 'senior',
-  q: 'Sau failover RDS PostgreSQL Multi-AZ, 20 task ECS cùng kết nối lại lúc nhất độ, làm cạn max_connections và application lỗi tiếp theo. Bạn cấu hình HikariCP ra sao, dùng PgBouncer hay RDS Proxy, và xử lý retry giao dịch như thế nào để ứng dụng ghi tiếp được ngay sau failover?',
+  q: 'Sau failover RDS Multi-AZ, 20 task ECS kết nối lại cùng lúc làm cạn max_connections. Bạn cấu hình HikariCP ra sao, chọn PgBouncer hay RDS Proxy, và xử lý retry giao dịch như thế nào?',
   a: `**Tóm tắt:** Failover khiến kết nối TCP cũ tới primary cũ bị đứt; tất cả task ECS cùng storm kết nối lại theo đúng lúc, làm cạn max_connections của PostgreSQL. Phải xử lý ba lớp: (1) JVM DNS TTL ngắn để resolve IP mới, (2) HikariCP keepalive + connection-timeout ngắn để phát hiện kết nối chết nhanh và giới hạn pool, (3) retry idempotent 1-2 lần cho giao dịch đang chạy. PgBouncer/RDS Proxy đặt trước ứng dụng để tập trung kết nối và tránh storm trực tiếp vào DB. Không chỉ quan tâm thời gian failover trên console; mục tiêu là thời gian ứng dụng không ghi được.
 
 ### Cơ chế connection storm sau failover
@@ -7913,7 +7913,7 @@ follow: [
   id: 'aws-114',
   topic: 'aws',
   level: 'senior',
-  q: 'Team 6 người vận hành 12 service Spring Boot trên ECS Fargate x86. Bạn định chuyển sang Graviton (ARM) và bật Fargate Spot để giảm chi phí 30%. Bạn so sánh chi phí thật, hiệu năng, và rủi ro tương thích thư viện native (JNI) ra sao, và quy trình migrate an toàn thế nào?',
+  q: '12 service Spring Boot trên ECS Fargate x86, muốn chuyển Graviton (ARM) + Fargate Spot giảm 30% chi phí. So sánh chi phí, hiệu năng, rủi ro JNI, và quy trình migrate an toàn?',
   a: `**Tóm tắt:** Chuyển Spring Boot từ x86 sang Graviton trên Fargate thường giảm 15-20% chi phí compute và tăng throughput nhờ thiết kế ARM Neoverse. Fargate Spot giảm thêm 50-70% so với On-Demand cho workload chịu được interruption (batch, worker, dev). Rủi ro lớn nhất là thư viện native (JNI) không tương thích ARM: driver database, crypto, serialization. Quy trình migrate: kiểm tra classpath native, build multi-arch image, test trên Graviton Fargate staging, canary production, rollback nhanh. Kết hợp Graviton + Spot + Savings Plans cho baseline thường đạt giảm 30-40% tổng chi phí.
  
 ### Thuật ngữ (giải thích từ gốc)
@@ -8007,7 +8007,7 @@ Với 12 service Spring Boot trên Fargate x86, tôi chuyển sang Graviton ARM 
   id: 'aws-115',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng giao dịch thanh toán trên DynamoDB cần lưu 5 năm dữ liệu, truy vấn theo 3 pattern: (1) lịch sử giao dịch của một tài khoản theo thời gian, (2) đối soát merchant theo ngày, (3) tra cứu giao dịch đơn lẻ theo transactionId. Bạn thiết kế partition key, sort key, TTL, sparse GSI, và DynamoDB Streams + Kinesis cho audit trail thế nào?',
+  q: 'Bảng giao dịch DynamoDB lưu 5 năm, cần lịch sử theo tài khoản, đối soát merchant theo ngày và tra đơn lẻ theo {{transactionId}}: thiết kế partition key, sort key, TTL, sparse GSI và Streams + Kinesis cho audit trail thế nào?',
   a: `**Tóm tắt:** Với 3 truy vấn chính, tôi chọn partition key = accountId (phân tán tốt theo user), sort key = createdAt#transactionId (range query theo thời gian trong một tài khoản). Tạo GSI1: pk=merchantId, sk=createdAt cho đối soát merchant (cẩn thận hot partition merchant lớn). GSI2 (sparse): pk=transactionId chỉ cho giao dịch cần tra cứu nhanh, projection KEYS_ONLY để tiết kiệm. Bật TTL = createdAt + 5 năm để xóa tự động dữ liệu cũ. DynamoDB Streams + Kinesis đẩy sự kiện ghi sang S3/OpenSearch cho audit trail, không ảnh hưởng latency ghi chính.
  
 ### Thuật ngữ (giải thích từ gốc)
@@ -8088,7 +8088,7 @@ Với 3 truy vấn chính, tôi chọn pk=accountId, sk=createdAt#txnId cho lị
   id: 'aws-116',
   topic: 'aws',
   level: 'lead',
-  q: 'Hệ thống thanh toán cần active-passive hai vùng (ap-southeast-1 chính, ap-southeast-3 phụ) nhưng KHÔNG dùng Aurora Global Database. Bạn thiết kế multi-region active-passive dùng DynamoDB Global Tables, S3 Cross-Region Replication, và AWS Global Accelerator. So sánh RPO/RTO, chi phí, và độ phức tạp vận hành so với Aurora-based ra sao?',
+  q: 'Thiết kế active-passive ap-southeast-1 (chính) và ap-southeast-3 (phụ) không dùng Aurora Global Database, bằng DynamoDB Global Tables, S3 replication và Global Accelerator: so sánh RPO/RTO, chi phí, độ phức tạp với Aurora-based thế nào?',
   a: `**Tóm tắt:** Không dùng Aurora, tôi thiết kế active-passive bằng DynamoDB Global Tables (multi-master, RPO gần 0, replication async <1s thường), S3 CRR cho file chứng từ, và AWS Global Accelerator cho failover DNS <30s. RPO thực tế ~1-2 giây (DDB replication lag), RTO ~2-5 phút (Global Accelerator endpoint health check + DDB promote logic). Chi phí vùng phụ thường +40-60% so với một vùng (DDB Global Tables rẽ hơn Aurora Global Database cho write-heavy, nhưng S3 CRR + Global Accelerator cộng thêm). Độ phức tạp: DDB conflict resolution (last-writer-wins) cần idempotency key thiết kế kỹ, không có switchover managed như Aurora.
  
 ### Thuật ngữ (giải thích từ gốc)
@@ -8195,7 +8195,7 @@ Không dùng Aurora, tôi thiết kế active-passive bằng DynamoDB Global Tab
   id: 'aws-117',
   topic: 'aws',
   level: 'senior',
-  q: 'Một ngân hàng yêu cầu môi trường AWS của họ TUYỆT ĐỐI không có đường ra Internet (không NAT Gateway, không Internet Gateway cho subnet ứng dụng), nhưng ứng dụng Spring Boot vẫn phải gọi Secrets Manager, S3, CloudWatch và truy vấn core banking đặt trên on-premise. Bạn thiết kế VPC, DNS và kết nối hybrid thế nào?',
+  q: 'Ngân hàng yêu cầu AWS không có đường ra Internet (không NAT/Internet Gateway), nhưng Spring Boot vẫn phải gọi Secrets Manager, S3, CloudWatch và core banking on-premise. Bạn thiết kế VPC, DNS và kết nối hybrid thế nào?',
   a: `**Tóm tắt:** Bỏ hoàn toàn NAT: mọi dịch vụ AWS gọi qua VPC Endpoint (Gateway cho S3, Interface/PrivateLink cho Secrets Manager, CloudWatch, ECR, STS, KMS) bật private DNS; core banking on-premise nối qua Direct Connect + Transit Gateway; DNS phân giải hai chiều bằng Route 53 Resolver (inbound cho on-prem gọi vào AWS, outbound cho AWS gọi tên on-prem). Không có egress đồng nghĩa không pull được image từ Docker Hub, không gọi API đối tác ngoài — những thứ đó phải đi qua một tài khoản "dmz" riêng có kiểm soát hoặc proxy bật TLS inspection. Đây là mô hình "zero-egress" mà nhiều ngân hàng dùng để đạt chuẩn PCI DSS và giảm bề mặt tấn công.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -8284,7 +8284,7 @@ Ngân hàng muốn zero egress nên tôi bỏ hẳn NAT và IGW cho subnet ứng
   id: 'aws-118',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống dùng Aurora PostgreSQL có 1 writer và 3 reader qua reader endpoint. Bạn thấy CPU 3 reader lệch nhau rõ rệt dù traffic đều. Vì sao reader endpoint không cân bằng tải như bạn nghĩ, HikariCP giữ kết nối ảnh hưởng thế nào, và bạn cấu hình read/write splitting ra sao cho đúng?',
+  q: 'Aurora PostgreSQL có 1 writer và 3 reader qua reader endpoint, nhưng CPU 3 reader lệch rõ dù traffic đều. Vì sao endpoint không cân bằng như nghĩ, HikariCP ảnh hưởng thế nào, và bạn tách đọc/ghi ra sao?',
   a: `**Tóm tắt:** Reader endpoint của Aurora KHÔNG cân bằng theo từng query mà chỉ "round-robin theo mỗi kết nối mới": khi một client mở kết nối, endpoint trả về IP của một reader; client giữ kết nối đó (HikariCP) nên mọi query sau đó dồn vào đúng reader đó. Nếu mỗi task mở pool cố định và ít khi tạo kết nối mới, một số reader bị quá tải còn số khác nhàn. Cách sửa: dùng AWS Advanced JDBC Wrapper với plugin read/write splitting (nó tự đọc topology và chọn reader theo query), hoặc dùng nhiều pool/nhiều reader endpoint, hoặc giảm max-lifetime để pool tự làm mới và phân tán lại. Với dữ liệu cần đọc-sau-ghi (số dư vừa chuyển) phải route về writer.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -8372,7 +8372,7 @@ Reader endpoint của Aurora chỉ round-robin theo mỗi kết nối mới, kh�
   id: 'aws-119',
   topic: 'aws',
   level: 'lead',
-  q: '(Lead) Ngân sách AWS năm sau phụ thuộc vào danh mục cam kết Savings Plans và Reserved Instances hiện có. Bạn quản lý danh mục cam kết thế nào để tối ưu coverage và utilization, tránh bẫy "cam kết hết hạn gây tăng bill đột ngột" và "mua thừa thành lãng phí", và lập kế hoạch mua mới ra sao?',
+  q: 'Ngân sách AWS năm sau phụ thuộc danh mục Savings Plans và Reserved Instances hiện có. Bạn quản lý coverage và utilization thế nào để tránh cam kết hết hạn gây tăng bill đột ngột hoặc mua thừa lãng phí, và lập kế hoạch mua mới ra sao?',
   a: `**Tóm tắt:** Cam kết (Savings Plans/RI) là "mua trước một mức chi tiêu compute theo giờ trong 1-3 năm để đổi giảm giá". Hai chỉ số phải theo dõi: coverage (phần chi tiêu compute được cam kết che) và utilization (phần cam kết thực sự dùng hết). Mục tiêu: utilization > 95% (dưới mức này là trả tiền cho thứ không dùng), coverage theo baseline (phần tải nền ổn định), không cam kết theo peak. Bẫy lớn nhất là "expiry cliff" — nhiều cam kết hết hạn cùng lúc làm bill nhảy; xử lý bằng laddering (rải ngày hết hạn) và mua bù trước 30-60 ngày. Quy trình: đo baseline p50 theo giờ, mua Compute Savings Plans cho phần nền, theo dõi dashboard coverage/utilization hàng tuần, review trước khi hết hạn.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -8453,7 +8453,7 @@ Tôi coi cam kết là một danh mục cần quản lý như tài chính, khôn
   id: 'aws-120',
   topic: 'aws',
   level: 'senior',
-  q: 'Hệ thống có 12 service Spring Boot đang chạy trên ECS Fargate, traffic tăng gấp 5 và team 6 người không có SRE Kubernetes. Quyết định giữa tối ưu Fargate, tách workload spiky sang Lambda, hay migrate sang EKS, và khi nào Fargate đạt giới hạn phải chuyển EKS?',
+  q: '12 service Spring Boot trên ECS Fargate, traffic gấp 5 lần, team 6 người không có SRE Kubernetes. Quyết định giữa tối ưu Fargate, tách workload spiky sang Lambda, hay migrate EKS; Fargate đạt giới hạn khi nào phải chuyển EKS?',
   a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes, mặc định là ECS Fargate cho API Spring Boot chạy 24/7: container luôn ấm, không cold start, AWS vá OS, không quản cluster. Chi phí lớn nhất là thời gian con người, không phải hóa đơn AWS. Chỉ tách workload spiky hoặc ngắn sang Lambda, và chỉ migrate sang EKS khi có nhu cầu thật (nhiều team dùng chung, operator, service mesh) hoặc khi Fargate chạm giới hạn quota (ví dụ 1000 task mỗi region, một ENI cho mỗi task trong subnet).
 
 ### Hiểu nhanh
@@ -8528,7 +8528,7 @@ Một startup 6 người vận hành API đặt hàng Spring Boot trên EKS vớ
   id: 'aws-121',
   topic: 'aws',
   level: 'lead',
-  q: 'Thiết kế bảng giao dịch thanh toán DynamoDB chống hot partition và mất dữ liệu: chọn partition key, sort key, GSI, write sharding cho merchant lớn, idempotency key, TransactWriteItems chuyển tiền nguyên tử, và khi nào tách merchant lớn sang bảng riêng?',
+  q: 'Bảng thanh toán DynamoDB chống hot partition: partition key, sort key, GSI, write sharding cho merchant lớn, idempotency key, TransactWriteItems chuyển tiền nguyên tử. Khi nào tách merchant lớn ra bảng riêng?',
   a: `**Tóm tắt:** DynamoDB băm partition key để quyết định giao dịch nằm ở phân vùng nào, mỗi phân vùng trần khoảng 1000 WCU ghi mỗi giây. Merchant lớn ghi hàng ngàn giao dịch/giây vào cùng partition key gây hot partition và bị throttle dù bảng còn sức. Thiết kế phải chọn partition key theo truy vấn chính, dùng sort key để lấy lịch sử theo thời gian, thêm shard suffix cho merchant lớn, dùng idempotency key và TransactWriteItems để chuyển tiền nguyên tử giữa hai tài khoản, và tách merchant lớn sang bảng riêng khi đọc scatter-gather trở nên quá tốn kém.
 
 ### Hiểu nhanh
@@ -8721,7 +8721,7 @@ Với hệ thống thanh toán, tôi chọn active-passive thay vì active-activ
   id: 'aws-123',
   topic: 'aws',
   level: 'mid',
-  q: 'Hệ thống Java mới cần cơ sở dữ liệu PostgreSQL. Bạn chọn RDS PostgreSQL quản lý hay cài PostgreSQL tự tay trên EC2? So sánh chi phí thật, công sức vận hành và khi nào chọn cái nào?',
+  q: 'Hệ thống Java mới cần PostgreSQL: chọn RDS PostgreSQL quản lý hay tự cài trên EC2? So sánh chi phí thật, công sức vận hành, và khi nào chọn cái nào?',
   a: `**Tóm tắt:** RDS PostgreSQL là dịch vụ quản lý của AWS: AWS lo provision, sao lưu tự động, vá hệ điều hành, failover Multi-AZ và giám sát; bạn chỉ trả tiền instance và storage. Cài PostgreSQL tự tay trên EC2 **rẻ hơn về chi phí instance** (PostgreSQL không có phí license) nhưng bạn tự cài đặt, tự sao lưu, tự vá lỗi và tự thiết lập tính sẵn sàng — tốn nhiều công sức và dễ bỏ sót bảo mật. Dùng RDS cho hầu hết production Java; chỉ cài trên EC2 khi cần extension đặc biệt mà RDS không hỗ trợ.
 
 ### Hiểu nhanh
@@ -8924,7 +8924,7 @@ Tôi dùng Amazon CloudFront (CDN của AWS) để sao chép nội dung tĩnh (h
   id: 'aws-127',
   topic: 'aws',
   level: 'senior',
-  q: 'Thiết kế VPC cho hệ thống ngân hàng: ứng dụng Spring Boot trên ECS Fargate ở private subnet cần gọi S3 (lưu chứng từ) và Secrets Manager (lấy mật khẩu database) mà không qua Internet, đồng thời hệ thống cung cấp API tra cứu thanh toán cho đối tác doanh nghiệp qua AWS PrivateLink. Bạn chia subnet, cấu hình NAT Gateway, VPC endpoint và endpoint policy ra sao, và bảo mật cả hai chiều như thế nào?',
+  q: 'Thiết kế VPC ngân hàng: ECS Fargate ở private subnet gọi S3 và Secrets Manager mà không qua Internet, đồng thời cung cấp API cho đối tác qua PrivateLink. Bạn chia subnet, cấu hình NAT Gateway, VPC endpoint, endpoint policy ra sao, và bảo mật hai chiều thế nào?',
   a: `**Tóm tắt:** VPC ngân hàng chia thành public subnet (ALB và NAT Gateway), private subnet (ứng dụng ECS) và data subnet (RDS, không ra Internet) trên 2-3 Availability Zone. Lời gọi nội bộ tới S3 và Secrets Manager đi qua VPC endpoint trong mạng AWS (gateway endpoint cho S3, interface endpoint cho Secrets Manager với private DNS), không qua NAT Gateway và không ra Internet. Đối tác gọi API ngân hàng qua AWS PrivateLink (VPC Endpoint Services) với Network Load Balancer trước API, Security Group và endpoint policy siết chặt. Ứng dụng Java dùng IAM role + AWS SDK để lấy secret, không hard-code credential.
 
 ### Hiểu nhanh
@@ -9169,7 +9169,7 @@ Với hoá đơn 40.000 USD/tháng, tôi không cắt mù theo từng loại d�
   id: 'aws-130',
   topic: 'aws',
   level: 'senior',
-  q: 'Team 6 người có ba loại việc rất khác nhau: API thanh toán chạy 24/7 tải ổn định và nhạy cảm với độ trễ, job đối soát file chạy 25-40 phút mỗi đêm, và webhook đối tác chỉ vài chục nghìn sự kiện mỗi tháng nhưng hay bị gửi lại dồn dập. Bạn chọn ECS Fargate, Lambda hay EKS cho từng việc, tính điểm hoà vốn và vì sao không nên chọn một nền tảng duy nhất cho cả ba?',
+  q: 'API thanh toán 24/7, job đối soát 25-40 phút/đêm, webhook vài chục nghìn/tháng: chọn ECS Fargate, Lambda hay EKS cho từng việc, tính điểm hòa vốn và vì sao không chọn một nền tảng cho cả ba?',
   a: `**Tóm tắt:** Đừng chọn một nền tảng cho cả hệ thống, hãy chọn theo **hình dạng tải** của từng việc. API thanh toán luôn ấm, giữ kết nối cơ sở dữ liệu lâu và chạy liên tục nên đặt trên ECS Fargate. Webhook thưa và ngắn thì đặt trên Lambda, trả tiền theo lần gọi và tự co về gần bằng không khi không có việc. Job 25-40 phút không đặt trên Lambda vì Lambda dừng cứng ở 15 phút mỗi lần gọi; đặt trên ECS Fargate dạng task chạy theo lịch rồi tự tắt. Với team không có người chuyên Kubernetes, EKS không mang lại lợi ích gì thêm mà chỉ thêm công vận hành cluster.
 
 ### Hiểu nhanh bằng đời thường
@@ -9249,7 +9249,7 @@ Một ví điện tử 6 người trước đây chạy cả ba việc trên ECS
   id: 'aws-131',
   topic: 'aws',
   level: 'senior',
-  q: 'Bảng giao dịch DynamoDB của ví điện tử đang dùng partition key là ngày (TXN#yyyy-MM-dd) để tiện báo cáo cuối ngày. Giờ cao điểm trưa, ghi bị throttle hàng loạt dù bảng bật on-demand và dung lượng tổng còn dư. Bạn chẩn đoán nguyên nhân ra sao và sửa thiết kế khi hệ thống đang chạy production, không được dừng dịch vụ, theo từng bước nào?',
+  q: 'Bảng DynamoDB ví dùng partition key theo ngày {{TXN#yyyy-MM-dd}} nhưng giờ trưa bị throttle hàng loạt dù bật on-demand. Bạn chẩn đoán nguyên nhân và sửa thiết kế không dừng dịch vụ theo từng bước nào?',
   a: `**Tóm tắt:** Nguyên nhân là **hot partition**: mọi giao dịch của hôm nay đều có cùng một partition key theo ngày nên dồn vào một phân vùng duy nhất, chạm trần khoảng 1000 WCU của một phân vùng dù cả bảng còn dư sức. On-demand hay adaptive capacity không cứu được một partition key đơn lẻ. Cách sửa không phải đổi khoá tại chỗ (DynamoDB không cho sửa partition key của bảng đã có dữ liệu) mà là tạo bảng mới với partition key theo tài khoản, ghi song song sang cả hai bảng, di chuyển dữ liệu cũ, kiểm chứng bằng đối chiếu, rồi mới chuyển đọc sang bảng mới theo tỷ lệ tăng dần và giữ đường lui ít nhất hai tuần.
 
 ### Hiểu nhanh bằng đời thường
@@ -9331,7 +9331,7 @@ Một ví điện tử ghi khoảng 3,5 triệu giao dịch mỗi ngày, giờ t
   id: 'aws-132',
   topic: 'aws',
   level: 'lead',
-  q: '(Lead) Hệ thống thanh toán active-passive hai vùng đặt mục tiêu RTO 10 phút và RPO dưới 5 giây. Ở buổi diễn tập failover đầu tiên, thời gian khôi phục thật đo được là 47 phút. Bạn mổ xẻ vì sao con số trên giấy không thành thật, đổi RPO giây thành số giao dịch bị đe doạ ra sao, và thiết kế lại vùng chờ thế nào để lần diễn tập sau đo được khoảng 13 phút?',
+  q: 'Hệ thống thanh toán active-passive đặt RTO 10 phút, RPO dưới 5 giây, nhưng failover diễn tập đo được 47 phút. Vì sao con số trên giấy không thành thật, đổi RPO thành giao dịch bị đe doạ ra sao, và thiết kế lại vùng chờ thế nào?',
   a: `**Tóm tắt:** RTO 10 phút trên giấy thường chết vì những món tưởng đã sẵn sàng ở vùng phụ nhưng thật ra chưa hề chạy thử: secret chưa được sao chép, khoá mã hoá KMS chưa tồn tại ở vùng phụ, ảnh container chưa có ở registry vùng phụ, hàng đợi và địa chỉ callback vẫn trỏ vùng chính, và DNS TTL còn dài. Một diễn tập trung thực bóc các món đó ra thành số phút cụ thể. RPO vài giây cũng phải đổi thành số giao dịch đang trên đường sao chép chưa tới vùng phụ, để nghiệp vụ thấy rủi ro bằng tiền chứ không phải bằng giây trừu tượng. Vùng chờ được thiết kế lại bằng kiểm tra sẵn sàng liên tục: bản thân vùng phụ tự kiểm chứng mọi phụ thuộc mỗi phút, để sự cố phát hiện ở buổi diễn tập thường ngày thay vì ở đêm thảm hoạ thật.
 
 ### Hiểu nhanh bằng đời thường

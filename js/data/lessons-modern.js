@@ -455,6 +455,19 @@ String describe(Object d) {
 
 {{case Standard(Address(String city, int km), int days)}} đọc là: "nếu là Standard, bóc field {{to}} (là Address) rồi bóc tiếp {{city}}, {{km}}, và bóc {{days}}". Đây là thứ chuỗi {{if-else}} {{instanceof}} không viết gọn được — bạn phải lồng nhiều {{if}} và cast nhiều lần.
 
+~~~flow
+title: Record pattern lồng: bóc sâu một dòng
+dir: TB
+obj((Object d)) -> std{Là Standard?}
+std -> to[Bóc field to: Address]: có
+std -> days[Bóc days]: có
+std -> unk((unknown)): không
+to -> citykm[Bóc city và km]
+citykm -> out[Kết quả ghép chuỗi]
+days -> out
+~~~
+Một case lồng bóc Standard rồi Address trong cùng một dòng; days bóc ngang hàng với Address, không nằm trong Address.
+
 ### 2. Guard when: điều kiện phụ cho một nhánh
 
 Một nhánh {{case}} có thể kèm **guard** — một điều kiện boolean viết sau từ khoá {{when}}. Nếu pattern khớp nhưng guard **sai**, Java **không** chọn nhánh đó mà đi tiếp tìm nhánh khác.

@@ -4241,7 +4241,7 @@ Một fintech 3 năm, team 12 dev, modular monolith 8 module. **Triệu chứng:
     { type: 'doc', title: 'Hibernate ORM User Guide (multitenancy)', url: 'https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html' },
     { type: 'doc', title: 'PostgreSQL: Row Security Policies', url: 'https://www.postgresql.org/docs/current/ddl-rowsecurity.html' },
   ],
-  q: 'Bạn xây nền tảng SaaS (ví dụ phần mềm quản lý bán hàng hoặc core cho nhiều quỹ tín dụng) phục vụ 2.000 khách hàng doanh nghiệp. So sánh database-per-tenant, schema-per-tenant và discriminator column; triển khai với Hibernate 6 thế nào và những bẫy rò rỉ dữ liệu giữa tenant?',
+  q: 'Nền tảng SaaS phục vụ 2.000 khách hàng doanh nghiệp. So sánh database-per-tenant, schema-per-tenant và discriminator column; triển khai với Hibernate 6 thế nào, và bẫy rò rỉ dữ liệu giữa tenant?',
   a: `**Tóm tắt:** Ba mức cô lập đánh đổi giữa **an toàn/linh hoạt** và **chi phí/vận hành**. Database-per-tenant cô lập mạnh nhất, dễ đáp ứng yêu cầu khách lớn nhưng tốn tài nguyên và khó migrate hàng nghìn DB. Schema-per-tenant là trung gian. Discriminator column (một cột {{tenant_id}} trên mọi bảng) rẻ và dễ scale số tenant nhất nhưng một câu query quên điều kiện là lộ dữ liệu của khách khác. Hibernate 6 hỗ trợ cả hai kiểu: {{MultiTenantConnectionProvider}} cho DB/schema riêng, {{@TenantId}} cho discriminator. Thực tế thường **lai**: đa số tenant nhỏ dùng chung (discriminator + Row Level Security), tenant lớn hoặc yêu cầu đặc biệt có DB riêng.
 
 ### So sánh
@@ -4629,7 +4629,7 @@ Một chương trình điểm thưởng giữa ngân hàng và chuỗi bán lẻ
   id: 'design-028',
   topic: 'design',
   level: 'senior',
-  q: 'API xuất báo cáo đang chạy đồng bộ 2–5 phút: load balancer cắt ở 60 giây, người dùng bấm lại tạo báo cáo trùng, deploy giữa chừng làm mất việc. Bạn chuyển nó sang async job thế nào: hợp đồng API, bảng jobs, worker lấy việc, lease/heartbeat, reaper, báo kết quả và retry?',
+  q: 'API xuất báo cáo chạy đồng bộ 2-5 phút: LB cắt 60s, user bấm lại tạo trùng, deploy giữa chừng mất việc. Chuyển sang async job thế nào (hợp đồng API, bảng jobs, worker claim, lease/heartbeat, reaper, báo kết quả, retry)?',
   a: `**Tóm tắt:** Tách "nhận yêu cầu" khỏi "làm việc": API ghi một dòng vào bảng **jobs** rồi trả ngay **202 Accepted** kèm link trạng thái; worker lấy job bằng {{SELECT ... FOR UPDATE SKIP LOCKED}}, giữ job bằng **lease có heartbeat**, một **reaper** thu hồi job của worker đã chết. Client theo dõi qua **status API** (hoặc webhook), mọi bước đều **idempotent** và retry có **exponential backoff + jitter**.
 
 ### Vì sao đồng bộ hỏng
@@ -6205,7 +6205,7 @@ Quorum đảm bảo **giao nhau** (intersection): bất kỳ hai tập đa số 
   id: 'architecture-033',
   topic: 'architecture',
   level: 'senior',
-  q: 'Thời gian trong hệ phân tán: tại sao không thể dùng timestamp đồng hồ máy để sắp xếp sự kiện một cách đáng tin cậy? Giải thích clock skew, NTP, Lamport clock và vector clock từng bước, kèm ví dụ khi sắp xếp sai gây hậu quả trong ngân hàng/thương mại điện tử.',
+  q: 'Thời gian hệ phân tán: tại sao timestamp đồng hồ máy không sắp xếp sự kiện đáng tin cậy? Giải thích clock skew, NTP, Lamport clock và vector clock từng bước; ví dụ sắp xếp sai gây hậu quả gì?',
   a: `**Tóm tắt:** Trong hệ phân tán không có đồng hồ toàn cục hoàn hảo. Đồng hồ máy (wall clock) bị **clock skew** (lệch giữa các máy) và có thể nhảy lùi/tiến khi NTP hiệu chỉnh, nên sắp xếp sự kiện chỉ bằng timestamp máy có thể cho thứ tự sai nhân quả. **Lamport clock** cho thứ tự logic nhất quán với quan hệ "xảy ra trước" nhưng không phân biệt được hai sự kiện song song. **Vector clock** phát hiện được quan hệ nhân quả và concurrency (song song). Trong thực tế: dùng đồng hồ vật lý cho hiển thị/log gần đúng, dùng version/logical clock/HLC cho thứ tự nhân quả và giải quyết xung đột.
 
 ### Thuật ngữ nền
@@ -6497,7 +6497,7 @@ Vài giây sau không ghi thêm: cả hai hội tụ về 3
   id: 'architecture-036',
   topic: 'architecture',
   level: 'lead',
-  q: 'Thundering herd, cache stampede và retry storm: ba hiện tượng khuếch đại tải này khác nhau thế nào, cơ chế gây ra từng cái ra sao, và bạn thiết kế phòng chống bằng request coalescing, jitter, circuit breaker, load shedding như thế nào trên production?',
+  q: 'Thundering herd, cache stampede và retry storm khác nhau thế nào, và cơ chế gây ra từng cái ra sao? Thiết kế phòng chống bằng request coalescing, jitter, circuit breaker, load shedding như thế nào?',
   a: `**Tóm tắt:** **Thundering herd** (đàn thú dồn ập - nhiều tiến trình cùng thức dậy tranh một tài nguyên), **cache stampede** (cache hết hạn -> nhiều request cùng đổ về DB), và **retry storm** (lỗi -> mọi client cùng retry -> làm hệ thống tệ hơn) là ba dạng **khuếch đại tải** (load amplification): một sự kiện nhỏ tạo ra N lần công việc. Phòng chống dựa trên 4 kỹ thuật bổ trợ nhau: **request coalescing** (gộp yêu cầu trùng), **jitter** (ngẫu nhiên hóa thời điểm), **circuit breaker** (ngắt mạch khi downstream lỗi), **load shedding** (chủ động từ chối bớt khi quá tải).
 
 ### Thuật ngữ nền
@@ -6629,7 +6629,7 @@ Mỗi lớp chặn một dạng khuếch đại; không có lớp nào thay th�
   id: 'architecture-037',
   topic: 'architecture',
   level: 'lead',
-  q: 'Ở góc độ lead, bạn chọn cơ chế phối hợp phân tán nào cho từng bài toán: Redis lock, etcd/ZooKeeper lease, hay ràng buộc DB? Phân tích trade-off qua case leader election của scheduler, claim job, và cập nhật tồn kho - kèm cơ chế lease/heartbeat/fencing end-to-end.',
+  q: 'Bạn chọn cơ chế phối hợp phân tán cho leader election, claim job, và cập nhật tồn kho thế nào (Redis lock, etcd/ZooKeeper lease, DB constraint)? Trade-off và cơ chế lease/heartbeat/fencing?',
   a: `**Tóm tắt:** Không có "distributed lock tốt nhất", chỉ có cơ chế **đủ đúng** cho từng mức hậu quả. Lead cần chọn theo câu hỏi: "nếu hai tiến trình cùng chạy, thiệt hại là gì?". Trùng job báo cáo (gây tốn CPU) chấp nhận best-effort; trùng trừ tiền là thảm họa - phải có fencing ở tầng dữ liệu. Ba họ công cụ: **Redis lock** (rẻ, nhanh, best-effort), **etcd/ZooKeeper** (consensus, lease + session, phù hợp leader election/coordination), **DB constraint/transaction** (nguồn sự thật, fencing tự nhiên bằng điều kiện/version).
 
 ### Khung ra quyết định
@@ -6730,7 +6730,7 @@ Nếu phải phối hợp nhiều hệ thống (giữ kho ở inventory-service,
   id: 'architecture-038',
   topic: 'architecture',
   level: 'lead',
-  q: 'Giải thích linearizability sâu hơn ở mức cơ chế: read/write quorum, leader-based read, và vì sao đọc từ replica có thể trả dữ liệu cũ dù ghi đã "thành công"? Phân tích đánh đổi latency vs correctness trong ngân hàng (đọc số dư) và thương mại điện tử (xác nhận đơn) qua từng lựa chọn kỹ thuật.',
+  q: 'Giải thích linearizability ở mức cơ chế (read/write quorum, leader-based read): vì sao đọc từ replica có thể trả dữ liệu cũ dù ghi đã thành công? Bạn đánh đổi latency và correctness thế nào cho ngân hàng (đọc số dư) và thương mại điện tử (xác nhận đơn)?',
   a: `**Tóm tắt:** Một ghi được "thành công" chưa chắc mọi nơi đọc thấy ngay - điều đó phụ thuộc vào **đường đọc** và **mô hình nhất quán**. Linearizable (tuyến tính hóa - đọc luôn thấy ghi mới nhất đã hoàn tất theo thời gian thực) đạt được bằng cách buộc đọc và ghi đi qua cùng một thứ tự toàn cục (leader/quorum có phối hợp). Đọc từ replica rẻ và nhanh nhưng có thể stale (cũ) do replication lag. Lead phải chọn theo tác động nghiệp vụ: đọc số dư để quyết định cho rút tiền phải linearizable; hiển thị "đơn đã đặt" có thể read-your-writes; danh sách gợi ý chỉ cần eventual.
 
 ### Cơ chế 1: Leader-based replication và cửa sổ stale
@@ -7442,7 +7442,7 @@ Triệu chứng: hệ thống ví điện tử có {{WalletManager}} 3.200 dòng
   id: 'design-049',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế hệ thống thông báo đa kênh (push/SMS/email): cùng nội dung có thể đi qua nhiều kênh, cần dedupe (không gửi trùng) và retry (kênh lỗi thì thử kênh khác/sau), đồng thời giữ thứ tự và không làm mất tin nhắn. Giải thích luồng dữ liệu, khóa idempotency, outbox và cách worker xử lý lỗi từng kênh.',
+  q: 'Thiết kế hệ thống thông báo đa kênh (push/SMS/email): cùng nội dung có thể đi qua nhiều kênh, cần dedupe (không gửi trùng) và retry (kênh lỗi thì thử kênh khác/sau). Luồng dữ liệu, khóa idempotency, outbox và cách worker xử lý lỗi từng kênh thế nào?',
   a: `**Tóm tắt:** Mỗi thông báo có một idempotency key do client tạo. Trong một transaction DB, ghi bản ghi idempotency (unique constraint), tạo notification và ghi sự kiện vào bảng outbox cùng lúc. Worker đọc outbox, gửi qua kênh ưu tiên; nếu kênh lỗi thì retry với backoff hoặc chuyển kênh phụ, và đánh dấu tin nhắn đã gửi. Dedupe dùng khóa xử lý đã hoàn thành để cùng tin nhắn không được gửi hai lần ngay cả khi worker xử lý lại.
 
 ### Luồng dữ liệu từng bước
@@ -8394,7 +8394,7 @@ Một sản phẩm Java có 6 tính năng AI gọi SDK trực tiếp ở 14 clas
   id: 'architecture-050',
   topic: 'architecture',
   level: 'senior',
-  q: 'Knowledge base RAG lấy tài liệu từ wiki, object storage và hệ thống nghiệp vụ vốn thay đổi thường xuyên. Bạn thiết kế pipeline phát hiện cập nhật/xóa, nạp lại idempotent và chuyển phiên bản embedding mà không phục vụ chunk cũ hoặc mất dữ liệu thế nào?',
+  q: 'Knowledge base RAG lấy từ wiki, object storage và hệ thống nghiệp vụ thay đổi thường xuyên: pipeline phát hiện cập nhật/xóa và nạp lại idempotent thế nào? Chuyển phiên bản embedding mà không phục vụ chunk cũ hoặc mất dữ liệu ra sao?',
   a: `**Tóm tắt:** Pipeline knowledge base biến tài liệu nguồn thành các chunk có metadata và embedding để truy xuất; nguồn chuẩn vẫn là hệ thống tài liệu, không phải vector index. Tôi dùng sự kiện thay đổi bền vững hoặc quét đối soát, xử lý mỗi tài liệu theo ID + revision để retry không nhân bản, lan truyền cả cập nhật lẫn xóa/quyền truy cập, và theo dõi độ trễ index. Khi đổi embedding model, tạo index có version mới, backfill, kiểm tra chất lượng rồi chuyển truy vấn có kiểm soát; không trộn embedding khác không gian trong cùng index.
 
 ### Luồng và lý do mỗi bước riêng
@@ -9691,7 +9691,7 @@ Hệ thống cache session cho 5 triệu user online, 4 node Redis (mỗi node 3
   id: 'architecture-058',
   topic: 'architecture',
   level: 'lead',
-  q: 'Leader election (bầu chọn leader — chọn một node làm "trưởng" điều phối) hoạt động thế nào trong hệ phân tán? Split brain (não phân đôi — cụm bị chia làm hai phần, mỗi phần tự bầu leader riêng) là gì, vì sao nguy hiểm và làm sao phòng tránh?',
+  q: 'Leader election (bầu chọn leader) hoạt động thế nào trong hệ phân tán; Split brain là gì, vì sao nguy hiểm và làm sao phòng tránh?',
   a: `**Tóm tắt:** Leader election (bầu chọn leader — cơ chế để tại mỗi thời điểm chỉ một node giữ vai trò điều phối ghi/ra quyết định) thường dựa trên đa số phiếu (quorum — hơn N/2 node). Split brain (não phân đôi — network partition chia cụm thành hai nhóm, mỗi nhóm tự bầu leader riêng) cực kỳ nguy hiểm vì gây ghi xung đột; phòng tránh bằng quorum bắt buộc và fencing (rào chắn, ngăn leader cũ tác động tài nguyên).
 
 ### Vì sao cần Leader election?
@@ -10642,7 +10642,7 @@ Query -> Hybrid Retriever (BM25 + Vector) -> Candidate List (Top-100) -> Reranke
   id: 'architecture-065',
   topic: 'architecture',
   level: 'senior',
-  q: 'Thiết kế chatbot hỗ trợ khách hàng ngân hàng dựa trên RAG (tìm kiếm bổ trợ sinh tạo): ingest tài liệu nội bộ, vector store, quyền truy cập theo từng khách hàng, và audit mọi tương tác. Giải thích luồng dữ liệu, cách lọc quyền trước khi đưa ngữ cảnh vào mô hình, và đảm bảo không rò rỉ thông tin khách hàng.',
+  q: 'Thiết kế chatbot ngân hàng dựa trên RAG: ingest tài liệu nội bộ, vector store, quyền theo từng khách và audit mọi tương tác. Bạn giải thích luồng dữ liệu, cách lọc quyền trước khi đưa ngữ cảnh vào mô hình và đảm bảo không rò rỉ thông tin khách thế nào?',
   a: `**Tóm tắt:** Chatbot RAG cho ngân hàng kết hợp truy xuất tài liệu nội bộ và khả năng sinh ngôn ngữ của mô hình lớn để giảm ảo tưởng. Luồng: ingest tài liệu → chunking → embedding → vector store kèm metadata quyền truy cập → khi khách hàng hỏi, truy xuất hybrid theo quyền của khách hàng → rerank → đưa ngữ cảnh đã lọc vào prompt → mô hình sinh câu trả lời → ghi audit toàn bộ prompt, tài liệu được dùng và câu trả lời. Bảo mật bằng cách lọc vector theo role/khách hàng trước khi tính khoảng cách, và mask PII trước khi gửi cho mô hình bên thứ ba.
 
 ### Thành phần hệ thống
@@ -10850,7 +10850,7 @@ Sàn thương mại có 10 triệu sản phẩm, 50.000 truy vấn/giây. Ban đ
   id: 'design-057',
   topic: 'design',
   level: 'senior',
-  q: 'Bạn thiết kế lớp cache cho một hệ thống thương mại điện tử gồm ba loại dữ liệu: catalog sản phẩm (đọc rất nhiều, ghi ít), số dư ví điện tử (ghi liên tục, không được sai), và cấu hình tính năng feature flag (đổi phải có hiệu lực ngay). Với mỗi loại, bạn chọn cache-aside, write-through hay không cache? Giải thích race giữa đọc-miss và ghi, cùng yêu cầu read-your-writes.',
+  q: 'Catalog đọc nhiều ghi ít, số dư ví ghi liên tục không được sai, feature flag đổi phải hiệu lực ngay. Mỗi loại chọn cache-aside, write-through hay không cache, và bạn xử lý race đọc-miss/read-your-writes thế nào?',
   a: `**Tóm tắt:** Cache-aside (app tự đọc cache, miss thì đọc DB rồi nạp lại) là mặc định cho dữ liệu đọc nhiều như catalog. Write-through (ghi xuyên qua cache xuống DB) hợp khi cần đọc-ngay-sau-ghi và cache là nguồn chính. Với dữ liệu tiền như số dư ví thì **không cache** — đọc thẳng DB. Feature flag dùng cache local TTL cực ngắn hoặc pub/sub. Ba mô hình khác nhau ở chỗ ai chịu trách nhiệm nạp và làm mới cache.
 
 ### Ba mô hình trong một câu
@@ -11109,7 +11109,7 @@ Flash sale, product:123 nhận 300k req/s. Một node Redis (8 vCPU) đạt 100%
   id: 'design-060',
   topic: 'design',
   level: 'senior',
-  q: 'Bạn cần chống xử lý trùng khi một job thanh toán chạy trên nhiều instance. Redis SET NX PX trông đủ, nhưng vì sao Redlock gây tranh cãi? Khi nào bạn không dùng lock phân tán mà chọn cách khác? Vẽ luồng kịch bản GC pause làm mất lock.',
+  q: '{{SET NX PX}} trên Redis tưởng đủ để chống xử lý trùng khi job thanh toán chạy nhiều instance, nhưng vì sao Redlock vẫn gây tranh cãi? Khi nào bạn không dùng lock phân tán mà chọn cách khác (kể cả kịch bản GC pause làm mất lock)?',
   a: `**Tóm tắt:** Lock phân tán cho nhiều process loại trừ lẫn nhau. Redis SET NX PX cộng token là đủ để "giảm khả năng hai worker chạy cùng lúc", nhưng **không đủ để đảm bảo đúng tuyệt đối**: client có thể bị GC pause dài hơn TTL, lock hết hạn, client khác vào, rồi client cũ ghi đè. Redlock (nhiều node Redis) giảm rủi ro mất node nhưng vẫn dựa vào đồng hồ và không có fencing. Với tiền, hãy dùng idempotency key, conditional update, hoặc single consumer thay vì lock.
 
 ### Redis lock cơ bản
@@ -11493,7 +11493,7 @@ Một campaign fraud dùng device farm: velocity rule phát hiện 50 giao dịc
   id: 'design-066',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế hệ thống phân công và điều phối công việc (task) cho 5.000 nhân viên vận hành của một công ty fintech: mỗi ticket phải được gán cho người phù hợp, tôn trọng tải và kỹ năng, có leo thang (escalation) khi quá hạn, và mọi thao tác phải để lại audit trail. Bạn thiết kế luồng gán, tính ưu tiên và cách xử lý khi hàng đợi dồn.',
+  q: 'Thiết kế phân công ticket cho 5.000 nhân viên vận hành fintech: mỗi ticket gán đúng người theo kỹ năng và tải, leo thang khi quá hạn, mọi thao tác có audit trail. Bạn thiết kế luồng gán, ưu tiên và xử lý khi hàng đợi dồn thế nào?',
   a: `**Tóm tắt:** Dispatcher chạy **vòng lặp reconcile** (định kỳ đối chiếu trạng thái) với DB là nguồn sự thật: mỗi tick, query những ticket chưa gán hoặc cần gán lại, chấm điểm từng (ticket, agent) theo **năng lực, tải, SLA còn lại và sticky**, chọn cặp tốt nhất rồi commit gán kèm một bản ghi audit **append-only**. Điểm mấu chốt là **idempotency + versioning** để nhiều instance không gán trùng, **reactive rebalance** chứ không phải cân bằng tĩnh, và **escalation theo thời gian (timer + scan)** để không ticket nào bị bỏ quên.
 
 ### 1. Làm rõ yêu cầu — vì sao phải hỏi trước khi vẽ
@@ -11590,7 +11590,7 @@ Triệu chứng: Thứ Hai đầu tuần, 9h15, tồn 4.000 ticket chưa gán d�
   id: 'design-067',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế nền tảng notification đa kênh (push, SMS, email, webhook) phục vụ 10 triệu thông báo mỗi ngày. Yêu cầu: không gửi trùng, kênh lỗi thì thử lại hoặc chuyển kênh, tôn trọng tần suất (frequency cap) và danh sách opt-out, có template nhiều ngôn ngữ, và theo dõi trạng thái gửi (delivered/failed) để đối soát. Bạn thiết kế luồng dữ liệu và cách chọn kênh dự phòng.',
+  q: 'Thiết kế notification đa kênh (push/SMS/email/webhook) 10 triệu/ngày: chống trùng, retry/chuyển kênh, frequency cap/opt-out, template đa ngôn ngữ và theo dõi trạng thái gửi thế nào?',
   a: `**Tóm tắt:** Dùng kiến trúc **queue theo kênh** (mỗi kênh một hàng đợi riêng vì SLA và nhà cung cấp khác nhau), **outbox pattern** để ghi "cần gửi" cùng transaction nghiệp vụ (không mất thông báo), **idempotency key + dedupe** để không gửi trùng, và một **orchestrator** chọn kênh theo subscription → frequency cap → opt-out → provider health. Gửi theo kiểu at-least-once rồi khử trùng ở đầu provider, retry backoff + circuit breaker, và ghi từng trạng thái vào một bảng {{notification_status}} để đối soát.
 
 ### 1. Ước lượng để chọn kiến trúc
@@ -12013,7 +12013,7 @@ Triệu chứng: hệ thống đơn hàng 2 triệu đơn/ngày, query "đơn c�
   id: 'design-069',
   topic: 'design',
   level: 'senior',
-  q: 'Thiết kế hệ thống audit trail (nhật ký kiểm toán) cho thay đổi trạng thái đơn hàng hoặc task. Hãy trình bày event sourcing là gì, cách lưu sự kiện để không bao giờ mất lịch sử, làm sao replay để khôi phục trạng thái vào bất kỳ thời điểm nào, và cách xem trạng thái tại thời điểm T (time travel).',
+  q: 'Thiết kế hệ thống audit trail (nhật ký kiểm toán). Bạn trình bày event sourcing là gì, cách lưu sự kiện để không bao giờ mất lịch sử, làm sao replay để khôi phục trạng thái vào bất kỳ thời điểm nào, và cách xem trạng thái tại thời điểm T (time travel) thế nào?',
   a: `**Tóm tắt:** Event sourcing là kỹ thuật không lưu chỉ trạng thái cuối cùng, mà lưu toàn bộ các sự kiện đã làm thay đổi trạng thái theo thứ tự xảy ra. Với audit trail, mỗi thay đổi (tạo đơn, chuyển PENDING sang PAID, hủy task…) là một sự kiện bất biến, ghi vào event store. Để xem trạng thái vào thời điểm T, ta replay các sự kiện từ đầu cho đến T. Bảng trạng thái hiện tại chỉ là bản chiếu (projection), có thể xây lại từ event store bất cứ lúc nào.
 
 ### Event sourcing và audit trail là gì
@@ -12613,7 +12613,7 @@ Một ngân hàng số có 40 triệu giao dịch, tra cứu sao kê bằng ES. 
   id: 'architecture-075',
   topic: 'architecture',
   level: 'lead',
-  q: 'Một hệ thống cần đủ sẵn sàng, mở rộng, dễ bảo trì, dễ quan sát, bảo mật và dễ kiểm thử cùng lúc — nhưng bạn không thể tối ưu tất cả. Bạn định nghĩa và chọn thuộc tính kiến trúc (architectural characteristics, gọi tắt là -ilities) ra sao cho sản phẩm Java, và ví dụ khi nào ưu tiên cái nào?',
+  q: 'Hệ thống cần sẵn sàng, mở rộng, bảo trì, quan sát, bảo mật và kiểm thử cùng lúc nhưng không tối ưu tất cả được. Bạn định nghĩa và ưu tiên các thuộc tính kiến trúc (-ilities) cho sản phẩm Java thế nào, và khi nào ưu tiên cái nào?',
   a: `**Tóm tắt:** Thuộc tính kiến trúc là các đặc tính phi chức năng của hệ thống: sẵn sàng, mở rộng, bảo trì, quan sát, bảo mật và kiểm thử. Không có hệ thống tối ưu tất cả cùng lúc; kiến trúc sư phải xác định thuộc tính quan trọng nhất cho từng nghiệp vụ, đo bằng số liệu và chấp nhận trade-off.
 
 ### Các thuộc tính phổ biến và định nghĩa
@@ -13188,7 +13188,7 @@ Em làm cho việc tách monolith có số liệu bằng cách đặt một rout
   id: 'architecture-080',
   topic: 'architecture',
   level: 'lead',
-  q: 'Bạn viết ADR (Architecture Decision Record) cho quyết định kiến trúc lớn, rồi vài tháng sau một "review trigger" kích hoạt buộc phải đảo quyết định. Ở góc lead, bạn quản lý việc đảo quyết định thế nào: viết ADR supersede ra sao, xử lý sunk cost và giữ niềm tin team? Cho ví dụ ADR cụ thể.',
+  q: 'Bạn viết ADR cho quyết định kiến trúc lớn, vài tháng sau review trigger buộc phải đảo quyết định. Ở góc lead, bạn viết ADR supersede thế nào, xử lý sunk cost và giữ niềm tin team? Cho ví dụ ADR cụ thể.',
   a: `**Tóm tắt:** Ở góc lead, ADR không phải văn bản "chốt một lần rồi cất", mà là **nhật ký quyết định sống**: khi một điều kiện đo được (review trigger) xảy ra, bạn viết **ADR mới supersede (thay thế) ADR cũ**, không sửa ADR cũ, và nêu rõ **vì sao dữ liệu đã đổi**. Kỹ năng lead là xử lý **sunk cost (chi phí đã bỏ ra không lấy lại được)** một cách trung thực: thừa nhận quyết định cũ từng đúng với bối cảnh cũ, và đổi hướng dựa trên bằng chứng mới — không vì sĩ diện mà giữ quyết định sai.
 
 ### Cái gì → vì sao cần
@@ -13624,7 +13624,7 @@ Cutover path đọc dùng routing facade với feature flag, nhưng path ghi ph�
   id: 'architecture-083',
   topic: 'architecture',
   level: 'lead',
-  q: 'Làm sao đưa ADR (Architecture Decision Record) từ "văn bản tùy ý mỗi người viết một kiểu" thành quy trình của team 8 người: template gì, ai viết, khi nào bắt buộc, lưu ở đâu, và ví dụ ADR quyết định "build vs buy" một component (ví dụ search engine hoặc email provider)?',
+  q: 'Đưa ADR từ văn bản tùy ý thành quy trình team 8 người: template gì, ai viết, khi nào bắt buộc, lưu ở đâu, ví dụ ADR quyết định build vs buy component (search engine/email provider)?',
   a: `**Tóm tắt:** ADR không phải tài liệu thiết kế nặng nề, mà là ghi lại **một quyết định kiến trúc, tại sao chọn, và các hậu quả** để sáu tháng sau người mới đọc được. Ở team tám người, quy trình nhẹ là template cố định (Status, Context, Decision, Consequences, Review trigger), người tham gia quyết định viết, lưu trong repo bên cạnh code, và chỉ bắt buộc viết cho quyết định lớn (thay đổi cơ sở dữ liệu, chọn vendor, tách service, thay đổi luồng dữ liệu chính).
 
 ### Cái gì → vì sao cần
@@ -13795,7 +13795,7 @@ Tôi dùng outbox pattern: lưu invoice và outbox_event cùng transaction. Work
   id: 'architecture-084',
   topic: 'architecture',
   level: 'senior',
-  q: 'Monolith của bạn dùng chung một PostgreSQL cho mọi module. Khi tách microservices, ranh giới dữ liệu mới là phần khó nhất chứ không phải code. Bạn thiết kế chiến lược tách dữ liệu thế nào: database per service, khóa ngoại và join liên service, và giai đoạn "shared database" tạm thời trong strangler?',
+  q: 'Khi tách microservices, ranh giới dữ liệu mới là phần khó nhất chứ không phải code. Bạn thiết kế chiến lược tách dữ liệu thế nào: database per service, khóa ngoại và join liên service, và giai đoạn shared database tạm thời trong strangler?',
   a: `**Tóm tắt:** Tách microservices thất bại thường vì dữ liệu chứ không vì code: một PostgreSQL dùng chung biến mọi service thành "distributed monolith" (monolith phân tán) vì chúng vẫn ghim vào nhau qua bảng và khóa ngoại. Chiến lược đúng là **database per service** (mỗi service sở hữu dữ liệu riêng, không service nào đọc hay ghi bảng của service khác), thay khóa ngoại liên service bằng **tham chiếu lỏng + đối soát (reconciliation)**, và trong giai đoạn strangler chấp nhận **shared database tạm thời** nhưng phải đo "số bảng dùng chung" giảm dần về 0.
 
 ### Cái gì → vì sao cần
@@ -13857,7 +13857,7 @@ Em coi ranh giới dữ liệu là phần khó nhất khi tách microservices, k
   id: 'architecture-085',
   topic: 'architecture',
   level: 'lead',
-  q: 'Bạn viết ADR với review trigger, nhưng trigger thường nằm im vì không ai canh. Ở góc lead, bạn biến review trigger thành "fitness function" (hàm kiểm kiến trúc tự động) chạy trong CI và SLO để kiến trúc không mục. Thiết kế cơ chế, viết một ADR mẫu có fitness function, và xử lý thế nào khi fitness function đỏ?',
+  q: 'Review trigger trong ADR thường nằm im vì không ai canh. Bạn biến nó thành fitness function trong CI/SLO thế nào (viết ADR mẫu), và xử lý ra sao khi nó đỏ?',
   a: `**Tóm tắt:** Review trigger trong ADR dễ chết vì phụ thuộc con người nhớ canh. **Fitness function** (hàm thể dục kiến trúc — một kiểm tra tự động chạy trong CI hoặc định kỳ để bảo đảm một thuộc tính kiến trúc còn đúng) biến trigger thành mã: ArchUnit chặn ranh giới module, consumer-driven contract chặn phá API, alert SLO chặn trôi hiệu năng. ADR mẫu phải ghi rõ **metric + ngưỡng + hành động khi đỏ**, và khi đỏ thì đó là "điều kiện đã đổi", chạy quy trình supersede chứ không tắt checker cho yên.
 
 ### Cái gì → vì sao cần
@@ -13929,7 +13929,7 @@ Em biến review trigger trong ADR thành fitness function để trigger không 
   id: 'architecture-086',
   topic: 'architecture',
   level: 'senior',
-  q: 'Bạn phải tách nhiều module của monolith qua nhiều tháng (strangler), không thể tách hết cùng lúc. Bạn chọn module nào tách trước dựa trên số liệu nào (churn, coupling, blast radius, giá trị kinh doanh) và sắp thứ tự ra sao? Giải thích cách đo từng chỉ số bằng công cụ thật.',
+  q: 'Tách module của monolith qua nhiều tháng (strangler), không thể tách hết cùng lúc. Bạn chọn module nào tách trước dựa trên churn, coupling, blast radius, giá trị kinh doanh, và sắp thứ tự ra sao? Cách đo từng chỉ số bằng công cụ thật?',
   a: `**Tóm tắt:** Thứ tự tách quyết định thành công: tách nhầm module "rốn" (coupling cao, churn thấp) trước sẽ kéo theo cả hệ và đình trệ. Dùng số liệu: **churn** (tần suất đổi, đo bằng git log), **coupling** (số phụ thuộc, đo bằng ArchUnit/jdeps), **blast radius** (bán kính ảnh hưởng lan), và **giá trị kinh doanh**. Tách trước module **coupling thấp, churn cao, giá trị cao** (dễ cắt, nhiều lợi ích); để lại module rốn cho cuối, khi các module khác đã lỏng phụ thuộc.
 
 ### Cái gì → vì sao cần
@@ -14151,7 +14151,7 @@ Với em, tách modular monolith thành microservice chỉ đúng khi có số l
   id: 'architecture-088',
   topic: 'architecture',
   level: 'senior',
-  q: 'Module đơn hàng trong monolith cần đổi schema (thêm trường bắt buộc, đổi kiểu cột) trong khi hệ cũ và hệ mới cùng chạy qua Strangler Fig. Bạn thiết kế expand/contract (parallel change) thế nào: thêm cột mới, dual-write, backfill dữ liệu, xóa cột cũ, và cổng cutover cho path ghi?',
+  q: 'Module đơn hàng trong monolith cần đổi schema (thêm trường bắt buộc, đổi kiểu cột) khi hệ cũ và hệ mới cùng chạy qua Strangler Fig. Bạn thiết kế expand/contract (dual-write, backfill, xoá cột cũ, cutover) thế nào?',
   a: `**Tóm tắt:** Khi tách module qua Strangler Fig, schema cơ sở dữ liệu không thể đổi một lần vì hệ cũ và hệ mới cùng chạy. Dùng **expand/contract (parallel change)**: thêm cột mới bên cạnh cột cũ, dual-write ghi cả hai, backfill dữ liệu lịch sử, xóa cột cũ sau khi hệ mới ổn định. Mỗi bước là một migration nhỏ, có thể rollback, không downtime.
 
 ### Cái gì → vì sao cần
@@ -14990,7 +14990,7 @@ Domain event sống trong một bounded context và được phát trong cùng t
   id: 'architecture-093',
   topic: 'architecture',
   level: 'senior',
-  q: 'Hệ thống gọi 3 service downstream (tên khách hàng, đơn hàng, tồn kho) đồng bộ trong một request. Một service downstream bị chậm làm toàn bộ request server treo, luồng Request hết và hệ thống sập lan truyền. Giải thích circuit breaker, bulkhead và retry hoạt động từng bước, kèm code Java (Resilience4j) và khi nào dùng cái nào.',
+  q: 'Một request gọi đồng bộ 3 service downstream, một service chậm làm treo hết request. Circuit breaker, bulkhead và retry (Resilience4j) hoạt động thế nào, và khi nào dùng cái nào?',
   a: `**Tóm tắt:** Khi gọi nhiều service downstream đồng bộ, một service chậm hoặc lỗi sẽ **lan truyền sự cố** (cascading failure): luồng request của hệ chủ bị chiếm hết, các request khác không thể xử lý dù downstream của chúng vẫn ổn. **Circuit breaker** ngắt gọi khi tỷ lệ lỗi vượt ngưỡng, cho downstream thời gian hồi phục; **Bulkhead** tách pool luồng/kết nối cho mỗi downstream nên một downstream hỏng không ảnh hưởng downstream khác; **Retry** với backoff lùi xử lý lỗi tạm thời (mạng giật). Ba pattern này dùng với nhau trong Resilience4j (Spring Boot 3) để hệ thống chịu lỗi được.
 
 ### Cơ chế từng bước
@@ -15086,7 +15086,7 @@ Khi gọi nhiều service downstream đồng bộ, một service chậm sẽ chi
   id: 'architecture-094',
   topic: 'architecture',
   level: 'senior',
-  q: 'Hệ thống có đọc nhiều hơn ghi (read-heavy), bạn thêm read replica để phân tải nhưng gặp vấn đề đọc dữ liệu cũ (replication lag), kết nối DB hết pool và transaction chạy dài khóa replica. Thiết kế read/write splitting, tuning HikariCP và xử lý đọc sau ghi (read-your-writes) thế nào?',
+  q: 'Read-heavy nhưng thêm read replica thì đọc dữ liệu cũ (replication lag), hết connection và transaction dài khóa replica. Thiết kế read/write splitting, tuning HikariCP và read-your-writes thế nào?',
   a: `**Tóm tắt:** Read replica giảm tải đọc cho DB chính nhưng gây replication lag và complexity thêm routing đọc/ghi. Thiết kế cần: (1) routing read/write rõ ràng (DataSource routing hoặc annotation), (2) HikariCP tuning riêng cho primary và replica (pool size, timeout, validationQuery), (3) xử lý read-your-writes (đọc primary ngay sau ghi trong khoảng thời gian ngắn), (4) phát hiện và xử lý replication lag (ngừng route đọc replica nếu lag quá ngưỡng). Mỗi replica là một DataSource riêng trong Spring Boot.
 
 ### Kiến trúc read/write splitting
