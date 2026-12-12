@@ -1,6 +1,6 @@
 # T3514 — Làm rõ đề câu hỏi khó đọc (lô stems-10, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-10.json`
 
@@ -37,3 +37,7 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại đề (q_new) cho 40 câu trong lô stems-10 (mọi câu đều dài >220 ký tự nên đều cần viết lại); mỗi q_new một dòng, dài nhất 204 ký tự (mục tiêu ≤ 200, tối đa 260), mọi `why` ≤ 59 ký tự.
+- Rà lại toàn bộ file đầu ra có sẵn từ lần chạy trước: giữ các đề đã rõ, rút gọn/sửa đề còn dài, sửa lỗi câu hỏi ở sql-069 (đoạn "từ Java lại mất" bị lỗi) và jpa-047 ("xin id" → "hoạt động thế nào").
+- `node scripts/readability/check.js logs/readability/out/stems-10.json` → `OK — 40 dòng hợp lệ`.
+- `node scripts/validate.js` (toàn dự án) vẫn báo lỗi ở các file `js/` không thuộc lô này (vd q-java.js lỗi cú pháp/ký tự lạ, q-scenario.js, related id thiếu ở bugs/lessons/path, index-light.js cũ) — lỗi có sẵn của worktree dùng chung, không do thay đổi của task này (task chỉ ghi `logs/readability/out/stems-10.json`, không sửa `js/`). Integrator xử lý khi tích hợp.
