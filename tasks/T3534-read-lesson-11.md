@@ -1,6 +1,6 @@
 # T3534 — Thêm sơ đồ cho bài học (lô lesson-11: lesson-spring-002, lesson-spring-003, lesson-spring-004, lesson-spring-005, lesson-spring-007, lesson-spring-013, lesson-spring-018, lesson-spring-019)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-11.json`
 
