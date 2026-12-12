@@ -1,6 +1,6 @@
 # T3498 — Thêm dấu tiếng Việt (lô dia-lab-02: lab-gc-054, lab-gc-055)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lab-02/`
 
@@ -20,3 +20,5 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã tạo 4 file (lab-gc-054/lab-gc-055 × scenario/answer) trong `logs/readability/out/dia-lab-02/` và thêm dấu tiếng Việt (chỉ thêm dấu: mỗi từ mới strip khớp bản cũ). Đã chạy `node scripts/readability/check.js logs/readability/out/dia-lab-02` → `OK — 4 dòng hợp lệ`, không còn file "chưa đổi gì". `node scripts/validate.js` có nhiều lỗi có sẵn trong file ngoài phạm vi task này (js/data q-java/q-scenario, path.js, related-index, labs-incident.clean.js...) — không sửa vì ngoài Owns.
