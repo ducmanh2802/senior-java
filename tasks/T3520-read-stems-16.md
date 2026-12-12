@@ -1,6 +1,6 @@
 # T3520 — Làm rõ đề câu hỏi khó đọc (lô stems-16, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-16.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã viết lại q_new cho tất cả 40 câu trong lô stems-16 (không bỏ qua câu nào: mọi câu đều dài >220 ký tự và/hoặc >2 ý hỏi). Mỗi q_new giữ dữ kiện đáp án (con số, tên sản phẩm/tính năng), tối đa 2 ý hỏi, ≤ 220 ký tự, tiếng Việt có dấu, không backtick/${/{} trong {{}}. `node scripts/readability/check.js logs/readability/out/stems-16.json` → OK — 40 dòng hợp lệ. Số đã làm: 40, bỏ qua: 0.
