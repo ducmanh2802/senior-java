@@ -1,6 +1,6 @@
 # T3535 — Thêm sơ đồ cho bài học (lô lesson-12: lesson-spring-020, lesson-spring-021, lesson-spring-022, lesson-spring-023, lesson-spring-024, lesson-spring-025, lesson-spring-026, lesson-spring-028)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-12.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm: 8/8 bài, mỗi bài 1 sơ đồ chèn sau dòng giải thích khái niệm (insert_after, field body). Bỏ qua: 0 bài.
+  - lesson-spring-020: flow annotation → advisor → auto proxy creator → proxy vào singleton cache.
+  - lesson-spring-021: seq request(n) — subscriber xin 2, nhận 2, xin tiếp, tới onComplete đúng một lần.
+  - lesson-spring-022: flow quyết định cùng module / internal / service công khai.
+  - lesson-spring-023: flow vòng đời bean tạo → init → tạo proxy → sẵn sàng → huỷ.
+  - lesson-spring-024: flow đối chiếu qua proxy chạy nền với gọi this chạy đồng bộ.
+  - lesson-spring-025: flow BFPP sửa bản thiết kế trước khi đóng băng với BPP sửa object sau tạo.
+  - lesson-spring-026: flow StructuredTaskScope ShutdownOnFailure: một con lỗi thì interrupt anh em.
+  - lesson-spring-028: flow số liệu Little 83/giây × 2 giây = 166 thread, pool 20 thiếu nên queue phình và đầy sau ~68 giây (bài đã có ASCII cho anatomy core→queue→max nên hình mới tập trung vào phần tính pool).
+- Kết quả: `node scripts/readability/check.js logs/readability/out/lesson-12.json` in `OK — 8 dòng hợp lệ (lesson-12.json)`. Không sửa file nào trong js/.
+- `node scripts/validate.js` còn 1 lỗi từ file ngoài phạm vi task, không do lô này gây ra: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file đang untracked, thuộc agent khác).
