@@ -3384,6 +3384,12 @@ window.DATA_INDEX = {
     ["osnet-038","osnet","mid"],
     ["osnet-039","osnet","mid"],
     ["osnet-040","osnet","mid"],
+    ["patterns-001","patterns","mid"],
+    ["patterns-002","patterns","senior"],
+    ["patterns-003","patterns","senior"],
+    ["patterns-004","patterns","mid"],
+    ["patterns-005","patterns","senior"],
+    ["patterns-006","patterns","lead"],
   ],
   algos: [
     {"id":"algo-001","title":"Two Sum","difficulty":"easy","pattern":"Hash Map"},
