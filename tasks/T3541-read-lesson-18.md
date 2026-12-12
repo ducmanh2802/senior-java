@@ -1,6 +1,6 @@
 # T3541 — Thêm sơ đồ cho bài học (lô lesson-18: lesson-db-015, lesson-db-018, lesson-db-019, lesson-db-020, lesson-db-021, lesson-db-022, lesson-db-023, lesson-db-024)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-18.json`
 
@@ -44,3 +44,5 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 mục trong `logs/readability/out/lesson-18.json`, bỏ qua 0 mục. Mỗi bài một sơ đồ ~~~flow chèn sau dòng giải thích khái niệm chính: 015 cây quyết định leftmost prefix; 018 cây chọn RDB/AOF (bài đã có ~~~seq cho event loop nên bổ sung nhánh lưu bền); 019 luồng kiểm tra hết hạn lazy trong GET; 020 SSI phát hiện cấu trúc nguy hiểm rồi abort 40001; 021 cây quyết định HOT/non-HOT; 022 đối chiếu FOR UPDATE chờ vs version-check retry; 023 vòng lặp thu hẹp khoảng của binary search; 024 vòng retry 40001 kèm backoff/jitter và giới hạn lượt.
+- `node scripts/readability/check.js logs/readability/out/lesson-18.json` in `OK — 8 dòng hợp lệ`. Không sửa file nào trong `js/`; integrator áp dụng JSON khi duyệt.
