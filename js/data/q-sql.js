@@ -7657,7 +7657,7 @@ Fintech bắt buộc audit table cho ledger/accounts/transactions vì luật yê
   id: 'sql-084',
   topic: 'sql',
   level: 'senior',
-  q: 'Zero-downtime migration expand/contract pattern với Flyway cho fintech: thêm cột NOT NULL có default, đổi kiểu cột tiền từ NUMERIC sang BIGINT minor units, xóa cột không dùng, rename cột. Callback beforeMigrate/afterMigrate để dual-write, backfill, và verification.',
+  q: 'Migration zero-downtime expand/contract với Flyway cho fintech (thêm cột NOT NULL có default, đổi tiền NUMERIC sang BIGINT minor units, xoá cột cũ, rename cột): bạn dùng callback beforeMigrate/afterMigrate để dual-write, backfill, verify thế nào?',
   a: `**Tóm tắt:** Zero-downtime migration dùng **expand/contract pattern**: mở rộng schema (thêm cột/bảng mới) -> dual-write -> backfill -> verify -> chuyển đọc -> thu hẹp (xóa cột cũ). Flyway callback {{beforeMigrate}}/{{afterMigrate}} phối hợp với deploy. Không bao giờ {{ALTER TABLE ... ADD COLUMN NOT NULL DEFAULT}} trên bảng lớn (lock AccessExclusive). Thay vào đó: thêm nullable -> backfill batch -> {{ALTER COLUMN SET NOT NULL}} (metadata only). Đổi kiểu: thêm cột mới -> dual-write -> backfill -> switch -> drop cũ.
  
 ### Nguyên tắc expand/contract

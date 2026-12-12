@@ -2267,7 +2267,7 @@ if (endsWithAssistant && !modelCaps.supportsPrefill(model))
   id: 'claude-032',
   topic: 'claude',
   level: 'senior',
-  q: 'Bạn cần Claude phân tích một hợp đồng 80 trang rồi viết báo cáo rủi ro. Bạn làm trong một request lớn hay chia thành chuỗi nhiều bước (prompt chaining)? Cấu trúc prompt với tài liệu dài thế nào cho chính xác?',
+  q: 'Cần Claude phân tích hợp đồng 80 trang và viết báo cáo rủi ro: bạn làm trong một request lớn hay chia chuỗi nhiều bước (prompt chaining)? Cấu trúc prompt với tài liệu dài thế nào cho chính xác?',
   a: `**Tóm tắt:** Với các model hiện hành có adaptive thinking, nhiều tác vụ nhiều bước chạy tốt trong **một request** được cấu trúc tốt. **Prompt chaining** (chia thành nhiều lần gọi API nối tiếp) vẫn có giá trị khi bạn cần **kiểm tra, log hoặc rẽ nhánh ở kết quả trung gian**, hoặc muốn ép một pipeline cố định, ví dụ mẫu tự sửa: viết nháp → review theo tiêu chí → sửa. Với tài liệu dài: đặt **tài liệu ở đầu**, **câu hỏi/hướng dẫn ở cuối**, bọc từng tài liệu bằng XML tag kèm metadata, và yêu cầu **trích dẫn trước** khi kết luận.
 
 ### Cấu trúc prompt cho tài liệu dài (theo docs)

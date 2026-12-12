@@ -3479,6 +3479,21 @@ double price = (e == null) ? 2.5 : e.getValue();
 ### Phần 2: tìm khung giờ trống
 Lịch bận lưu TreeMap<Instant, Instant> (bắt đầu -> kết thúc) sorted by start. Muốn đặt cuộc họp duration D bắt đầu sau now. Duyệt các khoảng trống giữa các sự kiện.
 
+~~~flow
+title: Tìm khe trống: nhảy qua cuộc bận rồi quét tailMap
+dir: TB
+s[Bắt đầu xét từ now] -> f[floorEntry(now)]
+f -> cur{now nằm trong cuộc bận?}
+cur -> jump[Con trỏ nhảy tới kết thúc cuộc bận]: có
+cur -> scan[Duyệt tailMap từ con trỏ]: không
+jump -> scan: rồi quét tiếp
+scan -> gap{Khe trống đủ dài?}
+gap -> found((Chọn khe trống này)): có
+gap -> nxt[Con trỏ qua cuộc bận kế]: không
+nxt -> scan: quét khe tiếp
+~~~
+Nếu now đang nằm trong một cuộc bận thì con trỏ nhảy qua cuộc đó; sau đó quét các khe trống theo thứ tự cho tới khi gặp khe đủ dài để đặt họp.
+
 ~~~java
 TreeMap<Instant, Instant> busy = new TreeMap<>();
 Instant now = Instant.now();
@@ -3568,6 +3583,20 @@ Hệ thống tính phí vận chuyển theo trọng lượng dùng TreeMap với
 
 ### Cơ chế modCount
 Khi tạo iterator, nó lưu expectedModCount = collection.modCount. Mỗi lần next(), iterator kiểm tra modCount == expectedModCount; nếu khác, ném CME. Khi gọi iterator.remove(), nó tự cập nhật cả modCount và expectedModCount nên không ném. Khi gọi collection.remove(...) trực tiếp trong vòng for-each, modCount tăng nhưng expectedModCount không -> CME ở next() tiếp theo.
+
+~~~flow
+title: Sửa đúng giữ hai số bằng nhau, sửa sai làm lệch
+dir: TB
+mk[Tạo iterator] -> cp[expectedModCount = modCount] -> nxt[next() kiểm tra]
+direct[Sửa trực tiếp bằng list.remove] -> skew[modCount tăng, expected đứng yên]
+skew -> nxt: lần next() sau
+viait[it.remove()] -> sync[Cả hai số cùng tăng]
+sync -> nxt: không lệch
+nxt -> eq{Hai số còn bằng nhau?}
+eq -> cont[Trả phần tử kế tiếp]: có
+eq -> cme((Ném CME)): không
+~~~
+iterator.remove() cập nhật cả hai số nên không lệch; còn sửa trực tiếp (list.remove) chỉ tăng modCount nên lần next() sau sẽ ném CME.
 
 ~~~java
 List<String> list = new ArrayList<>(Arrays.asList("a","b","c"));
@@ -3709,6 +3738,16 @@ NavigableMap<Integer,String> desc = m.descendingMap(); // 3->c, 1->a
 ### ConcurrentSkipListMap
 Khi nhiều thread đọc/ghi Map có thứ tự, TreeMap cần synchronized SortedMap (khóa toàn collection) chậm. ConcurrentSkipListMap dùng skip list lock-free, iterator weakly consistent (không ném CME), phù hợp cache theo thời gian với nhiều reader.
 
+~~~flow
+title: Chọn Map: cần thứ tự và một luồng hay nhiều luồng
+dir: TB
+q{Cần giữ thứ tự khóa?} -> hm[HashMap; đa luồng: ConcurrentHashMap]: không
+q -> mt{Nhiều thread cùng ghi?}: có
+mt -> cs[ConcurrentSkipListMap]: có
+mt -> tm[TreeMap]: không
+~~~
+Không cần thứ tự thì HashMap (đa luồng thì ConcurrentHashMap); cần thứ tự mà một luồng ghi thì TreeMap, còn nhiều luồng cùng ghi thì ConcurrentSkipListMap.
+
 ### Ví dụ đời thực
 Báo cáo doanh thu theo khoảng giá: lưu TreeMap<priceBand, count>, dùng subMap để lấy tổng trong [100,500) trong O(log n + k). Cache session theo expiry: ConcurrentSkipListMap<Instant, Session> để evict các session hết hạn bằng headMap(now).clear().
 
@@ -3778,6 +3817,17 @@ Khi gọi list.iterator(), iterator.expectedModCount = list.modCount. Mỗi next
 
 ### CME trong đa luồng
 Hai thread cùng sửa ArrayList: thread A đang duyệt, thread B add -> modCount thay đổi -> thread A next() ném CME. Nhưng CME là best-effort, không đảm bảo luôn ném; có thể thấy dữ liệu sai im lặng. Vì vậy không dùng CME để đồng bộ; dùng collection thread-safe.
+
+~~~seq
+title: Hai luồng cùng sửa một ArrayList
+actors: Thread A | ArrayList | Thread B
+Thread A -> ArrayList: iterator(), expected = modCount
+Thread A -> ArrayList: next() trả phần tử thứ nhất
+Thread B -> ArrayList: add() làm modCount tăng
+Thread A -> ArrayList: next() kiểm tra hai số
+ArrayList --> Thread A: ném CME hoặc cho dữ liệu sai
+~~~
+CME là tín hiệu may rủi (best-effort): có lúc ném lỗi, có lúc thread A đọc thấy dữ liệu sai mà không báo gì, nên không dùng CME để đồng bộ.
 
 ### Pattern an toàn
 
@@ -3941,6 +3991,18 @@ Quan trọng: các view này **không sao chép** — chúng nhìn thẳng vào 
 {{TreeMap}} quyết định hai khóa "giống nhau" khi {{compare(a, b) == 0}}. Nó **không bao giờ gọi** {{equals}} hay {{hashCode}}. Nếu comparator trả 0 cho hai object khác nhau (theo equals), {{TreeMap}} coi chúng là cùng một khóa: mục thứ nhất được giữ, mục thứ hai bị **ghi đè im lặng**, dữ liệu biến mất mà không có exception.
 
 Ví dụ sai: comparator chỉ so sánh giờ bắt đầu của ca làm việc. Hai ca khác nhau cùng 9:00 → compare == 0 → ca thứ hai bị bỏ.
+
+~~~flow
+title: Comparator trả 0 làm hai ca khác nhau trùng thành một
+dir: TB
+p1[put ca-sang lúc 9:00] -> t1[TreeMap nhận khóa 9:00]
+t1 -> p2[put ca-chiều lúc 9:00]
+p2 -> cmp{compare chỉ theo giờ bắt đầu?}
+cmp -> same[compare == 0 nên coi là một khóa]: có
+same -> over[Ghi đè giá trị, size vẫn là 1]
+over -> lost((Ca chiều biến mất im lặng))
+~~~
+Comparator phải phân biệt được hai object khác nhau: thêm mã ca làm tiêu chí phụ (tie-breaker) để compare không trả 0 cho hai ca khác nhau.
 
 ~~~java
 // SAI: hai ca cùng giờ bị coi là trùng khóa
@@ -4563,6 +4625,16 @@ Ghi đè cùng một mốc chỉ là một lệnh {{put}}: {{rate.put(200L, 99L)
 ### tailMap/headMap: cửa sổ sự kiện và xoá hàng loạt
 - {{tailMap(cutoff, true)}} trả view các entry có khóa **≥ cutoff**: "các sự kiện từ cutoff trở đi". Bọc {{new ArrayList<>(...)}} để chép ra danh sách độc lập (snapshot) trước khi trả cho nơi khác.
 - {{headMap(cutoff, false)}} trả view các entry có khóa **< cutoff**. Gọi {{.clear()}} trên view này **xoá thật** các entry đó khỏi cây gốc — cách gọn để dọn dữ liệu cũ, O(k) với k là số phần tử bị xoá. Đây là điểm khác hẳn {{subList}}: nhiều người tưởng view chỉ để đọc, nhưng {{headMap(...).clear()}} là thao tác ghi hợp lệ.
+
+~~~flow
+title: headMap(cutoff).clear() xoá dữ liệu cũ khỏi cây gốc
+dir: TB
+tree[(Cây sự kiện gốc)] -> view[headMap(cutoff): khóa nhỏ hơn cutoff]
+view -> clr[clear() trên view]
+clr -> del[Xoá thật các entry cũ khỏi cây]
+del -> left[Cây gốc chỉ còn từ cutoff]
+~~~
+View không chép dữ liệu nên clear() trên headMap xoá thật trong cây gốc; phần còn lại là các sự kiện từ cutoff trở đi.
 
 ~~~java
 NavigableMap<Long, String> events = new TreeMap<>();

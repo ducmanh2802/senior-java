@@ -1584,7 +1584,7 @@ Nhiều người nghĩ Virtual Thread sẽ giết chết Netty. Thực tế:
     id: 'osnet-028',
     topic: 'osnet',
     level: 'senior',
-    q: 'Phân biệt Linux OOM Killer và Java OutOfMemoryError. Tại sao service Java bị chết với "exit code 137" nhưng trong log không hề có stack trace lỗi bộ nhớ? Làm sao để chẩn đoán bằng {{dmesg}}?',
+    q: 'Phân biệt Linux OOM Killer và Java {{OutOfMemoryError}}: vì sao service Java chết với exit code 137 mà trong log không có stack trace lỗi bộ nhớ? Bạn chẩn đoán bằng {{dmesg}} thế nào?',
     a: `**Tóm tắt:** **OutOfMemoryError (OOME)** là lỗi do **JVM** ném ra khi nó không thể cấp phát thêm bộ nhớ trong vùng giới hạn (Heap/Metaspace). Bạn sẽ thấy stack trace và có thể lấy Heap Dump. **OOM Killer** là cơ chế của **Kernel Linux** để bảo vệ hệ thống: khi RAM cạn kiệt (hoặc vượt giới hạn cgroup của container), nó sẽ chọn một process để "bắn chết" bằng SIGKILL (signal 9). Process bị giết ngay lập tức nên không kịp ghi log. Kubernetes báo lỗi này là **OOMKilled** với exit code **137**.
 
 ### Hiểu nhanh

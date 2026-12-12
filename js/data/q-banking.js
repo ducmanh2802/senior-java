@@ -933,7 +933,7 @@ Một siêu thị lớn xử lý 50.000 giao dịch thẻ mỗi ngày. Một bu�
   id: 'banking-014',
   topic: 'banking',
   level: 'mid',
-  q: 'Thanh toán bằng mã QR (VietQR) diễn ra thế nào từ lúc khách quét mã đến khi tiền vào tài khoản người bán? QR tĩnh khác QR động ở đâu, và vì sao ảnh "chuyển khoản thành công" không phải bằng chứng?',
+  q: 'Luồng thanh toán QR (VietQR) từ khi khách quét đến tiền vào tài khoản người bán là gì? Vì sao cần phân biệt QR tĩnh và QR động, và ảnh "chuyển khoản thành công" không đủ làm bằng chứng thanh toán?',
   a: `**Tóm tắt:** Bản chất mã QR thanh toán chỉ là một "tờ giấy ghi sẵn thông tin chuyển khoản": ngân hàng thụ hưởng, số tài khoản, tên, số tiền, nội dung. App ngân hàng của khách quét, đọc các trường đó rồi khởi tạo một lệnh chuyển khoản nhanh 24/7. Lệnh đi qua hệ thống chuyển mạch (ở Việt Nam là NAPAS), tiền vào tài khoản người bán, người bán nhận báo có qua app hoặc webhook. QR không giữ tiền và không chứng minh đã thanh toán — chỉ sổ cái của ngân hàng chứng minh được điều đó.
 ### QR tĩnh và QR động
 | | QR tĩnh | QR động |
@@ -3856,7 +3856,7 @@ Một ngân hàng số có 2 triệu tài khoản tiết kiệm. Hệ thống c�
   id: 'banking-052',
   topic: 'banking',
   level: 'senior',
-  q: 'Đối soát trong ngày (intraday reconciliation) khác gì so với đối soát cuối ngày (EOD)? Khi nào cần chạy intraday, kiến trúc thế nào, và các chỉ số quan trọng cần theo dõi (alert, dashboard)?',
+  q: 'Đối soát trong ngày (intraday reconciliation) khác đối soát cuối ngày (EOD) thế nào? Khi nào cần intraday, kiến trúc ra sao và theo dõi chỉ số, cảnh báo nào?',
   a: `**Tóm tắt:** Đối soát trong ngày (intraday reconciliation) là quy trình kiểm tra số dư và giao dịch theo thời gian thực hoặc gần thời gian thực, khác với đối soát cuối ngày (EOD) chạy batch một lần. Mục đích: phát hiện lỗi sớm (trước khi tích lũy thành lỗi lớn), giảm thời gian phát hiện (MTTD - Mean Time To Detect), và cho phép can thiệp ngay lập tức thay vì đợi đến cuối ngày.
 ### EOD vs Intraday
 
@@ -4073,7 +4073,7 @@ Một ngân hàng Việt Nam chuyển 1 triệu USD cho khách hàng ở Mỹ qu
   id: 'banking-054',
   topic: 'banking',
   level: 'senior',
-  q: 'Distributed lock là gì và vì sao cần trong hệ thống banking? So sánh Redlock (Redis) vs ZooKeeper vs Database lock: khi nào dùng cái nào, và các lỗi thường gặp (split-brain, lock timeout, thundering herd)?',
+  q: 'Distributed lock là gì và vì sao cần trong banking? So sánh Redlock (Redis), ZooKeeper và database lock: khi nào dùng cái nào, lỗi nào hay gặp (split-brain, lock timeout, thundering herd)?',
   a: `**Tóm tắt:** Distributed lock là cơ chế đồng bộ trên nhiều node/process để đảm bảo chỉ một process thực hiện một hành động tại một thời điểm. Trong banking, dùng để chống race condition khi nhiều service cùng xử lý một giao dịch (ví dụ: cùng lúc trừ tiền, cùng lúc cập nhật số dư). Redlock dùng Redis (nhanh, dễ setup), ZooKeeper dùng ZAB protocol (mạnh mẽ, đắt hơn), Database lock dùng SELECT FOR UPDATE (đơn giản, chậm hơn).
 ### Vì sao cần Distributed Lock?
 
@@ -7172,7 +7172,7 @@ Một ngân hàng có 2 triệu tài khoản. Một đêm, job reconcile phát h
   id: 'banking-094',
   topic: 'banking',
   level: 'senior',
-  q: 'Phát hiện gian lận giao dịch theo thời gian thực hoạt động thế nào? Bạn thiết kế quy tắc, danh sách đen, kiểm tra vận tốc và cảnh báo như thế nào để không chặn khách thường và không để gian lận lướt qua lưới?',
+  q: 'Gian lận giao dịch thời gian thực bị phát hiện thế nào? Bạn thiết kế quy tắc, danh sách đen, kiểm tra vận tốc và cảnh báo ra sao để không chặn nhầm khách thường mà vẫn chặn được gian lận?',
   a: `**Tóm tắt:** Mỗi giao dịch trước khi chốt phải đi qua lớp đánh giá rủi ro: quy tắc tĩnh (ngưỡng tiền, địa danh, danh sách đen), mô hình vận tốc (số tiền và số lần trong cửa sổ thời gian), điểm số rủi ro tổng hợp, rồi quyết định CHẤP NHẬN / CHẤN / CẢNH BÁO cần xem lại. Khách thường phải có đường thoát (whitelist tạm, xem lại thủ công) và gian lận phải bị chặn trước khi tiền rời tài khoản.
 
 ### Quy tắc đánh giá rủi ro
@@ -7253,7 +7253,7 @@ Một cửa hàng online bán điện tử nhận chargeback 20 triệu vì khá
   id: 'banking-096',
   topic: 'banking',
   level: 'lead',
-  q: 'Lệnh định kỳ (standing order) và tiền khấu trừ tự động (direct debit) chạy theo lịch, nhưng ngày thanh toán có thể trùng cuối tuần, ngày lễ hoặc năm nhuận. Bạn thiết kế xử lý lịch, dời ngày, idempotency và giải phóng hạn mức khi giao dịch thất bại ra sao?',
+  q: 'Lệnh định kỳ và tiền khấu trừ tự động, ngày thanh toán trùng cuối tuần/ngày lễ/năm nhuận. Bạn thiết kế xử lý lịch, dời ngày, idempotency và giải phóng hạn mức khi giao dịch thất bại ra sao?',
   a: `**Tóm tắt:** Lệnh định kỳ và tiền khấu trừ tự động phải được lên lịch và thực hiện đúng ngày nghiệp vụ, nhưng ngày thanh toán có thể trùng cuối tuần, ngày lễ hoặc năm nhuận, cần dời theo quy tắc modified following. Mỗi lần chạy phải idempotent (chạy lại không trừ hai lần), kiểm tra hạn mức và số dư, và giải phóng hạn mức hoặc hòm tiền khi giao dịch thất bại để không kẹt tiền khách.
 
 ### Lịch và dời ngày
@@ -7724,7 +7724,7 @@ Một ngân hàng có 2 triệu tài khoản, đa tiền tệ VND/USD. Một đ�
   id: 'banking-104',
   topic: 'banking',
   level: 'senior',
-  q: 'FIX Protocol hoạt động thế nào ở mức dev Java: phân biệt session layer với application layer, vai trò Logon/Heartbeat/ResendRequest, sequence number và gap fill, luồng NewOrderSingle đến ExecutionReport; xử lý mất kết nối và trùng lệnh bằng ClOrdID ra sao?',
+  q: 'FIX Protocol hoạt động thế nào ở mức dev Java? Phân biệt session layer và application layer (Logon/Heartbeat, luồng NewOrderSingle đến ExecutionReport), giải thích sequence number, gap fill và cách dùng ClOrdID để xử lý mất kết nối, trùng lệnh.',
   a: `**Tóm tắt:** FIX (Financial Information eXchange) là bộ giao thức nhắn tin chuẩn ngành để công ty chứng khoán, sàn và ngân hàng trao đổi lệnh và báo cáo khớp. Nó chia làm hai tầng: **session layer** lo kết nối, đăng nhập, nhịp tim, số thứ tự và bù gói mất; **application layer** lo nội dung nghiệp vụ như NewOrderSingle (đặt lệnh) và ExecutionReport (báo cáo khớp). Mỗi phiên FIX giữ một bộ **sequence number** tăng dần hai chiều; khi mất kết nối rồi nối lại, hai bên dùng ResendRequest để gửi lại tin thiếu và gap fill để đánh dấu phần đã biết, còn trùng lệnh được chặn bằng **ClOrdID** do client sinh.
 ### FIX là gì, giải thích từ đầu
 FIX là một cách viết tin nhắn dạng chuỗi khóa = giá trị, phân tách bằng ký tự điều khiển SOH (mã 0x01, một ký tự "không nhìn thấy" dùng làm dấu ngăn). Ví dụ một tin đặt lệnh rút gọn:

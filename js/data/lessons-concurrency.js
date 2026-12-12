@@ -6198,6 +6198,15 @@ Khác với khoá (lock): CAS **không bao giờ park thread**, thread thua ch�
 ### CAS và vòng lặp retry: tại sao bắt buộc
 {{AtomicLong.incrementAndGet()}} thực chất là:
 
+~~~flow
+title: CAS retry loop
+read[đọc prev] -> calc[tính next] -> cas{compareAndSet(prev,next)?}
+cas -> ok[true: trả next]
+cas -> retry[false: retry]
+retry -> read
+~~~
+Chú thích: CAS thất bại thì retry.
+
 ~~~java
 public final long incrementAndGet() {
     long prev, next;
@@ -6724,6 +6733,17 @@ Bạn có thread producer sinh ra công việc (đơn hàng, email, sự kiện)
 - Nếu consumer nhanh hơn producer: consumer phải polling liên tục -> lãng phí CPU, hoặc block chờ.
 
 BlockingQueue giải quyết cả ba: nó là queue thread-safe, và các phương thức put/take block khi đầy/rỗng, nên không cần lock hay wait/notify thủ công.
+
+~~~flow
+title: Producer-Consumer backpressure
+dir: TB
+producer[Producer gọi put] -> full{Queue đầy?}
+full -> block[Producer bị block]: đầy
+full -> add[Phần tử vào queue]: còn chỗ
+add -> take[Consumer take lấy phần tử]
+take -> block: giải phóng chỗ, đánh thức producer
+~~~
+Chú thích: queue đầy thì producer block cho tới khi consumer lấy bớt.
 
 ### Bốn phương thức thêm/lấy của BlockingQueue
 | Phương thức | Khi queue đầy/rỗng | Dùng khi |
@@ -7304,6 +7324,16 @@ Bulkhead thường kết hợp circuit breaker và retry.`,
   goals: ['Hiểu structured concurrency và lifetime tác vụ con', 'Biết fan-out với ExecutorService + Future timeout', 'Biết hủy các tác vụ còn lại khi một tác vụ lỗi'],
   body: `**Tóm tắt:** Structured concurrency đảm bảo tác vụ con không sống lâu hơn tác vụ cha; trên Java 17 dùng ExecutorService + Future với timeout và cancel còn lại khi một con lỗi.
 
+~~~flow
+title: Fan-out với timeout và hủy
+dir: TB
+submit[submit các task] -> get[get(timeout) từng future]
+get -> ok[Kết quả]: xong
+get -> err[Timeout hoặc lỗi]: sai
+err -> cancel[cancel(true) các future còn lại]
+~~~
+Chú thích: một task lỗi hoặc quá hạn thì hủy các task còn lại.
+
 ### Khái niệm
 Tác vụ con ràng buộc bởi scope của cha. Khi cha kết thúc, mọi con phải kết thúc. Tránh thread rò và stack trace rõ.
 
@@ -7877,6 +7907,18 @@ class OrderAggregator {
   ],
   body: `### Tóm tắt
 Semaphore (đồng bộ) là một bộ đếm permit: thread gọi acquire() sẽ chờ nếu không còn permit, release() trả permit về. Dùng để giới hạn số tác vụ chạy song song, ví dụ tối đa 20 request gọi service đối tác cùng lúc, tránh làm quá tải đối tác và tránh tự làm quá tải chính mình.
+
+~~~flow
+title: Giới hạn đồng thời bằng Semaphore
+dir: TB
+req[Request] -> sem{Còn permit trong N?}
+sem -> allow[Giảm permit, cho vào]: còn
+sem -> wait[Chờ permit]: hết
+wait -> allow: có release
+allow -> call[Gọi đối tác]
+call -> release[release() trả permit]
+~~~
+Chú thích: tối đa N request chạy song song, request còn lại chờ permit.
 
 ### Vì sao cần giới hạn đồng thời
 Khi fan-out gọi đối tác, nếu không giới hạn, 1000 request đồng thời sẽ mở 1000 connection tới đối tác, có thể làm đối tác trả 429/503 và làm cạn connection pool của mình. Semaphore đặt ngưỡng an toàn: chỉ cho phép N request song song, các request còn lại chờ permit.

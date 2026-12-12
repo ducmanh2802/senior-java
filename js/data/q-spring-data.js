@@ -3388,7 +3388,7 @@ Kết quả đo được: sau khi tách transaction, không còn đơn "sống d
   id: 'jpa-013',
   topic: 'jpa',
   level: 'senior',
-  q: 'Bạn phải nhập 1 triệu dòng lịch sử giao dịch từ file CSV. Với Hibernate, bạn chọn chiến lược ghi hàng loạt nào: {{jdbc.batch_size}}, {{StatelessSession}}, hay bỏ hẳn JPA? Các cấu hình và bẫy cần thiết là gì?',
+  q: 'Nhập 1 triệu dòng lịch sử giao dịch từ CSV bằng Hibernate: bạn chọn {{jdbc.batch_size}}, {{StatelessSession}} hay bỏ JPA, và cấu hình/bẫy nào là bắt buộc?',
   a: `**Tóm tắt:** Với 1 triệu dòng, mục tiêu là **giảm số round-trip** và **không để persistence context phình to**. Bộ cấu hình bắt buộc là {{hibernate.jdbc.batch_size}}, {{hibernate.order_inserts}} và {{hibernate.jdbc.batch_versioned_data}} (nếu entity có {{@Version}}), cộng {{flush()}} + {{clear()}} định kỳ. Với quy mô này, {{StatelessSession}} là lựa chọn tốt: nó **bỏ qua persistence context**, không dirty-check, không cascade. Nếu chỉ nạp dữ liệu thuần, không cần đọc lại dưới dạng entity, thì {{JdbcTemplate}} hoặc công cụ COPY của PostgreSQL còn nhanh hơn.
 
 ### So sánh các lựa chọn
@@ -4271,7 +4271,7 @@ CREATE INDEX idx_log_created_brin ON transaction_log USING brin (created_at)
   id: 'db-014',
   topic: 'db',
   level: 'senior',
-  q: 'Bảng giao dịch của bạn đã 800 triệu dòng và bạn muốn chia theo tháng, xoá dữ liệu cũ bằng cách drop partition. Partition pruning hoạt động thế nào, quản lý partition hằng ngày ra sao, và những ràng buộc nào của PostgreSQL có thể làm bạn phải thiết kế lại khoá chính?',
+  q: 'Bảng giao dịch 800 triệu dòng, muốn chia theo tháng và xoá dữ liệu cũ bằng drop partition. Partition pruning hoạt động thế nào, quản lý partition ra sao, và ràng buộc PostgreSQL nào có thể buộc thiết kế lại khoá chính?',
   a: `**Tóm tắt:** Partitioning theo khoảng thời gian là câu trả lời kinh điển cho bảng giao dịch lớn: dữ liệu chia theo {{RANGE}} trên cột thời gian, mỗi partition là một bảng con. Khi truy vấn có điều kiện trên cột partition, planner **pruning** – bỏ hẳn các partition không liên quan. Lợi ích lớn nhất không phải tốc độ đọc mà là **xoá dữ liệu cũ gần như tức thời** bằng {{DROP TABLE partition}} thay vì {{DELETE}} hàng chục triệu dòng. Cái giá: mọi **unique constraint** phải **chứa cột partition**.
 
 ### Hiểu nhanh
@@ -5543,7 +5543,7 @@ Trên hệ thống bán hàng, bảng {{orders}} chứa cột {{customer_name}} 
   id: 'db-022',
   topic: 'db',
   level: 'senior',
-  q: 'Clustered index và non-clustered index (InnoDB, Oracle, PostgreSQL) khác nhau ra sao? PRIMARY KEY trong InnoDB là clustered index, còn PostgreSQL/Oracle dùng heap table – ý nghĩa thực tế là gì?',
+  q: 'Clustered index và non-clustered index (InnoDB, Oracle, PostgreSQL) khác nhau ra sao? PRIMARY KEY InnoDB là clustered, PostgreSQL/Oracle dùng heap table – ý nghĩa thực tế là gì?',
   a: `**Tóm tắt:** **Clustered index** (InnoDB): dữ liệu dòng **lưu ngay trong B-tree của PRIMARY KEY** – leaf node chứa toàn bộ cột. **Non-clustered index** (secondary index): leaf node chứa **PK value** trỏ về clustered index. **PostgreSQL/Oracle** mặc định dùng **heap table**: dữ liệu lưu riêng, **tất cả index đều non-clustered** (leaf chứa TID/ROWID trỏ đến heap). Oracle có thêm **Index-Organized Table (IOT)** – tương đương clustered. Hệ quả: InnoDB PK lookup nhanh (1 B-tree), secondary index cần 2 B-tree; PostgreSQL mọi index đều 1 B-tree + heap lookup.
  
 ### InnoDB (MySQL) - Clustered index
@@ -6523,7 +6523,7 @@ Mỗi lần deploy (rolling update 12 pod), service thanh toán có khoảng 0,8
 },
 {
   id: 'spring-034', topic: 'spring', level: 'senior',
-  q: 'Lần deploy gần nhất service không boot được: log dừng ở Flyway, một instance báo "Flyway validate failed" và các pod còn lại không sẵn sàng. Flyway lấy khoá schema ra sao khi 2 instance boot cùng lúc, vì sao một migration nặng treo cả rollout, và bạn xử lý thế nào?',
+  q: 'Deploy gần nhất service không boot được: log dừng ở Flyway, một instance báo validate failed, pod còn lại không sẵn sàng. Flyway lấy khoá schema thế nào khi 2 instance boot cùng lúc, vì sao migration nặng treo rollout, và xử lý ra sao?',
   a: `**Tóm tắt:** Flyway cần khoá schema độc quyền trước khi migrate/validate: instance đầu tiên lấy khoá, các instance khác chờ trong số lần retry cho phép rồi báo lỗi, pod không boot. Migration nặng (CREATE INDEX trên bảng lớn) giữ khoá và kéo dài startup, khiến rollout đứng. Xử lý ngắn hạn: tăng số lần retry; dài hạn: chỉ một nơi một lúc migrate, hoặc tách migration thành bước riêng trước khi app mới nhận traffic.
 
 ### Khoá schema của Flyway
@@ -6609,7 +6609,7 @@ Một dev sửa trực tiếp file {{V12__add_index.sql}} đã chạy trên stag
 },
 {
   id: 'spring-036', topic: 'spring', level: 'mid',
-  q: 'Bạn thêm một field mới vào DTO nhưng response JSON vẫn không thấy field đó; một endpoint khác lại nổ "Java 8 date/time type not supported by default". Những bẫy Jackson nào khiến JSON âm thầm sai, và bạn cấu hình ObjectMapper đúng thế nào với Spring Boot?',
+  q: 'Thêm field mới vào DTO mà JSON không hiện, và endpoint khác báo "Java 8 date/time type not supported by default". Những bẫy Jackson nào gây sai âm thầm, và bạn cấu hình ObjectMapper trong Spring Boot thế nào?',
   a: `**Tóm tắt:** Jackson mặc định serialise qua getter/property public: field private không getter bị bỏ qua, không exception nào báo. Ngày giờ java.time cần module JSR-310 - chỉ ObjectMapper do Boot auto-cấu hình là được nạp sẵn, còn một {{new ObjectMapper()}} tự chế thì trắng tinh mọi cấu hình. Cách đúng: để Boot quản ObjectMapper ({{spring.jackson.*}}) hoặc khai bean JsonMapper tường minh, kèm vài cờ fail-loud để lỗi lộ sớm.
 
 ### Visibility: cái gì được serialise
@@ -11665,7 +11665,7 @@ Service thanh toán (3 service Boot 3) p99 thỉnh thoảng 8s. Nhóm bật Micr
   id: 'jpa-051',
   topic: 'jpa',
   level: 'senior',
-  q: '{{@Transactional(readOnly = true)}} thực sự tác động những gì đến Hibernate và kết nối JDBC trong Spring? Khi nào flag này giúp ích, khi nào gần như không có tác dụng, và có bẫy nào dễ gây bug?',
+  q: '{{@Transactional(readOnly = true)}} tác động thế nào đến Hibernate và kết nối JDBC trong Spring, và khi nào flag này giúp ích hoặc gần như không có tác dụng? Bẫy nào dễ gây bug?',
   a: `**Tóm tắt:** {{@Transactional(readOnly = true)}} là gợi ý (hint) ở nhiều lớp: Spring set {{Connection.setReadOnly(true)}} và đánh dấu transaction read-only; Hibernate đặt {{FlushMode.MANUAL}} cho persistence context (ngữ cảnh bám entity: bộ nhớ theo dõi đối tượng) nên không dirty-checking/flush ngầm, giảm snapshot và chi phí CPU. Nó không tự làm query nhanh nếu thiếu index, và với một số DB/driver lợi ích tầng JDBC rất nhỏ; cần tránh ghi nhầm trong transaction read-only.
 
 ### Cái gì — vì sao cần
@@ -12377,7 +12377,7 @@ API tạo đơn với 10 dòng. Log SQL: 1 {{INSERT orders}}, 10 {{INSERT order_
   id: 'jpa-057',
   topic: 'jpa',
   level: 'lead',
-  q: 'Bạn bật {{orphanRemoval}} để xoá dòng hàng khi gỡ khỏi đơn, nhưng bản ghi vẫn còn trong DB hoặc ứng dụng ném {{A collection with cascade=all-delete-orphan was no longer referenced}}. Giải thích cơ chế và cách xử lý; {{cascade}} và {{orphanRemoval}} khác nhau ở đâu?',
+  q: 'Bật {{orphanRemoval}} để xoá dòng hàng khi gỡ khỏi đơn mà bản ghi vẫn còn, hoặc app ném {{A collection with cascade=all-delete-orphan was no longer referenced}}. Cơ chế thế nào, {{cascade}} khác {{orphanRemoval}} ở đâu và xử lý ra sao?',
   a: `**Tóm tắt:** {{cascade}} lan truyền **thao tác** từ cha sang con (PERSIST, MERGE, REMOVE...); {{orphanRemoval}} xoá con khi nó **không còn được tham chiếu** bởi collection đã load của một entity đang được quản lý (managed). Orphan removal chỉ hoạt động khi entity cha là managed, collection đã được khởi tạo, và bạn sửa **trên chính collection đó**. Thay collection bằng setter, sửa trên entity detached, hoặc xoá bằng bulk query đều phá vỡ cơ chế này.
 
 ### Điều kiện để orphanRemoval chạy
@@ -12750,7 +12750,7 @@ Bảng {{product}} 200.000 dòng, màn hình quản trị cần hiển thị s�
   id: 'jpa-061',
   topic: 'jpa',
   level: 'senior',
-  q: 'Màn hình đọc (danh sách đơn hàng, bảng giá, dashboard) cần dữ liệu luôn mới nhất và tải nhanh. Bạn chọn entity hay DTO projection? Giải thích vì sao projection thường nhanh hơn và tránh được stale data so với cache, và những tình huống projection vẫn chậm hoặc sai.',
+  q: 'Màn hình đọc (đơn hàng, bảng giá, dashboard) cần dữ liệu mới và nhanh: chọn entity hay DTO projection? Vì sao projection nhanh hơn entity và tránh stale data so với cache, và khi nào projection vẫn chậm hoặc sai?',
   a: `**Tóm tắt:** Projection là "read model": chỉ SELECT đúng cột cần và **không đi qua persistence context**, nên nó luôn đọc thẳng DB (không dùng L1/L2 cache), không dirty checking, không lazy loading, payload nhỏ. Đổi lại bạn mất dirty checking và quan hệ, phải tự viết query. Projection là lựa chọn mặc định cho luồng đọc; entity dành cho luồng ghi và nghiệp vụ.
 
 ### Vì sao projection nhanh hơn entity
@@ -18751,7 +18751,7 @@ follow: ['Query cache và entity cache khác nhau ra sao?', 'Làm sao invalidati
   id: 'spring-111',
   topic: 'spring',
   level: 'mid',
-  q: 'Bạn review PR sau, bạn thấy vấn đề gì và yêu cầu sửa thế nào? (Hai method trong cùng class, một method có @Transactional gọi method khác cũng có @Transactional qua this — propagation REQUIRES_NEW bị bỏ qua, gây sai lệch dữ liệu giữa trừ tiền và tạo đơn)',
+  q: 'Review PR: hai method cùng class, method có @Transactional gọi method khác có @Transactional qua this, REQUIRES_NEW bị bỏ qua. Bạn thấy vấn đề gì và yêu cầu sửa thế nào?',
   a: `**Tóm tắt:** Trong Spring, {{@Transactional}} hoạt động nhờ proxy. Khi một method trong cùng class gọi method khác qua {{this.method()}}, lời gọi **không đi qua proxy** → annotation trên method bị gọi bị bỏ qua hoàn toàn, kể cả {{propagation = REQUIRES_NEW}}. Điều này dẫn đến hai thao tác ghi lẽ ra nên tách transaction (trừ tiền, tạo đơn) lại chung một transaction, hoặc ngược lại, method con không có transaction riêng → dữ liệu lệch (trừ tiền nhưng không tạo đơn, hoặc tạo đơn nhưng không trừ tiền). Sửa: tách method sang bean riêng, hoặc inject chính bean qua proxy ({{@Lazy}}), hoặc dùng {{TransactionTemplate}}.
  
 ### Code đang lỗi
@@ -21156,7 +21156,7 @@ Hệ thống gọi xe 50k tài xế TP.HCM, cập nhật vị trí 3s/lần. Ban
   id: 'db-074',
   topic: 'db',
   level: 'senior',
-  q: '"Dùng Redis làm database chính" được không: AOF appendfsync always/everysec, RDB, replication bất đồng bộ (mất ghi khi failover), WAIT, maxmemory-policy noeviction; khi nào chấp nhận được (session, bot Telegram vài chục nghìn user) và khi nào không (tiền, đơn hàng).',
+  q: '"Dùng Redis làm database chính" được không: AOF appendfsync always/everysec, RDB, replication bất đồng bộ (mất ghi khi failover), WAIT, maxmemory-policy noeviction — khi nào chấp nhận được (session, bot) và khi nào không (tiền, đơn hàng)?',
   a: `**Tóm tắt:** Redis **không** là database chính thay thế PostgreSQL/MySQL cho dữ liệu cần ACID (tiền, đơn hàng, tồn kho). Redis có thể chấp nhận làm nguồn dữ liệu chính chỉ khi: (1) dữ liệu mất được/rebuild được (session, cache, rate limit counter, bot state), (2) throughput cực cao, latency sub-ms là bắt buộc, (3) đã hiểu và chấp nhận rủi ro mất ghi khi failover (replication async), AOF {{everysec}} mất 1s dữ liệu, {{always}} chậm, {{WAIT}} không đảm bảo durable. Cấu hình bền vững tối đa: {{appendonly yes}}, {{appendfsync always}}, {{replica-read-only yes}}, {{min-replicas-to-write 1}}, {{min-replicas-max-lag 10}}, {{maxmemory-policy noeviction}} — nhưng vẫn **không** đạt được durability như DB quan hệ.
 ### Thuật ngữ
 - **AOF (Append-Only File)**: ghi nối tiếp mọi lệnh ghi vào file log.
@@ -21611,7 +21611,7 @@ Màn hình "đơn hàng gần đây" hiển thị 50 đơn/trang, entity Order c
   id: 'jpa-108',
   topic: 'jpa',
   level: 'lead',
-  q: 'Second-level cache của Hibernate: vùng cache (region) riêng mỗi entity, maxEntries/timeToLive/timeToIdle, L2 không cache collection theo mặc định, query cache lưu id và bị invalidate khi bất kỳ ghi nào vào bảng, khi nào bật L2 và khi nào chọn Spring Cache thay thế?',
+  q: 'Second-level cache Hibernate có region riêng mỗi entity, maxEntries/timeToLive/timeToIdle, không cache collection mặc định; query cache lưu id và invalidate khi ghi vào bảng. Khi nào bật L2, khi nào chọn Spring Cache thay thế?',
   a: `**Tóm tắt:** Second-level cache (L2) dùng chung giữa các session trong cùng một instance, lưu entity theo id; query cache lưu kết quả query dưới dạng danh sách id và bị invalidate khi bất kỳ ghi nào vào bảng. Chỉ nên bật L2 cho dữ liệu đọc nhiều, thay đổi hiếm, ít thay đổi bởi hệ thống khác; cấu hình vùng cache riêng cho mỗi entity (region), đặt maxEntries/timeToLive/timeToIdle để tránh bộ nhớ tăng không kiểm soát. L2 không cache collection trừ khi dùng @Cache trên collection; trong nhiều instance cần distributed cache hoặc tắt L2 dùng Spring Cache với TTL ngắn.
 
 ### Cơ chế: L2 và query cache
@@ -21681,7 +21681,7 @@ Ngoài đó, team bật L2 cho cả Category (1.200 bản ghi, ít thay đổi) 
   id: 'spring-125',
   topic: 'spring',
   level: 'mid',
-  q: 'Trong Project Reactor, vì sao nói "không có gì chạy cho tới khi bạn subscribe"? Hãy giải thích assembly so với subscription, cold stream so với hot stream, và khác biệt giữa {{flatMap}}, {{concatMap}} và {{flatMapSequential}} về thứ tự và mức đồng thời.',
+  q: 'Project Reactor: "không có gì chạy cho tới khi bạn subscribe" nghĩa là gì? Giải thích assembly vs subscription, cold vs hot, và flatMap/concatMap/flatMapSequential khác nhau thế nào?',
   a: `**Tóm tắt:** Một chuỗi Reactor (ví dụ {{Flux}}) chỉ là **công thức nấu ăn**, chưa phải là món ăn. Các toán tử như {{map}}, {{filter}} chỉ **lắp ráp** (assembly) một pipeline và trả về một Flux mới; phải gọi {{subscribe}} (subscription) thì dữ liệu mới thực sự chảy. Stream **cold** chạy lại từ đầu cho mỗi subscriber, còn **hot** phát bất kể có ai nghe. {{flatMap}} chạy song song và **không giữ thứ tự**, {{concatMap}} tuần tự **giữ thứ tự**, {{flatMapSequential}} chạy song song nhưng **giữ thứ tự** bằng cách đệm kết quả.
 
 ### 1. Assembly (lắp ráp) vs Subscription (đăng ký)
@@ -22788,7 +22788,7 @@ Hệ thống điện tử thanh toán đối soát 50 triệu giao dịch/ngày.
   id: 'spring-134',
   topic: 'spring',
   level: 'senior',
-  q: 'Spring Modulith kiểm tra module boundary thế nào: {{ApplicationModules.verify()}}, named interfaces, {{@ApplicationModuleTest}}, và generation documentation? Bạn áp dụng trong CI pipeline ra sao?',
+  q: 'Spring Modulith kiểm tra ranh giới module thế nào ({{ApplicationModules.verify}}, named interfaces, {{@ApplicationModuleTest}})? Bạn áp dụng vào CI pipeline như thế nào?',
   a: `**Tóm tắt:** Spring Modulith giúp enforce kiến trúc modular monolith: {{ApplicationModules.verify()}} quét dependency giữa package, named interfaces ({{@NamedInterface}}) khai báo API công khai của module, {{@ApplicationModuleTest}} test module cô lập, và {{Documenter}} sinh diagram/module canvas. CI pipeline: chạy verify ở compile/test phase, publish diagramartifact, fail build nếu vi phạm boundary.
 
 ### 1. Khái niệm module trong Modulith

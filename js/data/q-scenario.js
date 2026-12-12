@@ -3400,7 +3400,7 @@ HPA service catalog dao động 4 → 12 → 4 cứ 6–7 phút khi traffic ph�
   id: 'scenario-064',
   topic: 'scenario',
   level: 'senior',
-  q: 'Dashboard cho thấy pod của service pricing chỉ dùng trung bình 35% CPU limit (limit 1 core), nhưng p99 latency tăng từ 80ms lên 600ms mỗi khi traffic lên nhẹ, và GC pause cũng dài bất thường. Team định tối ưu code. Bạn nghi điều gì và kiểm chứng thế nào?',
+  q: 'Pod pricing dùng trung bình 35% CPU limit (1 core) nhưng p99 latency tăng từ 80ms lên 600ms khi traffic nhẹ, GC pause dài bất thường. Team định tối ưu code: bạn nghi điều gì và kiểm chứng thế nào?',
   a: `**Tóm tắt:** nghi **CPU throttling** do CFS quota: limit 1 core nghĩa là mỗi chu kỳ 100ms container chỉ được tiêu tổng cộng 100ms CPU. Ứng dụng nhiều thread (Tomcat, GC, JIT) có thể dùng hết quota trong 25ms đầu trên 4 core rồi **bị đóng băng 75ms còn lại**, dù trung bình theo phút chỉ 35%. Kiểm chứng bằng {{container_cpu_cfs_throttled_periods_total}} hoặc {{cpu.stat}} trong cgroup; sửa bằng tăng hoặc bỏ CPU limit (giữ request), chỉnh số thread/GC cho phù hợp, và đặt alert tỉ lệ throttling.
 
 ### Hiểu nhanh
@@ -3980,7 +3980,7 @@ Tháng 3/2024, team mobile phát hành bản 4.1. Backend release ngày 10/3 đ�
   id: 'scenario-071',
   topic: 'scenario',
   level: 'senior',
-  q: 'Sau khi lên Java 21 và bật {{spring.threads.virtual.enabled=true}} (Spring Boot 3.2+), service order không nhanh hơn mà còn thỉnh thoảng **treo hoàn toàn** vài chục giây dưới tải; HikariCP báo timeout lấy connection. Bạn chẩn đoán và quyết định thế nào?',
+  q: 'Sau khi lên Java 21 và bật {{spring.threads.virtual.enabled=true}} (Spring Boot 3.2+), service order không nhanh hơn, thỉnh thoảng treo vài chục giây, HikariCP timeout lấy connection. Bạn chẩn đoán và quyết định thế nào?',
   a: `**Tóm tắt:** virtual thread làm việc **chờ I/O rẻ** nhưng không làm DB nhanh hơn: hàng nghìn virtual thread cùng tranh pool Hikari 20 connection nên timeout. Trên Java 21, virtual thread chặn bên trong {{synchronized}} sẽ **ghim (pin)** carrier thread; khi mọi carrier (bằng số core) bị ghim, toàn bộ virtual thread khác đứng chờ, nên service "treo". Chẩn đoán bằng thread dump JSON ({{jcmd <pid> Thread.dump_to_file -format=json}}), JFR event {{jdk.VirtualThreadPinned}} và metric pool; sửa bằng giới hạn đồng thời theo tài nguyên phía sau, thay {{synchronized}} quanh I/O bằng {{ReentrantLock}}, nâng thư viện, hoặc lên JDK 24+ (JEP 491 bỏ phần lớn pinning do synchronized).
 
 ### Hiểu nhanh
@@ -10922,7 +10922,7 @@ Tôi bắt đầu từ nguyên tắc: mạng yếu là điều bình thường, 
   id: 'scenario-176',
   topic: 'scenario',
   level: 'senior',
-  q: 'Nhà máy in tem/nhãn dán serial lên sản phẩm trước khi đóng hộp. Hai trạm in có thể in nhãn cùng một serial, hoặc máy in bị kẹt giấy khiến nhân viên in lại và tạo serial mới. Bạn thiết kế cấp serial và in nhãn sao cho không trùng serial và in lại an toàn?',
+  q: 'Nhà máy in tem dán serial lên sản phẩm: hai trạm in có thể in trùng serial, và máy kẹt giấy khiến nhân viên in lại, tạo serial mới. Bạn thiết kế cấp serial và in nhãn thế nào để không trùng và in lại an toàn?',
   a: `**Tóm tắt:** serial được cấp tập trung từ cơ sở dữ liệu (bảng serial với mã duy nhất), không để mỗi trạm tự sinh ngẫu nhiên. Trước khi in, hệ thống đặt trạng thái serial là ĐANG_IN (RESERVED); khi máy in báo in thành công mới chuyển thành ĐÃ_IN (PRINTED). In lại nhãn của serial đã có chỉ được in lại nhãn cũ, không tạo serial mới; mọi thao tác cùng serial được bảo vệ bằng unique constraint và khóa hàng trong transaction.
 
 ### Cơ chế

@@ -1785,7 +1785,7 @@ Nhà cung cấp thông báo model đang dùng cho 6 tính năng sẽ ngừng h�
   id: 'ai-026',
   topic: 'ai',
   level: 'senior',
-  q: 'Trợ lý AI cho nhân viên chăm sóc khách hàng ngân hàng đọc email khách gửi, tra cứu CRM và hiển thị câu trả lời dạng markdown. Pentest gửi một email chứa chỉ dẫn ẩn và lấy được số CCCD của một khách khác qua link ảnh. Bạn phân tích lỗ hổng và chặn thế nào?',
+  q: 'Trợ lý AI đọc email khách, tra cứu CRM, trả lời markdown. Email chứa chỉ dẫn ẩn lấy CCCD khách khác qua link ảnh. Bạn phân tích lỗ hổng này và chặn thế nào?',
   a: `**Tóm tắt:** Đây là **indirect prompt injection** cộng **rò rỉ qua output**: chỉ dẫn nằm trong email (dữ liệu không tin cậy), model làm theo, gọi tool CRM rồi nhét dữ liệu vào URL của ảnh markdown; trình duyệt của nhân viên tự tải ảnh nên dữ liệu đi ra ngoài mà không cần ai bấm. Không thể vá bằng câu "đừng làm theo chỉ dẫn trong email". Phải phá **bộ ba nguy hiểm** (lethal trifecta: dữ liệu nhạy cảm, nội dung không tin cậy, kênh gửi ra ngoài), giới hạn tool theo ngữ cảnh và kiểm soát output trước khi render.
 
 ### Chuỗi tấn công
@@ -3491,7 +3491,7 @@ Một công ty luật số đánh giá 5 model trên 420 mẫu tiếng Việt. K
   id: 'ai-053',
   topic: 'ai',
   level: 'senior',
-  q: 'Kiến trúc một agent (vòng lặp model → tool_use → thực thi tool → tool_result) hoạt động ra sao? Điều kiện dừng, giới hạn số bước và ngân sách token nên thiết kế thế nào để không mất kiểm soát?',
+  q: 'Một agent AI chạy vòng lặp: model gọi tool, thực thi tool, đưa kết quả về model. Bạn thiết kế điều kiện dừng, giới hạn số bước và ngân sách token thế nào để vòng lặp không mất kiểm soát?',
   a: `**Tóm tắt:** Agent là vòng lặp mà model tự quyết định gọi tool nào, ứng dụng thực thi rồi gửi kết quả lại cho model, lặp lại cho đến khi model trả lời cuối hoặc đạt giới hạn. Production bắt buộc có giới hạn cứng do code kiểm soát: số bước tối đa, tổng token, thời gian thực thi, và phát hiện gọi lặp cùng tool/cùng tham số; không tin model tự dừng.
 
 ### Vòng lặp agent cơ bản
@@ -5765,7 +5765,7 @@ Tôi sẽ chưa fine-tune ngay. Đầu tiên tôi chốt định nghĩa 12 nhãn
   id: 'ai-086',
   topic: 'ai',
   level: 'lead',
-  q: 'Nhiều service Java cùng dùng prompt cho các tác vụ quan trọng, prompt được sửa thường xuyên và một thay đổi có thể làm sai kết quả nghiệp vụ. Bạn versioning và rollout prompt thế nào để tái hiện được quyết định cũ, giới hạn blast radius và rollback nhanh?',
+  q: 'Nhiều service Java dùng chung prompt, sửa thường xuyên có thể làm sai kết quả nghiệp vụ. Bạn versioning và rollout prompt thế nào để tái hiện quyết định cũ, giới hạn blast radius và rollback nhanh?',
   a: `**Tóm tắt:** Quản lý prompt như một artifact có phiên bản: lưu nội dung bất biến cùng schema đầu vào/đầu ra, model, tham số, chủ sở hữu và bộ đánh giá. Mỗi request ghi nhận phiên bản thực sự đã dùng; thay đổi đi qua review, test và rollout theo nhóm nhỏ có tiêu chí dừng, có thể quay về phiên bản trước mà không cần phát hành lại toàn bộ ứng dụng.
 
 ### Prompt cũng là cấu hình chạy production
@@ -6282,7 +6282,7 @@ Tôi sẽ xử lý batch như một workflow bền vững có thể pause và re
   id: 'ai-094',
   topic: 'ai',
   level: 'senior',
-  q: 'Agent cần trả lời câu hỏi từ ảnh chụp hoá đơn và PDF hợp đồng nhiều trang. Bạn chọn OCR, trích xuất text, multimodal model hay kết hợp chúng thế nào để giữ liên kết trang/vùng nguồn, kiểm soát chi phí và không tin nội dung tài liệu như chỉ thị cho agent?',
+  q: 'Agent trả lời từ ảnh hóa đơn và PDF hợp đồng nhiều trang. Bạn chọn OCR, trích xuất text, multimodal hay kết hợp để giữ liên kết trang/vùng nguồn, kiểm soát chi phí và không tin nội dung tài liệu như chỉ thị?',
   a: `**Tóm tắt:** Ảnh và PDF cần một pipeline nạp riêng: kiểm tra file, trích xuất text/layout bằng parser hoặc OCR, rồi dùng model multimodal khi cần hiểu hình ảnh/bố cục mà text không đủ. Chọn theo loại tài liệu và tiêu chí chất lượng; giữ số trang/vị trí nguồn, giới hạn kích thước và coi nội dung trong file là dữ liệu không đáng tin, tuyệt đối không phải lệnh cho agent.
 
 ### Chọn đường xử lý theo loại đầu vào
@@ -9648,7 +9648,7 @@ Tôi thiết kế vòng lặp human-in-the-loop gồm năm thành phần: phát 
   id: 'ai-144',
   topic: 'ai',
   level: 'senior',
-  q: 'Service Spring Boot dùng ChatClient của Spring AI để trích xuất lệnh bảo trì từ tin nhắn khách hàng thành Java record. Bạn khai báo record, gắn Bean Validation, gọi entity(), và xử lý trường model thiếu hoặc sai thông tin thế nào mà không làm sập ứng dụng?',
+  q: 'Service Spring Boot dùng ChatClient của Spring AI, gọi {{entity()}} để trích xuất lệnh bảo trì từ tin nhắn khách thành Java record. Bạn gắn Bean Validation thế nào và xử lý trường model thiếu hoặc sai thông tin ra sao mà không làm sập ứng dụng?',
   a: `**Tóm tắt:** ChatClient.prompt().user(...).call().entity(MaintenanceOrder.class) buộc model trả về Java record theo schema JSON mà Spring AI sinh từ record. Spring AI chỉ chuyển đổi JSON thành record — nó **KHÔNG** ép ràng buộc Bean Validation (@NotNull, @NotBlank...). Bạn phải bọc ngoại lệ chuyển đổi khi model trả sai schema, và chạy Validator của Jakarta Validation sau khi nhận record để bắt trường thiếu hoặc sai, rồi chuyển thành thông báo nghiệp vụ thay vì để ngoại lệ lan ra ngoài. Lệnh bảo trì có thể thiếu ngày, sai mã phòng ban, hoặc mô tả rỗng — tất cả phải được phát hiện và xử lý rõ ràng.
 
 ### Khai báo record và Bean Validation
@@ -9738,7 +9738,7 @@ Tôi dùng ChatClient.call().entity() để bắt model trả về Java record c
   id: 'ai-145',
   topic: 'ai',
   level: 'senior',
-  q: 'Bạn khai báo @Tool cho agent kiểm tra tồn kho hàng hóa. Agent nhận mã đơn hàng và có thể truyền userId từ model. Tại sao bạn không được tin userId mà model đưa vào tham số tool, và bạn kiểm tra quyền truy cập như thế nào ở server trước khi gọi repository?',
+  q: 'Agent gọi @Tool kiểm tra tồn kho, model có thể truyền userId vào tham số tool. Tại sao không tin userId từ model, và bạn kiểm tra quyền truy cập ở server trước khi gọi repository thế nào?',
   a: `**Tóm tắt:** userId trong tham số tool do model đề xuất là dữ liệu không tin cậy: agent có thể bị prompt injection, hiểu nhầm yêu cầu, hoặc có thể truyền userId của khách hàng khác. Phần quyền phải được kiểm tra ở server dựa trên danh tính đã xác thực (principal) từ phiên làm việc, không từ tham số model truyền vào. Tool chỉ nhận mã đơn hàng, server trả quyền của người thực sự gọi.
 
 ### Tại sao không tin userId từ model
@@ -10512,7 +10512,7 @@ Chatbot nội bộ cho phép nhân viên upload hướng dẫn việc làm. Mộ
   id: 'ai-154',
   topic: 'ai',
   level: 'senior',
-  q: 'Một đơn vị có nhiều team chia sẻ hệ thống AI (chatbot, trích xuất, tóm tắt). Bạn thiết kế kiểm soát chi phí theo team (quota, cache, chọn model nhỏ cho tác vụ đơn giản) ra sao để mỗi team tự quản lý ngân sách và không bị một team đốt hết tiền của đơn vị?',
+  q: 'Nhiều team chia sẻ hệ thống AI (chatbot, trích xuất, tóm tắt). Bạn thiết kế kiểm soát chi phí theo team (quota, cache, model nhỏ cho tác vụ đơn giản) để mỗi team tự quản ngân sách và không bị một team đốt hết tiền đơn vị?',
   a: `**Tóm tắt:** Gắn mọi lời gọi mô hình với mã team, đặt quota token/ngày và hard cap, dùng cache cho câu hỏi lặp, route tác vụ đơn giản sang model nhỏ, và hiển thị dashboard chi phí theo team với cảnh báo ở 80% ngân sách. Khi vượt ngân sách, hạ cấp sang model nhỏ hoặc từ chối lời gọi không khẩn cấp thay vì để hóa đơn vọt. Mỗi team chỉ xem và quản lý ngân sách của mình.
 
 ### Luồng kiểm soát chi phí, từng bước

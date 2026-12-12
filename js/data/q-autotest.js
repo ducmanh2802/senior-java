@@ -220,7 +220,7 @@ Team QA 6 người có suite Selenium 4 với 350 test, flaky rate khoảng 6%, 
   id: 'autotest-004',
   topic: 'autotest',
   level: 'mid',
-  q: 'Làm thế nào để chọn locator (cách xác định phần tử trên trang) bền vững cho UI test? So sánh id, CSS selector, XPath, và data-testid; bạn phối hợp với developer để thêm data-testid như thế nào?',
+  q: 'Chọn locator bền vững cho UI test thế nào? So sánh id, CSS selector, XPath, và data-testid; bạn phối hợp với developer để thêm data-testid như thế nào?',
   a: `**Tóm tắt:** Locator bền vững **ít thay đổi khi UI chỉnh layout** và phản ánh **ý định** phần tử (nút đăng nhập) thay vì cấu trúc mong manh (div thứ 3). Ưu tiên: {{data-testid}} (hoặc data-test) dành riêng cho test → id/name ổn định → CSS selector ngắn có ngữ nghĩa → tránh XPath dài phụ thuộc cấu trúc. Phối hợp dev: thống nhất quy ước đặt {{data-testid}}, thêm vào component, coi là "hợp đồng" cho test.
 
 ### Locator là gì
@@ -284,7 +284,7 @@ Frontend nâng cấp thư viện UI component, các class CSS sinh tự động 
   id: "autotest-005",
   topic: "autotest",
   level: "mid",
-  q: "Giải thích các chiến lược wait trong Selenium: implicit wait, explicit wait, fluent wait. Vì sao không nên trộn implicit và explicit? StaleElementReferenceException là gì, nguyên nhân và cách xử lý an toàn?",
+  q: "Giải thích implicit, explicit và fluent wait trong Selenium; vì sao không trộn implicit với explicit, và {{StaleElementReferenceException}} là gì, nguyên nhân, cách xử lý an toàn?",
   a: `**Tóm tắt:** **Wait** (chờ) giúp test đợi trang/ phần tử sẵn sàng. **Implicit wait**: cấu hình toàn cục, WebDriver tự thử lại khi tìm phần tử – đơn giản nhưng khó kiểm soát. **Explicit wait**: chờ một **điều kiện cụ thể** (clickable, visible) với timeout rõ. **Fluent wait** là explicit linh hoạt hơn (polling interval, bỏ qua exception tạm thời). Không nên trộn implicit và explicit vì thời gian chờ có thể cộng dồn/khó đoán. **StaleElementReferenceException** xảy ra khi tham chiếu phần tử trỏ tới DOM đã bị thay thế/xoá (trang re-render); xử lý bằng cách tìm lại phần tử hoặc chờ trạng thái ổn định.
 
 ### Vì sao cần wait
@@ -1121,7 +1121,7 @@ Framework automation là tập hợp công cụ, quy ước và code giúp team 
   id: 'autotest-017',
   topic: 'autotest',
   level: 'senior',
-  q: 'Chạy automation test song song với Playwright (Browser/Context/Page theo thread, Docker image, sharding CI) khác Selenium Grid 4 ở điểm nào? Tại sao test phải độc lập mới chạy song song được?',
+  q: 'Chạy automation test song song bằng Playwright (mô hình Browser/Context/Page, Docker image, sharding trên CI) khác Selenium Grid 4 ở điểm nào? Vì sao test phải độc lập mới chạy song song an toàn được?',
   a: `**Tóm tắt:** Chạy song song là chạy nhiều test cùng lúc để rút thời gian suite. Playwright mô hình ba lớp: Browser (trình duyệt, khởi động nặng), BrowserContext (phiên làm việc cô lập như cửa sổ mới, nhẹ), Page (một tab). Mỗi test nên dùng một BrowserContext riêng, các context chạy trên luồng riêng (thread). Docker image của Playwright chứa trình duyệt đã cài sẵn, giúp CI giống máy dev. Sharding (chia mảnh) là chia suite thành các phần chạy trên nhiều job CI khác nhau. Selenium Grid 4 có kiến trúc Router/Distributor/Node phân phối test lên các node. Test phải độc lập (không chia sẻ dữ liệu, không dựa vào kết quả của test khác) mới chạy song song an toàn; nếu không, hai test cùng sửa một đơn hàng → fail ngẫu nhiên.
 
 ### Ba lớp Playwright
@@ -2479,7 +2479,7 @@ Team 8 SDET chạy 300 test Playwright trên GitHub Actions (4 worker, Ubuntu he
   id: 'autotest-036',
   topic: 'autotest',
   level: 'mid',
-  q: 'Trong kiến trúc microservices (nhiều dịch vụ nhỏ giao tiếp qua mạng), bạn test ở mức service nào? Môi trường ephemeral (tạm thời, tạo theo từng PR – Pull Request, yêu cầu gộp code) giúp gì và cần lưu ý gì?',
+  q: 'Trong microservices, bạn test ở mức service nào? Môi trường ephemeral tạo theo từng PR giúp gì và cần lưu ý gì?',
   a: `**Tóm tắt:** Microservices (kiến trúc chia ứng dụng thành nhiều dịch vụ nhỏ, độc lập, nói chuyện qua HTTP/gRPC hoặc message) làm cho "test cả hệ thống" tốn kém và mong manh. Cách thực dụng là phân tầng: **unit test** trong từng service, **integration test** gắn với DB/broker của service đó (thường dùng Testcontainers – thư viện tạo container tạm), **contract test** kiểm tra "hợp đồng" API/message giữa hai service mà không cần chạy cả hai, và chỉ giữ một số ít **E2E** xuyên nhiều service cho luồng quan trọng. **Môi trường ephemeral theo PR** là môi trường test được tạo tự động cho mỗi PR rồi huỷ khi PR đóng – giúp kiểm thử gần thật, cô lập thay đổi, nhưng cần kiểm soát chi phí, dữ liệu và thời gian khởi tạo.
 
 ### Bối cảnh thật: vì sao test "full stack" mãi không ổn

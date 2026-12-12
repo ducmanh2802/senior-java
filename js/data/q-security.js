@@ -107,7 +107,7 @@ public String encrypt(String plain, SecretKey key) throws GeneralSecurityExcepti
   id: 'security-002',
   topic: 'security',
   level: 'senior',
-  q: 'SQL Injection trong Java: PreparedStatement an toàn như thế nào? JPQL/HQL nối chuỗi bị khai thác ra sao? ORDER BY động xử lý thế nào?',
+  q: 'SQL Injection trong Java: PreparedStatement an toàn thế nào, và JPQL/HQL nối chuỗi bị khai thác ra sao? ORDER BY động xử lý như thế nào?',
   a: `**Tóm tắt:** {{PreparedStatement}} an toàn vì **tách biệt code và data** — câu query được parse, compile, tối ưu hóa **trước** khi bind tham số, nên input không bao giờ được hiểu là SQL. JPQL/HQL nối chuỗi vẫn bị injection vì Hibernate parse chuỗi cuối cùng. ORDER BY động không dùng placeholder được → phải **whitelist** cột.
 
 ### Vì sao PreparedStatement an toàn
@@ -419,7 +419,7 @@ WebClient webClient(OAuth2AuthorizedClientManager manager) { // manager có prov
   id: 'security-005',
   topic: 'security',
   level: 'senior',
-  q: 'Lưu mật khẩu: bcrypt vs Argon2id — chọn cái nào khi nào? Cost factor/salt là gì? Tại sao KHÔNG dùng SHA-256 hay mã hoá hai chiều (AES) cho mật khẩu?',
+  q: 'Lưu mật khẩu nên chọn bcrypt hay Argon2id, cost factor và salt là gì, và vì sao không dùng SHA-256 hay mã hoá hai chiều AES?',
   a: `**Tóm tắt:** **Argon2id** (memory-hard; OWASP tối thiểu m=19 MiB, t=2, p=1) hoặc **bcrypt** (cost ≥ 10, thường chọn 12) là hai lựa chọn hàng đầu cho production; scrypt và PBKDF2 (khi cần FIPS) cũng được chấp nhận. **SHA-256/512 quá nhanh** — GPU hash hàng tỷ/s, dễ brute-force. **Mã hoá hai chiều (AES) có thể giải mã** — nếu key bị lộ, toàn bộ mật khẩu lộ. Mật khẩu phải **hash một chiều** + **salt duy nhất** mỗi user.
 
 ### Tại sao KHÔNG dùng SHA-256/512 (dù có salt)?
@@ -5337,7 +5337,7 @@ NimbusJwtDecoder jwtDecoder() {
   id: 'security-063',
   topic: 'security',
   level: 'senior',
-  q: 'Trong Spring Security 6 resource server, scope khác role như thế nào? Làm sao map scope và role trong JWT thành authority, dùng hasAuthority vs hasRole, và thiết kế phân quyền thế nào cho đúng?',
+  q: 'Spring Security 6 resource server, scope khác role như thế nào? Bạn map scope và role trong JWT thành authority, dùng hasAuthority vs hasRole và thiết kế phân quyền thế nào cho đúng?',
   a: `**Tóm tắt:** **Scope** là quyền **cấp cho client** (ví dụ {{orders:read}}), nằm trong claim {{scope}} (hoặc {{scp}}), được Spring map thành authority {{SCOPE_orders:read}}. **Role** là thuộc tính **của user** ({{admin}}, {{user}}), thường nằm trong claim {{roles}} hoặc {{realm_access.roles}}, map thành {{ROLE_ADMIN}}. Dùng {{hasAuthority('SCOPE_...')}} cho scope, {{hasRole('ADMIN')}} cho role; nhầm prefix là lỗi 403 kinh điển.
 
 ### Phân biệt scope và role
@@ -8176,7 +8176,7 @@ if (count > 100) return 429; // set Retry-After = ttl
   id: 'security-093',
   topic: 'security',
   level: 'lead',
-  q: 'Audit log cho hệ thống tài chính: làm sao ghi audit CÙNG transaction với nghiệp vụ để không mất/không lệch (dual-write problem)? Dùng transactional outbox + Kafka, idempotency và thứ tự thế nào?',
+  q: 'Audit log hệ thống tài chính phải ghi cùng transaction với nghiệp vụ để không mất/không lệch (dual-write). Dùng transactional outbox + Kafka, idempotency và thứ tự thế nào?',
   a: `**Tóm tắt:** Vấn đề cốt lõi là **dual-write**: ghi DB nghiệp vụ rồi ghi audit là **hai thao tác rời** — nếu app chết giữa hai bước, hoặc audit mất (không truy được ai làm gì), hoặc audit có mà nghiệp vụ rollback (audit "ma"). Giải pháp chuẩn: **transactional outbox** — ghi cả thay đổi nghiệp vụ lẫn bản ghi outbox **trong cùng một transaction**, một **relay (CDC hoặc polling)** đọc outbox đẩy sang Kafka/storage bất biến; consumer dùng **idempotency key** để retry an toàn và **partition theo aggregate id** để giữ thứ tự.
 
 ### Vì sao dual-write hỏng
@@ -8600,7 +8600,7 @@ Tôi thiết kế defense-in-depth: rate limit theo IP, account, device fingerpr
   id: 'security-099',
   topic: 'security',
   level: 'lead',
-  q: 'Hệ thống backend Java bị nghi ngờ rò rỉ dữ liệu (data breach): từ lúc phát hiện đến khi khôi phục, bạn xử lý thế nào? Nêu quy trình xử lý sự cố bảo mật (incident response), vai trò mỗi người, bảo lưu bằng chứng, và khi nào phải thông báo cơ quan quản lý/Khách hàng.',
+  q: 'Backend Java nghi ngờ rò rỉ dữ liệu: từ phát hiện đến khôi phục, bạn xử lý thế nào (quy trình incident response, vai trò từng người, bảo lưu bằng chứng, khi nào thông báo cơ quan quản lý/khách hàng)?',
   a: `**Tóm tắt:** Khi nghi ngờ rò rỉ dữ liệu (data breach), không được khởi động lại máy hay xoá log ngay — phải bảo lưu bằng chứng, chống đỡ (containment) sự cố để hạn chế thiệt hại,eradication (loại bỏ) nguyên nhân, recovery (khôi phục) hệ thống, rồi viết báo cáo tổng kết (post-mortem). Quy trình chuẩn có sáu giai đoạn: chuẩn bị, phát hiện phân tích, containment, eradication, recovery và tổng kết sau sự cố, kèm vai trò rõ ràng và nghĩa vụ thông báo theo pháp luật (ví dụ GDPR 72 giờ).
 
 ### Incident response là gì

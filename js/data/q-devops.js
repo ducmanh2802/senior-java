@@ -4317,7 +4317,7 @@ Cạm bẫy transaction-mode với JDBC/Postgres: prepared statements của driv
     id: 'devops-044',
     topic: 'devops',
     level: 'senior',
-    q: 'Pod Spring Boot của bạn mất 90–120 giây mới Ready. Vì sao điều đó nguy hiểm trên Kubernetes chứ không chỉ "chậm", bạn đo xem thời gian chết ở khâu nào, và những cách giảm thời gian khởi động (AppCDS, tối ưu context, CRaC, native image) đáng dùng khi nào?',
+    q: 'Pod Spring Boot mất 90–120 giây mới Ready. Tại sao điều này nguy hiểm trên Kubernetes và bạn đo xem thời gian chết ở khâu nào? AppCDS, CRaC, native image đáng dùng khi nào?',
     a: `**Tóm tắt:** Khởi động của một Pod = **pull image + JVM + Spring context + warm-up**. Trên Kubernetes, 90 giây này làm HPA phản ứng chậm sau khi quá tải đã xảy ra, rollout kéo dài khiến hai version cùng chạy song song lâu hơn (và rollback cũng chậm y vậy), và khi node chết thì "cách duy nhất để phục vụ lại" cũng phải chờ đúng 90 giây đó. Trước khi tối ưu phải **đo theo từng phase**; sau đó chọn biện pháp theo đường cong hiệu quả/công sức: AppCDS và bớt việc khi khởi động cho hiệu quả tốt nhất trên mỗi công sức bỏ ra, CRaC và native image chỉ đáng khi khởi động chậm là bài toán cốt lõi của bạn.
 
 ### 90 giây đó đi đâu
@@ -7243,7 +7243,7 @@ Trước đợt mở bán vé concert, mục tiêu 3.000 rps cho API giữ chỗ
   id: 'devops-075',
   topic: 'devops',
   level: 'senior',
-  q: 'Ở một ngân hàng đang chuyển lên cloud (AWS), "DevOps" thường được chia thành nhiều vai: SA (Solution Architect), DevOps/Platform, Infra/System, SRE, Cloud Security. Mỗi vai làm gì, phỏng vấn thường hỏi gì, và một dev Java 4 năm nên nhắm vai nào nếu muốn chuyển hướng?',
+  q: 'Ngân hàng chuyển lên AWS chia DevOps thành SA, DevOps/Platform, Infra/System, SRE, Cloud Security. Mỗi vai làm gì, phỏng vấn thường hỏi gì, và dev Java 4 năm nên nhắm vai nào nếu chuyển hướng?',
   a: `**Tóm tắt:** Trong ngân hàng, "làm DevOps" không phải một vai duy nhất: **SA (Solution Architect - kiến trúc sư giải pháp)** thiết kế bức tranh tổng thể, **DevOps/Platform** xây đường ống CI/CD và nền tảng chạy ứng dụng (K8s, registry), **Infra/System** vận hành máy chủ/mạng/hệ điều hành, **SRE (Site Reliability Engineering - kỹ sư độ tin cậy)** giữ hệ thống sống ổn định bằng SLO/quan sát/sự cố, **Cloud Security** kiểm soát bảo mật trên cloud (IAM, mạng, tuân thủ). Dev Java muốn chuyển hướng thường đi tự nhiên nhất sang **DevOps/Platform** hoặc **SRE** vì tận dụng được hiểu biết về ứng dụng, build, và cách hệ thống hỏng.
 
 ### Hiểu nhanh
@@ -10722,7 +10722,7 @@ spec:
     id: 'devops-116',
     topic: 'devops',
     level: 'senior',
-    q: 'Chạy database (PostgreSQL/MySQL) bằng Docker: khi nào phù hợp, khi nào rủi ro? Bạn thiết kế backup/restore cho dữ liệu trong volume, healthcheck, và các vấn đề bộ nhớ/hiệu năng cần lưu ý ra sao?',
+    q: 'Chạy database PostgreSQL/MySQL bằng Docker: khi nào phù hợp, khi nào rủi ro? Bạn thiết kế backup/restore dữ liệu trong volume, healthcheck và xử lý bộ nhớ/hiệu năng ra sao?',
     a: `**Tóm tắt:** Chạy database bằng Docker **rất hợp** cho dev/test/CI (tái lập nhanh, cùng phiên bản cho cả team) nhưng **rủi ro cao** cho production nếu team chưa có năng lực vận hành stateful (lưu trữ bền, backup, failover, giám sát I/O). Dữ liệu phải nằm trên **volume** (không phải lớp ghi ephemeral), backup nên dùng công cụ native ({{pg_dump}}/{{mysqldump}} hoặc snapshot nhất quán) chứ không chỉ copy file khi DB đang chạy, healthcheck phải kiểm tra DB thực sự nhận truy vấn, và cần chú ý bộ nhớ ({{shared_buffers}} vs giới hạn container, {{shm_size}}).
 
 ### Thuật ngữ
@@ -12948,7 +12948,7 @@ Em sẽ không coi heap dashboard là tổng memory của JVM. Trước tiên em
   id: 'devops-146',
   topic: 'devops',
   level: 'senior',
-  q: 'Bạn cần đặt Kubernetes requests/limits cho một API Java có tải biến động, đồng thời điều tra Pod đôi lúc bị OOMKilled dù node còn RAM. Requests và limits thực sự điều khiển scheduler/kernel thế nào, bạn lấy số liệu gì để chọn giá trị và xử lý sự cố ra sao?',
+  q: 'Bạn đặt requests/limits cho API Java trên Kubernetes thế nào? Khi Pod bị OOMKilled dù node còn RAM, bạn lấy số liệu nào để điều tra và xử lý sự cố ra sao?',
   a: `**Tóm tắt:** Request là lượng tài nguyên Kubernetes dùng để đặt chỗ khi scheduler chọn node và là cơ sở cho một số quyết định điều phối; limit là trần do runtime/cgroup thực thi. Memory vượt limit có thể khiến kernel OOM-kill container, còn CPU chạm limit thường gây throttling chứ không giết process. Cần sizing theo tải thực và phân biệt container OOM với node pressure eviction.
 
 ### Requests và limits khác nhau thế nào
@@ -13407,7 +13407,7 @@ Khi service chậm, em không đoán mà dựng bức tranh từ metric JVM và 
   id: 'devops-155',
   topic: 'devops',
   level: 'lead',
-  q: 'Cold start (khởi động lạnh) của dịch vụ Spring Boot trong container mất 40–60 giây, làm autoscale và rolling update phản ứng chậm. Bạn dùng CDS/AppCDS và các kỹ thuật giảm thời gian khởi động khác như thế nào, cơ chế hoạt động ra sao và cần đo lường/đánh đổi những gì?',
+  q: 'Spring Boot trong container cold start mất 40–60 giây, làm autoscale và rolling update chậm. Bạn dùng CDS/AppCDS và kỹ thuật giảm startup time nào, cơ chế ra sao, cần đo lường/đánh đổi gì?',
   a: `**Tóm tắt:** CDS (Class Data Sharing) và AppCDS (Application CDS) là cơ chế của JVM/HotSpot lưu sẵn metadata class đã được xử lý vào một archive để lần chạy sau nạp nhanh hơn, giảm công việc class loading/linking khi khởi động. Nó giúp rút ngắn thời gian start nhưng không thay thế việc tối ưu cấu hình Spring, phụ thuộc và quy trình đo lường.
 
 ### Cái gì → vì sao cần → hoạt động thế nào
@@ -20419,7 +20419,7 @@ ConfigMap cho config không nhạy cảm, Secret cho giá trị nhạy cảm nh�
   id: 'devops-228',
   topic: 'devops',
   level: 'senior',
-  q: 'Monorepo Java 30 module đã cache .m2 và chỉ build module đổi mà CI vẫn 18 phút vì mỗi runner có cache riêng và test integration hay chập chờn. Bạn dùng remote build cache, chia shard test và quarantine test flaky thế nào để xuống dưới 10 phút mà pipeline vẫn đáng tin?',
+  q: 'Monorepo Java 30 module: CI vẫn 18 phút dù cache .m2 và chỉ build module đổi, vì mỗi runner cache riêng, test chập chờn. Bạn dùng remote build cache, shard test, quarantine test flaky thế nào để xuống dưới 10 phút mà vẫn đáng tin?',
   a: `**Tóm tắt:** Cache cục bộ trên từng runner là "mỗi người một ngăn riêng": build nào không có sẵn cache thì tải lại từ đầu, nên cache hit thấp và CI không nhanh lên. Remote build cache (Gradle build cache node, Maven build cache qua Develocity, hoặc backend S3/Redis) biến cache thành **kho dùng chung**: một runner build xong, runner khác tải kết quả task thay vì chạy lại. Test integration chậm và flaky thì chia shard chạy song song trên nhiều job, và cách ly test chập chờn vào quarantine (chạy nhưng không chặn merge) kèm owner và hạn sửa. Kết quả: 25 phút xuống dưới 10 phút mà tín hiệu merge vẫn sạch.
 
 ### Hiểu nhanh
@@ -20835,7 +20835,7 @@ Tôi bắt đầu bằng đo thời gian từng stage, vì test thường không
   id: 'devops-232',
   topic: 'devops',
   level: 'senior',
-  q: 'Image service đã nhỏ và an toàn (distroless, non-root, quét CVE) nhưng khi autoscaler thêm 50 Pod trên node mới, Pod nằm Pending 40–90 giây vì phải kéo image, registry lúc cao điểm nghẽn băng thông. Bạn thiết kế để vừa nhỏ/an toàn vừa scale nhanh thế nào?',
+  q: 'Image distroless non-root đã nhỏ/an toàn nhưng autoscaler thêm 50 Pod, Pod Pending 40–90 giây do kéo image. Bạn thiết kế vừa nhỏ/an toàn vừa scale nhanh thế nào?',
   a: `**Tóm tắt:** Kéo image (pull) là chi phí ẩn khi scale: node mới chưa có image phải tải toàn bộ layer qua mạng, image 200 MB có thể mất 40–90 giây, và 50 Pod cùng lúc làm nghẽn registry. Cách sửa gồm nhiều lớp: giảm kích thước image (distroless, jlink, tách layer), **lazy loading** (SOCI hoặc eStargz — chạy khi layer còn đang tải thay vì chờ tải hết), **pre-pull** bằng DaemonSet hoặc image cache trên node, **registry cache/pull-through** gần node, và đặt **imagePullPolicy** đúng. An toàn (non-root, read-only, scan CVE) giữ nguyên.
 
 ### Hiểu nhanh
@@ -23259,7 +23259,7 @@ Config drift xảy ra vì env var chốt lúc Pod start còn file mount thì kub
     id: 'devops-249',
     topic: 'devops',
     level: 'senior',
-    q: 'Bạn sẽ dựng một Kubernetes cluster High Availability (HA) trên bare-metal bằng kubeadm như thế nào? Phân biệt mô hình stacked etcd và external etcd, và tại sao cần Load Balancer cho API server?',
+    q: 'Dựng Kubernetes cluster HA trên bare-metal bằng kubeadm thế nào? Phân biệt stacked etcd và external etcd, và tại sao cần Load Balancer cho API server?',
     a: `**Tóm tắt:** Để cluster không "chết" khi một node điều khiển (master) hỏng, ta cần chạy ít nhất 3 master (Control Plane). Dùng {{kubeadm init --control-plane-endpoint}} trỏ tới một Load Balancer (LB) đứng trước các master. Có hai mô hình chính: **Stacked etcd** (dễ dựng, etcd chạy dưới dạng Static Pod trên master) và **External etcd** (tách etcd ra cụm riêng, bền bỉ hơn).
 
 ### Hiểu nhanh

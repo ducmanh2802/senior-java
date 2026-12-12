@@ -9857,7 +9857,7 @@ Một dịch vụ đọc cấu hình lưu vào static {{HashMap<String, Config>}
   id: 'collections-044',
   topic: 'collections',
   level: 'senior',
-  q: 'Khi nào chọn {{ArrayList}} thay vì {{LinkedList}} (và ngược lại), xem xét cache locality và chi phí chèn/xoá ở đầu/dau danh sách? LinkedList thật sự nhanh hơn trong những trường hợp nào?',
+  q: 'Khi nào chọn {{ArrayList}} thay vì {{LinkedList}} và ngược lại, xét cache locality và chi phí chèn/xoá ở đầu/cuối danh sách? {{LinkedList}} thật sự nhanh hơn trong những trường hợp nào?',
   a: `**Tóm tắt:** {{ArrayList}} lưu phần tử trong mảng liền kề, truy cập ngẫu nhiên O(1), duyệt nhanh nhờ cache locality (CPU đọc dữ liệu nằm gần nhau trong RAM). Chèn/xoá ở cuối amortized O(1), nhưng chèn/xoá ở đầu hoặc giữa O(n) vì phải dời phần tử. {{LinkedList}} mỗi phần tử là node riêng có con trỏ prev/next, tốn thêm bộ nhớ và cache miss khi duyệt; thêm/xoá đầu O(1) nếu đã có nút, nhưng tìm vị trí vẫn O(n). Hầu hết trường hợp ArrayList hoặc ArrayDeque tốt hơn LinkedList.
 
 ### Cache locality là gì và vì sao quan trọng
@@ -12477,7 +12477,7 @@ Em chọn kiểu dữ liệu trước khi chọn thuật toán sort. Năm mươi
   id: 'collections-056',
   topic: 'collections',
   level: 'senior',
-  q: 'API của bạn nhận Map<String, String> từ client rồi đưa vào cache. Request có key null hoặc value null: HashMap, Hashtable, ConcurrentHashMap, TreeMap, List.of và Collectors.toMap hành xử khác nhau ra sao, và bạn thiết kế thế nào để không NPE giữa chừng?',
+  q: 'API nhận Map<String, String> từ client đưa vào cache. Key/value null: HashMap, Hashtable, ConcurrentHashMap, TreeMap, List.of, Collectors.toMap khác nhau ra sao, và bạn thiết kế thế nào để không NPE?',
   a: `**Tóm tắt:** {{HashMap}} cho phép 1 key null và nhiều value null; {{Hashtable}} và {{ConcurrentHashMap}} cấm cả hai (đa luồng không phân biệt được "không có key" với "key có giá trị null"); {{TreeMap}} cấm key null khi so sánh tự nhiên; {{List.of/Set.of/Map.of}} và {{List.copyOf}} cấm null hoàn toàn; {{Collectors.toMap}} ném {{NullPointerException}} khi value null và {{IllegalStateException}} khi trùng key. Thiết kế đúng: chuẩn hoá ở biên (reject hoặc bỏ qua), dùng {{containsKey}} khi null là giá trị hợp lệ, và không dùng {{getOrDefault}} để "chống null".
 
 ### Cơ chế từng bước

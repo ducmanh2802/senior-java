@@ -2544,7 +2544,7 @@ Tôi coi submit là một giao dịch ở client. Khi bấm, tôi khoá nút nga
   id: 'frontend-029',
   topic: 'frontend',
   level: 'senior',
-  q: 'Bảng dữ liệu 45 nghìn dòng: bạn tổ chức phân trang, sắp xếp, lọc phía server và xử lý race condition khi người dùng gõ tìm kiếm nhanh như thế nào? Khi nào dùng keyset pagination thay OFFSET?',
+  q: 'Bảng dữ liệu 45 nghìn dòng: bạn tổ chức phân trang, sắp xếp, lọc phía server và xử lý race condition khi người dùng gõ tìm kiếm nhanh thế nào? Khi nào dùng keyset pagination thay OFFSET?',
   a: `**Tóm tắt:** Đưa page, size, sort, q lên query string; server trả rows, total, page, pageSize và client chỉ render 20–50 dòng. Mỗi lần đổi bộ lọc là một request mới, nên phải debounce 300 ms cho ô tìm kiếm, huỷ request cũ bằng AbortController và đánh số request để bỏ response đến sau. Với trang sâu, OFFSET chậm vì DB phải bỏ qua N dòng; keyset pagination dùng WHERE (createdAt, id) < (?, ?) ORDER BY ... LIMIT n, chỉ đọc đúng 20 dòng.
 
 ### Luồng một request

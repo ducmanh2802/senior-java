@@ -1472,7 +1472,7 @@ Một hệ thống fintech (Spring Boot 3.0, PostgreSQL 15, JWT) gặp sự cố
   id: 'testing-014',
   topic: 'testing',
   level: 'mid',
-  q: 'Bạn test migration Flyway/Liquibase thế nào để chắc chắn nó chạy đúng trên dữ liệu thật? Và khi deploy theo kiểu rolling (bản cũ và bản mới cùng chạy), làm sao đảm bảo schema mới không phá bản cũ?',
+  q: 'Bạn kiểm thử migration Flyway/Liquibase trên dữ liệu thật thế nào? Với rolling deploy, làm sao đảm bảo schema mới không phá bản cũ đang chạy?',
   a: `**Tóm tắt:** Migration phải được test **trên dữ liệu thật**, không phải trên database rỗng — vì phần lỗi hay nằm ở constraint, dữ liệu sẵn có và thời gian chạy trên bảng lớn. Với rolling deploy, dùng chiến lược **expand–contract**: thêm cột mới (nullable) trước, dual-write trong lúc chuyển đổi, và chỉ **drop cột cũ ở migration sau**, khi mọi instance đã lên bản mới.
 
 ### Bốn loại test cho migration
@@ -2481,7 +2481,7 @@ Suy luận này đúng hướng: ZGC dùng **load barrier** và **colored pointe
   id: 'behavioral-022',
   topic: 'behavioral',
   level: 'senior',
-  q: 'Vòng system design 45 phút: interviewer thực sự chấm theo những tín hiệu nào? Nếu đến phút 25 bạn mới xong phần yêu cầu và API, hoặc interviewer kéo bạn sang hướng khác, bạn lấy lại nhịp ra sao?',
+  q: 'Vòng system design 45 phút: interviewer chấm theo tín hiệu nào? Đến phút 25 mới xong yêu cầu và API, hoặc interviewer kéo sang hướng khác, bạn lấy lại nhịp ra sao?',
   a: `**Tóm tắt:** Interviewer chấm theo rubric gồm **làm rõ phạm vi, ước lượng dẫn tới quyết định, thiết kế tổng thể, độ sâu ở một điểm nghẽn, trade-off và failure mode, khả năng tự dẫn dắt**. Kiểm soát nhịp bằng **mốc thời gian nói thành lời, check-in mỗi khoảng 10 phút, "parking lot" cho chi tiết**, và khi bị chậm thì **nén lại có chủ đích** thay vì cố làm hết.
 
 ### Interviewer muốn đánh giá gì
@@ -3556,7 +3556,7 @@ Một hệ thống xử lý đơn hàng 5 năm tuổi (Spring Boot 2.7, Java 11,
   id: 'testing-031',
   topic: 'testing',
   level: 'lead',
-  q: 'Bạn đưa test hiệu năng vào CI của team 15 dev như thế nào (chạy gì mỗi PR, chạy gì hàng đêm, chặn merge ở đâu)? Khi đọc p95/p99, những lỗi diễn giải nào hay gặp, và bạn tổ chức baseline + dashboard ra sao?',
+  q: 'Đưa test hiệu năng vào CI cho team 15 dev thế nào (mỗi PR chạy gì, hàng đêm chạy gì, chặn merge ở đâu)? Đọc p95/p99 hay mắc lỗi diễn giải gì, và tổ chức baseline + dashboard ra sao?',
   a: `**Tóm tắt:** Không chạy "perf test 30 phút" mỗi PR. Chiến lược làm được ở team lớn là **ba tầng**: smoke perf vài phút mỗi PR với ngưỡng **tương đối** so với baseline, benchmark chuẩn khi merge vào main, và soak/capacity dài ngày trước release (không chặn merge). Về số liệu: p95/p99 chỉ có nghĩa khi **mẫu đủ lớn, môi trường bằng production về dữ liệu và tài nguyên, và dùng mô hình mở (arrival rate)**. Baseline là một file commit trong repo; báo cáo bằng % thay đổi so với baseline, không bằng con số tuyệt đối.
 
 ### Ba tầng trong pipeline
@@ -5367,7 +5367,7 @@ Trang chi tiết sản phẩm có {{@Cacheable}} nhưng DB vẫn nhận 3.000 qu
   id: 'testing-046',
   topic: 'testing',
   level: 'lead',
-  q: '(Lead) Làm sao giữ kiến trúc không bị mục dần qua từng PR (controller gọi thẳng repository, vòng phụ thuộc giữa module)? Bạn dùng ArchUnit thế nào, kể cả trên codebase cũ đã có nhiều vi phạm?',
+  q: 'Làm sao giữ kiến trúc không mục dần qua từng PR, khi controller gọi thẳng repository hay các module phụ thuộc vòng lẫn nhau? Bạn dùng ArchUnit thế nào, kể cả trên codebase cũ đã có nhiều vi phạm?',
   a: `**Tóm tắt:** ArchUnit biến **quy tắc kiến trúc** thành unit test chạy trong CI: controller không gọi thẳng repository, domain không phụ thuộc Spring, không có vòng phụ thuộc giữa các module, không dùng field injection. Nó đọc bytecode của các class đã biên dịch và kiểm tra quan hệ phụ thuộc, nên phát hiện vi phạm ngay ở PR thay vì sau 6 tháng khi kiến trúc đã mục. Với codebase cũ có sẵn vi phạm, dùng **freeze** để chỉ chặn vi phạm mới.
 
 ### Vì sao cần tự động hoá
@@ -8176,7 +8176,7 @@ Idempotency nghĩa là gọi cùng một yêu cầu nhiều lần thì kết qu�
   id: 'testing-064',
   topic: 'testing',
   level: 'lead',
-  q: 'Trên hệ thống microservices (10+ service), bạn phân bổ test thế nào giữa unit test, slice test, contract test và E2E? Ai viết E2E, và làm sao pipeline không chậm khi mỗi service liên tục deploy?',
+  q: 'Microservices (10+ service), bạn phân bổ test giữa unit/slice, contract và E2E thế nào? Ai viết E2E và làm sao pipeline không chậm khi mỗi service liên tục deploy?',
   a: `**Tóm tắt:** Trên microservices, hãy áp dụng **test pyramid riêng cho mỗi service** (70% unit/slice, 20% contract, 10% E2E), và dùng **contract test (Pact)** thay phần lớn E2E vì E2E xuyên nhiều service chậm, flaky và khó sở hữu. E2E chỉ giữ cho luồng kinh doanh quan trọng (ví dụ đặt hàng → thanh toán → đối soát), do một team chức năng phụ trách, chạy mỗi đêm hoặc trước khi release.
 
 **Microservices** là kiến trúc chia hệ thống lớn thành nhiều service nhỏ, mỗi service có database riêng và giao tiếp qua API. **Contract test** kiểm tra "hợp đồng" giữa hai service (dữ liệu request/response) thay vì chạy cả luồng. **Pact** là công cụ contract test phổ biến: consumer viết kỳ vọng mình cần, publish lên Pact Broker, provider verify. **Flaky test** là test đôi khi đỏ đôi khi xanh mà không đổi code.
@@ -11106,7 +11106,7 @@ Team thấy 5 test @DataJpaTest pass khi chạy riêng nhưng fail khi chạy c�
   id: 'testing-083',
   topic: 'testing',
   level: 'senior',
-  q: 'Contract test với Pact: tích hợp vào CI thế nào để chặn deploy khi provider đổi API làm consumer hỏng? Provider state, webhook, can-i-deploy hoạt động ra sao, và khi nào chọn Spring Cloud Contract thay Pact?',
+  q: 'Contract test với Pact: tích hợp CI thế nào để chặn deploy khi provider đổi API làm consumer hỏng (provider state, webhook, can-i-deploy)? Khi nào chọn Spring Cloud Contract thay Pact?',
   a: `**Tóm tắt:** Contract test (kiểm thử hợp đồng) cho hai team verify API mà không cần gọi nhau thật. Với Pact: consumer viết test sinh ra file pact (mô tả request/response mong đợi), provider chạy verify file đó với **provider state** (dữ liệu giả lập), rồi **can-i-deploy** chặn deploy nếu version chưa tương thích. Đây là "cổng an toàn" — thiếu nó, contract test chỉ là tài liệu.
 
 ### Vì sao cần — vấn đề hai team

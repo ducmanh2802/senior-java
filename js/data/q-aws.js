@@ -1450,7 +1450,7 @@ Một hệ thống đặt vé trên Spring Boot chạy qua 2 AZ, nhưng chưa ba
   id: 'aws-017',
   topic: 'aws',
   level: 'senior',
-  q: 'Bạn định đưa một nhóm API lên API Gateway + Lambda. Giới hạn timeout, payload và concurrency ảnh hưởng thiết kế thế nào? REST API hay HTTP API, và khi nào không nên dùng Lambda làm backend?',
+  q: 'Đưa một nhóm API lên API Gateway kèm Lambda: giới hạn timeout, payload và concurrency ảnh hưởng thiết kế thế nào? Chọn REST API hay HTTP API, và khi nào không nên dùng Lambda làm backend?',
   a: `**Tóm tắt:** API Gateway + Lambda hợp cho API nhẹ, traffic biến động. Ba giới hạn quyết định thiết kế: integration timeout mặc định **29 giây** (HTTP API tối đa 30 giây), payload thực tế **6 MB** vì Lambda gọi đồng bộ chỉ nhận/trả 6 MB, và mỗi execution environment chỉ xử lý một request tại một thời điểm. HTTP API rẻ và đơn giản hơn; REST API đủ tính năng hơn (usage plan, WAF, cache, canary, private endpoint).
 
 ### Hiểu nhanh
@@ -2083,7 +2083,7 @@ Dùng dịch vụ "PCI compliant" không làm hệ thống của bạn compliant
   id: 'aws-023',
   topic: 'aws',
   level: 'mid',
-  q: 'Region, Availability Zone và edge location khác nhau thế nào? Khách hàng chủ yếu ở Việt Nam thì bạn chọn region nào, tiêu chí gì, và dịch vụ nào là global còn dịch vụ nào gắn với region?',
+  q: 'Region, Availability Zone và edge location khác nhau thế nào? Khách chủ yếu ở Việt Nam thì chọn region nào theo tiêu chí gì, và dịch vụ nào là global còn dịch vụ nào gắn với region?',
   a: `**Tóm tắt:** **Region** là một khu vực địa lý (ví dụ Singapore) chứa nhiều **Availability Zone (AZ)**; mỗi AZ là một hoặc vài datacenter độc lập về điện, làm mát và mạng. **Edge location** là điểm mạng của CDN đặt gần người dùng để phục vụ nội dung tĩnh nhanh. EC2, RDS, ECS, Lambda, S3 bucket… gắn với region; IAM, Route 53, CloudFront là dịch vụ global. Với người dùng Việt Nam, mặc định là **ap-southeast-1 (Singapore)**, cân nhắc ap-southeast-3 (Jakarta) hoặc ap-east-1 (Hong Kong) theo giá, độ trễ đo thật và dịch vụ cần dùng.
 
 ### Hiểu nhanh
@@ -2513,7 +2513,7 @@ PITR = snapshot 00:30 + tua log tới 14:05:00
   id: 'aws-028',
   topic: 'aws',
   level: 'senior',
-  q: 'Lambda Java đọc SQS để gửi email xác nhận đơn hàng, batch 10 message. Chỉ cần 1 message lỗi là cả 10 bị xử lý lại, khách nhận email trùng, và message độc cứ quay vòng mãi. Bạn cấu hình event source mapping, visibility timeout, partial batch response và DLQ thế nào?',
+  q: 'Lambda Java đọc SQS gửi email xác nhận đơn hàng, batch 10 message: 1 message lỗi làm cả batch xử lý lại, email trùng, message độc quay mãi. Bạn cấu hình event source mapping, visibility timeout, partial batch response và DLQ thế nào?',
   a: `**Tóm tắt:** Mặc định, nếu function ném lỗi thì **cả batch** được coi là thất bại và mọi message quay lại queue sau visibility timeout. Sửa bằng **partial batch response**: bật {{ReportBatchItemFailures}} trên event source mapping và trả về danh sách {{messageId}} lỗi — chỉ những message đó được thử lại. Đặt **visibility timeout của queue ≥ 6 lần timeout của function**, cấu hình **redrive policy** ({{maxReceiveCount}}) để message độc sang DLQ, và làm handler **idempotent** vì SQS vẫn là at-least-once.
 
 ### Hiểu nhanh
@@ -4057,7 +4057,7 @@ Sau 2 tuần hoá đơn tháng tiếp theo về 17.400 USD (thấp hơn cả tr�
   id: 'aws-056',
   topic: 'aws',
   level: 'lead',
-  q: '(Case study SA) Bạn thiết kế nền tảng SaaS B2B trên AWS cho 800 doanh nghiệp, trong đó 5 khách lớn yêu cầu cô lập dữ liệu mạnh và cam kết hiệu năng riêng. Bạn chọn mô hình silo, pool hay bridge, cô lập tenant bằng gì, và tính chi phí theo tenant ra sao?',
+  q: 'SaaS B2B trên AWS cho 800 doanh nghiệp, 5 khách lớn yêu cầu cô lập dữ liệu mạnh và cam kết hiệu năng riêng. Bạn chọn silo, pool hay bridge, cô lập tenant bằng gì, và tính chi phí theo tenant ra sao?',
   a: `**Tóm tắt:** Tôi dùng mô hình **lai (bridge)**: đa số tenant chạy **pool** (dùng chung hạ tầng, dữ liệu tách bằng tenant_id + kiểm soát truy cập theo tenant), các khách lớn hoặc có yêu cầu tuân thủ chạy **silo** (tài khoản/VPC/DB riêng, cùng một codebase và pipeline). Cô lập trong pool bằng nhiều lớp: **danh tính mang tenant** (claim trong token), **IAM theo thuộc tính (ABAC) với session tag** để mỗi request chỉ truy cập được dữ liệu của tenant đó, RLS hoặc partition key theo tenant ở tầng dữ liệu. Chi phí theo tenant đo bằng **metering** ở ứng dụng kết hợp tag/tài khoản cho silo.
 
 ### Ba mô hình
@@ -7227,7 +7227,7 @@ DynamoDB băm partition key để quyết định giao dịch nằm ở phân v�
   id: 'aws-104',
   topic: 'aws',
   level: 'lead',
-  q: 'Hệ thống thanh toán cần chạy active-passive hai vùng: vùng chính xử lý giao dịch, vùng phụ chỉ nhàn khi vùng chính hỏng. Bạn thiết kế RPO/RTO, tính chi phí vùng phụ theo từng thành phần, và so sánh pilot light, warm standby và active-active về chi phí và RTO ra sao?',
+  q: 'Thanh toán active-passive hai vùng (vùng chính xử lý, vùng phụ chỉ chạy khi vùng chính hỏng): bạn thiết kế RPO/RTO, tính chi phí vùng phụ theo từng thành phần, và so pilot light/warm standby/active-active về chi phí, RTO thế nào?',
   a: `**Tóm tắt:** Active-passive nghĩa chỉ một vùng ghi thanh toán tại một thời điểm, vùng phụ giữ bản sao dữ liệu sẵn sàng và nhận traffic khi vùng chính hỏng. Với thanh toán, tôi đặt RPO dưới 5 giây (Aurora Global Database lag thường dưới 1 giây) và RTO dưới 10 phút. Chi phí vùng phụ thường tăng 30-50% so với một vùng, chi tiết từng thành phần: Aurora Global Database, instance standby, data transfer liên vùng, ECS task chờ, Route 53 ARC. Tôi so sánh pilot light, warm standby và active-active để chọn mức sẵn sàng phù hợp ngân sách và RTO.
 
 ### Thuật ngữ (giải thích từ gốc)
@@ -7450,7 +7450,7 @@ Failover RDS PostgreSQL Multi-AZ mất khoảng 60-120 giây do promote standby 
   id: 'aws-107',
   topic: 'aws',
   level: 'lead',
-  q: 'Hóa đơn AWS tăng do ứng dụng Java, không chỉ hạ tầng. Bạn tìm và sửa các điểm tốn tiền trong mã (ghi N+1 làm Aurora I/O tăng, connection pool quá lớn, thiếu cache, gọi đồng bộ giữ thread), đo tác động ra sao, và kế hoạch cắt 30% mà không thay đổi instance?',
+  q: 'Hóa đơn AWS tăng do mã Java (N+1, pool quá lớn, thiếu cache, gọi đồng bộ). Bạn tìm và sửa điểm tốn tiền trong mã thế nào, và kế hoạch cắt 30% chi phí mà không thay đổi instance?',
   a: `**Tóm tắt:** Ứng dụng Java có thể đốt tiền AWS theo cách hạ tầng không nhìn thấy: mỗi câu lệnh ghi lẻ tạo I/O và round-trip tới Aurora (Aurora tính phí theo I/O), pool quá lớn làm DB tải cao phải scale lên, thiếu cache khiến DB hứng toàn bộ đọc, gọi đồng bộ giữ thread buộc tăng instance. Cách cắt 30% bền vững là sửa hành vi: batch ghi, giảm N+1, rightsize pool theo công thức, thêm cache, chuyển việc sang async. Đo bằng số I/O Aurora, số connection, CPU DB và chi phí trước/sau.
 
 ### Cơ chế từng bước: hai hành vi đắt tiền

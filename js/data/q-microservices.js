@@ -3584,7 +3584,7 @@ Tôi chọn mô hình theo quy mô, compliance và năng lực vận hành chứ
   id: 'microservices-040',
   topic: 'microservices',
   level: 'mid',
-  q: 'Tenant bị disable/suspended giữa lúc request đang xử lý. Vì sao phải trả 401/403 chứ không 500? Bạn hook ở filter/gateway, cache tenant config có TTL thế nào để tránh exception tràn ra thành 500?',
+  q: 'Tenant bị disable giữa lúc request đang xử lý: vì sao phải trả 401/403 chứ không phải 500? Bạn hook ở filter/gateway, cache tenant config với TTL thế nào để exception không tràn thành 500?',
   a: `**Tóm tắt:** tenant bị suspend là **trạng thái nghiệp vụ được dự liệu trước**, không phải lỗi server, nên phải trả mã 4xx có nghĩa (thường **403**, kèm mã lỗi như TENANT_SUSPENDED), không để exception lan ra thành **500**. 500 làm client retry vô ích, làm nhiễu alert on-call và che mất lỗi thật. Kiểm tra trạng thái tenant ở **gateway hoặc filter** trước khi vào controller; cache cấu hình tenant với **TTL ngắn + invalidation bằng event**, và **fail-closed** khi không đọc được trạng thái.
 
 ### Hiểu nhanh
@@ -5477,7 +5477,7 @@ Chiến dịch tăng traffic từ 2.000 lên 8.000 request/giây; inventory DB c
   id: 'microservices-062',
   topic: 'microservices',
   level: 'senior',
-  q: 'Sau một lần DB chậm, Kubernetes đánh liveness của nhiều pod là fail và restart đồng loạt; pod mới lại chưa warm-up nhưng nhận tải ngay. Bạn phân biệt readiness, liveness và startup check, rồi thiết kế probe để tránh health check tự tạo thành sự cố dây chuyền thế nào?',
+  q: 'DB chậm khiến Kubernetes đánh liveness fail, restart nhiều pod đồng loạt, pod mới chưa warm-up đã nhận tải. Phân biệt readiness, liveness, startup probe và thiết kế probe thế nào để tránh health check tự tạo sự cố dây chuyền?',
   a: `**Tóm tắt:** Readiness trả lời “pod này có nên nhận request mới không?”, liveness trả lời “process có mắc kẹt đến mức cần restart không?”, còn startup probe cho ứng dụng đủ thời gian khởi động. DB chậm thường nên làm pod mất readiness nếu nó không thể phục vụ, không nên tự động làm liveness fail rồi restart mọi pod và tạo thêm tải lên DB.
 
 ### Kubernetes dùng kết quả probe ra sao?
@@ -6550,7 +6550,7 @@ Một hệ thống gọi LLM qua AWS Bedrock. Một tenant nhỏ bỗng ăn 429 
   id: 'microservices-075',
   topic: 'microservices',
   level: 'lead',
-  q: 'Service AI trả JSON không xác định: cùng prompt, model có thể trả khác nhau. Bạn kiểm thử contract thế nào để caller không gãy khi model đổi mà test vẫn ổn định? Ai sở hữu bộ eval, và ngưỡng nào chặn release?',
+  q: 'Service AI trả JSON không xác định: cùng prompt có thể ra kết quả khác. Bạn kiểm thử contract thế nào để caller không gãy khi model đổi, ai sở hữu bộ eval và ngưỡng nào chặn release?',
   a: `**Tóm tắt:** Với LLM không thể "contract bằng so khớp response chính xác". Hãy chia ba lớp: (1) **contract cấu trúc** — JSON Schema bắt buộc (field, kiểu, enum), kiểm tra 100% response; (2) **contract hành vi cho phần tất định** — consumer-driven contract kiểu Pact cho envelope, header, status và cho schema của tool/function mà AI service cung cấp; (3) **đánh giá chất lượng (eval)** — bộ dataset vàng cộng rubric, chấm tự động (LLM-as-judge hoặc luật), chạy trong CI với ngưỡng (ví dụ tỷ lệ đúng schema từ 99,5%, điểm eval từ baseline trừ 0,05). Đổi model thì chạy lại toàn bộ eval, deploy bằng canary và shadow traffic. Phần của lead: ai sở hữu dataset, ngưỡng nào chặn release, quy trình cập nhật khi model nâng cấp.
 
 ### Thuật ngữ (giải thích nhanh)
@@ -7897,7 +7897,7 @@ note Sidecar A..Sidecar B: retry, timeout, mTLS do proxy làm
   id: 'microservices-091',
   topic: 'microservices',
   level: 'senior',
-  q: 'Một request từ client đi qua gateway → order-service → Kafka → payment-service, tất cả dùng 1 trace id. Giải thích trace id truyền qua HTTP và Kafka như thế nào, tại sao vẫn cần business correlation id (orderId), và on-call tra lỗi theo trace id ra sao?',
+  q: 'Request qua gateway → order-service → Kafka → payment-service dùng 1 trace id. Trace id truyền qua HTTP và Kafka thế nào, tại sao vẫn cần business correlation id (orderId) và on-call tra lỗi theo trace id ra sao?',
   a: `**Tóm tắt:** **Trace id** là mã kỹ thuật gắn vào mọi thành phần xử lý một request, dùng để nối log và trace giữa các service. Trace id truyền qua header HTTP {{traceparent}} (chuẩn W3C) và qua header của message Kafka. Vẫn cần **business correlation id** (ví dụ {{orderId}}) vì trace id là kỹ thuật, support và business tìm đơn hàng theo mã đơn, còn engineer tra lỗi theo trace id. Nếu header traceparent bị mất ở một chỗ (ví dụ consumer Kafka không đọc header), trace bị ngắt, trace mới sinh ra, mất toàn cảnh.
 
 ### Thuật ngữ
@@ -8270,7 +8270,7 @@ Một hệ thống thương mại điện tử có 3 service dùng chung DB Post
   id: 'microservices-095',
   topic: 'microservices',
   level: 'lead',
-  q: 'Luồng đặt hàng có 4 bước và có bù trừ (giữ kho, trừ tiền, tạo vận đơn). Khi một bước thất bại, bạn chọn saga orchestration hay choreography? Hãy thiết kế cơ chế compensation: thứ tự, idempotency, retry, và chuyện gì xảy ra khi chính bước bù cũng thất bại.',
+  q: 'Luồng đặt hàng 4 bước có bù trừ (giữ kho, trừ tiền, tạo vận đơn). Khi bước thất bại, bạn chọn saga orchestration hay choreography? Thiết kế bù trừ: thứ tự, idempotency, retry, bước bù cũng thất bại thì sao?',
   a: `**Tóm tắt:** Với luồng 4 bước có bù trừ, tôi chọn **orchestration**: một orchestrator giữ state của từng đơn, gọi từng bước và đăng ký hành động bù ngay sau khi bước đó thành công. **Choreography** chỉ hợp khi luồng ngắn và bù trừ đơn giản, vì không ai giữ thứ tự và trạng thái toàn cục. **Compensation** không phải "xoá" mà là **semantic rollback** (hoàn tiền, nhả kho, huỷ vận đơn); mỗi bước bù phải idempotent, chạy theo thứ tự ngược của các bước đã hoàn tất, có retry/timeout riêng, và nếu bù thất bại thì đơn phải vào trạng thái {{COMPENSATING_FAILED}} để cảnh báo và xử lý tay, không được im lặng.
 
 ### Hiểu nhanh
@@ -8753,7 +8753,7 @@ Một ngân hàng tách module tra cứu sản phẩm (catalog) khỏi monolith.
   id: 'microservices-099',
   topic: 'microservices',
   level: 'senior',
-  q: 'Monolith dùng một schema chung, các module join chéo bảng. Khi tách microservices, bạn xử lý việc tách database dùng chung thế nào? Hãy mô tả giai đoạn dùng chung DB tạm thời, vấn đề foreign key, query xuyên service, và cách cắt hẳn sang database riêng.',
+  q: 'Monolith dùng schema chung, module join chéo bảng. Khi tách microservices, bạn xử lý tách database dùng chung thế nào? Mô tả giai đoạn dùng chung DB tạm thời, foreign key, query xuyên service, cắt hẳn sang DB riêng.',
   a: `**Tóm tắt:** Database là "đường may" khó cắt nhất vì nhiều module cùng đọc/ghi một bảng và join qua lại. Tôi không tách DB ngay; tôi đi ba giai đoạn: (1) **dùng chung DB tạm thời** nhưng mỗi service chỉ đọc bảng của mình, mọi ghi vẫn do monolith đảm nhiệm; (2) **replicate** dữ liệu sang DB riêng của service bằng CDC; (3) **cutover** từng bảng, đổi nguồn ghi duy nhất, rồi xoá bảng cũ. Nguyên tắc bất biến: **mỗi bảng có đúng một chủ ghi**, còn đọc thì có thể replicate.
 
 ### Hiểu nhanh
@@ -8832,7 +8832,7 @@ Một monolith bán hàng dùng chung một schema với 120 bảng; module Cata
   id: 'microservices-100',
   topic: 'microservices',
   level: 'senior',
-  q: 'Trong một dự án migrate monolith, có giai đoạn service mới phải ghi vào cả DB cũ lẫn DB mới (dual write). Hãy giải thích vì sao dual write hai database rất dễ sai, các cách thay thế (outbox + CDC, một nguồn ghi duy nhất), và bạn chọn phương án nào khi nào.',
+  q: 'Khi migrate monolith, service mới phải ghi vào cả DB cũ lẫn DB mới (dual write). Vì sao dual write dễ gây lệch dữ liệu, và thay vào đó bạn chọn một nguồn ghi duy nhất hay outbox + CDC khi nào?',
   a: `**Tóm tắt:** Dual write là **một thao tác nghiệp vụ nhưng ghi vào hai hệ thống độc lập, không chung transaction**. Nếu bước ghi thứ hai thất bại (mất điện, timeout, crash), dữ liệu hai bên lệch vĩnh viễn và không có cách tự sửa. Thay vì để service ghi hai nơi, tôi chọn **một nguồn ghi duy nhất + CDC** (một DB là chủ, DB kia nhận bản sao qua log) hoặc **outbox** (ghi bảng sự kiện trong cùng transaction rồi relay/CDC đẩy đi). Dual write chỉ chấp nhận trong thời gian rất ngắn và phải có đối soát liên tục.
 
 ### Hiểu nhanh
@@ -8918,7 +8918,7 @@ Một ngân hàng tách service thẻ khỏi monolith. Ban đầu nhóm cho serv
   id: 'microservices-101',
   topic: 'microservices',
   level: 'lead',
-  q: 'Khi chuyển dần từ monolith sang service mới, làm sao đảm bảo dữ liệu hai bên luôn đồng nhất? Bạn thiết kế reconciliation (đối soát), phát hiện drift, backfill và cutover thế nào để không mất hay lệch dữ liệu?',
+  q: 'Khi chuyển dần monolith sang service mới, bạn thiết kế đối soát, phát hiện drift, backfill và cutover thế nào để dữ liệu hai hệ luôn đồng nhất, không mất hay lệch?',
   a: `**Tóm tắt:** Trong lúc chuyển luôn có **hai bản dữ liệu** (DB cũ và DB mới). Tôi giữ **một nguồn ghi duy nhất**, đồng bộ bản còn lại bằng CDC, và chạy **reconciliation job** định kỳ so sánh (count, checksum, sampling) để phát hiện drift sớm. Trước cutover phải **backfill** dữ liệu lịch sử và **dual-run** đủ lâu; khi cắt, chuyển nguồn ghi một lần, giữ cửa sổ sửa lỗi (rollback window). Mục tiêu: mọi lệch phải phát hiện trong vài phút, không phải vài tháng.
 
 ### Hiểu nhanh
@@ -10931,7 +10931,7 @@ Với 15 service Java, tôi đánh giá Istio là nằm ở mức đáng cân nh
   id: 'microservices-128',
   topic: 'microservices',
   level: 'lead',
-  q: 'Hệ thống Spring Boot 3 có nhiều service gọi nhau qua HTTP và Kafka. Bạn thiết lập distributed tracing dùng OpenTelemetry và Micrometer Tracing thế nào, truyền trace context qua HTTP và Kafka để trace không bị đứt, và dùng trace để tìm nguyên nhân khi một request chậm?',
+  q: 'Service Spring Boot 3 gọi nhau qua HTTP và Kafka: bạn nối distributed tracing bằng OpenTelemetry/Micrometer Tracing, truyền trace context qua hai kênh để không đứt, và dùng trace tìm nguyên nhân request chậm thế nào?',
   a: `**Tóm tắt:** Distributed tracing gắn một mã định danh xuyên suốt cho một request đi qua nhiều service để tái dựng toàn bộ đường đi và thời gian từng bước. Mỗi bước là một span, các span cùng một trace được liên kết bằng trace context (traceId, spanId, parentSpanId) truyền qua header HTTP traceparent hoặc metadata Kafka. Trong Spring Boot 3, dùng Micrometer Tracing kết hợp OpenTelemetry bridge để instrument tự động WebMVC, WebClient (KafkaTemplate và listener phải bật observation-enabled); trace context phải được truyền qua mọi biên bất đồng bộ (Kafka record header) nếu không trace bị đứt. Khi p99 tăng, truy vấn trace chậm cho thấy chính xác hop nào chậm thay vì đoán.
 
 ### Cơ chế từng bước

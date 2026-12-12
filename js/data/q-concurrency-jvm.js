@@ -10812,7 +10812,7 @@ tags: ['container', 'cgroup', 'MaxRAMPercentage', 'ActiveProcessorCount', 'OOMKi
   id: 'jvm-058',
   topic: 'jvm',
   level: 'lead',
-  q: 'Structured concurrency và scoped values ở Java 21 là preview. Bạn dùng chúng thế nào để thay {{CompletableFuture}} và {{ThreadLocal}} trong một service tổng hợp nhiều nguồn, trạng thái preview hiện nay ra sao, và giới hạn nào khiến bạn không đưa vào production ngay?',
+  q: 'Structured concurrency và scoped values ở Java 21 (preview): bạn dùng chúng thay {{CompletableFuture}} và {{ThreadLocal}} trong service tổng hợp nhiều nguồn thế nào, trạng thái preview ra sao và vì sao chưa đưa vào production?',
   a: `**Tóm tắt:** Structured concurrency coi một nhóm task con là **một đơn vị công việc**: mọi task con được tạo trong một scope, scope chờ tất cả, và khi đóng scope thì mọi task còn chạy đều bị huỷ. Nhờ vậy không còn task "mồ côi" chạy sau khi request đã trả lời. {{ScopedValue}} thay {{ThreadLocal}}: dữ liệu bất biến được chia sẻ cho các method bên trong và cho thread con theo phạm vi khối lệnh, hết phạm vi thì tự mất, không rò rỉ. Cả hai là **preview** ở Java 21 (JEP 453 và JEP 446): phải bật {{--enable-preview}} khi biên dịch và chạy. {{ScopedValue}} đã chính thức ở JDK 25 (JEP 506), còn structured concurrency đi qua 7 lần preview (JDK 21–27) rồi đã **chính thức ở JDK 28 (JEP 543; JDK 28 dự kiến GA tháng 3/2027)** — API cuối cùng dùng {{StructuredTaskScope.open()}} với {{Joiner}} (không còn constructor, không còn {{ShutdownOnFailure}}).
 
 ### Vì sao CompletableFuture hay bị "rò" task
@@ -11680,7 +11680,7 @@ Recommendation service fan-out 6 service. Bản CF trên commonPool: một servi
   id: 'concurrency-078',
   topic: 'concurrency',
   level: 'lead',
-  q: '{{anyOf}} khác {{allOf}} thế nào: nó hoàn tất với nhánh nào, kể cả khi nhánh đó lỗi? Dùng {{anyOf}} để đua nhiều nguồn lấy kết quả đầu tiên (failover, nhiều replica) ra sao, và những bẫy gì?',
+  q: '{{anyOf}} khác {{allOf}} thế nào, kể cả khi nhánh hoàn tất đầu tiên bị lỗi? Dùng {{anyOf}} đua nhiều nguồn lấy kết quả đầu tiên (failover, nhiều replica) có những bẫy gì?',
   a: `**Tóm tắt:** {{allOf}} hoàn tất khi TẤT CẢ future xong (lỗi nếu bất kỳ cái nào lỗi); {{anyOf}} hoàn tất khi BẤT KỲ future nào hoàn tất ĐẦU TIÊN — kể cả khi cái đó hoàn tất LỖI. Vì vậy anyOf có thể trả về một exception làm "kết quả", và các nhánh khác vẫn chạy (không tự huỷ). Dùng anyOf để đua nhiều nguồn (replica, nhà cung cấp dự phòng) lấy cái nhanh nhất; nhưng phải tự xử lý: nếu nhánh đầu tiên lỗi thì loại nó và chờ nhánh kế tiếp, đặt timeout, và huỷ các nhánh thua.
 
 ### anyOf hoạt động thế nào
@@ -12554,7 +12554,7 @@ Dịch vụ nhận webhook dùng {{LinkedBlockingQueue}} mặc định để chu
   id: 'concurrency-087',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Bạn fan-out 8 lời gọi bằng {{CompletableFuture}} và cần tất cả xong trong 800 ms. Viết thế nào cho đúng? Vì sao {{allOf}} không tự huỷ khi hết giờ, và làm sao giới hạn số request đồng thời?',
+  q: 'Bạn fan-out 8 lời gọi bằng {{CompletableFuture}} và cần tất cả xong trong 800 ms: viết thế nào cho đúng, vì sao {{allOf}} không tự huỷ khi hết giờ, và giới hạn số request đồng thời ra sao?',
   a: `**Tóm tắt:** {{CompletableFuture.allOf}} chỉ là một future "gộp" báo xong khi mọi nhánh xong; nó **không** có deadline và **không** huỷ nhánh nào. Khi hết hạn bạn phải tự {{cancel}} từng future, và quan trọng hơn là mỗi lời gọi phải có timeout ở tầng client (connect/read timeout) vì {{cancel}} không ngắt được task đang block. Muốn không bắn 8 request cùng lúc vào một downstream yếu, giới hạn đồng thời bằng {{Semaphore}} và dùng executor riêng có giới hạn thay vì {{ForkJoinPool.commonPool}}.
 
 ### Thuật ngữ trước đã
@@ -13114,7 +13114,7 @@ API tính điểm tín dụng chạy 4 request/giây, mỗi request 800 ms (ch�
   id: 'concurrency-092',
   topic: 'concurrency',
   level: 'senior',
-  q: 'Một dòng code trông vô hại gây OutOfMemoryError trên production: regex che token trong log trên chuỗi lớn, StringBuilder log khổng lồ, cache không giới hạn, ThreadLocal rò rỉ. Hãy giải thích từng cơ chế, bộ công cụ chẩn đoán (heap dump, JFR, NMT) và playbook cấp cứu.',
+  q: 'Code vô hại gây OutOfMemoryError trên production: regex che token, StringBuilder log khổng lồ, cache không giới hạn, ThreadLocal rò rỉ. Giải thích cơ chế từng cái, cách chẩn đoán bằng heap dump/JFR/NMT và playbook cấp cứu.',
   a: `**Tóm tắt:** OOM không chỉ do đặt heap quá nhỏ. Bốn thủ phạm hay gặp từ code vô hại: regex có quantifier lồng gây catastrophic backtracking (thử tổ hợp theo cấp số nhân, tốn CPU và bộ nhớ dựng call stack), StringBuilder nối trong vòng lặp tạo chuỗi khổng lồ, cache kiểu HashMap hay ConcurrentHashMap không giới hạn cứ phình, và ThreadLocal không remove() trong thread pool giữ object sống mãi. Bộ giác quan cần bật sẵn: -XX:+HeapDumpOnOutOfMemoryError (chụp ảnh heap khi OOM), JFR (profiling chi phí thấp), NMT (Native Memory Tracking) để tách heap ngoài. Playbook cấp cứu: giữ hiện trường, phân tích heap dump bằng MAT (dominator tree, GC roots), sửa gốc, rồi phòng ngừa.
 
 ### Thuật ngữ

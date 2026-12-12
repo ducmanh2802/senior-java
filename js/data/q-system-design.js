@@ -5190,7 +5190,7 @@ jdbc.execute("SET LOCAL app.tenant_id = '" + tenantId + "'");
   id: 'architecture-027',
   topic: 'architecture',
   level: 'lead',
-  q: 'Event sourcing là gì? Khi nào nó đáng dùng, khi nào là over-engineering? Bạn xử lý snapshot và schema evolution (tiến hoá lược đồ) của event ra sao?',
+  q: 'Event sourcing là gì, khi nào đáng dùng hay là over-engineering, và bạn xử lý snapshot cùng schema evolution của event ra sao?',
   a: `**Tóm tắt:** Event sourcing (lưu theo sự kiện) lưu **chuỗi sự kiện bất biến** mô tả mọi thay đổi ("Đơn đã tạo", "Đã thêm món", "Đã thanh toán") thay vì chỉ lưu trạng thái hiện tại. Trạng thái hiện tại suy ra bằng cách phát lại (replay) các event. Nó cho audit log tự nhiên, khả năng dựng lại trạng thái quá khứ, và dễ phát event tích hợp — nhưng đổi cách tư duy, truy vấn phức tạp hơn (thường cần projection/read model), và schema event khó đổi. **Đáng dùng** khi lịch sử/audit/khả năng replay là yêu cầu cốt lõi (kế toán sổ cái, giao dịch tài chính, quy trình có tranh chấp). **Over-engineering** cho CRUD thông thường (quản lý danh mục, hồ sơ đơn giản) nơi bạn chỉ cần trạng thái hiện tại.
 
 ### Cái gì → ví dụ đời thường
@@ -13561,7 +13561,7 @@ Khi team tám người vận hành sáu microservice và liên tục xảy ra in
   id: 'architecture-082',
   topic: 'architecture',
   level: 'senior',
-  q: 'Bạn tách dần monolith bằng Strangler Fig cho module đơn hàng, nhưng phần khó không phải đọc — là ghi: đơn hàng mới ghi vào cả hai hệ, dữ liệu cũ phải đồng bộ, và nhịp cutover ghi phải kèm freeze. Bạn thiết kế dual-write, outbox và cổng cutover cho path ghi thế nào?',
+  q: 'Tách monolith bằng Strangler Fig cho module đơn hàng: phần ghi khó hơn đọc (ghi cả hai hệ, đồng bộ dữ liệu cũ, cutover ghi kèm freeze). Bạn thiết kế dual-write, outbox và cổng cutover cho path ghi thế nào?',
   a: `**Tóm tắt:** Cutover path đọc dễ (routing facade + feature flag), nhưng path ghi khó hơn: đơn hàng mới phải ghi vào hệ cũ và hệ mới, dữ liệu lịch sử phải đồng bộ, và khi chuyển ghi hoàn toàn phải có **freeze window** (khung đóng băng) để không ghi vào hai chỗ khác nhau. Thiết kế đúng dùng **outbox pattern** (ghi đơn và event cùng transaction), **CDC** (Change Data Capture) đồng bộ dữ liệu, và các cổng cutover đo được mới tăng phần trăm ghi.
 
 ### Cái gì → vì sao cần
@@ -14812,7 +14812,7 @@ Metrics system: thu thập qua pull (Prometheus) hoặc push (OTLP). TSDB lưu t
   id: 'architecture-090',
   topic: 'architecture',
   level: 'senior',
-  q: 'Strategic DDD: context map là gì? Phân biệt customer/supplier, conformist, anti-corruption layer, shared kernel, open host service/published language; Event Storming dùng để tìm boundary thế nào?',
+  q: 'Context map trong Strategic DDD là gì? Phân biệt customer/supplier, conformist, anti-corruption layer, shared kernel, open host service/published language; Event Storming dùng để tìm ranh giới thế nào?',
   a: `**Tóm tắt:** Context map là "bản đồ" mô tả các bounded context (ranh giới nghiệp vụ) trong hệ thống và **quan hệ tích hợp** giữa chúng. Mỗi quan hệ được dán nhãn bằng một pattern: customer/supplier (bên dưới phụ thuộc bên trên), conformist (bên dưới chấp nhận nguyên xi model bên trên), anti-corruption layer (lớp bảo vệ model nội bộ), shared kernel (chia sẻ một phần model), open host service + published language (cung cấp API chuẩn). Event Storming là workshop dán giấy note trên một timeline với domain expert để khám phá event, command, aggregate rồi suy ra boundary.
 
 ### Bounded context và ubiquitous language

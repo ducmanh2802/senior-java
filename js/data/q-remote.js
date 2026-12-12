@@ -628,7 +628,7 @@ Sau call: gửi tin nhắn tóm tắt trên Upwork (cảm ơn, tóm tắt cách 
   id: 'remote-007',
   topic: 'remote',
   level: 'mid',
-  q: 'Bạn là freelancer mới trên Upwork. Bạn nên dùng (hoặc tránh) các tính năng: Boosted proposal, Availability badge, profile visibility, Upwork Academy/skill test như thế nào? Cái nào đáng tiền với người mới?',
+  q: 'Freelancer mới trên Upwork nên dùng hay tránh Boosted proposal, Availability badge, profile visibility, Upwork Academy/skill test thế nào? Cái nào đáng tiền với người mới?',
   a: `**Tóm tắt:** Các tính năng này đều nhằm **tăng độ nhìn thấy** (visibility) hoặc **tín hiệu tin cậy**, nhưng không thay thế được năng lực cốt lõi: profile rõ, proposal sát job, bằng chứng thật. Với người mới, thứ "đáng tiền" nhất thường là: hoàn thiện profile/portfolio, dùng Upwork Academy (học cơ chế nền tảng — thường miễn phí) để tránh sai lầm tốn kém, và **tiết kiệm Connects** cho job thật sự khớp. Tránh trả tiền để boost khi proposal/profile còn yếu. (Tên tính năng, giá và điều kiện thay đổi; mô tả theo cơ chế, kiểm tra trang chính thức tại thời điểm dùng.)
 
 ### 1. Vì sao cần hiểu cơ chế (không chạy theo nút bấm)
@@ -3920,7 +3920,7 @@ If not, I will close the loop here. Wishing you and [Company] a strong launch.
   id: 'remote-036',
   topic: 'remote',
   level: 'senior',
-  q: 'Khi làm trực tiếp với khách (không qua marketplace), bạn cần hợp đồng thế nào? Giải thích MSA, SOW, các điều khoản cần có (phạm vi, thanh toán, đặt cọc, sở hữu mã nguồn/IP, bảo mật, chấm dứt, bảo hành sửa lỗi) và cho mẫu điều khoản ngắn bằng tiếng Anh (chỉ tham khảo).',
+  q: 'Làm trực tiếp với khách, bạn cần hợp đồng thế nào (MSA, SOW)? Nêu các điều khoản cần có (phạm vi, thanh toán, IP, bảo mật, chấm dứt, bảo hành) và mẫu điều khoản tiếng Anh ngắn để tham khảo.',
   a: `**Tóm tắt:** Làm trực tiếp, nền tảng không đứng giữa để giữ tiền/giải quyết tranh chấp theo quy trình của họ — nên **hợp đồng** (thoả thuận pháp lý bằng văn bản) là thứ bảo vệ cả hai bên. Thường dùng **MSA** (Master Service Agreement — hợp đồng khung dài hạn, đặt các điều khoản chung) kết hợp **SOW** (Statement of Work — phụ lục mô tả từng gói việc cụ thể: phạm vi, thời gian, giá). Phải có: phạm vi, thanh toán/đặt cọc (deposit), IP (sở hữu mã nguồn), bảo mật, chấm dứt, bảo hành sửa lỗi. **Mẫu dưới đây chỉ để tham khảo, không phải tư vấn pháp lý** — hợp đồng thật nên được luật sư xem, nhất là khi giá trị lớn hoặc liên quan dữ liệu nhạy cảm.
 
 ### 1. Thuật ngữ gốc
@@ -4121,7 +4121,7 @@ Có nhiều cách (chuyển khoản ngân hàng quốc tế, ví/dịch vụ tha
   id: 'remote-038',
   topic: 'remote',
   level: 'senior',
-  q: 'Bộ công cụ (toolkit) của một freelancer Java làm remote gồm những gì: theo dõi thời gian, quản lý task, hoá đơn, quản lý mật khẩu, sao lưu, và quy trình bàn giao? Có nên dùng máy riêng cho từng khách không?',
+  q: 'Toolkit của freelancer Java remote gồm những gì (theo dõi thời gian, quản lý task, hoá đơn, mật khẩu, sao lưu, bàn giao)? Có nên dùng máy riêng cho từng khách không?',
   a: `**Tóm tắt:** Freelancer chuyên nghiệp dùng một "hệ điều hành cá nhân": công cụ để **theo dõi thời gian** (time tracking), **quản lý task** (việc cần làm), **hoá đơn/chứng từ**, **quản lý mật khẩu** (password manager — lưu mật khẩu/secret an toàn), **sao lưu** (backup), và một **quy trình bàn giao** (handover — README/runbook, cách chạy, cách truy cập). Mục tiêu không phải dùng nhiều app mà là: làm việc đo được, không mất dữ liệu, không rò rỉ bí mật, và khách có thể tiếp quản khi kết thúc. Dùng "một máy vật lý riêng cho từng khách" thường không thực tế; thay vào đó dùng tách biệt tài khoản/trình duyệt/profile, mã hoá ổ đĩa, và tuân thủ yêu cầu bảo mật của khách/hợp đồng.
 
 ### 1. Vì sao cần toolkit (không phải "đồ chơi")
@@ -4378,7 +4378,7 @@ Thay đổi phạm vi: qua change request.
   id: 'remote-041',
   topic: 'remote',
   level: 'lead',
-  q: '(lead) Rủi ro nghề nghiệp của freelancer remote là gì: phụ thuộc một khách, thu nhập không đều (cần quỹ dự phòng bao nhiêu tháng), bảo hiểm tự đóng, kỹ năng tụt hậu, cô lập? Bạn lập kế hoạch dự phòng thế nào?',
+  q: 'Freelancer remote đối mặt rủi ro gì (phụ thuộc một khách, thu nhập không đều cần quỹ dự phòng bao nhiêu tháng, bảo hiểm tự đóng, kỹ năng tụt hậu, cô lập) và bạn lập kế hoạch dự phòng thế nào?',
   a: `**Tóm tắt:** Freelance đổi ổn định "lương tháng một nơi" lấy tự do và biến động. Rủi ro cốt lõi: **phụ thuộc một khách** (mất họ = mất phần lớn thu nhập), **thu nhập không đều** (cần quỹ dự phòng), **bảo hiểm/phúc lợi tự lo** (khác nhân viên), **kỹ năng tụt hậu** (không ai ép bạn học), và **cô lập** (thiếu đồng nghiệp/feedback). Giảm rủi ro bằng danh mục khách/kênh đa dạng, quỹ đệm, kỷ luật học và cộng đồng, và kế hoạch dự phòng viết ra từ trước — không đợi khủng hoảng.
 
 ### 1. Thuật ngữ gốc
@@ -5922,7 +5922,7 @@ Bằng chứng: [đường dẫn file, giá trị đã che dạng ****abcd].
   id: 'remote-061',
   topic: 'remote',
   level: 'senior',
-  q: 'Khi rà soát một app web do AI code (ví dụ API Node.js/Express hoặc tương tự), những lỗi bảo mật phổ biến nào hay xuất hiện? Bạn giải thích cho founder hiểu và đề xuất cách kiểm tra/sửa ở mức an toàn là gì?',
+  q: 'Rà soát app web do AI code (ví dụ Node.js/Express): lỗi bảo mật phổ biến nào hay xuất hiện, và bạn giải thích cho founder, đề xuất kiểm tra/sửa an toàn thế nào?',
   a: `**Tóm tắt:** App do AI code thường "chạy được" cho luồng vui (happy path) nhưng hay bỏ sót bảo mật: **secret lộ** trong code, **thiếu xác thực/phân quyền** đúng chỗ, **IDOR** (truy cập dữ liệu người khác bằng cách đổi ID), và **injection** (chèn dữ liệu độc vào câu lệnh). Bạn không cần đoán mò — hãy kiểm tra theo checklist, tái hiện an toàn trên môi trường thử, và đề xuất sửa theo nguyên tắc: không tin input từ client, kiểm tra quyền phía server, và quản lý secret đúng cách.
 
 ### 1. Thuật ngữ gốc
