@@ -1,6 +1,6 @@
 # T3518 — Làm rõ đề câu hỏi khó đọc (lô stems-14, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-14.json`
 
@@ -37,3 +37,8 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã viết lại 39/40 câu vào `logs/readability/out/stems-14.json` (mỗi dòng `id`, `q_new`, `why` ≤80 ký tự; `q_new` dài nhất 246 ký tự, trong giới hạn tối đa 260).
+- Bỏ qua 1 câu: `microservices-067` (207 ký tự, đúng 2 ý hỏi rõ ràng về vấn đề contract testing giải quyết và quy trình consumer/provider, không cần viết lại).
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/stems-14.json` → `OK — 39 dòng hợp lệ`. Không sửa file nào trong `js/`.
+
