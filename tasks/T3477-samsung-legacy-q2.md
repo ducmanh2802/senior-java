@@ -1,6 +1,6 @@
 # T3477 — 6 câu "bảo trì hệ thống Java cũ" (phần 2: quy trình, sự cố, đề xuất nâng cấp) vào q-scenario.js
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-scenario.js`
 After: T3476
@@ -34,3 +34,8 @@ Mỗi câu theo AGENTS.md mục 6: **Tóm tắt:**, ### cơ chế/cách làm t�
 
 ## Notes
 
+## Notes
+
+Added scenario-219..scenario-224 (6 questions) to js/data/q-scenario.js.
+Reviewed-by: kilo (T3477R)
+Integrator: lỗi verify đã sửa trong d443fc15.
