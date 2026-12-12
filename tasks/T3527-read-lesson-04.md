@@ -1,6 +1,6 @@
 # T3527 — Thêm sơ đồ cho bài học (lô lesson-04: lesson-concurrency-018, lesson-concurrency-019, lesson-concurrency-020, lesson-concurrency-022, lesson-concurrency-026, lesson-concurrency-027, lesson-concurrency-028, lesson-concurrency-029)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-04.json`
 
