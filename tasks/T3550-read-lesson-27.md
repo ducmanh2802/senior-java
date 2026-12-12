@@ -1,6 +1,6 @@
 # T3550 — Thêm sơ đồ cho bài học (lô lesson-27: lesson-microservices-029, lesson-microservices-030, lesson-microservices-032, lesson-microservices-033, lesson-microservices-034, lesson-microservices-035, lesson-microservices-036, lesson-microservices-037)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-27.json`
 
@@ -44,3 +44,14 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm sơ đồ cho 8/8 bài học trong lô lesson-27:
+- lesson-microservices-029: luồng probe half-open (11 node)
+- lesson-microservices-030: lock phân tán DB vs Redis (12 node)
+- lesson-microservices-032: máy trạng thái payment idempotency (12 node)
+- lesson-microservices-033: bucket-based sliding window ring buffer (14 node)
+- lesson-microservices-034: TTL PENDING vs DONE vĩnh viễn (12 node)
+- lesson-microservices-035: Retry + Circuit Breaker + Bulkhead interaction (16 node)
+- lesson-microservices-036: concurrent handling với DB unique constraint (12 node)
+- lesson-microservices-037: failure classifier & fallback chain 3 tầng (16 node)
+
+Tất cả sơ đồ tuân thủ giới hạn 2-16 node, dùng tiếng Việt có dấu, thuật ngữ tiếng Anh. Chạy `node scripts/readability/check.js` → OK.
