@@ -1,6 +1,6 @@
 # T3525 — Thêm sơ đồ cho bài học (lô lesson-02: lesson-collections-011, lesson-collections-012, lesson-collections-013, lesson-collections-014, lesson-collections-015, lesson-collections-016, lesson-collections-017, lesson-collections-018)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-02.json`
 
@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 mục (lesson-collections-011..018), mỗi bài một sơ đồ ~~~flow (floorEntry chọn bậc, so sánh fail-fast/fail-safe/weakly consistent, subMap range query, bốn cách an toàn, ListIterator.set, floorEntry tại thời điểm T, kiểm tra modCount trong next()). Bỏ qua 0 mục.
+- Output: logs/readability/out/lesson-02.json (8 dòng: {id, field: "body", op: "insert_after", old, new, why}); kiểm tra: node scripts/readability/check.js logs/readability/out/lesson-02.json → OK — 8 dòng hợp lệ.
+- node scripts/validate.js báo các lỗi có sẵnh ở file khác (labs-incident.clean.js, q-java.js, lessons-jvm.js, index-light.js, related-index.js, search-index.js) — không liên quan tới lô này vì task chỉ ghi file trong logs/readability/out/.
