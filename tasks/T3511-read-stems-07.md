@@ -1,6 +1,6 @@
 # T3511 — Làm rõ đề câu hỏi khó đọc (lô stems-07, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-07.json`
 
@@ -37,3 +37,7 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm: 40/40 câu trong `logs/readability/out/stems-07.json`. Bỏ qua: 0 (mọi đề gốc đều > 220 ký tự, trừ `security-065` 188 ký tự nhưng dồn 5 ý hỏi nên vẫn viết lại).
+- `node scripts/readability/check.js logs/readability/out/stems-07.json` → `OK — 40 dòng hợp lệ`. Mọi `q_new` ≤ 260 ký tự, `why` ≤ 80 ký tự.
+- `node scripts/validate.js` vẫn báo lỗi có sẵn trong `js/` thuộc các lô/agent khác đang chạy chung worktree (ví dụ cú pháp `q-java.js`, `related` trỏ tới câu không tồn tại, index cũ) — không liên quan file đầu ra của lô này; task cấm sửa `js/` nên không xử lý tại đây.
