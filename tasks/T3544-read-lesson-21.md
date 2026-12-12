@@ -1,6 +1,6 @@
 # T3544 — Thêm sơ đồ cho bài học (lô lesson-21: lesson-api-004, lesson-api-005, lesson-api-011, lesson-api-012, lesson-api-013, lesson-api-014, lesson-api-015, lesson-api-016)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-21.json`
 
@@ -44,3 +44,7 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài (lesson-api-004, lesson-api-005, lesson-api-011, lesson-api-012, lesson-api-013, lesson-api-014, lesson-api-015, lesson-api-016), mỗi bài một sơ đồ `~~~flow` (dir: TB) chèn `insert_after` đúng sau dòng nguyên văn của body; bỏ qua 0 bài.
+- File đầu ra của lần chạy trước đã có đủ 8 mục nhưng vài sơ đồ còn node rời rạc/thiếu nhánh (004, 012), một nhãn thiếu dấu (016) và neo sau tiêu đề mục (011) — đã viết lại các sơ đồ đó thành mạch nối đầy đủ, đúng khái niệm của từng bài.
+- `node scripts/readability/check.js logs/readability/out/lesson-21.json` → OK (8 dòng hợp lệ). `node scripts/check-owned.js tasks/T3544-read-lesson-21.md` → OK (no js/data file owned).
+- `node scripts/validate.js` còn đúng 1 lỗi có từ trước của worktree dùng chung, không thuộc lô này: `labs-incident.clean.js` chưa được khai báo trong `js/core/data-manifest.js` (file integrator sở hữu; task này không sửa file js/ nào).
