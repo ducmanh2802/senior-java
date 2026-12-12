@@ -1,6 +1,6 @@
 # T3509 — Làm rõ đề câu hỏi khó đọc (lô stems-05, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-05.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại 40/40 câu trong `logs/readability/out/stems-05.json` (mỗi câu ≤ 260 ký tự, tối đa 2 ý hỏi), bỏ qua 0 câu: 38 câu gốc dài hơn 220 ký tự; 2 câu còn lại (`autotest-011`, `microservices-080`) ngắn hơn 220 nhưng vẫn dồn 3 ý hỏi nên vẫn viết lại.
+- `node scripts/readability/check.js logs/readability/out/stems-05.json` → `OK — 40 dòng hợp lệ`.
