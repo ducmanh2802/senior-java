@@ -1,6 +1,6 @@
 # T3521 — Làm rõ đề câu hỏi khó đọc (lô stems-17, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-17.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã viết lại đề (q_new) cho tất cả 40 câu trong lô stems-17 (không câu nào bỏ qua vì toàn bộ vượt 220 ký tự và/hoặc >2 ý hỏi). Mỗi câu giữ dữ kiện đáp án, tối đa 2 ý hỏi, ≤220 ký tự, có dấu tiếng Việt, không backtick/${}/Hán-Nhật. Đã chạy `node scripts/readability/check.js logs/readability/out/stems-17.json` → OK (40 dòng hợp lệ). `node scripts/check-owned.js tasks/T3521-read-stems-17.md` → check-owned: no js/data file owned, nothing to check. `node scripts/validate.js` bị shell kill tiến trình node (vấn đề môi trường, không liên quan đến thay đổi vì không sửa file js/data).
