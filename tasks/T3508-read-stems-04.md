@@ -1,6 +1,6 @@
 # T3508 — Làm rõ đề câu hỏi khó đọc (lô stems-04, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-04.json`
 
@@ -37,3 +37,8 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 40/40 mục trong `logs/readability/out/stems-04.json`; bỏ qua 0 mục.
+- `core-085` (210 ký tự, dưới ngưỡng 220) vẫn viết lại vì đề gốc còn tiền tố `(Lead)` cần bỏ và ví dụ "copy từ List sang List" chưa rõ chữ ký `List<? extends T>` → `List<? super T>`.
+- Mọi đề mới ≤ 247 ký tự (tối đa 260), `why` ≤ 80 ký tự. Đã chạy `node scripts/readability/check.js logs/readability/out/stems-04.json` → `OK — 40 dòng hợp lệ`.
+- Lưu ý: `node scripts/validate.js` đã đỏ từ trước khi sửa (file của agent khác, vd `q-java.js` lỗi cú pháp, `labs-incident.clean.js` chưa khai báo trong manifest); lô này không đụng `js/` nên không sửa các lỗi đó.
