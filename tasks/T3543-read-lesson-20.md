@@ -1,6 +1,6 @@
 # T3543 — Thêm sơ đồ cho bài học (lô lesson-20: lesson-sql-010, lesson-sql-011, lesson-sql-012, lesson-sql-022, lesson-sql-023, lesson-api-001, lesson-api-002, lesson-api-003)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-20.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài, bỏ qua 0 bài: mỗi bài một sơ đồ insert_after trong `logs/readability/out/lesson-20.json` (6 ~~~flow, 2 ~~~seq).
+  - lesson-sql-010: cây quyết định chọn thuật toán join (Nested Loop / Merge / Hash) theo dấu = và kích thước.
+  - lesson-sql-011: luồng keyset pagination từ cursor qua Index B-tree, vòng lại ở trang sau.
+  - lesson-sql-012: cây chọn Seq Scan / Index Scan / Bitmap Scan theo selectivity.
+  - lesson-sql-022: ~~~seq timeline deadlock T1/T2 khóa ngược nhau, Database abort victim lỗi 40P01.
+  - lesson-sql-023: cây chọn propagation REQUIRED / REQUIRES_NEW / NESTED theo mức độc lập với transaction cha.
+  - lesson-api-001: cấu trúc HTTP message từ dòng đầu, header, dòng trống tới body và cách biết độ dài body.
+  - lesson-api-002: cây quyết định mã lỗi 404 / 405 (+Allow) / 400-422 theo từng tầng kiểm tra.
+  - lesson-api-003: ~~~seq retry cùng Idempotency-Key: response mất, gửi lại, server trả kết quả đã lưu không chạy lại nghiệp vụ.
+- `node scripts/readability/check.js logs/readability/out/lesson-20.json` → `OK — 8 dòng hợp lệ`. Dòng `old` được trích nguyên văn theo từng dòng body (kiểm tra khớp đúng 1 lần trước khi ghi).
+- `node scripts/validate.js` còn báo lỗi có sẵn không liên quan lô này (file stray `js/data/labs-incident.clean.js` chưa khai báo trong data-manifest, và related-index/search-index cũ do thay đổi của agent khác trong worktree); proposals của lô này nằm ngoài phạm vi validate và không sửa file js/ nào.
+
