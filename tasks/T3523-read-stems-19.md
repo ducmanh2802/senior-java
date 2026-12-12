@@ -1,6 +1,6 @@
 # T3523 — Làm rõ đề câu hỏi khó đọc (lô stems-19, 21 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-19.json`
 
@@ -37,3 +37,7 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã viết lại 20/21 đề trong `logs/readability/out/stems-19.json` (mỗi đề ≤ 200 ký tự, tối đa 2 ý hỏi, giữ dữ kiện đáp án dựa vào). `node scripts/readability/check.js logs/readability/out/stems-19.json` → `OK — 20 dòng hợp lệ`.
+- Bỏ qua 1 câu: `core-006` (112 ký tự, 2 ý hỏi: type erasure + wildcard/PECS) — đã rõ theo quy tắc ≤220 ký tự và ≤2 ý hỏi.
+- `node scripts/validate.js` (chạy tới khi xong trên working tree dùng chung) vẫn báo 191 lỗi thuộc 12 file `js/data/*` của các lô khác (`path.js`, `lessons-*.js`, `bugs.js`, `index-light.js`…) — không liên quan lô này: validator chỉ đọc `js/data`, không đọc `logs/`; output validate không hề nhắc `stems-19`.
