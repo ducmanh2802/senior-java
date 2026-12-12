@@ -169,3 +169,8 @@ for (const f of Object.keys(report)) {
   report[f].written = dest;
 }
 console.log(JSON.stringify({ edits: edits.length, files: report }, null, 1));
+// worktree apply is the last step (after the HEAD commit): mark each batch so its task is never re-run
+// (agent-cli.sh closes a task whose out/<batch>.json has a .applied marker; check.js refuses it).
+if (target === 'worktree') for (const b of batches) {
+  fs.writeFileSync(path.join(SCRATCH, 'out', b + '.applied'), JSON.stringify({ at: new Date().toISOString(), edits: edits.filter(e => e.batch === b).length }) + '\n');
+}

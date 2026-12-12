@@ -23,6 +23,15 @@ bak="logs/backup/$id-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$bak"
 # progress (task or review), whatever the worker claims / review locks say at that moment. A guard reverted the
 # edits of a task running in parallel (T3363's dashboard.js, reverted by T3367's guard on 2026-12-07).
 mkdir -p logs/running; reg="logs/running/$id.$$"; echo "$runner $(date +%s)" > "$reg"; trap 'rm -f "$reg"' EXIT
+# Readability batch already reviewed + applied (2026-12-12): apply.js --target worktree writes
+# logs/readability/out/<batch>.applied. Re-running such a task only produced duplicate diagrams/stems, so close it.
+for f in $(grep -m1 '^Owns:' "$file" | grep -o '`logs/readability/out/[^`]*`' | tr -d '`'); do
+  m="${f%/}"; m="${m%.json}.applied"
+  [ -f "$m" ] || continue
+  sed -i 's/^Status: .*$/Status: DONE/' "$file"
+  printf '\n- %s: batch %s đã được duyệt và áp vào js/data (%s), không chạy lại.\n' "$(date +%F)" "$(basename "${m%.applied}")" "$m" >> "$file"
+  echo "agent-cli: $id bỏ qua, batch đã áp"; exit 0
+done
 for f in $(grep -m1 '^Owns:' "$file" | grep -o '`[^`]*`' | tr -d '`'); do [ -f "$f" ] && cp "$f" "$bak/"; done
 # Guard (2026-11-08): free agents sometimes rewrite files they do not own (a translation task overwrote q-api.js,
 # q-kotlin.js and lessons-autotest.js with its English chunk). Snapshot js/css (not scripts: integrator edits them while agents run) before the run; afterwards

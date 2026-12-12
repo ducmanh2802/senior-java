@@ -8,6 +8,10 @@
 const { load, fs, path, markupProblems, count, blocks, strip, readDiaDir } = require('./lib.js');
 const file = process.argv[2];
 if (!file) { console.error('usage: check.js <file.json>'); process.exit(2); }
+{ // batch already reviewed + applied: re-doing it only produces duplicates (2026-12-12: lesson-02..05 re-run)
+  const m = String(file).replace(/[\\/]+$/, '').replace(/(\.verdict)?\.json$/, '') + '.applied';
+  if (!/\.verdict\.json$/.test(file) && fs.existsSync(m)) { console.error('Batch này đã được duyệt và áp vào js/data (' + m + '). Không làm lại: ghi Status: DONE với ghi chú "batch đã áp".'); process.exit(1); }
+}
 const { all } = load();
 let rows, unchanged = 0;
 if (fs.statSync(file).isDirectory()) {   // diacritics batch edited as text files
