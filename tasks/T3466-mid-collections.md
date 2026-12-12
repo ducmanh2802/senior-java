@@ -1,6 +1,6 @@
 # T3466 — 4 câu nền tảng mức mid (collections) vào q-java.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-java.js`
 After: T3465
@@ -41,3 +41,9 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+- Đã thêm 4 câu `collections`, `level: 'mid'` vào `js/data/q-java.js` (id nối tiếp sau collections-063): `collections-064` (ArrayList = mảng liên tiếp: size vs capacity, add cuối khấu hao, chèn đầu/giữa phải dịch — nền cho collections-003/035 cache locality), `collections-065` (HashMap put/get từng bước: hashCode → hash spreading → bucket → equals/va chạm → resize ngưỡng 0,75 — nền cho collections-001/031), `collections-066` (ConcurrentModificationException khi xoá trong for-each: iterator/modCount trực quan, 3 cách xoá đúng gồm removeIf — nền cho collections-034), `collections-067` (LinkedList = node hai chiều: get(index) phải lần từng node, add đầu/cuối O(1), bẫy O(n^2) — nền cho collections-003/035).
+- Mỗi câu có đủ cấu trúc: Tóm tắt, Hiểu nhanh + chỗ so sánh gãy, Cơ chế từng bước (giải nghĩa thuật ngữ lần đầu), sơ đồ ~~~flow, code Java có comment, Lỗi người mới hay mắc (triệu chứng → vì sao → sửa), Ví dụ đời thực có số liệu, Trả lời mẫu khi phỏng vấn, > Senior tip: dẫn sang câu senior liên quan; follow gồm câu cuối dẫn mức senior.
+- Kiểm tra: `node --check js/data/q-java.js` OK; `node scripts/build-light-index.js` OK; `node scripts/check-owned.js tasks/T3466-mid-collections.md` → `check-owned: OK`. `node scripts/validate.js` không còn lỗi thuộc 4 câu mới/file q-java.js; validate toàn repo vẫn báo lỗi có sẵn ở file của agent khác trong worktree chung (clean.js clean-003/004, lessons-jvm.js lesson-jvm-040/044/045/046, labs-incident.clean.js chưa khai báo manifest) — không thuộc phạm vi task này nên không sửa.
+- Diff thuần thêm mới: q-java.js +234 dòng, index-light.js +22 dòng (sinh lại theo nghiệm thu), không sửa/xoá nội dung cũ, không commit.
+- Lượt chạy sau (kiểm chứng lại): đọc 4 câu 064–067 thấy đủ cấu trúc/kỹ thuật đúng, diagram parse OK; `node --check` OK; validate có lọc `q-java.js` in `OK — không có lỗi.` (chỉ còn warning có sẵn ở file khác: core-109 ngắn, related/search-index cũ); chạy lại `node scripts/check-owned.js tasks/T3466-mid-collections.md` → `check-owned: OK (js/data/q-java.js)`. Validate toàn repo chậm ở mục CKAD (spawn `bash -n` từng script) chứ không lỗi ở q-java.js.
+Reviewed-by: kilo (T3466R)

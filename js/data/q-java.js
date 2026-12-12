@@ -18236,5 +18236,239 @@ Team viết API {{List<User> findUsers(List<Long> ids)}}. Client gọi {{findUse
     'Khi nào dùng {{List<?>}} thay vì {{List<Object>}}?'
   ],
   tags: ['core', 'generics', 'type erasure', 'wildcard', 'PECS', 'bounded type', 'heap pollution'],
+},
+{
+  id: 'collections-064',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Bạn giải thích {{ArrayList}} bên trong là một mảng thế nào? Vì sao {{add()}} ở cuối thường rất nhanh nhưng chèn ở đầu lại chậm dần khi danh sách lớn, và {{size}} khác {{capacity}} ở chỗ nào?',
+  a: `**Tóm tắt:** {{ArrayList}} giữ các phần tử trong một **mảng (array)** — dãy ô nhớ liên tiếp, mỗi ô giữ một tham chiếu (mũi tên tới object thật). {{get(i)}} đọc thẳng ô thứ i nên gần như ngay lập tức; chèn/xoá ở giữa phải dịch các ô phía sau; còn {{size}} là số phần tử thật, {{capacity}} là số ô mảng hiện có. Thêm ở cuối nhanh vì đa số lần chỉ ghi vào ô trống, thỉnh thoảng hết chỗ mới tạo mảng to hơn và chép lại.
+
+### Hiểu nhanh
+Hãy tưởng tượng giá sách có ngăn đánh số 0, 1, 2… Lấy cuốn ở ngăn 5 là nhìn thẳng vào ngăn đó. Nhét thêm cuốn vào ngăn 2 thì mọi cuốn từ ngăn 2 trở đi phải nhích sang một ngăn. Chỗ so sánh không còn đúng: giá thật không tự mọc ngăn, còn {{ArrayList}} hết chỗ thì tự sắm giá mới to hơn rồi bê toàn bộ sách sang.
+
+### Cơ chế từng bước
+Thuật ngữ cần biết trước: **phần tử (element)** là một object trong danh sách; **tham chiếu (reference)** là mũi tên từ ô mảng tới object; **sao chép** là đọc ô cũ ghi sang ô mới. {{ArrayList}} (Java 17/21) hoạt động:
+1. **Thêm cuối {{add(e)}}**: còn ô trống thì ghi tham chiếu vào ô {{size}} rồi tăng {{size}} — một thao tác. Đầy mảng thì tạo mảng mới lớn gấp khoảng 1,5 lần (10 → 15 → 22 → 33…) và chép toàn bộ sang. Vì đợt chép đắt này thưa dần, tính trung bình nhiều lần thêm cuối vẫn coi như O(1) mỗi lần — gọi là **khấu hao (amortized)**.
+2. **Đọc {{get(i)}}**: kiểm tra {{i}} trong [0, size), lấy thẳng ô i — O(1), không duyệt.
+3. **Chèn đầu/giữa {{add(i, e)}}**, **xoá {{remove(i)}}**: phải dùng {{System.arraycopy}} dịch các phần tử sau vị trí đó. List 100.000 phần tử, chèn đầu = dịch khoảng 100.000 tham chiếu cho mỗi lần.
+4. **{{size}} vs {{capacity}}**: mặc định mảng khởi tạo rỗng, thêm lần đầu mới cấp 10 ô. {{new ArrayList<>(100000)}} cấp sẵn 100.000 ô nhưng {{size}} vẫn 0. capacity chỉ là sức chứa, duyệt theo capacity là bug kinh điển.
+
+~~~flow
+title: ArrayList add ở cuối: hai trường hợp
+start[add phần tử ở cuối] -> full{Số ô còn trống?}
+full -> write[Ghi tham chiếu vào ô trống, size tăng 1]: còn
+full -> grow[Tạo mảng mới to gấp khoảng 1,5 lần]: hết
+grow -> copy[Chép toàn bộ phần tử sang mảng mới] -> write
+~~~
+
+### Code minh hoạ
+~~~java
+List<String> names = new ArrayList<>(); // size=0, mảng khởi tạo lười
+names.add("An");    // lần đầu: cấp mảng 10 ô, ghi ô 0
+names.add("Bình");  // ghi ô 1
+System.out.println(names.get(1)); // "Bình": đọc thẳng ô 1
+names.add(0, "Chi"); // chèn đầu: mọi phần tử dịch phải 1 ô
+List<String> big = new ArrayList<>(100000); // cấp sức chứa sẵn, tránh chép lại
+~~~
+
+### Lỗi người mới hay mắc
+1. **Triệu chứng:** chèn đầu vào {{ArrayList}} 100.000 phần tử chạy rất lâu. **Vì sao:** mỗi lần chèn dịch toàn bộ mảng, tổng chi phí tăng theo bình phương. **Sửa:** toàn thêm/xoá ở đầu thì đổi {{ArrayDeque}} hoặc thu thập ngược rồi đảo lại.
+2. **Triệu chứng:** đọc phần tử ở index lớn rồi dính lỗi. **Vì sao:** nhầm capacity với size. **Sửa:** chỉ truy cập index nhỏ hơn {{size}}.
+3. **Triệu chứng:** {{get(i)}} kèm {{contains()}} trong vòng lặp lớn quá chậm. **Vì sao:** phép đó duyệt tuyến tính O(n) mỗi lần. **Sửa:** cần tra tồn tại nhanh dùng {{HashSet}}, cần tuần tự dùng for-each.
+
+### Ví dụ đời thực
+Một job lặp đi lặp lại chèn mã sản phẩm vào đầu danh sách đích (200.000 mã). Mỗi lần chèn dịch trung bình khoảng 100.000 tham chiếu, nhân lên thành hàng chục tỷ tham chiếu bị chép đi chép lại và chiếm phần lớn thời gian job. Đổi sang thu mã vào cuối rồi đảo chiều một lần (hoặc dùng {{ArrayDeque.addFirst}}), đoạn này giảm từ vài phút xuống dưới một giây.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi hình dung ArrayList là một mảng các ô liên tiếp, mỗi ô giữ tham chiếu tới phần tử, còn size là số phần tử thật và capacity là số ô của mảng. Đọc theo index rất nhanh vì vào thẳng ô đó. Thêm ở cuối thường chỉ ghi vào ô trống, chỉ khi đầy mới tạo mảng mới to gấp khoảng một phẩy năm lần và chép lại, nên tính trung bình vẫn rất nhanh dù thỉnh thoảng có một lần chép chậm. Ngược lại chèn ở đầu hay giữa phải dịch toàn bộ phần tử phía sau, nên danh sách càng lớn càng chậm và chi phí tăng theo bình phương nếu lặp lại nhiều lần. Trong code tôi thường khai báo sức chứa trước khi biết dữ liệu lớn, và nếu toàn thêm xoá ở đầu thì tôi đổi sang cấu trúc hàng đợi hai đầu, còn muốn tra tồn tại nhanh thì dùng tập băm thay vì duyệt list."
+
+> Senior tip: nền cho collections-003/035: mảng liên tiếp giúp CPU đọc nhiều phần tử trong cùng khối bộ nhớ nạp sẵn (cache locality) — đó mới là lý do sâu xa ArrayList thắng LinkedList, chứ không chỉ "truy cập O(1)".`,
+  follow: [
+    'Vì sao {{ArrayList}} khởi tạo mặc định không cấp mảng ngay, lần thêm đầu tiên cấp bao nhiêu ô?',
+    'Chèn 100.000 phần tử theo thứ tự ngược có cách nào nhanh mà vẫn giữ {{ArrayList}}?',
+    'ArrayList nhanh hơn LinkedList ở phép duyệt tuần tự là vì lý do hạ tầng nào (cache locality)?'
+  ],
+  tags: ['collections', 'ArrayList', 'capacity', 'amortized', 'array']
+},
+{
+  id: 'collections-065',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Một lần gọi {{map.put(key, value)}} và {{map.get(key)}} trong {{HashMap}} thực sự đi qua những bước nào? Hash, bucket, va chạm và resize là gì, và vì sao hai key khác nhau vẫn có thể nằm chung một chỗ?',
+  a: `**Tóm tắt:** {{HashMap}} là tủ có nhiều ngăn đánh số gọi là **bucket** (xô chứa). Khi {{put}}, máy tính một số nhận dạng từ key gọi là **hash**, dùng số đó tìm ngăn, rồi so key bằng {{equals()}} để quyết định ghi mới hay thay value cũ nếu key đã có. Phần tử vượt ngưỡng thì tủ nới gấp đôi ngăn — **resize**.
+
+### Hiểu nhanh
+Hãy tưởng tượng tủ đồ siêu thị: nhân viên tính một con số từ tên món đồ để biết món nằm ở dãy nào, xuống dãy đó mở đúng ngăn rồi nhìn nhãn chắc chắn đúng món. Chỗ so sánh không còn đúng: máy tính không có trí nhớ, chỉ biết tính số và so từng nhãn.
+
+### Cơ chế từng bước
+Thuật ngữ: **key** là khóa tra cứu, **value** là giá trị gắn với khóa; **hashCode()** trả số nguyên đại diện nội dung object; **bucket** là ô trong mảng ngăn, chứa danh sách ngắn các cặp key-value; **va chạm (collision)** là hai key khác nhau cùng một ngăn; **load factor** mặc định 0,75 là tỉ lệ phần tử/ngăn mà map chịu trước khi nới.
+1. **Tính hash:** gọi {{key.hashCode()}}, trộn thêm {{h ^ (h >>> 16)}} để bit cao cũng ảnh hưởng — **hash spreading (trải hash)**.
+2. **Tìm ngăn:** số ngăn luôn lũy thừa của 2 (mặc định 16 → 32 → 64…), index tính bằng AND bit {{(n - 1) & hash}} thay phép chia — nhanh và đều.
+3. **Vào ngăn:** ngăn trống thì thêm node mới (cặp key-value kèm mũi tên tới node tiếp theo). Ngăn đã có đồ thì so trường hash đã lưu rồi gọi {{key.equals()}} từng cái: trùng key thì **thay value**; không trùng thì thêm node cuối danh sách ngăn — đây là va chạm.
+4. **Resize:** khi {{size}} vượt {{capacity × 0,75}} (phần tử thứ 13 ở capacity 16), map gấp đôi mảng ngăn và chia lại mọi phần tử, nên thứ tự duyệt có thể đổi — đừng phụ thuộc vào nó.
+5. **{{get(key)}}** lặp lại bước 1–2, vào ngăn, so {{equals()}} lần lượt; không thấy thì trả {{null}}.
+
+~~~flow
+title: Một lần put trong HashMap
+key[Nhận key và value] -> hash[Tính hashCode rồi trải hash] -> idx[Tính index = (số ngăn - 1) AND hash]
+idx -> chk{Ngăn đã có key equals chưa?}
+chk -> rep[Thay value cũ, giữ nguyên key]: có
+chk -> add[Thêm node vào danh sách ngăn]: chưa
+add -> thr{Vượt ngưỡng 0,75 x số ngăn?}
+thr -> rs[Resize: gấp đôi ngăn, chia lại đồ]: có
+thr -> done[Xong]: chưa
+rs -> done
+~~~
+
+### Code minh hoạ
+~~~java
+Map<String, Integer> stock = new HashMap<>();
+stock.put("SKU-1", 30);   // hash -> ngăn k, thêm mới
+stock.put("SKU-1", 25);   // equals trùng: thay value -> 25
+System.out.println(stock.get("SKU-1")); // 25
+class Sku { // key tự viết: override cả equals lẫn hashCode
+    private final String code;
+    @Override public int hashCode() { return code.hashCode(); }
+    @Override public boolean equals(Object o) { return o instanceof Sku s && code.equals(s.code); }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Triệu chứng:** {{put}} object tự viết rồi {{get}} bằng object khác nội dung y hệt lại ra {{null}}. **Vì sao:** chưa override {{equals}}/{{hashCode}} nên hai object bị coi là hai key. **Sửa:** override cả cặp — hai object {{equals}} nhau thì {{hashCode}} phải bằng nhau.
+2. **Triệu chứng:** sửa trường của key sau {{put}} rồi tìm không thấy. **Vì sao:** hash lúc tìm khác lúc lưu, nhầm ngăn. **Sửa:** dùng key bất biến như {{String}}.
+3. **Triệu chứng:** test so thứ tự in ra của {{HashMap}} lúc pass lúc fail. **Vì sao:** thứ tự duyệt là thứ tự ngăn, đổi sau resize. **Sửa:** cần thứ tự ổn định dùng {{LinkedHashMap}} (thứ tự chèn) hoặc {{TreeMap}} (đã sắp xếp).
+
+### Ví dụ đời thực
+Một service tồn kho giữ ~40.000 mặt hàng trong {{HashMap}}. Đợt khuyến mãi nạp thêm 60.000 mặt hàng khi map đã có dữ liệu: map resize nhiều vòng, mỗi vòng chép/chia lại toàn bộ nên CPU nạp tăng vọt, request tra cứu chậm theo. Khởi tạo sẵn sức chứa (số mặt hàng chia 0,75) thì hết resize giữa chừng, độ trễ ổn định.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi kể lại một lần put như sau. Tính hashCode của key rồi trộn thêm để phân bố đều. Dùng phép AND với số ngăn trừ một để ra bucket, tức ngăn chứa, cách này nhanh vì số ngăn là lũy thừa của hai. Vào ngăn: trống thì thêm mới; đã có thì so equals từng key, trùng thì thay value, không trùng thì thêm vào danh sách ngăn — va chạm. Kiểm tra ngưỡng tải mặc định không phẩy bảy lăm nhân số ngăn, vượt thì resize gấp đôi và chia lại toàn bộ, thứ tự duyệt có thể đổi. Get đi y hệt các bước đầu rồi so equals lấy value. Hai điểm tôi luôn nhắc: key phải bất biến, không sửa trường dữ liệu sau khi put, và override cả equals lẫn hashCode đúng hợp đồng, nếu không sẽ tìm không thấy dù dữ liệu vẫn còn trong map."
+
+> Senior tip: nền này mở đường cho collections-001 và collections-031: khi một ngăn chứa quá nhiều phần tử, HashMap từ Java 8 chuyển danh sách ngăn thành cây cân bằng (treeify) để tìm vẫn mức logarit, và resize tách phần tử bằng một bit của hash.`,
+  follow: [
+    'Vì sao hợp đồng equals/hashCode lại bắt buộc hai object bằng nhau phải có hashCode bằng nhau?',
+    'Số ngăn luôn là lũy thừa của 2 giúp phép tính index nhanh thế nào?',
+    'Khi một bucket chứa quá nhiều phần tử va chạm, HashMap xử lý bằng cơ chế senior nào?'
+  ],
+  tags: ['collections', 'HashMap', 'hash', 'bucket', 'collision', 'resize']
+},
+{
+  id: 'collections-066',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Bạn duyệt một danh sách khuyến mãi bằng vòng lặp for-each và gọi {{list.remove(...)}} ngay trong vòng lặp để xoá các khuyến mãi đã hết hạn. Vì sao chương trình lúc thì ném {{ConcurrentModificationException}}, lúc thì âm thầm bỏ sót phần tử? Xoá đúng cách là thế nào?',
+  a: `**Tóm tắt:** for-each trong Java thực chất tạo một **iterator** (con trỏ tuần tự biết phần tử kế tiếp) để đi qua danh sách. Iterator ghi nhớ danh sách đã thay đổi bao nhiêu lần cấu trúc; bạn xoá trong lúc duyệt thì lần lấy phần tử kế tiếp máy sẽ phát hiện lệch và ném {{ConcurrentModificationException}}. Cách đúng: xoá qua chính iterator đó, hoặc dùng {{removeIf}} xoá theo điều kiện, hoặc dựng danh sách mới chứa phần tử còn giữ.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn đi dọc hàng ghế với tấm thẻ "ghế tiếp theo là ghế số 7", còn quản lý đếm số lần hàng ghế bị xáo trộn. Bạn đang đi mà ai đó rút một ghế ra thì tấm thẻ không còn khớp. Chỗ so sánh không còn đúng: chương trình dừng ngay lần lấy ghế tiếp theo bằng một ngoại lệ để bắt bạn đi đường khác.
+
+### Cơ chế từng bước
+Thuật ngữ: **iterator** là con trỏ tuần tự giữ vị trí kế tiếp; **sửa cấu trúc** là thêm/xoá làm lệch vị trí phần tử còn lại — {{set(i, x)}} tại chỗ thì không tính; **{{modCount}}** đếm số lần sửa cấu trúc; **{{expectedModCount}}** là bản sao iterator chụp lúc tạo. Ở {{ArrayList}}:
+1. for-each biên dịch thành: tạo iterator, lặp {{hasNext()}} rồi {{next()}}.
+2. Mỗi {{next()}}, iterator so {{modCount}} hiện tại với bản đã chụp; lệch thì ném {{ConcurrentModificationException}} — **fail-fast**: hỏng sớm ồn ào thay vì chạy tiếp sai dữ liệu.
+3. {{list.remove(...)}} giữa vòng lặp làm {{modCount}} tăng và dịch phần tử sau sang trái; iterator giữ vị trí cũ nên lần {{next()}} kế tiếp đo được lệch và nổ lỗi.
+4. Trường hợp bỏ sót âm thầm: xoá phần tử cuối thì vòng lặp kết thúc vì {{hasNext()}} false mà không gọi {{next()}} thêm lần nào — không nổ lỗi, và bug lúc hiện lúc ẩn nguy hiểm hơn.
+5. {{iterator.remove()}} xoá phần tử vừa trả ra và tự cập nhật {{expectedModCount}} nên duyệt tiếp bình thường.
+
+~~~flow
+title: Vì sao xoá trong for-each nổ lỗi
+loop[for-each tạo iterator, chụp modCount] -> nxt[next: so modCount hiện tại]
+nxt -> same{modCount có lệch không?}
+same -> ret[Trả phần tử kế tiếp, xử lý tiếp]: không
+same -> boom[Ném ConcurrentModificationException]: có, bị xoá/add ngoài iterator
+rm[Xoá bằng iterator.remove] -> sync[Cập nhật expectedModCount cho khớp] -> nxt
+ret -> rmchk{Xoá phần tử này?}
+rmchk -> rm: có
+~~~
+
+### Code minh hoạ
+~~~java
+List<Coupon> coupons = ...;
+coupons.removeIf(c -> c.isExpired()); // Cách 1: xoá theo điều kiện, an toàn
+Iterator<Coupon> it = coupons.iterator(); // Cách 2: xoá qua iterator
+while (it.hasNext()) {
+    if (it.next().isExpired()) it.remove();
+}
+List<Coupon> active = coupons.stream().filter(c -> !c.isExpired()).toList(); // Cách 3: dựng list mới
+~~~
+
+### Lỗi người mới hay mắc
+1. **Triệu chứng:** xoá trong for-each bằng {{list.remove(x)}} nổ {{ConcurrentModificationException}}. **Vì sao:** iterator phát hiện cấu trúc bị sửa ngoài ý muốn. **Sửa:** {{removeIf}} hoặc {{iterator.remove()}}.
+2. **Triệu chứng:** vòng lặp index xuôi {{for (int i = 0; i < list.size(); i++)}} kèm {{remove(i)}} không lỗi nhưng sót phần tử hết hạn. **Vì sao:** xoá ở i khiến phần tử kế trượt vào đúng i, biến đếm vẫn tăng nên nhảy qua nó. **Sửa:** duyệt ngược hoặc dùng {{removeIf}}.
+3. **Triệu chứng:** tưởng lỗi chỉ xảy ra khi nhiều thread cùng sửa. **Vì sao:** tên "Concurrent" gây hiểu lầm; fail-fast kiểm tra cả đơn luồng sửa cấu trúc trong lúc duyệt. **Sửa:** đang duyệt bằng iterator thì chỉ sửa cấu trúc qua chính iterator đó.
+
+### Ví dụ đời thực
+Một module khuyến mãi mỗi giờ quét list trong bộ nhớ gỡ mã hết hạn. Bản đầu for-each kèm {{remove}}: chạy thử ít phần tử không nổ (xoá trúng phần tử cuối), lên thật hàng nghìn khuyến mãi thì nổ ngay. Đổi {{removeIf(c -> c.isExpired())}} thì ổn định; thêm test đặt mã hết hạn ở đầu/giữa/cuối để khoá hành vi.
+
+### Trả lời mẫu khi phỏng vấn
+"For-each dùng iterator, tức con trỏ tuần tự. Iterator chụp số lần cấu trúc thay đổi lúc tạo, mỗi lần lấy phần tiếp theo nó kiểm tra số này còn khớp không. Xoá bằng chính list trong lúc duyệt làm bộ đếm lệch, lần next sau ném ConcurrentModificationException. Có trường hợp không nổ: xoá phần tử cuối vì vòng lặp đã kết thúc, nhưng bỏ sót âm thầm còn nguy hiểm hơn. Cách đúng là xoá qua iterator — nó xoá phần tử vừa trả ra và tự cập nhật bộ đếm cho khớp — đơn giản nhất là removeIf theo điều kiện hết hạn, hoặc dựng list mới chỉ giữ phần tử còn dùng được. Tôi cũng tránh vòng lặp index xuôi kèm xoá vì bỏ sót phần tử ngay sau phần vừa xoá, và luôn thêm test với phần tử hết hạn ở đầu, giữa, cuối danh sách."
+
+> Senior tip: nền của collections-034 về {{modCount}}/{{expectedModCount}}: fail-fast chỉ là phòng thủ mang tính ước đoán, không phải đảm bảo đồng thời — nhiều luồng cần {{ConcurrentHashMap}} hay {{CopyOnWriteArrayList}} (collections-002, collections-007).`,
+  follow: [
+    'Fail-fast và fail-safe khác nhau thế nào, collection nào thuộc loại fail-safe?',
+    'Vì sao cơ chế modCount không thay thế được đồng bộ hoá giữa nhiều luồng?',
+    'removeIf bên trong ArrayList có gì khác iterator.remove về cách duyệt và hiệu năng?'
+  ],
+  tags: ['collections', 'ArrayList', 'ConcurrentModificationException', 'iterator', 'removeIf']
+},
+{
+  id: 'collections-067',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Bạn giải thích {{LinkedList}} cho người mới thế nào: vì sao lấy phần tử ở giữa bằng {{get(index)}} rất chậm, nhưng thêm vào đầu và cuối lại nhanh? {{LinkedList}} thực sự thắng {{ArrayList}} ở tình huống nào?',
+  a: `**Tóm tắt:** {{LinkedList}} lưu phần tử trong các **node** (khối nút) nối nhau bằng mũi tên hai chiều, không có mảng liên tiếp. Vì vậy gắn thêm node ở đầu/cuối chỉ cần nối vài mũi tên — cực nhanh; nhưng muốn tới phần tử ở giữa phải lần theo mũi tên từ đầu (hoặc cuối) từng bước — càng xa càng chậm. Nó chỉ thắng {{ArrayList}} khi phần lớn thao tác là thêm/xoá ở đầu–cuối hoặc tại vị trí đã biết sẵn.
+
+### Hiểu nhanh
+Hãy tưởng tượng chuyến tàu gồm nhiều toa nối bằng móc, không ghi số toa trên thân. Lên toa thứ 500 phải đi qua từng móc từ toa đầu (hoặc cuối nếu gần hơn). Gắn toa vào đầu/cuối đoàn tàu chỉ cần móc một mối nối. Chỗ so sánh không còn đúng: node được tạo mới mỗi lần thêm và mang hai mũi tên tốn bộ nhớ riêng.
+
+### Cơ chế từng bước
+Thuật ngữ: **node** chứa giá trị, mũi tên tới node sau ({{next}}) và trước ({{prev}}); liên kết đôi nên luôn có biến trỏ đầu/cuối; **duyệt** là đi lần lượt qua mũi tên. Cơ chế (Java 17/21):
+1. **{{get(i)}}**: chọn đi từ đầu hoặc cuối tuỳ index gần hơn, nhảy từng node tới đúng vị trí — lấy phần tử thứ 50.000 phải nhảy khoảng 50.000 bước, O(n).
+2. **{{addFirst}}/{{addLast}}**: tạo node mới, nối vài mũi tên với đầu/cuối, cập nhật biến đầu/cuối — O(1).
+3. **{{add(i, e)}} ở giữa**: vẫn phải duyệt tới i như get, phần nối mới rẻ, phần đi tới mới đắt.
+4. **Xoá tại node đã biết** (ví dụ vừa lấy từ iterator): nối node trước với node sau bỏ qua node xoá — O(1).
+5. **Bộ nhớ:** mỗi phần tử thêm node vài chục byte so với một ô tham chiếu của ArrayList, lại khó tận dụng bộ nhớ đệm CPU.
+6. **Duyệt tuần tự** bằng iterator vẫn O(n) một lượt — yếu điểm chỉ lộ khi truy cập ngẫu nhiên theo index.
+
+~~~flow
+title: get(index) trong LinkedList phải lần từng node
+call[Gọi get(i)] -> near{Index gần đầu hay gần cuối?}
+near -> head[Lần mũi tên next từ node đầu] : gần đầu
+near -> tail[Lần mũi tên prev từ node cuối] : gần cuối
+head -> hit{Đến đúng node thứ i chưa?}
+tail -> hit
+hit -> step[Nhảy sang node kế tiếp một bước]: chưa
+step -> hit
+hit -> val[Trả giá trị của node đó]: rồi
+~~~
+
+### Code minh hoạ
+~~~java
+Deque<String> recent = new LinkedList<>();
+recent.addFirst("login");   // gắn node ở đầu: O(1)
+recent.addLast("logout");   // gắn node ở cuối: O(1)
+for (String s : recent) { System.out.println(s); } // duyệt tuần tự một lượt: ổn
+for (int i = 0; i < big.size(); i++) { process(big.get(i)); } // Bẫy O(n^2): mỗi lần lại lần từ đầu/cuối
+~~~
+
+### Lỗi người mới hay mắc
+1. **Triệu chứng:** vòng lặp {{get(i)}} trên {{LinkedList}} vài chục nghìn phần tử chạy hàng phút. **Vì sao:** mỗi lần gọi lại lần từ đầu/cuối, tổng chi phí tỉ lệ bình phương. **Sửa:** duyệt for-each một lượt, hoặc cần index thì dùng {{ArrayList}}.
+2. **Triệu chứng:** mặc định chọn {{LinkedList}} vì nghe nói "thêm xoá nhanh", đo lại chậm hơn {{ArrayList}} ở bài toán thường. **Vì sao:** code nghiệp vụ chủ yếu đọc index/duyệt tuần tự, LinkedList thua cả hai về tốc độ thực tế. **Sửa:** mặc định {{ArrayList}}; chỉ chọn LinkedList khi lấy đầu–cuối làm trung tâm.
+3. **Triệu chứng:** heap tăng bất thường với hàng triệu phần tử. **Vì sao:** mỗi phần tử thêm node vài chục byte, node lại nằm rải rác khó tận dụng bộ nhớ đệm CPU. **Sửa:** cân nhắc {{ArrayDeque}} cho hai đầu, hoặc {{ArrayList}} nếu chủ yếu thêm cuối/đọc tuần tự.
+
+### Ví dụ đời thực
+Tính năng "hoạt động gần đây" gắn sự kiện mới vào đầu, cắt cũ ở cuối. Bản đầu {{ArrayList}} với {{add(0, e)}}: giữ 20 mục thì êm, giữ 200.000 sự kiện thì mỗi lần gắn đầu phải dịch hàng trăm nghìn tham chiếu. Đổi cấu trúc hai đầu ({{LinkedList}} làm deque, {{ArrayDeque}} gọn hơn) thì gắn đầu/cắt cuối tức thì, độ trễ không dao động theo kích thước list.
+
+### Trả lời mẫu khi phỏng vấn
+"LinkedList lưu dữ liệu thành từng node, mỗi node giữ phần tử và hai mũi tên tới node trước và node sau. Vì không có mảng liên tiếp và không có index vật lý, muốn lấy phần tử ở giữa phải lần theo mũi tên từ đầu hoặc từ cuối từng bước, nên get theo index càng xa càng chậm. Ngược lại thêm ở đầu hay cuối chỉ cần nối vài mũi tên, xoá tại node đã biết cũng vậy. Đổi lại mỗi phần tử tốn thêm bộ nhớ cho node và các node nằm rải rác trong bộ nhớ nên CPU không đọc trước được. Vì thế mặc định tôi dùng ArrayList, chỉ chọn LinkedList khi bài toán toàn thao tác ở hai đầu hoặc chèn xoá tại vị trí iterator đang đứng, và khi cần hàng đợi hai đầu tôi thường cân nhắc ArrayDeque gọn hơn, ít tốn bộ nhớ hơn."
+
+> Senior tip: nền node này dẫn thẳng tới câu senior collections-003 và câu đo hiệu năng collections-035: khác biệt thật sự không nằm ở bảng độ phức tạp O() mà ở cache locality — ArrayList duyệt tuần tự nhanh vì các phần tử nằm liền nhau trong bộ nhớ, còn node của LinkedList rải rác khiến CPU liên tục chờ tải dữ liệu.`,
+  follow: [
+    'Vì sao vòng lặp get(i) trên LinkedList là O(n^2) trong khi for-each chỉ là O(n)?',
+    'Khi nào ArrayDeque làm deque tốt hơn LinkedList?',
+    'Cache locality là gì và vì sao nó khiến ArrayList thắng cả ở phép duyệt tuần tự?'
+  ],
+  tags: ['collections', 'LinkedList', 'node', 'deque', 'traversal']
 }
 );
