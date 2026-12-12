@@ -1,6 +1,6 @@
 # T3507 — Làm rõ đề câu hỏi khó đọc (lô stems-03, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-03.json`
 
@@ -37,3 +37,7 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm: 40/40 mục trong `logs/readability/out/stems-03.json` (mỗi mục `id`, `q_new`, `why`). Bỏ qua: 0 — mọi câu trong lô đều dài 232–360 ký tự và có từ 3 ý hỏi trở lên (ngắn nhất là testing-001, 232 ký tự), nên không câu nào đạt tiêu chí "đã rõ" để bỏ qua.
+- Chạy `node scripts/readability/check.js logs/readability/out/stems-03.json` → `OK — 40 dòng hợp lệ`. Đề mới dài nhất 257 ký tự (≤260), `why` dài nhất 80 ký tự; giữ nguyên số liệu và tên tính năng mà đáp án dựa vào (ví dụ lag 200.000 của devops-245, 47 phút của aws-132, 19980000 của sql-015).
+- `node scripts/validate.js` vẫn báo lỗi ở các file ngoài phạm vi của lô này (ví dụ `q-java.js` lỗi cú pháp, `q-scenario.js` ký tự lạ, `index-light.js` cũ) — đây là lỗi có sẵn từ các thay đổi khác trong worktree dùng chung, không liên quan tới file đầu ra của task này (task không sửa file nào trong `js/`). Integrator xử lý riêng trước khi áp dụng.
