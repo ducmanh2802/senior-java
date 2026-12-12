@@ -1,6 +1,6 @@
 # T3529 — Thêm sơ đồ cho bài học (lô lesson-06: lesson-jvm-001, lesson-jvm-002, lesson-jvm-003, lesson-jvm-005, lesson-jvm-008, lesson-jvm-009, lesson-jvm-010, lesson-jvm-011)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-06.json`
 
@@ -44,3 +44,9 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm: 8/8 bài trong `logs/readability/out/lesson-06.json` (lesson-jvm-001, 002, 003, 005, 008, 009, 010, 011), mỗi bài một khối `~~~flow` (riêng lesson-jvm-010 dùng `~~~seq` cho parent delegation theo thời gian), đặt ngay sau dòng giải thích khái niệm tương ứng, kèm một câu chú thích.
+- Bỏ qua: 0 bài.
+- File đầu ra đã có sẵn một bản dở dang từ lần chạy trước; đã giữ cấu trúc mảng 8 mục nhưng viết lại các sơ đồ bị lỗi/chưa chuẩn: sửa cú pháp decision node `{{...}}` thành `{...}` (lesson-jvm-003, lesson-jvm-011), rút nhãn vượt 40 ký tự (lesson-jvm-008, lesson-jvm-009), thay `old` không tồn tại ở lesson-jvm-003 (dòng bảng class loader của lesson-jvm-010) bằng dòng giải thích ba pha nạp class, và sửa chiều logic của sơ đồ reference ở lesson-jvm-001 cùng sơ đồ tri-color ở lesson-jvm-002.
+- Kiểm chứng: `node scripts/readability/check.js logs/readability/out/lesson-06.json` in `OK — 8 dòng hợp lệ (lesson-06.json)`; `node scripts/check-owned.js tasks/T3529-read-lesson-06.md` in `check-owned: no js/data file owned, nothing to check`.
+- `node scripts/validate.js` vẫn còn 1 lỗi ngoài phạm vi sở hữu của task này, có sẵn trên worktree dùng chung: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js`. File này không thuộc Owns của T3529 nên không sửa; `check.js` của lô này đã OK.
