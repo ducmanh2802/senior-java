@@ -1,6 +1,6 @@
 # T3540 — Thêm sơ đồ cho bài học (lô lesson-17: lesson-jpa-034, lesson-jpa-035, lesson-jpa-036, lesson-db-001, lesson-db-002, lesson-db-003, lesson-db-005, lesson-db-012)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-17.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã làm 8/8 bài học trong lô lesson-17. Tất cả đều đã thêm sơ đồ ~~~flow:
+1. lesson-jpa-034: Pessimistic lock flow (SELECT FOR UPDATE → commit)
+2. lesson-jpa-035: Identity map trong persistence context
+3. lesson-jpa-036: @OptimisticLocking(DIRTY) - hai transaction sửa field khác nhau không conflict
+4. lesson-db-001: MVCC snapshot và isolation level (READ COMMITTED vs REPEATABLE READ)
+5. lesson-db-002: Optimistic locking 5 bước (đọc → tính → ghi → check version → retry)
+6. lesson-db-003: B-tree lookup trong PostgreSQL (root → internal → leaf → heap fetch → visibility)
+7. lesson-db-005: Offset vs Keyset pagination chi phí (O(offset) vs O(1) seek)
+8. lesson-db-012: Leftmost prefix quy tắc của composite index
+
+Không bỏ qua bài nào. Tất cả sơ đồ tuân thủ quy tắc: title, dir: TB, id node chỉ chữ/số/_, nhãn ≤ 40 ký tự, tiếng Việt có dấu, thuật ngữ tiếng Anh. Đã chạy `node scripts/readability/check.js logs/readability/out/lesson-17.json` → OK.
