@@ -1,6 +1,6 @@
 # T3503 — Thêm dấu tiếng Việt (lô dia-lab-07: lab-review-007)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/dia-lab-07/`
 
@@ -20,3 +20,9 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 2/2 mục: `lab-review-007__scenario.txt` và `lab-review-007__answer.txt` trong `logs/readability/out/dia-lab-07/` (dump bằng `show.js dump`, chỉ thêm dấu, giữ nguyên chữ/dấu câu/markup/code; trong khối code chỉ thêm dấu cho comment và chuỗi tiếng Việt, giữ nguyên từ đã có dấu "ném").
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/dia-lab-07` → `OK — 2 dòng hợp lệ (dia-lab-07)`, không còn file "chưa đổi gì". Quét thêm từ thiếu dấu theo bộ lọc NODIA: không còn.
+- Bỏ qua: 0 mục.
+- Lưu ý cho integrator: bản gốc có vài chỗ chữ viết chưa chuẩn nhưng luật chỉ cho thêm dấu nên giữ đúng chữ gốc: "Tech lead nhi ban review" → "nhị" (gốc dường như muốn "nhờ" như các lab có dấu cùng mẫu; lô dia-lab-06 cũng xử lý "nhị" — muốn thành "nhờ" thì sửa chữ ở `js/data` khi apply); "tuy nhung" → "tuy nhưng"; "giua chua commit" → "giữa chưa commit"; "4 chot chuot" → "4 chốt chuột".
+- `node scripts/validate.js` toàn dự án vẫn đỏ vì lỗi có sẵn ở `js/data` của agent khác đang làm dở (q-java.js lỗi cú pháp "Unexpected identifier 'tắt'", ký tự lạ trong q-java.js/q-scenario.js, hàng loạt lỗi related/path hệ quả...) — không dòng nào nhắc `lab-review-007` hay `out/dia-lab-07`; lô này không sửa file `js/` nào, cổng kiểm của lô (check.js) đã OK.
