@@ -1,6 +1,6 @@
 # T3517 — Làm rõ đề câu hỏi khó đọc (lô stems-13, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-13.json`
 
@@ -37,3 +37,7 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại đề (`q_new`) cho 40 câu hỏi trong lô stems-13
+- Tất cả 40 câu đều dài > 220 ký tự hoặc có > 2 ý hỏi con, cần rút gọn
+- Chạy `node scripts/readability/check.js logs/readability/out/stems-13.json` → `OK — 40 dòng hợp lệ`
+- Mỗi q_new ≤ 200 ký tự (tối đa ~220), gộp các ý con thành 1-2 câu hỏi tự nhiên, giữ dữ kiện chính (con số, tên tech), giọng phỏng vấn thật, bỏ tiền tố level
