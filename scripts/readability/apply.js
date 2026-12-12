@@ -50,10 +50,11 @@ function src(f) { if (!sources.has(f)) sources.set(f, readSource(f)); return sou
 const wtCache = new Map();
 const wt = f => { if (!wtCache.has(f)) wtCache.set(f, fs.readFileSync(path.join(DATA, f), 'utf8')); return wtCache.get(f); };
 const fileOf = new Map();
+// ids are written id: 'x' almost everywhere, a few files use id: "x" (7 stems rows were skipped, 2026-12-12)
+const idNeedles = id => ["id: '" + id + "'", 'id: "' + id + '"'];
 function findFile(id) {
   if (fileOf.has(id)) return fileOf.get(id);
-  const needle = "id: '" + id + "'";
-  const hits = dataFiles.filter(f => wt(f).includes(needle));   // lookup on the worktree copy (fast); ids never move between files
+  const hits = dataFiles.filter(f => idNeedles(id).some(n => wt(f).includes(n)));   // lookup on the worktree copy (fast); ids never move between files
   fileOf.set(id, hits.length === 1 ? hits[0] : null);
   return fileOf.get(id);
 }
@@ -63,8 +64,8 @@ function scanLiteral(s, i) {             // s[i] is ' " or `; returns index afte
   throw new Error('literal chưa đóng');
 }
 function locate(text, id, field) {
-  const needle = "id: '" + id + "'";
-  const at = text.indexOf(needle);
+  const needle = idNeedles(id).find(n => text.includes(n)) || '';
+  const at = needle ? text.indexOf(needle) : -1;
   if (at === -1 || text.indexOf(needle, at + 1) !== -1) throw new Error('id không duy nhất trong file');
   // walk the object's top-level properties from the id on, skipping literals, comments and nested values
   let i = at, depth = 0, key = null;

@@ -441,7 +441,7 @@ Một team 8 QA quản lý suite 400 test UI Selenium cho hệ thống ngân hà
   id: "autotest-007",
   topic: "autotest",
   level: "mid",
-  q: "JUnit 5 và TestNG khác nhau thế nào trong bối cảnh automation test? Khi nào chọn cái nào? Nêu cách làm data-driven testing (chạy cùng test với nhiều bộ dữ liệu) với {{@ParameterizedTest}} hoặc {{@DataProvider}}.",
+  q: "JUnit 5 và TestNG khác nhau thế nào cho automation test? Khi nào chọn cái nào? Data-driven test với {{@ParameterizedTest}} hoặc {{@DataProvider}} làm ra sao?",
   a: `**Tóm tắt:** **JUnit 5** (Jupiter) là framework test chuẩn hiện đại cho Java (annotation {{@Test}}, lifecycle {{@BeforeEach}}, extension model linh hoạt) – thường là lựa chọn mặc định cho unit/integration và được nhiều thư viện hỗ trợ tốt. **TestNG** mạnh ở một số tính năng automation truyền thống: cấu hình suite XML, phụ thuộc giữa test ({{dependsOnMethods}} – thường không khuyến khích), parallel và **data-driven** qua {{@DataProvider}} rất linh hoạt. Data-driven (chạy cùng kịch bản với nhiều bộ dữ liệu) làm được ở cả hai: JUnit 5 dùng {{@ParameterizedTest}} + {{@MethodSource/@CsvSource}}. Với automation mới, JUnit 5 thường gọn và tích hợp Spring/CI tốt; TestNG vẫn hữu ích khi kế thừa suite lớn hoặc cần tính năng đặc thù.
 
 ### JUnit 5 vs TestNG: điểm chính
@@ -522,7 +522,7 @@ Một dự án fintech có 150 test API REST Assured chạy trên JUnit 5, 40 te
   id: "autotest-008",
   topic: "autotest",
   level: "senior",
-  q: "Dùng REST Assured để test API end-to-end như thế nào (given/when/then, assert status/body/header)? Làm sao chain nhiều request (lấy token rồi gọi API tiếp) và kiểm tra JSON Schema?",
+  q: "REST Assured giúp test API end-to-end theo given/when/then và assert status/body/header thế nào? Chain nhiều request (lấy token rồi gọi tiếp) và kiểm tra JSON Schema ra sao?",
   a: `**Tóm tắt:** **REST Assured** là thư viện Java giúp viết test API theo phong cách **given/when/then** (chuẩn bị – thực hiện – kiểm tra): đặt header/body/auth, gửi HTTP, rồi assert status code, header, và nội dung JSON (dùng Hamcrest/JsonPath). Test API **end-to-end** ở mức HTTP nghĩa là gọi qua endpoint thật (hoặc môi trường tích hợp), kiểm tra hợp đồng phản hồi. Để **chain** request (ví dụ login lấy token → gọi API bảo vệ) bạn trích giá trị từ response ({{extract().path(...)}}) và truyền vào request sau. **JSON Schema validation** kiểm tra "hình dạng" dữ liệu (trường nào, kiểu gì, bắt buộc) giúp bắt breaking change cấu trúc.
 
 ### REST Assured là gì
@@ -741,7 +741,7 @@ Một ứng dụng ngân hàng có luồng thanh toán nhúng iframe của cổn
   id: "autotest-011",
   topic: "autotest",
   level: "senior",
-  q: "Vì sao login qua UI cho mỗi test case lại chậm và dễ flaky? Bạn tăng tốc bằng cách tái dùng session/cookie hoặc storage state như thế nào (Selenium/Playwright)? Có những rủi ro bảo mật gì cần lưu ý?",
+  q: "Vì sao login qua UI cho mỗi test case lại chậm và dễ flaky? Bạn tăng tốc bằng tái dùng session/cookie hay storage state (Selenium/Playwright) thế nào, và rủi ro bảo mật là gì?",
   a: `**Tóm tắt:** Login qua UI lặp lại cho từng test tốn thời gian (mở trang, nhập form, chờ redirect, đôi khi SSO/MFA) và thêm điểm gãy (flaky) không liên quan tính năng đang test. Tăng tốc bằng cách **đăng nhập một lần** rồi tái dùng trạng thái xác thực: **cookie/session** (Selenium: {{driver.manage().getCookies()/addCookie()}} sau khi đã mở đúng domain) hoặc **storage state** (Playwright: lưu cookies + localStorage vào file/context). Rủi ro: lộ credential/token trong artefact, dùng chung phiên gây phụ thuộc giữa test, và bỏ sót kiểm tra luồng login nếu không giữ smoke test riêng.
 
 ### Vấn đề của login UI mỗi test

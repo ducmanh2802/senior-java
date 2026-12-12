@@ -5691,7 +5691,7 @@ form.add("scope", "orders:read");
   id: "security-072",
   topic: "security",
   level: "senior",
-  q: "Khi frontend SPA (React/Vue) gọi Spring Boot API bằng cookie phiên, bạn chống CSRF như thế nào? So sánh SameSite cookie, synchronizer token và double-submit cookie; khi nào dùng BFF?",
+  q: "SPA (React/Vue) gọi Spring Boot API bằng cookie phiên: bạn chống CSRF thế nào? So sánh SameSite, synchronizer token và double-submit cookie; khi nào dùng BFF?",
   a: `**Tóm tắt:** CSRF (Cross-Site Request Forgery - giả mạo yêu cầu chéo trang) là lỗi khiến trình duyệt của nạn nhân tự động gửi cookie đăng nhập tới API của bạn từ một trang độc hại. Với SPA dùng cookie, không thể chỉ dựa vào CORS (CORS chỉ kiểm soát việc script đọc response, không ngăn request được gửi). Giải pháp thực tế: đặt cookie {{SameSite=Lax/Strict}} làm lớp đầu, kết hợp synchronizer token (token lưu ở server, gửi kèm header) hoặc double-submit cookie; nếu muốn bỏ hẳn gánh nặng token khỏi trình duyệt thì dùng mẫu BFF (Backend for Frontend) giữ token ở server.
 
 ### 1. Vì sao SPA dùng cookie vẫn dính CSRF
@@ -5781,7 +5781,7 @@ final class SpaCsrfTokenRequestHandler extends CsrfTokenRequestAttributeHandler 
   id: "security-073",
   topic: "security",
   level: "lead",
-  q: "Lỗ hổng IDOR/Broken Object Level Authorization (BOLA) khác gì với lỗi thiếu xác thực? Bạn thiết kế kiểm soát quyền theo từng đối tượng trong Spring Boot như thế nào để không sót endpoint và dễ audit?",
+  q: "IDOR/BOLA khác gì lỗi thiếu xác thực? Thiết kế kiểm soát quyền theo từng đối tượng trong Spring Boot (ownerId, {{@PreAuthorize}}, test âm tính) để không sót endpoint và dễ audit thế nào?",
   a: `**Tóm tắt:** IDOR (Insecure Direct Object Reference) hay BOLA (Broken Object Level Authorization - lỗi phân quyền ở mức đối tượng) xảy ra khi người dùng đã đăng nhập (xác thực - authentication - đúng) nhưng truy cập được tài nguyên của người khác vì server không kiểm tra "đối tượng này có thuộc về người dùng này không" (ủy quyền - authorization). Đây là lỗi số 1 của OWASP API Security. Cách phòng thủ bền vững: kiểm tra ownership ở tầng service/domain cho mọi truy cập theo id, dùng mẫu nhất quán (helper, {{@PreAuthorize}}, PermissionEvaluator), và có test âm tính tự động cho từng endpoint.
 
 ### 1. Phân biệt rõ: xác thực vs phân quyền đối tượng
@@ -7504,7 +7504,7 @@ TOTP/HOTP RFC 6238/4226: counter/time-based, HMAC, window tolerance, rate limit.
   id: "security-086",
   topic: "security",
   level: "lead",
-  q: "Audit log tài chính phải bất biến (không sửa/xóa), nhưng GDPR cho người dùng quyền được xóa dữ liệu cá nhân. Hai yêu cầu này xung đột: bạn thiết kế thế nào để vừa giữ bằng chứng bất biến vừa xóa được dữ liệu cá nhân khi được yêu cầu (crypto-shredding, tokenization, pseudonymization)?",
+  q: "Audit log tài chính phải bất biến, nhưng GDPR cho quyền xoá dữ liệu cá nhân. Bạn thiết kế thế nào để giữ bằng chứng bất biến mà vẫn xoá được PII (crypto-shredding, tokenization, pseudonymization)?",
   a: `**Tóm tắt:** Audit log tài chính phải bất biến (không sửa/xóa, giữ 5 đến 7 năm), nhưng GDPR cho người dùng quyền được xóa dữ liệu cá nhân. Hai bên xung đột: không thể vừa xóa vừa giữ nguyên. Giải pháp thực dụng là không bao giờ để PII trực tiếp trong audit: audit chỉ giữ định danh giả (pseudonym) cộng bằng chứng băm, còn PII được mã hóa theo từng chủ thể bằng data key riêng. Khi có yêu cầu xóa, ta hủy data key (crypto-shredding) khiến ciphertext không thể giải mã, coi như đã xóa PII, trong khi bản ghi audit vẫn còn nguyên và vẫn kiểm tra được tính toàn vẹn.
 
 ### 1. Vì sao xung đột là thật
