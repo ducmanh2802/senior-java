@@ -14088,6 +14088,413 @@ Một kho SVN mười năm của dự án bảo trì nhà máy có khoảng 96.0
     'Vì sao hotfix phải mở nhánh từ tag production chứ không từ nhánh phát triển chính, và backport để làm gì?'
   ],
   tags: ['legacy', 'maintenance', 'Git', 'SVN', 'migration', 'hotfix', 'branching']
+},
+{
+  id: 'scenario-219',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'Bạn nhận maintain hệ thống Java 10 năm tuổi, không tài liệu, không test, không người cũ. 30 ngày đầu bạn làm gì để nắm hệ thống: chạy local, lần request đầu tiên end-to-end, đọc schema và lịch batch, hỏi người cũ, tự vẽ system map — ghi lại gì?',
+  a: `**Tóm tắt:** 30 ngày đầu không phải đọc code từng dòng mà phải dựng được "bản đồ tư duy" chạy được: (1) build và chạy local thành công, (2) trace một request quan trọng từ controller đến DB và ngược lại, (3) xuất schema DB và liệt kê job batch/cron, (4) phỏng vấn người cũ (nếu có) theo checklist, (5) vẽ system map (component + luồng dữ liệu + tích hợp) và lưu vào wiki; mọi tìm hiểu phải có artifact cụ thể.
+
+### Tuần 1 — Chạy được local và hiểu "cái gì"
+  - **Mục tiêu:** build project, chạy ứng dụng, gọi được API, thấy log ra console.
+  - **Hành động:** đọc README (nếu có) hoặc pom.xml/build.gradle để biết JDK version, dependency, profile config; tạo file {{application-local.yml}} từ template hoặc application.properties production (bỏ secret); dựng DB local (docker-compose Oracle/PostgreSQL/MySQL) hoặc trỏ DB dev; chạy {{mvn spring-boot:run}} hoặc deploy lên Tomcat local.
+  - **Artifact:** checklist "Local run OK" (JDK, DB, config, port, log), ghi chú các lỗi build/config gặp và cách khắc phục.
+  - **Câu hỏi phỏng vấn người cũ:** "File config nào dùng cho env local?", "Có script init DB không?", "Profile nào bật feature gì?".
+
+### Tuần 2 — Lần request end-to-end và đọc schema
+  - **Mục tiêu:** hiểu luồng dữ liệu chính: từ HTTP request → controller → service → repository → SQL → DB → response.
+  - **Hành động:** chọn 1–2 API quan trọng nhất (vd: "tạo đơn hàng", "xem số dư"); bật debug log SQL ({{logging.level.org.hibernate.SQL=DEBUG}}) hoặc dùng p6spy; dùng curl/Postman gọi API, quan sát log, vẽ sequence diagram sơ bộ trên giấy; xuất schema DB: {{pg_dump --schema-only}} / {{expdp}} / {{mysqldump -d}}; lưu file {{.sql}} vào repo docs.
+  - **Artifact:** sequence diagram (Mermaid/PlantUML) cho 2 luồng chính, file schema SQL, danh sách bảng core (top 20 bảng theo độ lớn/quan trọng) kèm chú thích nghiệp vụ.
+  - **Mẹo:** dùng IDE "Call Hierarchy" từ controller method để tìm service/repository; tìm {{@Transactional}} để biết ranh giới transaction.
+
+### Tuần 3 — Lịch batch, cron, tích hợp và phỏng vấn người cũ
+  - **Mục tiêu:** nắm toàn bộ job chạy nền (batch đêm, cron, Quartz, shell script) và các điểm tích hợp ngoài (FTP, API partner, message queue).
+  - **Hành động:** tìm {{@Scheduled}}, {{cron}} expression, Quartz job class, file {{.sh}}/{{.bat}} trong thư mục deploy; liệt kê: tên job, cron, input/output, bảng đọc/ghi, SLA, alert khi fail; vẽ integration map: hệ thống này gọi ra đâu (REST, SOAP, JMS, file), ai gọi vào đây.
+  - **Phỏng vấn người cũ (checklist):"
+     - "Job nào quan trọng nhất, fail thì ảnh hưởng gì?"
+     - "Có job nào chạy chạm dữ liệu production mà không có log rõ không?"
+     - "Tích hợp nào hay lỗi, retry thế nào?"
+     - "Có script hand-run (chạy tay) nào không?"
+  - **Artifact:** bảng inventory batch/tích hợp (Google Sheet/Markdown), integration context diagram.
+
+### Tuần 4 — Vẽ system map, lập runbook và chuyển giao
+  - **Mục tiêu:** tập hợp thành tài liệu "System Map" duy nhất: component diagram, data flow, deployment topology, runbook sự cố cơ bản.
+  - **Hành động:** dùng C4 model (Context → Container → Component) vẽ bằng Mermaid/PlantUML; ghi rõ: service nào, port nào, DB nào, queue nào, cron nào, depend trên hạ tầng gì (NFS, VPN, cert); runbook: cách restart, cách xem log, cách chạy job tay, contact oncall.
+  - **Artifact:** {{docs/system-map.md}} (commit vào repo), {{docs/runbook.md}}, diagram {{.mmd}} render được trên GitHub/GitLab.
+
+### Ví dụ đời thực
+  Nhận maintain hệ thống core banking của tập đoàn điện tử hư cấu (HQ Hàn Quốc, nhà máy Bắc Ninh) viết năm 2013 trên Java 8, Spring 4, Oracle 11g, deploy trên WebLogic. Không README, không test, 2 người cũ đã nghỉ. 30 ngày: (1) tuần 1 dựng local với Docker Oracle 19c, sửa 12 lỗi config (JNDI name, datasource pool, encoding), chạy được API "tra cứu khách hàng"; (2) tuần 2 trace luồng "nạp tiền ví" → vẽ sequence 15 bước, phát hiện 3 lời gọi HTTP đồng bộ bên trong transaction; xuất schema 342 bảng, đánh dấu 18 bảng core; (3) tuần 3 tìm 47 cron job (23 Quartz, 14 shell, 10 stored proc), 6 tích hợp FTP/SOAP/REST; phỏng vấn 1 dev còn lại qua Teams 2h, ghi được 4 "tribal knowledge" quan trọng (vd: job đối soát phải chạy sau 02:00 vì partner mới đẩy file xong); (4) tuần 4 vẽ C4 diagram 3 cấp độ, viết runbook restart 5 bước. Kết quả: oncall mới xử lý sự cố "job đối soát fail" trong 15 phút thay vì 2 giờ vì đã có runbook và biết job đọc file từ {{/mnt/partner/in}} qua NFS.
+
+### Trả lời mẫu khi phỏng vấn
+  "30 ngày đầu tôi tập trung vào việc tạo ra các artifact cụ thể thay vì đọc code suông. Tuần 1: build và chạy local thành công, ghi checklist mọi lỗi config. Tuần 2: chọn 2 API quan trọng nhất, bật log SQL, trace end-to-end, vẽ sequence diagram, xuất schema DB. Tuần 3: inventory toàn bộ batch/cron/tích hợp, phỏng vấn người cũ theo checklist có cấu trúc để khai thác tribal knowledge. Tuần 4: tổng hợp thành System Map theo C4 model, viết runbook sự cố cơ bản. Mọi artifact commit vào repo docs để team sau dùng được ngay. Nguyên tắc: không để kiến thức chỉ ở đầu người — phải viết thành file, vẽ thành hình, commit vào git."
+
+  > Senior tip: đừng cố hiểu hết code — hãy hiểu hết **luồng** và **ranh giới**. Một system map vẽ được 5 container, 10 luồng chính, 20 job batch giá trị hơn 1000 trang code review. Luôn hỏi người cũ: "Nếu tôi deploy sai một thứ, hệ thống sẽ hỏng như nào?" — câu trả lời cho bạn ranh giới an toàn.`,
+  follow: [
+    'Khi không có người cũ nào để hỏi, bạn xác định tribal knowledge quan trọng nhất bằng cách nào?',
+    'System map nên cập nhật theo nhịp độ nào sau 30 ngày đầu?'
+  ],
+  tags: ['legacy', 'maintenance', 'onboarding', 'system-map', 'tribal-knowledge']
+},
+{
+  id: 'scenario-220',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Nhận change request (CR) trên code legacy không có test. Bạn ước lượng, phân tích ảnh hưởng, viết test chốt hành vi quanh đúng chỗ sửa (golden master cho batch/báo cáo), dùng feature toggle, phối hợp QA, phát hành trong maintenance window có kế hoạch rollback.',
+  a: `**Tóm tắt:** CR trên code không test không sửa ngay — quy trình: (1) ước lượng bằng impact analysis (call graph, schema diff, batch schedule), (2) viết characterization test / golden master **chỉ quanh vùng sửa** để khóa hành vi hiện tại, (3) implement với feature toggle, (4) QA test trên staging với data production-like, (5) release maintenance window có rollback plan (script revert, DB migration down, feature toggle off).
+
+### Bước 1 — Impact Analysis (ước lượng 0.5–2 ngày)
+  - **Call graph:** dùng IDE "Call Hierarchy" từ entry point (controller/service public method) vẽ tree gọi xuống; đánh dấu node nào sẽ đổi logic.
+  - **Schema diff:** nếu CR đổi cột/bảng, liệt kê tất cả query/reference đến cột đó (grep {{column_name}} trong code + view + stored proc + batch script).
+  - **Batch schedule:** kiểm tra CR có chạm job batch nào không (đọc/ghi bảng chung, lock thứ tự), tránh conflict window.
+  - **Integration:** liệt kê API partner/FTP/message queue dùng field/table liên quan.
+  - **Output:** tài liệu "Impact Analysis" 1 trang: phạm vi đổi, rủi ro cao/trung bình/thấp, effort estimate, test strategy.
+
+### Bước 2 — Characterization Test / Golden Master (chốt hành vi hiện tại)
+  - **Unit test cho logic mới:** test case cho requirement mới (happy path + edge case).
+  - **Golden master cho batch/báo cáo:** chạy batch hiện tại với data production snapshot (hoặc subset đại diện), capture output (file CSV, DB snapshot, log) làm "expected"; test mới chạy batch sau sửa, so sánh output byte-by-byte (trừ timestamp/ID sinh động).
+  ~~~java
+  @Test
+  void goldenMaster_reportDailyRevenue() {
+    // 1. Chuẩn bị data snapshot (fixture) từ production anonymized
+    // 2. Chạy batch hiện tại -> lưu output CSV vào test/resources/golden/daily-revenue.csv
+    // 3. Chạy batch sau sửa -> so sánh từng dòng (bỏ qua cột generated_at)
+    Assert.assertEquals(goldenLines, actualLines);
+  }
+  ~~~
+  - **Characterization test cho service:** test dữ liệu vào/ra của method public trước khi sửa, dùng làm baseline.
+  - **Không viết test toàn bộ hệ thống** — chỉ vùng code sẽ đổi (độ bao phủ mục tiêu ≥ 80% cho file/class sửa).
+
+### Bước 3 — Implement với Feature Toggle
+  - Bọc logic mới bằng feature flag (Spring {{@ConditionalOnProperty}} cho Spring Boot, hoặc custom {{@Conditional}} / Spring profile cho Spring 4 thuần, hoặc Togglz/Unleash):
+  ~~~java
+  // Spring Boot
+  @ConditionalOnProperty(name = "feature.new-pricing.enabled", havingValue = "true", matchIfMissing = false)
+  public class NewPricingService implements PricingService { ... }
+
+  // Spring 4 thuần: custom @Conditional
+  @Conditional(FeatureNewPricingCondition.class)
+  public class NewPricingService implements PricingService { ... }
+  ~~~
+  - Default {{false}} trên mọi env; bật trên staging để QA, bật trên prod sau go-live.
+  - Code cũ **không xóa** cho đến khi feature ổn định 1–2 sprint.
+
+### Bước 4 — Phối hợp QA
+  - Cung cấp: test case document (từ impact analysis), data test staging (clone production anonymized), runbook test.
+  - QA tập trung: regression các luồng trong impact analysis, boundary case, tích hợp partner.
+  - Defect triage: blocker = rollback ngay; major = fix trong window; minor = backlog.
+
+### Bước 5 — Release Maintenance Window + Rollback Plan
+  - **Window:** thứ 2–4 sáng (02:00–05:00) hoặc theo quy định khách hàng Hàn Quốc.
+  - **Rollback plan (commit vào repo {{docs/rollback-CR-xxx.md}}):**
+    1. Feature toggle OFF (ngay lập tức, không cần deploy).
+    2. Nếu đã chạy migration DB: script {{DOWN}} (đã test trên staging).
+    3. Nếu batch đã chạy sai: script compensation (đảo bút toán, restore từ backup point-in-time).
+    4. Contact list: oncall, QA lead, PM, partner (nếu có).
+  - **Go/No-go checklist:** test pass, QA sign-off, rollback script rehearsed, monitoring alert cấu hình.
+
+### Ví dụ đời thực
+  CR "thay đổi cách tính phí giao dịch cho ví doanh nghiệp" trên hệ thống 10 năm tuổi (Java 8, Spring 4, Oracle). Không test, logic phí rải rác 5 class, 3 stored proc, 2 batch job. Impact analysis: 47 file liên quan, 3 tích hợp partner dùng fee_type. Golden master: chạy batch tính phí tháng trước với data 100k tài khoản → output CSV 2.3M dòng làm baseline. Viết 12 unit test cho logic mới, 3 golden master test cho batch. Feature toggle {{feature.new-fee.enabled}}. Staging test 3 ngày, QA tìm 2 bug boundary (fee âm, rounding). Release thứ 3 sáng 02:00: toggle ON, monitor 30 phút, fee đúng so với golden master. Rollback plan: toggle OFF + script compensation đã test. Không sự cố.
+
+### Trả lời mẫu khi phỏng vấn
+  "CR trên code legacy không test, tôi không bao giờ sửa rồi hy vọng may mắn. Tôi làm theo 5 bước: phân tích ảnh hưởng bằng call graph và schema diff để biết chính xác phạm vi; viết characterization test hoặc golden master **chỉ quanh vùng sửa** để khóa hành vi hiện tại — batch so sánh output CSV, service so sánh input/output JSON; implement bọc feature toggle để tắt ngay nếu sai; QA test regression trên staging với data production-like; release maintenance window có rollback plan cụ thể: toggle OFF ngay, script DB down, script compensation cho batch. Code cũ giữ lại 1–2 sprint. Nguyên tắc: test trước khi sửa, toggle cho an toàn, rollback plan phải rehearsed trước khi deploy."
+
+  > Senior tip: golden master không phải test "đúng" — nó test "giống như trước". Khi business bảo "kết quả phải y hệt", golden master là chứng cứ; khi business bảo "đổi logic này", bạn mới update golden master. Đừng viết test cho code không sửa — effort không đáng giá trên hệ thống sắp ngừng sử dụng.`,
+  follow: [
+    'Golden master test fail do data production thay đổi (timestamp, ID tự tăng) — xử lý so sánh thế nào?',
+    'Feature toggle cho Spring 4 thuần (không Spring Boot): custom @Conditional hay Spring profile, ưu tiên cái nào?'
+  ],
+  tags: ['legacy', 'maintenance', 'change-request', 'golden-master', 'feature-toggle', 'rollback']
+},
+{
+  id: 'scenario-221',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sự cố production trên hệ thống legacy không có APM: chỉ có log hàng GB trên server (grep/awk theo thread/session ID, thêm MDC tối thiểu), jstack/jcmd qua SSH, JMX; thêm quan sát tối thiểu mà không đổi kiến trúc.',
+  a: `**Tóm tắt:** Không APM không có nghĩa là mù — dùng log có sẵn + JDK tool + JMX. Quy trình: (1) thêm MDC (thread/session/request ID) vào logback pattern, (2) grep/awk log theo correlation ID để trace request, (3) jstack/jcmd qua SSH khi treo/CPU cao, (4) JMX exporter đẩy metric cơ bản (heap, thread, GC, pool) ra Prometheus, (5) log-based alert cho error pattern quan trọng.
+
+### 1. MDC — Correlation ID cho mọi log line
+  - Thêm {{MDC.put("requestId", UUID.randomUUID().toString())}} ở filter/interceptor đầu request (Servlet Filter / Spring {{HandlerInterceptor}}).
+  - Logback pattern:
+
+~~~text
+%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %X{requestId} %-5level %logger{36} - %msg%n
+~~~
+
+  - Kết quả: mọi dòng log của 1 request mang cùng {{requestId}} — grep {{requestId=abc-123}} thấy end-to-end.
+  - **Chi phí:** 1 filter class, 1 dòng config pattern — deploy 5 phút, không đổi business logic.
+
+### 2. Phân tích log hàng GB — grep/awk/jq thực tế
+  - **Tìm request chậm** (giả định cột cuối là latency ms):
+
+~~~bash
+awk '$NF > 5000 {print $0}' access.log
+~~~
+
+  - **Trace request theo requestId:** {{zgrep "requestId=abc-123" /var/log/app/*.log.gz | sort -k1,2}}.
+  - **Đếm error theo loại:**
+
+~~~bash
+zgrep "ERROR" app.log.gz | awk -F'ERROR ' '{print $2}' | cut -d' ' -f1 | sort | uniq -c | sort -rn
+~~~
+
+  - **Tìm leak connection:**
+
+~~~bash
+zgrep "Connection leaked" app.log.gz | awk '{print $NF}' | sort | uniq -c
+~~~
+
+  - **Script hữu ích ({{analyze.sh}}):** nhận requestId hoặc time range, xuất timeline các service call, DB query, external call.
+
+### 3. jstack / jcmd — Chẩn đoán treo/CPU cao qua SSH
+  - **jstack (thread dump):** {{jstack -l <pid> > threaddump-$(date +%s).txt}} — lặp 3 lần cách 10s để so sánh.
+  - Tìm thread BLOCKED: {{grep -A5 "BLOCKED" threaddump.txt | grep -E "waiting for|locked"}}.
+  - Tìm thread RUNNABLE nóng: {{grep -A10 "RUNNABLE" threaddump.txt | grep -E "java\.net|socketRead|Database"}}.
+  - **jcmd (JDK 8+):** {{jcmd <pid> VM.native_memory summary}}, {{jcmd <pid> GC.heap_info}}, {{jcmd <pid> Thread.print -l}}.
+  - **Automation:** script {{capture-diag.sh}} chạy 3 jstack + jcmd, nén, scp về máy phân tích.
+
+### 4. JMX Exporter — Metric tối thiểu ra Prometheus/Grafana
+  - Java agent: {{-javaagent:/opt/jmx_exporter/jmx_prometheus_javaagent.jar=9404:/opt/jmx_exporter/config.yml}}.
+  - Config thu thập: heap memory, non-heap, GC count/time, thread count/state, Tomcat/Hikari pool (active/idle/pending), custom MBean (nếu có).
+  - Dashboard Grafana có sẵn: "JVM Micrometer" / "JVM Exporter" — import, thêm alert: heap > 85%, thread > 80% max, pool pending > 10.
+  - **Không cần code change** — chỉ thêm JVM argument và restart rolling.
+
+### 5. Log-based Alert — Phát hiện sớm không cần APM
+  - Loki/Fluentd/Graylog tail log, rule alert:
+    - {{ERROR}} count > 10/phút → alert.
+    - {{timeout}} / {{SocketTimeoutException}} / {{Connection refused}} pattern → alert.
+    - {{OutOfMemoryError}} / {{StackOverflowError}} → alert critical.
+    - Batch job log {{FAILED}} / {{ERROR}} trong window chạy → alert.
+
+### Ví dụ đời thực
+  Hệ thống core banking legacy (Java 8, WebLogic, Oracle) không APM, log 50GB/ngày nén gzip. Sự cố: API "chuyển tiền" p99 từ 800ms lên 12s lúc 14:30. Oncall SSH vào server: (1) {{zgrep "requestId=xyz" *.log.gz}} thấy request kẹt ở log "Calling partner API" 11.5s; (2) {{jstack -l <pid>}} 3 lần → 40 thread BLOCKED ở {{HikariCP.PoolBase.awaitConnection}} — pool cạn; (3) {{jcmd <pid> VM.native_memory}} thấy heap OK, direct memory cao do Netty buffer; (4) partner API chậm làm connection giữ lâu → pool cạn. Fix tạm: tăng Hikari {{maximumPoolSize}} từ 20 lên 50, set {{connectionTimeout=5000}}. Thêm MDC requestId, deploy JMX exporter, cấu hình Loki alert "HikariCP pending > 5". Sự cố sau phát hiện ở phút thứ 2 thay vì khách phàn nàn 30 phút.
+
+### Trả lời mẫu khi phỏng vấn
+  "Hệ thống cũ không APM, tôi biến log thành APM. Thứ nhất: thêm MDC requestId vào log pattern — 1 filter, 1 config, deploy ngay. Thứ hai: viết script grep/awk/jq để trace request, đếm error, tìm pattern — chạy trên server log trực tiếp, không cần ship log ra ngoài. Thứ ba: sự cố treo/CPU cao, tôi dùng jstack/jcmd qua SSH — 3 thread dump cách 10s, jcmd native_memory/heap_info, script tự động capture. Thứ tư: deploy JMX exporter (javaagent) đẩy heap, GC, thread, pool ra Prometheus, import dashboard có sẵn, set alert ngưỡng. Thứ năm: log-based alert cho ERROR pattern, timeout, OOM, batch fail. Không cần đổi kiến trúc, không cần thêm service, chi phí gần 0, hiệu quả ngay."
+
+  > Senior tip: trên hệ thống cũ, **log có cấu trúc + correlation ID + script phân tích** thay thế được 80% APM. Tôi luôn mang theo {{diag.sh}} (3 jstack + jcmd + nén) trên USB — khi oncall SSH vào, chạy 1 lệnh có đủ bằng chứng. JMX exporter deploy 1 lần dùng nhiều năm.`,
+  follow: [
+    'MDC requestId trong môi trường multi-thread (servlet container) — cleanup thế nào tránh leak giữa request?',
+    'JMX exporter config tối giản cho legacy (chỉ heap, GC, thread, pool) viết như nào?'
+  ],
+  tags: ['legacy', 'maintenance', 'observability', 'MDC', 'jstack', 'jcmd', 'JMX', 'log-analysis']
+},
+{
+  id: 'scenario-222',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Batch đêm (Quartz/cron + shell, Oracle) chạy quá khung giờ sau khi dữ liệu tăng 3 lần: điều tra (execution plan, commit từng dòng, N+1), sửa (chunk, batch insert, chạy lại an toàn/idempotent khi chết giữa chừng).',
+  a: `**Tóm tắt:** Batch chậm thường do 3 nguyên nhân: (1) query không có index / plan sai, (2) commit từng dòng (autocommit) hoặc N+1 query trong loop, (3) logic không idempotent nên chạy lại rủi ro. Sửa: EXPLAIN PLAN tìm thiếu index, bật batch insert (JDBC {{addBatch}} / {{executeBatch}}), chunk processing với checkpoint, upsert idempotent bằng unique key.
+
+### Điều tra — 3 dấu hiệu phổ biến
+  1. **Execution plan xấu:** chạy {{EXPLAIN PLAN FOR <query>}} → {{DBMS_XPLAN.DISPLAY}}; tìm {{FULL TABLE SCAN}} trên bảng lớn, {{NESTED LOOPS}} với cardinality sai, {{SORT ORDER BY}} lớn. Kiểm tra statistics: {{DBMS_STATS.GATHER_TABLE_STATS}} gần đây chưa.
+  2. **Commit từng dòng / N+1:** log batch thấy pattern {{INSERT ...; COMMIT;}} lặp hàng triệu lần, hoặc trong loop Java: {{repo.save(item)}} gọi trong vòng {{for}} (mỗi save = 1 round-trip + commit). Đo: {{v$session_longops}} hoặc AWR report — {{log file sync}} wait event cao.
+  3. **Không idempotent:** job fail ở giữa, chạy lại từ đầu tạo duplicate / sai số dư. Không có checkpoint lưu "đã xử lý tới đâu".
+
+### Sửa — Chunk + Batch Insert + Idempotent + Checkpoint
+
+  **1. Chunk processing (Java + Spring Batch hoặc tự viết):**
+  ~~~java
+  int chunkSize = 5000;
+  long lastProcessedId = checkpointDao.getLastId(jobName); // 0 lần đầu
+  while (true) {
+    List<Item> chunk = repo.findByIdGreaterThanOrderById(lastProcessedId, chunkSize);
+    if (chunk.isEmpty()) break;
+    processChunk(chunk);           // xem dưới
+    checkpointDao.saveLastId(jobName, chunk.get(chunk.size()-1).getId());
+  }
+  ~~~
+
+  **2. Batch insert (JDBC) thay vì loop save:**
+  ~~~java
+  void processChunk(List<Item> chunk) {
+    String sql = "INSERT INTO target (id, col1, col2) VALUES (?, ?, ?) " +
+                 "ON CONFLICT (id) DO UPDATE SET col1=EXCLUDED.col1, col2=EXCLUDED.col2";
+    try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+      c.setAutoCommit(false);
+      for (Item it : chunk) {
+        ps.setLong(1, it.getId());
+        ps.setString(2, it.getCol1());
+        ps.setBigDecimal(3, it.getCol2());
+        ps.addBatch();
+      }
+      ps.executeBatch();   // 1 round-trip cho 5000 dòng
+      c.commit();
+    }
+  }
+  ~~~
+  - Oracle: {{ps.executeBatch()}} hỗ trợ; MySQL/PostgreSQL: {{rewriteBatchedStatements=true}} trong JDBC URL.
+  - Giảm round-trip từ N lần xuống N/chunkSize lần (vd 3M dòng, chunk 5k → 600 round-trip).
+
+  **3. Idempotent bằng unique key + upsert:**
+  - Bảng target có {{PRIMARY KEY (id)}} hoặc {{UNIQUE (business_key)}}.
+  - {{ON CONFLICT DO UPDATE}} (PostgreSQL) / {{ON DUPLICATE KEY UPDATE}} (MySQL) / {{MERGE}} (Oracle 10g+).
+  - Chạy lại chunk bất kỳ lúc nào cũng an toàn — không duplicate, cập nhật đúng giá trị mới.
+
+  **4. Checkpoint + Restart an toàn:**
+  - Bảng {{batch_checkpoint(job_name, last_processed_id, updated_at, status)}}.
+  - Trước khi chạy chunk: đọc {{last_processed_id}} → {{WHERE id > ?}}.
+  - Sau chunk thành công: update checkpoint trong **cùng transaction** với batch insert (hoặc ngay sau commit nếu DB không hỗ trợ DDL trong tx).
+  - Job fail giữa chừng: restart chỉ chạy từ {{last_processed_id}} đã lưu.
+
+  **5. Tối ưu query bên trong chunk:**
+  - Nên {{JOIN}} / {{EXISTS}} thay vì N+1 select trong loop.
+  - Dùng {{FETCH FIRST n ROWS ONLY}} / {{ROWNUM}} cho pagination.
+  - Index hỗ trợ: {{(status, created_at)}} cho {{WHERE status='PENDING' ORDER BY created_at}}.
+
+### Ví dụ đời thực
+  Batch "tính lãi cuối ngày" trên Oracle 19c, 3 triệu tài khoản, dữ liệu tăng 3 lần sau hợp nhất (hợp nhất ngân hàng). Ban đầu chạy 6 tiếng (qua khung 02:00–06:00), gây lock table {{accounts}} làm API online chậm. Điều tra AWR: {{log file sync}} 45% DB time, {{FULL TABLE SCAN}} trên {{transactions}} 120GB. Logic cũ: cursor loop PL/SQL {{FOR r IN (SELECT * FROM accounts) LOOP calc; INSERT INTO interest; COMMIT; END LOOP;}} — commit từng dòng + N+1 select giao dịch. Sửa: (1) tạo index {{CREATE INDEX idx_txn_acc_date ON transactions(account_id, txn_date) COMPRESS}}; (2) viết Java batch chunk 5k, {{INSERT /*+ APPEND */ INTO interest_postings ... ON CONFLICT DO UPDATE}} (Oracle MERGE); (3) checkpoint table {{batch_cp(job, last_acc_id)}}; (4) partition {{interest_postings}} theo tháng. Kết quả: 3M tài khoản chạy 42 phút, không lock table (batch insert direct-path), restart an toàn (test {{kill -9}} giữa chừng, chạy lại 5 phút xong).
+
+### Trả lời mẫu khi phỏng vấn
+  "Batch chậm sau dữ liệu tăng thường do ba việc: thiếu index khiến full scan, commit từng dòng hoặc N+1 query, và không có checkpoint nên chạy lại rủi ro. Tôi điều tra bằng EXPLAIN PLAN và AWR: tìm full scan, log file sync cao, nested loop sai. Sửa: chunk processing 5k record/lần, batch insert JDBC {{executeBatch}} (1 round-trip cho 5k dòng), upsert idempotent bằng unique key + MERGE/ON CONFLICT, checkpoint lưu ID cuối cùng trong cùng transaction. Oracle dùng {{MERGE}} hoặc {{INSERT /*+ APPEND */}} cho direct-path. Partition bảng target theo tháng. Test kill job giữa chừng, chạy lại từ checkpoint — không duplicate, không mất dữ liệu. Batch 3M record từ 6 tiếng xuống 42 phút."
+
+  > Senior tip: {{log file sync}} wait event cao = commit quá nhiều. Batch insert + chunk là thuốc thần. Checkpoint phải lưu trong cùng transaction với data (hoặc ngay sau commit) — nếu lưu trước commit mà crash thì mất dữ liệu; lưu sau commit mà crash thì chạy lại một chunk (idempotent cho phép). Oracle {{MERGE}} an toàn hơn {{INSERT ... ON CONFLICT}} vì xử lý được cả update.`,
+  follow: [
+    'Oracle MERGE so với INSERT ON CONFLICT (PostgreSQL/MySQL) — khác nhau chỗ nào khi chạy lại?',
+    'Chunk size 5000 là số mách, cách đo chunk size tối ưu cho hệ thống cụ thể thế nào?'
+  ],
+  tags: ['legacy', 'maintenance', 'batch', 'Oracle', 'chunk', 'batch-insert', 'idempotent', 'checkpoint']
+},
+{
+  id: 'scenario-223',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Chuyển WAS (WebLogic/JEUS/WebSphere, JNDI datasource, EJB, JTA/XA, session replication) sang Tomcat/Spring Boot: cái gì vỡ, làm theo bước nào, khi nào KHÔNG nên chuyển.',
+  a: `**Tóm tắt:** Chuyển WAS → Tomcat/Spring Boot là migration lớn, không phải lift-and-shift. Vỡ thường ở: JNDI → local datasource, EJB → Spring bean, JTA/XA → local transaction / saga, session replication → sticky session / Redis session, proprietary API (Work Manager, Timer) → Spring {{@Async}}/{{@Scheduled}}. Làm theo 5 bước: inventory → proof-of-concept module nhỏ → strangler fig từng domain → cutover → observe. KHÔNG chuyển khi: hệ thống ổn định, sắp ngừng sử dụng (retire), team không đủ kinh nghiệm Spring, chi phí license WAS chấp nhận được so với rủi ro migration.
+
+### Cái gì vỡ (Gap Analysis)
+  | Tính năng WAS | Spring Boot / Tomcat tương đương | Mức độ vỡ |
+  |---|---|---|
+  | JNDI DataSource ({{java:comp/env/jdbc/...}}) | {{spring.datasource.*}} local pool (HikariCP) | Dễ — config thay đổi |
+  | Container-managed transaction (JTA, {{@TransactionAttribute}}) | {{@Transactional}} (local, JDBC) | Trung bình — XA mất |
+  | EJB Stateless/Stateful/Singleton | Spring {{@Service}}/{{@Component}} (prototype cho stateful) | Trung bình — lifecycle khác |
+  | XA Transaction (2-phase commit qua DB/JMS) | Không có sẵn — dùng Saga / Outbox / Seata | **Khó** — thiết kế lại |
+  | Session Replication (cluster) | Sticky session (LB) + Spring Session Redis / Hazelcast | Dễ — config |
+  | {{javax.ejb.TimerService}} / {{@Schedule}} | Spring {{@Scheduled}} / Quartz | Dễ |
+  | Work Manager / CommonJ | Spring {{TaskExecutor}} / {{ThreadPoolTaskExecutor}} | Dễ |
+  | JCA Resource Adapter (mainframe, ERP) | Custom Spring bean / Kafka Connect | Khó — wrapper lại |
+  | JMS (WAS SIBus / MQ) | Spring JMS + ActiveMQ/Artemis/Kafka | Trung bình — config đổi |
+  | Security (WAS LTPA, SPNEGO) | Spring Security + SAML/OIDC/JWT | Trung bình |
+
+### 5 bước Migration (Strangler Fig)
+
+  **Bước 1 — Inventory & Dependency Map (2–4 tuần)**
+  - Liệt kê: EJB module, WAR/EAR, shared library, JNDI name, XA datasource, JMS queue/topic, Timer job, Security realm, custom Work Manager.
+  - Vẽ dependency graph: module nào gọi EJB nào, module nào dùng XA, module nào đọc session cluster.
+  - Chấm điểm rủi ro từng module: XA = 5, EJB remote = 4, Session replication = 3, JNDI/Timer = 1.
+
+  **Bước 2 — Proof-of-Concept (1 module rủi ro thấp, 2–3 sprint)**
+  - Chọn module đơn giản nhất (vd: báo cáo, không XA, không EJB remote).
+  - Tách thành Spring Boot app riêng, deploy Tomcat, trỏ DB cũ (cùng schema), test song song với WAS (shadow traffic).
+  - Xây dựng CI/CD, logging, monitoring, deployment cho Spring Boot — dùng làm template cho các module sau.
+
+  **Bước 3 — Strangler Fig từng Domain (6–18 tháng)**
+  - Theo thứ tự rủi ro tăng dần: JNDI/Timer → EJB local → EJB remote → XA (cuối cùng).
+  - Mỗi domain: tạo Spring Boot service mới, **facade** routing request (API Gateway / Zuul / Spring Cloud Gateway) gửi traffic dần sang service mới (10% → 50% → 100%).
+  - Dữ liệu chung: đọc/ghi cùng DB legacy; nếu cần tách schema → CDC (Debezium) sync sang DB mới.
+  - XA: **không chuyển sang local transaction nhẹ lòng** — thiết kế Saga (choreography/orchestration) hoặc Transactional Outbox + compensation.
+
+  **Bước 4 — Cutover & Decommission WAS**
+  - Cuối cùng: tắt WAS, chuyển toàn bộ traffic sang Spring Boot cluster.
+  - Chạy song song 2–4 tuần (canary) với feature flag rollback ngay.
+  - Decommission: huỷ license, tắt server, dọn config cũ.
+
+  **Bước 5 — Observe & Optimize**
+  - So sánh metrics: latency, error rate, throughput, cost (license + infra) trước/sau.
+  - Tối ưu JVM (container-aware), connection pool, GC cho Tomcat.
+
+### Khi nào KHÔNG nên chuyển
+  1. **Hệ thống sắp ngừng sử dụng (retire) (sunset) trong 12–18 tháng** — ROI âm.
+  2. **Team không có kinh nghiệm Spring Boot production** — rủi ro sự cố cao, hire/training tốn 6+ tháng.
+  3. **XA transaction rộng khắp (nhiều DB, JMS, ERP)** — chuyển Saga rủi ro thiết kế lại nghiệp vụ, test cực khó.
+  4. **License WAS đã trả trước nhiều năm / chi phí license < chi phí migration** — tính TCO 3 năm.
+  5. **Mainframe/ERP integration qua JCA Resource Adapter độc quyền** — không có thay thế sẵn, wrapper tốn lớn.
+  6. **Quy định compliance yêu cầu WAS certified (FIPS, Common Criteria)** — Tomcat chưa chứng nhận.
+
+### Ví dụ đời thực
+  Tập đoàn điện tử hư cấu (HQ Hàn Quốc) migrate core banking từ WebLogic 12c → Tomcat 9 + Spring Boot 2.7. Hệ thống: 12 EAR, 45 EJB, 3 XA datasource (core + card + loan), JMS WebLogic SIBus, session replication 4 node, LTPA SSO. Inventory: 3 module XA (rủi ro 5), 8 EJB remote (4), 2 session cluster (3), 12 JNDI/Timer (1). PoC: module "tra cứu số dư" (read-only, không XA) → Spring Boot 3 sprint, shadow traffic 2 tuần 0 lỗi. Strangler: (1) JNDI/Timer module (2 sprint), (2) EJB local → Spring {{@Service}} (4 sprint), (3) EJB remote → REST API + Feign client (5 sprint), (4) XA: 2 module dùng Outbox + Kafka compensation, 1 module giữ WAS vì ERP mainframe qua JCA không thay thế được. Cutover: 10 tháng, chi phí license tiết kiệm $180k/năm, infra tăng $40k/năm (Redis, Kafka), net save $140k. Module ERP vẫn chạy trên WAS standalone 2 node.
+
+### Trả lời mẫu khi phỏng vấn
+  "Chuyển WAS sang Tomcat/Spring Boot tôi không làm big bang. Tôi inventory toàn bộ: JNDI, EJB, XA, JMS, Timer, session replication, security. XA là khó nhất — không có local transaction thay thế, phải thiết kế Saga hoặc Outbox. Tôi làm 5 bước: inventory & dependency map, PoC module rủi ro thấp xây template Spring Boot (CI/CD, monitoring), strangler fig từng domain từ dễ đến khó (JNDI → EJB local → EJB remote → XA cuối), cutover canary 2–4 tuần, decommission. KHÔNG chuyển khi: hệ thống sắp sunset, team thiếu kinh nghiệm Spring, XA rộng khắp không thể Saga, license WAS rẻ hơn migration, có JCA mainframe độc quyền, compliance yêu cầu WAS certified. PoC module đầu ra template cho cả team — đó là chìa khóa thành công."
+
+  > Senior tip: XA là rào cản lớn nhất — đừng ép local transaction nếu nghiệp vụ thực sự cần atomic qua resource. Tôi từng thấy team chuyển XA sang local để "đơn giản" rồi mất tiền thật khi một bên commit một bên rollback. Nếu không thiết kế được Saga bồi thường, hãy giữ module đó trên WAS. Strangler fig cho phép hybrid chạy song song nhiều năm — đó là an toàn nhất.`,
+  follow: [
+    'XA transaction qua 3 DB + JMS — thiết kế Saga choreography hay orchestration, quyết định dựa trên tiêu chí gì?',
+    'JCA Resource Adapter kết nối mainframe — wrapper sang Spring Boot như nào giữ được transaction boundary?'
+  ],
+  tags: ['legacy', 'maintenance', 'WAS', 'WebLogic', 'JEUS', 'WebSphere', 'migration', 'Spring Boot', 'XA', 'Saga', 'strangler-fig']
+},
+{
+  id: 'scenario-224',
+  topic: 'scenario',
+  level: 'lead',
+  q: '(lead) Những nâng cấp đáng giá nhất cho dự án bảo trì và cách thuyết phục PM/khách Hàn Quốc vốn ngại thay đổi: xếp hạng theo rủi ro/lợi ích (JDK runtime còn hỗ trợ bảo mật, vá thư viện CVE, build tái lập được + CI, log/monitoring, test chốt hành vi, SVN→Git), đo kết quả bằng số (MTTR, số lỗi hồi quy, thời gian release), báo cáo bằng tiếng Anh ngắn gọn.',
+  a: `**Tóm tắt:** Không nâng cấp cho "hiện đại" — nâng cấp để **giảm rủi ro vận hành** và **giảm chi phí bảo trì**. 6 hạng mục xếp hạng Risk/Reward: (1) JDK runtime còn security support (Critical), (2) Vá thư viện CVE exploitable (High), (3) Build reproducible + CI (High), (4) Log/Monitoring/Alert (High), (5) Characterization test / Golden master (Medium), (6) SVN → Git (Medium). Mỗi hạng mục có KPI số: MTTR, regression bugs, release time, build time. Báo cáo 1 trang tiếng Anh cho PM/KH Hàn Quốc: "Current Pain → Proposed Fix → Cost → Risk if Not Done → Expected ROI (numbers)".
+
+### Ma trận ưu tiên (Risk × Reward)
+
+  | # | Hạng mục | Rủi ro nếu KHÔNG làm | Lợi ích khi làm | Effort | Ưu tiên |
+  |---|---|---|---|---|---|
+  | 1 | **JDK runtime còn security updates** (JDK 8/11/17/21 LTS) | 0-day exploit, fail audit NHNN/PCI, browser block TLS cũ | Bảo mật, hiệu năng (GC, JIT), support vendor | Trung bình (test compat) | **Critical** |
+  | 2 | **Vá thư viện CVE exploitable** (Log4j, SnakeYAML, Jackson, Netty, Spring) | RCE, data breach, ransomware | Giảm attack surface, pass quét bảo mật | Thấp–Trung bình (upgrade patch version) | **High** |
+  | 3 | **Build tái lập được + CI** (maven/gradle wrapper, cache, artifact versioning) | "Works on my machine", không rollback được, deploy hand-run | Deploy 1 click, rollback 5 phút, audit trail | Trung bình | **High** |
+  | 4 | **Log/Monitoring/Alert** (MDC, structured log, JMX exporter, Loki/Prometheus, alert rule) | Phát hiện sự cố sau 30 phút bởi user, MTTR > 2h | MTTR < 15 phút, proactive detection | Thấp–Trung bình | **High** |
+  | 5 | **Test chốt hành vi** (Golden master batch, characterization test service) | Regression không biết, sửa bug gây bug mới | Confidence refactor, giảm 70% regression | Trung bình (chỉ quanh code thay đổi) | **Medium** |
+  | 6 | **SVN → Git** (history, branching, PR, code review, CI integration) | Merge conflict hand-run, không review, bus factor = 1 | Team collaboration, traceability, modern tooling | Cao (migration 1 lần) | **Medium** |
+
+### KPI đo lường (Số nói lên tiếng)
+
+  | Hạng mục | KPI Baseline | KPI Target | Cách đo |
+  |---|---|---|---|
+  | JDK upgrade | CVE count trên JDK cũ | 0 CVE critical; GC pause p99 < 100ms | Trivy scan, GC log |
+  | Library CVE | 47 CVE High/Critical (OWASP DC) | 0 Critical, < 5 High (accepted risk) | OWASP Dependency-Check weekly |
+  | Build + CI | Deploy 45 phút manual, 0 rollback test | Deploy 8 phút (CI), rollback 5 phút | Jenkins/GitLab CI pipeline time |
+  | Log/Monitoring | MTTR 120 phút (user report) | MTTR 15 phút (alert → root cause) | Incident tracker (Jira/ServiceNow) |
+  | Regression test | 12 regression bugs/sprint | < 3 regression bugs/sprint | QA defect report |
+  | SVN → Git | Merge 2h manual, 0 code review | Merge 10 phút PR, 100% PR reviewed | GitLab/GitHub metrics |
+
+### Báo cáo 1 trang cho PM/Khách Hàn Quốc (Template)
+
+  ~~~markdown
+  # Legacy Modernization Proposal — Project HANTECH-MAINTAIN
+
+  ## Executive Summary
+  Current stack: Java 8 (EOL 2019), Spring 4 (EOL 2018), WebLogic 12c, SVN, no CI, no monitoring.
+  **Risk:** 47 Critical/High CVEs, 0-day exposure, MTTR 2 hours, 12 regression bugs/sprint, manual deploy 45 min.
+  **Proposal:** 6 targeted upgrades in 3 phases over 6 months. **Investment:** 2.5 FTE-months. **Expected ROI:** 70% regression reduction, MTTR 15 min, deploy 8 min, zero critical CVE.
+
+  ## Priority Matrix
+  | Priority | Initiative | Cost (FTE-wk) | Risk if Deferred | KPI Impact |
+  |---|---|---|---|---|
+  | P0 | JDK 8 → 17 LTS | 6 | Security audit fail, 0-day | 0 Critical CVE, GC pause -60% |
+  | P0 | Library CVE Patch | 4 | RCE, Data breach | 0 Critical CVE |
+  | P1 | Reproducible Build + CI/CD | 8 | Cannot rollback, Human error | Deploy 45m → 8m, Rollback 5m |
+  | P1 | Observability (Log/Metric/Alert) | 6 | Blind ops, MTTR 120m | MTTR 120m → 15m |
+  | P2 | Golden Master Tests | 6 | Silent regression | Regression -70% |
+  | P2 | SVN → Git Migration | 8 | Bus factor 1, No review | Merge 2h → 10m, 100% PR reviewed |
+
+  ## Risk Mitigation
+  - **JDK 17 compat:** Dual-compile (source 8, target 17), run integration test on staging 2 weeks.
+  - **CVE patch:** Only patch versions (no minor/major), golden master test before/after.
+  - **Rollback plan:** Every phase has feature flag + DB down-script + runbook.
+
+  ## Decision Requested
+  Approve Phase 1 (P0 items, 10 FTE-weeks) to start Sprint 1. Phase 2/3 contingent on Phase 1 KPI results.
+  ~~~
+
+### Ví dụ đời thực
+  Dự án bảo trì core banking tập đoàn điện tử hư cấu (HQ Hàn Quốc, 8 dev Việt Nam, 2 PM Hàn). Baseline: JDK 8u202 (2019), 47 CVE High/Critical, deploy manual 45 phút, MTTR 2h, 12 regression/sprint, SVN merge conflict 2h/lần. PM Hàn Quốc ngại: "hệ thống chạy tốt, tại sao đổi?". Lead trình bày báo cáo 1 trang trên (dịch sang tiếng Hàn kèm bản Anh). Kết quả: PM phê duyệt Phase 1 (JDK 17 + CVE patch + CI) 10 tuần. Thực hiện: (1) JDK 17 + Spring Boot 2.7 (dual compile), test staging 2 tuần, canary 1 tuần — 0 regression; (2) CVE patch chỉ patch version (Log4j 2.17.1, SnakeYAML 1.33, Jackson 2.13.4) — golden master pass; (3) GitLab CI pipeline build+deploy 8 phút, rollback 1 click. KPI sau 3 tháng: Critical CVE 0, MTTR 18 phút (alert → root cause), deploy 9 phút, regression 3/sprint. PM Hàn Quốc nhận thấy giá trị, phê duyệt Phase 2 (Observability + Golden Master). Báo cáo tiếng Anh 1 trang được PM dùng trình bày lên CTO Hàn Quốc — quyết định nhanh vì "con số nói lên tiếng".
+
+### Trả lời mẫu khi phỏng vấn
+  "Tôi không bao giờ nói 'nâng cấp cho hiện đại'. Tôi xếp hạng 6 hạng mục theo rủi ro/lợi ích: JDK security support (Critical), CVE exploitable (High), Build+CI (High), Observability (High), Golden master test (Medium), SVN→Git (Medium). Mỗi hạng mục có KPI số: MTTR, regression bugs, release time, CVE count. Báo cáo cho PM/KH Hàn Quốc chỉ 1 trang tiếng Anh: Current Pain → Proposed Fix → Cost → Risk if Not Done → Expected ROI (numbers). Phase 1 chỉ làm P0 (JDK + CVE + CI) — 10 tuần, KPI đo được sau 3 tháng. PM phê duyệt vì thấy con số: MTTR từ 2h xuống 15p, deploy từ 45p xuống 8p, 0 critical CVE. Nguyên tắc: nâng cấp để giảm rủi ro vận hành, không để theo trend. Luôn có rollback plan và golden master test trước khi động code."
+
+  > Senior tip: PM/Khách Hàn Quốc (và PM nói chung) không hiểu technical debt — họ hiểu **risk, cost, numbers**. Báo cáo 1 trang, 3 con số chính, 1 quyết định cần phê duyệt. Tôi luôn dịch sang tiếng Hàn (hoặc ngôn ngữ khách hàng) kèm bản Anh — thể hiện tôn trọng và giảm ma sát giao tiếp. "Zero critical CVE" nói phục hơn "upgrade Log4j".`,
+  follow: [
+    'JDK 8 → 17: những thay đổi breaking phổ biến nhất (module system, removed API, GC default) và cách test compat hệ thống lớn?',
+    'CVE patch chỉ patch version (không upgrade minor/major) — khi nào strategy này thất bại và buộc phải upgrade major?'
+  ],
+  tags: ['legacy', 'maintenance', 'leadership', 'JDK', 'CVE', 'CI', 'observability', 'golden-master', 'Git', 'ROI', 'stakeholder-management']
 }
+
 
 );

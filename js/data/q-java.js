@@ -16814,4 +16814,1427 @@ Hệ thống audit log lưu 10k sự kiện/ngày. Ban đầu dùng ArrayList + 
   ],
   tags: ['SequencedMap', 'SequencedCollection', 'Java 21', 'audit-log', 'event-sourcing', 'senior']
 }
+
+,
+{
+  id: 'core-110',
+  topic: 'core',
+  level: 'senior',
+  q: 'Trong service xử lý hàng triệu bản ghi, bạn gọi {{String.intern()}} trong vòng lặp để "tiết kiệm bộ nhớ". Vì sao heap vẫn phình và GC pause tăng, và {{-XX:+UseStringDeduplication}} của G1 giải quyết khác thế nào?',
+  a: `**Tóm tắt:** {{String.intern()}} đưa chuỗi vào StringTable (hash table trong heap từ JDK 7) và giữ tham chiếu vĩnh viễn, nên intern trong vòng lặp lớn có thể làm StringTable phình và pause GC; G1 String Deduplication tự động gộp các mảng byte giống nhau của String mà không giữ tham chiếu vĩnh viễn, phù hợp dữ liệu lớn.
+
+### 1. {{String.intern()}} hoạt động thế nào
+- JVM duy trì bảng {{StringTable}}: ánh xạ hash → tham chiếu String.
+- Gọi intern: nếu đã có String bằng {{equals}}, trả về tham chiếu cũ; nếu chưa, thêm mới.
+- Tham chiếu này được giữ bởi StringTable → GC không thu được → "memory leak logic" nếu intern dữ liệu không lặp.
+
+### 2. Vì sao intern trong vòng l millions bản ghi nguy hiểm
+- Dữ liệu thường rất đa dạng (id, message), gần như không lặp → StringTable phình.
+- Chi phí hash + đồng bộ trên StringTable trong hot path.
+- Pause GC tăng vì phải quét StringTable.
+
+### 3. G1 String Deduplication
+- Bật {{-XX:+UseStringDeduplication}} (chỉ G1 GC hỗ trợ).
+- GC tự tìm các String có mảng byte giống nhau và trỏ chung mảng byte (immutable, an toàn).
+- Không giữ tham chiếu vĩnh viễn: nếu String bị GC, mảng byte cũng bị GC.
+- Có ngưỡng tuổi (mặc định sau 3 lần GC trẻ) để tránh overhead.
+
+### Bảng trade-off
+| Tiêu chí | intern() | G1 dedup |
+|---|---|---|
+| Giữ tham chiếu vĩnh viễn | Có | Không |
+| Phù hợp dữ liệu lặp nhiều | Có | Có |
+| Phù hợp dữ liệu đa dạng | Không | Có (chi phí GC) |
+| Chi phí runtime | cao (hash table) | do GC |
+
+### Pitfall production
+- intern() trên input người dùng → DoS memory.
+- Bật dedup trên GC không hỗ trợ → JVM từ chối option.
+- Dedup không giảm số object String, chỉ giảm mảng byte.
+
+### Ví dụ đời thực
+Service import 50 triệu bản ghi log: trước intern() → heap 12GB, GC pause 800ms; sau bỏ intern + bật dedup → heap 7GB, pause 200ms.
+
+### Trả lời mẫu khi phỏng vấn
+intern() và dedup đều nhằm giảm trùng lặp chuỗi nhưng cơ chế khác. intern() đặt chuỗi vào StringTable với tham chiếu vĩnh viễn, phù hợp hằng số ít và lặp nhiều; dùng cho dữ liệu lớn đa dạng sẽ làm bảng phình và pause GC. G1 String Deduplication do GC thực hiện, gộp mảng byte giống nhau mà không giữ tham chiếu vĩnh viễn, phù hợp dữ liệu lớn. Tôi thường không intern() trên input runtime, bật dedup cho service heap lớn và đo bằng JFR/GC log.
+
+> Senior tip: intern() là công cụ cho hằng số compile-time, không phải cache runtime; dedup là tối ưu GC, bật và đo.
+`,
+  follow: [
+    'Làm sao đo hiệu quả dedup (JFR event StringDeduplication)?',
+    'StringTable nằm ở đâu trong JDK 8 vs 17?'
+  ],
+  tags: ['String', 'intern', 'G1', 'deduplication', 'memory', 'senior']
+},
+{
+  id: 'core-111',
+  topic: 'core',
+  level: 'senior',
+  q: 'Trong Spring Boot 3, repository ném {{DataAccessException}} (unchecked) nhưng controller trả 500 cho mọi lỗi. Bạn muốn phân biệt lỗi nghiệp vụ và lỗi hạ tầng ở tầng service. Thiết kế checked vs unchecked, wrap và giữ cause thế nào?',
+  a: `**Tóm tắt:** Ở tầng service, lỗi hạ tầng/programming nên là unchecked, lỗi nghiệp vụ có thể checked hoặc unchecked tuỳ API; luôn wrap với cause ({{new ServiceException("msg", e)}}) để giữ stack trace, và dịch exception theo tầng để controller map HTTP status.
+
+### 1. Checked vs unchecked trong service
+- Checked: buộc caller xử lý → phù hợp lỗi có thể recover (file not found, timeout retry).
+- Unchecked: lan truyền tự nhiên → phù hợp lỗi programming/invariant.
+- Spring @Transactional mặc định chỉ rollback unchecked → nếu dùng checked, phải khai báo rollbackFor.
+
+### 2. Wrap và giữ cause
+- Khi bắt exception thấp hơn, tạo exception mới và truyền e làm cause.
+- Giữ nguyên message + cause để log và debug.
+- Không nuốt exception (catch rồi return null) → mất dấu vết.
+
+### 3. Exception translation theo tầng
+- DAO: DataAccessException (unchecked) → service: ServiceException (domain).
+- Service: ném DomainException cho lỗi nghiệp vụ.
+- Controller: @ExceptionHandler map sang HTTP status.
+
+### Bảng trade-off
+| Lựa chọn | Ưu | Nhược |
+|---|---|---|
+| checked | rõ ràng recover | lan truyền rườm rà, rollbackFor |
+| unchecked | đơn giản, rollback tự động | dễ bị bỏ qua |
+| wrap + cause | giữ stack trace | cần thiết kế hierarchy |
+
+### Pitfall production
+- Bắt Exception rồi throw new RuntimeException(e.getMessage()) → mất cause.
+- Dùng checked trong async/CompletableFuture → khó propagate.
+- Rollback không xảy ra vì checked không khai báo rollbackFor.
+
+### Ví dụ đời thực
+PaymentService.process(): bắt DataAccessException → throw new PaymentInfrastructureException("db error", e); controller @ExceptionHandler → 503. Business rule violation → throw new InsufficientFundsException (unchecked) → 422.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi phân biệt theo khả năng recover và transaction. Lỗi hạ tầng unchecked để rollback tự động; lỗi nghiệp vụ có thể unchecked để đơn giản nhưng khai báo rõ. Luôn wrap với cause để giữ stack trace và dịch exception theo tầng. Controller dùng @ExceptionHandler map sang HTTP. Tránh nuốt exception và mất cause.
+
+> Senior tip: cause là "bằng chứng" khi debug production; mất cause = mất hàng giờ điều tra.
+`,
+  follow: [
+    'Khi nào dùng @ControllerAdvice vs @ExceptionHandler?',
+    'CompletableFuture exception propagation khác thế nào?'
+  ],
+  tags: ['exception', 'checked', 'unchecked', 'cause', 'translation', 'spring', 'senior']
+},
+{
+  id: 'core-112',
+  topic: 'core',
+  level: 'lead',
+  q: '(Lead) Thiết kế API generic {{Result<T>}} cho service kết quả có thể thành công hoặc thất bại. Áp dụng PECS khi nhận/ trả collection và khi nào dùng wildcard {{? extends}}/{{? super}} để API linh hoạt nhưng type-safe?',
+  a: `**Tóm tắt:** Result<T> nên là sealed interface với Success<T> và Failure; PECS hướng dẫn: producer dùng {{? extends T}}, consumer dùng {{? super T}}. Áp dụng khi API nhận collection để đọc (extends) hoặc ghi (super), giữ type-safety và linh hoạt.
+
+### 1. Result<T> thiết kế
+- Sealed interface Result<T> permits Success<T>, Failure.
+- Success<T> chứa value; Failure chứa error code + message.
+- Pattern matching switch xử lý exhaustive.
+
+### 2. PECS
+- Producer Extends: nếu method trả/đọc phần tử từ collection → {{List<? extends T>}}.
+- Consumer Super: nếu method ghi phần tử vào collection → {{List<? super T>}}.
+- Invariance mặc định: {{List<T>}} không chấp nhận subtype.
+
+### 3. Áp dụng thực tế
+- {{void copy(List<? super T> dest, List<? extends T> src)}}.
+- API trả về {{List<? extends T>}} để caller chỉ đọc.
+- Repository query trả {{List<? extends Entity>}}.
+
+### Bảng trade-off
+| Kiểu | Linh hoạt | Type-safety |
+|---|---|---|
+| List<T> | thấp | cao |
+| List<? extends T> | cao (đọc) | cao |
+| List<? super T> | cao (ghi) | cao |
+| List<?> | rất cao | thấp |
+
+### Pitfall production
+- Dùng raw type → mất type safety.
+- Wildcard lồng nhau gây khó đọc.
+- Heap pollution với varargs generic.
+
+### Ví dụ đời thực
+PaymentResult sealed; copyResults(List<? super PaymentResult> out, List<? extends PaymentResult> in). Controller nhận List<? extends PaymentDto> để serialize.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế Result<T> sealed để exhaustive handling. PECS giúp API vừa linh hoạt vừa type-safe: extends cho producer (đọc), super cho consumer (ghi). Dùng wildcard có chủ đích, tránh raw type và wildcard lồng. Điều này giúp refactor an toàn và compiler bắt lỗi.
+
+> Senior tip: PECS là "đọc extends, ghi super" — nhớ bằng câu "PECS: Producer Extends, Consumer Super".
+`,
+  follow: [
+    'Khi nào nên dùng Result<T> thay vì throw exception?',
+    'Heap pollution xảy ra thế nào với generic varargs?'
+  ],
+  tags: ['generics', 'PECS', 'wildcard', 'Result', 'sealed', 'lead']
+},
+{
+  id: 'core-113',
+  topic: 'core',
+  level: 'mid',
+  q: 'Checked exception và unchecked exception khác nhau thế nào? Khi nào nên dùng loại nào, và làm sao để không "nuốt" lỗi?',
+  a: `**Tóm tắt:** Checked exception (extends Exception) compiler bắt buộc xử lý (try-catch hoặc throws), phù hợp lỗi **có thể phục hồi**; unchecked exception (extends RuntimeException) không bắt buộc, phù hợp lỗi **lập trình hoặc không phục hồi tại chỗ**. Không bao giờ catch rỗng — luôn log, quyết định (retry/fallback/rethrow), hoặc dùng try-with-resources để cleanup tự động.
+
+### Hiểu nhanh
+Hãy tưởng checked exception như **hóa đơn có xác nhận nhận**: người gửi (method) bắt buộc người nhận (caller) phải ký nhận (bắt buộc catch/throws) — dùng cho tình huống caller **có thể làm gì đó** (file không tìm thấy → tạo mới, timeout → retry). Unchecked exception như **thông báo cháy**: không ai bắt bạn phải ký nhận, nhưng nếu bỏ qua thì hậu quả nghiêm trọng — dùng cho bug (null pointer, index out of bounds) hoặc lỗi không thể xử lý ở chỗ gọi.
+
+**So sánh sai lầm thường gặp**: "Checked exception an toàn hơn vì compiler bắt xử lý" — thực tế catch rỗng hay log rồi ném lại làm code rối, dễ nuốt lỗi, và checked exception phá vỡ lambda/stream, khó dùng trong functional code.
+
+### Cơ chế từng bước
+
+- **Exception hierarchy**: Tất cả exception kế thừa từ {{java.lang.Throwable}}. Nhánh {{Error}} ({{OutOfMemoryError}}, {{StackOverflowError}}) — không bắt, JVM trong trạng thái không tin cậy. Nhánh {{Exception}}: tiếp tục chia thành **checked** (extends {{Exception}} trực tiếp, ví dụ {{IOException}}, {{SQLException}}) và **unchecked** (extends {{RuntimeException}}, ví dụ {{NullPointerException}}, {{IllegalArgumentException}}).
+- **Compile-time check**: Với checked exception, compiler kiểm tra: method ném checked phải khai báo {{throws}} hoặc bao trong {{try-catch}}. Unchecked thì không kiểm tra.
+- **Runtime behavior**: Cả hai cùng hoạt động như nhau lúc chạy — {{throw}} tạo object exception, JVM unwind stack tìm {{catch}} phù hợp. Khác biệt chỉ ở **compile-time**.
+- **Transaction rollback**: Spring {{@Transactional}} mặc định **rollback với unchecked**, **không rollback với checked** — một lý do thực tế quan trọng để chọn unchecked cho lỗi nghiệp vụ, hoặc khai báo {{@Transactional(rollbackFor = Exception.class)}}.
+
+~~~seq
+title: Exception flow: checked vs unchecked
+actors: Method A (throws) | Compiler | Method B (caller) | Runtime
+Method A -> Compiler: ném IOException (checked)
+Compiler -> Method B: bắt buộc catch hoặc throws
+Method A -> Compiler: ném NullPointerException (unchecked)
+Compiler -> Method B: không yêu cầu
+Method B -> Runtime: try-catch bắt IOException
+Runtime -> Method B: unwind stack, chạy catch/finally
+~~~
+
+### Code ví dụ
+
+~~~java
+// Checked: caller PHẢI xử lý — phù hợp I/O, network, DB có thể retry
+Path path = Paths.get("config.yaml");
+String content = Files.readString(path);  // ném IOException (checked)
+
+// Unchecked: bug hoặc invariant — không kỳ vọng caller xử lý
+public void transfer(Account from, Account to, long amount) {
+    if (amount <= 0) throw new IllegalArgumentException("Số tiền phải > 0");
+    if (from.getBalance() < amount) throw new InsufficientFundsException(from.getId()); // custom unchecked
+    // ...
+}
+
+// Sai: catch rỗng — NUỐT LỖI
+try {
+    Files.readString(path);
+} catch (IOException e) {
+    // Không làm gì — bug im lặng, khó debug
+}
+
+// Đúng: quyết định rõ ràng
+try {
+    return Files.readString(path);
+} catch (IOException e) {
+    log.warn("Không đọc được config, dùng mặc định", e); // log kèm cause
+    return DEFAULT_CONFIG;                               // fallback có ý nghĩa
+}
+
+// Hoặc: wrap giữ cause, ném lên tầng trên
+try {
+    return repository.findById(id);
+} catch (DataAccessException e) {
+    throw new RepositoryException("Lỗi truy vấn user " + id, e); // giữ cause!
+}
+~~~
+
+### Lỗi người mới hay mắc
+
+1. **Catch rỗng hoặc chỉ {{e.printStackTrace()}}**: Lỗi bị nuốt, production không có log tập trung, debug mất giờ. Sửa: dùng logger (SLF4J), log kèm context và {{cause}}, rồi quyết định: retry, fallback, hoặc ném exception domain.
+2. **Throw {{new RuntimeException(e.getMessage())}}**: Mất **stack trace gốc** (cause). Sửa: luôn truyền {{cause}} — {{throw new MyException("msg", e)}}.
+3. **Dùng checked exception trong lambda/stream**: Không compile vì functional interface không khai báo throws. Sửa: wrap trong unchecked hoặc dùng {{Try}} pattern (Vavr) / helper method.
+4. **Quên {{rollbackFor}} với checked exception**: Spring không rollback transaction, dữ liệu không nhất quán. Sửa: dùng unchecked cho lỗi nghiệp vụ, hoặc {{@Transactional(rollbackFor = Exception.class)}}.
+
+### Ví dụ đời thực
+
+Service thanh toán gọi ngân hàng ngoài qua HTTP. Lúc đầu ném {{BankException extends Exception}} (checked) ở mọi chỗ: timeout, từ chối, lỗi nội bộ. Controller catch {{Exception}} chung → trả 500 cho mọi trường hợp. Mobile app không phân biệt được "thẻ hết tiền" (402) hay "ngân hàng bảo trì" (503). Hậu quả: 15% giao dịch thất bại không có hành động rõ ràng, CSKH phải gọi ngân hàng thủ công. Thiết kế lại: {{BusinessException}} unchecked có {{errorCode}} ({{INSUFFICIENT_FUNDS}}, {{BANK_UNAVAILABLE}}), {{@RestControllerAdvice}} map code sang HTTP 402/503. Kết quả: client tự động retry đúng chỗ, tỷ lệ giao dịch thành công tăng 12%.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Checked exception compiler bắt buộc xử lý, phù hợp khi caller có thể phục hồi — ví dụ đọc file không tìm thấy thì tạo mới, timeout thì retry. Unchecked exception extends RuntimeException, không bắt buộc, dùng cho bug (NPE, index sai) hoặc lỗi không xử lý được tại chỗ. Tôi ưu tiên unchecked cho lỗi nghiệp vụ vì Spring rollback transaction tự động, signature gọn, dùng được trong lambda. Quan trọng nhất: không bao giờ catch rỗng — phải log kèm cause, rồi quyết định retry, fallback, hoặc wrap ném exception domain. Tôi từng gặp trường hợp catch IOException rồi throw new RuntimeException(e.getMessage()) làm mất stack trace, debug mất nửa ngày — từ đó luôn truyền cause."
+
+> Senior tip: cause là "hộp đen" khi debug production — mất cause là mất bằng chứng. Luôn {{throw new X(msg, cause)}}. Với async (CompletableFuture), lỗi nằm trong future; phải {{exceptionally}}/{{handle}} hoặc log ở {{whenComplete}}, không thì biến mất im lặng.
+`,
+  follow: [
+    'Vì sao {{InterruptedException}} phải gọi {{Thread.currentThread().interrupt()}} khi bắt?',
+    'Spring {{@Transactional}} rollback mặc định với checked và unchecked khác nhau thế nào?',
+    'Làm sao giữ {{cause}} mà không lộ thông tin nội bộ ra response?'
+  ],
+  tags: ['core', 'exception', 'checked', 'unchecked', 'RuntimeException', 'error handling']
+},
+{
+  id: 'core-114',
+  topic: 'core',
+  level: 'mid',
+  q: '{{try-with-resources}} hoạt động thế nào? Vì sao nó an toàn hơn {{finally}} thủ công, và {{AutoCloseable}} đóng vai trò gì?',
+  a: `**Tóm tắt:** {{try-with-resources}} (Java 7+) tự động gọi {{close()}} trên tài nguyên implements {{AutoCloseable}} khi thoát block — kể cả khi có exception, {{return}}, {{break}}. An toàn hơn {{finally}} thủ công vì: không quên close, exception khi close không che exception chính (vào {{getSuppressed()}}), thứ tự đóng ngược lại khai báo.
+
+### Hiểu nhanh
+Hãy tưởng {{try-with-resources}} như **người gác cổng tự động**: bạn khai báo "tài nguyên này cần đóng", và dù ra vào như thế nào (bình thường, vấp ngã = exception, thoát sớm = return), cổng luôn được khóa. {{finally}} thủ công giống **nhờ bạn tự nhớ khóa cổng** — dễ quên, dễ khóa sai thứ tự, và nếu khóa cổng gặp sự cố (exception trong finally) thì nguyên nhân gốc bị che mất.
+
+**So sánh sai lầm**: "{{finally}} cũng đóng được tài nguyên, không cần try-with-resources" — {{finally}} không xử lý exception khi close (ghi đè exception chính), không đảm bảo thứ tự khi nhiều tài nguyên, và dễ quên khi code phức tạp.
+
+### Cơ chế từng bước
+
+- **AutoCloseable interface**: Chỉ có một method {{void close() throws Exception}}. Mọi class implement interface này ({{InputStream}}, {{OutputStream}}, {{Reader}}, {{Writer}}, {{Channel}}, {{Connection}}, {{Statement}}, {{ResultSet}}, {{Socket}}, custom resource) đều dùng được với try-with-resources.
+- **Cú pháp**: {{try (Resource r = new Resource())}} rồi tới block lệnh — resource được khai báo trong ngoặc, scope chỉ trong try block.
+- **Thứ tự đóng**: Khai báo sau → đóng trước (LIFO). Ví dụ {{try (A a = ...; B b = ...)}} → đóng {{b.close()}} rồi {{a.close()}}.
+- **Exception suppression**: Nếu try block ném exception E1, và {{close()}} cũng ném E2, thì E1 là exception chính, E2 bị **gắn vào E1 qua {{getSuppressed()}}**. Không bị che mất như {{finally}}.
+- **Effectively final / variable**: Từ Java 9, có thể dùng biến đã khai báo ngoài (effectively final hoặc final) trong try-with-resources: {{try (in)}}.
+- **Null resource**: Nếu resource là {{null}}, {{close()}} **không được gọi** (không ném NPE) — an toàn.
+
+### Cú pháp chi tiết (code block)
+
+~~~java
+// Cú pháp cơ bản
+try (Resource r = new Resource()) {
+    // dùng r
+}
+
+// Java 9+: dùng biến effectively final
+InputStream in = Files.newInputStream(path);
+try (in) { ... } // in tự đóng, không khai báo mới
+
+// Custom AutoCloseable
+class MyResource implements AutoCloseable {
+    public void close() { ... }
+}
+~~~
+
+~~~seq
+title: try-with-resources flow
+actors: Try block | Resource A | Resource B | Exception
+Try block -> Resource A: khai báo thứ 1
+Try block -> Resource B: khai báo thứ 2
+Try block -> Exception: ném E1 (hoặc chạy xong)
+Resource B -> Exception: close() ném E2? -> suppressed
+Resource A -> Exception: close() ném E3? -> suppressed
+Exception -> Caller: ném E1 kèm suppressed [E2, E3]
+~~~
+
+### Code ví dụ
+
+~~~java
+// Đúng: try-with-resources, tự đóng, exception khi close vào suppressed
+public String readConfig(Path path) throws IOException {
+    try (var in = Files.newBufferedReader(path)) { // AutoCloseable
+        return in.lines().collect(Collectors.joining("\n"));
+    } // in.close() tự động chạy ở đây, kể cả khi return/exception
+}
+
+// Nhiều resource: đóng ngược thứ tự khai báo
+public void copyFile(Path src, Path dest) throws IOException {
+    try (var in = Files.newInputStream(src);
+         var out = Files.newOutputStream(dest)) {  // out đóng trước, in sau
+        in.transferTo(out); // zero-copy
+    }
+}
+
+// Java 9+: dùng biến đã khai báo (effectively final)
+InputStream in = Files.newInputStream(path);
+try (in) { ... } // in tự đóng, không khai báo mới
+
+// Custom AutoCloseable
+class Timer implements AutoCloseable {
+    private final long start = System.nanoTime();
+    private final String name;
+    Timer(String name) { this.name = name; }
+    @Override public void close() {
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        System.out.printf("%s: %d ms%n", name, ms);
+    }
+}
+// Dùng: try (var t = new Timer("query")) { repo.findAll(); }
+~~~
+
+### Lỗi người mới hay mắc
+
+1. **Quên implements {{AutoCloseable}}**: Class tùy chỉnh không close được tự động. Sửa:
+~~~java
+class MyResource implements AutoCloseable {
+    public void close() { ... }
+}
+~~~
+2. **Gán {{null}} vào resource rồi dùng**:
+~~~java
+try (var in = (InputStream) null) { in.read(); }
+~~~
+→ NPE ở {{read()}}, không phải ở close. {{close()}} không chạy vì resource null — an toàn nhưng logic sai. Sửa: kiểm tra null trước.
+3. **Dùng {{try-catch-finally}} thủ công quên close hoặc sai thứ tự**:
+   ~~~java
+   // Sai: nếu in.read() ném exception, out.close() vẫn chạy nhưng in.close() có thể bị bỏ qua
+   InputStream in = ...; OutputStream out = ...;
+   try { in.transferTo(out); } finally { out.close(); in.close(); } // sai thứ tự, exception close che nhau
+   ~~~
+4. **Ném exception trong {{close()}} mà không hiểu suppressed**: Log chỉ thấy exception khi close, mất nguyên nhân gốc. Sửa: log {{e.getSuppressed()}} hoặc dùng try-with-resources để tự động gom suppressed.
+
+### Ví dụ đời thực
+
+Batch job đọc 500.000 dòng CSV, ghi vào DB. Code cũ dùng {{finally}} thủ công đóng {{Connection}}, {{PreparedStatement}}, {{BufferedReader}}. Dưới tải cao, một dòng dữ liệu hỏng gây {{SQLException}} tại {{executeBatch()}}, {{finally}} chạy {{stmt.close()}} cũng ném exception (connection đã ngắt) → exception khi close **ghi đè** exception gốc. Log chỉ thấy "Connection already closed", mất dấu vết lỗi dữ liệu thực sự. Sửa sang try-with-resources: exception gốc {{SQLException}} giữ nguyên, exception close vào suppressed. Team bật log suppressed, phát hiện thêm 3 chỗ connection leak. Job chạy ổn định, không còn mất exception.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Try-with-resources là cú pháp Java 7+ tự động gọi close() trên tài nguyên implements AutoCloseable khi thoát block — dù có exception, return, hay break. Nó an toàn hơn finally thủ công vì: không quên close, đóng theo thứ tự ngược khai báo (LIFO), và quan trọng nhất: exception khi close không che exception chính mà gắn vào suppressed exception (getSuppressed()). Từ Java 9 có thể dùng biến effectively final. Tôi luôn dùng try-with-resources cho stream, connection, socket, file channel, và custom resource như timer, lock. Không bao giờ viết finally đóng tài nguyên thủ công nữa."
+
+> Senior tip: Suppressed exception là "hộp đen" thứ hai — khi debug production, luôn log {{e.getSuppressed()}} kèm stack trace chính. Với custom resource, {{close()}} phải **idempotent** (gọi nhiều lần an toàn) và không ném checked exception trừ khi thật sự cần (thường ném unchecked hoặc log rồi nuốt).
+`,
+  follow: [
+    'Vì sao {{return}} trong {{finally}} có thể nuốt exception?',
+    '{{Cleaner}} khác {{finalize}} ở điểm nào và vẫn còn hạn chế gì?',
+    'Khi nào nên dùng {{try-with-resources}} lồng nhau thay vì một try nhiều resource?'
+  ],
+  tags: ['core', 'try-with-resources', 'AutoCloseable', 'suppressed exception', 'resource management']
+},
+{
+  id: 'core-115',
+  topic: 'core',
+  level: 'mid',
+  q: 'Overloading và overriding khác nhau thế nào? Quy tắc với {{static}}, {{private}}, {{final}}, kiểu trả về và exception ném ra?',
+  a: `**Tóm tắt:** **Overloading** (nạp chồng): cùng class, **cùng tên method**, **khác tham số** (số lượng, kiểu, thứ tự) — compile-time binding. **Overriding** (ghi đè): subclass ghi đè method của superclass, **giống hệt chữ ký** (tên, tham số, kiểu trả về covariant) — runtime binding (dynamic dispatch).
+
+### Hiểu nhanh
+Hãy tưởng **overloading** như **một người có nhiều cách chào hỏi**: chào bạn ("Hi"), chào sếp ("Good morning"), chào khách ("Welcome") — cùng tên "chào" nhưng **tham số khác** (đối tượng khác nhau). **Overriding** như **con thay thế cha làm việc**: cha dạy "làm bánh theo công thức A", con học xong **ghi đè** công thức đó thành "công thức B tốt hơn" — **chữ ký y hệt**, nhưng hành vi khác.
+
+**So sánh sai lầm**: "Overloading cũng là polymorphism" — overloading là **compile-time polymorphism** (static binding), compiler quyết định gọi method nào dựa trên **kiểu tĩnh** của đối số; overriding mới là **runtime polymorphism** (dynamic dispatch), JVM quyết định dựa trên **object thực tế**.
+
+### Cơ chế từng bước
+
+- **Overloading (nạp chồng)**:
+  - Cùng class (hoặc subclass kế thừa method overload).
+  - **Cùng tên**, **khác danh sách tham số** (số lượng, kiểu, thứ tự).
+  - Kiểu trả về **có thể khác** (không liên quan đến overload resolution).
+  - {{static}}, {{private}}, {{final}} **đều có thể overload**.
+  - Compiler chọn method tại **compile-time** dựa trên kiểu khai báo của đối số.
+
+- **Overriding (ghi đè)**:
+  - Subclass ghi đè method **non-static, non-private, non-final** của superclass.
+  - **Chữ ký y hệt**: tên, tham số (kết quả: {{@Override}} bắt buộc cùng tham số).
+  - Kiểu trả về: **covariant return** (subclass của kiểu trả về cha) được phép từ Java 5.
+  - Exception ném ra: **chỉ được ném cùng loại hoặc subtype** của exception cha khai báo (checked exception). Unchecked exception thì tự do.
+  - Access modifier: **không được hẹp hơn** (public → protected sai, protected → public đúng).
+  - JVM dùng **dynamic dispatch** (bảng method vtable) để chọn implementation tại runtime dựa trên **object thực tế**.
+
+~~~seq
+title: Overloading vs Overriding binding
+actors: Compiler | JVM | Caller code | Parent object | Child object
+Caller code -> Compiler: gọi m(1) — int literal
+Compiler -> Compiler: chọn overload m(int) — static binding
+Caller code -> Compiler: gọi m(1.0) — double literal
+Compiler -> Compiler: chọn overload m(double)
+Caller code -> JVM: parentRef.childMethod() — parentRef trỏ Child
+JVM -> Child object: dynamic dispatch → chạy Child.childMethod()
+~~~
+
+### Code ví dụ
+
+~~~java
+class Printer {
+    // Overloading: cùng tên, khác tham số
+    void print(int i) { System.out.println("int: " + i); }
+    void print(double d) { System.out.println("double: " + d); }
+    void print(String s) { System.out.println("String: " + s); }
+    // static cũng overload được
+    static void printStatic(int i) { System.out.println("static int: " + i); }
+    // private cũng overload được (chỉ trong class này)
+    private void printPrivate(int i) { }
+}
+
+class Animal {
+    void sound() { System.out.println("Animal sound"); }
+    // final: KHÔNG overriding được
+    final void breathe() { System.out.println("Breathing"); }
+    // static: KHÔNG overriding (method hiding)
+    static void staticSound() { System.out.println("Animal static"); }
+    // private: KHÔNG overriding (subclass không thấy)
+    private void privateSound() { }
+}
+
+class Dog extends Animal {
+    @Override
+    void sound() { System.out.println("Woof"); } // overriding: đúng chữ ký
+    // Covariant return: trả về Dog (subclass của Animal)
+    @Override
+    Animal getSelf() { return this; } // nếu cha trả Animal, con trả Dog được
+    // Exception: chỉ ném subtype của exception cha
+    @Override
+    void risky() throws IOException { } // cha ném IOException → con ném FileNotFoundException được
+    // static: method hiding, không overriding
+    static void staticSound() { System.out.println("Dog static"); }
+}
+
+// Test overloading: compiler chọn theo kiểu TĨNH
+Printer p = new Printer();
+p.print(1);      // int overload
+p.print(1.0);    // double overload
+p.print("hi");   // String overload
+
+// Test overriding: JVM chọn theo object THỰC TẾ
+Animal a = new Dog();
+a.sound();           // "Woof" — dynamic dispatch
+a.staticSound();     // "Animal static" — static binding (method hiding)
+Animal.staticSound();// "Animal static"
+Dog.staticSound();   // "Dog static"
+~~~
+
+### Lỗi người mới hay mắc
+
+1. **Tưởng {{static}} method có thể override**: {{static}} method **không override** được — gọi là **method hiding**. Subclass khai báo cùng tên static method thì chỉ che method cha, gọi qua reference cha vẫn chạy method cha. Sửa: không dùng static khi cần polymorphism.
+2. **Thay đổi access modifier hẹp hơn**: Cha {{protected void m()}}, con {{private void m()}} → compile error. Sửa: access modifier con phải **ngang hoặc rộng hơn** cha.
+3. **Ném checked exception rộng hơn cha**: Cha {{throws IOException}}, con {{throws Exception}} → compile error. Sửa: con chỉ ném **cùng hoặc subtype** của exception cha.
+4. **Quên {{@Override}}**: Gõ sai tên method ({{sound()}} vs {{soud()}}) thành overload mới thay vì override. Sửa: **luôn dùng {{@Override}}** — compiler bắt lỗi ngay.
+5. **Covariant return với generic**: Cha {{List<Object> get()}}, con {{List<String> get()}} → compile error ({{List<String>}} không phải subtype của {{List<Object>}} do invariant). Sửa: dùng {{List<? extends Object>}} hoặc thiết kế khác.
+
+### Ví dụ đời thực
+
+Team viết {{HttpClient}} base class có method {{Request buildRequest()}}. Subclass {{JsonHttpClient}} override {{buildRequest()}} trả về {{JsonRequest extends Request}} (covariant return) — đúng. Nhưng một dev khác viết subclass {{XmlHttpClient}} override {{buildRequest()}} ném {{Exception}} (cha ném {{IOException}}) → compile error. Dev đó bỏ {{@Override}} để "compile qua" → thành overload mới, base class vẫn gọi method cha, XML request không bao giờ được build. Code review bắt lỗi nhờ {{@Override}} bắt buộc. Quy tắc team: **bắt buộc {{@Override}} cho mọi method override**, CI fail nếu thiếu.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Overloading là cùng class, cùng tên method, khác tham số — compiler quyết định gọi cái nào tại compile-time dựa trên kiểu đối số. Overriding là subclass ghi đè method non-static, non-private, non-final của cha — chữ ký y hệt, JVM quyết định tại runtime dựa trên object thực tế (dynamic dispatch). Quy tắc override: access modifier không hẹp hơn, exception checked chỉ ném subtype, kiểu trả về covariant được phép. Static method không override được (method hiding), private method không override được. Tôi luôn để {{@Override}} để compiler bảo vệ khỏi gõ sai tên."
+
+> Senior tip: Method hiding (static) và field hiding là nguồn bug khó tìm — {{Parent.staticMethod()}} và {{Child.staticMethod()}} hoàn toàn tách biệt, gọi qua reference cha luôn chạy method cha. Tránh static khi cần polymorphism. Covariant return hữu ích cho builder pattern fluent API ({{return this}} ở subclass).
+`,
+  follow: [
+    'Vì sao {{private}} method không thể override?',
+    'Method hiding (static) gây bug thực tế như thế nào?',
+    'Covariant return với generic (List<String> vs List<Object>) bị lỗi vì sao?'
+  ],
+  tags: ['core', 'overloading', 'overriding', 'static', 'private', 'final', 'covariant return', '@Override']
+},
+{
+  id: 'core-116',
+  topic: 'core',
+  level: 'mid',
+  q: 'Stack và Heap trong JVM lưu trữ gì? Biến local, object, reference, static field và String pool nằm đâu?',
+  a: `**Tóm tắt:** **Stack** (mỗi thread một): lưu **frame** của method đang chạy — **biến local** (primitive và **reference**), tham số, kết quả trung gian, địa chỉ trả về. **Heap** (chia sẻ toàn process): lưu **tất cả object** (instance, array, class metadata), **static field**, **String pool** (từ Java 7 trên heap). Reference trên stack **trỏ tới** object trên heap.
+
+### Hiểu nhanh
+Hãy tưởng **Stack** như **bàn làm việc cá nhân** của mỗi thread: chỉ chủ bàn (thread đó) thấy, làm xong việc (method return) thì dọn sạch (frame pop). Trên bàn để **giấy nháp** (biến local primitive) và **thẻ chỉ đường** (reference trỏ tới object). **Heap** như **kho chung**: chứa **hàng hóa thật** (object), ai cũng vào lấy được (thread-safe cần sync). **Static field** như **bảng thông báo chung** treo ở kho — một bản, mọi thread đều thấy. **String pool** như **kho mẫu chữ** — chuỗi literal cùng nội dung dùng chung một mẫu.
+
+**So sánh sai lầm**: "Object nhỏ (Integer, String) nằm trên stack" — **sai hoàn toàn**. Mọi object (kể cả {{new Integer(5)}}) đều trên **heap**. Chỉ **biến local** trỏ tới object (reference) mới trên stack. Escape analysis (JIT) mới có thể scalar replacement đưa object lên stack, nhưng đó là tối ưu runtime, không phải quy tắc ngôn ngữ.
+
+### Cơ chế từng bước
+
+- **Stack frame**: Mỗi lời gọi method tạo một **frame** trên stack của thread. Frame chứa:
+  - **Local variable array**: {{slot}} 0 là {{this}} (instance method), tiếp theo là tham số, rồi biến local. Primitive chiếm 1 slot ({{long}}/{{double}} chiếm 2). Reference chiếm 1 slot (4 byte với compressed oops, 8 byte không).
+  - **Operand stack**: Dùng cho tính toán bytecode ({{iload}}, {{iadd}}, {{invokevirtual}}...).
+  - **Frame data**: Trỏ về constant pool, exception table, địa chỉ trả về.
+- **Heap**: Vùng nhớ chung, quản lý bởi GC. Chứa:
+  - **Instance object**: {{new MyClass()}}, mảng {{new int[10]}}.
+  - **Class metadata** (Metaspace, từ Java 8): định nghĩa class, method, field, annotation.
+  - **Static field**: {{static int count}} — gắn với class object trong Metaspace, nhưng giá trị primitive/reference lưu trong heap (class object).
+  - **String pool** (Java 7+): {{StringTable}} — hash table native của JVM, lưu reference tới {{String}} object trên heap. Literal {{"hello"}} resolve lúc load class đưa vào pool.
+- **Reference**: Trên stack (biến local, tham số) và trong object (field) — đều là **con trỏ nén (compressed oops)** 4 byte trỏ tới object trên heap (heap < 32GB).
+- **Primitive vs Reference**: {{int x = 5}} — giá trị 5 nằm ngay trên stack. {{String s = "hello"}} — reference (con trỏ) nằm trên stack, object {{String}} và mảng {{byte[]}} bên trong nằm trên heap (literal thì object trong pool trên heap).
+
+~~~flow
+title: Stack vs Heap layout
+dir: TB
+stack[Stack (per thread)]
+heap[Heap (shared)]
+metaspace[Metaspace (class metadata)]
+stringpool[String Pool (on heap)]
+stack --> heap: reference (local var) --> object
+stack --> metaspace: frame data --> class metadata
+metaspace --> heap: static field value
+stringpool --> heap: literal String object
+~~~
+
+### Code ví dụ
+
+~~~java
+public class MemoryDemo {
+    static int staticCount = 0;           // static field: heap (class object)
+    final String name;                    // instance field: heap (trong object this)
+
+    public MemoryDemo(String name) {
+        this.name = name;                 // tham số name (reference) trên stack, object String trên heap
+        staticCount++;
+    }
+
+    void process(int input) {             // input (primitive) trên stack
+        long localLong = 100L;            // primitive trên stack (2 slot)
+        String localRef = "local";        // reference trên stack, String object trên heap/pool
+        StringBuilder sb = new StringBuilder(); // reference sb trên stack, object StringBuilder trên heap
+        sb.append(localRef);              // object StringBuilder sửa đổi trên heap
+        System.out.println(sb);           // println nhận reference sb
+    } // frame pop: localLong, localRef, sb biến mất; object StringBuilder chờ GC
+}
+~~~
+
+### Lỗi người mới hay mắc
+
+1. **Tưởng object nằm trên stack**: {{User u = new User()}} — {{u}} (reference) trên stack, object {{User}} trên heap. Sửa: nhớ **"object luôn trên heap"**.
+2. **Tưởng {{static}} field trên stack**: {{static}} gắn với class, class metadata ở Metaspace, giá trị field trên heap. Sửa: static field chia sẻ toàn process, không phải thread-local.
+3. **Tưởng String literal tạo object mới**: {{String s = "hello"}} — literal resolve vào pool, không {{new}}. {{new String("hello")}} mới tạo object heap riêng. Sửa: hiểu string pool.
+4. **Quên reference type array**: {{int[] arr = new int[10]}} — {{arr}} (reference) trên stack, mảng object trên heap. {{arr[0] = 5}} ghi vào heap. Sửa: mảng là object, luôn trên heap.
+5. **Memory leak do static collection**: {{static List<Object> cache = new ArrayList<>();}} — object trong list **không bao giờ GC** vì static field giữ reference mạnh. Sửa: dùng {{WeakReference}}, {{Cache}} library, hoặc clear định kỳ.
+
+### Ví dụ đời thực
+
+Service xử lý đơn hàng tạo {{Order}} object trong vòng lặp 10.000 lần/giây. Dev khai báo {{static List<Order> recent = new ArrayList<>();}} để log 100 đơn gần nhất, nhưng quên giới hạn kích thước. Sau 1 giờ, {{recent}} chứa 36 triệu object, heap 4GB đầy, Full GC chạy liên tục 20 giây/lần, latency p99 từ 50ms nhảy lên 5 giây. Heap dump (Eclipse MAT) cho thấy {{recent}} giữ 95% heap. Sửa: đổi sang {{ArrayDeque<Order>}} có giới hạn {{MAX=100}}, {{addFirst}}, {{removeLast}} khi vượt. Heap ổn định 500MB, GC pause < 50ms.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Stack là bộ nhớ thread-local, mỗi method call tạo frame chứa biến local (primitive và reference), tham số. Heap là bộ nhớ chung chứa tất cả object, array, static field, string pool, class metadata. Reference trên stack trỏ tới object trên heap. Static field gắn với class object, giá trị trên heap. String pool từ Java 7 nằm trên heap. Mọi object — kể cả Integer, String nhỏ — đều trên heap; chỉ biến local reference mới trên stack. Escape analysis của JIT có thể tối ưu đưa object không escape ra stack (scalar replacement), nhưng đó là chi tiết runtime."
+
+> Senior tip: Đừng đoán object nhỏ trên stack — luôn coi object trên heap. Dùng {{-XX:+PrintEscapeAnalysis}} hoặc JMH + {{-prof gc}} để xem thực tế. Memory leak thường do static collection, ThreadLocal không clear, listener không unregister — heap dump + MAT là công cụ tìm gốc rễ chính xác.
+`,
+  follow: [
+    'Escape analysis và scalar replacement hoạt động thế nào trong JIT?',
+    'Compressed OOPs là gì, ảnh hưởng heap như thế nào?',
+    'String pool nằm trên heap từ Java 7 — trước đó ở đâu và tại sao chuyển?'
+  ],
+  tags: ['core', 'JVM', 'stack', 'heap', 'reference', 'static field', 'String pool', 'memory layout']
+},
+{
+  id: 'core-117',
+  topic: 'core',
+  level: 'mid',
+  q: 'ClassLoader là gì và JVM nạp class vào bộ nhớ thế nào? Class.forName dùng khi nào?',
+  a: `**Tóm tắt:** ClassLoader là thành phần trong JVM có nhiệm vụ tìm file {{.class}}, đọc vào bộ nhớ và tạo ra đối tượng {{Class<?>}} đại diện cho class khi class được dùng đầu tiên; JVM nạp class theo nhu cầu (lazy), không nạp hết khi khởi động, và {{Class.forName}} là cách nạp class theo tên khi cần.
+
+### Hiểu nhanh
+Hãy tưởng tượng thư viện công cộng: sách (file {{.class}}) xếp theo mã số Dewey (tên class đầy đủ). Độc giả gọi thủ thư (ClassLoader) khi cần cuốn sách mới, chứ không phải khai cửa thư viện thu cả kho về nhà. Điều cần nắm: **ClassLoader không nạp toàn bộ class khi khởi động**, mà nạp từng cái khi code đầu tiên tham chiếu.
+
+### Cơ chế từng bước
+Khi JVM cần một class (ví dụ code mới gặp {{new OrderService()}}), nó trải qua ba giai đoạn:
+- **Loading (nạp):** ClassLoader tìm file {{OrderService.class}} trong classpath, tạo {{Class<OrderService>}}.
+- **Linking (liên kết):** gồm ba tiểu bước: (1) Verify: kiểm tra file {{.class}} đúng định dạng, không code độc hại; (2) Prepare: cấp bộ nhớ cho các field static và gán giá trị mặc định (0, false, null); (3) Resolve (tuỳ chọn): giải quyết các ký hiệu tham chiếu tới class khác.
+- **Initialization (khởi tạo):** chạy các field static có giá trị gán và các static block theo thứ tự xuất hiện trong mã nguồn.
+
+ClassLoader làm việc theo mô hình **cha trước (parent-first delegation)**: khi ứng dụng yêu cầu nạp một class, ClassLoader của ứng dụng không tự tìm ngay mà nhường cho ClassLoader cha; nếu cha không có thì con mới tự tìm. Mô hình này tránh hai class cùng tên được nạp hai lần và giữ nền tảng JDK ({{java.lang.String}}...) luôn được nạp bởi Bootstrap ClassLoader.
+
+Hình dưới minh hoạ luồng khi ứng dụng cần class Foo và ClassLoader hỏi theo thứ tự cha trước:
+
+~~~flow
+title: Luồng nạp class theo mô hình cha trước
+dir: TB
+app[Ung dung can class Foo] -> appcl[Application ClassLoader]
+appcl -> ecl[Extension/Platform ClassLoader]: nhường cho cha trước
+ecl -> bcl[Bootstrap ClassLoader]: nhường cho cha trước
+bcl -> jdk{Class Foo trong JDK?}
+jdk -> appcl: có
+jdk -> ecl: không
+ecl -> appcl: có (nếu ext có)
+ecl -> appcl: không
+appcl -> file{Đọc Foo.class trong classpath?}
+file -> define[Tạo Class<Foo>]: có
+file -> err[Ném ClassNotFoundException]: không
+define -> init[Khởi tạo static field/block]
+init -> app: dùng được class Foo
+~~~
+
+{{Class.forName("com.example.OrderService")}} là cách nạp class theo tên chuỗi trong runtime: nó tìm, nạp và **khởi tạo** class đó, trả về đối tượng {{Class<?>}}; sau đó có thể dùng {{getDeclaredConstructor().newInstance()}} để tạo đối tượng. Nếu tên class sai (phân biệt hoa thường, thiếu tên gói) thì ném {{ClassNotFoundException}}.
+
+~~~java
+ClassLoader cl = OrderService.class.getClassLoader();
+Class<?> clazz = Class.forName("com.example.OrderService");
+Object instance = clazz.getDeclaredConstructor().newInstance();
+~~~
+
+### Lỗi người mới hay mắc
+1. **Sai tưởng ClassLoader nạp mọi class khi khởi động:** Triệu chứng: code kiểm tra sự tồn tại của file {{.class}} ngay trong hàm main nhưng class chưa nạp. Vì sao: JVM nạp class theo nhu cầu (lazy), chỉ khi code đầu tiên tham chiếu. Sửa: chỉ dùng {{Class.forName}} khi thực sự cần chọn class động (JDBC driver, plugin).
+2. **Hai ClassLoader nạp cùng tên class thì coi là cùng class:** Triệu chứng: {{ClassCastException}} dù class có cùng tên đầy đủ. Vì sao: trong JVM, một class được định danh bởi **tên đầy đủ PLUS ClassLoader định nghĩa nó**; hai ClassLoader khác nhau nạp cùng tên ⇒ hai class khác biệt, không ép kiểu được nhau. Thực tế thấy khi hai plugin hoặc ClassLoader container nạp cùng một library. Sửa: dùng chung một ClassLoader hoặc tránh nạp trùng class qua nhiều ClassLoader.
+3. **Sai tên class truyền cho {{Class.forName}}:** Triệu chứng: {{ClassNotFoundException}}. Vì sao: tên phải là tên đầy đủ kèm gói ({{com.example.OrderService}}), phân biệt hoa thường, không đúng tên file. Sửa: kiểm tra tên đầy đủ và xử lý ngoại lệ {{ClassNotFoundException}}.
+
+### Ví dụ đời thực
+Một dịch vụ Spring Boot đóng gói thành executable jar có hơn 1.200 class. Khi khởi động, khoảng 800 class được nạp dần trong 2 giây, Metaspace tăng từ 0 lên khoảng 90-120 MB; các class còn lại chỉ nạp khi request đầu tiên chạm tới controller tương ứng (lazy loading). Dev mới viết code kiểm tra file .jar chứa class ngay khi ứng dụng khởi động và thấy "class chưa có" — thực ra class đó chưa ai dùng nên JVM chưa nạp. Sửa: hiểu ClassLoader nạp khi cần, dùng {{Class.forName}} chỉ khi muốn nạp ý định. Một team khác triển khai hai phiên bản cùng library vào hai ClassLoader khác nhau, truyền object qua biên ⇒ {{ClassCastException}} trong 100% request crosses classloader boundary, phải thống nhất ClassLoader dùng chung.
+
+### Trả lời mẫu khi phỏng vấn
+"ClassLoader là thành phần của JVM tìm file .class, đọc vào bộ nhớ và tạo đối tượng Class đại diện cho class đó. JVM không nạp tất cả khi khởi động mà nạp theo nhu cầu: khi code lần đầu dùng một class, ClassLoader mới tìm file và tạo Class. ClassLoader làm việc theo mô hình cha-trước: ClassLoader của ứng dụng nhường cho ClassLoader cha, nếu cha không có thì con tự tìm — điều này giữ class cốt lõi JDK luôn được nạp bởi Bootstrap ClassLoader và tránh nạp trùng. Class.forName dùng để nạp class theo tên chuỗi trong runtime, trả về Class<?> để có thể tạo đối tượng động. Lưu ý: trong JVM, class được định danh bởi tên đầy đủ cộng với ClassLoader nạp, nên hai ClassLoader khác nhau nạp cùng tên class sẽ ra hai class khác nhau và gây ClassCastException."
+
+> Senior tip: câu trả lời này đã nắm nền tảng; để lên mức senior hãy nhớ câu core-040: hai plugin nạp cùng tên class bởi hai ClassLoader khác nhau gây ClassCastException, và hiểu Thread Context ClassLoader dùng bởi SPI (ServiceLoader) để nạp lớp triển khai trong các framework như Spring, JDBC, logging.`,
+  follow: [
+    'JVM nạp class ngay khi ứng dụng khởi động hay khi cần dùng lần đầu?',
+    'Hai ClassLoader nạp cùng tên class có coi là cùng một class không?',
+    'Class.forName làm gì, và điều gì xảy ra khi hai ClassLoader khác nhau nạp cùng một tên class?'
+  ],
+  tags: ['core', 'ClassLoader', 'class loading', 'delegation', 'Class.forName', 'JVM']
+},
+{
+  id: 'core-118',
+  topic: 'core',
+  level: 'mid',
+  q: 'Từ khoá synchronized hoạt động thế nào, và tại sao mỗi object Java đều có một khoá bên trong?',
+  a: `**Tóm tắt:** synchronized là từ khoá Java dùng để đồng bộ hóa truy cập: mỗi object (và mỗi class) có một khoá bên trong gọi là **monitor** (intrinsic lock). Chỉ một luồng được nắm khoá vào một thời điểm, các luồng khác phải chờ; synchronized cũng hỗ trợ **reentrant** — luồng đã nắm khoá có thể vào lại đoạn mã cùng khoá mà không bị chặn chính mình.
+
+### Hiểu nhanh
+Hãy tưởng tượng một phòng sinh toile chỉ có một chiếc chìa khóa. Ai cầm chìa khóa được vào, còn lại phải đứng xếp hàng ngoài cửa. Người đang trong phòng có thể đi vào các kiosk nhỏ trong phòng mà không cần lấy thêm chìa khóa — đó chính là **reentrant**: luồng đã nắm khoá vào lại đoạn mã được bảo vệ bởi cùng khoá thì không bị chặn. Điều cần nắm rõ: **synchronized không "khóa dữ liệu"**, nó chỉ khóa quyền vào đoạn mã được bảo vệ; dữ liệu bên trong vẫn có thể bị đọc/ghi bởi các luồng khác qua đoạn mã không dùng synchronized.
+
+### Cơ chế từng bước
+Mỗi object trên heap và mỗi object Class (thể hiện của class) đều gắn một monitor duy nhất:
+- synchronized trên **method đối tượng** hoặc synchronized (this): luồng phải nắm monitor của đối tượng this.
+- synchronized trên **method static** hoặc synchronized (TenClass.class): luồng nắm monitor của đối tượng Class đại diện cho class đó.
+Khi luồng vào đoạn synchronize: JVM kiểm tra monitor thoáng không; nếu một luồng khác đang nắm, luồng hiện tại chuyển sang trạng thái **BLOCKED** và chờ trong hàng đợi của monitor. Khi luồng nắm khoá rời đoạn (kết thúc bình thường hoặc ném ngoại lệ), JVM giải phóng monitor và đánh thức một luồng chờ. Reentrant được thực hiện bằng bộ đếm nắm khoá trên monitor: cùng luồng vào lại tăng bộ đếm, ra đoạn giảm, khoá chỉ thực sự giải phóng khi bộ đếm về 0.
+
+Hình dưới minh hoạ hai luồng nắm giữ synchronized trên cùng một object:
+
+~~~seq
+title: Hai luồng nắm giữ synchronized trên một object
+actors: Luồng A | Object (monitor) | Luồng B
+Luồng A -> Object: nắm monitor (vào synchronized block)
+Luồng B -> Object: muốn nắm monitor → bị chờ
+Object -> Luồng A: giữ khoá cho đến khi xong block
+Luồng A -> Object: giải phóng monitor khi rời block
+Object -> Luồng B: cho nắm monitor, vào block
+~~~
+
+Ví dụ mã minh hoạ:
+
+~~~java
+public class Counter {
+    private int count = 0;
+
+    // synchronized method: nắm monitor của đối tượng this
+    public synchronized void increment() {
+        count = count + 1;   // chỉ một luồng chạy đoạn này mỗi lúc
+    }
+
+    // synchronize trên một đối tượng khoá riêng
+    private final Object lock = new Object();
+    public void reset() {
+        synchronized (lock) {
+            count = 0;
+        }
+    }
+
+    // synchronized static: nắm monitor của class Counter.class
+    public static synchronized void log(String msg) {
+        System.out.println(msg);
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Synchronized trên String literal hoặc Integer autoboxed:** Triệu chứng: hiệu năng chùng lứng, các luồng chờ nhau lâu bất ngờ. Vì sao: các chuỗi có nội dung giống nhau dùng chung đối tượng trong string pool, và Integer trong khoảng -128..127 dùng chung qua autoboxing ⇒ nhiều đoạn mã không liên quan vô tình dùng **cùng một khoá**. Đây là bài kinh điển core-080. Sửa: luôn dùng {{private final Object lock = new Object()}} làm khoá riêng, không bao giờ synchronize trên String literal hay giá trị số nhỏ.
+2. **Sai tưởng synchronized "khóa dữ liệu":** Triệu chứng: hai luồng cùng chỉnh một biến nhưng kết quả sai, dù có dùng synchronized ở một số chỗ. Vì sao: synchronized chỉ chặn việc vào đoạn mã được bảo vệ; các luồng khác vẫn đọc/ghi biến qua đoạn mã không synchronize. Sửa: bao toàn bộ thao tác đọc-kiểm tra-ghi (check-then-act) vào cùng một synchronized block dùng một khoá duy nhất, hoặc dùng {{AtomicInteger}} cho biến đếm đơn.
+3. **Nhầm synchronized instance và static:** Triệu chứng: hai đoạn mã được cho "đã đồng bộ" nhưng không chặn được nhau. Vì sao: method instance nắm monitor của {{this}}, method static nắm monitor của {{Counter.class}} — hai khoá khác nhau. Sửa: dùng đúng một khoá duy nhất cho tất cả đoạn truy cập cùng một tài nguyên chia sẻ.
+
+### Ví dụ đời thực
+Một hệ thống đặt vé có trường {{veConLai = 10}}. Hai request cùng lúc đọc giá trị 10, đều ghi 9 ⇒ một chỗ vé bị "mất" vô tình. Giả lập 10.000 request đặt vé đồng thời mà không đồng bộ: kết quả {{veConLai}} thường dừng ở 3-7 thay vì 0, sai khoảng 30-70% so với kỳ vọng. Sau khi đặt synchronized vào method đặt vé và chạy lại cùng giả lập: {{veConLai}} đúng 0 mỗi lần, không còn chênh lệch. Chi phí là throughput giảm một chút vì luồng chờ lần lượt, nhưng dữ liệu chính xác là ưu tiên hàng đầu.
+
+### Trả lời mẫu khi phỏng vấn
+"Synchronized là từ khoá dùng để đồng bộ hóa truy cập: mỗi object và mỗi class trong Java đều gắn một khoá bên trong gọi là monitor. Khi vào đoạn synchronized, luồng phải nắm khoá; chỉ một luồng nắm được mỗi lúc, các luồng khác chuyển sang trạng thái BLOCKED và chờ. Synchronized hỗ trợ reentrant: luồng đã nắm khoá có thể vào lại đoạn được bảo vệ bởi cùng khoá. Synchronized method đối tượng nắm khoá của this, còn synchronized static nắm khoá của class. Tôi tránh synchronize trên String literal hoặc Integer vì string pool và autoboxing khiến nhiều đoạn mã vô tình dùng chung khoá; thay vào đó dùng một private final Object làm khoá riêng. Synchronized không khóa dữ liệu, chỉ khóa quyền vào đoạn mã, nên toàn bộ thao tác đọc-ghi-chia sẻ phải nằm trong cùng một block synchronize."
+
+> Senior tip: synchronized giải quyết điều khiển truy cập nhưng không giải quyết mọi thứ: volatile chỉ đảm bảo thấy giá trị mới nhất, không đủ cho phép toán tăng biến (check-then-act vẫn cần synchronized hoặc AtomicInteger); và nhớ bài core-080 về sai lầm synchronize trên String literal — hai chuỗi rỗng "" intern thành cùng một đối tượng, nên synchronize("") trong khắp nơi vô tình đóng băng toàn bộ ứng dụng vì chúng dùng chung một khoá.`,
+  follow: [
+    'Synchronized method đối tượng và synchronized static nắm khoá của đối tượng nào?',
+    'Luồng đã nắm khoá có thể vào lại đoạn synchronize cùng khoá không, gọi là gì?',
+    'Sai lầm kinh điển khi synchronize trên String literal là gì, và điều gì xảy ra với synchronized("")?'
+  ],
+  tags: ['core', 'synchronized', 'monitor', 'intrinsic lock', 'reentrant', 'thread safety']
+},
+{
+  id: 'core-119',
+  topic: 'core',
+  level: 'mid',
+  q: 'Từ khoá this và super dùng để làm gì, và this() / super() trong constructor hoạt động ra sao?',
+  a: `**Tóm tắt:** this là tham chiếu tới đối tượng hiện tại (đối tượng đang được tạo hoặc đang gọi method), còn super là tham chiếu tới đối tượng của class cha. Trong constructor, this() gọi constructor khác của **cùng một class**, và super() gọi constructor của **class cha**; Java luôn gọi constructor cha trước rồi mới chạy constructor con, để class cha khởi tạo trạng thái của mình trước khi con bổ sung phần của mình.
+
+### Hiểu nhanh
+Hãy tưởng tượng một ngôi nhà: tầng trệt (class cha) phải được xây xong và có foundation mới lên được tầng hai (class con). Constructor cha tương đương công việc xây tầng trệt — chạy trước; constructor con mới thêm các phòng của tầng hai sau. Điều cần nắm: **this() và super() chỉ được gọi ở dòng đầu tiên của constructor, và chỉ được gọi một trong hai** — không thể gọi cả hai, không thể đặt ở dòng giữa.
+
+### Cơ chế từng bước
+Khi chạy {{new Oto()}}:
+1. JVM gọi constructor của {{Oto}}. Nếu bạn không viết {{super(...)}}, Java tự chèn {{super()}} không đối số vào dòng đầu.
+2. Constructor {{Oto}} gọi constructor {{PhuongTien}} (cha); nếu {{PhuongTien}} chưa có cha thì gọi {{Object}} — tiếp tục lên tới gốc nhất.
+3. Constructor {{Object}} chạy, khởi tạo field của {{Object}}, chạy instance block (nếu có), rồi thân constructor {{Object}} xong.
+4. Quay lại constructor {{PhuongTien}}: khởi tạo field, chạy instance block, thân constructor {{PhuongTien}}.
+5. Quay lại constructor {{Oto}}: khởi tạo field, chạy instance block, thân constructor {{Oto}}.
+Kết quả: đối tượng được xây từ lớp gốc ra lớp nhỏ nhất; field của cha đã sẵn sàng trước khi con dùng đến.
+
+this phân biệt tên field và tên tham số khi trùng nhau, và dùng để gọi method của chính đối tượng này. super dùng để gọi method hoặc truy cập field của class cha khi chúng bị con ghi đè (override).
+
+~~~java
+class PhuongTien {
+    protected String hangSanXuat;
+    PhuongTien(String hangSanXuat) {
+        this.hangSanXuat = hangSanXuat;   // this phân biệt field và tham số trùng tên
+        System.out.println("Khởi tạo PhuongTien: " + hangSanXuat);
+    }
+}
+
+class Oto extends PhuongTien {
+    private int soChoNgoi;
+    Oto(String hangSanXuat, int soChoNgoi) {
+        super(hangSanXuat);               // gọi constructor cha, phải nằm dòng đầu
+        this.soChoNgoi = soChoNgoi;       // this trỏ đối tượng Oto đang tạo
+        System.out.println("Khởi tạo Oto");
+    }
+
+    void inThongTin() {
+        System.out.println(hangSanXuat + ", " + this.soChoNgoi + " cho ngoi");
+        System.out.println(super.hangSanXuat); // truy cập field của class cha
+    }
+}
+
+// Dùng
+Oto oto = new Oto("Toyota", 5);
+~~~
+
+### Lỗi người mới hay mắc
+1. **Quên super(...) khi class cha không có constructor không đối số:** Triệu chứng: lỗi compile "constructor PhuongTien in class PhuongTien cannot be applied to given types". Vì sao: Java tự chèn {{super()}} không đối số vào dòng đầu constructor con, nhưng class cha chỉ có constructor có tham số ⇒ không khớp. Sửa: viết {{super(...)}} với đối số đúng, đặt ở dòng đầu constructor con.
+2. **Đặt this() hoặc super() không ở dòng đầu:** Triệu chứng: lỗi compile "call to super must be first statement in constructor". Vì sao: constructor cha phải hoàn toàn chạy trước khi con bắt đầu. Sửa: để {{this()}} hoặc {{super()}} ở dòng đầu tiên, trước mọi câu lệnh khác.
+3. **Gọi cả this() và super() trong một constructor:** Triệu chứng: lỗi compile. Vì sao: chỉ được gọi một trong hai; {{this()}} sẽ chuyển qua constructor khác của cùng class, và constructor đó sẽ tiếp tục gọi {{super()}}. Sửa: chọn một, thường là {{this()}} để delegate sang constructor khác của cùng class.
+4. **Tham số trùng tên field mà quên this:** Triệu chứng: field giữ giá trị mặc định (null, 0), sau này gây {{NullPointerException}}. Vì sao: tham số che đậy field, gán {{hangSanXuat = hangSanXuat}} chỉ gán tham số cho chính nó. Sửa: dùng {{this.hangSanXuat = hangSanXuat}}.
+
+### Ví dụ đời thực
+Hệ thống quản lý đội xe có class {{Xe}} (mã xe, nhãn hiệu) và class {{XeTai}} (thêm trọng tải tối đa). Dev mới tạo {{XeTai(String maXe, int trongTai)}} nhưng quên gọi {{super(maXe)}} ⇒ mã xe của mọi xe tải là {{null}}, 100% hóa đơn in thiếu mã xe, ảnh hưởng 500 xe trong đội. Sau khi sửa: {{super(maXe)}} dòng đầu, {{this.trongTai = trongTai}} để phân biệt tham số và field. Hóa đơn sau đó in đúng mã xe, tỷ lệ lỗi về 0. Bài học: constructor cha khởi tạo phần chung, constructor con chỉ bổ sung phần riêng.
+
+### Trả lời mẫu khi phỏng vấn
+"this là tham chiếu tới đối tượng hiện tại, dùng để phân biệt field và tham số trùng tên hoặc gọi method của chính đối tượng này. super là tham chiếu tới đối tượng của class cha, dùng để gọi method hoặc truy cập field của cha khi bị con ghi đè. Trong constructor, this() gọi constructor khác của cùng class, super() gọi constructor của class cha. Java luôn gọi constructor cha trước rồi mới chạy constructor con, nên field của cha sẵn sàng trước khi con dùng. this() và super() chỉ được gọi ở dòng đầu tiên, và chỉ gọi một trong hai. Nếu class cha không có constructor không tham số, constructor con phải tự viết super() với đối số phù hợp."
+
+> Senior tip: kiến thức này là nền tảng để hiểu câu core-032 về viết equals/hashCode cho class trong hệ thống kế thừa — khi đó dùng {{getClass()}} thay vì {{instanceof}} để preserves tính đối xứng của equals giữa class cha và các subclass, tránh việc hai object subclass khác loại coi là bằng nhau.`,
+  follow: [
+    'this() và super() có được đặt ở bất kỳ dòng nào trong constructor không, và có thể gọi cả hai không?',
+    'Khi tạo đối tượng class con, constructor class cha hay class con chạy trước, và tại sao?',
+    'Tại sao viết equals cho class có kế thừa nên dùng getClass() thay vì instanceof?'
+  ],
+  tags: ['core', 'this', 'super', 'constructor', 'inheritance', 'this()', 'super()']
+},
+{
+  id: 'core-120',
+  topic: 'core',
+  level: 'mid',
+  q: 'Toán tử instanceof và ép kiểu (casting) trong Java dùng để làm gì, và khi nào tránh dùng instanceof?',
+  a: `**Tóm tắt:** instanceof kiểm tra xem một đối tượng thực sự là instance của một class hoặc interface nào đó trước khi ép kiểu, giúp tránh {{ClassCastException}}. Từ Java 16, pattern matching instanceof gộp bước kiểm tra và bước ép kiểu vào một câu lệnh. Không nên lạm dụng instanceof để phân loại kiểu — tốt hơn hãy dùng đa hình (method override) của OOP.
+
+### Hiểu nhanh
+Trước khi đưa bức tranh vào khung ảnh, bạn kiểm tra khung có đúng kích thước và hướng. instanceof chính là bước kiểm tra khung trước khi đặt tranh vào. Điều cần nắm: **instanceof kiểm tra kiểu của đối tượng thực sự trên heap**, chứ không phải kiểu khai báo của biến.
+
+### Cơ chế từng bước
+Mỗi object trên heap có header trỏ tới metadata {{Class}} của nó (class pointer). Khi chạy {{obj instanceof String}}, JVM: (1) nhìn đối tượng mà {{obj}} trỏ tới; (2) đọc class pointer trong header; (3) so sánh với metadata {{Class}} của {{String}} (bao gồm class cha và interface); (4) trả {{true}}/{{false}}. Ép kiểu {{(String) obj}} kiểm tra tương tự, sai kiểu thì ném {{ClassCastException}}. Widening (con về cha, {{String}} → {{Object}}) diễn ra ngầm; narrowing (cha về con, {{Object}} → {{String}}) phải viết {{(String)}} và có thể thất bại tại runtime.
+
+Từ Java 16: if (obj instanceof String s) — nếu đúng, {{s}} đã được ép kiểu, dùng được trong khối if đó.
+
+~~~java
+Object obj = "Chao";
+if (obj instanceof String) {
+    String s = (String) obj;
+    System.out.println(s.length());
+}
+if (obj instanceof String s) {
+    System.out.println(s.length());   // s đã được ép kiểu tự động
+}
+// Integer so = (Integer) obj;   // sai: ném ClassCastException vì obj là String
+~~~
+
+### Lỗi người mới hay mắc
+1. **Ép kiểu không dùng instanceof trước:** Triệu chứng: ứng dụng dừng với {{ClassCastException}}. Vì sao: đối tượng thực sự không phải kiểu ép về. Sửa: luôn instanceof kiểm tra trước, hoặc {{try/catch ClassCastException}}.
+2. **Sai tưởng kiểm tra kiểu khai báo của biến:** {{Object obj = "Chao"}} có kiểu khai báo {{Object}} nhưng {{obj instanceof String}} trả {{true}} vì đối tượng thực sự là {{String}}. Vì sao: instanceof xem đối tượng thực sự, không xem kiểu khai báo. Sửa: phân biệt rõ hai kiểu.
+3. **Lạm dụng dãy instanceof nếu-else:** Triệu chứng: code dài, khó bảo trì, thêm loại mới dễ quên cập nhật. Vì sao: vi phạm open-closed. Sửa: dùng đa hình, mỗi lớp override method xử lý của riêng nó.
+
+### Ví dụ đời thực
+Hệ thống xử lý sự kiện tài chính phân loại bằng dãy if (evt instanceof ThanhToanEvent) ... else if (evt instanceof HoanTienEvent) ... với 12 loại. Thêm loại thứ 13, dev quên cập nhật 2 chỗ ⇒ sự kiện mới bị xử lý sai, khoảng 40 giao dịch lỗi mỗi ngày. Refactor: mỗi subclass override {{xuLy()}}, dispatcher chỉ gọi {{evt.xuLy()}}. Code dispatcher giảm khoảng 40%, thêm loại mới không cần chạm dispatcher.
+
+### Trả lời mẫu khi phỏng vấn
+"instanceof dùng để kiểm tra một đối tượng có phải là instance của một class hoặc interface trước khi ép kiểu, tránh ClassCastException. Từ Java 16, pattern matching instanceof gộp kiểm tra và ép kiểu: if (obj instanceof String s) thì biến s đã được ép kiểu, dùng được trong khối if. Ép kiểu: widening (con về cha) diễn ra ngầm và an toàn; narrowing (cha về con) phải viết cast và có thể ném ClassCastException. Tôi hạn chế dãy instanceof nếu-else vì khó bảo trì; tốt hơn dùng đa hình, mỗi lớp tự xử lý. Lưu ý: instanceof kiểm tra đối tượng thực sự trên heap, không phải kiểu khai báo của biến."
+
+> Senior tip: để lên mức senior, xem pattern matching cho switch (Java 21, câu core-057) kết hợp sealed interface — compiler kiểm tra tính toàn vẹn (exhaustiveness), không quên nhánh nào, an toàn hơn dãy instanceof dài.`,
+  follow: [
+    'instanceof kiểm tra kiểu của biến hay kiểu của đối tượng thực sự trên heap?',
+    'Ép kiểu (String) obj khi obj thực sự là Integer xảy ra điều gì?',
+    'Tại sao hạn chế dãy instanceof nếu-else để phân loại kiểu, và pattern matching cho switch (Java 21) giúp gì?'
+  ],
+  tags: ['core', 'instanceof', 'casting', 'ClassCastException', 'pattern matching', 'type']
+},
+{
+  id: 'core-121',
+  topic: 'core',
+  level: 'mid',
+  q: 'Static field, static method và static block hoạt động thế nào? Thứ tự khởi tạo static khi có kế thừa là ra sao, và khi nào nên (không nên) dùng static?',
+  a: `**Tóm tắt:** Static field/method gắn với class chứ không phải instance; static block chạy một lần khi class được nạp, theo thứ tự cha trước con. Dùng static cho hằng số, utility method, singleton holder; tránh static mutable state vì khó test, gây leak trong container, và phá rào chắn module.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Static field**: chỉ có một bản sao cho toàn class, nằm trong đối tượng Class trên heap (không trong instance). Class loader khởi tạo nó khi lần đầu class được sử dụng (new, static method, static field access, reflection, hoặc khởi tạo subclass).
+- **Static method**: không có {{this}}, không thể truy cập instance field/method, không thể override (chỉ hiding). Dùng cho factory, utility, hoặc behavior không phụ thuộc state instance.
+- **Static block**:
+~~~java
+{ System.out.println("init"); }
+~~~
+— code chạy ngay khi class được khởi tạo, theo thứ tự xuất hiện trong file. Dùng cho logic khởi tạo phức tạp không gọn trong khai báo field.
+
+### Thứ tự khởi tạo khi có kế thừa
+1. Static field/block của **lớp cha** chạy trước (theo thứ tự trong file cha).
+2. Static field/block của **lớp con** chạy sau (theo thứ tự trong file con).
+3. Instance field/block/constructor của cha chạy khi {{new Child()}}.
+4. Instance field/block/constructor của con chạy.
+
+~~~java
+class Parent {
+    static { System.out.println("Parent static"); }
+    static int p = initP();
+    static int initP() { System.out.println("Parent p=10"); return 10; }
+}
+class Child extends Parent {
+    static { System.out.println("Child static"); }
+    static int c = initC();
+    static int initC() { System.out.println("Child c=20"); return 20; }
+}
+new Child();
+// Output:
+// Parent static
+// Parent p=10
+// Child static
+// Child c=20
+~~~
+
+### Hình minh hoạ: static initialization order
+
+~~~seq
+title: Thứ tự static init khi có kế thừa
+actors: ClassLoader | Parent class | Child class
+ClassLoader -> Parent class: load & init (static field/block)
+Parent class -> Child class: init (static field/block)
+Child class -> Child class: instance init khi new Child()
+~~~
+
+### Lỗi người mới hay mắc
+1. **Static mutable state**:
+~~~java
+static List<String> cache = new ArrayList<>();
+~~~
+— trong container (Tomcat, Spring) class loader có thể load lại class, static field giữ state cũ, gây leak hoặc dữ liệu dính nhau giữa deployment. Sửa: dùng bean Spring scope singleton, hoặc {{ThreadLocal}} nếu cần per-thread.
+2. **Gọi instance method trong static block**:
+~~~java
+static { service.doSomething(); }
+~~~
+— {{service}} chưa inject được lúc này, hoặc nếu là static field của class khác thì phụ thuộc thứ tự load class (brittle). Sửa: dùng {{@PostConstruct}} hoặc lazy init.
+3. **Static field giữ reference lớn**:
+~~~java
+static final Map<String, BigObject> BIG_CACHE = ...
+~~~
+— class không bao giờ bị unload, BigObject sống suốt vòng đời JVM, gây OOM. Sửa: dùng cache có eviction (Caffeine) hoặc weak reference.
+
+### Ví dụ đời thực
+Một service dùng:
+~~~java
+static Map<String, Connection> pool = new HashMap<>();
+~~~
+để pool connection. Khi reload ứng dụng (hot deploy) trong Tomcat, class loader cũ không unload vì static map vẫn giữ reference, dẫn đến PermGen/Metaspace OOM sau vài lần deploy. Sửa: chuyển pool sang bean Spring {{@Bean(destroyMethod="close")}}, dùng HikariCP có lifecycle đúng, static field chỉ còn giữ hằng số config.
+
+### Trả lời mẫu khi phỏng vấn
+"Static field và method thuộc về class, không phải instance. Static block chạy một lần khi class được load, cha trước con. Tôi dùng static cho hằng số (static final), utility method không state, và pattern singleton holder (static nested class). Tôi tránh static mutable state vì trong container nó gây memory leak khi class loader không unload được, và làm code khó test vì state chung giữa các test. Nếu cần state dùng chung, tôi dùng bean Spring scope singleton hoặc cache có eviction."
+
+> Senior tip: trong code review, thấy {{static}} field non-final là cờ đỏ — hãy hỏi "tại sao không dùng Spring bean hoặc cache có TTL?". Với singleton, ưu tiên static nested holder class (lazy, thread-safe nhờ JVM) thay vì {{synchronized}} hay {{double-checked locking}}.`,
+  follow: [
+    'Vì sao static nested holder class là cách singleton lazy thread-safe không cần synchronized?',
+    'Static block ném exception thì class sau đó bị lỗi gì (NoClassDefFoundError vs ExceptionInInitializerError)?',
+    'Làm sao test code có static state mà không bị side effect giữa các test?'
+  ],
+  tags: ['core', 'static', 'class loading', 'initialization', 'singleton'],
+},
+{
+  id: 'core-122',
+  topic: 'core',
+  level: 'mid',
+  q: 'Interface và abstract class khác nhau thế nào? Default method giúp gì, khi nào chọn cái nào, và diamond problem được giải quyết ra sao?',
+  a: `**Tóm tắt:** Interface định nghĩa contract (hành vi), cho phép multiple implementation; abstract class có state, constructor, và non-public member, chỉ single inheritance. Default method (Java 8+) cho phép mở rộng interface cũ mà không phá vỡ class đã implement. Diamond problem: class win, rồi specific interface win, cuối cùng compiler bắt override.
+
+### Interface vs Abstract class
+| Tiêu chí | Interface | Abstract class |
+|---|---|---|
+| Kế thừa | {{implements}} nhiều interface | {{extends}} tối đa 1 class |
+| Field | Chỉ {{static final}} (hằng số) | Instance field, constructor |
+| Method | {{public}} (default/static/private) | Bất kỳ access modifier |
+| State | Không | Có |
+| Binary compat | Thêm default method an toàn | Thêm abstract method phá subclass |
+
+### Default method
+- Default method:
+~~~java
+default void log() { ... }
+~~~
+— cung cấp implementation mặc định, class implement có thể override.
+- Dùng để **tiến hóa API**: thêm method vào {{Collection}}, {{Iterable}} ({{stream()}}, {{forEach()}}) mà không làm vỡ hàng triệu class đã implement.
+- Không thể truy cập private field của class implement (chỉ dùng method public/protected khác).
+- Static method trong interface: utility gắn liền interface ({{Stream.of}}, {{Comparator.naturalOrder()}}), không kế thừa được.
+
+### Diamond problem
+~~~java
+interface A { default void m() { System.out.println("A"); } }
+interface B { default void m() { System.out.println("B"); } }
+class C implements A, B { 
+    @Override public void m() { A.super.m(); } // bắt buộc override, chọn A hoặc B
+}
+~~~
+Quy tắc giải quyết (JLS 9.4.1):
+1. **Class win**: nếu class (hoặc cha) có method cụ thể (non-abstract), dùng của class.
+2. **Subinterface win**: interface con cụ thể hơn thắng interface cha (ví dụ {{List}} thắng {{Collection}}).
+3. **Compile error**: nếu vẫn conflict, compiler bắt class phải {{@Override}} và chọn rõ bằng {{A.super.m()}}.
+
+### Khi nào chọn abstract class
+- Cần **state chung** (field) hoặc **constructor** khởi tạo state.
+- Cần **non-public method** (protected helper cho subclass).
+- Template method pattern: method {{final}} gọi abstract hook.
+- Base class cho hierarchy chặt (entity base, handler base).
+
+### Khi nào chọn interface
+- Định nghĩa **contract** (capability), không quan tâm implementation.
+- Cần multiple implementation ({{Comparable}}, {{Serializable}}, {{AutoCloseable}}).
+- API công khai muốn binary compatibility khi mở rộng.
+
+### Lỗi người mới hay mắc
+1. **Dùng abstract class như utility**:
+~~~java
+abstract class StringUtils { static ... }
+~~~
+— không thể kế thừa gì thêm, chỉ gây rối. Dùng interface static method hoặc class final có private constructor.
+2. **Quên override khi implement 2 interface có default trùng tên**: compiler báo lỗi, phải override và chọn {{Interface.super.method()}}.
+3. **Đặt logic nghiệp vụ phức tạp trong default method**: default method khó test độc lập, nên tách ra helper class.
+
+### Ví dụ đời thực
+Thư viện nội bộ có interface {{PaymentGateway}} dùng ở 14 service. Thêm method {{refund()}} làm vỡ biên dịch mọi class implement. Team chuyển sang {{default refund()}} ném {{UnsupportedOperationException}} kèm thông báo rõ, rồi từng service bổ sung dần — không cần phát hành đồng loạt. Sau đó một service implement đồng thời {{PaymentGateway}} và {{Auditable}} — cả hai có {{default describe()}} → lỗi biên dịch, buộc class phải override và chọn {{PaymentGateway.super.describe()}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Interface định nghĩa contract, cho phép một class đóng nhiều vai trò; abstract class chia sẻ state và constructor, chỉ đơn kế thừa. Default method cho phép thêm method vào interface đã public mà không phá vỡ class cũ (binary compatibility). Diamond problem: class win, subinterface win, còn lại bắt override. Tôi mặc định dùng interface cho API mới; chỉ dùng abstract class khi thực sự cần state, constructor, hoặc method non-public."
+
+> Senior tip: nếu thấy interface có quá nhiều default method phức tạp, cân nhắc tách thành abstract class helper + interface mảnh. Với monolith đang tách microservice, interface rõ ràng giúp cắt module dễ dàng hơn.`,
+  follow: [
+    'Default method có thể override Object method (equals, hashCode, toString) không?',
+    'Static method trong interface có được kế thừa không?',
+    'Vì sao Java không cho phép interface có instance field non-final?'
+  ],
+  tags: ['core', 'interface', 'abstract class', 'default method', 'diamond problem'],
+},
+{
+  id: 'core-123',
+  topic: 'core',
+  level: 'mid',
+  q: 'Final variable, final method, final class và effectively final khác nhau thế nào? Vì sao lambda bắt biến phải effectively final?',
+  a: `**Tóm tắt:** {{final}} variable (primitive/reference) chỉ gán một lần; {{final}} method không cho override; {{final}} class không cho kế thừa. {{effectively final}} là biến local không có từ khóa final nhưng thực tế không bị gán lại sau khởi tạo — lambda chỉ capture được biến effectively final.
+
+### Final variable
+- **Primitive**: giá trị không đổi sau khi gán ({{final int MAX = 100;}}).
+- **Reference**: con trỏ không đổi, nhưng **object được trỏ tới vẫn có thể mutate** ({{final List<String> list = new ArrayList<>(); list.add("a"); // OK}}).
+- Field {{final}} có đảm bảo của Java Memory Model: sau constructor xong, thread khác thấy giá trị đúng nếu object publish an toàn (không leak {{this}} trong constructor).
+
+### Final method
+- Không cho subclass override. Dùng để **khóa thuật toán** trong template method:
+~~~java
+final void process() { validate(); doWork(); audit(); }
+~~~
+— subclass chỉ override {{doWork()}}.
+- {{private}} method ngầm là final (không kế thừa được).
+
+### Final class
+- Không cho kế thừa ({{String}}, {{Integer}}, {{record}}). Dùng khi thiết kế không mong muốn subclass phá vỡ invariant (immutable, security-sensitive).
+- Record ngầm final.
+
+### Effectively final và lambda
+~~~java
+int count = 0;
+Runnable r = () -> System.out.println(count); // OK: count effectively final
+// count++; // nếu bỏ comment: lỗi compile "Variable used in lambda expression should be final or effectively final"
+~~~
+- Lambda capture **giá trị tại thời điểm tạo** (copy value), không capture biến. Nếu biến đổi sau, lambda vẫn thấy giá trị cũ → hành vi gây nhầm lẫn.
+- Field của enclosing object ({{this.field}}) **không** bị ràng buộc effectively final; lambda giữ {{this}} và đọc field mới mỗi lần.
+- Mảng một phần tử:
+~~~java
+final int[] holder = {0};
+~~~
+là workaround cũ để capture mutable state — hiện nay ưu tiên {{AtomicInteger}} hoặc thiết kế lại.
+
+### Hình minh hoạ: lambda capture effectively final
+
+~~~seq
+title: Lambda capture effectively final variable
+actors: Method frame | Lambda object | Heap
+Method frame -> Lambda object: copy giá trị count=0 (không copy biến)
+Lambda object -> Heap: lưu giá trị 0 trong field ẩn
+Method frame -> Method frame: count++ (nếu cho phép) -> lambda vẫn thấy 0
+~~~
+
+### Lỗi người mới hay mắc
+1. **Final reference ≠ immutable object**:
+~~~java
+final List<String> list = ...;
+list.add("x"); // OK
+~~~
+— nhiều dev nghĩ final bảo vệ cả object. Sửa: dùng {{List.copyOf}} hoặc immutable collection.
+2. **Gán lại biến trong vòng lặp rồi dùng lambda**:
+~~~java
+for (String s : list) {
+    String name = s;
+    runLater(() -> log(name));
+}
+~~~
+— {{name}} gán lại mỗi vòng, không effectively final. Sửa: {{final String name = s;}} trong vòng lặp.
+3. **Quên final field trong immutable class**: constructor xong nhưng {{this}} đã leak (gọi override method, đăng ký listener) → thread khác thấy field final chưa gán (null/0).
+
+### Ví dụ đời thực
+Batch xử lý đơn hàng dùng:
+~~~java
+for (Order o : orders) {
+    String id = o.getId();
+    executor.submit(() -> process(id));
+}
+~~~
+— {{id}} được gán lại mỗi vòng, không effectively final, compile error. Dev sửa bằng {{final String id = o.getId();}} trong vòng lặp. Sau đó refactor sang:
+~~~java
+orders.forEach(o -> executor.submit(() -> process(o.getId())));
+~~~
+— lambda capture {{o}} (effectively final vì parameter của forEach), gọn và an toàn hơn.
+
+### Trả lời mẫu khi phỏng vấn
+"Final variable: primitive không đổi giá trị, reference không đổi con trỏ (nhưng object vẫn mutate được). Final method: không cho override, dùng khóa thuật toán template method. Final class: không cho kế thừa. Effectively final: biến local không có từ khóa final nhưng thực tế không gán lại — lambda bắt buộc capture giá trị chứ không capture biến, để tránh hành vi lạ khi biến đổi sau khi lambda tạo. Tôi dùng final field cho immutable class, final method cho template method, final class cho value object/security. Với lambda trong vòng lặp, tôi khai báo final biến cục bộ hoặc dùng forEach."
+
+> Senior tip: bật cảnh báo IDE "Variable used in lambda expression should be final or effectively final" thành error. Trong code review, thấy {{final List<T> list = ...}} mà không copy hoặc unmodifiable là dấu hiệu nhầm final reference với immutable object.`,
+  follow: [
+    'Vì sao biến local capture phải effectively final, mà field của object thì không?',
+    'Final field giúp gì cho việc publish object an toàn giữa các thread?',
+    'Mảng một phần tử {{final int[] holder = new int[1]}} là workaround gì, hiện nay thay bằng gì?'
+  ],
+  tags: ['core', 'final', 'effectively final', 'lambda', 'immutable'],
+},
+{
+  id: 'core-124',
+  topic: 'core',
+  level: 'mid',
+  q: 'Enum trong Java có những đặc điểm gì? Vì sao enum singleton an toàn, enum state machine gọn nhẹ, và không bao giờ persist ordinal() ra DB?',
+  a: `**Tóm tắt:** Enum là class final với tập instance cố định, được khởi tạo một lần khi load class. Enum có thể có field, constructor, method riêng cho từng hằng, nên hợp làm singleton thread-safe, state machine nhỏ, và dùng EnumMap/EnumSet nhanh. Không persist ordinal() vì thêm/sửa enum làm lệch dữ liệu — dùng name() hoặc code tự định nghĩa.
+
+### Đặc điểm cơ bản
+- Enum declaration:
+~~~java
+enum Status { NEW, PROCESSING, DONE }
+~~~
+— mỗi hằng là một instance của class {{Status}}.
+- Enum ngầm {{final}}, không cho extends, tự động implements {{Serializable}}, {{Comparable}} (theo thứ tự khai báo).
+- Constructor **private** (hoặc package-private), chỉ JVM gọi khi load class.
+- Có thể khai báo field, method, abstract method bắt buộc mỗi hằng implement.
+
+### Enum singleton
+~~~java
+enum Singleton { INSTANCE; void doWork() {} }
+~~~
+- Thread-safe, serialization-safe (JVM đảm bảo), reflection-safe (constructor private), lazy init (chỉ khởi tạo khi dùng {{Singleton.INSTANCE}}).
+- Cách đơn giản nhất được khuyến nghị (Effective Java Item 3).
+
+### Enum state machine
+~~~java
+enum OrderState {
+    CREATED { @Override OrderState next() { return PAID; } },
+    PAID    { @Override OrderState next() { return SHIPPED; } },
+    SHIPPED { @Override OrderState next() { return DELIVERED; } },
+    DELIVERED { @Override OrderState next() { return this; } };
+    abstract OrderState next();
+}
+~~~
+- Mỗi state là instance, method abstract ép buộc implement chuyển tiếp.
+- Dễ thêm validation, logging, side effect trong từng state.
+- Không dùng cho state machine phức tạp nhiều transition điều kiện — dùng thư viện hoặc pattern khác.
+
+### EnumMap / EnumSet
+- {{EnumMap<K,V>}}: backing là mảng {{V[]}}, index = {{key.ordinal()}}; O(1) không hash, không collision, memory nhỏ, duyệt theo thứ tự khai báo.
+- {{EnumSet}}: bitset (long cho ≤ 64 enum, mảng long cho > 64); {{allOf}}, {{noneOf}}, {{range}}, {{complement}} cực nhanh.
+- So với {{HashMap}}/{{HashSet}}: nhanh hơn 2-10x, ít GC, không cần hashCode/equals.
+
+### Vì sao không persist ordinal()
+- {{ordinal()}} trả về index khai báo (0-based). Thêm enum ở giữa hoặc đổi thứ tự ⇒ tất cả dữ liệu cũ sai nghĩa.
+- Ví dụ: {{Status.NEW=0, PROCESSING=1}}; thêm {{PENDING}} ở giữa ⇒ {{PROCESSING}} thành 2, dữ liệu cũ {{PROCESSING}} (1) giờ thành {{PENDING}}.
+- Giải pháp: persist {{name()}} (String) hoặc code tự định nghĩa {{code}} (String/Int) trong enum field.
+
+### Lỗi người mới hay mắc
+1. **Dùng ordinal() trong logic nghiệp vụ**: {{if (status.ordinal() > 1) ...}} — thêm enum làm logic sai lặng lẽ. Sửa: dùng {{name()}} hoặc enum có field {{priority}}.
+2. **Quên switch exhaustive**: thêm enum mới mà không cập nhật switch. Dùng switch expression (Java 12+) để compiler bắt exhaustive.
+3. **Lombok @Data trên enum**: sinh getter/setter cho field enum, phá vỡ tính bất biến của hằng enum. Không dùng Lombok trên enum.
+
+### Ví dụ đời thực
+Bảng {{orders}} lưu trạng thái bằng {{@Enumerated(EnumType.ORDINAL)}} (mặc định JPA nếu không khai báo). Một dev thêm {{PENDING_REVIEW}} vào **giữa** enum → mọi đơn cũ có ordinal từ 3 trở đi bị đọc thành trạng thái kế tiếp: khoảng 180.000 đơn "SHIPPED" hiển thị thành "DELIVERED", vài trăm khách nhận email xác nhận giao hàng sai. Khắc phục: rollback, migration chuyển cột sang chuỗi, dùng {{@Enumerated(EnumType.STRING)}} hoặc {{AttributeConverter}} với mã ổn định ({{"SHP"}}, {{"DLV"}}); thêm ArchUnit rule cấm {{EnumType.ORDINAL}}.
+
+### Trả lời mẫu khi phỏng vấn
+"Enum trong Java là class final với tập instance cố định, khởi tạo một lần khi load class. Enum có thể có field, constructor, method riêng cho từng hằng, nên hợp làm singleton thread-safe miễn phí, state machine nhỏ (mỗi state tự khai báo next()), và dùng EnumMap/EnumSet nhanh nhờ mảng index theo ordinal. Nhưng tôi không bao giờ lưu ordinal ra DB hay message: chỉ cần chèn một hằng vào giữa là toàn bộ dữ liệu cũ đọc sai mà không có lỗi nào. Tôi lưu name, hoặc tốt hơn là một mã ổn định qua AttributeConverter để còn đổi tên hằng được."
+
+> Senior tip: trong JPA, map enum bằng {{@Enumerated(EnumType.STRING)}} (lưu name) hoặc {{AttributeConverter}} cho code tùy chỉnh; **không bao giờ** dùng {{EnumType.ORDINAL}}. Với state machine phức tạp, cân nhắc thư viện như Squirrel hoặc tự viết nhưng tách logic transition ra class riêng.`,
+  follow: [
+    'Vì sao EnumMap nhanh hơn HashMap cho key enum?',
+    'Enum singleton có nhược điểm gì so với static holder?',
+    'Làm sao migrate dữ liệu đã lưu ordinal() sang code/name an toàn?'
+  ],
+  tags: ['core', 'enum', 'EnumMap', 'EnumSet', 'singleton', 'state machine', 'ordinal'],
+},
+{
+  id: 'core-125',
+  topic: 'core',
+  level: 'mid',
+  q: 'Garbage Collector trong Java hoạt động thế nào? Giải thích khái niệm generation, Minor/Full GC, GC roots, và khi nào object đủ điều kiện bị thu hồi.',
+  a: `**Tóm tắt:** GC tự động giải phóng bộ nhớ của object không còn dùng tới. Heap chia thành **Young Generation** (Eden + 2 Survivor) và **Old Generation**; object mới sinh ở Eden, sống sót qua nhiều Minor GC thì được promote lên Old. **GC roots** (local variable trong stack, static field, thread đang chạy, JNI reference) là điểm xuất phát — object không thể tới từ root nào thì bị coi là rác.
+
+### Hiểu nhanh
+Hình dung heap như một khu vườn trẻ em (Young Gen) và khu người già (Old Gen). Đồ chơi mới mua về đặt ở khu trẻ; nếu trẻ còn chơi sau vài lần dọn dẹp (Minor GC) thì chuyển sang khu người già. Người dọn (GC) bắt đầu từ các "cây gốc" (GC roots) — nếu một đồ chơi không có dây dính tới cây gốc nào thì coi là rác và vứt bỏ.
+
+### Cơ chế từng bước
+- **Object allocation**: Object mới thường cấp phát trong **Eden** (khu Young Gen). Khi Eden đầy → trigger **Minor GC**.
+- **Minor GC**: Chỉ dọn Young Gen. Dùng thuật toán **copying** — copy object còn sống từ Eden + Survivor này sang Survivor kia (to = 0 hoặc 1), dọn sạch Eden và Survivor cũ. Object sống sót đủ số lần (mặc định 15, tùy '-XX:MaxTenuringThreshold') được **promote** lên Old Gen. Minor GC nhanh (ms) và thường xuyên.
+- **Major/Full GC**: Dọn Old Gen (và thường cả Young Gen). Dùng thuật toán **mark-sweep-compact** hoặc **mark-compact** (G1, ZGC, Shenandoah). Chậm hơn (có thể trăm ms đến giây), gây **Stop-the-world** (STW) — dừng tất cả thread ứng dụng.
+- **GC Roots**: Bộ GC bắt đầu quét từ các root: (1) biến local/reference trong stack của thread đang chạy, (2) static field của class đã load, (3) thread đang alive, (4) JNI reference (native code), (5) synchronized lock object, (6) classloader/system class. Object không đi được đường từ root nào → **unreachable** → thu hồi.
+- **Finalization**: Object có {{finalize()}} (deprecated) không thu hồi ngay, phải qua 2 chu kỳ GC (xem core-005). Hiện đại dùng {{Cleaner}} hoặc {{try-with-resources}}.
+
+### Sơ đồ luồng object qua các generation
+~~~flow
+title: Object lifecycle qua GC generations
+dir: TB
+eden[Eden Space] -> s1[Survivor To]: Minor GC, copy object sống
+s0[Survivor From] -> s1: Minor GC, copy object sống
+s1 -> old[Old Generation]: đủ tuổi (tenuring)
+old --> fgc[Full GC: mark-sweep-compact]: khi Old đầy
+~~~
+
+### Code minh hoạ: object đủ điều kiện GC
+~~~java
+public class GCDemo {
+    static Object staticRef;              // GC root: static field
+
+    void method() {
+        Object localRef = new Object();   // local variable trên stack = GC root
+        // localRef còn dùng ở đây → reachable
+    }                                     // method kết thúc → localRef mất → object unreachable
+
+    void leakExample() {
+        staticRef = new Object();         // gán vào static → object không bao giờ GC được (leak)
+    }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Giữ reference không cần thiết (memory leak logic)**: static collection/map giữ object lâu dài, listener không unregister, ThreadLocal không remove. Khắc phục: {{weak reference}}, cleanup trong {{@PreDestroy}}, {{ThreadLocal.remove()}}.
+2. **Tạo object rác trong vòng lặp nóng**: {{String s = ""; for(...) s += x;}} tạo hàng nghìn String trung gian → Young Gen đầy nhanh, Minor GC liên tục. Khắc phục: {{StringBuilder}}, object pooling.
+3. **Tuning GC sai chỗ**: Đặt {{-Xms -Xmx}} quá nhỏ cho app lớn → Full GC liên tục; hoặc không hiểu pause time target. Khắc phục: đo bằng GC log ({{-Xlog:gc*}}), chọn GC phù hợp (G1 cho heap 4-32GB, ZGC/Shenandoah cho heap lớn low-latency).
+
+### Ví dụ đời thực
+Service xử lý đơn hàng tạo {{OrderDTO}} trong vòng lặp 50.000 lần/phút, mỗi DTO chứa {{List<Item>}} mới. Young Gen (512MB) đầy sau 2 phút → Minor GC mỗi 2 giây, STW 40ms, CPU GC 15%. Profiler (async-profiler, JFR) cho thấy allocation rate 1.2 GB/s. Sửa: tái dùng {{OrderDTO}} builder, {{List}} dùng {{ArrayList}} với capacity ước lượng, bật {{-XX:+UseStringDeduplication}} cho field mô tả. Kết quả: allocation rate giảm 60%, Minor GC 30 giây/lần, STW < 10ms, CPU GC < 3%.
+
+### Trả lời mẫu khi phỏng vấn
+"Java GC quản lý bộ nhớ tự động bằng cách chia heap thành Young Gen (Eden, 2 Survivor) và Old Gen. Object mới sinh ở Eden; khi Eden đầy, Minor GC copy object còn sống sang Survivor, object đủ tuổi promote lên Old Gen. Full GC dọn Old Gen, chậm hơn và gây Stop-the-world. GC bắt đầu từ GC roots: biến local trên stack, static field, thread, JNI reference. Object không reachable từ root nào thì bị thu hồi. Tôi từng gặp leak do static map giữ session không bao giờ xoá — heap đầy, Full GC liên tục. Sửa bằng WeakHashMap và cleanup job. Với app latency-critical tôi chọn G1 hoặc ZGC, set {{-Xms -Xmx}} bằng nhau, bật GC log để theo dõi."
+
+> Senior tip: **Đừng đoán, hãy đo**. Bật {{-Xlog:gc*:file=gc.log:time,uptime,level,tags}} và xem bằng GCeasy hoặc JFR. Với heap > 4GB, cân nhắc ZGC/Shenandoah (pause < 10ms). Luôn set {{-Xms}} = {{-Xmx}} để tránh resize heap lúc chạy. Và nhớ: object có {{finalize()}} sống qua 2 GC cycle — đừng dùng nữa.`,
+
+  follow: [
+    'Vì sao Minor GC dùng thuật toán copying còn Full GC dùng mark-sweep-compact?',
+    'G1 khác Parallel GC ở điểm nào, và khi nào chọn ZGC/Shenandoah?',
+    'Làm sao phân biệt memory leak do code (logic giữ reference) vs leak do native/JNI?'
+  ],
+  tags: ['core', 'GC', 'garbage collection', 'generation', 'Minor GC', 'Full GC', 'GC roots', 'memory leak'],
+},
+{
+  id: 'core-126',
+  topic: 'core',
+  level: 'mid',
+  q: 'Từ khoá {{volatile}} đảm bảo cái gì trong đa luồng? Khác {{synchronized}} ra sao, và khi nào dùng volatile đủ, khi nào cần synchronized?',
+  a: `**Tóm tắt:** {{volatile}} đảm bảo **visibility** (thay đổi của thread này thấy ngay ở thread khác) và **ordering** (cấm reordering dòng lệnh quanh volatile read/write), nhưng **KHÔNG** đảm bảo **atomicity** (thao tác đọc-sửa-ghi như {{i++}} không an toàn). {{synchronized}} đảm bảo cả ba: visibility, ordering, atomicity (mutual exclusion).
+
+### Hiểu nhanh
+Hình dung hai nhân viên (thread) cùng nhìn một bảng trắng (biến shared). {{volatile}} giống việc "mỗi lần viết xong phải hô to cho kia biết ngay" — nhìn thấy mới nhất, nhưng nếu hai người cùng sửa một con số cùng lúc thì vẫn loạn. {{synchronized}} giống "một người giữ chìa khóa phòng, người kia phải chờ" — chỉ một người được sửa tại một thời điểm.
+
+### Cơ chế từng bước
+- **Visibility**: Khi thread A ghi vào {{volatile}} field, JVM **flush** giá trị từ cache/L1/L2 của core A xuống **main memory** (hoặc làm cho core khác invalidate cache line). Thread B đọc {{volatile}} field sẽ **load** từ main memory (hoặc nhận cache line đã invalidated) → thấy giá trị mới nhất.
+- **Ordering (happens-before)**: {{volatile write}} **happens-before** {{volatile read}} cùng biến. Compiler/JIT/CPU **không được reorder** lệnh ghi/đọc volatile qua nhau, cũng không được di chuyển lệnh non-volatile qua volatile boundary. Điều này bảo vệ pattern "double-checked locking" hoặc flag dừng thread.
+- **Không atomic**: {{volatile int count; count++;}} thực chất là 3 bước: read, increment, write. Hai thread cùng làm → lost update. Cần {{AtomicInteger}} hoặc {{synchronized}}.
+
+### Khi nào volatile đủ
+- **Flag dừng/running**: {{volatile boolean running}}: vòng lặp {{while (running)}} chỉ đọc, method {{stop()}} gán {{running = false}} — chỉ ghi một lần, đọc nhiều.
+- **Trạng thái đơn giản không phụ thuộc giá trị cũ**: {{volatile int status;}} (chỉ set 0/1/2, không ++).
+- **Double-checked locking (Java 5+)**: {{volatile Singleton instance;}} đảm bảo instance được publish đầy đủ trước khi thread khác thấy.
+
+### Khi nào CẦN synchronized (hoặc Atomic/Lock)
+- **Read-modify-write**: {{count++}}, {{list.add()}}, {{map.put()}} — thao tác phụ thuộc giá trị cũ.
+- **Compound action**: Kiểm tra rồi hành động ({{if (map.get(key) == null) map.put(key, val);}}) — phải atomic toàn bộ.
+- **Invariant phức tạp**: Cập nhật nhiều field cùng lúc phải nhất quán ({{balance -= amount; txnCount++;}}).
+
+### Sơ đồ so sánh
+~~~flow
+title: volatile vs synchronized - đảm bảo gì?
+dir: TB
+v[volatile] -> v1[Visibility ✓]
+v -> v2[Ordering ✓]
+v -> v3[Atomicity ✗]
+s[synchronized] -> s1[Visibility ✓]
+s -> s2[Ordering ✓]
+s -> s3[Atomicity ✓]
+group volatile: v, v1, v2, v3
+group synchronized: s, s1, s2, s3
+~~~
+
+### Code minh hoạ: flag dừng thread (volatile đủ) vs counter (cần atomic)
+~~~java
+class TaskRunner implements Runnable {
+    private volatile boolean running = true;   // volatile đủ: chỉ ghi false một lần
+    private final AtomicInteger processed = new AtomicInteger(); // cần atomic: ++
+
+    public void run() {
+        while (running) {
+            doWork();
+            processed.incrementAndGet();       // atomic
+        }
+    }
+    public void shutdown() { running = false; }
+    public int getProcessed() { return processed.get(); }
+}
+~~~
+
+### Lỗi người mới hay mắc
+1. **Dùng volatile cho counter**: {{volatile int i; i++;}} — bị lost update. Sửa: {{AtomicInteger}} hoặc {{LongAdder}}.
+2. **Dùng volatile cho compound action**: {{if (!volatileFlag)}} rồi mới {{volatileFlag = true; init();}} — race condition. Sửa: {{synchronized}} hoặc {{AtomicReference.compareAndSet}}.
+3. **Quên volatile cho flag dừng thread**: Thread đọc flag trong vòng lặp không thấy thay đổi (JIT hoisting). Sửa: thêm {{volatile}}.
+4. **Lạm dụng synchronized khi volatile đủ**: Gây contention không cần thiết. Ví dụ flag {{running}} chỉ set false một lần — volatile nhẹ hơn.
+
+### Ví dụ đời thực
+Một service cache cấu hình dùng {{volatile Map<String, Config> configMap;}} và reload bằng {{configMap = new HashMap<>(...);}} (gán reference mới). Đọc ({{configMap.get(key)}}) không cần lock nhờ volatile — thread thấy map mới ngay lập tức. Pattern này gọi là **immutable snapshot + volatile publish**, rất phổ biến cho config hot-reload. Nếu dev sửa thành {{configMap.put(key, val);}} (mutate map) thì cần {{ConcurrentHashMap}} hoặc lock, vì volatile chỉ bảo vệ reference gán, không bảo vệ nội dung map.
+
+### Trả lời mẫu khi phỏng vấn
+"Volatile đảm bảo visibility và ordering: ghi volatile flush ra main memory, đọc volatile load từ main memory, và JIT/CPU không reorder lệnh quanh volatile. Nhưng volatile KHÔNG làm cho i++ thành atomic — đó vẫn là ba bước read-inc-write. Vì vậy tôi dùng volatile cho flag đơn giản (running, shutdown, config snapshot), còn counter hay compound action thì dùng AtomicInteger/LongAdder hoặc synchronized. Sự khác biệt chính: synchronized còn cung cấp mutual exclusion (chỉ một thread vào critical section), volatile không."
+
+> Senior tip: Pattern **volatile + immutable object** (như snapshot config) là cách nhẹ nhàng nhất để share dữ liệu giữa thread. Đừng tự viết lock-free phức tạp — dùng {{java.util.concurrent}} ({{ConcurrentHashMap}}, {{Atomic*}}, {{LongAdder}}, {{CopyOnWriteArrayList}}). Với Java 9+, {{VarHandle}} cung cấp fine-grained control nếu cần, nhưng 99% trường hợp {{volatile}} + {{Atomic*}} đã đủ.
+  `,
+  follow: [
+    'Vì sao double-checked locking cần volatile (Java 5+) mà trước đó không làm được?',
+    'volatile long/double có atomic không trên 32-bit JVM?',
+    'Happens-before rule nào khác ngoài volatile write-read?'
+  ],
+  tags: ['core', 'volatile', 'visibility', 'ordering', 'atomicity', 'synchronized', 'Java Memory Model', 'happens-before'],
+},
+{
+  id: 'core-127',
+  topic: 'core',
+  level: 'mid',
+  q: '{{ExecutorService}}, thread pool và {{Future}} dùng như thế nào? Sự khác biệt giữa {{execute}}, {{submit}}, {{invokeAll}}, và cách shutdown an toàn?',
+  a: `**Tóm tắt:** {{ExecutorService}} quản lý thread pool, tách biệt "việc làm" ({{Runnable}}/{{Callable}}) khỏi "cách chạy" (pool size, queue, rejection). {{execute}} chạy {{Runnable}} không trả kết quả; {{submit}} chạy {{Runnable}}/{{Callable}} trả {{Future}}; {{invokeAll}} chạy nhiều task chờ tất cả xong. Shutdown an toàn: {{shutdown()}} → chờ task chạy xong → {{awaitTermination}} → {{shutdownNow()}} nếu còn kẹt.
+
+### Hiểu nhanh
+Hình dung nhà hàng: **task** là món ăn khách gọi, **thread** là đầu bếp, **ExecutorService** là quản lý ca. {{execute}} = "làm đi, không cần báo xong". {{submit}} = "làm xong báo cho tôi (trả vé số - Future)". {{invokeAll}} = "làm hết mẻ này mới tính xong ca". Shutdown = "đóng cửa: không nhận đơn mới, chờ đầu bếp nấu xong đơn đang làm, ép họ thôi việc nếu quá lâu".
+
+### Các loại thread pool phổ biến ({{Executors}} factory)
+| Factory | Đặc điểm | Dùng khi nào |
+|---|---|---|
+| {{newFixedThreadPool(n)}} | n thread cố định, queue không giới hạn ({{LinkedBlockingQueue}}) | Task CPU-bound, số lượng ổn định |
+| {{newCachedThreadPool()}} | Tạo thread mới khi cần, thread idle 60s thì chết, queue {{SynchronousQueue}} (hàng đợi 0) | Task I/O-bound, burst ngắn, không muốn queue tích tụ |
+| {{newSingleThreadExecutor()}} | 1 thread, queue không giới hạn, task chạy tuần tự | Cần thứ tự thực thi chắc chắn (serialization) |
+| {{newScheduledThreadPool(n)}} | Hỗ trợ {{schedule}}, {{scheduleAtFixedRate}}, {{scheduleWithFixedDelay}} | Task định kỳ, delayed |
+| **Custom** ({{ThreadPoolExecutor}}) | Kiểm soát core/max, queue type, {{RejectedExecutionHandler}}, {{ThreadFactory}} | Production: cần giới hạn queue, monitor, naming thread |
+
+### submit vs execute vs invokeAll
+- {{execute(Runnable)}}: Không trả kết quả, exception ném ra **uncaught exception handler** của thread (mặc định in stack trace ra stderr).
+- {{submit(Runnable)}} → {{Future<?>}}: Trả {{Future}}, {{future.get()}} trả {{null}}; exception bị bọc trong {{ExecutionException}} khi {{get()}}.
+- {{submit(Callable)}} → {{Future<V>}}: Trả kết quả {{V}} qua {{future.get()}}.
+- {{invokeAll(Collection<Callable>)}} → {{List<Future>}}: Chờ **tất cả** task hoàn thành (hoặc bị cancel), trả list future theo thứ tự submit.
+- {{invokeAny(Collection<Callable>)}} → {{V}}: Chạy cho đến khi **một** task thành công, cancel các task còn lại.
+
+### Shutdown an toàn (graceful shutdown)
+~~~java
+executor.shutdown();                         // 1. Không nhận task mới
+try {
+    if (!executor.awaitTermination(60, TimeUnit.SECONDS)) { // 2. Chờ task chạy xong
+        executor.shutdownNow();              // 3. Ép dừng: interrupt thread, trả list task chưa chạy
+        if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
+            log.error("Pool không shutdown được");
+        }
+    }
+} catch (InterruptedException ex) {
+    executor.shutdownNow();
+    Thread.currentThread().interrupt();      // restore interrupt flag
+}
+~~~
+
+### Sơ đồ vòng đời ExecutorService
+~~~flow
+title: ExecutorService lifecycle
+dir: TB
+running[RUNNING: nhận task mới] -> shut[SHUTDOWN: chạy nốt task cũ]: shutdown()
+running -> stop[STOP: ngắt task đang chạy]: shutdownNow()
+shut -> tidy[TIDYING: chạy terminated()]: queue rỗng, thread rảnh
+stop -> tidy: mọi thread đã dừng
+tidy -> term[TERMINATED]: terminated() xong
+~~~
+
+### Lỗi người mới hay mắc
+1. **Quên shutdown**: Pool non-daemon giữ JVM không thoát. Sửa: {{try-with-resources}} (Java 19+ {{Executors.newThreadPerTaskExecutor(ThreadFactory)}} implement {{AutoCloseable}}) hoặc gọi {{executor.shutdown()}} trong khối {{finally}}.
+2. **Dùng {{CachedThreadPool}} cho task lâu/I/O không giới hạn**: Tạo thread không kiểm soát → OOM. Sửa: {{FixedThreadPool}} + {{ArrayBlockingQueue}} có giới hạn + {{CallerRunsPolicy}}.
+3. **{{future.get()}} không timeout**: Block vô hạn nếu task kẹt. Sửa: {{future.get(5, TimeUnit.SECONDS)}}.
+4. **Exception trong task bị nuốt**: {{execute}} ném ra uncaught handler; {{submit}} gói trong {{ExecutionException}} khi {{get()}}. Sửa: Luôn {{try-catch}} quanh {{future.get()}}, log {{cause}}.
+5. **Chia sẻ {{ExecutorService}} giữa các component không liên quan**: Task chậm của component A chặn thread pool của B. Sửa: Pool riêng per component/workload.
+
+### Ví dụ đời thực
+Service gọi 3 API bên ngoài song song để tổng hợp dữ liệu cho một request. Dùng {{Executors.newFixedThreadPool(10)}} chia sẻ cho toàn app. Dưới tải cao, một API chậm (timeout 30s) chiếm hết 10 thread → request khác bị hàng chờ, latency p99 từ 200ms nhảy lên 25s. Sửa: Tách pool riêng cho "external API calls" với {{newFixedThreadPool(20, new ThreadFactoryBuilder().setNameFormat("ext-api-%d").build())}}, queue {{new ArrayBlockingQueue<>(200)}}, {{RejectedExecutionHandler}} trả lỗi 503 ngay thay vì chờ. Thêm {{future.get(3, TimeUnit.SECONDS)}} với fallback dữ liệu cache. Kết quả: p99 ổn định 350ms, không còn cascade failure.
+
+### Trả lời mẫu khi phỏng vấn
+"ExecutorService tách task ({{Runnable}}/{{Callable}}) khỏi chính sách thực thi (pool size, queue, rejection). Tôi dùng {{submit(Callable)}} để lấy {{Future}}, {{invokeAll}} khi cần chờ nhiều task song song, và luôn shutdown theo 3 bước: {{shutdown()}} → {{awaitTermination()}} → {{shutdownNow()}} nếu cần. Production tôi không dùng {{Executors}} factory mặc định vì {{CachedThreadPool}} tạo thread không giới hạn, {{FixedThreadPool}} queue không giới hạn — tôi tự new {{ThreadPoolExecutor}} với core/max, bounded queue, {{ThreadFactory}} đặt tên thread, và {{RejectedExecutionHandler}}. Exception trong {{submit}} bị gói trong {{ExecutionException}}, nên luôn {{try-catch}} {{future.get()}}."
+
+> Senior tip: **Đặt tên thread** ({{ThreadFactoryBuilder.setNameFormat("order-process-%d")}}) — debug/log/profiler dễ đọc vô cùng. Với task I/O-bound, cân nhắc **virtual thread** (Java 21+: {{Executors.newVirtualThreadPerTaskExecutor()}}) — nhẹ, không cần pool, scaling tự động. Và nhớ: {{shutdownNow()}} chỉ **interrupt** thread, task phải tự kiểm tra {{Thread.interrupted()}} hoặc ném {{InterruptedException}} mới dừng được.
+  `,
+  follow: [
+    'Virtual thread (Java 21) thay đổi cách thiết kế thread pool thế nào?',
+    'CompletableFuture so với Future của ExecutorService ưu/nhược điểm gì?',
+    'Làm sao xử lý task định kỳ (cron) trong Java mà không dùng thư viện ngoài?'
+  ],
+  tags: ['core', 'ExecutorService', 'thread pool', 'Future', 'submit', 'execute', 'shutdown', 'ThreadPoolExecutor', 'virtual thread'],
+},
+{
+  id: 'core-128',
+  topic: 'core',
+  level: 'mid',
+  q: 'Generics trong Java là gì, type erasure ảnh hưởng thế nào, và quy tắc PECS ({{? extends}} / {{? super}}) dùng khi nào?',
+   a: `**Tóm tắt:** Generics cho phép **parameterize type** (viết code một lần, dùng cho nhiều kiểu) và **compile-time type safety** (bắt lỗi kiểu lúc biên dịch thay vì runtime). Java dùng **type erasure** — thông tin generic bị xoá khỏi bytecode, {{List<String>}} và {{List<Integer>}} cùng là {{List}} lúc chạy. **PECS**: **P**roducer **E**xtends, **C**onsumer **S**uper — chỉ đọc (producer) dùng {{? extends T}}, chỉ ghi (consumer) dùng {{? super T}}.
+
+### Hiểu nhanh
+Generics giống **khuôn mẫu**: bạn định nghĩa một cái hộp {{Box<T>}}, dùng {{Box<String>}} cho văn bản, {{Box<Integer>}} cho số. Trình biên dịch kiểm tra bạn không bỏ số vào hộp văn bản. Nhưng khi chạy, JVM chỉ thấy "hộp" — loại bỏ nhãn {{<String>}} hay {{<Integer>}}. Vì vậy {{new T()}} không được (không biết T là gì), và {{instanceof List<String>}} sai (chỉ check {{List}}).
+
+### Cơ chế từng bước
+- **Type parameter**: {{<T>}} trong class/interface/method. Convention: {{T}}=Type, {{E}}=Element, {{K}}=Key, {{V}}=Value, {{R}}=Return.
+- **Bounded type**: {{<T extends Number & Comparable>}} — T phải là Number VÀ implements Comparable.
+- **Type erasure**: Compiler xoá generic type, thay {{T}} bằng bound (mặc định {{Object}}), chèn **cast** khi lấy giá trị, sinh **bridge method** để đa hình vẫn đúng.
+  - {{List<String> list; String s = list.get(0);}} → bytecode: {{(String) list.get(0)}} — cast an toàn vì compiler đã kiểm tra.
+  - Class {{class Box<T>}} có field {{T value;}} → bytecode: {{Object value;}} + getter trả {{Object}} + bridge getter trả {{T}} (cast).
+- **Hệ quả erasure**: Không {{new T()}}, không {{T[]}}, không {{instanceof List<String>}}, không overload chỉ khác generic. **Heap pollution** nếu ép raw type ({{List raw = new ArrayList<Integer>(); List<String> s = raw;}} — compile warning, runtime ClassCastException ở chỗ khác).
+
+### PECS (Producer Extends, Consumer Super)
+- **Producer** (chỉ **đọc** ra {{T}}): dùng {{? extends T}}. Ví dụ: {{List<? extends Number>}} có thể nhận {{List<Integer>}}, {{List<Double>}}. Đọc ra được {{Number}} (và {{Object}}). **Không** add được (trừ {{null}}), vì compiler không biết subtype cụ thể.
+- **Consumer** (chỉ **ghi** vào {{T}}): dùng {{? super T}}. Ví dụ: {{List<? super Integer>}} có thể nhận {{List<Integer>}}, {{List<Number>}}, {{List<Object>}}. Ghi được {{Integer}} (và subtype). Đọc ra chỉ được {{Object}}.
+- **Invariant**: {{List<Integer>}} **KHÔNG** là subtype của {{List<Number>}} — nếu cho phép thì {{List<Number> n = new ArrayList<Integer>(); n.add(3.14);}} → heap pollution.
+
+### Sơ đồ PECS
+~~~flow
+title: PECS - Producer Extends, Consumer Super
+dir: TB
+p2[List<Integer>] --> p1[List<? extends Number>]: là subtype
+p3[List<Double>] --> p1: là subtype
+p1 -> rd((đọc ra Number)): get()
+c2[List<Integer>] --> c1[List<? super Integer>]: là subtype
+c3[List<Number>] --> c1
+c4[List<Object>] --> c1
+wr((ghi Integer)) -> c1: add()
+group Producer chỉ đọc: p1, p2, p3, rd
+group Consumer chỉ ghi: c1, c2, c3, c4, wr
+~~~
+
+### Code minh hoạ: PECS trong Collections.copy
+~~~java
+// src là producer (chỉ đọc) → ? extends T
+// dest là consumer (chỉ ghi) → ? super T
+public static <T> void copy(List<? super T> dest, List<? extends T> src) {
+    for (int i = 0; i < src.size(); i++) {
+        dest.set(i, src.get(i));  // đọc từ src (Number), ghi vào dest (Integer/Number/Object)
+    }
+}
+
+// Dùng:
+List<Integer> ints = List.of(1, 2, 3);
+List<Number> nums = new ArrayList<>(3);
+Collections.copy(nums, ints);   // OK: nums là List<? super Integer>, ints là List<? extends Integer>
+~~~
+
+### Lỗi người mới hay mắc
+1. **Dùng {{List<Object>}} để nhận {{List<String>}}**: Sai — invariant. Sửa: {{List<?>}} hoặc {{List<? extends Object>}}.
+2. **Thử add vào {{List<? extends T>}}**: {{List<? extends Number> list = new ArrayList<Integer>(); list.add(3.14);}} → compile error. Sửa: hiểu producer chỉ đọc.
+3. **Raw type ({{List}} không generic)**: Tắt kiểm tra compile, dễ heap pollution. Sửa: luôn dùng generic, bật {{-Xlint:unchecked -Werror}}.
+4. **Overload chỉ khác generic**: {{void m(List<String>)}} và {{void m(List<Integer>)}} → sau erasure trùng nhau. Sửa: đổi tên method hoặc dùng bound khác.
+
+### Ví dụ đời thực
+Team viết API {{List<User> findUsers(List<Long> ids)}}. Client gọi {{findUsers(List.of(1L, 2L))}} — OK. Nhưng client khác có {{Set<Long>}} và gọi {{findUsers(new ArrayList<>(set))}} — phải convert. Cải tiến: đổi signature thành {{List<User> findUsers(Collection<? extends Long> ids)}} — nhận {{List<Long>}}, {{Set<Long>}}, {{LinkedList<Long>}}... không cần client convert. Tương tự, method ghi {{void addAll(Collection<? super E> src)}} cho phép client truyền {{List<Object>}} vào {{List<String>}} (chỉ add String).
+
+### Trả lời mẫu khi phỏng vấn
+"Generics giúp viết code tái sử dụng và bắt lỗi kiểu lúc compile. Java dùng type erasure — thông tin generic bị xoá khỏi bytecode, {{List<String>}} lúc chạy chỉ là {{List}}, compiler chèn cast khi lấy giá trị. Hệ quả: không {{new T()}}, không mảng generic, không instanceof generic. PECS là quy tắc dùng wildcard: producer (chỉ đọc) dùng {{? extends T}}, consumer (chỉ ghi) dùng {{? super T}}. Ví dụ {{Collections.copy(dest, src)}} — dest là consumer ({{? super T}}), src là producer ({{? extends T}}). Tôi nhớ PECS bằng: nguồn (producer) chỉ pour ra (extends), đích (consumer) chỉ pour vào (super)."
+
+> Senior tip: Khi thiết kế API, dùng wildcard ở **input parameter** để linh hoạt ({{Collection<? extends T>}}), trả về **type cụ thể** ({{List<T>}}) cho caller dễ dùng. Đừng lạm dụng {{?}} ở return — caller lại phải xử lý wildcard. Với heap pollution nghi ngờ, bật {{-Xlint:unchecked -Werror}} trong build. Và nhớ: generic không có chi phí runtime — chỉ bridge method và cast nhỏ.
+  `,
+  follow: [
+    'Vì sao không thể {{new T[]}} hay {{new List<String>[10]}}?',
+    'Bridge method là gì và ảnh hưởng reflection thế nào?',
+    'Khi nào dùng {{List<?>}} thay vì {{List<Object>}}?'
+  ],
+  tags: ['core', 'generics', 'type erasure', 'wildcard', 'PECS', 'bounded type', 'heap pollution'],
+}
 );
