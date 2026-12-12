@@ -1,6 +1,6 @@
 # T3545 — Thêm sơ đồ cho bài học (lô lesson-22: lesson-api-017, lesson-api-018, lesson-testing-003, lesson-testing-005, lesson-testing-006, lesson-testing-008, lesson-testing-009, lesson-testing-010)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-22.json`
 
@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 mục trong `logs/readability/out/lesson-22.json` (mỗi bài một `~~~flow`, chèn bằng `insert_after` ngay sau dòng giải thích khái niệm), 0 mục bỏ qua: lesson-api-017 (quyết định qua/429 theo token bucket), lesson-api-018 (cursor đi tiếp và lùi từ cùng mốc), lesson-testing-003 (vòng đời harness PBT theo seed), lesson-testing-005 (5 bước golden master và triết diff), lesson-testing-006 (vòng shrink tham lam), lesson-testing-008 (cây chọn fake/stub/mock), lesson-testing-009 (refresh token qua cửa sổ trượt và max age), lesson-testing-010 (ba mốc biên hết hạn token).
+- `node scripts/readability/check.js logs/readability/out/lesson-22.json` in `OK — 8 dòng hợp lệ`; `node scripts/check-owned.js tasks/T3545-read-lesson-22.md` in không có file js/data nào thuộc phạm vi kiểm tra.
+- `node scripts/validate.js` đã chạy xong toàn bộ nhưng còn 1 lỗi không thuộc lô này: `labs-incident.clean.js` chưa được khai báo trong `js/core/data-manifest.js` (file của agent khác trong worktree dùng chung). Lô này chỉ ghi proposal vào `logs/readability/out/lesson-22.json`, không sửa file nào trong `js/`.
