@@ -1,6 +1,6 @@
 # T3536 — Thêm sơ đồ cho bài học (lô lesson-13: lesson-jpa-001, lesson-jpa-002, lesson-jpa-003, lesson-jpa-004, lesson-jpa-005, lesson-jpa-007, lesson-jpa-008, lesson-jpa-009)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-13.json`
 
@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài (lesson-jpa-001..005, 007, 008, 009), mỗi bài 1 sơ đồ chèn sau dòng giải thích khái niệm: dirty checking so snapshot (001), N+1 đếm 1+80 query (002), @Version dạng seq hai người cùng sửa (003), LAZY Session mở/đóng (004), IDENTITY vs SEQUENCE quyết định batch (005), thứ tự tra L1/L2/DB (007), UPDATE mọi cột vs DynamicUpdate (008), xóa-thêm cùng email trong ActionQueue (009).
+- Bỏ qua: 0 bài. Mọi bài đều có khái niệm vòng đời/luồng/rẽ nhánh hưởng lợi từ hình.
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/lesson-13.json` in `OK — 8 dòng hợp lệ`; `node scripts/check-owned.js tasks/T3536-read-lesson-13.md` in `check-owned: no js/data file owned, nothing to check` (lô này chỉ ghi JSON đầu ra, không sửa js/). `node scripts/validate.js` còn 1 lỗi có sẵn không liên quan lô này: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file ngoài quyền sở hữu, không tự sửa theo luật 3).
