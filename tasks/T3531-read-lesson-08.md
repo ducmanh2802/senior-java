@@ -1,6 +1,6 @@
 # T3531 — Thêm sơ đồ cho bài học (lô lesson-08: lesson-jvm-020, lesson-jvm-021, lesson-jvm-022, lesson-jvm-023, lesson-jvm-024, lesson-jvm-025, lesson-jvm-026, lesson-jvm-030)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-08.json`
 
@@ -44,3 +44,14 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm sơ đồ cho 8/8 bài học trong lô lesson-08:
+- lesson-jvm-020: Static cache leak qua GC root (flow)
+- lesson-jvm-021: Lock owner chain phát hiện deadlock (flow)
+- lesson-jvm-022: Bounded cache LRU + TTL eviction (flow)
+- lesson-jvm-023: Virtual thread pinning vào carrier thread (flow)
+- lesson-jvm-024: Mutable key kẹt bucket sai trong HashMap (flow)
+- lesson-jvm-025: Đồ thị chờ thread-lock-owner tìm deadlock (flow)
+- lesson-jvm-026: So sánh live set unbounded vs bounded cache (flow)
+- lesson-jvm-030: Static Map là GC root gây memory leak (flow)
+
+Tất cả 8 bài đều có sơ đồ phù hợp, không bỏ qua bài nào. `node scripts/readability/check.js` in ra OK.
