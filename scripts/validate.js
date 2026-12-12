@@ -123,8 +123,18 @@ for (const q of sandbox.window.QUESTIONS || []) {
   if (q.follow && !Array.isArray(q.follow)) err(f, `${id}: follow phải là mảng`);
   if (q.tags && !Array.isArray(q.tags)) err(f, `${id}: tags phải là mảng`);
   if (q.lang && q.lang !== 'en') err(f, `${id}: lang chỉ nhận 'en'`);
-  const allowed = new Set(['id', 'topic', 'level', 'q', 'a', 'follow', 'tags', 'lang', 'refs', '__file']);
+  const allowed = new Set(['id', 'topic', 'level', 'q', 'a', 'follow', 'tags', 'lang', 'refs', 'seen', '__file']);
   Object.keys(q).forEach(k => { if (!allowed.has(k)) err(f, `${id}: field lạ "${k}"`); });
+  if (q.seen !== undefined) {   // asked in a real interview: only with a real source (AGENTS.md section 13)
+    if (!Array.isArray(q.seen) || !q.seen.length || q.seen.length > 5) err(f, `${id}: seen phải là mảng 1–5 mục`);
+    else q.seen.forEach((s, i) => {
+      if (!s || typeof s.company !== 'string' || s.company.length < 2 || s.company.length > 60 || /[[\]()]/.test(s.company)) err(f, `${id}.seen[${i}]: company 2–60 ký tự, không chứa [ ] ( )`);
+      if (!s || !Number.isInteger(s.year) || s.year < 2015 || s.year > 2030) err(f, `${id}.seen[${i}]: year phải là số nguyên 2015–2030`);
+      if (s && s.round !== undefined && (typeof s.round !== 'string' || s.round.length > 40 || /[[\]()]/.test(s.round))) err(f, `${id}.seen[${i}]: round ≤ 40 ký tự, không chứa [ ] ( )`);
+      if (s && s.url !== undefined && !/^https:\/\/[^\s()]+$/.test(s.url)) err(f, `${id}.seen[${i}]: url phải là https`);
+      Object.keys(s || {}).forEach(k => { if (!['company', 'year', 'round', 'url'].includes(k)) err(f, `${id}.seen[${i}]: field lạ "${k}"`); });
+    });
+  }
   if (q.refs !== undefined) {   // learn-more links; existence is checked by scripts/check-links.mjs
     if (!Array.isArray(q.refs) || q.refs.length > 5) err(f, `${id}: refs phải là mảng ≤ 5 mục`);
     else q.refs.forEach((r, i) => {

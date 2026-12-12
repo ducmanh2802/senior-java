@@ -139,6 +139,9 @@
       const from = refsAppended;
       refsAppended = qs.length;
       qs.slice(from).forEach(q => {
+        // optional q.seen [{company, year, round?, url?}]: asked in a real interview (source-backed), shown first
+        if (Array.isArray(q.seen) && q.seen.length) q.a = '> 🎯 **Đã gặp ở phỏng vấn thật:** ' + q.seen.map(s => String(s.company) + ' (' + s.year +
+          (s.round ? ', ' + s.round : '') + ')' + (s.url ? ' [nguồn](' + s.url + ')' : '')).join('; ') + '\n\n' + q.a;
         if (!Array.isArray(q.refs) || !q.refs.length) return;
         q.a += refsMd(q.refs);
       });
