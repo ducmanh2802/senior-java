@@ -1,6 +1,6 @@
 # T3512 — Làm rõ đề câu hỏi khó đọc (lô stems-08, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-08.json`
 
@@ -37,3 +37,5 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm: viết lại đề (q_new) cho 40 câu trong lô stems-08 (mọi câu đều dài >220 ký tự, đều cần viết lại). Không bỏ qua câu nào.
+- Không có mục bỏ qua.
