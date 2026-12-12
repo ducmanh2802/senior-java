@@ -1,6 +1,6 @@
 # T3515 — Làm rõ đề câu hỏi khó đọc (lô stems-11, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-11.json`
 
@@ -37,3 +37,6 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại 35/40 đề vào `logs/readability/out/stems-11.json`; `node scripts/readability/check.js logs/readability/out/stems-11.json` in `OK — 35 dòng hợp lệ`. Đề mới dài nhất 232 ký tự (`spring-138`, nhiều dữ kiện khóa), tất cả đều trong giới hạn tối đa 260.
+- Bỏ qua 5 câu đã rõ (≤220 ký tự, ≤2 ý hỏi chính): `remote-066` (219), `autotest-037` (218), `modern-012` (217), `spring-070` (217), `testing-051` (217).
+- `node scripts/validate.js` còn báo nhiều lỗi ngoài phạm vi sở hữu (q-java.js, q-scenario.js, lessons-*.js, bugs.js, path.js, index-light cũ…) — không thuộc file của task này, không tự sửa theo luật sở hữu; checker riêng của lô đã OK.
