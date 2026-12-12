@@ -1,6 +1,6 @@
 # T3516 — Làm rõ đề câu hỏi khó đọc (lô stems-12, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-12.json`
 
@@ -37,3 +37,9 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Làm xong lô stems-12: 40 câu trong `logs/readability/in/stems-12.json`.
+- Viết lại đề (`q_new`): 26 câu (các câu >220 ký tự hoặc >2 ý hỏi).
+- Bỏ qua (đã rõ ≤220 ký tự, ≤2 ý hỏi): 14 câu (spring-071, security-066, architecture-032, architecture-062, banking-095, behavioral-039, concurrency-022, spring-069, remote-002, modern-066, spring-133, microservices-081, testing-029, core-088).
+- `node scripts/readability/check.js logs/readability/out/stems-12.json` → OK — 26 dòng hợp lệ.
+- Không sửa file nào trong `js/`, chỉ ghi `logs/readability/out/stems-12.json`.
