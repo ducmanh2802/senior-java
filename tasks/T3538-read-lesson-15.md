@@ -1,6 +1,6 @@
 # T3538 — Thêm sơ đồ cho bài học (lô lesson-15: lesson-jpa-018, lesson-jpa-019, lesson-jpa-020, lesson-jpa-021, lesson-jpa-022, lesson-jpa-023, lesson-jpa-024, lesson-jpa-025)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-15.json`
 
@@ -44,3 +44,13 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã làm 8/8 mục (không bỏ qua):
+- lesson-jpa-018: ~~~seq hai transaction xen kẽ với @Version (chèn sau heading "Cơ chế từng bước").
+- lesson-jpa-019: ~~~flow dirty checking load→snapshot→flush→UPDATE.
+- lesson-jpa-020: ~~~flow retry có giới hạn sau xung đột bulk update.
+- lesson-jpa-021: ~~~flow persistence context load→snapshot→flush→commit.
+- lesson-jpa-022: ~~~seq hai request sửa cùng bản ghi, phát hiện xung đột @Version.
+- lesson-jpa-023: ~~~flow thứ tự callback vòng đời entity trong flush.
+- lesson-jpa-024: ~~~flow pessimistic lock SELECT FOR UPDATE giữ khóa, chờ/NOWAIT.
+- lesson-jpa-025: ~~~flow FlushMode AUTO vs COMMIT/MANUAL.
+Tất cả 8 dòng đã qua `node scripts/readability/check.js logs/readability/out/lesson-15.json` (OK). Chỉ ghi file logs/readability/out/lesson-15.json (file sở hữu), không sửa js/data.
