@@ -1,6 +1,6 @@
 # T3542 — Thêm sơ đồ cho bài học (lô lesson-19: lesson-db-025, lesson-db-026, lesson-db-027, lesson-db-028, lesson-db-029, lesson-sql-004, lesson-sql-008, lesson-sql-009)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-19.json`
 
@@ -44,3 +44,8 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 8/8 bài, bỏ qua 0: mỗi bài một sơ đồ chèn bằng `insert_after` vào `logs/readability/out/lesson-19.json` — lesson-db-025 (BRIN bỏ range không giao/đọc range giao), lesson-db-026 (snapshot của T1 chỉ thấy bản đã commit), lesson-db-027 (cây quyết định hash hay B-tree), lesson-db-028 (~~~seq chu trình đọc-ghi, SSI abort 40001), lesson-db-029 (split lan từ leaf lên cha/root), lesson-sql-004 (WindowAgg sắp rồi duyệt một lần, reset theo partition), lesson-sql-008 (Java mô phỏng: nhóm, sắp, duyệt một lần, init lại mỗi nhóm), lesson-sql-009 (keyset dùng cursor gồm tie-breaker để lấy trang sau).
+- `node scripts/readability/check.js logs/readability/out/lesson-19.json` → `OK — 8 dòng hợp lệ`.
+- `node scripts/validate.js` chạy xong nhưng còn 1 lỗi không thuộc lô này/lần sửa này: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file dữ liệu của agent/lô khác trên cùng worktree; task này không sửa file nào trong `js/`). Ngoài lỗi đó validate không báo lỗi nào ở 8 bài của lô này.
+
