@@ -1,6 +1,6 @@
 # T3533 — Thêm sơ đồ cho bài học (lô lesson-10: lesson-jvm-040, lesson-jvm-041, lesson-jvm-042, lesson-jvm-043, lesson-jvm-044, lesson-jvm-045, lesson-jvm-046, lesson-spring-001)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-10.json`
 
@@ -44,3 +44,5 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã làm 8/8 bài (lesson-jvm-040, lesson-jvm-041, lesson-jvm-042, lesson-jvm-043, lesson-jvm-044, lesson-jvm-045, lesson-jvm-046, lesson-spring-001): mỗi bài một phần tử `insert_after` ghi `~~~flow` vào đúng dòng giải thích khái niệm (cache không bound/static Map là GC root; thread leak mẫu tạo thread mỗi việc; cleanup bị bỏ qua khi exception; pinning chiếm carrier; DirectByteBuffer ngoài heap/không thấy trong heap dump; hot monitor đếm waiter theo địa chỉ; static cache growth; Container tạo bean theo thứ tự đồ thị). `node scripts/readability/check.js logs/readability/out/lesson-10.json` → OK — 8 dòng hợp lệ. Số mục bỏ qua: 0.
+`node scripts/validate.js` hiện báo lỗi/pre-existing từ các thay đổi của agent khác trong worktree (labs-incident.clean.js chưa khai báo trong js/core/data-manifest.js, related-index/search-index cũ, một số đáp án ngắn) — không liên quan đến file này; không sửa vì ngoài phạm vi Owned. `node scripts/check-owned.js tasks/T3533-read-lesson-10.md` → check-owned: no js/data file owned, nothing to check.
