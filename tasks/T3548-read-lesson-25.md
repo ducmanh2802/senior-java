@@ -1,6 +1,6 @@
 # T3548 — Thêm sơ đồ cho bài học (lô lesson-25: lesson-microservices-002, lesson-microservices-004, lesson-microservices-005, lesson-microservices-006, lesson-microservices-007, lesson-microservices-013, lesson-microservices-016, lesson-microservices-017)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-25.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 8/8 bài, bỏ qua 0 bài. File đầu ra: `logs/readability/out/lesson-25.json` (8 dòng `insert_after` trên `body`).
+  - lesson-microservices-002: ~~~flow luồng consumer idempotent (INSERT inbox, rẽ nhánh duplicate/version cũ, commit DB trước offset).
+  - lesson-microservices-004: ~~~flow retry có ngân sách (transient chờ backoff lặp lại, permanent thẳng vào DLQ).
+  - lesson-microservices-005: ~~~seq trace context qua HTTP (header) và thread pool (capture/set/clear), vì ThreadLocal đứt ở cả hai ranh giới.
+  - lesson-microservices-006: ~~~flow máy trạng thái idempotency key (so hash trước, rồi rẽ theo PENDING/COMPLETED/FAILED/TTL-phantom).
+  - lesson-microservices-007: ~~~flow xoá từng id DB → blob → notify, lỗi giữa chừng ghi ledger, tổng hợp 200/207, reconcile chỉ chạy bước thiếu.
+  - lesson-microservices-013: ~~~flow bulkhead tách permit theo từng dependency (Auth/Payment/LLM), hết permit thì fast reject.
+  - lesson-microservices-016: ~~~flow vòng đời CLOSED → OPEN → HALF_OPEN theo tỉ lệ lỗi trên cửa sổ; chú thích nêu rõ khác biệt với Resilience4j ở HALF_OPEN.
+  - lesson-microservices-017: ~~~flow execute tra breaker theo tên trong registry, OPEN thì fallback đúng dependency đó, dependency khác vẫn chạy.
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/lesson-25.json` → `OK — 8 dòng hợp lệ`. `node scripts/check-owned.js tasks/T3548-read-lesson-25.md` → `check-owned: no js/data file owned, nothing to check`.
+- `node scripts/validate.js` còn 1 lỗi không liên quan tới lô này và có từ trước khi task chạy: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file lạc trong `js/data/`, không phải file task sở hữu; task cấm sửa `js/` nên không tự xử lý — integrator xem xét xoá file lạc hoặc khai báo trong manifest). Ngoài lỗi đó validate không báo lỗi nào ở các bài trong lô (đề xuất này chỉ nằm ở `logs/`, chờ integrator áp vào dữ liệu).
