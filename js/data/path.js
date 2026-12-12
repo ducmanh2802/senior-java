@@ -52,7 +52,7 @@ window.PATH = [
   {
     id: 'path-05', order: 5, phase: 'Nền tảng', title: 'JVM nâng cao: Thread dump, Memory leak, GC tuning', weeks: '9–10',
     goal: 'Phân tích thread dump, tìm memory leak, đọc GC log sâu và tuning GC cho production.',
-    lessons: ['lesson-jvm-019', 'lesson-jvm-020', 'lesson-jvm-021', 'lesson-jvm-022', 'lesson-jvm-023', 'lesson-jvm-024', 'lesson-jvm-025', 'lesson-jvm-026', 'lesson-jvm-027', 'lesson-jvm-028', 'lesson-jvm-029', 'lesson-jvm-030', 'lesson-jvm-031', 'lesson-jvm-032', 'lesson-jvm-033', 'lesson-jvm-034', 'lesson-jvm-035', 'lesson-jvm-036', 'lesson-jvm-037', 'lesson-jvm-038'],
+    lessons: ['lesson-jvm-019', 'lesson-jvm-020', 'lesson-jvm-021', 'lesson-jvm-022', 'lesson-jvm-023', 'lesson-jvm-024', 'lesson-jvm-025', 'lesson-jvm-026', 'lesson-jvm-027', 'lesson-jvm-028', 'lesson-jvm-029', 'lesson-jvm-030', 'lesson-jvm-031', 'lesson-jvm-032', 'lesson-jvm-033', 'lesson-jvm-034', 'lesson-jvm-035', 'lesson-jvm-036', 'lesson-jvm-037', 'lesson-jvm-038', 'lesson-jvm-039', 'lesson-jvm-040', 'lesson-jvm-041', 'lesson-jvm-042', 'lesson-jvm-043', 'lesson-jvm-044', 'lesson-jvm-045', 'lesson-jvm-046'],
     questions: ['jvm-007', 'jvm-008', 'jvm-009', 'jvm-010', 'jvm-011', 'jvm-012', 'jvm-013', 'jvm-014'],
     quizTopics: ['jvm'], requires: ['path-04'],
     videos: [{ url: 'https://www.youtube.com/watch?v=OnodHoNYE1Y', title: 'Z Garbage Collector: The Next Generation', channel: 'Java', note: 'Generational ZGC (JDK 21): vì sao pause dưới 1ms và khi nào nên bật.' }, { url: 'https://www.youtube.com/watch?v=Gee7QfoY8ys', title: 'G1 Garbage Collector Details and Tuning by Simone Bordet', channel: 'Voxxed Days', note: 'G1 chi tiết: region, mixed GC, tuning flags.' }],

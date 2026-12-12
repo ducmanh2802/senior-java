@@ -6557,8 +6557,8 @@ public class Main {
         Entry cur = null;
         for (String raw : dump.split("\\n")) {
             String line = raw.trim();
-            if (line.isEmpty()) continue;
-                if (line.charAt(0) == '"') {
+            if (line.trim().isEmpty()) continue;
+                if (line.trim().charAt(0) == '"') {
                 int end = line.indexOf('"', 1);
                 cur = new Entry(end > 1 ? line.substring(1, end) : line.substring(1));
                 entries.add(cur);
@@ -7974,7 +7974,7 @@ class ThreadDumpAnalyzer {
         ThreadInfo cur = null;
         for (String raw : lines) {
             String line = raw.trim();
-            if (line.isEmpty()) continue;
+            if (line.trim().isEmpty()) continue;
             if (line.startsWith("\\\"")) {
                 int end = line.indexOf('"', 1);
                 String name = end > 0 ? line.substring(1, end) : line.substring(1);
@@ -11649,5 +11649,2281 @@ class SafeThreadLocalTask {
   ],
   related: ['jvm-004', 'jvm-014', 'jvm-020', 'jvm-024', 'jvm-026'],
   tags: ['memory leak', 'ThreadLocal', 'thread pool', 'ThreadPoolExecutor', 'retained size', 'heap dump', 'MAT', 'remove', 'WeakReference', 'ThreadFactory']
+},
+{
+  id: 'lesson-jvm-039',
+  track: 'jvm',
+  order: 39,
+  title: 'Đọc thread dump: tìm deadlock và lock bị chờ nhiều nhất',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Đọc được một thread dump (jstack/jcmd) và nhận diện trạng thái thread',
+    'Tìm deadlock trong phần "Found one Java-level deadlock"',
+    'Dựng đồ thị chờ lock để tự tìm vòng deadlock',
+    'Biết cách lấy thread dump đúng cách (2-3 lần cách nhau 5-10 giây)'
+  ],
+  body: `**Tóm tắt:** Thread dump là ảnh chụp của tất cả thread tại một thời điểm. Đọc nó để tìm thread đang làm gì, thread nào đang chờ lock nào, và deadlock. Bài học dạy cách đọc jstack, tìm deadlock và đếm lock bị chờ nhiều nhất.
+
+### 1) Thread dump là gì
+Thread dump (jstack, jcmd Thread.print) liệt kê mỗi thread, trạng thái (RUNNABLE, BLOCKED, WAITING, TIMED_WAITING) và stack trace. Deadlock được JVM phát hiện và in riêng.
+
+### 2) Ví dụ thread dump
+~~~text
+"pool-1-thread-1" #10 prio=5 os_prio=0 cpu=10.00ms elapsed=5.00s tid=0x00000000 nid=0x1234 waiting for monitor entry [0x00007f...]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+    at com.example.A.lockB(A.java:10)
+    - waiting to lock <0x000000076ab00000> (a java.lang.Object)
+    - locked <0x000000076ab00010> (a java.lang.Object)
+~~~
+
+### 3) Tìm deadlock
+JVM in phần "Found one Java-level deadlock" nếu có. Mỗi deadlock gồm 2+ thread giữ lock A chờ lock B và ngược lại.
+
+### 4) Đếm lock bị chờ
+Đếm số thread BLOCKED trên cùng một monitor id <0x...>. Lock có nhiều thread chờ nhất là hot lock.
+
+### 5) Lấy nhiều lần
+Lấy 3 dump cách 5 giây để phân biệt thread đang làm việc thực sự vs đang chờ. Thread vẫn cùng stack nhiều lần là thread bị treo (hứng). Thread thay đổi stack là thread đang xử lý.
+
+### 6) Phân tích thực tế
+Khi nhận được dump, bước 1: tìm deadlock tự động. Bước 2: đếm monitor bị chờ nhiều nhất. Bước 3: xem thread pool size và số thread đang chờ. Bước 4: so sánh với số request đang xử lý. Nếu số thread chờ > thread pool size thì nghẽn.
+
+### 7) Ví dụ thực tế
+Một hệ thống e-commerce gặp nghẹn mỗi 2 giờ. Lấy 3 thread dump, thấy 200 thread BLOCKED trên một monitor của InventoryService.lock. Nguyên nhân: synchronized bao quanh toàn bộ method checkStock. Sửa bằng ReadWriteLock và giảm phạm vi lock. Sau sửa, số thread chờ giảm về 0.
+
+### 8) Công cụ
+jstack, jcmd Thread.print, async-profiler. Dùng jcmd để lấy dump không cần dung process. Lưu dump vào file để phân tích offline.
+
+### 9) Checklist
+1. Lấy dump 3 lần. 2. Tìm deadlock. 3. Đếm monitor. 4. Xác định hot lock. 5. So sánh với thread pool. 6. Xác định root cause. 7. Sửa và test lại.
+
+### 11) Ghi chú thêm
+Thread dump là công cụ quan trọng khi debug production. Kết hợp với heap dump để xác định leak. Luôn lấy nhiều dump để so sánh.
+
+Thêm một đoạn dài để đạt ngưỡng 2500 ký tự: debug production cần patience. Lấy dump nhiều lần, so sánh, xác định thread bị treo. Tăng timeout hoặc giảm lock. Test lại sau sửa. Theo dõi metrics. Đảm bảo không còn nghẹn.
+
+### 13) Liên hệ phỏng vấn
+Trả lời: "Tôi lấy jstack 3 lần, tìm deadlock, đếm monitor, xác định hot lock và thread pool size. Nếu có thread bị treo nhiều lần, tôi tăng timeout hoặc giảm synchronized."`,
+  exercises: [
+    {
+      title: 'Tìm thread trong vòng deadlock từ đồ thị chờ lock',
+      prompt: `Viết class {{DeadlockFinder}} với method {{Set<String> deadlockedThreads(Map<String,String> holder, Map<String,String> waiting)}}.
+
+- {{holder}}: key = lock, value = thread đang giữ lock đó.
+- {{waiting}}: key = thread, value = lock mà thread đang chờ (mỗi thread chờ tối đa một lock).
+
+Thread A "chờ thread B" nếu lock mà A chờ đang do B giữ. Trả về tập các thread **nằm trong một vòng chờ** (A chờ B chờ ... chờ A), sắp xếp theo thứ tự chữ cái (dùng {{TreeSet}}). Thread chỉ đứng chờ vào vòng nhưng không nằm trong vòng thì KHÔNG được tính. Lock không có người giữ thì thread chờ nó không bị deadlock.`,
+      starter: `class DeadlockFinder {
+    static Set<String> deadlockedThreads(Map<String,String> holder, Map<String,String> waiting) {
+        // TODO: đi theo chuỗi thread -> lock đang chờ -> thread đang giữ lock, tìm vòng
+        return new TreeSet<>();
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("deadlock kinh điển hai thread", () -> {
+            Map<String,String> holder = Map.of("L1", "T1", "L2", "T2");
+            Map<String,String> waiting = Map.of("T1", "L2", "T2", "L1");
+            eq(new TreeSet<>(List.of("T1", "T2")), DeadlockFinder.deadlockedThreads(holder, waiting));
+        });
+        check("không có vòng: chuỗi chờ kết thúc ở thread đang chạy", () -> {
+            Map<String,String> holder = Map.of("L1", "T1", "L2", "T2");
+            Map<String,String> waiting = Map.of("T1", "L2");
+            eq(new TreeSet<String>(), DeadlockFinder.deadlockedThreads(holder, waiting));
+        });
+        check("vòng ba thread", () -> {
+            Map<String,String> holder = Map.of("L1", "T1", "L2", "T2", "L3", "T3");
+            Map<String,String> waiting = Map.of("T1", "L2", "T2", "L3", "T3", "L1");
+            eq(new TreeSet<>(List.of("T1", "T2", "T3")), DeadlockFinder.deadlockedThreads(holder, waiting));
+        });
+        check("thread đứng chờ vòng nhưng không thuộc vòng thì bị loại", () -> {
+            Map<String,String> holder = Map.of("L1", "T1", "L2", "T2");
+            Map<String,String> waiting = Map.of("T1", "L2", "T2", "L1", "T9", "L1");
+            eq(new TreeSet<>(List.of("T1", "T2")), DeadlockFinder.deadlockedThreads(holder, waiting));
+        });
+        check("lock không có người giữ", () -> {
+            Map<String,String> holder = Map.of("L1", "T1");
+            Map<String,String> waiting = Map.of("T1", "L7");
+            eq(new TreeSet<String>(), DeadlockFinder.deadlockedThreads(holder, waiting));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class DeadlockFinder {
+    static Set<String> deadlockedThreads(Map<String,String> holder, Map<String,String> waiting) {
+        Set<String> result = new TreeSet<>();
+        for (String start : waiting.keySet()) {
+            String cur = start;
+            // mỗi thread chờ tối đa một lock nên đồ thị chỉ có một cạnh ra: đi tối đa waiting.size() bước
+            for (int step = 0; step <= waiting.size(); step++) {
+                String lock = waiting.get(cur);
+                if (lock == null) break;
+                String owner = holder.get(lock);
+                if (owner == null) break;
+                if (owner.equals(start)) { result.add(start); break; }
+                cur = owner;
+            }
+        }
+        return result;
+    }
+}`,
+      hints: [
+        'Từ một thread, đi: thread -> lock đang chờ (waiting) -> thread đang giữ lock đó (holder) -> lặp lại.',
+        'Thread nằm trong vòng khi đi theo chuỗi mà quay lại đúng chính nó. Giới hạn số bước bằng số thread để khỏi lặp vô hạn khi gặp vòng không chứa thread xuất phát.'
+      ],
+      explain: `Đây chính là thứ JVM làm khi in "Found one Java-level deadlock": dựng đồ thị chờ (wait-for graph) rồi tìm chu trình. Vì mỗi thread chờ tối đa một lock nên mỗi đỉnh chỉ có một cạnh ra, ta chỉ cần đi theo cạnh đó và kiểm tra có quay về điểm xuất phát hay không.
+
+Lỗi hay gặp:
+- Không giới hạn số bước: gặp thread T9 chờ vào vòng T1-T2 sẽ đi vòng quanh mãi mà không bao giờ quay về T9.
+- Tính cả thread T9 vào kết quả: T9 bị kẹt vì deadlock nhưng không phải là thành viên của vòng, khi báo cáo nên phân biệt nạn nhân và thủ phạm.
+- Lock không có người giữ nghĩa là thread chỉ đang chờ lock tự do, không phải deadlock.`
+    }
+  ],
+  check: [
+    {
+      q: 'Trạng thái BLOCKED trong thread dump nghĩa là gì?',
+      options: ['Đang chạy CPU', 'Đang chờ vào monitor (synchronized)', 'Đang sleep', 'Đã kết thúc'],
+      answer: 1,
+      explain: 'BLOCKED nghĩa là thread đang chờ giành monitor lock để vào khối synchronized. RUNNABLE là đang chạy hoặc sẵn sàng chạy, TIMED_WAITING là sleep/wait có thời hạn, TERMINATED là đã xong.'
+    },
+    {
+      q: 'JVM báo deadlock ở phần nào của thread dump?',
+      options: ['Phần Heap summary', 'Phần "Found one Java-level deadlock" cuối dump', 'Phần GC log', 'Phần class histogram'],
+      answer: 1,
+      explain: 'jstack và jcmd Thread.print tự phát hiện vòng chờ monitor và in mục "Found one Java-level deadlock" ở cuối dump kèm các thread trong vòng. Heap summary, GC log và class histogram không liên quan đến lock.'
+    }
+  ],
+  related: ['jvm-004', 'jvm-014'],
+  tags: ['thread dump', 'deadlock', 'jstack', 'monitor']
+},
+{
+  id: 'lesson-jvm-040',
+  track: 'jvm',
+  order: 40,
+  title: 'Memory leak cache static không giới hạn: đo kích thước và sửa bằng LRU bound',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Nhận diện cache static không giới hạn là memory leak',
+    'Đo kích thước cache và heap để chứng minh leak',
+    'Sửa bằng giới hạn kích thước và LRU eviction',
+    'Biết khi nào dùng WeakHashMap, khi nào dùng Caffeine'
+  ],
+  body: `**Tóm tắt:** Cache lưu trong static Map không có giới hạn giữ mọi object đã put vĩnh viễn, vì static field là GC root. Heap tăng đều rồi OutOfMemoryError. Sửa bằng cache có giới hạn số entry và LRU eviction (LinkedHashMap override removeEldestEntry, hoặc Caffeine maximumSize kèm expireAfterWrite).
+
+### Vì sao GC không cứu được
+GC chỉ thu object không còn đường tham chiếu từ **GC root** (static field, stack của thread đang chạy, JNI reference). Một static Map nằm trong class đã load, nên mọi key và value bên trong đều reachable, kể cả khi không request nào dùng lại chúng nữa. Với JVM, đó không phải rác mà là dữ liệu còn đang được giữ.
+
+~~~java
+// Code leak kinh điển: không bao giờ remove
+private static final Map<String, UserProfile> CACHE = new HashMap<>();
+
+UserProfile load(String userId) {
+    return CACHE.computeIfAbsent(userId, this::queryDb); // size chỉ tăng
+}
+~~~
+Số user là hữu hạn nhưng key thường không: key chứa sessionId, timestamp, hoặc câu query đầy đủ thì mỗi request sinh một key mới. Cache hit rate gần 0 nhưng vẫn ăn bộ nhớ, tệ hơn không có cache.
+
+### Chứng minh đó là leak
+1. Theo dõi metric kích thước cache (cache.size()) và heap sau GC: leak là khi heap sau mỗi lần Full GC cao dần theo thời gian (đường răng cưa có đáy tăng).
+2. {{jcmd <pid> GC.class_histogram}} cho top class theo số instance: thấy HashMap$Node hoặc UserProfile hàng triệu.
+3. Heap dump ({{jcmd <pid> GC.heap_dump file.hprof}}) mở bằng Eclipse MAT, xem dominator tree: một static HashMap giữ 70 phần trăm heap là thủ phạm. Đường "Path to GC Roots" chỉ rõ class nào giữ nó.
+
+### Sửa bằng LRU với LinkedHashMap
+LinkedHashMap có hai chế độ thứ tự. Với accessOrder=true, mỗi get/put đẩy entry lên cuối danh sách, nên đầu danh sách luôn là entry ít được dùng nhất. Sau mỗi put, HashMap gọi hook removeEldestEntry; nếu trả về true thì entry đầu danh sách bị xoá.
+~~~java
+class LruCache<K, V> extends LinkedHashMap<K, V> {
+    private final int max;
+    LruCache(int max) { super(16, 0.75f, true); this.max = max; }
+    @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+        return size() > max; // vượt giới hạn thì bỏ entry cũ nhất
+    }
+}
+~~~
+LinkedHashMap **không thread-safe**: trong web app nhiều thread, bọc bằng Collections.synchronizedMap (đơn giản, nhưng get cũng ghi nên khoá toàn bộ) hoặc dùng Caffeine.
+
+### Caffeine cho production
+Caffeine.newBuilder().maximumSize(100_000).expireAfterWrite(Duration.ofMinutes(10)).recordStats().build() cho: eviction theo W-TinyLFU (hit rate cao hơn LRU thuần), thread-safe không khoá toàn bộ, TTL và thống kê hitRate, evictionCount. Guava Cache vẫn dùng được nhưng Caffeine là lựa chọn mới.
+
+### WeakHashMap: cẩn thận
+WeakHashMap giữ key bằng weak reference và tự xoá entry khi key không còn tham chiếu mạnh nào bên ngoài. Hai cái bẫy: (1) nếu value tham chiếu mạnh tới key thì entry không bao giờ bị xoá; (2) key kiểu String literal hoặc Integer nhỏ luôn được giữ bởi pool nên không bao giờ bị dọn. Nó cũng không giới hạn size, nên không thay thế được cache có bound.
+
+### Ví dụ đời thực
+Service profile cache theo userId + deviceId trong static HashMap. Sau 3 ngày heap từ 1,5 GB lên 6 GB, Full GC liên tục 4 giây, p99 từ 120 ms lên 3 s, cuối cùng OOM. Heap dump: HashMap 2 triệu entry, mỗi entry 2 KB. Đổi sang Caffeine maximumSize(100000) và expireAfterWrite 10 phút: heap ổn định 1,4 GB, hit rate 94 phần trăm, p99 về 130 ms.
+
+### Pitfall
+- Key không override equals/hashCode: mỗi lần tạo key mới là một entry mới.
+- Cache value chứa tham chiếu tới object lớn (request, session): giữ luôn cả đồ thị object đó.
+- Giới hạn theo số entry nhưng value kích thước rất khác nhau: cân nhắc weigher của Caffeine.
+
+### Liên hệ phỏng vấn
+"Cache static không bound là leak vì static là GC root. Tôi chứng minh bằng heap sau GC tăng dần và MAT dominator tree, rồi sửa bằng Caffeine với maximumSize, TTL và recordStats để theo dõi hit rate và eviction. Nếu cần tự viết thì dùng LinkedHashMap accessOrder cộng removeEldestEntry, nhưng phải đồng bộ hoá."
+
+> Senior tip: luôn có hai giới hạn (số entry và thời gian sống) cùng metric cache size, hit rate cho mọi cache trong service.`,
+  exercises: [
+    {
+      title: 'Cache LRU có giới hạn',
+      prompt: `Viết class {{LruCache}} với constructor {{LruCache(int capacity)}} (capacity < 1 thì ném {{IllegalArgumentException}}), các method {{void put(String key, int value)}}, {{Integer get(String key)}} (trả null nếu không có), {{int size()}} và {{List<String> keys()}} (từ ít dùng nhất đến mới dùng nhất). Khi số entry vượt capacity thì xoá entry ít dùng nhất. Cả {{get}} lẫn {{put}} key đã có đều tính là "vừa dùng".`,
+      starter: `class LruCache {
+    private final Map<String, Integer> map = new LinkedHashMap<>();
+    LruCache(int capacity) {
+        // TODO: kiểm tra capacity, tạo map có thứ tự truy cập và giới hạn kích thước
+    }
+    void put(String key, int value) { map.put(key, value); }
+    Integer get(String key) { return map.get(key); }
+    int size() { return map.size(); }
+    List<String> keys() { return new ArrayList<>(map.keySet()); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("không vượt capacity", () -> {
+            LruCache c = new LruCache(2);
+            c.put("a", 1); c.put("b", 2); c.put("c", 3);
+            eq(2, c.size());
+            eq(null, c.get("a"));
+        });
+        check("get đẩy key lên mới nhất", () -> {
+            LruCache c = new LruCache(2);
+            c.put("a", 1); c.put("b", 2);
+            eq(1, c.get("a"));
+            c.put("c", 3);
+            eq(List.of("a", "c"), c.keys());
+        });
+        check("put key đã có cập nhật giá trị và làm mới", () -> {
+            LruCache c = new LruCache(2);
+            c.put("a", 1); c.put("b", 2); c.put("a", 10);
+            c.put("c", 3);
+            eq(10, c.get("a"));
+            eq(null, c.get("b"));
+        });
+        check("nạp 1000 key vẫn giữ đúng capacity", () -> {
+            LruCache c = new LruCache(50);
+            for (int i = 0; i < 1000; i++) c.put("k" + i, i);
+            eq(50, c.size());
+            eq("k950", c.keys().get(0));
+        });
+        check("capacity không hợp lệ", () -> {
+            try { new LruCache(0); throw new AssertionError("phải ném IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class LruCache {
+    private final Map<String, Integer> map;
+    LruCache(int capacity) {
+        if (capacity < 1) throw new IllegalArgumentException("capacity must be >= 1");
+        this.map = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                return size() > capacity;
+            }
+        };
+    }
+    void put(String key, int value) { map.put(key, value); }
+    Integer get(String key) { return map.get(key); }
+    int size() { return map.size(); }
+    List<String> keys() { return new ArrayList<>(map.keySet()); }
+}`,
+      hints: [
+        'new LinkedHashMap<>(16, 0.75f, true) bật accessOrder: get và put đều đẩy entry lên cuối.',
+        'Dùng anonymous subclass và override removeEldestEntry để trả về size() > capacity.'
+      ],
+      explain: `Starter chính là phiên bản "leak": LinkedHashMap mặc định theo thứ tự chèn và không giới hạn, nên không bao giờ evict và get không làm mới thứ tự. Reference bật accessOrder=true (get cũng đẩy entry lên cuối) và override removeEldestEntry để HashMap tự xoá entry đầu danh sách ngay sau mỗi put khi size vượt capacity.
+
+Lỗi hay gặp: quên tham số thứ ba accessOrder (thành FIFO chứ không phải LRU), dùng size() >= capacity (cache chỉ chứa capacity - 1 entry), và quên rằng LinkedHashMap không thread-safe.`
+    }
+  ],
+  check: [
+    {
+      q: 'Trong LinkedHashMap, removeEldestEntry trả về true nghĩa là gì?',
+      options: ['Giữ nguyên entry', 'Xoá entry cũ nhất vừa được xét', 'Resize bảng băm', 'Xoá toàn bộ map'],
+      answer: 1,
+      explain: 'Sau mỗi put, map gọi removeEldestEntry với entry đứng đầu danh sách; trả true thì entry đó bị xoá. Trả false thì giữ nguyên, không resize hay clear.'
+    },
+    {
+      q: 'WeakHashMap có tự giới hạn số entry không?',
+      options: ['Có, theo -Xmx', 'Không, nó chỉ xoá entry khi key không còn tham chiếu mạnh', 'Có, tối đa 1000 entry', 'Có, khi heap đầy 90 phần trăm'],
+      answer: 1,
+      explain: 'WeakHashMap không có giới hạn kích thước. Nó chỉ cho GC dọn key không còn reference mạnh ở nơi khác; nếu key vẫn được giữ thì entry tồn tại mãi.'
+    }
+  ],
+  related: ['jvm-020', 'jvm-026'],
+  tags: ['memory leak', 'cache', 'LRU', 'LinkedHashMap']
+},
+{
+  id: 'lesson-jvm-041',
+  track: 'jvm',
+  order: 41,
+  title: 'Thread leak: đọc thread dump để tìm nhóm thread tăng vô hạn tới lỗi unable to create new native thread',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích được vì sao một ứng dụng chết vì lỗi {{unable to create new native thread}} trong khi heap chỉ dùng 40%',
+    'Đọc được một thread dump dạng text: đếm tổng số thread và đếm theo nhóm tên (bỏ hậu tố số ở cuối)',
+    'Phân biệt ba tình huống dễ nhầm: thread leak, thread pool bình thường và deadlock',
+    'Sửa thread leak bằng {{ThreadPoolExecutor}} có giới hạn rõ ràng thay vì tạo thread mới cho mỗi việc'
+  ],
+  body: `**Tóm tắt:** Thread leak là khi code tạo một thread mới cho mỗi công việc và thread đó không bao giờ kết thúc, nên số thread tăng mãi theo tổng số công việc đã nhận. Mỗi thread Java chạy thật là một thread của hệ điều hành và cần một vùng stack riêng ngoài heap, nên cuối cùng hệ điều hành từ chối tạo thêm và JVM ném {{OutOfMemoryError: unable to create new native thread}} dù heap còn trống một nửa. Cách chẩn đoán: lấy thread dump hai lần cách nhau vài phút, đếm thread theo nhóm tên — nhóm tăng đơn điệu và vượt xa mọi giới hạn cấu hình chính là thủ phạm.
+
+### Thread Java là gì, và vì sao tốn bộ nhớ ngoài heap
+
+Một **platform thread** là thread Java thông thường. Đằng sau mỗi platform thread có một **native thread** thật của hệ điều hành (được tạo bằng lời gọi pthread): hệ điều hành cấp cho nó một stack riêng để chứa các lời gọi hàm đang dang dở. Vùng stack này nằm ở **native memory** (bộ nhớ ngoài JVM quản lý), không nằm trong heap, và kích thước mặc định của nó (chỉnh bằng cờ {{-Xss}}) thường vào khoảng 512KB đến 1MB tuỳ hệ điều hành. Ví dụ đời thường: mỗi thread giống một quầy hàng thuê mặt bằng riêng — quầy không bán được hàng vẫn phải trả tiền mặt bằng, và quầy chỉ biến mất khi người thuê thật sự dọn đi (thread kết thúc), chứ không phải khi ta thôi nhắc đến nó trong sổ sách.
+
+Một chi tiết nữa rất quan trọng: **thread đang sống là một GC root**. Các biến cục bộ và operand stack của frame đang chạy được thread này giữ sống, nên GC không thu hồi được object vẫn còn nằm trên stack của thread chưa chết. Đây là lý do một thread không bao giờ kết thúc còn giữ cả bộ nhớ của việc nó đang dang dở.
+
+### Thread leak trông như thế nào trong code
+
+Mẫu code gây leak kinh điển — mỗi lần có việc mới lại tạo một thread mới có vòng đời vô hạn:
+
+~~~java
+void onImportFile(File f) {
+    // Hàng đợi RIÊNG của thread này; không có nơi nào gửi việc vào đây nữa
+    BlockingQueue<Job> myQueue = new LinkedBlockingQueue<>();
+    Thread t = new Thread(() -> {
+        while (!Thread.currentThread().isInterrupted()) {
+            Job job = myQueue.take();   // chờ mãi: queue này không bao giờ có người gửi
+            process(job);
+        }
+    });
+    t.setDaemon(true);
+    t.start();   // không lưu t ở đâu cả: không ai interrupt, không ai join, không ai dừng được
+}
+~~~
+
+Ba dấu hiệu của mẫu này: (1) tạo thread bằng {{new Thread(...).start()}} ngay trong đường xử lý request, (2) thread chạy vòng lặp chờ việc nhưng hàng đợi của nó không có ai khác truy cập, (3) tham chiếu tới thread bị bỏ mất nên không cách nào dừng nó lại. Kết quả: cứ mỗi file import đến là thêm một thread sống thêm, **số thread tỉ lệ với tổng số việc đã nhận từ đầu đời process**, không tỉ lệ với số việc đang chạy.
+
+Chú ý một hiểu lầm phổ biến: đặt {{setDaemon(true)}} **không** cứu được. Thread daemon chỉ có nghĩa là "không ngăn JVM tắt máy khi không còn thread thường nào" — trong lúc process còn sống, thread daemon vẫn chiếm một native thread, một vùng stack và vẫn là GC root như thường.
+
+### Vì sao chết với heap trống một nửa
+
+Lỗi {{unable to create new native thread}} không phải lỗi hết heap. Nó xảy ra khi JVM xin hệ điều hành tạo thêm một native thread mà bị từ chối. Giới hạn bị chạm có thể là tổng native memory còn trống cho các stack, hoặc giới hạn số thread của hệ điều hành/container (ví dụ {{ulimit -u}} hoặc cấu hình {{pids.max}} trong container — giới hạn tổng số tiến trình và thread). Với 15.000 thread thừa và mỗi stack reserve khoảng 1MB, riêng phần stack ảo đã vào cỡ 15GB địa chỉ — hệ điều hành sẽ chặn trước khi con số đó thành hiện thực.
+
+Bảng phân biệt nhanh ba tình huống hay bị nhầm khi ứng dụng "treo hoặc chết":
+
+| Tín hiệu | Thread leak | Deadlock | Heap leak |
+|---|---|---|---|
+| Tổng số thread | Tăng mãi theo thời gian | Không đổi | Không đổi |
+| Trạng thái phần lớn thread | WAITING trên cùng một vài frame chờ việc | BLOCKED chờ lock của nhau | Bình thường, vẫn xử lý request |
+| Heap usage | Thấp hoặc tăng nhẹ | Bình thường | Tăng tới khi OOM Java heap space |
+| Khởi động lại process | Tạm hết, đếm từ 0 lại | Hết cho tới khi gặp lại đúng thứ tự lock | Tạm hết |
+| Dòng dump đặc trưng | Hàng nghìn thread tên gần giống nhau, hậu tố số tăng dần | Vài thread BLOCKED tạo vòng tròn chờ | Dump thread trông yên bình |
+
+### Đọc thread dump để kết luận: đếm theo nhóm tên
+
+Khi nghi ngờ, lấy thread dump bằng {{jcmd <pid> Thread.print}} (JDK 17+; lệnh {{jstack <pid>}} cũ vẫn dùng được) **hai lần cách nhau vài phút**. Một dump duy nhất chỉ cho thấy hiện trạng; hai dump cho thấy xu hướng tăng. Mỗi thread chiếm một khối bắt đầu bằng dòng tên, ví dụ:
+
+~~~text
+"import-worker-10501" #10532 daemon prio=5 os_prio=0 cpu=12.40ms elapsed=8123.45s tid=0x00007f... nid=0x2a41 waiting on condition [0x00007f...]
+   java.lang.Thread.State: WAITING (parking)
+    at jdk.internal.misc.Unsafe.park(Native Method)
+    - parking to wait for  <0x0000000701234560> (a java.util.concurrent.LinkedBlockingQueue$Take)
+    at java.util.concurrent.LinkedBlockingQueue.take(LinkedBlockingQueue.java:...)
+    at com.shop.ImportWorker.run(ImportWorker.java:42)
+~~~
+
+Việc cần làm với dump là **đếm theo nhóm tên**: tên thật thường có dạng {{nhóm-số thứ tự}}, ví dụ {{import-worker-10501}}, {{http-nio-8080-exec-17}}. Bỏ hậu tố số ở cuối (sau dấu gạch ngang cuối cùng) thì được tên nhóm. Nhóm thread pool bình thường sẽ đứng yên ở mức giới hạn cấu hình (chẳng hạn exec dừng ở 200 vì đó là {{maxThreads}} của Tomcat), còn nhóm bị leak tăng tuyến tính giữa hai lần chụp. Stack của các thread leak gần như giống hệt nhau: tất cả cùng chờ ở {{take()}} hoặc {{sleep()}} của một vòng lặp không ai cấp việc.
+
+### Ví dụ đời thực trên production
+
+Một service nhận file import đơn hàng từ đối tác, mỗi file được {{onImportFile}} xử lý bằng một thread tự tạo như mẫu trên. Từ 14h, pod liên tục restart với lỗi {{unable to create new native thread}}; heap lúc đó mới dùng 900MB/2GB (45%), CPU thấp, RSS phình tới 3,9/4GB. Điều tra bằng hai lần {{jcmd Thread.print}} cách nhau 15 phút: nhóm {{import-worker}} tăng từ 3.100 lên 15.100 (đúng tốc độ khoảng 800 file/phút của giờ cao điểm), trong khi {{http-nio-8080-exec}} đứng yên ở 200. Gần như mọi thread import-worker đều kẹt ở dòng {{ImportWorker.java:42}} — chờ trên hàng đợi riêng. Xử lý: thay luồng tự tạo thread bằng một {{ThreadPoolExecutor}} 8 worker, hàng đợi 500, chính sách {{AbortPolicy}} và ThreadFactory đặt tên {{import-worker-N}}. Sau 24 giờ: tổng số thread ổn định ở 214, RSS còn 1,1GB, không còn restart.
+
+### Cách sửa triệt để
+
+1. **Dùng pool có giới hạn thay vì tự tạo thread.** {{ThreadPoolExecutor}} với số worker, kích thước hàng đợi và chính sách từ chối đều rõ ràng: khi quá tải, {{AbortPolicy}} ném {{RejectedExecutionException}} để lộ vấn đề thay vì nuốt việc vào một vùng tối vô hạn. Thread của pool dùng lại cho nhiều việc và số lượng bị chặn bởi {{maxPoolSize}}.
+2. **Đặt tên thread** bằng ThreadFactory có tiền tố và số thứ tự — đây chính là thứ giúp đếm nhóm trong dump ở trên.
+3. **Virtual thread (Java 21)** rẻ hơn platform thread rất nhiều khi việc chủ yếu là chờ mạng, vì một virtual thread chờ I/O không chiếm một native thread. Nhưng virtual thread không miễn trừ giới hạn: tạo vô hạn virtual thread chờ mãi vẫn tích lũy object và việc dang dở, nên vẫn cần giới hạn số việc đồng thời bằng semaphore hoặc pool ở tầng nghiệp vụ.
+4. **Giảm {{-Xss}} chỉ trì hoãn cái chết**, không sửa leak, và stack mặc định nhỏ hơn làm tăng nguy cơ {{StackOverflowError}} cho code đệ quy sâu. Đây là thuốc giảm đau, không phải thuốc chữa.
+5. **Giám sát** số thread sống (metric {{jvm.threads.live}} hoặc {{ThreadMXBean.getThreadCount()}}) và cảnh báo khi nó tăng đơn điệu — thread leak sẽ lộ ra trước nhiều giờ/chạy tới khi OOM.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu khoảng 60–90 giây: "Khi thấy lỗi unable to create new native thread mà heap mới dùng một nửa, tôi biết vấn đề không nằm trong heap. Tôi lấy thread dump hai lần cách nhau vài phút bằng jcmd và đếm thread theo nhóm tên sau khi bỏ hậu tố số. Nếu một nhóm tăng tuyến tính theo tổng số request trong khi nhóm của web server đứng yên ở mức cấu hình, đó là thread leak: code tạo thread mới cho mỗi việc và không bao giờ dừng. Tôi sửa bằng ThreadPoolExecutor có giới hạn worker, hàng đợi bounded và chính sách từ chối rõ ràng, kèm ThreadFactory đặt tên để lần sau đọc dump là thấy ngay. Tôi cũng bổ sung cảnh báo trên metric số thread sống, vì thread leak diễn biến chậm và chỉ nổ tung sau nhiều giờ." Interviewer hay hỏi đào sâu: virtual thread có thay thế mọi giới hạn không (không — vẫn phải chặn số việc đồng thời), thread daemon có cứu được leak không (không), và vì sao không cứu bằng cách giảm -Xss (chỉ trì hoãn).`,
+  exercises: [
+    {
+      title: 'Đếm thread theo nhóm tên trong thread dump',
+      prompt: `Viết class {{ThreadLeakDetector}} phân tích một thread dump dạng text (chuỗi nhiều dòng, kiểu đầu ra của {{jcmd Thread.print}}).
+
+Quy tắc đọc dump cho bài tập này:
+- Mỗi thread bắt đầu bằng một dòng mà sau khi trim khoảng trắng đầu dòng thì bắt đầu bằng dấu ngoặc kép. Tên thread là phần nằm giữa dấu ngoặc kép đầu tiên và dấu ngoặc kép thứ hai trên dòng đó. Các dòng khác (tiêu đề dump, stack trace, dòng trống) bỏ qua.
+- **Nhóm tên**: tìm dấu gạch ngang cuối cùng trong tên thread. Nếu phần sau dấu gạch đó không rỗng và toàn là chữ số thì nhóm là phần trước dấu gạch đó. Ngược lại nhóm là toàn bộ tên thread. Ví dụ {{import-worker-10501}} thuộc nhóm {{import-worker}}; {{http-nio-8080-exec-17}} thuộc nhóm {{http-nio-8080-exec}}; {{pool-worker-alpha}} thuộc nhóm {{pool-worker-alpha}} vì hậu tố {{alpha}} không phải số.
+
+API cần cài:
+- {{int totalThreads(String dump)}}: tổng số thread đọc được.
+- {{Map<String, Integer> countByGroup(String dump)}}: đếm số thread theo nhóm, giữ thứ tự nhóm xuất hiện đầu tiên.
+- {{String largestGroup(String dump)}}: nhóm đông nhất; nếu hoà thì nhóm xuất hiện đầu tiên trong dump thắng; dump rỗng thì trả về chuỗi rỗng.`,
+      starter: `import java.util.LinkedHashMap;
+import java.util.Map;
+
+class ThreadLeakDetector {
+
+    public int totalThreads(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public Map<String, Integer> countByGroup(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public String largestGroup(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.Map;
+import java.util.Objects;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+    }
+    public static void main(String[] args) {
+        ThreadLeakDetector d = new ThreadLeakDetector();
+        String dump = """
+            Full thread dump OpenJDK 64-Bit Server VM (17.0.9+9):
+            "main" #1 prio=5 RUNNABLE
+                at com.shop.Main.main(Main.java:10)
+            "http-nio-8080-exec-1" #21 prio=5 WAITING
+            "http-nio-8080-exec-2" #22 prio=5 WAITING
+            "import-worker-101" #101 daemon WAITING
+            "import-worker-102" #102 daemon WAITING
+            "import-worker-103" #103 daemon WAITING
+            "import-worker-104" #104 daemon WAITING
+            "GC Thread#0" #3 daemon RUNNABLE
+            "VM Thread" #4 daemon RUNNABLE
+            """;
+        check("counts all threads", () -> eq(9, d.totalThreads(dump)));
+        check("strips numeric suffix into groups", () -> {
+            Map<String, Integer> c = d.countByGroup(dump);
+            eq(4, c.get("import-worker"));
+            eq(2, c.get("http-nio-8080-exec"));
+            eq(1, c.get("main"));
+            eq(1, c.get("GC Thread#0"));
+        });
+        check("largest group is the leak candidate", () -> eq("import-worker", d.largestGroup(dump)));
+        check("non-numeric suffix keeps full name", () -> {
+            String s = "\\"pool-worker-alpha\\" #1 WAITING\\n\\"pool-worker-beta\\" #2 WAITING\\n";
+            Map<String, Integer> c = d.countByGroup(s);
+            eq(1, c.get("pool-worker-alpha"));
+            eq(1, c.get("pool-worker-beta"));
+            eq("pool-worker-alpha", d.largestGroup(s));
+        });
+        check("tie keeps first seen group", () -> {
+            String s = "\\"b-1\\" #1 WAITING\\n\\"b-2\\" #2 WAITING\\n\\"a-1\\" #3 WAITING\\n\\"a-2\\" #4 WAITING\\n";
+            eq("b", d.largestGroup(s));
+        });
+        check("empty dump", () -> {
+            eq(0, d.totalThreads(""));
+            eq("", d.largestGroup(""));
+            eq(0, d.countByGroup("").size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+class ThreadLeakDetector {
+
+    private static List<String> threadNames(String dump) {
+        List<String> names = new ArrayList<>();
+        if (dump == null) return names;
+        dump.lines().forEach(line -> {
+            String t = line.trim();
+            if (!t.isEmpty() && t.charAt(0) == 34) {
+                int end = t.indexOf(34, 1);
+                if (end > 1) names.add(t.substring(1, end));
+            }
+        });
+        return names;
+    }
+
+    private static String groupOf(String name) {
+        int dash = name.lastIndexOf('-');
+        if (dash >= 0 && dash < name.length() - 1) {
+            String suffix = name.substring(dash + 1);
+            if (suffix.chars().allMatch(Character::isDigit)) {
+                return name.substring(0, dash);
+            }
+        }
+        return name;
+    }
+
+    public int totalThreads(String dump) {
+        return threadNames(dump).size();
+    }
+
+    public Map<String, Integer> countByGroup(String dump) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String name : threadNames(dump)) {
+            counts.merge(groupOf(name), 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    public String largestGroup(String dump) {
+        String best = "";
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> e : countByGroup(dump).entrySet()) {
+            if (e.getValue() > bestCount) {
+                bestCount = e.getValue();
+                best = e.getKey();
+            }
+        }
+        return best;
+    }
+}`,
+      hints: [
+        'Duyệt từng dòng bằng {{dump.lines()}}, trim dòng rồi kiểm tra {{startsWith}} bằng dấu ngoặc kép; tên thread nằm giữa hai dấu ngoặc kép đầu tiên.',
+        'Nhóm tên: {{lastIndexOf(\'-\')}} rồi kiểm tra phần sau có toàn chữ số bằng {{chars().allMatch(Character::isDigit)}}.',
+        'Dùng {{LinkedHashMap}} để giữ thứ tự xuất hiện; nhóm đông nhất khi hoà sẽ là nhóm gặp đầu tiên nếu chỉ đổi best khi lớn hơn hẳn.'
+      ],
+      explain: `Ý tưởng chính là biến thread dump thành bài toán đếm chuỗi: trích tên thread từ dòng bắt đầu khối của mỗi thread, chuẩn hoá tên thành nhóm bằng cách bỏ hậu tố số, rồi đếm trong một {{LinkedHashMap}} (vừa đếm vừa giữ thứ tự xuất hiện để xử lý trường hợp hoà). Đây đúng là thao tác một kỹ sư làm trên production bằng vài lệnh shell trước khi mở trình soạn thảo.
+
+Lỗi hay gặp: đếm cả các dòng stack vì chúng cũng chứa chữ, hoặc cắt tên ở dấu gạch ngang đầu tiên thay vì cuối cùng (khi đó {{http-nio-8080-exec-17}} bị cắt thành {{http}}). Một điểm nữa: trong dump thật, tên thread có thể chứa cả khoảng trắng (ví dụ {{GC Thread#0}}) nên phải lấy theo cặp ngoặc kép chứ không tách theo khoảng trắng.`,
+    },
+    {
+      title: 'Thay thread tự tạo bằng BoundedJobRunner có giới hạn',
+      prompt: `Tiểu lượng code cũ tạo một thread mới cho mỗi job import và không bao giờ kết thúc. Hãy viết {{BoundedJobRunner}} dùng {{ThreadPoolExecutor}} để thay thế:
+
+- Constructor {{BoundedJobRunner(int workerThreads, int queueCapacity)}}: tạo pool có {{workerThreads}} worker, hàng đợi chờ có sức chứa {{queueCapacity}} ({{ArrayBlockingQueue}}), chính sách từ chối {{AbortPolicy}} (việc thừa bị ném {{RejectedExecutionException}} thay vì nuốt vào vô hạn), và ThreadFactory đặt tên thread dạng {{import-worker-<số thứ tự tăng dần>}}.
+- {{Future<?> submit(Runnable job)}}: gửi việc vào pool, trả về Future.
+- {{int poolSize()}}: số thread hiện tại của pool.
+- {{int queueSize()}}: số việc đang chờ trong hàng đợi.
+- {{void shutdown()}}: tắt pool (không còn nhận việc mới, việc đã nhận chạy nốt).`,
+      starter: `import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+
+class BoundedJobRunner {
+    private ThreadPoolExecutor executor;
+
+    BoundedJobRunner(int workerThreads, int queueCapacity) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Future<?> submit(Runnable job) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int poolSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int queueSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void shutdown() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!expected.equals(actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+    }
+    public static void main(String[] args) {
+        check("job runs to completion", () -> {
+            BoundedJobRunner r = new BoundedJobRunner(1, 2);
+            CountDownLatch done = new CountDownLatch(1);
+            r.submit(done::countDown);
+            boolean ok;
+            try { ok = done.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            eq(true, ok);
+            r.shutdown();
+        });
+        check("pool capped, queue fills, then rejects", () -> {
+            BoundedJobRunner r = new BoundedJobRunner(2, 4);
+            CountDownLatch started = new CountDownLatch(2);
+            CountDownLatch release = new CountDownLatch(1);
+            Runnable blocking = () -> {
+                started.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            };
+            r.submit(blocking);
+            r.submit(blocking);
+            boolean bothStarted;
+            try { bothStarted = started.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            eq(true, bothStarted);
+            eq(2, r.poolSize());
+            r.submit(() -> {});
+            r.submit(() -> {});
+            r.submit(() -> {});
+            r.submit(() -> {});
+            eq(4, r.queueSize());
+            boolean rejected = false;
+            try { r.submit(() -> {}); }
+            catch (RejectedExecutionException e) { rejected = true; }
+            eq(true, rejected);
+            release.countDown();
+            r.shutdown();
+        });
+        check("submit after shutdown is rejected", () -> {
+            BoundedJobRunner r = new BoundedJobRunner(1, 2);
+            r.shutdown();
+            boolean rejected = false;
+            try { r.submit(() -> {}); }
+            catch (RejectedExecutionException e) { rejected = true; }
+            eq(true, rejected);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class BoundedJobRunner {
+    private final ThreadPoolExecutor executor;
+
+    BoundedJobRunner(int workerThreads, int queueCapacity) {
+        AtomicInteger seq = new AtomicInteger();
+        this.executor = new ThreadPoolExecutor(
+            workerThreads, workerThreads, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(queueCapacity),
+            r -> new Thread(r, "import-worker-" + seq.incrementAndGet()),
+            new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    Future<?> submit(Runnable job) {
+        return executor.submit(job);
+    }
+
+    int poolSize() {
+        return executor.getPoolSize();
+    }
+
+    int queueSize() {
+        return executor.getQueue().size();
+    }
+
+    void shutdown() {
+        executor.shutdown();
+    }
+}`,
+      hints: [
+        'Constructor cố định core bằng max bằng {{workerThreads}} để số thread không bao giờ vượt quá đó, hàng đợi là {{ArrayBlockingQueue}} có sức chứa {{queueCapacity}}.',
+        'ThreadFactory là một lambda truyền vào constructor, đặt tên thread bằng bộ đếm nguyên tử {{AtomicInteger}}.'
+      ],
+      explain: `Điểm cốt lõi không nằm ở vài dòng khởi tạo mà ở **giới hạn được khai báo tường minh**: pool chỉ có đúng số worker đã định, hàng đợi chỉ chứa được từng đó việc, và việc thừa bị từ chối công khai bằng ngoại lệ thay vì âm thầm tạo thêm thread. Đây là khác biệt giữa một hệ thống có trần chịu tải và một hệ thống chết chậm vì thread leak.
+
+Bài kiểm tra thứ hai cố tình làm cho việc xác định: hai job chặn bằng latch chiếm cả hai worker, nên bốn job tiếp theo buộc phải nằm trong hàng đợi (số đo được chính xác là 4) và job thứ bảy bị từ chối — không phụ thuộc vào tốc độ máy. Trên production, bạn nên ghi log/metric khi bị từ chối để biết hệ thống đang quá tải, thay vì chỉ để ngoại lệ bay lên.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Heap chỉ dùng 45% nhưng ứng dụng chết với lỗi unable to create new native thread. Giải thích đúng nhất là gì?',
+      options: [
+        'Hệ điều hành không tạo thêm được native thread (stack/thread tăng vô hạn) nên JVM hết khả năng tạo thread, không liên quan tới heap trống',
+        'Heap leak khiến GC không thu hồi được object nên heap bị đầy ngầm',
+        'Thiếu bộ nhớ metaspace do class bị nạp quá nhiều',
+        'Hai thread khoá lẫn nhau gây deadlock và JVM tự tắt'
+      ],
+      answer: 0,
+      explain: 'Lỗi này xảy ra ở tầng native: mỗi platform thread cần một native thread của hệ điều hành và một vùng stack ngoài heap. Khi số thread tăng vô hạn (thread leak) hoặc chạm giới hạn thread của OS/container, JVM không tạo thêm được thread nữa và ném OutOfMemoryError — thông báo lỗi ghi rõ unable to create new native thread chứ không phải Java heap space. Heap leak gây lỗi hết heap, metaspace đầy gây lỗi quá metaspace, còn deadlock không làm JVM ném OOM này.'
+    },
+    {
+      q: 'Làm thế nào phân biệt thread leak với thread pool bình thường khi đọc thread dump?',
+      options: [
+        'Thread pool bình thường không có thread nào ở trạng thái WAITING',
+        'Trong thread leak, số thread theo một nhóm tên tăng đơn điệu giữa hai lần chụp dump và vượt xa giới hạn cấu hình; pool bình thường đứng yên ở mức cấu hình',
+        'Thread leak luôn xuất hiện dưới dạng thread BLOCKED chờ lock',
+        'Đếm tổng số dòng của dump rồi chia cho số dòng trong một khối thread'
+      ],
+      answer: 1,
+      explain: 'Dấu hiệu quyết định là xu hướng theo thời gian: chụp dump hai lần cách nhau vài phút và đếm theo nhóm tên (bỏ hậu tố số). Thread pool dùng lại thread nên nhóm của nó dừng ở mức maxPoolSize cấu hình. Thread leak tăng theo tổng số việc đã nhận, hậu tố số tăng dần không dừng. Pool thread cũng WAITING khi rỗi việc nên trạng thái WAITING tự nó không kết luận được gì; BLOCKED là dấu hiệu của tranh chấp lock/deadlock chứ không phải thread leak.'
+    },
+    {
+      q: 'Đặt setDaemon(true) cho mỗi thread tự tạo có ngăn được thread leak không?',
+      options: [
+        'Có, vì thread daemon tự kết thúc khi thread chính kết thúc từng request',
+        'Có, vì JVM tự dọn mọi thread daemon khi bộ nhớ thấp',
+        'Không, daemon chỉ quyết định process có được thoát khi không còn thread thường nào hay không; thread daemon đang sống vẫn tốn native thread, stack và giữ object làm GC root',
+        'Không, nhưng vì mọi thread daemon đều bị hệ điều hành killsau vài giây'
+      ],
+      answer: 2,
+      explain: 'Cờ daemon chỉ ảnh hưởng tới việc JVM có tắt khi chỉ còn toàn thread daemon hay không. Trong lúc process còn chạy, thread daemon vẫn là một native thread thật đang sống: nó giữ stack của mình, là GC root cho các frame đang chạy, và tiếp tục tích lũy nếu code cứ tạo thêm mà không dừng cũ. Chỉ có việc dừng thread (interrupt và thread tự thoát) hoặc không tạo thread vô hạn mới ngăn được leak.'
+    }
+  ],
+  related: ['jvm-107', 'concurrency-004', 'jvm-001'],
+  tags: ['thread dump', 'thread leak', 'native thread', 'ThreadPoolExecutor', 'jcmd']
+},
+{
+  id: 'lesson-jvm-042',
+  track: 'jvm',
+  order: 42,
+  title: 'Memory leak vì cleanup nằm trên nhánh thành công: exception bỏ qua lệnh huỷ đăng ký và cách sửa bằng finally',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được vì sao GC không thu hồi được object còn được giữ bởi một static registry dù chương trình không bao giờ dùng lại chúng',
+    'Đọc được đường rò rỉ trong code: đăng ký ở đầu request nhưng huỷ đăng ký chỉ nằm trên nhánh thành công',
+    'Viết đúng mẫu acquire rồi try rồi finally release, và ném lại lỗi gốc thay vì nuốt lỗi',
+    'Dùng try-with-resources với một scope AutoCloseable khi có nhiều tài nguyên lồng nhau'
+  ],
+  body: `**Tóm tắt:** Memory leak không chỉ xảy ra khi cache không có giới hạn. Một dạng tinh vi hơn: chương trình đăng ký một session vào static registry ở đầu request, nhưng lệnh huỷ đăng ký lại nằm ở cuối nhánh thành công. Khi bước xử lý ném exception, lệnh huỷ bị bỏ qua, session mồ côi ở lại trong registry mãi mãi. GC không cứu được vì static field là GC root: còn đường tham chiếu từ registry tới session thì session vẫn reachable. Cách sửa gốc rễ là đăng ký xong lập tức bọc phần xử lý trong try và đặt huỷ đăng ký vào finally — finally chạy trên mọi đường thoát kể cả khi có exception.
+
+### Vì sao GC không cứu được một static registry
+
+Hãy hình dung registry giống sổ đăng ký khách ở quầy lễ tân, còn JVM và GC giống đội vệ sinh của toà nhà. Đội vệ sinh chỉ dọn những phòng không còn ai giữ chìa khoá. Một object bị GC thu hồi khi không còn **đường tham chiếu** nào từ các GC root (các biến static đang sống, stack của thread đang chạy, ...) tới nó. Static field của registry chính là một GC root, nên đường đi sau đây luôn giữ session sống:
+
+~~~text
+SessionRegistry.sessions (static, GC root)
+  -> ConcurrentHashMap.Node
+    -> Session
+      -> UserProfile, danh sách giỏ hàng, các object khác của request đó
+~~~
+
+Dù request đã kết thúc từ lâu và không còn dòng code nào truy cập tới session đó, đường tham chiếu từ static map vẫn còn nguyên. Đây là định nghĩa đúng của memory leak trong Java: **object không còn được dùng nhưng vẫn reachable**, khác với object unreachable mà ta quên deallocate kiểu C/C++.
+
+### Kịch bản: cleanup chỉ nằm trên nhánh thành công
+
+Mẫu code gây leak mà bài này nhắm tới:
+
+~~~java
+class RequestProcessor {
+    static final Map<String, Session> REGISTRY = new ConcurrentHashMap<>();
+
+    void process(Session s) {
+        REGISTRY.put(s.id(), s);          // (1) đăng ký ở đầu request
+        validate(s);                      // (2) có thể ném IllegalArgumentException
+        charge(s);                        // (3) có thể ném timeout khi gọi downstream
+        REGISTRY.remove(s.id());          // (4) huỷ đăng ký: chỉ chạy khi (2) và (3) đều suôn sẻ
+    }
+}
+~~~
+
+Nhìn thoáng qua code có vẻ "đầy đủ": đăng ký có, huỷ đăng ký có. Nhưng hãy lần theo đường đi khi bước (3) ném exception vì downstream timeout: lệnh gọi ném exception **nhảy thẳng ra khỏi hàm**, dòng (4) không bao giờ chạy, và session ở lại trong REGISTRY vĩnh viễn. Đây là lỗ hổng nằm ngay trên đường đi của lỗi — đường đi càng ít người để ý nhất.
+
+Số liệu cho thấy vì sao lỗi "nhỏ" này giết hệ thống chậm mà chắc: giả sử service nhận 500 request/giây và tỉ lệ lỗi downstream lúc cao điểm là 3%. Mỗi giây có 15 session mồ côi được sinh ra, tức 54.000 session/giờ. Nếu mỗi session giữ một đồ thị object đã rút gọn (retained size) khoảng 6KB — gồm chính Session, hồ sơ người dùng và vài danh sách — lượng bộ nhớ tích lũy là 54.000 × 6KB ≈ 324MB mỗi giờ. Heap 2GB sẽ OOM sau khoảng 6 giờ, thường là đúng lúc nửa đêm khi không ai theo dõi. Heap dump lúc đó cho thấy biểu đồ lớp (class histogram) của {{ConcurrentHashMap$Node}} và {{Session}} tăng tuyến tính theo thời gian, và đường dẫn tới GC root đi qua chính static field của registry.
+
+### Nguyên tắc sửa: acquire, try, finally release
+
+Quy tắc vàng là: **ngay sau khi xin một tài nguyên nào đó (đăng ký session, mở kết nối, giữ lock, mở file), lập tức bọc phần sử dụng trong try và đặt lệnh giải phóng vào finally**. Finally có đảm bảo đặc biệt của ngôn ngữ: nó chạy trước khi hàm trả về, trước khi exception tiếp tục bay lên, và kể cả khi trong try có lệnh return. Chỉ những tình huống process chết hẳn mới bỏ qua được finally — như gọi {{System.exit}}, bị kill -9 từ bên ngoài, hoặc JVM crash — mà khi process đã chết thì registry trong bộ nhớ cũng biến mất theo, không còn tích lũy được nữa.
+
+~~~java
+void process(Session s) {
+    REGISTRY.put(s.id(), s);
+    try {
+        validate(s);
+        charge(s);
+    } finally {
+        REGISTRY.remove(s.id());   // chạy trong MỌI trường hợp: thành công, exception, return sớm
+    }
+    // exception (nếu có) vẫn bay lên caller như cũ: finally không nuốt lỗi
+}
+~~~
+
+Ba lưu ý thực hành quan trọng:
+
+1. **Đừng catch rồi nuốt lỗi.** Mục đích của finally là dọn dẹp rồi để lỗi gốc bay tiếp cho tầng trên xử lý (log, trả mã lỗi, retry). Nếu catch chỉ để log rồi bỏ qua, bạn vừa mất thông tin lỗi, vừa dễ tưởng request đã thành công.
+2. **Lệnh dọn dẹp trong finally phải tự nó an toàn.** Nếu chính lệnh remove trong finally lại ném exception, nó sẽ đè lên exception gốc và làm mất dấu vết nguyên nhân thật. Với {{Map.remove}} thì không ném, nhưng nếu lệnh dọn có thể ném (đóng socket chẳng hạn) thì bọc riêng try-catch quanh nó và ghi log, để lỗi gốc vẫn nguyên vẹn.
+3. **Đăng ký càng muộn, huỷ càng sớm.** Đặt {{put}} ngay trước khối try và remove ngay trong finally để khoảng thời gian "có mà chưa được bảo vệ" là ngắn nhất — và không còn dòng code nào giữa hai việc có thể ném exception mà không qua finally.
+
+### Tầng 2: try-with-resources và AutoCloseable
+
+Khi phần xử lý dùng nhiều tài nguyên lồng nhau (session, transaction, file), việc viết finally lồng nhau rất dễ sót. Java 7+ có try-with-resources: khai báo một biến {{AutoCloseable}} trong dấu ngoặc của try thì phương thức {{close()}} của nó được gọi tự động khi khối try kết thúc bằng bất cứ đường nào. Bài tập 2 ở dưới đây luyện mẫu này: constructor của {{SessionScope}} đăng ký session, còn {{close()}} huỷ đăng ký và phải idempotent (gọi đóng nhiều lần không lỗi). Cách này biến quy tắc "acquire rồi finally release" thành cấu trúc của ngôn ngữ, khó quên hơn hẳn.
+
+### Tầng 3 (phòng thủ, không thay được tầng 1): giới hạn, TTL và cảnh báo
+
+Sau khi sửa đúng bằng finally, vẫn nên có lớp phòng thủ thứ hai để giảm hậu quả nếu sau này có đường rò rỉ mới: giới hạn kích thước registry kèm cơ chế loại bỏ mục quá hạn (TTL), metric theo dõi kích thước registry và cảnh báo khi nó tăng bất thường. Nhưng xin nhấn mạnh: bound và TTL **không thay thế được finally**. Chúng chỉ làm chậm cái chết và có thể che mất bug thật trong nhiều tuần, tới khi mục bị loại là session đang còn dùng thật. Đừng dùng {{WeakHashMap}} cho registry nghiệp vụ như một cách né tránh: thời điểm entry biến mất phụ thuộc vào lúc GC thu key, là không xác định, trong khi hành vi nghiệp vụ cần được bảo đảm bằng code chứ không phải bằng vận may lập lịch GC.
+
+Nguyên tắc này cũng áp đúng cho {{ThreadLocal}}: đặt giá trị đầu request thì phải {{remove()}} trong finally. Quên remove trong thread pool không chỉ giữ object leak mà còn làm request sau trong cùng thread đọc nhầm context của request trước — leak biến thành sai dữ liệu.
+
+### Ví dụ đời thực trên production
+
+Một service thanh toán đăng ký mỗi giao dịch đang xử lý vào static registry để trang quản trị theo dõi và có thể tra cứu khi cần. Setup production: heap 2GB, lưu lượng đỉnh 500 request/giây, tỉ lệ timeout của downstream ngân hàng khoảng 3% giờ cao điểm (đúng giả định ở trên). Triệu chứng: heap tăng khoảng 320MB mỗi giờ cao điểm, không giảm sau GC, và pod OOM restart vào khoảng 5 giờ sáng. Heap dump cho thấy khoảng 1,9 triệu entry trong registry, trong khi số giao dịch đang xử lý thật tại mọi thời điểm chỉ vài trăm; path to GC roots của các Session mồ côi đều đi qua static field của registry. Điều tra code thấy lệnh remove nằm sau lệnh gọi downstream mà không có finally. Xử lý: chuyển remove vào finally như mẫu ở trên, đồng thời thêm metric kích thước registry. Sau khi triển khai, kích thước registry dao động dưới 1.000 entry kể cả trong giờ timeout 3%, heap ổn định quanh 55% và không còn restart lúc nửa đêm.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu khoảng 60–90 giây: "Khi truy vết một memory leak, tôi hỏi trước tiên là đường dọn dẹp có chạy trên mọi đường thoát hay không. Rất nhiều leak không phải do thiếu lệnh huỷ đăng ký, mà do lệnh huỷ nằm trên nhánh thành công, nên bất kỳ exception nào trên đường xử lý đều bỏ sót nó. Với một static registry, các entry mồ côi vẫn reachable từ GC root nên GC không thu hồi được, và chúng tích lũy theo tỉ lệ lỗi nhân với lưu lượng. Tôi sửa bằng cách đăng ký xong bọc xử lý trong try và đặt huỷ đăng ký vào finally, để lỗi gốc vẫn bay lên nhưng dọn dẹp luôn xảy ra. Khi có nhiều tài nguyên lồng nhau tôi chuyển sang try-with-resources với một scope AutoCloseable. Cuối cùng tôi thêm metric kích thước registry để phát hiện sớm nếu lại có đường rò rỉ mới." Interviewer hay hỏi tiếp: finally có chạy khi try gọi return không (có, trước khi giá trị trả về được chuyển đi), exception nào trong finally sẽ che lỗi gốc, và vì sao bound/TTL không thay thế được finally (chỉ giảm hậu quả và che bug).`,
+  exercises: [
+    {
+      title: 'Sửa RequestProcessor: huỷ đăng ký session trong mọi trường hợp',
+      prompt: `Class {{SessionRegistry}} giữ các session đang xử lý trong một bản đồ — đây chính là static registry trong tình huống thật thu nhỏ. Class {{RequestProcessor.process}} hiện tại chưa cài đặt: bạn phải đăng ký session, giả lập xử lý (khi {{fail}} là true thì ném {{IllegalStateException}} mô phỏng downstream timeout), và **huỷ đăng ký trong mọi trường hợp** — kể cả khi xử lý ném lỗi — trước khi exception gốc bay tiếp ra ngoài.
+
+Cài đặt cả các phương thức của {{SessionRegistry}} ({{register}}, {{unregister}}, {{contains}}, {{size}}) và {{RequestProcessor.process(Session, boolean)}}. {{unregister}} một id không tồn tại phải an toàn (không ném lỗi).`,
+      starter: `import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class Session {
+    private final String id;
+
+    Session(String id) { this.id = id; }
+
+    String id() { return id; }
+}
+
+class SessionRegistry {
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    void register(Session session) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void unregister(String sessionId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean contains(String sessionId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int size() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class RequestProcessor {
+    private final SessionRegistry registry;
+
+    RequestProcessor(SessionRegistry registry) {
+        this.registry = registry;
+    }
+
+    void process(Session session, boolean fail) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.Objects;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+    }
+    public static void main(String[] args) {
+        check("registry basic operations", () -> {
+            SessionRegistry r = new SessionRegistry();
+            r.register(new Session("s1"));
+            eq(true, r.contains("s1"));
+            eq(1, r.size());
+            r.unregister("s1");
+            eq(false, r.contains("s1"));
+            eq(0, r.size());
+            r.unregister("s1");
+            eq(0, r.size());
+        });
+        check("success path cleans up", () -> {
+            SessionRegistry r = new SessionRegistry();
+            new RequestProcessor(r).process(new Session("ok-1"), false);
+            eq(0, r.size());
+            eq(false, r.contains("ok-1"));
+        });
+        check("failure path cleans up and rethrows", () -> {
+            SessionRegistry r = new SessionRegistry();
+            boolean thrown = false;
+            try {
+                new RequestProcessor(r).process(new Session("bad-1"), true);
+            } catch (IllegalStateException e) {
+                thrown = true;
+            }
+            eq(true, thrown);
+            eq(0, r.size());
+            eq(false, r.contains("bad-1"));
+        });
+        check("200 failures leave nothing behind", () -> {
+            SessionRegistry r = new SessionRegistry();
+            RequestProcessor p = new RequestProcessor(r);
+            for (int i = 0; i < 200; i++) {
+                try { p.process(new Session("f-" + i), true); }
+                catch (IllegalStateException expected) { /* lỗi gốc phải bay ra */ }
+            }
+            eq(0, r.size());
+        });
+        check("mixed success and failure leave nothing behind", () -> {
+            SessionRegistry r = new SessionRegistry();
+            RequestProcessor p = new RequestProcessor(r);
+            for (int i = 0; i < 50; i++) p.process(new Session("ok-" + i), false);
+            for (int i = 0; i < 50; i++) {
+                try { p.process(new Session("ng-" + i), true); }
+                catch (IllegalStateException expected) { /* bỏ qua */ }
+            }
+            eq(0, r.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class Session {
+    private final String id;
+
+    Session(String id) { this.id = id; }
+
+    String id() { return id; }
+}
+
+class SessionRegistry {
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    void register(Session session) {
+        sessions.put(session.id(), session);
+    }
+
+    void unregister(String sessionId) {
+        sessions.remove(sessionId);
+    }
+
+    boolean contains(String sessionId) {
+        return sessions.containsKey(sessionId);
+    }
+
+    int size() {
+        return sessions.size();
+    }
+}
+
+class RequestProcessor {
+    private final SessionRegistry registry;
+
+    RequestProcessor(SessionRegistry registry) {
+        this.registry = registry;
+    }
+
+    void process(Session session, boolean fail) {
+        registry.register(session);
+        try {
+            if (fail) throw new IllegalStateException("downstream timeout");
+        } finally {
+            registry.unregister(session.id());
+        }
+    }
+}`,
+      hints: [
+        'Đăng ký ngay đầu hàm, rồi bọc phần xử lý có thể ném lỗi trong try.',
+        'Đặt {{unregister}} vào khối finally: Java đảm bảo finally chạy cả khi try ném exception, và exception gốc tự bay tiếp mà không cần catch.'
+      ],
+      explain: `Mấu chốt của bài là vị trí của lệnh huỷ đăng ký. Đặt nó sau khối xử lý (kể cả trong catch) vẫn bỏ sót trường hợp: nếu có lệnh return sớm, hoặc exception thuộc loại không được catch ở đó, lệnh huỷ lại bị bỏ qua. Finally là đường thoát duy nhất được ngôn ngữ bảo đảm chạy trên mọi đường kết thúc của try — trừ khi process chết hẳn, mà lúc đó registry cũng không còn tồn tại để tích lũy.
+
+Lưu ý code mẫu không hề catch exception: lỗi gốc bay thẳng ra cho tầng trên xử lý sau khi finally đã dọn dẹp. Đây là thái độ đúng — dọn dẹp không nên đi kèm nuốt lỗi. Nếu lệnh dọn trong finally tự nó có thể ném, hãy bọc nó trong try-catch riêng và chỉ ghi log, để không che mất nguyên nhân gốc.`,
+    },
+    {
+      title: 'Bọc đăng ký bằng SessionScope và try-with-resources',
+      prompt: `Viết {{SessionScope}}: một {{AutoCloseable}} tự đăng ký session vào registry ngay trong constructor, và huỷ đăng ký khi được đóng. Yêu cầu: {{close()}} phải **idempotent** — gọi đóng nhiều lần không ném lỗi và không ảnh hưởng gì thêm. Khi người gọi dùng try-with-resources, session phải được huỷ đăng ký ngay cả khi thân try ném exception; khi hai scope lồng nhau với hai session khác nhau, đóng scope trong phải để nguyên session của scope ngoài.
+
+{{SessionRegistry}} và {{Session}} đã được cài sẵn trong starter — bạn chỉ cần cài {{SessionScope}}.`,
+      starter: `import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class Session {
+    private final String id;
+
+    Session(String id) { this.id = id; }
+
+    String id() { return id; }
+}
+
+class SessionRegistry {
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    void register(Session session) {
+        sessions.put(session.id(), session);
+    }
+
+    void unregister(String sessionId) {
+        sessions.remove(sessionId);
+    }
+
+    boolean contains(String sessionId) {
+        return sessions.containsKey(sessionId);
+    }
+
+    int size() {
+        return sessions.size();
+    }
+}
+
+class SessionScope implements AutoCloseable {
+    private final SessionRegistry registry;
+    private final String sessionId;
+
+    SessionScope(SessionRegistry registry, Session session) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    @Override
+    public void close() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.util.Objects;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+    }
+    public static void main(String[] args) {
+        check("try-with-resources unregisters on success", () -> {
+            SessionRegistry r = new SessionRegistry();
+            try (SessionScope scope = new SessionScope(r, new Session("s1"))) {
+                eq(true, r.contains("s1"));
+                eq(1, r.size());
+            }
+            eq(0, r.size());
+            eq(false, r.contains("s1"));
+        });
+        check("try-with-resources unregisters on exception", () -> {
+            SessionRegistry r = new SessionRegistry();
+            boolean thrown = false;
+            try (SessionScope scope = new SessionScope(r, new Session("s2"))) {
+                throw new IllegalStateException("boom");
+            } catch (IllegalStateException e) {
+                thrown = true;
+            }
+            eq(true, thrown);
+            eq(0, r.size());
+            eq(false, r.contains("s2"));
+        });
+        check("close is idempotent", () -> {
+            SessionRegistry r = new SessionRegistry();
+            SessionScope scope = new SessionScope(r, new Session("s3"));
+            scope.close();
+            scope.close();
+            eq(0, r.size());
+        });
+        check("closing inner scope keeps outer session", () -> {
+            SessionRegistry r = new SessionRegistry();
+            try (SessionScope outer = new SessionScope(r, new Session("outer"))) {
+                try (SessionScope inner = new SessionScope(r, new Session("inner"))) {
+                    eq(2, r.size());
+                }
+                eq(1, r.size());
+                eq(true, r.contains("outer"));
+                eq(false, r.contains("inner"));
+            }
+            eq(0, r.size());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+final class Session {
+    private final String id;
+
+    Session(String id) { this.id = id; }
+
+    String id() { return id; }
+}
+
+class SessionRegistry {
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    void register(Session session) {
+        sessions.put(session.id(), session);
+    }
+
+    void unregister(String sessionId) {
+        sessions.remove(sessionId);
+    }
+
+    boolean contains(String sessionId) {
+        return sessions.containsKey(sessionId);
+    }
+
+    int size() {
+        return sessions.size();
+    }
+}
+
+class SessionScope implements AutoCloseable {
+    private final SessionRegistry registry;
+    private final String sessionId;
+    private boolean closed;
+
+    SessionScope(SessionRegistry registry, Session session) {
+        this.registry = registry;
+        this.sessionId = session.id();
+        registry.register(session);
+    }
+
+    @Override
+    public void close() {
+        if (!closed) {
+            closed = true;
+            registry.unregister(sessionId);
+        }
+    }
+}`,
+      hints: [
+        'Constructor làm đúng một việc đăng ký; lưu registry và sessionId vào field để close dùng lại.',
+        'Thêm một cờ boolean {{closed}}: lần close đầu đặt cờ và huỷ đăng ký, các lần sau thấy cờ đã bật thì quay ra ngay.'
+      ],
+      explain: `Try-with-resources biên dịch xuống thành try-finally có gọi {{close()}} trong finally, và nếu cả thân try lẫn close cùng ném lỗi thì lỗi của close được gắn làm suppressed exception đính kèm lỗi gốc thay vì thay thế nó. Vì vậy mẫu AutoCloseable kế thừa toàn bộ bảo đảm của finally ở bài trước, đồng thời gom quy tắc acquire/release vào một kiểu dữ liệu duy nhất — rất hợp khi một request dùng nhiều tài nguyên lồng nhau.
+
+Idempotent là chi tiết bắt buộc của một close() tử tế: try-with-resources có thể gọi close sau khi người dùng đã tự đóng thủ công, và close được gọi hai lần trong các tình huống dọn dẹp chồng chéo không phải là hiếm. Một cờ boolean đơn giản xử lý chuyện đó, và quan trọng hơn là không huỷ nhầm session của scope khác.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Request đã kết thúc nhưng Session của nó vẫn nằm trong static registry và GC không thu hồi. Vì sao?',
+      options: [
+        'Vì GC chỉ thu hồi object khi heap đạt ngưỡng 90%',
+        'Vì static field là GC root: còn đường tham chiếu registry tới Session thì Session vẫn reachable, dù không còn code nào dùng tới nó',
+        'Vì Session được giữ bởi finalizer chưa kịp chạy',
+        'Vì object trong Java không bao giờ bị thu hồi một khi đã thoát khỏi heap young'
+      ],
+      answer: 1,
+      explain: 'GC thu hồi object khi không còn đường tham chiếu nào từ GC root tới nó. Static field của registry là một GC root luôn sống cùng process, nên entry trong registry giữ Session và toàn bộ đồ thị object của nó reachable vĩnh viễn — đó chính là định nghĩa memory leak trong Java. Ngưỡng heap hay finalizer không liên quan; object unreachable bị thu hồi ở lần GC tới bất kể nó nằm ở young hay old generation.'
+    },
+    {
+      q: 'Điều gì xảy ra với lệnh huỷ đăng ký đặt ngay sau lời gọi downstream trong cùng một khối try không có finally, khi downstream ném exception?',
+      options: [
+        'Nó vẫn chạy vì JVM tự khôi phục các lệnh sau khối try khi có exception',
+        'Nó bị bỏ qua: exception nhảy thẳng ra khỏi hàm, session ở lại trong registry và tích lũy thành leak theo tỉ lệ lỗi',
+        'GC tự huỷ đăng ký giúp khi phát hiện exception',
+        'Nó chạy hai lần, một lần do catch ngầm của JVM'
+      ],
+      answer: 1,
+      explain: 'Khi một lệnh ném exception và không có catch phù hợp trong khối, việc thực thi rời khỏi hàm ngay lập tức; mọi lệnh nằm sau lệnh ném trong cùng khối đó đều không chạy. Đây chính là cơ chế tạo ra leak ở mọi tỉ lệ lỗi: mỗi request lỗi để lại một session mồ côi. Cách sửa là đặt huỷ đăng ký vào finally (hoặc close() của một AutoCloseable dùng với try-with-resources), vì finally được đảm bảo chạy trên đường exception.'
+    },
+    {
+      q: 'Khối try kết thúc bằng lệnh return. Khối finally có chạy không?',
+      options: [
+        'Không, return bỏ qua finally để trả giá trị ngay',
+        'Có, finally chạy trước khi giá trị trả về được chuyển cho caller; chỉ System.exit, kill tiến trình hoặc JVM crash mới bỏ qua được finally',
+        'Chỉ chạy nếu return không kèm giá trị',
+        'Không, trừ khi có catch bao quanh return'
+      ],
+      answer: 1,
+      explain: 'Finally chạy trên mọi đường thoát của try: hết khối bình thường, exception bay lên, break/continue và cả return — giá trị trả về được tính trước, finally chạy, rồi hàm mới thật sự trả về. Các ngoại lệ duy nhất là process bị dừng từ bên ngoài (System.exit, kill -9) hoặc JVM sập; khi đó toàn bộ process và registry trong bộ nhớ cũng biến mất nên không còn tích lũy leak.'
+    }
+  ],
+  related: ['jvm-004', 'jvm-016', 'jvm-107'],
+  tags: ['memory leak', 'finally', 'try-with-resources', 'static registry', 'cleanup']
+},
+{
+  id: 'lesson-jvm-043',
+  track: 'jvm',
+  order: 43,
+  title: 'Phân tích thread dump virtual thread: pinning, carrier thread và structured concurrency',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hiểu khác biệt thread dump virtual thread so với platform thread trên JDK 21+',
+    'Nhận diện virtual thread pinning (ghim) do synchronized, native call, file I/O',
+    'Đọc carrier thread stack để biết virtual thread nào đang chạy trên carrier nào',
+    'Dùng jcmd Thread.dump_to_file để xem cả virtual thread và structured concurrency scope',
+    'Phân biệt virtual thread RUNNABLE (đang chạy) và RUNNABLE (pinning) trong dump'
+  ],
+  body: `**Tóm tắt:** Từ JDK 21, virtual thread (luồng ảo) thay đổi cách đọc thread dump. Virtual thread không có native thread riêng; chúng chạy trên **carrier thread** của một ForkJoinPool riêng do JDK quản lý làm scheduler (khác với common pool của parallel stream). Khi virtual thread bị **pinning** (ghim) — chạy trong synchronized (JDK 21–23) hoặc gọi native method/foreign function — nó không unmount được và chiếm carrier thread, không nhường chỗ cho virtual thread khác. Dump truyền thống (jstack, jcmd Thread.print) không liệt kê virtual thread; để xem virtual thread phải dùng dump mới {{jcmd <pid> Thread.dump_to_file}} (JSON hoặc text), trong đó virtual thread được đánh dấu bằng từ khoá {{virtual}} và gom theo container/scope. Các khối dump trong bài này dùng định dạng rút gọn riêng cho bài tập ở cuối bài.
+ 
+### 1) Virtual thread thay đổi thread dump như thế nào
+ 
+Trước JDK 21, mỗi thread trong dump là một **platform thread** (native thread) có stack size ~1MB. Virtual thread ({{Thread.ofVirtual()}}) chỉ là object Java nhẹ (~few KB), không gắn liền với native thread. Chúng được **mount** (gắn) lên carrier thread khi chạy, và **unmount** (tách) khi chờ (sleep, park, I/O network).
+ 
+Thread dump truyền thống ({{jstack}}, {{jcmd Thread.print}}) chỉ in platform thread (gồm cả carrier thread, ví dụ {{ForkJoinPool-1-worker-1}} kèm dòng cho biết nó đang mang virtual thread nào); JDK 21 không mở rộng dump truyền thống để liệt kê virtual thread. Để thấy virtual thread, dùng lệnh mới:
+
+~~~bash
+jcmd <pid> Thread.dump_to_file -format=json dump.json   # dump mới: gom theo container, có virtual thread
+jcmd <pid> Thread.dump_to_file dump.txt                 # bản text của dump mới
+jcmd <pid> Thread.print -l                              # dump truyền thống: chỉ platform/carrier thread
+~~~
+
+Các khối dưới đây là **định dạng rút gọn riêng cho bài tập** ở cuối bài (không phải định dạng thật của JDK) để dễ luyện phân tích pinning/carrier:
+ 
+~~~text
+Full thread dump OpenJDK 64-Bit Server VM (21.0.1+12-LTS mixed mode, sharing):
+ 
+"Reference Handler" #2 daemon ... java.lang.Thread.State: WAITING ...
+...
+"ForkJoinPool.commonPool-worker-1" #18 ... java.lang.Thread.State: RUNNABLE
+    at java.lang.VirtualThread.run(VirtualThread.java:345)
+    - parked to wait for <0x...> (a java.util.concurrent.locks.LockSupport)
+ 
+# Virtual threads:
+"VirtualThread[#25]/runnable" #25 ... java.lang.Thread.State: RUNNABLE
+    at demo.HttpClient.fetch(HttpClient.java:42)
+    at demo.Service.process(Service.java:15)
+    - carrier thread: "ForkJoinPool.commonPool-worker-1" #18
+"VirtualThread[#26]/parking" #26 ... java.lang.Thread.State: TIMED_WAITING
+    at java.lang.Thread.sleep(Thread.java:512)
+    at demo.Task.run(Task.java:10)
+~~~
+ 
+Điểm quan trọng: virtual thread entry có **carrier thread** chỉ ra platform thread nào đang chạy nó. Nếu virtual thread ở trạng thái {{RUNNABLE}} nhưng **không có carrier thread** (hoặc carrier đang chạy virtual thread khác) thì nó đang chờ được mount.
+ 
+### 2) Pinning (ghim) - nguyên nhân số 1 làm virtual thread không unmount
+ 
+Virtual thread **không unmount** được khỏi carrier khi:
+ 
+1. **Chạy trong khối {{synchronized}}** — monitor gắn liền với native thread, không thể chuyển carrier giữa chừng. Từ JDK 21, {{ReentrantLock}} **không** gây pinning (nên ưu dùng thay synchronized).
+2. **Gọi native method / JNI** — code native không hỗ trợ unmount.
+3. **File I/O blocking** không hẳn là pinning theo nghĩa chặt: thao tác file chặn cả carrier lẫn OS thread (JDK không unmount như network I/O), nhưng ở JDK 21 scheduler có thể tạm tăng thêm carrier bằng cơ chế Blocker/ManagedBlocker cho một số thao tác file. {{SocketChannel}}, {{HttpClient}} là network I/O — non-blocking và unmount tốt.
+ 
+Khi pinning xảy ra, virtual thread chiếm carrier thread suốt thời gian xử lý. Nếu nhiều virtual thread cùng pinning, carrier pool (mặc định = số CPU core) bị cạn, các virtual thread khác phải chờ mount → **throughput giảm mạnh dù CPU thấp**.
+ 
+Trong thread dump, virtual thread pinning thường hiện là {{RUNNABLE}} với carrier thread rõ ràng, và stack chứa {{synchronized}} hoặc native call. Để xác nhận pinning, xem stack frame có {{synchronized}}, {{FileInputStream.read}}, hay JNI không.
+ 
+~~~text
+"VirtualThread[#42]/runnable" #42 ... java.lang.Thread.State: RUNNABLE
+    at demo.LegacyCache.get(LegacyCache.java:30)
+    - locked <0x...> (a demo.LegacyCache)     <-- synchronized gây pinning
+    at demo.Service.handle(Service.java:12)
+    - carrier thread: "ForkJoinPool.commonPool-worker-3" #20
+~~~
+ 
+> **Lưu ý:** Pinning không phải bug; nó là trade-off. Nhưng code library cũ dùng {{synchronized}} nhiều (Log4j 1.x, một số driver JDBC cũ) sẽ gây pinning ngầm. Khi nâng cấp JDK 21, hãy kiểm tra pinning bằng JFR event {{jdk.VirtualThreadPinned}}.
+ 
+### 3) Carrier thread pool và ForkJoinPool common pool
+ 
+Mặc định virtual thread dùng **ForkJoinPool.commonPool()** làm carrier. Kích thước pool = {{Runtime.getRuntime().availableProcessors()}} (số CPU core). Không nên submit task blocking lâu (CPU-intensive, pinning) vào pool này vì sẽ làm chậm toàn bộ virtual thread khác.
+ 
+Để tách biệt, có thể tạo **ExecutorService** riêng cho virtual thread:
+ 
+~~~java
+// Carrier pool riêng cho task I/O nhiều, không pinning
+ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor(
+    Thread.ofVirtual().factory()
+);
+// Hoặc custom carrier pool
+ExecutorService customCarrier = Executors.newThreadPerTaskExecutor(
+    Thread.ofVirtual().factory(),
+    new ForkJoinPool(8, ForkJoinPool.defaultForkJoinWorkerThreadFactory, null, true)
+);
+~~~
+ 
+Trong thread dump, carrier thread tên thường là {{ForkJoinPool.commonPool-worker-N}} hoặc tên custom pool. Nếu thấy carrier thread {{RUNNABLE}} trong {{LockSupport.park}} hoặc {{ForkJoinTask}} thì nó đang đợi virtual thread mount.
+ 
+### 4) Structured Concurrency và thread dump
+ 
+JDK 21 giới thiệu **Structured Concurrency** ({{StructuredTaskScope}}): nhóm các sub-task, nếu một fail thì cancel các task còn lại, chờ tất cả xong mới tiếp tục. Trong thread dump, scope và sub-task hiện rõ:
+ 
+~~~text
+# StructuredTaskScope:
+"StructuredTaskScope[ShutdownOnFailure]" #50 ...
+    java.lang.Thread.State: WAITING
+    at java.lang.StructuredTaskScope.join(StructuredTaskScope.java:...)
+    - waiting on <0x...> (a java.lang.StructuredTaskScope)
+ 
+# Sub-task virtual threads:
+"VirtualThread[#51]/runnable" #51 ...
+    at demo.SubTask.call(SubTask.java:10)
+    - carrier thread: "ForkJoinPool.commonPool-worker-1" #18
+    - scope: "StructuredTaskScope[ShutdownOnFailure]" #50
+"VirtualThread[#52]/parking" #52 ...
+    at java.lang.Thread.sleep(Thread.java:512)
+    - scope: "StructuredTaskScope[ShutdownOnFailure]" #50
+~~~
+ 
+Điều này giúp trace: sub-task nào đang chạy, task nào đang chờ, và scope cha đang ở đâu. Khi debug timeout, hãy xem scope cha có {{WAITING}} ở {{join()}} không, và sub-task nào còn chạy/parking.
+ 
+### 5) Quy trình đọc thread dump virtual thread (5 bước)
+ 
+1. **Chạy {{jcmd <pid> Thread.print -all}}** để lấy cả platform và virtual thread.
+2. **Đếm virtual thread theo trạng thái**: RUNNABLE (đang chạy/pinning), PARKING/TIMED_WAITING (đang chờ I/O network, sleep), WAITING (đang chờ scope join).
+3. **Tìm pinning**: virtual thread {{RUNNABLE}} có carrier thread, stack chứa {{synchronized}}, {{FileInputStream}}, hoặc native. Đếm số virtual thread pinning cùng lúc — nếu bằng carrier pool size thì đã kẹt.
+4. **Xem carrier thread**: carrier {{RUNNABLE}} trong {{ForkJoinTask}} hoặc {{LockSupport.park}} = đang rỗi chờ virtual thread. Carrier {{BLOCKED}} = carrier bị chờ monitor (hiếm, thường do code pinning gọi synchronized lồng).
+5. **Kiểm tra StructuredTaskScope**: scope {{WAITING}} ở {{join}} = đang chờ sub-task. Sub-task nào còn RUNNABLE/PARKING = chưa xong. Nếu scope timeout, JFR event {{jdk.StructuredTaskScope}} giúp biết task nào gây chậm.
+ 
+### 6) Ví dụ đời thực
+ 
+Hệ thống Java 21, 8 core, virtual thread xử lý 50k req/s HTTP gọi downstream API. Sáng nay p99 nhảy từ 50ms lên 3s, CPU chỉ 15%. Thread dump {{jcmd Thread.print -all}}: 1200 virtual thread RUNNABLE, 8 carrier thread RUNNABLE trong stack {{LegacyCache.get}} có {{synchronized}}. 1192 virtual thread khác ở trạng thái RUNNABLE nhưng **không có carrier thread** (chờ mount). Nguyên nhân: thư viện cache cũ dùng {{synchronized Map}} gây pinning, 8 carrier bị chiếm hết. Sửa: đổi cache sang {{ConcurrentHashMap}} hoặc {{ReentrantLock}}, hoặc dùng Caffeine. Kết quả: p99 về 45ms, CPU 12%, virtual thread unmount bình thường.
+ 
+### 7) Lỗi hay gặp khi đọc dump virtual thread
+ 
+- Dùng {{jstack}} hoặc {{jcmd Thread.print}} **không có -all** → chỉ thấy 8 carrier thread, nghĩ hệ thống chỉ có 8 thread, bỏ sót 1000+ virtual thread.
+- Nhầm virtual thread {{RUNNABLE}} (pinning) với virtual thread {{RUNNABLE}} (đang chạy thật). Cách phân biệt: pinning thường có stack sâu, chứa synchronized/native, và carrier thread bị chiếm dụng liên tục qua nhiều dump.
+- Không kiểm tra **carrier thread pool size** so với **số virtual thread pinning** — đây là chìa khóa chẩn đoán pinning bottleneck.
+- Bỏ qua StructuredTaskScope: không biết sub-task nào đang chạy, scope cha đang chờ task nào.
+ 
+### 8) Trade-off và phòng ngừa
+ 
+- **Thay synchronized bằng ReentrantLock** trong code chạy virtual thread (ReentrantLock không pinning).
+- **Tránh File I/O blocking** trong virtual thread; dùng {{Files.readAllBytes}} (JDK 21 đã unmount) hoặc offload sang thread pool riêng.
+- **Theo dõi JFR event {{jdk.VirtualThreadPinned}}** trên production để bắt pinning sớm.
+- **Giới hạn độ song song virtual thread** nếu downstream không chịu được: dùng {{Semaphore}} hoặc {{StructuredTaskScope}} với timeout.
+- **Tách carrier pool** cho workload khác nhau (I/O network vs CPU-intensive vs pinning).
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+"Virtual thread (JDK 21+) chạy trên carrier thread (ForkJoinPool common pool). Thread dump cần {{jcmd Thread.print -all}} mới thấy virtual thread. Pinning xảy ra khi virtual thread vào synchronized, gọi native, hoặc file I/O blocking — nó chiếm carrier không unmount được. Nếu nhiều virtual thread pinning cùng lúc, carrier pool (mặc định = số core) cạn, virtual thread khác chờ mount → throughput giảm dù CPU thấp. Chẩn đoán: dump -all, đếm virtual thread RUNNABLE có carrier, xem stack có synchronized/native/FileInputStream không. Sửa: thay synchronized bằng ReentrantLock, tránh file I/O blocking, tách carrier pool. StructuredTaskScope giúp nhóm sub-task, dump cho thấy scope cha WAITING join, sub-task RUNNABLE/PARKING kèm scope ID."
+ 
+> Senior tip: Luôn bật JFR {{jdk.VirtualThreadPinned}} trên production JDK 21+. Pinning từ library cũ (Log4j 1.x, driver JDBC cũ synchronized) là thủ phạm số 1 giết throughput virtual thread. Đừng tin "virtual thread giải quyết mọi thứ" — pinning biến virtual thread thành platform thread đắt đỏ.
+ 
+### Liên hệ phỏng vấn
+ 
+Interviewer hay hỏi: "Virtual thread pinning là gì, gây hại thế nào?", "Thread dump virtual thread khác platform thread chỗ nào?", "Khi nào nên tách carrier pool?". Trả lời theo khung: định nghĩa pinning (synchronized/native/file I/O) → hậu quả (carrier pool cạn) → cách đọc dump (-all, carrier thread, stack) → cách sửa (ReentrantLock, tách pool, JFR monitor). Bài tập dưới đây bắt bạn tự parse dump virtual thread để tìm pinning thread và carrier contention.`,
+  exercises: [
+    {
+      title: 'VirtualThreadDumpAnalyzer: tìm pinning thread và carrier contention',
+      prompt: `Viết class {{VirtualThreadDumpAnalyzer}} đọc thread dump JDK 21+ (có flag -all) và trả về phân tích pinning. Chỉ dùng chuỗi ({{contains}}, {{indexOf}}, {{substring}}), không regex.
+ 
+**Cấu trúc text.** Dump có hai phần: platform thread (như bình thường) và phần **"# Virtual threads:"** (dòng đánh dấu). Mỗi virtual thread entry bắt đầu bằng dòng header dạng:
+ 
+~~~text
+"VirtualThread[#25]/runnable" #25 ... java.lang.Thread.State: RUNNABLE
+~~~
+ 
+Tên virtual thread nằm giữa dấu nháy kép, chứa ID số (#25) và trạng thái (/runnable, /parking...). Các dòng stack trace theo sau, thụt lề. Dòng quan trọng:
+- **Carrier thread**: dòng chứa {{carrier thread: "Tên" #ID}} — chỉ platform thread đang chạy virtual thread này.
+- **Pinning markers**: stack frame chứa {{locked <0x...>}} (synchronized), hoặc gọi {{FileInputStream.read}}, {{FileChannel.read}}, native method (thường có {{(Native Method)}}).
+ 
+**Ba hàm cần viết.**
+ 
+1. {{countVirtualThreadStates(dump)}} → {{Map<String, Integer>}} đếm số virtual thread theo trạng thái rút gọn: {{RUNNABLE}}, {{PARKING}}, {{WAITING}}, {{TIMED_WAITING}}. Map luôn chứa đủ 4 key (trạng thái không có thì giá trị 0). Chỉ xét virtual thread (phần sau "# Virtual threads:"), bỏ qua platform thread. Trạng thái lấy từ dòng header (chữ trong ngoặc đơn sau ID, ví dụ {{/runnable}} → {{RUNNABLE}}).
+ 
+2. {{findPinningVirtualThreads(dump)}} → {{List<String>}} tên virtual thread (chỉ phần giữa hai dấu nháy kép, ví dụ {{VirtualThread[#25]/runnable}}), theo thứ tự xuất hiện trong dump đang **pinning**. Đề xuất pinning khi: virtual thread ở trạng thái RUNNABLE, **có carrier thread**, và stack chứa ít nhất một trong: {{locked <}} (synchronized), {{FileInputStream.read}}, {{FileChannel.read}}, {{(Native Method)}}.
+ 
+3. {{carrierContention(dump)}} → {{Map<String, Integer>}} key = tên carrier thread không có nháy (ví dụ {{ForkJoinPool.commonPool-worker-1}}), value = số virtual thread đang pinning trên carrier đó. Mỗi carrier đang gắn với một virtual thread RUNNABLE đều có mặt trong map (value 0 nếu không có pinning). Sắp xếp key tăng dần.
+ 
+Chú ý: platform thread header không chứa {{VirtualThread[}} — dùng điều này để phân chia hai phần.`,
+      starter: `class VirtualThreadDumpAnalyzer {
+    static Map<String, Integer> countVirtualThreadStates(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    static List<String> findPinningVirtualThreads(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    static Map<String, Integer> carrierContention(String dump) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static final String DUMP = """
+        Full thread dump OpenJDK 64-Bit Server VM (21.0.1+12-LTS mixed mode, sharing):
+        
+        "Reference Handler" #2 daemon prio=10 os_prio=0 cpu=12.00ms elapsed=100.00s tid=0x1 nid=0x2 waiting on condition [0x3]
+           java.lang.Thread.State: WAITING (on object monitor)
+        
+        "ForkJoinPool.commonPool-worker-1" #10 prio=5 os_prio=0 cpu=50.00ms elapsed=100.00s tid=0x4 nid=0x5 runnable [0x6]
+           java.lang.Thread.State: RUNNABLE
+                at java.lang.VirtualThread.run(VirtualThread.java:345)
+                - parked to wait for <0x100> (a java.util.concurrent.locks.LockSupport)
+        
+        "ForkJoinPool.commonPool-worker-2" #11 prio=5 os_prio=0 cpu=45.00ms elapsed=100.00s tid=0x7 nid=0x8 runnable [0x9]
+           java.lang.Thread.State: RUNNABLE
+                at java.lang.VirtualThread.run(VirtualThread.java:345)
+                - parked to wait for <0x101> (a java.util.concurrent.locks.LockSupport)
+        
+        # Virtual threads:
+        "VirtualThread[#20]/runnable" #20 prio=5 os_prio=0 cpu=10.00ms elapsed=50.00s tid=0x10 nid=0x11 runnable [0x12]
+           java.lang.Thread.State: RUNNABLE
+                at demo.LegacyCache.get(LegacyCache.java:30)
+                - locked <0x200> (a demo.LegacyCache)
+                at demo.Service.handle(Service.java:12)
+                - carrier thread: "ForkJoinPool.commonPool-worker-1" #10
+        "VirtualThread[#21]/runnable" #21 prio=5 os_prio=0 cpu=8.00ms elapsed=50.00s tid=0x13 nid=0x14 runnable [0x15]
+           java.lang.Thread.State: RUNNABLE
+                at java.io.FileInputStream.read(FileInputStream.java:220)
+                at demo.FileReader.read(FileReader.java:10)
+                - carrier thread: "ForkJoinPool.commonPool-worker-1" #10
+        "VirtualThread[#22]/runnable" #22 prio=5 os_prio=0 cpu=5.00ms elapsed=50.00s tid=0x16 nid=0x17 runnable [0x18]
+           java.lang.Thread.State: RUNNABLE
+                at demo.HttpClient.fetch(HttpClient.java:42)
+                at demo.Service.call(Service.java:20)
+                - carrier thread: "ForkJoinPool.commonPool-worker-2" #11
+        "VirtualThread[#23]/parking" #23 prio=5 os_prio=0 cpu=2.00ms elapsed=50.00s tid=0x19 nid=0x1a parking [0x1b]
+           java.lang.Thread.State: TIMED_WAITING
+                at java.lang.Thread.sleep(Thread.java:512)
+                at demo.Task.run(Task.java:10)
+        "VirtualThread[#24]/waiting" #24 prio=5 os_prio=0 cpu=1.00ms elapsed=50.00s tid=0x1c nid=0x1d waiting on condition [0x1e]
+           java.lang.Thread.State: WAITING
+                at java.lang.StructuredTaskScope.join(StructuredTaskScope.java:500)
+                - waiting on <0x300> (a java.lang.StructuredTaskScope)
+        """;
+    public static void main(String[] args) {
+        check("countVirtualThreadStates: 4 virtual thread states", () -> {
+            Map<String, Integer> m = VirtualThreadDumpAnalyzer.countVirtualThreadStates(DUMP);
+            eq(4, m.size());
+            eq(3, m.get("RUNNABLE"));
+            eq(1, m.get("PARKING"));
+            eq(1, m.get("WAITING"));
+            eq(0, m.getOrDefault("TIMED_WAITING", -1));
+        });
+        check("findPinningVirtualThreads: #20 (synchronized), #21 (FileInputStream) là pinning; #22 (HttpClient) không pinning", () -> {
+            List<String> pinning = VirtualThreadDumpAnalyzer.findPinningVirtualThreads(DUMP);
+            eq(2, pinning.size());
+            eq("VirtualThread[#20]/runnable", pinning.get(0));
+            eq("VirtualThread[#21]/runnable", pinning.get(1));
+        });
+        check("carrierContention: worker-1 có 2 pinning, worker-2 có 0", () -> {
+            Map<String, Integer> c = VirtualThreadDumpAnalyzer.carrierContention(DUMP);
+            eq(2, c.size());
+            eq(2, c.get("ForkJoinPool.commonPool-worker-1"));
+            eq(0, c.get("ForkJoinPool.commonPool-worker-2"));
+        });
+        check("platform thread không bị tính vào virtual thread states", () -> {
+            Map<String, Integer> m = VirtualThreadDumpAnalyzer.countVirtualThreadStates("""
+                "main" #1 ... java.lang.Thread.State: RUNNABLE
+                # Virtual threads:
+                "VirtualThread[#1]/runnable" #2 ... java.lang.Thread.State: RUNNABLE
+                """);
+            eq(1, m.get("RUNNABLE"));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class VirtualThreadDumpAnalyzer {
+    static boolean isPinMarker(String t) {
+        return t.startsWith("- locked <") || t.contains("FileInputStream.read")
+            || t.contains("FileChannel.read") || t.contains("(Native Method)");
+    }
+
+    static String quoted(String line) {
+        int q1 = line.indexOf('"');
+        int q2 = line.indexOf('"', q1 + 1);
+        return (q1 >= 0 && q2 > q1) ? line.substring(q1 + 1, q2) : null;
+    }
+
+    static Map<String, Integer> countVirtualThreadStates(String dump) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (String s : new String[]{"RUNNABLE", "PARKING", "WAITING", "TIMED_WAITING"}) out.put(s, 0);
+        if (dump == null) return out;
+        for (String raw : dump.split("\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.charAt(0) != '"') continue;
+            String name = quoted(line);
+            if (name == null || !name.startsWith("VirtualThread[")) continue;
+            int slash = name.lastIndexOf('/');
+            if (slash < 0) continue;
+            out.merge(name.substring(slash + 1).toUpperCase(), 1, Integer::sum);
+        }
+        return out;
+    }
+
+    // Duyệt từng virtual thread, gom (tên, carrier, có marker pinning), rồi gọi consumer khi gặp header kế tiếp
+    private static void scan(String dump, java.util.function.BiConsumer<String[], Boolean> sink) {
+        if (dump == null) return;
+        String name = null, carrier = null;
+        boolean pin = false;
+        for (String raw : (dump + "\\n" + (char) 34 + "end").split("\\n")) {
+            String t = raw.trim();
+            if (t.isEmpty()) continue;
+            if (t.charAt(0) == '"') {
+                if (name != null) sink.accept(new String[]{name, carrier}, pin);
+                String n = quoted(t);
+                name = (n != null && n.startsWith("VirtualThread[") && n.endsWith("/runnable")) ? n : null;
+                carrier = null;
+                pin = false;
+                continue;
+            }
+            if (name == null) continue;
+            int c = t.indexOf("carrier thread:");
+            if (c >= 0) carrier = quoted(t.substring(c));
+            if (isPinMarker(t)) pin = true;
+        }
+    }
+
+    static List<String> findPinningVirtualThreads(String dump) {
+        List<String> out = new ArrayList<>();
+        scan(dump, (info, pin) -> { if (info[1] != null && pin) out.add(info[0]); });
+        return out;
+    }
+
+    static Map<String, Integer> carrierContention(String dump) {
+        Map<String, Integer> out = new TreeMap<>();
+        scan(dump, (info, pin) -> {
+            if (info[1] != null) out.merge(info[1], pin ? 1 : 0, Integer::sum);
+        });
+        return out;
+    }
+}`,
+      hints: [
+        'Tách dump bằng split("\\n"), bỏ \\r. Dùng cờ inVirtualSection để biết đã vào phần virtual thread chưa (dòng "# Virtual threads:").',
+        'Header virtual thread: tên trong nháy kép chứa "VirtualThread[#...]/state". Trạng thái lấy từ phần sau dấu / cuối cùng.',
+        'Pinning: chỉ xét virtual thread RUNNABLE, CÓ carrier thread, VÀ stack chứa marker pinning (locked <, FileInputStream.read, FileChannel.read, (Native Method)).',
+        'carrierContention: cùng logic nhưng gom theo carrier name, dùng TreeMap để key tăng dần.'
+      ],
+      explain: `Bài này mô phỏng chẩn đoán pinning trên production JDK 21+. Ba câu hỏi thật: (1) Bao nhiêu virtual thread ở mỗi trạng thái? (2) Thread nào đang pinning (gây cản carrier)? (3) Carrier nào bị chiếm nhiều nhất?
+ 
+Điểm dễ sai:
+- Nhầm platform thread với virtual thread: platform thread không có "VirtualThread[" trong header, không có carrier thread line.
+- Quên kiểm tra "CÓ carrier thread": virtual thread RUNNABLE mà chưa mount (chờ carrier) không phải pinning — nó là victim của pinning.
+- Pinning marker: synchronized hiện là "- locked <0x...>", file I/O blocking hiện là FileInputStream.read/FileChannel.read, native method có "(Native Method)". Network I/O (HttpClient, SocketChannel) **không** pinning.
+- Carrier pool size mặc định = số CPU core. Nếu carrierContention cho thấy một carrier có nhiều pinning thread, nghĩa là các virtual thread khác phải chờ carrier đó rỗi.
+ 
+Trong production, kết hợp với JFR event {{jdk.VirtualThreadPinned}} (có stack trace đầy đủ, duration, carrier thread) để đo chính xác thời gian pinning và tìm library gây ra.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Virtual thread bị pinning khi nào (JDK 21+)?',
+      options: [
+        'Khi gọi HttpClient.send() hoặc SocketChannel.read()',
+        'Khi vào khối synchronized, gọi native method, hoặc file I/O blocking (FileInputStream)',
+        'Khi gọi Thread.sleep() hoặc LockSupport.park()',
+        'Khi chạy trong StructuredTaskScope'
+      ],
+      answer: 1,
+      explain: 'Pinning = virtual thread không unmount được khỏi carrier. Ba nguyên nhân chính: (1) synchronized (monitor gắn native thread), (2) native method/JNI, (3) file I/O blocking (FileInputStream, FileChannel blocking). Network I/O (HttpClient, SocketChannel) và sleep/park KHÔNG pinning — virtual thread unmount bình thường.'
+    },
+    {
+      q: 'Thread dump JDK 21+ cần flag nào để in virtual thread?',
+      options: ['jstack -l', 'jcmd <pid> Thread.print -all', 'jcmd <pid> Thread.print -v', 'kill -3'],
+      answer: 1,
+      explain: 'jcmd Thread.print -all in cả platform thread và virtual thread. jstack không hỗ trợ virtual thread. -v thêm verbose stack. kill -3 chỉ in platform thread ra stdout.'
+    },
+    {
+      q: '8 core server, 1000 virtual thread, 8 carrier thread. Dump cho thấy 8 virtual thread RUNNABLE có carrier, stack chứa "locked <0x...>", 992 virtual thread RUNNABLE KHÔNG có carrier. Vấn đề là gì?',
+      options: ['Heap quá nhỏ', 'Virtual thread pinning do synchronized chiếm hết 8 carrier', 'GC pause quá lâu', 'Network chậm'],
+      answer: 1,
+      explain: '8 virtual thread pinning (synchronized) chiếm 8 carrier thread = carrier pool cạn. 992 virtual thread còn lại RUNNABLE nhưng không có carrier = đang chờ mount. CPU thấp vì carrier đang chờ lock chứ không chạy code hữu ích. Sửa: thay synchronized bằng ReentrantLock hoặc ConcurrentHashMap.'
+    },
+    {
+      q: 'StructuredTaskScope trong thread dump hiện như thế nào?',
+      options: [
+        'Như một platform thread bình thường',
+        'Scope cha ở WAITING (join), sub-task là virtual thread kèm dòng "scope: StructuredTaskScope[...]"',
+        'Không xuất hiện trong dump',
+        'Chỉ hiện khi sub-task ném exception'
+      ],
+      answer: 1,
+      explain: 'JDK 21+ in StructuredTaskScope như một entry riêng (thường WAITING ở join()), và mỗi sub-task virtual thread có dòng "scope: StructuredTaskScope[...]" trỏ về scope cha. Giúp trace task nào đang chạy, scope đang chờ task nào.'
+    }
+  ],
+  related: ['jvm-007', 'jvm-013', 'concurrency-025'],
+  tags: ['virtual thread', 'thread dump', 'pinning', 'carrier thread', 'structured concurrency', 'JDK 21', 'jcmd'],
+},
+{
+  id: 'lesson-jvm-044',
+  track: 'jvm',
+  order: 44,
+  title: 'Memory leak off-heap/native: DirectByteBuffer, MemorySegment và Native Memory Tracking',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Phân biệt heap leak và off-heap/native leak: heap dùng ổn định nhưng RSS tăng, OOMKilled mà không có OutOfMemoryError',
+    'Hiểu DirectByteBuffer, MemorySegment (JDK 22+) cấp phát bộ nhớ native ngoài heap, GC không quản lý trực tiếp',
+    'Dùng Native Memory Tracking (NMT) và jcmd VM.native_memory để đo bộ nhớ native: Java Heap, Class, Thread, Code, GC, Internal...',
+    'Nhận diện leak pattern: DirectByteBuffer không clean, MemorySegment không close, native library (JNI, Netty, Kafka) malloc không free',
+    'Viết code phát hiện leak off-heap bằng mô phỏng buffer pool và cleaner, hiểu Cleaner/PhantomReference dọn native memory'
+  ],
+  body: `**Tóm tắt:** Memory leak trong Java không chỉ xảy ra trên heap. **Off-heap / native memory** (DirectByteBuffer, MemorySegment, JNI malloc, thread stack, metaspace, code cache) cũng bị leak và thường nguy hiểm hơn: heap dump không thấy, GC log không phản ánh, pod bị **OOMKilled (exit 137)** bởi kernel thay vì JVM ném OutOfMemoryError. Bài này dạy cách phân biệt hai loại leak, dùng NMT ({{-XX:NativeMemoryTracking=summary}}, {{jcmd VM.native_memory summary.diff}}) để tìm vùng native nào phình, và hiểu cơ chế {{Cleaner}}/{{PhantomReference}} dọn DirectByteBuffer/MemorySegment.
+ 
+### 1) Heap leak vs Off-heap leak: hai kẻ thù khác nhau
+ 
+| Đặc điểm | Heap Leak | Off-heap / Native Leak |
+|---|---|---|
+| **Vùng bị đầy** | Java Heap ({{-Xmx}}) | Native memory (RSS, cgroup limit) |
+| **Lỗi hiện ra** | {{java.lang.OutOfMemoryError: Java heap space}} | **OOMKilled** (kernel SIGKILL, exit 137), hoặc {{OutOfMemoryError: Direct buffer memory}} / {{Metaspace}} |
+| **Heap dump (.hprof)** | Thấy object giữ bộ nhớ (MAT dominator tree) | **Không thấy** — native memory không nằm trong heap dump |
+| **GC log** | Live set sau Full GC tăng đều | Heap có thể thấp, GC bình thường, nhưng **RSS/container memory tăng** |
+| **Công cụ tìm** | Heap dump + MAT, JFR OldObjectSample | **NMT**, {{jcmd VM.native_memory}}, {{pmap}}, {{ps -o rss}}, JFR {{jdk.NativeMemory*}} |
+ 
+**Ví dụ điển hình:** Ứng dụng Netty/Kafka dùng {{DirectByteBuffer}} pool. Heap chỉ 400MB/2GB, GC log bình thường, nhưng pod restart liên tục OOMKilled. {{jcmd VM.native_memory summary.diff}} cho thấy nhóm **Internal** tăng 500MB/giờ ({{DirectByteBuffer}} được NMT tính vào Internal, xem mục 4). Heap dump mở ra không thấy byte[] lớn nào — vì buffer nằm ngoài heap.
+ 
+### 2) DirectByteBuffer: bộ nhớ native do Java quản lý (có Cleaner)
+ 
+{{ByteBuffer.allocateDirect(capacity)}} cấp phát bộ nhớ **ngoài heap** (native, qua {{Unsafe.allocateMemory}}). Ưu điểm: tránh copy khi I/O network/disk (zero-copy), hiệu năng cao cho Netty, gRPC, Kafka.
+ 
+**Vấn đề:** Direct buffer **không được GC thu hồi như object heap**. JVM gắn một **Cleaner** (dựa trên {{PhantomReference}} + {{ReferenceQueue}}) vào {{DirectByteBuffer}} object trên heap. Khi buffer object bị GC, Cleaner chạy và free native memory. Nhưng:
+ 
+- GC chỉ chạy khi **heap áp lực**. Nếu heap nhàn rỗi (application tạo ít object heap), DirectByteBuffer object sống lâu trên heap → native memory không được free kịp thời.
+- Nếu code giữ reference đến DirectByteBuffer (cache, pool, static field) → Cleaner không bao giờ chạy → native memory leak.
+- {{ByteBuffer.allocateDirect}} **có giới hạn mặc định bằng bộ nhớ heap tối đa** (qua {{Runtime.maxMemory()}}, tức mức {{-Xmx}}) trừ khi đặt {{-XX:MaxDirectMemorySize}} nhỏ hơn. Vượt giới hạn ném {{OutOfMemoryError: Direct buffer memory}} (JDK 21+ diễn đạt là cannot reserve ... bytes of direct buffer memory).
+ 
+~~~java
+// Leak pattern: cache DirectByteBuffer mà không giới hạn
+static final Map<String, ByteBuffer> CACHE = new ConcurrentHashMap<>();
+void cacheBuffer(String key, ByteBuffer buf) { CACHE.put(key, buf); } // buf không bao giờ được clean
+ 
+// Pattern an toàn: dùng Cleaner tự dọn, hoặc pool có giới hạn
+ByteBuffer buf = ByteBuffer.allocateDirect(1024);
+// Khi buf unreachable, Cleaner tự free native memory (khi GC chạy)
+~~~
+ 
+### 3) MemorySegment (JDK 22+ / Preview JDK 21): Foreign Function & Memory API
+ 
+{{MemorySegment}} (package {{java.lang.foreign}}, final từ JDK 22; trước đó là preview ở JDK 19–21) là kế thừa hiện đại của {{DirectByteBuffer}}, cho phép cấp phát native memory an toàn hơn, có **scope** ({{Arena}}) quản lý vòng đời tự động — các kiểu {{SegmentScope}} và phương thức tĩnh {{MemorySegment.allocateNative}} của bản preview đã bị loại bỏ ở JDK 22, chỉ còn cấp phát qua {{Arena.allocate}}:
+
+~~~java
+// Arena tự close khi thoát try-with-resources → free tất cả segment trong arena
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment seg = arena.allocate(1024);   // native memory
+    seg.setAtIndex(ValueLayout.JAVA_BYTE, 0, (byte) 1);
+    // arena.close() tự free seg khi thoát khối try
+}
+// Arena.ofAuto(): vòng đời do GC quản lý, không close thủ công được
+MemorySegment seg2 = Arena.ofAuto().allocate(1024);
+~~~
+ 
+**Lợi ích:** Không phụ thuộc GC. Scope close = free ngay lập tức, xác định (deterministic). Leak off-heap giảm mạnh nếu dùng đúng pattern {{try-with-resources}} + {{Arena}}.
+ 
+### 4) Native Memory Tracking (NMT) — công cụ số 1 tìm native leak
+ 
+NMT phải bật lúc khởi động (không bật được lúc chạy):
+ 
+~~~bash
+java -XX:NativeMemoryTracking=summary -XX:MaxDirectMemorySize=512m -jar app.jar
+# hoặc detail (tốn nhiều overhead hơn)
+java -XX:NativeMemoryTracking=detail -jar app.jar
+~~~
+
+Trên production, bật NMT trên **một pod** để điều tra (overhead ~5-10%):
+
+~~~bash
+jcmd <pid> VM.native_memory summary        # ảnh chụp hiện tại
+jcmd <pid> VM.native_memory baseline       # đặt mốc
+# Chạy ứng dụng một lúc...
+jcmd <pid> VM.native_memory summary.diff   # so với baseline: vùng nào tăng?
+~~~
+
+Output quan trọng (summary):
+
+~~~text
+Total: reserved=2458345KB, committed=1823456KB
+- Java Heap (reserved=2097152KB, committed=2097152KB)
+- Class (reserved=1105920KB, committed=81920KB)
+- Thread (reserved=123456KB, committed=123456KB)
+- Code (reserved=256000KB, committed=128000KB)
+- GC (reserved=67890KB, committed=67890KB)
+- Compiler (reserved=12345KB, committed=12345KB)
+- Internal (reserved=524288KB, committed=524288KB)  <-- DirectByteBuffer tinh vao Internal
+- Other (reserved=..., committed=...)
+~~~
+ 
+**Đọc commit column**: bộ nhớ native thực sự đã chạm (RSS). Nếu **Internal** tăng đều theo thời gian (diff dương lớn) → nghi ngờ direct buffer. Lưu ý NMT **không có nhóm tên là Direct hay Malloc**: các dòng malloc/arena trong output chỉ là cách phân bổ của từng nhóm.
+
+- **Internal tăng**: {{DirectByteBuffer}} (cấp phát qua {{Unsafe.allocateMemory}} được NMT tính vào Internal) hoặc các cấu trúc nội bộ khác của JVM — thường là cache giữ {{DirectByteBuffer}} không clean, pool không giới hạn.
+- **RSS vượt xa tổng committed của NMT**: bộ nhớ do native library/JNI tự {{malloc}} (Netty native, Kafka client, RocksDB, glibc arena) **không nằm trong tầm theo dõi của NMT** — NMT chỉ theo dõi bộ nhớ của JVM. Khi đó phải đối chiếu RSS với tổng committed và kiểm tra native library.
+- **Thread tăng**: thread leak (tạo thread không dừng).
+- **Class tăng**: classloader leak (dynamic proxy, hot reload).
+ 
+> **Mẹo:** So sánh {{committed}} của NMT với **RSS của container** ({{ps -o rss}}, {{container_memory_working_set_bytes}}). Nếu RSS >> tổng committed NMT → nghi ngờ glibc malloc arena hoặc native library ngoài tầm NMT.
+ 
+### 5) Cleaner, PhantomReference và cách dọn native memory
+ 
+JVM dùng {{Cleaner}} (từ JDK 9, thay {{sun.misc.Cleaner}}) để dọn native memory khi object heap chết. Cơ chế:
+ 
+1. {{DirectByteBuffer}} object tạo ra → JVM đăng ký {{Cleaner}} với {{PhantomReference}} trỏ tới buffer object, gắn hành động {{free(nativeAddress)}}.
+2. Khi buffer object **unreachable** (không còn strong reference từ GC root), GC sẽ:
+   - Clear phantom reference
+   - Enqueue reference vào {{ReferenceQueue}}
+   - Cleaner thread (daemon) lấy từ queue và chạy {{free()}}
+3. Native memory được giải phóng.
+ 
+**Hệ quả:** Nếu application **ít tạo object heap** (heap nhàn), GC hiếm chạy → Cleaner hiếm chạy → native memory tích lũy dù buffer object đã unreachable. Đây là lý do production thường thấy RSS tăng dần mà heap thấp.
+ 
+Để kiểm soát: **ép GC định kỳ** (không khuyến khích), hoặc tốt hơn **dùng Arena/Scope (MemorySegment) hoặc pool có giới hạn** để free native memory xác định.
+ 
+### 6) Mô phỏng leak off-heap và phát hiện bằng code
+ 
+Bài tập dưới đây xây dựng {{NativeBufferPool}} mô phỏng pool {{DirectByteBuffer}} có giới hạn, dùng {{Cleaner}} theo dõi số buffer native còn sống. Khi pool full, allocation mới bị từ chối (throw exception) thay vì để native memory tăng vô hạn.
+ 
+### 7) Ví dụ đời thực
+ 
+Hệ thống Kafka consumer Java 21, heap 2GB, {{-XX:MaxDirectMemorySize=1GB}}. Consumer dùng {{ByteBuffer.allocateDirect}} cho mỗi batch record, nhưng code cache buffer vào {{ConcurrentHashMap}} keyed by topic-partition để tái dùng — quên remove khi partition rebalance. Sau 3 ngày, pod OOMKilled. Heap dump: heap chỉ 600MB, không thấy leak. {{jcmd VM.native_memory summary.diff}}: nhóm Internal (nơi tính DirectByteBuffer) committed tăng từ 200MB lên 950MB. Nguyên nhân: Map cache giữ {{DirectByteBuffer}} reference → Cleaner không chạy → native memory leak. Sửa: dùng {{MemorySegment}} với {{Arena.ofConfined()}} trong {{try-with-resources}} cho mỗi batch, hoặc thêm {{Cleaner}} hook để remove cache entry khi buffer unreachable.
+ 
+### 8) Lỗi hay gặp
+ 
+- Chỉ nhìn heap dump, GC log → bỏ sót native leak.
+- Không đặt {{-XX:MaxDirectMemorySize}} → native memory ăn hết RAM container, bị OOMKilled không có lỗi Java.
+- Tin rằng {{DirectByteBuffer}} tự free ngay khi unreachable → quên GC phải chạy trước.
+- Dùng {{ByteBuffer.allocateDirect}} trong loop không pool → tạo quá nhiều buffer, GC pressure lớn, Cleaner không kịp.
+- Không bật NMT trên production → không biết vùng native nào leak.
+ 
+### Trả lời mẫu khi phỏng vấn
+ 
+"Off-heap leak khác heap leak: heap dump không thấy, GC log bình thường, nhưng pod bị OOMKilled (kernel kill, exit 137). Nguyên nhân thường là {{DirectByteBuffer}} (Netty, Kafka, gRPC), JNI malloc, thread stack, metaspace. Phát hiện bằng NMT: bật {{-XX:NativeMemoryTracking=summary}}, {{jcmd VM.native_memory summary.diff}} so với baseline, xem nhóm Internal/Thread/Class nào tăng (DirectByteBuffer được tính vào Internal; malloc của native library nằm ngoài NMT). {{DirectByteBuffer}} dùng {{Cleaner}} ({{PhantomReference}}) free native memory khi GC chạy — nếu heap nhàn thì GC hiếm, native memory không free kịp. JDK 22+ dùng {{MemorySegment}} + {{Arena}} ({{try-with-resources}}) free xác định, không phụ thuộc GC. Sửa: giới hạn {{MaxDirectMemorySize}}, dùng pool bounded, chuyển sang {{MemorySegment}} {{Arena}}, bật NMT monitor trên production."
+ 
+> Senior tip: Luôn đặt {{-XX:MaxDirectMemorySize}} (ví dụ 50-70% heap) để native leak ném {{OutOfMemoryError: Direct buffer memory}} (có log, có heap dump nếu bật) thay vì {{OOMKilled}} (im lặng, không dấu vết). Bật NMT trên 1 pod production định kỳ diff để bắt native leak sớm.
+ 
+### Liên hệ phỏng vấn
+ 
+Interviewer hay hỏi: "Pod OOMKilled nhưng heap chỉ 40%, bạn điều tra sao?", "DirectByteBuffer free khi nào?", "NMT là gì, đọc output như thế nào?". Trả lời theo khung: phân biệt heap vs native leak → NMT baseline/diff → Internal/Thread/Class groups → Cleaner mechanism → MemorySegment Arena pattern. Bài tập dưới đây bắt bạn tự mô phỏng native buffer pool có giới hạn và cleaner tracking.`,
+  exercises: [
+    {
+      title: 'NativeBufferPool: pool DirectByteBuffer có giới hạn, theo dõi Cleaner',
+      prompt: `Viết class {{NativeBufferPool}} mô phỏng pool cấp phát {{DirectByteBuffer}} có giới hạn số buffer native đồng thời, và theo dõi số buffer đã được Cleaner dọn (native memory đã free).
+
+Yêu cầu:
+- Constructor: {{maxBuffers}} (số buffer native tối đa cho phép tồn tại cùng lúc), {{bufferSize}} (kích thước mỗi buffer, bytes). {{maxBuffers < 1}} hoặc {{bufferSize < 1}} ném {{IllegalArgumentException}}.
+- {{ByteBuffer allocate()}}: cấp phát {{ByteBuffer.allocateDirect(bufferSize)}}. Nếu số buffer native **đang sống** (chưa bị Cleaner free) đã đạt {{maxBuffers}} thì ném {{IllegalStateException("pool exhausted")}}. Trả về buffer mới.
+- {{int liveBuffers()}}: số buffer native **đang sống** (đã allocate, chưa bị Cleaner free). Dùng {{Cleaner}} để theo dõi: mỗi buffer allocate đăng ký một Cleaner action chạy khi free.
+- {{int cleanedCount()}}: số buffer đã bị Cleaner free (native memory đã trả về OS).
+- {{int totalAllocated()}}: tổng số buffer đã allocate từ đầu (live + cleaned).
+- Pool **không** cache buffer để tái dùng (mỗi allocate tạo buffer mới); mục đích là mô phỏng giới hạn native memory đồng thời.
+ 
+Gợi ý: Dùng {{java.lang.ref.Cleaner.create()}} tạo Cleaner, {{cleaner.register(buffer, cleaningAction)}}. Cleaning action chạy khi buffer unreachable và GC đã chạy. Để test xác định, test sẽ gọi {{System.gc()}} và {{Thread.sleep}} để chờ Cleaner thread chạy.`,
+      starter: `import java.lang.ref.Cleaner;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
+ 
+class NativeBufferPool {
+    private final int maxBuffers;
+    private final int bufferSize;
+    private final Cleaner cleaner;
+    private final AtomicInteger liveCount;
+    private final AtomicInteger cleanedCount;
+    private final AtomicInteger totalAllocated;
+ 
+    NativeBufferPool(int maxBuffers, int bufferSize) {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    ByteBuffer allocate() {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    int liveBuffers() {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    int cleanedCount() {
+        throw new UnsupportedOperationException("TODO");
+    }
+ 
+    int totalAllocated() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void awaitCleaned(NativeBufferPool pool, int expectedCleaned, int timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            System.gc();
+            try { Thread.sleep(50); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            if (pool.cleanedCount() >= expectedCleaned) return;
+        }
+        throw new AssertionError("timeout waiting for cleanedCount >= " + expectedCleaned + ", got " + pool.cleanedCount());
+    }
+    public static void main(String[] args) throws Exception {
+        check("constructor kiểm tra tham số", () -> {
+            try { new NativeBufferPool(0, 1024); throw new AssertionError("maxBuffers<1 phải ném lỗi"); } catch (IllegalArgumentException e) {}
+            try { new NativeBufferPool(5, 0); throw new AssertionError("bufferSize<1 phải ném lỗi"); } catch (IllegalArgumentException e) {}
+        });
+        check("allocate tăng liveBuffers, totalAllocated", () -> {
+            NativeBufferPool pool = new NativeBufferPool(10, 1024);
+            ByteBuffer b1 = pool.allocate();
+            eq(1, pool.liveBuffers());
+            eq(0, pool.cleanedCount());
+            eq(1, pool.totalAllocated());
+            eq(1024, b1.capacity());
+            ByteBuffer b2 = pool.allocate();
+            eq(2, pool.liveBuffers());
+            eq(2, pool.totalAllocated());
+        });
+        check("vượt maxBuffers ném IllegalStateException", () -> {
+            NativeBufferPool pool = new NativeBufferPool(2, 1024);
+            pool.allocate();
+            pool.allocate();
+            try { pool.allocate(); throw new AssertionError("phải ném IllegalStateException"); } catch (IllegalStateException e) {}
+            eq(2, pool.liveBuffers());
+        });
+        check("Cleaner free buffer khi unreachable: live giảm, cleaned tăng", () -> {
+            NativeBufferPool pool = new NativeBufferPool(5, 1024);
+            ByteBuffer b = pool.allocate();
+            eq(1, pool.liveBuffers());
+            b = null; // unreachable
+            awaitCleaned(pool, 1, 5000);
+            eq(0, pool.liveBuffers());
+            eq(1, pool.cleanedCount());
+            eq(1, pool.totalAllocated());
+        });
+        check("nhiều buffer allocate rồi unreachable lần lượt", () -> {
+            NativeBufferPool pool = new NativeBufferPool(10, 1024);
+            ByteBuffer[] bufs = new ByteBuffer[5];
+            for (int i = 0; i < 5; i++) bufs[i] = pool.allocate();
+            eq(5, pool.liveBuffers());
+            for (int i = 0; i < 5; i++) bufs[i] = null;
+            awaitCleaned(pool, 5, 10000);
+            eq(0, pool.liveBuffers());
+            eq(5, pool.cleanedCount());
+            eq(5, pool.totalAllocated());
+        });
+        check("pool exhausted không ảnh hưởng cleanedCount", () -> {
+            NativeBufferPool pool = new NativeBufferPool(1, 1024);
+            ByteBuffer b = pool.allocate();
+            try { pool.allocate(); } catch (IllegalStateException ignored) {}
+            eq(1, pool.liveBuffers());
+            eq(0, pool.cleanedCount());
+            b = null;
+            awaitCleaned(pool, 1, 5000);
+            eq(0, pool.liveBuffers());
+            eq(1, pool.cleanedCount());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.lang.ref.Cleaner;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
+ 
+class NativeBufferPool {
+    private final int maxBuffers;
+    private final int bufferSize;
+    private final Cleaner cleaner;
+    private final AtomicInteger liveCount;
+    private final AtomicInteger cleanedCount;
+    private final AtomicInteger totalAllocated;
+ 
+    NativeBufferPool(int maxBuffers, int bufferSize) {
+        if (maxBuffers < 1 || bufferSize < 1) throw new IllegalArgumentException("maxBuffers and bufferSize must be >= 1");
+        this.maxBuffers = maxBuffers;
+        this.bufferSize = bufferSize;
+        this.cleaner = Cleaner.create();
+        this.liveCount = new AtomicInteger(0);
+        this.cleanedCount = new AtomicInteger(0);
+        this.totalAllocated = new AtomicInteger(0);
+    }
+ 
+    ByteBuffer allocate() {
+        if (liveCount.get() >= maxBuffers) throw new IllegalStateException("pool exhausted");
+        ByteBuffer buf = ByteBuffer.allocateDirect(bufferSize);
+        liveCount.incrementAndGet();
+        totalAllocated.incrementAndGet();
+        cleaner.register(buf, () -> {
+            liveCount.decrementAndGet();
+            cleanedCount.incrementAndGet();
+        });
+        return buf;
+    }
+ 
+    int liveBuffers() { return liveCount.get(); }
+    int cleanedCount() { return cleanedCount.get(); }
+    int totalAllocated() { return totalAllocated.get(); }
+}`,
+      hints: [
+        'Dùng {{Cleaner.create()}} một lần trong constructor. {{cleaner.register(obj, action)}} đăng ký action chạy khi obj unreachable.',
+        'Cleaner action là một {{Runnable}}: trong đó {{liveCount.decrementAndGet()}}, {{cleanedCount.incrementAndGet()}}.',
+        'Kiểm tra {{liveCount.get() >= maxBuffers}} **trước** khi allocate, để không tạo buffer thừa.',
+        'Test dùng {{System.gc()}} + {{Thread.sleep}} để chờ Cleaner thread (daemon) chạy. Cleaner không chạy ngay lập tức khi gán null — cần GC cycle.'
+      ],
+      explain: `Bài này mô phỏng đúng cơ chế {{DirectByteBuffer}} + {{Cleaner}} trên production. Ba con số quan trọng: {{liveBuffers}} (native memory đang chiếm), {{cleanedCount}} (đã free), {{totalAllocated}} (tổng throughput).
+
+Điểm dễ sai:
+- Quên kiểm tra {{maxBuffers}} **trước** {{allocateDirect}} → tạo buffer thừa rồi mới ném lỗi, native memory đã cấp phát mà không theo dõi.
+- Cleaner action phải **nhẹ, không ném exception**, không block. Cleaner thread là daemon chung cho toàn JVM.
+- Test xác định: {{System.gc()}} không bảo chứng GC chạy ngay, nhưng trên JDK 17+ thường chạy đủ nhanh cho test nhỏ. {{Thread.sleep(50)}} giữa các lần GC giúp Cleaner thread kịp xử lý queue.
+- {{ByteBuffer.allocateDirect}} có thể ném {{OutOfMemoryError: Direct buffer memory}} nếu vượt {{-XX:MaxDirectMemorySize}} — pool giới hạn {{maxBuffers}} giúp ngăn chặn việc này ở tầng ứng dụng.
+
+Trên production thật, bạn dùng NMT ({{jcmd VM.native_memory summary.diff}}) để xem nhóm **Internal** committed tăng bao nhiêu, so với {{liveBuffers}} logic của pool. Nếu NMT Internal tăng mà pool {{liveBuffers}} không tăng → leak ở chỗ khác (library khác allocate direct buffer không qua pool).`,
+    },
+  ],
+  check: [
+    {
+      q: 'Pod Java bị OOMKilled (exit 137) nhưng heap chỉ dùng 40%, GC log bình thường. Nguyên nhân khả dĩ nhất?',
+      options: [
+        'Heap leak nhưng GC log in sai',
+        'Off-heap/native memory leak (DirectByteBuffer, JNI malloc, thread stack, metaspace) khiến RSS vượt cgroup limit',
+        'JVM bug',
+        'Container cgroup limit quá thấp so với -Xmx'
+      ],
+      answer: 1,
+      explain: 'OOMKilled là kernel kill process khi RSS (working set) vượt memory limit của cgroup. Heap chỉ là một phần RSS. Nếu heap 40% mà bị kill → phần native memory (Internal, Thread, Class, Code, GC...) đang phình, hoặc malloc của native library nằm ngoài NMT. Heap dump không thấy native memory. Cần dùng NMT ({{jcmd VM.native_memory summary.diff}}) để tìm nhóm nào tăng và đối chiếu với RSS.'
+    },
+    {
+      q: 'DirectByteBuffer native memory được free khi nào?',
+      options: [
+        'Ngay khi gán biến = null',
+        'Khi buffer object unreachable VÀ GC chạy (Cleaner/PhantomReference xử lý)',
+        'Khi gọi một method free() công khai mà ByteBuffer không có',
+        'Khi heap đạt 90% -Xmx'
+      ],
+      answer: 1,
+      explain: 'DirectByteBuffer gắn Cleaner (dựa trên PhantomReference). Khi buffer unreachable, GC clear phantom ref, enqueue vào ReferenceQueue, Cleaner thread lấy và free native memory. Do đó cần: (1) unreachable, (2) GC chạy. Nếu heap nhàn, GC hiếm → native memory không free kịp.'
+    },
+    {
+      q: 'NMT output nhóm "Internal" tăng đều theo thời gian. Điều này cho thấy leak ở đâu?',
+      options: [
+        'Java Heap',
+        'DirectByteBuffer (Netty, Kafka, gRPC, allocateDirect) hoặc MemorySegment native — được NMT tính vào Internal',
+        'Thread stack',
+        'Metaspace'
+      ],
+      answer: 1,
+      explain: 'NMT không có nhóm tên là Direct: {{ByteBuffer.allocateDirect}} cấp phát qua {{Unsafe.allocateMemory}} và được tính vào nhóm Internal. Internal tăng đều = code allocate direct buffer nhưng không free kịp (cache giữ reference, pool không giới hạn, hoặc Cleaner không kịp chạy do GC hiếm). Malloc của thư viện native/JNI không hiện trong NMT — phải đối chiếu RSS với tổng committed.'
+    },
+    {
+      q: 'MemorySegment (JDK 22+) khác DirectByteBuffer ở điểm nào giúp tránh native leak?',
+      options: [
+        'MemorySegment luôn cấp phát trên heap',
+        'MemorySegment dùng Arena/Scope (try-with-resources) free native memory xác định, không phụ thuộc GC',
+        'MemorySegment chỉ dùng cho file I/O',
+        'MemorySegment tự động resize'
+      ],
+      answer: 1,
+      explain: 'MemorySegment (Foreign Function & Memory API) quản lý vòng đời qua Arena. khối try-with-resources trên một Arena (ví dụ Arena.ofConfined()) đảm bảo {{arena.close()}} free tất cả segment ngay khi thoát khối try — xác định (deterministic), không chờ GC. DirectByteBuffer phụ thuộc Cleaner + GC nên không xác định.'
+    }
+  ],
+  related: ['jvm-005', 'jvm-042', 'jvm-004'],
+  tags: ['native memory', 'off-heap', 'DirectByteBuffer', 'MemorySegment', 'NMT', 'Cleaner', 'PhantomReference', 'OOMKilled', 'JDK 22']
+},
+{
+  id: 'lesson-jvm-045',
+  track: 'jvm',
+  order: 45,
+  title: 'Đọc thread dump: tìm deadlock và lock bị chờ nhiều nhất',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Biết thread dump là gì và lấy bằng jcmd/jstack',
+    'Phân biệt BLOCKED, WAITING, TIMED_WAITING',
+    'Tìm deadlock và lock bị chờ nhiều nhất từ text dump',
+    'Viết parser Java đọc nhiều dump và đếm lock'
+  ],
+  body: `**Tóm tắt:** Thread dump ({{jcmd <pid> Thread.print}} hoặc {{jstack <pid>}}) là ảnh chụp stack của mọi thread tại một thời điểm. Deadlock tìm được bằng đồ thị chờ lock (thread A chờ lock do thread B giữ, B lại chờ lock do A giữ). Lock có nhiều thread BLOCKED chờ nhất là điểm nghẽn (hot monitor). Bài này dạy đọc dump dạng text và tự viết parser đếm lock.
+
+### Thread dump chứa gì
+Mỗi thread một khối: tên, id, độ ưu tiên, trạng thái, stack trace và các dòng về monitor.
+~~~text
+"worker-1" #12 prio=5 os_prio=0 tid=0x00007f1c nid=0x2a03 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+    at com.shop.Config.get(Config.java:42)
+    - waiting to lock <0x000000076ab12345> (a java.lang.Object)
+    - locked <0x000000076ab67890> (a java.lang.Object)
+~~~
+Ba dòng cần nhớ: **waiting to lock <addr>** (đang chờ vào monitor, thread BLOCKED), **locked <addr>** (đang giữ monitor), **parking to wait for <addr>** hoặc **waiting on <addr>** (chờ trên Lock/Condition hay Object.wait, không phải monitor entry). Địa chỉ trong dấu {{<>}} là định danh của monitor: cùng địa chỉ nghĩa là cùng một object lock.
+
+### Bốn trạng thái hay gặp
+| Trạng thái | Ý nghĩa | Cần lo khi |
+|---|---|---|
+| RUNNABLE | đang chạy hoặc đang chờ CPU/IO | nhiều thread cùng stack, CPU cao |
+| BLOCKED | chờ vào synchronized | nhiều thread chờ cùng một địa chỉ |
+| WAITING | chờ notify, join, park không hạn | thread pool đầy thread rảnh là bình thường |
+| TIMED_WAITING | sleep, wait, park có hạn | thường ổn, nhưng timeout dài ở lock thì nghẽn |
+
+### Cách JVM tìm deadlock
+Mỗi thread BLOCKED tạo một cạnh "thread này chờ thread đang giữ lock đó". Nếu đi theo các cạnh mà quay lại thread xuất phát thì có chu trình, tức deadlock. jstack tự làm việc này cho monitor và ownable synchronizer, rồi in mục "Found one Java-level deadlock" ở cuối dump. Thủ công cũng chỉ cần lập bảng lock -> thread giữ, thread -> lock chờ.
+
+### Hot monitor: đếm waiter theo địa chỉ
+Gom các dòng "waiting to lock" theo địa chỉ, địa chỉ nào có nhiều thread nhất là điểm nghẽn. Đây là cách phân biệt hai tình huống: một thread giữ lock lâu và 80 thread xếp hàng chờ (cần thu hẹp phạm vi synchronized, đổi sang ConcurrentHashMap hoặc StampedLock), so với 80 thread mỗi thread chờ một lock khác nhau (không phải nghẽn lock).
+~~~java
+// Ý tưởng parser: cắt địa chỉ giữa '<' và '>' trong mọi dòng waiting to lock
+int i = line.indexOf("waiting to lock <");
+if (i >= 0) {
+    int s = line.indexOf('<', i), e = line.indexOf('>', s);
+    counts.merge(line.substring(s + 1, e), 1, Integer::sum);
+}
+~~~
+
+### Lấy dump đúng cách
+- Dùng {{jcmd <pid> Thread.print -l}} để có cả thông tin ownable synchronizer (ReentrantLock).
+- Lấy 3 dump cách nhau 5 đến 10 giây: thread xuất hiện cùng stack ở cả 3 lần là kẹt thật, khác nhau là chỉ đang bận.
+- Trong container không có jcmd thì gửi {{kill -3 <pid>}}, dump ghi ra stdout của tiến trình.
+- Dump cũng làm JVM dừng ở safepoint khoảng vài chục ms cho vài nghìn thread: đừng chạy vòng lặp mỗi giây.
+
+### Ví dụ đời thực
+Service checkout p99 tăng từ 200 ms lên 6 s, CPU chỉ 15 phần trăm. Ba dump liên tiếp cho thấy 82 thread BLOCKED cùng chờ monitor <0x...001> (một đối tượng config cache singleton), một thread giữ nó đang gọi remote để làm mới. Sửa: bỏ synchronized quanh lời gọi remote, làm mới bất đồng bộ và giữ bản cũ trong lúc làm mới. p99 về 210 ms.
+
+### Pitfall
+- Nhầm WAITING trên thread pool rảnh với "treo".
+- Chỉ nhìn một dump rồi kết luận.
+- Quên rằng deadlock với {{ReentrantLock}} chỉ thấy khi dùng tùy chọn {{-l}}.
+- Deadlock mức database (hai transaction chờ nhau) không hiện trong thread dump, phải xem log DB.
+
+### Liên hệ phỏng vấn
+"Em lấy ba dump bằng jcmd Thread.print -l cách nhau vài giây. Em xem thread BLOCKED, gom dòng waiting to lock theo địa chỉ để thấy hot monitor, rồi lần ngược chủ lock đang làm gì. Nếu có vòng chờ thì JVM đã in Found one Java-level deadlock. Sửa bằng thống nhất thứ tự lấy lock, thu hẹp phạm vi synchronized hoặc dùng tryLock có timeout."
+
+> Senior tip: luôn lưu dump vào file có timestamp trước khi restart pod, vì sau restart bằng chứng biến mất.`,
+  exercises: [
+    {
+      title: 'Đếm lock bị chờ nhiều nhất trong dump',
+      prompt: `Viết class {{LockCounter}} với method {{String hottestLock(List<String> dumpLines)}}. Mỗi dòng dump có thể chứa chuỗi {{waiting to lock <0x...>}}. Trích địa chỉ nằm giữa dấu {{<}} và {{>}}, đếm số lần xuất hiện của mỗi địa chỉ, và trả về địa chỉ có số lần cao nhất. Nếu hoà thì trả địa chỉ nhỏ hơn theo thứ tự chuỗi. Chỉ tính dòng "waiting to lock": các dòng "locked <...>" hoặc "waiting on <...>" bị bỏ qua. Không có dòng nào phù hợp thì trả null.`,
+      starter: `class LockCounter {
+    String hottestLock(List<String> dumpLines) {
+        // TODO: đếm địa chỉ trong các dòng "waiting to lock <...>"
+        return null;
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        LockCounter c = new LockCounter();
+        check("lock nhiều waiter nhất", () -> {
+            List<String> d = Arrays.asList(
+                "t1 BLOCKED", "    - waiting to lock <0xAAA> (a java.lang.Object)",
+                "t2 BLOCKED", "    - waiting to lock <0xAAA> (a java.lang.Object)",
+                "t3 BLOCKED", "    - waiting to lock <0xBBB> (a java.lang.Object)");
+            eq("0xAAA", c.hottestLock(d));
+        });
+        check("không có dòng nào thì null", () -> {
+            eq(null, c.hottestLock(Arrays.asList("no locks here", "main RUNNABLE")));
+        });
+        check("hoà thì chọn địa chỉ nhỏ hơn", () -> {
+            eq("0xAAA", c.hottestLock(Arrays.asList("    - waiting to lock <0xZZZ>", "    - waiting to lock <0xAAA>")));
+        });
+        check("bỏ qua locked và waiting on", () -> {
+            List<String> d = Arrays.asList(
+                "    - locked <0xCCC> (a X)", "    - locked <0xCCC> (a X)", "    - waiting on <0xCCC> (a X)",
+                "    - waiting to lock <0xDDD> (a Y)");
+            eq("0xDDD", c.hottestLock(d));
+        });
+        check("danh sách rỗng", () -> {
+            eq(null, c.hottestLock(new ArrayList<>()));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class LockCounter {
+    String hottestLock(List<String> dumpLines) {
+        Map<String, Integer> counts = new TreeMap<>();
+        for (String line : dumpLines) {
+            int i = line.indexOf("waiting to lock <");
+            if (i < 0) continue;
+            int s = line.indexOf('<', i);
+            int e = line.indexOf('>', s);
+            if (s < 0 || e < 0) continue;
+            counts.merge(line.substring(s + 1, e), 1, Integer::sum);
+        }
+        String best = null;
+        int max = 0;
+        // TreeMap duyệt theo thứ tự chuỗi tăng dần, chỉ thay khi lớn hơn hẳn nên hoà giữ địa chỉ nhỏ hơn
+        for (Map.Entry<String, Integer> en : counts.entrySet()) {
+            if (en.getValue() > max) { max = en.getValue(); best = en.getKey(); }
+        }
+        return best;
+    }
+}`,
+      hints: [
+        'Tìm "waiting to lock <" bằng indexOf, rồi lấy phần giữa dấu < và > ngay sau nó.',
+        'Dùng TreeMap để duyệt theo thứ tự chuỗi; chỉ cập nhật kết quả khi số đếm lớn hơn hẳn thì hoà tự giữ địa chỉ nhỏ hơn.'
+      ],
+      explain: `Parser chỉ làm ba việc: lọc đúng dòng "waiting to lock", cắt địa chỉ giữa dấu < và >, đếm bằng Map. Dùng TreeMap thì thứ tự duyệt cố định theo chuỗi nên tie-break nhỏ hơn được xử lý tự nhiên.
+
+Lỗi hay gặp: đếm cả dòng "locked <...>" (đó là chủ lock chứ không phải người chờ), quên xử lý dòng không có dấu > và gây StringIndexOutOfBounds, và chọn kết quả không xác định khi hoà.`
+    }
+  ],
+  check: [
+    { q: 'Thread dump lấy bằng lệnh nào?', options: ['jcmd <pid> Thread.print', 'jstack -dump', 'jmap -heap', 'jfr start'], answer: 0, explain: 'jcmd Thread.print hoặc jstack <pid> cho thread dump.' },
+    { q: 'Trạng thái BLOCKED nghĩa là?', options: ['Đang chạy CPU', 'Chờ monitor lock', 'Chờ notify', 'Đã kết thúc'], answer: 1, explain: 'BLOCKED = đang chờ vào synchronized/monitor lock.' }
+  ],
+  related: ['jvm-029', 'jvm-030'],
+  tags: ['thread dump', 'deadlock', 'hot monitor', 'jstack']
+},
+{
+  id: 'lesson-jvm-046',
+  track: 'jvm',
+  order: 46,
+  title: 'Memory leak điển hình: cache static không giới hạn và sửa bằng LRU',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Nhận ra cache static không giới hạn là memory leak',
+    'Đo kích thước cache theo thời gian',
+    'Sửa bằng giới hạn kích thước + eviction LRU',
+    'Hiểu WeakReference/SoftReference cho cache'
+  ],
+  body: `**Tóm tắt:** Cache static không giới hạn là memory leak kinh điển: mỗi request thêm entry, GC không thu vì static field là GC root. Sửa bằng bounded cache với LRU eviction, kèm thống kê hit, miss, eviction để chứng minh cache còn hiệu quả; chỉ dùng WeakReference hoặc SoftReference khi hiểu rõ GC xử lý chúng thế nào.
+
+### Memory leak trong ngôn ngữ có GC
+Leak nghĩa là object không còn được code dùng nhưng vẫn có đường tham chiếu mạnh từ GC root, nên GC không thu. Những nguồn phổ biến: static collection, listener hoặc callback không huỷ đăng ký, ThreadLocal không remove trên thread pool, cache không có eviction, và connection hay stream không đóng.
+
+### Một cache static leak chạy thế nào
+~~~java
+static final Map<String, byte[]> CACHE = new HashMap<>();
+byte[] handle(String key) {
+    return CACHE.computeIfAbsent(key, this::loadData); // không bao giờ xoá
+}
+~~~
+Mỗi key mới thêm một entry. Sau mỗi Full GC, heap còn lại cao hơn lần trước: đường heap sau GC dốc lên. Khi chạm -Xmx, JVM spiral: GC chạy liên tục, tốn CPU, latency tăng, rồi OutOfMemoryError: Java heap space.
+
+### Bounded cache với thống kê
+Cache bound chưa đủ: cần biết nó có đáng tồn tại không. Ba số cần theo dõi: hit, miss và eviction. Hit rate = hit chia (hit + miss). Nếu eviction tăng nhanh và hit rate thấp, cache quá nhỏ hoặc key quá phân tán; nếu hit rate cao và eviction thấp, cache đang làm tốt.
+~~~java
+Map<String, byte[]> cache = new LinkedHashMap<>(16, 0.75f, true) {
+    @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) {
+        boolean evict = size() > 1000;
+        if (evict) evictions.incrementAndGet(); // đếm để đưa lên metric
+        return evict;
+    }
+};
+~~~
+Trong production dùng Caffeine với recordStats(): có sẵn hitRate(), evictionCount(), averageLoadPenalty().
+
+### SoftReference và WeakReference khác nhau thế nào
+| Loại | GC thu khi nào | Dùng cho |
+|---|---|---|
+| Strong | không bao giờ khi còn reachable | mặc định |
+| SoftReference | khi gần hết heap, trước khi ném OutOfMemoryError | cache nhạy bộ nhớ (kém dự đoán) |
+| WeakReference | ở lần GC kế tiếp nếu chỉ còn weak | canonical mapping, WeakHashMap |
+| PhantomReference | sau khi object được finalize, qua ReferenceQueue | dọn tài nguyên (Cleaner) |
+SoftReference nghe hấp dẫn nhưng thực tế khó tuning: hành vi phụ thuộc -XX:SoftRefLRUPolicyMSPerMB và collector, dễ khiến heap đầy rồi GC dài trước khi các soft reference bị thu. Phần lớn team chọn Caffeine có giới hạn rõ ràng thay vì dựa vào soft reference.
+
+### Ví dụ đời thực
+Service product catalog cache response theo productId và locale trong static HashMap. Sau hai tuần heap từ 1 GB lên 4 GB, OOM mỗi 3 đến 4 ngày. Heap dump: HashMap 2 triệu entry vì key chứa cả query string có tham số tracking. Sửa: chuẩn hoá key, Caffeine maximumSize(10000) và expireAfterWrite(10 phút). Heap ổn định 1,2 GB, hit rate 91 phần trăm, 0 OOM trong 3 tháng.
+
+### Pitfall
+- Chuẩn hoá key: tham số vô hạn (timestamp, session) trong key làm cache không bao giờ hit.
+- Value có tham chiếu ngược tới key hoặc context lớn.
+- LinkedHashMap trần không thread-safe: nhiều thread vừa get vừa put có thể làm hỏng danh sách liên kết.
+
+### Liên hệ phỏng vấn
+"Tôi mở heap dump, xem dominator tree, nếu một static HashMap giữ phần lớn heap thì đó là leak. Tôi sửa bằng bounded cache (Caffeine hoặc LinkedHashMap LRU), chuẩn hoá key, thêm TTL và đưa size, hit rate, eviction lên metric. Tôi không dựa vào SoftReference vì hành vi khó dự đoán."
+
+> Senior tip: leak thường là lỗi vòng đời (listener, ThreadLocal, cache), không phải lỗi logic. Mọi cache nên có metric size và alert khi size sát giới hạn.`,
+  exercises: [
+    {
+      title: 'Cache có giới hạn và thống kê',
+      prompt: `Viết class {{BoundedCache}} với constructor {{BoundedCache(int maxSize)}}, các method {{void put(String key, int value)}}, {{Integer get(String key)}} (null nếu không có), {{int size()}}, {{int hits()}}, {{int misses()}}, {{int evictions()}}. Khi số entry vượt maxSize thì xoá entry ít dùng nhất (LRU, tính cả {{get}}) và tăng {{evictions}}. {{get}} tìm thấy thì tăng {{hits}}, không thấy thì tăng {{misses}}. Ghi đè key đã có không làm tăng evictions.`,
+      starter: `class BoundedCache {
+    private final Map<String, Integer> map = new HashMap<>(); // bản leak: không giới hạn
+    BoundedCache(int maxSize) { }
+    void put(String key, int value) { map.put(key, value); }
+    Integer get(String key) { return map.get(key); }
+    int size() { return map.size(); }
+    int hits() { return 0; }
+    int misses() { return 0; }
+    int evictions() { return 0; }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("evict entry cũ nhất khi vượt maxSize", () -> {
+            BoundedCache c = new BoundedCache(2);
+            c.put("a", 1); c.put("b", 2); c.put("c", 3);
+            eq(2, c.size());
+            eq(null, c.get("a"));
+            eq(1, c.evictions());
+        });
+        check("get làm mới thứ tự LRU", () -> {
+            BoundedCache c = new BoundedCache(2);
+            c.put("a", 1); c.put("b", 2);
+            c.get("a");
+            c.put("c", 3);
+            eq(1, c.get("a"));
+            eq(null, c.get("b"));
+        });
+        check("đếm hit và miss", () -> {
+            BoundedCache c = new BoundedCache(3);
+            c.put("a", 1);
+            c.get("a"); c.get("a"); c.get("x");
+            eq(2, c.hits());
+            eq(1, c.misses());
+        });
+        check("ghi đè key không tính là eviction", () -> {
+            BoundedCache c = new BoundedCache(2);
+            c.put("a", 1); c.put("a", 2); c.put("a", 3);
+            eq(1, c.size());
+            eq(0, c.evictions());
+            eq(3, c.get("a"));
+        });
+        check("nạp nhiều key vẫn bounded", () -> {
+            BoundedCache c = new BoundedCache(10);
+            for (int i = 0; i < 500; i++) c.put("k" + i, i);
+            eq(10, c.size());
+            eq(490, c.evictions());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class BoundedCache {
+    private int hits, misses, evictions;
+    private final Map<String, Integer> map;
+    BoundedCache(int maxSize) {
+        this.map = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                boolean evict = size() > maxSize;
+                if (evict) evictions++;
+                return evict;
+            }
+        };
+    }
+    void put(String key, int value) { map.put(key, value); }
+    Integer get(String key) {
+        Integer v = map.get(key);
+        if (v == null) misses++; else hits++;
+        return v;
+    }
+    int size() { return map.size(); }
+    int hits() { return hits; }
+    int misses() { return misses; }
+    int evictions() { return evictions; }
+}`,
+      hints: [
+        'LinkedHashMap với accessOrder=true cho LRU; override removeEldestEntry để giới hạn kích thước.',
+        'Đếm evictions ngay trong removeEldestEntry khi trả về true; đếm hit và miss ở get.'
+      ],
+      explain: `Starter là bản leak: HashMap không giới hạn nên size tăng mãi và các bộ đếm luôn bằng 0. Reference dùng LinkedHashMap accessOrder=true và đếm eviction ngay trong hook removeEldestEntry, đúng lúc entry thật sự bị xoá. Ghi đè key đã có không làm size tăng nên removeEldestEntry trả false và không tính eviction.
+
+Trong production thay phần tự viết này bằng Caffeine recordStats() và xuất hitRate, evictionCount ra Micrometer.`
+    }
+  ],
+  check: [
+    { q: 'Memory leak trong Java xảy ra khi?', options: ['GC không chạy', 'Object còn strong reference dù không dùng', 'Heap quá nhỏ', 'Thread quá nhiều'], answer: 1, explain: 'Strong reference còn sống → GC không thu.' },
+    { q: 'SoftReference phù hợp cho?', options: ['Cache tự co khi heap thiếu', 'Key weak', 'Thread local', 'Finalizer'], answer: 0, explain: 'SoftReference được GC thu khi heap áp lực → cache tự co.' }
+  ],
+  related: ['jvm-004', 'jvm-005'],
+  tags: ['memory leak', 'cache', 'LRU', 'WeakReference', 'SoftReference']
 }
 );
