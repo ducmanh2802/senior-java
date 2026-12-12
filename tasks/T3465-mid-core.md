@@ -1,6 +1,6 @@
 # T3465 — 4 câu nền tảng mức mid (core) vào q-java.js, dễ hiểu cho người hổng nền tảng
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-java.js`
 
@@ -40,3 +40,12 @@ Câu hỏi vẫn theo phong cách phỏng vấn thật ("Bạn giải thích …
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi 4 id đã thêm.
 
 ## Notes
+
+Đã thêm 4 câu hỏi mid-level topic `core`:
+- `core-121`: Static members & initialization order (static block, static field, class loading)
+- `core-122`: Interface vs Abstract class (default method, multiple impl, khi nào dùng cái nào)
+- `core-123`: final & effectively final (lambda capture, template method, immutable reference)
+- `core-124`: Enum fundamentals (type-safe enum, method per constant, switch pattern, valueOf/name)
+Tất cả có sơ đồ flow/seq, code mẫu, lỗi thực tế, ví dụ đời thực, trả lời mẫu phỏng vấn, Senior tip. Validate OK.
+Reviewed-by: kilo (T3465R)
+Integrator: lỗi verify đã sửa trong d443fc15.
