@@ -2395,7 +2395,7 @@ window.RELATED = {
 "devops-229":["lesson-devops-019"],
 "devops-230":["lesson-devops-009","lesson-devops-014"],
 "devops-231":["lesson-devops-019","lesson-devops-018"],
-"devops-232":["lesson-devops-010","lesson-devops-001","lab-review-006","lab-sql-019"],
+"devops-232":["lesson-devops-010","lesson-devops-001","lab-review-006","lab-review-008"],
 "devops-233":["lesson-devops-009","lesson-devops-014"],
 "devops-234":["lesson-devops-022","lesson-devops-002","lab-incident-015","lab-review-006"],
 "devops-235":["lesson-devops-011","lesson-devops-003","lab-incident-011","lab-incident-031"],

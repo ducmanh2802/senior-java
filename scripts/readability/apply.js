@@ -51,7 +51,7 @@ const wtCache = new Map();
 const wt = f => { if (!wtCache.has(f)) wtCache.set(f, fs.readFileSync(path.join(DATA, f), 'utf8')); return wtCache.get(f); };
 const fileOf = new Map();
 // ids are written id: 'x' almost everywhere, a few files use id: "x" (7 stems rows were skipped, 2026-12-12)
-const idNeedles = id => ["id: '" + id + "'", 'id: "' + id + '"'];
+const idNeedles = id => ["id: '" + id + "'", 'id: "' + id + '"', '"id": "' + id + '"'];
 function findFile(id) {
   if (fileOf.has(id)) return fileOf.get(id);
   const hits = dataFiles.filter(f => idNeedles(id).some(n => wt(f).includes(n)));   // lookup on the worktree copy (fast); ids never move between files
@@ -74,6 +74,8 @@ function locate(text, id, field) {
     if (c === '"' || c === "'" || c === '`') {
       const j = scanLiteral(text, i);
       if (depth === 0 && key === field) return { start: i, end: j, quote: c };
+      let k = j; while (k < text.length && /[ \t]/.test(text[k])) k++;
+      if (depth === 0 && c !== '`' && text[k] === ':') { key = text.slice(i + 1, j - 1); i = k + 1; continue; }   // JSON-style "key":
       key = null; i = j; continue;
     }
     if (c === '/' && text[i + 1] === '/') { i = text.indexOf('\n', i); if (i === -1) break; continue; }
