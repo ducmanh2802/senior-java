@@ -33,6 +33,7 @@
     { id: 'micro', icon: '🧱', label: 'Microservices & System Design', topics: ['microservices', 'design', 'architecture'], coding: false },
     { id: 'cloud', icon: '☁️', label: 'Cloud & AI', topics: ['aws', 'ai'], coding: false },
     { id: 'english', icon: '🇬🇧', label: 'English Interview', topics: ['english'], english: true, coding: false },
+    { id: 'bank', icon: '🏦', label: 'Ngân hàng / Fintech', topics: ['banking', 'db', 'sql', 'concurrency', 'security', 'microservices', 'scenario'], coding: true, codingCount: 1 },
     { id: 'scenario', icon: '🔥', label: 'Tình huống thực tế', topics: ['scenario', 'db', 'design'], coding: false },
     { id: 'coding', icon: '💻', label: 'Coding round', topics: [], codingOnly: true, coding: true, codingCount: 3 },
     { id: 'full', icon: '🔁', label: 'Full loop', topics: null, coding: true, codingCount: 1 }
