@@ -1,6 +1,6 @@
 # T3539 — Thêm sơ đồ cho bài học (lô lesson-16: lesson-jpa-026, lesson-jpa-027, lesson-jpa-028, lesson-jpa-029, lesson-jpa-030, lesson-jpa-031, lesson-jpa-032, lesson-jpa-033)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-16.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã thêm sơ đồ ~~~flow cho 8/8 bài lô lesson-16 (lesson-jpa-026, 027, 028, 029, 030, 031, 032, 033), chèn vào field body qua op insert_after ngay sau dòng giải thích khái niệm tương ứng:
+- 026: conflict hai request cùng version 5 (sau "### Cơ chế từng bước")
+- 027: REQUIRED dùng chung context vs REQUIRES_NEW mở context mới (sau "### Vì sao entity outer thành \"cũ\" trong REQUIRES_NEW")
+- 028: hai transaction sửa dòng con khác nhau, @Version cha không theo dõi (sau "### Bất biến trên nhiều dòng: @Version cha không cứu")
+- 029: StatelessSession không persistence context, INSERT ngay xuống DB (sau "### Khi nào dùng StatelessSession")
+- 030: OPTIMISTIC_FORCE_INCREMENT ép tăng version khi flush (sau "### So sánh nhanh")
+- 031: dirty checking flush so sánh với snapshot (sau "4. clear → xoá identity map và snapshot.")
+- 032: conflict version và luồng retry (sau "### Ví dụ đời thực")
+- 033: collection dirty checking flush so sánh snapshot (sau "4. **Sau flush**: cập nhật snapshot collection = collection hiện tại.")
+
+Mỗi sơ đồ có title, dir: TB, id nodes chỉ chữ/số/_ (không deklarasi trùng), nhãn ≤ 40 ký tự, 6–9 nút, 6–8 mũi tên, không mũi tên tự trỏ, không backtick/${. check.js: OK — 8 dòng hợp lệ. validate.js: lỗi còn lại nằm trong các file không do task này sở hữu (q-java.js, bugs.js, lessons-*.js, path.js, index-light.js…), không chạm vào. Số mục bỏ qua: 0.
