@@ -1,6 +1,6 @@
 # T3552 — Thêm sơ đồ cho bài học (lô lesson-29: lesson-design-013, lesson-design-016, lesson-design-018, lesson-design-019, lesson-design-023, lesson-design-024, lesson-architecture-003, lesson-architecture-006)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-29.json`
 
@@ -44,3 +44,4 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm sơ đồ ~~~flow cho 8 bài trong lô lesson-29 (design-013, design-016, design-018, design-019, design-023, design-024, architecture-003, architecture-006), mỗi bài 1 phần tử insert_after vào field body, old chép chính xác từ show.js. Bỏ qua 1 bài: lesson-design-020 (body đã có sẵn một sơ đồ ~~~flow giữa phần giải thích, thêm sơ đồ khác là dư). Chạy `node scripts/readability/check.js logs/readability/out/lesson-29.json` → OK (8 dòng hợp lệ). Không sửa file trong js/ (chỉ ghi logs/readability/out/lesson-29.json). validate.js bị timeout do môi trường (>30s/turn), không liên quan đến file sở hữu.
