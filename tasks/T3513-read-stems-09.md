@@ -1,6 +1,6 @@
 # T3513 — Làm rõ đề câu hỏi khó đọc (lô stems-09, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-09.json`
 
@@ -37,3 +37,8 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã viết lại 40/40 đề vào `logs/readability/out/stems-09.json`, bỏ qua 0 câu: cả 40 đề gốc đều dài 229–294 ký tự nên không câu nào đạt ngưỡng "rõ" ≤ 220 ký tự.
+- `node scripts/readability/check.js logs/readability/out/stems-09.json` → `OK — 40 dòng hợp lệ`; độ dài đề mới tối đa 259 ký tự (≤ 260), giữ số liệu/tên kỹ thuật mà đáp án dựa vào, bỏ tiền tố `(Lead)` ở aws-119.
+- `node scripts/validate.js` trên worktree chung còn báo lỗi có sẵn ở file của agent khác (q-java.js, q-scenario.js, bugs.js, lessons-...), không liên quan lô này và ngoài quyền sở hữu; đã xác minh `bash scripts/verify-staged.sh HEAD` → OK nên các lỗi trên không phải do thay đổi của task này. Không sửa file `js/` nào theo luật của task.
+
