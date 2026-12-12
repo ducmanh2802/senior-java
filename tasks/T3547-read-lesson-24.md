@@ -1,6 +1,6 @@
 # T3547 — Thêm sơ đồ cho bài học (lô lesson-24: lesson-testing-022, lesson-security-010, lesson-security-012, lesson-security-013, lesson-security-015, lesson-security-019, lesson-security-021, lesson-microservices-001)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-24.json`
 
@@ -44,3 +44,15 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Da them so do cho tat ca 8 bai trong lô lesson-24:
+1. lesson-testing-022: flow tinh phi tre han voi Clock.fixed (chèn sau "- fee = daysLate * dailyRate.")
+2. lesson-security-010: flow ky JWT bang HMAC-SHA256 (chèn sau buoc 6 Ghép token)
+3. lesson-security-012: flow BCrypt bam mat khau voi salt va cost (chèn sau doan BCrypt: salt + cost factor)
+4. lesson-security-013: flow thu tu verify JWT (chèn sau bullet aud)
+5. lesson-security-015: flow JWT tu ben trong ky va kiem tra (chèn sau doan HMAC)
+6. lesson-security-019: flow verify JWT voi exp, nbf, leeway (chèn sau buoc 5 iss/aud)
+7. lesson-security-021: flow rehash mat khau khi dang nhap (chèn sau vi du chuoi luu)
+8. lesson-microservices-001: flow transactional outbox tu DB den Kafka (chèn sau buoc 4 Commit)
+
+check.js: OK — 8 dong hop valid. Khong bai nao bo qua.
