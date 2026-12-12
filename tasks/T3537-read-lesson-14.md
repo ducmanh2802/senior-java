@@ -1,6 +1,6 @@
 # T3537 — Thêm sơ đồ cho bài học (lô lesson-14: lesson-jpa-010, lesson-jpa-011, lesson-jpa-012, lesson-jpa-013, lesson-jpa-014, lesson-jpa-015, lesson-jpa-016, lesson-jpa-017)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-14.json`
 
@@ -44,3 +44,8 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 mục (lesson-jpa-010..017), mỗi bài 1 sơ đồ ~~~flow chèn sau dòng giải thích khái niệm được vẽ; bỏ qua 0 mục.
+- Ghi `logs/readability/out/lesson-14.json`; `node scripts/readability/check.js logs/readability/out/lesson-14.json` in `OK — 8 dòng hợp lệ`.
+- `node scripts/check-owned.js tasks/T3537-read-lesson-14.md` in `check-owned: no js/data file owned, nothing to check` (lô chỉ ghi proposals, không sửa js/data).
+- `node scripts/validate.js` toàn cục báo 1 lỗi không thuộc lô này: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file của agent khác trên worktree chung, ngoài phạm vi sở hữu nên không sửa theo luật 3 — integrator xử lý khi áp proposals).
+- Nội dung sơ đồ: 010 flush/commit/rollback; 011 đua ghi @Version; 012 vòng lặp 1+N; 013 chuyển 4 trạng thái entity; 014 identity map + dirty checking; 015 cây chọn cách sửa N+1; 016 fetch join vs batch fetching; 017 vòng lặp chunk flush rồi clear.
