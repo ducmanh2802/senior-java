@@ -1,6 +1,6 @@
 # T3510 — Làm rõ đề câu hỏi khó đọc (lô stems-06, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-06.json`
 
@@ -37,3 +37,6 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã viết lại 37/40 đề vào `logs/readability/out/stems-06.json`; `node scripts/readability/check.js logs/readability/out/stems-06.json` in `OK — 37 dòng hợp lệ`.
+- Bỏ qua 3 câu đã rõ (≤220 ký tự, ≤2 ý hỏi): `behavioral-053` (196), `core-050` (195), `primer-026` (192).
+- `node scripts/validate.js` còn báo lỗi ngoài phạm vi sở hữu (path.js thiếu câu hỏi, index-light cũ) — không thuộc file của task này, không tự sửa theo luật sở hữu.
