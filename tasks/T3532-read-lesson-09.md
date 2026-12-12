@@ -1,6 +1,6 @@
 # T3532 — Thêm sơ đồ cho bài học (lô lesson-09: lesson-jvm-032, lesson-jvm-033, lesson-jvm-034, lesson-jvm-035, lesson-jvm-036, lesson-jvm-037, lesson-jvm-038, lesson-jvm-039)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-09.json`
 
@@ -44,3 +44,13 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã thêm sơ đồ cho 8/8 bài học trong lô lesson-09:
+- lesson-jvm-032: flow producer-bounded queue-consumer với backpressure (chèn sau "### Sửa: hàng đợi có giới hạn + backpressure")
+- lesson-jvm-033: flow quy trình chụp 3 dump và so sánh tìm stuck thread/hot monitor (chèn sau "### Cách chụp nhiều dump đúng")
+- lesson-jvm-034: flow LRU cache get/put/eviction khi đầy (chèn sau "### Sửa: Bounded LRU Cache")
+- lesson-jvm-035: flow work-stealing giữa worker deque (chèn sau "### 5) Work-stealing contention")
+- lesson-jvm-036: flow so sánh cache future (leak) vs cache value/Caffeine asyncCache (an toàn) (chèn sau bảng so sánh)
+- lesson-jvm-037: seq virtual thread mount/unmount/pinning trên carrier thread (chèn sau bảng Pinning vs Blocking)
+- lesson-jvm-038: flow thread reuse giữ ThreadLocal value cũ -> leak -> remove() sửa (chèn sau đoạn giải thích thread reuse)
+- lesson-jvm-039: flow deadlock vòng chờ lock giữa 2 thread (chèn sau "### 3) Tìm deadlock")
+Tất cả 8 bài đều đã có sơ đồ, validate OK (8 dòng hợp lệ). Không bỏ qua bài nào.
