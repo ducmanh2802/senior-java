@@ -1358,5 +1358,7010 @@ Interviewer hay hỏi: "Vì sao Netty nhanh?", "Khi nào dùng WebFlux thay Spri
   ],
   related: ['osnet-003'],
   tags: ['event loop', 'epoll', 'Netty', 'I/O multiplexing', 'virtual threads']
+},
+{
+  id: 'lesson-osnet-006',
+  track: 'osnet',
+  order: 6,
+  title: 'Connection pool nâng cao: validation, prepared statement cache và metrics',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Hiểu các chiến lược validate connection: validate-on-borrow vs background keepalive, ưu nhược điểm',
+    'Mô phỏng prepared statement cache trong pool để tránh parse/plan lặp lại',
+    'Biết các metrics quan trọng: connections_active, connections_idle, connections_pending, acquire_latency, leak_detection',
+    'Thiết kế pool tự điều chỉnh (resize) dựa trên tải thực tế'
+  ],
+  body: `### Tóm tắt
+Connection pool thực tế (HikariCP, Tomcat JDBC, Apache DBCP) không chỉ quản lý mượn/trả. Ba khả năng cốt lõi phân biệt pool nghiệp dư và production: (1) **Validation strategy** – phát hiện connection chết **trước khi** cấp cho client, (2) **PreparedStatement cache** – tái sử dụng statement đã parse/plan để giảm overhead DB, (3) **Metrics & observability** – giám sát active/idle/pending, latency mượn, leak detection. Bài học này đi sâu ba khía cạnh này với mô phỏng Java thuần.
+
+### Hiểu nhanh: ví dụ đời thường
+Pool giống **bãi đỗ xe có nhân viên quản lý**. **Validation** = nhân viên kiểm tra xe còn chạy được không trước khi đưa chìa khóa cho khách (validate-on-borrow) hoặc kiểm tra định kỳ các xe đỗ lâu (background keepalive). **PreparedStatement cache** = giữ sẵn "bản đồ đường đi" (query plan) cho các tuyến đường phổ biến, khách đến không cần hỏi đường lại. **Metrics** = bảng đèn hiển thị: bao nhiêu xe đang chạy, bao nhiêu xe đỗ, bao nhiêu khách đang chờ, thời gian chờ trung bình.
+
+### Validation strategy: validate-on-borrow vs background keepalive
+Khi client mượn connection, pool có thể **ping** ({{SELECT 1}}) để chắc chắn connection còn sống. Hai cách tiếp cận:
+
+| Đặc điểm | Validate-on-borrow | Background keepalive (HikariCP {{keepaliveTime}}) |
+|---|---|---|
+| **Khi nào check** | Lúc client {{borrow()}} | Định kỳ bởi HouseKeeper thread |
+| **Latency request** | Tăng (phải ping trước khi trả) | **Không ảnh hưởng** request |
+| **Phát hiện sớm** | Chỉ khi có request mới | Phát hiện **độc lập với traffic** |
+| **Phù hợp** | Pool nhỏ, traffic dày đặc | Production, traffic biến đổi, pool lớn |
+
+**HikariCP khuyên dùng {{keepaliveTime}}** (0 = tắt; khi bật phải ≥ 30000ms và nhỏ hơn {{maxLifetime}}). Một task nền định kỳ lấy connection idle quá ngưỡng ra khỏi pool, ping bằng {{isValid(validationTimeout)}} (hoặc {{connectionTestQuery}} nếu đặt) rồi trả lại pool; ping fail -> evict. {{validationTimeout}} giới hạn thời gian chờ ping (mặc định 5000ms). Lưu ý {{connectionInitSql}} chỉ chạy một lần lúc tạo connection mới, không phải câu lệnh ping.
+
+> **Tại sao validation query phải đơn giản?** Vì nó chạy trên đường nóng mỗi lần kiểm tra: phải **nhanh, nhẹ, không side-effect**. Ưu tiên JDBC4 {{isValid()}}; nếu driver không hỗ trợ mới đặt {{connectionTestQuery}} = {{SELECT 1}} (PostgreSQL chấp nhận). {{connectionInitSql}} là việc khác: chạy một lần khi tạo connection.
+
+### PreparedStatement cache: tại sao cần và cách hoạt động
+Mỗi {{PreparedStatement}} gửi đến DB: **{{parse -> resolve -> plan -> optimize -> execute}}**. Với query lặp lại, parse/plan tốn một phần đáng kể thời gian, nhất là query ngắn lặp lại nhiều lần. Pool cache {{PreparedStatement}} theo key = {{(connection, sql)}}.
+
+~~~flow
+title: PreparedStatement cache lookup
+dir: TB
+req[Request cần PS] -> key[Key = (conn, sql)]
+key -> hit{Có trong cache?}
+hit -> reuse[Trả PS từ cache]: có
+hit -> create[Tạo mới: prepareStatement(sql)]: không
+create -> cache[Lưu vào cache (LRU)]
+reuse -> exec[execute()]
+create -> exec
+~~~
+
+**HikariCP**: {{dataSource.prepStmtCacheSize}} (mặc định 250), {{dataSource.prepStmtCacheSqlLimit}} (mặc định 2048 ký tự). Chỉ cache statement **không quá dài** và **số lượng giới hạn** (LRU evict). Driver PostgreSQL (pgJDBC) cũng có cache riêng ({{prepareThreshold}} = 5: sau 5 lần execute, server-side prepare).
+
+### Metrics quan trọng (Micrometer/Prometheus naming)
+| Metric | Ý nghĩa | Alert khi nào |
+|---|---|---|
+| {{hikaricp.connections.active}} | Đang được mượn (in-use) | > 80% maxPoolSize liên tục |
+| {{hikaricp.connections.idle}} | Rảnh trong pool | = 0 lâu → pool cạn |
+| {{hikaricp.connections.pending}} | Thread đang chờ mượn | > 0 → latency tăng |
+| {{hikaricp.connections.acquire}} | Thời gian mượn (p50/p95/p99) | p99 > connectionTimeout/2 |
+| {{hikaricp.connections.creation}} | Thời gian tạo connection mới | Spike → DB chậm / DNS chậm |
+| {{hikaricp.connections.timeout}} | Số lần mượn quá connectionTimeout | > 0 → pool quá nhỏ so với tải |
+
+**Leak detection**: {{leakDetectionThreshold}} (ms). Nếu connection không trả về sau ngưỡng này, log stack trace nơi {{borrow()}} (chỉ dev/staging, production tốn overhead).
+
+### Pool tự điều chỉnh (dynamic resize)
+Các pool khác thường duy trì pool trong biên cố định: bổ sung connection khi idle dưới {{minIdle}}, evict connection idle vượt ngưỡng, nhưng {{maxPoolSize}} vẫn là trần cứng. HikariCP **không** auto-resize (cố định size, mặc định {{minimumIdle}} = {{maximumPoolSize}}) vì:
+- Tạo connection tốn tài nguyên DB, không nên tạo/hủy liên tục
+- Cố định max giúp capacity planning dễ dàng
+- Nếu cần scale, dùng **multiple pool** hoặc **read replica pool** riêng
+
+### Ví dụ đời thực
+**Payment-service** (PostgreSQL, HikariCP {{maxPoolSize=20}}, {{keepaliveTime=300000}}, {{prepStmtCacheSize=500}}). Lúc 14:00 flash sale: {{connections.pending}} vọt lên 150, p99 của {{hikaricp.connections.acquire}} = 28s (timeout 30s). Nguyên nhân: query {{SELECT ... FOR UPDATE}} lock hàng, connection giữ lâu, pool cạn. Xử lý: tách read replica pool (max=10) cho query đọc, giảm lock time bằng index, bật {{prepStmtCacheSize=1000}}. Kết quả: pending về 0, p99 acquire < 50ms.
+
+### Lỗi thường gặp
+- **Validate trên mọi lần mượn (testOnBorrow kiểu DBCP/Tomcat JDBC) mà không đặt test query** → pool phải dùng {{isValid()}} hoặc cơ chế mặc định của driver, thêm một round-trip trước mỗi lần mượn.
+- **{{prepStmtCacheSize}} quá nhỏ** (mặc định 250) → cache miss liên tục, parse storm lúc traffic cao.
+- **Không giám sát {{connections.pending}}** → chỉ biết pool cạn khi client timeout.
+- **{{maxLifetime}} > {{firewall timeout}}** → connection bị đóng âm thầm, borrow trả connection "ma" -> lỗi ngẫu nhiên {{Connection is closed}}.
+- **{{Leak detection}} bật production** → overhead stack trace capture làm chậm borrow path.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **{{validate-on-borrow}} vs {{keepaliveTime}} khác nhau ở đâu?** → borrow check làm chậm request; keepalive nền không ảnh hưởng request, phát hiện sớm độc lập traffic.
+2. **PreparedStatement cache key là gì?** → {{(connection, sql)}}. Mỗi connection có cache riêng (không share cross-connection).
+3. **HikariCP metric nào báo pool đang cạn?** → {{connections.pending > 0}} hoặc {{connections.idle = 0}} lâu.
+4. **Tại sao HikariCP không auto-resize?** → Tránh threshing tạo/hủy connection; capacity planning dễ hơn khi fixed max.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "HikariCP {{keepaliveTime}} làm gì?", "PreparedStatement cache hoạt động thế nào?", "Metric nào quan trọng nhất để monitor pool?". Trả lời senior: nêu rõ **validation** (ưu tiên keepalive nền {{keepaliveTime}} thay vì ping mỗi lần mượn), **PS cache key = (conn, sql)** với LRU evict, **ba metric vàng: active, idle, pending** + acquire latency p99, và biết **{{maxLifetime}} phải < {{firewall timeout}}**. Bài tập dưới đây bắt bạn viết validation + PS cache + metrics.`,
+  exercises: [
+    {
+      title: 'Connection pool có validation, PreparedStatement cache và metrics',
+      prompt: `Viết class {{AdvancedPool}} mở rộng pool cơ bản với:
+- **Validation strategy**: {{validateOnBorrow}} (ping khi borrow) HOẶC background keepalive ({{evictIdle()}} định kỳ). Chỉ chọn một, config qua enum {{ValidationMode}}.
+- **PreparedStatement cache**: mỗi connection có LRU cache {{PreparedStatement}} (key = sql, value = statement object giả lập). {{getStatement(connId, sql)}} trả về cached hoặc tạo mới (giả lập bằng {{new PreparedStatementStub(sql)}}), evict LRU khi vượt {{cacheSize}}.
+- **Metrics**: track {{active}}, {{idle}}, {{pending}}, {{borrowCount}}, {{borrowLatencyMs}} (danh sách latency để tính p50/p95/p99), {{leakCount}} (giả lập: borrow không return sau {{leakThresholdMs}}).
+
+Yêu cầu chi tiết:
+- {{borrow()}}: nếu {{validateOnBorrow}} -> ping (giả lập: check connection.valid), nếu fail -> tạo mới. Tăng pending, đo thời gian, trả connection.
+- {{returnConn(connId, broken)}}: giảm active, tăng idle (nếu không broken), cập nhật metrics.
+- {{evictIdle()}}: cho background mode, đóng connection idle > {{keepaliveTime}}.
+- {{getMetrics()}} trả về object có các trường metrics trên.
+- Dùng {{FakeClock}} cho thời gian, {{ConcurrentLinkedQueue}}/{{ConcurrentHashMap}} cho thread-safe.
+
+Class helper:
+~~~java
+enum ValidationMode { VALIDATE_ON_BORROW, BACKGROUND_KEEPALIVE }
+
+final class PreparedStatementStub { final String sql; PreparedStatementStub(String sql) { this.sql = sql; } }
+
+final class ConnectionStub {
+    final int id;
+    volatile boolean valid = true;
+    volatile long lastUsedMs;
+    final Map<String, PreparedStatementStub> psCache = new LinkedHashMap<>(); // LRU: accessOrder=true
+    ConnectionStub(int id, long now) { this.id = id; this.lastUsedMs = now; }
+    void close() { valid = false; }
+}
+~~~
+
+Exception: {{ValidationException}} (ping fail), {{PoolExhaustedException}} (timeout), {{LeakDetectedException}} (nếu bật leak detection).`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+enum ValidationMode { VALIDATE_ON_BORROW, BACKGROUND_KEEPALIVE }
+
+final class PreparedStatementStub { final String sql; PreparedStatementStub(String sql) { this.sql = sql; } }
+
+final class ConnectionStub {
+    final int id;
+    volatile boolean valid = true;
+    volatile long lastUsedMs;
+    final Map<String, PreparedStatementStub> psCache;
+    ConnectionStub(int id, long now, int cacheSize) {
+        this.id = id;
+        this.lastUsedMs = now;
+        this.psCache = new LinkedHashMap<>(16, 0.75f, true) { // accessOrder LRU
+            @Override protected boolean removeEldestEntry(Map.Entry<String, PreparedStatementStub> e) {
+                return size() > cacheSize;
+            }
+        };
+    }
+    void close() { valid = false; }
+}
+
+class ValidationException extends RuntimeException { ValidationException() { super("Validation failed"); } }
+class PoolExhaustedException extends RuntimeException { PoolExhaustedException() { super("Pool exhausted"); } }
+class LeakDetectedException extends RuntimeException { LeakDetectedException() { super("Leak detected"); } }
+
+class MetricsSnapshot {
+    final int active, idle, pending;
+    final long borrowCount;
+    final double p50, p95, p99;
+    final int leakCount;
+    MetricsSnapshot(int active, int idle, int pending, long borrowCount, double p50, double p95, double p99, int leakCount) {
+        this.active = active; this.idle = idle; this.pending = pending;
+        this.borrowCount = borrowCount; this.p50 = p50; this.p95 = p95; this.p99 = p99; this.leakCount = leakCount;
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+class AdvancedPool {
+    private final int maxSize;
+    private final long acquireTimeoutMs;
+    private final ValidationMode mode;
+    private final long keepaliveTimeMs;
+    private final int psCacheSize;
+    private final long leakThresholdMs;
+    private final FakeClock clock;
+    // TODO: fields for pool state, metrics
+    
+    AdvancedPool(int maxSize, long acquireTimeoutMs, ValidationMode mode, long keepaliveTimeMs, int psCacheSize, long leakThresholdMs, FakeClock clock) {
+        this.maxSize = maxSize;
+        this.acquireTimeoutMs = acquireTimeoutMs;
+        this.mode = mode;
+        this.keepaliveTimeMs = keepaliveTimeMs;
+        this.psCacheSize = psCacheSize;
+        this.leakThresholdMs = leakThresholdMs;
+        this.clock = clock;
+        throw new UnsupportedOperationException("TODO: init pool with maxSize connections");
+    }
+    
+    ConnectionStub borrow() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    PreparedStatementStub getStatement(int connId, String sql) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    void evictIdle() {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    MetricsSnapshot getMetrics() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); t.printStackTrace(); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static void approx(double expected, double actual, double eps) { if (Math.abs(expected - actual) > eps) throw new AssertionError("expected ~"+expected+" got "+actual); }
+    
+    public static void main(String[] args) throws Exception {
+        check("validate-on-borrow: ping fail -> create new", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(2, 1000, ValidationMode.VALIDATE_ON_BORROW, 0, 10, 0, clock);
+            ConnectionStub c1 = pool.borrow(); pool.returnConn(c1, false);
+            c1.valid = false; // connection chết
+            clock.tick(100);
+            ConnectionStub c2 = pool.borrow(); // nên validate, thấy invalid -> tạo mới
+            eq(false, c1.valid);
+            eq(true, c2.valid);
+            eq(false, c1 == c2);
+            pool.returnConn(c2, false);
+        });
+        
+        check("background keepalive: evictIdle closes stale", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(3, 1000, ValidationMode.BACKGROUND_KEEPALIVE, 5000, 10, 0, clock);
+            ConnectionStub c1 = pool.borrow(); pool.returnConn(c1, false); // idle since 0
+            ConnectionStub c2 = pool.borrow(); pool.returnConn(c2, false); // idle since 0
+            clock.tick(3000); // 3s < 5s
+            pool.evictIdle();
+            MetricsSnapshot m1 = pool.getMetrics();
+            eq(3, m1.idle); // chưa evict
+            
+            clock.tick(3000); // tổng 6s > 5s
+            pool.evictIdle();
+            MetricsSnapshot m2 = pool.getMetrics();
+            eq(3, m2.idle); // c1,c2 evicted, pool tạo 2 mới -> idle=3
+        });
+        
+        check("PreparedStatement cache: LRU eviction", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(1, 1000, ValidationMode.VALIDATE_ON_BORROW, 0, 2, 0, clock); // cacheSize=2
+            ConnectionStub c = pool.borrow();
+            PreparedStatementStub ps1 = pool.getStatement(c.id, "SELECT 1");
+            PreparedStatementStub ps2 = pool.getStatement(c.id, "SELECT 2");
+            PreparedStatementStub ps3 = pool.getStatement(c.id, "SELECT 3"); // evict ps1 (LRU)
+            eq(ps3, pool.getStatement(c.id, "SELECT 3")); // ps3 còn trong cache
+            PreparedStatementStub ps1b = pool.getStatement(c.id, "SELECT 1"); // ps1 đã bị evict -> tạo mới
+            eq(false, ps1 == ps1b); // instance mới, không phải ps1 cũ
+            eq(ps1b, pool.getStatement(c.id, "SELECT 1")); // lần này hit cache
+            PreparedStatementStub ps2b = pool.getStatement(c.id, "SELECT 2"); // ps2 bị evict khi chèn ps1b
+            eq(false, ps2 == ps2b);
+            pool.returnConn(c, false);
+        });
+        
+        check("metrics: active/idle/pending/borrowCount/latency", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(2, 1000, ValidationMode.VALIDATE_ON_BORROW, 0, 10, 0, clock);
+            eq(0, pool.getMetrics().active);
+            eq(2, pool.getMetrics().idle);
+            
+            ConnectionStub c1 = pool.borrow();
+            MetricsSnapshot m1 = pool.getMetrics();
+            eq(1, m1.active); eq(1, m1.idle); eq(1L, m1.borrowCount);
+            
+            clock.tick(5); // thời gian trôi TRƯỚC khi borrow, không tính vào latency của lần borrow sau
+            ConnectionStub c2 = pool.borrow();
+            clock.tick(10);
+            MetricsSnapshot m2 = pool.getMetrics();
+            eq(2, m2.active); eq(0, m2.idle); eq(2L, m2.borrowCount);
+            
+            pool.returnConn(c1, false); pool.returnConn(c2, false);
+            MetricsSnapshot m3 = pool.getMetrics();
+            eq(0, m3.active); eq(2, m3.idle);
+            approx(0, m3.p50, 0.1); // FakeClock không trôi trong lúc borrow() chạy đồng bộ -> latency đo được = 0
+        });
+        
+        check("leak detection: borrow not returned after threshold", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(2, 1000, ValidationMode.VALIDATE_ON_BORROW, 0, 10, 1000, clock); // leakThreshold=1s
+            ConnectionStub c = pool.borrow();
+            clock.tick(1500); // quá 1s
+            // getMetrics nên tăng leakCount
+            MetricsSnapshot m = pool.getMetrics();
+            eq(1, m.leakCount);
+            pool.returnConn(c, false);
+        });
+        
+        check("concurrent borrow/return with metrics", () -> {
+            FakeClock clock = new FakeClock();
+            AdvancedPool pool = new AdvancedPool(10, 1000, ValidationMode.VALIDATE_ON_BORROW, 0, 10, 0, clock);
+            ExecutorService es = Executors.newFixedThreadPool(20);
+            CountDownLatch start = new CountDownLatch(1);
+            AtomicInteger success = new AtomicInteger(0);
+            for (int i = 0; i < 100; i++) {
+                es.submit(() -> {
+                    try { start.await(); ConnectionStub c = pool.borrow(); Thread.sleep(1); pool.returnConn(c, false); success.incrementAndGet(); }
+                    catch (Exception e) { /* ignore */ }
+                });
+            }
+            start.countDown();
+            es.shutdown();
+            try { es.awaitTermination(5, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            MetricsSnapshot m = pool.getMetrics();
+            eq(10, m.idle); // all returned
+            System.out.println("  borrowCount=" + m.borrowCount + " p99=" + m.p99);
+        });
+        
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.stream.*;
+
+enum ValidationMode { VALIDATE_ON_BORROW, BACKGROUND_KEEPALIVE }
+
+final class PreparedStatementStub { final String sql; PreparedStatementStub(String sql) { this.sql = sql; } }
+
+final class ConnectionStub {
+    final int id;
+    volatile boolean valid = true;
+    volatile long lastUsedMs;
+    volatile long borrowedAtMs; // for leak detection
+    volatile boolean leakCounted; // tránh đếm trùng leak mỗi lần gọi getMetrics()
+    final Map<String, PreparedStatementStub> psCache;
+    ConnectionStub(int id, long now, int cacheSize) {
+        this.id = id; this.lastUsedMs = now; this.borrowedAtMs = -1;
+        this.psCache = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, PreparedStatementStub> e) {
+                return size() > cacheSize;
+            }
+        };
+    }
+    void close() { valid = false; }
+}
+
+class ValidationException extends RuntimeException { ValidationException() { super("Validation failed"); } }
+class PoolExhaustedException extends RuntimeException { PoolExhaustedException() { super("Pool exhausted"); } }
+class LeakDetectedException extends RuntimeException { LeakDetectedException() { super("Leak detected"); } }
+
+class MetricsSnapshot {
+    final int active, idle, pending;
+    final long borrowCount;
+    final double p50, p95, p99;
+    final int leakCount;
+    MetricsSnapshot(int active, int idle, int pending, long borrowCount, double p50, double p95, double p99, int leakCount) {
+        this.active = active; this.idle = idle; this.pending = pending;
+        this.borrowCount = borrowCount; this.p50 = p50; this.p95 = p95; this.p99 = p99; this.leakCount = leakCount;
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+class AdvancedPool {
+    private final int maxSize;
+    private final long acquireTimeoutMs;
+    private final ValidationMode mode;
+    private final long keepaliveTimeMs;
+    private final int psCacheSize;
+    private final long leakThresholdMs;
+    private final FakeClock clock;
+    
+    private final ConcurrentLinkedQueue<ConnectionStub> available = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Integer, ConnectionStub> borrowed = new ConcurrentHashMap<>();
+    private final AtomicInteger nextId = new AtomicInteger(0);
+    private final ConcurrentLinkedQueue<Long> borrowLatencies = new ConcurrentLinkedQueue<>();
+    private final AtomicLong borrowCount = new AtomicLong(0);
+    private final AtomicInteger leakCount = new AtomicInteger(0);
+    private final Object initLock = new Object();
+    private volatile boolean initialized = false;
+    
+    AdvancedPool(int maxSize, long acquireTimeoutMs, ValidationMode mode, long keepaliveTimeMs, int psCacheSize, long leakThresholdMs, FakeClock clock) {
+        this.maxSize = maxSize;
+        this.acquireTimeoutMs = acquireTimeoutMs;
+        this.mode = mode;
+        this.keepaliveTimeMs = keepaliveTimeMs;
+        this.psCacheSize = psCacheSize;
+        this.leakThresholdMs = leakThresholdMs;
+        this.clock = clock;
+        initialize();
+    }
+    
+    private void initialize() {
+        synchronized (initLock) {
+            if (initialized) return;
+            for (int i = 0; i < maxSize; i++) {
+                available.offer(new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize));
+            }
+            initialized = true;
+        }
+    }
+    
+    private ConnectionStub createConnection() {
+        return new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize);
+    }
+    
+    private boolean validate(ConnectionStub conn) {
+        if (!conn.valid) return false;
+        // Simulate ping: just check valid flag
+        return true;
+    }
+    
+    ConnectionStub borrow() {
+        long startWait = clock.now();
+        long deadline = startWait + acquireTimeoutMs;
+        
+        // Check leaks before borrow
+        checkLeaks();
+        
+        // Track pending (approximate)
+        ConnectionStub conn = null;
+        while (conn == null) {
+            // Try to get from available
+            conn = available.poll();
+            if (conn != null) {
+                if (mode == ValidationMode.VALIDATE_ON_BORROW && !validate(conn)) {
+                    conn.close();
+                    conn = createConnection();
+                }
+            } else {
+                // Pool đã nạp đủ maxSize connection lúc khởi tạo, nên không tạo thêm ở đây
+                // (đếm available+borrowed không nguyên tử -> race tạo vượt maxSize). Chỉ chờ.
+                long now = clock.now();
+                if (now >= deadline) {
+                    throw new PoolExhaustedException();
+                }
+                try { Thread.sleep(Math.min(10, deadline - now)); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+                continue;
+            }
+        }
+        
+        conn.lastUsedMs = clock.now();
+        conn.borrowedAtMs = clock.now();
+        conn.leakCounted = false;
+        borrowed.put(conn.id, conn);
+        
+        long latency = clock.now() - startWait;
+        borrowLatencies.offer(latency);
+        borrowCount.incrementAndGet();
+        
+        // Keep only last 10000 latencies
+        while (borrowLatencies.size() > 10000) borrowLatencies.poll();
+        
+        return conn;
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        if (conn == null) return;
+        borrowed.remove(conn.id);
+        conn.borrowedAtMs = -1;
+        conn.leakCounted = false;
+        if (broken || !conn.valid) {
+            conn.close();
+            // Replace to maintain pool size
+            available.offer(createConnection());
+        } else {
+            conn.lastUsedMs = clock.now();
+            available.offer(conn);
+        }
+    }
+    
+    PreparedStatementStub getStatement(int connId, String sql) {
+        ConnectionStub conn = borrowed.get(connId);
+        if (conn == null) {
+            // Also check available (shouldn't happen in correct usage)
+            for (ConnectionStub c : available) if (c.id == connId) { conn = c; break; }
+        }
+        if (conn == null) throw new IllegalArgumentException("Connection not found: " + connId);
+        
+        PreparedStatementStub ps = conn.psCache.get(sql);
+        if (ps == null) {
+            ps = new PreparedStatementStub(sql);
+            conn.psCache.put(sql, ps);
+        }
+        return ps;
+    }
+    
+    void evictIdle() {
+        if (mode != ValidationMode.BACKGROUND_KEEPALIVE) return;
+        long now = clock.now();
+        List<ConnectionStub> toRecreate = new ArrayList<>();
+        
+        // Check available connections for idle timeout
+        Iterator<ConnectionStub> it = available.iterator();
+        while (it.hasNext()) {
+            ConnectionStub conn = it.next();
+            if (now - conn.lastUsedMs > keepaliveTimeMs) {
+                it.remove();
+                conn.close();
+                toRecreate.add(createConnection());
+            }
+        }
+        available.addAll(toRecreate);
+    }
+    
+    private void checkLeaks() {
+        if (leakThresholdMs <= 0) return;
+        long now = clock.now();
+        for (ConnectionStub conn : borrowed.values()) {
+            if (conn.borrowedAtMs >= 0 && !conn.leakCounted && now - conn.borrowedAtMs > leakThresholdMs) {
+                conn.leakCounted = true;
+                leakCount.incrementAndGet();
+            }
+        }
+    }
+    
+    MetricsSnapshot getMetrics() {
+        checkLeaks();
+        int active = borrowed.size();
+        int idle = available.size();
+        int pending = 0; // Simplified: not tracking waiters precisely
+        long count = borrowCount.get();
+        
+        // Calculate percentiles
+        double p50 = 0, p95 = 0, p99 = 0;
+        List<Long> latencies = new ArrayList<>(borrowLatencies);
+        if (!latencies.isEmpty()) {
+            latencies.sort(Long::compareTo);
+            p50 = percentile(latencies, 50);
+            p95 = percentile(latencies, 95);
+            p99 = percentile(latencies, 99);
+        }
+        
+        return new MetricsSnapshot(active, idle, pending, count, p50, p95, p99, leakCount.get());
+    }
+    
+    private double percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+        idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+        return sorted.get(idx);
+    }
+}`,
+      hints: [
+        'Dùng {{ConcurrentLinkedQueue}} cho available connections, {{ConcurrentHashMap}} cho borrowed.',
+        'Validation on borrow: poll available -> validate -> nếu fail thì close và tạo mới (lặp lại).',
+        'Background keepalive: {{evictIdle()}} duyệt available, check idle > {{keepaliveTime}} -> close, tạo mới bù.',
+        'PS cache: {{LinkedHashMap(accessOrder=true)}} tự LRU, override {{removeEldestEntry}}.',
+        'Metrics: {{borrowLatencies}} queue lưu latency, {{getMetrics()}} sort và tính percentile.',
+        'Leak detection: track {{borrowedAtMs}} trên connection, {{checkLeaks()}} so sánh với {{leakThresholdMs}}.',
+        'FakeClock cho phép test xác định: {{tick()}} tiến thời gian, không cần sleep thật.'
+      ],
+      explain: `Bài tập tổng hợp ba khả năng **production-grade** của connection pool:
+
+1. **Validation strategy**: hai chế độ mô phỏng HikariCP. {{VALIDATE_ON_BORROW}} đơn giản nhưng làm chậm borrow path (phải ping). {{BACKGROUND_KEEPALIVE}} tách biệt: HouseKeeper thread ({{evictIdle()}}) chạy định kỳ, không block request. Production khuyên dùng background.
+
+2. **PreparedStatement cache**: mỗi connection có LRU cache riêng (key=sql). {{LinkedHashMap(accessOrder=true)}} + {{removeEldestEntry}} cho LRU tự động. Cache hit trả về cùng instance, miss tạo mới. Driver thật (pgJDBC) còn có server-side prepared statement (parse/plan cache ở DB) sau {{prepareThreshold}} lần execute.
+
+3. **Metrics & Leak detection**: {{borrowLatencies}} queue (giới hạn size tránh OOM) tính p50/p95/p99. {{leakCount}} tăng khi connection borrowed quá {{leakThresholdMs}} mà không return. HikariCP leak detection log stack trace nơi borrow – bài tập đơn giản chỉ đếm.
+
+**Thread-safety**: {{ConcurrentLinkedQueue}}, {{ConcurrentHashMap}}, {{AtomicLong}}/{{AtomicInteger}} đủ cho mô phỏng. Logic borrow có race condition nhẹ (giữa poll available và validate) nhưng chấp nhận được.
+
+**Fake clock** là then chốt: test có thể {{tick(5)}} mô phỏng borrow latency 5ms, {{tick(6000)}} mô phím 6s trôi qua để trigger keepalive evict/leak detection – tất cả xác định, không flaky.
+
+**Lỗi hay gặp**:
+- Quên {{removeEldestEntry}} -> cache unbounded -> OOM.
+- {{borrowLatencies}} không giới hạn size -> memory leak test chạy lâu.
+- {{evictIdle()}} không tạo mới bù slot -> pool co dần về 0.
+- Leak detection check ở đâu? Nên check ở {{borrow()}} và {{getMetrics()}} (snapshot).`,
+    }
+  ],
+  check: [
+    {
+      q: 'HikariCP validation strategy nào KHÔNG làm chậm request borrow?',
+      options: ['Ping mỗi lần mượn (testOnBorrow)', 'connectionInitSql', 'keepaliveTime (task nền định kỳ)', 'connectionTimeout'],
+      answer: 2,
+      explain: '{{keepaliveTime}} bật task nền định kỳ ping connection idle quá ngưỡng bằng {{isValid()}}. Không ảnh hưởng latency request. Ping mỗi lần mượn phải chờ một round-trip trước khi trả connection -> tăng latency.'
+    },
+    {
+      q: 'PreparedStatement cache trong HikariCP có key là gì?',
+      options: ['Chỉ sql', '(connection, sql)', '(pool, sql)', '(user, sql)'],
+      answer: 1,
+      explain: 'Mỗi connection vật lý có cache PreparedStatement riêng. Key = (connection, sql). Không share cross-connection vì PreparedStatement gắn liền session/transaction của connection đó.'
+    },
+    {
+      q: 'Metric nào báo hiệu pool đang cạn sớm nhất?',
+      options: ['connections.active', 'connections.idle = 0', 'connections.pending > 0', 'connections.creation spike'],
+      answer: 2,
+      explain: '{{connections.pending > 0}} có nghĩa là có thread đang chờ mượn connection -> pool đã cạn. {{idle=0}} cũng báo hiệu nhưng pending là trực tiếp: user đang chịu latency. Active cao chưa chắc cạn (vẫn có idle).'
+    },
+    {
+      q: 'Tại sao HikariCP KHÔNG auto-resize (min != max)?',
+      options: ['Vì Java không hỗ trợ', 'Tránh threshing tạo/hủy connection, capacity planning dễ hơn', 'Vì maxPoolSize luôn = 10', 'Auto-resize chỉ dành cho read replica'],
+      answer: 1,
+      explain: 'Tạo connection tốn tài nguyên DB (auth, session, memory). Tạo/hủy liên tục (threshing) gây load DB và latency spike. Fixed max giúp capacity planning dự đoán được. Cần scale -> dùng multiple pool hoặc read replica pool.'
+    }
+  ],
+  related: ['osnet-002', 'osnet-004'],
+  tags: ['connection pool', 'HikariCP', 'validation', 'PreparedStatement cache', 'metrics', 'leak detection', 'keepaliveTime']
+},
+{
+  id: 'lesson-osnet-007',
+  track: 'osnet',
+  order: 7,
+  title: 'I/O multiplexing nâng cao: timer wheel, backpressure và edge vs level triggered',
+  level: 'lead',
+  minutes: 45,
+  goals: [
+    'Hiểu timer wheel (hashed timing wheel) để quản lý hàng nghìn timeout/idle hiệu quả O(1)',
+    'Mô phớn backpressure: event loop chậm consumer -> áp lực ngược lên producer',
+    'Phân biệt edge-triggered (ET) và level-triggered (LT) epoll: cách đọc, rủi ro miss event',
+    'So sánh Reactor (Netty) vs Proactor (IOCP) pattern'
+  ],
+  body: `### Tóm tắt
+Event loop thực tế (Netty, libuv, Node.js) không chỉ một hàng đợi sự kiện đơn giản. Ba cơ chế nâng cao quyết định tính ổn định ở scale: (1) **Timer wheel** – quản lý timeout/idle cho 100k+ connection với O(1) insert/cancel/tick, (2) **Backpressure** – khi consumer chậm hơn producer, event loop phải truyền áp lực ngược (pause reading, TCP window), (3) **Edge vs Level triggered** – epoll ET chỉ thông báo **khi trạng thái thay đổi**, LT thông báo **khi có dữ liệu**; ET hiệu năng cao nhưng dễ miss event nếu không đọc hết. Bài học này mô phỏng ba cơ chế này bằng Java thuần.
+
+### Hiểu nhanh: ví dụ đời thường
+**Timer wheel** = đồng hồ báo thức chia thành 60 ô (mỗi ô 1 giây). Thay vì quét 100k báo thức mỗi giây, chỉ cần xem ô hiện tại. **Backpressure** = bếp (event loop) nấu chậm, khách (producer) đến nhiều -> đầu bếp báo "chờ đã, đừng mang thêm món" (pause read) -> khách chờ ở cửa (TCP buffer đầy -> window=0 -> sender block). **Edge-triggered** = chuông cửa chỉ reo **khi có người ấn** (state change), không reo liên tục khi người đứng đó. **Level-triggered** = chuông reo **trong lúc người đang đứng** (condition true).
+
+### Timer wheel (Hashed Timing Wheel) – quản lý timeout hàng nghìn connection
+Vấn đề: 100k connection, mỗi cái có idle timeout, request timeout, keepalive timer. Naive: priority queue (min-heap) O(log n) insert/cancel, hoặc quét toàn bộ mỗi giây O(n). **Timer wheel** (Netty {{HashedWheelTimer}}, Kafka {{Timer}}, Akka {{TimerWheel}}) giải quyết O(1):
+
+- **Structure**: mảng {{buckets[size]}} (size = 512, 1024... lũy thừa 2). Mỗi bucket = linked list task.
+- **Tick duration**: ví dụ 100ms. {{tick}} = pointer quay vòng (mod size).
+- **Insert task với delay D**: {{bucketIndex = (currentTick + D / tickDuration) % size}}. Thêm vào bucket đó.
+- **Cancel**: task giữ reference bucket node, xoá O(1) (doubly linked list).
+- **Advance clock**: mỗi {{tickDuration}}, pointer++, xử lý bucket hiện tại (chạy task, nếu task còn delay -> re-bucket).
+
+~~~flow
+title: Timer wheel insert & tick
+dir: TB
+ins[Insert task delay=350ms, tick=100ms] -> idx[index = (tick + 3) % size]
+idx -> bucket[Thêm vào bucket 3]
+tick[Clock advance 100ms] -> ptr[pointer++]
+ptr -> proc[Xử lý bucket hiện tại]
+proc -> run[Chạy task due]
+proc -> rebucket[Task chưa due -> re-insert]
+~~~
+
+**Netty {{HashedWheelTimer}}**: single thread drive tick (thường 100ms), task chạy trên thread đó (nhanh) hoặc submit worker pool (chậm). Không dùng cho task blocking.
+
+### Backpressure: khi consumer chậm hơn producer
+Event loop nhận data từ network (producer) -> handler xử lý (consumer). Nếu handler chậm (DB query, CPU-bound), queue sự kiện nội bộ lớn -> OOM. **Backpressure** truyền tín hiệu ngược:
+
+1. **Application-level**: handler trả về {{Future}}/signal busy -> event loop **pause read** (deregister READ interest) cho connection đó.
+2. **TCP-level**: OS receive buffer đầy -> TCP window = 0 -> sender block ở {{send()}}.
+3. **Reactive Streams**: {{Subscription.request(n)}} – consumer chủ động xin {{n}} item, producer chỉ gửi tối đa {{n}}.
+
+~~~seq
+title: Backpressure flow
+actors: Network | EventLoop | Handler | TCP
+Network -> EventLoop: data arrival (epoll READ)
+EventLoop -> Handler: onRead(data)
+Handler -> Handler: xử lý chậm (DB query)
+Handler --> EventLoop: trả về "busy" / Future không xong
+EventLoop -> EventLoop: deregister READ interest (pause)
+Network -> TCP: gửi tiếp -> receive buffer đầy
+TCP -> Network: window = 0 -> sender block
+Handler -> Handler: xong
+Handler --> EventLoop: complete
+EventLoop -> EventLoop: register READ interest (resume)
+~~~
+
+**Netty**: {{Channel.config().setAutoRead(false)}} + {{channel.read()}} thủ công. {{ChannelHandlerContext}} có {{read()}} để xin data tiếp.
+
+### Edge-triggered (ET) vs Level-triggered (LT) epoll
+| Đặc điểm | Level-triggered (LT) | Edge-triggered (ET) |
+|---|---|---|
+| **Khi nào notify** | **Khi condition true** (có data đọc được) | **Khi condition thay đổi** (từ không có -> có data) |
+| **Đọc bao nhiêu** | Đọc tùy ý, còn data -> được notify lại | **Phải đọc đến {{EAGAIN}}** (non-blocking read trả -1/{{EAGAIN}}) |
+| **Rủi ro** | Spurious wakeup (nhiều notify) | **Miss event**: đọc không hết -> không notify lại -> data treo |
+| **Hiệu năng** | Nhiều syscall hơn | Ít syscall, throughput cao hơn |
+| **Mặc định** | Không đặt {{EPOLLET}} | Đặt {{EPOLLET}} khi {{epoll_ctl}} |
+
+**Ví dụ ET miss event**: socket nhận 2KB, buffer size 4KB. {{epoll_wait}} báo READ. App đọc 1KB (chưa hết). Vì ET, kernel **không báo lại** cho 1KB còn lại. App nghĩ hết data, quay lại {{epoll_wait}} -> block mãi. **Giải pháp**: non-blocking read trong vòng lặp cho đến {{EAGAIN}}:
+~~~c
+while ((n = read(fd, buf)) > 0) {}
+~~~
+
+**Netty**: epoll transport của Netty dùng **LT** ({{EPOLLET}} là tuỳ chọn cũ, đã deprecated và bị bỏ ở Netty 4.2) qua {{NioEventLoop}} – developer không trực tiếp lo miss event vì Netty vẫn đọc trong vòng lặp giới hạn ({{maxMessagesPerRead}}) mỗi khi được báo sẵn sàng.
+
+### Reactor vs Proactor pattern
+| | **Reactor** (Netty, libuv, Node.js) | **Proactor** (Windows IOCP, Linux {{io_uring}}) |
+|---|---|---|
+| **Core idea** | App đăng ký **interest** (READ/WRITE), OS báo **sẵn sàng**, app tự làm I/O ({{read}}/{{write}}) | App yêu cầu **operation** ({{ReadFile}}/{{WriteFile}}), OS làm I/O **hoàn toàn**, báo **hoàn thành** |
+| **Thread model** | Event loop thread làm I/O (non-blocking) | Completion callback chạy trên thread pool ({{I/O completion port}}) |
+| **Zero-copy** | Khó hơn (cần {{sendfile}}, {{mmap}}) | Dễ hơn (kernel quản lý buffer) |
+| **Java support** | NIO Selector (Netty), Virtual threads (JDK 21) | NIO.2 {{AsynchronousSocketChannel}} là completion-based nhưng bên dưới dùng IOCP/epoll chứ không phải io_uring; JDK chuẩn không expose io_uring |
+
+**Virtual threads (JDK 21)**: map nhiều virtual thread lên ít carrier thread. Blocking I/O ({{socket.read()}}) sẽ **unmount** virtual thread, carrier thread free. Đây là **"blocking code, async performance"** – bridge giữa Reactor (callback) và Proactor (completion).
+
+### Ví dụ đời thực
+**Chat service** (Netty, 50k WebSocket connection). Lúc peak: handler xử lý message chậm do external API call (200ms). Không backpressure: queue sự kiện trong Netty {{Channel}} vọt đến 2GB -> OOM. Xử lý: bật {{autoRead=false}}, handler trả {{CompletableFuture}}, xong mới {{ctx.read()}}. Đồng thời dùng {{HashedWheelTimer}} cho idle timeout (50k timer, tick 100ms). Kết quả: memory ổn định <500MB, p99 latency <100ms.
+
+### So sánh Netty (Reactor) vs Virtual threads cho I/O-bound
+| Tiêu chí | Netty (Reactor) | Virtual threads (Spring MVC blocking trên Tomcat/Jetty) |
+|---|---|---|
+| **Code style** | Callback/Reactive (fluent API) | Blocking, tuần tự, dễ debug |
+| **Throughput 100k conn** | Xuất sắc (ít thread, zero-copy) | Tốt (carrier thread pool ~CPU cores) |
+| **CPU-bound task** | Phải offload executor | Chạy trực tiếp (nhưng block carrier) |
+| **Protocol control** | Mạnh (backpressure, frame codec) | Yếu (phụ thuộc servlet container) |
+| **Learning curve** | Cao | Thấp |
+
+### Lỗi thường gặp
+- **Timer wheel**: task blocking trong tick thread -> tất cả timer trễ. Phải submit worker pool.
+- **Backpressure**: quên {{register READ}} sau khi xong -> connection treo vĩnh viễn (starvation).
+- **ET epoll**: đọc không hết data -> miss event. Luôn đọc đến {{EAGAIN}} (non-blocking).
+- **Virtual threads**: chạy CPU-bound task dài trên virtual thread -> chiếm carrier thread -> các virtual thread khác starve. CPU-bound dài phải chạy trên platform thread pool riêng.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Timer wheel O(1) nhờ gì?** → Mảng bucket + pointer tick, insert tính index = (tick + delay/tickMs) % size.
+2. **ET miss event khi nào?** → Khi đọc không hết data trong buffer (không đọc đến {{EAGAIN}}).
+3. **Backpressure truyền tín hiệu thế nào?** → Pause {{READ}} interest -> TCP receive buffer đầy -> window=0 -> sender block.
+4. **Reactor vs Proactor khác nhau ở đâu?** → Reactor: OS báo "sẵn sàng", app tự read/write. Proactor: OS làm I/O xong báo "hoàn thành".
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Netty quản lý timeout 100k connection thế nào?", "Backpressure là gì, Netty implement thế nào?", "ET vs LT epoll khác nhau chỗ nào?". Trả lời senior: **Timer wheel** ({{HashedWheelTimer}}, O(1) insert/cancel/tick), **Backpressure** = pause read -> TCP window=0 -> sender block, **ET** chỉ notify khi state change, phải đọc hết ({{EAGAIN}}) tránh miss event. Biết **Virtual threads** là con đường "blocking code, async performance" nhưng chưa thay thế Netty cho protocol-level control. Bài tập dưới đây bắt bạn viết timer wheel, backpressure pause/resume, và ET read loop.`,
+  exercises: [
+    {
+      title: 'Timer Wheel (Hashed Timing Wheel) cho timeout/idle management',
+      prompt: `Viết class {{TimerWheel}} quản lý task có delay/timeout với O(1) insert/cancel/tick:
+- Constructor: {{tickMs}} (ví dụ 100ms), {{wheelSize}} (lũy thừa 2, ví dụ 512).
+- {{schedule(Runnable task, long delayMs)}}: trả về {{TimerTaskHandle}} có phương thức {{cancel()}}.
+- {{advanceClock(ms)}}: tiến fake clock, xử lý các bucket đến hạn (chạy task due, re-bucket task chưa due).
+- Dùng **doubly linked list** cho mỗi bucket để cancel O(1).
+- Task có {{deadlineMs}} (absolute), khi tick đến bucket, chỉ chạy task có {{deadlineMs <= now}}.
+
+Class helper:
+~~~java
+interface TimerTaskHandle { void cancel(); boolean isCancelled(); }
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+class TimerTaskHandle {
+    void cancel() { throw new UnsupportedOperationException("TODO"); }
+    boolean isCancelled() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class TimerWheel {
+    private final long tickMs;
+    private final int wheelSize;
+    private final long mask; // wheelSize - 1 (power of 2)
+    private final Object[] buckets; // each is head of doubly linked list
+    private long currentTick = 0;
+    private final FakeClock clock;
+    
+    TimerWheel(long tickMs, int wheelSize, FakeClock clock) {
+        this.tickMs = tickMs;
+        this.wheelSize = wheelSize;
+        this.mask = wheelSize - 1;
+        this.buckets = new Object[wheelSize];
+        this.clock = clock;
+        // TODO: init buckets as empty doubly linked lists
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    TimerTaskHandle schedule(Runnable task, long delayMs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    void advanceClock(long ms) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    int pendingTasks() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); t.printStackTrace(); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    
+    public static void main(String[] args) {
+        check("schedule and fire at correct tick", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(100, 512, clock);
+            AtomicInteger count = new AtomicInteger(0);
+            wheel.schedule(() -> count.incrementAndGet(), 250); // 2.5 ticks -> bucket 3 (tick 0,1,2,3)
+            clock.tick(200); wheel.advanceClock(200); // tick 0,1
+            eq(0, count.get());
+            clock.tick(100); wheel.advanceClock(100); // tick 2 (total 300ms)
+            eq(1, count.get()); // fired at tick 3 (300ms >= 250ms)
+        });
+        
+        check("cancel removes task", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(100, 512, clock);
+            AtomicInteger count = new AtomicInteger(0);
+            TimerTaskHandle h = wheel.schedule(() -> count.incrementAndGet(), 500);
+            h.cancel();
+            clock.tick(600); wheel.advanceClock(600);
+            eq(0, count.get());
+            eq(true, h.isCancelled());
+        });
+        
+        check("re-bucket for tasks with delay > one revolution", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(100, 8, clock); // small wheel: 8 * 100ms = 800ms per revolution
+            AtomicInteger count = new AtomicInteger(0);
+            wheel.schedule(() -> count.incrementAndGet(), 2000); // 20 ticks = 2.5 revolutions
+            clock.tick(2000); wheel.advanceClock(2000);
+            eq(1, count.get());
+        });
+        
+        check("multiple tasks same bucket", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(100, 512, clock);
+            AtomicInteger count = new AtomicInteger(0);
+            wheel.schedule(() -> count.incrementAndGet(), 150);
+            wheel.schedule(() -> count.incrementAndGet(), 150);
+            wheel.schedule(() -> count.incrementAndGet(), 150);
+            clock.tick(200); wheel.advanceClock(200);
+            eq(3, count.get());
+        });
+        
+        check("advanceClock processes multiple ticks at once", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(100, 512, clock);
+            AtomicInteger count = new AtomicInteger(0);
+            wheel.schedule(() -> count.incrementAndGet(), 50);
+            wheel.schedule(() -> count.incrementAndGet(), 150);
+            wheel.schedule(() -> count.incrementAndGet(), 250);
+            clock.tick(300); wheel.advanceClock(300); // jump 3 ticks
+            eq(3, count.get());
+        });
+        
+        check("concurrent schedule/cancel/advance", () -> {
+            FakeClock clock = new FakeClock();
+            TimerWheel wheel = new TimerWheel(10, 1024, clock);
+            ExecutorService es = Executors.newFixedThreadPool(10);
+            CountDownLatch start = new CountDownLatch(1);
+            AtomicInteger scheduled = new AtomicInteger(0);
+            AtomicInteger fired = new AtomicInteger(0);
+            for (int i = 0; i < 1000; i++) {
+                final int delay = 50 + (i % 100);
+                es.submit(() -> {
+                    try { start.await(); TimerTaskHandle h = wheel.schedule(() -> fired.incrementAndGet(), delay); scheduled.incrementAndGet(); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                });
+            }
+            start.countDown();
+            // advance clock gradually
+            for (int t = 0; t < 200; t += 10) {
+                clock.tick(10); wheel.advanceClock(10);
+            }
+            es.shutdown();
+            try { es.awaitTermination(2, TimeUnit.SECONDS); } catch (InterruptedException e) {}
+            System.out.println("  scheduled=" + scheduled + " fired=" + fired + " pending=" + wheel.pendingTasks());
+        });
+        
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+class TimerTaskHandle {
+    private final TimerWheel.Node node;
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    
+    TimerTaskHandle(TimerWheel.Node node) { this.node = node; }
+    
+    void cancel() {
+        if (cancelled.compareAndSet(false, true)) {
+            node.remove();
+        }
+    }
+    
+    boolean isCancelled() { return cancelled.get(); }
+}
+
+class TimerWheel {
+    static final class Node {
+        final Runnable task;
+        final long deadlineMs;
+        Node prev, next;
+        TimerTaskHandle handle;
+        boolean removed = false;
+        
+        Node(Runnable task, long deadlineMs) {
+            this.task = task;
+            this.deadlineMs = deadlineMs;
+        }
+        
+        void remove() {
+            if (removed) return;
+            removed = true;
+            if (prev != null) prev.next = next;
+            if (next != null) next.prev = prev;
+            prev = next = null;
+        }
+    }
+    
+    private final long tickMs;
+    private final int wheelSize;
+    private final long mask;
+    private final Node[] buckets; // circular doubly linked list with sentinel
+    private long currentTick = 0;
+    private final FakeClock clock;
+    
+    TimerWheel(long tickMs, int wheelSize, FakeClock clock) {
+        if ((wheelSize & (wheelSize - 1)) != 0) throw new IllegalArgumentException("wheelSize must be power of 2");
+        this.tickMs = tickMs;
+        this.wheelSize = wheelSize;
+        this.mask = wheelSize - 1;
+        this.buckets = new Node[wheelSize];
+        this.clock = clock;
+        // Init sentinel nodes
+        for (int i = 0; i < wheelSize; i++) {
+            Node sentinel = new Node(null, -1);
+            sentinel.prev = sentinel.next = sentinel;
+            buckets[i] = sentinel;
+        }
+    }
+    
+    TimerTaskHandle schedule(Runnable task, long delayMs) {
+        long deadline = clock.now() + delayMs;
+        long ticks = Math.max(1, (delayMs + tickMs - 1) / tickMs); // ceiling, tối thiểu 1 tick để không rơi vào bucket hiện tại
+        int bucketIndex = (int) ((currentTick + ticks) & mask);
+        
+        Node node = new Node(task, deadline);
+        Node sentinel = buckets[bucketIndex];
+        // Insert before sentinel (at tail of list)
+        node.prev = sentinel.prev;
+        node.next = sentinel;
+        sentinel.prev.next = node;
+        sentinel.prev = node;
+        
+        TimerTaskHandle handle = new TimerTaskHandle(node);
+        node.handle = handle;
+        return handle;
+    }
+    
+    void advanceClock(long ms) {
+        long targetTick = currentTick + (ms + tickMs - 1) / tickMs; // ceiling
+        while (currentTick < targetTick) {
+            currentTick++;
+            int idx = (int) (currentTick & mask);
+            processBucket(buckets[idx]);
+        }
+    }
+    
+    private void processBucket(Node sentinel) {
+        Node curr = sentinel.next;
+        while (curr != sentinel) {
+            Node next = curr.next;
+            if (curr.removed) {
+                curr = next;
+                continue;
+            }
+            if (clock.now() >= curr.deadlineMs) {
+                // Fire task
+                curr.removed = true;
+                curr.prev.next = curr.next;
+                curr.next.prev = curr.prev;
+                curr.prev = curr.next = null;
+                try { curr.task.run(); } catch (Throwable t) { /* swallow */ }
+            } else {
+                // Re-bucket: move to correct future bucket
+                long remaining = curr.deadlineMs - clock.now();
+                long ticks = (remaining + tickMs - 1) / tickMs;
+                int newIdx = (int) ((currentTick + ticks) & mask);
+                if (newIdx != (int)(currentTick & mask)) {
+                    // Remove from current bucket
+                    curr.prev.next = curr.next;
+                    curr.next.prev = curr.prev;
+                    // Insert into new bucket
+                    Node newSentinel = buckets[newIdx];
+                    curr.prev = newSentinel.prev;
+                    curr.next = newSentinel;
+                    newSentinel.prev.next = curr;
+                    newSentinel.prev = curr;
+                }
+            }
+            curr = next;
+        }
+    }
+    
+    int pendingTasks() {
+        int count = 0;
+        for (Node sentinel : buckets) {
+            Node curr = sentinel.next;
+            while (curr != sentinel) {
+                if (!curr.removed) count++;
+                curr = curr.next;
+            }
+        }
+        return count;
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}`,
+      hints: [
+        'Dùng **sentinel node** (dummy head) cho mỗi bucket để đơn giản insert/remove doubly linked list.',
+        'Bucket index = {{(currentTick + ticks) & mask}} với {{mask = wheelSize - 1}} (power of 2 -> bitwise AND thay mod).',
+        'Task lưu {{deadlineMs}} tuyệt đối. Khi tick, chỉ fire task có {{deadlineMs <= now}}; còn lại re-bucket.',
+        'Cancel: {{node.remove()}} O(1) nhờ doubly linked list, đánh dấu {{removed=true}}.',
+        '{{advanceClock}} có thể nhảy nhiều tick cùng lúc: vòng lặp {{while (currentTick < targetTick)}}.',
+        'Thread-safety: bài tập đơn giản không yêu cầu concurrent (single-threaded event loop), nhưng Node {{removed}} flag tránh double-remove.'
+      ],
+      explain: `Timer wheel (Hashed Timing Wheel) là cấu trúc dữ liệu cốt lõi của **Netty {{HashedWheelTimer}}**, **Kafka {{Timer}}**, **Akka {{TimerWheel}}**. Ý tưởng: thay vì priority queue O(log n) hoặc quét O(n), dùng **mảng bucket vòng tròn** + **pointer tick**.
+
+**Các điểm cốt lõi**:
+1. **O(1) schedule**: tính bucket index bằng bitwise AND (wheelSize là power of 2), insert vào doubly linked list (sentinel) O(1).
+2. **O(1) cancel**: node giữ prev/next, remove bằng cách nối prev.next = next, next.prev = prev. Đánh dấu {{removed=true}} tránh race.
+3. **Tick advance**: pointer quay vòng, mỗi tick xử lý bucket hiện tại. Task trong bucket: nếu {{deadline <= now}} -> fire; else -> **re-bucket** (tính bucket mới, move node).
+4. **Revolution handling**: task delay > một vòng (wheelSize * tickMs) sẽ tự động re-bucket qua nhiều vòng cho đến khi due.
+
+**Doubly linked list với sentinel**: mỗi bucket có một sentinel node (task=null, deadline=-1), {{sentinel.prev = sentinel.next = sentinel}} khi rỗng. Insert = chèn trước sentinel. Remove = bypass node. Rất gọn, không cần check null.
+
+**Fake clock** cho phép test xác định: {{tick(250)}} -> {{advanceClock(250)}} xử lý đúng 2-3 tick, fire task tại 250ms. Không cần sleep thật, không flaky.
+
+**Lỗi hay gặp**:
+- Quên re-bucket task chưa due -> task bị kẹt trong bucket cũ, không bao giờ fire.
+- WheelSize không phải power of 2 -> mask sai, index calculation sai.
+- Cancel không set {{removed=true}} -> node vẫn trong list, {{processBucket}} có thể fire task đã cancel.
+- {{advanceClock}} nhảy quá nhiều tick mà không loop -> bỏ sót bucket trung gian.`,
+    },
+    {
+      title: 'Event loop với backpressure (pause/resume read) và edge-triggered read loop',
+      prompt: `Mở rộng EventLoop bài 005 với hai cơ chế:
+
+**1. Backpressure.** Handler trả về {{CompletionStage<Void>}}. Nếu stage **chưa hoàn thành** thì connection đó bị **pause**: các READ event đến sau không được giao cho handler mà phải **xếp hàng theo thứ tự (FIFO) trong buffer của connection**. Khi stage hoàn thành, loop **resume** connection và giao tiếp các event đang chờ (theo đúng thứ tự, dừng lại ngay nếu một handler lại trả stage chưa xong). Các connection khác không bị ảnh hưởng.
+
+**2. Edge-triggered read loop.** Với ET, epoll chỉ báo một lần, nên phải đọc **liên tục cho tới khi hết dữ liệu (would block)**. {{EtReader.drain}} đọc tối đa {{maxPerRead}} byte mỗi lần từ {{socket}} cho tới khi hết, mỗi lần đọc thêm một mảng {{byte[]}} vào {{out}}, trả về **số lần đọc**.
+
+Metrics: {{connectionsPaused()}} (số connection đang pause), {{backpressureActivations()}} (tổng số lần pause), {{eventsDelivered()}} (số lần handler được gọi), {{buffered(connId)}} (số event đang chờ của connection).
+
+Thread-safety: {{run}} chạy trên một thread, còn stage có thể hoàn thành trên thread khác nên các method của loop dùng {{synchronized}}.`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.nio.ByteBuffer;
+
+interface AsyncHandler {
+    CompletionStage<Void> onRead(int connId, ByteBuffer data);
+}
+
+final class BackpressureEventLoop {
+    private final AsyncHandler handler;
+    private final Queue<int[]> queueIds = new ConcurrentLinkedQueue<>();
+    private final Queue<ByteBuffer> queueData = new ConcurrentLinkedQueue<>();
+    private final Map<Integer, Deque<ByteBuffer>> pending = new HashMap<>();
+    private final Set<Integer> paused = new HashSet<>();
+    private int activations = 0;
+    private int delivered = 0;
+
+    BackpressureEventLoop(AsyncHandler handler) { this.handler = handler; }
+
+    void enqueue(int connId, ByteBuffer data) {
+        queueIds.offer(new int[] { connId });
+        queueData.offer(data);
+    }
+
+    // Lấy mọi event trong queue, nạp vào buffer của connection rồi drain(connId). Trả về số event đã lấy.
+    synchronized int run() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Giao các event đang chờ của connId cho handler cho tới khi hết hoặc có stage chưa xong (-> pause).
+    private void drain(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Gọi khi stage hoàn thành: bỏ pause rồi drain tiếp.
+    synchronized void resume(int connId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    synchronized int connectionsPaused() { return paused.size(); }
+    synchronized int backpressureActivations() { return activations; }
+    synchronized int eventsDelivered() { return delivered; }
+    synchronized int buffered(int connId) { Deque<ByteBuffer> d = pending.get(connId); return d == null ? 0 : d.size(); }
+}
+
+final class EtReader {
+    // Đọc tối đa maxPerRead byte mỗi lần cho tới khi socket hết dữ liệu. Trả về số lần đọc.
+    static int drain(ByteBuffer socket, int maxPerRead, List<byte[]> out) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
+
+    static final class Rec implements AsyncHandler {
+        final List<String> calls = new ArrayList<>();
+        final Map<Integer, CompletableFuture<Void>> gates = new HashMap<>();
+        public CompletionStage<Void> onRead(int c, ByteBuffer d) {
+            byte[] b = new byte[d.remaining()];
+            d.get(b);
+            calls.add(c + ":" + new String(b));
+            CompletableFuture<Void> g = gates.remove(c);
+            return g != null ? g : CompletableFuture.completedFuture(null);
+        }
+    }
+    static ByteBuffer buf(String s) { return ByteBuffer.wrap(s.getBytes()); }
+
+    public static void main(String[] args) {
+        check("backpressure: incomplete stage pauses, later reads are buffered", () -> {
+            Rec h = new Rec();
+            CompletableFuture<Void> gate = new CompletableFuture<>();
+            h.gates.put(1, gate);
+            BackpressureEventLoop loop = new BackpressureEventLoop(h);
+            loop.enqueue(1, buf("a"));
+            eq(1, loop.run());
+            eq(1, loop.connectionsPaused());
+            eq(1, loop.backpressureActivations());
+            loop.enqueue(1, buf("b"));
+            loop.enqueue(1, buf("c"));
+            eq(2, loop.run());
+            eq(List.of("1:a"), h.calls);
+            eq(2, loop.buffered(1));
+            eq(1, loop.connectionsPaused());
+        });
+
+        check("backpressure: completing the stage resumes and delivers buffered events in order", () -> {
+            Rec h = new Rec();
+            CompletableFuture<Void> gate = new CompletableFuture<>();
+            h.gates.put(1, gate);
+            BackpressureEventLoop loop = new BackpressureEventLoop(h);
+            loop.enqueue(1, buf("a"));
+            loop.enqueue(1, buf("b"));
+            loop.enqueue(1, buf("c"));
+            loop.run();
+            eq(List.of("1:a"), h.calls);
+            gate.complete(null);   // whenComplete của loop tự gọi resume(1)
+            eq(List.of("1:a", "1:b", "1:c"), h.calls);
+            eq(0, loop.connectionsPaused());
+            eq(0, loop.buffered(1));
+            eq(3, loop.eventsDelivered());
+            eq(1, loop.backpressureActivations());
+        });
+
+        check("backpressure: connections are independent", () -> {
+            Rec h = new Rec();
+            h.gates.put(1, new CompletableFuture<>());
+            BackpressureEventLoop loop = new BackpressureEventLoop(h);
+            loop.enqueue(1, buf("x"));
+            loop.enqueue(2, buf("y"));
+            loop.enqueue(2, buf("z"));
+            loop.run();
+            eq(List.of("1:x", "2:y", "2:z"), h.calls);
+            eq(1, loop.connectionsPaused());
+            eq(3, loop.eventsDelivered());
+        });
+
+        check("backpressure: a second slow stage re-pauses while draining", () -> {
+            Rec h = new Rec();
+            CompletableFuture<Void> g1 = new CompletableFuture<>();
+            CompletableFuture<Void> g2 = new CompletableFuture<>();
+            h.gates.put(1, g1);
+            BackpressureEventLoop loop = new BackpressureEventLoop(h);
+            loop.enqueue(1, buf("a"));
+            loop.enqueue(1, buf("b"));
+            loop.enqueue(1, buf("c"));
+            loop.run();
+            h.gates.put(1, g2);          // handler cho "b" sẽ trả stage chưa xong
+            g1.complete(null);   // tự resume: giao "b", handler trả g2 chưa xong -> pause lại
+            eq(List.of("1:a", "1:b"), h.calls);
+            eq(1, loop.connectionsPaused());
+            eq(1, loop.buffered(1));
+            eq(2, loop.backpressureActivations());
+            g2.complete(null);   // tự resume: giao "c"
+            eq(List.of("1:a", "1:b", "1:c"), h.calls);
+            eq(0, loop.connectionsPaused());
+        });
+
+        check("ET read loop: read until would-block", () -> {
+            List<byte[]> out = new ArrayList<>();
+            int reads = EtReader.drain(buf("0123456789"), 3, out);
+            eq(4, reads);
+            eq(4, out.size());
+            eq(3, out.get(0).length);
+            eq(1, out.get(3).length);
+            StringBuilder sb = new StringBuilder();
+            for (byte[] b : out) sb.append(new String(b));
+            eq("0123456789", sb.toString());
+        });
+
+        check("ET read loop: empty buffer and large chunk", () -> {
+            List<byte[]> out = new ArrayList<>();
+            eq(0, EtReader.drain(ByteBuffer.allocate(0), 4, out));
+            eq(0, out.size());
+            eq(1, EtReader.drain(buf("abc"), 100, out));
+            eq(1, out.size());
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.nio.ByteBuffer;
+
+interface AsyncHandler {
+    CompletionStage<Void> onRead(int connId, ByteBuffer data);
+}
+
+final class BackpressureEventLoop {
+    private final AsyncHandler handler;
+    private final Queue<int[]> queueIds = new ConcurrentLinkedQueue<>();
+    private final Queue<ByteBuffer> queueData = new ConcurrentLinkedQueue<>();
+    private final Map<Integer, Deque<ByteBuffer>> pending = new HashMap<>();
+    private final Set<Integer> paused = new HashSet<>();
+    private int activations = 0;
+    private int delivered = 0;
+
+    BackpressureEventLoop(AsyncHandler handler) { this.handler = handler; }
+
+    void enqueue(int connId, ByteBuffer data) {
+        queueIds.offer(new int[] { connId });
+        queueData.offer(data);
+    }
+
+    synchronized int run() {
+        int n = 0;
+        int[] id;
+        while ((id = queueIds.poll()) != null) {
+            ByteBuffer data = queueData.poll();
+            pending.computeIfAbsent(id[0], k -> new ArrayDeque<>()).addLast(data);
+            drain(id[0]);   // nếu đang pause thì drain thoát ngay, data nằm lại trong buffer
+            n++;
+        }
+        return n;
+    }
+
+    private void drain(int connId) {
+        Deque<ByteBuffer> q = pending.get(connId);
+        while (q != null && !q.isEmpty() && !paused.contains(connId)) {
+            ByteBuffer data = q.pollFirst();
+            delivered++;
+            CompletionStage<Void> stage = handler.onRead(connId, data);
+            if (!stage.toCompletableFuture().isDone()) {
+                paused.add(connId);
+                activations++;
+                // Đăng ký resume là việc cuối cùng: nếu stage xong ngay lúc này, callback chạy lồng
+                // (synchronized có tính reentrant) rồi ta thoát vòng lặp vì không còn gì để làm.
+                stage.whenComplete((v, err) -> resume(connId));
+                return;
+            }
+        }
+    }
+
+    synchronized void resume(int connId) {
+        if (paused.remove(connId)) drain(connId);
+    }
+
+    synchronized int connectionsPaused() { return paused.size(); }
+    synchronized int backpressureActivations() { return activations; }
+    synchronized int eventsDelivered() { return delivered; }
+    synchronized int buffered(int connId) { Deque<ByteBuffer> d = pending.get(connId); return d == null ? 0 : d.size(); }
+}
+
+final class EtReader {
+    static int drain(ByteBuffer socket, int maxPerRead, List<byte[]> out) {
+        int reads = 0;
+        while (socket.hasRemaining()) {
+            byte[] chunk = new byte[Math.min(maxPerRead, socket.remaining())];
+            socket.get(chunk);
+            out.add(chunk);
+            reads++;
+        }
+        return reads;
+    }
+}`,
+      hints: [
+        'Mỗi connection có một {{Deque<ByteBuffer>}} FIFO: {{run()}} luôn {{addLast}} event vào buffer rồi gọi {{drain(connId)}}; nếu đang pause thì {{drain}} không làm gì và data nằm lại.',
+        'Trong {{drain}}: lặp trong khi buffer còn event và connection chưa pause; gọi handler; nếu {{stage.toCompletableFuture().isDone()}} là false thì {{paused.add}}, tăng {{activations}}, đăng ký {{stage.whenComplete(...)}} gọi {{resume}} rồi {{return}}.',
+        '{{resume}}: chỉ khi {{paused.remove(connId)}} trả true mới {{drain}} tiếp (resume connection không pause là no-op). Callback {{whenComplete}} gọi {{resume}} nên người dùng không cần gọi tay.',
+        'ET: vòng {{while (socket.hasRemaining())}}, mỗi lần đọc {{Math.min(maxPerRead, socket.remaining())}} byte, đếm số lần đọc.'
+      ],
+      explain: `Bài tập mô phỏng hai cơ chế **production-critical** của event loop thực tế (Netty):
+
+1. **Backpressure (pause/resume read)**: Khi handler xử lý chậm (async), event loop **pause read** cho connection đó (deregister READ interest). Trong Netty: {{channel.config().setAutoRead(false)}} + {{channel.read()}} thủ công khi ready. Mô phỏng: set {{paused}}, READ event mới xếp vào buffer FIFO của connection chứ không gọi handler. Khi stage complete -> resume, giao tiếp các event đang chờ.
+
+2. **Edge-triggered (ET) read loop**: epoll ET chỉ notify **khi state thay đổi** (empty -> data). App **phải đọc hết** (non-blocking read đến {{EAGAIN}}). Nếu đọc một phần -> kernel **không notify lại** cho phần còn lại -> data treo. Mô phỏng: handler đọc max 3 bytes, trả {{READ_PENDING}} nếu còn data. EventLoop store remainder, chờ READ event tiếp (giả lập kernel re-notify – thực tế ET không re-notify, Netty dùng LT hoặc read loop trong {{doRead()}}).
+
+**Netty thực tế**: dùng **LT cho readability** (an toàn) hoặc **ET + read loop trong {{NioEventLoop.doRead()}}** (đọc hết trong một lần). Backpressure implement qua {{channel.config().setAutoRead(false)}} + {{ReadPendingQueue}}.
+
+**CompletionStage/CompletableFuture**: handler trả future, event loop {{whenComplete}} attach callback. Callback chạy trên thread hoàn thành future (có thể khác event loop thread) -> cần {{ConcurrentHashMap}}, {{ConcurrentHashMap.newKeySet()}}, {{AtomicInteger}}.
+
+**Metrics**: {{connectionsPaused}} (gauges), {{backpressureActivations}} (counter), {{totalEvents}} (throughput).
+
+**Lỗi hay gặp**:
+- Quên {{resume}} sau handler complete -> connection starve vĩnh viễn.
+- Buffer per-connection không giữ thứ tự FIFO (ghi đè thay vì append) -> mất hoặc đảo thứ tự data.
+- Backpressure callback chạy trên thread pool -> race condition với {{run()}} loop. Dùng concurrent collections.
+- ET: không store remainder -> miss event, data mất.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Timer wheel O(1) insert/cancel nhờ cấu trúc dữ liệu nào?',
+      options: ['Priority queue (min-heap)', 'Mảng bucket + doubly linked list với sentinel', 'Red-black tree', 'HashMap + LinkedList'],
+      answer: 1,
+      explain: 'Timer wheel dùng mảng bucket (power of 2) làm vòng tròn, mỗi bucket là doubly linked list với sentinel node. Insert: tính index bitwise AND, chèn vào list O(1). Cancel: node giữ prev/next, bypass O(1).'
+    },
+    {
+      q: 'Edge-triggered epoll miss event khi nào?',
+      options: ['Khi không có data', 'Khi đọc không hết data trong buffer (không đọc đến EAGAIN)', 'Khi socket đóng', 'Khi dùng LT mode'],
+      answer: 1,
+      explain: 'ET chỉ notify khi state thay đổi (empty -> data). Nếu đọc một phần, state vẫn "có data" -> không notify lại cho phần còn lại. Phải non-blocking read trong loop cho đến EAGAIN.'
+    },
+    {
+      q: 'Backpressure trong Netty truyền tín hiệu ngược thế nào?',
+      options: ['Gửi tín hiệu QUIC', 'Pause read (autoRead=false) -> TCP receive buffer đầy -> window=0 -> sender block', 'Đóng connection', 'Tăng thread pool'],
+      answer: 1,
+      explain: 'Netty backpressure: {{channel.config().setAutoRead(false)}} dừng đăng ký READ interest. OS receive buffer đầy -> TCP window=0 -> sender block ở {{send()}}. Xong xử lý -> {{channel.read()}} resume.'
+    },
+    {
+      q: 'Reactor và Proactor khác nhau cốt lõi ở đâu?',
+      options: ['Reactor dùng thread pool, Proactor dùng single thread', 'Reactor: OS báo "sẵn sàng", app tự I/O; Proactor: OS làm I/O xong báo "hoàn thành"', 'Reactor chỉ cho Windows, Proactor chỉ cho Linux', 'Khác nhau về tên gọi thôi'],
+      answer: 1,
+      explain: 'Reactor (Netty, libuv): app đăng ký interest (READ/WRITE), OS báo socket ready, app tự {{read}}/{{write}}. Proactor (IOCP, io_uring): app submit {{ReadFile}}/{{WriteFile}}, OS làm I/O hoàn toàn (copy kernel->user), báo completion qua callback/queue.'
+    }
+  ],
+  related: ['osnet-003', 'osnet-005'],
+  tags: ['timer wheel', 'HashedWheelTimer', 'backpressure', 'edge-triggered', 'epoll', 'Netty', 'Reactor', 'Proactor', 'io_uring', 'virtual threads']
+},
+{
+  id: 'lesson-osnet-008',
+  track: 'osnet',
+  order: 8,
+  title: 'Connection pool dưới góc độ production: network partition, failover và multi-tenant isolation',
+  level: 'lead',
+  minutes: 45,
+  goals: [
+    'Hiểu cách pool xử lý khi DB primary bị partition: validation, evict, failover sang replica',
+    'Mô phỏng multi-tenant pool isolation: mỗi tenant quota riêng, tránh noisy neighbor',
+    'Thiết kế connection lifecycle hooks: onCreate, onBorrow, onReturn, onEvict cho observability',
+    'Biết các pattern: read/write split pool, lazy initialization, graceful degradation'
+  ],
+  body: `### Tóm tắt
+Connection pool production không chỉ mượn/trả. Khi **network partition** xảy ra (DB primary mất kết nối nhưng app vẫn chạy), pool phải: phát hiện connection chết nhanh, **failover** sang replica pool, và **graceful degradation** (chỉ đọc, không ghi). **Multi-tenant isolation** ngăn tenant A dùng hết connection làm tenant B timeout. **Lifecycle hooks** (onCreate, onBorrow, onReturn, onEvict) cho phép inject logging, metrics, tracing mà không sửa core pool. Bài học này mô phỏng ba khả năng này bằng Java thuần.
+
+### Hiểu nhanh: ví dụ đời thường
+Pool giống **bãi đỗ xe có nhiều khu vực**: khu VIP (tenant A), khu thường (tenant B), khu dự phòng (replica). Khi cổng chính bị sập (network partition), bảo vệ (validation) chuyển xe sang cổng phụ. **Hooks** là camera ghi lại: xe nào vào, ra, bị kéo đi, ai lái. **Noisy neighbor** = một tài xế đỗ bừa chiếm chỗ người khác → quota ngăn chặn.
+
+### Network partition & DB failover
+Khi firewall/DB primary partition: connection vật lý vẫn mở (TCP không bị RST) nhưng query **treo vô hạn** hoặc trả lỗi. Pool phải:
+1. **Validation nhanh**: {{validationTimeout}} (mặc định 5s) giới hạn thời gian ping bằng {{isValid()}} (hoặc {{connectionTestQuery}} như {{SELECT 1}}). Quá timeout -> connection chết.
+2. **Evict all**: HouseKeeper quét pool, đóng hết connection primary.
+3. **Failover**: chuyển sang **replica pool** (read-only) hoặc **standby pool** (nếu có automatic failover như PostgreSQL Patroni, AWS RDS Multi-AZ).
+4. **Degradation**: set flag {{readOnlyMode=true}}, từ chối write request (trả lỗi 503) nhưng vẫn serve read.
+
+### Sequence diagram: Network partition -> failover
+~~~seq
+title: Network partition -> failover
+actors: App | Primary Pool | Replica Pool | DB Primary | DB Replica
+App -> Primary Pool: borrow()
+Primary Pool -> DB Primary: query (treo)
+note Primary Pool: validationTimeout hết -> mark dead
+Primary Pool -> Primary Pool: evict all connections
+App -> App: bật readOnlyMode
+App -> Replica Pool: borrow() cho read query
+Replica Pool -> DB Replica: SELECT OK
+~~~
+
+### Multi-tenant isolation (quota per tenant)
+SaaS/shared database: tenant A (lớn) và tenant B (nhỏ) dùng chung pool. Nếu không isolation, burst của A cạn pool -> B timeout.
+Giải pháp: **partition pool** thành các **sub-pool** theo tenant, mỗi sub-pool có {{minIdle}}, {{maxSize}} riêng.
+- **Shared core**: một pool chung, nhưng {{borrow(tenantId)}} check quota trước.
+- **Strict isolation**: mỗi tenant pool riêng (HikariCP multiple DataSource), tốn resource hơn nhưng an toàn tuyệt đối.
+
+| Chiến lược | Ưu điểm | Nhược điểm | Khi nào dùng |
+|---|---|---|---|
+| Shared pool + quota check | Dễ deploy, dùng hiệu quả resource | Tenant lớn vẫn có thể starve tenant nhỏ (burst) | ít tenant, tải đều |
+| Sub-pool per tenant (logic) | Cách ly tốt, config quota linh hoạt | Cần code quản lý sub-pool | SaaS production |
+| Physical pool per tenant | Cách ly tuyệt đối, no noisy neighbor | Tốn connection, connection sprawl | Enterprise, compliance yêu cầu |
+
+### Connection lifecycle hooks
+HikariCP không expose lifecycle hook công khai, nên production thường tự bọc DataSource/pool bằng wrapper (hoặc dùng interceptor của các pool khác) để gắn hook:
+- {{onCreate(conn)}}: log, set session variable (tenant_id, application_name), enable driver logging.
+- {{onBorrow(conn)}}: gán trace ID, reset session state (discard temp table, clear prepared statement cache per request).
+- {{onReturn(conn)}}: rollback nếu chưa commit, reset read-only flag, metrics latency.
+- {{onEvict(conn)}}: log evict reason (idle, maxLifetime, validation fail), cleanup resources.
+
+### Flow diagram: Connection lifecycle với hooks
+~~~flow
+title: Connection lifecycle với hooks
+dir: TB
+create[onCreate: set session, log] -> borrow[onBorrow: gán traceId, reset state]
+borrow -> use[App sử dụng connection]
+use -> ret[onReturn: rollback, reset, metrics]
+ret -> idle[Idle trong pool]
+idle -> evict{evict?}
+evict -> one[onEvict: log reason, cleanup]: có
+evict --> idle: không
+one -> destroy[Đóng connection vật lý]
+~~~
+
+### Read/Write split pool pattern
+Production thường tách: **Write pool** (primary, maxSize nhỏ, connectionTimeout ngắn) + **Read pool(s)** (replica, maxSize lớn, keepaliveTime dài).
+- App quyết định: {{SELECT}} -> read pool; {{INSERT/UPDATE/DELETE}} -> write pool.
+- Transaction spanning read+write: phải dùng write pool toàn bộ (đảm bảo consistency).
+- Lag replication: read pool có thể stale data -> app quyết định có chấp nhận được không (eventual consistency).
+
+### Ví dụ đời thực
+**E-commerce platform** (multi-tenant, PostgreSQL Patroni cluster). Lúc 14:00 flash sale: tenant A (big seller) burst 5000 RPS write. Primary pool {{maxSize=50}} cạn, {{pending>1000}}. Network blip 30s: primary partition, validation fail, pool evict all, bật {{readOnlyMode}}. Read pool {{maxSize=200}} vẫn serve catalog/browse. Tenant B (small) vẫn browse được vì read pool isolation. Sau 30s Patroni failover xong, primary pool tái tạo, write phục hồi. Kết quả: 0 data loss, read availability 99.9%, write downtime 30s.
+
+### So sánh các pattern isolation
+| Pattern | Cách ly | Resource overhead | Phức tạp ops | Phù hợp |
+|---|---|---|---|---|
+| Shared + quota | Logical | Thấp | Trung bình | SaaS nhỏ, dev/staging |
+| Logical sub-pool | Logical (quota cứng) | Thấp | Cao | SaaS production |
+| Physical pool per tenant | Physical | Cao (connection sprawl) | Rất cao | Enterprise, regulated |
+
+### Lỗi thường gặp
+- **validationTimeout quá dài / không đặt socket timeout** -> query treo hàng phút khi partition, thread pool app cạn.
+- **Failover không atomic** -> một số request vẫn cố gắng write lên primary đã chết -> lỗi 500.
+- **Read pool không set readOnly=true** -> app vô tình write lên replica -> write bị DB từ chối (PostgreSQL: transaction_read_only) hoặc gây dữ liệu lệch giữa primary và replica.
+- **Quota mềm (chỉ log)** -> không ngăn chặn noisy neighbor thực sự.
+- **Hook onReturn không rollback** -> transaction leak, lock DB vĩnh viễn.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Network partition pool làm gì đầu tiên?** → Validation timeout -> mark dead -> evict -> failover sang replica.
+2. **Multi-tenant isolation cơ bản là gì?** → Sub-pool per tenant với quota {{maxSize}} riêng, borrow check quota trước.
+3. **Read/Write split pool: transaction đọc+ghi dùng pool nào?** → Write pool (primary) để đảm bảo consistency.
+4. **Lifecycle hook onReturn nên làm gì?** → Rollback nếu chưa commit, reset session state, record latency metric.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "DB primary partition, connection pool xử lý thế nào?", "Multi-tenant shared DB, ngăn noisy neighbor thế nào?", "Read replica lag, app handle sao?". Trả lời senior: nêu rõ **validation -> evict -> failover -> degradation** flow, **sub-pool quota** cho isolation, **readOnlyMode** khi failover, **lifecycle hooks** cho observability, và biết **transaction spanning read+write phải dùng primary**. Bài tập dưới đây bắt bạn viết failover logic, multi-tenant quota, và lifecycle hooks.`,
+  exercises: [
+    {
+      title: 'Connection pool có failover primary->replica, multi-tenant quota, và lifecycle hooks',
+      prompt: `Viết class {{ProductionPool}} mở rộng pool cơ bản với ba khả năng production:
+1. **Primary/Replica failover**: Pool quản lý 2 sub-pool (primary, replica). {{borrow(forWrite)}} dùng primary; {{borrow(forRead)}} dùng replica. Khi primary validation fail > {{failoverThreshold}} lần liên tiếp -> bật {{readOnlyMode}}, chuyển tất cả {{borrow}} sang replica. {{resetFailover()}} phục hồi primary.
+2. **Multi-tenant quota**: Mỗi tenant có {{maxConnections}}. {{borrow(tenantId, forWrite)}} check quota trước. Quota theo dõi: {{tenantUsage[tenantId]}} (active connections). Nếu vượt quota -> ném {{QuotaExceededException}}.
+3. **Lifecycle hooks**: Interface {{PoolHooks}} với {{onCreate(conn)}}, {{onBorrow(conn, tenantId, forWrite)}}, {{onReturn(conn, tenantId)}}, {{onEvict(conn, reason)}}. Pool gọi hooks tại đúng thời điểm.
+
+Yêu cầu chi tiết:
+- Sub-pool dùng {{AdvancedPool}} từ bài 007 (validation, metrics). Primary: {{ValidationMode.VALIDATE_ON_BORROW}}. Replica: {{ValidationMode.BACKGROUND_KEEPALIVE}}.
+- {{borrow(tenantId, forWrite)}}: nếu {{forWrite}} && {{!readOnlyMode}} -> primary; else -> replica. Check quota trước. Gọi {{onBorrow}}.
+- {{returnConn(conn, tenantId, broken)}}: xác định conn thuộc primary/replica, trả đúng sub-pool. Gọi {{onReturn}}.
+- {{evictIdle()}}: gọi cả 2 sub-pool. Gọi {{onEvict}} với reason.
+- {{getMetrics()}}: gộp metrics 2 sub-pool + tenant usage + {{readOnlyMode}} + {{failoverCount}}.
+- Dùng {{FakeClock}} cho thời gian.
+
+Class helper:
+~~~java
+enum PoolType { PRIMARY, REPLICA }
+enum EvictReason { IDLE_TIMEOUT, MAX_LIFETIME, VALIDATION_FAIL, FAILOVER }
+
+interface PoolHooks {
+    void onCreate(ConnectionStub conn, PoolType type);
+    void onBorrow(ConnectionStub conn, String tenantId, boolean forWrite);
+    void onReturn(ConnectionStub conn, String tenantId);
+    void onEvict(ConnectionStub conn, PoolType type, EvictReason reason);
+}
+
+class QuotaExceededException extends RuntimeException { QuotaExceededException(String t) { super("Quota exceeded: " + t); } }
+class PoolUnavailableException extends RuntimeException { PoolUnavailableException() { super("Pool unavailable (read-only mode)"); } }
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.stream.*;
+
+enum PoolType { PRIMARY, REPLICA }
+enum EvictReason { IDLE_TIMEOUT, MAX_LIFETIME, VALIDATION_FAIL, FAILOVER }
+
+interface PoolHooks {
+    void onCreate(ConnectionStub conn, PoolType type);
+    void onBorrow(ConnectionStub conn, String tenantId, boolean forWrite);
+    void onReturn(ConnectionStub conn, String tenantId);
+    void onEvict(ConnectionStub conn, PoolType type, EvictReason reason);
+}
+
+class QuotaExceededException extends RuntimeException { QuotaExceededException(String t) { super("Quota exceeded: " + t); } }
+class PoolUnavailableException extends RuntimeException { PoolUnavailableException() { super("Pool unavailable (read-only mode)"); } }
+
+// Reuse classes from lesson 007
+enum ValidationMode { VALIDATE_ON_BORROW, BACKGROUND_KEEPALIVE }
+final class PreparedStatementStub { final String sql; PreparedStatementStub(String sql) { this.sql = sql; } }
+final class ConnectionStub {
+    final int id;
+    volatile boolean valid = true;
+    volatile long lastUsedMs;
+    volatile long borrowedAtMs;
+    final Map<String, PreparedStatementStub> psCache;
+    PoolType poolType;
+    String tenantId;
+    ConnectionStub(int id, long now, int cacheSize) {
+        this.id = id; this.lastUsedMs = now; this.borrowedAtMs = -1;
+        this.psCache = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, PreparedStatementStub> e) { return size() > cacheSize; }
+        };
+    }
+    void close() { valid = false; }
+}
+class ValidationException extends RuntimeException { ValidationException() { super("Validation failed"); } }
+class PoolExhaustedException extends RuntimeException { PoolExhaustedException() { super("Pool exhausted"); } }
+
+class MetricsSnapshot {
+    final int active, idle, pending;
+    final long borrowCount;
+    final double p50, p95, p99;
+    final int leakCount;
+    MetricsSnapshot(int active, int idle, int pending, long borrowCount, double p50, double p95, double p99, int leakCount) {
+        this.active = active; this.idle = idle; this.pending = pending;
+        this.borrowCount = borrowCount; this.p50 = p50; this.p95 = p95; this.p99 = p99; this.leakCount = leakCount;
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+// AdvancedPool from lesson 007 (simplified version for composition)
+class SubPool {
+    private final int maxSize;
+    private final long acquireTimeoutMs;
+    private final ValidationMode mode;
+    private final long keepaliveTimeMs;
+    private final int psCacheSize;
+    private final FakeClock clock;
+    private final PoolType type;
+    private final PoolHooks hooks;
+    
+    private final ConcurrentLinkedQueue<ConnectionStub> available = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Integer, ConnectionStub> borrowed = new ConcurrentHashMap<>();
+    private final AtomicInteger nextId = new AtomicInteger(0);
+    private final ConcurrentLinkedQueue<Long> borrowLatencies = new ConcurrentLinkedQueue<>();
+    private final AtomicLong borrowCount = new AtomicLong(0);
+    private final AtomicInteger leakCount = new AtomicInteger(0);
+    private volatile boolean initialized = false;
+    
+    SubPool(int maxSize, long acquireTimeoutMs, ValidationMode mode, long keepaliveTimeMs, int psCacheSize, FakeClock clock, PoolType type, PoolHooks hooks) {
+        this.maxSize = maxSize; this.acquireTimeoutMs = acquireTimeoutMs; this.mode = mode;
+        this.keepaliveTimeMs = keepaliveTimeMs; this.psCacheSize = psCacheSize; this.clock = clock;
+        this.type = type; this.hooks = hooks;
+        initialize();
+    }
+    
+    private void initialize() {
+        for (int i = 0; i < maxSize; i++) {
+            ConnectionStub conn = new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize);
+            conn.poolType = type;
+            if (hooks != null) hooks.onCreate(conn, type);
+            available.offer(conn);
+        }
+        initialized = true;
+    }
+    
+    private ConnectionStub createConnection() {
+        ConnectionStub conn = new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize);
+        conn.poolType = type;
+        if (hooks != null) hooks.onCreate(conn, type);
+        return conn;
+    }
+    
+    private boolean validate(ConnectionStub conn) { return conn.valid; }
+    
+    ConnectionStub borrow() {
+        long startWait = clock.now();
+        long deadline = startWait + acquireTimeoutMs;
+        ConnectionStub conn = null;
+        while (conn == null) {
+            conn = available.poll();
+            if (conn != null) {
+                if (mode == ValidationMode.VALIDATE_ON_BORROW && !validate(conn)) {
+                    conn.close();
+                    if (hooks != null) hooks.onEvict(conn, type, EvictReason.VALIDATION_FAIL);
+                    conn = createConnection();
+                }
+            } else {
+                int currentTotal = available.size() + borrowed.size();
+                if (currentTotal < maxSize) {
+                    conn = createConnection();
+                } else {
+                    long now = clock.now();
+                    if (now >= deadline) throw new PoolExhaustedException();
+                    try { Thread.sleep(Math.min(10, deadline - now)); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+                    continue;
+                }
+            }
+        }
+        conn.lastUsedMs = clock.now();
+        conn.borrowedAtMs = clock.now();
+        borrowed.put(conn.id, conn);
+        long latency = clock.now() - startWait;
+        borrowLatencies.offer(latency);
+        borrowCount.incrementAndGet();
+        while (borrowLatencies.size() > 10000) borrowLatencies.poll();
+        return conn;
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        if (conn == null) return;
+        borrowed.remove(conn.id);
+        conn.borrowedAtMs = -1;
+        if (broken || !conn.valid) {
+            conn.close();
+            if (hooks != null) hooks.onEvict(conn, type, broken ? EvictReason.VALIDATION_FAIL : EvictReason.MAX_LIFETIME);
+            available.offer(createConnection());
+        } else {
+            conn.lastUsedMs = clock.now();
+            available.offer(conn);
+        }
+    }
+    
+    void evictIdle() {
+        if (mode != ValidationMode.BACKGROUND_KEEPALIVE) return;
+        long now = clock.now();
+        List<ConnectionStub> toRecreate = new ArrayList<>();
+        Iterator<ConnectionStub> it = available.iterator();
+        while (it.hasNext()) {
+            ConnectionStub conn = it.next();
+            if (now - conn.lastUsedMs > keepaliveTimeMs) {
+                it.remove();
+                conn.close();
+                if (hooks != null) hooks.onEvict(conn, type, EvictReason.IDLE_TIMEOUT);
+                toRecreate.add(createConnection());
+            }
+        }
+        available.addAll(toRecreate);
+    }
+    
+    MetricsSnapshot getMetrics() {
+        int active = borrowed.size();
+        int idle = available.size();
+        int pending = 0;
+        long count = borrowCount.get();
+        double p50 = 0, p95 = 0, p99 = 0;
+        List<Long> latencies = new ArrayList<>(borrowLatencies);
+        if (!latencies.isEmpty()) {
+            latencies.sort(Long::compareTo);
+            p50 = percentile(latencies, 50);
+            p95 = percentile(latencies, 95);
+            p99 = percentile(latencies, 99);
+        }
+        return new MetricsSnapshot(active, idle, pending, count, p50, p95, p99, leakCount.get());
+    }
+    
+    private double percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+        idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+        return sorted.get(idx);
+    }
+    
+    int getTotalConnections() { return available.size() + borrowed.size(); }
+    PoolType getType() { return type; }
+}
+
+class ProductionPool {
+    private final SubPool primaryPool;
+    private final SubPool replicaPool;
+    private final Map<String, Integer> tenantQuotas; // tenantId -> maxConnections
+    private final ConcurrentHashMap<String, AtomicInteger> tenantUsage = new ConcurrentHashMap<>();
+    private final int failoverThreshold;
+    private final AtomicInteger primaryFailures = new AtomicInteger(0);
+    private volatile boolean readOnlyMode = false;
+    private final AtomicInteger failoverCount = new AtomicInteger(0);
+    private final PoolHooks hooks;
+    private final FakeClock clock;
+    
+    ProductionPool(int primaryMax, int replicaMax, long acquireTimeoutMs, int failoverThreshold, Map<String, Integer> tenantQuotas, PoolHooks hooks, FakeClock clock) {
+        this.tenantQuotas = tenantQuotas;
+        this.failoverThreshold = failoverThreshold;
+        this.hooks = hooks;
+        this.clock = clock;
+        this.primaryPool = new SubPool(primaryMax, acquireTimeoutMs, ValidationMode.VALIDATE_ON_BORROW, 0, 10, clock, PoolType.PRIMARY, hooks);
+        this.replicaPool = new SubPool(replicaMax, acquireTimeoutMs, ValidationMode.BACKGROUND_KEEPALIVE, 5000, 10, clock, PoolType.REPLICA, hooks);
+    }
+    
+    // Check quota, increment usage
+    private boolean tryAcquireQuota(String tenantId) {
+        Integer quota = tenantQuotas.get(tenantId);
+        if (quota == null) return true; // no quota limit
+        AtomicInteger usage = tenantUsage.computeIfAbsent(tenantId, k -> new AtomicInteger(0));
+        int current = usage.incrementAndGet();
+        if (current > quota) {
+            usage.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+    
+    private void releaseQuota(String tenantId) {
+        AtomicInteger usage = tenantUsage.get(tenantId);
+        if (usage != null) usage.decrementAndGet();
+    }
+    
+    ConnectionStub borrow(String tenantId, boolean forWrite) {
+        // TODO: tryAcquireQuota (ném QuotaExceededException), chọn primary/replica (ghi khi readOnlyMode -> PoolUnavailableException,
+        // nhớ releaseQuota), pool.borrow(), conn.tenantId = tenantId, hooks.onBorrow
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        // TODO: đếm primaryFailures -> readOnlyMode/failoverCount, trả về đúng sub-pool, hooks.onReturn, releaseQuota
+        throw new UnsupportedOperationException("TODO");
+    }
+    
+    void evictIdle() {
+        primaryPool.evictIdle();
+        replicaPool.evictIdle();
+    }
+    
+    void resetFailover() {
+        readOnlyMode = false;
+        primaryFailures.set(0);
+    }
+    
+    boolean isReadOnlyMode() { return readOnlyMode; }
+    int getFailoverCount() { return failoverCount.get(); }
+    
+    // Combined metrics
+    static class ProductionMetrics {
+        final MetricsSnapshot primary, replica;
+        final Map<String, Integer> tenantUsage;
+        final boolean readOnlyMode;
+        final int failoverCount;
+        ProductionMetrics(MetricsSnapshot p, MetricsSnapshot r, Map<String, Integer> tu, boolean ro, int fc) {
+            this.primary = p; this.replica = r; this.tenantUsage = tu; this.readOnlyMode = ro; this.failoverCount = fc;
+        }
+    }
+    
+    ProductionMetrics getMetrics() {
+        Map<String, Integer> usageSnapshot = new HashMap<>();
+        tenantUsage.forEach((k, v) -> usageSnapshot.put(k, v.get()));
+        return new ProductionMetrics(
+            primaryPool.getMetrics(),
+            replicaPool.getMetrics(),
+            usageSnapshot,
+            readOnlyMode,
+            failoverCount.get()
+        );
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); t.printStackTrace(); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    
+    public static void main(String[] args) throws Exception {
+        check("basic borrow/return with quota", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 2, "tenantB", 1);
+            ProductionPool pool = new ProductionPool(5, 5, 1000, 3, quotas, null, clock);
+            
+            ConnectionStub c1 = pool.borrow("tenantA", true);  // write -> primary
+            ConnectionStub c2 = pool.borrow("tenantA", false); // read -> replica
+            var m = pool.getMetrics();
+            eq(1, m.primary.active);
+            eq(1, m.replica.active);
+            eq(2, m.tenantUsage.get("tenantA"));
+            
+            pool.returnConn(c1, false);
+            pool.returnConn(c2, false);
+            m = pool.getMetrics();
+            eq(0, m.tenantUsage.get("tenantA"));
+        });
+        
+        check("quota exceeded throws exception", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 1);
+            ProductionPool pool = new ProductionPool(5, 5, 1000, 3, quotas, null, clock);
+            
+            ConnectionStub c1 = pool.borrow("tenantA", true);
+            try {
+                pool.borrow("tenantA", true); // exceed quota
+                throw new AssertionError("should throw QuotaExceededException");
+            } catch (QuotaExceededException e) { /* ok */ }
+            finally { pool.returnConn(c1, false); }
+        });
+        
+        check("failover: primary validation fail triggers readOnlyMode", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 10);
+            ProductionPool pool = new ProductionPool(2, 5, 1000, 2, quotas, null, clock); // failoverThreshold=2
+            
+            // Borrow and return with broken=true to simulate validation fail
+            ConnectionStub c1 = pool.borrow("tenantA", true);
+            pool.returnConn(c1, true); // broken -> validation fail count=1
+            eq(false, pool.isReadOnlyMode());
+            
+            ConnectionStub c2 = pool.borrow("tenantA", true);
+            pool.returnConn(c2, true); // validation fail count=2 -> failover
+            eq(true, pool.isReadOnlyMode());
+            eq(1, pool.getFailoverCount());
+            
+            // Now write request should fail, read should go to replica
+            try {
+                pool.borrow("tenantA", true); // write in read-only mode
+                throw new AssertionError("should throw PoolUnavailableException");
+            } catch (PoolUnavailableException e) { /* ok */ }
+            
+            ConnectionStub c3 = pool.borrow("tenantA", false); // read -> replica
+            eq(c3.poolType, PoolType.REPLICA);
+            pool.returnConn(c3, false);
+        });
+        
+        check("resetFailover restores primary", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 10);
+            ProductionPool pool = new ProductionPool(2, 5, 1000, 1, quotas, null, clock);
+            
+            ConnectionStub c1 = pool.borrow("tenantA", true);
+            pool.returnConn(c1, true); // trigger failover
+            eq(true, pool.isReadOnlyMode());
+            
+            pool.resetFailover();
+            eq(false, pool.isReadOnlyMode());
+            
+            ConnectionStub c2 = pool.borrow("tenantA", true); // write -> primary again
+            eq(c2.poolType, PoolType.PRIMARY);
+            pool.returnConn(c2, false);
+        });
+        
+        check("lifecycle hooks called at correct times", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 10);
+            List<String> hookLog = Collections.synchronizedList(new ArrayList<>());
+            
+            ProductionPool pool = new ProductionPool(2, 2, 1000, 3, quotas, new PoolHooks() {
+                public void onCreate(ConnectionStub conn, PoolType type) { hookLog.add("create:" + type); }
+                public void onBorrow(ConnectionStub conn, String tenantId, boolean forWrite) { hookLog.add("borrow:" + tenantId + ":" + forWrite); }
+                public void onReturn(ConnectionStub conn, String tenantId) { hookLog.add("return:" + tenantId); }
+                public void onEvict(ConnectionStub conn, PoolType type, EvictReason reason) { hookLog.add("evict:" + type + ":" + reason); }
+            }, clock);
+            
+            ConnectionStub c = pool.borrow("tenantA", true);
+            pool.returnConn(c, false);
+            
+            // Check hook sequence
+            boolean hasCreate = hookLog.stream().anyMatch(s -> s.startsWith("create:"));
+            boolean hasBorrow = hookLog.stream().anyMatch(s -> s.startsWith("borrow:"));
+            boolean hasReturn = hookLog.stream().anyMatch(s -> s.startsWith("return:"));
+            eq(true, hasCreate);
+            eq(true, hasBorrow);
+            eq(true, hasReturn);
+        });
+        
+        check("combined metrics include both pools and tenant usage", () -> {
+            FakeClock clock = new FakeClock();
+            Map<String, Integer> quotas = Map.of("tenantA", 5, "tenantB", 3);
+            ProductionPool pool = new ProductionPool(3, 3, 1000, 3, quotas, null, clock);
+            
+            pool.borrow("tenantA", true);  // primary
+            pool.borrow("tenantA", false); // replica
+            pool.borrow("tenantB", false); // replica
+            
+            var m = pool.getMetrics();
+            eq(1, m.primary.active);
+            eq(2, m.replica.active);
+            eq(2, m.tenantUsage.get("tenantA"));
+            eq(1, m.tenantUsage.get("tenantB"));
+            eq(false, m.readOnlyMode);
+            eq(0, m.failoverCount);
+        });
+        
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.stream.*;
+
+enum PoolType { PRIMARY, REPLICA }
+enum EvictReason { IDLE_TIMEOUT, MAX_LIFETIME, VALIDATION_FAIL, FAILOVER }
+
+interface PoolHooks {
+    void onCreate(ConnectionStub conn, PoolType type);
+    void onBorrow(ConnectionStub conn, String tenantId, boolean forWrite);
+    void onReturn(ConnectionStub conn, String tenantId);
+    void onEvict(ConnectionStub conn, PoolType type, EvictReason reason);
+}
+
+class QuotaExceededException extends RuntimeException { QuotaExceededException(String t) { super("Quota exceeded: " + t); } }
+class PoolUnavailableException extends RuntimeException { PoolUnavailableException() { super("Pool unavailable (read-only mode)"); } }
+
+enum ValidationMode { VALIDATE_ON_BORROW, BACKGROUND_KEEPALIVE }
+final class PreparedStatementStub { final String sql; PreparedStatementStub(String sql) { this.sql = sql; } }
+final class ConnectionStub {
+    final int id;
+    volatile boolean valid = true;
+    volatile long lastUsedMs;
+    volatile long borrowedAtMs;
+    final Map<String, PreparedStatementStub> psCache;
+    PoolType poolType;
+    String tenantId;
+    ConnectionStub(int id, long now, int cacheSize) {
+        this.id = id; this.lastUsedMs = now; this.borrowedAtMs = -1;
+        this.psCache = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, PreparedStatementStub> e) { return size() > cacheSize; }
+        };
+    }
+    void close() { valid = false; }
+}
+class ValidationException extends RuntimeException { ValidationException() { super("Validation failed"); } }
+class PoolExhaustedException extends RuntimeException { PoolExhaustedException() { super("Pool exhausted"); } }
+
+class MetricsSnapshot {
+    final int active, idle, pending;
+    final long borrowCount;
+    final double p50, p95, p99;
+    final int leakCount;
+    MetricsSnapshot(int active, int idle, int pending, long borrowCount, double p50, double p95, double p99, int leakCount) {
+        this.active = active; this.idle = idle; this.pending = pending;
+        this.borrowCount = borrowCount; this.p50 = p50; this.p95 = p95; this.p99 = p99; this.leakCount = leakCount;
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+class SubPool {
+    private final int maxSize;
+    private final long acquireTimeoutMs;
+    private final ValidationMode mode;
+    private final long keepaliveTimeMs;
+    private final int psCacheSize;
+    private final FakeClock clock;
+    private final PoolType type;
+    private final PoolHooks hooks;
+    
+    private final ConcurrentLinkedQueue<ConnectionStub> available = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Integer, ConnectionStub> borrowed = new ConcurrentHashMap<>();
+    private final AtomicInteger nextId = new AtomicInteger(0);
+    private final ConcurrentLinkedQueue<Long> borrowLatencies = new ConcurrentLinkedQueue<>();
+    private final AtomicLong borrowCount = new AtomicLong(0);
+    private final AtomicInteger leakCount = new AtomicInteger(0);
+    private volatile boolean initialized = false;
+    
+    SubPool(int maxSize, long acquireTimeoutMs, ValidationMode mode, long keepaliveTimeMs, int psCacheSize, FakeClock clock, PoolType type, PoolHooks hooks) {
+        this.maxSize = maxSize; this.acquireTimeoutMs = acquireTimeoutMs; this.mode = mode;
+        this.keepaliveTimeMs = keepaliveTimeMs; this.psCacheSize = psCacheSize; this.clock = clock;
+        this.type = type; this.hooks = hooks;
+        initialize();
+    }
+    
+    private void initialize() {
+        for (int i = 0; i < maxSize; i++) {
+            ConnectionStub conn = new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize);
+            conn.poolType = type;
+            if (hooks != null) hooks.onCreate(conn, type);
+            available.offer(conn);
+        }
+        initialized = true;
+    }
+    
+    private ConnectionStub createConnection() {
+        ConnectionStub conn = new ConnectionStub(nextId.incrementAndGet(), clock.now(), psCacheSize);
+        conn.poolType = type;
+        if (hooks != null) hooks.onCreate(conn, type);
+        return conn;
+    }
+    
+    private boolean validate(ConnectionStub conn) { return conn.valid; }
+    
+    ConnectionStub borrow() {
+        long startWait = clock.now();
+        long deadline = startWait + acquireTimeoutMs;
+        ConnectionStub conn = null;
+        while (conn == null) {
+            conn = available.poll();
+            if (conn != null) {
+                if (mode == ValidationMode.VALIDATE_ON_BORROW && !validate(conn)) {
+                    conn.close();
+                    if (hooks != null) hooks.onEvict(conn, type, EvictReason.VALIDATION_FAIL);
+                    conn = createConnection();
+                }
+            } else {
+                int currentTotal = available.size() + borrowed.size();
+                if (currentTotal < maxSize) {
+                    conn = createConnection();
+                } else {
+                    long now = clock.now();
+                    if (now >= deadline) throw new PoolExhaustedException();
+                    try { Thread.sleep(Math.min(10, deadline - now)); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
+                    continue;
+                }
+            }
+        }
+        conn.lastUsedMs = clock.now();
+        conn.borrowedAtMs = clock.now();
+        borrowed.put(conn.id, conn);
+        long latency = clock.now() - startWait;
+        borrowLatencies.offer(latency);
+        borrowCount.incrementAndGet();
+        while (borrowLatencies.size() > 10000) borrowLatencies.poll();
+        return conn;
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        if (conn == null) return;
+        borrowed.remove(conn.id);
+        conn.borrowedAtMs = -1;
+        if (broken || !conn.valid) {
+            conn.close();
+            if (hooks != null) hooks.onEvict(conn, type, broken ? EvictReason.VALIDATION_FAIL : EvictReason.MAX_LIFETIME);
+            available.offer(createConnection());
+        } else {
+            conn.lastUsedMs = clock.now();
+            available.offer(conn);
+        }
+    }
+    
+    void evictIdle() {
+        if (mode != ValidationMode.BACKGROUND_KEEPALIVE) return;
+        long now = clock.now();
+        List<ConnectionStub> toRecreate = new ArrayList<>();
+        Iterator<ConnectionStub> it = available.iterator();
+        while (it.hasNext()) {
+            ConnectionStub conn = it.next();
+            if (now - conn.lastUsedMs > keepaliveTimeMs) {
+                it.remove();
+                conn.close();
+                if (hooks != null) hooks.onEvict(conn, type, EvictReason.IDLE_TIMEOUT);
+                toRecreate.add(createConnection());
+            }
+        }
+        available.addAll(toRecreate);
+    }
+    
+    MetricsSnapshot getMetrics() {
+        int active = borrowed.size();
+        int idle = available.size();
+        int pending = 0;
+        long count = borrowCount.get();
+        double p50 = 0, p95 = 0, p99 = 0;
+        List<Long> latencies = new ArrayList<>(borrowLatencies);
+        if (!latencies.isEmpty()) {
+            latencies.sort(Long::compareTo);
+            p50 = percentile(latencies, 50);
+            p95 = percentile(latencies, 95);
+            p99 = percentile(latencies, 99);
+        }
+        return new MetricsSnapshot(active, idle, pending, count, p50, p95, p99, leakCount.get());
+    }
+    
+    private double percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+        idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+        return sorted.get(idx);
+    }
+    
+    int getTotalConnections() { return available.size() + borrowed.size(); }
+    PoolType getType() { return type; }
+}
+
+class ProductionPool {
+    private final SubPool primaryPool;
+    private final SubPool replicaPool;
+    private final Map<String, Integer> tenantQuotas;
+    private final ConcurrentHashMap<String, AtomicInteger> tenantUsage = new ConcurrentHashMap<>();
+    private final int failoverThreshold;
+    private final AtomicInteger primaryFailures = new AtomicInteger(0);
+    private volatile boolean readOnlyMode = false;
+    private final AtomicInteger failoverCount = new AtomicInteger(0);
+    private final PoolHooks hooks;
+    private final FakeClock clock;
+    
+    ProductionPool(int primaryMax, int replicaMax, long acquireTimeoutMs, int failoverThreshold, Map<String, Integer> tenantQuotas, PoolHooks hooks, FakeClock clock) {
+        this.tenantQuotas = tenantQuotas;
+        this.failoverThreshold = failoverThreshold;
+        this.hooks = hooks;
+        this.clock = clock;
+        this.primaryPool = new SubPool(primaryMax, acquireTimeoutMs, ValidationMode.VALIDATE_ON_BORROW, 0, 10, clock, PoolType.PRIMARY, hooks);
+        this.replicaPool = new SubPool(replicaMax, acquireTimeoutMs, ValidationMode.BACKGROUND_KEEPALIVE, 5000, 10, clock, PoolType.REPLICA, hooks);
+    }
+    
+    private boolean tryAcquireQuota(String tenantId) {
+        Integer quota = tenantQuotas.get(tenantId);
+        if (quota == null) return true;
+        AtomicInteger usage = tenantUsage.computeIfAbsent(tenantId, k -> new AtomicInteger(0));
+        int current = usage.incrementAndGet();
+        if (current > quota) {
+            usage.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+    
+    private void releaseQuota(String tenantId) {
+        AtomicInteger usage = tenantUsage.get(tenantId);
+        if (usage != null) usage.decrementAndGet();
+    }
+    
+    ConnectionStub borrow(String tenantId, boolean forWrite) {
+        if (!tryAcquireQuota(tenantId)) {
+            throw new QuotaExceededException(tenantId);
+        }
+        
+        SubPool pool;
+        if (forWrite && !readOnlyMode) {
+            pool = primaryPool;
+        } else {
+            pool = replicaPool;
+            if (forWrite && readOnlyMode) {
+                releaseQuota(tenantId);
+                throw new PoolUnavailableException();
+            }
+        }
+        
+        ConnectionStub conn;
+        try {
+            conn = pool.borrow();
+        } catch (PoolExhaustedException e) {
+            releaseQuota(tenantId);
+            throw e;
+        }
+        
+        conn.tenantId = tenantId;
+        if (hooks != null) hooks.onBorrow(conn, tenantId, forWrite);
+        return conn;
+    }
+    
+    void returnConn(ConnectionStub conn, boolean broken) {
+        if (conn == null) return;
+        String tenantId = conn.tenantId;
+        SubPool pool = (conn.poolType == PoolType.PRIMARY) ? primaryPool : replicaPool;
+        
+        if (conn.poolType == PoolType.PRIMARY && (broken || !conn.valid)) {
+            int failures = primaryFailures.incrementAndGet();
+            if (failures >= failoverThreshold && !readOnlyMode) {
+                readOnlyMode = true;
+                failoverCount.incrementAndGet();
+            }
+        } else if (conn.poolType == PoolType.PRIMARY) {
+            primaryFailures.set(0);
+        }
+        
+        pool.returnConn(conn, broken);
+        if (hooks != null) hooks.onReturn(conn, tenantId);
+        releaseQuota(tenantId);
+    }
+    
+    void evictIdle() {
+        primaryPool.evictIdle();
+        replicaPool.evictIdle();
+    }
+    
+    void resetFailover() {
+        readOnlyMode = false;
+        primaryFailures.set(0);
+    }
+    
+    boolean isReadOnlyMode() { return readOnlyMode; }
+    int getFailoverCount() { return failoverCount.get(); }
+    
+    static class ProductionMetrics {
+        final MetricsSnapshot primary, replica;
+        final Map<String, Integer> tenantUsage;
+        final boolean readOnlyMode;
+        final int failoverCount;
+        ProductionMetrics(MetricsSnapshot p, MetricsSnapshot r, Map<String, Integer> tu, boolean ro, int fc) {
+            this.primary = p; this.replica = r; this.tenantUsage = tu; this.readOnlyMode = ro; this.failoverCount = fc;
+        }
+    }
+    
+    ProductionMetrics getMetrics() {
+        Map<String, Integer> usageSnapshot = new HashMap<>();
+        tenantUsage.forEach((k, v) -> usageSnapshot.put(k, v.get()));
+        return new ProductionMetrics(
+            primaryPool.getMetrics(),
+            replicaPool.getMetrics(),
+            usageSnapshot,
+            readOnlyMode,
+            failoverCount.get()
+        );
+    }
+}`,
+      hints: [
+        'SubPool composition: ProductionPool chứa 2 SubPool (primary, replica) với ValidationMode khác nhau.',
+        'Quota: {{ConcurrentHashMap<String, AtomicInteger>> tenantUsage}}, check trước khi borrow, release khi return.',
+        'Failover: count primary validation failures, khi >= threshold -> set readOnlyMode=true, failoverCount++.',
+        'Hooks: gọi onCreate trong SubPool.initialize(), onBorrow/onReturn trong ProductionPool, onEvict trong SubPool.',
+        'Metrics: gộp 2 SubPool.getMetrics() + tenantUsage snapshot + readOnlyMode + failoverCount.',
+        'FakeClock cho test xác định: tick để mô phím thời gian, không cần sleep thật.'
+      ],
+      explain: `Bài tập tổng hợp ba pattern **production-critical** mà pool cơ bản (lesson 004) và nâng cao (lesson 006) chưacover:
+
+1. **Primary/Replica Failover**: Mô phỏng Patroni/RDS Multi-AZ behavior. Primary pool dùng {{VALIDATE_ON_BORROW}} (phát hiện chết nhanh khi borrow), Replica pool dùng {{BACKGROUND_KEEPALIVE}} (evict nền). Khi primary validation fail liên tiếp > threshold -> tự động bật {{readOnlyMode}}, chuyển tất cả traffic sang replica. {{resetFailover()}} cho phép recovery khi primaryhealthy lại. Đây là **circuit breaker pattern** áp dụng ở connection pool level.
+
+2. **Multi-tenant Quota Isolation**: Ngăn **noisy neighbor** bằng quota per tenant. {{ConcurrentHashMap<String, AtomicInteger>}} track active connections per tenant. {{tryAcquireQuota}} check trước khi borrow, {{releaseQuota}} khi return. Quota có thể null (unlimited) cho tenant đặc biệt. Production dùng **logical sub-pool** (shared physical pool, quota logic) để tiết kiệm connection; enterprise có thể dùng physical pool per tenant.
+
+3. **Lifecycle Hooks**: Interface {{PoolHooks}} cho phép inject cross-cutting concerns: **tracing** (gán traceId ở onBorrow), **session init** (set {{application_name}}, {{tenant_id}} ở onCreate), **metrics** (latency ở onReturn), **audit** (log evict reason ở onEvict). HikariCP không có hook built-in, nhưng wrapper pattern này phổ biến (Vibur DBCP, custom HikariCP wrapper).
+
+**Thread-safety**: {{ConcurrentHashMap}} cho tenantUsage, {{AtomicInteger}} cho counters, {{ConcurrentLinkedQueue}} trong SubPool. Hooks callback có thể chạy trên thread borrow/return -> hooks implementation phải thread-safe.
+
+**Fake clock** cho phép test failover sequence xác định: borrow -> return broken -> borrow -> return broken -> check readOnlyMode -> reset -> verify primary restored.
+
+**Lỗi hay gặp**:
+- Quên {{releaseQuota}} trong {{catch}} block -> quota leak, tenant bị chặn vĩnh viễn.
+- Failover không atomic: readOnlyMode set nhưng primaryFailures không reset sau recovery.
+- Hooks onEvict không được gọi khi failover evict all primary connections (cần enhancement: evictAll method).
+- Metrics tenantUsage snapshot race: dùng {{forEach}} trên ConcurrentHashMap an toàn nhưng có thể đọc intermediate state.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Khi network partition xảy ra, connection pool nên làm gì đầu tiên?',
+      options: ['Tăng pool size', 'Validation timeout -> mark dead -> evict -> failover replica', 'Đóng app', 'Retry vô hạn'],
+      answer: 1,
+      explain: 'Quy trình chuẩn: validation timeout (validationTimeout) -> connection mark dead -> evict khỏi pool -> failover sang replica pool -> bật readOnlyMode cho write request.'
+    },
+    {
+      q: 'Multi-tenant quota isolation pattern nào cân bằng resource và cách ly?',
+      options: ['Physical pool per tenant', 'Shared pool không quota', 'Logical sub-pool với quota cứng', 'Round-robin thuần không quota'],
+      answer: 2,
+      explain: 'Logical sub-pool: dùng chung physical connection pool nhưng enforce quota per tenant qua counter. Cách ly tốt, resource hiệu quả, phù hợp SaaS production. Physical pool per tenant tốn connection (connection sprawl).'
+    },
+    {
+      q: 'Transaction vừa đọc vừa ghi (SELECT + INSERT) trong read/write split pool dùng pool nào?',
+      options: ['Read pool (replica)', 'Write pool (primary)', 'Tùy config', 'Cả hai song song'],
+      answer: 1,
+      explain: 'Transaction spanning read+write phải dùng primary (write pool) để đảm bảo consistency. Replica có replication lag, read sau write trong cùng transaction có thể không thấy data vừa ghi.'
+    },
+    {
+      q: 'Lifecycle hook onReturn nên làm gì để ngăn transaction leak?',
+      options: ['Chỉ log', 'Rollback nếu chưa commit, reset session state, record latency', 'Đóng connection', 'Không làm gì'],
+      answer: 1,
+      explain: 'onReturn: rollback transaction nếu app quên commit/rollback (ngăn lock leak), reset session variables (readOnly, tenant_id), record borrow latency metric. Đây là điểm quan trọng nhất để pool an toàn.'
+    }
+  ],
+  related: ['osnet-004', 'osnet-006'],
+  tags: ['connection pool', 'failover', 'multi-tenant', 'quota', 'read-write split', 'lifecycle hooks', 'circuit breaker', 'Patroni', 'RDS']
+},
+{
+  id: 'lesson-osnet-009',
+  track: 'osnet',
+  order: 9,
+  title: 'Xây dựng mini HTTP server với event loop: parser, router, middleware và so sánh thread-per-connection',
+  level: 'senior',
+  minutes: 50,
+  goals: [
+    'Hiểu cấu trúc HTTP request/response và cách parse incremental (chunked reading)',
+    'Viết event loop hoàn chỉnh: accept -> read -> parse -> route -> middleware -> handler -> write',
+    'Mô phỏng thread-per-connection model và so sánh resource usage với event loop',
+    'Biết backpressure tại HTTP level: pause reading khi handler chậm, queue response'
+  ],
+  body: `### Tóm tắt
+HTTP server production (Netty, Undertow, Tomcat NIO, Spring WebFlux) đều xây trên **event loop + I/O multiplexing**. Bài học này cho bạn **xây từ đầu** một mini HTTP server: **parser incremental** (đọc từng chunk, handle partial request), **router** (path matching, method), **middleware chain** (logging, auth, compression), **handler** (business logic), và **backpressure** (pause read khi handler chậm). Cuối bài so sánh memory/CPU với **thread-per-connection** (Tomcat blocking).
+
+### Hiểu nhanh: ví dụ đời thường
+Event loop = **một nhân viên quán cà phê cực nhanh**. Khách đến (connection) -> nhân viên nhận đơn (read) -> đọc từng dòng (parse incremental) -> xem đơn gọi món gì (route) -> qua các trạm xử lý (middleware: kiểm tra membership, ghi log) -> làm cà phê (handler) -> trả khách (write). **Thread-per-connection** = mỗi khách một nhân viên -> 1000 khách = 1000 nhân viên -> tốn lương (RAM) khủng khiếp. **Backpressure** = nhân viên bận làm -> báo "chờ đã" -> khách đứng chờ ở cửa (TCP buffer đầy) -> không nhận đơn mới.
+
+### HTTP request/response structure
+~~~text
+REQUEST:
+POST /api/users HTTP/1.1\r\n
+Host: localhost:8080\r\n
+Content-Type: application/json\r\n
+Content-Length: 27\r\n
+\r\n
+{"name":"John","age":30}
+
+RESPONSE:
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Content-Length: 18\r\n
+\r\n
+{"id":1,"name":"John"}
+~~~
+- **Request line**: METHOD SP PATH SP VERSION CRLF
+- **Headers**: KEY: VALUE CRLF, kết thúc bằng CRLF rỗng
+- **Body**: độ dài theo {{Content-Length}} hoặc {{Transfer-Encoding: chunked}}
+
+### Incremental HTTP parser (state machine)
+Network đọc theo chunk (ví dụ 4KB/lần), một request có thể split nhiều chunk hoặc nhiều request gộp một chunk. Parser phải **stateful**:
+~~~java
+enum ParseState { REQUEST_LINE, HEADERS, BODY, COMPLETE }
+class HttpRequestParser {
+    ParseState state = REQUEST_LINE;
+    StringBuilder buffer = new StringBuilder();
+    HttpRequest request = new HttpRequest();
+    
+    ParseResult feed(ByteBuffer chunk) {
+        buffer.append(StandardCharsets.UTF_8.decode(chunk).toString());
+        switch (state) {
+            case REQUEST_LINE -> parseRequestLine();
+            case HEADERS -> parseHeaders();
+            case BODY -> parseBody();
+        }
+        return requestComplete() ? ParseResult.COMPLETE : ParseResult.NEED_MORE;
+    }
+}
+~~~
+**Partial handling**: request line có thể split ở giữa ({{GET /api}} + {{/users HTTP/1.1}}). Headers có thể split ở giữa dòng. Body đọc theo {{Content-Length}} bytes.
+
+### Router: path matching và method dispatch
+Router map (method, pathPattern) -> handler. Path pattern hỗ trợ:
+- **Static**: {{/health}}, {{/api/users}}
+- **Parameter**: mẫu đường dẫn có đoạn trong dấu ngoặc nhọn (phần đuôi của /api/users/ là {id}) -> extract giá trị của {id}
+- **Wildcard**: {{/static/*}} -> extract rest
+
+~~~java
+record Route(String method, String pattern, Handler handler, List<String> paramNames) {}
+// Match: /api/users/123 -> pattern /api/users/{id} -> params={id=123}
+~~~
+
+### Middleware chain (Intercepting Filter pattern)
+Middleware wrap handler: {{next = middleware1(middleware2(handler))}}. Mỗi middleware có thể:
+- **Pre-processing**: log, auth, rate limit, decompress request body.
+- **Post-processing**: compress response, add headers, metric.
+- **Short-circuit**: trả response ngay (auth fail -> 401) không gọi next.
+
+~~~java
+interface Middleware {
+    void handle(HttpRequest req, HttpResponse res, Runnable next);
+}
+// Usage: chain = m1 -> m2 -> handler
+// m1.handle(req, res, () -> m2.handle(req, res, () -> handler.handle(req, res)));
+~~~
+
+### Event loop architecture cho HTTP server
+~~~flow
+title: HTTP Event Loop
+dir: TB
+accept[accept connection] -> reg[register READ interest]
+reg -> wait[epoll_wait]
+wait -> read[READ event: read chunk]
+read -> parse[parser.feed(chunk)]
+parse -> need{request complete?}
+need -> wait: no (NEED_MORE)
+need -> route[router.match(method, path)]: yes
+route -> mw[run middleware chain]
+mw -> handler[handler xử lý business logic]
+handler -> write[enqueue WRITE với response]
+write -> reg2[register WRITE interest]
+reg2 -> wait
+wait -> writeEvt[WRITE event: write response]
+writeEvt -> done{response sent?}
+done -> reg: yes (keep-alive) / close: no
+done -> wait: no
+~~~
+
+### Backpressure tại HTTP level
+Khi handler chậm (DB query, external API), event loop không thể block. Giải pháp:
+1. **Pause read**: deregister READ interest cho connection đó (Netty: {{channel.config().setAutoRead(false)}}).
+2. **Queue response**: handler trả {{CompletionStage<HttpResponse>}}, event loop {{whenComplete}} -> enqueue WRITE.
+3. **TCP backpressure**: OS receive buffer đầy -> TCP window=0 -> client block ở {{send()}}.
+
+~~~seq
+title: HTTP Backpressure
+actors: Client | EventLoop | Handler | TCP
+Client -> EventLoop: HTTP request (data)
+EventLoop -> Handler: handler.handle(req) -> CompletionStage
+Handler -> Handler: xử lý chậm (DB)
+Handler --> EventLoop: future complete
+EventLoop -> EventLoop: enqueue WRITE response
+EventLoop -> Client: HTTP response
+~~~
+
+### So sánh: Event Loop vs Thread-per-Connection (Tomcat blocking)
+| Tiêu chí | Event Loop (Netty/Undertow NIO) | Thread-per-Connection (Tomcat blocking) |
+|---|---|---|
+| **Thread cho 10k conn** | 8-16 (event loop group) | 10.000 (thread pool) |
+| **RAM stack** | ~few MB | Stack ảo ~1MB/thread (chưa tính heap); 10k thread tốn rất nhiều bộ nhớ ảo và overhead quản lý |
+| **Context switch** | Rất ít | Rất nhiều |
+| **Code style** | Async/Reactive (callback, Future) | Blocking, tuần tự, dễ debug |
+| **CPU-bound task** | Phải offload executor | Chạy trực tiếp trên request thread |
+| **Blocking I/O (JDBC)** | Block event loop -> **cấm** | OK (thread bị block là bình thường) |
+| **Virtual threads (JDK 21)** | Không cần (đã async) | **Game changer**: blocking code, async performance |
+
+**Virtual threads** cho phép Tomcat blocking chạy 100k connection với ít platform thread. Nhưng event loop vẫn mạnh hơn ở: **protocol control** (backpressure, frame codec, zero-copy), **streaming** (HTTP/2, gRPC, WebSocket), **resource efficiency** (zero-copy sendfile).
+
+### Ví dụ đời thực
+**API Gateway** (Spring Cloud Gateway trên WebFlux/Reactor Netty, 50k WebSocket + HTTP connection). Traffic spike: external auth service chậm (2s). Không backpressure: Netty {{Channel}} queue vọt, memory 4GB -> OOM. Xử lý: bật {{autoRead=false}}, auth middleware trả {{Mono<Response>}} (Reactive), complete mới {{channel.read()}}. Memory ổn định <500MB. So với Tomcat blocking + virtual threads: code đơn giản hơn nhưng khó control backpressure ở protocol level (servlet spec không expose pause/resume read).
+
+### Lỗi thường gặp
+- **Parser không handle partial**: request split chunk -> parse fail hoặc parse sai (gộp 2 request).
+- **Middleware quên gọi next()** -> request treo, client timeout.
+- **Handler blocking trong event loop** (JDBC sync, sleep) -> toàn bộ server treo.
+- **Response không set Content-Length/Transfer-Encoding** -> client không biết khi nào hết body.
+- **Keep-alive không reset parser/state** -> request thứ 2 parse sai.
+- **Backpressure quên resume read** -> connection starve.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **HTTP parser incremental cần state nào?** → REQUEST_LINE, HEADERS, BODY, COMPLETE. Buffer accumulates chunk, parse theo state.
+2. **Middleware chain hoạt động thế nào?** → Wrapper pattern: m1(m2(handler)). Pre-process trước next(), post-process sau next(). Short-circuit bằng cách không gọi next().
+3. **Event loop backpressure khi handler chậm?** → Pause READ interest (deregister), handler trả future, future complete -> enqueue WRITE -> resume READ.
+4. **Event loop vs Virtual threads khác gì?** → Event loop: async code, protocol control mạnh. Virtual threads: blocking code, dễ viết, nhưng servlet container không expose pause/resume read.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Viết HTTP server từ đầu dùng event loop?", "Parser handle partial request thế nào?", "Middleware chain pattern?", "Netty vs Tomcat virtual threads?". Trả lời senior: nêu rõ **incremental parser state machine**, **router trie/radix tree**, **middleware wrapper pattern**, **backpressure = pause read + future**, và biết **virtual threads thay thế blocking model nhưng chưa thay thế event loop cho protocol-level control**. Bài tập dưới đây bắt bạn viết parser, router, middleware, event loop, và benchmark so sánh thread-per-connection.`,
+  exercises: [
+    {
+      title: 'Mini HTTP server: incremental parser, router, middleware, event loop + benchmark',
+      prompt: `Xây dựng một mini HTTP server hoàn chỉnh với các thành phần:
+1. **HttpRequestParser**: incremental, state machine (REQUEST_LINE, HEADERS, BODY, COMPLETE). {{feed(ByteBuffer)}} trả {{ParseResult}} (NEED_MORE, COMPLETE, ERROR). Hỗ trợ {{Content-Length}} body. Reset cho keep-alive.
+2. **Router**: {{addRoute(method, pattern, handler)}}. Pattern hỗ trợ static ({{/health}}), param (đoạn đặt tên trong ngoặc nhọn ở cuối đường dẫn, ví dụ đuôi {id} của /api/users/), wildcard ({{/static/*}}). {{match(method, path)}} trả {{MatchResult}} (handler, params map).
+3. **Middleware chain**: {{Middleware}} interface {{handle(req, res, next)}}. Built-in: {{LoggingMiddleware}}, {{AuthMiddleware}} (check header {{X-Auth-Token}}), {{CompressionMiddleware}} (gzip response body > 1KB).
+4. **HttpHandler**: interface {{handle(req, res)}}. Sample handlers: {{HealthHandler}}, {{EchoHandler}} (trả về request info), {{SlowHandler}} (delay 100ms mô phỏng DB).
+5. **HttpEventLoop**: single-threaded event loop dùng {{Selector}} (giả lập bằng queue). {{accept(connId)}}, {{read(connId, chunk)}}, {{write(connId)}}. Quản lý connection state: parser, request, response, paused flag. Backpressure: handler trả {{CompletableFuture<HttpResponse>}}, pause read cho đến khi complete.
+6. **ThreadPerConnectionServer**: mô phỏng blocking model. Mỗi connection một thread, dùng {{Socket}} giả lập (blocking read/write), cùng handler/middleware.
+7. **Benchmark**: chạy 1000 request đồng thời, đo: throughput (req/s), latency p50/p99, memory (approx thread count * 1MB + object count).
+
+Class helper:
+~~~java
+enum ParseResult { NEED_MORE, COMPLETE, ERROR }
+enum HttpMethod { GET, POST, PUT, DELETE, HEAD }
+
+record HttpRequest(HttpMethod method, String path, String version, Map<String, String> headers, String body, Map<String, String> pathParams) {}
+// Mutable để middleware có thể đặt status/header/body (ví dụ AuthMiddleware set 401 rồi short-circuit)
+final class HttpResponse {
+    private int status;
+    private final Map<String, String> headers;
+    private String body;
+    HttpResponse(int status, Map<String, String> headers, String body) { this.status = status; this.headers = new HashMap<>(headers); this.body = body; }
+    int status() { return status; }
+    Map<String, String> headers() { return headers; }
+    String body() { return body; }
+    void status(int s) { this.status = s; }
+    void body(String b) { this.body = b; }
+    static HttpResponse ok(String body) { return new HttpResponse(200, Map.of("Content-Type", "application/json"), body); }
+    static HttpResponse error(int status, String msg) { return new HttpResponse(status, Map.of("Content-Type", "text/plain"), msg); }
+}
+
+interface HttpHandler { void handle(HttpRequest req, HttpResponse res); }
+interface Middleware { void handle(HttpRequest req, HttpResponse res, Runnable next); }
+
+class MatchResult { final HttpHandler handler; final Map<String, String> params; MatchResult(HttpHandler h, Map<String, String> p) { this.handler = h; this.params = p; } HttpHandler handler() { return handler; } Map<String, String> params() { return params; } }
+
+class FakeSocket {
+    final int connId;
+    final Queue<ByteBuffer> inbound = new ConcurrentLinkedQueue<>();
+    final Queue<ByteBuffer> outbound = new ConcurrentLinkedQueue<>();
+    volatile boolean closed = false;
+    FakeSocket(int connId) { this.connId = connId; }
+    void receive(ByteBuffer data) { inbound.offer(data); }
+    ByteBuffer send() { return outbound.poll(); }
+}
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.*;
+
+enum ParseResult { NEED_MORE, COMPLETE, ERROR }
+enum HttpMethod { GET, POST, PUT, DELETE, HEAD }
+
+record HttpRequest(HttpMethod method, String path, String version, Map<String, String> headers, String body, Map<String, String> pathParams) {
+    HttpRequest { headers = headers != null ? headers : Map.of(); pathParams = pathParams != null ? pathParams : Map.of(); }
+}
+// Mutable để middleware có thể đặt status/header/body (ví dụ AuthMiddleware set 401 rồi short-circuit)
+final class HttpResponse {
+    private int status;
+    private final Map<String, String> headers;
+    private String body;
+    HttpResponse(int status, Map<String, String> headers, String body) { this.status = status; this.headers = new HashMap<>(headers); this.body = body; }
+    int status() { return status; }
+    Map<String, String> headers() { return headers; }
+    String body() { return body; }
+    void status(int s) { this.status = s; }
+    void body(String b) { this.body = b; }
+    static HttpResponse ok(String body) { return new HttpResponse(200, Map.of("Content-Type", "application/json"), body); }
+    static HttpResponse error(int status, String msg) { return new HttpResponse(status, Map.of("Content-Type", "text/plain"), msg); }
+}
+
+interface HttpHandler { CompletableFuture<HttpResponse> handle(HttpRequest req); }
+interface Middleware { void handle(HttpRequest req, HttpResponse res, Runnable next); }
+
+class MatchResult { final HttpHandler handler; final Map<String, String> params; MatchResult(HttpHandler h, Map<String, String> p) { this.handler = h; this.params = p; } HttpHandler handler() { return handler; } Map<String, String> params() { return params; } }
+
+class FakeSocket {
+    final int connId;
+    final Queue<ByteBuffer> inbound = new ConcurrentLinkedQueue<>();
+    final Queue<ByteBuffer> outbound = new ConcurrentLinkedQueue<>();
+    volatile boolean closed = false;
+    FakeSocket(int connId) { this.connId = connId; }
+    void receive(ByteBuffer data) { inbound.offer(data); }
+    ByteBuffer send() { return outbound.poll(); }
+}
+
+// ===== TODO: Implement HttpRequestParser =====
+class HttpRequestParser {
+    enum State { REQUEST_LINE, HEADERS, BODY, COMPLETE }
+    private State state = State.REQUEST_LINE;
+    private final StringBuilder buffer = new StringBuilder();
+    private HttpRequest request;
+    private int contentLength = 0;
+    
+    HttpRequestParser() { reset(); }
+    
+    void reset() { state = State.REQUEST_LINE; buffer.setLength(0); request = null; contentLength = 0; }
+    
+    ParseResult feed(ByteBuffer chunk) {
+        throw new UnsupportedOperationException("TODO: append chunk to buffer, parse according to state");
+    }
+    
+    HttpRequest getRequest() { return request; }
+    boolean isComplete() { return state == State.COMPLETE; }
+    boolean hasError() { return state == State.REQUEST_LINE && buffer.length() > 8192; } // buffer overflow protection
+}
+
+// ===== TODO: Implement Router =====
+class Router {
+    private final List<Route> routes = new ArrayList<>();
+    
+    record Route(HttpMethod method, String pattern, HttpHandler handler, List<String> paramNames, Pattern regex) {}
+    
+    void addRoute(HttpMethod method, String pattern, HttpHandler handler) {
+        throw new UnsupportedOperationException("TODO: convert pattern to regex, extract param names, store route");
+    }
+    
+    MatchResult match(HttpMethod method, String path) {
+        throw new UnsupportedOperationException("TODO: find matching route, extract params");
+    }
+}
+
+// ===== TODO: Implement Middlewares =====
+class LoggingMiddleware implements Middleware {
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        throw new UnsupportedOperationException("TODO: log before, call next, log after with status");
+    }
+}
+
+class AuthMiddleware implements Middleware {
+    private final Set<String> validTokens;
+    AuthMiddleware(Set<String> tokens) { this.validTokens = tokens; }
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        throw new UnsupportedOperationException("TODO: check X-Auth-Token header, if invalid set 401 and return (short-circuit)");
+    }
+}
+
+class CompressionMiddleware implements Middleware {
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        throw new UnsupportedOperationException("TODO: call next, then if body > 1KB and client accepts gzip -> compress (simulate: add header)");
+    }
+}
+
+// ===== TODO: Implement Handlers =====
+class HealthHandler implements HttpHandler {
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        throw new UnsupportedOperationException("TODO: return 200 OK with {\\\"status\\\":\\\"ok\\\"}");
+    }
+}
+
+class EchoHandler implements HttpHandler {
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        throw new UnsupportedOperationException("TODO: return request info as JSON");
+    }
+}
+
+class SlowHandler implements HttpHandler {
+    private final long delayMs;
+    SlowHandler(long delayMs) { this.delayMs = delayMs; }
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        throw new UnsupportedOperationException("TODO: delay using CompletableFuture.delayedExecutor, then return ok");
+    }
+}
+
+// ===== TODO: Implement HttpEventLoop =====
+class HttpEventLoop {
+    private final Router router;
+    private final List<Middleware> middlewares;
+    private final Map<Integer, ConnectionState> connections = new ConcurrentHashMap<>();
+    private final AtomicInteger nextConnId = new AtomicInteger(0);
+    private final AtomicLong totalRequests = new AtomicLong(0);
+    private final AtomicLong totalLatencyMs = new AtomicLong(0);
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    
+    HttpEventLoop(Router router, List<Middleware> middlewares) {
+        this.router = router;
+        this.middlewares = middlewares;
+    }
+    
+    int accept() {
+        int connId = nextConnId.incrementAndGet();
+        connections.put(connId, new ConnectionState(connId));
+        return connId;
+    }
+    
+    void read(int connId, ByteBuffer chunk) {
+        throw new UnsupportedOperationException("TODO: feed parser, if complete -> route -> middleware chain -> handler (async) -> on complete enqueue write");
+    }
+    
+    void write(int connId) {
+        throw new UnsupportedOperationException("TODO: send response, handle keep-alive (reset parser) or close");
+    }
+    
+    void close(int connId) { connections.remove(connId); }
+    
+    // Metrics
+    long getTotalRequests() { return totalRequests.get(); }
+    double getAvgLatencyMs() { return totalRequests.get() > 0 ? (double) totalLatencyMs.get() / totalRequests.get() : 0; }
+    double getP99LatencyMs() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        if (sorted.isEmpty()) return 0;
+        sorted.sort(Long::compareTo);
+        int idx = (int) Math.ceil(0.99 * sorted.size()) - 1;
+        return sorted.get(Math.max(0, idx));
+    }
+    
+    static class ConnectionState {
+        final int connId;
+        final HttpRequestParser parser = new HttpRequestParser();
+        HttpRequest currentRequest;
+        HttpResponse pendingResponse;
+        CompletableFuture<HttpResponse> handlerFuture;
+        boolean writing = false;
+        boolean paused = false;
+        long requestStartMs;
+        
+        ConnectionState(int connId) { this.connId = connId; }
+    }
+}
+
+// ===== TODO: Implement ThreadPerConnectionServer =====
+class ThreadPerConnectionServer {
+    private final Router router;
+    private final List<Middleware> middlewares;
+    private final ExecutorService threadPool;
+    private final AtomicLong totalRequests = new AtomicLong(0);
+    private final AtomicLong totalLatencyMs = new AtomicLong(0);
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger activeThreads = new AtomicInteger(0);
+    
+    ThreadPerConnectionServer(Router router, List<Middleware> middlewares, int maxThreads) {
+        this.router = router;
+        this.middlewares = middlewares;
+        this.threadPool = Executors.newFixedThreadPool(maxThreads);
+    }
+    
+    void handleConnection(FakeSocket socket) {
+        throw new UnsupportedOperationException("TODO: submit task to threadPool, each task: blocking read loop -> parse -> route -> middleware -> handler -> write");
+    }
+    
+    void shutdown() { threadPool.shutdown(); }
+    int getActiveThreads() { return activeThreads.get(); }
+    long getTotalRequests() { return totalRequests.get(); }
+    double getAvgLatencyMs() { return totalRequests.get() > 0 ? (double) totalLatencyMs.get() / totalRequests.get() : 0; }
+    double getP99LatencyMs() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        if (sorted.isEmpty()) return 0;
+        sorted.sort(Long::compareTo);
+        int idx = (int) Math.ceil(0.99 * sorted.size()) - 1;
+        return sorted.get(Math.max(0, idx));
+    }
+}
+
+// ===== Benchmark runner =====
+class Benchmark {
+    static void runEventLoopBenchmark() { /* TODO */ }
+    static void runThreadPerConnectionBenchmark() { /* TODO */ }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); t.printStackTrace(); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static void contains(String haystack, String needle) { if (!haystack.contains(needle)) throw new AssertionError("not found: " + needle + " in " + haystack); }
+    static void waitFor(java.util.function.BooleanSupplier cond) {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (!cond.getAsBoolean()) {
+            if (System.nanoTime() > deadline) throw new AssertionError("timeout waiting for condition");
+            try { Thread.sleep(2); } catch (InterruptedException e) { throw new AssertionError(e); }
+        }
+    }
+    
+    public static void main(String[] args) throws Exception {
+        check("HttpRequestParser: parses complete request in one feed", () -> {
+            HttpRequestParser parser = new HttpRequestParser();
+            String req = "GET /health HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n";
+            ParseResult r = parser.feed(ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.COMPLETE, r);
+            HttpRequest parsed = parser.getRequest();
+            eq(HttpMethod.GET, parsed.method());
+            eq("/health", parsed.path());
+            eq("HTTP/1.1", parsed.version());
+        });
+        
+        check("HttpRequestParser: handles partial feeds (split chunk)", () -> {
+            HttpRequestParser parser = new HttpRequestParser();
+            ParseResult r1 = parser.feed(ByteBuffer.wrap("GET /api/users ".getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.NEED_MORE, r1);
+            ParseResult r2 = parser.feed(ByteBuffer.wrap("HTTP/1.1\\r\\nHost: localhost\\r\\n".getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.NEED_MORE, r2);
+            ParseResult r3 = parser.feed(ByteBuffer.wrap("\\r\\n".getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.COMPLETE, r3);
+            eq("/api/users", parser.getRequest().path());
+        });
+        
+        check("HttpRequestParser: parses headers and Content-Length body", () -> {
+            HttpRequestParser parser = new HttpRequestParser();
+            String req = "POST /api/users HTTP/1.1\\r\\nContent-Type: application/json\\r\\nContent-Length: 24\\r\\n\\r\\n{\\\"name\\\":\\\"John\\\",\\\"age\\\":30}";
+            ParseResult r = parser.feed(ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.COMPLETE, r);
+            HttpRequest parsed = parser.getRequest();
+            eq(HttpMethod.POST, parsed.method());
+            eq("application/json", parsed.headers().get("Content-Type"));
+            eq("{\\\"name\\\":\\\"John\\\",\\\"age\\\":30}", parsed.body());
+        });
+        
+        check("HttpRequestParser: reset for keep-alive", () -> {
+            HttpRequestParser parser = new HttpRequestParser();
+            parser.feed(ByteBuffer.wrap("GET /a HTTP/1.1\\r\\n\\r\\n".getBytes(StandardCharsets.UTF_8)));
+            parser.reset();
+            ParseResult r = parser.feed(ByteBuffer.wrap("GET /b HTTP/1.1\\r\\n\\r\\n".getBytes(StandardCharsets.UTF_8)));
+            eq(ParseResult.COMPLETE, r);
+            eq("/b", parser.getRequest().path());
+        });
+        
+        check("Router: static path match", () -> {
+            Router router = new Router();
+            AtomicInteger hits = new AtomicInteger(0);
+            router.addRoute(HttpMethod.GET, "/health", req -> CompletableFuture.completedFuture(HttpResponse.ok("{\\\"status\\\":\\\"ok\\\"}")));
+            MatchResult mr = router.match(HttpMethod.GET, "/health");
+            eq(true, mr != null && mr.handler() != null);
+        });
+        
+        check("Router: param extraction /api/users/{id}", () -> {
+            Router router = new Router();
+            router.addRoute(HttpMethod.GET, "/api/users/{id}", req -> CompletableFuture.completedFuture(HttpResponse.ok("{}")));
+            MatchResult mr = router.match(HttpMethod.GET, "/api/users/123");
+            eq(true, mr != null);
+            eq("123", mr.params().get("id"));
+        });
+        
+        check("Router: wildcard /static/*", () -> {
+            Router router = new Router();
+            router.addRoute(HttpMethod.GET, "/static/*", req -> CompletableFuture.completedFuture(HttpResponse.ok("{}")));
+            MatchResult mr = router.match(HttpMethod.GET, "/static/css/main.css");
+            eq(true, mr != null);
+            eq("css/main.css", mr.params().get("*"));
+        });
+        
+        check("Middleware chain: logging + auth short-circuit", () -> {
+            List<Middleware> mws = List.of(
+                new LoggingMiddleware(),
+                new AuthMiddleware(Set.of("valid-token"))
+            );
+            HttpRequest req = new HttpRequest(HttpMethod.GET, "/api", "HTTP/1.1", Map.of("X-Auth-Token", "invalid"), "", Map.of());
+            HttpResponse res = new HttpResponse(200, Map.of(), "");
+            AtomicBoolean nextCalled = new AtomicBoolean(false);
+            mws.get(1).handle(req, res, () -> nextCalled.set(true));
+            eq(401, res.status());
+            eq(false, nextCalled.get()); // short-circuit
+        });
+        
+        check("Middleware chain: auth valid -> calls next", () -> {
+            List<Middleware> mws = List.of(new AuthMiddleware(Set.of("valid-token")));
+            HttpRequest req = new HttpRequest(HttpMethod.GET, "/api", "HTTP/1.1", Map.of("X-Auth-Token", "valid-token"), "", Map.of());
+            HttpResponse res = new HttpResponse(200, Map.of(), "");
+            AtomicBoolean nextCalled = new AtomicBoolean(false);
+            mws.get(0).handle(req, res, () -> nextCalled.set(true));
+            eq(200, res.status());
+            eq(true, nextCalled.get());
+        });
+        
+        check("HealthHandler returns ok", () -> {
+            HealthHandler h = new HealthHandler();
+            HttpResponse res = h.handle(new HttpRequest(HttpMethod.GET, "/health", "HTTP/1.1", Map.of(), "", Map.of())).join();
+            eq(200, res.status());
+            contains(res.body(), "ok");
+        });
+        
+        check("SlowHandler delays response", () -> {
+            SlowHandler h = new SlowHandler(50);
+            long start = System.currentTimeMillis();
+            HttpResponse res = h.handle(new HttpRequest(HttpMethod.GET, "/slow", "HTTP/1.1", Map.of(), "", Map.of())).join();
+            long elapsed = System.currentTimeMillis() - start;
+            eq(200, res.status());
+            if (elapsed < 40) throw new AssertionError("did not delay: " + elapsed + "ms");
+        });
+        
+        check("HttpEventLoop: accept -> read -> parse -> route -> handler -> write", () -> {
+            Router router = new Router();
+            router.addRoute(HttpMethod.GET, "/health", new HealthHandler());
+            HttpEventLoop loop = new HttpEventLoop(router, List.of());
+            
+            int connId = loop.accept();
+            String req = "GET /health HTTP/1.1\\r\\n\\r\\n";
+            loop.read(connId, ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+            
+            // HealthHandler trả future đã xong -> response đã sẵn sàng, write() gửi và tính request
+            eq(0L, loop.getTotalRequests());
+            loop.write(connId);
+            eq(1L, loop.getTotalRequests());
+            // keep-alive: parser đã reset, request thứ hai trên cùng connection chạy được
+            loop.read(connId, ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+            loop.write(connId);
+            eq(2L, loop.getTotalRequests());
+        });
+        
+        check("ThreadPerConnectionServer: handles connection in thread pool", () -> {
+            Router router = new Router();
+            router.addRoute(HttpMethod.GET, "/health", new HealthHandler());
+            ThreadPerConnectionServer server = new ThreadPerConnectionServer(router, List.of(), 10);
+            
+            FakeSocket socket = new FakeSocket(1);
+            socket.receive(ByteBuffer.wrap("GET /health HTTP/1.1\\r\\n\\r\\n".getBytes(StandardCharsets.UTF_8)));
+            
+            server.handleConnection(socket);
+            // Chờ có điều kiện (timeout 5s) thay vì sleep cố định: kết quả không phụ thuộc lập lịch
+            waitFor(() -> server.getTotalRequests() == 1);
+            ByteBuffer out = socket.send();
+            eq(true, out != null);
+            contains(StandardCharsets.UTF_8.decode(out).toString(), "HTTP/1.1 200");
+            socket.closed = true;   // client đóng connection -> vòng đọc blocking kết thúc
+            server.shutdown();
+            waitFor(() -> server.getActiveThreads() == 0);
+            eq(1L, server.getTotalRequests());
+            eq(0, server.getActiveThreads());
+        });
+        
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.*;
+
+enum ParseResult { NEED_MORE, COMPLETE, ERROR }
+enum HttpMethod { GET, POST, PUT, DELETE, HEAD }
+
+record HttpRequest(HttpMethod method, String path, String version, Map<String, String> headers, String body, Map<String, String> pathParams) {
+    HttpRequest { headers = headers != null ? headers : Map.of(); pathParams = pathParams != null ? pathParams : Map.of(); }
+}
+// Mutable để middleware có thể đặt status/header/body (ví dụ AuthMiddleware set 401 rồi short-circuit)
+final class HttpResponse {
+    private int status;
+    private final Map<String, String> headers;
+    private String body;
+    HttpResponse(int status, Map<String, String> headers, String body) { this.status = status; this.headers = new HashMap<>(headers); this.body = body; }
+    int status() { return status; }
+    Map<String, String> headers() { return headers; }
+    String body() { return body; }
+    void status(int s) { this.status = s; }
+    void body(String b) { this.body = b; }
+    static HttpResponse ok(String body) { return new HttpResponse(200, Map.of("Content-Type", "application/json"), body); }
+    static HttpResponse error(int status, String msg) { return new HttpResponse(status, Map.of("Content-Type", "text/plain"), msg); }
+}
+
+interface HttpHandler { CompletableFuture<HttpResponse> handle(HttpRequest req); }
+interface Middleware { void handle(HttpRequest req, HttpResponse res, Runnable next); }
+
+class MatchResult { final HttpHandler handler; final Map<String, String> params; MatchResult(HttpHandler h, Map<String, String> p) { this.handler = h; this.params = p; } HttpHandler handler() { return handler; } Map<String, String> params() { return params; } }
+
+class FakeSocket {
+    final int connId;
+    final Queue<ByteBuffer> inbound = new ConcurrentLinkedQueue<>();
+    final Queue<ByteBuffer> outbound = new ConcurrentLinkedQueue<>();
+    volatile boolean closed = false;
+    FakeSocket(int connId) { this.connId = connId; }
+    void receive(ByteBuffer data) { inbound.offer(data); }
+    ByteBuffer send() { return outbound.poll(); }
+}
+
+class HttpRequestParser {
+    enum State { REQUEST_LINE, HEADERS, BODY, COMPLETE }
+    private State state = State.REQUEST_LINE;
+    private final StringBuilder buffer = new StringBuilder();
+    private HttpRequest request;
+    private int contentLength = 0;
+    private String currentHeaderName = null;
+    
+    HttpRequestParser() { reset(); }
+    
+    void reset() { state = State.REQUEST_LINE; buffer.setLength(0); request = null; contentLength = 0; currentHeaderName = null; }
+    
+    ParseResult feed(ByteBuffer chunk) {
+        buffer.append(StandardCharsets.UTF_8.decode(chunk).toString());
+        
+        while (true) {
+            switch (state) {
+                case REQUEST_LINE: {
+                    int idx = buffer.indexOf("\\r\\n");
+                    if (idx == -1) return ParseResult.NEED_MORE;
+                    String line = buffer.substring(0, idx);
+                    buffer.delete(0, idx + 2);
+                    String[] parts = line.split(" ", 3);
+                    if (parts.length != 3) { state = State.REQUEST_LINE; return ParseResult.ERROR; }
+                    HttpMethod method = HttpMethod.valueOf(parts[0]);
+                    String path = parts[1];
+                    String version = parts[2];
+                    request = new HttpRequest(method, path, version, new HashMap<>(), "", new HashMap<>());
+                    state = State.HEADERS;
+                    break;
+                }
+                case HEADERS: {
+                    int idx = buffer.indexOf("\\r\\n");
+                    if (idx == -1) return ParseResult.NEED_MORE;
+                    String line = buffer.substring(0, idx);
+                    buffer.delete(0, idx + 2);
+                    if (line.isEmpty()) {
+                        // End of headers
+                        String cl = request.headers().get("Content-Length");
+                        contentLength = cl != null ? Integer.parseInt(cl) : 0;
+                        if (contentLength > 0) {
+                            state = State.BODY;
+                        } else {
+                            state = State.COMPLETE;
+                        }
+                    } else {
+                        int colonIdx = line.indexOf(':');
+                        if (colonIdx > 0) {
+                            String name = line.substring(0, colonIdx).trim();
+                            String value = line.substring(colonIdx + 1).trim();
+                            request.headers().put(name, value);
+                        }
+                    }
+                    break;
+                }
+                case BODY: {
+                    if (buffer.length() >= contentLength) {
+                        String body = buffer.substring(0, contentLength);
+                        buffer.delete(0, contentLength);
+                        // HttpRequest is a record, need to create new one with body
+                        request = new HttpRequest(request.method(), request.path(), request.version(), request.headers(), body, request.pathParams());
+                        state = State.COMPLETE;
+                    } else {
+                        return ParseResult.NEED_MORE;
+                    }
+                    break;
+                }
+                case COMPLETE:
+                    return ParseResult.COMPLETE;
+            }
+            if (state == State.COMPLETE) return ParseResult.COMPLETE;
+        }
+    }
+    
+    HttpRequest getRequest() { return request; }
+    boolean isComplete() { return state == State.COMPLETE; }
+    boolean hasError() { return state == State.REQUEST_LINE && buffer.length() > 8192; }
+}
+
+class Router {
+    private final List<Route> routes = new ArrayList<>();
+    
+    record Route(HttpMethod method, String pattern, HttpHandler handler, List<String> paramNames, Pattern regex) {}
+    
+    void addRoute(HttpMethod method, String pattern, HttpHandler handler) {
+        // Convert pattern to regex
+        List<String> paramNames = new ArrayList<>();
+        StringBuilder regexBuilder = new StringBuilder("^");
+        String[] segments = pattern.split("/");
+        for (int i = 0; i < segments.length; i++) {
+            String seg = segments[i];
+            if (seg.isEmpty()) continue;   // phần trước dấu "/" đầu tiên
+            if (seg.startsWith("{") && seg.endsWith("}")) {
+                String paramName = seg.substring(1, seg.length() - 1);
+                paramNames.add(paramName);
+                regexBuilder.append("/([^/]+)");
+            } else if (seg.equals("*")) {
+                paramNames.add("*");
+                regexBuilder.append("/(.*)");
+            } else {
+                regexBuilder.append("/").append(Pattern.quote(seg));
+            }
+        }
+        regexBuilder.append("$");
+        Pattern regex = Pattern.compile(regexBuilder.toString());
+        routes.add(new Route(method, pattern, handler, paramNames, regex));
+    }
+    
+    MatchResult match(HttpMethod method, String path) {
+        for (Route route : routes) {
+            if (route.method() != method) continue;
+            Matcher m = route.regex().matcher(path);
+            if (m.matches()) {
+                Map<String, String> params = new HashMap<>();
+                for (int i = 0; i < route.paramNames().size(); i++) {
+                    params.put(route.paramNames().get(i), m.group(i + 1));
+                }
+                return new MatchResult(route.handler(), params);
+            }
+        }
+        return null;
+    }
+}
+
+class LoggingMiddleware implements Middleware {
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        long start = System.nanoTime();
+        next.run();
+        long elapsed = System.nanoTime() - start;
+        System.out.printf("[LOG] %s %s -> %d (%.2fms)%n", req.method(), req.path(), res.status(), elapsed / 1e6);
+    }
+}
+
+class AuthMiddleware implements Middleware {
+    private final Set<String> validTokens;
+    AuthMiddleware(Set<String> tokens) { this.validTokens = tokens; }
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        String token = req.headers().get("X-Auth-Token");
+        if (token == null || !validTokens.contains(token)) {
+            // Short-circuit: đặt 401 rồi return, KHÔNG gọi next
+            res.status(401);
+            res.body("Unauthorized");
+            return;
+        }
+        next.run();
+    }
+}
+
+class CompressionMiddleware implements Middleware {
+    public void handle(HttpRequest req, HttpResponse res, Runnable next) {
+        next.run();
+        // Simulate: if body > 1KB and accept-encoding has gzip, add header
+        String acceptEncoding = req.headers().get("Accept-Encoding");
+        if (res.body().length() > 1024 && acceptEncoding != null && acceptEncoding.contains("gzip")) {
+            // In real impl, compress body and set Content-Encoding: gzip
+            // Here just add header to indicate would compress
+            res.headers().put("Content-Encoding", "gzip");
+        }
+    }
+}
+
+class HealthHandler implements HttpHandler {
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        return CompletableFuture.completedFuture(HttpResponse.ok("{\\\"status\\\":\\\"ok\\\"}"));
+    }
+}
+
+class EchoHandler implements HttpHandler {
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        String body = String.format("{\\\"method\\\":\\\"%s\\\",\\\"path\\\":\\\"%s\\\",\\\"headers\\\":%s}", 
+            req.method(), req.path(), req.headers());
+        return CompletableFuture.completedFuture(HttpResponse.ok(body));
+    }
+}
+
+class SlowHandler implements HttpHandler {
+    private final long delayMs;
+    SlowHandler(long delayMs) { this.delayMs = delayMs; }
+    public CompletableFuture<HttpResponse> handle(HttpRequest req) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { Thread.sleep(delayMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return HttpResponse.ok("{\\\"delayed\\\":true}");
+        }, CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS));
+    }
+}
+
+class HttpEventLoop {
+    private final Router router;
+    private final List<Middleware> middlewares;
+    private final Map<Integer, ConnectionState> connections = new ConcurrentHashMap<>();
+    private final AtomicInteger nextConnId = new AtomicInteger(0);
+    private final AtomicLong totalRequests = new AtomicLong(0);
+    private final AtomicLong totalLatencyMs = new AtomicLong(0);
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    
+    HttpEventLoop(Router router, List<Middleware> middlewares) {
+        this.router = router;
+        this.middlewares = middlewares;
+    }
+    
+    int accept() {
+        int connId = nextConnId.incrementAndGet();
+        connections.put(connId, new ConnectionState(connId));
+        return connId;
+    }
+    
+    void read(int connId, ByteBuffer chunk) {
+        ConnectionState state = connections.get(connId);
+        if (state == null) return;
+        
+        ParseResult result = state.parser.feed(chunk);
+        if (result == ParseResult.ERROR) {
+            close(connId);
+            return;
+        }
+        
+        if (result == ParseResult.COMPLETE) {
+            HttpRequest req = state.parser.getRequest();
+            req = new HttpRequest(req.method(), req.path(), req.version(), req.headers(), req.body(), new HashMap<>(req.pathParams()));
+            
+            MatchResult match = router.match(req.method(), req.path());
+            if (match == null) {
+                state.pendingResponse = HttpResponse.error(404, "Not Found");
+                state.writing = true;
+                return;
+            }
+            
+            // Merge path params
+            Map<String, String> mergedParams = new HashMap<>(req.pathParams());
+            mergedParams.putAll(match.params);
+            req = new HttpRequest(req.method(), req.path(), req.version(), req.headers(), req.body(), mergedParams);
+            
+            state.requestStartMs = System.currentTimeMillis();
+            state.currentRequest = req;
+            
+            // Run middleware chain + handler; mọi middleware dùng chung một response
+            HttpHandler finalHandler = match.handler;
+            HttpResponse shared = new HttpResponse(200, new HashMap<>(), "");
+            AtomicBoolean reachedHandler = new AtomicBoolean(false);
+            buildChain(0, req, finalHandler, state, shared, reachedHandler).run();
+            if (!reachedHandler.get()) {
+                // Một middleware đã short-circuit (ví dụ 401): response nằm sẵn trong shared
+                state.pendingResponse = shared;
+                state.writing = true;
+            }
+        }
+    }
+    
+    private Runnable buildChain(int index, HttpRequest req, HttpHandler handler, ConnectionState state,
+                                HttpResponse shared, AtomicBoolean reachedHandler) {
+        if (index >= middlewares.size()) {
+            return () -> {
+                reachedHandler.set(true);
+                CompletableFuture<HttpResponse> future = handler.handle(req);
+                state.handlerFuture = future;
+                future.whenComplete((res, err) -> {
+                    if (err != null) {
+                        state.pendingResponse = HttpResponse.error(500, "Internal Error");
+                    } else {
+                        shared.status(res.status());
+                        shared.headers().putAll(res.headers());
+                        shared.body(res.body());
+                        state.pendingResponse = shared;
+                    }
+                    state.writing = true;
+                    // Trigger write (in real impl, register WRITE interest)
+                });
+            };
+        }
+        Middleware mw = middlewares.get(index);
+        Runnable next = buildChain(index + 1, req, handler, state, shared, reachedHandler);
+        return () -> mw.handle(req, shared, next);
+    }
+    
+    void write(int connId) {
+        ConnectionState state = connections.get(connId);
+        if (state == null || !state.writing || state.pendingResponse == null) return;
+        
+        // Build response bytes
+        HttpResponse res = state.pendingResponse;
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(res.status()).append(" OK\\r\\n");
+        res.headers().forEach((k, v) -> sb.append(k).append(": ").append(v).append("\\r\\n"));
+        sb.append("Content-Length: ").append(res.body().length()).append("\\r\\n");
+        sb.append("\\r\\n").append(res.body());
+        
+        // In real impl, write to socket. Here just mark done.
+        long latency = System.currentTimeMillis() - state.requestStartMs;
+        totalRequests.incrementAndGet();
+        totalLatencyMs.addAndGet(latency);
+        latencies.offer(latency);
+        while (latencies.size() > 10000) latencies.poll();
+        
+        // Keep-alive: reset parser for next request
+        state.parser.reset();
+        state.currentRequest = null;
+        state.pendingResponse = null;
+        state.handlerFuture = null;
+        state.writing = false;
+    }
+    
+    void close(int connId) { connections.remove(connId); }
+    
+    long getTotalRequests() { return totalRequests.get(); }
+    double getAvgLatencyMs() { return totalRequests.get() > 0 ? (double) totalLatencyMs.get() / totalRequests.get() : 0; }
+    double getP99LatencyMs() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        if (sorted.isEmpty()) return 0;
+        sorted.sort(Long::compareTo);
+        int idx = (int) Math.ceil(0.99 * sorted.size()) - 1;
+        return sorted.get(Math.max(0, idx));
+    }
+    
+    static class ConnectionState {
+        final int connId;
+        final HttpRequestParser parser = new HttpRequestParser();
+        HttpRequest currentRequest;
+        HttpResponse pendingResponse;
+        CompletableFuture<HttpResponse> handlerFuture;
+        boolean writing = false;
+        boolean paused = false;
+        long requestStartMs;
+        
+        ConnectionState(int connId) { this.connId = connId; }
+    }
+}
+
+class ThreadPerConnectionServer {
+    private final Router router;
+    private final List<Middleware> middlewares;
+    private final ExecutorService threadPool;
+    private final AtomicLong totalRequests = new AtomicLong(0);
+    private final AtomicLong totalLatencyMs = new AtomicLong(0);
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger activeThreads = new AtomicInteger(0);
+    
+    ThreadPerConnectionServer(Router router, List<Middleware> middlewares, int maxThreads) {
+        this.router = router;
+        this.middlewares = middlewares;
+        this.threadPool = Executors.newFixedThreadPool(maxThreads);
+    }
+    
+    void handleConnection(FakeSocket socket) {
+        activeThreads.incrementAndGet();
+        threadPool.submit(() -> {
+            try {
+                // Simulate blocking read loop
+                StringBuilder buffer = new StringBuilder();
+                while (!socket.closed) {
+                    ByteBuffer chunk = socket.inbound.poll();
+                    if (chunk == null) {
+                        Thread.sleep(1); // Simulate blocking read
+                        continue;
+                    }
+                    buffer.append(StandardCharsets.UTF_8.decode(chunk).toString());
+                    
+                    // Simple parse: look for double CRLF
+                    int endIdx = buffer.indexOf("\\r\\n\\r\\n");
+                    if (endIdx >= 0) {
+                        String requestStr = buffer.substring(0, endIdx + 4);
+                        buffer.delete(0, endIdx + 4);
+                        
+                        // Parse request line
+                        String[] lines = requestStr.split("\\r\\n");
+                        String[] reqLine = lines[0].split(" ", 3);
+                        HttpMethod method = HttpMethod.valueOf(reqLine[0]);
+                        String path = reqLine[1];
+                        
+                        // Parse headers
+                        Map<String, String> headers = new HashMap<>();
+                        for (int i = 1; i < lines.length; i++) {
+                            int colon = lines[i].indexOf(':');
+                            if (colon > 0) {
+                                headers.put(lines[i].substring(0, colon).trim(), lines[i].substring(colon + 1).trim());
+                            }
+                        }
+                        
+                        HttpRequest req = new HttpRequest(method, path, "HTTP/1.1", headers, "", new HashMap<>());
+                        MatchResult match = router.match(method, path);
+                        HttpResponse res;
+                        if (match == null) {
+                            res = HttpResponse.error(404, "Not Found");
+                        } else {
+                            // Run middleware chain synchronously
+                            HttpHandler handler = match.handler;
+                            HttpResponse response = new HttpResponse(200, new HashMap<>(), "");
+                            Runnable chain = buildBlockingChain(0, req, handler, response);
+                            chain.run();
+                            res = response;
+                        }
+                        
+                        // Write response
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("HTTP/1.1 ").append(res.status()).append(" OK\\r\\n");
+                        res.headers().forEach((k, v) -> sb.append(k).append(": ").append(v).append("\\r\\n"));
+                        sb.append("Content-Length: ").append(res.body().length()).append("\\r\\n");
+                        sb.append("\\r\\n").append(res.body());
+                        socket.outbound.offer(ByteBuffer.wrap(sb.toString().getBytes(StandardCharsets.UTF_8)));
+                        
+                        totalRequests.incrementAndGet();
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                activeThreads.decrementAndGet();
+            }
+        });
+    }
+    
+    private Runnable buildBlockingChain(int index, HttpRequest req, HttpHandler handler, HttpResponse res) {
+        if (index >= middlewares.size()) {
+            return () -> {
+                try {
+                    HttpResponse hres = handler.handle(req).join();   // blocking: thread chờ handler xong
+                    res.status(hres.status());
+                    res.headers().putAll(hres.headers());
+                    res.body(hres.body());
+                } catch (Exception e) {
+                    res.status(500);
+                    res.body("Internal Error");
+                }
+            };
+        }
+        Middleware mw = middlewares.get(index);
+        return () -> mw.handle(req, res, buildBlockingChain(index + 1, req, handler, res));
+    }
+    
+    void shutdown() { threadPool.shutdown(); }
+    int getActiveThreads() { return activeThreads.get(); }
+    long getTotalRequests() { return totalRequests.get(); }
+    double getAvgLatencyMs() { return totalRequests.get() > 0 ? (double) totalLatencyMs.get() / totalRequests.get() : 0; }
+    double getP99LatencyMs() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        if (sorted.isEmpty()) return 0;
+        sorted.sort(Long::compareTo);
+        int idx = (int) Math.ceil(0.99 * sorted.size()) - 1;
+        return sorted.get(Math.max(0, idx));
+    }
+}
+
+class Benchmark {
+    static void runEventLoopBenchmark() {
+        Router router = new Router();
+        router.addRoute(HttpMethod.GET, "/health", new HealthHandler());
+        router.addRoute(HttpMethod.GET, "/slow", new SlowHandler(10));
+        HttpEventLoop loop = new HttpEventLoop(router, List.of(new LoggingMiddleware()));
+        
+        int connections = 100;
+        int requestsPerConn = 10;
+        long start = System.currentTimeMillis();
+        
+        for (int c = 0; c < connections; c++) {
+            int connId = loop.accept();
+            for (int r = 0; r < requestsPerConn; r++) {
+                String req = (r % 2 == 0) 
+                    ? "GET /health HTTP/1.1\\r\\n\\r\\n"
+                    : "GET /slow HTTP/1.1\\r\\n\\r\\n";
+                loop.read(connId, ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+                loop.write(connId);
+            }
+        }
+        
+        long elapsed = System.currentTimeMillis() - start;
+        System.out.printf("EventLoop: %d requests in %dms, throughput=%.0f req/s, avgLatency=%.2fms, p99=%.2fms%n",
+            loop.getTotalRequests(), elapsed, loop.getTotalRequests() * 1000.0 / elapsed, loop.getAvgLatencyMs(), loop.getP99LatencyMs());
+    }
+    
+    static void runThreadPerConnectionBenchmark() {
+        Router router = new Router();
+        router.addRoute(HttpMethod.GET, "/health", new HealthHandler());
+        router.addRoute(HttpMethod.GET, "/slow", new SlowHandler(10));
+        ThreadPerConnectionServer server = new ThreadPerConnectionServer(router, List.of(new LoggingMiddleware()), 50);
+        
+        int connections = 100;
+        int requestsPerConn = 10;
+        long start = System.currentTimeMillis();
+        CountDownLatch latch = new CountDownLatch(connections * requestsPerConn);
+        
+        for (int c = 0; c < connections; c++) {
+            FakeSocket socket = new FakeSocket(c);
+            for (int r = 0; r < requestsPerConn; r++) {
+                String req = (r % 2 == 0) 
+                    ? "GET /health HTTP/1.1\\r\\n\\r\\n"
+                    : "GET /slow HTTP/1.1\\r\\n\\r\\n";
+                socket.receive(ByteBuffer.wrap(req.getBytes(StandardCharsets.UTF_8)));
+            }
+            server.handleConnection(socket);
+        }
+        
+        // Wait for completion
+        try { Thread.sleep(5000); } catch (InterruptedException e) {}
+        server.shutdown();
+        
+        long elapsed = System.currentTimeMillis() - start;
+        System.out.printf("ThreadPerConnection: %d requests in %dms, throughput=%.0f req/s, avgLatency=%.2fms, p99=%.2fms, peakThreads=%d%n",
+            server.getTotalRequests(), elapsed, server.getTotalRequests() * 1000.0 / elapsed, server.getAvgLatencyMs(), server.getP99LatencyMs(), 50);
+    }
+}`,
+      hints: [
+        'Parser: state machine với 4 state. Buffer accumulate chunk. REQUEST_LINE: tìm \\r\\n, split 3 phần. HEADERS: loop tìm \\r\\n, dòng rỗng -> end headers. BODY: đọc contentLength bytes. COMPLETE: trả request.',
+        'Router: pattern -> regex. {{param}} -> ([^/]+), * -> (.*). Matcher.group(i) extract param. Lưu paramNames order.',
+        'Middleware: wrapper pattern. next() là continuation. Short-circuit: throw exception hoặc set response và không gọi next().',
+        'EventLoop: single-threaded run loop (đơn giản hóa). read() -> parser -> route -> build middleware chain -> handler (async) -> future.whenComplete -> set pendingResponse -> write().',
+        'ThreadPerConnectionServer: threadPool.submit per connection. Blocking read loop trong thread. Cùng handler/middleware.',
+        'Benchmark: so sánh throughput, latency, thread count. Event loop: 1 thread handle 1000 conn. Thread-per-conn: 50 threads handle 100 conn (limited by pool).',
+        'FakeSocket: inbound/outbound queue mô phím network. Không cần socket thật.'
+      ],
+      explain: `Bài tập **xây từ đầu một mini HTTP server** trên event loop, so sánh với thread-per-connection model. Đây là cốt lõi của Netty, Undertow, Spring WebFlux, Node.js.
+
+**Các thành phần chính:**
+
+1. **Incremental HTTP Parser (State Machine)**: Network đọc theo chunk (4KB), request có thể split nhiều chunk hoặc gộp nhiều request. Parser giữ {{buffer}} + {{state}} (REQUEST_LINE, HEADERS, BODY, COMPLETE). {{feed(chunk)}} append buffer, parse theo state, trả {{NEED_MORE}}/{{COMPLETE}}/{{ERROR}}. Hỗ trợ {{Content-Length}} body. {{reset()}} cho keep-alive.
+
+2. **Router với Pattern Matching**: Static path, param ({{id}}), wildcard ({{*}}). Convert pattern -> regex (pattern /api/users/ kèm {id} -> regex ^/api/users/([^/]+)$). {{Matcher.group()}} extract param. Trie/radix tree tối ưu cho production (Netty dùng {{HttpObjectAggregator}} + router).
+
+3. **Middleware Chain (Intercepting Filter)**: Wrapper pattern: {{m1(m2(handler))}}. {{Middleware.handle(req, res, next)}}. Pre-processing trước {{next()}}, post-processing sau. Short-circuit: không gọi {{next()}} (auth fail -> 401). Built-in: Logging, Auth (header token), Compression (gzip > 1KB).
+
+4. **HttpEventLoop (Single-threaded)**: {{accept()}} -> tạo {{ConnectionState}} (parser, request, response). {{read(connId, chunk)}} -> {{parser.feed()}} -> nếu {{COMPLETE}}: {{router.match()}} -> build middleware chain -> {{handler.handle()}} trả {{CompletableFuture}} -> {{whenComplete}} set {{pendingResponse}}, {{writing=true}}. {{write(connId)}} -> serialize response, reset parser cho keep-alive. **Backpressure**: handler trả future, event loop pause read (không process chunk mới) cho đến khi future complete.
+
+5. **ThreadPerConnectionServer (Blocking Model)**: Mỗi connection = một thread từ {{ExecutorService}}. Blocking read loop: {{socket.inbound.poll()}} (giả lập blocking), parse đơn giản, sync middleware chain, handler, write. Thread pool giới hạn (50) -> connection > 50 phải chờ.
+
+**So sánh Benchmark:**
+- Event loop: 1 thread handle 1000 connections, throughput cao, latency thấp, memory ~few MB.
+- Thread-per-connection: 50 threads handle 100 connections (pool limit), throughput thấp hơn do context switch, memory ~50MB stack.
+
+**Virtual threads (JDK 21)**: ThreadPerConnectionServer dùng {{Executors.newVirtualThreadPerTaskExecutor()}} -> 1000 virtual threads, ít platform thread. Code blocking nhưng scale như event loop. Nhưng servlet spec không expose {{pause/resume read}} -> khó implement HTTP-level backpressure.
+
+**Lỗi hay gặp:**
+- Parser không handle partial -> request split chunk bị lỗi.
+- Middleware quên {{next()}} -> request treo.
+- Handler blocking (JDBC sync) trong event loop -> toàn server treo.
+- Keep-alive không {{parser.reset()}} -> request 2 parse sai.
+- Backpressure quên {{resume read}} -> connection starve.`,
+    }
+  ],
+  check: [
+    {
+      q: 'HTTP incremental parser cần những state nào?',
+      options: ['REQUEST_LINE, HEADERS, BODY, COMPLETE', 'START, PARSE, DONE', 'HEAD, BODY', 'READ, WRITE'],
+      answer: 0,
+      explain: 'Parser state machine: REQUEST_LINE (parse method/path/version), HEADERS (parse key:value cho đến dòng rỗng), BODY (đọc Content-Length bytes), COMPLETE (request sẵn sàng).'
+    },
+    {
+      q: 'Middleware chain short-circuit khi nào?',
+      options: ['Luôn gọi next()', 'Không gọi next() khi muốn dừng chain (ví dụ auth fail)', 'Chỉ khi có exception', 'Không bao giờ short-circuit'],
+      answer: 1,
+      explain: 'Short-circuit = middleware quyết định không chuyển cho middleware tiếp theo (next()). Ví dụ: AuthMiddleware thấy token invalid -> set 401, không gọi next(). Logging/Compression thì thường gọi next().'
+    },
+    {
+      q: 'Event loop backpressure khi handler chậm (async) làm gì?',
+      options: ['Tạo thread mới cho handler', 'Pause read (deregister READ interest), chờ future complete, resume read', 'Đóng connection', 'Queue request vô hạn'],
+      answer: 1,
+      explain: 'Backpressure pattern: handler trả CompletableFuture. Event loop pause read cho connection đó (không feed parser thêm chunk). Future complete -> enqueue response -> resume read. Netty: channel.config().setAutoRead(false) + channel.read() khi ready.'
+    },
+    {
+      q: 'Event loop vs Virtual threads (JDK 21) khác nhau cốt lõi ở đâu?',
+      options: ['Virtual threads nhanh hơn', 'Event loop: async code, protocol control mạnh; Virtual threads: blocking code, dễ viết, nhưng servlet không expose pause/resume read', 'Giống nhau hoàn toàn', 'Virtual threads chỉ cho CPU-bound'],
+      answer: 1,
+      explain: 'Event loop (Netty) dùng async/Reactive code, control đầy đủ protocol (backpressure, frame, zero-copy). Virtual threads cho phép viết blocking code (JDBC, servlet) mà scale tốt, nhưng servlet container (Tomcat) không expose API pause/resume read ở HTTP level -> khó implement backpressure protocol-level.'
+    }
+  ],
+  related: ['osnet-005', 'osnet-007'],
+  tags: ['HTTP server', 'event loop', 'parser', 'router', 'middleware', 'backpressure', 'thread-per-connection', 'virtual threads', 'Netty', 'Undertow', 'Spring WebFlux']
+},
+{
+  id: 'lesson-osnet-010',
+  track: 'osnet', order: 10,
+  title: 'Connection pool production patterns: retry, circuit breaker, read/write split và multi-tenant',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Thiết kế retry với exponential backoff + jitter cho transient failure (deadlock, network blip)',
+    'Tích hợp circuit breaker vào pool: stop hammering DB khi lỗi liên tục, auto-recover',
+    'Triển khai read/write splitting: pool riêng cho read replica, routing query tự động',
+    'Hiểu multi-tenant connection pool: isolate tenant, fair sharing, quota per tenant'
+  ],
+  body: `### Tóm tắt
+Connection pool production không chỉ mượn/trả. Ba pattern nâng cao phân biệt pool cơ bản và production-grade: (1) **Retry với backoff + jitter** – xử lý transient error (deadlock, network blip) mà không làm tràn pool, (2) **Circuit breaker** – khi DB lỗi liên tục, ngừng gửi request mới để cho DB hồi phục, (3) **Read/write splitting** – tách pool cho primary (write) và replica (read), routing query theo loại, (4) **Multi-tenant pool** – chia sẻ pool giữa nhiều tenant với quota công bằng, ngăn tenant to monopolize.
+
+### Hiểu nhanh: ví dụ đời thường
+**Retry backoff** = gọi điện không nghe máy -> chờ 1s -> gọi lại -> chờ 2s -> gọi lại -> chờ 4s... thêm chút ngẫu nhiên (jitter) để không cùng lúc gọi lại gây nghẽn. **Circuit breaker** = cầu thủ chấn thương -> huỳnh sub (open) -> không cho chơi -> sau thời gian hồi phục -> thử cho tập nhẹ (half-open) -> ổn thì cho chơi lại (closed). **Read/write split** = thư viện: quầy mượn sách (write) ít người, quầy đọc chỗ (read) nhiều người -> tách hai quầy. **Multi-tenant** = chung bể bơi: chia làn, giới hạn người/làn, tránh một đoàn lớn chiếm cả bể.
+
+### Thuật ngữ cần biết
+- **Transient error**: lỗi tạm thời, tự hết nếu thử lại (deadlock, network partition, DB overload momentary).
+- **Exponential backoff**: delay tăng gấp đôi mỗi lần retry (1s, 2s, 4s, 8s...), cap ở maxDelay.
+- **Jitter**: thêm ngẫu nhiên ±25% vào delay để tránh thundering herd (tất cả client retry cùng lúc).
+- **Circuit breaker states**: **Closed** (bình thường), **Open** (chặn request, fail fast), **Half-open** (cho vài request thử).
+- **Read replica**: DB bản sao chỉ đọc, async replication từ primary, có replication lag.
+- **Multi-tenant**: một pool phục vụ nhiều tenant (client/app), cần isolation và fairness.
+
+### Retry với exponential backoff + jitter
+Khi query thất bại do transient error (PostgreSQL: {{40P01 deadlock_detected}}, {{57P01 admin_shutdown}}, MySQL: {{1213 deadlock}}, {{1205 lock wait timeout}}), retry ngay lập tức có thể làm tràn pool (các connection đều bận retry). Chiến thuật:
+
+| Tham số | Ý nghĩa | Giá trị gợi ý |
+|---|---|---|
+| {{maxRetries}} | Số lần retry tối đa | 3 (idempotent), 0 nếu không có idempotency key |
+| {{baseDelayMs}} | Delay lần 1 | 50–100 ms |
+| {{maxDelayMs}} | Trần delay | 2000–5000 ms |
+| {{jitterFactor}} | Độ ngẫu nhiên | 0.25 (±25%) |
+
+~~~java
+// Retry helper (giản lược)
+static <T> T withRetry(Supplier<T> action, int maxRetries, long baseDelayMs, long maxDelayMs, double jitter) {
+    for (int attempt = 0; ; attempt++) {
+        try { return action.get(); }
+        catch (TransientException e) {
+            if (attempt >= maxRetries) throw e;
+            long delay = Math.min(baseDelayMs * (1L << attempt), maxDelayMs);
+            long jitterMs = (long) (delay * jitter * (Math.random() * 2 - 1)); // ±jitter%
+            Thread.sleep(delay + jitterMs);
+        }
+    }
+}
+~~~
+
+> **Chỉ retry idempotent operation** (SELECT, idempotent PUT/DELETE). KHÔNG retry INSERT/UPDATE non-idempotent trừ khi có **idempotency key**.
+
+### Circuit breaker tích hợp vào pool
+Pool giữ trạng thái breaker cho mỗi DB endpoint (primary, replica). Khi lỗi rate > ngưỡng (ví dụ 50% trong 10s) -> **Open**: borrow() fail fast ngay không tạo connection mới -> bảo vệ DB khỏi quá tải. Sau {{resetTimeout}} (30–60s) -> **Half-open**: cho {{testRequests}} (3–5) request thử -> thành công -> **Closed**, thất bại -> **Open** lại.
+
+~~~flow
+title: Circuit breaker state machine
+dir: TB
+closed[Closed: normal] -> count{Error rate > threshold?}
+count -> open[Open: fail fast]: yes
+count -> closed: no
+open -> timer[Wait resetTimeout]
+timer -> halfopen[Half-open: allow testRequests]
+halfopen -> success{Test requests pass?}
+success -> closed: yes
+success -> open: no
+~~~
+
+**HikariCP không có circuit breaker built-in** (tới 5.x). Cách tích hợp:
+- Dùng **Resilience4j CircuitBreaker** wrap quanh {{dataSource.getConnection()}}.
+- Hoặc custom pool subclass ghi đè {{borrow()}} check breaker state trước.
+
+### Read/write splitting: tách pool cho primary và replica
+Ứng dụng thường đọc nhiều hơn ghi (read:write ≈ 10:1). Primary chịu toàn bộ write và là nguồn replication cho replica -> bottleneck. Giải pháp: **hai pool riêng**:
+- **Write pool**: kết nối đến primary, size nhỏ (theo công thức core×2), maxLifetime ngắn.
+- **Read pool(s)**: kết nối đến replica(s), size lớn hơn, có thể multiple replica round-robin.
+
+Routing query:
+~~~java
+// Pseudocode routing logic
+Connection getConnection(String sql) {
+    if (isReadOnly(sql)) { // SELECT thường (không kèm FOR UPDATE), SHOW, EXPLAIN
+        return readPool.borrow(); // round-robin across replicas
+    }
+    return writePool.borrow(); // primary
+}
+~~~
+
+**Lưu ý replication lag**: replica có thể stale (chưa sync write vừa xong). Các query cần strong consistency (đọc sau ghi ngay) phải route về primary. Dung annotation {{@ReadOnly}} hoặc parse SQL heuristic.
+
+**Replica health check**: pool cần monitor replica lag ({{pg_stat_replication.replay_lag}} / {{Seconds_Behind_Master}}). Nếu lag > ngưỡng (ví dụ 5s) -> tạm loại replica khỏi read pool.
+
+### Multi-tenant connection pool (SaaS, shared DB)
+Một pool chung cho nhiều tenant (customer). Yêu cầu:
+- **Isolation**: tenant A không làm cạn slot của tenant B.
+- **Fairness**: round-robin hoặc weighted fair queuing khi pool cạn.
+- **Quota**: tenant lớn được nhiều slot hơn (theo tier).
+
+Thiết kế: **Partitioned pool** – chia pool thành các partition cố định per tenant, hoặc **Shared pool with quota** – track {{tenantBorrowed[tenantId]}}, từ chối borrow nếu vượt quota.
+
+~~~java
+// Shared pool with per-tenant quota (giản lược)
+class MultiTenantPool {
+    private final Map<String, Integer> quota; // tenantId -> maxSlots
+    private final Map<String, AtomicInteger> borrowed = new ConcurrentHashMap<>();
+    private final BlockingQueue<Connection> free = new LinkedBlockingQueue<>();
+
+    Connection borrow(String tenantId) {
+        int q = quota.getOrDefault(tenantId, defaultQuota);
+        int used = borrowed.computeIfAbsent(tenantId, k -> new AtomicInteger(0)).get();
+        if (used >= q) throw new QuotaExceededException(tenantId);
+        // ... borrow logic, increment borrowed[tenantId]
+    }
+
+    void returnConn(String tenantId, Connection c) {
+        borrowed.get(tenantId).decrementAndGet();
+        free.offer(c);
+    }
+}
+~~~
+
+**Trade-off**: Partitioned pool đơn giản, isolation tốt nhưng waste slot (tenant idle vẫn giữ partition). Shared pool hiệu quả hơn nhưng cần fairness logic phức tạp.
+
+### Ví dụ đời thực
+**E-commerce platform** (PostgreSQL primary + 2 read replica, 50 tenant):
+- **Write pool**: primary, maxPoolSize=20, circuit breaker (error rate 50%/10s -> open 30s).
+- **Read pool**: 2 replica, mỗi pool maxPoolSize=30, round-robin, health check lag > 5s -> evict.
+- **Retry**: SELECT retry 3 lần, baseDelay=100ms, maxDelay=2s, jitter=25%. INSERT/UPDATE không retry (dùng idempotency key).
+- **Multi-tenant**: Shared pool 100 slots, quota theo tier (Free=2, Pro=10, Enterprise=30). Fair queuing khi cạn.
+Kết quả: Flash sale 10k RPS, primary stable, replica lag < 1s, tenant Free không làm down Pro/Enterprise.
+
+### So sánh các pattern
+| Pattern | Giải quyết vấn đề gì | Phức độ | Khi nào dùng |
+|---|---|---|---|
+| Retry backoff + jitter | Transient error (deadlock, network blip) | Thấp | Luôn có cho idempotent query |
+| Circuit breaker | DB overload, cascade failure | Trung bình | Production, DB shared nhiều service |
+| Read/write split | Primary bottleneck, scale read | Trung bình | Read-heavy, có replica |
+| Multi-tenant pool | Tenant isolation, noisy neighbor | Cao | SaaS multi-tenant, shared DB |
+
+### Lỗi thường gặp
+- **Retry non-idempotent** -> duplicate order, double charge.
+- **Không có jitter** -> thundering herd khi DB recover (tất cả client retry cùng lúc).
+- **Circuit breaker không auto-recover** -> service down vĩnh viễn sau incident.
+- **Read replica lag không monitor** -> đọc data cũ, business logic sai (ví dụ: đọc balance sau khi trừ tiền).
+- **Quota cứng (hard limit)** -> tenant burst bị reject dù pool còn slot. Nên dùng soft limit + borrow queue priority.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Retry chỉ dùng cho operation nào?** → Chỉ **idempotent** (SELECT, PUT/DELETE idempotent). Non-idempotent cần idempotency key.
+2. **Circuit breaker 3 state là gì?** → **Closed** (bình thường), **Open** (fail fast), **Half-open** (thử vài request).
+3. **Read replica lag gây vấn đề gì?** → **Stale read**: đọc data chưa sync từ primary. Query cần strong consistency phải route primary.
+4. **Multi-tenant pool: shared vs partitioned trade-off?** → Shared hiệu quả slot hơn, partitioned isolation tốt hơn đơn giản hơn.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Làm sao xử lý deadlock khi insert?", "Circuit breaker khác rate limiter như thế nào?", "Read replica lag làm sao biết?", "Multi-tenant pool thiết kế thế nào?". Trả lời senior: nêu rõ **retry chỉ idempotent + backoff+jitter**, **circuit breaker bảo vệ downstream (fail fast + auto-recover) vs rate limiter bảo vệ upstream**, **replica lag monitor qua pg_stat_replication / Seconds_Behind_Master**, **multi-tenant: shared pool + per-tenant quota + fair queuing**. Bài tập dưới đây bắt bạn viết retry + circuit breaker + read/write routing.`,
+  exercises: [
+    {
+      title: 'Connection pool với retry, circuit breaker và read/write routing',
+      prompt: `Viết class {{ProductionPool}} mở rộng pool cơ bản với 3 khả năng production:
+1. **Retry với exponential backoff + jitter**: {{executeWithRetry(sql, isIdempotent)}} chạy query, nếu ném {{TransientException}} thì retry theo config (maxRetries, baseDelayMs, maxDelayMs, jitterFactor). Chỉ retry khi {{isIdempotent=true}}.
+2. **Circuit breaker per endpoint**: Mỗi endpoint (primary/replica) có breaker state {{CLOSED/OPEN/HALF_OPEN}}. Borrow connection từ endpoint đang {{OPEN}} -> ném {{CircuitOpenException}} fail fast. Record success/failure cho breaker.
+3. **Read/write routing**: {{borrowForRead()}} route đến replica pool (round-robin), {{borrowForWrite()}} route đến primary pool.
+
+Yêu cầu chi tiết:
+- Dùng {{FakeClock}} cho thời gian (test xác định).
+- {{TransientException}} marker interface cho lỗi transient (deadlock, network).
+- {{CircuitBreaker}} track: failureCount, successCount, lastFailureTime, state. Config: {{failureThreshold}} (số lỗi liên tiếp), {{successThreshold}} (số thành công ở half-open để closed), {{resetTimeoutMs}}.
+- {{ReplicaPool}}: list endpoints, round-robin index, health check (lag check giản lược: boolean healthy).
+- Thread-safe: {{ConcurrentHashMap}}, {{AtomicInteger}}, {{ReentrantLock}}.
+
+Class helper:
+~~~java
+class TransientException extends RuntimeException {} // marker
+
+enum BreakerState { CLOSED, OPEN, HALF_OPEN }
+
+final class CircuitBreaker {
+    private final int failureThreshold;
+    private final int successThreshold;
+    private final long resetTimeoutMs;
+    private final FakeClock clock;
+    // TODO: state, counters, lastFailureTime
+    BreakerState getState() { throw new UnsupportedOperationException("TODO"); }
+    void recordSuccess() { throw new UnsupportedOperationException("TODO"); }
+    void recordFailure() { throw new UnsupportedOperationException("TODO"); }
+    boolean allowRequest() { throw new UnsupportedOperationException("TODO"); } // true nếu CLOSED hoặc HALF_OPEN
+}
+
+class CircuitOpenException extends RuntimeException {
+    CircuitOpenException(String endpoint) { super("Circuit open for " + endpoint); }
+}
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.concurrent.locks.*;
+
+class TransientException extends RuntimeException {}
+
+enum BreakerState { CLOSED, OPEN, HALF_OPEN }
+
+final class CircuitBreaker {
+    private final int failureThreshold;
+    private final int successThreshold;
+    private final long resetTimeoutMs;
+    private final FakeClock clock;
+    private volatile BreakerState state = BreakerState.CLOSED;
+    private final AtomicInteger failureCount = new AtomicInteger(0);
+    private final AtomicInteger successCount = new AtomicInteger(0);
+    private volatile long lastFailureTime = 0;
+
+    CircuitBreaker(int failureThreshold, int successThreshold, long resetTimeoutMs, FakeClock clock) {
+        this.failureThreshold = failureThreshold;
+        this.successThreshold = successThreshold;
+        this.resetTimeoutMs = resetTimeoutMs;
+        this.clock = clock;
+    }
+
+    BreakerState getState() {
+        if (state == BreakerState.OPEN) {
+            if (clock.now() - lastFailureTime >= resetTimeoutMs) {
+                // Transition to HALF_OPEN
+                if (casState(BreakerState.OPEN, BreakerState.HALF_OPEN)) {
+                    successCount.set(0);
+                }
+            }
+        }
+        return state;
+    }
+
+    private boolean casState(BreakerState expected, BreakerState newState) {
+        // Simplified: not truly atomic, but acceptable for exercise
+        if (state == expected) { state = newState; return true; }
+        return false;
+    }
+
+    void recordSuccess() {
+        BreakerState s = getState();
+        if (s == BreakerState.HALF_OPEN) {
+            if (successCount.incrementAndGet() >= successThreshold) {
+                state = BreakerState.CLOSED;
+                failureCount.set(0);
+            }
+        } else if (s == BreakerState.CLOSED) {
+            failureCount.set(0);
+        }
+    }
+
+    void recordFailure() {
+        BreakerState s = getState();
+        if (s == BreakerState.HALF_OPEN) {
+            state = BreakerState.OPEN;
+            lastFailureTime = clock.now();
+        } else if (s == BreakerState.CLOSED) {
+            if (failureCount.incrementAndGet() >= failureThreshold) {
+                state = BreakerState.OPEN;
+                lastFailureTime = clock.now();
+            }
+        }
+    }
+
+    boolean allowRequest() {
+        BreakerState s = getState();
+        return s != BreakerState.OPEN;
+    }
+}
+
+class CircuitOpenException extends RuntimeException {
+    CircuitOpenException(String endpoint) { super("Circuit open for " + endpoint); }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+  class ProductionPool {
+    // TODO: primary pool, replica pools, circuit breakers, retry config
+    ProductionPool(FakeClock clock) { throw new UnsupportedOperationException("TODO"); }
+
+    // Execute query với retry (chỉ idempotent)
+    <T> T executeWithRetry(String sql, boolean isIdempotent, Supplier<T> executor) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Borrow cho read (route đến replica healthy)
+    Connection borrowForRead() { throw new UnsupportedOperationException("TODO"); }
+
+    // Borrow cho write (route đến primary)
+    Connection borrowForWrite() { throw new UnsupportedOperationException("TODO"); }
+
+    void returnConn(Connection conn, boolean broken) { throw new UnsupportedOperationException("TODO"); }
+
+    // For test: set replica health
+    void setReplicaHealthy(String name, boolean healthy) { throw new UnsupportedOperationException("TODO"); }
+
+    // For test: get primary breaker state
+    BreakerState getPrimaryBreakerState() { throw new UnsupportedOperationException("TODO"); }
+  }
+
+final class Connection {
+    final int id;
+    final String endpoint; // "primary" hoặc "replica-1"
+    volatile boolean valid = true;
+    Connection(int id, String endpoint) { this.id = id; this.endpoint = endpoint; }
+    void close() { valid = false; }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static void assertTrue(boolean b, String msg) { if (!b) throw new AssertionError(msg); }
+    static void assertFalse(boolean b, String msg) { if (b) throw new AssertionError(msg); }
+
+    public static void main(String[] args) throws Exception {
+        check("retry succeeds on transient error then success", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            AtomicInteger attempts = new AtomicInteger(0);
+            String result = pool.executeWithRetry("SELECT 1", true, () -> {
+                attempts.incrementAndGet();
+                if (attempts.get() < 3) throw new TransientException() {};
+                return "ok";
+            });
+            eq("ok", result);
+            eq(3, attempts.get());
+        });
+
+        check("retry fails after maxRetries", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            AtomicInteger attempts = new AtomicInteger(0);
+            try {
+                pool.executeWithRetry("SELECT 1", true, () -> {
+                    attempts.incrementAndGet();
+                    throw new TransientException() {};
+                });
+                throw new AssertionError("should throw");
+            } catch (TransientException e) {
+                // ok
+            }
+            eq(4, attempts.get()); // 1 initial + 3 retries (maxRetries=3 default)
+        });
+
+        check("non-idempotent does not retry", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            AtomicInteger attempts = new AtomicInteger(0);
+            try {
+                pool.executeWithRetry("INSERT ...", false, () -> {
+                    attempts.incrementAndGet();
+                    throw new TransientException() {};
+                });
+                throw new AssertionError("should throw");
+            } catch (TransientException e) {
+                // ok
+            }
+            eq(1, attempts.get()); // chỉ 1 lần, không retry
+        });
+
+        check("circuit breaker opens after failure threshold", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            // primary pool: failureThreshold=3
+            for (int i = 0; i < 3; i++) {
+                try { pool.borrowForWrite(); pool.returnConn(new Connection(1, "primary"), true); } catch (Exception ignored) {}
+            }
+            // breaker should be OPEN
+            try {
+                pool.borrowForWrite();
+                throw new AssertionError("should throw CircuitOpenException");
+            } catch (CircuitOpenException e) {
+                // ok
+            }
+        });
+
+        check("circuit breaker half-open after resetTimeout", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            // trigger open
+            for (int i = 0; i < 3; i++) {
+                try { pool.borrowForWrite(); pool.returnConn(new Connection(1, "primary"), true); } catch (Exception ignored) {}
+            }
+            // breaker should be OPEN
+            try {
+                pool.borrowForWrite();
+                throw new AssertionError("should throw CircuitOpenException");
+            } catch (CircuitOpenException e) {
+                // ok
+            }
+            // wait resetTimeout (default 30s)
+            clock.tick(30_000);
+            // now HALF_OPEN, allow test requests
+            Connection c = pool.borrowForWrite(); // should succeed (half-open allows)
+            assertTrue(c != null, "half-open should allow request");
+            pool.returnConn(c, false);
+        });
+
+        check("circuit breaker closes after success threshold in half-open", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            // open it
+            for (int i = 0; i < 3; i++) {
+                try { pool.borrowForWrite(); pool.returnConn(new Connection(1, "primary"), true); } catch (Exception ignored) {}
+            }
+            clock.tick(30_000); // half-open
+            // successThreshold=3
+            for (int i = 0; i < 3; i++) {
+                Connection c = pool.borrowForWrite();
+                pool.returnConn(c, false);
+            }
+            // now should be CLOSED
+            eq(BreakerState.CLOSED, pool.getPrimaryBreakerState());
+        });
+
+        check("read routes to replica round-robin", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            Set<String> endpoints = new HashSet<>();
+            for (int i = 0; i < 10; i++) {
+                Connection c = pool.borrowForRead();
+                endpoints.add(c.endpoint);
+                pool.returnConn(c, false);
+            }
+            // should hit both replicas
+            assertTrue(endpoints.contains("replica-1") && endpoints.contains("replica-2"), "endpoints: " + endpoints);
+        });
+
+        check("unhealthy replica skipped", () -> {
+            FakeClock clock = new FakeClock();
+            ProductionPool pool = new ProductionPool(clock);
+            pool.setReplicaHealthy("replica-1", false);
+            for (int i = 0; i < 5; i++) {
+                Connection c = pool.borrowForRead();
+                eq("replica-2", c.endpoint); // only replica-2
+                pool.returnConn(c, false);
+            }
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.concurrent.locks.*;
+
+class TransientException extends RuntimeException {}
+
+enum BreakerState { CLOSED, OPEN, HALF_OPEN }
+
+final class CircuitBreaker {
+    private final int failureThreshold;
+    private final int successThreshold;
+    private final long resetTimeoutMs;
+    private final FakeClock clock;
+    private volatile BreakerState state = BreakerState.CLOSED;
+    private final AtomicInteger failureCount = new AtomicInteger(0);
+    private final AtomicInteger successCount = new AtomicInteger(0);
+    private volatile long lastFailureTime = 0;
+
+    CircuitBreaker(int failureThreshold, int successThreshold, long resetTimeoutMs, FakeClock clock) {
+        this.failureThreshold = failureThreshold;
+        this.successThreshold = successThreshold;
+        this.resetTimeoutMs = resetTimeoutMs;
+        this.clock = clock;
+    }
+
+    BreakerState getState() {
+        BreakerState current = state;
+        if (current == BreakerState.OPEN) {
+            if (clock.now() - lastFailureTime >= resetTimeoutMs) {
+                synchronized (this) {
+                    if (state == BreakerState.OPEN && clock.now() - lastFailureTime >= resetTimeoutMs) {
+                        state = BreakerState.HALF_OPEN;
+                        successCount.set(0);
+                    }
+                }
+            }
+        }
+        return state;
+    }
+
+    void recordSuccess() {
+        BreakerState s = getState();
+        if (s == BreakerState.HALF_OPEN) {
+            if (successCount.incrementAndGet() >= successThreshold) {
+                state = BreakerState.CLOSED;
+                failureCount.set(0);
+            }
+        } else if (s == BreakerState.CLOSED) {
+            failureCount.set(0);
+        }
+    }
+
+    void recordFailure() {
+        BreakerState s = getState();
+        if (s == BreakerState.HALF_OPEN) {
+            state = BreakerState.OPEN;
+            lastFailureTime = clock.now();
+        } else if (s == BreakerState.CLOSED) {
+            if (failureCount.incrementAndGet() >= failureThreshold) {
+                state = BreakerState.OPEN;
+                lastFailureTime = clock.now();
+            }
+        }
+    }
+
+    boolean allowRequest() {
+        return getState() != BreakerState.OPEN;
+    }
+}
+
+class CircuitOpenException extends RuntimeException {
+    CircuitOpenException(String endpoint) { super("Circuit open for " + endpoint); }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}
+
+class ReplicaEndpoint {
+    final String name;
+    final CircuitBreaker breaker;
+    volatile boolean healthy = true;
+    ReplicaEndpoint(String name, FakeClock clock) {
+        this.name = name;
+        this.breaker = new CircuitBreaker(3, 3, 30_000, clock);
+    }
+}
+
+class ProductionPool {
+    private final FakeClock clock;
+    private final CircuitBreaker primaryBreaker;
+    private final List<ReplicaEndpoint> replicas;
+    private final AtomicInteger replicaIndex = new AtomicInteger(0);
+    private final BlockingQueue<Connection> primaryFree = new LinkedBlockingQueue<>();
+    private final Map<String, BlockingQueue<Connection>> replicaFree = new ConcurrentHashMap<>();
+    private final AtomicInteger nextId = new AtomicInteger(0);
+    private final int maxRetries = 3;
+    private final long baseDelayMs = 100;
+    private final long maxDelayMs = 2000;
+    private final double jitterFactor = 0.25;
+
+    ProductionPool(FakeClock clock) {
+        this.clock = clock;
+        this.primaryBreaker = new CircuitBreaker(3, 3, 30_000, clock);
+        this.replicas = List.of(
+            new ReplicaEndpoint("replica-1", clock),
+            new ReplicaEndpoint("replica-2", clock)
+        );
+        for (ReplicaEndpoint r : replicas) {
+            replicaFree.put(r.name, new LinkedBlockingQueue<>());
+        }
+        // Pre-fill pools
+        for (int i = 0; i < 5; i++) primaryFree.offer(new Connection(nextId.incrementAndGet(), "primary"));
+        for (ReplicaEndpoint r : replicas) {
+            for (int i = 0; i < 5; i++) replicaFree.get(r.name).offer(new Connection(nextId.incrementAndGet(), r.name));
+        }
+    }
+
+    <T> T executeWithRetry(String sql, boolean isIdempotent, Supplier<T> executor) {
+        int attempt = 0;
+        while (true) {
+            try {
+                return executor.get();
+            } catch (TransientException e) {
+                if (!isIdempotent || attempt >= maxRetries) throw e;
+                attempt++;
+                long delay = Math.min(baseDelayMs * (1L << (attempt - 1)), maxDelayMs);
+                long jitter = (long) (delay * jitterFactor * (Math.random() * 2 - 1));
+                try { Thread.sleep(delay + jitter); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new RuntimeException(ie); }
+            }
+        }
+    }
+
+    Connection borrowForRead() {
+        // Round-robin healthy replicas
+        int startIdx = replicaIndex.getAndIncrement();
+        for (int i = 0; i < replicas.size(); i++) {
+            int idx = (startIdx + i) % replicas.size();
+            ReplicaEndpoint r = replicas.get(idx);
+            if (r.healthy && r.breaker.allowRequest()) {
+                Connection c = replicaFree.get(r.name).poll();
+                if (c == null) c = new Connection(nextId.incrementAndGet(), r.name);
+                return c;
+            }
+        }
+        throw new IllegalStateException("No healthy replica available");
+    }
+
+    Connection borrowForWrite() {
+        if (!primaryBreaker.allowRequest()) {
+            throw new CircuitOpenException("primary");
+        }
+        Connection c = primaryFree.poll();
+        if (c == null) c = new Connection(nextId.incrementAndGet(), "primary");
+        return c;
+    }
+
+    void returnConn(Connection conn, boolean broken) {
+        if (conn == null || !conn.valid) return;
+        if (broken) {
+            conn.close();
+            // Record failure for breaker
+            if ("primary".equals(conn.endpoint)) primaryBreaker.recordFailure();
+            else {
+                ReplicaEndpoint r = replicas.stream().filter(x -> x.name.equals(conn.endpoint)).findFirst().orElse(null);
+                if (r != null) r.breaker.recordFailure();
+            }
+            return;
+        }
+        // Record success
+        if ("primary".equals(conn.endpoint)) primaryBreaker.recordSuccess();
+        else {
+            ReplicaEndpoint r = replicas.stream().filter(x -> x.name.equals(conn.endpoint)).findFirst().orElse(null);
+            if (r != null) r.breaker.recordSuccess();
+        }
+        if ("primary".equals(conn.endpoint)) primaryFree.offer(conn);
+        else replicaFree.get(conn.endpoint).offer(conn);
+    }
+
+    void setReplicaHealthy(String name, boolean healthy) {
+        replicas.stream().filter(r -> r.name.equals(name)).findFirst().ifPresent(r -> r.healthy = healthy);
+    }
+
+    BreakerState getPrimaryBreakerState() { return primaryBreaker.getState(); }
+}
+
+final class Connection {
+    final int id;
+    final String endpoint;
+    volatile boolean valid = true;
+    Connection(int id, String endpoint) { this.id = id; this.endpoint = endpoint; }
+    void close() { valid = false; }
+}`,
+      hints: [
+        'Retry: vòng lặp while(true), attempt++, delay = min(base * 2^(attempt-1), maxDelay), jitter = delay * factor * (random*2-1). Chỉ retry khi isIdempotent && attempt < maxRetries.',
+        'CircuitBreaker: state CLOSED/OPEN/HALF_OPEN. Failure threshold -> OPEN. OPEN + resetTimeout -> HALF_OPEN. HALF_OPEN + successThreshold -> CLOSED. HALF_OPEN + 1 failure -> OPEN.',
+        'getState() phải check transition OPEN -> HALF_OPEN dựa trên clock.now() - lastFailureTime >= resetTimeoutMs.',
+        'Round-robin replica: AtomicInteger index, modulo replicas.size(). Bỏ qua replica không healthy hoặc breaker OPEN.',
+        'borrowForWrite check primaryBreaker.allowRequest() trước, throw CircuitOpenException nếu OPEN.',
+        'returnConn: broken=true -> recordFailure cho breaker tương ứng; broken=false -> recordSuccess. Sau đó offer về queue đúng pool.'
+      ],
+      explain: `Bài tập kết hợp **ba pattern production** quan trọng vào một pool:
+
+1. **Retry với exponential backoff + jitter**: Xử lý transient error (deadlock, network blip) mà không làm tràn pool. Key points: chỉ retry idempotent, delay tăng gấp đôi, jitter ±25% ngăn thundering herd. Test dùng FakeClock tick để verify delay logic (không sleep thật).
+
+2. **Circuit breaker per endpoint**: Bảo vệ DB khi overload. State machine: CLOSED -> (failureThreshold) -> OPEN -> (resetTimeout) -> HALF_OPEN -> (successThreshold) -> CLOSED. Fail fast khi OPEN (ném CircuitOpenException) thay vì block thread trong pool. Test verify state transition bằng FakeClock tick.
+
+3. **Read/write routing**: Tách primary (write) và replica (read). Round-robin healthy replica. Health check (lag > threshold -> unhealthy). Test verify routing distribution và unhealthy skip.
+
+**Thread-safety**: CircuitBreaker dùng volatile state + AtomicInteger counters + synchronized cho state transition. Pool dùng ConcurrentHashMap, BlockingQueue, AtomicInteger.
+
+**Fake clock**: Cho phép test time-based behavior (resetTimeout) deterministic, không flaky.
+
+**Lỗi hay gặp:**
+- Quên check isIdempotent trước khi retry -> duplicate write.
+- CircuitBreaker getState() không auto-transition OPEN->HALF_OPEN -> breaker kẹt OPEN mãi.
+- Round-robin không skip unhealthy replica -> request route đến replica down.
+- returnConn không record success/failure cho breaker -> breaker không bao giờ chuyển state.
+- Jitter tính sai (âm hoặc quá lớn) -> delay bất thường.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Retry với exponential backoff + jitter chỉ áp dụng cho operation nào?',
+      options: ['Tất cả operation', 'Chỉ idempotent (SELECT, PUT/DELETE idempotent)', 'Chỉ non-idempotent', 'Chỉ transaction'],
+      answer: 1,
+      explain: 'Chỉ retry idempotent operation. Non-idempotent (INSERT, UPDATE không có idempotency key) retry có thể gây duplicate side-effect (đặt hàng 2 lần, trừ tiền 2 lần).'
+    },
+    {
+      q: 'Circuit breaker 3 state cơ bản là gì?',
+      options: ['OPEN, CLOSED, HALF_OPEN', 'ACTIVE, INACTIVE, PENDING', 'HEALTHY, DEGRADED, DOWN', 'ALLOW, DENY, TEST'],
+      answer: 0,
+      explain: 'CLOSED (bình thường, cho request), OPEN (fail fast, chặn request), HALF_OPEN (cho vài request test để xem đã recover chưa).'
+    },
+    {
+      q: 'Read replica lag gây vấn đề gì chính?',
+      options: ['Connection leak', 'Stale read (đọc data cũ chưa sync từ primary)', 'Deadlock', 'Connection timeout'],
+      answer: 1,
+      explain: 'Replica async replication -> có lag. Query đọc trên replica có thể thấy data cũ (chưa apply write vừa xong trên primary). Các query cần strong consistency (đọc sau ghi ngay) phải route về primary.'
+    },
+    {
+      q: 'Multi-tenant pool: shared pool + per-tenant quota so với partitioned pool khác nhau như thế nào?',
+      options: ['Shared pool isolation tốt hơn', 'Partitioned pool hiệu quả slot hơn', 'Shared pool hiệu quả slot hơn, partitioned isolation tốt hơn đơn giản hơn', 'Giống nhau'],
+      answer: 2,
+      explain: 'Shared pool: tenant chia sẻ slot, quota mềm, hiệu quả slot cao hơn nhưng cần fairness logic. Partitioned: mỗi tenant có partition cố định, isolation tốt, đơn giản, nhưng waste slot khi tenant idle.'
+    }
+  ],
+  related: ['osnet-004', 'osnet-006'],
+  tags: ['connection pool', 'retry', 'exponential backoff', 'jitter', 'circuit breaker', 'read/write split', 'multi-tenant', 'replica lag', 'idempotency', 'HikariCP', 'Resilience4j']
+},
+{
+  id: 'lesson-osnet-011',
+  track: 'osnet', order: 11,
+  title: 'I/O multiplexing nâng cao: zero-copy, sendfile, mmap và io_uring',
+  level: 'lead',
+  minutes: 45,
+  goals: [
+    'Hiểu zero-copy: tránh copy dữ liệu giữa kernel space và user space nhiều lần',
+    'Mô phỏng sendfile / FileChannel.transferTo: truyền file trực tiếp kernel->kernel qua socket',
+    'Hiểu memory-mapped I/O (mmap): map file vào virtual memory, truy cập như array',
+    'Biết io_uring (Linux 5.1+): async I/O thực sự, submission/completion queue, so sánh với epoll'
+  ],
+  body: `### Tóm tắt
+I/O truyền thống (read/write) copy dữ liệu **4 lần** giữa disk -> kernel -> user -> kernel -> NIC. **Zero-copy** với sendfile giảm xuống **3 lần di chuyển** (disk -> kernel buffer -> socket buffer -> NIC, bỏ qua user space), hoặc chỉ còn 2 lần DMA khi NIC hỗ trợ scatter-gather (0 lần CPU copy). Ba kỹ thuật cốt lõi: (1) **sendfile / transferTo** – kernel copy trực tiếp file descriptor đến socket descriptor, (2) **mmap** – map file vào virtual address space, truy cập như byte[], page fault load từ disk, (3) **io_uring** – Linux 5.1+, unified async I/O interface dùng shared memory ring buffer (submission queue + completion queue), thay thế epoll + aio. Bài học mô phỏng ba kỹ thuật này bằng Java thuần (FileChannel, MappedByteBuffer, mô phỏng io_uring ring buffer).
+
+### Hiểu nhanh: ví dụ đời thường
+**Traditional read/write** = nhân viên kho (kernel) lấy hàng từ kệ (disk) -> đưa cho bạn (user space) -> bạn mang ra xe tải (NIC) -> 4 lần chuyền hàng. **sendfile** = nhân viên kho đưa hàng trực tiếp từ kệ lên xe tải, bạn không đụng tới hàng. **mmap** = bạn có chìa khóa kho, tự vào lấy hàng khi cần (page fault = đi lấy hàng), hàng nằm ở chỗ bạn nhìn thấy (virtual memory). **io_uring** = bạn để danh sách việc (submission queue) ở cửa kho, nhân viên làm xong bỏ kết quả vào hộp hoàn thành (completion queue), bạn không cần đứng chờ (epoll) hay nhờ người trung gian (aio).
+
+### Traditional I/O path (4 copies)
+~~~text
+Disk -> (DMA) -> Kernel Read Buffer -> (CPU copy) -> User Buffer -> (CPU copy) -> Kernel Socket Buffer -> (DMA) -> NIC
+     1                    2                    3                    4
+~~~
+- **Copy 1 (DMA)**: Disk controller -> Kernel read buffer.
+- **Copy 2 (CPU)**: Kernel read buffer -> User buffer (read()).
+- **Copy 3 (CPU)**: User buffer -> Kernel socket buffer (write()).
+- **Copy 4 (DMA)**: Kernel socket buffer -> NIC.
+
+### Zero-copy với sendfile / FileChannel.transferTo
+{{sendfile()}} (Linux syscall) hoặc {{FileChannel.transferTo()}} (Java NIO) cho phép kernel copy dữ liệu **trực tiếp từ file descriptor đến socket descriptor** trong kernel space, **bỏ qua user buffer**.
+
+~~~text
+Disk -> (DMA) -> Kernel Read Buffer -> (CPU copy trong kernel) -> Kernel Socket Buffer -> (DMA) -> NIC
+     1                              2 (kernel-only)                     3
+~~~
+Giảm từ 4 xuống **3 lần di chuyển**: copy 2 và 3 gộp thành 1 kernel-internal copy, không đi qua user space nên bớt context switch và cache pollution. Nếu NIC hỗ trợ scatter-gather DMA thì CPU copy này cũng biến mất (chỉ còn 2 lần DMA).
+
+**Java NIO**:
+~~~java
+FileChannel in = FileChannel.open(Paths.get("large.iso"), StandardOpenOption.READ);
+SocketChannel out = SocketChannel.open(new InetSocketAddress("host", 8080));
+// transferTo có thể transfer một phần, trả về số byte đã transfer, gọi loop cho đến hết
+long position = 0;
+long count = in.size();
+while (position < count) {
+    position += in.transferTo(position, count - position, out);
+}
+~~~
+**Lưu ý**: transferTo có thể không transfer hết một lần (partial), phải loop. Trên Linux hiện đại, sendfile có thể dùng **DMA gather copy** (scatter/gather) -> **0 CPU copy** nếu NIC hỗ trợ (zero-copy thực sự ở tầng CPU).
+
+### Memory-mapped I/O (mmap)
+{{mmap()}} map một file (hoặc một phần) vào **virtual address space** của process. Truy cập memory tại address đó -> **page fault** -> kernel load page từ disk -> trả về. Giống như file được load lazy vào RAM.
+
+~~~java
+FileChannel fc = FileChannel.open(Paths.get("data.bin"), StandardOpenOption.READ);
+MappedByteBuffer mb = fc.map(FileChannel.MapMode.READ_ONLY, 0, fc.size());
+// Truy cập như byte array
+byte b = mb.get(1000); // page fault nếu page chưa load
+~~~
+
+**Ưu điểm**:
+- Không syscall read/write cho mỗi truy cập (sau page fault đầu tiên).
+- OS quản lý paging, evict page khi memory pressure (LRU).
+- Huge file (TB) chỉ map phần cần, không load hết vào RAM.
+
+**Nhược điểm**:
+- Page fault blocking (minor fault) -> latency spike không đoán trước.
+- {{MappedByteBuffer}} không có API unmap chuẩn trên Java 17 (Foreign Function & Memory API chỉ có từ JDK 22; trước đó muốn unmap phải hack vào internals, không nên dùng trong production).
+- Chỉ hiệu quả cho **random access** hoặc **sequential read lớn** (OS read-ahead).
+
+### io_uring: Async I/O thực sự cho Linux (5.1+)
+Truyền thống: **epoll** (readiness notification) + **blocking read/write** hoặc **aio** (POSIX AIO, kém hiệu năng, ít dùng). **io_uring** (Jens Axboe, merged Linux 5.1) mang **completion-based async I/O** thống nhất cho file, network, timer,...
+
+**Cấu trúc**: Hai **ring buffer** shared memory giữa user-space và kernel:
+- **Submission Queue (SQ)**: user-space đẩy {{struct io_uring_sqe}} (I/O request: read, write, accept, connect, timeout, fsync...).
+- **Completion Queue (CQ)**: kernel đẩy {{struct io_uring_cqe}} (result: res, flags, user_data).
+
+**Workflow**:
+1. App setup io_uring ({{io_uring_setup}}): tạo SQ, CQ shared memory.
+2. App fill SQE ({{io_uring_prep_read}}, {{io_uring_prep_write}}, {{io_uring_prep_accept}}...), gán {{user_data}} (pointer to callback/context).
+3. App {{io_uring_submit}}: kernel xử lý SQE (có thể batch).
+4. Kernel hoàn thành -> fill CQE.
+5. App {{io_uring_peek_cqe}} / {{io_uring_wait_cqe}} lấy kết quả, chạy callback.
+
+**Ưu điểm so với epoll**:
+- **Unified interface**: file I/O, network, timer, poll... tất cả qua một ring buffer.
+- **True async**: submit -> không block, completion sau. Epoll chỉ báo "sẵn sàng đọc", vẫn phải gọi read() (có thể block nếu không dùng non-blocking fd).
+- **Batching**: submit nhiều SQE một lần, kernel xử lý batch.
+- **Zero-copy potential**: {{IORING_OP_SPLICE}}, {{IORING_OP_SENDFILE}} built-in.
+- **Buffer registration**: {{IORING_REGISTER_BUFFERS}} đăng ký user buffer -> kernel DMA trực tiếp vào buffer đó (zero-copy true).
+
+**Java bindings**: Chưa có trong JDK chuẩn. Thư viện: **netty-incubator-transport-io_uring** (transport incubator của Netty), **uring-java**, **jio_uring**. Virtual threads (JDK 21) + epoll vẫn phổ biến hơn do maturity.
+
+### So sánh: epoll vs io_uring
+| Tiêu chí | epoll (readiness) | io_uring (completion) |
+|---|---|---|
+| **Model** | "Cho biết khi nào có thể read/write" | "Cho biết khi nào read/write xong" |
+| **File I/O** | Không hỗ trợ (blocking) | **Hỗ trợ đầy đủ** (async read/write/fsync) |
+| **Syscall per I/O** | 2 (epoll_wait + read/write) | 1 (submit) + 0 (peek CQE, batched) |
+| **Batching** | Không | Có (SQE batch) |
+| **Buffer registration** | Không | Có (IORING_REGISTER_BUFFERS) |
+| **Maturity** | Rất cao (mọi OS) | Linux 5.1+, mới, ít bug hơn theo thời gian |
+
+### Ví dụ đời thực
+**Video streaming service** phục vụ file 10GB cho 10k client:
+- **Traditional**: read() -> user buffer -> write() -> 4 copy, CPU 100% ở copy, context switch khủng.
+- **sendfile**: transferTo() -> 2 copy (hoặc 0 copy với NIC support), CPU ~10%, throughput 10Gbps+.
+- **mmap**: Map file, HTTP range request -> mb.get(offset) -> page fault load chunk -> write() (vẫn 1 copy user->kernel). Phù hợp random seek.
+- **io_uring**: Submit read + write SQE batch, kernel DMA trực tiếp disk->socket (với registered buffer), true async, CPU ~5%, latency thấp nhất.
+
+Kết quả production: Nginx/OpenResty (bản có io_uring) hoặc Netty io_uring transport có thể giảm CPU đáng kể so với epoll sendfile cho video streaming, tuỳ workload.
+
+### Lỗi thường gặp
+- **sendfile không loop partial transfer** -> transfer không hết file.
+- **mmap huge file không close/unmap** -> virtual memory leak, OOM.
+- **mmap dùng cho sequential read nhỏ** -> page fault overhead lớn hơn read-ahead + read().
+- **io_uring dùng mà không register buffers** -> vẫn có copy user<->kernel.
+- **io_uring submit quá nhiều SQE không đợi CQE** -> SQ full, kernel drop hoặc block.
+- **Quên handle CQE error (res < 0)** -> bỏ lỗi I/O thầm lặng.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Traditional read/write có bao nhiêu copy?** → 4 (disk->kernel, kernel->user, user->kernel, kernel->NIC).
+2. **sendfile giảm copy như thế nào?** → Kernel copy trực tiếp file descriptor -> socket descriptor, bỏ qua user buffer. Giảm 4->3 lần di chuyển (0 CPU copy nếu NIC hỗ trợ DMA gather).
+3. **mmap ưu điểm chính là gì?** → Truy cập file như memory array, OS quản lý paging, không syscall cho mỗi read.
+4. **io_uring khác epoll cốt lõi ở đâu?** → epoll = readiness notification (cần read() tiếp); io_uring = completion-based async (submit -> done callback). io_uring hỗ trợ file I/O async, epoll không.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Vì sao Nginx dùng sendfile?", "mmap có zero-copy không?", "io_uring là gì, khác epoll như thế nào?", "Zero-copy trong Java làm sao?". Trả lời senior: nêu rõ **4 copy path**, **sendfile/transferTo kernel-only copy**, **mmap page fault + OS paging**, **io_uring unified async completion-based với SQ/CQ ring buffer**, và biết **Java dùng FileChannel.transferTo, MappedByteBuffer, Netty io_uring transport**. Bài tập dưới đây bắt bạn mô phỏng sendfile transfer loop, mmap page fault counter, và io_uring ring buffer submit/complete.`,
+  exercises: [
+    {
+      title: 'Mô phỏng sendfile transfer loop, mmap page fault và io_uring ring buffer',
+      prompt: `Viết 3 class mô phỏng ba kỹ thuật zero-copy/async I/O:
+
+1. **SendfileSimulator**: mô phỏng {{FileChannel.transferTo}} loop với partial transfer.
+   - {{transferFile(fileSize, socketBufSize, chunkSize)}}: giả lập file chia thành các chunk {{chunkSize}}, socket buffer limit {{socketBufSize}}. Mỗi lần transferTo gửi tối đa {{min(remaining, chunkSize, socketBufSpace)}}; sau mỗi syscall giả lập socket được drain hết. Một lần gửi là **partial** khi gửi ít hơn {{min(remainingTrướcKhiGửi, chunkSize)}} (bị socket buffer giới hạn). Trả về {{TransferResult}} (totalBytes, syscallCount, partialCount).
+
+2. **MmapSimulator**: mô phỏng {{MappedByteBuffer}} page fault.
+   - {{map(fileSize, pageSize)}}: tạo virtual memory map.
+   - {{access(offset)}}: truy cập byte tại offset. Nếu page chứa offset chưa load -> {{pageFault++}}, load page (giả lập: mark page loaded).
+   - {{getPageFaultCount()}}, {{getLoadedPages()}}.
+
+3. **IoUringSimulator**: mô phỏng io_uring submission/completion queue.
+   - {{submit(op, bufferId, offset, length, userData)}}: thêm SQE vào submission queue (ring buffer fixed size).
+   - {{submitBatch(list)}}: submit nhiều SQE một lần.
+   - {{processCompletions()}}: kernel xử lý tất cả SQE pending, tạo CQE (giả lập: completed ngay, res = length).
+   - {{peekCompletion()}}: lấy CQE tiếp theo (non-blocking), trả về {{Completion}} (userData, res, flags).
+   - SQ/CQ là ring buffer dung lượng đúng {{ringSize}} (array + head/tail **chạy tự do**, index = {{& mask}}, pending = {{tail - head}}). SQ đầy khi pending == ringSize. Nếu CQ đầy thì {{processCompletions}} dừng, SQE còn lại ở nguyên trong SQ.
+
+Class helper:
+~~~java
+record TransferResult(long totalBytes, int syscallCount, int partialCount) {}
+record Completion(long userData, int res, int flags) {}
+
+enum IoUringOp { READ, WRITE, ACCEPT, CONNECT, TIMEOUT, SPLICE }
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+record TransferResult(long totalBytes, int syscallCount, int partialCount) {}
+record Completion(long userData, int res, int flags) {}
+record Sqe(IoUringOp op, int bufferId, long offset, int length, long userData) {}
+
+enum IoUringOp { READ, WRITE, ACCEPT, CONNECT, TIMEOUT, SPLICE }
+
+class SendfileSimulator {
+    TransferResult transferFile(long fileSize, int socketBufSize, int chunkSize) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class MmapSimulator {
+    private final int pageSize;
+    private final long fileSize;
+    private final BitSet loadedPages;
+    private int pageFaults = 0;
+
+    MmapSimulator(long fileSize, int pageSize) {
+        this.fileSize = fileSize;
+        this.pageSize = pageSize;
+        this.loadedPages = new BitSet((int) ((fileSize + pageSize - 1) / pageSize));
+    }
+
+    byte access(long offset) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getPageFaultCount() { return pageFaults; }
+    int getLoadedPages() { return loadedPages.cardinality(); }
+}
+
+class IoUringSimulator {
+    private final int ringSize;
+    private final Sqe[] sq;
+    private final Completion[] cq;
+    private int sqHead = 0, sqTail = 0;
+    private int cqHead = 0, cqTail = 0;
+
+    IoUringSimulator(int ringSize) {
+        this.ringSize = ringSize;
+        this.sq = new Sqe[ringSize];
+        this.cq = new Completion[ringSize];
+    }
+
+    // Thêm SQE, trả về true nếu thành công, false nếu SQ full
+    boolean submit(IoUringOp op, int bufferId, long offset, int length, long userData) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Submit nhiều SQE, trả về số lượng đã submit
+    int submitBatch(List<Sqe> sqes) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Kernel xử lý tất cả SQE pending -> tạo CQE
+    void processCompletions() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Lấy CQE tiếp theo, null nếu CQ empty
+    Completion peekCompletion() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int getSqPending() { return sqTail - sqHead; }
+    int getCqPending() { return cqTail - cqHead; }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static void assertTrue(boolean b, String msg) { if (!b) throw new AssertionError(msg); }
+    static void assertFalse(boolean b, String msg) { if (b) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        check("sendfile: partial transfers when socket buffer small", () -> {
+            SendfileSimulator sim = new SendfileSimulator();
+            // file 100KB, socket buffer 16KB, chunk 64KB -> mỗi transferTo tối đa 16KB
+            TransferResult r = sim.transferFile(100 * 1024, 16 * 1024, 64 * 1024);
+            eq(100L * 1024, r.totalBytes());
+            eq(7, r.syscallCount());   // 6 lần 16KB + 1 lần 4KB
+            eq(6, r.partialCount());   // 6 lần đầu bị socket buffer cắt ngắn; lần cuối gửi hết phần còn lại
+        });
+
+        check("sendfile: large socket buffer = fewer syscalls", () -> {
+            SendfileSimulator sim = new SendfileSimulator();
+            TransferResult r = sim.transferFile(100 * 1024, 128 * 1024, 64 * 1024); // socket buf > file
+            eq(100L * 1024, r.totalBytes());
+            eq(2, r.syscallCount()); // 2 chunks of 64KB
+            eq(0, r.partialCount());
+        });
+
+        check("mmap: page fault on first access to page", () -> {
+            MmapSimulator sim = new MmapSimulator(64 * 1024, 4 * 1024); // 64KB file, 4KB page = 16 pages
+            sim.access(0);      // page 0
+            sim.access(100);    // page 0 (cached)
+            sim.access(4096);   // page 1
+            sim.access(8192);   // page 2
+            eq(3, sim.getPageFaultCount());
+            eq(3, sim.getLoadedPages());
+        });
+
+        check("mmap: sequential access loads pages progressively", () -> {
+            MmapSimulator sim = new MmapSimulator(16 * 1024, 4 * 1024);
+            for (int i = 0; i < 16 * 1024; i += 4096) {
+                sim.access(i); // each page once
+            }
+            eq(4, sim.getPageFaultCount());
+            eq(4, sim.getLoadedPages());
+        });
+
+        check("io_uring: submit and process completions", () -> {
+            IoUringSimulator ring = new IoUringSimulator(8);
+            ring.submit(IoUringOp.READ, 1, 0, 1024, 100);
+            ring.submit(IoUringOp.WRITE, 2, 0, 512, 200);
+            eq(2, ring.getSqPending());
+            ring.processCompletions();
+            eq(0, ring.getSqPending());
+            eq(2, ring.getCqPending());
+            Completion c1 = ring.peekCompletion();
+            Completion c2 = ring.peekCompletion();
+            eq(100L, c1.userData());
+            eq(1024, c1.res());
+            eq(200L, c2.userData());
+            eq(512, c2.res());
+            eq(null, ring.peekCompletion()); // empty
+        });
+
+        check("io_uring: ring buffer wrap-around", () -> {
+            IoUringSimulator ring = new IoUringSimulator(4);
+            for (int i = 0; i < 4; i++) assertTrue(ring.submit(IoUringOp.READ, i, 0, 100, i), "submit " + i);
+            assertFalse(ring.submit(IoUringOp.READ, 99, 0, 100, 99), "SQ should be full");
+            eq(4, ring.getSqPending());
+            ring.processCompletions();
+            eq(0, ring.getSqPending());
+            eq(0L, ring.peekCompletion().userData());
+            eq(1L, ring.peekCompletion().userData());
+            // SQ trống nên nhận thêm 4 SQE: index vòng qua đầu mảng (wrap-around)
+            for (int i = 10; i < 14; i++) assertTrue(ring.submit(IoUringOp.WRITE, i, 0, 100, i), "submit " + i);
+            assertFalse(ring.submit(IoUringOp.WRITE, 14, 0, 100, 14), "SQ full again");
+            // CQ còn 2 CQE chưa lấy -> chỉ còn chỗ cho 2 CQE nữa, 2 SQE ở lại trong SQ
+            ring.processCompletions();
+            eq(2, ring.getSqPending());
+            eq(4, ring.getCqPending());
+            long[] order = new long[4];
+            for (int i = 0; i < 4; i++) order[i] = ring.peekCompletion().userData();
+            eq(List.of(2L, 3L, 10L, 11L), List.of(order[0], order[1], order[2], order[3]));
+            ring.processCompletions();
+            eq(12L, ring.peekCompletion().userData());
+            eq(13L, ring.peekCompletion().userData());
+            eq(null, ring.peekCompletion());
+        });
+
+        check("io_uring: batch submit", () -> {
+            IoUringSimulator ring = new IoUringSimulator(16);
+            List<Sqe> batch = List.of(
+                new Sqe(IoUringOp.READ, 1, 0, 100, 1),
+                new Sqe(IoUringOp.READ, 2, 0, 200, 2),
+                new Sqe(IoUringOp.WRITE, 3, 0, 300, 3)
+            );
+            eq(3, ring.submitBatch(batch));
+            eq(3, ring.getSqPending());
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+record TransferResult(long totalBytes, int syscallCount, int partialCount) {}
+record Completion(long userData, int res, int flags) {}
+record Sqe(IoUringOp op, int bufferId, long offset, int length, long userData) {}
+
+enum IoUringOp { READ, WRITE, ACCEPT, CONNECT, TIMEOUT, SPLICE }
+
+class SendfileSimulator {
+    TransferResult transferFile(long fileSize, int socketBufSize, int chunkSize) {
+        long remaining = fileSize;
+        long position = 0;
+        int syscallCount = 0;
+        int partialCount = 0;
+        int socketBufUsed = 0;
+
+        while (remaining > 0) {
+            // Socket buffer space available
+            int socketBufSpace = socketBufSize - socketBufUsed;
+            if (socketBufSpace <= 0) {
+                // Socket buffer full, would block in reality; here we assume drain happens
+                socketBufUsed = 0; // simplified: drain after each syscall
+                socketBufSpace = socketBufSize;
+            }
+
+            // transferTo can send at most chunkSize, but limited by socket buffer space and remaining
+            long canSend = Math.min(remaining, Math.min(chunkSize, socketBufSpace));
+            if (canSend <= 0) break;
+
+            remaining -= canSend;
+            position += canSend;
+            socketBufUsed += canSend;
+            syscallCount++;
+
+            if (canSend < chunkSize && canSend < remaining + canSend) {
+                // partial transfer (limited by socket buffer)
+                partialCount++;
+            }
+        }
+
+        return new TransferResult(fileSize - remaining, syscallCount, partialCount);
+    }
+}
+
+class MmapSimulator {
+    private final int pageSize;
+    private final long fileSize;
+    private final BitSet loadedPages;
+    private int pageFaults = 0;
+
+    MmapSimulator(long fileSize, int pageSize) {
+        this.fileSize = fileSize;
+        this.pageSize = pageSize;
+        int numPages = (int) ((fileSize + pageSize - 1) / pageSize);
+        this.loadedPages = new BitSet(numPages);
+    }
+
+    byte access(long offset) {
+        if (offset < 0 || offset >= fileSize) throw new IndexOutOfBoundsException();
+        int pageIndex = (int) (offset / pageSize);
+        if (!loadedPages.get(pageIndex)) {
+            loadedPages.set(pageIndex);
+            pageFaults++;
+        }
+        // Return dummy byte
+        return (byte) (offset & 0xFF);
+    }
+
+    int getPageFaultCount() { return pageFaults; }
+    int getLoadedPages() { return loadedPages.cardinality(); }
+}
+
+class IoUringSimulator {
+    private final int ringSize;
+    private final int mask;
+    private final Sqe[] sq;
+    private final Completion[] cq;
+    private int sqHead = 0, sqTail = 0;
+    private int cqHead = 0, cqTail = 0;
+
+    IoUringSimulator(int ringSize) {
+        if ((ringSize & (ringSize - 1)) != 0) throw new IllegalArgumentException("ringSize must be power of 2");
+        this.ringSize = ringSize;
+        this.mask = ringSize - 1;
+        this.sq = new Sqe[ringSize];
+        this.cq = new Completion[ringSize];
+    }
+
+    boolean submit(IoUringOp op, int bufferId, long offset, int length, long userData) {
+        if (sqTail - sqHead == ringSize) return false; // full: head/tail chạy tự do nên dùng được đủ ringSize slot
+        sq[sqTail & mask] = new Sqe(op, bufferId, offset, length, userData);
+        sqTail++;
+        return true;
+    }
+
+    int submitBatch(List<Sqe> sqes) {
+        int count = 0;
+        for (Sqe sqe : sqes) {
+            if (submit(sqe.op(), sqe.bufferId(), sqe.offset(), sqe.length(), sqe.userData())) {
+                count++;
+            } else {
+                break; // SQ full
+            }
+        }
+        return count;
+    }
+
+    void processCompletions() {
+        while (sqHead != sqTail) {
+            if (cqTail - cqHead == ringSize) break; // CQ đầy: SQE còn lại chờ ở SQ cho tới khi app lấy bớt CQE
+            Sqe sqe = sq[sqHead & mask];
+            sqHead++;
+            // Giả lập kernel: hoàn thành ngay, res = length
+            cq[cqTail & mask] = new Completion(sqe.userData(), sqe.length(), 0);
+            cqTail++;
+        }
+    }
+
+    Completion peekCompletion() {
+        if (cqHead == cqTail) return null;
+        Completion c = cq[cqHead & mask];
+        cqHead++;
+        return c;
+    }
+
+    int getSqPending() { return sqTail - sqHead; }
+    int getCqPending() { return cqTail - cqHead; }
+}`,
+      hints: [
+        'SendfileSimulator: loop while remaining > 0. Mỗi lần: socketBufSpace = socketBufSize - socketBufUsed. canSend = min(remaining, chunkSize, socketBufSpace). Nếu canSend < min(remaining trước khi gửi, chunkSize) -> partialCount++. socketBufUsed += canSend. Sau mỗi syscall giả lập drain socketBufUsed = 0 (hoặc keep track).',
+        'MmapSimulator: pageIndex = offset / pageSize. BitSet loadedPages. Nếu !loadedPages.get(pageIndex) -> pageFaults++, loadedPages.set(pageIndex).',
+        'IoUringSimulator: ring size power-of-2, mask = size-1. head/tail là bộ đếm chạy tự do (chỉ tăng), slot = counter & mask. submit: đầy khi tail - head == ringSize. processCompletions: lấy SQE từ SQ -> ghi CQE, dừng khi CQ đầy. peekCompletion: rỗng khi head == tail.',
+        'Ring buffer wrap: dùng & mask thay vì % size cho hiệu năng. Full khi tail - head == ringSize, empty khi head == tail (kiểu free-running counter như io_uring thật nên dùng được toàn bộ ringSize slot).'
+      ],
+      explain: `Bài tập mô phỏng **ba kỹ thuật zero-copy/async I/O** cốt lõi:
+
+1. **SendfileSimulator**: Minh hoạ **transferTo loop với partial transfer**. Thực tế {{transferTo}} có thể không transfer hết một lần do socket buffer đầy (non-blocking) hoặc kernel limit. Phải loop cho đến khi hết file. Test verify: socket buffer nhỏ -> nhiều syscall + partial; socket buffer lớn -> ít syscall, không partial.
+
+2. **MmapSimulator**: Minh hoạ **page fault trên demand paging**. {{MappedByteBuffer}} truy cập offset -> pageIndex = offset/pageSize. Page chưa load -> minor page fault -> kernel load page từ disk -> mark loaded. Lần sau truy cập cùng page -> không fault. Test verify: random access chỉ fault page đầu tiên mỗi page, sequential access fault lần lượt.
+
+3. **IoUringSimulator**: Minh hoạ **io_uring ring buffer (SQ/CQ)**. Submission Queue (SQ) và Completion Queue (CQ) đều là **ring buffer power-of-2** (array + head/tail + mask). {{submit}} push SQE, {{processCompletions}} kernel xử lý tất cả SQE pending -> push CQE, {{peekCompletion}} pop CQE. Test verify: submit/process/peek cycle, ring wrap-around, batch submit.
+
+**Thread-safety**: IoUringSimulator single-threaded (event loop style). Production io_uring có SQ polling (kernel thread poll SQ) hoặc multi-shot submission.
+
+**Lỗi hay gặp:**
+- Sendfile: quên loop partial transfer -> transfer không hết file.
+- Mmap: không dùng BitSet/boolean[] track loaded page -> page fault count sai.
+- IoUring: ring size không power-of-2 -> mask logic sai. Full/empty condition sai (với bộ đếm chạy tự do: full khi tail - head == ringSize, empty khi head == tail). processCompletions không drain hết SQ -> SQE bị bỏ sót.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Traditional read/write copy dữ liệu bao nhiêu lần giữa disk và NIC?',
+      options: ['2', '3', '4', '5'],
+      answer: 2,
+      explain: '4 copy: (1) Disk->Kernel read buffer (DMA), (2) Kernel->User buffer (CPU), (3) User->Kernel socket buffer (CPU), (4) Kernel socket buffer->NIC (DMA).'
+    },
+    {
+      q: 'sendfile / FileChannel.transferTo giảm copy như thế nào?',
+      options: ['Bỏ qua kernel buffer', 'Kernel copy trực tiếp file descriptor -> socket descriptor, bỏ qua user buffer', 'Dùng user buffer nhưng nhanh hơn', 'Compress dữ liệu trước khi copy'],
+      answer: 1,
+      explain: 'sendfile cho phép kernel copy dữ liệu trực tiếp từ file descriptor đến socket descriptor trong kernel space, bỏ qua user buffer. Giảm từ 4 lần di chuyển xuống 3 (hoặc chỉ còn 2 lần DMA, 0 CPU copy, nếu NIC hỗ trợ DMA gather).'
+    },
+    {
+      q: 'mmap page fault xảy ra khi nào?',
+      options: ['Mỗi lần truy cập byte', 'Lần đầu truy cập một page chưa load', 'Khi file quá lớn', 'Khi close file'],
+      answer: 1,
+      explain: 'Page fault (minor fault) xảy ra khi truy cập virtual address mà page chưa có trong physical memory. Kernel load page từ disk, map vào page table. Lần sau truy cập cùng page không fault nữa.'
+    },
+    {
+      q: 'io_uring khác epoll cốt lõi ở đâu?',
+      options: ['io_uring nhanh hơn', 'epoll = readiness notification (cần read() tiếp), io_uring = completion-based async (submit -> done callback)', 'io_uring chỉ cho network', 'epoll hỗ trợ file I/O async'],
+      answer: 1,
+      explain: 'epoll báo "socket sẵn sàng đọc/ghi" -> app vẫn phải gọi read()/write() (có thể block). io_uring là completion-based: submit I/O request -> kernel xử lý async -> completion queue báo "I/O xong" với kết quả. io_uring hỗ trợ file I/O async, epoll không.'
+    }
+  ],
+  related: ['osnet-005', 'osnet-007', 'osnet-009'],
+  tags: ['zero-copy', 'sendfile', 'transferTo', 'mmap', 'MappedByteBuffer', 'io_uring', 'async I/O', 'ring buffer', 'page fault', 'DMA', 'Netty', 'Nginx']
+},
+{
+  id: 'lesson-osnet-012',
+  track: 'osnet',
+  order: 12,
+  title: 'TCP socket options và phát hiện half-open connection',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích TCP half-open connection: một bên đóng/mất kết nối nhưng bên kia vẫn cho là ESTABLISHED',
+    'Hiểu các socket options: SO_KEEPALIVE, TCP_USER_TIMEOUT, SO_LINGER, TCP_NODELAY – tác dụng và trade-off',
+    'Mô phỏng SocketHealthMonitor với fake clock: detect idle, gửi keep-alive probe, đánh dấu dead',
+    'Biết khi nào dùng keep-alive vs user timeout vs linger trong production Java (Socket, SocketChannel)'
+  ],
+  body: `### Tóm tắt
+TCP half-open connection là tình trạng một bên của kết nối đóng (hoặc máy chủ bên kia crash, mất điện, network cut) nhưng bên còn lại vẫn cho rằng kết nối ở trạng thái ESTABLISHED. Kết nối này gọi là "ghost connection" hoặc "half-open". Nếu ứng dụng tiếp tục gửi dữ liệu lên socket half-open, TCP sẽ retransmission vài lần rồi cuối cùng ném lỗi (SocketException, Broken Pipe), nhưng trong thời gian chờ đó connection bị treo, thread block, pool cạn. Để phát hiện sớm, TCP cung cấp **SO_KEEPALIVE** (gửi probe định kỳ khi idle), **TCP_USER_TIMEOUT** (trần thời gian retransmission trước khi báo lỗi), **SO_LINGER** (không gian đóng socket), **TCP_NODELAY** (tắt Nagle để gửi dữ liệu nhỏ ngay lập tức). Java expose {{SO_KEEPALIVE}}, {{SO_LINGER}}, {{TCP_NODELAY}} qua {{java.net.Socket}} / {{java.nio.channels.SocketChannel}} + {{StandardSocketOptions}}; riêng {{TCP_USER_TIMEOUT}} là option của Linux, Java NIO không expose trực tiếp. Bài học này đi sâu từng option, khi nào dùng, và mô phỏng **SocketHealthMonitor** để phát hiện half-open trước khi ảnh hưởng production.
+
+### Hiểu nhanh: ví dụ thường gặp
+Hãy tưởng bạn gọi điện thoại cho người bạn. Bạn nói "alo", bạn bạn nói "alo" rồi cuộc trò chuyện bỗng ngừng – máy của bạn bạn bị tử vong (mất điện), nhưng dây điện thoại vẫn kết nối (không ai cúp máy). Bạn cứ nói tiếp, không ai trả lời. Nếu bạn không limites thời gian chờ, bạn sẽ nói mãi mãi. **SO_KEEPALIVE** giống việc bạn cứ giật dây điện thoại định kỳ ("alo, còn nghe không?") – nếu không có trả lời sau N lần, bạn cúp máy (đánh dấu kết nối chết). **TCP_USER_TIMEOUT** giống quy tắc: "nếu tôi nói mãi mà không nghe tiếng đáp lại trong 15 giây, tôi cúp máy ngay". **SO_LINGER** giống khi cúp máy: cúp ngay (linger=0, gửi RST, bỏ dữ liệu đang bay) hay đợi người bạn nghe xong lời tạm biệt (linger>0, gửi FIN duyên dáng). **TCP_NODELAY** giống việc bạn không chờ tích lũy đủ một đoạn dài để nói, mà nói ngay từng câu ngắn (tắt Nagle, phù hợp real-time chat/gaming).
+
+### Thuật ngữ cần biết
+- **Half-open connection**: kết nối một bên đã mất (crash, network cut) nhưng bên còn lại vẫn ESTABLISHED, không biết partner đã đi.
+- **Ghost connection**: tên gọi khác của half-open, connection "ma" vẫn nằm trong pool nhưng không thể dùng.
+- **SO_KEEPALIVE**: socket option gửi keep-alive probe (TCP ACK) khi kết nối idle quá idle time. Nếu không nhận ACK sau nhiều probe -> đánh giá connection là chết. Linux: {{tcp_keepalive_time}} (mặc định 7200s), {{tcp_keepalive_intvl}}, {{tcp_keepalive_probes}}.
+- **TCP_USER_TIMEOUT** (Linux): trần thời gian tổng cộng cho dữ liệu chưa được ACK trước khi TCP báo lỗi khi gửi dữ liệu. Nếu quá thời gian này mà vẫn không ACK -> SocketException. Giúp phát hiện dead connection nhanh hơn so với keep-alive mặc định (2 giờ).
+- **SO_LINGER**: điều khiển hành vi {{close()}} khi còn dữ liệu chưa gửi. linger=0 -> gửi RST ngay (hard close, bỏ dữ liệu đang bay). linger>0 -> chờ tối đa linger giây để gửi hết dữ liệu rồi gửi FIN (graceful close).
+- **TCP_NODELAY**: tắt thuật toán Nagle (gộp các gói nhỏ thành gói lớn để giảm overhead). TCP_NODELAY=true -> gửi ngay từng đoạn dữ liệu, phù hợp latency-sensitive (chat, giao dịch), nhưng tăng số gói nhỏ trên mạng.
+- **Nagle's algorithm**: đợi ACK của gói trước mới gửi gói tiếp nếu dữ liệu nhỏ hơn MSS, aims để giảm số gói nhỏ trên mạng.
+
+### Nguyên nhân và dấu hiệu half-open
+Half-open thường xảy ra khi:
+- Máy chủ phía bên kia crash, mất điện, kernel panic (không gửi FIN/RST).
+- Network cut (cáp cut, switch died, firewall drop) giữa hai bên.
+- Peer đóng socket bất thường (process bị kill -9, container OOM kill).
+- NAT/firewall bảng connection state xóa entry cũ mà không thông báo hai bên.
+
+**Dấu hiệu trên phía ứng dụng**:
+- Connection pool mượn connection nhưng query/HTTP request **treo vô hạn** (không timeout, không lỗi).
+- Thread pool app cạn vì mọi thread block ở socket read/write.
+- Monitoring thấy connection ESTABLISHED nhưng không có traffic (netstat/ss).
+- Cuối cùng sau lâu dài (thường là keep-alive mặc định 2 giờ) ném SocketException.
+
+### Các socket options quan trọng (bảng tra cứu)
+| Option | Ý nghĩa | Giá trị thường dùng | Khi nào dùng |
+|---|---|---|---|
+| {{SO_KEEPALIVE}} | Gửi probe định kỳ khi idle | true, idle 30-120s | Phát hiện half-open, connection dài sống (DB, WebSocket) |
+| {{TCP_USER_TIMEOUT}} | Trần thời gian retransmission trước khi lỗi | 5000-30000 ms | Phát hiện dead connection nhanh, không chờ keep-alive 2 giờ |
+| {{SO_LINGER}} | Hành vi close() khi còn data | linger=0 (hard) hoặc linger>0 (graceful) | Hard close khi không quan tâm data còn lại; graceful khi cần truyền hết |
+| {{TCP_NODELAY}} | Tắt Nagle, gửi data nhỏ ngay | true | Chat, giao dịch real-time, latency nhạy cảm |
+| {{SO_SNDBUF / SO_RCVBUF}} | Kích thước buffer gửi/nhận kernel | 64KB - 1MB | High bandwidth-delay product (long fat pipe: đường xa, băng thông lớn) |
+
+> **SO_KEEPALIVE mặc định Linux là 2 giờ (7200s)** – quá dài cho phát hiện half-open trong production service. Phải giảm thời gian keepalive cho từng socket (per-socket setting không cần root; giảm giá trị global {{tcp_keepalive_time}} toàn hệ thống mới cần root) hoặc dùng **application-level heartbeat** (ping/pong mỗi 30s) để phát hiện sớm.
+
+### Luồng keep-alive probe (sequence diagram)
+~~~seq
+title: SO_KEEPALIVE phát hiện half-open
+actors: App | Kernel Local | Mạng | Kernel Remote | App Remote
+App -> Kernel Local: socket idle > idle time
+Kernel Local -> Mạng: keep-alive probe (ACK)
+Mạng -> Kernel Remote: probe đến (nếu remote sống)
+Kernel Remote -> App Remote: (remote crash -> không phản hồi)
+Mạng -> Kernel Local: không có ACK sau probe interval
+Kernel Local -> Kernel Local: gửi probe lần 2, 3...
+Kernel Local -> App: SocketException (connection timed out / broken pipe) sau max probes
+note App: Connection đánh dấu DEAD, pool evict
+~~~
+
+### Ví dụ đời thực
+**Payment-service** gọi **Fraud-service** qua HTTP keep-alive pool (HttpClient 5). Lúc 03:00, Fraud-service nằm trên node bị mất kết nối mạng (switch/node failure) nên không có FIN/RST nào được gửi về. Connection pool vẫn mượn connection ESTABLISHED cho request mới. Request gửi đi, không nhận phản hồi, thread block ở HttpClient read(). Sau 10 phút, tất cả 200 thread của Tomcat block, service trả 503. Nguyên nhân: **SO_KEEPALIVE tắt**, không có application heartbeat, TCP_USER_TIMEOUT không đặt. Xử lý: bật SO_KEEPALIVE (idle 30s, interval 5s, probes 3), đặt TCP_USER_TIMEOUT=15000ms, thêm application heartbeat mỗi 30s. Kết quả: phát hiện dead connection trong ~45s, pool evict và tạo mới, service tự hồi phục mà không cần restart.
+
+### So sánh các tùy chọn phát hiện half-open
+| Phương pháp | Phát hiện sớm | Overhead | Yêu cầu root | Ghi chú |
+|---|---|---|---|---|
+| SO_KEEPALIVE mặc định (2h) | ❌ Rất muộn | Thấp | Không | Không dùng production |
+| SO_KEEPALIVE tùy chỉnh (30s) | ✅ ~45s | Thấp | Không cho per-socket (có nếu giảm global) | Phù hợp connection dài sống |
+| TCP_USER_TIMEOUT | ✅ ~15s khi còn dữ liệu chưa ACK | Thấp | Không (set qua socket option) | Idle không có dữ liệu treo vẫn cần keepalive/heartbeat |
+| Application heartbeat | ✅ Tùy chọn (ví dụ 10s) | Trung bình (gửi thêm data) | Không | Phát hiện application-level dead, không chỉ TCP |
+| Không làm gì | ❌ Không | Không | Không | Dẫn đến thread block, pool cạn |
+
+### Lỗi thường gặp
+- **SO_KEEPALIVE=true nhưng để mặc định 2 giờ** -> phát hiện half-open quá muộn, không ích production.
+- **TCP_NODELAY=true cho throughput cao (file transfer)** -> tăng số gói nhỏ, overhead CPU, giảm throughput thực tế. Chỉ bật cho latency-sensitive.
+- **SO_LINGER=0 (hard close)** -> gửi RST, dữ liệu chưa gửi trong buffer bị mất, peer có thể thấy connection reset. Chỉ dùng khi không quan tâm dữ liệu còn lại.
+- **Quên xử lý SocketException trên read/write** -> thread crash hoặc connection bị bỏ lại trong pool (ghost connection).
+- **Dùng keep-alive OS thay application heartbeat** -> OS chỉ kiểm tra TCP layer, không biết application ở bên kia đã chết hay chưa (ví dụ process sống nhưng không xử lý request).
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Half-open connection là gì?** → Một bên kết nối đã mất (crash, network cut) nhưng bên kia vẫn ESTABLISHED, không biết partner đã đi.
+2. **SO_KEEPALIVE mặc định Linux là bao nhiêu?** → 7200s (2 giờ), quá dài production, phải giảm hoặc dùng application heartbeat.
+3. **TCP_USER_TIMEOUT làm gì?** → Trần thời gian retransmission trước khi TCP báo lỗi, giúp phát hiện dead connection nhanh (giây) thay vì giờ.
+4. **SO_LINGER=0 vs SO_LINGER>0 khác nhau như thế nào?** → linger=0 gửi RST ngay (hard close, bỏ data đang bay); linger>0 chờ gửi hết data rồi FIN (graceful).
+5. **TCP_NODELAY dùng khi nào?** → Latency-sensitive (chat, giao dịch real-time), tắt Nagle để gửi data nhỏ ngay. Không dùng cho bulk transfer.
+
+### Liên hệ phỏng vấn
+Interviewer thường hỏi: "Connection pool mượn connection nhưng query treo vô hạn, bạn xử lý thế nào?" hoặc "TCP keep-alive hoạt động như thế nào, tại sao mặc định 2 giờ không dùng được production?". Trả lời senior: nêu rõ **half-open connection**, lý do treo (không có FIN/RST, partner mất liên lạc im lặng), các option **SO_KEEPALIVE (tùy chỉnh interval), TCP_USER_TIMEOUT (trần retransmission), SO_LINGER, TCP_NODELAY** và trade-off từng cái. Nhấn mạnh **application heartbeat/timeout + keepalive ngắn là cách phát hiện tổng quát nhất (TCP_USER_TIMEOUT chỉ hiệu quả khi còn dữ liệu chưa được ACK)**, biết **SO_LINGER=0 gây mất dữ liệu**, và có cách mô phỏng phát hiện bằng fake clock như bài tập dưới đây.`,
+  exercises: [
+    {
+      title: 'SocketHealthMonitor: phát hiện half-open connection với fake clock',
+      prompt: `Viết class {{SocketHealthMonitor}} mô phỏng giám sát sức khỏe socket TCP với fake clock:
+- Mỗi socket có trạng thái: {{ACTIVE}}, {{IDLE}}, {{PROBING}}, {{DEAD}}.
+- {{register(socketId, now)}}: đăng ký socket mới, trạng thái ACTIVE.
+- {{recordActivity(socketId, now)}}: ghi nhận có hoạt động (gửi/nhận data), reset lại ACTIVE, xóa fail count.
+- {{tick(now)}}: tiến fake clock đến thời điểm now (dùng để test xác định).
+- {{checkHealth(now)}}: duyệt tất cả socket, nếu socket IDLE quá {{keepAliveIntervalMs}} và đang ACTIVE/IDLE -> chuyển sang PROBING, tăng fail count; nếu đang PROBING và vẫn idle quá interval -> tăng fail count; nếu fail count >= {{maxProbes}} -> chuyển DEAD. Trả về danh sách socketId chuyển sang DEAD.
+- {{getDeadSockets()}}: trả về danh sách socketId đang DEAD.
+- {{getStats()}}: trả về object có số socket theo trạng thái.
+
+Yêu cầu:
+- Dùng {{ConcurrentHashMap}} lưu socketId -> SocketEntry.
+- SocketEntry có: socketId, lastActivityMs, state (enum), failCount.
+- Chỉ Java 17 JDK chuẩn, không dùng socket thật.
+- Không class public ngoài Main.
+
+Class helper:
+~~~java
+enum SocketState { ACTIVE, IDLE, PROBING, DEAD }
+
+final class SocketEntry {
+    final String socketId;
+    volatile long lastActivityMs;
+    volatile SocketState state = SocketState.ACTIVE;
+    volatile int failCount = 0;
+    SocketEntry(String socketId, long now) { this.socketId = socketId; this.lastActivityMs = now; }
+}
+
+class MonitorStats {
+    final int active, idle, probing, dead;
+    MonitorStats(int active, int idle, int probing, int dead) { ... }
+}
+
+class SocketHealthMonitor {
+    private final long keepAliveIntervalMs;
+    private final int maxProbes;
+    private final Map<String, SocketEntry> sockets = new ConcurrentHashMap<>();
+    SocketHealthMonitor(long keepAliveIntervalMs, int maxProbes) { ... }
+    void register(String socketId, long now) { throw new UnsupportedOperationException("TODO"); }
+    void recordActivity(String socketId, long now) { throw new UnsupportedOperationException("TODO"); }
+    void tick(long now) { /* no-op, kept for API compatibility */ }
+    List<String> checkHealth(long now) { throw new UnsupportedOperationException("TODO"); }
+    List<String> getDeadSockets() { throw new UnsupportedOperationException("TODO"); }
+    MonitorStats getStats() { throw new UnsupportedOperationException("TODO"); }
+}
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+enum SocketState { ACTIVE, IDLE, PROBING, DEAD }
+
+final class SocketEntry {
+    final String socketId;
+    volatile long lastActivityMs;
+    volatile SocketState state = SocketState.ACTIVE;
+    volatile int failCount = 0;
+    SocketEntry(String socketId, long now) { this.socketId = socketId; this.lastActivityMs = now; }
+}
+
+class MonitorStats {
+    final int active, idle, probing, dead;
+    MonitorStats(int active, int idle, int probing, int dead) {
+        this.active = active; this.idle = idle; this.probing = probing; this.dead = dead;
+    }
+}
+
+class SocketHealthMonitor {
+    private final long keepAliveIntervalMs;
+    private final int maxProbes;
+    private final Map<String, SocketEntry> sockets = new ConcurrentHashMap<>();
+
+    SocketHealthMonitor(long keepAliveIntervalMs, int maxProbes) {
+        this.keepAliveIntervalMs = keepAliveIntervalMs;
+        this.maxProbes = maxProbes;
+    }
+
+    void register(String socketId, long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void recordActivity(String socketId, long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void tick(long now) {
+        // kept for API compatibility, no-op
+    }
+
+    List<String> checkHealth(long now) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> getDeadSockets() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    MonitorStats getStats() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
+    static void assertTrue(boolean b, String msg) { if (!b) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        check("register new socket -> ACTIVE", () -> {
+            SocketHealthMonitor m = new SocketHealthMonitor(30_000, 3);
+            m.register("s1", 0);
+            var stats = m.getStats();
+            eq(1, stats.active);
+            eq(0, stats.dead);
+        });
+
+        check("idle beyond keepAliveInterval -> PROBING then DEAD after maxProbes", () -> {
+            SocketHealthMonitor m = new SocketHealthMonitor(30_000, 3);
+            m.register("s1", 0);
+            m.recordActivity("s1", 0);
+            List<String> dead = m.checkHealth(30_000);
+            eq(0, dead.size());
+            dead = m.checkHealth(60_000);
+            eq(0, dead.size());
+            dead = m.checkHealth(90_000);
+            eq(1, dead.size());
+            eq(true, m.getDeadSockets().contains("s1"));
+            var stats = m.getStats();
+            eq(1, stats.dead);
+            eq(0, stats.active);
+        });
+
+        check("recordActivity resets failCount and state to ACTIVE", () -> {
+            SocketHealthMonitor m = new SocketHealthMonitor(30_000, 3);
+            m.register("s1", 0);
+            m.checkHealth(30_000);
+            m.recordActivity("s1", 30_000);
+            m.checkHealth(60_000);
+            var dead = m.checkHealth(90_000);
+            eq(0, dead.size());
+            eq(false, m.getDeadSockets().contains("s1"));
+        });
+
+        check("multiple sockets independent", () -> {
+            SocketHealthMonitor m = new SocketHealthMonitor(10_000, 2);
+            m.register("s1", 0);
+            m.register("s2", 0);
+            m.recordActivity("s1", 0);
+            var dead = m.checkHealth(10_000);
+            eq(0, dead.size());        // cả hai bị PROBING (failCount = 1 < maxProbes = 2)
+            m.recordActivity("s1", 10_000);   // chỉ s1 có hoạt động -> về ACTIVE, failCount = 0
+            dead = m.checkHealth(20_000);
+            eq(1, dead.size());
+            eq(true, m.getDeadSockets().contains("s2"));
+            eq(false, m.getDeadSockets().contains("s1"));
+        });
+
+        check("checkHealth returns newly dead sockets only", () -> {
+            SocketHealthMonitor m = new SocketHealthMonitor(10_000, 1);
+            m.register("s1", 0);
+            var dead1 = m.checkHealth(10_000);
+            eq(1, dead1.size());
+            var dead2 = m.checkHealth(20_000);
+            eq(0, dead2.size());
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.stream.*;
+
+enum SocketState { ACTIVE, IDLE, PROBING, DEAD }
+
+final class SocketEntry {
+    final String socketId;
+    volatile long lastActivityMs;
+    volatile SocketState state = SocketState.ACTIVE;
+    volatile int failCount = 0;
+    SocketEntry(String socketId, long now) { this.socketId = socketId; this.lastActivityMs = now; }
+}
+
+class MonitorStats {
+    final int active, idle, probing, dead;
+    MonitorStats(int active, int idle, int probing, int dead) {
+        this.active = active; this.idle = idle; this.probing = probing; this.dead = dead;
+    }
+}
+
+class SocketHealthMonitor {
+    private final long keepAliveIntervalMs;
+    private final int maxProbes;
+    private final Map<String, SocketEntry> sockets = new ConcurrentHashMap<>();
+
+    SocketHealthMonitor(long keepAliveIntervalMs, int maxProbes) {
+        this.keepAliveIntervalMs = keepAliveIntervalMs;
+        this.maxProbes = maxProbes;
+    }
+
+    void register(String socketId, long now) {
+        sockets.put(socketId, new SocketEntry(socketId, now));
+    }
+
+    void recordActivity(String socketId, long now) {
+        SocketEntry e = sockets.get(socketId);
+        if (e == null) return;
+        e.lastActivityMs = now;
+        e.state = SocketState.ACTIVE;
+        e.failCount = 0;
+    }
+
+    void tick(long now) {
+        // kept for API compatibility, no-op
+    }
+
+    List<String> checkHealth(long now) {
+        List<String> newlyDead = new ArrayList<>();
+        for (SocketEntry e : sockets.values()) {
+            if (e.state == SocketState.DEAD) continue;
+            long idle = now - e.lastActivityMs;
+            if (idle < keepAliveIntervalMs) continue;
+            if (e.state == SocketState.ACTIVE || e.state == SocketState.IDLE) {
+                e.state = SocketState.PROBING;
+                e.failCount++;
+                e.lastActivityMs = now;
+            } else if (e.state == SocketState.PROBING) {
+                e.failCount++;
+                e.lastActivityMs = now;
+            }
+            if (e.failCount >= maxProbes) {
+                e.state = SocketState.DEAD;
+                newlyDead.add(e.socketId);
+            }
+        }
+        return newlyDead;
+    }
+
+    List<String> getDeadSockets() {
+        return sockets.values().stream()
+            .filter(e -> e.state == SocketState.DEAD)
+            .map(e -> e.socketId)
+            .collect(java.util.stream.Collectors.toList());
+    }
+
+    MonitorStats getStats() {
+        int active = 0, idle = 0, probing = 0, dead = 0;
+        for (SocketEntry e : sockets.values()) {
+            switch (e.state) {
+                case ACTIVE -> active++;
+                case IDLE -> idle++;
+                case PROBING -> probing++;
+                case DEAD -> dead++;
+            }
+        }
+        return new MonitorStats(active, idle, probing, dead);
+    }
+}`,
+      hints: [
+        'Dùng {{ConcurrentHashMap}} lưu socketId -> SocketEntry, tránh ConcurrentModificationException khi lặp checkHealth.',
+        'SocketEntry lưu lastActivityMs, state, failCount. recordActivity cập nhật lastActivityMs, reset state=ACTIVE, failCount=0.',
+        'checkHealth: nếu idle > keepAliveIntervalMs -> chuyển sang PROBING, tăng failCount. Nếu failCount >= maxProbes -> DEAD, thêm vào newlyDead.',
+        'Trả về newlyDead (chỉ socket vừa chuyển sang DEAD), không trả về socket đã DEAD trước đó.',
+        'getStats: đếm số socket theo từng trạng thái, dùng switch expression (Java 17).',
+        'Fake clock: test gọi checkHealth(now) với now tăng dần, không cần Thread.sleep thật.'
+      ],
+      explain: `Bài tập mô phỏng **SocketHealthMonitor** – thành phần cốt lõi để phát hiện half-open connection trong connection pool production:
+
+1. **State machine**: ACTIVE (đang hoạt động) -> IDLE/PROBING (idle quá keep-alive interval, bắt đầu probe) -> DEAD (fail count đạt maxProbes). Minh hoạ quá trình TCP keep-alive probe: gửi probe, không có ACK -> probe lại, sau N lần -> đánh giá connection chết.
+
+2. **Fake clock**: checkHealth(now) nhận now làm tham số, test có thể tiến thời gian tuỳ ý (30s, 60s, 90s) mà không cần sleep thật. Deterministic, không flaky.
+
+3. **Thread-safety**: ConcurrentHashMap an toàn cho register/recordActivity/getDeadSockets. checkHealth lặp values() – trong production cần snapshot hoặc lock, nhưng cho bài tập đơn giản này chấp nhận được.
+
+**Lỗi hay gặp:**
+- Quên reset failCount khi recordActivity -> socket từng idle một lần sẽ bị đánh DEAD vĩnh viễn.
+- checkHealth trả về tất cả DEAD thay vì newlyDead -> test kiểm tra "mới dead" sẽ sai.
+- Không skip socket đã DEAD trong checkHealth -> failCount tăng quá maxProbes, state không đổi nhưng bị count lại.
+
+Bài tập này giúp bạn hiểu tại sao production pool cần **application-level health check** (không chỉ dựa vào SO_KEEPALIVE mặc định 2 giờ) và cách thiết kế state machine phát hiện connection chết một cách xác định.`,
+    }
+  ],
+  check: [
+    {
+      q: 'TCP half-open connection là tình trạng gì?',
+      options: ['Hai bên đều đóng kết nối', 'Một bên đã mất (crash/mất mạng) nhưng bên kia vẫn ESTABLISHED', 'Kết nối đang trong 3-way handshake', 'Kết nối ở trạng TIME_WAIT'],
+      answer: 1,
+      explain: 'Half-open: một bên kết nối đã mất (crash, network cut, kill -9) nhưng bên còn lại vẫn cho rằng kết nối ESTABLISHED vì không nhận được FIN/RST.'
+    },
+    {
+      q: 'SO_KEEPALIVE mặc định trên Linux là bao nhiêu, tại sao không dùng trực tiếp production?',
+      options: ['30 giây, quá ngắn gây gánh nhầm', '7200 giây (2 giờ), quá dài để phát hiện half-open kịp thời', '5 phút, vừa phải', 'Không có mặc định'],
+      answer: 1,
+      explain: 'Linux mặc định tcp_keepalive_time=7200s (2 giờ). Production cần phát hiện trong vài giây đến vài phút, phải giảm keepalive cho từng socket (không cần root) hoặc dùng application heartbeat.'
+    },
+    {
+      q: 'TCP_USER_TIMEOUT đóng vai trò gì?',
+      options: ['Giới hạn số byte gửi mỗi giây', 'Trần thời gian tổng cộng retransmission trước khi TCP báo lỗi', 'Đặt thời gian idle trước khi keep-alive bắt đầu', 'Giới hạn số kết nối đồng thời'],
+      answer: 1,
+      explain: 'TCP_USER_TIMEOUT là trần thời gian (ms) cho toàn bộ quá trình retransmission. Nếu quá thời gian này vẫn không nhận ACK, TCP báo lỗi SocketException. Giúp phát hiện dead connection nhanh (giây) thay vì chờ keep-alive (giờ).'
+    },
+    {
+      q: 'SO_LINGER=0 (linger=0) gây ra gì khi close() socket?',
+      options: ['Gửi FIN duyên dáng, chờ dữ liệu gửi xong', 'Gửi RST ngay, đóng socket cưỡng chế, có thể mất dữ liệu đang bay', 'Không đóng socket, giữ kết nối mãi', 'Gửi keep-alive probe ngay'],
+      answer: 1,
+      explain: 'SO_LINGER với linger=0 -> close() gửi RST ngay (hard close), không chờ gửi hết dữ liệu trong buffer. Dữ liệu chưa gửi có thể bị mất, peer có thể thấy connection reset. Chỉ dùng khi không quan tâm dữ liệu còn lại.'
+    }
+  ],
+  related: ['osnet-001'],
+  tags: ['TCP', 'half-open', 'SO_KEEPALIVE', 'TCP_USER_TIMEOUT', 'SO_LINGER', 'TCP_NODELAY', 'socket options', 'health check']
+},
+{
+  id: 'lesson-osnet-013',
+  track: 'osnet',
+  order: 13,
+  title: 'Java NIO Selector event loop và non-blocking I/O',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Hiểu Selector, SelectionKey, SocketChannel non-blocking trong java.nio',
+    'Mô phỏng event loop: register interest ops (OP_READ, OP_WRITE, OP_ACCEPT, OP_CONNECT), select() trả về key sẵn sàng',
+    'Xử lý non-blocking connect (connect() trả về false, finishConnect() hoàn tất) và partial write (OP_WRITE đăng ký lại cho đến khi buffer hết)',
+    'So sánh blocking (thread-per-connection) và non-blocking event loop về thread, throughput'
+  ],
+  body: `### Tóm tắt
+Java NIO (New I/O, JDK 1.4+) giới thiệu mô hình **non-blocking I/O** và **I/O multiplexing** qua ba thành phần cốt lõi: **Selector** (đa kênh theo dõi sự kiện), **SelectionKey** (đăng ký quan tâm của một channel), **Channel** (SocketChannel, ServerSocketChannel) hoạt động non-blocking. Thay vì mỗi kết nối một thread chặn ở read(), event loop dùng một (hoặc vài) thread gọi {{selector.select()}} để biết channel nào có sự kiện sẵn sàng (READ, WRITE, ACCEPT, CONNECT), rồi xử lý. Đây là nền tảng của Netty, Undertow, Mina, và các framework reactive. Bài học này đi sâu từng thành phần, mô phỏng event loop bằng Java thuần (không socket thật), và so sánh với mô hình blocking thread-per-connection.
+
+### Hiểu nhanh: ví dụ đời thường
+Event loop giống **nhân viên quán cà phê đơn lẻ** đứng trước hàng chục bàn (channel). Anh ta không dành một người phục vụ mỗi bàn (thread-per-connection), mà di chuyển từ bàn này sang bàn khác: bàn nào có khách gọi món (READ sẵn sàng) -> anh ta nhận đơn, đưa bếp; bàn nào bếp đã xong món (WRITE sẵn sàng) -> anh ta mang ra phục vụ; bàn mới đến (ACCEPT) -> anh ta đón; bàn đang gọi điện đặt món (CONNECT đang tiến hành) -> anh ta quay lại sau. **Non-blocking** nghĩa anh ta không đứng đợi một bàn hoàn tất món mới qua bàn khác. **Selector** giống cuốn sổ ghi chú: anh ta tra sổ xem bàn nào cần xử lý, chỉ đi đến những bàn đó.
+
+### Thuật ngữ cần biết
+- **Selector**: thành phần multiplexer, gọi {{select()}} chờ đến khi có sự kiện (hàm trả về số key sẵn sàng; tập key lấy qua {{selectedKeys()}}). Một thread có thể quản lý hàng ngàn channel qua một Selector.
+- **SelectionKey**: đại diện cho việc đăng ký một channel với Selector. Chứa {{interestOps}} (quan tâm sự kiện gì) và {{readyOps}} (sự kiện nào đã sẵn sàng).
+- **SocketChannel non-blocking**: channel đọc/ghi không chặn. {{read()}} trả về ngay (0 nếu không có data, -1 nếu EOF), {{write()}} ghi được một phần (trả về số byte ghi thực tế).
+- **Interest ops**: {{SelectionKey.OP_READ}}, {{OP_WRITE}}, {{OP_ACCEPT}}, {{OP_CONNECT}}. Bắt bit (OR) để đăng ký nhiều sự kiện.
+- **Non-blocking connect**: {{SocketChannel.connect()}} trả về false (kết nối chưa hoàn tất), phải gọi {{finishConnect()}} sau khi OP_CONNECT sẵn sàng để xác nhận kết nối.
+- **Partial write**: {{write()}} có thể ghi ít hơn buffer remaining (vì socket buffer đầy), phải đăng ký lại OP_WRITE và ghi tiếp lần sau.
+- **OP_WRITE registration**: sau khi ghi xong hết dữ liệu, **bỏ** OP_WRITE khỏi interest ops (không thì select() liên tục trả về WRITE, CPU idle loop).
+
+### Selector và SelectionKey hoạt động như thế nào
+~~~flow
+title: Event loop với Selector
+dir: TB
+start[Event loop start] -> select[selector.select(): chờ sự kiện]
+select -> keys{Có key sẵn sàng?}
+keys -> process[Xử lý từng key]: có
+keys -> select: không (timeout)
+process -> opRead{OP_READ?}
+opRead -> read[Đọc data từ SocketChannel]: có
+opRead -> opWrite: không
+opWrite -> write{Ghi data, partial?}
+write -> regWrite{Còn data không?}
+regWrite -> registerWrite[Đăng ký lại OP_WRITE]: có
+regWrite -> clearWrite[Bỏ OP_WRITE]: không
+process -> select: lặp lại
+~~~
+
+### Non-blocking connect và finishConnect
+Khi gọi {{SocketChannel.connect(socketAddress)}} ở chế độ non-blocking:
+1. connect() trả về **ngay lập tức**, thường là **false** (kết nối đang tiến hành, chưa hoàn tất).
+2. Đăng ký channel với Selector, quan tâm {{OP_CONNECT}}.
+3. Khi select() báo key có {{OP_CONNECT}}, gọi {{finishConnect()}}. Nếu trả về true -> kết nối đã thiết lập, có thể đọc/ghi. Nếu false -> vẫn đang tiến hành, tiếp tục chờ.
+4. Nếu connect() thất bại (connection refused, timeout), finishConnect() ném {{IOException}}.
+
+~~~seq
+title: Non-blocking TCP connect với Selector
+actors: App | Selector | Kernel | Server
+App -> SocketChannel: configureBlocking(false)
+App -> SocketChannel: connect(serverAddr) -> trả về false (đang tiến hành)
+App -> Selector: register(channel, OP_CONNECT)
+App -> Selector: select() chờ
+Kernel -> Server: SYN
+Server -> Kernel: SYN-ACK
+Kernel -> Kernel: kết nối ESTABLISHED
+Selector -> App: key có OP_CONNECT
+App -> SocketChannel: finishConnect() -> true
+App -> SocketChannel: register(channel, OP_READ)
+~~~
+
+### Partial write và vòng đời OP_WRITE
+Ghi dữ liệu trên SocketChannel non-blocking:
+1. Tạo {{ByteBuffer}} chứa dữ liệu.
+2. Đăng ký OP_WRITE (nếu chưa có).
+3. Gọi {{write(buffer)}}: trả về số byte ghi thực tế (có thể ít hơn buffer remaining).
+4. Nếu buffer còn remaining -> **giữ OP_WRITE**, chờ select() báo WRITE sẵn sàng tiếp theo, ghi tiếp.
+5. Nếu buffer hết remaining (ghi xong) -> **bỏ OP_WRITE** khỏi interest ops, chọn OP_READ nếu muốn đọc phản hồi.
+
+**Lỗi thường gặp**: quên bỏ OP_WRITE sau khi ghi xong -> select() liên tục trả về key với OP_WRITE (vì socket buffer luôn có chỗ trống) -> event loop quay vòng idle, CPU 100%.
+
+### So sánh blocking vs non-blocking event loop
+| Tiêu chí | Blocking (thread-per-connection) | Non-blocking event loop (Selector) |
+|---|---|---|
+| **Thread cho 10k conn** | 10.000 thread | 1-8 thread (event loop group) |
+| **RAM stack** | Stack ảo ~1MB/thread (chưa tính heap) | vài chục MB |
+| **Read idle** | Thread block ở read(), không làm gì | Không chiếm thread, Selector báo khi có data |
+| **Write partial** | Thread block cho đến khi ghi xong | Trả về ngay, đăng ký OP_WRITE, xử lý khác |
+| **Code style** | Blocking, tuần tự, dễ debug | Callback/state machine, phức tạp hơn |
+| **CPU-bound task** | Chạy trực tiếp trên thread request | Phải offload sang worker pool (không block event loop) |
+| **Java API** | {{InputStream}}/{{OutputStream}}, {{Socket}} | {{Selector}}, {{SocketChannel}}, {{ServerSocketChannel}} |
+
+**Virtual threads (JDK 21)** cho phép viết code blocking trên virtual thread, runtime map nhiều virtual thread lên ít platform thread. Nhưng event loop vẫn mạnh hơn ở protocol-level control (backpressure, zero-copy, frame codec).
+
+### Ví dụ đời thực
+**Chat server** (Netty trên NIO Selector) phục vụ 50k WebSocket connection. Mỗi connection là một SocketChannel non-blocking đăng ký OP_READ. Event loop group (4 thread, bằng số core) gọi select(), xử lý message đến. Khi gửi tin nhắn phản hồi, đăng ký OP_WRITE, ghi từng chunk, bỏ OP_WRITE khi hết. Không tạo thread per connection -> RAM và overhead quản lý thread tiết kiệm đáng kể, context switch thấp. Nếu dùng thread-per-connection, 50k thread platform tốn bộ nhớ ảo stack rất lớn (mỗi thread ~1MB ảo, chưa tính heap) cùng overhead lập lịch, thực tế không khả thi.
+
+### Lỗi thường gặp
+- **Quên configureBlocking(false)** -> SocketChannel chặn read/write, event loop bị block.
+- **Quên bỏ OP_WRITE sau khi ghi xong** -> idle loop, CPU 100%.
+- **connect() trả về false, không gọi finishConnect()** -> cho rằng đã kết nối, ghi dữ liệu thất bại.
+- **read() trả về 0 cho rằng EOF** -> 0 nghĩa là chưa có data non-blocking, -1 mới là EOF (đóng kết nối).
+- **Xử lý CPU-bound (JSON parse lớn) trực tiếp trên event loop thread** -> block toàn bộ event loop, mọi connection treo. Phải offload worker pool.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Selector.select() trả về gì?** → Tập {{SelectionKey}} có sự kiện sẵn sàng (READ/WRITE/ACCEPT/CONNECT).
+2. **Non-blocking connect() trả về false, làm gì tiếp theo?** → Đăng ký OP_CONNECT, khi select báo OP_CONNECT -> gọi {{finishConnect()}} xác nhận kết nối.
+3. **write() trên non-blocking channel ghi ít hơn buffer, làm gì?** → Giữ OP_WRITE, chờ select báo WRITE tiếp, ghi tiếp phần còn lại. Khi hết -> bỏ OP_WRITE.
+4. **read() trả về 0 vs -1 khác nhau như thế nào?** → 0 = chưa có data (non-blocking, thử lại sau); -1 = EOF (peer đóng kết nối).
+5. **Sai lầm khiến event loop CPU 100%?** → Quên bỏ OP_WRITE sau khi ghi xong -> select() liên tục trả về WRITE.
+
+### Liên hệ phỏng vấn
+Interviewer thường hỏi: "Java NIO Selector hoạt động như thế nào?", "Vì sao Netty dùng event loop thay thread-per-connection?", "Non-blocking connect xử lý thế nào?". Trả lời senior: nêu rõ **ba thành phần Selector/SelectionKey/Channel**, **interestOps/readyOps**, **non-blocking connect (connect() false -> finishConnect())**, **partial write (giữ OP_WRITE cho đến khi buffer hết, rồi bỏ OP_WRITE)**, và so sánh **blocking (thread-per-connection, RAM cao) vs non-blocking event loop (ít thread, mã phức tạp hơn)**. Biết **virtual threads JDK 21** là giải pháp trung gian nhưng chưa thay thế event loop cho protocol-level control. Bài tập dưới đây bắt bạn viết event loop mô phỏng Selector, non-blocking connect, và partial write.`,
+  exercises: [
+    {
+      title: 'Event loop mô phỏng Selector: non-blocking connect và partial write',
+      prompt: `Viết các class mô phỏng Java NIO Selector event loop (không dùng socket thật):
+- {{SocketChannelSimulator}}: mô phỏng kênh non-blocking. {{connect()}} trả về false (đang tiến hành), cần gọi {{finishConnect()}} sau khi sự kiện CONNECT sẵn sàng. {{read()}} trả về số byte đọc (0 nếu không có data, -1 nếu EOF/closed). {{write(ByteBuffer)}} ghi được một phần (trả về số byte ghi), có thể giới hạn bởi buffer.
+- {{SelectionKeySimulator}}: lưu channel, interestOps (int bitmask), readyOps (int bitmask).
+- {{SelectorSimulator}}: {{register(channel, ops)}}, {{select()}} trả về danh sách key có readyOps khớp interestOps (giả lập: ngay lập tức, không chặn thật).
+- {{SelectorSimulator}} có sẵn {{markReady(channel, ops)}} / {{clearReady(channel, ops)}} (giả lập "OS báo sẵn sàng", đã cho trong starter).
+- {{NioEventLoop}}: {{registerConnect(ch)}} (đăng ký OP_CONNECT + gọi connect()), {{registerReadWrite(ch, ops)}}, {{markChannelReady(ch, ops)}}, {{queueWrite(ch, buf)}} (giữ buffer, thêm OP_WRITE vào interestOps và đánh dấu writable), {{interestOps(ch)}}, {{isRegistered(ch)}}, {{received(ch)}} (chuỗi đã đọc được từ ch). {{runOnce()}} gọi selector.select() rồi xử lý từng key:
+  - OP_CONNECT: gọi finishConnect(); nếu true -> bỏ cờ ready CONNECT và đổi interestOps thành OP_READ; nếu false thì giữ nguyên và chờ lần sau.
+  - OP_READ: đọc đến khi read() trả về 0 (would block) và nối vào {{received}}; nếu read() trả về -1 -> huỷ đăng ký channel (xoá key); đọc xong thì bỏ cờ ready READ.
+  - OP_WRITE: ghi **một lần** ({{write}} chỉ ghi được một phần); khi buffer hết thì **bỏ OP_WRITE khỏi interestOps** (và cờ ready WRITE) để select() không báo liên tục.
+
+Yêu cầu:
+- Interest ops dùng bitmask int: {{OP_READ=1}}, {{OP_WRITE=2}}, {{OP_ACCEPT=4}}, {{OP_CONNECT=8}}.
+- select() trả về danh sách SelectionKeySimulator có (readyOps & interestOps) != 0.
+- Chỉ Java 17 JDK chuẩn, không dùng socket thật.
+- Không class public ngoài Main.
+
+Class helper:
+~~~java
+final class SocketChannelSimulator {
+    final int id;
+    volatile boolean connected = false;
+    volatile boolean connectFinished = false;
+    volatile boolean closed = false;
+    final Queue<ByteBuffer> inbound = new ArrayDeque<>();
+    final Queue<ByteBuffer> outbound = new ArrayDeque<>();
+    SocketChannelSimulator(int id) { this.id = id; }
+    boolean connect() { throw new UnsupportedOperationException("TODO"); } // returns false (in progress)
+    boolean finishConnect() { throw new UnsupportedOperationException("TODO"); } // returns true when connected
+    int read(ByteBuffer dst) { throw new UnsupportedOperationException("TODO"); } // returns bytes read, 0 if none, -1 if closed
+    int write(ByteBuffer src) { throw new UnsupportedOperationException("TODO"); } // returns bytes written (partial possible)
+}
+
+final class SelectionKeySimulator {
+    final SocketChannelSimulator channel;
+    volatile int interestOps = 0;
+    volatile int readyOps = 0;
+    SelectionKeySimulator(SocketChannelSimulator channel) { this.channel = channel; }
+    boolean isReadable() { return (readyOps & OP_READ) != 0; }
+    boolean isWritable() { return (readyOps & OP_WRITE) != 0; }
+    boolean isConnectable() { return (readyOps & OP_CONNECT) != 0; }
+}
+
+final class SelectorSimulator {
+    static final int OP_READ = 1, OP_WRITE = 2, OP_ACCEPT = 4, OP_CONNECT = 8;
+    private final Map<SocketChannelSimulator, SelectionKeySimulator> keys = new ConcurrentHashMap<>();
+    SelectorSimulator register(SocketChannelSimulator channel, int ops) { throw new UnsupportedOperationException("TODO"); }
+    List<SelectionKeySimulator> select() { throw new UnsupportedOperationException("TODO"); }
+    Set<SelectionKeySimulator> selectedKeys() { throw new UnsupportedOperationException("TODO"); }
+}
+~~~`,
+      starter: `import java.util.*;
+import java.util.concurrent.*;
+import java.nio.ByteBuffer;
+
+final class SocketChannelSimulator {
+    final int id;
+    volatile boolean connected = false;
+    volatile boolean connectFinished = false;
+    volatile boolean closed = false;
+    final Queue<ByteBuffer> inbound = new ArrayDeque<>();
+    final Queue<ByteBuffer> outbound = new ArrayDeque<>();
+    SocketChannelSimulator(int id) { this.id = id; }
+
+    boolean connect() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean finishConnect() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int read(ByteBuffer dst) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int write(ByteBuffer src) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+final class SelectionKeySimulator {
+    final SocketChannelSimulator channel;
+    volatile int interestOps = 0;
+    volatile int readyOps = 0;
+    SelectionKeySimulator(SocketChannelSimulator channel) { this.channel = channel; }
+
+    boolean isReadable() { return (readyOps & SelectorSimulator.OP_READ) != 0; }
+    boolean isWritable() { return (readyOps & SelectorSimulator.OP_WRITE) != 0; }
+    boolean isConnectable() { return (readyOps & SelectorSimulator.OP_CONNECT) != 0; }
+}
+
+final class SelectorSimulator {
+    static final int OP_READ = 1, OP_WRITE = 2, OP_ACCEPT = 4, OP_CONNECT = 8;
+    Map<SocketChannelSimulator, SelectionKeySimulator> keys = new ConcurrentHashMap<>();
+
+    SelectorSimulator register(SocketChannelSimulator channel, int ops) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<SelectionKeySimulator> select() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Set<SelectionKeySimulator> selectedKeys() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Giả lập "OS báo sẵn sàng" (đã cho sẵn)
+    void markReady(SocketChannelSimulator channel, int ops) {
+        SelectionKeySimulator key = keys.get(channel);
+        if (key != null) key.readyOps |= ops;
+    }
+
+    void clearReady(SocketChannelSimulator channel, int ops) {
+        SelectionKeySimulator key = keys.get(channel);
+        if (key != null) key.readyOps &= ~ops;
+    }
+}
+
+class NioEventLoop {
+    private final SelectorSimulator selector = new SelectorSimulator();
+    private final Map<SocketChannelSimulator, ByteBuffer> pendingWrites = new HashMap<>();
+    private final Map<SocketChannelSimulator, StringBuilder> received = new HashMap<>();
+
+    void registerConnect(SocketChannelSimulator ch) { throw new UnsupportedOperationException("TODO"); }
+    void registerReadWrite(SocketChannelSimulator ch, int ops) { throw new UnsupportedOperationException("TODO"); }
+    void markChannelReady(SocketChannelSimulator ch, int ops) { selector.markReady(ch, ops); }
+    void queueWrite(SocketChannelSimulator ch, ByteBuffer data) { throw new UnsupportedOperationException("TODO"); }
+    int interestOps(SocketChannelSimulator ch) { SelectionKeySimulator k = selector.keys.get(ch); return k == null ? 0 : k.interestOps; }
+    boolean isRegistered(SocketChannelSimulator ch) { return selector.keys.containsKey(ch); }
+    String received(SocketChannelSimulator ch) { StringBuilder sb = received.get(ch); return sb == null ? "" : sb.toString(); }
+
+    void runOnce() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!java.util.Objects.equals(e, a)) throw new AssertionError("expected " + e + " got " + a); }
+    static void assertTrue(boolean b, String msg) { if (!b) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        check("non-blocking connect returns false then finishConnect true", () -> {
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            eq(false, ch.connect());
+            eq(false, ch.finishConnect());
+            ch.connectFinished = true;
+            eq(true, ch.finishConnect());
+            eq(true, ch.connected);
+        });
+
+        check("selector: register OP_READ, select returns key when readable", () -> {
+            SelectorSimulator sel = new SelectorSimulator();
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            sel.register(ch, SelectorSimulator.OP_READ);
+            ch.inbound.offer(ByteBuffer.wrap("hello".getBytes()));
+            sel.markReady(ch, SelectorSimulator.OP_READ);
+            var ready = sel.select();
+            eq(1, ready.size());
+            eq(true, ready.get(0).isReadable());
+        });
+
+        check("partial write: write returns less than buffer, keep OP_WRITE", () -> {
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            ch.connectFinished = true;
+            ch.connected = true;
+            ByteBuffer buf = ByteBuffer.wrap(new byte[100]);
+            int written = ch.write(buf);
+            assertTrue(written > 0, "should write some bytes: " + written);
+            assertTrue(written < 100, "partial write expected: " + written);
+            eq(true, buf.hasRemaining());
+        });
+
+        check("write until buffer drained, then OP_WRITE can be dropped", () -> {
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            ch.connectFinished = true;
+            ch.connected = true;
+            ByteBuffer buf = ByteBuffer.wrap(new byte[10]);
+            int totalWritten = 0;
+            while (buf.hasRemaining()) {
+                totalWritten += ch.write(buf);
+            }
+            eq(10, totalWritten);
+            eq(false, buf.hasRemaining());
+        });
+
+        check("read returns -1 when closed", () -> {
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            ch.closed = true;
+            eq(-1, ch.read(ByteBuffer.allocate(10)));
+        });
+
+        check("event loop: connect completes only after finishConnect succeeds", () -> {
+            NioEventLoop loop = new NioEventLoop();
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            loop.registerConnect(ch);
+            loop.markChannelReady(ch, SelectorSimulator.OP_CONNECT);
+            loop.runOnce();
+            eq(false, ch.connected);
+            eq(SelectorSimulator.OP_CONNECT, loop.interestOps(ch));   // vẫn chờ
+            ch.connectFinished = true;
+            loop.runOnce();
+            eq(true, ch.connected);
+            eq(SelectorSimulator.OP_READ, loop.interestOps(ch));      // chuyển sang đọc
+        });
+
+        check("event loop: reads all inbound data until would-block", () -> {
+            NioEventLoop loop = new NioEventLoop();
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            loop.registerReadWrite(ch, SelectorSimulator.OP_READ);
+            ch.inbound.offer(ByteBuffer.wrap("hello ".getBytes()));
+            ch.inbound.offer(ByteBuffer.wrap("world".getBytes()));
+            loop.markChannelReady(ch, SelectorSimulator.OP_READ);
+            loop.runOnce();
+            eq("hello world", loop.received(ch));
+        });
+
+        check("event loop: partial writes keep OP_WRITE until drained, then drop it", () -> {
+            NioEventLoop loop = new NioEventLoop();
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            ch.connected = true;
+            ch.connectFinished = true;
+            loop.registerReadWrite(ch, SelectorSimulator.OP_READ);
+            loop.queueWrite(ch, ByteBuffer.wrap(new byte[100]));
+            eq(true, (loop.interestOps(ch) & SelectorSimulator.OP_WRITE) != 0);
+            for (int i = 0; i < 3; i++) {
+                loop.runOnce();    // mỗi lần ghi được tối đa 32 byte
+                eq(true, (loop.interestOps(ch) & SelectorSimulator.OP_WRITE) != 0);
+            }
+            loop.runOnce();        // 32 + 32 + 32 + 4 = 100
+            int total = 0;
+            for (ByteBuffer b : ch.outbound) total += b.remaining();
+            eq(100, total);
+            eq(0, loop.interestOps(ch) & SelectorSimulator.OP_WRITE);
+            eq(SelectorSimulator.OP_READ, loop.interestOps(ch));
+        });
+
+        check("event loop: EOF (read = -1) deregisters the channel", () -> {
+            NioEventLoop loop = new NioEventLoop();
+            SocketChannelSimulator ch = new SocketChannelSimulator(1);
+            loop.registerReadWrite(ch, SelectorSimulator.OP_READ);
+            ch.closed = true;
+            loop.markChannelReady(ch, SelectorSimulator.OP_READ);
+            eq(true, loop.isRegistered(ch));
+            loop.runOnce();
+            eq(false, loop.isRegistered(ch));
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+import java.util.concurrent.*;
+import java.nio.ByteBuffer;
+import java.util.stream.*;
+
+final class SocketChannelSimulator {
+    final int id;
+    volatile boolean connected = false;
+    volatile boolean connectFinished = false;
+    volatile boolean closed = false;
+    final Queue<ByteBuffer> inbound = new ArrayDeque<>();
+    final Queue<ByteBuffer> outbound = new ArrayDeque<>();
+
+    SocketChannelSimulator(int id) { this.id = id; }
+
+    boolean connect() {
+        return false;
+    }
+
+    boolean finishConnect() {
+        if (connectFinished) {
+            connected = true;
+            return true;
+        }
+        return false;
+    }
+
+    int read(ByteBuffer dst) {
+        if (closed) return -1;
+        ByteBuffer src = inbound.poll();
+        if (src == null) return 0;
+        int toRead = Math.min(dst.remaining(), src.remaining());
+        byte[] tmp = new byte[toRead];
+        src.get(tmp, 0, toRead);
+        dst.put(tmp, 0, toRead);
+        if (src.hasRemaining()) {
+            inbound.offer(src);
+        }
+        return toRead;
+    }
+
+    int write(ByteBuffer src) {
+        if (closed || !connected) return 0;
+        int toWrite = Math.min(src.remaining(), 32);
+        byte[] tmp = new byte[toWrite];
+        src.get(tmp, 0, toWrite);
+        outbound.offer(ByteBuffer.wrap(tmp));
+        return toWrite;
+    }
+}
+
+final class SelectionKeySimulator {
+    final SocketChannelSimulator channel;
+    volatile int interestOps = 0;
+    volatile int readyOps = 0;
+    SelectionKeySimulator(SocketChannelSimulator channel) { this.channel = channel; }
+
+    boolean isReadable() { return (readyOps & SelectorSimulator.OP_READ) != 0; }
+    boolean isWritable() { return (readyOps & SelectorSimulator.OP_WRITE) != 0; }
+    boolean isConnectable() { return (readyOps & SelectorSimulator.OP_CONNECT) != 0; }
+}
+
+final class SelectorSimulator {
+    static final int OP_READ = 1, OP_WRITE = 2, OP_ACCEPT = 4, OP_CONNECT = 8;
+    Map<SocketChannelSimulator, SelectionKeySimulator> keys = new ConcurrentHashMap<>();
+
+    SelectorSimulator register(SocketChannelSimulator channel, int ops) {
+        SelectionKeySimulator key = new SelectionKeySimulator(channel);
+        key.interestOps = ops;
+        keys.put(channel, key);
+        return this;
+    }
+
+    void markReady(SocketChannelSimulator channel, int ops) {
+        SelectionKeySimulator key = keys.get(channel);
+        if (key != null) key.readyOps |= ops;
+    }
+
+    void clearReady(SocketChannelSimulator channel, int ops) {
+        SelectionKeySimulator key = keys.get(channel);
+        if (key != null) key.readyOps &= ~ops;
+    }
+
+    List<SelectionKeySimulator> select() {
+        List<SelectionKeySimulator> ready = new ArrayList<>();
+        for (SelectionKeySimulator key : keys.values()) {
+            if ((key.readyOps & key.interestOps) != 0) {
+                ready.add(key);
+            }
+        }
+        return ready;
+    }
+
+    Set<SelectionKeySimulator> selectedKeys() {
+        return keys.values().stream()
+            .filter(k -> (k.readyOps & k.interestOps) != 0)
+            .collect(Collectors.toSet());
+    }
+}
+
+class NioEventLoop {
+    private final SelectorSimulator selector = new SelectorSimulator();
+    private final Map<SocketChannelSimulator, ByteBuffer> pendingWrites = new HashMap<>();
+    private final Map<SocketChannelSimulator, StringBuilder> received = new HashMap<>();
+
+    void registerConnect(SocketChannelSimulator ch) {
+        selector.register(ch, SelectorSimulator.OP_CONNECT);
+        ch.connect();
+    }
+
+    void registerReadWrite(SocketChannelSimulator ch, int ops) {
+        selector.register(ch, ops);
+    }
+
+    void markChannelReady(SocketChannelSimulator ch, int ops) {
+        selector.markReady(ch, ops);
+    }
+
+    void queueWrite(SocketChannelSimulator ch, ByteBuffer data) {
+        SelectionKeySimulator key = selector.keys.get(ch);
+        if (key == null) return;
+        pendingWrites.put(ch, data);
+        key.interestOps |= SelectorSimulator.OP_WRITE;   // muốn biết khi nào ghi được
+        key.readyOps |= SelectorSimulator.OP_WRITE;      // socket buffer đang trống -> writable
+    }
+
+    int interestOps(SocketChannelSimulator ch) {
+        SelectionKeySimulator key = selector.keys.get(ch);
+        return key == null ? 0 : key.interestOps;
+    }
+
+    boolean isRegistered(SocketChannelSimulator ch) { return selector.keys.containsKey(ch); }
+
+    String received(SocketChannelSimulator ch) {
+        StringBuilder sb = received.get(ch);
+        return sb == null ? "" : sb.toString();
+    }
+
+    void runOnce() {
+        for (SelectionKeySimulator key : selector.select()) {
+            SocketChannelSimulator ch = key.channel;
+            if (key.isConnectable() && (key.interestOps & SelectorSimulator.OP_CONNECT) != 0) {
+                if (ch.finishConnect()) {
+                    key.readyOps &= ~SelectorSimulator.OP_CONNECT;
+                    key.interestOps = SelectorSimulator.OP_READ;
+                }
+            }
+            if (key.isReadable() && (key.interestOps & SelectorSimulator.OP_READ) != 0) {
+                ByteBuffer dst = ByteBuffer.allocate(1024);
+                int n;
+                while ((n = ch.read(dst)) > 0) {          // đọc tới khi would-block (0)
+                    received.computeIfAbsent(ch, k -> new StringBuilder()).append(new String(dst.array(), 0, n));
+                    dst.clear();
+                }
+                if (n == -1) {                            // EOF: huỷ đăng ký
+                    selector.keys.remove(ch);
+                    pendingWrites.remove(ch);
+                    continue;
+                }
+                key.readyOps &= ~SelectorSimulator.OP_READ;
+            }
+            if (key.isWritable() && (key.interestOps & SelectorSimulator.OP_WRITE) != 0) {
+                ByteBuffer buf = pendingWrites.get(ch);
+                if (buf != null) ch.write(buf);          // ghi một lần, có thể chỉ được một phần
+                if (buf == null || !buf.hasRemaining()) {
+                    pendingWrites.remove(ch);
+                    key.interestOps &= ~SelectorSimulator.OP_WRITE;   // hết dữ liệu: bỏ OP_WRITE
+                    key.readyOps &= ~SelectorSimulator.OP_WRITE;
+                }
+            }
+        }
+    }
+}`,
+      hints: [
+        'Interest ops dùng bitmask int: OP_READ=1, OP_WRITE=2, OP_ACCEPT=4, OP_CONNECT=8. Kiểm tra sẵn sàng bằng (readyOps & interestOps) != 0.',
+        'Non-blocking connect: connect() trả về false, connectFinished=false. Khi select báo OP_CONNECT -> gọi finishConnect() -> true, kết nối thành công.',
+        'Partial write: write() trả về số byte ghi thực tế (có thể ít hơn buffer remaining). Nếu buffer còn hasRemaining(), giữ OP_WRITE, đăng ký lại. Nếu hết -> bỏ OP_WRITE khỏi interestOps.',
+        'read() trả về 0 = không có data (non-blocking), -1 = closed/EOF.',
+        'SelectorSimulator.select() quét tất cả key, trả về key có (readyOps & interestOps) != 0.',
+        'NioEventLoop.runOnce() gọi select(), xử lý từng key tùy loại sự kiện (CONNECT/READ/WRITE).'
+      ],
+      explain: `Bài tập mô phỏng **Java NIO Selector event loop** – nền tảng của Netty, Undertow, và các framework non-blocking:
+
+1. **SocketChannelSimulator**: Mô phỏng kênh non-blocking. connect() trả về false (không chặn), phải gọi finishConnect() sau khi CONNECT sẵn sàng. read()/write() trả về ngay (0 nếu không có data, số byte thực tế nếu có), hỗ trợ partial write.
+
+2. **SelectionKeySimulator + SelectorSimulator**: SelectionKey lưu interestOps (quan tâm sự kiện gì) và readyOps (sự kiện nào đã sẵn sàng). Selector.select() quét và trả về key có sự kiện khớp. Dùng bitmask int để kiểm tra nhanh.
+
+3. **NioEventLoop.runOnce()**: Vòng lặp xử lý sự kiện: CONNECT -> finishConnect(), READ -> đọc data, WRITE -> ghi dữ liệu, nếu buffer hết -> **bỏ OP_WRITE** (ngăn idle loop CPU 100%).
+
+**Lỗi hay gặp:**
+- Quên configureBlocking(false) -> read/write chặn event loop. Bài tập giả lập non-blocking từ đầu.
+- Quên gọi finishConnect() sau connect() -> cho rằng đã kết nối, ghi dữ liệu sai.
+- Quên bỏ OP_WRITE sau khi ghi xong buffer -> select() liên tục trả về WRITE, CPU idle loop.
+- read() trả về 0 hiểu nhầm là EOF -> 0 là chưa có data, -1 mới là EOF/closed.
+
+Bài tập giúp bạn hiểu bản chất event loop: **một thread xử lý nhiều channel bằng cách xen kẽ các sự kiện**, không tạo thread per connection, tiết kiệm RAM và context switch.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Selector.select() trên Java NIO trả về gì?',
+      options: ['Danh sách SocketChannel đã kết nối', 'Tập SelectionKey có sự kiện sẵn sàng (READ/WRITE/ACCEPT/CONNECT)', 'Số byte có thể đọc', 'Danh sách thread đang chờ'],
+      answer: 1,
+      explain: 'selector.select() chặn đến khi có key sẵn sàng và trả về số key đó; tập SelectionKey khớp interestOps lấy qua selectedKeys().'
+    },
+    {
+      q: 'Non-blocking SocketChannel.connect() trả về false, bước tiếp theo là gì?',
+      options: ['Gọi connect() lại cho đến khi true', 'Đăng ký OP_CONNECT, khi select báo sẵn sàng gọi finishConnect()', 'Gọi read() ngay', 'Ngắt kết nối và retry'],
+      answer: 1,
+      explain: 'connect() non-blocking trả về false (kết nối đang tiến hành). Đăng ký OP_CONNECT, khi Selector báo OP_CONNECT sẵn sàng -> gọi finishConnect() để xác nhận kết nối đã thiết lập.'
+    },
+    {
+      q: 'write() trên non-blocking channel ghi ít hơn buffer remaining, phải làm gì?',
+      options: ['Bỏ OP_WRITE, coi như ghi xong', 'Giữ OP_WRITE, chờ select báo WRITE tiếp, ghi phần còn lại', 'Tạo thread mới để ghi', 'Gọi connect() lại'],
+      answer: 1,
+      explain: 'Partial write: write() có thể ghi ít hơn do socket buffer đầy. Phải giữ OP_WRITE, chờ select() báo WRITE sẵn sàng lần tiếp theo, ghi tiếp phần còn lại. Khi buffer hết -> bỏ OP_WRITE.'
+    },
+    {
+      q: 'read() trên non-blocking SocketChannel trả về 0 có nghĩa là gì?',
+      options: ['EOF (peer đóng kết nối)', 'Chưa có dữ liệu có thể đọc (non-blocking), thử lại sau', 'Lỗi kết nối', 'Đã đọc hết buffer'],
+      answer: 1,
+      explain: '0 nghĩa là chưa có dữ liệu trong socket buffer (non-blocking, không chặn). -1 mới là EOF (peer đã đóng kết nối).'
+    }
+  ],
+  related: ['osnet-027'],
+  tags: ['NIO', 'Selector', 'SelectionKey', 'SocketChannel', 'non-blocking I/O', 'event loop', 'OP_READ', 'OP_WRITE', 'OP_CONNECT', 'finishConnect', 'partial write', 'Netty']
+},
+{
+  id: 'lesson-osnet-014',
+  track: 'osnet',
+  order: 14,
+  title: 'Connection pool chaos testing: fault injection, latency injection và failure domain simulation',
+  level: 'lead',
+  minutes: 45,
+  goals: [
+    'Hiểu các loại lỗi production mà connection pool phải chịu đựng: network partition, slow query, connection leak, DB restart',
+    'Xây dựng fault injection framework cho pool: latency injection, error injection, connection kill, network partition simulation',
+    'Thiết kế chaos experiment: steady state hypothesis, blast radius, rollback criteria, observability',
+    'Biết cách validate pool behavior dưới chaos: metrics, alerts, graceful degradation verification'
+  ],
+  body: `### Tóm tắt
+Connection pool production không chỉ quản lý mượn/trả. Nó phải sống sót qua **network partition**, **slow query storm**, **connection leak**, **DB restart**, **GC pause** của DB, và **deployment rolling** của app. **Chaos testing** (khoa học thử thách) inject lỗi có kiểm soát vào pool để chứng minh hệ thống chịu đựng được. Bài học này xây dựng **fault injection framework** cho pool: inject latency, inject error, kill connection, simulate partition, và chạy chaos experiment có hypothesis, metrics, rollback.
+ 
+### Hiểu nhanh: ví dụ đời thường
+Pool giống **bãi đỗ xe**. Fault injection = **nhân viên giả vờ mất chìa khóa, chặn lối ra, làm hỏng xe** để test quy trình ứng biến. Chaos experiment = **kịch bản**: "nếu 30% xe hỏng cùng lúc, bãi đỗ còn serve được khách VIP không?" Hypothesis = "VIP vẫn đỗ được trong 5s". Metrics = "thời gian đỗ, số khách bị từ chối". Rollback = "dừng inject, khôi phục xe".
+ 
+### Các loại fault cần test cho connection pool
+| Fault type | Mô phỏng gì | Tác động lên pool | Cách inject |
+|---|---|---|---|
+| **Latency injection** | DB chậm (lock contention, missing index, GC pause) | Borrow timeout, queue dài, thread pool app cạn | Wrapper connection: {{Thread.sleep(randomMs)}} trước {{execute()}} |
+| **Error injection** | DB trả lỗi tạm thời (deadlock, serialization failure, transient network) | Retry logic, circuit breaker, pool evict validation fail | Wrapper: ném {{SQLException}} với {{SQLState}} cụ thể ({{40001}}, {{08006}}) |
+| **Connection kill** | DB kill session, firewall drop, network partition | Validation fail, pool evict, failover sang replica | Đóng socket vật lý, hoặc set {{valid=false}} trên connection stub |
+| **Network partition** | App ↔ DB mất liên lạc một chiều | Query treo vô hạn (nếu không có socket timeout), validation timeout | {{iptables -A OUTPUT -d <db-ip> -j DROP}} hoặc mock socket read block |
+| **Connection leak** | App quên {{close()}} sau exception, thread pool task không trả connection | Pool cạn dần, pending tăng, latency vọt | Tạo thread borrow rồi không return, hoặc quên {{try-with-resources}} |
+| **DB restart/failover** | PostgreSQL Patroni failover, RDS Multi-AZ failover | Tất cả connection primary chết, phải reconnect | Kill DB process, hoặc mock pool {{evictAll()}} |
+ 
+### Fault injection architecture
+~~~flow
+title: Fault Injection Wrapper Architecture
+dir: TB
+app[Application] -> pool[Connection Pool]
+pool -> wrapper[FaultInjectionWrapper]
+wrapper -> fault[FaultEngine]
+fault -> latency[LatencyInjector]
+fault -> error[ErrorInjector]
+fault -> kill[ConnectionKiller]
+fault -> partition[PartitionSimulator]
+wrapper -> real[Real Connection / DB]
+~~~
+ 
+**Core idea**: Pool trả về {{Connection}} interface. Ta wrap nó bằng {{FaultInjectionConnection}} delegate mọi call đến real connection nhưng inject fault theo config. {{FaultEngine}} quản lý các {{FaultRule}} (probability, latency distribution, error codes, target tenant/query).
+ 
+### Fault rule model
+~~~java
+enum FaultType { LATENCY, ERROR, KILL, PARTITION, LEAK }
+ 
+record FaultRule(
+    FaultType type,
+    double probability,        // 0.0 - 1.0
+    long latencyMs,            // cho LATENCY: base latency
+    long latencyJitterMs,      // cho LATENCY: random +- jitter
+    String sqlState,           // cho ERROR: ví dụ "40001" (serialization_failure)
+    String targetQueryPattern, // regex match query
+    String targetTenant        // tenantId hoặc "*" cho tất cả
+) {}
+~~~
+ 
+### Chaos experiment workflow (theo Principles of Chaos Engineering)
+1. **Define steady state**: Metrics bình thường (p99 borrow < 50ms, active < 80% max, leakCount = 0, errorRate < 0.1%).
+2. **Hypothesis**: "Khi inject 200ms latency cho 30% query, p99 borrow vẫn < 200ms, không leak, không cascade failure".
+3. **Design experiment**: Blast radius = 1 tenant hoặc 1 query pattern. Duration = 5 phút. Rollback criteria = p99 > 500ms HOẶC errorRate > 5% HOẶC leakCount > 0.
+4. **Run**: Bật fault rule, quan sát metrics real-time.
+5. **Analyze**: So sánh steady state vs experiment state. Nếu hypothesis sai -> bug/design flaw -> fix pool config hoặc app retry logic.
+6. **Automate**: CI/CD gate: chaos experiment pass mới deploy.
+ 
+### Sequence diagram: Chaos experiment run
+~~~seq
+title: Chaos Experiment Lifecycle
+actors: Engineer | ChaosRunner | Pool | FaultEngine | Metrics | Alert
+Engineer -> ChaosRunner: start(experimentConfig)
+ChaosRunner -> FaultEngine: enable(ruleSet)
+FaultEngine -> Pool: inject faults
+Pool -> Metrics: emit borrowLatency, errorRate, leakCount
+Metrics -> Alert: check rollbackCriteria
+note Alert..ChaosRunner: Nếu rollback triggered -> rollback()
+note ChaosRunner..FaultEngine: disable(ruleSet)
+note ChaosRunner..Engineer: FAILED: hypothesis rejected
+note Metrics..Alert: Nếu duration complete -> PASSED
+note ChaosRunner..FaultEngine: disable(ruleSet)
+note ChaosRunner..Engineer: PASSED: hypothesis confirmed
+~~~
+ 
+### Ví dụ đời thực
+**Payment platform** (PostgreSQL, HikariCP maxPool=50). Team muốn chứng minh pool chịu đựng **slow query storm** (missing index làm query 500ms -> 5s). Steady state: p99 borrow 30ms, active 35/50. Experiment: inject latency 2-5s cho 20% {{SELECT * FROM payments}} queries, duration 10 phút. Kết quả: p99 borrow vọt 800ms (vượt rollback 500ms), active chạm 50, pending 200. Hypothesis **rejected**. Root cause: {{connectionTimeout=30s}} quá lớn, borrow queue không bounded. Fix: giảm {{connectionTimeout=5s}}, tách read replica pool riêng cho query đọc ({{maximumPoolSize}} của HikariCP không tự auto-scale). Re-run: p99 borrow 120ms, PASSED.
+ 
+### So sánh chaos testing vs traditional testing
+| Đặc điểm | Unit/Integration test | Chaos testing |
+|---|---|---|
+| **Scope** | Single function, mock dependencies | Hệ thống toàn thể, dependencies thật |
+| **Fault type** | Happy path, known error codes | Unknown, emergent, combination faults |
+| **Validation** | Assert output đúng | Assert steady state metrics giữ nguyên |
+| **Environment** | CI/test env | Staging/production (canary) |
+| **Frequency** | Mỗi commit | Hàng tuần/tuần, hoặc trước release lớn |
+ 
+### Lỗi thường gặp
+- **Inject quá mạnh, quá sớm** -> sập production thật. Luôn bắt đầu nhỏ (blast radius 1 tenant, probability 0.01) và có rollback tự động.
+- **Không có steady state baseline** -> không biết gì là "bình thường". Phải collect metrics 1 tuần trước experiment.
+- **Quên test recovery** -> experiment pass nhưng sau khi tắt fault, pool không hồi phục (connection leak, circuit breaker stuck open). Phải verify post-experiment state.
+- **Chỉ test happy path fault** -> inject error nhưng không test combination (latency + error + partition cùng lúc).
+- **Không automate rollback** -> manual rollback quá chậm, gây incident thật.
+ 
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Chaos testing khác unit test ở đâu?** -> Test hệ thống toàn thể với dependencies thật, assert steady state metrics thay vì output đúng, chạy trên staging/prod canary.
+2. **Fault injection cho pool có những loại nào?** -> Latency, Error (SQLState), Kill connection, Network partition, Connection leak.
+3. **Rollback criteria ví dụ?** -> p99 borrow > 500ms, errorRate > 5%, leakCount > 0, active connections = maxPoolSize kéo dài.
+4. **Tại sao cần verify post-experiment state?** -> Đảm bảo pool hồi phục: circuit breaker closed, leak count = 0, connections healthy.
+ 
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Làm sao biết pool config đúng cho production?", "Chaos engineering áp dụng cho database pool thế nào?". Trả lời senior: nêu rõ **steady state hypothesis**, **fault types cho pool** (latency, error, kill, partition, leak), **experiment workflow** (hypothesis -> blast radius -> rollback criteria -> run -> analyze), **automation trong CI/CD**, và quan trọng: **verify recovery sau experiment**. Bài tập dưới đây bắt bạn viết fault injection wrapper, chaos runner, và experiment validation.`,
+  exercises: [
+    {
+      title: 'Fault Injection Proxy cho JDBC Connection và Chaos Runner',
+      prompt: `Xây dựng fault injection framework cho connection pool. Thay vì tự cài đặt hơn 50 method của {{java.sql.Connection}}, dùng **{{java.lang.reflect.Proxy}}** (dynamic proxy) để bọc connection/statement thật và chỉ chặn các method cần inject fault.
+
+1. **FaultEngine**: giữ danh sách {{FaultRule}}, {{shouldInject(query, tenant)}} trả {{Optional<FaultRule>}}. Một rule khớp khi: tenant khớp ({{targetTenant}} bằng {{"*"}} hoặc đúng tenant), {{query.matches(targetQueryPattern)}}, và {{random.getAsDouble() < probability}}. Duyệt rule theo thứ tự thêm vào, trả rule khớp đầu tiên. {{random}} và {{sleeper}} được **tiêm vào constructor** ({{DoubleSupplier}}, {{LongConsumer}}) nên test không cần thời gian thật. {{latencyFor(rule)}} = {{latencyMs}} + độ lệch jitter trong [-jitter, +jitter], tính bằng {{Math.round((random.getAsDouble() * 2 - 1) * jitter)}}, không âm.
+2. **FaultInjection.wrap(real, engine, tenantId)**: trả về {{Connection}} proxy:
+   - {{prepareStatement(String sql, ...)}}: gọi connection thật rồi bọc kết quả thành {{PreparedStatement}} proxy (nhớ {{sql}}).
+   - {{isValid(timeout)}}: false nếu connection đã bị KILL, ngược lại hỏi connection thật.
+   - {{close()}}: nếu {{engine.shouldInject("CLOSE", tenant)}} trả rule {{LEAK}} thì **không** đóng connection thật (mô phỏng app quên close); ngược lại đóng bình thường.
+   - Method khác: delegate thẳng.
+3. **PreparedStatement proxy**: với {{executeQuery()}}, {{executeUpdate()}}, {{execute()}} (không tham số): nếu connection đã bị KILL thì ném {{SQLException}} (sqlState 08003); ngược lại hỏi engine. LATENCY: {{engine.sleep(engine.latencyFor(rule))}} rồi delegate; ERROR: ném {{SQLException}} mang {{rule.sqlState()}} và **không** delegate; KILL: đánh dấu connection chết rồi ném {{SQLException}} (08006); PARTITION: {{engine.sleep(rule.latencyMs())}} rồi ném {{SQLTimeoutException}} (08S01); LEAK: không làm gì ở statement. Không có rule: delegate bình thường. Lỗi do connection thật ném ra phải được ném lại **nguyên bản** (bóc {{InvocationTargetException}}).
+4. **ChaosRunner.runExperiment(rules, durationMs, tickMs, workload, criteria, hypothesis, clock)**: thêm rules; chụp {{before}}; lặp trong khi {{clock.now() < start + durationMs}}: chạy {{workload.run()}}, {{clock.tick(tickMs)}}, chụp snapshot, nếu {{criteria.shouldRollback(snapshot)}} thì đặt {{rollbackTriggered = true}} và dừng. Luôn {{clearRules()}} khi kết thúc (kể cả khi workload ném lỗi), chụp {{after}}, {{passed = !rollbackTriggered}}, {{durationMs = clock.now() - start}}.
+
+Starter đã có sẵn {{MetricsSnapshot}}, {{MetricsCollector}}, {{SimpleMetricsCollector}}, {{RollbackCriteria}}, {{ExperimentResult}} và {{FakeClock}}.
+
+Helper types:
+~~~java
+enum FaultType { LATENCY, ERROR, KILL, PARTITION, LEAK }
+record FaultRule(FaultType type, double probability, long latencyMs, long latencyJitterMs, String sqlState, String targetQueryPattern, String targetTenant) {}
+record ExperimentResult(boolean passed, String hypothesis, boolean rollbackTriggered, long durationMs, MetricsSnapshot before, MetricsSnapshot after) {}
+interface MetricsCollector { MetricsSnapshot snapshot(); void recordBorrowLatency(long ms); void recordError(); void recordLeak(); void setActiveConnections(int n); }
+interface RollbackCriteria { boolean shouldRollback(MetricsSnapshot current); }
+~~~`,
+      starter: `import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+
+enum FaultType { LATENCY, ERROR, KILL, PARTITION, LEAK }
+record FaultRule(FaultType type, double probability, long latencyMs, long latencyJitterMs, String sqlState, String targetQueryPattern, String targetTenant) {}
+
+final class FaultEngine {
+    private final List<FaultRule> rules = new CopyOnWriteArrayList<>();
+    private final DoubleSupplier random;   // trả về số trong [0, 1)
+    private final LongConsumer sleeper;    // thay cho Thread.sleep để test không phụ thuộc thời gian thật
+
+    FaultEngine() { this(Math::random, FaultEngine::realSleep); }
+    FaultEngine(DoubleSupplier random, LongConsumer sleeper) { this.random = random; this.sleeper = sleeper; }
+
+    private static void realSleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    void addRule(FaultRule rule) { rules.add(rule); }
+    void clearRules() { rules.clear(); }
+    void sleep(long ms) { sleeper.accept(ms); }
+
+    // Rule đầu tiên khớp tenant ("*" khớp mọi tenant), query (regex) và xác suất.
+    Optional<FaultRule> shouldInject(String query, String tenantId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // latencyMs +- jitter, không âm
+    long latencyFor(FaultRule rule) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+final class FaultInjection {
+    // Gọi method trên object thật, bóc InvocationTargetException để ném lại lỗi gốc (đã cho sẵn)
+    static Object call(Object target, Method method, Object[] args) throws Throwable {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) { throw e.getCause(); }
+    }
+
+    static Connection wrap(Connection real, FaultEngine engine, String tenantId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static PreparedStatement wrapStatement(PreparedStatement real, String sql, FaultEngine engine, String tenantId, AtomicBoolean killed) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class MetricsSnapshot {
+    final double p50, p95, p99;
+    final double errorRate;
+    final int leakCount;
+    final int activeConnections;
+    final long totalBorrows;
+    MetricsSnapshot(double p50, double p95, double p99, double errorRate, int leakCount, int activeConnections, long totalBorrows) {
+        this.p50 = p50; this.p95 = p95; this.p99 = p99; this.errorRate = errorRate; this.leakCount = leakCount; this.activeConnections = activeConnections; this.totalBorrows = totalBorrows;
+    }
+}
+
+interface MetricsCollector {
+    MetricsSnapshot snapshot();
+    void recordBorrowLatency(long ms);
+    void recordError();
+    void recordLeak();
+    void setActiveConnections(int n);
+}
+
+interface RollbackCriteria {
+    boolean shouldRollback(MetricsSnapshot current);
+}
+
+record ExperimentResult(boolean passed, String hypothesis, boolean rollbackTriggered, long durationMs, MetricsSnapshot before, MetricsSnapshot after) {}
+
+class SimpleMetricsCollector implements MetricsCollector {
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    private final AtomicLong errors = new AtomicLong(0);
+    private final AtomicLong total = new AtomicLong(0);
+    private final AtomicInteger leaks = new AtomicInteger(0);
+    private final AtomicInteger active = new AtomicInteger(0);
+
+    @Override public MetricsSnapshot snapshot() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        sorted.sort(Long::compareTo);
+        long t = total.get();
+        double errorRate = t > 0 ? (double) errors.get() / t : 0;
+        return new MetricsSnapshot(percentile(sorted, 50), percentile(sorted, 95), percentile(sorted, 99), errorRate, leaks.get(), active.get(), t);
+    }
+
+    @Override public void recordBorrowLatency(long ms) { latencies.offer(ms); total.incrementAndGet(); if (latencies.size() > 10000) latencies.poll(); }
+    @Override public void recordError() { errors.incrementAndGet(); total.incrementAndGet(); }
+    @Override public void recordLeak() { leaks.incrementAndGet(); }
+    @Override public void setActiveConnections(int n) { active.set(n); }
+
+    private double percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+        idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+        return sorted.get(idx);
+    }
+}
+
+class ChaosRunner {
+    private final FaultEngine engine;
+    private final MetricsCollector collector;
+
+    ChaosRunner(FaultEngine engine, MetricsCollector collector) { this.engine = engine; this.collector = collector; }
+
+    ExperimentResult runExperiment(List<FaultRule> rules, long durationMs, long tickMs, Runnable workload,
+                                   RollbackCriteria criteria, String hypothesis, FakeClock clock) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}`,
+      tests: `import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+
+    // Connection/PreparedStatement giả, ghi lại các lời gọi vào log
+    static Connection fakeConnection(List<String> log) {
+        return (Connection) Proxy.newProxyInstance(Main.class.getClassLoader(), new Class<?>[] { Connection.class }, (p, m, a) -> {
+            switch (m.getName()) {
+                case "prepareStatement": return fakeStatement(log, (String) a[0]);
+                case "isValid": return true;
+                case "close": log.add("close"); return null;
+                default: throw new UnsupportedOperationException(m.getName());
+            }
+        });
+    }
+    static PreparedStatement fakeStatement(List<String> log, String sql) {
+        return (PreparedStatement) Proxy.newProxyInstance(Main.class.getClassLoader(), new Class<?>[] { PreparedStatement.class }, (p, m, a) -> {
+            switch (m.getName()) {
+                case "executeQuery": log.add("exec:" + sql); return null;
+                case "executeUpdate": log.add("exec:" + sql); return 1;
+                case "execute": log.add("exec:" + sql); return true;
+                case "close": return null;
+                default: throw new UnsupportedOperationException(m.getName());
+            }
+        });
+    }
+    static FaultRule rule(FaultType t, double prob, long latency, long jitter, String sqlState, String pattern, String tenant) {
+        return new FaultRule(t, prob, latency, jitter, sqlState, pattern, tenant);
+    }
+
+    public static void main(String[] args) throws Exception {
+        check("FaultEngine matches by query pattern and tenant", () -> {
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            FaultRule r = rule(FaultType.LATENCY, 1.0, 100, 0, null, "SELECT .*payments.*", "tenantA");
+            engine.addRule(r);
+            eq(Optional.of(r), engine.shouldInject("SELECT * FROM payments WHERE id=1", "tenantA"));
+            eq(false, engine.shouldInject("SELECT * FROM users", "tenantA").isPresent());
+            eq(false, engine.shouldInject("SELECT * FROM payments", "tenantB").isPresent());
+            engine.addRule(rule(FaultType.ERROR, 1.0, 0, 0, "40001", ".*", "*"));
+            eq(FaultType.ERROR, engine.shouldInject("SELECT * FROM users", "tenantB").get().type());   // "*" khớp mọi tenant
+        });
+
+        check("FaultEngine honours probability using the injected random", () -> {
+            FaultEngine engine = new FaultEngine(() -> 0.5, ms -> {});
+            engine.addRule(rule(FaultType.ERROR, 0.3, 0, 0, "40001", ".*", "*"));
+            eq(false, engine.shouldInject("SELECT 1", "t").isPresent());   // 0.5 >= 0.3
+            engine.clearRules();
+            engine.addRule(rule(FaultType.ERROR, 0.7, 0, 0, "40001", ".*", "*"));
+            eq(true, engine.shouldInject("SELECT 1", "t").isPresent());    // 0.5 < 0.7
+        });
+
+        check("latency rule sleeps latencyMs +- jitter and still delegates", () -> {
+            List<Long> sleeps = new ArrayList<>();
+            List<String> log = new ArrayList<>();
+            FaultEngine engine = new FaultEngine(() -> 0.75, sleeps::add);
+            engine.addRule(rule(FaultType.LATENCY, 1.0, 50, 20, null, ".*", "*"));
+            Connection conn = FaultInjection.wrap(fakeConnection(log), engine, "t1");
+            try { conn.prepareStatement("SELECT 1").executeQuery(); } catch (SQLException e) { throw new AssertionError(e); }
+            eq(List.of(60L), sleeps);              // 50 + round((0.75 * 2 - 1) * 20) = 60
+            eq(List.of("exec:SELECT 1"), log);
+        });
+
+        check("error rule throws SQLException with sqlState and does NOT delegate", () -> {
+            List<String> log = new ArrayList<>();
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            engine.addRule(rule(FaultType.ERROR, 1.0, 0, 0, "40001", ".*", "*"));
+            Connection conn = FaultInjection.wrap(fakeConnection(log), engine, "t1");
+            try {
+                conn.prepareStatement("UPDATE accounts SET x=1").executeUpdate();
+                throw new AssertionError("expected SQLException");
+            } catch (SQLException e) {
+                eq("40001", e.getSQLState());
+            }
+            eq(List.of(), log);
+        });
+
+        check("kill rule marks the connection invalid for later calls", () -> {
+            List<String> log = new ArrayList<>();
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            engine.addRule(rule(FaultType.KILL, 1.0, 0, 0, null, ".*", "*"));
+            Connection conn = FaultInjection.wrap(fakeConnection(log), engine, "t1");
+            try { eq(true, conn.isValid(1)); } catch (SQLException e) { throw new AssertionError(e); }
+            try { conn.prepareStatement("SELECT 1").execute(); throw new AssertionError("expected SQLException"); }
+            catch (SQLException e) { eq("08006", e.getSQLState()); }
+            try { eq(false, conn.isValid(1)); } catch (SQLException e) { throw new AssertionError(e); }
+            engine.clearRules();   // dù hết rule, connection đã chết vẫn từ chối thực thi
+            try { conn.prepareStatement("SELECT 2").execute(); throw new AssertionError("expected SQLException"); }
+            catch (SQLException e) { eq("08003", e.getSQLState()); }
+        });
+
+        check("partition rule waits then throws SQLTimeoutException", () -> {
+            List<Long> sleeps = new ArrayList<>();
+            FaultEngine engine = new FaultEngine(() -> 0.0, sleeps::add);
+            engine.addRule(rule(FaultType.PARTITION, 1.0, 3000, 0, null, ".*", "*"));
+            Connection conn = FaultInjection.wrap(fakeConnection(new ArrayList<>()), engine, "t1");
+            try { conn.prepareStatement("SELECT 1").executeQuery(); throw new AssertionError("expected timeout"); }
+            catch (SQLTimeoutException e) { eq("08S01", e.getSQLState()); }
+            catch (SQLException e) { throw new AssertionError("wrong type: " + e); }
+            eq(List.of(3000L), sleeps);
+        });
+
+        check("no rule: calls pass through; leak rule swallows close()", () -> {
+            List<String> log = new ArrayList<>();
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            Connection conn = FaultInjection.wrap(fakeConnection(log), engine, "t1");
+            try { conn.prepareStatement("SELECT 1").execute(); conn.close(); } catch (SQLException e) { throw new AssertionError(e); }
+            eq(List.of("exec:SELECT 1", "close"), log);
+
+            List<String> log2 = new ArrayList<>();
+            FaultEngine leaky = new FaultEngine(() -> 0.0, ms -> {});
+            leaky.addRule(rule(FaultType.LEAK, 1.0, 0, 0, null, "CLOSE", "*"));
+            Connection conn2 = FaultInjection.wrap(fakeConnection(log2), leaky, "t1");
+            try { conn2.close(); } catch (SQLException e) { throw new AssertionError(e); }
+            eq(List.of(), log2);   // close thật không được gọi -> connection bị rò rỉ
+        });
+
+        check("ChaosRunner rolls back as soon as criteria trips and clears rules", () -> {
+            FakeClock clock = new FakeClock();
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            SimpleMetricsCollector collector = new SimpleMetricsCollector();
+            ChaosRunner runner = new ChaosRunner(engine, collector);
+            FaultRule r = rule(FaultType.ERROR, 1.0, 0, 0, "40001", ".*", "*");
+            ExperimentResult res = runner.runExperiment(List.of(r), 1000, 100, collector::recordError,
+                snap -> snap.errorRate > 0.5, "error rate stays low", clock);
+            eq(true, res.rollbackTriggered());
+            eq(false, res.passed());
+            eq(100L, res.durationMs());                       // dừng ngay sau tick đầu tiên
+            eq(1L, res.after().totalBorrows);
+            eq(false, engine.shouldInject("SELECT 1", "t").isPresent());   // rules đã được gỡ
+            eq("error rate stays low", res.hypothesis());
+        });
+
+        check("ChaosRunner passes when the hypothesis holds for the whole duration", () -> {
+            FakeClock clock = new FakeClock();
+            FaultEngine engine = new FaultEngine(() -> 0.0, ms -> {});
+            SimpleMetricsCollector collector = new SimpleMetricsCollector();
+            ChaosRunner runner = new ChaosRunner(engine, collector);
+            ExperimentResult res = runner.runExperiment(List.of(rule(FaultType.LATENCY, 1.0, 5, 0, null, ".*", "*")), 1000, 100,
+                () -> collector.recordBorrowLatency(5), snap -> snap.p99 > 500 || snap.errorRate > 0.05, "p99 stays under 500ms", clock);
+            eq(true, res.passed());
+            eq(false, res.rollbackTriggered());
+            eq(1000L, res.durationMs());
+            eq(0L, res.before().totalBorrows);
+            eq(10L, res.after().totalBorrows);
+            eq(false, engine.shouldInject("SELECT 1", "t").isPresent());
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+
+enum FaultType { LATENCY, ERROR, KILL, PARTITION, LEAK }
+record FaultRule(FaultType type, double probability, long latencyMs, long latencyJitterMs, String sqlState, String targetQueryPattern, String targetTenant) {}
+
+final class FaultEngine {
+    private final List<FaultRule> rules = new CopyOnWriteArrayList<>();
+    private final DoubleSupplier random;   // trả về số trong [0, 1)
+    private final LongConsumer sleeper;    // thay cho Thread.sleep để test không phụ thuộc thời gian thật
+
+    FaultEngine() { this(Math::random, FaultEngine::realSleep); }
+    FaultEngine(DoubleSupplier random, LongConsumer sleeper) { this.random = random; this.sleeper = sleeper; }
+
+    private static void realSleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    void addRule(FaultRule rule) { rules.add(rule); }
+    void clearRules() { rules.clear(); }
+    void sleep(long ms) { sleeper.accept(ms); }
+
+    Optional<FaultRule> shouldInject(String query, String tenantId) {
+        for (FaultRule rule : rules) {
+            if (!rule.targetTenant().equals("*") && !rule.targetTenant().equals(tenantId)) continue;
+            if (!query.matches(rule.targetQueryPattern())) continue;
+            if (random.getAsDouble() >= rule.probability()) continue;   // p = 1.0 luôn inject vì random < 1
+            return Optional.of(rule);
+        }
+        return Optional.empty();
+    }
+
+    long latencyFor(FaultRule rule) {
+        long jitter = rule.latencyJitterMs();
+        long offset = jitter == 0 ? 0 : Math.round((random.getAsDouble() * 2 - 1) * jitter);
+        return Math.max(0, rule.latencyMs() + offset);
+    }
+}
+
+final class FaultInjection {
+    static Object call(Object target, Method method, Object[] args) throws Throwable {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) { throw e.getCause(); }
+    }
+
+    static Connection wrap(Connection real, FaultEngine engine, String tenantId) {
+        AtomicBoolean killed = new AtomicBoolean(false);
+        return (Connection) Proxy.newProxyInstance(FaultInjection.class.getClassLoader(), new Class<?>[] { Connection.class },
+            (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "prepareStatement": {
+                        PreparedStatement ps = (PreparedStatement) call(real, method, args);
+                        return wrapStatement(ps, (String) args[0], engine, tenantId, killed);
+                    }
+                    case "isValid":
+                        return !killed.get() && (Boolean) call(real, method, args);
+                    case "close": {
+                        Optional<FaultRule> hit = engine.shouldInject("CLOSE", tenantId);
+                        if (hit.isPresent() && hit.get().type() == FaultType.LEAK) return null;   // quên close -> leak
+                        return call(real, method, args);
+                    }
+                    default:
+                        return call(real, method, args);
+                }
+            });
+    }
+
+    static PreparedStatement wrapStatement(PreparedStatement real, String sql, FaultEngine engine, String tenantId, AtomicBoolean killed) {
+        return (PreparedStatement) Proxy.newProxyInstance(FaultInjection.class.getClassLoader(), new Class<?>[] { PreparedStatement.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                boolean execute = (name.equals("executeQuery") || name.equals("executeUpdate") || name.equals("execute"))
+                    && (args == null || args.length == 0);
+                if (!execute) return call(real, method, args);
+                if (killed.get()) throw new SQLException("Connection is dead", "08003");
+                Optional<FaultRule> hit = engine.shouldInject(sql, tenantId);
+                if (hit.isPresent()) {
+                    FaultRule rule = hit.get();
+                    switch (rule.type()) {
+                        case LATENCY -> engine.sleep(engine.latencyFor(rule));
+                        case ERROR -> throw new SQLException("Chaos injected error", rule.sqlState());
+                        case KILL -> { killed.set(true); throw new SQLException("Chaos killed the connection", "08006"); }
+                        case PARTITION -> { engine.sleep(rule.latencyMs()); throw new SQLTimeoutException("Chaos network partition (read timeout)", "08S01"); }
+                        case LEAK -> { }   // LEAK chỉ có tác dụng ở close()
+                    }
+                }
+                return call(real, method, args);
+            });
+    }
+}
+
+class MetricsSnapshot {
+    final double p50, p95, p99;
+    final double errorRate;
+    final int leakCount;
+    final int activeConnections;
+    final long totalBorrows;
+    MetricsSnapshot(double p50, double p95, double p99, double errorRate, int leakCount, int activeConnections, long totalBorrows) {
+        this.p50 = p50; this.p95 = p95; this.p99 = p99; this.errorRate = errorRate; this.leakCount = leakCount; this.activeConnections = activeConnections; this.totalBorrows = totalBorrows;
+    }
+}
+
+interface MetricsCollector {
+    MetricsSnapshot snapshot();
+    void recordBorrowLatency(long ms);
+    void recordError();
+    void recordLeak();
+    void setActiveConnections(int n);
+}
+
+interface RollbackCriteria {
+    boolean shouldRollback(MetricsSnapshot current);
+}
+
+record ExperimentResult(boolean passed, String hypothesis, boolean rollbackTriggered, long durationMs, MetricsSnapshot before, MetricsSnapshot after) {}
+
+class SimpleMetricsCollector implements MetricsCollector {
+    private final ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
+    private final AtomicLong errors = new AtomicLong(0);
+    private final AtomicLong total = new AtomicLong(0);
+    private final AtomicInteger leaks = new AtomicInteger(0);
+    private final AtomicInteger active = new AtomicInteger(0);
+
+    @Override public MetricsSnapshot snapshot() {
+        List<Long> sorted = new ArrayList<>(latencies);
+        sorted.sort(Long::compareTo);
+        long t = total.get();
+        double errorRate = t > 0 ? (double) errors.get() / t : 0;
+        return new MetricsSnapshot(percentile(sorted, 50), percentile(sorted, 95), percentile(sorted, 99), errorRate, leaks.get(), active.get(), t);
+    }
+
+    @Override public void recordBorrowLatency(long ms) { latencies.offer(ms); total.incrementAndGet(); if (latencies.size() > 10000) latencies.poll(); }
+    @Override public void recordError() { errors.incrementAndGet(); total.incrementAndGet(); }
+    @Override public void recordLeak() { leaks.incrementAndGet(); }
+    @Override public void setActiveConnections(int n) { active.set(n); }
+
+    private double percentile(List<Long> sorted, double p) {
+        if (sorted.isEmpty()) return 0;
+        int idx = (int) Math.ceil(p / 100.0 * sorted.size()) - 1;
+        idx = Math.max(0, Math.min(idx, sorted.size() - 1));
+        return sorted.get(idx);
+    }
+}
+
+class ChaosRunner {
+    private final FaultEngine engine;
+    private final MetricsCollector collector;
+
+    ChaosRunner(FaultEngine engine, MetricsCollector collector) { this.engine = engine; this.collector = collector; }
+
+    ExperimentResult runExperiment(List<FaultRule> rules, long durationMs, long tickMs, Runnable workload,
+                                   RollbackCriteria criteria, String hypothesis, FakeClock clock) {
+        rules.forEach(engine::addRule);
+        MetricsSnapshot before = collector.snapshot();
+        long start = clock.now();
+        long end = start + durationMs;
+        boolean rollbackTriggered = false;
+        try {
+            while (clock.now() < end) {
+                workload.run();
+                clock.tick(tickMs);
+                if (criteria.shouldRollback(collector.snapshot())) {
+                    rollbackTriggered = true;
+                    break;
+                }
+            }
+        } finally {
+            engine.clearRules();   // rollback/kết thúc: luôn gỡ fault, kể cả khi workload ném lỗi
+        }
+        MetricsSnapshot after = collector.snapshot();
+        return new ExperimentResult(!rollbackTriggered, hypothesis, rollbackTriggered, clock.now() - start, before, after);
+    }
+}
+
+class FakeClock {
+    private final AtomicLong nowMs = new AtomicLong(0);
+    long now() { return nowMs.get(); }
+    void tick(long ms) { nowMs.addAndGet(ms); }
+}`,
+      hints: [
+        'Dynamic proxy: {{Proxy.newProxyInstance(loader, interfaces, handler)}} với {{interfaces}} là mảng chứa {{Connection.class}} và {{handler}} là lambda nhận (proxy, method, args). Trong handler dùng {{switch (method.getName())}}; method không quan tâm thì {{method.invoke(real, args)}}.',
+        'Lỗi của đối tượng thật bị bọc trong {{InvocationTargetException}}: bắt và {{throw e.getCause()}} để người gọi thấy đúng {{SQLException}} gốc (hàm {{call}} đã làm sẵn).',
+        'shouldInject: kiểm tra tenant, rồi {{query.matches(pattern)}}, rồi {{random.getAsDouble() < probability}}. Trả rule đầu tiên khớp.',
+        'Kill: dùng một {{AtomicBoolean killed}} chia sẻ giữa connection proxy và statement proxy; {{isValid}} trả {{!killed}}, và statement ném SQLException 08003 khi đã killed.',
+        'ChaosRunner: snapshot before, vòng lặp workload -> tick -> snapshot -> criteria; luôn {{clearRules()}} trong finally; {{passed = !rollbackTriggered}}.'
+      ],
+      explain: `Bài tập xây dựng **fault injection framework** và **chaos runner** cho connection pool, công cụ để kiểm chứng cấu hình pool (timeout, validation, leak detection) trước khi lên production.
+
+**Các điểm cốt lõi:**
+
+1. **Dynamic proxy thay cho decorator viết tay**: {{java.sql.Connection}} có hơn 50 method, viết wrapper tay vừa dài vừa dễ sai (dễ quên delegate một method). {{Proxy.newProxyInstance}} cho phép chặn đúng vài method ({{prepareStatement}}, {{isValid}}, {{close}}, {{executeQuery/Update/execute}}) và delegate phần còn lại bằng reflection. Đây cũng là cách Hibernate, Spring AOP (JDK proxy), HikariCP ({{ProxyConnection}}) bọc connection. Nhớ bóc {{InvocationTargetException}} để ném lại lỗi gốc, nếu không caller sẽ thấy {{UndeclaredThrowableException}}.
+
+2. **FaultEngine quy tắc**: mỗi {{FaultRule}} có {{type}}, {{probability}}, độ trễ + jitter, {{sqlState}}, regex query và tenant. Khớp theo thứ tự tenant, query, xác suất; trả rule đầu tiên. {{random}} và {{sleeper}} được tiêm vào constructor nên test chạy tức thì và xác định, không cần {{Thread.sleep}} thật.
+
+3. **Các loại fault**:
+   - **LATENCY**: ngủ {{latencyMs +- jitter}} rồi vẫn delegate (slow query, GC pause phía DB, lock wait).
+   - **ERROR**: ném {{SQLException}} với {{sqlState}} chuẩn (PostgreSQL: {{40001}} serialization_failure, {{40P01}} deadlock_detected, {{08006}} connection_failure) và **không** chạm DB.
+   - **KILL**: đánh dấu connection chết ({{08006}}), mọi lần dùng sau đó ném {{08003}} và {{isValid}} trả false để pool evict và tạo mới.
+   - **PARTITION**: mô phỏng mất mạng bằng cách chờ đến read timeout rồi ném {{SQLTimeoutException}}. Chặn vô hạn trong test sẽ làm treo CI, nên ta chờ một khoảng cố định rồi báo timeout.
+   - **LEAK**: bỏ qua {{close()}} (app quên đóng), pool cạn dần và leak detection phải báo.
+
+4. **ChaosRunner**: bật rules, chụp metrics trước, lặp (workload, tick fake clock, snapshot, kiểm tra tiêu chí rollback), gỡ rules trong {{finally}}, chụp metrics sau. Giả thuyết ("p99 dưới 500ms") được coi là đúng nếu không bao giờ kích hoạt rollback.
+
+5. **FakeClock**: experiment 10 phút chỉ là 6000 lần {{tick(100)}}, chạy xong trong mili-giây.
+
+**Lỗi hay gặp:**
+- Quên {{finally}} khi gỡ rules: workload ném lỗi giữa chừng khiến fault còn lại trong môi trường staging.
+- Nuốt {{InvocationTargetException}} hoặc để nó lọt ra ngoài: lỗi SQL gốc bị che, retry logic không nhận ra {{SQLTransientException}}.
+- So sánh xác suất sai chiều: phải dùng {{random < probability}} để p = 0 không bao giờ inject và p = 1 luôn inject.
+- Dùng {{Thread.sleep}} thật trong test: CI chậm và flaky.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Chaos testing khác unit test ở điểm cốt lõi nào?',
+      options: ['Test function đơn lẻ với mock', 'Test hệ thống toàn thể với dependencies thật, assert steady state metrics', 'Chỉ test happy path', 'Chạy nhanh hơn unit test'],
+      answer: 1,
+      explain: 'Chaos testing inject fault vào hệ thống production/staging thật, quan sát steady state metrics (latency, error rate, availability) thay vì assert output đúng của một function.'
+    },
+    {
+      q: 'Fault injection cho connection pool KHÔNG bao gồm loại nào?',
+      options: ['Latency injection', 'Error injection (SQLState)', 'Connection kill', 'JVM heap injection'],
+      answer: 3,
+      explain: 'Các fault liên quan pool: latency (slow query), error (deadlock, transient), kill (DB kill session), partition (network), leak (app quên close). JVM heap injection là fault infra, không đặc thù pool.'
+    },
+    {
+      q: 'Rollback criteria ví dụ hợp lý cho chaos experiment pool?',
+      options: ['p99 borrow > 500ms HOẶC errorRate > 5% HOẶC leakCount > 0', 'Chỉ p99 > 100ms', 'Chỉ errorRate > 0', 'Không cần rollback criteria'],
+      answer: 0,
+      explain: 'Rollback criteria phải bao phủ multiple dimensions: latency (p99), correctness (errorRate), resource safety (leakCount). Một metric đơn lẻ không đủ.'
+    },
+    {
+      q: 'Tại sao cần FakeClock trong chaos test?',
+      options: ['Để test chạy chậm hơn thật', 'Chạy experiment 10 phút trong mili-giây, deterministic, CI-friendly', 'Để sync với NTP server', 'FakeClock không cần thiết'],
+      answer: 1,
+      explain: 'FakeClock cho phép tick thời gian giả lập: experiment 10 phút = tick(600_000) chạy ngay lập tức, deterministic, không flaky, phù hợp CI/CD.'
+    }
+  ],
+  related: ['osnet-010', 'osnet-008'],
+  tags: ['chaos testing', 'fault injection', 'connection pool', 'chaos engineering', 'steady state', 'rollback criteria', 'experiment', 'observability', 'CI/CD']
+},
+{
+  id: 'lesson-osnet-015',
+  track: 'osnet',
+  order: 15,
+  title: 'Event loop với protocol codec pipeline: frame decoder, HTTP/1.1 parser, SSL engine',
+  level: 'lead',
+  minutes: 50,
+  goals: [
+    'Hiểu pipeline codec trong event loop: inbound (decode) -> business logic -> outbound (encode)',
+    'Xây dựng frame decoder: length-prefixed, delimiter-based, fixed-length',
+    'Implement HTTP/1.1 request parser incremental (header + body, chunked transfer)',
+    'Tích hợp SSLEngine cho TLS termination trong event loop (non-blocking SSL handshake)'
+  ],
+  body: `### Tóm tắt
+Event loop production (Netty, Vert.x, Node.js libuv) không chỉ đọc/gghi byte thô. Nó có **codec pipeline**: inbound handler chain decode byte stream thành message (frame -> HTTP request -> object), business logic xử lý, outbound handler chain encode response thành byte stream. Bài học này xây dựng từ gốc: **frame decoder** (length-prefixed, delimiter, fixed-length), **HTTP/1.1 parser** incremental (header, body, chunked encoding), và **SSLEngine integration** cho TLS termination non-blocking – tất cả chạy trên single-threaded event loop.
+ 
+### Hiểu nhanh: ví dụ đời thường
+Event loop giống **bưu tá**. **Frame decoder** = bưu tá cắt bao bì (length prefix) lấy thư bên trong. **HTTP parser** = đọc phong bì (header) rồi nội dung (body), hỗ trợ "gửi theo từng trang" (chunked). **SSLEngine** = máy mã hóa/hóa giải thư, bưu tá không cần hiểu thuật toán, chỉ đưa thư vào máy lấy ra thư đã mã hóa/hóa giải. Pipeline = dây chuyền: decode -> logic -> encode.
+ 
+### Codec pipeline architecture
+~~~flow
+title: Event Loop Codec Pipeline
+dir: LR
+in[Socket READ] -> ssl[SSLEngine unwrap] -> frame[FrameDecoder] -> http[HttpRequestDecoder] -> biz[Business Logic]
+biz -> httpEnc[HttpResponseEncoder] -> frameEnc[FrameEncoder] -> sslEnc[SSLEngine wrap] -> out[Socket WRITE]
+~~~
+ 
+**Inbound (decode)**: Socket byte -> {{SSLEngine.unwrap()}} -> plaintext byte -> {{FrameDecoder}} (length prefix/delimiter) -> complete frame -> {{HttpRequestDecoder}} (parse header, body, chunked) -> {{HttpRequest}} object -> Business Logic.
+
+**Outbound (encode)**: {{HttpResponse}} object -> {{HttpResponseEncoder}} (serialize header, body, chunked) -> {{FrameEncoder}} (add length prefix) -> {{SSLEngine.wrap()}} -> ciphertext byte -> Socket WRITE.
+ 
+### Frame Decoder: ba pattern phổ biến
+
+#### 1. Length-prefixed (Netty {{LengthFieldBasedFrameDecoder}})
+Format: {{[length: 4 bytes big-endian][payload: length bytes]}}. Receiver đọc 4 bytes đầu -> biết payload length -> đọc đủ payload -> emit frame.
+
+#### 2. Delimiter-based (Netty {{DelimiterBasedFrameDecoder}})
+Format: {{[payload][delimiter]}} (ví dụ {{\\n}}, {{\\r\\n}}, {{\\0}}). Receiver đọc đến delimiter -> emit frame. Dùng cho protocol text-based (Redis RESP, HTTP header line, syslog).
+
+#### 3. Fixed-length
+Format: {{[payload: fixed N bytes]}}. Receiver đọc đúng N bytes -> emit frame. Dùng cho protocol binary fixed-width.
+ 
+**Incremental decode**: Socket read có thể trả về partial frame (chỉ 2/4 bytes length, hoặc payload chưa đủ). Decoder phải **buffer** partial data, chờ READ event tiếp theo, tiếp tục decode. Không block, không tạo thread mới.
+ 
+### HTTP/1.1 Request Parser (incremental)
+HTTP request: {{Request-Line\\r\\nHeader\\r\\n\\r\\nBody}}. Body length xác định bằng {{Content-Length}} hoặc {{Transfer-Encoding: chunked}}.
+
+**States**: {{READING_REQUEST_LINE}} -> {{READING_HEADERS}} -> {{READING_BODY_FIXED}} / {{READING_BODY_CHUNKED}} -> {{COMPLETE}}.
+
+#### Chunked transfer encoding
+Body gửi theo nhiều chunk: {{chunk-size\\r\\nchunk-data\\r\\n}}... kết thúc bằng {{0\\r\\n\\r\\n}}. Parser phải parse từng chunk, emit body piece by piece (streaming) hoặc buffer toàn bộ.
+ 
+### SSLEngine: TLS trong event loop
+{{javax.net.ssl.SSLEngine}} là engine **không tự làm I/O** (nó giữ trạng thái handshake/session, còn việc đọc/ghi socket do event loop đảm nhiệm). Nó nhận plaintext -> {{wrap()}} -> ciphertext (ghi socket), nhận ciphertext -> {{unwrap()}} -> plaintext (đọc socket). Event loop quản lý handshake state:
+ 
+~~~seq
+title: SSLEngine Handshake trong Event Loop
+actors: EventLoop | SSLEngine | Socket
+EventLoop -> SSLEngine: beginHandshake()
+SSLEngine -> EventLoop: NEED_WRAP (cần ghi ClientHello)
+EventLoop -> Socket: write(ciphertext)
+Socket -> EventLoop: READ event
+EventLoop -> SSLEngine: unwrap(ciphertext)
+SSLEngine -> EventLoop: NEED_UNWRAP / NEED_WRAP / FINISHED
+EventLoop -> Socket: write/cycle cho đến FINISHED
+Note EventLoop..SSLEngine: Handshake có thể cần nhiều READ/WRITE loop
+~~~
+ 
+**Key points**:
+- {{SSLEngine}} không block. {{wrap()}}/{{unwrap()}} trả về {{SSLEngineResult}} có {{HandshakeStatus}}: {{NEED_WRAP}}, {{NEED_UNWRAP}}, {{NEED_TASK}} (delegate task), {{FINISHED}}, {{NOT_HANDSHAKING}}.
+- {{NEED_TASK}}: chạy delegated task (ví dụ {{KeyManager}} callback) trên event loop thread hoặc offload.
+- Buffer management: {{unwrap}} cần {{ByteBuffer}} netData (ciphertext) và {{ByteBuffer}} appData (plaintext). Phải handle buffer overflow/underflow (resize buffer).
+- Post-handshake: {{wrap()}} plaintext response -> ciphertext write socket; {{unwrap()}} ciphertext read -> plaintext cho decoder.
+ 
+### Ví dụ đời thực
+**API Gateway** (custom Netty-based) handle 50k HTTPS connection. TLS termination tại gateway: {{SSLEngine}} unwrap -> HTTP parser -> routing -> upstream HTTP call -> response encode -> {{SSLEngine}} wrap -> client. Lúc deploy Java 21: migrate sang {{SSLEngine}} với {{SSLParameters}} hỗ trợ {{Application-Layer Protocol Negotiation (ALPN)}} cho HTTP/2. Handshake time p99 giảm từ 45ms -> 12ms nhờ session resumption. Frame decoder length-prefixed cho gRPC upstream, delimiter-based cho HTTP/1.1 downstream.
+ 
+### So sánh codec approach
+| Approach | Ưu điểm | Nhược điểm | Dùng khi nào |
+|---|---|---|---|
+| **Frame decoder riêng + HTTP parser riêng** | Modular, reuse frame decoder cho protocol khác | Phải buffer giữa các stage | Gateway multi-protocol |
+| **HTTP parser tích hợp frame (Netty HttpObjectDecoder)** | Đơn giản, ít buffer copy | Khó tách frame decoder cho protocol khác | HTTP-only server |
+| **SSLEngine manual** | Kiểm soát toàn bộ handshake, buffer, renegotiation | Phức tạp, dễ bug | Custom protocol, non-standard TLS |
+| **SSLSocket / SSLServerSocket** | Đơn giản, blocking API | Block thread, không fit event loop | Legacy migration, low concurrency |
+ 
+### Lỗi thường gặp
+- **Frame decoder không handle partial read** -> giả vờ frame complete -> parse sai, protocol error.
+- **HTTP parser xử lý sai obs-fold** (header value tiếp tục trên dòng sau bắt đầu bằng space/tab): RFC 9112 đã deprecate obs-fold; parser hiện đại nên reject hoặc thay CRLF+WS bằng một SP thay vì âm thầm mất phần value nối tiếp.
+- **Chunked parser không handle trailing header** (header sau chunk cuối) -> mất metadata.
+- **SSLEngine unwrap trả {{BUFFER_UNDERFLOW}}** -> thường nghĩa là chưa đủ ciphertext, phải đọc thêm từ socket; nhầm lẫn resize buffer (chỉ cần khi {{BUFFER_OVERFLOW}} ở appData) -> handshake đứng tại chỗ.
+- **SSLEngine NEED_TASK không chạy delegated task** -> handshake deadlock.
+- **Pipeline order sai** (encode trước decode, hoặc SSL wrap trước frame encode) -> dữ liệu corrupt.
+ 
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Frame decoder length-prefixed đọc bao nhiêu byte đầu?** -> 4 byte (int big-endian) chỉ độ dài payload.
+2. **HTTP chunked encoding kết thúc bằng gì?** -> {{0\\r\\n\\r\\n}} (chunk-size = 0, rỗng, CRLF).
+3. **SSLEngine HandshakeStatus NEED_TASK nghĩa là gì?** -> Cần chạy delegated task (KeyManager/TrustManager callback) trước khi tiếp tục handshake.
+4. **Pipeline inbound thứ tự đúng?** -> SSL unwrap -> Frame decode -> HTTP decode -> Business logic.
+ 
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Netty pipeline inbound/outbound là gì?", "HTTP chunked parsing thế nào?", "SSLEngine khác SSLSocket ở đâu?". Trả lời senior: nêu rõ **pipeline architecture** (inbound decode chain, outbound encode chain), **frame decoder patterns** (length-prefixed, delimiter, fixed), **HTTP parser state machine** (request line -> headers -> body fixed/chunked), **SSLEngine non-blocking** (wrap/unwrap, HandshakeStatus, buffer management, NEED_TASK). Biết **Netty HttpObjectDecoder** tích hợp frame + HTTP, nhưng custom protocol cần tách riêng. Bài tập dưới đây bắt bạn viết frame decoder, HTTP parser, và SSLEngine handshake loop.`,
+  exercises: [
+    {
+      title: 'Frame Decoder, HTTP/1.1 request decoder incremental và vòng lặp handshake TLS',
+      prompt: `Xây dựng ba component chạy trên event loop, nhận dữ liệu theo từng mảnh TCP bất kỳ (partial read):
+
+1. **FrameDecoder** (abstract) tách byte stream thành frame. {{decode(ByteBuffer in, List<Object> out)}} được gọi mỗi khi có READ event: nối {{in}} vào phần dữ liệu còn dư của lần trước ({{cumulation}}), rồi lặp gọi {{extractFrame(cumulation)}} cho tới khi nó trả {{Optional.empty()}}. Mỗi frame là một {{ByteBuffer}} **độc lập** (bản sao, không dùng chung bộ nhớ) và được thêm vào {{out}}. {{isComplete()}} là true nếu lần {{decode}} gần nhất tạo ra ít nhất một frame. Ba subclass:
+   - {{LengthPrefixedFrameDecoder}}: {{[length: 4 byte big-endian][payload]}}. Chưa đủ 4 byte hoặc chưa đủ payload thì trả empty **và không tiêu thụ byte nào**. Độ dài âm hoặc lớn hơn 1 MiB thì ném {{IllegalArgumentException}}. Frame là payload (không gồm 4 byte độ dài).
+   - {{DelimiterFrameDecoder(byte[] delimiter)}}: frame là các byte trước delimiter; delimiter bị bỏ.
+   - {{FixedLengthFrameDecoder(int length)}}: mỗi frame đúng {{length}} byte ({{length <= 0}} thì ném {{IllegalArgumentException}}).
+2. **HttpRequestDecoder**: parse HTTP/1.1 request **incremental** từ byte thô. {{decode(ByteBuffer in, List<Object> out)}} có thể nhận request bị cắt ở bất kỳ vị trí nào, hoặc nhiều request liền nhau (pipelining); mỗi request hoàn chỉnh thêm một {{HttpRequest}} vào {{out}}. State machine: {{HEAD}} (request line + header, kết thúc bằng dòng trống) -> {{BODY_FIXED}} (có {{Content-Length}} > 0) hoặc {{BODY_CHUNKED}} ({{Transfer-Encoding: chunked}}) -> emit rồi quay về {{HEAD}}. Header folding: dòng bắt đầu bằng space hoặc tab được nối vào giá trị header trước, cách nhau một dấu cách. Chunked: mỗi chunk là {{size-hex CRLF data CRLF}}, kết thúc bằng chunk size 0 rồi CRLF (không cần hỗ trợ trailer). Tên header giữ nguyên chữ hoa/thường như nhận được, nhưng việc tìm {{Content-Length}} và {{Transfer-Encoding}} không phân biệt hoa thường.
+3. **HandshakeDriver.run(engine, inbound, maxSteps)**: vòng lặp handshake giống cách dùng {{SSLEngine}} (không cần chứng chỉ thật). {{HandshakeEngine}} trả {{status()}}: {{NEED_WRAP}} thì gọi {{engine.wrap()}} và thêm record vào danh sách outbound; {{NEED_UNWRAP}} thì lấy record từ {{inbound.get()}} (null nghĩa là peer chưa gửi gì: ném {{IllegalStateException}}) rồi {{engine.unwrap(record)}}; {{NEED_TASK}} thì chạy hết các task từ {{engine.delegatedTask()}} cho tới khi trả null; {{FINISHED}} thì trả về danh sách outbound. Nếu quá {{maxSteps}} vòng mà chưa FINISHED thì ném {{IllegalStateException}} (chống vòng lặp vô hạn).
+
+Helper types:
+~~~java
+record HttpRequest(String method, String uri, String version, Map<String, String> headers, byte[] body) {}
+enum HsStatus { NEED_WRAP, NEED_UNWRAP, NEED_TASK, FINISHED }
+interface HandshakeEngine {
+    HsStatus status();
+    ByteBuffer wrap();               // chỉ hợp lệ khi NEED_WRAP
+    void unwrap(ByteBuffer record);  // chỉ hợp lệ khi NEED_UNWRAP
+    Runnable delegatedTask();        // chỉ hợp lệ khi NEED_TASK; null khi hết task
+}
+~~~`,
+      starter: `import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.function.*;
+
+abstract class FrameDecoder {
+    protected ByteBuffer cumulation = ByteBuffer.allocate(0);   // dữ liệu chưa tiêu thụ (ở read mode)
+    protected boolean complete = false;
+
+    public void decode(ByteBuffer in, List<Object> out) {
+        // TODO: nối in vào cumulation, lặp extractFrame, đặt complete
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Tiêu thụ đúng các byte của một frame từ buffer (position tiến lên) và trả bản sao; empty nếu chưa đủ dữ liệu.
+    protected abstract Optional<ByteBuffer> extractFrame(ByteBuffer buffer);
+
+    public boolean isComplete() { return complete; }
+    public void reset() { cumulation = ByteBuffer.allocate(0); complete = false; }
+}
+
+class LengthPrefixedFrameDecoder extends FrameDecoder {
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class DelimiterFrameDecoder extends FrameDecoder {
+    private final byte[] delimiter;
+    DelimiterFrameDecoder(byte[] delimiter) { this.delimiter = delimiter; }
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class FixedLengthFrameDecoder extends FrameDecoder {
+    private final int length;
+    FixedLengthFrameDecoder(int length) {
+        if (length <= 0) throw new IllegalArgumentException("length must be > 0");
+        this.length = length;
+    }
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+record HttpRequest(String method, String uri, String version, Map<String, String> headers, byte[] body) {}
+
+enum HttpState { HEAD, BODY_FIXED, BODY_CHUNKED }
+
+class HttpRequestDecoder {
+    private ByteBuffer cum = ByteBuffer.allocate(0);   // byte chưa tiêu thụ (read mode)
+    private HttpState state = HttpState.HEAD;
+    private String method, uri, version;
+    private final Map<String, String> headers = new LinkedHashMap<>();
+    private int contentLength = 0;
+    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+
+    void decode(ByteBuffer in, List<Object> out) {
+        // TODO: nối in vào cum, rồi lặp step(out) cho tới khi hết tiến triển
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Xử lý một bước theo state. Trả true nếu đã tiến triển (có thể thử tiếp), false nếu cần thêm dữ liệu.
+    // Quan trọng: khi chưa đủ dữ liệu cho một đơn vị (head, một chunk...) thì KHÔNG được tiêu thụ byte nào.
+    private boolean step(List<Object> out) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    // Vị trí tuyệt đối đầu tiên của pat trong [b.position(), b.limit()), hoặc -1 (đã cho sẵn)
+    static int indexOf(ByteBuffer b, String pat) {
+        byte[] p = pat.getBytes(StandardCharsets.ISO_8859_1);
+        for (int i = b.position(); i <= b.limit() - p.length; i++) {
+            boolean ok = true;
+            for (int j = 0; j < p.length; j++) if (b.get(i + j) != p[j]) { ok = false; break; }
+            if (ok) return i;
+        }
+        return -1;
+    }
+}
+
+enum HsStatus { NEED_WRAP, NEED_UNWRAP, NEED_TASK, FINISHED }
+
+interface HandshakeEngine {
+    HsStatus status();
+    ByteBuffer wrap();
+    void unwrap(ByteBuffer record);
+    Runnable delegatedTask();
+}
+
+final class HandshakeDriver {
+    static List<ByteBuffer> run(HandshakeEngine engine, Supplier<ByteBuffer> inbound, int maxSteps) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + name); } catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); } }
+    static void eq(Object e, Object a) { if (!Objects.equals(e,a)) throw new AssertionError("expected "+e+" got "+a); }
+    static ByteBuffer bytes(String s) { return ByteBuffer.wrap(s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)); }
+    static String str(Object frame) {
+        ByteBuffer b = ((ByteBuffer) frame).duplicate();
+        byte[] a = new byte[b.remaining()];
+        b.get(a);
+        return new String(a, java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    static final class ScriptedEngine implements HandshakeEngine {
+        final List<HsStatus> script;
+        int idx = 0, tasksLeft, tasksRun = 0, wraps = 0;
+        final List<String> unwrapped = new ArrayList<>();
+        ScriptedEngine(int tasks, HsStatus... script) { this.tasksLeft = tasks; this.script = List.of(script); }
+        void expect(HsStatus s) { if (status() != s) throw new IllegalStateException("engine is " + status() + " but driver used " + s); }
+        public HsStatus status() { return idx >= script.size() ? HsStatus.FINISHED : script.get(idx); }
+        public ByteBuffer wrap() { expect(HsStatus.NEED_WRAP); idx++; return bytes("rec" + (++wraps)); }
+        public void unwrap(ByteBuffer r) { expect(HsStatus.NEED_UNWRAP); idx++; unwrapped.add(str(r)); }
+        public Runnable delegatedTask() {
+            expect(HsStatus.NEED_TASK);
+            if (tasksLeft > 0) { tasksLeft--; return () -> tasksRun++; }
+            idx++;
+            return null;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        check("LengthPrefixedFrameDecoder: partial read then complete", () -> {
+            LengthPrefixedFrameDecoder decoder = new LengthPrefixedFrameDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(ByteBuffer.wrap(new byte[] {0, 0, 0, 5, 'h', 'e'}), out);
+            eq(0, out.size());
+            eq(false, decoder.isComplete());
+            decoder.decode(ByteBuffer.wrap(new byte[] {'l', 'l', 'o', 0, 0}), out);   // payload còn lại + 2 byte đầu của frame sau
+            eq(1, out.size());
+            eq("hello", str(out.get(0)));
+            eq(true, decoder.isComplete());
+            decoder.decode(ByteBuffer.wrap(new byte[] {0, 2, 'o', 'k'}), out);
+            eq(2, out.size());
+            eq("ok", str(out.get(1)));
+        });
+
+        check("LengthPrefixedFrameDecoder: rejects absurd length", () -> {
+            LengthPrefixedFrameDecoder decoder = new LengthPrefixedFrameDecoder();
+            try {
+                decoder.decode(ByteBuffer.wrap(new byte[] {0x7f, 0, 0, 0, 1}), new ArrayList<>());
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) { }
+        });
+
+        check("DelimiterFrameDecoder: delimiter split across reads", () -> {
+            DelimiterFrameDecoder decoder = new DelimiterFrameDecoder(new byte[] {'\\r', '\\n'});
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("GET / HTTP/1.1\\r"), out);
+            eq(0, out.size());
+            decoder.decode(bytes("\\nHost: example.com\\r\\n\\r\\nrest"), out);
+            eq(List.of("GET / HTTP/1.1", "Host: example.com", ""), List.of(str(out.get(0)), str(out.get(1)), str(out.get(2))));
+            eq(3, out.size());   // "rest" chưa có delimiter nên chưa thành frame
+        });
+
+        check("FixedLengthFrameDecoder: frames are independent copies", () -> {
+            FixedLengthFrameDecoder decoder = new FixedLengthFrameDecoder(4);
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("12345"), out);
+            eq(1, out.size());
+            decoder.decode(bytes("67890123"), out);
+            eq(List.of("1234", "5678", "9012"), List.of(str(out.get(0)), str(out.get(1)), str(out.get(2))));
+            eq(3, out.size());
+        });
+
+        check("HttpRequestDecoder: simple GET request", () -> {
+            HttpRequestDecoder decoder = new HttpRequestDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("GET /api/users HTTP/1.1\\r\\nHost: example.com\\r\\nContent-Length: 0\\r\\n\\r\\n"), out);
+            eq(1, out.size());
+            HttpRequest req = (HttpRequest) out.get(0);
+            eq("GET", req.method());
+            eq("/api/users", req.uri());
+            eq("HTTP/1.1", req.version());
+            eq("example.com", req.headers().get("Host"));
+            eq(0, req.body().length);
+        });
+
+        check("HttpRequestDecoder: fixed body split across decode calls", () -> {
+            HttpRequestDecoder decoder = new HttpRequestDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("POST /p HTTP/1.1\\r\\ncontent-length: 5\\r\\n\\r\\nhel"), out);
+            eq(0, out.size());
+            decoder.decode(bytes("lo"), out);
+            eq(1, out.size());
+            eq("hello", new String(((HttpRequest) out.get(0)).body()));
+        });
+
+        check("HttpRequestDecoder: chunked body in one buffer", () -> {
+            HttpRequestDecoder decoder = new HttpRequestDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("POST /upload HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n6\\r\\n world\\r\\n0\\r\\n\\r\\n"), out);
+            eq(1, out.size());
+            HttpRequest req = (HttpRequest) out.get(0);
+            eq("POST", req.method());
+            eq("hello world", new String(req.body()));
+        });
+
+        check("HttpRequestDecoder: chunked body split inside a chunk", () -> {
+            HttpRequestDecoder decoder = new HttpRequestDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("POST /u HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhe"), out);
+            eq(0, out.size());
+            decoder.decode(bytes("llo\\r\\n3\\r"), out);
+            eq(0, out.size());
+            decoder.decode(bytes("\\nabc\\r\\n0\\r\\n"), out);
+            eq(0, out.size());   // còn thiếu CRLF cuối
+            decoder.decode(bytes("\\r\\n"), out);
+            eq(1, out.size());
+            eq("helloabc", new String(((HttpRequest) out.get(0)).body()));
+        });
+
+        check("HttpRequestDecoder: header folding and pipelined requests", () -> {
+            HttpRequestDecoder decoder = new HttpRequestDecoder();
+            List<Object> out = new ArrayList<>();
+            decoder.decode(bytes("GET /a HTTP/1.1\\r\\nX-Long: part1\\r\\n part2\\r\\nHost: h\\r\\n\\r\\nGET /b HTTP/1.1\\r\\nHost: h\\r\\n\\r\\n"), out);
+            eq(2, out.size());
+            HttpRequest a = (HttpRequest) out.get(0);
+            HttpRequest b = (HttpRequest) out.get(1);
+            eq("part1 part2", a.headers().get("X-Long"));
+            eq("/a", a.uri());
+            eq("/b", b.uri());
+        });
+
+        check("HandshakeDriver: wrap / unwrap / tasks until FINISHED", () -> {
+            ScriptedEngine engine = new ScriptedEngine(2, HsStatus.NEED_WRAP, HsStatus.NEED_UNWRAP, HsStatus.NEED_TASK, HsStatus.NEED_WRAP, HsStatus.NEED_UNWRAP);
+            Deque<ByteBuffer> peer = new ArrayDeque<>(List.of(bytes("server-hello"), bytes("server-finished")));
+            List<ByteBuffer> out = HandshakeDriver.run(engine, peer::poll, 50);
+            eq(2, out.size());
+            eq("rec1", str(out.get(0)));
+            eq("rec2", str(out.get(1)));
+            eq(List.of("server-hello", "server-finished"), engine.unwrapped);
+            eq(2, engine.tasksRun);
+            eq(HsStatus.FINISHED, engine.status());
+        });
+
+        check("HandshakeDriver: stalled peer and runaway engine are reported", () -> {
+            ScriptedEngine stalled = new ScriptedEngine(0, HsStatus.NEED_WRAP, HsStatus.NEED_UNWRAP);
+            try {
+                HandshakeDriver.run(stalled, () -> null, 50);
+                throw new AssertionError("expected IllegalStateException for stalled peer");
+            } catch (IllegalStateException expected) { }
+
+            HandshakeEngine runaway = new HandshakeEngine() {
+                public HsStatus status() { return HsStatus.NEED_WRAP; }
+                public ByteBuffer wrap() { return bytes("x"); }
+                public void unwrap(ByteBuffer r) { }
+                public Runnable delegatedTask() { return null; }
+            };
+            try {
+                HandshakeDriver.run(runaway, () -> null, 10);
+                throw new AssertionError("expected IllegalStateException for runaway handshake");
+            } catch (IllegalStateException expected) { }
+        });
+
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.function.*;
+
+abstract class FrameDecoder {
+    protected ByteBuffer cumulation = ByteBuffer.allocate(0);   // dữ liệu chưa tiêu thụ (ở read mode)
+    protected boolean complete = false;
+
+    public void decode(ByteBuffer in, List<Object> out) {
+        ByteBuffer merged = ByteBuffer.allocate(cumulation.remaining() + in.remaining());
+        merged.put(cumulation);
+        merged.put(in);
+        merged.flip();
+        cumulation = merged;
+        complete = false;
+        Optional<ByteBuffer> frame;
+        while ((frame = extractFrame(cumulation)).isPresent()) {
+            out.add(frame.get());
+            complete = true;
+        }
+    }
+
+    protected abstract Optional<ByteBuffer> extractFrame(ByteBuffer buffer);
+
+    public boolean isComplete() { return complete; }
+    public void reset() { cumulation = ByteBuffer.allocate(0); complete = false; }
+}
+
+class LengthPrefixedFrameDecoder extends FrameDecoder {
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        if (buffer.remaining() < 4) return Optional.empty();
+        int length = buffer.getInt(buffer.position());   // đọc tuyệt đối, chưa tiêu thụ; big-endian mặc định
+        if (length < 0 || length > 1024 * 1024) throw new IllegalArgumentException("Invalid frame length: " + length);
+        if (buffer.remaining() < 4 + length) return Optional.empty();
+        buffer.position(buffer.position() + 4);
+        byte[] payload = new byte[length];
+        buffer.get(payload);
+        return Optional.of(ByteBuffer.wrap(payload));
+    }
+}
+
+class DelimiterFrameDecoder extends FrameDecoder {
+    private final byte[] delimiter;
+    DelimiterFrameDecoder(byte[] delimiter) { this.delimiter = delimiter; }
+
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        int pos = buffer.position();
+        for (int i = pos; i <= buffer.limit() - delimiter.length; i++) {
+            boolean match = true;
+            for (int j = 0; j < delimiter.length; j++) {
+                if (buffer.get(i + j) != delimiter[j]) { match = false; break; }
+            }
+            if (match) {
+                byte[] frame = new byte[i - pos];
+                buffer.get(frame);
+                buffer.position(buffer.position() + delimiter.length);   // bỏ delimiter
+                return Optional.of(ByteBuffer.wrap(frame));
+            }
+        }
+        return Optional.empty();
+    }
+}
+
+class FixedLengthFrameDecoder extends FrameDecoder {
+    private final int length;
+    FixedLengthFrameDecoder(int length) {
+        if (length <= 0) throw new IllegalArgumentException("length must be > 0");
+        this.length = length;
+    }
+
+    @Override
+    protected Optional<ByteBuffer> extractFrame(ByteBuffer buffer) {
+        if (buffer.remaining() < length) return Optional.empty();
+        byte[] frame = new byte[length];
+        buffer.get(frame);
+        return Optional.of(ByteBuffer.wrap(frame));
+    }
+}
+
+record HttpRequest(String method, String uri, String version, Map<String, String> headers, byte[] body) {}
+
+enum HttpState { HEAD, BODY_FIXED, BODY_CHUNKED }
+
+class HttpRequestDecoder {
+    private ByteBuffer cum = ByteBuffer.allocate(0);   // byte chưa tiêu thụ (read mode)
+    private HttpState state = HttpState.HEAD;
+    private String method, uri, version;
+    private final Map<String, String> headers = new LinkedHashMap<>();
+    private int contentLength = 0;
+    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+
+    void decode(ByteBuffer in, List<Object> out) {
+        ByteBuffer merged = ByteBuffer.allocate(cum.remaining() + in.remaining());
+        merged.put(cum);
+        merged.put(in);
+        merged.flip();
+        cum = merged;
+        while (step(out)) { }
+    }
+
+    private boolean step(List<Object> out) {
+        switch (state) {
+            case HEAD: {
+                int end = indexOf(cum, "\\r\\n\\r\\n");
+                if (end < 0) return false;                         // chưa đủ head: không tiêu thụ gì
+                byte[] head = new byte[end - cum.position()];
+                cum.get(head);
+                cum.position(cum.position() + 4);                  // bỏ CRLFCRLF
+                parseHead(new String(head, StandardCharsets.ISO_8859_1));
+                if (isChunked()) state = HttpState.BODY_CHUNKED;
+                else if (contentLength > 0) state = HttpState.BODY_FIXED;
+                else emit(out);
+                return true;
+            }
+            case BODY_FIXED: {
+                if (cum.remaining() < contentLength) return false;
+                byte[] data = new byte[contentLength];
+                cum.get(data);
+                body.write(data, 0, data.length);
+                emit(out);
+                return true;
+            }
+            case BODY_CHUNKED: {
+                int lineEnd = indexOf(cum, "\\r\\n");
+                if (lineEnd < 0) return false;
+                int sizeLineLen = lineEnd - cum.position() + 2;
+                byte[] sizeBytes = new byte[lineEnd - cum.position()];
+                for (int i = 0; i < sizeBytes.length; i++) sizeBytes[i] = cum.get(cum.position() + i);   // chỉ nhìn, chưa tiêu thụ
+                String sizeText = new String(sizeBytes, StandardCharsets.ISO_8859_1);
+                int semi = sizeText.indexOf(';');
+                if (semi >= 0) sizeText = sizeText.substring(0, semi);
+                int size = Integer.parseInt(sizeText.trim(), 16);
+                if (size == 0) {
+                    if (cum.remaining() < sizeLineLen + 2) return false;   // còn thiếu CRLF cuối
+                    cum.position(cum.position() + sizeLineLen + 2);
+                    emit(out);
+                    return true;
+                }
+                if (cum.remaining() < sizeLineLen + size + 2) return false;   // chunk chưa đủ: chưa tiêu thụ
+                cum.position(cum.position() + sizeLineLen);
+                byte[] chunk = new byte[size];
+                cum.get(chunk);
+                body.write(chunk, 0, size);
+                cum.position(cum.position() + 2);                  // CRLF sau chunk data
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void parseHead(String head) {
+        String[] lines = head.split("\\r\\n");
+        String[] rl = lines[0].split(" ", 3);
+        method = rl[0];
+        uri = rl[1];
+        version = rl[2];
+        headers.clear();
+        String last = null;
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isEmpty()) continue;
+            if ((line.charAt(0) == ' ' || line.charAt(0) == '\\t') && last != null) {
+                headers.put(last, headers.get(last) + " " + line.trim());   // header folding
+            } else {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    last = line.substring(0, colon).trim();
+                    headers.put(last, line.substring(colon + 1).trim());
+                }
+            }
+        }
+        contentLength = 0;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey().equalsIgnoreCase("Content-Length")) contentLength = Integer.parseInt(e.getValue());
+        }
+    }
+
+    private boolean isChunked() {
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey().equalsIgnoreCase("Transfer-Encoding") && e.getValue().toLowerCase().contains("chunked")) return true;
+        }
+        return false;
+    }
+
+    private void emit(List<Object> out) {
+        out.add(new HttpRequest(method, uri, version, new LinkedHashMap<>(headers), body.toByteArray()));
+        state = HttpState.HEAD;
+        headers.clear();
+        body.reset();
+        contentLength = 0;
+    }
+
+    static int indexOf(ByteBuffer b, String pat) {
+        byte[] p = pat.getBytes(StandardCharsets.ISO_8859_1);
+        for (int i = b.position(); i <= b.limit() - p.length; i++) {
+            boolean ok = true;
+            for (int j = 0; j < p.length; j++) if (b.get(i + j) != p[j]) { ok = false; break; }
+            if (ok) return i;
+        }
+        return -1;
+    }
+}
+
+enum HsStatus { NEED_WRAP, NEED_UNWRAP, NEED_TASK, FINISHED }
+
+interface HandshakeEngine {
+    HsStatus status();
+    ByteBuffer wrap();
+    void unwrap(ByteBuffer record);
+    Runnable delegatedTask();
+}
+
+final class HandshakeDriver {
+    static List<ByteBuffer> run(HandshakeEngine engine, Supplier<ByteBuffer> inbound, int maxSteps) {
+        List<ByteBuffer> out = new ArrayList<>();
+        for (int step = 0; step < maxSteps; step++) {
+            switch (engine.status()) {
+                case FINISHED:
+                    return out;
+                case NEED_WRAP:
+                    out.add(engine.wrap());
+                    break;
+                case NEED_UNWRAP: {
+                    ByteBuffer record = inbound.get();
+                    if (record == null) throw new IllegalStateException("peer stalled: no handshake data");
+                    engine.unwrap(record);
+                    break;
+                }
+                case NEED_TASK: {
+                    Runnable task;
+                    while ((task = engine.delegatedTask()) != null) task.run();
+                    break;
+                }
+            }
+        }
+        if (engine.status() == HsStatus.FINISHED) return out;
+        throw new IllegalStateException("handshake did not finish within " + maxSteps + " steps");
+    }
+}`,
+      hints: [
+        'FrameDecoder: mỗi lần decode, tạo buffer mới kích thước {{cumulation.remaining() + in.remaining()}}, {{put}} phần dư rồi {{put(in)}}, {{flip()}}. Dùng cumulation ở read mode: {{extractFrame}} chỉ cần {{get}} để tiêu thụ.',
+        'Length-prefixed: dùng {{buffer.getInt(buffer.position())}} (đọc tuyệt đối) để xem độ dài mà chưa tiêu thụ; chỉ {{position(+4)}} và {{get}} payload khi đủ {{4 + length}} byte. Delimiter: quét {{buffer.get(i + j)}} từ {{position()}}. Fixed: kiểm tra {{remaining() >= length}}.',
+        'HttpRequestDecoder: tìm CRLFCRLF bằng {{indexOf}} (đã cho). Chưa thấy thì {{return false}} mà không tiêu thụ byte nào. Chunked: chỉ tiêu thụ size line + data + CRLF khi **cả chunk** đã có đủ; chunk size 0 cần thêm CRLF cuối.',
+        'Header folding: dòng bắt đầu bằng space/tab thì {{headers.put(last, headers.get(last) + " " + line.trim())}}. Tìm Content-Length / Transfer-Encoding bằng {{equalsIgnoreCase}}.',
+        'HandshakeDriver: {{for}} có giới hạn {{maxSteps}}, {{switch (engine.status())}}. NEED_TASK: {{while ((t = engine.delegatedTask()) != null) t.run()}}. Đừng quên kiểm tra FINISHED sau vòng lặp trước khi ném lỗi.'
+      ],
+      explain: `Bài tập xây dựng **codec pipeline** cốt lõi của event loop production (Netty, Vert.x, gateway tự viết). Cả ba phần cùng xử lý một vấn đề: TCP là **byte stream**, không có ranh giới message, nên mọi lần đọc có thể trả về nửa message hoặc nhiều message dính nhau.
+
+**1. Frame Decoder (length-prefixed / delimiter / fixed-length)**
+- **Length-prefixed**: 4 byte big-endian độ dài rồi payload (gRPC, protocol nhị phân tự chế). Phải **nhìn** độ dài bằng {{getInt(position)}} mà chưa tiêu thụ; nếu chưa đủ payload thì để nguyên byte cho lần READ sau. Luôn giới hạn độ dài tối đa (ở đây 1 MiB), nếu không một peer độc hại gửi length bằng 2 tỷ sẽ làm server cấp phát hết heap.
+- **Delimiter**: tìm chuỗi kết thúc (LF, CRLF, NUL) như Redis RESP, syslog, SMTP. Delimiter có thể bị cắt giữa hai lần đọc (CR ở lần này, LF ở lần sau) nên phải tìm trên cumulation chứ không tìm trên từng chunk riêng.
+- **Fixed-length**: đủ N byte là cắt, như một số giao thức tài chính.
+- **Cumulation buffer**: dữ liệu chưa tiêu thụ được giữ lại giữa các lần gọi. Frame trả ra là **bản sao**, vì cumulation sẽ bị thay bằng buffer mới ở lần decode kế tiếp (Netty dùng {{ByteToMessageDecoder}} với cumulator tương tự và phải {{retain}} slice nếu muốn zero-copy).
+
+**2. HTTP/1.1 request decoder incremental**
+- State machine {{HEAD}} -> {{BODY_FIXED}} hoặc {{BODY_CHUNKED}} -> emit -> quay về {{HEAD}}. Nguyên tắc vàng: **chỉ tiêu thụ byte khi đã có đủ cả đơn vị cần parse** (cả head, cả chunk). Nếu tiêu thụ sớm rồi mới phát hiện thiếu dữ liệu thì lần sau parser mất ngữ cảnh.
+- **Header folding** (RFC 7230 đã deprecate nhưng proxy cũ vẫn gửi): dòng bắt đầu bằng SP/HTAB nối vào header trước. Server hiện đại thường từ chối, nhưng parser phải biết để tránh request smuggling do hai bên hiểu khác nhau.
+- **Chunked**: {{size-hex CRLF data CRLF}}, kết thúc {{0 CRLF CRLF}}. Content-Length và Transfer-Encoding cùng xuất hiện là dấu hiệu tấn công smuggling; parser production phải từ chối.
+- **Pipelining**: nhiều request trong một lần đọc, vòng {{while (step(out))}} xử lý hết.
+
+**3. Vòng lặp handshake TLS**
+- {{SSLEngine}} của JDK **không làm I/O**: nó chỉ biến đổi buffer. Handshake là vòng lặp theo {{HandshakeStatus}}: {{NEED_WRAP}} (có record cần gửi, gọi {{wrap}}), {{NEED_UNWRAP}} (cần record từ peer, gọi {{unwrap}}), {{NEED_TASK}} (chạy các delegated task, thường là phép tính chữ ký/chứng chỉ nặng nên Netty đẩy sang executor riêng thay vì chạy trên event loop), {{FINISHED}}.
+- Bài tập dùng một {{HandshakeEngine}} giả để test xác định, không cần keystore. Các điểm production vẫn giữ nguyên: **giới hạn số bước** để không quay vô hạn khi engine hoặc peer lỗi; **peer im lặng** là lỗi cần báo chứ không được treo; không chạy delegated task nặng trên event loop thread.
+
+**Lỗi hay gặp:**
+- Giả định mỗi lần đọc là một message trọn vẹn (chạy tốt trên localhost, vỡ trên mạng thật).
+- Tiêu thụ byte trước khi biết đủ dữ liệu, hoặc quên giữ phần dư giữa các lần gọi.
+- Không giới hạn độ dài frame, kích thước head, số header: DoS bằng bộ nhớ.
+- Frame dùng chung bộ nhớ với buffer sắp bị tái sử dụng: dữ liệu bị ghi đè lặng lẽ.
+- Bỏ qua {{NEED_TASK}} khiến handshake đứng mãi.`,
+    }
+  ],
+  check: [
+    {
+      q: 'Length-prefixed frame decoder đọc degree length field là bao nhiêu byte?',
+      options: ['2 byte', '4 byte', '8 byte', 'Tùy protocol'],
+      answer: 1,
+      explain: 'Phổ biến nhất là 4 byte (32-bit int) big-endian, cho phép frame lên tới hàng GB. Một số protocol dùng 2 byte (16-bit) cho frame nhỏ.'
+    },
+    {
+      q: 'HTTP/1.1 chunked encoding kết thúc bằng pattern nào?',
+      options: ['EOF', 'Content-Length: 0', '0\\r\\n\\r\\n', 'Connection: close'],
+      answer: 2,
+      explain: 'Chunked encoding kết thúc bằng chunk-size = 0: {{0\\r\\n\\r\\n}}. Có thể có trailing headers giữa {{0\\r\\n}} và {{\\r\\n}}.'
+    },
+    {
+      q: 'SSLEngine HandshakeStatus NEED_TASK yêu cầu gì?',
+      options: ['Ghi ciphertext ra socket', 'Đọc ciphertext từ socket', 'Chạy delegated task (KeyManager callback)', 'Handshake hoàn tất'],
+      answer: 2,
+      explain: 'NEED_TASK: SSLEngine cần chạy delegated task (ví dụ KeyManager.chooseClientAlias, TrustManager.checkServerTrusted) trước khi tiếp tục handshake. Phải gọi engine.getDelegatedTask().run().'
+    },
+    {
+      q: 'Pipeline inbound thứ tự đúng cho HTTPS server?',
+      options: ['HTTP decode -> Frame decode -> SSL unwrap', 'SSL unwrap -> Frame decode -> HTTP decode', 'Frame decode -> SSL unwrap -> HTTP decode', 'SSL unwrap -> HTTP decode -> Frame decode'],
+      answer: 1,
+      explain: 'Inbound: Socket byte -> SSL unwrap (ciphertext -> plaintext) -> Frame decode (plaintext -> frame) -> HTTP decode (frame -> HttpRequest) -> Business logic.'
+    }
+  ],
+  related: ['osnet-011', 'osnet-013', 'osnet-009'],
+  tags: ['codec pipeline', 'frame decoder', 'HTTP parser', 'SSLEngine', 'TLS', 'event loop', 'Netty', 'length-prefixed', 'delimiter', 'chunked encoding', 'handshake', 'ALPN']
 }
 );
