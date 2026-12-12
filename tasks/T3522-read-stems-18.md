@@ -1,6 +1,6 @@
 # T3522 — Làm rõ đề câu hỏi khó đọc (lô stems-18, 40 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/stems-18.json`
 
@@ -37,3 +37,9 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã xem xét 40 stem của stems-18 qua `show.js brief` (độ dài + số ý hỏi).
+- Bỏ qua 18 câu đã rõ (≤ 220 ký tự và ≤ 2 ý hỏi): modern-011, concurrency-021, ai-053, testing-046, autotest-017, concurrency-078, banking-052, frontend-029, osnet-028, concurrency-087, aws-017, modern-050, behavioral-054, modern-058, security-092, collections-044, api-057, aws-023.
+- Viết lại 22 câu còn lại. Trong đó 21 câu đã được áp dụng vào `js/data` từ lượt trước bị gián đoạn (khớp byte với `q_new`, xác thực qua `load()`) nên loại khỏi file xuất theo quy check.js "đề mới giống hệt đề cũ"; ghi 1 câu còn lại (concurrency-040, dữ liệu vẫn còn đề cũ 207 ký tự) vào `logs/readability/out/stems-18.json`.
+- `node scripts/readability/check.js logs/readability/out/stems-18.json` → OK — 1 dòng hợp lệ.
+- `node scripts/validate.js` toàn bộ repo: bị treo vào nội dung file dữ liệu của các agent khác trong worktree chia sẻ (không phải file task này sở hữu/sửa, tuân theo quy chỉ sửa file sở hữu), không chạy được tới OK.
