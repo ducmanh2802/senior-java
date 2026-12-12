@@ -4157,7 +4157,7 @@ class DistributedLockService {
 Một ngân hàng số có 10 triệu giao dịch/ngày. Hệ thống cũ dùng DB lock (SELECT FOR UPDATE) → 50ms/giao dịch → throughput chỉ 20k TPS. Dev fix: dùng Redlock → 2ms/giao dịch → throughput 500k TPS. Thêm: lock timeout 30s, auto-renew (watchdog) để tránh lock leak. Kết quả: throughput tăng 25x, 0 race condition.
 ### Trả lời mẫu khi phỏng vấn
 
-"Distributed lock là cơ chế đồng bộ trên nhiều node để chống race condition. Redlock dùng Redis (nhanh, dễ setup, phù hợp high-throughput), ZooKeeper dùng ZAB protocol (mạnh mẽ, đắt hơn, phù hợp critical operations), DB lock dùng SELECT FOR UPDATE (đơn giản, chậm hơn). Thiết kế cốt lõi: (1) **Chọn lock phù hợp** — Redlock cho high-throughput, ZooKeeper cho critical, DB lock cho đơn giản. (2) **Lock timeout** — đặt timeout đủ dài để work xong nhưng không quá dài để tránh lock leak. (3) **Auto-renew (watchdog)** — tự động gia hạn lock nếu work chưa xong. (4) **Unlock đúng cách** — chỉ xóa lock nếu value khớp (trាន xóa lock của process khác). (5) **Xử lý split-brain** — majority quorum để tránh 2 process cùng acquire. Thực tế: em từng fix throughput 20k → 500k TPS với Redlock, và thêm watchdog để tránh lock leak."
+"Distributed lock là cơ chế đồng bộ trên nhiều node để chống race condition. Redlock dùng Redis (nhanh, dễ setup, phù hợp high-throughput), ZooKeeper dùng ZAB protocol (mạnh mẽ, đắt hơn, phù hợp critical operations), DB lock dùng SELECT FOR UPDATE (đơn giản, chậm hơn). Thiết kế cốt lõi: (1) **Chọn lock phù hợp** — Redlock cho high-throughput, ZooKeeper cho critical, DB lock cho đơn giản. (2) **Lock timeout** — đặt timeout đủ dài để work xong nhưng không quá dài để tránh lock leak. (3) **Auto-renew (watchdog)** — tự động gia hạn lock nếu work chưa xong. (4) **Unlock đúng cách** — chỉ xóa lock nếu value khớp (tránh xóa lock của process khác). (5) **Xử lý split-brain** — majority quorum để tránh 2 process cùng acquire. Thực tế: em từng fix throughput 20k → 500k TPS với Redlock, và thêm watchdog để tránh lock leak."
 
 > Senior tip: Ba chốt: (1) **Lock timeout** — đặt đủ dài để work xong, đủ ngắn để tránh lock leak. (2) **Watchdog** — auto-renew lock nếu work chưa xong. (3) **Majority quorum** — tránh split-brain. Hỏi interviewer: "Hệ thống của anh dùng distributed lock không? Nếu có thì dùng Redis hay ZooKeeper?"
 
@@ -10192,5 +10192,510 @@ Job chay 5 phut, phat hien lech 1000 VND o currency VND -> alert, freeze giao di
 > Senior tip: Job nen chay nhanh va co rollback plan.`,
   follow: ['Ban xu ly khi phat hien lech the nao?', 'Ban thiet ke hash chain ra sao?', 'Ban freeze giao dich moi trong bao lau?'],
   tags: ['ledger', 'invariant', 'double-entry', 'reconciliation']
+}
+,
+{
+  id: 'banking-145',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Thiết kế kiến trúc tích hợp kênh số (mobile/internet banking, teller) với core T24 (Temenos): qua ESB/integration layer, OFS và web service/API thế nào, vì sao app không được gọi thẳng core?',
+  a: `**Tóm tắt:** Kênh số **không bao giờ gọi thẳng vào T24**. Mọi lệnh đi qua một **integration layer (lớp tích hợp)** đóng vai trò phiên dịch viên: nhận yêu cầu theo mô hình nghiệp vụ của kênh, dịch sang giao diện của core (thường là **OFS** hoặc web service/API), dịch lỗi của core về thông điệp khách hiểu được, và gắn một **mã tham chiếu duy nhất** xuyên suốt để tra soát. T24 (Temenos Transact) là core banking — hệ thống lõi giữ tài khoản, số dư, sổ cái; hãy hình dung nó như phòng kế toán tổng của ngân hàng: chỉ một cửa ra vào chuẩn, ai cũng phải xếp hàng qua cửa đó.
+
+### Vì sao không cho app gọi thẳng core
+Ba lý do, mỗi lý do đều đã gây sự cố thật ở nhiều ngân hàng:
+- **Coupling (ràng buộc chặt)**: app biết field lạ của core (mã sản phẩm, mã màn hình, quy tắc ngày nghiệp vụ). Core nâng cấp một phiên bản là mọi kênh gãy cùng lúc, phải phát hành lại app trên hàng triệu điện thoại.
+- **Bảo mật**: credential (thông tin định danh kết nối) của core mà nằm trong app là lộ ra ngoài internet. Kẻ gian trích key ra khỏi app là gọi thẳng được vào core.
+- **Không kiểm soát tải**: core là hệ thống đắt đỏ và chậm hơn web; hàng nghìn điện thoại gọi thẳng có thể làm core quá tải chỉ vì một đợt quảng cáo. Lớp tích hợp đứng ra **điều tiết lưu lượng (throttling)** và xếp hàng.
+
+### Ba cách đưa lệnh vào T24 (ở mức khái niệm)
+Tên module chính xác tùy phiên bản T24 mà ngân hàng đang dùng; khi phỏng vấn nên mô tả **vai trò** thay vì khẳng định tên hàm — nói sai tên chi tiết sẽ làm mất điểm hơn là nói đúng khái niệm.
+- **OFS (Open Financial Services)**: cơ chế gửi lệnh vào T24 dưới dạng một thông điệp có cấu trúc (thường là XML, gọi là OFSML, hoặc file). Hãy tưởng tượng OFS như **phiếu gửi lệnh chuẩn**: kênh điền đủ ô trên phiếu, bộ phận core xử lý rồi trả phiếu có đóng dấu kết quả. Phiếu nào T24 đã nhận thường có một **mã thông điệp** để tra lại sau này.
+- **Web service / API**: gọi đồng bộ (gửi đi — chờ trả lời ngay), tiện cho tra cứu số dư, thông tin khách. Tầng tích hợp của Temenos (thường được nhắc với tên Integration Framework/IRIS tùy bản) làm việc này: nhận API, dịch sang lệnh core, trả kết quả về.
+- **Enquiry (tra cứu chỉ-đọc)**: hỏi thông tin mà không ghi sổ, ví dụ tra trạng thái giao dịch, tra tài khoản hưởng lợi. Vì chỉ đọc nên gọi lại nhiều lần là an toàn — khác hẳn lệnh ghi tiền.
+
+### Lớp tích hợp (ESB) làm những việc gì
+ESB (Enterprise Service Bus — trạm trung chuyển của toàn ngân hàng) và anti-corruption layer (ACL — lớp chống nhiễm bẩn mô hình, xem banking-045) đứng giữa kênh và core, làm 5 việc:
+1. **Dịch hai chiều**: mô hình của kênh (JSON quen thuộc) ↔ định dạng của core; gồm cả dịch mã lỗi (bảng dưới).
+2. **Gắn mã tham chiếu**: sinh hoặc nhận một {{referenceId}} duy nhất cho mỗi lệnh, lưu cùng số tiền, tài khoản để tra soát và đối soát về sau.
+3. **Kiểm tra trước khi gửi**: đủ field bắt buộc, số tiền dương, đúng loại tiền tệ — chặn lệnh sai ngay ở cửa, đỡ làm phiền core.
+4. **Điều tiết**: giới hạn số lệnh/giây vào core theo từng kênh; chuyển lệnh vượt mức vào hàng đợi thay vì dội vào core.
+5. **Ghi nhật ký có mã tham chiếu**: mọi lệnh đều truy vết được từ cú bấm của khách đến bút toán trong core với cùng một mã.
+
+| Mã lỗi core (ý nghĩa) | Dịch về cho kênh | Được gửi lại cùng mã tham chiếu? |
+|---|---|---|
+| Số dư không đủ | Hiện ngay: "Số dư khả dụng không đủ" | Không cần; khách sửa số tiền rồi tạo lệnh mới |
+| Tài khoản đích đóng/hạn chế | "Tài khoản người nhận không nhận được tiền" | Không; hoàn hold nếu có |
+| Trùng mã tham chiếu | Coi như đã xử lý trước đó, trả kết quả cũ | Không gửi lệnh mới; tra cứu trạng thái |
+| Hết thời gian chờ (timeout) | "Đang xử lý, vui lòng kiểm tra lại sau" | Chỉ tra cứu (inquiry), không gửi lại lệnh ghi |
+
+### Ngân sách thời gian chờ (timeout budget) — lỗi thầm lặng hay gặp
+Mỗi chặng đều có timeout riêng; nếu cộng dồn vượt quá thời gian khách chịu được, app sẽ quay tròn rồi báo lỗi trong khi core vẫn đang xử lý. Thiết kế đúng: đặt một **hạn chót đầu-cuối (end-to-end deadline)** cho cả lệnh, truyền hạn chót này qua từng chặng, chặng sau tự biết còn bao nhiêu thời gian. Ví dụ lệnh chuyển tiền: app chờ tối đa 8 giây, trong đó kênh số chờ lớp tích hợp 6 giây, lớp tích hợp chờ core 5 giây — core chậm quá 5 giây thì lớp tích hợp chuyển lệnh sang trạng thái chưa rõ (xem banking-146) thay vì để khách chờ vô hạn.
+
+~~~seq
+title: Kenh so gui lenh vao T24 qua lop tich hop
+actors: App | KenhSvc | ESB | T24
+App -> KenhSvc: chuyen 2.000.000 den TK dich (ref=R1)
+KenhSvc -> ESB: lenh chuan noi bo (ref=R1, deadline=8s)
+ESB -> ESB: dich sang OFS, kiem tra field, dieu tiet
+ESB -> T24: gui phieu OFS (ref=R1)
+T24 --> ESB: ket qua + ma thong diep OFS
+ESB -> ESB: dich loi core (neu co) sang ma cua kenh
+ESB --> KenhSvc: SUCCESS kem ref=R1
+KenhSvc --> App: thanh cong, hien thi so du moi
+~~~
+
+### Code: bộ phiên dịch nằm ở đâu
+~~~java
+// Mo hinh noi bo cua kenh: sach, khong biet gi ve field cua core
+record TransferCommand(String referenceId, String debitAccount,
+                       String creditAccount, BigDecimal amount, String currency) {}
+
+// Diem vao duy nhat cua lop tich hop: dich, gui, dich loi tra ve
+CoreResult execute(TransferCommand cmd) {
+    CorePayload payload = ofsMapper.toCorePayload(cmd); // them ngay nghiep vu, loai lenh...
+    CoreResponse resp = coreClient.send(payload);        // OFS hoac web service cua T24
+    return errorTranslator.toChannelResult(resp);        // loi core -> nghia cho kenh
+}
+~~~
+
+### Lỗi hay gặp
+- App hoặc từng kênh tự định nghĩa format gửi core riêng -> nâng cấp core phải sửa mọi nơi.
+- Không dịch mã lỗi: core trả mã kỹ thuật khó hiểu, app hiện nguyên mã cho khách.
+- Không đặt ngân sách timeout đầu-cuối: mỗi lớp chờ 30 giây, khách chờ 3 phút rồi tự tạo lệnh trùng.
+- Lưu credential core trong app hoặc trong cấu hình của kênh.
+- Cho kênh truy cập thẳng bảng/dịch vụ nội bộ của T24 thay vì cửa chuẩn đã thỏa thuận.
+
+### Ví dụ đời thực
+Ngân hàng Ánh Dương (hư cấu) có 4 kênh (app, web, quầy teller, tổng đài) nối T24 bằng 4 cách riêng. Khi ngân hàng nâng cấp T24, cả 4 kênh phải sửa format trong 6 tuần và phát hành lại app. Sau đó họ dựng một integration layer duy nhất: kênh chỉ biết mô hình nội bộ và một bộ mã lỗi đã dịch sẵn; toàn bộ OFS/API nằm sau lớp này. Lần nâng cấp kế tiếp chỉ sửa lớp tích hợp trong 10 ngày, không phát hành lại app; số vụ khách báo "thấy lạ trên sao kê" giảm từ 40 xuống 3 mỗi tháng vì mọi lệnh đều tra được bằng một mã tham chiếu.
+
+### Trả lời mẫu khi phỏng vấn
+"Kênh số không gọi thẳng T24. Tôi đặt một lớp tích hợp làm phiên dịch viên hai chiều: kênh gửi lệnh theo mô hình nội bộ kèm mã tham chiếu duy nhất và hạn chót đầu-cuối, lớp tích hợp dịch sang OFS hoặc web service của core, điều tiết lưu lượng, rồi dịch mã lỗi của core về thông điệp khách hiểu được. Ba lý do không gọi thẳng: ràng buộc chặt làm nâng cấp core gãy mọi kênh, credential core không được nằm trong app, và core không chịu nổi tải trực tiếp từ hàng triệu điện thoại. Tra cứu chỉ-đọc thì gọi lại thoải mái; lệnh ghi tiền thì timeout phải chuyển sang trạng thái chưa rõ và tra soát, chứ không gửi lại mù quáng."
+
+> Senior tip: Khi được hỏi "bạn đã tích hợp T24 chưa", hãy kể theo thứ tự: cửa vào chuẩn nào (OFS/API), mã tham chiếu gắn thế nào, bảng dịch lỗi ra sao, ngân sách timeout chia cho từng chặng — bốn chi tiết này phân biệt người đã làm thật với người chỉ đọc tài liệu.
+
+> Cụm từ: OFS là cơ chế gửi lệnh vào T24 bằng thông điệp có cấu trúc. Enquiry là tra cứu chỉ-đọc, gọi lại an toàn. Timeout budget là hạn chót tổng được chia cho từng chặng của một lệnh.`,
+  follow: [
+    'OFS và web service/API của T24 khác nhau ở điểm nào, khi nào chọn cái nào?',
+    'Ngân sách timeout đầu-cuối chia cho từng chặng thế nào khi một lệnh đi qua 4 hệ thống?',
+    'Làm sao kiểm thử lớp tích hợp mà không chạm vào core thật (môi trường UAT, dữ liệu giả)?'
+  ],
+  tags: ['T24', 'Temenos', 'ESB', 'OFS', 'integration layer', 'ACL', 'timeout budget'],
+  refs: [
+    { type: 'article', title: 'Pattern: Anti-corruption layer', url: 'https://microservices.io/patterns/refactoring/anti-corruption-layer.html' }
+  ]
+},
+{
+  id: 'banking-146',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Gọi T24 chuyển tiền bị timeout sau khi đã gửi OFS: tiền đã trừ hay chưa? Thiết kế idempotency key, trạng thái UNKNOWN, inquiry tra cứu và đối soát cuối ngày thế nào?',
+  a: `**Tóm tắt:** Timeout nghĩa là **chưa biết kết quả**, không phải thất bại. Khi đã gửi lệnh OFS vào T24 mà quá hạn chưa có hồi đáp, lệnh chỉ có thể rơi vào một trong ba khả năng. Đáp án đúng về mặt nghiệp vụ: giữ tiền ở trạng thái **chưa rõ (UNKNOWN)**, **không gửi lại lệnh ghi tiền**, chỉ gọi **tra cứu chỉ-đọc (inquiry)** bằng mã tham chiếu để hỏi core đã xử lý chưa, rồi mới chốt hoặc hoàn tiền theo hồi đáp.
+
+### Ba khả năng sau một timeout
+Hãy hình dung bạn gửi một phong bì vào máy xử lý ở ngân hàng rồi mất điện đúng lúc máy chưa kịp nhắn lại. Phong bì có thể đang nằm ở khay chờ (core chưa nhận), đã xử lý xong nhưng tin nhắn xác nhận bị mất trên đường về, hoặc máy đang xử lý dở dang. Cả ba đều trông giống nhau ở phía bạn — đó là lý do timeout nguy hiểm hơn cả lỗi rõ ràng.
+- Lệnh chưa tới core -> gửi lại mới là đúng.
+- Lệnh đã xong nhưng đáp án thất lạc -> gửi lại lệnh mới sẽ **chuyển tiền hai lần**.
+- Lệnh đang xử lý dở -> gửi thêm một lệnh nữa tạo ra hai lệnh tranh nhau ghi sổ.
+
+### Nguyên tắc: phân biệt lệnh ghi với tra cứu
+- **Lệnh ghi tiền** (đẩy OFS chuyển tiền): gửi một lần duy nhất cho một mã tham chiếu. Không bao giờ tự động gửi lại khi chưa rõ kết quả, dù code retry mặc định của thư viện HTTP có "tiện tay" đến đâu.
+- **Tra cứu (inquiry/enquiry)**: chỉ-đọc, hỏi "lệnh mang mã tham chiếu này đã chạy chưa". Gọi lại bao nhiêu lần cũng an toàn vì nó không ghi sổ. Đây là công cụ duy nhất được phép dùng sau timeout.
+
+### Vòng đời một lệnh chuyển tiền qua T24
+1. Kênh tạo lệnh với **idempotency key** (khóa chống trùng) duy nhất — thường là UUID hoặc mã tham chiếu nghiệp vụ ổn định do ngân hàng sinh. Khóa này đi kèm lệnh đến tận core và được lưu ở mọi trạm.
+2. Gửi OFS, chờ hồi đáp trong ngân sách timeout đã định (xem banking-145). Nhận hồi đáp rõ ràng -> chốt trạng thái cuối.
+3. Quá timeout -> chuyển lệnh sang **UNKNOWN**, tiền nguồn bị **hold** (tạm giữ, khách chưa dùng được nhưng sổ cái chưa bị trừ).
+4. Job tra soát gọi inquiry theo key: core đã có lệnh thì lấy trạng thái thật; core chưa có thì (sau mốc thời gian chờ đủ lâu) mới coi là chưa được xử lý.
+5. Có kết quả: thành công thì **chốt trừ tiền** từ hold; thất bại/không tìm thấy sau thời hạn quy định thì **nhả hold** và thông báo khách.
+
+~~~seq
+title: Timeout khi gui OFS vao T24 va cach tra soat
+actors: KenhSvc | ESB | T24
+KenhSvc -> ESB: lenh chuyen tien (idem_key=K1)
+ESB -> T24: gui phieu OFS (ref=K1)
+T24 --> ESB: qua 5s khong co hoi dap (timeout)
+ESB -> ESB: dat UNKNOWN, giu hold tien nguon
+ESB --> KenhSvc: dang xu ly, chua ket luan
+ESB -> T24: inquiry(ref=K1) - chi doc, goi lai an toan
+T24 --> ESB: da co lenh, trang thai SUCCESS
+ESB -> ESB: chot tru tien, dong UNKNOWN thanh SUCCESS
+ESB --> KenhSvc: thanh cong
+~~~
+
+### Code: quyết định sau timeout
+~~~java
+enum CoreOutcome { SUCCESS, FAILED, NOT_FOUND, UNKNOWN }
+
+CoreOutcome checkAfterTimeout(String idemKey) {
+    // Chi goi inquiry (chi-doc). Tuyet doi khong gui lai lenh ghi o day.
+    InquiryResult r = coreClient.inquiry(idemKey);
+    return switch (r.status()) {
+        case DONE_SUCCESS -> CoreOutcome.SUCCESS;  // chot tru tien tu hold
+        case DONE_FAILED  -> CoreOutcome.FAILED;   // nha hold, bao khach that bai
+        case NOT_FOUND    -> CoreOutcome.NOT_FOUND; // chua co lenh nao mang key nay
+        default           -> CoreOutcome.UNKNOWN;   // van chua ro: cho lan inquiry tiep theo
+    };
+}
+~~~
+
+Lưu ý quan trọng: **NOT_FOUND chỉ đáng tin sau một khoảng chờ đủ lâu**. Nếu inquiry chạy ngay khi vừa timeout, có thể lệnh vẫn đang nằm trong hàng đợi của core mà chưa ghi nhận — trả NOT_FOUND lúc đó sẽ khiến ta nhả hold oan. Quy tắc thường gặp: chỉ kết luận NOT_FOUND khi đã inquiry nhiều lần trong một cửa sổ thời gian (ví dụ tối thiểu vài phút) và mọi lần đều không thấy.
+
+### Đối soát cuối ngày là chốt chặn cuối
+Dù inquiry tốt đến đâu, cuối ngày vẫn phải đối soát: lấy danh sách lệnh kênh đã gửi (theo mã tham chiếu) so với danh sách bút toán core ghi nhận. Ba loại lệch hay gặp: kênh ghi SUCCESS nhưng core không có (điều tra ngay, có thể là lỗi logic ở kênh), core có nhưng kênh còn UNKNOWN (chốt theo core), và hai bên cùng có nhưng khác số tiền (đưa vào hàng đợi xử lý tay, không tự ý sửa). **Tiền trong tài khoản treo (suspense)** dùng để giữ phần chênh lệch này trong lúc chờ xử lý, để sổ cái luôn cân bằng mà việc điều tra diễn ra sau.
+
+### Lỗi hay gặp
+- Coi timeout là thất bại, nhả hold ngay -> lệnh thật trong core xong xuôi mà khách tưởng đã hủy, bấm gửi lại lần nữa.
+- Bật auto-retry của HTTP client cho lệnh ghi tiền -> cùng một cú timeout sinh hai lệnh chuyển tiền.
+- Không lưu idempotency key hoặc đổi key mỗi lần retry -> core không tra ra lệnh cũ.
+- Inquiry ngay lập tức rồi kết luận NOT_FOUND -> nhả hold trong khi lệnh còn trong hàng đợi core.
+- UNKNOWN không có hạn xử lý: tiền bị giữ vô thời hạn, khách khiếu nại, vận hành không biết lệnh nào đang treo.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu giờ cao điểm ngày trả lương: khoảng 0,4% lệnh chuyển tiền qua T24 bị timeout vì core phản hồi chậm hơn ngưỡng 5 giây. Nhờ thiết kế trên, 92% số lệnh UNKNOWN được inquiry chốt đúng trong 10 phút; số còn lại nằm trong danh sách đối soát cuối ngày, vận hành xử lý tay trong buổi sáng hôm sau. Trong 6 tháng không có vụ chuyển tiền trùng nào, dù mỗi ngày có hàng trăm timeout. Ngược lại, một đợt thử nghiệm tắt cơ chế UNKNOWN (coi timeout là lỗi) đã tạo ra 17 vụ trừ tiền hai lần chỉ trong một tuần — chính là bằng chứng để thuyết phục quản lý giữ nguyên tắc này.
+
+### Trả lời mẫu khi phỏng vấn
+"Timeout sau khi gửi OFS vào T24 chỉ có nghĩa là chưa biết kết quả. Tôi giữ lệnh ở trạng thái UNKNOWN, hold tiền nguồn, tuyệt đối không gửi lại lệnh ghi. Thay vào đó job tra soát gọi inquiry chỉ-đọc bằng idempotency key: thấy SUCCESS thì chốt trừ tiền, thấy FAILED thì nhả hold, chưa thấy thì chờ đủ cửa sổ thời gian mới kết luận, vẫn chưa rõ thì qua đêm đối soát với core và để tài khoản treo giữ chênh lệch. Cuối ngày đối sánh toàn bộ mã tham chiếu hai chiều để không sót lệnh nào. Nguyên tắc một dòng: lệnh ghi chỉ gửi một lần cho mỗi khóa chống trùng; sau timeout chỉ được hỏi, không được gửi lại."
+
+> Senior tip: Trong phỏng vấn, hãy chủ động nêu khoảng chờ trước khi kết luận NOT_FOUND và mốc leo thang khi UNKNOWN qua đêm — interviewer banking rất hay xoáy vào hai điểm này, vì đó là chỗ các thiết kế 'trên giấy' thường sập.
+
+> Cụm từ: Idempotency key là mã duy nhất gắn với một lệnh để hệ thống nhận ra "lệnh này đã gửi rồi". UNKNOWN là trạng thái chưa kết luận được kết quả. Hold là tạm giữ tiền để khách không chi trùng trong lúc chờ kết luận.`,
+  follow: [
+    'Sau bao lâu thì được kết luận một lệnh là NOT_FOUND và nhả hold?',
+    'UNKNOWN treo qua COB cuối ngày xử lý thế nào để sáng hôm sau tra tiếp được?',
+    'Core không cho inquiry theo idempotency key thì bạn thiết kế cách tra thay thế ra sao?'
+  ],
+  tags: ['T24', 'OFS', 'timeout', 'UNKNOWN', 'inquiry', 'idempotency', 'reconciliation'],
+  refs: [
+    { type: 'article', title: 'Pattern: Saga', url: 'https://microservices.io/patterns/data/saga.html' }
+  ]
+}
+,
+{
+  id: 'banking-147',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Core T24 chạy COB hoặc bảo trì ban đêm gây nghẽn: kênh số vẫn nhận giao dịch thế nào bằng store-and-forward (hàng đợi JMS/Kafka), và khi core lên lại thì xả hàng đợi (drain) ra sao để không sập core?',
+  a: `**Tóm tắt:** Trong lúc core khóa sổ cuối ngày (**COB** — Close of Business, đợt xử lý đóng ngày nghiệp vụ: tính lãi, phí, đối soát, chuyển sang ngày mới) hoặc bảo trì, kênh số vẫn **nhận và lưu** giao dịch vào hàng đợi bền vững (**store-and-forward** — lưu trước, chuyển sau, như hòm thư gửi đi khi người nhận sẵn sàng), giữ tiền bằng hold, rồi khi core mở lại thì **xả hàng đợi có điều tiết** theo tốc độ core chịu được. Phần khó không nằm ở lúc lưu, mà nằm ở lúc xả: xả ồ ạt ba vạn lệnh cùng lúc sẽ đánh sập chính core vừa mới lên.
+
+### Cái gì xảy ra trong cửa sổ COB
+COB thường chạy ban đêm và kéo dài vài giờ. Core trong lúc này không nhận lệnh ghi mới (hoặc nhận rất hạn chế). Nếu app báo thẳng "hệ thống bận", khách mất giao dịch và tổng đài bão hòa. Vì vậy kênh số tách hai việc: **nhận lệnh của khách** (làm ngay, không cần core) và **ghi sổ vào core** (làm sau, khi core sẵn sàng). Giữa hai việc là hàng đợi.
+
+### Hàng đợi JMS hay Kafka cho store-and-forward
+- **JMS (Java Message Service — chuẩn hàng đợi tin nhắn cổ điển, ví dụ IBM MQ, ActiveMQ)**: mạnh ở đảm bảo gửi đúng một lần có xác nhận, thứ tự nghiêm ngặt trong một hàng đợi, phù hợp lệnh tiền cần thứ tự tuyệt đối.
+- **Kafka (nền tảng streaming dạng log phân tán — sổ ghi sự kiện không xóa, nhiều bên cùng đọc lại được)**: mạnh ở lượng lớn, giữ lại lịch sử để truy vết và phát lại, hợp khi cần xem lại toàn bộ lệnh đã xếp hàng.
+Tiêu chí chọn cho lệnh chuyển tiền: cần thứ tự + xác nhận đã nhận rõ ràng thì JMS; cần lưu lượng lớn + khả năng phát lại để đối soát thì Kafka. Nhiều ngân hàng dùng cả hai: JMS cho lệnh tiền, Kafka cho thông báo/sự kiện.
+
+### Lúc lưu lệnh: kiểm tra cái gì ngay, cái gì để lúc xả
+- Kiểm tra **ngay khi nhận**: định dạng, hạn mức kênh, số dư khả dụng — đủ thì hold tiền và cấp idempotency key, trả khách "đã tiếp nhận, sẽ xử lý khi hệ thống mở lại, kèm ngày giá trị dự kiến".
+- Kiểm tra **lại lúc xả**: số dư và hạn mức có thể đã đổi trong vài giờ chờ (khách vừa nhận lương, vừa bị trừ một lệnh khác). Worker xả hàng phải kiểm tra lại trước khi gửi core; lệnh không đạt nữa thì đánh dấu thất bại có lý do rõ ràng và nhả hold, chứ không âm thầm bỏ qua.
+- Mỗi lệnh có **hạn xử lý (TTL — thời gian sống tối đa trong hàng đợi)**: lệnh quá hạn (ví dụ khách hẹn chuyển tiền sáng thì lệnh xếp từ đêm qua vẫn hợp lệ tới một mốc nhất định) được hủy có thông báo thay vì tự ý gửi muộn nhiều ngày.
+
+### Lúc xả hàng: ba van an toàn
+1. **Điều tiết tốc độ (rate limit)**: gửi vào core theo ngưỡng an toàn đã thỏa thuận với đội core (ví dụ tối đa 60% công suất danh định), tăng dần khi core hồi đáp nhanh và khỏe.
+2. **Thứ tự và độ ưu tiên**: lệnh khẩn (lương, lệnh có ngày giá trị hôm nay) đi trước lệnh thường; trong cùng nhóm giữ thứ tự FIFO (vào trước ra trước) để hành vi dễ đoán khi điều tra.
+3. **Dừng xả khi core chớm quá tải**: worker theo dõi tỉ lệ lỗi/timeout của chính đợt xả; vượt ngưỡng thì tạm dừng, lùi lại (backoff), báo vận hành — thay vì cố xả cho hết.
+
+~~~seq
+title: Store-and-forward trong COB va xa hang doi co dieu tiet
+actors: App | KenhSvc | HangDoi | CoreT24
+App -> KenhSvc: chuyen tien luc 23:40 (core dang COB)
+KenhSvc -> HangDoi: luu lenh kem idem_key, hold tien, TTL
+KenhSvc --> App: da tiep nhan, xu ly sau COB (ngay gia tri mai)
+note HangDoi..CoreT24: 04:30 core mo lai, bat dau xa co dieu tiet
+HangDoi -> CoreT24: xa theo nhom uu tien, gioi han toc do
+CoreT24 --> HangDoi: SUCCESS hoac FAILED kem ly do
+HangDoi -> HangDoi: chot hoac nha hold, cap nhat trang thai
+HangDoi --> App: thong bao ket qua cho khach
+~~~
+
+### Code: worker xả hàng có điều tiết và kiểm tra lại
+~~~java
+// Worker xa hang doi: chan theo trang thai, ton trong TTL va toc do vao core
+while (true) {
+    var batch = queue.pollBatch(ORDER_BY_PRIORITY_THEN_TIME, 100);
+    if (batch.isEmpty()) { Thread.sleep(1_000); continue; }
+    rateLimiter.acquire(batch.size());          // khong vuot nguoc da thoa thuan voi core
+    for (var cmd : batch) {
+        if (cmd.expiredAt(Instant.now()))       // qua TTL: huy co thong bao, nha hold
+            { outbox.markExpired(cmd); continue; }
+        if (!stillEligible(cmd))                // so du/han muc doi trong luc cho: kiem tra lai
+            { outbox.fail(cmd, "So du khong du tai thoi diem xu ly"); continue; }
+        var res = coreClient.send(cmd);         // gui dung mot lan theo idem_key
+        outbox.settle(cmd, res);                // SUCCESS -> chot hold; FAILED -> nha hold
+    }
+}
+~~~
+
+### Giám sát để vận hành nhìn thấy nghẽn
+- **Độ trễ hàng đợi (queue lag)**: số lệnh đang chờ và thời gian lệnh cũ nhất đã chờ — cảnh báo khi vượt ngưỡng đã định.
+- **Tốc độ xả vs tốc độ vào**: vào nhanh hơn xả lâu dài nghĩa là core chưa hồi đủ sức.
+- **Tỉ lệ lệnh hết hạn/hủy** trong đợt xả: cao bất thường thường là dấu hiệu ngày giá trị bị tính sai.
+- Bảng điều khiển một màn hình cho ca đêm: đang trong COB hay không, hàng đợi bao nhiêu lệnh, xả được bao nhiêu lệnh/phút, tỉ lệ lỗi hiện tại.
+
+### Lỗi hay gặp
+- Xả hàng không điều tiết khi core vừa lên -> nghẽn lần hai, COB hôm sau bị kéo dài theo dây chuyền.
+- Không kiểm tra lại số dư lúc xả -> lệnh gửi vào core bị core từ chối hàng loạt, khách nhận thông báo khó hiểu.
+- Không đặt TTL -> lệnh "mồ côi" của nhiều ngày trước đột ngột được gửi vào giữa giờ cao điểm.
+- Hold tiền nhưng không ghi idempotency key trong hàng đợi -> worker sập giữa đợt xả có thể gửi trùng vài lệnh.
+- Thông báo khách chung chung "đang xử lý" không kèm ngày giá trị dự kiến -> khách tưởng tiền mất.
+
+### Ví dụ đời thực
+Ngân hàng Ánh Dương (hư cấu) chạy COB 23:00–04:00, mỗi đêm tích lũy khoảng 25.000 lệnh kênh số. Trước đây worker xả tự do lúc 04:00 khiến core quá tải, phải xả tay nhiều lần và COB xong muộn thêm 40 phút. Sau khi thêm điều tiết (xả tối đa 50 lệnh/giây, tăng dần theo tỉ lệ lỗi) và kiểm tra lại số dư lúc xả, đợt xả hoàn tất trong 35 phút, không phát sinh nghẽn thứ phát; tỉ lệ lệnh lỗi được giải thích rõ cho khách giảm từ 1,8% xuống 0,3%.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi core chạy COB, kênh số tách việc nhận lệnh khỏi việc ghi sổ: nhận xong kiểm tra hạn mức, hold tiền, lưu vào hàng đợi bền vững kèm idempotency key và TTL, rồi báo khách ngày giá trị dự kiến. Lúc core lên, worker xả có điều tiết theo ngưỡng đã thỏa thuận với đội core, ưu tiên lệnh khẩn, kiểm tra lại số dư và hạn mức trước khi gửi, quá TTL thì hủy có thông báo. Tôi giám sát queue lag, tốc độ vào/xả và tỉ lệ hủy để ca đêm nhìn thấy nghẽn sớm. Thực tế áp dụng giúp một ngân hàng xả 25.000 lệnh trong 35 phút không gây nghẽn thứ phát."
+
+> Senior tip: Điểm ghi ấn tượng trong phỏng vấn là câu: 'lúc lưu thì kiểm tra một lần, lúc xả phải kiểm tra lại' — vì số dư và hạn mức đổi trong lúc chờ. Kèm theo ngưỡng tốc độ xả đã thỏa thuận với đội core thì câu trả lời mang mùi vận hành thật.
+
+> Cụm từ: Store-and-forward là lưu lệnh vào hàng đợi bền vững rồi chuyển tiếp khi đích sẵn sàng. Drain là đợt xả hàng đợi vào core. TTL là hạn sống tối đa của một lệnh trong hàng đợi.`,
+  follow: [
+    'Khi xả hàng, core báo quá tải giữa chừng thì lệnh còn lại xử lý thế nào?',
+    'Lệnh có ngày giá trị hôm nay nhưng bị xếp hàng qua COB: ngày giá trị tính lại thế nào?',
+    'Khách muốn hủy lệnh đang nằm trong hàng đợi: hủy được tới thời điểm nào?'
+  ],
+  tags: ['COB', 'store-and-forward', 'JMS', 'Kafka', 'drain', 'queue lag', 'T24'],
+  refs: [
+    { type: 'doc', title: 'Kafka documentation', url: 'https://kafka.apache.org/documentation/' }
+  ]
+}
+,
+{
+  id: 'banking-148',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Payment hub là gì và khác core ở đâu? Luồng chuyển tiền liên ngân hàng qua hub và NAPAS 247 (tra cứu tên người nhận, hoàn tiền/đảo giao dịch, đối soát) thiết kế thế nào so với chuyển tiền nội bộ?',
+  a: `**Tóm tắt:** **Payment hub** (trung tâm điều phối thanh toán) là tầng đứng **trước core**, chuyên nhận mọi lệnh chuyển tiền từ các kênh, quyết định lệnh đi đường nào (nội bộ ngay trong ngân hàng hay liên ngân hàng qua NAPAS), tra cứu thông tin người nhận, thu phí, rồi điều phối cả đường đi lẫn đường về khi phải hoàn tiền. Core chỉ làm một việc: ghi sổ tài khoản của chính ngân hàng mình. Hãy tưởng tượng hub như **tổng đài bưu điện**, còn core là két sắt trong kho của ngân hàng.
+
+### Vì sao cần một hub riêng thay vì để kênh tự gọi NAPAS
+Nếu mỗi kênh (app, web, quầy) tự nối ra ngoài, sẽ có nhiều bộ nhớ định tuyến (routing — chọn đường đi cho lệnh), nhiều cách tra tên người nhận, nhiều quy tắc phí khác nhau, và khi một đường truyền sự cố thì mỗi kênh xử lý một kiểu. Hub gom tất cả về một mối: một chỗ quyết định đường đi, một chỗ tra cứu, một chỗ ghi nhật ký, một bảng điều khiển cho vận hành theo dõi mọi lệnh ra vào.
+
+### Chuyển tiền nội bộ vs liên ngân hàng: khác ở đâu
+- **Nội bộ (on-us)**: người gửi và người nhận cùng ngân hàng. Hub chỉ cần gọi core ghi Nợ tài khoản gửi, Có tài khoản nhận — xong, tức thì, không bên thứ ba.
+- **Liên ngân hàng (off-us)**: tài khoản đích ở ngân hàng khác. Hub phải gửi lệnh ra hệ thống chuyển mạch của **NAPAS** (hệ thống chuyển mạch tài chính quốc gia; kênh **NAPAS 247** là chuyển nhanh 24/7 tới tài khoản ngân hàng khác), chờ ngân hàng đích xác nhận, rồi mới chốt ghi sổ. Thêm một bên thứ ba là thêm một nơi có thể chậm hoặc mất hồi đáp.
+
+### Các bước hub xử lý một lệnh liên ngân hàng
+1. **Tiếp nhận và giữ tiền**: kiểm tra hạn mức, hold số tiền cộng phí trên tài khoản nguồn.
+2. **Định tuyến**: xem số tài khoản đích thuộc ngân hàng nào (dựa trên quy tắc nhận diện đã cấu hình) để chọn đường: nội bộ, NAPAS 247, hoặc các đường khác tùy kênh/giá trị.
+3. **Tra cứu tên người nhận (name lookup/enquiry)**: hỏi ngân hàng đích tên chủ tài khoản để hiển thị cho người gửi xác nhận trước khi gửi tiền thật — giảm mạnh lỗi nhập nhầm tài khoản. Bước này là tra cứu chỉ-đọc nên an toàn khi gọi lại.
+4. **Gửi lệnh ra NAPAS** kèm mã tham chiếu đầu-cuối duy nhất; chờ hồi đáp trong ngân sách timeout.
+5. **Chốt hoặc hoàn**: ngân hàng đích xác nhận thành công -> chốt trừ tiền. Bị từ chối -> nhả hold kèm lý do đã dịch sang thông điệp khách hiểu. Timeout -> trạng thái chưa rõ (UNKNOWN, xem banking-146): inquiry tra cứu, không gửi lại lệnh mới.
+
+~~~seq
+title: Chuyen tien lien ngan hang qua Payment hub va NAPAS 247
+actors: App | Hub | CoreT24 | NAPAS | BankB
+App -> Hub: chuyen 5.000.000 toi TK ngan hang B
+Hub -> Hub: kiem tra han muc, hold tien goc + phi
+Hub -> BankB: tra cuu ten nguoi nhan (chi doc)
+BankB --> Hub: ten nguoi nhan khop de khach xac nhan
+Hub -> NAPAS: gui lenh 247 kem ma tham chieu dau-cuoi
+NAPAS -> BankB: chuyen lenh toi ngan hang dich
+BankB --> NAPAS: xac nhan nhan tien
+NAPAS --> Hub: SUCCESS kem ma doi soat
+Hub -> CoreT24: chot ghi No/Cong phi tu hold
+Hub --> App: thanh cong, hien thi ten nguoi nhan
+~~~
+
+### Hoàn tiền (reversal): đường về không tự động mù quáng
+Đảo giao dịch là **bút toán mới** ghi ngược bút toán cũ (nguyên tắc append-only: không sửa/xóa bút toán đã ghi), luôn kèm tham chiếu tới lệnh gốc. Chỉ đảo khi có bằng chứng chắc chắn: ngân hàng đích từ chối rõ ràng, hoặc đối soát phát hiện lệnh chưa từng tới đích. Tuyệt đối không đảo chỉ vì "timeout lâu quá" — chính lệnh đó có thể đang thành công ở đầu bên kia (xem banking-146). Hub là nơi điều phối việc đảo: gửi yêu cầu hủy/hoàn theo đường đã đi, chờ xác nhận, nhả hold, thông báo khách, và ghi đầy đủ vết kiểm toán.
+
+| Trách nhiệm | Payment hub | Core T24 |
+|---|---|---|
+| Chọn đường đi (nội bộ/liên ngân hàng) | Làm | Không biết |
+| Tra cứu tên tài khoản đích | Làm | Chỉ biết tài khoản của mình |
+| Thu phí theo biểu phí từng đường | Làm hồ sơ phí, truyền core ghi | Ghi bút toán phí |
+| Ghi Nợ/Có sổ cái tài khoản khách | Ra lệnh | Làm (nơi duy nhất được ghi) |
+| Trạng thái lệnh đầu-cuối, retry, đảo giao dịch | Điều phối | Trả trạng thái phần ghi sổ của mình |
+| Đối soát với NAPAS | Làm chủ quá trình | Cung cấp dữ liệu sổ cái để khớp |
+
+### Đối soát với NAPAS
+Cuối ngày (và có thể trong ngày với giao dịch giá trị lớn), hub nhận dữ liệu giao dịch từ phía NAPAS/đối tác, so khớp theo mã tham chiếu đầu-cuối với nhật ký lệnh của mình: khớp tiền và trạng thái thì đóng; lệch trạng thái (mình treo UNKNOWN, đối tác đã thành công) thì chốt theo đối tác kèm bút toán điều chỉnh có tham chiếu; lệch tiền hoặc thiếu lệnh thì đưa vào hàng đợi xử lý tay, không tự sửa sổ. Kết quả đối soát là bằng chứng để trả lời khiếu nại "tiền đi đâu" bằng số liệu, không bằng phỏng đoán.
+
+### Lỗi hay gặp
+- Kênh tự gọi thẳng ra NAPAS bỏ qua hub -> mỗi kênh một kiểu xử lý timeout, không đối soát được tập trung.
+- Bỏ bước tra cứu tên người nhận -> tăng lỗi nhập nhầm tài khoản đích, hoàn tiền tốn kém hơn nhiều lần tra cứu.
+- Hub ghi sổ thay core (lưu số dư riêng rồi đồng bộ sau) -> hai nguồn sự thật về tiền, lệch là không biết tin ai.
+- Đảo giao dịch vì timeout mà chưa inquiry -> tiền đích đã nhận lại bị hoàn ở nguồn, hai ngân hàng tranh chấp.
+- Không giữ một mã tham chiếu đầu-cuối đi suốt app → hub → NAPAS → ngân hàng đích -> sự cố là tra không ra.
+
+### Ví dụ đời thực
+Ngân hàng Ánh Dương (hư cấu) đặt payment hub cho cả app, web và quầy. Trước khi có hub, tỉ lệ khách nhập nhầm số tài khoản liên ngân hàng là 0,6% số lệnh; sau khi bắt buộc tra cứu tên người nhận ở hub, tỉ lệ này giảm xuống 0,08%. Hub cũng thống nhất xử lý timeout: trong quý đầu, 1.150 lệnh UNKNOWN được inquiry chốt tự động, số vụ khiếu nại "chưa rõ tiền đi đâu" giảm từ khoảng 60 xuống 5 mỗi tháng, và mọi vụ còn lại đều kết luận được bằng dữ liệu đối soát trong cùng ngày.
+
+### Trả lời mẫu khi phỏng vấn
+"Payment hub là tầng điều phối trước core: nó nhận lệnh từ mọi kênh, hold tiền, định tuyến nội bộ hay liên ngân hàng, tra cứu tên người nhận ở ngân hàng đích, gửi lệnh qua NAPAS 247 với một mã tham chiếu đầu-cuối, rồi chốt ghi sổ ở core hoặc hoàn tiền khi bị từ chối. Đảo giao dịch là bút toán mới có tham chiếu lệnh gốc, chỉ làm khi có bằng chứng từ inquiry hoặc đối soát, không làm vì timeout. Cuối ngày hub đối soát với NAPAS theo mã tham chiếu và xử lý lệch theo hàng đợi có kiểm soát. Core vẫn là nơi duy nhất ghi sổ; hub không giữ số dư riêng."
+
+> Senior tip: Câu hỏi 'core và hub khác nhau thế nào' hay được hỏi trong ngân hàng Việt Nam. Trả lời bằng bảng trách nhiệm ở trên, nhấn câu chốt: hub điều phối đường đi và trạng thái đầu-cuối, core là nơi duy nhất ghi sổ — ai giữ số dư riêng là người đó đang tạo nguồn sự thật thứ hai.
+
+> Cụm từ: Payment hub là trung tâm điều phối mọi lệnh thanh toán của ngân hàng. On-us là giao dịch nội bộ cùng ngân hàng; off-us là giao dịch sang ngân hàng khác. Name lookup là tra cứu tên chủ tài khoản đích trước khi gửi tiền.`,
+  follow: [
+    'Tra cứu tên người nhận thất bại (ngân hàng đích không trả lời) thì có cho gửi tiền tiếp không?',
+    'Một lệnh bị từ chối ở ngân hàng đích sau khi hub đã chốt ghi sổ: đảo giao dịch theo trình tự nào?',
+    'Đối soát hub với NAPAS lệch trạng thái UNKNOWN thì chốt theo ai và ghi bút toán thế nào?'
+  ],
+  tags: ['payment hub', 'NAPAS 247', 'lien ngan hang', 'reversal', 'name lookup', 'reconciliation'],
+  refs: [
+    { type: 'doc', title: 'NAPAS', url: 'https://napas.com.vn/' }
+  ]
+}
+,
+{
+  id: 'banking-149',
+  topic: 'banking',
+  level: 'mid',
+  q: 'Thiết kế maker-checker, hạn mức, xác thực (OTP/Smart OTP/sinh trắc học) và audit log cho kênh ngân hàng số khách hàng doanh nghiệp (KHDN) thế nào?',
+  a: `**Tóm tắt:** Kênh **KHDN** (khách hàng doanh nghiệp) phải tách bạch hai vai: người **lập lệnh (maker)** và người **duyệt lệnh (checker)** — cùng một con người không được vừa lập vừa duyệt lệnh của chính mình. Hệ thống thể hiện điều này bằng máy trạng thái duyệt (thường do **BPM** — Business Process Management, hệ thống quản lý quy trình phê duyệt tự động — điều phối), hạn mức theo vai trò và theo doanh nghiệp, xác thực mạnh (OTP/Smart OTP/sinh trắc) theo mức rủi ro, và **audit log** (nhật ký kiểm toán: ghi lại ai đã làm gì, lúc nào, từ thiết bị nào) dạng chỉ-thêm-không-sửa.
+
+### Vì sao doanh nghiệp cần chặt hơn khách cá nhân
+Một giao dịch cá nhân thường là tiền của chính người bấm. Giao dịch doanh nghiệp là tiền của cả công ty do một nhân viên thao tác: rủi ro gian lận nội bộ (nhân viên lập lệnh chuyển tiền cho người thân rồi tự duyệt) là rủi ro có thật. Quy tắc "bốn mắt" (hai người cùng tham gia vào một lệnh) là chốt chặn rẻ nhất và hiệu quả nhất — nhưng chỉ thật sự có tác dụng khi **hệ thống cưỡng chế**, chứ không phải quy định trên giấy.
+
+### Luồng chuẩn của một lệnh KHDN (ví dụ trả lương)
+1. **Maker** lập lệnh: tải lên file lương hoặc tạo lệnh chuyển đơn lẻ, hệ thống kiểm tra định dạng và hạn mức tạm.
+2. Lệnh vào hàng đợi duyệt ở trạng thái chờ; BPM gửi việc cho nhóm checker đủ thẩm quyền.
+3. **Checker** xem chi tiết, đối chiếu chứng từ đính kèm (ECM — Electronic Content Management, kho hồ sơ chứng từ điện tử), chọn duyệt hoặc từ chối kèm lý do.
+4. Chỉ khi đã duyệt, lệnh mới được gửi xuống payment hub/core để ghi sổ. Lệnh bị từ chối quay về maker để sửa — toàn bộ vòng đi/về đều nằm trong audit log.
+Điểm cốt lõi: **chưa duyệt thì tiền chưa rời tài khoản**, và người duyệt không sửa được nội dung lệnh (muốn sửa phải từ chối để maker lập lại) — sửa nội dung sau khi maker ký sẽ phá vỡ trách nhiệm giải trình.
+
+### Hạn mức nhiều lớp (limit matrix)
+Hạn mức cho KHDN thường là một ma trận, lệnh phải thỏa **mọi** lớp cùng lúc:
+- Hạn mức theo **người lập**: nhân viên A chỉ được lập lệnh tối đa X đồng/lệnh và Y đồng/ngày.
+- Hạn mức theo **người duyệt**: checker cấp 1 duyệt được tới mức nào, trên mức đó cần checker cấp 2 (duyệt hai lớp).
+- Hạn mức theo **doanh nghiệp**: tổng chuyển trong ngày không vượt Z, kể cả cộng dồn mọi kênh.
+- Hạn mức theo **thụ hưởng mới**: thêm người nhận mới trong ngày thì phải chờ hoặc chỉ được chuyển dưới một ngưỡng nhỏ — chống kịch bản chiếm tài khoản rồi chuyển tiền ngay cho tài khoản lạ.
+
+~~~seq
+title: Maker-checker cho lenh tra luong KHDN
+actors: Maker | BPM | Checker | HubCore
+Maker -> BPM: nop lenh tra luong (file 300 dong)
+BPM -> BPM: kiem tra han muc, trang thai CHO_DUYET
+BPM --> Checker: phan viec duyet (khac maker)
+Checker -> BPM: tu choi kem ly do (sai so tai khoan)
+BPM --> Maker: tra lenh kem ly do tu choi
+Maker -> BPM: sua va nop lai lenh
+BPM --> Checker: phan viec duyet lan 2
+Checker -> BPM: duyet, ky xac thuc manh
+BPM -> HubCore: gui lenh da duyet xuong ghi so
+~~~
+
+### Code: chốt chặn cưỡng chế bằng hệ thống
+~~~java
+// Cam cheo: maker khong duoc tu duyet lenh cua minh, du la nguoi co quyen lon nhat
+void approve(String orderId, User checker, AuthProof proof) {
+    var order = repo.lock(orderId);                       // khoa dong: tranh hai checker cung duyet
+    if (checker.id().equals(order.makerId()))
+        throw new ForbiddenException("Nguoi lap khong duoc tu duyet");
+    if (!proof.stronglyAuthenticated())                   // OTP/Smart OTP/sinh trac bat buoc o muc nay
+        throw new ForbiddenException("Can xac thuc manh de duyet");
+    if (order.amount().compareTo(checker.approvalLimit()) > 0)
+        throw new ForbiddenException("Vuot han muc duyet cua checker");
+    order.approveBy(checker.id(), Instant.now());         // ghi audit ngay trong cung transaction
+    audit.write("APPROVE", orderId, checker.id(), checker.deviceId());
+}
+~~~
+
+### Xác thực theo mức rủi ro
+Quy định an toàn, bảo mật cho ngân hàng số của Ngân hàng Nhà nước yêu cầu xác thực mạnh hơn với giao dịch giá trị lớn hoặc rủi ro cao; cách hiểu thực hành cho dev:
+- **OTP qua SMS**: mã gửi qua tin nhắn điện thoại. Dễ dùng nhưng yếu: tin nhắn có thể bị chuyển hướng/chiếm quyền SIM, bị đọc trên thiết bị nhiễm mã độc.
+- **Smart OTP (dạng TOTP — mã tạo theo thời gian trên thiết bị, ví dụ ứng dụng sinh mã mỗi 30 giây)**: mã nằm trong thiết bị đã đăng ký, không đi qua mạng viễn thông; thường gắn thêm việc xác nhận chi tiết giao dịch trên màn hình (số tiền, người nhận) để tránh bị đánh lừa ký vào lệnh khác.
+- **Sinh trắc học (vân tay/khuôn mặt)**: tiện và gắn với thân chủ thiết bị; đi kèm mã PIN dự phòng và quy tắc khóa khi sai quá nhiều lần. Trên thiết bị doanh nghiệp dùng chung, sinh trắc phải gắn với tài khoản đăng nhập cụ thể, không dùng chung một vân tay cho nhiều user.
+Nguyên tắc thiết kế: tăng mức giao dịch / đổi thụ hưởng / duyệt lệnh lớn thì tăng mức xác thực; hệ thống không để toàn bộ giao dịch dùng một mức yếu như nhau.
+
+### Audit log ghi gì và vì sao không sửa được
+Mỗi sự kiện quan trọng ghi: ai (user), vai trò gì (maker/checker), làm gì (lập/duyệt/từ chối/đăng nhập), lúc nào, từ đâu (IP, thiết bị), lệnh nào, trước-sau thay đổi gì. Nhật ký là **append-only** (chỉ thêm, không sửa không xóa): kể cả quản trị viên hệ thống cũng không có quyền sửa lịch sử, vì chính người quản trị có thể là người gian lận. Khi có tranh chấp "tôi có duyệt lệnh này không", audit log + xác thực mạnh là bằng chứng trả lời.
+
+### Lỗi hay gặp
+- Phân quyền chỉ kiểm tra ở giao diện (ẩn nút duyệt) mà không kiểm tra ở server -> gọi API trực tiếp là qua mặt.
+- Maker = checker bị chặn bằng quy tắc nghiệp vụ "khuyên không nên" thay vì lỗi cứng ở hệ thống.
+- Cho checker sửa số tiền khi duyệt -> phá vỡ chuỗi trách nhiệm, kiểm toán không truy được ai quyết số tiền cuối.
+- Hạn mức chỉ có ở tầng doanh nghiệp, quên hạn mức theo từng người -> một nhân viên bị chiếm quyền có thể lập lệnh không giới hạn.
+- Audit log ghi trong cùng cơ sở dữ liệu mà ứng dụng có quyền xóa -> người gian lận xóa được bằng chứng.
+
+### Ví dụ đời thực
+Ngân hàng Ánh Dương (hư cấu) làm kênh KHDN cho một doanh nghiệp may mặc trả lương 3.000 nhân viên: maker tải file lương, hai checker cấp quản lý duyệt theo hai lớp (trên 500 triệu cần cả kế toán trưởng), mọi lệnh đều xác thực Smart OTP kèm hiển thị tổng tiền và số dòng file. Trong một quý, hệ thống chặn cứng 4 trường hợp maker tự gửi lệnh duyệt cho chính mình (thử nghiệm nội bộ) và phát hiện 1 file lương bị sửa số tài khoản sau khi lập — nhờ checker từ chối và audit log chỉ rõ dòng bị sửa. Số vụ tranh chấp lương chậm do nghi ngờ gian lận giảm về 0.
+
+### Trả lời mẫu khi phỏng vấn
+"Với kênh KHDN tôi thiết kế maker-checker cưỡng chế ở server: maker lập, checker duyệt, cùng một user bị chặn cứng không được tự duyệt; checker không sửa nội dung, chỉ duyệt hoặc từ chối kèm lý do để maker lập lại. Hạn mức là ma trận nhiều lớp: theo người lập, người duyệt, tổng doanh nghiệp và hạn chế thụ hưởng mới. Xác thực tăng theo rủi ro: OTP cho lệnh thường, Smart OTP/sinh trắc cho duyệt lệnh lớn và đổi thông tin nhạy cảm. Mọi sự kiện ghi audit log append-only gồm ai, vai trò, lúc nào, từ thiết bị nào. Ví dụ trả lương file lớn: checker thấy đúng chứng từ đính kèm trong ECM mới duyệt được, chưa duyệt thì tiền chưa rời tài khoản."
+
+> Senior tip: Điểm ăn tiền khi phỏng vấn KHDN là nêu được tình huống 'checker cố tình sửa số tiền rồi duyệt' và cách hệ thống chống: checker chỉ có quyền duyệt/từ chối toàn bộ lệnh, muốn sửa phải trả về maker — một câu ngắn thể hiện bạn hiểu kiểm soát nội bộ thật, không chỉ biết vẽ sơ đồ.
+
+> Cụm từ: Maker-checker là tách người lập và người duyệt. BPM là hệ thống điều phối quy trình phê duyệt. ECM là kho chứng từ điện tử đính kèm lệnh. Smart OTP/TOTP là mã sinh trong thiết bị theo thời gian.`,
+  follow: [
+    'Maker nghỉ ốm giữa chừng khi lệnh đang chờ duyệt: bàn giao cho người khác thế nào?',
+    'Doanh nghiệp muốn một checker duyệt được mọi lệnh: bạn đưa tham số hạn mức vào cấu hình ở đâu để kiểm toán được?',
+    'Thiết bị doanh nghiệp dùng chung nhiều tài khoản: xác thực sinh trắc gắn với user thế nào?'
+  ],
+  tags: ['maker-checker', 'KHDN', 'BPM', 'ECM', 'han muc', 'Smart OTP', 'sinh trac', 'audit log'],
+  refs: [
+    { type: 'doc', title: 'Authentication Cheat Sheet', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html' }
+  ]
+}
+,
+{
+  id: 'banking-150',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Kênh số lỗi diện rộng giờ cao điểm (core chậm, hàng đợi dồn): bạn dẫn dắt xử lý sự cố thế nào — quy trình, circuit breaker/bulkhead, thông báo khách, post-mortem, và vai trò cầu nối dev–vận hành–nghiệp vụ?',
+  a: `**Tóm tắt:** Khi kênh số lỗi diện rộng, việc đầu tiên không phải sửa code mà là **cầm máu và giao tiếp**: tuyên bố sự cố, chỉ định một incident commander (người chỉ huy sự cố), mở circuit breaker để core chậm không kéo sập toàn kênh, chuyển sang chế độ suy giảm có kiểm soát (giữ tra cứu, hoãn ghi tiền), thông báo cho khách và nghiệp vụ theo nhịp cố định. Khi hệ thống sống lại mới xả hàng bằng đối soát. Cuối cùng là **post-mortem** (bài học sau sự cố) với hành động khắc phục có chủ và có hạn — không truy cứu cá nhân, chỉ sửa hệ thống.
+
+### Bước 1: Nhận diện và tuyên bố (những phút đầu quyết định)
+- Tín hiệu thường không phải một cuộc gọi mà là cụm chỉ báo cùng xấu đi: tỉ lệ lỗi tăng, độ trễ p95 (mức trễ mà 95% số lệnh đều nhanh hơn) vượt ngưỡng, hàng đợi lệnh dồn, core hồi đáp chậm. Dashboard kênh số phải hiển thị cả bốn trong một màn hình.
+- Incident commander tuyên bố mức độ (ví dụ SEV1 khi khách không giao dịch được trên diện rộng), lập phòng tác chiến (war room), và là người duy nhất ra quyết định ưu tiên; các team khác đóng góp dữ liệu, không tự ý hành động ngược nhau.
+- Mốc thời gian được ghi lại từ đầu (phát hiện lúc mấy giờ, tuyên bố lúc mấy giờ) — mốc này sau này thành bằng chứng cho post-mortem và báo cáo quản lý.
+
+### Bước 2: Cầm máu bằng kỹ thuật — breaker và bulkhead
+Hai cơ chế chống cháy lan cần hiểu bằng hình ảnh đời thường:
+- **Circuit breaker (cầu dao tự ngắt, như aptomat trong nhà)**: khi tỉ lệ lỗi/timeout vượt ngưỡng trong một cửa sổ thời gian, cầu dao "nhảy": các lệnh mới không còn cố gọi vào core đang đuối nữa mà đi thẳng vào đường dự phòng (xếp hàng hoặc trả lỗi có kiểm soát). Sau một khoảng lặng, hệ thống thử dò một vài lệnh (half-open — nửa mở) xem core đã khỏe chưa; khỏe thì đóng lại cầu dao, chưa thì tiếp tục ngắt.
+- **Bulkhead (vách ngăn khoang tàu)**: chia nguồn lực (thread pool, connection pool — bể kết nối) thành khoang riêng cho từng loại lệnh. Khoang tra cứu số dư không bị khoang chuyển tiền nghẽn kéo chết, và ngược lại; một khoang thủng không làm chìm cả tàu.
+Kết hợp với điều tiết tốc độ vào core (xem banking-147) và hàng đợi store-and-forward, ba lớp này biến một lỗi diện rộng thành một đợt chậm có kiểm soát thay vì sập dây chuyền.
+
+| Tín hiệu | Ý nghĩa | Hành động điển hình |
+|---|---|---|
+| Tỉ lệ timeout vào core vượt 30% trong 1 phút | Core đuối hoặc mạng chập | Mở circuit breaker cho lệnh ghi, giữ inquiry |
+| Hàng đợi dồn trên 15 phút xả | Vào nhanh hơn xử lý | Giảm tốc độ nhận lệnh ghi mới, thông báo khách |
+| p95 tra cứu số dư tăng gấp 3 | Khoang đọc cũng bị ảnh hưởng | Kiểm tra bulkhead, bật cache số dư kèm nhãn 'dữ liệu có thể chậm' |
+| Lỗi tập trung một nhóm lỗi | Một thay đổi vừa deploy là nghi phạm đầu | Chuẩn bị rollback bản deploy gần nhất |
+
+### Bước 3: Chế độ suy giảm và thông báo
+- Ưu tiên bảo toàn tiền hơn tốc độ: giữ tra cứu được thì giữ, hoãn ghi tiền vào hàng đợi có thông báo ngày giá trị, thà khách chờ có thông tin còn hơn lệnh treo không rõ.
+- Thông báo khách theo nhịp cố định (ví dụ mỗi 30 phút một lần) trên app/banner/tổng đài: đang xử lý gì, giao dịch đã nhận có an toàn không, khi nào có cập nhật tiếp theo. Thông báo mơ hồ "hệ thống lỗi" là nguyên nhân phổ biến nhất khiến tổng đài quá tải gấp đôi sự cố thật.
+- Thông báo nội bộ lên trên: nghiệp vụ và quản lý nhận cùng một bản đồ sự thật với kỹ thuật (những lệnh nào đã nhận, bao nhiêu đang chờ), tránh mỗi phòng một con số.
+
+~~~flow
+title: Quy trinh xu ly su co kenh so dien rong
+dir: TB
+start[San giao dich: loi tang, hang doi don]
+start -> declare[Tuyen bo su co, chi dinh commander]
+declare -> contain[Cam mau: breaker, bulkhead, dieu tiet]
+contain -> comms[Thong bao khach va nghiep vu theo nhip]
+comms -> decide{Core da khoe chua?}
+decide --> contain: chua, tiep tuc cam mau
+decide -> recover[Phuc hoi: xa hang doi co doi soat]
+recover -> review[Post-mortem va hanh dong khac phuc]
+~~~
+
+### Bước 4: Phục hồi là một đợt đối soát, không phải bật lại là xong
+Core khỏe lại không có nghĩa sự cố kết thúc. Hàng đợi phải xả có điều tiết (banking-147), mọi lệnh UNKNOWN phải inquiry hoặc đối soát trước khi chốt, và có một đợt kiểm tra "không còn lệnh treo mồ côi" trước khi tuyên bố đóng sự cố. Tuyên bố phục hồi quá sớm trong khi còn hàng nghìn lệnh chưa rõ trạng thái là cách tạo ra làn sóng khiếu nại thứ hai, thường khó xử lý hơn sự cố đầu.
+
+### Bước 5: Post-mortem và vai trò cầu nối
+Post-mortem tốt trả lời ba câu bằng dữ liệu: chuỗi thời gian đã xảy ra gì (dòng thời gian từ log và mốc ghi ở bước 1), chốt chặn nào đã giữ/không giữ được, và mỗi hành động khắc phục giao cho ai, hạn nào. Không truy cứu cá nhân: văn hóa đổ lỗi khiến người ta giấu tín hiệu xấu ở sự cố sau.
+Vai trò "chuyên gia" ở vị trí này là cầu nối ba phía: với **dev** để dịch triệu chứng thành giả thuyết kỹ thuật kiểm chứng được; với **vận hành** để chốt ngưỡng breaker, tốc độ xả và tiêu chí đóng sự cố; với **nghiệp vụ** để quyết định lệnh nào được ưu tiên khi xả hàng và thông báo khách nói gì. Người giỏi ở vai này không phải người sửa nhanh nhất, mà là người giữ cho ba phía dùng chung một bản đồ sự thật và ra quyết định nhất quán.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu ngày trả lương: core phản hồi chậm bất thường lúc 11:05, tỉ lệ timeout leo lên 45%, hàng đợi kênh số dồn 8.000 lệnh trong 20 phút. Commander tuyên bố SEV1 lúc 11:12; circuit breaker cho lệnh ghi tiền tự mở, bulkhead giữ tra cứu số dư sống được (chậm nhưng dùng được); kênh chuyển lệnh ghi sang store-and-forward kèm thông báo banner mỗi 30 phút. Core xác định được nguyên nhân là một job đối soát chạy chồng lên giờ cao điểm; job được dời lịch, core khỏe lại lúc 12:40. Đợt xả 22.000 lệnh chia làm ba nhịp có đối soát theo sau, không phát sinh chuyển tiền trùng; tổng đài nhận thông báo chủ động nên cuộc gọi chỉ tăng 15% thay vì tăng gấp bốn như sự cố trước. Post-mortem giao ba hành động: tách lịch job khỏi giờ cao điểm, hạ ngưỡng breaker cho lệnh ghi, diễn tập xả hàng đợi quý một lần.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi kênh số lỗi diện rộng tôi xử lý theo thứ tự: tuyên bố sự cố và chỉ định commander để mọi quyết định đi từ một người; cầm máu bằng circuit breaker cho lệnh ghi và bulkhead tách khoang đọc/ghi để core đuối không kéo sập toàn kênh; chuyển lệnh ghi sang store-and-forward có thông báo khách theo nhịp 30 phút; khi core khỏe thì xả hàng có điều tiết và đối soát toàn bộ lệnh UNKNOWN trước khi đóng sự cố; cuối cùng post-mortem không đổ lỗi với hành động có chủ và có hạn. Vai trò của tôi là giữ dev, vận hành và nghiệp vụ trên cùng một bản đồ sự thật: dev cho giả thuyết và bằng chứng, vận hành chốt ngưỡng kỹ thuật, nghiệp vụ quyết thứ tự ưu tiên khi xả hàng."
+
+> Senior tip: Trong phỏng vấn vị trí này, nhà tuyển dụng ngân hàng không tìm người sửa code nhanh nhất trong sự cố. Hãy kể một sự cố mà bạn giữ được thông báo khách nhất quán và đóng sự cố bằng đối soát — đó là năng lực lead mà JD vận hành sự cố đang tìm.
+
+> Cụm từ: Circuit breaker là cầu dao tự ngắt khi tỉ lệ lỗi vượt ngưỡng. Bulkhead là vách ngăn khoang để một phần nghẽn không kéo chết toàn hệ thống. Post-mortem là buổi rút kinh nghiệm sau sự cố dựa trên dữ liệu.`,
+  follow: [
+    'Circuit breaker mở bao lâu thì thử dò lại, và dò bằng loại lệnh nào cho an toàn?',
+    'Core khỏe lại nhưng hàng đợi còn 50.000 lệnh vào giờ cao điểm: thứ tự xả ưu tiên theo tiêu chí gì?',
+    'Khách và quản lý nhận thông tin khác nhau về cùng một sự cố: bạn lập cơ chế nguồn sự thật chung thế nào?'
+  ],
+  tags: ['incident', 'circuit breaker', 'bulkhead', 'post-mortem', 'SEV', 'COB', 'van hanh'],
+  refs: [
+    { type: 'doc', title: 'Incident response', url: 'https://sre.google/sre-book/incident-response/' },
+    { type: 'doc', title: 'CircuitBreaker', url: 'https://resilience4j.readme.io/docs/circuitbreaker' }
+  ]
 }
 );
