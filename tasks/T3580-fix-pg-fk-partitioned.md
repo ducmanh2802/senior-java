@@ -1,6 +1,6 @@
 # T3580 — Sửa kiến thức sai: PostgreSQL CÓ hỗ trợ foreign key tới bảng partitioned (từ PG 12)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `js/data/q-sql.js`
 
@@ -19,3 +19,8 @@ Sửa đúng các đoạn sai trong đáp án (field `a`) của: **sql-082**, **
 - Xong: `Status: DONE`, Notes ghi các id đã sửa.
 
 ## Notes
+- Đã sửa các id: **sql-082, sql-124, sql-127** (theo task) + **sql-130** (đồng bộ cho khớp: FK hai cột là chính, trigger chỉ là thay thế) + **sql-133** (tìm thêm qua grep — cùng lỗi sai "FK tới partitioned KHÔNG hỗ trợ").
+- Nội dung sửa: PG 12+ hỗ trợ FK tới bảng partitioned ở cả hai chiều; FK phải tham chiếu unique/PK chứa partition key nên là FK hai cột `FOREIGN KEY (transaction_id, transaction_created_at) REFERENCES transaction (id, created_at)`; bảng con phải lưu thêm bản sao partition key; DETACH PARTITION cha khi còn dòng con tham chiếu bị chặn (phải xử lý dữ liệu con trước); trigger/application-check chỉ còn là phương án thay thế khi không muốn mang partition key sang bảng con (đánh đổi: mất enforce tự động). sql-127 mục 2 viết lại: giải pháp chính là FK hai cột (kèm ~~~sql), trigger/app/batch hạ xuống thành "phương án thay thế 1/2/3"; đồng bộ cả trả lời mẫu, ví dụ đời thực và Senior tip.
+- Kiểm tra: `node --check js/data/q-sql.js` OK; `node scripts/build-light-index.js` đã chạy; `node scripts/validate.js` không còn lỗi nào thuộc q-sql.js (còn 5 lỗi ở clean.js clean-006..009 — thay đổi đang dở của agent khác trong worktree chung, không thuộc task này); `node scripts/check-owned.js tasks/T3580-fix-pg-fk-partitioned.md` → `check-owned: OK (js/data/q-sql.js)`.
+- Chỉ sửa `js/data/q-sql.js` (+ sinh lại `js/data/index-light.js` theo lệnh của task) và file task này.
+Reviewed-by: kilo (T3580R)

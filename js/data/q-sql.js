@@ -7521,20 +7521,31 @@ SELECT cron.schedule('partman-maintenance', '0 2 * * *', 'SELECT partman.run_mai
 - **Query thiếu created_at**: full partition scan, chậm 100x. Luôn thêm {{WHERE created_at BETWEEN ...}}.
 - **Global unique index**: PG không support. Mọi unique index phải chứa partition key; dùng BIGSERIAL/UUIDv7 cho id global unique.
 - **Default partition đầy**: data rơi vào default -> mất pruning. Monitor {{SELECT * FROM transactions_default;}}.
-- **Foreign key tới partitioned table**: PG không support FK reference TO partitioned table. Dùng trigger hoặc application-level check.
+- **Foreign key tới partitioned table**: foreign key (khóa ngoại) là ràng buộc "dòng con chỉ được trỏ tới dòng cha có thật" (VD mỗi order_item phải thuộc một giao dịch tồn tại). Từ PG 12 PostgreSQL **đã hỗ trợ** FK trỏ tới partitioned table, nhưng cột được tham chiếu phải là unique/PK **chứa partition key**. Vì PK ở đây là {{(id, created_at)}} nên FK phải có **hai cột** và bảng con phải lưu thêm bản sao {{created_at}} của giao dịch cha:
+~~~sql
+-- Bảng con tham chiếu transactions (partitioned) — PG 12+
+ALTER TABLE order_items ADD COLUMN transaction_created_at TIMESTAMPTZ;
+UPDATE order_items oi SET transaction_created_at = t.created_at
+FROM transactions t WHERE t.id = oi.transaction_id;
+ALTER TABLE order_items ALTER COLUMN transaction_created_at SET NOT NULL;
+ALTER TABLE order_items ADD CONSTRAINT fk_oi_txn
+  FOREIGN KEY (transaction_id, transaction_created_at)
+  REFERENCES transactions (id, created_at);
+~~~
+- **Hệ quả khi dùng FK hai cột**: bảng con mang thêm cột {{created_at}} (dư thừa có chủ đích, giống kèm "tháng" theo mã giao dịch); {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn — phải xoá/migrate dữ liệu con trước. Trigger hoặc application-level check chỉ còn là phương án thay thế khi **không muốn mang partition key sang bảng con**; đánh đổi là mất enforce tự động của DB nên phải tự lo race condition và dữ liệu mồ côi.
 
 ### Ví dụ đời thực
-Bảng transactions 500M rows, 2 TB. Partition by month: mỗi partition ~40M rows, 160 GB. Query đối soát tháng: pruning + local index -> 2 giây (trước 45 phút). Archival tháng 01/2026: {{DETACH PARTITION}} 50ms, {{ATTACH}} vào archive 30ms, zero downtime. {{pg_partman}} chạy 2h sáng: tự tạo partition 2026-12, detach 2024-11 sang archive. Index local: REINDEX partition 2026-11 mất 3 phút (vs 6 giờ full table). FK tới accounts: dùng trigger AFTER INSERT trên transactions check EXISTS(SELECT 1 FROM accounts WHERE id = NEW.account_id).
+Bảng transactions 500M rows, 2 TB. Partition by month: mỗi partition ~40M rows, 160 GB. Query đối soát tháng: pruning + local index -> 2 giây (trước 45 phút). Archival tháng 01/2026: {{DETACH PARTITION}} 50ms, {{ATTACH}} vào archive 30ms, zero downtime. {{pg_partman}} chạy 2h sáng: tự tạo partition 2026-12, detach 2024-11 sang archive. Index local: REINDEX partition 2026-11 mất 3 phút (vs 6 giờ full table). FK tới accounts (bảng thường, chiều từ partitioned table tới bảng thường): khai báo trực tiếp {{FOREIGN KEY (account_id) REFERENCES accounts(id)}} — PostgreSQL hỗ trợ chiều này.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi partition transactions by RANGE trên created_at hàng tháng. PK phải chứa created_at -> {{PRIMARY KEY (id, created_at)}}, dùng BIGSERIAL để id global unique. Local index trên (account_id, created_at) cho query pruning. Query luôn truyền created_at range. Archival: {{DETACH PARTITION}} -> {{ATTACH}} vào schema archive, instant, zero downtime. Dùng pg_partman tự động tạo partition mới 12 tháng trước, detach cũ 24 tháng. Không có global unique index trên PG < 15, và FK reference TO partitioned table không support -> dùng trigger.
+Tôi partition transactions by RANGE trên created_at hàng tháng. PK phải chứa created_at -> {{PRIMARY KEY (id, created_at)}}, dùng BIGSERIAL để id global unique. Local index trên (account_id, created_at) cho query pruning. Query luôn truyền created_at range. Archival: {{DETACH PARTITION}} -> {{ATTACH}} vào schema archive, instant, zero downtime. Dùng pg_partman tự động tạo partition mới 12 tháng trước, detach cũ 24 tháng. Không có global unique index trên PostgreSQL, nhưng từ PG 12 FK tới partitioned table đã được hỗ trợ — với điều kiện FK gồm cả partition key {{(transaction_id, transaction_created_at) -> (id, created_at)}}; trigger chỉ là phương án thay thế khi không muốn mang partition key sang bảng con.
  
 > Senior tip: Partition key selection quyết định mọi thứ. created_at tốt cho time-series (pruning tự nhiên), nhưng nếu query thường lọc theo account_id KHÔNG có time range, hãy cân nhắc hash partition trên account_id (PG 11+) hoặc composite range-hash (PG 13+). Đừng partition chỉ vì "bảng lớn" — partition phải giải quyết được query pattern thực tế.
 `,
   follow: [
     'Tại sao unique index trên partitioned table phải chứa partition key, và cách nào có id global unique?',
     'Hash partition trên account_id khác gì range partition trên created_at, và khi nào chọn cái nào?',
-    'Foreign key reference TO partitioned table không support: ba cách khắc phục là gì?'
+    'Từ PG 12 làm sao tạo foreign key tới partitioned table, và vì sao FK phải gồm cả partition key?'
   ],
   tags: ['partition', 'RANGE', 'created_at', 'PRIMARY KEY', 'local index', 'global index', 'query pruning', 'DETACH PARTITION', 'ATTACH PARTITION', 'archival', 'pg_partman', 'zero-downtime']
 },
@@ -10454,7 +10465,7 @@ Lưu ý: DETACH CONCURRENTLY không hỗ trợ sub-partition (PG 15/16). Detach 
 
 - **Quá nhiều sub-partition**: > 1000 partition làm planner chậm (partition pruning overhead). 12 tháng x 16 = 192 OK; 5 năm x 64 = 3840 quá nhiều -> gộp bucket hoặc dùng RANGE lớn hơn.
 - **Skew user_id**: hash user_id có thể lệch (power user). Monitor pg_stat_user_tables.n_live_tup per sub-partition; nếu skew > 10x, cân nhắc HASH(user_id, event_type) hoặc LIST partition cho top user.
-- **FK từ bảng khác**: FK reference TO partitioned table không support. Dùng trigger hoặc application check.
+- **FK từ bảng khác tới events (partitioned/sub-partitioned)**: foreign key (khóa ngoại — ràng buộc dòng con chỉ trỏ tới dòng cha có thật) tới bảng partitioned được PostgreSQL 12+ hỗ trợ, nhưng unique/PK được tham chiếu phải chứa **mọi partition key** nên FK phải gồm cả {{created_at}} và {{user_id}}: {{FOREIGN KEY (event_id, event_created_at, event_user_id) REFERENCES events (id, created_at, user_id)}}. Bảng con phải lưu thêm hai cột bản sao này; hệ quả là {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn — phải xử lý dữ liệu con trước. Trigger/app-check chỉ là phương án thay thế khi không muốn mang partition key sang bảng con, đổi lại mất enforce tự động của DB.
 - **Query thiếu created_at**: Merge Append quét 192 sub-partition. Luôn có created_at trong WHERE, hoặc dùng index local (user_id, created_at) để mỗi sub-partition tự Index Scan.
 
 ### Ví dụ đời thực
@@ -10463,7 +10474,7 @@ Hệ thống analytics 5 tỷ events (tổng). Sub-partition RANGE month + HASH 
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Tôi dùng sub-partitioning: RANGE created_at hàng tháng (time-series query prune partition), trong mỗi tháng HASH user_id 16 buckets (per-user query prune sub-partition). PK chứa (id, created_at, user_id), id BIGSERIAL global unique. Cùng hash key và bucket count cho bảng users -> partition-wise join loại bỏ shuffle. pg_partman quản lý retention: raw 3 tháng, aggregated 2 năm. Migration: tạo bảng mới, backfill keyset 100k/lô + CDC trigger, swap rename metadata-only. Pitfall: >1000 partition làm planner chậm, skew user_id cần monitor, FK không support reference TO partitioned table. DETACH CONCURRENTLY không dùng cho sub-partition, detach ở level partition cha."
+"Tôi dùng sub-partitioning: RANGE created_at hàng tháng (time-series query prune partition), trong mỗi tháng HASH user_id 16 buckets (per-user query prune sub-partition). PK chứa (id, created_at, user_id), id BIGSERIAL global unique. Cùng hash key và bucket count cho bảng users -> partition-wise join loại bỏ shuffle. pg_partman quản lý retention: raw 3 tháng, aggregated 2 năm. Migration: tạo bảng mới, backfill keyset 100k/lô + CDC trigger, swap rename metadata-only. Pitfall: >1000 partition làm planner chậm, skew user_id cần monitor, FK tới bảng partitioned được PG 12+ hỗ trợ nhưng phải gồm cả hai partition key (created_at, user_id) — bảng con lưu thêm hai cột bản sao này, trigger chỉ là phương án thay thế khi không muốn mang partition key sang. DETACH CONCURRENTLY không dùng cho sub-partition, detach ở level partition cha."
 
 > Senior tip: Sub-partitioning chỉ giá trị khi có hai truy vấn pattern trực giao (time-series + per-entity). Nếu 99% query lọc created_at, single-level RANGE partition đơn giản hơn và planner nhanh hơn. Luôn đo partition count vs planner time trước khi scale bucket.
 `,
@@ -10587,10 +10598,10 @@ Triệu chứng: admin dashboard ví điện tử (PostgreSQL 15, transaction 52
   topic: 'sql',
   level: 'lead',
   q: 'Bảng giao dịch 2 tỷ dòng partition RANGE theo tháng trên created_at. Bạn thiết kế schema, migration, pg_partman và monitoring thế nào (tạo/archive partition tự động, FK từ order_items tới bảng partitioned, partition-wise join với users)?',
-  a: `**Tóm tắt:** (1) Dùng **pg_partman** quản lý partition: {{CREATE EXTENSION pg_partman;}} cấu hình {{partman.create_parent}} RANGE tháng, {{retention}} 36 tháng, {{premake}} 3 partition tương lai. (2) FK TO partitioned table **không được hỗ trợ** – dùng **trigger BEFORE INSERT** trên order_items kiểm tra EXISTS trên transaction, hoặc **application-level check** (SELECT 1 FROM transaction WHERE id = $1 FOR SHARE). (3) Partition-wise join chỉ hoạt động khi **hai bảng cùng partition key, cùng partition method, cùng số partition**. users không partition → không partition-wise join; giải pháp: partition users theo hash(user_id) cùng bucket count, hoặc dùng **local join** trên từng partition transaction.
+  a: `**Tóm tắt:** (1) Dùng **pg_partman** quản lý partition: {{CREATE EXTENSION pg_partman;}} cấu hình {{partman.create_parent}} RANGE tháng, {{retention}} 36 tháng, {{premake}} 3 partition tương lai. (2) Từ PostgreSQL 12, FK tới bảng partitioned **được hỗ trợ** nhưng phải gồm **cả cột partition key**: {{FOREIGN KEY (transaction_id, transaction_created_at) REFERENCES transaction (id, created_at)}} — bảng con phải lưu thêm cột {{created_at}} của giao dịch cha, và {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn. Trigger/application-check chỉ còn là phương án thay thế khi không muốn mang partition key sang bảng con. (3) Partition-wise join chỉ hoạt động khi **hai bảng cùng partition key, cùng partition method, cùng số partition**. users không partition → không partition-wise join; giải pháp: partition users theo hash(user_id) cùng bucket count, hoặc dùng **local join** trên từng partition transaction.
 
 ### Hiểu nhanh
-Bảng transaction 2 tỷ dòng partition 12 tháng/năm = 24 partition (2 năm). pg_partman giống "người quản lý kho tự động": mỗi tháng 1h sáng tự tạo partition tháng sau, tự detach partition 36 tháng trước vào schema archive. FK từ order_items -> transaction không thể khai báo {{REFERENCES transaction(id)}} vì PostgreSQL cấm FK trỏ vào partitioned table (planner không biết partition nào chứa id). Giải pháp thực tế: trigger kiểm tra tồn tại, hoặc app check trước khi insert. Join transaction + users: nếu users không partition, planner dùng Hash Join/Merge Join toàn bảng; muốn partition-wise join thì partition users theo hash(user_id) 16 bucket, transaction sub-partition HASH(user_id) 16 bucket → join 16 cặp partition độc lập, không shuffle.
+Bảng transaction 2 tỷ dòng partition 12 tháng/năm = 24 partition (2 năm). pg_partman giống "người quản lý kho tự động": mỗi tháng 1h sáng tự tạo partition tháng sau, tự detach partition 36 tháng trước vào schema archive. FK (khóa ngoại: ràng buộc dòng con chỉ được trỏ tới dòng cha có thật, VD mỗi order_item phải thuộc một giao dịch tồn tại) từ order_items -> transaction: từ PG 12 khai báo được, nhưng không thể chỉ {{REFERENCES transaction(id)}} vì PK của transaction là {{(id, created_at)}} — unique của bảng partitioned bắt buộc chứa partition key nên FK phải tham chiếu cả hai cột {{(transaction_id, transaction_created_at) -> (id, created_at)}}; bảng con phải lưu thêm bản sao {{created_at}} của giao dịch cha (giống kèm thêm "tháng" theo mã giao dịch). Hệ quả: {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn — phải xử lý dữ liệu con trước. Trigger kiểm tra tồn tại/app check chỉ còn là phương án thay thế khi không muốn mang partition key sang bảng con (đánh đổi: mất enforce tự động của DB, phải tự lo race condition và dữ liệu mồ côi). Join transaction + users: nếu users không partition, planner dùng Hash Join/Merge Join toàn bảng; muốn partition-wise join thì partition users theo hash(user_id) 16 bucket, transaction sub-partition HASH(user_id) 16 bucket → join 16 cặp partition độc lập, không shuffle.
 
 ### Thuật ngữ
 - **pg_partman**: extension PostgreSQL tự động tạo/detach partition theo thời gian/ID.
@@ -10598,7 +10609,7 @@ Bảng transaction 2 tỷ dòng partition 12 tháng/năm = 24 partition (2 năm)
 - **Premake**: số partition tạo trước (pre-create) để INSERT không chờ tạo partition.
 - **Partition-wise join**: planner join từng cặp partition tương ứng thay vì join toàn bảng rồi gộp.
 - **Sub-partitioning**: partition bên trong partition (RANGE tháng + HASH user_id).
-- **FK TO partitioned table**: ràng buộc khóa ngoại trỏ vào bảng đã partition – PostgreSQL **không hỗ trợ**.
+- **FK TO partitioned table**: ràng buộc khóa ngoại (dòng con chỉ trỏ tới dòng cha có thật) trỏ vào bảng đã partition – PostgreSQL 12+ **hỗ trợ**, nhưng phải tham chiếu unique/PK chứa partition key, VD {{(id, created_at)}} nên FK gồm cả cột partition key.
 - **Trigger BEFORE INSERT ... FOR SHARE**: khoá dòng tham chiếu (shared lock) để tránh race condition xóa partition đang được tham chiếu.
 
 ### 1. pg_partman cấu hình cho RANGE tháng
@@ -10642,10 +10653,31 @@ Background worker pg_partman (chạy mỗi phút) sẽ:
 - Tự {{DETACH PARTITION}} các partition > 36 tháng, chuyển sang schema {{partman_archive}}.
 - Không DROP table – data an toàn, có thể {{ATTACH}} lại nếu cần.
 
-### 2. Foreign key TO partitioned table – giải pháp thực tế
-**Vấn đề**: {{ALTER TABLE order_items ADD CONSTRAINT fk_oi_txn FOREIGN KEY (transaction_id) REFERENCES transaction(id);}} → **ERROR: cannot create foreign key constraint on partitioned table**.
+### 2. Foreign key TO partitioned table – PG 12+: FK hai cột là giải pháp chính, trigger chỉ là phương án thay thế
+**Vấn đề**: FK một cột {{ALTER TABLE order_items ADD CONSTRAINT fk_oi_txn FOREIGN KEY (transaction_id) REFERENCES transaction(id);}} sẽ lỗi kiểu "no unique constraint matching given keys for referenced table transaction" — vì {{(id)}} một mình **không phải** unique key của bảng partitioned (PK là {{(id, created_at)}}; unique của bảng partitioned bắt buộc chứa partition key {{created_at}}). Từ PostgreSQL 12, FK trỏ tới partitioned table được hỗ trợ đầy đủ miễn tham chiếu đúng unique key đó.
 
-**Giải pháp A: Trigger BEFORE INSERT trên order_items (khuyến nghị cho dữ liệu quan trọng)**
+**Giải pháp chính (khuyến nghị): FK hai cột gồm partition key**
+~~~sql
+-- Bảng con lưu thêm bản sao partition key của giao dịch cha
+ALTER TABLE order_items
+  ADD COLUMN transaction_created_at timestamptz;
+
+UPDATE order_items oi SET transaction_created_at = t.created_at
+FROM transaction t WHERE t.id = oi.transaction_id;
+
+ALTER TABLE order_items
+  ALTER COLUMN transaction_created_at SET NOT NULL;
+
+ALTER TABLE order_items ADD CONSTRAINT fk_oi_txn
+  FOREIGN KEY (transaction_id, transaction_created_at)
+  REFERENCES transaction (id, created_at);
+~~~
+- **Vì sao cần hai cột**: FK phải khớp đúng một unique/PK của bảng cha; với bảng partitioned, unique/PK luôn chứa partition key nên FK phải có cả {{created_at}}.
+- **Hệ quả thực tế 1 — bảng con mang thêm dữ liệu**: order_items phải lưu thêm bản sao {{created_at}} của giao dịch cha (dữ liệu dòng cũ phải backfill đúng giá trị này từ transaction trước khi đặt NOT NULL + FK). Đây là cái giá phải trả để DB enforce toàn vẹn tự động — không còn race condition, không có dòng mồ côi, không phải viết trigger.
+- **Hệ quả thực tế 2 — DETACH bị chặn**: {{DETACH PARTITION}} cha khi còn dòng order_items tham chiếu tới partition đó sẽ bị PostgreSQL chặn (FK còn hiệu lực) — phải xử lý dữ liệu con trước (xoá/migrate order_items của tháng đó), giống việc giữ một cuốn sổ cũ vì còn phiếu con trỏ vào nó.
+- Trigger/application-check ở các phương án dưới đây chỉ còn là **phương án thay thế khi không muốn mang partition key sang bảng con**; đánh đổi là mất enforce tự động của DB.
+
+**Phương án thay thế 1: Trigger BEFORE INSERT trên order_items (chỉ dùng khi không muốn mang partition key sang bảng con)**
 ~~~sql
 CREATE OR REPLACE FUNCTION check_txn_exists()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -10669,7 +10701,7 @@ FOR EACH ROW EXECUTE FUNCTION check_txn_exists();
 - {{FOR SHARE}}: nếu partition chứa transaction_id đang bị DETACH, DETACH sẽ chờ trigger xong (hoặc bị cancel bởi {{lock_timeout}}). Tránh dữ liệu mồ côi.
 - Cost: 1 index lookup trên transaction PK {{(id, created_at)}} – rất nhanh (index unique).
 
-**Giải pháp B: Application-level check (cho throughput cực cao, chấp nhận rủi ro nhỏ)**
+**Phương án thay thế 2: Application-level check (cho throughput cực cao, chấp nhận rủi ro nhỏ)**
 Trong service Java, trước khi insert order_items:
 ~~~java
 // Spring Data JPA / JdbcTemplate
@@ -10681,7 +10713,7 @@ if (count == null || count == 0) throw new IllegalArgumentException("Transaction
 - Cùng dùng {{FOR SHARE}} để khoá dòng tham chiếu.
 - Race condition: giữa lúc check và insert, partition có thể bị detach. Xác suất thấp nếu retention chạy 1 lần/ngày. Có thể retry khi bị lỗi.
 
-**Giải pháp C: Không FK, dọn dẹp bằng batch job**
+**Phương án thay thế 3: Không FK, dọn dẹp bằng batch job**
 Chạy hàng đêm: {{DELETE FROM order_items oi WHERE NOT EXISTS (SELECT 1 FROM transaction t WHERE t.id = oi.transaction_id);}}
 - Phù hợp cho dữ liệu ít quan trọng (log, analytics).
 - Không chặn INSERT, nhưng dữ liệu mồ côi tồn tại tối đa 24h.
@@ -10751,32 +10783,32 @@ Query join sẽ dùng **Nested Loop** từ users (nhỏ) -> index scan từng pa
 | Số partition | {{SELECT count(*) FROM pg_class c JOIN pg_inherits i ON c.oid = i.inhrelid WHERE i.inhparent = 'transaction'::regclass;}} | > 100 (planner chậm) |
 | Skew sub-partition | {{SELECT inhrelid::regclass, pg_relation_size(inhrelid) FROM pg_inherits WHERE inhparent = 'transaction_p2026_01'::regclass;}} | Max/Min > 10x |
 | Partition pruning hiệu quả | {{EXPLAIN (ANALYZE) SELECT ... WHERE created_at >= '2026-01-01';}} | Partition pruned = 1, không có Merge Append thừa |
-| FK trigger latency | {{pg_stat_user_functions}} cho {{check_txn_exists}} | p99 > 5ms |
+| FK trigger latency (chỉ khi dùng phương án trigger thay thế) | {{pg_stat_user_functions}} cho {{check_txn_exists}} | p99 > 5ms |
 | Background worker pg_partman | {{pg_stat_activity}} where worker name like '%partman%' | Không chạy > 10 phút |
 
 ### Lỗi hay gặp
 1. **Quên thêm partition key vào PK**. Triệu chứng: {{CREATE TABLE ... PARTITION BY RANGE (created_at)}} mà PK chỉ {{(id)}} → ERROR: partition key must be part of primary key. Cách tránh: PK = {{(id, created_at)}} hoặc {{(id, created_at, user_id)}} cho sub-partition.
 2. **pg_partman không tạo sub-partition tự động**. Triệu chứng: partition cha có, nhưng INSERT báo "no partition for value" vì thiếu sub-partition. Cách tránh: script tạo sub-partition cho từng partition mới (dùng event trigger hoặc cron sau khi pg_partman tạo partition cha).
-3. **DETACH partition đang có dòng bị FK trigger tham chiếu**. Triệu chứng: DETACH treo chờ lock (FOR SHARE từ trigger), hoặc bị cancel bởi lock_timeout. Cách tránh: set {{lock_timeout = '30s'}} cho session DETACH, retry sau khi trigger xong; hoặc dừng ghi order_items trong lúc detach (maintenance window).
+3. **DETACH partition khi còn dòng con tham chiếu**. Với FK hai cột, PostgreSQL **chặn** DETACH khi order_items còn tham chiếu tới partition đó — phải xử lý dữ liệu con trước (xoá/migrate), đừng cố detach. Nếu dùng phương án trigger thay thế: DETACH có thể treo chờ lock (FOR SHARE từ trigger) hoặc bị cancel bởi lock_timeout. Cách tránh: set {{lock_timeout = '30s'}} cho session DETACH, retry sau khi trigger xong; hoặc dừng ghi order_items trong lúc detach (maintenance window).
 4. **Partition-wise join không kích hoạt**. Triệu chứng: plan vẫn Hash Join toàn bảng. Kiểm tra: (a) {{enable_partitionwise_join = on}}, (b) hai bảng cùng partition key, method, bucket count, (c) join condition là equality trên partition key. Cách tránh: {{SET enable_partitionwise_join = on;}} trong session, verify bằng {{EXPLAIN}}.
 5. **Quá nhiều partition (>1000) làm planner chậm**. Triệu chứng: planning time 2-5 giây. Cách tránh: gộp bucket, tăng interval (RANGE 3 tháng), hoặc archive partition cũ sang schema riêng (pg_partman retention_keep_table = true).
 
 ### Trả lời miệng 1 phút
-"Transaction 2 tỷ dòng partition RANGE tháng, pg_partman auto-create premake 3, retention 36 tháng detach sang archive. FK TO partitioned table không support: tôi dùng trigger BEFORE INSERT trên order_items check EXISTS transaction FOR SHARE – khoá shared lock chặn DETACH partition đang tham chiếu. Partition-wise join cần hai bảng cùng partition key/method/bucket: partition users HASH(user_id) 16, transaction sub-partition HASH(user_id) 16 → join 16 cặp partition song song. Migration: tạo bảng mới, backfill keyset 100k + CDC trigger, swap rename lock_timeout 3s. Monitoring: partition count, skew sub-partition, pruning hiệu quả, FK trigger latency. Bẫy: PK thiếu partition key, pg_partman không auto sub-partition, DETACH treo lock FOR SHARE, partition-wise join không bật enable_partitionwise_join."
+"Transaction 2 tỷ dòng partition RANGE tháng, pg_partman auto-create premake 3, retention 36 tháng detach sang archive. FK tới partitioned table (PG 12+) phải gồm cả partition key: order_items lưu thêm transaction_created_at, khai báo FK (transaction_id, transaction_created_at) -> transaction(id, created_at) để DB enforce tự động; DETACH partition cha khi còn dòng con tham chiếu sẽ bị chặn nên xử lý dữ liệu con trước; trigger FOR SHARE chỉ là phương án thay thế khi không muốn mang partition key sang bảng con. Partition-wise join cần hai bảng cùng partition key/method/bucket: partition users HASH(user_id) 16, transaction sub-partition HASH(user_id) 16 → join 16 cặp partition song song. Migration: tạo bảng mới, backfill keyset 100k + CDC trigger, swap rename lock_timeout 3s. Monitoring: partition count, skew sub-partition, pruning hiệu quả, FK trigger latency. Bẫy: PK thiếu partition key, pg_partman không auto sub-partition, DETACH treo lock FOR SHARE, partition-wise join không bật enable_partitionwise_join."
 
 ### Ví dụ đời thực
-Triệu chứng: fintech 2,4 tỷ giao dịch, 50M users. Bảng transaction partition RANGE tháng (24 partition), users không partition. Query join {{transaction t JOIN users u ON t.user_id = u.user_id WHERE t.created_at >= '2026-01-01'}} chạy 45 phút, Hash Join 2,4B x 50M, temp file 1.2TB, parallel 8 worker vẫn chậm. Đồng thời cần FK từ order_items(transaction_id) -> transaction – không tạo được constraint.
-Điều tra: {{EXPLAIN}} join cho thấy Hash Join toàn bảng transaction (tất cả 24 partition) với users; partition pruning chỉ lọc created_at nhưng join vẫn toàn bộ. FK error: "cannot create foreign key constraint on partitioned table".
-Nguyên nhân gốc: (1) users không partition → không partition-wise join; (2) PostgreSQL cấm FK trỏ vào partitioned table.
+Triệu chứng: fintech 2,4 tỷ giao dịch, 50M users. Bảng transaction partition RANGE tháng (24 partition), users không partition. Query join {{transaction t JOIN users u ON t.user_id = u.user_id WHERE t.created_at >= '2026-01-01'}} chạy 45 phút, Hash Join 2,4B x 50M, temp file 1.2TB, parallel 8 worker vẫn chậm. Đồng thời cần FK từ order_items(transaction_id) -> transaction – dev khai báo một cột thì lỗi vì PK của transaction là (id, created_at).
+Điều tra: {{EXPLAIN}} join cho thấy Hash Join toàn bảng transaction (tất cả 24 partition) với users; partition pruning chỉ lọc created_at nhưng join vẫn toàn bộ. FK một cột lỗi "no unique constraint matching given keys" vì (id) không phải unique key của bảng partitioned.
+Nguyên nhân gốc: (1) users không partition → không partition-wise join; (2) FK một cột không khớp unique key (id, created_at) của bảng partitioned.
 Cách xử lý:
 - Partition users HASH(user_id) 16 buckets. Transaction thêm user_id vào PK, sub-partition HASH(user_id) 16.
 - Bật {{enable_partitionwise_join = on}}, {{max_parallel_workers_per_gather = 8}}.
-- Trigger FK trên order_items: BEFORE INSERT check EXISTS transaction FOR SHARE.
+- FK hai cột trên order_items: thêm transaction_created_at (backfill từ transaction), khai báo FOREIGN KEY (transaction_id, transaction_created_at) REFERENCES transaction(id, created_at) — PG 12+ hỗ trợ, DB enforce tự động; trigger FOR SHARE chỉ giữ làm phương án thay thế nếu sau này không muốn mang partition key sang bảng con.
 - pg_partman: premake 3, retention 36 months, retention_schema = partman_archive.
 - Script cron tạo sub-partition 16 cho partition mới (pg_partman hook).
-Kết quả: Join partition-wise 16 cặp, từ 45 phút giảm xuống **3 phút**, temp file 0 (streaming). FK trigger p99 1.2ms, 0 lỗi DETACH nhờ FOR SHARE + lock_timeout. Migration 2 tuần backfill + CDC, cutover 2 giây downtime.
+Kết quả: Join partition-wise 16 cặp, từ 45 phút giảm xuống **3 phút**, temp file 0 (streaming). FK hai cột enforce tự động, 0 dòng mồ côi; DETACH partition cũ chỉ chạy sau khi đã xử lý order_items tham chiếu (xoá/migrate sang archive) nên không lỗi do FK chặn. Migration 2 tuần backfill + CDC, cutover 2 giây downtime.
 
-> Senior tip: Partition-wise join là "vũ khí thần thánh" cho join bảng lớn, nhưng yêu cầu cực kỳ khắt khe: **cùng partition key, cùng method, cùng bucket count, join bằng equality trên key đó**. Nếu không đáp ứng được (ví dụ users nhỏ, không muốn partition), hãy dùng local index trên từng partition + Nested Loop từ bảng nhỏ. Về FK: trigger FOR SHARE là cách duy nhất an toàn trên production – đừng chỉ check application level vì race condition detach partition là thực tế.
+> Senior tip: Partition-wise join là "vũ khí thần thánh" cho join bảng lớn, nhưng yêu cầu cực kỳ khắt khe: **cùng partition key, cùng method, cùng bucket count, join bằng equality trên key đó**. Nếu không đáp ứng được (ví dụ users nhỏ, không muốn partition), hãy dùng local index trên từng partition + Nested Loop từ bảng nhỏ. Về FK: ưu tiên FK hai cột gồm partition key để DB enforce tự động trên production (trigger FOR SHARE chỉ là phương án thay thế khi không muốn mang partition key sang bảng con) — đừng chỉ check application level vì race condition detach partition là thực tế.
 `,
   follow: [
     'pg_partman hook (p_post_script) để tự động tạo sub-partition khi partition cha mới được tạo: viết như thế nào?',
@@ -11033,10 +11065,10 @@ Cách xử lý: chuyển sang keyset pagination. Frontend gửi cursor {{created
   topic: 'sql',
   level: 'senior',
   q: 'Bảng transaction PostgreSQL partition theo tháng trên {{created_at}}: vì sao PRIMARY KEY phải chứa cột này, và bạn xử lý thế nào (query thiếu {{created_at}}, DETACH partition có FK từ order_items, unique {{(user_id, external_id)}})?',
-  a: `**Tóm tắt:** (1) PK phải chứa partition key vì PostgreSQL enforce uniqueness **trong từng partition** (local index); nếu PK không có {{created_at}}, hai dòng cùng {{id}} ở partition khác nhau sẽ không bị chặn ⇒ vi phạm uniqueness toàn cục. (2) Query thiếu {{created_at}} trong WHERE ⇒ **partition pruning thất bại**, planner quét **tất cả partition** (Merge Append / Append) ⇒ chậm gấp số partition lần. (3) Thêm partition: pg_partman tự động hoặc {{CREATE TABLE ... PARTITION OF ... FOR VALUES ...}}. DETACH an toàn: {{SET lock_timeout = '30s'; ALTER TABLE transaction DETACH PARTITION transaction_p2023_01;}} kèm trigger FK trên order_items dùng {{FOR SHARE}} để chặn DETACH khi còn tham chiếu. (4) Unique constraint không chứa partition key **không được tạo trực tiếp** trên partitioned table. Giải pháp: (a) unique index trên **bảng con** (mỗi partition tự enforce cục bộ – **không** bảo toàn cục bộ), (b) trigger BEFORE INSERT kiểm tra tất cả partition (chậm), (c) **khuyến nghị**: redesign khóa unique thành {{(created_at, user_id, external_id)}} hoặc dùng **central sequence + application-level check** + unique index trên bảng non-partitioned mapping.
+  a: `**Tóm tắt:** (1) PK phải chứa partition key vì PostgreSQL enforce uniqueness **trong từng partition** (local index); nếu PK không có {{created_at}}, hai dòng cùng {{id}} ở partition khác nhau sẽ không bị chặn ⇒ vi phạm uniqueness toàn cục. (2) Query thiếu {{created_at}} trong WHERE ⇒ **partition pruning thất bại**, planner quét **tất cả partition** (Merge Append / Append) ⇒ chậm gấp số partition lần. (3) Thêm partition: pg_partman tự động hoặc {{CREATE TABLE ... PARTITION OF ... FOR VALUES ...}}. DETACH an toàn: {{SET lock_timeout = '30s'; ALTER TABLE transaction DETACH PARTITION transaction_p2023_01;}}; FK từ order_items tới transaction (PG 12+) phải gồm cả partition key {{(transaction_id, transaction_created_at) -> (id, created_at)}} nên DETACH partition cha khi còn dòng con tham chiếu sẽ bị chặn — phải xử lý dữ liệu con trước; trigger FOR SHARE chỉ là phương án thay thế ở mục (3) khi không muốn mang partition key sang bảng con. (4) Unique constraint không chứa partition key **không được tạo trực tiếp** trên partitioned table. Giải pháp: (a) unique index trên **bảng con** (mỗi partition tự enforce cục bộ – **không** bảo toàn cục bộ), (b) trigger BEFORE INSERT kiểm tra tất cả partition (chậm), (c) **khuyến nghị**: redesign khóa unique thành {{(created_at, user_id, external_id)}} hoặc dùng **central sequence + application-level check** + unique index trên bảng non-partitioned mapping.
 
 ### Hiểu nhanh
-Partitioning giống chia một sổ cái khổng lồ thành 12 sổ con theo tháng. PK là "mã số duy nhất" – nếu mã số chỉ là {{id}} (tự tăng), sổ tháng 1 có id=1, sổ tháng 2 cũng có id=1 ⇒ trùng mã. Vì vậy PK phải là {{(id, created_at)}} để "mã số + tháng" duy nhất. Query không nói "tháng nào" thì phải lật **tất cả 12 sổ** (pruning thất bại). DETACH tháng cũ: phải chắc chắn không ai đang tham chiếu (FK từ order_items) – dùng lock timeout và trigger FOR SHARE. Unique {{(user_id, external_id)}} không chứa tháng: PostgreSQL cấm tạo unique constraint trên partitioned table nếu không chứa partition key; phải dùng unique index local (mỗi tháng tự lo) hoặc trigger check cross-partition.
+Partitioning giống chia một sổ cái khổng lồ thành 12 sổ con theo tháng. PK là "mã số duy nhất" – nếu mã số chỉ là {{id}} (tự tăng), sổ tháng 1 có id=1, sổ tháng 2 cũng có id=1 ⇒ trùng mã. Vì vậy PK phải là {{(id, created_at)}} để "mã số + tháng" duy nhất. Query không nói "tháng nào" thì phải lật **tất cả 12 sổ** (pruning thất bại). DETACH tháng cũ: phải chắc chắn không ai đang tham chiếu (FK từ order_items gồm cả partition key sẽ chặn DETACH khi còn dòng con — phải xử lý dữ liệu con trước; nếu dùng trigger thay thế thì dùng lock timeout và FOR SHARE). Unique {{(user_id, external_id)}} không chứa tháng: PostgreSQL cấm tạo unique constraint trên partitioned table nếu không chứa partition key; phải dùng unique index local (mỗi tháng tự lo) hoặc trigger check cross-partition.
 
 ### Thuật ngữ
 - **Declarative partitioning**: PostgreSQL 10+ syntax {{PARTITION BY RANGE/LIST/HASH}}.
@@ -11100,7 +11132,7 @@ COMMIT;
 - {{lock_timeout}}: tránh DETACH treo vô hạn chờ lock từ trigger FK trên {{order_items}}.
 
 **Trigger FK trên order_items (bảng con tham chiếu transaction)**:
-PostgreSQL 12+ **có** FK trỏ vào partitioned table, nhưng FK phải tham chiếu **đủ khóa unique gồm partition key** ({{id, created_at}}). Vì PK ở đây là {{(id, created_at)}}, order_items muốn có FK phải lưu thêm cột {{created_at}} và tham chiếu cả hai; nếu không thêm được cột đó thì dùng trigger dưới đây. Cách thay thế bằng trigger:
+PostgreSQL 12+ **có** FK trỏ vào partitioned table, nhưng FK phải tham chiếu **đủ khóa unique gồm partition key** ({{id, created_at}}). Vì PK ở đây là {{(id, created_at)}}, order_items muốn có FK phải lưu thêm cột {{created_at}} và tham chiếu cả hai; hệ quả là {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn — phải xử lý dữ liệu con trước (giống giữ cuốn sổ cũ vì còn phiếu con trỏ vào). Nếu không thêm được cột đó thì dùng trigger dưới đây (phương án thay thế).
 ~~~sql
 CREATE OR REPLACE FUNCTION check_txn_exists()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -11177,18 +11209,18 @@ CREATE TABLE txn_external_id_map (
 1. **Quên created_at trong PK**. Triệu chứng: {{CREATE TABLE}} báo lỗi ngay. Cách tránh: nhớ luật "partition key ∈ PK".
 2. **Query thiếu created_at**. Triệu chứng: báo cáo chậm, plan Merge Append 24 partition. Cách tránh: code review bắt buộc có partition key trong WHERE; linter tự động check.
 3. **DETACH không có lock_timeout**. Triệu chứng: DETACH treo 10 phút, block autovacuum, pg_partman worker die. Cách tránh: luôn {{SET lock_timeout}}.
-4. **Trigger FK không dùng FOR SHARE**. Triệu chứng: DETACH partition đang có order_items tham chiếu thành công, sau đó order_items trỏ vào partition không còn tồn tại (dangling reference). Cách tránh: {{FOR SHARE}} bắt buộc.
+4. **Dùng trigger thay thế FK mà không dùng FOR SHARE**. Triệu chứng: DETACH partition đang có order_items tham chiếu thành công, sau đó order_items trỏ vào partition không còn tồn tại (dangling reference). Cách tránh: {{FOR SHARE}} bắt buộc khi đã chọn phương án trigger (hoặc dùng FK hai cột ở mục (3) để DB tự chặn DETACH).
 5. **Tự tin unique index local bảo toàn cục bộ**. Triệu chứng: duplicate external_id cross-partition trên production. Cách tránh: redesign unique key chứa partition key hoặc bảng mapping.
 
 ### Trả lời miệng 1 phút
-"Partition RANGE tháng: PK phải có created_at vì PostgreSQL chỉ có local index, không có global unique index. Query thiếu created_at quét toàn bộ partition – bắt buộc có điều kiện partition key trong WHERE. Thêm partition: pg_partman premake 3. DETACH: SET lock_timeout 30s + ALTER TABLE DETACH PARTITION. FK từ order_items: trigger BEFORE INSERT với FOR SHARE khoá dòng transaction, chặn DETACH partition đang tham chiếu. Unique (user_id, external_id) không chứa created_at: PostgreSQL cấm unique index trên partitioned table thiếu partition key. Giải pháp khuyến nghị: thêm created_at vào unique key thành (created_at, user_id, external_id) – unique cục bộ nhưng bảo toàn cục bộ nhờ partition key. Hoặc bảng mapping non-partitioned làm central registry."
+"Partition RANGE tháng: PK phải có created_at vì PostgreSQL chỉ có local index, không có global unique index. Query thiếu created_at quét toàn bộ partition – bắt buộc có điều kiện partition key trong WHERE. Thêm partition: pg_partman premake 3. DETACH: SET lock_timeout 30s + ALTER TABLE DETACH PARTITION. FK từ order_items: PG 12+ hỗ trợ FK hai cột (transaction_id, transaction_created_at) -> (id, created_at) — bảng con phải lưu thêm created_at, và DETACH partition cha bị chặn khi còn dòng con tham chiếu nên xử lý dữ liệu con trước; trigger BEFORE INSERT với FOR SHARE chỉ là phương án thay thế khi không muốn mang partition key sang bảng con. Unique (user_id, external_id) không chứa created_at: PostgreSQL cấm unique index trên partitioned table thiếu partition key. Giải pháp khuyến nghị: thêm created_at vào unique key thành (created_at, user_id, external_id) – unique cục bộ nhưng bảo toàn cục bộ nhờ partition key. Hoặc bảng mapping non-partitioned làm central registry."
 
 ### Ví dụ đời thực
 Triệu chứng: fintech 2,4 tỷ giao dịch, partition RANGE tháng (28 partition). (1) Dev mới tạo báo cáo "tổng giao dịch theo user_id" quên WHERE created_at → query 45 giây, Merge Append 28 partition, temp file 200 GB. (2) DETACH partition tháng 2023-01 không SET lock_timeout, treo 12 phút chờ trigger FK trên order_items (không có FOR SHARE) release, pg_partman worker crash, retention không chạy 3 ngày. (3) Unique (user_id, external_id) chỉ tạo local index trên từng partition → duplicate external_id cross-partition, đối soát phát hiện 17 cặp trùng, mất uy tín đối tác.
 Điều tra: (1) Missing partition key trong WHERE. (2) Trigger FK dùng {{SELECT 1 FROM transaction WHERE id = ...}} không FOR SHARE. (3) Hiểu lầm local unique index bảo toàn cục bộ.
 Cách xử lý: (1) Thêm linter check partition key trong WHERE, rewrite query. (2) Rewrite trigger FOR SHARE, SET lock_timeout = '30s' cho DETACH, pg_partman config p_post_script tạo sub-partition. (3) Thêm created_at vào unique constraint: {{ALTER TABLE transaction ADD CONSTRAINT uk_user_ext_month UNIQUE (created_at, user_id, external_id);}} – migration 4 tiếng backfill index, 0 duplicate sau đó. Kết quả: báo cáo user_id < 200 ms, DETACH an toàn 0 lỗi, unique cross-partition enforced.
 
-> Senior tip: Partitioning không phải "free lunch". Ba luật sắt: (1) **PK ⊇ partition key**. (2) **Query phải có partition key**. (3) **Unique cross-partition = thêm partition key vào unique key HOẶC bảng mapping riêng**. Về FK: trigger FOR SHARE + lock_timeout là pattern chuẩn production. Khi phỏng vấn, hãy vẽ sơ đồ: partitioned table + local index + trigger FK + pg_partman workflow – đó là kiến trúc đã battle-test.
+> Senior tip: Partitioning không phải "free lunch". Ba luật sắt: (1) **PK ⊇ partition key**. (2) **Query phải có partition key**. (3) **Unique cross-partition = thêm partition key vào unique key HOẶC bảng mapping riêng**. Về FK: chuẩn production là FK hai cột gồm partition key để DB enforce tự động và chặn DETACH khi còn dòng con tham chiếu (trigger FOR SHARE + lock_timeout chỉ là phương án thay thế khi không muốn mang partition key sang bảng con). Khi phỏng vấn, hãy vẽ sơ đồ: partitioned table + local index + FK hai cột + pg_partman workflow – đó là kiến trúc đã battle-test.
 `,
   follow: [
     'Tại sao PostgreSQL không support global unique index trên partitioned table?',
@@ -11333,7 +11365,7 @@ OFFSET phải scan và bỏ N dòng đầu, O(offset+limit); trên 50 triệu d�
   topic: 'sql',
   level: 'lead',
   q: 'Partition bảng transaction theo tháng trong PostgreSQL: lợi ích, cạm bẫy (unique key, query không có điều kiện partition, cross-partition join) và chiến lược maintenance (pg_partman, DETACH/ATTACH)?',
-  a: `**Tóm tắt:** Declarative partitioning (RANGE trên created_at) chia bảng lớn thành partition nhỏ → partition pruning giảm I/O, VACUUM/analyze nhanh hơn, retention dễ (DETACH + DROP), index nhỏ hơn. Cạm bẫy: primary key/unique phải bao gồm partition key; query không có điều kiện partition key → quét mọi partition; foreign key từ bảng khác tới partitioned table bị hạn chế; cross-partition join tốn kém. Maintenance dùng pg_partman để tự tạo partition và pg_cron để DETACH partition cũ.
+  a: `**Tóm tắt:** Declarative partitioning (RANGE trên created_at) chia bảng lớn thành partition nhỏ → partition pruning giảm I/O, VACUUM/analyze nhanh hơn, retention dễ (DETACH + DROP), index nhỏ hơn. Cạm bẫy: primary key/unique phải bao gồm partition key; query không có điều kiện partition key → quét mọi partition; foreign key từ bảng khác tới partitioned table (PG 12+) phải gồm cả partition key; cross-partition join tốn kém. Maintenance dùng pg_partman để tự tạo partition và pg_cron để DETACH partition cũ.
 
 ### Vì sao partition
 Bảng 2 tỷ dòng: VACUUM mất hàng giờ, index bloat, backup lâu, query full scan chậm. Partition theo tháng: mỗi partition ~ 50-100 triệu dòng, VACUUM nhanh, index nhỏ, có thể drop partition cũ thay vì DELETE (instant).
@@ -11365,7 +11397,7 @@ Plan chỉ scan partition_2026_01. Nếu query không có điều kiện created
 ### Cạm bẫy unique key
 - Unique constraint phải bao gồm partition key: {{UNIQUE (id, created_at)}} OK, {{UNIQUE (id)}} không OK vì id có thể trùng giữa partition.
 - Nếu cần global unique (email, external_id), phải dùng sequence global + check constraint hoặc bảng riêng lưu unique key.
-- Foreign key: PostgreSQL 12+ cho phép FK **từ** partitioned table **tới** bảng thường (referencing regular table). FK **tới** partitioned table (từ bảng thường) **KHÔNG hỗ trợ** vì thiếu global unique index. FK giữa hai partitioned table cũng **KHÔNG hỗ trợ**.
+- Foreign key (khóa ngoại — ràng buộc "dòng con chỉ được trỏ tới dòng cha có thật", VD mỗi dòng con phải thuộc một giao dịch tồn tại): từ PostgreSQL 12 **cả hai chiều đều được hỗ trợ**. FK **từ** partitioned table **tới** bảng thường hoạt động như bảng thường. FK **tới** partitioned table (từ bảng thường hoặc từ bảng partitioned khác) cũng được hỗ trợ, nhưng cột được tham chiếu phải là unique/PK **chứa partition key** (VD {{(id, created_at)}}) nên FK phải gồm đủ các cột đó — {{FOREIGN KEY (transaction_id, transaction_created_at) REFERENCES transaction (id, created_at)}}; bảng con phải lưu thêm bản sao {{created_at}}. Hệ quả: {{DETACH PARTITION}} cha khi còn dòng con tham chiếu sẽ bị chặn — phải xử lý dữ liệu con trước.
 
 ### Cross-partition join
 - Join giữa transaction (partitioned) và account (non-partitioned) → planner có thể partition-wise join nếu cả hai partition cùng key, nhưng thường không → hash join trên toàn bộ.
@@ -12072,5 +12104,278 @@ Cách xử lý: viết lại thành khoảng nửa mở {{created_at >= '2026-11
     'cost trong EXPLAIN có nghĩa là milliseconds không?'
   ],
   tags: ['EXPLAIN', 'EXPLAIN ANALYZE', 'Seq Scan', 'Index Scan', 'cost', 'rows', 'core']
+},
+{
+  id: 'sql-141',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Báo cáo sao kê tháng 11/2026 trên bảng transaction 50 triệu dòng: mỗi tài khoản cần giao dịch mới nhất trong tháng bằng ROW_NUMBER và số dư lũy kế bằng SUM OVER, nhưng số dư phải mở đầu bằng số dư đầu kỳ ngày 1/11. Bảng có giao dịch VOIDED bị hủy và REVERSAL đảo tiền. Vì sao lọc WHERE theo tháng trước rồi SUM OVER lại ra số dư sai, và viết query đúng thế nào?',
+  a: `**Tóm tắt:** Lọc {{WHERE created_at >= '2026-11-01'}} rồi mới {{SUM(amount) OVER ...}} làm số dư **khởi động lại từ 0** ở giao dịch đầu tháng, vì WHERE chạy **trước** window function và "nuốt" mất toàn bộ lịch sử trước tháng 11. Cách đúng cho báo cáo theo kỳ: lấy **số dư đầu kỳ từ bảng snapshot cuối ngày 31/10** (snapshot là ảnh chụp số dư của mọi tài khoản tại một thời điểm, do job đêm tạo), cộng số dư đầu kỳ với **tổng lũy kế trong kỳ tính bằng SUM OVER**, và chỉ cộng tiền của dòng đã ghi sổ ({{status = 'POSTED'}} hoặc dòng đảo {{REVERSAL}} đã ghi sổ); dòng {{VOIDED}} (bị hủy, tiền chưa từng chạy) đóng góp 0, còn {{REVERSAL}} (giao dịch đảo tiền thật, tạo dòng mới ngược dấu) tính như giao dịch bình thường. {{ROW_NUMBER}} chạy trong kỳ cho biết dòng mới nhất **trong tháng**, khác với dòng mới nhất của toàn bộ lịch sử.
+
+### Hiểu nhanh
+Hãy tưởng tượng cuốn sổ tiết kiệm. Mỗi ngày ngân hàng ghi số dư mới vào sổ. Muốn in sao kê tháng 11, bạn không thể xé mất các trang trước tháng 11 rồi cộng dồn lại từ trang đầu tháng 11 — số dư ngày 2/11 phải bắt đầu từ số dư cuối 31/10 rồi mới cộng giao dịch ngày 2/11. Snapshot chính là "trang sổ cuối ngày 31/10 đã sao chụp sẵn". Ngược lại, nếu bạn cộng lại toàn bộ lịch sử từ ngày mở tài khoản tới giờ cho từng dòng trong sao kê, kết quả đúng tuyệt đối nhưng rất tốn vì phải đọc hàng chục triệu dòng cũ chỉ để in một tháng.
+
+### Thuật ngữ dùng trong câu này
+- **Số dư đầu kỳ (opening balance)**: số tiền tài khoản có ngay trước khi kỳ báo cáo bắt đầu, ở đây là cuối ngày 31/10/2026.
+- **Số dư lũy kế (running balance)**: số dư sau từng giao dịch, tính bằng số dư đầu kỳ cộng tổng tiền đã chạy tới giao dịch đó.
+- **Snapshot**: bảng ảnh chụp số dư của mọi tài khoản vào cuối mỗi ngày, ví dụ {{account_balance_snapshot(account_id, snapshot_date, balance)}}. Job đêm tạo bằng cách lấy snapshot hôm trước cộng giao dịch POSTED của ngày hôm đó.
+- **POSTED**: giao dịch đã ghi sổ, tiền đã thật sự chạy qua tài khoản.
+- **VOIDED**: giao dịch bị hủy trước khi ghi sổ, tiền chưa từng chạy; dòng vẫn còn trong bảng để kiểm tra nhưng không được cộng tiền.
+- **REVERSAL**: giao dịch đảo ngược để sửa sai, là một dòng **mới** có số tiền ngược dấu với dòng gốc (gốc cộng 500.000 thì reversal trừ 500.000). Tiền thật sự chạy ngược lại nên phải tính.
+- **signed_amount**: cột tiền có dấu, dương khi tiền vào, âm khi tiền ra, để cộng dồn chỉ cần một phép SUM thay vì phân nhánh IN/OUT.
+
+### Vì sao lọc trước rồi chạy SUM OVER lại sai — cơ chế từng bước
+Thứ tự xử lý logic của một câu SELECT trong PostgreSQL là: FROM → WHERE → GROUP BY → window function → SELECT → ORDER BY. Nghĩa là WHERE theo tháng được áp **trước** khi window function chạy. Database chỉ "nhìn thấy" các dòng từ 1/11 trở đi, nên SUM OVER cộng từ 0. Ví dụ tài khoản 7 cuối 31/10 có 10.000.000 VND; ngày 2/11 có giao dịch +500.000. Query lọc trước tháng cho running balance bằng 500.000, sai lệch đúng 10.000.000. Đây là lỗi **sai im lặng**: query chạy nhanh, không báo lỗi, chỉ sai số tiền đầu kỳ.
+
+Ba cách sửa và trade-off của chúng:
+| Cách | Số dư đầu kỳ lấy từ đâu | Chi phí | Rủi ro |
+|---|---|---|---|
+| Tính lại toàn bộ lịch sử rồi mới lọc kỳ ở vòng ngoài | Cộng mọi dòng POSTED từ đầu tới mỗi dòng | Đọc toàn bộ lịch sử của tài khoản, kỳ càng về sau càng chậm | Không phụ thuộc dữ liệu trung gian, đúng tuyệt đối |
+| Snapshot cuối ngày trước kỳ, cộng lũy kế trong kỳ | Bảng snapshot đêm | Chỉ đọc dòng trong kỳ, nhanh | Snapshot sai thì mọi sao kê sai theo; backdate làm snapshot cũ |
+| Cột balance_after lưu sẵn khi ghi giao dịch | Ghi tại lúc INSERT giao dịch | Đọc sao kê nhanh nhất | Ghi chậm hơn, phải tính lại mọi dòng sau nó khi có backdate |
+
+Trên bảng 50 triệu dòng in sao kê hằng tháng cho hàng triệu tài khoản, cách snapshot là thực tế nhất, miễn là có job đối soát: mỗi đêm so sánh snapshot với tổng POSTED tính lại tới ngày đó, lệch thì cảnh báo và tạo lại snapshot.
+
+### Query đúng cho sao kê tháng 11
+Giả định {{transaction(id, account_id, signed_amount, status, created_at)}} với index {{(account_id, created_at, id)}} và bảng {{account_balance_snapshot(account_id, snapshot_date, balance)}} có dòng ngày 2026-10-31.
+
+~~~sql
+WITH period_txn AS (
+    SELECT t.account_id,
+           t.id,
+           t.created_at,
+           t.status,
+           t.signed_amount,
+           -- VOIDED đóng góp 0; POSTED và REVERSAL (đã có dấu ngược) tính bình thường
+           SUM(CASE WHEN t.status IN ('POSTED', 'REVERSAL') THEN t.signed_amount ELSE 0 END)
+               OVER (PARTITION BY t.account_id
+                     ORDER BY t.created_at, t.id
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_movement,
+           -- Đánh số ngược trong kỳ: 1 là giao dịch mới nhất TRONG THÁNG 11
+           ROW_NUMBER() OVER (PARTITION BY t.account_id
+                              ORDER BY t.created_at DESC, t.id DESC) AS rn_desc
+    FROM transaction t
+    WHERE t.created_at >= '2026-11-01' AND t.created_at < '2026-12-01'
+)
+SELECT p.account_id,
+       p.id,
+       p.created_at,
+       p.status,
+       p.signed_amount,
+       o.balance + p.cum_movement AS running_balance,
+       (p.rn_desc = 1) AS is_latest_in_period
+FROM period_txn p
+LEFT JOIN account_balance_snapshot o
+       ON o.account_id = p.account_id AND o.snapshot_date = '2026-10-31'
+ORDER BY p.account_id, p.created_at, p.id;
+~~~
+
+Giải thích từng bước vì sao viết như vậy:
+1. **WHERE nửa mở** {{created_at >= '2026-11-01' AND created_at < '2026-12-01'}}: lấy đúng dòng trong tháng, đồng thời dùng được index và partition pruning nếu bảng partition theo tháng. Không viết hàm bao quanh cột (ví dụ ép ngày) vì làm mất khả năng dùng index.
+2. **SUM OVER với ROWS và tie-break {{id}}**: cộng theo thứ tự từng dòng vật lý trong tài khoản. Hai giao dịch cùng timestamp vẫn có thứ tự xác định nhờ id, tránh số dư nhảy do frame mặc định RANGE gộp các dòng cùng thời điểm.
+3. **CASE trong SUM**: dòng VOIDED vẫn xuất hiện trên sao kê để khách thấy nỗ lực giao dịch bị hủy, nhưng tiền cộng bằng 0. Dòng REVERSAL là dòng đảo đã ghi sổ với signed_amount ngược dấu nên tự động trừ lại đúng số tiền gốc — vì vậy CASE phải tính cả {{status = 'REVERSAL'}} lẫn {{status = 'POSTED'}}, không chỉ POSTED.
+4. **Cộng số dư đầu kỳ ở vòng ngoài**: lúc này cum_movement chỉ là tổng tiền chạy từ đầu tháng tới dòng hiện tại, nên cộng thêm {{o.balance}} mới ra số dư thật. Dùng LEFT JOIN để tài khoản chưa có snapshot không bị mất dòng âm thầm; khi đó running_balance ra NULL và job báo thiếu snapshot thay vì sai số.
+5. **ROW_NUMBER trong kỳ**: cho cờ "mới nhất trong tháng" để bộ phận đối soát biết dòng nào là dòng cuối kỳ. Lưu ý tài khoản không có giao dịch nào trong tháng sẽ không có dòng nào ở đây; muốn liệt kê cả các tài khoản im lặng thì phải LEFT JOIN từ danh sách tài khoản với snapshot.
+
+Một bẫy riêng: "giao dịch mới nhất trong tháng" và "giao dịch mới nhất **có tiền thật**" là hai câu hỏi khác nhau nếu dòng cuối tháng là VOIDED. Sao kê liệt kê mọi dòng nên dùng ROW_NUMBER trên mọi dòng như trên; nhưng nếu nghiệp vụ hỏi lần cuối tiền thật sự chạy, phải đánh số chỉ trên dòng đã ghi sổ (POSTED/REVERSAL), ví dụ thêm cột ROW_NUMBER với ORDER BY đưa dòng đã ghi sổ lên trước theo CASE, hoặc chạy một truy vấn riêng lọc các dòng đã ghi sổ trước khi đánh số. Phải hỏi rõ nghiệp vụ trước khi viết, đừng tự đoán.
+
+### Lỗi hay gặp
+- **Lọc tháng trước, quên số dư đầu kỳ**: số dư đầu tháng bằng giao dịch đầu tiên, lệch đúng bằng số dư cuối tháng trước.
+- **Cộng cả VOIDED**: số dư lệch tới khi kế toán đối soát với sổ cái mới phát hiện, thường muộn vài ngày.
+- **Loại REVERSAL như VOIDED**: phải hiểu REVERSAL là tiền chạy thật ngược chiều, loại nó ra thì số dư không bao giờ về đúng sau khi đảo sai.
+- **Chỉnh sửa trực tiếp dòng gốc thay vì tạo REVERSAL**: mất dấu vết kiểm tra; quy tắc kế toán là không sửa lịch sử đã ghi sổ, chỉ thêm dòng đảo.
+- **Backdate phá snapshot**: giao dịch POSTED ghi muộn có created_at nằm trong kỳ đã chốt làm snapshot các ngày sau sai theo. Job đối soát phải tính lại từ ngày sớm nhất bị ảnh hưởng, và sao kê đã phát hành phải in lại.
+
+### Ví dụ đời thực
+Ví điện tử 50 triệu giao dịch, 2,1 triệu tài khoản chạy sao kê tháng 11/2026. Bản đầu viết WHERE tháng rồi SUM OVER trực tiếp: job chạy 19 giây nhưng số dư đóng kỳ của 214.000 tài khoản lệch so với sổ cái, lệch trung vị 8.400.000 VND, đúng bằng số dư đầu kỳ bị bỏ quên. Điều tra bằng cách lấy một tài khoản đối chiếu từng dòng: mọi dòng trong tháng lệch đúng một hằng số là số dư cuối 31/10. Sau khi chuyển sang snapshot đầu kỳ cộng lũy kế trong kỳ, cộng CASE loại VOIDED, job chạy 3,8 giây trên bản staging tương đương nhờ index (account_id, created_at, id) và chỉ phải tính lại phần đối soát snapshot lệch ở 0,02% tài khoản. Tháng sau, đối soát snapshot hằng đêm phát hiện 41 giao dịch backdate vào kỳ đã chốt trước khi sao kê phát hành, in lại kịp thời nên không có sao kê sai nào tới tay khách.
+
+### Trả lời mẫu khi phỏng vấn
+"Chỗ dễ sai nhất của bài toán này là thứ tự thực thi: WHERE chạy trước window function, nên nếu tôi lọc theo tháng trước rồi chạy SUM OVER thì số dư khởi động lại từ 0 và mất số dư đầu kỳ. Tôi xử lý bằng một snapshot đầu kỳ, tức số dư cuối ngày 31/10 do job đêm tạo, rồi cộng với tổng lũy kế trong kỳ tính bằng SUM OVER có ROWS và tie-break id. Trong SUM tôi dùng CASE để dòng VOIDED đóng góp 0 vì tiền chưa từng chạy, còn REVERSAL là dòng mới ngược dấu và có tiền thật nên tính bình thường. ROW_NUMBER trong kỳ cho giao dịch mới nhất của tháng, và tôi phân biệt rõ với lần cuối tiền thật sự chạy nếu dòng cuối là VOIDED. Trên production tôi đối soát snapshot mỗi đêm với tổng tính lại, vì giao dịch backdate vào kỳ đã chốt làm snapshot sai theo. Tôi từng sửa một job sao kê lệch số dư đầu kỳ cho hơn hai trăm nghìn tài khoản chỉ bằng cách cộng snapshot ở vòng ngoài và thêm đối soát backdate."
+
+> Senior tip: Khi người phỏng vấn nghe SUM OVER cho số dư lũy kế, hãy chủ động nêu bẫy đầu kỳ trước khi họ hỏi. Câu trả lời ăn điểm là nói rõ WHERE chạy trước window function, nên bộ lọc theo kỳ và số dư lũy kế là hai phạm vi khác nhau; một trong hai phải xử lý bằng snapshot hoặc tính lại toàn lịch sử. Kèm thêm chuyện VOIDED khác REVERSAL cho thấy bạn đã làm việc với tiền thật, không chỉ viết SQL trên bảng mẫu.
+`,
+  follow: [
+    'Giao dịch backdate vào kỳ đã chốt làm snapshot sai: quy trình phát hiện và in lại sao kê thế nào?',
+    'Khi nào nên tính lại toàn bộ lịch sử thay vì dùng snapshot, và chi phí tăng theo thời gian ra sao?',
+    'Dòng cuối tháng là VOIDED: "giao dịch mới nhất" và "lần cuối tiền chạy" khác nhau thế nào trong query?'
+  ],
+  tags: ['window function', 'ROW_NUMBER', 'SUM OVER', 'running balance', 'opening balance', 'snapshot', 'statement', 'REVERSAL', 'VOIDED', 'PostgreSQL']
+},
+{
+  id: 'sql-142',
+  topic: 'sql',
+  level: 'senior',
+  q: 'API lịch sử giao dịch 50 triệu dòng dùng OFFSET: trang 5.000 mất 2,8 giây, người dùng còn thấy dòng bị trùng hoặc thiếu khi lật trang lúc có giao dịch mới, nút "Trang x/y" cũng sai. Giải thích trùng/thiếu xảy ra thế nào với OFFSET và với keyset khi có ghi đồng thời, chi phí COUNT(*) để biết tổng số trang, và thiết kế chấp nhận được trên production?',
+  a: `**Tóm tắt:** OFFSET không nhớ "dòng nào", nó chỉ đếm "bỏ qua N dòng đầu rồi lấy tiếp", nên một giao dịch INSERT ở đầu danh sách giữa hai lần lật trang làm mọi vị trí lệch một dòng: dòng cuối trang trước lặp lại ở trang sau (trùng), một DELETE dòng đã xem làm dòng chưa xem bị nhảy qua (thiếu). Keyset không đếm vị trí mà nhớ **danh tính** của dòng cuối đã xem qua một cursor (con trỏ đánh dấu vị trí đã đọc, gồm created_at và id), nên ghi mới ở đầu danh sách không ảnh hưởng các trang cũ hơn. Đổi lại keyset không tự cho tổng số trang: COUNT(*) chính xác trên 50 triệu dòng có lọc phải quét mọi dòng khớp qua index (index-only scan là cách đọc chỉ index mà không đọc bảng), tốn hàng trăm mili-giây tới hơn một giây mỗi request, nên production hoặc cache tổng số theo bộ lọc trong 30–60 giây, hoặc bỏ hẳn số trang và chỉ hiện nút Tải thêm.
+
+### Hiểu nhanh
+OFFSET giống người đọc sách chỉ nhớ "tôi đã đọc tới trang 40" chứ không nhớ câu cuối trang 40 là gì. Nếu ai đó chèn một trang mới ở đầu sách, lần mở tiếp theo theo số trang sẽ đọc lại một phần cũ. Keyset giống người đọc sách kẹp sẵn một chiếc bookmark ghi đúng câu cuối đã đọc: chèn trang mới ở đầu không làm bookmark trôi, lần sau đọc tiếp ngay sau đúng câu đó. Số trang "x/y" lại là câu hỏi khác hẳn: biết y chính xác buộc máy đếm lại toàn bộ sách mỗi lần hỏi.
+
+### Thuật ngữ
+- **OFFSET/LIMIT**: bỏ qua OFFSET dòng đầu theo thứ tự sắp xếp rồi lấy LIMIT dòng.
+- **Cursor (con trỏ)**: bộ giá trị khóa sắp xếp của dòng cuối đã trả về trang trước, client gửi lại để lấy trang tiếp. Nên mã hóa cursor thành chuỗi opaque (client không cần đọc/hiểu cấu trúc bên trong; bản thân opaque chỉ là quy ước trình bày, muốn chống client tự sửa giá trị thì phải ký HMAC hoặc kiểm tra quyền ở server).
+- **Ghi đồng thời (concurrent write)**: giao dịch khác INSERT/DELETE trong lúc người dùng đang lật trang.
+- **Index-only scan**: PostgreSQL trả kết quả chỉ từ index, không phải đọc nội dung bảng, miễn là index có đủ cột và visibility map đã đánh dấu trang ổn định.
+- **reltuples**: số dòng ước lượng của bảng do ANALYZE/VACUUM cập nhật trong catalog của PostgreSQL (catalog là nơi PostgreSQL lưu metadata mô tả bảng), dùng để biết tổng xấp xỉ rất nhanh nhưng có thể lệch sau đợt ghi lớn.
+- **TTL (time to live)**: thời hạn một giá trị cache được coi là còn dùng được trước khi phải tính lại.
+
+### Trùng và thiếu với OFFSET — đi theo từng bước
+Danh sách sắp xếp mới nhất trước: A, B, C, D, E với page size 2. Trang 1 trả A, B. Trong lúc người dùng đọc, hệ thống INSERT X là giao dịch mới nhất, danh sách thành X, A, B, C, D, E. Trang 2 theo OFFSET 2 trả B, C: dòng B **trùng** với trang 1. Nếu đồng thời DELETE B (dòng đã xem), danh sách thành X, A, C, D, E và trang 2 theo OFFSET trả D, E: dòng C chưa ai xem đã bị **thiếu**. Ở hệ thống thật ghi khoảng 250 giao dịch mỗi giây, người dùng lật trang chậm vài giây nghĩa là hàng trăm dòng chen vào đầu danh sách, trang sau có thể trùng gần cả trang trước và người dùng tưởng ứng dụng lặp dữ liệu.
+Nguyên nhân gốc về cơ chế: OFFSET là địa chỉ theo **thứ tự tại thời điểm chạy query**, không phải địa chỉ của dữ liệu. Mỗi INSERT/DELETE phía trước vị trí đọc làm mọi địa chỉ phía sau trôi đi một đơn vị. Không có lỗi nào trong câu SQL; lỗi nằm ở kỳ vọng "trang 2" là một khái niệm ổn định trong khi dữ liệu đang chảy.
+
+### Vì sao keyset bền hơn khi ghi đồng thời
+Trang tiếp theo của keyset hỏi: "cho tôi các dòng **cũ hơn** dòng cursor (created_at, id) của dòng cuối trang trước". Giao dịch mới X có created_at lớn hơn cursor nên nằm ngoài tập "cũ hơn cursor", không làm trang tiếp thay đổi. Xóa dòng đã xem cũng không sao, vì cursor là **giá trị đã lưu ở client**, không phải con trỏ vật lý vào dòng đó; dòng bị xóa rồi vẫn còn giá trị để so sánh.
+~~~sql
+-- Trang tiếp theo keyset (PK gồm cả created_at nên điều kiện là bộ đôi)
+SELECT id, account_id, amount, created_at
+FROM transaction
+WHERE account_id = :account_id
+  AND (created_at, id) < (:cursor_created_at, :cursor_id)
+ORDER BY created_at DESC, id DESC
+LIMIT 21;
+~~~
+Lấy LIMIT 21 thay vì 20 để **dòng thứ 21 cho biết còn trang tiếp hay không** mà không cần COUNT. Đây là mẹo chuẩn: has_next bằng việc có dòng thừa, không cần tổng số trang.
+
+Giới hạn phải nói thẳng: keyset với dữ liệu **backdate** (giao dịch ghi muộn nhưng created_at cũ, nằm trong vùng chưa đọc) sẽ xuất hiện ở các trang sau khi tới đúng vị trí của nó — đó là hành vi đúng, không trùng không thiếu. Giao dịch backdate nằm trong vùng đã đọc thì người dùng đã lật qua sẽ không thấy trong lần cuộn này, phải làm mới danh sách. Và keyset không nhảy tới "trang 5.000" được vì nó không có khái niệm số trang.
+
+### Chi phí COUNT(*) để có số trang — vì sao không đếm mỗi request
+PostgreSQL không lưu sẵn số dòng chính xác theo bộ lọc (ví dụ account_id = 7 và amount > 1000 trong 50 triệu dòng). Muốn con số đúng phải duyệt mọi dòng khớp tiêu chí, tốt nhất là index-only scan trên index lọc. Trên bảng 50 triệu dòng đã ấm cache, một COUNT có lọc đơn giản thường tốn 260–400 mili-giây; lọc nhiều cột hoặc cache lạnh có thể 0,9–1,4 giây, ngang một lần gọi OFFSET trang sâu. COUNT(*) OVER() đặt trong cùng query không rẻ hơn, nó chỉ giấu chi phí đếm vào trong chính request lấy dữ liệu. Nếu UI bắt buộc hiện "Trang x/y" với y đổi liên tục theo bộ lọc từng người dùng, cách thực tế là:
+- **Cache tổng số theo bộ lọc**: khóa cache gồm các tham số lọc đã chuẩn hoá, TTL 30–60 giây lưu trong Redis (kho lưu dữ liệu trên RAM để đọc rất nhanh). Số trang có thể lệch trong tối đa một phút; ghi rõ trong tài liệu sản phẩm là "tổng số xấp xỉ".
+- **Ước lượng bằng reltuples khi không lọc**: nhanh gần như tức thì nhưng chỉ xấp xỉ cho toàn bảng, sau đợt backfill lớn có thể lệch 10–20% tới lần ANALYZE kế tiếp.
+- **Bỏ số trang**: feed vô hạn chỉ có nút Tải thêm và dấu hiệu còn trang bằng dòng thừa thứ 21. Đây là lựa chọn của hầu hết ứng dụng người dùng cuối.
+
+| Tiêu chí | OFFSET + COUNT mỗi request | Keyset + dòng thừa | Keyset + cache tổng số |
+|---|---|---|---|
+| Trang sâu 5.000 trên 50 triệu dòng | 2,8 giây | 8–15 mili-giây | 8–15 mili-giây |
+| Trùng/thiếu khi ghi đồng thời | Có | Không ở vùng đã đọc | Không ở vùng đã đọc |
+| Tổng số trang | Đúng tại thời điểm đếm | Không có | Xấp xỉ trong TTL |
+| Nhảy tới trang bất kỳ | Có | Không | Không |
+| Chi phí thêm khi request | Đếm toàn bộ tập khớp | Không | Đọc cache |
+
+Một phương án nữa là giữ một snapshot bằng transaction REPEATABLE READ (mức cách ly đọc lại cùng một ảnh dữ liệu) trong suốt phiên lật trang: mọi trang đọc cùng một ảnh nên OFFSET cũng nhất quán. Đổi lại transaction giữ snapshot lâu sẽ chặn VACUUM dọn các dòng chết (hiện tượng bloat to dần), giữ một connection trong pool suốt phiên cuộn của người dùng, và phiên càng dài càng rủi ro. Chỉ nên dùng cho job xuất báo cáo ngắn theo kiểu quét một lần, không dùng cho API lật trang của người dùng thật.
+
+### Lỗi hay gặp
+- **Chuyển keyset nhưng vẫn COUNT(*) mỗi request để hiện tổng trang**: trang đầu chậm lại ngang OFFSET cũ vì phần đếm, người dùng tưởng chưa tối ưu.
+- **Cursor chỉ chứa created_at**: giao dịch cùng timestamp bị trùng/thiếu; cursor bắt buộc chứa thêm tie-break id và index phải khớp thứ tự sort.
+- **Để client tự sửa cursor**: người dùng đổi cursor là xem được trang không thuộc quyền; mã hoá opaque và kiểm tra quyền theo account_id ở server.
+- **Tin reltuples là số đúng**: sau đợt nhập dữ liệu lớn, số trang ước lượng có thể sai hàng chục phần trăm tới lần ANALYZE sau.
+- **Giữ REPEATABLE READ dài cho phiên cuộn trang**: bảng phình to vì dòng chết không dọn được, connection pool cạn dần.
+
+### Ví dụ đời thực
+Ứng dụng ví 50 triệu giao dịch, API lịch sử tài khoản sắp xếp mới nhất trước, page size 20, ghi trung bình 250 giao dịch mỗi giây giờ cao điểm. OFFSET trang 5.000 đo 2,8 giây qua EXPLAIN ANALYZE, p95 API 3,1 giây. Ticket người dùng báo "lật trang thấy giao dịch cũ lặp lại" khoảng 1 lần mỗi 40 lượt lật trang ở giờ cao điểm — khớp với cơ chế lệch vị trí khi có INSERT ở đầu danh sách. Chuyển sang keyset với cursor (created_at, id) và LIMIT 21: p95 còn 12 mili-giây, 14 ngày sau không còn ticket trùng/thiếu. Bản chuyển đổi đầu tiên vẫn gọi COUNT(*) mỗi request cho nút tổng trang nên p95 chỉ còn 900 mili-giây từ 3,1 giây — vẫn chậm. Team chuyển sang cache tổng số theo account_id với TTL 60 giây và bỏ tổng trang trên mobile: p95 12 mili-giây, số trang ở web có thể trễ tối đa một phút, được ghi trong hướng dẫn sản phẩm.
+
+### Trả lời mẫu khi phỏng vấn
+"Vấn đề của OFFSET có hai lớp. Lớp thứ nhất là hiệu năng: trang sâu buộc database đọc và bỏ qua hàng nghìn dòng. Lớp thứ hai tinh tế hơn là đúng đắn: OFFSET đếm vị trí chứ không nhớ danh tính, nên giao dịch mới chèn ở đầu danh sách làm trang sau trùng dòng cuối trang trước, còn xóa dòng đã xem làm dòng chưa xem bị bỏ qua. Keyset lưu cursor gồm created_at và id của dòng cuối đã trả, các trang sau lấy dòng cũ hơn cursor, ghi mới ở đầu không ảnh hưởng, xóa dòng đã xem cũng không vì cursor là giá trị phía client. Khó khăn còn lại là tổng số trang: COUNT chính xác trên 50 triệu dòng có lọc tốn vài trăm mili-giây tới hơn một giây, nên tôi không đếm mỗi request. Tôi lấy LIMIT page size cộng một để biết còn trang sau hay không, và nếu sản phẩm bắt buộc hiện tổng trang thì cache theo bộ lọc với TTL ngắn, chấp nhận xấp xỉ. Tôi cũng tránh giữ REPEATABLE READ dài cho phiên cuộn trang vì nó chặn VACUUM và giữ connection. Trên production tôi từng giảm p95 từ 3 giây xuống 12 mili-giây, và phần chậm còn lại 900 mili-giây chính là COUNT, không phải keyset."
+`,
+
+  follow: [
+    'Cursor chỉ chứa created_at mà thiếu id thì trùng/thiếu xảy ra cụ thể ở đâu?',
+    'COUNT có lọc trên 50 triệu dòng tốn bao nhiêu và khi nào reltuples đủ dùng thay cho COUNT chính xác?',
+    'Vì sao giữ REPEATABLE READ cho cả phiên lật trang gây bloat bảng và cạn connection pool?'
+  ],
+  tags: ['keyset pagination', 'OFFSET', 'cursor', 'concurrent writes', 'COUNT', 'cache TTL', 'REPEATABLE READ', 'PostgreSQL', 'pagination correctness']
+},
+{
+  id: 'sql-143',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Bảng transaction 2 tỷ dòng partition RANGE theo tháng trên created_at, nhưng kế toán báo cáo theo value_date, máy POS offline đồng bộ trễ 1–3 ngày và luật yêu cầu lưu 7 năm. Thiết kế partition key thế nào, xử lý giao dịch đến trễ vào tháng đã archive ra sao, và bảo đảm unique (account_id, external_id) toàn cục khi bảng đã partition?',
+  a: `**Tóm tắt:** Đừng partition theo {{created_at}} (lúc database ghi nhận) nếu nghiệp vụ tính theo {{value_date}} (ngày giá trị, ngày giao dịch thật sự thuộc về). Hãy partition RANGE theo tháng trên **value_date bất biến** — gán một lần tại nguồn và không bao giờ UPDATE — còn created_at giữ làm mốc kiểm toán "server biết lúc nào". Giao dịch POS bán ngày 30/6 nhưng đồng bộ ngày 2/7 sẽ rơi đúng partition tháng 6. Partition chỉ được DETACH sang archive sau **thời gian ân hạn** (grace period, ví dụ 45 ngày) để dữ liệu đến trễ còn có chỗ đáp; đến trễ hơn nữa vào bảng staging nhỏ rồi gộp lại trong kỳ bảo trì. Unique toàn cục (account_id, external_id) không đặt trực tiếp trên bảng tháng vì PostgreSQL chỉ kiểm tra duy nhất trong từng partition, nên dùng một bảng registry partition HASH theo account_id: cùng cặp khóa luôn rơi vào cùng một bucket nên tính duy nhất cục bộ trong bucket chính là duy nhất toàn cục.
+
+### Hiểu nhanh
+Hãy nghĩ tới bưu điện. created_at là lúc bưu kiện tới kho trung tâm; value_date là ngày ghi trên hóa đơn gửi hàng. Hai ngày có thể khác nhau ba ngày vì xe tải kẹt đường, nhưng kế toán tính doanh thu theo ngày trên hóa đơn. Nếu chia kho theo ngày bưu kiện tới, cuối tháng sổ sách lệch vì kiện của ngày 30 gửi tới ngày 2 tháng sau bị xếp vào kho tháng sau. Chia kho theo ngày trên hóa đơn thì mọi báo cáo theo ngày hóa đơn đều đúng ngay cả khi kiện đến muộn. Archive giống chuyển kho tháng cũ xuống kho lưu trữ xa: vẫn mở xem được khi kiểm toán, nhưng không còn là nơi nhận kiện mới hằng ngày nữa.
+
+### Thuật ngữ
+- **Partition (phân vùng)**: chia một bảng logic thành nhiều bảng vật lý nhỏ theo giá trị cột khóa. PostgreSQL tự định tuyến mỗi INSERT vào đúng partition theo giá trị đó.
+- **RANGE partition**: partition theo khoảng giá trị liên tục, ở đây là tháng của value_date.
+- **value_date**: ngày giá trị do hệ thống nguồn (POS tại cửa hàng) gán lúc giao dịch xảy ra, theo múi giờ cửa hàng.
+- **created_at**: mốc thời gian server ghi nhận dòng vào database, dùng cho kiểm toán và chẩn đoán độ trễ đồng bộ.
+- **Bất biến (immutable)**: giá trị không đổi sau khi tạo; sai thì tạo dòng điều chỉnh mới chứ không UPDATE dòng cũ.
+- **Late-arriving (đến trễ)**: giao dịch thuộc quá khứ nhưng tới database muộn, ví dụ POS mất mạng 3 ngày.
+- **DETACH PARTITION**: tháo một partition khỏi bảng cha thành bảng thường độc lập; dữ liệu không mất, vẫn truy vấn được, có thể ATTACH lại.
+- **Grace period (thời gian ân hạn)**: khoảng thời gian partition tháng vẫn gắn và ghi được sau khi tháng kết thúc, đủ cho POS đồng bộ trễ.
+- **Registry**: bảng sổ đăng ký nhỏ chỉ lưu cặp khóa chống trùng, ghi cùng transaction với giao dịch thật.
+
+### Vì sao partition key phải là value_date — cơ chế từng bước
+1. **Query kế toán phải prune được**: báo cáo tháng 6 viết {{WHERE value_date >= '2026-06-01' AND value_date < '2026-07-01'}}. Nếu partition theo value_date, planner loại ngay 83 trong 84 partition. Nếu partition theo created_at, điều kiện value_date không chứng minh được partition nào chứa dòng (một dòng tháng 6 có thể nằm ở partition tháng 7 vì đến trễ) nên planner phải quét mọi partition, mất hết lợi ích partition cho query quan trọng nhất.
+2. **Gán value_date tại nguồn và khóa cứng**: POS gửi kèm ngày bán theo giờ cửa hàng. Server kiểm tra vệ sinh dữ liệu: value_date không được ở tương lai quá 1 ngày và không cũ hơn 90 ngày nếu không có cờ ngoại lệ, để máy POS sai đồng hồ không thổi dữ liệu vào partition tương lai. Sau khi INSERT, không UPDATE value_date; điều chỉnh kế toán viết dòng mới giữ nguyên value_date gốc kèm tham chiếu tới dòng được điều chỉnh, nhưng mỗi dòng có value_date cố định.
+3. **Giữ created_at làm bằng chứng trễ**: độ trễ = created_at trừ value_date cho biết cửa hàng nào đồng bộ chậm, phục vụ cảnh báo vận hành thay vì cộng vào doanh thu.
+Partition theo tháng trên 7 năm là 84 partition kèm vài partition tương lai tạo trước (premake). Partition theo ngày sẽ thành hơn 2.500 partition, planner tốn thời gian lập kế hoạch cho mỗi câu truy vấn và bộ nhớ dùng chung phình lên mà lợi ích không thêm bao nhiêu.
+
+~~~sql
+CREATE TABLE transaction (
+    id            bigint NOT NULL,
+    account_id    bigint NOT NULL,
+    external_id   text   NOT NULL,
+    amount        numeric(18,2) NOT NULL,
+    value_date    date   NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, value_date)
+) PARTITION BY RANGE (value_date);
+
+CREATE TABLE transaction_2026_06 PARTITION OF transaction
+    FOR VALUES FROM ('2026-06-01') TO ('2026-07-01');
+~~~
+
+### Dữ liệu đến trễ và vòng đời partition
+Quy trình vận hành theo tháng:
+1. **Trong tháng và 45 ngày ân hạn**: partition tháng 6 vẫn gắn với bảng cha ở trạng thái ghi được. POS bán 30/6 đồng bộ 2/7 INSERT bình thường vào đúng partition 2026_06, báo cáo tháng 6 tự đúng.
+2. **Hết ân hạn mới DETACH**: job partman (extension tự quản lý partition) detach partition 2026_06 sang schema archive và đặt bảng archive ở storage rẻ hơn. Partition đã detach vẫn là bảng SQL truy vấn được; view kiểm toán UNION các partition nóng và bảng archive để trả lời truy vấn lưu trữ 7 năm, chấp nhận chậm vì đây là truy vấn hiếm.
+3. **Đến trễ sau ân hạn**: INSERT vào bảng cha sẽ lỗi "no partition of relation \"transaction\" found for row" nếu cố ghi vào tháng đã detach. Route tầng ứng dụng kiểm tra trước: value_date thuộc partition còn gắn thì ghi thẳng; thuộc tháng đã archive thì ghi vào bảng staging {{transaction_late}} (không partition, vài nghìn dòng mỗi quý) kèm lý do. Báo cáo kế toán cộng thêm staging cho kỳ liên quan, và mỗi quý job bảo trì rẻ (đêm Chủ nhật, khoảng 11 phút) ATTACH tạm partition tháng đó lại — ATTACH lại rồi DETACH ra là thao tác bảo trì có chi phí, nên chỉ gộp khi số dòng staging đủ lớn để đáng làm — INSERT các dòng trễ, rồi DETACH ra archive lần nữa.
+4. **Không để partition mặc định hứng trộm**: một DEFAULT partition sẽ cứu INSERT lỗi nhưng giấu dữ liệu đến trễ sau ân hạn vào một nơi không ai nhìn, và làm planner khó loại partition. Thà lỗi rõ ràng để staging xử lý còn hơn sai im lặng.
+
+Sơ đồ luồng của một giao dịch POS:
+~~~text
+POS bán (value_date = 30/6) --mất mạng 2 ngày--> đồng bộ 2/7
+   |
+   +-- partition 2026_06 còn gắn (ân hạn 45 ngày) --> INSERT thẳng, báo cáo tháng 6 đúng
+   |
+   +-- partition 2026_06 đã archive --> transaction_late --> job quý gộp lại khi ATTACH
+~~~
+
+### Unique toàn cục khi bảng đã partition theo tháng
+PostgreSQL thực thi ràng buộc duy nhất **trong từng partition**, và bắt buộc mọi unique index trên bảng partition phải chứa cột khóa partition. UNIQUE (account_id, external_id) không chứa value_date nên không tạo được; UNIQUE (account_id, external_id, value_date) chỉ chặn trùng trong cùng ngày giá trị, còn bản gửi lại đổi value_date một ngày là lọt. Giải pháp là bảng registry riêng partition HASH theo account_id:
+
+~~~sql
+CREATE TABLE txn_idempotency_registry (
+    account_id  bigint NOT NULL,
+    external_id text   NOT NULL,
+    txn_id      bigint NOT NULL,
+    PRIMARY KEY (account_id, external_id)
+) PARTITION BY HASH (account_id);
+-- 16 bucket (tạo đủ 16 partition con trước khi dùng): cùng một account_id luôn băm vào cùng một bucket
+~~~
+
+Vì cùng cặp (account_id, external_id) luôn rơi vào đúng một bucket, kiểm tra duy nhất cục bộ trong bucket đó **chính là** duy nhất toàn cục cho cặp đó. Ứng dụng ghi registry và transaction trong cùng một database transaction: chèn registry trước, đụng khóa thì rollback và coi là bản gửi lại của giao dịch cũ (idempotency là bảo đảm gửi lại nhiều lần vẫn chỉ tạo một kết quả). Đánh đổi là thêm một INSERT và dung lượng registry tăng theo số giao dịch, nhưng registry chỉ lưu khóa và txn_id nên nhẹ hơn nhiều bản giao dịch đầy đủ, và có thể archive theo chính sách riêng. Tuyệt đối không kiểm tra trùng bằng SELECT rồi tin rằng an toàn: hai request gửi lại đồng thời cùng lọt qua bước SELECT trống trước khi kịp INSERT (race condition), khóa chỉ an toàn khi database tự chặn lúc ghi.
+
+### Bảng trade-off partition key
+| Lựa chọn khóa partition | Báo cáo theo value_date | Dữ liệu đến trễ | Query theo thời gian hệ thống |
+|---|---|---|---|
+| created_at theo tháng | Lệch kỳ, không prune được | Vào sai tháng âm thầm | Nhanh |
+| value_date theo tháng | Đúng kỳ, prune còn 1 partition | Rơi đúng tháng, cần ân hạn | Quét nhiều partition, thường là query admin hiếm |
+| Tách bảng ingestion riêng theo created_at | Đúng kỳ cho bảng nghiệp vụ | Rơi đúng tháng | Tra bảng ingestion nhỏ thay vì bảng giao dịch |
+
+### Lỗi hay gặp
+- **Partition theo created_at rồi truy vấn kế toán theo value_date**: không báo lỗi, chỉ chậm và số liệu lệch kỳ, thường phát hiện vào ngày khóa sổ.
+- **Cho phép UPDATE value_date sửa sai**: dòng nhảy partition, khóa và báo cáo cũ sai theo; sửa sai phải là dòng điều chỉnh mới.
+- **DETACH ngay ngày 1 tháng sau**: POS đến trễ trong 72 giờ đầu tháng đổ lỗi hàng loạt vào staging hoặc tràn DEFAULT partition.
+- **Quên tạo trước partition tháng sau (premake)**: INSERT ngày 1 lúc 00:00 lỗi "no partition of relation found for row" đúng vào giờ cao điểm.
+- **Tin unique trong tháng là unique toàn cục**: đối tác gửi lại giao dịch đổi ngày giá trị làm trùng tiền thật.
+- **Để POS sai đồng hồ gán value_date tương lai**: dữ liệu rơi vào partition chưa tạo hoặc sai kỳ; server phải chặn khoảng hợp lý ngay ở cổng nhận.
+
+### Ví dụ đời thực
+Chuỗi bán lẻ 4.200 cửa hàng POS offline, doanh thu tháng khoảng 5.200 tỷ VND, live partition theo tháng trên created_at giữ 7 năm. Đêm khóa sổ 30/6/2026, kế toán thấy doanh thu tháng 6 thiếu 0,8%. Điều tra: 18.400 giao dịch bán ngày 30/6 tại các cửa hàng mất mạng cuối tuần, đồng bộ 1–3/7 với tổng 41,6 tỷ VND, đã nằm trong partition tháng 7 nên báo cáo tháng 6 thiếu và tháng 7 sẽ thừa. Sau khi đổi khóa partition sang value_date bất biến có kiểm tra đồng hồ ở server, đặt ân hạn 45 ngày trước khi DETACH sang archive schema, và registry HASH 16 bucket cho (account_id, external_id) toàn cục: khóa sổ tháng 7 báo cáo tháng 6 chạy 45 mili-giây trên đúng 1 partition thay vì 6,2 giây quét 84 partition; riêng quý đó chỉ có 37 giao dịch đến trễ quá 45 ngày vào staging và được gộp ở lần ATTACH quý. Ba tháng sau không còn ticket lệch kỳ, và truy vấn kiểm toán 3 năm qua view hợp nhất partition nóng cộng archive chạy 11 giây được chấp nhận vì tần suất thấp.
+
+### Trả lời mẫu khi phỏng vấn
+"Điểm mấu chốt là phân biệt thời gian ghi nhận với ngày giá trị của nghiệp vụ. Tôi partition RANGE theo tháng trên value_date do POS gán và khóa cứng không cho UPDATE, vì báo cáo kế toán lọc theo value_date mới prune được xuống đúng một partition; partition theo created_at khiến mọi truy vấn kỳ đều quét hết 84 partition và giao dịch trễ rơi sai tháng. Để đỡ dữ liệu đến trễ, partition tháng vẫn ghi được trong 45 ngày ân hạn rồi mới DETACH sang archive; trễ hơn nữa vào bảng staging nhỏ và gộp lại mỗi quý bằng ATTACH tạm thời trong cửa sổ bảo trì, tránh DEFAULT partition giấu dữ liệu. Unique toàn cục không thể đặt trên bảng tháng vì PostgreSQL chỉ chặn trùng trong từng partition, nên tôi dùng registry partition HASH theo account_id: cùng cặp khóa luôn vào cùng bucket nên duy nhất cục bộ trong bucket là duy nhất toàn cục, ghi cùng transaction với giao dịch. Tôi từng sửa lệch khóa sổ 41 tỷ đồng của một chuỗi bán lẻ bằng đúng thiết kế này, còn premake partition và chặn đồng hồ POS sai là hai việc vận hành không thể quên."
+
+> Senior tip: Khi được hỏi "partition theo tháng thế nào", câu trả lời ăn điểm không nằm ở cú pháp CREATE TABLE mà ở việc chọn partition key theo **ngày của nghiệp vụ** thay vì mốc thời gian hệ thống, cộng kỷ luật ân hạn trước DETACH và một registry chống trùng xuyên tháng. Nói thêm vì sao DEFAULT partition là cái bẫy im lặng cho thấy bạn đã vận hành partition thật chứ không chỉ học cú pháp.
+`,
+  follow: [
+    'Vì sao UPDATE value_date để sửa sai lại nguy hiểm hơn tạo dòng điều chỉnh mới?',
+    'ATTACH partition cũ để gộp dữ liệu đến trễ tốn chi phí ở bước nào và khi nào nên gộp thay vì giữ staging vĩnh viễn?',
+    'Registry HASH theo account_id bảo đảm unique toàn cục bằng cơ chế nào, và khi nào 16 bucket là chưa đủ?'
+  ],
+  tags: ['partitioning', 'RANGE', 'value_date', 'late-arriving', 'DETACH', 'ATTACH', 'grace period', 'idempotency', 'unique constraint', 'HASH partition', 'retention', 'lead']
 }
 );
