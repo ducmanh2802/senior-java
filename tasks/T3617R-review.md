@@ -20,7 +20,7 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 2. **frontend-006** (Ví dụ đời thực): "cộng thêm 1 vào biến dem.ref" → "cộng thêm 1 vào dem.value" (ref dùng .value trong script).
 3. **frontend-006** (Senior tip): bổ sung câu sai "Không thêm thuộc tính mới sau khi reactive đã được tạo" — Vue 3 dùng Proxy nên có thể thêm/xóa thuộc tính mới vào object reactive sau khi tạo và vẫn phản ứng được (khác Vue 2 cần Vue.set); thêm lưu ý tránh destructuring/spread vì làm mất Proxy.
 4. **frontend-007** (Senior tip): khẳng định trộn Options API và Composition API trong cùng một component làm code khó đọc và khó bảo trì (không phải "thường xảy ra").
-5. **frontend-009** (Lỗi hay gặp, Senior tip): sửa lỗi chính tả "bị động lạn" → "không cập nhật" / "không đồng bộ"; sửa v-model nhiều thuộc tính — mỗi tên dùng prop tương ứng và sự kiện update:<tên> (bỏ hiểu lầm "qua option model").
+5. **frontend-009** (Lỗi hay gặp, Senior tip): sửa lỗi chính tả "bị động lạn" → "không cập nhật" / "không đồng bộ"; sửa v-model nhiều thuộc tính — mỗi `v-model:<tên>` ứng với prop `<tên>` và sự kiện `update:<tên>` (bỏ hiểu lầm "qua option model").
 6. **frontend-010** (Bảng Pinia vs Vuex, hàng Action): Pinia action có thể gọi API bất đồng bộ và dùng this để thay đổi state; Vuex mutation đồng bộ, action có thể bất đồng bộ và commit mutation.
 
 Các lỗi chính tả/kiểu đã gỡ: "nội place" → "cơ chế có sẵn trong JavaScript", "biến dem.ref" → "dem.value", "modelModifiers" (loại hiểu lầm, không phải API Vue) đã được thay thế.
