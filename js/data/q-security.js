@@ -1939,14 +1939,14 @@ GRANT INSERT, SELECT ON audit_event TO app_role;   -- KHÔNG UPDATE/DELETE/TRUNC
 - Actor gồm khách hàng, giao dịch viên, admin, đối tác, service nội bộ và **insider**.
 
 ### 2. Luồng dữ liệu và trust boundary
-~~~text
-[App mobile] --TLS--> [API Gateway/WAF] --mTLS/JWT--> [Payment service]
-      |                                                      |
-   (1) user session                                    (2) core banking (SOAP/REST)
-                                                             |
-                                                     (3) PostgreSQL ledger
-                                                             |
-                                                     (4) Kafka + audit WORM
+~~~flow
+title: Luồng chuyển tiền và trust boundary
+dir: TB
+app[App mobile] -> gw[API Gateway/WAF]: TLS
+gw -> payment[Payment service]: mTLS/JWT
+payment -> core[core banking SOAP/REST]
+core -> ledger[(3) PostgreSQL ledger]
+ledger -> kafka[(4) Kafka + audit WORM]
 ~~~
 Boundary gồm thiết bị ↔ Internet, DMZ ↔ nội bộ, service ↔ core banking, ứng dụng ↔ kho audit; mỗi boundary cần xác thực, mã hoá, rate limit và logging riêng.
 
@@ -2698,29 +2698,14 @@ API {{GET /api/statements/:statementId}} của một ví chỉ kiểm tra "đã 
 - **SecurityContext**: nơi Spring Security lưu thông tin "ai đang đăng nhập" ({{Authentication}}) cho request hiện tại, thường gắn vào {{ThreadLocal}}.
 
 ### 2. Luồng đi từng bước
-~~~text
-HTTP Request
-  │
-  ▼
-[1] Servlet Container (Tomcat) - Filter chain của container
-  │  (theo thứ tự đăng ký trong web.xml / FilterRegistrationBean)
-  ▼
-[2] DelegatingFilterProxy (tên bean mặc định: "springSecurityFilterChain")
-  │  - là Servlet Filter thật sự, container biết nó
-  │  - mỗi request: tra cứu Spring ApplicationContext
-  │  - tìm bean tên "springSecurityFilterChain"
-  │  - ủy quyền (delegate) xử lý cho bean đó
-  ▼
-[3] FilterChainProxy (bean Spring, implements Filter)
-  │  - giữ danh sách các SecurityFilterChain
-  │  - duyệt theo THỨ TỰ: chọn chain ĐẦU TIÊN có RequestMatcher khớp
-  │  - chỉ 1 chain được chạy cho 1 request
-  ▼
-[4] SecurityFilterChain được chọn (ví dụ: chain cho /api/**)
-  │  - chứa danh sách security filter đã sắp xếp
-  │  - chạy lần lượt: filter1 → filter2 → ... → filterN
-  ▼
-[5] Filter còn lại của container → DispatcherServlet → Controller
+~~~flow
+title: Request đi qua Spring Security filter chain
+dir: TB
+container[Servlet Container Tomcat] -> dfp[DelegatingFilterProxy]
+dfp -> fcp[FilterChainProxy]
+fcp -> sfc[SecurityFilterChain]
+sfc -> ds[DispatcherServlet]
+ds -> controller[Controller]
 ~~~
 
 ~~~java
@@ -3176,16 +3161,13 @@ public void login(String username, String rawPassword) {
 - **Bình thường**: user gửi {{url=https://cdn.example.com/a.png}} → server fetch ảnh → trả về.
 - **SSRF**: attacker gửi {{url=http://169.254.169.254/latest/meta-data/iam/security-credentials/}} (địa chỉ metadata của AWS, chỉ truy cập được từ trong máy/cloud instance). Server chạy **bên trong** hạ tầng cloud gọi địa chỉ đó → nhận về access key tạm thời → attacker lấy được credential.
 
-~~~text
-[Attacker] --(1) POST /fetch?url=http://169.254.169.254/..--> [App Server của bạn]
-                                                                  |
-                                                        (2) Server tự gọi URL
-                                                                  v
-                                                         [Metadata service nội bộ]
-                                                                  |
-                                                        (3) Trả IAM credentials
-                                                                  v
-[Attacker] <--(4) App trả/tiết lộ dữ liệu---------------- [App Server của bạn]
+~~~seq
+title: Tấn công SSRF lấy cloud metadata
+actors: Attacker | App Server | Metadata service
+Attacker -> App Server: POST /fetch?url=http://169.254.169.254/...
+App Server -> Metadata service: tự gọi URL metadata
+Metadata service --> App Server: trả IAM credentials
+App Server --> Attacker: trả/tiết lộ dữ liệu
 ~~~
 
 - **Vì sao nguy hiểm**: server thường nằm trong VPC/mạng nội bộ, truy cập được DB nội bộ, Redis, admin panel ({{http://10.0.0.5:8080/admin}}), Kubernetes API, hoặc cloud metadata. Firewall chặn truy cập từ Internet nhưng **không chặn** request do chính server phát ra.
