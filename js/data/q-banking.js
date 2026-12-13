@@ -10136,16 +10136,55 @@ Dùng cho mọi tích hợp với core banking cũ, legacy system. Không cần 
   topic: 'banking',
   level: 'senior',
   q: 'Doi soat cuoi ngay voi NAPAS: thiet ke pipeline xu ly file settlement den muon, trung, lech so tien?',
-  a: `**Tom tat:** Pipeline ingest idempotent theo checksum, parse, match theo key, auto-resolve lech nho, pending queue cho lech lon, bao cao maker-checker.
+  a: `**Tóm tắt:** Pipeline đối soát cuối ngày với NAPAS gồm 6 bước không gộp làm một: lưu file gốc kèm **checksum** để chạy lại an toàn (idempotent), kiểm tra tổng kiểm soát của file, chuẩn hoá rồi **khớp theo mã tham chiếu**, phân loại mọi dòng lệch, chỉ tự động xử lý lệch rất nhỏ trong **ngưỡng dung sai (tolerance)** đã cấu hình, còn lệch lớn/file đến muộn đưa vào hàng đợi nghiệp vụ do hai người xử lý (**maker-checker**). File đến muộn hay trùng đều phải xác định được thuộc ngày nghiệp vụ nào, tuyệt đối không âm thầm sửa sổ.
+
+### Thuật ngữ cần nắm trước khi thiết kế
+- **NAPAS** là Công ty Cổ phần Thanh toán Quốc gia Việt Nam — trạm trung chuyển của các ngân hàng về thẻ và chuyển tiền liên ngân hàng. Hãy hình dung NAPAS như **phòng bù trừ của cả làng**: ban ngày mọi ngân hàng gửi lệnh qua phòng, cuối ngày phòng tính xem ai nợ ai bao nhiêu rồi chuyển số tiền ròng.
+- **Settlement (quyết toán)** là bước kia: chuyển tiền thật giữa các ngân hàng theo kết quả bù trừ. **File settlement** là bản kê cuối ngày NAPAS gửi về: từng dòng một giao dịch đã quyết toán (số tiền, tài khoản, mã tham chiếu, trạng thái), kèm dòng tổng ở cuối file.
+- **Ngày nghiệp vụ (business date)** là ngày mà giao dịch **thuộc về** theo lịch đóng sổ của ngân hàng, có thể khác ngày dương lịch khi file đến sau nửa đêm. Mọi xử lý phải neo vào ngày nghiệp vụ này, không neo vào ngày giờ hệ thống.
+- **Checksum** là "dấu vân tay" tính từ nội dung file (thường là băm SHA-256): đổi một ký tự là dấu vân tay khác hẳn, dùng để nhận diện file trùng và phát hiện file bị sửa/truncated (cắt cụt).
+- **Idempotent (chạy lại cho cùng kết quả)** như nút gọi thang máy: ấn 3 lần vẫn chỉ một chuyến thang đi lên. Nhờ tính này, vận hành có thể chạy lại pipeline bao nhiêu lần mà không cộng trùng tiền.
+
+### Pipeline 6 bước
+~~~flow
+title: Pipeline doi soat cuoi ngay voi NAPAS
+dir: TB
+nfs[NAPAS gui file settlement] -> land[Luu file goc + checksum]
+land -> chk{Tong kiem soat khop?}
+chk -> quar[Cach ly, bao dong]: sai
+chk -> parse[Parse va chuan hoa]: dung
+parse -> match[Khop theo ma tham chieu]
+match -> done[Matched, chot doi soat]: khop het
+match -> auto[Auto-resolve co audit]: lech nho
+match -> exc[Exception maker-checker]: lech lon
+~~~
+1. **Landing (đỗ bến)**: lưu file gốc nguyên vẹn không sửa một byte nào, kèm metadata (ngày nghiệp vụ dự kiến, thời điểm nhận, checksum). File gốc bất biến là bằng chứng để điều tra khi bị khiếu nại "sao số liệu hôm đó khác".
+2. **Chống trùng file**: khoá duy nhất theo bộ (ngân hàng, ngày nghiệp vụ, checksum). NAPAS gửi lại đúng file cũ (mạng chập chờn là chuyện thường) thì pipeline nhận diện trùng và trả kết quả lần chạy trước, không parse lại, không cộng lại giao dịch.
+3. **Kiểm tra tổng kiểm soát (control total) trước khi khớp**: số dòng và tổng tiền tính từ thân file phải khớp dòng tổng NAPAS khai báo ở cuối file, như hoá đơn kèm dòng "cộng thành tiền". Lệch ở bước này nghĩa là file hỏng/cụt/thiếu dòng — cách ly ngay, chặn ghi sổ, báo vận hành; đừng cố khớp một file bẩn.
+4. **Chuẩn hoá vào bảng staging**: đổi tiền về đơn vị nhỏ nhất bằng số nguyên (VND quy ra đồng nguyên, USD quy ra cent dạng {{long}}), chuẩn hoá múi giờ, loại bỏ khác biệt trình bày kiểu {{10.0}} với {{10.00}} (so tiền bằng số thập phân {{BigDecimal}}, không bằng chuỗi hay {{double}}).
+5. **Khớp (matching)**: nối dòng NAPAS với giao dịch nội bộ theo **mã tham chiếu chung** — khoá tin cậy nhất. Thiếu mã chung mới fallback (dự phòng) bằng tổ hợp tài khoản + số tiền + cửa sổ thời gian, và phải lưu lại cách khớp để kiểm toán. Sau khớp, **mọi** dòng đều rơi vào một loại: khớp, chỉ có bên NAPAS, chỉ có bên nội bộ, trùng trong file, hoặc khớp mã nhưng lệch tiền.
+6. **Báo cáo đóng sổ**: tỉ lệ khớp, danh sách exception kèm tuổi tồn (aging), tổng tiền hai bên đã tie-out (chốt khớp tổng). Báo cáo này là căn cứ để kế toán đóng ngày nghiệp vụ.
+
+### Xử lý ba tình huống hay hỏi: đến muộn, trùng, lệch tiền
+- **File đến muộn (late file)**: đặt mốc (watermark) ví dụ kỳ vọng 23:00, quá 00:30 chưa có file thì cảnh báo vận hành. File về lúc 01:15 vẫn thuộc ngày nghiệp vụ hôm qua: nếu sổ hôm qua chưa khoá thì xử lý lùi về ngày cũ; nếu đã khoá kỳ thì ghi bút toán điều chỉnh ở ngày hiện tại, tham chiếu rõ ngày gốc và có ticket — **không bao giờ** sửa hồi tố sổ đã chốt. Pipeline chạy lại theo kiểu tăng dần (incremental: chỉ xử lý phần mới cho ngày/tài khoản bị ảnh hưởng) nhờ idempotency.
+- **Dòng trùng trong file**: cùng mã tham chiếu xuất hiện hai lần là bất thường. Đánh dấu một dòng là trùng và cách ly để điều tra, giữ nguyên cả hai dòng trong file gốc; đừng lặng lẽ xoá một dòng vì như vậy mất vết kiểm toán và tổng file sẽ không còn khớp.
+- **Lệch tiền**: phân biệt hai mức. Lệch trong tolerance cấu hình (ví dụ tối đa 1 đồng VND do làm tròn phí) và có mã lý do rõ ràng mới được auto-resolve, kèm bút toán điều chỉnh và audit trail (vết ai/lúc nào/tiêu chí nào). Lệch lớn hơn, hoặc lệch không rõ nguyên nhân, đưa vào **exception queue**: người làm (maker) đề xuất bút toán điều chỉnh, người duyệt khác (checker) duyệt mới có hiệu lực — nguyên tắc **tách nhiệm vụ** chống gian lận nội bộ. Tuyệt đối không write-off (xoá nợ chênh lệch) tự động để "cho sổ cân" vì tiền lệ này che mất gian lận thật.
+
+| Loại lệch | Tự động xử lý? | Điều kiện |
+|---|---|---|
+| Lệch 1 đồng do làm tròn phí | Có | Trong tolerance cấu hình, có reason code, có audit |
+| Khớp mã, lệch tiền lớn | Không | Maker đề xuất, checker duyệt bút toán điều chỉnh |
+| Chỉ có bên NAPAS / chỉ có nội bộ | Không | Điều tra giao dịch treo, giữ tiền ở tài khoản suspense (tài khoản treo chờ xử lý) |
+| Trùng dòng/mã tham chiếu | Không | Cách ly, giữ nguyên vết, điều tra nguồn trùng |
 
 ### Ví dụ đời thực
-He thong nhan file settlement 23:30, co 3 dong trung; pipeline bo qua trung, auto-resolve 5 lech <= 1 VND, 2 lech lon dua queue.
+Một ngân hàng thương mại hư cấu nhận file settlement ngày 12/11 lúc 23:47 (muộn 47 phút so với mốc 23:00) gồm 1.842.317 dòng, tổng 286 tỷ đồng. Pipeline phát hiện: checksum giống bản gửi lại lúc 23:52 nên xử lý bản 23:47, bỏ qua bản trùng; 3 dòng trùng mã tham chiếu bị cách ly; 5 dòng lệch đúng 1 đồng được auto-resolve kèm reason code làm tròn phí; 2 dòng lệch lớn (490.000 đồng và 12,4 triệu đồng) vào exception queue, sáng hôm sau maker-checker kết luận một dòng là khoản phí chưa thông báo đúng, một dòng là giao dịch NAPAS ghi nhận nhưng core chưa ghi sổ. Tỉ lệ khớp 99,9995%, đóng sổ chậm 18 phút nhưng sổ cân, toàn bộ 10 dòng bất thường đều có vết xử lý.
 
 ### Trả lời mẫu khi phỏng vấn
-Toi se trinh bay pipeline ingest idempotent, parse, match theo key, classify, auto-resolve tolerance nho, pending queue, bao cao maker-checker.
+"Tôi thiết kế pipeline đối soát NAPAS theo sáu bước tách bạch. Đầu tiên lưu file gốc nguyên vẹn cùng checksum và ngày nghiệp vụ, đặt khoá duy nhất để file gửi lại không bị cộng trùng; tính idempotent cho phép vận hành chạy lại an toàn. Tiếp theo kiểm tra tổng kiểm soát của file trước, sai thì cách ly chứ không khớp trên dữ liệu bẩn. Sau đó chuẩn hoá staging, quy tiền về số nguyên và so bằng BigDecimal, rồi khớp theo mã tham chiếu, thiếu mã chung mới dự phòng bằng tài khoản, số tiền và cửa sổ thời gian. Mọi dòng lệch đều được phân loại: lệch trong ngưỡng dung sai nhỏ mới tự động điều chỉnh kèm mã lý do và audit trail, lệch lớn vào hàng đợi maker-checker. File đến muộn vẫn neo vào ngày nghiệp vụ gốc; sổ đã khoá thì ghi bút toán điều chỉnh ở ngày hiện tại, không sửa hồi tố. Cuối cùng báo cáo match rate, exception tồn đọng và tổng hai bên để kế toán đóng sổ."
 
-> Senior tip: Luon luu checksum file va idempotency key; tolerance nen nho va co audit trail.`,
-  follow: ['Ban xu ly file settlement den muon the nao?', 'Ban xu ly lech lam tron ra sao?', 'Ban bao cao reconciliation cho maker-checker nhu the nao?'],
+> Senior tip: Giá trị thật của pipeline không nằm ở thuật toán khớp mà ở **khả năng chạy lại và giải thích từng dòng lệch**. Khi interviewer xoáy "lệch 1 đồng xử lý sao", câu trả lời mạnh nhất là nêu tolerance cấu hình theo từng loại tiền, kèm reason code và nói rõ ngưỡng nào thì dừng tự động hoá — chứ không phải "em làm tròn cho bằng nhau".`,
+  follow: ['Bạn xử lý file settlement đến muộn thế nào?', 'Bạn xử lý lệch làm tròn ra sao?', 'Bạn báo cáo reconciliation cho maker-checker như thế nào?'],
   tags: ['reconciliation', 'NAPAS', 'settlement', 'pipeline']
 }
   ,
@@ -10154,13 +10193,76 @@ Toi se trinh bay pipeline ingest idempotent, parse, match theo key, classify, au
   topic: 'banking',
   level: 'senior',
   q: 'Giao dich pending qua timeout: tra soat tu dong khong ra ket qua, xu ly the nao?',
-  a: `**Tom tat:** State machine PENDING -> QUERYING -> RESOLVED/FAILED; tra soat voi retry/backoff; neu khong ra ket qua thi escalate maker-checker va giu hold tien.
+  a: `**Tóm tắt:** Giao dịch **pending (đang chờ, chưa có kết quả cuối)** quá timeout chỉ có nghĩa là chưa kết luận được, không phải thất bại. Xử lý đúng gồm ba tầng: **state machine (máy trạng thái)** giữ lệnh ở trạng thái chờ có kỷ luật, job tra soát chỉ-đọc gọi lại đối tác theo lịch **backoff (giãn dần)** và lưu mọi lần thử, và khi tự động tra soát cạn lần mà vẫn chưa ra thì **leo thang (escalate)** cho vận hành/maker-checker với tiền tiếp tục bị **hold (tạm giữ)**, có SLA (hạn cam kết xử lý) và mốc chốt theo bằng chứng chứ không theo cảm giác hết kiên nhẫn.
+
+### Thuật ngữ cần nắm trước
+- **Pending** là trạng thái "đã nhận lệnh, chưa chốt": tiền có thể đã bị trừ ở đối tác, chưa trừ, hoặc đang xử lý dở — cả ba đều trông giống nhau phía ngân hàng.
+- **Tra soát** là chủ động hỏi lại đầu bên kia (core/đối tác/NAPAS) bằng mã tham chiếu: "lệnh này tới nơi chưa, kết quả cuối là gì". Đây là truy vấn **chỉ-đọc (inquiry)**: gọi lại bao nhiêu lần cũng an toàn vì nó không ghi tiền.
+- **Hold** là phong toả tạm số tiền trên tài khoản nguồn: khách chưa tiêu được khoản đó, nhưng sổ cái cũng chưa ghi trừ vĩnh viễn. Hold là "chiếc áo giữ chỗ" ngăn khách tiêu trùng trong lúc chờ kết luận.
+- **SLA (Service-Level Agreement, cam kết mức dịch vụ)** ở đây là mốc thời gian tối đa cho từng tầng xử lý, ví dụ tự động tra soát trong 1 giờ, vận hành vào cuộc trong 4 giờ, chốt bằng chứng hoặc tài khoản treo trước đóng sổ cuối ngày (COB).
+- **Tài khoản treo (suspense account)** là tài khoản trung gian giữ phần chênh lệch trong lúc điều tra, để sổ cái vẫn cân bằng mà chưa vội ghi vào tài khoản khách.
+
+### State machine: không cho lệnh nhảy trạng thái lung tung
+~~~flow
+title: Vong doi giao dich pending qua timeout
+dir: TB
+p[PENDING giu hold] -> q[QUERYING tra soat chi doc]
+q -> ok[RESOLVED thanh cong/that bai]
+q -> esc[ESCALATED van hanh maker-checker]
+esc -> ok2[Chot theo doi soat COB/file]
+esc -> susp[Giu o suspense qua dem]
+susp -> q2[Tra soat lai sang hom sau]
+~~~
+- {{PENDING}}: lệnh đã tạo, đã hold tiền nguồn, đã gửi đi (hoặc chưa có hồi đáp). Khách chỉ thấy "đang xử lý".
+- {{QUERYING}}: job tra soát đang hỏi lại theo lịch. Mỗi lần thử ghi một bản ghi attempt (thời điểm, kênh tra soát, kết quả thô, mã lỗi) — đây là bằng chứng khi khách khiếu nại và khi kiểm toán hỏi "đã tra mấy lần".
+- {{RESOLVED_*}} (chỉ khi có bằng chứng): đối tác xác nhận thành công thì chốt trừ tiền từ hold; xác nhận thất bại/không tìm thấy sau cửa sổ an toàn thì nhả hold và thông báo khách.
+- {{ESCALATED}}: tự động tra soát đã cạn lịch mà vẫn im lặng. Lệnh vào hàng đợi vận hành theo tuổi tồn (aging) và số tiền, kèm ticket có mã tham chiếu để tổng đài tra được ngay.
+- {{SUSPENSE}}: qua đêm vẫn chưa rõ thì tiền chênh lệch nằm ở tài khoản treo, sáng hôm sau job tra soát lại từ đầu bằng cả kênh API lẫn file đối soát. Qua đêm **không** tự động biến thành thất bại.
+
+### Vì sao tra soát tự động không ra kết quả, và retry thế nào cho đúng
+Không ra kết quả có ít nhất bốn nguyên nhân khác nhau, cách xử lý khác nhau: (1) đối tác/core đang bảo trì nên inquiry trả lỗi hệ thống; (2) hồi đáp thật có nhưng bị mất trên đường; (3) lệnh thật sự chưa tới nơi (đối tác trả NOT_FOUND); (4) mã tham chiếu tra lệch định dạng giữa hai hệ thống. Điểm chung: **chỉ retry truy vấn chỉ-đọc, tuyệt đối không gửi lại lệnh ghi tiền** — gửi lại lệnh ghi khi chưa rõ kết quả chính là cách tạo giao dịch trùng.
+
+Lịch retry dùng backoff giãn dần để không dội tải vào đối tác đang yếu, ví dụ 30 giây, 2 phút, 10 phút, 30 phút, 2 giờ; mỗi lần thất bại đều nhân khoảng chờ và có trần (cap). Tổng cửa sổ tự động thường vài giờ tuỳ quy định từng ngân hàng; hết cửa sổ mà vẫn UNKNOWN thì chuyển tầng người xử lý, không phải tự động nhả hold.
+
+~~~java
+record Attempt(int n, Instant at, String channel, String rawResult) {}
+
+// Backoff co tran: 30s -> 2m -> 10m -> 30m -> 2h roi dung o 2h.
+static Duration nextDelay(int attempt) {
+    long[] secs = {30, 120, 600, 1800, 7200};
+    return Duration.ofSeconds(secs[Math.min(attempt, secs.length - 1)]);
+}
+
+enum Decision { KEEP_QUERYING, RESOLVED, ESCALATE }
+Decision decide(InquiryResult r, int attempts, Duration age) {
+    if (r.foundSuccess())  return Decision.RESOLVED;  // chot tru tien tu hold
+    if (r.foundFailed())   return Decision.RESOLVED;  // nha hold, bao khach
+    if (attempts >= 5)     return Decision.ESCALATE;  // het lich tu dong
+    return Decision.KEEP_QUERYING;                    // chua du bang chung
+}
+~~~
+Chú ý chữ ký ẩn trong đoạn code: {{NOT_FOUND}} **chưa** xuất hiện ở đây, vì một lần không tìm thấy ngay sau timeout có thể do lệnh vẫn nằm trong hàng đợi của đối tác. Chỉ khi inquiry lặp nhiều lần trong cửa sổ đủ dài, lại cộng thêm đối soát file, đều không thấy thì mới kết luận "chưa từng tới nơi" và nhả hold.
+
+### Chính sách hold khi leo thang: giữ lâu cũng khổ, nhả sớm cũng khổ
+Đây là chỗ interviewer hay xoáy. Giữ hold vô thời hạn khiến khách không tiêu được tiền và khiếu nại; nhả hold vì "quá 24 giờ rồi chắc là thất bại" thì nếu lệnh thật thành công ở đầu kia, khách tiêu thêm lần nữa là thất thoát thật. Nguyên tắc chốt: **hết hạn hold không đồng nghĩa hết hạn điều tra**. Khi ngân hàng buộc phải cho khách dùng lại tiền (ví dụ theo cam kết dịch vụ), quyết định đó phải có bằng chứng NOT_FOUND đủ cửa sổ hoặc checker duyệt ngoại lệ, ghi rõ ai chịu trách nhiệm; giao dịch lớn thường giữ hold và xử lý tay nhanh hơn giao dịch nhỏ nhiều lần.
+
+Đồng thời phải truyền thông đúng: khách thấy "đang xử lý, chúng tôi sẽ thông báo khi có kết quả" thay vì báo lỗi; quá mốc SLA thì chủ động nhắn tin xin lỗi kèm mốc cập nhật tiếp theo; tổng đài tra bằng mã tham chiếu thấy ngay attempt log.
+
+### Lỗi hay gặp
+- Coi timeout là thất bại, nhả hold ngay rồi khách bấm gửi lại → trừ tiền hai lần.
+- Bật retry mặc định của HTTP client cho cả lệnh ghi (đây là lỗi kinh điển, xem banking-146).
+- Tra soát không lưu attempt log: khi khiếu nại không chứng minh được đã hỏi đối tác bao nhiêu lần.
+- Hàng đợi pending không có dashboard theo aging: lệnh treo 3 ngày không ai biết vì không vượt ngưỡng số lượng.
+- Tự động write-off (xoá chênh lệch cho cân sổ) khi quá hạn thay vì giữ suspense và điều tra.
 
 ### Ví dụ đời thực
-Giao dich pending 24h, tra soat 5 lan khong ra ket qua -> escalate maker-checker, giu hold tien.
+Một ngân hàng hư cấu có lệnh chuyển 42.000.000 đồng vào core lúc 21:03 bị timeout; job tra soát thử 5 lần trong 2 giờ đều nhận lỗi 503 từ cổng inquiry, đúng lúc đối tác bảo trì. Lệnh leo thang lúc 23:05, hold được giữ nguyên, khách nhận tin nhắn "đang xử lý, cập nhật trước 08:00". 01:40 hôm sau file đối soát của đối tác xuất hiện dòng thành công cho mã tham chiếu đó — bằng chứng đủ để chốt trừ tiền từ hold, khách không bị trừ lần hai dù đã bấm gửi lại lúc 21:20 (lệnh gửi lại bị chặn bởi idempotency key, tức mã chống trùng của lệnh gốc). Sau sự cố, ngân hàng thêm cảnh báo aging: pending quá 1 giờ tự động lập ticket, và tỉ lệ pending tồn quá 4 giờ giảm từ 0,31% xuống 0,04% trong quý sau.
 
-> Senior tip: Luon co SLA cho pending va audit trail day du.`,
-  follow: ['Ban thiet ke state machine cho pending the nao?', 'Ban xu ly hold tien khi pending qua han ra sao?', 'Ban bao cao escalation cho maker-checker nhu the nao?'],
+### Trả lời mẫu khi phỏng vấn
+"Timeout không có nghĩa là thất bại, nên tôi đưa lệnh vào state machine với các trạng thái pending, querying, escalated và resolved. Job tra soát chỉ gọi truy vấn chỉ-đọc theo mã tham chiếu với backoff giãn dần, mỗi lần thử đều lưu log; lệnh ghi tiền tuyệt đối không gửi lại. Có bằng chứng thành công thì chốt trừ tiền từ hold, có bằng chứng thất bại hoặc không tìm thấy sau cửa sổ đủ dài thì mới nhả hold. Hết lịch tự động mà vẫn im lặng, lệnh leo thang cho vận hành theo SLA từng tầng, tiền vẫn hold hoặc nằm ở tài khoản treo qua đêm, sáng hôm sau tra soát tiếp bằng cả file đối soát. Tôi chủ động truyền thông cho khách là đang xử lý kèm mốc cập nhật, và dashboard pending theo aging để không có lệnh nào treo vô hình. Nguyên tắc một dòng: chưa có bằng chứng thì chưa kết luận, dù đã chờ rất lâu."
+
+> Senior tip: Khi bị hỏi "bao lâu thì nhả hold", đừng trả một con số. Hãy trả lời theo cấu trúc: cửa sổ tra soát tự động, mốc leo thang vận hành, mốc đối soát COB, và điều kiện bằng chứng để nhả — interviewer muốn nghe cơ chế quyết định, không phải con số may rủi của ngân hàng bạn.`,
+  follow: ['Bạn thiết kế state machine cho pending thế nào?', 'Bạn xử lý hold tiền khi pending quá hạn ra sao?', 'Bạn báo cáo leo thang cho maker-checker như thế nào?'],
   tags: ['pending', 'timeout', 'state machine', 'hold']
 }
   ,
@@ -10169,13 +10271,59 @@ Giao dich pending 24h, tra soat 5 lan khong ra ket qua -> escalate maker-checker
   topic: 'banking',
   level: 'lead',
   q: 'Han muc giao dich theo ngay phai chinh xac khi he thong chay nhieu instance gateway song song. Thiet ke the nao?',
-  a: `**Tom tat:** Dung atomic counter trong Redis voi Lua script hoac DB row lock; idempotency key; fallback khi Redis down; reconciliation dinh ky.
+  a: `**Tóm tắt:** Hạn mức ngày chỉ chính xác khi phép **kiểm tra và cộng dồn** là một thao tác nguyên tử (atomic: làm một mạch, không ai chen vào giữa) trên một bộ đếm dùng chung cho mọi gateway. Thiết kế chuẩn: **reserve (đặt chỗ)** hạn mức bằng Lua script trên Redis kèm idempotency key chống đếm trùng, gọi xuống core chỉ sau khi đặt chỗ thành công, và có **fallback** bằng khoá dòng trong database khi Redis sập. Bộ đếm chỉ là bản sao tốc độ cao — **sổ cái (ledger)** mới là nguồn sự thật để đối soát dựng lại bộ đếm.
+
+### Vì sao đếm trong bộ nhớ của từng gateway chắc chắn sai
+Một **gateway instance** là một bản sao của chương trình gateway chạy trên một máy/pod riêng; ngân hàng chạy nhiều bản song song để chịu tải và tránh chết một máy là sập cả kênh. Hãy hình dung hạn mức ngày (ví dụ khách được chuyển tối đa 100 triệu đồng/ngày, đặt ra để chống gian lận và rửa tiền) như **một quyển sổ ghi chung** đặt ở quầy. Nếu mỗi cửa quầy lại giữ một quyển sổ riêng trong túi (biến đếm trong RAM của từng instance), thì 3 cửa quầy cùng thấy khách mới dùng 60 triệu, mỗi cửa cho qua thêm 30 triệu — tổng 150 triệu, vượt hạn mức mà không cửa nào biết.
+Ngay cả khi dùng chung một bộ đếm, mẫu code "đọc lên, so sánh, rồi cộng vào" vẫn sai khi chạy song song: hai request cùng đọc used=99 triệu, cùng thấy "còn đủ cho 2 triệu", cùng cho qua — đây là race condition kiểu check-then-act (đọc-kiểm tra-ghi không liền mạch). Phép toán cứu nguy phải là **kiểm tra và cộng dồn trong cùng một bước nguyên tử**, để request sau chỉ nhìn thấy số đã gồm request trước.
+
+### Thiết kế: reserve nguyên tử bằng Lua trên Redis, kèm chống trùng
+**Redis** là kho lưu dữ liệu trên RAM (bộ nhớ), rất nhanh, thường dùng làm bộ đếm dùng chung. **Lua script** là đoạn kịch bản nhỏ gửi lên Redis chạy nguyên khối: do Redis thực thi lệnh theo kiểu tuần tự từng lệnh một, cả khối Lua coi như không bị chen ngang — đó chính là tính nguyên tử ta cần.
+
+~~~text
+-- KEYS[1] = bo dem: limit:{acct}:{businessDate}
+-- KEYS[2] = khoa chong trung theo ma giao dich: idem:{txnId}
+-- ARGV[1] = so tien, ARGV[2] = han muc, ARGV[3] = TTL toi cuoi ngay nghiep vu (giay)
+-- Lua chay nguyen khoi tren Redis: kiem tra + cong don la mot buoc.
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 'DUPLICATE'          -- request nay da dat cho roi, khong dem lai
+end
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0')
+local amt = tonumber(ARGV[1]); local lim = tonumber(ARGV[2])
+if cur + amt > lim then return 'OVER_LIMIT' end
+redis.call('INCRBY', KEYS[1], amt)               -- cong don nguyen tu
+redis.call('SET', KEYS[2], '1', 'EX', ARGV[3])   -- giu khoa chong trung den het ngay + dem
+return 'OK'
+~~~
+Quy trình một giao dịch: (1) gateway gọi script reserve với số tiền ở đơn vị nhỏ nhất (đồng nguyên cho VND) và idempotency key của giao dịch; (2) chỉ khi nhận {{OK}} mới gọi tiếp xuống core/NAPAS; timeout khi gọi core thì **không tự nhả đặt chỗ**, vì chưa rõ lệnh có thành công hay không — tự nhả là mở đường cho khách tiêu trùng hạn mức; (3) chỉ khi có bằng chứng thất bại dứt điểm (đối tác từ chối rõ ràng) mới chạy thao tác bù trừ {{DECRBY}} kèm ghi log, và thao tác bù cũng phải chống trùng bằng chính idempotency key. Các chiều hạn mức khác (theo thẻ, theo kênh, theo số lần giao dịch, theo từng loại tiền tệ) là các key riêng; mọi key của cùng khách nên gắn **hash tag** (dùng cặp ngoặc nhọn bao phần tài khoản trong key, ví dụ key bắt đầu bằng limit rồi tới thẻ tài khoản rồi tới ngày nghiệp vụ) để khi Redis chạy dạng cluster (nhiều máy chia dữ liệu) các key vẫn nằm cùng một máy chủ, script mới chạy được trên nhiều key cùng lúc.
+
+| Cách đếm | Chính xác nhiều instance? | Điểm yếu |
+|---|---|---|
+| Biến trong RAM từng instance | Không | Mỗi instance chỉ thấy phần của mình |
+| Redis Lua reserve (đề xuất chính) | Có, tốc độ cao | Mất kết nối/replication trễ có thể làm bộ đếm lệch, cần đối soát |
+| Khoá dòng DB {{SELECT FOR UPDATE}} / UPDATE có điều kiện | Có, chậm hơn | Tải cao, tranh chấp dòng nóng, nhưng là nguồn dự phòng tin cậy |
+
+### Khi Redis sập: fallback phải giữ đúng, không giữ nhanh
+Phương án fallback chuẩn là bảng sử dụng hạn mức trong database quan hệ, một dòng cho mỗi (tài khoản, ngày nghiệp vụ), cộng dồn bằng câu UPDATE có điều kiện {{... SET used = used + :amt WHERE used + :amt <= :limit}}: database khoá dòng trong lúc cập nhật nên các instance tự xếp hàng, 0 dòng bị ảnh hưởng nghĩa là vượt hạn mức. Đây là bản dự phòng chậm hơn (thông lượng thấp hơn) nhưng vẫn đúng tuyệt đối. Hai lựa chọn sai cần nêu rõ khi phỏng vấn: chia nhỏ hạn mức tĩnh cho từng instance (mỗi instance được giữ một phần) chỉ đúng khi nghiệp vụ chấp nhận sai số; và fail-open (Redis sập thì cho qua hết) là mở toang cửa gian lận đúng lúc hệ thống đang rối. Có ngân hàng chọn fail-closed (chặn giao dịch) cho hạn mức cứng theo quy định pháp lý — đó là quyết định nghiệp vụ phải nêu thành trade-off, không phải mặc định kỹ thuật.
+
+### Ngày nghiệp vụ và đối soát dựng lại bộ đếm
+Key của bộ đếm phải chứa **ngày nghiệp vụ**, không phải ngày dương lịch của máy chủ (máy chủ ở múi giờ UTC, khách ở Asia/Ho_Chi_Minh: giao dịch 01:00 giờ Việt Nam vẫn thuộc ngày cũ theo giờ UTC). Cuối ngày — và định kỳ trong ngày khi nghi bộ đếm lệch (ví dụ Redis mất điện chưa kịp nhân bản dữ liệu) — job đối soát dựng lại bộ đếm từ sổ cái: cộng tổng các giao dịch thành công theo tài khoản và ngày nghiệp vụ, đối chiếu với bộ đếm, lệch quá ngưỡng thì nạp lại số từ sổ cái và lập ticket. Bộ đếm Redis vì thế chỉ là "bản nháp tốc độ cao", sổ cái mới là bằng chứng pháp lý.
+
+### Lỗi hay gặp
+- Đếm bằng {{double}} cho số tiền lớn: sai số phân số làm hạn mức lúc lệch vài đồng, lúc không cộng đúng; luôn dùng số nguyên đơn vị nhỏ nhất.
+- Retry request mà đổi idempotency key mới: gateway khi timeout gọi lại hạ nguồn, còn bộ đếm đếm thêm lần nữa cho cùng một giao dịch.
+- Lua chạy trên cluster mà key nằm khác slot: script bị Redis từ chối; phải dùng hash tag.
+- Ngày nghiệp vụ tính theo giờ máy chủ: nửa đêm là hạn mức "nhảy ngày" sai lệch một giờ tuỳ múi giờ.
+- Thiếu job dựng lại bộ đếm: Redis khởi động lại với bộ đếm rỗng là cho khách tra soát lại từ đầu cả ngày sử dụng.
 
 ### Ví dụ đời thực
-He thong 3 gateway instance, dung Redis cluster voi Lua script; khi Redis down fallback DB row lock.
+Một ngân hàng hư cấu chạy 12 gateway instance trong đợt cao điểm ngày trả lương, hạn mức chuyển tiền cá nhân 100 triệu đồng/ngày. Trước khi có reserve nguyên tử, mỗi instance tự đếm nên đối soát tối phát hiện 214 khách vượt hạn mức, tổng vượt 3,1 tỷ đồng. Sau khi chuyển sang Lua reserve trên Redis cluster kèm fallback DB row lock, đợt sự cố Redis mất điện 11 phút được xử lý bằng fallback: thông lượng giảm khoảng 40% (từ 900 xuống 540 giao dịch/giây) nhưng không khách nào vượt hạn mức, và job đối soát dựng lại bộ đếm buổi tối lệch 0 dòng so với sổ cái.
 
-> Senior tip: Luon co fallback khi Redis down va reconciliation dinh ky de sua sai.`,
-  follow: ['Ban xu ly khi Redis down the nao?', 'Ban dam bao idempotency cho counter ra sao?', 'Ban reconciliation counter voi ledger nhu the nao?'],
+### Trả lời mẫu khi phỏng vấn
+"Nhiều gateway instance song song có nghĩa là không instance nào được tự giữ bộ đếm trong RAM, và phép đọc-so-sánh-cộng phải thành một bước nguyên tử. Tôi dùng Lua script trên Redis: kiểm tra khoá chống trùng theo mã giao dịch, so tổng hiện tại cộng số tiền mới với hạn mức, chưa vượt thì INCRBY ngay trong cùng script và đặt khoá chống trùng đến hết ngày nghiệp vụ; chỉ khi đặt chỗ thành công mới gọi xuống core. Timeout ở hạ nguồn thì không tự nhả đặt chỗ, chỉ nhả khi có bằng chứng thất bại dứt điểm. Khi Redis sập, fallback là UPDATE có điều kiện trên dòng hạn mức trong database để vẫn đúng tuyệt đối dù chậm hơn. Key bộ đếm gắn ngày nghiệp vụ theo múi giờ Việt Nam, các chiều hạn mức theo thẻ, kênh và tiền tệ là key riêng dùng chung hash tag cho cluster. Cuối cùng job đối soát dựng lại toàn bộ bộ đếm từ sổ cái, vì sổ cái mới là nguồn sự thật."
+
+> Senior tip: Câu hỏi "Redis sập thì sao" là nơi ứng viên Lead ghi điểm bằng trade-off, không phải bằng một đáp án duy nhất: hạn mức cứng theo quy định thì fail-closed hoặc fallback DB, hạn mức mềm chống gian lận thì mới bàn tới nới lỏng có kiểm soát — và luôn kết thúc bằng job đối soát dựng lại từ sổ cái.`,
+  follow: ['Bạn xử lý khi Redis sập thế nào?', 'Bạn đảm bảo idempotency cho bộ đếm ra sao?', 'Bạn đối soát bộ đếm với sổ cái như thế nào?'],
   tags: ['daily limit', 'concurrency', 'redis', 'atomic']
 }
   ,
@@ -10184,13 +10332,64 @@ He thong 3 gateway instance, dung Redis cluster voi Lua script; khi Redis down f
   topic: 'banking',
   level: 'senior',
   q: 'So cai kep: tong No phai bang tong Co theo tung loai tien. Thiet ke job kiem tra invariant the nao?',
-  a: `**Tom tat:** Job chay dinh ky kiem tra SUM(debit) = SUM(credit) theo currency; neu lech thi alert va freeze; dung hash chain de phat hien tampering.
+  a: `**Tóm tắt:** Job kiểm tra bất biến của sổ cái kép chạy hai tầng: **tầng tăng dần mỗi vài phút** chỉ quét các bút toán mới theo từng loại tiền, **tầng toàn phần cuối ngày** cộng lại toàn bộ sổ; phát hiện tổng Nợ khác tổng Có thì **cảnh báo, khoanh vùng** bằng truy vấn theo tài khoản và theo bút toán, **đóng băng ghi sổ** ở phạm vi ảnh hưởng và sửa bằng bút toán đảo có maker-checker. Lớp phòng ngừa nằm ở lúc ghi (một transaction ghi đủ cặp dòng), job chỉ là lưới an toàn bắt lỗi cả khi có người sửa thẳng database, cộng thêm **hash chain** để phát hiện giả mạo kể cả khi tổng vẫn cân.
+
+### Sổ cái kép và bất biến cần kiểm tra
+**Sổ cái (ledger)** là quyển nhật ký tiền của ngân hàng: mọi giao dịch động tới tài khoản đều để lại các dòng ghi trong đó, và quyển này **append-only** (chỉ thêm vào, không sửa/xoá dòng cũ) để làm bằng chứng pháp lý.
+**Sổ cái kép (double-entry)** nghĩa là mỗi giao dịch ghi **đồng thời hai vế cân bằng**: một dòng **ghi Nợ (debit)** và một dòng **ghi Có (credit)** cùng số tiền. Ví dụ chuyển 1.000.000 đồng từ tài khoản A sang B: ghi Nợ tài khoản A 1.000.000 (tiền ra A), ghi Có tài khoản B 1.000.000 (tiền vào B). Tiền không tự sinh ra hay biến mất, nó chỉ đổi túi — nên bất biến (invariant, điều luôn phải đúng) là:
+
+- Với **từng bút toán**: tổng Nợ = tổng Có.
+- Với **toàn hệ thống, tách theo từng loại tiền**: cộng mọi dòng Nợ phải bằng cộng mọi dòng Có. Phải tách VND/USD/EUR riêng vì cộng lẫn loại tiền khác nhau là vô nghĩa (1 USD không bằng 1 VND); ngoại tệ chỉ so được sau khi quy đổi, mà quy đổi là một nghiệp vụ riêng có tỉ giá ghi kèm.
+
+Bất biến này không tự đúng mãi: code mới ghi sót một vế, job sửa tay database, hay kẻ gian sửa số liệu đều phá vỡ nó. Job kiểm tra là "lưới an toàn" phát hiện sớm trong ngày thay vì chờ cuối tháng đối soát mới vỡ lở.
+
+### Thiết kế job: hai tầng, một truy vấn nhất quán
+~~~sql
+-- Tang toan phan cuoi ngay: mot cau GROUP BY cho ket qua nhat quan
+-- (chi tinh dong da POSTED; so tien luu o don vi nho nhat dang so nguyen).
+SELECT currency,
+       SUM(debit_minor)  AS total_debit,
+       SUM(credit_minor) AS total_credit,
+       COUNT(*)          AS line_count
+FROM   journal_lines
+WHERE  status = 'POSTED' AND business_date = :day
+GROUP  BY currency;
+-- diff = total_debit - total_credit, khac 0 la lech theo dung loai tien do.
+~~~
+1. **Tầng tăng dần (mỗi 5 phút):** job giữ một mốc nước (watermark, tức vị trí đã quét tới, theo journal_id tăng dần), chỉ cộng đoạn bút toán mới vào bộ tổng đang tích luỹ theo từng loại tiền. Đoạn quét mỗi lần vài phút nên chạy nhanh (giây), đủ bắt lỗi ngay trong ngày.
+2. **Tầng toàn phần (cuối ngày, trước COB — mốc đóng sổ cuối ngày):** chạy lại toàn bộ bằng đúng một câu {{GROUP BY}} như trên. Một câu SQL duy nhất chạy trong một ảnh chụp nhất quán (snapshot) của database nên không bị giao dịch đang ghi dở làm nhiễu; dòng nào chưa {{POSTED}} (chưa chốt) thì loại khỏi phép kiểm. Kết quả mỗi lần chạy lưu vào bảng snapshot kèm thời điểm và mốc quét, để nhìn được xu hướng lệch và làm bằng chứng kiểm toán.
+3. **So sánh bằng số nguyên đơn vị nhỏ nhất** (đồng nguyên cho VND, cent cho USD), không dùng số thực dấu phẩy động ({{double}}) vì sai số làm tròn sẽ tạo lệch ảo vài đồng trên hàng triệu dòng.
+
+### Khi phát hiện lệch: khoanh vùng trước, đóng băng sau
+Thứ tự xử lý quyết định mức thiệt hại:
+1. **Cảnh báo ngay theo mức nghiêm trọng cao nhất** kèm loại tiền và số lệch; đồng thời dừng đóng sổ ngày đó.
+2. **Khoanh vùng**: chạy tiếp truy vấn theo bút toán để tìm các journal_id mất cân ({{HAVING SUM(debit) <> SUM(credit)}}), rồi truy vấn theo tài khoản trong cửa sổ thời gian quanh thời điểm lệch bắt đầu. Thường thu hẹp được xuống vài bút toán trong vài phút, đúng lúc một bản phát hành mới lên.
+3. **Đóng băng có chọn lọc**: tạm dừng ghi sổ mới của loại tiền/module liên quan (cho phép tra cứu chỉ-đọc), cân nhắc giữa "đóng băng toàn hệ thống" (an toàn tuyệt đối nhưng khách không giao dịch được) và đóng băng hẹp (nhanh nhưng phải chắc vùng ảnh hưởng đã khoanh đúng).
+4. **Sửa bằng bút toán đảo (reversal)**: ghi một bút toán mới đảo ngược phần sai, tham chiếu tới bút toán gốc, được checker duyệt; không bao giờ UPDATE/DELETE dòng cũ vì mất bằng chứng. Sau đó chạy lại cả hai tầng job cho đến khi diff = 0 mới gỡ đóng băng.
+
+### Hash chain: bắt cả trường hợp biết cân bằng sổ giả
+Tổng cân vẫn có thể bị làm giả nếu kẻ gian sửa đồng thời hai vế. **Hash chain** là chuỗi dấu vân tay nối đuôi: mỗi dòng sổ lưu {{hash = SHA256(hash_của_dòng_trước + nội dung_dòng + thời_điểm)}}. Sửa bất kỳ dòng cũ nào cũng làm vân tay lệch từ dòng đó trở đi, nên job xác minh chuỗi (theo đúng thứ tự journal_id, kiểm tra không thiếu/không trùng số thứ tự) phát hiện được can thiệp. Đây là lớp **phát hiện giả mạo (tampering)**, bổ sung cho kiểm tra tổng chứ không thay thế: tổng cân mà chuỗi đứt vẫn là báo động.
+
+| Lớp kiểm tra | Bắt được lỗi gì | Chạy khi nào |
+|---|---|---|
+| Kiểm cặp dòng trong cùng transaction lúc ghi | Ghi sót vế ngay tại nguồn | Mỗi giao dịch |
+| Job tổng Nợ = tổng Có theo tiền tệ | Lỗi code, sửa tay DB làm lệch tổng | Mỗi 5 phút và toàn phần cuối ngày |
+| Xác minh hash chain | Giả mạo có chủ đích kể cả khi tổng cân | Định kỳ hằng ngày |
+
+### Lỗi hay gặp
+- Cộng tổng **gộp mọi loại tiền** vào một con số rồi kết luận cân: hai loại tiền lệch ngược nhau triệt tiêu lẫn nhau mà không ai thấy.
+- Job đọc từng dòng bằng nhiều query rời rạc trong lúc hệ thống đang ghi: chụp phải nửa bút toán nên báo lệch giả; phải dùng một câu tổng hợp nhất quán và chỉ tính dòng đã chốt.
+- Tự động sửa sai bằng cách ghi thêm dòng chênh lệch không rõ nguyên nhân: sổ cân về số nhưng mất tiền thật và mất dấu vết.
+- Chỉ kiểm tra bất biến cuối tháng: lỗi một ngày nhân lên thành hàng trăm bút toán sai khó truy vết.
 
 ### Ví dụ đời thực
-Job chay 5 phut, phat hien lech 1000 VND o currency VND -> alert, freeze giao dich moi.
+Một ngân hàng hư cấu có job tăng dần 5 phút/lần. Lúc 14:10 job báo lệch VND 2.450.000 đồng; truy vấn khoanh vùng theo bút toán chỉ ra 37 bút toán phí trong cửa sổ 14:02–14:07 mất vế ghi Có — đúng thời điểm một bản phát hành sửa logic tính phí. Vận hành đóng băng ghi sổ VND 22 phút (kênh vẫn tra cứu được), ghi bút toán đảo kèm checker duyệt, chạy lại job về diff = 0 rồi gỡ băng. Vì phát hiện trong ngày, sự cố không kịp lọt vào lần đóng sổ COB hôm đó (khi giá trị chờ đóng khoảng 480 tỷ đồng); nếu job chỉ chạy cuối tháng, 37 bút toán này sẽ lẫn trong hàng triệu dòng và kế toán phải dừng đóng sổ cả tuần để truy.
 
-> Senior tip: Job nen chay nhanh va co rollback plan.`,
-  follow: ['Ban xu ly khi phat hien lech the nao?', 'Ban thiet ke hash chain ra sao?', 'Ban freeze giao dich moi trong bao lau?'],
+### Trả lời mẫu khi phỏng vấn
+"Sổ cái kép ghi mỗi giao dịch thành một cặp Nợ và Có bằng nhau, nên bất biến cốt lõi là tổng Nợ bằng tổng Có theo từng loại tiền, đúng tới từng bút toán và toàn hệ thống. Tôi chạy job hai tầng: tầng tăng dần mỗi năm phút quét các bút toán mới theo mốc journal_id, tầng toàn phần trước đóng sổ cộng lại toàn bộ bằng một câu GROUP BY nhất quán, chỉ tính các dòng đã chốt và lưu snapshot mỗi lần chạy. Số tiền luôn là số nguyên ở đơn vị nhỏ nhất để tránh làm tròn. Khi lệch, tôi cảnh báo và dừng đóng sổ, khoanh vùng bằng truy vấn theo bút toán và tài khoản trong cửa sổ thời gian, đóng băng ghi sổ ở phạm vi ảnh hưởng, rồi sửa bằng bút toán đảo có checker duyệt chứ không sửa dòng cũ. Cuối cùng tôi thêm hash chain nối vân tay từng dòng để bắt cả giả mạo đã cân sổ."
+
+> Senior tip: Khi interviewer hỏi "job lệch thì freeze toàn hệ thống hay không", hãy trả lời bằng quy trình khoanh vùng trước rồi mới quyết phạm vi đóng băng, và nhấn mạnh sửa bằng bút toán đảo. Đó là điểm phân biệt người từng vận hành sổ thật với người chỉ đọc sách: sổ càng cân nhờ sửa tay, càng đáng sợ.`,
+  follow: ['Bạn xử lý khi phát hiện lệch thế nào?', 'Bạn thiết kế hash chain ra sao?', 'Bạn đóng băng giao dịch mới trong bao lâu?'],
   tags: ['ledger', 'invariant', 'double-entry', 'reconciliation']
 }
 ,
@@ -10696,6 +10895,655 @@ Một ngân hàng hư cấu ngày trả lương: core phản hồi chậm bất 
   refs: [
     { type: 'doc', title: 'Incident response', url: 'https://sre.google/sre-book/incident-response/' },
     { type: 'doc', title: 'CircuitBreaker', url: 'https://resilience4j.readme.io/docs/circuitbreaker' }
+  ]
+}
+,
+{
+  id: 'banking-151',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Thiết kế luồng eKYC mở tài khoản online: các bước xác thực giấy tờ và khuôn mặt, chống giả mạo (liveness, deepfake, ảnh chụp lại), giới hạn lần thử, và lưu ảnh trong ECM thế nào?',
+  a: `**Tóm tắt:** eKYC mở tài khoản online là một **chuỗi kiểm tra nhiều lớp**, không phải một lần chụp ảnh: đọc giấy tờ bằng OCR, soi chip CCCD nếu có, kiểm tra người thật bằng **liveness**, đối chiếu khuôn mặt 1-1, rà soát danh sách đen chống rửa tiền, rồi mới quyết định duyệt tự động, chuyển người duyệt tay, hay từ chối. Ảnh và chứng từ không nằm trong cơ sở dữ liệu giao dịch mà được gửi vào **ECM (kho hồ sơ điện tử)** có mã hóa và nhật ký truy cập, hệ thống chính chỉ giữ tham chiếu tới hồ sơ.
+
+### Thuật ngữ cần nắm trước (hiểu bằng hình ảnh đời thường)
+- **eKYC (electronic Know Your Customer)**: xác minh khách hàng từ xa thay vì ra quầy. Hãy tưởng tượng nhân viên quầy trước đây cầm chứng minh thư lên soi, nay phần mềm làm thay việc soi đó.
+- **OCR (Optical Character Recognition)**: máy đọc chữ trong ảnh giấy tờ thành dữ liệu có cấu trúc (họ tên, số giấy tờ, ngày sinh). Giống điện thoại quét mã QR rồi tự điền vào ô sẵn.
+- **Liveness (kiểm tra người sống)**: kiểm tra khuôn mặt trước camera là người thật đang hiện diện, không phải ảnh in, video ghi sẵn hay mặt nạ. Ví dụ hệ thống yêu cầu quay đầu sang trái theo một lệnh ngẫu nhiên.
+- **Face match 1-1**: so một khuôn mặt chụp trực tiếp với đúng một ảnh trên giấy tờ của cùng người đó. Khác nhận diện 1-nhiều (tìm một khuôn mặt trong hàng triệu hồ sơ), việc này rủi ro và nặng hơn nhiều.
+- **ECM (Electronic Content Management)**: kho chứa tài liệu điện tử (ảnh giấy tờ, ảnh selfie, chứng từ) độc lập với kho dữ liệu nghiệp vụ, có phân quyền xem và vết kiểm toán.
+
+### Vì sao cần nhiều lớp, không chỉ chụp ảnh mặt?
+Mỗi lớp chặn một kiểu giả mạo khác nhau; bỏ một lớp là mở một cửa cho kẻ gian:
+1. **Đọc giấy tờ (OCR + kiểm tra tính thật của giấy tờ)**: chữ có đúng mẫu không, ảnh có dấu hiệu bị cắt ghép, thông tin có mâu thuẫn nội bộ không (ngày sinh và số giấy tờ không khớp quy tắc). Nếu CCCD gắn chip, đọc chip bằng NFC (chạm điện thoại vào thẻ) cho dữ liệu đáng tin hơn ảnh chụp bề mặt, vì chip khó làm giả hàng loạt hơn ảnh.
+2. **Liveness**: chặn ảnh in, ảnh chụp màn hình, video quay sẵn. Hai dạng hay gặp: **active** (bảo làm động tác ngẫu nhiên: quay đầu, chớp mắt) và **passive** (âm thầm phân tích chất liệu da, độ sâu, chuyển động tự nhiên mà khách không phải làm gì). Active khó qua mặt hơn nhưng gây phiền; passive mượt hơn nhưng cần mô hình tốt.
+3. **Face match 1-1**: khuôn mặt trực tiếp so với ảnh trên giấy tờ. Điểm số tương đồng được so với một ngưỡng: cao thì qua, thấp thì rớt, ở giữa thì chuyển người duyệt.
+4. **Rà danh sách đen (AML screening)**: chống rửa tiền (AML — Anti-Money Laundering) là việc ngăn tiền phạm pháp được "tẩy trắng" thành tiền hợp pháp. Hệ thống đối chiếu họ tên, số giấy tờ với danh sách trừng phạt, danh sách nội bộ của ngân hàng. Trúng danh sách là dừng ngay, không được tự động duyệt.
+5. **Kiểm tra thiết bị và hành vi**: cùng một thiết bị mở hàng chục tài khoản trong một giờ, số điện thoại dùng lại nhiều lần, thử sai nhiều lần liên tiếp — tất cả đều là tín hiệu gian lận cần đếm và chặn.
+
+### Máy trạng thái của một hồ sơ eKYC
+Mỗi hồ sơ chỉ đứng ở một trạng thái, chuyển trạng thái phải có điều kiện rõ ràng để vận hành tra soát được:
+- **CREATED** (đã tạo, chưa xong bước nào) -> **DOC_OK** (giấy tờ đọc được) -> **LIVENESS_OK** -> **MATCH_OK** -> **SCREENING_OK** -> **APPROVED** (tiến hành mở tài khoản ở core).
+- Rớt ở bất kỳ cổng nào thì vào **RETRYABLE** (cho chụp lại, còn trong hạn số lần thử) hoặc **MANUAL_REVIEW** (người duyệt xem lại) hoặc **REJECTED** (từ chối hẳn).
+- Hết hạn chờ (ví dụ quá 48 giờ chưa hoàn tất ở mức khái niệm, con số cụ thể do nghiệp vụ và quy định quyết định) -> **EXPIRED**, phải bắt đầu lại từ đầu, không dùng lại ảnh cũ.
+Quy tắc vàng: **chưa APPROVED thì chưa có tài khoản**, và chỉ một sự kiện APPROVED duy nhất mới được gửi lệnh mở tài khoản xuống core (gắn khóa chống trùng, xem banking-146).
+
+~~~seq
+title: Luong eKYC mo tai khoan online
+actors: App | eKYC | Vendor | ECM | Core
+App -> eKYC: nop anh CCCD + selfie (ref=E1)
+eKYC -> Vendor: OCR + doc chip + kiem tra gia mao giay to
+Vendor --> eKYC: du lieu doc duoc, diem chat luong anh
+eKYC -> Vendor: liveness + face match 1-1
+Vendor --> eKYC: diem liveness, diem match
+eKYC -> eKYC: ra so danh sach den AML + dem lan thu
+eKYC -> ECM: luu anh + chung tu (ref=E1)
+eKYC --> App: APPROVED hoac yeu cau chup lai
+eKYC -> Core: lenh mo tai khoan (chi khi APPROVED)
+~~~
+
+### Quyết định duyệt: ngưỡng điểm và hàng đợi người duyệt
+Không có ngưỡng nào đúng cho mọi ngân hàng; đây là bài toán cân bằng hai loại sai lầm:
+- **Chấp nhận nhầm (false accept)**: để kẻ gian qua. Hậu quả nặng: tài khoản giả dùng rửa tiền, thiệt hại rất lớn cho ngân hàng.
+- **Từ chối nhầm (false reject)**: khách thật bị từ chối. Hậu quả nhẹ hơn nhưng mất khách và tốn chi phí hỗ trợ.
+Vì bất đối xứng này, ngân hàng thường đặt ngưỡng chặt và dùng **vùng xám**: điểm cao duyệt tự động, điểm thấp từ chối, điểm ở giữa vào hàng đợi người duyệt (manual review). Người duyệt xem ảnh giấy tờ, ảnh selfie và lý do hệ thống chưa chắc chắn; quyết định của người duyệt cũng được ghi vết. Tỉ lệ vào hàng đợi tay là một chỉ số vận hành quan trọng: quá cao nghĩa là ngưỡng đặt quá chặt hoặc chất lượng ảnh chụp kém.
+
+### Chống giả mạo nâng cao: deepfake và ảnh chụp lại ảnh
+- **Deepfake** là video khuôn mặt giả do trí tuệ nhân tạo tạo ra, thay khuôn mặt người khác vào video. Chặn bằng liveness ngẫu nhiên (lệnh động tác sinh ngay trong phiên, không báo trước), phân tích dấu vết nhấp nháy và ánh sáng bất thường, và giới hạn số lần thử để kẻ gian không dò ngưỡng bằng cách thử đi thử lại.
+- **Ảnh chụp lại ảnh (screen replay/photo)**: khách giơ giấy tờ in sẵn hoặc mở ảnh trên màn hình khác trước camera. Chặn bằng kiểm tra độ bóng, phản xạ màn hình, độ sắc nét bất thường và yêu cầu đọc chip NFC khi có thể.
+- **Giới hạn lần thử (rate limit)**: đếm theo số điện thoại, theo thiết bị và theo số giấy tờ. Ví dụ quá 5 lần thất bại trong một ngày thì khóa kênh tự động, buộc ra quầy. Không có giới hạn này, kẻ gian thử tự động hàng nghìn lần cho đến khi qua được ngưỡng lỏng nhất.
+- **Thiết bị giả lập**: môi trường giả lập chạy nhiều tài khoản trên một máy chủ có thể bị phát hiện qua chữ ký thiết bị (device fingerprint — dấu vân tay của thiết bị: kiểu máy, hệ điều hành, múi giờ lạ), và bị xếp hạng rủi ro cao hơn.
+
+### Code: cổng quyết định gồm nhiều điều kiện
+~~~java
+enum EkycDecision { APPROVE, RETRY, MANUAL_REVIEW, REJECT }
+
+EkycDecision decide(double docQuality, double livenessScore,
+                    double faceMatchScore, boolean amlHit, int attemptsToday) {
+    if (amlHit) return EkycDecision.REJECT;              // trung danh sach den: dung ngay
+    if (attemptsToday >= 5) return EkycDecision.MANUAL_REVIEW; // qua so lan thu: nguoi that kiem
+    if (livenessScore < 60) return EkycDecision.RETRY;   // nghi khong phai nguoi that: chup lai
+    if (docQuality < 50) return EkycDecision.RETRY;      // anh mo, sai khuan: chup lai giay to
+    if (faceMatchScore >= 85) return EkycDecision.APPROVE;     // tu tin cao: duyet tu dong
+    return EkycDecision.MANUAL_REVIEW;                   // vung xam: nguoi duyet quyet dinh
+}
+~~~
+Điểm mấu chốt trong code: mọi điều kiện đều **đọc từ kết quả của nhà cung cấp bên ngoài** (vendor) cộng quy tắc nội bộ, và mọi nhánh đều ghi lại lý do. Khi khách khiếu nại "vì sao tôi bị từ chối", vận hành phải trả lời được bằng dữ liệu của lần thử đó, không phải đoán.
+
+### Lưu ảnh ở ECM thế nào cho đúng
+- Ảnh giấy tờ, ảnh selfie, video liveness (nếu có) được đẩy vào ECM hoặc kho đối tượng (object storage — kho chứa file lớn kiểu đám mây) **riêng**, mã hóa khi lưu (encryption at rest: dữ liệu nằm trên đĩa ở dạng đã khóa). Hệ thống nghiệp vụ chỉ giữ mã tham chiếu hồ sơ cộng vài trường cần tra cứu (số giấy tờ đã mã hóa hoặc băm, trạng thái, điểm số).
+- Ai xem ảnh phải qua kiểm soát truy cập có vai trò rõ ràng: nhân viên duyệt tay xem được trong thời gian xử lý hồ sơ, và **mọi lần xem đều ghi nhật ký** (ai, hồ sơ nào, lúc nào). Ảnh không bao giờ đi vào log ứng dụng, không đi vào thông báo lỗi.
+- Thời gian lưu giữ (retention) tuân theo quy định bảo vệ dữ liệu cá nhân và quy định nghiệp vụ hiện hành của ngân hàng; hết hạn thì xóa có ghi vết, không giữ vô thời hạn vì giữ càng lâu rủi ro lộ dữ liệu càng lớn.
+- Khi cần mở ảnh cho người duyệt, ECM cấp một liên kết tạm thời hết hạn trong vài phút (pre-signed URL) thay vì cho phép tải về tự do.
+
+| Phương án lưu ảnh | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Ảnh nằm trong bảng nghiệp vụ dạng BLOB | Đơn giản lúc đầu | Phình to bảng giao dịch, khó phân quyền xem riêng, sao lưu nặng |
+| ECM / kho đối tượng riêng + tham chiếu | Phân quyền theo hồ sơ, mã hóa và nhật ký xem tách bạch, dễ xóa theo hạn lưu | Thêm một hệ thống phải tích hợp và vận hành |
+| Chỉ giữ điểm số, không giữ ảnh | Rủi ro lộ dữ liệu thấp nhất | Mất bằng chứng khi tranh chấp và khi cơ quan kiểm tra yêu cầu |
+
+### Lỗi hay gặp
+- Chỉ dựa vào một điểm số duy nhất của nhà cung cấp, không có quy tắc nội bộ (số lần thử, thiết bị, danh sách đen) — nhà cung cấp đổi mô hình là toàn bộ cổng đổi hành vi theo.
+- Không giới hạn lần thử: kẻ gian dò ngưỡng tự động, khách thật cũng bấm thử vô tội vạ làm nghẽn hàng đợi duyệt tay.
+- Lưu ảnh trong cùng cơ sở dữ liệu giao dịch hoặc đính kèm trong log: một lần lộ log là lộ khuôn mặt và giấy tờ của hàng nghìn khách.
+- Cho duyệt tự động khi một dịch vụ bên ngoài (đối chiếu giấy tờ, danh sách đen) bị lỗi: nguyên tắc đúng là **fail-closed** với bước an toàn — dịch vụ kiểm tra chết thì chuyển sang hàng đợi người, không tự động cho qua.
+- Không có bước dự phòng ra quầy: khác biệt nhỏ giữa ảnh chụp và ảnh trên giấy tờ (ánh sáng, tuổi tác thay đổi) sẽ chặn một bộ phận khách thật vĩnh viễn.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu triển khai eKYC với khoảng 120.000 hồ sơ mỗi ngày. Tỉ lệ duyệt tự động 78%, 15% được chụp lại tối đa trong hạn lần thử, 7% vào hàng đợi người duyệt. Một đợt tấn công bằng video deepfake ghi sẵn nhắm vào luồng buổi đêm: liveness active thất bại vì động tác được yêu cầu là ngẫu nhiên trong phiên, tỉ lệ qua cổng giảm xuống gần 0; hệ thống tự động siết bằng cách tăng tỉ lệ chuyển hàng đợi duyệt tay trong khung giờ bất thường. Cùng giai đoạn, nhật ký xem ảnh ở ECM cho thấy một tài khoản nhân viên xem ảnh ngoài hồ sơ được phân công nên bị cảnh báo; ngân hàng bổ sung quy tắc chỉ xem được hồ sơ trong hàng đợi của chính mình. Sau 3 tháng, tỉ lệ từ chối nhầm đo bằng khiếu nại giảm khi ngưỡng vùng xám được nới theo từng nhóm điểm ảnh chụp thực tế, trong khi số vụ gian lận bị chặn giữ nguyên.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế eKYC như một chuỗi cổng nối tiếp: OCR và đối chiếu chip giấy tờ, liveness chống người giả, face match 1-1 với khuôn mặt trên giấy tờ, rồi rà soát danh sách đen và tín hiệu thiết bị. Mỗi hồ sơ có máy trạng thái rõ ràng, số lần thử bị giới hạn theo cả thiết bị lẫn số điện thoại, và chỉ khi đạt APPROVED mới gửi lệnh mở tài khoản xuống core với khóa chống trùng. Điểm số ở vùng xám chuyển người duyệt thay vì ép tự động, còn dịch vụ kiểm tra bên ngoài chết thì chuyển hàng đợi chứ không cho qua. Ảnh và chứng từ nằm riêng trong ECM có mã hóa, phân quyền theo hồ sơ và nhật ký mọi lần xem; hệ thống nghiệp vụ chỉ giữ tham chiếu và điểm số. Chống deepfake dựa trên lệnh động tác ngẫu nhiên trong phiên, phát hiện ảnh chụp màn hình và giới hạn lần thử để kẻ gian không dò ngưỡng được."
+
+> Senior tip: Câu hỏi đào sâu hay gặp nhất là "nhà cung cấp eKYC sập thì sao" và "ngưỡng điểm đặt ở đâu". Trả lời tốt: fail-closed về hàng đợi người duyệt cho bước an toàn, và ngưỡng là quyết định cân bằng false accept với false reject được đo bằng dữ liệu thật của ngân hàng, không phải con số mặc định của nhà cung cấp.
+
+> Cụm từ: OCR là máy đọc chữ từ ảnh giấy tờ. Liveness là kiểm tra khuôn mặt trước camera là người thật. Face match 1-1 là so khuôn mặt trực tiếp với đúng một ảnh giấy tờ. ECM là kho hồ sơ điện tử có phân quyền và nhật ký xem.`,
+  follow: [
+    'Nhà cung cấp OCR/liveness bị lỗi vài giờ: luồng eKYC chuyển chế độ gì, khách đang làm dở xử lý ra sao?',
+    'Tỉ lệ chuyển hàng đợi duyệt tay tăng vọt sau khi đổi nhà cung cấp: bạn điều tra và chỉnh ngưỡng thế nào?',
+    'Khách khiếu nại bị từ chối oan: vận hành truy vết một hồ sơ cụ thể từ ảnh đến quyết định bằng cách nào?'
+  ],
+  tags: ['eKYC', 'OCR', 'liveness', 'face match', 'deepfake', 'ECM', 'AML', 'mo tai khoan online'],
+  refs: [
+    { type: 'doc', title: 'NIST SP 800-63B Digital Identity Guidelines', url: 'https://pages.nist.gov/800-63-3/sp800-63b.html' }
+  ]
+}
+,
+{
+  id: 'banking-152',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Đối soát cuối ngày kênh số với core và NAPAS phát sinh lệch (break): phân loại lệch, dùng tài khoản treo suspense thế nào, xử lý và ký duyệt trước khi chốt ngày ra sao?',
+  a: `**Tóm tắt:** Đối soát cuối ngày là việc so ba danh sách độc lập (lệnh kênh số đã gửi, bút toán core đã ghi, file quyết toán từ NAPAS) theo cùng một mã tham chiếu. Phần khớp nhau coi như xong; phần **lệch (break)** được phân loại, đưa vào hàng đợi có chủ sở hữu và hạn xử lý, tiền chênh giữ ở **tài khoản treo suspense** trong lúc điều tra, và ngày nghiệp vụ chỉ được chốt khi các lệch vượt ngưỡng đã có kết luận. Tuyệt đối không tạo bút toán "cân bằng số tròn" để ép sổ khớp.
+
+### Thuật ngữ cần nắm trước
+- **Đối soát (reconciliation)**: so hai (hoặc ba) nguồn ghi cùng một sự thật kinh tế và giải thích mọi khác biệt. Hình ảnh đời thường: sổ bán hàng của cửa hàng so với tiền thực tế trong két và sao kê ngân hàng — ba bên phải khớp nhau từng đồng.
+- **Break (lệch)**: một giao dịch xuất hiện ở một bên mà thiếu ở bên kia, hoặc có ở cả hai bên nhưng khác số tiền. Break không phải là lỗi chắc chắn; có break chỉ là dấu hiệu cần giải thích.
+- **Suspense account (tài khoản treo)**: tài khoản kế toán tạm giữ phần tiền chênh lệch trong lúc chưa rõ phải ghi vào đâu, để sổ cái luôn cân bằng mà không cần bịa lý do. Giống ngăn kéo "tiền chờ xác minh" của kế toán: tiền ở đó có thật, nhưng chưa được tính là doanh thu của ai.
+- **Cut-off (điểm chốt ngày)**: mốc giờ chuyển ngày nghiệp vụ. Lệnh gửi trước mốc tính vào ngày T, sau mốc tính vào ngày T+1, dù đồng hồ lịch có thể vẫn là cùng một ngày dương lịch.
+
+### Ba nguồn dữ liệu, một khóa đối chiếu
+Đối soát ba bên mạnh hơn đối soát hai bên vì một bên lỗi vẫn còn một bên làm chứng:
+1. **Kênh số**: danh sách lệnh đã gửi kèm mã tham chiếu do kênh sinh (referenceId), số tiền, tài khoản nguồn và đích, trạng thái kênh ghi nhận.
+2. **Core**: danh sách bút toán đã ghi sổ kèm cùng mã tham chiếu mà lớp tích hợp đã truyền xuống (xem banking-145/146).
+3. **NAPAS**: file quyết toán (settlement file — danh sách giao dịch liên ngân hàng mà hệ thống chuyển mạch xác nhận đã xử lý trong ngày) kèm mã giao dịch của phía đối tác và trạng thái cuối.
+Khóa ghép nối chuẩn là mã tham chiếu đầu-cuối chạy xuyên suốt ba nguồn. Nếu mỗi nguồn một mã khác nhau và phải dịch qua lại, tỉ lệ ghép tự động giảm mạnh và hàng đợi lệch phình to vì lý do ghép nối, không phải vì tiền thật có vấn đề.
+
+### Phân loại lệch hay gặp và cách đi tiếp
+- **Lệch một phía (chỉ có ở kênh, core không có)**: lệnh có thể bị timeout ở trạng thái chưa rõ mà kênh đã ghi nhầm là thành công, hoặc lệnh bị core từ chối nhưng phản hồi thất lạc. Xử lý: inquiry tra cứu lại core theo mã tham chiếu; core xác nhận không có thì nhả hold (tiền tạm giữ) và sửa trạng thái kênh bằng bút toán ghi nhận kết quả, có người duyệt.
+- **Lệch một phía ngược (core có, kênh không có hoặc còn treo)**: thường là lệnh UNKNOWN đã thành công thật ở core. Xử lý: chốt trạng thái kênh theo core, tiền giữ ở suspense trong lúc chờ hai bên khớp nhau về mặt kế toán.
+- **Cùng có nhưng khác số tiền**: hay do phí, thuế, hoặc tỉ giá bị áp khác nhau giữa các bên. Xử lý: tách phần gốc khớp nhau ra khỏi phần chênh phí/thuế; phần chênh phải có chứng từ giải thích (biểu phí, quy tắc thuế), không được gộp chung một con số cho qua.
+- **Trùng (một lệnh xuất hiện hai lần ở một bên)**: khóa chống trùng ở một chặng bị bỏ qua, hoặc file bị gửi lại. Xử lý: giữ một bản đúng, đảo bản trùng bằng bút toán mới, và truy nguyên nhân vì sao khóa chống trùng không chặn được.
+- **Lệch thời điểm (timing)**: lệnh thuộc ngày T ở một bên nhưng sang T+1 ở bên kia vì qua mốc cut-off hoặc file đến muộn. Đây là lệch "tự lành" sau một ngày nếu bản chất lệnh là đúng; nó vẫn phải nằm trong hàng đợi tới khi ngày sau khớp, không được tự xóa.
+
+~~~seq
+title: Doi soat ba ben va xu ly lech cuoi ngay
+actors: Kenh | Matcher | Core | NAPAS | VanHanh
+Kenh -> Matcher: danh sach lenh ngay T (ref)
+Core -> Matcher: danh sach but toan ngay T (ref)
+NAPAS -> Matcher: file quyet toan ngay T (ref doi tac)
+Matcher -> Matcher: ghep 1-1 theo ref, phan loai khop/lech
+Matcher -> VanHanh: hang doi lech kem phan loai va han xu ly
+VanHanh -> Core: but toan dieu chinh co duyet (reason=break)
+Core --> VanHanh: da ghi, kem ma but toan moi
+Matcher -> Matcher: chay lai doi soat, dong lech da giai thich
+~~~
+
+### Vòng đời xử lý một lệch: có chủ, có hạn, có kết luận
+Một break tốt có đủ bốn thứ: phân loại, người chịu trách nhiệm, hạn xử lý, và kết luận bằng chứng. Hàng đợi lệch thường được chia theo tuổi (aging bucket — nhóm theo số ngày treo):
+- **Mới trong ngày (0-1 ngày)**: phần lớn là lệch thời điểm và lệnh chưa rõ đang chờ inquiry. Tự động chạy lại đối soát sau các đợt bổ sung file.
+- **Treo 1-7 ngày**: phải có người điều tra, liên hệ đối tác nếu cần, ghi nhận nguyên nhân gốc theo nhóm cố định (thời điểm, phí/thuế, lỗi hệ thống, lỗi quy trình, đối tác).
+- **Treo quá hạn quy định nội bộ**: leo thang lên cấp quản lý, và các lệch có giá trị lớn được báo cáo riêng. Mục tiêu quản trị là số ngày treo và tỉ lệ tái diễn, không phải ép số lệch về 0 bằng bút toán thiếu căn cứ.
+Mỗi kết luận đều kết thúc bằng một trong ba dạng: (1) hai bên thực chất khớp, lệch chỉ là thời điểm/mã khác nhau — ghi rõ cách ghép; (2) một bên sai được sửa bằng **bút toán điều chỉnh mới** có tham chiếu tới lệnh gốc và người duyệt thứ hai (maker-checker, xem banking-149); (3) tiền thật còn thiếu/thừa chưa xác định được — tiếp tục giữ ở suspense và leo thang, không tự kết luận.
+
+### Tài khoản treo suspense: đúng cách dùng và lạm dụng
+- **Dùng đúng**: khi core đã ghi tiền nhưng kênh chưa chốt, hoặc ngược lại, phần chênh nằm ở suspense để sổ cái cân bằng trong lúc điều tra. Khoản suspense phải có tuổi và chủ sở hữu như một break bình thường, được báo cáo mỗi ngày.
+- **Lạm dụng nguy hiểm**: đổ mọi lệch vào suspense rồi quên, hoặc dùng suspense như "quỹ cân bằng số tròn" để ngày nào sổ cũng khớp bề mặt. Đây là con đường ngắn nhất tới gian lận kế toán: ai cũng biết số lệch ở đâu nhưng không ai chịu trách nhiệm giải thích.
+- Quy tắc kiểm soát: số dư suspense theo từng lệnh phải truy được về mã tham chiếu gốc, không tồn tại khoản suspense "tổng hợp không rõ lệnh"; cuối tháng số dư suspense phải tiến về 0 hoặc có danh sách cụ thể cho phần còn lại.
+Bút toán điều chỉnh luôn là bút toán **mới, chỉ-thêm-không-sửa** (append-only): bút toán gốc sai vẫn nằm đó, bút toán điều chỉnh ghi ngược kèm lý do và duyệt hai người. Sửa trực tiếp dòng cũ phá vỡ vết kiểm toán và làm đối soát ngày sau không còn gì để so.
+
+### Chốt ngày (sign-off) trước khi mở ngày mới
+Trước khi đóng ngày nghiệp vụ T và mở T+1, quy trình thường gồm các chốt:
+1. Tổng kiểm soát (control total — tổng tiền và số lệnh) của ba nguồn đã đối chiếu; phần khớp đạt tỉ lệ mục tiêu của ngân hàng.
+2. Lệch vượt ngưỡng giá trị hoặc quá tuổi cho phép đều có kết luận hoặc quyết định hoãn có chữ ký (ai chịu trách nhiệm phần còn treo, hạn xử lý tiếp).
+3. Số dư suspense được liệt kê chi tiết, không có khoản không rõ lệnh.
+4. Báo cáo lệch được đưa vào bàn giao ca: đội vận hành ca sau biết chính xác những gì còn treo.
+Nếu không đủ điều kiện, ngày T chưa chốt được: hệ thống có thể vẫn nhận lệnh mới vào ngày T+1 theo quy tắc nghiệp vụ, nhưng báo cáo kế toán của ngày T không được phát hành như thể đã hoàn tất. Chốt ngày vội để kịp tiến độ là nguyên nhân kinh điển của lệch dồn qua nhiều ngày.
+
+### Code: phân loại break bằng quy tắc rõ ràng
+~~~java
+enum BreakType { TIMING, MISSING_IN_CORE, MISSING_IN_CHANNEL, AMOUNT_DIFF, DUPLICATE }
+
+BreakType classify(ChannelRec c, CoreRec k, NapasRec n) {
+    // c/k/n co the null tuy ben nao co ban ghi; ref la khoa tren ca ba nguon.
+    // (Ban ghi trung theo ref duoc phat hien o buoc dung chi muc theo ref, truoc khi vao ham nay.)
+    if (c != null && k != null && c.amount().compareTo(k.amount()) != 0) {
+        return BreakType.AMOUNT_DIFF;   // cung lenh, khac tien: tach phi/thue ra giai thich rieng
+    }
+    if (c != null && k == null) return BreakType.MISSING_IN_CORE;  // inquiry lai truoc khi ket luan
+    if (k != null && c == null) return BreakType.MISSING_IN_CHANNEL; // lenh ngam da thanh cong that
+    return BreakType.TIMING;            // co o hai ben nhung khac ngay nghiep vu, hoac chua co ben NAPAS: doi dot doi soat bo sung truoc khi ket luan
+}
+~~~
+Lưu ý khi phỏng vấn: hàm phân loại chỉ là bước đầu. Giá trị của hệ thống nằm ở hàng đợi xử lý phía sau — phân loại sai thì tự động hóa càng nhanh càng đưa lệch vào hướng xử lý sai.
+
+| Cách xử lý lệch | Khi nào dùng | Rủi ro nếu lạm dụng |
+|---|---|---|
+| Tự động ghép lại sau đợt file/đồng bộ bổ sung | Lệch thời điểm, file đến muộn | Tự xóa lệch thật nếu không có tuổi tối đa |
+| Inquiry với core/đối tác rồi chốt theo bằng chứng | Lệnh chưa rõ, lệch một phía | Kết luận quá sớm khi lệnh còn trong hàng đợi |
+| Bút toán điều chỉnh có duyệt hai người | Một bên sai có chứng từ rõ ràng | Đảo sai lệnh gốc nếu không kèm tham chiếu |
+| Giữ suspense và leo thang | Chưa xác định được bản chất | Quên theo dõi, lệch âm ỉ nhiều tháng |
+| Bút toán cân bằng số tròn không chứng từ | Không bao giờ | Che gian lận, sổ khớp giả — kỷ luật đỏ |
+
+### Lỗi hay gặp
+- Ép khớp bằng bút toán chênh lệch không chứng từ để kịp chốt ngày.
+- Mỗi nguồn dùng một mã tham chiếu khác nhau, tỉ lệ ghép tự động thấp nên vận hành xử lý tay phần lớn số lệnh và bỏ sót lệnh thật.
+- Lệch thời điểm sau một ngày tự đóng mà không kiểm tra lại vào ngày sau.
+- Suspense không có tuổi và chủ sở hữu: số dư treo tăng dần qua các tháng.
+- Chỉ đối soát tổng tiền mà không đối soát từng lệnh: hai lệnh sai ngược nhau triệt tiêu nhau trong tổng và lọt lưới.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu xử lý khoảng 1,4 triệu lệnh mỗi ngày qua kênh số, trong đó liên ngân hàng qua NAPAS chiếm khoảng phần ba. Đối soát ba bên tự động ghép được 99,6% lệnh; khoảng 5.600 break mỗi ngày, chủ yếu là lệch thời điểm quanh mốc cut-off và chênh phí nhỏ. Sau khi thêm tuổi và chủ sở hữu cho từng break, số break treo quá 7 ngày giảm từ 340 xuống 25 trong một quý, và tỉ lệ tái diễn của cùng một nguyên nhân (một job gửi file trùng) giảm về gần 0 sau khi job được gắn khóa chống gửi lại. Một lần file quyết toán đến muộn 3 giờ khiến hàng đợi phình tạm thời lên 40.000 break thời điểm; quy trình chốt ngày hoãn quyết định với các break này sang đợt đối soát bổ sung buổi sáng hôm sau thay vì ép khớp, nên không phát sinh bút toán điều chỉnh sai nào.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đối soát ba bên theo cùng một mã tham chiếu: lệnh kênh gửi, bút toán core và file quyết toán của NAPAS. Lệnh khớp thì đóng, lệnh lệch được phân loại thành thiếu một phía, khác số tiền, trùng, hay chỉ khác ngày nghiệp vụ, rồi vào hàng đợi có chủ sở hữu, hạn xử lý và nhóm tuổi. Tiền chênh trong lúc điều tra nằm ở tài khoản treo suspense truy được về từng lệnh gốc, không phải khoản tổng hợp. Kết luận lệch hoặc là ghép lại được bằng bằng chứng, hoặc sửa bằng bút toán điều chỉnh mới có maker-checker, hoặc tiếp tục treo và leo thang. Ngày nghiệp vụ chỉ chốt khi tổng kiểm soát đã khớp ở tỉ lệ mục tiêu và phần còn treo có người chịu trách nhiệm cùng hạn xử lý. Nguyên tắc tôi giữ cứng: không bao giờ tạo bút toán cân bằng số tròn để ép sổ khớp."
+
+> Senior tip: Khi kể kinh nghiệm đối soát, hãy nói về số ngày treo và tỉ lệ tái diễn của nguyên nhân, không chỉ tỉ lệ khớp. Nhà tuyển dụng ngân hàng đánh giá cao người hiểu rằng mục tiêu là giải thích hết mọi đồng tiền, không phải làm con số lệch biến mất.
+
+> Cụm từ: Break là giao dịch lệch giữa các nguồn cần giải thích. Suspense là tài khoản tạm giữ tiền chênh có truy vết từng lệnh. Control total là tổng số lệnh và tổng tiền dùng để kiểm tra ghép nối. Aging bucket là nhóm break theo số ngày treo.`,
+  follow: [
+    'File NAPAS đến muộn sau giờ chốt ngày: bạn hoãn chốt hay chốt với phần treo, và thông báo cho kế toán thế nào?',
+    'Hai lệnh sai ngược số tiền triệt tiêu nhau trong tổng: đối soát từng lệnh phát hiện ra sao?',
+    'Số dư suspense tăng dần qua 3 tháng: bạn thiết kế kiểm soát để phát hiện trước khi thành vấn đề kiểm toán?'
+  ],
+  tags: ['doi soat', 'reconciliation', 'break', 'suspense', 'NAPAS', 'cut-off', 'channel vs core'],
+  refs: [
+    { type: 'article', title: 'Pattern: Transactional outbox', url: 'https://microservices.io/patterns/data/transactional-outbox.html' }
+  ]
+}
+,
+{
+  id: 'banking-153',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Hạn mức giao dịch theo ngày chịu tải cao (hàng chục nghìn lệnh mỗi giây giờ trả lương): dùng Redis để reserve hạn mức nguyên tử thế nào, tránh race vượt hạn mức và xử lý khi Redis lỗi?',
+  a: `**Tóm tắt:** Sai lầm kinh điển là đọc hạn mức đã dùng rồi tự cộng trong bộ nhớ ứng dụng: hai lệnh song song cùng đọc một con số và cùng cho qua. Cách đúng là **reserve nguyên tử (atomic) trong Redis bằng một script Lua chạy liền mạch**: một lần gọi duy nhất kiểm tra mọi loại hạn mức và giữ chỗ, lệnh nào không giữ được chỗ thì bị từ chối. Trạng thái giữ chỗ nối với vòng đời lệnh: thành công thì xác nhận (confirm), thất bại thì nhả (release), treo thì hết hạn có kiểm soát.
+
+### Thuật ngữ cần nắm trước
+- **Hạn mức theo ngày (daily limit)**: trần tổng tiền một khách được chuyển trong một ngày nghiệp vụ, có thể kèm hạn mức theo kênh (app, web) và theo người nhận mới. Ví dụ trần ngày 500 triệu, trong đó qua kênh app tối đa 200 triệu.
+- **Redis**: kho lưu khóa-giá trị (key-value) nằm phần lớn trong bộ nhớ RAM, trả lời rất nhanh. Hãy tưởng tượng nó như một bảng ghi chú dán trên tường mà mọi máy chủ của ngân hàng cùng đọc và sửa chung một bảng duy nhất.
+- **Race condition (điều kiện đua)**: hai lệnh chạy song song cùng dựa trên một con số cũ rồi cùng hành động, làm kết quả sai. Gặp nhiều nhất vào giờ trả lương khi hàng nghìn lệnh đổ vào cùng lúc.
+- **Reserve / confirm / release**: giữ chỗ hạn mức trước khi gửi lệnh xuống core; gửi thành công thì chốt tiêu dùng; gửi thất bại thì trả lại chỗ đã giữ. Ba động tác này chính là vòng đời của một chỗ giữ xe: giữ chỗ, đỗ xe, hoặc rời đi nhường chỗ.
+
+### Vì sao kiểm tra trong ứng dụng hay trong cơ sở dữ liệu thuần đều chưa đủ
+- **Đếm trong bộ nhớ của từng máy ứng dụng**: hệ thống chạy nhiều instance (nhiều bản sao máy chủ) song song để chịu tải. Mỗi máy chỉ biết phần của mình, cộng dồn lại là thiếu, khách vượt hạn mức dễ dàng.
+- **Khóa dòng trong cơ sở dữ liệu (SELECT ... FOR UPDATE)**: đúng về mặt nguyên tử nhưng mỗi lệnh phải chờ khóa của dòng hạn mức. Với một khách doanh nghiệp trả lương 50.000 lệnh, mọi lệnh xếp hàng vào đúng một dòng và chuỗi chờ làm nghẽn toàn bộ luồng; cơ sở dữ liệu quan hệ cũng không được thiết kế cho hàng chục nghìn thao tác khóa mỗi giây trên cùng một khóa nóng (hot key — khóa được chạm tới liên tục).
+- **Đọc rồi ghi hai bước riêng lẻ**: dù lưu ở đâu, nếu bước đọc và bước cộng không nguyên tử thì vẫn đua nhau. Nguyên tử nghĩa là không lệnh nào xen được vào giữa lúc đang kiểm tra và giữ chỗ.
+
+### Thiết kế khóa Redis và vòng đời giữ chỗ
+Mỗi loại hạn mức là một khóa theo khách và ngày nghiệp vụ, ví dụ khóa gồm mã khách, ngày nghiệp vụ và loại hạn mức. Ngày nghiệp vụ lấy theo quy tắc cut-off (xem banking-028), không lấy ngày dương lịch của máy chủ. Khóa có hạn sống (TTL — time to live, thời gian tự xóa) đặt tới cuối ngày nghiệp vụ, không phải 24 giờ từ lúc tạo: nếu đặt 24 giờ, lệnh lúc 23:30 sẽ giữ chỗ sang ngày mới và làm sai hạn mức hôm sau.
+Vòng đời một lệnh:
+1. **Reserve**: script Lua kiểm tra đồng thời mọi loại hạn mức của lệnh (tổng ngày, theo kênh, theo người nhận mới nếu áp dụng). Đủ điều kiện thì cộng số tiền vào các khóa và ghi vết giữ chỗ theo mã lệnh; thiếu thì không cộng gì cả và trả lý do. Quan trọng: kiểm tra nhiều khóa phải trong một lần chạy nguyên tử duy nhất, nếu kiểm tra từng khóa riêng lẻ ở nhiều lần gọi thì lệnh có thể giữ được một nửa và phải nhả nửa kia, sinh lỗi khó truy.
+2. **Confirm**: core xác nhận thành công thì giữ chỗ chuyển thành tiêu dùng thật (về mặt con số có thể giữ nguyên tổng đã cộng, chỉ đổi trạng thái vết giữ chỗ thành đã chốt theo mã lệnh để không cộng trùng).
+3. **Release**: core từ chối hoặc đảo giao dịch thì trừ lại đúng số tiền đã giữ, theo đúng mã lệnh. Release phải idempotent (gọi lại mấy lần cũng như một lần): dùng mã lệnh làm khóa chống trừ hai lần, vì thông điệp release có thể bị gửi lại khi mạng chập.
+4. **Hết hạn giữ chỗ**: lệnh treo ở trạng thái chưa rõ (UNKNOWN, xem banking-146) giữ chỗ có giới hạn thời gian; job giải phóng sau hạn quy định chỉ khi inquiry ở core đã kết luận lệnh không thành công, tránh nhả sớm rồi lệnh thật lại xuất hiện sau.
+
+~~~seq
+title: Reserve han muc nguyen tu bang Redis Lua
+actors: App | Redis | Core
+App -> Redis: Lua reserve (cust, ngayT, so tien, ma lenh)
+Redis -> Redis: kiem tra moi loai han muc trong 1 lan nguyen tu
+Redis --> App: giu cho thanh cong hoac tu choi kem han muc con lai
+App -> Core: gui lenh chuyen tien (ma lenh)
+Core --> App: thanh cong hoac that bai
+App -> Redis: confirm neu thanh cong, release neu that bai
+Redis -> Redis: doi trang thai vet giu cho theo ma lenh
+~~~
+
+### Code: script Lua nguyên tử và phía Java gọi nó
+~~~text
+-- Reserve nguyen tu: chi khi VAT (vuot han muc) chua xay ra moi duoc cong
+-- KEYS = cac khoa han muc cua lenh nay
+-- ARGV[1] = so tien (don vi nho nhat), ARGV[2] = ma lenh, ARGV[3] = TTL toi cuoi ngay (giay),
+-- ARGV[4..] = han muc cua tung KEY, theo dung thu tu KEYS
+if redis.call('EXISTS', 'hold:' .. ARGV[2]) == 1 then
+  return {2, 'DUPLICATE'}                   -- lenh nay da giu cho roi, khong cong lai
+end
+for i = 1, #KEYS do
+  local used = tonumber(redis.call('GET', KEYS[i]) or '0')
+  local limit = tonumber(ARGV[i + 3])          -- han muc tuong ung KEY thu i
+  if used + tonumber(ARGV[1]) > limit then
+    return {0, KEYS[i], used}                   -- tu choi, khong cong gi ca
+  end
+end
+for i = 1, #KEYS do
+  redis.call('INCRBY', KEYS[i], ARGV[1])        -- cong so tien vao tung khoa
+  redis.call('EXPIRE', KEYS[i], ARGV[3])        -- TTL toi cuoi ngay nghiep vu
+end
+redis.call('SET', 'hold:' .. ARGV[2], ARGV[1], 'NX', 'EX', ARGV[3])
+return {1, 'OK'}
+~~~
+~~~java
+// Lua chạy trong Redis theo cơ chế đơn luồng của Redis: trong lúc script
+// đang chạy, không lệnh Redis nào khác chen vào. Đó là lý do Lua đúng ở đây.
+Object result = redis.execute(reserveScript, limitKeys, amount, txnId, ttlToEndOfDay,
+        dailyLimit, channelLimit); // han muc truyen theo dung thu tu limitKeys
+// DUPLICATE (ma 2): lan goi truoc da reserve nhung response bi mat -> khong cong lai,
+// tiep tuc xuong core voi cung txnId (core cung chong trung theo ma nay, banking-146).
+if (!isReserved(result) && !isDuplicate(result)) {
+    // Tra loi khach: vuot han muc nao, con lai bao nhieu. Khong goi xuong core.
+    throw new LimitExceeded(reasonOf(result));
+}
+try {
+    CoreResult r = coreClient.transfer(command);       // lenh ghi tien 1 lan (banking-146)
+    if (r.success()) limitStore.confirm(txnId);        // giu cho -> tieu dung that
+    else limitStore.release(txnId);                    // nha cho, idempotent theo txnId
+} catch (TimeoutUnknown e) {
+    // Chua ket luan duoc: giu nguyen cho, de job inquiry giai quyet sau.
+}
+~~~
+Hai chi tiết hay mất điểm khi trình bày: (1) script Lua phải ngắn và không gọi mạng bên ngoài, vì Redis đơn luồng bận chạy script thì mọi lệnh khác phải chờ; (2) phía gọi phải đặt timeout ngắn cho Redis, vì Redis chậm mà giữ lệnh chuyển tiền chờ lâu sẽ cộng dồn với ngân sách timeout đầu-cuối (xem banking-145).
+
+### Khi Redis lỗi hoặc mất dữ liệu: fail-open hay fail-closed?
+Redis lưu trong bộ nhớ nên khi sập/mạch điện mất, dữ liệu chưa kịp ghi xuống đĩa có thể mất một phần. Nếu hệ thống coi Redis là nguồn sự thật duy nhất thì mất dữ liệu đồng nghĩa hạn mức quay về đầu ngày — khách chuyển vượt trần mà hệ thống không biết. Cách phòng thủ thường dùng kết hợp:
+- **Redis là tầng tăng tốc và giữ chỗ tức thời, cơ sở dữ liệu lõi là nguồn sự thật**: khi Redis lên lại, dựng lại hạn mức đã dùng từ sổ lệnh trong ngày theo mã lệnh, hoặc chuyển sang chế độ kiểm tra chậm trên cơ sở dữ liệu cho tới khi dựng xong.
+- **Chính sách khi Redis chết**: với lệnh rủi ro cao (số tiền lớn, người nhận mới) thì fail-closed (từ chối hoặc xếp hàng chờ) vì vượt hạn mức bằng tiền thật đắt hơn chậm vài phút; với tra cứu thì fail-open đọc từ nguồn chậm hơn. Không có đáp án một chiều đúng cho mọi loại lệnh, phải nêu rõ chính sách theo loại.
+- **Sao chép Redis (replication/cluster)**: bản sao ở máy khác nhận dữ liệu theo luồng bất đồng bộ, giảm thời gian mất dữ liệu nhưng không loại bỏ hoàn toàn; kèm theo cần quy trình dựng lại từ sổ lệnh như trên cho tình huống xấu nhất.
+
+### Khóa nóng và cách chịu tải
+Một tài khoản doanh nghiệp trả lương cuối tháng tạo ra hàng chục nghìn lệnh chạm cùng một khóa hạn mức. Với Redis đơn luồng theo từng mảnh dữ liệu (shard — mảnh được phân theo khóa), khóa nóng dồn toàn bộ tải vào một nút. Giảm tải bằng cách: chia nhỏ thao tác (reserve theo lô file lương thay vì từng lệnh khi nghiệp vụ cho phép), hoặc giữ hạn mức của khách nóng đó bằng cơ chế khóa phân tán riêng. Ngược lại, tải phân tán đều trên hàng triệu khách cá nhân thì Redis phát huy đúng thế mạnh: mỗi lệnh vài phép toán bộ nhớ, độ trễ tính bằng phần nghìn giây.
+
+| Phương án giữ hạn mức | Tính nguyên tử | Tải chịu được | Điểm yếu chính |
+|---|---|---|---|
+| Đếm trong bộ nhớ từng máy ứng dụng | Không (mỗi máy một phần) | Cao giả tạo | Vượt hạn mức khi chạy nhiều instance |
+| Khóa dòng cơ sở dữ liệu | Có | Thấp trên khóa nóng | Xếp hàng chờ khóa, nghẽn giờ cao điểm |
+| Redis + script Lua reserve | Có, trong một lần chạy | Cao, độ trễ thấp | Mất dữ liệu khi Redis sập nếu không dựng lại từ sổ |
+| Redis cho giữ chỗ + cơ sở dữ liệu là nguồn sự thật | Có | Cao | Phức tạp hơn, cần job dựng lại và chính sách fail rõ ràng |
+
+### Lỗi hay gặp
+- Kiểm tra hạn mức bằng đọc giá trị rồi cộng ở tầng ứng dụng (hai bước riêng), dù có dùng Redis vẫn đua nhau.
+- Kiểm tra từng loại hạn mức ở nhiều lần gọi riêng lẻ: lệnh giữ được chỗ ở một loại, bị từ chối ở loại khác, phần đã giữ không được nhả sạch.
+- Đặt TTL 24 giờ thay vì tới cuối ngày nghiệp vụ: chặn nhầm khách đầu ngày sau.
+- Release không idempotent: thông điệp nhả bị gửi lại làm hạn mức bị trừ hai lần, khách vượt trần mà không ai biết.
+- Coi Redis là nguồn sự thật duy nhất, không có cách dựng lại sau sự cố mất dữ liệu.
+- Không có job xử lý giữ chỗ treo của lệnh UNKNOWN: mỗi lệnh treo âm thầm ăn mất hạn mức tới cuối ngày.
+
+### Ví dụ đời thực
+Ngân hàng hư cấu Đại Phát xử lý đợt trả lương cuối tháng: khoảng 30.000 lệnh mỗi giây ở đỉnh điểm trong 10 phút, trong đó một khách doanh nghiệp lớn chiếm 18.000 lệnh chạm cùng một khóa hạn mức. Trước khi đổi thiết kế, hệ thống kiểm tra hạn mức bằng khóa dòng cơ sở dữ liệu phát sinh 240 vụ vượt hạn mức trong một đợt lương (vì một số đường đi bỏ sót khóa) và độ trễ chờ khóa lên tới 2 giây. Sau khi chuyển sang reserve nguyên tử bằng Lua với release idempotent theo mã lệnh, số vụ vượt hạn mức về 0 trong 6 đợt lương liên tiếp, độ trễ p95 của bước kiểm tra hạn mức giảm còn 4 mili giây. Một lần Redis mất điện ở một trung tâm dữ liệu, hệ thống dựng lại hạn mức trong ngày từ sổ lệnh trong 7 phút và tạm fail-closed với lệnh lớn trong thời gian đó; không khách nào vượt được trần trong sự cố.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi giữ hạn mức ngày bằng reserve nguyên tử trong Redis: một script Lua kiểm tra đồng thời mọi loại hạn mức và cộng tiền giữ chỗ trong một lần chạy duy nhất, nên dù hàng chục nghìn lệnh đổ vào cùng lúc cũng không lệnh nào xen giữa bước đọc và bước cộng được. Lệnh thành công thì confirm giữ chỗ thành tiêu dùng, thất bại thì release theo mã lệnh với tính idempotent, lệnh chưa rõ thì giữ chỗ trong hạn và để job inquiry xử lý. Redis ở đây là tầng giữ chỗ tức thời, còn sổ lệnh trong cơ sở dữ liệu mới là nguồn sự thật: Redis sập thì dựng lại hạn mức trong ngày từ sổ, và trong lúc chờ dựng xong thì fail-closed với lệnh rủi ro cao. Khóa được đặt theo ngày nghiệp vụ với TTL tới cuối ngày, không phải 24 giờ. Tôi cũng nêu rõ giới hạn: một khóa hạn mức của khách doanh nghiệp trả lương là điểm nóng cần xử lý riêng theo lô hoặc theo cơ chế khóa riêng."
+
+> Senior tip: Câu đào sâu hay nhất là "Redis mất dữ liệu thì hạn mức tính lại thế nào". Trả lời rằng Redis là nguồn sự thật duy nhất là câu trả lời của người chưa vận hành hệ thống tiền thật qua sự cố; hãy luôn có đường dựng lại từ sổ lệnh và chính sách fail theo mức rủi ro.
+
+> Cụm từ: Reserve là giữ chỗ hạn mức trước khi gửi lệnh. Nguyên tử là không lệnh nào chen được vào giữa lúc kiểm tra và ghi. Hot key là khóa bị chạm liên tục tạo nghẽn. TTL là thời gian tự xóa của khóa tới cuối ngày nghiệp vụ. Idempotent là gọi lại nhiều lần cho kết quả như một lần.`,
+  follow: [
+    'Một lệnh giữ chỗ được ở hạn mức tổng nhưng bị từ chối ở hạn mức kênh: script Lua phải đảm bảo điều gì để không giữ lại một nửa?',
+    'Redis mất toàn bộ dữ liệu giữa ngày trả lương: quy trình dựng lại hạn mức và chính sách với lệnh đang bay dở thế nào?',
+    'Khách doanh nghiệp trả lương chạm một khóa nóng: bạn giảm tải điểm nóng bằng những cách nào?'
+  ],
+  tags: ['han muc', 'Redis', 'Lua', 'atomic', 'reserve', 'race condition', 'hot key', 'fail-closed'],
+  refs: [
+    { type: 'doc', title: 'Scripting with Lua', url: 'https://redis.io/docs/latest/develop/programmability/eval-intro/' }
+  ]
+}
+,
+{
+  id: 'banking-154',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tích hợp BPM (Business Process Management) cho luồng duyệt khoản vay: máy quy trình, task cho người duyệt, SLA, trường hợp hồ sơ thiếu giấy tờ và giải ngân chỉ sau khi duyệt thế nào?',
+  a: `**Tóm tắt:** Luồng duyệt khoản vay là một quy trình dài ngày có nhiều người tham gia, chờ đợi hồ sơ và nhiều nhánh quyết định, không thể nhồi hết vào vài câu lệnh if-else trong mã nguồn. **BPM (Business Process Management — quản lý quy trình nghiệp vụ)** là hệ thống chuyên chạy các quy trình như vậy: nó giữ trạng thái của từng hồ sơ ở đâu, việc nào đang chờ ai, quá hạn chưa, và chỉ khi quy trình đạt trạng thái đã duyệt mới gửi lệnh giải ngân xuống core.
+
+### Thuật ngữ cần nắm trước
+- **BPM engine (máy quy trình)**: phần mềm chạy quy trình đã vẽ sẵn, tự lưu trạng thái từng hồ sơ và đánh thức bước tiếp theo khi có sự kiện. Hình ảnh đời thường: hệ thống xếp hàng ở bệnh viện giữ phiếu của bạn đang ở quầy nào, đến lượt ai, quá giờ hẹn chưa.
+- **BPMN (ký hiệu quy trình)**: ngôn ngữ vẽ quy trình chuẩn bằng hình hộp, mũi tên và cổng rẽ nhánh, để nghiệp vụ và kỹ thuật cùng đọc một bản vẽ.
+- **Process instance (thể hiện quy trình)**: một hồ sơ khoản vay cụ thể đang chạy trên máy quy trình, có mã riêng và trạng thái riêng, sống qua nhiều ngày.
+- **User task (task cho người)**: bước phải chờ con người xử lý, ví dụ nhân viên thẩm định xem hồ sơ. Máy quy trình tạo một việc trong hộp thư công việc (worklist) và chờ, kể cả chờ qua đêm hay qua cuối tuần.
+- **External task / callback**: bước gọi hệ thống ngoài (chấm điểm tín dụng, tra cứu lịch sử nợ) rồi chờ kết quả trả về mới đi tiếp, thay vì bắt quy trình phải đứng chờ đồng bộ trong một lần gọi.
+
+### Vì sao khoản vay cần máy quy trình, không phải if-else trong service
+Luồng cho vay điển hình kéo dài nhiều ngày: tiếp nhận hồ sơ, kiểm tra đủ giấy tờ, chấm điểm, thẩm định thủ công, phê duyệt theo thẩm quyền tăng dần theo số tiền, ký hợp đồng, giải ngân. Trong thời gian đó hồ sơ ngủ phần lớn thời gian chờ người. Nếu viết bằng mã nguồn thuần, ta phải tự lưu trạng thái, tự đánh thức khi có người xử lý, tự đếm hạn và tự gửi thông báo nhắc — đó chính là việc của máy quy trình, và tự viết lại một máy quy trình thiếu tính năng là nguồn lỗi âm thầm. Ngoài ra nghiệp vụ thay đổi quy trình thường xuyên (thêm một bước kiểm tra, đổi thẩm quyền); với BPMN, thay đổi nằm trên bản vẽ và được phiên bản hóa, còn mã nguồn bị xáo trộn mỗi lần đổi là chuyện chắc chắn.
+
+### Luồng chuẩn của một hồ sơ vay
+1. **Tiếp nhận và kiểm tra tính đầy đủ**: hệ thống đối chiếu danh mục giấy tờ theo loại khoản vay; thiếu thì quay về trạng thái chờ bổ sung kèm danh sách thiếu cụ thể, có hạn bổ sung.
+2. **Tra cứu và chấm điểm**: gọi hệ thống chấm điểm tín dụng và tra cứu lịch sử quan hệ nợ; kết quả về dưới dạng điểm và cờ cảnh báo, không tự động từ chối ở bước này trừ khi nghiệp vụ quy định cứng.
+3. **Thẩm định thủ công (user task)**: nhân viên được giao hồ sơ trong hộp thư việc, xem hồ sơ điện tử (ECM) đính kèm, bổ sung ý kiến, đề xuất hạn mức và chọn chuyển tiếp hoặc từ chối kèm lý do.
+4. **Phê duyệt theo thẩm quyền**: số tiền càng lớn càng lên cấp cao hơn, giống nguyên tắc nhiều cấp ký ở doanh nghiệp. Một người không được tự duyệt hồ sơ mình đã thẩm định ở cấp phê duyệt cuối nếu quy định tách bạch nhiệm vụ yêu cầu.
+5. **Hoàn thiện hợp đồng và giải ngân**: chỉ khi trạng thái cuối là APPROVED, máy quy trình mới gửi lệnh giải ngân xuống core bằng một sự kiện duy nhất có khóa chống trùng. Giải ngân thất bại thì quy trình đi nhánh xử lý lỗi, không được gửi lại mù quáng.
+
+~~~seq
+title: BPM dieu phoi duyet khoan vay va giai ngan
+actors: App | BPM | Credit | Mail | Core
+App -> BPM: nop ho so vay (ref=L1)
+BPM -> BPM: kiem tra du giay to theo loai vay
+BPM --> App: thieu giay to, yeu cau bo sung (han 7 ngay)
+App -> BPM: bo sung ho so day du
+BPM -> Credit: cham diem + tra lich su no
+Credit --> BPM: diem kem co canh bao
+BPM --> Mail: giao viec tham dinh (user task)
+Mail -> BPM: de xuat han muc, chuyen phe duyet
+BPM -> BPM: kiem tra tham quyen theo so tien
+BPM -> Core: lenh giai ngan (chi khi APPROVED, ref=L1)
+Core --> BPM: ket qua giai ngan
+BPM --> App: thong bao ket qua cho khach
+~~~
+
+### SLA, nhắc việc và leo thang: phần máy quy trình làm thay con người
+- **Timer (đồng hồ) gắn với từng bước**: mỗi bước chờ đều có hạn, ví dụ bổ sung giấy tờ 7 ngày, thẩm định 2 ngày làm việc. Hết hạn thì máy quy trình tự chuyển trạng thái: nhắc khách/nhân viên, leo thang lên quản lý phụ trách, hoặc đóng hồ sơ nếu nghiệp vụ quy định hết hạn coi như rút hồ sơ.
+- **Vào đúng hộp thư của đúng người**: việc thẩm định chỉ hiện với người có vai trò phù hợp và hồ sơ chưa ai nhận; nhận việc phải ghi vết ai-nhận-lúc-nào để tránh hai người cùng xử lý một hồ sơ.
+- **Nhẹ tải cho vận hành**: quản lý xem được hồ sơ nào đang kẹt ở bước nào, quá hạn bao lâu, mà không phải truy vấn nhật ký rời rạc của từng hệ thống.
+
+### Điểm kỹ thuật hay được hỏi sâu
+- **Quy trình sống lâu và chịu khởi động lại**: trạng thái của hàng chục nghìn hồ sơ đang chờ nằm trong kho của máy quy trình; máy chủ khởi động lại không làm mất hồ sơ nào vì trạng thái được lưu bền (persistent), không nằm trên bộ nhớ tiến trình.
+- **Phiên bản hóa quy trình**: khi nghiệp vụ đổi bản vẽ giữa chừng, hồ sơ đang chạy giữ nguyên phiên bản cũ tới khi kết thúc, hồ sơ mới vào dùng phiên bản mới. Nếu ép mọi hồ sơ đang chạy nhảy sang bản vẽ mới giữa chừng, một hồ sơ đang ở bước thẩm định có thể bị đưa về bước đã qua hoặc mất việc chờ.
+- **Gọi hệ thống ngoài bằng mẫu chờ kết quả**: bước chấm điểm gửi yêu cầu rồi quy trình ngủ; hệ thống chấm điểm trả kết quả về bằng sự kiện mang mã hồ sơ, máy quy trình đánh thức đúng hồ sơ đó. Kết quả đến chậm hay đến thừa hai lần đều phải xử lý được: thừa thì bỏ qua lần sau theo mã sự kiện, chậm thì đồng hồ SLA vẫn chạy và leo thang đúng hẹn.
+- **Giải ngân là cánh cửa một chiều có khóa**: lệnh giải ngân chỉ được gửi đúng một lần cho một hồ sơ ở trạng thái APPROVED bằng khóa chống trùng theo mã hồ sơ. BPM điều phối, core là nơi ghi tiền thật; timeout ở lệnh giải ngân xử lý như banking-146 (trạng thái chưa rõ, inquiry tra cứu), không gửi lại lệnh mới.
+
+### Code: chốt chặn không cho ghi đè quyết định duyệt
+~~~java
+// Ham phat su kien giai ngan: chi dung khi quy trinh da o trang thai APPROVED
+void onProcessApproved(ProcessApprovedEvent e) {
+    // Chot nguyen tu tai DB bang 1 cau UPDATE ... WHERE status='APPROVED' (rang buoc duy nhat
+    // theo processRef): chi lan chuyen APPROVED -> DISBURSING dau tien moi duoc gui lenh.
+    // Guard duoc tao o trang thai APPROVED khi quy trinh duyet xong.
+    if (!disbursementRepo.claimForDisbursement(e.processRef())) {
+        return; // chua APPROVED hoac da co lan khac giai ngan: khong gui lan 2 (can ghi log de doi soat)
+    }
+    coreClient.disburse(e.processRef(), e.amount()); // gui 1 lan, timeout -> UNKNOWN (banking-146)
+}
+~~~
+Điểm cần nhấn khi nói: chốt chặn nằm ở phía hệ thống tiền (core và lớp tích hợp), không chỉ nằm trong quy trình. Nếu chỉ quy trình biết luật mà core sẵn sàng nhận lệnh giải ngân từ bất kỳ ai gọi tới, hệ thống vẫn có cửa gian lận.
+
+| Cách điều phối duyệt vay | Ưu điểm | Nhược điểm |
+|---|---|---|
+| If-else trong mã nguồn service | Đơn giản lúc đầu, ít hệ thống mới | Tự viết lại máy trạng thái, đồng hồ, hộp thư việc; đổi quy trình phải sửa code và kiểm thử lại |
+| Máy quy trình BPM/BPMN | Trạng thái, SLA, nhắc việc, phiên bản quy trình có sẵn; nghiệp vụ cùng đọc bản vẽ | Thêm hệ thống phải vận hành và đào tạo; bản vẽ sai vẫn chạy sai rất ngăn nắp |
+| Bảng trạng thái tự xây trong cơ sở dữ liệu | Kiểm soát sâu, không thêm sản phẩm | Mọi tính năng (timer, leo thang, phiên bản) đều tự xây và tự chịu lỗi |
+
+### Lỗi hay gặp
+- Quy trình chạy song song tự do nhưng lệnh giải ngân không có chốt chặn ở core: một sự kiện thừa hay một lần gọi nhầm là tiền thật đi ra.
+- Đổi bản vẽ quy trình áp cho cả hồ sơ đang chạy khiến hồ sơ kẹt ở bước không còn tồn tại.
+- Bước gọi hệ thống ngoài dùng gọi đồng bộ chờ lâu trong lần gọi của khách: máy quy trình bị giữ treo, hồ sơ dừng mà không ai biết chấm điểm đang chờ ở đâu.
+- Không đặt hạn cho bước chờ bổ sung giấy tờ: hồ sơ treo vô hạn, số liệu tồn đọng phình to và khách bỏ đi không dấu vết.
+- Cùng một nhân viên vừa thẩm định vừa phê duyệt cuối vượt thẩm quyền vì hộp thư việc không kiểm tra tách bạch nhiệm vụ.
+- Xem ECM như thư mục đính kèm lỏng lẻo: người duyệt không truy được giấy tờ gốc, quyết định dựa trên bản sao do khách tự tải.
+
+### Ví dụ đời thực
+Ngân hàng hư cấu Sông Hồng tiếp nhận khoảng 8.000 hồ sơ vay mỗi tháng qua kênh số. Trước khi dùng BPM, hồ sơ nằm trong hộp thư email của từng nhân viên: thời gian duyệt trung bình 9 ngày, khoảng 12% hồ sơ quá hạn bổ sung giấy tờ mà không ai nhắc, và một vụ giải ngân thừa hai lần suýt xảy ra do nhân viên bấm gửi lại khi màn hình treo. Sau khi chuyển sang máy quy trình có timer và hộp thư việc: thời gian duyệt trung bình giảm còn 3,5 ngày, hồ sơ quá hạn được leo thang tự động, và lệnh giải ngân được chốt bằng khóa theo mã hồ sơ nên bấm gửi lại không tạo lệnh thứ hai. Điểm quan trọng nhất theo đánh giá nội bộ là quản lý lần đầu tiên nhìn thấy toàn bộ hồ sơ đang kẹt ở bước nào trên một màn hình duy nhất.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng BPM để điều phối luồng duyệt khoản vay vì đây là quy trình dài ngày, nhiều người và nhiều lần chờ. Máy quy trình giữ trạng thái từng hồ sơ, tạo việc thẩm định vào hộp thư của đúng vai trò, gắn đồng hồ SLA cho từng bước chờ và tự leo thang khi quá hạn. Bước chấm điểm được gọi theo mẫu gửi yêu cầu rồi chờ sự kiện trả về theo mã hồ sơ, không bắt khách chờ đồng bộ. Phê duyệt đi theo thẩm quyền tăng dần theo số tiền và tách bạch người thẩm định với người duyệt cuối. Giải ngân là điểm chốt cứng: chỉ gửi một lần từ trạng thái đã duyệt với khóa chống trùng theo mã hồ sơ, và core cũng tự kiểm tra trạng thái đó chứ không tin hoàn toàn vào quy trình. Khi nghiệp vụ đổi bản vẽ, hồ sơ đang chạy giữ phiên bản cũ tới khi xong, hồ sơ mới vào dùng bản mới."
+
+> Senior tip: Câu hỏi đào sâu kinh điển là "đổi quy trình khi đang có hồ sơ chạy dở thì làm sao" và "giải ngân hai lần bị chặn ở đâu". Trả lời được hai câu này bằng phiên bản hóa và chốt chặn phía core là đã phân biệt người từng vận hành quy trình tiền thật với người chỉ vẽ sơ đồ.
+
+> Cụm từ: BPM là hệ thống chạy và giữ trạng thái quy trình nghiệp vụ. BPMN là ngôn ngữ vẽ quy trình chuẩn. User task là bước chờ con người xử lý trong hộp thư việc. Process instance là một hồ sơ đang chạy trên máy quy trình. SLA là thời hạn xử lý cam kết cho từng bước.`,
+  follow: [
+    'Hồ sơ đang chạy ở phiên bản quy trình cũ, nghiệp vụ đổi bản vẽ mới: ai dùng bản nào và chuyển đổi diễn ra ra sao?',
+    'Hệ thống chấm điểm trả kết quả chậm hai ngày: đồng hồ SLA của bước thẩm định tính từ lúc nào?',
+    'Nhân viên bấm giải ngân hai lần do màn hình treo: những chốt chặn nào ngăn tiền đi hai lần?'
+  ],
+  tags: ['BPM', 'BPMN', 'khoan vay', 'phe duyet', 'SLA', 'user task', 'giai ngan', 'ECM'],
+  refs: [
+    { type: 'doc', title: 'BPMN 2.0 Specification', url: 'https://www.bpmn.org/' }
+  ]
+}
+,
+{
+  id: 'banking-155',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Thông báo biến động số dư tới khách (push/SMS/email) qua Kafka: làm sao đảm bảo không mất thông báo và không gửi trùng, khi exactly-once đầu-cuối thực chất là gì?',
+  a: `**Tóm tắt:** Thông báo biến động số dư là bài toán hai đầu đều nguy hiểm: gửi mất là khách không biết tiền đi đâu, gửi trùng là khách hoảng vì tưởng trừ tiền hai lần. Đáp số thực tế không phải exactly-once kỳ diệu mà là **giao ít nhất một lần (at-least-once) cộng chống trùng ở phía gửi**: bút toán ghi sổ và sự kiện thông báo được ghi cùng một giao dịch vào bảng outbox, đẩy lên Kafka, phía tiêu thụ gửi cho khách theo từng kênh kèm bảng chống trùng theo mã sự kiện, và một đợt đối soát hằng giờ giữa sổ bút toán với nhật ký gửi để bắt phần còn sót.
+
+### Thuật ngữ cần nắm trước
+- **Biến động số dư**: mỗi lần tiền vào ra tài khoản (chuyển khoản, thanh toán, thu phí) đều sinh một thông báo cho khách biết số dư vừa thay đổi bao nhiêu. Đây là thông báo nghiệp vụ, không phải quảng cáo.
+- **Kafka**: hệ thống hàng đợi sự kiện phân tán. Hãy tưởng tượng nó như băng chuyền thư của toàn ngân hàng: bên ghi sổ bỏ thư vào băng chuyền, nhiều người nhận khác nhau đứng dọc băng chuyền lấy thư của mình mà không giẫm chân nhau. Thuật ngữ con cần biết: **topic** là dòng băng chuyền theo loại thư, **partition** là làn trong dòng (thư cùng một tài khoản nên vào cùng làn để giữ thứ tự), **broker** là máy giữ băng chuyền, **consumer** là người đứng lấy thư, **offset** là dấu mốc đã lấy tới đâu của từng người lấy, **dead letter queue (DLQ)** là khay thư hỏng để xử lý tay thay vì tắc cả băng chuyền.
+- **Outbox**: bảng trong cùng cơ sở dữ liệu với bút toán, ghi sự kiện cần gửi ngay trong giao dịch ghi sổ. Sau đó một tiến trình riêng đọc bảng này và đẩy lên Kafka. Hình ảnh: viết thư và dán tem ngay tại bàn kế toán, thay vì ghi sổ xong mới nhớ chạy đi gửi thư.
+- **At-least-once / exactly-once**: at-least-once là bảo đảm thư được giao ít nhất một lần, có thể trùng; exactly-once là giao đúng một lần. Câu hỏi phỏng vấn kiểm tra việc bạn có phân biệt được hai thứ này ở từng chặng hay không.
+
+### Vì sao "ghi sổ xong mới gửi Kafka" làm mất thông báo
+Lỗi kinh điển có tên **dual write (ghi hai nơi không cùng giao dịch)**: ứng dụng ghi bút toán vào cơ sở dữ liệu, commit thành công, rồi mới gọi Kafka gửi sự kiện. Nếu tiến trình chết, mạng chập hoặc Kafka lỗi đúng khoảng giữa hai thao tác, tiền đã vào sổ mà thông báo không bao giờ tồn tại ở đâu cả, và không ai biết là thiếu. Ngược lại nếu gửi Kafka trước khi commit cơ sở dữ liệu mà giao dịch sau đó rollback, khách nhận thông báo về một biến động chưa từng xảy ra. Cách ra đúng là outbox: một giao dịch cơ sở dữ liệu duy nhất ghi cả bút toán lẫn dòng sự kiện trong bảng outbox; giao dịch thành công thì cả hai cùng có, thất bại thì cả hai cùng không. Tiến trình chuyển tiếp (relay) đọc dòng chưa gửi và đẩy lên Kafka, đánh dấu đã gửi sau khi Kafka xác nhận. Tiến trình này chết giữa chừng thì dòng vẫn còn trong bảng và được gửi lại ở lần chạy sau — đó là nguồn của trùng, sẽ xử lý ở phía tiêu thụ.
+
+### Hàng đợi Kafka giữ thứ tự cho cùng một tài khoản
+Thông báo biến động mà đến ngược thứ tự là thảm họa trải nghiệm: khách thấy "−50 triệu, số dư còn 120 triệu" trước, vài giây sau lại thấy "+200 triệu" của lệnh trước đó. Kafka chỉ đảm bảo thứ tự trong phạm vi một partition, nên khóa phân vùng (partition key) phải là mã tài khoản: mọi sự kiện của cùng một tài khoản vào cùng một làn và được tiêu thụ theo đúng thứ tự ghi. Đánh đổi: một tài khoản doanh nghiệp phát sinh rất nhiều sự kiện sẽ tạo điểm nóng trên một làn, chấp nhận được vì thứ tự đúng quan trọng hơn tốc độ cho loại thông báo này.
+
+### Phía tiêu thụ: gửi được, chống trùng được, hỏng có chỗ cách ly
+Consumer nhận sự kiện từ Kafka, trước khi gửi cho khách phải kiểm tra **bảng chống trùng (dedup)** theo cặp mã sự kiện và kênh gửi (event_id + channel). Khách nhận đồng thời push và SMS cho cùng một biến động là thiết kế chủ đích, nên chống trùng phải tính theo từng kênh, không phải theo sự kiện chung chung.
+Thứ tự thao tác trong bước gửi quyết định mất hay trùng:
+- Commit offset (dấu mốc đã xử lý) **trước** khi gửi: nếu chết sau commit mà trước khi gửi, thông báo mất.
+- Commit offset **sau** khi gửi: nếu chết sau khi gửi mà trước commit, Kafka giao lại sự kiện và khách có thể nhận trùng — nhưng có bảng chống trùng nên lần hai bị chặn trước khi tới khách.
+Kết luận đúng về mặt kỹ thuật: chọn commit sau, chấp nhận giao lại, và biến bước gửi thành idempotent bằng bảng chống trùng. Exactly-once đầu-cuối ở đây là hệ quả của "giao ít nhất một lần + xử lý chống trùng", không phải một nút bật trong Kafka cho toàn bộ hành trình tới điện thoại khách. Kafka có cơ chế giao dịch cho producer và consumer trong nội bộ Kafka (exactly-once bên trong cụm), nhưng chặng cuối tới nhà cung cấp push/SMS nằm ngoài Kafka, không ai hứa được đúng một lần ở chặng đó.
+Gửi thất bại (thuê bao tắt máy kéo dài, số đã bị khóa, token push hết hạn) thì thử lại theo số lần và khoảng giãn có giới hạn, quá giới hạn đưa vào DLQ để vận hành xem xét; token thiết bị hết hạn thì xóa token đó khỏi danh sách gửi của khách, tránh lặp lại lỗi vĩnh viễn.
+
+~~~seq
+title: Bien dong so du tu ghi so den thong bao khach
+actors: Ledger | Outbox | Kafka | Notify | Khach
+Ledger -> Outbox: ghi but toan + su kien trong 1 transaction
+Outbox -> Kafka: relay day su kien (key=tai khoan)
+Kafka -> Notify: giao su kien theo thu tu trong partition
+Notify -> Notify: kiem tra dedup (event_id + kenh)
+Notify --> Khach: push/SMS bien dong + so du moi
+Notify -> Kafka: commit offset sau khi gui xong
+Kafka -> Notify: giao lai neu chua commit (chong trung chan)
+~~~
+
+### Code: relay outbox và consumer chống trùng theo đúng thứ tự
+~~~java
+// Relay: doc dong chua gui, day len Kafka theo ma tai khoan de giu thu tu.
+for (OutboxRow row : outboxRepo.findUnsentBatch(500)) {
+    kafka.send("balance.changed", row.accountId(), row.event()).get(); // cho broker ack truoc
+    outboxRepo.markSent(row.eventId()); // chi danh dau sau khi Kafka xac nhan
+}
+
+// Consumer: buoc gui thanh idempotent bang bang chong trung theo event + kenh
+void onBalanceChanged(BalanceChangedEvent e) {
+    for (Channel ch : channelsOf(e.customerId())) {
+        if (dedupRepo.alreadySent(e.eventId(), ch)) continue; // da gui thanh cong lan truoc: bo qua
+        dedupRepo.markIntent(e.eventId(), ch);                // tao ban ghi PENDING truoc khi gui
+        try {
+            senderFor(ch).send(e);                            // push hoac SMS
+            dedupRepo.markSent(e.eventId(), ch);              // gui thanh cong: chuyen PENDING -> SENT
+        } catch (SendFailed ex) {
+            dedupRepo.clearIntent(e.eventId(), ch);           // gui loi: cho phep thu lai
+            retryOrDlq(e, ch);                                // qua so lan -> DLQ xu ly tay
+        }
+    }
+    // offset chi commit o day, sau khi moi kenh da xu ly xong
+}
+~~~
+Lưu ý thứ tự trong code: đánh dấu ý định gửi ở trạng thái PENDING trước khi gọi nhà mạng, và chỉ chuyển sang SENT sau khi gửi thành công. Nếu tiến trình chết giữa chừng, bản ghi vẫn ở PENDING (chưa tính là đã gửi) nên lần giao lại của Kafka hoặc job đối soát sẽ gửi bù, thay vì bị chặn nhầm; đánh đổi là một cửa sổ trùng cực hẹp khi nhà mạng đã nhận nhưng tiến trình chết trước khi kịp ghi SENT — chấp nhận cửa sổ này vì mất thông báo nặng hơn trùng, và đó cũng là lý do không thể hứa exactly-once đầu-cuối ở chặng này.
+
+### Đối soát thông báo: lưới cuối bắt phần còn sót
+Dù thiết kế tốt đến đâu vẫn cần một job đối soát hằng giờ (hoặc theo lô ngắn) giữa hai danh sách: bút toán biến động số dư trong sổ và nhật ký thông báo đã gửi thành công theo từng kênh. Lệch thiếu thì gửi bù từ chính sự kiện gốc trong outbox (đã có đủ thông tin để gửi lại); lệch thừa (gửi hai lần cho cùng kênh) gần như không xảy ra nhờ bảng chống trùng, xuất hiện là tín hiệu phải điều tra cấu hình. Chỉ số vận hành cần theo dõi: tỉ lệ thiếu sau đối soát bù, độ trễ từ ghi sổ tới khách nhận, dung lượng DLQ. Mục tiêu thực tế đáng tin là thiếu sót về 0 sau đối soát bù, không phải hứa không bao giờ có sự cố ở chặng cuối.
+
+| Điểm chốt | Lỗi nếu bỏ qua | Cách thiết kế đúng |
+|---|---|---|
+| Ghi sổ và phát sự kiện | Dual write làm mất hoặc sinh thông báo ma | Outbox trong cùng transaction với bút toán |
+| Thứ tự theo tài khoản | Khách nhận biến động ngược thứ tự | Partition key là mã tài khoản trên Kafka |
+| Commit offset | Trước khi gửi thì mất, sau khi gửi thì trùng | Commit sau khi gửi + bảng chống trùng |
+| Gửi tới nhà mạng/push | Không ai đảm bảo đúng một lần ở chặng cuối | Idempotent theo event + kênh, retry có giới hạn, DLQ |
+| Lưới an toàn cuối | Sự cố hiếm âm thầm mất thông báo hàng loạt | Đối soát sổ bút toán với nhật ký gửi, gửi bù |
+
+### Lỗi hay gặp
+- Ghi cơ sở dữ liệu xong mới gửi Kafka (dual write): mất thông báo âm thầm khi tiến trình chết đúng khe hở.
+- Commit offset trước khi gửi để "tránh trùng": đổi trùng lấy mất, mất thông báo là lỗi nặng hơn với ngân hàng.
+- Chống trùng chỉ theo sự kiện mà quên theo kênh: khách bật cả push lẫn SMS bị chặn mất một kênh, hoặc ngược lại trùng trong cùng kênh.
+- Không đặt khóa phân vùng theo tài khoản: thông báo về cùng một tài khoản đến ngược thứ tự.
+- Retry vô hạn một sự kiện hỏng (số điện thoại đã bỏ): tắc consumer và chậm mọi thông báo phía sau trong cùng partition.
+- Không có đối soát bù: sai sót hiếm nhưng hàng loạt trong đêm không ai phát hiện tới khi khách khiếu nại.
+
+### Ví dụ đời thực
+Ngân hàng hư cấu Vạn Thịnh xử lý khoảng 2 triệu biến động số dư mỗi ngày, phát sinh thông báo push và SMS. Trước outbox, một đợt bảo trì cơ sở dữ liệu ban đêm làm mất khoảng 0,2% thông báo của một khung giờ (khoảng 300 thông báo trong một đêm có 150.000 biến động) và khách khiếu nại "tiền về mà không thấy thông báo". Sau khi chuyển sang outbox cộng consumer chống trùng và đối soát bù hằng giờ: thông báo thiếu sau đối soát bù về 0 trong 90 ngày liên tiếp, tỉ lệ giao trùng bị chặn ở bảng dedup vào khoảng 0,3% số sự kiện (đều là lần giao lại do commit offset muộn), và độ trễ p95 từ ghi sổ tới khách nhận push là vài giây. Một lần token push của một phiên bản app cũ hết hạn hàng loạt đưa DLQ phình lên 20.000 dòng trong một giờ; vận hành xóa token hết hạn theo lô và DLQ trở lại bình thường mà không mất thông báo nghiệp vụ nào vì SMS vẫn gửi song song.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không hứa exactly-once đầu-cuối vì chặng cuối tới nhà cung cấp push và SMS nằm ngoài Kafka. Thiết kế của tôi là giao ít nhất một lần cộng chống trùng: bút toán và sự kiện thông báo ghi cùng một transaction vào bảng outbox, relay đẩy lên Kafka với khóa phân vùng là mã tài khoản để giữ thứ tự theo từng tài khoản. Phía consumer commit offset sau khi gửi xong và biến bước gửi thành idempotent bằng bảng chống trùng theo cặp mã sự kiện và kênh, nên lần giao lại của Kafka bị chặn trước khi tới khách. Gửi lỗi thật thì thử lại có giới hạn rồi vào DLQ, token hết hạn bị xóa theo lô. Cuối cùng có job đối soát hằng giờ giữa sổ bút toán và nhật ký gửi để gửi bù phần thiếu. Tôi đo hiệu quả bằng ba số: thiếu sót sau đối soát bù, tỉ lệ trùng bị chặn, và độ trễ từ ghi sổ tới khách nhận."
+
+> Senior tip: Khi bị hỏi "Kafka exactly-once rồi sao gửi trùng được", hãy tách rõ exactly-once trong nội bộ Kafka với hành trình tới thiết bị khách. Người trả lời phân biệt được từng chặng giao hàng và chốt commit offset ở đâu là người đã vận hành hệ thống thông báo tiền thật.
+
+> Cụm từ: Outbox là bảng ghi sự kiện cùng transaction với bút toán. At-least-once là giao ít nhất một lần, có thể trùng. Offset là dấu mốc consumer đã xử lý tới đâu. DLQ là hàng đợi thư hỏng xử lý tay. Idempotent là xử lý lại cho kết quả như một lần.`,
+  follow: [
+    'Commit offset trước hay sau khi gửi SMS: bạn chọn phía nào và vì sao với thông báo tiền?',
+    'Một tài khoản doanh nghiệp sinh sự kiện dày đặc làm nóng một partition: bạn xử lý điểm nóng mà vẫn giữ thứ tự thế nào?',
+    'DLQ phình trong một giờ vì token push hết hạn: quy trình vận hành xử lý ra sao cho không mất thông báo thật?'
+  ],
+  tags: ['thong bao bien dong', 'Kafka', 'outbox', 'at-least-once', 'dedup', 'DLQ', 'offset', 'exactly-once'],
+  refs: [
+    { type: 'doc', title: 'Apache Kafka Documentation', url: 'https://kafka.apache.org/documentation.html' },
+    { type: 'article', title: 'Pattern: Transactional outbox', url: 'https://microservices.io/patterns/data/transactional-outbox.html' }
+  ]
+}
+,
+{
+  id: 'banking-156',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Di chuyển kênh số cũ (monolith J2EE, một gói triển khai duy nhất) sang microservice không downtime: chiến lược chuyển dần, chia dữ liệu, chuyển lưu lượng và đường lui thế nào?',
+  a: `**Tóm tắt:** Không có phương án chuyển đổi kênh số cũ sang microservice không downtime nào là một cú nhảy cuối tuần. Cách làm đúng là **strangler fig (cây siết cổ — dựng hệ mới bao quanh hệ cũ rồi rút dần chức năng)**: đặt một cổng định tuyến trước hệ cũ, chuyển từng năng lực nhỏ ít rủi ro trước (thông báo, tra cứu số dư), chạy song để đối chiếu kết quả, rồi mới tới chuyển tiền; dữ liệu chuyển theo nguyên tắc mở rộng rồi thu hẹp, và mỗi bước đều có tiêu chí tiến/lui đo được. Đường lui phải sống ít nhất tới khi năng lực mới ổn định đủ lâu, không phải gỡ ngay sau ngày chuyển.
+
+### Thuật ngữ cần nắm trước
+- **Monolith (kiến trúc đơn khối)**: toàn bộ ứng dụng đóng trong một gói triển khai duy nhất, chạy trên một tiến trình; sửa một chỗ phải kiểm thử và phát hành lại toàn bộ. Hãy tưởng tượng một tòa nhà mà mọi phòng dùng chung một cầu dao điện và một đường ống nước.
+- **J2EE (Java 2 Platform, Enterprise Edition)**: nền tảng Java doanh nghiệp đời cũ (nay là Jakarta EE), nền của nhiều monolith ngân hàng được viết cách đây hơn một thập niên. Mã nguồn thường dính chặt vào framework và máy chủ ứng dụng cũ.
+- **Microservice (vi dịch vụ)**: ứng dụng tách thành nhiều dịch vụ nhỏ độc lập theo năng lực nghiệp vụ, mỗi dịch vụ triển khai và mở rộng riêng. Đánh đổi là phải trả giá bằng độ phức tạp phân tán: mạng, dữ liệu riêng, quan sát phân tán.
+- **Strangler fig**: đặt hệ mới bao quanh hệ cũ giống dây siết quấn quanh thân cây; từng phần của cây cũ chết dần và được thay bằng cấu trúc mới, cây chính không bao giờ bị chặt một lần.
+- **Shadow traffic (lưu lượng bóng)**: sao chép lưu lượng thật gửi sang hệ mới chỉ để so kết quả, không trả kết quả của hệ mới cho khách. Gương chiếu hậu của việc chuyển đổi.
+- **Expand-contract (mở rộng rồi thu hẹp)**: thay đổi cấu trúc dữ liệu theo ba nhịp: thêm cấu trúc mới cạnh cấu trúc cũ, chuyển và đồng bộ dữ liệu, cuối cùng mới xóa cấu trúc cũ khi không còn ai dùng.
+
+~~~flow
+title: Chuyen doi kenh so cu theo strangler fig
+dir: TB
+gw[Canh cong dinh tuyen] -> old[Monolith cu: chuyen tien, tra luong]
+gw -> notify[Thong bao (moi)]
+gw -> balance[Tra cuu so du (moi)]
+gw -> pay[Chuyen tien (moi, chuyen sau cung)]
+old -> dbold[(Du lieu cu)]
+balance -> dbold
+pay -> ledger[Ghi so qua lop tich hop core]
+~~~
+
+### Vì sao "viết lại toàn bộ rồi cắt một đêm" luôn thất bại với kênh số
+Ba lý do khiến big-bang (chuyển đổi một lần toàn bộ) là canh bạc thua:
+1. **Ngân hàng số không có khung đêm trống**: khách giao dịch 24/7, không có khoảng dừng đủ dài để cắt và chạy lại nếu có lỗi.
+2. **Nghiệp vụ ẩn trong mã cũ**: monolith 10 năm chứa vô số quy tắc chỉ tồn tại trong mã nguồn và trí nhớ nhân viên cũ (mốc cut-off ngầm, ngoại lệ phí cho nhóm khách đặc biệt). Viết lại từ tài liệu sẽ thiếu các quy tắc này, và thiếu được phát hiện bằng tiền thật của khách.
+3. **Kiểm thử toàn bộ thay đổi cùng lúc**: khi hệ mới lỗi vào ngày đầu, khó biết lỗi do chức năng nào. Chuyển từng năng lực cho phép khoanh vùng và dừng đúng phần hỏng.
+
+### Lộ trình chuyển theo năng lực, từ ít rủi ro tới nguy hiểm nhất
+Thứ tự chuyển nên đi từ chức năng chỉ-đọc và không giữ tiền trước:
+- **Thông báo biến động**: ít rủi ro nhất vì gửi thừa/thiếu có đối soát bù được (xem banking-155). Đây là năng lực để đội ngũ luyện tập toàn bộ quy trình chuyển đổi trên quy mô nhỏ.
+- **Tra cứu số dư và lịch sử**: chỉ đọc, chạy shadow đối chiếu kết quả với monolith trên cùng một yêu cầu; lệch số liệu được điều tra trước khi khách thấy. Đọc từ bản sao dữ liệu được đồng bộ dần.
+- **Khởi tạo lệnh và hàng đợi**: nhận lệnh, kiểm tra hạn mức (banking-153), hold tiền, rồi gửi xuống core qua lớp tích hợp cũ cho tới khi lớp mới đủ tin cậy.
+- **Chuyển tiền ghi sổ** chuyển sau cùng, vì đây là nơi sai một đồng là sự cố tiền thật. Trước đó phải có đối soát song song giữa kết quả hai hệ trong nhiều tuần.
+Mỗi năng lực đi qua cùng một cửa kiểm soát: chạy shadow, chuyển phần trăm lưu lượng nhỏ tăng dần (canary — thả thử một tỉ lệ nhỏ), theo dõi chỉ số lỗi và độ trễ so với hệ cũ, đạt ngưỡng mới tăng tỉ lệ tiếp. Tiêu chí dừng và quay lui được viết trước khi bắt đầu, không phải thương lượng trong đêm sự cố.
+
+~~~seq
+title: Chuyen luu luong theo ty le co duong lui
+actors: Khach | Gateway | Monolith | ServiceMoi | DoiSoat
+Khach -> Gateway: lenh tra cuu so du
+Gateway -> Monolith: nhan 100% (giai doan shadow)
+Gateway -> ServiceMoi: ban sao shadow khong dung ket qua
+ServiceMoi --> DoiSoat: ket qua de so sanh
+DoiSoat -> DoiSoat: lech vuot nguong thi dung chuyen doi
+Gateway -> ServiceMoi: 5% khach that (canary)
+ServiceMoi --> Khach: ket qua that + theo doi loi/do tre
+Gateway -> Monolith: tu dong lui 0% neu vuot nguong loi
+~~~
+
+### Chia dữ liệu: phần khó nhất của chuyển đổi
+Tách dịch vụ mà vẫn dùng chung một cơ sở dữ liệu và bảng của monolith thì chỉ là chia mã nguồn, chưa chia hệ thống. Đường đi bền thường gồm:
+- **Đồng bộ dữ liệu thay đổi (CDC — change data capture)**: đọc nhật ký thay đổi của cơ sở dữ liệu cũ và phát thành sự kiện, dịch vụ mới xây bản sao phục vụ đọc của mình. Ưu điểm: cơ sở dữ liệu cũ không phải sửa nhiều trong giai đoạn đầu; nhược điểm: độ trễ đồng bộ và phải xử lý sự kiện đến ngoài thứ tự.
+- **Ghi kép có điều tiết (dual write)**: ứng dụng ghi vào cả hai nơi. Dễ hiểu nhưng lỗi kinh điển là ghi được một nơi rồi chết giữa đường, hai nơi lệch nhau không có bằng chứng để biết nơi nào đúng. Nếu dùng dual write thì bắt buộc có outbox và job đối soát hai chiều.
+- **Đổi quyền sở hữu theo từng bảng**: một bảng chỉ do đúng một dịch vụ ghi sau khi chuyển; các dịch vụ khác đọc qua API hoặc sự kiện. Chuyển quyền sở hữu là cột mốc không quay lui được dễ dàng nên đặt sau cùng cho từng bảng.
+- **Session và trạng thái đăng nhập**: monolith cũ thường giữ phiên đăng nhập trong bộ nhớ tiến trình. Chuyển sang nhiều máy chủ buộc phải chuyển phiên ra kho dùng chung (ví dụ Redis) hoặc dùng token tự chứa thông tin xác thực, nếu không khách bị đăng xuất ngẫu nhiên theo máy chủ trả lời.
+
+### Cổng định tuyến, kiểm thử hợp đồng và quan sát
+- **Cổng định tuyến (gateway)** là nơi duy nhất quyết định một yêu cầu đi hệ cũ hay hệ mới, theo tỉ lệ, theo nhóm khách (khách nội bộ trước, khách thật sau), hoặc theo từng chức năng. Mọi đường lui đều là thao tác cấu hình ở cổng này, không cần phát hành lại ứng dụng.
+- **Kiểm thử hợp đồng (contract test)**: dịch vụ mới cam kết đầu vào/đầu ra với các bên gọi nó bằng kiểm thử tự động chạy trong đường ống phát hành. Thiếu lớp này, thay đổi nhỏ ở một dịch vụ phá vỡ dịch vụ anh em ở lần phát hành kế tiếp.
+- **Quan sát đủ để ra quyết định**: mỗi bước chuyển cần chỉ số lỗi, độ trễ và tỉ lệ lệch dữ liệu của cả hai hệ trên cùng một bảng điều khiển. Không đo được thì không chuyển lưu lượng thật.
+
+### Lỗi hay gặp
+- Chuyển đổi một lần toàn bộ vào dịp cuối tuần và phát hiện hệ mới thiếu quy tắc ngầm vào sáng thứ Hai.
+- Chia dịch vụ nhưng vẫn dùng chung bảng ghi của monolith: thay đổi một dịch vụ vẫn phải kiểm thử toàn bộ như cũ.
+- Dual write không outbox, không đối soát: hai nơi dữ liệu lệch nhau âm thầm nhiều tuần.
+- Gỡ đường lui ngay sau khi chuyển 100% lưu lượng: một lỗi chỉ xuất hiện theo mùa (ngày lương, cuối tháng) quay lại khi đường lui đã bị xóa.
+- Chuyển chức năng ghi tiền trước khi đối soát song song đủ lâu: sai lệch chỉ phát hiện qua khiếu nại của khách.
+- Đánh giá thành công bằng tiến độ phát hành thay vì bằng chỉ số khách hàng (lỗi giao dịch, độ trễ, tỉ lệ khiếu nại) của hệ mới so với hệ cũ.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu bắt đầu chuyển kênh số từ monolith J2EE sang dịch vụ mới trong 9 tháng. Tháng 1-2 chuyển thông báo biến động (khoảng 2 triệu sự kiện mỗi ngày), luyện tập quy trình canary và đường lui trên lưu lượng thật. Tháng 3-5 chuyển tra cứu số dư: shadow trong 6 tuần phát hiện 0,4% yêu cầu lệch do một quy tắc làm tròn phí chỉ tồn tại trong mã cũ; quy tắc được port sang hệ mới và lệch về gần 0 trước khi chuyển khách thật. Tháng 6-9 chuyển khởi tạo lệnh và cuối cùng là chuyển tiền theo canary 5%-25%-50%, mỗi mốc giữ tối thiểu 2 tuần quan sát. Một đợt canary 25% bị tự động quay lui về monolith khi tỉ lệ timeout tăng gấp đôi trong giờ trả lương; nguyên nhân là bể kết nối của dịch vụ mới đặt quá nhỏ, được sửa và chuyển lại sau một tuần. Tổng thời gian xảy ra một lần quay lui có kiểm soát như vậy, thay vì một sự cố diện rộng. Sau chuyển đổi, thời gian phát hành một tính năng nhỏ giảm từ theo chu kỳ tháng của monolith xuống theo tuần, và đội ngũ vận hành được 3 dịch vụ độc lập thay vì một tiến trình duy nhất.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chuyển kênh số cũ sang microservice bằng strangler fig chứ không viết lại một lần: trước hệ cũ đặt một cổng định tuyến, chuyển từng năng lực theo thứ tự rủi ro tăng dần, bắt đầu từ thông báo rồi tra cứu số dư chỉ đọc, khởi tạo lệnh và cuối cùng là chuyển tiền ghi sổ. Mỗi năng lực đi qua shadow traffic để đối chiếu kết quả, rồi canary tăng dần theo tỉ lệ với tiêu chí tiến và quay lui viết trước, và đường lui ở cổng định tuyến được giữ cho tới khi năng lực mới ổn định qua ít nhất một chu kỳ nghiệp vụ như ngày lương. Dữ liệu chuyển bằng đồng bộ thay đổi từ cơ sở dữ liệu cũ sang bản sao của dịch vụ mới, có đối soát hai chiều, và quyền sở hữu từng bảng chuyển sau cùng. Phiên đăng nhập được rút khỏi bộ nhớ tiến trình để nhiều máy chủ trả lời được cùng một khách. Tôi đánh giá chuyển đổi bằng chỉ số khách hàng của hệ mới so hệ cũ — tỉ lệ lỗi, độ trễ, tỉ lệ khiếu nại — chứ không bằng số dịch vụ đã tách xong."
+
+> Senior tip: Câu đào sâu của lead là "đường lui giữ bao lâu" và "quy tắc ngầm trong mã cũ phát hiện bằng cách nào". Trả lời mạnh: giữ đường lui ít nhất qua một chu kỳ cao điểm đầy đủ của nghiệp vụ, và dùng shadow traffic đối chiếu từng đồng để moi quy tắc ngầm ra trước khi khách thật phát hiện thay bạn.
+
+> Cụm từ: Strangler fig là dựng hệ mới bao quanh hệ cũ rồi rút dần từng phần. Shadow traffic là gửi bản sao lưu lượng sang hệ mới chỉ để đối chiếu, không dùng kết quả. Canary là chuyển một tỉ lệ nhỏ lưu lượng thật để quan sát. CDC là đồng bộ dữ liệu bằng nhật ký thay đổi. Expand-contract là thêm cấu trúc mới, đồng bộ, rồi mới xóa cấu trúc cũ.`,
+  follow: [
+    'Dịch vụ mới chuyển 100% lưu lượng được hai tuần thì lỗi chỉ xuất hiện vào ngày lương: đường lui còn dùng được không?',
+    'Quy tắc làm tròn phí chỉ có trong mã cũ: shadow traffic phát hiện và xử lý thế nào trước khi chuyển khách thật?',
+    'Hai dịch vụ mới vẫn đọc bảng của monolith để chạy cho kịp tiến độ: nợ kỹ thuật này tích lũy rủi ro gì?'
+  ],
+  tags: ['migration', 'strangler fig', 'monolith', 'microservice', 'canary', 'shadow traffic', 'CDC', 'khong downtime'],
+  refs: [
+    { type: 'doc', title: 'Strangler Fig Application', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' }
   ]
 }
 );
