@@ -20539,14 +20539,15 @@ Với màn hình danh sách chỉ đọc, tôi trả DTO projection thay vì ent
   a: `**Tóm tắt:** Second-level cache (L2) của Hibernate chỉ xóa khỏi cache (invalidate) khi dữ liệu được ghi qua cùng SessionFactory của ứng dụng. Ghi từ bên ngoài (ETL, script SQL, dịch vụ khác chia sẻ DB) không xóa khỏi cache L2 ⇒ ứng dụng phục vụ dữ liệu cũ, đôi khi vĩnh viễn. Khi dữ liệu có thể bị viết bởi hệ thống khác, hãy hạn chế L2, dùng Spring Cache với TTL ngắn làm lưới an toàn, hoặc không cache.
 
 ### Cơ chế xóa khỏi cache của L2
-~~~text
-Ứng dụng A (Hibernate L2)        CSDL PostgreSQL        ETL / script SQL
-     |                                  |                   |
-     |-- UPDATE product (qua Hibernate)->|
-     |                                  |-- UPDATE product ->|
-     |  L2 bị xóa cache cho product     |  L2 KHÔNG biết       |
-     |                                  |                      |
-     |-- SELECT product -> đọc L2 (mới) |-- SELECT product -> đọc L2 (cũ!)
+~~~seq
+title: Ghi ngoài Hibernate không xóa cache L2
+actors: App A | PostgreSQL | ETL
+App A -> PostgreSQL: UPDATE product qua Hibernate
+App A -> App A: Hibernate xóa cache L2 của product
+App A -> App A: SELECT product, đọc L2 (mới)
+ETL -> PostgreSQL: UPDATE product bằng script SQL
+App A -> App A: L2 không hay biết, vẫn giữ bản cũ
+App A -> App A: SELECT product, đọc L2 (bản cũ)
 ~~~
 Hibernate xóa khỏi cache vùng của entity khi flush qua EntityManager/Session của nó. Native SQL, JDBC, hoặc trình khách khác không đi qua Hibernate ⇒ L2 không bị xóa cache ⇒ dữ liệu cũ đến khi bản cache hết thời gian (nếu có TTL) hoặc vĩnh viễn ({{READ_ONLY}} không tự hết hạn).
 
@@ -22795,22 +22796,21 @@ Hệ thống điện tử thanh toán đối soát 50 triệu giao dịch/ngày.
 Module = một **package root** (ví dụ {{com.example.order}}, {{com.example.payment}}) chứa code nội bộ + **named interface** (package {{..api}} hoặc class annotated {{@NamedInterface}}) là **điểm truy cập công khai**. Module khác chỉ được phụ thuộc vào named interface, **không** được truy cập class nội bộ ({{internal}}, {{impl}}, {{repository}}...).
 
 Cấu trúc điển hình:
-~~~text
-com.example
-├── order
-│   ├── api              <-- named interface (public API)
-│   │   ├── OrderService.java
-│   │   └── OrderDto.java
-│   ├── internal         <-- private (không được module khác dùng)
-│   │   ├── OrderServiceImpl.java
-│   │   └── OrderRepository.java
-│   └── OrderModule.java (optional, @NamedInterface trên class này)
-├── payment
-│   ├── api
-│   └── internal
-└── inventory
-    ├── api
-    └── internal
+~~~flow
+title: Cấu trúc module Spring Modulith
+dir: TB
+root((com.example)) -> order[order]
+root -> payment[payment]
+root -> inventory[inventory]
+order -> orderApi[api: OrderService.java, OrderDto.java]
+order -> orderInt[internal: riêng tư]
+orderInt -> orderImpl[OrderServiceImpl.java]
+orderInt -> orderRepo[OrderRepository.java]
+order -> orderMod[OrderModule.java (@NamedInterface)]
+payment -> payApi[api: named interface]
+payment -> payInt[internal: riêng tư]
+inventory -> invApi[api: named interface]
+inventory -> invInt[internal: riêng tư]
 ~~~
 
 ### 2. {{ApplicationModules.verify()}} – kiểm tra boundary

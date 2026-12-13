@@ -233,12 +233,13 @@ Bạn là quản lý quán cà phê, cầm danh sách hội viên và muốn bi�
 3. Nếu không tìm thấy, điều kiện NOT EXISTS là TRUE và khách được giữ. Điều kiện EXISTS chỉ trả TRUE/FALSE, **không bao giờ UNKNOWN**, nên NULL không phá được kết quả.
 4. Với bảng lớn, optimizer có thể đổi sang Hash Anti Join: băm toàn bộ {{orders.customer_id}} một lần rồi dò. Vì sao: rẻ hơn khi phần lớn khách phải kiểm tra.
 
-~~~text
-customers        orders.customer_id = {1, 2, NULL}
-id=1  → NOT EXISTS? có đơn       → loại
-id=3  → NOT EXISTS? không có đơn → GIỮ
-NOT IN với id=3: 3<>1 TRUE, 3<>2 TRUE, 3<>NULL UNKNOWN
-               → TRUE AND TRUE AND UNKNOWN = UNKNOWN → LOẠI (sai!)
+~~~flow
+title: NOT EXISTS giữ khách chưa có đơn
+dir: TB
+orders[(orders.customer_id: 1, 2, NULL)] -> chk{Khách id=3 có đơn?}
+chk -> keep[NOT EXISTS đúng: id=3 không có đơn]: không có đơn
+chk -> drop[id=1, 2 đã có đơn]: có đơn
+src[NOT IN: 3<>NULL UNKNOWN] -> wrong[loại id=3 (sai)]
 ~~~
 
 ### Ba cách viết
@@ -344,15 +345,14 @@ Hình dung bạn kiểm kê hoá đơn của cả năm. **WHERE** giống việc
 5. **Window functions**, rồi **SELECT** (tính biểu thức, đặt alias). Vì sao alias không dùng được trong WHERE: alias sinh ra ở bước này, sau WHERE.
 6. **DISTINCT → ORDER BY → LIMIT**: định dạng kết quả cuối cùng; ORDER BY chạy sau SELECT nên dùng được alias.
 
-~~~text
-1.000.000 dòng orders cả năm
-   │ WHERE tháng 3          → còn 85.000 dòng
-   ▼
-GROUP BY customer_id     → 12.000 nhóm (SUM từng nhóm)
-   │ HAVING SUM > 1 triệu   → còn 900 nhóm
-   ▼
-SELECT / ORDER BY        → 900 dòng kết quả
-(nếu lọc tháng ở HAVING: 1.000.000 dòng phải đi qua bước gom nhóm)
+~~~flow
+title: Thứ tự logic WHERE trước HAVING
+dir: TB
+src[1.000.000 dòng orders cả năm] -> where[WHERE tháng 3: còn 85.000 dòng]
+where -> group[GROUP BY customer_id: 12.000 nhóm]
+group -> having[HAVING SUM > 1 triệu: còn 900 nhóm]
+having -> sel[SELECT/ORDER BY: 900 dòng kết quả]
+where -> warn[Lọc tháng ở HAVING (sai): gom 1.000.000]
 ~~~
 
 ### Ví dụ kinh điển: doanh thu tháng 3
@@ -443,12 +443,14 @@ Giống bảng xếp hạng "3 bàn thắng đẹp nhất của mỗi cầu th�
 3. **Lọc ở lớp ngoài**: window function chạy sau WHERE nên phải lọc {{rn <= 3}} ở CTE ngoài.
 4. **Khách ít giao dịch**: partition chỉ có 2 dòng thì chỉ có rn 1, 2 ⇒ trả 2 dòng, không cần xử lý đặc biệt.
 
-~~~text
-customer 7: amount 500, 300, 300, 200, 100
-ROW_NUMBER : 1,   2,   3,   4,   5   → rn<=3 : 3 dòng (đúng)
-RANK       : 1,   2,   2,   4,   5   → <=3   : 3 dòng (may mắn)
-DENSE_RANK : 1,   2,   2,   3,   4   → <=3   : 4 dòng (sai)
-customer 9: amount 80, 50            → rn<=3 : 2 dòng
+~~~flow
+title: Top 3: ROW_NUMBER so với RANK, DENSE_RANK
+dir: TB
+amt[Khách 7: 500, 300, 300, 200, 100] -> which{Hàm đánh số nào?}
+which -> rn[ROW_NUMBER: 1,2,3,4,5 lấy 3 dòng]: đúng
+which -> rank[RANK: 1,2,2,4,5 lấy 3 dòng]: may mắn
+which -> dense[DENSE_RANK: 1,2,2,3,4 lấy 4 dòng]: sai
+amt -> cust9[Khách 9: 80, 50: rn<=3 lấy 2 dòng]: ít giao dịch hơn
 ~~~
 
 ### Vì sao ROW_NUMBER là lựa chọn đúng
@@ -649,12 +651,15 @@ Hình dung một hàng người xếp hàng mua vé, mỗi người cầm vé s�
 4. **GROUP BY user_id, key**: mỗi nhóm là một streak; {{MIN}} là ngày bắt đầu, {{MAX}} ngày kết thúc, {{COUNT}} độ dài.
 5. **Chọn streak dài nhất** bằng ROW_NUMBER theo độ dài giảm dần.
 
-~~~text
-ngày : 1  2  3  _  5  6  _  _  9
-rn   : 1  2  3     4  5        6
-ngày-rn: 0 0  0     1  1        3
-        └─island A─┘ └─B──┘    └C┘
-        dài 3        dài 2      dài 1   → streak dài nhất = 3
+~~~flow
+title: Gaps and Islands: ngày trừ rn gom island
+dir: TB
+days[Ngày: 1, 2, 3, 5, 6, 9] -> rn[Rn: 1, 2, 3, 4, 5, 6]
+rn -> key[Key ngày - rn: 0, 0, 0, 1, 1, 3]
+key -> islA[Island A: key 0, ngày 1-3, dài 3]
+key -> islB[Island B: key 1, ngày 5-6, dài 2]
+key -> islC[Island C: key 3, ngày 9, dài 1]
+islA -> best[Streak dài nhất: 3 ngày]
 ~~~
 
 ### Nguyên lý: tại sao trừ row_number ra được island
@@ -927,12 +932,15 @@ Giống việc tìm toàn bộ con cháu trong gia phả: bạn bắt đầu t�
 - **BOM (Bill of Materials)**: cây cấu thành sản phẩm từ linh kiện và linh kiện con.
 
 ### Minh hoạ các vòng lặp
-~~~text
-5 (Điện tử)                     vòng 0 (anchor): {5}            path {5}
-├── 12 (Điện thoại)             vòng 1: con của {5}   → {12, 13}
-│   └── 40 (Ốp lưng)            vòng 2: con của {12,13} → {40, 41}
-└── 13 (Laptop)                 vòng 3: con của {40,41} → {} → DỪNG
-    └── 41 (Balo laptop)        path của 40 = {5,12,40}
+~~~flow
+title: Recursive CTE duyệt cây category từ gốc 5
+dir: TB
+root((5 Điện tử)) -> n12((12 Điện thoại)): vòng 1
+root -> n13((13 Laptop)): vòng 1
+n12 -> n40((40 Ốp lưng)): vòng 2, path 5-12-40
+n13 -> n41((41 Balo laptop)): vòng 2
+n40 -> stop{Không còn con: dừng ở vòng 3}
+n41 -> stop
 ~~~
 
 ### Recursive CTE cơ bản
@@ -1053,12 +1061,16 @@ Hãy tưởng tượng quầy gửi xe: nhân viên muốn "nếu xe chưa có v
 3. Nếu trùng với dòng **đang bị transaction khác ghi dở**, lệnh **chờ** transaction kia kết thúc rồi kiểm tra lại. Vì sao: để không bao giờ có hai dòng cùng khóa.
 4. Nếu trùng với dòng đã commit ⇒ khoá dòng đó và chạy nhánh {{DO UPDATE}}. Ở READ COMMITTED, PostgreSQL đảm bảo kết quả luôn là insert **hoặc** update, không ném lỗi trùng khóa.
 
-~~~text
-Không upsert (SELECT rồi INSERT):        Có ON CONFLICT:
-A: SELECT → không có                      A: INSERT … → chèn, giữ khoá index
-B: SELECT → không có                      B: INSERT … → thấy A đang ghi → CHỜ
-A: INSERT → OK                            A: COMMIT
-B: INSERT → duplicate key!                B: kiểm tra lại → DO UPDATE → OK
+~~~seq
+title: SELECT rồi INSERT dính race với ON CONFLICT
+actors: Luồng A | Luồng B | PostgreSQL
+Luồng A -> PostgreSQL: SELECT: không có dòng
+Luồng B -> PostgreSQL: SELECT: không có dòng
+Luồng A -> PostgreSQL: INSERT: OK
+Luồng B -> PostgreSQL: INSERT: chờ Luồng A commit
+Luồng A -> PostgreSQL: COMMIT
+Luồng B -> PostgreSQL: INSERT: duplicate key!
+Luồng B -> PostgreSQL: kiểm tra lại: DO UPDATE OK
 ~~~
 
 ### PostgreSQL: INSERT … ON CONFLICT (UPSERT)
