@@ -1,6 +1,9 @@
 # T3575 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-15, 12 câu)
 
-Status: TODO
+Status: DONE
+
+## Notes
+12 mục chuyển ASCII -> SVG, 0 mục bỏ qua. ascii-15.json check OK.
 Agent: kilo
 Owns: `logs/readability/out/ascii-15.json`
 
