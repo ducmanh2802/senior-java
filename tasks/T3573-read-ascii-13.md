@@ -1,6 +1,6 @@
 # T3573 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-13, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-13.json`
 
@@ -42,3 +42,13 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 12/12 mục, bỏ qua 0 mục. File đầu ra: `logs/readability/out/ascii-13.json` (12 phần tử, mỗi id 1 phần tử, block 1). `node scripts/readability/check.js logs/readability/out/ascii-13.json` in `OK — 12 dòng hợp lệ`.
+- banking-081, banking-082, banking-085, banking-106, banking-107, banking-112: máy trạng thái/vòng đời chuyển thành ~~~flow (TB).
+- banking-116: kiến trúc streaming reconciliation thành ~~~flow TB (event qua Kafka vào engine, so expected với actual, qua rule engine).
+- aws-003: VPC hai AZ thành ~~~flow TB kèm 2 group AZ (ALB/NAT public, task/RDS private, route S3 qua gateway endpoint riêng).
+- aws-004: IAM đánh giá request thành flowchart quyết định explicit deny thắng Allow.
+- aws-005: bảng 3 cột chuyển thành cây 3 nhánh từ App (RDS Multi-AZ, Aurora storage 6 bản/3 AZ ghi 4/6 đọc 3/6, DynamoDB theo partition); tiêu đề ghi rõ "Ba lựa chọn" để đọc là phương án thay thế.
+- aws-007: presigned URL và multipart thành ~~~seq (Client/Backend/S3/Broker), giữ chi tiết part 7 lỗi chỉ gửi lại.
+- aws-008: vòng đời message SQS thành ~~~flow TB, gồm visibility 60 s, receiveCount quá 5 vào DLQ và ghi chú Lambda visibility >= 6 lần timeout.
+- Không sửa file nào trong js/; chỉ ghi file đầu ra của lô này như luật task yêu cầu.
+- Đã chạy `node scripts/validate.js`: hai lần chạy foreground bị harness giết tiến trình, một lần chạy nền quá 10 phút vẫn dừng ở dòng thống kê TOEIC S&W (phần kiểm tra dữ liệu có sẵn trong js/, không liên quan file đầu ra của lô này ở logs/) nên đã dừng tiến trình do chính mình khởi động theo id. Cổng kiểm tra riêng của lô, `check.js`, đã in OK như trên.
