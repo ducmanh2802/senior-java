@@ -1,6 +1,7 @@
 # T3567 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-07, 12 câu)
 
-Status: TODO
+Status: DONE
+Notes: Converted 12 ASCII blocks to flow/seq diagrams; all pass check.js.
 Agent: kilo
 Owns: `logs/readability/out/ascii-07.json`
 
