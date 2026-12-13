@@ -1,6 +1,6 @@
 # T3551 — Thêm sơ đồ cho bài học (lô lesson-28: lesson-microservices-038, lesson-microservices-039, lesson-microservices-040, lesson-microservices-041, lesson-microservices-042, lesson-microservices-045, lesson-microservices-046, lesson-design-005)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-28.json`
 
@@ -43,4 +43,13 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Không chạy trình duyệt, không chạy lệnh git.
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
+
 ## Notes
+
+Đã làm 8 mục (mỗi bài lô lesson-28 một phần tử: id, field "body", op "insert_after", old = dòng nguyên văn, new = khối ~~~flow + 1 câu chú thích, why ≤ 80 ký tự).
+Bài: -038 webhook dedup eventId; -039 window emit theo stream-time; -040 join KStream KTable; -041 ba trạng thái circuit breaker; -042 claim nguyên tử idempotency key; -045 vòng tròn consistent hashing; -046 fencing token; design-005 idempotency key so sánh payload.
+Mục bỏ qua: 0 (mỗi bài đều có sơ đồ hữu ích).
+`node scripts/readability/check.js logs/readability/out/lesson-28.json` → OK (8 dòng hợp lệ).
+Lưu ý: node scripts/validate.js vẫn báo lỗi có sẵn từ trước (js/data/labs-incident.clean.js chưa khai báo trong js/core/data-manifest.js; index-light.js/related-index.js/search-index.js cũ) — ngoài scope task, không sửa.
+
+
