@@ -1,6 +1,6 @@
 # T3558 — Thêm sơ đồ cho bài học (lô lesson-35: lesson-ai-018, lesson-ai-019, lesson-ai-020, lesson-ai-022, lesson-ai-023, lesson-ai-024, lesson-claude-011, lesson-claude-015)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-35.json`
 
@@ -44,3 +44,5 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài: lesson-ai-018 (flow recall/precision theo top-k), lesson-ai-019 (flow RRF gộp vector+BM25), lesson-ai-020 (flow 3 bước MMR), lesson-ai-022 (seq timeline TTFT/Total), lesson-ai-023 (flow máy trạng thái PendingAction), lesson-ai-024 (flow parse→validate→retry 1 lần→fallback), lesson-claude-011 (flow PreToolUse/PostToolUse quanh tool call), lesson-claude-015 (flow vòng duyệt kế hoạch plan mode). Bỏ qua: 0 bài.
+- Đầu ra: `logs/readability/out/lesson-35.json` (8 dòng insert_after). `node scripts/readability/check.js logs/readability/out/lesson-35.json` → OK. `node scripts/check-owned.js tasks/T3558-read-lesson-35.md` → không có file js/data sở hữu, không cần kiểm. `node scripts/validate.js` chạy quá 10 phút vẫn chưa kết thúc ở đoạn kiểm cũ (file đầu ra chưa được áp vào js/data nên không liên quan); check.js đã parse và duyệt cả 8 khối sơ đồ.
