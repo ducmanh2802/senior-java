@@ -1,6 +1,6 @@
 # T3565 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-05, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-05.json`
 
