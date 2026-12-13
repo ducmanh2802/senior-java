@@ -319,7 +319,8 @@ Công nghệ Java: choreography dùng Kafka + Spring Kafka/Spring Cloud Stream; 
     'Khi nào chọn choreography thay vì orchestration dù flow có 4 service?',
     'Temporal/Camunda khác gì so với việc tự viết orchestrator bằng Spring?'
   ],
-  tags: ['2PC', 'Saga', 'compensation', 'distributed transaction', 'core']
+  tags: ['2PC', 'Saga', 'compensation', 'distributed transaction', 'core'],
+  seen: [{ company: 'NAB', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phia-sau-offer-senior-tai-nab-la-ca-qua-trinh-ben-bi-WR5JR1Y04Gv' }]
 },
 {
   id: 'microservices-005',
