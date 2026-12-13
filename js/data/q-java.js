@@ -16622,29 +16622,70 @@ Service thanh toán: gateway timeout. Wrap sang PaymentGatewayTimeoutException v
   topic: 'core',
   level: 'lead',
   q: '(Lead) Wildcard trong generics: PECS và thiết kế API collection thật.',
-  a: `**Tóm tắt:** PECS: nếu collection là Producer (chỉ đọc) dùng ? extends T; nếu Consumer (chỉ nhận vào) dùng ? super T. Tham số đầu vào linh hoạt dùng wildcard, kiểu trả về cụ thể dùng T.
+  a: `**Tóm tắt:** Wildcard (ký tự đại diện {{?}} trong generic) giúp một hàm nhận được nhiều kiểu collection khác nhau mà vẫn an toàn kiểu, theo quy tắc **PECS: Producer Extends, Consumer Super** — tham số chỉ **cho ra** dữ liệu để đọc thì dùng {{? extends T}}, tham số chỉ **nhận vào** dữ liệu để ghi thì dùng {{? super T}}. Khi thiết kế API thư viện: đầu vào dùng wildcard để linh hoạt, kiểu trả về và field nội bộ dùng kiểu cụ thể {{T}} để người gọi dùng dễ và chính class vẫn ghi thêm phần tử được.
 
-### 1. Vì sao cần wildcard?
+### Vì sao Java cần wildcard: generic là invariant
+Generic (kiểu tham số hoá, ví dụ {{List}}) trong Java là **invariant** (bất biến, không xuôi theo quan hệ cha-con). Nghĩa là dù {{Integer}} là con của {{Number}}, thì {{List<Integer>}} **không** phải kiểu con của {{List<Number>}}. Lý do rất thực tế, hãy hình dung danh sách là một **hộp có dán nhãn**: nếu biến kiểu {{List<Number>}} được gán chiếc hộp {{List<Integer>}}, code khác có thể nhét một {{Double}} vào hộp đó qua biến {{List<Number>}} — đến lúc đọc ra theo nhãn {{Integer}} sẽ nổ lỗi. Để chặn chuyện đó ngay lúc biên dịch, Java cấm luôn chiều gán đó. Hệ quả: hàm khai báo {{void print(List<Number> xs)}} sẽ từ chối cả {{List<Integer>}} lẫn {{List<Double>}}, dù thân hàm chỉ đọc ra rồi in — rất bất tiện. Wildcard ra đời để nới lỏng đúng một chiều an toàn cho từng trường hợp đọc hay ghi.
 
-Java generics invariant: List<Integer> không phải subtype của List<Number>. Wildcard giải quyết.
+### PECS từng bước: đọc dùng extends, ghi dùng super
+- **Producer (bên cung cấp, chỉ đọc ra) dùng {{? extends T}}**: dấu {{?}} là "một kiểu con nào đó (hoặc chính {{T}}) mà compiler chưa biết tên". Vì chỉ đọc, đọc ra phần tử luôn gán được cho biến {{T}} (kiểu con thì dùng như cha được). Nhưng **không ghi thêm được** gì ngoài {{null}}: hộp thực tế có thể là {{List<Double>}} mà bạn lại nhét {{Integer}} vào thì hỏng.
+- **Consumer (bên tiêu thụ, chỉ nhận vào để ghi) dùng {{? super T}}**: hộp thực tế là {{T}} hoặc kiểu cha của {{T}}. Nhét một {{T}} vào luôn an toàn (hộp {{List<Number>}} chứa được {{Integer}}). Nhưng đọc ra chỉ dám khẳng định là {{Object}}, không gán thẳng cho {{T}} được.
+- **Vừa đọc vừa ghi cùng một collection thì dùng {{List<T>}} cụ thể**, không wildcard: cả hai chiều đều cần biết chính xác kiểu phần tử. Ví dụ {{Collections.swap}} (hoán đổi hai vị trí trong cùng một list nên cần cùng kiểu {{T}}); {{Collections.sort}} (xếp theo comparator có thể nhận list {{List<? super T>}}).
 
-### 2. PECS
+| Vai trò của tham số | Khai báo | Đọc ra được | Ghi vào được |
+|---|---|---|---|
+| Producer, chỉ đọc | {{Collection<? extends T>}} | {{T}} | Chỉ {{null}} |
+| Consumer, chỉ ghi | {{Collection<? super T>}} | Chỉ {{Object}} | {{T}} và kiểu con của {{T}} |
+| Đọc cộng ghi | {{Collection<T>}} | {{T}} | {{T}} |
 
-Producer Extends: ? extends T. Consumer Super: ? super T. Ví dụ Collections.copy.
+### Code mẫu: copy và max theo đúng PECS
+~~~java
+// Nguồn chỉ đọc -> dùng ? extends; đích chỉ ghi -> dùng ? super.
+// Cùng một T cho cả hai phía.
+public static <T> void copyAll(List<? super T> dst,
+                               List<? extends T> src) {
+    for (T item : src) dst.add(item); // đọc T từ src, ghi T vào dst
+}
 
-### 3. Thiết kế API
+// Collection là nguồn (chỉ đọc); Comparator so sánh các phần tử
+// của T, nên dùng Comparator<Number> cho các phần tử Integer.
+public static <T> Optional<T> maxOf(Collection<? extends T> xs,
+                                    Comparator<? super T> cmp) {
+    return xs.stream().max(cmp); // trả về T cụ thể, không trả wildcard
+}
+~~~
+Nhờ chữ ký này, lời gọi {{copyAll(List<Number>, List<Integer>)}} biên dịch êm: nguồn {{List<Integer>}} khớp {{? extends Number}}, đích {{List<Number>}} khớp {{? super Number}} qua kiểu cha. Nếu viết cả hai là {{List<T>}} thì hai list khác kiểu không nối được; nếu dùng raw type ({{List}} trần, không tham số kiểu) thì compiler bỏ kiểm tra luôn, mất hết lợi ích.
 
-Tham số đầu vào dùng wildcard, kiểu trả về dùng T. Tránh wildcard trong field internal.
+### Capture helper: khi một dấu hỏi xuất hiện hai lần
+Mỗi dấu {{?}} là một kiểu ẩn độc lập (compiler gọi là capture, tạm hiểu là "kiểu chưa biết tên"), nên {{swap(List<?> a, List<?> b)}} thực chất là hai kiểu ẩn khác nhau, không hoán đổi phần tử qua lại được. Mẫu chuẩn của JDK là **capture helper**: viết một hàm private dùng tham số kiểu {{E}} cụ thể rồi gọi nó từ hàm public có {{?}}:
+~~~java
+public static void swap(List<?> list, int i, int j) {
+    swapCaptured(list, i, j); // compiler bắt ? thành một kiểu E duy nhất
+}
+private static <E> void swapCaptured(List<E> list, int i, int j) {
+    E tmp = list.get(i); list.set(i, list.get(j)); list.set(j, tmp);
+}
+~~~
+Gặp chữ ký có hai wildcard mà thân hàm toàn lỗi biên dịch, nguyên nhân hay là thiếu mẫu này.
+
+### Thiết kế API collection thật: 4 quy tắc
+1. **Tham số đầu vào: nhận rộng nhất có thể.** Chỉ đọc thì {{? extends T}}; chỉ ghi thì {{? super T}}; comparator đi theo {{Comparator<? super T>}} và phần tử tự so sánh theo {{Comparable<? super T>}} (như {{Collections.max}} của JDK) để dùng lại được comparator của lớp cha.
+2. **Kiểu trả về: trả hẹp, cụ thể.** Trả {{List<T>}} hay {{Optional<T>}} thay vì {{List<? extends T>}}. Wildcard ở đầu ra bắt người gọi đối mặt với dấu {{?}} khó dùng (không ghi thêm được, không truyền tiếp vào hàm cần đúng {{T}} được) mà chẳng mang lại linh hoạt nào.
+3. **Field nội bộ: lưu kiểu cụ thể của class.** Class {{EventBus<E extends DomainEvent>}} lưu {{List<E>}}; nếu lưu {{List<? extends E>}} thì sau này chính class cũng không thêm sự kiện mới vào được.
+4. **Hàm vừa đọc vừa sửa cấu trúc (swap, sort tại chỗ, shuffle) thì giữ {{List<T>}}**, đừng cố nhét wildcard.
+
+### Lỗi hay gặp trên production
+- Thấy lỗi biên dịch "incompatible types" rồi sửa bằng raw type hoặc ép kiểu (cast): lỗi không biến mất, nó dời xuống runtime thành {{ClassCastException}} khó truy vết (nhiễm bẩn heap, tức heap pollution).
+- Viết API trả {{List<?>}} cho "chắc chắn": mọi caller đều khổ, phải capture helper hoặc cast khắp nơi.
+- Nhầm chiều super: truyền {{List<Object>}} làm nguồn đọc cho hàm cần {{T}} thì chỉ đọc ra được {{Object}}, hoặc nhầm extends làm đích ghi rồi thắc mắc vì sao {{add}} bị cấm dù "rõ ràng là số".
 
 ### Ví dụ đời thực
-
-API event bus: publish(List<? extends DomainEvent> events) chấp nhận List<OrderCreated>.
+Thư viện event bus nội bộ của một sàn thương mại điện tử hư cấu có hàm {{publishAll(List<? extends DomainEvent> events)}} (chỉ đọc để phát từng sự kiện) — nhờ wildcard, cả {{List<OrderCreated>}}, {{List<PaymentDone>}} và list trộn nhiều loại sự kiện đều gọi được, và chi phí runtime vẫn bằng 0 vì tham số kiểu bị xoá lúc chạy (type erasure). Bản cũ dùng {{List<DomainEvent>}} khiến 14 team phải ép kiểu; sau khi đổi chữ ký và thêm test biên dịch bằng các caller khác kiểu, số cast trong thư viện giảm từ 26 xuống 0 và các lỗi {{ClassCastException}} do ép kiểu biến mất trong hai quý.
 
 ### Trả lời mẫu khi phỏng vấn
+"Java generic là invariant để chặn việc nhét sai kiểu vào hộp qua biến kiểu cha, nên {{List<Integer>}} không dùng được ở nơi cần {{List<Number>}}. Tôi nới lỏng bằng wildcard theo PECS: tham số chỉ cung cấp dữ liệu để đọc thì dùng extends, chỉ nhận vào để ghi thì dùng super, còn vừa đọc vừa ghi thì giữ {{List<T>}} cụ thể. Ví dụ {{Collections.copy}} dùng nguồn extends và đích super với cùng một {{T}} nên nối được {{List<Integer>}} vào {{List<Number>}} mà không cần cast. Khi thiết kế API thư viện, tôi cho wildcard ở tham số đầu vào, kể cả {{Comparator<? super T>}} để tái sử dụng comparator của lớp cha, nhưng kiểu trả về trả {{T}} cụ thể và field nội bộ lưu {{List<T>}} của class. Với hàm có hai dấu hỏi độc lập như swap, tôi dùng capture helper. Tôi tuyệt đối tránh raw type vì nó chỉ đẩy lỗi từ lúc biên dịch xuống lúc chạy."
 
-PECS là nguyên tắc chọn wildcard. Java generics invariant nên List<Integer> không phải subtype của List<Number>. Wildcard giải quyết. Khi thiết kế API: tham số đầu vào dùng wildcard, kiểu trả về dùng T.
-
-> Senior tip: Nếu API chỉ đọc, prefer Stream<? extends T> thay vì List wildcard.
+> Senior tip: Cách kiểm chứng nhanh một chữ ký generic là viết thử ba caller nhỏ (đúng kiểu, kiểu con, kiểu cha) và một test đảm bảo ghi thêm phần tử **không** biên dịch được ở chiều producer. Nguyên tắc nhớ một câu: **đầu vào rộng nhất có thể, đầu ra hẹp nhất cần thiết**.
 `,
   follow: ['Vì sao List<Integer> không phải subtype của List<Number>?', 'Wildcard capture helper pattern là gì?'],
   tags: ['generics', 'wildcard', 'PECS', 'lead']
@@ -18470,5 +18511,248 @@ Tính năng "hoạt động gần đây" gắn sự kiện mới vào đầu, c�
     'Cache locality là gì và vì sao nó khiến ArrayList thắng cả ở phép duyệt tuần tự?'
   ],
   tags: ['collections', 'LinkedList', 'node', 'deque', 'traversal']
+},
+{
+  id: 'collections-068',
+  topic: 'collections',
+  level: 'senior',
+  q: 'Bạn tự viết wrapper LRU cache trên {{LinkedHashMap}} với {{accessOrder=true}} và {{removeEldestEntry}} để dùng trong đa luồng. Giải thích tại sao chỉ khóa {{put}} là sai, và cách tránh việc xoá entry cũ làm block luồng xử lý request.',
+  a: `**Tóm tắt:** {{LinkedHashMap}} không an toàn đa luồng, và với {{accessOrder=true}} thậm chí cả {{get}} cũng thay đổi cấu trúc liên kết bên trong, nên hai thread đọc cùng lúc có thể làm hỏng danh sách và dẫn tới vòng lặp vô hạn. Đúng cách là khóa cả {{get}} lẫn {{put}} (ví dụ một {{ReentrantLock}} duy nhất), và không để việc xoá entry cũ (eviction) thực hiện I/O trong luồng đang xử lý request — hãy nhường eviction listener ra executor nền hoặc chỉ làm nhẹ (log, metric).
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- {{LinkedHashMap}} kế thừa {{HashMap}} và thêm các node liên kết đôi với trường {{before}}/{{after}}. Khi {{accessOrder=true}}, mỗi lần {{get}} thành công gọi {{afterNodeAccess}} di chuyển node đó về cuối danh sách (node cuối là phần tử truy cập gần nhất, node đầu là phần tử ít được truy cập). {{removeEldestEntry}} được gọi sau mỗi {{put}}; nếu trả {{true}}, entry đầu bị xoá để giữ kích thước cache trong giới hạn.
+- Vì {{get}} cũng di chuyển node, nó không phải thao tác chỉ đọc. Hai thread cùng {{get}} có thể cùng ghi con trỏ prev/next của cùng một node → danh sách liên kết bị đứt → khi duyệt hoặc khi Java resize bảng băm, có thể bị vòng lặp vô hạn (triệu chứng: CPU 100%, thread ở trạng thái RUNNABLE, stack trỏ vào {{LinkedHashMap.get}}).
+- {{LinkedHashMap}} là **không thread-safe**: không có khóa nội bộ, nên mọi truy cập từ nhiều thread phải được bảo vệ bên ngoài.
+
+### Code minh hoạ: wrapper LRU đơn giản
+~~~java
+class LruCache<K, V> {
+    private final int maxEntries;
+    private final LinkedHashMap<K, V> map;
+    private final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
+
+    LruCache(int maxEntries) {
+        this.maxEntries = maxEntries;
+        // accessOrder = true: mỗi get di chuyển node về cuối (gần dùng nhất)
+        this.map = new LinkedHashMap<>(16, 0.75f, true);
+    }
+
+    V get(K key) {
+        lock.lock();
+        try {
+            return map.get(key); // get cũng mutate thứ tự truy cập -> cần khóa
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    void put(K key, V value) {
+        lock.lock();
+        try {
+            map.put(key, value); // removeEldestEntry được gọi ở đây, trong luồng gọi
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+    //     return size() > maxEntries; // xoá entry ít dùng nhất khi vượt giới hạn
+    // }
+}
+~~~
+- {{removeEldestEntry}} chạy **trong luồng gọi {{put}}**. Nếu listener eviction làm I/O (ghi log, gọi API, viết DB) thì luồng xử lý request bị block vì chờ eviction xong. Cách an toàn: eviction listener chỉ ghi thông tin nhẹ hoặc đẩy việc dọn dẹp sang executor nền; hoặc chọn thư viện đã kiểm chứng (Caffeine) thực hiện eviction không block request.
+
+### Tại sao chỉ khóa {{put}} là chưa đủ, và ReadWriteLock cũng không giúp nhiều
+- Nếu chỉ khóa {{put}} thì nhiều thread cùng {{get}} vẫn đồng thời di chuyển node → hỏng cấu trúc. Nên phải khóa cả {{get}} lẫn {{put}}.
+- Với {{ReentrantReadWriteLock}}, {{get}} cũng phải lấy **write lock** vì nó thay đổi thứ tự truy cập, nên thực tế vẫn serialize các thao tác đọc. Một khóa {{ReentrantLock}} duy nhất đơn giản hơn, đúng và đủ cho cache vừa và.
+- {{ConcurrentHashMap}} không duy trì thứ tự truy cập, do đó không dùng trực tiếp để làm LRU theo access-order.
+
+### Bảng chọn cách triển khai
+
+| Cách | Ưu điểm | Nhược điểm |
+|---|---|---|
+| {{LinkedHashMap}} + một {{ReentrantLock}} quanh get/put | đơn giản, đúng, không phụ dependency | mọi thao tác serialize, throughput thấp ở tải cao |
+| {{Collections.synchronizedMap}} bọc {{LinkedHashMap}} | tương tự trên | đồng nhất toàn bộ map, contention cao |
+| {{ReentrantReadWriteLock}} | đọc song coordination lý thuyết | get mutate order nên vẫn phải write lock -> thực tế serialize |
+| Caffeine / Guava Cache | lock-striped, eviction không block, stats tích hợp | thêm thư viện bên ngoài |
+
+### Pitfall production
+- **Off-by-one trong {{removeEldestEntry}}:** điều kiện thường là {{size() > maxEntries}}, nghĩa là sau khi put entry mới, size tạm thời lên {{maxEntries + 1}} rồi mới xoá. Burst truy cập có thể vượt ngưỡng trong vài lát.
+- **Eviction làm I/O trong luồng request:** {{removeEldestEntry}} chạy ngay trong {{put}} của thread gọi, nếu listener ghi DB hay gọi API sẽ làm tăng độ trễ của request đó.
+- **Dùng {{ConcurrentHashMap}} tự theo dõi thứ tự:** nó không giữ access-order, nên không làm được LRU đúng.
+
+### Ví dụ đời thực (production)
+Hệ thống giảm giá tra cứu mã khuyến mãi: 100.000 mã hot, khoảng 3.000 yêu cầu/giây. Bản đầu dùng {{LinkedHashMap}} access-order bọc {{synchronizedMap}}: p99 độ trễ khoảng 12 ms, CPU bỏ phần lớn thời gian chờ khóa khoảng 45%. Chuyển sang wrapper một {{ReentrantLock}} và đẩy eviction listener sang executor nền (chỉ ghi metric, không I/O): p99 giảm xuống 4 ms, CPU chờ khóa xuống dưới 10%, hit rate 92% ổn định sau khi thêm test xoá entry cũ giả lập burst. Thêm metric {{cache.evictions.total}} và {{cache.hitRate}} để theo dõi; nếu hit rate dưới 85% thì tăng giới hạn entry hoặc xem lại số lượng mã độc lẻ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không dùng LinkedHashMap thuần trong đa luồng vì accessOrder làm get cũng thay đổi cấu trúc liên kết bên trong; hai thread cùng get có thể làm hỏng danh sách và gây vòng lặp vô hạn. Nếu tự viết wrapper, tôi khóa cả get và put bằng một ReentrantLock — ReadWriteLock không giúp nhiều vì get cũng phải lấy write lock. Tôi không để eviction listener làm I/O trong luồng xử lý request; việc xoá entry cũ chạy ngay trong put của thread gọi, nên tôi nhường dọn dẹp sang executor nền hoặc chỉ ghi metric nhẹ. removeEldestEntry có điều kiện size > giới hạn nên sau put size tạm thời vượt ngưỡng một lát, phải lưu ý ở burst. Trong production tôi ưu tiên Caffeine: lock-striped, eviction không block, và theo dõi hit rate, eviction count qua Micrometer trước khi tune kích thước."
+
+> Senior tip: LRU cache tự viết là nơi bug đa luồng hay xuất hiện nhất; hãy ưu tiên thư viện đã kiểm chứng (Caffeine), đo hit rate và eviction count trước khi thay đổi kích thước, và không bao giờ để eviction listener làm I/O nặng trong luồng xử lý request.`,
+  follow: [
+    'Vì sao {{get}} trong access-order lại phải được khóa như {{put}}?',
+    'Off-by-one của {{removeEldestEntry}} là gì và bị ảnh hưởng ở burst ra sao?',
+    'Caffeine khác wrapper LinkedHashMap một khóa ở điểm nào về hiệu năng?'
+  ],
+  tags: ['LRU', 'LinkedHashMap', 'ReentrantLock', 'thread-safe', 'cache', 'eviction', 'senior'],
+},
+{
+  id: 'collections-069',
+  topic: 'collections',
+  level: 'senior',
+  q: 'Bạn cần đếm top-5 sản phẩm bán chạy trong mỗi danh mục từ luồng sự kiện đơn hàng (đặt hàng và hủy đơn), hàng trăm nghìn sự kiện mỗi ngày. Dùng {{HashMap}} + {{PriorityQueue}} thế nào, và làm gì khi số lượng của một đơn hàng bị giảm?',
+  a: `**Tóm tắt:** Duy trì một {{HashMap}} đếm số lượng bán theo cặp (danh mục, sản phẩm) và một min-heap {{PriorityQueue}} kích thước 5 cho mỗi danh mục. Mỗi sự kiện đặt hàng tăng số lượng, mỗi sự kiện hủy đơn giảm số lượng. Vì {{PriorityQueue}} không hỗ trợ giảm giá trị của một entry đã có (không có decrease-key), ta không xoá entry cũ mà đẩy entry mới và coi entry cũ là "stale" (lỗi thời); khi lấy kết quả, kiểm tra số lượng hiện tại trong {{HashMap}}, bỏ qua entry không khớp. Độ phức tạp O(n log k) với k=5, bộ nhớ O(số danh mục × k + số cặp sản phẩm).
+
+### Cái gì - vì sao cần - cơ chế từng bước
+- **{{HashMap<String, Map<String, Long>>}}**: khóa ngoài là mã danh mục, giá trị là {{HashMap<mã sản phẩm, số lượng>}}. Mỗi sự kiện: counts.get(category).merge(productId, delta, Long::sum) — O(1) trung bình. delta là +1 khi đặt hàng, -1 khi hủy.
+- **{{PriorityQueue<Entry>}} min-heap** mỗi danh mục, giữ tối đa 5 entry. Entry chứa {mã danh mục, mã sản phẩm, số lượng chụp}. Comparator sắp xếp theo số lượng tăng dần (phần tử đầu heap là số lượng nhỏ nhất trong top-5 hiện tại).
+- Khi có sự kiện mới cho sản phẩm: cập nhật số lượng trong {{HashMap}}, rồi tạo entry mới đẩy vào heap danh mục đó. Nếu heap đã đủ 5 và entry mới có số lượng lớn hơn heap.peek().số lượng: lấy phần tử ra rồi đẩy entry mới. Entry cũ cùng sản phẩm nhưng số lượng cũ vẫn còn trong heap — ta **không cố gắng xoá** vì PriorityQueue không có phương thức cập nhật hiệu quả.
+- Khi lấy top-5: lấy các entry từ heap, đối chiếu số lượng với {{HashMap}} hiện tại; nếu entry.số lượng != số lượng hiện tại của sản phẩm đó (hoặc sản phẩm đã bị xoá) thì bỏ qua (stale entry); nếu khớp thì giữ. Cuối cùng sắp xếp 5 entry còn lại giảm dần để hiển thị.
+
+### Tại sao không dùng decrease-key / sort toàn bộ
+- {{PriorityQueue}} của Java không có phương thức cập nhật số lượng của một phần tử đã có. Xoá phần tử tùy ý là O(n) và dễ làm sai cấu trúc heap. Thử đẩy entry mới và bỏ entry cũ khi lấy kết quả (lazy deletion) đơn giản và đúng.
+- Sort toàn bộ O(n log n) với n là hàng trăm nghìn sản phẩm distinct mỗi ngày tốn thời gian và bộ nhớ; min-heap kích thước 5 chỉ giữ 5 phần tử mỗi danh mục.
+
+### Code minh hoạ
+~~~java
+class TopKPerCategory {
+    static class Entry implements Comparable<Entry> {
+        final String category, productId;
+        final long count;
+        Entry(String c, String p, long n) { category = c; productId = p; count = n; }
+        public int compareTo(Entry o) {
+            int c = Long.compare(count, o.count);
+            return c != 0 ? c : productId.compareTo(o.productId); // min-heap, tie-break deterministic
+        }
+    }
+    private final Map<String, Map<String, Long>> counts = new ConcurrentHashMap<>();
+    private final Map<String, PriorityQueue<Entry>> heaps = new ConcurrentHashMap<>();
+    private final int k = 5;
+
+    void record(String category, String productId, long delta) {
+        Map<String, Long> pc = counts.computeIfAbsent(category, c -> new ConcurrentHashMap<>());
+        long n = Math.max(0, pc.merge(productId, delta, Long::sum));
+        pc.put(productId, n);
+        PriorityQueue<Entry> heap = heaps.computeIfAbsent(category, c -> new PriorityQueue<>(k));
+        heap.offer(new Entry(category, productId, n));
+        if (heap.size() > k) heap.poll();
+    }
+
+    List<String> topK(String category) {
+        PriorityQueue<Entry> heap = heaps.get(category);
+        Map<String, Long> pc = counts.get(category);
+        if (heap == null || pc == null) return List.of();
+        List<Entry> valid = new ArrayList<>();
+        for (Entry e : heap) {
+            Long cur = pc.get(e.productId);
+            if (cur != null && cur == e.count) valid.add(e); // bỏ qua stale
+        }
+        valid.sort((a, b) -> Long.compare(b.count, a.count));
+        return valid.stream().limit(k).map(e -> e.productId).collect(Collectors.toList());
+    }
+}
+~~~
+- Lưu ý: ví dụ trên đơn giản hóa để minh hoạ ý tưởng; trong production cần thêm đồng bộ hóa heap khi nhiều thread cùng ghi cùng một danh mục (một khóa mỗi danh mục) và định kỳ rebuilt heap để giải phóng entry stale dồn dập.
+
+### Bảng trade-off
+
+| Thiết kế | Ưu điểm | Nhược điểm |
+|---|---|---|
+| HashMap đếm + min-heap size K mỗi danh mục | O(n log K), bộ nhớ O(distinct + danh mục×K), phù hợp stream | entry stale dồn dập nếu không rebuilt, cần xử lý null count |
+| Heap duy nhất toàn sản phẩm | đơn giản | không tách theo danh mục, không làm được top-5 mỗi danh mục |
+| Eager xoá entry cũ khi count giảm | heap luôn mới | PriorityQueue không hỗ trợ decrease-key hiệu quả, xoá arbitrary O(n) |
+| Sort toàn bộ mỗi khi lấy kết quả | đúng tuyệt đối | O(n log n), không khả thi với stream lớn / lấy kết quả lặp lại |
+
+### Pitfall production
+- **Entry stale làm sai kết quả:** nếu không kiểm tra số lượng hiện tại khi lấy top-K, entry cũ với số lượng cao hơn hiện tại có thể lọt vào top-5, hoặc sản phẩm đã hủy toàn bộ vẫn hiện.
+- **Tie-breaking không xác định:** hai sản phẩm cùng số lượng thì thứ tự trong heap không chắc; hãy thêm mã sản phẩm làm tiêu chí phân cách để kết quả deterministic (quan trọng khi hiển thị danh mục).
+- **Sản phẩm không bao giờ quay lại:** {{HashMap}} đếm giữ mọi sản phẩm từng xuất hiện; nếu cardinality lớn thì bộ nhớ tăng. Cần cửa sổ thời gian (sliding window) hoặc xoá sản phẩm không còn hoạt động trong thời gian dài.
+- **Đa luồng ghi cùng heap:** {{HashMap}} và {{PriorityQueue}} không thread-safe. Dùng {{ConcurrentHashMap}} cho counts và một khóa riêng cho mỗi danh mục heap, hoặc xử lý mỗi danh mục trên một thread/partition duy nhất.
+
+### Ví dụ đời thực (production)
+Dashboard admin xem "top-5 sản phẩm bán chạy mỗi danh mục": 200 danh mục, khoảng 50.000 sản phẩm, khoảng 400.000 sự kiện đặt/hủy mỗi ngày. Bản đầu dùng heap toàn cục và sort lại mỗi lần quản viên mở trang: trang tải 2-3 giây. Đổi sang min-heap size 5 mỗi danh mục + lazy deletion khi hủy đơn: lấy top-K dưới 20 ms, rebuilt heap mỗi 5 phút giải phóng entry stale. Thêm tie-break theo mã sản phẩm để hai sản phẩm cùng 32 đơn vẫn hiển thị thứ tự cố định. Theo dõi số entry stale mỗi rebuilt; nếu stale quá 20% heap thì tăng tần suất rebuilt.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi giữ HashMap đếm số lượng theo từng (danh mục, sản phẩm) và min-heap size 5 cho mỗi danh mục. Đặt hàng tăng count, hủy đơn giảm count. Vì PriorityQueue không hỗ trợ giảm giá trị entry đã có, tôi không xoá entry cũ mà đẩy entry mới và coi entry cũ là stale; khi lấy kết quả tôi đối chiếu count hiện tại trong HashMap, bỏ qua entry không khớp. Độ phức tạp O(n log K), bộ nhớ O(distinct + số danh mục × K). Tôi thêm tie-break theo mã sản phẩm để kết quả deterministic, dùng ConcurrentHashMap cho counts và một khóa riêng cho mỗi heap danh mục, đồng thời định kỳ rebuilt heap để giải phóng entry stale. Nếu stream quá lớn không chứa hết trong RAM, tôi cân nhắc Count-Min Sketch để xấp xỉ."
+
+> Senior tip: Top-K theo nhiều chiều (mỗi danh mục) là biến thể phổ biến của bài toán hay gặp trong phỏng vấn; nhớ min-heap (không phải max-heap), lazy deletion khi count giảm, và tie-break deterministic để hiển thị ổn định trên giao diện.`,
+  follow: [
+    'Vì sao dùng min-heap chứ không phải max-heap cho top-K?',
+    'Hủy đơn làm count giảm — PriorityQueue có cập nhật entry đã có không?',
+    'Làm sao merge top-K từ nhiều instance xử lý song song?'
+  ],
+  tags: ['top-K', 'PriorityQueue', 'HashMap', 'lazy-deletion', 'per-category', 'stream', 'senior'],
+},
+{
+  id: 'collections-070',
+  topic: 'collections',
+  level: 'lead',
+  q: 'Khi trả về danh sách từ API public, chọn {{Collections.unmodifiableList}}, {{List.copyOf}} hay {{List.of}}? Giải thích tại sao bản copy "bất biến" vẫn có thể bị thay đổi nội dung phần tử, và khi nào phải deep copy.',
+  a: `**Tóm tắt:** {{Collections.unmodifiableList}}, {{List.copyOf}} và {{List.of}} chỉ làm **danh sách** bất biến (không được thêm/xoá/swap phần tử), nhưng phần tử bên trong vẫn là tham chiếu đến đối tượng mutable gốc — caller sửa trường của phần tử trong danh sách trả về thì dữ liệu API cũng bị thay đổi. Đây là "shallow copy", không phải deep copy. Với API public, ưu tiên deep copy hoặc phần tử bất biến (record); {{List.of}} từ chối phần tử null, {{Stream.toList()}} (Java 16+) không từ chối null.
+
+### Cái gì - vì sao cần - cơ chế từng bước
+- **{{Collections.unmodifiableList(list)}}**: trả về view bọc danh sách gốc. Gọi {{add}}/{{remove}} trên view ném {{UnsupportedOperationException}}, nhưng danh sách gốc vẫn mutable; nếu ai đó giữ reference gốc và sửa, view phản ánh thay đổi. Chi phí O(1).
+- **{{List.copyOf(list)}}** (Java 10): tạo danh sách mới, phần tử là bản sao **tham chiếu** của phần tử gốc (shallow copy). Từ chối phần tử null (ném {{NullPointerException}}). Nếu input đã là danh sách bất biến cùng kiểu, có thể trả lại cùng instance để tối ưu. Chi phí O(n).
+- **{{List.of(...)}}** (Java 9): tạo danh sách bất biến từ varargs, tối ưu cho số phần tử nhỏ (0-10 có class chuyên biệt), cũng từ chối null. Chi phí O(n).
+- **{{Stream.toList()}}** (Java 16+): trả về danh sách không thể sửa cấu trúc, nhưng **cho phép phần tử null** (khác {{List.of}}/{{List.copyOf}}) và phần tử vẫn là shallow reference.
+
+### Ví dụ shallow copy bị ảnh hưởng
+~~~java
+// mutable element
+class OrderDto {
+    String orderId;
+    String status; // có thể thay đổi
+    OrderDto(String id, String st) { orderId = id; status = st; }
+}
+
+// API trả danh sách
+public List<OrderDto> getOrders() {
+    return List.copyOf(internalOrders); // shallow copy: danh sách bất biến, phần tử vẫn là tham chiếu gốc
+}
+
+// caller
+List<OrderDto> result = api.getOrders();
+result.get(0).status = "CANCELLED"; // danh sách trả về "bất biến" nhưng nội dung phần tử đổi!
+~~~
+- {{List.copyOf}} chặn {{result.add(...)}} và {{result.set(...)}}, nhưng **không chặn** {{result.get(0).status = ...}} vì phần tử là cùng đối tượng mutable.
+
+### Cách xử lý đúng
+
+| Cách | Khi nào dùng | Ghi chú |
+|---|---|---|
+| Phần tử là record/immutable | Khi có thể thiết kế lại phần tử | {{record OrderDto(String orderId, String status)}} — không có setter, caller không sửa được trường. Đây là cách sạch nhất. |
+| Deep copy phần tử mutable | Khi phần tử là class mutable không thể đổi | Sao chép từng trường vào đối tượng mới trước khi trả về; chi phí cao hơn, chỉ dùng khi cần thiết. |
+| {{List.copyOf}} | Danh sách phần tử đã bất biến hoặc chỉ dùng đọc | O(n), từ chối null. |
+| {{List.of}} | Hằng số nhỏ (trạng thái, loại) | Varargs, từ chối null, tối ưu số phần tử nhỏ. |
+| {{Collections.unmodifiableList}} | Muốn view tiết kiệm bộ nhớ, tin tưởng danh sách gốc không đổi | Chỉ là view, gốc thay đổi thì view thay đổi. |
+
+### Bảng so sánh nhanh
+
+| | unmodifiableList | List.copyOf | List.of | Stream.toList() |
+|---|---|---|---|---|
+| Danh sách bất biến (cấu trúc) | Có | Có | Có | Có |
+| Phần tử immutable (deep) | Không (shallow) | Không (shallow) | Không (shallow) | Không (shallow) |
+| Chấp nhận null phần tử | Theo gốc | Không (NPE) | Không (NPE) | Có |
+| Chi phí | O(1) view | O(n) copy | O(n) | O(n) |
+| Java | tất cả | 10+ | 9+ | 16+ |
+
+### Pitfall production
+- **Trả trực tiếp danh sách entity/repository:** caller mutable làm hỏng cache hoặc trạng thái dominio; luôn copy ở biên API.
+- **{{List.copyOf}} trên danh sách có phần tử null:** ném {{NullPointerException}}, làm fail request; làm sạch null trước hoặc dùng {{Stream.toList()}} nếu chấp nhận null.
+- **Giả bản copy khiến phần tử immutable:** shallow copy chỉ chặn thay đổi cấu trúc danh sách, không chặn sửa trường bên trong phần tử.
+- **Chi phí copy O(n) ở API boundary nóng:** với danh sách lớn và lưu lượng cao, cân nhắc phần tử immutable (record) hoặc view + hợp đồng rõ ràng thay vì copy mỗi request.
+
+### Ví dụ đời thực (production)
+API báo cáo đơn hàng trả {{List<OrderDto>}} khoảng 50 phần tử, 1.000 request/giây. Ban đầu dùng {{List.copyOf(internalOrders)}}; team lập báo cáo giữ danh sách trả về và đổi trường {{status}} trên phần tử để tô màu giao diện → trạng thái đơn trong cache/internal bị đổi sai, khoảng 0.3% đơn hiển thị trạng thái sai trong 45 phút cho đến khi cache làm mới. Sửa: OrderDto thành record (không có setter), API trả {{List.copyOf}} của danh sách record → caller không thể thay đổi trường, lỗi về 0. Chi phí copy 50 phần tử × 1.000 req/s tính bằng micro giây mỗi request, chấp nhận được. Với endpoint trả danh sách trạng thái cố định, dùng {{List.of("PENDING","PAID","CANCELLED")}}.
+
+### Trả lời mẫu khi phỏng vấn
+"UnmodifiableList, List.copyOf và List.of chỉ làm danh sách bất biến về cấu trúc — không được thêm, xoá hay gán phần tử — nhưng phần tử bên trong vẫn là tham chiếu đến đối tượng mutable, nên caller sửa trường của phần tử vẫn làm thay đổi dữ liệu API. Đây là shallow copy, không phải deep copy. Cách sạch nhất là làm phần tử thành record hoặc class immutable để caller không sửa được trường. Nếu phần tử phải mutable, tôi deep copy từng trường trước khi trả về. List.copyOf từ chối phần tử null (ném NPE), Stream.toList() cho phép null, List.of tối ưu cho hằng số nhỏ. Tôi chọn List.copyOf ở biên API khi phần tử đã bất biến, deep copy khi phần tử mutable, và List.of cho các danh sách hằng số."
+
+> Senior tip: Phân biệt "danh sách bất biến" và "phần tử bất biến" là câu hỏi kinh điển; bản copy shallow chỉ bảo vệ danh sách, phần tử mutable vẫn cần deep copy hoặc thiết kế lại thành record/immutable.`,
+  follow: [
+    'Stream.toList() khác List.copyOf ở điểm nào về phần tử null?',
+    'Khi nào chấp nhận chi phí deep copy O(n) ở API boundary nóng?',
+    'Làm sao bảo vệ Map và Set trả về tương tự danh sách?'
+  ],
+  tags: ['List.copyOf', 'List.of', 'unmodifiableList', 'shallow-copy', 'immutable', 'record', 'API-design', 'lead'],
 }
 );
