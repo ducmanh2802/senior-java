@@ -2717,11 +2717,16 @@ Một bưu cục có 12 quầy (partition). Quy tắc: mọi bưu phẩm của c
 3. **Consumer đọc theo offset tăng dần**; trong một group, mỗi partition chỉ thuộc một consumer, nên event của order-42 được thấy theo đúng thứ tự ghi.
 4. **Producer giữ thứ tự khi retry**: idempotence bật (mặc định từ Kafka 3.0) với {{acks=all}} và {{max.in.flight.requests.per.connection}} không quá 5. Vì sao: không có idempotence, batch 1 lỗi rồi retry có thể đến sau batch 2.
 
-~~~text
-12 partition, key = orderId
-order-42: Created → Paid → Shipped   (đều ở partition 7, offset 100, 101, 102)
-order-99: Created → Paid             (partition 2)
-P7 và P2 xử lý song song, KHÔNG có thứ tự giữa hai partition
+~~~flow
+title: Key quyết định partition và thứ tự
+dir: TB
+prod[Producer gửi record kèm key] -> hash{Băm key % 12 partition?}
+hash -> p7[(Partition 7)]: order-42
+hash -> p2[(Partition 2)]: order-99
+p7 -> ev42[Created, Paid, Shipped, offset 100-102]
+p2 -> ev99[Created, Paid]
+ev42 -> par[Song song, không có thứ tự chung]
+ev99 -> par
 ~~~
 Record không có key thì được rải theo sticky partitioner: tải đều nhưng event của cùng aggregate có thể nằm ở nhiều partition và bị xử lý song song, đảo thứ tự.
 
@@ -2784,10 +2789,16 @@ Một nhóm 6 người chia nhau 12 bàn trong nhà hàng. Kiểu **eager** cũ:
 3. **Eager**: mọi consumer thu hồi **tất cả** partition (commit offset, dừng xử lý), rồi chờ assignment mới. Vì sao đau: trong lúc đó cả group không xử lý gì.
 4. Rolling deploy 6 pod = khoảng 12 lần rebalance (mỗi pod ra một lần, vào một lần), mỗi lần dừng vài giây → lag tăng vọt.
 
-~~~text
-Eager, thêm consumer C:     A:[0,1,2] B:[3,4,5] → TẤT CẢ nhả → A:[0,1] B:[2,3] C:[4,5]
-Cooperative sticky:         A giữ [0,1], B giữ [3,4] → chỉ nhả 2 và 5 → C:[2,5]
-Static membership, A restart 20s (< session timeout 45s): không rebalance, A nhận lại [0,1]
+~~~flow
+title: Ba kiểu rebalance khi thêm consumer C
+dir: TB
+add[Thêm consumer C vào group] -> kind{Kiểu rebalance nào?}
+kind -> eager[A 0-2, B 3-5: nhả tất cả]
+eager -> eager2[Chia lại: A 0-1, B 2-3, C 4-5]
+kind -> coop[A giữ 0-1, B giữ 3-4]
+coop -> coop2[Chỉ nhả 2 và 5 cho C]
+kind -> static[A restart 20 giây, timeout 45 giây]
+static -> static2[Không rebalance, A giữ 0,1]
 ~~~
 
 ### Cooperative sticky
@@ -2885,10 +2896,14 @@ public void on(PaymentCaptured evt) {
 2. **Transaction**: producer có {{transactional.id}}, ghi nhiều record + gửi offset của consumer vào cùng transaction ({{sendOffsetsToTransaction}}), rồi commit hoặc abort.
 3. Consumer downstream đặt {{isolation.level=read_committed}} để bỏ qua record thuộc transaction chưa commit hoặc đã abort.
 
-~~~text
-consume input → transform → beginTransaction
-                          → send(output...) + sendOffsetsToTransaction(input offsets)
-                          → commitTransaction   (tất cả cùng thành công hoặc cùng hủy)
+~~~flow
+title: Transaction bao cả consume và produce
+dir: TB
+in[Consume input] -> tr[Transform nghiệp vụ]
+tr -> begin[Begin transaction]
+begin -> send[Gửi output và input offset]
+send -> commit[Commit transaction]
+commit -> done[Tất cả thành công hoặc cùng hủy]
 ~~~
 
 ### Biên giới của exactly-once
@@ -2952,12 +2967,19 @@ Trước đây Kafka giống một công ty thuê **văn phòng luật bên ngo�
 3. **Broker** vẫn lưu dữ liệu partition như cũ, nhưng nhận metadata bằng cách đọc metadata log.
 4. **Quorum** cần số node lẻ, đặt ở các failure domain khác nhau (AZ khác nhau).
 
-~~~text
-       KRaft controller quorum (3 node, Raft)
-   [ctrl-1 LEADER] ⇄ [ctrl-2] ⇄ [ctrl-3]   ← metadata log
-            │ metadata (pull)
-   [broker-1] [broker-2] [broker-3] ...      ← partition data
-Mất 1/3 controller: vẫn chạy.  Mất 2/3: mất majority → không đổi được metadata
+~~~flow
+title: KRaft quorum và broker trong cluster
+dir: TB
+ctrl1((ctrl-1 LEADER)) <-> ctrl2((ctrl-2))
+ctrl1 <-> ctrl3((ctrl-3))
+ctrl2 <-> ctrl3
+ctrl1 -> meta[(Metadata log sao chép)]
+meta -> b1[broker-1: partition data]
+meta -> b2[broker-2: partition data]
+meta -> b3[broker-3: partition data]
+ctrl1 -> survive[Mất 1 controller: vẫn đa số]
+ctrl1 -> fail[Mất 2 controller: mất đa số]
+group Controller quorum: ctrl1, ctrl2, ctrl3
 ~~~
 Không có ZooKeeper không có nghĩa là tự phục hồi mọi lỗi: mất majority controller thì mọi thay đổi metadata (tạo topic, bầu lại leader khi broker chết) bị đứng; broker có thể vẫn phục vụ phần dữ liệu đang có nhưng cluster không tự điều chỉnh được.
 
@@ -3273,11 +3295,17 @@ Nhiều phòng ban cùng dùng một **mẫu đơn** (schema). Phòng phát hàn
 2. **Đăng ký schema mới**: registry so với các phiên bản cũ theo mode compatibility; không đạt thì trả lỗi 409, schema không được đăng ký.
 3. **Consumer** đọc schema ID, tải writer schema từ registry (cache), rồi Avro **resolve** sang reader schema của consumer: field có trong reader mà không có trong writer thì lấy default; field có trong writer mà reader không biết thì bỏ qua.
 
-~~~text
-writer v1: {id, amount}            reader v2: {id, amount, currency="VND"}
-record cũ (v1) ──► reader v2: currency thiếu → dùng default "VND"   (BACKWARD ok)
-record mới (v2) ──► reader v1: currency lạ → bỏ qua                  (FORWARD ok)
-=> thêm field có default thỏa FULL
+~~~flow
+title: Writer và reader khác phiên bản schema
+dir: TB
+old[Record cũ v1: id, amount] -> r2[Reader v2 cần currency]
+r2 -> def[Dùng default VND cho currency]
+def -> back[BACKWARD đọc được bản cũ]
+new[Record mới v2: thêm currency] -> r1[Reader v1 thấy field lạ]
+r1 -> skip[Bỏ qua currency lạ]
+skip -> fwd[FORWARD đọc được bản mới]
+back -> full[Thêm field có default: thỏa FULL]
+fwd -> full
 ~~~
 
 ### Quy tắc thay đổi
@@ -3361,11 +3389,18 @@ Một ngân hàng có ba loại "đường vận chuyển". **Kafka** như **đ�
 3. **Thiết kế bridge** ở đúng một chỗ: ví dụ Kafka Connect MQ source đưa giao dịch từ MQ vào Kafka để fan-out; mỗi message mang **id nghiệp vụ** để phía nhận khử trùng.
 4. **Chuẩn hóa vận hành**: mỗi nền tảng có owner, monitoring, runbook, DR (RPO/RTO) rõ ràng.
 
-~~~text
-Core banking ══IBM MQ══► [MQ source connector] ──► Kafka: txn.posted ──► fraud, analytics, notify
-                                                          │ (replay để rebuild)
-App ──► RabbitMQ: statement.jobs ──► PDF workers (ack, retry, DLX)
-Mỗi message mang txnId duy nhất → consumer khử trùng khi bridge gửi lặp
+~~~flow
+title: Phân vai ba broker theo ngữ nghĩa
+dir: TB
+core[Core banking] -> ibm[(IBM MQ)]
+ibm -> conn[MQ source connector]
+conn -> kafka[(Kafka: txn.posted)]: txnId duy nhất
+kafka -> fraud[fraud]
+kafka -> analytics[analytics]
+kafka -> notify[notify]
+kafka --> replay[Replay để rebuild projection]
+app[App] -> rabbit[(RabbitMQ: statement.jobs)]
+rabbit -> pdf[PDF workers: ack, retry, DLX]
 ~~~
 
 ### Ngân hàng: kiểm soát là ưu tiên
@@ -3427,12 +3462,14 @@ Mỗi khi thu ngân chốt một đơn, họ ghi đơn và ghi luôn dòng "cầ
 5. **Kafka Connect lưu offset** của connector sau khi Kafka xác nhận đã ghi. Vì sao gửi trước, lưu offset sau: crash ở giữa thì gửi lặp, không mất.
 6. **Consumer khử trùng** theo event ID trong cùng transaction với business write.
 
-~~~text
-Spring @Transactional ─► orders + outbox ─commit─► WAL
-                                                    │ replication slot
-                                    Debezium (Kafka Connect) + Outbox Event Router
-                                                    │ key = orderId
-                                         topic order.events ─► consumer (dedup eventId)
+~~~flow
+title: Outbox qua Debezium vào Kafka
+dir: TB
+app[Spring ghi orders và outbox] -> wal[(WAL của DB)]: commit cùng lúc
+wal -> debezium[Debezium đọc replication slot]
+debezium -> router[Outbox Event Router]
+router -> kafka[(Topic order.events)]: key = orderId
+kafka -> cons[Consumer khử trùng eventId]
 ~~~
 Bảng outbox thường có: {{id}} (event ID, UUID), {{aggregatetype}}, {{aggregateid}}, {{type}}, {{payload}}, thời điểm tạo, version schema. Pin phiên bản connector và kiểm tra mapping topic/key/header bằng integration test (Testcontainers).
 
@@ -3633,7 +3670,7 @@ class TenantStatusFilter extends OncePerRequestFilter {
         if (st != TenantStatus.ACTIVE) {
             res.setStatus(HttpStatus.FORBIDDEN.value());     // 403, không phải 500
             res.setContentType("application/problem+json");
-            res.getWriter().write("{\"code\":\"TENANT_SUSPENDED\"}");
+            res.getWriter().write("{"code":"TENANT_SUSPENDED"}");
             return;                                          // không gọi tiếp chain
         }
         try { TenantContext.set(tenantId); chain.doFilter(req, res); }
@@ -3648,10 +3685,16 @@ class TenantStatusFilter extends OncePerRequestFilter {
 - **Fail-closed**: không load được trạng thái thì trả 503/403, **không** mặc định ACTIVE.
 - Negative cache cho tenant không tồn tại, TTL ngắn, để tránh bị dò làm dội DB.
 
-~~~text
-t=0s   admin suspend ─► event ─► instance A, B xóa cache
-t=0,2s request mới ─► cache miss ─► tenant service: SUSPENDED ─► 403
-nếu mất event: muộn nhất sau TTL 60s cũng bị chặn
+~~~flow
+title: Suspend tenant và xóa cache
+dir: TB
+admin[Admin suspend tenant] -> event[Phát event tenant.suspended]
+event -> clear[Xóa cache ở mọi instance]
+clear -> miss[Request mới: cache miss]
+miss -> svc[Tenant service: SUSPENDED]
+svc -> deny[Trả 403 TENANT_SUSPENDED]
+event --> ttl[TTL 60 giây nếu mất event]
+ttl -> svc
 ~~~
 
 ### Request đang chạy dở và tầng service
@@ -3727,11 +3770,18 @@ Bạn nộp hồ sơ ở một quầy, mỗi hồ sơ có **số phiếu** do b�
 4. **Lưu response**, chuyển COMPLETED, đặt TTL dài.
 5. **Lease hết hạn** (process chết khi đang IN_FLIGHT): request sau được claim lại; vì thế side effect bên dưới cũng phải idempotent (ví dụ truyền key sang cổng thanh toán).
 
-~~~text
-t=0ms   req A key=K ── SET NX ──► OK (IN_FLIGHT)  ──► charge ──► COMPLETED + response
-t=5ms   req B key=K ── SET NX ──► FAIL, thấy IN_FLIGHT ──► 409, Retry-After: 1
-t=900ms req C key=K ── SET NX ──► FAIL, thấy COMPLETED ──► trả lại response của A
-SAI:    A: GET K → null; B: GET K → null; A: SET PENDING; B: SET PENDING → cả hai charge!
+~~~flow
+title: Claim nguyên tử bằng Idempotency-Key
+dir: TB
+req[Request gửi Idempotency-Key] -> claim[SET NX đặt IN_FLIGHT]
+claim -> won{Claim nguyên tử thành công?}
+won -> charge[Chỉ chủ key charge một lần]: có
+charge -> done[COMPLETED kèm response]
+won -> inflight[Thấy đang IN_FLIGHT]: không
+inflight -> r409[409 kèm Retry-After]
+done -> later[Request sau thấy COMPLETED]
+later -> replay[Trả đúng response của A]
+claim --> wrong[GET rồi SET: charge hai lần]
 ~~~
 
 ### Payload mismatch và lỗi
@@ -3823,10 +3873,15 @@ class RequestInfoFilter extends OncePerRequestFilter {
 }
 ~~~
 
-~~~text
-Tomcat thread-7: req#1 (tenant A) → set A → ... → finally remove
-Tomcat thread-7: req#2 (tenant B) → set B → ...
-Nếu quên remove và req#2 không set: thread-7 vẫn mang tenant A → rò dữ liệu xuyên tenant
+~~~flow
+title: Thread Tomcat tái dùng request
+dir: TB
+t1[Thread-7: request 1 của A] -> s1[Set tenant A vào ThreadLocal]
+s1 -> clean[Finally remove khỏi thread]
+clean -> t2[Thread-7: request 2 của B]
+t2 -> s2[Set tenant B trước khi xử lý]
+s2 -> warn{Quên remove và không set?}
+warn -> leak[Tenant A rò sang request 2]: có
 ~~~
 
 ### RequestContextHolder và @RequestScope
@@ -3898,13 +3953,22 @@ Bạn trả phòng khách sạn: phải trả chìa khóa (DB), dọn đồ tron
 5. **Hard delete** row trong DB (hoặc sau một cửa sổ khôi phục, ví dụ 30 ngày) khi mọi nguồn đã xong.
 6. **Compensation**: chỉ những bước đảo được mới bù (bỏ đánh dấu khi chưa xóa nguồn nào); xóa file thì không "khôi phục" được, nên chiến lược chính là **đi tiếp bằng retry**, không phải rollback.
 
-~~~text
-DELETE /files (batch a1..a4)
-a1: validate ✓ → PENDING_DELETE → S3 ✓ → search-index ✓ → hard delete   => 200
-a2: validate ✓ → PENDING_DELETE → S3 ✓ → search-index ✗ (retry nền)       => 202
-a3: validate ✗ còn khóa bởi đơn #123                                      => 409
-a4: không tồn tại                                                         => 404
-Tổng: 207 Multi-Status
+~~~flow
+title: Xóa lô từng id trả 207 Multi-Status
+dir: TB
+del[DELETE batch a1 đến a4] -> val{Trạng thái từng id?}
+val -> a1[a1: PENDING_DELETE, xóa S3 + index]
+a1 -> s200[200: đã xóa]
+val -> a2[a2: đã mark, index đang retry]
+a2 -> s202[202: xử lý nền tiếp]
+val -> a3[a3: còn khóa bởi đơn 123]
+a3 -> s409[409: còn khóa]
+val -> a4[a4: không tồn tại]
+a4 -> s404[404: không thấy]
+s200 -> total[207: xem kết quả từng id]
+s202 -> total
+s409 -> total
+s404 -> total
 ~~~
 
 ### 207 Multi-Status cho batch
