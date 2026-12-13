@@ -812,7 +812,8 @@ Nhóm 100k thành viên (kênh cộng đồng) không thể fan-out từng ngư�
   refs: [
     { type: 'doc', title: 'RFC 6455: The WebSocket Protocol', url: 'https://datatracker.ietf.org/doc/html/rfc6455' },
     { type: 'doc', title: 'Spring Framework: WebSockets', url: 'https://docs.spring.io/spring-framework/reference/web/websocket.html' },
-  ]
+  ],
+  seen: [{ company: 'Grab', year: 2025, round: 'system design', url: 'https://viblo.asia/p/lam-sao-de-anh-khai-co-duoc-vi-tri-backend-engineer-tai-grab-aNj4vke2J6r' }],
 },
 {
   id: 'design-009',
