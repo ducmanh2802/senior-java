@@ -1,6 +1,6 @@
 # T3576 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-16, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-16.json`
 
@@ -42,3 +42,5 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 12/12 mục, bỏ qua 0 mục: ghi `logs/readability/out/ascii-16.json` với 12 phần tử (11 `~~~flow` + 1 `~~~seq` cho primer-010 bắt tay TLS, block 3). Mỗi câu giữ một khối ASCII giá trị nhất và chuyển thành sơ đồ SVG (cây quyền file, Nginx trước backend, stack/heap, pipe stdin-stdout-stderr, pipeline custom metric vào HPA, network Docker, tag/digest, drain+PDB, namespace dùng chung, lớp image Java, luồng GitOps).
+- `node scripts/readability/check.js logs/readability/out/ascii-16.json` → `OK — 12 dòng hợp lệ`. `node scripts/validate.js` → `OK — không có lỗi.` (còn cảnh báo cũ về đáp án ngắn và index cũ, không thuộc lô này). `node scripts/check-owned.js tasks/T3576-read-ascii-16.md` → không có file js/data sở hữu, không có gì để kiểm.
