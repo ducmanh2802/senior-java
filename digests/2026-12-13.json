@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-13",
+  "intro": "Cuối tuần này: Spring AI mổ xẻ ModelGraphAgent (agent dựng như một đồ thị có thể tạm dừng chờ người duyệt), Lambda nâng timeout lên 30 phút, và Kubernetes có thêm hai tín hiệu đáng nhớ: PSI để đo tranh chấp CPU và lịch gỡ bỏ backend ipvs của kube-proxy.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Spring AI ModelGraphAgent: dựng agent như một đồ thị node và edge",
+      "title": "Inside ModelGraphAgent: your agent as a graph",
+      "url": "https://spring.io/blog/2026/12/09/spring-ai-modelgraphagent",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Bài giải thích vì sao đồ thị là nền tảng tốt cho agent: node làm việc (gọi model, chạy tool, hàm Java thường, thậm chí agent khác), edge quyết định bước kế tiếp dựa trên đầu ra trước đó. Vòng lặp tool-calling chính là một đồ thị có một chu trình, bị giới hạn bởi ngân sách số lần lặp. Node có kiểu nên nối sai là lỗi biên dịch, ranh giới giữa hai node là chỗ để lưu trạng thái, chờ người duyệt hoặc chạy tiếp sau sự cố. Tác giả cũng nói rõ: nếu luồng điều khiển không phải phần khó thì cứ gọi model bằng code thường.",
+      "why": "Agent trong production thường cần bước bắt buộc, kiểm tra đầu ra và duyệt của con người trước khi có side effect; mô hình đồ thị biến những yêu cầu này thành cấu trúc code thay vì nhờ prompt.",
+      "interview_q": "Khi nào bạn chọn workflow/đồ thị tường minh thay vì để model tự lặp gọi tool? Bạn thiết kế bước human approval để run sống sót qua restart như thế nào?",
+      "related": ["ai-005", "ai-002"],
+      "tags": ["spring-ai", "agent"]
+    },
+    {
+      "title_vi": "AWS Lambda: timeout 30 phút cho Event Function và Lambda hỗ trợ GPU",
+      "title": "AWS Weekly Roundup: Local Zone in Bogotá, 30-minute Lambda timeout, and more (November 24, 2026)",
+      "url": "https://aws.amazon.com/blogs/aws/aws-weekly-roundup-local-zone-in-bogota-30-minute-lambda-timeout-and-more-november-24-2026/",
+      "source": "AWS News Blog",
+      "category": "cloud",
+      "summary": "Lambda cho cấu hình timeout tới 30 phút (1.800 giây) cho Event Function, gấp đôi giới hạn 15 phút kéo dài từ 2018, áp dụng cho gọi đồng bộ, bất đồng bộ và event source mapping, giá giữ nguyên. Bài lưu ý trước khi tăng: dịch vụ gọi hàm có timeout riêng, client cần read/socket timeout dài hơn, và NAT gateway ngắt kết nối nhàn rỗi sau 350 giây nên cần keep-alive. Cùng tuần Lambda Managed Instances hỗ trợ GPU cho inference và xử lý media; durable functions vẫn là lựa chọn cho việc chạy tới một năm.",
+      "why": "Các tác vụ nặng như chuỗi gọi LLM + tool hoặc chuyển mã media nay có thể nằm trong Lambda; nhưng người thiết kế phải rà toàn bộ chuỗi timeout thay vì chỉ sửa một con số.",
+      "interview_q": "Bạn có một job xử lý file mất 20 phút. Khi nào chọn Lambda 30 phút, khi nào chuyển sang Fargate/Batch hoặc durable function, và cần kiểm tra những timeout nào dọc đường?",
+      "related": ["aws-002", "aws-001"],
+      "tags": ["lambda", "aws"]
+    },
+    {
+      "title_vi": "Kubernetes: dùng PSI để thấy tranh chấp CPU mà CPU utilization che mất",
+      "title": "Beyond CPU Utilization: Using PSI to Diagnose Kubernetes Resource Contention",
+      "url": "https://kubernetes.io/blog/2026/12/01/using-psi-to-diagnose-kubernetes-resource-contention/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Tác giả chạy cùng một workload hai cấu hình trên node giới hạn 2 CPU: kubectl top đều báo 2001m (bận hết), nhưng CPU pressure lần lượt là 0,33% và 99,63%. PSI (Pressure Stall Information) đo tỉ lệ thời gian có task sẵn sàng chạy nhưng phải chờ CPU, đọc qua kubelet Summary API hoặc metric cAdvisor {{container_pressure_cpu_waiting_seconds_total}}. Theo bài, metric PSI của kubelet ổn định từ Kubernetes v1.36.",
+      "why": "Service Java p99 tăng nhưng CPU trung bình thấp thường là do chờ CPU (throttling, noisy neighbor); PSI cho tín hiệu trực tiếp hơn để quyết định tăng limit, tách node hay giảm số thread.",
+      "interview_q": "Pod Spring Boot có CPU trung bình 40% nhưng p99 tăng vọt. Bạn phân biệt giữa thiếu CPU, throttling và GC pause bằng những metric nào?",
+      "related": ["devops-015", "devops-006"],
+      "tags": ["kubernetes", "observability"]
+    },
+    {
+      "title_vi": "Kueue v0.21 phối hợp với Karpenter: chỉ admit job khi đã có node",
+      "title": "Kueue Now Works with Karpenter: Capacity-Aware Admission with CapacityBuffers",
+      "url": "https://kubernetes.io/blog/2026/12/08/kueue-karpenter-capacitybuffers/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "Trước đây Kueue có thể admit workload khi còn quota nhưng cluster chưa có node, khiến Pod Pending và giữ quota vô ích (tệ nhất với training phân tán). Kueue v0.21 thêm admission check CapacityBuffer (alpha): Kueue tạo CapacityBuffer, Karpenter v1.14+ thêm node, chỉ khi báo đủ chỗ thì job mới được admit; quá timeout thì trả quota và xếp lại hàng. Cần bật feature gate ở cả hai phía. Với Cluster Autoscaler đã có cơ chế tương tự qua ProvisioningRequest.",
+      "why": "Dù bạn viết Java service hơn là batch ML, nguyên lý quota không bằng capacity giải thích nhiều sự cố Pod Pending khi autoscale; hữu ích khi nền tảng của team chạy job AI/batch trên EKS.",
+      "interview_q": "Khác biệt giữa quota và capacity trong Kubernetes là gì, và vì sao autoscaler có thể khiến job giữ quota mà vẫn không chạy?",
+      "related": ["devops-005"],
+      "tags": ["kubernetes", "karpenter"]
+    },
+    {
+      "title_vi": "Kubernetes lên lịch gỡ backend ipvs của kube-proxy ở bản 1.40",
+      "title": "Scheduling the removal of the kube-proxy IPVS backend",
+      "url": "https://kubernetes.io/blog/2026/11/16/ipvs-removal/",
+      "source": "Kubernetes Blog",
+      "category": "devops",
+      "summary": "SIG Network đã deprecate backend ipvs của kube-proxy từ Kubernetes 1.35 và dự kiến gỡ ở 1.40. Lý do: API IPVS của kernel không khớp tốt với Services API nên backend này không bao giờ xử lý đúng mọi edge case, lại tốn công bảo trì. ipvs từng ra đời để sửa độ trễ data plane (iptables khớp tuyến tính O(n)) và control plane (ghi lại cả ruleset mỗi lần đổi); nay nftables (thêm ở 1.29, GA ở 1.33) thay thế cả hai. Người dùng ipvs nên lên kế hoạch chuyển sang nftables hoặc iptables.",
+      "why": "Cluster production cũ thường vẫn chạy ipvs; nếu service Java của bạn gặp hành vi lạ ở load balancing hay kết nối thì biết backend kube-proxy đang dùng và lộ trình chuyển đổi là kiến thức vận hành đáng có.",
+      "interview_q": "Một request tới Service trong Kubernetes được kube-proxy chuyển hướng thế nào, và vì sao iptables mode gặp vấn đề ở cluster hàng nghìn Service?",
+      "related": ["devops-003"],
+      "tags": ["kubernetes", "networking"]
+    }
+  ]
+}
