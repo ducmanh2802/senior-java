@@ -1,6 +1,6 @@
 # T3568 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-08, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-08.json`
 
@@ -42,3 +42,6 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 11/12 mục, ghi vào `logs/readability/out/ascii-08.json`: microservices-029 (block 1), 030 (1), 031 (2), 032 (1), 036 (1), 037 (1), 038 (1), 040 (2), 041 (1), 042 (2), 043 (1). Tất cả là `~~~flow` đặt `dir: TB`, giữ đủ node/nhánh/nhãn của khối ASCII gốc.
+- Bỏ qua 1 mục: microservices-046 — khối là phép tính chi phí (100 tenant × 20 migration = 2.000 lần chạy, ~17 giờ máy, ~20 tenant lỗi tay); vẽ flow sẽ mất số liệu và không có thêm quan hệ luồng nào, để nguyên `~~~text` dễ đọc hơn.
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/ascii-08.json` → `OK — 11 dòng hợp lệ`. `node scripts/check-owned.js tasks/T3568-read-ascii-08.md` → không có file js/data sở hữu, không có gì để kiểm. `node scripts/validate.js` toàn cục chạy quá thời gian chờ trên máy đang bận nhiều agent và dừng ở dòng thống kê TOEIC trước khi kết thúc (file đầu ra của lô này không nằm trong validate); đã dừng tiến trình validate do chính agent này khởi động theo id cụ thể.
