@@ -41,6 +41,12 @@ if ! ps -ef | grep -q '[p]ipeline-watchdog.sh'; then
   echo "started pipeline-watchdog"
 fi
 
+# keeps the queue filled from tasks/backlog + mk-backlog.js (refill.sh --loop exits by itself when logs/refill.pid runs)
+if ! ps -ef | grep -q '[r]efill.sh --loop'; then
+  nohup bash scripts/refill.sh --loop >> logs/refill.log 2>&1 &
+  echo "started refill"
+fi
+
 if ps -ef | grep -q '[w]orker.sh'; then
   echo "workers already running: $(ps -ef | grep -c '[w]orker.sh') processes (not starting more)"
 else
