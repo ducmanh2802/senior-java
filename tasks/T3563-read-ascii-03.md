@@ -1,6 +1,6 @@
 # T3563 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-03, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-03.json`
 
@@ -42,3 +42,7 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã chuyển 8/12 câu sang ~~~flow/~~~seq trong `logs/readability/out/ascii-03.json`: jpa-105 (seq, ghi ngoài Hibernate không xóa L2), spring-134 (flow cây module), sql-003 (flow NOT EXISTS/NOT IN), sql-004 (flow WHERE→GROUP BY→HAVING), sql-005 (flow ROW_NUMBER/RANK/DENSE_RANK), sql-007 (flow Gaps and Islands), sql-009 (flow cây category đệ quy), sql-010 (seq race condition vs ON CONFLICT).
+- Bỏ qua 4/12 câu: spring-149 block 1 và spring-152 block 6 là cây thư mục starter sâu/rộng (nhiều package, file con, 9 module con lặp lại), chuyển sang flow sẽ rối hoặc mất chi tiết file; sql-014 block 1 là thang thời gian khoảng nửa mở căn hàng ngang, flow làm mất mốc UTC chính xác; sql-015 block 1 là bảng so sánh 3 kiểu scan căn cột (số trang/thời gian), không phải luồng.
+- `node scripts/readability/check.js logs/readability/out/ascii-03.json` → OK (8 dòng hợp lệ). `node scripts/check-owned.js tasks/T3563-read-ascii-03.md` → no js/data file owned, nothing to check.
+- `node scripts/validate.js` còn lỗi có sẵn không thuộc file task này sở hữu (labs-incident.clean.js chưa khai báo trong data-manifest, related-index.js và search-index.js đã cũ) — worktree dùng chung nhiều agent, không tự sửa các file ngoài Owns.
