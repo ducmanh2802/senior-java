@@ -1934,15 +1934,15 @@ Hai xe gặp nhau trên một cây cầu hẹp chỉ đủ một làn: xe A đã
 - **Jitter**: thêm độ trễ ngẫu nhiên vào thời gian chờ retry để các client không retry cùng lúc.
 
 ### Deadlock diễn ra từng bước
-~~~text
-Tx1: UPDATE account SET .. WHERE id=1   -- giữ lock dòng 1
-Tx2: UPDATE account SET .. WHERE id=2   -- giữ lock dòng 2
-Tx1: UPDATE account SET .. WHERE id=2   -- CHỜ Tx2
-Tx2: UPDATE account SET .. WHERE id=1   -- CHỜ Tx1  => vòng tròn
-      Tx1 ---chờ---> Tx2
-       ^              |
-       +-----chờ------+
-DB: chọn Tx2 làm victim -> ROLLBACK Tx2 (lỗi 40P01 / 1213), Tx1 chạy tiếp
+~~~seq
+title: Deadlock hai transaction chờ lẫn nhau
+actors: Tx1 | Tx2 | DB
+Tx1 -> DB: UPDATE id=1, giữ lock dòng 1
+Tx2 -> DB: UPDATE id=2, giữ lock dòng 2
+Tx1 -> DB: UPDATE id=2, chờ Tx2
+Tx2 -> DB: UPDATE id=1, chờ Tx1
+DB -> Tx2: rollback victim, lỗi 40P01 / 1213
+DB -> Tx1: chạy tiếp
 ~~~
 1. **Mỗi transaction lấy khoá dần dần** trong lúc chạy, không lấy hết từ đầu. Vì sao: DB không biết trước bạn sẽ đụng dòng nào.
 2. **Khoá giữ tới cuối transaction**. Vì sao: để rollback được và để người khác không thấy/sửa dữ liệu dở dang.

@@ -3376,11 +3376,17 @@ Hãy tưởng tượng object là một quả bóng bay, reference là sợi dâ
 4. GC đưa chính object WeakReference vào queue.
 5. Thread dọn dẹp {{poll()}} queue, xoá entry tương ứng khỏi map — đúng cách {{WeakHashMap}} tự dọn.
 
-~~~text
-strong:  [code] ==> obj          (luôn sống)
-soft:    [ref] --> obj          (sống tới khi heap căng)
-weak:    [ref] --> obj          (chết ở GC kế tiếp nếu không còn strong)
-phantom: [ref] ..x obj          (get() = null; chỉ báo tin qua queue)
+~~~flow
+title: Độ mạnh của reference tới object
+dir: TB
+strong[Strong reference]
+soft[SoftReference]
+weak[WeakReference]
+phantom[PhantomReference]
+strong -> obj[Object]: luôn sống
+soft -> obj: sống tới khi heap căng
+weak -> obj: hết strong: chết ở GC kế tiếp
+phantom -> obj: get() luôn null, báo qua queue
 ~~~
 
 ### So sánh
@@ -4536,13 +4542,21 @@ Hãy tưởng tượng heap là một hội chợ và GC là ban tổ chức đi
 - **reachabilityFence**: API giữ một object sống tới một điểm trong code, chống JIT coi nó chết sớm.
 
 ### Reachability
-~~~text
-GC roots
- +-- stack của thread "http-nio-8080-exec-3": biến local order -> Order -> List<Item>
- +-- static field CustomerCache.MAP -> HashMap -> ... -> Customer      (còn sống)
- +-- ...
-
- Session A <--> Session B    (trỏ nhau nhưng không root nào tới được) => rác, bị thu
+~~~flow
+title: GC roots và object không tới được
+dir: TB
+roots[GC roots]
+roots -> stack[Stack http-nio-8080-exec-3: order]
+stack -> order[Order]
+order -> items[List Item]
+roots -> staticField[CustomerCache.MAP]
+staticField -> hm[HashMap]
+hm -> cust[Customer]
+sessA[Session A]
+sessB[Session B]
+sessA <-> sessB: trỏ lẫn nhau
+sessA -> garbage[Không tới được từ root: rác]
+sessB -> garbage: không tới được từ root
 ~~~
 - Khái quát các bước: **mark** từ root, sau đó **sweep / compact / copy** tuỳ collector. Young GC chỉ quét young gen, nhưng phải coi các reference từ old gen sang young gen là root bổ sung. Những reference này được theo dõi bằng card table / remembered set, cập nhật qua write barrier.
 - Collector chạy concurrent (marking của G1, ZGC) đánh dấu trong lúc ứng dụng vẫn chạy, nên cần barrier để không bỏ sót object vừa bị gán lại (SATB ở G1, load barrier ở ZGC).
@@ -4846,11 +4860,14 @@ Giống bạn nhắn đồng nghiệp: "Tài liệu đã để trên bàn rồi"
 3. Reader thấy {{ready == true}}, đọc {{value}} và nhận 0 (giá trị cũ). JIT thậm chí có thể đưa lần đọc {{ready}} ra khỏi vòng lặp, khiến reader chờ mãi.
 4. Khi {{ready}} là volatile: ghi volatile là release — mọi ghi trước đó (value = 42) phải hiện ra trước; đọc volatile là acquire — nếu reader thấy {{ready == true}} thì chắc chắn thấy {{value == 42}}. Đây là luật volatile cộng với tính bắc cầu của happens-before.
 
-~~~text
-Không volatile:                      Có volatile ready:
-Writer: value=42 ; ready=true        Writer: value=42 --hb--> ready=true (release)
-Core khác có thể thấy:                                            |
-  ready=true, value=0   <- BUG       Reader: đọc ready==true (acquire) --hb--> đọc value==42
+~~~flow
+title: Publish dữ liệu qua cờ ready
+dir: TB
+w[Writer ghi value = 42]
+w -> setFlag[Ghi ready = true]
+setFlag -> vol{Cờ ready là volatile?}
+vol -> bug[Có thể: ready mới, value cũ (BUG)]: không
+vol -> ok[Reader thấy value = 42]: có
 ~~~
 
 ### Cách sửa
@@ -5333,14 +5350,16 @@ Metric và alert (Micrometer + Prometheus) cần có sẵn:
 | Số lần restart, lý do {{OOMKilled}} | Bất kỳ | Phải có người xem |
 
 ### Pha 1: cấp cứu, phân loại trong 5 phút đầu
-~~~text
-kubectl describe pod ... -> Last State
-   |
-   +-- Reason: OOMKilled, exit 137  --> KERNEL giết: tổng RSS > limit
-   |        (không có heap dump; nghi ngoài heap: thread, direct buffer, metaspace, malloc)
-   |
-   +-- Error, exit 3 / log có "java.lang.OutOfMemoryError: <thông điệp>"
-            --> JVM ném OOM; đọc thông điệp để biết vùng nhớ, tìm file .hprof
+~~~flow
+title: Phân loại pod restart vì bộ nhớ
+dir: TB
+pod[Pod restart: xem Last State]
+pod -> killed{Reason OOMKilled, exit 137?}
+killed -> kernel[KERNEL giết: tổng RSS vượt limit]: có
+kernel -> outside[Không có heap dump]
+outside -> suspects[Thread, direct buffer, metaspace, malloc]: nghi ngoài heap
+killed -> jvm[Error 3/log OutOfMemoryError: JVM OOM]: không
+jvm -> dump[Đọc message biết vùng, tìm .hprof]
 ~~~
 Khôi phục dịch vụ theo thứ tự ưu tiên:
 1. Có deploy gần đây? **Rollback** trước, phân tích sau.
@@ -5501,17 +5520,16 @@ So với một lệnh {{if}} cỡ nano giây, tạo exception có stack đắt h
 ~~~
 Hình dưới tóm tắt vì sao log đổi dạng: chỉ khi cùng một điểm ném lỗi ngầm lặp lại nhiều lần trong code đã compile nóng, C2 mới thay bằng một instance dựng sẵn.
 
-~~~text
-   code đã compile nóng (C2)
-              |
-              v
-   cùng một điểm ném NPE ngầm, lặp lại >= ngưỡng
-              |
-   +----< chưa đạt: tạo NPE + fillInStackTrace
-   |       -> stack 100-200 frame, log có "at ..."   (đắt)
-   |
-   +----< đã đạt: ném 1 instance dựng sẵn, KHÔNG fillInStackTrace
-          -> log chỉ còn "java.lang.NullPointerException" (rẻ)
+~~~flow
+title: Khi nào C2 bỏ stack trace của NPE ngầm
+dir: TB
+hot[Code đã compile nóng (C2)]
+hot -> point[Cùng điểm ném NPE ngầm lặp lại]
+point -> thr{Đã đạt ngưỡng lặp lại?}
+thr -> normal[Tạo NPE mới và fillInStackTrace]: chưa đạt
+thr -> fast[Ném instance dựng sẵn, không stack]: đã đạt
+normal -> logFull[Log đủ stack: đắt]
+fast -> logEmpty[Log chỉ còn tên exception: rẻ]
 ~~~
 
 Chỉ áp dụng cho exception JVM ném ngầm. {{throw new IllegalArgumentException(...)}} do bạn viết thì không bị cắt.
@@ -8117,12 +8135,13 @@ GC cổ điển (như Parallel/Serial thế hệ cũ) thường phải quét vù
 - Ở thời điểm phù hợp, G1 xử lý dirty card để cập nhật **RSet** của region chứa {{y}}: "region của x có tham chiếu trỏ vào region của y".
 - Chi phí: write barrier chạy rất thường xuyên (mọi lần ghi tham chiếu), nên có overhead nhỏ nhưng liên tục. RSet cũng tốn bộ nhớ (có thể vài % heap).
 
-~~~text
-Region 1 (Old)  ----ref---->  Region 7 (Old, nhiều rác)
-Region 3 (Young) ---ref--->  Region 7
-=> RSet của Region 7 ghi: {Region 1, Region 3}
-Khi mixed GC dọn Region 7: chỉ cần quét root + Region 1 + Region 3,
-không cần quét toàn bộ heap.
+~~~flow
+title: Remembered set của Region 7 trong G1
+dir: TB
+r1[Region 1 (Old)] -> r7[Region 7 (Old, nhiều rác)]: tham chiếu
+r3[Region 3 (Young)] -> r7: tham chiếu
+r7 -> rset[RSet ghi Region 1 và Region 3]
+rset -> gc[Mixed GC quét root, Region 1, Region 3]
 ~~~
 
 ### Ví dụ đời thực
@@ -10393,16 +10412,15 @@ tags: ['ThreadPoolExecutor', 'RejectedExecutionHandler', 'workQueue', 'thread po
   a: `**Tóm tắt:** Interrupt là một **yêu cầu hợp tác**, không phải lệnh dừng cưỡng chế. Mỗi thread có một cờ boolean {{interrupt status}}; các method chờ ({{sleep}}, {{wait}}, {{join}}, {{park}}, {{BlockingQueue.take}}) kiểm tra cờ, **xoá cờ** rồi ném {{InterruptedException}}. Vì cờ bị xoá, code bắt exception phải gọi {{Thread.currentThread().interrupt()}} để khôi phục, nếu không tầng trên không biết thread đã bị yêu cầu dừng. Có những điểm chờ không kiểm tra cờ (vào {{synchronized}}, đọc socket, gọi JDBC không timeout), nên interrupt không dừng được chúng — phải dùng timeout hoặc đóng tài nguyên.
 
 ### Vòng đời của cờ interrupt
-~~~text
-interrupt()  ->  cờ = true
-   |
-   +-- gặp sleep/wait/join/take  ->  cờ = false, ném InterruptedException
-   |
-   +-- gặp LockSupport.park      ->  park trả về sớm, CỜ VẪN TRUE (không ném, không xoá)
-   |
-   +-- gặp mã Java thường       ->  cờ vẫn true, kiểm tra bằng isInterrupted()/interrupted()
-   |
-   +-- gặp synchronized (đang chờ monitor) ->  KHÔNG kiểm tra cờ: thread vẫn BLOCKED
+~~~flow
+title: Vòng đời cờ interrupt theo điểm chờ
+dir: TB
+call[interrupt(): đặt cờ = true]
+call -> where{Thread đang chờ ở đâu?}
+where -> waitNode[Ném InterruptedException, cờ bị xoá]: sleep, wait, join, take
+where -> parkNode[park trả về sớm, cờ vẫn true]: LockSupport.park
+where -> javaNode[Cờ vẫn true, tự kiểm tra]: code Java thường
+where -> syncNode[Vẫn BLOCKED, không kiểm tra cờ]: synchronized
 ~~~
 
 Hai method đọc cờ khác nhau ở một điểm then chốt:
@@ -13511,14 +13529,13 @@ Tôi bật JFR continuous với profile settings, xem Top Allocators và stack t
 4. Biased locking: JVM ghi nhận thread "sở hữu" lock để các lần sau không cần khoá. Khi thread khác muốn cùng lock, JVM phải RevokeBias: dừng tại safepoint, thu hồi bias, chuyển lock thành mono-thin hoặc heavy. RevokeBias tốn thời gian và xảy ra tại safepoint.
 5. Từ JDK 15, -XX:+UseBiasedLocking=false mặc định, nên RevokeBias hiếm, nhưng safepoint cleanup và "safepoint timeout" vẫn tồn tại.
 
-~~~text
-Ứng dụng (các thread Java)        VMThread
-   |                                      |
-   |--- chạy Java --->|                  |
-   |                  |  cần safepoint   |
-   |<-----------------|  (tất cả dừng)   |
-   |                  |  làm việc JIT/GC |
-   |--- chạy tiếp --->|                  |
+~~~seq
+title: VMThread yêu cầu dừng tại safepoint
+actors: Thread Java | VMThread
+Thread Java -> VMThread: đang chạy Java
+VMThread -> Thread Java: cần safepoint, tất cả dừng
+VMThread -> VMThread: làm việc JIT / GC
+Thread Java -> VMThread: chạy tiếp
 ~~~
 
 ### Code: vòng lặp dài khó đến safepoint
