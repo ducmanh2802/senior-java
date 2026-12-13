@@ -37,20 +37,34 @@ for v in "$OUT"/*.verdict.json; do
 done
 [ "${#ready[@]}" -eq 0 ] && exit 0
 
+# Apply + commit one set of batches. Returns 1 (message in $ERR) on failure and writes no marker.
+apply_group() {
+  local list=$1 o a=() f t; t=$(mktemp -d)
+  ERR=$(node scripts/readability/apply.js --batches "$list" --target head --outdir "$t" 2>&1) || { ERR="apply head: $ERR"; rm -rf "$t"; return 1; }
+  for f in "$t"/*.js; do [ -e "$f" ] && a+=("js/data/$(basename "$f")=$f"); done
+  if [ "${#a[@]}" -gt 0 ]; then
+    o=$(bash scripts/integrator-commit.sh "Readability: apply verdict batches $list (auto)" "${a[@]}" 2>&1) || { ERR="integrator-commit: $o"; rm -rf "$t"; return 1; }
+    log "$(echo "$o" | tail -1)"
+  else
+    log "no js/data change for $list (all rejected or already applied)"
+  fi
+  rm -rf "$t"
+  # worktree copy last: literal-level edits keep other agents' uncommitted work in the same files; writes <b>.applied
+  node scripts/readability/apply.js --batches "$list" --target worktree > /dev/null 2>&1 || log "worktree apply of $list reported an error (will retry next round)"
+  return 0
+}
+mark_bad() { echo "$2" | head -15 > "$OUT/$1.verdict.bad"; }
 batches=$(IFS=,; echo "${ready[*]}")
-tmp=$(mktemp -d)
-bad() { for b in "${ready[@]}"; do echo "$1" | head -15 > "$OUT/$b.verdict.bad"; done; log "FAILED ($batches): $(echo "$1" | tail -3 | tr '\n' ' ')"; rm -rf "$tmp"; exit 0; }
-rep=$(node scripts/readability/apply.js --batches "$batches" --target head --outdir "$tmp" 2>&1) || bad "apply head: $rep"
-args=()
-for f in "$tmp"/*.js; do [ -e "$f" ] && args+=("js/data/$(basename "$f")=$f"); done
-if [ "${#args[@]}" -gt 0 ]; then
-  cout=$(bash scripts/integrator-commit.sh "Readability: apply verdict batches $batches (auto)" "${args[@]}" 2>&1) || bad "integrator-commit: $cout"
-  log "$(echo "$cout" | tail -1)"
-else
-  log "no js/data change for $batches (all rejected or already applied)"
+if ! apply_group "$batches"; then
+  log "FAILED ($batches): $(echo "$ERR" | tail -3 | tr '\n' ' ')"
+  # one bad batch must not poison the others: retry each batch of the group alone; only those that still fail get .verdict.bad
+  if [ "${#ready[@]}" -gt 1 ]; then
+    for b in "${ready[@]}"; do
+      apply_group "$b" || { log "FAILED alone ($b): $(echo "$ERR" | tail -3 | tr '\n' ' ')"; mark_bad "$b" "$ERR"; }
+    done
+  else
+    mark_bad "${ready[0]}" "$ERR"
+  fi
 fi
-rm -rf "$tmp"
-# worktree copy last: literal-level edits keep other agents' uncommitted work in the same files; writes <b>.applied
-node scripts/readability/apply.js --batches "$batches" --target worktree > /dev/null 2>&1 || log "worktree apply of $batches reported an error (will retry next round)"
 for b in "${ready[@]}"; do [ -f "$OUT/$b.applied" ] && log "applied $b"; done
 exit 0

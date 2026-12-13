@@ -346,6 +346,103 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
   console.log('mk-backlog --verdicts: wrote ' + made.map(t => t.id).join(' ') + (DRY ? ' (dry)' : ''));
   process.exit(0);
 }
+// ---- incremental question audit (--audit): "rà soát" tasks of AUDIT_N (10) explicit ids from ONE q file ----
+// Ledger = the `Audit-ids:` line of every tasks/T*-audit-q-*.md that is not CANCELLED (no shared file → no conflicts).
+// At most AUDIT_OPEN (3) audit tasks are open (TODO/DOING) at a time; refill.sh calls this every round.
+if (process.argv.includes('--audit')) {
+  const MAX_OPEN = Number(process.env.AUDIT_OPEN || 3), N = Number(process.env.AUDIT_N || 10);
+  const PRIO = ['core', 'concurrency', 'jvm', 'spring', 'jpa', 'db', 'sql', 'microservices', 'design', 'architecture', 'banking',
+    'security', 'api', 'collections', 'modern', 'testing', 'scenario'];
+  const read = f => fs.readFileSync(f, 'utf8');
+  const auditFiles = allTaskFiles().filter(f => /-audit-q-/.test(path.basename(f)));
+  const audited = new Set(); let open = 0;
+  for (const f of auditFiles) {
+    const s = read(f), stt = (s.match(/^Status:\s*(\S+)/m) || [])[1];
+    if (stt === 'CANCELLED') continue;
+    for (const id of ((s.match(/^Audit-ids:(.*)$/m) || [])[1] || '').split(/\s+/).filter(Boolean)) audited.add(id);
+    if (/^(TODO|DOING)$/.test(stt) && !f.startsWith(BACKLOG)) open++;
+  }
+  const need = MAX_OPEN - open;
+  if (need <= 0) { console.log('mk-backlog --audit: nothing to do (open ' + open + '/' + MAX_OPEN + ', audited ' + audited.size + ')'); process.exit(0); }
+  // question ids per topic, in file order, grouped by file
+  const byFile = {};   // file → [{id, topic}]
+  for (const file of new Set(Object.values(QFILE))) {
+    let w; try { const ctx = { window: {} }; require('vm').runInNewContext(read(path.join(ROOT, 'js', 'data', file)), ctx); w = ctx.window; } catch { continue; }
+    byFile[file] = (w.QUESTIONS || []).filter(q => QFILE[q.topic] === file).map(q => ({ id: q.id, topic: q.topic }));
+  }
+  const topicsOrder = [...PRIO, ...Object.keys(QFILE).filter(t => !PRIO.includes(t))];
+  const busyFiles = new Set();   // files owned by an open (TODO/DOING/backlog) task
+  for (const f of files) {
+    const s = read(f);
+    if (!f.startsWith(BACKLOG) && !/^Status: (TODO|DOING)/m.test(s)) continue;
+    for (const o of ((s.match(/^Owns:(.*)$/m) || [])[1] || '').match(/`[^`]+`/g) || []) busyFiles.add(o.replace(/`/g, ''));
+  }
+  const lastOpen = {};   // file → last OPEN task owning it (After: chain; DONE owners need no chaining)
+  for (const f of [...files].sort((a, b) => num(a) - num(b))) {
+    const s = read(f);
+    if (!f.startsWith(BACKLOG) && !/^Status: (TODO|DOING)/m.test(s)) continue;
+    for (const o of ((s.match(/^Owns:(.*)$/m) || [])[1] || '').match(/`[^`]+`/g) || []) lastOpen[o.replace(/`/g, '')] = 'T' + num(f);
+  }
+  const made = [], usedTopic = {};
+  for (const pass of [0, 1]) {   // pass 0: only files nobody owns now (start at once); pass 1: chain behind the owner
+    for (const topic of topicsOrder) {
+      if (made.length >= need) break;
+      const file = QFILE[topic]; if (!file || !byFile[file]) continue;
+      const fp = 'js/data/' + file;
+      if (pass === 0 && busyFiles.has(fp)) continue;
+      const pick = byFile[file].filter(x => x.topic === topic && !audited.has(x.id));
+      if (!pick.length) continue;
+      // top up from other topics of the same file (priority order) when the topic has fewer than N left
+      const ids = pick.map(x => x.id);
+      for (const t2 of topicsOrder) { if (ids.length >= N) break; if (t2 === topic || QFILE[t2] !== file) continue;
+        for (const x of byFile[file]) if (x.topic === t2 && !audited.has(x.id) && ids.length < N) ids.push(x.id); }
+      const sel = ids.slice(0, N);
+      sel.forEach(i => audited.add(i)); busyFiles.add(fp);
+      const id = 'T' + nextId++, after = lastOpen[fp];
+      lastOpen[fp] = id;
+      usedTopic[topic] = (usedTopic[topic] || 0) + 1;
+      const name = `${id}-audit-q-${topic}-${usedTopic[topic]}.md`;
+      const text = `# ${id} — Rà soát chất lượng ${sel.length} câu hỏi trong ${file} (chủ đề ${topic})
+
+Status: TODO
+Agent: (free)
+Owns: \`${fp}\`
+${after ? 'After: ' + after + '\n' : ''}Audit-ids: ${sel.join(' ')}
+
+## Bối cảnh
+Nội dung do model free viết, chưa được kiểm chéo có hệ thống. Task này rà soát đúng ${sel.length} id ghi ở dòng \`Audit-ids:\` (mỗi id chỉ được rà một lần, không chọn id khác).
+
+## Việc cần làm
+1. Đọc từng câu trong danh sách: \`node scripts/qtool.js show ${fp} <id>...\`. KHÔNG đọc cả file.
+2. Với MỖI câu kiểm tra:
+   - Đúng kỹ thuật Java 17/21, Spring Boot 3.x/4.x, Hibernate 6/7, PostgreSQL 15+, Kafka 3.x, AWS hiện hành: không bịa API/flag/giá trị mặc định, đúng cơ chế, số liệu hợp lý, không nói đã lỗi thời.
+   - Markup đúng AGENTS.md mục 5 (không backtick, không \`\${\`, ~~~ khối đóng mở đủ, ~~~seq/~~~flow đúng cú pháp).
+   - Không lẫn chữ Trung/Nhật/Hàn hay từ nước ngoài lạc vào.
+   - Đủ các phần theo mục 6: **Tóm tắt:**, ### Ví dụ đời thực, ### Trả lời mẫu khi phỏng vấn, > Senior tip:, follow.
+3. **Chỉ sửa chỗ SAI/THIẾU.** Không viết lại cho hay hơn, không kéo dài cho đủ chữ, không xoá mục, không đổi id. Không chắc thì viết ở mức nguyên lý, bỏ chi tiết bịa. Số object trước/sau phải bằng nhau.
+
+## Luật
+- Đọc AGENTS.md (mục 4–6). Chỉ sửa file Owns, và chỉ các id trong Audit-ids (qtool \`apply\` với \`@@ fix\` an toàn nhất).
+- Ngoại lệ cho luật "chỉ thêm": task rà soát được sửa nội dung có sẵn.
+- Không commit.
+
+## Nghiệm thu
+\`node --check ${fp}\`; \`node scripts/build-light-index.js\`; \`node scripts/validate.js\` → \`OK — không có lỗi.\`; \`node scripts/check-owned.js tasks/${name}\` → \`check-owned: OK\`.
+Xong: \`Status: DONE\`. Notes: bảng \`id | lỗi | đã sửa\` có ĐÚNG một dòng cho mỗi id trong Audit-ids ("không lỗi" được phép).
+
+## Notes
+`;
+      made.push({ id, name, text });
+    }
+  }
+  if (!made.length) { console.log('mk-backlog --audit: nothing to do (every question audited: ' + audited.size + ')'); process.exit(0); }
+  for (const t of made) {
+    if (DRY) { console.log('--- ' + t.name + '\n' + t.text.split('\n').slice(0, 10).join('\n')); continue; }
+    fs.writeFileSync(path.join(TASKS, t.name), t.text);
+  }
+  console.log('mk-backlog --audit: wrote ' + made.map(t => t.id).join(' ') + (DRY ? ' (dry)' : ''));
+  process.exit(0);
+}
 // backpressure: THEMES holds content kinds only (proposal read-* tasks are hand-made, then moved by refill.sh, which
 // asks --read-gate before moving one), so a plain mk-backlog run always generates content tasks.
 

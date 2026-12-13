@@ -43,9 +43,19 @@ for (const t of Object.values(tasks)) {
 const ps = sh('bash -c "ps -ef"');
 const workerLines = ps.split('\n').filter((l) => /worker\.sh/.test(l)).length;
 const autopilot = /autopilot\.sh/.test(ps);
-if (!autopilot) warn('autopilot KHÔNG chạy (máy khởi động lại?) → bash scripts/pipeline-start.sh');
-if (!workerLines) warn('không có worker nào chạy → bash scripts/pipeline-start.sh');
-info.push(`autopilot=${autopilot ? 'on' : 'OFF'} worker-processes=${workerLines}`);
+// Cygwin under fork pressure can return an empty/short ps (2026-12-13 18:49: 'autopilot not running' while 8 workers lived and
+// --fix freed 3 live claims). Distrust ps when it is short, lists no bash at all, or autopilot.beat is fresh: liveness = unknown.
+const beatAge = fs.existsSync('logs/autopilot.beat') ? (now - fs.statSync('logs/autopilot.beat').mtimeMs) / MIN : Infinity;
+const psShort = ps.split('\n').filter(Boolean).length < 5 || !/bash/.test(ps);
+const contradicts = beatAge < 10 && !autopilot; // autopilot beat is fresh yet ps does not list it
+const psTrusted = !psShort && !contradicts;
+const unknownLive = !psTrusted;
+if (unknownLive) warn('ps không đáng tin (rỗng/ngắn/không thấy bash, hoặc autopilot.beat mới ' + (beatAge === Infinity ? '?' : Math.round(beatAge)) + ' phút mà ps không thấy autopilot): trạng thái autopilot/worker = KHÔNG RÕ, bỏ qua mọi hành động --fix phụ thuộc vào "không có worker"');
+else {
+  if (!autopilot) warn('autopilot KHÔNG chạy (máy khởi động lại?) → bash scripts/pipeline-start.sh');
+  if (!workerLines) warn('không có worker nào chạy → bash scripts/pipeline-start.sh');
+}
+info.push(`autopilot=${unknownLive ? '?' : autopilot ? 'on' : 'OFF'} worker-processes=${unknownLive ? '?' : workerLines}`);
 
 const claimDir = 'logs/claim', claims = fs.existsSync(claimDir) ? fs.readdirSync(claimDir) : [];
 const staleDir = `logs/backup/stale-claims-${new Date().toISOString().slice(0, 10)}`;
@@ -53,7 +63,8 @@ for (const c of claims) {
   const age = (now - fs.statSync(path.join(claimDir, c)).mtimeMs) / MIN;
   const log = `logs/${c}.log`, logAge = fs.existsSync(log) ? (now - fs.statSync(log).mtimeMs) / MIN : Infinity;
   const t = tasks[c];
-  const stale = !workerLines || (t && t.st === 'DONE' && logAge > 30) || (age > 180 && logAge > 60);
+  const recentLog = logAge < 15; // a log written in the last 15 min: the worker is alive
+  const stale = !recentLog && ((!unknownLive && !workerLines) || (t && t.st === 'DONE' && logAge > 30) || (age > 180 && logAge > 60));
   if (!stale) continue;
   if (FIX) { fs.mkdirSync(staleDir, { recursive: true }); fs.renameSync(path.join(claimDir, c), path.join(staleDir, c + '-' + now)); info.push(`moved stale claim ${c}`); }
   else warn(`claim ${c} có vẻ chết (claim ${Math.round(age)} phút, log im ${Math.round(logAge)} phút) → --fix`);
