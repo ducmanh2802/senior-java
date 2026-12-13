@@ -3283,22 +3283,20 @@ public final class SafeFetcher {
 ### 2. TLS handshake từng bước (rút gọn, tập trung điểm quan trọng)
 TLS 1.3 (ưu tiên) gọn hơn TLS 1.2; ý tưởng chung: thoả thuận tham số, xác thực cert, sinh khoá phiên.
 
-~~~text
-TLS 1.3 (1-RTT, rút gọn) — server-only TLS:
-Client                                           Server
-  |--- ClientHello --------------------------------->|
-  |    (phiên bản, cipher suites, key_share DH, SNI) |
-  |                                                  |
-  |<-- ServerHello, {EncryptedExtensions} -----------|
-  |<-- {Certificate}  (gửi cert chain) --------------|
-  |<-- {CertificateVerify} (ký bằng private key) ----|  (chứng minh sở hữu private key)
-  |<-- {Finished} -----------------------------------|
-  |                                                  |  cả hai tính ra cùng session keys (ECDHE)
-  |--- {Finished} ---------------------------------->|
-  |<========= dữ liệu ứng dụng mã hoá ===============>|
-
-mTLS khác ở chỗ: Server gửi thêm "CertificateRequest" (yêu cầu client trình cert),
-Client trả thêm {Certificate} + {CertificateVerify} → server cũng xác thực chain của client.
+~~~seq
+title: TLS 1.3 handshake với mTLS
+actors: Client | Server
+Client -> Server: ClientHello (phiên bản, cipher, key_share, SNI)
+Server -> Client: ServerHello + EncryptedExtensions
+Server -> Client: Certificate (chuỗi cert)
+Server -> Client: CertificateVerify (ký bằng private key)
+Server -> Client: CertificateRequest (yêu cầu client trình cert)
+Client -> Server: Certificate (client cert)
+Client -> Server: CertificateVerify (ký bằng client private key)
+Server -> Client: Finished
+Client -> Server: Finished
+note Client..Server: cả hai tính session keys (ECDHE) sau Finished
+Client -> Server: dữ liệu ứng dụng mã hoá
 ~~~
 
 - **Xác thực certificate chain (diễn ra hai phía với mTLS)**: (1) kiểm tra chữ ký từng mắt xích: leaf ký bởi intermediate, intermediate ký bởi root; (2) root (hoặc intermediate được tin) phải có trong {{trustStore}}; (3) cert còn hạn ({{notBefore/notAfter}}); (4) tên khớp (SAN/CN khớp hostname hoặc SPIFFE ID, tuỳ cấu hình); (5) kiểm tra thu hồi nếu bật (CRL/OCSP) — thực tế nội bộ thường dựa vào cert **ngắn hạn** thay vì OCSP phức tạp.
@@ -6469,10 +6467,16 @@ Secret management production: Vault, AWS Secrets Manager, rotation, least privil
 login:attempts:{userId} → sorted set (timestamp, uniqueRequestId)
 ~~~
 - **Khi request login**:
-~~~text
-ZREMRANGEBYSCORE key 0 (now - windowMs) → xóa entry cũ
-ZCARD key → số lần trong cửa sổ
-ZADD key now requestId + EXPIRE key windowMs
+~~~flow
+title: Sliding window log trên Redis cho login
+dir: TB
+req[Request login] -> zrem[ZREMRANGEBYSCORE xoá entry cũ]
+zrem -> zcard[ZCARD đếm trong cửa sổ]
+zcard -> zadd[ZADD now + EXPIRE]
+zadd -> cnt{So lần sai trong cửa sổ}
+cnt -> ok[Cho phép login]: ít hơn ngưỡng
+cnt -> soft[Soft lock: yêu cầu CAPTCHA + delay 2^n]: gần ngưỡng
+cnt -> hard[Hard lock: khóa tài khoản, mở qua OOB]: vượt ngưỡng
 ~~~
 - **Ưu điểm**: chính xác (không burst ở ranh cửa sổ), tự dọn dẹp qua TTL.
 - **Chi phí**: O(log N) mỗi request, N = số lần trong window (thường < 100).
@@ -6647,20 +6651,17 @@ public class SafeLlmLoggingInterceptor implements ClientHttpRequestInterceptor {
 | **Refusal/tone check** | Đảm bảo LLM không từ chối vô lý hoặc nói toxic | Keyword list + perspective API / custom classifier |
 
 ### 4. Kiến trúc tổng thể (defense in depth)
-~~~text
-User Request
-    │
-    ▼
-[Controller] ──→ [PII Mask Interceptor] ──→ [LLM Client (OpenAI/Anthropic/Local)]
-    │                    │                        │
-    │                    ▼                        ▼
-    │             [Token Map TLS]           [Safe Log Interceptor]
-    │                    │                        │
-    │                    ▼                        ▼
-    │             [Unmask Response] ◄─── [Output Guardrails]
-    │                    │                        │
-    ▼                    ▼                        ▼
-[Return to User]    [Audit Log]              [Block/Redact/Alert]
+~~~flow
+title: Bảo vệ LLM API (defense in depth)
+dir: TB
+user[User Request] -> ctrl[Controller]
+ctrl -> mask[PII Mask Interceptor]
+mask -> llm[LLM Client]
+llm -> log[Safe Log Interceptor]
+log -> guard[Output Guardrails]
+guard -> unmask[Unmask Response]
+unmask -> user: Return to User
+guard -> audit[Audit Log, Block / Redact / Alert]
 ~~~
 
 ### 5. Ví dụ đời thực

@@ -116,12 +116,9 @@ Hai gia đình dùng chung một tủ lạnh cho tiện. Ban đầu ổn, cho đ
 3. **Scale vô nghĩa**: hai service cùng một instance DB thì bottleneck vẫn là DB đó. Vì sao: tách app mà không tách nơi lưu thì tải đọc/ghi vẫn dồn một chỗ.
 4. **Blast radius chung**: một query full-scan ngây thơ của service A làm chậm DB chung, service B chết theo. Vì sao: CPU, IO, connection, lock của DB là tài nguyên dùng chung.
 
-~~~text
-Order Service                   Payment Service
-+------------------+            +------------------+
-| orders (schema)  |  REST/evt  | payments (schema)|
-+------------------+ <--------> +------------------+
-   không đọc bảng của nhau, chỉ trao đổi qua API/event
+~~~flow
+title: Database-per-service
+order[Order Service] <-> pay[Payment Service]: REST/event
 ~~~
 
 ### Tìm boundary bằng DDD
@@ -264,11 +261,14 @@ Mỗi service sẵn sàng 99,9%:
 2. **Phase 2 – COMMIT/ROLLBACK**: nếu tất cả YES thì coordinator gửi COMMIT, có ai NO thì ROLLBACK.
 3. **Điểm yếu**: nếu coordinator chết sau phase 1, participant không biết nên commit hay rollback nên **treo với lock**; các request khác chờ lock đó, hệ thống nghẽn dây chuyền.
 
-~~~text
-Coordinator: PREPARE ──► mọi participant giữ lock, ghi log
-            ◄── VOTE yes/no
-            COMMIT / ROLLBACK
-   (coordinator chết ở đây → participant giữ lock vô hạn)
+~~~flow
+title: 2PC và điểm sập
+coord[Coordinator] -> prep[PREPARE giữ lock]
+prep -> vote[VOTE yes/no]
+vote -> done{All participants YES?}
+done -> commit[COMMIT]
+done -> rollback[ROLLBACK]
+prep -> hang[Coordinator chết: lock treo]
 ~~~
 - Mỗi phase ít nhất một round-trip + ghi log xuống đĩa, nên throughput XA thường thấp hơn nhiều so với local transaction.
 - Theo CAP, khi network partition phải chọn giữa nhất quán và sẵn sàng; hệ thống online thường chọn sẵn sàng. Ngoài ra Kafka, hầu hết REST API và nhiều NoSQL không tham gia XA được.
@@ -898,11 +898,15 @@ factory.setCommonErrorHandler(handler);
 2. **(b) Queue job đơn giản trên AWS → SQS.** Worker poll message; trong lúc xử lý message bị ẩn (visibility timeout); xử lý xong thì delete; worker chết thì message tự hiện lại để worker khác làm, tức là retry "miễn phí". Sau N lần nhận thất bại, redrive policy chuyển message sang DLQ. Cần thứ tự thì dùng FIFO queue với message group id.
 3. **(c) Fan-out nhiều subscriber → SNS → nhiều SQS.** Mỗi subscriber một queue riêng, nên subscriber chậm hay chết không ảnh hưởng subscriber khác. Dùng SNS filter policy để mỗi queue chỉ nhận loại event mình cần; cần lọc theo nội dung phức tạp, schema registry hay tích hợp SaaS thì dùng **EventBridge**.
 
-~~~text
-            ┌──► SQS email-queue  ──► email worker
-SNS order ──┼──► SQS billing-queue ──► billing worker
-            └──► SQS search-queue  ──► indexer
-(mỗi queue có DLQ riêng, mỗi worker scale riêng)
+~~~flow
+title: SNS fan-out nhiều subscriber
+dir: LR
+sns[SNS order] -> email[SQS email-queue (DLQ riêng)]
+sns -> billing[SQS billing-queue (DLQ riêng)]
+sns -> search[SQS search-queue (DLQ riêng)]
+email -> w1[email worker (scale riêng)]
+billing -> w2[billing worker (scale riêng)]
+search -> w3[indexer (scale riêng)]
 ~~~
 
 ### Khi nào RabbitMQ thắng
@@ -1301,10 +1305,15 @@ Thứ tự deploy: **producer mở rộng trước → consumer chuyển sang b�
 - **Spring Cloud Contract**: hướng provider-driven: provider viết contract bằng DSL (Groovy/YAML), sinh test cho chính provider và **stub jar** cho consumer test offline.
 - Khác integration test truyền thống: contract test kiểm đúng **cách dùng thật** của consumer, chạy nhanh trong CI, không cần dựng cả hệ thống.
 
-~~~text
-consumer CI: test ─► pact file ─► Pact Broker ◄─ provider CI: verify pact
-                                     │
-                     deploy pipeline: can-i-deploy? ─► yes ─► deploy
+~~~flow
+title: Consumer-driven contract testing
+dir: LR
+consumer[Consumer CI] -> pact[Pact file]
+pact -> broker[Pact Broker]
+provider[Provider CI] -> broker
+broker -> check{Đã verify consumer va provider?}
+check -> deploy[Deploy khi verified]
+check -> block[Chặn deploy: chưa verify]
 ~~~
 
 ### Khi breaking là bắt buộc
@@ -1380,11 +1389,13 @@ consumer CI: test ─► pact file ─► Pact Broker ◄─ provider CI: verify
 3. **Lợi ích**: query read model gần như tra theo khóa; scale đọc độc lập (read replica, Elasticsearch); mỗi bên tối ưu riêng.
 4. **Chi phí thật**: **eventual consistency** (user tạo xong mở danh sách ngay có thể chưa thấy, nên UI phải báo trạng thái, hoặc đọc thẳng từ primary cho chính người vừa ghi); hai model nghĩa là thêm code map, migration, và loại bug "ghi xong mà không hiện". CRUD 20 endpoint mà thêm CQRS là thêm 20 thứ phải đồng bộ.
 
-~~~text
-Command ─► [Write model: orders, order_lines] ─(outbox/event)─► Projector
-                                                                   │
-Query  ◄──────────── [Read model: order_summary / Elasticsearch] ◄─┘
-                       (trễ vài trăm ms tới vài giây)
+~~~flow
+title: CQRS ghi đọc tách biệt
+cmd[Command] -> write[Write model]
+write -> outbox[Outbox/Event]
+outbox -> proj[Projector]
+proj -> read[Read model]
+query[Query] -> read: trễ vài trăm ms tới vài giây
 ~~~
 
 ### Event sourcing: nguồn sự thật là log sự kiện
@@ -1478,9 +1489,11 @@ Bắt đầu bằng **CQRS-lite**: ghi qua service, đọc từ read replica ho�
 3. **Blue-green** hợp khi cần chuyển dứt khoát và rollback tức thì, chấp nhận tốn gấp đôi tài nguyên trong lúc chuyển.
 
 ### Rollback với migration DB: câu hỏi thật
-~~~text
-deploy v2 (migration + code) ── lỗi ──► rollback về v1
-        └─ code quay lại OK, nhưng schema đã DROP/đổi kiểu ⇒ v1 CHẾT
+~~~flow
+title: Rollback app không rollback schema
+deploy[Deploy v2] -> err[Lỗi]
+err -> rollback[Rollback v1]
+rollback -> dead[v1 chết vì schema đã đổi]
 ~~~
 Quy tắc: **migration phải tương thích ngược với phiên bản app N-1**. Lý do: trong rolling deploy, canary hay blue-green, **v1 và v2 chạy cùng lúc trên cùng một DB**. Đổi schema theo expand–contract, mỗi phase cách nhau ít nhất một release:
 
@@ -1675,10 +1688,14 @@ spring:
 3. **Rotation**: Secrets Manager rotate qua Lambda; Vault dynamic secret tự tạo DB user mới có TTL. App phải chịu được việc mật khẩu đổi (connection pool tạo kết nối mới bằng secret mới).
 4. **Audit**: ai đọc secret nào, lúc nào, đều được ghi lại (CloudTrail, Vault audit log).
 
-~~~text
-Pod (ServiceAccount) ─IAM role─► Secrets Manager ─► password (cache 10 phút)
-                                     │ rotate mỗi 30 ngày (Lambda)
-                                     └─ CloudTrail: ai đọc, khi nào
+~~~flow
+title: Luồng secret đúng
+dir: TB
+pod[Pod ServiceAccount] -> role[IAM role]
+role -> sm[Secrets Manager]
+sm -> pwd[Password cache 10 phút]
+sm -> rotate[Rotate qua Lambda mỗi 30 ngày]
+sm -> audit[CloudTrail audit]
 ~~~
 
 ### Bẫy secret rò rỉ
@@ -2107,12 +2124,12 @@ public void handlePayment(PaymentEvent evt) {
 4. **Versioning**: thêm bước = thêm consumer mà producer không biết; đổi schema event phải phối hợp mọi consumer.
 5. **Timeout**: mỗi service tự đặt timeout của mình, không ai giữ "deadline tổng" cho cả đơn hàng.
 
-~~~text
-Choreography (6 service):              Orchestration:
-Order ─evt─► Stock ─evt─► Payment       Orchestrator ─cmd─► Stock
-   ▲            │           │                │      ─cmd─► Payment
-   └──evt── Shipping ◄─evt──┘                │      ─cmd─► Shipping ...
-  "đơn 123 đang ở đâu?" → đọc 6 log        state đơn 123 = 1 dòng/1 workflow
+~~~flow
+title: Choreography vs Orchestration
+c[Choreography] -> chain[Chuỗi các service]
+o[Orchestrator] -> stock[Stock]
+o -> pay[Payment]
+o -> ship[Shipping]
 ~~~
 
 ### So sánh trên 3 tiêu chí của câu hỏi
@@ -2544,12 +2561,17 @@ Một công ty chia thành 15 phòng ban, nhưng để duyệt một đơn mua b
 | **Temporal coupling** | A phải chờ B xong mới chạy | sync call thay vì event |
 | **Team friction** | team X chặn release team Y vì chung code/model | không có bounded context rõ |
 
-~~~text
-Ví dụ "xem chi tiết đơn" (chatty):
-client → Order → OrderItem → Product → Price → Discount → Customer
-latency = 6 hop × ~80ms ≈ 480ms (tuần tự); 1 hop lỗi = cả request lỗi
-Sau khi gộp Order + OrderItem + Discount thành Ordering:
-client → Ordering → (Product, Customer song song) ≈ 160ms
+~~~flow
+title: Chatty services trước và sau gộp
+client[Client] -> order[Order]
+order -> item[OrderItem]
+item -> product[Product]
+product -> price[Price]
+price -> discount[Discount]
+discount -> customer[Customer]
+client -> ordering[Ordering]
+ordering -> product
+ordering -> customer
 ~~~
 
 ### Chẩn đoán (từng bước)
