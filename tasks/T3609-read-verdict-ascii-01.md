@@ -28,3 +28,9 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+
+- Verdict: 7 approve, 2 fix, 0 reject (tổng 9 dòng). Hai dòng fix: `concurrency-028` (thêm chữ "có thể" ở nhánh không volatile, vì không volatile chỉ mất bảo đảm chứ không chắc chắn thấy value cũ) và `jvm-027` (giữ tín hiệu log OutOfMemoryError và cụm "direct buffer" như bản ASCII gốc).
+- Đã chạy `node scripts/readability/check.js logs/readability/out/ascii-01.verdict.json` → `OK — 9 dòng hợp lệ`.
+- Đã thử áp `--target head` vào thư mục tạm: 9 dòng đều nằm trong `applied` (8 ở q-concurrency-jvm.js, 1 ở q-spring-data.js), không có `failed`.
+- Đã chạy `node scripts/validate.js` → `OK — không có lỗi.` (các cảnh báo cũ về lesson-patterns và index không liên quan). `node scripts/check-owned.js tasks/T3609-read-verdict-ascii-01.md` → no js/data file owned, nothing to check.
+- Chỉ sửa đúng hai file được giao: `logs/readability/out/ascii-01.verdict.json` và file task này; không sửa `js/`, không git commit, không mở trình duyệt.
