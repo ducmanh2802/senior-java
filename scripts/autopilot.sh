@@ -105,6 +105,8 @@ stage_light_index() {
   local tmp; tmp=$(mktemp -d)
   if git checkout-index -a --prefix="$tmp/" && node "$tmp/scripts/build-light-index.js" > /dev/null 2>&1; then
     git update-index --add --cacheinfo "100644,$(git hash-object -w "$tmp/js/data/index-light.js"),js/data/index-light.js"
+    # build-light-index also dates new question ids (js/data/added-dates.js, #/bank "Mới thêm"): stage it too
+    [ -f "$tmp/js/data/added-dates.js" ] && git update-index --add --cacheinfo "100644,$(git hash-object -w "$tmp/js/data/added-dates.js"),js/data/added-dates.js"
   fi
   rm -rf "$tmp"
 }
