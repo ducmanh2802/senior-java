@@ -2693,13 +2693,17 @@ Khi gửi lệnh mà không nhận được phản hồi trong thời gian cho p
 3. Giao dịch **đang được xử lý** ở một bên.
 Nếu coi timeout là thất bại và hoàn tiền (hoặc cho khách gửi lại), trường hợp 2 khiến **tiền đi hai lần** hoặc ngân hàng mất tiền.
 ### Máy trạng thái giao dịch
-~~~text
-[SENDING] --phản hồi thành công--> [SUCCESS]
-[SENDING] --phản hồi thất bại--> [FAILED] --> hoàn tiền tạm giữ
-[SENDING] --timeout / lỗi mạng--> [PENDING_INQUIRY]
-[PENDING_INQUIRY] --tra soát: thành công--> [SUCCESS]
-[PENDING_INQUIRY] --tra soát: thất bại--> [FAILED] --> hoàn tiền
-[PENDING_INQUIRY] --quá hạn, chưa rõ--> [MANUAL_INVESTIGATION] --> đối soát/tra soát với NAPAS
+~~~flow
+title: Máy trạng thái chuyển tiền NAPAS 247
+dir: TB
+send((SENDING)) -> succ((SUCCESS)): phản hồi thành công
+send -> fail((FAILED)): phản hồi thất bại
+fail -> refund[Hoàn tiền tạm giữ]
+send -> pend((PENDING_INQUIRY)): timeout, lỗi mạng
+pend -> succ: tra soát thành công
+pend -> fail: tra soát thất bại
+pend -> man((MANUAL_INVESTIGATION)): quá hạn, chưa rõ
+man -> inq[Đối soát, tra soát với NAPAS]
 ~~~
 Ở PENDING_INQUIRY, số tiền đã bị **tạm giữ** khỏi số dư khả dụng nhưng chưa được ghi nợ chính thức; app hiển thị "đang xử lý".
 ### Tra soát bằng mã giao dịch
@@ -2919,12 +2923,16 @@ Một ngân hàng xử lý 300.000 chuyển tiền/ngày. Buổi chiều, hệ t
 - **Hold (tạm giữ tiền):** tiền của người gửi được đánh dấu không được dùng, chưa trừ hết khỏi số dư (xem chi tiết tại banking-031).
 - **File đối soát:** file CSV/XML của đối tác gửi hằng ngày, chứa danh sách giao dịch và trạng thái của từng giao dịch do đối tác xử lý.
 ### Máy trạng thái giao dịch khi không có API tra soát
-~~~text
-[SENT] --nhận SUCCESS--> [THANH_CONG]
-[SENT] --nhận FAILED--> [THAT_BAI] -> hoàn tiền tạm giữ
-[SENT] --timeout/mạng lỗi--> [CHO_DOI_FILE] -> tiền được hold
-[CHO_DOI_FILE] --file đối soát có giao dịch, thành công--> [THANH_CONG] -> ghi nợ chính thức
-[CHO_DOI_FILE] --file đối soát có giao dịch, thất bại/không có--> [CAN_THUC_SOAT] -> nhân viên liên hệ đối tác
+~~~flow
+title: Chờ file đối soát khi timeout
+dir: TB
+sent((SENT)) -> ok((THANH_CONG)): nhận SUCCESS
+sent -> bad((THAT_BAI)): nhận FAILED
+bad -> refund[Hoàn tiền tạm giữ]
+sent -> wait((CHO_DOI_FILE)): timeout, lỗi mạng
+wait -> ok: file đối soát thành công
+wait -> chk((CAN_THUC_SOAT)): thất bại, hoặc không có trong file
+chk -> contact[Nhân viên liên hệ đối tác]
 ~~~
 
 Khi timeout, hệ thống không báo lỗi ngay cho khách, mà thông báo "đang xử lý, vui lòng chờ". Tiền được hold (tạm giữ) để khách không chi tiêu nhầm lẫn.
@@ -3871,11 +3879,13 @@ Một ngân hàng số có 2 triệu tài khoản tiết kiệm. Hệ thống c�
 - **Fraud detection**: Phát hiện giao dịch bất thường real-time.
 ### Kiến trúc Intraday Reconciliation
 
-~~~text
-[Transaction Stream] → [Kafka/Event Bus] → [Reconciliation Engine] → [Alert/ Dashboard]
-                                              ↓
-                                    [Expected Balance Cache]
-                                    (Redis, tính real-time)
+~~~flow
+title: Kiến trúc đối soát intraday
+dir: TB
+stream[Transaction Stream] -> kafka[(Kafka / Event Bus)]
+kafka -> eng[Reconciliation Engine]
+eng -> cache[(Redis - số dư kỳ vọng)]: so số dư kỳ vọng
+eng -> alert[Alert, Dashboard]: lệch vượt ngưỡng
 ~~~
 
 **Thành phần**:
@@ -3983,11 +3993,14 @@ SWIFT là tổ chức hợp tác của các ngân hàng trên toàn thế giới
 **MT202 COV**: Phiên bản mở rộng của MT202, có thêm thông tin khách hàng (từ MT103). Dùng khi cần gửi cả thông tin ngân hàng và khách hàng trong một message.
 ### Flow xử lý MT103
 
-~~~text
-[Ngân hàng A] → MT103 → [Ngân hàng B (correspondent)] → MT202 → [Ngân hàng C (beneficiary)]
-     ↓                                    ↓                                    ↓
-  Ghi Nợ tài khoản VNostro            Ghi Nợ VNostro A                Ghi Có tài khoản khách
-  Ghi Có VNostro A                    Ghi Có VNostro C                Thông báo khách nhận
+~~~seq
+title: Luồng MT103 từ ngân hàng A tới C
+actors: Bank A | Bank B | Bank C
+Bank A -> Bank A: Ghi nợ khách, ghi có Nostro tại B
+Bank A -> Bank B: MT103 chuyển tiền khách hàng
+Bank B -> Bank B: Ghi nợ Nostro A, ghi có Nostro C
+Bank B -> Bank C: MT202 chuyển tiền ngân hàng
+Bank C -> Bank C: Ghi có tài khoản khách, thông báo nhận
 ~~~
 
 **Bước 1**: Ngân hàng A gửi MT103 đến ngân hàng trung gian (correspondent bank).
@@ -4296,13 +4309,24 @@ ISO 8583 là chuẩn quốc tế định nghĩa cấu trúc thông điệp cho g
 **0210 - Financial Transaction Response**: Issuer trả lời approve/decline, cập nhật số dư.
 ### Flow chi tiết
 
-~~~text
-[Cardholder] → [POS/ATM] → [Acquirer] → [Card Network] → [Issuer]
-     ↓              ↓            ↓              ↓              ↓
-   Quẹt thẻ      0100         Forward 0100     Route 0100      Kiểm tra
-   Nhập PIN      0110         Nhận 0110        Forward 0110    Approve/Decline
-   Rút tiền      0200         Forward 0200     Route 0200      Trừ tiền
-                 0210         Nhận 0210        Forward 0210    Ghi Nợ
+~~~seq
+title: ISO 8583: 0100/0110 rồi 0200/0210
+actors: Cardholder | POS/ATM | Acquirer | Network | Issuer
+Cardholder -> POS/ATM: Quẹt thẻ, nhập PIN
+POS/ATM -> Acquirer: 0100 authorization request
+Acquirer -> Network: Chuyển tiếp 0100
+Network -> Issuer: Định tuyến 0100
+Issuer -> Issuer: Kiểm tra hạn mức, approve/decline
+Issuer --> Network: 0110 approve/decline
+Network --> Acquirer: Chuyển tiếp 0110
+Acquirer --> POS/ATM: Nhận 0110
+POS/ATM -> Acquirer: 0200 giao dịch tài chính thật
+Acquirer -> Network: Chuyển tiếp 0200
+Network -> Issuer: Định tuyến 0200
+Issuer -> Issuer: Trừ tiền, ghi nợ
+Issuer --> Network: 0210 approve/decline
+Network --> Acquirer: Chuyển tiếp 0210
+Acquirer --> POS/ATM: Nhận 0210
 ~~~
 ### Các trường quan trọng
 

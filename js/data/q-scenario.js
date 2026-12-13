@@ -3233,11 +3233,17 @@ Giống một quầy thu ngân đóng ca: quản lý vừa **tắt đèn quầy*
 4. **Pod mới nhận traffic quá sớm.** Readiness trả UP trước khi warm-up xong, request đầu bị timeout.
 
 ### Cơ chế từng bước khi một pod bị xoá
-~~~text
-API server đánh dấu pod Terminating
-   ├─► (A) kubelet: chạy preStop -> gửi SIGTERM -> chờ -> SIGKILL khi hết grace
-   └─► (B) EndpointSlice controller gỡ IP -> kube-proxy / ingress cập nhật (vài giây)
-(A) và (B) chạy SONG SONG, không có thứ tự đảm bảo
+~~~flow
+title: Pod bị xoá: hai luồng chạy song song
+dir: TB
+term[Pod bị xoá: Terminating] -> a[Kubelet: preStop rồi SIGTERM]
+term -> b[Controller gỡ IP khỏi endpoint]
+a -> pre[Chờ grace period kết thúc]
+pre -> kill[SIGKILL khi hết grace]
+b -> upd[kube-proxy/ingress cập nhật]
+upd -> race{Ingress còn dùng IP cũ?}
+kill --> race: pod đã tắt
+race -> err[502/503, connection refused]: có
 ~~~
 Nếu không có preStop, (A) thường nhanh hơn (B): JVM đã đóng cổng trong khi ingress vẫn còn IP cũ, sinh ra connection refused/502.
 
@@ -3424,11 +3430,14 @@ CPU limit giống **vé xem phim 100 phút mỗi buổi**, mà bạn được d�
 3. **Code chậm thật?** So sánh: chạy load test cùng code trên pod không limit; p99 về 85ms thì vấn đề nằm ở hạ tầng, không phải code.
 
 ### Cơ chế từng bước
-~~~text
-Period 100ms, quota 100ms, app có 4 thread chạy song song trên 4 core
-0ms ─ 25ms : 4 thread x 25ms = 100ms CPU -> HẾT quota
-25ms ─ 100ms: TẤT CẢ thread bị dừng (throttled 75ms)
-=> request đang xử lý dở bị cộng thêm tới 75ms; GC đang chạy cũng bị dừng
+~~~flow
+title: Throttling trong chu kỳ 100ms
+dir: TB
+period[Chu kỳ 100ms, quota 100ms] -> run[4 thread chạy 25ms đầu chu kỳ]
+run -> quota{Hết quota sau 25ms?}
+quota -> frozen[Tất cả thread dừng 75ms]: có
+frozen -> slow[Request chậm thêm tới 75ms]
+slow -> p99[p99 tăng 80ms lên 600ms]
 ~~~
 Một request đi qua vài chu kỳ bị throttle là đã cộng thêm hàng trăm ms. Metric trung bình theo phút không thấy vì tổng CPU vẫn thấp; đó là lý do "35% mà vẫn chậm".
 
@@ -6089,15 +6098,16 @@ Khi vào dự án ngân hàng về chuyển tiền, nhiều dev mới cố đọ
 5. **Ngày 5 - Tổng hợp**: Vẽ bản đồ nghiệp vụ (luồng chính + ngoại lệ), ghi glossary cá nhân, liệt kê câu hỏi còn chưa rõ để trao đổi.
 
 ### Ví dụ trace thực tế
-~~~text
-[User] App → POST /transfers {from, to, amount}
-  → API Gateway (authN/Z) 
-    → TransferService.validate() (hạn mức, số dư)
-      → AccountService.checkBalance() (DB: accounts)
-        → LedgerService.postEntries() (DB: ledger_entries + balance update)
-          → NotificationService.publish(TransferCompleted)
-            → SMS/Push
-DB audit: transfer_id, status, actor, timestamp
+~~~seq
+title: Trace một giao dịch chuyển tiền
+actors: App | Gateway | Transfer | DB | Notify
+App -> Gateway: POST /transfers from,to,amount
+Gateway -> Transfer: xác thực, chuyển yêu cầu
+Transfer -> DB: validate hạn mức, số dư, checkBalance
+DB -> DB: postEntries, cập nhật balance, ghi audit
+DB --> Transfer: số dư và bút toán đã ghi
+Transfer -> Notify: publish TransferCompleted
+Notify -> Notify: gửi SMS/Push cho khách
 ~~~
 
 ### Lỗi hay gặp
@@ -6149,14 +6159,17 @@ Trong dự án bảo hiểm, bảng {{policies}} có cột {{status}} với giá
 5. **Đọc dữ liệu thật (chỉ đọc)**: Query vài row mẫu trên UAT/staging để thấy giá trị thực tế, format dữ liệu, có dữ liệu test không.
 
 ### Ví dụ trace qua DB (chuyển tiền ngân hàng)
-~~~text
-accounts (id, account_no, balance, status)
-  └─ transfers (id, from_account_id, to_account_id, amount, status, ref_no)
-       ├─ transfer_status_history (transfer_id, old_status, new_status, changed_at, changed_by)
-       └─ ledger_entries (transfer_id, account_id, dc, amount, entry_group_id)
-
-State machine: PENDING → PROCESSING → COMPLETED / FAILED / REVERSED
-Rule: chỉ PENDING mới được cập nhật, COMPLETED là immutable
+~~~flow
+title: Schema chuyển tiền và máy trạng thái
+dir: TB
+acc[(accounts: balance, status)] -> tr[(transfers: amount, status)]
+tr -> hist[(history: old/new status)]
+tr -> led[(ledger_entries: dc, amount)]
+tr -> pend((PENDING)): cột status
+pend -> proc((PROCESSING))
+proc -> done((COMPLETED))
+proc -> fail((FAILED))
+proc -> rev((REVERSED))
 ~~~
 
 ### Câu hỏi đặt ra khi đọc
@@ -6210,15 +6223,17 @@ Thay vì đọc spec dài dòng, cả team cùng dán sticky note lên bảng: a
 6. **Kết quả**: Timeline domain events, glossary, danh sách câu hỏi cần làm rõ.
 
 ### Ví dụ áp dụng (bồi thường bảo hiểm)
-~~~text
-[Actor: Customer] Command: ReportClaim 
-  → Policy (aggregate) check: policy active?
-    → Domain Event: ClaimSubmitted
-      → Policy: Underwriter review
-        → Command: AssessDamage
-          → Domain Event: ClaimAssessed (approved/rejected)
-            → External: PaymentSystem
-              → Domain Event: ClaimPaid
+~~~flow
+title: Event Storming vụ bồi thường bảo hiểm
+dir: TB
+cust((Customer)) -> cmd1[Command: ReportClaim]
+cmd1 -> chk{Policy còn hiệu lực?}
+chk -> ev1((ClaimSubmitted)): có
+ev1 -> rev[Underwriter review]
+rev -> cmd2[Command: AssessDamage]
+cmd2 -> ev2((ClaimAssessed))
+ev2 -> pay[PaymentSystem]: được duyệt
+pay -> ev3((ClaimPaid))
 ~~~
 
 ### Lỗi hay gặp
@@ -12023,14 +12038,15 @@ Hệ thống điện tử: Order → Payment.reserve → Inventory.reserve → P
 3. Chốt **mốc nghi ngờ** [T_start, T_now]. Ghi lại RPO dự kiến = T_start.
 
 ### Bước 2 — Phục hồi có chọn lọc (không restore cả cụm)
-~~~text
-Cụm production (2TB, 300 tenant) ── base backup + WAL archive ──► instance tạm
-                                                                   │ replay WAL tới T_start
-                                                                   ▼
-                                            chỉ đọc tenant_id = KHACH_LON (vài GB)
-                                                                   │ vá theo lô, có audit
-                                                                   ▼
-                                            production (chỉ ghi phần của 1 khách)
+~~~flow
+title: Khôi phục chọn lọc một khách từ PITR
+dir: TB
+prod[(Production 2TB, 300 tenant)] -> bak[Base backup + WAL archive]
+bak -> tmp[Instance tạm khôi phục PITR]
+tmp -> rep[Replay WAL tới mốc T_start]
+rep -> ext[Chỉ đọc dữ liệu khách lớn]
+ext -> patch[Vá ngược theo lô, có audit]
+patch -> prod: chỉ sửa 1 khách
 ~~~
 - Phục hồi **ra instance riêng** (PITR tới T_start), không chạm production.
 - Trích **chỉ dữ liệu của khách đó** ({{WHERE tenant_id = ...}}) từ bản đã khôi phục.
@@ -12194,14 +12210,13 @@ Service Java 17, 6 pod, sau deploy 10:00 CPU từ 320m lên 940m (limit 1 vCPU),
 - **Fencing token**: số thứ tự tăng dần để phát hiện "chủ cũ" đã mất lease vẫn còn chạy.
 
 ### Luồng đúng (claim nguyên tử)
-~~~text
-3 publisher cùng poll outbox
-        │ SELECT ... WHERE status=PENDING ... FOR UPDATE SKIP LOCKED LIMIT 100
-        ▼
-   mỗi hàng chỉ 1 publisher giữ được (2 publisher khác nhảy sang hàng khác)
-        │ gửi event (kèm event_id) tới đối tác
-        ▼
-   mark status=SENT, published_at=now  (chỉ chủ sở hữu mới mark)
+~~~flow
+title: Claim nguyên tử bảng outbox
+dir: TB
+poll[3 publisher cùng poll outbox] -> lock[Khoá SELECT PENDING, SKIP LOCKED]
+lock -> send[Gửi event kèm event_id]: mỗi hàng một chủ
+send -> mark[Mark SENT khi gửi xong]
+mark -> done[Đối tác nhận đúng một lần]
 ~~~
 ~~~sql
 -- Claim: lấy và khoá hàng chưa ai giữ; instance khác SKIP các hàng này
