@@ -28,3 +28,8 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- 8 approve, 3 fix (db-007, db-019, db-020), 0 reject.
+- Đã chạy `node scripts/readability/check.js logs/readability/out/ascii-02.verdict.json` → OK (11 dòng hợp lệ).
+- Đã thử áp `--target head` vào thư mục tạm: 11 dòng approve|fix đều trong `applied`, không có `failed`.
+- Chỉ sửa đúng hai file được giao: `logs/readability/out/ascii-02.verdict.json` và file task này; không sửa `js/`, không git commit, không mở trình duyệt.
+- Cảnh báo `node scripts/validate.js`: lỗi ~~~flow nhãn dài > 40 ký tự trong `js/data/q-banking.js` (banking-159/161/162) do edit của task khác đang đi trên; không phải file của task này.
