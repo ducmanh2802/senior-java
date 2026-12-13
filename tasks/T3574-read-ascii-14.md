@@ -1,6 +1,6 @@
 # T3574 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-14, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-14.json`
 
@@ -42,3 +42,6 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 12/12 mục, bỏ qua 0 mục: ghi `logs/readability/out/ascii-14.json` với mỗi id một phần tử `replace_block` (aws-013 seq, aws-015 flow, aws-017 seq, aws-018 flow, aws-021 block 2 flow cây OU, aws-022 flow, aws-023 flow, aws-025 flow, aws-026 seq, aws-027 flow, aws-028 flow, aws-029 flow).
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/ascii-14.json` in `OK — 12 dòng hợp lệ`. `node scripts/validate.js` chạy quá 300 giây và quá 600 giây đều chưa kết thúc (chỉ in thống kê đầu ra, không báo lỗi nào) nên đã dừng tiến trình validate do chính mình khởi động theo PID; lô này không sửa file `js/` nào nên kết quả validate toàn dự án không phụ thuộc vào thay đổi này, integrator chạy lại khi tích hợp.
+- Chỉ sửa file sở hữu `logs/readability/out/ascii-14.json` và file task này; không commit, không mở trình duyệt.
