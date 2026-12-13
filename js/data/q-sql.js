@@ -2244,12 +2244,14 @@ CTE giống việc bạn **nấu sẵn một nồi nước dùng** (materialize)
 3. **Nếu inline**: CTE trở thành subquery; planner đẩy điều kiện ngoài vào trong, dùng index trên bảng gốc, chọn join order tự do.
 4. **Nếu materialize**: CTE được tính đầy đủ một lần vào bộ nhớ (vượt work_mem thì ghi ra đĩa); query ngoài đọc kết quả bằng {{CTE Scan}}, **không có index**.
 
-~~~text
-WITH o AS (SELECT * FROM orders)          -- orders: 50 triệu dòng
-SELECT * FROM o WHERE customer_id = 42;   -- cần ~200 dòng
-PG 11 (fence)     : tính 50 triệu dòng → CTE Scan lọc → ~200   (giây/phút)
-PG 12+ (inline)   : Index Scan orders(customer_id=42) → ~200   (mili-giây)
-WITH o AS MATERIALIZED (...) trên PG 12+ : quay lại hành vi PG 11
+~~~flow
+title: CTE inline hay materialize
+dir: TB
+cte[WITH CTE] -> dec{Inline được?}
+dec -> sub[Inline thành subquery]: có
+dec -> mat[Materialize một lần]: không
+sub -> idx[Index scan trên bảng gốc]
+mat -> scan[CTE Scan, không có index]
 ~~~
 
 ### Quy tắc inline từ PostgreSQL 12
@@ -2329,13 +2331,14 @@ Bạn phải kiểm 400 thùng hàng. Thuê thêm 3 người giúp thì nhanh h�
 4. **Lúc chạy**: leader xin worker từ pool {{max_parallel_workers}}; worker chia nhau các block của bảng (Parallel Seq Scan), mỗi worker tính Partial Aggregate.
 5. **Gom kết quả**: Gather nhận các dòng/tổng tạm, leader làm Finalize Aggregate. Thiếu worker thì leader tự làm phần còn lại.
 
-~~~text
-Không song song:  [leader] quét 400 triệu dòng ───────────────── 60 s
-Song song 4+1  :  [leader ] quét ~80tr ─┐
-                  [worker1] quét ~80tr ─┤
-                  [worker2] quét ~80tr ─┼─► Gather → Finalize ── ~14 s
-                  [worker3] quét ~80tr ─┤   (không đạt 60/5 = 12 s vì
-                  [worker4] quét ~80tr ─┘    chi phí gom + tranh chấp I/O)
+~~~flow
+title: Quyết định chạy song song của PostgreSQL
+dir: TB
+plan[Planner] -> seq[Phương án tuần tự]
+plan -> par[Phương án song song]
+par -> workers[Workers quét từng phần]
+workers -> gather[Gather node]
+gather -> finalize[Finalize Aggregate]
 ~~~
 
 ### Plan song song trông thế nào
@@ -2503,12 +2506,14 @@ Kiểm tra ở Java giống nhân viên lễ tân **nhìn sổ** xem phòng 12 c
 - **Race condition**: kết quả sai do hai luồng xen kẽ nhau đúng lúc.
 
 ### Vì sao check-then-insert thất bại: từng bước
-~~~text
-Thời gian   Request A (pod 1)                 Request B (pod 2)
-t1          SELECT ... WHERE email='a@x' → 0
-t2                                            SELECT ... WHERE email='a@x' → 0
-t3          INSERT email='a@x'  (ok)
-t4                                            INSERT email='a@x'  (ok!)  → TRÙNG
+~~~seq
+title: Race condition khi check-then-insert
+actors: Request A | Request B | DB
+Request A -> DB: SELECT email (0 hàng)
+Request B -> DB: SELECT email (0 hàng)
+Request A -> DB: INSERT email (ok)
+Request B -> DB: INSERT email
+DB --> Request B: duplicate key
 ~~~
 Dù dùng {{@Transactional}}, ở mức READ COMMITTED mặc định cả hai vẫn không nhìn thấy dòng chưa commit của nhau, nên vẫn trùng. Có UNIQUE thì ở t4, DB phát hiện key đã có (hoặc đang chờ A commit rồi kiểm tra), và B nhận lỗi {{duplicate key value violates unique constraint}} (PostgreSQL, SQLSTATE 23505).
 
