@@ -27,3 +27,18 @@ Nội dung do model free viết, chưa được kiểm chéo có hệ thống. T
 Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một dòng cho mỗi id trong Audit-ids ("không lỗi" được phép).
 
 ## Notes
+
+| id | lỗi | đã sửa |
+|----|-----|--------|
+| kotlin-001 | không lỗi | — |
+| kotlin-002 | không lỗi | — |
+| kotlin-003 | không lỗi | — |
+| kotlin-004 | không lỗi | — |
+| kotlin-005 | không lỗi | — |
+| kotlin-006 | không lỗi | — |
+| kotlin-007 | không lỗi | — |
+| kotlin-008 | không lỗi | — |
+| kotlin-009 | không lỗi | — |
+| kotlin-010 | không lỗi | — |
+
+Kết quả: validate.js → OK, node --check → OK, check-owned: OK. Không sửa file nào vì không tìm thấy lỗi kỹ thuật, markup (backtick, `${`, ~~~), chữ nước ngoài, hay thiếu phần (Tóm tắt, Ví dụ đời thực, Trả lời mẫu, Senior tip, follow) trong 10 câu audit.
