@@ -1,6 +1,6 @@
 # T3561 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-01, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-01.json`
 
@@ -42,3 +42,8 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã chuyển 9/12 câu sang sơ đồ SVG trong `logs/readability/out/ascii-01.json`: jvm-016 (flow độ mạnh reference), jvm-020 (flow GC roots), concurrency-028 (flow publish volatile), jvm-027 block 2 (flow phân loại OOMKilled/OutOfMemoryError), jvm-029 block 2 (flow ngưỡng OmitStackTraceInFastThrow), jvm-039 (flow remembered set G1), concurrency-071 (flow vòng đời cờ interrupt), jvm-082 (seq VMThread/safepoint), db-004 (seq deadlock Tx1/Tx2/DB). `node scripts/readability/check.js logs/readability/out/ascii-01.json` → `OK — 9 dòng hợp lệ`.
+- Bỏ qua 3/12 câu: jvm-001 và jvm-041 là layout ngân sách bộ nhớ dạng cột xếp chồng (mất ý nghĩa tỉ lệ khi chuyển thành hộp flow); db-006 vẽ 3 cột song song (replication/partitioning/sharding), gộp vào một flow sẽ rối và mất mapping customer→shard.
+- Không sửa file nào trong `js/`; chỉ ghi file đầu ra của lô và file task này.
+- `node scripts/validate.js` đã chạy xong toàn bộ nhưng còn đúng 1 lỗi có sẵn ngoài phạm vi task: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file đang dang dở của agent khác trong worktree dùng chung; manifest do integrator sở hữu nên không tự sửa). Phần việc của task này do `check.js` ở trên xác nhận OK.
