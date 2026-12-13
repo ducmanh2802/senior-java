@@ -128,27 +128,14 @@ CREATE INDEX idx_mapping_user ON url_mapping(user_id, created_at DESC);
 Bảng click event **không** nằm trong DB giao dịch: bắn vào Kafka, worker ghi sang ClickHouse/BigQuery. Nếu ghi mỗi click vào Postgres, vài nghìn writes/s kèm reads sẽ giết DB rất nhanh.
 
 ### Kiến trúc
-~~~text
-                 +-----------+
-Client --------> |   CDN     |
-                 +-----------+
-                       |
-                 +-----------+
-                 |    LB     |
-                 +-----------+
-                       |
-            +----------+-----------+
-            |      URL service     |  stateless, scale ngang
-            +----------+-----------+
-                 |            |
-          +------+-----+   +--+---------+
-          |   Redis    |   | Postgres   |
-          | code->url  |   | primary    |
-          +------------+   +--+---------+
-                              |  replica
-                       +------+------+
-                       |  Kafka      | -> click worker -> analytics DB
-                       +-------------+
+~~~flow
+title: Kiến trúc URL shortener đọc nhiều ghi ít
+dir: TB
+client((Client)) -> cdn[CDN] -> lb[Load balancer] -> svc[URL service stateless]
+svc -> redis[Redis: code tới long URL]
+svc -> pg[Postgres primary] -> replica[Postgres replica]
+svc --> kafka[Kafka: click event]
+kafka --> worker[Click worker] -> analytics[Analytics DB]
 ~~~
 
 ### Luồng đọc (quan trọng nhất)
@@ -443,12 +430,16 @@ Client gửi {{Idempotency-Key}} (UUID) cho mỗi lệnh. Server lưu key cùng 
 Retry mạng, timeout, hay người dùng bấm hai lần đều an toàn.
 
 ### State machine của một giao dịch
-~~~text
-INITIATED -> AUTHORIZED -> CAPTURED -> SETTLED
-     |            |            |
-     +----------> FAILED <-----+
-     |                         |
-     +--> EXPIRED       REFUNDED (từ CAPTURED/SETTLED)
+~~~flow
+title: State machine của một giao dịch thanh toán
+dir: TB
+init[INITIATED] -> auth[AUTHORIZED] -> cap[CAPTURED] -> set[SETTLED]
+init -> failed[FAILED]
+auth -> failed
+cap -> failed
+init -> expired[EXPIRED]
+cap -> refunded[REFUNDED]
+set -> refunded
 ~~~
 Mỗi chuyển trạng thái là một **conditional update** ({{WHERE status = 'AUTHORIZED'}}). Không cho phép nhảy trạng thái tuỳ tiện; mọi sự kiện lạ ghi log và đẩy vào hàng đợi điều tra.
 
@@ -634,22 +625,16 @@ Một người có 1.000 follower đăng bài ⇒ 1.000 bản ghi feed. Nếu tr
 | Xoá/sửa bài | Phải lan truyền đi xoá | Chỉ sửa bản gốc |
 
 ### Kiến trúc hybrid
-~~~text
-Post service -> Kafka (post-created)
-                    |
-            Fan-out worker
-             /            \
-   follower < 10k      follower >= 10k
-        |                     |
-  push vào feed cache     đánh dấu "celebrity post"
-  của từng follower       (chỉ ghi 1 bản)
-        |                     |
-        +--------+------------+
-                 |
-        Feed service khi đọc:
-        1. lấy feed đã push từ Redis (ZSET)
-        2. lấy bài mới của các celebrity đang follow
-        3. merge theo timestamp, phân trang
+~~~flow
+title: Fan-out hybrid cho người thường và celebrity
+dir: TB
+post[Post service] -> kafka[Kafka: post-created] -> fan[Fan-out worker]
+fan -> push[Push vào feed cache từng follower]: follower nhỏ hơn 10k
+fan -> celeb[Người nổi tiếng: chỉ ghi 1 bản]: follower từ 10k
+push -> r1[Redis ZSET: feed đã push sẵn]
+celeb -> r2[Lấy bài mới của celebrity đang follow]
+r1 -> merge[Merge theo timestamp, phân trang]
+r2 -> merge
 ~~~
 - Feed cache: Redis sorted set, {{key = feed:userId}}, {{score = timestamp}}, {{member = postId}}, trim còn 800–1.000 bài. Bài cũ hơn thì fallback DB.
 - Danh sách celebrity follow của mỗi user cache riêng, ít thay đổi.
@@ -723,19 +708,15 @@ Tách ranking khỏi storage; cache kết quả ngắn hạn. Không chạy mode
 - **Chấp nhận:** thứ tự toàn cục không cần; presence có thể trễ vài giây; tin nhắn có thể đến trùng trong tình huống retry.
 
 ### Kết nối: WebSocket gateway
-~~~text
-Client ==WebSocket==> Gateway node (giữ socket)
-                         |
-                    Session registry (Redis):
-                    userId -> [gatewayId, connId]
-                         |
-              +----------+----------+
-              |                     |
-        Message service        Presence service
-              |
-        Kafka / Redis Stream
-              |
-        Gateway đích -> đẩy xuống socket
+~~~flow
+title: Định tuyến tin nhắn chat qua WebSocket gateway
+dir: TB
+sender((Người gửi)) -> gw1[Gateway giữ socket]
+gw1 -> reg[Redis: userId tới gatewayId, connId]
+reg -> msg[Message service]
+reg -> pres[Presence service]
+msg -> queue[Kafka hoặc Redis Stream]
+queue -> gw2[Gateway đích] -> receiver((Người nhận))
 ~~~
 - Gateway **không chứa business logic**; chỉ xác thực, giữ socket, đăng ký session, chuyển tin.
 - Mỗi gateway phục vụ 100k–500k connection tuỳ RAM và file descriptor; scale ngang bằng thêm node.
@@ -1213,21 +1194,14 @@ Một sản phẩm SaaS quản lý đơn hàng cho cửa hàng nhỏ đang có k
 - **Non-functional:** 50.000 job/ngày (trung bình < 1/s nhưng dồn vào đầu giờ), batch 10 triệu bản ghi, không chạy trùng một job tại cùng thời điểm, job trễ tối đa 1 phút, không mất job khi node chết.
 
 ### Kiến trúc
-~~~text
-+-------------------+       +----------------------+
-| Scheduler service | ----> |  job table (DB)      |
-| (nhiều instance)  |       |  next_run_at, status |
-+-------------------+       |  lease_until, shard  |
-         |                  +----------+-----------+
-         | claim job                   |
-         v                             v
-+-------------------+       +----------------------+
-|  Worker pool      | ----> |  business handler    |
-|  (autoscale)      |       +----------------------+
-+-------------------+
-         |
-         v
-   Kafka topic job-events -> monitoring / DLQ
+~~~flow
+title: Kiến trúc job scheduler phân tán
+dir: TB
+sched[Scheduler service nhiều instance] -> jobs[Bảng job: next_run_at, status]
+sched -> worker[Worker pool tự co giãn]: claim job
+worker -> handler[Business handler]
+worker --> events[Kafka: job-events]
+events --> monitor[Monitoring / DLQ]
 ~~~
 
 ### Bảng job

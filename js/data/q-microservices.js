@@ -4878,9 +4878,11 @@ producer.send(new ProducerRecord<>("orders", orderId, toJson(event)));
 // partition = murmur2(orderId) % numPartitions
 // => mọi event cùng orderId -> cùng partition -> cùng consumer -> tuần tự
 ~~~
-~~~text
-orderId=O1:  [Created, Paid, Shipped]  --hash--> partition 2  --> consumer A (tuần tự)
-orderId=O2:  [Created, Cancelled]      --hash--> partition 0  --> consumer B
+~~~flow
+title: Key quyết định partition và thứ tự xử lý
+dir: TB
+o1[O1: Created, Paid, Shipped] -> p2[Partition 2] -> ca[Consumer A xử lý tuần tự]
+o2[O2: Created, Cancelled] -> p0[Partition 0] -> cb[Consumer B]
 ~~~
 Vì sao: đảm bảo thứ tự toàn cục buộc 1 partition duy nhất -> giết throughput. Trade-off: **thứ tự theo key**.
 **Cảnh báo:** {{hash % N}} thay đổi khi N đổi -> tăng partition topic đang dùng key-ordering có thể vỡ thứ tự.
@@ -6844,12 +6846,16 @@ Kho có 1,2 triệu kiện hàng lỗi. Nếu mở cửa cho tất cả cùng l�
 5. **Giữ thứ tự theo key**: mỗi key chỉ một worker xử lý; không cho hai worker replay song song cùng key. Nếu buộc phải song song thì chia theo partition và đảm bảo mỗi key nằm ở một worker.
 6. **Đo và chốt**: đối chiếu số message vào lại, số thành công, số vào DLT lần hai, số bị dedup chặn; đối chiếu nghiệp vụ (số dư, số đơn); viết runbook và postmortem.
 
-~~~text
-DLT 1.200.000
-  ├─ nhóm A, lỗi code đã sửa: 780.000 -> replay 500 msg/s
-  ├─ nhóm B, payload sai:      320.000 -> quarantine, sửa dữ liệu từng lô
-  └─ nhóm C, lỗi nghiệp vụ:    100.000 -> không replay, xử lý bằng tay hoặc CSKH
-kết quả: vào lại 780.000 | lỗi lần 2: 1.100 (0,14%) | dedup chặn: 0
+~~~flow
+title: Phân loại 1.200.000 message trong DLT
+dir: TB
+dlt[DLT: 1.200.000 message] -> ga[Nhóm A: lỗi code đã sửa, 780.000]
+dlt -> gb[Nhóm B: payload sai, 320.000]
+dlt -> gc[Nhóm C: lỗi nghiệp vụ, 100.000]
+ga -> replay[Replay 500 message mỗi giây]
+gb -> quar[Quarantine: sửa dữ liệu từng lô]
+gc -> manual[Xử lý tay hoặc qua CSKH]
+replay -> res[Lỗi lần 2: 1.100 (0,14%), dedup: 0]
 ~~~
 
 ### Tool replay (code)
@@ -9995,16 +10001,16 @@ Giả sử một pod gọi B với 800 request mỗi giây, mỗi request tạo 
 - Về TLS: giả sử mỗi handshake tốn 1,5 ms CPU. 800 request mỗi giây nhân 1,5 ms bằng 1,2 giây CPU mỗi giây, tức hơn một lõi chỉ để bắt tay. Bật keep-alive thì còn gần như 0.
 
 ### Sơ đồ TIME_WAIT
-~~~text
-Client (cổng nguồn)                 Server B
-   | --- SYN -------------------> |
-   | <-- SYN-ACK ---------------  |
-   | --- ACK ------------------->  |   (kết nối ESTABLISHED)
-   | ==== request / response ===  |
-   | --- FIN -------------------> |   (client chủ động đóng)
-   | <-- ACK -------------------- |
-   |  TIME_WAIT 60s (giữ cổng)    |
-   |  cổng 53123 chưa dùng lại     |
+~~~seq
+title: TIME_WAIT khi client chủ động đóng kết nối
+actors: Client | Server B
+Client -> Server B: SYN
+Server B --> Client: SYN-ACK
+Client -> Server B: ACK, kết nối ESTABLISHED
+Client -> Server B: request / response
+Client -> Server B: FIN, client chủ động đóng
+Server B --> Client: ACK
+Client -> Client: TIME_WAIT 60 giây, giữ cổng 53123
 ~~~
 
 ### Bảng trade-off
@@ -10164,13 +10170,12 @@ Giả sử 4 pod order-service, mỗi pod pool 200, tổng 800 kết nối tới
 - Đặt lại mỗi pod 15, tổng 60 kết nối, DB không nghẽn, p99 truy vấn về 6-8 ms.
 
 ### Sơ đồ pool quá lớn
-~~~text
-Pool=200, DB 8 vCPU:
-  200 request --> [8 lõi DB]   mỗi truy vấn 6ms -> 60ms (tranh CPU)
-  throughput giảm, latency tăng, pool cạn, tăng pool tiếp -> càng tệ
-Pool=15, DB 8 vCPU:
-  15 request --> [8 lõi DB]    mỗi truy vấn 6ms -> 7ms
-  throughput tăng, latency ổn định
+~~~flow
+title: Pool quá lớn làm DB chậm hơn
+dir: TB
+r200[200 request tới pool lớn] -> dbA[DB 8 vCPU tranh CPU] -> slow[Latency tăng: 6ms thành 60ms]
+slow -> worse[Tăng pool tiếp: throughput giảm]
+r15[15 request tới pool hợp lý] -> dbB[DB 8 vCPU ít tranh chấp] -> fast[6ms thành 7ms, latency ổn định]
 ~~~
 
 ### Bảng tham số HikariCP
@@ -10575,15 +10580,14 @@ client.subscribe("factory/+/+/telemetry", (topic, msg) -> {
 
 Khi network cloud đứt, gateway **không được drop dữ liệu**. Kiến trúc buffer:
 
-~~~text
-Máy (OPC-UA/MQTT) ─► Gateway Ingest ─► Local Buffer (Embedded DB) ─► Forwarder ─► Cloud (Kafka/HTTP)
-                           │                    │                        │
-                           ▼                    ▼                        ▼
-                    Sequence number      WAL + Index            Retry với backoff
-                    per machine          (SQLite/QuestDB)       + idempotency key
-                           │                    │                        │
-                           └────────────────────┴────────────────────┘
-                              Crash-safe, replay theo thứ tự
+~~~flow
+title: Gateway buffer khi mất mạng rồi gửi lại
+dir: TB
+may[Máy gửi dữ liệu OPC-UA/MQTT] -> ingest[Gateway ingest, gán sequence]
+ingest -> buffer[Local buffer: SQLite/QuestDB]: ghi WAL, có index
+buffer -> fwd[Forwarder gửi lên cloud]
+fwd -> cloud[Cloud qua Kafka hoặc HTTP]: retry backoff, idempotency key
+cloud -> done[Crash-safe, replay theo thứ tự]
 ~~~
 
 1. **Local Embedded DB**: SQLite (đơn giản, file đơn, ACID), QuestDB (time-series, INSERT cực nhanh), TimescaleDB (PostgreSQL extension, SQL đầy đủ). Schema tối thiểu:
@@ -10684,38 +10688,15 @@ Hãy tưởng tượng một dây chuyền sản xuất: máy CNC cắt xong m�
 
 ### Kiến trúc end-to-end
 
-~~~text
-MÁY (PLC/Sensor)          EDGE GATEWAY                    MES (Ingest API)                    MIDDLEWARE / ERP
-     │                          │                              │                                  │
-     │ OPC-UA MonitoredItem     │                              │                                  │
-     │ MQTT QoS 1               │                              │                                  │
-     ▼                          ▼                              ▼                                  ▼
-┌─────────┐              ┌───────────────┐             ┌─────────────────┐             ┌──────────────────┐
-│ seq/timestamp          │ Ingest +      │             │ REST / Kafka    │             │ IDoc / BAPI      │
-│ per metric             │ Validate      │             │ Ingest API      │             │ + CorrelationId  │
-└─────────┘              │ Local Buffer  │             │ Idempotency:    │             │ Dedup:           │
-                         │ (QuestDB,     │             │ machineId+seq   │             │ correlationId    │
-                         │  WAL, seq)    │             │ Outbox → Kafka  │             │ Outbox → ERP     │
-                         └───────────────┘             └─────────────────┘             └──────────────────┘
-                                │                              │                                  │
-                                │ Forwarder                    │ Outbox Relay                     │ ERP Inbound
-                                │ (retry backoff,              │ (Debezium CDC →                  │ Processor
-                                │  idempotency key)            │  Kafka → MES)                   │ (dedup, commit)
-                                ▼                              ▼                                  ▼
-                         ┌───────────────┐             ┌─────────────────┐             ┌──────────────────┐
-                         │ Cloud Kafka   │             │ MES DB          │             │ ERP DB           │
-                         │ (raw telemetry)              │ (production     │             │ (goods movement, │
-                         └───────────────┘             │  records)       │             │  confirmation)   │
-                                                      └─────────────────┘             └──────────────────┘
-                                                               │                                  │
-                                                               └──────────────┬───────────────────┘
-                                                                              ▼
-                                                                    ┌──────────────────┐
-                                                                    │ RECONCILIATION   │
-                                                                    │ JOB (per shift)  │
-                                                                    │ COUNT/SUM/SEQ    │
-                                                                    │ ALERT + TICKET   │
-                                                                    └──────────────────┘
+~~~flow
+title: Đảm bảo không mất, không trùng từ máy tới ERP
+dir: TB
+may[Máy PLC/Sensor: seq, timestamp] -> gw[Edge Gateway: buffer QuestDB, WAL]
+gw -> mes[MES: idempotency machineId+seq, outbox]
+mes -> erp[Middleware/ERP: IDoc/BAPI, dedup]: Outbox Relay, correlationId
+gw --> cloud[Cloud Kafka: raw telemetry]: retry backoff
+mes -> mesdb[MES DB: bản ghi sản lượng] -> recon[Reconciliation: COUNT, SUM, SEQ]
+erp -> erpdb[ERP DB: goods movement] -> recon
 ~~~
 
 ### Chi tiết từng nhảy (hop)
