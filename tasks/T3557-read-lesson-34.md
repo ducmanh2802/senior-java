@@ -1,6 +1,6 @@
 # T3557 — Thêm sơ đồ cho bài học (lô lesson-34: lesson-ai-010, lesson-ai-011, lesson-ai-012, lesson-ai-013, lesson-ai-014, lesson-ai-015, lesson-ai-016, lesson-ai-017)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-34.json`
 
@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài (lesson-ai-010 → lesson-ai-017), mỗi bài 1 sơ đồ `insert_after` vào `body`: 010 flow so baseline/candidate bắt regression; 011 flow ngân sách token cắt trọn lượt/tóm tắt; 012 seq một lần gọi tool qua MCP; 013 flow phân loại retryable/non-retryable; 014 flow đếm precision/recall@3 trên ví dụ k=3; 015 flow RAG ingest/query end-to-end với group; 016 flow top-k lọc quyền trước ORDER BY/LIMIT; 017 flow min-heap lấy top-k. Bỏ qua: 0 bài.
+- `node scripts/readability/check.js logs/readability/out/lesson-34.json` → `OK — 8 dòng hợp lệ`.
+- `node scripts/validate.js` còn báo 1 lỗi có sẵn ở file ngoài lô này (`labs-incident.clean.js` chưa được khai báo trong `js/core/data-manifest.js`); lô này không sửa file `js/` nào nên không xử lý lỗi đó.
