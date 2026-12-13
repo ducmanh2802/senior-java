@@ -1856,12 +1856,11 @@ Hệ thống xác thực dùng JWT access token (hạn 15 phút) và refresh tok
 6. **Giám sát:** {{used_memory}}, {{maxmemory}}, {{evicted_keys}}, {{rejected_connections}}/lỗi OOM, hit rate cache. Đặt ngưỡng theo tốc độ tăng và headroom (vd cảnh báo khi tiến gần giới hạn và eviction tăng), không coi "80%" là con số đúng cho mọi hệ thống.
 7. **Session persistence:** nếu session quan trọng, dùng replication/HA và cân nhắc persistence (RDB/AOF) theo RPO/RTO; persistence **không thay thế backup**.
 
-~~~text
-Kiến trúc gợi ý (ví dụ)
-  App
-   ├── Redis A (cache): allkeys-lru, có thể evict, chấp nhận miss
-   └── Redis B (session + lock/idempotency): tách instance, policy/dung lượng riêng,
-       giám sát eviction=0 cho key quan trọng, lock có TTL + fencing/thiết kế an toàn
+~~~flow
+title: Tách Redis theo mục đích sử dụng
+dir: TB
+app((App)) -> cache[(Redis A: cache)]: allkeys-lru, miss tính lại được
+app -> sess[(Redis B: session + lock)]: theo dõi eviction=0, lock TTL+fencing
 ~~~
 
 ### Ví dụ đời thực
@@ -2165,10 +2164,13 @@ Một ứng dụng thanh toán cần sửa bản tin ISO 8583 và API ISO 20022.
 3. Consumer ghi inbox/dedup key và cập nhật nghiệp vụ trong cùng transaction.
 4. Theo dõi backlog, tuổi event, retry/dead-letter và có replay procedure.
 
-~~~text
-DB transaction: debit + credit + outbox(event_id, account_id, sequence)
-                    ↓ publisher
-              MQ/Kafka → consumer dedup(event_id) → effect
+~~~flow
+title: Luồng outbox tránh mất sự kiện khi crash
+dir: TB
+tx[DB TX: debit, credit, outbox(event_id)] -> pub[Publisher: gửi outbox chưa gửi]
+pub -> mq[(IBM MQ / Kafka)]: event_id, account_id, sequence
+mq --> cons[Consumer: dedup theo event_id]: sự kiện có thể lặp
+cons -> eff[Áp dụng hiệu ứng nghiệp vụ]: trong cùng TX
 ~~~
 
 ### MQ và Kafka
@@ -2217,11 +2219,12 @@ Hệ thống thanh toán ghi giao dịch vào DB rồi cần gửi thông báo v
 - Ghi ledger fee với business key unique; duplicate attempt trả về kết quả đã tạo.
 - Lưu trạng thái nghiệp vụ của run (đang chạy, hoàn tất, lỗi); Spring Batch dùng JobExecution status riêng, còn khả năng restart phụ thuộc trạng thái kết thúc, JobRepository và cùng JobParameters. Chỉ cho một run active cùng business date/rule version bằng lock/lease có fencing.
 
-~~~text
-run(2026-10-22, fee-rule-v3)
-partition 0: accounts 0000–0999 → checkpoint 1000
-partition 1: accounts 1000–1999 → retry từ item chưa commit
-fee unique key: account_id + fee_type + business_date + rule_version
+~~~flow
+title: Batch EOD chạy theo partition có checkpoint
+dir: TB
+run[Run 2026-10-22, fee-rule-v3] -> p0[Partition 0: account 0000-0999]: checkpoint 1000
+run -> p1[Partition 1: account 1000-1999]: retry từ item chưa commit
+run -> key[account+fee_type+biz_date+rule_version]: khóa duy nhất của fee
 ~~~
 
 ### Lock và cut-off
@@ -2756,11 +2759,15 @@ public class OrderService {
 4. Viết test tích hợp tái hiện: giả lập hết hàng, assert đơn **không** chuyển sang PAID.
 
 ### Cơ chế bên trong (vì sao lại như vậy)
-~~~text
-Controller ──► [Proxy OrderService] ──► OrderService thật
-                  │ mở tx                  │ checkout()
-                  │                        └─► this.placeOrder()  (không qua proxy)
-                  └ commit/rollback
+~~~seq
+title: Tự gọi this bỏ qua proxy transaction
+actors: Controller | Proxy | OrderService
+Controller -> Proxy: gọi checkout() qua proxy
+Proxy -> OrderService: chuyển tiếp checkout(), không mở transaction
+OrderService -> OrderService: this.placeOrder(), bỏ qua proxy
+OrderService -> OrderService: lưu đơn PAID rồi ném InsufficientStockException
+OrderService --> Controller: exception ra ngoài, không có rollback
+note Controller..OrderService: Chỉ lời gọi ngoài vào method có @Transactional mới mở tx
 ~~~
 1. Khi khởi động, Spring tạo proxy cho bean có {{@Transactional}}. Bean khác được inject **proxy**, không phải object thật.
 2. Proxy chỉ chặn được lời gọi **từ bên ngoài** vào. Bên trong object thật, {{this}} là object thật nên annotation không được đọc.
@@ -2834,12 +2841,14 @@ ThreadLocal giống **túi áo của từng nhân viên**. Request vào, nhân v
 3. **Decorator có copy nhưng không clear.** Xác minh: code review khối {{finally}}.
 
 ### Cơ chế từng bước
-~~~text
-http-nio-exec-7: [SecCtx=alice, MDC.traceId=abc]
-   │  auditService.record(...)   (@Async)
-   ▼
- proxy ─► executor.submit(task) ─► task-3: [SecCtx=?, MDC=?]
-                                       └─ nếu không decorate: rỗng
+~~~seq
+title: Context ThreadLocal không truyền sang thread async
+actors: HTTP exec-7 | Proxy Async | Worker task-3
+HTTP exec-7 -> HTTP exec-7: SecCtx=alice, MDC traceId=abc
+HTTP exec-7 -> Proxy Async: auditService.record(...) gắn @Async
+Proxy Async -> Worker task-3: executor.submit(task)
+Worker task-3 -> Worker task-3: SecCtx=?, MDC=? (rỗng nếu không decorate)
+note HTTP exec-7..Worker task-3: Thread pool tái dùng thread, không kế thừa ThreadLocal
 ~~~
 1. Proxy của {{@Async}} chặn lời gọi và nộp task vào {{ThreadPoolTaskExecutor}} (bean {{applicationTaskExecutor}} mà Spring Boot tự cấu hình).
 2. Thread của pool đã tồn tại sẵn, nó **không kế thừa gì** từ thread gọi.
@@ -2938,13 +2947,16 @@ OSIV giống việc **thư viện cho bạn mượn chìa khoá kho sách đến
 3. **Thiếu index** (loại trừ): {{EXPLAIN}} từng câu đều dùng index và chạy dưới 1ms; vấn đề là **số lượng** chứ không phải từng câu chậm.
 
 ### Cơ chế từng bước
-~~~text
-Request ─► OSIV mở EntityManager
-  └─► Controller ─► Service: orderRepo.findPage()   (1 query)
-  └─► Jackson serialize Order[0..49]
-        order.getCustomer().getName()  -> select customer (x50)
-        order.getItems()               -> select items    (x50)
-Response xong ─► OSIV đóng EntityManager
+~~~flow
+title: OSIV gây N+1 ẩn khi Jackson serialize entity
+dir: TB
+req[Request GET /orders?size=50] -> osiv[OSIV mở EntityManager suốt request]
+osiv -> svc[Controller gọi Service: 1 query]
+svc -> ser[Jackson serialize 50 Order]
+ser -> cust[getCustomer: SELECT customer x50]
+ser -> items[getItems: SELECT items x50]
+cust -> resp[Trả Response, đóng EntityManager]
+items -> resp
 ~~~
 1. Vì EntityManager còn mở, proxy lazy không ném {{LazyInitializationException}} mà âm thầm query, nên bug **không lộ ra lúc dev**.
 2. Các query lazy này chạy **ngoài transaction của service**, ở chế độ auto-commit, mỗi lần chạm lazy là một round-trip tới DB.

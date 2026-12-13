@@ -6233,19 +6233,19 @@ Trong thương mại điện tử: "đặt hàng" (máy web) và "hủy đơn" (
 
 ### Lamport clock - đồng hồ logic (thứ tự nhất quán với nhân quả)
 Mỗi tiến trình giữ bộ đếm số nguyên {{L}}.
-~~~text
-Quy tắc:
-1. Trước mỗi sự kiện nội bộ: L = L + 1
-2. Khi gửi message m: L = L + 1; gửi kèm timestamp t=L
-3. Khi nhận message có timestamp t: L = max(L, t) + 1
-
-Ví dụ 3 tiến trình P1,P2,P3 (bắt đầu đều L=0):
-P1: e1(L=1) --gửi m(t=2)-->        e4(L=3)
-P2:                 nhận m: L=max(0,2)+1=3, e2(L=3) --gửi n(t=4)-->
-P3:                                  nhận n: L=max(0,4)+1=5, e3(L=5)
+~~~seq
+title: Lamport clock: P1 gửi m cho P2, P2 gửi n cho P3
+actors: P1 | P2 | P3
+P1 -> P1: e1: L=1
+P1 -> P2: gửi m kèm t=2 (L của P1 tăng lên 2)
+P1 -> P1: e4: L=3 (nội bộ, song song với e2)
+P2 -> P2: nhận m: L=max(0,2)+1=3, sự kiện e2
+P2 -> P3: gửi n kèm t=4
+P3 -> P3: nhận n: L=max(0,4)+1=5, sự kiện e3
+note P1..P3: Quy tắc - nội bộ L+1; gửi kèm t=L; nhận L=max(L,t)+1
+~~~
 
 Thứ tự Lamport: e1(1), m(2), e2(3), e4(3), n(4), e3(5)
-~~~
 Tính chất: nếu {{A -> B}} (nhân quả) thì {{L(A) < L(B)}}. **Nhưng chiều ngược lại không đúng**: {{L(e2)=3, L(e4)=3}} bằng nhau nên không nói được e2 (ở P2) và e4 (ở P1) ai xảy ra trước - hai sự kiện đó **concurrent** (song song). Lamport clock **không phát hiện concurrency**.
 
 ### Vector clock - phát hiện nhân quả và song song
@@ -8729,28 +8729,16 @@ E-commerce 50 service. **Checkout flow:** API Gateway (REST) → Order Service. 
   a: `**Tóm tắt:** Multi-region active-active cho phép ghi ở **bất kỳ region nào**, traffic phân tán, RTO ≈ 0 khi region down. Thách thức lớn nhất là **xử lý xung đột ghi ghi (write-write conflict)** trên cùng một record. Giải pháp: chia dữ liệu theo **ownership region** (primary region per entity), dùng **CRDT/last-writer-wins/application-level merge** cho data ít xung đột, và **saga/compensation** cho transaction cross-region. Routing dùng DNS-based (GeoDNS) hoặc Anycast + health check.
   
 ### Kiến trúc tổng quan
-~~~text
-                    +------------------+
-                    |   Client / DNS   | (GeoDNS / Anycast)
-                    +--------+---------+
-                             |
-              +--------------+--------------+
-              |              |              |
-        +-----v-----+  +-----v-----+  +-----v-----+
-        | Region US |  | Region EU |  | Region AP |
-        | (Primary  |  | (Primary  |  | (Primary  |
-        |  for US   |  |  for EU   |  |  for AP   |
-        |  users)   |  |  users)   |  |  users)   |
-        +-----+-----+  +-----+-----+  +-----+-----+
-              |              |              |
-              +--------------+--------------+
-                             |
-                    Cross-region Replication
-                    (Kafka MirrorMaker / DB sync / CRDT)
-                             |
-              +--------------+--------------+
-              |   Global View / Read Replica  |
-              +-------------------------------+
+~~~flow
+title: Kiến trúc multi-region active-active
+dir: TB
+client((Client / DNS)) -> us[Region US: primary cho user US]: GeoDNS / Anycast
+client -> eu[Region EU: primary cho user EU]
+client -> ap[Region AP: primary cho user AP]
+us -> repl[Cross-region Replication]: Kafka MirrorMaker / DB sync / CRDT
+repl -> global[(Global View / Read Replica)]
+eu -> repl
+ap -> repl
 ~~~
 
 ### 1. Chiến lược ownership (Primary Region per Entity) — **Khuyến nghị cho hầu hết**
@@ -8915,23 +8903,23 @@ Hệ thống ngân hàng digital 3 region: US, EU, SG. **Account** primary theo 
   a: `**Tóm tắt:** Migration DB lớn zero-downtime dùng pattern **Dual-write + CDC + Backfill + Verified Cutover**. Không bao giờ ALTER TABLE trực tiếp trên bảng lớn. Quy trình: (1) Chuẩn bị schema mới song song, (2) Dual-write vào cả hai, (3) Backfill dữ liệu lịch sử, (4) CDC sync real-time, (5) Verify dữ liệu khớp, (6) Cutover đọc sang mới, (7) Dừng dual-write, (8) Dọn dẹp. Mỗi bước có rollback plan.
   
 ### Tổng quan quy trình
-~~~text
-Phase 0: Prepare          Phase 1: Dual-write      Phase 2: Backfill        Phase 3: CDC Sync
-┌─────────────────┐      ┌─────────────────┐      ┌─────────────────┐      ┌─────────────────┐
-│ New schema      │      │ App writes to   │      │ Batch copy old  │      │ CDC captures    │
-│ (shadow tables) │      │ OLD + NEW       │      │ → NEW (idempotent)│      │ changes OLD→NEW │
-│ Indexes, FK     │      │ (sync/async)    │      │ Chunked,        │      │ Apply to NEW    │
-│ No traffic      │      │ Shadow traffic  │      │ resume-able     │      │ Lag → 0         │
-└─────────────────┘      └────────┬────────┘      └────────┬────────┘      └────────┬────────┘
-                                  │                        │                        │
-                         Verify writes match          Verify row counts         Verify lag < 1s
-                                  │                        │                        │
-                    Phase 4: Verify & Cutover     Phase 5: Cleanup
-                    ┌─────────────────────┐      ┌─────────────────┐
-                    │ Compare samples     │      │ Drop OLD table  │
-                    │ Switch reads to NEW │      │ Remove dual-write│
-                    │ Monitor error rate  │      │ Drop triggers   │
-                    └─────────────────────┘      └─────────────────┘
+~~~flow
+title: Migration DB không downtime theo phase
+dir: TB
+p0[Phase 0: Chuẩn bị schema mới song song]
+p1[Phase 1: App ghi vào OLD và NEW]
+p2[Phase 2: Backfill vào NEW (idempotent)]
+p3[Phase 3: CDC bắt thay đổi OLD sang NEW]
+p4[Phase 4: Đối soát, cắt đọc sang NEW]
+p5[Phase 5: Xóa OLD, bỏ dual-write]
+p0 -> p1
+p1 -> p2
+p2 -> p3
+p3 -> p4
+p4 -> p5
+p1 -> v1[Đối soát: ghi vào hai DB khớp]
+p2 -> v2[Đối soát: đếm số dòng khớp]
+p3 -> v3[Đối soát: độ trễ CDC dưới 1 giây]
 ~~~
 
 ### Phase 0: Prepare — Schema mới (Shadow Tables)
@@ -8999,7 +8987,7 @@ database.hostname: old-db
 table.include.list: public.orders_old, public.order_items_old
 transforms: unwrap, route
 transforms.route.type: org.apache.kafka.connect.transforms.RegexRouter
-transforms.route.regex: ([^.]+)\.([^.]+)\.([^.]+)
+transforms.route.regex: ([^.]+).([^.]+).([^.]+)
 transforms.route.replacement: $1.$2_new  # route to new table name
 ~~~
 
@@ -9193,40 +9181,17 @@ public class BatchedCounter {
 - **Ưu:** Phân tán write theo thời gian, không có hot key vĩnh viễn. Dễ rollup, downsample.
 
 ### 3. Kiến trúc hoàn chỉnh: Redis (Hot) + DB (Durable) + Kafka (Async)
-~~~text
-Client (Web/Mobile)
-       |
-       v
-+------+------+
-|  API Gateway |
-+------+------+
-       |
-       v
-+------+------+     Increment (async, fire-and-forget)
-| Counter Svc  |---------------------> Kafka: counter-events
-| (Redis shard) |     {key, delta, ts}
-+------+------+
-       |
-       | Read (GET /count?keys=...)
-       v
-+------+------+
-|  Redis Cache |  (sharded counter + pre-aggregated hourly/daily)
-+------+------+
-
-Kafka Consumer (Counter Persister)
-       |
-       v
-+------+------+
-|    DB        |  (exact counter, billing, audit)
-|  (UPSERT)    |
-+------+------+
-
-Rollup Job (hourly/daily)
-       |
-       v
-+------+------+
-|  Redis/DB    |  (pre-aggregated buckets for fast range query)
-+------+------+
+~~~flow
+title: Counter tải cao: Redis nóng, Kafka async, DB bền
+dir: TB
+client((Client Web/Mobile)) -> gw[API Gateway]
+gw -> svc[Counter Service: Redis shard]
+svc --> kafka[(Kafka: counter-events)]: increment async, fire-and-forget
+svc -> redis[(Redis: sharded counter)]: GET /count
+kafka --> pers[Kafka Consumer: Persister]
+pers -> db[(DB: UPSERT exact counter)]
+redis -> job[Rollup Job: hourly / daily]: đọc bucket theo giờ
+job -> agg[(Redis/DB: bucket tổng hợp)]
 ~~~
 
 **Luồng ghi (Write Path):**
@@ -9301,46 +9266,13 @@ Video platform 100M DAU, 10B views/ngày. **View count:** Hierarchical bucket (m
   a: `**Tóm tắt:** Rate limiting nhiều tầng (Defense in Depth) bảo vệ từng layer: **Gateway** chặn traffic rõ ràng (bot, DDoS), **Service Mesh** quản lý quota per-service, **Application** enforce business logic (user tier, feature limit), **Database** bảo vệ connection pool. Phối hợp bằng **hierarchical quota allocation** và **shared state (Redis)** để tránh double-count hoặc gap.
   
 ### Cấu trúc 4 tầng
-~~~text
-                    ┌─────────────────────────────────────┐
-                    │         Client Request              │
-                    └──────────────┬──────────────────────┘
-                                   │
-                                   ▼
-                    ┌─────────────────────────────────────┐
-                    │  Layer 1: API Gateway / Edge        │  (Envoy, Kong, AWS ALB, Cloudflare)
-                    │  - IP / Subnet / Geo blocking       │
-                    │  - Global RPS burst protection      │
-                    │  - Auth validation (JWT, API key)   │
-                    │  - Quota: 10k req/min per IP        │
-                    └──────────────┬──────────────────────┘
-                                   │ Pass (add headers: x-ratelimit-*)
-                                   ▼
-                    ┌─────────────────────────────────────┐
-                    │  Layer 2: Service Mesh / Sidecar    │  (Istio/Envoy, Linkerd)
-                    │  - Per-service RPS / concurrent     │
-                    │  - mTLS, retry, timeout policy      │
-                    │  - Quota: 5k req/min per service    │
-                    │  - Circuit breaker integration      │
-                    └──────────────┬──────────────────────┘
-                                   │ Pass
-                                   ▼
-                    ┌─────────────────────────────────────┐
-                    │  Layer 3: Application (Business)    │  (Spring Boot, Go, Node)
-                    │  - User tier quota (Free/Pro/Ent)   │
-                    │  - Feature-specific limits          │
-                    │  - Idempotency key enforcement      │
-                    │  - Quota: 100 req/min per user (Free)│
-                    └──────────────┬──────────────────────┘
-                                   │ Pass
-                                   ▼
-                    ┌─────────────────────────────────────┐
-                    │  Layer 4: Database / Storage        │  (Postgres, Redis, Kafka)
-                    │  - Connection pool limit            │
-                    │  - Max concurrent transactions      │
-                    │  - Query timeout, statement timeout │
-                    │  - Row-level lock timeout           │
-                    └─────────────────────────────────────┘
+~~~flow
+title: Rate limiting bốn tầng xử lý request
+dir: TB
+client[Client Request] -> gw[Layer 1 API Gateway: 10k/phút/IP]
+gw -> mesh[Layer 2 Service Mesh: 5k/phút/service]: Pass, thêm header quota
+mesh -> app[Layer 3 Application: 100/phút/user Free]: Pass
+app -> db[(Layer 4: Database: giới hạn pool)]: Pass
 ~~~
 
 ### 1. Layer 1: API Gateway (Edge) — First Line of Defense
@@ -14395,13 +14327,17 @@ Hệ thống nhập đơn hàng từ Excel 500k dòng/ngày từ đối tác. Ba
   a: `**Tóm tắt:** Hệ thống xuất hóa đơn điện tử (e-invoice) phải đảm bảo: 100% hóa đơn được gửi, ký số hợp pháp, retry thông minh khi cơ quan thuế lỗi/timeout, đối soát định kỳ phát hiện mismatch, và thích nghi khi cơ quan thuế thay đổi API/schema. Tôi dùng Outbox pattern cho sự kiện bất biến, state machine cho vòng đời hóa đơn, idempotency key cho retry an toàn, DLQ cho thất bại mãn tính, và adapter pattern để tách logic nghiệp vụ khỏi integration cơ quan thuế.
 
 ### Vòng đời hóa đơn (State Machine)
-~~~text
-DRAFT -> SIGNING -> SIGNED -> SUBMITTING -> SUBMITTED -> ACCEPTED/REJECTED
-                |           |            |
-                v           v            v
-             SIGN_FAIL  SUBMIT_FAIL  REJECTED
-                |           |            |
-                +-----------+------------+--> DLQ (sau N retry)
+~~~flow
+title: Vòng đời hóa đơn điện tử gửi cơ quan thuế
+dir: TB
+draft[DRAFT] -> signing[SIGNING] -> signed[SIGNED] -> submitting[SUBMITTING] -> submitted[SUBMITTED] -> result{Kết quả từ cơ quan thuế?}
+result -> accepted[ACCEPTED]: đạt
+result -> rejected[REJECTED]: bị từ chối
+signing -> signfail[SIGN_FAIL]: lỗi ký
+submitting -> submitfail[SUBMIT_FAIL]: lỗi gửi
+signfail -> dlq[(DLQ: sau N lần retry)]
+submitfail -> dlq
+rejected -> dlq: cần sửa dữ liệu
 ~~~
 - **DRAFT**: Tạo từ đơn hàng, chưa ký.
 - **SIGNING**: Gửi payload đến HSM/KMS ký số (chữ ký số CMS/PKCS#7). Thất bại -> SIGN_FAIL, retry 3 lần.
