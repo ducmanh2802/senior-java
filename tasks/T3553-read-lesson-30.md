@@ -1,6 +1,6 @@
 # T3553 — Thêm sơ đồ cho bài học (lô lesson-30: lesson-architecture-008, lesson-architecture-013, lesson-architecture-014, lesson-devops-005, lesson-devops-008, lesson-devops-009, lesson-devops-015, lesson-devops-020)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-30.json`
 
@@ -44,3 +44,13 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+8/8 bài đã thêm sơ đồ (~~~flow) vào body, chèn sau dòng giải thích khái niệm (op insert_after), old chép chính xác từ show.js:
+- lesson-architecture-008: hai ngăn undo/redo (Command pattern), sau "Một ngăn không đủ..."
+- lesson-architecture-013: inverted index (từ khóa → danh sách tài liệu), sau "Truy vấn \"java concurrency\"..."
+- lesson-architecture-014: ghi primary shard → replica + truy vấn fan-out, sau "Write đi vào primary shard..."
+- lesson-devops-005: token bucket nạp lười (lazy refill), sau "Ta không cần một thread chạy nền..."
+- lesson-devops-008: rolling update tạo-đợi-tắt pod, sau "Bước 4: Lặp lại bước 1-3..."
+- lesson-devops-009: Prometheus pull scrape → TSDB → PromQL, sau "Bước 1: Prometheus giữ danh sách target..."
+- lesson-devops-015: health check fall/rise + round-robin bỏ qua DOWN, sau "Vì sao cần fall/rise?..."
+- lesson-devops-020: golden path validate → render → quét placeholder → xuất, sau "1. Thu thập tham số..."
+0 bài bỏ qua (mỗi bài đều có khái niệm luồng/cấu trúc cần hình minh hoá). check.js in OK — 8 dòng hợp lệ. validate.js báo lỗi sẵn có trên file không sở hữu (index cũ, manifest labs-incident), không liên quan đến lô này.
