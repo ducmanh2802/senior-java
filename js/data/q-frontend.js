@@ -45,10 +45,10 @@ Giải thích: A và D chạy ngay. C là microtask, chạy sau D nhưng trướ
 
 ### Lỗi hay gặp
 - Vòng microtask vô hạn: Promise liên tục tạo Promise mới làm event loop không kịp vẽ giao diện, trang treo.
-- Đặt quá nhiều công việc nặng vào microtask làm chuột bị chậm vài trăm mili-giây vì microtask chạy trước vẽ giao diện (render là một macrotask).
+- Đặt quá nhiều công việc nặng vào microtask làm giao diện bị chậm vì microtask chạy trước vẽ giao diện (giai đoạn vẽ lại chạy sau microtask, trước macrotask tiếp theo).
 
 ### Ví dụ đời thực
-Một trang admin gọi API lấy danh sách đơn hàng (khoảng 5000 đơn). Code đặt xử lý render trong Promise.then (microtask) rồi tiếp tục gọi setTimeout trong microtask. Kết quả: microtask chạy liên tục 1200 ms, người dùng không bấm nút được trong khoảng đó, cảm giác trang bị đơ.
+Một trang admin gọi API lấy danh sách đơn hàng (khoảng 5000 đơn). Code đặt xử lý render trong Promise.then (microtask) rồi tiếp tục đặt setTimeout (bị hẹn chạy như một macrotask). Kết quả: microtask chạy liên tục 1200 ms, người dùng không bấm nút được trong khoảng đó, cảm giác trang bị đơ.
 
 ### Trả lời mẫu khi phỏng vấn
 JavaScript chạy trên một luồng duy nhất nên nó không đồng bộ bằng cách tạo thread mới như Java. Thay vào đó, các tác vụ cần chờ được nhường cho trình duyệt hoặc Node.js, và kết quả được đẩy về hàng đợi. Event loop là vòng lặp lấy từng tác vụ từ hàng đợi chạy xong rồi lấy tác vụ tiếp theo. Microtask, ví dụ callback của Promise, được ưu tiên chạy ngay sau task hiện tại và trước macrotask như setTimeout. Vì microtask chạy trước vẽ giao diện, quá nhiều microtask có thể làm giao diện bị đơ. Trong phỏng vấn tôi nhấn mạnh điểm này để tránh việc viết code chặn luồng chính.
@@ -309,7 +309,7 @@ Vue 3 gói dữ liệu vào một Proxy, đối tượng đặc biệt của Jav
 3. Khi bạn thay đổi dữ liệu (soLuong = 5), Proxy bắt sự kiện ghi, tìm ra các component phụ thuộc và yêu cầu chúng hiển thị lại.
 4. Vue chỉ vẽ lại những phần giao diện thực sự thay đổi, không vẽ lại toàn bộ trang.
 
-Vì Proxy là cơ chế nội place của JavaScript, Vue không cần quét lại toàn bộ dữ liệu để biết cái gì thay đổi, nên hiệu năng cao.
+Vì Proxy là cơ chế có sẵn trong JavaScript, Vue không cần quét lại toàn bộ dữ liệu để biết cái gì thay đổi, nên hiệu năng cao.
 
 ### ref và reactive khác nhau ở đâu
 | Đặc điểm | ref | reactive |
@@ -342,12 +342,12 @@ Trong template của Vue, bạn viết dem (không cần .value) và state.soLuo
 - Dùng .value ở trong template (viết dem.value) sẽ hiển thị undefined vì dem đã được auto-unwrap, chỉ dùng .value ở trong script.
 
 ### Ví dụ đời thực
-Trang danh sách đơn hàng hiển thị tổng số đơn (1000 đơn). Kết thúc một đơn, cộng thêm 1 vào biến dem.ref. Vue cập nhật ngay số hiển thị từ 1000 sang 1001, không cần tải lại trang. Nếu bạn dùng biến thường không có ref, số hiển thị được cập nhật trong bộ nhớ nhưng giao diện vẫn cũ, người dùng thấy dữ liệu sai.
+Trang danh sách đơn hàng hiển thị tổng số đơn (1000 đơn). Kết thúc một đơn, cộng thêm 1 vào dem.value. Vue cập nhật ngay số hiển thị từ 1000 sang 1001, không cần tải lại trang. Nếu bạn dùng biến thường không có ref, số hiển thị được cập nhật trong bộ nhớ nhưng giao diện vẫn cũ, người dùng thấy dữ liệu sai.
 
 ### Trả lời mẫu khi phỏng vấn
 Vue 3 sử dụng Proxy để bảo bọc dữ liệu và bắt mọi lần đọc, ghi thuộc tính. ref gói một giá trị thành đối tượng có thuộc tính value, phù hợp cho giá trị nguyên thủy. reactive biến toàn bộ object thành phản ứng, truy cập trực tiếp. Khi dữ liệu thay đổi, Proxy biết thành phần nào sử dụng dữ liệu đó và chỉ cập nhật phần giao diện liên quan. Tôi luôn dùng ref cho giá trị đơn lẻ, reactive cho bộ dữ liệu liên quan nhau, và bổ sung .value ở script nhưng không viết .value ở template.
 
-> Senior tip: Nếu cần thêm thuộc tính động vào object phản ứng, hãy dùng toàn mảng reactive và thêm vào lúc khởi tạo, hoặc dùng ref với một object chứa tất cả trường cần thiết. Không thêm thuộc tính mới sau khi reactive đã được tạo.`,
+> Senior tip: Với Vue 3, có thể thêm thuộc tính mới vào object reactive sau khi tạo và vẫn phản ứng được nhờ Proxy; tránh destructuring hoặc spread vì làm mất Proxy.`,
   tags: ['vue3', 'reactivity', 'ref', 'reactive'],
   follow: ['Proxy', 'ref vs reactive', 'computed'],
 },
@@ -402,7 +402,7 @@ Một trang quản lý đơn hàng có 800 dòng code. Với Options API, logic 
 ### Trả lời mẫu khi phỏng vấn
 Options API sắp xếp code theo loại tùy chọn như data, methods, computed, mounted, phù hợp với component nhỏ. Composition API viết tất cả logic trong setup(), nhóm theo tính năng, trả về đối tượng để template sử dụng, phù hợp với component lớn và truyền dụng logic qua composable. Nếu component có dưới 100 dòng, Options API đủ dùng; nếu component lớn hoặc cần chia logic nhiều trang sử dụng, chọn Composition API. Tôi luôn chia setup() thành các composable nhỏ để component gọn gàng và dễ kiểm thử.
 
-> Senior tip: Kết hợp hai cách cùng một component là thường xảy ra: Options API cho phần giao diện đơn giản, Composition API cho phần logic phức tạp. Nhưng nếu dự án đã chọn một cách, hãy duy trì nhất quán toàn bộ để không làm đối với mọi người.`,
+> Senior tip: Chọn một cách và duy trì nhất quán trong toàn dự án. Trộn lẫn Options API và Composition API trong cùng một component làm code khó đọc và khó bảo trì.`,
   tags: ['vue3', 'composition-api', 'options-api'],
   follow: ['composable', 'setup()', 'mixin'],
 },
@@ -517,7 +517,7 @@ export default {
 
 ### Lỗi hay gặp
 - Sửa props trực tiếp trong component con, Vue báo lỗi và dữ liệu không cập nhật đúng.
-- Quên emit làm cha không biết state đã thay đổi, giao diện bị động lạn.
+- Quên emit làm cha không biết state đã thay đổi, giao diện không cập nhật.
 - Dùng v-model nhiều thuộc tính (v-model:ten, v-model:tuoi) nhưng quên khai báo emits cho mỗi thuộc tính.
 
 ### Ví dụ đời thực
@@ -526,7 +526,7 @@ Một form chỉnh sửa thông tin người dùng ở modal. Cha mở modal và
 ### Trả lời mẫu khi phỏng vấn
 Props truyền dữ liệu từ cha xuống con, con chỉ đọc không sửa trực tiếp. Emit gửi sự kiện từ con lên để cha biết state đã thay đổi. v-model gộp hai chiều, tương đương props modelValue và sự kiện update:modelValue. Tôi dùng props để cấu hình con, emit để con báo lỗi thành công, v-model cho form hai chiều. Luôn khai báo emits cho mỗi sự kiện con gửi lên để Vue kiểm tra đúng.
 
-> Senior tip: Nếu cần nhiều thuộc tính hai chiều, dùng v-model:ten, v-model:tuoi (có thể tên khác modelValue bằng option modelModifiers). Không sửa props trong con, luôn emit để cha cập nhật, tránh dữ liệu bị động lạn giữa các component.`,
+> Senior tip: Nếu cần nhiều thuộc tính hai chiều, dùng v-model:ten, v-model:tuoi (mỗi tên dùng prop tương ứng và sự kiện update:<tên>). Không sửa props trong con, luôn emit để cha cập nhật, tránh dữ liệu không đồng bộ giữa các component.`,
   tags: ['vue3', 'props', 'emit', 'v-model'],
   follow: ['v-model', 'emits', 'provide/inject'],
 },
@@ -584,7 +584,7 @@ export default {
 | Đặc điểm | Pinia | Vuex |
 |---|---|---|
 | Store | Nhiều store, tên khác nhau | Một store trung tâm |
-| Action | Bất đồng bộ có bản | Bất động bộ có bản (không cần plugin) |
+| Action | Có thể gọi API bất đồng bộ, dùng this để thay đổi state | Mutation đồng bộ; action có thể bất đồng bộ và commit mutation |
 | TypeScript | Hỗ trợ tốt | Hỗ trợ tốt nhưng phức tạp hơn |
 | Trạng thái | Chính thức Vue 3 | Đã giữ nguyên, không phát triển thêm |
 
