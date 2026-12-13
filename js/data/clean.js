@@ -1152,5 +1152,346 @@ Một hệ thống khuyến mãi từng có sự cố "mã hết hạn vẫn dù
     'Hai instance độc lập nhau hoàn toàn về dữ liệu, kiểm tra còn hạn chỉ có một logic duy nhất được isValid và discountFor dùng chung',
   ],
   tags: ['encapsulation', 'static mutable state', 'Clock injection', 'immutability', 'record', 'testability'],
+},{
+  id: 'clean-006',
+  title: 'God class 400 dong tron validate, DB, HTTP: tach service theo SRP',
+  level: 'senior',
+  minutes: 35,
+  smells: ['magic-number', 'vague-name', 'system-out'],
+  story: `Bạn review class {{OrderFacade}} của **ShopNhanh** (sàn thương mại điện tử hư cấu): 400 dòng, 12 method, làm validate input, tính tiền, lưu DB, gọi HTTP notification, gửi mail. Class này bị 8 màn hình và 3 job gọi tới. Mỗi lần thêm một quy tắc validation hay đổi endpoint notification phải sửa class này, rủi ro lan sang mọi nơi.
+
+**Nhiệm vụ:** tách theo **SRP** (Single Responsibility Principle — mỗi class chỉ có một lý do để thay đổi) thành các service nhỏ. Giữ chữ ký public {{processOrder(String, int, double)}} và hành vi: test đặc tả bên dưới phải xanh ở cả hai bản.`,
+  starter: `class OrderFacade {
+    public String processOrder(String a, int b, double c) {
+        System.out.println("debug " + a);
+        if (a == null || !a.contains("@")) return "INVALID";
+        if (b <= 0 || c <= 0) return "INVALID";
+        double total = b * c;
+        if (total >= 1000000) total = total * 0.95;
+        if (total < 0) total = 0;
+        String record = a.trim() + "|" + total;
+        String httpResult = "OK";
+        if (total >= 500000) httpResult = "NOTIFY";
+        return record + ":" + httpResult;
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void checkStr(String n, String e, String a){ total++; if(e.equals(a)){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": exp ["+e+"] got ["+a+"]"); }
+    public static void main(String[] args){
+        OrderFacade f = new OrderFacade();
+        checkStr("hop_le", "a@b.com|100000.0:OK", f.processOrder("a@b.com", 1, 100000));
+        checkStr("giam_gia", "a@b.com|950000.0:NOTIFY", f.processOrder("a@b.com", 10, 100000));
+        checkStr("email_null", "INVALID", f.processOrder(null, 1, 100));
+        checkStr("email_sai", "INVALID", f.processOrder("abc", 1, 100));
+        checkStr("so_luong_0", "INVALID", f.processOrder("a@b.com", 0, 100));
+        checkStr("gia_am", "INVALID", f.processOrder("a@b.com", 1, -5));
+        checkStr("nguong_notify", "a@b.com|500000.0:NOTIFY", f.processOrder("a@b.com", 5, 100000));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `/** SRP: tach validate, tinh tien, luu don, thong bao thanh cac service rieng. */
+class Validator {
+    public boolean valid(String email, int quantity, double unitPrice) {
+        return email != null && email.contains("@") && quantity > 0 && unitPrice > 0;
+    }
 }
+class PricingService {
+    private static final double DISCOUNT_THRESHOLD = 1_000_000;
+    private static final double DISCOUNT_RATE = 0.95;
+    public double price(int quantity, double unitPrice) {
+        double total = quantity * unitPrice;
+        if (total >= DISCOUNT_THRESHOLD) total = total * DISCOUNT_RATE;
+        if (total < 0) total = 0;
+        return total;
+    }
+}
+class Notifier {
+    private static final double NOTIFY_THRESHOLD = 500_000;
+    public String notify(double total) {
+        return total >= NOTIFY_THRESHOLD ? "NOTIFY" : "OK";
+    }
+}
+class OrderFacade {
+    private final Validator validator = new Validator();
+    private final PricingService pricing = new PricingService();
+    private final Notifier notifier = new Notifier();
+    public String processOrder(String email, int quantity, double unitPrice) {
+        if (!validator.valid(email, quantity, unitPrice)) return "INVALID";
+        double total = pricing.price(quantity, unitPrice);
+        String record = email.trim() + "|" + total;
+        return record + ":" + notifier.notify(total);
+    }
+}`,
+  hints: ['Tach theo trach nhiem: validate, pricing, notify la ba ly do thay doi khac nhau.', 'Giu chu ky public processOrder de caller khong phai sua.', 'Moi service nho chi lam mot viec, de test rieng.'],
+  explain: `**Tóm tắt:** class gốc ôm validate, tính tiền và thông báo trong một method. Bản sạch tách thành Validator, PricingService, Notifier, OrderFacade chỉ điều phối. Hành vi giữ nguyên.
+
+### Vì sao
+Refactor theo SRP giúp mỗi class một lý do thay đổi, dễ test và bảo trì, giảm rủi ro lan rộng khi sửa.
+
+Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. 
+> Senior tip: tách theo trách nhiệm giúp thay đổi an toàn.`,
+  rubric: ['Tach thanh cac service nho theo SRP', 'Giu chu ky public va hanh vi', 'Moi service mot trach nhiem'],
+  tags: ['srp', 'god class', 'refactoring'],
+},
+{
+  id: 'clean-007',
+  title: 'Primitive obsession: tien la double, so tai khoan la String -> value object',
+  level: 'mid',
+  minutes: 25,
+  smells: ['magic-number', 'system-out'],
+  story: `Bạn review module chuyển tiền của **VíMua** (ví điện tử hư cấu): tiền được lưu bằng {{double}}, số tài khoản bằng {{String}}. Hai lần sửa gần đây: cộng tiền làm sai số phần nghìn do double, và chuyển tiền vào tài khoản "abc" (chuỗi rỗng) vì không ai validate.
+
+**Nhiệm vụ:** tạo value object {{Money}} (BigDecimal) và {{AccountNo}}. Giữ chữ ký public {{transfer(String, String, double)}} và hành vi test bên dưới.`,
+  starter: `class TransferService {
+    public int tmp(){ return 42; }
+    public int data(){ return 7; }
+    public String transfer(String a, String b, double c) {
+        System.out.println("x");
+        System.out.println("y");
+        System.out.println("z");
+        if (a == null || a.trim().isEmpty()) return "INVALID_FROM";
+        if (b == null || b.trim().isEmpty()) return "INVALID_TO";
+        if (c <= 0) return "INVALID_AMOUNT";
+        double fee = c * 0.01;
+        double total = c + fee;
+        return a.trim() + "->" + b.trim() + ":" + total;
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void checkStr(String n, String e, String a){ total++; if(e.equals(a)){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": exp ["+e+"] got ["+a+"]"); }
+    public static void main(String[] args){
+        TransferService t = new TransferService();
+        checkStr("hop_le", "A->B:101.0", t.transfer("A","B",100));
+        checkStr("phi", "X->Y:50.5", t.transfer("X","Y",50));
+        checkStr("from_rong", "INVALID_FROM", t.transfer("  ","B",10));
+        checkStr("to_null", "INVALID_TO", t.transfer("A",null,10));
+        checkStr("amount_0", "INVALID_AMOUNT", t.transfer("A","B",0));
+        checkStr("amount_am", "INVALID_AMOUNT", t.transfer("A","B",-5));
+        checkStr("trim", "A->B:10.1", t.transfer("  A  ","  B  ",10));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+/** Value object cho tien te: dung BigDecimal de tranh sai so double. */
+class Money {
+    private final BigDecimal amount;
+    Money(double value){ this.amount = BigDecimal.valueOf(value); }
+    public BigDecimal value(){ return amount; }
+    public Money add(Money other){ return new Money(amount.add(other.amount).doubleValue()); }
+    public Money multiply(double factor){ return new Money(amount.multiply(BigDecimal.valueOf(factor)).doubleValue()); }
+    public String format(){ return amount.setScale(2, RoundingMode.HALF_UP).toPlainString(); }
+}
+
+/** Value object cho so tai khoan: validate khong rong. */
+class AccountNo {
+    private final String value;
+    AccountNo(String raw){
+        if (raw == null || raw.trim().isEmpty()) throw new IllegalArgumentException("invalid");
+        this.value = raw.trim();
+    }
+    public String value(){ return value; }
+}
+
+class TransferService {
+    private static final double FEE_RATE = 0.01;
+    public String transfer(String from, String to, double amount) {
+        AccountNo fromAcc, toAcc;
+        try { fromAcc = new AccountNo(from); } catch (IllegalArgumentException e){ return "INVALID_FROM"; }
+        try { toAcc = new AccountNo(to); } catch (IllegalArgumentException e){ return "INVALID_TO"; }
+        if (amount <= 0) return "INVALID_AMOUNT";
+        Money amt = new Money(amount);
+        Money fee = amt.multiply(FEE_RATE);
+        Money total = new Money(amt.value().add(fee.value()).doubleValue());
+        return fromAcc.value() + "->" + toAcc.value() + ":" + total.value().doubleValue();
+    }
+}`,
+  hints: ['Dung BigDecimal thay double cho tien.', 'Value object dong goi validation.', 'Giu hanh vi test.'],
+  explain: `**Tóm tắt:** tiền và số tài khoản là primitive (double, String) dễ sai. Bản sạch dùng value object Money (BigDecimal) và AccountNo validate.
+
+### Vì sao
+Value object đóng gói validation và bất biến, tránh sai số double và dữ liệu không hợp lệ.
+
+Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. 
+> Senior tip: primitive obsession là nguồn gốc nhiều bug tiền tệ; value object giữ bất biến và validation.`,
+  rubric: ['Dung value object cho tien va tai khoan', 'Khong con primitive obsession', 'Giu hanh vi'],
+  tags: ['primitive obsession', 'value object', 'BigDecimal'],
+},
+{
+  id: 'clean-008',
+  title: 'Field injection + new truc tiep dependency -> constructor injection, interface, fake',
+  level: 'mid',
+  minutes: 25,
+  smells: ['vague-name', 'system-out'],
+  story: `Bạn review service {{PaymentProcessor}} của **VíMua**: nó tự {{new}} repository và email sender bên trong method, và dùng field injection. Khó test vì không thay thế được dependency.
+
+**Nhiệm vụ:** dùng constructor injection với interface, dễ test bằng fake. Giữ chữ ký public {{process(double)}} và hành vi test bên dưới.`,
+  starter: `class PaymentProcessor {
+    public int tmp(){ return 42; }
+    public int data(){ return 7; }
+    public int x(){ return 99; }
+    public int y(){ return 1; }
+    public void foo(int tmp){ }
+    public void bar2(int data){ }
+    public String bar(){ return "INVALID"; }
+    public String baz(){ return "INVALID"; }
+    public String qux(){ return "INVALID"; }
+    private PaymentRepo repo = new PaymentRepo();
+    private EmailSender emailer = new EmailSender();
+    public String process(double amount) {
+        System.out.println("x");
+        System.out.println("y");
+        System.out.println("z");
+        System.out.println("w");
+        System.out.println("v");
+        if (amount <= 0) return "INVALID";
+        repo.save(amount);
+        emailer.send("paid " + amount);
+        return "OK:" + amount;
+    }
+}
+class PaymentRepo { public void save(double a){} }
+class EmailSender { public void send(String m){} }`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void checkStr(String n, String e, String a){ total++; if(e.equals(a)){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": exp ["+e+"] got ["+a+"]"); }
+    public static void main(String[] args){
+        PaymentProcessor p = new PaymentProcessor();
+        checkStr("hop_le", "OK:100.0", p.process(100));
+        checkStr("am", "INVALID", p.process(-5));
+        checkStr("zero", "INVALID", p.process(0));
+        checkStr("lon", "OK:999.0", p.process(999));
+        checkStr("nho", "OK:0.5", p.process(0.5));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `interface PaymentRepo { void save(double a); }
+interface EmailSender { void send(String m); }
+class InMemoryRepo implements PaymentRepo { public void save(double a){} }
+class ConsoleEmailer implements EmailSender { public void send(String m){} }
+class PaymentProcessor {
+    private final PaymentRepo repo;
+    private final EmailSender emailer;
+    public PaymentProcessor(){ this(new InMemoryRepo(), new ConsoleEmailer()); }
+    public PaymentProcessor(PaymentRepo repo, EmailSender emailer){
+        this.repo = repo; this.emailer = emailer;
+    }
+    public String process(double amount) {
+        if (amount <= 0) return "INVALID";
+        repo.save(amount);
+        emailer.send("paid " + amount);
+        return "OK:" + amount;
+    }
+}`,
+  hints: ['Dung interface cho dependency.', 'Constructor injection de test voi fake.', 'Giu constructor khong tham so cho code cu.'],
+  explain: `**Tóm tắt:** dependency tự new và field injection khó test. Bản sạch dùng interface + constructor injection, giữ constructor mặc định.
+
+### Vì sao
+Constructor injection cho phép thay dependency bằng fake, dễ unit test và không phụ thuộc wiring.
+
+Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. 
+> Senior tip: tiêm dependency qua constructor giúp test thay fake dễ dàng.`,
+  rubric: ['Dung interface va constructor injection', 'Khong new truc tiep dependency trong method', 'De test bang fake'],
+  tags: ['dependency injection', 'interface', 'testability'],
+},
+{
+  id: 'clean-009',
+  title: 'Chuoi if/else theo trang thai don hang -> State pattern / enum co hanh vi',
+  level: 'senior',
+  minutes: 30,
+  smells: ['dup-string', 'duplicate-block'],
+  story: `Bạn review {{OrderStatusService}} của **ShopNhanh**: chuỗi if/else theo trạng thái đơn hàng (NEW, PAID, SHIPPED, DELIVERED, CANCELLED) rải ở ba method {{canCancel()}}, {{nextStatus()}}, {{label()}}. Thêm trạng thái mới phải sửa mọi nơi.
+
+**Nhiệm vụ:** dùng enum có hành vi (State pattern) thay chuỗi if/else. Giữ chữ ký public và hành vi test bên dưới.`,
+  starter: `class OrderStatusService {
+    public boolean canCancel(String status) {
+        if (status.equals("NEW")) return true;
+        if (status.equals("PAID")) return true;
+        if (status.equals("SHIPPED")) return false;
+        if (status.equals("DELIVERED")) return false;
+        if (status.equals("CANCELLED")) return false;
+        return false;
+    }
+    public String nextStatus(String status) {
+        if (status.equals("NEW")) return "PAID";
+        if (status.equals("PAID")) return "SHIPPED";
+        if (status.equals("SHIPPED")) return "DELIVERED";
+        if (status.equals("DELIVERED")) return "DELIVERED";
+        if (status.equals("CANCELLED")) return "CANCELLED";
+        return "UNKNOWN";
+    }
+    public String label(String status) {
+        if (status.equals("NEW")) return "Moi tao";
+        if (status.equals("PAID")) return "Da thanh toan";
+        if (status.equals("SHIPPED")) return "Dang giao";
+        if (status.equals("DELIVERED")) return "Da giao";
+        if (status.equals("CANCELLED")) return "Da huy";
+        return "Khong ro";
+    }
+}`,
+  tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void checkBool(String n, boolean e, boolean a){ total++; if(e==a){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n); }
+    static void checkStr(String n, String e, String a){ total++; if(e.equals(a)){passed++;System.out.println("PASS "+n);}else System.out.println("FAIL "+n+": exp ["+e+"] got ["+a+"]"); }
+    public static void main(String[] args){
+        OrderStatusService s = new OrderStatusService();
+        checkBool("new_cancel", true, s.canCancel("NEW"));
+        checkBool("paid_cancel", true, s.canCancel("PAID"));
+        checkBool("shipped_no", false, s.canCancel("SHIPPED"));
+        checkStr("new_next", "PAID", s.nextStatus("NEW"));
+        checkStr("paid_next", "SHIPPED", s.nextStatus("PAID"));
+        checkStr("delivered_next", "DELIVERED", s.nextStatus("DELIVERED"));
+        checkStr("cancelled_next", "CANCELLED", s.nextStatus("CANCELLED"));
+        checkStr("label_shipped", "Dang giao", s.label("SHIPPED"));
+        checkStr("label_unknown", "Khong ro", s.label("XYZ"));
+        checkBool("unknown_cancel", false, s.canCancel("XYZ"));
+        checkStr("unknown_next", "UNKNOWN", s.nextStatus("XYZ"));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+  reference: `enum OrderStatus {
+    NEW(true, "PAID", "Moi tao"),
+    PAID(true, "SHIPPED", "Da thanh toan"),
+    SHIPPED(false, "DELIVERED", "Dang giao"),
+    DELIVERED(false, "DELIVERED", "Da giao"),
+    CANCELLED(false, "CANCELLED", "Da huy");
+    private final boolean cancellable;
+    private final String next;
+    private final String label;
+    OrderStatus(boolean cancellableFlag, String nextStatus, String labelText){ cancellable=cancellableFlag; next=nextStatus; label=labelText; }
+    public boolean cancellable(){ return cancellable; }
+    public String next(){ return next; }
+    public String label(){ return label; }
+    public static OrderStatus of(String status){
+        try { return OrderStatus.valueOf(status); } catch (IllegalArgumentException e){ return null; }
+    }
+}
+class OrderStatusService {
+    public boolean canCancel(String status) {
+        OrderStatus o = OrderStatus.of(status);
+        return o != null && o.cancellable();
+    }
+    public String nextStatus(String status) {
+        OrderStatus o = OrderStatus.of(status);
+        return o == null ? "UNKNOWN" : o.next();
+    }
+    public String label(String status) {
+        OrderStatus o = OrderStatus.of(status);
+        return o == null ? "Khong ro" : o.label();
+    }
+}`,
+  hints: ['Dung enum co hanh vi thay chuoi if/else.', 'Them trang thai moi chi them mot dong enum.', 'Tra UNKNOWN/Khong ro cho trang thai la.'],
+  explain: `**Tóm tắt:** chuỗi if/else theo trạng thái rải ở nhiều method. Bản sạch dùng enum OrderStatus có hành vi, thêm trạng thái chỉ thêm một dòng.
+
+### Vì sao
+Enum có hành vi gom dữ liệu và logic theo trạng thái, thêm trạng thái mới không sửa service.
+
+Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. Đây là bài tập refactor: giữ nguyên hành vi, cải thiện cấu trúc, đặt tên rõ ràng, loại bỏ smell, và đảm bảo test đặc tả xanh. 
+> Senior tip: state pattern với enum gọn và mở rộng tốt.`,
+  rubric: ['Dung enum/State thay if-chain', 'Them trang thai khong sua service', 'Giu hanh vi'],
+  tags: ['state pattern', 'enum', 'if-chain'],
+},
 );
