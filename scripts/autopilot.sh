@@ -10,6 +10,7 @@
 #      only if that passes, committed and pushed (Vercel deploys on push).
 # Nothing is committed without a review and a green verify. Never touches files of unfinished tasks.
 cd "$(dirname "$0")/.."
+. scripts/self-reexec.sh "$@"   # re-exec between rounds when this file changes or after 1 day
 EVERY=${EVERY:-600}
 REVIEWER=${REVIEWER:-codex}
 log() { echo "[$(date +%T)] autopilot: $*"; }
@@ -154,6 +155,7 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>" -- "${list
 log "started (every ${EVERY}s, reviewer ${REVIEWER})"
 echo $$ > logs/autopilot.pid   # watchdog.sh and pipeline-start.sh find THIS process (review subshells show the same command line)
 while true; do
+  self_reexec_check
   beat
   scan_open
   refresh_dirty

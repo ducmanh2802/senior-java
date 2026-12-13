@@ -5,6 +5,7 @@
 #   bash scripts/refill.sh --loop     # check every $EVERY s (started by scripts/pipeline-start.sh)
 # Nothing movable → runs SKIP_BUSY=1 node scripts/mk-backlog.js itself (AUTOGEN=0 turns that off).
 cd "$(dirname "$0")/.." || exit 1
+. scripts/self-reexec.sh "$@"   # re-exec between rounds when this file changes or after 1 day
 MIN=${MIN:-6}; BATCH=${BATCH:-8}; EVERY=${EVERY:-300}
 log() { echo "[$(date +%T)] refill: $*"; }
 
@@ -68,7 +69,7 @@ if [ "${1:-}" = --loop ]; then
   fi
   echo $$ > logs/refill.pid
   log "loop started (MIN=$MIN BATCH=$BATCH every ${EVERY}s)"
-  while true; do once; sleep "$EVERY"; done
+  while true; do self_reexec_check; once; sleep "$EVERY"; done
 else
   once
 fi

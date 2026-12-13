@@ -16,6 +16,7 @@
 #   bash scripts/pipeline-watchdog.sh          # one check
 #   bash scripts/pipeline-watchdog.sh --loop   # every $EVERY s (default 300); started by scripts/pipeline-start.sh
 cd "$(dirname "$0")/.." || exit 1
+. scripts/self-reexec.sh "$@"   # re-exec between rounds when this file changes or after 1 day
 WATCH_MIN=${WATCH_MIN:-60}; EVERY=${EVERY:-300}; RESTART_MIN=${RESTART_MIN:-30}
 log() { echo "[$(date '+%F %T')] pipeline-watchdog: $*"; }
 
@@ -104,5 +105,5 @@ if [ "${1:-}" = --loop ]; then
   fi
   echo $$ > logs/pipeline-watchdog.pid
   log "started (check every ${EVERY}s, limit ${WATCH_MIN} min)"
-  while true; do once; sleep "$EVERY"; done
+  while true; do self_reexec_check; once; sleep "$EVERY"; done
 else once; fi

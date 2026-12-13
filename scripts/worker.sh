@@ -7,6 +7,7 @@
 # unfinished task with an "After:" dependency blocks it. If a run ends with the task still TODO
 # (limit hit, crash), the claim is released and the worker sleeps $BACKOFF seconds before retrying.
 cd "$(dirname "$0")/.."
+. scripts/self-reexec.sh "$@"   # re-exec between tasks when this file changes or after 1 day
 runner="${1:-codex}"; BACKOFF=${BACKOFF:-1800}; ONLY="${ONLY:-}"   # ONLY="T90 T91" to restrict
 mkdir -p logs/claim
 log() { echo "[$(date +%T)] worker-$runner: $*"; }
@@ -43,6 +44,7 @@ next_task() {
 sleep $(( RANDOM % 20 ))   # workers started together would race for the same stale claim
 log "started (backoff ${BACKOFF}s${ONLY:+, only: $ONLY})"
 while true; do
+  self_reexec_check
   if id=$(next_task); then
     if [ -n "${MODEL_POOL:-}" ]; then            # pick a random live model matching the pool regex for every task
       m=$(scripts/live-models.sh "$MODEL_POOL" | shuf -n1)
