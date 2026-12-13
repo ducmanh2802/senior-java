@@ -1,6 +1,6 @@
 # T3549 — Thêm sơ đồ cho bài học (lô lesson-26: lesson-microservices-019, lesson-microservices-020, lesson-microservices-021, lesson-microservices-022, lesson-microservices-025, lesson-microservices-026, lesson-microservices-027, lesson-microservices-028)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-26.json`
 
@@ -44,3 +44,16 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã làm 8 mục, mỗi bài một phần tử (sơ đồ ~~~flow sau dòng giải thích khái niệm, op insert_after, old là 1 dòng nguyên văn của body, không nằm trong khối ~~~):
+- lesson-microservices-019: luồng outbox -> relay -> Kafka -> consumer dedup theo event id (sau đoạn giải thích at-least-once/idempotent)
+- lesson-microservices-020: luồng message -> transaction database -> inbox dedup (unique constraint) -> version -> commit offset (sau "Bảng inbox có unique key...")
+- lesson-microservices-021: luồng trạng thái hiện tại + sự kiện -> quyết định chuyển hợp lệ hay từ chối (sau "Mọi chuyển khác...")
+- lesson-microservices-022: task -> timer start -> kiểm tra quá SLA -> escalate hoặc tiếp tục (sau "1. Khi task được gán...")
+- lesson-microservices-025: trạng thái closed/open/half-open và hành vi probe (sau đoạn Half-open storm)
+- lesson-microservices-026: luồng request -> tra store theo idempotency key -> trạng thái in-flight/completed/mismatch (sau "Vấn đề: hai request cùng key...")
+- lesson-microservices-027: luồng cửa sổ -> loại kết quả cũ (evict) -> tính tỉ lệ -> mở hoặc đóng (sau "2. **Loại kết quả cũ (evict):**...")
+- lesson-microservices-028: máy trạng thái của idempotency key (chưa có/in-flight/completed/mismatch) (sau "1. Client sinh key = UUID...")
+
+Không mục nào bị bỏ qua (8/8 bài có sơ đồ hữu ích).
+`node scripts/readability/check.js logs/readability/out/lesson-26.json` -> OK (8 dòng hợp lệ).
+Lưu ý: `node scripts/validate.js` hiện lỗi do các file ngoài phạm vi task (js/data/labs-incident.clean.js chưa khai báo trong js/core/data-manifest.js, related-index.js/search-index.js lỗi "đã cũ") — đã tồn tại từ trước, không sửa vì task chỉ sở hữu logs/readability/out/lesson-26.json.
