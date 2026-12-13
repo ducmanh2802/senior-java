@@ -1,6 +1,6 @@
 # T3559 — Thêm sơ đồ cho bài học (lô lesson-36: lesson-claude-018, lesson-claude-020, lesson-autotest-007, lesson-autotest-010, lesson-frontend-001, lesson-frontend-002, lesson-frontend-003, lesson-frontend-004)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-36.json`
 
@@ -44,3 +44,8 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 8/8 bài, bỏ qua 0 bài: `logs/readability/out/lesson-36.json` gồm 8 mục `insert_after` (mỗi bài một sơ đồ `~~~flow`, riêng lesson-frontend-003 dùng `~~~seq` cho luồng preflight CORS theo thời gian).
+- Vị trí chèn: 018 sau đoạn gitleaks (hai cửa chặn secret); 020 sau Tóm tắt (vòng lặp demo → chuẩn chung → đo lường); autotest-007 sau tiêu đề "Cucumber chạy thế nào" (rẽ nhánh undefined/ambiguous); autotest-010 sau đoạn giới thiệu LPT (vòng lặp gán vào shard nhẹ nhất); frontend-001 sau đoạn type guard (thu hẹp union theo typeof); frontend-002 sau đoạn layout lồng nhau (layout gốc → dashboard → page settings); frontend-003 sau đoạn CORS (OPTIONS preflight → GET thật); frontend-004 sau đoạn trạng thái pending/done/error (ba trạng thái form onboarding Stripe).
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/lesson-36.json` in `OK — 8 dòng hợp lệ`. Không sửa file nào trong `js/`.
+- `node scripts/validate.js` (chạy đủ một lần) báo đúng 1 lỗi có sẵn, không liên quan lô này: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` — file đó đang untracked (`??`) của agent khác trong worktree dùng chung, ngoài quyền sở hữu của task này nên không sửa.
