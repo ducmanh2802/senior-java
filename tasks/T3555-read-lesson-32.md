@@ -1,6 +1,6 @@
 # T3555 — Thêm sơ đồ cho bài học (lô lesson-32: lesson-banking-018, lesson-banking-019, lesson-banking-020, lesson-banking-021, lesson-banking-022, lesson-banking-023, lesson-banking-037, lesson-banking-038)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-32.json`
 
@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài, bỏ qua 0 bài: mỗi bài một sơ đồ ~~~flow chèn sau dòng giải thích khái niệm chính (018 cây 4 nhóm đối soát; 019 ba pha validate/simulate/commit; 020 partial match 1-nhiều; 021 cầu nối SYS/fx; 022 cây 5 nhóm theo ngưỡng phí; 023 revaluation chỉ đổi VND; 037 cây trạng thái FROZEN/CLOSED; 038 ví dụ ghép đa tập ref B).
+- Đầu ra: `logs/readability/out/lesson-32.json` (8 dòng insert_after). `node scripts/readability/check.js logs/readability/out/lesson-32.json` in `OK — 8 dòng hợp lệ`; `node scripts/check-owned.js tasks/T3555-read-lesson-32.md` in `check-owned: no js/data file owned, nothing to check`.
+- `node scripts/validate.js` báo 1 lỗi không liên quan lô này: `js/data/labs-incident.clean.js` chưa khai báo trong manifest (file untracked của agent khác trong worktree chung; lô này không sửa file js/ nào).
