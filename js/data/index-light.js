@@ -4598,6 +4598,10 @@ window.DATA_INDEX = {
     {"id":"sd-101","title":"Hệ thống ví điện tử / chuyển tiền P2P: ledger, chống chi tiêu hai lần, idempotency, đối soát"},
     {"id":"sd-102","title":"Nền tảng form/khảo sát trực tuyến: form động có version, 1 triệu lượt trả lời/ngày, chống spam, xuất báo cáo và webhook"},
     {"id":"sd-103","title":"Log tập trung cho 200 service: lưu nóng/lạnh 30 ngày, tìm kiếm nhanh, cảnh báo mất log và bài toán chi phí"},
+    {"id":"sd-104","title":"BNPL: tất toán trước hạn toàn bộ và một phần — tính lại lãi, phân bổ tiền trả trước, giải phóng hạn mức"},
+    {"id":"sd-105","title":"eKYC mở tài khoản: vòng đời dữ liệu sinh trắc — lưu có hạn, xoá khi rút đồng thuận và chứng minh đã xoá"},
+    {"id":"sd-106","title":"Hệ thống trả góp / BNPL: đổi trả hàng, hoàn tiền một phần và tranh chấp với merchant — đảo khoản vay, giữ tiền đối soát, chống lạm dụng"},
+    {"id":"sd-107","title":"eKYC mở tài khoản online: chống tấn công tiêm giả mạo (camera ảo/deepfake) — kiểm chứng nguồn ảnh, liveness NFC và hàng đợi duyệt thủ công khi bị tấn công"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

@@ -16497,6 +16497,668 @@ Một công ty giữ toàn bộ 30 ngày log ở hot store cho "chắc ăn" rồ
     'Thêm một trung tâm dữ liệu thứ hai và 200 service nữa: đường thu thập, nóng/lạnh và cảnh báo vắng log thay đổi ra sao?'
   ],
   related: ['design-019', 'design-070', 'sd-093']
+},
+{
+  id: 'sd-104',
+  title: 'BNPL: tất toán trước hạn toàn bộ và một phần — tính lại lãi, phân bổ tiền trả trước, giải phóng hạn mức',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho một công ty BNPL (mua trước trả sau). Hệ thống gốc đã có: duyệt hạn mức trong 3 giây tại quầy, lịch trả nợ, nhắc nợ, phạt trễ hạn và đối soát với merchant hằng ngày. Bài toán lần này chỉ xoáy vào một việc: khách muốn trả trước hạn. Khách phải xem được báo giá tất toán toàn bộ (số phải trả hôm nay để dứt nợ), trả trước một phần rồi chọn giữ nguyên số tiền mỗi kỳ (kỳ hạn ngắn lại) hoặc giữ nguyên số kỳ (số tiền mỗi kỳ giảm xuống), hạn mức được giải phóng đúng lúc, và tiền trả trước không bao giờ bị auto-debit trừ trùng cùng một kỳ. Giả định của đề: hợp đồng hiện hành phân bổ tổng lãi theo Rule of 78 đã công bố; một số kỳ hạn lãi suất 0% do merchant chịu phí thì áp dụng cùng cơ chế nhưng tổng lãi bằng 0. Quy mô: 200.000 hồ sơ mới/ngày, peak 100 hồ sơ/giây lúc mở hồ sơ, khoảng 40.000 sự kiện trả trước/ngày (16.000 tất toán toàn bộ + 24.000 trả trước một phần), tiền chính xác tuyệt đối, audit 10 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ phạm vi: chỉ tính năng trả trước trên hồ sơ BNPL đang ACTIVE, không thiết kế lại duyệt/cấp tín dụng. Functional: báo giá tất toán tại thời điểm T, tất toán toàn bộ, trả trước một phần, hai lựa chọn tái lập lịch (rút ngắn kỳ hạn / giảm số tiền mỗi kỳ), giải phóng hạn mức, dừng nhắc nợ và dừng phạt cho phần đã tất toán, đối soát số thu với file ngân hàng. Chốt tiền lệ: khách đang quá hạn (OVERDUE) có được trả trước không (được, nhưng tiền vào khoản đến hạn trước — xem waterfall), phí tất toán sớm có thu không theo hợp đồng, báo giá có hiệu lực bao lâu, lệch một ngày tính lãi thế nào. Non-functional: quote p95 dưới 300 ms (đọc+tra bảng, không tính tiền thật), tiền đúng tuyệt đối, mọi recomputation tái lập được để kiểm toán. Out-of-scope: đảo nợ (refinance), bán lại khoản vay, thay đổi trần lãi suất pháp luật.` },
+    { name: 'Estimation', minutes: 5, guide: `Sự kiện trả trước: 40.000/ngày, trung bình 40.000/86.400 khoảng 0,46 sự kiện/giây, peak giờ trưa x10 khoảng 5/giây — tải tính toán không đáng kể. Mỗi sự kiện ghi khoảng 4 bút toán ledger x 200 byte khoảng 32 MB/ngày; 10 năm khoảng 117 GB, nhỏ hơn nhiều so với 175 GB/năm của luồng thu tiền định kỳ ở bài BNPL gốc. Việc đắt không nằm ở ghi thêm vài chục nghìn dòng, mà ở chỗ mỗi lần trả trước phải lập lại lịch trên đúng một plan_id (tối đa vài chục kỳ), tuyệt đối không quét 36 triệu kỳ đang hiệu lực. Kết luận: bài toán này là tính đúng và chống race với auto-debit, không phải bài toán scaling; máy mạnh không cứu được một công thức sai.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loans/{id}/prepay-quote {ngày tính} trả quote_id, số phải trả toàn bộ, phần gốc còn lại, lãi chưa thực hiện bị đảo, hiệu lực đến hết ngày T và schedule_version; POST /loans/{id}/prepay-simulate {số tiền, phương án SHORTEN_TERM|REDUCE_INSTALMENT} trả lịch mới dự kiến; POST /loans/{id}/prepayments (tạo payment intent, có khoá chống gửi trùng); GET /loans/{id}/schedule?version=n. Bảng: loan_plan(id, customer_id, merchant_id, order_id unique, principal_minor, total_interest_minor, interest_method, status, version), installment(plan_id, seq, due_date, total_minor, principal_component_minor, interest_component_minor, paid_minor, status, PK(plan_id,seq)), schedule_revision(plan_id, version, created_by_event, created_at), payment_intent(id, loan_id, type FULL|PARTIAL, quoted_minor, actual_minor, bank_ref unique, status, schedule_version_before, schedule_version_after). Tiền lưu số nguyên đồng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: App/POS -> API -> Prepay service đọc loan_plan + installment theo plan_id -> Quote/Simulate (thuần tính, không ghi tiền) -> Payment intent -> Ngân hàng thu tiền (ủy thác/async webhook) -> Khi tiền cleared mới Apply worker ghi ledger + đảo lãi chưa thực hiện + sinh schedule_revision + giải phóng hạn mức trong cùng transaction. Auto-debit job và dunning đọc cùng plan version; sự kiện đã tất toán được publish qua outbox để notification huỷ nhắc nợ. Vẽ ~~~seq cho luồng tất toán có bước chờ tiền ngân hàng xác nhận.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu theo thứ tự: (1) cơ chế lãi chưa thực hiện và vì sao tất toán sớm không trả lãi của các kỳ chưa tới; (2) Rule of 78 khác phương pháp dư nợ (actuarial) ở chỗ nào, khi nào chênh lệch đáng kể; (3) waterfall cho trả một phần: phí đến hạn, lãi đã đến hạn, rồi gốc; (4) tái lập lịch: giảm số tiền mỗi kỳ có ví dụ số học trọn vẹn, rút ngắn kỳ hạn có điều kiện ngưỡng nào; (5) race với auto-debit và job phạt cùng đêm: khoá/version theo plan, conditional update, quote gắn schedule_version; (6) giải phóng hạn mức chỉ khi tiền cleared; (7) đối soát thu tiền ngân hàng và failure modes.` }
+  ],
+  rubric: [
+    'Chốt phạm vi: chỉ trả trước trên hồ sơ đang hoạt động, phân biệt hồ sơ đang quá hạn',
+    'Hiểu và nói được tài khoản lãi chưa thực hiện: khách tất toán không trả lãi của kỳ chưa tới',
+    'Rule of 78 so với phương pháp dư nợ actuarial: hướng chênh lệch, độ lớn theo kỳ hạn và lãi suất',
+    'Waterfall phân bổ tiền trả một phần: phí đến hạn, lãi đến hạn, gốc; không áp vào lãi chưa đến hạn',
+    'Tái lập lịch đúng số học: giữ số kỳ thì giảm tiền mỗi kỳ và làm tròn vào kỳ cuối; rút ngắn kỳ có ngưỡng',
+    'Quote là tính thuần gắn schedule_version và ngày hiệu lực, không trừ tiền; version đổi thì báo giá hết hiệu lực',
+    'Race với auto-debit/job phạt: khoá hoặc version theo plan, intent qua ngân hàng, cleared mới apply',
+    'Ledger đảo lãi chưa thực hiện bằng bút toán, không sửa lịch cũ; lịch mới là revision có version trẻ',
+    'Giải phóng hạn mức khi tiền cleared chứ không khi khách bấm nút; dừng nhắc nợ/phạt cho phần đã tất toán',
+    'Đối soát file thu tiền ngân hàng theo bank_ref, failure modes và giám sát tỉ lệ quote hết hạn/thất bại'
+  ],
+  reference: `**Tóm tắt:** Trả trước hạn là bài toán **tính đúng phần lãi chưa tới hạn**, không phải bài toán tải. Ba trụ cột: (1) tách rõ gốc còn lại và **lãi chưa thực hiện** — tất toán sớm chỉ trả gốc cộng lãi đã tích lũy tới ngày trả, phần lãi của kỳ chưa tới bị đảo khỏi sổ chứ không thu của khách; (2) tiền trả một phần luôn đi theo **waterfall** (thứ tự phân bổ: phí đến hạn, lãi đến hạn, gốc) rồi mới tái lập lịch theo lựa chọn của khách; (3) báo giá chỉ là phép tính thuần gắn với một phiên bản lịch cụ thể, tiền chỉ được ghi sổ khi ngân hàng xác nhận đã thu xong — nhờ đó auto-debit không trừ trùng và hạn mức không bị giải phóng oan.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Tất toán trước hạn (early settlement):** trả hết nợ trước ngày đáo hạn cuối để dứt khoản vay. Khác trả đúng hạn ở chỗ phải tính lại phần lãi chưa tới hạn.
+- **Lãi chưa thực hiện (unearned interest):** phần lãi đã nằm trong tổng số phải trả của hợp đồng nhưng chưa đến kỳ ghi nhận thu nhập. Ví dụ đời thường: bạn mua trả góp tổng 12,48 triệu, trong đó 480 nghìn là lãi của cả 4 kỳ; sau kỳ đầu, phần lãi của 3 kỳ sau chưa thực hiện — tất toán lúc này thì phần đó bị xoá khỏi nợ, không phải tiền khách phải trả thêm.
+- **Rule of 78:** cách phân bổ tổng lãi theo trọng số giảm dần. Với 4 kỳ, trọng số 4, 3, 2, 1 (tổng 10): kỳ đầu chịu lãi nặng nhất, kỳ cuối nhẹ nhất. Tên gọi Rule of 78 xuất phát từ 12 kỳ: 12+11+...+1 = 78.
+- **Phương pháp dư nợ (actuarial):** lãi mỗi kỳ tính trên dư nợ gốc thực tế còn lại nhân lãi suất kỳ. Trả càng sớm, dư nợ giảm càng nhanh, lãi tiết kiệm được càng nhiều.
+- **Waterfall (thứ tự phân bổ tiền):** khi khách trả một phần, tiền được xếp hàng theo thứ tự: phí/phạt đã đến hạn, lãi đã đến hạn, cuối cùng mới vào gốc. Giống nước đổ đầy cốc này mới tràn sang cốc sau.
+- **Tái lập lịch (re-amortization):** sau khi trả trước một phần, hệ thống sinh lịch trả nợ mới từ dư nợ còn lại; lịch cũ không bị sửa, chỉ hết hiệu lực.
+- **Auto-debit (ủy thác thu nợ tự động):** khách ký trước cho phép hệ thống tự trừ tiền trong tài khoản ngân hàng vào ngày đến hạn kỳ nợ.
+- **Hạn mức (credit limit):** trần số tiền khách được mua trả góp; phần đã dùng (used) tăng khi mở hồ sơ, giảm khi nợ được tất toán bằng tiền thật.
+- **Đối soát (reconciliation):** lấy sổ nội bộ so với dữ liệu của bên kia (ngân hàng, merchant) để bắt dòng nào lệch.
+- **Cleared (tiền đã về chắc chắn):** ngân hàng xác nhận tiền đã ghi có và không bị hoàn ngược, khác với khách vừa bấm nút trả.
+
+### Yêu cầu và quy mô
+- 200.000 hồ sơ mới/ngày chỉ là bối cảnh; lõi bài này là khoảng 40.000 sự kiện trả trước/ngày (16.000 tất toán toàn bộ, 24.000 trả trước một phần) trên tổng số khoảng 36 triệu kỳ đang hiệu lực.
+- Quote phải nhanh để khách xem tại app (mục tiêu p95 dưới 300 ms cho phép tính thuần), nhưng áp dụng tiền phải chậm mà chắc: chỉ ghi sổ khi tiền ngân hàng xác nhận.
+- Tiền tính bằng số nguyên đồng; mọi lần tính lại phải tái lập được từ dữ liệu đã lưu để kiểm toán 10 năm sau vẫn giải thích được.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Sự kiện trả trước trung bình | 40.000 / 86.400 | ~0,46/giây |
+| Peak giờ trưa (x10) | 0,46 x 10 | ~5/giây |
+| Ledger phát sinh thêm | 40.000 x 4 bút toán x 200 byte | ~32 MB/ngày |
+| Kỳ phải tính lại mỗi sự kiện | theo đúng một plan_id | vài chục kỳ, không quét toàn cục |
+
+Kết luận phải nói thành lời: đây không phải bài toán scale. Nút thắt là tính đúng trên từng hồ sơ và chống trùng với auto-debit chạy cùng đêm.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE loan_plan (
+  id          UUID PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  merchant_id BIGINT NOT NULL,
+  order_id    VARCHAR(64) NOT NULL UNIQUE,
+  principal_minor        BIGINT NOT NULL,
+  total_interest_minor   BIGINT NOT NULL DEFAULT 0,
+  interest_method        VARCHAR(20) NOT NULL, -- RULE78 hoặc ACTUARIAL
+  status      VARCHAR(20) NOT NULL,            -- ACTIVE, OVERDUE, SETTLED
+  version     BIGINT NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE installment (
+  plan_id     UUID NOT NULL,
+  seq         INT  NOT NULL,
+  due_date    DATE NOT NULL,
+  total_minor              BIGINT NOT NULL,
+  principal_component_minor BIGINT NOT NULL,
+  interest_component_minor  BIGINT NOT NULL,
+  paid_minor  BIGINT NOT NULL DEFAULT 0,
+  status      VARCHAR(20) NOT NULL,
+  PRIMARY KEY (plan_id, seq)
+);
+CREATE TABLE payment_intent (
+  id          UUID PRIMARY KEY,
+  loan_id     UUID NOT NULL,
+  type        VARCHAR(10) NOT NULL,   -- FULL hoặc PARTIAL
+  quoted_minor BIGINT NOT NULL,
+  actual_minor BIGINT,
+  bank_ref    VARCHAR(64) UNIQUE,
+  status      VARCHAR(20) NOT NULL,   -- QUOTED, BANK_PENDING, APPLIED, FAILED
+  version_before BIGINT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+~~~
+Lịch cũ không UPDATE để sửa cho đẹp: mỗi lần tái lập tạo schedule_revision mới và tăng loan_plan.version; installment thuộc revision đang hiệu lực mới được job thu tiền và nhắc nợ đọc tới.
+
+### Ví dụ số học cốt lõi: tất toán sau kỳ 1
+Hồ sơ mẫu: mua 12.000.000 đồng, 4 kỳ, tổng lãi theo Rule of 78 là 480.000 đồng. Trọng số 4, 3, 2, 1 (tổng 10) cho lãi từng kỳ: 192.000, 144.000, 96.000, 48.000. Mỗi kỳ khách trả 12.480.000 / 4 = 3.120.000 đồng, trong đó phần gốc kỳ 1 là 3.120.000 trừ 192.000 bằng 2.928.000.
+
+Tại thời điểm giải ngân, sổ ghi gộp phải thu rồi tách lãi chưa thực hiện ra tài khoản điều tiết:
+| Lúc giải ngân | Nợ | Có |
+|---|---|---|
+| Phải thu khách hàng (tổng hợp đồng) | 12.480.000 | |
+| Tiền gửi ngân hàng trả merchant | | 12.000.000 |
+| Lãi chưa thực hiện | | 480.000 |
+
+Đến kỳ 1, hệ thống ghi nhận bớt lãi chưa thực hiện thành thu nhập 192.000 (nợ lãi chưa thực hiện, có thu nhập lãi), đồng thời khách trả 3.120.000 (nợ tiền, có phải thu). Sau kỳ 1: phải thu còn 9.360.000, trong đó lãi chưa thực hiện còn 288.000, nên gốc thật còn lại bằng 9.360.000 trừ 288.000 bằng 9.072.000.
+
+Khách tất toán ngay sau kỳ 1 thì số phải trả đúng bằng 9.072.000 — không phải 9.360.000. Bút toán áp dụng:
+| Khi tất toán có tiền cleared | Nợ | Có |
+|---|---|---|
+| Tiền thu từ khách | 9.072.000 | |
+| Lãi chưa thực hiện (đảo phần kỳ 2-4) | 288.000 | |
+| Phải thu khách hàng | | 9.360.000 |
+
+Điểm phải nhấn khi phỏng vấn: 288.000 tiền nợ chữ Nợ ở dòng thứ hai không phải khách trả thêm; đó là bút toán đảo số lãi chưa kịp ghi thành thu nhập. Sau bút toán này: phải thu về 0, lãi chưa thực hiện về 0, hồ sơ chuyển SETTLED. Nếu ai cộng thẳng số còn lại trên lịch (9.360.000) bắt khách trả tất toán, khách sẽ khiếu nại bị thu lãi của kỳ chưa dùng vốn — đây là lỗi kinh điển của bài này.
+
+### Rule of 78 so với dư nợ actuarial
+- Rule of 78 dồn lãi về đầu kỳ hạn: trả càng sớm, phần lãi bị đảo càng nhỏ so với phương pháp dư nợ, tức khách được lợi ít hơn khi tất toán sớm. Trong ví dụ 4 kỳ ở trên, chênh lệch sau kỳ 1 chỉ khoảng hơn 1.000 đồng (tính theo lãi suất suy ra từ chính khoản vay) — nhỏ vì kỳ hạn ngắn và lãi suất thấp. Chênh lệch lớn dần khi kỳ hạn dài vài chục kỳ và lãi suất cao.
+- Nhỏ trên một hồ sơ nhưng không nhỏ trên hệ thống: 16.000 hồ sơ tất toán toàn bộ mỗi ngày, chênh lệch trung bình chỉ 1.000 đồng đã là khoảng 16 triệu đồng/ngày, vài tỷ một năm và là câu hỏi khiếu nại có thật.
+- Vì vậy hệ thống phải lưu interest_method trên từng hồ sơ và Quote engine tính đúng theo phương pháp của hợp đồng đó, không dùng một công thức chung cho mọi hồ sơ. Đổi phương pháp cho hồ sơ mới là quyết định chính sách và công bố hợp đồng, không phải việc kỹ thuật tự quyết trong đêm.
+
+### Trả trước một phần: waterfall rồi tái lập lịch
+Khách trả thêm 2.000.000 sau kỳ 1 của ví dụ trên, hồ sơ không quá hạn. Waterfall áp dụng: không có phí đến hạn, lãi kỳ 2 chưa đến hạn nên không vào 2.000.000 này; toàn bộ 2.000.000 vào gốc. Gốc còn lại: 9.072.000 trừ 2.000.000 bằng 7.072.000. Lãi chưa thực hiện còn 288.000 được phân bổ lại cho 3 kỳ còn lại theo trọng số 3, 2, 1 (tổng 6): 144.000, 96.000, 48.000. Tổng phải thu còn lại: 7.072.000 cộng 288.000 bằng 7.360.000.
+
+Khách chọn **giữ nguyên 3 kỳ, giảm số tiền mỗi kỳ**: 7.360.000 / 3 bằng 2.453.333,33 nên hai kỳ đầu 2.453.333, kỳ cuối 2.453.334 để tổng tròn đúng từng đồng. Phần gốc trong từng kỳ là số tiền kỳ trừ lãi của kỳ đó: 2.309.333, 2.357.333, 2.405.334 — cộng lại đúng 7.072.000.
+
+Khách chọn **giữ nguyên số tiền mỗi kỳ 3.120.000, rút ngắn kỳ hạn**: số kỳ mới bằng trần của 7.360.000 chia 3.120.000, tức 3 kỳ — chưa rút được ngày kết thúc nào, kỳ cuối chỉ nhỏ lại. Bài này rút ngắn được thật chỉ khi số tiền trả trước đủ lớn để thương số trên giảm xuống: ví dụ trả trước 3.200.000 thì tổng còn lại 6.160.000, trần của phép chia cho 3.120.000 bằng 2 kỳ, hồ sơ kết thúc sớm một kỳ và phần lãi chưa thực hiện của kỳ bị bỏ được đảo theo hợp đồng. Đây là chỗ ứng viên hay nói sai: giữ nguyên tiền mỗi kỳ không tự động rút ngắn được kỳ hạn.
+
+Hồ sơ đang OVERDUE mà trả trước một phần vẫn đi waterfall từ trên xuống: phí và lãi đến hạn được trả trước gốc. Hệ thống không được ghi nhận trả trước gốc khi khoản đến hạn còn treo, nếu không khách vừa được giảm nợ gốc vừa vẫn bị phạt trên số cũ và lịch mới mâu thuẫn lịch phạt.
+
+### Kiến trúc
+~~~text
+App khách -> API -> Prepay service
+                      |-> Quote/Simulate: đọc plan + installment (thuần tính, không ghi tiền)
+                      |-> Payment intent (gắn schedule_version lúc báo giá)
+                      v
+                 Ngân hàng thu tiền --webhook/file--> Apply worker
+                                                        | 1 transaction:
+                                                        | ledger + đảo lãi chưa thực hiện
+                                                        | schedule_revision mới + tăng version
+                                                        | giải phóng hạn mức + đóng hồ sơ nếu FULL
+                                                        v
+                                      Outbox -> Kafka -> Notification huỷ nhắc nợ/phạt phần đã tất toán
+Auto-debit job + dunning job: chỉ đọc revision đang hiệu lực theo version
+~~~
+
+~~~seq
+title: Tất toán toàn bộ chờ tiền cleared rồi mới ghi sổ
+actors: App khách | API | Prepay service | Ngân hàng | Apply worker | Kafka
+App khách -> API: xin báo giá tất toán
+API -> Prepay service: tính quote gắn version hiện tại
+Prepay service --> API: số phải trả kèm hạn hiệu lực
+App khách -> API: xác nhận trả + payment intent
+API -> Ngân hàng: khởi tạo thu tiền
+Ngân hàng --> Prepay service: tiền cleared kèm bank_ref
+Prepay service -> Apply worker: áp dụng theo intent
+Apply worker -> Apply worker: ledger, đảo lãi, lịch mới, giải phóng hạn mức
+Apply worker --> Kafka: sự kiện SETTLED qua outbox
+~~~
+
+- Quote/Simulate là phép tính thuần trên bản chụp của plan: không khoá tiền, không đổi lịch. Quote gắn schedule_version; nếu đến lúc khách xác nhận mà version đã đổi (auto-debit vừa chạy), báo giá hết hiệu lực và app phải xin báo giá lại thay vì tự trừ theo số cũ.
+- Apply worker chạy trong một DB transaction duy nhất: ghi ledger (kèm đảo lãi chưa thực hiện), tạo schedule_revision mới, tăng version, cập nhật hạn mức, đóng installment còn lại nếu FULL. Transaction này hoặc xong hết hoặc không có gì thay đổi.
+- Auto-debit và job phạt chỉ đọc revision đang hiệu lực. Một kỳ đã nằm trong payment intent đang chờ ngân hàng thì job thu tiền phải bỏ qua kỳ đó theo version/intent, thay vì trừ thêm lần nữa.
+
+### Race hay gặp nhất: trả trước trùng đêm auto-debit
+Kịch bản: 00:30 job auto-debit trừ kỳ đến hạn; 00:29 khách bấm tất toán. Cách xử lý chuẩn:
+1. Khi tạo payment intent, hệ thống đánh dấu plan đang có intent chưa áp dụng (trạng thái trên loan_plan hoặc intent chưa chốt theo (loan_id)).
+2. Auto-debit trước khi trừ phải kiểm tra: plan có intent BANK_PENDING không, version có còn khớp không. Khớp thì kỳ đó thuộc intent, job bỏ qua và chờ kết quả ngân hàng; không khớp thì tính kỳ hiện tại theo lịch đang hiệu lực.
+3. Khi Apply worker chạy, nó conditional update theo version đã chụp lúc báo giá: version đổi giữa chừng thì intent không áp được, tiền ngân hàng đã thu phải hoàn lại hoặc áp theo báo giá mới sau khi khách đồng ý — không lặng lẽ áp số cũ.
+4. Job phạt/late fee và nhắc nợ nhận sự kiện SETTLED qua outbox thì dừng cho các kỳ đã tất toán; consumer kiểm tra version hiện tại trước khi gửi nhắc để chặn thông điệp cũ còn trong hàng đợi.
+
+### Giải phóng hạn mức và đối soát
+- Hạn mức used chỉ giảm khi Apply worker ghi sổ thành công (tiền đã cleared). Khách bấm nút xong mà ngân hàng báo thất bại thì hạn mức giữ nguyên và hồ sơ quay về lịch cũ — hứa giải phóng sớm là tạo kẽ hở cho gian lận: khách tất toán khống để mở hồ sơ mới rồi bùng cả hai.
+- Đối soát hằng ngày với ngân hàng theo bank_ref: dòng nào ngân hàng đã thu nhưng intent còn treo thì gây áp dụng bù; dòng nào intent đã áp nhưng ngân hàng không có tiền thì đảo lại bút toán bằng bút toán ngược và alert. Số tiền đối soát là tiền thật đã thu, không phải số đã báo giá.
+- Merchant không liên quan tới ngày tất toán: merchant đã nhận tiền hàng trừ phí từ lúc giải ngân; tất toán sớm không tự động hoàn phí merchant trừ khi hợp đồng với merchant quy định khác, và mọi khoản hoàn đó đi qua luồng đối soát merchant riêng chứ không cộng vào số khách phải trả.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Auto-debit trừ cùng kỳ khách vừa tất toán | Khách bị trừ hai lần cho một kỳ | Intent + version fencing, job bỏ qua kỳ thuộc intent, hoàn tiền nếu lệch đã xảy ra |
+| Webhook ngân hàng mất | Intent treo BANK_PENDING, hạn mức chưa giải phóng | Job đối soát file ngân hàng theo bank_ref áp bù, quá hạn treo thì alert |
+| Quote cũ được dùng sau khi lịch đổi | Thu thiếu/thừa so với nợ thật | Quote gắn version + hạn hiệu lực, version lệch thì từ chối áp dụng và báo giá lại |
+| Khách đang quá hạn trả trước một phần | Giảm gốc ảo trong khi phí treo | Waterfall trả khoản đến hạn trước gốc, trạng thái OVERDUE giữ tới khi khoản đến hạn cleared |
+| Làm tròn lịch mới lệch tổng | Tổng lịch mới không bằng dư nợ | Kỳ cuối chịu phần dư làm tròn, có kiểm tra tổng trước khi lưu revision |
+| Tính lãi theo sai phương pháp của hợp đồng | Khách khiếu nại hàng loạt | interest_method lưu theo hồ sơ, test đối chiếu công thức trên hồ sơ mẫu trước khi mở tính năng |
+
+### Giám sát
+- Số quote được tạo, tỉ lệ quote hết hiệu lực vì version đổi, tỉ lệ intent thất bại/t treo theo tuổi, chênh lệch giữa số báo giá và số tiền ngân hàng thu thật, thời gian từ cleared tới applied.
+- Tỉ lệ hồ sơ SETTLED vẫn bị nhắc nợ/phạt sau tất toán (phải bằng 0), số lần hoàn tiền do race auto-debit, tổng lãi chưa thực hiện bị đảo mỗi ngày để đối chiếu kế toán.
+
+### Ví dụ đời thực
+Một công ty BNPL mở tính năng trả trước vào đợt sale. Đêm đầu tiên, job auto-debit 00:30 trừ kỳ của 4.100 khách trong lúc 900 khách kia vừa bấm tất toán trước đó vài phút; vì chưa có cơ chế intent theo plan, 4.100 khách bị trừ kỳ mới và vẫn phải trả số tất toán cũ — khiếu nại bùng lên trước cả giờ mở cửa. Nhóm xử lý: thêm payment intent gắn schedule_version, auto-debit bỏ qua kỳ thuộc intent đang chờ, Apply worker chỉ ghi khi tiền cleared. Tuần sau họ phát hiện thêm một lỗi im lặng: 312 hồ sơ tất toán bị thu theo tổng phải thu trên lịch (thừa phần lãi chưa thực hiện) vì bản báo giá đầu tiên cộng thẳng các kỳ còn lại. Nhóm đảo tiền cho 312 khách, thêm kiểm tra tổng phần gốc cộng lãi chưa đảo bằng số phải thu trong lúc áp dụng. Sau ba tuần: tỉ lệ quote hết hiệu lực khoảng 2%, khiếu nại trùng trừ về 0, và thời gian từ tiền cleared tới hạn mức được giải phóng dưới 1 phút.
+
+### Trả lời mẫu khi phỏng vấn
+Em xử lý trả trước hạn theo nguyên tắc tách báo giá, thu tiền và ghi sổ. Báo giá là phép tính thuần: với phương pháp lãi của đúng hợp đồng đó, em tách dư nợ thành gốc còn lại và lãi chưa thực hiện, số tất toán là gốc cộng lãi đã tích lũy tới ngày trả, tuyệt đối không thu lãi của các kỳ chưa tới. Khi khách trả một phần, em áp waterfall là phí đến hạn, lãi đến hạn, rồi gốc, sau đó tái lập lịch theo lựa chọn giảm tiền mỗi kỳ hoặc giữ nguyên tiền mỗi kỳ, phần dư làm tròn đưa vào kỳ cuối. Để chống trùng với auto-debit, báo giá gắn với phiên bản lịch, tiền chỉ ghi sổ khi ngân hàng xác nhận cleared, lúc đó một transaction duy nhất ghi ledger đảo lãi chưa thực hiện, sinh phiên bản lịch mới, giải phóng hạn mức và đóng hồ sơ nếu tất toán toàn bộ. Cuối cùng em đối soát hằng ngày với ngân hàng theo mã giao dịch và theo dõi riêng tỉ lệ báo giá hết hiệu lực cùng mọi trường hợp hồ sơ đã tất toán mà vẫn bị nhắc nợ.
+
+> Senior tip: lỗi đắt nhất của tính năng trả trước không phải tính chậm mà là thu lãi chưa tới hạn và trừ trùng kỳ với auto-debit. Một tổ hợp gồm lãi chưa thực hiện tách riêng, quote gắn version và chỉ ghi sổ khi tiền cleared sẽ chặn cả hai lỗi đó ngay từ thiết kế; còn làm tròn tiền thì luôn dồn phần dư vào kỳ cuối và kiểm tra tổng trước khi lưu lịch mới, vì lệch một đồng trong lịch cũng đủ làm đối soát kế toán mất cả ngày.`,
+  followups: [
+    'Khách tất toán toàn bộ đúng ngày đến hạn kỳ: bạn chốt mốc lãi tích lũy tới ngày nào để không thu thiếu một ngày cũng không thu thừa?',
+    'Ngân hàng thu thiếu 1.000 đồng so với báo giá do khách không đủ số dư từng phần: intent và hạn mức xử lý ra sao?',
+    'Công ty muốn đổi hồ sơ mới sang phương pháp dư nợ thay Rule of 78: bạn di trú dữ liệu và kiểm chứng công thức thế nào?',
+    'Khách trả trước một phần ngay sau khi job phạt vừa cộng phí của ngày hôm đó: waterfall và lịch nhắc nợ thay đổi ra sao?',
+    'Một merchant yêu cầu giảm phí khi khách tất toán sớm: bạn tách khoản này khỏi số khách trả và đưa vào đối soát merchant thế nào?'
+  ],
+  related: ['sd-094', 'design-005']
+},
+{
+  id: 'sd-105',
+  title: 'eKYC mở tài khoản: vòng đời dữ liệu sinh trắc — lưu có hạn, xoá khi rút đồng thuận và chứng minh đã xoá',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho ngân hàng số dùng hệ thống eKYC (định danh điện tử) gồm chụp CCCD hai mặt, selfie, đọc chip NFC, đối chiếu khuôn mặt và hàng đợi duyệt thủ công, khoảng 50.000 hồ sơ/ngày. Bài toán lần này xoáy vào phần thường bị làm sau cùng: vòng đời dữ liệu sau khi mở tài khoản. Đề cho trước chính sách sau (đây là giả định của bài, không phải mặc định của mọi ngân hàng): ảnh CCCD, ảnh selfie và vector khuôn mặt được giữ tối đa 180 ngày kể từ ngày mở tài khoản; hồ sơ bị từ chối giữ 90 ngày để khiếu nại; khách đóng tài khoản và rút đồng thuận thì dữ liệu sinh trắc phải xoá trong thời hạn xử lý đã công bố, trừ hồ sơ đang thuộc diện giữ theo điều tra gian lận/tranh chấp được đặt legal hold có lý do và ngày rà soát. Bản ghi quyết định (đã kiểm tra, điểm nằm trong khoảng nào, phiên bản mô hình, người duyệt nếu có) và nhật ký kiểm toán truy cập được giữ lâu hơn cho nghĩa vụ chứng minh, nhưng không chứa ảnh hay vector khuôn mặt. Dữ liệu còn nằm ở bản sao của nhà cung cấp OCR/đối chiếu và trong backup. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ trước khi vẽ: vì sao phải giữ ảnh 180 ngày (điều tra gian lận phát sinh muộn, khiếu nại với khách), mốc bắt đầu tính hạn ở mở tài khoản thành công hay bị từ chối, khách rút đồng thuận khi tài khoản còn hoạt động thì xoá tới đâu mà không phá nghĩa vụ định danh trong thời gian giao dịch còn treo, hồ sơ gian lận/legal hold ai đặt và ai gỡ. Phân loại dữ liệu thành ba nhóm phải tách bạch ngay: nhóm sinh trắc thô (ảnh CCCD, selfie, khung hình liveness, face embedding), nhóm quyết định tối thiểu (mốc thời gian, khoảng điểm, phiên bản mô hình, reviewer nếu duyệt tay), nhóm vận hành (log truy cập ảnh, log hệ thống phải che số CCCD). Non-functional: xoá đúng hạn tự động, chứng minh được từng hồ sơ đã xoá ở từng nơi kể cả nhà cung cấp và khi khôi phục backup, không để giấy chứng nhận xoá tự nó trở thành dữ liệu cá nhân mới. Out-of-scope: thiết kế lại luồng chụp CCCD, đọc chip NFC và xử lý liveness từ đầu.` },
+    { name: 'Estimation', minutes: 5, guide: `Thu vào 50.000 hồ sơ/ngày x khoảng 8 MB ảnh/hồ sơ khoảng 400 GB/ngày thô; giữ 180 ngày (hồ sơ được duyệt) thì kho sinh trắc lăn (rolling) khoảng 400 GB x 180 khoảng 72 TB trước nén và bản sao. Ở trạng thái ổn định, mỗi ngày cũng có khoảng 50.000 hồ sơ tới hạn xoá — bằng đúng lượng thu vào — mỗi hồ sơ xoá 4 tới 6 đối tượng (object) ảnh, 1 vector, 1 khoá mã hoá theo hồ sơ và các bản ghi nhà cung cấp, tức hàng trăm nghìn thao tác xoá/ngày dù trung bình chỉ vài thao tác/giây. Face embedding 512 số thực x 4 byte khoảng 2 KB/người nên dung lượng embedding không đáng kể; phần đắt là ảnh và là số lượng thao tác/đối soát, không phải byte. Mỗi hồ sơ một khoá dữ liệu buộc quản lý khoảng 18,25 triệu khoá bọc/năm (50.000 x 365), metadada khoá vài trăm byte thì chỉ vài GB/năm — khả thi, nhưng phải thiết kế từ ngày đầu chứ không gắn thêm sau.` },
+    { name: 'API & data model', minutes: 5, guide: `API nội bộ: POST /privacy/erasure-requests (khách rút đồng thuận/đóng tài khoản), POST /legal-holds {subject_ref, reason, approved_by, review_at}, DELETE /legal-holds/{id}, GET /privacy/applications/{id}/retention (hạn xoá, trạng thái, chứng nhận). Bảng: retention_record(application_id PK, subject_ref, opened_at, retain_until, legal_hold_reason, hold_review_at, erasure_state: RETAINED|PENDING_DELETE|DELETED|ON_HOLD, updated_at), key_registry(application_id PK, wrapped_dek, kek_version, state: ACTIVE|DESTROYED) — không lưu khoá gốc dạng đọc được, document_object(application_id, s3_key, version_id, type), deletion_receipt(application_id, system: S3|VECTOR|VENDOR_OCR|..., status, receipt_hash, finished_at), decision_record(application_id, score_band, model_version, decided_by, decided_at) — tách hẳn khỏi ảnh, audit_log append-only lưu mốc truy cập và hành động xoá/hold, không lưu số CCCD thô.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ hai mặt phẳng: mặt phẳng vận hành eKYC cũ (thu ảnh lên object storage mã hoá theo khoá từng hồ sơ, queue xử lý OCR/NFC/face match, hàng đợi duyệt thủ công) và mặt phẳng quản trị dữ liệu mới (retention registry tính hạn, legal hold chặn xoá, deletion orchestrator chạy theo lô, bộ phá khoá, adapter xoá ở nhà cung cấp, sổ chứng nhận append-only). Khi khôi phục từ backup, cổng restore bắt buộc phát lại tombstone (biển báo đã xoá) trước khi mở lại dữ liệu. Vẽ ~~~seq cho một yêu cầu xoá đi qua kiểm tra hold, phá khoá, xoá từng nơi, ghi chứng nhận.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) ngăn dữ liệu thành ba nhóm và vì sao nhóm quyết định giữ được trong khi ảnh phải xoá; (2) mã hoá theo khoá từng hồ sơ và phá khoá (crypto-shredding) khác xoá file ở điểm nào, gồm cả bản backup; (3) quy trình xoá hai pha có kiểm tra lại legal hold ngay trước khi phá khoá để chặn race; (4) bản sao khó thấy nhất: phiên bản cũ của object storage, đoạn index vector chưa dọn, cache của nhà cung cấp, backup snapshot và hiện tượng hồi sinh dữ liệu khi restore; (5) chứng nhận xoá không tự chứa dữ liệu cá nhân; (6) xung đột thật: giữ bằng chứng kiểm toán 10 năm nhưng không tái đối chiếu khuôn mặt được nữa sau khi xoá embedding.` }
+  ],
+  rubric: [
+    'Phân loại ba nhóm dữ liệu: sinh trắc thô phải xoá đúng hạn, quyết định tối thiểu và audit metadata giữ lâu hơn mà không chứa ảnh/vector',
+    'Đặt mốc tính hạn rõ cho hồ sơ duyệt và hồ sơ từ chối, có xử lý rút đồng thuận khi tài khoản còn hoạt động',
+    'Mã hoá theo khoá dữ liệu từng hồ sơ từ ngày đầu (envelope encryption), phá khoá làm dữ liệu không đọc được kể cả trong backup',
+    'Legal hold chặn xoá có người duyệt, lý do và ngày rà soát; kiểm tra lại ngay trước khi phá khoá',
+    'Quy trình xoá có danh sách từng nơi lưu: object chính và phiên bản cũ, vector index, nhà cung cấp, cache/log',
+    'Chặn hồi sinh khi restore backup bằng tombstone phát lại trước khi mở dữ liệu',
+    'Chứng nhận xoá theo từng hệ thống, lưu hash và mốc thời gian, không chứa số CCCD hay ảnh',
+    'Ước lượng nối tiếp: 400 GB/ngày, kho lăn 180 ngày khoảng 72 TB, số thao tác xoá hằng ngày ở trạng thái ổn định',
+    'Failure modes: xoá sót phiên bản cũ, vector còn tìm thấy, vendor không xác nhận, phá nhầm hồ sơ đang hold',
+    'Giám sát tỉ lệ hồ sơ quá hạn chưa xoá, thời gian chờ xoá sau yêu cầu, danh sách nơi chưa xác nhận'
+  ],
+  reference: `**Tóm tắt:** Bài này là bài toán **quyền được xoá đánh nhau với nghĩa vụ chứng minh**, và cách gỡ là tách dữ liệu ngay từ đầu thành ba nhóm có tuổi thọ khác nhau. Ảnh CCCD, selfie và vector khuôn mặt là dữ liệu cá nhân nhạy cảm, chỉ giữ đúng hạn chính sách rồi xoá thật; khi đó việc mã hoá theo **một khoá riêng cho từng hồ sơ** cho phép phá khoá là vô hiệu hoá mọi bản sao — kể cả trong backup không sửa được. Ngược lại, quyết định đã kiểm tra lúc nào, theo phiên bản mô hình nào, do ai duyệt và nhật ký ai đã truy cập ảnh là bằng chứng phục vụ kiểm toán nên giữ lâu hơn, nhưng phải thiết kế để những bản ghi này không chứa ảnh hay chính vector khuôn mặt. Một yêu cầu xoá hợp lệ chỉ xong khi từng nơi lưu (kho ảnh, index vector, nhà cung cấp, backup) đều có biên nhận, và khi khôi phục backup thì dữ liệu đã xoá không được sống lại.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Dữ liệu sinh trắc:** dữ liệu suy ra từ cơ thể để nhận diện người, ở đây là ảnh CCCD, ảnh selfie, khung hình kiểm tra người thật (liveness) và vector khuôn mặt (face embedding — dãy số đại diện khuôn mặt để máy so khớp; đổi ảnh khôi phục lại mặt người từ vector này là việc khó nên người ta vẫn coi vector là dữ liệu cá nhân nhạy cảm).
+- **Rút đồng thuận (consent withdrawal):** khách bảo hệ thống ngừng xử lý dữ liệu cá nhân của mình. Nhà mình phải xoá trong thời hạn công bố, trừ phần luật khác bắt buộc giữ.
+- **Legal hold (giữ theo điều tra):** cờ pháp lý chặn xoá vì hồ sơ liên quan gian lận, tranh chấp hoặc thanh tra đang mở. Hold phải có lý do, người duyệt và ngày rà soát lại, không phải nút bấm vô thời hạn.
+- **Crypto-shredding (phá khoá để xoá):** thay vì phải tìm và xoá từng bản sao của dữ liệu, ta phá khoá giải mã của đúng hồ sơ đó. Mọi bản mã hoá còn sót đều thành rác không đọc được, kể cả bản nằm trong backup vốn không sửa tay được.
+- **Envelope encryption (mã hoá phong bì):** mỗi hồ sơ có một khoá dữ liệu (DEK) để mã hoá ảnh của hồ sơ; DEK đó lại được mã hoá bằng khoá chủ (KEK) nằm trong hệ quản lý khoá (KMS). Xoá hồ sơ nghĩa là phá DEK đã bọc lại, không cần đụng vào KEK dùng chung.
+- **Tombstone (biển báo đã xoá):** bản ghi nhỏ nói hồ sơ này đã bị xoá, để khi khôi phục backup, hệ thống biết không mở lại hồ sơ đó. Giống bia mộ đánh dấu chỗ đất trống, bản thân bia không chứa người chết.
+- **WORM:** ghi một lần, đọc nhiều lần, không sửa không xoá — dùng cho sổ chứng nhận và nhật ký kiểm toán.
+- **Data residency đã nêu ở các bài trước:** dữ liệu phải nằm đúng vùng/địa bàn pháp luật cho phép; bài này chỉ nhắc thêm là khi xoá cũng phải xoá đúng các bản sao ở mọi vùng đó.
+
+### Ba nhóm dữ liệu, ba tuổi thọ
+| Nhóm | Gồm | Giữ tới đâu | Vì sao |
+|---|---|---|---|
+| Sinh trắc thô | Ảnh CCCD hai mặt, selfie, khung hình liveness, face embedding | Hết 180 ngày sau mở tài khoản (hồ sơ duyệt), 90 ngày (hồ sơ từ chối), hoặc sớm hơn khi xoá hợp lệ — trừ legal hold | Chỉ nhóm này cho phép đối chiếu lại mặt người; giữ lâu là phơi rủi ro rò rỉ không có lợi ích tương xứng |
+| Quyết định tối thiểu | Mốc mở tài khoản, khoảng điểm đối chiếu (score band), phiên bản mô hình, kết quả NFC đạt/không, reviewer nếu duyệt tay | Theo nghĩa vụ chứng minh nội bộ/pháp lý hiện hành áp cho ngân hàng | Để 5 năm sau trả lời được hồ sơ đã được kiểm tra thế nào mà không cần giữ ảnh |
+| Vận hành đã che | Nhật ký ai truy cập ảnh nào, lúc nào; log hệ thống đã che số CCCD/token | Theo chính sách log/audit của ngân hàng | Để điều tra truy cập trái phép; bản thân log này nếu chứa số CCCD thô thì chính nó thành dữ liệu cá nhân phải xoá |
+
+Điểm mấu chốt phải nói miệng: **sau khi xoá vector khuôn mặt, ngân hàng không còn đối chiếu lại được hồ sơ đó nữa**. Nếu 2 năm sau phát hiện khách dùng CCCD giả, nhà mình chỉ còn bản ghi quyết định (đã đạt ngưỡng nào, mô hình nào, chip NFC xác thực ra sao) chứ không chạy lại face match được. Đây là đánh đổi thật của chính sách 180 ngày, phải được chấp thuận ở cấp chính sách rủi ro, không phải việc nhóm kỹ thuật tự chọn giữ lâu hơn cho yên tâm — giữ lâu hơn vượt quá hạn công bố chính là vi phạm cam kết với khách và là mục tiêu hấp dẫn cho kẻ tấn công.
+
+### Mốc tính hạn và các trường hợp biên
+- Hồ sơ được duyệt: đồng hồ chạy từ decided_at (mốc mở tài khoản), không chạy từ ngày nộp. Hồ sơ bị từ chối: 90 ngày từ decided_at để khách khiếu nại/bổ sung.
+- Khách đóng tài khoản và rút đồng thuận trong khi vẫn còn giao dịch treo hoặc nghĩa vụ đang mở: xoá sinh trắc vẫn thực hiện, nhưng hồ sơ không được đóng ở tầng tài khoản cho tới khi các nghiệp vụ treo xử lý xong — hai việc này tách nhau, đừng để yêu cầu xoá vừa là nút huỷ tài khoản vừa là nút xoá dữ liệu.
+- Cá nhân mở nhiều hồ sơ: mỗi hồ sơ một DEK và một retention_record riêng; xoá theo yêu cầu áp theo người, tức quét mọi application của subject đó, không chỉ hồ sơ mới nhất.
+- Hồ sơ gian lận bị phát hiện sau khi đã tới hạn xoá nhưng trước kỳ xoá trong ngày: legal hold đặt kịp sẽ giữ lại; đã xoá rồi thì không khôi phục được — đây là lý do orchestrator chạy kiểm tra hold ở bước cuối ngay trước khi phá khoá (xem quy trình hai pha).
+- Nhóm quyết định tối thiểu không được chứa số CCCD thô hay embedding: lưu subject_ref nội bộ và khoảng điểm thay vì điểm chính xác nếu khoảng điểm đủ cho kiểm toán. Ngay cả subject_ref liên kết ngược tới khách vẫn là dữ liệu cá nhân ở mức liên kết, nên nó thuộc nhóm giữ theo nghĩa vụ chứng minh chứ không được ngụy biện là vô danh.
+
+### Kiến trúc
+~~~text
+Luồng thu (đã có): App -> API -> S3 mã hoá theo DEK từng hồ sơ + Metadata DB
+                          |-> Queue -> OCR/NFC/face match/liveness workers
+                          |-> Hàng đợi duyệt thủ công -> mở tài khoản
+Mặt phẳng quản trị:
+Retention registry: tính retain_until từ decided_at + chính sách theo kết quả hồ sơ
+Legal hold service: đặt/gỡ hold (duyệt, lý do, ngày rà soát)
+Deletion orchestrator (job theo lô):
+  chọn hồ sơ tới hạn hoặc có yêu cầu xoá hợp lệ
+  -> kiểm tra hold lần 1 -> đóng băng truy cập (thu hồi presigned URL, gắn deny)
+  -> kiểm tra hold lần 2 -> Phá DEK trong key registry
+  -> xoá object + mọi phiên bản, xoá vector (tombstone trong index)
+  -> adapter yêu cầu nhà cung cấp xoá và chờ biên nhận
+  -> ghi chứng nhận xoá vào sổ WORM (hash, mốc, từng nơi)
+Restore gate: phát lại tombstone cho mọi hồ sơ đã xoá trước khi dữ liệu backup được mở đọc
+~~~
+
+~~~seq
+title: Một yêu cầu xoá đi từ kiểm tra giữ pháp lý tới chứng nhận
+actors: Khách hàng | Privacy service | Retention registry | KMS | Object store | Sổ chứng nhận
+Khách hàng -> Privacy service: yêu cầu xoá khi đóng tài khoản
+Privacy service -> Retention registry: kiểm tra hold và hạn giữ
+Retention registry --> Privacy service: không hold, được xoá
+Privacy service -> Object store: đóng băng truy cập hồ sơ
+Privacy service -> KMS: phá khoá dữ liệu của hồ sơ
+KMS --> Privacy service: khoá đã phá, còn bản bọc thì đã thu hồi
+Privacy service -> Object store: xoá ảnh và các phiên bản cũ
+Privacy service -> Sổ chứng nhận: ghi biên nhận từng nơi kèm hash
+Sổ chứng nhận --> Privacy service: chứng nhận hoàn tất
+~~~
+
+### Vì sao mã hoá từng hồ sơ là quyết định phải làm từ ngày đầu
+Nếu cả kho ảnh dùng chung một khoá, xoá một khách là không thể bằng phá khoá, vì phá khoá chung thì mất hết ảnh của mọi người — khi đó chỉ còn cách tìm và xoá từng file ở kho chính, còn backup theo ngày thì bó tay vì không sửa tay được. Ngược lại, mỗi hồ sơ một DEK (được bọc bởi KEK trong KMS) thì phá DEK của hồ sơ đó làm mọi bản mã hoá của hồ sơ thành rác vô dụng ở mọi nơi cùng lúc: kho chính, phiên bản cũ, backup, bản sao vùng khác. Việc xoá vật lý từng file sau đó chỉ là dọn dẹp dung lượng, không còn là việc bảo mật sống còn, và có thể chạy chậm theo lô cho rẻ.
+
+Chi phí của thiết kế này phải tính khi phỏng vấn: khoảng 18,25 triệu hồ sơ/năm tức 18,25 triệu DEK đã bọc mỗi năm. Metadata vài trăm byte mỗi khoá chỉ vài GB/năm, không đáng kể cạnh 72 TB ảnh lăn 180 ngày. Điểm đắt thật sự là kỷ luật: mọi đường ghi ảnh (upload trực tiếp, worker ghi bản trung gian, bản tạm của nhà cung cấp) đều phải đi qua đúng DEK của hồ sơ; một đường ghi lẻ dùng khoá chung là phá vỡ cả cơ chế xoá. Vì vậy review kiến trúc phải liệt kê mọi nơi ảnh chạm vào, giống như liệt kê mọi nơi tiền chạm vào trong bài toán ngân hàng.
+
+### Quy trình xoá hai pha
+1. **Mở yêu cầu:** khách rút đồng thuận/đóng tài khoản, hoặc retention job chọn tới hạn. Tạo erasure_request với mốc thời gian và căn cứ (hết hạn chính sách hay yêu cầu của khách).
+2. **Kiểm tra hold lần một:** nếu đang ON_HOLD thì dừng, trả khách lý do đang giữ theo điều tra và ngày rà soát — không xoá phần nào, kể cả phần chưa nhạy cảm, để tránh phá bằng chứng đang điều tra.
+3. **Đóng băng:** thu hồi quyền truy cập ảnh của hồ sơ (presigned URL hết hiệu lực theo TTL ngắn sẵn có, chính sách truy cập gắn deny theo application_id), ghi audit. Từ lúc này hồ sơ không còn được đọc để đối chiếu nữa, nhưng dữ liệu chưa bị phá.
+4. **Kiểm tra hold lần hai ngay trước khi phá khoá:** đây là chốt chặn race khi đội điều tra vừa đặt hold trong lúc orchestrator đang chạy. Kiểm tra lần một cách đó vài phút là không đủ.
+5. **Phá DEK:** xoá bản bọc DEK trong key registry và thu hồi mọi bản sao của nó ở hệ quản lý khoá dự phòng. Nếu tổ chức giữ bản sao khoá trong két dự phòng thì phải liệt kê và phá cả ở đó, không thì crypto-shredding chỉ là hình thức.
+6. **Xoá vật lý và thu biên nhận:** xoá object hiện tại và mọi version_id cũ trong bucket có bật versioning; đánh dấu tombstone trong vector index để truy vấn không còn tìm thấy embedding dù đoạn index chưa dọn; gửi yêu cầu xoá tới nhà cung cấp OCR/đối chiếu kèm thời hạn xác nhận; xoá bản tạm trên worker nếu còn. Mỗi nơi trả biên nhận có hash, orchestrator chỉ đóng yêu cầu khi mọi biên nhận đã có hoặc đã quá hạn xử lý có người chịu trách nhiệm.
+7. **Ghi chứng nhận vào sổ WORM:** application_id nội bộ, danh sách nơi đã xoá, phương pháp (phá khoá + xoá vật lý), mốc thời gian, người/thiết bị thực hiện, hash nối chuỗi với chứng nhận trước để phát hiện sửa sổ. Chứng nhận cố ý không chứa số CCCD, ảnh hay vector.
+
+### Hiện tượng hồi sinh khi khôi phục backup
+Đây là lỗi production đặc trưng nhất của bài này: backup chụp tối qua chứa ảnh của hồ sơ đã xoá tuần trước; một sự cố làm đội vận hành restore kho về bản backup đó, và dữ liệu đã xoá sống lại như chưa từng xoá — kèm theo cả vector trong index dựng lại từ backup. Cách chặn:
+- Sau tối đa một chu kỳ backup, mọi hồ sơ đã xoá đều có tombstone trong retention registry (vốn được sao lưu riêng, tần suất cao hơn ảnh).
+- Cổng restore (restore gate) bắt buộc phát lại toàn bộ tombstone kể từ mốc backup trước khi cho phép đọc/tìm kiếm dữ liệu đã khôi phục: hồ sơ có tombstone thì DEK coi như đã phá (kể cả khi bản bọc khoá trong backup còn tồn tại, vì bản thật đã bị thu hồi ở hệ quản lý khoá hiện hành), object bị gắn deny và được xoá ở lần dọn kế tiếp.
+- Backup của chính key registry phải được thiết kế sao cho restore registry cũ không hồi sinh DEK đã phá: registry hiện hành là nguồn sự thật cho trạng thái khoá, bản backup registry chỉ là bản sao đọc, và khi restore phải đối chiếu trạng thái với sổ chứng nhận WORM mới nhất.
+
+Nói cách khác: backup được phép giữ bản mã hoá cũ thêm một chu kỳ, nhưng không được phép làm dữ liệu đó đọc lại được. Phá khoá là thứ biến backup thành chuyện ít nguy hiểm hơn rất nhiều so với xoá file thuần túy.
+
+### Nhà cung cấp và các bản sao khó thấy
+Danh mục nơi lưu phải đóng băng thành dữ liệu có chủ sở hữu, gồm tối thiểu: object storage chính và mọi version_id cũ; kho backup và bản sao vùng khác; vector index (kể cả đoạn chưa compact); bộ nhớ đệm/cache của worker và của nhà cung cấp OCR/face match; hệ thống log nếu lỡ chứa ảnh dạng base64 hoặc số CCCD (đây là lỗi phải vá bằng che dữ liệu ở nguồn, chứ không xoá log đã ghi theo cách sửa lịch sử); máy của reviewer (ảnh chụp màn hình khi duyệt tay — xử lý bằng quy định không tải xuống và quét định kỳ, nói thật là không chứng minh tuyệt đối được phía máy người dùng cuối).
+
+Với nhà cung cấp bên ngoài, hợp đồng xử lý dữ liệu phải quy định: thời hạn xác nhận xoá, nghĩa vụ xoá bản sao phụ và cache, quyền kiểm tra. Orchestrator gửi yêu cầu kèm application_ref giả danh (không gửi ảnh kèm theo yêu cầu) và chờ đúng một biên nhận có hash; quá hạn chưa xác nhận thì hồ sơ chuyển trạng thái chờ có chủ, đưa vào báo cáo tuần cho quản lý nhà cung cấp, thay vì âm thầm coi như đã xoá.
+
+### Xung đột thật và cách trả lời khi bị xoáy
+- **Xoá sinh trắc nhưng giữ bằng chứng 10 năm:** giữ bản ghi quyết định tối thiểu và audit, xoá ảnh/vector. Đánh đổi: không tái đối chiếu được sau khi xoá. Nếu quản lý rủi ro không chấp nhận mức này thì phải nới chính sách lưu trữ trước khi mở tính năng, chứ kỹ sư không tự ý giữ lâu hơn hạn đã công bố.
+- **Khách rút đồng thuận nhưng tài khoản còn giao dịch:** quyền xoá dữ liệu cá nhân có ngoại lệ cho nghĩa vụ pháp lý và tranh chấp đang mở; phần sinh trắc phục vụ định danh ban đầu được xoá, phần bản ghi giao dịch thuộc nghĩa vụ riêng không nằm trong bài này. Trả lời khách bằng mốc thời gian và hạng mục cụ thể, không trả lời chung chung đã xử lý.
+- **Embedding hash có được giữ để chống mở trùng sau khi xoá không:** hash của vector vẫn nối ngược được tới một con người cụ thể, nên đối xử như dữ liệu cá nhân và xoá cùng đợt. Chống mở trùng sau thời hạn giữ phải dựa vào quyết định tối thiểu và kiểm tra nghiệp vụ khác, chấp nhận có khoảng trống thay vì giữ lại dữ liệu sinh trắc trái cam kết.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Ảnh thô mỗi ngày | 50.000 hồ sơ x ~8 MB | ~400 GB/ngày |
+| Kho sinh trắc lăn 180 ngày | 400 GB x 180 | ~72 TB trước nén/bản sao |
+| Hồ sơ tới hạn xoá mỗi ngày (trạng thái ổn định) | bằng lượng thu vào | ~50.000 hồ sơ/ngày |
+| Thao tác xoá mỗi ngày | ~5 object + 1 vector + 1 khoá + biên nhận vendor/hồ sơ | hàng trăm nghìn thao tác/ngày, trung bình vài thao tác/giây |
+| DEK quản lý mỗi năm | 50.000 x 365 | ~18,25 triệu khoá đã bọc |
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Restore backup hồi sinh hồ sơ đã xoá | Dữ liệu tưởng đã xoá đọc lại được | Restore gate phát lại tombstone, DEK đã phá thì backup vô dụng |
+| Sót version cũ trong bucket có versioning | Xoá kho chính nhưng bản cũ còn tải được | Liệt kê mọi version_id theo application khi xoá, quét inventory định kỳ đối chiếu |
+| Vector còn tìm thấy sau khi xoá | Embedding vẫn dùng được để mở trùng/đối chiếu | Tombstone lọc ngay ở truy vấn cộng compact định kỳ |
+| Legal hold đặt giữa lúc job đang xoá | Phá bằng chứng điều tra | Kiểm tra hold lần hai ngay trước phá khoá, đóng băng trước đó |
+| Nhà cung cấp không xác nhận xoá | Không chứng minh được toàn bộ | Biên nhận theo hệ, quá hạn có chủ và báo cáo quản trị nhà cung cấp |
+| Chứng nhận chứa số CCCD | Chính giấy chứng nhận thành dữ liệu cá nhân mới | Chứng nhận chỉ chứa mã nội bộ và hash, dữ liệu tối thiểu tách nhóm |
+| Phá nhầm DEK của hồ sơ đang hoạt động | Khách cũ mất ảnh đối chiếu, mở tài khoản khác phải chụp lại | Danh sách ứng viên từ retention registry, job theo lô có tỉ lệ mẫu kiểm tra và dừng khẩn cấp |
+
+### Giám sát
+- Số hồ sơ quá retain_until mà chưa xoá theo tuổi quá hạn, thời gian từ yêu cầu của khách tới chứng nhận hoàn tất theo từng nơi lưu.
+- Tỉ lệ biên nhận nhà cung cấp quá hạn, số tombstone chưa được phát lại sau mỗi lần restore, kết quả quét inventory đối chiếu object còn tồn tại với retention registry.
+- Số legal hold đang mở theo tuổi và ngày rà soát đã quá, số lần kiểm tra hold lần hai chặn được một vụ phá khoá — chỉ số này chứng minh hai pha đang làm việc.
+
+### Ví dụ đời thực
+Một ngân hàng số vận hành eKYC 50.000 hồ sơ/ngày và nhận yêu cầu xoá đầu tiên khi khách đóng tài khoản. Nhóm kiểm tra thấy kho chính đã xoá sạch nhưng quét inventory phát hiện bản version cũ của ảnh selfie còn nằm trong bucket vì bật versioning mà quy trình xoá chỉ xoá bản hiện tại; đồng thời nhà cung cấp OCR xác nhận đã xoá nhưng cache ảnh tạm của họ còn 6 giờ nữa mới hết hạn theo cấu hình mặc định. Nhóm đưa hai nơi này vào danh mục bắt buộc có biên nhận. Ba tháng sau, một lần restore kho ảnh từ backup cuối tuần đã hồi sinh khoảng 2.000 hồ sơ từng có yêu cầu xoá: may là cổng restore khi đó đã phát lại tombstone và DEK của các hồ sơ này đã bị phá từ trước nên ảnh khôi phục không đọc được, đội vận hành chỉ phải dọn dung lượng. Kết quả: tỉ lệ hồ sơ quá hạn chưa xoá về 0 trong báo cáo tuần, mọi yêu cầu xoá có chứng nhận theo từng nơi, và bài học được đưa vào thiết kế là restore không bao giờ được mở dữ liệu trước khi phát lại danh sách đã xoá.
+
+### Trả lời mẫu khi phỏng vấn
+Em tách dữ liệu eKYC thành ba nhóm có tuổi thọ khác nhau ngay từ đầu. Ảnh CCCD, selfie và vector khuôn mặt là dữ liệu nhạy cảm chỉ giữ đúng hạn, hết hạn hoặc khi khách rút đồng thuận hợp lệ thì xoá, trừ hồ sơ đang bị giữ theo pháp lý (legal hold) có lý do và ngày rà soát. Để xoá được cả trong backup, em mã hoá mỗi hồ sơ bằng một khoá dữ liệu riêng do KMS bọc lại, nên phá khoá là vô hiệu hoá mọi bản sao cùng lúc, còn việc xoá file vật lý là bước dọn dẹp có biên nhận ở từng nơi gồm object chính và phiên bản cũ, vector index, nhà cung cấp. Quy trình xoá có hai lần kiểm tra legal hold, lần hai ngay trước khi phá khoá để chặn việc đội điều tra vừa đặt hold. Phần giữ lâu là bản ghi quyết định tối thiểu và nhật ký truy cập không chứa ảnh: chứng minh được đã kiểm tra thế nào nhưng không tái đối chiếu khuôn mặt được nữa, và em nói thẳng đánh đổi này. Cuối cùng, khôi phục backup phải phát lại tombstone trước khi mở dữ liệu, nếu không dữ liệu đã xoá sẽ sống lại.
+
+> Senior tip: trong eKYC, câu hỏi production sắc nhất không phải dùng mô hình đối chiếu nào mà là khách rút đồng thuận hôm nay thì ảnh của họ biến mất ở đâu, kể cả trong backup và trong hệ thống nhà cung cấp. Mã hoá theo khoá từng hồ sơ biến backup từ nỗi sợ lớn nhất thành chuyện thứ yếu, còn nhật ký chứng nhận không chứa dữ liệu cá nhân mới biến việc xoá thành thứ kiểm chứng được. Và đừng hứa tái đối chiếu được mọi hồ sơ sau nhiều năm: sau khi vector bị xoá, bằng chứng còn lại là quyết định đã ghi — nói thẳng giới hạn này mới là câu trả lời của người từng vận hành thật.`,
+  followups: [
+    'Khách rút đồng thuận khi tài khoản vẫn hoạt động bình thường: bạn xoá tới đâu để không phá nghĩa vụ định danh của các giao dịch đang mở?',
+    'Một hồ sơ gian lận bị phát hiện ở ngày thứ 179, ngay trước kỳ xoá trong đêm: legal hold bảo vệ nó thế nào và ai gỡ hold?',
+    'Backup một tuần bị restore để điều tra sự cố: bạn chứng minh không hồ sơ đã xoá nào đọc lại được trong lúc điều tra?',
+    'Nhà cung cấp OCR nói đã xoá nhưng không đưa được biên nhận chi tiết theo hồ sơ: bạn xử lý ở mức hợp đồng và kiến trúc ra sao?',
+    'Chính sách mới rút thời hạn giữ ảnh từ 180 xuống 90 ngày: bạn áp dụng cho hồ sơ cũ thế nào mà không phá bằng chứng của hồ sơ đang điều tra?'
+  ],
+  related: ['sd-095', 'sd-073']
+},
+{
+  id: 'sd-106',
+  title: 'Hệ thống trả góp / BNPL: đổi trả hàng, hoàn tiền một phần và tranh chấp với merchant — đảo khoản vay, giữ tiền đối soát, chống lạm dụng',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho một công ty BNPL (mua trước trả sau) đã có duyệt hạn mức dưới 3 giây tại quầy/online, lịch trả nợ, nhắc nợ, phạt trễ hạn và đối soát hằng ngày với đối tác bán hàng (gọi là merchant, tức cửa hàng/sàn đã bán hàng). Hệ thống gốc xử lý tốt chiều mua, nhưng chiều ngược lại — khách đổi/trả hàng — đang làm thủ công bằng email và bảng tính. Bài toán lần này chỉ xoáy vào chiều ngược đó: khách trả toàn bộ hoặc một phần món hàng đã mua trả góp, hàng phải về kho mới được đảo nợ, tiền merchant đã nhận (giải ngân trước, quyết toán T+2) phải thu hồi bằng cách cấn vào kỳ quyết toán sau, khách đã trả vài kỳ rồi thì số tiền thừa phải xử lý rõ ràng, và tranh chấp "chưa nhận hàng/hàng giả" phải được đóng băng đúng phần tiền đang tranh chấp. Giả định của đề: hợp đồng lãi suất 0% do merchant chịu phí 3% trên giá trị đơn (đổi ý thì phí của phần trả không hoàn, lỗi merchant thì phí hoàn cùng tiền hàng); bình thường 120.000 đơn BNPL/ngày, tỉ lệ trả hàng 4%, đợt sale tăng gấp 3. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt phạm vi trước khi vẽ: vì sao trả hàng BNPL khó hơn trả hàng tiền mặt — tiền của khách không nằm ở merchant mà nằm ở một khoản vay đã giải ngân, nên trả hàng là một chuỗi đảo ngược: huỷ/giảm khoản vay, thu hồi tiền merchant, xử lý số khách đã trả, rồi mới đóng yêu cầu. Functional: cấp mã trả hàng (RMA — Return Merchandise Authorization, giấy phép trả hàng do merchant cấp), xác nhận hàng về kho kèm kiểm hàng, hoàn toàn bộ/một phần, hoàn tiền thừa cho khách về tài khoản đã xác minh, đóng băng phần tiền đang tranh chấp, cấn trừ vào quyết toán merchant, xử lý merchant ngưng hợp tác. Non-functional: không đảo nợ khi hàng chưa về kho, không hoàn tiền vào tài khoản lạ, đối soát ba chiều khớp từng đồng, bằng chứng lưu để tranh chấp/điều tra. Out-of-scope: duyệt hạn mức mới, sinh lịch trả nợ ban đầu, công thức lãi của kỳ hạn có lãi (bài sd-104 đã xoáy phần trả trước hạn).` },
+    { name: 'Estimation', minutes: 5, guide: `Đơn thường 120.000/ngày x tỉ lệ trả 4% khoảng 4.800 yêu cầu trả/ngày; đợt sale gấp 3 khoảng 14.400 yêu cầu/ngày — gấp 3 là đủ để hàng đợi duyệt tay và job đối soát tắc nếu thiết kế theo sức thường ngày. Giá trị đơn trung bình 6.000.000 đồng thì dòng tiền đảo ngược thường ngày khoảng 4.800 x 6 triệu khoảng 28,8 tỷ đồng/ngày, đợt sale khoảng 86 tỷ đồng/ngày. Nếu khoảng 5% yêu cầu thành tranh chấp cần người xử lý thì thường ngày khoảng 240 ca tranh chấp — đủ để cần hàng đợi có vai trò và SLA riêng chứ không phải một inbox chung. Ảnh kiểm hàng vài MB mỗi yêu cầu x 4.800 khoảng vài chục GB/ngày — dùng object storage theo vòng đời hàng hoá, không giữ mãi trong kho giao dịch.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /returns (merchant gửi RMA: return_ref của merchant, contract_id, loại trả toàn bộ/một phần, danh sách món, số tiền, tracking của hãng vận chuyển) -> trạng thái đang chờ hàng về; POST /returns/{id}/warehouse-received (kho xác nhận đã nhận và kiểm hàng đạt/chưa đạt), POST /returns/{id}/disputes (mở tranh chấp, đóng băng số tiền tranh chấp), GET /returns/{id} cho khách/merchant xem tiến độ. Bảng: return_request(id, return_ref UNIQUE theo merchant, contract_id, merchant_id, kind FULL|PARTIAL, gross_amount, merchant_fee_reversed, state: AWAITING_GOODS|GOODS_RECEIVED|APPLIED|DISPUTED|REJECTED, tracking_ref), return_item(return_id, sku, qty, amount), refund_allocation(return_id, reduced_principal, customer_credit, settlement_offset) — ghi rõ tiền hoàn chia vào ba ngăn nào, settlement_adjustment(settlement_batch_id, return_id, amount, state: PENDING|OFFSET|RECEIVABLE) cho khoản cấn trừ, dispute_case(id, return_id, reason, frozen_amount, evidence_ref, assignee, state). return_ref của merchant là khoá chống trùng nghiệp vụ: cùng một lần trả hàng gửi hai lần chỉ tạo một hồ sơ.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ bốn bên: khách, merchant/sàn, nền tảng BNPL, kho + hãng vận chuyển, và ngân hàng thu/hoàn tiền. Luồng chính đi theo trạng thái: merchant cấp RMA -> BNPL mở hồ sơ trả và đóng băng phần món hàng đang trả (khách không bị nhắc nợ/phạt trên phần này trong lúc hàng đang về) -> hãng vận chuyển/kho xác nhận đã nhận và kiểm hàng -> BNPL đảo nợ và ghi phân bổ tiền -> cấn trừ vào kỳ quyết toán merchant tiếp theo (hoặc tạo khoản phải thu nếu merchant đã nghỉ) -> hoàn số tiền thừa cho khách nếu có. Vẽ ~~~flow cho máy trạng thái hồ sơ trả và ~~~seq cho luồng merchant gửi RMA tới lúc cấn trừ quyết toán.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu năm điểm: (1) vì sao không đảo nợ ngay khi khách bấm trả — hàng chưa về kho thì chưa biết hàng có thật, đúng món, còn nguyên trạng không, đảo sớm là cho không kẻ gian; (2) ba ngăn tiền khi hoàn: giảm dư nợ gốc, số khách đã trả thừa thành dư có chờ hoàn về tài khoản nguồn, cấn trừ merchant — mỗi đồng hoàn chỉ vào đúng một ngăn; (3) thu hồi tiền merchant đã quyết toán bằng cấn trừ (offset) vào kỳ sau thay vì đòi chuyển khoản ngược, và khoản phải thu khi merchant âm quyết toán/ngưng hợp tác; (4) tiền giữ lại (holdback/reserve — phần trăm doanh thu bị giữ làm cọc chống tranh chấp) để còn tiền xử lý khi merchant biến mất; (5) đối soát ba chiều merchant file — sổ BNPL — biên nhận kho/vận chuyển, và phân loại lệch để xử lý khác nhau: lệch số tiền, lệch trạng thái hàng, thiếu biên nhận.` }
+  ],
+  rubric: [
+    'Máy trạng thái hồ sơ trả: mở khi có RMA, chỉ đảo nợ sau khi kho xác nhận đã nhận và kiểm hàng, tranh chấp đóng băng đúng số tiền tranh chấp',
+    'Ba ngăn tiền của một lần hoàn: giảm dư nợ gốc, dư có của khách đã trả thừa, cấn trừ merchant — tổng ba ngăn bằng số tiền hàng đã trả',
+    'Phân biệt hoàn trước quyết toán (cấn ngay kỳ chưa trả) với hoàn sau quyết toán (âm quyết toán kỳ sau, khoản phải thu khi merchant nghỉ)',
+    'Khách đã trả vài kỳ: số đã trả vượt dư nợ mới thành dư có, hoàn về tài khoản đã xác minh ban đầu, không hoàn tiền mặt/tài khoản lạ',
+    'Hoàn một phần: tái lập lịch phần dư nợ còn lại và giữ tổng lịch bằng dư nợ, ghi phí merchant được đảo/không đảo theo nguyên nhân trả',
+    'Holdback/reserve: tỉ lệ giữ, thời gian giữ, điều kiện giải phóng và cách dùng reserve khi merchant phá sản/giữ hàng không trả tiền',
+    'Đối soát ba chiều: hồ sơ trả của merchant, sổ ghi nợ BNPL, biên nhận kho/vận chuyển; phân loại lệch và hàng đợi xử lý riêng theo loại',
+    'Chống lạm dụng: RMA giả, hoàn hàng đã qua sử dụng (wardrobing), thông đồng merchant hoàn tiền lệch tài khoản, khách nhận hàng vẫn khiếu nại chưa nhận',
+    'Ước lượng nối tiếp: 4.800 yêu cầu/ngày thường, gấp 3 đợt sale, dòng tiền đảo ngược và tải hàng đợi tranh chấp',
+    'Failure modes: đảo nợ trước khi hàng về, hoàn trùng cùng một RMA, quyết toán âm không thu được, nhắc nợ/phạt nhầm phần đang đóng băng'
+  ],
+  reference: `**Tóm tắt:** Trả hàng trong BNPL là bài toán **đảo ngược có thứ tự**: tiền đã giải ngân cho merchant phải thu hồi bằng cấn trừ, khoản vay của khách chỉ được giảm sau khi hàng thật đã về kho, và số khách đã trả thừa chỉ được hoàn về tài khoản đã xác minh. Ba trụ cột: (1) máy trạng thái chặt — chưa có RMA thì chưa có hồ sơ, chưa có biên nhận kho thì chưa đảo nợ; (2) tiền hoàn luôn chia vào đúng ba ngăn — giảm dư nợ, dư có của khách, cấn trừ merchant — và tổng ba ngăn phải bằng giá trị hàng đã trả; (3) tranh chấp chỉ đóng băng đúng phần tiền đang cãi nhau, phần còn lại vẫn vận hành bình thường. Ai làm ngược thứ tự (đảo nợ trước, kiểm hàng sau) sẽ trả giá bằng gian lận hoàn hàng giả.
+
+### Giải thích thuật ngữ (đọc trước)
+- **BNPL (Buy Now Pay Later — mua trước trả sau):** khách nhận hàng hôm nay, trả dần cho công ty BNPL theo kỳ; công ty trả tiền trước cho merchant. Vì vậy trả hàng không phải trả tiền cho cửa hàng như mua tiền mặt, mà là thu hồi một khoản vay đã cấp.
+- **Merchant:** cửa hàng/sàn bán hàng ký hợp đồng với BNPL. Merchant nhận tiền qua quyết toán, chịu phí 3% theo giả định của đề.
+- **Giải ngân (disbursement):** BNPL chuyển tiền cho merchant thay khách. Trong đề này tiền đi qua kỳ quyết toán T+2 (sau 2 ngày làm việc mới chốt tiền cho merchant) để còn cửa sổ cấn trừ.
+- **RMA (Return Merchandise Authorization):** mã/phiếu trả hàng do merchant cấp khi đồng ý nhận lại hàng. Không có RMA thì BNPL không có cơ sở nghiệp vụ để giảm nợ — giống phiếu bảo hành: không có phiếu thì cửa hàng không tiếp nhận.
+- **Holdback/reserve (tiền giữ lại):** BNPL giữ một phần doanh thu quyết toán của merchant làm cọc, đề này giả định giữ 5% trong 90 ngày, để khi merchant phá sản hoặc tranh chấp thì còn tiền xử lý. Như tiền cọc thuê nhà: giữ lại một khoản phòng khi đối tác bỏ chạy.
+- **Dư có của khách (credit balance):** tiền khách đã trả vào khoản vay vượt quá số còn nợ sau khi đảo nợ. Đây là tiền của khách nằm ở BNPL, phải hoàn về tài khoản đã xác minh ở bước đăng ký, không được trả tiền mặt tuỳ tiện.
+- **Cấn trừ (offset/netting):** thay vì merchant chuyển tiền ngược lại, BNPL trừ khoản phải hoàn vào kỳ quyết toán tiếp theo của chính merchant đó. Merchant có kỳ sau càng lớn thì cấn trừ càng êm; merchant nghỉ thì khoản âm quyết toán thành khoản phải thu.
+
+### Máy trạng thái của một hồ sơ trả hàng
+| Trạng thái | Ý nghĩa | Việc bị chặn ở trạng thái này |
+|---|---|---|
+| AWAITING_GOODS (chờ hàng về) | Đã có RMA, khách đang gửi hàng | Chưa giảm dư nợ; phần tiền món hàng đang trả được đánh dấu đóng băng để không nhắc nợ/phạt oan trên phần đó |
+| GOODS_RECEIVED (kho đã nhận, kiểm đạt) | Kho xác nhận đúng món, đúng tình trạng | Chưa tiền về tài khoản khách nếu còn bước cấn trừ merchant; nhưng được phép ghi phân bổ đảo nợ |
+| APPLIED (đã áp dụng) | Ba ngăn tiền đã ghi sổ: giảm nợ, dư có, cấn trừ | Hồ sơ hoàn tất nghiệp vụ tiền; còn theo dõi biên nhận ngân hàng nếu phải hoàn dư có |
+| DISPUTED (tranh chấp) | Khách/merchant cãi nhau về hàng, số tiền hoặc việc đã nhận hàng | Chỉ phần tiền tranh chấp bị đóng băng; phần không tranh chấp vẫn áp dụng bình thường |
+| REJECTED (từ chối) | Hàng không đạt kiểm, sai món, quá hạn trả theo hợp đồng | Dư nợ giữ nguyên; khách có quyền khiếu nại kèm bằng chứng mới |
+
+Điểm phải nói miệng khi phỏng vấn: **đóng băng để không phạt oan không đồng nghĩa đảo nợ**. Ngay khi RMA được chấp nhận, job nhắc nợ/phạt phải loại phần món hàng đang trả ra khỏi số quá hạn của khách, nếu không khách sẽ bị phạt vì lỗi của chuỗi vận chuyển. Nhưng dư nợ chỉ giảm khi kho xác nhận — hai việc này khác nhau về thời điểm, gộp làm một là nguồn gốc của cả khiếu nại lẫn gian lận.
+
+### Ba ngăn tiền và ví dụ số học
+Ví dụ xuyên suốt: đơn 12.000.000 đồng, 6 kỳ x 2.000.000 đồng, lãi 0%, phí merchant 3%. Khách đã trả 2 kỳ (4.000.000 đồng), dư nợ còn 8.000.000 đồng.
+
+**Trả toàn bộ vì lỗi merchant (hàng hư):** merchant hoàn đủ 12.000.000 đồng kể cả phí đã thu 360.000 đồng. BNPL chia làm hai ngăn: huỷ dư nợ 8.000.000 đồng (khách không còn nợ món này) và ghi dư có 4.000.000 đồng (số khách đã trả trước đó) để hoàn về tài khoản ngân hàng đã xác minh ban đầu. Tổng hai ngăn bằng đúng số khách sẽ nhận lợi ích: 8 triệu nợ biến mất cộng 4 triệu tiền thật quay về. Phí 360.000 đồng merchant chịu mất theo hợp đồng lỗi merchant — ghi nhận ở sổ phí, không phải tiền của khách.
+
+**Trả một món 3.000.000 đồng vì khách đổi ý:** phí của phần trả không được hoàn, merchant hoàn 3.000.000 trừ 90.000 phí (3% của 3 triệu) còn 2.910.000 đồng cấn trừ. Dư nợ giảm từ 8.000.000 xuống 5.000.000 đồng. Ba ngăn ở đây chỉ có hai ngăn có tiền thật: giảm dư nợ 3.000.000 và cấn trừ merchant 2.910.000 (chênh 90.000 là phí merchant giữ lại đã ghi nhận). Khách không có dư có vì chưa trả vượt phần bị giảm. Lịch 4 kỳ còn lại tái lập thành 4 kỳ x 1.250.000 đồng nếu giữ số kỳ, hoặc 2 kỳ x 2.000.000 và kỳ cuối 1.000.000 đồng nếu giữ tiền mỗi kỳ. Chọn giữ số kỳ thì tổng lịch mới vẫn bằng 5.000.000 — kiểm tra tổng trước khi lưu phiên bản lịch mới.
+
+~~~java
+// Phân bổ một lần hoàn vào đúng các ngăn, không để tiền rơi vào hư không
+record Allocation(long reducePrincipal, long customerCredit, long merchantOffset) {}
+
+Allocation allocate(long refundValue, long outstanding, long alreadyPaidOnReturnedPart) {
+    // refundValue: giá trị món hàng trả lại (trước phí merchant)
+    // alreadyPaidOnReturnedPart: phần khách đã trả trước thuộc về món này
+    long reduce = Math.min(refundValue, outstanding);          // không giảm nợ quá số còn nợ
+    long credit = Math.max(0, refundValue - reduce);           // vượt dư nợ thì thành dư có của khách
+    long offset = refundValue - feeOf(refundValue, reason);    // cấn trừ merchant sau phí được giữ lại
+    if (reduce + credit != refundValue) throw new IllegalStateException("lệch ngăn tiền");
+    return new Allocation(reduce, credit, offset);
+}
+~~~
+
+Đoạn code trên cố ý đơn giản hoá (lãi 0% theo đề), điểm phỏng vấn nằm ở ba bất biến: giảm nợ không vượt dư nợ hiện tại, phần vượt dư nợ bắt buộc thành dư có có chủ chứ không biến mất, và tổng các ngăn luôn bằng giá trị hàng trả. Mã nguồn thật còn phải gắn reason (đổi ý/lỗi merchant/hàng giả) vì nó quyết định phí có được đảo hay không.
+
+### Kiến trúc và luồng xử lý
+~~~flow
+title: Hồ sơ trả hàng của một đơn BNPL
+dir: TB
+cust((Khách hàng))
+shop[Merchant / sàn]
+bnpl[BNPL - hồ sơ trả + sổ nợ]
+kho[(Kho + vận chuyển)]
+settle[Quyết toán merchant]
+cust -> shop: yêu cầu trả, nêu lý do
+shop -> cust: cấp mã RMA kèm hạn gửi hàng
+shop --> bnpl: gửi RMA + tracking
+bnpl -> bnpl{Hàng đã về kho và kiểm đạt?}
+kho -> bnpl: biên nhận nhận hàng + kết quả kiểm
+bnpl -> settle: ghi cấn trừ kỳ quyết toán sau
+bnpl --> cust: giảm nợ / hoàn dư có về tài khoản đã xác minh
+~~~
+
+~~~seq
+title: Từ RMA tới cấn trừ quyết toán
+actors: Khách hàng | Merchant | BNPL | Kho | Quyết toán
+Khách hàng -> Merchant: bấm trả hàng kèm lý do
+Merchant --> Khách hàng: cấp RMA và hạn gửi
+Merchant -> BNPL: gửi RMA, món và tracking
+BNPL -> BNPL: đóng băng nhắc nợ phần đang trả
+Kho --> BNPL: xác nhận đã nhận, kiểm đạt
+BNPL -> Quyết toán: ghi khoản cấn trừ 2.910.000 đồng
+Quyết toán --> BNPL: cấn vào kỳ T+2 kế tiếp
+BNPL --> Khách hàng: lịch mới 4 kỳ x 1.250.000 đồng
+~~~
+
+### Thu hồi tiền merchant: trước T+2, sau T+2 và lúc merchant nghỉ
+Thuật ngữ quyết toán T+2 ở trên có ba trường hợp tiền phải đi khác nhau, và đây là câu hỏi xoáy hay nhất của đề:
+- **Trước khi tiền tới merchant (còn trong kỳ quyết toán):** dễ nhất — giảm luôn số phải trả của kỳ đó, không ai phải chuyển tiền ngược. Phần lớn hồ sơ trả sớm rơi vào đây nếu RMA và kho nhanh.
+- **Sau khi tiền đã quyết toán:** kỳ quyết toán tiếp theo của merchant bị trừ đúng khoản hoàn (âm quyết toán một phần). Merchant bán tiếp thì tự cân bằng; đây là lý do BNPL không đòi merchant chuyển khoản lẻ cho từng hồ sơ trả.
+- **Merchant nghỉ/ngưng hợp tác khi quyết toán đang âm:** khoản âm không còn gì để cấn thì chuyển thành khoản phải thu (receivable) có chủ nợ và hạn thu. Reserve giữ 5% trong 90 ngày là lớp đệm đầu tiên dùng để bù; phần thiếu còn lại là chi phí rủi ro phải được dự phòng, không được lặng lẽ ghi giảm thu nhập. Nói thẳng giới hạn này trước interviewer mạnh hơn là vẽ một mũi tên "thu hồi tiền".
+
+### Đối soát ba chiều và phân loại lệch
+Đối soát hằng ngày trong bài này là ba chiều chứ không phải hai chiều như đối soát mua hàng thông thường: (1) danh sách RMA và số tiền hoàn merchant gửi, (2) sổ đảo nợ của BNPL, (3) biên nhận kho/vận chuyển. Mỗi hồ sơ trả khớp ba chiều khi cùng một return_ref, cùng contract_id và cùng số tiền ở cả ba nơi. Lệch phải chia loại để xử lý khác nhau, không dồn vào một hàng đợi mơ hồ:
+- **Lệch số tiền giữa merchant và BNPL:** kiểm tra phí có được đảo theo lý do trả hay không và món trả một phần có đúng giá đã mua không.
+- **BNPL đã đảo nợ nhưng kho chưa có biên nhận:** lỗi nguy hiểm nhất — đóng băng hồ sơ, truy vết tracking, và xếp vào nhóm điều tra gian lận nếu quá hạn.
+- **Kho đã nhận nhưng merchant chưa gửi RMA:** hồ sơ chờ hồ sơ giấy của merchant; khách không bị phạt trong lúc chờ vì lỗi hành chính phía merchant.
+- **Thiếu tracking hoặc tracking của hãng khác:** không tự suy diễn, yêu cầu merchant bổ sung bằng chứng trước khi áp dụng.
+
+### Chống lạm dụng chiều trả hàng
+Gian lận trả hàng có bốn mặt trận người mới hay bỏ sót:
+- **Wardrobing (mặc dùng rồi trả như mới):** kho kiểm tình trạng và gắn điều kiện hoàn tiền vào kết quả kiểm, hàng đã dùng thì chuyển sang hoàn một phần hoặc từ chối kèm ảnh bằng chứng.
+- **RMA giả/tự chế:** merchant gửi return_ref không tồn tại trong hệ thống đơn hàng hoặc trùng lặp; khoá chặt bằng return_ref duy nhất theo merchant và đối chiếu contract_id thuộc đúng merchant.
+- **Hoàn tiền lệch tài khoản:** merchant đề xuất hoàn dư có của khách vào tài khoản khác. Quy tắc cứng: dư có chỉ về tài khoản ngân hàng đã xác minh lúc đăng ký ban đầu, mọi thay đổi tài khoản nhận phải qua xác thực lại và có thời gian chờ.
+- **Khiếu nại chưa nhận hàng trong khi đã nhận:** bằng chứng giao hàng (tracking, chữ ký nhận, ảnh giao) đối chiếu với hồ sơ tranh chấp; tiền chỉ đóng băng tới khi hội đồng tranh chấp ra quyết định, không mặc định thắng cho bên nào.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Yêu cầu trả mỗi ngày (thường) | 120.000 đơn x 4% | khoảng 4.800 hồ sơ/ngày |
+| Yêu cầu trả đợt sale | thường ngày x 3 | khoảng 14.400 hồ sơ/ngày |
+| Dòng tiền đảo ngược thường ngày | 4.800 x 6.000.000 đồng | khoảng 28,8 tỷ đồng/ngày |
+| Dòng tiền đảo ngược đợt sale | 14.400 x 6.000.000 đồng | khoảng 86,4 tỷ đồng/ngày |
+| Ca tranh chấp cần người xử lý | 5% x 4.800 | khoảng 240 ca/ngày |
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Đảo nợ trước khi kho xác nhận | Gian lận hoàn hàng giả lọt sổ | Gác đảo nợ sau biên nhận kho, hồ sơ quá hạn chưa có biên nhận vào hàng đợi điều tra |
+| Cùng một RMA gửi hai lần | Hoàn tiền hai lần cho một món | return_ref duy nhất theo merchant và kiểm tra tổng phân bổ trước khi ghi sổ |
+| Nhắc nợ/phạt trên phần đang trả | Khách khiếu nại hàng loạt dù trả hàng hợp lệ | Job nhắc nợ loại phần đang đóng băng, có báo cáo đối chiếu số khách bị phạt nhầm bằng 0 |
+| Quyết toán merchant âm không thu được | Lỗ treo khi merchant nghỉ | Dùng reserve trước, chuyển khoản phải thu có chủ và dự phòng, báo cáo tuổi nợ merchant |
+| Hoàn dư có vào tài khoản lạ | Tiền về tay kẻ gian đánh cắp tài khoản | Chỉ hoàn tài khoản đã xác minh ban đầu, đổi tài khoản nhận phải xác thực lại cộng thời gian chờ |
+| Merchant gửi file thiếu cột tracking đợt sale | Hàng loạt hồ sơ kẹt ở chờ hàng về | Từ chối file ở cổng vào kèm lỗi rõ ràng, không rơi vào trạng thái chờ vô hạn |
+
+### Giám sát
+- Số hồ sơ ở AWAITING_GOODS quá hạn gửi hàng và quá hạn chờ biên nhận kho, tách theo merchant.
+- Tỉ lệ lệch ba chiều theo loại lệch và tuổi của khoản lệch lâu nhất.
+- Tổng quyết toán âm theo merchant và tuổi khoản phải thu khi merchant ngừng hợp tác.
+- Số khách bị nhắc nợ/phạt trên phần đang đóng băng (mục tiêu bằng 0) và thời gian từ biên nhận kho tới khi lịch mới có hiệu lực.
+
+### Ví dụ đời thực
+Một BNPL vận hành trả hàng bằng bảng tính trong đợt sale 11/11 nhận 13.900 yêu cầu trả trong một ngày. Đội vận hành phát hiện một merchant lớn gửi file RMA thiếu cột tracking: để kịp tiến độ, nhân viên tự đảo nợ cho khoảng 1.800 hồ sơ trước khi kho xác nhận. Hai tuần sau kho báo chỉ nhận được hàng của khoảng 1.200 hồ sơ, 600 hồ sơ còn lại không tìm thấy hàng ở đâu — trong đó một phần là khách thật hàng đang kẹt ở bưu cục, một phần là tài khoản gian lận dùng RMA giả. Cách xử lý: đóng băng toàn bộ 1.800 hồ sơ đã đảo sớm vào hàng đợi điều tra, chỉ giữ đảo nợ cho hồ sơ có biên nhận kho, bổ sung cổng kiểm file từ chối thiếu tracking ngay từ đầu, và job nhắc nợ loại phần đang trả. Ba tuần sau tỉ lệ hồ sơ kẹt quá hạn giảm rõ rệt, không còn ca đảo nợ thiếu biên nhận kho, và khiếu nại phạt oan về 0 trong báo cáo tuần.
+
+### Trả lời mẫu khi phỏng vấn
+Em xử lý trả hàng BNPL theo nguyên tắc đảo ngược có thứ tự. Trước hết merchant phải cấp mã RMA thì hồ sơ mới mở, lúc đó em chỉ đóng băng phần món hàng đang trả để khách không bị nhắc nợ phạt oan, chứ chưa giảm dư nợ. Dư nợ chỉ giảm sau khi kho và hãng vận chuyển xác nhận đã nhận đúng món và kiểm đạt. Khi áp dụng, tiền hoàn chia vào ba ngăn: giảm dư nợ gốc, phần khách đã trả vượt thành dư có hoàn về tài khoản đã xác minh ban đầu, và cấn trừ vào kỳ quyết toán merchant tiếp theo thay vì đòi chuyển khoản ngược. Nếu merchant đã nghỉ và quyết toán âm không còn gì để cấn, khoản đó thành phải thu được dự phòng và dùng tiền giữ lại reserve bù trước. Cuối cùng em đối soát ba chiều giữa file merchant, sổ nợ và biên nhận kho, chia lệch thành từng loại để xử lý, và theo dõi riêng số khách bị phạt trên phần đang đóng băng phải bằng không.
+
+> Senior tip: lỗi đắt nhất của chiều trả hàng không phải tính tiền chậm mà là đảo nợ trước khi hàng về kho và hoàn tiền vào tài khoản chưa xác minh. Một máy trạng thái gồm RMA mở hồ sơ, biên nhận kho mới đảo nợ, ba ngăn tiền có kiểm tra tổng, và dư có chỉ về tài khoản nguồn sẽ chặn cả gian lận lẫn khiếu nại phạt oan ngay từ thiết kế; còn quyết toán âm của merchant nghỉ thì phải nói thẳng là phải thu có dự phòng chứ không vẽ đường thu hồi hoàn hảo.`,
+  followups: [
+    'Khách trả một phần món hàng sau khi đã trả 2 trong 6 kỳ: bạn chia tiền hoàn của merchant vào giảm dư nợ và dư có của khách thế nào?',
+    'Merchant đã được quyết toán T+2 toàn bộ và nhỏ hơn số tiền phải hoàn đợt sale này: kỳ quyết toán âm xử lý ra sao và khi nào chuyển thành khoản phải thu?',
+    'Khách khiếu nại chưa nhận hàng nhưng hãng vận chuyển có chữ ký nhận và ảnh giao hàng: bạn đóng băng tới khi nào và mở hay đóng tranh chấp bằng chứng gì?',
+    'Một merchant gửi cùng một RMA hai lần qua hai kênh (API và file): hệ thống chặn hồ sơ trùng và tiền hoàn trùng ở điểm nào?',
+    'Merchant phá sản trong lúc hồ sơ trả hàng của khách còn ở kho: reserve/holdback dùng thế nào và khách có bị giữ nợ tiếp không?'
+  ],
+  related: ['sd-094', 'banking-004']
+},
+{
+  id: 'sd-107',
+  title: 'eKYC mở tài khoản online: chống tấn công tiêm giả mạo (camera ảo/deepfake) — kiểm chứng nguồn ảnh, liveness NFC và hàng đợi duyệt thủ công khi bị tấn công',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho ngân hàng số dùng hệ thống eKYC (định danh điện tử) mở tài khoản online: khách chụp CCCD hai mặt, selfie kiểm tra người thật, đọc chip NFC trên thẻ, đối chiếu khuôn mặt và một bộ phận hồ sơ rơi vào hàng đợi duyệt thủ công, khoảng 50.000 hồ sơ/ngày. Hệ thống đường thẳng đã chạy ổn định. Bài toán lần này xoáy vào một kịch bản tấn công đã xảy ra thật trong ngành: kẻ gian không cầm thẻ thật đứng trước camera, mà tiêm thẳng video giả (deepfake — khuôn mặt được máy tính dựng lại để cử động như người thật) vào ứng dụng qua camera ảo/máy giả lập, dùng dữ liệu CCCD đánh cắp của người khác. Bạn phải thiết kế lại lớp phòng thủ theo chiều sâu: làm sao biết ảnh/selfie đến từ camera thật trên máy thật, đọc chip NFC bảo đảm được điều gì và không bảo đảm được điều gì, và khi đang bị tấn công quy mô lớn thì hệ thống chuyển chế độ thế nào mà không tê liệt 50.000 khách thật mỗi ngày. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt phạm vi trước khi vẽ: bài này không thiết kế lại OCR hay hàng đợi duyệt thường ngày, chỉ xoáy vào tính toàn vẹn của đầu vào — ảnh và video do ai tạo, từ thiết bị nào, có qua camera thật không. Functional: xác thực thiết bị/ứng dụng, kiểm tra nguồn khung hình, liveness nhiều lớp, ràng buộc NFC với hồ sơ, chế độ tăng cường (step-up) khi phát hiện chiến dịch tấn công, hàng đợi duyệt thủ công có thứ tự ưu tiên theo rủi ro thay vì xếp hàng thuần tuý. Non-functional: tỉ lệ chặn tấn công tăng rõ rệt, tỉ lệ từ chối oan khách thật không tăng đáng kể ở chế độ thường, quyết định tăng cường phải có hiệu lực trong phút chứ không phải chờ phát hành bản app mới (vì kẻ gian dùng điện thoại đã sửa, không cập nhật app của mình). Out-of-scope: huấn luyện mô hình mặt mới, lưu trữ/xoá ảnh (bài sd-105), sàng lọc AML danh sách cấm.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 hồ sơ/ngày, giờ cao điểm giả định 8% lưu lượng rơi vào một giờ khoảng 4.000 hồ sơ/giờ, tức trung bình khoảng 1,1 hồ sơ/giây và đỉnh ngắn hạn vài hồ sơ/giây — tải xử lý ảnh không lớn, cái lớn là chi phí tính liveness/forensics cho từng video. Nếu mỗi selfie/video lấy 6 khung hình để phân tích và mỗi khung hình tốn khoảng 20 ms xử lý trên một lõi ở phép tính giả định thì 50.000 x 6 x 0,02 khoảng 6.000 giây-lõi/ngày, trung bình dưới 0,1 lõi nhưng đỉnh giờ cao điểm và các đợt tấn công (giả định gấp 10 luồng nghi vấn) buộc phải có một pool xử lý tách riêng để luồng nghi vấn không nuốt hết năng lực của khách thật. Hàng đợi duyệt tay: tỉ lệ vào hàng đợi thường ngày giả định 5% tức 2.500 hồ sơ/ngày; một chiến dịch tấn công đẩy tỉ lệ nghi vấn lên 30% thì thành 15.000 hồ sơ/ngày — vượt sức đội duyệt nếu không có chế độ tăng cường lọc tự động trước.` },
+    { name: 'API & data model', minutes: 5, guide: `API nội bộ: POST /ekyc/sessions (mở phiên, nhận mức rủi ro thiết bị ban đầu), POST /ekyc/sessions/{id}/attest (nhận bằng chứng thiết bị/ứng dụng), POST /ekyc/sessions/{id}/capture-proof (bản bút ký nguồn khung hình do SDK tạo tại máy), GET /ekyc/risk-mode (chế độ thường/tăng cường theo cổng hồ sơ), POST /admin/risk-mode (đội rủi ro bật/tắt chế độ tăng cường, có người duyệt và thời hạn tự tắt). Bảng: capture_session(id, application_ref, device_signal, app_integrity, source_proof_hash, nfc_result, liveness_score_band, decision: APPROVE|STEP_UP|REVIEW|REJECT, risk_mode_at_decision, model_versions), device_cluster(device_fp_hash, ip_range, velocity_24h, outcome) gom cụm thiết bị/IP bất thường, manual_queue(application_id, priority_score, reason_codes, sla_at) — thứ tự duyệt theo điểm rủi ro, không chỉ theo thời gian đến.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ phòng thủ theo lớp từ máy khách tới máy chủ: lớp thiết bị (kiểm chứng ứng dụng chưa bị sửa và máy chưa bị giả lập) -> lớp bắt hình (SDK ký nguồn khung hình tại thời điểm chụp, dấu thời gian đơn điệu, cảm biến đi kèm) -> lớp máy chủ (liveness + đối chiếu khuôn mặt + kiểm tra chất liệu giấy/chip NFC) -> lớp quyết định theo điểm rủi ro từng lớp -> chế độ tăng cường toàn hệ thống khi phát hiện cụm tấn công (bắt buộc NFC, tăng ngưỡng, đẩy nghi vấn vào hàng đợi ưu tiên). Vẽ ~~~flow cho các lớp kiểm chứng và ~~~seq cho một phiên bị tiêm video giả bị phát hiện rồi chuyển chế độ tăng cường.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: (1) phân biệt tấn công trình diễn (đưa vật giả trước camera thật: ảnh in, màn hình phát, mặt nạ) với tấn công tiêm (bỏ qua camera, nhét video thẳng vào ứng dụng) — liveness cổ điển chỉ mạnh ở nhóm một, nhóm hai phải đánh ở nguồn khung hình và thiết bị; (2) vì sao deepfake qua được bài kiểm tra quay đầu/chớp mắt nếu chỉ nhìn nội dung video, và dấu vết nào còn lại ở lớp cảm biến/thời gian/máy giả lập; (3) chip NFC có chữ ký số chứng minh được dữ liệu thẻ đúng do đơn vị phát hành cấp và không bị sửa, nhưng tự nó không chứng minh người đang mở hồ sơ là chủ thẻ nếu kẻ gian có dữ liệu thẻ đánh cắp — phải ràng buộc bằng đối chiếu mặt + liveness + thiết bị; (4) vận hành khi bị tấn công: siết ngưỡng theo cụm thiết bị/IP thay vì siết toàn cục, thứ tự hàng đợi duyệt theo rủi ro, kill-switch có thời hạn và người chịu trách nhiệm; (5) đo lường: tỉ lệ chặn/lọt theo lớp, tỉ lệ khách thật bị đẩy lên hàng đợi (chi phí oan của phòng thủ).` }
+  ],
+  rubric: [
+    'Phân biệt presentation attack (vật giả trước camera) với injection attack (video nhét thẳng vào ứng dụng) và lớp phòng thủ tương ứng cho từng nhóm',
+    'Kiểm chứng thiết bị/ứng dụng: máy giả lập, máy đã mở quyền cao nhất, ứng dụng bị sửa — tín hiệu này do nền tảng thiết bị cấp, không phải app tự khai',
+    'Bằng chứng nguồn khung hình: SDK ký tại lúc chụp kèm dấu thời gian và cảm biến, máy chủ kiểm được khung hình có đi qua camera thật không',
+    'Chip NFC: chữ ký số của đơn vị phát hành chứng minh nguồn gốc dữ liệu thẻ, nhưng không tự gắn người mở hồ sơ với chủ thẻ — cần đối chiếu mặt và liveness',
+    'Liveness nhiều lớp và giới hạn thật của nó trước deepfake thời gian thực, không hứa một mô hình duy nhất chặn hết',
+    'Quyết định theo điểm rủi ro nhiều lớp, ngưỡng theo chế độ thường/tăng cường và theo cụm thiết bị/IP thay vì một ngưỡng toàn cục cứng',
+    'Chế độ tăng cường vận hành được trong phút: bắt buộc NFC, đẩy nghi vấn vào hàng đợi có ưu tiên rủi ro, có người bật/tắt và thời hạn tự tắt',
+    'Ước lượng nối tiếp: tải tính liveness theo giờ cao điểm, pool xử lý tách cho luồng nghi vấn, backlog hàng đợi khi tỉ lệ nghi vấn tăng gấp nhiều lần',
+    'Chống từ chối oan: đo tỉ lệ khách thật bị step-up ở từng chế độ và cách nới lỏng có kiểm soát cho khách cũ/thiết bị đã có lịch sử tốt',
+    'Failure modes: kẻ gian học cách qua lớp thiết bị, nhà cung cấp liveness đổi điểm đột ngột, kill-switch quên tắt làm tắc khách thật'
+  ],
+  reference: `**Tóm tắt:** Kẻ gian tiêm video deepfake qua camera ảo thắng ở một điểm duy nhất: hệ thống chỉ kiểm tra nội dung khuôn mặt mà không kiểm tra **khung hình đó đến từ đâu**. Cách gỡ là phòng thủ theo lớp: lớp thiết bị chứng minh ứng dụng chạy trên máy thật chưa bị sửa, lớp bắt hình ký nguồn khung hình ngay tại camera, lớp máy chủ mới làm liveness và đối chiếu khuôn mặt, và chip NFC có chữ ký số chỉ chứng minh dữ liệu thẻ đúng nguồn chứ không tự chứng minh người đang cầm điện thoại là chủ thẻ. Khi phát hiện chiến dịch tấn công, hệ thống chuyển sang chế độ tăng cường trong phút — siết theo cụm thiết bị/IP nghi vấn và đẩy hồ sơ rủi ro cao vào hàng đợi duyệt có thứ tự ưu tiên — thay vì siết toàn bộ khách thật.
+
+### Giải thích thuật ngữ (đọc trước)
+- **eKYC:** định danh khách hàng qua internet để mở tài khoản mà không gặp mặt. Ở đây gồm chụp CCCD, selfie kiểm tra người thật, đọc chip NFC và đối chiếu khuôn mặt.
+- **Deepfake:** video khuôn mặt được máy tính dựng lại, có thể cử động/nghiêng mặt theo lệnh như người thật dù người đó không có mặt tại chỗ. Như diễn viên đóng giả qua màn hình: mặt giống, cử động giống, nhưng không phải người thật đang đứng trước camera.
+- **Presentation attack (tấn công trình diễn):** đưa vật giả ra trước camera thật — ảnh in, màn hình phát video, mặt nạ in 3D. Camera là thật, chỉ có vật trước ống kính là giả.
+- **Injection attack (tấn công tiêm):** bỏ qua camera hoàn toàn, nhét thẳng video/file giả vào ứng dụng qua camera ảo, máy giả lập hoặc ứng dụng đã bị sửa. Đây là nhóm của đề này và là nhóm liveness thuần nội dung video yếu nhất.
+- **Camera ảo / máy giả lập (emulator):** phần mềm mô phỏng một chiếc điện thoại trên máy tính, hoặc thay nguồn hình ảnh của điện thoại bằng file video có sẵn. Điện thoại thật với camera ảo cũng cho kết quả tương tự: ứng dụng tưởng đang quay, thật ra đang phát lại video.
+- **Máy đã mở quyền cao nhất (rooted ở Android, jailbroken ở iOS):** người dùng phá khoá hệ điều hành để can thiệp sâu vào máy. Ứng dụng của ngân hàng khi đó có thể bị sửa, lời khai của chính ứng dụng không còn đáng tin như máy nguyên bản.
+- **Kiểm chứng thiết bị/ứng dụng (device/app attestation):** hệ điều hành hoặc cửa hàng ứng dụng cấp một bằng chứng mật mã rằng ứng dụng đang chạy đúng bản gốc trên máy thật chưa bị sửa nghiêm trọng. Nói mức nguyên lý: máy tự đưa ra con dấu của hệ điều hành, không phải ứng dụng tự khai là mình sạch.
+- **Liveness/PAD:** kiểm tra người thật đang hiện diện. PAD là viết tắt của presentation attack detection (phát hiện tấn công trình diễn). Bài kiểm tra có thể là chủ động (quay đầu, chớp mắt theo lệnh ngẫu nhiên) hoặc thụ động (đọc kết cấu da, độ sâu, phản xạ sáng của khuôn mặt trong video).
+- **Chip NFC có chữ ký số:** CCCD gắn chip giao tiếp tầm gần; dữ liệu đọc từ chip kèm chữ ký của đơn vị phát hành để máy chủ kiểm được dữ liệu đúng do đơn vị đó cấp và không bị sửa trên đường truyền. Chi tiết giao thức cụ thể tuỳ loại thẻ, bài này chỉ dùng nguyên lý đó.
+- **Chế độ tăng cường (step-up):** khi rủi ro cao, hệ thống bắt buộc thêm bước xác thực (NFC bắt buộc, ngưỡng liveness cao hơn, duyệt tay) thay vì duyệt tự động như thường ngày. Giống cửa an ninh sân bay chuyển sang soi kỹ từng hành khách khi có cảnh báo, thay vì cả năm đều soi kỹ làm tắc sân bay.
+
+### Hai nhóm tấn công, hai lớp phòng thủ khác nhau
+| Nhóm tấn công | Kẻ gian làm gì | Lớp đánh trúng | Lớp yếu |
+|---|---|---|---|
+| Trình diễn trước camera thật | Giơ ảnh in/màn hình/mặt nạ trước camera thật | Liveness thụ động về kết cấu/chiều sâu, kiểm tra phản xạ màn hình | Kiểm chứng thiết bị hầu như vô dụng vì máy và camera đều thật |
+| Tiêm qua camera ảo/máy giả lập | Nhét video deepfake thẳng vào ứng dụng, camera không hề quay | Kiểm chứng thiết bị, bằng chứng nguồn khung hình, tín hiệu cảm biến/thời gian | Liveness thuần nội dung vì deepfake làm đúng cả thử thách cử động |
+
+Đây là câu mở bài phải nói rõ nhất: **hỏi một mô hình liveness chặn deepfake tiêm là hỏi sai lớp**. Deepfake thời gian thực đã làm được thử thách quay đầu theo lệnh ngẫu nhiên ở mức nội dung video, nên trận địa chính là nguồn gốc khung hình và thiết bị đã tạo ra nó.
+
+### Bốn lớp phòng thủ theo chiều sâu
+~~~flow
+title: Bốn lớp từ thiết bị tới quyết định
+dir: TB
+app[Ứng dụng trên điện thoại]
+attest{Kiểm chứng máy thật, app chưa sửa?}
+capture[SDK ký nguồn khung hình tại camera]
+server[Máy chủ: liveness + đối chiếu mặt]
+nfc[(Chip NFC có chữ ký số)]
+risk[Điểm rủi ro nhiều lớp]
+decide{Approve / Step-up / Duyệt tay?}
+app -> attest: xin bằng chứng thiết bị
+attest -> capture: máy đạt mới cho chụp
+capture -> server: khung hình kèm bút ký nguồn
+nfc -> server: dữ liệu chip kèm chữ ký phát hành
+server -> risk: điểm liveness, mặt, giấy tờ
+risk -> decide: tổ hợp điểm theo chế độ rủi ro
+~~~
+
+**Lớp 1 — thiết bị và ứng dụng.** Hỏi hệ điều hành xác thực ứng dụng đúng bản gốc, máy không phải máy giả lập và chưa bị can thiệp sâu. Tín hiệu này mạnh vì do nền tảng cấp, nhưng có hai giới hạn phải nói thẳng: kẻ gian dùng **điện thoại thật đã mở quyền cao nhất** sẽ khó bị bắt trọn, và một số khách thật dùng máy cũ/root vì nhu cầu riêng cũng bị ảnh hưởng — vì vậy lớp này chỉ là một tín hiệu trong điểm rủi ro, không tự động từ chối một mình.
+
+**Lớp 2 — nguồn khung hình.** SDK chụp trên máy ký ngay tại thời điểm chụp: mỗi đoạn video kèm bút ký mật mã, dấu thời gian đơn điệu của thiết bị và tín hiệu cảm biến đi kèm (độ rung tay, gia tốc lúc quay). Máy chủ kiểm được khung hình có được tạo liên tục từ camera trên máy đó không, hay là một file được ghép vào giữa chừng. Video tiêm thường để lại dấu vết ở đây: khoảng thời gian khung hình quá đều, thiếu rung tay tự nhiên, cảm biến đứng yên trong khi khuôn mặt cử động. Không có lớp này, máy chủ chỉ nhận được một file video và phải đoán.
+
+**Lớp 3 — nội dung trên máy chủ.** Liveness (chủ động và thụ động), đối chiếu khuôn mặt selfie với ảnh trên CCCD/chip, kiểm tra giấy tờ (chất liệu, ảnh in lại, màn hình chụp lại). Lớp này vẫn cần cho nhóm tấn công trình diễn và cho trường hợp tiêm lọt hai lớp đầu, nhưng phải trình bày đúng giới hạn: nó là lớp bắt lưới cuối, không phải bức tường duy nhất.
+
+**Lớp 4 — chip NFC và ràng buộc chủ thẻ.** Dữ liệu chip kèm chữ ký số của đơn vị phát hành chứng minh được hai điều: dữ liệu đến từ một thẻ thật do đơn vị đó cấp, và dữ liệu không bị sửa trên đường đi. Nó không chứng minh được người đang mở hồ sơ là chủ thẻ nếu kẻ gian có sẵn dữ liệu chip của nạn nhân bị đánh cắp từ trước và phát lại đúng dữ liệu đó. Vì thế quyết định phải ràng buộc ba thứ cùng lúc: dữ liệu chip đúng nguồn, khuôn mặt selfie khớp ảnh chủ thẻ, và người khớp đó đang hiện diện thật qua liveness cùng nguồn khung hình. Thiếu một mắt xích là chỉ còn một phần sự thật.
+
+~~~seq
+title: Một phiên tiêm deepfake bị phát hiện và chuyển chế độ
+actors: Ứng dụng giả | Lớp thiết bị | Máy chủ | Hàng đợi duyệt
+Ứng dụng giả -> Lớp thiết bị: gửi bằng chứng thiết bị
+Lớp thiết bị --> Ứng dụng giả: máy giả lập, thiếu cảm biến
+Ứng dụng giả -> Máy chủ: gửi video có bút ký nguồn
+Máy chủ -> Máy chủ: bút ký lệch, khung hình không liên tục
+Máy chủ -> Hàng đợi duyệt: đẩy hồ sơ, gắn lý do tiêm nghi vấn
+Máy chủ -> Máy chủ: cụm thiết bị tương tự tăng đột biến
+Máy chủ --> Hàng đợi duyệt: bật chế độ tăng cường theo cụm
+~~~
+
+### Vì sao thử thách cử động không cứu được một mình
+Bài kiểm tra chủ động kiểu "quay trái, chớp mắt" thiết kế cho thời mà video giả là bản ghi sẵn không phản ứng được. Deepfake thời gian thực ngày nay nghe lệnh và làm theo gần như tức thì ở mức hình ảnh, nên đội phòng thủ không đặt cược vào riêng thử thách này. Thử thách vẫn còn giá trị khi kết hợp với lớp 2: video tiêm phải vừa làm đúng lệnh, vừa giả được bút ký nguồn liên tục và tín hiệu cảm biến đi kèm — ba việc cùng lúc khó hơn một việc nhiều. Đây cũng là cách tránh hứa quá tay trước interviewer: nói rõ từng lớp bắt được nhóm tấn công nào, lớp nào còn lỗ hổng nào.
+
+### Vận hành chế độ tăng cường khi bị tấn công quy mô lớn
+Phát hiện và chuyển chế độ là phần vận hành, không phải phần mô hình:
+- **Dấu hiệu chuyển chế độ:** lượng hồ sơ có tín hiệu máy giả lập/camera ảo tăng đột biến theo cụm thiết bị hoặc dải IP, tỉ lệ điểm liveness cao bất thường nhưng điểm thiết bị thấp, nhiều hồ sơ dùng chung mẫu khung hình. Tín hiệu cụm quan trọng hơn từng hồ sơ lẻ vì chiến dịch tấn công luôn có dấu chân lặp lại.
+- **Siết theo cụm, không siết toàn cục:** hồ sơ thuộc cụm nghi vấn bị bắt buộc NFC, ngưỡng cao hơn và duyệt tay; khách cũ trên thiết bị đã có lịch sử tốt giữ luồng thường. Siết toàn cục cả cuối tuần là cách nhanh nhất làm tắc khách thật và mất doanh thu.
+- **Hàng đợi duyệt theo điểm rủi ro:** hồ sơ rủi ro cao duyệt trước, hồ sơ thiếu một tín hiệu nhẹ xếp sau; thêm hạn xử lý riêng cho từng nhóm lý do để khách thật ở hàng đợi không chờ vô hạn.
+- **Kill-switch có chủ và có hạn:** đội rủi ro bật chế độ tăng cường bằng một thao tác cấu hình phía máy chủ (không chờ phát hành app mới vì kẻ gian không cập nhật app của mình), ghi người bật, lý do và thời hạn tự tắt, có báo cáo tỉ lệ khách thật bị ảnh hưởng theo giờ để tắt đúng lúc.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Hồ sơ giờ cao điểm giả định | 8% x 50.000 trong một giờ | khoảng 4.000 hồ sơ/giờ, vài hồ sơ/giây ở đỉnh ngắn hạn |
+| Chi phí tính liveness mỗi ngày (giả định đề) | 50.000 x 6 khung hình x 20 ms | khoảng 6.000 giây-lõi/ngày |
+| Hồ sơ vào hàng đợi duyệt tay thường ngày | 5% x 50.000 | khoảng 2.500 hồ sơ/ngày |
+| Hàng đợi khi tỉ lệ nghi vấn lên 30% trong chiến dịch | 30% x 50.000 | khoảng 15.000 hồ sơ/ngày nếu không lọc ở lớp rủi ro trước |
+
+Điểm số học phải nhấn: tải xử lý ảnh tính trung bình mỗi ngày trông nhỏ, nhưng hai phút đỉnh và các đợt tấn công gấp nhiều lần mới là thứ quyết định thiết kế — cần một pool xử lý tách cho luồng nghi vấn để video tấn công không nuốt hết năng lực của khách thật, và hàng đợi duyệt tay phải có thứ tự ưu tiên chứ không còn đủ sức xử lý theo kiểu đến trước duyệt trước.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Kẻ gian chuyển sang điện thoại thật đã mở quyền cao nhất | Lớp thiết bị yếu đi rõ rệt | Tổ hợp nhiều lớp, cụm thiết bị/IP và lịch sử thiết bị, không dựa vào một tín hiệu |
+| Nhà cung cấp liveness đổi mô hình làm điểm lệch đột ngột | Khách thật bị từ chối hàng loạt hoặc tấn công lọt qua | Chốt phiên bản mô hình theo hồ sơ, so sánh phân phối điểm theo giờ, rollback có sẵn trong phút |
+| Quên tắt chế độ tăng cường | Hàng đợi duyệt tay tắc cả cuối tuần | Thời hạn tự tắt, báo cáo khách thật bị ảnh hưởng, người bật chịu trách nhiệm tắt |
+| Dữ liệu chip đánh cắp bị phát lại nguyên vẹn | NFC đạt nhưng người mở hồ sơ là kẻ gian | Ràng buộc NFC với đối chiếu mặt và nguồn khung hình, không duyệt chỉ vì NFC đạt |
+| Khách thật dùng máy cũ bị lớp thiết bị đánh dấu oan | Tỉ lệ bỏ hồ sơ tăng ở nhóm khách này | Tín hiệu thiết bị chỉ cộng điểm rủi ro, có đường step-up thay vì từ chối thẳng |
+
+### Giám sát
+- Tỉ lệ hồ sơ theo từng tín hiệu: máy giả lập, nguồn khung hình lệch, điểm liveness từng dải, NFC đạt/không — tách theo cụm thiết bị và dải IP.
+- Tỉ lệ khách thật được duyệt tự động ở chế độ thường và tỉ lệ bị đẩy lên hàng đợi ở chế độ tăng cường, theo giờ.
+- Tuổi hồ sơ trong hàng đợi duyệt tay theo nhóm lý do và điểm rủi ro.
+- Phân phối điểm liveness theo phiên bản mô hình để phát hiện lệch đột ngột của nhà cung cấp.
+
+### Ví dụ đời thực
+Một ngân hàng số ghi nhận trong một buổi tối khoảng 900 hồ sơ có điểm liveness rất cao nhưng đều đến từ một dải IP và có khoảng thời gian khung hình đều bất thường như video phát lại. Đội rủi ro đối chiếu thấy các máy này thiếu tín hiệu cảm biến đi kèm và bút ký nguồn không liên tục — dấu hiệu của video deepfake được tiêm qua camera ảo từ máy giả lập, dùng dữ liệu CCCD đã đánh cắp. Thay vì siết ngưỡng toàn cục, ngân hàng bật chế độ tăng cường chỉ cho cụm thiết bị/IP đó: bắt buộc NFC, đẩy toàn bộ vào hàng đợi duyệt tay theo điểm rủi ro, đồng thời giữ luồng thường cho khách cũ. Trong đêm đó hồ sơ thuộc cụm nghi vấn bị chặn gần hết, tỉ lệ khách thật vào hàng đợi chỉ tăng nhẹ ở các giờ cao điểm, và chế độ tăng cường được tắt sáng hôm sau khi cụm tấn công im lặng.
+
+### Trả lời mẫu khi phỏng vấn
+Em chia tấn công eKYC thành hai nhóm khác nhau hẳn. Nhóm trình diễn là đưa ảnh in hay màn hình trước camera thật thì liveness thụ động về kết cấu đánh trúng. Nhóm nguy hiểm hơn là tiêm, khi kẻ gian bỏ qua camera và nhét video deepfake thẳng vào ứng dụng qua máy giả lập, lúc đó deepfake còn làm đúng cả thử thách quay đầu nên chỉ kiểm nội dung là không đủ. Em phòng thủ bốn lớp: kiểm chứng thiết bị do hệ điều hành cấp, SDK ký nguồn khung hình ngay tại camera kèm cảm biến, liveness và đối chiếu mặt ở máy chủ, và chip NFC có chữ ký số. Em nói rõ NFC chỉ chứng minh dữ liệu thẻ đúng do đơn vị phát hành cấp và không bị sửa, chứ không tự chứng minh người mở hồ sơ là chủ thẻ nếu dữ liệu chip bị đánh cắp, nên phải ràng buộc với khuôn mặt và nguồn khung hình. Khi phát hiện cụm tấn công, em bật chế độ tăng cường theo cụm thiết bị/IP trong phút, đẩy hồ sơ rủi ro cao vào hàng đợi duyệt theo thứ tự rủi ro, có người bật tắt và thời hạn tự tắt, để khách thật không bị tắc theo.
+
+> Senior tip: câu hỏi production sắc nhất của eKYC không phải mô hình liveness nào mạnh nhất, mà là khung hình selfie đến từ đâu và kẻ gian tiêm video thẳng vào ứng dụng thì hệ thống biết bằng gì. Bốn lớp gồm thiết bị, nguồn khung hình, nội dung khuôn mặt và chip NFC có ràng buộc lẫn nhau mới chặn được cả trình diễn lẫn tiêm; còn deepfake thời gian thực làm đúng thử thách cử động thì phải nói thẳng là một lớp đơn độc không đủ, và chế độ tăng cường theo cụm có thời hạn tự tắt là thứ giữ khách thật không chết theo khi đang bị tấn công.`,
+  followups: [
+    'Kẻ gian dùng điện thoại thật đã mở quyền cao nhất và cài camera ảo: lớp kiểm chứng thiết bị còn bắt được dấu vết nào ngoài tín hiệu máy giả lập?',
+    'Dữ liệu chip NFC của nạn nhân bị đánh cắp và đọc được từ trước: vì sao NFC đạt vẫn không đủ để duyệt, và bạn ràng buộc NFC với người mở hồ sơ bằng các lớp nào?',
+    'Chế độ tăng cường bật nhầm cả cuối tuần làm tỉ lệ khách thật vào hàng đợi tăng gấp 4: bạn phát hiện, nới lỏng theo cụm nào và ai chịu trách nhiệm tắt?',
+    'Deepfake thời gian thực làm đúng thử thách quay đầu theo lệnh ngẫu nhiên: lớp nào trong bốn lớp vẫn có cơ hội chặn, và quyết định cuối cùng dựa trên tổ hợp tín hiệu nào?',
+    'Nhà cung cấp mô hình liveness cập nhật phiên bản làm điểm số lệch đột ngột: bạn phân biệt lỗi mô hình với đợt tấn công thật bằng tín hiệu nào trước khi đổi ngưỡng?'
+  ],
+  related: ['sd-095', 'sd-073']
 }
 ];
 
