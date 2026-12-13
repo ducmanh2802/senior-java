@@ -11546,4 +11546,536 @@ Một ngân hàng hư cấu bắt đầu chuyển kênh số từ monolith J2EE 
     { type: 'doc', title: 'Strangler Fig Application', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' }
   ]
 }
+,
+{
+  id: 'banking-157',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Bạn thiết kế pipeline nhận market data feed từ sở cho một công ty chứng khoán số: luồng giá liên tục có thể mất gói, lặp hoặc sai thứ tự — ingest, sequence number, snapshot, gap-fill, chuẩn hoá và phát cho nhiều service thế nào, độ trễ mục tiêu là bao nhiêu?',
+  a: `**Tóm tắt:** Market data feed (luồng dữ liệu thị trường: giá, khối lượng sở gửi liên tục về) được coi là **không đáng tin theo mặc định**: nối hai đường dự phòng, mỗi tin gắn {{sequence number}} (số thứ tự tăng dần) để phát hiện mất/lặp/sai thứ tự, sai thì xin bổ sung (gap-fill) hoặc xin ảnh chụp toàn trạng thái (snapshot), chuẩn hoá rồi mới phát vào Kafka theo từng mã. Tiêu chí sống còn là **phát hiện được sự cố trong vài giây và không bao giờ âm thầm dùng số liệu cũ** — bảng giá phải có dấu hiệu stale (dữ liệu bị coi là cũ khi đứt luồng) thay vì đứng yên như giá thật.
+
+### Thuật ngữ cần nắm trước
+- **Tick (nhịp giá)**: một tin cập nhật giá/khối lượng tại một thời điểm. Ví dụ tick của mã ABC lúc 09:15:03 giá 25.400, khối lượng khớp 1.200 cổ phiếu.
+- **Sequence number (số thứ tự)**: số tăng dần 1, 2, 3… do bên gửi đánh cho từng tin trên **một kênh (channel)**. Giống số trang của một cuốn sổ giao hàng: trang 45 đến trước trang 44 thì biết có tin bị sắp xếp sai hoặc mất.
+- **Snapshot (ảnh chụp toàn bộ)**: bản mô tả trạng thái đầy đủ tại một thời điểm, ví dụ toàn bộ sổ lệnh tại số thứ tự 10.000. Giống ảnh chụp kho hàng thay vì nghe từng kiện hàng được nhập/xuất.
+- **Gap-fill (lấp lỗ hổng)**: khi thấy số thứ tự nhảy từ 10.000 lên 10.013, chủ động xin sở gửi lại các tin 10.001–10.012 còn thiếu.
+- **Kafka (hệ thống hàng đợi sự kiện)**: một kho sự kiện bền, nhiều service cùng đọc lại. Hãy tưởng tượng bảng thông báo ở trung tâm thương mại: một tin dán lên, mọi quầy đều đọc được theo nhịp của mình.
+- **Partition (phân vùng)**: Kafka chia một chủ đề (topic) thành nhiều phân vùng chạy song song. Trong một phân vùng, thứ tự được giữ nguyên.
+
+~~~seq
+title: Nhan feed tu so toi cac service
+actors: SoGD | Ingest | Kafka | BangGia | Nen
+SoGD -> Ingest: 2 duong A va B, danh so thu tu tung kenh
+Ingest -> Ingest: loc trung, sap xep lai, phat hien gap so
+Ingest --> SoGD: xin gap-fill hoac xin snapshot
+Ingest -> Kafka: chuan hoa, khoa phan vung theo ma CK
+Kafka --> BangGia: gia moi de day len app
+Kafka --> Nen: tick khoi lenh de gom nen
+note SoGD..Nen: Dut luong thi danh dau stale, khong gia vo realtime
+~~~
+
+### Từng bước của pipeline
+**Bước 1 — Kết nối hai đường độc lập (đường chính và đường dự phòng A/B).** Hai đường phải đi qua hai tuyến mạng khác nhau thì đứt một tuyến còn đường kia. Có hai cách nối: chủ–dự (chỉ một đường hoạt động, đứt thì chuyển sang đường còn lại) hoặc chạy song song cả hai đường; cách nào cũng phải ghi nhận thời điểm tin cuối cùng của từng kênh, và khi cả hai cùng gửi thì dùng số thứ tự để loại tin trùng, không cộng dồn hai lần.
+
+**Bước 2 — Đếm số thứ tự và xử lý ba lỗi kinh điển.** Mỗi kênh duy trì biến {{expectedSeq}} (số thứ tự mong đợi):
+- Tin đến có số đúng mong đợi: xử lý, tăng mong đợi lên 1.
+- Tin đến có số **nhỏ hơn** mong đợi: tin lặp (trùng) — bỏ qua, đếm chỉ số trùng.
+- Tin đến có số **lớn hơn** mong đợi: có lỗ hổng — đưa các tin đã tới vào bộ đệm sắp xếp lại trong một khoảng chờ ngắn (ví dụ 20–50 ms), đồng thời gửi yêu cầu gap-fill. Nếu đợi quá ngưỡng mà lỗ hổng vẫn còn, xin **snapshot** toàn trạng thái mới nhất rồi áp các tin sau snapshot lên trên (đây là cách khôi phục khi lỗ hổng không lấp được, thay vì đoán các tin đã mất).
+Nguyên tắc vàng: **chỉ phát dữ liệu đã liền mạch sau gap-fill/snapshot**. Phát nửa vời thì bảng giá và nến tự mâu thuẫn với nhau, khó truy vết hơn cả chậm vài giây.
+
+**Bước 3 — Chuẩn hoá (normalization): dịch về một ngôn ngữ chung.** Tin từ sở có thể dùng mã riêng, đơn vị riêng (giá nhân 1000 hay giá nguyên VND), thời gian của sở khác giờ máy nhận. Bước chuẩn hoá làm:
+- Ánh xạ mã sở sang mã nội bộ duy nhất (kèm sàn HOSE/HNX để tránh nhầm mã trùng tên).
+- Chuyển giá về {{BigDecimal}} bằng VND, khối lượng về số cổ phiếu (nhớ lô tối thiểu 100 cổ phiếu khi lệnh khớp, nhưng khối lượng thị trường hiển thị có thể lẻ lô giao dịch thoả thuận — không tự làm tròn).
+- Giữ **hai mốc thời gian**: thời gian của sở ({{exchangeTimestamp}}, dùng để xếp nến và tính độ trễ thật) và thời gian máy nhận ({{receiveTimestamp}}, dùng chẩn đoán mạng). Dùng lẫn lộn hai mốc này là nguồn lỗi xếp thứ tự kinh điển.
+- Gắn cờ chất lượng: tin từ snapshot, tin gap-fill, tin đã liền mạch hay chưa.
+
+**Bước 4 — Phát vào Kafka: khoá phân vùng (partition key) quyết định thứ tự và khả năng mở rộng.** Một topic {{market-data-ticks}} với khoá là mã chứng khoán: mọi tick của cùng một mã luôn vào **cùng một phân vùng** nên giữ đúng thứ tự trong mã đó, còn các mã khác nhau chạy song song trên nhiều phân vùng. Đánh đổi cần nói rõ khi phỏng vấn:
+- Partition key theo mã: thứ tự trong mã được bảo đảm, nhưng một mã siêu thanh khoản (nhiều tick/giây) có thể làm nghẽn riêng phân vùng của nó.
+- Chia topic theo sàn: cách ly sự cố tốt hơn (đứt HOSE không kéo HNX), ngược lại quản lý nhiều topic hơn.
+- Số phân vùng quyết định mức song song tối đa; tăng phân vùng sau này có thể đổi phân vùng của một mã, làm mất bảo đảm thứ tự trong mã như thiết kế ban đầu và gây điều phối lại consumer (rebalance), phải tính trước khi chạy thật.
+Consumer (bên đọc) mỗi service một nhịp riêng: bảng giá đọc nhanh nhất, bộ gom nến đọc đầy đủ, ghi lưu trữ đọc chậm cũng được — đây là lý do dùng hàng đợi thay vì gọi trực tiếp từng service.
+
+**Bước 5 — Đo độ trễ theo từng chặng thay vì một con số chung.** "Độ trễ mục tiêu" nên trả lời bằng ngân sách (latency budget) từng chặng, ví dụ mục tiêu nội bộ tự đặt trong mạng nội bộ:
+- Nhận tin và kiểm tra số thứ tự: dưới 5 ms (p99).
+- Chuẩn hoá và phát lên Kafka: thêm vài ms.
+- Từ Kafka tới service bảng giá sẵn sàng phát xuống ứng dụng: tổng từ lúc sở gửi tới lúc app thấy giá mới nằm trong khoảng vài trăm mili giây khi hệ thống khoẻ.
+Con số tuyệt đối chỉ là ví dụ minh hoạ; câu trả lời mạnh là **đo bằng mốc thời gian của sở trừ mốc máy nhận tại từng chặng và cảnh báo khi stale quá ngưỡng** (ví dụ cảnh báo đỏ nếu một mã không có tick mới quá vài giây trong giờ khớp lệnh liên tục — ngưỡng cụ thể tuỳ sàn và mức thanh khoản của mã).
+
+~~~java
+// Y tuong xu ly so thu tu tren mot kenh (channel)
+long expected = 10001;
+buffer.offer(tick); // cho vao bo dem sap xep ngan han
+if (tick.seq() == expected) { publishInOrder(); expected++; }
+else if (tick.seq() > expected) {
+    requestGapFill(expected, tick.seq() - 1); // xin bu cac tin thieu
+    markChannelDegraded(); // chua lien mach thi chua phat nua voi
+}
+~~~
+
+### Ví dụ đời thực
+Một công ty chứng khoán hư cấu gặp đợt mất gói lúc 14:07: kênh HOSE nhảy số thứ tự từ 482.310 lên 482.324, thiếu 13 tin. Bộ đệm chờ 50 ms không thấy bù nên hệ thống gửi gap-fill; sở trả đủ 13 tin sau 300 ms, bảng giá chỉ trễ thêm khoảng một phần ba giây và tiếp tục liền mạch. Hai tuần sau, một lần đứt hẳn đường chính: chuyển sang đường dự phòng mất 2 giây, ingest xin snapshot mới, áp các tick sau snapshot lên trên và đánh dấu khoảng đứt bằng chỉ số riêng thay vì giả vờ không có gì xảy ra. Nhờ có cờ chất lượng và mốc thời gian sở, vụ việc được truy vết chính xác đến từng tick thay vì phải đoán từ khiếu nại của khách.
+
+### Lỗi hay gặp
+- Chỉ nối một đường truyền duy nhất: đứt cáp là cả bảng giá chết, không có đường lui.
+- Phát tin ngay khi thấy lỗ hổng "cho nhanh": nến, bảng giá, lãi/lỗ tự mâu thuẫn lẫn nhau.
+- Dùng giờ máy nhận để gom nến thay giờ sở: mạng giật một cái là nến lệch phút.
+- Hàng đợi đệm không giới hạn: lỗ hổng lớn kéo dài làm phình bộ nhớ rồi sập tiến trình.
+- Một tin lỗi định dạng làm chết cả vòng lặp nhận: cần cách ly theo kênh/mã và đếm lỗi, không để một mã hỏng kéo sập toàn bộ.
+- Tin trùng từ hai đường A/B bị cộng khối lượng hai lần vào nến.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi feed từ sở là không đáng tin: nối hai đường độc lập, mỗi kênh đánh số thứ tự tăng dần, bên nhận duy trì số mong đợi. Tin lặp thì bỏ, tin sai thứ tự chờ ngắn trong bộ đệm rồi sắp lại, tin thiếu thì xin gap-fill, mất liền mạch dài thì xin snapshot rồi áp delta phía sau lên trên, và chỉ phát khi đã liền mạch. Sau chuẩn hoá — mã nội bộ, giá BigDecimal, giữ cả giờ sở lẫn giờ nhận — tôi phát vào Kafka với khoá phân vùng là mã chứng khoán để giữ thứ tự trong từng mã mà vẫn chạy song song giữa các mã. Tôi đo độ trễ từng chặng bằng giờ sở và cảnh báo stale khi vượt ngưỡng, hệ thống tự hạ xuống trạng thái dữ liệu cũ thay vì giả vờ realtime."
+
+> Senior tip: Khi bị đào sâu hãy nhấn hai ý: (1) thứ tự chỉ được bảo đảm **trong** một phân vùng/một kênh, đừng hứa thứ tự toàn cục; (2) bài toán khó không phải tốc độ mà là **phát hiện và khoanh vùng sự cố** — mỗi kênh phải tự báo tình trạng liên mạch của mình.
+
+> Cụm từ: Feed là luồng giá sở gửi liên tục. Sequence number là số thứ tự để phát hiện mất/lặp. Gap-fill là xin gửi lại đoạn thiếu. Snapshot là ảnh toàn trạng thái để khôi phục sau đứt quãng. Partition key theo mã giữ thứ tự trong mã. Stale là trạng thái dữ liệu cũ khi đứt luồng.`,
+  follow: [
+    'Đường dự phòng gửi trùng tick với đường chính: làm sao tránh cộng khối lượng hai lần vào nến?',
+    'Một mã thanh khoản cực cao làm nghẽn phân vùng Kafka của nó: bạn xử lý thế nào mà không phá vỡ thứ tự?',
+    'Snapshot đến trễ hơn cả các tick sau nó: thứ tự áp dụng snapshot và delta ra sao?'
+  ],
+  tags: ['market data', 'feed', 'sequence number', 'gap-fill', 'snapshot', 'Kafka', 'partition key', 'realtime']
+}
+,
+{
+  id: 'banking-158',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tổng hợp nến OHLC 1 phút, 5 phút, 1 ngày từ tick khớp lệnh thế nào: windowing, tick đến muộn, lưu trữ trên PostgreSQL và truy vấn biểu đồ nhanh ra sao, khi có điều chỉnh giá thì tính lại thế nào?',
+  a: `**Tóm tắt:** Mỗi **tick khớp lệnh** (một giao dịch đã khớp thật trên sở) thuộc về một cửa sổ thời gian cố định gọi là **bucket** (khoang chứa): nến 1 phút gom mọi tick trong cùng một phút thành Open giá đầu, High giá cao nhất, Low giá thấp nhất, Close giá cuối, Volume tổng khối lượng. Nến 5 phút và 1 ngày **không quét lại tick gốc** mà cộng dồn từ nến 1 phút. Tick đến muộn vẫn sửa được nến nếu nằm trong thời gian chờ cho phép (grace period), muộn hơn thì phát bản sửa có phiên bản; lưu trữ bằng bảng phân vùng theo thời gian và một chỉ mục khóa chính hợp nhất để biểu đồ đọc vài chục nến trong vài mili giây.
+
+### Thuật ngữ cần nắm trước
+- **OHLC**: bốn giá của một nến — Open (mở cửa, giá khớp đầu tiên trong khoang), High (cao nhất), Low (thấp nhất), Close (đóng cửa, giá khớp cuối cùng). Ví dụ nến 1 phút của mã ABC: mở 25.100, cao 25.600, thấp 25.000, đóng 25.450, khối lượng 48.300 cổ phiếu.
+- **Windowing (chia cửa sổ)**: cắt trục thời gian thành các khoang đều nhau, ví dụ phút 09:15:00–09:15:59. Mọi tick có giờ khớp lệnh rơi trong khoang đó thuộc về cùng một nến.
+- **Tumbling window (cửa sổ rơi)**: các khoang không chồng lấn và khít nhau như các ô lịch, khác cửa sổ trượt (sliding) chồng lấn.
+- **Late tick (tick đến muộn)**: tick của quá khứ đến sau khi nến đã được tính và có thể đã hiển thị. Ví dụ tick lúc 09:15:40 nhưng mạng tắc, 09:16:20 mới tới nơi.
+- **Watermark (mốc nước)**: mốc thời gian khẳng định "tick cũ hơn mốc này sẽ không đến nữa", dùng để đóng nến. Thực tế ta nới lỏng bằng thời gian chờ thêm.
+- **Rollup (cộng dồn)**: tính số lớn từ số nhỏ đã gom sẵn, như cộng tổng ngày từ tổng từng giờ thay vì đếm lại từng khách.
+
+~~~flow
+title: Tu tick khop lenh den nen cac khung thoi gian
+dir: TB
+tick[Tick khop lenh tu feed] -> bucket1[Gom theo khoang 1 phut]
+bucket1 -> grace{Tick muon qua han cho?}
+grace -> store1[(Nen 1 phut)]
+grace -> corr[Bai sua co phien ban]
+store1 -> roll5[Gom 5 nen 1p thanh 1 nen 5p]
+store1 -> roll1d[Gom cac nen 1p thanh nen ngay]
+store1 -> chart[API bieu do]
+roll5 -> chart
+roll1d -> chart
+~~~
+
+### Cách tính từng bước
+**Bước 1 — Gán tick vào khoang theo giờ khớp lệnh của sở**, không theo giờ máy nhận (mạng giật là nến lệch phút). Công thức khoang 1 phút là làm tròn xuống đầu phút: tick 09:15:40 thuộc khoang bắt đầu 09:15:00.
+
+**Bước 2 — Cập nhật nến đang hình thành bằng một phép cộng dồn duy nhất.** Với mỗi tick đến đúng hẹn:
+- Open: chỉ gán khi là tick đầu tiên của khoang, các tick sau không đổi Open.
+- High/Low: lấy max/min của giá cũ và giá tick.
+- Close: luôn ghi đè bằng giá tick mới nhất (theo giờ khớp lệnh, không theo thứ tự đến).
+- Volume: cộng dồn khối lượng tick.
+Điểm dễ sai nhất: Close phải là tick **muộn nhất theo giờ khớp lệnh** trong khoang, không phải tick đến cuối cùng theo mạng. Tick muộn về giá cũ đến sau không được ghi đè Close mới hơn.
+
+**Bước 3 — Xử lý tick đến muộn bằng hai tầng.** Nếu tick muộn nhưng vẫn trong thời gian chờ cho phép (ví dụ đóng nến trễ 10–30 giây sau khi khoang kết thúc, tuỳ mức tải): cập nhật thẳng nến, phát lại bản nến đã sửa cho biểu đồ. Nếu muộn hơn nữa (đứt luồng rồi bù hàng loạt, hoặc tick khôi phục từ snapshot): nến đã đóng và có thể đã được khách nhìn thấy — khi đó ghi bản sửa kèm **số phiên bản (version)** tăng dần và phát sự kiện hiệu chỉnh; ứng dụng nhận version cao hơn thì thay nến cũ. Không bao giờ âm thầm sửa lịch sử đã hiển thị mà không có tín hiệu.
+
+**Bước 4 — Cộng dồn lên khung lớn thay vì tính lại từ tick.** Nến 5 phút có Open là Open của nến 1 phút đầu tiên trong nhóm, Close là Close của nến 1 phút cuối cùng, High/Low là max/min của 5 nến con, Volume là tổng. Logic này giống hệt ở mọi tầng nên viết một hàm gom từ danh sách nến con. Đây chính là ý tưởng **rollup kiểu TimescaleDB** (một tiện ích mở rộng cho PostgreSQL tự duy trì bảng tổng hợp liên tục): thay vì cài tiện ích, ta tự duy trì các bảng tổng hợp bằng job/stream — nguyên lý như nhau, khác ở chỗ ai vận hành.
+
+~~~java
+// Gom mot danh sach nen con thanh mot nen cha (dung cho moi tang)
+Candle rollup(List<Candle> parts) {
+    Candle out = new Candle();
+    out.open = parts.get(0).open;                    // mo cua cua nen con dau
+    out.close = parts.get(parts.size() - 1).close;   // dong cua o cua nen con cuoi
+    out.high = parts.stream().mapToLong(c -> c.high).max().orElse(0);
+    out.low = parts.stream().mapToLong(c -> c.low).min().orElse(0);
+    out.volume = parts.stream().mapToLong(c -> c.volume).sum();
+    return out;
+}
+~~~
+
+### Lưu trữ và truy vấn nhanh trên PostgreSQL
+- **Bảng phân vùng theo thời gian (partition by range)**: mỗi tháng một phân vùng riêng. Câu hỏi biểu đồ thường chỉ đọc vài tháng gần nhất, cơ sở dữ liệu bỏ qua các phân vùng cũ — giống tủ hồ sơ chia theo năm, tìm năm nay không phải lật cả kho.
+- **Khoá chính hợp nhất (symbol, timeframe, bucket_start)**: một nến là duy nhất theo bộ ba này. Ghi lại (replay tick cũ, job chạy lại) dùng upsert theo khoá này nên chạy bao nhiêu lần kết quả vẫn một — đây là tính **idempotent** (chạy lại không nhân đôi).
+- **Không cần chỉ mục phụ trùng cột**: chỉ mục của khoá chính (symbol, timeframe, bucket_start) đã phục vụ đúng mẫu truy vấn biểu đồ — lấy N nến gần nhất của một mã ở một khung thời gian theo thứ tự giảm dần (PostgreSQL duyệt ngược được chỉ mục B-tree), nên không tạo thêm chỉ mục (symbol, timeframe, bucket_start desc) trùng nội dung.
+- **Nến đang hình thành** (phút hiện tại chưa đóng) không nằm yên trong bảng: tính trong bộ nhớ/Redis và hợp nhất khi đọc, hoặc ghi đè nhẹ mỗi vài giây. Đừng ghi database mỗi tick — tốn kết nối mà không ai đọc tần suất đó.
+- Giá lưu dạng số nguyên đơn vị nhỏ nhất hoặc {{BigDecimal}} nhất quán, tránh float làm sai lịch sử giá.
+
+### Khi có điều chỉnh giá (corporate action)
+Doanh nghiệp chia cổ tức, phát hành thêm, chia tách cổ phiếu làm giá lịch sử "nhảy bậc" không phải do thị trường. Biểu đồ thường hiển thị dãy giá **đã điều chỉnh** để đường giá liên tục. Cách xử lý đúng:
+- Giữ nguyên nến gốc (giá thật đã khớp) làm nguồn sự thật; tính dãy điều chỉnh là một lớp dẫn xuất (derived) có version của chính sách điều chỉnh.
+- Khi có sự kiện điều chỉnh, tính lại các nến bị ảnh hưởng từ ngày hiệu lực trở về trước bằng hệ số điều chỉnh, ghi bản mới, đánh dấu lại bộ nhớ đệm biểu đồ.
+- Tuyệt đối không nhân hệ số trực tiếp lên dữ liệu tick gốc: lần điều chỉnh sau sẽ nhân chồng lần trước và không quay lui được.
+
+### Ví dụ đời thực
+Một công ty chứng khoán hư cấu vận hành gom nến bằng stream đọc Kafka. Lúc 10:03 mạng chập chờn, 340 tick của phút 09:58 đến muộn 25 giây — tất cả nằm trong thời gian chờ nên nến 09:58 được sửa ngay và biểu đồ cập nhật không giật. Một lần khác, đường feed đứt 4 phút rồi bù hàng loạt: phần lớn tick muộn phát **bản sửa có phiên bản** cho 4 nến đã đóng, ứng dụng thay thế theo version và ghi sự kiện trong nhật ký vận hành. Truy vấn biểu đồ 500 nến ngày của một mã trên bảng phân vùng theo tháng đo được ở mức vài mili giây vì chỉ đọc đúng các phân vùng chứa khoảng thời gian cần lấy (khoảng hai năm phân vùng tháng đối với 500 nến ngày), thay vì quét toàn bộ lịch sử tick gốc vốn đếm bằng hàng trăm triệu dòng.
+
+| Cách gom | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Tính từ tick gốc mỗi lần mở biểu đồ | Đơn giản, luôn đúng tuyệt đối | Chậm dần theo lịch sử, không chịu nổi giờ cao điểm |
+| Gom 1 phút rồi rollup lên | Đọc nhanh, ghi nhẹ, tính lại rẻ | Phải xử lý tick muộn và bản sửa có phiên bản |
+| Tính bằng tiện ích Timescale | Ít code tự viết | Thêm phụ thuộc vận hành và khó tuỳ biến nghiệp vụ riêng |
+
+### Lỗi hay gặp
+- Dùng giờ máy nhận thay giờ sở khi gán khoang: nến lệch phút ngay khi mạng giật.
+- Close lấy tick đến sau cùng thay vì tick muộn nhất theo giờ khớp lệnh.
+- Ghi database mỗi tick cho nến đang hình thành: cạn bể kết nối lúc cao điểm.
+- Replay tick mà không upsert theo khoá nến: khối lượng bị cộng trùng.
+- Nhân hệ số điều chỉnh thẳng lên dữ liệu gốc: sai không quay lui được.
+- Khoá nến ngay đầu phút mới mà không có thời gian chờ tick muộn: biểu đồ hay "nhảy số" sửa lại gây mất niềm tin.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi gom nến 1 phút từ tick khớp lệnh theo giờ của sở, mỗi tick cập nhật open chỉ khi đầu khoang, high low bằng max min, close bằng tick muộn nhất theo giờ sở, volume cộng dồn. Tick muộn trong thời gian chờ thì sửa thẳng nến và phát lại, muộn hơn thì phát bản hiệu chỉnh có số phiên bản để app thay thế thay vì âm thầm đổi lịch sử. Nến 5 phút và nến ngày tôi rollup từ nến 1 phút chứ không quét lại tick gốc. Lưu trữ trên PostgreSQL bằng bảng phân vùng theo tháng với khoá chính gồm mã, khung thời gian và mốc khoang, ghi upsert idempotent để replay không nhân đôi. Giá điều chỉnh tôi giữ lớp dẫn xuất riêng trên dữ liệu gốc, tính lại có phiên bản khi có sự kiện doanh nghiệp."
+
+> Senior tip: Câu đào sâu hay gặp là "tick muộn sửa nến đã đóng thì khách đang nhìn biểu đồ thấy gì?" — trả lời mạnh là bản sửa có phiên bản phát xuống app, app thay thế có dấu hiệu, và nhật ký vận hành ghi lại để đối chiếu; im lặng sửa lịch sử mới là lỗi nghiêm trọng.
+
+> Cụm từ: Tick là giao dịch đã khớp thật. Bucket là khoang thời gian chứa tick. OHLC là mở, cao nhất, thấp nhất, đóng của nến. Grace period là thời gian chờ tick muộn. Rollup là cộng nến nhỏ thành nến lớn. Idempotent là chạy lại không đổi kết quả.`,
+  follow: [
+    'Tick muộn đến sau khi nến đã đóng và có khách đang xem biểu đồ: app hiển thị và thay thế thế nào?',
+    'Chia tách cổ phiếu làm giá lịch sử nhảy bậc: bạn tính dãy đã điều chỉnh mà không phá dữ liệu gốc ra sao?',
+    'Replay toàn bộ tick hôm qua để chạy lại hệ thống gom nến: làm sao không cộng trùng khối lượng?'
+  ],
+  tags: ['OHLC', 'nến', 'windowing', 'tick muộn', 'rollup', 'PostgreSQL partition', 'corporate action']
+}
+,
+{
+  id: 'banking-159',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giá nhảy liên tục, làm sao tính lãi/lỗ và giá trị danh mục realtime cho khoảng 1 triệu tài khoản: push hay pull, chỉ tính cho người đang online, cache giá và giá vốn bình quân, tính chính xác bằng BigDecimal thế nào?',
+  a: `**Tóm tắt:** Không bao giờ tính lại cả 1 triệu tài khoản mỗi tick giá. Tách phần **tĩnh** (số cổ phiếu nắm giữ, giá vốn bình quân — chỉ đổi khi khớp lệnh) khỏi phần **động** (giá thị trường). Giá mới nhất của từng mã nằm trong bộ nhớ dùng chung, chỉ tính lãi/lỗ cho tài khoản đang mở app và đang nhìn mã đó (pull có chọn lọc + chỉ mục ngược mã→người xem), khống chế tần suất cập nhật hiển thị. Tiền thật luôn tính bằng {{BigDecimal}} với quy ước làm tròn nhất quán, và số hiển thị realtime là ước tính có mốc thời gian, số chốt chính xác thuộc về đối soát cuối ngày.
+
+### Thuật ngữ cần nắm trước
+- **Danh mục (portfolio)**: toàn bộ tài sản một tài khoản nắm giữ: tiền mặt cộng các vị thế cổ phiếu.
+- **Vị thế (position)**: số cổ phiếu đang nắm của một mã, ví dụ nắm 5.000 cổ phiếu ABC.
+- **Giá vốn bình quân (average cost)**: giá mua trung bình có trọng số của các lần mua còn lại. Mua 1.000 cổ phiếu giá 20.000 rồi mua thêm 1.000 giá 24.000 thì giá vốn là 22.000.
+- **Lãi/lỗ chưa thực hiện (unrealized P&L)**: lãi trên số đang nắm tính theo giá thị trường hiện tại, chưa bán nên chưa thành tiền thật. Công thức: (giá thị trường − giá vốn) × số lượng.
+- **Lãi/lỗ đã thực hiện (realized P&L)**: lãi chốt khi bán, tính trên giá vốn của phần đã bán, là con số vào sổ sách.
+- **BigDecimal**: kiểu số thập phân chính xác của Java, ví dụ 0.1 cộng 0.2 bằng đúng 0.3. Kiểu {{double}} là số nhị phân xấp xỉ nên cấm dùng cho tiền.
+
+~~~flow
+title: Tinh lai lo chi cho nguoi dang xem
+dir: TB
+feed[Feed gia tu so] -> priceCache[(Gia moi nhat tung ma)]
+priceCache -> calc[May tinh lai lo]
+viewer[Dang ky xem danh muc theo ma] -> invIdx[Chi muc nguoc ma -> tai khoan dang xem]
+static1[So luong va gia von tinh san] -> calc
+invIdx -> calc
+calc -> throttle[Khong che tan suat gui xuong app]
+throttle -> app[App hien thi + moc thoi gian gia]
+~~~
+
+### Vì sao "tính lại tất cả mỗi tick" là cách nhanh nhất để sập
+Giả sử hệ thống nhận 5.000 tick mỗi giây và có 1 triệu tài khoản, trung bình mỗi tài khoản nắm 6 mã. Tính lại toàn bộ khi giá nhảy nghĩa là hàng chục triệu phép tính mỗi giây cộng thêm việc gửi kết quả cho 1 triệu người — trong đó phần lớn đang tắt app, gửi cũng không ai xem. Cái đắt không nằm ở phép nhân chia mà ở việc tính thừa và gửi thừa. Hai câu hỏi đúng phải là: **khi nào cần tính lại** và **tính cho ai**.
+
+### Cách làm từng bước
+**Bước 1 — Tách tĩnh và động.** Số lượng nắm giữ và giá vốn bình quân chỉ thay đổi khi có khớp lệnh, nạp/rút, sự kiện doanh nghiệp. Phần này được tính và lưu ngay trong giao dịch khớp lệnh (cách tính giá vốn ở dưới), không tính lại từ lịch sử giao dịch mỗi lần xem. Giá thị trường là phần động duy nhất thay đổi theo tick.
+
+**Bước 2 — Giữ bảng giá mới nhất trong bộ nhớ dùng chung.** Một service đọc feed duy trì ánh xạ mã → giá khớp gần nhất kèm mốc thời gian của sở (thường đọc qua Kafka hoặc bộ nhớ chia sẻ nhanh). Mọi phép tính lãi/lỗ đều đọc từ đây, không truy vấn cơ sở dữ liệu mỗi lần đổi giá. Giá nào quá cũ (ngoài giờ giao dịch, mã không thanh khoản) phải mang theo mốc thời gian để hiển thị trung thực là giá đóng cửa hôm qua.
+
+**Bước 3 — Chỉ tính cho người đang online và đang xem.** Ba mức lọc chồng nhau:
+- **Pull khi mở màn hình**: khách mở trang danh mục mới tính, thay vì hệ thống chủ động tính sẵn cho mọi người.
+- **Chỉ mục ngược theo mã**: duy trì ánh xạ mã → các tài khoản đang mở màn hình liên quan tới mã đó (đăng ký khi mở, huỷ khi đóng/đổi màn hình). Giá mã ABC nhảy thì chỉ những người đang xem ABC hoặc xem danh mục có ABC mới được tính lại.
+- **Khống chế tần suất (throttle)**: dù giá nhảy 10 lần mỗi giây, mỗi người tối đa nhận cập nhật hiển thị vài lần mỗi giây (ví dụ mỗi 250–500 ms gom một lần), vì mắt người không đọc kịp nhanh hơn và mạng cũng đỡ tải. Đây là đánh đổi độ tươi của số hiển thị so với tải hệ thống — nói rõ khi phỏng vấn.
+
+**Bước 4 — Giá vốn bình quân tính khi nào và thế nào.** Khi khớp lệnh mua: giá vốn mới = (giá vốn cũ × số lượng cũ + giá mua × số lượng mua) / tổng số lượng. Khi bán: giá vốn của phần còn lại **giữ nguyên** (phương pháp bình quân gia quyền phổ biến), lãi đã thực hiện = (giá bán − giá vốn bình quân) × số lượng bán. Tính tại thời điểm phát sinh giao dịch và lưu xuống, để phần tĩnh phía trên luôn sẵn sàng. Lưu ý nghiệp vụ: FIFO (bán phần mua trước nhất) cho kết quả lãi khác bình quân — hệ thống chọn một phương pháp nhất quán và ghi rõ, không đổi tuỳ tiện.
+
+**Bước 5 — Chính xác số học.** Giá cổ phiếu Việt Nam có độ lẻ riêng theo sàn (tick size — bước giá nhỏ nhất), tiền tính bằng đồng lẻ. Quy tắc an toàn:
+- Giá và tiền dùng {{BigDecimal}} với {{scale}} (số chữ số thập phân) cố định theo loại dữ liệu; phép chia giá vốn phải chỉ rõ chế độ làm tròn (thường là {{HALF_UP}}) và giữ độ lẻ nhất quán xuyên suốt, tránh mỗi nơi một kiểu.
+- Số lượng cổ phiếu là số nguyên (lệnh thường thường theo lô 100, trừ phiên lô lẻ và giao dịch thoả thuận; vị thế cũng có thể lẻ sau sự kiện doanh nghiệp) — dùng kiểu số nguyên cho số lượng, BigDecimal chỉ cho giá trị tiền.
+- Cộng dồn nhiều vị thế: cộng bằng BigDecimal rồi làm tròn một lần ở cuối theo quy tắc hiển thị, tránh làm tròn từng bước gây lệch một đồng tích luỹ.
+
+~~~java
+// Lãi chưa thực hiện của một vị thế, tính bằng BigDecimal
+BigDecimal unrealizedPnl(Position p, BigDecimal marketPrice) {
+    // (gia thi truong - gia von) x so luong dang nam
+    return marketPrice.subtract(p.avgCost())
+        .multiply(BigDecimal.valueOf(p.quantity()));
+}
+// Giá vốn bình quân cập nhật khi mua thêm (chia có làm tròn rõ ràng)
+BigDecimal newAvg = oldCost.multiply(qty(old))
+    .add(buyPrice.multiply(qty(buy)))
+    .divide(qty(old).add(qty(buy)), 4, RoundingMode.HALF_UP);
+~~~
+
+### Push vs pull: bảng trade-off để trả lời phỏng vấn
+- **Ăn sẵn (push)**: hệ thống tính và gửi chủ động. Ưu: số trên màn hình luôn tươi. Nhược: tính và gửi cho cả người đang ngủ, tốn tài nguyên nhất lúc thị trường sôi động nhất — đúng lúc hệ thống cần rảnh rang nhất.
+- **Kéo về khi cần (pull)**: khách mở màn hình mới tính. Ưu: tải theo số người thật đang xem. Nhược: lần đầu mở màn hình có độ trễ tính toán (giảm bằng việc cache phần tĩnh thật kỹ).
+- **Lai (thực tế chọn)**: pull khi mở màn hình + push có chọn lọc cho người đang xem mã đó, kèm khống chế tần suất. Đây là đáp án senior: không chọn một cực đoan.
+
+### Ví dụ đời thực
+Một công ty chứng khoán hư cấu có 1 triệu tài khoản nhưng giờ cao điểm chỉ khoảng 60.000 người mở app đồng thời, và trong số đó khoảng 8.000 người đang mở màn hình danh mục có mã vừa nhảy giá ở một giây căng thẳng. Hệ thống thiết kế ban đầu tính lại toàn bộ danh mục mỗi tick khiến CPU service giá tăng vọt lúc 10:15 và độ trễ bảng giá bị kéo theo. Sau khi chuyển sang chỉ mục ngược + throttle 300 ms mỗi người, lượng phép tính giảm khoảng 50 lần, CPU về mức an toàn, còn người dùng vẫn thấy số lãi/lỗ nhấp nháy với tần suất mắt nhìn kịp. Số tiền hiển thị ghi kèm "giá lúc 10:15:03" và màn hình ghi rõ đây là ước tính realtime, số chính thức chốt sau phiên — tránh khiếu nại kiểu "lúc nãy app báo lãi 12 triệu sao cuối ngày chỉ còn 11,8".
+
+### Lỗi hay gặp
+- Dùng double cho tiền và giá: sai số tích luỹ, đối soát cuối ngày lệch một đồng liên tục.
+- Mỗi module tự chọn một kiểu làm tròn: tổng danh mục không bằng tổng từng vị thế.
+- Tính lại toàn bộ khi giá nhảy và gửi cho mọi người: sập đúng lúc thị trường nóng nhất.
+- Cache giá không kèm mốc thời gian: khách nhìn giá hôm qua tưởng giá hôm nay.
+- Quên tính lại giá vốn sau sự kiện doanh nghiệp (chia cổ phiếu thưởng): lãi/lỗ sai hàng loạt dù mã không đổi giá.
+- Hiển thị số ước tính realtime như số tiền thật đã chốt, không ghi mốc thời gian và tính chất ước lượng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách danh mục thành phần tĩnh và phần động: số lượng và giá vốn bình quân tính tại lúc khớp lệnh và lưu xuống, giá thị trường là phần duy nhất đổi theo tick. Tôi duy trì giá mới nhất của từng mã trong bộ nhớ, và chỉ tính cho tài khoản đang mở app bằng chỉ mục ngược từ mã tới người xem, kèm khống chế tần suất gửi xuống để mắt đọc kịp và hệ thống không quá tải. Khi mua thêm tôi tính lại giá vốn bình quân có trọng số, khi bán phần còn lại giữ nguyên giá vốn và lãi đã thực hiện chốt tại lúc bán. Mọi phép tính tiền dùng BigDecimal với scale và chế độ làm tròn cố định, số lượng dùng số nguyên. Số hiển thị realtime là ước tính kèm mốc giờ giá, số chính xác chốt ở đối soát cuối ngày."
+
+> Senior tip: Điểm ghi dấu senior là câu "1 triệu tài khoản không có nghĩa là 1 triệu phép tính mỗi giây" — quy mô thật cần tính là số người đang xem tại một thời điểm, và con số đó nhỏ hơn vài chục lần. Nói thêm việc khống chế tần suất hiển thị để bảo vệ hệ thống lúc thị trường sôi động sẽ rất thuyết phục.
+
+> Cụm từ: Unrealized P&L là lãi chưa chốt theo giá thị trường. Giá vốn bình quân là giá mua trung bình có trọng số. Push là hệ thống chủ động gửi. Pull là khách mở mới tính. BigDecimal là số thập phân chính xác cho tiền. Throttle là khống chế tần suất cập nhật.`,
+  follow: [
+    'Giá mã ABC nhảy 10 lần mỗi giây: người đang xem danh mục nhận cập nhật với tần suất nào và vì sao?',
+    'Khách mua thêm cùng một mã ở hai mức giá rất khác nhau: giá vốn bình quân và lãi đã thực hiện khi bán một phần tính thế nào?',
+    'Nhảy giá đúng lúc sự kiện doanh nghiệp chia cổ phiếu: giá vốn và số lượng phải điều chỉnh thế nào để lãi/lỗ không vỡ?'
+  ],
+  tags: ['P&L', 'danh mục', 'realtime', 'giá vốn bình quân', 'BigDecimal', 'push vs pull', 'cache giá']
+}
+,
+{
+  id: 'banking-160',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Tính sức mua realtime cho tài khoản chứng khoán: công thức tiền mặt, tiền bán chờ về, sức mua ký quỹ trừ hold ra sao, cache và mất hiệu lực khi nào, xử lý race khi hai lệnh đặt cùng lúc để không vượt sức mua?',
+  a: `**Tóm tắt:** Sức mua (buying power — số tiền tối đa được phép đặt lệnh mua ngay lúc này) là một con số bị nhiều sự kiện kéo đi kéo lại liên tục: đặt lệnh, khớp lệnh, huỷ lệnh, giá dao động làm đổi giá trị tài sản thế chấp, tiền về. Nguồn sự thật nằm ở cơ sở dữ liệu với phép trừ nguyên tử có điều kiện; bản sao trong Redis chỉ để hiển thị nhanh và phải mất hiệu lực (invalidate) đúng các sự kiện trên. Race hai lệnh cùng lúc được chặn bằng câu lệnh cập nhật có điều kiện "chỉ trừ nếu còn đủ" trong một giao dịch — kiểm tra rồi mới trừ bằng hai thao tác riêng lẻ là cách chắc chắn vượt sức mua.
+
+### Thuật ngữ cần nắm trước
+- **Sức mua**: hạn mức mua tối đa tại thời điểm hiện tại. Ví dụ tài khoản có 100 triệu tiền khả dụng, không vay ký quỹ, thì sức mua là 100 triệu.
+- **Hold (tạm giữ)**: khi đặt lệnh mua, tiền được đánh dấu giữ lại cho lệnh đó, chưa bị trừ hẳn nhưng không dùng cho lệnh khác (cơ chế chi tiết xem banking-085).
+- **Tiền bán chờ về**: tiền từ lệnh **bán** đã khớp nhưng chưa đến ngày tiền thật sự về tài khoản (chu kỳ thanh toán T+2, xem banking-085). Chính sách từng công ty quyết định có cho dùng trước hay không — công thức dưới đây minh hoạ một chính sách, hệ số cụ thể lấy theo quy định nội bộ.
+- **Ký quỹ (margin)**: vay tiền của công ty chứng khoán để mua vượt số tiền có sẵn, dựa trên tài sản thế chấp (cổ phiếu đang nắm). Sức mua ký quỹ phụ thuộc giá trị thế chấp và tỷ lệ vay cho phép (chi tiết xem banking-086).
+- **Invalidate (vô hiệu hoá cache)**: xoá bản sao trong bộ nhớ đệm để lần đọc sau lấy số mới từ gốc, thay vì cố cập nhật từng trường.
+- **Race condition (điều kiện đua)**: hai thao tác chạy song song xen nhau khiến kết quả sai. Ví dụ hai người cùng đọc số dư 100 triệu rồi cùng trừ 60 triệu.
+
+~~~seq
+title: Hai lenh dat cung luc tranh suc mua
+actors: App | PreTrade | DB | Cache
+App -> PreTrade: lenh mua A 60 trieu
+App -> PreTrade: lenh mua B 60 trieu
+PreTrade -> DB: cap nhat co dieu kien tru hold neu con du
+DB --> PreTrade: A thanh cong, B that bai vi thieu
+PreTrade -> Cache: xoa ban sao, doc lai so moi
+PreTrade --> App: A duoc chap nhan, B bi tu choi kem so du
+note App..Cache: Khong tin cache khi dat lenh that, luon kiem tra o DB
+~~~
+
+### Công thức sức mua (minh hoạ một chính sách)
+Sức mua tại một thời điểm = tiền mặt khả dụng (đã trừ hold cho lệnh mua chưa khớp) + hệ số × tiền bán chờ về (nếu chính sách cho dùng) + sức mua ký quỹ còn trống − nghĩa vụ đã phát sinh (phí/phạt nếu có). Hold đã nằm trong phép trừ để ra số dư khả dụng nên không trừ lại lần nữa.
+
+Ví dụ số học: tài khoản có tổng tiền mặt 80 triệu, đang bị hold 15 triệu cho lệnh mua treo nên tiền mặt khả dụng còn 65 triệu; đã bán cổ phiếu hôm qua chờ về 50 triệu, chính sách công ty cho dùng 50% thành phần này (hệ số 0,5) nên cộng 25 triệu; hạn mức ký quỹ còn trống 30 triệu. Sức mua = 65 + 25 + 30 = 120 triệu. Ba chỗ luôn bị đào sâu:
+- Hệ số thành phần là **chính sách nội bộ**, không phải hằng số thị trường: có công ty không cho dùng tiền bán chờ về chút nào, có công ty cho dùng toàn bộ với điều kiện tài khoản đủ điều kiện. Khi phỏng vấn phải nói rõ công thức đi kèm "theo chính sách công ty" chứ không khẳng định một con số cho mọi nơi.
+- Sức mua ký quỹ thay đổi theo giá cổ phiếu thế chấp: giá sụt thì sức mua co lại ngay cả khi không có lệnh mới (liên hệ margin call ở banking-086) — đây là lý do sức mua là số realtime chứ không phải số tĩnh tính một lần cuối ngày.
+- Phí giao dịch, thuế và lãi ký quỹ phát sinh làm mòn sức mua dần theo thời gian.
+
+### Ba chiến lược chống race khi hai lệnh cùng lúc
+Giả sử sức mua còn 100 triệu, hai lệnh mua 60 triệu đến gần như cùng mili-giây trên hai máy chủ khác nhau.
+- **Khoá dòng (pessimistic, SELECT … FOR UPDATE)**: giao dịch đầu khoá dòng tài khoản, giao dịch hai phải chờ; chờ xong đọc số mới và bị từ chối đúng. Chắc chắn đúng nhưng tài khoản bị giữ khoá ngắn/lâu tuỳ điểm, tải cao thì hàng đợi khoá dài ra. Đúng kỹ thuật, đánh đổi bằng độ trễ.
+- **Cập nhật nguyên tử có điều kiện (cách nên chọn làm chốt chặn cuối)**: một câu lệnh duy nhất "trừ hold nếu số dư khả dụng vẫn lớn hơn hoặc bằng số tiền lệnh" — cơ sở dữ liệu tự đảm bảo nguyên tử trong một lệnh. Lệnh thắng cập nhật được 1 dòng, lệnh thua cập nhật 0 dòng và bị từ chối kèm số dư hiện tại. Không cần khoá lộ rõ ra code ứng dụng, không có cửa sổ đọc-rồi-trừ.
+- **Khoá lạc quan theo phiên bản (optimistic locking)**: đọc kèm số phiên bản, khi ghi kiểm tra phiên bản chưa đổi, đổi thì thử lại. Hợp khi tranh chấp thấp; lúc thị trường nóng nhiều lần thử lại chồng chất thì cách có điều kiện ở trên đơn giản và dự đoán được hơn.
+Redis có thể làm chốt chặn nhanh bằng kịch bản nguyên tử (ví dụ Lua: kiểm tra và trừ trong một bước chạy đơn trên một luồng) để từ chối sớm phần lớn lệnh sai mà không chạm cơ sở dữ liệu, nhưng lớp chốt cuối vẫn phải là cơ sở dữ liệu — vì Redis mất dữ liệu hoặc lệch với gốc thì hậu quả là tiền thật. Nói vậy khi phỏng vấn sẽ cho thấy phân tầng đúng.
+
+~~~sql
+-- Chot chan cuoi o DB: chi tru hold khi phan suc mua dung duoc cho lenh nay con du (mot lenh nguyen tu)
+-- Vi du coi available_cash la luong suc mua dung duoc; lenh dung ca ky quy/tien cho ve duoc phep dung truoc thi dieu kien va phep tru phai ap tren tong cac thanh phan do, khong chi tren available_cash
+UPDATE accounts
+SET available_cash = available_cash - 60000000,
+    hold_cash = hold_cash + 60000000,
+    version = version + 1
+WHERE account_id = :acc AND available_cash >= 60000000;
+-- So dong duoc cap nhat = 1: lenh duoc chap nhan. = 0: tu choi, doc lai so du de bao khach.
+~~~
+
+### Cache, mất hiệu lực và nhất quán
+Thiết kế hai lớp rõ ràng:
+- **Gốc sự thật (DB)**: mọi sự kiện đổi tiền đều ghi xuống đây trong giao dịch kèm trạng thái lệnh. Kiểm tra sức mua tại thời điểm **đặt lệnh thật luôn đọc/kiểm tra ở gốc** theo phép cập nhật có điều kiện phía trên, không tin cache.
+- **Bản sao hiển thị (Redis)**: khoá theo tài khoản, chỉ để màn hình đặt lệnh hiển thị số nhanh. Sau mỗi sự kiện (đặt lệnh, khớp, huỷ, tiền về, giá thế chấp đổi làm sức mua ký quỹ đổi, nạp/rút), chủ động **xoá khoá** đó — lần xem tiếp theo lấy số tươi từ gốc rồi mới nạp lại cache. Quy tắc vàng: chỉ xoá sau khi giao dịch gốc đã commit. Xoá trước commit có thể khiến lần đọc kế tiếp nạp lại số cũ chưa gồm giao dịch sắp commit vào cache; cập nhật cache bằng số chưa commit còn nguy hiểm hơn, vì giao dịch rollback sẽ để lại trong cache một con số không tồn tại ở DB.
+Số hiển thị vì vậy có độ trễ nhỏ so với gốc; đặt lệnh thật vẫn được bảo vệ bởi chốt chặn ở DB. Khi tranh chấp, thông báo từ chối phải kèm sức mua hiện tại đọc từ gốc để khách hiểu vì sao lệnh bị từ chối thay vì một lỗi chung chung.
+
+### Lỗi hay gặp
+- Kiểm tra sức mua bằng cache hiển thị rồi mới trừ ở DB bằng hai bước rời: cửa sổ đua mở ra đúng lúc hai lệnh cùng đến.
+- Cập nhật cache trước khi giao dịch commit: rollback để lại số sai cho mọi lần xem sau.
+- Quên mất hiệu lực cache khi giá cổ phiếu thế chấp sụt: sức mua ký quỹ hiển thị cao hơn thực tế, lệnh khớp xong mới phát hiện thiếu tiền.
+- Retry đặt lệnh gửi lại tạo hold hai lần cho cùng một ý định mua: phải gắn khoá idempotent theo định danh lệnh của khách (xem banking-082) để gửi lại không giữ tiền trùng.
+- Chỉ trừ tiền gốc lệnh mà quên ước lượng phí/thuế: lệnh sát hạn mức khớp xong âm tiền.
+- Từ chối lệnh sai sức mua bằng thông báo lỗi chung chung không kèm số dư: khách gọi tổng đài khiếu nại đúng lúc cao điểm.
+
+### Ví dụ đời thực
+Một công ty chứng khoán hư cấu có sức mua hiển thị tính bằng cache cập nhật theo sự kiện đặt/huỷ nhưng quên sự kiện giá thế chấp. Một buổi sáng thị trường giảm mạnh, hàng nghìn tài khoản ký quỹ nhận sức mua hiển thị cao hơn thực tế 15–20%; lệnh đặt vẫn được lớp kiểm tra trước giao dịch ở DB chặn đúng nên không âm tiền, nhưng tổng đài nhận bão khiếu nại "app báo còn sức mua mà lệnh bị từ chối". Vụ việc được xử lý bằng cách đưa biến động giá thế chấp của các mã đang nắm vào danh sách sự kiện mất hiệu lực cache và đặt ngưỡng cảnh báo theo tỷ lệ lệnh bị từ chối do sức mua. Bài học: **chốt chặn đúng ở DB cứu được tiền, nhưng cache hiển thị sai vẫn phá niềm tin** — hai lớp phải được thiết kế tử tế như nhau.
+
+### Trả lời mẫu khi phỏng vấn
+"Sức mua là số động: tiền mặt khả dụng (đã trừ hold của lệnh treo) cộng phần tiền bán chờ về theo chính sách công ty cộng sức mua ký quỹ còn trống, trừ các nghĩa vụ đã phát sinh. Tôi để cơ sở dữ liệu là gốc sự thật và chặn race bằng một câu cập nhật nguyên tử có điều kiện là chỉ trừ hold khi số dư còn đủ, lệnh thua cập nhật 0 dòng thì từ chối kèm số dư thật. Redis chỉ là bản sao hiển thị, xoá sau mỗi sự kiện đặt, khớp, huỷ, tiền về hay giá thế chấp đổi, và đặt lệnh thật không bao giờ tin vào cache. Tôi cũng gắn khoá idempotent theo lệnh của khách để gửi lại không giữ tiền hai lần, và tính cả phí ước lượng vào sức mua cần có."
+
+> Senior tip: Khi bị hỏi "khóa dòng hay optimistic", trả lời hay nhất là thừa nhận đánh đổi rồi chốt bằng phép cập nhật có điều kiện ở DB làm chốt cuối, Redis Lua chỉ để từ chối sớm; đồng thời nhấn mạnh mất hiệu lực cache theo sự kiện giá thế chấp — chỗ hay bị quên nhất trong thiết kế thật.
+
+> Cụm từ: Sức mua là hạn mức mua ngay lúc này. Hold là tiền tạm giữ cho lệnh treo. Invalidate là xoá bản cache để đọc lại số tươi. Race là hai thao tác cùng lúc tranh một số dư. Cập nhật có điều kiện là lệnh SQL chỉ trừ khi còn đủ tiền.`,
+  follow: [
+    'Hai lệnh 60 triệu cùng đến khi sức mua còn 100 triệu trên hai máy chủ: từng bước nào thắng, lệnh nào thua và khách thấy gì?',
+    'Giá cổ phiếu thế chấp sụt mạnh làm sức mua ký quỹ co lại: cache hiển thị xử lý ra sao mà không báo số cao hơn thực tế?',
+    'Khách bấm đặt lệnh hai lần do mạng giật: làm sao hold chỉ bị trừ một lần cho cùng một ý định mua?'
+  ],
+  tags: ['sức mua', 'buying power', 'hold', 'race condition', 'atomic update', 'optimistic lock', 'cache invalidation', 'ký quỹ']
+}
+,
+{
+  id: 'banking-161',
+  topic: 'banking',
+  level: 'mid',
+  q: 'Bảng giá chậm đúng lúc ATO đầu phiên: bạn điều tra theo từng bước thế nào (metrics, thread dump, khoá DB, GC, connection pool), nguyên nhân hay gặp và xử lý ra sao? Kể như một sự cố thật có số liệu.',
+  a: `**Tóm tắt:** Bảng giá chậm lúc ATO (phiên khớp lệnh định kỳ đầu phiên, khi lượng lệnh dồn vào một thời điểm) hiếm khi là "mạng chậm" chung chung: điều tra đúng là đi từ triệu chứng đã đo được tới từng lớp — ứng dụng, tiến trình Java, cơ sở dữ liệu, hạ tầng — bằng bằng chứng chứ không đoán. Trình tự chuẩn: xác nhận phạm vi và mốc thời gian, xem biểu đồ độ trễ/lỗi theo lớp, moi nguyên nhân ở điểm nghẽn thực tế (khoá dòng, hết kết nối, GC dừng, gọi đồng bộ chậm), xử lý điểm nghẽn trước, đo lại sau. Cách kể sự cố có số liệu, có thời điểm, có việc đã làm theo thứ tự sẽ ghi điểm ở mọi vòng phỏng vấn.
+
+### Thuật ngữ cần nắm trước
+- **ATO**: giai đoạn khớp lệnh định kỳ quanh thời điểm mở cửa, trong đó lệnh của khách được gom lại rồi khớp một lượt. Lưu lượng dồn cục bộ vào vài phút đầu phiên — giống giờ cao điểm mở cửa siêu thị.
+- **Metrics (số đo vận hành)**: các chuỗi số theo thời gian như độ trễ p95/p99 (95%/99% yêu cầu nhanh hơn mốc này), tỷ lệ lỗi, độ dài hàng đợi.
+- **Thread dump (ảnh chụp luồng)**: bản chụp toàn bộ luồng của tiến trình Java đang làm gì tại một thời điểm. Nhiều bản chụp cách nhau vài giây cho thấy luồng kẹt ở đâu lặp lại.
+- **Connection pool (bể kết nối)**: số kết nối tới cơ sở dữ liệu dùng chung có giới hạn. Hết kết nối giống nhà vệ sinh công cộng chỉ có 3 phòng mà hàng chờ dài.
+- **GC pause (tạm dừng thu gom rác)**: trong các pha dừng, JVM tạm dừng các luồng ứng dụng để thu hồi các vùng nhớ đã chọn. Pause càng dài, yêu cầu đang xử lý càng bị treo lâu trong khoảng đó; các pha chạy song song với ứng dụng thì không dừng toàn bộ.
+- **DB lock / lock wait**: một câu lệnh giữ khoá dòng/bảng khiến câu lệnh khác phải đứng chờ. Chờ khoá lâu là chờ đợi vô hình không hiện ở CPU.
+
+~~~flow
+title: Quy trinh dieu tra bang gia cham luc ATO
+dir: TB
+sym[Xac nhan trieu chung va pham vi] -> met[So do theo lop: app, JVM, DB, ha tang]
+met -> hypo[Dat gia thuyet co bang chung]
+hypo -> fix[Dung diem nghenh da xac dinh]
+fix -> verify[Do lai cung chi so, cung khung gio]
+verify -> post[Post-mortem va phong ngua]
+~~~
+
+### Quy trình điều tra từng bước (trả lời theo thứ tự này khi phỏng vấn)
+**Bước 0 — Xác nhận triệu chứng bằng số, không bằng cảm giác.** Bảng giá chậm cho bao nhiêu phần trăm người dùng, bắt đầu lúc mấy giờ, p95 từ mức bình thường 300 ms lên bao nhiêu, có kèm lỗi 500 hay chỉ chậm. Ghi mốc thời gian bắt đầu vì mọi bằng chứng sau đều cắt theo mốc này. "Chậm lúc ATO" mà p95 chỉ tăng ở một tầng hiển thị khác với toàn hệ thống đứng — hai vụ khác nhau, xử lý khác nhau.
+
+**Bước 1 — Xem số đo theo từng lớp để khoanh vùng.**
+- Tầng ứng dụng: độ trễ theo endpoint bảng giá, tỷ lệ lỗi, số yêu cầu đang chờ.
+- Tiến trình Java: CPU, bộ nhớ heap, tần suất và thời lượng GC pause.
+- Cơ sở dữ liệu: truy vấn chậm nhất, phiên đang chờ khoá, số kết nối đang bận.
+- Hàng đợi/bộ đệm: độ trễ hàng đợi tin giá nếu bảng giá đọc qua stream.
+Tư duy: lớp nào xấu đi **trước** và xấu nhất tại mốc bắt đầu sự cố là nghi can chính. CPU thấp mà độ trễ cao thường nghĩa là đang chờ (chờ khoá, chờ kết nối, chờ một dịch vụ khác), không phải thiếu CPU.
+
+**Bước 2 — Lấy thread dump ở tiến trình đang chậm, hai ba bản cách nhau vài giây.** Đọc để trả lời: các luồng xử lý yêu cầu đang kẹt ở đâu? Nếu phần lớn nằm ở "chờ kết nối" thì nghi can là bể kết nối; nằm ở một lệnh SQL cụ thể thì moi lệnh đó ở DB; nằm ở chờ gọi dịch vụ ngoài thì moi tiếp tầng đó. Một bản chụp có thể là trùng hợp, ba bản giống nhau là bằng chứng.
+
+**Bước 3 — Kiểm tra cơ sở dữ liệu tại mốc sự cố.** Câu hỏi theo thứ tự: Có phiên nào giữ khoá quá lâu không (và thuộc job nào)? Truy vấn bảng giá có đang quét một bảng lớn vì thiếu chỉ mục không? Bể kết nối của ứng dụng có đang ở trạng thái dùng hết và hàng chờ dài không? Ba dấu hiệu này phân biệt ba nguyên nhân hoàn toàn khác nhau dù triệu chứng ngoài giống hệt nhau.
+
+**Bước 4 — Kiểm tra GC và tài nguyên tiến trình.** GC pause dài lặp lại mỗi phút trùng với các đợt chậm: heap gần đầy, đối tượng tạm sinh ra quá nhiều (ví dụ mỗi yêu cầu bảng giá tạo hàng loạt bản sao danh sách giá). Kiểm tra nhịp GC pause có khớp nhịp độ trễ tăng lên không — khớp là bằng chứng khá mạnh.
+
+**Bước 5 — Xử lý điểm nghẽn trước, tối ưu sau.** Thứ tự hành động trong sự cố: chặn nguồn gây nghẽn (huỷ/đánh dấu job báo cáo đang giữ khoá, đặt lại giới hạn truy vấn nặng), nới tạm dung lượng tại điểm nghẽn đã xác định (tăng bể kết nối trong giới hạn phía DB chịu được), rồi mới bàn sửa gốc lâu dài. Đừng tăng bể kết nối mù quáng khi gốc là truy vấn quét bảng: thêm kết nối chỉ làm DB nghẽn nặng hơn.
+
+### Bảng triệu chứng → nghi can → bằng chứng cần lấy
+| Dấu hiệu tại mốc sự cố | Nghi can | Bằng chứng xác nhận |
+|---|---|---|
+| Hàng chờ kết nối dài, CPU ứng dụng thấp | Hết bể kết nối hoặc chờ khoá DB | Số kết nối active/await ở đỉnh; phiên giữ khoá ở DB |
+| GC pause dài đúng nhịp độ trễ tăng | Rò rỉ bộ nhớ hoặc sinh đối tượng quá nhiều | Nhật ký GC, biểu đồ heap |
+| Một truy vấn SQL chiếm phần lớn thời gian chờ | Thiếu chỉ mục, quét bảng giá toàn lịch sử | Nhật ký truy vấn chậm, kế hoạch thực thi |
+| Độ trễ tăng đều mọi endpoint kể cả không đụng DB | GC, CPU bão hoà, hoặc mạng | Thread dump, CPU theo tiến trình |
+| Chỉ bảng giá chậm, các màn khác bình thường | Đường đọc giá riêng: cache hết hạn hàng loạt, hàng đợi tin | Tỷ lệ cache miss, độ trễ hàng đợi |
+
+### Sự cố mẫu kể bằng số liệu (để phỏng vấn kể lại theo mẫu này)
+Một công ty chứng khoán hư cấu, ATO lúc 09:00: trong 6 phút đầu phiên, độ trễ p95 của trang bảng giá tăng từ 320 ms lên 4,8 giây, tỷ lệ yêu cầu phải thử lại tăng lên 9%, tổng đài bắt đầu nhận cuộc gọi. Điều tra theo trình tự: CPU ứng dụng chỉ ở mức 35% nên loại trừ thiếu CPU. Bể kết nối của service bảng giá đạt 50/50 với hàng chờ khoảng 120 yêu cầu. Ở phía PostgreSQL, một job báo cáo nội bộ chạy lúc 09:02 khoá bảng điểm cuối ngày bằng lệnh dựng lại bảng (TRUNCATE) trong một giao dịch dài để tổng hợp số liệu hôm trước — job này bình thường chạy đêm nhưng hôm đó bị trễ lịch và chồng vào ATO. Khoá ACCESS EXCLUSIVE của TRUNCATE xung đột với khoá đọc của lệnh SELECT, nên các yêu cầu bảng giá cần đọc cùng bảng bị xếp hàng chờ tới khi giao dịch chứa TRUNCATE kết thúc. Thread dump xác nhận các luồng xử lý bảng giá kẹt ở bước lấy kết nối/chờ truy vấn, khớp hoàn toàn với bức tranh khoá DB. Xử lý: hủy job báo cáo đang giữ khoá (chạy lại ngoài giờ sau khi có lịch điều phối), khoá được giải phóng, p95 về dưới 500 ms trong vòng 2 phút. Sửa gốc lâu dài: tách lịch job báo cáo ra khỏi cửa sổ ATO bằng điều phối có khoá theo giờ, thêm chỉ mục cho truy vấn bảng giá vốn đang quét lớn, và đặt cảnh báo khi thời gian chờ khoá vượt ngưỡng trong khung 08:45–09:15. Tổng thiệt hại: khoảng 9 phút bảng giá chậm đầu phiên, không mất lệnh vì đường đặt lệnh không dùng cùng bảng khoá đó.
+
+### Nguyên nhân hay gặp khác cần kể khi được đào sâu
+- **Cache hết hạn hàng loạt (cache stampede)**: mọi khoá giá cùng hết hạn đúng đầu phiên, ồ ạt truy vấn gốc cùng lúc. Phòng ngừa: làm tươi nền trước giờ cao điểm, dùng khoá chống trùng khi nạp lại.
+- **Truy vấn bảng giá quét lịch sử**: mỗi lần mở bảng giá lại join với giao dịch quá khứ; chữa bằng chỉ mục đúng mẫu truy vấn và cache giá nóng.
+- **Gọi đồng bộ xuống dịch vụ chậm**: bảng giá chờ một dịch vụ phụ trả lời mới hiển thị; chữa bằng timeout ngắn, dữ liệu dự phòng từ cache, tách đường hiển thị khỏi đường phụ trợ.
+- **GC pause do sinh đối tượng tạm quá nhiều lúc tải cao**: theo dõi heap và nhịp GC, giảm bản sao không cần thiết trong vòng lặp nóng.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi bảng giá chậm lúc ATO tôi điều tra theo lớp bằng số đo tại đúng mốc bắt đầu: trước hết xác nhận p95 và tỷ lệ lỗi, rồi đối chiếu CPU, GC, bể kết nối, khoá cơ sở dữ liệu và độ trễ hàng đợi. CPU thấp mà độ trễ cao thì tôi nghi ngờ đang chờ, lấy thread dump vài bản để xem luồng kẹt ở đâu, đồng thời kiểm tra ở DB có phiên giữ khoá hay truy vấn quét bảng nào không. Trong vụ tôi trực tiếp xử lý, nguyên nhân là job báo cáo giữ khoá đúng cửa sổ ATO khiến bảng giá xếp hàng chờ kết nối; tôi huỷ job đó, độ trễ về bình thường trong hai phút, rồi sửa gốc bằng điều phối lịch job, thêm chỉ mục và cảnh báo chờ khoá trong cửa sổ đầu phiên. Bài học rút ra là xử lý điểm nghẽn đã xác định bằng bằng chứng trước, tối ưu sau, và không bao giờ nới bể kết nối mù khi chưa biết gốc."
+
+> Senior tip: Nhà tuyển dụng không cần bạn nhớ hết mọi nguyên nhân — họ nghe cách bạn **loại trừ bằng bằng chứng theo thứ tự**. Kể sự cố bằng mốc thời gian, con số trước/sau, và một câu "tôi đã loại trừ X vì bằng chứng Y" sẽ phân biệt ứng viên senior với ứng viên chỉ liệt kê nguyên nhân thuộc lòng.
+
+> Cụm từ: ATO là phiên khớp định kỳ đầu phiên. Thread dump là ảnh chụp các luồng đang làm gì. Connection pool là bể kết nối dùng chung có giới hạn. GC pause là khoảng dừng dọn bộ nhớ. Lock wait là thời gian đứng chờ khoá của người khác.`,
+  follow: [
+    'CPU thấp nhưng bảng giá chậm 5 giây: bạn nghi ngờ điều gì đầu tiên và lấy bằng chứng nào để xác nhận?',
+    'Thread dump cho thấy phần lớn luồng chờ kết nối DB: gốc có thể là thiếu kết nối hay truy vấn giữ khoá, phân biệt thế nào?',
+    'Sự cố xử lý xong trong 9 phút: bạn làm gì trong tuần tiếp theo để ATO tuần sau không lặp lại?'
+  ],
+  tags: ['sự cố', 'ATO', 'bảng giá', 'thread dump', 'GC', 'connection pool', 'DB lock', 'metrics', 'điều tra']
+}
+,
+{
+  id: 'banking-162',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Thiết kế đối soát cuối ngày (EOD) ba bên giữa hệ thống core của công ty chứng khoán với dữ liệu khớp lệnh của sở và trung tâm lưu ký: batch idempotent, phát hiện lệch, quy trình xử lý lệch và báo cáo thế nào?',
+  a: `**Tóm tắt:** Đối soát cuối ngày (EOD — end of day) ba bên là bài kiểm tra tiền thật quan trọng nhất ngày của công ty chứng khoán: lệnh đã khớp trên sở phải khớp với sổ lệnh nội bộ, và vị thế/tiền thanh toán tại trung tâm lưu ký phải khớp với core. Thiết kế đúng gồm **nạp dữ liệu vào vùng đệm (staging) theo lượt chạy có định danh**, chuẩn hoá về một khuôn chung, ghép khớp theo khoá nghiệp vụ có quy tắc dung sai rõ ràng, phân loại và xếp hàng từng lệch (break) kèm tuổi của lệch, xử lý lệch qua bút toán có kiểm duyệt — không sửa tay sổ sách — và chốt ngày bằng báo cáo có chữ ký số liệu. Chạy lại cả lượt phải cho kết quả y hệt (idempotent) vì file đến muộn/trùng/hỏng là chuyện thường ngày.
+
+### Thuật ngữ cần nắm trước
+- **Core (hệ thống lõi)**: hệ thống ghi sổ chính của công ty chứng khoán — quản lý tài khoản, vị thế, tiền. Mọi số sách chính thức nằm ở đây (gốc ý tưởng giống core banking ở ngân hàng).
+- **Sở giao dịch (HOSE/HNX)**: nơi lệnh của mọi công ty được khớp với nhau. Dữ liệu khớp lệnh từ sở là nguồn "sự thật phía thị trường" cho việc đã khớp hay chưa.
+- **Trung tâm lưu ký (TTLK, đơn vị kiểu VSDC)**: nơi giữ chứng khoán và thực hiện thanh toán bù trừ: ai có bao nhiêu cổ phiếu, tiền chuyển cho ai vào ngày T+2 (xem banking-085).
+- **Đối soát (reconciliation)**: đem hai nguồn độc lập cùng ghi một sự thật ra so từng dòng để tìm **break (điểm lệch)**.
+- **Staging (vùng đệm)**: khu vực nhận dữ liệu thô của lượt chạy, tách khỏi sổ chính để dữ liệu hỏng không làm bẩn sổ sách.
+- **Run-id (định danh lượt chạy)**: mã duy nhất của một lần chạy đối soát theo ngày nghiệp vụ và nguồn dữ liệu, dùng để chạy lại an toàn.
+- **Tài khoản treo / suspense (hàng đợi chờ xử lý)**: tài khoản kỹ thuật giữ tạm các khoản chưa rõ để lệch không len vào số chính thức trong lúc điều tra.
+
+~~~flow
+title: Oi soat cuoi ngay ba ben cho chung khoan
+dir: TB
+core[(Core cong ty: lenh, vi the, tien)] -> chuan[Chuan hoa va nap staging]
+exch[(Du lieu khop lenh cua so)] -> chuan
+depo[(So lieu luu ky va thanh toan)] -> chuan
+chuan -> match[May ghep khop theo khoa nghiep vu]
+match -> ok[Khop: danh dau va khoa]
+match -> brk[Break: xep hang co phan loai]
+brk -> fix[Xu ly co kiem duyet maker-checker]
+fix -> report[Bao cao chot ngay co chu ky]
+ok -> report
+~~~
+
+### Thiết kế batch idempotent: chạy lại không bao giờ nhân đôi
+**Bước 1 — Tiếp nhận dữ liệu theo phiên, không theo cảm giác.** Mỗi nguồn giao một tập dữ liệu của ngày nghiệp vụ kèm định danh phiên (ngày + số phiên của file/bản ghi nhận) và dấu băm kiểm tra nội dung. Hệ thống ghi nhận phiên đã nạp rồi (cùng định danh và dấu băm) thì **từ chối nạp trùng**; file gửi lại y hệt là chuyện bình thường và phải vô hại, còn file sửa đổi là một phiên mới có tham chiếu thay thế phiên cũ chứ không bị coi là trùng.
+
+**Bước 2 — Nạp vào staging theo lượt chạy.** Toàn bộ dữ liệu của một lượt đối soát nằm gọn trong một lượt chạy gắn run-id. Cách thực thi an toàn và dễ giải thích khi phỏng vấn: lượt chạy mới tạo môi trường staging riêng theo run-id (hoặc gắn cột run-id lên mọi dòng), nạp xong mới chạy ghép khớp. Chạy lại cùng ngày = tạo lượt mới thay thế lượt cũ về mặt kết quả công bố, không cộng dồn lên sổ. File hỏng một phần (thiếu cột, sai định dạng) bị từ chối nguyên phiên trước khi vào staging — không bao giờ xử lý nửa vời rồi tự đoán phần thiếu.
+
+**Bước 3 — Chuẩn hoá về khuôn chung.** Ba nguồn dùng ba ngôn ngữ khác nhau: mã chứng khoán theo mã sở, số tiền có thể theo đồng hay nghìn đồng, thời gian theo múi/giờ riêng. Chuẩn hoá gồm ánh xạ mã, quy tiền về đồng nguyên bằng BigDecimal, quy thời điểm về cùng múi giờ và cùng định dạng, gắn định danh giao dịch dùng chung để ghép. Mọi chuyển đổi đều ghi lại quy tắc đã áp dụng theo phiên bản, để một năm sau vẫn trả lời được "hôm đó hoá ra số này lệch vì quy tắc phiên bản nào".
+
+**Bước 4 — Chạy đối soát nội bộ trước, đối ngoại sau.** Trình tự bắt buộc: core tự mâu thuẫn với chính nó (sổ lệnh nội bộ với vị thế và tiền) phải sạch trước khi đối chiếu với sở, giống nguyên tắc hai bên ở ngân hàng. Lệch nội bộ chưa xử lý thì không được che bằng cách khớp may rủi với dữ liệu bên ngoài.
+
+### Ghép khớp và dung sai: chỗ quyết định chất lượng hệ thống
+- **Chân sở (core ↔ sở)**: ghép từng lệnh khớp theo định danh khớp lệnh dùng chung. Khối lượng và giá phải khớp chính xác; tiền khớp suy ra từ giá × khối lượng cộng phí/thuế theo biểu phí đã công bố. Dung sai tiền nếu có chỉ ở mức làm tròn một đồng theo quy tắc đã ghi, không dung sai tuỳ tiện phần trăm.
+- **Chân lưu ký (core ↔ trung tâm lưu ký)**: đối chiếu vị thế theo mã và tiền thanh toán tới hạn T+2: vị thế đầu ngày cộng tổng mua trừ tổng bán trong ngày, cộng/trừ biến động do sự kiện doanh nghiệp và chuyển khoản chứng khoán, phải bằng vị thế lưu ký cuối ngày; tiền phải trả/nhận bù trừ phải khớp.
+- **Ba bên cùng khớp**: một giao dịch chỉ thật sự "sạch" khi cả ba chân nhất trí. Tổng ba nguồn khớp từng mã nhưng lệch từng tài khoản vẫn phải bị bắt bởi ghép ở mức giao dịch/tài khoản — đây là ý hay bị đào sâu ở vòng lead.
+Kết quả ghép chia ba nhóm: khớp sạch (khóa lại, không sửa nữa), khớp có điều chỉnh đã biết (sự kiện doanh nghiệp, phí điều chỉnh — khớp theo quy tắc riêng có ghi), break chờ xử lý.
+
+### Phân loại break và quy trình xử lý lệch
+| Loại break | Ví dụ | Hướng xử lý chuẩn |
+|---|---|---|
+| Thiếu một bên | Sở có khớp, core không có | Truy vết lệnh gốc, bổ sung ghi nhận có kiểm duyệt nếu khớp thật |
+| Số lượng/giá lệch | Khối lượng lệch 100 cổ phiếu (đúng một lô) | Kiểm tra khớp một phần, lệnh sửa/huỷ, giao dịch thoả thuận riêng |
+| Tiền lệch | Giá khớp đúng nhưng tiền lệch phí | Đối chiếu biểu phí và thời điểm áp dụng biểu phí mới |
+| Trùng | Cùng một khớp lệnh xuất hiện hai lần ở một nguồn | Loại trùng theo định danh, truy nguồn gửi trùng |
+| Đến muộn | Khớp của ngày T xuất hiện trong file T+1 | Ghi nhận ở kỳ đúng ngày giao dịch, không dời sang ngày nhận file |
+
+Quy trình xử lý chuẩn có bốn đặc tính:
+1. **Mỗi break có chủ sở hữu và hạn chót theo tuổi**: lệch mới xử lý trong ngày, lệch quá hạn ngưỡng (ví dụ quá 1 ngày nghiệp vụ) tự động leo cấp lên trưởng ca và vào báo cáo điều hành. Tuổi của lệch là chỉ số vận hành quan trọng nhất, không phải chỉ số lượng lệch.
+2. **Tiền treo nằm ở tài khoản suspense, không nằm lơ lửng**: trong lúc điều tra, khoản chưa rõ được giữ ở tài khoản kỹ thuật có đối chiếu riêng cuối ngày; sổ chính không bị sửa lén để khớp tạm.
+3. **Mọi bút toán điều chỉnh qua maker-checker (người lập — người duyệt, xem banking-026)** kèm chứng từ truy ngược về break gốc. Không ai vừa điều tra vừa tự duyệt khoản của mình.
+4. **Đóng ngày có cổng kiểm soát**: không được chốt ngày khi còn break thuộc nhóm bắt buộc xử lý trước thanh toán; break được phép mang sang hôm sau phải có danh sách tường minh, có hạn xử lý và chữ ký chấp nhận của cấp có thẩm quyền.
+
+### Báo cáo và bằng chứng kiểm toán
+Báo cáo chốt ngày tối thiểu gồm: tỷ lệ khớp theo ngày và theo chân đối soát, số break theo loại kèm tuổi, danh sách break mang sang hôm sau kèm cam kết xử lý, tổng tiền đang treo ở tài khoản suspense, và xác nhận run-id/phiên dữ liệu đã dùng. Toàn bộ dữ liệu thô của ba nguồn, quy tắc ghép theo phiên bản và quyết định xử lý từng break được lưu thành hồ sơ kiểm toán — khi cơ quan quản lý hoặc kiểm toán hỏi "vì sao ngày 12/6 số này được chấp nhận", hệ thống phải trả lời bằng chứng, không bằng trí nhớ của nhân viên trực.
+
+### Ví dụ đời thực
+Một công ty chứng khoán hư cấu xử lý khoảng 1,8 triệu giao dịch khớp một ngày cao điểm. Đợt đối soát một ngày nọ cho tỷ lệ khớp tự động 99,92%, còn lại 1.437 break tự động phân loại: 61% là khớp đến muộn từ sở (bổ sung trong file sửa ngay tối đó, tự khớp khi nạp lại), 23% lệch phí do biểu phí vừa thay đổi giữa ngày và core áp dụng nhầm thời điểm hiệu lực, 9% trùng lặp phía file sở gửi hai lần, 7% còn lại phải điều tra tay. Ba break nhóm thiếu một bên được truy ra là lệnh đã khớp nhưng tin xác nhận kẹt ở hàng đợi lúc 10:40; tiền tương ứng được giữ ở tài khoản suspense và ghi bổ sung có kiểm duyệt trước giờ chốt. Nhờ danh sách break mang sang hôm sau chỉ còn 14 break có hạn xử lý rõ ràng, thanh toán T+2 vào sáng ngày T+2 diễn ra đúng hẹn. Bài học vận hành được ghi vào quy trình: biểu phí đổi phải có hiệu lực theo mốc giờ niêm yết và đối soát tự kiểm tra bàn cờ phí trước giờ khớp đầu tiên của ngày áp dụng.
+
+### Đánh đổi thiết kế cần nói ở vòng lead
+- **Đối soát trong ngày liên tục (streaming) vs cuối ngày (batch)**: streaming phát hiện lệch sớm để cứu khách trong ngày nhưng vận hành phức tạp và dễ nhiễu khi dữ liệu chưa chốt; thực tế tốt là đối soát trong ngày ở mức chỉ báo sớm cộng đối soát cuối ngày chính thức làm chốt sổ. Nói rõ cả hai lớp sẽ cho thấy tư duy vận hành thật.
+- **Ghép cứng chính xác tuyệt đối vs dung sai**: dung sai làm giảm break giả nhưng che giấu break thật; nguyên tắc là dung sai chỉ cho làm tròn đã định nghĩa trước, mọi dung sai khác đều thành break.
+- **Tự động sửa theo rule vs xử lý tay**: rule tự động chỉ áp cho các loại đã biết chắc chắn và có nhật ký; mọi thứ không chắc đi vào hàng đợi người xử lý — tự động sửa tiền thật theo phỏng đoán là rủi ro kiểm toán lớn nhất.
+
+### Lỗi hay gặp
+- Chạy batch cộng dồn thẳng vào bảng kết quả: chạy lại lần hai là nhân đôi hoặc mất dấu vết lần đầu.
+- Nhận nửa file hỏng rồi ghép với dữ liệu thiếu: break giả hàng loạt che mất break thật.
+- Chỉ đối soát tổng theo mã rồi bỏ qua mức tài khoản: tổng đẹp, khách sai tiền.
+- Sửa tay trực tiếp trên core để "cho khớp": mất chứng từ, vỡ kiểm toán, lần sau không truy được.
+- Không có hạn xử lý và tuổi của break: hàng đợi lệch phình âm thầm nhiều tuần.
+- Không ghi phiên bản quy tắc ghép và biểu phí: một tháng sau không ai giải thích được vì sao hôm đó khớp theo cách đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế đối soát cuối ngày ba bên thành một batch idempotent theo lượt chạy: dữ liệu của sở, lưu ký và core được tiếp nhận theo phiên có định danh và dấu băm, nạp vào staging riêng của lượt, từ chối file hỏng nguyên phiên, chuẩn hoá về một khuôn chung rồi mới ghép. Thứ tự là đối soát nội bộ core trước, sau đó ghép từng khớp lệnh với sở theo định danh khớp và ghép vị thế tiền thanh toán với lưu ký, chỉ giao dịch khớp cả ba chân mới coi là sạch. Break được phân loại, có chủ sở hữu và hạn theo tuổi, tiền chưa rõ nằm ở tài khoản suspense và mọi điều chỉnh qua maker-checker. Chốt ngày bằng báo cáo gồm tỷ lệ khớp, break tồn đọng theo tuổi và danh sách mang sang hôm sau có chữ ký chấp nhận, toàn bộ kèm hồ sơ kiểm toán. Chạy lại một ngày tạo lượt mới thay thế kết quả cũ chứ không cộng dồn."
+
+> Senior tip: Ở vòng lead, câu ghi điểm nhất là: "Đối soát không phải job báo cáo mà là **cổng kiểm soát tiền thật** — ngày không được phép chốt khi còn break bắt buộc, và mọi con số được chấp nhận đều phải truy ngược về chứng từ của ba bên." Thêm tuổi của break là chỉ số điều hành quan trọng nhất thường khiến ban tuyển dụng kỹ thuật gật đầu.
+
+> Cụm từ: EOD là chốt sổ cuối ngày. Staging là vùng đệm tách khỏi sổ chính. Run-id là định danh lượt chạy để chạy lại an toàn. Break là dòng lệch giữa hai nguồn. Suspense là tài khoản kỹ thuật giữ tiền chưa rõ. Maker-checker là tách người lập và người duyệt.`,
+  follow: [
+    'File khớp lệnh của sở đến muộn sang ngày T+1 và bị gửi trùng: batch xử lý thế nào để không nhân đôi và vẫn ghi đúng ngày giao dịch?',
+    'Tổng ba bên khớp theo từng mã nhưng từng tài khoản có lệch bù nhau: thiết kế ghép của bạn bắt được điểm này ở đâu?',
+    'Còn 3 break tiền lớn lúc gần giờ chốt ngày và đến hạn thanh toán vào sáng ngày T+2: bạn quyết định chốt ngày hay dừng, và báo cáo gì?'
+  ],
+  tags: ['đối soát', 'EOD', 'reconciliation', 'ba bên', 'sở giao dịch', 'lưu ký', 'idempotent batch', 'break', 'suspense']
+}
 );
