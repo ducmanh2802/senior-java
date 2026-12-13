@@ -28,3 +28,8 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+
+- Đã duyệt 11 dòng: approve 5 (design-017, design-019, architecture-019, design-023, design-028), fix 3 (design-016, design-020, design-021), reject 3 (architecture-004, design-014, architecture-027).
+- Fix design-016: thêm token theo lượt ở Waiting Room và redirect ở cổng thanh toán. Fix design-020: thêm analyst gắn nhãn và nhánh training/backtest từ data lake. Fix design-021: thêm tiêu chí tỉ lệ thành công gần đây khi SMS Router chọn provider.
+- Reject 3 dòng trên vì khối gốc chỉ có một dòng mũi tên đơn (hoặc hai dòng đánh số), apply.js không nhận diện là sơ đồ ASCII nên thử áp vào HEAD báo failed; đổi reject theo đúng bước 6.
+- Đã chạy check.js cho verdict: OK 11 dòng. Thử áp vào HEAD: applied 8, already 0, failed 0. validate.js: OK — không có lỗi.
