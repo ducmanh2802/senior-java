@@ -14,3 +14,9 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+- Đã review toàn bộ diff của T3604 so với HEAD trong `js/data/q-system-design.js`: chỉ có một thay đổi — gắn thêm `seen` cho `design-008` (Grab, 2025, `system design`, URL Viblo). Không có nội dung kỹ thuật mới nào khác (không sửa q/a/follow/tags/refs).
+- Đã mở trực tiếp URL Viblo để fact-check: bài đăng ngày 04/04/2025 về ứng viên Backend Engineer tại Grab ghi rõ vòng System Design được hỏi nguyên văn "thiết kế một hệ thống chat giống như WhatsApp", khớp đúng chủ đề câu `design-008` ("Thiết kế hệ thống chat realtime..."). Company/year/round/url đều đúng với nguồn; cú pháp `seen` hợp lệ theo validator (mảng 1 mục, url https).
+- Kết luận: không có lỗi kỹ thuật, lỗi markup hay chữ nước ngoài lẫn vào. Không sửa gì trong `js/data/q-system-design.js`.
+- Đã chạy `node scripts/validate.js` -> `OK — không có lỗi.` (các cảnh báo related/search index cũ xuất phát từ các thay đổi khác trong worktree dùng chung, không phải lỗi của file này) và `node scripts/check-owned.js tasks/T3604R-review.md` -> `check-owned: OK`.
+
