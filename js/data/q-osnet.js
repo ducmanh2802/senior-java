@@ -2419,5 +2419,92 @@ Service gọi API thanh toán: connect timeout 2 giây, read timeout 5 giây. L�
       'Dùng connection pool (HikariCP) thêm loại timeout thứ ba là gì, và tại sao timeout ở client không hủy truy vấn đang chạy trên cơ sở dữ liệu?'
     ],
     tags: ['connect timeout', 'read timeout', 'Socket', 'HttpClient', 'timeout', 'SYN', 'ACK']
+  },
+  {
+    id: 'osnet-041',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Gửi dữ liệu lớn qua socket: buffer size (SO_SNDBUF/SO_RCVBUF, tcp window, autotuning), MSS/MTU và phân mảnh, vì sao kích thước buffer ứng dụng (Java byte[] 8KB so với 64KB, BufferedOutputStream) ảnh hưởng throughput, bandwidth-delay product, khi nào UDP với datagram lớn hơn MTU bị phân mảnh hay bị mất, ví dụ đo (iperf, ss -tm, Recv-Q/Send-Q), cách chỉnh trong Java (Socket.setReceiveBufferSize, Netty ChannelOption) và pitfall (chỉnh sai làm tốn RAM theo số kết nối).',
+    a: `**Tóm tắt:** Khi gửi dữ liệu lớn qua socket TCP, throughput bị giới hạn bởi cửa sổ trượt (window) ≈ BDP = băng thông × RTT, và buffer của kernel ({{SO_SNDBUF}}/{{SO_RCVBUF}} kèm autotuning) chỉ giúp nếu lớn hơn BDP. MSS/MTU quyết định gói TCP có được phân mảnh; UDP thì không phân mảnh nên datagram lớn hơn MTU bị drop im lặng. Với Java, byte[] 8KB và BufferedOutputStream 64KB chỉ ảnh hưởng throughput khi buffer nhỏ hơn BDP; Socket.setReceiveBufferSize và Netty {{ChannelOption}} điều chỉnh buffer kernel.
+
+### Hiểu nhanh
+- **Socket** là cổng kết nối để process nói chuyện với mạng; gọi write/read trên socket để truyền dữ liệu.
+- **Buffer** là vùng nhớ tạm để gom dữ liệu trước khi đưa vào socket (kernel) hoặc user code.
+- **Window** là chỉ số cho phép gửi; TCP không gửi mới khi số byte đang bay chưa vượt window.
+- **Autotuning** là Linux tự tăng {{net.ipv4.tcp_wmem}}/{{net.ipv4.tcp_rmem}} theo tốc độ thực tế của đường truyền.
+- **MTU** là kích thước tối đa frame/packet trên một link; **MSS** = MTU − 40 (header IP/TCP), thường 1460 với MTU 1500.
+- **Phân mảnh TCP** chia gói lớn thành nhiều gói ≤ MSS; UDP thì không phân mảnh.
+- **Datagram** là một gói UDP độc lập; datagram lớn hơn MTU UDP bị drop (DF/PMTUD chặn).
+
+### Thu thuật ngữ
+- **SO_SNDBUF / SO_RCVBUF**: giới hạn bộ nhớ kernel cho socket gửi / nhận.
+- **BDP**: băng thông × RTT — số byte tối đa có thể nằm trên đường truyền.
+
+### Cơ chế: buffer, window, autotuning
+Các bước:
+1. write lớn → dữ liệu vào socket → kernel đưa send buffer (giới hạn {{SO_SNDBUF}}).
+2. Kernel đẩy gói theo window; chặn khi byte chưa vượt window.
+3. Window bị giới hạn bởi min(SO_SNDBUF/SO_RCVBUF, BDP, cwnd).
+4. Peer nhận vào receive buffer (giới hạn {{SO_RCVBUF}}) rồi đọc; ACK cho gửi thêm.
+5. Autotuning: nếu đường truyền tốt, kernel tăng {{net.ipv4.tcp_wmem}}/{{net.ipv4.tcp_rmem}} đến ~BDP.
+
+Vì sao cần: buffer/window nhỏ hơn BDP thì throughput ≈ window / RTT thấp.
+
+~~~seq
+title: Gửi dữ liệu lớn qua TCP socket
+actors: Client | Kernel | Peer
+Client -> Kernel: write lớn vào socket
+Kernel -> Kernel: đẩy vào send buffer
+Kernel -> Peer: gửi theo MSS
+Peer --> Kernel: ACK cumulated
+Kernel -> Kernel: tăng gói theo window
+~~~
+
+### MSS/MTU và phân mảnh
+MTU 1500, header IP/TCP 40 nên MSS = 1460. Gói lớn hơn MSS bị TCP phân mảnh, cần ACK cumulated. UDP không phân mảnh: datagram lớn hơn MTU bị drop im lặng (DF/PMTUD chặn).
+
+### Kích thước buffer ứng dụng (Java)
+- byte[] 8KB: buffer ứng dụng nhỏ, chỉ giữ 8KB trước khi block.
+- BufferedOutputStream 64KB: buffer lớn hơn, cho phép user code đẩy nhiều data trước khi block.
+- Với đường RTT cao (BDP lớn), buffer ứng dụng 8KB không gây throughput; tăng socket buffer và autotuning.
+
+### Cách chỉnh trong Java
+- Socket: gọi {{Socket.setReceiveBufferSize}} và {{Socket.setSendBufferSize}} với kích thước byte; đây là buffer của kernel.
+- Netty: đặt qua {{ChannelOption}} (SO_RCVBUF/SO_SNDBUF) trong channel config; thường không cần vì Netty theo TCP autotuning.
+- OS: tăng {{net.ipv4.tcp_rmem}}/{{net.ipv4.tcp_wmem}} max; để autotuning tự động thì không chặn max quá thấp.
+
+~~~java
+Socket socket = new Socket();
+socket.setReceiveBufferSize(1024 * 1024);
+socket.setSendBufferSize(512 * 1024);
+~~~
+
+### Ví dụ đo
+iperf3 giữa hai máy RTT 150 ms, băng thông 1 Gbps: BDP ≈ 18.75 MB; default buffer 128 KB → throughput ≈ 7 Mbps; tăng {{net.ipv4.tcp_rmem}}/{{net.ipv4.tcp_wmem}} max lên 16 MB → throughput ≈ min(0.86 Gbps, 1 Gbps).
+
+### Ví dụ đời thực
+Service Singapore → Frankfurt (RTT ~160 ms), băng thông VPN 500 Mbps; một kết nối chỉ đạt ~4 Mbps; sau nâng buffer/window scaling throughput lên ~300 Mbps.
+
+### Lỗi hay gặp / pitfall
+- Đặt SO_SNDBUF/SO_RCVBUF quá lớn (16 MB) cho mỗi socket → tốn 16 GB RAM.
+- UDP datagram lớn hơn MTU mất im lặng: không thấy exception, chỉ thiếu data.
+- byte[] lớn chỉ dư bộ; không thay thế buffer kernel.
+
+| Chọn | Khi nào |
+|---|---|
+| Autotuning (mặc định) | Đường truyền biến, RTT thấp/variable |
+| Chặn buffer bằng sysctl | Nhiều kết nối, muốn kiểm soát RAM |
+
+### Trả lời mẫu khi phỏng vấn
+Throughput một kết nối TCP bị giới hạn bởi cửa sổ trượt, vốn gần bằng BDP, tức băng thông nhân RTT. Buffer của kernel qua SO_SNDBUF và SO_RCVBUF kèm autotuning chỉ giúp nếu lớn hơn BDP. MSS/MTU quyết định gói TCP có được phân mảnh; UDP thì không phân mảnh nên datagram lớn hơn MTU bị drop im lặng, không có exception. Trong Java byte[] 8KB và BufferedOutputStream 64KB chỉ là buffer ứng dụng, chúng không thay thế được buffer kernel; Socket.setReceiveBufferSize và Netty ChannelOption mới là cách điều chỉnh buffer kernel. Đặt buffer quá lớn trên nhiều kết nối sẽ tốn RAM, nên phải tính BDP cho đường thực tế rồi đặt vừa đủ. Ví dụ Singapore đến Frankfurt với RTT 160 ms thì BDP rất lớn, buffer 64 KB không đủ để đạt throughput. Tôi kiểm tra bằng iperf3, ss -tm và tcpdump trước khi chỉnh cấu hình.
+
+> Senior tip: Đừng đoán buffer theo cảm giác: hãy đọc BDP = băng thông × RTT, đặt buffer/window vừa đủ, và nhớ buffer quá lớn trên nhiều kết nối tốn RAM dù throughput có vẻ cao.`,
+    follow: [
+      'Autotuning hoạt động thế nào, và khi nào không nên để autotuning tự điều chỉnh?',
+      'UDP datagram lớn hơn MTU bị xử lý thế nào, và làm sao phát hiện mất dữ liệu?',
+      'Vì sao byte[] 8KB trong Java lại không đủ để tăng throughput qua đường RTT cao?'
+    ],
+    tags: ['buffer size', 'SO_SNDBUF', 'SO_RCVBUF', 'autotuning', 'MSS', 'MTU', 'UDP', 'fragmentation', 'Socket.setReceiveBufferSize', 'Netty', 'bandwidth-delay product'],
+    seen: [{ company: 'Axon', year: 2025, round: 'technical', url: 'https://viblo.asia/p/4-vong-phong-van-tai-axon-ap-luc-bat-ngo-va-nhung-bai-hoc-khong-sach-vo-nao-day-m2vJPzooVeK' }]
   }
 );
