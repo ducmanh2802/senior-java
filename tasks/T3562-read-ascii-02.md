@@ -1,6 +1,6 @@
 # T3562 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-02, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-02.json`
 
@@ -42,3 +42,5 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã chuyển 12 khối ASCII thành sơ đồ ~~~flow, không bỏ qua mục nào. check.js: OK.
