@@ -867,7 +867,8 @@ Một service xếp hạng sản phẩm giữ danh sách 300.000 ứng viên tro
     'Tăng capacity 1.5 lần của ArrayList có ảnh hưởng gì tới bộ nhớ?',
     'Khi nào nên khởi tạo {{ArrayList}} với capacity cho trước?'
   ],
-  tags: ['core', 'ArrayList', 'LinkedList', 'cache locality', 'ArrayDeque']
+  tags: ['core', 'ArrayList', 'LinkedList', 'cache locality', 'ArrayDeque'],
+  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }]
 },
 {
   id: 'collections-004',
@@ -1632,7 +1633,8 @@ List<String> out = s.toList();       // terminal -> mới chạy
   tags: ['Stream', 'lazy', 'parallel', 'ForkJoinPool'],
   refs: [
     { type: 'doc', title: 'Java Language Specification', url: 'https://docs.oracle.com/javase/specs/' }
-  ]
+  ],
+  seen: [{ company: 'NAB', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }]
 },
 {
   id: 'modern-002',
