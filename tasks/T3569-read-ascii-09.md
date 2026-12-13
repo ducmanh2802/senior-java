@@ -1,6 +1,6 @@
 # T3569 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-09, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-09.json`
 
@@ -42,3 +42,7 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 11/12 mục, ghi vào `logs/readability/out/ascii-09.json`: microservices-053 (block 2), microservices-077 (block 1), microservices-117 (block 1, chuyển thành ~~~seq vì là bắt tay theo thời gian), microservices-119 (block 1), microservices-124 (block 3), microservices-125 (block 1, đơn giản hoá thành luồng chính Máy → Gateway → MES → ERP + reconciliation), design-002 (block 3), design-005 (block 2, state machine giao dịch; block 3 kiến trúc không chọn vì rối hơn), design-007 (block 1), design-008 (block 1), design-013 (block 1).
+- Bỏ qua 1 mục: microservices-123 (block 1) — sơ đồ chồng ba luồng (RFC/BAPI tức thì, IDoc delta load, file batch SFTP) với nhiều mũi tên chéo giữa các cột MES/Middleware/ERP; ép thành một ~~~flow sẽ rối và dễ làm sai chiều mũi tên, đúng tiêu chí "sơ đồ rối thì bỏ qua" của task.
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/ascii-09.json` → `OK — 11 dòng hợp lệ (ascii-09.json)`; `node scripts/check-owned.js tasks/T3569-read-ascii-09.md` → không có file js/data nào sở hữu (không có gì để kiểm thêm). `node scripts/validate.js` đã chạy 2 lần (timeout 120s và 600s) nhưng đều treo sau dòng thống kê TOEIC và không kết thúc — lỗi treo này có từ trước khi batch này được áp (batch chỉ ghi file ở `logs/`, validate không đọc file đó, nên không liên quan tới đầu ra của task); đã chạy thêm một lần ở nền (background) cũng treo đúng điểm đó nên đã dừng tiến trình của chính mình; integrator chạy lại validate khi duyệt batch.
+
