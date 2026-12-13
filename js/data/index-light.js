@@ -4156,6 +4156,11 @@ window.DATA_INDEX = {
     {"id":"lesson-frontend-004","track":"frontend","order":4,"title":"Form và Server Actions: trang onboarding HLV gọi Stripe Account Link, xử lý lỗi và loading","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-frontend-005","track":"frontend","order":5,"title":"Auth và bảo mật cơ bản: session/JWT từ API Spring, không lộ secret ra client, middleware chặn route","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-frontend-006","track":"frontend","order":6,"title":"Deploy: Next.js lên Vercel, preview vs production, biến môi trường theo môi trường và kiểm thử trước production","level":"mid","minutes":40,"ex":1},
+    {"id":"lesson-patterns-006","track":"patterns","order":6,"title":"Factory Method: để lớp con quyết định tạo object nào, lớp cha chỉ dùng chung một interface","level":"mid","minutes":30,"ex":1},
+    {"id":"lesson-patterns-007","track":"patterns","order":7,"title":"Adapter: bọc API bên thứ ba/legacy vào interface của chính hệ thống","level":"mid","minutes":35,"ex":1},
+    {"id":"lesson-patterns-008","track":"patterns","order":8,"title":"Proxy: đứng trước lời gọi thật để cache, kiểm tra và mở transaction (Spring AOP, @Transactional, self-invocation)","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-patterns-009","track":"patterns","order":9,"title":"Chain of Responsibility: chuyền yêu cầu qua dãy handler và filter cho tới khi có nơi xử lý","level":"mid","minutes":30,"ex":1},
+    {"id":"lesson-patterns-010","track":"patterns","order":10,"title":"State: đổi hành vi theo vòng đời đơn hàng/giao dịch thay cho if-else trên trạng thái","level":"senior","minutes":40,"ex":1},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],
