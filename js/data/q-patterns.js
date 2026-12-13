@@ -754,5 +754,838 @@ Một team fintech xây dựng {{BaseEntityService}} generic khoảng 300 dòng 
     { type: 'article', title: 'Design Patterns Catalog (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns' },
     { type: 'article', title: 'TechnicalDebt (Martin Fowler)', url: 'https://martinfowler.com/bliki/TechnicalDebt.html' },
   ],
+},
+{
+  id: 'patterns-007',
+  topic: 'patterns',
+  level: 'mid',
+  q: 'Composition over inheritance là gì? Khi nào nên dùng kế thừa, khi nào nên ghép thành phần? Cho ví dụ Java.',
+  a: `**Tóm tắt:** **Composition (ghép thành phần)** nghĩa là một class **có-một** thành phần khác để dùng chung tính năng (một OrderService **có một** OrderRepository để lưu đơn), còn **inheritance (kế thừa)** nghĩa là class con **là-một** phiên bản của class cha và dùng chung mọi thứ của cha (một ElectricCar **là một** Car). Kinh nghiệm thực dụng: mặc định chọn composition, chỉ chọn kế thừa khi quan hệ "là-một" thật sự đúng, hợp đồng của cha ổn định, và class con thay thế được cha ở mọi nơi mà không vỡ (nguyên tắc Liskov). Vì kế thừa trói class con vào **chi tiết thực thi bên trong** của cha — cha đổi một chút, con vỡ âm thầm — còn composition chỉ phụ thuộc vào giao diện nhỏ của thành phần được ghép, thay thế được từng mảnh như thay một linh kiện.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Inheritance / extends (kế thừa):** class con khai báo {{extends}} class cha thì tự động có mọi field và method của cha, và có thể ghi đè (override) một số method. Ví dụ đời thường: con chó kế thừa mọi đặc điểm của loài chó, bạn không cần mô tả lại từ đầu.
+- **Composition (ghép thành phần):** class chứa một đối tượng khác làm field và ủy quyền (delegate) công việc cho nó. Ví dụ xe hơi **có** động cơ, **có** hộp số; thay động cơ thì thay cả cục, khung xe không phải đổi.
+- **is-a vs has-a (là-một vs có-một):** câu hỏi kiểm tra nhanh trước khi viết {{extends}}. "ElectricCar là một Car" nghe đúng; "Penguin là một Bird biết bay" nghe sai; "OrderService là một MySqlRepository" nghe vô lý — cả hai câu sau đều là dấu hiệu đang lạm dụng kế thừa.
+- **Fragile base class (class cha dễ vỡ):** vấn đề kinh điển của kế thừa: class con phụ thuộc không chỉ vào hợp đồng của cha mà cả cách cha thực thi bên trong (ví dụ cha gọi method nào của con theo thứ tự nào). Cha sửa thứ tự gọi nội bộ là con có thể vỡ dù hợp đồng không đổi một chữ.
+- **Delegation (ủy quyền):** class ngoài nhận yêu cầu rồi chuyển cho thành phần bên trong xử lý và trả kết quả về. Người gọi chỉ thấy một cửa duy nhất.
+
+### Ví dụ kinh điển: chim cánh cụt biết bay?
+
+~~~java
+// TRƯỚC: kế thừa ép mọi Bird đều phải biết bay
+abstract class Bird {
+    abstract void fly();          // hợp đồng bắt mọi loài chim phải bay
+    void eat() { /* mọi con chim đều ăn */ }
+}
+
+class Penguin extends Bird {
+    @Override void fly() {
+        throw new UnsupportedOperationException("Chim cánh cụt không bay được");
+    }
+}
+// Hại 1: người gọi cầm một Bird thì không biết nó có bay được không, phải kiểm tra
+// instance-of mới an toàn. Hại 2: thêm loài chim mới phải suy nghĩ chuyện bay
+// dù nghiệp vụ của bạn chỉ cần cho chim ăn và kêu.
+
+// SAU: composition — khả năng bay là một thành phần ghép vào, có hay không tùy ý
+interface FlyBehavior {
+    void fly();
+}
+
+class FlyWithWings implements FlyBehavior {
+    public void fly() { /* vỗ cánh bay */ }
+}
+
+class NoFly implements FlyBehavior {
+    public void fly() { /* đứng yên, không bay */ }
+}
+
+class BirdV2 {
+    private final FlyBehavior flyBehavior;   // has-a: chim CÓ MỘT cách bay
+    BirdV2(FlyBehavior flyBehavior) { this.flyBehavior = flyBehavior; }
+    void performFly() { flyBehavior.fly(); } // ủy quyền cho thành phần
+    void eat() { /* dùng chung như trước */ }
+}
+
+BirdV2 sparrow = new BirdV2(new FlyWithWings());
+BirdV2 penguin = new BirdV2(new NoFly());
+// Muốn đổi cách bay lúc chạy: tạo BirdV2 với FlyBehavior khác, không sửa class nào
+~~~
+
+Điểm mấu chốt cần nói khi phỏng vấn: bản "sau" không có class cha nào bị sửa khi thêm cách bay mới — chỉ thêm một class implement {{FlyBehavior}}. Đây chính là tính mở rộng mà kế thừa không cho, vì thêm một loài chim trong bản "trước" vẫn phải chạm vào cây kế thừa.
+
+### Composition trong code Spring hằng ngày
+
+Trong Spring, composition xuất hiện khắp nơi dưới dạng **tiêm phụ thuộc (dependency injection)**: một {{@Service}} nhận qua constructor các interface nhỏ như repository, cổng thanh toán, bộ gửi mail. Service **có** các thành phần đó chứ không **là** chúng. Nhờ vậy bạn thay được từng mảnh: test tiêm bản giả lưu vào HashMap, production tiêm bản thật kết nối DB, mà thân service không đổi một dòng.
+
+~~~flow
+title: Inheritance hay composition
+dir: TB
+start[Muốn dùng lại code cũ]
+isa{Thật sự là-một và thay thế được?}
+cha{Cha ổn định, ít đổi?}
+comp[Ghép thành phần, ủy quyền]
+ext[Kế thừa, extends]
+reuse[Chỉ cần một phần tính năng?]
+comp2[Ghép đúng mảnh đó, tránh kéo cả cây]
+start -> isa
+isa -> ext: Đúng, chắc chắn
+isa -> cha: Chưa rõ
+cha -> ext: Ổn định
+cha -> comp: Hay đổi
+isa -> reuse: Không
+reuse -> comp2: *
+reuse -> comp: Cần một mảnh
+~~~
+
+Đọc cây quyết định này theo thứ tự: câu hỏi đầu tiên luôn là "là-một có đúng không", vì sai ngay từ câu này thì mọi lợi ích khác đều vô nghĩa. Câu thứ hai là tính ổn định của cha: cha còn đang bị sửa nhiều thì kế thừa là đặt nền nhà trên đất chưa khô.
+
+### Khi nào kế thừa vẫn đáng giá
+
+Kế thừa không xấu — nó xấu khi bị dùng sai loại quan hệ. Tôi vẫn dùng kế thừa khi thỏa cả ba điều kiện: (1) quan hệ là-một đúng về nghiệp vụ, ví dụ {{ElectricCar}} là một {{Car}} và mọi chỗ dùng Car đều dùng được ElectricCar; (2) hợp đồng của cha là một abstraction (giao diện trừu tượng) ổn định như một interface công khai của thư viện; (3) hành vi dùng chung là một **khung** cố định, chỉ khác vài bước nhỏ — trường hợp này là Template Method, xem patterns-008. Ví dụ ngược của JDK: {{java.util.Stack}} kế thừa {{Vector}} để một ngăn xếp dùng chung kho lưu của Vector, hậu quả là người dùng Stack thấy cả các method của Vector như chèn giữa mảng — hợp đồng bị lộ thừa và không thu hồi được. Đó là bài học composition nổi tiếng nhất trong chính JDK.
+
+### Ví dụ đời thực
+
+Một hệ thống quản lý kho có class {{WarehouseDocument}} khoảng 500 dòng với method tính phí lưu kho {{calculateFee()}} gọi method {{getWeight()}} có thể bị ghi đè. Ba subclass {{ImportFee}} {{ExportFee}} {{StorageFee}} đều kế thừa. Triệu chứng: sửa thứ tự cộng phí trong class cha làm sai phí của cả ba loại con, và một subclass vô tình ghi đè {{getWeight()}} trả về 0 khiến 40.000 phiếu trong một tháng bị tính phí 0 đồng. Điều tra: con phụ thuộc vào cách cha gọi method nội bộ, không phải chỉ hợp đồng. Xử lý: bỏ cây kế thừa, {{FeeCalculator}} thành phần gồm các thành phần tính phí độc lập mỗi loại, mỗi thành phần có interface riêng và test riêng. Kết quả: sửa một loại phí chỉ chạy test của loại đó, 6 tháng tiếp theo không còn sự cố phí lan truyền giữa các loại.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Composition nghĩa là có-một thành phần để ủy quyền, ví dụ OrderService có một repository và một cổng thanh toán được tiêm qua constructor. Inheritance nghĩa là là-một, class con extends class cha và dùng chung toàn bộ của cha. Tôi mặc định chọn composition vì kế thừa trói con vào chi tiết bên trong của cha, gọi là fragile base class, cha đổi thứ tự gọi nội bộ là con vỡ. Ví dụ chim cánh cụt: ép mọi Bird phải bay bằng abstract fly() là sai, tôi ghép FlyBehavior vào Bird, chim bay ghép FlyWithWings, chim không bay ghép NoFly, thêm cách bay mới chỉ thêm một class. Tôi chỉ dùng kế thừa khi là-một đúng, cha ổn định và thay thế được ở mọi nơi. Trong Spring thì composition chính là tiêm dependency vào service."
+
+> Senior tip: Khi phỏng vấn hay bị hỏi ngược "vậy interface có phải kế thừa không?" — trả lời cho chuẩn: implements một interface cũng là một dạng kế thừa hợp đồng, nhưng nó chỉ kế thừa **hợp đồng**, không kéo theo chi tiết thực thi như extends một class. Vì thế interface là an toàn hơn nhiều: bạn được đa hình (cùng lời gọi, hành vi khác nhau) mà không bị trói vào implementation của cha.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nói "kế thừa luôn xấu, composition luôn tốt" một cách tuyệt đối — Template Method và các khung thư viện có chỗ dùng kế thừa chính đáng.
+- Nhầm lẫn: tạo class cha rỗng chỉ để gom các class con lại cho giống nhau về hình thức. Đó là kế thừa hình thức, không phải quan hệ là-một.
+- Quên nhắc fragile base class: chỉ nói điều hay của composition mà không nói được vì sao kế thừa vỡ âm thầm.
+`,
+  follow: [
+    'java.util.Stack extends Vector là sai ở điểm nào? Vì sao JDK không sửa được nữa?',
+    'Composition có làm code dài dòng hơn với nhiều class nhỏ không? Bạn kiểm soát bằng cách nào?',
+    'Khi nào extends một abstract class của thư viện (ví dụ HttpServlet) vẫn là lựa chọn đúng?',
+  ],
+  tags: ['composition', 'inheritance', 'delegation', 'fragile base class', 'is-a has-a'],
+  refs: [
+    { type: 'article', title: 'Inheritance and Composition (Is-a vs Has-a) in Java (Baeldung)', url: 'https://www.baeldung.com/java-inheritance-composition' },
+    { type: 'doc', title: 'Inheritance (The Java Tutorials, Oracle)', url: 'https://docs.oracle.com/javase/tutorial/java/concepts/inheritance.html' },
+    { type: 'article', title: 'Composition, Aggregation, and Association in Java (Baeldung)', url: 'https://www.baeldung.com/java-composition-aggregation-association' },
+  ],
+},
+{
+  id: 'patterns-008',
+  topic: 'patterns',
+  level: 'senior',
+  q: 'Template Method khác Strategy ở điểm nào? Khi nào chọn cái nào? Cho ví dụ, kể cả trong Spring/JDK.',
+  a: `**Tóm tắt:** Cả hai đều gom các biến thể nhỏ dưới một khung chung, nhưng **người điều khiển luồng ngược nhau**. **Template Method:** khung (skeleton) cố định nằm ở method của class cha, cha quyết định thứ tự các bước và gọi các bước con mà subclass ghi đè — gọi là nguyên tắc Hollywood "đừng gọi chúng tôi, chúng tôi sẽ gọi bạn". **Strategy:** toàn bộ thuật toán là một đối tượng độc lập (một class cùng interface), client tự chọn thuật toán nào và có thể đổi giữa chừng lúc chạy. Chọn Template Method khi **thứ tự các bước bất biến** mà chỉ vài bước thay đổi theo từng loại; chọn Strategy khi **toàn bộ cách làm thay thế được** và cần chọn/đổi lúc chạy, ví dụ theo cấu hình DB hoặc nguyện vọng người dùng.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Skeleton method (method khung):** một method không chứa logic thay đổi, chỉ chứa danh sách các bước gọi nối tiếp theo đúng thứ tự nghiệp vụ. Nó thường là {{final}} ở class cha để subclass không sửa được thứ tự.
+- **Primitive operation (bước nguyên thủy):** một bước trong khung mà subclass phải tự hiện thực. Ví dụ khung "xuất báo cáo" có bước {{formatData()}} là nguyên thủy: mỗi subclass định nghĩa cách định dạng riêng.
+- **Hook method (method móc):** bước tùy chọn trong khung, có hiện thực mặc định rỗng hoặc đơn giản, subclass chỉ ghi đè khi cần. Ví dụ khung làm {{validate()}} mặc định không làm gì, subclass cần kiểm tra thêm thì ghi đè.
+- **Inversion of control (đảo ngược điều khiển):** thay vì bạn chủ động gọi thư viện theo ý mình, thư viện nắm quyền gọi lại vào code của bạn tại các điểm đã định sẵn. Callback (hàm gọi ngược) trong Java như {{Comparator}} là một dạng.
+- **Context (ngữ cảnh dùng Strategy):** class nghiệp vụ giữ tham chiếu tới một strategy và ủy quyền toàn bộ thuật toán cho nó, bản thân context không biết chi tiết thuật toán.
+
+### Template Method: khung cố định, vài bước ghi đè
+
+~~~java
+// Khung xuất báo cáo: thứ tự các bước KHÔNG BAO GIỜ đổi giữa các loại báo cáo
+abstract class ReportExporter {
+    // final để subclass không sửa được thứ tự; đây là điểm khác biệt cốt lõi
+    public final void export(ReportData data) {
+        validate(data);                       // hook: mặc định không kiểm tra thêm
+        List<String> rows = fetchRows(data);  // primitive: mỗi loại lấy dữ liệu khác nhau
+        String content = format(rows);        // primitive: mỗi loại định dạng khác nhau
+        write(content);                       // primitive: ghi file, in, gửi mail...
+        logDone(data.getId());                // hook: ghi vết mặc định
+    }
+    protected void validate(ReportData data) { /* hook mặc định rỗng */ }
+    protected abstract List<String> fetchRows(ReportData data);
+    protected abstract String format(List<String> rows);
+    protected abstract void write(String content);
+    private void logDone(String id) { /* ghi log tập trung, subclass không phải lo */ }
+}
+
+class CsvReportExporter extends ReportExporter {
+    @Override protected List<String> fetchRows(ReportData d) { /* đọc bảng doanh thu */ }
+    @Override protected String format(List<String> rows) { return String.join("\\n", rows); }
+    @Override protected void write(String content) { Files.writeString(Path.of("report.csv"), content); }
+}
+// Thêm loại báo cáo mới = thêm một subclass, KHÔNG sửa được thứ tự các bước
+~~~
+
+Ví dụ có sẵn trong JDK và Spring: {{java.io.InputStream}} có method {{read(byte[] b, int off, int len)}} là khung đọc một khối — hiện thực mặc định của nó lặp gọi {{read()}} nguyên thủy (đọc một byte mỗi lần, subclass bắt buộc hiện thực theo nguồn dữ liệu của mình) cho tới khi đủ khối; Spring có {{AbstractApplicationContext.refresh()}} là method khung khởi động ứng dụng, các bước khởi tạo bean bị các subclass tùy biến. Điểm chung: thư viện nắm thứ tự, bạn chỉ lấp các bước còn trống.
+
+### Strategy: đổi cả thuật toán, chọn lúc chạy
+
+~~~java
+// Strategy: mỗi thuật toán tính phí là một đối tượng độc lập, đổi lúc chạy được
+interface ShippingFeeStrategy {
+    Money calculate(double weightKg, int distanceKm);
+}
+
+class StandardShipping implements ShippingFeeStrategy {
+    public Money calculate(double w, int d) { return Money.ofVnd(30_000 + (long) w * 5_000 + d * 1_000L); }
+}
+
+class ExpressShipping implements ShippingFeeStrategy {
+    public Money calculate(double w, int d) { return Money.ofVnd(80_000 + (long) w * 12_000 + d * 3_000L); }
+}
+
+class CheckoutService {
+    private ShippingFeeStrategy strategy;              // context giữ một strategy hiện tại
+    void setStrategy(ShippingFeeStrategy s) { this.strategy = s; }  // đổi lúc chạy
+    Money total(Order order, double weightKg) {
+        return order.subtotal().plus(strategy.calculate(weightKg, order.distanceKm()));
+    }
+}
+// Người dùng chọn gói thường/giao nhanh ở màn hình thanh toán là đổi strategy tại chỗ,
+// không cần tạo loại CheckoutService mới hay sửa thứ tự tính tiền
+~~~
+
+Ví dụ có sẵn: {{java.util.Collections.sort(list, comparator)}} nhận một {{Comparator}} là strategy sắp xếp; Comparator thay đổi được lúc gọi mà không sửa thư viện. Trong Spring, {{JdbcTemplate}} nhận một callback xử lý kết quả là biến thể strategy theo từng thao tác.
+
+### Bảng so sánh để trả lời cho gọn
+
+| Tiêu chí | Template Method | Strategy |
+|---|---|---|
+| Ai quyết định thứ tự bước | Class cha (method khung, thường final) | Client/context chọn thuật toán, không có khung bước chung |
+| Đơn vị thay đổi | Vài bước con trong một khung cố định | Toàn bộ thuật toán như một đối tượng |
+| Đổi lúc chạy | Không: gắn với loại subclass từ lúc tạo đối tượng | Có: thay tham chiếu strategy giữa chừng |
+| Quan hệ coupling | Kế thừa (subclass gắn chặt với cha) | Composition (context có một strategy) |
+| Thêm biến thể | Thêm subclass, khung không đổi | Thêm class cùng interface, context không đổi |
+| Rủi ro chính | Fragile base class (xem patterns-007): cha đổi thứ tự gọi bước là con vỡ | Nhiều class và Map/factory phải quản lý việc chọn đúng strategy |
+
+### Cây quyết định chọn pattern nào
+
+~~~flow
+title: Chọn Template hay Strategy
+dir: TB
+start[Có nhiều biến thể]
+order{Thứ tự bước có bất biến?}
+runtime{Cần đổi thuật toán lúc chạy?}
+tmpl[Template Method]
+strat[Strategy]
+mix[Khung Template, vài bước là Strategy]
+start -> order
+order -> tmpl: Có, chắc chắn
+order -> runtime: Không
+runtime -> strat: Có
+runtime -> tmpl: Không, gắn theo loại
+tmpl -> mix: Bước con cần đổi linh hoạt
+~~~
+
+Trường hợp lai hay gặp khi đi làm thật: khung tổng thể cố định (Template Method) nhưng một bước trong khung lại cần đổi theo cấu hình lúc chạy — bước đó được làm bằng Strategy. Ví dụ khung thanh toán luôn theo thứ tự kiểm tra, trừ tiền, ghi sổ; riêng cách gọi cổng thanh toán là strategy chọn theo ngân hàng người dùng chọn. Nói được trường hợp lai này trong phỏng vấn cho thấy bạn hiểu hai pattern dùng kèm nhau chứ không phải đối đầu.
+
+### Ví dụ đời thực
+
+Hệ thống đối soát giao dịch ngân hàng có 4 loại file đối soát từ 4 cổng thanh toán, tất cả đều phải theo thứ tự bắt buộc của ngân hàng trung gian: đọc file, kiểm tra tổng tiền, khớp từng giao dịch, ghi chênh lệch. Trước đây mỗi loại là một service viết lại toàn bộ 300 dòng theo thứ tự tự chọn, một lần nhầm thứ tự kiểm tra tổng gây bỏ qua lệch tiền. Xử lý: tách thành Template Method, khung {{reconcile()}} là final với 4 bước nguyên thủy, mỗi cổng một subclass. Đo được: thêm cổng thứ năm từ 3 ngày xuống nửa ngày, và không còn lỗi thứ tự vì trình biên dịch cấm subclass sửa khung.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khác biệt cốt lõi là ai nắm thứ tự. Template Method: class cha có một method khung final liệt kê các bước theo thứ tự cố định, subclass chỉ ghi đè vài bước nguyên thủy và hook tùy chọn — thư viện gọi lại vào code của tôi, như AbstractApplicationContext.refresh() trong Spring. Strategy: cả thuật toán là một đối tượng độc lập cùng interface, context giữ tham chiếu và đổi được lúc chạy, như Comparator trong Collections.sort. Tôi chọn Template khi thứ tự bất biến và chỉ vài bước khác nhau theo loại, như xuất báo cáo CSV hay Excel. Tôi chọn Strategy khi cần chọn thuật toán theo cấu hình hoặc lựa chọn người dùng lúc chạy, như phí giao hàng thường và giao nhanh. Khi cả hai cùng cần, tôi dùng khung Template và nhúng một Strategy ở bước linh hoạt nhất."
+
+> Senior tip: Câu hỏi bẫy phỏng vấn viên hay dùng là "Strategy có phải thay thế Template Method bằng composition không?" Câu trả lời chuẩn: thay được về mặt kỹ thuật và thường nên thay khi đổi lúc chạy là nhu cầu thật, nhưng Template Method vẫn thắng khi thư viện ngoài phải đảm bảo thứ tự — bạn không bắt người dùng [client code của thư viện] phải nhớ thứ tự. Đặt {{final}} cho method khung là chi tiết nhỏ nhưng rất đáng nói, vì nó biến thứ tự bước thành hợp đồng được trình biên dịch kiểm tra.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Chỉ nêu định nghĩa sách giáo khoa mà không nói được ai nắm thứ tự và ví dụ thật trong JDK/Spring.
+- Dùng Strategy cho bài toán khung cố định như xuất báo cáo, khiến caller phải tự nhớ gọi đủ các bước đúng thứ tự — dễ sót bước kiểm tra.
+- Dùng Template Method cho thuật toán cần đổi theo lựa chọn người dùng lúc chạy, rồi phải tạo subclass cho mọi tổ hợp lựa chọn.
+`,
+  follow: [
+    'Vì sao method khung của Template Method nên để final? Để non-final thì subclass phá vỡ gì?',
+    'Collections.sort với Comparator là Strategy hay Template Method? Ai là context ở đây?',
+    'JdbcTemplate trong Spring dùng callback thuộc loại nào, Template hay Strategy?',
+  ],
+  tags: ['Template Method', 'Strategy', 'pattern', 'composition', 'framework', 'Spring'],
+  refs: [
+    { type: 'article', title: 'Template Method Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/template-method' },
+    { type: 'article', title: 'Strategy Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/strategy' },
+    { type: 'doc', title: 'JdbcTemplate (Spring Framework Reference)', url: 'https://docs.spring.io/spring-framework/reference/data-access/jdbc/core.html' },
+  ],
+},
+{
+  id: 'patterns-009',
+  topic: 'patterns',
+  level: 'senior',
+  q: 'Observer pattern vs message broker (ví dụ Spring ApplicationEvent vs Kafka): khác nhau thế nào về độ tin cậy, coupling và khả năng mở rộng? Khi nào dùng cái nào?',
+  a: `**Tóm tắt:** Cả hai đều tách bên phát việc khỏi bên xử lý việc, nhưng khác nhau căn bản ở **nơi thông điệp sống**. **Observer / ApplicationEvent** là cơ chế trong cùng một tiến trình (process) và cùng một ứng dụng: bên phát gọi thẳng các listener (bên nghe) đã đăng ký trong bộ nhớ, độ tin cậy chỉ bằng tuổi thọ của tiến trình đó. **Message broker (trung gian thư)** như Kafka là một hệ thống riêng chạy độc lập: bên phát ghi thông điệp xuống một "nhật ký" bền vững trên đĩa rồi rời đi, bên nghe đọc lại khi sẵn sàng, kể cả sau khi hệ thống khởi động lại. Chọn ApplicationEvent khi mọi bên nghe đều ở cùng một service và mất việc thì chấp nhận được hoặc nằm trong cùng transaction DB; chọn Kafka khi cần tin cậy qua nhiều service, chạy lại được việc cũ, hoặc nhiều instance cùng xử lý song song.
+
+### Giải thích thuật ngữ lần đầu cho người chưa dùng Kafka
+
+- **Observer pattern (mẫu quan sát viên):** một đối tượng chủ đề (subject) giữ danh sách các observer đăng ký theo dõi nó; khi chủ đề thay đổi, nó gọi lần lượt từng observer. Ví dụ đời thường: nút chuông cửa — bấm một lần, mọi đèn trong nhà cùng sáng, không cần bấm riêng từng phòng.
+- **Listener / subscriber (bên nghe):** đối tượng đăng ký nhận thông báo khi sự kiện xảy ra. Trong Spring gọi là {{@EventListener}}.
+- **Message broker (trung gian thư):** phần mềm trung gian đứng giữa bên phát và bên nhận, giữ thư trong hộp thư trung tâm. Bên phát gửi thư vào hộp rồi đi làm việc khác; bên nhận đến lấy khi rảnh. Nếu bên nhận đang tắt máy, thư vẫn nằm đó chờ, không mất.
+- **Kafka:** một message broker phân tán (chạy nhiều máy) mà ý tưởng lõi là một **log chỉ-ghi-thêm (append-only log)** — một cuốn sổ nhật ký chỉ viết thêm ở cuối, không bao giờ sửa dòng cũ. Người ta đọc lại từ vị trí đã đánh dấu của mình.
+- **Topic, partition, offset (kênh, phân đoạn, vị trí):** *topic* là kênh đặt tên cho một loại thông điệp (ví dụ {{order-created}}). Mỗi topic bị cắt thành nhiều **partition** để đọc song song; trong một partition, mỗi thông điệp có một số thứ tự gọi là **offset** giống số trang trong cuốn sổ. Cùng một key (khóa, ví dụ mã đơn) luôn vào cùng một partition nên thứ tự theo key được giữ.
+- **Consumer group (nhóm người đọc):** tập hợp các instance cùng đọc một topic, mỗi partition chỉ do một instance trong nhóm đọc tại một thời điểm. Nhờ vậy thêm instance là tăng được tốc độ xử lý song song, không bị trùng việc trong cùng nhóm.
+- **Producer / consumer (bên phát / bên đọc):** producer ghi thông điệp vào topic; consumer đọc theo offset và tự đánh dấu "đã đọc tới đây". Nếu consumer sập và lên lại, nó đọc tiếp từ offset đã đánh dấu, không mất việc — đây là khác biệt sống còn với ApplicationEvent.
+
+### Observer trong Spring: ApplicationEvent
+
+~~~java
+// Sự kiện là một record/POJO mô tả điều đã xảy ra, không phải lệnh phải làm
+public record OrderCreatedEvent(long orderId, long customerId, Money total) {}
+
+@Service
+public class OrderService {
+    private final ApplicationEventPublisher publisher;   // tiêm sẵn của Spring
+    private final OrderRepository orders;
+
+    @Transactional
+    public Order createOrder(CreateOrderRequest req) {
+        Order saved = orders.save(new Order(req));
+        publisher.publishEvent(new OrderCreatedEvent(saved.getId(), saved.getCustomerId(), saved.getTotal()));
+        return saved;
+    }
+}
+
+// Listener ở cùng ứng dụng: mặc định chạy đồng bộ, cùng transaction, cùng tiến trình
+@Component
+public class AuditListener {
+    @EventListener
+    public void onOrderCreated(OrderCreatedEvent e) {
+        auditLog.save(new AuditEntry("ORDER_CREATED", e.orderId())); // cùng DB transaction
+    }
+}
+~~~
+
+Ba tính chất phải nói rõ khi phỏng vấn: (1) **đồng bộ mặc định** — publishEvent gọi listener ngay trong cùng luồng gọi, listener ném lỗi thì transaction của đơn hàng cũng rollback theo, trừ khi listener có cơ chế bắt lỗi riêng; (2) **tin cậy bằng bộ nhớ** — tiến trình sập giữa chừng là sự kiện chưa xử lý xong biến mất, không có hàng đợi bền vững; (3) **trong một instance** — nếu ứng dụng chạy 3 bản copy (replica) trên 3 máy, sự kiện chỉ tới các listener của đúng máy đã phát, không lan sang 2 máy kia. Thêm {{@Async}} vào listener chỉ đổi sang luồng khác trong cùng tiến trình, vẫn mất khi tiến trình chết. Muốn listener chạy **sau khi transaction DB đã commit thành công**, Spring có {{@TransactionalEventListener(phase = AFTER_COMMIT)}} — rất hay dùng để gửi email hay gọi API ngoài sau khi đơn đã chắc chắn lưu, tránh gửi email cho một đơn lát nữa bị rollback.
+
+### Message broker: cùng bài toán bằng Kafka
+
+~~~seq
+title: Kafka: phát ghi xuống log, đọc sau được
+actors: Order | Kafka | EmailSvc | AuditSvc
+Order -> Kafka: ghi order-created, key mã đơn
+Kafka --> Order: đã ghi vào partition, trả offset
+EmailSvc -> Kafka: đọc từ offset đã đánh dấu
+EmailSvc --> Kafka: xử lý xong, xác nhận offset
+AuditSvc -> Kafka: đọc độc lập từ offset riêng
+note Kafka..AuditSvc: mỗi nhóm đọc lại được từ đầu
+~~~
+
+Luồng xử lý: OrderService đóng vai producer ghi sự kiện xuống topic; EmailSvc và AuditSvc là hai consumer group độc lập, mỗi nhóm tự giữ offset riêng nên nhóm này chưa đọc xong không cản nhóm kia. Nếu EmailSvc tắt 2 giờ để bảo trì, thông điệp vẫn nằm trong log với thời gian lưu cấu hình trước (ví dụ giữ 7 ngày), bật lại là đọc tiếp từ offset cũ. Nếu một thông điệp gây lỗi liên tục, consumer có thể dừng ở offset đó, sửa code, bật lại đọc tiếp — hoặc chuyển thông điệp lỗi sang một topic riêng gọi là dead letter topic (topic thư chết) để xem xét sau, thay vì chặn cả luồng.
+
+~~~java
+// Producer bằng Spring Kafka: gửi bất đồng bộ, kết quả ghi nhận qua callback
+public class OrderEventProducer {
+    private final KafkaTemplate<String, String> kafka;
+    public void publish(OrderCreatedEvent e) {
+        kafka.send("order-created", String.valueOf(e.orderId()), toJson(e))
+             .whenComplete((res, ex) -> {
+                 if (ex != null) log.error("Ghi Kafka thất bại cho đơn {}", e.orderId(), ex);
+                 else log.info("Đã ghi offset {} cho đơn {}", res.getRecordMetadata().offset(), e.orderId());
+             });
+    }
+}
+~~~
+
+Câu hỏi hay bị đào sâu: gửi Kafka **ngay trong transaction DB** có an toàn không? Câu trả lời chuẩn là không hẳn — nếu DB commit thất bại sau khi đã gửi Kafka, phía đọc sẽ thấy một đơn không tồn tại. Cách chuẩn là **transactional outbox**: trong cùng transaction DB, ghi đơn và ghi một dòng "sự kiện chờ phát" vào bảng outbox; một tiến trình nền đọc bảng này rồi mới phát Kafka và đánh dấu đã phát. DB và outbox cùng commit hoặc cùng rollback nên không bao giờ lệch. Đây là câu trả lời cho thấy bạn hiểu điểm yếu thật của hệ phân tán, không chỉ biết gọi {{kafkaTemplate.send}}.
+
+### Bảng so sánh cốt lõi
+
+| Tiêu chí | ApplicationEvent (Observer) | Kafka (message broker) |
+|---|---|---|
+| Nơi chạy | Cùng tiến trình, cùng ứng dụng | Hệ thống riêng, nhiều máy, độc lập với ứng dụng |
+| Độ tin cậy | Mất khi tiến trình sập; không lưu lại | Lưu trên đĩa theo cấu hình (ngày/tuần), đọc lại được |
+| Đồng bộ hay không | Đồng bộ mặc định, cùng transaction DB | Bất đồng bộ bản chất, producer ghi xong là đi |
+| Coupling (độ gắn chặt) | Gắn chặt về triển khai: thêm instance là thiếu sự kiện | Gắn lỏng hoàn toàn: producer không biết consumer là ai, consumer thêm/bớt tự do |
+| Mở rộng tải | Không tăng được bằng thêm instance cho riêng việc xử lý sự kiện | Thêm consumer trong cùng nhóm để đọc song song theo partition |
+| Thứ tự | Thứ tự gọi listener trong cùng máy, không có đảm bảo xuyên instance | Đảm bảo thứ tự trong một partition theo key, không đảm bảo toàn cục |
+| Chi phí vận hành | Gần như bằng 0, có sẵn trong Spring | Phải chạy, giám sát, cấp dung lượng đĩa cho broker |
+| Kiểm thử | Dễ: gọi trực tiếp, assert listener được gọi trong test đơn vị | Nặng hơn: cần broker thật hoặc testcontainer để kiểm chứng |
+
+### Khi nào chọn cái nào
+
+Chọn ApplicationEvent khi cả ba điều kiện cùng đúng: mọi listener nằm trong cùng một service (ví dụ ghi audit log, xóa cache), việc mất theo tiến trình là chấp nhận được hoặc được bao phủ bởi transaction, và chưa cần chạy song song nhiều instance cho riêng luồng sự kiện. Đây là lựa chọn mặc định cho monolith (ứng dụng nguyên khối) vì biên độ lỗi nhỏ và debug dễ: stack trace chạy thẳng từ lúc phát sự kiện tới listener.
+
+Chọn Kafka khi có ít nhất một trong các dấu hiệu: sự kiện phải đi sang service khác; phải sống sót qua lúc consumer tắt máy hoặc deploy; cần phát lại (replay) toàn bộ sự kiện cũ để dựng lại dữ liệu khi đổi logic; khối lượng việc lớn cần nhiều instance cùng gánh; hoặc nhiều đội độc lập cùng nhận một sự kiện mà không cần biết nhau. Cái giá phải trả là thêm một hệ thống phải vận hành và một mô hình bất đồng bộ khó debug hơn — chỉ đáng khi một trong các dấu hiệu trên là thật, không phải vì "kiến trúc hiện đại ai cũng dùng Kafka".
+
+### Ví dụ đời thực
+
+Một sàn thương mại điện tử có luồng đặt đơn dùng ApplicationEvent để gửi email xác nhận trong cùng service. Khi ứng dụng chuyển sang 3 instance để tải cao điểm, khoảng 2% email xác nhận bị mất vì sự kiện chỉ phát trong máy vừa xử lý đơn, máy đó restart đúng lúc xử lý dở. Xử lý: giữ ApplicationEvent cho việc ghi audit nội bộ (điểm mạnh của nó), chuyển email và đồng bộ kho sang Kafka với transactional outbox, email service thành consumer group riêng có dead letter topic. Kết quả đo được: tỉ lệ email thất lạc từ 2% xuống dưới 0,01%, và khi email service bảo trì 4 tiếng, thông điệp tự đọc bù hết sau khi bật lại mà đội vận hành không phải làm gì.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khác biệt cốt lõi là nơi thông điệp sống. ApplicationEvent trong Spring là Observer trong cùng tiến trình: publishEvent gọi listener đồng bộ ngay trong cùng transaction, tiến trình sập là mất việc, và chỉ các listener trong cùng instance mới nhận. Tôi dùng nó cho audit log, xóa cache nội bộ, hoặc gửi việc ra ngoài sau commit bằng TransactionalEventListener. Kafka là broker độc lập: producer ghi vào log bền vững của topic theo partition và offset, consumer group đọc lại từ offset đã đánh dấu, sống sót qua các lần tắt bật và mở rộng bằng thêm instance trong nhóm. Tôi chọn Kafka khi sự kiện phải qua service khác, cần phát lại, hoặc cần độ tin cậy qua thời gian. Khi phát Kafka từ trong transaction DB, tôi dùng transactional outbox để tránh gửi sự kiện của một đơn cuối cùng bị rollback."
+
+> Senior tip: Câu hỏi "Kafka có thay thế được hết ApplicationEvent không?" — đáp án trung thực là không, và nói lý do này được điểm: trong một transaction DB với listener nội bộ, ApplicationEvent cho bạn tính nguyên tử (atomic — tất cả cùng thành công hoặc cùng hủy) miễn phí, thứ mà Kafka không cho. Dùng Kafka cho mọi việc nhỏ trong monolith là trả chi phí vận hành của một hệ phân tán để giải quyết bài toán một tiến trình. Ngược lại, dùng ApplicationEvent cho giao tiếp xuyên service là đánh đổi độ tin cậy lấy sự tiện tay — và sẽ lộ ra đúng vào ngày deploy.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Nói Kafka "nhanh hơn" ApplicationEvent: so sánh sai trục, khác biệt là độ tin cậy và phạm vi chứ không phải tốc độ gọi hàm.
+- Quên tính chất chỉ-trong-một-instance của ApplicationEvent khi ứng dụng chạy nhiều replica.
+- Gửi Kafka ngay trong transaction DB mà không nhắc outbox hoặc rủi ro sự kiện ma của đơn bị rollback.
+- Không nêu chi phí vận hành của Kafka, nghe như khuyến nghị dùng Kafka cho mọi thứ.
+`,
+  follow: [
+    '@TransactionalEventListener khác @EventListener ở điểm nào? phase AFTER_COMMIT dùng cho việc gì?',
+    'Consumer group thêm instance thứ 10 mà tốc độ vẫn không tăng thì vì sao? Giới hạn bởi số nào?',
+    'Transactional outbox là gì? Vì sao không thể có transaction chung giữa DB và Kafka?',
+  ],
+  tags: ['Observer', 'ApplicationEvent', 'Kafka', 'message broker', 'event driven', 'outbox'],
+  refs: [
+    { type: 'doc', title: 'ApplicationContext Events (Spring Framework Reference)', url: 'https://docs.spring.io/spring-framework/reference/core/beans/context-introduction.html' },
+    { type: 'doc', title: 'Apache Kafka Documentation', url: 'https://kafka.apache.org/documentation/' },
+    { type: 'article', title: 'Observer Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/observer' },
+  ],
+},
+{
+  id: 'patterns-010',
+  topic: 'patterns',
+  level: 'mid',
+  q: 'Builder khác constructor telescoping và Java record ở điểm nào? Khi nào chọn cái nào khi tạo đối tượng?',
+  a: `**Tóm tắt:** Ba cách này trả lời ba tình huống khác nhau khi số tham số của một đối tượng phình ra. **Constructor telescoping** (nhiều constructor lồng nối tiếp nhau) vỡ đầu tiên: chỗ gọi truyền một dãy boolean và null không hiểu nghĩa, thêm tham số phải thêm constructor mới. **Java record** là lớp dữ liệu bất biến ngắn gọn cho các đối tượng chỉ mang dữ liệu (DTO/value object), nhưng constructor chính của nó vẫn phải truyền đủ mọi tham số một lần. **Builder** cho phép đặt từng tham số có tên trong một chuỗi dễ đọc {{.name(x).age(y).build()}}, tham số tùy chọn để mặc định và kiểm tra hợp lệ ngay trước khi tạo. Quy tắc của tôi: ít tham số bắt buộc thì dùng constructor hoặc record; nhiều tham số phần lớn tùy chọn và có kiểm tra chéo thì Builder; thuần dữ liệu bất biến trả qua API thì record, và có thể lồng Builder bên trong record khi cần cả hai.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Telescoping constructor (constructor ống nhòm):** một class có nhiều constructor, mỗi cái có thêm một tham số và gọi {{this(...)}} tới constructor đủ tham số nhất. Hình ảnh "ống nhòm thu vào kéo ra" vì các constructor nối dài dần. Nó là dấu hiệu class có quá nhiều tham số tùy chọn.
+- **Record (bản ghi):** cú pháp Java từ bản 16 chính thức, khai báo ngắn gọn các thành phần dữ liệu; trình biên dịch tự sinh constructor chuẩn, phương thức truy cập không cần chữ {{get}}, cùng với {{equals}} {{hashCode}} {{toString}}. Record là bất biến (immutable): các thành phần là {{final}}, không sửa sau khi tạo.
+- **Compact constructor (constructor thu gọn):** phần kiểm tra hợp lệ viết gọn trong record, chạy trước khi gán giá trị cho các thành phần, không cần khai báo tham số tường minh.
+- **DTO (data transfer object):** đối tượng chỉ dùng để chuyển dữ liệu giữa các lớp hoặc qua mạng (JSON), không mang logic nghiệp vụ. Đây là đất diễn của record.
+- **Builder pattern (mẫu người thợ xây):** một đối tượng thợ xây nhận từng tham số theo các method đặt tên rõ nghĩa, cuối cùng gọi {{build()}} để lắp thành đối tượng thật. Ví dụ đời thường: đặt cấu hình nhà theo từng hạng mục có tên (số phòng, màu sơn) rồi mới ký nhận nhà, thay vì điền một tờ đơn 12 ô không nhớ ô nào là gì.
+- **Fluent API (API trơn tru):** chuỗi method nối nhau đọc như câu tiếng Anh, ví dụ {{order.customer(c).paid(true).build()}}. Cái tên tự giải thích ngay tại chỗ gọi.
+
+### Telescoping constructor: vỡ ở chỗ gọi, không vỡ ở chỗ khai báo
+
+~~~java
+// TRƯỚC: 10 tham số, trong đó 4 boolean và 2 null — người đọc chỗ gọi phải đoán nghĩa
+public class Subscription {
+    public Subscription(String customerId, String plan, int seats,
+                        boolean autoRenew, boolean trial, boolean studentDiscount,
+                        LocalDate startDate, String promoCode, String salesRepId, boolean vatIncluded) {
+        // thân kiểm tra và gán...
+    }
+    public Subscription(String customerId, String plan, int seats, boolean autoRenew) {
+        this(customerId, plan, seats, autoRenew, false, false, LocalDate.now(), null, null, true);
+    }
+    // ...còn nhiều constructor rút gọn tương tự
+}
+
+Subscription s = new Subscription("C001", "PRO", 10, true, false, false,
+        LocalDate.now(), null, null, true);
+// Đọc dòng trên: true/false thứ ba là gì? null ở đây được phép không? Không ai trả lời được mà không mở class
+~~~
+
+Hại thật của telescoping không nằm trong class mà nằm ở **mọi chỗ gọi**: compiler (trình biên dịch) không nhắc được vì mọi boolean đều cùng kiểu {{boolean}} — đổi chỗ hai cờ cho nhau là lỗi im lặng. Thêm một tham số tùy chọn thứ 13 đồng nghĩa thêm một constructor nữa, số constructor phình theo tổ hợp tham số.
+
+### Record: ngắn gọn cho dữ liệu thuần, bất biến sẵn
+
+~~~java
+// Record sinh sẵn constructor chuẩn, accessor, equals/hashCode/toString
+public record OrderSummary(long orderId, String customerId, Money total, String status) {
+    // Compact constructor: kiểm tra hợp lệ tập trung, chạy trước khi gán thành phần
+    public OrderSummary {
+        if (total == null || total.isNegative()) {
+            throw new IllegalArgumentException("Tổng tiền không hợp lệ");
+        }
+        if (status == null || status.isBlank()) {
+            throw new IllegalArgumentException("Trạng thái không được trống");
+        }
+    }
+    boolean isPaid() { return "PAID".equals(status); } // vẫn có thể thêm logic tính toán thuần
+}
+
+OrderSummary summary = new OrderSummary(42L, "C001", Money.ofVnd(297_000), "PAID");
+// summary.orderId() thay vì viết getter; equals so sánh theo giá trị từng thành phần
+~~~
+
+Giới hạn của record phải nói thẳng: nó **không** giải quyết bài toán nhiều tham số tùy chọn, vì constructor chuẩn vẫn bắt truyền đủ từng thành phần một lần theo đúng thứ tự, và thứ tự đó dễ nhầm khi nhiều thành phần cùng kiểu (ví dụ 3 chuỗi liên tiếp). Record cũng không hợp với entity JPA cần vòng đời do Hibernate quản lý và sửa giá trị theo thời gian, vì bản chất của record là bất biến và không có setter.
+
+### Builder: đặt tên cho từng tham số, mặc định cho phần tùy chọn
+
+~~~java
+// Builder viết tay tường minh (không cần Lombok) để thấy rõ cơ chế
+public class SubscriptionV2 {
+    private final String customerId;
+    private final String plan;
+    private final int seats;
+    private final boolean autoRenew;    // tùy chọn, mặc định true
+    private final String promoCode;     // tùy chọn, mặc định không có
+    private final LocalDate startDate;  // tùy chọn, mặc định hôm nay
+
+    private SubscriptionV2(Builder b) {
+        // Kiểm tra chéo thực hiện tại build(): chỗ hợp nhất để từ chối cấu hình vô lý
+        if (b.seats < 1) throw new IllegalArgumentException("Số ghế phải từ 1");
+        this.customerId = b.customerId;
+        this.plan = b.plan;
+        this.seats = b.seats;
+        this.autoRenew = b.autoRenew;
+        this.promoCode = b.promoCode;
+        this.startDate = b.startDate;
+    }
+
+    public static Builder builder(String customerId, String plan, int seats) {
+        return new Builder(customerId, plan, seats);  // tham số bắt buộc đặt ở đây
+    }
+
+    public static class Builder {
+        private final String customerId;
+        private final String plan;
+        private final int seats;
+        private boolean autoRenew = true;
+        private String promoCode;
+        private LocalDate startDate = LocalDate.now();
+        Builder(String customerId, String plan, int seats) {
+            this.customerId = customerId; this.plan = plan; this.seats = seats;
+        }
+        public Builder autoRenew(boolean v) { this.autoRenew = v; return this; }
+        public Builder promoCode(String v) { this.promoCode = v; return this; }
+        public Builder startDate(LocalDate v) { this.startDate = v; return this; }
+        public SubscriptionV2 build() { return new SubscriptionV2(this); }
+    }
+}
+
+SubscriptionV2 s2 = SubscriptionV2.builder("C001", "PRO", 10)
+        .autoRenew(false)
+        .promoCode("TET2026")
+        .build();
+// Đọc chỗ gọi là hiểu ngay: không cần mở class, không có boolean vô danh, thêm tham số tùy chọn mới chỉ thêm một method
+~~~
+
+Điểm đáng nói khi phỏng vấn: tham số **bắt buộc** đưa vào {{builder(...)}} còn tham số **tùy chọn** đưa qua các method riêng có mặc định hợp lý. Nếu buộc mọi thứ qua method riêng thì quên đặt một tham số bắt buộc chỉ lộ ra lúc {{build()}}, còn đưa bắt buộc vào factory method của builder thì trình biên dịch nhắc ngay từ lúc viết chỗ gọi.
+
+### Kết hợp record với Builder khi cần cả hai
+
+Record và Builder không đối đầu: một pattern thực tế là record làm lớp dữ liệu bất biến cuối cùng, bên trong record lồng một Builder tự viết để tạo đối tượng theo từng bước có tên. API bên ngoài thấy một record sạch cho JSON và so sánh giá trị; chỗ tạo đối tượng trong code nghiệp vụ có Builder dễ đọc kèm kiểm tra chéo. Đây là lựa chọn tốt cho các đối tượng cấu hình phức tạp mà sau đó được truyền qua lại giữa các service như dữ liệu thuần.
+
+~~~flow
+title: Chọn constructor, record hay Builder
+dir: TB
+start[Số tham số nhiều hay ít]
+few{Ít, toàn bắt buộc?}
+pure{Chỉ mang dữ liệu, bất biến?}
+opt{Nhiều tùy chọn hoặc kiểm tra chéo?}
+ctor[Constructor thường]
+rec[Record]
+bld[Builder, hoặc record lồng Builder]
+start -> few
+few -> ctor: Ít
+few -> pure: Không, còn nghiệp vụ
+pure -> rec: Thuần dữ liệu
+pure -> opt: Còn nghiệp vụ
+opt -> bld: Có
+opt -> ctor: Không
+~~~
+
+### Ví dụ đời thực
+
+Một hệ thống bán gói thuê bao có class {{Subscription}} dùng telescoping với 11 tham số. Trong một năm, 3 sự cố đều do truyền nhầm thứ tự hai cờ boolean ở chỗ gọi: gói học sinh bị tính giá đầy đủ cho khoảng 8.000 tài khoản, số tiền chênh lệch phải hoàn lại. Xử lý: chuyển sang Builder với 3 tham số bắt buộc đưa vào {{builder()}} và phần tùy chọn có mặc định, đồng thời record hóa DTO trả về API. Kết quả: không còn sự cố tham số trong 12 tháng tiếp theo, và thời gian đọc một chỗ gọi tạo gói giảm từ phải mở 1 file class xuống đọc tại chỗ là hiểu.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi chọn theo số tham số và tính chất dữ liệu. Telescoping constructor là nhiều constructor nối nhau cho các tổ hợp tham số tùy chọn, hại lớn nhất ở chỗ gọi: dãy boolean và null không có tên, đổi chỗ hai cờ là lỗi im lặng. Record là lớp dữ liệu bất biến của Java, sinh sẵn constructor chuẩn, accessor, equals và hashCode, kiểm tra hợp lệ viết trong compact constructor — hợp cho DTO và value object mang dữ liệu thuần, nhưng vẫn phải truyền đủ tham số theo thứ tự một lần. Builder đặt tên từng tham số trong chuỗi method, phần tùy chọn có mặc định, kiểm tra chéo nằm ở build(), và tham số bắt buộc tôi đưa vào chính method builder() để trình biên dịch nhắc khi thiếu. Khi một đối tượng vừa cần bất biến như record vừa cần tạo dễ đọc, tôi lồng Builder bên trong record."
+
+> Senior tip: Đừng hô "record thay thế Builder" hay ngược lại. Câu hỏi phân định đúng là: đối tượng này có **vòng đời thay đổi** không và **bao nhiêu phần tham số là tùy chọn**. Entity JPA không dùng record vì cần mutate và proxy; DTO trả JSON nên dùng record vì bất biến và ngắn; đối tượng cấu hình 12 tham số nên dùng Builder kể cả khi đích cuối là record. Nói được ranh giới này là trả lời ở tầm senior, nói thuộc lòng định nghĩa là tầm mid.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Khen record "ngắn hơn" mà không nêu giới hạn: vẫn phải truyền đủ tham số theo thứ tự, nhầm thứ tự các tham số cùng kiểu vẫn xảy ra.
+- Dùng Builder cho đối tượng 2 tham số bắt buộc — thêm một class lồng và một method build mà không thêm giá trị.
+- Quên nhắc validation (kiểm tra hợp lệ): record có compact constructor, Builder kiểm tra ở build(), telescoping kiểm tra rải rác khó kiểm soát.
+`,
+  follow: [
+    'Record có dùng làm JPA entity được không? Vì sao?',
+    'Builder tự viết dài dòng thì khi nào dùng Lombok @Builder và đánh đổi gì?',
+    'Tham số bắt buộc nên đưa vào builder() hay để method riêng rồi kiểm tra ở build()?',
+  ],
+  tags: ['Builder', 'record', 'telescoping constructor', 'immutable', 'DTO', 'Java 17'],
+  refs: [
+    { type: 'doc', title: 'Records (The Java Language Specification)', url: 'https://docs.oracle.com/javase/specs/records/jls/se21/html/jls-8.html' },
+    { type: 'article', title: 'Builder Pattern (Refactoring.Guru)', url: 'https://refactoring.guru/design-patterns/builder' },
+    { type: 'doc', title: 'The Java Tutorials: Immutable Classes (Oracle)', url: 'https://docs.oracle.com/javase/tutorial/java/dataClasses/immutableclasses.html' },
+  ],
+},
+{
+  id: 'patterns-011',
+  topic: 'patterns',
+  level: 'senior',
+  q: 'Code legacy không có test và không gọi được trong test (DB tĩnh, gọi API trực tiếp). Bạn tạo điểm nối (seam) và dùng Sprout Method, Wrap Method thế nào để bắt đầu kiểm thử an toàn?',
+  a: `**Tóm tắt:** Khi code cũ không có test và còn dính cứng vào DB hay API ngoài, không thể kiểm thử ngay được. Ba kỹ thuật của Michael Feathers trong cuốn "Working Effectively with Legacy Code" giúp tạo **điểm nối đầu tiên** rồi mới viết test được: (1) **Seam (điểm nối)** — tạo một chỗ thay thế được một phần bằng phần khác mà không sửa chỗ đó, thường bằng cách trích phụ thuộc ra một interface tiêm vào; (2) **Sprout Method (method mầm)** — code logic mới vào một method mới kề bên code cũ, test trực tiếp method mới này, rồi dần chuyển logic cũ sang; (3) **Wrap Method (bọc method)** — giữ nguyên chữ ký công khai, đổi thân cũ thành method nội bộ, viết một method ngoài mỏng bao quanh để thêm kiểm tra, ghi log, bắt lỗi rồi ủy quyền vào trong. Thứ tự luôn là: tạo seam nhỏ nhất → viết test cho phần mầm đã tách → mở rộng vùng test dần, không bao giờ viết lại cả cục.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Legacy code (code cũ lâu năm):** code đang chạy thật, ít tài liệu, ít hoặc không có test, thay đổi chỗ này sợ vỡ chỗ kia. Định nghĩa hay dùng nhất của Feathers: "legacy code là code không có test".
+- **Seam (điểm nối):** chỗ trong kiến trúc nơi bạn thay hành vi mà **không sửa chính chỗ đó**. Ví dụ đời thường: ổ cắm điện là seam của hệ thống điện — bạn thay thiết bị cắm vào chứ không đụng tới dây điện trong tường. Có seam mới thay được DB thật bằng bản giả trong test.
+- **Dependency seam (điểm nối phụ thuộc):** tách thứ code đang tự tạo (tự kết nối DB, tự gọi API) thành một interface, đưa instance vào qua constructor. Đây là seam phổ biến nhất trong Java.
+- **Sprout (mầm cây):** kỹ thuật trồng một method mới ngay cạnh code cũ để chứa phần logic cần thêm hoặc cần test, như mầm mọc lên từ gốc cây cũ. Method cũ yếu dần khi logic được chuyển sang mầm.
+- **Wrap (bọc):** giữ nguyên tên và chữ ký mà mọi nơi đang gọi, chỉ đổi bên trong: method ngoài làm việc bao quanh (kiểm tra đầu vào, đo thời gian, ghi log) rồi gọi method cũ đã đổi tên nằm bên trong.
+- **Test double / fake:** bản giả thay thế thật trong test. Fake là bản hiện thực đơn giản chạy được (repository lưu vào HashMap); mock là bản giả ghi lại lần được gọi để kiểm chứng.
+
+### Bước 0: Nhìn code cũ và tìm chỗ dính cứng
+
+~~~java
+// TRƯỚC: method tính cước dính cứng DB và API ngoài, không gọi được trong test
+public class ShippingFeeService {
+    public Money calculateFee(long orderId, double weightKg) {
+        long distanceKm = OrderDb.lookupDistanceKm(orderId);     // DB tĩnh: phải có DB thật mới chạy
+        Money base = RateApi.fetchBaseFee(distanceKm);           // API ngoài: phải có mạng mới chạy
+        Money fuel = new FuelCalculator().surcharge(weightKg);   // tự tạo đối tượng bên trong
+        return base.plus(fuel);
+    }
+}
+// Không test được vì: không có DB và mạng trong máy dev, và kết quả phụ thuộc dữ liệu ngoài không kiểm soát
+~~~
+
+Dấu hiệu nhận biết phải tạo seam ngay: trong thân method có chữ {{new}} tạo đối tượng hạ tầng, có tham chiếu tĩnh tới class tiện ích gọi DB/mạng, hoặc có URL và câu SQL ghi cứng. Mỗi chỗ như vậy là một điểm chưa có seam.
+
+### Bước 1: Tạo dependency seam nhỏ nhất
+
+~~~java
+// SAU: trích hai phụ thuộc ra interface, tiêm qua constructor — không đổi logic tính toán
+public interface DistanceLookup {
+    long distanceKmOf(long orderId);
+}
+public interface RateProvider {
+    Money baseFeeFor(long distanceKm);
+}
+
+public class ShippingFeeServiceV2 {
+    private final DistanceLookup distances;
+    private final RateProvider rates;
+    private final FuelCalculator fuel = new FuelCalculator(); // thuần tính toán, giữ nguyên được
+
+    public ShippingFeeServiceV2(DistanceLookup distances, RateProvider rates) {
+        this.distances = distances;
+        this.rates = rates;
+    }
+    public Money calculateFee(long orderId, double weightKg) {
+        long distanceKm = distances.distanceKmOf(orderId);   // qua seam: test tiêm bản giả
+        Money base = rates.baseFeeFor(distanceKm);           // qua seam: test tiêm hằng số
+        return base.plus(fuel.surcharge(weightKg));
+    }
+}
+
+// Trong test: bản giả chạy bằng miligiây, không DB, không mạng, kiểm soát được đầu vào
+ShippingFeeServiceV2 svc = new ShippingFeeServiceV2(
+        orderId -> 120L,                 // đơn nào cũng cách 120km
+        km -> Money.ofVnd(50_000));      // phí gốc cố định
+assertEquals(Money.ofVnd(50_000), svc.calculateFee(1L, 0.0));
+~~~
+
+Điểm cần nhấn: seam tốt là seam **nhỏ nhất đủ để test phần cần test**, không phải trích mọi thứ thành interface. Trích thừa sẽ tạo một rừng interface mà không ai dùng tới (over-engineering, xem patterns-006). Ở đây chỉ trích đúng 2 phụ thuộc đang chặn test.
+
+### Bước 2: Sprout Method cho logic mới cần thêm
+
+Giả sử giờ nghiệp vụ thêm yêu cầu: đơn trên 5kg phát sinh phụ phí quá khổ. Logic cũ chưa test được toàn bộ, nhưng phần **mới** này tách ra test độc lập được ngay:
+
+~~~java
+// Mầm mới: logic phụ phí quá khổ nằm trong method riêng, test trực tiếp được
+class OversizeSurcharge {
+    static Money forWeight(double weightKg) {
+        if (weightKg <= 5.0) return Money.ZERO;
+        // mỗi kg vượt quá khổ tính 15.000, làm tròn lên theo kg nguyên
+        long extraKg = (long) Math.ceil(weightKg - 5.0);
+        return Money.ofVnd(extraKg * 15_000);
+    }
+}
+
+// Gọi từ method cũ tại đúng điểm mầm (sprout point): một điểm duy nhất, dễ tìm và dễ gỡ
+public Money calculateFee(long orderId, double weightKg) {
+    Money subtotal = calculateLegacyFee(orderId, weightKg);       // logic cũ, chưa test hết
+    return subtotal.plus(OversizeSurcharge.forWeight(weightKg));  // logic mới, test riêng
+}
+
+// Test cho mầm: không cần DB, không cần mạng, chạy bằng miligiây
+assertEquals(Money.ZERO, OversizeSurcharge.forWeight(5.0));
+assertEquals(Money.ofVnd(30_000), OversizeSurcharge.forWeight(6.2)); // vượt 1,2kg làm tròn 2kg
+~~~
+
+Sức mạnh của Sprout Method nằm ở chỗ vùng chưa có test **co lại dần**: mỗi đợt yêu cầu mới đều trồng một mầm có test, lâu dần mầm chiếm phần lớn logic, phần cũ không test thu hẹp tới khi xóa được. Điểm mầm duy nhất cũng giúp khi cần quay lui chỉ gỡ một chỗ gọi.
+
+### Bước 3: Wrap Method để bao quanh mà không đổi chữ ký
+
+~~~java
+// TRƯỚC: mọi nơi đang gọi calculateFee(orderId, weight); đổi chữ ký là vỡ hàng loạt
+// SAU: chữ ký giữ nguyên, thân cũ đổi tên thành private, method ngoài thêm việc bao quanh
+public Money calculateFee(long orderId, double weightKg) {
+    if (weightKg <= 0) {                                   // việc mới: kiểm tra đầu vào
+        throw new IllegalArgumentException("Cân nặng phải dương");
+    }
+    long started = System.nanoTime();
+    try {
+        return calculateFeeLegacy(orderId, weightKg);      // ủy quyền vào thân cũ
+    } catch (RuntimeException ex) {
+        log.error("Tính cước thất bại cho đơn {}", orderId, ex); // việc mới: ghi log có bối cảnh
+        throw ex;
+    } finally {
+        log.debug("Tính cước đơn {} mất {} ms", orderId, (System.nanoTime() - started) / 1_000_000);
+    }
+}
+
+private Money calculateFeeLegacy(long orderId, double weightKg) {
+    // Toàn bộ thân cũ giữ nguyên không đổi một dòng, chỉ đổi tên method
+    long distanceKm = distances.distanceKmOf(orderId);
+    return rates.baseFeeFor(distanceKm).plus(fuel.surcharge(weightKg));
+}
+~~~
+
+Wrap Method đặc biệt hữu ích khi code cũ bị hàng chục nơi gọi và bạn không đổi được chữ ký, hoặc khi cần thêm một **điểm quan sát** (đo thời gian, đếm lần gọi) trước khi có test. Lưu ý dùng wrap nhiều lớp liên tiếp sẽ thành hành củ khó đọc — mỗi lần wrap phải có lý do đo được (thêm kiểm tra, thêm log, chuẩn bị seam), không wrap cho vui.
+
+~~~flow
+title: Mở vùng test từ code không test được
+dir: TB
+start[Code cũ không gọi được trong test]
+seam[Tạo seam nhỏ nhất]
+test1[Viết test cho phần đã tách]
+sprout[Trồng mầm cho logic mới]
+move[Chuyển logic cũ sang mầm dần]
+wrap[Bọc khi không đổi được chữ ký]
+done[Vùng không test thu hẹp dần]
+start -> seam
+seam -> test1: Test chạy được
+test1 -> sprout
+sprout -> move
+move -> done
+wrap -> test1: Cần điểm quan sát
+~~~
+
+### Ví dụ đời thực
+
+Module tính cước vận chuyển của một công ty logistics có khoảng 800 dòng, gọi DB trực tiếp bằng kết nối tĩnh, không test nào, mỗi lần sửa mất 2-3 ngày kiểm tra tay vì phải dựng DB mẫu. Xử lý theo đúng thứ tự: tuần một trích 2 interface cho khoảng cách và biểu cước (seam), viết 15 test cho phần tính cước thuần không cần DB; tuần hai trồng mầm cho phụ phí quá khổ và phụ phí vùng xa, mỗi mầm có test riêng; giữ chữ ký {{calculateFee}} bằng Wrap Method để thêm kiểm tra cân nặng và ghi log. Kết quả đo được: thời gian sửa logic cước từ 2-3 ngày xuống 3 giờ, bộ test 40 case chạy trong 4 giây, và trong 8 tháng tiếp theo không có sự cố tính cước sai do sửa chạm vào phần cũ.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Với code legacy không test và dính cứng hạ tầng, tôi không viết test trực tiếp được ngay mà mở đường theo ba bước. Một, tạo seam nhỏ nhất: trích phụ thuộc DB và API ra interface tiêm qua constructor, test dùng fake thay DB thật. Hai, với yêu cầu mới dùng Sprout Method: viết method mới kề code cũ, test trực tiếp method mới, gọi từ code cũ tại một điểm mầm duy nhất, rồi dần chuyển logic cũ sang mầm. Ba, khi không đổi được chữ ký vì nhiều nơi đang gọi, dùng Wrap Method: giữ tên cũ làm lớp ngoài thêm kiểm tra và log, thân cũ đổi tên thành private và giữ nguyên. Nguyên tắc xuyên suốt là vùng không test phải co lại dần theo thời gian, chứ không phải viết lại cả cục một lần."
+
+> Senior tip: Điểm phỏng vấn viên muốn nghe là **thứ tự** và lý do chọn đúng kỹ thuật cho đúng tình huống: seam khi bị chặn bởi phụ thuộc ngoài, sprout khi có logic mới cần thêm an toàn, wrap khi bị khóa bởi chữ ký công khai. Ngược lại một lớp interface cho mọi class "để test được" mà không có kế hoạch chuyển logic thật là seam giả tạo — nó chỉ tốn thêm một lớp nhảy qua nhảy lại khi đọc code.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Đề xuất viết test ngay cho method còn dính DB tĩnh: test sẽ đòi DB thật và mạng thật, chậm mà không tái lập được.
+- Trồng mầm rồi để mầm phình to không test bên trong (logic mới viết thẳng trong method cũ dưới tên mầm) — mầm mà không có test thì không khác gì code cũ.
+- Wrap liên tiếp nhiều lớp không lý do, biến một method đọc được thành hành củ phải bóc 3 lớp mới thấy logic.
+`,
+  follow: [
+    'Link seam (ghi đè method bằng subclass để test) khác dependency seam ở điểm nào? Khi nào bắt buộc dùng link seam?',
+    'Sprout Method trồng mãi không chuyển logic cũ sang thì hệ thống thành gì sau 1 năm?',
+    'Wrap Method và Decorator pattern khác nhau thế nào?',
+  ],
+  tags: ['legacy code', 'seam', 'sprout method', 'wrap method', 'Michael Feathers', 'testability'],
+  refs: [
+    { type: 'book', title: 'Working Effectively with Legacy Code (Michael Feathers)', url: 'https://www.pearson.com/en-us/subject-catalog/p/working-effectively-with-legacy-code/P200000008984/9780131177055' },
+    { type: 'article', title: 'Legacy Seam (Martin Fowler)', url: 'https://www.martinfowler.com/bliki/LegacySeam.html' },
+    { type: 'article', title: 'Strangler Fig Application (Martin Fowler)', url: 'https://martinfowler.com/bliki/StranglerFigApplication.html' },
+  ],
+},
+{
+  id: 'patterns-012',
+  topic: 'patterns',
+  level: 'lead',
+  q: 'Bạn xây dựng checklist code review cho team (vai trò lead) thế nào để vừa bắt lỗi thật vừa không làm team chậm và ức chế?',
+  a: `**Tóm tắt:** Checklist review tốt không phải danh sách dài mọi điều hay, mà là **bộ câu hỏi ngắn, đo được, gắn với lỗi đã từng xảy ra** trong team, chia theo loại thay đổi (tính năng, migration DB, đổi API). Tôi xây theo bốn tầng: tầng tự động (CI và static analysis lo phần máy kiểm được), tầng checklist theo loại PR (người viết tự kiểm trước khi gửi), tầng vai trò reviewer (chọn đúng người theo CODEOWNERS và đặt hạn trả lời), và tầng văn hóa (phân biệt comment chặn-merge với nhận xét nhỏ, hỏi thay vì ra lệnh). Checklist sống nhờ được rà soát mỗi quý: mục nào automation lo được thì bỏ khỏi checklist, mục nào bắt được lỗi thật thì giữ và bổ sung bằng ví dụ từ sự cố thật. Mục tiêu đo được: giảm lỗi thoát ra production, giữ thời gian chờ review dưới một ngày làm việc, và không ai trong team sợ gửi PR.
+
+### Giải thích thuật ngữ lần đầu
+
+- **Pull Request, PR (đề xuất hợp nhất code):** bản đề xuất đưa một nhánh code vào nhánh chính, kèm mô tả thay đổi; review là bước con người đọc và duyệt trước khi hợp nhất.
+- **CODEOWNERS:** file trong repo chỉ định ai là người sở hữu từng vùng code; PR chạm vào vùng nào thì người đó được mời review bắt buộc. Như danh bạ chịu trách nhiệm theo khu vực thay vì hỏi chung cả phòng.
+- **CI (Continuous Integration, tích hợp liên tục):** hệ thống tự động chạy biên dịch, test và kiểm tra tĩnh mỗi khi có PR mới. Phần máy làm được thì con người không cần đọc bằng mắt.
+- **Static analysis (phân tích tĩnh):** công cụ đọc code mà không chạy nó để tìm lỗi mẫu như biến không dùng, rò rỉ tài nguyên, truy vấn không tham số hóa.
+- **Blocking comment (nhận xét chặn hợp nhất):** ý kiến bắt buộc sửa xong mới được merge, khác với **nit** (nhận xét nhỏ không chặn, ví dụ đặt tên hay hơn một chút). Phân biệt rõ hai loại này là chìa khóa giữ văn hóa review không ức chế.
+- **Rubber-stamping (đóng dấu duyệt cho qua):** reviewer bấm duyệt mà không đọc thật. Checklist có câu hỏi buộc nhìn vào từng hạng mục giúp giảm thói quen này, vì duyệt đồng nghĩa xác nhận từng mục đã kiểm.
+
+### Nguyên tắc thiết kế checklist
+
+Ba nguyên tắc tôi giữ khi viết checklist cho team:
+
+1. **Mỗi mục phải là câu hỏi trả lời được bằng có/không và gắn với một lỗi đã từng xảy ra.** Mục đúng kiểu: "Migration có script rollback đi kèm không?" — gắn với sự cố một lần không quay lui được dữ liệu. Mục sai kiểu: "Code có sạch không?" — không đo được, mỗi người hiểu một kiểu, chỉ tạo tranh cãi sở thích.
+2. **Chia theo loại thay đổi, không có một checklist chung cho mọi PR.** Một PR đổi giao diện hiển thị không cần mục về migration; một PR đổi API công khai phải có mục versioning. Checklist dài dùng chung khiến người viết tick cho qua tất cả.
+3. **Máy làm được thì bỏ khỏi checklist người.** Định dạng code, độ dài dòng, import thừa là việc của formatter và linter chạy trong CI. Người dành trí lực cho những gì máy không phán được: đúng nghiệp vụ chưa, có đường lỗi chưa, hệ quả dài hạn là gì.
+
+### Checklist mẫu theo loại thay đổi
+
+~~~text
+PR tính năng thường:
+[ ] Mô tả PR nêu vấn đề và cách kiểm chứng (link ticket, cách chạy thử)
+[ ] Test cho đường đúng và ít nhất một đường lỗi đã thêm/cập nhật
+[ ] Không log dữ liệu nhạy cảm (số thẻ, token, mật khẩu) — kiểm tra các dòng log mới
+[ ] Gọi hệ thống ngoài có timeout và xử lý lỗi rõ ràng
+[ ] PR không trộn refactor lớn với thêm tính năng (tách riêng nếu cần)
+
+PR có migration DB:
+[ ] Migration chạy được trên dữ liệu có kích thước production (không khóa bảng lâu)
+[ ] Có script rollback hoặc phương án khôi phục đã thử
+[ ] Index cho truy vấn mới đã có; câu truy vấn mới không quét toàn bảng
+
+PR đổi API công khai:
+[ ] Thay đổi có phá vỡ tương thích với client cũ không? Nếu có, đã versioning
+[ ] Tài liệu API và ví dụ request/response đã cập nhật
+[ ] Timeout, rate limit và lỗi trả về đã được cân nhắc cho client cũ
+~~~
+
+Ví dụ code một mục checklist bắt được lỗi thật — truy vấn ghép chuỗi:
+
+~~~java
+// Reviewer phải hỏi theo mục bảo mật/DB: truy vấn này có tham số hóa chưa?
+// TRƯỚC (không qua được checklist): ghép chuỗi trực tiếp vào SQL
+String sql = "SELECT * FROM orders WHERE customer_id = '" + customerId + "'";
+// SAU: tham số hóa, giá trị đi qua PreparedStatement, không thành câu lệnh được
+String sql2 = "SELECT * FROM orders WHERE customer_id = ?";
+jdbcTemplate.query(sql2, rowMapper, customerId);
+~~~
+
+Mục checklist không tự bắt lỗi này — chính câu hỏi "có tham số hóa chưa" trong đầu reviewer mới bắt. Checklist vì vậy là bộ nhớ tập thể: nó nhắc đúng những câu hỏi mà team đã học bằng sự cố thật.
+
+### Quy trình review bốn tầng
+
+~~~flow
+title: Quy trình review để không nghẽn
+dir: TB
+start[Tác giả tự kiểm checklist]
+ci[CI và phân tích tĩnh chạy]
+owner[CODEOWNERS được mời]
+rev{Reviewer có kết luận gì?}
+block[Chặn merge: sửa rồi review lại]
+nit[Ghi nit, không chặn]
+merge[Hợp nhất khi đạt]
+start -> ci
+ci -> owner
+owner -> rev
+rev -> block: Có vấn đề đúng
+rev -> nit: Chỉ ý nhỏ
+block -> rev: Đã sửa
+nit -> merge
+rev -> merge: Đạt
+~~~
+
+Bốn quy ước vận hành đi kèm sơ đồ này:
+
+- **Hạn trả lời:** review đầu tiên trong vòng một ngày làm việc; PR chờ quá lâu là nghẽn cổ chai của cả team, không phải lỗi của tác giả. Lead theo dõi thời gian chờ như một số đo vận hành.
+- **Kích thước PR:** mục tiêu dưới khoảng 400 dòng thay đổi; PR lớn hơn phải tách hoặc kèm giải thích vì sao không tách được. Reviewer không đọc nổi 2.000 dòng thì rubber-stamping là hệ quả tất yếu, không phải lỗi đạo đức.
+- **Nhãn mức độ comment:** reviewer viết rõ "blocking" hay "nit" ngay trong comment; tác giả chỉ bị chặn bởi blocking. Comment hỏi ("chỗ này có chủ ý X không?") được khuyến khích hơn comment ra lệnh, vì nó giữ trách nhiệm thiết kế ở tác giả.
+- **Người duyệt cuối và CODEOWNERS:** vùng nhạy cảm như thanh toán, bảo mật có CODEOWNERS bắt buộc duyệt; vùng thường thì ít nhất một reviewer khác team vẫn được. Không ai tự duyệt code của chính mình.
+
+### Ví dụ đời thực
+
+Một team thanh toán có quy trình review không checklist: reviewer đọc cảm tính, thời gian chờ trung bình 2 ngày, và trong một quý có 3 sự cố production (một lần truy vấn không index làm chậm DB 40 phút, một lần log lộ số thẻ, một lần migration không rollback được trong sự cố). Xử lý của lead: viết checklist theo 3 loại PR như mẫu trên, mỗi mục gắn với một trong 3 sự cố đó; bật kiểm tra tĩnh chặn log dữ liệu nhạy cảm trong CI; đặt quy ước PR dưới 400 dòng và hạn trả lời 1 ngày; phân loại blocking và nit bắt buộc trong comment. Đo được sau 2 quý: sự cố loại cũ giảm xuống 0 trong quý tiếp theo, thời gian chờ review trung bình từ 2 ngày xuống 5 giờ làm việc, và khảo sát nội bộ của team cho thấy mức độ hài lòng với quá trình review tăng dù số comment blocking không giảm — vì comment đều gắn nhãn và có lý do rõ ràng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi xây checklist review theo bốn tầng. Tầng một là tự động hóa: formatter, linter và CI lo mọi thứ máy kiểm được, người không tốn công đọc những thứ đó. Tầng hai là checklist ngắn theo loại PR — tính năng, migration, đổi API — mỗi mục là một câu hỏi có/không gắn với sự cố thật của team, như migration có rollback không, log mới có dữ liệu nhạy cảm không, API đổi có phá vỡ tương thích không. Tầng ba là vận hành: CODEOWNERS duyệt vùng nhạy cảm, PR giới hạn khoảng 400 dòng, review đầu trong một ngày làm việc. Tầng bốn là văn hóa: mọi comment phải gắn nhãn blocking hay nit, ưu tiên hỏi thay vì ra lệnh. Tôi rà soát checklist mỗi quý: mục nào automation làm được thì bỏ, mục nào từng bắt lỗi thật thì giữ kèm ví dụ. Cách đo hiệu quả là sự cố thoát ra production, thời gian chờ review, và mức độ team có dám gửi PR sớm hay không."
+
+> Senior tip: Checklist review là tài liệu sống, không phải luật khắc đá. Sai lầm phổ biến nhất của lead là viết checklist một lần tử tế rồi không bao giờ sửa: sau một năm nó thành danh sách 60 mục không ai đọc, hoặc bị dùng làm vũ khí soi mốt thay vì bắt lỗi. Buộc mỗi mục checklist phải kèm một câu chuyện sự cố hoặc một ví dụ code trước/sau, và rà soát mỗi quý cùng team, là cách duy nhất giữ checklist vừa ngắn vừa có hàm lượng. Và hãy đo cả mặt trái: nếu thời gian chờ review tăng hoặc dev bắt đầu né gửi PR nhỏ, checklist đang quá nặng so với giá trị nó bắt được.
+
+### Lỗi hay gặp khi trả lời câu này
+
+- Đưa checklist 50 mục dùng chung cho mọi PR, không phân loại, không gắn sự cố thật — tác giả sẽ tick cho có.
+- Để người đọc bằng mắt những việc formatter và CI đã lo được (định dạng, import thừa), tốn trí lực review vào việc rẻ.
+- Không có quy ước hạn trả lời và kích thước PR, khiến nghẽn review bị đổ lỗi cho cá nhân thay vì thiết kế quy trình.
+- Biến checklist thành KPI cá nhân (số comment blocking mỗi người) khiến reviewer lạm quyền để đạt chỉ tiêu.
+`,
+  follow: [
+    'PR 1.500 dòng từ một senior sắp nghỉ phép: bạn xử lý review thế nào mà không nghẽn cả team?',
+    'Reviewer và tác giả bất đồng về một blocking comment kéo dài 3 ngày: lead can thiệp thế nào?',
+    'Checklist của bạn có bao nhiêu mục là đủ? Dấu hiệu nào cho thấy cần cắt bớt?',
+  ],
+  tags: ['code review', 'checklist', 'lead', 'CODEOWNERS', 'CI', 'team process'],
+  refs: [
+    { type: 'doc', title: 'How to do code review (Google Engineering Practices)', url: 'https://google.github.io/eng-practices/review/reviewer/' },
+    { type: 'doc', title: 'The code review guide for developers (Google Engineering Practices)', url: 'https://google.github.io/eng-practices/review/developer/' },
+    { type: 'doc', title: 'About code owners (GitHub Docs)', url: 'https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners' },
+  ],
 }
 );

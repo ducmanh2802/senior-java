@@ -3404,6 +3404,12 @@ window.DATA_INDEX = {
     ["patterns-004","patterns","mid"],
     ["patterns-005","patterns","senior"],
     ["patterns-006","patterns","lead"],
+    ["patterns-007","patterns","mid"],
+    ["patterns-008","patterns","senior"],
+    ["patterns-009","patterns","senior"],
+    ["patterns-010","patterns","mid"],
+    ["patterns-011","patterns","senior"],
+    ["patterns-012","patterns","lead"],
   ],
   algos: [
     {"id":"algo-001","title":"Two Sum","difficulty":"easy","pattern":"Hash Map"},
