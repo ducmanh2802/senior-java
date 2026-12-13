@@ -55,7 +55,7 @@ counter++;                   // => phải dùng AtomicInteger / LongAdder / lock
 - **Được**: read thấy giá trị mới nhất; các ghi **trước** lệnh ghi volatile được "publish" cho thread đọc biến volatile sau đó.
 - **Không được**: atomic cho thao tác ghép (compound action); không loại bỏ race kiểu check-then-act ({{if (x == null) x = ...}}).
 
-Ví dụ số liệu: 2 thread, mỗi thread {{counter++}} 100.000 lần trên biến volatile. Kết quả mong muốn 200.000, thực tế thường ra kiểu 13x.xxx–19x.xxx và mỗi lần chạy một khác. Đổi sang {{AtomicInteger.incrementAndGet()}} thì luôn đúng 200.000.
+Ví dụ số liệu: 2 thread, mỗi thread {{counter++}} 100.000 lần trên biến volatile. Kết quả mong muốn 200.000, thực tế thường thiếu nhiều đơn vị so với 200.000 và mỗi lần chạy một khác. Đổi sang {{AtomicInteger.incrementAndGet()}} thì luôn đúng 200.000.
 
 ### Lỗi hay gặp
 - **Cờ dừng không volatile**: triệu chứng là thread nền không bao giờ dừng khi gọi stop (chỉ xảy ra sau khi JIT đã tối ưu, nên test ngắn thì chạy đúng). Cách tránh: cờ dùng chung giữa thread phải là {{volatile}} hoặc {{AtomicBoolean}}.
@@ -66,11 +66,7 @@ Ví dụ số liệu: 2 thread, mỗi thread {{counter++}} 100.000 lần trên b
 ### Trả lời miệng 1 phút
 "happens-before là quy tắc của Java Memory Model: nếu A happens-before B thì B chắc chắn thấy mọi thứ A đã ghi. Lý do cần nó là CPU có cache riêng từng core và JIT được phép xếp lại lệnh, nên không có quy tắc thì thread này có thể đọc giá trị cũ của thread kia. Các nguồn happens-before hay dùng là unlock trước lock trên cùng monitor, ghi volatile trước đọc volatile, start và join của thread, và tính bắc cầu. volatile cho tôi visibility và ordering nên rất hợp làm cờ dừng hay publish một object; nhưng nó không làm count++ nguyên tử vì đó là ba bước đọc, cộng, ghi. Trong thực tế, cờ thì tôi dùng volatile, đếm thì dùng AtomicInteger hoặc LongAdder, còn bất biến nhiều field thì dùng lock hoặc object immutable."
 
-### Lỗi hay gặp
-- Thiết kế theo vị trí làm partition lệch cân khi đầu vào có cấu trúc.
-- Dùng biến dùng chung làm kết quả → contention và chậm.
-- Tưởng 4 core nghĩa là speedup 4x → sai theo Amdahl.
-- Dùng commonPool cho job cần 4 core → chỉ có core - 1 worker.
+
 
 ### Ví dụ đời thực
 Một service Spring Boot xử lý webhook thanh toán. Team dùng cờ {{volatile boolean shuttingDown}} để worker dừng khi deploy. Ban đầu cờ không volatile: trên laptop test 1000 lần đều dừng đúng, nhưng trên production ARM (AWS Graviton) một worker thỉnh thoảng không dừng, giữ connection DB đến timeout 30 giây, và alert "thread stuck" xuất hiện 1-2 lần/tuần. Điều tra: thread dump thấy worker vẫn trong while(!shuttingDown), JIT đã hoist biến ra ngoài vòng; thêm -XX:+PrintCompilation cho thấy method được compile sau ~10k lần gọi. Sửa: đánh dấu volatile, redeploy, alert biến mất hoàn toàn trong 30 ngày theo dõi. Đồng thời đổi counter thống kê từ volatile int sang LongAdder vì metric bị lệch ~3% dưới tải 2000 rps.
@@ -3376,17 +3372,11 @@ Hãy tưởng tượng object là một quả bóng bay, reference là sợi dâ
 4. GC đưa chính object WeakReference vào queue.
 5. Thread dọn dẹp {{poll()}} queue, xoá entry tương ứng khỏi map — đúng cách {{WeakHashMap}} tự dọn.
 
-~~~flow
-title: Độ mạnh của reference tới object
-dir: TB
-strong[Strong reference]
-soft[SoftReference]
-weak[WeakReference]
-phantom[PhantomReference]
-strong -> obj[Object]: luôn sống
-soft -> obj: sống tới khi heap căng
-weak -> obj: hết strong: chết ở GC kế tiếp
-phantom -> obj: get() luôn null, báo qua queue
+~~~text
+strong:  [code] ==> obj          (luôn sống)
+soft:    [ref] --> obj          (sống tới khi heap căng)
+weak:    [ref] --> obj          (chết ở GC kế tiếp nếu không còn strong)
+phantom: [ref] ..x obj          (get() = null; chỉ báo tin qua queue)
 ~~~
 
 ### So sánh
@@ -4542,21 +4532,13 @@ Hãy tưởng tượng heap là một hội chợ và GC là ban tổ chức đi
 - **reachabilityFence**: API giữ một object sống tới một điểm trong code, chống JIT coi nó chết sớm.
 
 ### Reachability
-~~~flow
-title: GC roots và object không tới được
-dir: TB
-roots[GC roots]
-roots -> stack[Stack http-nio-8080-exec-3: order]
-stack -> order[Order]
-order -> items[List Item]
-roots -> staticField[CustomerCache.MAP]
-staticField -> hm[HashMap]
-hm -> cust[Customer]
-sessA[Session A]
-sessB[Session B]
-sessA <-> sessB: trỏ lẫn nhau
-sessA -> garbage[Không tới được từ root: rác]
-sessB -> garbage: không tới được từ root
+~~~text
+GC roots
+ +-- stack của thread "http-nio-8080-exec-3": biến local order -> Order -> List<Item>
+ +-- static field CustomerCache.MAP -> HashMap -> ... -> Customer      (còn sống)
+ +-- ...
+
+ Session A <--> Session B    (trỏ nhau nhưng không root nào tới được) => rác, bị thu
 ~~~
 - Khái quát các bước: **mark** từ root, sau đó **sweep / compact / copy** tuỳ collector. Young GC chỉ quét young gen, nhưng phải coi các reference từ old gen sang young gen là root bổ sung. Những reference này được theo dõi bằng card table / remembered set, cập nhật qua write barrier.
 - Collector chạy concurrent (marking của G1, ZGC) đánh dấu trong lúc ứng dụng vẫn chạy, nên cần barrier để không bỏ sót object vừa bị gán lại (SATB ở G1, load barrier ở ZGC).
@@ -4860,14 +4842,11 @@ Giống bạn nhắn đồng nghiệp: "Tài liệu đã để trên bàn rồi"
 3. Reader thấy {{ready == true}}, đọc {{value}} và nhận 0 (giá trị cũ). JIT thậm chí có thể đưa lần đọc {{ready}} ra khỏi vòng lặp, khiến reader chờ mãi.
 4. Khi {{ready}} là volatile: ghi volatile là release — mọi ghi trước đó (value = 42) phải hiện ra trước; đọc volatile là acquire — nếu reader thấy {{ready == true}} thì chắc chắn thấy {{value == 42}}. Đây là luật volatile cộng với tính bắc cầu của happens-before.
 
-~~~flow
-title: Publish dữ liệu qua cờ ready
-dir: TB
-w[Writer ghi value = 42]
-w -> setFlag[Ghi ready = true]
-setFlag -> vol{Cờ ready là volatile?}
-vol -> bug[Có thể: ready mới, value cũ (BUG)]: không
-vol -> ok[Reader thấy value = 42]: có
+~~~text
+Không volatile:                      Có volatile ready:
+Writer: value=42 ; ready=true        Writer: value=42 --hb--> ready=true (release)
+Core khác có thể thấy:                                            |
+  ready=true, value=0   <- BUG       Reader: đọc ready==true (acquire) --hb--> đọc value==42
 ~~~
 
 ### Cách sửa
@@ -5350,16 +5329,14 @@ Metric và alert (Micrometer + Prometheus) cần có sẵn:
 | Số lần restart, lý do {{OOMKilled}} | Bất kỳ | Phải có người xem |
 
 ### Pha 1: cấp cứu, phân loại trong 5 phút đầu
-~~~flow
-title: Phân loại pod restart vì bộ nhớ
-dir: TB
-pod[Pod restart: xem Last State]
-pod -> killed{Reason OOMKilled, exit 137?}
-killed -> kernel[KERNEL giết: tổng RSS vượt limit]: có
-kernel -> outside[Không có heap dump]
-outside -> suspects[Thread, direct buffer, metaspace, malloc]: nghi ngoài heap
-killed -> jvm[Error 3/log OutOfMemoryError: JVM OOM]: không
-jvm -> dump[Đọc message biết vùng, tìm .hprof]
+~~~text
+kubectl describe pod ... -> Last State
+   |
+   +-- Reason: OOMKilled, exit 137  --> KERNEL giết: tổng RSS > limit
+   |        (không có heap dump; nghi ngoài heap: thread, direct buffer, metaspace, malloc)
+   |
+   +-- Error, exit 3 (khi bật -XX:+ExitOnOutOfMemoryError ở Pha 0; không bật thì thường exit 1) / log có "java.lang.OutOfMemoryError: <thông điệp>"
+            --> JVM ném OOM; đọc thông điệp để biết vùng nhớ, tìm file .hprof
 ~~~
 Khôi phục dịch vụ theo thứ tự ưu tiên:
 1. Có deploy gần đây? **Rollback** trước, phân tích sau.
@@ -5520,16 +5497,17 @@ So với một lệnh {{if}} cỡ nano giây, tạo exception có stack đắt h
 ~~~
 Hình dưới tóm tắt vì sao log đổi dạng: chỉ khi cùng một điểm ném lỗi ngầm lặp lại nhiều lần trong code đã compile nóng, C2 mới thay bằng một instance dựng sẵn.
 
-~~~flow
-title: Khi nào C2 bỏ stack trace của NPE ngầm
-dir: TB
-hot[Code đã compile nóng (C2)]
-hot -> point[Cùng điểm ném NPE ngầm lặp lại]
-point -> thr{Đã đạt ngưỡng lặp lại?}
-thr -> normal[Tạo NPE mới và fillInStackTrace]: chưa đạt
-thr -> fast[Ném instance dựng sẵn, không stack]: đã đạt
-normal -> logFull[Log đủ stack: đắt]
-fast -> logEmpty[Log chỉ còn tên exception: rẻ]
+~~~text
+   code đã compile nóng (C2)
+              |
+              v
+   cùng một điểm ném NPE ngầm, lặp lại >= ngưỡng
+              |
+   +----< chưa đạt: tạo NPE + fillInStackTrace
+   |       -> stack 100-200 frame, log có "at ..."   (đắt)
+   |
+   +----< đã đạt: ném 1 instance dựng sẵn, KHÔNG fillInStackTrace
+          -> log chỉ còn "java.lang.NullPointerException" (rẻ)
 ~~~
 
 Chỉ áp dụng cho exception JVM ném ngầm. {{throw new IllegalArgumentException(...)}} do bạn viết thì không bị cắt.
@@ -8135,13 +8113,12 @@ GC cổ điển (như Parallel/Serial thế hệ cũ) thường phải quét vù
 - Ở thời điểm phù hợp, G1 xử lý dirty card để cập nhật **RSet** của region chứa {{y}}: "region của x có tham chiếu trỏ vào region của y".
 - Chi phí: write barrier chạy rất thường xuyên (mọi lần ghi tham chiếu), nên có overhead nhỏ nhưng liên tục. RSet cũng tốn bộ nhớ (có thể vài % heap).
 
-~~~flow
-title: Remembered set của Region 7 trong G1
-dir: TB
-r1[Region 1 (Old)] -> r7[Region 7 (Old, nhiều rác)]: tham chiếu
-r3[Region 3 (Young)] -> r7: tham chiếu
-r7 -> rset[RSet ghi Region 1 và Region 3]
-rset -> gc[Mixed GC quét root, Region 1, Region 3]
+~~~text
+Region 1 (Old)  ----ref---->  Region 7 (Old, nhiều rác)
+Region 3 (Young) ---ref--->  Region 7
+=> RSet của Region 7 ghi: {Region 1, Region 3}
+Khi mixed GC dọn Region 7: chỉ cần quét root + Region 1 + Region 3,
+không cần quét toàn bộ heap.
 ~~~
 
 ### Ví dụ đời thực
@@ -10412,15 +10389,16 @@ tags: ['ThreadPoolExecutor', 'RejectedExecutionHandler', 'workQueue', 'thread po
   a: `**Tóm tắt:** Interrupt là một **yêu cầu hợp tác**, không phải lệnh dừng cưỡng chế. Mỗi thread có một cờ boolean {{interrupt status}}; các method chờ ({{sleep}}, {{wait}}, {{join}}, {{park}}, {{BlockingQueue.take}}) kiểm tra cờ, **xoá cờ** rồi ném {{InterruptedException}}. Vì cờ bị xoá, code bắt exception phải gọi {{Thread.currentThread().interrupt()}} để khôi phục, nếu không tầng trên không biết thread đã bị yêu cầu dừng. Có những điểm chờ không kiểm tra cờ (vào {{synchronized}}, đọc socket, gọi JDBC không timeout), nên interrupt không dừng được chúng — phải dùng timeout hoặc đóng tài nguyên.
 
 ### Vòng đời của cờ interrupt
-~~~flow
-title: Vòng đời cờ interrupt theo điểm chờ
-dir: TB
-call[interrupt(): đặt cờ = true]
-call -> where{Thread đang chờ ở đâu?}
-where -> waitNode[Ném InterruptedException, cờ bị xoá]: sleep, wait, join, take
-where -> parkNode[park trả về sớm, cờ vẫn true]: LockSupport.park
-where -> javaNode[Cờ vẫn true, tự kiểm tra]: code Java thường
-where -> syncNode[Vẫn BLOCKED, không kiểm tra cờ]: synchronized
+~~~text
+interrupt()  ->  cờ = true
+   |
+   +-- gặp sleep/wait/join/take  ->  cờ = false, ném InterruptedException
+   |
+   +-- gặp LockSupport.park      ->  park trả về sớm, CỜ VẪN TRUE (không ném, không xoá)
+   |
+   +-- gặp mã Java thường       ->  cờ vẫn true, kiểm tra bằng isInterrupted()/interrupted()
+   |
+   +-- gặp synchronized (đang chờ monitor) ->  KHÔNG kiểm tra cờ: thread vẫn BLOCKED
 ~~~
 
 Hai method đọc cờ khác nhau ở một điểm then chốt:
@@ -13529,13 +13507,14 @@ Tôi bật JFR continuous với profile settings, xem Top Allocators và stack t
 4. Biased locking: JVM ghi nhận thread "sở hữu" lock để các lần sau không cần khoá. Khi thread khác muốn cùng lock, JVM phải RevokeBias: dừng tại safepoint, thu hồi bias, chuyển lock thành mono-thin hoặc heavy. RevokeBias tốn thời gian và xảy ra tại safepoint.
 5. Từ JDK 15, -XX:+UseBiasedLocking=false mặc định, nên RevokeBias hiếm, nhưng safepoint cleanup và "safepoint timeout" vẫn tồn tại.
 
-~~~seq
-title: VMThread yêu cầu dừng tại safepoint
-actors: Thread Java | VMThread
-Thread Java -> VMThread: đang chạy Java
-VMThread -> Thread Java: cần safepoint, tất cả dừng
-VMThread -> VMThread: làm việc JIT / GC
-Thread Java -> VMThread: chạy tiếp
+~~~text
+Ứng dụng (các thread Java)        VMThread
+   |                                      |
+   |--- chạy Java --->|                  |
+   |                  |  cần safepoint   |
+   |<-----------------|  (tất cả dừng)   |
+   |                  |  làm việc JIT/GC |
+   |--- chạy tiếp --->|                  |
 ~~~
 
 ### Code: vòng lặp dài khó đến safepoint
@@ -17327,11 +17306,17 @@ class HashJob {
 | 1 thread tuần tự | Sai | Amdahl giới hạn speedup |
 | dùng lock để chia sẻ kết quả | Sai | shared state, contention, chậm |
 
+### Lỗi hay gặp
+- Thiết kế theo vị trí làm partition lệch cân khi đầu vào có cấu trúc.
+- Dùng biến dùng chung làm kết quả → contention và chậm.
+- Tưởng 4 core nghĩa là speedup 4x → sai theo Amdahl.
+- Dùng commonPool cho job cần 4 core → chỉ có core - 1 worker.
+
 ### Ví dụ đời thực
 Service xử lý 10 triệu bản ghi hàng giờ cao điểm (mỗi bản ghi phải nén và hash để dedup). Trước: dùng 1 thread tuần tự → p99 40 giây. Sau: chia partition 4 theo hash mod 4, dùng ForkJoinPool 4 thread → throughput tăng 2.9x so với 1 thread theo JMH (do Amdahl và cache); p99 giảm còn khoảng 14 giây; chạy JFR cho thấy GC pause chiếm 15% thời gian. Số liệu: f_seq = 0.25 nên lý thuyết max speedup ≈ 1.33.
 
 ### Trả lời mẫu khi phỏng vấn
-Em sẽ tách 10 triệu bản ghi thành 4 partition độc lập theo hash mod 4, mỗi partition không chia sẻ trạng thái nên không cần lock và không có contention; tôi không dùng biến dùng chung làm kết quả, tránh lock contention và false sharing. Với CPU-bound tôi dùng đúng 4 thread, vì thêm thread không giúp trên 4 core. Tôi dùng ForkJoinPool với work-stealing để worker rảnh lấy lại partition còn lại thay vì chờ. Định luật Amdahl cho biết nếu 25% công việc tuần tự thì tối đa speedup chỉ 1.33, nên tôi không kỳ vọng 4 lần; tôi đo bằng JMH và thấy thực tế 2.9 lần do GC và cache, chấp nhận rằng 4 core không đồng nghĩa với 4x. Trong K8s tôi lấy số core thực từ Runtime.availableProcessors; còn job I/O-bound thì dùng executor I/O với kích thước theo W/C; tôi cũng kiểm tra bằng profiler trước khi kết luận thiết kế.
+Em sẽ tách 10 triệu bản ghi thành 4 partition độc lập theo hash mod 4, mỗi partition không chia sẻ trạng thái nên không cần lock và không có contention; tôi không dùng biến dùng chung làm kết quả, tránh lock contention và false sharing. Với CPU-bound tôi dùng đúng 4 thread, vì thêm thread không giúp trên 4 core. Tôi dùng ForkJoinPool với work-stealing để worker rảnh lấy lại partition còn lại thay vì chờ. Định luật Amdahl cho biết nếu 25% công việc tuần tự thì tối đa speedup chỉ 1.33, nên tôi không kỳ vọng 4 lần; tôi đo bằng JMH và thấy thực tế 2.9 lần do GC và cache, chấp nhận rằng 4 core không đồng nghĩa với 4x. Trong K8s tôi lấy số core thực từ Runtime.availableProcessors; còn job I/O-bound thì dùng executor I/O với kích thước theo W/C; tôi cũng kiểm tra bằng profiler trước khi kết luận thiết kế. Tôi cũng để mỗi partition độc lập để tránh lock contention và false sharing.
 
 > Senior tip: Luôn đo bằng JMH/profiler trước khi kết luận thiết kế: số core thực trong container là {{Runtime.availableProcessors()}} giá trị, và Amdahl nghĩa là speedup tối đa = 1/(1-f_seq), không phải nhân với số core.
 `,
