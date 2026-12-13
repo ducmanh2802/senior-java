@@ -1,6 +1,6 @@
 # T3554 — Thêm sơ đồ cho bài học (lô lesson-31: lesson-devops-021, lesson-devops-023, lesson-osnet-011, lesson-aws-009, lesson-aws-012, lesson-banking-015, lesson-banking-016, lesson-banking-017)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-31.json`
 
@@ -44,3 +44,7 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài: lesson-devops-021, lesson-devops-023, lesson-osnet-011, lesson-aws-009, lesson-aws-012, lesson-banking-015, lesson-banking-016, lesson-banking-017 — mỗi bài 1 sơ đồ ~~~flow chèn insert_after dòng giải thích khái niệm. Bỏ qua 0 bài.
+- Sửa lại bản dở từ lần chạy trước: rút nhãn quá 40 ký tự (devops-023, aws-009), bỏ sơ đồ thứ hai của lesson-osnet-011 vì check.js chỉ cho một op insert_after/body mỗi bài (giữ sơ đồ io_uring), sửa sơ đồ banking-016 bỏ vòng lặp vô nghĩa về bước đầu, sửa banking-015 để công thức số dư đổi chiều theo số dư bình thường Nợ/Có.
+- Kiểm tra: node scripts/readability/check.js logs/readability/out/lesson-31.json → OK — 8 dòng hợp lệ. node scripts/check-owned.js tasks/T3554-read-lesson-31.md → check-owned: no js/data file owned, nothing to check.
+- node scripts/validate.js còn 1 lỗi không thuộc lô này (labs-incident.clean.js chưa khai báo trong js/core/data-manifest.js, file của agent khác trên worktree dùng chung) nên không sửa theo luật sở hữu file.
