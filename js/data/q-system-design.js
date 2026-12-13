@@ -15507,6 +15507,371 @@ Monolith 15 dev: thêm tính năng khuyến mãi từ 3 ngày xuống 4 giờ sa
 `,
   follow: ['Làm sao xử lý code dùng chung?', 'Feature A cần dữ liệu Feature B thì sao?', 'Khi tách microservice, feature-based giúp gì?'],
   tags: ['package by feature', 'package by layer', 'modular monolith', 'mid']
+},
+{
+  id: 'design-102',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế hệ thống đẩy bảng giá realtime cho 1 triệu user đồng thời: WebSocket/SSE gateway, subscribe theo mã, fan-out qua Kafka/Redis pub-sub, conflation, backpressure và reconnect?',
+  a: `**Tóm tắt:** Tách ba tầng: **nhận tick** từ vendor vào Kafka, **gộp cập nhật (conflation)** theo cửa sổ 100–250 ms, và **fan-out** từ gateway — mỗi gateway chỉ phục vụ tập mã được gán cho mình, giữ registry mã → connection ngay trong bộ nhớ. Con số quyết định: bottleneck không phải Kafka thu tick mà là **tổng số bản tin đẩy xuống client**; conflation + payload nhỏ + cắt client chậm là ba đòn bẩy chính.
+
+### Hiểu nhanh ba thuật ngữ khó nhất
+- **WebSocket:** kết nối bền hai chiều qua một cổng TCP duy nhất — như cuộc gọi điện thoại luôn mở, hai bên nói lúc nào cũng được. **SSE (Server-Sent Events):** kết nối HTTP một chiều, server nói, client chỉ nghe — như loa phát thanh. Bảng giá chỉ cần server → client nên SSE đủ dùng và dễ đi qua hạ tầng HTTP sẵn có; WebSocket tiện khi cần subscribe động trên chính kết nối đó.
+- **Fan-out:** một tick giá phải đến tay hàng nghìn người cùng xem mã đó — như một người hét giá trong chợ cần cả chợ nghe thấy. **Kafka:** sổ ghi sự kiện phân tán, chia theo **partition** (luồng con có thứ tự) theo mã cổ phiếu.
+- **Conflation (gộp):** nếu một mã nhảy 10 lần trong 100 ms, client không cần xem cả 10 lần — chỉ cần giá mới nhất ở cuối cửa sổ. Giống dồn thư: gom rồi gửi một lần thay vì chạy đi chạy lại.
+
+### Cách làm từng bước
+1. **Thu tick:** ingestion service nhận feed từ vendor, chuẩn hoá thành {{symbol, price, volume, ts, seq}} rồi ghi Kafka một topic, key = symbol (cùng mã luôn vào cùng partition nên thứ tự theo mã được giữ).
+2. **Conflation:** distributor đọc Kafka, giữ trong bộ nhớ giá mới nhất của từng mã, cứ 100–250 ms chốt một đợt: mã nào thay đổi trong cửa sổ mới phát một bản tin delta (mã, giá, khối lượng, seq). Tick trung gian bị bỏ — cố ý, vì dữ liệu hiển thị không cần mọi tick.
+3. **Subscription registry:** khi client mở kết nối và chọn xem mã, gateway ghi {{symbol -> danh sách connection}} trong RAM của chính nó. Mã được gán cho gateway theo băm nhất quán (consistent hashing) theo symbol; gateway chỉ consumer partition Kafka thuộc mã của mình — như chia ca: ai phụ trách mã nào thì chỉ nghe mã đó. Cách này tránh gửi mọi tick tới mọi gateway rồi lọc (rất lãng phí).
+4. **Fan-out trong gateway:** tới đợt conflation, gateway lặp danh sách connection của mã vừa đổi và ghi xuống từng socket. Hàng đợi của mỗi connection bị giới hạn (ví dụ 200 frame); tick trong hàng đợi còn chờ được thay bằng giá mới hơn thay vì xếp chồng.
+5. **Backpressure với client chậm:** backpressure là áp lực ngược từ bên nhận chậm quay lại bên gửi. Nếu hàng đợi đầy: bỏ tick trung gian (client vẫn nhận giá mới nhất kế tiếp), nếu quá tải nặng thì đóng kết nối và buộc client reconnect + xin snapshot — thà rớt một client chậm còn hơn bộ nhớ gateway phình vô hạn.
+6. **Reconnect + snapshot:** snapshot là ảnh chụp toàn cảnh tại một thời điểm kèm số thứ tự (seq). Client lưu {{lastSeq}} của từng mã; reconnect gửi kèm, gateway trả snapshot hiện tại từ Redis (giá nóng) rồi phát tiếp các delta có seq lớn hơn. Mất kết nối vài giây thì hồi phục trong một vòng gửi, không cần tải lại toàn bộ bảng giá.
+
+~~~seq
+title: Đẩy bảng giá realtime
+actors: Vendor | Kafka | Distributor | Gateway | App
+Vendor -> Kafka: tick giá từng mã
+Kafka -> Distributor: đọc theo partition mã
+Distributor -> Distributor: gộp 250ms, giữ giá mới nhất
+Distributor -> Gateway: đợt delta vừa chốt
+Gateway -> App: gửi cho người xem mã đó
+App -> Gateway: mất kết nối, gửi lastSeq
+Gateway -> App: snapshot Redis rồi delta tiếp
+~~~
+
+### Ước lượng số liệu (giả định nêu rõ)
+- Giả định 2.000 mã, vendor phát đỉnh 30.000 tick/giây lúc mở cửa; ingest vào Kafka chỉ 30.000 × 250 B ≈ 7,5 MB/s — không đáng kể. Nút thắt nằm ở khâu đẩy xuống client.
+- Mỗi user xem trung bình 15 mã. Không gộp: 30.000 tick/s × số người xem trung bình mỗi mã bắn phá hệ thống tới hàng chục triệu bản tin/giây. Có conflation 250 ms và thực tế chỉ khoảng 1/5 số mã thay đổi mỗi cửa sổ: khoảng 8 bản tin/giây/user → 1 triệu × 8 = 8 triệu bản tin/giây × 120 B ≈ 960 MB/s ≈ 7,7 Gbps egress ở đỉnh.
+- Một gateway giữ khoảng 50.000 connection: 1 triệu / 50.000 = 20 node tối thiểu; chạy 30 node để dư tải khi deploy và mất một vùng. Payload JSON thường 100–150 B; đổi sang định dạng nhị phân gọn (protobuf) cắt khoảng 2/3 băng thông.
+
+| Lựa chọn | Ưu | Nhược | Khi dùng |
+|---|---|---|---|
+| SSE | Đơn giản, qua HTTP/proxy dễ, tự reconnect | Một chiều | Bảng giá thuần |
+| WebSocket | Hai chiều trên một kết nối | Phức tạp vận hành hơn | Cần tương tác hai chiều |
+| Kafka theo partition mã | Thứ tự theo mã, scale theo mã | Phải gán partition cho gateway | Quy mô lớn (đề bài) |
+| Redis pub/sub broadcast | Đơn giản | Mọi gateway nhận mọi tick rồi lọc | Quy mô nhỏ/vừa |
+
+### Ví dụ đời thực
+Một công ty chứng khoán 1 triệu user online giờ mở cửa. **Triệu chứng:** lúc 9:00 bảng giá đứng hình 5–10 giây, app báo "mất kết nối" hàng loạt. **Điều tra:** 10 mã VN30 chiếm khoảng 60% lượt xem nên tập trung vào vài gateway; hàng đợi theo connection không giới hạn khiến RAM gateway đội lên, GC (dọn bộ nhớ Java) dừng lâu làm gián đoạn mọi socket trên node. **Xử lý:** tách mã nóng theo cụm riêng có nhiều gateway hơn, bật conflation 250 ms, hàng đợi mỗi connection tối đa 200 frame kèm thay thế tick cũ, và chuyển payload sang format gọn. **Kết quả:** độ trễ bảng giá p99 về dưới 300 ms lúc mở cửa, không còn đợt rớt kết nối hàng loạt.
+
+### Trả lời mẫu khi phỏng vấn
+"Em chia hệ thống thành ba tầng tách bạch: thu tick vào Kafka theo partition mã, conflation cửa sổ 250 mili giây, và fan-out tại gateway. Điểm mấu chốt em tính là egress: 1 triệu user, mỗi người xem khoảng 15 mã, nếu phát mọi tick sẽ là hàng chục triệu bản tin mỗi giây, không thể chịu nổi; conflation giảm xuống khoảng 8 triệu bản tin mỗi giây ở đỉnh, tương đương gần 8 gigabit mỗi giây, cần khoảng 30 gateway giữ 50 nghìn kết nối mỗi cái. Gateway chỉ consumer partition của các mã được gán, registry mã tới connection nằm trong RAM, hàng đợi bị giới hạn và tick cũ được thay bằng tick mới cho client chậm. Reconnect thì client gửi lastSeq, server trả snapshot từ Redis rồi nối delta tiếp. Mã nóng VN30 em tách cụm riêng vì chúng chiếm phần lớn lượt xem."
+
+> Senior tip: Khi được hỏi "1 triệu user", đừng vội nói đến Kafka — hãy tính số bản tin đẩy xuống client trước. Con số đó quyết định phải conflation thế nào, payload nhỏ bao nhiêu và cần bao nhiêu gateway; Kafka thu tick thường là phần dễ nhất trong bài.`,
+  follow: [
+    'Mã nóng có 200 nghìn người xem cùng lúc thì một gateway xử lý đợt fan-out đó thế nào?',
+    'Client dùng 4G chập chờn, làm sao phân biệt client chậm thật với client sắp mất mạng?',
+    'Deploy gateway mới trên Kubernetes mà không rớt 50 nghìn kết nối đang mở thì làm thế nào?'
+  ],
+  tags: ['realtime', 'websocket', 'sse', 'fan-out', 'conflation', 'kafka', 'backpressure', 'market-data']
+},
+{
+  id: 'design-103',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế nền tảng OpenAPI cho đối tác (fintech, robo-advisor) đặt lệnh thay khách hàng: xác thực, consent, ký HMAC chống replay, idempotency, rate limit và sandbox?',
+  a: `**Tóm tắt:** OpenAPI cho đối tác đặt lệnh thay khách gồm bốn lớp: **định danh đối tác** (OAuth2), **uỷ quyền của khách** (consent), **chữ ký HMAC chống giả mạo/replay** từng request, và **hợp đồng vận hành** (idempotency key, rate limit theo đối tác, versioning, sandbox). Phần khó không phải viết endpoint đặt lệnh mà là chứng minh được: lệnh này do ai, thay khách nào, khách đã đồng ý chưa, và request có bị gửi lại hay không.
+
+### Hiểu nhanh các thuật ngữ
+- **OAuth2 client credentials:** đối tác cầm một cặp định danh như thẻ nhân viên để chứng minh "tôi là fintech X" với hệ thống. Nhưng đặt lệnh *thay khách* cần thêm một lớp: **consent** — khách hàng bấm đồng ý trong app của công ty chứng khoán cho đối tác xem tài khoản nào, đặt lệnh được tới đâu, hạn đến khi nào. Đối tác không bao giờ được thu mật khẩu của khách.
+- **HMAC (chữ ký kèm khoá bí mật):** đối tác ký mỗi request bằng secret riêng; server ký lại để kiểm tra — như đóng dấu niêm phong lên phong bì. Kèm timestamp và nonce (số dùng một lần) để kẻ tấn công không gửi lại nguyên xi request cũ.
+- **Replay attack:** tấn công phát lại một request đã bắt được (ví dụ lệnh mua) để giao dịch lặp lại. Chống bằng chữ ký hết hạn nhanh + nonce đã dùng bị từ chối.
+- **Idempotency key:** khoá do đối tác sinh cho mỗi lệnh dự định; gửi lại cùng khoá cho cùng một lệnh thì hệ thống trả kết quả cũ thay vì tạo lệnh thứ hai.
+
+### Luồng từng bước
+1. **Onboarding:** cấp {{client_id}} và secret cho đối tác, đăng ký IP/mTLS tuỳ gói, khai báo các scope được phép: {{account:read}}, {{order:place}}, {{portfolio:read}}…
+2. **Consent:** khách đồng ý trong app của broker cho một tài khoản cụ thể, scope cụ thể và ngày hết hạn — ghi thành bản ghi consent có thể thu hồi bất cứ lúc nào. Đối tác nhận access token đại diện cho đúng consent đó.
+3. **Ký request:** mỗi lệnh ký chuỗi gồm method + path + timestamp + nonce + hash(body) bằng HMAC-SHA256. Gateway kiểm tra chữ ký, timestamp lệch quá 5 phút thì từ chối, nonce lưu Redis 10 phút để chối lần dùng thứ hai.
+4. **Xác thực nghiệp vụ:** API kiểm tra token còn hạn, consent chưa bị thu hồi, tài khoản thuộc consent, hạn mức lệnh trong scope. Thiếu bất kỳ điều nào: từ chối kèm mã lỗi rõ ràng, không tạo lệnh.
+5. **Idempotency:** tra bảng {{(partner_id, idempotency_key)}} unique. Cùng khoá + cùng payload: trả lại kết quả lệnh cũ (HTTP 200 kèm lệnh sẵn có). Cùng khoá nhưng payload khác: trả 422 — đó là lỗi của đối tác, không âm thầm tạo lệnh mới.
+6. **Điều tiết:** rate limit theo từng đối tác (token bucket), cộng thêm giới hạn theo tài khoản khách để một đối tác lỗi không đốt cháy tài khoản của khách. Vượt hạn mức: 429 kèm {{Retry-After}}.
+7. **Versioning và sandbox:** đường dẫn {{/v1/orders}}; thay đổi chỉ thêm field, không xoá/đổi ý nghĩa field cũ; báo trước deprecation 6–12 tháng. Sandbox là môi trường tập với tài khoản giả, khớp lệnh mô phỏng và dữ liệu đặt lại mỗi ngày — đối tác test xong ở sandbox mới được cấp production.
+
+~~~seq
+title: Đối tác đặt lệnh thay khách
+actors: Partner | Gateway | ConsentSvc | OMS | Account
+Partner -> Gateway: lệnh + HMAC + nonce
+Gateway -> Gateway: kiểm chữ ký, hạn mức
+Gateway -> ConsentSvc: token thuộc consent nào
+ConsentSvc --> Gateway: đúng tài khoản và scope
+Gateway -> OMS: lệnh đã qua kiểm tra
+OMS -> Account: giữ tiền mua, kiểm sức mua
+Account --> OMS: đủ sức mua
+OMS --> Partner: orderId + trạng thái lệnh
+~~~
+
+### Ước lượng và lưu trữ
+- Giả định 30 đối tác lớn: tầng đọc (giá, danh mục) khoảng 10.000 req/giây giờ cao điểm, đặt lệnh khoảng 2.000 req/giây — phần lớn API đọc dùng cache; đặt lệnh đi thẳng xuống OMS.
+- Audit log: mọi request ghi một dòng khoảng 1 KB → 10 triệu request/ngày ≈ 10 GB/ngày; giữ nóng 30 ngày trên DB/Elasticsearch, phần cũ đổ object storage có vòng đời lưu trữ dài. Audit phải append-only (chỉ thêm, không sửa) để làm bằng chứng khi tranh chấp.
+
+### Bảng trade-off bảo mật
+
+| Cách ký/bảo vệ | Chống giả mạo | Chống replay | Độ phức tạp đối tác |
+|---|---|---|---|
+| Chỉ OAuth2 token | Có | Không | Dễ |
+| Token + HMAC + nonce | Có | Có | Khó hơn, chuẩn cho tiền |
+| mTLS hai chiều | Rất mạnh | Không tự nó | Khó vận hành chứng chỉ |
+
+### Pitfall production
+- **Secret lộ trong code đối tác:** bắt buộc xoay secret định kỳ, hỗ trợ hai secret cùng sống trong thời gian chuyển đổi.
+- **Đồng hồ lệch:** timestamp dựa vào đồng hồ server; lệch quá ngưỡng thì hướng dẫn đối tác đồng bộ NTP thay vì nới cửa sổ vô tội vạ.
+- **Consent bị thu hồi giữa chừng:** lệnh đang chờ khớp vẫn được xử lý theo lệnh đã nhận, nhưng lệnh mới tự động bị chối từ khoảnh khắc thu hồi.
+- **Rate limit chỉ tính ở gateway:** một đối tác gửi lệnh tốc độ cao vào một tài khoản sẽ làm nghẽn OMS — phải giới hạn cả theo tài khoản.
+
+### Ví dụ đời thực
+Một robo-advisor đối tác gửi lệnh định kỳ giống hệt nhau mỗi sáng. **Triệu chứng:** một sáng khách hàng phàn nàn bị mua trùng gấp đôi. **Điều tra:** job của đối tác timeout ở tầng mạng và chạy lại toàn bộ batch mà không giữ idempotency key cũ. **Xử lý:** từ chối batch không có khoá ổn định ở cấp lệnh (mỗi lệnh con một khoá suy ra từ batchId + symbol), kiểm tra unique trước khi tạo lệnh, và trả kết quả cũ cho request gửi lại. **Kết quả:** các sự cố mua trùng do retry từ đối tác về 0 trong 6 tháng, mọi lệnh đều truy vết được tới một khoá duy nhất.
+
+### Trả lời mẫu khi phỏng vấn
+"Em tách định danh đối tác khỏi uỷ quyền của khách. Đối tác có client_id và secret theo OAuth2 client credentials, nhưng đặt lệnh thay khách cần consent: khách đồng ý trong app của broker cho tài khoản và scope cụ thể, có thể thu hồi bất cứ lúc nào, đối tác không bao giờ chạm tới mật khẩu khách. Mỗi request được ký HMAC kèm timestamp và nonce nên không giả mạo và không phát lại được; gateway kiểm tra chữ ký, nonce trong Redis, hạn mức theo đối tác và theo tài khoản. Mỗi lệnh bắt buộc có idempotency key: gửi lại cùng khoá thì trả lệnh cũ, khác payload thì 422. API versioning theo đường dẫn, thay đổi chỉ thêm không sửa ý nghĩa field cũ, và có sandbox khớp mọi hành vi trừ tiền thật. Cuối cùng mọi request đi vào audit log append-only để truy vết tranh chấp."
+
+> Senior tip: Câu hỏi ăn tiền trong bài này là "lệnh bị gửi hai lần thì sao" — trả lời bằng idempotency key ở phía đối tác cộng unique constraint phía broker, đừng trả lời bằng chống trùng ở phía client.`,
+  follow: [
+    'Đối tác bị lộ secret thì quy trình thu hồi và xoay khoá khẩn cấp diễn ra thế nào?',
+    'Khách thu hồi consent đúng lúc lệnh của đối tác đang chờ khớp ở sở thì xử lý ra sao?',
+    'Làm sao giới hạn một đối tác gửi lệnh tốc độ cao vào một tài khoản duy nhất mà không ảnh hưởng đối tác khác?'
+  ],
+  tags: ['openapi', 'partner-api', 'oauth2', 'consent', 'hmac', 'idempotency', 'rate-limit', 'audit']
+},
+{
+  id: 'design-104',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế thông báo khớp lệnh (push app, in-app, email/SMS) đảm bảo không mất, không trùng, đúng thứ tự theo tài khoản và độ trễ dưới 1 giây?',
+  a: `**Tóm tắt:** Thông báo khớp lệnh đi đường riêng, **không nằm trên đường tiền**: OMS ghi lệnh khớp và outbox trong cùng một transaction, relay đẩy sự kiện vào Kafka với key = tài khoản, notification service tiêu thụ idempotent (xử lý trùng vẫn ra một kết quả), gửi in-app trước rồi push, email/SMS sau. Thứ tự được giữ theo từng tài khoản bằng key partition và số thứ tự tăng dần; độ trễ dưới 1 giây đạt được bằng cách tách kênh nhanh (in-app/push) khỏi kênh chậm (email/SMS).
+
+### Hiểu nhanh các thuật ngữ
+- **Outbox:** hộp thư gửi đi nằm ngay trong cơ sở dữ liệu. Thay vì vừa ghi DB vừa gọi mạng (gọi mạng có thể chết giữa chừng), ta ghi "việc cần gửi" vào bảng outbox cùng transaction với nghiệp vụ — như viết sẵn phong thư bỏ vào hộp ngay khi ký hợp đồng.
+- **At-least-once:** đảm bảo gửi ít nhất một lần, có thể trùng nếu người gửi không nhận được xác nhận. **Idempotent consumer:** tiêu thụ sự kiện hai lần mà kết quả vẫn như một lần (có bảng đã xử lý để chặn trùng).
+- **DLQ (dead-letter queue):** khay chứa những việc thất bại không tự hồi được để người vận hành xem xét, thay vì im lặng làm mất.
+- Thứ tự "theo tài khoản": khách A có thể thấy thông báo khớp lệnh sau khách B, nhưng trong riêng tài khoản A, thông báo phải đúng trình tự xảy ra.
+
+### Luồng từng bước
+1. **Phát sự kiện:** OMS ghi trade khớp lệnh + một dòng outbox {{TradeExecuted}} trong cùng transaction. Gán số thứ tự tăng dần theo tài khoản (account_seq) tại thời điểm ghi.
+2. **Relay:** worker đọc outbox chưa gửi, publish lên Kafka với key = accountId. Cùng một tài khoản luôn vào cùng partition nên thứ tự được giữ; đánh dấu đã gửi sau khi Kafka xác nhận.
+3. **Tiêu thụ idempotent:** notification service kiểm tra bảng processed_events theo eventId unique; đã xử lý thì bỏ qua. Tạo bản ghi thông báo theo kênh trong một transaction: in-app luôn được tạo trước (nguồn sự thật trên app), push/email/SMS là các bản ghi con.
+4. **Gửi theo kênh:** in-app hiển thị ngay khi app mở hoặc qua kết nối realtime; push qua FCM/APNs gửi song song; email/SMS đi qua hàng đợi riêng có retry vì nhà mạng chậm không được làm chậm push.
+5. **Retry phân loại:** lỗi tạm thời (timeout, 429, 5xx từ provider) retry với backoff hàm mũ cộng jitter, tối đa 5–8 lần; lỗi vĩnh viễn (số điện thoại sai định dạng) đưa thẳng DLQ.
+6. **Khách thấy đúng thứ tự:** client hiển thị theo account_seq và phát hiện khoảng trống (thấy seq 12 trong khi mới thấy 10): chờ 200 ms rồi kéo REST bổ sung seq 11. Server không cần đảm bảo thứ tự tuyệt đối trên mạng, client tự vá khoảng trống.
+7. **Đối soát:** job định kỳ so sánh lệnh khớp thật với thông báo đã tạo; lệch thì phát hiện sớm thay vì chờ khách khiếu nại.
+
+~~~flow
+title: Thông báo khớp lệnh không mất không trùng
+oms[OMS khớp lệnh] -> outbox[(Outbox trong DB)]
+outbox -> relay[Relay publish Kafka]
+relay -> kafka[Kafka key theo tài khoản]
+kafka -> notif[Notification idempotent]
+notif -> inbox[(In-app trong DB)]
+notif -> push[Push FCM APNs]
+notif -> mail[Email SMS retry]
+mail -> dlq[DLQ khi hết retry]
+~~~
+
+### Phân bổ ngân sách độ trễ dưới 1 giây
+- Ghi DB + outbox: khoảng 10–30 ms. Relay lên Kafka: 5–20 ms khi khoẻ.
+- Consumer xử lý và tạo bản ghi in-app: 30–100 ms. Push tới máy khách: 200–600 ms tuỳ mạng.
+- Cộng lại p99 khoảng 600–800 ms cho push; email/SMS chấp nhận vài giây đến vài phút vì không ai đứng chờ. SMS không bao giờ được nằm trên đường chặn push.
+
+### Ước lượng số liệu
+- Giờ cao điểm ATO khoảng 5.000 lệnh/giây, tỉ lệ khớp giả định 40% → 2.000 sự kiện khớp/giây. Mỗi sự kiện sinh tối đa 3 kênh → khoảng 6.000 thông báo/giây, payload 1 KB ≈ 6 MB/s — nhẹ với Kafka, nặng nhất là ghi DB in-app 2.000 dòng/giây (cần batch insert và partition theo tháng).
+- Lưu trữ in-app: 2.000 dòng/giây × 6,5 giờ giao dịch ≈ 47 triệu dòng/ngày × khoảng 300 B ≈ 14 GB/ngày trước index — bắt buộc có chính sách archive các thông báo cũ xuống lưu trữ lạnh.
+
+| Quyết định | Chọn | Đánh đổi |
+|---|---|---|
+| Ghi outbox cùng transaction | Không mất sự kiện khi publish lỗi | Thêm bảng và relay phải vận hành |
+| Thứ tự theo partition Kafka | Đúng thứ tự trong tài khoản | Tài khoản nóng quy tụ vào một partition |
+| In-app trước, kênh ngoài sau | Khách luôn thấy trong app kể cả push lỗi | Giữ thêm trạng thái từng kênh |
+
+### Pitfall production
+- **Worker chết sau khi gửi push nhưng trước khi đánh dấu đã gửi:** khi sống lại sẽ gửi trùng — chặn bằng processed_events unique và trạng thái theo từng kênh.
+- **Một partition hỏng chặn cả tài khoản:** payload lỗi vĩnh viễn lặp vô hạn thì phải cách ly vào DLQ, không để thông báo sau bị kẹt sau nó.
+- **Thông báo tiền quan trọng bị trùng:** với kênh SMS tính phí, dedup còn phải dựa vào khoá phía provider (merchant reference) khi provider hỗ trợ.
+- **Khách tắt push:** hệ thống vẫn đúng vì in-app là nguồn sự thật; push chỉ là đường tắt.
+
+### Ví dụ đời thực
+Một công ty chứng khoán ghi nhận khách nhận hai push "đã khớp lệnh mua" cách nhau vài giây. **Triệu chứng:** tỉ lệ trùng khoảng 2% giờ mở cửa. **Điều tra:** consumer crash sau khi gọi FCM xong nhưng trước khi commit offset Kafka, Kafka giao lại sự kiện, consumer gửi push lần hai vì chưa có bảng chặn trùng. **Xử lý:** thêm processed_events unique theo eventId, đánh dấu trạng thái kênh trong cùng transaction với tạo bản ghi, retry 3 lần giãn cách rồi DLQ có cảnh báo. **Kết quả:** trùng xuống dưới 0,05%, độ trễ push p99 giữ khoảng 700 ms, không còn khiếu nại trùng trong một quý.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không để thông báo nằm trên đường xử lý tiền. OMS ghi trade và outbox trong cùng một transaction nên không mất sự kiện; relay đẩy lên Kafka với key là tài khoản nên thứ tự theo tài khoản được giữ tự nhiên. Notification service xử lý idempotent bằng bảng processed theo eventId, tạo in-app trước làm nguồn sự thật, rồi push song song và email SMS qua hàng đợi riêng có retry. Client hiển thị theo số thứ tự của tài khoản và tự kéo bổ sung khi thấy khoảng trống. Lỗi tạm thì retry có backoff và jitter, lỗi vĩnh viễn vào DLQ có người trực. Em phân bổ ngân sách độ trễ: DB và Kafka vài chục mili giây, consumer dưới 100 mili giây, push vài trăm mili giây, tổng p99 vẫn dưới 1 giây; còn đối soát định kỳ lệnh khớp với thông báo để phát hiện lệch thay vì chờ khách khiếu nại."
+
+> Senior tip: Thứ tự toàn cục là thứ đắt đỏ và không cần thiết — thứ tự theo từng tài khoản cộng số thứ tự mà client tự vá khoảng trống là đủ và rẻ hơn nhiều.`,
+  follow: [
+    'Push provider sập 10 phút thì thông báo khớp lệnh được bù bằng cách nào khi provider sống lại?',
+    'Một tài khoản khớp lệnh liên tục với tần suất rất cao có làm nghẽn partition Kafka của chính nó không?',
+    'Khách hàng bảo không nhận được SMS khớp lệnh, bạn truy vết từ đâu tới đâu?'
+  ],
+  tags: ['notification', 'outbox', 'kafka', 'idempotent', 'ordering', 'retry', 'dlq', 'push']
+},
+{
+  id: 'design-105',
+  topic: 'design',
+  level: 'mid',
+  q: 'Benchmark và capacity planning cho API đặt lệnh trước go-live: chọn công cụ nào, kịch bản tải giờ mở cửa ra sao, và đọc kết quả p95/p99 để tìm bottleneck thế nào?',
+  a: `**Tóm tắt:** Benchmark (đo tải) trả lời ba câu hỏi: hệ thống chịu được bao nhiêu lệnh/giây ở mức độ trễ chấp nhận được, điểm nghẽn nằm ở đâu, và cần bao nhiêu máy dư an toàn. Cách làm đúng: dựng môi trường giống production, kịch bản tải mô phỏng giờ mở cửa thật, đo p95/p99 theo từng endpoint, rồi lần theo nút thắt bằng số liệu server (pool, lock, GC) trước khi kết luận "cần thêm máy".
+
+### Hiểu nhanh các thuật ngữ
+- **p95/p99 (phân vị):** sắp xếp mọi thời gian phản hồi từ nhanh đến chậm; p95 là mức mà 95% request nhanh hơn nó. p99 nhìn vào 1% chậm nhất — phần người dùng ghét nhất. Trung bình (average) hay che giấu thảm hoạ: trung bình 100 ms nhưng 5% request mất 5 giây vẫn là trải nghiệm tệ.
+- **Bottleneck (điểm nghẽn):** khâu chậm nhất quyết định tốc độ của cả dây chuyền — như một làn đường thu hẹp giữa cao tốc.
+- **Headroom (dư địa an toàn):** phần năng lực để dành khi tải tăng đột biến hoặc mất một máy, tính bằng tỉ lệ trên tải đỉnh dự kiến.
+- **GC (garbage collection, dọn bộ nhớ của Java):** nếu GC phải dừng lâu, mọi request đang xử lý đều khựng theo.
+
+### Chọn công cụ
+
+| Công cụ | Cách viết kịch bản | Hợp với đội Java khi |
+|---|---|---|
+| Gatling | Scala/Java DSL khai báo rõ ràng | Đã quen JVM, chạy trong CI (hệ thống kiểm thử tự động) |
+| k6 | JavaScript nhẹ, khởi động nhanh | Muốn tải lớn từ máy nhỏ, dễ đọc cho cả team |
+| JMeter | Giao diện đồ hoạ, nhiều plugin | Cần dựng nhanh kịch bản phức tạp, chấp nhận nặng |
+
+Khuyến nghị: k6 hoặc Gatling chạy trong CI cho mỗi đợt thay đổi lớn; JMeter hợp cho kiểm thử thăm dò thủ công.
+
+### Kịch bản tải mô phỏng giờ mở cửa
+1. **Dữ liệu nền thật:** tạo sẵn số tài khoản, số dư và sổ lệnh có dung lượng tương đương production. Đo trên DB rỗng cho kết quả đẹp giả tạo.
+2. **Hồ sơ tải:** nền sáng sớm tải thấp, 9:00 mở cửa vọt đỉnh (nhiều lệnh ATO — lệnh đặt trước giờ khớp), giữa phiên dao động, 14:45 cuối phiên vọt tiếp. Tỉ lệ giả định: 70% đọc (bảng giá, danh mục), 30% ghi (đặt/huỷ lệnh).
+3. **Ramp và soak:** tăng tải dần trong 10 phút để thấy điểm gãy, giữ tải đỉnh 30 phút để lộ rò rỉ bộ nhớ và tích tụ hàng đợi (soak là ngâm tải lâu).
+4. **Warm-up:** bỏ 2–3 phút đầu vì JVM (máy ảo Java) cần thời gian tối ưu mã nóng; đo cả lúc hệ thống "lạnh" lẫn "nóng" và ghi rõ.
+
+### Cách đọc kết quả
+- Vẽ đường throughput (số lệnh/giây hệ thống xử lý được) theo mức tải: đường cong đi lên tuyến tính rồi **gãy** tại một điểm — độ trễ vọt lên khi throughput không tăng nữa. Điểm gãy chính là năng lực thật.
+- Kiểm tra SLO (mức cam kết dịch vụ) viết trước khi đo, ví dụ đặt lệnh p99 dưới 300 ms và tỉ lệ lỗi dưới 0,1%. Chạy ở mức tải cho p99 đạt vừa đúng ngưỡng là điểm năng lực dùng được.
+- Tính số máy: năng lực một máy tại SLO nhân với số máy phải phủ tải đỉnh dự kiến; cộng dư địa 50% và phương án mất một vùng (AZ) — không bao giờ chạy sát 100% ở đỉnh.
+
+~~~flow
+title: Quy trình benchmark đặt lệnh
+data[Dữ liệu nền giống prod] -> script[Kịch bản giờ mở cửa]
+script -> tool[k6 hoặc Gatling]
+tool -> load[Tải vào staging]
+load -> metrics[Đo p95 p99 lỗi]
+metrics -> knee{Điểm gãy throughput}
+knee -> fix[Sửa bottleneck gốc]
+fix -> scale[Tính số máy + dư địa]
+~~~
+
+### Ví dụ đọc kết quả thật
+Một API đặt lệnh dự kiến đỉnh 5.000 lệnh/giây. **Kết quả đo:** ở 3.000 lệnh/giây p99 là 180 ms; ở 3.500 lệnh/giây p99 vọt 900 ms trong khi throughput đứng yên — điểm gãy. **Điều tra phía server:** DB connection pool (bể kết nối tới cơ sở dữ liệu) chờ cấp phát tăng, active session cao, GC pause p99 400 ms. **Nguyên nhân gốc:** pool 20 kết nối/máy quá nhỏ so với độ trễ truy vấn 15 ms lúc tải cao, cộng với một truy vấn danh mục thiếu index. **Xử lý:** tăng pool có kiểm soát kèm timeout, thêm index, giảm thời gian giữ transaction. **Kết quả:** điểm gãy lên 5.800 lệnh/giây tại p99 260 ms; cần 5.800/3.000 ≈ 2 máy "lý tưởng" cho một cụm mẫu rồi nhân lên theo cấu hình production kèm dư địa 50% và dự phòng mất vùng.
+
+### Lỗi hay gặp khi benchmark
+- Chỉ đo trung bình và tuyên bố "nhanh" trong khi p99 đang cháy.
+- Máy chạy công cụ tải yếu hơn máy chủ đích: công cụ tải trở thành bottleneck giả — phải kiểm tra CPU của chính máy bắn tải.
+- Dùng dữ liệu tí hon (100 tài khoản) rồi suy ra cho 1 triệu tài khoản: index và cache hoạt động khác hẳn ở quy mô thật.
+- Tăng pool kết nối vô tội vạ để chữa nghẽn: DB quá tải theo sẽ sập chậm hơn nhưng chắc chắn hơn — chữa nguyên nhân trước.
+
+### Trả lời mẫu khi phỏng vấn
+"Em bắt đầu bằng SLO viết trước khi đo, ví dụ đặt lệnh p99 dưới 300 mili giây và lỗi dưới 0,1 phần trăm. Môi trường staging phải giống production về cấu hình máy và dung lượng dữ liệu, vì đo trên DB rỗng cho con số đẹp vô nghĩa. Kịch bản mô phỏng giờ mở cửa: tăng dần tới đỉnh ATO, giữ tải đỉnh 30 phút để lộ rò rỉ, tỉ lệ đọc ghi theo hồ sơ thật. Em dùng k6 hoặc Gatling trong CI. Khi đọc kết quả, em vẽ throughput theo mức tải và tìm điểm gãy nơi độ trễ vọt trong khi throughput đứng yên; điểm đó là năng lực thật của một máy. Sau đó lần bottleneck phía server: pool kết nối, chờ khoá, GC pause, active session của DB. Cuối cùng tính số máy bằng năng lực tại SLO chia tải đỉnh, cộng 50 phần trăm dư địa và phương án mất một vùng."
+
+> Senior tip: Báo cáo benchmark tốt luôn gồm ba thứ cùng nhau: đồ thị throughput theo độ trễ, cấu hình máy và dung lượng dữ liệu đã đo. Thiếu bất kỳ thứ nào, con số lệnh/giây đều không có giá trị so sánh.`,
+  follow: [
+    'Điểm gãy xuất hiện nhưng CPU của app chỉ 40%, bạn nghi ngờ thành phần nào tiếp theo?',
+    'Môi trường staging nhỏ hơn production 3 lần thì suy ra năng lực production thế nào cho đáng tin?',
+    'Benchmark chạy qua đêm chứ không chạy trong giờ làm việc thì cần cơ chế báo động nào?'
+  ],
+  tags: ['benchmark', 'load-test', 'capacity-planning', 'p99', 'k6', 'gatling', 'bottleneck']
+},
+{
+  id: 'design-106',
+  topic: 'design',
+  level: 'lead',
+  q: 'Thiết kế kiến trúc tổng thể backend cho một công ty chứng khoán số: tách service, đồng bộ hay bất đồng bộ, dữ liệu nào cần strong consistency, và đường đi của một lệnh từ app tới sở giao dịch?',
+  a: `**Tóm tắt:** Kiến trúc hợp lý cho broker số là **microservice theo năng lực nghiệp vụ, nhưng thận trọng**: tiền và lệnh cần nhất quán mạnh (strong consistency) xử lý đồng bộ trong transaction ngắn; thông báo, danh mục, báo cáo đi bất đồng bộ qua Kafka để không chặn đường tiền. Một lệnh đi qua 5 chặng: xác thực ở gateway, kiểm tra sức mua đồng bộ, ghi lệnh + giữ tiền (reserve) trong một transaction, gửi tới sở/matching engine, rồi sự kiện khớp lệnh chảy ngược về cập nhật danh mục và thông báo.
+
+### Hiểu nhanh các thuật ngữ
+- **OMS (Order Management System):** hệ thống quản lý vòng đời lệnh — tiếp nhận, kiểm tra, gửi đi sở, nhận kết quả khớp. Đây là trái tim của broker.
+- **Strong consistency (nhất quán mạnh):** mọi nơi đọc đều thấy cùng một sự thật mới nhất. **Eventual consistency (nhất quán cuối cùng):** dữ liệu có thể trễ vài giây rồi mới hội tụ. Tiền phải mạnh; số liệu thống kê thì chậm vài giây không sao.
+- **Reserve (giữ chỗ):** khi đặt lệnh, tiền/cổ được đóng băng ngay để những lệnh sau không dùng trùng số dư đó; lệnh bị huỷ hoặc khớp xong mới giải phóng phần thừa.
+- **Matching engine (bộ máy khớp lệnh ở sở):** nơi lệnh mua và bán gặp nhau theo hàng đợi giá-thời gian; broker là người gửi lệnh tới đó chứ không tự khớp.
+
+### Tách service theo năng lực nghiệp vụ
+
+| Service | Sở hữu dữ liệu | Ghi chú |
+|---|---|---|
+| Auth | Tài khoản đăng nhập, phiên | Kiểm chứng danh tính, 2FA |
+| Account | Thông tin khách, tài khoản giao dịch | KYC (xác minh danh tính) |
+| OMS | Lệnh, trạng thái lệnh | Đường đồng bộ ngắn nhất có thể |
+| Market Data | Bảng giá cache | Đọc nhiều, cache Redis là chính |
+| Portfolio | Danh mục, lãi lỗ | Nhận sự kiện khớp, eventual |
+| Payment | Tiền gửi/rút, số dư khả dụng | Nhất quán mạnh nhất hệ thống |
+| Notification | Thông báo đa kênh | Bất đồng bộ hoàn toàn |
+| Partner API | Đối tác, consent | Cổng OpenAPI, xem design-103 |
+
+Mỗi service một database riêng; giao tiếp đồng bộ chỉ cho đường tiền và đặt lệnh, còn lại qua Kafka.
+
+~~~flow
+title: Kiến trúc tổng thể broker số
+app[App Web] -> gw[API Gateway WAF]
+gw -> auth[Auth Service]
+gw -> oms[OMS đặt lệnh]
+gw -> mkt[Market Data cache]
+gw -> port[Portfolio]
+oms -> pay[(Payment số dư)]
+oms -> venue[Sở matching]
+oms -> kafka[Kafka sự kiện]
+kafka -> port
+kafka -> notif[Notification]
+kafka -> report[Reporting]
+~~~
+
+### Dữ liệu nào cần strong consistency
+
+| Dữ liệu | Mức nhất quán | Lý do |
+|---|---|---|
+| Số dư khả dụng, giữ tiền lệnh | Mạnh, trong transaction | Tránh dùng trùng tiền cho hai lệnh |
+| Trạng thái lệnh vừa đặt | Mạnh với client vừa gửi | Trả lời đúng orderId ngay |
+| Danh mục và lãi lỗ | Eventual vài giây | Nhận từ sự kiện khớp, chậm không hại tiền |
+| Thông báo khớp lệnh | Eventual dưới 1 giây | Không chặn đường tiền, client tự vá khoảng trống |
+| Báo cáo ngày, thống kê | Eventual phút/giờ | Đối soát cuối ngày là chốt chặn |
+
+### Đường đi của một lệnh (có cả chiều ngược lại)
+1. App gọi gateway; gateway xác thực phiên, giới hạn tốc độ theo tài khoản.
+2. OMS kiểm tra đồng bộ: tài khoản còn hiệu lực, mã chứng khoán hợp lệ, sức mua đủ — gọi Payment giữ tiền (reserve) trong một transaction ngắn kèm ghi lệnh ở trạng thái CHỜ GỬI và một dòng outbox.
+3. Relay gửi lệnh tới sở qua kênh kết nối riêng; OMS cập nhật trạng thái ĐÃ GỬI.
+4. Sở/matching engine khớp một phần hoặc toàn bộ; broker nhận báo cáo khớp, ghi nhận trong transaction, giải phóng tiền thừa của phần chưa khớp nếu huỷ lệnh.
+5. Sự kiện TradeExecuted phát lên Kafka: Portfolio cập nhật danh mục, Payment ghi bút toán tiền/cổ, Notification gửi thông báo khớp, Reporting vào kho phân tích. Chiều ngược lại với lệnh này là tiền và cổ thực sự về tài khoản khách.
+
+~~~seq
+title: Một lệnh từ app tới sở và ngược về
+actors: App | Gateway | OMS | Payment | Sở
+App -> Gateway: đặt lệnh mua 1000 mã ABC
+Gateway -> OMS: đã xác thực phiên
+OMS -> Payment: giữ tiền mua, đủ sức mua
+Payment --> OMS: giữ thành công
+OMS -> Sở: gửi lệnh vào hàng đợi khớp
+Sở --> OMS: báo đã khớp 1000
+OMS -> Payment: ghi chuyển tiền, giải phóng thừa
+OMS --> App: trạng thái ĐÃ KHỚP
+~~~
+
+### Ước lượng quy mô tổng thể
+- Giả định 1 triệu khách đăng ký, 200 nghìn hoạt động mỗi ngày, đỉnh mở cửa 5.000 lệnh/giây (tham chiếu bài ATO 5.000 lệnh/giây đã có trong ngân hàng) và khoảng 40% khớp → 2.000 sự kiện khớp/giây lên Kafka.
+- Bảng giá đẩy xuống như design-102: khoảng 8 triệu bản tin/giây ở đỉnh có conflation — đây là tải egress lớn nhất toàn hệ thống, lớn hơn nhiều so với đường lệnh vài nghìn req/giây.
+- Lưu trữ: lệnh và bút toán tiền cần giữ nhiều năm để kiểm toán: 5.000 lệnh/giây đỉnh nhưng trung bình ngày giả định 20 triệu lệnh × khoảng 500 B ≈ 10 GB/ngày cho lệnh; partition theo ngày, archive lạnh sau 1 năm. Idempotency và outbox cộng thêm không đáng kể so với lệnh gốc.
+
+### Bảng trade-off quyết định đồng bộ/bất đồng bộ
+
+| Tình huống | Đồng bộ | Bất đồng bộ |
+|---|---|---|
+| Kiểm tra sức mua, giữ tiền | Bắt buộc: phải biết trước khi gửi lệnh | Không được: lệnh có thể gửi khi tiền không đủ |
+| Cập nhật danh mục sau khớp | Chậm đường tiền | Tốt: vài giây sau khớp vẫn ổn |
+| Thông báo khớp lệnh | Chặn theo nhà mạng/push provider | Tốt: retry độc lập |
+
+### Pitfall ở cấp kiến trúc
+- **Distributed monolith (monolith phân tán):** microservice nhưng dùng chung DB nên deploy phải theo đội hình — mỗi service phải sở hữu DB riêng.
+- **Chatty synchronous chain (chuỗi gọi đồng bộ dài):** một lệnh gọi nối tiếp 8 service làm độ trễ cộng dồn và lỗi lan truyền; đường tiền giữ tối đa 2–3 chặng đồng bộ.
+- **Event hai chiều vô tổ chức:** không có outbox thì lệnh đã ghi DB nhưng sự kiện mất — mọi phát sự kiện nghiệp vụ đều qua outbox.
+- **Một khoá bí mật cho mọi service:** tách khoá theo service, xoay định kỳ, vault quản lý tập trung trên Kubernetes.
+
+### Ví dụ đời thực
+Một broker số tăng từ 50 nghìn lên 500 nghìn tài khoản trong một năm. **Triệu chứng:** mỗi lần Payment sửa bảng số dư là 4 service phải deploy cùng ngày, và giờ mở cửa p99 đặt lệnh vọt từ 250 ms lên 2,5 giây. **Điều tra:** các service đọc trực tiếp bảng của nhau và một lệnh đi qua 7 lần gọi đồng bộ nối tiếp. **Xử lý:** tách DB theo service với bản sao đọc cho nơi cần, rút đường tiền còn gateway → OMS → Payment, mọi thông tin còn lại đi qua Kafka; thêm contract test ở CI. **Kết quả:** mỗi service deploy độc lập, p99 đặt lệnh về 280 ms ở cùng mức tải, và sự cố lúc mở cửa chỉ còn ở OMS thay vì lan cả cụm.
+
+### Trả lời mẫu khi phỏng vấn
+"Em thiết kế theo nguyên tắc: đường tiền đồng bộ ngắn, mọi thứ còn lại bất đồng bộ. Backend tách theo năng lực nghiệp vụ — auth, account, OMS, market data, portfolio, payment, notification và partner API — mỗi service một database riêng. Dữ liệu cần nhất quán mạnh chỉ gồm số dư khả dụng, giữ tiền khi đặt lệnh và trạng thái lệnh vừa gửi; danh mục, thông báo, báo cáo đều eventual qua Kafka. Một lệnh đi: gateway xác thực, OMS kiểm tra sức mua và giữ tiền trong một transaction kèm lệnh ở trạng thái chờ gửi, relay gửi tới sở, báo cáo khớp quay về ghi nhận và phát sự kiện ngược ra portfolio, payment và notification. Phần tốn băng thông nhất không phải đường lệnh vài nghìn request mỗi giây mà là đẩy bảng giá cho một triệu người dùng. Em giữ đường tiền tối đa hai ba chặng đồng bộ và mọi sự kiện nghiệp vụ đều qua outbox để không mất khi publish lỗi."
+
+> Senior tip: Khi vẽ kiến trúc tổng thể, hãy bắt đầu bằng câu "dữ liệu nào sai một giây là mất tiền" — phần đó mới xứng đáng nhất quán mạnh và đồng bộ; phần còn lại để bất đồng bộ cho rẻ và khoẻ.`,
+  follow: [
+    'OMS ghi lệnh xong nhưng chưa kịp gửi tới sở thì tiến trình chết: hệ thống tự phát hiện và gửi bù thế nào?',
+    'Payment là điểm nghẽn nhất quán mạnh duy nhất nhưng cũng là điểm chết đơn lẻ nhất: bạn bảo vệ nó bằng những gì?',
+    'Khi nào bạn gộp service lại thành modular monolith thay vì giữ microservice?'
+  ],
+  tags: ['system-design', 'broker', 'oms', 'microservices', 'strong-consistency', 'kafka', 'architecture']
 }
 
 );
