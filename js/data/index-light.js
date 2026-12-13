@@ -576,6 +576,7 @@ window.DATA_INDEX = {
     ["jvm-109","jvm","lead"],
     ["jvm-110","jvm","senior"],
     ["jvm-111","jvm","senior"],
+    ["concurrency-115","concurrency","senior"],
     ["spring-001","spring","mid"],
     ["spring-002","spring","mid"],
     ["spring-003","spring","mid"],

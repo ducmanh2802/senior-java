@@ -66,6 +66,12 @@ Ví dụ số liệu: 2 thread, mỗi thread {{counter++}} 100.000 lần trên b
 ### Trả lời miệng 1 phút
 "happens-before là quy tắc của Java Memory Model: nếu A happens-before B thì B chắc chắn thấy mọi thứ A đã ghi. Lý do cần nó là CPU có cache riêng từng core và JIT được phép xếp lại lệnh, nên không có quy tắc thì thread này có thể đọc giá trị cũ của thread kia. Các nguồn happens-before hay dùng là unlock trước lock trên cùng monitor, ghi volatile trước đọc volatile, start và join của thread, và tính bắc cầu. volatile cho tôi visibility và ordering nên rất hợp làm cờ dừng hay publish một object; nhưng nó không làm count++ nguyên tử vì đó là ba bước đọc, cộng, ghi. Trong thực tế, cờ thì tôi dùng volatile, đếm thì dùng AtomicInteger hoặc LongAdder, còn bất biến nhiều field thì dùng lock hoặc object immutable."
 
+### Lỗi hay gặp
+- Thiết kế theo vị trí làm partition lệch cân khi đầu vào có cấu trúc.
+- Dùng biến dùng chung làm kết quả → contention và chậm.
+- Tưởng 4 core nghĩa là speedup 4x → sai theo Amdahl.
+- Dùng commonPool cho job cần 4 core → chỉ có core - 1 worker.
+
 ### Ví dụ đời thực
 Một service Spring Boot xử lý webhook thanh toán. Team dùng cờ {{volatile boolean shuttingDown}} để worker dừng khi deploy. Ban đầu cờ không volatile: trên laptop test 1000 lần đều dừng đúng, nhưng trên production ARM (AWS Graviton) một worker thỉnh thoảng không dừng, giữ connection DB đến timeout 30 giây, và alert "thread stuck" xuất hiện 1-2 lần/tuần. Điều tra: thread dump thấy worker vẫn trong while(!shuttingDown), JIT đã hoist biến ra ngoài vòng; thêm -XX:+PrintCompilation cho thấy method được compile sau ~10k lần gọi. Sửa: đánh dấu volatile, redeploy, alert biến mất hoàn toàn trong 30 ngày theo dõi. Đồng thời đổi counter thống kê từ volatile int sang LongAdder vì metric bị lệch ~3% dưới tải 2000 rps.
 
@@ -17212,5 +17218,112 @@ Service allocation 200 MB/s nhưng heap ổn định → GC nhiều. Bật JFR c
     'JFR overhead được đo bằng cách nào?'
   ],
   tags: ['JFR', 'profiling', 'allocation', 'production']
+}
+,
+{
+  id: 'concurrency-115',
+  topic: 'concurrency',
+  level: 'senior',
+  q: 'Máy có 4 core, một job tính toán nặng (xử lý 10 triệu bản ghi / nén / hash): bạn thiết kế code sao để tận dụng tối đa? Phải nói: partition dữ liệu độc lập (không chia sẻ trạng thái), số thread = số core cho CPU-bound, work-stealing/ForkJoin, tránh lock contention và false sharing, định luật Amdahl (phần tuần tự giới hạn speedup — tính ví dụ số), đo bằng JMH/profiler (speedup thực tế ≠ 4x: GC, cache, memory bandwidth), container CPU limit (availableProcessors trong K8s), khi nào I/O-bound thì khác.',
+  a: `**Tóm tắt:** Với 4 core, để tận dụng tối đa một job tính toán nặng (xử lý 10 triệu bản ghi, nén và hash) ta cần: partition dữ liệu thành các phần độc lập, không chia sẻ trạng thái giữa chúng; dùng đúng số thread = số core = 4 cho CPU-bound; dùng work-stealing qua {{ForkJoinPool}} để worker rảnh lấy lại partition còn lại thay vì chờ; tránh lock contention và false sharing; và nhận ra định luật Amdahl giới hạn speedup, nên 4 core thực tế thường chỉ đạt vài lần thay vì 4 lần vì GC, cache, memory bandwidth; phải đo bằng JMH/profiler; và phải tính theo container CPU limit vì trong K8s {{Runtime.availableProcessors()}} trả số core thực của container.
+
+### Thu thuật ngữ
+- **Core** (CPU): một luồng xử lý song song. Máy 4 core có 4 luồng.
+- **CPU-bound**: task tốn thời gian tính toán trên CPU, cần nhiều core. **I/O-bound**: task tốn thời gian chờ I/O (network, DB, file), không cần nhiều core.
+- **Partition**: một tập con của dữ liệu; các partition mọi thứ là phân biệt, không trùng.
+- **Trạng thái chia sẻ**: biến hoặc object dùng chung giữa các thread.
+- **Lock contention**: nhiều thread cùng giữ một lock; thời gian chờ lock tăng.
+- **False sharing**: hai thread cập nhật các field khác nhau nhưng nằm trên cùng cache line 64 byte; cache line bị invalidate liên tục.
+- **Work-stealing**: worker rảnh lấy task ở đầu (FIFO) của deque của worker khác; task lớn thường dễ bị trộm (task lâu đời được trộm nhiều).
+- **Amdahl**: nếu f_seq là tỉ lệ công việc tuần tự thì speedup tối đa = 1/(1-f_seq) (Ví dụ: f_seq = 0.25 → max ≈ 1.33; f_seq = 0.5 → max 2x).
+
+### Phần 1 — partition dữ liệu độc lập
+Cái gì: mỗi bản ghi thuộc đúng một partition; không có thread nào đọc biến của partition khác.
+Vì sao: giảm lock contention, tăng hiệu quả cache (mỗi partition dùng bộ nhớ riêng), task độc lập chạy song song.
+Cách: chọn partition bằng hàm hash của khóa bản ghi, ví dụ hash mod 4. Ví dụ: 10 triệu bản ghi id rec-00000001..rec-10000000 → mỗi partition khoảng 2.5 triệu bản, cân bằng.
+Lỗi hay gặp: nếu partition theo chỉ số (vị trí) mà đầu vào có cấu trúc, một partition có thể nặng gấp nhiều lần các partition khác; nếu dùng bộ đếm dùng chung làm kết quả thì tạo trạng thái chia sẻ và contention.
+
+### Phần 2 — số thread = số core cho CPU-bound
+Cái gì: với job CPU-bound, số thread tối đa = số core = 4.
+Vì sao: chỉ có N core thật, thêm thread chỉ tăng context switch, không tăng throughput.
+Cách: tạo đúng 4 thread; mỗi thread chạy một hoặc vài partition.
+Ví dụ cụ thể: job hash 10 triệu bản; mỗi core xử lý tối đa K bản/giây; tổng throughput ≤ 4K; thêm thread thứ 5 không tăng.
+Lưu ý: job I/O-bound thì khác, xem phần cuối.
+
+### Phần 3 — work-stealing / ForkJoin
+Cơ chế work-stealing đã được mô tả chi tiết ở các câu cùng chủ đề; ở đây chỉ nêu hệ quả: với {{ForkJoinPool}} mỗi worker có deque riêng; worker rảnh steal task từ deque của worker khác theo FIFO, nên khi một partition xong sớm, worker khác tự lấy partition còn lại thay vì chờ.
+Thiết kế: dùng ForkJoinPool với parallelism = 4 (số core) và recursive task mỗi partition; tránh commonPool vì dùng chung cả JVM và chỉ có core - 1 worker, không đủ cho job 4 core.
+
+### Phần 4 — tránh lock contention và false sharing
+Cái gì: thiết kế theo partition nên không cần lock; nếu bắt buộc dùng shared state thì dùng lock hoặc CAS; tránh false sharing bằng cách không để hai thread sửa field khác nhau trên cùng cache line.
+Cách: kết quả tổng theo từng partition rồi cộng; không dùng biến dùng chung; nếu cần đồng bộ thì {{AtomicInteger}} hoặc lock; nếu đếm theo thread thì dùng counter cục bộ.
+Ví dụ cụ thể: trước dùng một biến đếm dùng chung cho toàn bộ job → contention; sau tách per-partition rồi cộng sau.
+
+### Phần 5 — định luật Amdahl
+Cái gì: nếu f_seq là tỉ lệ công việc tuần tự thì speedup tối đa = 1/(1-f_seq).
+Vì sao: phần tuần tự không can thiệp vào 4 core.
+Ví dụ số: f_seq = 0.25 → speedup_max ≈ 1.33 (không thể đạt 4x); f_seq = 0.5 → max 2x. Vậy job hash thuần tính toán có f_seq thấp, nhưng GC pause vẫn là rào cản thực tế.
+Lưu ý: Amdahl chỉ giới hạn lý thuyết; cache, memory bandwidth, GC còn giới hạn thực tế.
+
+### Phần 6 — đo bằng JMH/profiler
+Cái gì: phải đo bằng JMH và profiler, không đo bằng giả định 4 core = 4x.
+Cách: JMH chạy cặp lặp tuần tự, nhiều vòng, so sánh các kích thước thread; chạy JFR/async-profiler để thấy GC pause, cache miss, memory bandwidth.
+Ví dụ cụ thể: JMH báo 4 thread throughput 2.9x so với 1 thread; JFR cho thấy GC pause chiếm 15% thời gian.
+
+### Phần 7 — container CPU limit (K8s)
+Cái gì: trong K8s pod có cpu limit 4 → {{Runtime.availableProcessors()}} trả 4, không phải 4 của host; nếu limit 2 thì số thread tối đa 2.
+Lưu ý: thiết kế số thread phải dựa trên availableProcessors, không tĩnh là 4.
+
+### Phần 8 — khi nào I/O-bound thì khác
+Cái gì: job I/O-bound cần thêm thread chờ I/O; số thread ≈ core × (1 + W/C) với W/C tỉ lệ thời gian chờ / thời gian tính toán.
+Ví dụ: core 4, mỗi task chờ DB 100 ms và tính toán 10 ms → W/C = 100/10 = 10 → khoảng 44 thread (core × (1 + W/C)); dùng executor I/O hoặc virtual thread.
+
+### Code mẫu
+~~~java
+record Rec(String id, String payload);
+class HashJob {
+    static long hashRange(Rec[] recs, int lo, int hi) {
+        long h = 0;
+        for (int i = lo; i < hi; i++) h = Math.addExact(h, recs[i].payload.hashCode());
+        return h;
+    }
+    static long total(Rec[] recs) {
+        int n = recs.length;
+        int cores = 4;
+        long sum = 0;
+        for (int c = 0; c < cores; c++) {
+            int lo = c * (n / cores);
+            int hi = (c + 1) * (n / cores);
+            sum += hashRange(recs, lo, hi);
+        }
+        return sum;
+    }
+}
+// Chạy qua ForkJoinPool để work-stealing phân phối partition;
+// số thread = số core với CPU-bound; không dùng lock ở đây.
+~~~
+
+### Bảng trade-off
+| Thiết kế | Với job này | Vì sao |
+|---|---|---|
+| 4 partition độc lập, 4 thread, ForkJoinPool | Đúng | CPU-bound, tận dụng 4 core |
+| 1 thread tuần tự | Sai | Amdahl giới hạn speedup |
+| dùng lock để chia sẻ kết quả | Sai | shared state, contention, chậm |
+
+### Ví dụ đời thực
+Service xử lý 10 triệu bản ghi hàng giờ cao điểm (mỗi bản ghi phải nén và hash để dedup). Trước: dùng 1 thread tuần tự → p99 40 giây. Sau: chia partition 4 theo hash mod 4, dùng ForkJoinPool 4 thread → throughput tăng 2.9x so với 1 thread theo JMH (do Amdahl và cache); p99 giảm còn khoảng 14 giây; chạy JFR cho thấy GC pause chiếm 15% thời gian. Số liệu: f_seq = 0.25 nên lý thuyết max speedup ≈ 1.33.
+
+### Trả lời mẫu khi phỏng vấn
+Em sẽ tách 10 triệu bản ghi thành 4 partition độc lập theo hash mod 4, mỗi partition không chia sẻ trạng thái nên không cần lock và không có contention; tôi không dùng biến dùng chung làm kết quả, tránh lock contention và false sharing. Với CPU-bound tôi dùng đúng 4 thread, vì thêm thread không giúp trên 4 core. Tôi dùng ForkJoinPool với work-stealing để worker rảnh lấy lại partition còn lại thay vì chờ. Định luật Amdahl cho biết nếu 25% công việc tuần tự thì tối đa speedup chỉ 1.33, nên tôi không kỳ vọng 4 lần; tôi đo bằng JMH và thấy thực tế 2.9 lần do GC và cache, chấp nhận rằng 4 core không đồng nghĩa với 4x. Trong K8s tôi lấy số core thực từ Runtime.availableProcessors; còn job I/O-bound thì dùng executor I/O với kích thước theo W/C; tôi cũng kiểm tra bằng profiler trước khi kết luận thiết kế.
+
+> Senior tip: Luôn đo bằng JMH/profiler trước khi kết luận thiết kế: số core thực trong container là {{Runtime.availableProcessors()}} giá trị, và Amdahl nghĩa là speedup tối đa = 1/(1-f_seq), không phải nhân với số core.
+`,
+  follow: [
+    'Partition theo hash mod 4 có cân bằng không?',
+    'Tính f_seq và speedup_max bằng công thức nào?',
+    'Trong K8s làm sao biết số core thực của container?'
+  ],
+  tags: ['parallelism', 'CPU-bound', 'Amdahl', 'work stealing', 'partition'],
+  seen: [{ company: 'Axon', year: 2025, round: 'technical', url: 'https://viblo.asia/p/4-vong-phong-van-tai-axon-ap-luc-bat-ngo-va-nhung-bai-hoc-khong-sach-vo-nao-day-m2vJPzooVeK' }]
 }
 );
