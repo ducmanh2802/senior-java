@@ -2226,12 +2226,16 @@ Connection pool giống **bãi xe taxi trước sân bay**: thay vì mỗi khác
 - **PgBouncer**: proxy đứng trước PostgreSQL, gom nhiều connection client vào ít connection thật.
 
 ### Đời sống của một connection, từng bước
-~~~text
-request -> getConnection() --có sẵn--> dùng ~5ms -> close() = TRẢ LẠI POOL
-                 |
-                 +--hết--> chờ (pending) ... quá 3000ms -> SQLTransientConnectionException
-Hikari housekeeping: connection sống > max-lifetime -> đóng và tạo mới
-                     bị mượn > leak-detection-threshold -> log WARN kèm stack trace
+~~~seq
+title: Vòng đời của một connection của HikariCP
+actors: Client | HikariCP
+Client -> HikariCP: request gọi getConnection()
+HikariCP -> HikariCP: có sẵt connection: lấy connection, dùng ~5ms
+HikariCP -> HikariCP: dùng xong, close() trả về pool (không đóng socket)
+HikariCP -> HikariCP: không có connection: chờ (pending)
+HikariCP -> HikariCP: quá 3000ms chờ: ném SQLTransientConnectionException
+HikariCP -> HikariCP: connection sống > max-lifetime: đóng và tạo mới
+HikariCP -> HikariCP: bị mượn > leak-detection-threshold: log WARN kèm stack trace
 ~~~
 1. **Khởi động**: Hikari mở sẵn {{minimum-idle}} connection. Vì sao: request đầu tiên không phải trả phí mở kết nối.
 2. **Mượn**: {{getConnection()}} lấy một connection rảnh; Spring làm việc này khi vào {{@Transactional}} hoặc khi Repository chạy query.
@@ -2413,11 +2417,16 @@ Chọn database giống chọn **phương tiện chở hàng**. SQL như xe tả
 - **CDC (Change Data Capture)**: đọc log thay đổi của DB (WAL/binlog) để đẩy sang hệ thống khác, ví dụ qua Debezium.
 
 ### Một kiến trúc điển hình
-~~~text
-             ghi            CDC (Debezium) / outbox
- App ----> [PostgreSQL] ----------> [Kafka] ----> [Elasticsearch]  (search, trễ ~1-5s)
-  |   đọc nhiều  ^                          +---> [Data warehouse] (báo cáo)
-  +---> [Redis cache] (miss -> đọc PostgreSQL, TTL 5 phút)
+~~~flow
+title: Kiến trúc dữ liệu với CDC, Kafka, Elasticsearch, Redis
+dir: TB
+cdc[C/DC Debezium] -> pg[(PostgreSQL)]
+app[App] -> pg
+pg -> kafka[Kafka]
+kafka -> es[Elasticsearch]: search, trễ ~1-5s
+kafka -> dw[(Data warehouse)]: báo cáo
+app -> redis[(Redis cache)]
+redis -> pg: miss -> đọc PostgreSQL, TTL 5 phút
 ~~~
 ### Cách quyết định, từng bước
 1. **Liệt kê truy vấn chính** trước khi chọn DB (ví dụ: "lấy đơn theo id", "đơn của khách trong 30 ngày", "tìm sản phẩm theo từ khoá"). Vì sao: NoSQL được thiết kế theo truy vấn, chọn sai là phải viết lại.
@@ -2498,14 +2507,20 @@ Hãy tưởng tượng một **bảng phân công việc dán trên tường** v
 - **Dead-letter**: nơi chứa job lỗi quá số lần retry để người xem xét.
 
 ### Vòng đời một job
-~~~text
-PENDING --(worker lấy + commit)--> RUNNING --(xong)--> DONE
-   ^                                 |  |
-   |  (lỗi, attempts < 5, run_at = now()+backoff)
-   +---------------------------------+  +--(attempts >= 5)--> FAILED (dead-letter)
-   ^
-   +--(reaper: RUNNING mà locked_at < now() - 10 phút)
-Worker A: lấy job 1..10   Worker B: bỏ qua 1..10 (đang khoá) -> lấy 11..20
+~~~flow
+title: Vòng đời một job và hành vi của hai worker
+dir: TB
+job[Job] -> pend{PENDING}
+pend -> run[RUNNING]: worker lấy + commit
+run -> done{DONE}: xong
+run -> wait[Chờ backoff]: lỗi, attempts < 5
+wait -> run: chờ run_at = now()+backoff
+run -> fail{FAILED (dead-letter)}: attempts >= 5
+job -> wa[Worker A]: lấy job 1..10
+job -> wb[Worker B]: bỏ qua job đang khoá -> lấy job khác
+wa -> job: lấy job
+wb -> job: lấy job khác
+reap{reaper: job RUNNING quá cũ} -> run: nhận job quá cũ
 ~~~
 Điểm mấu chốt: khoá dòng chỉ sống trong **vài mili giây** của transaction lấy job; sau commit, "quyền sở hữu" job được thể hiện bằng trạng thái {{RUNNING}} + {{locked_at}} lưu trong dòng, nên worker chết thì reaper vẫn nhận ra được.
 
@@ -3815,14 +3830,11 @@ Kết quả đo được: truy vấn {{AuditReader}} dựng lại được đầ
   a: `**Tóm tắt:** Ba cái này là **ba tầng khác nhau**. **JPA (Jakarta Persistence)** là **chuẩn (specification/interface)** – định nghĩa API ({{EntityManager}}, {{Entity}}, {{@Entity}}, {{@Table}}, JPQL, Criteria API). **Hibernate** là **provider (implementation)** phổ biến nhất của JPA – triển khai đầy đủ JPA và thêm tính năng riêng ({{@Filter}}, {{@BatchSize}}, Envers, custom type, L2 cache). **Spring Data JPA** là **abstraction tầng trên** – sinh repository interface, derived query method, {{@Query}}, paging, auditing – nó **dùng Hibernate làm provider mặc định**.
  
 ### Mối quan hệ
-~~~text
-Spring Data JPA (Repository abstraction)
-       │
-       ▼
-Hibernate (JPA Provider + extensions)
-       │
-       ▼
-JPA Spec (Jakarta Persistence API)
+~~~flow
+title: Ba tầng của JPA, Hibernate và Spring Data JPA
+dir: TB
+sdt[Spring Data JPA] -> hib[Hibernate]
+hib -> jpa[JPA Spec (Jakarta Persistence API)]
 ~~~
 
 ### Ai làm gì
@@ -4833,11 +4845,14 @@ Base backup giống **ảnh chụp toàn bộ căn nhà** lúc nửa đêm; WAL 
 - **Object lock (WORM)**: chế độ lưu trữ không cho sửa/xoá trong thời hạn quy định.
 
 ### Khôi phục sau câu DELETE sai, từng bước
-~~~text
-00:00  base backup (pg_basebackup)  ---> S3
-00:00 - 09:20  WAL 000..0A3 archive liên tục ---> S3
-09:20:13  DELETE FROM payment WHERE ... (thiếu điều kiện) -- xid 8812345
-Khôi phục: base 00:00 + replay WAL tới 09:20:00 (hoặc recovery_target_xid = 8812345 với recovery_target_inclusive = false)
+~~~seq
+title: Khôi phục PITR sau lệnh DELETE sai
+actors: Backup | WAL | Restore | Payment
+Backup -> Restore: base backup (pg_basebackup) lúc 00:00
+WAL -> Restore: WAL 000..0A3 archive liên tục, 00:00-09:20
+Payment -> Restore: DELETE thiếu điều kiện, xid 8812345, 09:20:13
+Restore -> Restore: khôi phục base 00:00 + replay WAL tới 09:20:00
+note Restore..Restore: hoặc recovery_target_xid = 8812345, inclusive = false
 ~~~
 1. **Xác định thời điểm/xid của lệnh sai** từ log ứng dụng, audit log hoặc {{pg_waldump}}. Vì sao: khôi phục quá muộn sẽ dính lệnh sai, quá sớm thì mất giao dịch đúng.
 2. **Dựng instance mới** từ base backup gần nhất **trước** thời điểm đó – không ghi đè production. Vì sao: production vẫn có dữ liệu mới hơn cần giữ.
@@ -5407,13 +5422,15 @@ Chuyển 100 nghìn từ A sang B giống một **giao dịch tại quầy ngân
 - **Crash recovery**: quá trình DB tự sửa trạng thái khi khởi động lại sau sự cố.
 
 ### Commit diễn ra thế nào, từng bước
-~~~text
-UPDATE A (-100) --> page A sửa trong RAM (buffer), ghi bản ghi WAL #1 vào WAL buffer
-UPDATE B (+100) --> page B sửa trong RAM,        ghi bản ghi WAL #2
-COMMIT          --> ghi bản ghi COMMIT, fsync WAL xuống đĩa (~0,1-2ms SSD) --> trả "OK"
-(sau đó)        --> checkpoint/background writer mới ghi page A, B xuống file dữ liệu
-CRASH trước fsync: không có COMMIT trong WAL -> coi như chưa xảy ra (A)
-CRASH sau fsync  : replay WAL #1, #2 -> A và B đúng như đã commit (D)
+~~~seq
+title: Giai đoạn commit và crash của transaction chuyển tiền
+actors: Tx | DB
+Tx -> DB: UPDATE A (-100), sửa RAM, ghi WAL #1
+Tx -> DB: UPDATE B (+100), sửa RAM, ghi WAL #2
+Tx -> DB: COMMIT, ghi COMMIT, fsync WAL (~0,1-2ms), trả OK
+DB -> Tx: checkpoint ghi page A, B lên file dữ liệu
+Tx -> DB: CRASH trước fsync: không có COMMIT, chưa xảy ra
+DB -> Tx: CRASH sau fsync: replay WAL #1, #2, A và B
 ~~~
 1. **Sửa trong bộ nhớ, ghi nhật ký trước**. Vì sao: ghi tuần tự vào cuối file WAL nhanh hơn nhiều so với ghi ngẫu nhiên từng page dữ liệu.
 2. **Kiểm tra constraint ở mỗi câu lệnh**: CHECK {{balance >= 0}} vi phạm thì câu lệnh lỗi, transaction phải rollback. Vì sao ở DB: mọi đường ghi (app, script, batch) đều qua đây.
@@ -5566,15 +5583,18 @@ Trên hệ thống bán hàng, bảng {{orders}} chứa cột {{customer_name}} 
 - **IOT (Index-Organized Table)**: bảng Oracle lưu theo dạng clustered index.
 
 ### Tra cứu một dòng, từng bước
-~~~text
-InnoDB: SELECT * FROM orders WHERE email = 'a@x.vn'
- idx_email (B-tree)  --> lá: ('a@x.vn', PK=42)
- clustered PK        --> 3-4 page --> lá: [42 | toàn bộ cột]
-PostgreSQL: cùng query
- idx_email (B-tree)  --> lá: ('a@x.vn', TID=(1050, 7))
- heap                --> đọc page 1050, ô 7 (1 page)
-PK 8 byte (BIGINT) vs 36 byte (UUID dạng chuỗi): 5 secondary index x 100 triệu dòng
- -> chênh khoảng 5 x 100tr x 28 byte ≈ 14GB chỉ vì cỡ PK
+~~~flow
+title: Tra cứu theo email: InnoDB so với PostgreSQL
+dir: TB
+sel[Query theo email = 'a@x.vn'] -> idxI[InnoDB idx_email B-tree]
+idxI -> leafI[Leaf: email, PK=42]
+leafI -> cpI[Clustered PK: 3-4 page, toàn bộ cột]
+leafI -> pk[PRIMARY KEY: BIGINT vs UUID (8/36 byte)]
+pk -> n1[5 secondary index x 100 triệu dòng]
+n1 -> n2[≈ 14GB chỉ vì cỡ PK]
+sel -> idxP[PostgreSQL idx_email B-tree]
+idxP -> leafP[Leaf: email, TID=(1050, 7)]
+leafP -> heap[(Heap: đọc page 1050, ô 7 (1 page))]
 ~~~
 1. **Đi secondary index tới lá**. Vì sao lá InnoDB chứa PK chứ không chứa địa chỉ: khi page split làm dòng dời chỗ, không phải sửa mọi secondary index.
 2. **InnoDB: tra tiếp clustered index bằng PK** (thêm 3–4 page, thường đã nằm trong buffer pool). PostgreSQL: nhảy thẳng tới heap theo TID (1 page).
@@ -6386,16 +6406,16 @@ Thread -> Tx ngoài: Không thể giải phóng conn #1 cho đến khi tx trong 
 
 Hình dưới tóm tắt luồng đánh giá điều kiện của một lớp auto-configuration.
 
-~~~text
-AutoConfiguration.imports (từng jar trên classpath)
-        ↓
-[ @ConditionalOnClass ] → class có sẵn? không → bỏ qua
-        ↓
-[ @ConditionalOnMissingBean ] → app đã khai báo bean? có → lùi lại
-        ↓
-[ @ConditionalOnProperty ] → property khớp? không → bỏ qua
-        ↓
-→ Đăng ký bean vào ApplicationContext
+~~~flow
+title: Pipeline đánh giá điều kiện của một lớp auto-configuration
+dir: TB
+imports[AutoConfiguration.imports (jar)] -> c1{@ConditionalOnClass: class có sẵn?}
+c1 -> skip1[Bỏ qua]: không
+c1 -> c2{@ConditionalOnMissingBean: app khai báo?}
+c2 -> back2[Lùi lại]: có
+c2 -> c3{@ConditionalOnProperty: property khớp?}
+c3 -> skip3[Bỏ qua]: không
+c3 -> reg[Đăng ký bean vào ApplicationContext]
 ~~~
 
 ### Debug có hệ thống
@@ -6767,20 +6787,13 @@ Một transaction vừa **xoá** bản ghi cấu hình cũ rồi **thêm** bản
 
 Hình dưới minh họa persistence context lưu snapshot và hoạt động của dirty checking khi flush.
 
-~~~text
-EntityManager
-        │
-        ▼
-Persistence context (identity map)
-┌─────────────────────────────────┐
-│ EntityEntry                     │
-│ - entity: Order(id=42)          │
-│ - snapshot: [42, "NEW", 100k]   │
-│ - trạng thái: managed           │
-└─────────────────────────────────┘
-        │ dirty checking khi flush
-        ▼
-DB: UPDATE orders SET ... WHERE id = 42
+~~~flow
+title: Persistence context và dirty checking của Hibernate
+dir: TB
+em[EntityManager] -> pc[Persistence context (identity map)]
+pc -> ent[EntityEntry: entity, snapshot]
+ent -> snap[Trạng thái managed]
+snap -> upd[UPDATE orders SET ... WHERE id = 42]: dirty checking khi flush
 ~~~
 
 ### Trả lời mẫu khi phỏng vấn
@@ -6955,14 +6968,16 @@ EntityGraph khai báo fetch plan theo use case và giữ repository dễ đọc;
 
 Hình dưới cho thấy vì sao fetch join collection kết hợp LIMIT/OFFSET gây cảnh báo này.
 
-~~~text
-JOIN FETCH đơn hàng + items (mỗi đơn 15 items)
-DB trả về: 1 đơn × 15 items = 15 dòng SQL
-20 đơn trên trang      → 300 dòng SQL
-LIMIT 20 cắt theo dòng SQL → chỉ ~1 đơn trên trang
-nên Hibernate bỏ LIMIT, load toàn bộ kết quả (mọi đơn
-khớp điều kiện, không chỉ 20 đơn) vào memory để phân trang
-→ HHH90003004 (Hibernate 5: HHH000104), heap lớn, chậm
+~~~flow
+title: JOIN FETCH kết hợp phân trang làm row SQL nhân bản
+dir: TB
+jf[JOIN FETCH đơn hàng + items] -> db[(DB)]
+db -> r1[1 đơn x 15 items = 15 dòng SQL]
+r1 -> r20[20 đơn trên trang: 300 dòng SQL]
+r20 -> cut{limit 20 cắt theo dòng SQL?}
+cut -> few[Chỉ ~1 đơn trên trang]: có
+cut -> all[Bỏ LIMIT, load toàn bộ vào memory]: không
+all -> warn[HHH90003004 (Hibernate 5: HHH000104)]
 ~~~
 
 > Senior tip: test với volume và fan-out gần production, assert query count lẫn SQL có LIMIT/OFFSET ở DB. Khi thấy HHH90003004 (HHH000104 ở Hibernate 5), xử lý fetch plan trước khi tăng heap hoặc tắt cảnh báo.`,
@@ -10299,13 +10314,20 @@ Bảng {{orders}} 60 triệu dòng, mỗi đơn đổi trạng thái 6–8 lần
 - CDC sang kho phân tích → {{aws-059}}
 
 ### Thứ tự khi gặp một query chậm
-~~~text
-Đo (top theo tổng thời gian) → đọc EXPLAIN (ANALYZE, BUFFERS)
-→ ước lượng lệch?        → sửa thống kê (tầng 3)
-→ quét thừa / sort lớn?  → viết lại query, thêm/đổi index (tầng 1–2)
-→ gọi quá nhiều lần?     → sửa N+1, cache (tầng 4, 6)
-→ chờ khoá / pool?       → transaction ngắn, timeout, pooler (tầng 5)
-→ dữ liệu quá lớn?       → partition, tổng hợp trước, tách kho (tầng 7–8)
+~~~flow
+title: Thứ tự khi gặp một query chậm
+dir: TB
+start[Đo (top theo tổng thời gian)] -> ex[Đọc EXPLAIN (ANALYZE, BUFFERS)]
+ex -> diff{Ước lượng lệch?}
+diff -> stats[Sửa thống kê (tầng 3)]: có
+diff -> scan{Quét thừa / sort lớn?}
+scan -> rewrite[Viết lại query, thêm/đổi index (1-2)]: có
+scan -> calls{Gọi quá nhiều lần?}
+calls -> fix[Sửa N+1, cache (tầng 4, 6)]: có
+calls -> locks{Chờ khoá / pool?}
+locks -> pooler[Transaction ngắn, timeout, pooler]: có
+locks -> big{Dữ liệu quá lớn?}
+big -> arch[Partition, tổng hợp, tách kho (tầng 7-8)]: có
 ~~~
 
 ### Ví dụ đời thực
