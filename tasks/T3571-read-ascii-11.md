@@ -1,6 +1,6 @@
 # T3571 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-11, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-11.json`
 
@@ -42,3 +42,6 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 12/12 mục, bỏ qua 0 mục; ghi vào `logs/readability/out/ascii-11.json`: architecture-033 (block 2, ~~~seq Lamport clock qua P1/P2/P3, kèm note quy tắc), architecture-053 (block 1, client/DNS tới ba region primary rồi nhân bản liên region), architecture-054 (block 1, sáu phase migration kèm ba điểm đối soát), architecture-055 (block 5, Redis nóng + Kafka async + consumer ghi DB + rollup), architecture-056 (block 1, bốn tầng rate limiting kèm hạn mức chính), design-088 (block 1, state machine hóa đơn điện tử với nhánh lỗi và DLQ), scenario-038 (block 1, tách Redis A cache / Redis B session+lock), scenario-045 (block 1, luồng outbox với dedup theo event_id), scenario-046 (block 1, batch EOD chia partition có checkpoint và khóa duy nhất), scenario-057 (block 2, ~~~seq tự gọi this bỏ qua proxy), scenario-058 (block 1, ~~~seq ThreadLocal không truyền sang thread async), scenario-059 (block 1, OSIV gây N+1 ẩn khi serialize).
+- Kiểm tra: `node scripts/readability/check.js logs/readability/out/ascii-11.json` → `OK — 12 dòng hợp lệ (ascii-11.json)` (mọi `why` ≤ 80 ký tự); `node scripts/check-owned.js tasks/T3571-read-ascii-11.md` → `check-owned: no js/data file owned, nothing to check`. `node scripts/validate.js` đã chạy tới cuối và còn đúng 1 lỗi không liên quan batch này: `labs-incident.clean.js: file không được khai báo trong js/core/data-manifest.js` (file `js/data` ngoài phạm vi sở hữu của task, batch chỉ ghi JSON ở `logs/` nên integrator chạy lại validate khi duyệt batch sẽ thấy lỗi này thuộc diện khác).
+
