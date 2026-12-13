@@ -1,6 +1,6 @@
 # T3560 — Thêm sơ đồ cho bài học (lô lesson-37: lesson-frontend-005, lesson-frontend-006)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-37.json`
 
@@ -44,3 +44,5 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+Đã thêm 2 sơ đồ flow cho lesson-frontend-005 và lesson-frontend-006; check OK.
