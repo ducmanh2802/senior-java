@@ -204,22 +204,36 @@ VPC giống một khu chung cư có tường rào riêng. **Public subnet** là 
 5. Gói trả lời về NAT, NAT đổi ngược địa chỉ và chuyển cho task.
 6. Khi task gọi S3: route table có route tới prefix list của S3 trỏ vào gateway endpoint. Route này cụ thể hơn {{0.0.0.0/0}} nên thắng, traffic **không đi qua NAT** và không tốn phí NAT theo GB.
 
-~~~text
-                       Internet
-                          |
-                       [ IGW ]
-          AZ-a            |              AZ-b
-+------------------ public subnet -------------------+
-| ALB node    NAT-a (EIP)      | ALB node   NAT-b    |
-+------------------ private app ---------------------+
-| ECS task 10.0.11.25          | ECS task 10.0.12.40 |
-+------------------ private db ----------------------+
-| RDS primary                  | RDS standby         |
-+----------------------------------------------------+
-Route table private-a:
-  10.0.0.0/16      -> local
-  pl-xxxx (S3)     -> vpce-s3   (gateway endpoint, miễn phí)
-  0.0.0.0/0        -> nat-a     (NAT cùng AZ)
+~~~flow
+title: Bố cục VPC hai AZ với IGW, NAT và endpoint S3
+dir: TB
+internetNode((Internet))
+igwNode[IGW]
+albA[ALB node AZ-a]
+natA[NAT-a (EIP)]
+albB[ALB node AZ-b]
+natB[NAT-b (EIP)]
+taskA[ECS task 10.0.11.25]
+taskB[ECS task 10.0.12.40]
+rdsPrimary[RDS primary]
+rdsStandby[RDS standby]
+s3Endpoint[Gateway endpoint S3]
+routePrivA[Route table private-a]
+internetNode -> igwNode
+igwNode -> albA: public subnet
+albA -> taskA: private app
+igwNode -> albB: public subnet
+albB -> taskB: private app
+taskA -> natA: mặc định ra Internet
+natA -> igwNode
+taskB -> natB: mặc định ra Internet
+natB -> igwNode
+taskA -> s3Endpoint: S3 không qua NAT
+taskB -> s3Endpoint: S3 không qua NAT
+routePrivA -> natA: 0.0.0.0/0 qua NAT cùng AZ
+routePrivA -> s3Endpoint: prefix list S3 tới vpce-s3
+group AZ-a: albA, natA, taskA, rdsPrimary
+group AZ-b: albB, natB, taskB, rdsStandby
 ~~~
 
 ### Bố cục tham chiếu
@@ -294,17 +308,15 @@ Một đội chạy 3 service ECS Fargate trong private subnet gọi API đối 
 
 Trên EKS cơ chế tương tự: với IRSA, pod được gắn token ServiceAccount và biến {{AWS_ROLE_ARN}}, {{AWS_WEB_IDENTITY_TOKEN_FILE}}; SDK gọi {{AssumeRoleWithWebIdentity}}. Với Pod Identity, SDK gọi agent chạy trên node qua {{AWS_CONTAINER_CREDENTIALS_FULL_URI}}, giống cách ECS làm.
 
-~~~text
-Request ký SigV4
-   |
-   v
-Có explicit Deny khớp? ---có---> TỪ CHỐI
-   | không
-   v
-Có Allow khớp và SCP/boundary không chặn? ---không---> TỪ CHỐI (implicit deny)
-   | có
-   v
-CHO PHÉP
+~~~flow
+title: IAM đánh giá request đã ký SigV4
+dir: TB
+signedReq[Request ký SigV4]
+signedReq -> denyCheck{Có explicit Deny khớp?}
+denyCheck -> denyOut[TỪ CHỐI: explicit deny]: có
+denyCheck -> allowCheck{Có Allow, SCP/boundary không chặn?}: không
+allowCheck -> allowOut[CHO PHÉP]: có
+allowCheck -> implicitOut[TỪ CHỐI: implicit deny]: không
 ~~~
 
 ### Cơ chế
@@ -386,14 +398,18 @@ Một service ECS cần đọc file đơn hàng trên S3. Ban đầu team thêm 
 2. **Aurora**: writer không ghi cả trang dữ liệu mà gửi redo log tới tầng storage phân tán; dữ liệu có 6 bản trên 3 AZ, commit khi **4/6** bản xác nhận (đọc cần 3/6). Reader dùng chung storage nên không phải chép dữ liệu, lag thường dưới 100 ms. Vì sao failover nhanh: promote reader không cần chép lại dữ liệu.
 3. **DynamoDB**: SDK gửi PutItem, DynamoDB băm partition key để chọn partition, ghi vào bản leader rồi replicate sang 3 AZ, trả về khi đa số xác nhận. Vì sao độ trễ ổn định: mỗi truy cập chỉ chạm một partition, không join, không query planner.
 
-~~~text
-RDS Multi-AZ             Aurora                          DynamoDB
-   App                     App                              App
-    |                       |                                | PutItem(pk=USER#42)
- Primary --sync--> Stb   Writer    Reader x15             hash(pk) -> partition 7
-    |               |       |          |                     |
-   EBS             EBS   [ storage: 6 bản / 3 AZ ]       3 bản trên 3 AZ
-                          ghi cần 4/6, đọc cần 3/6
+~~~flow
+title: Ba lựa chọn database trên AWS
+dir: TB
+appNode((App))
+appNode -> rdsPrim[RDS Primary trên EBS]: RDS Multi-AZ
+rdsPrim -> rdsStb[RDS Standby trên EBS]: đồng bộ sync
+appNode -> auroraWtr[Aurora Writer]: Aurora
+appNode -> auroraRdr[Aurora Reader x15]: đọc nhanh
+auroraWtr -> auroraStore[Storage: 6 bản / 3 AZ]: ghi cần 4/6
+auroraRdr -> auroraStore: đọc cần 3/6
+appNode -> dynPart[Partition theo hash pk]: DynamoDB
+dynPart -> dynRep[3 bản trên 3 AZ]
 ~~~
 
 ### RDS
@@ -558,14 +574,19 @@ S3 giống một kho gửi đồ khổng lồ: mỗi món đồ (**object**) có
 5. S3 ghi object; khi PUT trả 200 thì mọi GET/LIST sau đó đều thấy object mới (strong consistency).
 6. S3 phát event (qua EventBridge hoặc SQS) để backend xử lý tiếp: resize ảnh, quét virus, cập nhật DB.
 
-~~~text
-Client --(1) xin URL---------> Backend --(2) ký SigV4 cục bộ
-Client <------ URL hết hạn sau 10 phút ---
-Client --(3) PUT 2 MB ----------------------------> S3 bucket "uploads"
-                                                      | (6) event
-Backend <------------- SQS / EventBridge -------------+
-Multipart cho file 1 GB: 10 part x 100 MB, upload 4 part song song,
-part 7 lỗi -> chỉ upload lại part 7 -> CompleteMultipartUpload
+~~~seq
+title: Presigned URL upload thẳng lên S3 và multipart
+actors: Client | Backend | S3 | Broker
+Client -> Backend: (1) xin URL presigned
+Backend -> Backend: (2) ký SigV4 cục bộ, hạn 10 phút
+Backend --> Client: URL presigned hết hạn sau 10 phút
+Client -> S3: (3) PUT 2 MB thẳng lên S3
+S3 -> S3: ghi object; PUT 200 là thấy ngay
+S3 --> Broker: (6) phát ObjectCreated event
+Broker --> Backend: event ảnh mới
+Client -> S3: multipart 10 part x 100 MB, 4 song song
+S3 --> Client: part 7 lỗi, chỉ gửi lại part 7
+Client -> S3: CompleteMultipartUpload
 ~~~
 
 ### Storage class
@@ -657,13 +678,16 @@ String url = req.url().toString();
 4. Nếu consumer chết hoặc quá 60 giây chưa xoá, message hiện lại và ApproximateReceiveCount tăng 1, consumer khác sẽ nhận. Vì sao: SQS không biết bạn đã xử lý hay chưa, nó chỉ biết bạn chưa xoá.
 5. Khi số lần nhận vượt maxReceiveCount (ví dụ 5), SQS chuyển message sang DLQ; alarm trên DLQ báo cho người trực.
 
-~~~text
-Send -> [Queue: visible] --Receive--> [in-flight, ẩn 60 s] --Delete--> (hết)
-               ^                                |
-               +---- hết 60 s chưa Delete ------+  receiveCount + 1
-                     receiveCount > 5  ------->  [DLQ] -> alarm
-Ví dụ: xử lý p99 = 20 s -> visibility 60-120 s.
-Lambda đọc SQS: AWS khuyên visibility >= 6 lần timeout của function.
+~~~flow
+title: Vòng đời message trong SQS Standard
+dir: TB
+queueVisible[Queue: visible]
+queueVisible -> inflightMsg[In-flight: ẩn 60 s]: ReceiveMessage
+inflightMsg -> deletedMsg[Đã xoá khỏi Queue]: Delete trong hạn
+inflightMsg -> queueVisible: hết 60 s chưa xoá
+inflightMsg -> dlqNode[DLQ]: receiveCount lớn hơn 5
+dlqNode -> alarmNode[Alarm báo người trực]
+lambdaNote[Lambda: visibility >= 6 lần timeout]
 ~~~
 
 ### Phân biệt nhanh

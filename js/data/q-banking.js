@@ -6102,13 +6102,18 @@ Khi gửi lệnh mà không nhận được phản hồi trong thời gian cho p
 Nếu coi timeout = thất bại và hoàn tiền (hoặc cho khách gửi lại), trường hợp 2 khiến tiền đi hai lần hoặc ngân hàng mất tiền.
 
 ### Máy trạng thái giao dịch
-~~~text
-[SENDING] --phản hồi thành công--> [SUCCESS]
-[SENDING] --phản hồi thất bại--> [FAILED] --> hoàn tiền tạm giữ
-[SENDING] --timeout / lỗi mạng--> [PENDING_UNKNOWN]
-[PENDING_UNKNOWN] --tra soát: thành công--> [SUCCESS]
-[PENDING_UNKNOWN] --tra soát: thất bại--> [FAILED] --> hoàn tiền
-[PENDING_UNKNOWN] --quá hạn, chưa rõ--> [MANUAL_INVESTIGATION] --> đối soát/tra soát với đối tác
+~~~flow
+title: Máy trạng thái giao dịch treo cuối ngày
+dir: TB
+sending[SENDING]
+sending -> success[SUCCESS]: phản hồi thành công
+sending -> failed[FAILED]: phản hồi thất bại
+failed -> refundHoan[Hoàn tiền tạm giữ]
+sending -> pendingUnknown[PENDING_UNKNOWN]: timeout / lỗi mạng
+pendingUnknown -> success: tra soát thành công
+pendingUnknown -> failed: tra soát thất bại
+pendingUnknown -> manualInv[MANUAL_INVESTIGATION]: quá hạn, chưa rõ
+manualInv -> partner[Đối soát với đối tác]
 ~~~
 
 Ở PENDING_UNKNOWN, số tiền đã bị tạm giữ khỏi số dư khả dụng nhưng chưa được ghi nợ chính thức; app hiển thị "đang xử lý".
@@ -6171,13 +6176,19 @@ Lệnh chứng khoán có hai nguồn cập nhật chạy song song: lệnh củ
 Vì vậy mỗi lần chuyển trạng thái phải là một **so sánh-và-đổi có điều kiện** (compare-and-set) trong DB hoặc một sự kiện bất biến (event) có số thứ tự, để chỉ chuyển được từ trạng thái nguồn hợp lệ sang trạng thái đích hợp lệ.
 
 ### Máy trạng thái của một lệnh
-~~~text
-[NEW] --gửi sàn OK--> [PENDING_NEW] --sàn nhận--> [ACKNOWLEDGED]
-[ACKNOWLEDGED] --báo khớp 1 phần--> [PARTIALLY_FILLED]
-[ACKNOWLEDGED|PARTIALLY_FILLED] --báo khớp hết--> [FILLED]
-[ACKNOWLEDGED|PARTIALLY_FILLED] --huỷ thành công--> [CANCELLED]
-[NEW|PENDING_NEW] --sàn từ chối--> [REJECTED]
-[NEW] --kiểm tra nội bộ thất bại--> [REJECTED]
+~~~flow
+title: Máy trạng thái lệnh trong OMS
+dir: TB
+newSt[NEW]
+newSt -> pendingNew[PENDING_NEW]: gửi sàn OK
+pendingNew -> ackStan[ACKNOWLEDGED]: sàn nhận
+ackStan -> partialStan[PARTIALLY_FILLED]: báo khớp một phần
+ackStan -> filledStan[FILLED]: báo khớp hết
+partialStan -> filledStan: báo khớp hết
+ackStan -> cancelledStan[CANCELLED]: huỷ thành công
+partialStan -> cancelledStan: huỷ thành công
+pendingNew -> rejectedStan[REJECTED]: sàn từ chối
+newSt -> rejectedStan: kiểm tra nội bộ thất bại
 ~~~
 
 Chú ý: **FILLED và CANCELLED là trạng thái cuối**, không có đường quay lại. Một lệnh đã khớp một phần rồi bị huỷ vẫn ghi được cả hai sự kiện: khối lượng đã khớp nằm trong các bản ghi fill riêng, không nhét vào một cột "trạng thái".
@@ -6471,11 +6482,17 @@ Lệnh chứng khoán có thể khớp ngay lập tức và không thể "undo" 
 3. Sổ sách rõ ràng: mọi hold đều có id, lệnh tham chiếu, thời điểm, số tiền, trạng thái.
 
 ### Vòng đời của hold
-~~~text
-Tạo hold (ACTIVE) --lệnh khớp 1 phần--> CONSUMED cho phần khớp + vẫn ACTIVE cho phần còn lại
-ACTIVE --lệnh khớp hết--> CONSUMED toàn bộ --> ghi nợ tiền thật / chuyển cổ phiếu
-ACTIVE --huỷ lệnh / hết phiên--> RELEASED --> available tăng lại
-CONSUMED --không thể đảo--> chỉ đảo bằng giao dịch hoàn/điều chỉnh có duyệt
+~~~flow
+title: Vòng đời của một hold tiền và chứng khoán
+dir: TB
+activeHold[Hold ACTIVE]
+activeHold -> consumedFull[CONSUMED toàn bộ]: khớp hết
+consumedFull -> debitReal[Ghi nợ tiền thật / chuyển cổ phiếu]
+activeHold -> consumedPart[CONSUMED phần khớp]: khớp một phần
+consumedPart -> activeHold: phần còn lại vẫn ACTIVE
+activeHold -> releasedHold[RELEASED]: huỷ lệnh / hết phiên
+releasedHold -> availUp[Available tăng lại]
+consumedFull -> adjustOnly[Chỉ đảo bằng hoàn / điều chỉnh duyệt]: không đảo trực tiếp
 ~~~
 
 Điểm cần nhớ: **hold không phải bút toán kế toán**. Nó là lớp "giữ chỗ" phục vụ kiểm soát sức mua; tiền chỉ thực sự di chuyển ở bước thanh toán.
@@ -7919,11 +7936,14 @@ Một sàn mô phỏng dùng DB khóa theo mã: 4.000 lệnh lúc 9h15, p99 kh�
 - **margin ratio = equity / giá trị chứng khoán**, với equity = giá trị tài sản theo giá thị trường − dư nợ − lãi vay.
 - Ba ngưỡng: cảnh báo, duy trì (maintenance), giải chấp.
 - Giá đổi liên tục → phải tính lại theo giá thị trường, không chỉ lúc đặt lệnh. Dưới ngưỡng duy trì → **call margin** (gửi thông báo nộp thêm, có hạn). Dưới ngưỡng giải chấp → **force sell** phần đủ đưa về ngưỡng an toàn, không bán sạch.
-~~~text
-[OK] --tỷ lệ < ngưỡng duy trì--> [CALL_MARGIN]
-[CALL_MARGIN] --khách nộp thêm--> [OK]
-[CALL_MARGIN] --tỷ lệ < ngưỡng giải chấp--> [FORCE_SELL]
-[FORCE_SELL] --bán đủ về an toàn--> [OK]
+~~~flow
+title: Vòng trạng thái margin call
+dir: TB
+okMargin[OK]
+okMargin -> callMargin[CALL_MARGIN]: tỷ lệ dưới ngưỡng duy trì
+callMargin -> okMargin: khách nộp thêm
+callMargin -> forceSell[FORCE_SELL]: tỷ lệ dưới ngưỡng giải chấp
+forceSell -> okMargin: bán đủ về an toàn
 ~~~
 ### Cập nhật số dư khả dụng đồng thời: optimistic vs pessimistic
 Khi 10 lệnh tới cùng lúc cùng trừ vào một tài khoản, nếu đọc-rồi-ghi mà không kiểm soát sẽ **oversell** (bán vượt số dư).
@@ -7970,14 +7990,19 @@ Một công ty chứng khoán tính margin theo lô 60 giây. Một phiên tin x
 - **Idempotency key**: mã duy nhất cho một ý định nạp/rút, gửi lại cùng mã chỉ xử lý một lần.
 - **Reversal (đảo bút)**: bút toán ngược để hoàn tác một giao dịch đã ghi sai, không xóa dữ liệu cũ.
 ### Máy trạng thái giao dịch nạp/rút
-~~~text
-[INITIATED] --gửi cổng--> [PENDING]
-[PENDING] --cổng báo thành công--> [COMPLETED]
-[PENDING] --cổng báo thất bại--> [FAILED] --> hoàn/nhả hold
-[PENDING] --timeout, chưa rõ--> [PENDING_INQUIRY] --> tra soát
-[PENDING_INQUIRY] --thành công--> [COMPLETED]
-[PENDING_INQUIRY] --quá hạn--> [MANUAL] --> đối soát/điều chỉnh
-[COMPLETED] --phát hiện sai--> [REVERSED] (bút toán đảo, không xóa)
+~~~flow
+title: Máy trạng thái giao dịch nạp rút tiền
+dir: TB
+initiatedTx[INITIATED]
+initiatedTx -> pendingTx[PENDING]: gửi cổng
+pendingTx -> completedTx[COMPLETED]: cổng báo thành công
+pendingTx -> failedTx[FAILED]: cổng báo thất bại
+failedTx -> holdBack[Hoàn / nhả hold]
+pendingTx -> inquiryTx[PENDING_INQUIRY]: timeout, chưa rõ
+inquiryTx -> completedTx: tra soát thành công
+inquiryTx -> manualTx[MANUAL]: quá hạn
+manualTx -> adjustTx[Đối soát / điều chỉnh]
+completedTx -> reversedTx[REVERSED: bút toán đảo]: phát hiện sai
 ~~~
 - Ở PENDING, tiền đã hold/ghi tạm nhưng chưa chốt; app hiển thị "đang xử lý".
 - Timeout **không phải thất bại**: có thể tiền đã đi mà phản hồi mất, nên chuyển PENDING_INQUIRY, tra soát theo mã, không tự hoàn ngay.
@@ -8297,11 +8322,14 @@ Một sàn chạy MTM lúc 22h, batch bị restart giữa chừng do deploy. Vì
 2. Khách nộp tiền → cộng equity; nếu đạt initial → huỷ call.
 3. Quá hạn mà equity vẫn dưới maintenance → forced liquidation: **bán dần cho đủ** về ngưỡng, không bán sạch.
 4. Mọi bước ghi **bút toán kép**, append-only.
-~~~text
-[OK] --equity < maintenance--> [CALL_MARGIN]
-[CALL_MARGIN] --khách nộp thêm--> [OK]
-[CALL_MARGIN] --quá hạn, vẫn thiếu--> [FORCED_LIQUIDATION]
-[FORCED_LIQUIDATION] --bán đủ về an toàn--> [OK]
+~~~flow
+title: Vòng trạng thái margin call và tất toán bắt buộc
+dir: TB
+okMargin[OK]
+okMargin -> callMargin[CALL_MARGIN]: equity dưới maintenance
+callMargin -> okMargin: khách nộp thêm
+callMargin -> forcedLiq[FORCED_LIQUIDATION]: quá hạn, vẫn thiếu
+forcedLiq -> okMargin: bán đủ về an toàn
 ~~~
 ### Xử lý đồng thời nạp tiền vs tất toán
 Hai luồng tranh chấp trên cùng tài khoản:
@@ -8509,11 +8537,22 @@ Một sàn liên thông dùng giờ máy chủ (UTC+7) để so phiên; khi qua 
 ### Tại sao cần streaming reconciliation
 Batch EOD chạy 1 lần/ngày → phát hiện lỗi sau 24h, khách đã khiếu nại, tiền có thể đã chuyển đi. Streaming reconciliation (hoặc intraday reconciliation 5-15 phút/lần) so khớp **expected balance** (tính từ initial balance + các transaction đã xử lý) với **actual balance** từ core/NAPAS file/feed. MTTD (Mean Time To Detect) giảm từ ~12h xuống <5 phút.
 ### Kiến trúc streaming reconciliation
-~~~text
-[Transaction Event Stream] → [Kafka] → [Reconciliation Engine] → [Rule Engine] → [Break Queue / Auto-Resolve]
-                              ↓              ↓
-                         [Expected       [Actual
-                          Balance]        Balance Feed]
+~~~flow
+title: Kiến trúc streaming reconciliation
+dir: TB
+streamTx[Transaction Event Stream]
+kafkaBus[Kafka]
+engineRec[Reconciliation Engine]
+ruleRec[Rule Engine]
+breakDest[Break Queue / Tự giải quyết]
+expectedBal[Expected Balance]
+actualFeed[Actual Balance Feed]
+streamTx -> kafkaBus
+kafkaBus -> engineRec
+engineRec -> ruleRec
+ruleRec -> breakDest
+expectedBal -> engineRec: số dư kỳ vọng
+actualFeed -> engineRec: số dư thực tế
 ~~~
 1. **Expected Balance Engine**: consumer đọc transaction event, cập nhật expected balance trong Redis (account_id → {balance, last_txn_id, version}).
 2. **Actual Balance Feed**: pull định kỳ từ core banking API, hoặc nhận NAPAS feed (ISO 20022 camt.052/053), hoặc parse file SFTP khi đến.
