@@ -750,7 +750,8 @@ Team 8 người bật AI assistant cho toàn bộ repo. Sau 2 tháng: số PR m�
     'Bạn sẽ đưa quy định gì về dữ liệu được dán vào công cụ AI?',
     'Làm sao đo hiệu quả của AI assistant mà không đếm số dòng code?'
   ],
-  tags: ['AI coding', 'review', 'Copilot', 'team process']
+  tags: ['AI coding', 'review', 'Copilot', 'team process'],
+  seen: [{ company: 'Grab', year: 2025, round: 'technical', url: 'https://viblo.asia/p/rao-can-nao-khi-dau-offer-nhung-van-khong-the-gia-nhap-grab-AWVpXXpYV05' }]
 },
 {
   id: 'ai-012',
