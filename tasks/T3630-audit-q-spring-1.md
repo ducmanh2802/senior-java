@@ -27,3 +27,16 @@ Nội dung do model free viết, chưa được kiểm chéo có hệ thống. T
 Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một dòng cho mỗi id trong Audit-ids ("không lỗi" được phép).
 
 ## Notes
+
+| id | lỗi | đã sửa |
+|---|---|---|
+| spring-011 | không lỗi | - |
+| spring-012 | không lỗi | - |
+| spring-013 | không lỗi | - |
+| spring-014 | không lỗi | - |
+| spring-015 | không lỗi | - |
+| spring-016 | không lỗi | - |
+| spring-017 | không lỗi | - |
+| spring-018 | không lỗi | - |
+| spring-019 | không lỗi | - |
+| spring-020 | không lỗi | - |
