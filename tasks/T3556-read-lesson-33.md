@@ -1,6 +1,6 @@
 # T3556 — Thêm sơ đồ cho bài học (lô lesson-33: lesson-banking-039, lesson-banking-040, lesson-banking-041, lesson-banking-042, lesson-banking-043, lesson-banking-044, lesson-ai-001, lesson-ai-009)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/lesson-33.json`
 
@@ -44,3 +44,4 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã chọn sơ đồ cho 8/8 bài trong lô (lesson-banking-039, -040, -041, -042, -043, -044, lesson-ai-001, lesson-ai-009): vòng đời batch (039), seq watermark/late arrival (040), giao dịch ví và invariant tổng sổ (041), đối soát theo ref (042), quy trình revalue ngoại tệ (043), khớp ba nguồn giao dịch thẻ theo ref (044), luồng gọi LLM/retry/measurement (ai-001), seq pipeline RAG (ai-009). Không bài nào bị bỏ qua; mọi sơ đồ đều vẽ bằng ~~~flow hoặc ~~~seq theo docs/DIAGRAMS.md và đi sau dòng khái niệm tương ứng trong body (op insert_after, old là 1 dòng, không nằm trong khối ~~~). `node scripts/readability/check.js logs/readability/out/lesson-33.json` → OK (8 dòng hợp lệ). `node scripts/validate.js` vẫn báo LỖI: js/data/labs-incident.clean.js (file UTF-16, chưa khai báo trong data-manifest) — do file của task khác, ngoài phạm vi task này.
