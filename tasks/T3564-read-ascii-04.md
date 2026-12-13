@@ -1,6 +1,6 @@
 # T3564 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-04, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-04.json`
 
@@ -42,3 +42,4 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã chuyển 8 khối ASCII thành sơ đồ SVG (sql-024, sql-022, sql-021, api-004, api-005, api-007, api-008, api-011). Bỏ qua 4 khối còn lại (sql-017 công thức ước lượng, sql-018 so sánh kích thước index, sql-027 tập hợp khách, sql-129 ví dụ dữ liệu) vì là text/bảng số liệu, không phù hợp sơ đồ. check.js: OK.
