@@ -434,5 +434,440 @@ double calc(int t, double a, double b) {
 - **Abstract Factory ba tầng cho một định dạng hoá đơn duy nhất**: Kinh nghiệm phổ biến trong ngành là quy tắc "rule of three" — đợi tới khi cùng một biến thiên lặp lại lần thứ ba rồi mới tổng quát hoá bằng pattern. Một định dạng duy nhất và chưa có kế hoạch thêm thì factory ba tầng là trả tiền kiến trúc cho một tương lai chưa chắc tới; khi định dạng thứ hai xuất hiện thật, refactor lúc đó rẻ hơn nhiều so với bảo trì tầng gián tiếp bao năm.
 
 > Senior tip: 'pattern nào cũng có cái giá của nó, hãy chỉ trả giá khi biến thiên đã lặp lại' là câu trả lời ở tầm lead. Trong phỏng vấn, khi được hỏi "bạn sẽ dùng pattern gì cho bài này?", câu trả lời ăn điểm thường có cấu trúc ba phần: vấn đề và trục thay đổi là gì, pattern nào khớp, và vì sao các lựa chọn đơn giản hơn (if/else, gọi thẳng ba bước) chưa đủ. Biết nói pattern này KHÔNG cần dùng cũng là một kỹ năng senior.`
+},
+{
+  id: 'qz-patterns-017',
+  topic: 'patterns', level: 'mid',
+  q: `Một đối tượng đơn hàng có nhiều tham số tuỳ chọn (địa chỉ, ghi chú, mã giảm giá, quà tặng...). Cách tạo dưới đây gọi từng bước rồi chốt bằng build():
+~~~java
+Order order = new OrderBuilder()
+        .customer("An")
+        .item("Book", 2)
+        .address("Ha Noi")
+        .giftWrap(true)
+        .build();
+~~~
+Đây là pattern nào, và nó giải quyết vấn đề gì so với việc gọi một constructor có 7 tham số?`,
+  options: [
+    'Builder: dựng đối tượng phức tạp từng bước qua chuỗi lời gọi liên tiếp và chốt ở build(); người đọc thấy rõ từng giá trị, tham số tuỳ chọn nào không cần thì bỏ qua, tránh constructor 7 tham số khó đọc và dễ truyền nhầm thứ tự',
+    'Factory Method: OrderBuilder là nhà máy được lớp con kế thừa để quyết định tạo loại Order nào',
+    'Prototype: đối tượng đơn hàng được tạo bằng cách sao chép (clone) từ một đơn hàng mẫu có sẵn',
+    'Singleton: OrderBuilder đảm bảo chỉ tồn tại một đơn hàng duy nhất trong chương trình'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Builder — dựng đối tượng phức tạp từng bước bằng chuỗi lời gọi liên tiếp, kết thúc bằng build().**
+
+### Vì sao đúng
+Đặt vấn đề ngược lại: nếu Order có 7 tham số mà 4 tham số là tuỳ chọn, constructor sẽ thành {{new Order("An", 2, "Ha Noi", null, null, "", true)}}. Nhìn vào đống null đó không ai biết đâu là địa chỉ, đâu là mã giảm giá, và nếu truyền nhầm thứ tự hai chuỗi String thì chương trình vẫn biên dịch (dịch được) nhưng chạy sai dữ liệu. Đây thường gọi là telescoping constructor (constructor ống lồng nhiều tham số). **Builder** (người xây dựng) tách việc tạo thành hai pha: pha một, các method như {{customer(...)}}, {{item(...)}}, {{address(...)}} ghi từng giá trị vào builder và trả về chính builder để gọi nối tiếp; pha hai, {{build()}} kiểm tra hợp lệ lần cuối rồi lắp ra đối tượng thật. Tham số tuỳ chọn nào không cần thì không gọi method đó. Ví dụ đời thường: gọi một ly cà phê ở quầy — bạn đọc từng tuỳ chọn "ít đường, thêm đá, ly lớn" rồi nhân viên mới làm ra ly, thay vì phải thuộc lòng một biểu mẫu 7 ô.
+Trong Java, {{StringBuilder}} là Builder quen thuộc nhất (nối chuỗi từng đoạn rồi mới {{toString()}}), và Lombok có sẵn annotation {{@Builder}} sinh sẵn lớp builder. JDK 21 cũng có nhiều API dùng kiểu này, ví dụ {{ProcessBuilder}}.
+
+### Vì sao các phương án còn lại sai
+- **Factory Method**: Factory lo chuyện chọn class nào để tạo. Ở đây class được tạo luôn là Order, khó khăn là lắp nhiều giá trị vào một đối tượng, không phải chọn loại đối tượng.
+- **Prototype**: Prototype tạo đối tượng mới bằng cách clone từ một mẫu. Đoạn code không clone ai cả; nó lắp dữ liệu mới từ đầu.
+- **Singleton**: Singleton chỉ cho một instance tồn tại. Mỗi đơn hàng là một instance khác nhau, số lượng không liên quan.
+
+> Senior tip: Builder đáng giá khi đối tượng có nhiều tham số tuỳ chọn hoặc cần kiểm tra hợp lệ tập trung ở bước build(). Ngược lại, một đối tượng chỉ có 2-3 trường luôn bắt buộc thì constructor thường vẫn đơn giản và dễ đọc hơn; thêm Builder lúc đó là thêm code không cần thiết. Khi phỏng vấn, hãy nói bài toán "constructor nhiều tham số, phần lớn tuỳ chọn" rồi mới nêu Builder — người phỏng vấn đánh giá cách bạn chọn công cụ, không chỉ tên pattern.`
+},
+{
+  id: 'qz-patterns-018',
+  topic: 'patterns', level: 'mid',
+  q: `Bạn viết vòng lặp for-each dưới đây mà không cần biết bên dưới dữ liệu đang được lưu bằng ArrayList (mảng động), LinkedList (danh sách liên kết) hay HashSet (bảng băm). Phần tử được lấy ra từng cái một theo thứ tự duyệt:
+~~~java
+for (String name : customerNames) {
+    System.out.println(name);
+}
+~~~
+Cơ chế ẩn chi tiết cấu trúc bên trong như vậy là pattern nào trong JDK?`,
+  options: [
+    'Strategy: thuật toán duyệt được truyền vào để hoán đổi lúc runtime tuỳ theo loại danh sách',
+    'Iterator: một đối tượng iterator đứng giữa client và cấu trúc dữ liệu nội bộ, cung cấp hasNext() và next() để duyệt tuần tự mà client không cần biết cách lưu trữ bên trong',
+    'Observer: danh sách thông báo cho vòng lặp mỗi khi có phần tử mới xuất hiện',
+    'Decorator: vòng lặp bọc danh sách để cộng thêm hành vi duyệt có bộ đệm'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Iterator — đối tượng duyệt tuần tự giấu chi tiết cách lưu trữ nội bộ của tập hợp.**
+
+### Vì sao đúng
+**Iterator** (vật lặp) tách hai việc: tập hợp lưu trữ dữ liệu bằng cấu trúc nào là việc của tập hợp; thứ tự và cách đi qua từng phần tử là việc của một đối tượng iterator riêng. Trong JDK, mọi collection đều có method {{iterator()}} trả về một {{Iterator}} với ba thao tác chính: {{hasNext()}} (còn phần tử tiếp theo không), {{next()}} (lấy phần tử tiếp theo) và {{remove()}} (xoá phần tử vừa lấy nếu được hỗ trợ). Vòng lặp for-each {{for (String name : names)}} thực chất chỉ là cách viết tắt: trình biên dịch biến nó thành việc xin iterator rồi lặp hasNext/next. Vì vậy cùng một đoạn code duyệt chạy được trên ArrayList (iterator đi theo chỉ số mảng 0, 1, 2...), trên LinkedList (iterator lần theo từng nút nối tiếp) và trên HashSet (iterator quét qua các ngăn của bảng băm), kết quả nhìn từ phía client giống hệt nhau. Ví dụ đời thường: bạn bấm nút "bài tiếp theo" trên trình phát nhạc mà không cần biết thư viện bài hát lưu trên ổ cứng, trên mây hay trên thẻ nhớ theo cấu trúc nào.
+
+### Vì sao các phương án còn lại sai
+- **Strategy**: Strategy là thuật toán được truyền vào để hoán đổi. Ở đây không có thuật toán nào được client chọn hoán đổi cả; iterator đi kèm sẵn với từng loại tập hợp.
+- **Observer**: Observer là quan hệ phát thông báo một-nhiều khi có sự kiện. Việc duyệt không phát thông báo cho ai; vòng lặp chủ động đi lấy phần tử.
+- **Decorator**: Decorator bọc một đối tượng cùng interface để cộng hành vi. Iterator không bọc tập hợp để cộng tính năng; nó thay đổi cách nhìn tập hợp từ "một khối dữ liệu" thành "một dãy phần tử lấy dần".
+
+> Senior tip: bẫy thực tế quen thuộc của Iterator là sửa tập hợp trong lúc đang duyệt: ví dụ xoá phần tử khỏi ArrayList ngay trong vòng for-each sẽ ném {{ConcurrentModificationException}} (ngoại lệ phát hiện sửa đổi đồng thời) ở lần next() kế tiếp, vì iterator phát hiện cấu trúc vừa thay đổi giữa chừng. Cách xử lý đúng là dùng iterator.remove() nếu cần xoá, hoặc duyệt trên một bản sao. Đây là câu đào sâu rất hay gặp sau khi trả lời đúng Iterator.`
+},
+{
+  id: 'qz-patterns-019',
+  topic: 'patterns', level: 'mid',
+  q: 'Hệ thống hỗ trợ khách hàng có ba tuyến: kỹ thuật viên tuyến 1 xử lý các lỗi đơn giản, không xử lý được thì chuyển tuyến 2, rồi tuyến 3 là kỹ sư cao cấp. Mỗi tuyến tự quyết xử lý yêu cầu hay chuyển tiếp cho tuyến kế tiếp; nơi gửi yêu cầu không cần biết cuối cùng ai xử lý. Đây là pattern nào?',
+  options: [
+    'Observer: tuyến 1 phát thông báo và cả ba tuyến cùng nhận để tranh nhau xử lý',
+    'Strategy: nơi gửi yêu cầu chọn trực tiếp một thuật toán xử lý trong ba thuật toán có sẵn',
+    'Chain of Responsibility: yêu cầu đi dọc một chuỗi handler (bên xử lý), mỗi handler hoặc xử lý xong hoặc chuyển cho handler kế tiếp trong chuỗi',
+    'Template Method: lớp cha cố định thứ tự xử lý, ba tuyến chỉ cài đặt khác nhau ở một bước con'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Chain of Responsibility — yêu cầu đi qua một chuỗi handler, mỗi handler xử lý hoặc chuyển tiếp.**
+
+### Vì sao đúng
+**Chain of Responsibility** (chuỗi trách nhiệm) gom các bên xử lý thành một dãy có thứ tự. Nơi gửi chỉ cần đưa yêu cầu vào đầu chuỗi và không cần biết ai sẽ xử lý cuối cùng. Mỗi handler tự cân nhắc trong phạm vi của mình: xử lý được thì dừng ở đó, không được thì gọi tiếp sang handler kế tiếp. Điểm hay là chuỗi có thể dài ngắn, thêm bớt hoặc đổi thứ tự mà nơi gửi không phải sửa code. Ví dụ đời thường: bạn gọi tổng đài, nhân viên tuyến một nghe và nếu là lỗi đăng nhập đơn giản sẽ xử lý ngay; nếu là lỗi hệ thống phức tạp sẽ chuyển lên kỹ thuật viên tuyến hai, rồi lên kỹ sư cao cấp. Bạn chỉ làm một việc là gọi vào tổng đài. Trong lập trình, các tình huống hợp: phê duyệt chi tiêu theo hạn mức (nhân viên duyệt tới 5 triệu, trưởng phòng tới 20 triệu, giám đốc phần còn lại), chuỗi kiểm tra hợp lệ dữ liệu trước khi lưu, và chuỗi servlet filter trong Java web — mỗi filter kiểm tra một khía cạnh rồi cho request đi tiếp hoặc chặn lại.
+
+### Vì sao các phương án còn lại sai
+- **Observer**: Observer thông báo cho tất cả bên nghe cùng lúc. Ở đây yêu cầu đi tuần tự và thường chỉ một tuyến xử lý rồi dừng, không phát cho cả ba cùng tranh nhau.
+- **Strategy**: Strategy yêu cầu client chủ động chọn một thuật toán để dùng. Ở đây nơi gửi không chọn tuyến nào cả; quyết định xử lý hay chuyển tiếp nằm trong chuỗi.
+- **Template Method**: Template Method cố định bộ khung ở lớp cha và để lớp con cài đặt một bước. Ba tuyến ở đây không cùng kế thừa một khung cố định nào; quan hệ của chúng là đứng nối tiếp nhau trong một chuỗi.
+
+> Senior tip: điểm yếu phải nói kèm khi dùng Chain of Responsibility là yêu cầu có thể đi hết chuỗi mà không ai xử lý (rơi qua đầu bên kia). Thiết kế tử tế luôn thêm một handler cuối mặc định: ghi log, trả lỗi rõ ràng hoặc xử lý theo phương án dự phòng, để yêu cầu không bị mất im lặng. Trong phỏng vấn, nói thêm câu này cho thấy bạn đã nghĩ tới trường hợp biên, không chỉ vẽ đường thẳng đẹp.`
+},
+{
+  id: 'qz-patterns-020',
+  topic: 'patterns', level: 'mid',
+  q: 'Code nhiều chỗ phải kiểm tra {{if (notifier != null) notifier.send(msg);}} trước khi gửi thông báo. Team tạo một lớp NoOpNotifier cài đặt cùng interface Notifier nhưng method send() không làm gì cả, và những chỗ đáng lẽ trả về null thì trả về một instance NoOpNotifier dùng chung. Client gọi send() thoải mái không cần if null nữa. Đây là pattern nào?',
+  options: [
+    'Singleton: NoOpNotifier chỉ tồn tại một instance nên đó là toàn bộ ý nghĩa của thiết kế này',
+    'Proxy: NoOpNotifier đứng thay mặt hệ thống gửi thông báo thật để kiểm soát truy cập',
+    'Factory Method: NoOpNotifier là nhà máy quyết định tạo Notifier thật nào',
+    'Null Object: một đối tượng rỗng cài đặt cùng interface nhưng hành vi là không làm gì, thay cho null để client bỏ được các kiểm tra null khắp nơi'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Null Object — đối tượng hành vi rỗng thay thế null, giúp client bỏ kiểm tra null.**
+
+### Vì sao đúng
+**Null Object** là pattern tạo ra một đối tượng thật (không phải null) cài đặt cùng interface với các đối tượng bình thường, nhưng mọi method của nó đều không làm gì (no-op) hoặc trả giá trị mặc định vô hại. Thay vì code có chỗ luôn lo "có đối tượng hay không", ta luôn đưa cho client một đối tượng hợp lệ: khi có thông báo thật thì dùng notifier thật, khi không có ai nghe (ví dụ khách hàng tắt thông báo email) thì dùng NoOpNotifier. Client viết thẳng {{notifier.send(msg)}} và chạy được ở cả hai trường hợp. Vì NoOpNotifier không có trạng thái riêng, thường chỉ cần một instance dùng chung (ví dụ hằng số {{INSTANCE}}) cho mọi nơi — nhưng điểm cốt lõi của pattern là hành vi rỗng thay null, không phải chuyện số lượng instance. Ví dụ đời thường: một cửa hàng luôn có sẵn một nhân viên trực quầy "tự phục vụ" để khách không bao giờ gặp quầy trống; nhân viên này không làm gì thêm, khách tự lấy hàng rồi đi.
+
+### Vì sao các phương án còn lại sai
+- **Singleton**: Singleton nói về việc một lớp chỉ có một instance. Ở đây instance dùng chung chỉ là hệ quả tiện lợi vì đối tượng rỗng không mang trạng thái; bài toán gốc là loại bỏ kiểm tra null, không phải giới hạn số lượng.
+- **Proxy**: Proxy đứng thay mặt một đối tượng thật để kiểm soát truy cập, ghi log hay mở giao dịch. NoOpNotifier không bảo vệ đối tượng thật nào phía sau; nó thay thế hoàn toàn trường hợp "không có đối tượng".
+- **Factory Method**: Factory Method lo việc chọn class nào được tạo. Ở đây quyết định "dùng bản thật hay bản rỗng" đúng là có lúc tạo NoOpNotifier, nhưng điều làm nên pattern là hành vi rỗng của bản thân đối tượng đó, không phải cơ chế chọn class.
+
+> Senior tip: Null Object chỉ nên dùng ở nơi "không có gì" là một kết quả hợp lệ của nghiệp vụ (khách tắt thông báo, không có listener nào đăng ký). Nếu null ở đó mang ý nghĩa lỗi dữ liệu (ví dụ đơn hàng không có khách hàng là sự cố), dùng Null Object sẽ nuốt mất lỗi và để lỗi chạy im lặng tới nơi khác mới vỡ — lúc đó nên ném ngoại lệ rõ ràng thay vì lặng lẽ bỏ qua.`
+},
+{
+  id: 'qz-patterns-021',
+  topic: 'patterns', level: 'senior',
+  q: `Thử xem thiết kế interface dưới đây:
+~~~java
+interface Worker {
+    void work();
+    void eat();
+    void sleep();
+}
+
+class Robot implements Worker {
+    public void work() { /* làm việc */ }
+    public void eat()   { throw new UnsupportedOperationException(); }
+    public void sleep() { throw new UnsupportedOperationException(); }
+}
+~~~
+Robot bị ép cài đặt hai method vô dụng với nó. Thiết kế này vi phạm nguyên tắc nào nhất?`,
+  options: [
+    'ISP (Interface Segregation): client và lớp cài đặt không nên bị ép phụ thuộc vào interface béo chứa method mình không dùng; nên tách thành nhiều interface nhỏ theo nhu cầu sử dụng',
+    'DIP: Worker là class cụ thể cấp thấp nên Robot phụ thuộc sai hướng vào nó',
+    'LSP: Robot là lớp con của Worker nên không thay thế được lớp cha',
+    'SRP: interface Worker kiêm quá nhiều trách nhiệm khác nhau trong một lớp'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: ISP — interface béo ép người dùng cài đặt cả những method họ không cần.**
+
+### Vì sao đúng
+**ISP** (Interface Segregation Principle, nguyên tắc phân tách giao diện) nói: không client nào nên bị ép phụ thuộc vào những method nó không dùng. Interface Worker ở trên gộp ba khả năng rất khác nhau — làm việc, ăn, ngủ — thành một khối. Con người dùng đủ ba, nhưng Robot chỉ dùng được một, kết quả là nó phải cài đặt eat() và sleep() bằng cách ném ngoại lệ, tức là ký một hợp đồng mà nó không thực hiện được. Hệ quả thực tế: bất kỳ code nào cầm một Worker và gọi eat() lên Robot sẽ vỡ runtime (lỗi lúc chạy) dù trình biên dịch vẫn cho qua, vì biên dịch chỉ biết Robot có đủ method, không biết method đó dùng được hay không. Cách sửa đúng tinh thần ISP: tách thành các interface nhỏ theo từng khả năng — {{Workable}} chỉ có work(), {{Eatable}} chỉ có eat(), {{Sleepable}} chỉ có sleep() — rồi con người cài cả ba, Robot chỉ cài Workable. Code xử lý robot họ chỉ phụ thuộc vào Workable. Ví dụ đời thường: một biểu mẫu bắt mọi khách hàng điền cả mục "công ty bảo hiểm ô tô" kể cả người đi bộ — người không liên quan bị ép trả lời một câu không thuộc về mình.
+
+### Vì sao các phương án còn lại sai
+- **DIP**: DIP nói về hướng phụ thuộc giữa module cấp cao và abstraction. Ở đây hướng phụ thuộc không sai; vấn đề là interface chứa thừa method.
+- **LSP**: LSP nói về lớp con thay thế lớp cha có phá kỳ vọng của client không. Robot không phải lớp con của một lớp Worker cụ thể nào; nó cài một interface quá béo. Nếu giữ interface béo thì hậu quả trông giống LSP, nhưng gốc rễ để chữa là tách interface (ISP) — tách xong vấn đề tự biến mất.
+- **SRP**: SRP nói về số lý do thay đổi của một lớp. Vấn đề ở đây không phải Worker làm nhiều việc, mà là interface không phân tách theo người dùng.
+
+> Senior tip: dấu hiệu nhận biết ISP nhanh nhất là thấy lớp cài đặt method bằng thân rỗng hoặc ném UnsupportedOperationException, và thấy client chỉ dùng 1-2 method trong một interface có cả chục method. Trong Spring thực tế, các interface phục vụ nhiều loại client (ví dụ một service facade ôm cả đọc, ghi, xoá, xuất báo cáo) rất dễ béo theo thời gian; khi thêm method mới vào, hãy tự hỏi "mọi client hiện tại có cần method này không" trước khi thêm.`
+},
+{
+  id: 'qz-patterns-022',
+  topic: 'patterns', level: 'senior',
+  q: `Một method tính phí vận chuyển nằm trong lớp OrderService, nhưng thân hàm gần như không dùng dữ liệu của chính OrderService mà liên tục đào sâu qua các getter của đối tượng khác:
+~~~java
+double shippingFee(Order o) {
+    String city = o.getCustomer().getAddress().getCity();
+    double rate = o.getCustomer().getMembership().getDiscountRate();
+    double weight = o.getParcel().getWeightKg();
+    return weight * zoneRate(city) * (1 - rate);
+}
+~~~
+Đoạn code này mang code smell (dấu hiệu code bẩn) nào rõ nhất?`,
+  options: [
+    'Data Clumps: các nhóm dữ liệu đi cùng nhau chưa được gom thành một đối tượng',
+    'Feature Envy: method thèm dữ liệu của đối tượng khác — nó đào sâu qua nhiều getter của Customer/Address/Parcel hơn là dùng dữ liệu của chính mình, nên logic nên được chuyển sang đối tượng sở hữu dữ liệu đó',
+    'Long Parameter List: method có quá nhiều tham số đầu vào',
+    'Dead Code: có đoạn code không bao giờ chạy tới được'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Feature Envy — method sử dụng quá nhiều dữ liệu của đối tượng khác thay vì của chính nó.**
+
+### Vì sao đúng
+**Feature Envy** (ghen tị tính năng, một thuật ngữ ví von) mô tả tình huống: một method hoạt động chủ yếu trên dữ liệu của lớp khác, đào qua chuỗi getter dài như {{getCustomer().getAddress().getCity()}}. Ba dấu hiệu cùng xuất hiện ở đây: method chỉ dùng một mình dữ liệu của Order, Parcel và Customer; nó hỏi dữ liệu thay vì nhờ chính đối tượng đó tự tính; và khi cấu trúc nội bộ của Customer đổi (ví dụ Address tách thành cấu trúc mới), mọi method kiểu này khắp nơi đều phải sửa. Nguyên tắc đối ngược được nhắc nhiều trong phỏng vấn là "tell, do not ask" (hãy bảo đối tượng làm việc, đừng hỏi lấy dữ liệu ra rồi tự xử lý): thay vì lấy city và discountRate ra ngoài để tính, hãy chuyển logic tính phí vào đúng đối tượng nắm dữ liệu — ví dụ method {{shippingZone()}} nằm ngay trong Address, hoặc {{discountRate()}} nằm trong Membership — còn OrderService chỉ gọi một lời gọi ngắn gọn. Khi đó thay đổi cấu trúc trong Customer chỉ sửa trong chính Customer.
+
+### Vì sao các phương án còn lại sai
+- **Data Clumps**: Data Clumps là các trường dữ liệu luôn xuất hiện cùng nhau (ví dụ bộ bốn street/city/zip/country) cần gom thành một đối tượng. Ở đây vấn đề không phải nhóm trường đi cùng nhau mà là method đang chạm vào ruột của đối tượng khác.
+- **Long Parameter List**: Method này chỉ có một tham số. Vấn đề nằm trong thân hàm, không phải ở danh sách tham số.
+- **Dead Code**: Mọi dòng đều có khả năng chạy và đều ảnh hưởng kết quả. Đây là code sống nhưng đặt sai chỗ, không phải code chết.
+
+> Senior tip: không phải mọi lần gọi getter sang đối tượng khác đều là Feature Envy. Một lớp điều phối (orchestrator) như OrderService hợp lệ khi nó phối hợp nhiều đối tượng cấp cao bằng lời gọi có tên nghiệp vụ rõ ràng. Feature Envy thực sự xuất hiện khi method đào sâu vào dữ liệu thô qua nhiều tầng getter rồi tự tính toán trên dữ liệu thô đó. Khi phỏng vấn, hãy nêu cả ranh giới này: chuyển những phép tính thuần về dữ liệu của đối tượng sang cho chính đối tượng đó, giữ lớp điều phối ở mức gọi các thao tác có tên nghiệp vụ.`
+},
+{
+  id: 'qz-patterns-023',
+  topic: 'patterns', level: 'senior',
+  q: 'Trong hệ thống, email của khách được lưu là String, số điện thoại là String, số tiền là double. Việc kiểm tra định dạng email (chứa ký tự @, có đuôi miền hợp lệ...) bị chép tay ở sáu nơi khác nhau; đã có lần truyền nhầm email vào tham số điện thoại mà chương trình vẫn biên dịch và chạy sai đến khi gửi mail thất bại mới phát hiện; số tiền dùng double gây sai số làm tròn (0.1 + 0.2 không bằng đúng 0.3). Vấn đề gốc rễ và hướng sửa nào đúng nhất?',
+  options: [
+    'Magic Number: các con số trần trong code chưa được đặt tên thành hằng số có ý nghĩa',
+    'Long Method: các method kiểm tra quá dài nên cần tách nhỏ ra',
+    'Primitive Obsession: dùng kiểu nguyên thuỷ (String, double) thay cho khái niệm nghiệp vụ; sửa bằng cách tạo value object như Email, PhoneNumber, Money đóng gói luôn việc kiểm tra hợp lệ và bất biến vào một chỗ',
+    'Duplicate Code: chỉ cần trích đoạn kiểm tra email trùng lặp thành một method dùng chung là đủ'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Primitive Obsession — thay khái niệm nghiệp vụ bằng kiểu nguyên thuỷ; sửa bằng value object đóng gói kiểm tra hợp lệ.**
+
+### Vì sao đúng
+**Primitive Obsession** (ám ảnh nguyên thuỷ) là thói quen dùng trực tiếp các kiểu nguyên thuỷ và String của ngôn ngữ để biểu diễn khái niệm nghiệp vụ có quy tắc riêng: Email là String, PhoneNumber là String, Money là double hay long. Ba hệ quả trong đề đều sinh ra từ gốc này. Một, quy tắc hợp lệ không có nhà riêng nên phải chép tay ở mọi nơi cần kiểm tra, và mỗi nơi chép một kiểu. Hai, vì email và điện thoại cùng là String xuyên suốt nên trình biên dịch không thể phát hiện truyền nhầm — lỗi chỉ lộ ra muộn ở tầng dưới. Ba, double là số thực nhị phân xấp xỉ nên cộng tiền gây sai số làm tròn khó chịu. Hướng sửa là **value object** (đối tượng giá trị): một lớp nhỏ bất biến (không sửa được sau khi tạo) đóng gói giá trị kèm quy tắc của nó — {{Email}} tự kiểm tra định dạng ngay trong constructor, {{Money}} dùng BigDecimal và không bao giờ ở dạng âm tuỳ theo quy tắc nghiệp vụ, {{PhoneNumber}} chuẩn hoá định dạng. Từ đó dữ liệu không hợp lệ không tồn tại được trong hệ thống, và truyền nhầm email vào chỗ điện thoại sẽ bị trình biên dịch chặn ngay vì hai kiểu khác nhau.
+
+### Vì sao các phương án còn lại sai
+- **Magic Number**: Magic Number là con số trần không đặt tên như 0.15 hay 30000. Đề bài nói về kiểu dữ liệu và kiểm tra hợp lệ, không phải con số không tên.
+- **Long Method**: Các method kiểm tra có thể dài thật, nhưng tách method chỉ giải quyết độ dài. Truyền nhầm tham số cùng kiểu và sai số double vẫn còn nguyên vì gốc là kiểu nguyên thuỷ.
+- **Duplicate Code**: Đoạn kiểm tra bị chép sáu nơi đúng là trùng lặp, trích thành method dùng chung sẽ đỡ một phần. Nhưng phương án này chỉ chữa triệu chứng: email vẫn là String nên vẫn truyền nhầm được, tiền vẫn là double nên vẫn sai số. Gốc rễ là khái niệm nghiệp vụ chưa có kiểu riêng của nó.
+
+> Senior tip: ranh giới thực tế của value object là đặt ở tầng dữ liệu dùng trong nội bộ hệ thống và biên vào/ra (DTO ở API biên, đối tượng miền bên trong), không phải bọc mọi String trên đời thành class. Tiêu chí quyết định: khái niệm đó có quy tắc hợp lệ riêng, có bất biến phải giữ, và có từng bị truyền nhầm hay xử lý sai chưa. Nếu cả ba cùng đúng thì tạo value object là đáng tiền; nếu chỉ là nhãn String tự do không quy tắc thì giữ String cho đơn giản.`
+},
+{
+  id: 'qz-patterns-024',
+  topic: 'patterns', level: 'senior',
+  q: `Ba method khác nhau trong dự án đều chứa đoạn kiểm tra gần như giống hệt nhau (đã rút gọn):
+~~~java
+void validateOrder(Order o) {
+    if (o.getName() == null || o.getName().isBlank())
+        throw new IllegalArgumentException("name required");
+    if (o.getQuantity() <= 0)
+        throw new IllegalArgumentException("quantity > 0");
+    // ... thêm vài dòng kiểm tra nữa
+}
+
+void validateCustomer(Customer c) {
+    if (c.getName() == null || c.getName().isBlank())
+        throw new IllegalArgumentException("name required");
+    if (c.getQuantity() <= 0)
+        throw new IllegalArgumentException("quantity > 0");
+    // ... thêm vài dòng kiểm tra nữa
+}
+~~~
+Đoạn code này chứa code smell nào rõ nhất?`,
+  options: [
+    'Dead Code: có đoạn code không bao giờ được thực thi',
+    'Feature Envy: method đào sâu vào dữ liệu của đối tượng khác qua chuỗi getter',
+    'Long Parameter List: method nhận quá nhiều tham số',
+    'Duplicate Code: cùng một khối logic kiểm tra bị sao chép ở nhiều method; sửa bằng cách trích thành một method kiểm tra dùng chung để chỉ còn một nguồn sự thật'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Duplicate Code — cùng một logic bị sao chép nhiều nơi, cần trích thành một method dùng chung.**
+
+### Vì sao đúng
+**Duplicate Code** (code trùng lặp) là smell dễ nhận ra nhất: cùng một khối logic xuất hiện ở nhiều chỗ thay vì tồn tại ở một chỗ và được gọi lại. Ở đây logic kiểm tra chuỗi tên không rỗng và số lượng lớn hơn 0 bị chép trong validateOrder, validateCustomer và như đề mô tả còn ở một nơi nữa. Cái hại không nằm ở việc gõ phím thừa, mà ở chỗ sự thật bị chia làm nhiều bản: khi nghiệp vụ đổi quy tắc (ví dụ tên khách tối thiểu 2 ký tự, hoặc thông điệp lỗi đổi cho đồng bộ màn hình), người sửa phải nhớ sửa đủ mọi bản sao. Quên một bản là hệ thống có hai "sự thật" khác nhau — một chỗ cho qua đơn, chỗ kia chặn lại — và lỗi kiểu này thường lộ ra trên production chứ không lộ trong test của từng method riêng lẻ. Hướng sửa chuẩn là Extract Method (trích xuất method): đưa khối kiểm tra chung thành một method như {{requireValidName(String)}} và {{requirePositiveQuantity(int)}}, các method validate chỉ gọi lại. Từ đó quy tắc chỉ sống ở một nơi.
+
+### Vì sao các phương án còn lại sai
+- **Dead Code**: Mọi đoạn kiểm tra đều chạy khi method validate được gọi. Đây là code sống bị nhân bản, không phải code chết.
+- **Feature Envy**: Feature Envy là method đào qua dữ liệu của đối tượng khác. Các method này đúng là đang đọc dữ liệu của Order/Customer, nhưng điểm nổi bật trong đề là cùng một logic lặp lại y hệt ở nhiều nơi — đó là trùng lặp.
+- **Long Parameter List**: Mỗi method chỉ nhận một tham số. Vấn đề nằm trong thân hàm bị sao chép, không phải danh sách tham số.
+
+> Senior tip: quy tắc kinh nghiệm hay được nhắc là rule of three (quy tắc con số ba): lần trùng thứ nhất chịu đựng được vì chưa chắc sẽ lặp lại, lần thứ hai bắt đầu cân nhắc trích xuất, tới lần thứ ba gần như chắc chắn nên trích. Trích xuất quá sớm ngay từ lần trùng đầu tiên đôi khi tạo ra abstraction (lớp trừu tượng hoá) sai hướng vì hai bản sao tưởng giống nhưng tiến hoá khác nhau — trích xong lại phải tách ra. Khi phỏng vấn, nêu tiêu chí dừng này sẽ cho điểm cao hơn là hô hào cứ thấy trùng là gom ngay.`
+},
+{
+  id: 'qz-patterns-025',
+  topic: 'patterns', level: 'senior',
+  q: `Một method tạo phiếu giao hàng có chữ ký dài:
+~~~java
+void createShipment(String street, String city, String zip, String country,
+                    String receiverName, String phone,
+                    String note, boolean fragile) { ... }
+~~~
+Cùng nhóm tham số street, city, zip, country lại xuất hiện y hệt trong createOrder, updateAddress và nhiều hàm khác. Hãy chọn 2 code smell rõ nhất trong thiết kế này (Chọn 2).`,
+  multi: true,
+  options: [
+    'Dead Code: các tham số trong chữ ký là code thừa không bao giờ được dùng',
+    'Data Clumps: nhóm dữ liệu street, city, zip, country luôn đi cùng nhau như một cụm khắp hệ thống nhưng chưa được gom thành một đối tượng Address',
+    'Feature Envy: createShipment đào sâu vào dữ liệu của đối tượng khác qua chuỗi getter',
+    'Long Parameter List: createShipment có quá nhiều tham số (8 tham số), làm lời gọi khó đọc, dễ truyền nhầm thứ tự và khó kiểm tra'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: 1 (Data Clumps) và 3 (Long Parameter List).**
+
+### Vì sao đúng
+- **Data Clumps** (đám dữ liệu) mô tả các trường dữ liệu luôn xuất hiện cùng nhau như một cụm: street, city, zip, country không bao giờ đứng một mình mà luôn đi theo bộ bốn, và bộ bốn này lặp lại ở createShipment, createOrder, updateAddress. Dấu hiệu này gần như luôn chỉ ra một khái niệm còn thiếu trong thiết kế — ở đây là Address (địa chỉ). Nếu một ngày địa chỉ cần thêm trường district (quận), phải sửa mọi chữ ký hàm chứa bộ bốn đó, đúng kiểu sửa một khái niệm phải rải khắp hệ thống.
+- **Long Parameter List** (danh sách tham số dài) mô tả method có quá nhiều tham số: 8 tham số khiến mỗi lời gọi thành một hàng dài khó đọc, hai tham số cùng kiểu String rất dễ truyền nhầm thứ tự (đổi street với city chương trình vẫn chạy), và thêm một tham số mới là phải sửa mọi nơi gọi.
+Hướng sửa cho cả hai cùng một đòn: Introduce Parameter Object (đưa vào đối tượng tham số) — tạo lớp Address đóng gói bộ bốn trường, và nếu cần thì cả một đối tượng yêu cầu giao hàng; chữ ký rút còn kiểu như {{createShipment(Address addr, Receiver receiver, ShipmentOptions opts)}}. Kiểm tra hợp lệ của địa chỉ cũng chuyển vào constructor của Address thay vì chép ở từng hàm.
+
+### Vì sao các phương án còn lại sai
+- **Dead Code**: Các tham số đều là dữ liệu thật được dùng để tạo phiếu giao hàng. Đề bài mô tả vấn đề ở hình dạng chữ ký, không có tham số thừa không dùng.
+- **Feature Envy**: Feature Envy nằm trong thân method đào vào ruột đối tượng khác. Ở đây dấu hiệu rõ nhất nằm ngay ở chữ ký hàm và sự lặp lại của nhóm tham số giữa các hàm.
+
+> Senior tip: Parameter Object không chỉ rút ngắn chữ ký mà còn cho chỗ đóng gói kiểm tra hợp lệ: Address được tạo thành công là địa chỉ đã hợp lệ, các hàm phía sau khỏi kiểm tra lại. Một bẫy cần tránh là tạo một đối tượng tham số khổng lồ ôm cả chục trường thay vì nhiều đối tượng nhỏ theo khái niệm (Address, Receiver, ShipmentOptions) — gom đúng theo cụm dữ liệu có quan hệ với nhau thì tốt, gom tuỳ tiện thì chỉ đổi hình dạng của vấn đề.`
+},
+{
+  id: 'qz-patterns-026',
+  topic: 'patterns', level: 'senior',
+  q: `Đơn hàng có trạng thái lưu bằng String: CREATED, PAID, SHIPPED, DELIVERED, CANCELLED. Khắp hệ thống đầy các đoạn rẽ nhánh kiểu nếu trạng thái là PAID thì cho huỷ có hoàn tiền, nếu là SHIPPED thì không cho huỷ... Thêm một trạng thái mới là phải lục tìm và sửa hàng loạt chỗ rẽ nhánh; từng có sự cố cho phép huỷ cả đơn đã giao vì một chỗ thiếu kiểm tra. Pattern nào xử lý đúng bài toán này?`,
+  options: [
+    'State: mỗi trạng thái là một class riêng cài một interface chung, đối tượng đơn hàng uỷ quyền hành vi (pay, ship, cancel) cho class trạng thái hiện tại và thay class trạng thái khi chuyển trạng thái',
+    'Strategy: client chọn một thuật toán trạng thái để truyền vào mỗi lần gọi',
+    'Singleton: trạng thái đơn hàng chỉ được tồn tại một giá trị duy nhất trong hệ thống',
+    'Observer: đơn hàng thông báo cho mọi nơi nghe mỗi khi trạng thái thay đổi'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: State — đóng gói hành vi của từng trạng thái thành class riêng, đối tượng uỷ quyền theo trạng thái hiện tại.**
+
+### Vì sao đúng
+**State** (trạng thái) là pattern gom hành vi phụ thuộc trạng thái vào từng class riêng. Mỗi trạng thái — CreatedState, PaidState, ShippedState — cài cùng một interface, ví dụ có các method {{pay()}}, {{ship()}}, {{cancel()}}. Đối tượng Order giữ một tham chiếu tới đối tượng trạng thái hiện tại và mọi thao tác đều uỷ quyền cho nó: đơn ở trạng thái Paid gọi cancel() là hoàn tiền rồi chuyển sang CancelledState; đơn ở trạng thái Delivered gọi cancel() thì PaidState hay DeliveredState tự từ chối theo đúng luật của nó. Thêm trạng thái mới (ví dụ Refunded) thì thêm một class mới, các luật cũ không bị đụng tới. Ví dụ đời thường: máy bán nước — cùng một nút bấm nhưng bấm khi máy hết tiền, khi đang trả hàng sẽ cho kết quả khác nhau; lời giải sạch là để chính "trạng thái của máy" quyết định nút đó làm gì, chứ không rải điều kiện khắp nơi kiểm tra hộ máy. Đây cũng là cách vá sự cố trong đề: điều kiện hợp lệ nằm gọn trong từng class trạng thái, không còn chỗ nào quên kiểm tra vì quên là quên cả một class chứ không phải một nhánh if lẻ.
+
+### Vì sao các phương án còn lại sai
+- **Strategy**: Strategy và State trông giống nhau ở chỗ đều đổi đối tượng hành vi lúc chạy, nhưng khác nhau ở ai quyết định đổi: Strategy do client chọn từ bên ngoài; State tự chuyển đổi nội bộ theo vòng đời của chính đối tượng (đơn trả tiền xong tự chuyển sang PaidState), client không chọn trạng thái hộ đơn hàng.
+- **Singleton**: Singleton giới hạn số instance của một class. Bài toán này cần nhiều trạng thái cùng tồn tại cho nhiều đơn hàng khác nhau; giới hạn một instance là ngược nhu cầu.
+- **Observer**: Observer phát thông báo khi có thay đổi. Thông báo đổi trạng thái có thể hữu ích kèm theo, nhưng nó không giải quyết bài toán chính là hành vi được phép/không được phép khác nhau theo từng trạng thái.
+
+> Senior tip: State là pattern đắt tiền (thêm nhiều class), nên có bậc thang quyết định rõ ràng: ít trạng thái và hành vi gần giống nhau thì enum kèm switch vẫn đủ đọc; khi hành vi các trạng thái bắt đầu khác hẳn nhau và các nhánh if xuất hiện ở nhiều nơi thì mới tách State. Nói thêm ranh giới State và Strategy như trên là câu đào sâu rất kinh điển ở mức senior.`
+},
+{
+  id: 'qz-patterns-027',
+  topic: 'patterns', level: 'senior',
+  q: 'Một trình soạn thảo cần Undo/Redo (bấm Ctrl+Z để quay lại bước vừa làm). Ngoài ra, các thao tác của người dùng còn được ghi lại thành một dãy để có thể phát lại (replay) khi cần kiểm tra, hoặc xếp hàng chạy sau. Mỗi thao tác được đóng gói thành một đối tượng có method execute() (thực thi) và thường có undo() (hoàn tác). Đây là pattern nào?',
+  options: [
+    'Memento: đóng gói toàn bộ trạng thái hiện tại của đối tượng để khôi phục lại sau này',
+    'Command: đóng gói một yêu cầu/thao tác thành đối tượng riêng có execute(); nơi phát lệnh (nút bấm, menu) không cần biết chi tiết thao tác, và việc xếp hàng, ghi lại, hoàn tác đều làm được trên các đối tượng lệnh này; Runnable trong Java là dạng giản lược của Command',
+    'Iterator: trình soạn thảo duyệt qua các thao tác đã làm theo thứ tự',
+    'Proxy: nút bấm đứng thay mặt trình soạn thảo để kiểm soát truy cập'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Command — đóng gói yêu cầu thành đối tượng có execute(), từ đó làm được undo, xếp hàng, ghi lại và phát lại.**
+
+### Vì sao đúng
+**Command** (lệnh) biến một lời gọi hàm thành một đối tượng: thay vì người dùng bấm nút là sửa trực tiếp vào tài liệu, ta tạo một class lệnh như InsertTextCommand hay DeleteCommand, mỗi lệnh nắm đủ dữ liệu để chạy (execute) và thường để quay lại (undo) — ví dụ lệnh chèn chữ nhớ vị trí và đoạn chữ đã chèn để undo biết xoá đúng đoạn đó. Ba hệ quả tự nhiên xuất hiện: một, nút bấm/menu (invoker, bên phát lệnh) chỉ giữ một danh sách lệnh mà không cần biết lệnh đó làm gì bên trong, giống như công tắc điện không cần biết bóng đèn hãng nào. Hai, trình soạn thảo giữ một ngăn xếp (stack) các lệnh đã chạy để Ctrl+Z lần lượt gọi undo() của lệnh trên cùng. Ba, vì lệnh là đối tượng nên lưu lại được: xếp vào hàng đợi chạy nền, ghi xuống nhật ký để phát lại khi khôi phục sau sự cố, hoặc gom thành macro (chuỗi lệnh chạy một lượt). Trong Java, {{Runnable}} bạn vẫn chạy qua ExecutorService mỗi ngày chính là Command giản lược — một thao tác đóng gói trong run() mà không ai quan tâm nó làm gì bên trong.
+
+### Vì sao các phương án còn lại sai
+- **Memento**: Memento chụp toàn bộ trạng thái của một đối tượng (snapshot) để khôi phục sau này. Undo bằng cách chụp ảnh toàn văn bản cũng làm được, nhưng đề bài nhấn vào việc thao tác được đóng gói thành đối tượng có execute() để xếp hàng và phát lại — đó là lãnh địa của Command. Hai pattern hay hợp tác: lệnh chịu trách nhiệm chạy/hoàn tác, còn trạng thái phức tạp thì lệnh dùng Memento hỗ trợ.
+- **Iterator**: Iterator duyệt qua các phần tử của một tập hợp. Duyệt danh sách lệnh đã làm là việc phụ qua Iterator, không phải bản chất của thiết kế.
+- **Proxy**: Proxy kiểm soát việc truy cập tới đối tượng thật. Nút bấm ở đây không kiểm soát truy cập; nó chỉ phát lệnh ra và không biết lệnh làm gì.
+
+> Senior tip: khi được hỏi tình huống undo/redo, nhiều ứng viên trả lời Memento và vẫn được chấp nhận trong ngữ cảnh một số bài toán, nhưng phân biệt rạch ròi hai pattern theo câu "đối tượng đại diện cho hành động hay cho trạng thái" sẽ ghi điểm rõ: Command đại diện cho hành động có chạy, Memento đại diện cho trạng thái có chụp. Trong hệ thống thật, hàng đợi việc (job queue) và nhật ký phát lại (event replay) đều là ứng dụng Command ở quy mô lớn.`
+},
+{
+  id: 'qz-patterns-028',
+  topic: 'patterns', level: 'senior',
+  q: 'Trong Spring MVC, mọi HTTP request từ trình duyệt đều đi vào một servlet duy nhất là DispatcherServlet. Nó tìm controller phù hợp với URL, gọi controller, rồi chọn view để hiển thị kết quả. Các controller không tự nhận request thô từ mạng. Cấu trúc một điểm vào duy nhất điều phối mọi request như vậy là hiện thân của pattern kiến trúc nào?',
+  options: [
+    'Decorator: DispatcherServlet bọc từng controller để cộng thêm tính năng cho controller đó',
+    'Repository: DispatcherServlet lưu trữ và truy xuất các controller thay cho cơ sở dữ liệu',
+    'Front Controller: một bộ điều khiển mặt trước nhận mọi request, điều phối tới đúng handler (bên xử lý) và tập trung xử lý chung như chọn view, xử lý lỗi cho toàn ứng dụng',
+    'Builder: DispatcherServlet dựng từng bước một response HTTP qua chuỗi lời gọi liên tiếp'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Front Controller — một điểm vào duy nhất nhận mọi request và điều phối tới handler phù hợp.**
+
+### Vì sao đúng
+**Front Controller** (bộ điều khiển mặt trước) là pattern đưa một điểm vào duy nhất cho mọi request của ứng dụng. Thay vì mỗi controller tự nhận request thô, tự làm mọi việc từ phân tích URL tới vẽ trang, ta có DispatcherServlet đứng ở cửa: nó hỏi HandlerMapping (bộ phận tra bản đồ URL sang controller) xem URL này thuộc controller nào, đưa việc gọi cho HandlerAdapter thực thi, nhận về ModelAndView (dữ liệu kèm tên view), rồi nhờ ViewResolver và chính view hiển thị kết quả. Trước và sau khi gọi controller, các interceptor (bộ chặn can thiệp) còn chen vào làm log, kiểm tra đăng nhập, đo thời gian — tất cả tập trung tại một cửa. Lợi ích chính là nhất quán: xử lý lỗi chung, định dạng trả về, ghi log đều làm một chỗ thay vì mỗi controller chép lại. Ví dụ đời thường: quầy tiếp tân của bệnh viện — mọi bệnh nhân đi qua một cửa, được chỉ đúng phòng khám, hồ sơ được lập theo một mẫu chung; bác sĩ chuyên khoa không phải tự làm thủ tục tiếp đón.
+
+### Vì sao các phương án còn lại sai
+- **Decorator**: Decorator bọc một đối tượng cùng loại để cộng hành vi cho riêng đối tượng đó. DispatcherServlet không bọc controller để cộng tính năng; nó điều phối nhiều controller khác nhau từ bên ngoài.
+- **Repository**: Repository trừu tượng hoá việc lưu trữ và truy xuất dữ liệu thay cho cơ sở dữ liệu. Bộ phận tra controller theo URL có nét giống tra cứu, nhưng vai trò cốt lõi của DispatcherServlet là điều phối luồng xử lý request, không phải kho lưu trữ.
+- **Builder**: Builder lắp một đối tượng phức tạp từng bước. DispatcherServlet không lắp response từng bước theo chuỗi gọi; response được tạo ra từ controller và view mà nó điều phối tới.
+
+> Senior tip: lưu ý thứ tự hai lớp cửa hay bị nhầm: servlet Filter (bộ lọc như bảo mật của Spring Security) chạy trước cả DispatcherServlet — tức Filter là cửa ngoài, Front Controller là cửa trong. Hệ quả thực tế: gọi controller trực tiếp trong unit test mà bỏ qua DispatcherServlet sẽ không có interceptor và filter đi kèm, nên test qua MockMvc (công cụ giả lập web request) mới phản ánh gần đúng hệ thống thật. Biết thứ tự Filter rồi mới Front Controller là điểm cộng khi được hỏi sâu về Spring MVC.`
+},
+{
+  id: 'qz-patterns-029',
+  topic: 'patterns', level: 'senior',
+  q: 'Trong các thay đổi sau, thay đổi nào giữ nguyên hành vi quan sát được từ bên ngoài (refactoring thuần)? (Chọn 2)',
+  multi: true,
+  options: [
+    'Tách đoạn tính thuế thành method tinhThue(amount) và gọi lại, không đổi công thức tính một chút nào',
+    'Đổi thuế VAT từ 10% lên 15% trong hàm tính thuế',
+    'Đổi tên biến a, b, x thành amount, rate, tax và trích hằng số VAT_RATE thay cho số trần 0.15',
+    'Thêm quy tắc mới: khách VIP được miễn phí vận chuyển'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: 0 (tách method tính thuế, giữ nguyên công thức) và 2 (đổi tên biến và trích hằng số).**
+
+### Vì sao đúng
+Refactoring (tái cấu trúc) theo định nghĩa kinh điển của Martin Fowler là thay đổi cấu trúc bên trong của code mà không đổi hành vi quan sát được từ bên ngoài: cùng dữ liệu đầu vào, cùng kết quả đầu ra, cùng các tác dụng phụ nhìn thấy được như ghi cơ sở dữ liệu hay ném ngoại lệ ở đúng chỗ. Tách một đoạn thành method riêng (Extract Method) không đổi công thức là refactoring mẫu mực: code dễ đọc hơn vì đoạn tính thuế có tên nghiệp vụ, dễ test riêng hơn, nhưng khách hàng gọi hàm tính tổng vẫn nhận đúng số tiền cũ. Tương tự, đổi tên biến từ a, b, x thành amount, rate, tax và trích hằng số {{VAT_RATE = 0.15}} thay số trần là thay đổi cách viết, không thay đổi giá trị nào được tính — cũng là refactoring thuần.
+
+### Vì sao các phương án còn lại sai
+- **Đổi VAT từ 10% lên 15%**: Đây là thay đổi hành vi nghiệp vụ (khách phải trả nhiều tiền hơn), dù sửa đúng một con số. Nó cần được nhìn nhận là thay đổi chức năng: phải có nghiệp vụ duyệt, có test kỳ vọng mới, và không bao giờ gọi là refactoring thuần.
+- **Thêm miễn phí vận chuyển cho khách VIP**: Đây là tính năng mới làm đổi kết quả cho một nhóm khách. Dù động cơ tốt, nó vẫn là thay đổi hành vi chứ không phải sắp xếp lại code.
+
+> Senior tip: kỷ luật vàng khi refactor hệ thống đang chạy là tách hai loại thay đổi thành hai đợt riêng biệt: đợt một refactor thuần (code có thể dài nhưng kết quả y hệt, test cũ xanh hết), đợt hai mới đổi hành vi. Trộn cả hai trong một đợt là tự mình xoá khả năng trả lời câu hỏi "lỗi mới xuất phát từ việc sắp xếp lại code hay từ quy tắc mới". Refactoring an toàn đứng trên một điều kiện: có test bao phủ hành vi hiện tại để so sánh trước và sau — không có test thì mỗi lần refactor là một lần đánh cược.`
+},
+{
+  id: 'qz-patterns-030',
+  topic: 'patterns', level: 'lead',
+  q: 'Hãy đánh giá các cặp ghép pattern — công nghệ dưới đây. Chọn 2 cặp đúng. (Chọn 2)',
+  multi: true,
+  options: [
+    'JdbcTemplate của Spring — Template Method: JdbcTemplate lo khung truy vấn cố định (mở kết nối, chuẩn bị câu lệnh, thực thi, đóng tài nguyên, dịch ngoại lệ sang ngoại lệ Spring), phần riêng của từng nghiệp vụ (biến một hàng dữ liệu thành đối tượng) được đẩy ra callback RowMapper cho người dùng viết',
+    '@EventListener của Spring — Decorator: listener bọc quanh sự kiện để cộng thêm hành vi xử lý cho đối tượng sự kiện',
+    'Iterator trên Collection của JDK — Observer: iterator quan sát tập hợp và thông báo cho vòng lặp mỗi khi có phần tử mới',
+    'FactoryBean trong Spring — Factory: FactoryBean là một bean đặc biệt tự tạo ra bean sản phẩm khác, method getObject() trả về đối tượng được tạo (ví dụ SqlSessionFactory trong tích hợp MyBatis-Spring)'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: 0 (JdbcTemplate — Template Method) và 3 (FactoryBean — Factory).**
+
+### Vì sao đúng
+- **JdbcTemplate — Template Method**: Đây là biến thể template-callback mà Spring ghi rõ trong tài liệu. Khung thuật toán truy vấn (template) được JdbcTemplate giữ cố định: lấy kết nối từ pool, prepare statement, thực thi, đóng mọi tài nguyên, và dịch ngoại lệ của JDBC sang hệ ngoại lệ của Spring. Bước thay đổi theo nghiệp vụ — một hàng dữ liệu được biến thành đối tượng Java thế nào — JdbcTemplate uỷ cho callback {{RowMapper}} do người dùng viết. Khung cố định cộng một bước uỷ quyền ra ngoài chính là tinh thần Template Method, chỉ khác là bước thay đổi được đưa qua callback thay vì lớp con kế thừa.
+- **FactoryBean — Factory**: {{FactoryBean}} của Spring là giao diện cho một bean đặc biệt: bản thân nó nằm trong container như một bean bình thường, nhưng nhiệm vụ của nó là tạo ra một bean sản phẩm khác và trả về qua {{getObject()}}. Khi code khác xin bean theo loại của sản phẩm, container gọi FactoryBean để lấy sản phẩm. Tích hợp MyBatis-Spring dùng đúng cách này với SqlSessionFactory: bạn khai {{FactoryBean}} trong cấu hình, phần còn lại của ứng dụng chỉ việc dùng SqlSessionFactory.
+
+### Vì sao các phương án còn lại sai
+- **@EventListener — Decorator**: @EventListener là hiện thân của Observer dạng publish/subscribe: nơi phát sự kiện không biết ai nghe, các listener độc lập nhận thông báo. Decorator bọc một đối tượng cùng interface để cộng hành vi; listener không bọc sự kiện nào cả.
+- **Iterator — Observer**: Iterator là đối tượng duyệt tuần tự qua tập hợp bằng hasNext()/next(). Observer là quan hệ phát thông báo một-nhiều. Iterator không quan sát tập hợp thay đổi ra sao để thông báo; vòng lặp chủ động kéo phần tử từ iterator.
+
+> Senior tip: bảng ghép "công nghệ quen thuộc — pattern" chỉ ăn điểm khi bạn nói được trục cố định và trục thay đổi của từng cặp, ví dụ JdbcTemplate: khung cố định là vòng đời truy vấn, phần thay đổi là RowMapper. Thuộc tên cặp mà không nói được trục thay đổi là thuộc lòng; nói được trục thay đổi mới là hiểu pattern. Đây cũng là cách trả lời an toàn ở mức lead khi gặp một công nghệ chưa từng thấy: tự hỏi điều gì trong nó cố định với mọi người dùng và điều gì được để lại cho người dùng tuỳ biến.`
+},
+{
+  id: 'qz-patterns-031',
+  topic: 'patterns', level: 'lead',
+  q: 'Một lớp tính giá đã phình to 800 dòng, không có một test nào, logic rối và không ai trong team dám sửa vì sợ vỡ giá trên production. Business yêu cầu làm sạch lớp này mà không đổi một đồng giá nào đang vận hành. Cách tiếp cận nào ở mức lead là hợp lý nhất? (Chọn 2)',
+  multi: true,
+  options: [
+    'Viết lại toàn bộ từ đầu trong một PR lớn: thay cả cấu trúc lẫn công thức tính, review kỹ rồi deploy thẳng',
+    'Thêm characterization tests trước khi refactor: ghi lại kết quả đầu ra hiện tại cho nhiều trường hợp đầu vào thật và trường hợp biên, dùng bộ test đó làm lưới an toàn so sánh trước và sau mỗi bước sửa',
+    'Refactor và đổi luôn công thức giá mới trong cùng một đợt để tiết kiệm thời gian, sai thì sửa tiếp trên production',
+    'Refactor từng bước nhỏ theo thứ tự an toàn: mỗi bước chỉ tách method hoặc đổi tên một phần, chạy lại toàn bộ test và giữ hành vi, commit riêng từng bước để xảy ra sự cố thì quay lại (revert) được chỉ bước đó'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: 1 (thêm characterization tests trước) và 3 (refactor từng bước nhỏ, mỗi bước có kiểm tra và commit riêng).**
+
+### Vì sao đúng
+- **Characterization tests** (test mô tả đặc tính hiện tại) là bộ test ghi lại hành vi code đang có — kể cả khi chưa ai khẳng định hành vi đó đúng nghiệp vụ hay không. Với một lớp 800 dòng không test, đây là việc đầu tiên có ý nghĩa: tập hợp các trường hợp đầu vào tiêu biểu và biên (đơn 0 đồng, đơn vừa chạm ngưỡng giảm giá, khách VIP, mã khuyến mãi chồng nhau...) và ghi nhận đầu ra hiện tại thành kỳ vọng. Từ đó mỗi bước refactor đều có thước đo khách quan trả lời câu hỏi "có đổi hành vi không" mà không cần tin vào cảm giác của người sửa.
+- **Bước nhỏ và commit riêng**: Refactor an toàn đi bằng các bước có thể kiểm chứng độc lập — tách một method, đổi tên một biến, trích một hằng số — mỗi bước chạy lại toàn bộ characterization tests và xanh mới đi tiếp. Vì mỗi bước là một commit riêng, nếu bước nào gây sự cố thì quay lại đúng bước đó (revert) thay vì không dám quay lại cả một đợt sửa lớn. Đây là khác biệt giữa phẫu thuật có kế hoạch và phẫu thuật lúc nửa đêm.
+
+### Vì sao các phương án còn lại sai
+- **Viết lại toàn bộ trong một PR lớn**: Viết lại (rewrite) đồng thời thay cấu trúc và công thức trong một đợt là tổ hợp rủi ro nguy hiểm nhất với code không có lưới test: không có mốc so sánh hành vi cũ, reviewer không thể kiểm chứng 800 dòng thay đổi, và khi giá sai trên production sẽ không biết sai ở quyết định nào trong đợt rewrite. Rewrite chỉ hợp lý khi phạm vi nhỏ hoặc có điều kiện bảo đảm đặc biệt, không phải lựa chọn mặc định cho lớp tính giá đang sống.
+- **Trộn refactor với đổi công thức**: Đổi công thức giá là thay đổi hành vi có chủ ý. Trộn nó vào đợt làm sạch khiến hai nguồn thay đổi không thể tách bạch khi có sự cố: giá sai là vì quy tắc mới được định nghĩa sai hay vì refactor làm lệch logic cũ? Câu hỏi này không trả lời được thì không rollback (quay lui) gọn được. Hai đợt tách riêng luôn rẻ hơn một đợt trộn.
+
+> Senior tip: thứ tự gỡ rối thực tế cho legacy không test thường là: characterization tests trước, rồi các bước refactor nhỏ có lưới bảo vệ, và chỉ khi cấu trúc đã sạch và được test bao phủ mới cân nhắc đổi hành vi. Khi phỏng vấn ở mức lead, hãy trả lời theo chuỗi điều kiện này — nó cho thấy bạn quản trị rủi ro production, không chỉ thuộc tên kỹ thuật refactor. Cụm từ then chốt nên nói rõ là "không đổi hành vi quan sát được" và "mỗi bước đều quay lại được".`
+},
+{
+  id: 'qz-patterns-032',
+  topic: 'patterns', level: 'lead',
+  q: 'Mỗi lần nghiệp vụ thêm một khái niệm mới vào đơn hàng (ví dụ thêm trường "mã ưu đãi"), team phải sửa rải rác khoảng 12 class: DTO ở tầng API, lớp mapper, validator, service, câu SQL của repository, mẫu email và cả báo cáo. Một thay đổi nghiệp vụ nhỏ buộc sửa ở nhiều nơi trong hệ thống. Đây là code smell nào?',
+  options: [
+    'Divergent Change: một lớp thay đổi vì nhiều lý do khác nhau',
+    'Lazy Class: một class làm quá ít việc, không biện minh được sự tồn tại của nó',
+    'Speculative Generality: thiết kế thừa cho nhu cầu tương lai chưa hề xuất hiện',
+    'Shotgun Surgery: một thay đổi mang tính khái niệm buộc phải sửa rải rác ở nhiều class khác nhau'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Shotgun Surgery — một thay đổi khái niệm phải sửa rải rác ở nhiều class.**
+
+### Vì sao đúng
+**Shotgun Surgery** (phẫu thuật bằng súng hoa — đạn toả ra khắp nơi thay vì một phát trúng đích) mô tả tình huống ngược với mục tiêu thiết kế tốt: một khái niệm nghiệp vụ nên có một "nhà" duy nhất để khi nó đổi chỉ sửa ở nhà đó. Ở đây khái niệm "mã ưu đãi" không có nhà riêng mà bị rải thành những mảnh nằm trong DTO, mapper, validator, service, SQL và mẫu email; hệ quả là thêm một trường dữ liệu phải mở 12 class ra sửa, mỗi lần sửa đều có nguy cơ sót một chỗ và tạo ra dữ liệu không nhất quán giữa các tầng. Nguyên nhân gốc thường là khái niệm nghiệp vụ chưa được đóng gói thành một đối tượng/domain service có trách nhiệm rõ ràng: mã ưu đãi chỉ sống như vài trường String/int rời rạc được truyền tay qua các tầng. Hướng sửa là thu khái niệm về một chỗ: một value object PromotionCode tự kiểm tra hợp lệ và tự tính phần giảm giá, một domain service chịu trách nhiệm áp dụng ưu đãi, các tầng khác chỉ gọi vào đó thay vì tự biết chi tiết.
+
+### Vì sao các phương án còn lại sai
+- **Divergent Change**: Đây là chiều ngược lại của Shotgun Surgery: một class duy nhất thay đổi vì nhiều lý do khác nhau (ví dụ lớp OrderService vừa sửa vì thuế đổi, vừa sửa vì mẫu email đổi, vừa sửa vì quy tắc lưu trữ đổi). Đề bài nói một thay đổi sửa nhiều nơi, không phải một nơi sửa vì nhiều lý do.
+- **Lazy Class**: Lazy Class là class làm quá ít việc tới mức không đáng tồn tại (chỉ bọc một method gọi tiếp). Không class nào trong đề bị mô tả như vậy.
+- **Speculative Generality**: Speculative Generality là xây sẵn cơ chế cho tương lai chưa tới (interface hooking rỗng, factory ba tầng cho nhu cầu chưa có). Vấn đề ở đây là thiếu đóng gói cho nhu cầu hiện tại, không phải thừa thiết kế cho tương lai.
+
+> Senior tip: có một cách đo Shotgun Surgery rất thực tế trong review: đếm số file bị đụng mỗi khi thêm một khái niệm nghiệp vụ. Nếu con số ấy lặp lại ở mức mười mấy file cho một trường dữ liệu, đó là dấu hiệu khái niệm chưa có nhà. Shotgun Surgery và Divergent Change là cặp đối ngược kinh điển hay bị hỏi chung: một bên là một thay đổi rải khắp nhiều class, một bên là một class gánh nhiều lý do thay đổi — cùng một gốc là ranh giới trách nhiệm chưa được cắt đúng chỗ.`
 }
 );
