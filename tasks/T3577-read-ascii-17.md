@@ -1,6 +1,6 @@
 # T3577 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-17, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-17.json`
 
@@ -42,3 +42,7 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 9 mục (devops-055, devops-073, devops-075, devops-167, devops-197, devops-203, devops-204, devops-206, devops-235): chuyển block ASCII thành ~~~flow trong `logs/readability/out/ascii-17.json`; `node scripts/readability/check.js logs/readability/out/ascii-17.json` in `OK — 9 dòng hợp lệ`.
+- Bỏ qua 3 mục: devops-056 (bảng burn-rate multi-window), devops-145 (layout ngân sách bộ nhớ 2 GiB), devops-162 (cây thư mục `target/`) — đều là bảng/layout không hợp sơ đồ luồng theo quy tắc task.
+- Không sửa file nào trong `js/`; không git commit.
+
