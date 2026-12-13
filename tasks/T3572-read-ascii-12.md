@@ -1,6 +1,6 @@
 # T3572 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-12, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-12.json`
 
@@ -42,3 +42,6 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 12/12 mục trong `logs/readability/out/ascii-12.json` (9 `~~~flow`, 3 `~~~seq`); bỏ qua 0 mục.
+- Kiểm chứng: `node scripts/readability/check.js logs/readability/out/ascii-12.json` → `OK — 12 dòng hợp lệ`; `node scripts/validate.js` → `OK — không có lỗi.` (cảnh báo cũ không liên quan); `node scripts/check-owned.js tasks/T3572-read-ascii-12.md` → OK. Không sửa file nào trong `js/`.
