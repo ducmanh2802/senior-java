@@ -272,6 +272,83 @@ ${ACCEPT(file, extra)}
   return { id, name: `${id}-${slug}.md`, text };
 }
 
+// ---- readability pass (logs/readability, scripts/readability/README.md) ----
+// Proposal batches (out/<b>.json, written by T…-read-* tasks) wait for a verdict (out/<b>.verdict.json) and then for
+// scripts/readability/auto-apply.sh (run by autopilot) to apply them and write out/<b>.applied.
+const READ_OUT = path.join(ROOT, 'logs', 'readability', 'out');
+const READ_MAX_UNAPPLIED = 10;   // backpressure: above this no NEW proposal (read-*) tasks, verdict tasks still allowed
+function readUnapplied() {   // proposal batches (not dia-*: those apply themselves) with no .applied marker
+  if (!fs.existsSync(READ_OUT)) return [];
+  return fs.readdirSync(READ_OUT).filter(f => /\.json$/.test(f) && !/\.verdict\.json$/.test(f) && !/^dia-/.test(f))
+    .map(f => f.replace(/\.json$/, '')).filter(b => !fs.existsSync(path.join(READ_OUT, b + '.applied')));
+}
+if (process.argv.includes('--read-gate')) {   // exit 0 = proposal tasks allowed, 1 = too many unapplied batches (refill.sh uses this)
+  const n = readUnapplied().length; console.log('unapplied=' + n + ' max=' + READ_MAX_UNAPPLIED);
+  process.exit(n > READ_MAX_UNAPPLIED ? 1 : 0);
+}
+if (process.argv.includes('--verdicts')) {
+  // one "read-verdict" task per DONE proposal batch without verdict/applied marker; at most MAX_OPEN open at a time
+  const MAX_OPEN = Number(process.env.VERDICT_OPEN || 4);
+  const ownsOf = f => { const m = fs.readFileSync(f, 'utf8').match(/^Owns:(.*)$/m); return m ? m[1] : ''; };
+  const statusOf = f => (fs.readFileSync(f, 'utf8').match(/^Status:\s*(\S+)/m) || [])[1];
+  const info = files.map(f => ({ f, owns: ownsOf(f), status: statusOf(f) }));
+  let open = info.filter(x => /\.verdict\.json`/.test(x.owns) && /^(TODO|DOING)$/.test(x.status)).length;
+  const made = [];
+  for (const b of readUnapplied().sort()) {
+    if (open >= MAX_OPEN) break;
+    const vf = path.join(READ_OUT, b + '.verdict.json');
+    if (fs.existsSync(vf)) continue;
+    if (info.some(x => x.owns.includes('`logs/readability/out/' + b + '.verdict.json`'))) continue;   // task exists (any status)
+    if (!info.some(x => x.owns.includes('`logs/readability/out/' + b + '.json`') && x.status === 'DONE')) continue;   // proposal task not DONE
+    let rows; try { rows = JSON.parse(fs.readFileSync(path.join(READ_OUT, b + '.json'), 'utf8')); } catch { continue; }
+    if (!Array.isArray(rows)) continue;
+    const kind = b.replace(/-\d+$/, '');   // stems | ascii | lesson
+    const id = 'T' + nextId++;
+    const name = `${id}-read-verdict-${b}.md`;
+    const text = `# ${id} — Duyệt đề xuất dễ đọc (verdict) lô ${b} (${rows.length} dòng)
+
+Status: TODO
+Agent: kilo
+Owns: \`logs/readability/out/${b}.verdict.json\`
+
+## Vì sao
+Lô \`${b}\` (kind: ${kind}) đã có file đề xuất \`logs/readability/out/${b}.json\` do một agent khác viết. Chưa ai kiểm nên chưa áp vào js/data.
+Việc của bạn: là người duyệt, quyết định từng dòng đề xuất nên áp hay không. Sau khi bạn ghi verdict, autopilot tự áp dụng và commit.
+
+## Việc cần làm
+1. Đọc \`scripts/readability/README.md\` và \`docs/DIAGRAMS.md\` (nếu lô có sơ đồ).
+2. Xem đề xuất: \`logs/readability/out/${b}.json\` (mỗi dòng có \`id\`, \`why\`, và \`q_new\` hoặc \`old\`/\`new\`/\`block\`).
+   Xem nội dung HIỆN TẠI để đối chiếu: \`node scripts/readability/show.js brief logs/readability/in/${b}.json\` (hoặc \`show.js q <id>\` / \`show.js lesson <id>\`).
+3. Với MỖI dòng đề xuất chọn một verdict:
+   - \`approve\`: đúng kỹ thuật, giữ nghĩa, không vỡ markup, thật sự dễ đọc hơn.
+   - \`fix\`: ý đúng nhưng cần sửa nhỏ. Ghi bản cuối vào \`q_final\` (đề câu hỏi) hoặc \`new_final\` (khối sơ đồ/đoạn mới; thêm \`old_final\` nếu phải đổi đoạn gốc).
+   - \`reject\`: bỏ. BẮT BUỘC reject khi: (a) đã áp rồi hoặc nội dung HIỆN TẠI đã có sơ đồ/đề y hệt ý này; (b) sơ đồ trùng với sơ đồ đã có trong cùng đáp án/bài; (c) đổi nghĩa, thêm dữ kiện bịa hoặc làm đề lộ đáp án; (d) làm vỡ markup (~~~flow/~~~seq sai cú pháp, backtick, \`\${\`); (e) đề dài/khó đọc hơn bản cũ; (f) khối ASCII gốc là bảng/layout bộ nhớ/log mà sơ đồ làm mất thông tin.
+4. Ghi mảng JSON vào \`logs/readability/out/${b}.verdict.json\`, MỖI dòng đề xuất đúng một phần tử (cùng \`id\` và \`field\` nếu có):
+   \`{"id": "...", "field": "a|body (nếu đề xuất có)", "verdict": "approve|fix|reject", "note": "≤ 100 ký tự", "q_final"/"new_final"/"old_final": "chỉ khi fix"}\`
+5. Chạy \`node scripts/readability/check.js logs/readability/out/${b}.verdict.json\` đến khi in \`OK\`.
+6. Thử áp vào bản sao: \`node scripts/readability/apply.js --batches ${b} --target head --outdir <thư mục tạm>\` và đọc báo cáo: mọi dòng \`approve|fix\` phải nằm trong \`applied\` hoặc \`already\`, không có \`failed\` (dòng failed thì đổi thành reject hoặc sửa). KHÔNG dùng \`--target worktree\`.
+
+## Luật
+- KHÔNG sửa file nào trong \`js/\` hay chỗ nào khác ngoài file Owns. Không chạy git, không mở trình duyệt.
+- Không chắc về độ đúng kỹ thuật của một dòng thì reject (thà bỏ còn hơn áp sai).
+- Tiếng Việt CÓ DẤU. Không backtick, không \`\${\`, không chữ Hán/Nhật/Nga/Ả Rập/Thái.
+- Xong: đổi dòng \`Status:\` đầu file thành \`Status: DONE\`, Notes ghi số dòng approve / fix / reject.
+
+## Notes
+`;
+    made.push({ id, name, text }); open++;
+  }
+  if (!made.length) { console.log('mk-backlog --verdicts: nothing to do (unapplied ' + readUnapplied().length + ')'); process.exit(0); }
+  for (const t of made) {
+    if (DRY) { console.log('--- ' + t.name + '\n' + t.text.split('\n').slice(0, 8).join('\n')); continue; }
+    fs.writeFileSync(path.join(TASKS, t.name), t.text);
+  }
+  console.log('mk-backlog --verdicts: wrote ' + made.map(t => t.id).join(' ') + (DRY ? ' (dry)' : ''));
+  process.exit(0);
+}
+// backpressure: THEMES holds content kinds only (proposal read-* tasks are hand-made, then moved by refill.sh, which
+// asks --read-gate before moving one), so a plain mk-backlog run always generates content tasks.
+
 // SKIP_BUSY=1 (used by scripts/refill.sh): only themes whose data file has no open (TODO/DOING) or backlog owner,
 // one task per file — so every generated task can start at once instead of queueing behind an After: chain.
 const SKIP_BUSY = process.env.SKIP_BUSY === '1';

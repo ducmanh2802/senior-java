@@ -10,8 +10,11 @@ log() { echo "[$(date +%T)] refill: $*"; }
 
 # backlog tasks whose After: dependency is already DONE/CANCELLED in HEAD (at most $BATCH, oldest first)
 movable() {
-  local files="" c dep depf
+  local files="" c dep depf gate=0
+  # backpressure: > 10 readability batches unapplied → proposal tasks (T…-read-*, not read-verdict) stay in the backlog
+  node scripts/mk-backlog.js --read-gate >/dev/null 2>&1 || gate=1
   for c in $(ls tasks/backlog/T*.md 2>/dev/null | sort -V); do
+    [ "$gate" = 1 ] && case "$c" in *-read-verdict-*) ;; *-read-*) continue ;; esac
     dep=$(grep -m1 -o '^After: T[0-9]*' "$c" | cut -d' ' -f2)
     if [ -n "$dep" ]; then
       depf=$(git ls-tree --name-only HEAD tasks/ | grep -m1 "^tasks/$dep-")
@@ -25,6 +28,10 @@ movable() {
 
 once() {
   local open
+  # readability pass: a verdict task for every DONE proposal batch (written straight into tasks/, a few at a time);
+  # autopilot applies batches whose verdict is DONE (scripts/readability/auto-apply.sh). Never blocks the loop.
+  local vout; vout=$(node scripts/mk-backlog.js --verdicts 2>&1 | tail -1)
+  case "$vout" in *wrote*) log "$vout"; echo "${vout#*wrote }" | grep -o 'T[0-9]*' >> logs/only-extra ;; esac
   # open = TODO worker tasks (review tasks *R belong to autopilot; translations run last and do not count)
   # only tasks the workers actually take (listed in logs/only-extra): old legacy TODO files must not hide an empty queue
   open=$(grep -l '^Status: TODO$' tasks/T*.md 2>/dev/null | grep -v 'R-review' | xargs -r grep -L 'js/i18n/' \

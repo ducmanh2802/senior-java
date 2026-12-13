@@ -20,4 +20,7 @@ Các mục trong lô này có đoạn tiếng Việt viết KHÔNG DẤU (ví d�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
-Đã sửa dấu cho 5 file (db-082, db-083, api-081, api-082, api-083) — check.js: OK, 5 dòng hợp lệ, không file "chưa đổi gì". Một số từ không thể thêm dấu vì strip-only (vd "ghep", "chua", "can storage", "kem", "### Vi du doi thuc", "cap nhat trang thai", "Nhuoc") giữ nguyên; các file khác đã được sửa dấu.
+- Đã làm 5/5 mục (db-082__a, db-083__a, api-081__a, api-082__a, api-083__a), bỏ qua 0 mục.
+- Lần chạy này rà soát lại bản dở từ lần chạy trước (còn sót nhiều đoạn chưa dấu và một số dấu sai ngữ cảnh như "link tải", "vài chục", "kích thước", "chữ ký", "khuyên dùng"), sửa triệt để cả trong block ~~~seq/~~~flow và comment SQL; giữ nguyên tên biến/biến trong code (ma_don, ten_san_pham...).
+- `node scripts/readability/check.js logs/readability/out/dia-q-02` → `OK — 5 dòng hợp lệ (dia-q-02)`.
+- `node scripts/validate.js` vẫn báo lỗi có sẵn ở các file js/ ngoài phạm vi sở hữu (lessons-db/jvm, path.js, index-light cũ) — task cấm sửa js/ nên không xử lý.

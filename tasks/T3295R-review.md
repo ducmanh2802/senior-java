@@ -14,3 +14,6 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+- qz-concurrency-105: option C cũ ("Ném RejectedExecutionException khi commonPool đầy do hàng đợi task blocking không giới hạn") chứa lỗi kỹ thuật — ForkJoinPool.commonPool() không ném RejectedExecutionException khi pool đầy, nó chỉ chờ/gàng hàng; rủi ro thực là worker starvation. Đã revert về "Ném RejectedExecutionException".
+- Các change còn lại trong diff (virtual thread, LongAdder, volatile) chỉ là văn phong/độ dài, không sai kỹ thuật → không sửa.

@@ -39,3 +39,4 @@ Người học ôn bằng flashcard trên điện thoại. Đề của các câu
 ## Notes
 - Đã làm: viết lại đề (q_new) cho 40 câu trong lô stems-08 (mọi câu đều dài >220 ký tự, đều cần viết lại). Không bỏ qua câu nào.
 - Không có mục bỏ qua.
+- Kiểm tra lại (agent chạy tiếp sau gián đoạn): đối chiếu đủ 40/40 id với file in, sửa câu cụt `modern-091` (thiếu ý đo trước/sau + rollout canary), chạy lại `node scripts/readability/check.js logs/readability/out/stems-08.json` → OK (40 dòng hợp lệ). Lưu ý: `node scripts/validate.js` (toàn repo) treo >10 phút không ra kết quả mới ở bước TOEIC S&W nên đã dừng tiến trình tự khởi động đó; thay đổi của lô này chỉ nằm trong `logs/readability/out/stems-08.json`, không thuộc dữ liệu validate kiểm tra.

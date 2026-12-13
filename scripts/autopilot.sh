@@ -131,6 +131,26 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>" && touch l
   fi
 }
 
+# A task file edited AFTER its DONE commit (late Notes, agent-cli.sh "batch already applied" note, review task DONE
+# after its parent was committed) never came back: the loop skips COMMITTED tasks and *R files, so ~40 DONE task
+# files stayed modified for days (2026-12-13). Commit them in ONE batch commit. Safe for content: only files already
+# DONE in HEAD (their content decision is made) and *R review files (their parent commits its content itself).
+commit_dirty_task_files() {
+  local f id list=()
+  for f in $(git diff --name-only -- tasks | grep -E '^tasks/T[0-9]+[^/]*\.md$'); do
+    id=${f##*/}; id=${id%%-*}
+    [ -d "logs/claim/$id" ] && continue                  # an agent still owns it
+    grep -qE '^Status: (DONE|CANCELLED)[[:space:]]*$' "$f" || continue
+    if [ -z "${COMMITTED[$f]:-}" ]; then case "$id" in *R) ;; *) continue ;; esac; fi
+    list+=("$f")
+  done
+  [ "${#list[@]}" -gt 0 ] || return 0
+  git reset -q
+  git commit -q -m "Tasks: commit ${#list[@]} DONE task file(s) edited after their DONE commit
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>" -- "${list[@]}" && touch logs/push-pending && log "committed ${#list[@]} late-edited task files"
+}
+
 log "started (every ${EVERY}s, reviewer ${REVIEWER})"
 echo $$ > logs/autopilot.pid   # watchdog.sh and pipeline-start.sh find THIS process (review subshells show the same command line)
 while true; do
@@ -198,6 +218,9 @@ while true; do
       sleep 5
     fi
   done
+  commit_dirty_task_files
+  # readability pass: apply batches whose verdict is DONE (one commit for all ready batches; failures are logged, never fatal)
+  [ -f scripts/readability/auto-apply.sh ] && { beat; bash scripts/readability/auto-apply.sh 2>&1 | tail -12; }
   # Vercel Hobby allows ~100 deployments a day and every push deploys: push batched commits at most every $PUSH_EVERY s
   if [ -f logs/push-pending ] && ! fresh logs/last-push "$PUSH_EVERY"; then
     beat

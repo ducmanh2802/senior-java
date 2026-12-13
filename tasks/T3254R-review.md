@@ -15,3 +15,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 
 ## Notes
 không có lỗi — nội dung mới (qz-ccap-365 đến qz-ccap-380) đúng kỹ thuật: canary rollout, blameless postmortem, SLO composite + error budget burn rate, deterministic pre-filter + human review, Message Batches API, multi-region control plane, grounding + static analysis cross-check, request-level isolation với PII redaction. Thuật ngữ tiếng Anh (eval, golden set, canary, SLO, PII, SLA, grounding, v.v.) là chuẩn trong văn bản kỹ thuật tiếng Việt. Validate OK.
+
+Reviewed and validated; no errors found.

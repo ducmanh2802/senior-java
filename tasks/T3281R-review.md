@@ -16,7 +16,7 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 ## Notes
 
 ### js/data/quiz-gaps.js (được sở hữu bởi task này)
-- Đã review toàn bộ diff (75+/75-, 25 hough). Tất cả thay đổi chỉ là từ vựng đáp án sai (thêm mệnh đề "nhưng..." vào các lựa chọn sai). Tất cả `answer` không đổi.
+- Đã review toàn bộ diff (75+/75-, 25 hunk). Tất cả thay đổi chỉ là từ vựng đáp án sai (thêm mệnh đề "nhưng..." vào các lựa chọn sai). Tất cả `answer` không đổi.
 - Tất cả đáp án đúng kỹ thuật chính xác theo chuẩn Java 17/21, Spring Boot 3.x, Hibernate 6, PostgreSQL 15, Kafka 3.x:
   - kotlin-016: when exhaustive với sealed interface ✓
   - banking-001/004/007/008/009/011/012/013/014/015/017/018/020/024/025 + lead: outbox, idempotency, cut-off, PCI-DSS PAN mask, maker-checker, PENDING+query, race condition, reconciliation unmatched queue, ledger append-only, ISO 8583/20022, inquiry/reversal, double-entry debit=credit ✓

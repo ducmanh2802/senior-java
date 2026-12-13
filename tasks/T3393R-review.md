@@ -1,6 +1,6 @@
 # T3393R — Fact-check nội dung mới của T3393
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-spring-data.js`
 
@@ -27,3 +27,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - node --check js/data/q-spring-data.js OK. validate.js không báo lỗi cho q-spring-data.js (spring-146/147/148 đã có trong index-light.js dòng 861–863).
 - Không chạy được node scripts/build-light-index.js: labs-review.js (file của agent khác, đã sửa trong worktree, bản HEAD không lỗi) làm build crash; validate.js còn báo lỗi labs-review.js và q-java.js của agent khác — không sửa được theo quy tắc chỉ sửa file sở hữu.
 Status: DONE
+
+- 2026-12-08T22:47 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

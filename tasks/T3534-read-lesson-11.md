@@ -44,3 +44,6 @@ Nếu {{a.equals(b)}} nhưng hashCode khác nhau, {{get(b)}} nhìn sai bucket n�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+- Đã làm 8/8 bài, bỏ qua 0 bài. Mỗi bài một ~~~flow chèn ngay sau đoạn giải thích khái niệm: spring-002 (proxy chặn lời gọi ngoài, this.* bỏ qua advice), spring-003 (REQUIRED dùng chung T1 / REQUIRES_NEW treo T1 mở T2), spring-004 (vòng đời singleton tới bọc proxy), spring-005 (convert → validate → controller), spring-007 (cây quyết định field thành property JSON hay bỏ im lặng), spring-013 (hit trả cache / miss chạy method), spring-018 (@Order bao ngoài + vòng retry), spring-019 (N+1 và hai cách sửa theo phân trang).
+- `node scripts/readability/check.js logs/readability/out/lesson-11.json` → OK (8 dòng). `node scripts/check-owned.js tasks/T3534-read-lesson-11.md` → OK (không sở hữu file js/data).
+- `node scripts/validate.js` toàn repo còn 1 lỗi không thuộc lô này: `labs-incident.clean.js` chưa khai báo trong data-manifest (file untracked của agent khác trong worktree dùng chung); task cấm sửa file js/ nên không xử lý, integrator lưu ý khi tích hợp.

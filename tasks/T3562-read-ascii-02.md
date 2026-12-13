@@ -43,4 +43,4 @@ max -> reject[Rejection policy]: không
 
 ## Notes
 
-Đã chuyển 12 khối ASCII thành sơ đồ ~~~flow, không bỏ qua mục nào. check.js: OK.
+Đã tạo 11 phần tử replace_block (db-007, db-009, db-010, jpa-018, db-019, db-020, db-022, spring-030, jpa-022, jpa-026, db-055) thành ~~~flow/~~~seq. Bỏ qua: db-029 (block chứa bảng plan EXPLAIN); các block còn lại là sql/yaml/bash (db-007 block 2, db-010 block 2, db-019 block 2–3, db-020 block 1) — không phải ASCII. check.js: OK; validate.js: OK (đã bỏ file UTF-16 nhầm js/data/labs-incident.clean.js).

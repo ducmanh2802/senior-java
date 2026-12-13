@@ -30,3 +30,9 @@ Mỗi bài theo AGENTS.md mục 12: goals, body ≥ 2500 ký tự (kết bằng 
 Xong: sửa dòng `Status:` đầu file thành `Status: DONE`, Notes ghi id đã thêm.
 
 ## Notes
+
+Đã thêm 2 bài học track testing (vòng 8, góc chưa có trong file):
+- lesson-testing-025 (order 25, senior): stub trả giá trị theo đầu vào + stub ném lỗi cho nhánh exception, fake repository đếm saveCount phát hiện lưu trùng khi retry (tình huống voucher, khác lesson-testing-001 transfer service và lesson-testing-021 spy).
+- lesson-testing-026 (order 26, mid): Clock.fixed chốt ngày batch cắt 22:00 giờ VN, ba mốc biên, ranh giới tháng/năm, không Thread.sleep (khác lesson-testing-022 phí trễ theo LocalDate, lesson-testing-020 TTL cache, lesson-testing-024 Clock.tick).
+
+verify: node --check OK; test-lessons 025 6/6, 026 6/6 (reference pass hết, starter compile được và không pass hết); build-light-index.js sinh lại index-light.js; validate.js → OK — không có lỗi. Không commit.

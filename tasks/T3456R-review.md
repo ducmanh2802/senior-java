@@ -14,3 +14,12 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+T3456 thêm 4 lab mới (lab-sql-090, 091, 092, 093) vào js/data/labs-sql-2.js. Đã review kỹ thuật từng lab:
+
+- lab-sql-090 (partition pruning, event_ts::date): chính xác. Cast lên cột khóa phân vùng làm hỏng pruning; cast lên hằng số/tham số thì không.
+- lab-sql-091 (PgBouncer transaction pooling, prepared/SET/temp table): chính xác. Trạng thái session backend không đi qua transaction; max_prepared_statements=0 không re-prepare; prepareThreshold=0 của pgjdbc tắt named prepared client-side.
+- lab-sql-092 (OFFSET lớn, seek method): chính xác. OFFSET quét + loại bỏ OFFSET dòng; seek method với ROW constructor chỉ đọc LIMIT dòng.
+- lab-sql-093 (COUNT(*) chậm, reltuples/bảng đếm): chính xác. COUNT(*) phải quét toàn bộ; reltuples ước lượng <5ms; counter table cập nhật cùng transaction.
+
+validate.js không báo lỗi cho labs-sql-2.js. Không có backtick/${ trong template literal. Không có lỗi kỹ thuật, markup, hay chữ nước ngoài lẫn vào cần sửa.

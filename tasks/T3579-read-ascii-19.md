@@ -55,3 +55,5 @@ max -> reject[Rejection policy]: không
   - `frontend-015`: cả 2 block là code Vue (Suspense và Teleport); lý do tương tự frontend-014.
   - `frontend-025` block 5: cây thư mục i18n dạng layout text, đọc tốt nguyên trạng và chú thích load ngay/lazy nằm ngay trên từng dòng; vẽ flow cây thư mục không tăng giá trị.
 - Mọi nhãn node/mũi tên ≤ 40 ký tự, nhãn seq ≤ 60 ký tự, `why` ≤ 80 ký tự; không sửa file nào trong `js/`.
+- `node scripts/check-owned.js tasks/T3579-read-ascii-19.md` in `check-owned: no js/data file owned, nothing to check` (lô này không sở hữu file js/data).
+- `node scripts/validate.js` (chạy nền ~7 phút) còn lỗi sẵn trong worktree chung, không liên quan lô này: `q-banking.js: banking-141.a` sơ đồ flow sai cú pháp và các index sinh sẵn (`index-light.js`, `related-index.js`, `search-index.js`) đã cũ do agent khác đang sửa dữ liệu dở. Lô ascii-19 chưa áp vào `js/` nên không tạo thêm lỗi validate nào; cổng kiểm tra của task là `check.js` ở trên đã OK.

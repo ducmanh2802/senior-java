@@ -1,6 +1,6 @@
 # T3425R — Fact-check nội dung mới của T3425
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/labs-gc.js`
 
@@ -24,3 +24,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 - `node --check js/data/labs-gc.js` OK; `node scripts/validate.js` → OK — không có lỗi.
 
 Status: DONE
+
+- 2026-12-10T23:32 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.

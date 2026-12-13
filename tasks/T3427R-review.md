@@ -1,6 +1,6 @@
 # T3427R — Fact-check nội dung mới của T3427
 
-Status: TODO
+Status: DONE
 Agent: opencode
 Owns: `js/data/quiz-java.js`
 

@@ -1,6 +1,6 @@
 # T3243R — Fact-check nội dung mới của T3243
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/quiz-ccao-2.js`
 
@@ -21,3 +21,5 @@ Reviewed diff (T3243's new content = option-text clarifications only):
 - qz-ccao-250 (mid, hallucination): wrong options clarified; answer 1 (grounding + uncertainty management) — đúng.
 Không lỗi kiến thức, không lỗi markup, không thêm/xoá mục, không sửa nội dung đã có ở HEAD bên ngoài diff. node scripts/validate.js → OK.
 Status: DONE
+
+- 2026-12-07T21:08 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
