@@ -2495,14 +2495,17 @@ UPDATE seat SET status = 'HELD', hold_id = :holdId, hold_until = now() + interva
 Vì sao đúng: PostgreSQL khoá từng dòng khi UPDATE; transaction thứ hai chờ, rồi đánh giá lại điều kiện WHERE trên phiên bản mới và thấy ghế đã HELD nên bỏ qua. Không có "đọc rồi mới ghi" nên không có race. Điều kiện hold_until < now() giúp ghế hết hạn tự quay lại mà không cần job dọn ngay lập tức (job chỉ để sơ đồ ghế hiển thị đúng). Khi giữ nhiều ghế, sắp xếp seat_id để giảm deadlock giữa hai người cùng chọn một cặp ghế.
 
 ### Kiến trúc
-~~~text
-Users -> CDN (sơ đồ tĩnh) -> Waiting Room (token theo lượt, vào 2.000 người/phút)
-                                  |
-                           Booking Service --(hold/confirm)--> PostgreSQL (primary)
-                                  |                                  |
-                           Redis (cache trạng thái ghế, TTL 1s)   Outbox -> Kafka -> Email/vé điện tử
-                                  |
-                           Payment Gateway (redirect + callback)
+~~~flow
+title: Kiến trúc giữ chỗ vé concert
+dir: TB
+users((Người dùng khi mở bán)) -> cdn[CDN: sơ đồ ghế tĩnh]
+cdn -> wait[Waiting Room: token, 2.000/phút]
+wait -> book[Booking Service]
+book -> pg[(PostgreSQL primary)]: hold/confirm
+book -> redis[(Redis: cache ghế, TTL 1s)]
+book -> pay[Payment Gateway: redirect+callback]
+book -> outbox[Outbox: Kafka]
+outbox --> email[Email / vé điện tử]
 ~~~
 Phòng chờ ảo là thành phần quan trọng nhất: thay vì để 500.000 request đập vào DB, chỉ cho một lượng người dùng tương ứng với năng lực xử lý vào trang chọn ghế, số còn lại thấy vị trí trong hàng đợi. Nó vừa bảo vệ hệ thống vừa công bằng hơn "ai F5 nhanh hơn".
 
@@ -2561,18 +2564,19 @@ Phòng chờ ảo là thành phần quan trọng nhất: thay vì để 500.000 
 - Ước lượng: 3 triệu lệnh/ngày trong 4,5 giờ giao dịch → 3.000.000 / 16.200 s ≈ 185 lệnh/s trung bình; đầu và cuối phiên có thể gấp 20–50 lần → vài nghìn lệnh/s. Một luồng xử lý thuần trong RAM chịu được mức này dư dả; thứ cần tối ưu là **độ trễ ổn định (p99)**, không phải throughput.
 
 ### Kiến trúc
-~~~text
-Client -> Gateway (auth, validate) -> Pre-trade risk (sức mua, hạn mức)
-                                          |
-                                     Sequencer: gán seq, ghi journal (fsync + replicate)
-                                          |
-                     +--------------------+--------------------+
-                     |                    |                    |
-              Engine shard A        Engine shard B       Engine standby (replay cùng journal)
-              (mã 1..N, 1 luồng)    (mã N+1..M)
-                     |
-              Output events: ack, trade, cancel  ->  Market data feed
-                                                ->  Clearing/settlement, OMS, lịch sử (DB)
+~~~flow
+title: Kiến trúc order matching engine
+dir: TB
+client[Client] -> gw[Gateway: auth, validate]
+gw -> risk[Pre-trade risk: sức mua, hạn mức]
+risk -> seq[Sequencer: gán seq, ghi journal]
+seq -> engA[Engine shard A: mã 1..N, 1 luồng]
+seq -> engB[Engine shard B: mã N+1..M]
+seq -> standby[Engine standby: replay journal]
+engA -> out[Output events: ack, trade, cancel]
+engB -> out
+out -> feed[Market data feed]
+out -> clear[Clearing, OMS, lịch sử DB]
 ~~~
 Database không nằm trên đường nóng: trade được ghi xuống DB bất đồng bộ từ output events.
 
@@ -2741,19 +2745,18 @@ Kết quả đo được: Số request xuống Redis/service gợi ý giảm ~70
 - Con số đó cho thấy: index full-text toàn bộ 3,5 TB/ngày trong 90 ngày là rất đắt; phải phân tầng.
 
 ### Kiến trúc
-~~~text
-Pod (JSON log -> stdout)        Pod (/actuator/prometheus)
-      |                                  |
-Node agent (Fluent Bit / OTel Collector) Prometheus (scrape, giữ 1-2 ngày)
-      |                                  |
-    Kafka (bộ đệm, chống spike)    remote_write -> Mimir/Thanos/VictoriaMetrics (S3)
-      |                                  |
-Processor: parse, mask PII,          Grafana + Alertmanager
- lọc DEBUG, gắn metadata
-      |
- +----+-----------------------+
- |                            |
-Hot: OpenSearch/Loki (7 ngày)  Cold: S3 (nén, phân vùng theo ngày) -> lifecycle sang Glacier
+~~~flow
+title: Thu thập log và metrics tập trung
+dir: TB
+podLog[Pod: log JSON ra stdout] -> agent[Node agent: Fluent Bit / OTel]
+agent -> kafka[Kafka: bộ đệm chống spike]
+kafka -> proc[Processor: parse, mask, lọc DEBUG]
+proc -> hot[Hot: OpenSearch/Loki, 7 ngày]
+proc -> cold[Cold: S3 nén theo ngày]
+cold -> glacier[Glacier lifecycle]: retention dài
+podMet[Pod: /actuator/prometheus] -> prom[Prometheus: scrape, giữ 1-2 ngày]
+prom -> tsdb[(Mimir/Thanos trên S3)]: remote_write
+tsdb -> graf[Grafana + Alertmanager]
 ~~~
 
 ### Phía ứng dụng
@@ -2842,19 +2845,20 @@ Kết quả đo được: Sau khi drop tạm và deploy bản sửa, {{prometheu
 - Hai chỉ số kinh doanh mâu thuẫn: **tỉ lệ bắt gian lận** và **tỉ lệ chặn nhầm** (khách thật bị từ chối, chịu ma sát). Phải thống nhất với business mức nào chấp nhận được.
 
 ### Kiến trúc
-~~~text
-Payment Service --(sync, timeout 100ms)--> Fraud Decision Service
-                                            | 1. đọc feature (Redis)      ~5 ms
-                                            | 2. rule engine              ~2 ms
-                                            | 3. model score              ~10 ms
-                                            | 4. kết hợp -> quyết định + lý do
-                                            v
-                                     Kafka: txn + decision events
-                                            |
-              +-----------------------------+-----------------------------+
-              |                             |                             |
-     Flink: velocity / window      Case management (analyst)      Data lake (S3)
-     -> cập nhật Redis features    xác nhận gian lận -> nhãn      -> training, backtest rule
+~~~flow
+title: Phát hiện gian lận trong 100 ms
+dir: TB
+pay[Payment Service] -> fraud[Fraud Decision Service]: đồng bộ, timeout 100 ms
+fraud -> redis[(Redis feature store)]: đọc feature ~5 ms
+fraud -> rule[Rule engine ~2 ms]
+rule -> model[Model score ~10 ms]
+model -> dec[Quyết định + lý do]
+dec -> kafka[Kafka: txn + decision]
+kafka --> flink[Flink: velocity theo cửa sổ]
+kafka --> case[Case management: analyst gắn nhãn]
+kafka --> lake[(Data lake S3)]
+lake -> train[Training, backtest rule]
+flink -> redis: cập nhật features
 ~~~
 
 ### Feature: phần quyết định chất lượng
@@ -2967,13 +2971,16 @@ OTP 6 số có 10^6 khả năng. Cho phép 5 lần thử mỗi OTP → xác su�
 - Chống **SMS pumping**: kẻ gian dùng form gửi OTP để bắn SMS tới số quốc tế giá cao, chia doanh thu với nhà mạng. Chặn đầu số quốc tế không cần thiết, CAPTCHA cho luồng không cần đăng nhập.
 
 ### Gửi SMS nhiều nhà cung cấp
-~~~text
-OTP Service -> Kafka topic sms.otp (ưu tiên cao, tách khỏi SMS marketing)
-                  |
-            SMS Router: chọn provider theo nhà mạng của số + tỉ lệ thành công gần đây
-                  |-- Provider A (brandname)   --DLR-->
-                  |-- Provider B (dự phòng)    --DLR-->
-            Không nhận DLR thành công sau ~20 s -> gửi lại qua provider khác (CÙNG OTP)
+~~~seq
+title: Gửi SMS OTP qua nhiều nhà mạng dự phòng
+actors: OTP Service | Kafka | SMS Router | Provider A | Provider B
+OTP Service -> Kafka: publish sms.otp (ưu tiên cao)
+Kafka -> SMS Router: consume, chọn provider theo nhà mạng + tỉ lệ thành công
+SMS Router -> Provider A: gửi SMS OTP
+Provider A --> SMS Router: DLR thành công
+note SMS Router..Provider B: Không DLR sau ~20s: gửi lại cùng OTP
+SMS Router -> Provider B: gửi lại cùng OTP (dự phòng)
+Provider B --> SMS Router: DLR
 ~~~
 - Gửi lại phải dùng **cùng mã** trong cùng challenge, nếu không khách nhận 2 mã khác nhau và nhập nhầm.
 - Theo dõi tỉ lệ giao thành công và độ trễ theo provider/nhà mạng; circuit breaker khi một provider xuống.
@@ -3955,21 +3962,16 @@ Một ngân hàng 300k LOC monolith 8 năm, team 20 dev. **Triệu chứng:** De
 - Đổi core (dự án chuyển đổi core thường kéo dài nhiều năm) thành viết lại toàn bộ kênh.
 
 ### Kiến trúc
-~~~text
-Mobile App / Open API / Internet Banking
-                |
-        Channel services (domain mới: Transfer, Account, Card)
-                |  port: CoreBankingPort (ngôn ngữ của domain mới)
-                v
-   +-------------------- Anti-Corruption Layer --------------------+
-   | Facade: API nghiệp vụ thô -> chuỗi lệnh của core               |
-   | Translator: domain <-> model legacy, mã lỗi, mã sản phẩm       |
-   | Adapter: giao thức của core (message, web service, MQ, DB view)|
-   | Idempotency store, retry/timeout, circuit breaker              |
-   | Store-and-forward khi core đang đóng sổ cuối ngày              |
-   +----------------------------------------------------------------+
-                |
-        Core banking (T24, Flexcube, ...)
+~~~flow
+title: Anti-Corruption Layer trước core legacy
+dir: TB
+chan[Mobile App / Open API / Internet Banking] -> svc[Channel services: Transfer, Account]
+svc -> facade[Facade: nghiệp vụ thành lệnh core]: CoreBankingPort
+facade -> trans[Translator: map lỗi, mã sản phẩm]
+trans -> resil[Idempotency, retry, store-forward]
+resil -> adapt[Adapter: giao thức core, retry]
+adapt -> core[Core banking legacy]
+group ACL: facade, trans, resil, adapt
 ~~~
 
 ### Port nằm ở domain mới
@@ -4362,15 +4364,22 @@ Client -> Transfer API -> DB transaction
 - Cùng key, cùng payload trả cùng transfer; cùng key payload khác là conflict. Không log số tài khoản đầy đủ.
 
 ### Luồng và state machine
-~~~text
-RECEIVED -> VALIDATED -> HELD -> SUBMITTED
-                                   |
-                                   +-- success rõ ràng ----> COMPLETED (capture hold)
-                                   +-- reject rõ ràng -----> REJECTED -> RELEASED
-                                   +-- timeout/reset/lỗi --> UNKNOWN -> INQUIRY
-INQUIRY -> CONFIRMED_SUCCESS -> COMPLETED (capture hold)
-INQUIRY -> CONFIRMED_FAILED  -> RELEASED
-INQUIRY -> vẫn mơ hồ        -> giữ hold, mở case tra soát
+~~~flow
+title: Máy trạng thái tra soát chuyển khoản
+dir: TB
+recv[RECEIVED] -> valid[VALIDATED]
+valid -> held[HELD]
+held -> sub[SUBMITTED]
+sub -> comp[COMPLETED]: success rõ ràng, capture hold
+sub -> rej[REJECTED]: reject rõ ràng
+rej -> rel[RELEASED]
+sub -> unk[UNKNOWN]: timeout, reset, lỗi
+unk -> inq[INQUIRY]
+inq -> confOk[CONFIRMED_SUCCESS]: xác nhận thành công
+confOk -> comp: capture hold
+inq -> confFail[CONFIRMED_FAILED]: xác nhận thất bại
+confFail -> rel
+inq -> case[Case tra soát: giữ hold]: vẫn mơ hồ
 ~~~
 1. Validate hạn mức và beneficiary; ghi transfer, idempotency và hold trong transaction.
 2. Outbox tạo command cho worker. Worker gọi rail ngoài transaction với reference cố định.
@@ -4613,12 +4622,25 @@ Một chương trình điểm thưởng giữa ngân hàng và chuỗi bán lẻ
 - Deploy hoặc pod restart giết request đang chạy, không ai biết để chạy lại.
 
 ### Luồng mới
-~~~text
-Client --POST /reports (Idempotency-Key: k1)--> API --INSERT jobs--> DB
-       <-- 202 Accepted, Location: /jobs/123 ---
-Worker --claim (SKIP LOCKED)--> DB; chạy job; heartbeat mỗi 30s; ghi file lên S3
-Worker --UPDATE status=SUCCEEDED, result_url--> DB  (--> webhook nếu client đăng ký)
-Client --GET /jobs/123--> {status: RUNNING, progress: 40}  ... {status: SUCCEEDED, result_url}
+~~~seq
+title: Luồng async job báo cáo (202 Accepted)
+actors: Client | API | DB | Worker | S3
+Client -> API: POST /reports, Idempotency-Key k1
+API -> DB: INSERT jobs (cùng key trả job cũ)
+DB --> API: job 123
+API --> Client: 202 Accepted, Location: /jobs/123
+Worker -> DB: claim SKIP LOCKED, heartbeat 30s
+Worker -> S3: ghi file báo cáo
+Worker -> DB: UPDATE SUCCEEDED, result_url
+note Worker..Client: webhook nếu client đăng ký
+Client -> API: GET /jobs/123 (poll)
+API -> DB: đọc trạng thái job
+DB --> API: RUNNING, progress 40%
+API --> Client: RUNNING 40%
+Client -> API: GET /jobs/123 (poll lại)
+API -> DB: đọc trạng thái job
+DB --> API: SUCCEEDED, result_url
+API --> Client: SUCCEEDED + link tải
 ~~~
 
 ### Hợp đồng API
