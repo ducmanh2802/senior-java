@@ -23,7 +23,7 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 5. **frontend-009** (Lỗi hay gặp, Senior tip): sửa lỗi chính tả "bị động lạn" → "không cập nhật" / "không đồng bộ"; sửa v-model nhiều thuộc tính — mỗi `v-model:<tên>` ứng với prop `<tên>` và sự kiện `update:<tên>` (bỏ hiểu lầm "qua option model").
 6. **frontend-010** (Bảng Pinia vs Vuex, hàng Action): Pinia action có thể gọi API bất đồng bộ và dùng this để thay đổi state; Vuex mutation đồng bộ, action có thể bất đồng bộ và commit mutation.
 
-Các lỗi chính tả/kiểu đã gỡ: "nội place" → "cơ chế có sẵn trong JavaScript", "biến dem.ref" → "dem.value", "modelModifiers" (loại hiểu lầm, không phải API Vue) đã được thay thế.
+Các lỗi chính tả/kiểu đã gỡ: "nội place" → "cơ chế có sẵn trong JavaScript", "biến dem.ref" → "dem.value"; câu v-model nhiều thuộc tính được viết lại đúng cho Vue 3 (`v-model:ten` ↔ prop `ten` + sự kiện `update:ten`).
 
 Không có thay đổi về cấu trúc/id/mục nào. `node --check js/data/q-frontend.js` và `node scripts/validate.js` → OK; `node scripts/build-light-index.js` chạy (index-light không đổi). `node scripts/check-owned.js tasks/T3617R-review.md` → check-owned: OK.
 
