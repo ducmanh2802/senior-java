@@ -1,6 +1,6 @@
 # T3566 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-06, 12 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-06.json`
 
@@ -42,3 +42,5 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+Đã chuyển 10 khối ASCII thành ~~~flow/~~~seq: api-037 (block 1), api-041 (1), api-042 (1), api-044 (block 4), api-045 (1), api-046 (block 5), api-072 (1), security-022 (1), security-033 (1), security-037 (1). check.js in OK (10 dòng hợp lệ).
+Bỏ qua 2 khối theo quy ước (bảng/layout byte, không phải sơ đồ luồng): security-007 (bảng ví dụ mã XSS Thymeleaf/JSP), security-036 (layout cấu trúc chuỗi bcrypt). Không sửa file js/ nào; chỉ ghi logs/readability/out/ascii-06.json.
