@@ -25,6 +25,9 @@
       // GENERATED cross-links question ↔ lesson ↔ lab/bug/project (scripts/build-related-index.js), window.RELATED.
       // Awaited by learn/labs/bugs; #/bank loads it lazily when an answer is opened (keeps the bank route light).
       related: ['related-index.js'],
+      // GENERATED first-added day per question id (scripts/build-added-dates.js), window.ADDED; ~40 KB (10 KB gzip).
+      // Powers the bank's "Mới thêm" filter/badge and the dashboard's new-questions line.
+      added: ['added-dates.js'],
       search: ['search-index.js'],
       questions: ['q-java.js', 'q-kotlin.js', 'q-concurrency-jvm.js', 'q-spring-data.js', 'q-sql.js', 'q-api.js',
         'q-security.js', 'q-microservices.js', 'q-system-design.js', 'q-scenario.js', 'q-banking.js', 'q-aws.js', 'q-ai.js',
@@ -72,9 +75,9 @@
       // dashboard: SRS due list + stats, next lesson, today's plan, interview plan — all from the light index via
       // App.lite()/App.stats()/App.dueItems(); full text loads when the user opens an item (bank/flash/learn…)
       // Also needs roadmapdata for the 26-week plan progress and pathdata for the learning path (next lesson, core set)
-      dashboard: ['index', 'roadmapdata', 'pathdata'],
+      dashboard: ['index', 'roadmapdata', 'pathdata', 'added'],
       roadmap: ['index', 'roadmapdata'],
-      bank: ['index'],
+      bank: ['index', 'added'],
       flash: ['index'],
       quiz: ['index'],                                        // setup from the light index; the view awaits 'quiz' on start
       exam: ['index', 'exams'],                               // pick screen from the light index; the view awaits 'quiz' for the rest

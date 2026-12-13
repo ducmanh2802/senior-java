@@ -205,3 +205,6 @@
 .view-bank .bank-xlabel { font-weight: 600; font-size: .92rem; color: var(--accent); white-space: nowrap; }
 .view-bank .bank-xlink { max-width: 100%; white-space: normal; text-align: left; text-decoration: none; overflow-wrap: anywhere; }
 .view-bank .bank-xlink .badge { flex: none; }
+
+/* "Mới" badge: question added in the last 14 days (window.ADDED) */
+.view-bank .bank-new { background: var(--accent-soft); color: var(--accent); }

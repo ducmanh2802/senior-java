@@ -85,6 +85,7 @@ if (require.main === module) {
     console.log(OUT_NAME + ' OK (' + Buffer.byteLength(text) + ' bytes).');
   } else {
     fs.writeFileSync(OUT, text);
+    try { require('./build-added-dates.js').update(); } catch (e) { console.error('build-added-dates: ' + e.message); }   // incremental first-added days (js/data/added-dates.js)
     console.log('Đã ghi js/data/' + OUT_NAME + ' (' + (Buffer.byteLength(text) / 1024).toFixed(1) + ' KB).');
   }
 }

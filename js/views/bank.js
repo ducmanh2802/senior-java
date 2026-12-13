@@ -38,6 +38,7 @@
       'bank.aiWait': 'AI đang chấm…',
       'bank.hiddenAnswerTitle': 'Ẩn đáp án cho tới khi tự trả lời',
       'bank.coreFilter': '⭐ Câu lõi',
+      'bank.new': 'Mới thêm', 'bank.newBadge': 'Mới', 'bank.newTitle': 'Thêm trong 14 ngày qua',
       'bank.coreBadge': '⭐ lõi',
       'bank.coreEmpty': 'Chưa có câu lõi',
     },
@@ -53,6 +54,7 @@
       'bank.statusFilterAria': 'Filter by status',
       'bank.all': 'All', 'bank.due': 'Due for review', 'bank.unseen': 'Not studied', 'bank.unknown': 'Don\'t know', 'bank.review': 'Review', 'bank.known': 'Known', 'bank.bookmarked': 'Bookmarked',
       'bank.coreFilter': '⭐ Core set',
+      'bank.new': 'New', 'bank.newBadge': 'New', 'bank.newTitle': 'Added in the last 14 days',
       'bank.coreBadge': '⭐ core',
       'bank.coreEmpty': 'No core questions yet',
       'bank.dueLabel': 'review:', 'bank.topicAll': 'All',
@@ -94,7 +96,9 @@
     { id: 'review', label: 'review' },
     { id: 'known', label: 'known' },
     { id: 'bookmarked', label: 'bookmarked' },
+    { id: 'new', label: 'new' },   // thêm trong NEW_DAYS ngày qua (window.ADDED, js/data/added-dates.js), mới nhất trước
   ];
+  const NEW_DAYS = 14;
   const GRADES = [
     { id: 'known', label: 'gradeKnown', cls: 'ok' },
     { id: 'review', label: 'gradeReview', cls: 'warn' },
@@ -204,6 +208,24 @@
     return coreSet;
   }
 
+  // id -> ngày thêm 'YYYY-MM-DD' dựng một lần từ window.ADDED (nhóm 'added'); rỗng nếu chưa nạp.
+  let addedMap = null;
+  let addedSrc = null;
+  function addedDay(id) {
+    const src = window.ADDED;
+    if (addedSrc !== src) {
+      addedSrc = src; addedMap = {};
+      Object.keys(src || {}).forEach(d => String(src[d]).split(' ').forEach(i => { if (i) addedMap[i] = d; }));
+    }
+    return addedMap[id] || '';
+  }
+  function newCutoff() { return App.dayKey(Date.now() - NEW_DAYS * App.DAY); }
+  function isNew(id) { const d = addedDay(id); return !!d && d >= newCutoff(); }
+  /** Số câu mới thêm trong chủ đề đang chọn (hoặc tổng nếu "Tất cả"). */
+  function newCount() {
+    return mergedQuestions().filter(x => (S.topic === 'all' || x.topic === S.topic) && isNew(x.id)).length;
+  }
+
   /** Câu hỏi có tag 'core' (bộ câu lõi cho 6 tháng ôn). */
   function isCore(q) {
     if ((q.tags || []).indexOf('core') !== -1) return true;
@@ -230,7 +252,8 @@
       if (S.level !== 'all' && x.level !== S.level) return false;
       if (S.status !== 'all') {
         const s = App.store.getStatus(x.id);
-        if (S.status === 'bookmarked') { if (!App.store.isBookmarked(x.id)) return false; }
+        if (S.status === 'new') { if (!isNew(x.id)) return false; }
+        else if (S.status === 'bookmarked') { if (!App.store.isBookmarked(x.id)) return false; }
         else if (S.status === 'unseen') { if (s) return false; }
         else if (S.status === 'due') { if (!App.store.isDue(x.id)) return false; }
         else if (s !== S.status) return false;
@@ -241,6 +264,7 @@
       }
       return true;
     });
+    if (S.status === 'new') out.sort((a, b) => (addedDay(b.id) < addedDay(a.id) ? -1 : addedDay(b.id) > addedDay(a.id) ? 1 : 0));   // mới nhất trước (sort ổn định)
     if (S.core) return out.filter(isCore);
     return out;
   }
@@ -282,6 +306,7 @@
   function headHtml(q, idx) {
     const due = dueText(q.id);
     const coreBadge = isCore(q) ? '<span class="badge">' + App.t('bank.coreBadge') + '</span>' : '';
+    const newBadge = isNew(q.id) ? '<span class="badge bank-new" title="' + esc(App.t('bank.newTitle')) + '">' + esc(App.t('bank.newBadge')) + '</span>' : '';
     // Câu chưa nạp (bản light chỉ có id/topic/level) -> hiện trạng thái tải thay vì để trống.
     const qText = q.q
       ? App.md(q.q)
@@ -289,7 +314,7 @@
     return '<div class="bank-head">' +
       '<span class="bank-idx">' + idx + '</span>' +
       '<span class="bank-q"' + (q.lang === 'en' ? ' lang="en"' : '') + '>' + qText + '</span>' +
-      '<span class="bank-meta">' + topicBadge(q) + levelBadge(q) + statusDot(q.id) + coreBadge +
+      '<span class="bank-meta">' + topicBadge(q) + levelBadge(q) + statusDot(q.id) + coreBadge + newBadge +
         (due ? '<span class="small muted bank-due">ôn lại: ' + due + '</span>' : '') +
       '</span>' +
       bookmarkBtn(q.id) +
@@ -429,7 +454,7 @@
   function statusChips() {
     const chips = STATUS_CHIPS.map(s => '<button type="button" class="chip' + (S.status === s.id ? ' active' : '') +
       '" data-status="' + esc(s.id) + '" aria-pressed="' + (S.status === s.id ? 'true' : 'false') + '">' +
-      esc(App.t('bank.' + s.label)) + '</button>').join('');
+      esc(App.t('bank.' + s.label)) + (s.id === 'new' ? ' (' + newCount() + ')' : '') + '</button>').join('');
     const coreChip = '<button type="button" class="chip chip-core' + (S.core ? ' active' : '') +
       '" data-core="true" aria-pressed="' + (S.core ? 'true' : 'false') + '">' +
       esc(App.t('bank.coreFilter')) + ' (' + coreCount() + ')</button>';
@@ -1090,6 +1115,8 @@
         if (saved.core !== undefined) S.core = !!saved.core;
         if (S.q === '' && saved.q) S.q = saved.q;
       }
+      // #/bank/new: chip "Mới thêm" (mọi chủ đề, mới nhất trước); ghi đè bộ lọc đã lưu
+      if (topicParam === 'new') { S.topic = 'all'; S.status = 'new'; S.core = false; }
 
       const all = filtered();
       const head =

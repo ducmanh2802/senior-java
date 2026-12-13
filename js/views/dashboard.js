@@ -7,6 +7,7 @@
     vi: {
       'dash.title': 'Tổng quan',
       'dash.reviewAll': 'Ôn tập hôm nay: {n} mục đến hạn',
+      'dash.newQs': 'Có {n} câu hỏi mới trong 14 ngày qua',
       'dash.morning': 'Chào buổi sáng', 'dash.afternoon': 'Chào buổi chiều', 'dash.evening': 'Chào buổi tối',
       'dash.daysLeft': 'Còn {n} ngày tới buổi phỏng vấn',
       'dash.daysLeftAt': 'Còn {n} ngày tới buổi phỏng vấn {company}',
@@ -149,6 +150,7 @@
     en: {
       'dash.title': 'Home',
       'dash.reviewAll': 'Review today: {n} due',
+      'dash.newQs': '{n} new questions in the last 14 days',
       'dash.morning': 'Good morning', 'dash.afternoon': 'Good afternoon', 'dash.evening': 'Good evening',
       'dash.daysLeft': '{n} days until your interview',
       'dash.daysLeftAt': '{n} days until your {company} interview',
@@ -861,6 +863,19 @@
     return n ? '<p class="db-today-more small"><a href="#/review">🔁 ' + App.esc(tr('reviewAll', { n })) + ' →</a></p>' : '';
   }
 
+  /** Số câu hỏi thêm trong 14 ngày qua (window.ADDED, js/data/added-dates.js; nhóm 'added' nạp cùng route). */
+  function newQuestionCount() {
+    const A = window.ADDED; if (!A) return 0;
+    const cut = App.dayKey(Date.now() - 14 * App.DAY);
+    let n = 0;
+    Object.keys(A).forEach(d => { if (d >= cut) n += String(A[d]).split(' ').filter(Boolean).length; });
+    return n;
+  }
+  function newLine() {
+    const n = newQuestionCount();
+    return n ? '<p class="db-today-more small"><a href="#/bank/new">🆕 ' + App.esc(tr('newQs', { n })) + ' →</a></p>' : '';
+  }
+
   function todayHtml(pomo, menuOpen) {
     const src = currentSource();
     const d = todayData(src);
@@ -934,6 +949,7 @@
       (rows.length && !open.length && !d.week ? '<p class="db-celebrate">' + tr('missionDone') + '</p>' : '') +
       (d.more ? '<p class="db-today-more small"><a href="' + App.esc(d.more.href) + '">' + App.esc(d.more.label) + ' →</a></p>' : '') +
       reviewLine() +
+      newLine() +
       core +
       '<div class="db-today-foot">' +
         '<span class="db-src small"><span class="db-dim-i">' + tr('srcLabel') + ':</span> <b>' + App.esc(srcName(src)) + '</b> · ' +

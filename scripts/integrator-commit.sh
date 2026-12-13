@@ -27,7 +27,7 @@ for attempt in 1 2 3 4 5; do
   done
   git checkout-index -a --prefix="$tmp/"
   (cd "$tmp" && node scripts/build-light-index.js >/dev/null 2>&1; [ -f scripts/build-related-index.js ] && node scripts/build-related-index.js >/dev/null 2>&1)
-  for f in js/data/index-light.js js/data/related-index.js; do
+  for f in js/data/index-light.js js/data/related-index.js js/data/added-dates.js; do
     [ -f "$tmp/$f" ] && git update-index --add --cacheinfo "100644,$(git hash-object -w "$tmp/$f"),$f"
   done
   out=$(cd "$tmp" && node scripts/validate.js 2>&1); rc=$?
@@ -38,7 +38,7 @@ for attempt in 1 2 3 4 5; do
   commit=$(printf '%s\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' "$msg" | git commit-tree "$tree" -p "$head")
   if git update-ref refs/heads/content "$commit" "$head" 2>/dev/null; then
     # keep the shared index/worktree view consistent for the committed paths only (other files untouched)
-    git reset -q -- "${paths[@]}" js/data/index-light.js js/data/related-index.js 2>/dev/null
+    git reset -q -- "${paths[@]}" js/data/index-light.js js/data/related-index.js js/data/added-dates.js 2>/dev/null
     git push -q origin "$commit":content "$commit":main && echo "integrator-commit: $(git log -1 --format='%h %s' "$commit")" || exit 1
     # autopilot's next stamp pins this push (origin/main): warm jsDelivr for it, as autopilot does after its own pushes
     (nohup scripts/warm-cdn.sh "$commit" >> logs-runner.txt 2>&1 &)
