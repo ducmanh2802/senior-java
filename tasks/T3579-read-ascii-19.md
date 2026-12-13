@@ -1,6 +1,6 @@
 # T3579 — Đổi sơ đồ ASCII trong đáp án thành sơ đồ SVG (lô ascii-19, 9 câu)
 
-Status: TODO
+Status: DONE
 Agent: kilo
 Owns: `logs/readability/out/ascii-19.json`
 
@@ -42,3 +42,16 @@ max -> reject[Rejection policy]: không
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, ghi vào Notes số mục đã làm và số mục bỏ qua (kèm lý do ngắn).
 
 ## Notes
+
+- Đã làm 6/9 mục, ghi vào `logs/readability/out/ascii-19.json`, `node scripts/readability/check.js logs/readability/out/ascii-19.json` in `OK — 6 dòng hợp lệ`:
+  - `remote-061` block 1 → `~~~seq` IDOR (1001 OK, đổi ID 1002 lộ đơn của B, kèm note cách kiểm tra chủ sở hữu).
+  - `remote-063` block 2 → `~~~flow` chống đơn trùng bằng idempotency key (nhánh key đã tồn tại trả kết quả cũ; transaction trừ tồn theo `qty >= 1`, rollback khi âm).
+  - `frontend-017` block 1 → `~~~seq` CORS preflight OPTIONS trước GET thật.
+  - `osnet-011` block 1 → `~~~flow` so sánh 3 mức RTT (TLS 1.2: 2, TLS 1.3: 1, 0-RTT: 0 cho data) kèm cảnh báo replay cho Early Data.
+  - `osnet-018` block 1 → `~~~flow` L4 chọn Pod A theo 4-tuple, 3 stream gRPC dồn vào Pod A, Pod B/C/D rảnh.
+  - `osnet-036` block 1 → `~~~flow` hai nhánh không TFO (chờ 1 RTT mới gửi GET) và có TFO cookie (SYN kèm cookie và GET).
+- Bỏ qua 3/9 mục:
+  - `frontend-014`: cả 2 block là code Vue (template Card/slot và DataTable scoped slot); đổi thành sơ đồ sẽ mất code người học cần đọc.
+  - `frontend-015`: cả 2 block là code Vue (Suspense và Teleport); lý do tương tự frontend-014.
+  - `frontend-025` block 5: cây thư mục i18n dạng layout text, đọc tốt nguyên trạng và chú thích load ngay/lazy nằm ngay trên từng dòng; vẽ flow cây thư mục không tăng giá trị.
+- Mọi nhãn node/mũi tên ≤ 40 ký tự, nhãn seq ≤ 60 ký tự, `why` ≤ 80 ký tự; không sửa file nào trong `js/`.
