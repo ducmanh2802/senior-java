@@ -751,6 +751,21 @@ Lưu ý: {{Random}} thread-safe (seed nằm trong một {{AtomicLong}} cập nh�
 ### Một harness tối giản
 Harness chỉ cần ba việc: sinh input theo seed, chạy property, và bọc lỗi kèm ngữ cảnh:
 
+~~~flow
+title: Vòng đời một harness PBT có seed cố định
+dir: TB
+seed[Seed gốc cố định, ví dụ 42] -> trial[Trial k dùng Random(seed cộng k)]
+trial -> gen[Sinh a và b, gồm cả rỗng và biên]
+gen -> chk{Đã sắp xếp và đủ đa tập phần tử?}
+chk -> nxt[Trial tiếp theo]: đúng
+nxt -> edge{Đủ số trial chưa?}
+edge -> trial: chưa
+edge -> done((Harness xanh)): đủ
+chk -> fail[Báo counterexample, seed và trial]: sai
+fail -> reg[Thêm example test cố định rồi sửa code]
+~~~
+Cùng một seed luôn sinh cùng một chuỗi input, nên khi property sai bạn chạy lại đúng case đó bằng seed và số trial trong thông báo lỗi.
+
 ~~~java
 static void check(String name, long seed, int trials, Consumer<Random> property) {
     if (trials <= 0) throw new IllegalArgumentException("trials must be positive");
@@ -1674,6 +1689,20 @@ Code legacy thường không có test. Khi phải sửa, bạn không biết s�
 ### Cơ chế từng bước
 Characterization test hoạt động theo quy trình 5 bước, mỗi bước giải quyết một rủi ro cụ thể:
 
+~~~flow
+title: Năm bước chụp golden master rồi refactor an toàn
+dir: TB
+b1[1 Chọn seam quan sát được] -> b2[2 Thu input đại diện]
+b2 -> b3[3 Chạy legacy, lưu golden master]
+b3 -> b4[4 Refactor nhỏ, giữ nguyên signature]
+b4 -> b5{Output mới khớp golden master?}
+b5 -> ok((An toàn, commit refactor)): khớp hệt
+b5 -> tri{Khác do chuẩn hoá hay khác thật?}: khác
+tri -> nrm[Sửa normalizer, giữ golden master cũ]: chuẩn hoá
+tri -> real[Bug fix có chủ đích hay regression?]: khác thật
+~~~
+Golden master chụp cả bug của code cũ: khác thật phải được quyết định rõ là sửa bug có ghi lý do, hay là regression phải sửa code mới.
+
 **Bước 1: Xác định ranh vực (seam) để quan sát**
 Trước khi viết test, bạn phải chọn *đâu* là output quan sát được. Với hàm thuần, đó là giá trị trả về. Với service có side-effect, đó có thể là: record ghi vào DB, message đẩy lên Kafka, email gửi đi, file ghi ra đĩa, hoặc log audit. **VÌ SAO:** Nếu quan sát sai ranh vực, bạn sẽ bỏ sót hành vi quan trọng (ví dụ: hàm trả về đúng nhưng quên publish event). Chọn ranh vực dựa trên *hợp đồng nghiệp vụ* chứ không phải chi tiết implement.
 
@@ -1857,6 +1886,19 @@ Bây giờ chạy 300 ví dụ nhỏ dần, vẫn sai: còn {{a = []}}, {{b = [7
 
 ### Thuật toán shrink đơn giản nhất: bỏ một phần tử
 Với danh sách, "nhỏ hơn" có nghĩa rất tự nhiên: **ít phần tử hơn**. Thuật toán tham lam (greedy — chọn bước tốt trước mắt, không quay lui):
+
+~~~flow
+title: Shrink tham lam: bỏ một phần tử, còn sai thì giữ
+dir: TB
+bad[Phản ví dụ gốc, vẫn vi phạm] -> try1[Thử bỏ phần tử ở vị trí i]
+try1 -> v{Ứng viên vẫn vi phạm?}
+v -> keep[Chấp nhận ứng viên nhỏ hơn]: có
+keep -> try1: quay lại từ đầu
+v -> nxt2{Còn vị trí chưa thử?}: không
+nxt2 -> try1: còn, thử vị trí kế
+nxt2 -> fin((Case tối giản hiện tại)): hết
+~~~
+Chỉ khi thử hết mọi vị trí mà không bỏ được phần tử nào nữa, vòng lặp mới dừng và trả về case tối giản theo hướng bỏ phần tử.
 
 ~~~java
 static List<Integer> shrink(List<Integer> bad, Predicate<List<Integer>> property) {
@@ -2693,6 +2735,17 @@ Test verify: {{events.size() == 1}}, {{events.get(0).topic().equals("order.creat
 ### So sánh ba cách trong một service
 Xét {{OrderService}} đặt hàng: gọi {{PaymentGateway}} (stub), lưu {{OrderRepository}} (fake), publish {{OrderCreatedEvent}} (mock).
 
+~~~flow
+title: Chọn test double theo tính chất của phụ thuộc
+dir: TB
+dep[Một phụ thuộc của service] -> q1{Có trạng thái đọc ghi không?}
+q1 -> fake[Fake in-memory: test cả chuỗi đọc ghi]: có
+q1 -> q2{Chỉ cần trả dữ liệu đầu vào?}: không
+q2 -> stub[Stub: trả kịch bản theo orderId]: có
+q2 -> mock[Mock: ghi lại để verify payload]: không
+~~~
+Repository có trạng thái nên dùng fake, gateway chỉ cung cấp dữ liệu nên dùng stub, publisher có tác dụng phụ không đọc lại được nên dùng mock để verify.
+
 ~~~java
 class OrderService {
     private final OrderRepository repo;
@@ -3190,6 +3243,17 @@ Hệ thống auth thường có hai loại token:
 - {{Refresh token}}: sống dài (7–30 ngày), dùng để cấp access token mới. Có {{sliding expiry}}: mỗi lần dùng refresh token, hạn được gia hạn thêm một khoảng (ví dụ +7 ngày từ lúc dùng), nhưng không vượt quá max age (30 ngày).
 
 Logic kiểm tra hết hạn cần {{Clock}} để test được sliding behaviour:
+
+~~~flow
+title: Refresh token hợp lệ khi qua cả hai cửa sổ
+dir: TB
+now[Bây giờ lấy từ Clock đã tiêm] -> q1{Đã quá max age 30 ngày?}
+q1 -> exp1((Hết hạn, không gia hạn nữa)): có
+q1 -> q2{Còn trong 7 ngày từ lần dùng cuối?}: không
+q2 -> ok((Cấp access token mới)): có
+q2 -> exp2((Hết hạn vì không dùng)): không
+~~~
+Mỗi lần dùng hợp lệ lại đẩy mốc trượt từ lastUsedAt thêm 7 ngày, nhưng hạn mới không bao giờ vượt trần max age tính từ issuedAt.
 
 ~~~java
 class TokenService {
@@ -3829,6 +3893,18 @@ TokenService svcAfter = new TokenService(afterExpiry, Duration.ofMinutes(30));
 
 ### Biên (boundary) cần test
 Với logic hết hạn, các biên quan trọng:
+
+~~~flow
+title: Ba mốc biên khi kiểm tra hết hạn bằng Clock
+dir: TB
+base[Phát hành tại mốc base] -> exp[Mốc hết hạn bằng base cộng TTL]
+exp -> cmp{Now so với mốc hết hạn?}
+cmp -> valid((Còn hiệu lực)): trước mốc
+cmp -> expired((Hết hạn)): đúng mốc
+cmp -> expired: sau mốc
+~~~
+Clock.fixed đặt now đúng tại từng mốc nên test được cả giây biên, thay vì phải chờ thật hoặc canh Thread.sleep không chính xác.
+
 - **Trước hết hạn** (1 giây trước): token còn hợp lệ.
 - **Đúng thời điểm hết hạn**: tùy quy ước nghiệp vụ; thường coi là hết hạn ({{now >= expiresAt}}). Phải thống nhất rõ.
 - **Sau hết hạn** (1 giây sau): token hết hạn.

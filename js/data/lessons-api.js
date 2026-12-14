@@ -5489,6 +5489,18 @@ Mỗi khách hàng giữ trạng thái: **tokens** (số token hiện có, số 
 2. Nếu **available >= cost**: **tokens = available - cost**, **lastRefill = now**, cho phép.
 3. Ngược lại: giữ **tokens = available** (giữ phần lẻ), **lastRefill = now**, từ chối; **Retry-After = ceil((cost - available) / refillPerSecond * 1000)** mili-giây.
 
+~~~flow
+title: Mỗi request qua token bucket của một khách hàng
+dir: TB
+req[Request tới, kèm cost] -> calc[Tính token nạp, clamp ở capacity]
+calc -> ok{Token khả dụng đủ cost?}
+ok -> allow((Cho qua)): có
+allow -> sub[Trừ cost và cập nhật lastRefill]
+ok -> deny((429 kèm Retry-After)): không
+deny -> keep[Giữ nguyên token lẻ đã nạp dở]
+~~~
+Phần lẻ được giữ lại nên request đến giữa giây không phải chờ đủ một giây, và Retry-After cho biết đúng số mili-giây còn thiếu.
+
 Hai chi tiết dễ sai:
 - **Phải clamp bằng min(capacity, ...)**: nếu không, sau thời gian im lặng token tăng vô hạn → burst khổng lồ lọt qua, phá mục đích bảo vệ.
 - **Dùng số thực cho token**: nếu chỉ dùng số nguyên, request đến giữa giây vẫn phải chờ đủ 1 giây, gây chậm không cần thiết; phần lẻ (ví dụ 0.5 token) phải được giữ lại.
@@ -5865,6 +5877,20 @@ Sắp xếp giảm dần theo {{(createdAt, id)}} (mới nhất trước; {{id}}
 - **Trang trước (prev)**: lấy các bản ghi **mới hơn** mốc: {{createdAt > ct}} hoặc {{createdAt = ct và id > ci}}. {{prevCursor}} = mã hoá của bản ghi cuối trang trước; null nếu không có trang trước.
 
 Cursor là điểm ranh giới riêng: bản ghi đứng đúng tại mốc thuộc về trang vừa qua, nên khi lùi lại thì trang trước trả đầy đủ, còn tiến tiếp từ mốc đó bỏ qua bản ghi ranh giới (đã xem). Đây là cùng hành vi của các cursor phân trang thực tế.
+
+~~~flow
+title: Cursor đi tiếp và lùi từ cùng một mốc
+dir: TB
+cur[Cursor mốc gồm createdAt và id] -> way{Người dùng bấm hướng nào?}
+way -> nxt2[Trang tiếp: khóa nhỏ hơn mốc]: Trang sau
+way -> prv[Trang trước: khóa lớn hơn mốc]: Trang trước
+nxt2 -> pg[Đọc size dòng theo thứ tự giảm dần]
+prv -> pg
+pg -> edge{Đọc đủ size dòng?}
+edge -> nc[Cursor mới cho lần bấm tiếp]: có
+edge -> end1((Cursor null, dừng lại)): không
+~~~
+Id làm tie-breaker khi hai bản ghi cùng createdAt; index trên cặp createdAt, id giúp database nhảy thẳng tới mốc.
 
 ### Mã hoá cursor: Base64 của "id|createdAt"
 1. Tạo chuỗi raw: {{"id|createdAt"}} (dấu {{|}} phân cách, không xuất hiện trong số).
