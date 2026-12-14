@@ -10803,5 +10803,299 @@ Hệ thống chuyển tiền 500M/ngày. Auditor phát hiện 3 bản ghi audit 
     'Outbox pattern cho audit log: at-least-once và idempotency?'
   ],
   tags: ['Audit-Log', 'Tamper-Evident', 'Hash-Chain', 'Merkle', 'WORM', 'S3-Object-Lock', 'KMS', 'GDPR', 'Crypto-Shredding', 'Outbox']
+},
+{
+  id: 'security-132',
+  topic: 'security',
+  level: 'lead',
+  q: 'Back-office ngân hàng dùng luồng maker-checker (nhân viên A tạo yêu cầu, nhân viên B duyệt). Bạn chọn RBAC hay ABAC để phân quyền, và làm gì khi checker không liên lạc được (nghỉ phép, nghỉ việc đột ngột)?',
+  a: `**Tóm tắt:** Phân quyền back-office ngân hàng dùng kết hợp RBAC (vai trò cố định: maker, checker, auditor) và ABAC (điều kiện ngữ cảnh: thời gian, IP, thiết bị). Quy tắc then chốt là "4 mắt": người tạo yêu cầu không được duyệt yêu cầu đó, và một tài khoản không được đồng thời là maker và checker. Khi checker không liên lạc được, dùng break-glass (tài khoản khẩn cấp) có hiệu lực thời hạn, phải được cấp trên phê duyệt và ghi toàn bộ audit.
+
+### RBAC là gì và hoạt động thế nào
+**RBAC (Role-Based Access Control)** là phân quyền dựa trên vai trò, không phải dựa trên từng cá nhân.
+- **Cái gì**: Một user có một hoặc nhiều vai trò (ví dụ MAKER, CHECKER, AUDITOR); mỗi vai trò có một tập quyền (ví dụ MAKER được tạo yêu cầu chuyển tiền, CHECKER được duyệt, AUDITOR chỉ xem log).
+- **Vì sao cần**: Ngân hàng cần phân nhiệm công việc rõ ràng để kiểm soát và báo cáo cho bộ kiểm soát nội bộ.
+- **Hoạt động**: Khi request đến, hệ thống kiểm tra vai trò của user đang đăng nhập và so sánh với quyền yêu cầu của endpoint.
+- **Ví dụ**: {{POST /api/transfers/1/approve}} chỉ cho phép user có vai trò CHECKER (phải là POST vì duyệt là thao tác thay đổi trạng thái, không dùng GET).
+
+### ABAC là gì và khi nào dùng
+**ABAC (Attribute-Based Access Control)** ra quyết định dựa trên thuộc tính, không chỉ vai trò.
+- **Cái gì**: Thuộc tính của người dùng (chức vụ, phòng ban), của tài nguyên (loại tiền, mức độ rủi ro), của môi trường (thời gian, IP, thiết bị) và hành động.
+- **Vì sao cần**: RBAC cứng nhắc khi cần điều kiện như "chỉ được duyệt từ 8h đến 17 giờ", "chỉ từ IP văn phòng" hoặc "không được duyệt yêu cầu mà chính mình đã tạo".
+- **Hoạt động**: Mỗi request được đánh giá theo bộ quy tắc thuộc tính; nếu tất cả điều kiện đúng mới cho phép.
+- **Ví dụ**: CHECKER chỉ được duyệt yêu cầu khi giờ hiện tại nằm trong khoảng [8, 17] và IP đăng nhập trong danh sách văn phòng.
+
+### Kết hợp RBAC và ABAC cho maker-checker
+Dùng RBAC cho vai trò cố định (dễ kiểm tra, dễ báo cáo), kết hợp ABAC cho các điều kiện ngữ cảnh (linh hoạt). Mã Java minh họa:
+
+~~~java
+@Service
+@RequiredArgsConstructor
+public class TransferService {
+    private final TransferRepository repo;
+    private final SecurityUtil securityUtil;
+
+    @PreAuthorize("hasRole('MAKER')")
+    public Transfer create(TransferRequest request) {
+        Transfer t = new Transfer(request);
+        t.setCreatedBy(securityUtil.currentUserId()); // lấy từ principal đã xác thực, không tin trường createdBy trong request
+        t.setStatus(PENDING_APPROVAL); // chờ người khác duyệt
+        return repo.save(t);
+    }
+
+    @PreAuthorize("hasRole('CHECKER') and @transferSecurity.isNotMakerOf(#transferId, @securityUtil.currentUserId())")
+    public void approve(Long transferId) {
+        Transfer t = repo.findById(transferId).orElseThrow();
+        // 4 mắt: không được duyệt yêu cầu của chính mình
+        if (t.getCreatedBy().equals(securityUtil.currentUserId())) {
+            throw new AccessDeniedException("KHONG_DUOC_DUYET_YEU_CAU_CUA_CHINH_MINH");
+        }
+        t.setStatus(APPROVED);
+        repo.save(t);
+    }
 }
+~~~
+
+Lưu ý: @transferSecurity.isNotMakerOf(...) là bean SpEL tuỳ chỉnh, chỉ kiểm tra theo từng yêu cầu (người tạo không được duyệt yêu cầu của mình). Việc không cấp đồng thời hai vai trò MAKER và CHECKER cho một tài khoản là bước cấu hình phân quyền riêng, annotation này không đảm bảo thay được.
+
+### Break-glass khi checker không liên lạc được
+Tình huống: checker nghỉ phép, nghỉ việc đột ngột hoặc bệnh nặng, hàng chục yêu cầu chuyển tiền kẹt vì không ai duyệt.
+- **Break-glass (tài khoản khẩn cấp)**: khi cần, nhân viên gửi yêu cầu kèm lý do; cấp trên (giám đốc phòng hoặc IT bảo mật) phê duyệt; hệ thống cấp tài khoản kèm hiệu lực thời hạn (ví dụ 8 giờ).
+- Sau khi hết hạn, quyền được tự động thu hồi, không để vĩnh viễn.
+- Mọi thao tác qua tài khoản khẩn cấp phải ghi audit chi tiết: ai yêu cầu, khi nào, lý do, yêu cầu nào bị tác động, ai phê duyệt.
+- Không chia sẻ mật khẩu tài khoản khẩn cấp tự do: chỉ lấy qua kho bí mật (vault) theo từng lần kích hoạt, ghi rõ người dùng thực, và xoay mật khẩu ngay sau khi dùng xong.
+
+### SLA escalation
+Nếu checker không xử lý yêu cầu trong khung thời gian quy định (ví dụ 24 giờ), hệ thống tự đẩy yêu cầu lên cấp trên (quản lý của checker) để vận hành không bị kẹt.
+
+### Bảng so sánh RBAC và ABAC
+| Tiêu chí | RBAC | ABAC |
+|---|---|---|
+| Cơ sở phân quyền | Vai trò | Thuộc tính (người dùng, tài nguyên, môi trường, hành động) |
+| Linh hoạt | Thấp: mỗi tổ hợp mới cần tạo role mới | Cao: thêm điều kiện mà không tạo role mới |
+| Dễ kiểm tra | Dễ: danh sách role/quyền rõ ràng | Khó hơn: phải đánh giá nhiều thuộc tính |
+| Hiệu năng | Nhanh: tra vai trò của user | Hơi chậm chạp: đánh giá điều kiện mỗi request |
+| Dùng khi | Vai trò cố định, ít thay đổi | Cần điều kiện ngữ cảnh (thời gian, IP, thiết bị) |
+
+### Pitfall production
+- Break-glass bị lạm dụng: nhân viên dùng liên tục thay vì quy trình thông thường → cần báo cáo và giới hạn số lần kích hoạt.
+- Thiếu audit: mọi thao tác break-glass phải ghi log để bộ kiểm soát nội bộ xem xét sau này.
+- Không thu hồi tự động: tài khoản khẩn cấp bị lãng quên thành lỗ hổng vĩnh viễn.
+- Một tài khoản hai vai trò: MAKER và CHECKER cùng nhau vi phạm phân nhiệm công việc, khó chống gian lận nội bộ.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một phòng thanh toán ngân hàng có 4 checker. Một tuần có 2 người nghỉ phép, 1 người nghỉ việc, chỉ còn 1 checker xử lý hơn 200 yêu cầu/ngày. Thời gian chờ duyệt trung bình tăng lên 36 giờ, khách hàng doanh nghiệp phàn nàn thanh toán lệ hoãn.
+- **Điều tra**: Kiểm tra log không có quy trình break-glass, không có escalation, và phát hiện một tài khoản test vẫn đồng thời có quyền MAKER và CHECKER từ lúc triển khai ban đầu.
+- **Nguyên nhân gốc**: Phân quyền chỉ dùng RBAC cứng, không có dự phòng khi người duyệt vắng mặt, và không kiểm tra phân nhiệm công việc trước khi đưa ra production.
+- **Cách xử lý**: (1) bổ sung ABAC điều kiện thời gian và IP; (2) triển khai break-glass hiệu lực 8 giờ, phê duyệt cấp trên, tự thu hồi; (3) SLA escalation 24 giờ đẩy yêu cầu lên cấp trên; (4) rà soát toàn bộ tài khoản, phát hiện 3 tài khoản vi phạm MAKER/CHECKER cùng roles và thu quyền.
+- **Kết quả đo được**: Thời gian chờ duyệt giảm từ 36 giờ xuống dưới 4 giờ; trong 90 ngày sau không còn yêu cầu kẹt do người duyệt vắng mặt.
+
+### Trả lời mẫu khi phỏng vấn
+"Với luồng maker-checker của back-office ngân hàng, em kết hợp RBAC và ABAC: RBAC gán vai trò cố định (MAKER tạo yêu cầu, CHECKER duyệt, AUDITOR xem log) để dễ kiểm tra và báo cáo theo quy định ngân hàng; ABAC bổ sung điều kiện ngữ cảnh như chỉ được duyệt trong giờ làm việc, từ IP văn phòng và trên thiết bị được tin cậy. Then chốt là quy tắc 4 mắt: người tạo không được duyệt yêu cầu đó, và một tài khoản không được đồng thời là MAKER và CHECKER. Khi checker không liên lạc được, em dùng break-glass: cấp tài khoản khẩn cấp có hiệu lực thời hạn (ví dụ 8 giờ), phải được cấp trên phê duyệt, tự thu hồi khi hết hạn và ghi toàn bộ audit. Kèm SLA escalation: nếu yêu cầu không được xử lý trong 24 giờ, tự đẩy lên cấp trên. Em đã ứng dụng mô hình này giúp thời gian chờ duyệt giảm từ hơn một ngày xuống dưới 4 giờ, đồng thời phát hiện và thu quyền 3 tài khoản vi phạm phân nhiệm công việc."
+
+> Senior tip: break-glass không phải là "đường thoát nhanh" để bỏ qua quy trình. Mỗi lần kích hoạt phải được cấp trên phê duyệt, ghi audit đầy đủ (ai, khi nào, lý do, yêu cầu nào), tự thu hồi sau thời gian ngắn và báo cáo định kỳ cho đội bảo mật. Nếu break-glass được dùng thường xuyên, đó là dấu hiệu quy trình maker-checker đang kẹt và cần xem lại số lượng checker."`,
+
+  follow: [
+    'Khi nào nên dùng ABAC thay vì RBAC duy nhất, và chi phí thêm là gì?',
+    'Làm sao ngăn break-glass bị lạm dụng thành đường thoát bỏ qua quy trình maker-checker?',
+    'Phân nhiệm công việc trong ngân hàng kiểm tra thế nào trên code và trên production?'
+  ],
+  tags: ['RBAC', 'ABAC', 'Maker-checker', 'Break-glass', 'SoD']
+},
+{
+  id: 'security-133',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bạn cần bảo vệ số CCCD và số điện thoại của khách hàng ngân hàng: vừa mã hoá ở mức cột trong database, vừa hiển thị khác nhau theo vai trò người gọi (nhân viên giao dịch thấy mã hóa, compliance thấy đầy đủ), đồng thời vẫn phải tra cứu được theo số CCCD/điện thoại. Bạn thiết kế thế nào?',
+  a: `**Tóm tắt:** Mã hoá cột dữ liệu cá nhân (CCCD, số điện thoại) bằng envelope encryption: khóa dữ liệu (DEK) mã hoá dữ liệu, khóa mã hoá khóa (KEK) mã hoá DEK, KEK do AWS KMS / HashiCorp Vault giữ và không xuất ra ngoài. Khi xuất ra API, masking động theo vai trò: nhân viên giao dịch thấy ***1234, compliance và auditor thấy đầy đủ, hệ thống chỉ ghi HMAC có khóa của CCCD vào log (không ghi hash trần, vì CCCD ít entropy nên hash trần dễ bị dò ngược bằng cách thử mọi số hợp lệ). Để vẫn tra cứu được theo CCCD/điện thoại, dùng mã hoá xác định (deterministic encryption) hoặc hash khóa (HMAC) làm chỉ mục tra cứu, không lưu plaintext.
+
+### Các thuật ngữ cần biết
+- **PII (Personally Identifiable Information)**: dữ liệu nhận dạng cá nhân (họ tên, CCCD, số điện thoại, địa chỉ). Ví dụ đời thường: như CCCD trong cuộc sống, chỉ người có quyền mới được xem.
+- **Mã hoá cột (column encryption)**: mã hoá từng cột nhạy cảm trong bảng thay vì mã hoá toàn bộ database.
+- **Envelope encryption**: mã hoá dữ liệu bằng một khóa dữ liệu (DEK), rồi mã hoá DEK bằng một khóa khác (KEK). Ví dụ đời thường: dữ liệu bỏ trong phong bì khoá bằng chìa khóa DEK; chìa khóa DEK đó lại bỏ vào hộp sắt khoá bằng chìa khóa KEK do KMS giữ.
+- **DEK / KEK**: DEK trực tiếp mã hoá dữ liệu, khác nhau cho từng cột/từng khách hàng; KEK mã hoá DEK, quản lý tập trung tại KMS/Vault.
+- **Deterministic encryption (mã hoá xác định)**: cùng plaintext và cùng khóa → cùng ciphertext, cho phép WHERE trên cột mã hoá.
+- **Dynamic data masking (masking động)**: hiển thị dữ liệu khác nhau tùy người gọi, dữ liệu trong DB không đổi.
+- **Hash khóa (HMAC keyed hash)**: băm giá trị kèm khóa bí mật, dùng làm chỉ mục tra cứu mà không cần mã hoá ngược.
+
+### Mã hoá cột theo envelope encryption (bước bước)
+Bước 1: Ứng dụng sinh DEK ngẫu nhiên (AES-256) cho từng cột/mỗi khách hàng.
+Bước 2: Mã hoá giá trị PII bằng DEK (AES-GCM, có IV ngẫu nhiên).
+Bước 3: Gọi AWS KMS / HashiCorp Vault để mã hoá (bọc) DEK bằng KEK — ví dụ API GenerateDataKey của KMS trả về DEK dạng plaintext (chỉ giữ trong bộ nhớ rồi xoá ngay) cùng bản DEK đã mã hoá; KEK không rời khỏi KMS/Vault, ứng dụng không tự cầm KEK để mã hoá RSA-OAEP thủ công.
+Bước 4: Lưu cột dữ liệu đã mã hoá và cột DEK đã mã hoá. Giải mã: gửi bản DEK đã mã hoá cho KMS/Vault qua API Decrypt để lấy lại DEK, rồi dùng DEK giải mã dữ liệu.
+- Vì sao: một DEK bị lộ chỉ ảnh hưởng một phần dữ liệu; xoay KEK chỉ cần mã hoá lại các DEK (nhỏ), không cần mã hoá lại toàn bộ dữ liệu lớn.
+
+### Masking động theo vai trò khi xuất API
+Cùng hàng trong DB, xuất khác nhau:
+- NHAN_VIEN_GIAO_DICH: CCCD hiển thị ***1234 (mask).
+- COMPLIANCE / AUDITOR: thấy đầy đủ.
+- LOG hệ thống: chỉ ghi HMAC có khóa của CCCD (để đối chiếu khi tra log), không ghi hash trần và tuyệt đối không ghi plaintext.
+
+~~~java
+@Component
+public class CustomerDtoConverter implements Converter<Customer, CustomerDto> {
+    private final ColumnEncryptionService encryption;
+    private final SecurityUtil securityUtil;
+
+    @Override
+    public CustomerDto convert(Customer src) {
+        CustomerDto dto = new CustomerDto();
+        dto.setId(src.getId());
+        dto.setFullName(src.getFullName());
+        String role = securityUtil.currentRole();
+        String cccd = encryption.decrypt(src.getEncryptedCccd()); // giải mã từ DEK/KEK
+        if ("COMPLIANCE".equals(role) || "AUDITOR".equals(role)) {
+            dto.setCccd(cccd); // đầy đủ, chỉ vai trò được phép
+        } else {
+            dto.setCccd(mask(cccd)); // ***1234
+        }
+        // KHÔNG đưa hash/HMAC của CCCD vào DTO trả cho client; khi cần đối chiếu log thì ghi HMAC có khóa, không ghi plaintext
+        return dto;
+    }
+
+    private String mask(String cccd) {
+        if (cccd == null || cccd.length() < 4) {
+            return "****";
+        }
+        return "***" + cccd.substring(cccd.length() - 4);
+    }
+}
+~~~
+
+Lưu ý: giải mã chỉ xảy ra khi xuất ra API, dữ liệu trong DB vẫn mã hoá. Không gọi decrypt trong log hay trong câu query nếu không cần.
+
+### Tra cứu theo CCCD / số điện thoại trên dữ liệu đã mã hoá
+Vì AES-GCM với IV ngẫu nhiên cho ciphertext khác nhau mỗi lần, không dùng WHERE cccd_encrypted = ? được. Giải pháp:
+- **Mã hoá xác định (deterministic encryption)**: cùng plaintext → cùng ciphertext, cho phép WHERE. Rủi ro: kẻ tấn công liệt kê mọi CCCD hợp lệ, mã hoá thử từng giá trị và đối chiếu với ciphertext vì bản mã cố định.
+- **Hash khóa (HMAC)**: lưu HMAC(KEY_TRA_CUU, cccd) trong cột chỉ mục. Khi tra cứu, tính HMAC của giá trị nhập vào và so sánh. Không thể đảo ngược để lấy CCCD nếu không có KEY_TRA_CUU.
+- Không dùng salt trên cột cần tra cứu (salt khác nhau → hash khác nhau → không tra cứu được).
+
+### Bảng so sánh
+| Phương án | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Mã hoá ngẫu nhiên (AES-GCM, IV ngẫu nhiên) | An toàn nhất, mỗi lần mã hoá khác nhau | Không tra cứu trực tiếp trên cột |
+| Deterministic encryption | Tra cứu được bằng WHERE | Rủi ro tần suất phân bố, dò giá trị phổ biến |
+| HMAC chỉ mục | Tra cứu được, không đảo ngược được | Cần quản lý thêm khóa chỉ mục, không tìm được khoảng |
+| Masking động ở API | Dữ liệu DB không đổi, hiển thị linh hoạt | Cần kiểm soát vai trò ở mỗi điểm xuất ra API |
+
+### Pitfall production
+- Lưu KEK cùng chỗ với dữ liệu mã hoá (cùng database) → kẻ tấn công xâm nhập database có cả khóa và dữ liệu.
+- Quên mã hoá bản sao, bản backup và log → plaintext rò rỉ ở nơi khác.
+- Ghi toàn bộ object vào log (logger in JSON toàn bộ đối tượng Customer) → PII rò rỉ vào log.
+- Tra cứu chậm trên cột mã hoá lớn nếu không có chỉ mục HMAC.
+- Khóa bị lộ cùng dữ liệu do quản lý kém (hard-code trong code, lưu trong config repo gửi lên repo).
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một ứng dụng internet banking lưu CCCD dạng plaintext trong cột customer_id_number. Đội bảo mật phát hiện một nhân viên support có thể xuất toàn bộ danh sách CCCD từ màn hình hỗ trợ, và log hệ thống ghi đầy đủ CCCD mỗi khi khách hàng gọi API cập nhật hồ sơ.
+- **Điều tra**: Kiểm tra database thấy cột lưu plaintext, kiểm tra log thấy câu logger in toàn bộ đối tượng Customer bao gồm CCCD và số điện thoại.
+- **Nguyên nhân gốc**: Không mã hoá cột nhạy cảm, không masking theo vai trò, log không được lọc PII.
+- **Cách xử lý**: (1) mã hoá cột CCCD, số điện thoại bằng envelope encryption (DEK/KEK, KMS); (2) masking động ở API theo vai trò (nhân viên support thấy ***1234, compliance thấy đầy đủ); (3) log chỉ ghi HMAC có khóa của CCCD; (4) cột chỉ mục HMAC để tra cứu khách hàng khi nhân viên tra cứu; (5) quét toàn bộ code và log lịch sử, xóa log chứa plaintext.
+- **Kết quả đo được**: Không còn plaintext PII trong database hoạt động và log; 100% truy xuất PII qua API được kiểm soát theo vai trò; thời gian tra cứu theo mã chỉ mục HMAC dưới 50 ms trên hơn 1 triệu bản ghi.
+
+### Trả lời mẫu khi phỏng vấn
+"Để bảo vệ CCCD và số điện thoại, em dùng envelope encryption ở mức cột: dữ liệu được mã hoá bằng DEK (AES-GCM), DEK được mã hoá bằng KEK lưu tại AWS KMS hoặc HashiCorp Vault, không lưu cùng database. Khi xuất API, em áp dụng masking động theo vai trò: nhân viên giao dịch thấy CCCD dạng ***1234, compliance và auditor thấy đầy đủ, còn hệ thống chỉ ghi HMAC có khóa vào log. Để vẫn tra cứu khách hàng theo CCCD hoặc số điện thoại, em dùng mã hoá xác định hoặc chỉ mục HMAC keyed hash, không lưu plaintext. Em cũng không gọi giải mã trong log, và quét lại code, log và bản backup để loại bỏ plaintext rò rỉ. Trong một dự án trước, cách này giúp loại bỏ hoàn toàn plaintext PII từ database hoạt động và log, với thời gian tra cứu dưới 50 ms trên hơn một triệu bản ghi."
+
+> Senior tip: mã hoá cột một mình không đủ — nếu ứng dụng giải mã rồi hiển thị plaintext cho mọi người, kẻ tấn công xâm nhập ứng dụng vẫn thấy hết. Luôn kết hợp kiểm soát truy cập theo vai trò, masking ở mọi điểm xuất ra API, và chỉ lấy DEK qua API của KMS/Vault (KEK không rời khỏi đó). Xoay KEK định kỳ và luôn giữ KEK cũ để giải mã dữ liệu đã mã hoá trước đó."`,
+  follow: [
+    'Mã hoá xác định (deterministic encryption) có rủi ro gì, và khi nào chấp nhận dùng?',
+    'Làm sao xoay vòng KEK mà không phải mã hoá lại hàng triệu dòng dữ liệu?',
+    'Hash khóa (HMAC) làm chỉ mục tra cứu có bị rainbow table không, và cách phòng?'
+  ],
+  tags: ['PII', 'Column Encryption', 'Envelope Encryption', 'DEK', 'KEK', 'Dynamic Masking', 'HMAC']
+},
+{
+  id: 'security-134',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bạn phát hiện một API key (ví dụ key kết nối đến dịch vụ bên thứ ba hoặc cloud provider) đã bị một lập trình viên commit lên GitHub public repository. Bạn xử lý khẩn cấp thế nào, và cách xoay vòng key mà không làm gián đoạn hệ thống đang chạy?',
+  a: `**Tóm tắt:** Khi phát hiện API key bị commit lên GitHub public, xử lý khẩn cấp theo 4 bước: (1) vô hiệu hoá/thu hồi key đã lộ ngay tại nhà cung cấp — không giữ key đã lộ trong cửa sổ dual-key dài ngày, dual-key overlap chỉ dành cho xoay vòng định kỳ khi key chưa bị lộ, (2) đánh giá thiệt hại qua access log / CloudTrail (key đã gọi từ đâu, API gì, lúc nào), (3) cấp key mới và cập nhật mọi client từ kho secret trung tâm, (4) xác nhận không còn lượt gọi nào dùng key cũ rồi xoá hẳn key cũ. Khắc phục gốc: secret scanning (pre-commit, CI, GitHub Secret Scanning) và thay long-lived key bằng short-lived credentials (IAM role, IRSA, AWS Secrets Manager tự xoay).
+
+### Các thuật ngữ cần biết
+- **API key**: chuỗi ký tự bí mật để ứng dụng xác thực với dịch vụ bên thứ ba hoặc cloud provider. Ví dụ: như chìa khóa mở kho, ai có chìa khóa này được vào.
+- **Blast radius (bán kính thiệt hại)**: mức độ dữ liệu hoặc hệ thống bị ảnh hưởng khi key rò rỉ.
+- **Dual-key (cửa sổ hai khóa)**: key cũ và key mới cùng được chấp nhận trong một khoảng thời gian để các client cập nhật dần mà không ngắt kết nối. Khoảng giao nhau 7–14 ngày chỉ hợp lý cho xoay vòng định kỳ một key CHƯA bị lộ; key đã bị lộ thì phải vô hiệu hoá ngay, không cho cửa sổ dài như vậy.
+- **Short-lived credentials**: chứng chỉ/thông tin xác thực có thời gian sống ngắn (ví dụ 15 phút–1 giờ), hết hạn tự động, không cần thu hồi thủ công.
+- **Secret scanning**: quét mã nguồn tìm key, mật khẩu, token bị nhúng nhầm (trước khi commit, trong CI, và trên GitHub).
+- **IAM role / IRSA**: vai trò AWS cho EC2/Lambda (IAM role) và cho pod Kubernetes (IRSA – IAM Roles for Service Accounts), cung cấp thông tin xác thực tạm thời thay vì long-lived key.
+
+### Xử lý khẩn cấp khi phát hiện key lộ (theo từng bước)
+Bước 1: Thu hồi ngay. Vào console của nhà cung cấp (AWS IAM, Stripe, Twilio…), disable hoặc xóa key bị lộ. Điều này dừng việc attacker dùng key, nhưng cũng ngắt client hợp pháp đang dùng key — nên tạo sẵn key mới trước nếu nhà cung cấp cho hai key cùng tồn tại tạm thời (ví dụ AWS cho tối đa 2 access key), rồi vô hiệu hoá key cũ ngay khi client đã chuyển xong trong cùng đợt rollout, chứ không giữ key đã lộ sống dài ngày để tránh downtime.
+Bước 2: Đánh giá thiệt hại. Tra access log và CloudTrail: key đã được dùng từ IP nào, region nào, gọi API gì, trong khoảng thời gian từ khi commit đến khi thu hồi. Xem dữ liệu nào đã được đọc/ghi (blast radius).
+Bước 3: Cấp key mới và cập nhật client. Tạo key mới với quyền tối thiểu (least privilege), cập nhật trong AWS Secrets Manager / HashiCorp Vault / biến môi trường được bảo vệ của mọi client (ứng dụng, CI/CD, cron job).
+Bước 4: Xoá hẳn key cũ sau khi mọi client đã chuyển sang và log không còn lượt gọi bằng key cũ. Với key đã bị lộ, khoảng giao nhau (nếu nhà cung cấp cho hai key cùng tồn tại) chỉ là thời gian rollout để cập nhật client trong cùng đợt xử lý — không kéo dài 7–14 ngày như xoay vòng định kỳ.
+
+### Xoay vòng key mà không downtime (dual-key)
+Phần này nói về xoay vòng định kỳ khi key chưa bị lộ; key đã bị lộ trên GitHub public thì xử lý theo Bước 1–4 ở trên: vô hiệu hoá ngay, chỉ overlap trong lúc rollout client.
+1. Cấp key mới, lưu cùng key cũ trong kho secret trung tâm (AWS Secrets Manager hoặc Vault).
+2. Cấu hình ứng dụng chấp nhận cả hai key trong khoảng giao nhau (ví dụ 7–14 ngày): key mới dùng để ký/mã hoá, key cũ vẫn dùng để xác thực các request đến từ client cũ.
+3. Ứng dụng phải tự đọc lại secret theo chu kỳ poll hoặc nhờ agent đồng bộ (Vault Agent, Secrets Manager CSI driver…) — Secrets Manager/Vault không tự đẩy giá trị mới vào tiến trình đang chạy; ứng dụng chỉ đọc một lần lúc khởi động thì vẫn dùng key cũ cho đến khi restart/redeploy.
+4. Giám sát log xem key cũ còn được dùng bởi client nào; nhắc hoặc cập nhật force những client còn lại.
+5. Sau khi không còn trace của key cũ, thu hồi (disable/xóa) key cũ.
+
+~~~java
+@Component
+public class ApiKeyStore {
+    private final Map<String, KeyPair> activeKeys = new ConcurrentHashMap<>();
+    private final Map<String, KeyPair> previousKeys = new ConcurrentHashMap<>();
+
+    public boolean verify(String keyId, byte[] signature, byte[] data) {
+        KeyPair current = activeKeys.get(keyId);
+        if (current != null && verifyWith(current.getPublic(), signature, data)) {
+            return true;
+        }
+        // Cửa sổ dual-key: key cũ vẫn được xác thực trong khoảng giao nhau
+        KeyPair previous = previousKeys.get(keyId);
+        return previous != null && verifyWith(previous.getPublic(), signature, data);
+    }
+
+    public void rotate(String keyId) {
+        // 1. Tạo khóa cặp mới
+        // 2. Đưa khóa cũ sang previousKeys (chỉ xác thực, không cấp mới)
+        // 3. Sau khoảng giao nhau (ví dụ 7–14 ngày), xóa previousKeys
+    }
+}
+~~~
+
+Lưu ý: đoạn code trên minh hoạ cho khoá ký bất đối xứng (xác thực bằng chữ ký với khoá công khai). API key dạng chuỗi bí mật đối xứng (AWS, Stripe) thì phía server chỉ cần chấp nhận hai giá trị secret trong cửa sổ giao nhau và so sánh với giá trị đã lưu (nên lưu bản băm của secret), cơ chế dual-key vẫn vậy.
+
+### Phòng ngừa: không để key trong Git
+- Pre-commit hook: git-secrets hoặc gitleaks quét trước khi commit.
+- CI/CD pipeline: gitleaks / trufflehog quét mọi PR.
+- GitHub Secret Scanning / Push Protection: tự chặn push chứa khóa bí mật thuộc các mẫu đã biết của AWS, Stripe, GitHub… (một số trường hợp được bypass có kiểm soát, nên vẫn cần quét thêm ở CI).
+- Không lưu secret trong repo: dùng AWS Secrets Manager, HashiCorp Vault, hoặc biến môi trường được bảo vệ.
+- Dùng IAM role cho EC2/Lambda, IRSA cho EKS, thay vì long-lived access key.
+- AWS Secrets Manager có thể tự xoay khóa định kỳ theo lịch cấu hình (qua Lambda rotation function do bạn cấu hình, hoặc cơ chế xoay tự động của AWS với một số loại secret); ứng dụng vẫn phải đọc lại giá trị mới (poll trước khi secret đổi) — nếu chỉ đọc lúc khởi động thì vẫn giữ giá trị cũ.
+
+### Bảng so sánh
+| Hành động | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Thu hồi key ngay | Dừng attacker ngay | Ngắt client hợp pháp nếu chưa có key mới |
+| Dual-key overlap (xoay định kỳ, key chưa lộ) | Không downtime, client cập nhật dần | Key cũ còn nguy hiểm trong khoảng giao nhau |
+| Short-lived credentials (IAM role, IRSA) | Hết hạn tự động, ít cần thu hồi thủ công | Cần thay đổi kiến trúc ứng dụng |
+
+### Pitfall production
+- Chỉ revoke mà không quét log → không biết dữ liệu nào bị lộ, không xử lý được hậu quả.
+- Xoay key mà không thay cách lưu secret → bị lộ lại sau thời gian ngắn.
+- Dual-key kéo dài quá lâu → key cũ vẫn là lỗ hổng.
+- Quên cập nhật client cũ, cron job, ứng dụng di động đã cài tại khách hàng → lỗi sau khi key cũ bị thu hồi.
+- Hard-code key trong code hoặc lưu trong file config gửi lên repo.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một lập trình viên nhúng AWS access key vào file cấu hình và push lên GitHub public. Trong vòng 30 phút, bot quét tự động tìm thấy key và dùng để khởi chạy hàng loạt EC2 instance để đào tiền mã hóa, hóa đơn AWS tăng từ 2 triệu đồng lên hơn 50 triệu đồng trong một ngày.
+- **Điều tra**: CloudTrail xác định key được dùng từ IP không thuộc Việt Nam, khởi chạy EC2 ở region us-east-1, gọi API ec2:RunInstances và iam:GetUser. Không tìm thấy dấu vết truy cập dữ liệu khách hàng (blast radius giới hạn ở tài khoản AWS, không phải dữ liệu business).
+- **Nguyên nhân gốc**: Long-lived AWS access key được lưu trong source code và push lên public repo; không có secret scanning; không dùng IAM role.
+- **Cách xử lý**: (1) disable access key ngay; (2) xem CloudTrail xác định blast radius; (3) tạo access key mới với quyền tối thiểu, lưu vào AWS Secrets Manager, cập nhật tất cả ứng dụng; (4) tạo access key mới, cập nhật ứng dụng trong cùng đợt rollout rồi xoá hẳn access key cũ (không chạy dual-key 7 ngày cho key đã lộ); (5) cài đặt pre-commit gitleaks, CI gitleaks, GitHub Secret Scanning; (6) thay access key bằng IAM role cho EC2 và IRSA cho EKS.
+- **Kết quả đo được**: Việc khởi chạy EC2 lạ dừng ngay sau khi disable key; không còn lượt gọi bằng key cũ sau khi rollout xong; trong 90 ngày sau không ghi nhận commit chứa secret nào nhờ pre-commit và CI scan.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi phát hiện API key bị commit lên GitHub public, em xử lý theo 4 bước: thu hồi key ngay tại nhà cung cấp, đánh giá thiệt hại qua access log và CloudTrail (key đã gọi từ đâu, API gì, dữ liệu nào bị truy cập), cấp key mới với quyền tối thiểu và cập nhật mọi client qua AWS Secrets Manager hoặc HashiCorp Vault, vô hiệu hoá key đã lộ ngay trong cùng đợt rollout (dual-key overlap 7–14 ngày chỉ dùng cho xoay vòng định kỳ khi key chưa bị lộ). Để phòng ngừa, em dùng pre-commit hook và CI scan (gitleaks/trufflehog), bật GitHub Secret Scanning, không lưu secret trong repo, và thay long-lived key bằng IAM role / IRSA / AWS Secrets Manager tự xoay. Em từng xử lý một vụ access key AWS bị lộ trên GitHub public giúp giảm hóa đơn từ hơn 50 triệu đồng về mức bình thường và ngăn key cũ bị dùng lại ngay sau khi rollout xong."
+
+> Senior tip: thời gian vàng sau khi phát hiện key lộ là những giờ đầu — thu hồi ngay, nhưng đồng thời đừng quên quét log để biết blast radius. Nếu chỉ revoke mà không thay cách lưu secret, vấn đề sẽ lặp lại. Dual-key overlap chỉ an toàn khi key chưa bị lộ (xoay định kỳ, và không kéo dài quá hai tuần); với key đã lộ phải vô hiệu hoá ngay, không giữ sống thêm ngày nào chỉ để tránh downtime."`,
+  follow: [
+    'Làm sao biết key lộ đã truy cập dữ liệu nào (xác định blast radius)?',
+    'Dual-key overlap kéo dài bao lâu là hợp lý, và khi nào thu hồi key cũ?',
+    'Secret scanning (pre-commit, CI, GitHub) chặn được tất cả loại key lộ không?'
+  ],
+  tags: ['API Key', 'GitHub', 'Rotation', 'Dual-key', 'Blast radius', 'IAM role']
+},
 );
