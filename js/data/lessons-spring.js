@@ -5209,6 +5209,21 @@ Ba thứ đó ghép thành **advisor** {{BeanFactoryTransactionAttributeSourceAd
 ### Proxy được tạo ở đâu, khi nào
 Một **auto proxy creator** ({{InfrastructureAdvisorAutoProxyCreator}}, bật bởi {{AopAutoConfiguration}}) can thiệp vào vòng đời bean. Sau khi bean được tạo và inject xong, ở bước {{postProcessAfterInitialization}}, nó kiểm tra bean có method nào khớp advisor không. Nếu có, nó không trả về bean thô mà trả về một **proxy**. Từ giây phút đó, mọi {{@Autowired OrderService}} trong ứng dụng nhận proxy chứ không nhận target.
 
+~~~flow
+title: Từ @Transactional tới proxy vào context
+dir: TB
+ann[@Transactional trên method] -> src[AttributeSource đọc rule transaction]
+ann -> pt[Pointcut chọn method cần chặn]
+src -> adv[Advisor: pointcut + interceptor]
+pt -> adv
+adv -> apc[Auto proxy creator kiểm tra bean]
+apc -> match{Method có khớp advisor?}
+match -> proxy[Trả proxy bọc quanh target]: có
+match -> tgt[Trả target gốc]: không
+proxy -> ctx[(Singleton cache trong context)]
+~~~
+Nói dễ hiểu: annotation giống mảnh giấy ghi luật; advisor là người gác cửa đọc luật đó, còn proxy là người gác đã vào vị trí.
+
 {{DefaultAopProxyFactory}} chọn một trong hai cách:
 
 | Cách | Bản chất | Điều kiện | Hệ quả |
@@ -5815,6 +5830,18 @@ Quan trọng: một {{Subscription}} chỉ phục vụ **một** subscriber. N�
 
 Ví dụ số liệu: danh sách 5 phần tử {{[10, 20, 30, 40, 50]}}. Subscriber gọi {{request(2)}} → publisher gửi {{onNext(10)}}, {{onNext(20)}}, dừng ngay cả khi còn 3 phần tử. Gọi thêm {{request(2)}} → {{onNext(30)}}, {{onNext(40)}}. Gọi {{request(10)}} → {{onNext(50)}} rồi {{onComplete()}}. Tổng số lần {{onNext}} bằng 5, {{onComplete}} đúng 1 lần.
 
+~~~seq
+title: request(n): subscriber xin trước mới được gửi
+actors: Subscriber | Publisher
+Subscriber -> Publisher: request(2)
+Publisher --> Subscriber: onNext(10), onNext(20) rồi dừng
+Subscriber -> Publisher: request(2) nữa
+Publisher --> Subscriber: onNext(30), onNext(40) rồi dừng
+Subscriber -> Publisher: request(10) nữa
+Publisher --> Subscriber: onNext(50) rồi onComplete()
+~~~
+Nhìn chiều mũi tên: Subscriber chủ động xin số lượng, Publisher không được gửi vượt — đó chính là backpressure.
+
 ### Từ JDK Flow đến Reactor Mono/Flux
 Reactor ({{reactor-core}}) là thư viện reactive chính thức của Spring, gồm {{Mono<T>}} (0 hoặc 1 phần tử) và {{Flux<T>}} (0 đến nhiều phần tử). Cả hai tuân theo Reactive Streams:
 - {{Mono.just(5)}} là publisher; khi bạn {{.subscribe(subscriber)}}, Reactor gọi {{onSubscribe}} rồi {{onNext(5)}} và {{onComplete}}.
@@ -6288,6 +6315,17 @@ Module được định nghĩa bằng segment đầu tiên của tên package: {
 - Package gốc và {{*.service.*}}, {{*.api.*}}: **API công khai**, module khác được gọi trực tiếp.
 - {{*.internal.*}} (ví dụ {{khachhang.internal.repository}}): **internal**, chỉ được dùng trong chính module đó. Module khác truy cập vào đây là vi phạm ranh giới.
 
+~~~flow
+title: Gọi module khác: qua service công khai hay internal?
+dir: TB
+caller[Module khác gọi tới] -> same{Cùng một module?}
+same -> own[Dùng nội bộ thoải mái]: có
+same -> dest{Nằm ở *.internal.*?}: không
+dest -> fail((Vi phạm ranh giới)): có
+dest -> ok((Hợp lệ: qua cửa service)): không
+~~~
+Ví dụ đời thường: internal như kho nội bộ chỉ nhân viên nhà máy được vào; module khác phải qua quầy service công khai.
+
 Ví dụ đồ thị phụ thuộc class → package:
 {{dathang.service.OrderService}} ──uses──> {{khachhang.service.CustomerService}}   OK (API công khai)
 {{dathang.service.OrderService}} ──uses──> {{khachhang.internal.repository.CustomerRepository}}   VI PHAM (internal)
@@ -6507,6 +6545,22 @@ Khi context đóng ({{ConfigurableApplicationContext.close()}}):
 2. {{DisposableBean.destroy()}}.
 3. destroy-method của {{@Bean}}.
 4. Hủy theo thứ tự ngược dependency graph (bean phụ thuộc bị hủy trước dependency của nó).
+
+~~~flow
+title: Vòng đời bean: tạo, init, bọc proxy, sẵn sàng, huỷ
+dir: TB
+c1[Tạo instance qua constructor] -> c2[Inject dependency field/setter]
+c2 -> c3[Nhận Aware callbacks]
+c3 -> b4[Trước init: chạy @PostConstruct]
+b4 -> b5[afterPropertiesSet nếu có]
+b5 -> b6[Sau init: tạo AOP proxy]
+b6 -> ready((Bean sẵn sàng, caller nhận proxy))
+ready --> close[Đóng context để huỷ bean]
+close -> d1[@PreDestroy dọn tài nguyên]
+d1 -> d2[DisposableBean.destroy nếu có]
+d2 -> d3[destroy-method của @Bean]
+~~~
+Điểm hay bị hỏi phỏng vấn: proxy chỉ sinh ở mốc Sau init, nên chạy @Transactional ngay trong @PostConstruct vẫn là target gốc.
 
 ### BeanPostProcessor: "dao can thiệp" của Spring
 
@@ -6900,6 +6954,20 @@ class OrderController {
 
 Giống {{@Transactional}}, {{@Async}} chỉ hoạt động khi lời gọi đi **qua proxy**. Gọi {{this.sendEmail()}} từ method khác trong **cùng bean** là self-call trên target, proxy không được nhờ, method chạy **đồng bộ** trên thread caller — không ném lỗi, chỉ chạy chậm.
 
+~~~flow
+title: @Async: qua proxy chạy nền, gọi this bị nuốt
+dir: TB
+call[Caller gọi sendEmail] -> via{Lời gọi có qua proxy?}
+via -> prx[Tạo task, submit lên Executor]: có
+prx -> ret((Trả về ngay cho caller))
+prx --> pool[(Thread pool)]
+pool -> run[Gửi email trên thread nền]
+via -> tgt[Đi thẳng vào target gốc]: không
+tgt -> sync[Chạy đồng bộ trên thread caller]
+sync -> slow((Request chờ đủ 500ms))
+~~~
+Nhớ hình ảnh: proxy như lễ tân nhận việc rồi đưa vào phòng sau xử lý nền; gọi this là tự thân làm hết tại quầy nên khách phải chờ.
+
 ~~~java
 @Service
 class OrderService {
@@ -7233,6 +7301,20 @@ Spring khởi động trải qua hai pha can thiệp quan trọng:
 | Được inject bean? | Không nên (sẽ tạo bean quá sớm) | Có, nhưng cẩn thận |
 | Ví dụ điển hình | {{ConfigurationClassPostProcessor}}, {{PropertySourcesPlaceholderConfigurer}}, custom BFPP | {{AutowiredAnnotationBeanPostProcessor}}, {{CommonAnnotationBeanPostProcessor}}, {{AbstractAutoProxyCreator}} |
 Ghi nhớ: **BFPP sửa bản thiết kế, BPP sửa sản phẩm**.
+
+~~~flow
+title: BFPP sửa bản thiết kế, BPP sửa sản phẩm
+dir: TB
+read[Đọc @Configuration, quét package] -> defs[(Kho BeanDefinition)]
+defs -> bfpp[BFPP thêm/sửa/xoá definition]
+bfpp -> freeze[Đóng băng definition]
+freeze -> inst[Tạo instance bean thật]
+inst -> bpp[BPP can thiệp trước/sau init]
+bpp -> apx[Tạo AOP proxy nếu cần]
+apx -> ready((Bean sẵn sàng để dùng))
+~~~
+Ví dụ đời thường: BFPP sửa bản vẽ trước khi xây; BPP như thợ hoàn thiện căn nhà đã dựng xong.
+
 ### Các BFPP cốt lõi của Spring
 #### ConfigurationClassPostProcessor
 Xử lý các class đánh dấu {{@Configuration}}. Mỗi method {{@Bean}} trở thành một {{BeanDefinition}}. {{@ComponentScan}} quét package, mỗi {{@Component}}/{{@Service}}/{{@Repository}} trở thành {{BeanDefinition}}. {{@Import}} nạp thêm config. {{@Enable*}} (ví dụ {{@EnableTransactionManagement}}) đăng ký infrastructure bean ({{TransactionAttributeSourceAdvisor}}...). Processor này chạy **rất sớm**, trước hầu hết BFPP khác, vì nó sản xuất definition cho các BFPP sau xử lý.
@@ -7686,6 +7768,19 @@ class OrderService {
 ~~~
 Hai policy chính:
 - {{ShutdownOnFailure}}: một task fail (ném exception) → interrupt tất cả task khác, scope.join() ném exception.
+
+~~~flow
+title: StructuredTaskScope: một con lỗi thì huỷ anh em
+dir: TB
+cha[Cha mở scope, fork việc con] -> kids[Ba task con chạy song song]
+kids -> chk{Có task con ném lỗi?}
+chk -> cancel[Interrupt các task anh em còn lại]: có
+cancel -> ex((throwIfFailed ném lỗi tập trung))
+chk -> wait[Chờ cả ba xong mới trả kết quả]: không
+wait -> done((Trả OrderResult về cha))
+~~~
+Đối chiếu allOf: allOf để các task còn lại tự chạy tiếp; ở đây lỗi một con là ngắt hết anh em để khỏi lãng phí và sót việc.
+
 - {{ShutdownOnSuccess}}: một task thành công → interrupt các task khác (dùng cho "race" tìm kết quả nhanh nhất).
 StructuredTaskScope đảm bảo: **không rò rỉ task con** (khi scope đóng, tất cả task con đã kết thúc hoặc bị interrupt), exception được **tập trung** ở scope.join()/throwIfFailed().
 **Kết hợp với virtual thread**: {{StructuredTaskScope}} làm việc tốt với virtual thread — mỗi fork tạo virtual thread, scope.join() park virtual thread cha thay vì block platform thread.
@@ -8531,7 +8626,7 @@ Lỗi hay gặp:
     id: 'lesson-spring-028', track: 'spring', order: 28,
     title: '@Async: tính pool bằng định luật Little, queue bounded và backpressure', level: 'senior', minutes: 50,
     goals: ['Tính số thread cần thiết bằng định luật Little (thread = tốc độ đến × thời gian xử lý)', 'Giải thích vì sao ThreadPoolExecutor chỉ mở thread vượt core sau khi queue đầy', 'Chọn queue bounded và rejection policy để hệ thống quá tải có kiểm soát thay vì sập', 'Viết proxy @Async mô phỏng: chạy trên executor, quá tải thì caller chạy thay (CallerRunsPolicy)'],
-    body: `**Tóm tắt:** Bài lesson-spring-024 đã dạy cách @Async chạy qua proxy và cấu hình pool cơ bản. Bài này trả lời câu hỏi còn lại: pool **bao nhiêu thread thì đủ**, queue đầy thì **chuyện gì xảy ra**, và làm sao hệ thống quá tải vẫn đứng vững thay vì sập. Công cụ chính là **định luật Little** (Little\'s law): số thread đang bận trung bình = tốc độ công việc đến × thời gian xử lý trung bình một việc.
+    body: `**Tóm tắt:** Bài lesson-spring-024 đã dạy cách @Async chạy qua proxy và cấu hình pool cơ bản. Bài này trả lời câu hỏi còn lại: pool **bao nhiêu thread thì đủ**, queue đầy thì **chuyện gì xảy ra**, và làm sao hệ thống quá tải vẫn đứng vững thay vì sập. Công cụ chính là **định luật Little** (Little's law): số thread đang bận trung bình = tốc độ công việc đến × thời gian xử lý trung bình một việc.
 
 ### Vì sao cần tính, không đoán
 
@@ -8547,6 +8642,20 @@ Thread pool (hồ thread, nhóm thread tái sử dụng) là tài nguyên hữu 
 - **L**: số việc đang xử trong hệ thống tại một thời điểm, tính bằng số thread đang bận (nếu không có queue).
 
 Công thức: **L = λ × W**.
+
+~~~flow
+title: Little: 83 việc/giây × 2 giây = 166 thread bận
+dir: TB
+lam[Tốc độ đến: 83 việc/giây] -> w[Thời gian xử lý: 2 giây]
+w -> l[Tổng thread bận: 83 × 2 = 166]
+l -> cmp{Pool đủ 166 thread?}
+cmp -> ok((Đủ: không xếp hàng lâu)): có
+cmp -> pool[Pool chỉ có 20 thread]: không
+pool -> aft[Chỉ xử lý 20 ÷ 2 = 10 việc/giây]
+aft -> q[Queue phình 73 việc/giây]
+q -> full((Queue 5000 đầy sau ~68 giây))
+~~~
+Đọc số liệu: đến 83 mà xử lý nổi 10 thì thừa 73 phải nằm chờ mỗi giây — queue hữu hạn sẽ đầy nhanh rồi phải từ chối có kiểm soát.
 
 ### Ví dụ số liệu cụ thể
 
