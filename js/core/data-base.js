@@ -96,7 +96,7 @@
     'data/q-soft.js': 'c5671dd90b18ff4a4defdd4e55d698a0ef2efdd8',
     'data/q-spring-data.js': '8f7bca593ee5e515120762544eb782b01766bb50',
     'data/q-sql.js': 'd8d29ce510bf5ebc1557aec12f2e327c4fc10fdf',
-    'data/q-system-design.js': '6d882529d4de8e9a7eaaa6d7dd58585afa4981f7',
+    'data/q-system-design.js': 'dc1ad56e3b954f1c730ceea70cfe6f01d82bf188',
     'data/quiz-autotest.js': 'c5f2af751ffba1bf1684b03eb2b891ef53857068',
     'data/quiz-cca-1.js': '7eaa1465fb98cbad4549aab276b3cd6ebd6274b1',
     'data/quiz-cca-2.js': '287b7b1ac72251a85a0a4fe88ceef945c829b1a1',
