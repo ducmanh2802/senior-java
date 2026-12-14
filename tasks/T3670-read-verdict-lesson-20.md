@@ -28,3 +28,4 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+Đã duyệt 8 dòng đề xuất (lesson-20): approve 8, fix 0, reject 0. Tất cả sơ đồ `~~~flow` và `~~~seq` đều parse đúng, cú pháp hợp lệ, old text khớp, không trùng sơ đồ cũ, bổ sung trực quan có giá trị cho người học.
