@@ -5391,6 +5391,20 @@ Broker thường chỉ biết consumer đã commit offset hay chưa, không bi�
 ### Processed-id và inbox
 Bảng inbox có unique key (consumer, message_id/processed-id). Consumer trong một database transaction: insert inbox; nếu conflict thì kết thúc không làm side effect; nếu mới thì cập nhật projection rồi commit. Hai thao tác phải nguyên tử. Với event thay thế state, lưu version theo aggregate và chỉ áp dụng version lớn hơn hiện tại; event cũ đến muộn bị bỏ qua. Với event cộng dồn (charge, increment), version không thể tự thay thế dedup id.
 
+~~~flow
+title: Xử lý message idempotent qua inbox
+dir: TB
+msg((Message)) -> tx[Transaction database]
+tx -> ib[(Bảng inbox)]
+ib -> d{Mới hay trùng?}
+d -> skip((Bỏ qua)): trùng
+d -> ap[Kiểm tra version mới]: mới
+ap -> st[(Cập nhật projection)]
+st -> tx: commit
+tx -> off((Commit offset sau)): xong
+~~~
+Sơ đồ minh họa dedup qua inbox unique constraint trong cùng transaction database.
+
 ~~~java
 if (inbox.insertIfAbsent(message.id())) { // unique constraint là trọng tài giữa replicas
     if (message.version() > current.version()) apply(message);
@@ -5539,6 +5553,17 @@ Sự kiện: assign, start, complete, escalate, reassign.
 
 Mọi chuyển khác (ví dụ DONE → IN_PROGRESS) phải bị từ chối để tránh dữ liệu vô lý.
 
+~~~flow
+title: Bảng chuyển trạng thái của task
+dir: TB
+cur[Trạng thái hiện tại] -> ev[Sự kiện]
+ev -> tr{Chuyển hợp lệ?}
+tr -> nx[Chuyển sang trạng thái mới]: có
+tr -> rej((Từ chối)): không
+nx -> cur: chạy xong
+~~~
+Sơ đồ minh họa chỉ các chuyển đã định trước được cho phép.
+
 ### Cài đặt thuần Java
 ~~~java
 enum State { NEW, ASSIGNED, IN_PROGRESS, DONE, ESCALATED }
@@ -5668,6 +5693,17 @@ class SlaTimer {
 **SLA** (Service Level Agreement — cam kết thời gian xử lý) là thời gian tối đa mà task phải được hoàn thành. **Escalation** là hành động leo thang khi task quá hạn: gán cho người khác, thông báo quản lý, hoặc tự động thực hiện bước dự phòng. **Clock giả** là đối tượng giả lập thời gian trong test, cho phép đặt và tăng thời gian tùy ý.
 
 1. Khi task được gán, SlaTimer ghi nhận thời điểm bắt đầu (start = clock.now()).
+
+~~~flow
+title: Timer escalation theo SLA
+dir: TB
+task((Task)) -> st[SlaTimer ghi start]
+st -> chk{Task quá SLA?}
+chk -> esc((Escalate)): quá hạn
+chk -> run((Tiếp tục)): chưa quá hạn
+~~~
+Sơ đồ minh họa task quá SLA thì escalate, chưa quá hạn thì tiếp tục.
+
 2. Hệ thống định kỳ (hoặc khi có sự kiện) kiểm tra isOverdue() = clock.now() - start > slaMs.
 3. Nếu quá hạn, escalate: chuyển trạng thái sang ESCALATED (qua state machine), gán lại người xử lý, reset timer.
 4. Sau khi xử lý xong, complete task và dừng timer.
@@ -6852,6 +6888,20 @@ Bài 016 đã làm bản count-based, bài 025 làm bản đếm liên tiếp. B
 ### Cơ chế từng bước
 1. **Ghi kết quả kèm mốc thời gian:** mỗi lần gọi xong, thêm một phần tử (timestamp, thành công/thất bại) vào cuối cửa sổ (một hàng đợi đôi).
 2. **Loại kết quả cũ (evict):** trước khi tính, bỏ khỏi đầu hàng mọi phần tử có timestamp < now - T. Vì phần tử được thêm theo thứ tự thời gian tăng dần, chỉ cần xét từ đầu.
+
+~~~flow
+title: Cửa sổ trượt theo thời gian
+dir: TB
+w[Window kết quả gần nhất] -> ev{Phần tử cũ?}
+ev -> cnt[Tính tỉ lệ lỗi còn trong cửa sổ]
+cnt -> q{Đủ minimumCalls?}
+q -> o{Mở mạch?}
+o -> op((Open)): có
+o -> cl((Closed)): không
+q -> cl: không
+~~~
+Sơ đồ minh họa kết quả cũ bị loại khỏi cửa sổ trước khi tính tỉ lệ lỗi.
+
 3. **Tính tỉ lệ:** nếu số phần tử còn lại >= minimumCalls và tỉ lệ lỗi >= ngưỡng thì mở mạch.
 4. **Mở mạch (OPEN):** ghi openedAt = now, xóa cửa sổ để lần đo sau bắt đầu sạch.
 5. **Open sang Half-open:** khi now - openedAt >= openMs, chuyển Half-open và reset bộ đếm probe.
