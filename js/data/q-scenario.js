@@ -15172,6 +15172,654 @@ PM --> Lead: chon phuong an, cat tinh nang phu
     'Nợ kỹ thuật gửi mail trực tiếp khiến p99 tăng 300 mili giây: bạn thuyết phục PM dành một đợt riêng để trả nợ bằng lập luận gì?'
   ],
   tags: ['Đào sâu dự án', 'tech lead', 'kiến trúc', 'ADR', 'nợ kỹ thuật', 'ước lượng', 'quyết định']
-}
+},
+{
+  id: 'scenario-231',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây API công khai cho đối tác tích hợp. Hãy mô tả kiến trúc xác thực và giới hạn truy cập, rồi cho tôi biết: một đối tác bắn request gấp 20 lần hạn mức lúc nửa đêm thì hệ thống xử lý thế nào?',
+  a: `**Tóm tắt:** API công khai khác API nội bộ ở chỗ người gọi nằm ngoài tầm kiểm soát của bạn: họ có thể gửi lỗi, gửi thừa hoặc bị tấn công. Bốn lớp bảo vệ phải nêu được là: xác thực bằng OAuth2 client credentials, mTLS cho các đầu nhạy cảm, rate limit (giới hạn tốc độ) tính riêng theo từng đối tác, và version API để thay đổi không phá đối tác cũ. Điểm chốt khi một đối tác bắn gấp 20 lần hạn mức: chỉ đối tác đó bị chặn ở cổng, đối tác khác và dữ liệu vẫn an toàn, còn bạn có bằng chứng để làm việc với họ sáng hôm sau.
 
+Thuật ngữ trong câu này: **OAuth2** là cơ chế cấp quyền cho ứng dụng gọi API thay vì dùng mật khẩu người dùng; dạng hay dùng cho đối tác là **client credentials**, tức máy của đối tác trình client id và client secret để đổi lấy **access token** hết hạn sau vài giờ, giống thẻ ra vào tạm cấp cho nhà thầu; **mTLS** là bắt buộc cả hai đầu trình chứng chỉ số (certificate) và kiểm tra lẫn nhau, như hai cổng an ninh soát thẻ hai chiều, mạnh hơn chỉ mã hóa một chiều thông thường; **rate limit** là giới hạn số request trong một khoảng thời gian, thường tính bằng token bucket là cái xô chứa tối đa một số xu, mỗi request lấy một xu, xu được nạp lại dần; **webhook** là cách hệ thống của bạn chủ động gọi lại URL của đối tác khi có sự kiện, ví dụ đơn hàng đổi trạng thái.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Bao nhiêu đối tác, tải đỉnh bao nhiêu? | Số đối tác đang hoạt động, request mỗi phút, tỉ lệ lỗi | Nói "nhiều đối tác" mà không có con số thì không biết quy mô thật |
+| 2. Kiến trúc | Request của đối tác đi qua những lớp nào trước khi tới nghiệp vụ? | Cổng API, xác thực, phân quyền theo phạm vi, giới hạn riêng từng đối tác | Đưa thẳng từ internet vào controller là thiếu tư duy bảo mật |
+| 3. Vì sao chọn | Vì sao OAuth2 mà không dùng API key tĩnh? Vì sao mTLS ở vài đầu? | Phân biệt trộm một API key với rò rỉ hệ thống, token hết hạn thu hồi được | Đáp "vì chuẩn ngành" mà không nói được cái giá và rủi ro đổi lại |
+| 4. Sự cố production | Đối tác bắn gấp 20 lần hạn mức lúc nửa đêm thì sao? | Chặn cục bộ theo đối tác, không chặn toàn hệ thống, có log bằng chứng | Chặn toàn cục hoặc tăng hạn mức ngay là giải pháp của người mới |
+| 5. Giả định | Chứng chỉ hết hạn, token bị lộ, phải đổi version thì sao? | Quy trình xoay chứng chỉ, thu hồi token, sống chung nhiều version | Tin rằng đổi version là xoá bản cũ ngay là coi thường đối tác |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: API công khai cho đối tác
+dir: TB
+partner((Đối tác)) -> gw[API Gateway]
+gw -> auth[Dịch vụ cấp token]
+gw -> api[API đối tác]
+api -> db[(PostgreSQL)]
+api -> redis[(Redis giới hạn tốc độ)]
+api --> hook[Webhook tới đối tác]
+group Cổng vào phía đối tác: gw, auth, api, db, redis, hook
+~~~
+
+Giải thích sơ đồ: mọi request vào qua API Gateway, nơi kiểm tra token và chứng chỉ trước. Giới hạn tốc độ tính riêng theo mã đối tác trong Redis nên một đối tác nghẽn không làm nghẽn người khác. Webhook gửi ngược sự kiện đi bằng kênh riêng có chữ ký, để đối tác kiểm chứng tin thật sự đến từ hệ thống của bạn.
+
+~~~seq
+title: Doi tac lay token roi goi API
+actors: Partner | Gateway | Auth | API
+Partner -> Auth: gui client id va secret
+Auth --> Partner: tra access token, het han 1 gio
+Partner -> Gateway: goi API kem token va chung chi
+Gateway -> Gateway: kiem tra token, chung chi, han muc
+Gateway -> API: chuyen request da xac thuc
+API --> Partner: ket qua, kem ma request id
+~~~
+
+Điểm mấu chốt của sơ đồ: xác thực (bạn là ai) tách khỏi phân quyền (được làm gì) và khỏi giới hạn tốc độ (được gọi bao nhiêu). Ba việc này nằm ở ba chỗ khác nhau thì khi một đối tác gây sự cố, bạn tắt đúng một lớp của đúng đối tác đó thay vì tắt cả API.
+
+~~~java
+// Giới hạn tốc độ theo từng đối tác bằng bộ đếm nguyên tử trong Redis
+public void checkRateLimit(String partnerId) {
+    String key = "rate:" + partnerId + ":" + currentMinute();
+    // INCR là thao tác nguyên tử phía Redis: nhiều request cùng lúc không chen nhau lọt
+    long count = redis.increment(key);
+    if (count == 1) {
+        redis.expire(key, Duration.ofMinutes(1)); // cửa sổ đếm tự xóa sau một phút
+    }
+    if (count > quotaOf(partnerId)) {
+        // Chỉ chặn đối tác này, trả 429 kèm thời gian được gọi lại
+        throw new RateLimitedException("Vuot han muc, goi lai sau");
+    }
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi tham gia một nền tảng hư cấu cung cấp API tra cứu vận đơn và tạo đơn cho khoảng 420 đối tác thương mại điện tử. Ngày thường khoảng 18.000 request mỗi phút, đỉnh chiến dịch khoảng 250.000 request mỗi phút. p99 của API tra cứu khoảng 180 mili giây. Chúng tôi chia đối tác thành ba gói hạn mức, gói nhỏ 60 request mỗi phút, gói lớn nhất 6.000 request mỗi phút, được negotiate trong hợp đồng chứ không cấu hình tay."
+
+**Tầng 2 — kiến trúc:** "Mọi request qua API Gateway. Đối tác dùng OAuth2 client credentials để lấy token sống một giờ, token mang theo phạm vi quyền như chỉ được đọc vận đơn của chính họ. Các đầu nhạy cảm như hủy đơn hàng loạt còn bắt buộc mTLS: gateway kiểm chứng chỉ của đối tác trước cả khi xem token. Phía sau gateway, API kiểm tra khóa idempotency cho các thao tác ghi, rồi mới vào nghiệp vụ. Mọi response đều có mã request id để hai phía đối chiếu log khi tranh cãi."
+
+**Tầng 3 — vì sao chọn:** "API key tĩnh rẻ và đơn giản, nhưng key bị lộ một lần là dùng mãi đến khi phát hiện. OAuth2 token hết hạn theo giờ nên thiệt hại bị giới hạn tự nhiên, và một phạm vi quyền hẹp bị thu hồi thì không đụng tới phần khác. mTLS tốn công quản lý chứng chỉ cho đối tác, nên chúng tôi chỉ bắt buộc ở đầu nhạy cảm và đầu giá trị cao, còn đầu đọc dữ liệu công khai chỉ dùng token. Đánh đổi là phải xây quy trình xoay chứng chỉ rõ ràng, nếu không tiện ích bảo mật sẽ biến thành sự cố tự gây ra."
+
+**Tầng 4 — sự cố production:** "Một đối tác gói lớn bị lỗi vòng lặp phía họ, bắn khoảng 120.000 request mỗi phút lúc 0 giờ 40, gấp 20 lần hạn mức 6.000. Vì giới hạn tính riêng theo đối tác, gateway trả 429 cho riêng họ, các đối tác khác p99 không đổi. Sáng hôm sau chúng tôi gửi họ biểu đồ request theo phút, mã lỗi và mã request mẫu, kèm đề nghị thêm mạch ngắt phía client của họ. Họ sửa trong ngày, và chúng tôi thêm cảnh báo khi một đối tác vượt 80 phần trăm hạn mức trong 5 phút để gọi sớm thay vì chờ họ sập hẳn."
+
+**Tầng 5 — giả định:** "Chứng chỉ mTLS hết hạn là sự cố tự gây kinh điển: chúng tôi cảnh báo trước 30, 7 và 3 ngày, cho phép hai chứng chỉ cùng sống trong thời gian chuyển đổi. Muốn đổi version API thì bản cũ sống ít nhất 12 tháng song song, bản mới chỉ khác ở trường thêm và hành vi đã ghi rõ, thay đổi phá vỡ hợp đồng chỉ lên version mới. Token bị lộ thì thu hồi theo client id trong dưới một phút và bắt buộc đối tác xoay secret."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu Redis giới hạn tốc độ sập?** Chuyển sang chế độ dự phòng tại gateway với hạn mức cứng toàn cục thấp hơn, chấp nhận từ chối oan một số request thay vì mở toang không giới hạn.
+- **Nếu đối tác cũ không chịu nâng version?** Bản cũ vẫn chạy theo lịch hết hạn đã công bố trước một năm; việc nâng cấp là nghĩa vụ hợp đồng có thông báo từ sớm, không phải chuyện bất ngờ.
+- **Nếu webhook gửi không tới đối tác?** Hàng đợi thử lại theo lịch lũy tiến có giới hạn, kèm chữ ký HMAC để đối tác phân biệt thư thật và thư giả, quá số lần thì ghi vào bảng sự kiện chờ đối tác tự lấy lại.
+- **Nếu một đầu API bị lạm dụng phá dữ liệu?** Phân quyền theo phạm vi đã giới hạn từ đầu, cộng nhật ký mọi thao tác ghi theo mã đối tác nên khoanh vùng được trong vài phút.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nói dùng OAuth2 như một khẩu hiệu mà không nói được client credentials, thời hạn token và thu hồi token hoạt động thế nào.
+- Áp hạn mức toàn cục một cỡ cho mọi đối tác, để một đối tác lỗi kéo sập tất cả.
+- Bắt mTLS cho mọi đầu mà không có quy trình xoay chứng chỉ, tự gây sự cố hết hạn đầu tiên.
+- Đổi version API bằng cách sửa thẳng bản cũ, phá vỡ đối tác đang chạy thật.
+- Không có mã request id và nhật ký theo đối tác, nên khi tranh cãi không có bằng chứng.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. API của bạn có bao nhiêu đối tác, request mỗi phút lúc đỉnh là bao nhiêu?
+2. Xác thực của bạn là API key, OAuth2 hay mTLS, và bạn chọn vì rủi ro nào?
+3. Hạn mức tính theo cái gì, một đối tác vượt hạn mức có ảnh hưởng đối tác khác không?
+4. Token hoặc chứng chỉ hết hạn và xoay tự động bằng quy trình nào?
+5. Bạn sống chung bao nhiêu version API cùng lúc và lịch ngừng bản cũ là bao lâu?
+6. Khi đối tác báo lỗi, bạn có mã request id để hai bên đối chiếu log không?
+7. Webhook của bạn thử lại mấy lần, ký kiểm chứng bằng cơ chế nào?
+8. Sự cố đối tác gây ra lớn nhất bạn từng xử lý là gì, số liệu là bao nhiêu?
+
+> Senior tip: API công khai là sản phẩm đồng thời là biên giới an ninh. Câu trả lời mạnh nhất không phải liệt kê công nghệ, mà là kể được một đêm đối tác bắn lỗi và hệ thống chỉ chặn đúng người đó, kèm bằng chứng để đối thoại với họ vào sáng hôm sau.`,
+  follow: [
+    'Token bucket và cửa sổ cố định khác nhau ở điểm vỡ bờ đầu cửa sổ: bạn chọn cách nào cho đối tác gói lớn?',
+    'mTLS chỉ ở đầu nhạy cảm: tiêu chí nào để một đầu được miễn chứng chỉ hai chiều?',
+    'Đối tác không chịu nâng version sau 12 tháng thông báo: bạn xử lý về mặt hợp đồng và kỹ thuật ra sao?'
+  ],
+  tags: ['Đào sâu dự án', 'API công khai', 'OAuth2', 'mTLS', 'rate limit', 'version API', 'đối tác']
+},
+{
+  id: 'scenario-232',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây hệ thống thông báo thời gian thực bằng WebSocket, có lúc 480 nghìn kết nối đồng thời. Hãy mô tả kiến trúc, rồi cho tôi biết: khi deploy khiến nửa triệu điện thoại cùng kết nối lại thì chuyện gì xảy ra?',
+  a: `**Tóm tắt:** WebSocket là đường dây điện thoại mở sẵn hai chiều, khác HTTP là thư hỏi đáp từng lần. Ba việc phải nói rõ là: máy chủ giữ nửa triệu kết nối mở khác xa giữ nửa triệu request đang xử lý, thông báo đi qua hàng đợi trung gian để đúng máy chủ đang giữ kết nối của người nhận, và khi kết nối đứt thì điện thoại tự kết nối lại phải có giãn cách ngẫu nhiên. Điểm chốt của câu deploy: sóng kết nối lại ồ ạt (thundering herd) làm sập hệ thống nhanh hơn bất kỳ nâng cấp tải thông thường nào nếu không có giãn cách và rút kết nối êm ái.
+
+Thuật ngữ trong câu này: **WebSocket** là giao thức giữ một kết nối mở lâu dài giữa trình duyệt hoặc ứng dụng với máy chủ để hai bên gửi tin bất cứ lúc nào; **heartbeat** là tin nhắn giữ nhịp định kỳ chứng minh kết nối còn sống, như tiếng chuông báo an toàn mỗi phút; **pub/sub** là mô hình phát tin: bên phát không cần biết ai nhận, hệ thống trung gian chuyển tin tới đúng nơi cần; **presence** là trạng thái đang trực tuyến của người dùng; **push notification** là thông báo hệ thống của Apple (APNs) hoặc Google (FCM) đẩy tới điện thoại khi ứng dụng đang đóng, giống chuông cửa gọi từ bên ngoài; **backoff** là giãn cách thời gian chờ tăng dần trước khi thử lại.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Bao nhiêu kết nối đồng thời, bao nhiêu tin mỗi giây? | Số kết nối mở, tỉ lệ tin thời gian thực, độ trễ mục tiêu | Nhầm lẫn kết nối mở với request là dấu hiệu chưa từng vận hành |
+| 2. Kiến trúc | Tin nhắn từ service nghiệp vụ tới đúng điện thoại bằng đường nào? | Hàng đợi trung gian, bản đồ kết nối theo người dùng, máy chủ giữ kết nối | Nói gửi thẳng từ service tới người dùng mà không qua trung gian |
+| 3. Vì sao chọn | Vì sao WebSocket thay vì polling (điện thoại hỏi liên tục)? | Độ trễ và chi phí pin, máy chủ, điểm đánh đổi có đo được | Đáp "vì thời gian thực" chung chung không thuyết phục |
+| 4. Sự cố production | Deploy làm nửa triệu máy cùng kết nối lại thì sao? | Rút kết nối êm ái, giãn cách ngẫu nhiên, giới hạn tốc độ kết nối mới | Không hề nghĩ tới sóng kết nối lại là thiếu kinh nghiệm vận hành |
+| 5. Giả định | Tải tăng mười lần, một cụm máy chủ chết thì sao? | Chia cụm, kết nối lại phân tán, tin chưa nhận lưu chờ bù | Tin một máy chủ giữ hết kết nối là điểm chết duy nhất |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Thông báo thời gian thực
+dir: TB
+phone((Điện thoại người dùng)) -> lb[Cân bằng tải dài hạn]
+lb -> gw[Cụm cổng WebSocket]
+svc[Service nghiệp vụ] --> bus[(Redis phát nhận tin)]
+bus --> gw
+gw -> phone
+gw --> inbox[(Hộp chờ bù tin)]
+group Đường đi của thông báo: lb, gw, bus, inbox
+~~~
+
+Giải thích sơ đồ: cụm cổng WebSocket giữ các kết nối mở và biết người dùng nào đang nối vào máy nào. Service nghiệp vụ không biết điều đó, nó chỉ phát tin lên hàng đợi trung gian; cổng nhận tin rồi tra bản đồ kết nối để bắn đúng tới điện thoại đích. Tin phát lúc người dùng offline được lưu vào hộp chờ để khi họ mở lại ứng dụng sẽ nhận bù, không bị mất.
+
+~~~seq
+title: Gui tin toi dung dien thoai dang mo ket noi
+actors: App | Bus | Gateway | Phone
+App -> Bus: phat thong bao cho user 42
+Bus --> Gateway: giao tin kem ma nguoi nhan
+Gateway -> Gateway: tra ban do ket noi cua user 42
+Gateway -> Phone: day tin trong duong day mo
+Phone --> Gateway: xac nhan da nhan
+Gateway -> Bus: ghi trang thai da gui
+~~~
+
+Điểm mấu chốt: đường dây mở chỉ giúp tin đi nhanh trong khoảnh khắc, nhưng đúng đắn của hệ thống nằm ở hộp chờ bù tin. Mạng điện thoại luôn đứt đoạn, nên tin quan trọng phải lưu bền trước khi bắn thử, bắn trượt thì còn cái để bù.
+
+~~~java
+// Giãn cách kết nối lại: chờ tăng dần cộng nhiễu ngẫu nhiên để tránh sóng ồ ạt
+public long reconnectDelayMillis(int attempt) {
+    // Mốc chờ tăng theo cấp số nhân: 1 giây, 2 giây, 4 giây, tối đa 30 giây
+    long base = Math.min(30_000L, 1_000L << Math.min(attempt, 5));
+    // Cộng nhiễu ngẫu nhiên tới 50 phần trăm mốc chờ, các máy không xô nhau cùng một nhịp
+    long jitter = (long) (base * 0.5 * ThreadLocalRandom.current().nextDouble());
+    return base + jitter;
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Hệ thống thông báo của một ứng dụng hư cấu có 3,2 triệu người dùng hoạt động mỗi ngày, cao điểm tối khoảng 480.000 kết nối WebSocket mở cùng lúc. Tin thời gian thực đạt khoảng 90.000 tin mỗi giây ở đỉnh trận đấu bóng, độ trễ p99 từ lúc phát tin tới điện thoại nhận khoảng 900 mili giây. Phần lớn kết nối là điện thoại Android và iOS đọc tin trong ứng dụng, phần còn lại là trình duyệt web."
+
+**Tầng 2 — kiến trúc:** "Ba lớp tách bạch: cụm cân bằng tải giữ kết nối dài hạn, cụm cổng WebSocket giữ bản đồ người dùng và máy chủ đang giữ kết nối của họ trong Redis, còn service nghiệp vụ chỉ phát tin lên hàng đợi. Mỗi tin mang mã định danh và số thứ tự theo người dùng. Điện thoại gửi heartbeat mỗi 30 giây. Tin gửi khi người dùng không có kết nối nào được lưu vào hộp chờ tối đa 7 ngày, khi kết nối lại máy chủ gửi bù theo thứ tự và điện thoại xác nhận từng khoảng đã nhận."
+
+**Tầng 3 — vì sao chọn:** "Trước đó điện thoại polling mỗi 15 giây một lần. Ở quy mô 400.000 máy đang mở ứng dụng, polling tạo ra khoảng 27.000 request mỗi giây chỉ để hỏi có gì không, phần lớn trả lời trống, và tin chậm nhất tới 15 giây. WebSocket đổi chi phí đó thành chi phí giữ kết nối nhàn rỗi và heartbeat, độ trễ xuống dưới một giây. Cái giá phải trả là cụm cổng trở nên đặc biệt: deploy, sập máy hay đứt mạng đều biến thành sóng kết nối lại, thứ mà hệ thống HTTP quen thuộc không có."
+
+**Tầng 4 — sự cố production:** "Sự cố tôi nhớ nhất là đợt deploy cổng lúc 19 giờ: máy mới lên, máy cũ đóng kết nối ngay lập tức, khoảng 300.000 điện thoại cùng thử kết nối lại trong một phút. Gateway mới hứng trọn sóng xác thực, CPU vọt lên 96 phần trăm, tỉ lệ kết nối thành công sụt xuống 61 phần trăm trong 6 phút. Cách dập lửa là bật giới hạn tốc độ kết nối mới theo từng máy chủ và giãn cách nhận kết nối, đồng thời phía ứng dụng đã có sẵn giãn cách tăng dần cộng nhiễu nên sóng tự tan dần. Sau sự cố, mọi lần deploy cổng đều rút kết nối êm ái: báo trước cho điện thoại, chuyển dần người dùng sang máy mới trong 10 phút rồi mới tắt máy cũ."
+
+**Tầng 5 — giả định:** "Nếu tải tăng mười lần, điểm nghẽn đầu tiên không phải băng thông mà là bộ nhớ giữ kết nối và bảng tra cứu trong Redis, nên mở rộng theo cụm cổng và phân mảnh bản đồ kết nối theo khoảng mã người dùng. Nếu cả một cụm chết, điện thoại kết nối lại rải đều vào các cụm còn sống nhờ giãn cách ngẫu nhiên, còn tin trong hộp chờ không mất vì nằm ở tầng lưu bền chứ không nằm trong bộ nhớ cổng."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần?** Mở rộng cụm cổng theo chiều ngang và tăng số mảnh bản đồ kết nối, đo lại bộ nhớ mỗi kết nối vì đó là tài nguyên cạn trước tiên.
+- **Nếu mất Redis bản đồ kết nối?** Cổng tạm thời không biết người dùng ở đâu nên chuyển sang chế độ phát tin qua hộp chờ và chờ điện thoại tự báo lại vị trí khi heartbeat tới.
+- **Nếu tin bị trùng?** Mỗi tin có mã định danh toàn cục và số thứ tự theo người dùng, điện thoại bỏ qua tin trùng và chỉ xác nhận khoảng đã nhận liên tục.
+- **Nếu deploy lỗi lúc đang trận cao điểm?** Rút kết nối êm ái đã được thử nên quay lui chỉ là mở lại máy cũ còn giữ kết nối, điện thoại không cần kết nối lại ồ ạt.
+
+### Lỗi hay gặp khi kể dự án
+
+- Coi WebSocket là HTTP nhanh hơn, không nhắc bộ nhớ giữ kết nối nhàn rỗi và heartbeat.
+- Không có hộp chờ bù tin, mất tin mỗi lần điện thoại đổi mạng.
+- Cho điện thoại kết nối lại ngay lập tức với khoảng chờ cố định, tạo sóng ồ ạt khi mất điện diện rộng.
+- Deploy cổng bằng cách tắt máy cũ ngay, tự tạo sự cố sóng kết nối lại.
+- Không phân biệt kết nối mở với thông điệp đã giao thành công, thiếu xác nhận phía nhận.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống của bạn giữ bao nhiêu kết nối mở đồng thời, mỗi kết nối tốn bao nhiêu bộ nhớ?
+2. Tin đi từ service nghiệp vụ tới đúng điện thoại qua những hop nào?
+3. Người dùng offline thì tin nằm chờ ở đâu và bao lâu?
+4. Điện thoại tự kết nối lại bằng giãn cách nào, có nhiễu ngẫu nhiên không?
+5. Lần sóng kết nối lại lớn nhất bạn từng gặp là do đâu gây ra?
+6. Deploy cụm cổng WebSocket thực hiện rút kết nối êm ái thế nào?
+7. Bạn đo độ trễ từ lúc phát tin đến lúc điện thoại nhận bằng chỉ số nào?
+8. Push notification qua APNs hoặc FCM được dùng khi nào thay vì WebSocket?
+
+> Senior tip: Trong hệ thống thời gian thực, ngày đẹp trời nguy hiểm nhất không phải ngày tải cao, mà là ngày deploy. Tải cao đến dần dần và có số liệu báo trước; deploy đóng kết nối là tạo ra sóng kết nối lại trong một phút, thứ có thể làm sập hệ thống khỏe mạnh nhất.`,
+  follow: [
+    'Rút kết nối êm ái trong 10 phút: điện thoại được báo trước bằng tin nhắn nào và làm gì với tin đang bay dở?',
+    'Số thứ tự theo người dùng để bù tin: hố phối kiểu nào xảy ra khi một tin ở giữa bị mất hẳn?',
+    '480 nghìn kết nối mở: bạn đo bộ nhớ mỗi kết nối bằng cách nào và ngưỡng cảnh báo đặt ở đâu?'
+  ],
+  tags: ['Đào sâu dự án', 'WebSocket', 'thời gian thực', 'thông báo', 'push notification', 'heartbeat']
+},
+{
+  id: 'scenario-233',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Bạn dẫn dắt việc di chuyển một monolith (ứng dụng đơn khối) sang microservice. Hãy mô tả lộ trình, rồi cho tôi biết: khi tách service mà hai service vẫn dùng chung một database thì bạn xử lý thế nào?',
+  a: `**Tóm tắt:** Di chuyển an toàn theo mô hình **strangler fig**: giữ nguyên monolith đang chạy tiền thật, dựng một mặt tiền định tuyến (facade) đứng trước, rồi chuyển từng lát nghiệp vụ sang service mới theo phần trăm lưu lượng tăng dần, lát nào ổn mới rút phần cũ. Điểm chốt khi hai service dùng chung database: đó là giai đoạn chuyển tiếp phải có thời hạn, có kế hoạch tách dữ liệu bằng sao chép thay đổi dần dần, chứ không phải trạng thái sống lâu dài, vì dùng chung dữ liệu thì tách service chỉ là tách hình thức.
+
+Thuật ngữ trong câu này: **monolith** là một ứng dụng đóng gói mọi nghiệp vụ trong một tiến trình, như một nhà máy khép kín mọi công đoạn; **microservice** là nhiều ứng dụng nhỏ chạy riêng, mỗi cái sở hữu một lát nghiệp vụ; **strangler fig** là cây siết của vùng nhiệt đới, mọc bám cây chủ rồi lớn dần thay thế thân cây cũ, đặt tên cho cách thay hệ thống như ở trên; **facade** là lớp mặt tiền đứng trước hệ thống, nhận mọi request rồi quyết định chuyển cho bản cũ hay bản mới; **anti-corruption layer** là lớp biên dịch ngôn ngữ giữa hai hệ thống, giống phiên dịch viên để tiếng lóng cũ không lọt vào miền mới; **CDC** là sao chép dữ liệu thay đổi (change data capture), ghi lại mọi dòng thêm, sửa, xóa để chở sang nhà mới liên tục thay vì chuyển một lần vĩnh viễn.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Monolith hiện tại lớn cỡ nào, đau ở đâu? | Số dòng code, thời gian build, deploy, tần suất đụng độ khi sửa | Kể tách microservice mà không nói monolith đau chỗ nào là chạy theo trào lưu |
+| 2. Kiến trúc | Lát nào tách trước, request đi đường nào trong lúc chuyển? | Mặt tiền định tuyến, thứ tự tách lát, dữ liệu di chuyển ra sao | Viết lại toàn bộ rồi cắt sang một đêm là cách chết kinh điển |
+| 3. Vì sao chọn lộ trình đó | Vì sao không tách hết một lần cho nhanh? | Rủi ro của big bang rewrite và bằng chứng đo được qua từng lát | Đáp vì microservice hiện đại là chưa từng trả giá vận hành |
+| 4. Sự cố production | Hai service dùng chung DB thì giao dịch xuyên ranh giới vỡ thế nào? | Kế hoạch tách dữ liệu có hạn, sao chép thay đổi, bỏ khóa ngoại dần | Thông báo dùng chung DB mãi mãi mà không thấy vấn đề là thiếu tư duy |
+| 5. Giả định | Tách dở chừng mà deadline tới, hoặc lưu lượng lát mới tăng mười lần thì sao? | Có thể dừng ở bất kỳ lát nào vẫn chạy, mặt tiền quay lui được | Lộ trình chỉ đúng khi thành công toàn bộ là không có đường lui |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Chuyen doi dan bang mat tien dinh tuyen
+dir: TB
+user((Người dùng)) -> facade[Mặt tiền định tuyến]
+facade -> mono[Monolith cũ]
+facade -> order[Order Service mới]
+facade -> report[Report Service mới]
+order -> dbo[(DB đơn hàng mới)]
+report -> dbr[(DB báo cáo mới)]
+mono -> dbo
+mono -> dbr
+group Giai đoạn chuyển tiếp: facade, mono, order, report, dbo, dbr
+~~~
+
+Giải thích sơ đồ: mặt tiền đứng trước mọi request và quyết định theo lát nghiệp vụ và tỉ lệ phần trăm. Trong giai đoạn chuyển tiếp, monolith cũ vẫn đọc ghi vào các database mới qua cơ chế sao chép thay đổi, để khi tỉ lệ chuyển sang service mới đạt một trăm phần trăm thì phần cũ chỉ còn việc tắt dần. Lát nào cũng dừng được giữa chừng mà hệ thống vẫn nguyên vẹn.
+
+~~~seq
+title: Chuyen mot lat khoi luong tang dan
+actors: User | Facade | Mono | NewSvc
+User -> Facade: goi API dat hang
+Facade -> Mono: 95 phan tram luu luong cu
+Facade -> NewSvc: 5 phan tram luu luong moi
+NewSvc --> Facade: ket qua khop ban cu
+Facade -> Facade: tang ti le len 25, 50, 100
+Facade -> Mono: tat duong cu cua lat nay
+~~~
+
+Điểm mấu chốt: mỗi lát chuyển đều có cổng quay lui bằng chính mặt tiền đã tạo ra nó. Nếu service mới cho kết quả lệch, hạ tỉ lệ xuống không phần trăm trong một phút, người dùng không hề biết vừa có chuyện gì xảy ra.
+
+~~~java
+// Lớp biên dịch ngôn ngữ: dịch dữ liệu cũ sang miền mới, không để lọt tiếng lóng cũ
+public Order placeOrder(LegacyOrderRequest legacy) {
+    // Dịch ở biên: mã trạng thái cũ dạng số, miền mới dùng kiểu trạng thái rõ nghĩa
+    OrderStatus status = OrderStatus.fromLegacyCode(legacy.getStatusCode());
+    // Chỉ truyền dữ liệu đã dịch vào miền nghiệp vụ mới
+    return orderService.create(new CreateOrderCommand(
+            legacy.getCustomerId(), legacy.getItems(), status));
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Monolith của chúng tôi hư cấu là một ứng dụng Spring Boot khoảng 240.000 dòng Java, build mất 45 phút, deploy mỗi tuần một lần vì sợ vỡ. Ba team cùng sửa một codebase nên đụng độ merge liên tục, và một lỗi ở module báo cáo từng làm sập cả luồng đặt hàng dù hai việc không liên quan. Chúng tôi không tách vì trào lưu: chúng tôi tách vì thời gian đưa thay đổi ra production quá dài và phạm vi ảnh hưởng của lỗi quá rộng."
+
+**Tầng 2 — kiến trúc:** "Lộ trình gồm bốn lát theo thứ tự rủi ro tăng dần. Lát một là báo cáo và thông báo, chỉ đọc dữ liệu và gửi chậm cũng không sao. Lát hai là tra cứu và tìm kiếm. Lát ba là đơn hàng, lát cuối cùng mới là thanh toán vì đụng tới tiền. Trước mỗi lát, mặt tiền định tuyến theo tỉ lệ phần trăm, database mới nhận dữ liệu qua sao chép thay đổi liên tục từ database dùng chung cũ. Khi một lát đạt một trăm phần trăm ổn định hai tuần mới gỡ phần cũ trong monolith."
+
+**Tầng 3 — vì sao chọn:** "Cách viết lại toàn bộ (big bang rewrite) nghe gọn nhưng mọi thay đổi dồn vào một đêm cắt, và suốt thời gian viết lại nghiệp vụ vẫn đổi nên bản mới ra đời đã lạc hậu. Strangler tốn thời gian hơn ở bề mặt vì phải sống với hai hệ thống và mặt tiền, nhưng mỗi lát đều đo được kết quả: thời gian build lát báo cáo tách riêng còn 6 phút, lỗi báo cáo không còn làm sập đặt hàng. Cái giá thật là 14 tháng chuyển đổi và đội phải học vận hành nhiều tiến trình thay vì một."
+
+**Tầng 4 — sự cố production:** "Lát đơn hàng gặp sự cố kinh điển của dùng chung database. Khi service mới ghi đơn hàng vào database mới nhưng monolith cũ vẫn còn một đường ghi vào bảng cũ cho một tính năng phụ, hai sổ lệch nhau 1.840 đơn trong một đêm. Nguyên nhân là còn sót một điểm ghi kép không nằm trong danh sách đã rà soát. Chúng tôi dừng tăng tỉ lệ ở mức 25 phần trăm, dùng sao chép thay đổi để đồng bộ lại phần lệch, và thêm kiểm tra đối soát hằng giờ giữa hai sổ cho tới khi lát đạt một trăm phần trăm. Bài học ghi vào quy trình: trước khi tăng tỉ lệ phải liệt kê mọi điểm ghi vào dữ liệu của lát bằng tìm kiếm toàn codebase cộng đối chiếu nhật ký truy vấn thật."
+
+**Tầng 5 — giả định:** "Nếu phải dừng giữa chừng vì deadline, hệ thống vẫn chạy tốt ở trạng thái chuyển tiếp một phần, điều mà viết lại toàn bộ không bao giờ có được. Nếu lưu lượng lát mới tăng mười lần, mặt tiền cho phép quay tỉ lệ về bản cũ trong một phút trong lúc mở rộng service mới. Dùng chung database chỉ được phép tối đa một quý cho mỗi lát, quá hạn phải tách xong hoặc quay lui lát đó, vì dùng chung càng lâu càng sinh điểm ghi kép khó phát hiện."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu phải dừng chuyển đổi giữa chừng?** Trạng thái chuyển tiếp từng lát là trạng thái chạy thật hợp lệ, mặt tiền giữ nguyên hai đường, không lát nào bị bỏ dở ở trạng thái ghi kép không đối soát.
+- **Nếu lưu lượng lát mới tăng mười lần?** Giảm tỉ lệ ở mặt tiền về đường cũ, mở rộng service mới theo số liệu, đặc biệt chú ý điểm nghẽn database mới vừa được tách ra.
+- **Nếu mất database mới giữa chừng?** Sao chép thay đổi cho phép dựng lại từ bản sao gần nhất cộng phần thay đổi đã ghi, đường cũ trong monolith vẫn phục vụ trong lúc dựng.
+- **Nếu deploy service mới lỗi lúc cao điểm?** Mặt tiền hạ tỉ lệ của lát đó xuống không trong một phút, quay lui không cần deploy lại vì bản cũ vẫn sống sau mặt tiền.
+
+### Lỗi hay gặp khi kể dự án
+
+- Kể big bang rewrite như kế hoạch, không nhắc thời gian nghiệp vụ vẫn thay đổi trong lúc viết lại.
+- Tách code thành service nhưng hai service vẫn dùng chung database và khóa ngoại, tuyên bố đã microservice.
+- Không có mặt tiền định tuyến nên không quay lui được từng lát khi kết quả lệch.
+- Bỏ qua bước liệt kê mọi điểm ghi dữ liệu, dẫn tới ghi kép sót như sự cố 1.840 đơn ở trên.
+- Chỉ kể phần vui của kiến trúc mới, không kể 14 tháng sống với hai hệ thống và chi phí vận hành tăng.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Monolith của bạn có bao nhiêu dòng code, build và deploy mất bao lâu?
+2. Lát nào bạn tách trước và vì sao thứ tự đó giảm rủi ro nhất?
+3. Request của người dùng được quyết định đi đường cũ hay mới ở đâu?
+4. Dữ liệu của lát được chuyển sang nhà mới bằng cơ chế nào, một lần hay liên tục?
+5. Bạn cho phép dùng chung database tối đa bao lâu trước khi bắt buộc tách xong?
+6. Sự cố ghi kép hoặc dữ liệu lệch trong chuyển đổi của bạn là gì?
+7. Quay lui một lát mất bao lâu và thao tác ở thành phần nào?
+8. Sau chuyển đổi, chỉ số nào cải thiện đo được: build, deploy hay phạm vi lỗi?
+
+> Senior tip: Người dẫn dắt chuyển đổi giỏi không đo thành công bằng số service đã tách, mà bằng việc hệ thống có quay lui được từng lát trong một phút hay không. Mặt tiền định tuyến và đối soát dữ liệu hằng giờ đáng giá hơn mọi bản vẽ kiến trúc đích cuối cùng.`,
+  follow: [
+    'Sao chép thay đổi từ database cũ sang mới: độ trễ đồng bộ bao nhiêu thì mặt tiền mới dám tăng tỉ lệ?',
+    'Điểm ghi kép sót lại được phát hiện bằng đối soát hằng giờ thế nào, và ngưỡng lệch bao nhiêu thì dừng tăng tỉ lệ?',
+    'Lát thanh toán tách cuối cùng: bạn kiểm chứng số liệu tiền khớp tuyệt đối giữa hai đường ra sao trước khi cắt hẳn?'
+  ],
+  tags: ['Đào sâu dự án', 'monolith', 'microservice', 'strangler fig', 'tách database', 'chuyển đổi hệ thống']
+},
+{
+  id: 'scenario-234',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây hệ thống đặt chỗ khám bệnh, có lúc hai bệnh nhân cùng đặt một khung giờ của cùng một bác sĩ. Hãy mô tả cơ chế chống đặt trùng, rồi cho tôi biết: bệnh nhân giữ chỗ 10 phút mà không đến thanh toán thì hệ thống xử lý thế nào?',
+  a: `**Tóm tắt:** Chống double booking (đặt trùng một chỗ cho hai người) là bài toán tranh chấp kinh điển: hai người cùng nhìn thấy chỗ trống và cùng bấm đặt trong một mili giây. Ba lớp bảo vệ phải nêu được là: giữ chỗ có thời hạn (hold) để người đầu tiên chốt quyền trong 10 phút, khóa hàng đợi (lock) khiến người thứ hai phải chờ hoặc bị từ chối ngay, và ràng buộc duy nhất trong database là chốt chặn cuối cùng bất biến. Điểm chốt khi giữ chỗ quá hạn: hệ thống tự hủy và trả chỗ cho người khác, không cần nhân viên can thiệp.
+
+Thuật ngữ trong câu này: **race condition** là lỗi xảy ra khi hai thao tác chạy song song tranh nhau một tài nguyên và thứ tự về đích quyết định kết quả, giống hai người cùng gật đầu nhận một chiếc ghế cuối cùng; **lock** là khóa tạm thời giữ tài nguyên cho một người, người khác phải chờ; **SELECT FOR UPDATE** là câu lệnh SQL khóa các dòng đang đọc cho tới hết transaction, như giữ quầy bằng tay cho tới khi làm xong việc; **hold có thời hạn** là giữ chỗ trong một khoảng phút rồi tự nhả nếu không chốt; **ràng buộc duy nhất** là luật trong database cấm hai bản ghi trùng một cặp giá trị, vi phạm là bị từ chối vô điều kiện; **kiểm tra rồi hành động** (check-then-act) là cách viết dễ sinh lỗi: kiểm tra còn trống, sau đó mới ghi đặt chỗ.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Bao nhiêu lịch đặt mỗi tháng, tranh chấp nóng ở đâu? | Số đặt, tỉ lệ hủy, khung giờ tranh chấp cao nhất | Nói tránh đặt trùng mà không biết tỉ lệ trùng từng xảy ra bao nhiêu |
+| 2. Kiến trúc | Một lượt đặt đi qua những bước nào, chỗ nào khóa? | Giữ chỗ, chốt thanh toán, hủy quá hạn tách rõ từng bước | Gộp giữ chỗ và đặt chính thức làm một là thiếu vòng đời tài nguyên |
+| 3. Vì sao chọn cơ chế đó | Vì sao không chỉ kiểm tra còn trống rồi ghi? | Hiểu khoảng hở giữa kiểm tra và ghi khi hai request chạy song song | Đáp dùng synchronized trong Java là sai ngay vì ứng dụng nhiều máy |
+| 4. Sự cố production | Hai bệnh nhân cùng đặt một khung giờ thành công thì điều tra thế nào? | Dấu vết thời gian, khoảng hở kiểm tra rồi ghi, khóa bị thiếu ở đâu | Chỉ xin lỗi hai bệnh nhân mà không tìm nguyên nhân gốc |
+| 5. Giả định | Người giữ chỗ không thanh toán, đồng hồ máy chủ lệch thì sao? | Hết hạn tự hủy, mốc thời gian lấy từ một nơi tin cậy duy nhất | Để nhân viên hủy tay là hệ thống thiếu tự động nền |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Vong doi mot cho dat kham
+dir: TB
+patient((Bệnh nhân)) -> book[Đặt chỗ API]
+book -> slot[(Khung giờ bác sĩ)]
+book -> hold[(Giữ chỗ 10 phút)]
+pay[Thanh toán] -> hold
+book -> appt[(Lịch khám chính thức)]
+job[Tiến trình hết hạn] -> hold
+group Tranh chap mot khung gio: book, slot, hold, appt, job
+~~~
+
+Giải thích sơ đồ: khung giờ của bác sĩ là tài nguyên bị tranh chấp nằm trong database với ràng buộc duy nhất. API đặt chỗ chỉ tạo giữ chỗ có thời hạn trước, thanh toán xong mới biến giữ chỗ thành lịch chính thức. Tiến trình nền quét các giữ chỗ quá hạn và trả khung giờ về trạng thái trống, việc này chạy bằng việc hệ thống làm chứ không đợi nhân viên phát hiện.
+
+~~~seq
+title: Hai benh nhan tranh mot khung gio
+actors: UserA | Booking | DB | UserB
+UserA -> Booking: giu cho khung 8h00
+Booking -> DB: doi trang thai TRONG thanh GIU
+DB --> Booking: thanh cong, tao ma giu cho A
+UserB -> Booking: giu cho khung 8h00
+Booking -> DB: doi trang thai TRONG thanh GIU
+DB --> Booking: khong dong nao doi duoc, bi tu choi
+Booking --> UserB: bao khung gio da co nguoi giu
+UserA -> Booking: thanh toan va chot lich
+~~~
+
+Điểm mấu chốt: thao tác đổi trạng thái là một câu lệnh duy nhất có điều kiện kèm theo. Database tự quyết định ai thắng trong cùng một thời điểm, không phụ thuộc vào việc hai tầng ứng dụng đọc dữ liệu cũ cách nhau bao nhiêu mili giây.
+
+~~~java
+// Chiếm giữ chỗ bằng cập nhật có điều kiện: chỉ đúng một người thắng
+@Transactional
+public Optional<Hold> tryHold(long slotId, long patientId) {
+    // Câu UPDATE chỉ trúng dòng đang trống hoặc giữ chỗ đã quá hạn
+    int updated = slotRepo.claimIfFree(slotId, patientId, Instant.now().plusSeconds(600));
+    if (updated == 0) {
+        return Optional.empty(); // có người khác giữ trước, từ chối ngay và rõ ràng
+    }
+    return Optional.of(holdRepo.save(new Hold(slotId, patientId)));
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi tham gia hệ thống đặt khám hư cấu cho một chuỗi phòng khám, khoảng 450.000 lượt đặt mỗi tháng. Tranh chấp tập trung ở khung 8 giờ sáng của các bác sĩ nổi tiếng, có những khung giờ bị 30 đến 50 người cùng bấm trong một phút. Tỉ lệ bỏ giữ chỗ không thanh toán là 22 phần trăm, thời gian giữ trung bình trước khi bỏ là 9,4 phút nên hạn 10 phút là con số đo từ hành vi thật chứ không phải đoán."
+
+**Tầng 2 — kiến trúc:** "Một lượt đặt có ba trạng thái rõ ràng: giữ chỗ trong 10 phút bằng bản ghi hold kèm thời hạn, đặt chính thức sau khi thanh toán, và tự hủy khi quá hạn. Khung giờ của bác sĩ là dòng duy nhất trong database kèm ràng buộc duy nhất trên cặp bác sĩ và thời điểm bắt đầu. API chiếm giữ chỗ bằng một cập nhật có điều kiện trên dòng khung giờ, thắng thì tạo hold, thua thì trả lỗi đã có người giữ kèm gợi ý khung gần nhất. Thanh toán chốt bằng khóa idempotency theo mã giữ chỗ nên bấm đúp không tạo hai lịch."
+
+**Tầng 3 — vì sao chọn:** "Cách ngây thơ là kiểm tra còn trống rồi mới ghi lịch. Cách đó có khoảng hở đúng bằng thời gian giữa hai câu lệnh, hai request song song đều đọc thấy trống và đều ghi, thành đặt trùng. Khóa dòng bằng SELECT FOR UPDATE cứu được nhưng bắt người thứ hai xếp hàng chờ trong transaction, dưới tải tranh chấp cao thì p99 xấu đi rõ rệt. Chúng tôi chọn cập nhật có điều kiện nguyên tử: người thua bị từ chối ngay trong vài mili giây, không phải chờ, và ràng buộc duy nhất trong database là chốt chặn cuối nếu tầng ứng dụng còn đường lọt nào."
+
+**Tầng 4 — sự cố production:** "Sự cố đặt trùng thật của chúng tôi là 27 lịch khám trùng cho cùng một bác sĩ lúc 8 giờ, sau một đợt phát hành bản có thêm đường đặt nhanh. Điều tra nhật ký cho thấy đường mới đi qua bước kiểm tra rồi ghi mà quên bước chiếm giữ có điều kiện khi giữ chỗ đến từ một nguồn khác. Cách sửa là đưa mọi đường ghi về một lối duy nhất qua hàm chiếm giữ chỗ, cộng ràng buộc duy nhất trên bảng lịch chính thức làm chốt chặn. Sau sửa, tỉ lệ đặt trùng từ 0,18 phần trăm xuống 0,002 phần trăm, số còn lại là trường hợp hủy mở lại khung giờ bị hai luồng thấy đồng thời ở rìa mili giây và được ràng buộc chặn kèm ghi nhật ký để xử lý tay."
+
+**Tầng 5 — giả định:** "Giữ chỗ quá hạn không thanh toán được giải phóng bằng hai lớp: tiến trình nền quét mỗi phút hủy hold quá hạn, và câu lệnh chiếm giữ chỗ luôn coi hold quá hạn là trống nên người đến sau chiếm được ngay cả khi tiến trình nền chưa quét tới. Đồng hồ dùng để so hạn lấy từ database làm mốc duy nhất, không tin đồng hồ của điện thoại hay từng máy ứng dụng vì lệch vài phút là đủ tạo ra giữ chỗ ma."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần?** Điểm nghẽn là dòng khung giờ nóng của bác sĩ nổi tiếng, mọi cập nhật tranh nhau một dòng; giảm thời gian giữ transaction và từ chối sớm bằng cache trạng thái phút gần nhất làm lớp lọc trước, vẫn giữ database làm trọng tài cuối.
+- **Nếu tiến trình hủy quá hạn chết?** Câu lệnh chiếm giữ tự coi hold quá hạn là trống nên hệ thống vẫn đặt được bình thường, tiến trình nền chỉ là việc dọn dẹp đẹp đẽ chứ không phải điểm sống còn.
+- **Nếu message hủy và đặt mới bị xử lý sai thứ tự?** Trạng thái khung giờ mang phiên bản tăng dần, lần cập nhật cũ hơn bị câu lệnh có điều kiện từ chối nên thứ tự tới sai không phá được kết quả đúng.
+- **Nếu deploy lỗi lúc cao điểm đặt khám?** Quay lui bản ứng dụng không đụng dữ liệu đã giữ, các hold còn hạn vẫn được thanh toán trên bản cũ vì trạng thái nằm hết trong database chứ không nằm trong bộ nhớ tiến trình.
+
+### Lỗi hay gặp khi kể dự án
+
+- Đáp dùng synchronized hoặc lock trong bộ nhớ Java trong khi hệ thống chạy nhiều instance.
+- Chỉ kiểm tra còn trống rồi ghi, không nhận ra khoảng hở check-then-act là nơi sinh đặt trùng.
+- Không có ràng buộc duy nhất trong database, tầng ứng dụng là chốt chặn duy nhất và luôn có đường lọt.
+- Giữ chỗ không có thời hạn hoặc hạn quá dài, bệnh nhân bỏ đi để lại khung giờ chết cả buổi.
+- Không đo tỉ lệ bỏ giữ chỗ để chọn hạn hết hạn bằng cảm tính thay vì số liệu hành vi.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Tài nguyên bị tranh chấp của bạn là gì, một ngày có bao nhiêu lượt tranh nhau?
+2. Thao tác chiếm giữ chỗ của bạn là một câu lệnh nguyên tử duy nhất hay kiểm tra rồi ghi?
+3. Lớp chốt chặn cuối trong database là ràng buộc nào, vi phạm thì chuyện gì xảy ra?
+4. Giữ chỗ hết hạn sau bao lâu, con số đó tính từ tỉ lệ bỏ giữ chỗ nào?
+5. Hai người canh một tài nguyên trong sự cố thật của bạn đã từng xảy ra chưa và nguyên nhân gốc là gì?
+6. Người thua trong tranh chấp chờ bao lâu và thấy thông báo gì?
+7. Mốc thời gian hết hạn lấy từ đồng hồ của thành phần nào?
+8. Tỉ lệ đặt trùng trước và sau cơ chế của bạn là bao nhiêu?
+
+> Senior tip: Chống đặt trùng không phải bài toán tìm khóa thông minh nhất, mà là thừa nhận tầng ứng dụng sẽ luôn có đường lọt và đặt trọng tài cuối cùng xuống database bằng ràng buộc duy nhất. Khóa chỉ giúp người thua biết sớm, còn ràng buộc mới là thứ đảm bảo không bao giờ có hai lịch chính thức cho một chỗ.`,
+  follow: [
+    'Hold quá hạn được coi là trống ngay trong câu lệnh chiếm giữ: điều kiện SQL cụ thể của bạn viết thế nào?',
+    'Ràng buộc duy nhất chặn được đặt trùng nhưng ném lỗi thô: bạn biến lỗi đó thành trải nghiệm người dùng ra sao?',
+    'Tình trạng 0,002 phần trăm đặt trùng còn lại ở rìa mili giây: quy trình xử lý tay và liên lạc bệnh nhân diễn ra thế nào?'
+  ],
+  tags: ['Đào sâu dự án', 'booking', 'đặt chỗ', 'double booking', 'lock', 'hold hết hạn']
+},
+{
+  id: 'scenario-235',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn vận hành hệ thống Java trên AWS. Hãy mô tả kiến trúc triển khai, rồi cho tôi biết: một vùng sẵn sàng bị sự cố mất mạng thì hệ thống còn phục vụ được không, và hóa đơn tháng đầu tiên gây bất ngờ gì?',
+  a: `**Tóm tắt:** AWS là đám mây của Amazon nơi bạn thuê máy và dịch vụ có sẵn thay vì tự mua máy chủ. Cách trả lời tốt nêu được bốn lớp: ứng dụng chạy dạng container trên ECS, database RDS cấu hình nhiều vùng sẵn sàng để tự chuyển vai trò khi sự cố, hàng đợi SQS tách việc nặng khỏi đường gọi trực tiếp, và chi phí được đo theo từng thành phần ngay từ đầu. Điểm chốt của sự cố vùng: mất một vùng sẵn sàng thì hệ thống rớt phần trăm lỗi trong lúc chuyển vai trò ngắn, nhưng không mất dữ liệu và tự hồi phục phần lớn lưu lượng.
+
+Thuật ngữ trong câu này: **region** là một cụm trung tâm dữ liệu theo khu vực địa lý, ví dụ Singapore; **vùng sẵn sàng** (availability zone, viết tắt AZ) là một hay nhiều trung tâm dữ liệu độc lập bên trong region, như các tòa nhà khác nhau trong cùng một khu công nghiệp dùng điện và mạng riêng phần nào; **ECS** là dịch vụ chạy container do AWS quản lý lịch chạy và thay máy khi hỏng; **EKS** là phiên bản Kubernetes trên AWS cho đội đã quen hệ sinh thái Kubernetes; **Fargate** là chế độ ECS không cần tự quản lý máy chủ ảo bên dưới; **RDS** là database được AWS quản lý sao lưu, vá lỗi và chuyển vai trò dự phòng; **SQS** là hàng đợi tin nhắn được quản lý toàn phần, bên gửi bỏ tin vào còn bên nhận lấy ra làm; **multi-AZ** là cấu hình có một bản sao đồng bộ ở vùng sẵn sàng khác tự lên thay khi bản chính hỏng.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Hệ thống chạy ở region nào, tải và chi phí bao nhiêu? | Số người dùng, instance, hóa đơn tháng và phân bổ chi phí | Biết dùng AWS mà không biết hệ thống tốn bao nhiêu mỗi tháng |
+| 2. Kiến trúc | Ứng dụng, database, hàng đợi nằm ở đâu trong AWS? | Tách lớp công khai và riêng tư, nhiều vùng sẵn sàng cho phần sống còn | Đặt cả hệ thống trong một vùng sẵn sàng mà gọi là chịu lỗi |
+| 3. Vì sao chọn dịch vụ đó | Vì sao ECS thay vì EKS hoặc máy ảo tự quản lý? | Đánh đổi độ đơn giản vận hành với quyền kiểm soát và kỹ năng đội | Chọn EKS vì nghe hoành tráng trong khi đội chưa ai vận hành Kubernetes |
+| 4. Sự cố production | Một vùng sẵn sàng mất mạng thì điều gì tự hồi phục và điều gì không? | Chuyển vai trò database, cân bằng tải bỏ vùng hỏng, thời gian hồi phục đo được | Đáp hệ thống không hề gián đoạn là không hiểu chuyển vai trò cần thời gian |
+| 5. Giả định | Hóa đơn tăng gấp ba bất ngờ thì điều tra từ đâu? | Phân bổ chi phí theo thẻ gắn nhãn và dịch vụ, bẫy dung lượng mạng ra ngoài | Chỉ biết tổng hóa đơn mà không tách được thành phần gây tăng |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Trien khai tren AWS hai vung san sang
+dir: TB
+user((Người dùng)) -> alb[Cân bằng tải ứng dụng]
+alb -> ecsA[ECS dịch vụ API vùng A]
+alb -> ecsB[ECS dịch vụ API vùng B]
+ecsA -> rds[(RDS chính)]
+ecsB -> rds
+rds --> standby[(RDS dự phòng vùng khác)]
+ecsA --> sqs[(Hàng đợi SQS)]
+sqs --> worker[Worker xử lý nền]
+group Hai vùng sẵn sàng: alb, ecsA, ecsB, rds, standby, sqs, worker
+~~~
+
+Giải thích sơ đồ: cân bằng tải phân phối request sang cả hai vùng sẵn sàng, mỗi vùng chứa một phần bản sao của ứng dụng. Database chính có bản dự phòng đồng bộ ở vùng khác của cùng region, AWS tự thăng cấp khi phát hiện bản chính mất kết nối. Việc nặng như gửi hóa đơn và đóng gói báo cáo đi qua hàng đợi SQS để đường gọi trực tiếp của người dùng không phải chờ.
+
+~~~seq
+title: Mat mot vung san sang va tu hoi phuc
+actors: User | ALB | ECS | RDS
+User -> ALB: goi API don hang
+ALB -> ECS: chuyen toi vung con song
+ECS -> RDS: ghi don vao ban chinh dong bo
+note ECS..RDS: vung A mat mang, RDS thang cap ban du phong
+ECS -> RDS: ket noi lai vao ban chinh moi
+ECS --> User: don hang thanh cong, khong mat du lieu
+~~~
+
+Điểm mấu chốt: không thành phần nào trong sơ đồ là duy nhất ngoại trừ cân bằng tải nhiều vùng tự nó. Sự cố một vùng là tai nạn thường lệ trên đám mây chứ không phải thảm họa hiếm có, nên kiến trúc được thiết kế để mất một vùng là chuyện đã tính trước.
+
+~~~java
+// Worker lấy tin từ SQS, chỉ xóa tin sau khi xử lý xong để không mất việc khi sập giữa chừng
+public void pollOnce() {
+    for (var msg : sqs.receiveMessages(queueUrl, 10)) {
+        try {
+            invoiceService.generate(msg.body()); // xử lý nghiệp vụ
+            sqs.deleteMessage(queueUrl, msg.receiptHandle()); // xóa đúng tin vừa xong
+        } catch (TransientException e) {
+            // Không xóa: tin tự hiện lại sau thời gian chờ nhìn thấy để thử tiếp
+        }
+    }
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Hệ thống thương mại điện tử hư cấu của chúng tôi chạy ở region Singapore, phục vụ khoảng 900.000 người dùng mỗi tháng. Ứng dụng Java đóng gói container chạy trên ECS Fargate: hai dịch vụ API mỗi dịch vụ tối thiểu 4 bản sao trải đều hai vùng sẵn sàng, tự thêm bản sao theo CPU. Database PostgreSQL trên RDS Multi-AZ dung lượng 480 GB. Hóa đơn tháng đầu khoảng 8.400 đô la Mỹ, sau tối ưu xuống khoảng 5.900 đô la, tức giảm 30 phần trăm mà hiệu năng không đổi."
+
+**Tầng 2 — kiến trúc:** "Cân bằng tải ứng dụng đứng cửa ngõ, chỉ phân phối tới các vùng sẵn sàng còn khỏe qua kiểm tra sức khỏe liên tục. Ứng dụng nằm trong mạng con riêng tư không có địa chỉ ra internet trực tiếp, chỉ có cân bằng tải và vài thành phần ra ngoài được phép. RDS Multi-AZ giữ một bản dự phòng đồng bộ ở vùng khác, AWS tự thăng cấp trong khoảng 30 đến 60 giây khi bản chính mất kết nối. Việc nặng gửi mail và sinh báo cáo đi qua SQS, worker nền xử lý độc lập, đường gọi của người dùng trả về ngay sau khi ghi đơn và phát tin vào hàng đợi."
+
+**Tầng 3 — vì sao chọn:** "Đội có 6 dev và chưa ai vận hành Kubernetes chuyên sâu, nên ECS Fargate thắng vì AWS lo phần lịch chạy container và thay máy hỏng, đội chỉ lo ứng dụng. EKS mạnh hơn về hệ sinh thái và quyền kiểm soát, nhưng với đội này cái giá học và vận hành cụm Kubernetes ăn hết lợi ích trong năm đầu. RDS được quản lý đổi lại một khoản phí so với máy tự dựng, đổi lấy sao lưu tự động, vá bảo mật và chuyển vai trò đã thử sẵn, ba thứ đội nhỏ thường làm nửa vời nhất."
+
+**Tầng 4 — sự cố production:** "Một buổi chiều, một vùng sẵn sàng mất kết nối mạng trong 14 phút. Cân bằng tải bỏ vùng hỏng khỏi danh sách đích sau các lần kiểm tra sức khỏe thất bại, lưu lượng chuyển sang vùng còn lại. RDS phát hiện bản chính không liên lạc được và thăng cấp bản dự phòng sau 48 giây, trong khoảng đó các ghi mới báo lỗi tạm thời, tổng cộng khoảng 90 giây tỉ lệ lỗi 5xx tăng lên 4,1 phần trăm. Không đơn nào bị mất vì ghi chỉ được xác nhận sau khi đồng bộ sang bản dự phòng. Sau sự cố chúng tôi bổ sung kiểm tra chuyển vai trò định kỳ chứ không chờ sự cố thật mới biết đường dự phòng còn dùng được."
+
+**Tầng 5 — hóa đơn bất ngờ:** "Tháng đầu hóa đơn 8.400 đô la làm cả đội giật mình vì ba thành phần không ai ngờ: cổng giao tiếp ra internet tính phí dữ liệu đi ra, database được chọn cỡ lớn hơn nhu cầu thật ngay từ đầu, và môi trường kiểm thử chạy trực tuyến 24 giờ không cần thiết. Cách xử lý là gắn thẻ chi phí theo môi trường và dịch vụ để xem phân bổ, thu hẹp cỡ database sau khi đo mức dùng thật trong hai tuần, đặt lịch tắt môi trường kiểm thử ngoài giờ, và đặt cảnh báo hóa đơn theo ngày thay vì chờ cuối tháng. Giảm được 30 phần trăm chủ yếu từ ba việc đó, không cần đổi kiến trúc."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu tải tăng mười lần?** Dịch vụ ECS tự thêm bản sao theo chỉ số tải, nhưng điểm nghẽn thật thường là database ghi và số kết nối, nên phải đo trước khi tăng mù.
+- **Nếu mất cả region?** Multi-AZ chỉ cứu trong một region; muốn cứu cả region phải có bản sao ở region khác với chi phí và độ trễ đồng bộ lớn hơn nhiều, phải quyết định từ đầu có đáng trả hay không.
+- **Nếu hàng đợi SQS đầy bất thường?** Cảnh báo độ sâu hàng đợi theo ngưỡng thời gian chờ xử lý ước tính, worker tự thêm bản sao, và tuyệt đối không xóa tin để xả hàng.
+- **Nếu deploy bản container mới lỗi?** Cân bằng tải chỉ gửi lưu lượng khi kiểm tra sức khỏe đạt, bản cũ vẫn phục vụ trong lúc bản mới bị thay thế dần dần, quay lui là trỏ lại phiên bản container trước.
+
+### Lỗi hay gặp khi kể dự án
+
+- Kể tên ECS, EKS, RDS như danh sách mua sắm mà không nói vì sao chọn dịch vụ đó cho đội của mình.
+- Đặt mọi thứ trong một vùng sẵn sàng rồi tuyên bố chịu lỗi cao.
+- Nói mất vùng sẵn sàng thì hệ thống không gián đoạn chút nào, không biết chuyển vai trò database cần vài chục giây.
+- Không xem phân bổ hóa đơn, để các khoản phí phụ như dữ liệu ra ngoài và môi trường thừa ăn hết ngân sách.
+- Chọn EKS vì hoành tráng khi đội chưa có người vận hành Kubernetes, tự mua độ phức tạp không cần thiết.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống của bạn chạy ở region nào, chia mấy vùng sẵn sàng cho phần sống còn?
+2. Vì sao bạn chọn ECS hay EKS, đội bạn có kỹ năng vận hành Kubernetes không?
+3. Database được quản lý ở dạng nào, chuyển vai trò dự phòng mất bao lâu và đã thử chưa?
+4. Việc nặng của bạn đi qua hàng đợi nào, tin được xóa khi nào?
+5. Sự cố vùng sẵn sàng hoặc chuyển vai trò thật bạn từng gặp là gì số liệu?
+6. Hóa đơn tháng của bạn bao nhiêu và ba thành phần tốn nhất là gì?
+7. Bạn đặt cảnh báo chi phí và cảnh báo độ sâu hàng đợi ở ngưỡng nào?
+8. Nếu mất cả region thì câu trả lời của bạn là gì và cái giá là bao nhiêu?
+
+> Senior tip: Trên AWS, câu hỏi phân biệt người từng vận hành thật với người từng học lý thuyết thường là hóa đơn tháng đầu tiên. Ai cũng biết gọi tên dịch vụ, rất ít người kể được khoản phí dữ liệu đi ra hay môi trường kiểm thử chạy quên tắt đã ăn hai mươi phần trăm ngân sách như thế nào.`,
+  follow: [
+    'Chuyển vai trò RDS mất 48 giây: trong 48 giây đó các ghi mới được xử lý và thông báo cho người dùng thế nào?',
+    'EKS so với ECS Fargate: kỹ năng vận hành nào của đội là tiêu chí quyết định trong trường hợp của bạn?',
+    'Cảnh báo độ sâu SQS đặt theo số tin tuyệt đối hay theo thời gian chờ ước tính sẽ hết hạn xử lý?'
+  ],
+  tags: ['Đào sâu dự án', 'AWS', 'ECS', 'EKS', 'RDS', 'SQS', 'multi-AZ', 'chi phí đám mây']
+},
+{
+  id: 'scenario-236',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'CV của bạn ghi bạn làm hệ thống nội bộ cho doanh nghiệp, chủ yếu là CRUD (thêm sửa xóa xem) nhiều biểu mẫu. Hãy cho tôi biết: một dự án nghe bình thường như vậy, phần khó thật sự nằm ở đâu?',
+  a: `**Tóm tắt:** Dự án nội bộ CRUD không khó ở thao tác thêm sửa xóa, mà khó ở dữ liệu phải đúng khi nhiều người cùng sửa, phải truy được ai sửa gì lúc nào, và phải chạy nhanh trên chục năm dữ liệu tích lũy. Cách trả lời tốt là kể bốn lớp chiều sâu: phân quyền theo vai trò, khóa lạc quan chống hai người ghi đè nhau, nhật ký kiểm toán, và danh sách trang bị chậm do truy vấn thừa. Điểm chốt: người làm dự án bình thường kể đúng bốn thứ này với số liệu sẽ được đánh giá cao hơn người kể danh sách công nghệ hào nhoáng.
+
+Thuật ngữ trong câu này: **CRUD** là bốn thao tác nền của phần mềm quản lý: tạo, đọc, sửa, xóa dữ liệu; **RBAC** là phân quyền theo vai trò, ví dụ kế toán được sửa chứng từ còn nhân viên chỉ được xem, giống sơ đồ chìa khóa các phòng trong tòa nhà; **khóa lạc quan** (optimistic locking) là cách phát hiện xung đột khi lưu: mỗi bản ghi có một số phiên bản, hai người cùng mở form thì người lưu sau biết mình đang ghi đè việc của người trước thay vì âm thầm đè lên; **nhật ký kiểm toán** (audit log) là bản ghi ai, lúc nào, sửa trường nào từ giá trị gì thành giá trị gì; **N+1 query** là lỗi truy vấn thừa: lấy danh sách 200 dòng rồi mỗi dòng lại truy vấn thêm một lần để lấy dữ liệu kèm theo, thành 201 truy vấn thay vì một.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Hệ thống phục vụ bao nhiêu người, bao nhiêu biểu mẫu, dữ liệu lớn cỡ nào? | Số người dùng nội bộ, số form, số bản ghi tích lũy qua năm | Nói làm phần mềm quản lý mà không nhớ nổi bao nhiêu người dùng |
+| 2. Kiến trúc | Luồng một biểu mẫu từ người dùng tới database đi qua những lớp nào? | Kiểm tra quyền và dữ liệu ở máy chủ, không chỉ ẩn nút ở giao diện | Chỉ ẩn nút bằng giao diện mà tưởng là phân quyền thật |
+| 3. Vì sao chọn cách làm | Vì sao không sửa trực tiếp và xóa thật trong database cho gọn? | Xóa mềm, khóa lạc quan, nhật ký kiểm toán từ yêu cầu nghiệp vụ thật | Coi xóa thật là đương nhiên nên mất dấu vết dữ liệu đã có nghiệp vụ |
+| 4. Sự cố production | Hai nhân viên cùng sửa một hồ sơ thì chuyện gì xảy ra? | Khóa lạc quan phát hiện ghi đè, thông báo rõ để người sau làm lại | Không nghĩ tới hai người cùng mở một form là thiếu quan sát thực tế |
+| 5. Giả định | Dữ liệu tăng mười năm, danh sách mở chậm dần thì điều tra thế nào? | Truy vấn thừa, index thiếu, phân trang máy chủ thay vì tải hết | Tăng máy chủ mà không đo truy vấn là xử lý triệu chứng |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: He thong noi bo CRUD nhieu bieu mau
+dir: TB
+staff((Nhân viên nội bộ)) -> web[Giao diện biểu mẫu]
+web -> api[API nghiệp vụ]
+api -> auth[Kiểm tra vai trò]
+api -> db[(Database nghiệp vụ)]
+api -> audit[(Nhật ký kiểm toán)]
+api -> file[(Lưu tệp đính kèm)]
+group Mot bieu mau di qua cac lop: web, api, auth, db, audit, file
+~~~
+
+Giải thích sơ đồ: giao diện chỉ là nơi nhập liệu, mọi kiểm tra có quyền làm gì và dữ liệu có hợp lệ hay không đều lặp lại ở máy chủ. Mỗi lần sửa dữ liệu quan trọng đều sinh một dòng nhật ký kiểm toán trong cùng một giao dịch với việc sửa, nên khi có tranh cãi nghiệp vụ, câu hỏi ai sửa giá trị nào lúc nào luôn trả lời được bằng dữ liệu chứ không bằng trí nhớ.
+
+~~~seq
+title: Hai nhan vien sua cung mot ho so
+actors: StaffA | Form | API | DB
+StaffA -> Form: mo ho so, phien ban 7
+Form -> API: luu thay doi kem phien ban 7
+API -> DB: cap nhat khi phien ban van la 7
+DB --> API: thanh cong, phien ban len 8
+StaffB -> Form: mo ho so cung luc, phien ban 7
+Form -> API: luu cham hon kem phien ban 7
+API -> DB: phien ban da khac, bi tu choi
+API --> Form: bao ho so vua bi nguoi khac sua
+~~~
+
+Điểm mấu chốt: người lưu sau không mất việc âm thầm mà nhận được thông báo rõ ràng để xem thay đổi mới nhất rồi quyết định lại. Đây là khác biệt giữa hệ thống trông như đang chạy và hệ thống người dùng tin được khi làm việc nhóm.
+
+~~~java
+// Khóa lạc quan: cột version tăng mỗi lần lưu, lưu của bản cũ bị từ chối thay vì ghi đè
+public void saveProfile(Profile form) {
+    try {
+        profileRepository.save(form); // Hibernate kiểm tra số phiên bản trong câu UPDATE
+    } catch (ObjectOptimisticLockingFailureException e) {
+        // Có người khác đã lưu trước: báo để người dùng xem bản mới nhất rồi sửa tiếp
+        throw new ConflictException("Ho so vua duoc cap nhat, hay tai lai trang");
+    }
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm hệ thống nội bộ hư cấu quản lý tài sản cho một doanh nghiệp khoảng 800 nhân viên sử dụng hằng ngày, khoảng 40 biểu mẫu nghiệp vụ: cấp phát tài sản, nghỉ phép, đề xuất mua sắm và phê duyệt nhiều cấp. Database có khoảng 6 triệu bản ghi tích lũy qua năm năm. Nghe thì đơn giản vì nghiệp vụ là thêm sửa xem, nhưng người dùng nội bộ là người dựa vào số liệu này để trả lương và kiểm toán cuối quý nên độ đúng được soi kỹ hơn nhiều dự án công khai."
+
+**Tầng 2 — kiến trúc:** "Mỗi biểu mẫu đi qua cùng một khuôn: giao diện nhập liệu, API kiểm tra vai trò theo RBAC ở phía máy chủ, kiểm tra dữ liệu nghiệp vụ như ngày nghỉ không được chồng chéo, ghi dữ liệu và nhật ký kiểm toán trong cùng một transaction, lưu tệp đính kèm ở kho tệp riêng. Xóa là xóa mềm: bản ghi đánh dấu đã xóa và biến mất khỏi danh sách mặc định, nhưng còn tra lại được khi kiểm toán hỏi. Báo cáo lớn chạy nền và xuất file để tải về, không bắt trình duyệt chờ tại chỗ."
+
+**Tầng 3 — vì sao chọn:** "Ba quyết định tốn công nhất đều không liên quan tới công nghệ hào nhoáng. Một là xóa mềm thay vì xóa thật, vì chứng từ đã phê duyệt không bao giờ được biến mất không dấu vết. Hai là khóa lạc quan trên các hồ sơ nhiều người cùng sửa, như hồ sơ nhân viên và đơn mua sắm chờ phê duyệt. Ba là nhật ký kiểm toán ghi từng trường thay đổi, vì yêu cầu thật của doanh nghiệp là khi cuối quý có chênh lệch số liệu phải trả lời được ai sửa, sửa lúc nào, sửa từ gì thành gì."
+
+**Tầng 4 — sự cố production:** "Sự cố điển hình nhất là hai nhân viên cùng mở một phiếu đề xuất mua sắm trong giờ cao điểm cuối quý. Người lưu sau ghi đè số tiền đã được người trước chỉnh, phiếu đi phê duyệt với con số sai khác 40 triệu đồng và chỉ bị phát hiện khi đối chiếu nhật ký. Sau sự cố chúng tôi thêm khóa lạc quan bằng cột version: người lưu sau nhận thông báo hồ sơ vừa thay đổi và phải tải lại xem thay đổi mới. Thêm một sự cố nữa là danh sách tài sản mở chậm dần tới 8 giây sau ba năm dữ liệu, nguyên nhân là lỗi truy vấn thừa mỗi dòng lại truy vấn thêm thông tin phòng ban, cộng thiếu index trên cột mã phòng. Sửa bằng truy vấn gộp một lần kèm index, thời gian mở danh sách xuống 600 mili giây."
+
+**Tầng 5 — giả định:** "Nếu dữ liệu tăng mười lần, những bảng tích lũy lâu năm như lịch sử phê duyệt sẽ phình ra, nên chúng tôi phân trang phía máy chủ từ đầu và chỉ số index trên cột lọc thật dựa trên nhật ký truy vấn chậm hằng tuần, không thêm index phòng thủ mọi cột. Nếu một biểu mẫu bị lạm dụng nhập sai hàng loạt qua tệp Excel, chúng tôi kiểm tra toàn bộ tệp trước khi ghi bất kỳ dòng nào và báo cáo dòng lỗi cụ thể, để nghiệp vụ sửa tệp một lần thay vì sửa nửa vời trong hệ thống."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu dữ liệu tăng mười lần?** Danh sách vẫn mở nhanh nhờ phân trang máy chủ và index đúng cột lọc, còn báo cáo toàn bộ chuyển hẳn sang chạy nền xuất file.
+- **Nếu mất nhật ký kiểm toán?** Kiểm toán là yêu cầu nghiệp vụ cứng nên nhật ký ghi trong cùng transaction với thay đổi dữ liệu, không có chuyện sửa xong mà nhật ký mất riêng.
+- **Nếu người dùng cố sửa hồ sơ không có quyền bằng cách gọi thẳng API?** Kiểm tra vai trò nằm ở máy chủ cho từng thao tác, ẩn nút ở giao diện chỉ giúp dễ dùng chứ không phải chốt chặn an ninh.
+- **Nếu hai người cùng sửa và bị từ chối bởi khóa lạc quan?** Người dùng được báo rõ hồ sơ vừa thay đổi, xem bản mới nhất và quyết định lại, không bị mất âm thầm bản nháp đã nhập.
+
+### Lỗi hay gặp khi kể dự án
+
+- Ngại nói dự án của mình là CRUD nên phóng đại thành kiến trúc hoành tráng không có thật, đào một câu là lộ.
+- Ẩn nút trên giao diện rồi gọi đó là phân quyền, không kiểm tra quyền ở máy chủ.
+- Xóa thật và không có nhật ký kiểm toán, mất dấu vết mỗi khi nghiệp vụ hỏi lại.
+- Không nghĩ tới hai người cùng sửa một hồ sơ cho đến khi sự cố ghi đè xảy ra thật.
+- Danh sách tải toàn bộ dữ liệu rồi mới phân trang ở trình duyệt, chậm dần theo năm mà không đo truy vấn.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống nội bộ của bạn có bao nhiêu người dùng, bao nhiêu biểu mẫu, dữ liệu tích lũy bao nhiêu bản ghi?
+2. Phân quyền của bạn kiểm tra ở lớp nào, gọi thẳng API không qua giao diện có lọt không?
+3. Hồ sơ nào của bạn có nhiều người cùng sửa, xung đột được phát hiện bằng cơ chế nào?
+4. Bạn trả lời câu hỏi ai sửa trường nào lúc nào bằng dữ liệu gì?
+5. Xóa dữ liệu của bạn là xóa thật hay xóa mềm, trường hợp nào được phép xóa hẳn?
+6. Lần danh sách mở chậm nhất bạn điều tra là do truy vấn thừa hay thiếu index?
+7. Nhập hàng loạt bằng tệp của bạn kiểm tra trước hay ghi nửa vời rồi báo lỗi sau?
+8. Số liệu nào của dự án bình thường này bạn tự hào nhất khi kể phỏng vấn?
+
+> Senior tip: Dự án nội bộ cho phép bạn trả lời câu hiểm nhất của phỏng vấn, đó là kể về độ đúng của dữ liệu qua nhiều năm, chứ không phải đỉnh tải một giây. Người phỏng vấn senior trân trọng ứng viên kể được chuyện hai nhân viên ghi đè nhau và nhật ký kiểm toán đã cứu một đợt đối chiếu cuối quý như thế nào.`,
+  follow: [
+    'Khóa lạc quan báo xung đột: người dùng mất bản nháp đang nhập hay được giữ lại để sửa tiếp trên bản mới nhất?',
+    'Nhật ký kiểm toán ghi từng trường: bảng của bạn lưu giá trị cũ mới dạng nào để truy vấn câu hỏi ai sửa gì được nhanh?',
+    'Danh sách 8 giây do truy vấn thừa: bạn phát hiện bằng công cụ nào và đo lại sau sửa bằng chỉ số nào?'
+  ],
+  tags: ['Đào sâu dự án', 'CRUD', 'nội bộ', 'RBAC', 'audit log', 'optimistic lock', 'N+1']
+}
 );
