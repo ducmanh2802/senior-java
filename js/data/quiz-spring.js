@@ -13691,5 +13691,312 @@ Thứ tự 422 trước 409 là quy ước thiết kế hợp lý (làm sạch �
 
 > Senior tip: khi viết test hợp đồng cho API, hãy viết riêng một test cho mỗi lớp kiểm tra (sai Content-Type, JSON vỡ, trường âm, email trùng) để khoá chặt thứ tự này. Nếu sau này refactor đổi thứ tự vô tình, test sẽ báo ngay thay vì để frontend nhận phải mã lỗi khác với những gì tài liệu đã hứa.`
 },
+{
+  id: 'qz-spring-993',
+  topic: 'spring',
+  level: 'senior',
+  q: `Method {{placeOrder()}} có {{@Transactional}}: nó lưu một {{Order}} mới qua repository rồi gọi {{auditService.log(orderId)}}. {{AuditService.log()}} có {{@Transactional(propagation = Propagation.REQUIRES_NEW)}} và bên trong truy vấn lại đơn hàng bằng {{orderRepo.findById(orderId)}} để ghi vào nhật ký kiểm toán trường {{orderExists}}. Log ghi nhận {{orderExists = false}} ổn định mọi lần, dù đơn hàng được tạo thành công sau đó. Vì sao?`,
+  options: [
+    '{{REQUIRES_NEW}} mở một transaction vật lý mới trên một connection riêng, chỉ nhìn thấy dữ liệu đã commit trước khi nó bắt đầu; đơn hàng của transaction ngoài chưa commit nên {{findById}} không thấy',
+    'Khi {{REQUIRES_NEW}} bắt đầu, Spring commit luôn transaction ngoài trước rồi mới chạy method trong, nên đơn hàng đáng lẽ phải thấy — kết quả {{false}} do lỗi cache của audit',
+    'Transaction trong dùng chung connection của transaction ngoài vì cùng một thread Java, nên nó thấy ngay mọi thay đổi chưa commit của thread đó',
+    '{{findById}} trong transaction mới trả về entity đã có sẵn trong persistence context của transaction ngoài, nên giá trị trả về là bản chụp cũ trước khi đơn được lưu'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: REQUIRES_NEW chạy trên transaction và connection riêng, nên không thấy thay đổi chưa commit của transaction ngoài.**
+
+### Tóm tắt
+**Transaction** (giao dịch) là một đơn vị công việc gồm nhiều lệnh được xác nhận cùng lúc (commit) hoặc hủy hết (rollback). **Connection** là một kết nối vật lý tới database mà transaction giữ trong suốt quá trình. {{REQUIRES_NEW}} nghĩa là: tạm ngưng (suspend) transaction hiện có, mở một transaction vật lý hoàn toàn mới với connection riêng, chạy xong thì commit/rollback độc lập, rồi mới gắn lại transaction cũ. Hai transaction giống hai người cùng viết lên một cuốn sổ kế toán còn khóa: mỗi người chỉ đọc được những gì người khác đã khóa sổ (commit) xong.
+
+### Từng bước chuyện gì xảy ra
+1. {{placeOrder()}} mở transaction ngoài, gọi {{repo.save(order)}}. Lệnh INSERT có thể đã được gửi xuống database (flush) nhưng dòng đơn hàng vẫn là **chưa commit** trong cuốn sổ của transaction ngoài.
+2. Audit được gọi với {{REQUIRES_NEW}}: Spring gỡ transaction ngoài khỏi thread hiện tại (nhưng không đóng connection của nó), lấy một connection **thứ hai** từ pool và mở transaction trong.
+3. Trong transaction trong, {{findById}} thực hiện SELECT trên connection thứ hai. Với mức cách ly mặc định READ COMMITTED của PostgreSQL/MySQL, transaction này chỉ thấy dữ liệu đã commit tại thời điểm câu SELECT chạy. Dòng đơn hàng chưa commit ở connection một nên vô hình, kết quả là rỗng và {{orderExists = false}}.
+4. Audit commit riêng, transaction ngoài được gắn lại và commit sau cùng. Từ lúc đó trở đi mọi người mới thấy đơn hàng.
+
+### Vì sao các phương án còn lại sai
+- **Spring commit transaction ngoài trước**: sai. Suspend nghĩa là **giữ nguyên trạng thái đang mở** để chạy tiếp sau này, không phải kết thúc sớm. Nếu commit sớm, phần việc còn lại của {{placeOrder()}} sau lời gọi audit sẽ nằm ngoài transaction, phá vỡ tính nguyên tử (atomicity — tất cả cùng thành công hoặc cùng hủy) mà người viết code tưởng mình đang có.
+- **Cùng thread nên cùng connection**: sai về cơ chế. Transaction của Spring gắn với thread qua một kho chứa theo thread, nhưng khi suspend/resume, Spring thay đổi nội dung kho đó: transaction trong lấy connection khác gắn vào thread, xong lại hoán trả connection cũ. Cùng thread thật, nhưng connection và transaction vật lý đã khác.
+- **Dùng chung persistence context (bộ nhớ đệm cấp một của JPA)**: sai. Mỗi transaction vật lý có một EntityManager riêng. EntityManager của audit chưa từng nạp đơn hàng này, nên nó phải xuống database SELECT thật — và không thấy gì vì chưa commit, chứ không phải đọc bản chụp cũ.
+
+> Senior tip: đừng để transaction trong tra cứu dữ liệu mà transaction ngoài vừa tạo trong cùng một luồng nghiệp vụ. Nếu audit cần dữ liệu đó, hãy truyền thẳng các giá trị cần ghi nhật ký (id, tổng tiền, trạng thái) làm tham số như đề bài đang làm với {{orderId}}, hoặc ghi audit ở pha AFTER_COMMIT khi transaction ngoài đã commit xong. Cũng lưu ý {{REQUIRES_NEW}} giữ đồng thời hai connection, pool nhỏ dưới tải cao có thể tự tắc do mọi thread đều giữ một connection và chờ connection thứ hai.`
+},
+{
+  id: 'qz-spring-994',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Ứng dụng Spring Boot 3 dùng cấu hình proxy mặc định ({{spring.aop.proxy-target-class=true}}). Class {{CheckoutService}} không phải final, nhưng method {{public final void process()}} của nó có {{@Transactional}} và được {{CheckoutController}} gọi qua bean inject như bình thường. Giữa chừng {{process()}} ném {{RuntimeException}} sau khi đã gọi repository lưu một dòng. Dòng đó vẫn nằm trong database. Kết luận nào đúng?',
+  options: [
+    'Transaction vẫn hoạt động vì method được gọi từ controller qua proxy; chữ {{final}} trên method chỉ ảnh hưởng tới lời gọi nội bộ bằng {{this}}',
+    'Spring tự bỏ cờ {{final}} khi tạo proxy bằng CGLIB nên method vẫn được bọc bởi interceptor transaction như mọi method public khác',
+    'CGLIB tạo subclass không override được method {{final}} nên interceptor không áp lên {{process()}}; method chạy không có transaction dù được gọi từ bên ngoài, và lời gọi repository tự commit riêng',
+    'Lỗi nằm ở chỗ {{CheckoutService}} không implements interface nào; thêm interface cho bean là Spring sẽ dùng JDK proxy và tự xử lý được method {{final}}'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: proxy CGLIB không override được method final nên @Transactional trên đó bị bỏ qua âm thầm, kể cả khi gọi từ bên ngoài qua proxy.**
+
+### Tóm tắt
+**Proxy** (đối tượng đại diện) là một lớp bọc quanh bean thật: mọi lời gọi từ ngoài đi vào qua proxy trước, ở đó Spring chèn logic transaction, rồi mới chuyển xuống object gốc. Với cấu hình mặc định của Spring Boot từ bản 2.0, proxy được tạo bằng **CGLIB** — thư viện sinh ra một **subclass** (lớp con) của bean và ghi đè (override) từng method để chèn logic. Mà theo luật của Java, lớp con không thể ghi đè method đã khai báo {{final}}.
+
+### Chuyện gì xảy ra từng bước
+1. Khi khởi động, Spring tạo proxy cho {{CheckoutService}}: nó là subclass, chứa bản ghi đè của các method không final, còn {{process()}} final thì không cách nào ghi đè được.
+2. Controller nhận bean đã bọc proxy và gọi {{process()}}. Vì lời gọi không chạm vào bản ghi đè nào, interceptor transaction không có cơ may chạy: không mở transaction, không đánh dấu rollback.
+3. Bên trong {{process()}}, lời gọi repository vẫn tự mở và commit transaction riêng của chính nó (repository của Spring Data vốn có transaction quanh từng method). Dòng đầu được lưu và commit ngay tại đó.
+4. {{RuntimeException}} nổ ra sau đó: không có transaction bao ngoài nào để hủy dòng đầu. Mọi thứ xảy ra âm thầm: không lỗi khởi động, không cảnh báo, chỉ mất tính nguyên tử.
+
+### Vì sao các phương án còn lại sai
+- **Gọi từ controller qua proxy là có transaction**: chỉ đúng cho những method proxy ghi đè được. Qua proxy hay không chỉ là điều kiện cần; điều kiện thứ hai là method phải override được. Method {{final}} thiếu điều kiện thứ hai nên vẫn vô hiệu, và nó vô hiệu **ngay cả khi gọi từ bean khác** chứ không riêng lời gọi {{this}}.
+- **Spring bỏ cờ final**: sai. Không cơ chế runtime nào của Java cho phép lớp con ghi đè method final; Spring cũng không cố. Nó chỉ bỏ qua một cách lặng im, đúng kiểu lỗi nguy hiểm nhất vì ứng dụng vẫn chạy, chỉ mất bảo vệ.
+- **Thiếu interface nên lỗi, thêm interface là xong**: gây nhầm lẫn hai cơ chế proxy. JDK dynamic proxy chỉ đi qua interface và gọi method trên object gốc bằng reflection, nên method final ở tầng cài đặt thật ra vẫn bọc được. Nhưng ở đây cấu hình mặc định là proxy theo class (CGLIB) nên lỗi là do final, không phải do thiếu interface; và đổi cấu hình proxy toàn cục chỉ để cứu một method là thuốc quá nặng tay.
+
+> Senior tip: quy ước an toàn trong review code là method gắn {{@Transactional}} (cũng như {{@Async}}, {{@Cacheable}}) phải **public và không final**, còn class chứa nó không final. Khi gặp hiện tượng "nửa dữ liệu được lưu, nửa bị lỗi mà không rollback", hãy kiểm tra lần lượt ba cửa tử của proxy: method có public không, có final không, và lời gọi có đi qua proxy (tức không phải {{this}} tự gọi) không.`
+},
+{
+  id: 'qz-spring-995',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: 'Một method nghiệp vụ khai báo {{@Transactional(rollbackFor = Exception.class, noRollbackFor = RuntimeException.class)}} và khai báo ném ra {{IOException}} (checked exception). Phát biểu nào đúng về quyết định commit/rollback của Spring? (Chọn 2)',
+  options: [
+    'Method ném {{IllegalArgumentException}}: rule {{noRollbackFor}} khớp ở độ sâu 1 (một bậc kế thừa lên {{RuntimeException}}), rule {{rollbackFor = Exception}} khớp ở độ sâu 2, rule khớp gần nhất thắng nên transaction COMMIT rồi exception vẫn ném ra cho caller',
+    'Method ném {{IOException}}: chỉ {{rollbackFor = Exception}} khớp nên transaction ROLLBACK, và chính exception đó vẫn tiếp tục ném ra ngoài — rollback không nuốt exception',
+    '{{RuntimeException}} luôn gây rollback trong mọi cấu hình vì đó là quy tắc mặc định của Spring, {{noRollbackFor}} chỉ là gợi ý cho trình biên dịch',
+    '{{noRollbackFor = RuntimeException.class}} khiến mọi {{RuntimeException}} bị nuốt ngay trong method, caller không bao giờ nhận được exception',
+    'Method ném {{IllegalStateException}} thì hai rule khớp ở độ sâu bằng nhau nên Spring chọn ROLLBACK theo mặc định an toàn'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: rule khớp ở độ sâu nhỏ nhất (gần nhất trong cây kế thừa) quyết định; noRollbackFor chỉ đổi quyết định commit/rollback chứ không nuốt exception.**
+
+### Tóm tắt
+Hãy hình dung cây gia phả của exception: {{IllegalArgumentException}} nằm một bậc dưới {{RuntimeException}}, hai bậc dưới {{Exception}}. Khi một exception nổ ra, Spring đo khoảng cách từ lớp exception thật lên từng rule đã khai báo — gọi là **độ sâu khớp** (số bậc kế thừa phải leo). Rule có độ sâu nhỏ nhất thắng: nó là "họ hàng gần nhất" nên mô tả đúng bản chất của exception này nhất. Quy tắc mặc định của Spring (rollback với {{RuntimeException}} và {{Error}}, commit với checked exception) chỉ áp dụng khi người dùng không khai báo rule nào; một khi đã khai báo {{rollbackFor}}/{{noRollbackFor}}, danh sách rule tự viết thay thế ý nghĩa mặc định đó cho các trường hợp nó khớp.
+
+### Vì sao hai phát biểu đúng
+- **IllegalArgumentException → commit**: leo lên cây, gặp {{RuntimeException}} sau 1 bậc (khớp với {{noRollbackFor}}) nhưng phải leo 2 bậc mới tới {{Exception}} (khớp với {{rollbackFor}}). Gần nhất là noRollback nên Spring commit transaction rồi mới để exception bay ra ngoài cho caller xử lý tiếp. Dữ liệu đã ghi **được giữ lại** dù method kết thúc bằng lỗi — đúng ý nghĩa của noRollbackFor khi dùng cho lỗi nghiệp vụ mà vẫn muốn lưu vết.
+- **IOException → rollback**: IOException là checked exception, leo lên chỉ gặp {{Exception}} ở độ sâu 1, và đó là một rule rollback nên transaction bị hủy. Lưu ý quan trọng: rollback chỉ hủy thay đổi dữ liệu, nó không "xử lý" exception. Sau khi rollback xong, interceptor ném lại chính IOException đó ra ngoài, caller vẫn phải bắt hoặc khai báo như thường.
+
+### Vì sao ba phát biểu còn lại sai
+- **RuntimeException luôn rollback**: sai khi đã khai báo rule ghi đè. Mặc định chỉ là điểm khởi đầu lúc chưa cấu hình gì; {{noRollbackFor = RuntimeException.class}} nói rõ ngược lại cho toàn bộ nhánh RuntimeException không có rule gần hơn nào phủ định.
+- **noRollbackFor nuốt exception**: sai cả hai tầng. Thứ nhất, interceptor quyết định commit xong vẫn ném lại exception; thứ hai, tự thân annotation không có cơ chế bắt và giấu ngoại lệ. Muốn caller không thấy lỗi thì phải tự try/catch trong code, đó là chuyện khác hẳn.
+- **IllegalStateException hòa độ sâu**: sai số học. {{IllegalStateException}} leo 1 bậc tới {{RuntimeException}} và 2 bậc tới {{Exception}} — không hòa, noRollbackFor thắng và transaction commit. Hòa độ sâu chỉ xảy ra khi hai rule trỏ đúng cùng một lớp ancestor, trường hợp này không có.
+
+> Senior tip: khi kết hợp hai thuộc tính này, hãy viết ra giấy cây kế thừa của mọi exception method có thể ném và đối chiếu độ sâu trước khi tin vào trực giác "rollbackFor toàn diện thì chắc chắn rollback hết". Đặc biệt cẩn thận với noRollbackFor các lớp cha quá rộng như RuntimeException: nó âm thầm biến mọi lỗi lập trình (NullPointerException, IllegalStateException) thành commit, khiến dữ liệu dở dang được giữ lại thay vì bị hủy.`
+},
+{
+  id: 'qz-spring-996',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Trong cùng một bean {{OrderService}}, method public {{placeOrder()}} có {{@Transactional}} và gọi {{this.writeAudit()}} ở giữa thân method. {{writeAudit()}} là method public có {{@Transactional(propagation = Propagation.REQUIRES_NEW)}} — ý định của người viết là dòng nhật ký kiểm toán phải được commit độc lập kể cả khi đơn hàng thất bại. Sau đó {{placeOrder()}} ném {{RuntimeException}}. Dòng kiểm toán cũng biến mất. Nguyên nhân đúng là gì?',
+  options: [
+    '{{REQUIRES_NEW}} chỉ tạm ngưng transaction hiện có khi lời gọi đến từ một bean khác; còn khi cùng bean thì Spring tự tạo transaction mới độc lập nên dòng kiểm toán đáng lẽ vẫn còn — lỗi nằm ở chỗ khác',
+    'Dòng kiểm toán bị rollback vì thuộc tính {{REQUIRES_NEW}} luôn hủy transaction con khi transaction cha rollback, đó là ngữ nghĩa chuẩn của propagation này',
+    'Ứng dụng thiếu {{@EnableTransactionManagement}} nên propagation tùy chỉnh không được áp dụng; bật annotation đó lên là {{REQUIRES_NEW}} phát huy tác dụng',
+    'Lời gọi {{this.writeAudit()}} bỏ qua proxy nên annotation {{REQUIRES_NEW}} không được đọc; {{writeAudit()}} chỉ là method thường chạy trong transaction của {{placeOrder()}}, và rollback của transaction đó hủy luôn cả dòng kiểm toán'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: tự gọi bằng this bỏ qua proxy nên propagation bị bỏ qua hoàn toàn; writeAudit chạy nhờ transaction của placeOrder và chết cùng nó.**
+
+### Tóm tắt
+Nhắc lại cơ chế cốt lõi: Spring quản lý transaction bằng **proxy** bọc quanh bean. Chỉ khi lời gọi đi từ bên ngoài vào qua proxy thì interceptor mới đọc annotation và áp dụng propagation. Lệnh gọi {{this.writeAudit()}} là object gốc tự gọi mình — không qua lớp bọc nào cả — nên với Spring, {{writeAudit()}} lúc này chỉ là một method Java bình thường, mọi annotation quanh nó đều bị bỏ qua. Đây là lỗi tự gọi (self-invocation) kinh điển.
+
+### Chuỗi sự việc cụ thể
+1. Controller gọi {{placeOrder()}} qua proxy: interceptor mở transaction ngoài (propagation REQUIRED mặc định).
+2. Trong thân method, {{this.writeAudit()}} được gọi trực tiếp trên object gốc. Không có ai đọc chữ {{REQUIRES_NEW}} kia, không có suspend, không có transaction vật lý thứ hai.
+3. {{writeAudit()}} ghi dòng kiểm toán vào **cùng** transaction ngoài, trên cùng connection.
+4. {{placeOrder()}} ném RuntimeException: interceptor của transaction ngoài rollback. Dòng kiểm toán nằm trong cùng đơn vị rollback đó nên biến mất theo, trái hẳn ý định "lưu vết độc lập".
+
+Nếu {{writeAudit()}} nằm ở bean khác và được gọi qua bean đó, đúng ngữ nghĩa REQUIRES_NEW sẽ xảy ra: transaction ngoài bị tạm ngưng, transaction mới commit dòng kiểm toán ngay, transaction ngoài rollback sau đó cũng không chạm được vào nó.
+
+### Vì sao các phương án còn lại sai
+- **Cùng bean vẫn tự tạo transaction mới**: sai, đó chính là điều không xảy ra. Không có phép màu nào nhận diện ý định; proxy không được chạm vào lời gọi thì không có interceptor nào tồn tại để mở transaction thứ hai.
+- **REQUIRES_NEW hủy theo cha**: ngược ngữ nghĩa. Điểm của REQUIRES_NEW là **độc lập**: commit riêng ngay khi method con kết thúc, rollback của cha không lan sang. Phương án này mô tả propagation thông thường bị tham gia (joined) vào transaction cha — đúng là tình trạng thực tế ở đây, nhưng nguyên nhân là do self-invocation chứ không phải do bản chất của REQUIRES_NEW.
+- **Thiếu EnableTransactionManagement**: sai thực tế. Spring Boot tự bật quản lý transaction qua auto-configuration khi có PlatformTransactionManager (ví dụ của JPA), bằng chứng là {{placeOrder()}} mở transaction bình thường khi được controller gọi. Thiếu annotation đó thì cả transaction ngoài cũng không có, chứ không riêng trường hợp REQUIRES_NEW.
+
+> Senior tip: cách sửa sạch nhất là chuyển {{writeAudit()}} sang bean riêng (ví dụ {{AuditService}}) rồi inject và gọi qua bean đó — khi ấy REQUIRES_NEW mới phát huy tác dụng và code cũng dễ test hơn. Hai lối tắt khác là tự inject chính bean vào chính nó qua proxy (thường kèm {{@Lazy}}) hoặc dùng TransactionTemplate tự quản lý biên transaction, nhưng cả hai đều là cơ chế vòng vèo mà người đọc code sau này dễ không hiểu; tách bean vẫn là lựa chọn dễ bảo trì nhất.`
+},
+{
+  id: 'qz-spring-997',
+  topic: 'spring',
+  level: 'mid',
+  q: 'Class {{ImportService}} không có {{@Transactional}} ở method public {{importPair()}} nào cả. Bên trong, {{importPair()}} gọi {{this.saveBoth()}}; {{saveBoth()}} là method {{private}} với {{@Transactional}}. Thân {{saveBoth()}} lưu dòng A bằng repository, rồi lưu dòng B nhưng dòng B vi phạm ràng buộc khóa ngoại nên nổ lỗi. Kết quả quan sát được trên database là: dòng A đã nằm trong bảng, dòng B thì không. Cách giải thích nào đúng?',
+  options: [
+    'Có transaction bao cả hai lần lưu vì {{saveBoth()}} được gọi từ method public cùng bean nên proxy vẫn bao được toàn bộ',
+    'Không hề có transaction bao cả hai: annotation trên method private bị proxy bỏ qua, nên mỗi lời gọi repository tự chạy trong transaction riêng của nó và commit ngay khi method repository kết thúc — dòng A đã commit trước khi dòng B kịp lỗi',
+    'Cả hai dòng đều bị rollback vì CGLIB vẫn intercept được method private khi lời gọi xuất phát từ chính bean đó',
+    'Vì không có transaction nào tồn tại nên cả hai lần lưu đều treo chờ tới cuối {{importPair()}} và cùng biến mất khi lỗi nổ ra'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @Transactional trên method private không tạo transaction bao ngoài, nên từng lời gọi repository tự commit riêng — mất tính nguyên tử một cách lặng im.**
+
+### Tóm tắt
+Proxy chỉ can thiệp được vào những method nó ghi đè (override) được khi tạo subclass: method phải không phải private và không final, và lời gọi phải đi từ bên ngoài vào qua proxy. Method {{private}} nằm ngoài tầm với này hoàn toàn. Hệ quả tinh tế nằm ở chỗ khác: thân {{saveBoth()}} vẫn chạy, và bên trong nó, **chính các lời gọi repository vẫn có transaction riêng**. Repository của Spring Data tự mang annotation transaction quanh từng method, tự mở và tự commit mỗi lần được gọi.
+
+### Dòng thời gian lỗi
+1. {{importPair()}} chạy mà không có transaction nào bao quanh (không annotation, không proxy nào mở).
+2. Gọi {{this.saveBoth()}}: đây là tự gọi trong cùng bean, annotation trên method private lại càng không có cơ may được đọc. Không transaction mới nào được mở.
+3. {{repo.save(A)}}: repository tự mở transaction của nó, lưu A, commit ngay khi method kết thúc. Từ giây này A đã nằm chắc trong database, không một rollback muộn nào chạm được nữa.
+4. {{repo.save(B)}} nổ lỗi khóa ngoại: transaction riêng của lần lưu B bị hủy, nhưng A đã commit từ bước 3. Kết quả là dữ liệu nửa vời — đúng hiện tượng quan sát được.
+
+### Vì sao các phương án còn lại sai
+- **Proxy bao cả hai vì cùng bean**: sai hai lần. Method private không ghi đè được nên proxy không bọc nổi, và lời gọi {{this}} vốn đã bỏ qua proxy. Ý định "gom hai lần lưu vào một transaction" không được bất kỳ cơ chế nào thực thi.
+- **CGLIB vẫn intercept private**: sai. Subclass không thể ghi đè method private của lớp cha theo luật Java, nên không có bản ghi đè nào để chèn interceptor. Spring bỏ qua trường hợp này lặng im, không ném lỗi lúc khởi động, nên code tưởng có bảo vệ mà thực ra không.
+- **Không transaction nào nên cả hai biến mất**: sai ở tầng repository. Thiếu transaction bao ngoài **không** đồng nghĩa "không có transaction nào cả" — mỗi lời gọi repository vẫn là một đơn vị commit độc lập. Chính sự độc lập từng phần này tạo ra dữ liệu nửa vời, nguy hiểm hơn cả việc mất hết vì khó phát hiện.
+
+> Senior tip: cách sửa là đặt {{@Transactional}} lên method public ở ranh giới thật sự cần nguyên tử — tức lên chính {{importPair()}} — hoặc tách logic lưu cặp sang bean khác có method public transactional và gọi qua bean đó, hoặc tự quản lý bằng TransactionTemplate. Lưu ý một cái bẫy: chỉ đổi {{private}} thành {{public}} cho {{saveBoth()}} mà vẫn gọi bằng {{this}} trong cùng bean thì vẫn vô hiệu, vì lời gọi tự gọi bỏ qua proxy như thường.`
+},
+{
+  id: 'qz-spring-998',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Method {{createOrder()}} có {{@Transactional}}: nó lưu đơn hàng rồi publish sự kiện {{OrderCreated}} ngay trong thân method. Listener {{onOrderCreated()}} được đánh dấu cả {{@Async}} lẫn {{@EventListener}}: nó mở một method async khác, đếm số đơn bằng repository và cảnh báo nếu kết quả bằng 0. Cảnh báo nổ ra ngắt quãng, nhất là khi publisher còn làm thêm vài bước chậm trước khi method kết thúc. Nguyên nhân nào giải thích đúng và cách sửa nào đúng?',
+  options: [
+    'Listener async tự thừa hưởng transaction và connection của publisher nên nó luôn thấy đơn hàng; số 0 đến từ bộ nhớ đệm chưa kịp làm mới',
+    'Mặc định {{@EventListener}} chỉ chạy sau khi transaction commit, nên cảnh báo chỉ xuất hiện khi publisher thực sự rollback — cần kiểm tra lại logic rollback của publisher',
+    'Listener chạy trên thread và connection riêng ngay khi event được publish, trong lúc transaction của publisher có thể chưa commit, nên nó không thấy đơn hàng chưa commit; sửa bằng {{@TransactionalEventListener(phase = AFTER_COMMIT)}} kết hợp {{@Async}} trên listener',
+    'Đặt isolation của publisher lên {{SERIALIZABLE}} sẽ khiến listener chờ tới khi commit xong rồi mới đọc được dữ liệu, hết cảnh báo giả'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: listener bất đồng bộ chạy ngay trên thread riêng trước khi transaction của publisher commit nên không thấy dữ liệu chưa commit; pha AFTER_COMMIT mới là thời điểm đọc an toàn.**
+
+### Tóm tắt
+**Thread** là một luồng thực thi chạy song song trong cùng tiến trình; mỗi thread có ngăn xếp riêng. **Transaction** của Spring gắn với thread hiện tại qua một kho chứa theo thread: thread nào mở transaction thì thread đó sở hữu connection của nó, thread khác không tự nhiên có. Annotation {{@Async}} đẩy việc sang một thread khác của executor. Hậu quả: listener async không hề "ở trong" transaction của publisher, nó chạy trên connection riêng, và nếu nó đọc database vào lúc publisher chưa commit thì theo nguyên lý cơ bản của mọi mức cách ly, nó **không được phép** nhìn thấy dữ liệu chưa commit của người khác.
+
+### Vì sao cảnh báo nổ ra ngắt quãng
+Luồng sự kiện là một cuộc đua không bảo đảm thắng thua: publisher lưu đơn, publish event, rồi còn vài bước chậm nữa mới kết thúc method và commit. Listener async được executor nhặt lên gần như ngay lập tức và đếm số đơn trên connection riêng — lúc đó transaction của publisher vẫn đang mở, đơn hàng vô hình với nó, kết quả bằng 0 và cảnh báo giả nổ ra. Lần nào publisher commit nhanh hơn tốc độ listener khởi động thì lần đó đếm đúng, nên lỗi lúc có lúc không — dấu hiệu kinh điển của race condition (lỗi tranh chấp theo thứ tự thời gian). Tệ hơn, nếu publisher rollback ở bước sau, listener async vẫn đã chạy xong với dữ liệu có thể không bao giờ tồn tại.
+
+### Vì sao các phương án còn lại sai
+- **Thừa hưởng transaction của publisher**: sai. Transaction không tự truyền sang thread khác, và việc truyền nó đi cũng là ý tưởng sai vì một transaction vật lý chỉ thuộc về một connection và một thread tại một thời điểm. Đây không phải vấn đề bộ nhớ đệm: đối tượng count bằng 0 đến từ việc SELECT thật sự không thấy dòng nào.
+- **Mặc định EventListener chạy sau commit**: sai với {{@EventListener}} thường, loại này kích hoạt ngay tại điểm publish, đồng bộ trong cùng lời gọi. Chỉ {{@TransactionalEventListener}} mới là người gác cổng theo pha của transaction, và pha đó phải được khai báo tường minh.
+- **SERIALIZABLE sẽ ép listener chờ**: sai cơ chế. Mức cách ly điều khiển việc transaction này nhìn thấy thay đổi của transaction kia **đã commit**, nó không tạo ra hàng đợi đồng bộ giữa hai thread lạ. Listener vẫn đọc ở thời điểm chưa commit và vẫn không thấy gì; SERIALIZABLE chỉ làm tăng xung đột và khả năng bị hủy transaction, không chữa được lỗi thứ tự này.
+
+Cách sửa đúng là gắn sự kiện với pha của transaction: {{@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)}} — Spring chỉ giao việc cho listener sau khi transaction của publisher commit thành công, và nếu publisher rollback thì listener không được gọi. Kết hợp thêm {{@Async}} trên cùng listener vẫn hợp lệ: việc giao được hoãn tới sau commit rồi mới đẩy sang executor, nên phần đọc dữ liệu luôn diễn ra trên dữ liệu đã bền vững.
+
+> Senior tip: bất cứ listener nào đọc lại database cần coi câu hỏi "dữ liệu này đã commit chưa" là câu hỏi đầu tiên khi thiết kế. Nếu nghiệp vụ chỉ cần thông tin trong event, hãy đóng gói sẵn vào event lúc publish thay vì đọc lại; còn nếu bắt buộc đọc lại thì AFTER_COMMIT là chốt chặn đúng, và đừng quên rằng listener async chạy nền vẫn phải có timeout và xử lý lỗi riêng vì không còn caller nào chờ nó để báo lỗi.`
+},
+{
+  id: 'qz-spring-999',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Class {{PriceService}} được đánh dấu {{@Service}} (scope mặc định). Nó có một field {{private BigDecimal currentRate;}}. Method {{quote(...)}} gán {{currentRate}} từ dữ liệu của khách hàng hiện tại, làm vài phép tính qua nhiều dòng, rồi dùng {{currentRate}} để ra giá cuối. Dưới tải kiểm chứng, một số báo giá thỉnh thoảng được tính bằng tỷ giá của khách hàng khác. Nguyên nhân và cách sửa đúng là gì? (Chọn đáp án đúng nhất)',
+  options: [
+    'Bean {{@Service}} được Spring tạo một instance mới cho mỗi HTTP request nên field bị dùng chung là lỗi của dữ liệu đầu vào, cần kiểm tra lại nguồn tỷ giá',
+    '{{@Service}} mặc định là singleton: một instance duy nhất dùng chung cho mọi thread request, nên request này ghi đè {{currentRate}} của request khác đang tính dở; sửa bằng cách giữ tỷ giá trong biến cục bộ của method (hoặc truyền qua tham số/đối tượng kết quả), không giữ trong field của bean',
+    'Chỉ cần thêm cờ {{volatile}} cho field {{currentRate}} là đủ vì volatile bảo đảm mỗi thread luôn đọc giá trị mới nhất của chính nó',
+    'Đổi {{PriceService}} sang scope {{prototype}} là đủ, vì khi đó controller singleton sẽ tự nhiên nhận một instance mới cho từng request'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: singleton dùng chung mọi thread khiến field mutable bị ghi đè chéo giữa các request song song; trạng thái theo lần gọi phải nằm ở biến cục bộ.**
+
+### Tóm tắt
+**Singleton** trong Spring nghĩa là toàn bộ ứng dụng chỉ có **một** instance của bean đó, tạo ra lúc khởi động và dùng chung cho mọi request, mọi thread xử lý request đồng thời. **Field** là biến thuộc về instance: một instance chỉ có một ô nhớ cho mỗi field, nên hai thread cùng ghi vào cùng một field là hai người cùng viết lên một ô duy nhất. Biến **cục bộ** (local variable) thì nằm trên ngăn xếp riêng của từng lần gọi method theo từng thread, nên mỗi request có ô nhớ riêng của mình — đó là nơi trạng thái theo lần gọi phải ở.
+
+### Lỗi xảy ra thế nào
+1. Request của khách A vào thread 1: gán {{currentRate}} bằng tỷ giá của A, bắt đầu tính toán nhiều dòng.
+2. Request của khách B vào thread 2 cùng lúc, chen giữa các dòng tính của A: gán {{currentRate}} bằng tỷ giá của B vào đúng ô đó.
+3. Thread 1 quay lại đọc {{currentRate}} để tính giá cuối: nhận tỷ giá của B. Báo giá của A sai mà không có exception nào, vì mọi dòng code riêng lẻ đều "đúng".
+4. Càng nhiều tải song song, khả năng chen ngang càng cao — khớp với triệu chứng "chỉ thỉnh thoảng mới sai dưới tải kiểm chứng".
+
+Đây là race condition (tranh chấp dữ liệu theo thời gian) thuần túy: thứ tự các dòng lệnh của hai thread xen kẽ nhau không kiểm soát được.
+
+### Vì sao các phương án còn lại sai
+- **Singleton tạo mới mỗi request**: ngược định nghĩa. Nếu đúng như vậy thì field không thể bị dùng chung và lỗi không thể xảy ra; chính việc một instance phục vụ mọi request mới là nguyên nhân. Phạm vi mặc định của bean Spring là singleton, khác hẳn vòng đời request của web.
+- **Thêm volatile là đủ**: sai tầng vấn đề. {{volatile}} chỉ bảo đảm giá trị mới nhất được nhìn thấy và thứ tự ghi đọc không bị trình tối ưu sắp xếp lại; nó không biến chuỗi "gán rồi tính rồi đọc" thành một thao tác nguyên tử, cũng không cho mỗi thread một ô nhớ riêng. Hai thread vẫn ghi đè nhau, chỉ là ghi đè nhìn thấy nhau rõ hơn.
+- **Đổi sang prototype là đủ**: sai vì cách inject. Controller cũng là singleton, nó nhận đúng một instance {{PriceService}} lúc khởi động và giữ instance đó mãi; dù bean khai prototype, instance đã inject vào controller vẫn là **một** object dùng chung cho mọi request. Prototype chỉ phát huy tác dụng khi mỗi lần dùng đều lấy bean mới qua provider hoặc lookup method, là một thiết kế vòng vèo hơn hẳn việc bỏ field thừa.
+
+Cách sửa đúng là xóa trường trạng thái khỏi bean: tính tỷ giá vào biến cục bộ trong thân {{quote()}}, truyền nó xuống các method phụ qua tham số, và trả về trong đối tượng kết quả. Bean chỉ nên giữ các dependency bất biến (repository, client) trong field — đó là lý do quy ước "service là singleton, do đó phải không giữ state thay đổi theo request" luôn được nhắc khi review.
+
+> Senior tip: khi thấy lỗi "sai số liệu dưới tải nhưng chạy tay thì đúng", hãy nghi ngờ trạng thái đặt trong field của singleton trước khi nghi ngờ database hay cache. Nếu trạng thái thật sự cần sống qua nhiều lời gọi method của nhiều bean cộng tác trong cùng một request, lựa chọn đúng là bean request-scope được inject qua scoped proxy (và tuyệt đối không chạm vào nó từ thread async, vì request context là dữ liệu theo thread), còn trong đa số trường hợp biến cục bộ là đủ và nhanh nhất.`
+},
+{
+  id: 'qz-spring-052',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: 'Một starter tự viết có auto-configuration khai báo: {{@Bean @ConditionalOnMissingBean(PaymentGateway.class) PaymentGateway defaultGateway()}} cho cổng mặc định. Ứng dụng của người dùng khai báo trong {{@Configuration}} của họ: {{@Bean @Scope("prototype") PaymentGateway stripeGateway()}}. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    '{{defaultGateway()}} không được tạo: điều kiện kiểm tra bean definition của kiểu {{PaymentGateway}} đã đăng ký trong context khi auto-configuration được xử lý (sau user configuration), và bean prototype vẫn có definition từ lúc khởi động dù instance của nó chưa được tạo',
+    'Nếu bỏ {{@ConditionalOnMissingBean}} khỏi {{defaultGateway()}} thì sẽ có hai bean {{PaymentGateway}} cùng tồn tại, và một điểm inject đơn lẻ kiểu {{PaymentGateway}} sẽ lỗi mơ hồ nếu không có {{@Primary}} hoặc {{@Qualifier}} đi kèm',
+    'Điều kiện chỉ kích hoạt vào lúc instance prototype đầu tiên được tạo, nên ứng dụng dùng prototype sẽ luôn nhận thêm {{defaultGateway}} làm bean dự phòng singleton',
+    'Bean prototype chưa có bean definition cho tới lần gọi {{getBean}} đầu tiên, nên điều kiện không nhìn thấy {{stripeGateway()}} và luôn tạo thêm cổng mặc định',
+    'Điều kiện được đánh giá lại mỗi lần có ai đó gọi bean, để quyết định lần này trả cổng mặc định hay cổng của người dùng'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: điều kiện nhìn vào bean definition đã đăng ký (không phải instance), nên prototype của người dùng vẫn khiến auto-config lùi lại; bỏ điều kiện sẽ sinh hai bean cùng kiểu.**
+
+### Tóm tắt
+Cần phân biệt hai khái niệm hay bị trộn lẫn. **Bean definition** (định nghĩa bean) là một bản ghi mô tả "tồn tại một bean kiểu này, hãy tạo nó theo cách này khi cần", được đăng ký ngay lúc ứng dụng khởi động. **Instance** là object thật được tạo ra khi bean được lấy lần đầu hoặc khi một bean singleton phụ thuộc nó được tạo. Bean **prototype** chỉ khác ở nửa sau: object thật được tạo mới mỗi lần lấy, còn definition thì vẫn có mặt từ đầu như mọi bean. Thứ tự xử lý mặc định của Spring Boot là: configuration của người dùng được phân tích và đăng ký definition trước, các auto-configuration được xử lý **sau** — đó là lý do cơ chế "lùi lại khi người dùng đã tự khai báo" hoạt động được.
+
+### Vì sao hai phát biểu đúng
+- **defaultGateway bị bỏ qua với prototype của người dùng**: khi tới lượt auto-configuration, {{@ConditionalOnMissingBean(PaymentGateway.class)}} kiểm tra trong context đã có definition nào thuộc kiểu PaymentGateway chưa. Definition của {{stripeGateway()}} có sẵn từ lúc khởi động (dù scope prototype khiến instance chưa được tạo cho tới lần dùng đầu), điều kiện thấy nó và quyết định không đăng ký cổng mặc định. Scope chỉ trì hoãn thời điểm tạo object, không trì hoãn thời điểm đăng ký định nghĩa.
+- **Bỏ điều kiện thì hai bean cùng kiểu**: đúng hệ quả tất yếu. Một bean của starter cộng một bean của người dùng, cùng thuộc kiểu PaymentGateway. Nơi nào inject đơn lẻ theo kiểu sẽ gặp hai ứng viên và Spring báo lỗi mơ hồ (NoUniqueBeanDefinitionException) trừ khi đánh dấu một bean là {{@Primary}} (ưu tiên mặc định) hoặc chỉ định rõ bằng {{@Qualifier}}. Đây cũng là lý do mọi starter tử tế đều gắn điều kiện này cho bean mặc định của mình.
+
+### Vì sao ba phát biểu còn lại sai
+- **Kích hoạt lúc tạo instance prototype đầu**: sai thời điểm. Điều kiện được đánh giá **một lần duy nhất** trong lúc phân tích cấu hình và đăng ký definition, rất lâu trước bất kỳ lần lấy bean nào trong runtime. Nó không "chờ" tới khi prototype được tạo.
+- **Prototype chưa có definition**: sai về cơ chế. Thiếu definition mới là chuyện làm application context không biết tới bean đó; prototype vẫn đăng ký definition đầy đủ lúc khởi động, phần bị hoãn là việc gọi constructor và method {{@Bean}} để sinh object.
+- **Đánh giá lại mỗi lần lấy bean**: sai cả tầng. Sau khởi động, tập hợp bean đã cố định; mỗi lần lấy bean chỉ là tra cứu và tạo instance theo scope, không chạy lại bất kỳ điều kiện cấu hình nào. Nếu điều kiện chạy lại theo thời gian thực, thứ tự khởi động và hành vi lùi lại của Boot đã không thể dự đoán nổi.
+
+> Senior tip: khi viết starter của riêng mình, hãy đặt {{@ConditionalOnMissingBean}} theo **kiểu** cho mọi bean mặc định, đặt điều kiện lên cả lớp cấu hình tự động bằng các điều kiện kèm theo như {{@ConditionalOnClass}} trên thư viện nền, và nhớ thứ tự chuẩn "người dùng trước, auto-config sau" là nền tảng của toàn bộ cơ chế ghi đè. Nếu một ngày bean mặc định của starter bỗng xuất hiện cạnh bean của người dùng, hãy kiểm tra definition chứ đừng kiểm tra instance: treo {{@Scope("prototype")}} lên bean người dùng không thay đổi quyết định lùi lại chút nào.`
+},
+{
+  id: 'qz-spring-092',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: 'Ứng dụng có hai bean cùng kiểu {{Cache}}: một gắn {{@Profile("dev")}}, một gắn {{@Profile("prod")}}, và một service inject duy nhất một {{Cache}}. DevOps gặp hai sự cố khởi động khác nhau tùy cách đặt biến môi trường profile. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Khi active đồng thời cả {{dev}} và {{prod}} (ví dụ {{spring.profiles.active=dev,prod}}), cả hai bean cùng được tạo và điểm inject đơn lẻ sẽ lỗi mơ hồ vì có hai ứng viên cùng kiểu, trừ khi có {{@Primary}} hoặc {{@Qualifier}}',
+    'Khi không active profile nào và cũng không có bean {{Cache}} mặc định không gắn profile, ứng dụng khởi động thất bại vì không tìm thấy bean {{Cache}} để inject',
+    'Profile đứng sau cùng trong danh sách active thắng và bean của profile trước tự bị loại bỏ như một thuộc tính bị ghi đè',
+    '{{@Profile("!prod")}} nghĩa là bean chỉ được tạo khi profile {{prod}} đang active',
+    'Các bean gắn profile khác nhau luôn loại trừ lẫn nhau theo thiết kế nên không bao giờ cùng tồn tại trong một context'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: các profile đang active được cộng dồn — active cả hai thì cả hai bean cùng sống, active không cái nào thì không bean nào được tạo.**
+
+### Tóm tắt
+**Profile** (hồ sơ môi trường) là một nhãn cho biết ứng dụng đang chạy trong môi trường nào (dev, prod, test...). Bean gắn {{@Profile("dev")}} chỉ được đăng ký khi nhãn dev nằm trong tập hợp các nhãn đang active. Điểm cốt lõi hay bị hiểu sai: tập hợp này là một **danh sách cộng dồn**, không phải một lựa chọn độc nhất kiểu "chọn một trong nhiều". Active càng nhiều nhãn thì càng nhiều bean vượt qua cổng kiểm tra profile.
+
+### Vì sao hai phát biểu đúng
+- **Active cả dev lẫn prod**: cả hai bean Cache đều qua được cổng profile của mình và cùng được đăng ký trong context. Điểm inject đơn lẻ theo kiểu Cache lúc này có hai ứng viên ngang quyền, Spring không tự chọn được và khởi động thất bại với lỗi mơ hồ (NoUniqueBean thuộc họ lỗi không có ứng viên duy nhất). Đây là sự cố thật thường gặp khi biến môi trường bị nối hai giá trị từ hai nguồn cấu hình khác nhau, ví dụ một tầng đặt mặc định và một tầng ghi đè nửa vời.
+- **Không active profile nào**: không bean Cache nào qua cổng cả, context khởi động thiếu dependency bắt buộc và fail ngay với lỗi không tìm thấy bean đủ điều kiện (NoSuchBean / UnsatisfiedDependency). Fail-fast lúc khởi động như vậy thực ra là tin tốt: thà chết ngay ở khâu dựng context còn hơn chạy nửa vời tới lúc có traffic mới lộ.
+
+### Vì sao ba phát biểu còn lại sai
+- **Profile sau thắng và loại profile trước**: sai vì nhầm với cơ chế ghi đè thuộc tính. Việc "giá trị sau ghi đè giá trị trước" chỉ áp dụng cho **cùng một property** được định nghĩa ở nhiều nơi (file cấu hình theo profile, biến môi trường...). Còn bean theo profile là chuyện đăng ký hay không đăng ký: hai nhãn cùng active thì hai bean cùng được đăng ký, không ai loại ai.
+- **Dấu ! nghĩa là chỉ tạo khi prod active**: ngược nghĩa. Dấu chấm than là phủ định: {{@Profile("!prod")}} nghĩa là bean được tạo khi prod **không** active (kể cả khi không có profile nào active), thường dùng cho bean mặc định chạy trong mọi môi trường trừ prod.
+- **Profile khác nhau luôn loại trừ nhau**: sai, không có cơ chế loại trừ tự động nào. Tính loại trừ chỉ là ảo giác thông thường vì ta hay active đúng một profile tại một thời điểm. hễ active hai nhãn, hai bean cùng tồn tại như mô tả ở phát biểu đầu.
+
+> Senior tip: trong CI và lúc đóng gói container, hãy in ra danh sách profile active thực tế ngay đầu log khởi động (ví dụ một dòng log từ ApplicationReadyEvent) — phần lớn sự cố kiểu này kết thúc bằng phát hiện biến môi trường chứa hai giá trị lạ. Nếu một bean cần tồn tại ở mọi môi trường, đừng gắn profile cho nó; nếu cần một phương án dự phòng khi không có profile nào, hãy khai báo bean mặc định không gắn profile kèm {{@Primary}} thay vì trông chờ vào may rủi của biến môi trường.`
+},
+{
+  id: 'qz-spring-093',
+  topic: 'spring',
+  level: 'senior',
+  multi: true,
+  q: 'Để tiện debug, một ứng dụng Spring Boot 3 đặt {{management.endpoints.web.exposure.include=*}} lên production và chỉ dựa vào việc các endpoint này "khó đoán đường dẫn" cùng một lớp bảo mật mỏng ở gateway. Sau rà soát bảo mật, những rủi ro nào là có thật? (Chọn 2)',
+  options: [
+    'Endpoint {{heapdump}} trả ảnh chụp toàn bộ bộ nhớ heap của JVM: dữ liệu nhạy cảm đang nằm trong bộ nhớ (token vừa xử lý, mật khẩu, dữ liệu khách hàng) có thể bị đọc ra, và file thường rất lớn gây tốn băng thông',
+    'Endpoint {{env}} luôn in mọi property dạng văn bản gốc, kể cả mật khẩu database, nên một lần gọi là lộ toàn bộ bí mật cấu hình',
+    'Vì đã include dấu sao nên ai cũng gửi được {{POST /actuator/shutdown}} và tắt ứng dụng ngay lập tức',
+    '{{env}} và {{threaddump}} vẫn lộ thông tin nội bộ hữu ích cho kẻ tấn công (đường dẫn cấu hình, tên property không thuộc nhóm nhạy cảm, trạng thái và ngăn xếp của các thread) dù một số giá trị nhạy cảm đã được che đi',
+    'Việc chuyển Actuator sang một cổng quản trị riêng (ví dụ {{management.server.port=9001}}) tự nó đã xác thực mọi request tới các endpoint này'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: heapdump có thể lộ dữ liệu trong bộ nhớ, và env/threaddump lộ thông tin nội bộ — cổng riêng hay dấu sao không tự tạo ra bảo vệ nào.**
+
+### Tóm tắt
+**Actuator** là bộ công cụ chẩn đoán vận hành nhúng sẵn trong Spring Boot: health (tình trạng), env (các thuộc tính cấu hình), threaddump (trạng thái các thread), heapdump (ảnh chụp bộ nhớ heap), metrics... Theo mặc định Boot 3 chỉ phơi bày endpoint health ra HTTP; mọi endpoint còn lại tồn tại nhưng không được mở qua web cho tới khi khai báo trong {{management.endpoints.web.exposure.include}}. Nghĩa là kèm dấu sao là chủ động mở toang toàn bộ bề mặt chẩn đoán cho bất kỳ ai chạm được tới HTTP của ứng dụng, và ở mặc định này các endpoint **không tự yêu cầu đăng nhập** — lớp xác thực phải do người dùng tự cấu hình (Spring Security hoặc kiểm soát mạng).
+
+### Vì sao hai phát biểu đúng
+- **heapdump là rủi ro dữ liệu thật**: heap là vùng nhớ chứa mọi object đang sống của JVM tại thời điểm chụp. Token truy cập vừa xử lý xong, mật khẩu người dùng vừa được băm rồi giải phóng, dữ liệu khách hàng đang nằm trong các biến tạm — tất cả đều có thể còn nguyên trong ảnh chụp cho tới khi rác được thu hồi. Kẻ tấn công tải một file heapdump về là có trong tay một bản sao bộ nhớ của tiến trình, tra cứu được gần như mọi bí mật ngắn hạn. Kèm theo đó, file thường có dung lượng hàng trăm MB tới hàng GB, một lần tải là một đợt nghẽn băng thông và đĩa tự gây ra.
+- **env và threaddump lộ thông tin dù đã che một phần**: Boot có che các giá trị thuộc nhóm nhạy cảm (khóa chứa các từ như password, secret, key...) bằng một chuỗi ********, nhưng phần còn lại vẫn đầy thông tin giá trị cho trinh sát: địa chỉ và schema database, đường dẫn file cấu hình, tên biến môi trường, phiên bản thư viện. Threaddump cho biết ứng dụng có những thread nào, đang kẹt ở đâu trong code, tên các thành phần nội bộ — đủ để đối thủ lập bản đồ tấn công tiếp theo. Che một vài giá trị không biến thông tin nội bộ thành vô hại.
+
+### Vì sao ba phát biểu còn lại sai
+- **env in mọi bí mật dạng gốc**: sai mức độ. Các giá trị của khóa nhạy cảm biết trước được che mặc định, nên phát biểu "mật khẩu database luôn lộ nguyên văn" là quá tay; rủi ro thật của env là thông tin cấu hình còn lại như phát biểu đúng ở trên. (Lưu ý cấu hình che này có thể bị nới lỏng nếu ai đó tự đặt lại danh sách khóa nhạy cảm quá hẹp — lý do không nên dựa vào nó làm tường bảo vệ.)
+- **Ai cũng tắt được bằng shutdown**: sai vì endpoint shutdown **không được bật mặc định**; nó cần một thuộc tính bật riêng {{management.endpoint.shutdown.enabled=true}}. Include dấu sao chỉ mở những endpoint đã enabled; thiếu cờ bật đó thì POST tới shutdown tối đa nhận lỗi không khả dụng.
+- **Cổng riêng tự xác thực**: sai bản chất. Đổi sang cổng quản trị riêng chỉ giảm bề mặt có thể chạm tới từ bên ngoài (ví dụ không qua gateway công cộng) chứ không thêm bất kỳ cơ chế đăng nhập nào. Ai chạm được tới cổng đó — pod lân cận bị chiếm, đường SSRF, cấu hình mạng mở nhầm — vẫn gọi các endpoint không bị chặn như thường.
+
+> Senior tip: cấu hình production an toàn là chỉ mở đúng những gì hệ thống giám sát cần ({health} cùng các nhóm probe liveness/readiness), đặt Spring Security chặn các đường dẫn actuator bằng matcher chuyên dụng của Boot và yêu cầu quyền quản trị, đồng thời để cổng quản trị không lộ ra ngoài mạng nội bộ tin cậy. Nguyên tắc vàng: dấu sao trong exposure.include trên production giống việc treo chìa khóa cửa phòng server ngay bên ngoài cánh cửa — tiện debug bao nhiêu, rủi ro bấy nhiêu, và heapdump là thứ nguy hiểm nhất trong số đó vì nó sao chép cả bộ nhớ chứa bí mật của tiến trình.`
+},
 );
+
+
 
