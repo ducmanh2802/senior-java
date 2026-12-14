@@ -6094,6 +6094,304 @@ Interviewer hay hỏi: khi nào chọn TreeMap thay vì HashMap, floorEntry dùn
     tags: ['TreeMap', 'NavigableMap', 'floorEntry', 'subMap', 'sorted map']
   },
   {
+    id: 'lesson-collections-023',
+    track: 'collections',
+    order: 23,
+    title: 'Chon tap hop phu hop: tra cuu, khoa null, luong tuong dong',
+    level: 'mid',
+    minutes: 40,
+    goals: [
+      'Biet khi chon HashMap, TreeMap, LinkedHashMap, EnumMap, IdentityHashMap, WeakHashMap',
+      'Hieu rang HashMap va LinkedHashMap cho phep 1 khoa null va gia tri null, con TreeMap mac dinh khong cho phep khoa null nhung cho phep gia tri null',
+      'Tim hieu cac tap hop dong bo: Collections.synchronizedMap, ConcurrentHashMap, CopyOnWriteArrayList'
+    ],
+    body: `### Tap hop la cai gi?
+
+Mot **tap hop (collection)** la lop luu tru nhieu doi tuong, thao tac chung: them, xoa, tim kiem, duyet. Nhung moi loai duoc thiet ke cho nhung muc tieu khac nhau, nen chon sai loai se lam cham he thong hoac gap loi.
+
+Bai nay neu ban la dev Java khoang 4 nam, chua lam sau nhieu cong nghe phuc tap, muon cai nghieng tap hop java.util co ban de tra loi phan mang trong phan van.
+
+Chung ta se xem 6 lop nhat su dung va 3 lop dong bo, qua muc tieu: **tra cuu nhanh, khoa null, luong tuong dong, bo nho thue, thu tu**. Moi lop ke vi du code, khi nao dung / khong dung, va loi thuc te.
+
+### 1. HashMap - bang bam: tra cuu O(1), khong thu tu
+
+{{HashMap<K, V>}} luu tung cap (khoa, gia tri) vao mot **bucket** duoc xac dinh bang ma bam (hash code) cua khoa. Tra cuu: tinh hash cua khoa, nhay den bucket, duyet danh sach lien ket trong bucket (cay neu nhieu phan tu) de tim khoa bang {{equals}}.
+
+**Dau tien:** {{hashCode}} xac dinh bucket, {{equals}} xac dinh xem hai khoa co **giong nhau** khong. Hai doi tuong co equals true phai co cung hashCode. Neu ban ghi de equals khong ghi de hashCode, hai khoa "bang nhau" co the roi vao bucket khac, **HashMap se khong bao gio tim thay**.
+
+~~~java
+Map<String, Integer> tuoi = new HashMap<>();
+tuoi.put("An", 25);
+tuoi.put("Binh", 30);
+int n = tuoi.get("An");   // 25, O(1) trung binh
+~~~
+
+Khi nhieu khoa roi cung mot bucket (hash trung nhau), danh sach lien ket dai len; Java 8+ chuyen thanh cay neu qua 8 phan tu, kiem tra O(log n) thay vi O(n). Nhung neu hashCode kem (luon tra ve 1), nhieu khoa roi cung mot bucket nen thao tac cham hon nhieu so voi O(1) binh thuong, du Java 8+ da chuyen bin thanh cay khi qua 8 phan tu.
+
+- **Khoa null:** HashMap cho phep **1 khoa null** (o bucket 0), nhung **gia tri null cho phep nhieu**. Neu {{get}} tra ve null, ban khong biet khoa khong ton tai hay gia tri chinh la null -> can dung {{containsKey}}.
+- **Khong thread-safe:** 2 luot ghi cung luc co the mat du lieu.
+- **Khong bao dam thu tu** duyet.
+
+**Khi dung:** luu cache, dem tan suat, map ID -> thong tin, tra cuu theo ID. **Khong dung:** can sap xep, can lay khoan gia tri gan nhau, duoc chia sua giua nhieu luot.
+### 2. TreeMap - cay do-den: sap xep, tra cuu khoan O(log n)
+
+{{TreeMap<K, V>}} luu entry theo **thu tu tang dan cua khoa** (dung {{Comparable}} hoac {{Comparator}}), voi cau truc **cay nhi phan tim kiem do-den den** (moi them/xoa can bang lai de chieu cao it hon 2log2(n)). Tat ca thao tac {{get}}/{{put}}/{{remove}}/{{floorKey}}/{{ceilingKey}} la O(log n).
+
+~~~java
+NavigableMap<Long, Long> phi = new TreeMap<>();
+phi.put(0L, 5_000L);
+phi.put(10_000_000L, 10_000L);
+phi.put(50_000_000L, 20_000L);
+Map.Entry<Long, Long> m = phi.floorEntry(35_000_000L); // key 10_000_000 -> phi 10000
+~~~
+
+{{floorKey(k)}} tra ve kho lon nhat <= k, {{ceilingKey(k)}} tra ve kho nho nhat >= k, {{subMap(a, b)}} tra ve view khoang [a, b) (sua view chinh sua map goc).
+
+- **Khoa null:** khong phep (nem {{NullPointerException}}) neu dung Comparable mac dinh.
+- **Khoa phai co thu tu:** kho phai trien khai {{Comparable}} hoac ban phai cung cap {{Comparator}}. Neu comparator khong nhat quan voi equals (hai khoa khac nhau theo equals nhung compare tra 0), TreeMap coi chung la mot khoa -> bi ghi de gia tri.
+- **Cham hon HashMap** ve toc do va bo nho (moi node them 3 con tro).
+- **Khong thread-safe.**
+
+**Khi dung:** tra cuu khoan (muc gia, ngay thang, ky tu), sap xep tu dong, bieu phi theo bac. **Khong dung:** chi can tra cuu theo ID khac khoang.
+
+### 3. LinkedHashMap - ket hop bang bam va danh sach lien ket
+
+{{LinkedHashMap}} nhung giu them mot danh sach lien ket giua cac entry, nen co 2 che do:
+
+- **Thu tu chen (mac dinh):** duyet theo thu tu them vao.
+- **Thu su dung (access-order):** tat ca lan {{get}} di chuyen entry ve cuoi danh sach.
+
+~~~java
+Map<String, Integer> lru = new LinkedHashMap<>(16, 0.75f, true); // access-order
+lru.put("A", 1); lru.put("B", 2);
+lru.get("A");   // A di ve cuoi -> B tro thanh entry cu nhat, chua bi xoa o day
+boolean removeEldest = lru.size() > 100;  // dieu kien de ghi de removeEldestEntry: khi put phan tu moi, neu true thi entry cu nhat (B) bi xoa
+~~~
+
+Access-order co tac dung cu: {{get}} thay doi cau truc danh sach lien ket, nen **modCount tang**, va neu ban duyet map cung luc thi gap {{ConcurrentModificationException}}. Su dung access-order cho **LRU cache** (xoa phan tu cu nhat nhat).
+
+- Cho phep **1 khoa null** va gia tri null.
+- **Khong thread-safe** boi mac dinh.
+
+**Khi dung:** LRU cache, duyet theo thu tu chen/giu nguyen thu tu. **Khong dung:** can tra cuu khoan.
+### 4. EnumMap - mang dich chen cho enum
+
+{{EnumMap<K extends Enum<K>, V>}} dung mot **mang** chi duoc trong khong gian, chi muc la enum ordinal. Nhanh hon HashMap va khong can hashCode/equals.
+
+~~~java
+EnumMap<TrangThai, Integer> dem = new EnumMap<>(TrangThai.class);
+dem.put(TrangThai.MOI, 5);
+dem.get(TrangThai.DANG_XU_LY);
+~~~
+
+- **Khoa khong duoc null** (NPE).
+- Chi nhan enum thanh khoa.
+- **Khong thread-safe.**
+
+**Khi dung:** dem tan suat theo trang thai enum, mapping loai -> gia tri, enum la khoa.
+
+### 5. IdentityHashMap - so sanh bang tham chieu (==)
+
+{{IdentityHashMap}} so sanh kho bang {{==}} (tham chieu) va {{System.identityHashCode}}, **khong dung equals/hashCode**. Hai doi tuong co noi dung giong nhau nhung khac bien tham chieu thi coi kho khac.
+
+~~~java
+Map<String, Integer> idMap = new IdentityHashMap<>();
+String a = new String("x");
+String b = new String("x");
+idMap.put(a, 1);
+idMap.put(b, 2);   // a va b la 2 kho khac (khac tham chieu)
+idMap.get(a);   // 1, khong phai 2
+~~~
+
+Hien thay su dung: luu danh dau trang thai cua doi tuong (vd: da duoc xu ly chua) khong can anh huong den equals cua lop do.
+
+- Cho phep khoa null.
+- **Khong thread-safe.**
+
+### 6. WeakHashMap - khoa tu dong xoa khi khong con duoc tham chieu
+
+{{WeakHashMap}} luu kho thong qua {{WeakReference}}: neu kho khong con duoc tham chieu o dau nua (chi con weak reference), GC co the thu hoi va entry tu dong bi xoa (qua {{ReferenceQueue}}).
+
+~~~java
+Map<KhachHang, CacheData> cache = new WeakHashMap<>();
+cache.put(khach, data);
+khach = null; System.gc();  // entry co the bi xoa sau GC
+~~~
+
+Dung cho **cache bo nho thue**: khi client object bi xoa, cache entry cu cung bo di, khong lam bi mat bo nho.
+
+- Cho phep khoa null.
+- Vong lap va kich thuoc co the thay doi sau GC, **khong du bao dam**.
+- **Khong thread-safe.**
+
+**Khi dung:** cache bo nho thue, mapping doi tuong -> metadata tach bie. **Khong dung:** can du lieu duoc luu tru vien vien.
+
+### 7. Tap hop dong bo
+
+Java cung cap lop dong bo thong qua **decorator** va lop dong bo chinh thuc:
+
+| Loai | Cach tao | Diep vien / tuong dong |
+|---|---|---|
+| Dong bo tuy minh | Collections.synchronizedMap(new HashMap<>()) | Moi phuong thuc duoc khop, nhung iterator phai dong bo tay |
+| Dong bo cao cap | ConcurrentHashMap | Khong khop toan bo, tranh chap theo bucket, cho phep doc ghi song song |
+| Danh sach sao chep | CopyOnWriteArrayList | Moi ghi sao chep mang toan bo, iterator du lieu chay chot |
+
+{{Collections.synchronizedMap}} dien vao mot {{HashMap}} va **khop tat ca phuong thuc boi mot doi tuong mutex chung**. Nhung neu ban lay iterator va duyet, iterator khong duoc khop -> ban phai bo vong lap vao mot {{synchronized}} block (khoá toan bo map). Neu khong, gap {{ConcurrentModificationException}} hoac ket qua sai.
+
+{{ConcurrentHashMap}} (Java 5+, tu Java 8 chi khoan buoc tai muc bucket) cho phep nhieu luot doc va ghi cung luc, khong nem CME, iterator **weakly consistent** (co the thay hoac khong thay thay doi sau khi bat dau duyet). **Khong cho phep khoa null hay gia tri null** (NPE).
+
+~~~java
+ConcurrentHashMap<String, Integer> dem = new ConcurrentHashMap<>();
+dem.merge("A", 1, Integer::sum);   // cong don an toan khong can khoa tay
+~~~
+
+{{CopyOnWriteArrayList}} moi lan them/xoa sao chep toan bo mang, phu hop danh sach **doc nhieu, ghi it**, iterator khong bao gi nem CME. Ghi cham (O(n) sao chep).
+
+### 8. Liet ke co ban khac
+
+- {{ArrayList}}: mang co kich thuoc thay doi, truy chi so O(1), them vao cuoi O(1) amortized, chen/xoa o giua O(n).
+- {{LinkedList}}: danh sach lien ket kep, chen/xoa O(1) neu co vi tri, nhung truy chi so O(n), bo nho lon hon.
+- {{HashSet}} / {{LinkedHashSet}} / {{TreeSet}}: set dung map xuong dan, khong trung lap.
+- {{PriorityQueue}}: hang doi uu tien (min-heap), {{poll}} lay phan tu nho nhat O(log n), {{peek}} O(1), iterator khong sap xep.
+- {{ArrayDeque}}: hang doi doi huong, them xoa 2 dau O(1), khong cho phep null.
+- {{TreeSet}}: sap xep, dung TreeMap xuong dan.
+
+### Loi hay gap
+
+- Ghi de equals khong ghi de hashCode -> HashMap khong tim thay.
+- Dung TreeMap voi kho null hoac Comparator khong nhat quan equals -> NPE hoac bi ghi de.
+- Dung ConcurrentHashMap voi khoa null/gia tri null -> NPE.
+- Duyet HashMap trong khi luot khac them/xoa (khong dung iterator.remove) -> CME.
+- Dung WeakHashMap nhu cache du lieu can lien tuc -> entry mat khoi GC.
+- Su dung LinkedHashMap access-order va duyet cung luc -> CME.
+
+### Tra loi phan van
+
+> Interviewer: "Neu can luu ID user -> thong tin profile, tra cuu theo ID, nhieu luot doc, co the ghi song song, ban chon gi?"
+> Tra loi: Dung {{ConcurrentHashMap<String, UserProfile>}}. Tra cuu theo ID O(1) trung binh, cho phep nhieu luot doc ghi song song khong khoa toan bo, iterator khong nem CME, tro te cho truong hop doc nhieu ghi it. Neu can sap xep theo ID, chuyen sang TreeMap nhung chap nhan O(log n) va khong thread-safe (bo sung wrapper hoac khoa tay).
+
+### Lien he phong van
+
+Viet lop {{Picks}} chua 3 phuong thuc tra cuu trong tap hop, xem chi tiet o bai tap duoi.
+
+~~~flow
+title: Chon tap hop hop le
+dir: TB
+bat[Can luu khoa -> gia tri] -> hoa1{Khoa la enum?}
+hoa1 -> enumMap[EnumMap: mang ordinal, nhanh]: co
+hoa1 -> hoa2{Can tra cuu theo khoan / sap xud?}
+hoa2 -> treeMap[TreeMap: O(log n), cay do-den]: co
+hoa2 -> hoa3{Can doc ghi song song nhieu luot?}
+hoa3 -> conc[ConcurrentHashMap]: co
+hoa3 -> hm[HashMap: O(1), khong thu tu]: khong
+hm -> idmap[IdentityHashMap neu so sanh tham chieu]
+hm -> weak[WeakHashMap neu cache bo nho thue]
+~~~
+
+Moi nut trong bo loc duong dien cho mot loai tap hop, muoi duoc chon qua nhieu yeu cau (kieu khoa, thu tu, luong tuong dong, bo nho thue).
+`,
+    exercises: [{
+      title: 'Tra cuu phan tu thu N trong danh sach theo chieu ung dung',
+      prompt: `Viet lop {{Picks}} chua:
+- {{pickNth(list, n)}}: tra ve phan tu chi so {{n}} (0-based) hoac {{null}} neu vuot khoang. Dung khi danh sach duoc chon bang ten (vd: ArrayList).
+- {{pickNthRandom(list)}}: tra ve mot phan tu ngau nhien, hoac {{null}} neu danh sach rong.
+- {{pickNthTimed(list, n, timeoutSec)}}: tra ve phan tu chi so {{n}} nhung dung {{ExecutorService}} voi thoi gian cho phep; neu vuot {{timeoutSec}} giay tra ve {{null}}.
+
+Tat ca phuong thuc phai xu ly danh sach null/rong, chi so am/qua lon.
+`,
+      starter: `class Picks {
+    static String pickNth(java.util.List<String> list, int n) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String pickNthRandom(java.util.List<String> list) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static String pickNthTimed(java.util.List<String> list, int n, int timeoutSec) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, boolean ok) {
+        total++;
+        if (ok) { passed++; System.out.println("PASS " + name); }
+        else System.out.println("FAIL " + name); }
+    public static void main(String[] args) {
+        java.util.List<String> l = java.util.Arrays.asList("a", "b", "c");
+        check("pickNth 0", "a".equals(Picks.pickNth(l, 0)));
+        check("pickNth 2", "c".equals(Picks.pickNth(l, 2)));
+        check("pickNth out", Picks.pickNth(l, 5) == null);
+        check("pickNth neg", Picks.pickNth(l, -1) == null);
+        java.util.List<String> empty = java.util.Collections.emptyList();
+        check("random empty", Picks.pickNthRandom(empty) == null);
+        check("timed ok", "b".equals(Picks.pickNthTimed(l, 1, 5)));
+        check("timed out", Picks.pickNthTimed(l, 1, 0) == null);
+        check("timed null list", Picks.pickNthTimed(null, 0, 5) == null);
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}
+`,
+      reference: `class Picks {
+    static String pickNth(java.util.List<String> list, int n) {
+        if (list == null || n < 0 || n >= list.size()) return null;
+        return list.get(n);
+    }
+
+    static String pickNthRandom(java.util.List<String> list) {
+        if (list == null || list.isEmpty()) return null;
+        return list.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(list.size()));
+    }
+
+    static String pickNthTimed(java.util.List<String> list, int n, int timeoutSec) {
+        if (list == null || n < 0 || n >= list.size() || timeoutSec <= 0) return null;
+        java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<String> f = ex.submit(() -> list.get(n));
+            return f.get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            ex.shutdownNow();
+        }
+    }
+}
+`,
+      hints: ['Kiem tra null va khoang chi so truoc khi goi list.get.', 'pickNthRandom dung ThreadLocalRandom.current().nextInt(size).', 'pickNthTimed dung ExecutorService.submit + Future.get(timeout, unit), cuoi cung shutdownNow.'],
+      explain: 'pickNth tra ve phan tu theo chi so neu hop le. pickNthRandom chon chi so ngau nhien. pickNthTimed chay lay phan tu tren mot luot ngan, dung Future.get voi thoi gian han de tranh cho block vinh vien. Muc tieu: tap quen voi List API va luot xu ly co thoi gian han.'
+    }],
+    check: [
+      {
+        q: 'HashMap tra ve null co nghia gi?',
+        options: ['Khoa khong ton tai', 'Gia tri chinh la null hoac khoa khong ton tai, can containsKey', 'Loi bieu tuong', 'Chac chan khoa ton tai'],
+        answer: 1,
+        explain: 'HashMap cho phep gia tri null, nen get() tra null khong xac dinh duoc khoa co ton tai khong. Dung containsKey(key) de phan biet.'
+      },
+      {
+        q: 'TreeMap khong cho phep gi boi mac dinh?',
+        options: ['Gia tri null', 'Khoa null', 'Khoa trung lap', 'Khoa co Comparator'],
+        answer: 1,
+        explain: 'TreeMap mac dinh dung Comparable, khoa null nem NullPointerException.'
+      },
+      {
+        q: 'ConcurrentHashMap khong cho phep gi?',
+        options: ['Khoa null hoac gia tri null', 'Doc ghi song song', 'Iterator', 'removeEldestEntry'],
+        answer: 0,
+        explain: 'ConcurrentHashMap khong chap nhan khoa null hay gia tri null (NPE), nhung cho phep doc ghi song song va iterator khong nem CME.'
+      },
+      {
+        q: 'Lop nao tu dong xoa entry khi khoa khong con duoc tham chieu?',
+        options: ['HashMap', 'TreeMap', 'WeakHashMap', 'LinkedHashMap'],
+        answer: 2,
+        explain: 'WeakHashMap luu kho bang WeakReference, GC co the thu hoi kho va entry bi xoa qua ReferenceQueue. Dung cho cache bo nho thue.'
+      }
+    ],
+    related: ['collections-001', 'collections-004'],
+    tags: ['HashMap', 'TreeMap', 'LinkedHashMap', 'ConcurrentHashMap', 'EnumMap', 'IdentityHashMap', 'WeakHashMap', 'CopyOnWriteArrayList']
+  },
+  {
     id: 'lesson-collections-022',
     track: 'collections',
     order: 22,
