@@ -14108,7 +14108,7 @@ Kết quả: 100% log async có traceId, không còn trộn lẫn của 2 reques
 Khi Kubernetes gỡ pod, nó gửi SIGTERM cho app và đồng thời xoá pod khỏi Service/Ingress. Quá trình này **song song**. Có thể mất vài giây để load balancer dừng route traffic vào pod, nếu không có {{preStop}}, pod đã nhận lệnh tắt nhưng vẫn nhận request mới.
 
 ### Trả lời mẫu khi phỏng vấn
-"Graceful shutdown gồm hai lớp: ứng dụng và platform. Trong ứng dụng, tôi bật {{server.shutdown=graceful}}, Spring sẽ ngừng nhận kết nối mới và chờ request đang xử lý xong trong {{timeout-per-shutdown-phase}}. Trên platform Kubernetes, tôi thêm {{preStop: sleep 10s}} để chờ ingress gỡ pod khỏi endpoint, tránh nhận request mới khi đang shutdown. Quan trọng là {{terminationGracePeriodSeconds}} của pod phải đủ lớn (preStop + timeout shutdown). Tôi kiểm chứng bằng cách vừa load test vừa rolling update pod."
+"Graceful shutdown gồm hai lớp: ứng dụng và platform. Ở lớp ứng dụng, tôi bật {{server.shutdown=graceful}}; Spring sẽ ngừng nhận kết nối mới và chờ request đang xử lý xong trong {{timeout-per-shutdown-phase}}. Ở lớp platform, tôi thêm hook {{preStop: sleep 10s}} để chờ ingress gỡ pod khỏi endpoint trước khi app bắt đầu tắt, tránh nhận request mới trong lúc shutdown. Quan trọng là {{terminationGracePeriodSeconds}} của pod phải đủ lớn (preStop + timeout shutdown + vài giây đệm). Tôi kiểm chứng bằng cách vừa load test vừa rolling update pod, và xem log ingress để đảm bảo traffic đã hết khi app shutdown. Nếu timeout không đủ, request dài sẽ bị cắt giữa chừng — tôi luôn đặt timeout ít nhất 30s và theo dõi metric Hikari pending connections khi rollout."
 
 ### Ví dụ đời thực
 Rolling update 12 pod của service thanh toán. Trong quá trình deploy, có 3-5% request bị lỗi 502/504, ít nhất 2 đơn hàng bị lỗi "client aborted" mỗi lần rollout.
@@ -14151,7 +14151,7 @@ Actuator sẽ expose:
 - Readiness: Check app đã connect DB, đã load xong cache (cần chờ để nhận request).
 
 ### Trả lời mẫu khi phỏng vấn
-"Liveness probe xác định app có bị kẹt (chết) không, nếu fail K8s restart pod. Readiness probe xác định app đã sẵn sàng nhận request chưa. Trong Spring Boot, tôi bật probe actuator, dùng /liveness cho liveness, /readiness cho readiness. Readiness check kết nối DB, nếu DB treo, readiness fail, pod bị gỡ khỏi traffic, giúp không bị 500 liên tục. Liveness chỉ nên rất nhẹ (check process) vì nếu DB chậm mà liveness fail → restart liên tục → pod chết luôn → "death spiral"."
+"Liveness probe xác định app có bị kẹt (chết) không — nếu fail thì K8s restart pod. Readiness probe xác định app đã sẵn sàng nhận request chưa — nếu fail thì pod bị gỡ khỏi endpoint. Trong Spring Boot, tôi bật {{management.endpoint.health.probes.enabled=true}}, dùng {{/actuator/health/liveness}} cho liveness, {{/actuator/health/readiness}} cho readiness. Readiness mặc định chỉ chứa {{readinessState}}; khi tôi đưa thêm indicator {{db}} vào nhóm readiness (như cấu hình bên dưới) thì nó sẽ check kết nối DB — nếu DB treo, readiness fail, pod bị gỡ khỏi traffic, giúp không bị 500 liên tục. Liveness chỉ nên rất nhẹ (check process sống) vì nếu DB chậm mà liveness fail → restart liên tục → pod chết luôn → 'death spiral'. Tôi cũng dùng startup probe với failureThreshold cao cho app khởi động chậm do Flyway hoặc nạp cache, và tôi đừng bao giờ gán health check DB vào liveness probe."
 
 ### Ví dụ đời thực
 Hệ thống 20 pod dùng {{/actuator/health}} (có kiểm tra DB) cho cả liveness và readiness. Khi DB bị chậm do query nặng, liveness fail, K8s restart pod; pod mới restart tiếp tục => "death spiral", hết 3 pod trong 5 phút.
@@ -14163,10 +14163,13 @@ Triệu chứng: 3 pod restart liên tục, traffic lỗi 503, DB CPU tăng do c
 Xử lý: Tách nhóm: liveness chỉ ping (luôn nhanh), readiness dùng {{/actuator/health/readiness}} kiểm tra DB, cache, broker. Liveness probe timeout ngắn, failureThreshold 3.
 
 Kết quả: không có restart sai lỗi, pod DB-chậm bị gỡ khỏi traffic bằng readiness nhưng không bị kill bằng liveness.
+
 ### Vì sao không dùng một probe duy nhất
 Nếu chỉ có một probe cho cả hai việc, bạn buộc phải chọn: hoặc nó kiểm tra DB (thì DB chậm làm restart toàn bộ pod), hoặc nó chỉ kiểm tra process (thì pod vẫn nhận traffic khi DB đã chết và trả 500 hàng loạt). Hai câu hỏi khác nhau cần hai câu trả lời khác nhau — đó là lý do Kubernetes tách probe.
+
 ### Startup probe
 {{startupProbe}} chạy trước: kubelet chỉ gọi liveness/readiness sau khi startup probe pass. Với app Spring Boot có Flyway, nạp cache hoặc kết nối nhiều dependency, đặt {{startupProbe}} với {{failureThreshold}} cao (ví dụ 30 × 5s = 150s) rồi để liveness dùng {{failureThreshold}} nhỏ nhằm phát hiện treo thật. Cách này tốt hơn tăng {{initialDelaySeconds}} của liveness.
+
 ### Cấu hình đầy đủ
 ~~~yaml
 management:
@@ -14195,6 +14198,7 @@ readinessProbe:
   periodSeconds: 5
   failureThreshold: 2
 ~~~
+
 ### Kiểm chứng
 Dùng {{kubectl describe pod}} để xem lần probe fail gần nhất và lý do; dùng {{kubectl exec}} gọi trực tiếp {{/actuator/health/readiness}} để xem từng component; rồi diễn tập {{kubectl drain}} hoặc {{kubectl delete pod}} trong lúc load test để chắc readiness gỡ traffic trước khi process tắt.
 > Senior tip: ĐỪNG bao giờ dùng health check DB làm liveness probe. DB chậm -> liveness fail -> K8s restart -> DB tiếp tục chậm -> pod chết tiếp. Liveness chỉ check xem app còn sống không thôi.`,
@@ -14220,7 +14224,7 @@ Trong Spring Boot 3, việc sử dụng {{record}} cho {{ConfigurationProperties
 ### Cơ chế bên trong hoạt động như thế nào và VÌ SAO lại như vậy
 Khi Spring Boot đọc cấu hình, nó tạo một instance của record thông qua constructor. Việc này ép buộc phải cung cấp đủ cấu hình ngay lúc khởi tạo. Nếu thiếu hoặc sai kiểu, Spring Boot sẽ ném exception ngay khi bắt đầu (fail-fast). Điều này tránh được trạng thái "bean tồn tại nhưng chưa được cấu hình đầy đủ" (nếu setter bị quên hoặc gọi sót). Với các cấu hình phức tạp, Spring sử dụng {{Binder API}} để nạp cấu hình từ nhiều nguồn (YAML, env vars, system props) vào record một cách đồng nhất.
 
-### Ví dụ
+### Ví dụ code
 ~~~java
 @ConfigurationProperties("payment")
 @Validated
@@ -14258,10 +14262,16 @@ Cách dùng constructor validate trong record này cực kỳ hiệu quả để
 Một hệ thống thanh toán có cấu hình {{payment.timeout-seconds}}. Trong phiên bản cũ, dùng class với setter, một dev vô tình xoá setter khiến Spring không nạp được timeout → dùng giá trị mặc định là 0 → request timeout ngay lập tức → 100% giao dịch lỗi lúc deploy. Khi chuyển sang dùng record, code không biên dịch được nếu không khai báo constructor, và nếu giá trị sai kiểu, Spring Boot 3 ném ra {{BindException}} ngay lập tức lúc khởi động. App không thể khởi động nếu config sai, thay vì lỗi lúc khách đang thanh toán. Kết quả: lỗi config được phát hiện ngay trong CI.
 
 ### Trả lời mẫu khi phỏng vấn
-"Record trong {{ConfigurationProperties}} giúp cấu hình đạt tính bất biến hoàn toàn, an toàn thread và không còn boilerplate setter/getter. Nó ép buộc dữ liệu phải đầy đủ và hợp lệ ngay lúc khởi tạo (fail-fast), tránh tình trạng bean có trạng thái nửa vời như khi dùng setter. Tôi kết hợp thêm {{Constructor Validation}} để kiểm tra các ràng buộc phức tạp giữa các thuộc tính, đảm bảo ứng dụng không bao giờ chạy với trạng thái cấu hình không nhất quán. Trong Spring Boot 3, đây là tiêu chuẩn mới giúp code sạch và tin cậy hơn."
+"Tôi dùng record cho @ConfigurationProperties vì nó mang lại bất biến (immutable) ngay từ đầu: mọi trường là final, gán qua constructor, không có setter nên cấu hình không bao giờ bị sửa đổi ngoài ý muốn lúc runtime. Điều này vừa an toàn thread, vừa loại bỏ boilerplate setter/getter/equals/hashCode. Spring Boot 3 nạp config qua constructor nên lỗi sai kiểu sẽ fail-fast ngay lúc khởi động; còn giá trị thiếu thì bind thành null/0 nên tôi dùng {{@Validated}} kèm constraint như {{@NotBlank}}/{{@Min}} để thiếu cũng bị chặn ngay lúc khởi động — không còn trạng thái 'bean tồn tại nhưng config nửa vời'. Tôi còn dùng compact constructor trong record để validate ràng buộc chéo giữa các field (ví dụ type=http thì url phải bắt đầu bằng http), đảm bảo config luôn nhất quán trước khi app chạy. Đây là tiêu chuẩn mới trong Boot 3, code sạch và tin cậy hơn hẳn so với class có setter; tôi cũng gắn {{@Valid}} vào trường cấu hình con để validate cascade xuống cấu hình con ({{@NestedConfigurationProperty}} chỉ là hint cho configuration-processor sinh metadata, không tự kích hoạt validation)."
 
 > Senior tip: Với Spring Boot 3, record là lựa chọn mặc định. Nếu team chưa dùng record, hãy chuyển dần. Kiểm tra cả các {{NestedConfigurationProperty}} để validate cả cấu hình con.`,
-  tags: ['core']
+  follow: ['Record có làm chậm khởi động ứng dụng do reflection không?', 'Khi nào bạn vẫn phải dùng class thay vì record cho ConfigurationProperties?'],
+  tags: [
+ "core",
+ "ConfigurationProperties",
+ "record",
+ "validation"
+ ]
 }
 ,
 {
