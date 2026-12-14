@@ -109,6 +109,26 @@ T1                              T2
 ~~~
 
 ### Cơ chế từng bước
+
+### Cơ chế từng bước
+
+~~~flow
+title: MVCC snapshot và isolation level trong PostgreSQL
+dir: TB
+begin[Transaction BEGIN] --> snap{Isolation level?}
+snap --> rc[READ COMMITTED: snapshot mỗi statement]
+snap --> rr[REPEATABLE READ: snapshot một lần]
+rc --> read1[Read: chọn tuple theo snapshot]
+rr --> read1
+read1 --> write[Write: tạo tuple mới, xmax tuple cũ]
+write --> commit[Commit: tuple mới visible cho snap sau]
+commit --> done((Kết thúc))
+read1 --> read2[Read lại: RC snap mới, RR snap cũ]
+read2 --> nrc[RC: thấy commit mới]
+read2 --> nrr[RR: thấy giá trị cũ, ghi báo 40001]
+~~~
+MVCC ưu tiên đọc không bị chặn bởi ghi: đọc chọn tuple theo snapshot, ghi tạo tuple mới. READ COMMITTED chụp ảnh mới mỗi câu lệnh; REPEATABLE READ giữ ảnh cũ suốt transaction.
+
 Hãy tưởng tượng hai giao dịch cùng muốn sửa một giá trị. Cơ chế isolation hoạt động theo từng bước như sau:
 
 1. **Transaction bắt đầu và lấy snapshot.** Khi một transaction chạy, database quyết định nó được nhìn thấy những phiên bản dữ liệu nào. Ở READ COMMITTED, snapshot được lấy cho mỗi câu lệnh; ở REPEATABLE READ, snapshot được lấy một lần ở đầu transaction và giữ nguyên.
@@ -327,6 +347,24 @@ T1                              T2
 ~~~
 
 ### Cơ chế từng bước
+
+### Cơ chế từng bước
+
+~~~flow
+title: Optimistic locking: 5 bước từ đọc đến ghi hoặc conflict
+dir: TB
+read[1. Đọc kèm version] --> calc[2. Tính thay đổi trong RAM]
+calc --> update[3. Ghi WHERE version = expected]
+update --> check{Version DB còn khớp?}
+check --> success[4a. Thành công: value đổi, version+1]: có
+check --> conflict[4b. 0 row: version đã đổi]
+conflict --> retry{5. Quyết định retry?}
+retry --> read: có (transaction mới)
+retry --> report[Báo conflict cho client]: không
+success --> commit[Commit: thay đổi bền vững]
+~~~
+Optimistic locking không khóa khi đọc, chỉ kiểm tra version lúc ghi. Conflict phát hiện bằng row count = 0, ứng dụng phải đọc lại và retry trong transaction mới.
+
 Optimistic locking hoạt động theo 5 bước, từ đọc đến ghi thành công hoặc conflict:
 
 1. **Đọc kèm version.** Transaction đọc hàng cùng với version hiện tại (ví dụ value=10, version=4). Đây là điểm chuẩn bị để so sánh.
@@ -473,6 +511,26 @@ EXPLAIN (ANALYZE, BUFFERS) cho câu truy vấn ở trên cho thấy:
 - **Actual Rows vs Estimated Rows**: lệch lớn → cần ANALYZE để cập nhật thống kê.
 
 ### Cơ chế từng bước: B-tree lookup trong PostgreSQL
+
+### Cơ chế từng bước: B-tree lookup trong PostgreSQL
+
+~~~flow
+title: B-tree lookup: từ root page đến heap fetch
+dir: TB
+query[SQL có WHERE trên cột có index] --> root[1. Đọc root page từ buffer]
+root --> internal[2. Binary search internal page]
+internal --> more{Còn internal page?}
+more --> internal: có
+more --> leaf[3. Đến leaf page: (key, TID)]: không
+leaf --> binary[Binary search leaf, tìm entry]
+binary --> only{Index-only scan?}
+only --> heap[4. Heap fetch theo TID]: không
+only --> visible[5. Kiểm tra visibility MVCC]: có
+heap --> visible
+visible --> result((Trả kết quả))
+~~~
+B-tree fanout lớn (~100-300) giúp chiều cao chỉ 3-4 tầng dù tỷ hàng. Mỗi level là một lần đọc page tiềm năng. Index-only scan bỏ qua heap fetch khi visibility map cho phép.
+
 Khi một câu SQL có điều kiện WHERE trên cột có B-tree index, PostgreSQL thực hiện tra cứu theo các bước:
 
 1. **Đọc root page từ shared buffer.** Index metadata lưu block number của root; nếu chưa có trong buffer pool thì đọc từ disk (random I/O).
@@ -2714,6 +2772,28 @@ entry (tenant_id, created_at)      -> TID
 ~~~
 
 ### Leftmost prefix: quy tắc vàng
+
+### Leftmost prefix: quy tắc vàng
+
+~~~flow
+title: Leftmost prefix: index (a, b, c) phục vụ tiền tố nào
+dir: TB
+idx[Index (a, b, c) sắp theo từ điển] --> q1[WHERE a = ?] --> seek1[Seek: dùng a, đọc liên tiếp b,c]
+idx --> q2[WHERE a = ? AND b = ?] --> seek2[Seek: dùng a,b, đọc liên tiếp c]
+idx --> q3[WHERE a = ? AND b = ? AND c = ?] --> seek3[Seek: dùng a,b,c, duy nhất]
+idx --> q4[WHERE b = ?] --> scan1[Full index scan: b không phải tiền tố]
+idx --> q5[WHERE c = ?] --> scan2[Full index scan]
+idx --> q6[WHERE b = ? AND c = ?] --> scan3[Full index scan]
+
+seek1 --> ok[Index scan hiệu quả]
+seek2 --> ok
+seek3 --> ok
+scan1 --> bad[Seq scan hoặc full index scan]
+scan2 --> bad
+scan3 --> bad
+~~~
+Index composite sắp theo thứ tự cột khai báo. Chỉ các tiền tố bên trái (a), (a,b), (a,b,c) dùng được để seek. Điều kiện không có cột đầu buộc phải quét toàn bộ index (hoặc seq scan). PostgreSQL (tới 17) không hỗ trợ skip scan.
+
 - {{WHERE tenant_id = 42}}: dùng được, vì tenant_id là cột đầu tiên.
 - {{WHERE created_at >= ...}}: theo quy tắc cổ điển thì không seek được, vì created_at không phải cột đầu; database phải quét toàn bộ entry của index (hoặc chuyển sang seq scan). Một số database khác (Oracle, SQL Server, MySQL 8.0.13+) hỗ trợ **skip scan** (nhảy cóc: khi thiếu cột đầu, nó lần lượt giả sử từng giá trị của cột đầu rồi seek tiếp); PostgreSQL (tới 17) chưa có tính năng này.
 - {{WHERE tenant_id = 42 AND created_at >= ...}}: dùng được cả hai — seek tới (42, ...) rồi đi tiếp theo created_at.
