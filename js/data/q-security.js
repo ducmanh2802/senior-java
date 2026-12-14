@@ -11098,4 +11098,251 @@ Lưu ý: đoạn code trên minh hoạ cho khoá ký bất đối xứng (xác t
   ],
   tags: ['API Key', 'GitHub', 'Rotation', 'Dual-key', 'Blast radius', 'IAM role']
 },
+{
+  id: "security-135",
+  topic: "security",
+  level: "senior",
+  q: "Ứng dụng Spring Boot có tính năng gọi webhook URL do khách hàng nhập (ví dụ callback khi thanh toán xong). Attacker nhập URL nội bộ (http://169.254.169.254/latest/meta-data/ hoặc http://localhost:8080/admin) để truy cập dịch vụ nội bộ. Bạn phòng thủ SSRF (Server-Side Request Forgery) như thế nào?",
+  a: `**Tóm tắt:** SSRF là lỗi attacker khiến server tự gọi URL do attacker kiểm soát, lấy dữ liệu từ dịch vụ nội bộ không ra ngoài, hoặc đọc metadata cloud. Phòng thủ cần **allowlist host được phép gọi**, **chặn IP nội bộ và metadata cloud (169.254.169.254)**, **resolve domain rồi kiểm tra IP trước khi kết nối**, và **giới hạn phương thức + timeout**. Không bao giờ truyền thẳng URL từ request vào RestTemplate/WebClient mà không kiểm tra.
+
+### 1. SSRF hoạt động thế nào
+Attacker tìm điểm nhập URL do người dùng cung cấp (webhook, import từ URL, kiểm tra sức khỏe dịch vụ bên ngoài…). Server lấy URL đó rồi gọi lại qua HTTP client. Vì yêu cầu xuất từ server (ngoài mạng nội bộ), attacker có thể đến dịch vụ chỉ chạy nội bộ, không expose ra internet.
+
+Ví dụ: customer nhập {{http://169.254.169.254/latest/meta-data/iam/security-credentials/}} (metadata AWS) hoặc {{http://localhost:8080/admin/users}}. Server gọi và trả nội dung về → attacker đọc được credential hoặc dữ liệu nội bộ.
+
+### 2. Code lỗi
+~~~java
+// ❌ NGUY HIỂM: truyền URL thẳng từ request vào WebClient
+@PostMapping("/webhook")
+public void register(@RequestParam String url) {
+    webClient.get().uri(url).retrieve().bodyToMono(String.class).block();
+}
+~~~
+- {{url}} đến từ client, không kiểm tra → attacker có thể gọi bất kỳ URL nội bộ nào.
+- Không giới hạn host, không chặn IP nội bộ, không giới hạn timeout.
+
+### 3. Code đã sửa
+~~~java
+// ✅ ĐÚNG: validate host allowlist, chặn IP nội bộ, giới hạn timeout
+private static final Set<String> ALLOWED_HOSTS = Set.of("hooks.example.com", "api.partner.com");
+
+private boolean isAllowed(String url) {
+    try {
+        java.net.URI uri = java.net.URI.create(url);
+        String host = uri.getHost();
+        if (host == null || !ALLOWED_HOSTS.contains(host)) return false;
+        // Chặn IP nội bộ sau khi resolve (tránh DNS rebinding)
+        java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+        for (java.net.InetAddress addr : addrs) {
+            if (addr.isSiteLocalAddress() || addr.isLoopbackAddress() ||
+                addr.getHostAddress().startsWith("169.254.")) return false;
+        }
+        return true;
+    } catch (Exception e) {
+        return false;
+    }
+}
+
+@PostMapping("/webhook")
+public void register(@RequestParam String url) {
+    if (!isAllowed(url)) throw new IllegalArgumentException("Host không được phép");
+    webClient.get().uri(url)
+        .timeout(java.time.Duration.ofSeconds(3))
+        .retrieve().bodyToMono(String.class).block();
+}
+~~~
+- {{ALLOWED_HOSTS}}: chỉ gọi host đã đăng ký trước.
+- {{isAllowed}} parse URI, lấy host, rồi resolve kiểm tra IP không phải loopback/site-local/169.254.
+- Timeout 3 giây tránh attacker làm treo kết nối.
+
+### 4. Bảng trade-off
+| Biên pháp | Bảo vệ | Chi phí |
+|---|---|---|
+| Allowlist host | Chặn hầu hết SSRF | Phải cập nhật khi thêm partner mới |
+| Chặn IP nội bộ/169.254 | Chặn metadata cloud và localhost | Cần resolve trước khi gọi |
+| Timeout ngắn | Tránh treo kết nối | Có thể làm chậm gọi chậm hợp lệ |
+
+### 5. Ví dụ đời thực
+- **Triệu chứng**: Hệ thống thanh toán (Spring Boot) cho shop nhập URL webhook thanh toán. Log ra ngoài có nhiều request đến {{http://169.254.169.254}} từ IP shop. AWS metadata bị đọc, lấy được IAM role credential của instance.
+- **Điều tra**: Code gọi {{webClient.get().uri(url)}} không kiểm tra host. Shop nhập metadata URL, server tự gọi và trả credential về.
+- **Nguyên nhân gốc**: Tin URL do client cung cấp, không allowlist host, không chặn IP nội bộ.
+- **Cách xử lý**: (1) Thêm allowlist host partner; (2) Chặn IP loopback/site-local/169.254; (3) Timeout 3s; (4) Log lại mỗi lần chặn với host bị từ chối.
+- **Kết quả đo được**: 0 request đến metadata cloud trong 30 ngày; các host lạ bị chặn 100%; không còn rò rỉ credential qua SSRF.
+
+### 6. Trả lời mẫu khi phỏng vấn
+"Em phòng thủ SSRF bằng cách không bao giờ tin URL từ client. Với tính năng webhook, em chỉ cho phép gọi host đã đăng ký trước (allowlist), ví dụ hooks.example.com và api.partner.com. Trước khi gọi, em resolve host và chặn mọi IP loopback, site-local và 169.254.169.254 (metadata cloud) để chống DNS rebinding. Em cũng đặt timeout ngắn (3 giây) để attacker không thể làm treo kết nối. Nếu host không nằm trong danh sách cho phép, yêu cầu bị từ chối ngay và ghi log. Em luôn đặt timeout và log host bị từ chối để phát hiện kẻ đang dò SSRF. Thực tế em từng xử lý sự cố shop nhập metadata URL AWS để lấy IAM credential; sau khi thêm allowlist và chặn IP nội bộ thì không còn request đến metadata nào."
+
+> Senior tip: **Allowlist host là biện pháp quan trọng nhất**; chặn IP nội bộ là lớp hai vì attacker có thể dùng domain trỏ về nội bộ (DNS rebinding). Luôn đặt timeout cho mọi gọi đi ra, và log host bị từ chối để phát hiện kẻ đang dò SSRF. Nếu có thể, hãy gọi webhook qua một dịch vụ trung gian riêng tách khỏi mạng nội bộ chính.`,
+
+  follow: [
+    "DNS rebinding là gì, và tại sao chỉ chặn IP nội bộ ở lần gọi đầu chưa đủ?",
+    "Vì sao không nên dùng denylist (chặn một số IP) mà phải dùng allowlist host cho gọi webhook?",
+    "SSRF có thể dẫn đến RCE không, và trường hợp nào đặc biệt nguy hiểm?"
+  ],
+  tags: ["SSRF", "Server-Side Request Forgery", "Allowlist", "Metadata", "DNS Rebinding", "Spring Boot"]
+},
+{
+  id: "security-136",
+  topic: "security",
+  level: "senior",
+  q: "Hệ thống Spring Boot nhận dữ liệu được serialize bằng Java (ObjectInputStream) hoặc Jackson bật default typing. Attacker gửi payload specially crafted để thực thi mã khi deserialize. Bạn phòng thủ unsafe deserialization như thế nào?",
+  a: `**Tóm tắt:** Unsafe deserialization là attacker gửi dữ liệu đã serialize và chỉnh sửa; khi ứng dụng deserialize, gadget chain trong classpath được kích hoạt để thực thi mã trái phép. Phòng thủ gốc rễ là **không deserialize dữ liệu không tin cậy** — dùng JSON thuần với class đã định sẵn. Nếu buộc phải deserialize, hãy dùng **ObjectInputFilter (Java 9+)** để chỉ cho phép lớp an toàn, và **tắt Jackson default typing** để Jackson không tự suy luận class từ dữ liệu đầu vào.
+
+### 1. Unsafe deserialization hoạt động thế nào
+Java serialize ghi trạng thái object vào luồng byte. Khi deserialize, JVM khôi phục object và có thể chạy các phương thức (readObject, readResolve…) trong classpath. Nếu classpath có "gadget" (lớp có hành động nguy hiểm khi deserialize, ví dụ mở tệp, chạy lệnh), attacker craft payload để kích hoạt gadget → RCE. Jackson default typing cũng cho attacker chỉ định class bất kỳ để deserialize, có thể dẫn cùng vấn đề.
+
+Ví dụ: ứng dụng lưu cache dưới dạng Java serialize trong Redis, client gửi lại một blob đã chỉnh sửa. Server gọi {{readObject()}} → gadget chạy → attacker chiếm quyền server.
+
+### 2. Code lỗi
+~~~java
+// ❌ NGUY HIỂM: deserialize dữ liệu từ client không kiểm soát
+public Object deserialize(byte[] data) {
+    try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data))) {
+        return ois.readObject();   // attacker có thể craft payload chạy mã
+    }
+}
+~~~
+- {{readObject()}} không kiểm soát lớp nào được khôi phục → gadget chain thực thi.
+- Tương tự: Jackson {{mapper.enableDefaultTyping()}} cho attacker chọn class deserialize.
+
+### 3. Code đã sửa
+~~~java
+// ✅ ĐÚNG: dùng JSON với class rõ ràng, tắt Jackson default typing
+ObjectMapper mapper = new ObjectMapper();
+// KHÔNG gọi enableDefaultTyping()
+// Chỉ deserialize sang class đã định sẵn, không tin loại trong dữ liệu
+public MyDto deserialize(byte[] data) {
+    return mapper.readValue(data, MyDto.class);
+}
+
+// Nếu bắt buộc dùng Java serialization: lọc lớp bằng ObjectInputFilter (Java 9+)
+ObjectInputFilter filter = ObjectInputFilter.Config.createFilter(
+    "java.util.ArrayList;java.util.HashMap;com.example.MyDto;!*"
+);
+try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data))) {
+    ois.setObjectInputFilter(filter);
+    return ois.readObject();
+}
+~~~
+- Jackson chỉ deserialize sang {{MyDto}} (class rõ ràng), không tin type trong dữ liệu.
+- {{ObjectInputFilter}} chỉ cho phép lớp trong danh sách, chặn tất cả khác ({{!*}}).
+
+### 4. Bảng trade-off
+| Biên pháp | Bảo vệ | Chi phí |
+|---|---|---|
+| JSON + class rõ ràng | Chặn hoàn toàn deserialization gadget | Dữ liệu phải phù hợp JSON |
+| ObjectInputFilter | Chặn lớp nguy hiểm nếu phải deserialize Java | Cần biết danh sách lớp cần thiết |
+| Tắt Jackson default typing | Chặn attacker chọn class | Phải khai báo type rõ ràng |
+
+### 5. Ví dụ đời thực
+- **Triệu chứng**: Hệ thống nội bộ (Spring Boot) lưu đối tượng tùy chỉnh vào Redis bằng Java serialize. Pentest gửi blob deserialize được craft dựa trên gadget trong classpath (có thư viện cũ). Server thực thi lệnh, attacker lấy reverse shell.
+- **Điều tra**: Code gọi {{readObject()}} trên dữ liệu từ Redis mà không lọc lớp. Classpath có thư viện cũ chứa gadget.
+- **Nguyên nhân gốc**: Deserialize dữ liệu không tin cậy, không dùng filter, classpath có gadget.
+- **Cách xử lý**: (1) Thay Java serialize bằng JSON với class rõ ràng; (2) Nếu giữ Java serialize thì gắn {{ObjectInputFilter}} chỉ cho phép lớp cần thiết; (3) Cập nhật/loại thư viện cũ có gadget; (4) Chạy với quyền thấp nhất.
+- **Kết quả đo được**: 0 sự kiện deserialization thành công trong 90 ngày; quét dependency không còn thư viện có gadget conocidas.
+
+### 6. Trả lời mẫu khi phỏng vấn
+"Em không bao giờ deserialize dữ liệu không tin cậy bằng Java ObjectInputStream, vì attacker có thể craft payload kích hoạt gadget chain trong classpath và thực thi mã. Em thay bằng JSON với class đã định sẵn, ví dụ Jackson đọc sang {{MyDto.class}} mà không tin loại trong dữ liệu, và tắt {{enableDefaultTyping()}}. Nếu bắt buộc phải dùng Java serialization (hệ thống cũ), em gắn {{ObjectInputFilter}} (Java 9+) chỉ cho phép danh sách lớp an toàn và chặn tất cả khác. Em cũng cập nhật hoặc loại thư viện cũ có gadget conocidas, và chạy ứng dụng với quyền thấp nhất để hạn chế thiệt hại nếu có lỗ hổng lọt qua. Thực tế em từng xử lý sự cố cache Java serialize bị deserialize độc hại; sau khi chuyển sang JSON và tắt default typing thì không còn sự kiện nào."
+
+> Senior tip: **Cách an toàn nhất là không deserialize dữ liệu không tin cậy.** Nếu không tránh được, dùng ObjectInputFilter để whitelist lớp, và luôn giảm quyền chạy ứng dụng. Jackson default typing tiện nhưng nguy hiểm — hãy tắt và khai báo class rõ ràng.`,
+
+  follow: [
+    "Gadget chain là gì, và làm sao biết classpath có gadget nguy hiểm?",
+    "ObjectInputFilter whitelist khác blacklist ra sao, và whitelist an toàn hơn thế nào?",
+    "Jackson default typing tắt rồi còn cách nào attacker thử deserialize class không mong muốn không?"
+  ],
+  tags: ["Unsafe Deserialization", "Java Serialization", "ObjectInputFilter", "Jackson", "RCE", "Gadget Chain"]
+},
+{
+  id: "security-137",
+  topic: "security",
+  level: "lead",
+  q: "API REST Spring Boot trả thẳng JPA entity qua JSON, khiến client nhận được nhiều trường nhạy cảm (mật khẩu hash, số tài khoản, ghi chú nội bộ) không cần thiết. Bạn thiết kế trả dữ liệu theo nhu cầu (DTO/projection/@JsonView) để tránh excessive data exposure như thế nào?",
+  a: `**Tóm tắt:** Excessive data exposure là API trả về nhiều trường hơn client thực sự cần, bao gồm dữ liệu nhạy cảm không nên đến tay client. Phòng thủ bằng **DTO/projection chỉ chứa trường cần thiết**, **@JsonIgnore/@JsonIgnoreProperties** che trường nhạy cảm, và **@JsonView** phân cấp dữ liệu theo vai trò (nhân viên giao dịch xem ít, compliance/xem kiểm toán xem nhiều). Không bao giờ trả thẳng JPA entity qua JSON.
+
+### 1. Excessive data exposure hoạt động thế nào
+Controller trả entity trực tiếp: @GetMapping("/users/{id}") trả {{User}} entity. Jackson serialize mọi trường public/getter, bao gồm {{passwordHash}}, {{internalNote}}, {{ssn}}, {{createdBy}}. Client (hay attacker) gọi API và nhận toàn bộ, kể cả trường không hiển thị trên giao diện.
+
+Ví dụ: API lấy hồ sơ khách hàng trả cả {{passwordHash}} và {{internalRiskScore}} — attacker đọc được qua response JSON.
+
+### 2. Code lỗi
+~~~java
+// ❌ NGUY HIỂM: trả thẳng entity, Jackson serialize mọi trường
+@GetMapping("/customers/{id}")
+public Customer getCustomer(@PathVariable Long id) {
+    return customerRepo.findById(id).orElseThrow(); // Customer có passwordHash, internalNote, ssn
+}
+~~~
+- {{Customer}} entity có trường nhạy cảm, Jackson serialize tất cả getter.
+- Client nhận toàn bộ, không kiểm soát theo vai trò.
+
+### 3. Code đã sửa
+~~~java
+// ✅ ĐÚNG: DTO chỉ chứa trường cần thiết, @JsonView phân cấp theo vai trò
+public class CustomerView {
+    public Long id;
+    public String fullName;
+    public String maskedPhone;   // chỉ hiển thị một phần
+}
+
+// View phân cấp dữ liệu
+public class Views {
+    public static class Public {}
+    public static class Internal extends Public {}
+    public static class Compliance extends Internal {}
+}
+
+@GetMapping("/customers/{id}")
+@JsonView(Views.Public.class)
+public CustomerView getCustomer(@PathVariable Long id) {
+    Customer c = customerRepo.findById(id).orElseThrow();
+    return new CustomerView(c.getId(), c.getFullName(), mask(c.getPhone()));
+}
+
+// Endpoint riêng cho compliance (xem đầy đủ, có kiểm quyền)
+@GetMapping("/admin/customers/{id}/full")
+@PreAuthorize("hasRole('COMPLIANCE')")
+@JsonView(Views.Compliance.class)
+public Customer getCustomerFull(@PathVariable Long id) {
+    return customerRepo.findById(id).orElseThrow();
+}
+
+// Entity che trường nhạy cảm mặc định
+@Entity
+public class Customer {
+    @JsonIgnore private String passwordHash;
+    @JsonIgnore private String internalNote;
+    // …
+}
+~~~
+- {{CustomerView}} chỉ có trường cần hiển thị, không có {{passwordHash}} hay {{internalNote}}.
+- {{@JsonView(Views.Public.class)}} giới hạn fields theo view; endpoint compliance dùng view rộng hơn và cần role COMPLIANCE.
+- Entity gắn {{@JsonIgnore}} cho trường không bao giờ xuất JSON.
+
+### 4. Bảng trade-off
+| Biên pháp | Bảo vệ | Chi phí |
+|---|---|---|
+| DTO/projection | Chỉ trả trường cần thiết, kiểm soát chặt | Phải tạo và duy trì DTO |
+| @JsonIgnore | Che trường nhạy cảm ở entity | Gắn lại khi thêm trường mới |
+| @JsonView | Phân cấp theo vai trò, một endpoint linh hoạt | Cần cấu hình view cho mỗi endpoint |
+
+### 5. Ví dụ đời thực
+- **Triệu chứng**: API ngân hàng lấy hồ sơ khách hàng trả JSON chứa {{passwordHash}} và {{internalRiskScore}}. Pentest gọi API và lấy được hash mật khẩu của hàng ngàn khách hàng, sau đó brute-force offline.
+- **Điều tra**: Controller trả thẳng entity {{Customer}}; Jackson serialize mọi getter, không có DTO, không có @JsonIgnore.
+- **Nguyên nhân gốc**: Trả thẳng entity, không phân biệt dữ liệu internal và dữ liệu dành client.
+- **Cách xử lý**: (1) Thay bằng DTO chỉ chứa trường cần hiển thị; (2) Gắn {{@JsonIgnore}} cho {{passwordHash}}, {{internalNote}}; (3) Thêm endpoint riêng cho compliance với role kiểm soát; (4) Quét toàn bộ controller trả entity trực tiếp.
+- **Kết quả đo được**: 0 trường nhạy cảm rò rỉ qua API trong 60 ngày; số trường trả về giảm từ 25 xuống 6; pentest không còn lấy được mật khẩu hash qua API.
+
+### 6. Trả lời mẫu khi phỏng vấn
+"Em tránh excessive data exposure bằng cách không bao giờ trả thẳng JPA entity qua JSON. Em dùng DTO/projection chỉ chứa trường client thực sự cần, ví dụ chỉ id, họ tên và số điện thoại đã mask; trường như passwordHash hoặc ghi chú nội bộ không bao giờ vào DTO. Entity cũng gắn @JsonIgnore cho trường nhạy cảm làm chốt cuối. Để phân cấp dữ liệu theo vai trò, em dùng @JsonView: view Public cho endpoint thông thường, view Compliance cho endpoint xem đầy đủ kèm kiểm tra role. Em quét toàn bộ controller để tìm chỗ trả entity trực tiếp và bắt các developer mới không tái diễn lỗi này. Thực tế em từng xử lý sự cố API trả cả passwordHash của hàng nghìn khách; sau khi đổi sang DTO và thêm @JsonIgnore thì không còn trường nhạy cảm rò rỉ, và số trường trả về giảm đáng kể."
+
+> Senior tip: **Mặc định trả ít nhất có thể**; thêm trường sau khi có nhu cầu thực tế, không phải trừ bớt sau khi lộ. Kết hợp DTO với @JsonIgnore (chốt cuối ở entity) và @JsonView (phân cấp theo vai trò). Quét controller trả entity trực tiếp là quy trình review bắt buộc.`,
+
+  follow: [
+    "@JsonView khác DTO ra sao, và khi nào dùng cái nào?",
+    "Làm sao đảm bảo toàn bộ controller trong dự án lớn không trả entity trực tiếp?",
+    "Field-level security (mỗi field một quyền) khác @JsonView ra sao?"
+  ],
+  tags: ["Excessive Data Exposure", "DTO", "Projection", "@JsonView", "@JsonIgnore", "Field-Level Security"]
+},
 );
