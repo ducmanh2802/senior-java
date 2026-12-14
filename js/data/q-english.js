@@ -17170,4 +17170,433 @@ If I were to own a new service here, my approach would be: first, understand the
   ],
   tags: ['Maintain sang ngân hàng', 'behavioral'],
 },
+{
+  id: 'english-315',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'You need to share a HashMap across multiple threads but cannot use ConcurrentHashMap. Compare Collections.synchronizedMap, ReadWriteLock, and ThreadLocal — when would you choose each?',
+  a: `**Tóm tắt:** Khi không thể dùng ConcurrentHashMap, ba lựa chọn phổ biến là Collections.synchronizedMap (khóa toàn bộ map), ReadWriteLock (phân tách đọc/ghi), và ThreadLocal (mỗi luồng bản sao riêng). Chọn tùy theo tỷ lệ đọc/ghi, độ tranh chấp, và yêu cầu nhất quán.
+  
+### Interviewer muốn kiểm tra gì
+  - Bạn hiểu trade-off giữa ba cách tiếp cận không?
+  - Bạn biết khi nào dùng cái nào trong thực tế không?
+  - Bạn giải thích được cơ chế bên trong (lock striping vs single lock vs thread confinement) không?
+  
+### Cơ chế và trade-off chi tiết
+  
+#### 1. Collections.synchronizedMap
+  - **Cơ chế**: Bọc HashMap bằng một monitor duy nhất (intrinsic lock). Mọi phương thức (get, put, size, iterator) đều synchronized.
+  - **Ưu**: Đơn giản, thread-safe ngay lập tức.
+  - **Nhược**: **Truy xuất tuần tự hoàn toàn** — chỉ một luồng truy cập tại một thời điểm. Throughput sụt giảm mạnh khi concurrency > 4-8 luồng. Iterator vẫn cần synchronized block bên ngoài (fail-fast).
+  - **Phù hợp**: Luồng ít (< 8), workload đọc/ghi cân bằng, cần code nhanh, không quan tâm đỉnh hiệu năng.
+  
+#### 2. ReadWriteLock (ReentrantReadWriteLock)
+  - **Cơ chế**: Hai khóa — read lock (chia sẻ, nhiều luồng đọc cùng lúc) và write lock (độc quyền). Luồng ghi chặn mọi luồng đọc/ghi khác.
+  - **Ưu**: **Đọc song song** tốt khi read-heavy (ví dụ cache, config). Write lock đảm bảo exclusivity.
+  - **Nhược**: Write starvation (luồng ghi chờ đợi tất cả reader xong). Overhead lock acquisition cao hơn synchronized. Cần discipline: **luôn unlock trong finally**. Không tự động mở rộng như ConcurrentHashMap.
+  - **Phù hợp**: Read-heavy (> 80% đọc), dữ liệu ít thay đổi (config, lookup table), sẵn sàng quản lý lock thủ công.
+  
+#### 3. ThreadLocal
+  - **Cơ chế**: Mỗi luồng có bản sao độc lập (thread confinement). Không có chia sẻ → không cần khóa.
+  - **Ưu**: **Zero contention** — throughput tuyến tính với số luồng. Phù hợp cho state không cần chia sẻ (request context, DB connection per thread, SimpleDateFormat).
+  - **Nhược**: **Không chia sẻ dữ liệu** giữa luồng. Memory leak nếu không remove() trong thread pool (Tomcat, Hikari). Không dùng được cho cache/shared state thực sự.
+  - **Phù hợp**: Per-thread context, stateful helper không thread-safe, request-scoped data.
+  
+### Bảng so sánh nhanh
+  | Tiêu chí | synchronizedMap | ReadWriteLock | ThreadLocal |
+  |---|---|---|---|
+  | Contention | Cao (single lock) | Trung bình (read shared) | Không có |
+  | Read throughput | Thấp | Cao (read-heavy) | Cao nhất (isolated) |
+  | Write throughput | Thấp | Thấp (exclusive) | N/A (không share) |
+  | Consistency | Mạnh (single lock) | Mạnh (write lock) | Mỗi thread riêng |
+  | Memory | Thấp | Thấp | Cao (bản sao per thread) |
+  | Phức tạp code | Thấp | Trung bình (try/finally) | Thấp |
+  
+### Ví dụ đời thực
+  Tại một hệ thống thanh toán, team dùng **Collections.synchronizedMap** cho cache cấu hìnhmerchant (đọc nhiều, ghi hiếm, < 10 luồng) — đơn giản, an toàn. Khi scale lên 50 luồng, throughput giảm 60%. Chuyển sang **ReadWriteLock** cho cache tỷ giá ngoại tệ (read 95%, ghi 5%) — throughput tăng 3x. Tuy nhiên, khi thêm tính năng cập nhật tỷ giá real-time từ Kafka, write contention làm latency p99 tăng từ 5ms lên 200ms. Giải pháp cuối: **ThreadLocal** cho formatter ngày tháng (SimpleDateFormat) trong log request — zero contention, không leak nhờ Filter remove() sau mỗi request.
+  
+### Trả lời mẫu khi phỏng vấn (180 từ)
+  "If I can't use ConcurrentHashMap, I choose based on read-write ratio and sharing needs. For a small config map with few threads, Collections.synchronizedMap is fine — single lock, simple. For read-heavy shared data like a currency-rate cache, I'd use ReentrantReadWriteLock: multiple readers proceed in parallel, writers get exclusive access. But if write frequency grows, writers starve. For per-thread state like date formatters or request-scoped context, ThreadLocal gives zero contention because each thread owns its copy — no locking at all. The trap is using ThreadLocal in thread pools without remove(), which leaks memory. In production, I'd profile first: if contention is low, synchronizedMap wins on simplicity; if read-heavy, ReadWriteLock; if truly thread-local, ThreadLocal. I never use HashMap directly in multi-threaded code."
+  
+### Useful phrases
+  - **thread confinement**: giam luồng (mỗi luồng dữ liệu riêng, không chia sẻ)
+  - **lock striping**: chia khóa (ConcurrentHashMap chia thành nhiều segment)
+  - **writer starvation**: đói ghi (luồng ghi chờ mãi do reader liên tục)
+  - **fail-fast iterator**: bộ lặp thất bại nhanh (ném ConcurrentModificationException)
+  - **memory leak**: rò rỉ bộ nhớ (ThreadLocal không remove trong thread pool)
+  
+### Câu trả lời yếu và cách sửa
+  | Weak | Better |
+  |---|---|
+  | "I would use synchronizedMap everywhere." | "I choose based on read-write ratio: synchronizedMap for simple cases, ReadWriteLock for read-heavy, ThreadLocal for thread-confined state." |
+  | "ThreadLocal is always fastest." | "ThreadLocal has zero contention but doesn't share state — only for per-thread data." |
+  | "ReadWriteLock solves all concurrency." | "ReadWriteLock helps read-heavy workloads but writers can starve; need to measure." |
+  
+### Lỗi người Việt hay mắc
+  - **Dùng ThreadLocal cho shared cache**: ThreadLocal KHÔNG chia sẻ dữ liệu — mỗi luồng bản sao riêng.
+  - **Quên unlock trong finally**: ReadWriteLock writeLock.lock() → try { ... } finally { writeLock.unlock(); } — bắt buộc.
+  - **Iterator synchronizedMap không sync bên ngoài**: Duyệt map cần bọc trong {{synchronized(map)}} với vòng lặp {{for (...)}} bên trong; nếu không sẽ ConcurrentModificationException.
+  - **Phát âm "contention"**: /kənˈtɛnʃən/ (nhấn "TEN"), không phải "côn-ten-ti-ôn".
+  - **Phát âm "starvation"**: /stɑːrˈveɪʃən/ (nhấn "VAY"), không phải "star-va-ti-ôn".
+  
+  > Senior tip: Đừng đoán — **profile thực tế** (JFR, async-profiler) để xem contention ở đâu. Nhiều team dùng synchronizedMap cho cache 1000 entry, 50 luồng, và ngạc nhiên throughput thấp. ConcurrentHashMap vẫn là mặc định; chỉ tránh khi key null (ConcurrentHashMap không cho null key) hoặc môi trường nhúng cực nhỏ. Nếu buộc phải chọn ba cái trên, hãy đo read/write ratio trước: > 80% đọc → ReadWriteLock; per-thread state → ThreadLocal; còn lại → synchronizedMap.`,
+  
+  follow: [
+    'What happens if you iterate over a synchronizedMap without synchronizing on the map itself?',
+    'How does ReadWriteLock handle writer starvation, and what can you do about it?',
+    'Why does ThreadLocal cause memory leaks in thread pools, and how do you prevent it?',
+  ],
+  tags: ['HashMap', 'concurrency', 'thread-safety'],
+},
+{
+  id: 'english-316',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'In a system design interview, the interviewer asks you to draw the architecture on a whiteboard. How do you structure the diagram, what level of detail do you show, and how do you adapt for different audiences?',
+  a: `**Tóm tắt:** Vẽ kiến trúc trên whiteboard không phải vẽ "đẹp" — phải **truyền đạt quyết định thiết kế** rõ ràng. Dùng **C4 model** (Context, Container, Component, Code) chọn cấp độ phù hợp: Context cho stakeholder, Container cho architect/lead, Component cho dev. Luôn gắn nhãn technology, data flow, failure mode, và SLA.
+  
+### Interviewer muốn kiểm tra gì
+  - Bạn có quy trình vẽ có hệ thống không (không vẽ lung tung)?
+  - Bạn biết chọn cấp độ chi tiết cho đối tượng nghe không?
+  - Bạn thể hiện được trade-off, failure scenario, và vận hành (observability) không?
+  
+### Quy trình 5 bước (C4 + Operational view)
+  
+#### Bước 1: Xác định đối tượng nghe (Audience) → chọn Level C4
+  - **Business/PO/PM** → **Level 1: System Context** — hệ thống là hộp đen, actor bên ngoài (user, payment gateway, email provider), flow chính. Không vẽ container hay code.
+  - **Architect/Tech Lead/Engineering Manager** → **Level 2: Container** — các deployable unit (Spring Boot API, React SPA, PostgreSQL, Redis, Kafka, S3), protocol (HTTP/gRPC, async), network boundary (VPC, DMZ). Không vẽ class.
+  - **Senior Dev/Peer reviewer** → **Level 3: Component** — bên trong một container: module, package, service class, repository, adapter. Chọn 1-2 container quan trọng nhất (thường là API core).
+  - **Code review/Deep dive** → **Level 4: Code** — class diagram, sequence diagram cho 1 use case cụ thể. Chỉ khi interviewer yêu cầu.
+  
+#### Bước 2: Vẽ khung xương (Skeleton) trước — 30 giây
+  1. Vẽ **hộp ngoài cùng**: System boundary (đường nét đứt).
+  2. Vẽ **actor** (người dùng, hệ thống bên ngoài) ở rìa.
+  3. Vẽ **container chính** (API, DB, Cache, Message Broker) theo topology logic: client → LB → API → DB/Cache/Queue.
+  4. Mũi tên **data flow** có hướng, gắn nhãn protocol (HTTPS, gRPC, Kafka topic).
+  
+#### Bước 3: Thêm "Operational Reality" (điều interviewer Senior tìm) — 1-2 phút
+  Mỗi container/mũi tên, ghi chú nhỏ (viết tắt):
+  - **SLA/SLO**: p99 < 200ms, availability 99.9%
+  - **Scaling**: HPA (CPU > 70%), read replica (async replication lag < 1s)
+  - **Failure mode**: Circuit breaker (resilience4j), timeout (3s), retry (2x, exponential backoff)
+  - **Data consistency**: Strong (sync DB), eventual (cache async invalidation), saga (distributed transaction)
+  - **Observability**: Metrics (Micrometer/Prometheus), Logs (correlation ID), Traces (OpenTelemetry)
+  - **Security**: mTLS giữa service, WAF ở edge, secrets trong Vault
+  
+#### Bước 4: Walkthrough có cấu trúc (Narrative) — 2-3 phút
+  Dùng cấu trúc **"Request Flow + Failure Path"**:
+  1. **Happy path**: "Request từ user → ALB → API Gateway → Auth Service (validate JWT) → Order Service (tạo order, publish event) → Kafka → Payment Service (trừ tiền) → DB → Response."
+  2. **Failure injection**: "Nếu Payment Service down? Circuit breaker open, trả fallback, event vào DLQ, alert PagerDuty. Nếu DB primary fail? Failover đến replica trong 30s, read traffic chuyển sang replica."
+  3. **Trade-off callout**: "Chọn eventual consistency cho cache để p99 < 50ms; chấp nhận stale read 1-2s. Chosen vì business ưu tiên latency hơn strong consistency ở đây."
+  
+#### Bước 5: Mời hỏi / Drill-down
+  "Phần nào bạn muốn đi sâu? Container topology? Component bên trong Order Service? Sequence diagram cho checkout? Hay failure scenario cụ thể?"
+  
+### Ví dụ đời thực
+  Phỏng vấn tại một fintech, tôi vẽ Level 2 Container cho hệ thống core banking. Interviewer hỏi: "Đâu là single point of failure?" Tôi chỉ vào **API Gateway đơn lẻ** và **PostgreSQL primary**. Tôi thêm: "Chúng ta deploy 3 AZ, Gateway chạy 3 replica behind ALB, DB dùng Patroni auto-failover. Tuy nhiên, schema migration lớn vẫn downtime — nên dùng expand/contract." Interviewer gật đầu: "Đúng, migration là điểm yếu thực tế." Tôi được offer.
+  
+### Trả lời mẫu khi phỏng vấn (200 từ)
+  "I start by asking who the audience is, because that decides the C4 level. For a tech lead, I draw Level 2 Containers: Spring Boot APIs, PostgreSQL, Redis, Kafka, S3 — deployed in 3 AZs behind an ALB. I label each arrow with protocol and add operational annotations: p99 latency, scaling triggers, circuit breaker config, consistency model, and observability stack. Then I walk through a request end-to-end — say, place-order: API Gateway → Auth → Order Service → Kafka → Payment Service → DB. After the happy path, I inject failures: what if Payment is down? Circuit breaker opens, event goes to DLQ, alert fires. What if DB primary fails? Patroni fails over in 30 seconds, reads route to replica. I call out trade-offs explicitly: we chose eventual consistency for the product cache to keep p99 under 50ms, accepting 1-2 second staleness. Finally, I ask which area they want to drill into — container topology, component internals, sequence diagram, or a specific failure scenario. This shows I can communicate at the right level and think operationally, not just draw boxes."
+  
+### Useful phrases
+  - **C4 model**: mô hình C4 (Context, Container, Component, Code) — Simon Brown
+  - **System Context**: bối cảnh hệ thống (Level 1)
+  - **Container diagram**: sơ đồ container (Level 2) — deployable unit
+  - **Component diagram**: sơ đồ thành phần (Level 3) — module bên trong container
+  - **Operational view**: góc nhìn vận hành (SLA, scaling, failure, observability)
+  - **Happy path / Failure path**: luồng thành công / luồng thất bại
+  - **Drill-down**: đi sâu vào chi tiết
+  - **Single point of failure (SPOF)**: điểm lỗi đơn lẻ
+  
+### Câu trả lời yếu và cách sửa
+  | Weak | Better |
+  |---|---|
+  | "I draw boxes and arrows for all services." | "I choose C4 level by audience: Context for PM, Container for architect, Component for dev." |
+  | "I show all microservices and databases." | "I focus on the critical path, annotate SLA/scaling/failure, then walk through happy + failure flows." |
+  | "I make it look pretty with colors." | "I use annotations (p99, circuit breaker, consistency) to show operational thinking." |
+  
+### Lỗi người Việt hay mắc
+  - **Vẽ quá chi tiết từ đầu**: làm interviewer mất phương hướng. Hãy vẽ skeleton trước, thêm chi tiết khi được hỏi.
+  - **Quên gắn nhãn protocol**: mũi tên không có HTTP/gRPC/Kafka là vô nghĩa.
+  - **Không nói failure mode**: Senior engineer luôn nghĩ "gì sẽ hỏng?" khi vẽ.
+  - **Vẽ level sai audience**: Vẽ class diagram cho CTO → mất điểm. Vẽ context diagram cho tech lead → quá thiếu.
+  - **Phát âm "annotate"**: /ˈænəteɪt/ (nhấn "NO"), không phải "an-no-teit".
+  - **Phát âm "staleness"**: /ˈsteɪlnəs/ (nhấn "STAYL"), không phải "sten-len".
+  
+  > Senior tip: Whiteboard không phải nghệ thuật — là **công cụ tư duy và giao tiếp**. Một sơ đồ xấu xí nhưng có p99, circuit breaker, consistency model, và failure path ghi rõ ràng **giá trị hơn** sơ đồ đẹp mắt không có số liệu. Luôn mang theo bút 2 màu (đen cho structure, đỏ cho failure/hot path). Nếu interviewer không hỏi failure, bạn chủ động nói: "Một rủi ro tôi thấy ở đây là..." — đó là dấu hiệu Senior.`,
+  
+  follow: [
+    'How do you handle a request to "show me the database schema" during a system design interview?',
+    'What is the difference between drawing for a peer review vs. drawing for a non-technical stakeholder?',
+    'How do you represent async communication (Kafka, SQS) differently from sync (HTTP/gRPC) on the whiteboard?',
+  ],
+  tags: ['system design', 'whiteboard', 'C4', 'communication'],
+},
+{
+  id: 'english-317',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'A deployment you just released broke production. Walk me through your decision framework for choosing between rollback, fix-forward, and feature flag — what concrete criteria do you use?',
+  a: `**Tóm tắt:** Quy trình quyết định có 3 cột mốc: **MTTR so sánh** (rollback < fix-forward?), **blast radius** (bao nhiêu user/tiền bị ảnh hưởng?), **data migration reversibility** (schema đã đổi chưa?). Không cảm xúc — chỉ số liệu và runbook.
+  
+### Interviewer muốn kiểm tra gì
+  - Bạn có framework quyết định có cấu trúc không (không "cảm giác")?
+  - Bạn hiểu trade-off thực tế giữa ba lựa chọn không?
+  - Bạn chuẩn bị runbook/automation trước sự cố chưa?
+  
+### Framework quyết định 3 tiêu chí cứng
+  
+  | Tiêu chí | Rollback | Fix-forward | Feature Flag |
+  |---|---|---|---|
+  | **MTTR (Mean Time To Restore)** | Thấp nhất (2-5 phút: redeploy version cũ) | Cao (15-60 phút: code → review → CI → deploy) | Thấp (giây: toggle config) |
+  | **Data migration reversibility** | Chỉ an toàn nếu **không có schema change** hoặc migration expand/contract compatible | Cần migration mới → rủi ro cao nếu schema đã đổi | An toàn nhất — không đụng schema |
+  | **Blast radius** | Toàn bộ tính năng mới mất (user không thấy feature) | Tính năng mới có sẵn (nếu fix đúng) | Chỉ tắt feature cụ thể, phần còn lại chạy bình thường |
+  | **Rủi ro thứ hai** | Thấp (version cũ đã tested) | Trung bình (code mới có thể bug thêm) | Thấp (toggle an toàn) |
+  | **Yêu cầu tiền đề** | Immutable artifact, blue/green hoặc rolling deploy | Test coverage cao, CI/CD nhanh, canary deploy | Feature flag infrastructure sẵn có |
+  
+### Quy trình 4 bước (Decision Tree)
+  
+#### Bước 1: Triage (0-2 phút) — **Chặn máu trước**
+  - Xác nhận severity: P0 (revenue down, data loss) hay P1 (degraded)?
+  - Xem deploy timeline:artifact nào, ai deploy, commit nào?
+  - Kiểm tra: **Có schema migration nào trong deploy này không?** (Flyway/Liquibase history)
+  
+#### Bước 2: Áp dụng Decision Matrix
+  
+  **IF** severity = P0 **AND** no schema change **AND** rollback MTTR < 5 phút → **ROLLBACK ngay**
+  - Không chờ root cause. Version cũ đã chạy ổn định.
+  - Ví dụ: english-13074 — rollback 4 phút vs fix-forward 30+ phút.
+  
+  **ELSE IF** severity = P0 **AND** schema changed (non-reversible) → **FEATURE FLAG tắt feature gây lỗi** (nếu có) **HOẶC FIX-FORWARD** (nếu không có flag)
+  - Rollback code cũ sẽ crash vì schema mới không tương thích.
+  - Cần feature flag infrastructure (LaunchDarkly, Unleash, hoặc custom).
+  
+  **ELSE IF** severity = P1 (degraded, không mất tiền) **AND** fix đơn giản (config, 1 dòng code) **AND** CI/CD < 10 phút → **FIX-FORWARD có canary**
+  - Deploy fix → canary 5% → observe 5 phút → ramp 100%.
+  - Không rollback để giữ feature mới cho user.
+  
+  **ELSE** → **ROLLBACK** (mặc định an toàn nhất)
+  
+#### Bước 3: Comunication & Stakeholder Management
+  - **Internal**: Slack #incident channel, update 5 phút/lần. "Rolling back v1.2.3 → v1.2.2. ETA 3 phút."
+  - **External (nếu P0)**: Status page, email customer success. "We are aware of payment delays. Investigating. ETA 15 phút."
+  - **Post-rollback**: Đừng celebrate. Ghi incident ticket, assign owner, schedule postmortem 48h.
+  
+#### Bước 4: Postmortem & Prevention (48h sau)
+  - **Action items bắt buộc**: Test case reproduce bug, canary step thêm vào pipeline, alert trên symptom (p99 > 1s), feature flag cho feature rủi ro cao.
+  - **Blameless**: "Quy trình cho phép bug lọt qua" thay vì "Ai deploy sai".
+  
+### Ví dụ đời thực
+  Tại một e-commerce platform, deploy v2.1.0 thêm tính năng "bundle discount" gây lỗi 500 cho 15% checkout (P0 - revenue impact). Triage: severity P0, **Flyway migration V2.1.0 thêm cột {{discount_type}} NOT NULL** — **không rollback được code cũ** (sẽ crash INSERT). Decision: **Feature flag tắt {{bundle-discount}}** (có sẵn infrastructure Unleash). Toggle off → 30 giây error rate về 0%. Fix: migration thêm DEFAULT cho cột, code handle null. Fix-forward v2.1.1 với canary 10% → 100%. Postmortem: thêm integration test cho migration NOT NULL, bắt buộc feature flag cho mọi feature mới.
+  
+### Trả lời mẫu khi phỏng vấn (210 từ)
+  "My decision framework has three hard criteria: MTTR comparison, blast radius, and data migration reversibility. First, triage in two minutes: is it P0 revenue impact? Check deploy timeline — any schema migration? If P0 and no schema change, rollback immediately — it's 3 minutes vs 30+ for fix-forward. If schema changed and non-reversible, rollback would crash the old code against the new schema, so I toggle a feature flag to disable the broken feature — 30 seconds. If it's P1 degraded and the fix is trivial with fast CI/CD, I fix-forward with canary. Otherwise, default to rollback. Communication: I update the incident channel every five minutes, status page for customers if P0. Post-incident, blameless postmortem within 48 hours with mandatory action items: reproduce test, canary step in pipeline, symptom-based alert, feature flag for risky features. In a real case, a bundle-discount deploy added a NOT NULL column — rollback impossible. We killed it with a feature flag in 30 seconds, fixed the migration with a DEFAULT, and re-released with canary. The lesson: every new feature must have a flag, and migrations must be expand/contract compatible."
+  
+### Useful phrases
+  - **MTTR (Mean Time To Restore)**: thời gian trung bình để khôi phục
+  - **Blast radius**: bán kính tác động (số user/tiền bị ảnh hưởng)
+  - **Expand/contract migration**: migration mở rộng rồi thu hẹp (tương thích ngược)
+  - **Canary deploy**: triển khai canary (phần nhỏ traffic trước)
+  - **Feature flag / toggle**: cờ tính năng (bật/tắt không deploy lại)
+  - **Blameless postmortem**: postmortem không đổ lỗi cá nhân
+  - **Symptom-based alert**: cảnh báo dựa trên triệu chứng (p99, error rate) chứ không phải metric nội bộ
+  
+### Câu trả lời yếu và cách sửa
+  | Weak | Better |
+  |---|---|
+  | "I would rollback immediately." | "I check three criteria: MTTR, blast radius, schema reversibility. If no schema change and rollback < 5 min, I rollback." |
+  | "Fix-forward is faster because we keep the feature." | "Fix-forward takes 30+ minutes with review and deploy. Rollback is 3 minutes. I only fix-forward for P1 with trivial fixes." |
+  | "We don't have feature flags." | "Feature flags are a prerequisite for safe deployments. If we don't have them, that's an action item from the postmortem." |
+  
+### Lỗi người Việt hay mắc
+  - **Rollback khi đã có schema migration non-reversible**: Code cũ crash với schema mới — phải feature flag hoặc fix-forward.
+  - **Không so sánh MTTR cụ thể**: "Rollback nhanh" → phải nói "Rollback 3 phút vs fix-forward 30 phút".
+  - **Đổ lỗi người deploy**: "Anh A deploy sai" → phải nói "Pipeline thiếu test migration / thiếu canary / thiếu feature flag".
+  - **Quên communication plan**: P0 phải có status page update, không chỉ internal Slack.
+  - **Phát âm "reversibility"**: /rɪˌvɜːrsəˈbɪləti/ (nhấn "BIL"), không phải "re-ve-si-bi-li-ti".
+  - **Phát âm "canary"**: /kəˈnɛəri/ (nhấn "NAIR"), không phải "ca-na-ri".
+  
+  > Senior tip: **Chuẩn bị trước sự cố** mới là đẳng cấp Lead. Có feature flag infrastructure? Có runbook rollback 1 click? Có canary tự động trong pipeline? Có alert p99 > SLO? Nếu chưa có, hãy nói: "Chúng ta chưa có feature flag — đó là action item đầu tiên sau incident này." Interviewer Lead đánh giá cao người nhận trách nhiệm hệ thống, không chỉ xử lý vụ việc. Một câu "We treat every deploy as potentially broken until proven otherwise" thể hiện mindset đúng.`,
+  
+  follow: [
+    'How do you handle a situation where rollback is impossible due to an irreversible schema migration, and you also do not have feature flags?',
+    'What metrics do you watch during a canary deployment to decide whether to ramp up or rollback?',
+    'How do you ensure the team actually implements the postmortem action items instead of forgetting them?',
+  ],
+  tags: ['deployment', 'incident', 'rollback', 'feature flag', 'leadership'],
+},
+{
+  id: 'english-318',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'How do you detect and fix N+1 queries in a Spring Data JPA application? What tools do you use, and how do you prevent regressions?',
+  a: `**Tóm tắt:** N+1 là 1 query lấy danh sách + N query lấy chi tiết cho từng item. Phát hiện bằng **Hibernate Statistics**, **p6spy**, hoặc **query plan**. Sửa bằng **FETCH JOIN**, **@EntityGraph**, **Batch fetching**. Phòng ngừa bằng test kiểm soát số query.
+  
+### Interviewer muốn kiểm tra gì
+  - Bạn biết N+1 là gì và tại sao gây hại (harm) không?
+  - Bạn dùng công cụ gì để detect (không chỉ "nhìn log")?
+  - Bạn biết các kỹ thuật sửa và trade-off của từng cái không?
+  - Bạn có quy trình phòng ngừa regression không?
+  
+### Cơ chế N+1 trong JPA/Hibernate
+  Khi fetch {{List<Order> orders = orderRepository.findAll();}} rồi duyệt {{order.getItems()}} — nếu {{items}} là {{LAZY}} (mặc định {{@OneToMany}}), Hibernate chạy:
+1. {{SELECT * FROM orders}} (1 query)
+2. Với mỗi order: {{SELECT * FROM order_items WHERE order_id = ?}} (N queries)
+  Tổng: **N+1 queries**. Với 1000 orders → 1001 queries → DB overload, latency cao.
+  
+### 3 công cụ phát hiện (Detection Tools)
+  
+#### 1. Hibernate Statistics (Built-in, zero dependency)
+  ~~~java
+  @Configuration
+  public class HibernateStatsConfig {
+      @Bean
+      public SessionFactoryCustomizer statisticsCustomizer() {
+          return sf -> sf.getStatistics().setStatisticsEnabled(true);
+      }
+  }
+  // Metrics xuất qua Micrometer/JMX: query execution count, fetch count, cache hit/miss
+  ~~~
+  - **Ưu**: Không thêm dependency, có sẵn Spring Boot Actuator.
+  - **Nhược**: Chỉ đếm số lượng, không show SQL cụ thể. Phù hợp monitoring production.
+  
+#### 2. p6spy (Log SQL thực tế với parameter binding)
+  ~~~text
+  <dependency>
+      <groupId>p6spy</groupId>
+      <artifactId>p6spy</artifactId>
+  </dependency>
+  # spy.properties: appender=custom, logformat=com.p6spy.engine.spy.appender.CustomLineFormat
+  ~~~
+  - **Ưu**: Log SQL đẹp, có parameter value, stack trace → biết line code nào gây query.
+  - **Nhược**: Overhead logging cao — chỉ dùng dev/staging, không production.
+  
+#### 3. EXPLAIN ANALYZE / Query Plan (Database-level)
+  ~~~sql
+  EXPLAIN ANALYZE SELECT * FROM orders;
+  -- Nếu thấy "Seq Scan" trên order_items nhiều lần → N+1
+  ~~~
+  - **Ưu**: Thấy thực tế DB làm gì (index usage, rows scanned, cost).
+  - **Nhược**: Cần truy cập DB, không mapping ngược về code Java dễ dàng.
+  
+### 3 kỹ thuật sửa (Fix Techniques) — Trade-off
+  
+#### 1. FETCH JOIN (JPQL/Query Method)
+  ~~~java
+  @Query("SELECT DISTINCT o FROM Order o LEFT JOIN FETCH o.items WHERE o.customerId = :cid")
+  List<Order> findWithItems(@Param("cid") Long customerId);
+  ~~~
+  - **Ưu**: 1 query duy nhất, eager load hoàn toàn.
+  - **Nhược**: **Cartesian product** → duplicate rows (cần DISTINCT). Payload lớn nếu items nhiều. Không phân trang được (pagination trên memory).
+  - **Phù hợp**: Collection nhỏ (< 50 items), không cần pagination.
+  
+#### 2. @EntityGraph (Dynamic, reusable)
+  ~~~java
+  @EntityGraph(attributePaths = {"items", "items.product"})
+  @Query("SELECT o FROM Order o WHERE o.customerId = :cid")
+  List<Order> findWithItemsGraph(@Param("cid") Long customerId);
+  ~~~
+- **Ưu**: Tách fetch plan ra khỏi query, tái dùng được. Hỗ trợ {{EntityGraphType.FETCH}} / {{LOAD}}.
+- **Nhược**: Vẫn là JOIN → duplicate, payload lớn. Cần nhớ đặt {{DISTINCT}} trong query nếu collection.
+  
+#### 3. Batch Fetching (@BatchSize / hibernate.default_batch_fetch_size)
+  ~~~java
+  @Entity
+  public class Order {
+      @OneToMany(mappedBy = "order")
+      @BatchSize(size = 20)  // hoặc config global: hibernate.default_batch_fetch_size=20
+      private List<OrderItem> items;
+  }
+  ~~~
+  - **Cơ chế**: Khi truy cập {{order.getItems()}} cho 100 orders, Hibernate gom 20 order_id một lần: {{WHERE order_id IN (?, ?, ...)}} → **5 queries thay vì 100**.
+  - **Ưu**: Giữ LAZY loading, không duplicate, phân trang bình thường, payload nhỏ.
+  - **Nhược**: Vẫn nhiều query hơn FETCH JOIN (nhưng ít hơn N+1 rất nhiều). Cần tune batch size.
+  - **Phù hợp**: **Default choice cho hầu hết case** — cân bằng tốt nhất.
+  
+### Bảng so sánh
+  | Kỹ thuật | Query count | Duplicate rows | Pagination | Payload | Khuyến nghị |
+  |---|---|---|---|---|---|
+  | FETCH JOIN | 1 | Có (cần DISTINCT) | Không (in-memory) | Lớn | Collection nhỏ, không phân trang |
+  | @EntityGraph | 1 | Có | Không | Lớn | Tái dùng fetch plan, collection nhỏ |
+  | @BatchSize | ceil(N/batch) | Không | Có | Nhỏ | **Default cho production** |
+  
+### Phòng ngừa Regression (Prevention)
+  
+#### 1. Test kiểm soát số query (Query Count Assertion)
+  ~~~java
+  @Test
+  void shouldNotHaveNPlusOne() {
+      SessionFactoryStatistics stats = sessionFactory.getStatistics();
+      stats.setStatisticsEnabled(true);
+      long before = stats.getQueryExecutionCount();
+      
+      List<Order> orders = orderRepository.findAll();
+      orders.forEach(o -> o.getItems().size()); // trigger lazy load
+      
+      long after = stats.getQueryExecutionCount();
+      // 1 query findAll + 1 batch query (nếu @BatchSize) = 2
+      assertThat(after - before).isLessThanOrEqualTo(2);
+  }
+  ~~~
+  
+#### 2. Spring Boot Test với p6spy (Integration test)
+  ~~~java
+  @SpringBootTest
+  @AutoConfigureTestDatabase(replace = Replace.NONE)
+  class OrderRepositoryNPlusOneTest {
+      @Test
+      void findAll_noNPlusOne() {
+          // p6spy log capture → assert query count
+      }
+  }
+  ~~~
+  
+#### 3. Code Review Checklist
+- [ ] Mọi {{@OneToMany}}/{{@ManyToMany}} {{LAZY}} có {{@BatchSize}} hoặc EntityGraph trong repository method?
+- [ ] Không dùng {{.getItems().size()}} trong loop không có fetch plan?
+  - [ ] Integration test có assert query count cho các repository method quan trọng?
+  
+### Ví dụ đời thực
+  Tại một travel booking system, endpoint {{/api/bookings}} trả 500 booking/user. Latency p99 = 2.3s. p6spy log thấy 501 queries (1 bookings + 500 passengers). Áp dụng {{@BatchSize(size = 50)}} trên {{Booking.passengers}} → queries giảm xuống 11 (1 + ceil(500/50)). Latency p99 giảm xuống 180ms. Thêm test assert query count ≤ 12 vào CI. 6 tháng sau, dev mới thêm {{@OneToMany}} cho {{Booking.documents}} quên {{@BatchSize}} → test fail ngay, catch trước production.
+  
+### Trả lời mẫu khi phỏng vấn (190 từ)
+  "N+1 happens when I load a list then lazily access a collection for each item — 1 query for the list, N for the collections. I detect it with three tools: Hibernate Statistics via Actuator for production monitoring (query count), p6spy in dev for exact SQL with parameters and stack traces, and EXPLAIN ANALYZE at the database level. To fix, I have three techniques: FETCH JOIN for small collections without pagination, @EntityGraph for reusable fetch plans, and @BatchSize as my default — it keeps lazy loading, avoids duplicates, supports pagination, and reduces N queries to N/batch_size. For a booking endpoint with 500 items, @BatchSize(50) dropped queries from 501 to 11 and p99 from 2.3s to 180ms. Prevention: I add query-count assertions in integration tests using Hibernate Statistics, so CI fails if a new relationship introduces N+1. Code review checklist requires @BatchSize or EntityGraph on every to-many relationship. The key insight: batch fetching is usually the best default because it preserves lazy loading semantics while solving the performance problem."
+  
+### Useful phrases
+  - **N+1 query problem**: vấn đề N+1 truy vấn
+  - **Lazy loading**: tải lười (mặc định @OneToMany)
+  - **Eager loading**: tải hưng phấn (FETCH JOIN, EntityGraph)
+  - **Batch fetching**: lấy theo lô (IN clause với batch size)
+  - **Cartesian product**: tích Descartes (duplicate rows khi JOIN collection)
+  - **Query count assertion**: khẳng định số lượng truy vấn (trong test)
+  - **Regression**: quay lui (bug cũ xuất hiện lại)
+  
+### Câu trả lời yếu và cách sửa
+  | Weak | Better |
+  |---|---|
+  | "I use FETCH JOIN everywhere." | "I default to @BatchSize for production; FETCH JOIN only for small, non-paginated collections." |
+  | "I look at the logs to find N+1." | "I use p6spy in dev, Hibernate Statistics in prod, and query-count tests in CI." |
+  | "N+1 is not a big deal." | "N+1 kills database under load. 1000 items = 1001 queries vs 11 with batch fetching." |
+  
+### Lỗi người Việt hay mắc
+  - **Dùng FETCH JOIN có pagination**: Spring Data JPA ném {{HHH000104: firstResult/maxResults specified with collection fetch}} — pagination sẽ load all vào memory.
+  - **Quên DISTINCT với FETCH JOIN**: Duplicate rows → list size sai, memory bloat.
+  - **Không config hibernate.default_batch_fetch_size**: Mặc định -1 (tắt). Nên set global 20-50 trong application.yml.
+  - **Test chỉ check kết quả đúng, không check số query**: N+1 lặng lẽ quay lại.
+  - **Phát âm "lazy"**: /ˈleɪzi/ (nhấn "LAY"), không phải "la-zi".
+  - **Phát âm "eager"**: /ˈiːɡər/ (nhấn "EE"), không phải "i-ga".
+  
+  > Senior tip: **Batch fetching là "silver bullet" thực tế** cho N+1 trong JPA. Nó không yêu cầu thay đổi query, giữ lazy loading, hỗ trợ pagination, và giảm queries 10-50x. Cấu hình global {{spring.jpa.properties.hibernate.default_batch_fetch_size=20}} trong application.yml, override {{@BatchSize}} cho collection to lớn. Luôn có **test assert query count** — đó là net an toàn duy nhất. Nếu interviewer hỏi "Khi nào FETCH JOIN tốt hơn Batch?", trả lời: "Collection nhỏ (< 20), không phân trang, cần eager load hoàn toàn cho DTO projection." Điều đó thể hiện bạn hiểu trade-off chứ không chỉ học vẹt.`,
+  
+  follow: [
+    'What happens if you use FETCH JOIN with pagination in Spring Data JPA?',
+    'How does @BatchSize interact with second-level cache?',
+    'How would you detect N+1 in a production system without p6spy?',
+  ],
+  tags: ['JPA', 'Hibernate', 'N+1', 'performance', 'Spring Data'],
+},
 );
