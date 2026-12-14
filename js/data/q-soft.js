@@ -11369,11 +11369,15 @@ Một service đặt hàng (Spring Boot 3.4) có 180 test {{@WebMvcTest}}. Tri�
   a: `**Tóm tắt:** Với hai team deploy độc lập, contract test phải là **quy trình tổ chức** chứ không chỉ là test. Consumer publish pact (kỳ vọng của mình) lên **Pact Broker** kèm version theo branch/commit; provider chạy **pactVerify** để chứng minh mình đáp ứng; **can-i-deploy** là cổng chặn deploy — chỉ cho phép lên môi trường nếu version đó tương thích với mọi consumer đang chạy ở đó. **Pending pact** cho consumer "đi trước" mà không làm đỏ build provider. **Provider state** là dữ liệu nền cho mỗi interaction.
 
 ### Luồng giữa hai team (consumer-driven)
-~~~text
-Consumer (order) --publish pact v1.4--> Pact Broker
-Provider (payment) --pactVerify v1.4--> Pact Broker (fail nếu lệch)
-Provider --can-i-deploy?--> Broker trả "yes/no" theo môi trường
-Consumer --can-i-deploy?--> Broker kiểm tương thích ngược
+~~~seq
+title: Publish pact và hỏi can-i-deploy
+actors: Consumer (order) | Pact Broker | Provider (payment)
+Consumer (order) -> Pact Broker: publish pact v1.4
+Provider (payment) -> Pact Broker: pactVerify v1.4, fail nếu lệch
+Provider (payment) -> Pact Broker: can-i-deploy theo môi trường
+Pact Broker --> Provider (payment): trả yes/no theo môi trường
+Consumer (order) -> Pact Broker: can-i-deploy, kiểm tương thích ngược
+Pact Broker --> Consumer (order): kết quả kiểm tương thích ngược
 ~~~
 - Consumer viết test mô tả request/response nó cần → sinh pact → publish kèm {{version}} và {{branch}}.
 - Provider CI kéo các pact "pending" hoặc đã released, chạy verify. Nếu provider **chưa** đáp ứng pact mới, pact đó ở trạng thái pending ⇒ verify **không chặn** build provider (cho consumer đi trước).

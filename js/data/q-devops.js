@@ -23960,12 +23960,15 @@ Quy tắc đúng: **tập ảnh hưởng = module thay đổi + tất cả modul
 - Sửa {{shared-lib}} (đổi chữ ký hàm public, đổi cấu hình dùng chung như cấu hình ghi log hay bộ chuyển đổi JSON): mọi service dùng nó đều vào tập ảnh hưởng, kể cả service không sửa dòng code nào. Đây là chỗ CI xanh giả.
 - Sửa file "cha" như parent POM hay danh mục phiên bản dùng chung (version catalog): coi như mọi module con đều đổi, vì phiên bản thư viện của chúng có thể đổi theo.
 
-~~~text
-shared-lib ──> order-api ──> api-gateway
-    │
-    └──────> payment-api
-Sửa shared-lib: tập ảnh hưởng = shared-lib + order-api + payment-api + api-gateway
-Sửa payment-api (đổi hợp đồng API): tập ảnh hưởng = payment-api + api-gateway (vì gateway tích hợp qua hợp đồng đó)
+~~~flow
+title: Tập ảnh hưởng khi sửa shared-lib hoặc payment-api
+dir: LR
+shared[shared-lib] -> order[order-api]
+shared -> payment[payment-api]
+order -> gateway[api-gateway]
+payment -> gateway: qua hợp đồng API
+gateway -> setShared[Sửa shared-lib: đủ cả 4 module]
+payment -> setPay[Sửa payment, đổi API: payment+gateway]
 ~~~
 
 Với Maven, lệnh {{mvn -pl :payment-api -am ...}} có nghĩa: build module {{payment-api}} kèm các module mà nó phụ thuộc ({{ -am }} là "also make", làm cả phần nền trước). Ngược lại muốn tính dependents của một thư viện, ta lấy danh sách module khai báo dependency vào nó trong đồ thị — nhiều hệ CI tự suy ra từ cấu trúc thư mục và file {{pom.xml}}.

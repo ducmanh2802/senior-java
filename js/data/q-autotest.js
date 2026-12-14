@@ -77,18 +77,13 @@ Tôi thường ưu tiên unit và API trước vì chúng nhanh, ổn định v�
   a: `**Tóm tắt:** Selenium WebDriver điều khiển trình duyệt bằng cách gửi lệnh HTTP theo chuẩn **W3C WebDriver protocol** (một đặc tả mở: định nghĩa endpoint như /session, /element, /click). Code test gọi WebDriver API → thư viện client chuyển thành HTTP request → **driver binary** (chromedriver, geckodriver – chương trình trung gian do hãng trình duyệt cung cấp) dịch lệnh thành hành động native của trình duyệt. Selenium 4 dùng chuẩn W3C trực tiếp (ổn định hơn), còn Selenium 3 chủ yếu dùng **JSON Wire Protocol** (giao thức cũ, không chuẩn hoá đầy đủ). **Selenium Manager** (tích hợp từ Selenium 4.6+) tự tải và cấu hình driver/browser phù hợp, giảm lỗi phiên bản.
 
 ### Bức tranh tổng thể: các thành phần
-~~~text
-[Test code Java]
-      |
-      v
-[Selenium Client (WebDriver API)]  -- HTTP (W3C WebDriver) -->
-      |                                                 |
-      |                                          [Driver binary]
-      |                                          chromedriver / geckodriver
-      |                                                 |
-      |                                          [Browser engine]
-      v                                                 v
-  kết quả/assert                                   Chrome / Firefox
+~~~flow
+title: Selenium điều khiển trình duyệt qua W3C WebDriver
+dir: TB
+test[Test code Java] -> client[Selenium Client (WebDriver API)]: gọi WebDriver API
+client -> driver[Driver binary chromedriver/geckodriver]: HTTP (W3C WebDriver)
+driver -> browser[Chrome / Firefox]: lệnh native của trình duyệt
+browser -> test: kết quả để assert
 ~~~
 - **Client library** (selenium-java): cung cấp lớp như {{ChromeDriver}}, {{WebElement}}. Nó không "điều khiển trình duyệt trực tiếp" mà gửi request.
 - **Driver binary**: cầu nối. Mỗi trình duyệt có driver riêng vì engine khác nhau. Driver hiểu lệnh W3C và gọi API nội bộ của trình duyệt.
@@ -1039,9 +1034,14 @@ Một công ty logistics có 200 test UI Playwright chạy trên GitHub Actions 
 3. **Tháng 3:** Nâng chất lượng: data qua API, login state reuse, Allure + screenshot on fail, chạy headless trên GitHub Actions/Jenkins. Mục tiêu: report debug được.
 4. **Tháng 4-6:** Mở rộng có chọn lọc (song song, Grid/parallel, contract/mock như WireMock nếu phù hợp), tham gia review testability, đóng góp framework/team guideline. Mục tiêu: tạo giá trị ngoài "viết thêm script".
 
-~~~text
-Dev Java (4y) --bo sung mindset test--> API automation --> UI + POM/wait
-      --> CI/report/stability --> SDET đóng góp framework & chiến lược
+~~~flow
+title: Lộ trình từ dev Java sang SDET
+dir: TB
+dev[Dev Java (4 năm kinh nghiệm)] -> mindset[Bổ sung mindset kiểm thử]
+mindset -> api[API automation]
+api -> ui[UI automation + POM/wait]
+ui -> ci[CI / report / độ ổn định]
+ci -> sdet[SDET: framework và chiến lược]
 ~~~
 
 ### Lợi ích / rủi ro nghề nghiệp (cân bằng)
@@ -1523,10 +1523,13 @@ Trong mô hình truyền thống, test xảy ra sau khi dev xong tính năng (ph
 - **Trước release:** smoke test trên staging (môi trường gần production), E2E luồng critical (đăng nhập, thanh toán), kiểm tra dữ liệu thật gần production.
 
 Ví dụ pipeline:
-~~~text
-PR push --> unit + API smoke (<10p) --> gate merge
-Nightly --> regression UI + performance
-Pre-release --> smoke staging + E2E critical
+~~~flow
+title: Test phân tầng theo giai đoạn pipeline
+dir: TB
+pr[PR push] -> prtest[Unit + API smoke (dưới 10 phút)]
+prtest -> gate[Chặn merge khi fail]
+nightly[Nightly (mỗi đêm)] -> nighttest[Regression UI + performance]
+pre[Trước release] -> pretest[Smoke staging + E2E critical]
 ~~~
 
 ### Tại sao phân tầng

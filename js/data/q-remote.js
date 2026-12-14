@@ -1680,12 +1680,17 @@ Upwork có thể có (hoặc đã từng có) chương trình/cơ chế cho phé
 - Nếu không tìm thấy hoặc không đủ điều kiện: **không** tự đưa ra ngoài.
 - Nếu đủ điều kiện: làm đúng quy trình chính thức, giữ bằng chứng xác nhận, và vẫn lập hợp đồng/điều khoản thanh toán rõ ràng bên ngoài.
 
-~~~text
-Nguyên tắc quyết định (an toàn):
-1) Client đề nghị đi thẳng ra ngoài → từ chối lịch sự, đề nghị tiếp tục trên Upwork.
-2) Muốn làm ngoài nền tảng hợp lệ → kiểm tra trang Upwork chính thức về điều kiện/chương trình chuyển đổi hiện hành.
-3) Không có cơ chế chính thức hoặc không đủ điều kiện → ở lại trên Upwork.
-4) Khi nghi ngờ → hỏi bộ phận hỗ trợ Upwork qua kênh chính thức; không dựa vào tin nhắn của client.
+~~~flow
+title: Nguyên tắc khi client đề nghị bỏ Upwork
+dir: TB
+offer[Client đề nghị làm trực tiếp] -> refuse[Từ chối lịch sự, ở lại Upwork]
+refuse -> want{Muốn làm ngoài hợp lệ về sau?}
+want -> stay[Ở lại trên Upwork]: không
+want -> check[Kiểm tra trang Upwork chính thức]: có
+check -> eligible{Cơ chế chính thức, đủ điều kiện?}
+eligible -> official[Làm ngoài đúng quy trình chính thức]: có
+eligible -> ask[Hỏi Support qua kênh chính thức]: chưa rõ
+eligible -> stay: không
 ~~~
 
 ### 4. Mẫu trả lời tiếng Anh (lịch sự, rõ ranh giới, giữ quan hệ)
