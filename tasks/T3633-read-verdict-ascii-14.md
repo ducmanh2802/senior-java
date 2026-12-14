@@ -28,3 +28,7 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- Đã duyệt đủ 12 dòng: 7 approve, 4 fix, 1 reject. Ghi ở `logs/readability/out/ascii-14.verdict.json`.
+- Fix: aws-015 (khôi phục canary 10%/10 phút, 5xx > 1%), aws-022 (chiều Decrypt vault→KMS, mũi tên thu hẹp phạm vi từ vault), aws-028 (nút nhận response là ESM), aws-029 (bỏ mũi tên giả tới nút cấu hình retry/DLQ, gộp vào nhãn Scheduler).
+- Reject: aws-021 (16 node chạm trần, mất chú thích GuardDuty/Security Hub admin; cây ASCII gốc đã rõ).
+- Đã chạy `node scripts/readability/check.js logs/readability/out/ascii-14.verdict.json` → OK (12 dòng); `apply.js --target head` vào thư mục tạm: 11 edit applied, 0 failed; `node scripts/validate.js` → OK.
