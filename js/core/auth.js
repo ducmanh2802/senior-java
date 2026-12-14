@@ -75,7 +75,7 @@
   const listeners = new Set();
   const syncListeners = new Set();
   const RETURN_KEY = 'sjp.auth.return';
-  const LOCAL_ONLY = ['theme'];          // device preferences, never synced
+  const LOCAL_ONLY = ['theme', 'prefs'];          // device preferences, never synced
   const HISTORY_MAX = 50;
 
   const cfg = window.APP_CONFIG || {};

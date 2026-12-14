@@ -114,6 +114,8 @@ h3 { font-size: var(--fs-lg); }
 .nav a.active, .nav-group:has(a.active) > summary { color: var(--accent); background: var(--accent-soft); }
 /* dropdown groups: <details class="nav-group"><summary>…</summary><div class="nav-menu">links</div></details> */
 .nav-group { position: relative; }
+/* focus mode: the non-core "Khác" group shows only when the user enables "Hiện tất cả tính năng" (#/account) */
+body:not([data-showall]) .nav-group[data-sec="extra"] { display: none; }
 .nav summary { list-style: none; cursor: pointer; user-select: none; }
 .nav summary::-webkit-details-marker { display: none; }
 .nav summary::after { content: '▾'; margin-left: 4px; font-size: 11px; }
@@ -259,6 +261,7 @@ html:has(.nav-sheet[open]) { overflow: hidden; }
 .nav-sheet [data-sec="study"] > summary::before { content: '📖'; }
 .nav-sheet [data-sec="practice"] > summary::before { content: '💪'; }
 .nav-sheet [data-sec="cert"] > summary::before { content: '🏅'; }
+.nav-sheet [data-sec="extra"] > summary::before { content: '🧩'; }
 .nav-sheet [data-sec="interview"] > summary::before { content: '🎤'; }
 .nav-sheet [data-sec="career"] > summary::before { content: '💼'; }
 .nav-sheet .nav-menu { position: static; width: auto; max-width: none; padding: 0 0 8px; border: 0; border-radius: 0; background: none; box-shadow: none; }

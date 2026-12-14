@@ -77,6 +77,7 @@
       // Also needs roadmapdata for the 26-week plan progress and pathdata for the learning path (next lesson, core set)
       dashboard: ['index', 'roadmapdata', 'pathdata', 'added'],
       roadmap: ['index', 'roadmapdata'],
+      plan: ['roadmapdata'],                                  // #/plan hub: JD_PLAN presence (JD plan card)
       bank: ['index', 'added'],
       flash: ['index'],
       quiz: ['index'],                                        // setup from the light index; the view awaits 'quiz' on start
@@ -120,7 +121,7 @@
     // Views are lazy too: route 'x' loads css/views/x.css + js/views/x.js on first visit (App.loadView).
     // index.html loads NO view file. Adding a view: add its name here (scripts/check-budget.js checks the files).
     views: ['dashboard', 'roadmap', 'bank', 'flash', 'quiz', 'exam', 'algo', 'mock', 'companies', 'labs', 'account',
-      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review', 'clean'],
+      'legal', 'interview', 'learn', 'path', 'assess', 'speak', 'news', 'sd', 'projects', 'career', 'aws', 'freelance', 'upwork', 'sdlc', 'jobs', 'bugs', 'toeic', 'toeiclr', 'ckad', 'pricing', 'invest', 'review', 'clean', 'plan'],
 
     // views prefetched at idle after the first render (nav targets most used first); the rest load on click
     prefetchViews: ['bank', 'flash', 'learn', 'quiz', 'roadmap', 'path', 'algo', 'mock'],

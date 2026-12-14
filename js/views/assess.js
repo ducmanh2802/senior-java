@@ -184,7 +184,8 @@
   }
   function prepare(q, areaId, r) {
     const ans = Array.isArray(q.answer) ? q.answer : [q.answer];
-    const opts = sshuffle(q.options.map((text, i) => ({ text, orig: i })), r);
+    const base = q.options.map((text, i) => ({ text, orig: i }));
+    const opts = App.quizKeepOrder(q) ? base : sshuffle(base, r);   // letter references in q/explain/options: keep authored order
     return { q, area: areaId, multi: q.multi === true, options: opts,
       answers: opts.map((o, i) => (ans.indexOf(o.orig) >= 0 ? i : -1)).filter(i => i >= 0) };
   }

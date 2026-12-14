@@ -35,11 +35,10 @@
         <details class="nav-group" data-sec="study">
           <summary data-i18n="nav.study">Học</summary>
           <div class="nav-menu">
-            <a href="#/assess" data-route="assess"><span data-i18n="nav.assess">🎯 Kiểm tra năng lực</span><small data-i18n="navd.assess">Test 20 phút → chọn công ty → lộ trình học riêng</small></a>
-            <div class="nav-item">
-              <a href="#/path" data-route="path"><span data-i18n="nav.path">🗺️ Lộ trình học</span><small data-i18n="navd.path">Lộ trình chặng từ nền tảng tới Senior + kế hoạch 26 tuần</small></a>
-              <div class="nav-sub"><a href="#/roadmap" data-route="roadmap"><span data-i18n="nav.sub.roadmap">📅 Kế hoạch 26 tuần</span><small hidden data-i18n="navd.roadmap">Lịch học theo tuần + nhật ký mỗi ngày</small></a></div>
-            </div>
+            <!-- ONE "Kế hoạch" entry = #/plan hub (assess / path / roadmap / JD). The old routes keep working; their links stay
+                 here hidden so app.js still derives breadcrumb + group for them. -->
+            <a href="#/plan" data-route="plan"><span data-i18n="nav.plan">🗓️ Kế hoạch</span><small data-i18n="navd.plan">Test đầu vào, lộ trình, kế hoạch 26 tuần, kế hoạch theo JD: chọn một</small></a>
+            <span hidden><a href="#/assess" data-route="assess"><span data-i18n="nav.assess">🎯 Kiểm tra năng lực</span><small data-i18n="navd.assess">Test 20 phút → chọn công ty → lộ trình học riêng</small></a><a href="#/path" data-route="path"><span data-i18n="nav.path">🗺️ Lộ trình học</span><small data-i18n="navd.path">Lộ trình chặng từ nền tảng tới Senior + kế hoạch 26 tuần</small></a><a href="#/roadmap" data-route="roadmap"><span data-i18n="nav.sub.roadmap">📅 Kế hoạch 26 tuần</span><small data-i18n="navd.roadmap">Lịch học theo tuần + nhật ký mỗi ngày</small></a></span>
             <a href="#/learn" data-route="learn"><span data-i18n="nav.learn">📖 Bài học</span><small data-i18n="navd.learn">Bài giảng có ví dụ + bài tập Java tự chấm</small></a>
             <a href="#/bank" data-route="bank"><span data-i18n="nav.bank">📚 Ngân hàng câu hỏi</span><small data-i18n="navd.bank">Câu hỏi phỏng vấn kèm đáp án mẫu chi tiết</small></a>
             <!-- the count pill [data-badge="review"] is filled and shown by js/core/review.js; it stays OUTSIDE the
@@ -59,23 +58,6 @@
               <div class="nav-sub"><a href="#/bugs" data-route="bugs"><span data-i18n="nav.sub.bugs">🐞 Sửa bug thật</span><small hidden data-i18n="navd.bugs">Code dự án thật đang lỗi: tái hiện, sửa, chạy test, giải thích</small></a></div>
             </div>
             <a href="#/sd" data-route="sd"><span data-i18n="nav.sd">🏗️ System Design</span><small data-i18n="navd.sd">Thiết kế hệ thống từng bước, có đáp án tham khảo</small></a>
-            <div class="nav-item">
-              <a href="#/projects" data-route="projects"><span data-i18n="nav.project">🛠️ Dự án</span><small data-i18n="navd.projects">Ý tưởng dự án cá nhân để đưa vào CV</small></a>
-              <div class="nav-sub"><a href="#/sdlc" data-route="sdlc"><span data-i18n="nav.sub.sdlc">🔄 Mô phỏng SDLC</span><small hidden data-i18n="navd.sdlc">Đi trọn một tính năng: yêu cầu → thiết kế → code → deploy → sửa lỗi</small></a></div>
-            </div>
-          </div>
-        </details>
-        <details class="nav-group" data-sec="cert">
-          <summary data-i18n="nav.certGroup">Chứng chỉ</summary>
-          <div class="nav-menu">
-            <div class="nav-item">
-              <a href="#/exam" data-route="exam"><span data-i18n="nav.exam">📝 Thi thử</span><small data-i18n="navd.exam">Đề thi bấm giờ chấm theo từng mảng, gồm CKAD và AWS Pro</small></a>
-              <div class="nav-sub"><a href="#/ckad" data-route="ckad"><span data-i18n="nav.sub.ckad">🚢 CKAD</span><small hidden data-i18n="navd.ckad">Đề thực hành trên terminal, lab 12 module, trắc nghiệm</small></a><a href="#/aws" data-route="aws"><span data-i18n="nav.sub.aws">☁️ AWS Pro</span><small hidden data-i18n="navd.aws">Ôn chứng chỉ AWS SAP-C02 và DOP-C02</small></a></div>
-            </div>
-            <div class="nav-item">
-              <a href="#/toeiclr" data-route="toeiclr"><span data-i18n="nav.toeicAll">🎧 TOEIC</span><small data-i18n="navd.toeiclr">Đề 200 câu có audio, luyện từng part, tips 4 kỹ năng</small></a>
-              <div class="nav-sub"><a href="#/toeic" data-route="toeic"><span data-i18n="nav.sub.toeic">🎤 Speaking &amp; Writing</span><small hidden data-i18n="navd.toeic">Luyện 11 câu Speaking và 8 câu Writing theo đúng format, AI chấm</small></a></div>
-            </div>
           </div>
         </details>
         <details class="nav-group" data-sec="interview">
@@ -91,16 +73,34 @@
         <details class="nav-group" data-sec="career">
           <summary data-i18n="nav.careerGroup">Sự nghiệp</summary>
           <div class="nav-menu">
+            <a href="#/career" data-route="career"><span data-i18n="nav.career">🧭 STAR, CV, nhật ký</span><small data-i18n="navd.career">Câu chuyện STAR, AI review CV, ghi lại các vòng phỏng vấn</small></a>
+            <a href="#/invest" data-route="invest" data-admin-only hidden><span data-i18n="nav.invest">📈 Học đầu tư</span><small data-i18n="navd.invest">Tài chính cá nhân, chứng khoán, công cụ tính, nhật ký (chỉ admin)</small></a>
+          </div>
+        </details>
+        <!-- "Khác": non-core features. Hidden unless body[data-showall] (#/account → "Hiện tất cả tính năng", prefs.showAll); routes still work by direct URL -->
+        <details class="nav-group" data-sec="extra">
+          <summary data-i18n="nav.extraGroup">Khác</summary>
+          <div class="nav-menu">
+            <div class="nav-item">
+              <a href="#/exam" data-route="exam"><span data-i18n="nav.exam">📝 Thi thử</span><small data-i18n="navd.exam">Đề thi bấm giờ chấm theo từng mảng, gồm CKAD và AWS Pro</small></a>
+              <div class="nav-sub"><a href="#/ckad" data-route="ckad"><span data-i18n="nav.sub.ckad">🚢 CKAD</span><small hidden data-i18n="navd.ckad">Đề thực hành trên terminal, lab 12 module, trắc nghiệm</small></a><a href="#/aws" data-route="aws"><span data-i18n="nav.sub.aws">☁️ AWS Pro</span><small hidden data-i18n="navd.aws">Ôn chứng chỉ AWS SAP-C02 và DOP-C02</small></a></div>
+            </div>
+            <div class="nav-item">
+              <a href="#/toeiclr" data-route="toeiclr"><span data-i18n="nav.toeicAll">🎧 TOEIC</span><small data-i18n="navd.toeiclr">Đề 200 câu có audio, luyện từng part, tips 4 kỹ năng</small></a>
+              <div class="nav-sub"><a href="#/toeic" data-route="toeic"><span data-i18n="nav.sub.toeic">🎤 Speaking &amp; Writing</span><small hidden data-i18n="navd.toeic">Luyện 11 câu Speaking và 8 câu Writing theo đúng format, AI chấm</small></a></div>
+            </div>
+            <div class="nav-item">
+              <a href="#/projects" data-route="projects"><span data-i18n="nav.project">🛠️ Dự án</span><small data-i18n="navd.projects">Ý tưởng dự án cá nhân để đưa vào CV</small></a>
+              <div class="nav-sub"><a href="#/sdlc" data-route="sdlc"><span data-i18n="nav.sub.sdlc">🔄 Mô phỏng SDLC</span><small hidden data-i18n="navd.sdlc">Đi trọn một tính năng: yêu cầu → thiết kế → code → deploy → sửa lỗi</small></a></div>
+            </div>
             <div class="nav-item">
               <a href="#/jobs" data-route="jobs"><span data-i18n="nav.jobs">💼 Việc làm</span><small data-i18n="navd.jobs">Tin tuyển dụng Java mỗi sáng, việc đang ứng tuyển, bản tin ngành</small></a>
               <div class="nav-sub"><a href="#/news" data-route="news"><span data-i18n="nav.sub.news">📰 Tin tức</span><small hidden data-i18n="navd.news">Bản tin Backend/DevOps/Cloud chọn lọc mỗi ngày</small></a></div>
             </div>
-            <a href="#/career" data-route="career"><span data-i18n="nav.career">🧭 STAR, CV, nhật ký</span><small data-i18n="navd.career">Câu chuyện STAR, AI review CV, ghi lại các vòng phỏng vấn</small></a>
             <div class="nav-item">
               <a href="#/upwork" data-route="upwork"><span data-i18n="nav.freelanceAll">🚀 Freelance</span><small data-i18n="navd.upwork">Cẩm nang Upwork + cách xử lý case khó: tranh chấp, hoàn tiền, lừa đảo</small></a>
               <div class="nav-sub"><a href="#/freelance" data-route="freelance"><span data-i18n="nav.sub.freelance">🤖 AI-agent 3 tháng</span><small hidden data-i18n="navd.freelance">Lộ trình 3 tháng: Claude Code, Stripe Connect, Next.js, tiếng Anh</small></a></div>
             </div>
-            <a href="#/invest" data-route="invest" data-admin-only hidden><span data-i18n="nav.invest">📈 Học đầu tư</span><small data-i18n="navd.invest">Tài chính cá nhân, chứng khoán, công cụ tính, nhật ký (chỉ admin)</small></a>
           </div>
         </details>
       </nav>

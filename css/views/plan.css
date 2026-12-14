@@ -1,0 +1,8 @@
+/* View "plan" (#/plan): 4 plan cards. Tokens only; every selector under .view-plan. */
+.view-plan .plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.view-plan .plan-card { display: flex; flex-direction: column; gap: 8px; }
+.view-plan .plan-card h2 { margin: 0; font-size: var(--fs-lg); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.view-plan .plan-card p { margin: 0; flex: 1; }
+.view-plan .plan-card .btn { min-height: 44px; align-self: flex-start; }
+.view-plan .plan-on { border-color: var(--accent); }
+.view-plan .plan-note { margin-top: 16px; }

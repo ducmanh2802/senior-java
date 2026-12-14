@@ -173,7 +173,8 @@
 
   /** Xáo options, nhớ index đáp án mới. order[i] = index gốc của option ở vị trí i. */
   function prepare(q, order) {
-    const ord = order || App.shuffle(q.options.map((_, i) => i));
+    const idxs = q.options.map((_, i) => i);
+    const ord = order || (App.quizKeepOrder(q) ? idxs : App.shuffle(idxs));   // letter references: keep authored order
     const ans = answerOf(q);
     return {
       q: q,

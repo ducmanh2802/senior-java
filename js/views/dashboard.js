@@ -744,6 +744,7 @@
     if (s === 'jd') return jdEnabled();
     return s === 'srs';
   }
+  App.dashSource = () => currentSource();   // #/plan shows which plan feeds "Hôm nay"
   function autoSource() { return SOURCES.find(sourceAvailable) || 'srs'; }
   function pickedSource() { const s = lsGet(SRC_KEY); return s && SOURCES.indexOf(s) >= 0 ? s : null; }
   function currentSource() { const s = pickedSource(); return s && sourceAvailable(s) ? s : autoSource(); }
@@ -939,6 +940,7 @@
         '<div class="db-today-txt">' +
           '<p class="db-hello">' + hello + ' 👋' + (countdown ? ' · <span class="db-countdown">' + countdown + '</span>' : '') + '</p>' +
           '<h1 id="db-today-h"><span class="db-today-k">' + tr('todayTitle') + '</span> ' + App.esc(d.head) + '</h1>' +
+          '<p class="db-planline small"><span class="db-dim-i">' + App.esc(tr('planLine', { src: srcName(src) })) + '</span> · <a href="#/plan">' + App.esc(tr('planLink')) + '</a></p>' +
           ((d.chips && d.chips.length) ? '<div class="db-today-chips">' + d.chips.map(c => '<span class="badge accent">' + App.esc(c) + '</span>').join('') + '</div>' : '') +
           '<p class="db-today-meta">' + App.esc(meta) + (d.note ? ' · ' + App.esc(d.note) : '') + '</p>' +
         '</div>' +

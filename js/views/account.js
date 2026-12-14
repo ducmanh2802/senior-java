@@ -123,6 +123,7 @@
       'acc.payStPending': 'Đang chờ', 'acc.payStPaid': 'Đã thanh toán', 'acc.payStFailed': 'Lỗi', 'acc.payStCancelled': 'Đã huỷ',
       'acc.prod.pro_1m': 'Pro 1 tháng', 'acc.prod.pro_3m': 'Pro 3 tháng', 'acc.prod.pro_12m': 'Pro 12 tháng', 'acc.prod.interview_5': 'Gói 5 phiên phỏng vấn',
       'acc.payRefund': 'Cần hoàn tiền hoặc thanh toán chưa được kích hoạt? Xem <a href="#/legal/terms">điều khoản thanh toán & hoàn tiền</a>.',
+      'acc.prefsTitle': 'Hiển thị', 'acc.showAll': 'Hiện tất cả tính năng', 'acc.showAllHint': 'Mặc định menu chỉ hiện phần luyện phỏng vấn cốt lõi. Bật để hiện thêm nhóm “Khác” (thi thử, chứng chỉ, dự án, việc làm, freelance…). Các trang vẫn mở được bằng đường dẫn trực tiếp.',
       'acc.offlineTitle': 'Học offline',
       'acc.offlineDesc': 'Tải khoảng 12 MB (đã nén) một lần. Sau đó bạn có thể học mọi tính năng (ngân hàng câu hỏi, flashcard, trắc nghiệm, thuật toán, phỏng vấn thử…) khi mất mạng trên trình duyệt này. Nội dung mới sẽ tự cập nhật khi có mạng.',
       'acc.offlineSaveDataWarn': 'Trình duyệt báo "tiết kiệm dữ liệu" bật. Việc tải ~12 MB có thể vượt gói dữ liệu di động.',
@@ -252,6 +253,7 @@
       'acc.payStPending': 'Pending', 'acc.payStPaid': 'Paid', 'acc.payStFailed': 'Failed', 'acc.payStCancelled': 'Cancelled',
       'acc.prod.pro_1m': 'Pro 1 month', 'acc.prod.pro_3m': 'Pro 3 months', 'acc.prod.pro_12m': 'Pro 12 months', 'acc.prod.interview_5': '5 interview sessions pack',
       'acc.payRefund': 'Need a refund, or a payment was not activated? See the <a href="#/legal/terms">payment & refund terms</a>.',
+      'acc.prefsTitle': 'Display', 'acc.showAll': 'Show all features', 'acc.showAllHint': 'By default the menu shows only the core interview prep. Turn on to also show the “More” group (mock exams, certifications, projects, jobs, freelance…). Pages still open by direct link.',
       'acc.offlineTitle': 'Offline study',
       'acc.offlineDesc': 'Download ~12 MB (compressed) once. After that you can use all features (question bank, flashcards, quizzes, algorithms, mock interviews…) offline in this browser. New content auto-updates when online.',
       'acc.offlineSaveDataWarn': 'Browser reports "data saver" is on. Downloading ~12 MB may exceed your mobile data plan.',
@@ -705,6 +707,15 @@
     '</section>';
   }
 
+  /** Card hiển thị: bật/tắt chế độ tập trung (menu chỉ phần cốt lõi). */
+  function prefsHtml() {
+    return '<section class="card acc-card">' +
+      '<h2>' + tr('prefsTitle') + '</h2>' +
+      '<label class="row"><input type="checkbox" id="accShowAll"' + (App.showAll && App.showAll() ? ' checked' : '') + '> <span>' + tr('showAll') + '</span></label>' +
+      '<p class="small muted">' + tr('showAllHint') + '</p>' +
+    '</section>';
+  }
+
   /** Card học offline. */
   function offlineHtml() {
     return '<section class="card acc-card">' +
@@ -1052,6 +1063,11 @@
     root.innerHTML = '<div class="page-head"><div><h1>' + tr('title') + '</h1>' +
       '<p>' + esc(sub) + '</p></div></div>' +
       (auth.enabled ? (user ? (auth.recovery ? pwCardHtml(true) : '') + signedInHtml(user) + (auth.recovery || !auth.updatePassword ? '' : pwCardHtml(false)) : signedOutHtml()) : notConfiguredHtml());
+
+    const head = root.querySelector('.page-head');
+    if (head) head.insertAdjacentHTML('afterend', prefsHtml());
+    const showAllBox = root.querySelector('#accShowAll');
+    if (showAllBox) showAllBox.addEventListener('change', () => App.setShowAll(showAllBox.checked));
 
     // Nút tài khoản trên thanh trên cùng luôn khớp với trạng thái đăng nhập.
     paintAccountBtn();

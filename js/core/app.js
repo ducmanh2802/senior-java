@@ -14,6 +14,7 @@
     daily: {},           // 'YYYY-MM-DD' -> { review, known, quiz, mock, algo, minutes }
     roadmap: { start: null, done: {} },  // roadmap view: start date + checked task keys
     theme: null,
+    prefs: {},           // device prefs (never synced): { showAll: true } = show the non-core "Khác" nav group
     stories: [],
     interviewLog: [],
     jobs: [],            // #/jobs: job postings the user follows (id, updatedAt, deleted: synced like stories)
@@ -685,7 +686,8 @@
     renderedHash = null;
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
     document.querySelectorAll('.nav a, .tabbar a').forEach(a => {
-      const on = a.dataset.route === name;
+      // the single "Kế hoạch" entry (#/plan) also lights up on the plan routes it replaces
+      const on = a.dataset.route === name || (a.dataset.route === 'plan' && /^(assess|path|roadmap)$/.test(name));
       a.classList.toggle('active', on);
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -746,7 +748,7 @@
   // Section of the current route = its nav group (index.html). Sets body[data-group] (per-group colour palette in
   // base.css) and fills the shared header strip #secbar: "group › page — one-line description", read from the nav
   // markup so it follows the menu and the current language. Lives outside <main>, so views never overwrite it.
-  const SECTION = { study: ['learn', '📖'], practice: ['practice', '💪'], interviewGroup: ['interview', '🎤'], careerGroup: ['career', '💼'], certGroup: ['practice', '🏅'] };
+  const SECTION = { study: ['learn', '📖'], practice: ['practice', '💪'], interviewGroup: ['interview', '🎤'], careerGroup: ['career', '💼'], certGroup: ['practice', '🏅'], extraGroup: ['practice', '🧩'] };
   function updateSection(name) {
     const link = document.querySelector('.nav a[data-route="' + name + '"]');
     const group = link && link.closest('.nav-group');
@@ -791,6 +793,14 @@
   }
 
   // ---------- theme + footer ----------
+  // Focus mode: body[data-showall] reveals the non-core "Khác" nav group (css/base.css). Persisted in store.data.prefs.showAll.
+  function showAll() { return !!(data.prefs && data.prefs.showAll); }
+  function applyNavMode() { document.body.toggleAttribute('data-showall', showAll()); }
+  function setShowAll(on) {
+    if (!data.prefs || typeof data.prefs !== 'object') data.prefs = {};
+    data.prefs.showAll = !!on;
+    store.save(); applyNavMode();
+  }
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', data.theme || 'dark'); // default: dark
   }
@@ -883,6 +893,7 @@
     // paid-plan entry points in the static markup (footer link): shown only when payments are on
     document.querySelectorAll('[data-payments]').forEach(el => { el.hidden = !PAYMENTS; });
     applyTheme();
+    applyNavMode();
     // theme: the top-bar button and the one in the phone menu sheet
     document.addEventListener('click', e => {
       if (!(e.target.closest && e.target.closest('#themeToggle, [data-theme-toggle]'))) return;
@@ -919,14 +930,25 @@
     }
     const rst = document.getElementById('resetBtn');
     if (rst) rst.addEventListener('click', () => {
-      if (confirm(App.t('app.confirm.reset'))) { store.reset(); applyTheme(); route(); alert(App.t('app.toast.reset')); }
+      if (confirm(App.t('app.confirm.reset'))) { store.reset(); applyTheme(); applyNavMode(); route(); alert(App.t('app.toast.reset')); }
     });
+  }
+
+  // Quiz option shuffling (quiz / assess / exam views): an item whose question, explanation or options refer to option
+  // letters ("phương án B", "(A)", "cả A và B", "all of the above") must keep its authored order or the text contradicts itself.
+  const LETTER_REF = /(?:^|[^\p{L}])(?:[Pp]hương án|[Đđ]áp án|[Ll]ựa chọn|[Oo]ption|[Aa]nswer|[Cc]hoice|[Cc]âu|[Ss]tatement)\s*\(?[A-F](?![\p{L}\d])|\([A-F]\)|(?:^|\s)[A-F]\)|(?:^|[^\p{L}])[A-F]\s*(?:và|and|&|,|hoặc|or)\s*[A-F](?![\p{L}\d])/u;
+  const OPT_REF = /all of the above|none of the above|both of the above|tất cả (?:các )?(?:đáp án|phương án|ý) (?:trên|đều)|cả hai (?:đáp án|phương án|ý)/i;
+  function quizKeepOrder(q) {
+    if (!q) return false;
+    const parts = [q.q, q.explain].concat(Array.isArray(q.options) ? q.options : []);
+    return parts.some(s => typeof s === 'string' && (LETTER_REF.test(s) || OPT_REF.test(s) || /^[A-F][.)]\s/.test(s)));
   }
 
   window.App = {
     payments: PAYMENTS,
     LEVELS, STATUS, store, esc, md, highlight, shuffle, onKey, fmtDate,
     questions, quiz, algos, lessons, topics, dueItems, itemHref, kindOf, related, lite, lightIndex, dayKey, startOfDay, DAY, topic, filterQuestions, stats,
+    showAll, setShowAll, quizKeepOrder,
     registerView, navigate, route, need, hasData, needTopics, hasTopics, loadView, loadAllData,
   };
 

@@ -224,7 +224,7 @@ App.i18n.add({
   function prepare(q) {
     const ans = Array.isArray(q.answer) ? q.answer : [q.answer];
     const opts = q.options.map((text, i) => ({ text: text, correct: ans.indexOf(i) >= 0 }));
-    const shuffled = App.shuffle(opts);
+    const shuffled = App.quizKeepOrder(q) ? opts : App.shuffle(opts);   // letter references in q/explain/options: keep authored order
     const idx = shuffled.map((o, i) => (o.correct ? i : -1)).filter(i => i >= 0);
     return {
       q: q,

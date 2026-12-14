@@ -155,3 +155,4 @@
   .view-dashboard .db-task { gap: 8px; padding: 8px 6px; }
   .view-dashboard .db-today-foot { flex-direction: column; align-items: flex-start; }
 }
+.view-dashboard .db-planline { margin: 4px 0 0; }
