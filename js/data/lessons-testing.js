@@ -8995,4 +8995,618 @@ Lỗi hay gặp:
   related: ['testing-002', 'testing-009', 'testing-016'],
   tags: ['Clock.tick', 'clock resolution', 'rate limit', 'bucket', 'deterministic', 'time testing'],
 },
+{
+  id: 'lesson-testing-025',
+  track: 'testing',
+  order: 25,
+  title: 'Contract testing tự viết: stub nhà cung cấp trả payload vỡ hợp đồng và consumer phải fail rõ ràng',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu vì sao mock chính class của mình chỉ chứng minh được điều ta tự tưởng tượng, còn hợp đồng (contract) là thỏa thuận thật giữa bên dùng và bên cấp dữ liệu',
+    'Viết được một client kiểm tra hợp đồng: bắt buộc đủ field, đúng ý nghĩa, phớt lờ field lạ để tương thích khi nhà cung cấp thêm field mới',
+    'Dùng stub trả payload cố ý vỡ hợp đồng (thiếu field, sai sku, version cũ) để test fail bằng lỗi rõ ràng thay vì âm thầm ra đơn giá 0 đồng',
+  ],
+  body: `**Tóm tắt:** Mock class của chính mình chỉ chứng minh code chạy đúng với tưởng tượng của mình. **Hợp đồng** (contract — thỏa thuận về dữ liệu giữa bên dùng và bên cấp) là thứ đáng kiểm tra: field nào bắt buộc có, mang ý nghĩa gì, và khi nhà cung cấp (provider) thay đổi thì chỗ nào vỡ. Bài này tự viết một client đọc giá từ nhà cung cấp bằng Java thuần, kiểm tra hợp đồng ngay ở biên, và dùng stub trả payload vỡ hợp đồng có chủ đích để thấy lỗi xuất hiện đúng chỗ, bằng thông điệp nói rõ tên field.
+
+### Cái gì: hợp đồng giữa consumer và provider
+Trong hệ thống phân tán, hai phía thường thuộc hai đội, hai repo khác nhau:
+
+- **Consumer** (bên tiêu thụ, bên dùng dữ liệu): ví dụ dịch vụ đặt hàng cần giá để tính tổng tiền.
+- **Provider** (bên cung cấp dữ liệu): ví dụ dịch vụ giá (pricing) trả payload về giá của một sản phẩm (sku — mã sản phẩm, đọc là "ess-kee-you").
+
+Payload (gói dữ liệu gửi qua lại) có thể trông đơn giản như sau:
+
+~~~text
+sku=A1;amountCents=150000;currency=VND;version=2
+~~~
+
+Đọc từng field: {{sku=A1}} là mã sản phẩm; {{amountCents=150000}} là số tiền tính bằng xu (cent — đơn vị nhỏ nhất của tiền), tức 1.500 đồng khi quy đổi từ xu sang đồng theo kiểu lưu tiền nguyên; {{currency=VND}} là loại tiền; {{version=2}} là phiên bản hợp đồng. **Hợp đồng** ở đây gồm bốn điều: có đủ các field đó, {{amountCents}} là số dương có ý nghĩa là tiền phải trả, {{currency}} thuộc tập tiền tệ hai bên đã thống nhất, và {{version}} không cũ hơn mức hai bên thỏa thuận.
+
+Giống như phích cắm và ổ điện: phích có ba chấu chỉ cắm vừa ổ ba chấu đúng chuẩn. Không ai kiểm tra phích bằng cách tự chế một ổ điện tưởng tượng rồi bảo cắm vừa — bạn phải kiểm tra với đúng chuẩn chung. Mock nhà cung cấp bằng dữ liệu "đẹp như mơ" cũng là tự chế ổ điện tưởng tượng vậy.
+
+### Vì sao cần: mock của mình không bắt được vỡ hợp đồng thật
+Khi viết unit test, cách tự nhiên nhất là mock provider luôn trả payload hoàn hảo. Test xanh. Nhưng trên đời thật, provider là của đội khác: họ đổi tên field từ {{price}} sang {{amountCents}}, họ quên gửi {{currency}} trong một bản phát hành, họ trả nhầm giá của sản phẩm kề bên. Khi đó:
+
+- Nếu client âm thầm mặc định giá bằng 0, lỗi không nổ ngay mà biến thành **đơn hàng 0 đồng** — sai lặng lẽ, thiệt hại tính bằng tiền thật.
+- Nếu client đọc field bị thiếu rồi ném {{NullPointerException}} ở tầng không liên quan, người trực sự cố mất nhiều giờ mới lần ngược về đúng điểm vỡ.
+- Nếu client chỉ kiểm tra {{version == 2}} đúng bằng, thì ngày provider nâng lên version 3 (vẫn tương thích ngược) toàn bộ client cũ cũng vỡ oan.
+
+Vậy nên ở biên dữ liệu (boundary — điểm dữ liệu đi vào hệ thống của mình), hợp đồng phải được kiểm tra **fail-fast**: sai ở đâu thì nổ ở đó, với thông điệp ghi rõ tên field. Đây chính là ý tưởng của **consumer-driven contract testing** (kiểm thử hợp đồng do phía tiêu thụ dẫn dắt): phía dùng khai báo mình cần field nào, và mỗi lần provider đổi định dạng, bộ hợp đồng này được chạy lại để phát hiện vỡ trước khi lên môi trường thật. Cùng một ý tưởng đó thu nhỏ lại trong bài tập dưới đây.
+
+~~~flow
+title: Client kiểm tra hợp đồng ngay ở biên dữ liệu
+dir: TB
+p[Payload từ provider] -> parse[Tách các cặp key và value]
+parse -> miss{Đủ field bắt buộc?}
+miss -> loi[Ném ContractException nêu tên field]: không
+miss -> sku{sku khớp mã đã hỏi?}
+sku -> loi2[Ném ContractException về sku]: không
+sku -> hop_le{Kiểm tra ý nghĩa, version >= 2}
+hop_le -> price[Trả Price hợp lệ]
+~~~
+
+### Hợp đồng đọc khoan dung: thêm field mới không được vỡ
+Một quy tắc kinh điển gọi là **tolerant reader** (bên đọc khoan dung): provider thêm field mới (ví dụ {{traceId}} để truy vết, {{region}} để gỡ lỗi) thì consumer cũ phải **phớt lờ** và chạy tiếp. Ngược lại, những thay đổi sau đây **vỡ hợp đồng** và phải fail rõ ràng:
+
+| Provider thay đổi | Vỡ hợp đồng? | Vì sao |
+|---|---|---|
+| Thêm field mới {{traceId=...}} | Không vỡ | Consumer cũ không đọc field lạ, chạy bình thường |
+| Xóa field {{currency}} | Vỡ | Hai bên đã thỏa thuận field này bắt buộc |
+| Đổi tên {{amountCents}} thành {{price}} | Vỡ | Consumer tìm field cũ không thấy, coi như thiếu field |
+| {{version}} từ 2 lên 3, giữ nguyên ý nghĩa field cũ | Không vỡ | Consumer kiểm tra {{version >= 2}} chứ không phải bằng đúng 2 |
+| Trả {{sku}} của sản phẩm khác với mã đã hỏi | Vỡ | Giá đúng nhưng của sai sản phẩm, nguy hiểm hơn cả thiếu dữ liệu |
+| {{amountCents}} bằng 0 hoặc âm | Vỡ | Tiền phải trả không thể không dương ở hợp đồng này |
+
+Lưu ý chiều ngược lại: consumer **không** được tự bịa giá trị mặc định cho field bắt buộc bị thiếu. Thiếu {{currency}} mà tự hiểu là VND chính là tự chế hợp đồng — sai lặng lẽ là loại lỗi đắt nhất.
+
+### Stub trong bài này là stub có kịch bản vỡ
+Stub vẫn là test double trả dữ liệu định trước, nhưng khác với stub "happy path" thông thường: ta cố ý cho stub trả payload **xấu** (thiếu field, sai kiểu số, version cũ) và khẳng định client fail đúng cách. Trong Java thuần, một stub như vậy chỉ là một lambda vì {{PriceProvider}} là interface một method:
+
+~~~java
+PriceClient client = new PriceClient(sku -> "sku=A1;amountCents=150000;version=2"); // thiếu currency
+// kỳ vọng: ContractException với thông điệp chứa chữ currency
+~~~
+
+Cố ý viết test đỏ-giả-đỏ-thật như vậy để khóa hành vi fail-fast: nếu sau này có người "sửa tiện tay" cho client tự mặc định VND, test này đỏ ngay và nhắc rằng đó là thay đổi hợp đồng, không phải tiện ích nhỏ.
+
+### Client kiểm tra hợp đồng trông thế nào
+Ba bước, đúng thứ tự biên vào:
+
+~~~java
+Map<String, String> fields = new HashMap<>();
+for (String part : payload.split(";")) {
+    int eq = part.indexOf('=');
+    if (eq > 0) fields.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
+}
+String currency = fields.get("currency");
+if (currency == null) throw new ContractException("missing required field: currency");
+~~~
+
+Rồi mới kiểm tra ý nghĩa: số tiền phân tích được thành số và dương, tiền tệ thuộc tập cho phép, version không nhỏ hơn 2, và {{sku}} trong payload phải đúng mã đã hỏi. Field lạ trong map không ai đọc tới nên tự động bị phớt lờ — tolerant reader đạt được mà không cần thêm code.
+
+### Bẫy production hay gặp
+- **Giá 0 đồng lặng lẽ**: thiếu field thì mặc định 0 rồi tiếp tục tính tiền. Đây là lỗi đắt nhất vì không có tiếng nổ nào, chỉ có doanh thu hụt âm thầm.
+- **So version bằng đúng bằng ({{== 2}})**: provider nâng version 3 tương thích ngược là toàn bộ client cũ vỡ. Luôn kiểm tra ngưỡng tối thiểu: {{version < 2}} mới là vỡ ở hợp đồng này.
+- **Chỉ kiểm tra có mặt field mà không kiểm tra ý nghĩa**: {{amountCents}} có mặt nhưng bằng chữ {{abc}} hoặc số âm vẫn lọt qua nếu chỉ nhìn sự tồn tại. Hợp đồng gồm cả kiểu dữ liệu và ràng buộc ý nghĩa.
+- **Không đối chiếu sku**: payload trả giá của sản phẩm khác vẫn "hợp lệ" từng field, nhưng ghép với đơn hàng thì sai hoàn toàn.
+- **Mock luôn trả payload đẹp**: suite xanh quanh năm vì chưa bao giờ cho provider trả dữ liệu xấu. Test hợp đồng phải có case xấu có chủ đích.
+
+> Senior tip: ở production, mọi lần ném lỗi hợp đồng nên kèm một metric (bộ đếm) riêng, ví dụ tăng bộ đếm vi phạm hợp đồng theo tên field. Khi provider đổi định dạng lúc nửa đêm, biểu đồ bộ đếm này nổi lên trong vài phút thay vì chờ báo cáo doanh thu sáng hôm sau. Fail-fast cộng với đo đếm đúng tên field là nửa sức mạnh của hợp đồng.
+
+### Ví dụ đời thực: đổi tên field và 312 đơn giá 0 đồng
+Một sàn thương mại có dịch vụ giá trả payload với field {{price}} tính bằng đồng. Dịch vụ đặt hàng đọc field này, và khi thiếu thì code cũ mặc định bằng 0 "cho khỏi crash". Một tối thứ sáu, đội giá phát hành bản đổi tên field thành {{amountCents}} (tính bằng xu) kèm nâng version lên 2 để phân biệt đơn vị. Client cũ không tìm thấy {{price}}, âm thầm tính giá 0 cho mọi đơn. Trong **47 phút** trước khi có người xem báo cáo doanh thu, hệ thống ghi nhận **312 đơn giá 0 đồng**, thất thoát ước tính 1,8% doanh thu ngày, và kho phải hủy tay 312 đơn đó. Nguyên nhân gốc không phải việc đổi tên field — đổi tên trong hợp đồng có version là việc bình thường — mà là client cũ **nuốt lỗi thiếu field** thay vì fail-fast. Sau sự cố, đội đặt hàng thêm bộ kiểm tra hợp đồng ở biên: thiếu field, sai đơn vị hay version cũ đều nổ ngay kèm tên field và bộ đếm cảnh báo; bản phát hành nào của provider cũng phải chạy lại bộ hợp đồng này trước khi lên thật.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi được hỏi 'mock nhà cung cấp rồi thì test tích hợp còn cần không', tôi sẽ nói: mock do chính mình viết ra chỉ chứng minh code chạy đúng với giả định của mình. Rủi ro thật nằm ở ranh giới giữa hai hệ thống: provider đổi tên field, bỏ field, hay trả nhầm dữ liệu của đối tượng khác. Tôi xử lý bằng hợp đồng kiểm tra ngay ở biên: field bắt buộc phải có mặt và đúng ý nghĩa, version kiểm tra ngưỡng tối thiểu chứ không kiểm tra bằng đúng một con số, còn field lạ thì phớt lờ để provider thêm trường mới không làm vỡ consumer cũ. Trong test, tôi dùng stub trả payload cố ý vỡ hợp đồng — thiếu currency, amountCents không phải số, sku không khớp — và khẳng định client ném lỗi nêu rõ tên field, thay vì âm thầm ra giá 0 đồng. Ở quy mô đội, cùng ý tưởng này được đóng gói thành consumer-driven contract testing chạy trong đường ống phát hành của cả hai bên."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Mock provider trong unit test có đủ không, vì sao cần contract test?", "Provider thêm một field mới thì consumer cũ có vỡ không?", "Version của hợp đồng nên kiểm tra bằng hay ngưỡng tối thiểu?", và đưa một payload thiếu field rồi hỏi hệ thống của bạn sẽ ra sao. Câu trả lời tốt: nêu rõ hợp đồng gồm điều gì (field bắt buộc, ý nghĩa, ngưỡng version), nói nguyên tắc tolerant reader cho field lạ, và nhấn mạnh fail-fast bằng lỗi nêu tên field thay vì mặc định lặng lẽ. Bài tập dưới đây bắt bạn tự viết client như vậy và tự cho stub trả payload vỡ để chứng minh.`,
+  exercises: [
+    {
+      title: 'PriceClient kiểm tra hợp đồng với stub trả payload vỡ có chủ đích',
+      prompt: `Cho sẵn interface {{PriceProvider}} (một method {{fetchPayload(sku)}} trả chuỗi payload dạng {{sku=A1;amountCents=150000;currency=VND;version=2}}), exception {{ContractException}}, record {{Price}} và class {{PriceClient}} nhận provider qua constructor. Hãy hoàn thiện {{PriceClient.getPrice(sku)}}:
+
+- Gọi {{provider.fetchPayload(sku)}}, tách payload theo dấu {{;}} rồi theo dấu {{=}} thành bảng key-value. Bỏ qua field lạ khi đọc.
+- Thiếu field bắt buộc nào ({{sku}}, {{amountCents}}, {{currency}}, {{version}}) thì ném {{ContractException}} mà thông điệp chứa đúng tên field đó. Payload rỗng cũng ném lỗi nhắc tới payload.
+- {{sku}} trong payload phải bằng mã được hỏi, sai thì ném {{ContractException}} chứa chữ {{sku}}.
+- {{amountCents}} phải phân tích được thành số và lớn hơn 0, ngược lại ném {{ContractException}} chứa chữ {{amountCents}}.
+- {{currency}} phải là {{VND}} hoặc {{USD}}, ngược lại ném {{ContractException}} chứa chữ {{currency}}.
+- {{version}} phải phân tích được thành số và ít nhất bằng 2, ngược lại ném {{ContractException}} chứa chữ {{version}}.
+- Đạt hết thì trả {{new Price(amountCents, currency, version)}}.`,
+      starter: `interface PriceProvider {
+    String fetchPayload(String sku);
+}
+
+class ContractException extends RuntimeException {
+    ContractException(String message) { super(message); }
+}
+
+record Price(long amountCents, String currency, int version) {
+}
+
+class PriceClient {
+    private final PriceProvider provider;
+
+    PriceClient(PriceProvider provider) {
+        this.provider = provider;
+    }
+
+    Price getPrice(String sku) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static PriceClient clientReturning(String payload) {
+        return new PriceClient(sku -> payload);
+    }
+    static void expectContract(String payload, String sku, String fieldInMessage) {
+        try {
+            clientReturning(payload).getPrice(sku);
+        } catch (ContractException e) {
+            if (e.getMessage() != null && e.getMessage().contains(fieldInMessage)) return;
+            throw new AssertionError("message must contain '" + fieldInMessage + "' but was: " + e.getMessage());
+        }
+        throw new AssertionError("expected ContractException mentioning " + fieldInMessage + " but nothing was thrown");
+    }
+    public static void main(String[] args) {
+        check("happy path: a valid v2 payload returns the parsed price", () -> {
+            Price p = clientReturning("sku=A1;amountCents=150000;currency=VND;version=2").getPrice("A1");
+            eq(150000L, p.amountCents());
+            eq("VND", p.currency());
+            eq(2, p.version());
+        });
+        check("unknown extra fields are ignored (tolerant reader)", () -> {
+            Price p = clientReturning("sku=A1;amountCents=99000;currency=USD;version=3;traceId=abc-123;region=eu").getPrice("A1");
+            eq(99000L, p.amountCents());
+            eq("USD", p.currency());
+            eq(3, p.version());
+        });
+        check("missing currency fails fast and names the field", () -> {
+            expectContract("sku=A1;amountCents=150000;version=2", "A1", "currency");
+        });
+        check("non-numeric and non-positive amounts fail and name amountCents", () -> {
+            expectContract("sku=A1;amountCents=abc;currency=VND;version=2", "A1", "amountCents");
+            expectContract("sku=A1;amountCents=0;currency=VND;version=2", "A1", "amountCents");
+            expectContract("sku=A1;amountCents=-500;currency=VND;version=2", "A1", "amountCents");
+        });
+        check("old version 1 fails and names version", () -> {
+            expectContract("sku=A1;amountCents=150000;currency=VND;version=1", "A1", "version");
+        });
+        check("payload for another sku is rejected and names sku", () -> {
+            expectContract("sku=B9;amountCents=150000;currency=VND;version=2", "A1", "sku");
+        });
+        check("unsupported currency fails and names currency", () -> {
+            expectContract("sku=A1;amountCents=150000;currency=JPY;version=2", "A1", "currency");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface PriceProvider {
+    String fetchPayload(String sku);
+}
+
+class ContractException extends RuntimeException {
+    ContractException(String message) { super(message); }
+}
+
+record Price(long amountCents, String currency, int version) {
+}
+
+class PriceClient {
+    private final PriceProvider provider;
+
+    PriceClient(PriceProvider provider) {
+        this.provider = provider;
+    }
+
+    Price getPrice(String sku) {
+        String payload = provider.fetchPayload(sku);
+        if (payload == null || payload.isBlank()) {
+            throw new ContractException("empty payload for sku " + sku);
+        }
+        Map<String, String> fields = new HashMap<>();
+        for (String part : payload.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                fields.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
+            }
+        }
+        String payloadSku = required(fields, "sku");
+        if (!payloadSku.equals(sku)) {
+            throw new ContractException("sku mismatch: requested " + sku + " but payload has " + payloadSku);
+        }
+        long amount = parseLong(fields, "amountCents");
+        if (amount <= 0) {
+            throw new ContractException("amountCents must be > 0 but was " + amount);
+        }
+        String currency = required(fields, "currency");
+        if (!currency.equals("VND") && !currency.equals("USD")) {
+            throw new ContractException("currency must be VND or USD but was " + currency);
+        }
+        int version = parseInt(fields, "version");
+        if (version < 2) {
+            throw new ContractException("version must be >= 2 but was " + version);
+        }
+        return new Price(amount, currency, version);
+    }
+
+    private static String required(Map<String, String> fields, String name) {
+        String value = fields.get(name);
+        if (value == null || value.isBlank()) {
+            throw new ContractException("missing required field: " + name);
+        }
+        return value;
+    }
+
+    private static long parseLong(Map<String, String> fields, String name) {
+        String raw = required(fields, name);
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new ContractException(name + " must be a number but was " + raw);
+        }
+    }
+
+    private static int parseInt(Map<String, String> fields, String name) {
+        String raw = required(fields, name);
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new ContractException(name + " must be a number but was " + raw);
+        }
+    }
+}`,
+      hints: [
+        'Tách payload bằng {{split(";")}}, mỗi phần lấy chỉ số dấu {{=}} bằng {{indexOf}} rồi {{substring}} hai phía và {{trim}}.',
+        'Viết helper {{required(fields, name)}} ném {{ContractException}} chứa tên field khi thiếu, và helper phân tích số bắt {{NumberFormatException}} rồi đổi thành {{ContractException}} cũng chứa tên field.',
+        'Version kiểm tra ngưỡng {{version < 2}} chứ không kiểm tra bằng đúng 2, để bản version 3 thêm field lạ vẫn qua.',
+      ],
+      explain: `Bài này luyện đúng một ý: **hợp đồng phải được kiểm tra ở biên và fail bằng lỗi nêu tên field**. Ba điểm hay sai nhất:
+
+- Tự mặc định thay field thiếu (ví dụ thiếu {{currency}} thì hiểu là VND, thiếu giá thì bằng 0): nhìn như tiện nhưng biến lỗi dữ liệu thành sai lặng lẽ đắt tiền. Mọi field bắt buộc thiếu đều phải ném lỗi.
+- Kiểm tra version bằng đúng một giá trị: provider nâng version tương thích là vỡ oan toàn bộ consumer. Ngưỡng tối thiểu mới là hợp đồng đúng.
+- Quên đối chiếu {{sku}}: từng field đều hợp lệ nhưng ghép nhầm sản phẩm thì hậu quả đúng là sai đơn hàng, không phải sai cú pháp.
+
+Trường hợp field lạ {{traceId}}, {{region}} không cần xử lý đặc biệt: chúng nằm trong bảng đã tách nhưng không ai đọc, nên tự động bị phớt lờ — đó là tolerant reader. Ở hệ thống thật, cùng bộ kiểm tra này chạy lại mỗi lần provider phát hành (consumer-driven contract testing) để phát hiện vỡ hợp đồng trước khi xuống môi trường thật.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Provider thêm field mới {{traceId}} vào payload. Consumer cũ theo nguyên tắc tolerant reader nên làm gì?',
+      options: [
+        'Ném lỗi vì payload có field lạ',
+        'Phớt lờ field lạ và chạy tiếp với các field đã thỏa thuận',
+        'Tự xóa field đó ở phía provider',
+        'Nâng version của consumer lên bằng provider',
+      ],
+      answer: 1,
+      explain: `Tolerant reader nghĩa là bên đọc chỉ đọc những field mình cần và bỏ qua field lạ, nên provider thêm field mới không làm vỡ consumer cũ. Ném lỗi vì field lạ (A) biến mọi lần thêm trường tùy chọn thành sự cố; sửa phía provider (C) không phải việc của consumer; nâng version là quyết định toàn hệ thống chứ không phải phản ứng ở tầng đọc (D).`,
+    },
+    {
+      q: 'Hợp đồng quy định {{version}} tối thiểu là 2. Cách kiểm tra nào đúng?',
+      options: [
+        'Chỉ chấp nhận khi {{version == 2}}',
+        'Chấp nhận mọi version kể cả 0 và 1',
+        'Ném lỗi khi {{version < 2}}, chấp nhận từ 2 trở lên',
+        'Không kiểm tra version vì field nào cũng đọc được',
+      ],
+      answer: 2,
+      explain: `Ngưỡng tối thiểu cho phép provider nâng lên version 3 vẫn tương thích ngược, trong khi chặn các bản cũ chưa thỏa thuận. Kiểm tra bằng đúng 2 (A) vỡ oan khi lên 3; chấp nhận tất cả (B) hay bỏ qua (D) làm mất ý nghĩa của versioning.`,
+    },
+    {
+      q: 'Payload thiếu {{currency}}. Hành vi nào là đúng với hợp đồng fail-fast?',
+      options: [
+        'Mặc định là VND rồi tính tiền tiếp',
+        'Ném lỗi hợp đồng nêu rõ field currency bị thiếu',
+        'Mặc định giá bằng 0 để đơn hàng không lỗi',
+        'Bỏ qua đơn hàng này âm thầm',
+      ],
+      answer: 1,
+      explain: `Fail-fast ở biên biến lỗi dữ liệu thành tiếng nổ rõ ràng ngay tại điểm vào, kèm tên field để truy vết. Mặc định VND (A) và mặc định giá 0 (C) là sai lặng lẽ — ví dụ thực tế tạo ra hàng trăm đơn 0 đồng; bỏ qua âm thầm (D) làm mất dữ liệu mà không ai biết.`,
+    },
+  ],
+  related: ['testing-008', 'testing-010'],
+  tags: ['contract testing', 'consumer-driven', 'tolerant reader', 'stub', 'fail-fast', 'api compatibility'],
+},
+{
+  id: 'lesson-testing-026',
+  track: 'testing',
+  order: 26,
+  title: 'Test flaky do chạy chung trạng thái: cách ly fixture để thứ tự chạy nào cũng xanh',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Hiểu test flaky là gì và vì sao nó nguy hiểm hơn cả một test đỏ thẳng thắn: đội quen bỏ qua tín hiệu đỏ thật',
+    'Nhận diện bốn nhóm nguyên nhân kinh điển: trạng thái dùng chung, phụ thuộc thứ tự chạy, thời gian và số ngẫu nhiên không cố định, môi trường và đồng thời',
+    'Tự viết fixture cách ly: mỗi test một fake mới, dọn trạng thái dùng chung trong finally, và chạy được ở bất kỳ thứ tự nào',
+  ],
+  body: `**Tóm tắt:** Test **flaky** (lúc xanh lúc đỏ dù không sửa dòng code nào) thường không phải do logic sai, mà do các test **dùng chung trạng thái** — dữ liệu tĩnh, file tạm, bộ nhớ dùng chung — nên kết quả của một test phụ thuộc vào test nào chạy trước nó. Bài này dạy cách truy vết nguyên nhân bằng phép thử chạy riêng lẻ rồi đảo thứ tự, nguyên tắc cách ly fixture (mỗi test tự tạo dữ liệu của mình và dọn sạch sau khi xong), và quy trình cách ly test flaky có thời hạn thay vì retry mù quáng.
+
+### Cái gì: flaky là test mất tính tin cậy
+Một test được gọi là flaky khi **cùng một phiên bản code** chạy nhiều lần cho kết quả khác nhau: lần này xanh, lần sau đỏ, không ai sửa gì ở giữa. Ví dụ đời thường: hai bạn cùng dùng một chiếc bảng trắng duy nhất trong phòng họp — bạn vào trước viết đầy bảng, bạn vào sau tưởng bảng đang trống và kết luận "ai đã xóa mất dữ liệu của tôi". Phòng họp (môi trường chạy test) không thay đổi, chỉ có người vào trước bạn thay đổi.
+
+Flaky nguy hiểm ở chỗ nó **đào mồ cho tín hiệu đỏ**: khi test đỏ thường xuyên vô cớ, cả đội học cách bấm chạy lại (rerun) cho xanh rồi đi tiếp. Đến ngày một lỗi thật làm test đỏ, phản ứng mặc định vẫn là chạy lại — và lỗi thật lọt qua như một "lần flaky nữa". CI (hệ thống kiểm tra tự động sau mỗi commit) mất ý nghĩa kiểm chứng.
+
+### Bốn nhóm nguyên nhân hay gặp nhất
+**1. Trạng thái dùng chung (shared mutable state).** Biến {{static}} có thể sửa được, singleton giữ dữ liệu, file tạm dùng chung một tên, bảng trong cùng một database dùng chung không dọn giữa các test. Test A ghi vào trạng thái dùng chung, test B đọc lại và thấy dữ liệu "lạ" không phải do B tạo ra.
+
+**2. Phụ thuộc thứ tự chạy (order dependence).** Test B chỉ đúng khi test A chạy trước (vì A tạo sẵn dữ liệu) hoặc chỉ sai khi A chạy trước (vì A làm bẩn dữ liệu). Chạy riêng lẻ thì xanh, chạy cả suite thì đỏ — hoặc ngược lại. Thứ tự chạy của test không phải điều được đảm bảo về nghiệp vụ, và một CI đổi máy chạy song song có thể xáo trộn thứ tự bất cứ lúc nào.
+
+**3. Thời gian và ngẫu nhiên không cố định.** Test dùng giờ hiện tại thật rồi so sánh ở biên giây, hoặc dùng {{Random}} không đặt seed (seed — hạt giống khởi tạo bộ sinh số ngẫu nhiên, đặt cùng một seed thì dãy số sinh ra giống hệt nhau mỗi lần). Nhóm này được xử lý bằng {{Clock}} tiêm vào như các bài trước, và bằng seed cố định khi cần ngẫu nhiên trong test.
+
+**4. Môi trường và đồng thời.** Hai test giành cùng một cổng mạng, cùng một file, thư mục tạm; hoặc test chờ một luồng chạy xong bằng cách ngủ một khoảng cố định thay vì chờ đúng tín hiệu hoàn thành. Dưới tải của máy CI, thời lượng chờ "vừa đủ" ở máy mình bỗng không đủ nữa.
+
+| Triệu chứng | Nguyên nhân gợi ý | Phép thử phân biệt |
+|---|---|---|
+| Chạy riêng lẻ xanh, chạy cả suite đỏ | Trạng thái dùng chung bị test khác làm bẩn | Đảo thứ tự hai test nghi ngờ: đổi kết quả là trúng bệnh |
+| Đỏ ngẫu nhiên, không theo thứ tự nào | Thời gian thật hoặc Random không seed | Chạy lặp 20 lần, xem có lúc xanh lúc đỏ không |
+| Đỏ chỉ trên CI, máy mình xanh | Môi trường khác: cổng, file, giờ hệ thống, tải máy | So môi trường, đo thời gian chạy, kiểm tra tài nguyên dùng chung |
+| Xanh khi chạy một mình, đỏ khi chạy song song | Tranh chấp tài nguyên dùng chung | Tắt chạy song song: hết đỏ là do tranh chấp |
+
+### Cách truy vết: ba phép thử rẻ tiền
+Trước khi sửa bất cứ thứ gì, hãy chứng minh nguyên nhân bằng ba phép thử theo thứ tự rẻ tăng dần:
+
+1. **Chạy lặp lại**: chạy cùng một test 20 lần liên tiếp. Lúc xanh lúc đỏ là flaky thật, không phải lỗi logic ổn định.
+2. **Chạy riêng lẻ so với cả suite**: riêng lẻ xanh, cả suite đỏ là dấu hiệu gần như chắc chắn của trạng thái dùng chung hoặc thứ tự chạy.
+3. **Đảo thứ tự**: ép chạy test nghi ngờ ngay sau test vừa chạy trước nó trong suite đỏ; nếu đổi thứ tự là đổi kết quả, bạn đã khoanh được cặp thủ phạm và nạn nhân.
+
+Đừng bắt đầu bằng phỏng đoán và sửa lan man — sửa mù làm suite xanh trở lại vài ngày rồi flaky quay lại, lần này không ai biết vì sao.
+
+### Nguyên tắc sửa: mỗi test tự sở hữu dữ liệu của mình
+Fixture (bộ dữ liệu và trạng thái chuẩn bị sẵn cho test) cách ly tốt gồm ba điều:
+
+- **Tạo mới mỗi test**: fake repository, bộ nhớ tạm, client đều được tạo mới trong khâu chuẩn bị của từng test, không chia sẻ đối tượng giữa các test. Đối tượng dùng xong vứt luôn thì không cần dọn.
+- **Dọn trong finally**: trạng thái bắt buộc dùng chung (ví dụ biến tĩnh của thư viện bên thứ ba) phải được đặt lại trống trong khối {{finally}} — chạy kể cả khi test ném lỗi giữa chừng. Dọn ở cuối thân test thường bị bỏ sót đúng lúc test đỏ.
+- **Không đặt dữ kiện nghiệp vụ vào trạng thái dùng chung**: nếu một test cần tài khoản ACC-1, chính test đó tạo ACC-1 trong fixture của mình, thay vì mong test trước đã tạo sẵn.
+
+~~~java
+FakeRepo repo = new FakeRepo();          // mới mỗi test, không chia sẻ
+repo.put("ACC-1", "1000");
+try {
+    // thân test dùng repo
+} finally {
+    Registry.reset();                    // trạng thái tĩnh dùng chung: dọn chắc chắn
+}
+~~~
+
+~~~flow
+title: Vòng đời một test cách ly tốt
+dir: TB
+start[Chuẩn bị fixture mới] -> run[Chạy thân test]
+run -> loi{Test ném lỗi?}
+loi -> don[Dọn trạng thái trong finally]: có
+loi -> don2[Dọn trạng thái trong finally]: không
+don -> next[Đặt lại trống trước test sau]
+don2 -> next
+~~~
+
+Bài tập dưới đây bắt bạn tự viết đúng ba điều đó: một {{Fixture}} có {{reset}} dọn trạng thái tĩnh dùng chung, {{freshRepo}} cấp fake mới mỗi lần, và {{runIsolated}} chạy một loạt thân test mà mỗi thân đều bắt đầu từ trạng thái trống và kết thúc bằng trạng thái trống.
+
+### Cách ly test flaky đúng quy trình: quarantine có thời hạn
+Khi chưa kịp sửa gốc rễ, biện pháp đội ngũ hay dùng là **quarantine** (cách ly): tạm đưa test flaky ra khỏi lượt kiểm tra chặn phát hành, nhưng vẫn chạy nó và báo cáo riêng, kèm ticket mô tả triệu chứng và **hạn xử lý** (thường vài ngày làm việc). Ba điều làm nên cách ly đúng thay vì chôn rủi ro:
+
+- Có người chịu trách nhiệm và hạn chót rõ ràng, không phải bỏ quên trong danh sách cách ly vô thời hạn.
+- Test cách ly vẫn chạy và vẫn hiện trong báo cáo — đội thấy được nó đang đỏ bao nhiêu phần trăm số lần, chứ không mất dấu.
+- **Retry** (chạy lại tự động khi đỏ) chỉ dùng để thu thập dữ liệu chẩn đoán thêm, không dùng để biến suite thành xanh giả. Retry mù che luôn cả lỗi thật tình cờ đỏ cùng lúc.
+
+### Bẫy production hay gặp
+- **Fake dùng static**: tiện tay khai báo kho dữ liệu của fake bằng biến tĩnh để "khỏi truyền qua lại", rồi mọi test chia sẻ chung một kho mà không ai nhận ra.
+- **Dọn ở cuối thân test**: test ném lỗi giữa chừng thì bước dọn ở cuối không bao giờ tới, để lại rác cho test sau — đúng lúc cần sạch nhất lại bẩn nhất.
+- **Chia sẻ fixture qua kế thừa lớp cha**: lớp cha tạo dữ liệu chung cho cả họ test, một test con sửa dữ liệu là các test anh em đều bị ảnh hưởng mà không thấy liên hệ.
+- **Retry để qua mặt flaky**: thêm cấu hình chạy lại tối đa ba lần làm suite xanh giả; lỗi thật đỏ lần đầu bị nuốt, đến production mới lộ.
+- **Đánh dấu flaky rồi quên luôn**: danh sách cách ly không có hạn xử lý sẽ phình lên theo thời gian, và mười test flaky cũ che mất tín hiệu của một lỗi mới.
+
+> Senior tip: hãy đo tỉ lệ flaky của suite như một chỉ số chất lượng riêng — ví dụ số lần đỏ-vô-cớ trên tổng số lượt chạy CI mỗi tuần. Khi con số này vượt ngưỡng hai đội tự đặt (thường quanh nửa phần trăm số lần chạy), dừng tính năng mới nửa ngày để xử lý dứt điểm thay vì cách ly dài hạn. Một suite đáng tin là tài sản; một suite mà ai cũng mặc định bỏ qua khi đỏ thì coi như không có suite.
+
+### Ví dụ đời thực: suite 600 test và con số 4 flaky
+Một đội có suite khoảng **600 test**, trong đó 4 test đỏ ngẫu nhiên vài lần mỗi tuần, thường bị đóng lại bằng cách chạy lại CI cho xanh. Phép thử chạy riêng lẻ cho kết quả: cả 4 test đều xanh khi chạy một mình, đỏ khi chạy trong suite — dấu hiệu kinh điển của trạng thái dùng chung. Đảo thứ tự kiểm chứng khoanh được một cặp: test ghi danh sách tài khoản chạy trước test đọc số tài khoản, và cả hai đều dùng một fake repository khai báo kho dữ liệu bằng biến tĩnh. Test ghi để lại tài khoản ACC-1; test đọc kỳ vọng kho trống lúc bắt đầu nên đếm sai. Cách sửa: kho của fake chuyển thành trường thực thể (mỗi test một fake mới trong khâu chuẩn bị), đồng thời trạng thái tĩnh còn sót của thư viện bên thứ ba được dọn trong {{finally}}. Sau sửa, đội chạy thử **50 lượt xáo trộn thứ tự** liên tiếp: cả 4 test xanh 50/50, tỉ lệ flaky của suite về 0 trong ba tuần theo dõi. Chi phí: hơn một ngày công — rẻ hơn nhiều so với một sự cố production bị bỏ qua vì "tưởng lại flaky".
+
+### Trả lời mẫu khi phỏng vấn
+"Khi được hỏi 'test của bạn thỉnh thoảng đỏ, bạn xử lý sao', tôi sẽ nói: trước hết khẳng định đó là flaky chứ không phải lỗi logic, bằng cách chạy lặp lại cùng phiên bản code và chạy riêng lẻ so với cả suite. Nếu riêng lẻ xanh mà cả suite đỏ, nguyên nhân hầu như luôn là trạng thái dùng chung hoặc thứ tự chạy; tôi đảo thứ tự hai test nghi ngờ để chứng minh thay vì phỏng đoán. Cách sửa triệt để là cách ly fixture: mỗi test tự tạo fake mới, không chia sẻ biến tĩnh có thể sửa được, và mọi dọn dẹp đặt trong finally để test đỏ giữa chừng cũng không để lại rác cho test sau. Trong lúc chờ sửa gốc, tôi cách ly test đó có ticket và hạn xử lý, vẫn chạy và báo cáo riêng, chứ không bật retry mù vì nó che cả lỗi thật. Tôi cũng theo dõi tỉ lệ flaky như một chỉ số chất lượng của suite, vì một suite mà đội quen bỏ qua khi đỏ thì không còn giá trị kiểm chứng nữa."
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Test flaky là gì, vì sao nguy hiểm hơn test đỏ ổn định?", "Test xanh khi chạy một mình nhưng đỏ khi chạy cả suite thì nghi ngờ điều gì trước?", "Bạn có bật retry cho test flaky không, vì sao?", và đưa một fake dùng biến tĩnh rồi hỏi điều gì sai với nó. Câu trả lời tốt: nêu được phép thử chạy riêng lẻ và đảo thứ tự, nguyên tắc mỗi test tự tạo dữ liệu và dọn trong finally, cùng quy trình cách ly có hạn thay vì retry. Bài tập dưới đây bắt bạn tự viết fixture cách ly và chứng minh một loạt thân test làm bẩn trạng thái vẫn chạy xanh ở mọi thứ tự.`,
+  exercises: [
+    {
+      title: 'Fixture cách ly: reset trạng thái tĩnh, cấp fake mới và runIsolated dọn trong finally',
+      prompt: `Cho sẵn class {{Registry}} mô phỏng trạng thái tĩnh dùng chung của một thư viện (bảng {{DATA}} và bộ đếm {{counter}}, đều là trường tĩnh có thể sửa), class {{FakeRepo}} lưu dữ liệu theo từng thực thể (mỗi đối tượng một bảng riêng), và class {{Fixture}} còn trống ba method. Hãy hoàn thiện {{Fixture}}:
+
+- {{reset()}}: dọn sạch bảng {{Registry.DATA}} và đưa {{Registry.counter}} về 0.
+- {{freshRepo()}}: trả về một {{FakeRepo}} **mới** mỗi lần gọi, không chia sẻ với lần gọi trước.
+- {{runIsolated(bodies)}}: với mỗi thân test trong danh sách, gọi {{reset()}} trước khi chạy thân test và đặt trong {{finally}} để {{reset()}} chạy cả khi thân test ném lỗi; đếm số thân test chạy thành công và trả về số đó. Lỗi của thân test phải truyền tiếp ra ngoài sau khi đã dọn.`,
+      starter: `class Registry {
+    static final Map<String, String> DATA = new HashMap<>();
+    static int counter;
+}
+
+class FakeRepo {
+    private final Map<String, String> data = new HashMap<>();
+
+    void put(String key, String value) { data.put(key, value); }
+    String get(String key) { return data.get(key); }
+    int size() { return data.size(); }
+}
+
+class Fixture {
+    static void reset() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static FakeRepo freshRepo() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static int runIsolated(List<Runnable> bodies) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("reset clears the shared static table and counter", () -> {
+            Registry.DATA.put("ACC-1", "polluted");
+            Registry.counter = 42;
+            Fixture.reset();
+            eq(0, Registry.DATA.size());
+            eq(0, Registry.counter);
+        });
+        check("freshRepo returns independent instances", () -> {
+            FakeRepo a = Fixture.freshRepo();
+            a.put("ACC-1", "1000");
+            FakeRepo b = Fixture.freshRepo();
+            eq(1, a.size());
+            eq(0, b.size());
+            eq(null, b.get("ACC-1"));
+        });
+        check("polluting bodies pass in any order and leave nothing behind", () -> {
+            List<String> log = new ArrayList<>();
+            Runnable p1 = () -> {
+                eq(0, Registry.DATA.size());
+                Registry.DATA.put("from-p1", "x");
+                Registry.counter++;
+                log.add("p1");
+            };
+            Runnable p2 = () -> {
+                eq(0, Registry.DATA.size());
+                Registry.DATA.put("from-p2", "y");
+                Registry.counter++;
+                log.add("p2");
+            };
+            eq(2, Fixture.runIsolated(List.of(p1, p2)));
+            eq(2, Fixture.runIsolated(List.of(p2, p1)));
+            eq(4, log.size());
+            eq(0, Registry.DATA.size());
+            eq(0, Registry.counter);
+        });
+        check("a failing body propagates and the finally still resets", () -> {
+            Runnable bad = () -> {
+                Registry.DATA.put("leftover", "z");
+                throw new IllegalStateException("boom");
+            };
+            boolean propagated = false;
+            try {
+                Fixture.runIsolated(List.of(bad));
+            } catch (IllegalStateException e) {
+                propagated = "boom".equals(e.getMessage());
+            }
+            eq(true, propagated);
+            eq(0, Registry.DATA.size());
+        });
+        check("runIsolated runs every body exactly once and counts successes", () -> {
+            int[] calls = {0};
+            Runnable counting = () -> calls[0]++;
+            eq(3, Fixture.runIsolated(List.of(counting, counting, counting)));
+            eq(3, calls[0]);
+            eq(0, Fixture.runIsolated(List.of()));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class Registry {
+    static final Map<String, String> DATA = new HashMap<>();
+    static int counter;
+}
+
+class FakeRepo {
+    private final Map<String, String> data = new HashMap<>();
+
+    void put(String key, String value) { data.put(key, value); }
+    String get(String key) { return data.get(key); }
+    int size() { return data.size(); }
+}
+
+class Fixture {
+    static void reset() {
+        Registry.DATA.clear();
+        Registry.counter = 0;
+    }
+
+    static FakeRepo freshRepo() {
+        return new FakeRepo();
+    }
+
+    static int runIsolated(List<Runnable> bodies) {
+        int ran = 0;
+        for (Runnable body : bodies) {
+            try {
+                reset();
+                body.run();
+                ran++;
+            } finally {
+                reset();
+            }
+        }
+        return ran;
+    }
+}`,
+      hints: [
+        '{{reset}} chỉ gồm hai dòng: {{Registry.DATA.clear()}} và {{Registry.counter = 0}}.',
+        '{{freshRepo}} chỉ đơn giản là {{return new FakeRepo()}} — điểm quan trọng là mỗi lần gọi một đối tượng mới, không giữ biến tĩnh nào.',
+        '{{runIsolated}}: đặt {{reset()}} trước {{body.run()}} trong khối {{try}}, và {{reset()}} lần nữa trong {{finally}}; tăng biến đếm chỉ sau khi thân test chạy xong mà không ném lỗi.',
+      ],
+      explain: `Ba điểm của bài này đều là thói quen cách ly fixture trong đời thật:
+
+- {{FakeRepo}} giữ dữ liệu trong **trường thực thể**, nên mỗi {{new FakeRepo()}} có một bảng riêng. Sai lầm kinh điển là khai báo bảng bằng biến tĩnh trong fake — khi đó mọi test chia sẻ chung một kho và thứ tự chạy quyết định kết quả.
+- {{runIsolated}} dọn **trước** mỗi thân test (đảm bảo điểm xuất phát trống) và trong {{finally}} (đảm bảo điểm kết thúc trống kể cả khi thân test ném lỗi). Dọn chỉ ở cuối thân test sẽ bị bỏ qua đúng lúc test đỏ giữa chừng.
+- Đếm chỉ tính thân test chạy thành công, và lỗi được truyền tiếp ra ngoài thay vì bị nuốt: cách ly nhằm làm test **xác định**, không phải làm test luôn xanh giả.
+
+Trong JUnit thật, mẫu này tương ứng với việc tạo fixture mới trong {{@BeforeEach}}, dọn trạng thái tĩnh trong {{@AfterEach}}, và không bao giờ chia sẻ đối tượng fake có trạng thái giữa các test.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Một test xanh khi chạy riêng lẻ nhưng đỏ khi chạy trong cả suite. Điều gì đáng nghi ngờ nhất?',
+      options: [
+        'Logic nghiệp vụ của test sai ổn định',
+        'Trạng thái dùng chung bị test khác làm bẩn, hoặc test phụ thuộc thứ tự chạy',
+        'Máy chạy test quá nhanh',
+        'Tên của test quá dài',
+      ],
+      answer: 1,
+      explain: `Chạy riêng lẻ xanh là bằng chứng logic của bản thân test đúng; sự khác biệt duy nhất khi vào suite là các test chạy trước nó đã thay đổi trạng thái dùng chung (biến tĩnh, file, bộ nhớ chung) hoặc thứ tự chạy. Phép thử khẳng định là đảo thứ tự hai test nghi ngờ. (A) mâu thuẫn với việc chạy riêng lẻ xanh; (C) và (D) không liên quan cơ chế.`,
+    },
+    {
+      q: 'Vì sao dọn trạng thái phải nằm trong khối {{finally}} thay vì dòng cuối thân test?',
+      options: [
+        'Vì finally chạy nhanh hơn',
+        'Vì thân test có thể ném lỗi giữa chừng và bỏ qua dòng dọn ở cuối, để lại rác cho test sau',
+        'Vì finally tự xóa mọi biến tĩnh',
+        'Vì JUnit bắt buộc như vậy trong mọi trường hợp',
+      ],
+      answer: 1,
+      explain: `{{finally}} được đảm bảo chạy kể cả khi exception bay ra ở giữa thân test, nên trạng thái dùng chung được đặt lại trống trong mọi đường đi. Dọn ở dòng cuối (B là đáp án đúng) bị bỏ qua đúng lúc test cần sạch nhất. Tốc độ (A) không phải lý do; finally không tự xóa biến tĩnh (C); và đây là nguyên tắc của người viết fixture, không phải ràng buộc của thư viện (D).`,
+    },
+    {
+      q: 'Đội bật retry tối đa ba lần cho một test flaky và suite luôn xanh. Đánh giá nào đúng?',
+      options: [
+        'Đúng quy trình, không cần làm gì thêm',
+        'Retry mù che cả lỗi thật tình cờ đỏ cùng lúc, làm mất ý nghĩa tín hiệu của suite',
+        'Retry chỉ có tác dụng khi đặt ở production',
+        'Flaky không bao giờ cần xử lý gốc rễ',
+      ],
+      answer: 1,
+      explain: `Retry tự động biến một test đỏ-thật thành xanh-giả nếu lần chạy lại tình cờ đạt, và che mất dấu vết để truy nguyên nhân. Cách xử lý đúng là cách ly có ticket và hạn xử lý, vẫn chạy và báo cáo riêng tỉ lệ đỏ, rồi sửa gốc rễ ở fixture dùng chung. (A) và (D) buông luôn chất lượng suite; (C) sai vì retry là cấu hình của hệ thống test, không phải production.`,
+    },
+  ],
+  related: ['testing-002', 'testing-009'],
+  tags: ['flaky test', 'fixture isolation', 'shared state', 'test order', 'quarantine', 'deterministic'],
+},
 );
