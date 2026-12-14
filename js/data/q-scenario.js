@@ -15821,5 +15821,681 @@ public void saveProfile(Profile form) {
     'Danh sách 8 giây do truy vấn thừa: bạn phát hiện bằng công cụ nào và đo lại sau sửa bằng chỉ số nào?'
   ],
   tags: ['Đào sâu dự án', 'CRUD', 'nội bộ', 'RBAC', 'audit log', 'optimistic lock', 'N+1']
+},
+{
+  id: 'scenario-237',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây hệ thống tìm kiếm bằng Elasticsearch. Hãy mô tả kiến trúc, rồi cho tôi biết: dữ liệu trong Elasticsearch đồng bộ từ DB thế nào, và khi đồng bộ bị trễ thì người dùng thấy gì?',
+  a: `**Tóm tắt:** Elasticsearch không phải nơi chứa dữ liệu gốc mà là **bản sao tối ưu cho tìm kiếm** bên cạnh database. Cách trả lời tốt là nói rõ bốn ý: DB vẫn là sự thật cuối cùng; thay đổi ghi vào DB kèm một outbox (hộp thư chờ gửi nằm cùng transaction) rồi tiến trình nền đẩy sang chỉ mục tìm kiếm; đồng bộ phải chịu được gửi trùng và gửi sai thứ tự bằng phiên bản tài liệu; và khi chỉ mục trễ, hệ thống chấp nhận kết quả hơi cũ trong vài giây còn trang chi tiết luôn đọc từ DB để không bán sản phẩm đã hết hàng.
+
+Thuật ngữ dùng trong câu này: **Elasticsearch** là phần mềm tìm kiếm chuyên dụng, giống mục lục cuối sách được làm sẵn để tra từ khóa trong tích tắc thay vì đọc hết cả cuốn; **index** (chỉ mục) là cấu trúc tra cứu ngược, mỗi từ khóa ghi sẵn nó xuất hiện trong những sản phẩm nào; **analyzer** là bước cắt chữ thành từ và chuẩn hóa (bỏ dấu, về chữ thường) trước khi đưa vào mục lục; **shard** là một miếng của chỉ mục được chia cho nhiều máy chạy song song, như chia quyển mục lục làm nhiều tập; **alias** là tên gọi chung trỏ vào chỉ mục thật, đổi alias là đổi được cả tập mục lục đang dùng; **CDC** (change data capture) là cách đọc nhật ký thay đổi của DB để biết dòng nào vừa thêm sửa xóa; **outbox** là bảng tạm ghi sự kiện ngay trong cùng transaction với dữ liệu chính, giống viết sẵn lá thư bỏ vào hộp chờ tại quầy trước khi bưu điện đến lấy; **reindex** là dựng lại toàn bộ chỉ mục từ đầu, thường khi đổi cách phân tích chữ.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Tìm kiếm phục vụ bao nhiêu sản phẩm, bao nhiêu lượt tìm mỗi ngày? | Số liệu: số sản phẩm, truy vấn mỗi giây, độ trễ p99 trước khi có Elasticsearch | Nói "tìm kiếm nhanh hơn nhiều" mà không có trước và sau thì giống nghe quảng cáo |
+| 2. Kiến trúc | Vì sao không dùng LIKE phần trăm hai đầu ở MySQL/PostgreSQL? | Hiểu inverted index, tìm được giữa câu, lỗi chính tả, đồng nghĩa, sắp xếp theo độ liên quan | Đáp "vì LIKE chậm" một câu là chưa chạm cơ chế làm chậm |
+| 3. Vì sao chọn thiết kế đồng bộ | Sync dùng cron quét toàn bộ hay sự kiện? | Trade-off: quét định kỳ đơn giản nhưng trễ và tốn DB; sự kiện nhanh nhưng phải xử lý trùng thứ tự | Đáp "đẩy dữ liệu lên elastic khi lưu sản phẩm" mà không nói crash giữa chừng thì sao là thiếu sót lớn |
+| 4. Sự cố production | Chỉ mục lệch với DB một thời gian thì điều tra và xử lý thế nào? | Có job đối soát đếm và mẫu kiểm tra, có chỉ mục xanh dự phòng để đổi alias khi dựng lại hỏng | Đáp "xóa chỉ mục chạy lại" ngay giờ cao điểm là chưa nghĩ rủi ro |
+| 5. Giả định | Dữ liệu tăng mười lần, một shard bị hỏng thì sao? | Biết chia shard và bản sao replica, điểm nghẽn thường ở merge chỉ mục và dung lượng đĩa trước khi hỏng CPU | Đáp chung chung "thêm máy" không chỉ ra nghẽn ở đâu |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Tìm kiếm sản phẩm, DB là nguồn sự thật
+dir: TB
+user((Người mua)) -> api[API tìm kiếm]
+api -> es[(Elasticsearch)]
+api -> db[(PostgreSQL)]
+admin[Quản trị sản phẩm] -> api2[API ghi sản phẩm]
+api2 -> db
+api2 -> outbox[(Bảng outbox)]
+outbox --> relay[Tiến trình chuyển sự kiện]
+relay --> sync[Dịch vụ đồng bộ chỉ mục]
+sync -> es
+sync --> dlq[(Hàng đợi lỗi)]
+recon[Job đối soát] -> db
+recon -> es
+~~~
+
+Giải thích sơ đồ: người mua chỉ hỏi Elasticsearch để lấy danh sách mã sản phẩm và điểm liên quan, rồi trang chi tiết, giá hiện tại và tồn kho vẫn đọc từ DB. Đường ghi đi riêng: quản trị sửa sản phẩm thì ứng dụng ghi DB và bản ghi outbox trong cùng một transaction (hoặc đọc CDC từ nhật ký DB), tiến trình chuyển sự kiện gửi sang dịch vụ đồng bộ. Job đối soát chạy nền so sánh số lượng và lấy mẫu đối chiếu hai bên để phát hiện lệch âm thầm.
+
+~~~seq
+title: Một sản phẩm đổi giá đi tới kết quả tìm kiếm
+actors: Admin | API | DB | Sync | ES
+Admin -> API: sua gia san pham P100
+API -> DB: cap nhat gia va ghi outbox v9
+Sync -> DB: lay su kien outbox v9
+Sync -> ES: ghi de P100 phien ban 9
+DB --> Sync: danh dau da gui
+User -> ES: tim ao khoan
+ES --> User: P100 dung vi tri theo gia moi
+~~~
+
+Điểm cần nhấn khi vẽ luồng này: nếu app crash sau khi ghi DB mà trước khi gọi Elasticsearch thì bản ghi outbox vẫn còn nguyên để tiến trình nền gửi lại, nên không mất thay đổi. Nếu sự kiện đến sai thứ tự (bản v9 tới trước, v8 tới sau), dịch vụ đồng bộ đối chiếu số phiên bản của tài liệu đang có trong chỉ mục và bỏ qua bản cũ hơn, giống việc tờ giấy giá mới đã dán lên kệ thì tờ giá cũ đến sau không được dán đè.
+
+~~~java
+// Dịch vụ đồng bộ: chấp nhận cả gửi trùng và gửi sai thứ tự
+public void onProductChanged(ProductEvent e) {
+    // Mỗi sản phẩm mang số phiên bản tăng dần lấy từ cột version ở DB
+    int indexed = indexState.versionOf(e.productId()); // phiên bản đã có trong chỉ mục
+    if (e.version() <= indexed) {
+        return; // bản trùng hoặc bản cũ đến muộn: bỏ qua, không ghi đè
+    }
+    if (e.deleted()) {
+        search.delete(e.productId()); // xóa mềm ở DB cũng phải xóa khỏi chỉ mục
+    } else {
+        search.index(toDocument(e)); // ghi tài liệu mới, kèm analyzer đã cấu hình sẵn
+    }
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm sàn hư cấu bán đồ gia dụng, khoảng 4,2 triệu sản phẩm đang bán, 28 triệu lượt tìm kiếm mỗi tháng, đỉnh buổi tối khoảng 900 truy vấn mỗi giây. Trước khi có Elasticsearch, trang tìm kiếm dùng LIKE chứa cả hai đầu trên MySQL, p99 khoảng 2,8 giây và CPU của DB chính bị ăn mòn vào giờ tối. Sau chuyển đổi p99 tìm kiếm khoảng 85 mili giây, lỗi chính tả được nhận dạng và kết quả có lọc theo khoảng giá, thương hiệu, khu vực giao hàng."
+
+**Tầng 2 — kiến trúc:** "DB vẫn là nguồn sự thật cho giá, tồn kho và trạng thái bán. Elasticsearch chỉ giữ bản sao phục vụ tìm kiếm: tên, mô tả rút gọn, thương hiệu, danh mục, thuộc tính lọc, từ khóa đồng nghĩa và tọa độ giao hàng nếu có. Người mua gõ chữ thì API truy vấn chỉ mục lấy về các mã sản phẩm kèm điểm liên quan, sau đó mới gọi DB lấy giá và tồn kho hiện tại rồi mới hiển thị. Bước này cố ý như vậy: chỉ mục có trễ vài giây cũng không thành bán nhầm giá cũ hay bán hàng đã hết."
+
+**Tầng 3 — vì sao thiết kế đồng bộ:** "Chúng tôi chọn outbox thay vì gọi Elasticsearch đồng bộ ngay trong request ghi sản phẩm. Ghi sản phẩm là thao tác của quản trị, tần suất thấp, nên dùng tiến trình nền gửi chậm một hai giây là chấp nhận được; đổi lại, app crash giữa chừng không làm mất thay đổi vì bản ghi chờ gửi nằm trong DB. Đợt nạp ban đầu 4,2 triệu sản phẩm chúng tôi chụp mốc dữ liệu ở DB, nạp hàng loạt theo từng lô vào chỉ mục mới, rồi cho tiến trình sự kiện chạy đuổi phần thay đổi phát sinh trong lúc nạp. Chỉ khi đối soát khớp mới đổi alias trỏ sang chỉ mục mới, người dùng không thấy lúc đang dựng dở."
+
+**Tầng 4 — sự cố production:** "Có một đợt đổi cấu hình analyzer (cách cắt chữ tiếng Việt có dấu) khiến khoảng 6 phần trăm tựa sản phẩm không tìm thấy khi gõ không dấu. Triệu chứng là tỉ lệ tìm không ra kết quả tăng từ 3 lên 9 phần trăm trong 20 phút, không phải lỗi hệ thống nên không sập gì cả, rất dễ bỏ qua nếu không đo tỉ lệ rỗng. Chúng tôi dựng chỉ mục xanh với analyzer mới bằng dữ liệu từ DB, đối chiếu mẫu 5.000 truy vấn cũ so sánh tỉ lệ có kết quả giữa chỉ mục cũ và mới, đạt mới đổi alias. Từ đó mọi thay đổi mapping đều đi qua quy trình này và có trang giám sát tỉ lệ tìm rỗng theo danh mục."
+
+**Tầng 5 — tăng mười lần:** "Điểm nghẽn đầu tiên thường là đĩa và quá trình gộp các đoạn chỉ mục nhỏ (merge) khi nạp hàng loạt, không phải CPU lúc tìm. Thứ tự xử lý của tôi là tách shard theo thời gian hoặc danh mục lớn, giữ replica cho chỉ mục nóng, rồi mới tăng số nút. Nếu một nút chết, bản sao replica đảm nhiệm phần tìm kiếm, còn tiến trình đồng bộ tạm dừng ghi vào vùng hỏng và ghi vào hàng đợi lỗi để chạy lại, không chặn đường ghi sản phẩm ở DB."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu đồng bộ trễ 30 phút?** Người dùng thấy sản phẩm mới nhập chưa xuất hiện hoặc giá trong danh sách tìm hơi cũ, nhưng bấm vào chi tiết vẫn đúng vì giá và tồn kho đọc từ DB. Cần trang giám sát độ trễ đồng bộ chứ không đợi người dùng báo.
+- **Nếu chỉ mục bị hỏng hoặc xóa nhầm?** Dựng chỉ mục mới từ DB bằng đường nạp hàng loạt, đổi alias khi sẵn sàng, tìm kiếm có thể tạm chuyển về DB với truy vấn đơn giản hơn trong khoảng chờ.
+- **Nếu sự kiện xóa sản phẩm bị mất?** Job đối soát chạy đêm so đếm theo danh mục và mẫu kiểm tra mã đã xóa mềm, phát hiện tài liệu thừa thì xóa bù và ghi log sự cố dữ liệu.
+- **Nếu đổi analyzer hoặc mapping?** Không sửa tại chỗ trên chỉ mục đang phục vụ; dựng chỉ mục xanh, nạp lại, so mẫu truy vấn, rồi đổi alias trong một thao tác.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nói Elasticsearch là database chính, hiển thị giá lấy từ chỉ mục, để chỉ mục trễ vài giây thành bán sai giá thật.
+- Gọi đồng bộ ngay trong request ghi dữ liệu, app crash đúng giữa DB và chỉ mục là mất thay đổi âm thầm.
+- Không xử lý bản cũ đến sau ghi đè bản mới, chỉ nói "dùng Kafka là hết trùng" như thuộc lòng.
+- Đổi mapping tại chỗ lúc hệ thống đang chạy, hoặc xóa chỉ mục cũ trước khi bản mới đối soát xong.
+- Không có job đối soát nào, lệch dữ liệu chỉ phát hiện khi khách hàng chụp màn hình gửi khiếu nại.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Dự án của bạn có mấy sản phẩm hoặc bản ghi cần tìm, mỗi ngày bao nhiêu lượt tìm, p99 trước và sau?
+2. Trường nào trong chỉ mục của bạn là bản sao, trường nào hệ thống bạn cố ý không đưa vào và vì sao?
+3. Giá, tồn kho hay trạng thái quan trọng được đọc từ đâu khi hiển thị, chỉ mục hay DB?
+4. Đồng bộ của bạn xảy ra khi nào, nếu app crash giữa ghi DB và ghi chỉ mục thì thay đổi có mất không?
+5. Sự kiện đến trùng hoặc sai thứ tự được chống bằng số phiên bản hay khóa duy nhất nào?
+6. Lần nạp lại toàn bộ chỉ mục gần nhất mất bao lâu, bạn tránh gián đoạn cho người dùng bằng cách nào?
+7. Bạn đo độ lệch giữa DB và chỉ mục bằng job nào, bao lâu chạy một lần, lệch bao nhiêu thì báo động?
+8. Người dùng gõ sai chính tả hoặc bỏ dấu tiếng Việt, hệ thống của bạn xử lý tới mức nào là đủ?
+
+> Senior tip: Câu hỏi này không kiểm tra bạn thuộc API của Elasticsearch mà kiểm tra bạn có hiểu ranh giới dữ liệu nào là sự thật. Ứng viên kể được chuyện analyzer làm tỉ lệ tìm rỗng tăng vọt trong 20 phút và cách dựng chỉ mục xanh đổi alias sẽ khác hẳn ứng viên chỉ đọc tên công nghệ trên CV.`,
+  follow: [
+    'Nạp khởi đầu 4,2 triệu sản phẩm: bạn lấy mốc dữ liệu ở DB thế nào để không mất thay đổi phát sinh trong lúc nạp?',
+    'Tài liệu trong chỉ mục đã có phiên bản 9, sự kiện phiên bản 8 đến sau: chính xác từng bước nào quyết định bỏ qua?',
+    'Tỉ lệ tìm không ra kết quả tăng từ 3 lên 9 phần trăm: ngưỡng báo động của bạn đặt ở đâu và theo danh mục nào?'
+  ],
+  tags: ['Đào sâu dự án', 'Elasticsearch', 'tìm kiếm', 'đồng bộ dữ liệu', 'outbox', 'CDC', 'reindex', 'alias']
+},
+{
+  id: 'scenario-238',
+  topic: 'scenario',
+  level: 'mid',
+  q: 'CV của bạn ghi bạn xây hệ thống khuyến mãi có nhiều rule trên sàn thương mại điện tử. Hãy mô tả kiến trúc, rồi cho tôi biết: marketing muốn thêm một chương trình giảm giá mới lúc 10 giờ sáng chạy 12 giờ thì có cần deploy không, và hai chương trình cùng giảm một sản phẩm thì xử lý thế nào?',
+  a: `**Tóm tắt:** Hệ thống khuyến mãi tốt tách **luật tính tiền** khỏi **thời điểm áp dụng**: rule (quy tắc) nằm trong dữ liệu được cấu hình động, engine (bộ máy tính) nạp một bản chụp cấu hình đã duyệt vào bộ nhớ và tính tiền trong vài mili giây, nên thêm chương trình mới chỉ cần lưu cấu hình mới chứ không deploy code. Hai chương trình cùng chạm một sản phẩm được phân xử bằng thứ tự ưu tiên công khai, cờ cho phép cộng dồn hay loại trừ lẫn nhau, và trần giảm tối đa, kèm dòng giải thích từng lần áp để khách và kế toán đối chiếu được.
+
+Thuật ngữ dùng trong câu này: **rule engine** là bộ máy áp dụng hàng loạt quy tắc đã định nghĩa sẵn để đi đến kết quả, giống bảng tính thuế tự tính theo từng dòng thu nhập; **cấu hình động** là thay đổi hành vi bằng dữ liệu trong DB thay vì sửa code rồi phát hành bản mới; **Strategy** là mẫu thiết kế tách mỗi cách tính tiền thành một lớp riêng cùng khuôn chung, thêm loại giảm mới thì thêm một lớp chứ không sửa hết các lớp cũ; **priority** là thứ tự ưu tiên, rule chạy trước được lấy phần tiền còn lại để tính tiếp; **stackable** nghĩa là được cộng dồn với khuyến mãi khác, còn không stackable là chỉ chọn một trong nhóm; **dry-run** là chạy thử tính tiền trên dữ liệu mẫu mà không ghi thật, để xem trước kết quả; **feature flag** là công tắc bật tắt tính năng từ xa để tắt nhanh khi có lỗi; **canary** là đưa thay đổi cho một tỉ lệ nhỏ người dùng trước rồi mới mở rộng.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Có bao nhiêu chương trình chạy cùng lúc, tính tiền tốn bao nhiêu mili giây trong trang thanh toán? | Số liệu: số rule, ngân sách độ trễ p99 dành cho tính khuyến mãi | Nói "tính tại chỗ trong lúc đặt hàng" mà không có ngân sách mili giây là chưa đo bao giờ |
+| 2. Kiến trúc | Một rule gồm những thành phần nào, thứ tự chạy do ai quyết định? | Condition áp cho ai, action giảm bao nhiêu, scope áp món nào, priority và cờ cộng dồn | Kể tên Strategy nhưng không nói điều kiện áp dụng thì mới là thuộc tên pattern |
+| 3. Vì sao chọn cấu hình động | Vì sao không viết if-else trong code thanh toán cho đơn giản? | Marketing đổi chương trình theo giờ, code cứng phải deploy và kiểm thử lại mỗi lần | Đáp "vì rule engine hiện đại" là dấu hiệu học thuộc, không phải đã trả giá vận hành |
+| 4. Sự cố production | Chương trình cấu hình sai giảm 90 phần trăm thì hệ thống chặn thế nào? | Trần giảm từng sản phẩm, trần ngân sách ngày, duyệt hai người, dry-run trước giờ chạy | Đáp "test kỹ trước khi lưu" là không có lưới an toàn nào lúc sai thật |
+| 5. Giả định | Số rule tăng mười lần, trang thanh toán có chậm theo không? | Bản chụp trong bộ nhớ sắp xếp theo scope, chỉ tính rule liên quan giỏ hàng, đo từng rule chậm | Đáp "thêm máy" mà không biết nghẽn là duyệt từng rule trên từng dòng giỏ |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Tính khuyến mãi lúc thanh toán
+dir: TB
+user((Người mua)) -> checkout[Trang thanh toán]
+checkout -> engine[Bộ máy rule]
+cfg[(Cấu hình đã duyệt)] -> engine
+engine -> snap[Bản chụp trong bộ nhớ]
+engine -> lines[Dòng giải thích giảm giá]
+lines -> order[Bản ghi đơn hàng]
+admin[Marketing] -> approve[Duyệt hai người]
+approve -> cfg
+approve -> dry[Dry-run xem trước]
+~~~
+
+Giải thích sơ đồ: marketing soạn chương trình trên trang quản trị, một người khác duyệt mới thành cấu hình chính thức. Bộ máy tính tiền đọc bản chụp cấu hình trong bộ nhớ chứ không hỏi DB mỗi lần thanh toán, nên tính một giỏ hàng chỉ tốn vài mili giây. Mỗi lần tính đều sinh dòng giải thích (rule nào giảm bao nhiêu, rule nào bị loại vì sao) rồi lưu vào đơn hàng, đây là phần kế toán và chăm sóc khách hàng dùng để tra soát.
+
+~~~seq
+title: Hai chương trình cùng giảm một chiếc áo
+actors: Buyer | Checkout | Engine | DB
+Buyer -> Checkout: dat ao gia 500k kem ma VIP
+Checkout -> Engine: tinh tien gio hang
+Engine -> Engine: rule VIP giam 10 phan tram truoc
+Engine -> Engine: rule mua 2 tang 1 bi loai
+Engine --> Checkout: tong giam 50k kem giai thich
+Checkout -> DB: luu don kem chi tiet giam
+~~~
+
+Điểm mấu chốt: khi hai rule có thể cùng áp, hệ thống không tự ý cộng cả hai mà đi theo thứ tự ưu tiên đã công bố trước. Rule mua hai tặng một bị loại không phải vì lỗi mà vì nó nằm trong nhóm loại trừ với rule VIP, và lý do loại được ghi vào dòng giải thích để người mua thấy ngay trên trang thay vì phải hỏi tổng đài.
+
+~~~java
+// Mỗi cách giảm giá là một Strategy riêng, cùng một khuôn chung
+public interface DiscountRule {
+    String id();
+    int priority();              // chạy trước hay sau, số nhỏ chạy trước
+    boolean stackable();         // có được cộng dồn với các rule khác không
+    Optional<Discount> apply(Cart cart, Money remaining); // trình bày cách nó giảm
+}
+
+// Engine chỉ việc sắp xếp rồi chạy tuần tự, không chứa if-else theo từng chương trình
+public PricingResult price(Cart cart, List<DiscountRule> rules) {
+    BigDecimal remaining = cart.subtotal();
+    List<AppliedDiscount> applied = new ArrayList<>();
+    for (DiscountRule rule : rules.stream().sorted(comparingInt(DiscountRule::priority)).toList()) {
+        rule.apply(cart, money(remaining)).ifPresent(d -> {
+            applied.add(d);
+            remaining = remaining.subtract(d.amount()); // rule sau chỉ tính trên phần còn lại
+        });
+    }
+    return new PricingResult(remaining, applied); // kèm giải thích để lưu vào đơn hàng
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm sàn hư cấu có khoảng 120 chương trình khuyến mãi đang hoạt động tại một thời điểm: giảm phần trăm theo ngành hàng, tặng quà mua kèm, freeship theo ngưỡng, mã riêng cho khách thân thiết. Trang thanh toán có ngân sách khoảng 300 mili giây p99 cho toàn bộ bước tính tiền, nên phần khuyến mãi được giữ trong khoảng 20 mili giây bằng cách chỉ duyệt các rule thuộc nhóm ngành hàng trong giỏ chứ không quét hết 120 rule cho mỗi đơn."
+
+**Tầng 2 — kiến trúc:** "Mỗi rule gồm bốn phần tách bạch: điều kiện áp dụng (khách thuộc nhóm nào, giỏ từ bao nhiêu tiền, trong khung giờ nào), hành động giảm bằng Strategy riêng cho từng loại (phần trăm, số tiền cố định, mua kèm tặng, freeship), phạm vi áp món nào, và cờ cộng dồn. Engine nạp bản chụp cấu hình đã duyệt vào bộ nhớ, làm mới mỗi phút hoặc khi có phiên bản mới. Khi tính tiền, engine sắp xếp rule theo priority, chạy tuần tự trên phần tiền còn lại, cuối cùng áp trần: tổng giảm không vượt quá một tỉ lệ trên giá sản phẩm và không bao giờ âm."
+
+**Tầng 3 — vì sao cấu hình động:** "Lý do tồn tại của hệ thống này là nhịp kinh doanh: marketing mở chương trình lúc 10 giờ chạy tới 22 giờ, hoặc tắt một chương trình ngay khi phát hiện tính sai. Nếu giảm giá nằm trong code thì mỗi lần đổi là một lần phát hành phần mềm, kiểm thử và rủi ro làm hỏng cả trang thanh toán. Đổi lại chúng tôi phải trả giá thật: cần quy trình duyệt hai người, chạy thử dry-run với giỏ mẫu trước, lưu phiên bản cấu hình để truy vết, và vẫn giữ feature flag để tắt toàn bộ khuyến mãi trong một phút khi có sự cố."
+
+**Tầng 4 — sự cố production:** "Sự cố đáng nhớ nhất là một chương trình buổi tối được cấu hình giảm 90 phần trăm thay vì 9 phần trăm do thêm thừa một chữ số. Trước giờ chạy, dry-run với giỏ mẫu 500 ngàn hiện ra số phải trả 50 ngàn, người duyệt không để ý vì cũng là số tròn. May là trần giảm 70 phần trăm theo chính sách giá sàn đã chặn ngay từ phút đầu, thiệt hại tính được khoảng 18 triệu đồng trên 340 đơn đầu tiên trước khi tắt chương trình. Sau sự cố, dry-run bắt buộc hiển thị chênh lệch so với giá gốc bằng màu rõ ràng và rule giảm trên 50 phần trăm cần thêm một lần xác nhận của trưởng nhóm kinh doanh."
+
+**Tầng 5 — quy mô tăng mười lần:** "Điểm nghẽn đầu tiên không phải máy chủ mà là số rule phải duyệt cho mỗi giỏ hàng. Cách mở rộng là đánh mục lục rule theo ngành hàng và nhóm khách, chỉ nạp các rule liên quan vào vòng tính, và đo thời gian từng rule để tách các rule nặng ra đường tính riêng. Bản chụp cấu hình trong bộ nhớ cũng cần giới hạn kích thước và làm mới theo phiên bản, tránh tình trạng mỗi máy giữ một bản cũ khác nhau lâu hơn vài phút."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu hai chương trình cùng giảm một sản phẩm?** Đi theo priority công bố trước, nhóm loại trừ chỉ lấy một, nhóm cộng dồn tính tiếp trên phần tiền còn lại, kèm trần tổng giảm để không bao giờ bị trùng hai lần trên cùng một khoản tiền.
+- **Nếu marketing lưu cấu hình sai lúc nửa đêm?** Quy trình duyệt hai người cộng dry-run và trần giảm chặn thiệt hại, feature flag tắt khuyến mãi toàn hệ thống trong một phút là đường lui cuối.
+- **Nếu người mua tải lại trang thanh toán nhiều lần?** Tính tiền là phép tính đọc trạng thái nên gọi lại cho cùng kết quả; khi đặt hàng thật thì đơn mang mã yêu cầu duy nhất để không tạo hai đơn khuyến mãi trùng.
+- **Nếu muốn thử chương trình mới trên 1 phần trăm khách trước?** Phát hành theo tỉ lệ người dùng với cờ riêng, so tỉ lệ chuyển đổi và doanh thu thực thu với nhóm đối chứng trước khi mở toàn bộ.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nói "dùng rule engine" nhưng không kể được một rule gồm điều kiện, hành động, phạm vi và thứ tự chạy.
+- Để khuyến mãi cộng dồn tự do không có trần, một lỗi cấu hình thành bán phá giá không giới hạn.
+- Chỉ có người soạn và người chạy là một, không duyệt, không dry-run, sai một chữ số là thiệt tiền thật.
+- Không lưu dòng giải thích vào đơn hàng, khách hỏi vì sao giảm ít hơn quảng cáo là tổng đài không trả lời được.
+- Tính tiền bằng cách hỏi DB từng rule trong lúc thanh toán, trang chậm dần theo số lượng chương trình.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống của bạn có bao nhiêu chương trình cùng lúc, ngân sách mili giây cho bước tính tiền là bao nhiêu?
+2. Một rule của bạn gồm những trường nào, thứ tự chạy do ai quyết định và công bố ở đâu?
+3. Hai chương trình cùng áp một sản phẩm được phân xử bằng priority, cờ cộng dồn hay trần giảm?
+4. Marketing thêm chương trình mới có cần deploy không, ai duyệt và xem chạy thử bằng cách nào?
+5. Lưới an toàn nào chặn cấu hình sai như giảm 90 phần trăm, chặn ở lớp nào và thiệt hại được tính ra sao?
+6. Khách hàng và kế toán tra soát vì sao đơn được giảm từng mức bằng dữ liệu nào lưu trong đơn?
+7. Bạn tắt toàn bộ khuyến mãi khẩn cấp bằng công tắc nào, mất bao lâu và ai có quyền bấm?
+8. Số liệu nào chứng minh hệ thống đáng tiền: thời gian đổi chương trình trước sau, lỗi giảm sai đã chặn được?
+
+> Senior tip: Với hệ thống khuyến mãi, người phỏng vấn senior ít quan tâm bạn dùng thư viện rule engine nổi tiếng nào mà quan tâm bạn có trần giảm, có duyệt hai người và có dòng giải thích trong đơn hay không. Ba thứ đó là ranh giới giữa hệ thống trông làm được và hệ thống dám giao cho marketing vận hành mỗi ngày.`,
+  follow: [
+    'Bản chụp cấu hình trong bộ nhớ làm mới theo phiên bản: máy chủ nhận bản mới chậm hơn các máy khác vài phút thì hai khách liên tiếp có thể thấy hai giá khác nhau không?',
+    'Trần giảm 70 phần trăm chặn được giảm 90 phần trăm: trần này đặt theo sản phẩm hay theo đơn, và rule freeship có tính vào trần không?',
+    'Dry-run với giỏ mẫu: bạn chọn giỏ mẫu thế nào để lộ ra lỗi thêm thừa một chữ số trước giờ chạy?'
+  ],
+  tags: ['Đào sâu dự án', 'khuyến mãi', 'rule engine', 'Strategy', 'cấu hình động', 'dry-run', 'thương mại điện tử']
+},
+{
+  id: 'scenario-239',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây nền tảng SaaS cho nhiều doanh nghiệp thuê dùng chung một hệ thống. Hãy mô tả kiến trúc phân tách dữ liệu, rồi cho tôi biết: một khách thuê chạy báo cáo nặng làm chậm toàn bộ khách khác thì bạn xử lý thế nào?',
+  a: `**Tóm tắt:** SaaS (Software as a Service, phần mềm thuê qua mạng dùng chung một hệ thống) khác ứng dụng thường ở chỗ **một hệ thống phục vụ nhiều khách thuê (tenant) độc lập**. Cách trả lời tốt là nêu rõ ba lớp tách bạch: mỗi bản ghi đều gắn mã tenant và mọi truy vấn đều bị ép thêm điều kiện tenant đó ở tầng dữ liệu chứ không tin giao diện; tenant nhỏ dùng chung DB theo cách chia cột, tenant lớn trả tiền tách DB riêng; và chống hàng xóm ồn (noisy neighbor) bằng hạn mức theo tenant cho từng loại tài nguyên đắt như kết nối DB, tác vụ nền và lượt gọi ngoài.
+
+Thuật ngữ dùng trong câu này: **tenant** là một khách thuê dùng hệ thống, giống một căn hộ trong chung cư dùng chung tòa nhà và thang máy; **noisy neighbor** là cách gọi một tenant dùng quá nhiều tài nguyên dùng chung khiến các tenant khác bị chậm theo, như hàng xóm mở nhạc đêm làm cả tầng không ngủ được; **quota** là hạn mức dùng tối đa được phép, ví dụ mỗi tenant được 60 lượt gọi mỗi phút; **rate limit** là cơ chế chặn khi vượt hạn mức đó trong một khoảng thời gian; **shared schema** là nhiều tenant cùng lưu trong một bảng và phân biệt bằng cột mã tenant; **thread pool** là một nhóm luồng xử lý chờ sẵn trong ứng dụng; **bulkhead** là vách ngăn gom nhóm tài nguyên riêng cho từng loại việc để một nhóm hỏng không kéo theo nhóm khác, giống chia khoang tàu thủy.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Nền tảng có bao nhiêu tenant, tenant lớn nhất chiếm bao nhiêu tải? | Số liệu: tổng tenant, tenant lớn nhất, tỉ lệ dùng chung DB và riêng DB | Nói "nhiều khách hàng dùng chung" mà không có số phân bố là chưa từng đối diện hàng xóm ồn |
+| 2. Kiến trúc | Dữ liệu của các tenant nằm cùng bảng hay tách riêng, ai ép điều kiện lọc? | Ép tenant ở tầng repository và ràng buộc duy nhất kèm mã tenant, kiểm tra ở máy chủ | Đáp "giao diện truyền tenant_id lên" là lỗ hổng rò rỉ dữ liệu giữa các khách |
+| 3. Vì sao chọn mô hình | Vì sao không tách DB cho mọi tenant ngay từ đầu cho an toàn? | Trade-off chi phí vận hành, nâng cấp schema, sao lưu, so với rủi ro rò rỉ và hiệu năng | Đáp "vì chuẩn SaaS làm vậy" là thuộc khẩu hiệu, không phải quyết định có đo lường |
+| 4. Sự cố production | Một tenant chạy nhập dữ liệu lớn làm chậm cả hệ thống, bạn phát hiện và chặn thế nào? | Đo theo tenant, đặt hạn mức đồng thời cho tác vụ nền, chuyển việc nặng sang hàng đợi riêng | Đáp "tăng máy chủ" là đốt tiền mà vẫn không chặn được đúng tenant gây lỗi |
+| 5. Giả định | Tenant lớn nhất tăng mười lần, có cần chuyển sang DB riêng không? | Tiêu chí chuyển đổi cụ thể: dùng quá ngưỡng, yêu cầu riêng, rủi ro cách ly | Đáp "tự động scale" chung chung không nêu nổi ngưỡng chuyển đổi nào |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Nền tảng SaaS nhiều tenant
+dir: TB
+user((Người dùng tenant)) -> gw[Cổng API]
+gw -> resolver[Xác định tenant]
+resolver -> ctx[Hồ sơ tenant hiện tại]
+ctx -> svc[Nghiệp vụ chung]
+svc -> quota[Kiểm tra hạn mức]
+quota -> db[(DB dùng chung)]
+quota -> db2[(DB riêng tenant lớn)]
+svc -> jobs[Việc nền theo tenant]
+jobs -> db
+jobs -> db2
+big[Tenant lớn DB riêng] -> db2
+~~~
+
+Giải thích sơ đồ: tenant được xác định một lần ở cổng vào từ phiên đăng nhập đã ký, không lấy từ tham số người dùng tự gửi lên. Hồ sơ tenant hiện tại đi qua mọi tầng nghiệp vụ, tầng dữ liệu luôn cộng thêm điều kiện mã tenant vào câu truy vấn. Tenant lớn có DB riêng vẫn dùng chung mã nguồn, chỉ khác nơi dữ liệu nằm, nên việc chuyển một tenant từ dùng chung sang riêng là chuyện cấu hình điểm đến chứ không phải viết lại hệ thống.
+
+~~~seq
+title: Request của tenant B không chạm được dữ liệu tenant A
+actors: UserB | API | TenantCtx | Repo
+UserB -> API: lay danh sach nhan vien
+API -> TenantCtx: doc tenant tu phien dang nhap
+TenantCtx --> API: tenant la B, khong doi duoc
+API -> Repo: tim nhan vien theo tenant B
+Repo --> API: chi cac dong thuoc B
+API --> UserB: danh sach nhan vien cua B
+~~~
+
+Điểm mấu chốt của luồng này: kể cả người dùng tự sửa tham số tenant thành mã của tenant khác trong request, máy chủ vẫn dùng mã tenant nằm trong phiên đăng nhập đã được ký số nên sửa không có tác dụng. Lớp repository còn ép thêm điều kiện tenant vào từng câu truy vấn, nên quên một chỗ lọc ở tầng nghiệp vụ cũng không tự động lộ dữ liệu tenant khác.
+
+~~~java
+// Ngữ cảnh tenant phải được dọn sạch mỗi request, tránh rò sang request sau khi tái dùng luồng
+public <T> T execute(AuthenticatedUser user, Supplier<T> work) {
+    TenantContext.set(user.tenantId()); // lấy từ phiên đăng nhập đã ký, không lấy từ tham số người dùng gửi
+    try {
+        return work.get();
+    } finally {
+        TenantContext.clear(); // luồng được tái dùng: không dọn thì request sau dính tenant của người trước
+    }
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm nền tảng hư cấu bán cho doanh nghiệp vừa và nhỏ quản lý bán hàng, có khoảng 850 tenant đang trả tiền, tổng khoảng 2,4 triệu người dùng cuối. Phân bố lệch mạnh: 60 tenant lớn nhất tạo ra khoảng 55 phần trăm lượt gọi, một tenant bán lẻ chuỗi cửa hàng chiếm riêng khoảng 18 phần trăm. Khoảng 820 tenant nhỏ dùng chung một cụm PostgreSQL với cột mã tenant, chừng 30 tenant lớn dùng DB riêng theo gói cao cấp."
+
+**Tầng 2 — kiến trúc:** "Mọi bảng nghiệp vụ đều có cột tenant_id, các ràng buộc duy nhất đều gồm mã tenant kèm mã nghiệp vụ, ví dụ mã nhân viên chỉ cần duy nhất trong từng công ty chứ không duy nhất toàn hệ thống. Tầng repository tự cộng điều kiện tenant vào từng truy vấn từ ngữ cảnh đã xác thực ở cổng vào. Bộ nhớ đệm cũng gắn tiền tố tenant vào khóa để một khách không đọc trúng bản ghi của khách khác trong cache. Việc nền chạy theo phân lượt có giới hạn đồng thời riêng cho từng tenant."
+
+**Tầng 3 — vì sao mô hình hỗn hợp:** "Tách DB riêng cho 850 tenant ngay từ đầu nghe an toàn nhưng chúng tôi vận hành không nổi: mỗi DB thêm một đợt sao lưu, một gói nâng cấp cấu trúc, một nơi giám sát, và phần lớn tenant nhỏ chỉ có vài trăm bản ghi thì lãng phí lớn. Ngược lại dùng chung hết thì tenant lớn bị giới hạn bởi tenant nhỏ và khó hứa hẹn riêng về hiệu năng. Nên quyết định của chúng tôi là dùng chung làm mặc định, chuyển sang DB riêng khi tenant vượt các ngưỡng đo được: dung lượng, lượt gọi đỉnh, yêu cầu sao lưu riêng theo hợp đồng, hoặc cần cách ly mạnh hơn về tuân thủ."
+
+**Tầng 4 — sự cố hàng xóm ồn:** "Có một tối, một tenant bán lẻ chạy nhập 2 triệu dòng sản phẩm qua tệp và sinh báo cáo tồn kho cùng lúc. Tác vụ nền của tenant đó ăn hết khoảng 70 phần trăm số kết nối DB dùng chung trong 25 phút, các tenant khác mở trang bán hàng chậm từ 300 mili giây lên 6 giây dù họ không làm gì sai. Chúng tôi phát hiện nhờ biểu đồ tách theo tenant chứ không nhìn tổng hệ thống, rồi chặn bằng hai việc: giới hạn số tác vụ đồng thời cho mỗi tenant và tách luồng báo cáo nặng sang một nhóm xử lý riêng có hàng đợi. Sau sự cố, nhập tệp lớn chuyển hẳn sang việc nền có tiến độ xem được, tenant chủ động biết mình đang ở bước nào thay vì bấm chờ."
+
+**Tầng 5 — tenant lớn tăng mười lần:** "Tôi không mặc định tăng máy dùng chung, vì tenant đó sẽ tiếp tục đè lên người khác. Thứ tự là đặt lại hạn mức theo gói, chuyển tenant đó sang DB riêng khi vượt ngưỡng đã thỏa thuận trong hợp đồng, và chỉ tăng dung lượng cụm dùng chung cho phần tenant nhỏ còn lại. Việc chuyển đổi được làm bằng cách sao chép dữ liệu sang DB riêng lúc thấp điểm, chạy song song kiểm tra đếm và mẫu, rồi đổi điểm đến trong cấu hình, người dùng không đổi địa chỉ truy cập."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu một tenant cố đọc dữ liệu của tenant khác?** Mã tenant lấy từ phiên đăng nhập đã ký, repository ép điều kiện lọc, và test tự động có kịch bản đổi mã tenant để bắt rò rỉ trước khi lên môi trường thật.
+- **Nếu một tenant dùng vượt hạn mức API?** Hệ thống trả lỗi 429 kèm thời gian được gọi lại, còn tác vụ nền bị xếp hàng thay vì tranh tài nguyên với request trực tiếp của chính tenant đó.
+- **Nếu nâng cấp cấu trúc bảng dùng chung?** Một lần thay đổi áp cho mọi tenant nhỏ cùng lúc nên phải thử trên dữ liệu mẫu nhiều kích thước khác nhau, còn tenant DB riêng được nâng theo đợt có lịch riêng.
+- **Nếu xóa một tenant trả thừa?** Dữ liệu được xử lý theo chính sách lưu giữ trong hợp đồng, xóa có nhật ký và thời gian chờ khôi phục, không xóa DB riêng ngay trong ngày đầu tiên xin hủy.
+
+### Lỗi hay gặp khi kể dự án
+
+- Tin tham số tenant do trình duyệt gửi lên, người dùng sửa một số trong đường dẫn là xem được dữ liệu công ty khác.
+- Quên cột tenant trong ràng buộc duy nhất, hai công ty dùng trùng mã nội bộ là đụng nhau ngay.
+- Nhìn biểu đồ tổng mà không tách theo tenant, hàng xóm ồn kéo chậm cả hệ thống mà không biết thủ phạm.
+- Dùng chung thread pool và kết nối DB cho mọi việc, một báo cáo nặng là trang bán hàng của người khác cũng chết theo.
+- Hứa tách DB cho mọi tenant cho sang mà không tính nổi chi phí sao lưu, giám sát và nâng cấp cho hàng trăm DB nhỏ.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Hệ thống của bạn có bao nhiêu tenant, tenant lớn nhất chiếm bao nhiêu phần trăm tải, phân bố lệch thế nào?
+2. Mã tenant trong dự án của bạn xác định ở đâu, người dùng tự sửa tham số có đổi được tenant không?
+3. Bảng nào của bạn có cột tenant, ràng buộc duy nhất nào đang quên kèm mã tenant?
+4. Số liệu nào cho bạn biết một tenant đang làm chậm các tenant khác, bạn nhìn biểu đồ tách theo gì?
+5. Hạn mức của mỗi tenant áp lên những tài nguyên nào: lượt gọi, kết nối DB, tác vụ nền, dung lượng?
+6. Tiêu chí nào khiến một tenant được chuyển sang DB riêng, ai quyết định và tốn chi phí vận hành gì thêm?
+7. Việc nền nặng của một tenant có tranh luồng và kết nối với request bán hàng trực tiếp không?
+8. Bạn đã viết test đổi chéo tenant chưa, test đó bắt được loại rò rỉ dữ liệu nào trong quá khứ?
+
+> Senior tip: Câu hỏi đa tenant không kiểm tra bạn thuộc mô hình chia bảng nào mà kiểm tra bạn có nhìn ra hàng xóm ồn bằng số liệu theo tenant hay không. Ứng viên kể được chuyện một tenant nhập 2 triệu dòng làm cả hệ thống chậm 25 phút và cách đặt hạn mức riêng sẽ đáng tin hơn nhiều so với ứng viên chỉ vẽ được một cột tenant_id trên sơ đồ.`,
+  follow: [
+    'Ngữ cảnh tenant dùng ThreadLocal: việc nền chạy trong luồng khác có lấy được đúng tenant không, và quên clear một lần thì hậu quả là gì?',
+    'Tenant chuyển từ DB dùng chung sang DB riêng: làm sao biết đã chép hết dữ liệu và không mất giao dịch phát sinh đúng lúc chuyển?',
+    'Hạn mức đồng thời cho tác vụ nền đặt theo tenant: tenant trả tiền cao có được phần lớn hơn hay mọi tenant đều như nhau?'
+  ],
+  tags: ['Đào sâu dự án', 'SaaS', 'multi-tenant', 'tenant isolation', 'quota', 'rate limit', 'noisy neighbor']
+},
+{
+  id: 'scenario-240',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây ứng dụng dùng AI/LLM trả lời nhân viên từ tài liệu nội bộ. Hãy mô tả kiến trúc, rồi cho tôi biết: khi AI trả lời bịa sai, khi nhà cung cấp phản hồi chậm và khi chi phí token tăng vọt thì bạn xử lý thế nào?',
+  a: `**Tóm tắt:** Ứng dụng AI đáng tin không phải nối thẳng câu hỏi của người dùng vào mô hình ngôn ngữ lớn (LLM) mà làm theo khuôn **RAG (Retrieval-Augmented Generation)**: tìm đúng đoạn tài liệu liên quan trước, đính đoạn đó vào câu hỏi, ép mô hình chỉ trả lời dựa trên đoạn đã tìm kèm trích dẫn, và không đủ căn cứ thì nói không tìm thấy. Ngoài chất lượng câu trả lời, hệ thống phải gói ba thứ nữa là ngân sách thời gian cho từng chặng, ngân sách chi phí theo token có cảnh báo, và bài kiểm định chất lượng chạy lại mỗi khi đổi prompt hay đổi mô hình.
+
+Thuật ngữ dùng trong câu này: **LLM** là mô hình ngôn ngữ lớn được huấn luyện trên lượng văn bản khổng lồ để sinh chữ tiếp theo cho tự nhiên, giống một trợ lý đọc rất nhiều sách nhưng không nhớ chắc từng trang; **token** là mảnh chữ mô hình xử lý, một token tiếng Anh thường khoảng ba bốn ký tự, tiếng Việt dao động theo cách cắt, chi phí thường tính theo token vào và token ra; **prompt** là câu lệnh và ngữ cảnh gửi cho mô hình; **RAG** là cách tìm đoạn tài liệu liên quan rồi đưa kèm vào prompt để mô hình trả lời dựa trên đoạn đó thay vì dựa vào trí nhớ mơ hồ; **embedding** là cách biến một đoạn chữ thành dãy số thể hiện ý nghĩa, các đoạn giống ý thì dãy số gần nhau; **chunk** là một miếng tài liệu sau khi cắt nhỏ để tìm kiếm; **hallucination** là hiện tượng mô hình bịa ra điều nghe rất tự tin nhưng không có trong tài liệu; **streaming** là gửi câu trả lời về dần từng chữ thay vì chờ viết xong cả đoạn; **timeout** là mốc thời gian chờ tối đa, quá mốc thì hủy chờ để không treo người dùng; **context window** là tổng lượng chữ mô hình nhìn được trong một lần, quá dài sẽ tốn kém và loãng chú ý.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Ứng dụng trả lời bao nhiêu câu hỏi mỗi ngày, từ bao nhiêu tài liệu, bao lâu phải xong một câu? | Số liệu: số tài liệu, truy vấn ngày, ngân sách thời gian tổng và từng chặng | Nói "người dùng hỏi gì mô hình trả lời nấy" là chưa từng đo độ trễ và chi phí |
+| 2. Kiến trúc | Vì sao phải tìm tài liệu trước, tìm sai thì câu trả lời sai theo đúng không? | Hiểu vai trò truy hồi, chunk, trích dẫn và chế độ không tìm thấy thay vì bịa | Đáp "prompt bảo nó trả lời đúng" là tin khẩu lệnh thay vì cơ chế |
+| 3. Vì sao chọn phương án | Vì sao không nhét hết tài liệu vào prompt mỗi lần hỏi? | Context window có giới hạn, token dài tốn tiền và làm mô hình lạc trọng tâm | Đáp "nhét hết cho chắc" là chưa tính chi phí và giới hạn nhìn của mô hình |
+| 4. Sự cố production | Nhà cung cấp chậm 30 giây mỗi câu, người dùng bấm hỏi lại liên tục thì sao? | Ngân sách timeout tách chặng, hủy yêu cầu phía máy chủ, chống hỏi lại trùng, chế độ dự phòng chỉ tìm kiếm | Đáp "retry tự động" ngay với LLM là tốn tiền gấp bội và vẫn treo màn hình |
+| 5. Giả định | Lưu lượng và bộ tài liệu tăng mười lần, đánh giá chất lượng làm bằng gì? | Bộ câu hỏi kiểm định cố định, chỉ số truy hồi đúng đoạn, chấm độ trung thực, theo dõi phản hồi người dùng | Đáp "hỏi thử vài câu thấy ổn" là không có lưới kiểm định trước khi đổi mô hình |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Trợ lý nội bộ kiểu RAG
+dir: TB
+user((Nhân viên)) -> api[API hỏi đáp]
+api -> retr[Tìm đoạn liên quan]
+docs[(Tài liệu nội bộ)] -> ingest[Nạp và cắt đoạn]
+ingest -> vec[(Kho vector)]
+retr -> vec
+retr -> prompt[Ghép prompt kèm trích dẫn]
+prompt -> llm[(Mô hình ngôn ngữ)]
+llm --> api
+api --> user
+api -> eval[Ghi log kiểm định]
+~~~
+
+Giải thích sơ đồ: lúc nạp tài liệu, hệ thống cắt tài liệu thành các chunk vừa phải, biến mỗi chunk thành embedding và lưu vào kho vector kèm tên tài liệu, phiên bản và quyền xem. Lúc hỏi, hệ thống tìm các chunk gần nghĩa nhất với câu hỏi, ghép vài chunk tốt nhất kèm yêu cầu trích dẫn vào prompt. Nếu không chunk nào đạt ngưỡng liên quan, hệ thống trả lời không tìm thấy và gợi ý nơi tra cứu thay vì ép mô hình bịa một đáp án nghe có vẻ hợp lý.
+
+~~~seq
+title: Một câu hỏi đi qua truy hồi rồi sinh câu trả lời
+actors: User | API | Vector | LLM
+User -> API: nghi phep thai san co bao nhieu ngay
+API -> Vector: tim doan gan nhat voi cau hoi
+Vector --> API: 3 doan kem ten tai lieu
+API -> LLM: cau hoi kem 3 doan va yeu cau trich dan
+LLM --> API: cau tra loi kem trich dan doan 1
+API --> User: hien cau tra loi va nguon
+~~~
+
+Điểm cần nhấn: mô hình chỉ được phép dùng ba đoạn đã tìm, mọi khẳng định quan trọng phải kèm số đoạn trích dẫn. Người xem bấm vào trích dẫn sẽ mở đúng đoạn trong tài liệu gốc, nên sai thì sai ở bước tìm đoạn chứ không phải ở trí nhớ của mô hình, và bước đó kiểm định được riêng.
+
+~~~java
+// Ngân sách thời gian tách theo từng chặng: một chặng chậm không ăn hết ngân sách của cả câu hỏi
+public Answer ask(UserQuestion q) {
+    List<Chunk> hits = retriever.search(q, deadline(800));   // tìm đoạn: tối đa 800 mili giây
+    if (hits.isEmpty() || hits.get(0).score() < MIN_SCORE) {
+        return Answer.notFound(q); // không đủ căn cứ: nói không tìm thấy thay vì bịa
+    }
+    String prompt = buildPrompt(q, hits); // chỉ đính tối đa 3 đoạn tốt nhất, kèm yêu cầu trích dẫn
+    // Truyền mốc hết hạn xuống lệnh gọi mô hình để hủy được phía máy chủ khi quá ngân sách
+    return llm.generate(prompt, deadline(15_000), maxOutputTokens(600));
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm trợ lý nội bộ hư cấu cho một công ty khoảng 6.000 nhân viên, kho tài liệu khoảng 18.000 văn bản quy chế, hướng dẫn và hỏi đáp cũ. Ứng dụng xử lý khoảng 9.000 câu hỏi mỗi ngày, đỉnh đầu giờ làm việc khoảng 25 câu mỗi giây. Ngân sách thời gian cho một câu là 20 giây, trong đó tìm đoạn tối đa 800 mili giây, chờ chữ đầu tiên của mô hình thường dưới 2 giây, toàn bộ câu trả lời hiện dần theo streaming nên người dùng thấy chữ chạy sau khoảng một giây."
+
+**Tầng 2 — kiến trúc:** "Đường nạp tài liệu cắt mỗi văn bản thành các chunk khoảng 500 tới 800 token, chồng lấn một đoạn nhỏ ở hai đầu để câu không bị đứt giữa ý, rồi gắn quyền xem theo phòng ban. Đường hỏi kết hợp tìm theo nghĩa bằng embedding và tìm theo từ khóa chính xác, vì tên biểu mẫu hay mã quy định cần khớp chữ đen chứ không chỉ gần nghĩa. Ba đoạn tốt nhất được đính vào prompt với chỉ dẫn trả lời chỉ từ các đoạn đó, mỗi ý kèm trích dẫn, không có căn cứ thì nói không tìm thấy."
+
+**Tầng 3 — vì sao RAG thay vì nhét hết tài liệu:** "Bộ quy chế dài hơn nhiều lần giới hạn nhìn của mô hình, nhét hết một lần vừa vượt cửa sổ ngữ cảnh vừa tốn token cho phần không liên quan, mô hình còn dễ lạc giữa hàng trăm trang. RAG đổi lại một rủi ro khác: tìm sai đoạn thì trả lời sai theo đúng đoạn đó. Chúng tôi chấp nhận rủi ro này vì nó đo được riêng bằng bộ kiểm định, còn bịa từ trí nhớ mơ hồ thì không cách nào đo hay truy vết được."
+
+**Tầng 4 — sự cố nhà cung cấp chậm:** "Có một buổi sáng nhà cung cấp phản hồi chậm bất thường, thời gian chờ chữ đầu tiên tăng từ 2 giây lên 28 giây. Người dùng không thấy chữ nào thì bấm hỏi lại, mỗi lần bấm là một lệnh gọi mô hình mới vẫn tính token, chi phí tăng gấp ba trong một giờ và hàng đợi phần việc xử lý chồng chất. Chúng tôi xử lý theo thứ tự: đặt lại ngân sách 15 giây cho lệnh gọi mô hình và hủy thật phía máy chủ khi quá hạn, chặn người dùng gửi câu trùng trong lúc câu trước còn đang chạy, rồi bật chế độ dự phòng chỉ hiển thị các đoạn tài liệu tìm được kèm nút mở tài liệu gốc. Sau sự cố, trang quản trị có công tắc chuyển chế độ đọc tài liệu không cần mô hình."
+
+**Tầng 5 — chi phí và chất lượng tăng quy mô:** "Chi phí được quản lý bằng ba van: câu hỏi đơn giản tra cứu số ngày phép đi qua mô hình nhỏ rẻ hơn, câu hỏi cần tổng hợp mới dùng mô hình lớn; đoạn đính vào prompt bị giới hạn số token tối đa; mọi lệnh gọi đều ghi số token vào ra cho từng phòng ban để cảnh báo khi vượt ngân sách tháng. Chất lượng được kiểm bằng bộ 300 câu hỏi cố định có sẵn đoạn đúng và đáp án kỳ vọng, mỗi lần đổi prompt, đổi cách cắt đoạn hay đổi mô hình đều chạy lại bộ này, đo tỉ lệ tìm đúng đoạn trong năm đoạn đầu và tỉ lệ câu trả lời bám đúng tài liệu, đạt mới cho phát hành."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu mô hình trả lời bịa dù đã đính tài liệu?** Ép trích dẫn từng ý, kiểm tra trích dẫn có thật trong đoạn đã gửi, và bộ kiểm định đo tỉ lệ bám tài liệu; câu nào không bám được thì hạ xuống chế độ hiển thị đoạn gốc.
+- **Nếu nhà cung cấp timeout giữa chừng?** Tổng ngân sách 20 giây bị cắt ở từng chặng, hủy lệnh gọi phía máy chủ, bật chế độ dự phòng chỉ tìm kiếm thay vì xếp hàng chờ vô hạn.
+- **Nếu chi phí token tăng vọt một phòng ban?** Ghi token theo phòng ban và theo người dùng, cảnh báo khi vượt ngưỡng ngày, chuyển câu đơn giản sang mô hình rẻ và cắt độ dài đoạn đính cho nhóm đó.
+- **Nếu tài liệu cũ bị thay thế bằng quy chế mới?** Mỗi tài liệu có phiên bản và ngày hết hiệu lực, đường nạp đánh dấu bản cũ ngừng tìm thấy, bộ kiểm định có câu hỏi về thay đổi mới nhất để bắt trường hợp vẫn trích bản cũ.
+
+### Lỗi hay gặp khi kể dự án
+
+- Nối thẳng câu hỏi của người dùng vào LLM không có bước truy hồi, mô hình trả lời theo trí nhớ mơ hồ và bịa rất tự tin.
+- Nhét toàn bộ tài liệu vào prompt mỗi lần hỏi, vượt cửa sổ ngữ cảnh, tốn token và làm câu trả lời lạc trọng tâm.
+- Không đặt timeout cho lệnh gọi mô hình, nhà cung cấp chậm là màn hình treo và người dùng bấm hỏi lại đốt gấp ba chi phí.
+- Không ghi token theo người dùng hay phòng ban, cuối tháng nhận hóa đơn bất ngờ mới bắt đầu đi tìm thủ phạm.
+- Đổi prompt hay mô hình theo cảm tính, không có bộ câu hỏi kiểm định cố định nên phát hành bằng niềm tin.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Ứng dụng AI của bạn trả lời bao nhiêu câu mỗi ngày, ngân sách thời gian cho một câu là bao nhiêu giây?
+2. Tài liệu được cắt chunk theo kích thước nào, có chồng lấn không, quyền xem gắn ở mức chunk hay mức tài liệu?
+3. Câu trả lời của bạn bắt buộc trích dẫn không, người dùng bấm trích dẫn có mở được đúng đoạn gốc không?
+4. Khi không tìm thấy đoạn liên quan, hệ thống của bạn nói không tìm thấy hay vẫn ép mô hình trả lời?
+5. Timeout của bạn đặt ở những chặng nào, quá hạn có hủy được lệnh gọi phía nhà cung cấp không?
+6. Chi phí token được ghi theo ai, ngưỡng cảnh báo nào phát hiện một nhóm dùng vượt ngân sách?
+7. Bộ kiểm định chất lượng của bạn có bao nhiêu câu, đo truy hồi đúng đoạn và độ bám tài liệu bằng cách nào?
+8. Nhà cung cấp ngừng phục vụ một giờ, người dùng còn làm được việc gì trên hệ thống của bạn?
+
+> Senior tip: Điểm senior của câu AI không nằm ở việc gọi được mô hình mà nằm ở ba con số bạn dám nêu: ngân sách giây cho từng chặng, token cho từng phòng ban, và tỉ lệ câu trả lời bám đúng tài liệu đo trên bộ kiểm định cố định. Ứng viên chỉ kể nối API xong mô hình trả lời sẽ bị đào một câu về bịa sai là lộ nguyên hình.`,
+  follow: [
+    'Nhà cung cấp chậm và người dùng bấm hỏi lại: hệ thống khóa câu trùng bằng cơ chế gì, và token của lần bị hủy có bị tính tiền không?',
+    'Bộ kiểm định 300 câu: tỉ lệ tìm đúng đoạn trong năm đoạn đầu và tỉ lệ bám tài liệu bạn đo bằng người chấm hay mô hình chấm, sai lệch thế nào?',
+    'Câu hỏi đơn giản đi mô hình rẻ: bạn phân loại độ khó bằng luật cứng hay bằng một lệnh gọi mô hình nhỏ khác?'
+  ],
+  tags: ['Đào sâu dự án', 'AI', 'LLM', 'RAG', 'token', 'timeout', 'embedding', 'đánh giá chất lượng']
+},
+{
+  id: 'scenario-241',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'CV của bạn ghi bạn xây hệ thống lưu trữ thông tin định danh khách hàng cho công ty bảo hiểm. Hãy mô tả kiến trúc bảo mật, rồi cho tôi biết: dữ liệu nhạy cảm được mã hóa thế nào, ai được xem bản đầy đủ và khi có nghi ngờ rò rỉ thì bạn truy vết ra sao?',
+  a: `**Tóm tắt:** Hệ thống dữ liệu nhạy cảm phải trả lời được bốn câu trước khi nói chữ bảo mật: dữ liệu nào thực sự cần lưu, bản đầy đủ chỉ hiện cho ai và trong tình huống nào, dữ liệu được mã hóa bằng khóa nào quản lý ra sao, và mọi lần xem hay xuất dữ liệu nhạy cảm đều ghi nhật ký kiểm toán để truy vết được sau này. Cách trả lời tốt là đi theo từng lớp đó, nhấn mạnh kiểm tra quyền nằm ở máy chủ và nhật ký ghi cả lượt xem chứ không chỉ lượt sửa.
+
+Thuật ngữ dùng trong câu này: **PII** là thông tin định danh cá nhân như họ tên, số căn cước, số điện thoại, thu nhập, có thể xác định một con người cụ thể; **mã hóa khi truyền tải** là bọc dữ liệu bằng TLS (giao thức bảo mật đường truyền) để người nghe lén giữa đường chỉ thấy chữ rối; **mã hóa khi lưu** là dùng khóa biến dữ liệu thành chữ rối lúc nằm trong DB và đĩa; **mã hóa từng cột** là một số trường nhạy cảm được mã hóa riêng trước khi ghi DB; **KMS** là dịch vụ quản lý khóa trên đám mây, giữ khóa gốc không nằm trong ứng dụng; **envelope encryption** là cách gói khóa: một khóa dữ liệu riêng mã hóa nội dung, khóa đó lại được khóa gốc mã hóa, đổi khóa gốc thì chỉ cần gói lại chứ không phải mã hóa lại cả kho; **masking** là che bớt dữ liệu khi hiển thị như chỉ hiện bốn số cuối; **RBAC** là phân quyền theo vai trò; **audit log** là nhật ký kiểm toán ghi ai làm gì lúc nào; **pentest** là thuê bên ngoài đóng vai kẻ tấn công để tìm lỗ hổng trước khi kẻ xấu tìm thấy.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và quy mô | Hệ thống lưu trường nhạy cảm nào, bao nhiêu hồ sơ, quy định nào áp dụng? | Phân loại dữ liệu cụ thể, số hồ sơ, thời hạn lưu và lý do lưu từng trường | Đáp "lưu hết để tiện dùng sau" là dấu hiệu không phân loại dữ liệu |
+| 2. Kiến trúc | Dữ liệu được bảo vệ ở những lớp nào từ trình duyệt xuống đĩa? | TLS, kiểm quyền máy chủ, mã hóa cột nhạy cảm, khóa trong KMS, che khi hiển thị | Đáp "dùng HTTPS và mã hóa DB của nhà cung cấp" là chưa chạm trường nhạy cảm cụ thể |
+| 3. Vì sao chọn thiết kế | Vì sao mã hóa từng cột thay vì chỉ mã hóa toàn bộ đĩa? | Đĩa mã hóa không chống được truy cập DB hợp lệ bằng tài khoản ứng dụng; cột riêng giới hạn phạm vi lộ | Đáp "mã hóa đĩa là đủ" cho thấy chưa nghĩ kẻ tấn công vào bằng cửa hợp lệ |
+| 4. Sự cố production | Phát hiện một tài khoản nội bộ xuất dữ liệu bất thường thì bạn truy vết thế nào? | Nhật ký xem và xuất có ai, hồ sơ nào, lúc nào; thu hồi quyền, đổi khóa khi cần | Đáp "kiểm tra log ứng dụng" chung chung là không có nhật ký xem dữ liệu nhạy cảm |
+| 5. Giả định | Pentest tìm ra lỗ hổng nghiêm trọng một tuần trước ngày ra mắt thì sao? | Phân loại mức độ, vá lớp ngăn chặn, đánh giá dữ liệu đã lộ chưa, quyết định lùi lịch có nguyên tắc | Đáp "vá vội rồi ra mắt đúng hẹn" là đặt lịch hơn đặt an toàn |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Bảo vệ dữ liệu định danh theo từng lớp
+dir: TB
+user((Nhân viên)) -> web[Giao dien che du lieu]
+web -> api[API kiem tra quyen]
+api -> audit[(Nhat ky kiem toan)]
+api -> svc[Nghiep vu]
+svc -> crypto[Ma hoa tung cot]
+crypto -> kms_admin[(KMS quan ly khoa)]
+crypto -> db[(DB ma hoa khi luu)]
+api -> mask[Che khi hien thi]
+mask -> web
+pentest[Pentest dinh ky] -> api
+~~~
+
+Giải thích sơ đồ: trình duyệt chỉ thấy bản đã che, bản đầy đủ chỉ được mở khóa trong một tình huống nghiệp vụ rõ ràng và có quyền rõ ràng. Mỗi thao tác xem hay xuất trường nhạy cảm đều ghi một dòng kiểm toán trước khi trả dữ liệu, nên dù người dùng có quyền hợp lệ thì việc họ xem vẫn truy vết được. Khóa nằm trong dịch vụ quản lý khóa riêng, ứng dụng chỉ xin mở khóa theo từng thao tác chứ không ôm khóa gốc trong cấu hình.
+
+~~~seq
+title: Nhân viên xem số căn cước của khách hàng
+actors: Staff | Web | API | Audit
+Staff -> Web: mo ho so khach K1
+Web -> API: xin ho so kem ly do nghiep vu
+API -> Audit: ghi log xem truong nhay cam
+API -> API: kiem tra vai tro va quan he phu trach
+API --> Web: tra ban da che mac dinh
+Staff -> Web: xin hien day du de doi chieu
+Web -> API: xac nhan ly do hien day du
+API --> Web: hien day du kem canh bao da ghi log
+~~~
+
+Điểm mấu chốt: xem bản đầy đủ là một hành động riêng tách với mở hồ sơ, bắt buộc có lý do nghiệp vụ và ghi log trước khi hiện. Đa số nhân viên chỉ nhìn bản đã che vẫn làm được việc hằng ngày, bản đầy đủ chỉ xuất hiện khi thật sự cần đối chiếu, và lần xuất hiện đó không bao giờ âm thầm.
+
+~~~java
+// Che dữ liệu khi hiển thị: giá trị đầy đủ chỉ rời máy chủ trong tình huống có ghi kiểm toán
+public String maskForDisplay(CustomerView view, Viewer viewer) {
+    // Mặc định mọi vai trò đều chỉ thấy phần che
+    String idNumber = maskMiddle(view.idNumber());
+    if (viewer.canViewSensitive() && view.hasBusinessReason()) {
+        // Ghi kiểm toán trước khi trả bản đầy đủ, không ghi sau vì lỗi giữa chừng sẽ mất dấu
+        audit.logSensitiveView(viewer.id(), view.customerId(), view.reason());
+        return view.idNumber();
+    }
+    return idNumber;
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh:** "Tôi làm hệ thống hư cấu tiếp nhận và lưu hồ sơ bảo hiểm cho khoảng 1,8 triệu khách hàng. Trường nhạy cảm gồm số căn cước, số điện thoại, email, thu nhập khai báo và thông tin tài khoản nhận quyền lợi. Chúng tôi phân loại dữ liệu ngay trong thiết kế: trường nào phục vụ định danh và chi trả thì lưu mã hóa từng cột, trường nào chỉ phục vụ hiển thị thì lưu dạng đã che từ đầu, nhật ký hệ thống cấm ghi nguyên giá trị nhạy cảm vào log ứng dụng."
+
+**Tầng 2 — kiến trúc:** "Năm lớp đi từ ngoài vào trong. Đường truyền dùng TLS cho mọi API. Cổng vào xác thực và kiểm tra vai trò ở máy chủ, đồng thời kiểm tra quyền trên từng hồ sơ cụ thể vì có vai trò xem được hồ sơ mình phụ trách chứ không phải toàn bộ. Trường nhạy cảm mã hóa từng cột bằng khóa dữ liệu riêng theo kiểu gói thư: khóa dữ liệu mã hóa nội dung từng hồ sơ, khóa đó được khóa gốc trong KMS giữ. DB và sao lưu vẫn mã hóa đĩa như lớp phụ. Giao diện nhận bản đã che, chỉ hiện đầy đủ khi có lý do nghiệp vụ và thao tác đó ghi kiểm toán."
+
+**Tầng 3 — vì sao mã hóa từng cột:** "Mã hóa đĩa của nhà cung cấp đám mây chỉ chống được trường hợp mất đĩa vật lý, nó mở khóa ngay khi ứng dụng đọc DB bằng tài khoản hợp lệ. Kẻ tấn công chiếm được tài khoản ứng dụng hoặc nhân viên lạm dụng quyền thì đọc thẳng bản rõ. Mã hóa từng cột khiến dữ liệu nhạy cảm vẫn là chữ rối trong DB, chỉ mở được trong đúng luồng nghiệp vụ có kiểm toán, và đổi khóa gốc theo kiểu gói thư không phải mã hóa lại 1,8 triệu hồ sơ."
+
+**Tầng 4 — sự cố truy vết:** "Có một lần hệ thống cảnh báo một tài khoản hỗ trợ xuất danh sách khách hàng lúc 2 giờ sáng, số lượng gấp mười lần mức trung bình của tài khoản đó. Vì nhật ký kiểm toán ghi cả lượt xem và xuất, chúng tôi truy được chính xác 42 hồ sơ đã xem bản đầy đủ trong ba đêm trước, đối chiếu với danh sách phân công ca thì chỉ một phần khớp việc thật. Ngay trong đêm đó quyền xuất hàng loạt của tài khoản bị khóa, phiên đăng nhập bị thu hồi, và rà soát xác định không có dữ liệu rời khỏi hệ thống qua kênh được ghi nhận. Từ đó ngưỡng xuất ban đêm và xuất vượt trung bình cá nhân đều thành cảnh báo tự động."
+
+**Tầng 5 — pentest và giả định:** "Pentest chạy trước mỗi đợt mở rộng lớn và sau thay đổi kiến trúc quan trọng, kịch bản diễn tập gồm đóng vai nhân viên nội bộ lạm quyền, đoán mã hồ sơ của người khác qua API, và chui vào trang quản trị bằng tài khoản yếu. Phát hiện nghiêm trọng thì quyết định lùi lịch theo mức độ lộ dữ liệu chứ không theo độ tiện của kế hoạch phát hành, và phải chứng minh dữ liệu đã lộ hay chưa bằng nhật ký chứ không bằng cảm giác."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu ứng dụng bị chiếm tài khoản DB hợp lệ?** Trường nhạy cảm vẫn là chữ rối vì mã hóa từng cột, khóa nằm trong KMS theo quyền riêng, kẻ tấn công không mở được hàng loạt nếu không đi qua luồng nghiệp vụ có kiểm toán.
+- **Nếu nhân viên có quyền nhưng lạm dụng xem hồ sơ người thân?** Kiểm tra quyền theo từng hồ sơ cộng nhật ký xem bản đầy đủ kèm lý do, rà soát định kỳ bằng truy vấn các lượt xem bất thường theo quan hệ.
+- **Nếu khóa bị nghi lộ?** Đổi khóa gốc là gói lại khóa dữ liệu, các hồ sơ nhạy cảm nhất được mã hóa lại bằng khóa dữ liệu mới theo đợt, còn nhật ký truy vết cho biết phạm vi hồ sơ nào đã mở trong thời gian nghi ngờ.
+- **Nếu đối tác tích hợp gửi dữ liệu nhạy cảm qua log hoặc tệp?** Hợp đồng tích hợp cấm trường nhạy cảm trong log, cổng tiếp nhận quét và từ chối bản ghi chứa mẫu số căn cước không đúng kênh, vi phạm có quy trình dừng luồng.
+
+### Lỗi hay gặp khi kể dự án
+
+- Chỉ nói HTTPS và mã hóa đĩa là đủ, không nghĩ tới kẻ tấn công dùng tài khoản hợp lệ của ứng dụng.
+- Che dữ liệu chỉ ở giao diện trình duyệt, gọi thẳng API là lấy được bản đầy đủ vì máy chủ không kiểm quyền.
+- Ghi số căn cước và thu nhập vào log ứng dụng để tiện gỡ lỗi, nhật ký thành kho rò rỉ thứ hai ngoài DB.
+- Audit log chỉ ghi lượt sửa, lượt xem và xuất dữ liệu nhạy cảm không có dấu vết nào để truy.
+- Ôm khóa mã hóa trong file cấu hình cùng mã nguồn, mất máy chủ là mất cả khóa mở toàn bộ trường nhạy cảm.
+
+### Checklist tự chuẩn bị dự án của bạn
+
+1. Dự án của bạn lưu những trường nào bị xếp vào dữ liệu định danh, trường nào không cần lưu mà bạn vẫn đang lưu?
+2. Mỗi trường nhạy cảm được mã hóa ở lớp nào, khóa nằm ở đâu và ai mở được khóa trong tình huống nào?
+3. Vai trò nào được xem bản đầy đủ, kiểm tra quyền nằm ở giao diện hay máy chủ, có kiểm theo từng hồ sơ không?
+4. Nhật ký kiểm toán của bạn ghi cả lượt xem và xuất dữ liệu nhạy cảm hay chỉ ghi lượt sửa?
+5. Log ứng dụng, thông báo lỗi và tệp xuất của bạn có vô tình chứa giá trị nhạy cảm nguyên bản không?
+6. Bạn đổi khóa gốc bằng cách nào mà không phải mã hóa lại toàn bộ dữ liệu, mất bao lâu?
+7. Lần pentest gần nhất tìm ra gì, phát hiện nghiêm trọng nhất được vá và kiểm chứng lại ra sao?
+8. Khi nghi rò rỉ lúc nửa đêm, bạn trả lời được câu hồ sơ nào đã bị xem bởi ai bằng truy vấn nào?
+
+> Senior tip: Câu bảo mật không kiểm tra bạn thuộc thuật ngữ mã hóa nào mà kiểm tra bạn có kể được lần truy vết một tài khoản lạm quyền bằng nhật ký xem dữ liệu hay không. Hệ thống ghi cả lượt xem nhạy cảm kèm lý do nghiệp vụ sẽ luôn khác một hệ thống bóng bẩy ở câu trả lời cho ra khi có biến.`,
+  follow: [
+    'Mã hóa từng cột bằng gói thư: khóa dữ liệu của từng hồ sơ được sinh và lưu thế nào, đổi khóa gốc mất bao lâu cho 1,8 triệu hồ sơ?',
+    'Nhân viên xem hồ sơ người thân: truy vấn rà soát của bạn bắt được hành vi đó bằng dấu hiệu nào ngoài giờ làm việc?',
+    'Pentest một tuần trước ra mắt tìm lỗ hổng nghiêm trọng: tiêu chí nào khiến bạn quyết định lùi lịch thay vì vá nóng?'
+  ],
+  tags: ['Đào sâu dự án', 'bảo mật', 'PII', 'mã hóa', 'KMS', 'audit log', 'RBAC', 'pentest']
+},
+{
+  id: 'scenario-242',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Kể cho tôi nghe sự cố production lớn nhất bạn từng xử lý. Bạn đóng vai trò gì, ra quyết định thế nào trong lúc hệ thống đang cháy và sau đó bạn ngăn nó lặp lại ra sao?',
+  a: `**Tóm tắt:** Sự cố lớn trả lời tốt theo khuôn post-mortem (bài mổ xẻ sau sự cố): bối cảnh và thiệt hại, mốc thời gian từng phút, quyết định của người chỉ huy sự cố trong lúc chưa có đủ thông tin, nguyên nhân gốc kèm yếu tố góp phần, và hành động ngăn lặp lại có người chịu trách nhiệm cùng hạn chót. Điểm chốt là vai trò incident commander (người chỉ huy sự cố, như đội trưởng hiện trường vụ cháy): việc của họ không phải tự tay gỡ lỗi nhanh nhất mà là phân công điều tra, quyết định đánh đổi giữa vá ngay và quay lui, giữ kênh thông tin rõ ràng cho cả team lẫn người dùng.
+
+Thuật ngữ dùng trong câu này: **incident commander** là người chỉ huy một sự cố, chịu trách nhiệm phối hợp và ra quyết định trong lúc mọi người cùng xử lý; **post-mortem** là buổi mổ xẻ sau sự cố để tìm nguyên nhân và ngăn lặp lại, nguyên tắc là không đổ lỗi cá nhân; **SEV1** là mức nghiêm trọng cao nhất, hệ thống ngừng phục vụ trọng yếu; **SLO/SLA** là cam kết mức độ khả dụng, ví dụ 99,9 phần trăm thời gian được dùng không hỏng phải đạt trong tháng; **rollback** là quay lại phiên bản hoặc cấu hình trước khi xảy ra sự cố; **feature flag** là công tắc tính năng từ xa để tắt một đường mới mà không cần phát hành lại; **backlog** là lượng việc dồn đọng, sự cố xong vẫn cần thời gian xử lý nốt phần dồn; **MTTR** là thời gian trung bình từ lúc sự cố xảy ra đến khi phục vụ trở lại bình thường.
+
+### Interviewer đào theo 5 tầng
+
+| Tầng | Câu interviewer hỏi | Họ muốn nghe gì | Câu trả lời yếu bị trừ điểm vì sao |
+|---|---|---|---|
+| 1. Bối cảnh và thiệt hại | Sự cố lúc mấy giờ, ảnh hưởng bao nhiêu người dùng và doanh thu trong bao lâu? | Số liệu cứng: thời gian bắt đầu phát hiện, tỉ lệ lỗi, số đơn bị ảnh hưởng, khi nào khôi phục | Kể chung chung "hệ thống sập vài tiếng" là không có mốc sự cố nào để kiểm chứng vai trò |
+| 2. Kiến trúc và luồng xử lý | Lúc đó bạn điều tra theo hướng nào trước, thông tin nào dẫn tới quyết định? | Đọc biểu đồ và nhật ký theo thứ tự, tách việc điều tra với việc giảm thiệt hại | Đáp "mở code ra đọc" là chưa có quy trình xử lý sự cố |
+| 3. Vì sao ra quyết định đó | Vì sao chọn quay lui thay vì vá nóng tại chỗ, đánh đổi là gì? | Ưu tiên dừng thiệt hại trước, rollback là đường đã kiểm chứng; vá nóng khi chưa hiểu nguyên nhân dễ cháy tiếp | Đáp "debug đến cùng trên production" là đánh cược bằng tiền của hệ thống |
+| 4. Sự cố và phối hợp | Ai làm gì trong lúc bạn chỉ huy, thông tin ra bên ngoài đi qua kênh nào? | Phân vai điều tra, xử lý, ghi mốc thời gian và truyền thông, cập nhật định kỳ có nhịp | Đáp "cả team cùng xông vào sửa" là không có chỉ huy, dễ loạn và khó truy mốc |
+| 5. Giả định sau sự cố | Post-mortem kết luận gì, hành động nào đã xong và đo được bằng gì? | Yếu tố góp phần nhiều lớp, hành động có chủ sở hữu và hạn chót, kiểm chứng bằng diễn tập | Đáp "rút kinh nghiệm cẩn thận hơn" là câu kết luận vô dụng nhất trong post-mortem |
+
+### Kiến trúc mẫu
+
+~~~flow
+title: Luồng xử lý một sự cố lớn
+dir: TB
+alert[Cảnh báo tự động] -> declare[Tuyên bố sự cố]
+declare -> ic[Chỉ huy sự cố]
+ic -> comm[Truyền thông định kỳ]
+ic -> inv[Nhóm điều tra]
+ic -> fix[Nhóm giảm thiệt hại]
+inv -> root[Nguyên nhân gốc]
+fix -> roll[Quay lui hoặc tắt cờ]
+roll -> verify[Kiểm chứng phục vụ]
+verify -> backlog[Xử lý dồn đọng]
+backlog -> post[Post-mortem trong 48 gio]
+~~~
+
+Giải thích sơ đồ: hai nhóm chạy song song nhưng tách bạch nhiệm vụ. Nhóm giảm thiệt hại làm mọi thứ để người dùng dùng lại được, thường là quay lui hoặc tắt tính năng mới. Nhóm điều tra tìm nguyên nhân nhưng không tự ý thay đổi hệ thống lúc đang cháy. Chỉ huy sự cố giữ nhịp truyền thông ra ngoài theo mốc cố định để quản lý và khách hàng không phải đi hỏi từng người trong kênh kỹ thuật.
+
+~~~seq
+title: 47 phút chỉ huy một sự cố SEV1
+actors: Alert | IC | Investigator | Ops
+Alert -> IC: ti le loi don hang len 38 phan tram
+IC -> IC: tuyen bo SEV1, dong bang deploy
+IC -> Investigator: kiem tra thay doi gan nhat va log
+IC -> Ops: chuan bi quay lui ban 19_42
+Investigator --> IC: ban moi ro ket noi DB, chua dong
+IC -> Ops: quay lui ngay, khong cho doi dieu tra
+IC --> Alert: cap nhat cong khai sau 15 phut
+Ops --> IC: ti le loi ve duoi 1 phan tram
+~~~
+
+Điểm mấu chốt của luồng này là thứ tự câu hỏi của chỉ huy: trước tiên hỏi có đường lui đã kiểm chứng nào không, rồi mới hỏi nguyên nhân là gì. Quay lui khi chưa hiểu hết nguyên nhân nghe như bỏ cuộc, nhưng trong lúc hệ thống cháy nó dừng thiệt hại bằng một hành động đã được thử, còn vá nóng một đoạn code chưa hiểu hết là tạo ra sự cố thứ hai ngay trên sự cố thứ nhất.
+
+~~~java
+// Mẫu ghi mốc sự cố: post-mortem chỉ đáng tin khi mốc thời gian được ghi lúc đang xử lý
+public void timeline(Incident incident, String note) {
+    incident.appendTimeline(Instant.now(), currentActor(), note);
+    // Mỗi quyết định ghi kèm người quyết và lý do tại thời điểm đó,
+    // không ghi lại sau này theo trí nhớ vì khi đó ai cũng biết đáp án.
+}
+~~~
+
+### Trả lời mẫu từng tầng
+
+**Tầng 1 — bối cảnh và thiệt hại:** "Tôi từng chỉ huy một sự cố hư cấu vào tối thứ Sáu đợt khuyến mãi lớn của sàn thương mại điện tử. Lúc 19 giờ 48 phút, hệ thống cảnh báo tỉ lệ lỗi đặt hàng tăng từ mức nền 0,3 phần trăm lên 38 phần trăm trong ba phút, p99 từ 400 mili giây lên 9 giây. Sự cố kéo dài 47 phút tính đến khi tỉ lệ lỗi về dưới 1 phần trăm, khoảng 126.000 lượt đặt hàng bị treo ở trạng thái chờ xác nhận, ước tính thiệt hại doanh thu cơ hội khoảng 4,2 tỷ đồng vì khách bỏ giỏ chuyển sang đối thủ trong giờ vàng."
+
+**Tầng 2 — tuyên bố và điều tra:** "Điều đầu tiên tôi làm với vai trò chỉ huy không phải mở code mà là tuyên bố SEV1 trong kênh sự cố, đóng băng mọi đợt phát hành và chỉ định ba vai: điều tra nguyên nhân, giảm thiệt hại, ghi mốc thời gian và truyền thông. Nhóm điều tra kiểm tra thay đổi gần nhất trước tiên và tìm thấy bản phát hành 19 giờ 42 phút thêm đường đọc báo cáo mới. Nhật ký cho thấy các kết nối tới DB không được trả về khi đọc kết quả lớn, danh sách kết nối của dịch vụ đơn hàng cạn dần tới hết, giống một vòi nước bị ai đó mở chảy liên tục vào bể chứa cho tới khi bể tràn."
+
+**Tầng 3 — quyết định quay lui:** "Trong lúc điều tra chưa chắc chắn thì nhóm giảm thiệt hại đã sẵn sàng bản quay lui. Tôi quyết định quay lui ngay khi xác nhận danh sách kết nối cạn tới mức bão hòa, không chờ tìm được dòng code lỗi chính xác, vì mỗi phút chờ thêm là hàng nghìn đơn treo nữa. Đây là đánh đổi có ý thức: quay lui bỏ luôn cả phần tính năng mới đúng đắn của đợt phát hành, nhưng đổi lại hệ thống về trạng thái đã chạy ổn cả tuần. Tỉ lệ lỗi giảm xuống dưới 1 phần trăm sau 6 phút quay lui, và phần đơn dồn đọng được xử lý bù theo từng lô 5.000 đơn trong khoảng một giờ tiếp theo, không xử lý ồ ạt để hệ thống khỏi quá tải lần hai."
+
+**Tầng 4 — truyền thông:** "Trang trạng thái được cập nhật mỗi 15 phút theo mẫu cố định: đang xảy ra gì, đã làm gì, lần cập nhật tiếp theo lúc nào, thay vì chỉ viết đã khắc phục xong. Nhờ vậy bộ phận chăm sóc khách hàng có câu trả lời đồng nhất và không phải nhận hàng trăm câu hỏi lẻ. Quyết định này thuộc trách nhiệm chỉ huy sự cố, dù nó không sửa nổi một dòng code nào, vì hoảng loạn thông tin trong giờ vàng gây thiệt hại gần bằng chính sự cố kỹ thuật."
+
+**Tầng 5 — post-mortem và ngăn lặp:** "Buổi mổ xẻ diễn ra trong 48 giờ với nguyên tắc không đổ lỗi người viết code, vì yếu tố góp phần nằm ở nhiều lớp: đoạn code mới không đóng tài nguyên khi đọc kết quả lớn, bài kiểm thử tải không bao phủ đường báo cáo mới, cảnh báo danh sách kết nối đặt ngưỡng quá cao nên chỉ phát hiện khi đã cạn, và quy trình phát hành tối thứ Sáu đợt khuyến mãi không có bước kiểm tra khói riêng cho tính năng mới. Hành động khắc phục có chủ sở hữu và hạn chót: tự động phát hiện rò rỉ kết nối bằng một bài kiểm tra tải bắt buộc cho mọi truy vấn đọc lớn, hạ ngưỡng cảnh báo kết nối xuống 70 phần trăm kèm cảnh báo theo tốc độ cạn, và cấm phát hành tính năng mới vào tối thứ Sáu trong đợt lớn nếu chưa có đường quay lui đã diễn tập. Ba tháng sau, diễn tập sự cố quay lui được chấm giờ và đạt dưới 8 phút."
+
+### Câu hỏi "nếu…thì sao"
+
+- **Nếu quay lui cũng không giảm lỗi?** Khi đó nguyên nhân không nằm ở bản phát hành, chỉ huy chuyển hướng sang hạ tầng và đối tác bên ngoài, đồng thời giữ đóng băng phát hành và mở rộng truyền thông thay vì quay lui mù lần hai.
+- **Nếu sự cố xảy ra lúc không có người trực?** Cảnh báo tự động phải kèm người trực theo lịch thay phiên và quy trình tuyên bố sự cố trong sổ tay vận hành, vì sự cố khó nhất là sự cố không ai dám nhận chỉ huy.
+- **Nếu điều tra phát hiện lỗi ở dữ liệu đã ghi sai trong thời gian sự cố?** Khôi phục bằng nhật ký thay đổi và bản sao tại thời điểm trước sự cố cho phạm vi bị ảnh hưởng, tính lại trạng thái đơn theo từng lô rồi đối chiếu tiền với cổng thanh toán trước khi thông báo xong.
+- **Nếu sau post-mortem một hành động không ai làm?** Hành động không tên người và không hạn chót thì coi như chưa tồn tại; chỉ huy sự cố bàn giao danh sách hành động cho người quản lý hệ thống theo dõi trong cuộc họp vận hành hằng tuần tới khi đóng.
+
+### Lỗi hay gặp khi kể dự án
+
+- Kể sự cố như anh hùng một mình sửa code, không có chỉ huy, không có phân vai, không có mốc thời gian nào.
+- Nhảy thẳng tới kết luận nguyên nhân rồi biện minh bằng một lỗi duy nhất, bỏ qua yếu tố góp phần ở kiểm thử và cảnh báo.
+- Vá nóng trên production lúc chưa hiểu nguyên nhân, tạo sự cố thứ hai chồng lên sự cố thứ nhất.
+- Post-mortem kết bằng rút kinh nghiệm chung chung, không có chủ sở hữu, không hạn chót, không kiểm chứng.
+- Đổ lỗi người viết đoạn code gây lỗi khiến cả team giấu lỗi trong các sự cố sau, post-mortem mất tác dụng.
+
+### Checklist tự chuẩn bị sự cố lớn của dự án bạn
+
+1. Sự cố lớn nhất bạn từng tham gia xảy ra lúc nào, tỉ lệ lỗi và số người dùng ảnh hưởng là bao nhiêu?
+2. Ai tuyên bố sự cố, bạn đóng vai trò gì, mốc thời gian phát hiện đến khôi phục là bao lâu?
+3. Thay đổi gần nhất trước sự cố là gì, bằng chứng nào nối thay đổi đó với triệu chứng?
+4. Bạn chọn quay lui, tắt cờ hay vá nóng, đánh đổi của lựa chọn đó lúc đó được cân nhắc thế nào?
+5. Thông tin ra bên ngoài được cập nhật theo nhịp nào và ai chịu trách nhiệm viết?
+6. Phần việc dồn đọng sau sự cố xử lý ra sao để không tạo quá tải lần hai?
+7. Post-mortem của bạn liệt kê mấy yếu tố góp phần, hành động nào có người chịu trách nhiệm và hạn chót?
+8. Sau sự cố, bạn đo hiệu quả ngăn lặp bằng diễn tập hay chỉ số vận hành nào trong ba tháng tiếp theo?
+
+> Senior tip: Khi người phỏng vấn lead hỏi sự cố lớn nhất, họ không tìm một anh hùng gỡ lỗi mà tìm một chỉ huy biết dừng thiệt hại trước khi hiểu hết nguyên nhân và biết biến bài học thành hành động có tên người. Kể được câu quay lui lúc 19 giờ 54 phút khi điều tra còn dở, kèm post-mortem không đổ lỗi cá nhân, là cách nhanh nhất phân biệt lead thật với senior giỏi code.`,
+  follow: [
+    'Quay lui sau 6 phút giảm tỉ lệ lỗi: bạn xác nhận quay lui thành công bằng chỉ số nào trước khi tuyên bố giảm thiệt hại?',
+    'Yếu tố góp phần gồm cảnh báo đặt ngưỡng quá cao: ngưỡng 70 phần trăm kèm tốc độ cạn được đo bằng biểu đồ nào trong đợt diễn tập sau đó?',
+    'Chỉ huy sự cố và người quản lý trực tiếp bất đồng về việc lùi lịch phát hành tối thứ Sáu: bạn xử lý xung đột đó trong kênh sự cố thế nào?'
+  ],
+  tags: ['Đào sâu dự án', 'sự cố production', 'post-mortem', 'incident commander', 'rollback', 'SEV1', 'lead']
 }
 );
