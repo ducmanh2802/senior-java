@@ -4125,6 +4125,20 @@ Lỗi hay gặp: dùng {{now.isAfter(expiresAt)}} (bỏ sót biên bằng nhau),
 
 Tổng cộng N+1 truy vấn thay vì 1-2 truy vấn (dùng join hoặc batch fetch). Với 100 đơn hàng là 101 truy vấn; với 10.000 đơn là 10.001 — độ trễ tăng tuyến tính, dễ gây nghẽn trên production.
 
+~~~flow
+title: N+1 query: 101 truy vấn so với 2 truy vấn
+dir: TB
+svc[Service tạo báo cáo đơn hàng] -> ids[Lấy danh sách N đơn hàng]
+ids -> dec{Cách lấy tên khách hàng?}
+dec -> naive[N truy vấn: mỗi đơn 1 truy vấn]: vòng lặp
+dec -> batch[1 truy vấn batch cho cả danh sách]: batch
+naive -> tot1[Tổng với N = 100: 101 truy vấn]
+batch -> tot2[Tổng với N = 100: 2 truy vấn]
+tot1 -> slow((Chậm tuyến tính, dễ timeout))
+tot2 -> fast((Nhanh, chỉ 2 truy vấn))
+~~~
+Cách naive vẫn cho kết quả đúng nhưng số truy vấn phình theo N; batch giữ tổng ở mức 2.
+
 Ví dụ code gây N+1 (mô phỏng bằng Java thuần):
 
 ~~~java
@@ -4491,6 +4505,16 @@ Một hệ thống có nhiều tầng: controller (nhận HTTP), service (logic 
 | Đỉnh | End-to-end test | Chạy toàn bộ app qua HTTP thật | Rất ít | Vài giây |
 
 Nguyên tắc: **càng lên cao càng ít test**. Logic nghiệp vụ thuần (tính phí, tính thuế, kiểm tra điều kiện) nên nằm ở đáy — viết unit test rẻ và nhanh. Chỉ những thứ **chỉ sai khi có hạ tầng thật** (SQL, transaction, JSON binding, security filter) mới cần slice hoặc e2e test. Một sai lầm phổ biến là viết 500 test e2e chậm chạp thay vì 5000 unit test nhanh: CI thành 40 phút và ai cũng ngại chạy.
+
+~~~flow
+title: Chọn tầng test theo câu hỏi cần trả lời
+dir: TB
+ask{Chỉ kiểm tra logic thuần?} -> unit[Unit test ở đáy: rất nhiều, rất nhanh]: có
+ask -> q2{Cần phối hợp cả app thật?}: không
+q2 -> slice[Slice test ở giữa: vài trăm ms]: không
+q2 -> e2e[E2E ở đỉnh: rất ít, vài giây]: có
+~~~
+Đáy tháp đặt phần lớn test; chỉ tốn kém ở tầng cao cho thứ thật sự cần hạ tầng.
 
 ### Ba annotation cần phân biệt
 Spring Boot 3 cung cấp các "slice test" — mỗi annotation chỉ nạp một phần context:
@@ -4928,6 +4952,19 @@ Sau đó test khẳng định {{calls.size() == 1}} và {{calls.get(0).equals("A
 
 Một quy tắc thực dụng: **mock ở biên của hệ thống, fake ở biên của tầng, còn logic thuần thì không cần double nào**. Nếu một class cần mock 6 dependency, vấn đề không nằm ở test mà ở thiết kế class đang ôm quá nhiều trách nhiệm.
 
+~~~flow
+title: Chọn test double theo vai trò collaborator
+dir: TB
+start[Nhìn collaborator cần thay] -> st{Cần lưu và đọc lại có trạng thái?}
+st -> fake[Fake: cài đặt đơn giản trong bộ nhớ]: có
+st -> in{Chỉ cần cấp dữ liệu vào?}: không
+in -> stub[Stub: trả giá trị cố định]: có
+in -> fx{Tác dụng phụ khó thấy qua state?}: không
+fx -> spy[Spy/mock: ghi hoặc kỳ vọng lời gọi]: có
+fx -> real[Tạo object thật, không double]: không
+~~~
+Hỏi theo thứ tự này tránh mặc định mock mọi thứ: fake cho repo, stub cho dữ liệu vào, mock/spy chỉ ở biên có tác dụng phụ.
+
 ### Bẫy production hay gặp
 - **Mock trả giá trị "rỗng" theo mặc định**: method chưa stub trên mock Mockito trả {{null}} cho object thường, 0/false cho kiểu nguyên thuỷ, collection rỗng và {{Optional.empty()}} — nên test có thể "xanh" vì đi nhầm nhánh "không tìm thấy", hoặc đỏ vì {{NullPointerException}} khó hiểu. Dùng {{@ExtendWith(MockitoExtension.class)}}: chế độ strict stubs mặc định báo {{UnnecessaryStubbingException}} khi có stub không được dùng tới, giúp phát hiện stub sai tham số.
 - **Verify quá chặt**: {{verify(repo, times(2)).save(any())}} làm test đỏ khi refactor sang {{saveAll}}. Ưu tiên state verification khi có thể.
@@ -5294,6 +5331,15 @@ Quy tắc thực dụng:
 
 ### Biên thời gian: sai một giây là sai hợp đồng
 Hãy định nghĩa rõ "quá hạn" là **trước** hay **tại** thời điểm dueDate. Nếu dùng {{isBefore}}, tại đúng mốc dueDate phí vẫn là 0. Test phải phủ ba điểm: trước dueDate một chút, đúng dueDate, sau dueDate một chút. Đây là những case mà test dựa vào {{now}} gần như không thể viết ổn định.
+
+~~~flow
+title: Các mốc biên quanh dueDate của phí trễ hạn
+dir: TB
+b1[1 giây trước dueDate: phí 0] -> b2[Đúng dueDate: phí vẫn 0]
+b2 -> b3[1 giây sau dueDate: phí 1 ngày]
+b3 -> b4[1 ngày 1 giây sau: phí 2 ngày]
+~~~
+Chỉ đổi now bằng Clock.fixed là phủ được cả bốn mốc trong vài mili giây, không cần chờ đồng hồ thật.
 
 ~~~java
 // trong test
@@ -6915,6 +6961,19 @@ long daysRemaining(LocalDate start, int months) {
 ### Múi giờ kinh doanh quyết định "hôm nay"
 Cùng một khoảnh khắc {{2026-02-28T20:00:00Z}}:
 - Ở UTC+7 (Hà Nội) là 03:00 ngày 1/3 → "hôm nay" là 1/3.
+
+~~~flow
+title: Một Instant, hai múi giờ, hai ngày lịch
+dir: TB
+inst((2026-02-28T20:00:00Z)) -> hn[Asia/Ho_Chi_Minh (UTC+7)]
+inst -> utc[UTC]
+hn -> d1[03:00 ngày 1/3: hôm nay là 1/3]
+utc -> d2[20:00 ngày 28/2: hôm nay là 28/2]
+d1 -> inK((Đã vào kỳ từ 1/3))
+d2 -> outK((Chưa vào kỳ))
+~~~
+Clock mang múi giờ kinh doanh quyết định LocalDate.now(clock) rơi vào ngày nào; đổi ZoneId là đổi kết quả.
+
 - Ở UTC là 20:00 ngày 28/2 → "hôm nay" là 28/2.
 
 Nếu kỳ bắt đầu 1/3, người Hà Nội đã ở trong kỳ, người theo UTC thì chưa. Vì vậy clock phải mang đúng {{ZoneId}} kinh doanh. Test cố định cả hai để chứng minh: cùng một {{Instant}}, hai {{ZoneId}} cho hai kết quả khác nhau — và đó là hành vi đúng, không phải bug.
@@ -7160,6 +7219,18 @@ Test phải chứng minh điều đó. Nếu chỉ mock repository bằng Mockit
 
 ### Fake Unit of Work: rollback bằng snapshot
 Ý tưởng: fake giữ **cùng một map tồn kho** với fake repository. Khi {{begin}}, nó sao chép map ra một snapshot. Khi {{rollback}}, nó xoá map hiện tại rồi đổ snapshot trở lại.
+
+~~~seq
+title: Thanh toán lỗi: rollback tồn kho, không gửi thông báo
+actors: Service | Fake kho | Payment | Notifier
+Service -> Fake kho: begin, chụp snapshot tồn kho
+Service -> Fake kho: trừ tồn kho
+Service -> Payment: charge tiền khách
+Payment --> Service: ném PaymentDeclinedException
+Service -> Fake kho: rollback về snapshot
+note Service..Notifier: nhánh lỗi không gọi notifier
+~~~
+Test khẳng định tồn kho quay về đúng số cũ (state) và notifier không được gọi (interaction).
 
 ~~~java
 interface UnitOfWork {
@@ -7968,6 +8039,15 @@ class RecordingNotifier implements Notifier {
 
 ### Cơ chế hoạt động của spy
 Spy là test double thực thi thật method nhưng ghi lại mỗi lời gọi vào bộ nhớ trong. Khi service gọi notify, spy nhận tham số, lưu vào danh sách, rồi test sau đó duyệt danh sách để khẳng định. Mỗi lần gọi tạo một bản ghi mới, nên có thể kiểm tra thứ tự gọi và tham số của mỗi lần. Spy không chặn thực thi như mock, nên code bên trong vẫn chạy bình thường, chỉ có thêm hành vi ghi nhật ký.
+
+~~~seq
+title: Spy ghi lời gọi, test kiểm tra sau khi chạy
+actors: Service | Spy notifier | Test
+Service -> Spy notifier: notify(người nhận, số tiền)
+Spy notifier -> Spy notifier: ghi tham số vào danh sách
+Test -> Spy notifier: đọc danh sách đã ghi
+~~~
+Spy chạy thật method và chỉ thêm ghi nhật ký; test đọc lại danh sách để khẳng định người nhận và số tiền.
 
 ### So sánh spy, mock và stub
 | Loại | Ghi nhận lời gọi | Thiết lập kỳ vọng trước | Thực thi thật |
