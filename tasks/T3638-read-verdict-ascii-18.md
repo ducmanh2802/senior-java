@@ -28,3 +28,6 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- Đã duyệt 6 dòng đề xuất: approve 4 (testing-087, autotest-015, autotest-024, remote-016), fix 2 (devops-265 bổ sung hai tập ảnh hưởng tường minh; autotest-002 đưa mũi tên kết quả về test để assert nằm trong test code), reject 0.
+- `node scripts/readability/check.js logs/readability/out/ascii-18.verdict.json` → OK (6 dòng hợp lệ). Áp thử lên HEAD (`--target head`, thư mục tạm): 6 applied, 0 failed; `node --check` trên 4 file bản sao đều OK.
+- `node scripts/validate.js` → OK — không có lỗi (chỉ cảnh báo cũ về index/path không liên quan).
