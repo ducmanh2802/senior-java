@@ -7406,6 +7406,26 @@ Khi breaker vừa mở xong và chuyển half-open, nếu cho phép tất cả t
 
 ### Luồng probe
 
+~~~flow
+title: Circuit breaker half-open probe flow
+dir: TB
+client((Client)) -> breaker[Circuit Breaker]
+breaker -> state{Trạng thái?}
+state -> open[OPEN: fail fast]: open
+state -> half[HALF_OPEN: cho probe]: half-open
+state -> closed[CLOSED: cho tất cả]: closed
+half -> permit{Cho phép probe?}
+permit -> probe[Probe]: còn permit
+half -> reject[Fallback như OPEN]: hết permit
+probe -> result{Kết quả}
+result -> success[success++]: thành công
+result -> fail[OPEN ngay]: thất bại
+success -> enough{Đủ permits?}
+enough -> close[CLOSED, reset]: đủ
+enough -> wait[Chờ probe tiếp]: chưa đủ
+~~~
+Sơ đồ minh hoạ luồng probe trong half-open: chỉ cho vài probe, thất bại ngay mở lại, thành công đủ thì đóng.
+
 1. Breaker chuyển từ open sang half-open sau reset timeout (waitDurationInOpenState).
 2. Cho phép tối đa {{halfOpenPermits}} (permittedNumberOfCallsInHalfOpenState) lời gọi probe.
 3. Nếu probe thành công: tăng counter thành công; đủ permits → chuyển closed, reset mọi counter.
@@ -7599,6 +7619,23 @@ Hash payload đã chuẩn hóa (sắp xếp khóa) để cùng nội dung cho c�
 Key lưu có thời hạn (24h–7 ngày). Sau TTL bị xóa → request lặp muộn coi như mới → xử lý lại (phantom duplicate). Đây là trade-off chấp nhận được: retry sau nhiều ngày rất hiếm, và downstream (payment gateway) cũng phải idempotent theo transaction id. TTL không nên quá ngắn (dưới p99 latency của business logic + network) vì sẽ gây phantom duplicate không cần thiết; cũng không nên quá dài (trên 7 ngày) vì tốn bộ nhớ store. Clock giả trong test cho phép tiến thời gian tức thì để kiểm tra TTL expiry mà không cần {{Thread.sleep}}.
 
 ### Lock phân tán
+
+~~~flow
+title: DB unique hoặc Redis SETNX để dedup
+dir: TB
+req[Request trùng key] -> choice{Cơ chế dedup?}
+choice -> db[DB: INSERT với unique index]: DB
+choice -> redis[Redis: SET NX kèm TTL]: Redis
+db -> dbres{Kết quả INSERT?}
+dbres -> run1[Thắng: chạy business]: thành công
+dbres -> lose1[Thua: DuplicateKey, trả 409]: trùng khóa
+redis -> rres{Kết quả SET NX?}
+rres -> run2[Thắng: chạy business]: đặt khóa thành công
+rres -> lose2[Thua: khóa đã có, trả 409]: trùng khóa
+run1 -> done1[Complete và đặt DONE]
+run2 -> done2[Complete và đặt DONE]
+~~~
+Hai cách là lựa chọn thay thế, không dùng cùng lúc: DB dùng unique index trên khóa đã scope để chỉ một INSERT thắng; Redis dùng SET NX kèm TTL để chỉ một request đặt được khóa giữa các pod. Request thua trả 409, không chạy business.
 
 In-memory ConcurrentHashMap chỉ hoạt động single pod. Production dùng DB unique constraint trên key ({{INSERT ... ON CONFLICT}}) hoặc Redis SETNX với TTL để dedup giữa nhiều pod. Với DB, unique index trên {{(tenant, endpoint, key)}} đảm bảo chỉ một request thắng; với Redis, {{SET key value NX EX ttl}} thực hiện atomic check-and-set. Cả hai cách đều giải quyết in-flight dedup ở mức cluster: chỉ một pod xử lý, các pod khác nhận lỗi conflict/409.
 
@@ -8041,6 +8078,25 @@ Vì thế store chỉ có hai trạng thái lưu: PENDING (đang chạy) và DON
 | không có | RUN | chạy business (charge), rồi complete lưu kết quả |
 | PENDING | IN_PROGRESS | trả 409, không chạy business |
 | DONE | REPLAY | trả đúng body đã lưu (approve hoặc decline) |
+
+~~~flow
+title: Máy trạng thái idempotency cho payment
+dir: TB
+start((Request)) -> lookup[Tra store theo account và key]
+lookup -> has{Đã có entry?}
+has -> pend[PENDING và RUN]: chưa
+has -> exist[Đã có entry]: đã có
+exist -> fp{Khớp fingerprint?}
+fp -> conflict[422 CONFLICT]: khác
+fp -> status{Trạng thái?}: khớp
+status -> prog[409 IN_PROGRESS]: PENDING
+status -> replay[REPLAY body đã lưu]: DONE
+pend -> biz[Chạy business]
+biz -> comp[Complete và đặt DONE]
+comp -> ret[Trả kết quả cho client]
+~~~
+Máy trạng thái của payment chỉ có PENDING (đang chạy) và DONE (kết quả cuối, kể cả từ chối). Cùng key khác fingerprint trả 422; đang PENDING trả 409; đã DONE thì REPLAY đúng body đã lưu, không charge lại.
+
 | khác fingerprint | CONFLICT | 422, không dùng lại kết quả, không ghi đè |
 
 ### Cơ chế từng bước
@@ -8276,6 +8332,21 @@ Breaker production cho phép cấu hình hai ngưỡng **độc lập**:
 Hai ngưỡng failure rate và slow-call rate được đánh giá **song song** trong CLOSED state. Bất kỳ ngưỡng nào vượt → mở mạch. Điều này bắt được trường hợp failure rate = 0% nhưng user vẫn bị timeout do latency cao.
 
 ### Cơ chế bucket ring buffer chi tiết
+
+~~~flow
+title: Ring buffer 10 bucket và hai ngưỡng lỗi
+dir: TB
+now((now = 10s)) -> idx[index = (now / 1000) % 10]
+idx -> bucket0[Bucket 0: reset về 0]
+bucket0 -> write[Ghi kết quả vào bucket 0]
+write -> agg[Tổng hợp cả 10 bucket]
+agg -> min{totalCalls đủ minimumCalls?}
+min -> stay[Giữ CLOSED]: chưa đủ
+min -> rates{Vượt failureRate hoặc slowRate?}: đủ
+rates -> open[OPEN]: có vượt ngưỡng
+rates -> stay: không vượt ngưỡng
+~~~
+Mảng gồm 10 bucket cho cửa sổ 10 giây: index = (now / 1000) % 10. Khi vòng quay về bucket cũ, reset bucket đó về 0 trong O(1) rồi ghi tiếp, không cần duyệt từng request. Chỉ mở mạch khi đã đủ minimumCalls và failureRate hoặc slowRate vượt ngưỡng.
 
 1. **Cấu trúc bucket**: mỗi bucket = 1 giây, chứa 3 counter {{long}}: {{success}}, {{failure}}, {{slow}} + field {{second}} (giây epoch) để phát hiện xoay vòng.
 2. **currentBucketIndex**: {{(clock.now() / 1000) % windowSeconds}}.
@@ -8730,6 +8801,25 @@ Khi client gọi API thanh toán và mạng gián đoạn, client không biết 
 Idempotency key giải quyết: client sinh một idempotency key duy nhất cho mỗi lệnh ghi (ví dụ {{pay-abc-123}}). Server lưu kết quả theo key. Request lặp cùng key và cùng nội dung -> trả cùng kết quả đã lưu, không chạy lại business. Request cùng key nhưng nội dung khác -> từ chối (422 CONFLICT) vì client dùng nhầm key.
 
 ### Store và ba trạng thái
+
+~~~flow
+title: PENDING có TTL, DONE giữ vĩnh viễn
+dir: TB
+lookup[begin: tra store theo scope] -> has{Đã có entry?}
+has -> pend[PENDING và RUN]: chưa
+has -> ttl{PENDING đã hết TTL?}: đã có
+ttl -> expire[Xóa entry và RUN mới]: hết hạn
+ttl -> fp{Khớp fingerprint?}: chưa hết hạn
+fp -> conflict[422 CONFLICT]: khác
+fp -> status{Trạng thái?}: khớp
+status -> prog[409 IN_PROGRESS]: PENDING
+status -> replay[REPLAY body đã lưu]: DONE
+pend -> biz[Chạy business]
+expire -> biz
+biz -> done[Complete và đặt DONE]
+~~~
+PENDING có TTL: hết hạn thì xóa entry và cho RUN mới để xử lý phantom khi process chết giữa chừng. DONE không hết hạn, giữ vĩnh viễn để REPLAY đúng body đã lưu. Cùng key khác fingerprint trả 422.
+
 Mỗi entry lưu theo scope {{(accountId, endpoint, key)}}:
 - fingerprint: hash của nội dung payload, dùng để phát hiện client dùng lại key cho nội dung khác.
 - status: PENDING (đang xử lý) hoặc DONE (hoàn thành, đã có kết quả).
@@ -8962,6 +9052,28 @@ Bulkhead (vách ngăn tàu) giới hạn số thread/connection dùng cho một 
 - số fallback được dùng
 
 ### Cơ chế từng bước
+
+~~~flow
+title: Retry, breaker và bulkhead phối hợp
+dir: TB
+client((Client)) -> breaker{Breaker đang CLOSED?}
+breaker -> fb[Fallback: stale, degraded, 503]: không
+breaker -> bulk{Bulkhead còn permit?}: CLOSED
+bulk -> reject[Fast reject]: hết permit
+bulk -> call[Gọi downstream]: còn permit
+call -> res{Kết quả?}
+res -> ok[Ghi success]: thành công
+res -> rec[Ghi failure]: lỗi
+rec -> thresh{Đủ ngưỡng mở breaker?}
+thresh -> open[OPEN và fail fast]: đủ
+thresh -> retry{Transient và còn lượt?}
+retry -> backoff[Backoff + jitter]: còn lượt
+backoff -> call
+retry -> err[Trả lỗi gốc]: hết lượt
+open -> fb
+~~~
+Ba lớp phối hợp: breaker quyết định có gọi hay không, bulkhead quyết định còn permit hay không. Retry chỉ khi breaker vẫn CLOSED, lỗi là transient và còn lượt, kèm backoff và jitter; breaker OPEN thì vào fallback, không retry nữa. HALF_OPEN chỉ cho vài probe thử qua breaker.
+
 1. **Client gọi service downstream qua breaker**: breaker ở trạng thái Closed (đóng) cho phép gọi, đồng thời đếm số lỗi trong cửa sổ thời gian gần đây. Vì sao đếm? Để biết downstream đang khỏe hay yếu thay vì chỉ nhìn một lần lỗi.
 2. **Downstream trả lỗi liên tiếp đủ ngưỡng**: breaker chuyển sang Open (mở), ghi thời điểm mở. Các request sau bị từ chối ngay (fail fast) và nhận fallback, không gọi downstream — giải phóng thread, cho downstream thời gian hồi phục.
 3. **Hết thời gian chờ (reset timeout)**: breaker chuyển sang Half-open (nửa mở), cho một vài request thử (probe). Nếu probe thành công → quay lại Closed. Nếu probe thất bại → quay lại Open, reset timer chờ.
@@ -9036,6 +9148,22 @@ Interviewer hay hỏi: retry và circuit breaker khác nhau thế nào, khi nào
 Cột: account_id, endpoint, idempotency_key, request_fingerprint, status (PENDING/DONE), response_body, created_at, expires_at. Unique index trên (account_id, endpoint, idempotency_key).
 
 ### Xử lý concurrent
+
+~~~flow
+title: Chỉ một INSERT thắng khi trùng key
+dir: TB
+req((Hai request cùng key)) -> ins[INSERT kèm unique index]
+ins -> res{INSERT của request này thắng?}
+res -> pend[PENDING và RUN]: thắng
+res -> dup[DuplicateKeyException]: thua
+pend -> biz[Chạy business]
+biz -> done[Complete và đặt DONE]
+dup -> lookup[Tra store]
+lookup -> prog[409 IN_PROGRESS]: PENDING
+lookup -> replay[REPLAY body đã lưu]: DONE
+~~~
+Unique index trên (account, endpoint, key) bảo đảm chỉ một INSERT thắng và được RUN. Request thua bắt DuplicateKeyException rồi tra store: còn PENDING thì trả 409, đã DONE thì REPLAY đúng body, không chạy business lần hai.
+
 Khi hai request cùng key đến đồng thời, DB unique constraint đảm bảo chỉ một INSERT thành công. Request thứ hai nhận 409 IN_PROGRESS hoặc chờ. Trong Java, dùng INSERT ... ON CONFLICT hoặc try/catch DuplicateKeyException.
 
 ### TTL và cleanup
@@ -9150,6 +9278,28 @@ FailureType classify(Throwable e) {
 ~~~
 
 ### Fallback Chain (chuỗi fallback)
+
+~~~flow
+title: Classifier và fallback chain ba tầng
+dir: TB
+call[Gọi downstream] -> cls{Classifier}
+cls -> trans[TRANSIENT: 5xx, timeout, 429]: transient
+cls -> nontrans[NON_TRANSIENT: 400, 401, 403, 404]: non-transient
+cls -> unk[UNKNOWN: coi như transient]: unknown
+trans -> breaker[Ghi failure cho breaker]
+unk -> breaker
+nontrans -> direct[Trả lỗi gốc cho client]
+breaker -> thresh{Đủ ngưỡng mở breaker?}
+thresh -> open[OPEN]: đủ
+thresh -> stay[Giữ CLOSED]: chưa đủ
+open -> cache[1. Stale cache kèm X-Stale]
+cache -> has{Cache còn dùng được?}
+has -> stale[Trả stale cache]: có
+has -> deg{Chấp nhận degraded?}
+deg -> degr[2. Trả degraded]: có
+deg -> fast[3. Fail fast 503]: không
+~~~
+Classifier tách lỗi tạm thời (timeout, 5xx và thường cả 429) khỏi lỗi do client (400, 401, 403, 404): chỉ nhóm đầu chạm breaker, UNKNOWN coi như transient cho an toàn. Breaker OPEN thì fallback theo thứ tự stale cache, degraded, rồi fail fast 503. Riêng 429 tùy cấu hình từng dependency.
 
 Khi breaker mở, client nhận fallback theo thứ tự ưu tiên:
 
