@@ -5710,6 +5710,19 @@ Tổng có thể bằng nhau nhưng sai lệch bù trừ. Ví dụ: thiếu 1 tr
 ### Cơ chế chi tiết
 So khớp theo ref. Phân loại 4 nhóm kết quả. Báo cáo chi tiết từng nhóm. Không tự động sửa — mọi giao dịch không khớp phải được điều tra thủ công hoặc theo quy trình tự động có kiểm soát.
 
+~~~flow
+title: Đối soát từng dòng theo ref
+dir: TB
+row[Dòng nội bộ] -> tra[Tra ref ở danh sách đối tác]
+tra -> co{Cùng ref ở đối tác?}
+co -> onlyI((OnlyInternal)): không
+co -> amt{Cùng số tiền?}: có
+amt -> matched((Matched khớp)): có
+amt -> mism((Lệch số tiền)): không
+left[Dòng đối tác còn dư] -> onlyP((OnlyPartner))
+~~~
+Mỗi dòng nội bộ đi qua đúng một nhánh; dòng đối tác còn dư xếp OnlyPartner nên sai lệch bù trừ không bị che khuất.
+
 Quy trình đối soát thường chạy theo lô (batch) vào cuối ngày (end-of-day) hoặc hàng giờ (hourly). Đầu vào là hai danh sách giao dịch: từ hệ thống nội bộ và từ file/dịch vụ đối tác. Mỗi giao dịch có mã tham chiếu (ref) duy nhất, số tiền (amount), và tài khoản (account). Thuật toán khớp theo ref: tìm cặp có cùng ref, so sánh amount. Nếu khớp → matched. Nếu ref tồn tại ở cả hai bên nhưng amount khác → amount mismatch. Nếu ref chỉ có ở một bên → one-side.
 
 Trong hệ thống thực, đối soát phải xử lý tolerance (sai số cho phép) cho các trường hợp làm tròn. Ví dụ: giao dịch 1000đ vs 1000.0001đ — cùng số tiền sau làm tròn nhưng khác chút ít do floating point. Tolerance cho phép coi là khớp nếu chênh lệch dưới ngưỡng.
@@ -5756,6 +5769,20 @@ Quy trình chuẩn (three-phase commit cục bộ):
 3. **Commit phase**: Chỉ khi cả hai phase trên pass, mới áp dụng delta vào balances và append bút toán vào txLog.
 
 Đây là pattern chuẩn trong production để tránh "bút toán nửa chừng" — một bút toán bị từ chối ở giữa không được để lại vết chân trong sổ.
+
+~~~flow
+title: Ghi sổ ba pha validate simulate commit
+dir: TB
+req[(Yêu cầu ghi bút toán)] -> v[Validate tổng Nợ bằng tổng Có]
+v -> ok1{Pha validate đạt?}
+ok1 -> s[Simulate tính delta từng tài khoản]
+ok1 -> rej((Từ chối nguyên tử)): không
+s -> ok2{Không âm bất hợp lệ?}
+ok2 -> c[Commit ghi số dư và bút toán]
+ok2 -> rej: không
+c -> done((Đã ghi đủ giao dịch))
+~~~
+Hai pha đầu chỉ tính trên dữ liệu tạm; chỉ khi cả hai đạt mới commit nên bị từ chối thì không ghi gì cả.
 
 ### Idempotency key
 Client (hoặc gateway) tạo một khóa duy nhất — **idempotency key** — gắn với mỗi yêu cầu ghi bút toán. Server tra cứu key trong tập hợp đã xử lý:
@@ -5814,6 +5841,17 @@ Thuật toán khớp 1-nhiều (one-to-many):
 4. Nếu khớp (trong tolerance) ⇒ đánh dấu nhóm và giao dịch gateway là MATCHED.
 
 Lưu ý: một giao dịch sổ cái chỉ được dùng trong **một** nhóm khớp (đánh dấu used), tránh double-count.
+
+~~~flow
+title: Partial match một lệnh lớn khớp nhiều dòng nhỏ
+dir: TB
+gw[(Lệnh thu tổng hợp gateway)] -> grp[Gom dòng sổ theo ref và nhóm]
+grp -> sum[Tính tổng các dòng trong nhóm]
+sum -> cmp{Tổng khớp trong dung sai?}
+cmp -> m((MATCHED đánh dấu đã dùng)): có
+cmp -> u((Chưa khớp chuyển aging)): không
+~~~
+Tổng nhóm sổ cái mới so với lệnh gateway; khớp thì đánh dấu đã dùng để dòng sổ không bị đếm hai lần.
 
 ### Tolerance
 Chênh lệch nhỏ do làm tròn (ví dụ: chênh lệch đơn vị tiền tệ nhỏ nhất, sai số tỷ giá, phí xử lý) được coi là khớp nếu trong ngưỡng tolerance cấu hình. Tolerance thường được định nghĩa là:
@@ -5909,6 +5947,17 @@ Nếu ta gộp tất cả thành một con số duy nhất rồi so sánh, ta s�
 | **Tổng VND** | | | **2.300.000** | **2.300.000** |
 
 Nhìn vào hai dòng tổng: USD cân (Nợ 100 = Có 100), VND cân (Nợ 2.300.000 = Có 2.300.000). Tài khoản {{SYS/fx}} nhận 100 USD ở cột Có và trả 2.300.000 VND ở cột Nợ — nó chính là "chỗ" giữ chênh lệch tỷ giá. Nếu không có {{SYS/fx}}, USD sẽ lệch 100 và VND lệch 2.300.000, và hệ thống phải từ chối.
+
+~~~flow
+title: Đổi 100 USD sang VND qua SYS/fx
+dir: TB
+lan[CA/lan nợ 100 USD] -> fxUsd[SYS/fx có 100 USD]
+fxUsd -> fxVnd[SYS/fx nợ 2.300.000 VND]
+fxVnd -> minh[CA/minh có 2.300.000 VND]
+fxUsd -> balUsd((USD cân 100 bằng 100))
+fxVnd -> balVnd((VND cân 2,3 triệu bằng 2,3 triệu))
+~~~
+SYS/fx là cầu nối giữ phần chênh tỷ giá nên USD và VND đều cân riêng, không gộp chung một tổng.
 
 Trong code, cùng một giao dịch là một danh sách bút toán, mỗi bút toán mang theo đồng tiền:
 
@@ -6201,6 +6250,20 @@ Cùng một mã tham chiếu {{R1}} nhưng một bên ghi USD, một bên ghi VN
 
 Điểm senior: {{FEE_DIFF}} tách riêng khỏi {{AMOUNT_MISMATCH}} để đội vận hành không phải điều tra hàng nghìn dòng chênh 1–2 đồng do phí, mà chỉ tập trung vào chênh lớn.
 
+~~~flow
+title: Phân loại một dòng nội bộ một-một
+dir: TB
+row[Dòng nội bộ khóa ref và tiền tệ] -> find{Còn dòng đối tác chưa dùng?}
+find -> missI((MISSING_INTERNAL)): không
+find -> used[Đánh dấu đối tác đã dùng]: có
+used -> diff{Chênh so với ngưỡng phí?}
+diff -> matched((MATCHED)): bằng nhau
+diff -> fee((FEE_DIFF)): trong ngưỡng phí
+diff -> mism((AMOUNT_MISMATCH)): vượt ngưỡng phí
+res[Dòng đối tác còn dư] -> missP((MISSING_PARTNER))
+~~~
+Đánh dấu đã dùng ngay khi ghép nên một dòng đối tác không khớp hai lần; phần dư quyết định nhóm còn lại.
+
 ### Cơ chế từng bước
 
 **Tóm tắt:** Lập chỉ mục đối tác theo khóa, đánh dấu dòng đã dùng, duyệt nội bộ để phân loại, rồi gom phần đối tác còn dư.
@@ -6446,6 +6509,17 @@ Revaluation là quá trình **định giá lại** số dư ngoại tệ theo t�
 3. **Số dư tiền tệ gốc (ngoại tệ) KHÔNG ĐỔI** — vì số tiền thực tế trong tài khoản Nostro không thay đổi.
 
 Ví dụ: Tài khoản Nostro có 1.000.000 USD. Trước revaluation: tỷ giá cũ 24.000 → số dư VND = 24.000.000.000. Sau revaluation: tỷ giá mới 24.500 → số dư VND = 24.500.000.000. Chênh +500.000.000 VND:
+
+~~~flow
+title: Revaluation cuối kỳ chỉ đổi số dư VND
+dir: TB
+nostro[(Nostro 1.000.000 USD)] -> rate[Tỷ giá chốt sổ mới 24.500]
+rate -> nb[Số dư VND cũ 24 tỷ thành 24,5 tỷ]
+nb -> entry[Bút toán chênh 500.000.000 VND]
+entry -> fx[Có tài khoản chênh tỷ giá FX]
+entry -> keep((USD giữ nguyên 1.000.000))
+~~~
+Revaluation chỉ ghi thêm bút toán chênh VND vào tài khoản FX, không sửa bút toán cũ và không đổi USD.
 
 ~~~java
 // Bút toán revaluation (chỉ ghi thêm, không sửa bút toán cũ)
@@ -9378,6 +9452,18 @@ Trong đời thực, một tài khoản không chỉ "có tiền hay không" mà
 - **FROZEN (phong tỏa)**: thường do nghi ngờ gian lận, tranh chấp, hoặc yêu cầu cơ quan chức năng. Tài khoản **không được chuyển tiền ra** (chặn ghi Nợ) nhưng **vẫn nhận được tiền vào** (cho ghi Có) — vì tiền về không gây rủi ro, còn tiền đi mới là thứ cần ngăn.
 - **CLOSED (đã đóng)**: khách đã tất toán. Không cho cả ghi Nợ lẫn ghi Có.
 
+~~~flow
+title: FROZEN chặn tiền ra còn CLOSED chặn cả hai
+dir: TB
+txn[Bút toán chạm tài khoản] -> st{Trạng thái tài khoản?}
+st -> act[ACTIVE ghi cả hai chiều]: ACTIVE
+st -> fr{FROZEN có bút toán Nợ?}: FROZEN
+st -> deny((Từ chối không ghi gì)): CLOSED
+fr -> deny: có
+fr -> allow((Cho phép ghi Có tiền vào)): không
+~~~
+Phong tỏa chỉ chặn chiều Nợ nên giao dịch ghi Có vẫn qua; đóng tài khoản thì từ chối toàn bộ.
+
 Điểm senior: trạng thái là **luật của từng tài khoản**, nhưng tính đúng đắn của cả sổ cái vẫn phải giữ — một giao dịch chạm vào tài khoản đóng băng phải bị từ chối **toàn bộ**, không được ghi cho tài khoản còn lại rồi báo lỗi.
 
 ### Cơ chế từng bước của post
@@ -9663,6 +9749,16 @@ Cách viết ngây thơ: {{Map<String, Long> p = ...}} rồi duyệt internal, t
 | partner | B | 999 |
 
 Ghép: một {{B=200}} khớp, còn lại internal {{B=200}} và partner {{B=999}} là dư ở ref có cả hai bên ⇒ amount mismatch (2 dòng dư). ref B xuất hiện 2 lần ⇒ duplicateRefs++.
+
+~~~flow
+title: Ghép đa tập cho ref B trùng lặp
+dir: TB
+i1[(Nội bộ B bằng 200 lần một)] -> m((Khớp một cặp B 200))
+p1[(Đối tác B bằng 200)] -> m
+i2[Nội bộ B bằng 200 lần hai] -> mm((Amount mismatch hai dòng dư))
+p2[Đối tác B bằng 999] -> mm
+~~~
+Cặp đầu ghép thành khớp; phần dư ở ref có cả hai bên là lệch số tiền và ref B lặp nên tính trùng lặp.
 
 ### Lỗi hay gặp trên production
 
