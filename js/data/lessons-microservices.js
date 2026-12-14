@@ -9661,6 +9661,29 @@ Gateway cũng phát **webhook** (callback) khi trạng thái đổi. Webhook pay
 ### Webhook Handler Idempotent
 
 Handler nhận webhook:
+
+~~~flow
+title: Webhook dedup theo eventId
+dir: TB
+h((Webhook handler))
+c{eventId đã xử lý?}
+y((Trả 200 OK))
+i[Insert eventId, transactionId, eventType]
+o{Event cũ hơn hiện tại?}
+s[Bỏ qua cập nhật trạng thái]
+u[Cập nhật đơn, phát event nội bộ]
+done[Xong]
+h -> c
+c -> y: đã xử lý
+c -> i: chưa xử lý
+i -> o: so sánh timestamp/sequence
+o -> s: cũ hơn
+o -> u: mới hơn
+s -> done: vẫn giữ eventId đã ghi
+u -> done
+~~~
+Webhook trùng trả 200 ngay; event cũ hơn bị bỏ qua cập nhật trạng thái dù eventId vẫn được ghi.
+
 1. Kiểm tra {{eventId}} đã xử lý chưa (bảng processed_webhook_events). Đã xử lý → trả 200 OK ngay (không làm gì).
 2. Chưa có: insert {{eventId}} + {{transactionId}} + {{eventType}} vào bảng (unique constraint trên eventId).
 3. Xử lý theo {{eventType}}: cập nhật trạng thái đơn hàng, ghi log, phát event nội bộ.
@@ -10152,6 +10175,30 @@ Nếu phát kết quả ngay khi cửa sổ đóng, một sự kiện đến mu�
 
 Điều kiện phát (giống suppress untilWindowCloses): khi {{streamTime > windowEnd + graceMs}}. Tại {{streamTime == windowEnd + graceMs}} vẫn **chưa** phát (chờ thêm 1 đơn vị). Đây là lý do bài tập dùng mốc 70000 chưa phát, 70001 mới phát.
 
+~~~flow
+title: Windowing theo event-time và grace
+dir: TB
+ev[Sự kiện đến]
+win[Tính cửa sổ theo eventTime]
+late{Stream-time vượt end + grace?}
+drop[Bỏ sự kiện, ghi side-output]
+cnt[Cộng vào bộ đếm cửa sổ]
+prog[Cập nhật stream-time đơn điệu]
+chk{streamTime > end + grace?}
+out[Phát kết quả cửa sổ]
+wait[Chưa vượt: chờ stream-time tiến]
+ev -> win
+win -> late: kiểm tra độ muộn
+late -> drop: quá muộn
+late -> cnt: chưa quá muộn
+cnt -> prog
+prog -> chk
+chk -> out: vượt ngưỡng
+chk -> wait: chưa vượt, gồm cả mốc ==
+wait -> chk: kiểm tra lại khi stream-time tiến
+~~~
+Tumbling window chỉ phát khi streamTime > end + grace; tại đúng mốc end + grace vẫn chưa phát. Sự kiện đến quá muộn bị bỏ và ghi side-output.
+
 ### Stream-time là gì
 **Stream-time** là mức tiến độ chung của luồng: max event-time đã thấy (thực tế thường trừ watermark). Nó **không bao giờ lùi**. Mọi quyết định "cửa sổ đã đóng chưa", "sự kiện có quá muộn không" đều dựa trên stream-time, không dựa trên đồng hồ treo tường, để kết quả tái lập được khi replay.
 
@@ -10390,6 +10437,25 @@ class WindowAggregator {
 - **Tombstone**: apply(key, null) → {{state.remove(key)}}; nghĩa là "key này đã bị xoá". Sau tombstone, join sẽ thấy "không có khách".
 
 ### Join xử lý thứ tự thế nào
+
+~~~flow
+title: Join KStream KTable
+dir: TB
+o[Order event]
+t[Tra cứu KTable theo key]
+ok{Khách có sẵn?}
+enr[Enrich đơn bằng trạng thái bảng]
+nf[Không có khách]
+done[Hoàn tất enrich]
+o -> t: lookup bảng tại thời điểm xử lý
+t -> ok: kiểm tra khách
+ok -> enr: có
+ok -> nf: không
+enr -> done
+nf -> done
+~~~
+Join dùng trạng thái bảng tại thời điểm xử lý event.
+
 Join không "nhìn tương lai": nó dùng **trạng thái bảng tại đúng thời điểm** bản ghi KStream được xử lý. Vì vậy:
 - Nếu bảng cập nhật **trước** event → đơn được enrich bằng giá trị mới.
 - Nếu bảng cập nhật **sau** event → đơn đó enrich bằng giá trị cũ (hoặc "không có"), và **không** bị hồi tố khi bảng đổi sau đó (kết quả đã phát là bất biến).
@@ -10554,6 +10620,25 @@ class OrderEnricher {
   body: `**Tóm tắt:** Circuit breaker là một lớp bảo vệ đặt trước mỗi lời gọi tới dependency bên ngoài. Nó có ba trạng thái: CLOSED (cho phép gọi và đếm lỗi), OPEN (từ chối gọi ngay, fail fast) và HALF_OPEN (cho một cuộc gọi thử nghiệm). Sliding window đếm số lỗi trong một khung thời gian trượt; khi vượt ngưỡng, mạch mở. Clock giả cho phép kiểm thử deterministic mà không phải đợi thời gian thực.
 
 ### Ba trạng thái của circuit breaker
+
+~~~flow
+title: Circuit breaker ba trạng thái
+dir: TB
+closed[CLOSED: gọi bình thường, đếm lỗi]
+trip{Lỗi vượt ngưỡng sliding window?}
+open[OPEN: từ chối ngay, fail fast]
+half[HALF_OPEN: cho 1 cuộc gọi thử]
+probe{Cuộc gọi thử thành công?}
+closed -> trip: sau mỗi thất bại
+trip -> open: vượt ngưỡng
+trip -> closed: chưa vượt ngưỡng
+open -> half: sau openTimeout
+half -> probe
+probe -> closed: thành công, đóng mạch
+probe -> open: thất bại, mở lại
+~~~
+CLOSED đếm lỗi trong sliding window; vượt ngưỡng thì OPEN và fail fast; sau openTimeout vào HALF_OPEN để thử đúng một cuộc gọi.
+
 Khi dependency khỏe, mạch ở trạng thái CLOSED: mọi lời gọi đi qua, kết quả thành công hay thất bại đều được ghi nhận. Mỗi thất bại đẩy một dấu thời gian vào sliding window. Khi số lỗi trong cửa sổ vượt ngưỡng (ví dụ 5 lỗi trong 10 giây), mạch chuyển sang OPEN.
 
 Ở trạng thái OPEN, mọi lời gọi mới bị từ chối ngay lập tức bằng ném ngoại lệ CircuitBreakerOpenException. Không gọi mạng, không thread bị giữ, không thêm tải vào dependency đang yếu. Sau một thời gian chờ (openTimeout, ví dụ 30 giây), mạch chuyển sang HALF_OPEN: cho đúng một cuộc gọi thử. Nếu cuộc gọi đó thành công, mạch đóng lại (CLOSED) và xóa cửa sổ lỗi. Nếu thất bại, mạch mở lại (OPEN) và khởi động lại thời gian chờ.
@@ -10796,6 +10881,29 @@ Store trong bài tập dùng {{ConcurrentHashMap}} (giản lược in-memory); p
 Sai lầm kinh điển: "check rồi mới set" trạng thái PENDING, hai request cùng thấy "chưa có" và cùng chạy, gây trừ tiền hai lần.
 
 ### Hai request cùng key đồng thời (in-flight)
+
+~~~flow
+title: Idempotency key: hai request cùng key đồng thời
+dir: TB
+ra[Request A]
+rb[Request B cùng key]
+claim{Claim key nguyên tử: ai thắng?}
+proc[Xử lý thanh toán một lần]
+done[Lưu COMPLETED + response]
+busy[409 + Retry-After: đang xử lý]
+chk{Key đã COMPLETED?}
+rep[Trả lại response đã lưu]
+ra -> claim: tryClaim
+rb -> claim: tryClaim
+claim -> proc: thắng claim
+proc -> done: lưu kết quả
+claim -> busy: thua claim
+busy -> chk: retry, đọc lại trạng thái
+chk -> rep: COMPLETED
+chk -> busy: chưa xong
+~~~
+Claim nguyên tử bằng SET NX hoặc unique constraint: chỉ một request xử lý; request thua nhận 409 khi đang xử lý, hoặc nhận lại response đã lưu khi đã COMPLETED.
+
 Khi 2 request cùng key tới gần như đồng thời:
 1. Request A claim key thành công → trạng thái CLAIMED/IN_FLIGHT → bắt đầu xử lý (gọi cổng thanh toán).
 2. Request B cùng key đọc thấy key đã có → trạng thái chưa COMPLETED → trả **409 Conflict** + Retry-After, hoặc chờ tối đa N giây rồi thử lại.
@@ -11390,6 +11498,23 @@ Lỗi hay gặp: luận backward là "schema cũ đọc schema mới" (nhầm ch
 Nếu key % N node, khi N đổi từ 4 sang 5, gần như mọi key đổi node, cache miss toàn bộ, DB quá tải.
 
 ### Consistent hashing
+
+~~~flow
+title: Consistent hashing: chọn node theo chiều kim đồng hồ
+dir: TB
+h[Hash key và mọi virtual node lên ring]
+walk[Đi theo chiều kim đồng hồ từ vị trí key]
+found{Đã gặp virtual node đầu tiên?}
+own[Node sở hữu virtual node đó nhận key]
+wrap[Chưa gặp: vòng về đầu ring]
+h -> walk
+walk -> found
+found -> own: gặp virtual node
+found -> wrap: chưa gặp, qua cuối ring
+wrap -> walk: vòng về đầu, đi tiếp
+~~~
+Key thuộc virtual node đầu tiên theo chiều kim đồng hồ từ vị trí hash của key; quá cuối vòng thì quay về đầu. Thêm node chỉ lấy một cung nhỏ quanh node mới, khoảng 1/N key di chuyển.
+
 Hash node và key vào cùng không gian [0,2^32). Key thuộc node đầu tiên có hash >= key hash (wrap-around). Thêm node chỉ cắt một cung nhỏ, khoảng 1/N key di chuyển.
 
 ### Virtual node
@@ -11487,6 +11612,27 @@ class ConsistentHashRing {
 Client A lấy lock, bị GC pause; lock hết hạn, client B lấy lock và ghi. A tỉnh dậy và ghi với token cũ, ghi cũ đè ghi mới.
 
 ### Fencing token
+
+~~~flow
+title: Fencing token chặn ghi cũ đè ghi mới
+dir: TB
+a[A lấy lock token=10 rồi bị pause]
+exp{Lock hết hạn trong lúc A pause?}
+b[B lấy lock token=11, ghi trước]
+resume[A tỉnh dậy, thử ghi token=10]
+chk{token=10 > maxTokenSeen=11?}
+rej[Từ chối A, giữ dữ liệu của B]
+ok[Ghi khi token lớn hơn maxTokenSeen]
+a -> exp
+exp -> b: đúng, B lấy lock mới
+exp -> resume: chưa hết hạn
+b -> resume: B ghi xong, maxTokenSeen=11
+resume -> chk: A thử ghi
+chk -> rej: token cũ, bị từ chối
+chk -> ok: lớn hơn maxTokenSeen
+~~~
+Fencing token tăng đơn điệu: resource chỉ chấp nhận token lớn hơn maxTokenSeen đã lưu, kiểm tra phải nguyên tử cùng thao tác ghi; token cũ bị từ chối nên không ghi đè được dữ liệu mới.
+
 Lock manager phát token đơn điệu (long). Resource lưu maxTokenSeen; request với token không lớn hơn maxTokenSeen bị từ chối.
 
 ### Ví dụ đời thực
