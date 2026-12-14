@@ -1362,7 +1362,7 @@ MatView  : mỗi lần đọc ~ 5 ms; REFRESH đêm mất 3 s, dữ liệu cũ t
 - {{TRUNCATE}} trên bảng có FK: PostgreSQL yêu cầu {{TRUNCATE parent CASCADE}} hoặc disable FK trước. Oracle: {{TRUNCATE TABLE … CASCADE}} (12c+).
 - {{TRUNCATE}} trong transaction dài: giữ lock {{AccessExclusive}} lâu ⇒ chặn **mọi** truy cập kể cả {{SELECT}} cho tới khi transaction kết thúc. TRUNCATE cũng **không MVCC-safe**: sau khi commit, transaction khác đang dùng snapshot cũ sẽ thấy bảng rỗng.
 - MV {{REFRESH CONCURRENTLY}} không có unique index ⇒ lỗi. Unique index trên MV thường là khóa chính của kết quả.
-- MV stale data: báo cáo sai số liệu. Luôn có monitoring: {{last_refresh_time}}, {{lag_seconds}}.
+- MV stale data: báo cáo sai số liệu. Luôn theo dõi thời điểm refresh gần nhất và độ trễ dữ liệu.
 
 ### Trả lời miệng 1 phút
 "DELETE là DML: xoá từng dòng theo WHERE, ghi log từng dòng, chạy trigger, kiểm tra FK và rollback được, nhưng chậm theo số dòng. TRUNCATE xoá toàn bộ bảng bằng cách cấp lại vùng lưu trữ, gần như tức thì, không chạy trigger, khoá cả bảng; PostgreSQL rollback được trong transaction, còn MySQL và Oracle thì không vì DDL tự commit. DROP xoá luôn cấu trúc bảng, index và quyền. View chỉ là câu query được lưu, luôn mới nhưng mỗi lần đọc phải tính lại; materialized view lưu kết quả ra đĩa nên đọc rất nhanh, đánh index được, nhưng dữ liệu cũ tới lần REFRESH kế tiếp. Tôi dùng MV cho báo cáo tổng hợp refresh theo lịch với CONCURRENTLY, và không bao giờ dùng nó cho số dư cần real-time."
@@ -1675,7 +1675,7 @@ Seq Scan on orders (cost=0.00..486320.00 rows=19980000 width=64)
 | {{actual time=.. rows=20000 loops=1}} | thời gian thật (ms) và **số dòng thực** |
 | {{loops=1}} | node này chạy bao nhiêu lần; nested loop con có {{loops}} lớn thì actual {{rows}} chỉ là trung bình mỗi vòng ⇒ tổng = {{rows}} × {{loops}} |
 | {{Rows Removed by Filter}} | số dòng bị đọc rồi bỏ đi – chỉ hiện ở node có Filter (Seq Scan / Index Scan / Bitmap Heap Scan) |
-| {{Buffers: shared hit / read}} | đọc từ RAM / đọc từ đĩa – thước đo I/O thật |
+| {{Buffers: shared hit / read}} | trang có sẵn trong shared buffers / phải đọc qua OS (page cache hoặc đĩa) – thước đo I/O thật |
 
 Ở ví dụ trên planner **ước khoảng 20 triệu dòng trả về nhưng thực tế chỉ 20.000** ⇒ selectivity thật chỉ ~0,1% ⇒ index đúng cột có lý do tồn tại. Nhưng kết luận cuối cùng vẫn phải lấy từ {{actual time}} và {{Buffers}} trước/sau, không phải từ cái tên node.
 
@@ -1771,7 +1771,7 @@ FULL OUTER JOIN staging_order_b b
   ON b.order_id = a.order_id;
 ~~~
 - {{FULL OUTER JOIN}} = {{LEFT JOIN}} (giữ hết dòng A kể cả không khớp) **ghép** {{RIGHT JOIN}} (giữ hết dòng B).
-- {{IS DISTINCT FROM}} là so sánh không quan tâm NULL: {{NULL}} với {{NULL}} là **bằng**, {{100}} với {{NULL}} là **khác**. MySQL có toán tử tương đương {{a <=> b}}; DB nào không có thì viết ngược lại: {{NOT (a = b OR (a IS NULL AND b IS NULL))}}.
+- {{IS DISTINCT FROM}} là so sánh không quan tâm NULL: {{NULL}} với {{NULL}} là **bằng**, {{100}} với {{NULL}} là **khác**. MySQL có toán tử {{a <=> b}} với nghĩa ngược lại ({{IS NOT DISTINCT FROM}}), nên dùng {{NOT (a <=> b)}} cho nghĩa {{IS DISTINCT FROM}}; DB nào không có thì viết bằng {{CASE WHEN a IS NULL AND b IS NULL THEN false WHEN a IS NULL OR b IS NULL THEN true ELSE a <> b END}}.
 - Đếm 4 nhóm bằng CTE rồi {{GROUP BY status}}:
 ~~~sql
 WITH diff AS ( /* query đối soát ở trên */ )
@@ -1987,7 +1987,7 @@ WHERE thread_id = 42 ORDER BY created_at DESC LIMIT 50;
 Triệu chứng: hệ thống tin nhắn nội bộ (PostgreSQL 15, bảng {{message}} 280 triệu dòng, 1,2 TB) có API inbox "tin chưa đọc" bị chậm dần: p95 từ 45 ms (tháng 1) tăng lên 8,2 giây (tháng 6), CPU DB 85% lúc cao điểm, autovacuum không kịp dọn dead tuple. Query: {{SELECT * FROM message WHERE recipient_id = $1 AND is_read = false ORDER BY created_at DESC LIMIT 50}}. Index hiện có: {{(recipient_id, created_at DESC)}} full (không partial).
 Điều tra: {{EXPLAIN (ANALYZE, BUFFERS)}} cho thấy Index Scan trên index full quét 2,8 triệu entry cho một user (1% chưa đọc nhưng index chứa 100% dòng) – {{Buffers: shared hit=185000 read=42000}}. Spring Data method {{findByRecipientIdAndIsRead(id, false)}} sinh SQL {{WHERE recipient_id = ? AND is_read = ?}} – ở generic plan planner không dùng partial index được vì không biết giá trị {{is_read}}. Bảng ghi 12.000 INSERT/giây, index full 9 GB khiến ghi chậm và vacuum nặng.
 Nguyên nhân gốc: (1) dùng index full thay vì partial index cho {{is_read = false}}, (2) bind parameter cho cột predicate làm planner bỏ qua partial index ở generic plan, (3) thiếu covering index cho query báo cáo thread.
-Cách xử lý: tạo partial index {{CREATE INDEX CONCURRENTLY idx_msg_unread ON message (recipient_id, created_at DESC) WHERE is_read = false;}} (chỉ 90 MB, nhỏ 100 lần), đổi Spring Data method thành {{@Query("SELECT ... WHERE recipient_id = :id AND is_read = false")}} để predicate là hằng số, thêm covering index {{CREATE INDEX CONCURRENTLY idx_msg_thread_cover ON message (thread_id) INCLUDE (created_at);}}. Chạy {{ANALYZE message}}. Kết quả: inbox p95 8,2s → 12 ms, Index Only Scan cho báo cáo thread Heap Fetches = 0, index inbox giảm 9 GB → 90 MB (nhỏ 100 lần), cộng thêm index covering ~9 GB cho báo cáo thread, CPU DB giờ cao điểm 85% → 28%, autovacuum **đủ kịp** dead tuple.
+Cách xử lý: tạo partial index {{CREATE INDEX CONCURRENTLY idx_msg_unread ON message (recipient_id, created_at DESC) WHERE is_read = false;}} (chỉ 90 MB, nhỏ 100 lần), đổi Spring Data method thành {{@Query(value = "SELECT ... WHERE recipient_id = :id AND is_read = false", nativeQuery = true)}} để predicate là hằng số, thêm covering index {{CREATE INDEX CONCURRENTLY idx_msg_thread_cover ON message (thread_id) INCLUDE (created_at);}}. Chạy {{ANALYZE message}}. Kết quả: inbox p95 8,2s → 12 ms, Index Only Scan cho báo cáo thread Heap Fetches = 0, index inbox giảm 9 GB → 90 MB (nhỏ 100 lần), cộng thêm index covering ~9 GB cho báo cáo thread, CPU DB giờ cao điểm 85% → 28%, autovacuum **đủ kịp** dead tuple.
 
 ### Trả lời mẫu khi phỏng vấn
 "Với inbox chưa đọc, tôi tạo partial index trên (recipient_id, created_at DESC) với WHERE is_read = false: chỉ khoảng 1% dòng vào index nên nó nhỏ, nằm gọn trong RAM, ghi cũng rẻ. Planner chỉ dùng partial index khi chứng minh được WHERE của query bao gồm predicate của index, nên nếu is_read là bind parameter, ở generic plan nó không biết giá trị và bỏ qua index; vì vậy tôi viết cứng is_read = false trong SQL. Với báo cáo theo thread, tôi dùng covering index: thread_id làm khóa, created_at ở INCLUDE, hoặc làm cột khóa nếu cần sắp xếp, để chạy Index Only Scan không chạm heap, với điều kiện autovacuum giữ visibility map tốt. Tôi kiểm chứng bằng EXPLAIN ANALYZE BUFFERS, xem Heap Fetches và idx_scan trong pg_stat_user_indexes."
