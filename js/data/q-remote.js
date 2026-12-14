@@ -5944,11 +5944,18 @@ Bằng chứng: [đường dẫn file, giá trị đã che dạng ****abcd].
 | IDOR | {{GET /users/:id}} hoặc {{/invoices/:id}} trả dữ liệu khi đổi ID | Với 2 tài khoản test, dùng token của A gọi ID tài nguyên của B (trên môi trường thử) | Luôn kiểm tra quyền sở hữu: "tài nguyên này có thuộc user hiện tại/tổ chức hiện tại không?" |
 | Injection/nguy cơ query không an toàn | Ghép chuỗi input vào truy vấn/command | Review code chỗ nhận input đi vào DB/shell; dùng payload thử an toàn trên staging | Dùng tham số hóa (parameterized query/ORM binding), validate input, không ghép chuỗi lệnh |
 
-~~~text
-Ví dụ IDOR (giả định, mô tả khái niệm — không phải hướng dẫn tấn công hệ thống thật):
-- User A đăng nhập, gọi: GET /api/orders/1001  → trả đơn của A (OK).
-- User A đổi ID:          GET /api/orders/1002  → trả đơn của B (LỖI IDOR) nếu server không kiểm tra chủ sở hữu.
-Cách đúng: server lấy userId từ token phiên đăng nhập, truy vấn "order WHERE id=1002 AND owner_id=userId".
+~~~seq
+title: IDOR — đổi ID lấy đơn của người khác
+actors: User A | Server | DB
+User A -> Server: GET /api/orders/1001
+Server -> DB: WHERE id=1001 AND owner_id=userA
+DB --> Server: đơn của A
+Server --> User A: 200 đơn của A (OK)
+User A -> Server: GET /api/orders/1002 (đổi ID)
+Server -> DB: id=1002, không kiểm tra chủ sở hữu
+DB --> Server: đơn của B
+Server --> User A: 200 đơn của B (LỖI IDOR)
+note User A..DB: Đúng: userId từ token, chỉ trả khi owner_id khớp
 ~~~
 
 ### 3. Vì sao app AI hay dính lỗi này
@@ -6129,19 +6136,17 @@ Xử lý lỗi:
 ~~~
 
 ### 3. Ví dụ lỗi "đơn trùng/âm tồn" (giả định) và hướng sửa
-~~~text
-Tình huống: client bấm "Đặt hàng" nhưng mạng chập chờn, app tự retry → tạo 2 đơn giống nhau.
-Nguyên nhân (mẫu): endpoint tạo đơn không idempotent; không có UNIQUE trên khóa nghiệp vụ (ví dụ client_order_id).
-
-Hướng sửa (mô tả cho founder/dev):
-1) Client gửi kèm idempotency key (UUID) cho mỗi lần bấm đặt.
-2) Server lưu key với ràng buộc UNIQUE (key, user). Nếu key đã tồn tại → trả lại kết quả cũ, không tạo đơn mới.
-3) Bọc "kiểm tra tồn + trừ tồn + tạo đơn" trong transaction; nếu trừ tồn làm số âm → rollback và báo lỗi.
-4) Thêm test: gọi tạo đơn 2 lần cùng key → chỉ 1 đơn được tạo.
-
-Minh họa ý tưởng (SQL khái niệm, không gắn framework cụ thể):
--- UNIQUE(client_order_key) ngăn bản ghi trùng theo key
--- UPDATE inventory SET qty = qty - 1 WHERE sku = ? AND qty >= 1; (chỉ trừ khi đủ hàng)
+~~~flow
+title: Chống đơn trùng bằng idempotency key
+retry[Client retry do mạng chập chờn] -> send[1. Gửi idempotency key dạng UUID]
+send -> check{Key đã có trong DB?}
+check -> old[Trả kết quả cũ, không tạo đơn mới]: có, UNIQUE key
+check -> tx[2. Transaction: kiểm tồn, trừ tồn]: chưa
+tx -> upd[UPDATE trừ tồn nếu qty >= 1]
+upd -> neg{Thiếu hàng hoặc qty âm?}
+neg -> rollback[Rollback và báo lỗi]: có
+neg -> done[3. Tạo đúng 1 đơn cho key này]: không
+done -> test[4. Test: gọi 2 lần cùng key ra 1 đơn]
 ~~~
 
 ### 4. Mở rộng: Kỹ thuật xử lý race condition & distributed lock

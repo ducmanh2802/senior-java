@@ -1179,16 +1179,13 @@ axios là thư viện gọi HTTP ở trình duyệt, trả về Promise như Com
 3. Nếu yêu cầu "phức tạp" (PUT, DELETE, header Authorization…), trình duyệt gửi yêu cầu trước OPTIONS (preflight) hỏi server có cho phép không.
 4. Server trả 200 kèm Access-Control-Allow-Origin: http://localhost:3000, Access-Control-Allow-Methods, Access-Control-Allow-Headers. Mới lần sau trình duyệt gửi yêu cầu thực.
 
-~~~text
-Trang Vue (http://localhost:3000)           Spring Boot (http://localhost:8080)
-      |                                               |
-      |------- OPTIONS /api/don-hang ---------------->|
-      |                                               |
-      |<-- 200 + Allow-Origin: http://localhost:3000  |
-      |                                               |
-      |------- GET /api/don-hang -------------------->|
-      |                                               |
-      |<-- 200 + dữ liệu (trình duyệt chấp nhận) -----|
+~~~seq
+title: CORS preflight: OPTIONS trước GET thật
+actors: Trang Vue | Spring Boot
+Trang Vue -> Spring Boot: OPTIONS /api/don-hang (preflight)
+Spring Boot --> Trang Vue: 200 + Allow-Origin localhost:3000
+Trang Vue -> Spring Boot: GET /api/don-hang (request thật)
+Spring Boot --> Trang Vue: 200 + dữ liệu, trình duyệt chấp nhận
 ~~~
 
 ### Code cấu hình Spring Boot

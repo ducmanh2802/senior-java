@@ -480,26 +480,16 @@ Hãy hình dung bắt tay như gặp gỡ bạn cũ. TLS 1.2: bạn chào, bạn
 
 ### So sánh chi tiết
 
-~~~text
-TLS 1.2 full handshake (2 RTT):
-  Client                                     Server
-     |--- ClientHello ------------------------->|
-     |<-- ServerHello, Cert, ServerHelloDone ---|
-     |--- ClientKeyEx, ChangeCipherSpec, Fin -->|
-     |<--         ChangeCipherSpec, Fin -------|
-     => 2 RTT, nhiều gói tin, cipher suite phức tạp
-
-TLS 1.3 full handshake (1 RTT):
-  Client                                     Server
-     |--- ClientHello (key_share) ------------>|
-     |<-- ServerHello, Cert, Fin (key_share) --|
-     => 1 RTT, key exchange trong Hello, chỉ 5 cipher suite (AEAD)
-
-TLS 1.3 0-RTT (0 RTT cho data):
-  Client                                     Server
-     |--- ClientHello (PSK) + Early Data ---->|
-     |<-- ServerHello, Fin -------------------|
-     => Data đi ngay lần 1, nhưng Early Data có thể bị replay
+~~~flow
+title: So sánh RTT: TLS 1.2, TLS 1.3 và 0-RTT
+dir: TB
+start[Client bắt đầu kết nối TLS] -> m12[TLS 1.2 đầy đủ: 2 RTT]
+start -> m13[TLS 1.3 đầy đủ: 1 RTT]
+start -> m0r[TLS 1.3 0-RTT dùng PSK: 0 RTT cho data]
+m12 -> d12[Nhiều gói, ChangeCipherSpec]
+m13 -> d13[key_share trong Hello, 5 AEAD]
+m0r -> d0[ClientHello PSK kèm Early Data]
+d0 -> warn[Chỉ GET idempotent, tránh bị replay]
 ~~~
 
 ### Session resumption
@@ -978,19 +968,19 @@ L4 giống người gác cổng chỉ nhìn "xe vào cổng" (kết nối TCP) r
 - **gRPC name resolver**: client gRPC dùng resolver (DNS, Kubernetes) để lấy danh sách endpoint, tự chọn backend (round_robin, pick_first).
 
 ### Vì sao L4 + HTTP/2 = mất cân bằng
-~~~text
-Client gRPC -> ClusterIP (10.96.12.34)
-     |
-     v
-kube-proxy (L4, conntrack) chọn Pod A cho 4-tuple này
-     |
-     v
-HTTP/2 connection duy nhất (Client <-> Pod A)
-     |
-     +-- Stream 1: GetOrder
-     +-- Stream 2: CreatePayment
-     +-- Stream 3: UpdateInventory
-     -> 100% traffic tới Pod A, Pod B/C/D rảnh
+~~~flow
+title: L4 + HTTP/2 thường dồn tải vào một Pod
+dir: TB
+client[Client gRPC] -> cip[ClusterIP 10.96.12.34]
+cip -> kube[kube-proxy L4 chọn Pod theo 4-tuple]
+kube -> conn[1 kết nối HTTP/2 dài tới Pod A]
+conn -> s1[Stream 1: GetOrder]
+conn -> s2[Stream 2: CreatePayment]
+conn -> s3[Stream 3: UpdateInventory]
+s1 -> result[100% request dồn vào Pod A]
+s2 -> result
+s3 -> result
+result -> idle[Pod B, C, D gần như rảnh]
 ~~~
 Conntrack entry timeout (TCP established) thường 5 ngày -> connection rất lâu, sticky gần như vĩnh viễn.
 
@@ -2105,17 +2095,15 @@ Sự kiện flash sale: trafic liên kết mới lúc cao nhất 80.000 kết n�
     a: `**Tóm tắt:** TCP Fast Open (TFO, RFC 7413) cho phép client gửi dữ liệu ứng dụng ngay trong gói SYN đầu tiên, giảm bớt 1 RTT so với handshake TCP thường (bắt tay 3 bước rồi mới gửi request). Kết nối đầu tiên: server trả TFO cookie (mã bảo mật) trong SYN-ACK; client lưu cookie. Kết nối sau: client gửi SYN kèm cookie và dữ liệu, server có thể xử lý request ngay trước khi handshake hoàn tất. Chỉ dùng cho request idempotent (GET) vì dữ liệu TFO có thể bị retransmit/replay. Java chưa có API chuẩn để bật TFO; cấu hình ở kernel (tcp_fastopen), và một số tường lửa/load balancer loại bỏ option TFO nên client phải fallback về handshake bình thường.
 
 ### TCP Fast Open hoạt động như thế nào
-~~~text
-Không TFO:
-Client -> Server: SYN
-Server --> Client: SYN-ACK
-Client -> Server: ACK          (handshake xong, 1 RTT trôi qua)
-Client -> Server: GET /api
-Server --> Client: response    (request mới đi sau 1 RTT)
-
-Có TFO (kết nối thứ 2 trở đi):
-Client -> Server: SYN + TFO cookie + GET /api   (data đi kèm SYN, tỉnh 1 RTT)
-Server --> Client: response
+~~~flow
+title: Không TFO tốn 1 RTT, có TFO gói đầu mang data
+dir: TB
+start[Kết nối mới tới server] -> a[Không TFO: SYN, SYN-ACK, ACK]
+start -> d[Có TFO cookie (kết nối thứ 2)]
+a -> b[Sau 1 RTT mới gửi GET /api]
+d -> e[SYN kèm cookie và GET /api]
+b -> c[Server mới trả response]
+e -> f[Server xử lý ngay, tiết kiệm 1 RTT]
 ~~~
 
 Kết nối đầu tiên vẫn bắt tay thường; server kèm theo TFO cookie trong SYN-ACK. Client lưu cookie (gắn với địa chỉ server). Kết nối sau, client đính cookie vào SYN và kèm dữ liệu; server verify cookie rồi xử lý dữ liệu ngay.
