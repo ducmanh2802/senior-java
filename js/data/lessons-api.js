@@ -878,6 +878,19 @@ Idempotency-Key biến một lần retry thành câu hỏi: "hãy cho tôi kết
    - {{409}} REQUEST_IN_PROGRESS → lần trước vẫn đang chạy, client đợi theo header {{Retry-After}} rồi gửi lại cùng key.
    - {{422}} IDEMPOTENCY_KEY_REUSED → cùng key nhưng body khác (ví dụ số tiền bị đổi giữa các lần retry) → từ chối, báo lỗi rõ ràng cho người dùng, không tự reset key.
 
+~~~flow
+title: Client retry cùng key và xử lý 3 phản hồi
+dir: TB
+to((Timeout, chưa biết kết quả)) -> retry[Gửi lại cùng K1 và body y nguyên]
+retry -> srv{Server phản hồi K1 ra sao?}
+srv -> done[Đã xong, trả 200/201 kèm kết quả cũ]: xong
+srv -> prog[Đang chạy, trả 409 kèm Retry-After]: đang chạy
+prog -> wait[Chờ Retry-After rồi gửi lại cùng K1]: chờ
+wait -> srv: thử lại
+srv -> diff[Body khác, trả 422, không tự reset key]: khác body
+~~~
+Ý chính: timeout không có nghĩa là thất bại; luôn retry bằng cùng key, rồi hành động theo phản hồi của server.
+
 ### Bảng phản hồi và cách client xử lý
 
 | Phản hồi | Nghĩa | Client làm gì |
@@ -1182,6 +1195,17 @@ class CursorPager {
 ~~~
 
 **Minh hoạ không trùng/sót:** trang 1 trả [A, B], cursor trỏ sau B. Có bản ghi X mới chèn lên đầu danh sách. Trang 2 hỏi "sau B" → vẫn trả [C, D], không lặp A/B và không sót C/D, dù X chen ngang.
+
+~~~flow
+title: Chèn X giữa hai trang, offset trùng còn cursor không
+dir: TB
+p1[Trang 1 là A, B, cursor sau B] -> x[Bản ghi X chèn lên đầu danh sách]
+x -> off[Trang 2 bằng OFFSET 2]
+off -> dup((Lấy lại B, bị trùng))
+x -> cur[Trang 2 hỏi các bản ghi sau mốc B]
+cur -> ok((Lấy C, D, không trùng không sót))
+~~~
+Ý chính: offset đếm vị trí nên bị lệch khi chèn; cursor bám mốc B nên trang sau vẫn đúng.
 
 ### Lỗi hay gặp
 - **Sort không ổn định**: chỉ {{ORDER BY createdAt}} mà nhiều bản ghi cùng {{createdAt}} → thứ tự giữa chúng không xác định, cursor có thể bỏ sót/lặp. Luôn thêm cột duy nhất ({{id}}) làm tie-breaker.
@@ -3674,6 +3698,17 @@ Thuật toán mỗi lần có request:
 2. Nếu {{available >= cost}}: trừ {{cost}}, cập nhật {{lastMillis = nowMillis}}, trả về true.
 3. Nếu không đủ: **không** trừ, nhưng vẫn lưu {{tokens = available}} và cập nhật mốc (để giữ phần token lẻ), trả về false.
 
+~~~flow
+title: tryAcquire, đủ thì trừ, thiếu thì giữ token lẻ
+dir: TB
+req((Request đến)) -> ref[Nạp token tới now, trần là capacity]
+ref -> dec{available đủ cho cost?}
+dec -> ok[Trừ cost, cho qua (200)]: có
+dec -> keep[Lưu token lẻ, không trừ]: không
+keep -> deny[429 và Retry-After tính từ phần thiếu]: tính chờ
+~~~
+Ý chính: từ chối không làm mất token lẻ; Retry-After là thời gian chờ đến khi nạp đủ phần còn thiếu.
+
 Nếu bị từ chối, client cần biết chờ bao lâu. Số token còn thiếu là {{missing = cost - available}}; thời gian chờ là:
 
 {{retryAfterMillis = ceil(missing / refillPerSecond × 1000)}}
@@ -4093,6 +4128,23 @@ Key mới chạy nghiệp vụ và lưu status + body. Key cũ cùng body replay
 ### Chi tiết cơ chế
 Client sinh UUID một lần cho một thao tác logic, gửi trong header {{Idempotency-Key}}. Server lưu kết quả theo key trong phạm vi (tenant, endpoint, key). Khi request trùng đến, server không chạy lại nghiệp vụ mà trả nguyên status và body đã lưu. Nếu body khác, trả 422 IDEMPOTENCY_KEY_REUSED. Nếu request đầu chưa xong, trả 409 REQUEST_IN_PROGRESS.
 
+~~~flow
+title: Vòng đời một Idempotency-Key ở server
+dir: TB
+cli((Request cùng key đến)) -> chk{Key đã tồn tại?}
+chk -> new[Ghi IN_PROGRESS kèm unique key]: chưa
+new -> biz[Chạy nghiệp vụ, gọi gateway bên ngoài]
+biz -> fin{Nghiệp vụ xong hay crash?}
+fin -> done[(Lưu DONE gồm status và body)]: xong
+fin -> rec[Job đối soát xử lý key treo]: crash
+chk -> st{Trạng thái key hiện tại?}: đã có
+st -> e409[409 REQUEST_IN_PROGRESS]: đang chạy
+st -> fp{Body khớp vân tay đã lưu?}: đã xong
+fp -> done: khớp, replay
+fp -> e422[422 IDEMPOTENCY_KEY_REUSED]: khác
+~~~
+Ý chính: key mới đi IN_PROGRESS rồi DONE; trùng đang chạy trả 409, đã xong thì replay nếu body khớp, khác body trả 422.
+
 ### TTL và phạm vi
 Key phải unique trong phạm vi (tenant, endpoint, key). TTL thường 24 giờ; phải dài hơn cửa sổ retry của client. Body fingerprint là hash raw body; client retry phải byte-identical.
 
@@ -4228,6 +4280,18 @@ Mỗi client có: capacity (số token tối đa trong xô), refillRate (token/g
 3. Cập nhật lastRefill = now.
 4. Nếu tokens >= 1: tokens--, cho phép (200).
 5. Ngược lại: từ chối (429), kèm header Retry-After.
+
+~~~flow
+title: Năm bước xử lý một request trong token bucket
+dir: TB
+req((Request đến)) -> el[Tính thời gian trôi từ lastRefill]
+el -> add[Cộng token, lấy min với capacity]
+add -> upd[Cập nhật lastRefill bằng now]
+upd -> dec{Có ít nhất 1 token không?}
+dec -> ok[Trừ 1 token, cho qua (200)]: có
+dec -> no[Từ chối 429 kèm Retry-After]: không
+~~~
+Ý chính: mỗi request đều nạp lại token theo thời gian trôi qua trước, rồi mới thử lấy 1 token.
 
 ### Vì sao dùng Clock giả
 Trong test, nếu dùng thời gian thực, test sẽ chậm và không deterministic (phụ thuộc tốc độ máy). Giải pháp: truyền vào một Clock giả có thể điều khiển (advance). Bài tập dùng interface Clock với now() trả về long (milliseconds). Test gọi clock.advance(1000) để giả lập 1 giây trôi qua, rồi kiểm tra refill.
@@ -4399,6 +4463,18 @@ Cursor chứa dữ liệu nhạy cảm? Không nhạy cảm nhưng nên opaque �
 
 ### Ổn định khi có bản ghi mới
 Vì cursor dựa trên giá trị bản ghi cuối, không phải offset, khi có bản ghi mới chèn vào đầu, trang kế tiếp vẫn đúng: nó bắt đầu sau bản ghi cũ, không bị lệch. Đây là ưu điểm lớn so với offset.
+
+~~~flow
+title: Trang sau cursor, query theo mốc chứ không đếm vị trí
+dir: TB
+cur((Cursor của bản ghi cuối)) -> dec[Giải mã Base64 thành createdAt và id]
+dec -> idx[(Index nhảy thẳng tới mốc)]
+idx -> q[Query các bản ghi nhỏ hơn mốc cursor]
+q -> pg((Các bản ghi của trang này))
+pg -> nxt[nextCursor lấy từ bản ghi cuối trang]
+nxt -> cur: trang sau gửi lại
+~~~
+Ý chính: cursor mang giá trị mốc nên index nhảy thẳng tới đó; bản ghi mới chèn lên đầu không làm lệch trang sau.
 
 ### So sánh
 | Tiêu chí | Offset | Cursor |
@@ -4573,6 +4649,20 @@ TokenBucket bucket = buckets.computeIfAbsent(key, k -> new TokenBucket(capacity,
 return bucket.tryAcquire(now);
 ~~~
 {{computeIfAbsent}} đảm bảo mỗi key chỉ tạo **một** bucket (nguyên tử). Bucket riêng phải thread-safe: {{synchronized}} trên các method cập nhật là đủ vì vùng tới hạn chỉ có vài phép số học, không I/O.
+
+~~~flow
+title: Mỗi clientId một bucket riêng trong KeyedRateLimiter
+dir: TB
+req((Request của client X)) -> mp[Tra clientId trong ConcurrentHashMap]
+mp -> ex{Client X đã có bucket?}
+ex -> mk[Tạo bucket mới bằng computeIfAbsent]: chưa
+ex -> bk[Bucket riêng của client X]: có
+mk -> bk
+bk -> dec{Đủ token cho cost không?}
+dec -> ok[Trừ cost, cho qua (200)]: có
+dec -> no[Từ chối 429 kèm Retry-After]: không
+~~~
+Ý chính: hạn mức tính riêng theo từng clientId; bucket đã có thì dùng lại, chưa có thì tạo đúng một bucket.
 
 ### Cost: không phải request nào cũng bằng nhau
 {{GET /health}} nhẹ, {{POST /reports}} nặng (chạy 3 giây, đọc 50 MB). Nếu đều tốn 1 token, client gửi toàn request nặng vẫn "đúng hạn mức" mà làm backend quá tải.
@@ -5020,6 +5110,20 @@ Cursor chứa dữ liệu không nhạy cảm (chỉ vị trí), nhưng nên **o
 3. Decode: Base64 decode → split {{|}} → parse long.
 
 **Validate khi decode:** nếu cursor null/rỗng → trang đầu; nếu Base64 sai, split không ra 2 phần, parse long lỗi → ném {{IllegalArgumentException}} (trả 400 Bad Request).
+
+~~~flow
+title: Sinh cursor opaque rồi giải mã và validate khi dùng lại
+dir: TB
+last((Bản ghi cuối trang)) -> raw[Chuỗi raw là createdAt nối id]
+raw -> enc[Base64 URL-safe, bỏ padding]
+enc -> cur((Cursor opaque gửi cho client))
+cur -> dec[Client gửi lại, Base64 decode]
+dec -> ok{Đúng format gồm 2 số?}
+ok -> bad[400 Bad Request]: sai
+ok -> q[Query mốc nhỏ hơn, LIMIT theo size]: đúng
+q -> nxt[nextCursor khi trang đầy, ngược lại null]
+~~~
+Ý chính: cursor chỉ là vị trí đã mã hoá; decode sai định dạng thì dừng ở 400, đúng thì mới truy vấn theo mốc.
 
 ### Cài CursorPager trong Java thuần
 ~~~java
