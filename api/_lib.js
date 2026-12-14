@@ -7,7 +7,11 @@
  *                        With both set, signed-in users call the API with their session token and each
  *                        call consumes one unit of their daily quota (profiles.ai_daily_limit);
  *                        /api/run has its own budget instead (RUN_LIMITS, consume_run_quota).
- *   APP_PASSCODE         owner/admin fallback — shared secret sent in x-app-passcode, no quota.
+ *   APP_PASSCODE         owner/admin fallback — shared secret sent in x-app-passcode, no per-user quota but a GLOBAL
+ *                        daily ceiling: PASSCODE_DAILY_LIMIT (default 200 AI calls/day, Asia/Ho_Chi_Minh day), counted in
+ *                        Supabase (table passcode_usage + rpc consume_passcode_quota, supabase/schema.sql). Without Supabase,
+ *                        or if the rpc is not installed yet, it falls back to a per-instance in-memory counter
+ *                        (rolling 24 h, best effort: serverless instances do not share it, so the ceiling is looser).
  *                        At least one of (Supabase, APP_PASSCODE) must be configured.
  *   ANTHROPIC_API_KEY  required for /api/grade
  *   CLAUDE_MODEL       optional, default claude-opus-5-5
@@ -98,6 +102,7 @@ async function guard(req, res, { maxPerMinute = 20, auth = true, method = 'POST'
       if (!process.env.APP_PASSCODE || !safeEqual(req.headers['x-app-passcode'], process.env.APP_PASSCODE)) {
         send(res, 401, { error: 'Sai mật mã truy cập', code: 'bad_passcode' }); return null;
       }
+      res.__passcode = true;   // charge() applies the global daily ceiling to passcode callers
     } else {
       send(res, 401, { error: 'Đăng nhập để dùng tính năng này', code: 'no_auth' }); return null;
     }
@@ -117,8 +122,27 @@ async function guard(req, res, { maxPerMinute = 20, auth = true, method = 'POST'
  * Take one unit of the signed-in user's daily AI quota (passcode callers have no quota).
  * Returns true to continue, false after sending the error response.
  */
+/** Global per-day ceiling for the shared owner passcode (PASSCODE_DAILY_LIMIT, default 200). Returns false after sending 429. */
+async function chargePasscode(res, kind) {
+  const limit = Math.max(1, Number(process.env.PASSCODE_DAILY_LIMIT) || 200);
+  let over = false, done = false;
+  if (supabaseConfigured()) {
+    try {
+      const r = await supabase('/rest/v1/rpc/consume_passcode_quota', { method: 'POST', body: JSON.stringify({ p_limit: limit }) });
+      if (r.ok) { over = Number(await r.json()) < 0; done = true; }
+      else console.error('consume_passcode_quota ' + r.status + ' (run the SQL in supabase/schema.sql); using the in-memory limiter');
+    } catch (e) { console.error('consume_passcode_quota failed; using the in-memory limiter', e && e.message); }
+  }
+  if (!done) over = rateLimited('passcode-daily', limit, 24 * 3600 * 1000);
+  if (over) {
+    send(res, 429, { error: 'Mật mã chung đã dùng hết hạn mức AI của hôm nay. Quay lại vào ngày mai hoặc đăng nhập bằng tài khoản riêng.', code: 'quota_exceeded', kind });
+    return false;
+  }
+  return true;
+}
+
 async function charge(res, user, kind) {
-  if (!user) return true;
+  if (!user) return res && res.__passcode ? chargePasscode(res, kind) : true;
   let used;
   try { used = await consumeQuota(user.id, kind); } catch (e) { console.error(e); send(res, 502, { error: 'Không kiểm tra được hạn mức, thử lại sau' }); return false; }
   if (used < 0) {

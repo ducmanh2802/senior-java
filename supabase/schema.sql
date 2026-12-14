@@ -434,3 +434,28 @@ end;
 $$;
 
 revoke all on function public.consume_ai_quota(uuid, text) from public, anon, authenticated;
+
+-- ---------- passcode_usage: global per-day ceiling for the shared owner passcode (APP_PASSCODE) ----------
+-- api/_lib.js charge() calls consume_passcode_quota(PASSCODE_DAILY_LIMIT, default 200) for every AI call made with the
+-- passcode instead of a user session. Day = Asia/Ho_Chi_Minh. Server only (service role). Safe to re-run.
+create table if not exists public.passcode_usage (
+  day   date primary key,
+  count integer not null default 0
+);
+alter table public.passcode_usage enable row level security;   -- no policy: nobody but the service role can touch it
+
+create or replace function public.consume_passcode_quota(p_limit integer)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_day  date := (now() at time zone 'Asia/Ho_Chi_Minh')::date;
+  v_used integer;
+begin
+  insert into passcode_usage (day, count) values (v_day, 0) on conflict (day) do nothing;
+  select count into v_used from passcode_usage where day = v_day for update;
+  if v_used >= p_limit then return -1; end if;
+  update passcode_usage set count = count + 1 where day = v_day;
+  return v_used + 1;
+end;
+$$;
+
+revoke all on function public.consume_passcode_quota(integer) from public, anon, authenticated;
