@@ -12388,5 +12388,291 @@ Một ngân hàng hư cấu chuyển kênh số sang core cũ qua middleware, đ
     'Đối soát cuối ngày thấy lệch tiền: bạn dùng bằng chứng nào trong middleware để phân biệt lỗi dịch với lỗi ghi sổ của core?'
   ],
   tags: ['middleware', 'ESB', 'fixed-width', 'copybook', 'timeout budget', 'throughput', 'đối soát ba bên', 'core banking cũ']
+},
+{
+  id: 'banking-166',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Ngân hàng sàng lọc AML và danh sách cấm vận (sanction screening) mỗi khách hàng và mỗi giao dịch như thế nào: khớp tên mờ, ngưỡng điểm, hàng đợi duyệt thủ công, và nhật ký kiểm toán thiết kế ra sao để chặn người bị cấm mà không chặn nhầm hàng loạt khách thật?',
+  a: `**Tóm tắt:** Sàng lọc chạm hai nơi: khi mở tài khoản và khi phát sinh giao dịch. Hệ thống **chuẩn hoá tên** (bỏ dấu, viết hoa, bỏ tiền tố chào hỏi), **so khớp mờ** với danh sách cấm vận bằng điểm tương đồng có trọng số theo trường, rồi chia ba làn: điểm thấp thì cho qua và ghi nhật ký, điểm giữa vào **hàng đợi duyệt thủ công**, điểm cao hoặc trùng giấy tờ thì **chặn và phát hành cảnh báo AML**. Điểm mấu chốt là ngưỡng và hàng đợi phải cân bằng được hai rủi ro ngược nhau: lọt người bị cấm là vi phạm pháp luật, chặn nhầm khách thật hàng loạt là vỡ vận hành.
+
+### Thuật ngữ cần nắm trước
+- **AML (Anti-Money Laundering)**: chống rửa tiền, tức là phát hiện tiền từ hoạt động phi pháp đang được hợp thức hoá. Ví dụ đời thường: người buôn lậu chia tiền bẩn thành nhiều khoản nhỏ gửi vào tài khoản khác nhau để trông như tiền làm ăn bình thường.
+- **Sanction / danh sách cấm vận**: danh sách người và tổ chức bị chính phủ cấm giao dịch, như danh sách SDN của Mỹ, danh sách Liên Hợp Quốc hay EU. Ngân hàng nhận bản cập nhật thường xuyên và phải rà lại toàn bộ khách cũ mỗi khi danh sách đổi.
+- **Khớp tên mờ (fuzzy matching)**: so khớp có dung sai lỗi gõ và biến thể tên, thay vì đòi khớp tuyệt đối từng ký tự. Ví dụ nghi phạm ghi là {{NGUYEN VAN ANH}} còn hồ sơ khách là {{Nguyễn Văn Ánh}}: bỏ dấu đi thì hai chuỗi giống hệt nhau nhưng vẫn phải bị bắt vì so thô từng ký tự sẽ thấy khác.
+- **False positive (báo động giả)**: hệ thống báo nghi ngờ nhưng hoá ra là khách vô tội trùng tên. Báo động giả quá nhiều sẽ làm đội duyệt quá tải và khách bị giữ giao dịch vô cớ.
+- **Hàng đợi duyệt (review queue)**: danh sách cảnh báo chờ chuyên viên AML quyết định cho qua hay chặn, kèm lý do đã ghi.
+
+### Ba thời điểm phải sàng lọc, không phải một
+1. **Khi mở tài khoản (onboarding)**: kiểm theo tên, ngày sinh, quốc tịch, số giấy tờ của khách so với danh sách hiện hành. Có điểm cao thì chưa được mở, chuyển Compliance (bộ phận tuân thủ) xử lý.
+2. **Khi phát sinh giao dịch (transaction screening)**: kiểm tên người gửi, người nhận, ngân hàng đối tác và mô tả theo từng lệnh chuyển tiền, nhất là chuyển quốc tế. Giao dịch trong nước số lượng rất lớn cũng phải được sàng lọc trước khi thả lệnh, nhất là lệnh tức thời không đảo ngược được; tốc độ đạt được bằng danh sách cấm vận đã lập chỉ mục trong bộ nhớ và sàng lọc trước ở cấp khách hoặc đối tác, còn rà soát bất đồng bộ chỉ là lớp bổ sung sau khi danh sách đổi, không thay thế được kiểm soát trước phát hành lệnh.
+3. **Khi danh sách cấm vận cập nhật (re-screening)**: một tên mới xuất hiện trong danh sách có thể là khách đã mở tài khoản từ ba năm trước. Hệ thống chạy rà soát lại toàn bộ danh sách khách theo cơ chế hiệu số (delta): chỉ so khách với các tên vừa được thêm hoặc sửa, không quét lại từ đầu vẫn bắt được.
+
+### Chuẩn hoá rồi mới chấm điểm: vì sao không so thô
+So thô chuỗi gốc sẽ bỏ sót nghi phạm vì khác dấu tiếng Việt, thừa chữ {{Mr.}}, đảo thứ tự họ tên hay viết tắt tên đệm. Trước khi so, hệ thống chuẩn hoá cả hai vế theo cùng một quy tắc có phiên bản: viết hoa, bỏ dấu, bỏ dấu câu, bỏ tiền tố như MR, MRS, COMPANY, chuẩn hoá thứ tự từ tên theo một quy ước, và xử lý phiên âm khác hệ chữ. Ví dụ ba biến thể {{Nguyễn Văn An}}, {{NGUYEN VAN AN}} và {{VAN AN NGUYEN}} sau chuẩn hoá đều về cùng một dạng để chấm điểm.
+
+Việc chấm điểm dùng độ tương đồng tên có trọng số: tên càng dài và càng nhiều từ hiếm thì sai lệch càng đáng ngờ; trùng ngày sinh chỉ tăng điểm mạnh khi tên đã khớp gần, còn trùng số giấy tờ cùng loại và cùng nước cấp là định danh rất mạnh; trùng quốc tịch chỉ tăng nhẹ vì rất nhiều người trùng. Dưới đây là đoạn tính khoảng cách chỉnh sửa (số phép chèn, xoá, thay ký tự ít nhất để biến chuỗi này thành chuỗi kia) để minh hoạ ý tưởng, cho phép sai một đến hai lỗi gõ tuỳ độ dài tên:
+
+~~~java
+// Tinh khoang cach chinh sua giua ten khach va ten trong danh sach cam
+static int editDistance(String a, String b) {
+    int[] prev = new int[b.length() + 1];
+    for (int j = 0; j <= b.length(); j++) prev[j] = j;
+    for (int i = 1; i <= a.length(); i++) {
+        int[] cur = new int[b.length() + 1];
+        cur[0] = i;
+        for (int j = 1; j <= b.length(); j++) {
+            int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+            cur[j] = Math.min(
+                Math.min(cur[j - 1] + 1, prev[j] + 1), // chen hoac xoa
+                prev[j - 1] + cost);                    // giu hoac thay ky tu
+        }
+        prev = cur;
+    }
+    return prev[b.length()];
+}
+~~~
+
+Chấm điểm thật còn kết hợp so theo từng từ (token) và trọng số từ hiếm, nhưng nguyên lý vẫn là: điểm càng cao khi nhiều trường cùng khớp gần, không chỉ một trường giống.
+
+### Lập chỉ mục để không so mọi tên với mọi tên
+Danh sách cấm vận có thể hàng chục nghìn tên, khách hàng có thể vài triệu người, giao dịch có thể vài triệu lệnh mỗi ngày. So từng cặp một cách ngây thơ là vài nghìn tỷ phép so, không chạy kịp trong ngân sách độ trễ của giao dịch. Hệ thống chia danh sách thành các nhóm (blocking) theo khoá thô như từ đầu tiên của tên, mã âm (phonetic) của từ hiếm nhất, hoặc nhóm chữ ba ký tự (n-gram), rồi chỉ chấm điểm tên khách với các tên trong cùng nhóm. Nghi phạm bị đổi thứ tự từ vẫn rơi vào cùng nhóm nhờ từ hiếm, còn đa số cặp tên không liên quan bị loại rẻ ngay từ vòng đầu. Đây là đánh đổi cốt lõi: nhóm càng rộng thì bắt được nhiều biến thể nhưng tốn tính toán và báo động giả; nhóm càng hẹp thì nhanh nhưng dễ lọt.
+
+### Ngưỡng điểm chia ba làn và ý nghĩa kiểm soát nội bộ
+| Điểm tương đồng cuối | Xử lý | Lý do |
+|---|---|---|
+| Dưới 60 | Cho qua, lưu nhật ký điểm và phiên bản danh sách | Nguy cơ thấp, giữ thông lượng giao dịch |
+| Từ 60 đến 84 | Đẩy hàng đợi duyệt, giao dịch chờ tối đa theo mức rủi ro | Mờ hồ, cần người xem giấy tờ bổ sung |
+| Từ 85 trở lên | Chặn giao dịch, phát hành cảnh báo AML cho Compliance | Khớp mạnh nhiều trường, không được tự cho qua |
+| Trùng số giấy tờ cùng loại và cùng nước cấp | Giữ lệnh, chặn và phát cảnh báo ưu tiên cao để Compliance xác định true match | Giấy tờ cùng cơ quan cấp là định danh rất mạnh nên không được cho qua chỉ vì điểm tên thấp; trùng ngày sinh một mình không đủ mạnh để chặn bất kể điểm tên, vì rất nhiều người cùng ngày sinh |
+
+Ngưỡng 60 và 85 chỉ là ví dụ vận hành, không phải chuẩn chung: ngân hàng hiệu chỉnh ngưỡng theo dữ liệu báo động giả của chính mình và phê duyệt của Compliance. Điểm cao chưa đồng nghĩa phạm tội; quyết định cuối cùng là của chuyên viên có thẩm quyền, ghi mã xử lý (disposition) như báo động giả, thật, chưa xác định. Người xử lý không được tự duyệt cảnh báo do mình tạo (tách nhiệm maker-checker) và không ai được sửa điểm số sau khi đã quyết, chỉ được thêm ý kiến mới.
+
+### Hàng đợi, độ trễ và lựa chọn khi hệ thống sàng lọc chậm
+Giao dịch quốc tế có ngân sách khoảng vài trăm mili giây cho sàng lọc đồng bộ, vì khách đang chờ và ngân hàng đối tác cũng có hạn trả lời. Danh sách cấm vận được nạp sẵn vào bộ nhớ máy chủ sàng lọc và cập nhật tăng dần, nên vòng đồng bộ chỉ tra lập chỉ mục và chấm điểm một vài ứng viên. Khi vượt ngân sách, lựa chọn an toàn là giữ giao dịch ở trạng thái chờ sàng lọc và báo khách đang xử lý, không được mặc định cho qua để kịp tiến độ: thả một lệnh tới người bị cấm vận là lỗi tuân thủ không đảo ngược được, chậm vài phút thì xử lý được bằng thông báo. Riêng rà soát lại toàn bộ khách khi danh sách đổi chạy nền ban đêm theo lô, không chen vào giờ cao điểm.
+
+Hàng đợi duyệt phải có tuổi cảnh báo: cảnh báo điểm giữa nếu quá hạn xử lý thì leo thang trưởng nhóm, quá hạn thêm thì khoá giao dịch liên quan và báo Compliance. Báo động giả lặp lại theo cùng một cặp tên và cùng lý do có thể được ghi nhận thành quyết định đã duyệt theo cặp đó với thời hạn, để lần sau hệ thống tự hạ xuống làn cho qua kèm dẫn chiếu quyết định cũ; tuyệt đối không tạo danh sách trắng theo con người chỉ vì khách quen biết, vì người đó có thể bị đưa vào danh sách cấm vận ở đợt cập nhật sau.
+
+### Nhật ký kiểm toán phải tái hiện được quyết định sau vài năm
+Mỗi lần sàng lọc lưu bất biến các bằng chứng sau: dữ liệu đầu vào đã chuẩn hoá, ứng viên trong danh sách và điểm từng trường, phiên bản danh sách cấm vận, phiên bản quy tắc chuẩn hoá và ngưỡng, thời điểm, máy xử lý, và quyết định của người duyệt nếu có. Thiếu bất kỳ món nào, năm sau kiểm toán hỏi vì sao giao dịch năm ngoái được cho qua thì ngân hàng không chứng minh được. Nhật ký chỉ được thêm mới, sửa quyết định bằng bản ghi bổ sung có dẫn chiếu bản cũ, giống nguyên lý sổ cái bất biến.
+
+### Lỗi hay gặp
+- Chỉ khớp tuyệt đối tên gốc: bỏ dấu và đảo thứ tự tên là lọt nghi phạm.
+- Dùng một ngưỡng duy nhất cho mọi trường: trùng tên phổ thông như {{Nguyen Van An}} bị báo động hàng loạt nhưng trùng giấy tờ lại bị bỏ qua theo điểm tên.
+- Không lập chỉ mục nhóm: sàng lọc đồng bộ chậm rồi đội vận hành nới lỏng thành cho qua khi timeout.
+- Cho phép chuyên viên tự duyệt cảnh báo của mình hoặc sửa điểm: mất tách nhiệm, kiểm toán đánh giá yếu kiểm soát nội bộ.
+- Không rà soát lại khách cũ khi danh sách cập nhật: khách mở tài khoản trước ngày bị cấm vận vẫn giao dịch bình thường.
+- Đặt danh sách trắng theo người thay vì theo cặp tên đã duyệt có thời hạn: quyết định cũ bị lạm dụng cho trường hợp mới.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu có 3,2 triệu khách và khoảng 900.000 giao dịch ngày. Đợt cập nhật danh sách cấm vận thêm 4.100 tên mới. Job rà soát hiệu số chạy trong 14 phút ban đêm bằng lập chỉ mục nhóm, phát sinh 312 cảnh báo: 296 cảnh báo giả do trùng tên phổ thông và thiếu ngày sinh trong hồ sơ cũ, 13 trường hợp cần bổ sung giấy tờ, và 3 khách khớp mạnh cả tên chuẩn hoá lẫn ngày sinh. Hai trong ba khách này chỉ có giao dịch trong nước nhỏ, lệnh bị giữ và chuyển Compliance trong cùng ngày; khách thứ ba có lệnh chuyển quốc tế 850 triệu đồng đang chờ, lệnh bị chặn trước khi gửi và sau đó xác nhận là người trong danh sách. Ngân hàng bổ sung thu thập ngày sinh bắt buộc khi mở tài khoản mới và ghi nhớ quyết định của 296 cặp tên giả theo cặp có thời hạn sáu tháng. Tháng sau, số cảnh báo giảm từ 312 xuống còn 74 trong cùng quy mô danh sách, hàng đợi duyệt không còn quá hạn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế sàng lọc AML thành ba thời điểm: mở tài khoản, theo từng giao dịch, và rà soát lại khi danh sách cấm vận cập nhật theo cơ chế hiệu số. Trước khi so, cả tên khách và tên trong danh sách đều được chuẩn hoá bỏ dấu, bỏ tiền tố và thống nhất thứ tự từ. Hệ thống lập chỉ mục theo nhóm khoá thô để chỉ chấm điểm ứng viên liên quan, rồi tính điểm tương đồng có trọng số theo tên, ngày sinh, giấy tờ và quốc tịch. Điểm thấp cho qua kèm nhật ký, điểm giữa vào hàng đợi duyệt có hạn và tách maker-checker, điểm cao hoặc trùng giấy tờ thì chặn và phát hành cảnh báo cho Compliance. Nếu sàng lọc đồng bộ chậm, giao dịch chờ chứ không mặc định cho qua, vì thả tiền tới người bị cấm là lỗi tuân thủ không đảo ngược được. Nhật ký lưu phiên bản danh sách, điểm từng trường và quyết định của người duyệt để kiểm toán tái hiện được sau vài năm. Ở dự án trước, rà soát hiệu số 4.100 tên mới trên 3,2 triệu khách chỉ mất 14 phút và chặn được một lệnh quốc tế 850 triệu đồng tới người trong danh sách."
+
+> Senior tip: Câu dễ ghi điểm là nêu rõ đánh đổi hai chiều: ngưỡng thấp quá thì hàng đợi chết vì báo động giả, ngưỡng cao quá thì lọt tên biến thể. Số liệu vận hành cần theo dõi là tỷ lệ báo động giả, tuổi cảnh báo trong hàng đợi, thời gian rà soát hiệu số, và số quyết định trùng giấy tờ chặn ngay. Đừng nói danh sách trắng theo người; trong AML chỉ có quyết định đã duyệt theo cặp dữ liệu có thời hạn, vì danh sách cấm vận đổi là quyết định cũ hết giá trị.
+
+> Cụm từ: Compliance là bộ phận tuân thủ chịu trách nhiệm pháp lý. Blocking là bước chia ứng viên thành nhóm để giảm số phép so. Disposition là mã kết luận xử lý của chuyên viên. Rescreening là rà soát lại khách cũ khi danh sách đổi.`,
+  follow: [
+    'Trùng tên phổ thông nhưng khác ngày sinh thì bạn hạ điểm thế nào, và vì sao trùng số giấy tờ cùng loại, cùng nước cấp với người trong danh sách phải giữ lệnh bất kể điểm tên?',
+    'Danh sách cấm vận thêm tên mới lúc giữa ngày cao điểm: bạn rà soát hiệu số chạy nền ra sao để không tranh tài nguyên với giao dịch trực tuyến?',
+    'Chuyên viên đã kết luận báo động giả cho một cặp tên: lần sau hệ thống xử lý thế nào mà không tạo danh sách trắng theo con người?'
+  ],
+  tags: ['AML', 'sanction screening', 'fuzzy matching', 'false positive', 'review queue', 'kiểm toán', 'tuân thủ']
+},
+{
+  id: 'banking-167',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Thiết kế chu kỳ clearing và settlement T+1/T+2 cho thanh toán liên ngân hàng và thẻ: clearing khác settlement ở điểm nào, bút toán qua tài khoản trung gian và suspense ghi thế nào, và khi file settlement đến trễ, thiếu hoặc lệch thì hệ thống xử lý ra sao để tiền không bị ghi nhận hai lần hay mất dấu?',
+  a: `**Tóm tắt:** **Clearing** là bước tính toán trong ngày giao dịch ngày T: gom các lệnh, đối chiếu chéo và tính số tiền ròng mỗi ngân hàng phải trả hoặc được nhận. **Settlement** là bước chuyển tiền thật, thường ở ngày T+1, trên tài khoản thanh toán giữa các ngân hàng. Trong khoảng chờ đó tiền nằm ở **tài khoản trung gian (clearing account)**, còn khoản nào chưa khớp được đối tác thì nằm ở **tài khoản suspense (tài khoản chờ)** có tuổi theo dõi rõ ràng. Ghi nhận sớm từ lúc clearing mà không kiểm soát chu kỳ và tổng kiểm soát sẽ dẫn tới ghi hai lần khi file đến muộn hoặc mất dấu khoản lệch.
+
+### Thuật ngữ cần nắm trước
+- **Clearing (bù trừ/tính toán)**: bước gom lệnh của nhiều ngân hàng, tính nghĩa vụ ròng của từng bên. Ví dụ đời thường: các cửa hàng trong trung tâm thương mại cuối ngày cộng sổ với nhau xem ai nợ ai bao nhiêu, chưa ai chuyển đồng nào cả.
+- **Settlement (thanh toán/quyết tiền)**: bước chuyển tiền thật cho nghĩa vụ ròng đó, thường qua tài khoản của ngân hàng tại ngân hàng trung ương hoặc hạ tầng thanh toán như NAPAS hay các hãng thẻ.
+- **T+1 và T+2**: T là ngày giao dịch. T+1 là ngày làm việc kế tiếp, T+2 là hai ngày làm việc kế tiếp. Ngày nghỉ và ngày lễ không tính vào chuỗi này.
+- **Tài khoản trung gian**: tài khoản trên sổ cái ghi số tiền đang trong chu kỳ chờ quyết tiền, tách khỏi tiền mặt thật ở ngân hàng trung ương và khỏi tài khoản của khách.
+- **Suspense account**: tài khoản chờ cho khoản tiền đã nhận hoặc đã ghi một vế nhưng chưa tìm được vế đối ứng chắc chắn. Đây là phòng chờ có sổ sách riêng, không phải thùng rác giấu lỗi.
+
+### Chu kỳ điển hình từ ngày T đến T+2
+1. **Ngày T, giao dịch phát sinh**: khách chuyển tiền hoặc quẹt thẻ. Ngân hàng ghi nhận giao dịch ở trạng thái chờ thanh toán, trừ hoặc giữ tiền của người gửi theo quy tắc sản phẩm, đồng thời ghi một vế vào tài khoản trung gian theo từng lệnh chi tiết. Quan trọng: sổ chi tiết từng lệnh được giữ nguyên, không chỉ lưu số ròng, vì số ròng không truy được lệnh lỗi.
+2. **Cuối ngày T, clearing chạy theo chu kỳ**: hệ thống gom lệnh gửi đi và nhận về với từng đối tác, tính số ròng theo đối tác và theo loại tiền. Ví dụ ngân hàng A gửi cho B 620 tỷ đồng và nhận từ B 410 tỷ đồng trong ngày, số ròng A phải trả B là 210 tỷ đồng. Phí thanh toán được tách thành dòng riêng, không gộp lẫn vào tiền gốc.
+3. **Ngân hàng trung ương hoặc hạ tầng thanh toán quyết tiền ở T+1**: chỉ số ròng cộng phí được chuyển một lần trên tài khoản thanh toán. Lúc này bút toán trung gian được đóng: ghi giảm khoản phải trả trung gian và ghi giảm tiền thật tại ngân hàng trung ương. Giao dịch của khách chuyển sang đã thanh toán.
+4. **T+2 áp dụng khi luồng cần hai ngày làm việc**: một số thanh toán thẻ quốc tế hoặc chuyển tiền có quy đổi ngoại tệ qua ngân hàng đại lý. Cuối tuần và ngày nghỉ chỉ làm ngày dương của T+1 lùi lại (ví dụ giao dịch thứ Sáu thì T+1 theo ngày làm việc là thứ Hai) chứ không đổi nhãn T+1 thành T+2. Hệ thống phải tính ngày giá trị bằng lịch của từng hạ tầng, không cộng ngày dương đơn giản.
+
+~~~seq
+title: Clearing tinh rong roi settlement chuyen tien that
+actors: Bank A \| Clearing \| Bank B \| Settlement
+Bank A -> Clearing: gui lenh chi tiet ngay T
+Bank B -> Clearing: gui lenh chi tiet ngay T
+Clearing -> Clearing: tinh so rong theo doi tac va tien te
+Clearing --> Bank A: bao so phai tra rong ngay T+1
+Clearing --> Bank B: bao so duoc nhan ngay T+1
+Settlement -> Bank A: ghi no tai khoan thanh toan
+Settlement -> Bank B: ghi co tai khoan thanh toan
+note Bank A..Bank B: suspense giu khoan chua khop co tuoi ro rang
+~~~
+
+### Bút toán qua tài khoản trung gian: vì sao phải ghi hai lần có chủ đích
+Ghi nhận ở clearing và đóng ở settlement là hai bút toán có chủ đích khác nhau, không phải ghi trùng. Ở ngày T, khi lệnh được chấp nhận vào chu kỳ, hệ thống ghi tiền đã rời tài khoản khách hoặc nghĩa vụ phải trả tăng lên tương ứng khoản trung gian. Ở T+1 khi tiền thật chạy trên tài khoản thanh toán, hệ thống ghi đóng khoản trung gian và ghi biến động tiền thật. Nếu chỉ ghi một lần từ lúc clearing, bảng cân đối sẽ lẫn lộn tiền đã hứa trả với tiền đã trả thật, báo cáo thanh khoản sai và khi settlement thất bại không còn dấu vết để hoàn nguyên.
+
+Suspense chỉ dùng cho phần chưa khớp, không dùng cho toàn chu kỳ bình thường. Ví dụ hạ tầng báo đã nhận 4,2 tỷ đồng nhưng chỉ tra được lệnh chi tiết 4,199 tỷ đồng vì một lệnh bị thiếu, phần lệch một triệu được đưa vào suspense kèm mã chu kỳ và lý do chờ, trong khi phần khớp vẫn đi tiếp vào settlement. Ngược lại, nếu đưa toàn bộ 4,2 tỷ vào suspense thì mọi giao dịch của chu kỳ bị kẹt vì một lỗi nhỏ.
+
+### Tổng kiểm soát và chống ghi trùng là cửa chốt của chu kỳ
+Mỗi file hoặc đợt lệnh từ đối tác đi kèm tổng kiểm soát: số bản ghi, tổng tiền gửi đi, tổng tiền nhận về và một mã kiểm soát toàn file. Trước khi cho bút toán nào vào sổ, hệ thống kiểm ba điều: mã chu kỳ và đối tác chưa từng xử lý ở trạng thái đã đóng, số bản ghi và tổng tiền gửi đi, tổng tiền nhận về khớp với khai báo trong file, và khi sinh bút toán sổ cái thì từng bút toán cân bằng tổng nợ bằng tổng có theo từng loại tiền. Lưu ý điều kiện nợ bằng có áp cho bút toán sổ cái đã sinh ra, không áp cho tổng của file đối tác, vì tổng hai chiều của một chu kỳ thường không bằng nhau và phần chênh lệch chính là số ròng phải quyết tiền. Chỉ khi qua cả ba cửa mới ghi sổ, và việc ghi chạy trong một giao dịch cơ sở dữ liệu theo lô của từng đối tác để một file hỏng bị từ chối toàn bộ thay vì ghi nửa chừng.
+
+Đoạn mã dưới minh hoạ cửa kiểm soát tối thiểu trước khi đóng một chu kỳ của một đối tác:
+
+~~~java
+// Kiem tong truoc khi ghi so cho mot doi tac trong chu ky settlement
+void assertControlTotals(CycleFile file, List<Entry> entries) {
+    if (repo.cycleClosed(file.cycleId(), file.partnerId())) {
+        throw new IllegalStateException("Chu ky da dong, tu choi ghi tiep");
+    }
+    if (entries.size() != file.declaredCount()) {
+        throw new IllegalStateException("Lech so ban ghi so voi tong khai bao");
+    }
+    BigDecimal debit = sum(entries, Entry::debit);
+    BigDecimal credit = sum(entries, Entry::credit);
+    if (debit.compareTo(file.declaredDebitTotal()) != 0
+            || credit.compareTo(file.declaredCreditTotal()) != 0) {
+        throw new IllegalStateException("Tong tung chieu khac tong khai bao");
+    }
+}
+~~~
+
+Mã chu kỳ phải duy trì bất biến (idempotency) ở tầng cơ sở dữ liệu bằng khoá duy nhất theo cặp chu kỳ và đối tác, không chỉ kiểm tra trong bộ nhớ của ứng dụng. Khi file bị gửi lại do lỗi mạng, lần ghi thứ hai đụng khoá duy nhất và bị từ chối an toàn thay vì trả tiền hai lần.
+
+### Khi settlement đến trễ, thiếu hoặc lệch
+| Tình huống | Xử lý đúng | Điều tuyệt đối không làm |
+|---|---|---|
+| File hoặc lệnh quyết tiền đến trễ quá giờ chốt | Đóng băng chu kỳ ở trạng thái chờ, hiển thị khách đang thanh toán, leo thang vận hành theo mốc giờ | Tự đoán là đã thành công rồi ghi đóng trung gian |
+| Nhận file lần hai y hệt lần một | Từ chối theo khoá chu kỳ đối tác và ghi nhật ký trùng | Ghi lại lần hai vì nghĩ lần một chưa vào sổ |
+| Tổng file lệch tổng chi tiết | Cách ly toàn bộ lô của đối tác, giữ phần khớp đã kiểm ở vùng chờ riêng | Ghi phần vừa mắt rồi bỏ phần lệch xuống suspense không mã chu kỳ |
+| Một lệnh chi tiết thiếu nhưng tổng ròng khớp | Giữ số ròng theo tổng đối tác, mở khoản suspense chi tiết để tra lệnh gốc | Xoá lệnh thiếu khỏi sổ chi tiết cho đẹp số liệu |
+| Ngày quyết tiền rơi ngày nghỉ của hạ tầng | Dời theo lịch ngày làm việc của hạ tầng đó và thông báo ngày giá trị mới | Cộng một ngày dương cho mọi hạ tầng |
+
+Tuổi của suspense được chia bậc: cùng ngày và T+1 do vận hành tự động xử lý theo quy tắc khớp tham chiếu, số tiền và ngày giá trị; quá T+1 chuyển chuyên viên đối soát; quá ba ngày làm việc leo thang trưởng nhóm kèm báo cáo thanh khoản vì tiền đang kẹt làm sai lệch dự báo; quá bảy ngày hoặc vượt ngưỡng tiền thì phải có quyết định của Compliance và kế toán trưởng mới được điều chỉnh. Điều chỉnh vẫn bằng bút toán mới dẫn chiếu khoản suspense gốc, không sửa dòng cũ.
+
+### Đánh đổi thiết kế cần nói ở vòng senior
+| Lựa chọn | Lợi | Giá phải trả |
+|---|---|---|
+| Chỉ lưu số ròng theo đối tác | Nhẹ, quyết tiền nhanh | Mất dấu lệnh lỗi, không tra soát tới khách được |
+| Lưu chi tiết từng lệnh cộng số ròng | Truy được tới từng giao dịch, suspense theo lệnh được | Dung lượng và thời gian đối soát lớn hơn nhiều |
+| Đẩy settlement sớm trong ngày nhiều chu kỳ | Tiền về sớm, khách hài lòng, giảm kẹt trung gian | Nhiều chu kỳ phải kiểm soát và đối soát hơn |
+| Một chu kỳ cuối ngày | Ít chu kỳ, dễ kiểm soát tổng | Tiền nằm chờ lâu hơn, dự báo thanh khoản khó hơn |
+
+Thực tế ngân hàng thường giữ chi tiết từng lệnh tối thiểu ở lớp lưu trữ đối soát dù sổ cái chỉ ghi theo chu kỳ, vì khi khách khiếu nại câu hỏi luôn là lệnh nào của tôi, không phải số ròng của cả ngân hàng.
+
+### Lỗi hay gặp
+- Coi clearing xong là tiền đã về: ghi doanh thu hoặc ghi có cho người nhận ngay ngày T khiến báo cáo tiền thật sai lệch một ngày.
+- Gộp phí vào số tiền gốc khi tính ròng: đối soát tổng khớp nhưng thu nhập phí sai và khiếu nại phí không truy được.
+- Đưa toàn bộ chu kỳ vào suspense khi chỉ một lệnh lệch: bế tắc quyết tiền cho ngân hàng đối tác vô can trong lỗi đó.
+- Không có lịch ngày làm việc riêng cho từng hạ tầng: giao dịch thứ sáu bị hứa T+1 thành thứ bảy không ai quyết tiền.
+- Không đặt khoá duy nhất cho chu kỳ đối tác: file gửi lại là ghi tiền hai lần, lỗi kinh điển và tốn kém nhất.
+- Suspense không có tuổi và chủ sở hữu: khoản chờ thành khoản quên lãng cuối năm mới phát hiện.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu xử lý khoảng 8,4 triệu lệnh liên ngân hàng và thẻ trong ngày lương, tổng giá trị gửi và nhận gần 12.600 tỷ đồng. Nhờ bù trừ theo đối tác, số tiền thật phải chuyển ở T+1 chỉ còn khoảng 340 tỷ đồng tiền ròng cộng 18 tỷ đồng phí tách riêng, thanh khoản trong ngày nhẹ đi rất nhiều so với chuyển từng lệnh. Một buổi sáng, file quyết tiền của một đối tác đến trễ 95 phút và bị gửi lại lần hai sau khi lần một thực ra đã vào cổng nhận. Khoá chu kỳ đối tác từ chối bản trùng, chu kỳ được đóng khi bản đầu được xác nhận đủ tổng kiểm soát. Trong 217 lệnh lẻ không tra được đối tác, tổng 4,2 tỷ đồng được giữ ở suspense: 201 lệnh tự khớp trong bốn giờ khi file chi tiết bổ sung đến, 16 lệnh cần chuyên viên xử lý trong ngày. Không giao dịch nào bị ghi hai lần và không khách nào bị báo thành công trước khi tiền thật chạy xong ở T+1.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi tách rõ clearing và settlement. Clearing ở ngày T gom lệnh chi tiết của từng đối tác, kiểm tổng số bản ghi và tổng tiền, rồi tính số ròng và tách phí riêng. Settlement ở T+1 chỉ chuyển số ròng một lần trên tài khoản thanh toán, còn T+2 dành cho các luồng cần hai ngày làm việc như một số thanh toán thẻ quốc tế; ngày nghỉ chỉ giãn ngày dương chứ không đổi số ngày làm việc. Trên sổ cái, lệnh ghi vào tài khoản trung gian lúc vào chu kỳ và đóng khoản trung gian khi tiền thật chạy, còn phần chưa khớp mới vào suspense có tuổi và chủ sở hữu. Mỗi chu kỳ đối tác có khoá duy nhất và cửa kiểm tổng tiền theo từng chiều so với khai báo của file, còn từng bút toán sổ cái sinh ra vẫn phải cân bằng nợ bằng có, nên file gửi lại bị từ chối thay vì ghi hai lần. Khi file đến trễ, chu kỳ chờ và leo thang theo mốc giờ, tuyệt đối không đoán thành công. Ở ví dụ tôi từng vận hành, 8,4 triệu lệnh với tổng gần 12.600 tỷ đồng chỉ cần quyết tiền ròng khoảng 340 tỷ đồng ở T+1, phần lệch 4,2 tỷ đồng nằm ở suspense có 201 trên 217 lệnh tự khớp trong bốn giờ."
+
+> Senior tip: Câu chốt ghi điểm: clearing là hứa có kiểm soát, settlement mới là tiền thật chạy. Hãy luôn nói kèm ba thứ: chi tiết từng lệnh được giữ cho tra soát, tổng kiểm soát trước khi ghi sổ, và tuổi suspense có ngưỡng leo thang. Nhà tuyển dụng banking thường hỏi tiếp file gửi trùng và file đến trễ; trả lời được khoá chu kỳ và trạng thái chờ thì phần này qua.
+
+> Cụm từ: Net position là số ròng mỗi đối tác phải trả hoặc nhận. Value date là ngày tiền có hiệu lực trên tài khoản. Control total là tổng khai báo dùng để kiểm file. Ageing là cách chia tuổi khoản chờ để leo thang xử lý.`,
+  follow: [
+    'File settlement bị gửi lại lần hai nhưng lần một đã ghi sổ một phần: khoá chu kỳ chặn ở đâu và phần ghi dở được xử lý ra sao?',
+    'Số ròng khớp nhưng thiếu một lệnh chi tiết: vì sao vẫn quyết tiền được mà vẫn phải mở suspense, và ai sở hữu khoản đó?',
+    'Thứ sáu phát sinh giao dịch, hạ tầng quyết tiền nghỉ thứ bảy và chủ nhật: bạn tính T+1 thế nào và thông báo ngày giá trị cho khách ra sao?'
+  ],
+  tags: ['clearing', 'settlement', 'T+1', 'T+2', 'tài khoản trung gian', 'suspense', 'đối soát', 'thanh khoản']
+},
+{
+  id: 'banking-168',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Đối soát cuối ngày quy mô hàng chục triệu dòng trong cửa sổ hai giờ phải thiết kế ra sao: chia lô theo khoá, sắp xếp hợp nhất, điểm lưu tiến độ để chạy lại từng phần, và khi phát hiện lệch thì sửa bằng đảo bút toán ở kỳ mở thế nào thay vì sửa kỳ đã khóa?',
+  a: `**Tóm tắt:** Đối soát hàng chục triệu dòng không thể là một câu truy vấn khổng lồ chạy một mạch: quá bộ nhớ thì sập, chạy quá cửa sổ hai giờ thì không kịp chốt ngày, và lỗi ở phút cuối phải chạy lại từ đầu là không chấp nhận được. Thiết kế đúng là **chia dữ liệu thành các lô theo khoá ổn định**, **chuẩn hoá và sắp xếp từng lô rồi hợp nhất theo khoá**, ghi **điểm lưu tiến độ (checkpoint) theo lô** để lô hỏng chạy lại riêng, và sửa lệch bằng **bút toán đảo ở kỳ mở hiện tại** dẫn chiếu bút toán gốc, không bao giờ sửa dòng đã vào sổ hay post ngược vào kỳ kế toán đã khóa.
+
+### Thuật ngữ cần nắm trước
+- **Đối soát (reconciliation)**: đem hai nguồn sự thật độc lập so với nhau, ví dụ sổ của ngân hàng so với file của đối tác, để tìm lệnh bên này có mà bên kia không, hoặc có mà sai số tiền.
+- **Điểm lệch (break)**: một trường hợp hai bên không khớp nhau cần người hoặc quy tắc xử lý. Ví dụ cùng tham chiếu {{TXN123}} nhưng ngân hàng ghi 10.000.000 đồng còn đối tác ghi 1.000.000 đồng (thiếu một số 0).
+- **Khoá đối soát**: trường dùng để ghép hai bên, thường là tham chiếu giao dịch của đối tác cộng ngày giá trị, chuẩn hoá viết hoa và bỏ khoảng trắng. Số tiền không phải khoá chính vì lệch số tiền vẫn phải ghép được để phát hiện lệch.
+- **Checkpoint (điểm lưu tiến độ)**: bản ghi bền vững cho biết lô nào đã xong tới đâu, kèm số dòng vào, số dòng khớp và dấu kiểm tổng của lô. Ví dụ đời thường: đánh dấu từng phòng đã kiểm trong khách sạn, phòng hỏng chỉ phải kiểm lại phòng đó.
+- **Kỳ kế toán đã khóa**: khoảng thời gian báo cáo đã chốt và gửi cơ quan quản lý, không được ghi thêm hay sửa nữa. Sai sót của kỳ cũ được sửa bằng bút toán ở kỳ hiện tại có ghi rõ nó sửa kỳ nào.
+
+### Vì sao một truy vấn lớn là bẫy ở quy mô này
+Giả sử hai bên cùng có khoảng 24 triệu lệnh trong ngày, tổng cộng 48 triệu dòng cần ghép. Một phép ghép trong cơ sở dữ liệu trên toàn bộ bảng phải sắp xếp hoặc xây bảng băm cho cả khối dữ liệu, dễ tràn bộ nhớ rồi đổ ra đĩa chậm, tranh chấp tài nguyên với giao dịch trực tuyến ban đêm, và nếu dừng giữa chừng thì không có mốc hồi phục rõ ràng: chạy lại từ đầu có thể lại quá cửa sổ. Ngoài ra file đối tác có thể đến trễ hoặc phải gửi lại, dữ liệu vào không phải một khối nguyên tử. Vấn đề không phải tối ưu câu truy vấn thêm vài phần trăm, mà là chia công việc thành các phần độc lập có thể theo dõi và chạy lại.
+
+### Chia lô theo khoá ổn định và checkpoint theo lô
+Bước một là định nghĩa khoá phân lô không đổi theo thời gian, ví dụ hàm băm CRC32 của mã tài khoản thụ hưởng cộng đối tác và ngày nghiệp vụ, chia thành 64 lô đánh số cố định. Hàm băm phải ổn định giữa các lần chạy và các phiên bản chương trình, nên không dùng hàm băm mặc định của ngôn ngữ có thể đổi theo phiên bản; ghi rõ thuật toán trong cấu hình của đợt đối soát. Mỗi lô có khoảng 750.000 dòng (tức khoảng 375.000 cặp khi hai vế khớp gần hết) trong ví dụ 48 triệu dòng, là khối lượng một máy chủ đối soát xử lý thoải mái mà không tràn bộ nhớ.
+
+Quy trình từng lô gồm bốn bước có lưu vết riêng:
+1. **Nạp vào vùng đệm (staging)**: dòng đối tác được nạp kèm mã đợt, mã file và tổng khai báo của file. File gửi lại được nhận diện bằng mã file và kiểm tổng trước khi nạp, không nạp trùng vào vùng đệm.
+2. **Chuẩn hoá khoá và tiền**: tham chiếu viết hoa bỏ khoảng trắng, số tiền đổi về đơn vị nhỏ nhất của loại tiền (đồng với VND, xu với USD), ngày giá trị đổi về lịch nghiệp vụ. Chuẩn hoá sai là sinh lệch giả hàng loạt, nên quy tắc chuẩn hoá có phiên bản và lưu trong hồ sơ đợt chạy.
+3. **Sắp xếp và hợp nhất**: cả hai vế của lô được sắp xếp theo khoá đối soát rồi quét hợp nhất một lượt theo kiểu hai con trỏ, giống hợp nhất hai chồng thẻ đã sắp xếp. Quét hợp nhất tốn thời gian tuyến tính theo số dòng và gần như không tốn bộ nhớ thêm ngoài hai con trỏ cùng bộ đệm khối, còn giai đoạn sắp xếp mới là phần cần bộ nhớ hoặc phải đổ ra đĩa (external sort) khi một vế quá lớn thay vì sập.
+4. **Ghi kết quả và checkpoint**: số dòng vào, số khớp, số lệch theo loại và dấu kiểm tổng của lô được ghi trong cùng một lần cập nhật bền vững. Lô xong được đánh dấu hoàn thành; tiến trình điều phối chỉ coi cả đợt xong khi đủ 64 trên 64 lô.
+
+~~~java
+// Dinh danh lot on dinh bang CRC32 cua doi tac + ngay nghiep vu + tai khoan
+static int bucketOf(String partnerId, LocalDate businessDate, String accountRef, int totalBuckets) {
+    CRC32 crc = new CRC32();
+    String key = partnerId + '|' + businessDate + '|' + accountRef;
+    crc.update(key.getBytes(StandardCharsets.UTF_8));
+    return (int) (crc.getValue() % totalBuckets);
+}
+
+// Checkpoint ghi cung luc voi ket qua cua lot de chay lai dung lot hong
+// run_id + bucket la khoa duy nhat, lot da DONE thi khong xu ly lai
+~~~
+
+Chạy song song 8 luồng xử lý lô là điểm cân bằng thường gặp: đủ nhanh trong cửa sổ hai giờ mà không tranh hết CPU và đĩa với tiến trình chốt ngày. Nếu một lô hỏng vì file bổ sung đến muộn, chỉ lô đó chạy lại sau khi dữ liệu vào đủ, 63 lô đã xong không phải làm lại. Đây là điểm khác biệt vận hành lớn nhất so với một truy vấn lớn một mạch.
+
+### Phân loại lệch và quy tắc tự xử lý có giới hạn
+Sau hợp nhất, mỗi cặp rơi vào một lớp: khớp hoàn toàn; chỉ có ở ta; chỉ có ở đối tác; cùng khoá nhưng lệch số tiền; trùng trong một vế; hoặc lệch phí trong khi tiền gốc khớp. Chỉ lớp lệch thời gian đã biết (đối tác xác nhận sẽ gửi file điều chỉnh trong cùng ngày) và lệch phí đúng biểu phí đã công bố mới được tự đóng bằng quy tắc. Mọi lớp còn lại vào hàng đợi lệch có chủ sở hữu và hạn xử lý, và điều chỉnh tiền lớn luôn qua maker-checker (người tạo việc điều chỉnh khác người duyệt) với ngưỡng phê duyệt tăng theo giá trị. Quy tắc tự xử lý không được tự sửa sổ gốc của một bên để hai bên khớp nhau giả tạo: tự xử lý tối đa là gắn nhãn chờ file điều chỉnh hoặc ghi bút toán phí đã biết, còn sai lệch tiền thiệt thì phải có bút toán điều chỉnh được duyệt.
+
+### Sửa sai khi kỳ đã khóa: đảo bút toán ở kỳ mở, không sửa lịch sử
+Đây là chỗ nhiều thiết kế yếu bị hỏi gục. Giả sử ngày 5 phát hiện bút toán ngày 28 của kỳ trước đã ghi sai tài khoản đích, trong khi kỳ đó đã khóa và báo cáo đã gửi. Sửa dòng cũ sẽ làm báo cáo cũ và sổ hiện tại không còn khớp nhau, kiểm toán không truy được chuyện gì xảy ra. Cách đúng gồm bốn phần tử bắt buộc trên bút toán mới:
+- Bút toán đảo ghi ngược đúng số tiền và tài khoản của bút toán sai, ở kỳ kế toán đang mở hôm nay.
+- Trường dẫn chiếu tới mã bút toán gốc và mã đợt đối soát đã phát hiện sai, kèm mã lý do.
+- Ngày ghi sổ là hôm nay; ngày giá trị nghiệp vụ giữ ngày gốc nếu chính sách kế toán cho phép tách hai ngày này, nhưng kỳ khóa vẫn không bị chạm vào.
+- Người tạo và người duyệt khác nhau, và toàn bộ chuỗi gốc đảo được lưu bất biến để báo cáo quản trị cộng dồn vẫn giải thích được số liệu kỳ cũ cộng điều chỉnh.
+
+Sau đó một bút toán đúng ghi tài khoản đích đúng cũng ở kỳ hiện tại. Tổng của cặp đảo và đúng là ròng như chưa từng sai ở hiện tại, trong khi lịch sử kỳ cũ giữ nguyên và có đường truy vết {{original_entry_id -> reversal_entry_id -> correction_entry_id}}. Nếu bảng số dư hiện tại bị lệch vì lỗi vận hành, số dư được dựng lại bằng cách phát lại các bút toán bất biến từ mốc ảnh chụp (snapshot) gần nhất cho từng tài khoản vào bảng bóng (shadow), kiểm tổng nợ bằng tổng có và tổng số dư trước khi trỏ đọc sang bảng mới; không bao giờ vá tay số dư trên bảng đang phục vụ khách.
+
+### Đánh đổi ở cấp lead
+| Lựa chọn | Lợi | Giá phải trả và kiểm soát kèm theo |
+|---|---|---|
+| Một truy vấn lớn toàn bảng | Ít thành phần nhất khi dữ liệu còn nhỏ | Không hồi phục theo phần, dễ quá cửa sổ, tranh tài nguyên ban đêm |
+| Chia lô theo khoá cộng checkpoint | Chạy lại từng lô, quét tiến độ realtime, song song có giới hạn | Phải quản lý định nghĩa lô, vùng đệm, điều phối 64 lô |
+| Đối soát phát trực tuyến trong ngày | Phát hiện lệch trong vài phút, giảm dồn cuối ngày | File đối tác cuối ngày vẫn là lô lớn, hai cơ chế cùng tồn tại |
+| Tự xử lý nhiều lớp lệch | Hàng đợi thủ công nhỏ | Rủi ro đóng sai lệch thiệt nếu quy tắc quá rộng, phải có ngưỡng tiền và duyệt |
+
+Quyết định thực tế thường là lai: phát hiện sớm trong ngày bằng luồng sự kiện cho giao dịch lớn, còn đối soát toàn bộ hàng chục triệu dòng chạy lô có checkpoint trước giờ chốt sổ. Kiểm soát nội bộ đi kèm là tách ba vai trò: người nạp file đối tác, hệ thống đối soát tự động, và người duyệt điều chỉnh, khiến một người không thể vừa tạo lệch vừa tự xoá lệch đó.
+
+### Lỗi hay gặp
+- Dùng số tiền làm khoá ghép chính: lệnh lệch số tiền bị tách thành hai lệch một vế và không ai ghép lại được.
+- Chia lô theo hàm băm không ổn định giữa các lần chạy: lô của cùng tài khoản nhảy nơi, checkpoint cũ vô dụng và chạy lại nhân đôi.
+- Không lưu tổng khai báo của file: file thiếu một đoạn ở giữa vẫn được đối soát như thể đầy đủ.
+- Tự đóng mọi lệch nhỏ bằng quy tắc: lệch thiệt dưới ngưỡng tích lũy thành tiền lớn mà không ai chịu trách nhiệm.
+- Sửa trực tiếp dòng kỳ đã khóa hoặc vá số dư tay: phá bất biến sổ cái và mất đường truy vết kiểm toán.
+- Một lô hỏng làm chạy lại cả đợt: trong cửa sổ chốt ngày, đợt hai thường không kịp và đội vận hành bị cám dỗ bỏ qua đối soát.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu đối soát 48 triệu dòng hai chiều mỗi đêm trong cửa sổ 120 phút trước chốt ngày: 24,8 triệu dòng của mình và 23,9 triệu dòng đối tác sau khi loại file gửi trùng. Thiết kế 64 lô theo băm CRC32 của tài khoản thụ hưởng, 8 luồng song song, mỗi lô khoảng 750.000 dòng (khoảng 375.000 cặp khi hai vế khớp gần hết) có checkpoint riêng. Đêm chạy thử, lô 41 hỏng vì file điều chỉnh của đối tác đến trễ 35 phút; 63 lô còn lại đã xong không phải chạy lại, lô 41 chạy trong 11 phút khi file bổ sung về, cả đợt xong trong 97 phút. Lệch chiếm 0,018 phần trăm tổng dòng, tương đương khoảng 8.600 trường hợp: phần lớn là lệch thời gian được gắn nhãn chờ và tự đóng hôm sau, 212 trường hợp tiền thiệt phải xử lý thủ công, lớn nhất 1,8 tỷ đồng. Một bút toán sai tài khoản đích thuộc kỳ đã khóa được sửa bằng cặp đảo và ghi đúng ở kỳ mở, có maker-checker, số dư kỳ cũ không đổi và đường truy vết đầy đủ cho kiểm toán. Tuần sau khi chuyển phân loại lệch theo loại và chủ sở hữu lên bảng điều hành, thời gian xử lý 212 trường hợp thủ công giảm khoảng một nửa.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không thiết kế đối soát chục triệu dòng thành một truy vấn lớn. Tôi chia dữ liệu thành 64 lô theo hàm băm ổn định của khoá đối soát từ tài khoản thụ hưởng, đối tác và ngày nghiệp vụ, mỗi lô khoảng 750.000 dòng. Từng lô đi qua nạp vùng đệm có kiểm tổng file, chuẩn hoá khoá và tiền về đơn vị nhỏ nhất, sắp xếp rồi hợp nhất theo khoá, cuối cùng ghi kết quả kèm checkpoint trong cùng một lần cập nhật bền vững. Tám luồng chạy song song, lô hỏng chạy lại riêng nên cả đợt vẫn kịp cửa sổ hai giờ. Lệch được phân lớp, chỉ lệch thời gian và lệch phí đã biết mới tự đóng, lệch tiền thiệt qua hàng đợi có chủ sở hữu và maker-checker theo ngưỡng. Sửa sai kỳ đã khóa không bao giờ sửa dòng cũ: tôi ghi bút toán đảo và bút toán đúng ở kỳ đang mở, dẫn chiếu mã gốc, mã đợt đối soát và lý do, số dư dựng lại vào bảng bóng từ sổ bất biến rồi mới trỏ đọc sang. Ở ví dụ 48 triệu dòng, một lô hỏng không làm chạy lại cả đợt và đợt đối soát xong trong 97 phút."
+
+> Senior tip: Ở vòng lead, hãy nhấn mạnh ba con số vận hành: thời gian cả đợt trong cửa sổ chốt ngày, thời gian chạy lại một lô hỏng, và tỷ lệ lệch tiền thiệt phải xử lý tay. Ba chốt kiểm soát nội bộ ghi điểm là file có tổng khai báo trước khi nạp, tự xử lý có ngưỡng tiền và không được tự sửa sổ gốc, và mọi điều chỉnh kỳ cũ đi qua kỳ mở bằng cặp đảo có truy vết. Đừng hứa tự động đóng mọi lệch; nhà tuyển dụng banking tôn trọng giới hạn tự động hơn là tuyên bố khớp 100 phần trăm bằng phép màu.
+
+> Cụm từ: External sort là sắp xếp có đổ ra đĩa khi dữ liệu vượt bộ nhớ. Staging là vùng đệm nạp dữ liệu chờ xử lý. Shadow table là bảng bóng dựng bản mới để kiểm trước khi thay bảng đang dùng. Posting date là ngày ghi sổ, value date là ngày nghiệp vụ có hiệu lực tiền tệ.`,
+  follow: [
+    'Một lô trong 64 lô hỏng do file bổ sung đến trễ: checkpoint giúp bạn chạy lại thế nào và làm sao biết 63 lô còn lại chưa bị ghi trùng?',
+    'Cùng tham chiếu nhưng lệch số tiền: vì sao khoá đối soát không được chứa số tiền và bạn phân loại trường hợp này ra sao?',
+    'Phát hiện bút toán sai tài khoản ở kỳ đã khóa và đã gửi báo cáo: cặp đảo bút toán ghi ngày nào, dẫn chiếu gì, và báo cáo kỳ cũ xử lý ra sao?'
+  ],
+  tags: ['reconciliation', 'đối soát quy mô lớn', 'checkpoint', 'partition', 'sort-merge', 'đảo bút toán', 'kỳ đã khóa', 'snapshot rebuild']
 }
 );
