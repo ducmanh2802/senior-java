@@ -12952,11 +12952,11 @@ public final class TaiKhoan {
 }
 ~~~
 
-### Ví dụ thực sự
-Dịch vụ thanh toán gửi đối tượng ThanhToan (số tiền, thời gian, trạng thái) qua nhiều luồng xử lý. Nếu đối tượng có setter, luồng A đang đọc số tiền trong khi luồng B cập nhật => đọc giá trị trung gian (tiền bị chạm cắt hoặc con số lớn). Đổi sang immutable: mỗi cập nhật trả về đối tượng mới, luồng luôn đọc giá trị cố định, không cần synchronized, throughput cao hơn và không có deadlock. Chi phí: phân bổ thêm bộ nhớ đối tượng mới, nhưng với JVM G1/gen ZGC chi phí rất nhỏ. Lưu ý: nếu trả về List gốc không sao chép, client có thể sửa đổi danh sách luôn ngoài, với lỗi nhân giá.
+### Ví dụ đời thực
+Dịch vụ thanh toán gửi đối tượng ThanhToan (số tiền, thời gian, trạng thái) qua nhiều luồng xử lý. Nếu đối tượng có setter, luồng A đang đọc số tiền trong khi luồng B cập nhật => đọc giá trị trung gian (tiền bị chạm cắt hoặc con số lớn). Đổi sang immutable: mỗi cập nhật trả về đối tượng mới, luồng luôn đọc giá trị cố định, không cần synchronized, throughput cao hơn và không có deadlock. Chi phí: phân bổ thêm bộ nhớ đối tượng mới, nhưng với JVM G1/gen ZGC chi phí rất nhỏ. Lưu ý: nếu trả về List gốc không sao chép, client có thể sửa đổi danh sách luôn ngoài, với lỗi dữ liệu sai.
 
 ### Trả lời mẫu khi phỏng vấn
-"Đối tượng bất biến là đối tượng không thể thay đổi trạng thái sau khi khởi tạo. Em xây dựng bằng cột private final, không có setter, class final, và sao chép vệ phòng thủ cho trường tham chiếu (mảng, List) ở constructor và getter. Vì trạng thái bất biến, nhiều luồng đọc cùng đối tượng không bao giờ cãi nhau, nên không cần synchronized, không có race condition và deadlock. Nếu cần "sửa đổi", em trả về đối tượng mới (mô hình bất biến) như String. Lưu nhất: phải sao chép vệ phòng thủ hai chiều, nếu không client sửa đổi List trả về sẽ thay đổi trạng thái của đối tượng gốc. Thiết lập chi phí thêm bộ nhớ đối tượng mới, nhưng với GC hiện nay rất nhỏ và được an toàn luồng nhân giá."
+"Đối tượng bất biến là đối tượng trạng thái không thể thay đổi sau khi khởi tạo. Em xây dựng bằng cách khai báo class final, mọi field private final, không có setter, và sao chép vệ phòng thủ cho trường tham chiếu (mảng, List, Date) ở constructor và getter. Vì trạng thái bất biến, nhiều luồng đọc cùng một đối tượng không bao giờ gặp xung đột, nên không cần synchronized, không có race condition hay deadlock. Nếu cần "sửa đổi", em trả về đối tượng mới (mô hình bất biến) như String. Lưu ý: phải sao chép vệ phòng thủ hai chiều — constructor copy dữ liệu vào, getter trả về bản sao — nếu không client có thể sửa List trả về và thay đổi trạng thái đối tượng gốc. Chi phí là phân bổ thêm bộ nhớ cho đối tượng mới, nhưng với GC hiện đại (G1/ZGC) chi phí rất nhỏ và được an toàn luồng đáng giá."
 
 > Senior tip: immutable không nghĩa "không bao giờ thay đổi" ở mức ứng dụng, chỉ là đối tượng một luồng duy nhất giá trị. Nếu cần tình trạng thay đổi, tạo đối tượng mới với id mới và lưu lịch sử, không sửa đổi đối tượng cũ. Tương tự, Record (chính thức từ Java 16) hỗ trợ immutable nhưng vẫn cần sao chép vệ phòng thủ cho trường tham chiếu (List, mảng).`,
   follow: [
@@ -13001,8 +13001,8 @@ public class StringPool {
 }
 ~~~
 
-### Ví dụ thực sự
-Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp nhiều lần. Nếu lưu String mới mỗi lần, bộ nhớ tăng nhanh. Dùng intern() cho request id để tất cả dòng cùng id chia sẻ một đối tượng String, giảm bộ nhớ đáng kể. Nhưng nếu intern hàng loạt các chuỗi duy nhất, string table (native memory) phình không giới hạn, tốn CPU/bộ nhớ và có thể OOM do string table phèng; các chuỗi đã intern vẫn có thể bị GC khi không còn tham chiếu mạnh. Nên chỉ intern chuỗi lặp lại nhiều lần và ngắn, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần.
+### Ví dụ đời thực
+Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp nhiều lần. Nếu lưu String mới mỗi lần, bộ nhớ tăng nhanh. Dùng intern() cho request id để tất cả dòng cùng id chia sẻ một đối tượng String, giảm bộ nhớ đáng kể. Nhưng nếu intern hàng loạt các chuỗi duy nhất, bảng hash dùng chung phình ra, va chạm tăng và GC phải quét dọn các mục hết tham chiếu, tốn CPU thừa mà chẳng tiết kiệm được gì; các chuỗi đã intern vẫn có thể bị GC khi không còn tham chiếu mạnh. Nên chỉ intern chuỗi lặp lại nhiều lần và ngắn, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần.
 
 ### Trả lời mẫu khi phỏng vấn
 "String pool là vùng lưu chuỗi đã intern để tận dụng lại. Chuỗi literal "abc" tự động được intern, cùng một chuỗi chỉ có một đối tượng. new String("abc") tạo đối tượng mới trên heap, != với literal. intern() kiểm tra pool, nếu có trả về tham chiếu có sẵn, nếu chưa có thêm vào pool. == so sánh tham chiếu, equals() so sánh nội dung. Em chỉ dùng intern() cho chuỗi lặp lại nhiều lần (ví dụ request id, mã đơn vị) để giảm bộ nhớ, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần vì intern hàng loạt chuỗi duy nhất có thể làm string table phình và OOM nếu intern quá nhiều chuỗi duy nhất (cờ JVM -XX:StringTableSize); Java 7+ string pool (các đối tượng String) nằm trên heap, các entry của string table có thể bị GC khi không còn tham chiếu mạnh, nhưng bảng string table nằm ở native memory."
@@ -13050,11 +13050,11 @@ public class TaiKhoanService {
 }
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ thanh toán gọi API ngoài. Nếu lỗi kết nối (IOException) bị bỏ trong (catch rỗng), hệ thống coi như thanh toán thành công nhưng thực chưa gửi tiền, khách hàng phát hiện không được tiền. Đổi sang wrap: catch IOException, throw DichVuException với thông tin đơn hàng và nguyên nhân, controller bắt và trả về HTTP 502, giao dịch bị đánh dấu thất bại và rollback. Không dùng Exception chung (bắt Exception rồi log "lỗi") vì mất loại lỗi, không biết retry hay báo lỗi khách hàng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Xử lý ngoại lệ ở service: ngoại lệ được kiểm tra (Exception) cho lỗi có thể phục hồi (mạng mất, hết quota), ngoại lệ không được kiểm tra (RuntimeException) cho lỗi lập trình (null pointer, sai tham số). Em bao ngoại lệ (wrap) ngoại lệ thấp cấp (SQLException, IOException) vào custom exception của dịch vụ, thêm thông tin nghiệp vụ (mã đơn, mã tài khoản) và gán nguyên nhân gốc vào cause để có stack trace đầy đủ. Em không bao giờ bỏ trong ngoại lệ (catch rỗng hoặc log rồi bỏ qua) vì làm mất stack trace và giao dịch bị lưu sót. Controller bắt custom exception và trả về HTTP status chuẩn (404, 400, 502)."
+"Xử lý ngoại lệ ở service: ngoại lệ được kiểm tra (extends Exception) cho lỗi có thể phục hồi như mạng mất, hết quota, timeout; ngoại lệ không được kiểm tra (extends RuntimeException) cho lỗi lập trình như null pointer, sai tham số. Em bao ngoại lệ (wrap) ngoại lệ thấp cấp (SQLException, IOException) vào custom exception của dịch vụ, thêm thông tin nghiệp vụ (mã đơn, mã tài khoản) và gán nguyên nhân gốc vào cause để có stack trace đầy đủ, dễ debug. Em không bao giờ bỏ trong ngoại lệ (catch rỗng hoặc log rồi bỏ qua) vì làm mất stack trace và giao dịch bị lưu sót, không rollback. Vì sao: nếu bỏ lỗi, hệ thống coi như thành công nhưng thực chưa xử lý, khách hàng phát hiện sau. Controller bắt custom exception và trả về HTTP status chuẩn (404, 400, 502) kèm message an toàn, không lộ stack trace hay tên bảng database ra client."
 
 > Senior tip: không bắt Exception chung để "an toàn", vì bắt cả Error (OutOfMemoryError, NoClassDefFoundError) và lỗi hệ thống không phục hồi. Chỉ bắt các ngoại lệ biết (SQLException, IOException, DichVuException). Ở transactional service, ngoại lệ không được bắt và bỏ trong, ngược lại đẩy lên để transaction rollback, không lưu sót giao dịch thất bại.`,
   follow: [
@@ -13103,11 +13103,11 @@ public class KhachHang {
 }
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ xử lý danh sách khách hàng từ nhiều nguồn, lưu vào HashSet để loại trùng. Nếu equals dùng ID, hai đối tượng chưa lưu (id null) bị coi cùng một, chỉ lưu một khách hàng, bị mất dữ liệu. Nếu equals dùng cột lazy load (danh sách đơn hàng), gọi equals khởi tạo tất cả đơn hàng, gây lỗi LazyInitializationException nếu session đóng. Đổi sang khoá nghiệp vụ (email + mã số thuế), HashSet loại trùng đúng chính xác, không khởi tạo cột lazy, không lỗi ở trạng thái transient. hashCode tính từ email + mã số thuế, không thay đổi trong thời gian ở Set.
 
 ### Trả lời mẫu khi phỏng vấn
-"Entity JPA cần equals/hashCode để lưu ở HashSet/HashMap. Không dùng ID vì ID null ở trạng thái transient (chưa lưu), hai đối tượng chưa lưu cùng null => coi cùng một, mất dữ liệu. Không dùng cột lazy load vì gọi getter ở equals khởi tạo dữ liệu (fetch) và có thể lỗi nếu session đóng. Em dùng khoá nghiệp vụ (các cột duy nhất, không null, không thay đổi, ví dụ email + mã số thuế), hashCode tính từ cùng các cột và không thay đổi trong thời gian entity ở collection. Nếu hashCode thay đổi, HashSet/HashMap không tìm thấy đối tượng (ở bucket cũ), bị trùng lặp hoặc mất đối tượng."
+"Entity JPA cần equals/hashCode đúng đắn để lưu ở HashSet/HashMap mà không bị trùng lặp hoặc mất dữ liệu. Không dùng ID (primary key) vì ID null ở trạng thái transient (chưa lưu), hai đối tượng chưa lưu cùng id null sẽ bị coi là trùng nhau, chỉ đối tượng đầu được thêm vào Set. Không dùng cột lazy load vì gọi getter trong equals sẽ khởi tạo (fetch) dữ liệu, gây LazyInitializationException nếu session đã đóng. Em dùng khoá nghiệp vụ — các cột duy nhất, không null, không thay đổi, ví dụ email hoặc mã số thuế — và hashCode tính từ cùng các cột đó, không thay đổi trong thời gian entity ở collection. Nếu hashCode thay đổi, HashSet/HashMap không tìm được đối tượng (vì tìm ở bucket cũ), bị trùng lặp hoặc mất đối tượng. Nếu không có khoá nghiệp vụ, không override equals/hashCode, để mặc định (tham chiếu); nếu vẫn dùng ID cho equals thì hashCode phải là hằng số (một giá trị không đổi), vì hashCode tính từ ID sẽ đổi khi ID được sinh sau khi lưu và làm entity lạc bucket trong HashSet. Ở HashSet, không sửa đổi cột tham gia equals/hashCode khi entity đang ở collection, ngược lại bị mất đối tượng."
 
 > Senior tip: nếu không có khoá nghiệp vụ (tất cả cột có thể thay đổi), không override equals/hashCode, để Mặc định (tham chiếu) hoặc dùng ID chỉ ở trạng thái đã lưu (id != null). Ở HashSet, không sửa đổi cột tham gia equals/hashCode khi entity ở collection, ngược lại bị mất đối tượng. Equals của entity phải được định nghĩa như "cùng nghiệp vụ" không phải "cùng đối tượng database" (ID).`,
   follow: [
@@ -13546,7 +13546,7 @@ void capNhatCauHinh() {
 ### Hình minh họa hai luồng chờ cùng một monitor của string pool
 ~~~seq
 title: Hai module khóa sai chung một string pool instance
-actors: Luồng A | Luồng B | String pool ("CONFIG")
+actors: Luồng A | Luồng B | String pool
 Luồng A -> String pool: synchronized("CONFIG") lấy monitor
 Luồng B -> String pool: synchronized("CONFIG") - bị khóa, trạng thái BLOCKED
 String pool -> Luồng A: trả về sau khi A thoát khỏi block
@@ -13603,9 +13603,14 @@ public void datHang(DonHang dh) {
         throw new BusinessException("KHONG_CO_HANG", "Hết hàng", e);
     }
     try {
-        giaClient.layGia(dh.getSanPham());      // phụ: thử lại 1 lần, có fallback
+        giaClient.layGia(dh.getSanPham());      // phụ: chỉ đọc giá nên idempotent, thử lại được
     } catch (Exception e) {
-        throw new BusinessException("GIA_DOWN", "Dịch vụ giá không phản hồi", e);
+        try {
+            giaClient.layGia(dh.getSanPham());  // thử lại đúng 1 lần
+        } catch (Exception e2) {
+            log.warn("Dịch vụ giá lỗi sau retry, dùng giá mặc định, traceId={}", traceId, e2);
+            dh.setGiaMacDinh();                 // fallback, không fail toàn bộ yêu cầu
+        }
     }
     try {
         kiemTraGianLuan(dh);                    // phụ: lỗi -> bỏ qua, đánh dấu xét lại
@@ -13621,7 +13626,7 @@ public void datHang(DonHang dh) {
 |---|---|---|
 | Quan trọng, không có thay thế | Ném ngay, không gọi hệ thống khác | Kiểm tra tồn kho trước khi đặt hàng |
 | Phụ, có giá trị mặc định | Thử lại 1 lần, sau đó dùng giá mặc định/đánh dấu | Lấy giá, kiểm tra gian lận |
-| Tác dụng phụ (ghi tiền, trừ tiền) | Không retry mù quên để tránh thực hiện 2 lần | Thanh toán |
+| Tác dụng phụ (ghi tiền, trừ tiền) | Không retry mù quáng để tránh thực hiện 2 lần | Thanh toán |
 
 ### Pitfall production
 - **Catch {{Exception}} rồi log và ném tiếp ở 3 tầng:** cùng lỗi xuất hiện nhiều lần trong log, stack dày, không biết lỗi lần đầu từ đâu.
@@ -13635,7 +13640,7 @@ Dịch vụ đặt hàng gọi 3 hệ thống đối tác: tồn kho, giá, ki�
 ### Trả lời mẫu khi phỏng vấn
 "Khi gọi nhiều hệ thống đối tác, tôi phân loại luồng xử lý: tồn kho là quan trọng, lỗi thì fail-fast và báo người dùng ngay; dịch vụ giá là phụ, tôi retry một lần vì gọi lấy giá là idempotent, sau đó dùng giá mặc định hoặc đánh dấu cần xác nhận; kiểm tra gian lận lỗi thì bỏ qua và đánh dấu đơn xem xét lại, không làm hỏng toàn bộ yêu cầu. Tất cả lỗi hạ tầng tôi wrap thành ngoại lệ nghiệp vụ unchecked với mã lỗi cố định và luôn giữ cause để không mất stack gốc. Tôi cấm catch rồi log và ném lại ở mọi tầng — chỉ log một lần ở ranh giới (@RestControllerAdvice) kèm correlation ID, trả client mã lỗi an toàn không lộ stack trace hay tên bảng. Với CompletableFuture tôi luôn xử lý lỗi bằng exceptionally hay handle, không để lỗi biến mất trong future."
 
-> Senior tip: Mã lỗi ổn định (enum/hằng) để client và monitoring phân tích; không trả stack trace hay dữ liệu khách hàng cho client; retry chỉ thao tác idempotent; dùng traceId liên suốt các hệ thống.`,
+> Senior tip: Mã lỗi ổn định (enum/hằng) để client và monitoring phân tích; không trả stack trace hay dữ liệu khách hàng cho client; retry chỉ thao tác idempotent; dùng traceId xuyên suốt các hệ thống.`,
   follow: [
     'Vì sao không log lại rồi ném tiếp ở mỗi tầng?',
     'Lỗi hệ thống nào nên retry, lỗi nào không nên?',
@@ -13665,7 +13670,7 @@ public static <T> void saoChep(List<? extends T> src, List<? super T> dst) {
     }
 }
 
-// SAU KHÔNG: List<?> không thể thêm phần tử (ngoài null)
+// SAI: List<?> không thể thêm phần tử (ngoài null)
 public static void themVao(List<?> ds, String x) {
     ds.add(x); // LỖI: String không thể gán cho kiểu capture of ?
 }
@@ -14069,12 +14074,12 @@ Queue xử lý đơn hàng cần retry đơn cuối: {{getLast()}} + {{removeLas
   topic: 'core',
   level: 'senior',
   q: 'G1GC string deduplication ({{XX:+UseStringDeduplication}}) là gì, khác compact strings (Latin-1/UTF-16, Java 9+) ở đâu, khi nào nên bật và đánh đổi CPU/bộ nhớ ra sao?',
-  a: `**Tóm tắt:** G1 string deduplication là tính năng GC tự động hợp nhất các đối tượng String có cùng nội dung (char[]/byte[]) để giảm bộ nhớ heap, bật bằng -XX:+UseStringDeduplication với G1. Khác compact strings (Java 9+) là compact strings chọn encoding Latin-1 cho chuỗi chỉ ASCII để tiết kiệm bộ nhớ khi tạo, còn deduplication là GC dọn chuỗi trùng lặp ở runtime. Bật khi ứng dụng có nhiều chuỗi lặp lại và bộ nhớ heap lớn; chi phí CPU thêm trong GC cycle.
+  a: `**Tóm tắt:** G1 string deduplication là tính năng GC tự động hợp nhất các đối tượng String có cùng nội dung (char[]/byte[]) để giảm bộ nhớ heap, bật bằng -XX:+UseStringDeduplication với G1. Khác compact strings (Java 9+) là compact strings chọn encoding Latin-1 cho chuỗi toàn ký tự Latin-1 để tiết kiệm bộ nhớ khi tạo, còn deduplication là GC dọn chuỗi trùng lặp ở runtime. Bật khi ứng dụng có nhiều chuỗi lặp lại và bộ nhớ heap lớn; chi phí CPU thêm trong GC cycle.
 
 ### Cơ chế hoạt động
 - Compact strings (Java 9+): String lưu byte[] thay vì char[]; nếu chuỗi chỉ chứa ký tự Latin-1 dùng 1 byte/char, nếu có ký tự ngoài Latin-1 dùng UTF-16 (2 byte/char). Quyết định tại thời điểm tạo chuỗi, không GC.
 - String deduplication (G1): trong quá trình GC, G1 tìm các đối tượng String có cùng nội dung, hợp nhất mảng byte/char của chúng thành một, các String khác trỏ cùng mảng. Chỉ chạy với G1 GC.
-- Điều kiện: chuỗi phải survive young GC (đã promote sang old generation) và cùng nội dung; G1 kiểm tra hash code và nội dung trước khi hợp nhất.
+- Điều kiện: chuỗi phải sống đủ lâu qua vài chu kỳ young GC (đạt ngưỡng tuổi mặc định 3, xem -XX:StringDeduplicationAgeThreshold) và có cùng nội dung; khi GC sao chép đối tượng sống sót, chuỗi đủ tuổi được xếp vào hàng đợi dedup, rồi dedup thread chạy nền sau GC (không nằm trong GC pause) tính hash của nội dung mảng byte, tra dedup table rồi mới hợp nhất mảng trùng.
 - Bật: -XX:+UseG1GC -XX:+UseStringDeduplication. Có thể cấu hình thời gian tối thiểu (-XX:StringDeduplicationAgeThreshold, mặc định 3).
 - Trade-off: giảm bộ nhớ heap (thường 10-25% cho ứng dụng nhiều chuỗi), nhưng tăng CPU trong GC cycle và latency pause.
 
@@ -14094,13 +14099,13 @@ public class DedupDemo {
 }
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp lại. Trước khi bật deduplication, heap tăng nhanh do hàng triệu đối tượng String và char[]/byte[]. Bật -XX:+UseStringDeduplication, sau vài GC cycle bộ nhớ heap giảm đáng kể (đo bằng jcmd GC.class_histogram hoặc JFR), throughput GC cải thiện. Chi phí: GC pause tăng nhẹ (vài ms) do kiểm tra nội dung chuỗi; nếu latency p99 quan trọng, đo trước khi bật. Compact strings đã tiết kiệm bộ nhớ cho chuỗi ASCII; deduplication bổ sung cho chuỗi trùng lặp bất kể encoding.
 
 ### Trả lời mẫu khi phỏng vấn
-"Compact strings (Java 9+) chọn encoding Latin-1 cho chuỗi ASCII để tiết kiệm bộ nhớ khi tạo, không phụ thuộc GC. G1 string deduplication là tính năng GC tự động hợp nhất các String có cùng nội dung ở runtime, bật bằng -XX:+UseStringDeduplication với G1. Em bật khi ứng dụng có nhiều chuỗi lặp lại và heap lớn; đo bộ nhớ bằng jcmd/JFR trước và sau. Chi phí là CPU thêm trong GC cycle và pause tăng nhẹ, nên nếu p99 quan trọng cần đo. Không dùng intern() tay cho mọi chuỗi; deduplication là giải pháp tự động và an toàn hơn."
+"Compact strings từ Java 9 quyết định ngay lúc tạo chuỗi: nếu mọi ký tự đều thuộc Latin-1 thì lưu một byte mỗi ký tự, còn lại dùng UTF-16 hai byte mỗi ký tự, nên chuỗi ASCII ngắn như mã trạng thái hay tên cột đã tiết kiệm bộ nhớ mà không cần GC. G1 string deduplication khác hẳn: nó là cơ chế của GC, khi một chuỗi đã sống qua đủ chu kỳ trẻ thì GC tính hash nội dung và gộp các chuỗi trùng nội dung về chung một mảng byte. Em chỉ bật khi thấy nhiều chuỗi lặp và heap lớn, và em đo trước sau bằng histogram hay JFR thay vì đoán. Đổi lại là thêm CPU trong chu kỳ GC và pause có thể tăng vài mili giây, nên dịch vụ nhạy cảm với p99 phải đo kỹ; ứng dụng ít chuỗi trùng thì không nên bật vì lợi ích nhỏ mà thêm việc cho GC. Em cũng không intern tay mọi chuỗi, vì cách đó dễ giữ chuỗi động lâu không cần thiết."
 
-> Senior tip: deduplication chỉ chạy với G1 và chỉ cho chuỗi đã survive young GC (age threshold). Nếu dùng ZGC/Shenandoah, không có tính năng này; cân nhắc intern() có chọn lọc cho chuỗi lặp lại nhiều và ngắn, hoặc dùng StringTable sizing (-XX:StringTableSize).`,
+> Senior tip: flag deduplication ở JDK 17 được G1 và Shenandoah hỗ trợ (từ JDK 18 thêm Serial, Parallel và ZGC); với G1, nó chỉ xét các chuỗi đã sống qua đủ số chu kỳ young GC (age threshold). Cân nhắc intern() có chọn lọc cho chuỗi lặp lại nhiều và ngắn, hoặc dùng StringTable sizing (-XX:StringTableSize).`,
   follow: [
     'Compact strings (Java 9+) khác string deduplication (G1) ở đâu?',
     'Khi nào nên dùng intern() thay vì bật deduplication?',
@@ -14116,14 +14121,14 @@ Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp l
   topic: 'core',
   level: 'senior',
   q: 'Exception translation ở các tầng (DAO → service → controller): vì sao cần dịch ngoại lệ, cách giữ nguyên nhân gốc (cause) và stack trace, và xử lý retry/idempotency khi dịch ngoại lệ ra ngoài API?',
-  a: `**Tóm tắt:** Exception translation là chuyển ngoại lệ thấp cấp (SQLException, IOException) thành ngoại lệ nghiệp vụ (DichVuException, TaiKhoanKhongTonTaiException) ở boundary giữa các tầng, để controller không phụ thuộc chi tiết cơ sở dữ liệu và trả HTTP status chuẩn. Luôn gán nguyên nhân gốc vào cause để giữ stack trace đầy đủ. Ở controller, ánh xạ ngoại lệ sang HTTP status và quyết định retry (5xx retry, 4xx không retry) và idempotency (không retry thanh toán nếu không có key idempotency).
+  a: `**Tóm tắt:** Exception translation là chuyển ngoại lệ thấp cấp (SQLException, IOException) thành ngoại lệ nghiệp vụ (DichVuException, TaiKhoanKhongTonTaiException) ở boundary giữa các tầng, để controller không phụ thuộc chi tiết cơ sở dữ liệu và trả HTTP status chuẩn. Luôn gán nguyên nhân gốc vào cause để giữ stack trace đầy đủ. Ở controller, ánh xạ ngoại lệ sang HTTP status và quyết định retry (5xx tạm thời có thể retry, 4xx nghiệp vụ không retry, trừ 408/429) và idempotency (không retry thanh toán nếu không có key idempotency).
 
 ### Cơ chế hoạt động
 - DAO tầng: bắt SQLException/IOException, wrap vào DataAccessException hoặc custom repository exception, gán cause.
 - Service tầng: bắt repository exception, wrap vào business exception (TaiKhoanKhongTonTaiException, QuaHanException), thêm thông tin nghiệp vụ (mã tài khoản, mã đơn).
 - Controller tầng: bắt business exception, ánh xạ sang HTTP status (404, 400, 409, 502), trả ErrorResponse chuẩn.
 - Giữ cause: throw new XxxException(msg, e) để stack trace gồm cả cấp thấp và cấp cao; không dùng e.getMessage() làm message mới và bỏ e.
-- Retry: 5xx (timeout, connection) có thể retry với backoff; 4xx (validation, not found) không retry. Idempotency: thanh toán/chuyển tiền chỉ retry nếu có idempotency key; không thì không retry để tránh duplicate.
+- Retry: 5xx tạm thời (timeout, connection) có thể retry với backoff; 4xx (validation, not found) không retry — ngoại lệ là 408 và 429, có thể retry sau backoff. Idempotency: thanh toán/chuyển tiền chỉ retry nếu có idempotency key; không thì không retry để tránh duplicate.
 - Suppression: nếu catch nhiều ngoại lệ, dùng try-with-resources để tự đóng resource và thêm suppressed exception.
 
 ### Mã ví dụ (dưới 30 dòng)
@@ -14158,11 +14163,11 @@ public ResponseEntity<ErrorResponse> handle(DichVuException e) {
 }
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 Dịch vụ thanh toán gọi DB và API đối tác. Nếu SQLException bị đẩy thẳng lên controller, controller phải biết SQL error code, coupling cao và khó test. Dịch ngoại lệ: DAO catch SQLException → DataAccessException; service catch DataAccessException → DichVuException với mã đơn; controller catch DichVuException → HTTP 502. Khi client nhận 502, retry với idempotency key để tránh duplicate thanh toán. Nếu không có idempotency key, không retry, trả lỗi cho người dùng. Log đầy đủ cause ở service để debug.
 
 ### Trả lời mẫu khi phỏng vấn
-"Exception translation chuyển ngoại lệ thấp cấp thành ngoại lệ nghiệp vụ ở boundary giữa các tầng, để controller không phụ thuộc chi tiết DB/API và trả HTTP status chuẩn. Em luôn gán nguyên nhân gốc vào cause để giữ stack trace đầy đủ; không bao giờ bỏ cause. Ở controller, ánh xạ sang HTTP status và quyết định retry: 5xx retry với backoff, 4xx không retry. Với thanh toán/chuyển tiền, chỉ retry nếu có idempotency key để tránh duplicate. Em không catch Exception chung; chỉ catch các ngoại lệ biết và wrap có mục đích."
+"Exception translation là việc dịch lỗi ở mỗi ranh giới: tầng DAO bắt lỗi cơ sở dữ liệu rồi bọc thành lỗi kho dữ liệu có giữ nguyên cause, tầng service dịch tiếp thành lỗi nghiệp vụ mang mã đơn hay mã tài khoản, còn controller chỉ việc ánh xạ sang mã HTTP chuẩn và thông điệp an toàn cho client. Cách này giúp controller không phải biết mã lỗi SQL hay chi tiết API đối tác, và việc kiểm thử từng tầng cũng dễ hơn. Em luôn truyền ngoại lệ gốc vào constructor để giữ toàn bộ stack trace, tuyệt đối không tạo lỗi mới chỉ từ chuỗi thông điệp vì khi đó mất dấu vết gốc. Khi quyết định thử lại, em chỉ thử lại với lỗi tạm thời phía đối tác hoặc hạ tầng và tăng dần thời gian chờ giữa các lần; lỗi nghiệp vụ như sai dữ liệu thì không thử lại. Riêng thanh toán hay chuyển tiền, em chỉ thử lại khi yêu cầu có khóa chống trùng, để một lần thử lại không thành hai lần trừ tiền. Em cũng không bắt Exception chung chung, chỉ bắt đúng ngoại lệ mình hiểu và xử lý có mục đích."
 
 > Senior tip: không dịch ngoại lệ quá nhiều tầng (mỗi tầng wrap một lần) vì làm stack trace dài và mất loại gốc. Chỉ wrap ở boundary (DAO→service, service→controller) và giữ cause. Dùng try-with-resources cho resource (Connection, InputStream) để tự đóng và thêm suppressed exception, không leak connection.`,
   follow: [
@@ -14204,17 +14209,17 @@ public class PecsDemo {
     public static void main(String[] args) {
         List<Integer> src = List.of(1, 2, 3);
         List<Number> dest = new ArrayList<>();
-        copy(src, dest); // OK: src extends Number, dest super Integer
+        copy(src, dest); // OK: T=Integer — List<Integer> khớp ? extends Integer, List<Number> khớp ? super Integer
         System.out.println(dest);
     }
 }
 ~~~
 
-### Ví dụ thực sự
+### Ví dụ đời thực
 API thư viện collection: Collections.copy(List<? super T> dest, List<? extends T> src) tuân theo PECS. Nếu thiết kế API nhận List<Object> để "linh hoạt", caller không thể truyền List<String>, phải copy sang List<Object> thủ công. Nếu dùng ? extends Object, có thể đọc nhưng không add. Lỗi wildcard capture: method generic foo(List<?> list) không thể gọi list.add(x) vì compiler không biết type; giải pháp là helper method generic <T> fooHelper(List<T> list).
 
 ### Trả lời mẫu khi phỏng vấn
-"PECS: Producer Extends, Consumer Super. Nếu generic type chỉ để đọc (producer) dùng ? extends T; nếu chỉ để ghi (consumer) dùng ? super T; nếu cả đọc và ghi thì dùng T không wildcard. Ví dụ copy(src, dest): src extends T (đọc T), dest super T (ghi T). Lỗi hay gặp: List<Object> không phải supertype của List<String> (invariance), nên API nhận List<Object> không nhận List<String>. Không thể add vào List<? extends T> trừ null. Wildcard capture cần helper method generic. Em áp dụng PECS khi thiết kế API collection/stream để tối đa tính linh hoạt và an toàn type."
+"PECS là quy tắc chọn wildcard theo chiều dùng dữ liệu. Producer Extends nghĩa là đối tượng chỉ sản xuất để đọc ra thì dùng dấu extends, nên nguồn copy khai báo là List<? extends T> và đọc được phần tử kiểu T nhưng không thêm vào được. Consumer Super nghĩa là đối tượng chỉ tiêu thụ để ghi vào thì dùng dấu super, nên đích copy khai báo là List<? super T> và ghi được T dù phần tử đọc ra chỉ chắc chắn là Object. Nếu một danh sách vừa đọc vừa ghi thì không đặt wildcard mà dùng kiểu T cụ thể. Em hay gặp bẫy invariant: List<Object> không nhận List<String> vì generic Java không suy biến tự động như quan hệ cha con của phần tử, nếu nới lỏng thì có thể thêm Integer vào danh sách vốn toàn String. Trường hợp wildcard capture cũng vậy, compiler không biết kiểu thật của dấu chấm hỏi nên cấm thêm phần tử; lúc cần thao tác em viết một hàm generic phụ để bắt kiểu thật rồi mới xử lý. Nhờ vậy API vừa nhận được nhiều kiểu con hơn, vừa giữ an toàn kiểu lúc biên dịch."
 
 > Senior tip: không lạm dụng wildcard; nếu type được dùng cả đọc và ghi, dùng T concrete. Wildcard capture helper method là pattern chuẩn khi cần thao tác với ? (ví dụ reverse(List<?>)). Stream API dùng ? extends T cho source và ? super T cho collector, tuân theo PECS.`,
   follow: [
@@ -14235,7 +14240,7 @@ API thư viện collection: Collections.copy(List<? super T> dest, List<? extend
   a: `**Tóm tắt:** String bất biến (immutable - không sửa được nội dung sau khi tạo) là con dao hai lưỡi với bảo mật. Mặt tốt: một chuỗi đã kiểm tra (đường dẫn, URL, hostname) không thể bị đổi giữa chừng, chặn tấn công TOCTOU. Mặt xấu: object String nằm trên heap cho tới khi GC, không có cách nào ghi đè (wipe) nội dung, nên mật khẩu/token để trong String có thể bị đọc từ heap dump; intern còn giữ chúng lâu hơn nữa. Vì vậy secret phải để trong {{char[]}} hoặc {{KeyStore}} và xoá bằng {{Arrays.fill}}.
 
 ### Vì sao String bất biến
-- Lớp {{String}} là {{final}} và field {{private final byte[] value}} (từ Java 9, kèm {{byte coder}}); không có method nào sửa nội dung, các hàm như {{substring}}/{{replace}} đều trả về String MỚI.
+- Lớp {{String}} là {{final}} và field {{private final byte[] value}} (từ Java 9, kèm {{byte coder}}); không có method nào sửa nội dung, các hàm như {{substring}}/{{replace}} thường trả về String MỚI (trừ trường hợp không đổi gì, ví dụ {{substring(0, length)}} trả lại chính chuỗi đó).
 - Lợi ích: chia sẻ an toàn giữa nhiều luồng (thread-safe) mà không cần khoá; làm key {{HashMap}} an toàn vì {{hashCode}} không đổi; và tạo string pool (bảng các literal dùng chung) được.
 - Cái giá: muốn "đổi" một ký tự phải tạo object mới; muốn "xoá sạch" một chuỗi nhạy cảm thì không làm được, vì reference chỉ trỏ tới object bất biến.
 
@@ -14247,8 +14252,8 @@ API thư viện collection: Collections.copy(List<? super T> dest, List<? extend
 ### Mặt bảo mật XẤU: secret không xoá được
 - Heap là vùng nhớ chung; khi process còn sống, nội dung object String vẫn nằm đó cho tới khi GC thu hồi. Một heap dump (jmap, actuator /heapdump, crash dump) hay lỗi tràn bộ nhớ có thể để lộ mật khẩu dạng chữ rõ.
 - {{String}} không có method {{clear}}/{{wipe}}. Bạn không thể chủ động ghi số 0 lên mảng byte bên trong (field private, không có API).
-- {{intern()}} còn rủi ro hơn: chuỗi được đưa vào string pool (StringTable, nằm trên heap từ Java 7) và có thể sống lâu hơn object thường vì pool giữ strong reference; tuy pool vẫn bị GC khi không còn tham chiếu, nhưng thời gian sống kéo dài làm tăng cửa sổ lộ secret.
-- So sánh: {{char[]}} cho phép {{Arrays.fill(chars, '\0')}} sau khi dùng để ghi đè nội dung bằng null character; {{KeyStore}}/secret manager giữ khóa trong vùng nhớ được bảo vệ và không log ra.
+- {{intern()}} không nên dùng cho secret: chuỗi được đưa vào string pool (StringTable; các String đã intern nằm trên heap từ Java 7). Bảng này chỉ giữ tham chiếu yếu (chuỗi vẫn bị GC thu hồi khi không còn tham chiếu nào khác), nhưng secret lại thành bản dùng chung trong pool, chỉ được dọn khi GC chạy — cửa sổ lộ qua heap dump vì thế rộng hơn một {{char[]}} dùng xong là xoá ngay.
+- So sánh: {{char[]}} cho phép {{Arrays.fill(chars, '\\0')}} sau khi dùng để ghi đè nội dung bằng null character; {{KeyStore}}/secret manager (loại PKCS#11/HSM) quản lý vòng đời khóa và không log ra.
 
 ### Mã ví dụ (dưới 30 dòng)
 ~~~java
@@ -14258,14 +14263,14 @@ public class SecretDemo {
     // Tốt: secret nằm trong char[], dùng xong xoá sạch
     static boolean check(char[] password) {
         boolean ok = password.length >= 8; // ví dụ kiểm tra
-        Arrays.fill(password, '\0');        // ghi đè bằng null character, xoá sạch trên heap
+        Arrays.fill(password, '\\0');        // ghi đè bằng null character, xoá sạch trên heap
         return ok;
     }
 
     public static void main(String[] args) {
         char[] secret = "mat-khau-dai".toCharArray();
         check(secret);
-        System.out.println("con lai: " + secret.length); // length không đổi, nội dung đã thành \0
+        System.out.println("con lai: " + secret.length); // length không đổi, nội dung đã thành \\0
     }
 }
 ~~~
@@ -14273,7 +14278,7 @@ public class SecretDemo {
 ### Bảng: String vs char[] vs KeyStore cho secret
 | Tiêu chí | {{String}} | {{char[]}} | {{KeyStore}} / secret manager |
 |---|---|---|---|
-| Xoá chủ động khỏi RAM | Không | Có ({{Arrays.fill(chars, '\0')}}) | Có (quản lý vòng đời khóa) |
+| Xoá chủ động khỏi RAM | Không | Có ({{Arrays.fill(chars, '\\0')}}) | Có (quản lý vòng đời khóa) |
 | Rủi ro lộ qua heap dump | Cao | Thấp hơn | Thấp (vùng bảo vệ) |
 | Dễ log nhầm | Rất dễ (in thẳng) | Vẫn được, phải cẩn thận | Không cầm plaintext lâu |
 | Dùng cho | Dữ liệu không nhạy cảm | Mật khẩu nhập tay, tạm | Khóa API, khóa ký, secret hệ thống |
@@ -14282,12 +14287,12 @@ public class SecretDemo {
 Một dịch vụ Java nhận request có header {{Authorization: Bearer ...}} và lưu token vào một field {{String}} để kiểm tra 3 lần trong luồng xử lý. Khi sự cố, team bật {{jmap -dump}} để phân tích OOM; file heap dump 2GB được copy sang máy phân tích và upload lên hệ thống ticket. Về sau phát hiện hàng nghìn token người dùng còn nằm dạng chữ rõ trong dump. Khắc phục: chuyển token sang {{char[]}}, dùng xong {{Arrays.fill}} ngay; cấm log header; với khóa dịch vụ dùng AWS Secrets Manager (chỉ lấy khi cần, cache ngắn hạn, không ghi đĩa). Rà soát: không còn secret dạng String sống lâu; policy chặn upload heap dump thô.
 
 ### Trả lời mẫu khi phỏng vấn
-"String bất biến nên an toàn cho dữ liệu đã kiểm tra: đường dẫn hay URL sau khi validate không bị đổi giữa chừng, chặn TOCTOU, và chia sẻ đa luồng không cần khoá. Nhưng với secret thì bất biến là bất lợi: object String nằm trên heap tới khi GC, không có API ghi đè, nên heap dump có thể lộ mật khẩu; intern còn giữ lâu hơn. Vì vậy em không lưu mật khẩu/token bằng String mà dùng char[] rồi Arrays.fill để xoá, hoặc KeyStore/secret manager cho khóa hệ thống. Em cũng cấm log secret và kiểm soát heap dump. Nói ngắn gọn: bất biến tốt cho tính toàn vẹn dữ liệu, nhưng secret cần khả năng xoá chủ động nên phải dùng cấu trúc mutable có kiểm soát."
+"String bất biến nên an toàn cho dữ liệu đã kiểm tra: đường dẫn hay URL sau khi validate không bị đổi giữa chừng, chặn được lỗi kiểm tra ở thời điểm này mà dùng ở thời điểm sau với giá trị đã bị đổi, và chia sẻ đa luồng không cần khóa. Nhưng với secret thì bất biến là bất lợi: đối tượng String nằm trên heap tới khi GC thu hồi, không có cách ghi đè nội dung bên trong, nên một heap dump hay file dump khi sự cố có thể để lộ mật khẩu dạng rõ; còn nếu lỡ gọi intern() thì secret lại bị đưa vào bảng chuỗi dùng chung của JVM. Vì vậy em không lưu mật khẩu hay token bằng String mà dùng mảng ký tự rồi ghi đè bằng ký tự null ngay sau khi dùng xong, hoặc dùng KeyStore hay secret manager cho khóa hệ thống để chỉ lấy ra khi cần và không ghi ra đĩa. Em cũng cấm log secret, kiểm soát chặt ai tải được heap dump, và coi mọi chuỗi nhạy cảm là chỉ tồn tại trong thời gian ngắn nhất có thể."
 
 > Senior tip: đừng chỉ dựa vào "GC sẽ dọn" — heap dump, core dump, hay swap ra đĩa đều có thể giữ plaintext. Với secret, nguyên tắc là tồn tại ngắn nhất có thể và xoá chủ động; với dữ liệu cần toàn vẹn (path, URL) thì bất biến là bạn.`,
   follow: [
     'TOCTOU là gì và String bất biến chặn nó bằng cách nào?',
-    'Vì sao intern() làm secret sống lâu hơn so với String thường?',
+    'Vì sao không nên intern() secret dù StringTable chỉ giữ tham chiếu yếu?',
     'Khi nào dùng KeyStore/AWS Secrets Manager thay cho char[]?'
   ],
   tags: ['String', 'immutable', 'security', 'char[]', 'intern', 'heap dump'],
@@ -14353,7 +14358,7 @@ public class ChuyenTienService {
 Một service rút tiền dùng hai câu UPDATE (trừ tài khoản nguồn, cộng tài khoản đích) trong {{@Transactional}}. Một nhánh bắt {{DataAccessException}} rồi chỉ log để "thử lại sau", không rethrow. Kết quả: tiền bị trừ ở nguồn nhưng cộng đích thất bại, transaction vẫn commit -> mỗi đêm đối soát phát hiện vài chục giao dịch lệch, phải bù tay. Khắc phục: bỏ catch nuốt lỗi, khai báo {{rollbackFor = Exception.class}}, wrap giữ cause; với thao tác phải độc lập thì tách {{REQUIRES_NEW}}. Sau sửa, lệch đối soát về 0, và {{UnexpectedRollbackException}} do nuốt lỗi lồng nhau cũng biến mất.
 
 ### Trả lời mẫu khi phỏng vấn
-"Spring mặc định rollback với unchecked và commit với checked, vì coi unchecked là lỗi hệ thống không khôi phục được, còn checked là điều caller xử lý. Em dùng unchecked BusinessException có mã lỗi cho phần lớn lỗi nghiệp vụ để mặc định rollback và chữ ký gọn; khi cần rollback cả checked thì khai báo rollbackFor tường minh. Ba bẫy em luôn rà: không bao giờ bắt exception trong method transaction mà không rethrow, vì proxy sẽ commit; cẩn thận transaction lồng nhau, nếu inner ném ra và outer bắt thì lúc commit gặp UnexpectedRollbackException, nên không nuốt hoặc dùng REQUIRES_NEW khi cần độc lập; và luôn wrap giữ cause thay vì ném RuntimeException(e.getMessage())."
+"Spring mặc định rollback với unchecked và commit với checked, vì Spring coi unchecked là lỗi hệ thống không khôi phục được nên phải hủy toàn bộ giao dịch, còn checked thường là tình huống nghiệp vụ mà tầng gọi có thể bắt và quyết định tiếp. Em dùng BusinessException dạng unchecked có mã lỗi cho phần lớn lỗi nghiệp vụ để mặc định rollback và chữ ký hàm gọn, không lan truyền throws; khi một checked exception thật sự cần rollback thì em khai báo rollbackFor tường minh thay vì trông chờ mặc định. Ba bẫy em luôn rà soát: thứ nhất, không bao giờ bắt exception trong cùng method transaction mà không ném lại, vì proxy bên ngoài thấy hàm trả về bình thường sẽ commit dù dữ liệu đã hỏng một phần; thứ hai, transaction lồng nhau dùng chung một giao dịch, nếu hàm trong ném lỗi, hàm ngoài bắt lấy rồi vẫn cố commit thì lúc commit sẽ gặp UnexpectedRollbackException, nên hoặc để lỗi lan ra, hoặc tách bằng REQUIRES_NEW khi cần độc lập thật sự; thứ ba, luôn wrap giữ cause gốc. Em kiểm chứng bằng test cố tình gây lỗi ở bước giữa rồi khẳng định dữ liệu không bị commit một nửa."
 
 > Senior tip: rollback chỉ chạy nếu exception thoát khỏi method proxy; catch trong cùng method là "tự bắn chân". Khi cần rollback thủ công mà vẫn muốn đi tiếp, dùng setRollbackOnly() nhưng hiểu rằng commit sẽ ném UnexpectedRollbackException. Đo bằng test cố tình ném lỗi ở bước giữa để chắc dữ liệu không commit.`,
   follow: [
@@ -14383,7 +14388,7 @@ Một service rút tiền dùng hai câu UPDATE (trừ tài khoản nguồn, c�
 - {{Supplier<? extends T>}}: producer giá trị -> extends.
 - {{Consumer<? super T>}}: tiêu thụ giá trị -> super (nhận được Consumer cha).
 - {{Function<? super T, ? extends R>}}: đầu vào consumer (super), đầu ra producer (extends). Đây là lý do {{Stream.map}} nhận {{Function<? super T, ? extends R>}}.
-- Hệ quả: một {{Consumer<Object>}} truyền được vào chỗ cần {{Consumer<String>}}; một {{List<Integer>}} truyền được vào chỗ cần {{List<? extends Number>}}.
+- Hệ quả: một {{Consumer<Object>}} truyền được vào chỗ cần {{Consumer<? super String>}}; một {{List<Integer>}} truyền được vào chỗ cần {{List<? extends Number>}}.
 
 ### Wildcard capture helper
 - Khi compiler thấy {{List<?>}}, nó không biết kiểu thật, nên {{list.add(x)}} bị cấm (trừ null). Nếu cần thao tác, viết helper generic để "bắt" wildcard:
@@ -14428,7 +14433,7 @@ class Result<T> {
 Một platform có event bus generic {{EventBus}} và nhiều handler. Bản đầu khai báo {{register(Consumer<T>)}} và {{Map<Class, Consumer<Object>>}}; kết quả là mọi handler phải cast thủ công và một handler {{Consumer<String>}} không đăng ký được cho {{Object}}, gây {{ClassCastException}} lúc chạy. Thiết kế lại theo PECS: {{register(Class<T>, Consumer<? super T>)}} (nhận consumer cha), {{publish(List<? extends E>)}} (nhận danh sách con), map nội bộ dùng wildcard capture helper. Sau sửa, thêm subtype event không phải sửa API, không còn cast, và type safety được compiler bảo đảm. Review cũng chặn {{List<Object>}} trong chữ ký public vì nó buộc caller copy sang List<Object> (invariant).
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi thiết kế API generic em theo PECS: tham số chỉ đọc dùng ? extends T, chỉ ghi dùng ? super T, đọc-ghi thì dùng T cụ thể. Functional interface cũng có variance: Supplier<? extends T> là producer, Consumer<? super T> là consumer, Function<? super T, ? extends R> nhận consumer ở đầu vào và producer ở đầu ra, đúng như Stream.map. Em tránh List<Object> và List<?> trong chữ ký public vì invariant làm mất type safety và wildcard làm mất kiểu phần tử; khi cần thao tác với ? em viết wildcard capture helper generic. Em nhớ giới hạn erasure: không new T[], không instanceof List<String>, nên em ưu tiên List và trả kiểu cụ thể. Kết quả là API vừa linh hoạt (nhận subtype) vừa an toàn, thêm subtype không phải sửa chữ ký."
+"Khi thiết kế API generic em theo PECS: tham số chỉ đọc dùng ? extends T, chỉ ghi dùng ? super T, còn đọc ghi thì dùng T cụ thể. Functional interface cũng có variance tương tự: Supplier<? extends T> là producer vì chỉ sản xuất giá trị kiểu T, Consumer<? super T> là consumer vì chỉ tiêu thụ và nhận được consumer của kiểu cha, còn Function<? super T, ? extends R> nhận consumer ở đầu vào và producer ở đầu ra, đúng như Stream.map trong JDK. Em tránh List<Object> và List<?> trong chữ ký public vì invariant làm mất linh hoạt khi truyền List<String>, còn wildcard trần thì làm mất kiểu phần tử khiến caller chỉ đọc được Object; khi cần thao tác với dấu hỏi em viết wildcard capture helper bằng một hàm generic phụ. Em nhớ giới hạn erasure: không tạo được mảng kiểu T, không kiểm tra được instanceof theo kiểu generic, nên em ưu tiên dùng List và trả kiểu cụ thể. Kết quả là API nhận thêm subtype mới mà không phải sửa chữ ký, lỗi kiểu lộ lúc biên dịch thay vì lúc chạy như vụ nhớ handler phải ép kiểu thủ công trong event bus."
 
 > Senior tip: wildcard đặt ở CHỮ KÝ method (parameter/return), không đặt ở field hay biến local - đó là chỗ PECS phát huy. Nếu một type param vừa cần đọc vừa cần ghi, đừng cố wildcard, dùng T. Và đừng biến API thành "nhận Object cho linh hoạt": caller sẽ phải copy và mất hết type safety.`,
   follow: [
@@ -14671,10 +14676,10 @@ Dịch vụ audit log, nhiều thread ghi, một thread reporting duyệt {{reve
   topic: 'core',
   level: 'senior',
   q: 'String.intern() trong thực tế: StringTable là gì, intern() làm gì với bộ nhớ và hiệu năng, khi nào nên dùng, khi nào gây rò rỉ bộ nhớ, và cách sizing StringTable (-XX:StringTableSize)?',
-  a: `**Tóm tắt:** intern() đưa một String vào StringTable (bảng các String literal/shared) để các chuỗi cùng nội dung chia sẻ một object, giảm bộ nhớ và cho phép so sánh bằng ==. Chỉ intern các chuỗi lặp lại nhiều và sống lâu (tên cột, mã trạng thái, enum-like). Intern chuỗi động (request id, user input) gây rò rỉ bộ nhớ vì StringTable giữ strong reference và sống lâu, và tốn CPU hash. Sizing bằng -XX:StringTableSize.
+  a: `**Tóm tắt:** intern() đưa một String vào StringTable (bảng các String literal/shared) để các chuỗi cùng nội dung chia sẻ một object, giảm bộ nhớ và cho phép so sánh bằng ==. Chỉ intern các chuỗi lặp lại nhiều và sống lâu (tên cột, mã trạng thái, enum-like). Intern chuỗi động (request id, user input) gây hại vì mỗi chuỗi duy nhất đều phải tra và chèn vào bảng dùng chung: bảng phình, va chạm tăng, GC tốn công quét dọn các mục hết tham chiếu, mà chẳng tiết kiệm được gì vì giá trị không lặp lại. Sizing bằng -XX:StringTableSize.
 
 ### StringTable là gì
-- Từ Java 7, string pool (StringTable) nằm trên heap, là bảng hash các String. Literal compile-time tự intern.
+- Từ Java 7, các String đã intern nằm trên heap; StringTable là bảng hash ở native memory quản lý chúng. Literal compile-time tự intern. Bảng chỉ giữ tham chiếu yếu: chuỗi không còn tham chiếu nào khác sẽ bị GC thu hồi và mục của nó bị xoá khỏi bảng.
 - intern() trả về canonical instance cho nội dung đó; nếu chưa có thì thêm vào bảng và trả về.
 
 ### Khi nào dùng
@@ -14682,9 +14687,9 @@ Dịch vụ audit log, nhiều thread ghi, một thread reporting duyệt {{reve
 - Khi parse file lớn với nhiều giá trị lặp: intern các giá trị enum-like.
 
 ### Rủi ro
-- Intern chuỗi động (user input, UUID, request id) -> bảng phình, GC không thu hồi (strong ref) -> rò rỉ bộ nhớ và pause GC.
+- Intern chuỗi động (user input, UUID, request id): mỗi giá trị duy nhất đều chèn thêm một mục vào bảng -> bảng phình, va chạm tăng, GC tốn thời gian quét và dọn các mục đã hết tham chiếu -> pause GC dài hơn và tốn CPU thừa, trong khi không có lợi ích chia sẻ nào. Nếu chuỗi còn bị giữ sống lâu, đó là do chính collection của ứng dụng còn tham chiếu tới chúng, không phải do StringTable (bảng chỉ giữ tham chiếu yếu).
 - intern() tốn CPU hash mỗi lần; gọi trên hot path không cần thiết làm chậm.
-- StringTable mặc định size nhỏ (65536 buckets) -> collision cao nếu nhiều intern.
+- Từ JDK 11, StringTable mặc định 65536 buckets và tự resize khi tải tăng; {{-XX:StringTableSize}} chỉ đặt kích thước khởi tạo, nên chỉ cần tăng khi thật sự intern rất nhiều chuỗi tĩnh.
 
 ### Mã ví dụ (dưới 30 dòng)
 ~~~java
@@ -14707,12 +14712,12 @@ public class StatusCodes {
 Dịch vụ parse log 10 triệu dòng, mỗi dòng có status code trong 5 giá trị. Ban đầu intern() mọi status code và request id -> heap tăng, GC pause tăng. Sửa: chỉ intern 5 mã trạng thái (constant), request id không intern. Sizing -XX:StringTableSize=1000003. Kết quả: heap giảm, GC pause về mức bình thường.
 
 ### Trả lời mẫu khi phỏng vấn
-"intern() đưa String vào StringTable để chia sẻ object cho chuỗi cùng nội dung, giúp == và giảm bộ nhớ. Em chỉ intern các chuỗi lặp lại nhiều và sống lâu như mã trạng thái, tên cột; không bao giờ intern chuỗi động như user input hay UUID vì StringTable giữ strong reference gây rò rỉ. Em cũng sizing StringTable bằng -XX:StringTableSize khi intern nhiều. Với secret, không intern vì sống lâu trong pool."
+"String.intern() đưa chuỗi vào StringTable, là bảng băm quản lý các chuỗi dùng chung (các String nằm trên heap từ Java 7, bảng chỉ giữ tham chiếu yếu tới chúng); nếu nội dung đã có trong bảng thì intern() trả lại đúng đối tượng cũ, còn chưa có thì thêm vào và trả về đối tượng đó, nên các chuỗi cùng nội dung chia sẻ bộ nhớ và so sánh bằng == cũng đúng. Em chỉ intern những chuỗi lặp lại rất nhiều và sống lâu như mã trạng thái, tên cột, các giá trị kiểu enum phân tích từ file lớn, vì khi đó lợi ích giảm bộ nhớ và số đối tượng phải dọn là rõ ràng. Ngược lại em không bao giờ intern chuỗi động như đầu vào người dùng, UUID hay mã yêu cầu, vì mỗi chuỗi duy nhất đều làm bảng phình và va chạm nhiều hơn, GC phải quét dọn các mục hết tham chiếu nên pause dài hơn (bảng chỉ giữ tham chiếu yếu). Mỗi lần gọi intern() còn phải tính hash, nên gọi thừa trên đường nóng sẽ tốn CPU. Khi phải intern nhiều giá trị tĩnh, em mới tăng StringTableSize và đo lại thống kê bảng chuỗi. Với secret em không intern, để chuỗi nhạy cảm không bị giữ lâu trong bảng."
 
 > Senior tip: intern() là công cụ tối ưu có chọn lọc, không phải mặc định. Hot path nên tránh intern() cho chuỗi không lặp; đo bằng flag -XX:+PrintStringTableStatistics (JVM in thống kê bảng chuỗi).`,
   follow: [
     'StringTable nằm ở đâu trong JVM (Java 7+)?',
-    'Vì sao intern() chuỗi động gây rò rỉ bộ nhớ?',
+    'Vì sao intern() chuỗi động gây hại dù StringTable chỉ giữ tham chiếu yếu?',
     'Cách đo hiệu quả intern bằng -XX:+PrintStringTableStatistics?'
   ],
   tags: ['String', 'intern', 'StringTable', 'memory', 'JVM', 'performance']
@@ -14766,7 +14771,7 @@ public class BusinessException extends RuntimeException {
 Dịch vụ thanh toán có 3 loại lỗi: tài khoản không tồn tại (404), số dư không đủ (409), timeout đối tác (502). Ban đầu ném RuntimeException với message text -> controller phải parse string để mapping HTTP, dễ sai. Thiết kế lại: BusinessException + ErrorCode enum -> controller map theo code, log cause đầy đủ, traceId trả về client. Kết quả: mapping chính xác, test dễ, không parse string.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em thiết kế BusinessException root unchecked chứa ErrorCode enum, cause gốc và context. Subclass theo domain (NotFound, Validation, Conflict, External). Mapping HTTP ở controller boundary theo code. Log cause đầy đủ ở global handler, không log mỗi tầng. Checked chỉ khi caller buộc handle. Không dùng Exception chung vì mất type safety và mapping không nhất quán; ErrorCode enum cho phép i18n và test ổn định."
+"Em thiết kế exception hierarchy quanh một root duy nhất là BusinessException dạng unchecked, bên trong chứa ErrorCode dạng enum, cause gốc và một context gồm mã thực thể với thao tác đang làm, nhưng không bao giờ chứa secret. Các subclass theo domain như NotFoundException hay ConflictException chỉ để đọc code nhanh, còn ánh xạ HTTP tập trung ở controller: không tìm thấy thì 404, dữ liệu sai thì 400, xung đột trạng thái thì 409, đối tác chết thì 502 hoặc 503. ErrorCode là enum mang sẵn HTTP status và khóa thông điệp nên controller không phải parse chuỗi lỗi, test cũng khóa được từng mã, và thông điệp còn dịch được theo ngôn ngữ người dùng. Em chỉ wrap ở ranh giới giữa các tầng và luôn truyền cause gốc vào, log đầy đủ một lần ở global handler kèm traceId thay vì log ở mọi tầng. Checked exception em chỉ dùng hiếm khi caller bắt buộc phải xử lý và khôi phục được, còn lại mặc định unchecked để chữ ký gọn và transaction rollback đúng. Em không dùng Exception chung vì mọi lỗi dồn một loại sẽ mất ý nghĩa nghiệp vụ, khó ánh xạ HTTP và khó phân biệt khi log."
 
 > Senior tip: ErrorCode nên là enum với HTTP status và message key, không phải string tự do. Context map chứa entity id/operation để debug, nhưng không chứa secret. Cause chain giữ nguyên stack trace gốc.`,
   follow: [
@@ -14776,7 +14781,7 @@ Dịch vụ thanh toán có 3 loại lỗi: tài khoản không tồn tại (404
   ],
   tags: ['exception', 'hierarchy', 'ErrorCode', 'domain', 'lead', 'design'],
   refs: [
-    { type: 'doc', title: 'Effective Java: Use checked exceptions for recoverable conditions', url: 'https://docs.oracle.com/javase/tutorial/essential/exceptions/' }
+    { type: 'doc', title: 'Java Exceptions (Oracle Tutorial)', url: 'https://docs.oracle.com/javase/tutorial/essential/exceptions/' }
   ]
 },
 {
@@ -14787,7 +14792,7 @@ Dịch vụ thanh toán có 3 loại lỗi: tài khoản không tồn tại (404
   a: `**Tóm tắt:** Array trong Java là covariant (String[] là Object[]) và kiểm tra type lúc runtime (ArrayStoreException). Generics là invariant (List<String> không phải List<Object>) và type bị xoá lúc runtime (erasure). Heap pollution xảy ra khi generic variable trỏ tới object có type khác (thường do varargs generic), gây ClassCastException ngầm. @SafeVarargs đánh dấu method không heap-pollute; tránh generic array creation bằng List thay vì T[].
 
 ### Array covariance
-- String[] extends Object[] là hợp lệ lúc compile; nếu gán Object[] arr = new String[10]; arr[0] = Integer.valueOf(1) sẽ ném ArrayStoreException lúc runtime.
+- String[] là subtype của Object[] (gán xuống Object[] hợp lệ lúc compile); nếu gán Object[] arr = new String[10]; arr[0] = Integer.valueOf(1) sẽ ném ArrayStoreException lúc runtime.
 - Array lưu type component trong object, nên JVM kiểm tra lúc gán phần tử.
 
 ### Generic invariance
@@ -14800,11 +14805,11 @@ Dịch vụ thanh toán có 3 loại lỗi: tài khoản không tồn tại (404
 
 ### @SafeVarargs
 - Đánh dấu method/varargs không heap-pollute (không lưu tham số vào cấu trúc generic).
-- Chỉ dùng cho method static/final/private và varargs generic.
-- Ví dụ: Arrays.asList(T... a) an toàn vì chỉ đọc varargs.
+- Chỉ dùng cho method static/final/private (Java 9+ còn cho private constructor) có tham số varargs generic; annotation không tự làm method an toàn nếu thân hàm lưu varargs sai cách.
+- Ví dụ an toàn: helper chỉ đọc varargs rồi copy sang ArrayList mới (không giữ tham chiếu tới mảng varargs) — xem code mẫu; lúc đó mới xứng đáng gắn @SafeVarargs. Ngược lại, nếu hàm lưu mảng varargs vào field hay trả chính mảng đó ra, gắn annotation không cứu được, phải refactor chữ ký.
 
 ### Tránh generic array creation
-- Không {{new T[]}}; dùng {{Array.newInstance}} (raw) hoặc ưu tiên List<T>.
+- Không {{new T[]}} (không tạo được mảng generic); ưu tiên {{List<T>}}. Nếu buộc cần mảng, {{Array.newInstance}} trả {{Object}} nên vẫn phải cast và có thể gây heap pollution, cần {{@SuppressWarnings("unchecked")}} kèm kiểm chứng.
 - Dùng {{@SuppressWarnings("unchecked")}} có kiểm soát khi unavoidable.
 
 ### Mã ví dụ (dưới 30 dòng)
@@ -14815,7 +14820,7 @@ public class CovarianceDemo {
     // Unsafe: generic varargs -> heap pollution risk
     @SafeVarargs
     static <T> List<T> asListSafe(T... items) {
-        return Arrays.asList(items); // không lưu vào generic structure
+        return new ArrayList<>(Arrays.asList(items)); // copy sang list mới, không giữ mảng varargs
     }
 
     public static void main(String[] args) {
@@ -14829,10 +14834,10 @@ public class CovarianceDemo {
 ~~~
 
 ### Ví dụ đời thực
-Một utility method {{merge(List<T>... lists)}} không @SafeVarargs và lưu varargs vào List<List<T>>. Caller truyền List<String> và List<Integer> -> heap pollution, sau đó get() ném ClassCastException ở chỗ xa. Sửa: đánh dấu @SafeVarargs (nếu method không lưu varargs) hoặc refactor nhận {{List<List<? extends T>>}}. Sau sửa, compiler cảnh báo biến mất, runtime an toàn.
+Một utility method {{merge(List<T>... lists)}} lưu chính mảng varargs (mảng List<T>[] do compiler tạo) vào một field để dùng dần. Vì mảng đó cũng nhìn được qua alias {{Object[]}}, một chỗ khác nhét {{List<Integer>}} vào khi {{T}} là String — chính là heap pollution. Nhiều tuần sau, code lấy phần tử ra ép thành String mới nổ ClassCastException ở chỗ xa, không còn truy ngược được chỗ nhét sai. Sửa: không lưu mảng varargs; copy từng list vào một ArrayList mới ngay trong hàm (lúc đó mới gắn @SafeVarargs được), hoặc đổi chữ ký nhận {{List<List<? extends T>>}}. Sau sửa, compiler hết cảnh báo unchecked, runtime an toàn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Array covariant và checked lúc runtime (ArrayStoreException); generics invariant và erased lúc runtime. Vì vậy List<String> không phải List<Object>, chặn thêm sai type. Heap pollution xảy ra khi generic variable trỏ object khác type, thường qua varargs generic; @SafeVarargs đánh dấu method an toàn khi không lưu varargs. Em tránh new T[] bằng List<T> hoặc Array.newInstance có kiểm soát, và không suppress unchecked bừa bãi."
+"Array covariant và kiểm tra lúc chạy, còn generics thì invariant và bị xoá kiểu lúc chạy. Vì vậy String[] gán được vào Object[] nhưng khi ghi Integer vào sẽ nổ ArrayStoreException, trong khi List<String> không gán được vào List<Object> ngay lúc biên dịch; nếu cho phép sẽ có thể nhét sai kiểu qua biến kiểu cha và nổ ClassCastException ở chỗ lấy ra. Heap pollution là khi một biến generic trỏ tới object có kiểu thực khác giả định, nguy hiểm nhất là qua varargs generic vì compiler phải tạo mảng ẩn. @SafeVarargs chỉ nên đặt khi method thực sự không lưu mảng varargs vào cấu trúc generic và không để lọt ra ngoài, ví dụ chỉ đọc rồi copy sang List mới. Em tránh new T[] bằng cách nhận hoặc trả List<T>, chỉ dùng Array.newInstance khi bắt buộc và luôn rà warnings unchecked thay vì suppress bừa bãi. Nếu method cần lưu varargs lâu dài thì em refactor chữ ký sang List<List<T>> hoặc List<? extends T> thay vì đánh dấu tràn lan."
 
 > Senior tip: covariance của array là legacy; generics invariant là an toàn hơn. @SafeVarargs chỉ cho method không lưu varargs vào cấu trúc generic; nếu lưu, refactor chữ ký thay vì suppress.`,
   follow: [
@@ -15301,13 +15306,13 @@ Bảng điều khiển admin cần tra cứu 50 hành động gần nhất của
 - API công khai không đổi; JVM tự chọn coder.
 
 ### hashCode caching
-- Field private int hash (mặc định 0). Lần đầu hashCode() tính và lưu; các lần sau trả cache.
+- Field private int hash (mặc định 0, kèm cờ hashIsZero cho trường hợp hash tính ra đúng 0). Lần đầu hashCode() tính và lưu; các lần sau trả cache.
 - Vì immutable, hash không bao giờ stale. Nếu mutable, hash sẽ sai sau khi thay đổi.
 
 ### Immutability và thread-safety
 - String không có method thay đổi nội dung; mọi "thay đổi" tạo object mới.
 - Nhiều thread cùng đọc không cần lock; an toàn làm key HashMap/HashSet.
-- Security: class name, SQL, file path không bị alter sau khi validate (tránh TOCTOU).
+- Security: tên class, nội dung SQL hay đường dẫn đã validate không bị thread khác sửa trước khi dùng (tránh dạng TOCTOU trên chính object chuỗi; race trên file hệ thống vẫn phải xử lý riêng).
 
 ### StringBuilder vs StringBuffer vs concat
 - StringBuilder: mutable, không synchronized, dùng trong 1 thread (phổ biến).
@@ -15337,7 +15342,7 @@ public class StrDemo {
 Service build CSV 100k dòng dùng += trong loop: thời gian 4s, GC pressure cao, heap peak 1.2GB. Chuyển StringBuilder với capacity estimate: 0.3s, heap peak 120MB. Đồng thời key cache dùng String immutable -> không race condition khi nhiều thread đọc cache.
 
 ### Trả lời mẫu khi phỏng vấn
-"String từ Java 9 dùng byte[] + coder để tiết kiệm bộ nhớ Latin-1. hashCode được cache một lần vì immutable. Immutability làm String thread-safe và an toàn làm key HashMap, tránh TOCTOU trong security. Khi build chuỗi trong loop, em dùng StringBuilder với capacity estimate; StringBuffer chỉ khi thật sự cần thread-safe; concat (+) cho biểu thức đơn giản. Không mutate String vì mọi thay đổi tạo object mới."
+"Từ Java 9, String không còn dùng char[] cho mọi chuỗi mà dùng byte[] kèm một cờ coder: nếu toàn bộ là Latin-1 thì một byte cho một ký tự, còn cần UTF-16 thì mới dùng hai byte, nên tiết kiệm bộ nhớ đáng kể cho text tiếng Anh và giao tiếp thông thường. hashCode được tính lần đầu rồi cache vào field hash, các lần sau trả luôn giá trị cũ. Vì String immutable, giá trị đó không bao giờ sai lệch, và chuỗi cũng không cần đồng bộ khi nhiều thread cùng đọc. Nhờ immutable mà String dùng làm key trong HashMap hay HashSet rất an toàn, còn object mutable mà đổi nội dung sẽ làm hash đổi và lạc mất trong bucket. Khi cần nối chuỗi trong vòng lặp em dùng StringBuilder, đặt trước capacity ước lượng để tránh phải giãn nhiều lần; StringBuffer chỉ dùng khi bắt buộc chia sẻ cùng một buffer giữa các thread. Phép cộng chuỗi một lần vẫn ổn vì compiler có thể tối ưu, nhưng cộng dồn trong loop tạo nhiều object trung gian nên em tránh."
 
 > Senior tip: capacity estimate cho StringBuilder (new StringBuilder(expected)) tránh resize. Compact Strings bật mặc định; tắt bằng -XX:-CompactStrings chỉ khi profiling chứng minh cần (hiếm).`,
   follow: [
@@ -15401,10 +15406,10 @@ public class ChainDemo {
 ~~~
 
 ### Ví dụ đời thực
-Repository catch SQLException và throw new RuntimeException(e.getMessage()) làm mất cause và stack trace gốc -> production debug khó. Sửa: throw new DataAccessException("findByEmail " + email, e). Sau đó global handler log cause đầy đủ, traceId trả client. Thời gian RCA giảm từ 2 ngày xuống 2 giờ.
+Repository catch SQLException và throw new RuntimeException(e.getMessage()) làm mất cause và stack trace gốc -> production debug khó. Sửa: throw new DataAccessException("findByEmail", e) — không nhét email thô vào message vì thông điệp này sẽ vào log. Sau đó global handler log cause đầy đủ, traceId trả client. Thời gian RCA giảm từ 2 ngày xuống 2 giờ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Checked dùng khi caller phục hồi được; unchecked cho lỗi lập trình và domain error. Khi wrap qua tầng, em luôn truyền cause gốc để giữ stack trace. try-with-resources tự thêm suppressed exception khi close fail, em log getSuppressed. Em tránh swallow bằng cách không catch rỗng, catch cụ thể, log ở boundary duy nhất. Checked trong stream/lambda khó dùng nên nhiều API chuyển unchecked, nhưng domain boundary vẫn rõ ràng."
+"Em phân biệt checked và unchecked theo khả năng phục hồi của caller. IOException hay lỗi timeout tạm thời là checked vì caller có thể thử lại, đóng tài nguyên hoặc chuyển phương án; NullPointerException và lỗi lập trình thì unchecked, còn lỗi nghiệp vụ em thường đóng gói thành exception riêng ở tầng service để map HTTP tập trung. Khi wrap exception qua tầng khác, em luôn truyền cause gốc vào constructor dạng message kèm cause, không tạo exception mới chỉ chứa getMessage, vì mất cause là mất stack trace và không truy được nguyên nhân gốc. Với try-with-resources, nếu cả khối try lẫn close đều ném lỗi, lỗi của close được gắn dạng suppressed vào lỗi chính, nên em log cả getSuppressed chứ không chỉ message ngoài cùng. Em tránh nuốt exception bằng ba thói quen: không catch rỗng, không catch Exception quá rộng khi không xử lý được, và chỉ log một lần ở boundary rồi mới chuyển thành response. Stream và lambda không cho ném checked exception tiện lợi, nên API kiểu đó thường chuyển sang unchecked có kèm cause thay vì bọc tràn lan."
 
 > Senior tip: Quy tắc vàng: không bao giờ mất cause. Nếu phải đổi type, dùng constructor (msg, cause). Log ở một boundary duy nhất để tránh duplicate và noise.`,
   follow: [
@@ -15437,7 +15442,7 @@ Repository catch SQLException và throw new RuntimeException(e.getMessage()) là
 ### Wildcard capture (helper)
 - Problem: method swap(List<?> list) không thể get/set vì type unknown.
 - Solution: helper private <T> void swapHelper(List<T> list, int i, int j) capture T.
-- Compiler suy luận T từ argument. Pattern này dùng trong Collections.swap, Collections.copy.
+- Compiler suy luận T từ argument. Đây là mẫu capture helper kinh điển trong lập trình generic; không phải hàm JDK nào cũng dùng nguyên văn mẫu này (Collections.copy dùng trực tiếp hai tham số ? super/? extends trong vòng lặp; Collections.swap(List<?>) của JDK lại né capture helper bằng một biến raw List nội bộ).
 
 ### Thiết kế API service layer
 - Read-only query: List<? extends Entity> hoặc Stream<? extends T>.
@@ -15479,9 +15484,9 @@ public class PecsDemo {
 API reporting: method exportRows(List<? extends Row> rows) cho phép caller truyền List<InvoiceRow> mà không cast. Method importRows(Collection<? super Row> target) cho phép target là List<Object> hoặc List<Row>. Wildcard capture dùng trong utility swapColumns. Kết quả: API linh hoạt, type-safe, không warning unchecked.
 
 ### Trả lời mẫu khi phỏng vấn
-"PECS: producer dùng ? extends T, consumer dùng ? super T. Unbounded ? cho API chỉ đọc generic. Khi cần mutate element của List<?>, em dùng wildcard capture helper private <T> để compiler suy luận T. Trong service layer, em thiết kế read-only trả ? extends, sink nhận ? super, và không trả mutable internal collection. Generic bound <T extends ...> đảm bảo capability. Điều này giữ type safety và linh hoạt cho caller."
+"PECS là quy tắc em nhớ khi thiết kế chữ ký generic. Nếu tham số chỉ sản xuất dữ liệu để em đọc thì dùng ? extends T, vì mọi phần tử đọc ra đều gán được cho T, nhưng em không ghi thêm được gì ngoài null vì hộp thực có thể là List<Integer> trong khi T là Number. Ngược lại, nếu tham số là nơi tiêu thụ để ghi vào thì dùng ? super T, lúc đó nhét một T luôn an toàn dù hộp thực là List<Number> hay List<Object>, nhưng đọc ra chỉ khẳng định được là Object. Khi một hàm vừa đọc vừa ghi trên cùng collection, em giữ nguyên T invariant thay vì cố dùng wildcard. Với List<?> mà cần hoán đổi hay sửa phần tử, em tạo helper private dùng <T> để compiler bắt giữ kiểu ẩn thành một T duy nhất rồi mới get và set. Unbounded ? chỉ dành cho API thật sự chỉ dùng size, isEmpty hay duyệt ở mức Object. Ở service layer, em ưu tiên tham số đầu vào rộng theo PECS, trả về kiểu cụ thể và không lộ mutable collection nội bộ ra ngoài."
 
-> Senior tip: Nếu method vừa đọc vừa ghi cùng collection, đừng dùng wildcard; dùng T invariant. Wildcard capture là pattern chuẩn trong JDK (Collections.swap). Trả unmodifiable view để tránh caller mutate internal state.`,
+> Senior tip: Nếu method vừa đọc vừa ghi cùng collection, đừng dùng wildcard; dùng T invariant. Wildcard capture thường được giải bằng helper private <T> (mẫu minh họa kinh điển trong tài liệu Generics của Oracle chính là swap); lưu ý Collections.swap trong JDK không dùng nguyên văn helper đó mà ép sang một biến raw List nội bộ rồi get/set trên biến đó. Trả unmodifiable view để tránh caller mutate internal state.`,
   follow: [
     'Wildcard capture là gì và vì sao cần helper method?',
     'Khi nào dùng unbounded ? thay vì ? extends Object?',
@@ -16322,7 +16327,7 @@ Hàng đợi retry thanh toán thất bại. Trước khi giới hạn: spike 50
 - Hậu quả: {{'TITLE'.toLowerCase()}} ở locale tr-TR thành "tıtle" chứ không phải "title". Nếu dùng chuỗi này làm khóa hoặc so sánh, nó không khớp "title" tạo ở locale khác.
 
 ~~~java
-Locale tr = new Locale("tr", "TR");
+Locale tr = Locale.forLanguageTag("tr-TR");
 System.out.println("I".toLowerCase(tr));      // "ı"  (i không chấm)
 System.out.println("i".toUpperCase(tr));      // "İ"  (I có chấm)
 System.out.println("TITLE".toLowerCase(tr));  // "tıtle" — KHÔNG bằng "title"
@@ -16340,7 +16345,7 @@ System.out.println(String.format(Locale.US, "%.2f", amount));  // "1234.50" — 
 ~~~
 
 ### Bug 3: parse phụ thuộc locale
-- {{Integer.parseInt}} / {{Long.parseLong}} KHÔNG nhạy locale (chỉ nhận chữ số ASCII, dấu +/-), nên "1.234" parse ra lỗi. Nhưng {{NumberFormat.parse}} và {{DateTimeFormatter.ofPattern}} lại nhạy locale: cùng chuỗi "1,5" parse ra 1.5 ở locale dấu phẩy, nhưng lỗi ở locale dấu chấm.
+- {{Integer.parseInt}} / {{Long.parseLong}} KHÔNG nhạy locale kiểu dấu phân tách nhóm hay dấu thập phân (chúng không hiểu "1.234" là một nghìn hai trăm ba mươi tư theo kiểu vi-VN mà chỉ cho phép số nguyên và dấu +/-), nên chuỗi đó parse ra lỗi. Nhưng {{NumberFormat.parse}} lại nhạy locale theo hướng nguy hiểm hơn: cùng chuỗi "1,5" parse ra 1.5 ở locale dấu phẩy, nhưng ra 15 ở locale dấu chấm (dấu phẩy bị coi là dấu phân tách nhóm) — sai số âm thầm chứ không báo lỗi. {{DateTimeFormatter.ofPattern}} cũng nhạy locale: pattern và tên tháng/ngày phải khớp đúng locale đã format, sai locale thì parse lệch hoặc ném DateTimeParseException.
 - Vì vậy khi đọc dữ liệu máy, đừng dùng API phụ thuộc locale; hãy cố định locale, hoặc dùng định dạng chuẩn (ISO-8601 cho ngày, dấu chấm cho số).
 
 ### Cơ chế: vì sao Locale.ROOT là "trung tính"
@@ -16363,12 +16368,12 @@ System.out.println(String.format(Locale.US, "%.2f", amount));  // "1234.50" — 
 - **{{Locale.setDefault}} ở đâu đó trong code** → đổi locale toàn cục, ảnh hưởng thread khác; tránh, hãy truyền locale tường minh.
 
 ### Ví dụ đời thực (production)
-Một hệ thống chuẩn hóa email về chữ thường để chống trùng: {{String email = input.toLowerCase();}}. Một cụm server đặt locale Thổ Nhĩ Kỳ (tr-TR). Người dùng nhập "Irem@x.com" → "ırem@x.com" (i không chấm) → không khớp bản ghi "irem@x.com" đã có → tạo tài khoản trùng, 320 bản ghi trùng trong 1 tuần. Điều tra: log cho thấy khóa chuẩn hóa khác nhau giữa các cụm; so sánh {{Locale.getDefault()}} trên 2 cụm cho kết quả khác nhau. Sửa: thay bằng {{toLowerCase(Locale.ROOT)}}, viết job gộp bản ghi trùng, thêm test chạy với {{Locale.setDefault(new Locale("tr","TR"))}} để bắt lỗi. Kết quả: 0 bản ghi trùng sau 30 ngày.
+Một hệ thống chuẩn hóa email về chữ thường để chống trùng: {{String email = input.toLowerCase();}}. Một cụm server đặt locale Thổ Nhĩ Kỳ (tr-TR). Người dùng nhập "Irem@x.com" → "ırem@x.com" (i không chấm) → không khớp bản ghi "irem@x.com" đã có → tạo tài khoản trùng, 320 bản ghi trùng trong 1 tuần. Điều tra: log cho thấy khóa chuẩn hóa khác nhau giữa các cụm; so sánh {{Locale.getDefault()}} trên 2 cụm cho kết quả khác nhau. Sửa: thay bằng {{toLowerCase(Locale.ROOT)}}, viết job gộp bản ghi trùng, thêm test chạy với {{Locale.setDefault(Locale.forLanguageTag("tr-TR"))}} để bắt lỗi. Kết quả: 0 bản ghi trùng sau 30 ngày.
 
 ### Trả lời mẫu khi phỏng vấn
 "Em coi locale mặc định là một nguồn gây bug rất thực tế. Nhiều hàm như toUpperCase, toLowerCase, String.format, NumberFormat hay DateTimeFormatter khi không truyền locale sẽ dùng locale của máy đang chạy, mà máy dev, CI và server thường khác nhau. Lỗi kinh điển nhất là chữ i ở locale Thổ Nhĩ Kỳ: 'TITLE'.toLowerCase() ra 'tıtle' chứ không phải 'title', làm khóa chuẩn hóa bị lệch và tra cứu không ra. Lỗi thứ hai là String.format số thực ra dấu phẩy thập phân ở locale dùng dấu phẩy, khiến hệ thống khác parse theo dấu chấm bị từ chối. Vì vậy với dữ liệu máy đọc như khóa cache, mã giao dịch, so sánh chuỗi hay format số trao đổi, em luôn truyền Locale.ROOT để hành vi ổn định, còn locale thật chỉ dùng cho nội dung hiển thị cho người dùng. Em cũng tránh Locale.setDefault vì nó đổi locale toàn cục. Trong dự án trước, một cụm server đặt locale tr-TR làm sinh 320 email trùng; em sửa bằng toLowerCase(Locale.ROOT), gộp dữ liệu và thêm test chạy với locale Thổ để chặn tái diễn."
 
-> Senior tip: quy ước của em là mọi hàm nhạy locale đều truyền locale tường minh — ROOT cho máy, locale thật cho người dùng. Khi review, em tìm {{toLowerCase()}}/{{toUpperCase()}}/{{String.format}}/{{new SimpleDateFormat()}} không có tham số locale và yêu cầu bổ sung; đồng thời có một test chạy với {{Locale.setDefault(new Locale("tr","TR"))}} để lộ ngay các chỗ còn dùng locale mặc định.`,
+> Senior tip: quy ước của em là mọi hàm nhạy locale đều truyền locale tường minh — ROOT cho máy, locale thật cho người dùng. Khi review, em tìm {{toLowerCase()}}/{{toUpperCase()}}/{{String.format}}/{{new SimpleDateFormat(pattern)}} không truyền Locale và yêu cầu bổ sung; đồng thời có một test chạy với {{Locale.setDefault(Locale.forLanguageTag("tr-TR"))}} để lộ ngay các chỗ còn dùng locale mặc định.`,
   follow: [
     'Vì sao {{Locale.ROOT}} an toàn cho khóa kỹ thuật, khác gì {{Locale.ENGLISH}}?',
     '{{String.format}} và {{NumberFormat}} khác nhau thế nào khi format số, và cái nào nhạy locale?',
@@ -16384,7 +16389,7 @@ Một hệ thống chuẩn hóa email về chữ thường để chống trùng:
   topic: 'core',
   level: 'senior',
   q: '{{ResourceBundle}} và {{MessageSource}} của Spring: chuỗi fallback (vi-VN → vi → locale mặc định → base), {{Locale.setDefault}} ảnh hưởng thế nào, {{MessageFormat}}/{{ChoiceFormat}} cho số nhiều, cache bundle — tích hợp trong Spring Boot ra sao?',
-  a: `**Tóm tắt:** {{ResourceBundle}} là cơ chế của Java để nạp "bộ chuỗi" theo locale từ các file .properties (messages.properties, messages_vi.properties...). Khi thiếu key ở locale yêu cầu, nó đi theo chuỗi dự phòng: vi-VN → vi → locale mặc định → bundle gốc (base). Spring bọc lại bằng {{MessageSource}}, tự chọn locale theo {{LocaleContextHolder}} (thường lấy từ header Accept-Language). {{MessageFormat}} chèn biến {{0}}, {{1}} và ChoiceFormat/Plural cho số nhiều. Bundle được cache theo (baseName, locale).
+  a: `**Tóm tắt:** {{ResourceBundle}} là cơ chế của Java để nạp "bộ chuỗi" theo locale từ các file .properties (messages.properties, messages_vi.properties...). Khi thiếu key ở locale yêu cầu, nó đi theo chuỗi dự phòng: vi-VN → vi → locale mặc định → bundle gốc (base). Spring bọc lại bằng {{MessageSource}}, tự chọn locale theo {{LocaleContextHolder}} (thường lấy từ header Accept-Language). {{MessageFormat}} chèn biến {{0}}, {{1}}, còn số nhiều trong JDK thuần dùng ChoiceFormat; cú pháp plural thuộc ICU4J, không có trong JDK. Bundle được cache theo (baseName, locale).
 
 ### ResourceBundle hoạt động thế nào
 - Bạn đặt các file: {{messages.properties}} (gốc), {{messages_vi.properties}}, {{messages_en.properties}}. Mỗi file là các dòng key=value.
@@ -16399,13 +16404,13 @@ Một hệ thống chuẩn hóa email về chữ thường để chống trùng:
 
 ### MessageFormat và số nhiều
 - {{MessageFormat}} chèn biến theo chỉ số {{0}}, {{1}} (ví dụ đầy đủ trong code block bên dưới).
-- Số nhiều: dùng {{0,choice,...}} hoặc {{0,plural,...}} (cú pháp đầy đủ xem code block bên dưới).
+- Số nhiều trong JDK thuần: dùng {{1,choice,...}} (cú pháp đầy đủ xem code block bên dưới). Dạng {{plural}} là cú pháp của ICU MessageFormat (ICU4J), JDK và Spring MessageSource thuần không hỗ trợ; cần luật số nhiều theo từng ngôn ngữ thì dùng thư viện ICU4J hoặc tự chọn khóa thông báo theo số lượng.
 - **Bẫy dấu nháy đơn:** trong MessageFormat, dấu ' là ký tự trích dẫn; muốn in một dấu ' literal phải viết hai dấu '' liền nhau. Nếu không, phần sau dấu ' bị "ăn" mất.
 
 ~~~java
-String pattern = "{0} co {1,plural,=0{khong co} one{# tin nhắn} other{# tin nhắn}}";
-System.out.println(MessageFormat.format(pattern, "An", 0)); // An co khong co
-System.out.println(MessageFormat.format(pattern, "An", 5)); // An co 5 tin nhắn
+String pattern = "{0} có {1,choice,0#không có tin nào|1#1 tin nhắn|1<{1} tin nhắn}";
+System.out.println(MessageFormat.format(pattern, "An", 0)); // An có không có tin nào
+System.out.println(MessageFormat.format(pattern, "An", 5)); // An có 5 tin nhắn
 ~~~
 
 ### Tích hợp Spring Boot
@@ -16429,7 +16434,7 @@ String msg = messageSource.getMessage("error.payment.failed",
 
 ### Cache bundle
 - {{ResourceBundle.getBundle}} cache theo (baseName, locale) trong một cache nội bộ; lần sau cùng locale trả lại ngay.
-- {{ResourceBundleMessageSource}} dùng cache này; {{ReloadableResourceBundleMessageSource}} cho phép tải lại khi file đổi ({{cacheSeconds}}), phù hợp dev nhưng tốn I/O hơn.
+- {{ResourceBundleMessageSource}} dùng cache này; {{ReloadableResourceBundleMessageSource}} chỉ tải lại khi file đổi nếu đặt {{cacheSeconds}} (ví dụ 60 giây) — để mặc định -1 là không bao giờ tải lại. Phù hợp dev nhưng tốn I/O hơn.
 
 ### Bảng trade-off
 | Cách | Ưu | Nhược |
@@ -16449,7 +16454,7 @@ String msg = messageSource.getMessage("error.payment.failed",
 Một app ngân hàng có 1.200 key thông báo, bản {{messages_vi.properties}} thiếu 40 key. Cấu hình để {{fallback-to-system-locale=true}} (mặc định) và server đặt locale en-US → khi gặp 40 key thiếu, người dùng Việt thấy thông báo tiếng Anh; khoảng 8% phản hồi lỗi hiển thị sai ngôn ngữ trong 2 tuần. Điều tra: audit key thấy 40 key chỉ có ở bản gốc; đồng thời vài file .properties lưu sai encoding làm dấu tiếng Việt thành ?. Sửa: đặt {{fallback-to-system-locale=false}} để thiếu key báo lỗi rõ, bổ sung 40 key tiếng Việt, chuyển toàn bộ file sang UTF-8 và đặt {{spring.messages.encoding=UTF-8}}, thêm unit test so sánh tập key giữa các locale. Kết quả: 0 phản hồi sai ngôn ngữ, 0 lỗi encoding sau 30 ngày.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng ResourceBundle để tách chuỗi theo locale: mỗi vùng một file messages_vi, messages_en, và một file gốc messages. Khi một key không có ở locale yêu cầu, Java fallback theo chuỗi vi-VN rồi vi, rồi locale mặc định, cuối cùng về bundle gốc, nên em chỉ cần dịch phần khác biệt. Em luôn truyền locale tường minh và không dựa vào Locale.getDefault, vì Locale.setDefault đổi locale toàn cục và làm test không ổn định. Trong Spring Boot em cấu hình spring.messages.basename và encoding UTF-8, dùng MessageSource để đọc thông báo theo LocaleContextHolder lấy từ Accept-Language. Với số nhiều em dùng MessageFormat plural, và nhớ dấu nháy đơn phải viết đôi. Bundle được cache theo locale nên rất nhanh; khi cần sửa nóng thì dùng ReloadableResourceBundleMessageSource. Em cũng đặt fallback-to-system-locale bằng false để thiếu key lộ ra ngay, và có test so sánh tập key giữa các locale. Dự án trước em từng gặp 40 key thiếu làm 8% thông báo ra tiếng Anh, sửa bằng cách bổ sung key và bật UTF-8."
+"Em dùng ResourceBundle để tách chuỗi theo locale: mỗi vùng một file messages_vi, messages_en, và một file gốc messages. Khi một key không có ở locale yêu cầu, Java fallback theo chuỗi vi-VN rồi vi, rồi locale mặc định, cuối cùng về bundle gốc, nên em chỉ cần dịch phần khác biệt. Em luôn truyền locale tường minh và không dựa vào Locale.getDefault, vì Locale.setDefault đổi locale toàn cục và làm test không ổn định. Trong Spring Boot em cấu hình spring.messages.basename và encoding UTF-8, dùng MessageSource để đọc thông báo theo LocaleContextHolder lấy từ Accept-Language. Với số nhiều trong JDK thuần em dùng ChoiceFormat của MessageFormat, còn cú pháp plural theo luật từng ngôn ngữ thì cần thư viện ICU4J vì JDK không hỗ trợ, và em nhớ dấu nháy đơn phải viết đôi. Bundle được cache theo locale nên rất nhanh; khi cần sửa nóng thì dùng ReloadableResourceBundleMessageSource. Em cũng đặt fallback-to-system-locale bằng false để thiếu key lộ ra ngay, và có test so sánh tập key giữa các locale. Dự án trước em từng gặp 40 key thiếu làm 8% thông báo ra tiếng Anh, sửa bằng cách bổ sung key và bật UTF-8."
 
 > Senior tip: coi bộ key là "hợp đồng" giữa các locale — hãy có một test tự động so sánh tập key của mọi file với bản gốc, và đặt {{fallback-to-system-locale=false}} trong môi trường kiểm thử để key thiếu không âm thầm rơi về locale hệ thống. Luôn lưu .properties bằng UTF-8 và đặt encoding tường minh; dấu tiếng Việt hỏng là lỗi nhìn thấy ngay nhưng chỉ khi bạn mở đúng locale.`,
   follow: [
@@ -16469,7 +16474,7 @@ Một app ngân hàng có 1.200 key thông báo, bản {{messages_vi.properties}
   topic: 'core',
   level: 'senior',
   q: '{{NumberFormat}}, {{DecimalFormat}} và {{DateTimeFormatter.ofLocalizedDate}} định dạng số tiền/ngày theo locale, nhưng dữ liệu CLDR thay đổi giữa JDK 8, 17, 21 làm vỡ test/parse. Bạn xử lý thế nào?',
-  a: `**Tóm tắt:** {{NumberFormat.getCurrencyInstance(locale)}} format tiền theo locale (ký hiệu, dấu phân tách, vị trí ký hiệu); {{DecimalFormat}} cho pattern tùy biến; {{CompactNumberFormat}} (Java 12+) viết gọn "1,2K"/"3M"; {{DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)}} format ngày theo locale. Tất cả dựa trên dữ liệu locale CLDR của JDK, mà dữ liệu này đổi giữa các bản JDK (8 → 17 → 21), nên chuỗi in ra đổi theo (ví dụ khoảng trắng hẹp U+202F trước AM/PM), làm test so sánh chuỗi và parse vỡ.
+  a: `**Tóm tắt:** {{NumberFormat.getCurrencyInstance(locale)}} format tiền theo locale (ký hiệu, dấu phân tách, vị trí ký hiệu); {{DecimalFormat}} cho pattern tùy biến; {{CompactNumberFormat}} (Java 12+) viết gọn "1,2K"/"3M"; {{DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)}} format ngày theo locale. Tất cả dựa trên dữ liệu locale CLDR của JDK, mà dữ liệu này đổi giữa các bản JDK khi CLDR được cập nhật (bước nhảy lớn: JDK 20 dùng CLDR 42), nên chuỗi in ra đổi theo (ví dụ khoảng trắng hẹp không ngắt U+202F trước AM/PM từ JDK 20), làm test so sánh chuỗi và parse vỡ.
 
 ### NumberFormat: format tiền theo locale
 - {{NumberFormat.getCurrencyInstance(locale)}} trả bộ format tiền của locale: ký hiệu ($, ₫, €), thứ tự, dấu phân tách.
@@ -16480,14 +16485,14 @@ Một app ngân hàng có 1.200 key thông báo, bản {{messages_vi.properties}
 ~~~java
 double v = 1234.5;
 NumberFormat us = NumberFormat.getCurrencyInstance(Locale.US);
-NumberFormat vn = NumberFormat.getCurrencyInstance(new Locale("vi", "VN"));
+NumberFormat vn = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("vi-VN"));
 System.out.println(us.format(v));        // $1,234.50
 System.out.println(vn.format(1234567));  // 1.234.567 ₫
 ~~~
 
 ### DecimalFormat: pattern tùy biến
 - {{new DecimalFormat("#,##0.00")}} — dấu , và . trong pattern được thay theo locale của {{DecimalFormatSymbols}}. Ở locale dấu phẩy thập phân, pattern "#,##0.00" vẫn ra "1234,50".
-- {{DecimalFormat}} KHÔNG thread-safe; {{DateTimeFormatter}} và {{NumberFormat}} mới thì an toàn hơn khi dùng chung.
+- {{DecimalFormat}} (và mọi {{NumberFormat}}) KHÔNG thread-safe, không dùng chung một instance giữa các thread; còn {{DateTimeFormatter}} là immutable nên dùng chung an toàn. Với NumberFormat hãy tạo mới mỗi lần dùng hoặc giữ trong ThreadLocal.
 
 ### CompactNumberFormat (Java 12+)
 - {{NumberFormat.getCompactNumberInstance(locale, Style.SHORT)}} → 1200 thành "1.2K" (en-US), 3.000.000 thành "3M". Dùng cho UI gọn (số view, số tiền lớn).
@@ -16499,7 +16504,7 @@ System.out.println(vn.format(1234567));  // 1.234.567 ₫
 
 ### CLDR thay đổi giữa các JDK
 - Java dùng CLDR (Common Locale Data Repository) làm dữ liệu locale; từ Java 9 mặc định dùng CLDR (JEP 252). Mỗi bản JDK cập nhật CLDR → chuỗi format đổi.
-- Ví dụ kinh điển: định dạng giờ en-US. JDK 8 in "1:30 PM" (space thường U+0020); JDK 11+ (gồm 17, 21) in "1:30 PM" với khoảng trắng hẹp không ngắt U+202F trước PM. Test so sánh "1:30 PM" bằng equals sẽ fail sau khi nâng JDK.
+- Ví dụ kinh điển: định dạng giờ en-US. Đến JDK 19 in "1:30 PM" (space thường U+0020); từ JDK 20 (CLDR 42, gồm JDK 21) in với khoảng trắng hẹp không ngắt U+202F trước PM — JDK 17 vẫn là space thường. Test so sánh "1:30 PM" bằng equals sẽ fail sau khi nâng JDK qua mốc 20.
 - Ký hiệu tiền, tên tháng viết tắt cũng có thể đổi theo CLDR.
 
 ### Bảng API
@@ -16519,10 +16524,10 @@ System.out.println(vn.format(1234567));  // 1.234.567 ₫
 - **RoundingMode mặc định HALF_EVEN** → 0.5 làm về chẵn, khác kỳ vọng HALF_UP.
 
 ### Ví dụ đời thực (production)
-Một app hiển thị thời gian giao dịch, test E2E so sánh chuỗi "10:30 AM". Sau khi nâng JDK 8 → 17, 46 test fail vì chuỗi thật dùng U+202F. Điều tra: in code point thấy khác 0x20 so với 0x202F. Sửa: test không so sánh chuỗi giờ mà parse lại thành {{LocalTime}}, hoặc dùng {{DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)}} cho phần so sánh; thêm test canh code point. Kết quả: 0 test flaky sau nâng cấp, và lần nâng lên 21 sau đó không vỡ.
+Một app hiển thị thời gian giao dịch, test E2E so sánh chuỗi "10:30 AM". Sau khi nâng JDK 17 → 21 (qua mốc JDK 20 đổi CLDR), 46 test fail vì chuỗi thật dùng U+202F. Điều tra: in code point thấy khác 0x20 so với 0x202F. Sửa: test không so sánh chuỗi giờ mà parse lại thành {{LocalTime}}, hoặc dùng {{DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)}} cho phần so sánh; thêm test canh code point. Kết quả: 0 test flaky sau nâng cấp.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em tách bạch hiển thị và tính toán. Tiền em luôn dùng BigDecimal, còn NumberFormat.getCurrencyInstance theo locale chỉ để in ra: en-US ra $1,234.50, vi-VN ra 1.234.567 ₫. DecimalFormat cho pattern riêng nhưng không thread-safe, còn CompactNumberFormat dùng cho UI gọn như 1,2K hay 3M chứ không cho dữ liệu tài chính. Ngày em dùng DateTimeFormatter.ofLocalizedDate theo locale, còn dữ liệu máy thì ISO_LOCAL_DATE. Bài học lớn nhất của em là dữ liệu locale CLDR đổi giữa các JDK: ví dụ định dạng giờ en-US từ JDK 11 trở đi dùng khoảng trắng hẹp U+202F trước AM/PM, nên test so sánh chuỗi '10:30 AM' vỡ sau khi nâng từ 8 lên 17. Vì vậy em không so sánh chuỗi format trong test mà parse lại thành giá trị, hoặc dùng pattern cố định với Locale.ROOT, và luôn để ý RoundingMode mặc định là HALF_EVEN. Dự án trước có 46 test fail vì đúng lý do khoảng trắng hẹp; sửa xong lần nâng 21 không còn vỡ."
+"Em tách bạch hiển thị và tính toán. Tiền em luôn dùng BigDecimal, còn NumberFormat.getCurrencyInstance theo locale chỉ để in ra: en-US ra $1,234.50, vi-VN ra 1.234.567 ₫. DecimalFormat cho pattern riêng nhưng không thread-safe, còn CompactNumberFormat dùng cho UI gọn như 1,2K hay 3M chứ không cho dữ liệu tài chính. Ngày em dùng DateTimeFormatter.ofLocalizedDate theo locale, còn dữ liệu máy thì ISO_LOCAL_DATE. Bài học lớn nhất của em là dữ liệu locale CLDR đổi giữa các JDK: ví dụ định dạng giờ en-US từ JDK 20 dùng CLDR 42 với khoảng trắng hẹp U+202F trước AM/PM, nên test so sánh chuỗi '10:30 AM' vỡ sau khi nâng từ 17 lên 21. Vì vậy em không so sánh chuỗi format trong test mà parse lại thành giá trị, hoặc dùng pattern cố định với Locale.ROOT, và luôn để ý RoundingMode mặc định là HALF_EVEN. Dự án trước có 46 test fail vì đúng lý do khoảng trắng hẹp; sửa xong lần nâng 21 không còn vỡ."
 
 > Senior tip: trong test, đừng bao giờ assert bằng chuỗi đã format theo locale — hãy assert giá trị (BigDecimal, LocalTime) hoặc format với pattern cố định và {{Locale.ROOT}}. Khi nâng JDK, chạy lại toàn bộ test format và tìm các so sánh chuỗi; U+202F là thủ phạm số một. Với tiền, chốt RoundingMode tường minh (thường HALF_UP cho hóa đơn) thay vì dựa vào mặc định HALF_EVEN.`,
   follow: [
@@ -16551,7 +16556,7 @@ Trong ứng dụng web Java, rất nhiều {{String}} trùng nội dung: tên c�
 ### 2. Cách G1 dedup hoạt động
 
 1. Chỉ áp dụng cho G1 GC.
-2. Sau young GC, G1 quét các {{String}} sống sót và tính hash của nội dung.
+2. Trong young GC (khi G1 evacuation đưa các object sống sót sang vùng mới), G1 xét các {{String}} đủ tuổi (qua ngưỡng StringDeduplicationAgeThreshold) và tính hash của nội dung.
 3. Nếu hash trùng với một {{String}} đã có trong dedup table, G1 so sánh byte-by-byte; nếu bằng thì trỏ value của object mới vào cùng byte[] của object cũ.
 4. Object identity ({{==}}) không thay đổi, khác {{intern()}}.
 
@@ -16562,13 +16567,13 @@ Bật: {{-XX:+UseStringDeduplication}}. Tuỳ chọn: {{-XX:StringDeduplicationA
 | Tiêu chí | String.intern() | G1 String Deduplication |
 |---|---|---|
 | Identity | Thay đổi (cùng object global) | Giữ nguyên |
-| Phạm vi | Tất cả String | Chỉ String còn sống sau GC |
+| Phạm vi | Tất cả String | Chỉ String được evacuation trong GC và đủ tuổi |
 | Chi phí | O(n) lookup StringTable | Chỉ chạy trong GC |
 | Khả dụng | Mọi GC | Chỉ G1 |
 
 ### 4. Khi nào bật?
 
-Heap lớn (hơn 4-8 GB), nhiều String trùng nội dung, GC pause cao. Không bật nếu heap nhỏ.
+Heap lớn với nhiều String trùng nội dung và GC pause chịu áp lực từ lượng rác đó. Không đặt ngưỡng GB cứng: bật thử rồi đo bằng JFR event StringDeduplicationStatistics xem có tiết kiệm thật không; heap nhỏ thì lợi ích khó bù phần quét trong GC.
 
 ### 5. Pitfall production
 
@@ -16580,7 +16585,7 @@ Service parse hóa đơn: 50k request/giờ. Heap 6 GB, G1 pause 200 ms. Bật d
 
 ### Trả lời mẫu khi phỏng vấn
 
-G1 String Deduplication là tính năng của G1 GC tự động gộp backing array của các String có nội dung giống nhau sau garbage collection, mà không thay đổi identity của object. Khác với String.intern(), intern đưa String vào StringTable global và thay đổi identity nên == trả true, còn dedup chỉ chia sẻ mảng byte nội dung và giữ nguyên object. Dedup chỉ hoạt động với G1, bật bằng -XX:+UseStringDeduplication, và có threshold tuổi mặc định 3 lần GC. Nên bật khi heap lớn và nhiều String trùng nội dung. Monitoring qua JFR event jdk.StringDeduplicationStatistics. Quan trọng: dedup không làm == so sánh String đúng, vẫn phải dùng equals.
+G1 String Deduplication là cơ chế của G1 GC tự động phát hiện các String còn sống có nội dung giống hệt nhau và cho chúng trỏ vào cùng một backing byte array trong một chu kỳ GC, nên heap bớt đi nhiều bản sao mà identity của từng object vẫn giữ nguyên. Khác intern ở chỗ intern đưa String vào StringTable toàn cục và trả về đúng một object chuẩn, khiến == có thể đúng, nhưng phải trả chi phí lookup mỗi lần và lạm dụng sẽ làm StringTable phình. Dedup không tốn lookup ở code ứng dụng vì chạy trong GC, ở JDK 17 chỉ áp dụng với G1 (từ JDK 18 thêm Shenandoah, Serial, Parallel và ZGC) và bật bằng -XX:+UseStringDeduplication, kèm ngưỡng tuổi mặc định ba chu kỳ GC. Em thường cân nhắc bật khi heap đã lớn vài GB, log hoặc JFR cho thấy nhiều String trùng nội dung như key JSON, mã lỗi và tên cột, và pause GC đang chịu áp lực; heap nhỏ thì lợi ích không đáng phần quét. Khi bật em theo dõi sự kiện StringDeduplicationStatistics để đo lượng tiết kiệm thực tế thay vì đoán. Điểm em luôn nhấn mạnh là dedup chỉ chia sẻ mảng nội dung, không biến == thành phép so sánh nội dung, nên code vẫn phải dùng equals.
 
 > Senior tip: Nếu bạn thấy StringTable quá lớn vì intern() tràn, dedup không phải giải pháp, hãy rà soát code intern() và cân nhắc flyweight pattern cho key thường dùng.
 `,
@@ -16598,7 +16603,7 @@ G1 String Deduplication là tính năng của G1 GC tự động gộp backing a
   topic: 'core',
   level: 'senior',
   q: 'Xử lý exception ở tầng service: khi nào wrap exception, vì sao phải giữ cause?',
-  a: `**Tóm tắt:** Ở tầng service, wrap exception để chuyển từ exception kỹ thuật sang exception domain giúp controller không phụ thuộc infra. Luôn giữ cause qua constructor để không mất stack trace gốc.
+  a: `**Tóm tắt:** Ở tầng service, wrap exception kỹ thuật (SQLException, timeout, IOException) thành exception domain có kèm cause gốc để controller/API chỉ map theo ngữ nghĩa nghiệp vụ mà không phụ thuộc hạ tầng. Chỉ wrap khi tầng này làm giàu ngữ cảnh được (thêm id nghiệp vụ, quyết định retry hay bỏ qua); nếu không, giữ nguyên unchecked hoặc ném tiếp thay vì bọc vô nghĩa.
 
 ### 1. Vì sao wrap?
 
@@ -16606,19 +16611,53 @@ Controller/API layer không nên biết về SQLException hay IOException. Wrap 
 
 ### 2. Giữ cause
 
-Khi wrap, phải truyền cause vào constructor. Nếu bỏ cause, stack trace gốc biến mất.
+Khi wrap, phải truyền cause vào constructor có tham số (message, cause). Nếu chỉ truyền message, stack trace gốc biến mất và log chỉ còn điểm wrap, không biết lỗi thật nằm ở SQL, mạng hay timeout. Cause cũng giúp phân biệt lỗi tạm thời để retry với lỗi vĩnh viễn để báo người dùng, miễn là tầng service giữ lại thông tin đó thay vì làm phẳng mọi lỗi thành một message chung.
+~~~java
+public PaymentResult pay(long orderId) {
+    try {
+        return gateway.charge(orderId);
+    } catch (GatewayTimeoutException e) {
+        // Giữ cause + thêm ngữ cảnh nghiệp vụ (orderId) khi dịch sang domain
+        throw new PaymentGatewayTimeoutException("pay order " + orderId, e);
+    }
+}
+~~~
 
 ### 3. Checked vs unchecked
 
-Spring @Transactional mặc định rollback cho RuntimeException và Error, không rollback cho checked Exception trừ khi khai báo rollbackFor.
+Spring @Transactional mặc định rollback cho RuntimeException và Error, không rollback cho checked Exception trừ khi khai báo rollbackFor. Hệ quả thực tế: nếu service catch lỗi rồi wrap thành checked mà quên rollbackFor, hoặc catch rồi nuốt/log và trả kết quả giả, transaction có thể commit dữ liệu nửa vời; còn wrap thành RuntimeException thì mặc định rollback. Phải quyết định kiểu exception cùng với ngữ nghĩa transaction ngay khi thiết kế, không chọn sau.
+
+### Khi nào không wrap
+- Lỗi lập trình (NullPointerException, IllegalArgumentException do precondition sai): thường để unchecked gốc lan ra, wrap không thêm ngữ cảnh mà chỉ thêm một loại exception mới cho caller phải học.
+- Lỗi đã là domain exception ở đúng tầng ngữ nghĩa: giữ nguyên, đừng bọc thêm lớp nữa.
+- **Bẫy mất thông tin:** wrap mà bỏ error code, cờ retry được hay không, hay timeout bao lâu của hạ tầng, controller không phân biệt được lỗi tạm thời cần retry với lỗi nghiệp vụ không được retry.
+
+### Mã ví dụ (dưới 30 dòng)
+~~~java
+// Tầng service: dịch lỗi hạ tầng thành domain exception, luôn giữ cause
+public PaymentResult pay(long orderId) {
+    try {
+        return gateway.charge(orderId);
+    } catch (GatewayTimeoutException e) {
+        throw new PaymentGatewayTimeoutException("pay order " + orderId, e);
+    }
+}
+
+// Tầng advice: map domain exception ra HTTP ở một nơi duy nhất
+@ExceptionHandler(PaymentGatewayTimeoutException.class)
+ResponseEntity<String> onTimeout(PaymentGatewayTimeoutException e) {
+    log.error("payment gateway timeout", e); // log đầy đủ kèm cause ở boundary
+    return ResponseEntity.status(504).body("payment gateway timeout");
+}
+~~~
 
 ### Ví dụ đời thực
 
-Service thanh toán: gateway timeout. Wrap sang PaymentGatewayTimeoutException với cause. Controller map sang 504.
+Một service thanh toán gọi payment gateway bên thứ ba. Khi gateway quá tải, timeout tăng từ dưới 1% lên khoảng 6% request trong giờ cao điểm, nhưng service cũ để nguyên timeout lan thẳng lên controller nên mọi lỗi đều thành HTTP 500 chung chung, client không biết nên retry hay không. Bản đầu khi sửa, developer wrap bằng new RuntimeException(e.getMessage()) làm mất cause, log chỉ còn stack trace ở tầng service nên on-call không truy được gateway timeout gốc. Sửa lại: service wrap sang PaymentGatewayTimeoutException có kèm cause và orderId, ControllerAdvice log đầy đủ một lần ở boundary rồi map timeout ra HTTP 504 còn lỗi nghiệp vụ khác map 4xx. Sau khi sửa, tỷ lệ timeout vẫn 6% ở phía gateway nhưng dashboard phân loại đúng 504, client retry có chọn lọc và thời gian RCA một sự cố tương tự giảm từ nửa ngày xuống khoảng một giờ.
 
 ### Trả lời mẫu khi phỏng vấn
 
-Ở tầng service, wrap exception giúp tách biệt infra và domain. Khi wrap phải luôn truyền cause. Spring @Transactional mặc định chỉ rollback RuntimeException, nên nhiều team dùng unchecked cho domain error.
+Ở tầng service em wrap exception có chọn lọc, không wrap mọi thứ. Mục đích là dịch lỗi hạ tầng như SQLException, IOException hay timeout của payment gateway thành exception theo ngữ nghĩa nghiệp vụ, để controller chỉ việc map ở một chỗ như ControllerAdvice mà không biết chi tiết hạ tầng. Khi wrap em luôn truyền cause gốc vào constructor message kèm cause, vì bỏ cause là mất stack trace thật và on-call chỉ thấy exception mới ở tầng service. Em cũng chỉ wrap khi thêm được ngữ cảnh như orderId, mã lỗi hay khả năng retry; lỗi lập trình thì để lan ra, còn domain exception đã đúng nghĩa thì giữ nguyên. Điểm em hay nhấn mạnh là tương tác với @Transactional: mặc định Spring chỉ rollback cho RuntimeException và Error, nên nếu em nuốt lỗi, log rồi trả kết quả giả, hoặc ném checked mà không đặt rollbackFor thì transaction có thể commit dữ liệu nửa vời. Vì vậy em quyết định kiểu exception kèm rollback ngay khi thiết kế. Cuối cùng em log đầy đủ kèm cause một lần ở boundary và trả response gọn cho client, không lộ stack trace hay thông tin hạ tầng.
 
 > Senior tip: Luôn log exception gốc ở boundary một lần, không log ở mỗi tầng.
 `,
@@ -16638,7 +16677,7 @@ Generic (kiểu tham số hoá, ví dụ {{List}}) trong Java là **invariant** 
 ### PECS từng bước: đọc dùng extends, ghi dùng super
 - **Producer (bên cung cấp, chỉ đọc ra) dùng {{? extends T}}**: dấu {{?}} là "một kiểu con nào đó (hoặc chính {{T}}) mà compiler chưa biết tên". Vì chỉ đọc, đọc ra phần tử luôn gán được cho biến {{T}} (kiểu con thì dùng như cha được). Nhưng **không ghi thêm được** gì ngoài {{null}}: hộp thực tế có thể là {{List<Double>}} mà bạn lại nhét {{Integer}} vào thì hỏng.
 - **Consumer (bên tiêu thụ, chỉ nhận vào để ghi) dùng {{? super T}}**: hộp thực tế là {{T}} hoặc kiểu cha của {{T}}. Nhét một {{T}} vào luôn an toàn (hộp {{List<Number>}} chứa được {{Integer}}). Nhưng đọc ra chỉ dám khẳng định là {{Object}}, không gán thẳng cho {{T}} được.
-- **Vừa đọc vừa ghi cùng một collection thì dùng {{List<T>}} cụ thể**, không wildcard: cả hai chiều đều cần biết chính xác kiểu phần tử. Ví dụ {{Collections.swap}} (hoán đổi hai vị trí trong cùng một list nên cần cùng kiểu {{T}}); {{Collections.sort}} (xếp theo comparator có thể nhận list {{List<? super T>}}).
+- **Vừa đọc vừa ghi cùng một collection thì dùng {{List<T>}} cụ thể**, không wildcard: cả hai chiều đều cần biết chính xác kiểu phần tử. Ví dụ {{Collections.swap}} (hoán đổi hai vị trí trong cùng một list nên cần cùng kiểu {{T}}); {{Collections.sort(List<T>, Comparator<? super T>)}} (list giữ nguyên {{List<T>}}, còn comparator nhận kiểu cha của {{T}}).
 
 | Vai trò của tham số | Khai báo | Đọc ra được | Ghi vào được |
 |---|---|---|---|
@@ -16659,13 +16698,14 @@ public static <T> void copyAll(List<? super T> dst,
 // của T, nên dùng Comparator<Number> cho các phần tử Integer.
 public static <T> Optional<T> maxOf(Collection<? extends T> xs,
                                     Comparator<? super T> cmp) {
-    return xs.stream().max(cmp); // trả về T cụ thể, không trả wildcard
+    // .map(v -> v): đóng gói lại để capture (? extends T) trở thành T cụ thể
+    return xs.stream().max(cmp).map(v -> v);
 }
 ~~~
 Nhờ chữ ký này, lời gọi {{copyAll(List<Number>, List<Integer>)}} biên dịch êm: nguồn {{List<Integer>}} khớp {{? extends Number}}, đích {{List<Number>}} khớp {{? super Number}} qua kiểu cha. Nếu viết cả hai là {{List<T>}} thì hai list khác kiểu không nối được; nếu dùng raw type ({{List}} trần, không tham số kiểu) thì compiler bỏ kiểm tra luôn, mất hết lợi ích.
 
 ### Capture helper: khi một dấu hỏi xuất hiện hai lần
-Mỗi dấu {{?}} là một kiểu ẩn độc lập (compiler gọi là capture, tạm hiểu là "kiểu chưa biết tên"), nên {{swap(List<?> a, List<?> b)}} thực chất là hai kiểu ẩn khác nhau, không hoán đổi phần tử qua lại được. Mẫu chuẩn của JDK là **capture helper**: viết một hàm private dùng tham số kiểu {{E}} cụ thể rồi gọi nó từ hàm public có {{?}}:
+Mỗi dấu {{?}} là một kiểu ẩn độc lập (compiler gọi là capture, tạm hiểu là "kiểu chưa biết tên"), nên {{swap(List<?> a, List<?> b)}} thực chất là hai kiểu ẩn khác nhau, không hoán đổi phần tử qua lại được. Mẫu chuẩn để xử lý tình huống này là **capture helper**: viết một hàm private dùng tham số kiểu {{E}} cụ thể rồi gọi nó từ hàm public có {{?}} (hàm Collections.swap của JDK không dùng nguyên văn mẫu này mà ép sang một biến raw List nội bộ rồi get/set trên biến đó):
 ~~~java
 public static void swap(List<?> list, int i, int j) {
     swapCaptured(list, i, j); // compiler bắt ? thành một kiểu E duy nhất
@@ -18190,7 +18230,7 @@ tidy -> term[TERMINATED]: terminated() xong
 ~~~
 
 ### Lỗi người mới hay mắc
-1. **Quên shutdown**: Pool non-daemon giữ JVM không thoát. Sửa: {{try-with-resources}} (Java 19+ {{Executors.newThreadPerTaskExecutor(ThreadFactory)}} implement {{AutoCloseable}}) hoặc gọi {{executor.shutdown()}} trong khối {{finally}}.
+1. **Quên shutdown**: Pool non-daemon giữ JVM không thoát. Sửa: {{try-with-resources}} (Java 21+ {{Executors.newThreadPerTaskExecutor(ThreadFactory)}} implement {{AutoCloseable}}) hoặc gọi {{executor.shutdown()}} trong khối {{finally}}.
 2. **Dùng {{CachedThreadPool}} cho task lâu/I/O không giới hạn**: Tạo thread không kiểm soát → OOM. Sửa: {{FixedThreadPool}} + {{ArrayBlockingQueue}} có giới hạn + {{CallerRunsPolicy}}.
 3. **{{future.get()}} không timeout**: Block vô hạn nếu task kẹt. Sửa: {{future.get(5, TimeUnit.SECONDS)}}.
 4. **Exception trong task bị nuốt**: {{execute}} ném ra uncaught handler; {{submit}} gói trong {{ExecutionException}} khi {{get()}}. Sửa: Luôn {{try-catch}} quanh {{future.get()}}, log {{cause}}.
