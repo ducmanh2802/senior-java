@@ -1802,12 +1802,17 @@ HPA giống bộ điều nhiệt: đọc nhiệt độ rồi bật thêm máy l�
 - **PromQL**: ngôn ngữ truy vấn của Prometheus, ví dụ tính RPS bằng {{rate(...[1m])}}.
 
 ### Kiến trúc đưa custom metric vào HPA
-~~~text
-Pod /actuator/prometheus
-        | scrape
-   Prometheus ---> prometheus-adapter ---> custom.metrics.k8s.io
-        |                                        |
-        +------> KEDA (external metrics) --------+--> HPA --> Deployment
+~~~flow
+title: Đưa custom metric từ Prometheus vào HPA
+dir: TB
+pod[Pod - /actuator/prometheus] -> prom[Prometheus]: scrape định kỳ
+prom -> adapter[Prometheus Adapter]: truy vấn PromQL
+adapter -> customApi[custom.metrics.k8s.io]: metric theo Pod
+kedaNode[KEDA - external metrics]
+prom --> kedaNode: scaler bên ngoài
+customApi -> hpa[HPA]: giá trị metric
+kedaNode -> hpa: tạo hoặc cập nhật HPA
+hpa -> deploy[Deployment]: tăng giảm replica
 ~~~
 - {{metrics-server}} chỉ phục vụ {{metrics.k8s.io}} (CPU/RAM từ kubelet), không đọc Prometheus.
 - {{prometheus-adapter}} biến PromQL thành metric API. Rule ánh xạ tên metric, selector và công thức.
@@ -2412,14 +2417,14 @@ Mỗi container giống **một căn hộ trong chung cư**: có địa chỉ n�
 2. **Host → app "localhost:8080" không vào được.** Nguyên nhân thường gặp: quên {{-p 8080:8080}}, hoặc publish nhầm thứ tự ({{-p 8080:80}} trong khi app nghe 8080), hoặc app chỉ bind {{127.0.0.1}} bên trong container. Spring Boot mặc định nghe mọi interface nên thường chỉ là thiếu {{-p}}.
 3. **Mất file upload.** App ghi vào {{/app/uploads}} nằm trong writable layer. Sửa: {{-v uploads:/app/uploads}} (named volume) hoặc bind mount. Production thì tốt nhất lưu file ở object storage (S3), không lưu trên đĩa container.
 
-~~~text
-Host (máy bạn)                     user-defined network "backend"
- localhost:8080 ──-p 8080:8080──►  [orders-api 172.18.0.3]
-                                        │  jdbc:postgresql://postgres:5432
-                                        ▼
-                                   [postgres  172.18.0.2]
-                                        │ volume pgdata → /var/lib/postgresql/data
- Trong orders-api: localhost = chính orders-api, KHÔNG phải host
+~~~flow
+title: App và PostgreSQL cùng network backend
+dir: TB
+host[Host - máy của bạn] -> api[orders-api - 172.18.0.3]: publish cổng 8080
+api -> pg[(postgres 172.18.0.2)]: jdbc tới postgres cổng 5432
+vol[(volume pgdata)] -> pg: /var/lib/postgresql/data
+api -> localNode[localhost trong container là chính nó]: chú ý quan trọng
+group Mạng backend: api, pg
 ~~~
 
 ### Lệnh minh hoạ
@@ -2592,12 +2597,14 @@ Tag giống **tên tệp "bao-cao-moi-nhat.docx"**: ai cũng có thể ghi đè,
 4. Rollback: {{kubectl rollout undo}} quay về Pod template cũ — nhưng template cũ cũng ghi {{latest}}, nên vẫn kéo B. Kubernetes chỉ biết template, không biết nội dung image đằng sau tag.
 5. Với tag {{3f9c2a1}} (git SHA): template cũ ghi {{3f9c2a1}}, template mới ghi {{8be0d47}} → rollback thật sự quay về đúng bản.
 
-~~~text
-Tag latest:  latest ──(thứ hai)──► image A
-             latest ──(thứ ba)───► image B      ← tag "di chuyển"
-Tag SHA:     orders-api:3f9c2a1 ──► image A     (mãi mãi)
-             orders-api:8be0d47 ──► image B
-Digest:      orders-api@sha256:ab12... ──► đúng một nội dung, không thể đổi
+~~~flow
+title: Tag latest di chuyển, tag SHA và digest cố định
+dir: TB
+latest[Tag latest - nhãn di động] -> imgA[Image A]: thứ hai
+latest -> imgB[Image B]: thứ ba, ghi đè
+shaA[Tag SHA 3f9c2a1] -> imgA: mãi mãi
+shaB[Tag SHA 8be0d47] -> imgB: mãi mãi
+digestNode[Digest sha256 ab12] -> contentNode[Một nội dung duy nhất]: không đổi
 ~~~
 
 ### Chiến lược đề xuất
@@ -2889,12 +2896,18 @@ Cluster giống **một bệnh viện có nhiều phòng trực**, Pod là bác 
 5. Nếu cả 3 Pod trên node-1 và không có PDB: drain đuổi cả 3 gần như cùng lúc → 503 tới khi Pod mới khởi động xong (Spring Boot cần 30–60 giây).
 6. Có topology spread theo hostname: 3 Pod luôn nằm 3 node khác nhau → drain một node chỉ mất một Pod, PDB cho phép ngay.
 
-~~~text
-Không rải, không PDB:          Có spread + PDB minAvailable=2:
-node-1 [P1 P2 P3]  ← drain     node-1 [P1] ← drain: đuổi P1 (còn P2, P3 ready)
-node-2 [ ]                     node-2 [P2]
-node-3 [ ]                     node-3 [P3]       P1' lên ở node-4, ready rồi mới drain tiếp
-→ 0 Pod sẵn sàng → 503         → luôn ≥ 2 Pod phục vụ
+~~~flow
+title: Rải Pod cộng PDB giúp drain không gây 503
+dir: TB
+q{Rải Pod và đặt PDB?}
+q -> bad1[3 Pod cùng một node]: không
+bad1 -> bad2[Drain đuổi gần cả 3 Pod cùng lúc]
+bad2 -> bad3[0 Pod sẵn sàng]
+bad3 -> badEnd[Client nhận lỗi 503]
+q -> ok1[3 Pod trên 3 node khác nhau]: có
+ok1 -> ok2[PDB minAvailable 2 cho đuổi 1 Pod]
+ok2 -> ok3[Pod mới lên node-4 và ready]: chờ Pod mới ready
+ok3 -> okEnd[Luôn còn ít nhất 2 Pod phục vụ]
 ~~~
 
 ### Manifest
@@ -2990,13 +3003,14 @@ Cluster dùng chung giống **một toà văn phòng chia cho 8 công ty con**. 
 5. **Admission**: Pod Security {{restricted}} (không root, không privileged, drop capabilities); Kyverno bắt buộc có request/limit, probe, label owner, image từ registry nội bộ.
 6. **Quan sát và chi phí**: dashboard theo namespace, chia chi phí theo label (OpenCost/Kubecost), alert khi namespace dùng trên 85% quota.
 
-~~~text
-Cluster dùng chung
-├── ns payments-prod  [RBAC: view | Quota 40 CPU/80Gi | PSA restricted | NetPol default-deny]
-│      ▲ chỉ cho phép: ingress-nginx → :8080, orders-prod → :8080
-├── ns orders-prod    [RBAC: view | Quota 30 CPU/60Gi | PSA restricted]
-├── ns payments-uat   [RBAC: edit | Quota 10 CPU/20Gi]
-└── ns platform-*     (ingress, monitoring, Kyverno) — chỉ platform team
+~~~flow
+title: Các namespace dùng chung một cluster
+dir: TB
+cluster[Cluster dùng chung] -> payProd[payments-prod - Quota 40 CPU, 80Gi]: RBAC view, PSA restricted
+payProd -> payRules[ingress-nginx, orders-prod vào 8080]: NetworkPolicy cho phép
+cluster -> ordProd[orders-prod - Quota 30 CPU, 60Gi]: PSA restricted
+cluster -> payUat[payments-uat - Quota 10 CPU, 20Gi]: RBAC edit
+cluster -> platform[platform - chỉ team platform]: ingress, monitoring, Kyverno
 ~~~
 
 ### Manifest cốt lõi
@@ -3169,10 +3183,11 @@ Trong CI, sau khi build và push image, tôi lấy digest của image, sinh SBOM
     a: `**Tóm tắt:** Production chỉ cần **JRE**, không cần JDK (javac, jshell, công cụ build). Lộ trình hay dùng: JRE trên Debian/Ubuntu (dễ, có shell) → **distroless Java** (không shell, không package manager, ít CVE hệ điều hành) → **jlink** runtime chỉ gồm module ứng dụng cần, đặt trên base tối giản (nhỏ nhất nhưng dễ thiếu module lúc chạy). **Alpine** nhỏ nhưng dùng **musl** thay glibc, có thể làm vỡ thư viện native và đổi hành vi DNS, nên chỉ dùng khi đã test kỹ. Cái giá chung của image tối giản: không có shell để {{kubectl exec}} và không có jcmd/jstack, nên phải chuẩn bị cách debug từ trước.
 
 ### Image Java gồm những lớp gì
-~~~text
-+-----------------------------+  lớp ứng dụng: dependency jar, code (thay đổi thường xuyên)
-+-----------------------------+  Java runtime: JDK (~300 MB) hoặc JRE hoặc runtime jlink (~60-80 MB)
-+-----------------------------+  userland OS: libc, ca-certificates, tzdata, shell, apt/apk...
+~~~flow
+title: Ba lớp của image Java, từ dưới lên trên
+dir: TB
+osLayer[Lớp OS - libc, shell, công cụ hệ thống] -> runtimeLayer[JDK 300MB, JRE, jlink 60-80MB]: nền của runtime
+runtimeLayer -> appLayer[Lớp ứng dụng - jar và code]: chạy trên runtime
 ~~~
 Phần lớn CVE mà scanner báo nằm ở **lớp OS**: càng ít gói thì càng ít CVE, càng ít công cụ cho kẻ tấn công dùng sau khi chiếm được container. Lớp ứng dụng (jar) thì base image nào cũng phải tự lo.
 
@@ -4069,10 +4084,15 @@ Tôi bỏ hẳn key tĩnh trong ConfigMap, chuyển sang IRSA: ServiceAccount an
 | Dev muốn deploy | cần quyền Jenkins/prod | mở PR vào repo cấu hình là đủ |
 
 ### Luồng deploy một service sau chuyển
-~~~text
-merge PR → CI build image (tag = git SHA) → push registry
-        → CI/Argo Image Updater commit tag mới vào apps repo (PR hoặc direct)
-        → Argo CD thấy commit (webhook/poll) → diff → Sync → Pod mới theo rolling update
+~~~flow
+title: Luồng deploy GitOps qua Argo CD
+dir: TB
+merge[Merge PR vào repo cấu hình] -> ciBuild[CI build image, tag SHA]: image mới
+ciBuild -> registry[(Image registry)]: push image
+registry -> updater[Argo Image Updater]: tag mới
+updater -> appsRepo[Commit tag mới vào apps repo]
+appsRepo -> argo[Argo CD trong cluster]: webhook hoặc poll
+argo -> syncNode[Sync - Pod mới rolling update]: khác Git thì đồng bộ
 ~~~
 Developer không còn gõ kubectl ở prod; "deploy" đơn giản là merge một commit cấu hình.
 

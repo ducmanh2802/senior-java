@@ -781,13 +781,14 @@ Quy tắc: app chạy trên server thì để systemd quản lý ({{Restart=on-f
 
 ### Quyền file và user
 Mỗi file Linux có **owner**, **group** và chuỗi quyền dạng {{rwxr-xr--}}:
-~~~text
-rwx r-x r--
- |   |   +-- others: chỉ đọc
- |   +------ group : đọc + chạy (vào thư mục)
- +---------- owner : đọc + ghi + chạy
-chmod 640 app.properties    # owner ghi được, group chỉ đọc, others không gì
-chown app:app app.properties  # đổi chủ sở hữu sang user app
+~~~flow
+title: Ba nhóm quyền trong chuỗi rwx r-x r--
+dir: TB
+perm[rwxr-xr--] -> ownNode[owner: đọc, ghi, chạy]: rwx
+perm -> grpNode[group: đọc, chạy, vào thư mục]: r-x
+perm -> othNode[others: chỉ đọc]: r--
+perm -> chmodNode[chmod 640: owner ghi, group chỉ đọc]: ví dụ
+perm -> chownNode[chown app:app app.properties]: đổi chủ
 ~~~
 {{chmod 777}} (cho mọi người mọi quyền) là **bẫy**: "cho đỡ lỗi quyền" nhưng mở toang dữ liệu; hãy cấp đúng mức tối thiểu.
 
@@ -874,15 +875,15 @@ Client         Server                        Client              Server
   --request--...
 ~~~
 HTTPS thêm bước bắt tay TLS **trước** khi nói HTTP:
-~~~text
-Client                                Server
-  --- ClientHello (mã hỗ trợ) --------->
-  <--- ServerHello + chứng chỉ --------
-  (kèm tham số trao đổi khoá ECDHE)
-  kiểm tra chứng chỉ: do CA tin cậy ký? đúng tên miền? còn hạn?
-  --- tham số ECDHE của client --------->
-  hai bên TỰ TÍNH ra cùng một khoá phiên (khoá không đi trên mạng)
-  ====== HTTP chạy trong kênh đã mã hoá ======
+~~~seq
+title: Bắt tay TLS trước khi chạy HTTP
+actors: Client | Server
+Client -> Server: ClientHello - mã hoá hỗ trợ
+Server --> Client: ServerHello, chứng chỉ, tham số ECDHE
+note Client..Server: Kiểm tra chứng chỉ: CA tin cậy? đúng tên miền? còn hạn?
+Client -> Server: Tham số ECDHE của client
+note Client..Server: Hai bên tự tính cùng khoá phiên, khoá không qua mạng
+Client -> Server: HTTP trong kênh đã mã hoá
 ~~~
 - Chứng chỉ do CA (cơ quan phát hành uy tín) ký: chứng minh server đúng là {{api.example.com}}.
 - **Vì sao cần hai loại khoá:** mã hoá **asymmetric** (cặp public/private key) chậm, chỉ dùng lúc bắt tay: chữ ký RSA/ECDSA trên chứng chỉ để chứng minh danh tính server, ECDHE để hai bên thỏa thuận khoá phiên. Sau đó dữ liệu được mã hoá bằng **symmetric** (AES-GCM, ChaCha20) vì nhanh hơn rất nhiều.
@@ -1034,10 +1035,13 @@ Nginx giống **lễ tân của toà nhà**:
 - Backend vì thế chỉ tập trung "làm việc nghiệp vụ", không phải lo chứng chỉ, không phải phục vụ file CSS.
 
 ### Vì sao cần Nginx trước Spring Boot
-~~~text
-Client ──HTTPS──> Nginx ──HTTP──> Spring Boot #1
-                        └──────> Spring Boot #2
-                        └──────> Spring Boot #3
+~~~flow
+title: Nginx đứng trước các backend Spring Boot
+dir: TB
+client((Client)) -> nginx[Nginx - TLS và cân bằng tải]: HTTPS
+nginx -> app1[Spring Boot 1]: HTTP thường
+nginx -> app2[Spring Boot 2]: HTTP thường
+nginx -> app3[Spring Boot 3]: HTTP thường
 ~~~
 1. **TLS termination**: chứng chỉ HTTPS nằm ở Nginx một chỗ; 3 instance backend không cần lo.
 2. **Load balancing**: thêm/bớt instance backend mà client không đổi gì.
@@ -1738,16 +1742,13 @@ void main() {
 - Khi không còn reference nào trỏ tới object (và không thể truy cập được nữa), GC **có thể** thu hồi nó (không phải thu hồi ngay lập tức).
 
 ### Sơ đồ trực quan (ASCII)
-~~~text
-THREAD STACK (riêng của mỗi thread)          HEAP (chung cho cả JVM)
----------------------------------------      -------------------------------------
-frame calc: a = 10, b = 20      (primitive)
-frame main: x = 10              (primitive)
-            u = 0x1A          (reference)  --->  0x1A: User { name = "An", age = 20 }
-            arr = 0x2B        (reference)  --->  0x2B: int[] { 1, 2, 3 }
-                                              0x3C: String "An"
-
-Biến x, u, arr nằm trên stack; object và mảng mà u/arr trỏ tới nằm trên heap.
+~~~flow
+title: Reference trên stack trỏ tới object trên heap
+dir: TB
+mainFrame[Frame main: x=10, kiểu nguyên thủy] -> calcFrame[Frame calc: a=10, b=20]: gọi calc()
+mainFrame -> userObj[User 0x1A - An, age 20]: u = 0x1A
+mainFrame -> arrObj[Mảng int 0x2B - 1, 2, 3]: arr = 0x2B
+userObj -> strObj[String 0x3C - An]: field name
 ~~~
 
 ### Ví dụ "truyền tham số" dễ nhầm
@@ -2502,11 +2503,16 @@ Một cổng thanh toán chuyển endpoint {{/v1/charge}} sang host mới. Load 
 
 ### Mô hình hoạt động
 Hình dung ba ống được gắn sẵn khi process khởi động:
-~~~text
-stdin (0) ---> [process] ---> stdout (1) ---> pipe ---> stdin process kế
-                    |
-                    +-------> stderr (2) ---> terminal/log riêng
-process thoát ---> exit code ---> shell/CI quyết định bước tiếp
+~~~flow
+title: stdin, stdout, stderr và exit code
+dir: TB
+inNode[stdin - dữ liệu vào] -> proc[Process]
+proc -> outNode[stdout - kết quả thường]
+outNode -> pipeNode[Pipe nối hai process]: stdout sang stdin
+pipeNode -> nextProc[Process kế tiếp]
+proc --> errNode[stderr - lỗi và chẩn đoán]
+proc -> exitNode[exit code khi process thoát]: báo cho shell
+exitNode -> shellNode[Shell hoặc CI quyết bước tiếp]
 ~~~
 Ví dụ {{cat orders.csv | grep PAID}}: kết quả {{cat}} đi qua pipe vào {{grep}}. Thông báo lỗi không nên trộn vào dữ liệu stdout, nếu không bước sau có thể đọc dòng lỗi như một record. Shell redirection {{> file}} đổi stdout; {{2> file}} đổi stderr; {{2>&1}} gộp stderr vào nơi stdout đang trỏ tới.
 
