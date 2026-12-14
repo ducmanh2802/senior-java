@@ -3581,6 +3581,19 @@ Bài 12 đã đi sâu vào thiết kế composite index và chi phí ghi; bài n
 
 Hãy tưởng tượng danh bạ giấy sắp theo (Họ, Tên). Bạn tìm nhanh được mọi người họ "Nguyen" (cột trái), hoặc "Nguyen Van" (hai cột trái). Nhưng bạn không thể lật thẳng tới tất cả người tên "An" nếu không biết họ, vì tên nằm sau họ trong thứ tự sắp.
 
+~~~flow
+title: Index (tenant_id, status, created_at): khi nào seek được
+dir: TB
+q((Truy vấn mới)) -> d1{Có lọc tenant_id?}
+d1 -> bad[Không seek: thiếu cột trái nhất]: không
+d1 -> d2{Có lọc status tiếp theo?}: có
+d2 -> one[Seek 1 cột: tenant_id]: không
+d2 -> d3{Có lọc created_at sau status?}: có
+d3 -> two[Seek 2 cột liên tục]: không
+d3 -> three[Seek 3 cột: range cuối liên tục]: có
+~~~
+Cột được lọc phải liền nhau từ trái sang phải; thiếu cột trái thì không nhảy thẳng tới đoạn cần tìm được.
+
 Index {{(tenant_id, status, created_at)}}:
 - {{WHERE tenant_id = 7}}: dùng được (prefix 1 cột).
 - {{WHERE tenant_id = 7 AND status = 'PENDING'}}: dùng được (2 cột).
@@ -5103,6 +5116,16 @@ interface TimeSource { long millis(); }
 
 Mỗi entry lưu {{expireAt}} (ms). {{GET}}/{{INCR}}/{{TTL}} kiểm tra {{clock.millis() >= expireAt}} -> coi như hết hạn, lazy delete.
 
+~~~flow
+title: GET kiểm tra hết hạn trước khi trả giá trị
+dir: TB
+get((GET một key)) -> chk{now đã tới expireAt?}
+chk -> del[Xoá data và expires]: có
+del -> nil[Trả null như chưa có key]
+chk -> val[Trả giá trị đang lưu]: chưa tới hạn
+~~~
+Hết hạn được phát hiện lười ngay khi đọc, nên client không phân biệt được key hết hạn với key không tồn tại.
+
 ### INCR atomic trong đơn luồng
 Vì chỉ có một worker thread, **toàn bộ method {{doIncr}} chạy không bị ngắt quãng** (no preemption giữa các lệnh Java bytecode trong một thread trừ khi freiwillig yield). Do đó logic đọc-parse-cộng-ghi-lưu là **atomic** theo mặc định — không cần {{synchronized}}, không cần {{AtomicLong}}, không cần CAS.
  
@@ -5743,6 +5766,18 @@ PostgreSQL REPEATABLE READ là **snapshot isolation**: mỗi transaction đọc 
 ### SERIALIZABLE (SSI) chặn bằng cách nào
 PostgreSQL SERIALIZABLE dùng **SSI (Serializable Snapshot Isolation)**. Nó ghi lại các phụ thuộc đọc-ghi giữa các transaction: nếu T1 đọc một hàng mà T2 sửa (rw-conflict), SSI ghi nhận "T1 phụ thuộc T2". Khi các phụ thuộc tạo thành một cấu trúc nguy hiểm (dangerous structure: hai cạnh rw-conflict nối tiếp tạo thành chu trình), SSI kết luận không thể sắp thứ tự tuần tự mà vẫn giữ đúng kết quả, và **abort một transaction** với SQLSTATE 40001 (serialization_failure). Ứng dụng phải retry cả transaction. Điểm quan trọng: SSI chỉ abort khi thật sự có cấu trúc nguy hiểm; nó không hy sinh throughput một cách mù quáng như khóa toàn bộ bảng.
 
+~~~flow
+title: SSI phát hiện write skew và abort một bên
+dir: TB
+t1[T1 đọc bảng on_call] -> dep[Ghi nhận phụ thuộc đọc-ghi]
+t2[T2 đọc và sửa hàng khác] -> dep
+dep -> danger{Các phụ thuộc tạo cấu trúc nguy hiểm?}
+danger -> abort[Abort một transaction: 40001]: có
+danger -> commit[Cả hai commit bình thường]: không
+abort -> retry[Retry: đọc trạng thái mới rồi quyết lại]
+~~~
+Hai transaction ghi hàng khác nhau vẫn bị SSI chặn khi phụ thuộc đọc-ghi của chúng tạo thành chu trình nguy hiểm.
+
 ### Hiện thực hóa xung đột: một hàng khóa chung
 Nếu không muốn dùng SERIALIZABLE, có thể **materialize the conflict** (hiện thực hóa xung đột): biến invariant thành một hàng dữ liệu thật để mọi transaction phải cùng ghi vào đó.
 - Tạo bảng {{on_call_guard(day date primary key, ...)}} với đúng một hàng cho mỗi ca.
@@ -5891,6 +5926,19 @@ Khi đó PostgreSQL chỉ cần:
 - Ghi tuple mới trên cùng trang.
 - Đặt con trỏ (LP_REDIRECT) từ chỗ của tuple cũ sang tuple mới, tạo một chuỗi HOT (HOT chain).
 - **Không** chèn entry nào vào index. Mọi index vẫn trỏ tới tuple gốc; khi duyệt, PostgreSQL đi theo chuỗi HOT để tìm phiên bản hiện hành (còn visible).
+
+~~~flow
+title: UPDATE: HOT hay non-HOT?
+dir: TB
+upd((UPDATE một hàng)) -> c1{Đụng cột được index?}
+c1 -> non[Non-HOT: chèn entry mọi index]: có
+c1 -> c2{Còn chỗ trên cùng page?}: không
+c2 -> non: không còn chỗ
+c2 -> hot[Tuple mới + redirect trên heap]: còn chỗ
+hot -> noidx[Index không có entry mới]
+non -> wal[WAL và bloat index tăng]
+~~~
+Chỉ khi không đụng cột index và còn chỗ cùng trang thì UPDATE mới tránh được việc chèn entry vào mọi index.
 
 ~~~text
 Heap page (HOT):
@@ -6084,6 +6132,20 @@ WHERE id = 42 AND version = 5;   -- chỉ ghi nếu version vẫn là 5
 
 So sánh: T1 đọc (100, v5), T2 cũng đọc (100, v5). T1 ghi với version=5 thành công, version thành 6. T2 ghi với version=5 nhưng version đã là 6 nên điều kiện không khớp, trả 0 dòng; T2 đọc lại (101, v6), tính 102, ghi với version=6 thành công. Không mất cập nhật, và T2 không phải chờ khóa — nhưng phải viết vòng retry.
 
+~~~flow
+title: Hai cách chặn lost update khi cùng sửa một hàng
+dir: TB
+conf((Hai transaction cùng sửa một hàng)) -> d{Chọn cách chặn nào?}
+d -> lock[FOR UPDATE: khóa hàng khi đọc]
+d -> cas[Ghi kèm version đã đọc]
+lock -> wait[Transaction sau chờ tới commit]
+wait -> newval[Đọc giá trị mới rồi cộng tiếp]
+cas -> chk{Version còn khớp?}
+chk -> done[Ghi thành công, tăng version]: có
+chk -> retry[Trả 0 dòng: đọc lại rồi retry]: không
+~~~
+Khóa bi quan khiến bên sau chờ; khóa lạc quan không chờ mà phát hiện trượt ở bước ghi rồi làm lại.
+
 ### Bảng so sánh hai cách
 | | Pessimistic lock (FOR UPDATE) | Optimistic (compare-and-set) |
 |---|---|---|
@@ -6213,6 +6275,18 @@ Không dùng thread, không sleep; kết quả phải xác định.`,
 
 ### Vì sao mảng có thứ tự thì tìm nhanh
 Binary search (tìm kiếm nhị phân) là thuật toán: cứ nhìn phần tử ở giữa, nếu nó nhỏ hơn giá trị cần tìm thì bỏ nửa bên trái, ngược lại bỏ nửa bên phải. Mỗi bước loại bỏ một nửa số phần tử, nên với N phần tử chỉ cần khoảng log2(N) bước. Với 1024 phần tử, log2(1024) = 10, tức chỉ khoảng 10 phép so sánh — trong khi quét tuần tự có thể phải xem cả 1024. Điều kiện tiên quyết: dữ liệu phải đã sắp xếp theo cùng thứ tự với điều kiện so sánh; nếu chưa sắp, binary search cho kết quả sai.
+
+~~~flow
+title: Binary search thu hẹp khoảng sau mỗi bước
+dir: TB
+start((Mảng đã sắp xếp)) -> mid[So sánh với phần tử giữa]
+mid -> lt{a[mid] nhỏ hơn target?}
+lt -> right[Bỏ nửa trái, sang nửa phải]: có
+lt -> left[Bỏ nửa phải, thử nửa trái]: không
+right -> mid: lặp với nửa phải
+left -> mid: lặp với nửa trái
+~~~
+Mỗi so sánh loại một nửa khoảng còn lại, nên 1024 phần tử chỉ cần khoảng 10 bước thay vì quét cả 1024.
 
 ### Lower bound và upper bound là gì
 Để đếm số phần tử nằm trong một khoảng {{[lo, hi]}}, ta cần hai biên:
@@ -6402,6 +6476,20 @@ Khi nhiều transaction cùng conflict và cùng retry ngay lập tức, chúng 
 - **Exponential backoff**: thời gian chờ tăng gấp đôi mỗi lần (10ms, 20ms, 40ms, 80ms...)
 - **Jitter (ngẫu nhiên)**: cộng thêm ngẫu nhiên ±25% để các transaction không va chạm lại
 - **Giới hạn số lần**: 3-5 lần, sau đó ném lỗi cho caller quyết định
+
+~~~flow
+title: Retry 40001: chờ tăng dần rồi thử lại
+dir: TB
+start((Bắt đầu transaction mới)) -> att[Đọc lại, tính lại, ghi]
+att -> ok{Commit thành công?}
+ok -> done[Trả kết quả cho client]: có
+ok -> lim{Ứng dụng còn lượt retry?}: không thành công
+lim -> err[Hết lượt: ném lỗi cho caller]: không còn
+lim -> wait[Chờ backoff tăng dần + jitter]: còn
+wait -> att: thử lại từ đầu
+~~~
+Mỗi lần thử lại phải là transaction mới đọc trạng thái mới; thời gian chờ tăng dần giúp nhiều client tránh va nhau cùng lúc.
+
  
  ~~~java
  long backoff(int attempt) {
