@@ -4188,6 +4188,11 @@ window.DATA_INDEX = {
     {"id":"lesson-patterns-008","track":"patterns","order":8,"title":"Proxy: đứng trước lời gọi thật để cache, kiểm tra và mở transaction (Spring AOP, @Transactional, self-invocation)","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-patterns-009","track":"patterns","order":9,"title":"Chain of Responsibility: chuyền yêu cầu qua dãy handler và filter cho tới khi có nơi xử lý","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-patterns-010","track":"patterns","order":10,"title":"State: đổi hành vi theo vòng đời đơn hàng/giao dịch thay cho if-else trên trạng thái","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-patterns-011","track":"patterns","order":11,"title":"Singleton: một instance duy nhất cho cả tiến trình — và vì sao Spring bean gần như thay được nó","level":"mid","minutes":35,"ex":1},
+    {"id":"lesson-patterns-012","track":"patterns","order":12,"title":"Command: đóng gói một yêu cầu thành object — để xếp hàng, hoàn tác và lưu xuống DB (kể cả outbox)","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-patterns-013","track":"patterns","order":13,"title":"Composite: một file và một thư mục chứa file dùng chung một interface, xử lý đệ quy (recursion) như nhau","level":"mid","minutes":35,"ex":1},
+    {"id":"lesson-patterns-014","track":"patterns","order":14,"title":"Facade: mặt tiền đơn giản trước một hệ thống con phức tạp — một lần gọi thay cho chuỗi nhiều bước","level":"mid","minutes":35,"ex":1},
+    {"id":"lesson-patterns-015","track":"patterns","order":15,"title":"SOLID: refactor một service Spring từ god class thành các trách nhiệm tách bạch, mở để thêm mà đóng để sửa","level":"senior","minutes":45,"ex":1},
   ],
   labs: [
     ["lab-thread-001","thread","Chuyển tiền giữa hai ví bị treo, jstack báo deadlock","senior"],

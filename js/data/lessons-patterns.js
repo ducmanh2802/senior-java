@@ -2,6 +2,7 @@
  * Lessons: one GoF/enterprise pattern or clean-code skill per lesson — topic 'patterns' (Design Patterns & Clean Code). Schema: AGENTS.md section 12 and 18.
  * lesson-patterns-001..005: Strategy, Decorator, Observer, Template Method, Builder (T3582).
  * lesson-patterns-006..010: Factory Method, Adapter, Proxy, Chain of Responsibility, State (T3587).
+ * lesson-patterns-011..015: Singleton, Command, Composite, Facade, SOLID (T3588).
  */
 (window.LESSONS = window.LESSONS || []).push(
 {
@@ -1567,5 +1568,1733 @@ Lỗi hay gặp: quên gọi {{setState}} nên {{status()}} không đổi dù tr
     { type: 'video', title: 'The State Pattern Explained and Implemented in Java | Behavioral Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=abX4xzaAsoc', note: 'đối chiếu State với Strategy và ví dụ máy trạng thái' },
     { type: 'doc', title: 'State Pattern', url: 'https://refactoring.guru/design-patterns/state', note: 'cấu trúc GoF và quan hệ với máy trạng thái hữu hạn' },
   ],
+},
+{
+  id: 'lesson-patterns-011',
+  track: 'patterns',
+  order: 11,
+  title: 'Singleton: một instance duy nhất cho cả tiến trình — và vì sao Spring bean gần như thay được nó',
+  level: 'mid',
+  minutes: 35,
+  goals: [
+    'Viết được Singleton thread-safe lười khởi tạo bằng holder idiom và giải thích vì sao nó an toàn khi nhiều thread gọi đồng thời',
+    'Phân biệt Singleton cổ điển (một instance trên toàn JVM) với Spring bean mặc định scope singleton (một instance trên một ApplicationContext)',
+    'Nêu được ba cái giá của Singleton tự viết: phụ thuộc toàn cục bị hidden, khó test, state mutable gây race condition',
+  ],
+  body: `**Tóm tắt:** Singleton là pattern **creational** (nhóm pattern lo việc tạo object) bảo đảm một class chỉ có đúng một instance trong cả tiến trình và cung cấp một điểm truy cập toàn cục tới instance đó. Ví dụ đời thường: chỉ có một tổng đài viên trưởng ca trực trong một tòa nhà — mọi phòng ban gọi cùng một người, không tự tuyển thêm trưởng ca riêng. Trong Spring, đa số trường hợp bean mặc định đã cho hiệu quả tương tự, nên Singleton tự viết chỉ còn cần ở vài chỗ rất cụ thể.
+
+### Vấn đề: nhiều bản sao của một thứ vốn chỉ nên có một
+
+Hãy hình dung class cấu hình kết nối kho dữ liệu (**database**: nơi lưu dữ liệu có cấu trúc trên đĩa, app truy cập qua driver) của bạn:
+
+~~~java
+class DbConfig {
+    private final String url;
+    DbConfig(String url) { this.url = url; }   // public: ai cũng new được
+    String url() { return url; }
 }
+
+// rải khắp codebase:
+var cfg1 = new DbConfig("jdbc:postgresql://db/shop");
+var cfg2 = new DbConfig("jdbc:postgresql://db/shop"); // bản sao thứ hai
+~~~
+
+Hậu quả không phải lúc nào cũng nổ lỗi ngay: mỗi bản sao giữ pool kết nối riêng (**connection pool**: tập hợp kết nối DB mở sẵn để tái sử dụng thay vì mở mới mỗi lần), tốn bộ nhớ, và khi muốn đổi địa chỉ DB bạn phải sửa ở nhiều chỗ — những chỗ quên sửa sẽ âm thầm trỏ tới DB cũ. Bài toán cần giải: **chỉ một instance duy nhất, ai cần thì lấy instance đó, không tự tạo thêm được**.
+
+### Cách Singleton cổ điển khóa chặt việc tạo instance
+
+Ba thành phần bắt buộc:
+
+1. Constructor đặt {{private}}: bên ngoài không {{new}} được nữa.
+2. Một field {{static}} lưu instance duy nhất.
+3. Một method {{static getInstance()}} là cửa duy nhất để lấy instance.
+
+Từ khóa {{static}} ở đây có nghĩa: field/method thuộc về **class** chứ không thuộc về từng object — cả tiến trình dùng chung một bản. Bản naive (chỉ kiểm tra null rồi tạo) vỡ khi nhiều **thread** (luồng thực thi song song trong cùng tiến trình) gọi cùng lúc lần đầu (**race condition**: hai thread cùng thấy chưa có instance nên cùng tạo hai bản). Ba cách viết đúng chuẩn:
+
+| Cách viết | Thread-safe? | Khởi tạo | Điểm yếu |
+|---|---|---|---|
+| Eager: tạo ngay khi nạp class | Có, JVM bảo đảm | Nạp class xong là tạo luôn | Tốn tài nguyên nếu không bao giờ dùng; lỗi khởi tạo khó xử lý |
+| Holder idiom (mô tả ở sơ đồ dưới): class con trong chứa instance | Có, nhờ cơ chế nạp class của JVM | Lười: chạm lần đầu mới tạo | Hơi khó đọc với người mới nhìn lần đầu |
+| Double-checked locking: kiểm tra null hai lần + {{volatile}} | Có nếu đủ {{volatile}} | Lười | Dễ viết sai: thiếu {{volatile}} là thấy object tạo dở |
+| Enum Singleton: {{enum AppConfig}} với hằng INSTANCE | Có, JVM bảo đảm cả serialization | Khi class enum được chạm tới | Không extends được class khác; hơi cứng |
+
+~~~flow
+title: Holder idiom — instance chỉ sinh khi thật cần
+dir: TB
+client[Client gọi getInstance] -> cfg[AppConfig]
+cfg -> holder[Holder trong: chứa INSTANCE]
+holder --> cfg: trả đúng một instance
+cfg --> client: mọi lần gọi đều cùng object
+~~~
+
+~~~seq
+title: Hai thread cùng gọi lần đầu (holder idiom)
+actors: ThreadA | ThreadB | AppConfig | Holder
+ThreadA -> AppConfig: getInstance()
+ThreadB -> AppConfig: getInstance()
+AppConfig -> Holder: chạm Holder.INSTANCE
+Holder -> Holder: JVM nạp class, tạo INSTANCE một lần
+Holder --> ThreadA: instance duy nhất
+Holder --> ThreadB: cũng instance đó
+~~~
+
+Từng bước: khi hai thread cùng gọi, một thread chạm vào class {{Holder}} trước và **JVM khóa việc nạp class đó** cho tới khi khởi tạo xong; thread còn lại chờ rồi nhận cùng một instance. Không cần synchronized viết tay — chính JVM làm phần khóa. Đây là cách Joshua Bloch khuyến nghị trong Effective Java cho trường hợp không cần enum.
+
+### Code sau khi áp dụng
+
+~~~java
+final class AppConfig {                 // final: không cho subclass phá vỡ
+    private static int constructions;   // chỉ dùng để test đếm số lần tạo
+
+    private AppConfig() {               // private: ngoài class không new được
+        constructions++;
+    }
+
+    private static class Holder {       // chỉ nạp khi getInstance chạm tới
+        static final AppConfig INSTANCE = new AppConfig();
+    }
+
+    public static AppConfig getInstance() {
+        return Holder.INSTANCE;
+    }
+
+    public static int constructionCount() { return constructions; }
+}
+~~~
+
+### Vậy Spring bean có thay được Singleton không?
+
+Gần như thay được trong app Spring, nhưng phải phân biệt đúng hai khái niệm hay bị nhầm:
+
+- **Singleton cổ điển**: đúng một instance trên toàn bộ máy ảo Java (**JVM**: môi trường chạy chương trình Java) của tiến trình, truy cập bằng {{getInstance()}} ở bất kỳ đâu, không cần cấu hình framework.
+- **Spring bean scope singleton** (mặc định của {{@Component}}, {{@Service}}...): đúng một instance **trong một ApplicationContext** (khung chứa và quản lý các bean của Spring). Mở hai context (ví dụ một context chính và một context test) là có hai instance. Truy cập qua tiêm phụ thuộc (dependency injection: Spring tự cấp object vào constructor của bạn) chứ không phải gọi tĩnh.
+
+| Tiêu chí | Singleton cổ điển | Spring bean singleton |
+|---|---|---|
+| Phạm vi duy nhất | Toàn tiến trình/JVM | Một ApplicationContext |
+| Cách lấy | {{getInstance()}} tĩnh ở mọi nơi | Spring tiêm vào, hoặc {{getBean(...)}} |
+| Vòng đời | Tự quản, không có bước hủy chuẩn | {{@PostConstruct}} khởi tạo; hủy qua callback khi context đóng nếu bean khai báo destroy method |
+| Test | Gọi thật luôn; thay hành vi rất khó | Tiêm mock/fake vào constructor dễ dàng |
+| Đa thread | Tùy class có tự khóa hay không | Bean phải tự stateless/an toàn thread như nhau |
+
+Vì sao Spring bean "thắng" trong thực tế: class của bạn **không biết** nó là singleton — nó chỉ là một object bình thường nhận phụ thuộc qua constructor. Muốn test thì tiêm bản giả, muốn hai bản khác cấu hình thì tạo hai bean, muốn hủy tài nguyên thì có lifecycle chuẩn. Singleton cổ điển giấu phụ thuộc thành toàn cục: đọc code không thấy class này thực ra đang dùng chung một object có state.
+
+Các chỗ Singleton cổ điển vẫn xuất hiện: trong JDK như {{java.lang.Runtime.getRuntime()}}, {{java.util.Collections.EMPTY_LIST}}; và dạng enum singleton được Bloch gọi là cách tốt nhất khi thật sự cần một instance toàn cục.
+
+### Khi nào KHÔNG nên dùng Singleton tự viết
+
+- Đối tượng có **state thay đổi theo từng request** (dữ liệu của một lần gọi): dùng chung một bản sẽ ghi đè lẫn nhau giữa các thread — đây là lỗi kinh điển, xem mục bẫy dưới.
+- Chỉ để "tiện truy cập từ mọi nơi": tiện ngắn hạn, nhưng tạo **global state** (trạng thái toàn cục) khiến test phải dọn dẹp ngầm và thứ tự test ảnh hưởng lẫn nhau.
+- Trong app Spring mà đối tượng là service nghiệp vụ: mặc định bean đã singleton, viết thêm Singleton cổ điển chỉ thêm một lớp khó test mà chẳng được thêm gì.
+
+### Bẫy production hay gặp
+
+- **Mutable state trong Singleton**: một field như {{currentUser}} hay {{currentOrder}} trong Singleton/bean singleton bị hai request ghi đồng thời — triệu chứng: user A nhận dữ liệu của user B, lỗi xuất hiện chập chờn khi tải cao, tắt tải là hết nên rất khó truy. Quy tắc: bean singleton phải **stateless** (không giữ state theo request trong field); state của từng lần gọi phải nằm trong tham số và biến cục bộ.
+- **Khởi tạo tĩnh trong holder ném lỗi lúc nạp class**: exception trong static initializer biến thành {{ExceptionInInitializerError}} và class coi như "chết" cho mọi lần gọi sau — phải xử lý lỗi khởi tạo tài nguyên nặng thật cẩn thận.
+- **Nhiều classloader** (trình nạp class, ví dụ khi deploy nhiều module): mỗi classloader nạp class Singleton thành một bản riêng, nên "duy nhất" chỉ đúng trong một classloader — hiểu sai điều này gây lỗi kiểu hai bản connection pool song song mà không ai ngờ.
+- Ví dụ đời thực: một service cache giá sản phẩm viết dạng Singleton cổ điển với {{Map}} thường chứa giá theo user. Giờ cao điểm flash-sale, hai request của hai user ghi đè giá của nhau; tỉ lệ báo giá sai đo được khoảng 0,3% tổng request — đủ để khiếu nại dội lên. Sau khi chuyển cache sang bean Spring stateless dùng {{ConcurrentHashMap}} và khóa theo key user, tỉ lệ sai về 0 và test ghi đè song song viết được trong unit test.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60 giây): "Singleton bảo đảm một class chỉ có một instance duy nhất và truy cập qua một điểm toàn cục. Viết đúng trong môi trường đa thread cần một trong các cách: eager initialization, holder idiom dựa vào cơ chế nạp class của JVM, double-checked locking kèm volatile, hoặc enum singleton. Điểm tôi nhấn mạnh là trong Spring, bean mặc định scope singleton đã được một instance trên mỗi ApplicationContext, có vòng đời và tiêm được mock khi test — nên tôi chỉ dùng Singleton cổ điển cho hạ tầng thực sự cần một bản toàn cục, và bắt buộc đối tượng đó stateless."
+
+> Senior tip: khi ai đó khoe "application của tôi dùng Singleton khắp nơi", hãy hỏi ngược một câu duy nhất: "mỗi bean singleton đó có giữ state theo request trong field không?" — câu trả lời phân biệt rất rõ người viết code chạy được với người viết code chạy đúng dưới tải.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: vì sao double-checked locking thiếu {{volatile}} lại nguy hiểm; enum singleton khác holder idiom ở điểm nào; Spring bean singleton khác Singleton cổ điển ở phạm vi nào; làm sao test một class đang dùng Singleton cổ điển.`,
+  exercises: [
+    {
+      title: 'Cài đặt Singleton cho AppConfig bằng holder idiom',
+      prompt: `Class {{AppConfig}} đã có sẵn: constructor private đếm số lần tạo vào {{constructions}}, method {{environment()}} trả về "prod", và {{constructionCount()}} để test kiểm tra. Phần còn thiếu là cách lấy instance duy nhất theo holder idiom.
+
+Hãy điền vào {{getInstance()}} sao cho: không ai ngoài class tạo được instance, mọi lần gọi {{getInstance()}} trả về đúng một object, kể cả khi nhiều thread gọi đồng thời lần đầu. Inner class {{Holder}} đã được cho sẵn. Đừng sửa constructor hay các method đã cho.`,
+      starter: `final class AppConfig {
+    private static int constructions;
+
+    private AppConfig() {
+        constructions++;
+    }
+
+    private static class Holder {
+        static final AppConfig INSTANCE = new AppConfig();
+    }
+
+    public static AppConfig getInstance() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public static int constructionCount() {
+        return constructions;
+    }
+
+    public String environment() {
+        return "prod";
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void require(boolean cond, String detail) {
+        if (!cond) throw new AssertionError(detail);
+    }
+    public static void main(String[] args) throws Exception {
+        check("getInstance returns non-null", () ->
+            require(AppConfig.getInstance() != null, "getInstance returned null"));
+        check("repeated calls return same object", () -> {
+            AppConfig a = AppConfig.getInstance();
+            AppConfig b = AppConfig.getInstance();
+            require(a == b, "two different objects returned");
+        });
+        check("exactly one construction after several calls", () -> {
+            AppConfig.getInstance();
+            AppConfig.getInstance();
+            require(AppConfig.constructionCount() == 1,
+                    "constructions=" + AppConfig.constructionCount());
+        });
+        check("concurrent access still yields one instance", () -> {
+            Set<Object> seen = Collections.synchronizedSet(new HashSet<>());
+            List<Thread> threads = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                Thread t = new Thread(() -> seen.add(AppConfig.getInstance()));
+                threads.add(t);
+            }
+            for (Thread t : threads) t.start();
+            for (Thread t : threads) {
+                try { t.join(); } catch (InterruptedException e) { throw new AssertionError(e); }
+            }
+            require(seen.size() == 1, "distinct instances=" + seen.size());
+            require(AppConfig.constructionCount() == 1,
+                    "constructions=" + AppConfig.constructionCount());
+        });
+        check("environment comes from the single instance", () ->
+            require("prod".equals(AppConfig.getInstance().environment()),
+                    "env=" + AppConfig.getInstance().environment()));
+        check("constructor is private", () -> {
+            try {
+                java.lang.reflect.Constructor<AppConfig> c = AppConfig.class.getDeclaredConstructor();
+                require(java.lang.reflect.Modifier.isPrivate(c.getModifiers()), "constructor is not private");
+            } catch (NoSuchMethodException e) {
+                throw new AssertionError(e);
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `final class AppConfig {
+    private static int constructions;
+
+    private AppConfig() {
+        constructions++;
+    }
+
+    private static class Holder {
+        static final AppConfig INSTANCE = new AppConfig();
+    }
+
+    public static AppConfig getInstance() {
+        return Holder.INSTANCE;
+    }
+
+    public static int constructionCount() {
+        return constructions;
+    }
+
+    public String environment() {
+        return "prod";
+    }
+}`,
+      hints: [
+        'Inner class {{Holder}} đã được cho sẵn với field {{INSTANCE}}: việc còn lại chỉ là trả field đó ra trong {{getInstance()}}.',
+        'Đừng tự tạo instance trong {{getInstance()}} bằng kiểm tra null: cách đó vỡ khi hai thread cùng gọi lần đầu. Nhờ JVM nạp class {{Holder}} đúng một lần.',
+      ],
+      explain: `Holder idiom dựa vào bảo đảm của Java: việc nạp và khởi tạo một class được JVM khóa để đúng một thread thực hiện tại một thời điểm, các thread khác chờ. Class {{Holder}} chỉ bị nạp khi {{getInstance()}} chạm tới {{Holder.INSTANCE}} lần đầu, nên khởi tạo "lười" mà vẫn thread-safe, không cần synchronized hay volatile viết tay.
+
+Lỗi hay gặp: viết kiểm tra null rồi tạo mới không khóa — dưới tải, hai thread cùng tạo hai bản và {{constructionCount()}} trong test sẽ lớn hơn 1. Cách cấp tiến hơn là enum singleton, nhưng holder idiom đủ cho phần lớn trường hợp không cần extends.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao holder idiom thread-safe mà không cần {{synchronized}} viết tay?',
+      options: [
+        'Vì method static luôn chạy tuần tự',
+        'Vì JVM khóa việc nạp và khởi tạo class Holder, class chỉ được nạp đúng một lần khi INSTANCE bị chạm tới lần đầu',
+        'Vì field final trong inner class tự có khóa',
+        'Vì thread chỉ chạy một lúc trong holder idiom',
+      ],
+      answer: 1,
+      explain: 'JVM bảo đảm mỗi class được khởi tạo đúng một lần với khóa nội bộ của trình nạp class. Holder chỉ bị nạp ở lần gọi getInstance đầu tiên, nên mọi thread đều nhận cùng một INSTANCE mà không cần khóa viết tay.',
+    },
+    {
+      q: 'Spring bean mặc định khác Singleton cổ điển ở điểm nào?',
+      options: [
+        'Spring bean singleton có đúng một instance trên toàn JVM giống hệt Singleton cổ điển',
+        'Spring bean singleton đúng một instance trong một ApplicationContext; mở hai context là hai instance, và Spring quản vòng đời tiêm phụ thuộc',
+        'Spring không hỗ trợ singleton scope',
+        'Spring bean singleton luôn tạo mới mỗi request',
+      ],
+      answer: 1,
+      explain: 'Phạm vi của bean singleton là ApplicationContext chứ không phải toàn JVM. Nhờ Spring quản lý, bean nhận phụ thuộc qua constructor, có lifecycle chuẩn và tiêm được mock khi test — đó là lý do bean thay được Singleton cổ điển trong phần lớn app Spring.',
+    },
+    {
+      q: 'Một bean singleton lưu {{currentOrder}} trong field để xử lý request hiện tại. Điều gì xảy ra dưới tải?',
+      options: [
+        'Không sao, vì bean singleton chỉ phục vụ một request mỗi lần',
+        'Hai request đồng thời ghi đè currentOrder của nhau, gây lỗi lẫn dữ liệu giữa các user',
+        'Spring tự khóa bean singleton theo request',
+        'JVM tự tạo bean mới khi có request thứ hai',
+      ],
+      answer: 1,
+      explain: 'Bean singleton dùng chung cho mọi request và mọi thread. Field giữ state theo request là race condition kinh điển: request sau ghi đè request trước. State từng lần gọi phải nằm trong tham số/biến cục bộ, bean chỉ giữ state dùng chung an toàn cho đa thread.',
+    },
+  ],
+  related: ['patterns-003', 'patterns-004', 'patterns-006'],
+  tags: ['singleton', 'holder-idiom', 'spring-bean-scope'],
+  refs: [
+    { type: 'video', title: 'The Singleton Pattern Explained and Implemented in Java | Creational Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=tSZn4wkBIu8', note: 'từ bản naive tới bản thread-safe và double-checked locking' },
+    { type: 'doc', title: 'Singleton Pattern', url: 'https://refactoring.guru/design-patterns/singleton', note: 'cấu trúc GoF và các biến thể khởi tạo' },
+  ],
+},
+{
+  id: 'lesson-patterns-012',
+  track: 'patterns',
+  order: 12,
+  title: 'Command: đóng gói một yêu cầu thành object — để xếp hàng, hoàn tác và lưu xuống DB (kể cả outbox)',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Viết được bộ bốn vai trò Command/ConcreteCommand/Receiver/Invoker và một hàng đợi undo theo LIFO',
+    'Giải thích được khi nào nên trì hoãn thực thi, ghi log lệnh hay hoàn tác, thay vì gọi method trực tiếp',
+    'Trình bày được transactional outbox như anh em họ của Command: ghi ý định cùng transaction DB rồi mới phát ra ngoài, kèm yêu cầu idempotent phía nhận',
+  ],
+  body: `**Tóm tắt:** Command biến một **yêu cầu** (một lần gọi method kèm dữ liệu của nó) thành một object độc lập có method {{execute()}}. Nhờ đó, yêu cầu có thể được xếp hàng đợi, ghi lại để phát lại, hoàn tác (undo) theo thứ tự ngược, hoặc gom thành macro nhiều bước. Ví dụ đời thường: phiếu yêu cầu ở quầy dịch vụ. Bạn không tự vào sửa máy; bạn viết phiếu "sửa máy chủ A, báo trước 30 phút", phiếu được xếp vào khay, người trực xử lý theo lượt — và nếu cần hủy, gạch phiếu đi là xong, máy chưa hề bị động vào.
+
+### Vấn đề: gọi trực tiếp thì không xếp hàng, không undo, không phát lại được
+
+~~~java
+// Nút "Hoàn tiền" gọi thẳng nghiệp vụ:
+refundService.refund(orderId, amountVnd);
+// Muốn thêm: xác nhận 2 bước? Chạy ban đêm khi ít tải? Undo khi bấm nhầm?
+// -> sửa nút gọi, rồi sửa tiếp mọi chỗ khác từng gọi thẳng như vậy.
+~~~
+
+Gọi method trực tiếp hợp nhất ba thứ vào một khoảnh khắc: **quyết định làm gì**, **dữ liệu cần cho việc đó**, và **thực thi ngay**. Khi nghiệp vụ cần tách ba thứ này ra — nút bấm nhầm cần undo, lệnh nặng cần chạy nền theo hàng đợi, lệnh ghi từ chối cần phát lại được sau khi tra soát — code gọi thẳng bó tay. Command tách chúng ra bằng cách đóng gói hai thứ đầu thành object và để {{execute()}} lo phần cuối khi tới lượt.
+
+### Cấu trúc: bốn vai trò
+
+~~~flow
+title: Command — các vai trò
+dir: TB
+inv[Invoker: nút bấm / hàng đợi] -> cmd[Command interface]
+cmd -> dep[DepositCommand]
+cmd -> wd[WithdrawCommand]
+dep -> acc[(Account Receiver)]
+wd -> acc: cùng receiver
+~~~
+
+~~~seq
+title: Thực thi rồi hoàn tác theo LIFO
+actors: User | History | Cmd | Account
+User -> History: run(depositCmd)
+History -> Cmd: execute()
+Cmd -> Account: deposit(500)
+Account --> History: balance=1500
+User -> History: undo()
+History -> Cmd: undo()
+Cmd -> Account: withdraw(500)
+Account --> User: balance=1000
+~~~
+
+- **Command**: interface đặt hợp đồng, thường gồm {{execute()}} và {{undo()}}.
+- **ConcreteCommand**: gói một yêu cầu cụ thể kèm receiver và dữ liệu; ví dụ {{DepositCommand}} biết tài khoản nào, bao nhiêu tiền.
+- **Receiver**: object thật sự làm việc (tài khoản, máy in, cơ sở dữ liệu). Command là người chuyển lệnh cho receiver.
+- **Invoker**: bên ra lệnh (nút bấm, hàng đợi, lịch chạy) — nó chỉ gọi {{execute()}} của Command mà không cần biết receiver là ai.
+
+Quy tắc {{undo()}}: history giữ **ngăn xếp** (stack: cấu trúc vào-sau-ra-trước, lệnh mới nhất nằm trên cùng) các lệnh đã chạy; undo lấy lệnh trên cùng ra và gọi {{undo()}} của chính lệnh đó. Nhờ mỗi lệnh tự biết cách hoàn tác mình, hàng đợi không cần logic đặc biệt cho từng loại lệnh.
+
+### Code sau khi áp dụng
+
+~~~java
+interface Command {
+    void execute();
+    void undo();
+}
+
+class DepositCommand implements Command {      // ConcreteCommand
+    private final Account account;             // Receiver: object thật
+    private final int amount;                  // dữ liệu đóng gói cùng lệnh
+    DepositCommand(Account account, int amount) {
+        this.account = account; this.amount = amount;
+    }
+    public void execute() { account.deposit(amount); }
+    public void undo()    { account.withdraw(amount); }  // đảo ngược chính việc mình làm
+}
+
+class CommandHistory {                          // Invoker + stack undo
+    private final Deque<Command> done = new ArrayDeque<>();
+    public void run(Command c) { c.execute(); done.push(c); }
+    public void undo() {
+        if (!done.isEmpty()) done.pop().undo(); // mới nhất hoàn tác trước
+    }
+}
+~~~
+
+### Hàng đợi và ghi log: hai sức mạnh ít ai nhắc tới
+
+Vì lệnh là object, nó có thể nằm chờ trong một **queue** (hàng đợi: danh sách chờ tới lượt xử lý, giống hàng chờ ở quầy) và được ghi xuống đĩa (**log**: nhật ký ghi lại điều đã xảy ra). Hai hệ quả lớn:
+
+1. **Trì hoãn và điều tốc**: lệnh nặng (gửi 10.000 email khuyến mãi) không chạy ngay trong request mà xếp hàng chạy nền, có giới hạn tốc độ để không áp đảo hệ thống nhận thư.
+2. **Phát lại (replay)**: tiến trình sập giữa chừng có thể đọc lại các lệnh đã ghi và chạy bù những lệnh chưa xong. Đây là nền tảng của nhiều cơ chế đồng bộ dữ liệu hiện đại.
+
+### Anh em họ trên production: transactional outbox
+
+Một bài toán phân tán kinh điển: **đặt đơn thành công trong DB, đồng thời phải phát sự kiện "đơn đã tạo" ra hệ thống khác**. Gửi sự kiện (**publish**: đẩy thông điệp ra một kênh cho bên khác đọc) ra ngoài ngay trong transaction sẽ gặp kẹt: DB có thể rollback sau khi sự kiện đã bay đi (bên kia thấy đơn không tồn tại), hoặc tiến trình sập sau khi DB ghi xong nhưng trước khi gửi sự kiện (bên kia mãi không thấy đơn).
+
+**Transactional outbox** (hộp thư đi kèm transaction) giải bằng ý tưởng rất Command: thay vì gửi sự kiện ngay, ta **ghi lại ý định phát** dưới dạng một dòng trong bảng outbox, **cùng một transaction DB** với đơn hàng. Hoặc cả hai cùng được ghi, hoặc cả hai cùng bị hủy — không lệch được. Sau đó một tiến trình nền (**relay**: tiến trình chuyển tiếp) đọc các dòng chưa phát, đẩy ra kênh sự kiện như **Kafka** (hệ thống message broker: kho trung gian lưu và chuyển thông điệp giữa các service, bên gửi ghi vào, bên nhận đọc theo thứ tự trong từng partition của topic), rồi đánh dấu đã phát.
+
+~~~flow
+title: Transactional outbox
+dir: TB
+svc[Service đặt đơn] -> tx[Transaction DB bao gồm]
+tx -> ord[(Đơn hàng)]
+tx -> box[(Bảng outbox: dòng chờ phát)]
+relay[Relay nền] -> box: đọc dòng chưa phát
+relay -> kafka[(Kafka: sự kiện)]
+relay -> box: đánh dấu đã phát
+kafka -> other[Service khác đọc sự kiện]
+~~~
+
+Hai lưu ý bắt buộc khi nói outbox trong phỏng vấn:
+
+- Relay là **at-least-once** (ít nhất một lần: có thể phát trùng một sự kiện nếu sập giữa chừng) nên bên nhận phải **idempotent** (chạy lại cùng một sự kiện nhiều lần kết quả vẫn như chạy một lần, thường bằng cách ghi mã sự kiện đã xử lý và bỏ qua bản trùng). Outbox bảo đảm không mất, đổi lại phải chịu trùng.
+- Outbox nằm **trong DB của chính service sở hữu dữ liệu đó**; nó không tạo transaction phân tán xuyên qua nhiều DB — mỗi service tự quản phần của mình.
+
+Đây chính là hình thức "lưu lệnh xuống thay vì thực thi ngay" ở quy mô hệ thống: Command đóng gói yêu cầu trong bộ nhớ, outbox đóng gói yêu cầu xuống đĩa cùng dữ liệu nghiệp vụ.
+
+### Macro command: nhiều lệnh, một nút bấm
+
+Ghép nhiều ConcreteCommand thành một {{MacroCommand}} gồm {{execute()}} chạy lần lượt và {{undo()}} chạy ngược thứ tự. Ứng dụng: nút "thanh toán" gồm các lệnh trừ kho, trừ tiền, tạo vận đơn — hoàn tác một nút bấm kéo theo hoàn tác cả cụm. Thứ tự ngược khi undo là điểm interviewer hay gài: lệnh sau làm trên kết quả của lệnh trước, nên phải gỡ từ lệnh cuối lên đầu.
+
+### Khi nào KHÔNG nên dùng
+
+- Lệnh đơn giản gọi ngay và không bao giờ cần xếp hàng/undo/log: một method gọi trực tiếp rõ ràng hơn một interface và hai class.
+- Undo đòi hỏi điều kiện ngoài tầm kiểm soát (đã gửi email cho khách, đã trừ tiền qua cổng ngoài): {{undo()}} lúc đó là một nghiệp vụ mới (gửi thư xin lỗi, hoàn tiền) chứ không phải "đảo ngược", và có thể thất bại — đừng giả vờ nó luôn sạch như trong sách.
+- Dựng Command cho một thao tác duy nhất ở một chỗ: chi phí lớp trừu tượng không ai thu hồi.
+
+### Bẫy production hay gặp
+
+- **Undo không phải đảo ngược**: rút tiền rồi tiêu tiền ở nơi khác, undo lệnh rút phải rút ngược từ số dư hiện tại chứ không khôi phục số dư cũ tuyệt đối — thiết kế undo phải nghĩ theo thao tác bù trừ, không nghĩ theo ảnh chụp trạng thái.
+- **Lệnh hết hạn**: hàng đợi tích lũy lệnh chạy lúc cao điểm có thể lỗi thời (giá đã đổi, khuyến mãi đã hết) — cần thời hạn hoặc kiểm tra lại điều kiện ngay trước khi execute.
+- **Outbox không có relay giám sát**: bảng outbox phình to vì relay chết không ai biết; production cần cảnh báo theo độ trễ dòng chưa phát, không chỉ theo tỉ lệ lỗi.
+- Ví dụ đời thực: sàn thương mại điện tử hoãn phát thông báo "đơn đã tạo" bằng lệnh ghi vào outbox trong cùng transaction tạo đơn. Sau một lần sập tiến trình lúc gửi sự kiện trực tiếp làm mất khoảng 1,8% thông báo trong một tuần, team chuyển sang outbox kèm relay 5 giây quét một lần; tỉ lệ mất thông báo về 0, số sự kiện trùng được phía nhận bỏ qua bằng bảng mã sự kiện đã xử lý, đo được khoảng 0,02% số sự kiện.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 90 giây): "Command biến một yêu cầu thành object có execute và thường có undo, tách người ra lệnh, lệnh, và object thực thi thật là receiver. Vì lệnh là dữ liệu nên xếp hàng đợi, ghi log để phát lại, gom macro và hoàn tác theo ngăn xếp LIFO đều trở nên dễ. Trên production, anh em họ quan trọng nhất là transactional outbox: thay vì phát sự kiện ra ngoài ngay trong transaction, ta ghi dòng chờ phát vào cùng một transaction DB, tiến trình nền phát sau và đánh dấu đã phát; đổi lại phía nhận phải idempotent vì relay bảo đảm phát ít nhất một lần chứ không phải exactly-once."
+
+> Senior tip: câu hỏi phân biệt người biết sách với người đã chạy production là "undo của lệnh này khi bước sau đã thất bại thì sao?" — trả lời được về thao tác bù trừ và trường hợp undo tự nó thất bại mới là trả lời của người từng vận hành.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: Command khác Strategy ở chỗ nào (Strategy thay thuật toán, Command đóng gói một lần gọi kèm dữ liệu và vòng đời); outbox xử lý trùng lặp thế nào; macro undo thứ tự ra sao; khi nào lệnh nên được lưu xuống DB thay vì chỉ để trong bộ nhớ.`,
+  exercises: [
+    {
+      title: 'Viết DepositCommand và WithdrawCommand có undo',
+      prompt: `Receiver {{Account}} đã cho sẵn với {{deposit(int)}}, {{withdraw(int)}} và {{balance()}}; cả hai ném {{IllegalArgumentException}} khi số tiền không dương. Interface {{Command}} gồm {{execute()}}, {{undo()}} và {{name()}}.
+
+Hãy cài đặt {{DepositCommand}} và {{WithdrawCommand}}: mỗi lệnh nhận {{Account}} và số tiền qua constructor, {{execute()}} thực hiện đúng thao tác của mình, {{undo()}} đảo ngược thao tác đó, {{name()}} trả về dạng "deposit:500" hoặc "withdraw:200". Rút vượt số dư phải để nguyên ngoại lệ của receiver lan ra ngoài.`,
+      starter: `interface Command {
+    void execute();
+    void undo();
+    String name();
+}
+
+class Account {
+    private int balance;
+
+    Account(int openingBalance) {
+        this.balance = openingBalance;
+    }
+
+    public void deposit(int amount) {
+        if (amount <= 0) throw new IllegalArgumentException("amount must be > 0");
+        balance += amount;
+    }
+
+    public void withdraw(int amount) {
+        if (amount <= 0) throw new IllegalArgumentException("amount must be > 0");
+        if (amount > balance) throw new IllegalArgumentException("insufficient funds");
+        balance -= amount;
+    }
+
+    public int balance() {
+        return balance;
+    }
+}
+
+class DepositCommand implements Command {
+    private final Account account;
+    private final int amount;
+
+    DepositCommand(Account account, int amount) {
+        this.account = account;
+        this.amount = amount;
+    }
+
+    public void execute() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public void undo() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public String name() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+class WithdrawCommand implements Command {
+    private final Account account;
+    private final int amount;
+
+    WithdrawCommand(Account account, int amount) {
+        this.account = account;
+        this.amount = amount;
+    }
+
+    public void execute() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public void undo() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public String name() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("deposit execute then undo restores balance", () -> {
+            Account acc = new Account(1000);
+            Command c = new DepositCommand(acc, 500);
+            c.execute();
+            eq(1500, acc.balance());
+            c.undo();
+            eq(1000, acc.balance());
+        });
+        check("withdraw execute then undo restores balance", () -> {
+            Account acc = new Account(1000);
+            Command c = new WithdrawCommand(acc, 200);
+            c.execute();
+            eq(800, acc.balance());
+            c.undo();
+            eq(1000, acc.balance());
+        });
+        check("names describe the wrapped request", () -> {
+            Account acc = new Account(1000);
+            eq("deposit:500", new DepositCommand(acc, 500).name());
+            eq("withdraw:200", new WithdrawCommand(acc, 200).name());
+        });
+        check("sequence undone in reverse restores opening balance", () -> {
+            Account acc = new Account(1000);
+            Command d = new DepositCommand(acc, 500);
+            Command w = new WithdrawCommand(acc, 200);
+            d.execute();
+            w.execute();
+            eq(1300, acc.balance());
+            w.undo();
+            d.undo();
+            eq(1000, acc.balance());
+        });
+        check("withdraw beyond balance propagates receiver exception", () -> {
+            Account acc = new Account(100);
+            Command w = new WithdrawCommand(acc, 500);
+            try {
+                w.execute();
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
+            eq(100, acc.balance());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface Command {
+    void execute();
+    void undo();
+    String name();
+}
+
+class Account {
+    private int balance;
+
+    Account(int openingBalance) {
+        this.balance = openingBalance;
+    }
+
+    public void deposit(int amount) {
+        if (amount <= 0) throw new IllegalArgumentException("amount must be > 0");
+        balance += amount;
+    }
+
+    public void withdraw(int amount) {
+        if (amount <= 0) throw new IllegalArgumentException("amount must be > 0");
+        if (amount > balance) throw new IllegalArgumentException("insufficient funds");
+        balance -= amount;
+    }
+
+    public int balance() {
+        return balance;
+    }
+}
+
+class DepositCommand implements Command {
+    private final Account account;
+    private final int amount;
+
+    DepositCommand(Account account, int amount) {
+        this.account = account;
+        this.amount = amount;
+    }
+
+    public void execute() {
+        account.deposit(amount);
+    }
+
+    public void undo() {
+        account.withdraw(amount);
+    }
+
+    public String name() {
+        return "deposit:" + amount;
+    }
+}
+
+class WithdrawCommand implements Command {
+    private final Account account;
+    private final int amount;
+
+    WithdrawCommand(Account account, int amount) {
+        this.account = account;
+        this.amount = amount;
+    }
+
+    public void execute() {
+        account.withdraw(amount);
+    }
+
+    public void undo() {
+        account.deposit(amount);
+    }
+
+    public String name() {
+        return "withdraw:" + amount;
+    }
+}`,
+      hints: [
+        '{{undo()}} của lệnh nạp tiền là rút đúng số tiền đó ra; của lệnh rút tiền là nạp lại — mỗi lệnh tự đảo ngược thao tác của chính nó trên cùng receiver.',
+        'Đừng tự kiểm tra số dư trong Command: để receiver quyết định và ném ngoại lệ, Command chỉ chuyển lệnh. Kiểm tra hai nơi dễ lệch nhau.',
+      ],
+      explain: `Điểm cốt lõi nằm ở cặp execute/undo đối xứng trên cùng một receiver và cùng dữ liệu đóng gói. History ở tầng trên chỉ gọi execute hàng đợi và undo theo LIFO, không cần biết lệnh là nạp hay rút.
+
+Lỗi hay gặp: cài undo bằng cách khôi phục số dư cũ chụp trước khi execute (ảnh chụp trạng thái) — cách đó vỡ khi giữa chừng có lệnh khác thay đổi số dư. Undo đúng là thao tác bù trừ trên trạng thái hiện tại. Một lỗi nữa là nuốt ngoại lệ của receiver trong execute: lệnh thất bại mà vẫn được history ghi vào ngăn xếp undo sẽ hoàn tác một việc chưa từng xảy ra.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao hàng đợi undo phải theo thứ tự LIFO (mới nhất trước)?',
+      options: [
+        'Vì LIFO nhanh hơn FIFO',
+        'Vì lệnh sau thường làm trên kết quả của lệnh trước, nên phải gỡ lệnh cuối trước thì các lệnh trước mới hoàn tác sạch',
+        'Vì undo không cần thứ tự nào cả',
+        'Vì ngăn xếp tốn ít bộ nhớ hơn hàng đợi',
+      ],
+      answer: 1,
+      explain: 'Mỗi lệnh sau có thể dựa trên trạng thái do lệnh trước tạo ra. Hoàn tác ngược từ lệnh mới nhất về lệnh cũ nhất mới khôi phục đúng trạng thái ban đầu; hoàn tác sai thứ tự có thể rút tiền khi số dư chưa đủ hoặc khôi phục sai dữ liệu.',
+    },
+    {
+      q: 'Transactional outbox giải quyết bài toán nào?',
+      options: [
+        'Tăng tốc độ gửi sự kiện ra Kafka',
+        'Ghi ý định phát sự kiện cùng transaction DB để không mất sự kiện khi tiến trình sập, và không phát sự kiện của đơn bị rollback',
+        'Loại bỏ nhu cầu idempotent phía nhận',
+        'Thay thế hoàn toàn Kafka bằng bảng DB',
+      ],
+      answer: 1,
+      explain: 'Đơn và dòng outbox cùng commit hoặc cùng rollback nên không bao giờ lệch nhau. Relay nền phát sau giúp không mất sự kiện, nhưng có thể phát trùng nên phía nhận vẫn phải idempotent theo mã sự kiện.',
+    },
+    {
+      q: 'Khi nào gọi method trực tiếp tốt hơn Command?',
+      options: [
+        'Khi lệnh cần xếp hàng đợi chạy nền',
+        'Khi thao tác đơn giản, chạy ngay và không bao giờ cần undo, ghi log hay phát lại',
+        'Khi cần gom nhiều lệnh thành macro',
+        'Khi cần lưu lệnh xuống DB để phát lại',
+      ],
+      answer: 1,
+      explain: 'Command đáng giá khi cần tách quyết định khỏi thực thi: xếp hàng, undo, macro, log phát lại. Thao tác một lần chạy ngay thì method trực tiếp dễ đọc hơn; dựng Command chỉ thêm lớp trừu tượng không ai dùng tới.',
+    },
+  ],
+  related: ['patterns-009', 'patterns-002', 'patterns-011'],
+  tags: ['command', 'undo', 'transactional-outbox', 'queue'],
+  refs: [
+    { type: 'video', title: 'The Command Pattern Explained and Implemented in Java | Behavioral Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=UfGD60BYzPM', note: 'các vai trò Command/Receiver/Invoker và ví dụ Java' },
+    { type: 'doc', title: 'Command Pattern', url: 'https://refactoring.guru/design-patterns/command', note: 'cấu trúc GoF và các biến thể undo, macro' },
+  ],
+},
+{
+  id: 'lesson-patterns-013',
+  track: 'patterns',
+  order: 13,
+  title: 'Composite: một file và một thư mục chứa file dùng chung một interface, xử lý đệ quy (recursion) như nhau',
+  level: 'mid',
+  minutes: 35,
+  goals: [
+    'Viết được Component/Leaf/Composite cho cây thư mục với thao tác tổng kích thước chạy đệ quy thống nhất',
+    'Giải thích được đánh đổi transparency và safety của Composite và khi nào cần ngăn add() ở Leaf',
+    'Nêu được bẫy chu trình (cycle) khiến duyệt cây rơi vào đệ quy vô hạn và cách chặn ngay khi thêm nút',
+  ],
+  body: `**Tóm tắt:** Composite cho phép xử lý một object đơn lẻ (**leaf**: lá của cây, không chứa con) và một nhóm object (**composite**: nút chứa con, ví dụ thư mục chứa file và thư mục con) hoàn toàn giống nhau qua một **interface** chung. Code tính tổng chỉ gọi {{totalSize()}} trên nút gốc, không cần biết bên dưới là file hay thư mục. Ví dụ đời thường: tính tiền một giỏ hàng. Một món lẻ có giá riêng; một combo quà gồm nhiều món cũng có "giá" — thu ngân và phần mềm tính tiền chỉ cần hỏi "giá của mục này là bao nhiêu", combo tự cộng các món bên trong.
+
+### Vấn đề: rẽ nhánh khắp nơi vì file và thư mục khác nhau
+
+~~~java
+long sizeOf(Object node) {
+    if (node instanceof File f) {
+        return f.size();
+    } else if (node instanceof Dir d) {
+        long sum = 0;
+        for (Object child : d.children()) sum += sizeOf(child); // đệ quy
+        return sum;
+    }
+    throw new IllegalArgumentException("unknown node");
+}
+~~~
+
+Đoạn code này tự nó không xấu, nhưng nó là **điểm duy nhất** biết cấu trúc cây. Cần thêm thao tác "đếm số file", "in cây", "tìm file theo tên" là phải viết lại một bộ rẽ nhánh đệ quy mới, và rất dễ quên một nhánh. Khi nút mới xuất hiện (ví dụ liên kết tượng trưng tới thư mục khác) là phải sửa mọi bộ rẽ nhánh. Composite đảo trách nhiệm: **mỗi nút tự biết tính tổng của chính nó**, nút cha chỉ cộng kết quả của nút con.
+
+### Cấu trúc: hai loại nút, một interface
+
+~~~flow
+title: Composite — cây thư mục
+dir: TB
+root[Dir: thư mục gốc] -> a[Dir: tài liệu]
+root -> b[File: ảnh chụp PNG]
+a -> c[File: báo cáo PDF]
+a -> d[File: ghi chú TXT]
+b --> comp[Node interface]: cùng totalSize
+c --> comp: cùng totalSize
+a --> comp: cùng totalSize
+~~~
+
+~~~seq
+title: Tính tổng kích thước từ gốc
+actors: Client | Root | SubDir | FileLeaf
+Client -> Root: totalSize()
+Root -> SubDir: totalSize()
+SubDir -> FileLeaf: totalSize()
+FileLeaf --> SubDir: kích thước của file
+SubDir --> Root: tổng các con
+Root --> Client: tổng toàn cây
+~~~
+
+- **Component**: interface {{Node}} khai báo thao tác dùng chung, ở đây là {{totalSize()}} (và thường thêm {{name()}} để hiển thị).
+- **Leaf**: {{FileNode}} — nút lá, tự trả kích thước của mình, không có con.
+- **Composite**: {{DirNode}} — giữ danh sách nút con và cài {{totalSize()}} bằng cách cộng kết quả gọi đệ quy trên từng con. **Đệ quy** (recursion: một hàm/method tự gọi lại chính nó trên phần nhỏ hơn) ở đây là trên cây con, nên luôn dừng ở lá.
+- **Client**: chỉ thấy {{Node}} ở nút gốc.
+
+Nhờ tính đa hình (**polymorphism**: cùng lời gọi trên interface nhưng chạy code của class cụ thể), vòng lặp trong {{DirNode}} không hề có {{instanceof}} nào: nó gọi {{child.totalSize()}} và con tự trả đúng tổng của nó.
+
+### Code sau khi áp dụng
+
+~~~java
+interface Node {                    // Component
+    String name();
+    long totalSize();
+}
+
+class FileNode implements Node {    // Leaf
+    private final String name;
+    private final long size;
+    FileNode(String name, long size) { this.name = name; this.size = size; }
+    public String name() { return name; }
+    public long totalSize() { return size; }
+}
+
+class DirNode implements Node {     // Composite
+    private final String name;
+    private final List<Node> children = new ArrayList<>();
+    public void add(Node child) { children.add(child); }
+    public String name() { return name; }
+    public long totalSize() {
+        long sum = 0;
+        for (Node child : children) sum += child.totalSize(); // đệ quy, dừng ở lá
+        return sum;
+    }
+}
+~~~
+
+Áp dụng cùng pattern này cho giỏ hàng: {{CartItem}} là interface có {{price()}}; món lẻ trả giá của mình, combo quà cộng giá các món con. Thêm khuyến mãi theo combo chỉ sửa class combo, không sửa code tính tiền ở nơi khác.
+
+### Đánh đổi kinh điển: transparency đối đầu safety
+
+| Hướng thiết kế | Ý nghĩa | Đánh đổi |
+|---|---|---|
+| Transparency (trong suốt) | {{add()}}/{{remove()}} nằm trên interface {{Node}}; client đối xử file như thư mục hoàn toàn | Nhiều nút lá phải cài {{add()}} vô nghĩa hoặc ném lỗi — interface "nói dối" về khả năng |
+| Safety (an toàn) | {{add()}} chỉ có trên {{DirNode}}; {{Node}} chỉ có thao tác đọc | Client muốn xây cây phải phân biệt loại nút, quay lại phần rẽ nhánh ban đầu |
+
+Thực tế thường chọn cách lai: interface có thao tác đọc dùng chung; thao tác thêm con chỉ ở Composite và được bảo vệ — client xây cây vốn đã biết mình đang thêm vào thư mục nào. Điều quan trọng là **quyết định có ý thức và nhất quán**, không phải chạy theo giáo điều.
+
+### Trong JDK / Spring
+
+- JDK: cây giao diện người dùng của Swing/AWT tổ chức theo Component chứa component con; {{java.nio.file.Files.walk(...)}} duyệt cây thư mục thật trên đĩa cũng là mô hình cây lá/nhánh tương tự.
+- Spring: nhiều lớp Composite có thật như {{CompositeHandlerMapping}} gộp nhiều handler mapping thành một, và các view resolver ghép chuỗi — cùng ý tưởng "một nhóm hành xử như một phần tử đơn".
+- Ý tưởng tổng quát hơn: bất cứ cấu trúc phân cấp nào có thao tác áp dụng đồng đều lên mọi cấp — cây menu, cây tổ chức công ty, cây điều kiện khuyến mãi — đều là đất của Composite.
+
+### Khi nào KHÔNG nên dùng
+
+- Cấu trúc không phải cây (danh sách phẳng, đồ thị có nhiều đường tới cùng một nút): Composite mô hình hóa cây có cha duy nhất; đồ thị cần mô hình khác.
+- Chỉ có đúng một phép tính dùng một lần ở một chỗ: hàm đệ quy đơn giản như đoạn "trước" dễ đọc hơn ba class.
+- Mỗi thao tác lại cần biết loại cụ thể của nút (ví dụ chỉ thao tác đặc biệt lên file PDF): khi đó interface dùng chung quá mỏng, Composite không gánh được và bạn quay về rẽ nhánh — hãy xét lại thiết kế.
+
+### Bẫy production hay gặp
+
+- **Chu trình (cycle)**: thêm một thư mục làm con của chính nó (hoặc của cháu của nó) tạo vòng tròn cha-con; {{totalSize()}} đệ quy không bao giờ tới lá và sập vì tràn ngăn xếp (**StackOverflowError**: đệ quy sâu quá giới hạn bộ nhớ ngăn xếp của thread). Phải chặn ngay lúc {{add()}}: từ chối nếu nút định thêm chứa nút cha, hoặc lưu nút cha và leo lên kiểm tra.
+- **Nút con dùng chung (shared node)**: cùng một {{FileNode}} được thêm vào hai thư mục cha — tổng toàn hệ thống tính trùng hai lần. Nếu nghiệp vụ cho phép dùng chung, phải ý thức việc nhân đôi; nếu không, chặn add khi nút đã có cha.
+- **Đệ quy sâu**: cây rất sâu (hàng chục nghìn cấp) có thể tràn ngăn xếp dù không có chu trình; hệ thống duyệt thư mục thật cần vòng lặp tường minh hoặc tăng kích thước ngăn xếp thread cho phần duyệt.
+- Ví dụ đời thực: công cụ đồng bộ thư mục tính tổng dung lượng trước khi tải lên. Một liên kết vòng trong cây thư mục của khách khiến tiến trình duyệt lặp vô hạn và treo ở mức CPU 100% suốt 6 giờ. Sau khi chặn chu trình tại thao tác thêm nút và thêm giới hạn độ sâu duyệt, sự cố không tái diễn; log bắt đầu ghi lại đường dẫn bị chặn để hỗ trợ khách gỡ cây dữ liệu.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60 giây): "Composite dùng khi dữ liệu là cây và phép tính áp dụng đồng đều lên mọi nút. Leaf và Composite cùng cài một interface; Composite giữ danh sách con và cài thao tác bằng cách gọi đệ quy lên từng con, nên client chỉ cầm nút gốc, không cần instanceof. Đánh đổi chính là transparency của interface so với safety khi để add ở interface, và bẫy production nguy hiểm nhất là chu trình cha-con gây đệ quy vô hạn, phải chặn ngay lúc thêm nút."
+
+> Senior tip: trước khi đề xuất Composite, hãy tự kiểm tra một điều: có ít nhất hai thao tác khác nhau (tổng kích thước, đếm file, in cây) cùng cần duyệt cây không? Nếu chỉ có một phép tính một lần, hàm đệ quy thẳng là lựa chọn trung thực hơn.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: transparency và safety đánh đổi thế nào trong cây giao diện; Composite khác Decorator ở điểm nào (Decorator bọc một object để cộng thêm hành vi, Composite gộp nhiều object thành cây); làm sao chặn chu trình khi xây cây; bài toán cây tổ chức/giỏ hàng combo áp dụng Composite ra sao.`,
+  exercises: [
+    {
+      title: 'Tính tổng kích thước cây thư mục bằng Composite',
+      prompt: `Interface {{Node}} đã cho sẵn với {{name()}} và {{totalSize()}}. {{FileNode}} (lá) đã cài đặt xong: constructor nhận tên và kích thước. Phần cần làm nằm ở {{DirNode}} (composite): constructor nhận tên, {{add(Node)}} thêm nút con và phải ném {{IllegalArgumentException}} khi thêm {{null}}; {{totalSize()}} trả tổng kích thước của toàn bộ cây con, thư mục rỗng trả 0.
+
+Một thư mục có thể chứa cả file lẫn thư mục con; tổng ở mọi cấp đều tính bằng cách cộng kết quả của các con.`,
+      starter: `interface Node {
+    String name();
+    long totalSize();
+}
+
+class FileNode implements Node {
+    private final String name;
+    private final long size;
+
+    FileNode(String name, long size) {
+        this.name = name;
+        this.size = size;
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public long totalSize() {
+        return size;
+    }
+}
+
+class DirNode implements Node {
+    private final String name;
+    private final List<Node> children = new ArrayList<>();
+
+    DirNode(String name) {
+        this.name = name;
+    }
+
+    public void add(Node child) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public long totalSize() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("leaf returns its own size", () -> {
+            Node f = new FileNode("a.txt", 42);
+            eq(42L, f.totalSize());
+        });
+        check("dir sums direct file children", () -> {
+            DirNode root = new DirNode("root");
+            root.add(new FileNode("a.txt", 100));
+            root.add(new FileNode("b.txt", 250));
+            eq(350L, root.totalSize());
+        });
+        check("nested dirs sum recursively", () -> {
+            DirNode docs = new DirNode("docs");
+            docs.add(new FileNode("report.pdf", 1000));
+            docs.add(new FileNode("notes.txt", 200));
+            DirNode root = new DirNode("root");
+            root.add(docs);
+            root.add(new FileNode("photo.png", 3000));
+            eq(4200L, root.totalSize());
+            eq(1200L, docs.totalSize());
+        });
+        check("deeply nested tree sums all leaves", () -> {
+            DirNode level3 = new DirNode("l3");
+            level3.add(new FileNode("deep.bin", 7));
+            DirNode level2 = new DirNode("l2");
+            level2.add(level3);
+            DirNode level1 = new DirNode("l1");
+            level1.add(level2);
+            eq(7L, level1.totalSize());
+        });
+        check("empty dir has zero size", () -> {
+            DirNode empty = new DirNode("empty");
+            eq(0L, empty.totalSize());
+        });
+        check("adding null is rejected", () -> {
+            DirNode dir = new DirNode("d");
+            try {
+                dir.add(null);
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface Node {
+    String name();
+    long totalSize();
+}
+
+class FileNode implements Node {
+    private final String name;
+    private final long size;
+
+    FileNode(String name, long size) {
+        this.name = name;
+        this.size = size;
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public long totalSize() {
+        return size;
+    }
+}
+
+class DirNode implements Node {
+    private final String name;
+    private final List<Node> children = new ArrayList<>();
+
+    DirNode(String name) {
+        this.name = name;
+    }
+
+    public void add(Node child) {
+        if (child == null) {
+            throw new IllegalArgumentException("child must not be null");
+        }
+        children.add(child);
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public long totalSize() {
+        long sum = 0;
+        for (Node child : children) {
+            sum += child.totalSize();
+        }
+        return sum;
+    }
+}`,
+      hints: [
+        '{{DirNode.totalSize()}} không cần instanceof: gọi {{child.totalSize()}} cho từng con — file trả kích thước của nó, thư mục con tự cộng các cháu của nó.',
+        '{{add(null)}} phải bị từ chối ngay để vòng lặp duyệt cây không vỡ sau này với NullPointerException khó lần vết.',
+      ],
+      explain: `Đây là đệ quy trên cấu trúc cây: mỗi nút composite cộng kết quả của con, mỗi lá dừng đệ quy bằng kích thước của mình. Client cầm nút gốc là {{Node}} nên không phân biệt file hay thư mục khi tính tổng ở tầng trên.
+
+Lỗi hay gặp: viết lại một hàm tĩnh rẽ nhánh instanceof cho từng thao tác thay vì để mỗi nút tự tính phần của nó; hoặc quên trường hợp thư mục rỗng (vòng lặp không chạy, tổng giữ nguyên 0 — đúng, nhưng phải có test để khẳng định). Khi cây thật có thể sinh chu trình, bước kiểm tra vòng lặp phải đặt ở {{add()}}, không đặt ở chỗ tính tổng.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Điểm cốt lõi của Composite nằm ở đâu?',
+      options: [
+        'Leaf và Composite cài đặt cùng interface nên client xử lý nút gốc mà không cần phân biệt loại nút',
+        'Composite dùng vòng lặp thay đệ quy',
+        'Mọi nút đều phải có method add()',
+        'Client phải rẽ nhánh instanceof cho từng loại nút',
+      ],
+      answer: 0,
+      explain: 'Cả lá và nút chứa con đều là Node với cùng thao tác. Composite cài thao tác bằng cách gọi đệ quy lên các con, leaf cài bằng giá trị của chính nó; client chỉ thấy interface ở nút gốc.',
+    },
+    {
+      q: 'Chu trình cha-con trong cây Composite gây sự cố gì và chặn ở đâu?',
+      options: [
+        'Làm sai tổng kích thước một chút, chặn lúc in cây',
+        'Đệ quy totalSize không bao giờ tới lá, tràn ngăn xếp; phải chặn ngay lúc add() khi phát hiện nút định thêm chứa nút cha',
+        'Chỉ làm chậm chương trình, không cần chặn',
+        'Không có sự cố vì Java tự phát hiện chu trình',
+      ],
+      answer: 1,
+      explain: 'Đệ quy chỉ dừng khi tới lá; chu trình khiến nó đi vòng vô hạn và StackOverflowError. Chặn tại add() là rẻ và sớm nhất: từ chối thêm nút đã chứa thư mục cha, trước khi cây thành hình.',
+    },
+    {
+      q: 'Khi nào cách đặt add() lên interface Node bị coi là đánh đổi transparency lấy safety?',
+      options: [
+        'Khi Leaf buộc phải cài add() vô nghĩa hoặc ném lỗi để giữ cùng interface cho client phóng khoáng',
+        'Khi thư mục rỗng có tổng kích thước 0',
+        'Khi client tính tổng từ nút gốc',
+        'Khi cây có nhiều hơn hai cấp',
+      ],
+      answer: 0,
+      explain: 'Transparency cho phép client không phân biệt lá và nhánh, nhưng interface khi đó hứa khả năng thêm con mà lá không thực hiện được. Safety đặt add() chỉ ở Composite thì client xây cây phải biết loại nút — chọn hướng nào cần quyết định có ý thức theo nghiệp vụ.',
+    },
+  ],
+  related: ['patterns-007', 'patterns-006'],
+  tags: ['composite', 'tree', 'recursion'],
+  refs: [
+    { type: 'video', title: 'The Composite Pattern Explained and Implemented in Java | Structural Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=oo9AsGqnisk', note: 'cấu trúc Leaf/Composite và ví dụ cây thư mục' },
+    { type: 'doc', title: 'Composite Pattern', url: 'https://refactoring.guru/design-patterns/composite', note: 'đánh đổi transparency và safety của GoF' },
+  ],
+},
+{
+  id: 'lesson-patterns-014',
+  track: 'patterns',
+  order: 14,
+  title: 'Facade: mặt tiền đơn giản trước một hệ thống con phức tạp — một lần gọi thay cho chuỗi nhiều bước',
+  level: 'mid',
+  minutes: 35,
+  goals: [
+    'Viết được một Facade điều phối kho, thanh toán và thông báo theo đúng thứ tự, dừng đúng chỗ khi bước giữa thất bại',
+    'Phân biệt Facade với Adapter: Facade tạo operation cấp cao mới, Adapter dịch cùng một operation sang interface khác',
+    'Trình bày được giới hạn của Facade trước giao dịch phân tán: phải có thao tác bù trừ (compensation) chứ không rollback xuyên hệ thống',
+  ],
+  body: `**Tóm tắt:** Facade cung cấp một **interface đơn giản, cấp cao** đứng trước một hệ thống con phức tạp gồm nhiều class phối hợp. Client chỉ gọi một method như {{checkout(orderId)}} thay vì tự sắp xếp năm bước gọi năm hệ thống con (subsystem: nhóm class/service bên trong làm một việc lớn, ví dụ kho hàng, cổng thanh toán, đơn vị vận chuyển) theo đúng thứ tự. Ví dụ đời thường: mặt tiền nhà hát. Khán giả thấy một mặt tiền đẹp và một quầy vé; họ không cần biết phía sau là hệ thống âm thanh, ánh sáng, đặt chỗ và soát vé được lắp đặt phối hợp ra sao.
+
+### Vấn đề: mọi nơi gọi đều phải nhớ chuỗi bước và thứ tự của nó
+
+~~~java
+// Mỗi controller tự viết lại chuỗi này, thứ tự sai một bước là hỏng nghiệp vụ:
+inventory.reserve(orderId);            // giữ hàng
+payment.charge(orderId, amount);       // trừ tiền
+shipping.book(orderId);                // đặt vận chuyển
+notification.send(orderId, "done");    // báo khách
+~~~
+
+Ba nỗi đau lặp lại ở mọi chỗ gọi:
+
+1. **Lặp lại trình tự**: thêm bước kiểm tra gian lận (**fraud check**: kiểm tra hành vi đáng ngờ trước khi thu tiền) là phải nhớ sửa mọi bản sao — sót một chỗ là lỗ hổng bảo mật.
+2. **Rò rỉ chi tiết nội bộ**: client biết cả kho, cả thanh toán, cả vận chuyển tồn tại và cách gọi từng cái; đổi nhà vận chuyển là sửa client.
+3. **Xử lý lỗi mỗi nơi một kiểu**: chỗ này dừng khi trừ tiền hỏng, chỗ kia vẫn gửi thông báo "thành công" — dữ liệu lệch nhau giữa các hệ thống.
+
+### Cấu trúc: điều phối gom về một nơi duy nhất
+
+~~~flow
+title: Facade — CheckoutFacade trước hệ thống con
+dir: TB
+web[Controller / Client] -> fac[CheckoutFacade]
+fac -> inv[Inventory: giữ hàng]
+fac -> pay[Payment: trừ tiền]
+fac -> ship[Shipping: đặt vận chuyển]
+fac -> noti[Notification: báo khách]
+inv --> fac: kết quả từng bước
+pay --> fac: kết quả từng bước
+~~~
+
+~~~seq
+title: Checkout thành công qua Facade
+actors: Client | Facade | Kho | ThanhToan | ThongBao
+Client -> Facade: checkout(orderId, amount)
+Facade -> Kho: reserve(orderId)
+Kho --> Facade: giữ hàng xong
+Facade -> ThanhToan: charge(amount)
+ThanhToan --> Facade: trừ tiền xong
+Facade -> ThongBao: send(orderId)
+Facade --> Client: OK kèm mã đơn
+~~~
+
+Chú ý vai trò của Facade trong sơ đồ: nó **biết thứ tự và điều kiện dừng** — đó là tri thức hệ thống duy nhất nằm ở Facade. Các hệ thống con không biết sự tồn tại của Facade; chúng chỉ làm việc của mình khi được gọi.
+
+### Code sau khi áp dụng
+
+~~~java
+class CheckoutFacade {                 // Facade: mặt tiền duy nhất cho client
+    private final InventoryService inventory;   // hệ thống con kho
+    private final PaymentService payment;       // hệ thống con thanh toán
+    private final NotificationService notify;   // hệ thống con thông báo
+
+    CheckoutFacade(InventoryService inventory, PaymentService payment,
+                   NotificationService notify) {
+        this.inventory = inventory;
+        this.payment = payment;
+        this.notify = notify;
+    }
+
+    String checkout(String orderId, long amountVnd) {
+        if (!inventory.reserve(orderId)) {
+            return "FAILED:inventory";          // dừng sớm, chưa trừ tiền
+        }
+        if (!payment.charge(orderId, amountVnd)) {
+            inventory.release(orderId);        // thao tác bù trừ: nhả hàng đã giữ
+            return "FAILED:payment";
+        }
+        notify.send(orderId, "Order confirmed");
+        return "OK:" + orderId;
+    }
+}
+~~~
+
+Ba quyết định trong Facade phải tường minh: **thứ tự bước**, **điều kiện dừng**, và **bù trừ khi bước sau hỏng** (ở đây thanh toán hỏng thì nhả hàng đã giữ). Facade không tự tạo thần kỳ phân tán nào — nó chỉ điều phối có kỷ luật.
+
+### Facade khác Adapter ở đâu? (câu hay bị gài)
+
+| | Facade | Adapter |
+|---|---|---|
+| Mục đích | Tạo một interface đơn giản **mới** ở mức cao hơn hệ thống con | Dịch một interface **sẵn có** sang interface khác cùng mức |
+| Số lượng bên bị che | Nhiều subsystem hợp thành một quy trình | Thường một đối tượng/API không tương thích |
+| Client gọi gì | Một operation cấp cao chưa từng có, ví dụ {{checkout()}} | Cùng operation quen thuộc, chỉ khác chữ ký thực hiện |
+| Trong Spring | Tầng application service điều phối nhiều bean cho một use case | Lớp bọc cổng thanh toán ngoài thành interface nội bộ |
+
+Nói gọn: Adapter trả lời "làm sao cho hai phía không khớp nói chuyện được với nhau", Facade trả lời "làm sao một quy trình nhiều bước chỉ còn một lần gọi".
+
+### Trong JDK / Spring
+
+- JDK: {{javax.swing.UIManager}} và các lớp tiện ích như {{java.nio.file.Files}} che đi cả hệ thống file phức tạp sau vài method sẵn dùng — tinh thần Facade.
+- Spring: chính **tầng service** trong kiến trúc phân tầng là Facade của ứng dụng. Controller gọi một {{OrderService}} điều phối repository, cổng thanh toán, gửi mail... thay vì controller tự gọi từng thứ. {{JdbcTemplate}} cũng là facade đơn giản hóa JDBC thuần.
+- Cảnh báo từ bài over-engineering: một tầng Facade chỉ chuyển tiếp một-một xuống service con mà không thêm điều phối gì là lớp rỗng gây hại, không phải Facade thật.
+
+### Transaction và giới hạn thật của Facade
+
+Facade thường là nơi đặt ranh giới **transaction** (giao dịch DB: khối nhiều lệnh ghi được coi là một, hoặc tất cả thành công cùng ghi, hoặc rollback: hủy bỏ các lệnh đã ghi tạm). Nhưng transaction DB chỉ bao phủ các ghi **trong một DB**; bước thanh toán ở cổng ngoài và bước đặt vận chuyển nằm ngoài tầm rollback đó. Khi bước giữa hỏng sau khi bước trước đã thành công thật (đã trừ tiền), không có nút "undo cả thế giới" — kiến trúc phải có **compensation** (thao tác bù trừ nghiệp vụ: hoàn tiền, nhả hàng, hủy vận đơn) hoặc mô hình **saga** (chuỗi bước có bước bù trừ cho từng bước đã xong). Trả lời được điểm này là phân biệt Facade trong sách với Facade chạy production.
+
+Cũng vì Facade nằm ở ranh giới bean, hãy nhớ bẫy self-invocation đã học ở bài Proxy: annotation {{@Transactional}} đặt trên Facade chỉ có tác dụng khi lời gọi đi từ bên ngoài vào qua proxy của Spring.
+
+### Khi nào KHÔNG nên dùng
+
+- Quy trình chỉ có một bước gọi một hệ thống: facade một lớp chuyển tiếp không giúp gì.
+- Client thực sự cần linh hoạt tinh chỉnh từng bước nội bộ (ví dụ trang quản trị vận hành): ép qua Facade cứng nhắc sẽ chật.
+- Facade phình thành **god object** (object ôm mọi quy trình của hệ thống, ai cũng phụ thuộc vào nó): khi đó tách thành nhiều Facade theo từng use case (đặt hàng, hoàn hàng, tra soát) thay vì một cửa duy nhất.
+
+### Bẫy production hay gặp
+
+- **Bước giữa hỏng sau bước khó đảo ngược**: đã trừ tiền xong mới phát hiện vận chuyển không book được. Không có compensation bằng hoàn tiền và thông báo cho khách thì tiền treo. Thứ tự bước trong Facade phải xếp bước khó đảo ngược (trừ tiền) cân nhắc với bước hay hỏng — có khi đổi thứ tự "giữ chỗ, kiểm tra khả năng giao, rồi mới trừ tiền" giảm hẳn bù trừ.
+- **Facade nuốt lỗi thành chuỗi chung chung**: trả "FAILED" mà không kèm bước nào hỏng khiến vận hành không tra được; kết quả phải chỉ rõ bước hỏng như mẫu {{FAILED:payment}} và log kèm mã đơn.
+- **Đồng bộ hóa thừa trong Facade**: gửi thông báo email chậm trong cùng luồng checkout làm request của khách chờ theo; thông báo là bước "hậu kỳ" nên thường đẩy ra ngoài luồng chính (xem bài Command/outbox) thay vì bắt khách chờ.
+- Ví dụ đời thực: bốn controller tự viết chuỗi đặt hàng, một chỗ quên bước kiểm tra gian lận sau một bản cập nhật. Sau khi gom về một {{CheckoutFacade}} duy nhất có bù trừ nhả hàng khi thanh toán hỏng, tỉ lệ đơn lệch kho-tiền trong đối soát giảm từ khoảng 0,4% xuống dưới 0,01% trong tháng đầu, và thay nhà vận chuyển chỉ sửa nội bộ Facade.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 60 giây): "Facade dựng một cửa đơn giản cấp cao trước nhiều hệ thống con: client gọi checkout một lần, Facade tự điều phối giữ hàng, trừ tiền, đặt vận chuyển, thông báo theo đúng thứ tự và dừng đúng chỗ khi lỗi. Khác Adapter ở chỗ Adapter dịch một interface sẵn có sang interface khác, còn Facade tạo operation mới ở mức cao hơn. Điểm production tôi nhấn mạnh là Facade không rollback xuyên hệ thống được: trừ tiền ở cổng ngoài rồi bước sau hỏng thì cần compensation như hoàn tiền và nhả hàng, không có phép màu transaction phân tán."
+
+> Senior tip: khi review một Facade, hỏi đúng một câu: "bước nào hỏng ở giữa chuỗi thì các bước trước đã làm được bù trừ bằng nghiệp vụ gì?" — Facade tốt trả lời được ngay trong code, Facade yếu trả lời bằng một TODO trong tài liệu.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: Facade khác Adapter và khác Mediator thế nào; đặt @Transactional lên Facade có đủ cho toàn bộ checkout không; thứ tự các bước nên xếp thế nào để giảm compensation; khi Facade phình to thì tách ra sao.`,
+  exercises: [
+    {
+      title: 'Viết CheckoutFacade điều phối ba hệ thống con',
+      prompt: `Ba hệ thống con đã cho sẵn và ghi nhật ký gọi vào một danh sách dùng chung: {{InventoryService.reserve(orderId)}} trả {{false}} cho đơn "OUT" (hết hàng) và có {{release(orderId)}} để nhả hàng; {{PaymentService.charge(orderId, amount)}} trả {{false}} khi số tiền lớn hơn 1.000.000 (ngưỡng giả lập cho giao dịch bị từ chối); {{NotificationService.send(orderId)}} chỉ ghi nhật ký. Mọi hệ thống con có thể sửa thoải mái — phần cần viết là Facade.
+
+Hãy cài đặt {{CheckoutFacade}} với constructor nhận ba service và method {{checkout(String orderId, long amountVnd)}}: nếu giữ hàng thất bại trả "FAILED:inventory" và không gọi các bước sau; nếu trừ tiền thất bại thì nhả hàng bằng {{release}} rồi trả "FAILED:payment" và không gửi thông báo; thành công thì gửi thông báo và trả "OK:" + orderId. Số tiền không dương phải ném {{IllegalArgumentException}} trước khi gọi bất kỳ hệ thống con nào.`,
+      starter: `class InventoryService {
+    private final List<String> log;
+
+    InventoryService(List<String> log) {
+        this.log = log;
+    }
+
+    boolean reserve(String orderId) {
+        log.add("reserve:" + orderId);
+        return !"OUT".equals(orderId);
+    }
+
+    void release(String orderId) {
+        log.add("release:" + orderId);
+    }
+}
+
+class PaymentService {
+    private final List<String> log;
+
+    PaymentService(List<String> log) {
+        this.log = log;
+    }
+
+    boolean charge(String orderId, long amountVnd) {
+        log.add("charge:" + orderId + ":" + amountVnd);
+        return amountVnd <= 1_000_000;
+    }
+}
+
+class NotificationService {
+    private final List<String> log;
+
+    NotificationService(List<String> log) {
+        this.log = log;
+    }
+
+    void send(String orderId) {
+        log.add("notify:" + orderId);
+    }
+}
+
+class CheckoutFacade {
+    private final InventoryService inventory;
+    private final PaymentService payment;
+    private final NotificationService notify;
+
+    CheckoutFacade(InventoryService inventory, PaymentService payment,
+                   NotificationService notify) {
+        this.inventory = inventory;
+        this.payment = payment;
+        this.notify = notify;
+    }
+
+    String checkout(String orderId, long amountVnd) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static CheckoutFacade facadeWith(List<String> log) {
+        return new CheckoutFacade(
+                new InventoryService(log),
+                new PaymentService(log),
+                new NotificationService(log));
+    }
+    public static void main(String[] args) {
+        check("happy path runs reserve charge notify in order", () -> {
+            List<String> log = new ArrayList<>();
+            String result = facadeWith(log).checkout("ORD1", 500_000);
+            eq("OK:ORD1", result);
+            eq(List.of("reserve:ORD1", "charge:ORD1:500000", "notify:ORD1"), log);
+        });
+        check("out of stock stops before payment", () -> {
+            List<String> log = new ArrayList<>();
+            String result = facadeWith(log).checkout("OUT", 100);
+            eq("FAILED:inventory", result);
+            eq(List.of("reserve:OUT"), log);
+        });
+        check("payment failure releases stock and skips notify", () -> {
+            List<String> log = new ArrayList<>();
+            String result = facadeWith(log).checkout("ORD2", 2_000_000);
+            eq("FAILED:payment", result);
+            eq(List.of("reserve:ORD2", "charge:ORD2:2000000", "release:ORD2"), log);
+        });
+        check("non-positive amount rejected before any subsystem call", () -> {
+            List<String> log = new ArrayList<>();
+            try {
+                facadeWith(log).checkout("ORD3", 0);
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
+            eq(List.of(), log);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class InventoryService {
+    private final List<String> log;
+
+    InventoryService(List<String> log) {
+        this.log = log;
+    }
+
+    boolean reserve(String orderId) {
+        log.add("reserve:" + orderId);
+        return !"OUT".equals(orderId);
+    }
+
+    void release(String orderId) {
+        log.add("release:" + orderId);
+    }
+}
+
+class PaymentService {
+    private final List<String> log;
+
+    PaymentService(List<String> log) {
+        this.log = log;
+    }
+
+    boolean charge(String orderId, long amountVnd) {
+        log.add("charge:" + orderId + ":" + amountVnd);
+        return amountVnd <= 1_000_000;
+    }
+}
+
+class NotificationService {
+    private final List<String> log;
+
+    NotificationService(List<String> log) {
+        this.log = log;
+    }
+
+    void send(String orderId) {
+        log.add("notify:" + orderId);
+    }
+}
+
+class CheckoutFacade {
+    private final InventoryService inventory;
+    private final PaymentService payment;
+    private final NotificationService notify;
+
+    CheckoutFacade(InventoryService inventory, PaymentService payment,
+                   NotificationService notify) {
+        this.inventory = inventory;
+        this.payment = payment;
+        this.notify = notify;
+    }
+
+    String checkout(String orderId, long amountVnd) {
+        if (amountVnd <= 0) {
+            throw new IllegalArgumentException("amountVnd must be > 0");
+        }
+        if (!inventory.reserve(orderId)) {
+            return "FAILED:inventory";
+        }
+        if (!payment.charge(orderId, amountVnd)) {
+            inventory.release(orderId);
+            return "FAILED:payment";
+        }
+        notify.send(orderId);
+        return "OK:" + orderId;
+    }
+}`,
+      hints: [
+        'Kiểm tra số tiền ngay đầu method, trước cả bước giữ hàng — đầu vào không hợp lệ không được chạm vào bất kỳ hệ thống con nào.',
+        'Trừ tiền thất bại không phải chỉ return: phải gọi {{release}} để nhả hàng đã giữ ở bước trước, nếu không kho sẽ giữ hàng cho một đơn không bao giờ thành tiền.',
+      ],
+      explain: `Facade ở đây nắm ba tri thức duy nhất: thứ tự reserve → charge → notify, điểm dừng khi từng bước thất bại, và compensation nhả hàng khi trừ tiền hỏng. Client chỉ thấy một lần gọi checkout và một chuỗi kết quả rõ ràng.
+
+Lỗi hay gặp: quên nhả hàng khi thanh toán hỏng (hàng bị giữ treo tới khi hết hạn giữ chỗ), hoặc gửi thông báo trước khi biết trừ tiền thành công. Ngoài đời thật, compensation còn gồm hoàn tiền nếu bước sau trừ tiền hỏng, và thông báo thường được đẩy ra kênh bất đồng bộ thay vì nằm trong luồng checkout.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Facade khác Adapter ở điểm cốt lõi nào?',
+      options: [
+        'Facade tạo operation cấp cao mới che nhiều hệ thống con; Adapter dịch một interface sẵn có sang interface khác cùng mức',
+        'Facade luôn nhanh hơn Adapter',
+        'Adapter chỉ dùng được với thư viện bên thứ ba, Facade thì không',
+        'Hai pattern này giống hệt nhau',
+      ],
+      answer: 0,
+      explain: 'Adapter giúp hai phía không tương thích nói chuyện với nhau ở cùng một operation. Facade nâng mức trừu tượng: một lần gọi checkout thay cho chuỗi giữ hàng, trừ tiền, vận chuyển, thông báo mà client không cần biết bên trong.',
+    },
+    {
+      q: 'Đặt @Transactional lên CheckoutFacade có bảo đảm hoàn tác cả bước trừ tiền ở cổng ngoài khi đặt vận chuyển lỗi không?',
+      options: [
+        'Có, transaction Spring bao phủ mọi hệ thống bên ngoài',
+        'Không, transaction DB chỉ bao phủ ghi trong DB; tiền đã trừ ở cổng ngoài cần compensation nghiệp vụ như hoàn tiền và nhả hàng',
+        'Có, miễn là Facade gọi từ bên ngoài qua proxy',
+        'Không cần nghĩ tới vì vận chuyển không bao giờ lỗi',
+      ],
+      answer: 1,
+      explain: 'Rollback DB chỉ undo được các ghi trong DB đó. Trừ tiền qua cổng ngoài là hành động thật đã xảy ra; khi bước sau hỏng cần thao tác bù trừ nghiệp vụ (hoàn tiền, hủy giữ chỗ) hoặc mô hình saga, chứ không có rollback xuyên hệ thống tự động.',
+    },
+    {
+      q: 'Một Facade chỉ chuyển tiếp từng method xuống subsystem con, không thêm điều phối nào. Đó là tình huống gì?',
+      options: [
+        'Facade mẫu mực, nên áp dụng khắp nơi',
+        'Lớp rỗng gây hại: thêm một bước nhảy khi đọc và debug mà không mang tri thức điều phối nào',
+        'Adapter bị dùng sai',
+        'God object sau này chắc chắn',
+      ],
+      answer: 1,
+      explain: 'Giá trị của Facade nằm ở tri thức điều phối gom về một nơi: thứ tự, điều kiện dừng, bù trừ. Facade chỉ chuyển tiếp một-một là tầng thừa — cũng là dấu hiệu over-engineering đã bàn ở các bài trước.',
+    },
+  ],
+  related: ['patterns-002', 'patterns-006'],
+  tags: ['facade', 'checkout', 'compensation', 'saga'],
+  refs: [
+    { type: 'video', title: 'The Facade Pattern Explained and Implemented in Java | Structural Design Patterns | Geekific', url: 'https://www.youtube.com/watch?v=xWk6jvqyhAQ', note: 'Facade che hệ thống con phức tạp sau một interface đơn giản' },
+    { type: 'doc', title: 'Facade Pattern', url: 'https://refactoring.guru/design-patterns/facade', note: 'cấu trúc GoF và phân biệt với Adapter' },
+  ],
+},
+{
+  id: 'lesson-patterns-015',
+  track: 'patterns',
+  order: 15,
+  title: 'SOLID: refactor một service Spring từ god class thành các trách nhiệm tách bạch, mở để thêm mà đóng để sửa',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Nhận diện được vi phạm của từng nguyên lý S, O, L, I, D trong một service Spring trước khi refactor, kèm triệu chứng cụ thể',
+    'Refactor một service Spring mô phỏng bằng Java thuần: tách trách nhiệm, thay if-else giảm giá bằng policy tiêm qua constructor',
+    'Trình bày được giới hạn của SOLID: không interface hóa mọi thứ, không tách class tới mức một method một file (over-engineering)',
+  ],
+  body: `**Tóm tắt:** SOLID là bộ năm nguyên lý thiết kế hướng đối tượng, mỗi nguyên lý chĩa vào một kiểu thay đổi tốn kém trong tương lai: **S**ingle Responsibility (mỗi class một lý do để thay đổi), **O**pen/Closed (mở để thêm tính năng bằng code mới, đóng để không sửa code cũ đã ổn), **L**iskov Substitution (class con thay được class cha ở mọi nơi mà không phá hợp đồng), **I**nterface Segregation (interface nhỏ theo nhu cầu của client thay vì interface béo), **D**ependency Inversion (phụ thuộc vào trừu tượng tự định nghĩa, chi tiết kỹ thuật ở rìa mới lớp dưới). Bài này refactor một service Spring điển hình: thuần Java như mô phỏng cơ chế Spring tiêm phụ thuộc qua constructor, vì nguyên lý không phụ thuộc vào framework nào.
+
+### Trước: một service ôm cả hệ thống
+
+~~~java
+@Service
+class OrderService {                      // god class: ai cũng phải mở file này
+    private final JdbcTemplate jdbc;      // ghi DB bằng SQL tay ngay trong service
+    private final RestTemplate rest;      // gọi cổng thanh toán bằng URL cứng
+
+    @Transactional
+    public Receipt place(OrderRequest req) {
+        // 1) validate tay: kiểm tra từng field ở đây
+        if (req.items().isEmpty()) throw new IllegalArgumentException("empty");
+        // 2) tính tiền bằng if-else theo loại khách — thêm loại VIP phải sửa hàm này
+        long total;
+        if (req.customerType().equals("VIP")) total = subtotal * 90 / 100;
+        else if (req.customerType().equals("STAFF")) total = subtotal * 50 / 100;
+        else total = subtotal;
+        // 3) ghi DB, 4) trừ tiền qua URL cứng trong chuỗi,
+        // 5) gửi email xác nhận, 6) ghi dòng log định dạng tay
+        // ...
+        return receipt;
+    }
+}
+~~~
+
+Đọc đoạn này, hãy tự hỏi "mai thay đổi gì thì phải mở file này?": đổi cách tính giảm giá, đổi cổng thanh toán, đổi khuôn email, đổi cách ghi DB — **bốn lý do thay đổi khác nhau cùng chui vào một class**, đó là vi phạm nguyên lý đầu tiên và là gốc của các vi phạm còn lại.
+
+### S — Single Responsibility: một class, một lý do thay đổi
+
+**Định nghĩa dễ hiểu:** một class chỉ nên có một **trách nhiệm** (responsibility: một mảng việc thay đổi vì cùng một nguyên nhân). {{OrderService}} ở trên thay đổi vì bốn nguyên nhân độc lập, nên sửa một mảng dễ chạm nhầm mảng khác và test một mảng phải dựng cả bốn mảng còn lại.
+
+Refactor: tách thành {{OrderValidator}} (kiểm tra đầu vào), {{PricingService}} (tính tiền), {{OrderRepository}} (ghi/đọc đơn, interface do chính domain định nghĩa), {{PaymentPort}} (cổng thanh toán ở rìa hệ thống), {{NotificationService}} (gửi mail). {{OrderService}} chỉ còn điều phối chuỗi đặt đơn — vẫn là orchestration (điều phối nhiều bước theo thứ tự), nhưng không tự làm từng việc.
+
+Cảnh báo người mới hay mắc: SRP không có nghĩa "một method một class" hay "class không được quá 50 dòng một cách giáo điều". Tiêu chuẩn là **số lý do thay đổi**, không phải độ dài. Một class 300 dòng cùng một trách nhiệm vẫn tốt hơn năm class 60 dòng quay vòng gọi nhau cho một việc.
+
+### O — Open/Closed: thêm loại khách mới không sửa hàm tính tiền
+
+**Định nghĩa dễ hiểu:** code đã chạy ổn nên **đóng** với sửa đổi, nhưng **mở** với mở rộng bằng code mới. Hàm if-else tính tiền vi phạm ngay: thêm loại khách "đối tác chiến lược" là sửa hàm trung tâm và phải test lại mọi loại khách cũ.
+
+~~~flow
+title: Sau refactor — policy giảm giá thay vì if-else
+dir: TB
+svc[OrderService điều phối] -> val[OrderValidator]
+svc -> price[PricingService]
+price -> pol[DiscountPolicy interface]
+pol -> vip[VipDiscountPolicy]
+pol -> staff[StaffDiscountPolicy]
+svc -> repo[(OrderRepository)]
+svc -> pay[PaymentPort]
+~~~
+
+~~~seq
+title: Đặt đơn sau refactor (thu gọn)
+actors: Controller | OrderService | Pricing | Payment
+Controller -> OrderService: place(req)
+OrderService -> Pricing: priceOf(req)
+Pricing --> OrderService: tổng đã giảm giá
+OrderService -> Payment: charge(tổng)
+Payment --> OrderService: đã thanh toán
+OrderService --> Controller: Receipt
+~~~
+
+Refactor bằng cách đã học ở bài Strategy và Factory Method: trích interface {{DiscountPolicy}}, mỗi loại khách một class, {{PricingService}} nhận đúng policy qua constructor. Thêm loại khách mới = thêm một class + khai báo chọn policy ở cấu hình, hàm tính tiền không bị đụng. Trong Spring, nhiều policy thì tiêm {{Map<String, DiscountPolicy>}} — Spring khóa map theo tên bean nên đặt tên bean theo loại khách — và chọn theo khóa đó; thêm policy là thêm một bean.
+
+### L — Liskov Substitution: thay thế mà không phá hợp đồng
+
+**Định nghĩa dễ hiểu:** mọi chỗ đang dùng class cha/interface phải dùng được class con thay thế mà **không bất ngờ** — không thêm điều kiện tiên quyết mới, không yếu đi lời hứa đầu ra. Ví dụ vỡ LSP hay gặp: interface {{PaymentGateway}} hứa {{refund(...)}} ai cũng làm được, nhưng bản cài {{CashOnDemandGateway}} ném {{UnsupportedOperationException}} cho refund. Code checkout giả định trừ tiền xong luôn hoàn được khi bước sau hỏng — đến lúc cần hoàn thật thì sập đúng lúc khẩn cấp. Cách chữa đúng là tách khả năng: chỉ bản nào hoàn được thật mới cài thêm interface {{RefundableGateway}} (đây đồng thời là bài học chữ I bên dưới).
+
+Ví dụ kinh điển trong JDK: {{java.util.Stack}} kế thừa {{Vector}} khiến một ngăn xếp "là một" vector với đủ method chèn giữa mảng — hợp đồng bị phình, người dùng Stack thấy thừa và lạm dụng được. LSP và composition ở bài trước cùng chĩa vào cùng một bài học: kế thừa để tái sử dụng code giữa hai khái niệm không phải quan hệ là-một là nợ kỹ thuật.
+
+### I — Interface Segregation: interface nhỏ theo client, không béo theo nhà cung cấp
+
+**Định nghĩa dễ hiểu:** client không nên bị buộc phụ thuộc method mình không dùng. Interface béo một nhà nhiều nghề — ví dụ {{Worker}} gồm {{work()}}, {{eat()}}, {{attendMeeting()}} — ép {{RobotWorker}} cài method ăn bằng cách ném lỗi hoặc làm rỗng. Trong service Spring, dấu hiệu của vi phạm này rất thực tế: một interface {{OrderOperations}} hai mươi method khiến mỗi test phải cài đặt giả (fake/mock: bản giả lập cho test) hai mươi method trong đó mười lăm method không chạy tới.
+
+Refactor: tách interface theo **vai trò của client** — {{OrderReader}} cho bên tra cứu chỉ gồm method đọc, {{OrderWriter}} cho bên đặt đơn, {{Refunder}} chỉ cho bên được phép hoàn tiền. Mỗi client chỉ thấy phần mình dùng; fake cho test nhỏ gọn theo đúng phần đó.
+
+### D — Dependency Inversion: nghiệp vụ phụ thuộc trừu tượng của chính nó
+
+**Định nghĩa dễ hiểu:** tầng nghiệp vụ (cao) không nên phụ thuộc chi tiết kỹ thuật cụ thể (thấp) như {{JdbcTemplate}} hay URL cổng thanh toán cứng trong chuỗi. Cả hai cùng phụ thuộc vào một **trừu tượng** (abstraction: hợp đồng khái niệm, ở đây là interface do tầng nghiệp vụ tự định nghĩa quanh nhu cầu của chính nó): {{OrderRepository}} và {{PaymentPort}}. Chi tiết kỹ thuật thành bản cài đặt nằm ở rìa hệ thống và được tiêm vào qua constructor — đúng cơ chế Spring đang dùng hằng ngày.
+
+~~~java
+@Service
+class OrderService {                        // tầng cao: chỉ biết trừu tượng
+    private final OrderRepository orders;   // interface domain tự định nghĩa
+    private final PaymentPort payments;     // cổng ngoài ở rìa, tiêm vào
+    private final PricingService pricing;
+
+    OrderService(OrderRepository orders, PaymentPort payments,
+                 PricingService pricing) {  // constructor injection: test tiêm fake dễ
+        this.orders = orders;
+        this.payments = payments;
+        this.pricing = pricing;
+    }
+}
+~~~
+
+| Nguyên lý | Triệu chứng vi phạm trong service | Mẹo refactor cụ thể |
+|---|---|---|
+| S | Một class sửa vì nhiều nguyên nhân khác nhau | Tách theo lý do thay đổi: validate, tính tiền, lưu, thông báo |
+| O | Thêm loại mới phải sửa if-else trung tâm | Strategy/policy + registry Map, thêm class mới |
+| L | Class con ném lỗi "không hỗ trợ" cho method cha hứa có | Tách capability, không hứa điều không làm được |
+| I | Interface béo, fake phải cài nhiều method không dùng | Tách interface theo vai trò client |
+| D | Service new thẳng chi tiết hoặc chứa URL cứng/SQL tay | Interface do domain định nghĩa, tiêm qua constructor |
+
+### Khi nào KHÔNG nên gò theo SOLID
+
+SOLID là la bàn giảm chi phí thay đổi, không phải luật cấm. Ba giới hạn phải nói thẳng trong phỏng vấn:
+
+- **Interface cho một hiện thực duy nhất** không có kế hoạch thay đổi: nếu {{OrderRepository}} mãi chỉ có một bản cài JDBC và không bao giờ test bằng fake hay đổi công nghệ, interface đó chỉ thêm một lớp nhảy qua lại khi đọc code. DIP đáng giá khi có seam (điểm nối: chỗ thay thế được để test/đổi) thật cần dùng.
+- **Tách class theo SRP cực đoan** tạo rừng file một-method, điều hướng code còn mệt hơn god class ban đầu. Thuốc giải là tiêu chuẩn "lý do thay đổi" ở chữ S, không phải đếm dòng.
+- **Chưa biết chỗ nào sẽ thay đổi**: nguyên tắc YAGNI (You Aren't Gonna Need It: chưa cần thì đừng làm trước) nhắc rằng trừu tượng hóa chạy trước nhu cầu thật là đánh cược; hãy chờ dấu hiệu lặp lại lần hai, lần ba rồi mới trích policy/interface (quy tắc ba lần nhắc ở bài over-engineering).
+
+### Bẫy production hay gặp
+
+- **Refactor SOLID giữa chừng rồi bỏ dở**: nửa vời là trạng thái tệ nhất — if-else cũ vẫn còn một nửa, policy mới đắp thêm một nửa; lần sửa sau không ai biết đường nào là chính. Refactor theo lát cắt dọc từng use case, chuyển hẳn rồi xóa đường cũ.
+- **Policy bean singleton giữ state theo request**: quay lại bẫy đã học ở bài Singleton và Strategy — policy là bean dùng chung phải stateless, state của từng đơn nằm trong tham số.
+- **Đảo ngược phụ thuộc sai hướng**: interface để trong package của tầng kỹ thuật thay vì của domain khiến domain phụ thuộc ngược lại hạ tầng; hướng phụ thuộc luôn phải trỏ vào nghiệp vụ.
+- Ví dụ đời thực: hàm tính tiền if-else của một sàn thương mại điện tử từng phải sửa bảy lần trong một quý mỗi khi thêm chương trình khách hàng, hai lần gây sai tiền phải hoàn lại cho khách. Sau khi trích {{DiscountPolicy}} và registry theo loại khách, lần thêm chương trình thứ năm chỉ thêm một bean trong một pull request nhỏ, không động tới mã tính tiền đã có test bao phủ; thời gian tính tiền trung bình được đo lại qua bộ test hồi quy bộ cũ và không đổi kết quả trên dữ liệu lịch sử.
+
+### Liên hệ phỏng vấn
+
+Trả lời mẫu (khoảng 90 giây): "SOLID là năm nguyên lý giảm chi phí thay đổi. Tôi hay bắt đầu từ triệu chứng: một OrderService vừa validate, vừa tính tiền bằng if-else, vừa ghi SQL tay vừa gọi URL thanh toán cứng — vi phạm cả SRP lẫn DIP. Refactor của tôi: tách validator, pricing, repository và cổng thanh toán thành các vai trò riêng; biến nhánh giảm giá thành các DiscountPolicy được tiêm vào, thêm loại khách mới chỉ thêm bean; tách interface theo vai trò client để test không phải cài fake cho hai mươi method; và giữ mọi bản cài đặt thay thế được cho nhau thật sự ở các capability như refund. Tôi cũng nói rõ giới hạn: không interface hóa mọi thứ và không tách tới mức over-engineering, trừu tượng chỉ đáng khi có thay đổi hoặc seam test thật."
+
+> Senior tip: khi được hỏi "bạn áp dụng SOLID ở đâu trong dự án", đừng liệt kê năm định nghĩa — hãy kể một lần thay đổi cụ thể từng tốn bao nhiêu chỗ sửa trước refactor và bao nhiêu sau đó. Con số chỗ sửa mới là bằng chứng của nguyên lý.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi tiếp: mỗi nguyên lý cho một ví dụ vi phạm trong code của chính bạn; O khác S ở điểm nào; khi nào một interface duy nhất một hiện thực trở thành over-engineering; DIP khác đơn giản là tiêm phụ thuộc (DI) ở chỗ nào; LSP vỡ trong ví dụ payment gateway xử lý thế nào.`,
+  exercises: [
+    {
+      title: 'Refactor CheckoutService theo OCP và DIP bằng Java thuần',
+      prompt: `Mô hình sau refactor đã được dựng khung: interface {{DiscountPolicy}} với {{discount(long amount)}} trả về số tiền được giảm, class {{PercentageDiscount}} là một policy tính giảm theo phần trăm có trần giảm tối đa, interface {{PaymentGateway}} với {{charge(long amount)}}. {{CheckoutService}} nhận cả hai qua constructor.
+
+Hãy cài đặt: (1) {{PercentageDiscount(percent, cap)}} — giảm {{amount * percent / 100}} nhưng không vượt {{cap}}, ném {{IllegalArgumentException}} nếu percent ngoài khoảng 0..100 hoặc cap âm; (2) {{CheckoutService}} — ném {{IllegalArgumentException}} khi số tiền không dương, tính số phải trả bằng trừ giảm giá, gọi cổng thanh toán đúng một lần với số phải trả, trả về "PAID:" + payable khi cổng chấp nhận và "REJECTED:" + payable khi bị từ chối. Đừng sửa các interface đã cho.`,
+      starter: `interface DiscountPolicy {
+    long discount(long amount);
+}
+
+class PercentageDiscount implements DiscountPolicy {
+    private final int percent;
+    private final long cap;
+
+    PercentageDiscount(int percent, long cap) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    public long discount(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+
+interface PaymentGateway {
+    boolean charge(long amount);
+}
+
+class CheckoutService {
+    private final DiscountPolicy discount;
+    private final PaymentGateway gateway;
+
+    CheckoutService(DiscountPolicy discount, PaymentGateway gateway) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String checkout(long amount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static class FakeGateway implements PaymentGateway {
+        boolean accept = true;
+        long charged = -1;
+        int calls = 0;
+        public boolean charge(long amount) {
+            calls++;
+            charged = amount;
+            return accept;
+        }
+    }
+    public static void main(String[] args) {
+        check("ten percent discount without hitting cap", () -> {
+            FakeGateway gw = new FakeGateway();
+            CheckoutService svc = new CheckoutService(new PercentageDiscount(10, 999_999), gw);
+            eq("PAID:90000", svc.checkout(100_000));
+            eq(90_000L, gw.charged);
+            eq(1, gw.calls);
+        });
+        check("discount is capped at maximum", () -> {
+            FakeGateway gw = new FakeGateway();
+            CheckoutService svc = new CheckoutService(new PercentageDiscount(20, 5_000), gw);
+            eq("PAID:95000", svc.checkout(100_000));
+            eq(95_000L, gw.charged);
+        });
+        check("rejected payment reports payable amount", () -> {
+            FakeGateway gw = new FakeGateway();
+            gw.accept = false;
+            CheckoutService svc = new CheckoutService(new PercentageDiscount(10, 999_999), gw);
+            eq("REJECTED:90000", svc.checkout(100_000));
+        });
+        check("zero discount policy leaves price unchanged", () -> {
+            FakeGateway gw = new FakeGateway();
+            CheckoutService svc = new CheckoutService(new PercentageDiscount(0, 0), gw);
+            eq("PAID:50000", svc.checkout(50_000));
+        });
+        check("non-positive amount rejected before charging", () -> {
+            FakeGateway gw = new FakeGateway();
+            CheckoutService svc = new CheckoutService(new PercentageDiscount(10, 1000), gw);
+            try {
+                svc.checkout(0);
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
+            eq(0, gw.calls);
+        });
+        check("invalid percent rejected at construction", () -> {
+            try {
+                new PercentageDiscount(150, 1000);
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `interface DiscountPolicy {
+    long discount(long amount);
+}
+
+class PercentageDiscount implements DiscountPolicy {
+    private final int percent;
+    private final long cap;
+
+    PercentageDiscount(int percent, long cap) {
+        if (percent < 0 || percent > 100) {
+            throw new IllegalArgumentException("percent must be within 0..100");
+        }
+        if (cap < 0) {
+            throw new IllegalArgumentException("cap must not be negative");
+        }
+        this.percent = percent;
+        this.cap = cap;
+    }
+
+    public long discount(long amount) {
+        long computed = amount * percent / 100;
+        return Math.min(computed, cap);
+    }
+}
+
+interface PaymentGateway {
+    boolean charge(long amount);
+}
+
+class CheckoutService {
+    private final DiscountPolicy discount;
+    private final PaymentGateway gateway;
+
+    CheckoutService(DiscountPolicy discount, PaymentGateway gateway) {
+        this.discount = discount;
+        this.gateway = gateway;
+    }
+
+    String checkout(long amount) {
+        if (amount <= 0) {
+            throw new IllegalArgumentException("amount must be > 0");
+        }
+        long payable = amount - discount.discount(amount);
+        return gateway.charge(payable) ? "PAID:" + payable : "REJECTED:" + payable;
+    }
+}`,
+      hints: [
+        'Giảm giá tính bằng số nguyên: {{amount * percent / 100}} rồi lấy giá trị nhỏ hơn trong kết quả đó và {{cap}} bằng {{Math.min}}.',
+        '{{CheckoutService}} không biết policy cụ thể nào đang được tiêm — đó chính là DIP: đổi phần trăm hay đổi cả thuật toán giảm giá chỉ bằng cách tiêm policy khác vào constructor.',
+      ],
+      explain: `Bài tập chạm đúng hai nguyên lý: OCP vì thêm loại giảm giá mới chỉ cần một DiscountPolicy mới được tiêm vào, không sửa CheckoutService; DIP vì CheckoutService phụ thuộc hai interface DiscountPolicy và PaymentGateway chứ không phụ thuộc class cụ thể hay cổng thật, nên test tiêm được FakeGateway ghi lại số tiền đã trừ.
+
+Lỗi hay gặp: tính giảm giá xong quên trần cap, hoặc để CheckoutService tự new PercentageDiscount bên trong constructor — vừa phá DIP vừa khiến test không thay được policy. Lưu ý phần số nguyên: thứ tự nhân-chia giữ độ chính xác tốt hơn chia trước nhân sau, và tiền tệ thật cần kiểu tiền có quy mô rõ ràng thay vì long thô.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Triệu chứng rõ nhất của vi phạm Single Responsibility trong OrderService là gì?',
+      options: [
+        'Class có hơn 100 dòng',
+        'Class thay đổi vì nhiều nguyên nhân độc lập: đổi luật validate, cách tính tiền, cách ghi DB và khuôn email đều phải mở cùng một file',
+        'Class dùng constructor injection',
+        'Class có nhiều method public',
+      ],
+      answer: 1,
+      explain: 'SRP đo bằng số lý do thay đổi, không đo bằng số dòng. Một class ôm validate, tính tiền, lưu trữ và thông báo sẽ thay đổi vì bốn nguyên nhân khác nhau, và mỗi lần sửa một mảng có nguy cơ chạm nhầm mảng khác.',
+    },
+    {
+      q: 'Bản cài PaymentGateway ném UnsupportedOperationException cho refund() dù interface hứa refund được. Đây là vi phạm nguyên lý nào và chữa thế nào?',
+      options: [
+        'SRP; tách class thành hai file',
+        'Liskov Substitution; tách capability RefundableGateway riêng để chỉ bản nào hoàn được thật mới cài interface đó',
+        'OCP; thêm if-else trong checkout',
+        'DIP; đổi tên interface',
+      ],
+      answer: 1,
+      explain: 'Class con thay thế phá hợp đồng của cha khi method được hứa lại không dùng được — đúng định nghĩa vỡ LSP. Chữa bằng tách interface theo khả năng thật (ISP đi kèm): contract nào quảng bá refund thì mọi bản cài phải refund được.',
+    },
+    {
+      q: 'Câu nào đúng về giới hạn của SOLID?',
+      options: [
+        'Mọi class đều phải có interface riêng ngay từ đầu',
+        'Interface cho một hiện thực duy nhất không bao giờ thay đổi có thể là over-engineering; trừu tượng đáng giá khi có thay đổi thật hoặc seam để test',
+        'SOLID cấm dùng if-else trong mọi trường hợp',
+        'SOLID chỉ áp dụng được trong Spring',
+      ],
+      answer: 1,
+      explain: 'SOLID là la bàn giảm chi phí thay đổi, không phải giáo điều. Interface thừa, tách SRP cực đoan tới một method một file đều là over-engineering; hãy chờ dấu hiệu thay đổi lặp lại rồi mới trích trừu tượng.',
+    },
+  ],
+  related: ['patterns-003', 'patterns-001', 'patterns-006'],
+  tags: ['solid', 'srp', 'open-closed', 'dependency-inversion'],
+  refs: [
+    { type: 'video', title: 'SOLID Design Principles with Java Examples | Clean Code and Best Practices | Geekific', url: 'https://www.youtube.com/watch?v=HoA6aZPR5K0', note: 'ví dụ Java cho từng nguyên lý SOLID, gồm OCP và DIP' },
+    { type: 'doc', title: 'Dive Into Design Patterns book', url: 'https://refactoring.guru/design-patterns/book', note: 'các chương SOLID Principles trong sách, kèm ví dụ vi phạm và sửa' },
+  ],
+},
 );
