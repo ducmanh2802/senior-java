@@ -1130,12 +1130,16 @@ OTEL_TRACES_SAMPLER_ARG: "0.1"
 3. testSecret: thử đăng nhập bằng bản AWSPENDING.
 4. finishSecret: chuyển AWSCURRENT sang bản mới, bản cũ thành AWSPREVIOUS. Vì sao app cache lâu bị lỗi: với chiến lược single user, mật khẩu cũ mất hiệu lực ngay ở bước 2; chiến lược alternating users giữ user cũ dùng được tới lần xoay sau.
 
-~~~text
-Mã hoá:  App --GenerateDataKey--> KMS
-         App <-- DK rõ + DK mã hoá --
-         ciphertext = AES-GCM(data, DK rõ); xoá DK rõ
-         Lưu: [DK mã hoá | ciphertext]
-Giải mã: App --Decrypt(DK mã hoá)--> KMS --> DK rõ --> giải mã cục bộ
+~~~seq
+title: Envelope encryption với KMS
+actors: App | KMS
+App -> KMS: GenerateDataKey theo KMS key
+KMS --> App: data key rõ và data key đã mã hoá
+App -> App: AES-GCM mã hoá dữ liệu, rồi xoá data key rõ
+note App: Lưu cạnh nhau data key đã mã hoá và ciphertext
+App -> KMS: Decrypt(data key đã mã hoá)
+KMS --> App: data key dạng rõ
+App -> App: Giải mã cục bộ, rồi xoá data key rõ
 ~~~
 
 ### So sánh
@@ -1318,12 +1322,23 @@ Infrastructure as Code giống bản vẽ thiết kế nhà: thay vì bảo th�
 5. Release bằng rolling, blue/green hoặc canary; alarm (5xx, p99) theo dõi trong cửa sổ quan sát.
 6. Alarm vượt ngưỡng thì rollback tự động về image SHA trước đó.
 
-~~~text
-PR ──> build + test + plan/diff + scan ──> review
-merge ──> image orders:3f9c2a1 ──> ECR ──> dev ──> staging ──[approve]──> prod
-                                                                canary 10% 10 phút
-                                                                5xx > 1%? -> rollback
-State Terraform tách: network/prod | data/prod | app/prod | ... (mỗi cái một file state)
+~~~flow
+title: CI/CD từ PR tới production
+dir: TB
+pr[Pull request] -> build[Build, test, IaC scan]
+build -> plan[terraform plan / cdk diff]
+stateT[State Terraform tách theo lớp] -> plan: mỗi lớp một state
+plan -> review{Review xem thay đổi?}
+review -> merge[Merge vào main]: duyệt
+merge -> image[Build image, tag theo SHA]
+image -> ecr[(ECR)]
+ecr -> dev[Deploy dev, chạy test tích hợp]
+dev -> staging[Deploy staging tự động]
+staging -> approve{Phê duyệt production?}
+approve -> prod[Deploy production tăng dần]: duyệt
+prod -> canary{Canary 10%, quan sát 10 phút?}
+canary -> rollback[Rollback về image SHA trước]: 5xx > 1% trong cửa sổ quan sát
+canary -> full[Chạy đủ 100%]: ổn định
 ~~~
 
 ### So sánh
@@ -1497,14 +1512,17 @@ API Gateway giống quầy lễ tân của toà nhà, Lambda giống nhân viên
 4. Nếu sau 29 giây chưa có response, API Gateway trả 504 nhưng Lambda **vẫn chạy tiếp** tới khi xong hoặc tới timeout của hàm.
 5. Client thấy 504 và thường bấm lại, tạo request thứ hai. Vì sao cần idempotency key: lần đầu có thể đã thành công.
 
-~~~text
-Client --POST--> API GW --invoke--> Lambda (1 request / environment)
-                   |                    |
-         29 s: 504 về client        vẫn chạy tới 40 s, trừ tiền xong
-Client retry ----> lần 2: thiếu idempotency key = trừ tiền 2 lần
-
-1.000 request đồng thời -> 1.000 environment -> tới 1.000 connection RDS
-RDS PostgreSQL db.t4g.medium (4 GB): max_connections mặc định ~400 -> cạn connection
+~~~seq
+title: Timeout 29 giây và lần retry trùng tiền
+actors: Client | API Gateway | Lambda | RDS
+Client -> API Gateway: POST /payments
+API Gateway -> Lambda: invoke đồng bộ hàm
+Lambda -> Lambda: xử lý chậm hơn 29 giây
+API Gateway --> Client: 504, Lambda vẫn chạy và tính tiền
+Client -> API Gateway: retry mà thiếu idempotency key
+API Gateway -> Lambda: invoke lần 2, có thể trừ tiền trùng
+Lambda -> RDS: mở connection mới cho mỗi environment
+note Lambda..RDS: 1000 request tới 1000 env, vượt khoảng 400 connection
 ~~~
 
 ### Timeout: chuyện gì xảy ra khi vượt 29 giây
@@ -1602,16 +1620,21 @@ Quy trình mở tài khoản giống hồ sơ đi qua nhiều phòng ban: phòng
 5. Chuyên viên duyệt trên màn hình nội bộ, backend gọi {{SendTaskSuccess}} với token; execution chạy tiếp.
 6. Bước OpenAccount gọi core banking với idempotency key; thất bại vĩnh viễn thì chạy compensation.
 
-~~~text
-[Start] -> eKYC --retry--> Scoring --ScoreRejected--> NotifyRejected -> [End]
-                              |
-                              v
-                       ManualReview (task token, chờ tối đa 3 ngày)
-                              | SendTaskSuccess          | timeout
-                              v                          v
-                       OpenAccount --lỗi--> Compensate -> NotifyFailed
-                              |
-                            [End]
+~~~flow
+title: Step Functions mở tài khoản
+dir: TB
+start((Start)) -> ekyc[eKYC]
+ekyc -> scoring[Scoring]
+ekyc -> retryb[Retry backoff 2, 4, 8 giây]: lỗi tạm thời
+retryb -> ekyc: thử lại
+scoring -> rejected[NotifyRejected]: ScoreRejected
+scoring -> manual[ManualReview chờ tối đa 3 ngày]: đạt điểm
+manual -> open[OpenAccount]: SendTaskSuccess
+manual -> failed[NotifyFailed]: timeout
+open -> compensate[Compensate]: lỗi vĩnh viễn
+compensate -> failed
+rejected -> endR((End))
+open -> endO((End)): thành công
 ~~~
 
 ### Step Functions làm gì thay bạn
@@ -2029,13 +2052,17 @@ Shared responsibility giống thuê căn hộ trong toà nhà có bảo vệ: ch
 4. Khi cần gửi sang cổng thanh toán, chỉ vault (hoặc service trong CDE) gọi KMS Decrypt để lấy PAN và gửi đi qua PrivateLink/TLS.
 5. Mọi lời gọi KMS và truy cập S3 trong CDE được CloudTrail ghi vào account log-archive có Object Lock; EventBridge cảnh báo ngay khi key policy bị sửa hoặc trail bị tắt.
 
-~~~text
-Browser --PAN--> [ token vault | account CDE ] --token tok_8f2c...--> order-service
-                        |  KMS Decrypt (chỉ role vault)               (ngoài CDE)
-                        v
-                 Cổng thanh toán (TLS)
-CloudTrail (mọi account) --> log-archive: S3 Object Lock + digest
-Phạm vi kiểm toán: 40 service -> 3 service (vault, payment gateway adapter, log)
+~~~flow
+title: Tokenization thu hẹp phạm vi dữ liệu thẻ
+dir: TB
+browser((Browser)) -> vault[Token vault trong account CDE]: PAN qua TLS
+vault -> order[order-service ngoài CDE]: token, không PAN
+vault -> kms[(KMS key riêng)]: Decrypt, chỉ role vault
+vault -> gateway[Cổng thanh toán]: PAN qua TLS / PrivateLink
+vault -> trail[CloudTrail mọi account]: ghi log truy cập
+trail -> logarch[(S3 log-archive Object Lock)]: Object Lock + digest
+vault -> scope[Phạm vi kiểm toán: 40 tới 3 service]: token hoá thu hẹp
+group Account CDE: vault, kms
 ~~~
 
 ### Shared responsibility trong thực tế
@@ -2130,18 +2157,16 @@ Hãy hình dung **region** là một thành phố, **AZ** là các toà nhà tro
 5. Task gọi **RDS primary**. Nếu primary ở AZ khác trong cùng region, độ trễ thêm khoảng 0,5–2 ms mỗi round-trip; nhân với 20 query N+1 là 10–40 ms — đủ thấy trong p99.
 6. Task ghi **S3**: bucket thuộc một region. Ghi từ region khác vừa chậm hơn vừa bị tính phí data transfer ra ngoài region.
 
-~~~text
-Hà Nội (user)
-   | DNS (Route 53 alias -> CloudFront) -> IP edge gần nhất
-   v
-CloudFront edge HN --- cache hit --> trả luôn
-   | cache miss (TLS, ~30-50 ms)
-   v
-ALB ap-southeast-1 (AZ-a + AZ-b)  [public subnet]
-   | forward theo path /api/*
-   v
-ECS task (private subnet, AZ-a) --(5)--> RDS primary (AZ-b, cùng region)
-   |--(6)--> S3 bucket ap-southeast-1
+~~~flow
+title: Request từ Hà Nội qua Singapore
+dir: TB
+user((Người dùng Hà Nội)) -> cf[CloudFront edge gần nhất]: Route 53 alias tới edge
+cf -> hit{Cache hit?}
+hit -> resp[Trả cache ngay]: có
+hit -> alb[ALB ap-southeast-1, 2 AZ]: cache miss, TLS 30-50 ms
+alb -> ecs[ECS task AZ-a, private subnet]: forward /api/*
+ecs -> rds[(RDS primary AZ-b)]: thêm 0,5-2 ms mỗi lượt
+ecs -> s3[(S3 bucket ap-southeast-1)]: cùng region
 ~~~
 
 ### Dịch vụ nào global, dịch vụ nào regional
@@ -2332,14 +2357,18 @@ Hãy coi ECS như một **công ty cho thuê nhân viên thời vụ**. **ECR** 
 5. **Rolling update**: đổi revision → ECS chạy task mới, đợi target group báo healthy, rồi mới dừng task cũ. Với {{minimumHealthyPercent=100}} và {{maximumPercent=200}}, số task phục vụ không bao giờ giảm dưới mức mong muốn.
 6. **Circuit breaker**: nếu task mới cứ crash hoặc fail health check lặp đi lặp lại, ECS đánh dấu deployment FAILED và với {{rollback: true}} tự triển khai lại revision cũ đã chạy tốt.
 
-~~~text
-CI ──push──► ECR (orders-api:3f9c2a1)
-                    │ task def orders-api:12
-                    ▼
-ALB :443 ──/api/*──► target group (type ip, health /actuator/health/readiness)
-                    ├── task 10.0.11.23 (AZ-a, private subnet)
-                    └── task 10.0.12.41 (AZ-b, private subnet)
-                         │ log → CloudWatch Logs /ecs/orders-api
+~~~flow
+title: Đưa Spring Boot lên ECS Fargate sau ALB
+dir: TB
+ci[CI] -> ecr[(ECR)]: push image theo SHA
+ecr -> taskdef[Task definition orders-api:12]
+taskdef -> svc[ECS service Fargate]: khai báo revision mới
+svc -> tg[Target group type ip]: đăng ký task healthy
+alb[ALB listener 443] -> tg: đường /api/*
+tg -> taskA[Task 10.0.11.23, AZ-a]: task ở AZ-a
+tg -> taskB[Task 10.0.12.41, AZ-b]: task ở AZ-b
+taskA -> logs[(CloudWatch /ecs/orders-api)]: ghi log
+taskB -> logs: ghi log
 ~~~
 
 ### Đoạn task definition quan trọng
@@ -2422,11 +2451,17 @@ DNS là **danh bạ điện thoại** của Internet: đổi tên ({{api.shop.vn
 5. **Kiểm tra** bằng {{dig api.shop.vn}} và {{curl -v https://api.shop.vn/actuator/health}}: xem IP trả về và tên trên cert.
 6. **Gia hạn**: ACM tự gia hạn cert DNS-validated trước khi hết hạn, miễn là CNAME validation vẫn còn và cert đang gắn với tài nguyên.
 
-~~~text
-Trình duyệt ─ hỏi api.shop.vn ─► resolver ISP ─► NS .vn ─► NS Route 53 (zone shop.vn)
-                                                           │ alias A → ALB (IP hiện tại)
-Trình duyệt ─ TLS (SNI: api.shop.vn) ─► ALB :443  cert ACM CN=api.shop.vn
-                                         └─► target group → task Spring Boot :8080 (HTTP nội bộ)
+~~~seq
+title: DNS và TLS cho api.shop.vn sau ALB
+actors: Browser | Resolver ISP | NS .vn | Route 53 | ALB | ECS task
+Browser -> Resolver ISP: Hỏi api.shop.vn ở đâu?
+Resolver ISP -> NS .vn: Hỏi NS của zone shop.vn
+NS .vn --> Resolver ISP: Trỏ tới NS của Route 53
+Resolver ISP -> Route 53: Hỏi bản ghi api.shop.vn
+Route 53 --> Resolver ISP: Alias A tới ALB hiện tại
+Resolver ISP --> Browser: Địa chỉ IP của ALB
+Browser -> ALB: TLS SNI api.shop.vn, cert ACM cùng tên
+ALB -> ECS task: HTTP nội bộ cổng 8080
 ~~~
 
 ### Alias hay CNAME
@@ -2492,13 +2527,15 @@ Automated backup giống **camera an ninh quay liên tục**: mỗi ngày có m�
 5. **Kiểm tra**: đếm dòng, so tổng tiền, đối soát với bảng liên quan (order_items, payments).
 6. **Dọn dẹp**: xoá instance tạm (tính tiền theo giờ), viết postmortem, bổ sung rào chắn.
 
-~~~text
-00:30          backup window: snapshot hằng ngày
-00:30 ... 14:05 transaction log liên tục ───────────────►
-                                   14:05:12 DELETE orders (sự cố)
-PITR = snapshot 00:30 + tua log tới 14:05:00
-     → instance MỚI "orders-restore" (endpoint khác)
-     → chép 120.000 dòng orders về production
+~~~flow
+title: Khôi phục bằng PITR sau DELETE nhầm
+dir: TB
+snap[Snapshot 00:30 hằng ngày] -> pitr[Khôi phục PITR tới 14:05:00]
+logt[Transaction log liên tục 00:30-14:05] -> pitr: tua tới mốc an toàn
+del[DELETE lúc 14:05:12 xoá 120.000 dòng] -> pitr: chọn mốc ngay trước lệnh này
+pitr -> newinst[(Instance orders-restore)]: tạo mới, không đè production
+newinst -> copy[Chép đúng 120.000 dòng orders]: lấy dữ liệu bảng orders
+copy -> prod[(RDS production)]: chèn dòng còn thiếu
 ~~~
 
 ### So sánh các cách khôi phục
@@ -2559,11 +2596,23 @@ SQS giống **băng chuyền phát thư**: Lambda bốc một xấp 10 lá, đ�
 5. Message lỗi được nhận lại; mỗi lần nhận tăng {{ApproximateReceiveCount}}. Vượt {{maxReceiveCount}} (ví dụ 5) → SQS chuyển sang DLQ.
 6. Vì sao visibility timeout phải ≥ 6 lần timeout function: ESM có thể retry gọi function khi bị throttle; nếu message hiện lại trong lúc lần xử lý đầu chưa xong thì hai function cùng xử lý một message.
 
-~~~text
-Batch: m1 m2 m3 m4 m5 m6 m7 m8 m9 m10   (m7 lỗi: email không hợp lệ)
-Không partial  : throw → cả 10 quay lại → 9 email trùng
-Có partial     : trả [m7] → xoá 9, m7 quay lại
-m7 nhận lần 1..5 vẫn lỗi → maxReceiveCount=5 → DLQ orders-email-dlq → alarm
+~~~flow
+title: Partial batch response cho batch SQS
+dir: TB
+batch[Batch 10 message m1...m10] -> partial{Bật partial batch response?}
+partial -> bad[Tắt: throw, cả batch quay lại]: không
+partial -> each[Xử lý từng message, bắt lỗi riêng]: có
+each -> tryone{Message này lỗi?}
+tryone -> success[Message OK: SQS được xoá khỏi queue]: không
+tryone -> fail[Thêm messageId vào failures]: có
+success -> resp[ESM nhận SQSBatchResponse]
+fail -> resp: gom message lỗi
+resp -> delok[Xoá 9 message thành công]: 9 OK
+resp -> retryone[m7 hiện lại sau visibility timeout]: chỉ m7 lỗi
+retryone -> cnt{Đạt maxReceiveCount = 5?}
+cnt -> dlq[(DLQ orders-email-dlq)]: có
+dlq -> alarm[Alarm cho on-call]
+cnt -> each: chưa, thử lại
 ~~~
 
 ### Code
@@ -2649,13 +2698,15 @@ Code trên chỉ có tác dụng khi ESM có {{FunctionResponseTypes = ReportBat
 5. Job ghi bảng {{reconcile_run(business_date PK, status)}} trước khi chạy: nếu ngày đó đã DONE thì thoát — đây là lớp idempotent.
 6. Alarm: không thấy bản ghi DONE trước 01:00 → báo on-call.
 
-~~~text
-Trước:  task1 @Scheduled 23:30 ─┐
-        task2 @Scheduled 23:30 ─┼─► 4 file đối soát
-        task3 @Scheduled 23:30 ─┤
-        task4 @Scheduled 23:30 ─┘
-Sau:    EventBridge Scheduler (cron 23:30, Asia/Ho_Chi_Minh, retry 3, DLQ)
-             └─► ECS RunTask reconcile-job (1 task) ─► reconcile_run[2026-10-29]=DONE
+~~~flow
+title: Từ 4 task trùng lặp tới 1 job duy nhất
+dir: TB
+t1[Task 1 @Scheduled 23:30] -> dup[4 file đối soát trùng nhau]
+t2[Task 2 @Scheduled 23:30] -> dup
+t3[Task 3 @Scheduled 23:30] -> dup
+t4[Task 4 @Scheduled 23:30] -> dup
+sched[EventBridge Scheduler: retry 3, DLQ] -> run[1 ECS task reconcile-job]: cron 23:30 Asia/Ho_Chi_Minh
+run -> done[(reconcile_run = DONE)]: ghi trạng thái DONE
 ~~~
 
 ### Code: phương án ShedLock (giữ trong service)
