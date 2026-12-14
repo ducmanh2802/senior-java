@@ -6778,6 +6778,20 @@ Truy vấn {{WHERE created_at BETWEEN '2026-01-01 00:30' AND '2026-01-01 01:30'}
 2. Range nào có {{max < lo}} hoặc {{min > hi}} -> **bỏ qua toàn bộ range** (không đọc block nào trong range đó).
 3. Range nào giao nhau (overlap) -> **phải đọc tất cả block trong range đó** (và filter hàng trong block).
 
+~~~flow
+title: BRIN bỏ qua range không giao, đọc range giao nhau
+dir: TB
+q((Truy vấn từ 00:30 đến 01:30)) -> meta[Đọc summary min/max của từng range]
+meta -> r0{Range 00:00-00:59 giao khoảng?}
+r0 -> read0[Đọc 128 block, lọc hàng khớp]: có
+r0 -> r1{Range 01:00-01:59 giao khoảng?}: không
+read0 -> r1
+r1 -> read1[Đọc 128 block, lọc hàng khớp]: có
+r1 -> end((Xong, không đọc range này)): không
+read1 -> end
+~~~
+Range không giao bị bỏ qua hoàn toàn; range giao phải đọc hết block rồi lọc hàng bên trong.
+
 Vì mỗi range 128 block, một truy vấn nhỏ có thể đọc thừa nhiều block (và hàng trong block) không thực sự khớp. Đó là trade-off: index nhỏ, ghi nhanh, đổi lại scan trong range có overhead.
 
 ### Khi nào BRIN thắng, khi nào thua
@@ -7120,6 +7134,19 @@ Nếu T1 đọc được giá trị chưa commit của T2 (kho hàng = 0 do B đ
 ### PostgreSQL chặn dirty read như thế nào
 PostgreSQL dùng MVCC (Multi-Version Concurrency Control - điều khiển đồng thời bằng nhiều phiên bản): mỗi hàng có thể giữ nhiều phiên bản, mỗi phiên bản đánh dấu {{xmin}} (transaction tạo ra) và {{xmax}} (transaction thay thế). Một giao dịch chỉ thấy được phiên bản đã **commit trước thời điểm snapshot của nó**. Do đó:
 - Ghi chưa commit của T2 không hiện thị với T1 — T1 còn đọc giá trị cũ nhất đã commit.
+
+~~~flow
+title: PostgreSQL chỉ cho T1 thấy bản đã commit
+dir: TB
+w[T2 ghi phiên bản mới, chưa commit] -> rd[T1 chụp snapshot rồi đọc hàng]
+rd -> c{Bản mới đã commit trong snapshot?}
+c -> old[Không thấy bản mới: đọc giá trị cũ]: chưa
+c -> new1[Thấy bản mới đã commit]: đã
+old -> res((Không có dirty read))
+new1 -> act[T1 dùng giá trị mới đã commit]
+~~~
+Nếu T2 rollback, bản mới bị bỏ; snapshot của T1 không bao giờ thấy giá trị ma đó.
+
 - {{READ UNCOMMITTED}} trong PostgreSQL **không có tồn tại thực sự**: nó xử lý như {{READ COMMITTED}}. PostgreSQL không cho phép dirty read ở mức nào cả.
 
 So sánh với một số database khác:
@@ -7245,6 +7272,16 @@ Hash index tính mã băm của khóa, dùng mã đó để chọn bucket, rồi
 B-tree lưu khóa đã sắp trong các node (trên PostgreSQL mỗi node là một page 8 KB, fan-out cao nên cây chỉ 3-4 tầng đủ tỷ hàng). Tra cứu bằng: đi từ gốc xuống lá, so sánh khóa tại mỗi tầng (~3-4 lần so sánh). Truy vấn khoảng: dùng lowerBound để tìm biên dưới, rồi duyệt các lá theo thứ tự khóa đến biên trên. {{ORDER BY}} khóa index cũng được thỏa mãn trực tiếp vì các lá đã sắp.
 
 ### Bảng so sánhash vs B-tree
+
+~~~flow
+title: Chọn index theo kiểu truy vấn chủ yếu
+dir: TB
+q{Cần khoảng, sắp xếp hoặc nhiều cột?} -> bt[B-tree: hỗ trợ bằng, khoảng, ORDER BY]: có
+q -> eq{Chỉ tra bằng đúng một khóa?}: không
+eq -> hi[Hash index: băm khóa tới bucket]: có
+eq -> bt: không
+~~~
+Chưa chắc thì mặc định B-tree; hash chỉ dành cho tìm bằng chiếm áp đảo.
 
 | Tính chất | Hash index | B-tree |
 |---|---|---|
@@ -7472,6 +7509,18 @@ PostgreSQL triển khai SERIALIZABLE bằng SSI (không khóa predicate như SQL
 - Mỗi transaction đọc (R) và ghi (W) trên snapshot.
 - SSI theo dõi **rw-dependency** (phụ thuộc đọc-ghi): T1 đọc x, T2 ghi x và commit sau đọc của T1 -> cạnh T1 -> T2.
 - Nếu phát hiện **chu trình rw-dependency** (T1 -> T2 -> T1) thì abort một transaction (victim) với SQLSTATE 40001.
+
+~~~seq
+title: SSI thấy chu trình và abort một transaction
+actors: T1 | T2 | PostgreSQL
+T1 -> PostgreSQL: Đọc A=100, B=100
+T2 -> PostgreSQL: Đọc A=100, B=100
+T1 -> PostgreSQL: Trừ A xuống 50
+T2 -> PostgreSQL: Trừ B xuống 50
+PostgreSQL -> T2: Abort 40001, cần retry toàn bộ
+~~~
+Ứng dụng bắt đầu transaction mới, đọc lại snapshot mới rồi tính lại; không chạy lại riêng câu UPDATE.
+
 - Kết quả tương đương serializable execution: các transaction thực thi tuần tự theo một thứ tự nào đó.
 
 SSI có false positive (abort khi thực tế không xung đột) để đảm bảo an toàn. Ứng dụng **bắt buộc retry** toàn bộ transaction khi gặp 40001.
@@ -7658,6 +7707,24 @@ Khi insert khóa mới:
 1. Tìm leaf page đích (từ root xuống).
 2. Chèn khóa vào leaf, giữ thứ tự.
 3. Nếu leaf **vượt dung lượng** (theo fillfactor): **split leaf**.
+
+~~~flow
+title: Leaf đầy thì split, khóa ngăn cách đi lên cha
+dir: TB
+ins[Chèn khóa vào leaf đích] -> full{Leaf vượt dung lượng?}
+full -> end((Xong, cây không đổi cấu trúc)): không
+full -> split[Chia leaf thành hai nửa]: có
+split -> copy[Copy khóa đầu nửa phải lên cha]
+copy -> par{Cha đã đầy?}
+par -> end: không
+par -> psplt[Split cha, đẩy khóa giữa lên trên]: có
+psplt -> root{Đã tới root chưa?}
+root -> grow[Tạo root mới, cây cao thêm một tầng]: có
+root -> end: chưa
+grow -> end
+~~~
+Split ở leaf là copy khóa ngăn cách; split ở internal node là đẩy khóa lên trên.
+
     - Chia entry thành hai nửa. Khóa đầu của nửa phải **copy lên** parent (internal page).
     - Tạo leaf page mới, cập nhật sibling pointers.
     - Nếu parent đầy -> **split internal**: khóa giữa **đẩy lên** (promote) parent, không copy.
