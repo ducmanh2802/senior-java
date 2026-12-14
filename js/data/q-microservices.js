@@ -13105,6 +13105,200 @@ Tôi không giữ sampling một trăm phần trăm vì chi phí tăng tuyến t
     'Consumer nhận batch 500 record thuộc 500 trace cha khác nhau: vì sao span link hợp lý hơn quan hệ cha-con?'
   ],
   tags: ['opentelemetry', 'micrometer tracing', 'spring boot 3', 'Kafka', 'sampling', 'observability']
+},
+{
+  id: 'microservices-157',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Consumer đọc từ topic input, xử lý business rồi ghi kết quả vào topic output cùng với commit offset của input — tất cả trong một transaction duy nhất. Bạn cấu hình Kafka producer thế nào (transactional.id, beginTransaction, sendOffsetsToTransaction, commitTransaction/abortTransaction), và consumer đọc output dùng isolation.level thế nào để không thấy message chưa commit?',
+  a: `**Tóm tắt:** Một producer Kafka muốn là transactional phải có {{transactional.id}} ổn định qua restart nhưng không trùng với producer song song khác (thường một id cho một instance/task), gọi {{initTransactions()}} một lần, {{beginTransaction()}} trước khi sản xuất, dùng {{sendOffsetsToTransaction()}} để gộp commit offset của consumer cùng với message đầu ra trong cùng transaction, rồi {{commitTransaction()}} hoặc {{abortTransaction()}}. Consumer đọc kết quả đặt {{isolation.level=read_committed}} thì chỉ thấy message đã commit và đứng lại tại offset của transaction đang mở; {{read_uncommitted}} (mặc định) thấy cả message đang chờ commit hoặc đã abort. Khi instance thay thế gọi {{initTransactions()}} với cùng {{transactional.id}}, broker tăng epoch và instance cũ (zombie) bị fenced ở lần tương tác transactional tiếp theo với broker.
+
+### Cơ chế từng bước
+1. **Cấu hình producer transactional**: đặt {{transactional.id}} ổn định theo từng logical writer và không trùng giữa các writer chạy song song (ví dụ {{order-processor-1}} cho một instance), {{enable.idempotence=true}} (bắt buộc với transaction), {{acks=all}}.
+2. **Bắt đầu transaction**: {{producer.beginTransaction()}} mở transaction; các record gửi sau đó thuộc transaction này (được gắn producer-id/epoch của producer) cho tới khi commit/abort.
+3. **Gộp offset consumer**: {{producer.sendOffsetsToTransaction(consumerOffsets, consumerGroupId)}} gộp commit offset của consumer vào cùng transaction, nên offset chỉ advance khi message đầu ra đã commit nguyên tử.
+4. **Kết thúc transaction**: {{commitTransaction()}} công bố message và offset; {{abortTransaction()}} hủy cả hai, consumer {{read_committed}} sẽ không bao giờ thấy các message đó.
+5. **Consumer đọc an toàn**: đặt {{isolation.level=read_committed}} để chỉ nhận message đã commit (fetch dừng tại Last Stable Offset khi có transaction đang mở); {{read_uncommitted}} thấy cả message chưa commit/đã abort, dễ xử lý dữ liệu sẽ bị hủy.
+
+### Mã Java (producer transactional)
+~~~java
+Properties props = new Properties();
+props.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "order-processor-1");
+props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+props.put(ProducerConfig.ACKS_CONFIG, "all");
+KafkaProducer<String, String> producer = new KafkaProducer<>(props);
+producer.initTransactions();   // một lần sau khi tạo
+try {
+    producer.beginTransaction();
+    producer.send(new ProducerRecord<>("output", key, value));
+    producer.sendOffsetsToTransaction(offsets, "consumer-group-1");
+    producer.commitTransaction();   // commit nguyên tử output + offset
+} catch (Exception e) {
+    producer.abortTransaction();    // hủy cả output và offset
+}
+~~~
+
+### Bảng trade-off
+| Tùy chọn | isolation.level | Thấy được message chưa commit? | Dùng khi |
+|---|---|---|---|
+| Mặc định | read_uncommitted | Có | Chỉ pipeline nội bộ, không quan tâm message bị abort |
+| An toàn | read_committed | Không | Consumer downstream cần chỉ dữ liệu đã commit, tránh xử lý nhầm |
+
+### Pitfall thực tế trên production
+- **Quên {{initTransactions()}}**: producer ném {{IllegalStateException}} khi {{beginTransaction()}}. Luôn gọi một lần sau khi tạo producer.
+- **Transaction giữ lâu quá hạn**: {{transaction.timeout.ms}} của producer (mặc định 60000 ms = 60 giây, tính từ khi partition đầu tiên được thêm vào transaction; phải không vượt trần broker {{transaction.max.timeout.ms}} mặc định 900000 ms = 900 giây) hết hạn → transaction coordinator chủ động abort transaction, lần commit kế tiếp sẽ lỗi. Phải xử lý như transaction đã abort (replay từ offset cũ), không giả định commit thành công.
+- **Producer cũ bị fenced khi tương tác tiếp**: sau khi instance mới gọi {{initTransactions()}} với cùng {{transactional.id}} và broker tăng epoch, transactional write/end của instance cũ sẽ bị reject ({{ProducerFencedException}}/{{InvalidProducerEpochException}}) ở lần tương tác tiếp theo với broker; producer cũ có thể tưởng đã gửi vì send là async nhưng không thể commit được. Coi producer bị fenced là fatal: đóng producer cũ đó, không retry mù trên cùng instance.
+- **{{sendOffsetsToTransaction}} sai consumer group**: phải truyền đúng {{consumerGroupId}} của consumer đã đọc input (cùng với map offset của chính group đó); truyền sai group thì offset được commit vào group lạ thay vì group đang đọc, group thật vẫn xử lý lại message sau crash.
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng đọc từ {{orders-raw}} (12 partition), ghi vào {{orders-validated}}. Trước: commit offset ngay sau khi đọc, xử lý rồi ghi output; crash giữa chừng khiến offset đã advance nhưng output chưa có → mất đơn. Sau: dùng transactional producer, {{sendOffsetsToTransaction}} gộp offset vào transaction cùng output, commit nguyên tử. Crash giữa chừng → transaction còn dang dở bị coordinator abort, instance mới replay từ offset cũ, không mất đơn và không tạo output trùng do replay trong ranh giới Kafka này. Consumer downstream đặt {{read_committed}} chỉ thấy đơn đã xác thực. Kết quả: 0 message mất, output không bị trùng, chi phí latency tăng khoảng 15 ms mỗi batch do commit transaction.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi dùng producer transactional của Kafka để atomic-commit message đầu ra và commit offset của input trong cùng một transaction. Producer phải có {{transactional.id}} ổn định theo logical writer và không trùng giữa các writer song song, bật idempotent producer, gọi {{initTransactions()}} một lần rồi {{beginTransaction()}} trước khi gửi, sau đó {{sendOffsetsToTransaction()}} với đúng consumer group gộp offset vào cùng transaction, và {{commitTransaction()}} hoặc {{abortTransaction()}}. Nếu crash giữa chừng, transaction dang dở bị coordinator abort, instance mới replay từ offset cũ. Consumer đọc kết quả đặt {{isolation.level=read_committed}} để không thấy message chưa commit (fetch dừng tại Last Stable Offset khi transaction đang mở), tránh xử lý dữ liệu sẽ bị hủy. Lưu ý: transaction không được giữ quá {{transaction.timeout.ms}} của producer (mặc định 60 giây, trần broker {{transaction.max.timeout.ms}} mặc định 900 giây), và instance cũ bị fenced khi tương tác transactional tiếp theo sau khi epoch bị bump. Đây là cơ chế exactly-once trong ranh giới Kafka (read-process-write), không tự mở rộng ra hệ thống ngoài Kafka.
+
+> Senior tip: Transactional producer chỉ đảm bảo atomic trong ranh giới Kafka (input offset + output message). Nếu cần ghi thêm database hay gửi email, transaction Kafka không bao quát chúng — hãy dùng outbox pattern và consumer idempotent.`,
+  follow: [
+    '{{transactional.id}} trùng giữa hai producer khác nhau xảy ra gì, và producer mới fences producer cũ dựa trên epoch ra sao?',
+    '{{transaction.timeout.ms}} (producer) đặt quá ngắn so với thời gian xử lý batch gây hậu quả gì, và nó bị giới hạn bởi {{transaction.max.timeout.ms}} của broker ra sao?',
+    'Consumer với {{isolation.level=read_committed}} đọc message của transaction đang mở thì chờ bao lâu, và làm sao tránh block đọc toàn bộ partition?'
+  ],
+  tags: ['Kafka', 'transaction', 'exactly-once', 'transactional producer', 'sendOffsetsToTransaction', 'isolation.level', 'epoch', 'fencing']
+},
+{
+  id: 'microservices-158',
+  topic: 'microservices',
+  level: 'senior',
+  q: 'Kafka exactly-once (EOS) chỉ đảm bảo atomic trong ranh giới Kafka (đọc input, xử lý, ghi output, commit offset). Nếu business cần ghi database rồi phát event, hoặc gửi email/SMS sau khi commit, EOS không bao quát. Bạn thiết kế outbox pattern và consumer idempotent thế nào, và khi nào at_least_once + sink idempotent là đủ thay vì EOS?',
+  a: `**Tóm tắt:** EOS của Kafka atomic commit offset + message output trong cùng transaction, nhưng transaction đó **không bao quát database hay dịch vụ bên ngoài** (email, SMS, HTTP call). Để atomic giữa DB và Kafka, dùng **outbox pattern**: viết sự kiện vào bảng outbox trong cùng transaction DB với nghiệp vụ, rồi một relay đọc outbox và publish Kafka. Consumer bên kia phải **idempotent** (upsert theo key hoặc kiểm tra đã xử lý) vì Kafka có thể redelivery cùng một message nhiều lần (at-least-once). EOS trong Kafka chỉ giúp chuỗi thuần Kafka tránh trùng; nếu downstream là email/trừ tiền thì vẫn bắt buộc khóa idempotency tại chính sink đó, EOS tự nó không chống gửi/gửi tiền trùng. Nếu sink là upsert theo key thì at_least_once + idempotent sink rẻ hơn và thường đủ.
+
+### Vì sao EOS không đủ khi có hệ thống ngoài Kafka
+1. Transaction Kafka chỉ bao quát partition Kafka, không tham gia transaction hai giai đoạn (2PC) với database hay SMTP.
+2. Nếu ghi DB xong rồi publish Kafka và crash giữa chừng: DB có dữ liệu nhưng Kafka không có event → downstream không biết.
+3. Nếu publish Kafka rồi ghi DB và crash: event đã đi nhưng DB không có → xử lý dangling.
+4. Gửi email/SMS sau commit không thể rollback nếu bước sau fail.
+
+### Outbox pattern (DB + Kafka atomic)
+1. Bảng {{outbox}} cùng schema với bảng nghiệp vụ (cùng DB, cùng transaction).
+2. Code nghiệp vụ: {{INSERT INTO orders ...}} và {{INSERT INTO outbox (aggregate_id, type, payload)}} trong **một** transaction JDBC/JPA.
+3. Relay (Debezium CDC hay poller) đọc outbox, publish message vào Kafka, đánh dấu outbox đã publish (xoá hoặc cờ {{processed=true}}).
+4. Consumer đọc Kafka và xử lý idempotent: upsert theo {{aggregate_id}}, hoặc lưu {{event_id}} đã xử lý và bỏ qua nếu trùng.
+
+### Consumer idempotent (dedupe theo eventId của outbox)
+~~~java
+// Consumer ghi eventId đã xử lý cùng transaction với nghiệp vụ ở sink;
+// event trùng (redelivery) bị bỏ qua, không ghi đè trạng thái bằng dữ liệu cũ
+public void consume(ConsumerRecord<String, String> record) throws Exception {
+    var evt = objectMapper.readValue(record.value(), OrderEvent.class);
+    if (processedRepo.existsById(evt.getEventId())) {
+        return; // đã xử lý event này rồi, redelivery chỉ cần bỏ qua
+    }
+    orderRepo.saveOrUpdateByOrderId(evt);            // upsert theo orderId
+    processedRepo.save(ProcessedEvent.of(evt.getEventId())); // cùng transaction DB với upsert
+}
+~~~
+
+### Bảng trade-off
+| Phương án | Chi phí | Đảm bảo | Dùng khi |
+|---|---|---|---|
+| EOS Kafka alone | Trung bình (transaction overhead) | Exactly-once trong ranh giới Kafka | Chỉ đọc-ghi Kafka, không hệ thống ngoài |
+| Outbox + at_least_once | Cao hơn (bảng outbox, relay) | Exactly-once effect DB↔Kafka | Cần atomic DB và Kafka |
+| At_least_once + idempotent sink | Thấp | Hiệu ứng một lần nếu dedupe được ghi atomic cùng nghiệp vụ tại sink | Sink upsert theo key (DB, cache) |
+
+### Pitfall thực tế trên production
+- **Relay crash sau khi publish, trước khi đánh dấu processed**: relay publish thành công nhưng crash trước khi đánh dấu outbox processed → publish lại message trùng. Consumer phải idempotent để chịu được redelivery.
+- **Gửi email trong transaction DB**: email không rollback khi transaction DB abort, hoặc gửi rồi DB rollback → email đi nhưng đơn không có. Gửi email phải đặt ngoài transaction DB, kèm khóa idempotency gửi tới nhà cung cấp email và/hoặc bảng dedupe ở sink; chỉ đặt "sau khi Kafka commit" thôi chưa chống được gửi trùng khi crash xảy ra giữa lúc gửi email và lúc ghi trạng thái đã gửi.
+- **Consumer không idempotent, duplicate email/SMS**: duplicate message làm charge tiền hai lần hoặc spam khách. Luôn có khóa deduplication (orderId + eventId).
+- **Outbox bảng phình to**: relay kém hiệu năng, outbox tích lũy triệu bản. Dùng partitioned outbox + relay batch, archive/xoá bản đã publish định kỳ.
+
+### Ví dụ đời thực
+Hệ thống thanh toán: order-service ghi đơn vào DB và cần phát {{order.created}} vào Kafka để payment-service xử lý. Trước: ghi DB rồi {{kafkaTemplate.send()}}, crash giữa chừng 2 lần trong 10.000 đơn → đơn có trong DB nhưng không có event, payment không xử lý, doanh nghiệp mất 15 triệu VND đơn hàng trong một ngày. Sau: thêm bảng {{outbox}} cùng transaction DB, relay Debezium publish Kafka, payment-service consumer upsert theo {{orderId}} (idempotent). Kết quả: 0 đơn bị bỏ event, duplicate event chỉ upsert cùng giá trị, latency tăng 8 ms do viết thêm bảng outbox. Chi phí: thêm bảng outbox, một instance relay, cần vận hành schema outbox cùng nghiệp vụ.
+
+### Trả lời mẫu khi phỏng vấn
+EOS của Kafka chỉ atomic trong ranh giới Kafka (offset + message), không bao quát database hay dịch vụ bên ngoài. Khi cần ghi DB và phát event cùng lúc, tôi dùng outbox pattern: viết sự kiện vào bảng outbox trong cùng transaction DB với nghiệp vụ, relay đọc outbox publish Kafka. Consumer bên kia phải idempotent (upsert theo key hoặc kiểm tra eventId đã xử lý) vì Kafka có thể redelivery nhiều lần với at-least-once. Nếu sink là database upsert theo key, at_least_once + idempotent sink là đủ và rẻ hơn EOS; EOS chỉ đáng bật cho chuỗi thuần Kafka. Email hay trừ tiền thì EOS không cứu được — vẫn phải có khóa idempotency tại nhà cung cấp email/thanh toán. Outbox relay phải chịu được redelivery, và gửi email phải đặt ngoài transaction DB kèm dedupe, không phải chỉ "sau khi event đã commit". Kinh nghiệm: idempotent consumer là điều kiện bắt buộc khi dùng at-least-once, outbox là cách atomic giữa DB và Kafka mà không cần 2PC.
+
+> Senior tip: Đừng bao giờ nhìn vào Kafka và nói "có exactly-once" rồi bỏ qua database hay email — transaction Kafka dừng ở biên cluster. Idempotent consumer + outbox là cặp thực tế hơn EOS cho hầu hết hệ thống thực tế.`,
+  follow: [
+    'Outbox relay crash sau khi publish Kafka nhưng trước khi đánh dấu processed: consumer nhận message trùng, bạn thiết kế deduplication thế nào?',
+    'Gửi email sau khi commit Kafka: email gửi rồi service crash trước khi cập nhật trạng thái "đã gửi", bạn tránh gửi lại email khi restart?',
+    'Khi nào at_least_once + sink idempotent đủ, khi nào bắt buộc phải EOS Kafka? đưa ví dụ cụ thể.'
+  ],
+  tags: ['Kafka', 'exactly-once', 'outbox pattern', 'idempotent consumer', 'at-least-once', 'transaction', 'CDC', 'Debezium']
+},
+{
+  id: 'microservices-159',
+  topic: 'microservices',
+  level: 'lead',
+  q: 'Spring Boot dùng {{KafkaTransactionManager}} để {{@Transactional}} nhét cả JPA (database) và Kafka send vào một transaction. Bạn giải thích diễn ra thế nào ({{afterCommit}}/{{afterRollback}}, transaction timeout, producer fencing bằng epoch khi restart), và pitfall nào làm transaction Kafka mở trọn thời gian DB transaction hay duplicate message khi retry sau abort?',
+  a: `**Tóm tắt:** Nói "{{KafkaTransactionManager}} + {{@Transactional}} = một transaction duy nhất bao cả JPA lẫn Kafka" là **không chính xác**. {{KafkaTransactionManager}} tự nó chỉ quản transaction Kafka (nó bind producer vào thread và gọi commit/abort của producer trong {{doCommit}}/{{doRollback}} của chính nó); {{JpaTransactionManager}} không tự tham gia vào transaction Kafka đó. Ở luồng producer-only, cơ chế thật là: {{@Transactional}} chạy trên {{JpaTransactionManager}} làm transaction chính, còn {{KafkaTemplate}} transactional (qua {{transactionIdPrefix}}) tự đăng ký một synchronization với transaction DB qua {{TransactionSynchronizationManager}} — DB commit/rollback **trước**, rồi Kafka producer mới commit/abort theo sau. Đây là **best-effort 1PC, không phải 2PC và không atomic thật**: nếu Kafka commit lỗi sau khi DB đã commit thì DB không tự rollback được. Transaction Kafka mở từ lần send đầu tiên tới lúc DB transaction kết thúc, nên DB transaction lâu dễ chạm {{transaction.timeout.ms}} (mặc định 60000 ms = 60 giây; trần broker {{transaction.max.timeout.ms}} mặc định 900000 ms = 900 giây).
+
+### Cơ chế từng bước
+1. **Cấu hình**: với Spring Kafka transactional producer, thứ cần đặt là {{transactionIdPrefix}} trên {{DefaultKafkaProducerFactory}} (Spring Boot: {{spring.kafka.producer.transaction-id-prefix}}); factory sinh {{transactional.id}} dạng {{prefix + n}} cho từng producer được cache và prefix phải duy nhất theo instance. {{KafkaTransactionManager}} nhận {{ProducerFactory}} qua constructor để quản transaction Kafka thuần (ví dụ cho listener container); nó **không** có tác dụng biến {{JpaTransactionManager}} thành một phần của transaction Kafka.
+2. **{{@Transactional}} trên service (producer-only)**: Spring bắt đầu transaction DB bằng {{JpaTransactionManager}}. Lần {{kafkaTemplate.send()}} đầu tiên trong transaction đó, {{ProducerFactoryUtils}} bắt đầu một transaction Kafka trên producer và đăng ký synchronization để commit/abort producer đó theo kết quả của transaction DB. Hai transaction vẫn là hai transaction riêng, chỉ được phối hợp thứ tự commit/rollback bằng synchronization.
+3. **Kafka send trong transaction**: {{kafkaTemplate.send()}} gửi message thuộc transaction Kafka đang mở, consumer {{read_committed}} chưa thấy cho tới khi transaction Kafka commit.
+4. **Commit/rollback**: transaction DB commit trước; sau đó synchronization của Kafka mới gọi {{producer.commitTransaction()}} (về mặt triển khai nằm trong {{afterCompletion}} của synchronization đã đăng ký, không phải {{afterCommit}} của người dùng tự gọi). DB rollback thì Kafka {{abortTransaction()}}. Nếu Kafka commit lỗi **sau khi** DB đã commit, exception được ném lại cho caller ở các bản Spring Kafka hiện hành nhưng DB đã commit không quay lại được — phải compensate ở tầng nghiệp vụ.
+5. **Producer restart**: instance mới gọi {{initTransactions()}} với cùng {{transactional.id}} làm broker tăng epoch; instance cũ bị reject ở lần tương tác transactional tiếp theo với broker ({{ProducerFencedException}} là fatal cho instance đó), tránh commit qua epoch cũ.
+
+### Mã Java (service)
+~~~java
+@Service
+public class OrderService {
+    @Autowired private OrderRepository orderRepo;
+    @Autowired private KafkaTemplate<String, String> kafkaTemplate;
+
+    @Transactional   // transaction DB (JpaTransactionManager) là transaction chính;
+                     // Kafka send được đồng bộ best-effort theo sau, không phải 2PC
+    public void placeOrder(Order order) {
+        orderRepo.save(order);                                    // ghi DB
+        String event = "order.created:" + order.getId();
+        kafkaTemplate.send("orders", order.getId(), event);       // gửi Kafka, chưa commit
+        // exception ném ra đây -> DB rollback và Kafka abortTransaction;
+        // nhưng Kafka commit lỗi SAU khi DB commit thì DB không rollback được nữa
+    }
+}
+~~~
+
+### Cấu hình transaction manager
+~~~java
+@Bean
+public KafkaTransactionManager<String, String> kafkaTransactionManager(
+        ProducerFactory<String, String> pf) {
+    // ProducerFactory được truyền qua constructor (không có setProducerFactory);
+    // pf phải là factory hỗ trợ transaction (đã đặt transactionIdPrefix)
+    return new KafkaTransactionManager<>(pf);
+}
+// Producer-only: @Transactional dùng JpaTransactionManager mặc định, còn
+// KafkaTemplate dùng cùng ProducerFactory transactional sẽ tự synchronization.
+// Không dùng ChainedTransactionManager để ghép JPA + Kafka: lớp này đã bị
+// deprecated (từ Spring Kafka 2.7 / Spring Data) và commit theo thứ tự ngược
+// danh sách, không tạo được atomicity nào.
+~~~
+
+### Bảng trade-off
+| Tùy chọn | Chi phí | Atomicity | Dùng khi |
+|---|---|---|---|
+| {{JpaTransactionManager}} + Kafka transactional đồng bộ | Trung bình (transaction overhead, 2 system) | DB commit trước, Kafka commit sau (best-effort 1PC, không atomic) | Chấp nhận cửa sổ lệch và có compensate/đối soát khi Kafka commit lỗi |
+| Outbox pattern (không Spring TM) | Trung bình | DB + Kafka eventually atomic | Không muốn chained TM, Outbox đủ |
+| At_least_once + idempotent sink | Thấp | Hiệu ứng một lần nếu dedupe atomic tại sink | Sink idempotent, không cần atomic DB |
+
+### Pitfall thực tế trên production
+- **DB transaction lâu giữ Kafka transaction mở**: ở luồng producer-only, transaction Kafka bắt đầu ở lần send đầu tiên và chỉ commit sau khi DB transaction kết thúc, nên toàn bộ thời gian còn lại của DB transaction tính vào {{transaction.timeout.ms}} của producer (mặc định 60000 ms = 60 giây; trần broker {{transaction.max.timeout.ms}} mặc định 900000 ms = 900 giây). Hết hạn → coordinator abort transaction Kafka; nếu DB đã commit thì lệch DB/Kafka xảy ra và phải compensate. Giữ DB transaction ngắn, không gọi hệ thống ngoài chậm bên trong nó.
+- **Retry toàn bộ {{@Transactional}} sau commit mơ hồ gây trùng**: transaction Kafka đã abort thì consumer {{read_committed}} không thấy message đó, retry bản thân nó không tạo duplicate ở consumer. Trùng xảy ra khi retry cả method sau lúc DB đã commit (hoặc outcome commit không rõ): bản ghi DB và event được tạo lần hai. Cần khóa idempotency/unique constraint ở DB nghiệp vụ và consumer dedupe, không retry mù toàn bộ method.
+- **Producer cũ bị fenced ở tương tác tiếp theo**: sau khi epoch bị bump, transactional write/end của instance cũ bị broker reject ở lần tương tác tiếp theo; send async ở phía cũ có thể tưởng đã gửi nhưng không commit được. {{ProducerFencedException}} là fatal cho instance đó — đóng producer cũ, không retry trên cùng instance.
+- **{{afterCommit}} của người dùng không phải chỗ commit Kafka**: hook {{afterCommit}} chạy sau khi DB đã commit; commit của Kafka nằm trong synchronization của framework. Nếu Kafka cluster lỗi đúng lúc commit Kafka (sau DB commit), DB có dữ liệu nhưng Kafka không có message. Cần monitoring đối soát lệch DB/Kafka và đường compensate/retry phát lại event từ dữ liệu nghiệp vụ đã commit, không giả định một {{@Transactional}} là đủ.
+
+### Ví dụ đời thực
+Hệ thống đặt hàng: {{placeOrder()}} ghi đơn vào bảng {{orders}} qua JPA và gửi {{order.created}} vào Kafka cùng lúc. Trước: gọi {{kafkaTemplate.send()}} sau {{orderRepo.save()}} nhưng không wrap transaction, crash giữa chừng → đơn có trong DB, event không đi, khách đợi mã đơn mãi không có. Sau: đặt {{@Transactional}} trên {{JpaTransactionManager}} với KafkaTemplate transactional để Kafka send đồng bộ theo sau DB commit, kèm consumer idempotent và job đối soát định kỳ so DB với Kafka. Kết quả: không còn lệch kiểu crash-giữa-hai-lệnh trong vận hành thường, latency tăng 12 ms mỗi đơn; nhưng cửa sổ "DB đã commit, Kafka commit lỗi" về nguyên tắc vẫn tồn tại (best-effort 1PC) nên job đối soát phải phát lại event thiếu từ bảng {{orders}} thay vì tuyên bố 0 lệch tuyệt đối. Chi phí: thêm cấu hình transactional producer, đội cần hiểu rõ thứ tự commit DB trước/Kafka sau và đường compensate.
+
+### Trả lời mẫu khi phỏng vấn
+Nói đúng thì {{KafkaTransactionManager}} một mình không biến {{@Transactional}} thành một transaction duy nhất bao cả JPA lẫn Kafka. Ở producer-only, {{@Transactional}} chạy trên {{JpaTransactionManager}} làm transaction chính, còn {{KafkaTemplate}} transactional đăng ký synchronization với transaction DB: DB commit/rollback trước, rồi producer mới commit/abort theo sau. Đó là best-effort 1PC chứ không phải 2PC — Kafka commit lỗi sau khi DB đã commit thì phải compensate và đối soát, không rollback ngược được. Producer transactional ở Spring dùng {{transactionIdPrefix}} sinh {{transactional.id}} theo từng producer được cache; instance mới init với cùng id làm tăng epoch và instance cũ bị reject ở tương tác transactional tiếp theo. Pitfall lớn là transaction Kafka mở từ lần send đầu tiên tới cuối DB transaction nên dễ chạm {{transaction.timeout.ms}} mặc định 60 giây (trần broker {{transaction.max.timeout.ms}} là 900 giây). Cách làm an toàn: giữ transaction ngắn, consumer idempotent để chịu retry, có đối soát lệch DB/Kafka; cần atomic thật giữa DB và Kafka thì outbox pattern đáng tin hơn chained transaction manager đã deprecated.
+
+> Senior tip: {{@Transactional}} đồng bộ DB rồi Kafka chỉ là best-effort 1PC — nếu Kafka cluster lỗi giữa DB commit và Kafka commit, DB có dữ liệu mà message mất. Luôn có monitoring đối soát để phát hiện lệch DB/Kafka này, đường phát lại event từ dữ liệu đã commit, và consumer idempotent để chịu retry.`,
+  follow: [
+    'Đồng bộ JPA + Kafka không phải 2PC thực sự: nếu Kafka commit thất bại sau khi DB commit, bạn phát hiện và khắc phục lệch DB/Kafka ra sao?',
+    '{{transaction.timeout.ms}} của producer hết hạn giữa DB commit và Kafka commit gây hậu quả gì, và trần broker {{transaction.max.timeout.ms}} giới hạn nó ra sao?',
+    'Producer restart với cùng {{transactional.id}} làm Kafka tăng epoch: producer cũ bị fenced ngay lập tức hay chỉ ở lần tương tác transactional tiếp theo với broker, và bạn xử lý thế nào?'
+  ],
+  tags: ['Spring Kafka', 'KafkaTransactionManager', 'transactional', 'ChainedTransactionManager', 'JPA', 'exactly-once', 'fencing', 'epoch']
 }
 );
 
