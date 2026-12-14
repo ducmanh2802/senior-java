@@ -2948,6 +2948,18 @@ Cấu hình trong settings.json:
 
 Script hook đọc JSON từ stdin (tool name, input) và trả exit code 0 (cho phép) hoặc 2 (chặn, in lý do ra stderr).
 
+~~~flow
+title: Hook quanh một tool call
+dir: TB
+call((Tool call)) -> pre[PreToolUse: kiểm tra]
+pre -> dec{Cho phép?}
+dec -> run[Chạy tool]: có, exit 0
+dec -> block((Chặn tool)): không, exit 2
+run -> post[PostToolUse: lint, log]
+post -> done((Hoàn tất))
+~~~
+PreToolUse quyết định cho chạy hay chặn; tool đã chạy xong thì PostToolUse mới chạy lint và ghi log.
+
 ### Chan lenh nguy hiem bang hook
 
 Một hook PreToolUse cho Bash có thể kiểm tra lệnh có chứa rm -rf, sudo, curl ... | bash. Nếu có, exit 2 và in "Blocked: dangerous command". Đây là lớp bảo vệ thứ hai sau permissions, hữu ích khi pattern allow quá rộng.
@@ -4533,6 +4545,17 @@ Vì sao cần? Agent không đọc được suy nghĩ của bạn. Không có CL
 Trong Claude Code, nhấn {{Shift+Tab}} để xoay vòng giữa các chế độ quyền: bình thường → tự động chấp nhận sửa file → {{plan mode}}. Ở plan mode, agent **chỉ đọc và đề xuất**, không ghi file, không chạy lệnh thay đổi hệ thống. Nó trình bày kế hoạch (sẽ sửa file nào, theo bước nào), bạn đọc và duyệt, rồi mới cho thực thi.
 
 Dùng plan mode khi: task mơ hồ ("thêm tính năng X"), đụng nhiều file, hoặc bạn chưa chắc cách làm. Nó biến "agent sửa lung tung rồi bạn phải undo" thành "bạn duyệt kế hoạch trước". Đây là cách rẻ nhất để tránh diff rác.
+
+~~~flow
+title: Plan mode: duyệt kế hoạch trước khi sửa
+dir: TB
+req[Yêu cầu ban đầu] -> plan[Plan mode: chỉ đọc, lập kế hoạch]
+plan -> rev{Bạn duyệt kế hoạch?}
+rev -> exec[Sửa file theo kế hoạch]: duyệt
+rev -> revise[Chỉnh lại kế hoạch]: chưa duyệt
+revise -> plan: lập lại kế hoạch
+~~~
+Agent chưa được ghi file cho đến khi bạn gật đầu với kế hoạch, nên sai sót dừng lại ở bước đọc.
 
 ### Chia ticket thành bước nhỏ
 Đừng giao "làm cả module thanh toán". Hãy chia: (1) thêm entity + migration, (2) viết repository, (3) viết service có test, (4) thêm endpoint. Mỗi bước là một PR nhỏ có test, bạn review được từng diff. Agent làm tốt việc có ranh giới rõ; việc lớn mơ hồ làm nó trôi.

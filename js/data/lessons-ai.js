@@ -5764,6 +5764,18 @@ Ví dụ: relevant = {d1,d2}, retrieved = [d1,d7,d2,d9].
 - k=2: top-2 [d1,d7], giao {d1} → recall@2 = 0.5, precision@2 = 0.5.
 - k=3: top-3 [d1,d7,d2], giao {d1,d2} → recall@3 = 1.0, precision@3 ~ 0.667.
 
+~~~flow
+title: So sánh top-2 và top-3 cùng tập đúng
+dir: TB
+rel((Tập đúng: d1, d2)) -> t2[Top-2: d1, d7]
+t2 -> c2{Giao nhau: d1}
+c2 -> o2((Recall 0.50, Precision 0.50))
+rel -> t3[Top-3: d1, d7, d2]
+t3 -> c3{Giao nhau: d1, d2}
+c3 -> o3((Recall 1.0, Precision 0.67))
+~~~
+Ở ví dụ này top-3 thêm đúng tài liệu d2 nên recall lên 1.0 và precision cũng tăng lên 0.67; nói chung tăng k thường kéo thêm rác nên precision có thể giảm.
+
 Cách đọc:
 - Recall@k thấp dù k lớn: vấn đề ở chunking/embedding — tăng k hay đổi prompt sinh không cứu.
 - Recall@k cao nhưng precision@k thấp: lẫn rác → tốn token; cân nhắc re-ranker (bộ xếp hạng lại).
@@ -5972,6 +5984,19 @@ Mỗi hệ thống trả top-N theo thứ tự. RRF score(d) = sum over lists L 
 Ví dụ: vector list [A,B,C], BM25 list [B,D,A]. k=60.
 A: 1/(60+1)+1/(60+3)=0.0164+0.0159=0.0323.
 B: 1/(60+2)+1/(60+1)=0.0161+0.0164=0.0325 -> B thắng nhẹ.
+
+~~~flow
+title: RRF gộp vector và BM25 (k=60)
+dir: TB
+vec[Vector: A, B, C] -> fuse[Cộng 1/(60+rank)]
+bm[BM25: B, D, A] -> fuse
+fuse -> b((B: 0.0325))
+fuse -> a((A: 0.0323))
+fuse -> d((D: 0.0161))
+fuse -> c((C: 0.0159))
+~~~
+Tài liệu đứng cao ở cả hai danh sách như B được cộng điểm hai lần nên thắng nhẹ.
+
 C: 0.0159. D: 0.0161. Kết quả [B,A,D,C] (theo điểm giảm dần, hòa thì id tăng dần).
 
 ### 5. Khi nào dùng gì
@@ -6223,6 +6248,16 @@ Bước 1: chọn A (relevance cao nhất) -> S={A}.
 Bước 2: MMR(B)=0.7*0.85 - 0.3*0.95 = 0.595-0.285=0.310. MMR(C)=0.7*0.8 - 0.3*0.3 = 0.56-0.09=0.470. Chọn C (đa dạng hơn).
 Bước 3: chỉ còn B -> chọn B.
 Kết quả [A,C,B] thay vì [A,B,C] - tránh hai chunk gần giống nhau liên tiếp.
+
+~~~flow
+title: MMR chọn A, rồi C đa dạng, cuối cùng B
+dir: TB
+s1((Bước 1: chọn A)) -> s2[Bước 2: so MMR của B và C]
+s2 -> bc{B: 0.310, C: 0.470}
+bc -> pickc((Chọn C, đa dạng hơn))
+pickc -> fin((Kết quả: A, C, B))
+~~~
+B rất liên quan nhưng gần giống A; C kém liên quan hơn một chút nhưng khác hẳn A nên được chọn trước.
 
 ### 4. Khi nào dùng MMR
 - Context window hạn chế, cần bảo phủ nhiều khía cạnh.
@@ -6926,6 +6961,16 @@ Ví dụ số: request bắt đầu tại mốc 0 ms; token đầu về tại 20
 - Số token = 4; cửa sổ sinh = 1000 − 200 = 800 ms = 0,8 s → throughput = 4 / 0,8 = **5 token/s**
 
 Ba con số này **không thay thế được nhau**. TTFT 200 ms mà total 1000 ms nghĩa là "chữ chạy ra nhanh, nhưng viết xong cả câu vẫn mất 1 giây" — hoàn toàn bình thường, không mâu thuẫn.
+
+~~~seq
+title: Ba mốc thời gian của một request streaming
+actors: Client | Server/Model
+Client -> Server/Model: Gửi request (0 ms)
+Server/Model --> Client: Token đầu tiên (200 ms)
+Server/Model --> Client: Token 2-4 (400-800 ms)
+Server/Model --> Client: Kết thúc stream (1000 ms)
+~~~
+TTFT là đoạn 0-200 ms, còn Total là cả đoạn 0-1000 ms; throughput chỉ tính từ token đầu đến hết.
 
 ### 2. Vì sao streaming làm đẹp TTFT nhưng không giảm Total
 Khi **không** streaming, client chỉ nhận được byte đầu tiên **sau khi model viết xong** → TTFT ≈ Total (cùng ~1 giây). Khi **streaming**, server đẩy token đầu sau ~200 ms → TTFT nhỏ, nhưng model vẫn cần đúng ngần ấy thời gian để viết hết → **Total không đổi**. Đây là hiểu lầm phổ biến: "bật streaming cho nhanh" — thực ra chỉ **cảm giác** nhanh, throughput và tổng thời gian không cải thiện. Muốn giảm Total thật thì phải giảm số token output, đổi model nhanh hơn, hoặc tăng song song (nhiều request cùng lúc trên hạ tầng đủ lớn).
