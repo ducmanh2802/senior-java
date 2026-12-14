@@ -905,7 +905,7 @@ Module cache cấu hình dùng DCL không volatile. Trên CI (x86, JDK 11) test 
 ### Hiểu nhanh
 - **CountDownLatch** giống tên lửa đếm ngược: mỗi bộ phận kiểm tra xong thì đếm lùi một số, về 0 thì phóng; đã phóng thì không đếm lại.
 - **CyclicBarrier** giống nhóm leo núi hẹn nhau ở mỗi trạm nghỉ: ai tới trước thì chờ, đủ người mới cùng đi tiếp chặng sau; trạm sau lại hẹn như vậy.
-- **Semaphore** giống bãi đỗ xe có 5 chỗ: hết chỗ thì xe sau chờ ở barrier, có xe ra thì xe khác vào.
+- **Semaphore** giống bãi đỗ xe có 5 chỗ: hết chỗ thì xe sau chờ ở cổng, có xe ra thì xe khác vào.
 - **Phaser** giống nhóm leo núi mà thành viên có thể nhập đoàn hay rời đoàn ở bất kỳ trạm nào.
 
 ### Thuật ngữ
@@ -971,7 +971,7 @@ Ví dụ số để phân biệt Semaphore và rate limit: Semaphore(5) với m�
 "Bốn công cụ này đều là synchronizer của java.util.concurrent nhưng giải bốn bài khác nhau. CountDownLatch là chờ N việc xong, dùng một lần, tôi hay dùng để fan-out rồi đợi tất cả, luôn countDown trong finally và await có timeout. CyclicBarrier là nhóm worker chờ nhau tại mỗi pha, dùng lại được, có barrier action, nhưng một thread lỗi là cả barrier broken. Semaphore giới hạn số việc chạy đồng thời, ví dụ tối đa 5 call tới đối tác; nó không phải rate limit theo giây. Phaser dành cho nhiều pha với số thành viên thay đổi. Thực tế phần lớn nhu cầu chỉ là CountDownLatch hoặc CompletableFuture.allOf."
 
 ### Ví dụ đời thực
-Batch tính toán rủi ro portfolio: chia 100k vị thế thành 4 stage (load data, calc greeks, agg, write DB), mỗi stage cần chờ tất cả worker xong mới sang stage sau. Dùng CyclicBarrier(50) cho 50 worker, barrier action flush cache giữa các stage. Stage 2 worker 1 ném ArithmeticException (chia cho 0 greeks) → CyclicBarrier broken, 49 worker còn lại nhận BrokenBarrierException, cả batch treo. Sửa: chuyển sang Phaser — register 50 party, arriveAndDeregister() cho worker lỗi thoát ra không làm hỏng phaser; stage sau số party tự giảm. Kết quả: batch chạy ổn định 30 ngày, p99 120 s, recovery từ lỗi 1 worker mất 2 s thay vì fail cả batch. Đồng thời giới hạn gọi pricing API ngoài bằng Semaphore(20) (tối đa 20 call đang bay), kèm RateLimiter 20 rps để chặn burst.
+Batch tính toán rủi ro portfolio: chia 100k vị thế thành 4 stage (load data, calc greeks, agg, write DB), mỗi stage cần chờ tất cả worker xong mới sang stage sau. Dùng CyclicBarrier(50) cho 50 worker, barrier action flush cache giữa các stage. Stage 2 worker 1 ném ArithmeticException (chia cho 0 greeks) trước khi tới điểm hẹn → CyclicBarrier không bao giờ đủ 50 party, 49 worker còn lại treo ở {{await()}} tới khi timeout/interrupt (CyclicBarrier chỉ broken khi một thread đang chờ bị interrupt/timeout hoặc barrier action ném lỗi; các thread đang chờ khác khi đó nhận BrokenBarrierException), cả batch treo. Sửa: chuyển sang Phaser — register 50 party, arriveAndDeregister() cho worker lỗi thoát ra không làm hỏng phaser; stage sau số party tự giảm. Kết quả: batch chạy ổn định 30 ngày, p99 120 s, recovery từ lỗi 1 worker mất 2 s thay vì fail cả batch. Đồng thời giới hạn gọi pricing API ngoài bằng Semaphore(20) (tối đa 20 call đang bay), kèm RateLimiter 20 rps để chặn burst.
 
 ### Trả lời mẫu khi phỏng vấn
 "Bốn công cụ này đều là synchronizer của java.util.concurrent nhưng giải bốn bài khác nhau. CountDownLatch là chờ N việc xong, dùng một lần, tôi hay dùng để fan-out rồi đợi tất cả, luôn countDown trong finally và await có timeout. CyclicBarrier là nhóm worker chờ nhau tại mỗi pha, dùng lại được, có barrier action, nhưng một thread lỗi là cả barrier broken. Semaphore giới hạn số việc chạy đồng thời, ví dụ tối đa 5 call tới đối tác; nó không phải rate limit theo giây. Phaser dành cho nhiều pha với số thành viên thay đổi. Thực tế phần lớn nhu cầu chỉ là CountDownLatch hoặc CompletableFuture.allOf."
@@ -1055,7 +1055,7 @@ Kafka topic (hoặc bảng job có cursor)
 - **Sink không idempotent**: triệu chứng là bản ghi trùng (gửi 2 lần tiền, 2 email) sau mỗi lần replay. Cách tránh: unique key/upsert, lưu event id đã xử lý.
 - **Retry ngay lập tức không jitter**: cả cụm cùng retry, đối tác càng quá tải. Cách tránh: exponential backoff + jitter, tôn trọng Retry-After.
 
-### Trả lời miệng 1 phút
+### Trả lời mẫu khi phỏng vấn
 "Tôi chia thành ba lớp. Nguồn phải có checkpoint bền vững, Kafka offset hoặc cursor trong bảng, và tôi chỉ advance checkpoint sau khi cả batch đã ghi xong, nên crash thì chạy lại đúng chỗ. Ở giữa là fan-out có kiểm soát: queue bounded, semaphore giới hạn số call đang bay theo Little's law, và một rate limiter token bucket đặt đúng quota đối tác; gặp 429 thì retry theo Retry-After có jitter, quá ba lần thì vào DLQ. Đầu ra ghi idempotent theo key nghiệp vụ nên at-least-once vẫn cho kết quả như exactly-once. Cuối cùng là metric rps thực tế so với quota, DLQ và test kill giữa batch để chứng minh không mất dữ liệu."
 
 ### Ví dụ đời thực
@@ -1202,7 +1202,7 @@ Hãy hình dung một bếp có 4 đầu bếp, mỗi người có một chồng
 
 ~~~text
 Worker-1 deque: [T8 T5 T1]  <- push/pop ở đầu phải (LIFO, task mới, nhỏ)
-                 ^ đầu trái: Worker-3 rảnh trộm T1 (FIFO, task cũ, lớn)
+                 ^ đầu trái: Worker-3 rảnh trộm T8 (FIFO, task cũ, lớn)
 Worker-2 deque: [T9 T6]
 Worker-3 deque: [ ]  -> chọn ngẫu nhiên deque khác để steal
 ~~~
@@ -1234,7 +1234,7 @@ class SumTask extends RecursiveTask<Long> {
 
 ### Vì sao commonPool nguy hiểm trên server
 - **Dùng chung cả JVM**: parallel stream, {{CompletableFuture.supplyAsync(fn)}} không có executor, {{Arrays.parallelSort}}, cả code trong thư viện bên thứ ba đều tranh nhau vài worker.
-- **Rất nhỏ**: pod 4 vCPU chỉ có 3 worker. Pod ≤ 2 vCPU thì parallelism = 1; khi đó CompletableFuture async không có executor sẽ tạo một thread mới cho mỗi task (không giới hạn), còn parallel stream gần như không còn song song.
+- **Rất nhỏ**: pod 4 vCPU chỉ có 3 worker. Pod ≤ 2 vCPU thì parallelism = 1; khi đó {{CompletableFuture}} async không có executor vẫn xếp hàng trên chính commonPool một worker đó (không tự tạo thread mới không giới hạn), còn parallel stream gần như không còn song song.
 - **Không dành cho blocking**: worker bị chặn bởi JDBC/HTTP thì không làm được việc khác. ForkJoinPool chỉ bù thêm thread khi code báo trước qua {{ForkJoinPool.managedBlock}}, mà JDBC driver hay HTTP client không làm vậy.
 - Kịch bản điển hình: một API gọi {{parallelStream()}} rồi trong lambda gọi HTTP sang core banking. Lúc tải cao các worker kẹt chờ I/O, mọi CompletableFuture async khác trong service phải xếp hàng, và các endpoint không liên quan cũng timeout dây chuyền.
 
@@ -1257,13 +1257,13 @@ class SumTask extends RecursiveTask<Long> {
 - **Gọi HTTP/JDBC trong {{parallelStream()}}**: triệu chứng là các API không liên quan cũng chậm, thread dump thấy {{ForkJoinPool.commonPool-worker-*}} đứng ở socket read. Cách tránh: executor I/O riêng có giới hạn, hoặc virtual thread + semaphore.
 - **Ngưỡng tách task quá nhỏ** (ví dụ tách tới từng phần tử): chi phí tạo task lớn hơn việc thật, chậm hơn chạy tuần tự. Cách tránh: ngưỡng cỡ vài nghìn tới vài chục nghìn phần tử, đo bằng JMH.
 - **Gọi {{left.join()}} trước khi tự tính nửa còn lại** (fork rồi join ngay): mất tính song song. Cách tránh: fork một nửa, compute nửa kia, rồi mới join.
-- **Container 1–2 vCPU**: commonPool parallelism = 1, parallel stream không song song và CompletableFuture async tạo thread mới cho mỗi task. Cách tránh: truyền executor rõ ràng, đặt CPU request/limit hợp lý.
+- **Container 1–2 vCPU**: commonPool parallelism = 1, parallel stream gần như không còn song song và {{CompletableFuture}} async không có executor vẫn xếp hàng trên commonPool đó. Cách tránh: truyền executor rõ ràng, đặt CPU request/limit hợp lý.
 
 ### Trả lời miệng 1 phút
 "ForkJoinPool cho mỗi worker một deque riêng: worker lấy việc của mình ở một đầu theo LIFO để tận dụng cache, còn worker rảnh trộm ở đầu kia theo FIFO, thường được task lớn nên ít phải trộm lại; join không ngồi chờ mà chạy việc khác. Thiết kế này rất hợp chia để trị CPU-bound. Vấn đề là commonPool dùng chung cả JVM, chỉ có số core trừ một worker, và parallel stream lẫn supplyAsync không truyền executor đều chạy ở đó. Nếu ai đó gọi HTTP hay JDBC trong parallel stream thì worker kẹt chờ I/O và mọi tính năng khác đang dùng commonPool chậm theo. Vì vậy I/O tôi luôn đưa sang executor riêng hoặc virtual thread, parallel stream chỉ dành cho tính toán thuần trên dữ liệu lớn và phải đo trước."
 
 ### Ví dụ đời thực
-Một service báo cáo tính tổng doanh thu 50 triệu đơn hàng/ngày dùng {{parallelStream()}} trên mảng {{long[]}} chia nhỏ theo ngưỡng 10k phần tử. Ban đầu chạy trên 8 core, p99 ~ 800 ms. Sau khi team thêm một feature mới: trong lambda của parallel stream gọi HTTP sang service định giá để lấy tỷ giá USD/VND thực thời. Dưới tải 500 rps, 3 worker của commonPool kẹt chờ HTTP 200 ms, 5 worker còn lại phải gánh toàn bộ việc chia mảng, p99 báo cáo nhảy từ 800 ms lên 12 s. Thread dump xác nhận: {{ForkJoinPool.commonPool-worker-1/2/3}} đang đọc socket ({{sun.nio.ch.NioSocketImpl.read}} trên JDK 13+). Sửa: tách gọi HTTP ra executor I/O riêng ({{ThreadPoolExecutor}} core 8, max 32, queue 200) + {{CompletableFuture.supplyAsync(fn, ioExecutor)}}; parallel stream chỉ làm cộng dồn thuần CPU. Kết quả: p99 báo cáo quay về 850 ms, p99 API định giá 220 ms, commonPool metric {{getActiveThreadCount}} không còn đỉnh bất thường. Trên pod giới hạn 2 vCPU (container support, JDK 10+ mặc định bật), {{Runtime.availableProcessors()}} trả 2 nên commonPool parallelism chỉ còn 1, càng dễ nghẽn — vì vậy càng phải tách I/O ra executor riêng, không dựa vào commonPool.
+Một service báo cáo tính tổng doanh thu 50 triệu đơn hàng/ngày dùng {{parallelStream()}} trên mảng {{long[]}} chia nhỏ theo ngưỡng 10k phần tử. Ban đầu chạy trên 8 core, p99 ~ 800 ms. Sau khi team thêm một feature mới: trong lambda của parallel stream gọi HTTP sang service định giá để lấy tỷ giá USD/VND thực thời. Dưới tải 500 rps, 3 worker của commonPool kẹt chờ HTTP 200 ms, 4 worker còn lại (commonPool có 7 worker trên 8 core) phải gánh toàn bộ việc chia mảng, p99 báo cáo nhảy từ 800 ms lên 12 s. Thread dump xác nhận: {{ForkJoinPool.commonPool-worker-1/2/3}} đang đọc socket ({{sun.nio.ch.NioSocketImpl.read}} trên JDK 13+). Sửa: tách gọi HTTP ra executor I/O riêng ({{ThreadPoolExecutor}} core 8, max 32, queue 200) + {{CompletableFuture.supplyAsync(fn, ioExecutor)}}; parallel stream chỉ làm cộng dồn thuần CPU. Kết quả: p99 báo cáo quay về 850 ms, p99 API định giá 220 ms, commonPool metric {{getActiveThreadCount}} không còn đỉnh bất thường. Trên pod giới hạn 2 vCPU (container support, JDK 10+ mặc định bật), {{Runtime.availableProcessors()}} trả 2 nên commonPool parallelism chỉ còn 1, càng dễ nghẽn — vì vậy càng phải tách I/O ra executor riêng, không dựa vào commonPool.
 
 ### Trả lời mẫu khi phỏng vấn
 "ForkJoinPool dùng work stealing: mỗi worker deque riêng, LIFO cho việc của mình, FIFO để trộm việc lớn từ người khác. commonPool dùng chung JVM, parallelism = core - 1, rất nhỏ. Parallel stream và supplyAsync không executor đều chạy ở đây. Nếu ai chèn I/O vào parallel stream thì worker kẹt, toàn bộ ứng dụng chậm. Tôi tách I/O ra executor riêng, parallel stream chỉ cho CPU-bound, và luôn metric active thread count của commonPool."
@@ -1603,7 +1603,7 @@ Khi chỉ có một wait set, {{notify()}} có thể đánh thức nhầm một 
 "wait và notify gắn với monitor của một object, chỉ gọi được khi đang giữ synchronized trên object đó, và mỗi monitor chỉ có một wait set. Condition lấy từ Lock cho phép nhiều hàng chờ riêng, ví dụ notFull và notEmpty, nên signal đánh thức đúng loại thread, và còn có awaitNanos, awaitUntil, awaitUninterruptibly. Tôi luôn chờ trong vòng while vì thread có thể thức dậy khi điều kiện chưa đúng: spurious wakeup, notifyAll đánh thức nhiều thread, hoặc thread khác chen vào lấy mất trạng thái trước khi mình giành lại lock. Trong thực tế tôi hầu như không tự viết wait/notify mà dùng BlockingQueue, CountDownLatch hay Semaphore."
 
 ### Ví dụ đời thực
-Một hệ thống cache tự viết dùng {{ReentrantLock}} + 2 {{Condition}} (notFull, notEmpty) cho bounded buffer 10k entry. Producer là thread ingest log 50k entry/s, consumer là thread flush sang Elasticsearch 40k entry/s. Ban đầu code dùng {{if (queue.isEmpty()) notEmpty.await()}} thay vì {{while}}. Dưới tải bình thường chạy ổn định 2 tuần. Một ngày deploy Elasticsearch mới chậm 3x, consumer kịp flush 12k entry/s. Producer đẩy nhanh, buffer đầy, producer chờ notFull. Consumer lấy 1 entry rồi flush 250 ms, khi lấy entry thứ 2 buffer đã rỗng (producer đang chờ notFull), consumer {{notEmpty.await()}}. Lúc này producer được signal notFull, push 1 entry, signal notEmpty. Consumer thức dậy, nhưng dùng {{if}} nên không kiểm tra lại, gọi {{queue.remove()}} trên buffer rỗng → {{NoSuchElementException}}, consumer thread chết, producer chờ mãi notFull. Thread dump không còn thấy consumer thread (đã chết vì exception không được bắt), còn producer WAITING trên notFull. Sửa: đổi {{if}} thành {{while}} và bắt exception trong vòng lặp consumer để một lỗi flush không giết thread. Kết quả: không còn crash, buffer tự điều hòa tốc độ, p99 ingest 5 ms, p99 flush 280 ms.
+Một hệ thống cache tự viết dùng {{ReentrantLock}} + 2 {{Condition}} (notFull, notEmpty) cho bounded buffer 10k entry. Producer là thread ingest log 50k entry/s, consumer là thread flush sang Elasticsearch 40k entry/s. Ban đầu code dùng {{if (queue.isEmpty()) notEmpty.await()}} thay vì {{while}}. Dưới tải bình thường chạy ổn định 2 tuần. Một ngày deploy Elasticsearch mới chậm 3x, consumer kịp flush 12k entry/s. Producer đẩy nhanh, buffer đầy, producer chờ notFull. Consumer lấy 1 entry rồi flush 250 ms, khi lấy entry thứ 2 buffer đã rỗng (producer đang chờ notFull), consumer {{notEmpty.await()}}. Lúc này producer được signal notFull nhưng chưa kịp push entry mới thì consumer thức dậy sớm do spurious wakeup, nhưng dùng {{if}} nên không kiểm tra lại, gọi {{queue.remove()}} trên buffer rỗng → {{NoSuchElementException}}, consumer thread chết, producer chờ mãi notFull. Thread dump không còn thấy consumer thread (đã chết vì exception không được bắt), còn producer WAITING trên notFull. Sửa: đổi {{if}} thành {{while}} và bắt exception trong vòng lặp consumer để một lỗi flush không giết thread. Kết quả: không còn crash, buffer tự điều hòa tốc độ, p99 ingest 5 ms, p99 flush 280 ms.
 
 ### Trả lời mẫu khi phỏng vấn
 "wait/notify gắn với monitor, chỉ 1 wait set; Condition từ Lock cho nhiều hàng chờ riêng (notFull/notEmpty), có awaitNanos/awaitUntil/awaitUninterruptibly. Luôn chờ trong while vì: spurious wakeup, notifyAll đánh thức thừa, thread khác chen lấy mất trạng thái trước khi mình lấy lock. Thực tế tôi dùng BlockingQueue/CountDownLatch/Semaphore thay vì tự viết."
@@ -1662,7 +1662,8 @@ Thread A -> Bộ nhớ chung: current = @1
 note Bộ nhớ chung..Thread B: JIT/CPU được phép cho B thấy bước 3 trước bước 2
 Bộ nhớ chung --> Thread B: r = current: được @1 (khác null)
 Bộ nhớ chung --> Thread B: in r.bps: ra 0, object "nửa vời"
-note Thread A..Thread B: AN TOÀN: current là volatile, bước 2 happens-before bước 3
+note Thread A..Thread B: AN TOÀN (kịch bản mô phỏng lại): current là volatile, bước 2 happens-before bước 3
+Thread A -> Bộ nhớ chung: current = @1 (volatile write)
 Bộ nhớ chung --> Thread B: r = current: được @1, chắc chắn đã thấy bước 2
 Bộ nhớ chung --> Thread B: in r.bps: ra 150, thấy đúng giá trị
 ~~~
@@ -1914,7 +1915,7 @@ scheduler.scheduleAtFixedRate(() -> {
 
 ### Trong Spring Boot
 - {{server.shutdown=graceful}} (mặc định từ Spring Boot 3.4, các bản trước phải tự bật) cùng {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30s): web server ngừng nhận request mới và chờ các request đang chạy.
-- Executor do Spring quản lý ({{ThreadPoolTaskExecutor}}, {{ThreadPoolTaskScheduler}}): cấu hình {{spring.task.execution.shutdown.await-termination=true}} và {{await-termination-period}}; nếu không, khi context đóng Spring chỉ gọi shutdown mà không chờ task xong.
+- Executor do Spring quản lý: với {{ThreadPoolTaskExecutor}} cấu hình {{spring.task.execution.shutdown.await-termination=true}} và {{await-termination-period}}; với {{ThreadPoolTaskScheduler}} cấu hình {{spring.task.scheduling.shutdown.await-termination=true}} và {{await-termination-period}}; nếu không, khi context đóng Spring chỉ gọi shutdown mà không chờ task xong.
 - {{@Scheduled}} của Spring khác với ScheduledExecutorService trần: với task lặp lại, ErrorHandler mặc định log lỗi rồi để lịch chạy tiếp. Nhưng lỗi chỉ nằm trong log, vẫn cần metric để biết.
 
 ### Câu trả lời sai phổ biến
