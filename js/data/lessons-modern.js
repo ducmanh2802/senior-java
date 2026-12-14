@@ -5500,6 +5500,752 @@ class ChannelReport {
   ],
   related: ['modern-016', 'modern-067', 'modern-084'],
   tags: ['Stream', 'partitioningBy', 'groupingBy', 'teeing', 'filtering', 'performance'],
+},
+{
+  id: 'lesson-modern-022',
+  track: 'modern',
+  order: 22,
+  title: 'Sealed Result qua ranh giới lưu trữ: discriminant, tag lạ từ bản mới và invariant trong record — mô hình kết quả nghiệp vụ thay exception (Java 21, bài tập Java 17)',
+  level: 'senior',
+  minutes: 45,
+  goals: [
+    'Giải thích vì sao sealed interface và record chỉ là hợp đồng kiểm tra lúc biên dịch trong một tiến trình, còn khi kết quả phải lưu xuống DB/Kafka thì cần tự chọn discriminant và quy tắc tiến hoá',
+    'Mã hoá và giải mã một sealed Result với variant UnknownResult giữ nguyên tag và payload thô, để consumer bản cũ không sập khi producer thêm variant mới',
+    'Dùng compact constructor của record để giữ invariant ngay tại cửa tạo object: số tiền đã thu phải dương, mã lỗi không được trống',
+    'Phân biệt payload hỏng của tag quen thuộc với tag lạ hoàn toàn, và nêu vì sao chỉ lỗi nghiệp vụ dự đoán được mới thành Result để lưu trữ, còn lỗi hạ tầng bất ngờ vẫn giữ exception trong tiến trình',
+  ],
+  body: `**Tóm tắt:** {{sealed interface}} (interface bị niêm phong: chỉ các class/record được liệt kê trong mệnh đề {{permits}} mới được implement) cộng với {{record}} (bản ghi bất biến: compiler tự sinh constructor, accessor, {{equals}}, {{hashCode}}) giúp mô hình hoá kết quả nghiệp vụ thay cho exception. Nhưng đó mới là hợp đồng **bên trong một tiến trình**. Khi kết quả phải nằm chờ trong cơ sở dữ liệu, trong {{outbox}} (bảng thư chờ ghi kèm giao dịch, để một tiến trình nền chắc chắn gửi đi sau đó) hoặc trên {{Kafka}} (hệ thống message queue phân tán: producer ghi message vào topic, consumer đọc lại sau, có thể chậm hơn nhiều lần deploy), thì kiểu Java không tự thành dữ liệu: ta phải tự chọn **discriminant**, tức tag chuỗi phân biệt từng variant, và quy tắc tiến hoá. Điểm quyết định của bài này: consumer bản cũ gặp tag của variant mà producer mới vừa thêm **không được ném lỗi** — nó phải giữ lại thành variant {{UnknownResult}} chứa nguyên tag và payload thô.
+
+### Thuật ngữ, nói một lần cho rõ
+- **Variant (biến thể):** một trong các lựa chọn cố định của kết quả, ví dụ "đã thu tiền", "bị từ chối", "dữ liệu sai". Mỗi variant là một record riêng mang đúng dữ liệu của nó.
+- **Discriminant / tag:** chuỗi ngắn lưu cùng payload để người đọc lại biết payload thuộc variant nào, ví dụ {{APPROVED}}, {{DECLINED}}, {{INVALID}}. Đây là nhãn mà cơ sở dữ liệu và Kafka nhìn thấy, thay cho tên class Java.
+- **Tuần tự hoá (serialization):** biến object trong bộ nhớ thành chuỗi hoặc byte để lưu/gửi, rồi chiều ngược lại là giải mã (deserialization).
+- **Tương thích tiến (forward compatibility):** bản cũ đọc được dữ liệu do bản mới tạo ra mà không sập, dù nó chưa hiểu hết mọi variant.
+- **Poison message (bản ghi độc):** một message mà consumer không xử lý được: consumer chưa xác nhận đã xử lý xong nên lần lấy message tiếp theo lại đọc cùng message đó, hết lần này đến lần khác, làm nghẽn cả phân vùng (partition) chứa nó.
+- **Exception (ngoại lệ) so với Result:** exception sinh ra và chết trong tiến trình vừa xảy ra lỗi, mang theo stack trace (danh sách các hàm đang gọi nhau lúc lỗi) rất hữu ích để điều tra tại chỗ. Kết quả nghiệp vụ **dự đoán được** (hết tiền, sai định dạng, vượt hạn mức) thì là dữ liệu: lưu được, đọc lại được, đối soát được. Bài này chỉ nói về loại thứ hai.
+
+### Vì sao sealed không tự thành định dạng lưu trữ
+Một {{sealed interface}} là tập đóng ở thời điểm biên dịch: compiler liệt kê được mọi subtype nhờ mệnh đề {{permits}} liệt kê tường minh các subtype được phép. Nhưng dữ liệu nằm trong DB hay Kafka chỉ là byte và cột, không còn class Java nào ở đó. Qua một lần deploy, phía ghi và phía đọc có thể đang ở hai phiên bản khác nhau: producer đã có variant mới, consumer đối soát vẫn là bản cũ. Không ai biên dịch chung hai tiến trình đó với nhau, nên exhaustiveness (tính đầy đủ: switch phải xử lý mọi variant) của compiler không phủ tới dữ liệu đi qua mạng.
+
+~~~flow
+title: Result di qua ranh giao luu tru
+producer[Producer ban moi] -> outbox[(Outbox/DB)]
+outbox -> kafka[Kafka topic]
+kafka -> oldc[Consumer ban cu]
+oldc -> known{Tag quen thuoc?}
+known -> v[Approved/Declined/Invalid]
+known -> u[UnknownResult giu nguyen raw]
+~~~
+
+Hợp đồng lưu trữ tự chọn, minh hoạ bằng định dạng văn bản (production thật thường dùng JSON do thư viện sinh để khỏi tự chế quy tắc escape):
+
+| Variant | Tag | Payload sau tag |
+|---|---|---|
+| Approved | APPROVED | số xu đã thu, ví dụ 150000 |
+| Declined | DECLINED | mã lỗi và cờ thử lại được hay không, ví dụ số tiền không đủ và 0 |
+| InvalidInput | INVALID | lý do dữ liệu sai |
+| UnknownResult | tag lạ bất kỳ | toàn bộ chuỗi gốc, giữ nguyên văn |
+
+~~~java
+sealed interface ChargeResult permits Approved, Declined, InvalidInput, UnknownResult {}
+record Approved(long chargedCents) implements ChargeResult {}
+record Declined(String code, boolean retryable) implements ChargeResult {}
+record InvalidInput(String reason) implements ChargeResult {}
+record UnknownResult(String tag, String raw) implements ChargeResult {}
+~~~
+
+Mỗi dòng lưu là một chuỗi: {{APPROVED|150000}} nghĩa là tag {{APPROVED}} cộng số tiền 150000 xu. Dấu gạch đứng là dấu phân cách tự chế cho dễ nhìn; chính dấu này là một cái bẫy ở mục Pitfall bên dưới.
+
+### Thuật toán mã hoá và giải mã, từng bước
+Mã hoá ({{encode}}): nhìn kiểu object thật bằng chuỗi {{instanceof}} có pattern (Java 16 trở lên cho biến đã khớp kiểu ngay sau {{instanceof}}). Ba variant quen thuộc ghép thành tag cộng payload. Riêng {{UnknownResult}} thì **trả nguyên chuỗi {{raw}}** — không ghép lại từ tag và payload, vì ghép lại có thể mất khoảng trắng, dấu phân cách thừa hay ký tự mà producer mới đã ghi; trả nguyên văn là cách duy nhất bảo đảm "đọc lên rồi ghi xuống không làm hỏng dữ liệu mình chưa hiểu".
+
+Giải mã ({{decode}}): cắt chuỗi tại dấu phân cách đầu tiên để được tag và phần còn lại.
+- Tag {{APPROVED}}: parse phần còn lại thành số nguyên; parse được và dương thì tạo {{Approved}}; parse hỏng hoặc không dương thì đó là **payload hỏng của tag quen thuộc** — trả {{InvalidInput}} kèm chữ MALFORMED, để hệ thống cảnh báo chất lượng dữ liệu thay vì giả vờ đây là variant mới.
+- Tag {{DECLINED}}: cần đúng mã lỗi không trống và cờ cuối là 0 hoặc 1; sai một trong hai là MALFORMED.
+- Tag {{INVALID}}: phần còn lại nguyên vẹn là lý do (có chứa thêm dấu phân cách cũng không sao, vì ta chỉ cắt một lần ở đầu).
+- Tag **không thuộc ba tag đã biết ở trên**: đây là variant của bản mới — trả {{UnknownResult(tag, toàn bộ chuỗi gốc)}}. Không ném exception, không map đại sang một variant cũ nào.
+- Chuỗi null hoặc toàn khoảng trắng: {{InvalidInput}} với lý do EMPTY, vì đó là dữ liệu đầu vào sai chứ không phải variant lạ.
+
+Ba quy tắc tiến hoá rút ra từ đó: consumer cũ không bao giờ chết vì tag lạ; dữ liệu lạ không bị mất một ký tự nào khi ghi lại; và số lượng Unknown được đếm bằng metric để đội trực biết producer đã phát hành variant mới trước cả khi nâng consumer.
+
+### Switch pattern matching của Java 21 và exhaustiveness: sức mạnh trong một tiến trình
+Ở Java 21, pattern matching cho {{switch}} (ổn định từ Java 21, JEP 441) cho phép "bóc" (deconstruct) record ngay trong nhánh {{case}} và dùng guard {{when}} để lọc thêm. Với switch **expression** (dạng switch trả giá trị) trên một sealed interface, compiler bắt buộc mọi variant phải có nhánh:
+
+~~~java
+String render(ChargeResult r) {
+    return switch (r) {
+        case Approved(long charged) -> "DA THU " + charged;
+        case Declined(String code, boolean retryable) when retryable -> "THU LAI: " + code;
+        case Declined(String code, boolean retryable) -> "TU CHOI: " + code;
+        case InvalidInput(String reason) -> "DU LIEU SAI: " + reason;
+        case UnknownResult(String tag, String raw) -> "CHUA HIỂU TAG: " + tag;
+    };
+}
+~~~
+
+Nhánh {{Declined}} có guard phải đứng **trước** nhánh {{Declined}} tổng quát, vì compiler xét các nhánh theo thứ tự và nhánh tổng quát đứng trước sẽ nuốt hết. Nếu ngày mai team thêm {{PendingReview}} vào mệnh đề {{permits}}, mọi switch expression như trên sẽ **lỗi biên dịch ngay** cho tới khi có người thêm nhánh mới — đó là lợi ích thật: quy trình nghiệp vụ thêm một trạng thái mà không quên chỗ xử lý. Nhưng lưu ý giới hạn: exhaustiveness chỉ kiểm code biên dịch cùng lúc. Dữ liệu tag {{PENDING_REVIEW}} từ producer mới vẫn tới được consumer cũ bằng đường Kafka, và lúc đó chỉ có quy tắc UnknownResult ở trên mới cứu được.
+
+Bài tập kèm bài này biên dịch bằng Java 17 (máy chấm của hệ thống), nơi pattern matching cho switch mới là preview (tính năng thử nghiệm) nên không dùng được. Vì thế bài tập viết lại cùng logic bằng chuỗi {{instanceof}} có pattern — ổn định từ Java 16 — để cùng một tư duy exhaustive, nhưng người viết phải tự chịu trách nhiệm đặt nhánh mặc định ở cuối: quên một variant thì rơi xuống lệnh throw kèm thông báo, chứ compiler Java 17 không bắt hộ như switch expression của Java 21.
+
+### Record tự giữ invariant bằng compact constructor
+Invariant (bất biến cần giữ) cho kết quả thu tiền: số tiền đã thu phải dương, mã lỗi không được trống, lý do không được trống, tag của UnknownResult không được trống còn payload thô chỉ cần không null. Record có **compact constructor**: phần thân không có danh sách tham số đặt ngay trong thân record, nó chạy trước khi các giá trị được gán vào field, và ném {{IllegalArgumentException}} nếu dữ liệu sai:
+
+~~~java
+record Approved(long chargedCents) implements ChargeResult {
+    Approved {   // compact constructor: không có ngoặc tham số
+        if (chargedCents <= 0) throw new IllegalArgumentException("chargedCents phai duong");
+    }
+}
+~~~
+
+Đặt invariant trong record thay vì kiểm rải rác ở từng nơi gọi có một lợi thế cấu trúc: mọi đường tạo object (service thu tiền, hàm decode, unit test) đều đi qua đúng một cửa, nên trạng thái bất hợp lệ **không tồn tại được** trong hệ thống. Mặt trái cần nhớ: invariant quá chặt sẽ chặn cả dữ liệu cũ bẩn khi đọc lại, nên decode phải kiểm định dạng **trước** khi gọi constructor (như bài tập 1: payload sai thì trả InvalidInput MALFORMED, không cố new Approved với số âm). Compact constructor là chốt chặn cuối, không phải là bộ kiểm duy nhất.
+
+### Ví dụ đời thực: poison message lúc hai giờ sáng
+Một ví điện tử lưu {{ChargeResult}} của từng giao dịch thu tiền vào outbox để job đối soát đọc lại mỗi đêm. Producer được nâng cấp thêm variant {{PendingReview}} cho các giao dịch chờ duyệt thủ công, tag là {{PENDING_REVIEW}}. Consumer đối soát vẫn là bản cũ, hàm decode của nó gặp tag lạ liền ném IllegalArgumentException. Hệ quả dây chuyền: consumer chưa xác nhận đã xử lý xong message đó nên lần lấy message tiếp theo lại đọc cùng message và lại ném cùng một lỗi, message độc nằm ở đầu partition (số liệu minh hoạ: partition chứa khoảng 40.000 message, riêng Unknown phát sinh khoảng 300 dòng mỗi ngày) và mọi message phía sau trong partition đó chậm dần theo. Sửa bằng đúng thiết kế của bài này: decode tag lạ thành UnknownResult giữ nguyên raw, ghi metric đếm Unknown, job đối soát bỏ qua và báo cáo riêng các dòng chưa hiểu. Khi consumer được nâng lên bản có PendingReview, các dòng Unknown cũ tự decode thành variant thật. Bài học: trong hệ phân tán, "hiểu sau" là một trạng thái hợp lệ; "chết ngay" mới là lỗi thiết kế.
+
+### Pitfall
+- **Dấu phân cách xuất hiện trong payload:** nếu format tự chế dùng dấu gạch đứng mà lý do lỗi hay mã lỗi cũng chứa dấu đó, phép cắt chuỗi sẽ vỡ cấu trúc. Bài tập ràng buộc mã lỗi không chứa dấu phân cách và chỉ cắt một lần ở đầu cho INVALID; production nên dùng JSON của thư viện (Jackson chẳng hạn) để việc escape do thư viện chịu trách nhiệm.
+- **Dựng lại chuỗi cho UnknownResult:** encode mà ghép từ tag và payload có thể mất ký tự; phải trả {{raw}} nguyên văn.
+- **Ném lỗi khi gặp tag lạ:** tạo poison message nghẽn partition, như ví dụ trên.
+- **Quên kiểm trước khi new trong decode:** payload bẩn đi thẳng vào record thì hoặc ném ngoại lệ từ compact constructor làm consumer sập, hoặc tạo object vô nghĩa nếu record không có invariant.
+- **Đổi nghĩa tag cũ khi thêm variant:** tag đã phát hành phải giữ nguyên ý nghĩa và không tái dùng cho variant khác; thêm variant mới là thêm tag mới. Nhiều sự cố đối soát bắt nguồn từ đổi nghĩa tag chứ không phải thiếu case trong code.
+- **Nuốt lỗi hạ tầng thành InvalidInput:** cơ sở dữ liệu timeout không phải dữ liệu đầu vào sai. Lỗi bất ngờ không dự đoán được giữ exception trong tiến trình (để có stack trace phục vụ điều tra và rollback giao dịch), chỉ lỗi nghiệp vụ đã liệt kê mới thành Result.
+
+> Senior tip: khi thiết kế discriminant cho một sealed hierarchy sẽ lưu trữ, hãy viết kèm bảng "tag, payload, kể từ phiên bản nào" như một hợp đồng API bất tử, và thêm một test đối chiếu với dữ liệu mẫu do producer tương lai ghi sẵn — consumer phải sống sót qua tag lạ trong test trước khi producer thật gửi tag đó ra production.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: sealed interface khác enum có dữ liệu riêng ở chỗ nào; thêm một variant mới thì switch expression của Java 21 bảo vệ điều gì và không bảo vệ được điều gì khi dữ liệu đi qua Kafka; vì sao consumer cũ không nên ném lỗi với tag lạ mà phải giữ UnknownResult; compact constructor của record dùng để kiểm invariant ở đâu và vì sao đặt trong record tốt hơn kiểm rải rác; với Java 17, chuỗi instanceof quên một variant sẽ lặng lẽ rơi xuống cuối hàm ra sao. Bài tập 1 viết bộ encode và decode với UnknownResult; bài tập 2 đặt invariant trong record và viết hàm render exhaustive bằng instanceof.
+`,
+  exercises: [
+    {
+      title: 'Encode và decode ChargeResult với UnknownResult cho tag lạ',
+      prompt: 'Cho sealed interface {{ChargeResult}} với bốn record {{Approved(long chargedCents)}}, {{Declined(String code, boolean retryable)}}, {{InvalidInput(String reason)}}, {{UnknownResult(String tag, String raw)}}. Viết {{ChargeCodec.encode}} và {{ChargeCodec.decode}}:\n- Encode Approved thành chuỗi APPROVED|chargedCents (ví dụ APPROVED|150000); encode Declined thành DECLINED|code|1 nếu retryable là true, cờ 0 nếu false (mã lỗi trong hệ thống này không chứa dấu gạch đứng); encode InvalidInput thành INVALID|reason.\n- {{encode(UnknownResult)}} trả **nguyên văn chuỗi raw**, không ghép lại.\n- {{encode(null)}} ném IllegalArgumentException.\n- {{decode}} cắt tại dấu phân cách đầu tiên. Tag APPROVED: parse số nguyên cho phần còn lại; parse hỏng hoặc không dương thì trả InvalidInput với reason bắt đầu bằng MALFORMED. Tag DECLINED: cần mã lỗi không trống và cờ cuối đúng là 0 hoặc 1, sai thì InvalidInput MALFORMED. Tag INVALID: phần còn lại là reason, trống thì InvalidInput MALFORMED. Chuỗi null hoặc toàn khoảng trắng thì InvalidInput với reason EMPTY.\n- Tag lạ bất kỳ (kể cả không có dấu phân cách) thì trả UnknownResult chứa tag đó và toàn bộ chuỗi gốc, **không ném ngoại lệ**.\nDùng {{instanceof}} có pattern (Java 17), không dùng switch pattern matching.',
+      starter: `sealed interface ChargeResult permits Approved, Declined, InvalidInput, UnknownResult {}
+record Approved(long chargedCents) implements ChargeResult {}
+record Declined(String code, boolean retryable) implements ChargeResult {}
+record InvalidInput(String reason) implements ChargeResult {}
+record UnknownResult(String tag, String raw) implements ChargeResult {}
+
+class ChargeCodec {
+    static String encode(ChargeResult r) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    static ChargeResult decode(String raw) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expectIAE(Runnable r) {
+        try { r.run(); } catch (IllegalArgumentException e) { return; }
+        throw new AssertionError("mong đợi IllegalArgumentException");
+    }
+    public static void main(String[] args) {
+        check("round-trip Approved", () -> {
+            eq("APPROVED|150000", ChargeCodec.encode(new Approved(150000)));
+            eq(new Approved(150000), ChargeCodec.decode("APPROVED|150000"));
+        });
+        check("round-trip Declined ca hai co retryable", () -> {
+            eq("DECLINED|INSUFFICIENT_FUNDS|0", ChargeCodec.encode(new Declined("INSUFFICIENT_FUNDS", false)));
+            eq(new Declined("BANK_MAINTENANCE", true), ChargeCodec.decode("DECLINED|BANK_MAINTENANCE|1"));
+            eq(new Declined("INSUFFICIENT_FUNDS", false), ChargeCodec.decode(ChargeCodec.encode(new Declined("INSUFFICIENT_FUNDS", false))));
+        });
+        check("reason chua dau phan cach van nguyen ven", () -> {
+            ChargeResult r = new InvalidInput("so tien|khong hop le");
+            eq(r, ChargeCodec.decode(ChargeCodec.encode(r)));
+        });
+        check("tag la thanh UnknownResult va encode tra nguyen van", () -> {
+            ChargeResult u = ChargeCodec.decode("PENDING_REVIEW|77|abc");
+            eq(new UnknownResult("PENDING_REVIEW", "PENDING_REVIEW|77|abc"), u);
+            eq("PENDING_REVIEW|77|abc", ChargeCodec.encode(u));
+        });
+        check("tag la khong co payload", () -> {
+            eq(new UnknownResult("FUTURE_ONLY", "FUTURE_ONLY"), ChargeCodec.decode("FUTURE_ONLY"));
+        });
+        check("payload hong cua tag quen thanh InvalidInput", () -> {
+            eq(true, ChargeCodec.decode("APPROVED|abc") instanceof InvalidInput);
+            eq(true, ChargeCodec.decode("APPROVED|0") instanceof InvalidInput);
+            eq(true, ChargeCodec.decode("APPROVED") instanceof InvalidInput);
+            eq(true, ChargeCodec.decode("DECLINED|CODE|2") instanceof InvalidInput);
+            eq(true, ChargeCodec.decode("DECLINED||1") instanceof InvalidInput);
+        });
+        check("null va trang thanh InvalidInput EMPTY", () -> {
+            eq(new InvalidInput("EMPTY"), ChargeCodec.decode(null));
+            eq(new InvalidInput("EMPTY"), ChargeCodec.decode("   "));
+        });
+        check("encode null nem IllegalArgumentException", () -> expectIAE(() -> ChargeCodec.encode(null)));
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface ChargeResult permits Approved, Declined, InvalidInput, UnknownResult {}
+record Approved(long chargedCents) implements ChargeResult {}
+record Declined(String code, boolean retryable) implements ChargeResult {}
+record InvalidInput(String reason) implements ChargeResult {}
+record UnknownResult(String tag, String raw) implements ChargeResult {}
+
+class ChargeCodec {
+    static String encode(ChargeResult r) {
+        if (r instanceof Approved a) return "APPROVED|" + a.chargedCents();
+        if (r instanceof Declined d) return "DECLINED|" + d.code() + "|" + (d.retryable() ? "1" : "0");
+        if (r instanceof InvalidInput i) return "INVALID|" + i.reason();
+        if (r instanceof UnknownResult u) return u.raw();
+        throw new IllegalArgumentException("result null");
+    }
+
+    static ChargeResult decode(String rawLine) {
+        if (rawLine == null || rawLine.isBlank()) return new InvalidInput("EMPTY");
+        int cut = rawLine.indexOf('|');
+        String tag = cut < 0 ? rawLine : rawLine.substring(0, cut);
+        String rest = cut < 0 ? "" : rawLine.substring(cut + 1);
+        if (tag.equals("APPROVED")) {
+            try {
+                long v = Long.parseLong(rest.trim());
+                if (v <= 0) return new InvalidInput("MALFORMED: " + rawLine);
+                return new Approved(v);
+            } catch (NumberFormatException e) {
+                return new InvalidInput("MALFORMED: " + rawLine);
+            }
+        }
+        if (tag.equals("DECLINED")) {
+            int cut2 = rest.indexOf('|');
+            if (cut2 <= 0) return new InvalidInput("MALFORMED: " + rawLine);
+            String code = rest.substring(0, cut2);
+            String flag = rest.substring(cut2 + 1);
+            if (code.isBlank() || !(flag.equals("0") || flag.equals("1"))) {
+                return new InvalidInput("MALFORMED: " + rawLine);
+            }
+            return new Declined(code, flag.equals("1"));
+        }
+        if (tag.equals("INVALID")) {
+            if (rest.isBlank()) return new InvalidInput("MALFORMED: " + rawLine);
+            return new InvalidInput(rest);
+        }
+        return new UnknownResult(tag, rawLine);
+    }
+}`,
+      hints: [
+        'Encode cho UnknownResult phải trả thẳng chuỗi raw đã lưu trong record, đừng ghép tag với dấu phân cách rồi nối payload.',
+        'Decode chỉ cắt tại dấu phân cách đầu tiên bằng indexOf; phần còn lại của INVALID được giữ nguyên vẹn kể cả khi nó chứa thêm dấu phân cách.',
+        'Tách bạch hai loại hỏng: tag quen mà payload sai là InvalidInput MALFORMED, còn tag chưa từng biết là UnknownResult và không ném ngoại lệ.',
+      ],
+      explain: 'Điểm cốt lõi là UnknownResult phải mang hai thứ cùng lúc: tag để log và đếm metric, và toàn bộ chuỗi gốc để ghi lại nguyên văn. Nhờ vậy consumer bản cũ sống sót qua variant của bản mới, dữ liệu lạ không mất một ký tự nào, và khi producer phát hành thêm tag mới thì metric Unknown tăng đúng thời điểm đó để đội trực phát hiện.\n\nLỗi hay gặp: encode UnknownResult bằng cách ghép lại từ tag và raw (mất dấu phân cách gốc hoặc khoảng trắng thừa); một số bạn tách chuỗi bằng split rồi chỉ lấy hai phần đầu nên reason chứa dấu phân cách bị cắt cụt; và ném ngoại lệ ở nhánh mặc định — đúng bản chất của poison message trong ví dụ thân bài.',
+    },
+    {
+      title: 'Invariant ngay trong record bằng compact constructor và render exhaustive',
+      prompt: 'Cùng bốn record {{Approved}}, {{Declined}}, {{InvalidInput}}, {{UnknownResult}} của bài trước, nhưng lần này hãy đặt invariant **ngay trong record** bằng compact constructor:\n- {{Approved}}: chargedCents phải lớn hơn 0, ngược lại ném IllegalArgumentException.\n- {{Declined}}: code không được null và không được trống/trắng.\n- {{InvalidInput}}: reason không được null và không được trống/trắng.\n- {{UnknownResult}}: tag không được null/trống, raw không được null.\nSau đó viết {{ChargeRender.render(ChargeResult r)}} bằng chuỗi {{instanceof}} có pattern, đúng thứ tự exhaustive:\n- {{r}} null thì trả chuỗi NULL.\n- Approved thì trả OK cộng chargedCents, ví dụ OK 1500.\n- Declined retryable thì trả RETRY cộng code; Declined không retryable thì trả DECLINED cộng code.\n- InvalidInput thì trả INVALID cộng reason.\n- UnknownResult thì trả UNKNOWN cộng tag.\nNhánh rơi xuống cuối (variant chưa xử lý) phải ném AssertionError kèm thông báo, không lặng lẽ trả về chuỗi rỗng.',
+      starter: `sealed interface ChargeResult permits Approved, Declined, InvalidInput, UnknownResult {}
+record Approved(long chargedCents) implements ChargeResult {}
+record Declined(String code, boolean retryable) implements ChargeResult {}
+record InvalidInput(String reason) implements ChargeResult {}
+record UnknownResult(String tag, String raw) implements ChargeResult {}
+
+class ChargeRender {
+    static String render(ChargeResult r) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void expectIAE(Runnable r) {
+        try { r.run(); } catch (IllegalArgumentException e) { return; }
+        throw new AssertionError("mong đợi IllegalArgumentException");
+    }
+    public static void main(String[] args) {
+        check("Approved chan so tien khong duong", () -> {
+            expectIAE(() -> new Approved(0));
+            expectIAE(() -> new Approved(-5000));
+            eq(100L, new Approved(100).chargedCents());
+        });
+        check("Declined chan code trong hoac null", () -> {
+            expectIAE(() -> new Declined("  ", true));
+            expectIAE(() -> new Declined(null, false));
+            eq("LIMIT", new Declined("LIMIT", false).code());
+        });
+        check("InvalidInput va UnknownResult chan du lieu thieu", () -> {
+            expectIAE(() -> new InvalidInput(""));
+            expectIAE(() -> new UnknownResult(" ", "raw"));
+            expectIAE(() -> new UnknownResult("TAG", null));
+        });
+        check("render day du moi variant", () -> {
+            eq("NULL", ChargeRender.render(null));
+            eq("OK 1500", ChargeRender.render(new Approved(1500)));
+            eq("RETRY BANK_MAINTENANCE", ChargeRender.render(new Declined("BANK_MAINTENANCE", true)));
+            eq("DECLINED INSUFFICIENT_FUNDS", ChargeRender.render(new Declined("INSUFFICIENT_FUNDS", false)));
+            eq("INVALID EMPTY", ChargeRender.render(new InvalidInput("EMPTY")));
+            eq("UNKNOWN PENDING_REVIEW", ChargeRender.render(new UnknownResult("PENDING_REVIEW", "PENDING_REVIEW|7")));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface ChargeResult permits Approved, Declined, InvalidInput, UnknownResult {}
+record Approved(long chargedCents) implements ChargeResult {
+    Approved {
+        if (chargedCents <= 0) throw new IllegalArgumentException("chargedCents phai duong: " + chargedCents);
+    }
+}
+record Declined(String code, boolean retryable) implements ChargeResult {
+    Declined {
+        if (code == null || code.isBlank()) throw new IllegalArgumentException("code khong duoc trong");
+    }
+}
+record InvalidInput(String reason) implements ChargeResult {
+    InvalidInput {
+        if (reason == null || reason.isBlank()) throw new IllegalArgumentException("reason khong duoc trong");
+    }
+}
+record UnknownResult(String tag, String raw) implements ChargeResult {
+    UnknownResult {
+        if (tag == null || tag.isBlank()) throw new IllegalArgumentException("tag khong duoc trong");
+        if (raw == null) throw new IllegalArgumentException("raw khong duoc null");
+    }
+}
+
+class ChargeRender {
+    static String render(ChargeResult r) {
+        if (r == null) return "NULL";
+        if (r instanceof Approved a) return "OK " + a.chargedCents();
+        if (r instanceof Declined d) return (d.retryable() ? "RETRY " : "DECLINED ") + d.code();
+        if (r instanceof InvalidInput i) return "INVALID " + i.reason();
+        if (r instanceof UnknownResult u) return "UNKNOWN " + u.tag();
+        throw new AssertionError("variant chua xu ly: " + r);
+    }
+}`,
+      hints: [
+        'Compact constructor của record không có danh sách tham số: viết tên record rồi đặt khối lệnh kiểm tra ngay trong thân, nó chạy trước khi field được gán.',
+        'Render phải chặn null ở đầu hàm, vì instanceof với null luôn false nên null sẽ rơi thẳng xuống nhánh cuối.',
+        'Trong nhánh Declined, dùng toán tử ba ngôi theo retryable() để ra đúng hai tiền tố RETRY và DECLINED.',
+      ],
+      explain: 'Compact constructor biến record thành một cửa duy nhất: không đường tạo object nào lọt qua mà thiếu kiểm tra, kể cả đường decode đọc dữ liệu cũ. Nhờ vậy invariant không phụ thuộc kỷ luật của từng nơi gọi. Đây chính là lý do decode ở bài trước phải kiểm payload trước khi new: compact constructor sẽ ném IllegalArgumentException, và ở biên đọc dữ liệu, ngoại lệ đó phải được dịch thành InvalidInput thay vì làm consumer sập.\n\nLỗi hay gặp: viết constructor thông thường với tham số trùng tên component mà quên việc gán field (compiler báo lỗi hoặc field nhận giá trị mặc định); quên nhánh null trong render để null rơi xuống AssertionError với thông báo sai bản chất; và để nhánh cuối trả về chuỗi rỗng thay vì ném, khiến variant mới bị nuốt lặng lẽ khi hierarchy mở rộng.',
+    },
+  ],
+  check: [
+    {
+      q: 'Team thêm variant PendingReview vào mệnh đề permits của sealed interface. Switch expression Java 21 trên interface đó thiếu nhánh cho variant mới thì điều gì xảy ra?',
+      options: [
+        'Lỗi biên dịch ngay cho tới khi có nhánh mới',
+        'Chạy bình thường, tới khi gặp PendingReview mới văng ngoại lệ',
+        'Compiler tự rơi xuống nhánh mặc định gần nhất',
+        'Không ảnh hưởng vì switch statement không bắt buộc đủ nhánh',
+      ],
+      answer: 0,
+      explain: 'Switch expression trên sealed type phải exhaustive tại thời điểm biên dịch, thiếu một variant là lỗi biên dịch ngay ở mọi nơi xử lý. Nó không tự rơi xuống nhánh nào. Lưu ý đây là switch expression trả giá trị; và exhaustiveness chỉ phủ code biên dịch chung, không phủ dữ liệu tag lạ đi qua Kafka tới consumer bản cũ.',
+    },
+    {
+      q: 'Consumer bản cũ đọc được message có tag PENDING_REVIEW do producer mới ghi. Nên xử lý thế nào?',
+      options: [
+        'Ném ngoại lệ để hệ thống gửi lại message cho tới khi nâng cấp',
+        'Map tạm sang Declined vì đều là chưa thu được tiền',
+        'Giữ thành UnknownResult chứa tag và toàn bộ chuỗi gốc, đếm metric rồi xử lý sau',
+        'Xoá message đó khỏi topic để partition chạy tiếp',
+      ],
+      answer: 2,
+      explain: 'Ném ngoại lệ tạo poison message nghẽn partition; map sang Declined làm sai ý nghĩa nghiệp vụ và mất dữ liệu; xoá message là mất dấu vết đối soát. UnknownResult giữ nguyên tag và payload thô, encode lại trả nguyên văn, metric Unknown cho đội trực biết producer đã phát hành variant mới.',
+    },
+    {
+      q: 'Compact constructor của record dùng để làm gì trong bài này?',
+      options: [
+        'Tự sinh accessor thay cho khai báo component',
+        'Kiểm tra invariant ngay khi tạo object, ví dụ số tiền đã thu phải dương',
+        'Giúp record dùng được làm khoá trong HashMap',
+        'Thay thế equals và hashCode do compiler sinh',
+      ],
+      answer: 1,
+      explain: 'Compact constructor chạy trước khi field được gán và có thể ném IllegalArgumentException khi dữ liệu vi phạm invariant, nên object bất hợp lệ không tồn tại được. Accessor và equals/hashCode là phần compiler tự sinh sẵn của record, không liên quan compact constructor.',
+    },
+    {
+      q: 'Dữ liệu lưu có dòng APPROVED|abc. Đây là tình huống nào và nên trả kết quả gì?',
+      options: [
+        'Tag lạ: trả UnknownResult như mọi tag chưa biết',
+        'Payload hỏng của tag quen thuộc: trả InvalidInput MALFORMED',
+        'Giao dịch đã thu tiền 0 xu: trả Approved với chargedCents bằng 0',
+        'Ném NumberFormatException lên cho caller tự xử lý',
+      ],
+      answer: 1,
+      explain: 'Tag APPROVED là tag quen thuộc nhưng payload abc không parse thành số được, đó là dữ liệu hỏng chứ không phải variant mới của producer. Trả InvalidInput MALFORMED để cảnh báo chất lượng dữ liệu; Approved với 0 xu vi phạm invariant số tiền dương; và để NumberFormatException thô thoát ra ngoài sẽ làm sập consumer thay vì ghi nhận một dòng hỏng có cấu trúc.',
+    },
+  ],
+  related: ['modern-064', 'modern-069'],
+  tags: ['sealed', 'record', 'pattern matching', 'serialization', 'forward compatibility', 'exhaustiveness', 'compact constructor'],
+},
+{
+  id: 'lesson-modern-023',
+  track: 'modern',
+  order: 23,
+  title: 'Báo cáo chênh lệch doanh thu hai kỳ: hợp nhất khoá thiếu từ groupingBy, partitioningBy cho giao dịch điều chỉnh, teeing từng kỳ — và mô hình chi phí quyết định stream hay vòng for',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Dựng báo cáo chênh lệch hai kỳ bằng cách groupingBy từng kỳ rồi hợp nhất tập khoá (union), nhóm chỉ có ở một kỳ hiện 0 ở kỳ còn lại thay vì NullPointerException',
+    'Dùng partitioningBy tách giao dịch điều chỉnh khỏi giao dịch thường, tận dụng việc cả hai key true và false luôn có mặt kể cả khi một nhánh rỗng',
+    'Tính count và total cho từng tài khoản bằng teeing trong một lượt vào từng nhóm, và biết teeing chỉ nhận đúng hai collector con nên muốn thêm chỉ số phải lồng teeing',
+    'Áp dụng mô hình chi phí để quyết định stream hay vòng for: chi phí dựng pipeline cố định mỗi lần gọi cộng số lượt nhân số phần tử nhân chi phí mỗi phần tử',
+  ],
+  body: `**Tóm tắt:** Báo cáo chênh lệch doanh thu hai kỳ khó không phải ở phép trừ, mà ở chỗ tập tài khoản của hai kỳ **không trùng nhau**: tài khoản mới chỉ có kỳ này, tài khoản đã đóng chỉ có kỳ trước. Cách làm đúng là {{groupingBy}} từng kỳ riêng, rồi hợp nhất hai tập khoá và cho phía thiếu giá trị 0 — quên bước này thì {{map.get}} của phía thiếu trả về null và chương trình chết NullPointerException đúng vào sáng thứ Hai đầu tháng. {{partitioningBy}} tách giao dịch điều chỉnh (adjustment: bút toán sửa sai, không tính vào doanh thu lõi nhưng vẫn phải báo cáo riêng) khỏi giao dịch thường, còn {{teeing}} ở downstream (collector nằm sâu bên trong, nhận từng phần tử của nhóm) tính đếm và cộng tiền trên **cùng một phần tử trong một lượt**. Cuối bài là mô hình chi phí để quyết định stream hay vòng for bằng số học, không bằng cảm tính.
+
+### Thuật ngữ lần đầu
+- **Downstream collector:** collector con đặt bên trong một collector cha, ví dụ collector đếm nằm trong {{groupingBy}}. Mỗi phần tử thuộc nhóm được đưa xuống downstream của nhóm đó.
+- **Teeing:** collector chia đôi dòng như ống chữ T: mỗi phần tử đồng thời vào **hai** collector con, rồi hàm gộp (merger) kết hợp hai kết quả thành một. API của nó nhận đúng hai collector con.
+- **Hợp nhất khoá (union of keys):** tập khoá cần báo cáo là hợp của hai tập khoá hai kỳ. Phía thiếu khoá thì đóng góp bằng 0, giống phép nối ngoài (outer join) trong SQL: dòng chỉ có ở một phía vẫn xuất hiện.
+- **Iterator một lần (one-shot source):** nguồn dữ liệu chỉ duyệt được một vòng, ví dụ Iterator đọc từ kết quả truy vấn; đã lấy hết thì không quay lại được.
+
+### Bài toán và vì sao groupingBy từng kỳ rồi tự hợp nhất
+Dữ liệu mỗi kỳ là danh sách giao dịch đã nằm trong bộ nhớ sau bước truy vấn (bước truy vấn nằm ngoài phạm vi bài này):
+
+~~~java
+record Sale(String account, long amountCents, boolean adjustment) {}
+record PeriodStats(long count, long totalCents) {}
+record AccountDelta(long curCount, long curTotal, long prevCount, long prevTotal) {}
+~~~
+
+Gộp hai kỳ vào một danh sách rồi groupBy một lần sẽ mất dấu kỳ của từng dòng, trừ khi gắn thêm nhãn kỳ vào record — và dù gắn nhãn, bước hợp nhất khoá vẫn phải làm vì một tài khoản có thể chỉ xuất hiện ở một kỳ trong chính dữ liệu đã gắn nhãn. Chia thành hai map độc lập có lợi thế thực tế: test được từng kỳ riêng, và khi một kỳ lỗi dữ liệu thì biết ngay lỗi ở kỳ nào. {{partitioningBy}} lo phần tách điều chỉnh:
+
+~~~java
+Map<Boolean, List<Sale>> parts = sales.stream().collect(Collectors.partitioningBy(
+    Sale::adjustment, Collectors.toList()));
+List<Sale> adjustments = parts.get(Boolean.TRUE);   // key luôn có mặt, không bao giờ null
+List<Sale> normals = parts.get(Boolean.FALSE);
+~~~
+
+Lợi thế của partitioningBy so với filter hai lần: cả hai key **luôn có mặt**, nên kỳ không có giao dịch điều chỉnh nào vẫn cho danh sách rỗng thay vì null, và code phía sau không cần getOrDefault. Đánh đổi cần biết: downstream {{toList()}} ở đây vật chất hoá (materialize: tạo danh sách chứa thật) hai danh sách con, tốn bộ nhớ; đổi lại nhánh thường mới gom nhóm tiếp được. Nếu chỉ cần tổng số của từng loại mà không cần danh sách con, cách thay thế là partitioningBy với downstream gộp trực tiếp như các bài trước.
+
+### Teeing trong từng nhóm: đếm và tổng trên cùng một phần tử
+Nhánh giao dịch thường được gom theo tài khoản, mỗi nhóm dùng teeing để vừa đếm vừa cộng tiền trong đúng một lần phần tử đi qua downstream:
+
+~~~java
+Map<String, PeriodStats> byAccount = normals.stream().collect(Collectors.groupingBy(
+    Sale::account,
+    Collectors.teeing(
+        Collectors.counting(),
+        Collectors.summingLong(Sale::amountCents),
+        (count, total) -> new PeriodStats(count, total))));
+~~~
+
+Nhánh điều chỉnh dùng teeing tương tự nhưng không cần nhóm:
+
+~~~java
+PeriodStats adjStats = adjustments.stream().collect(Collectors.teeing(
+    Collectors.counting(),
+    Collectors.summingLong(Sale::amountCents),
+    (count, total) -> new PeriodStats(count, total)));
+~~~
+
+Một giới hạn API hay gặp: {{Collectors.teeing}} chỉ có dạng nhận **hai** collector con. Muốn thêm chỉ số thứ ba như giá trị lớn nhất thì phải lồng teeing: teeing của (teeing(counting, summingLong, gộp thành cặp) và maxBy, rồi gộp tiếp). Mỗi phần tử vẫn chỉ ghé classifier một lần, nhưng đi qua ba collector lá — chi phí mỗi phần tử tăng tuyến tính theo số collector lá, một điểm sẽ quay lại ở mô hình chi phí.
+
+~~~flow
+title: Bao cao chenh lech hai ky
+cur[Ky nay] -> pc[partitioningBy adjustment]
+prev[Ky truoc] -> pp[partitioningBy adjustment]
+pc -> nc[groupingBy account, teeing]
+pp -> np[groupingBy account, teeing]
+pc -> ac[Teeing dieu chinh ky nay]
+pp -> ap[Teeing dieu chinh ky truoc]
+nc -> m[Hop nhat khoa, thieu = 0]
+np -> m
+~~~
+
+### Hợp nhất khoá: phía thiếu là 0, không phải null
+Đây là bước bản cũ hay quên nhất. Map của kỳ này không chứa tài khoản đã đóng, map của kỳ trước không chứa tài khoản mới. Lấy trực tiếp bằng {{get}} sẽ được null, và null cộng số thành NullPointerException:
+
+~~~java
+Set<String> accounts = new TreeSet<>();
+accounts.addAll(curByAccount.keySet());
+accounts.addAll(prevByAccount.keySet());
+for (String acc : accounts) {
+    PeriodStats c = curByAccount.getOrDefault(acc, new PeriodStats(0, 0));
+    PeriodStats p = prevByAccount.getOrDefault(acc, new PeriodStats(0, 0));
+    merged.put(acc, new AccountDelta(c.count(), c.totalCents(), p.count(), p.totalCents()));
+}
+~~~
+
+{{TreeSet}} và {{TreeMap}} ở đây cho đầu ra sắp xếp alphabet theo tài khoản — thứ tự cố định để file báo cáo so sánh từng dòng được giữa các lần chạy. Nếu yêu cầu nghiệp vụ là thứ tự xuất hiện lần đầu thì đổi sang LinkedHashMap và tập khoá giữ thứ tự chèn (LinkedHashSet), nguyên tắc hợp nhất không đổi: **mọi khoá của cả hai phía đều phải xuất hiện đúng một lần trong kết quả**.
+
+### Mô hình chi phí: stream hay vòng for quyết định bằng ba số
+Viết chi phí một phép tính thành công thức đọc được:
+
+- Chi phí dựng pipeline (F): mỗi lần gọi {{stream()}} là một lần tạo các đối tượng trung gian (stage, spliterator, sink) và lambda bắt tham số. F là chi phí cố định theo **lần gọi**, không theo số phần tử.
+- Số lượt duyệt (P): phép tính cần bao nhiêu vòng qua dữ liệu. Ba phép tính riêng lẻ là P nhân 3; teeing gộp trong downstream giữ P nhân 1.
+- Chi phí mỗi phần tử (s): tính classifier, cộng dồn, đóng hộp nguyên thủy thành Long nếu dùng Stream<Long> thay vì bản primitive. s tăng khi downstream lồng sâu hoặc boxing.
+
+Tổng chi phí ước lượng là F cộng P nhân n nhân s, với n là số phần tử. Ba hệ quả rút ra bằng số học, đặt số minh hoạ giả định để tính điểm hoà vốn (con số thật phải đo lại bằng JMH trên máy của team, nguyên tắc này các bài trước đã trình bày chi tiết):
+
+1. **n nhỏ, gọi lặp lại nhiều lần trong hot path** (đường nóng: đoạn code được gọi liên tục mỗi request): F nhân với số lần gọi áp đảo. Ví dụ minh hoạ, nếu F bằng 2 micro giây và mỗi phần tử stream tốn thêm 50 nano giây so với vòng for cộng thẳng, thì dưới khoảng 40 phần tử mỗi lần gọi, vòng for thắng; nhân 1 triệu lần gọi thì chênh lệch cố định đó là thứ quyết định, không phải phép cộng.
+2. **n lớn, mỗi phần tử rẻ, nguồn đã nằm trong RAM:** F không đáng kể, P mới là chính. Chạy ba lượt stream riêng trên 1,2 triệu dòng so với một lượt bằng teeing: chênh lệch gần gấp ba ở phần ghé phần tử, pipeline chỉ là nhiễu.
+3. **Nguồn một lần hoặc mỗi phần tử đắt:** Iterator chỉ duyệt một vòng thì P bị ép bằng 1 — một lượt duy nhất bằng teeing hoặc vòng for một lượt đều đúng hình, câu hỏi còn lại chỉ là s. Đây cũng là lúc boxing và downstream lồng sâu bị phạt nặng nhất, vì nhân với toàn bộ n trong đúng lượt duy nhất đó.
+
+| Điều kiện | Chọn | Vì sao theo công thức |
+|---|---|---|
+| List vài phần tử trong vòng lặp lồng, gọi hàng nghìn lần mỗi giây | Vòng for trên mảng hoặc List, biến nguyên thủy | F của stream nhân số lần gọi áp đảo phép tính |
+| Báo cáo một lần trên hàng trăm nghìn tới triệu dòng trong RAM | Stream với groupingBy và teeing một lượt | F không đáng kể, giảm P từ 3 xuống 1 là thắng lợi chính |
+| Nguồn là Iterator chỉ đọc một lần | Một lượt duy nhất: teeing hoặc for cộng vào HashMap | Không thể duyệt lại, P bị ép bằng 1 |
+| Thao tác trên mảng nguyên thủy long hoặc int | Vòng for, hoặc LongStream nếu cần pipeline | Tránh boxing làm tăng s của stream |
+| Cần early exit (dừng sớm khi tìm thấy) | Vòng for | Stream không dừng sớm một cách tự nhiên ở nhiều phép tính |
+
+Bảng này là hệ quả của cùng một công thức, không phải danh sách luật rời rạc: đổi một trong ba số F, P, n nhân s thì đáp án đổi theo.
+
+### Ví dụ đời thực: job đối soát doanh thu sáng thứ Hai
+Job đối soát minh hoạ xử lý khoảng 1,2 triệu dòng mỗi kỳ vào 6 giờ sáng. Bản đầu hợp nhất hai kỳ bằng {{prevMap.get(acc).totalCents()}} trực tiếp: cứ đầu tháng có tài khoản mới mở là NullPointerException, job dừng, đội trực phải chạy tay lúc khách đã giao dịch. Bản sau hợp nhất bằng getOrDefault với PeriodStats(0, 0) như trên, tách điều chỉnh bằng partitioningBy để số liệu điều chỉnh báo cáo riêng và không lẫn vào doanh thu lõi. Sau khi sửa, số lần job chết vì tài khoản mới về 0 trong số liệu minh hoạ nội bộ, và thời gian chạy giảm vì nhánh điều chỉnh đã được tách ngay trong lượt partitioningBy, phần đếm chỉ chạy trên tập điều chỉnh thay vì thêm một lượt filter trên toàn bộ danh sách. Bài học: lỗi của báo cáo hai kỳ gần như luôn nằm ở **khoá thiếu**, không nằm ở phép trừ.
+
+### Pitfall
+- **get khoá của phía thiếu được null rồi gọi count():** lỗi kinh điển; luôn getOrDefault với PeriodStats(0, 0) ở bước hợp nhất.
+- **Quên một phía khi dựng tập khoá:** chỉ lấy keySet của kỳ này thì tài khoản đã đóng biến mất khỏi báo cáo, chênh lệch kỳ trước bị quên lặng lẽ.
+- **Classifier trả null:** groupingBy theo account ném NullPointerException nếu có dòng account null — lọc hoặc quy về một khoá riêng trước khi gom (bài tập 2 xử lý đúng trường hợp này ở bản vòng for).
+- **Teeing nhận ba collector con:** không biên dịch được, API chỉ có dạng hai collector; muốn ba chỉ số phải lồng teeing.
+- **Gọi collect hai lần trên cùng một Stream object:** ném IllegalStateException với thông báo stream has already been operated upon (luồng đã được thao tác rồi); muốn hai phép tính thì collect một lần bằng downstream gộp, hoặc tạo lại stream từ nguồn.
+- **Kết luận stream chậm hơn từ một lần chạy lạnh:** không warmup thì đo chủ yếu là thời gian JIT (trình biên dịch nóng) làm nóng, không phải chi phí pipeline; đo bằng JMH theo các bài trước.
+
+> Senior tip: khi viết báo cáo hai kỳ, hãy viết sẵn ba test cho ba trường hợp khoá — có ở cả hai kỳ, chỉ kỳ này, chỉ kỳ trước — trước cả khi viết code hợp nhất. Thiếu một trường hợp trong test là một NullPointerException đang chờ ngày có tài khoản mới hoặc đóng tài khoản.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: hợp nhất hai map theo khoá thiếu hiện 0 viết thế nào để không NullPointerException; partitioningBy khác filter hai lần ở điểm gì và đánh đổi bộ nhớ của downstream toList là gì; teeing nhận mấy collector con và muốn ba chỉ số thì làm sao; khi nào stream chậm hơn vòng for theo số học chứ không theo lời đồn (F, P, n, s); nguồn Iterator chỉ đọc một lần thì collector nào buộc phải một lượt; vì sao gọi terminal operation hai lần trên cùng stream lại lỗi. Bài tập 1 dựng toàn bộ báo cáo chênh lệch bằng partitioningBy, groupingBy và teeing; bài tập 2 là bản vòng for một lượt trên Iterator với các dòng account null bị đếm vào rejected.
+`,
+  exercises: [
+    {
+      title: 'Báo cáo chênh lệch hai kỳ: partitioningBy tách điều chỉnh, groupingBy và teeing từng kỳ, hợp nhất khoá thiếu',
+      prompt: 'Cho {{record Sale(String account, long amountCents, boolean adjustment)}}, {{record PeriodStats(long count, long totalCents)}}, {{record AccountDelta(long curCount, long curTotal, long prevCount, long prevTotal)}} và {{record DeltaReportResult(Map<String, AccountDelta> byAccount, PeriodStats currentAdjustments, PeriodStats previousAdjustments)}}. Viết {{DeltaReport.report(List<Sale> current, List<Sale> previous)}}:\n- Ở từng kỳ, dùng {{partitioningBy}} theo cờ adjustment để tách giao dịch điều chỉnh khỏi giao dịch thường.\n- Nhánh thường: {{groupingBy}} theo account với downstream {{teeing}} gồm counting và summingLong để được PeriodStats từng tài khoản.\n- Nhánh điều chỉnh: {{teeing}} counting và summingLong để được PeriodStats tổng điều chỉnh của kỳ; kỳ không có điều chỉnh thì count 0, total 0.\n- {{byAccount}} là hợp của các tài khoản xuất hiện ở nhánh thường của **hai kỳ**, sắp xếp tăng dần theo tên tài khoản; tài khoản chỉ có ở một kỳ thì phía còn lại count 0 và total 0.\n- Giả sử account của giao dịch thường không null.',
+      starter: `record Sale(String account, long amountCents, boolean adjustment) {}
+record PeriodStats(long count, long totalCents) {}
+record AccountDelta(long curCount, long curTotal, long prevCount, long prevTotal) {}
+record DeltaReportResult(Map<String, AccountDelta> byAccount, PeriodStats currentAdjustments, PeriodStats previousAdjustments) {}
+
+class DeltaReport {
+    static DeltaReportResult report(List<Sale> current, List<Sale> previous) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static Sale s(String acc, long amt, boolean adj) { return new Sale(acc, amt, adj); }
+    public static void main(String[] args) {
+        check("hop nhat khoa thieu ca hai chieu", () -> {
+            DeltaReportResult r = DeltaReport.report(
+                List.of(s("A", 100, false), s("A", 50, false), s("B", 200, false)),
+                List.of(s("A", 70, false), s("C", 300, false)));
+            eq(List.of("A", "B", "C"), new ArrayList<>(r.byAccount().keySet()));
+            eq(new AccountDelta(2, 150, 1, 70), r.byAccount().get("A"));
+            eq(new AccountDelta(1, 200, 0, 0), r.byAccount().get("B"));
+            eq(new AccountDelta(0, 0, 1, 300), r.byAccount().get("C"));
+        });
+        check("giao dich dieu chinh tach khoi doanh thu loi", () -> {
+            DeltaReportResult r = DeltaReport.report(
+                List.of(s("A", 100, false), s("A", 999, true)),
+                List.of(s("X", 40, true), s("Y", 60, true)));
+            eq(new AccountDelta(1, 100, 0, 0), r.byAccount().get("A"));
+            eq(1, r.byAccount().size());
+            eq(new PeriodStats(1, 999), r.currentAdjustments());
+            eq(new PeriodStats(2, 100), r.previousAdjustments());
+        });
+        check("ca hai ky rong", () -> {
+            DeltaReportResult r = DeltaReport.report(List.of(), List.of());
+            eq(true, r.byAccount().isEmpty());
+            eq(new PeriodStats(0, 0), r.currentAdjustments());
+            eq(new PeriodStats(0, 0), r.previousAdjustments());
+        });
+        check("chi co giao dich dieu chinh", () -> {
+            DeltaReportResult r = DeltaReport.report(List.of(s("A", 5, true)), List.of());
+            eq(true, r.byAccount().isEmpty());
+            eq(new PeriodStats(1, 5), r.currentAdjustments());
+            eq(new PeriodStats(0, 0), r.previousAdjustments());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Sale(String account, long amountCents, boolean adjustment) {}
+record PeriodStats(long count, long totalCents) {}
+record AccountDelta(long curCount, long curTotal, long prevCount, long prevTotal) {}
+record DeltaReportResult(Map<String, AccountDelta> byAccount, PeriodStats currentAdjustments, PeriodStats previousAdjustments) {}
+
+class DeltaReport {
+    private record PeriodData(Map<String, PeriodStats> byAccount, PeriodStats adjustments) {}
+
+    private static PeriodData byPeriod(List<Sale> sales) {
+        Map<Boolean, List<Sale>> parts = sales.stream().collect(Collectors.partitioningBy(
+            Sale::adjustment, Collectors.toList()));
+        Map<String, PeriodStats> normals = parts.get(Boolean.FALSE).stream().collect(Collectors.groupingBy(
+            Sale::account,
+            Collectors.teeing(
+                Collectors.counting(),
+                Collectors.summingLong(Sale::amountCents),
+                (count, total) -> new PeriodStats(count, total))));
+        PeriodStats adj = parts.get(Boolean.TRUE).stream().collect(Collectors.teeing(
+            Collectors.counting(),
+            Collectors.summingLong(Sale::amountCents),
+            (count, total) -> new PeriodStats(count, total)));
+        return new PeriodData(normals, adj);
+    }
+
+    static DeltaReportResult report(List<Sale> current, List<Sale> previous) {
+        PeriodData cur = byPeriod(current);
+        PeriodData prev = byPeriod(previous);
+        Set<String> accounts = new TreeSet<>();
+        accounts.addAll(cur.byAccount().keySet());
+        accounts.addAll(prev.byAccount().keySet());
+        Map<String, AccountDelta> merged = new TreeMap<>();
+        for (String acc : accounts) {
+            PeriodStats c = cur.byAccount().getOrDefault(acc, new PeriodStats(0, 0));
+            PeriodStats p = prev.byAccount().getOrDefault(acc, new PeriodStats(0, 0));
+            merged.put(acc, new AccountDelta(c.count(), c.totalCents(), p.count(), p.totalCents()));
+        }
+        return new DeltaReportResult(merged, cur.adjustments(), prev.adjustments());
+    }
+}`,
+      hints: [
+        'Mỗi kỳ xử lý độc lập: partitioningBy cho hai danh sách con, nhánh thường đi groupingBy kèm teeing, nhánh điều chỉnh đi teeing trực tiếp.',
+        'partitioningBy luôn trả đủ hai key nên lấy nhánh bằng get(Boolean.TRUE) và get(Boolean.FALSE) không bao giờ được null, kể cả khi danh sách gốc rỗng.',
+        'Bước hợp nhất là nơi duy nhất dễ chết: dựng tập hợp khoá là hợp của hai keySet rồi getOrDefault với PeriodStats(0, 0) cho cả hai phía.',
+      ],
+      explain: 'Chia bài toán thành ba miếng rõ ràng: tách điều chỉnh bằng partitioningBy, gom từng tài khoản ở nhánh thường bằng groupingBy kèm teeing, rồi hợp nhất khoá bằng getOrDefault. Chỗ chết kinh điển là bước hợp nhất — lấy trực tiếp prevMap.get(acc).totalCents() sẽ NullPointerException ngay khi có tài khoản mới chỉ xuất hiện ở kỳ này, đúng như sự cố trong thân bài.\n\nLỗi hay gặp: chỉ dựng tập khoá từ một kỳ nên tài khoản của kỳ còn lại biến mất lặng lẽ; để giao dịch điều chỉnh lọt vào byAccount khiến doanh thu lõi bị sai; và quên rằng teeing chỉ nhận hai collector con nên cố viết ba xuống downstream sẽ lỗi biên dịch.',
+    },
+    {
+      title: 'Bản vòng for một lượt trên Iterator: cộng tổng theo tài khoản, đếm dòng hỏng vào rejected',
+      prompt: 'Cho {{record Row(String account, long amountCents)}} và {{record SumResult(Map<String, Long> totals, long rejected)}}. Viết {{OnePass.sumByAccount(Iterator<Row> rows)}} bằng **vòng for một lượt** trên Iterator (không dựng stream, không duyệt lại nguồn):\n- Dòng có account null hoặc toàn khoảng trắng thì bỏ qua khỏi totals và tăng rejected lên 1. Amount âm vẫn hợp lệ và được cộng bình thường.\n- Các dòng còn lại cộng dồn amountCents theo account vào totals.\n- Iterator rỗng thì trả totals rỗng và rejected 0.\n- Để tránh boxing mỗi lần cộng, tích luỹ vào {{Map<String, long[]>>}} rồi chuyển sang Map<String, Long> ở cuối.',
+      starter: `record Row(String account, long amountCents) {}
+record SumResult(Map<String, Long> totals, long rejected) {}
+
+class OnePass {
+    static SumResult sumByAccount(Iterator<Row> rows) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("cong dung va dem rejected cho account hong", () -> {
+            Iterator<Row> it = List.of(
+                new Row("A", 100), new Row("B", 50), new Row("A", 25),
+                new Row(null, 999), new Row("   ", 5)).iterator();
+            SumResult r = OnePass.sumByAccount(it);
+            eq(Map.of("A", 125L, "B", 50L), r.totals());
+            eq(2L, r.rejected());
+            eq(false, it.hasNext());
+        });
+        check("iterator rong", () -> {
+            SumResult r = OnePass.sumByAccount(List.<Row>of().iterator());
+            eq(true, r.totals().isEmpty());
+            eq(0L, r.rejected());
+        });
+        check("amount am van duoc cong", () -> {
+            SumResult r = OnePass.sumByAccount(List.of(new Row("A", 100), new Row("A", -30)).iterator());
+            eq(Map.of("A", 70L), r.totals());
+            eq(0L, r.rejected());
+        });
+        check("toan dong hong", () -> {
+            SumResult r = OnePass.sumByAccount(List.of(new Row(null, 1), new Row("", 2)).iterator());
+            eq(true, r.totals().isEmpty());
+            eq(2L, r.rejected());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Row(String account, long amountCents) {}
+record SumResult(Map<String, Long> totals, long rejected) {}
+
+class OnePass {
+    static SumResult sumByAccount(Iterator<Row> rows) {
+        Map<String, long[]> acc = new HashMap<>();
+        long rejected = 0;
+        while (rows.hasNext()) {
+            Row row = rows.next();
+            if (row.account() == null || row.account().isBlank()) {
+                rejected++;
+                continue;
+            }
+            long[] box = acc.computeIfAbsent(row.account(), k -> new long[1]);
+            box[0] += row.amountCents();
+        }
+        Map<String, Long> totals = new HashMap<>();
+        acc.forEach((account, box) -> totals.put(account, box[0]));
+        return new SumResult(totals, rejected);
+    }
+}`,
+      hints: [
+        'Iterator chỉ có hasNext và next: vòng while truy cập đúng một lần cho phép đếm rejected ngay trong cùng lượt đó.',
+        'Dùng long[1] làm hộp tích luỹ để phép cộng chạy trên biến nguyên thủy, tránh đóng hộp Long trong vòng lặp.',
+        'Chuyển sang Map<String, Long> chỉ một lần ở cuối bằng forEach trên bản đồ tích luỹ.',
+      ],
+      explain: 'Đây là hình ảnh cụ thể của một lượt duy nhất khi nguồn không cho duyệt lại: vòng while lấy từng dòng đúng một lần, dòng account hỏng được đếm vào rejected thay vì làm groupingBy chết NullPointerException như bản stream (classifier trả null). Tích luỹ bằng long[1] giữ phép cộng trên nguyên thủy trong vòng lặp, chỉ đóng hộp một lần khi chuyển kết quả ở cuối — đây chính là cách bản vòng for giảm chi phí mỗi phần tử s trong mô hình chi phí của thân bài.\n\nLỗi hay gặp: dùng merge với Long khiến boxing xảy ra ở từng dòng; quên kiểm account null trước computeIfAbsent (HashMap chấp nhận khoá null nên lỗi sẽ lặng lẽ thành một nhóm rác thay vì được đếm vào rejected); và cố duyệt nguồn hai lần — lần hai Iterator đã cạn nên kết quả sai mà không có ngoại lệ nào báo.',
+    },
+  ],
+  check: [
+    {
+      q: 'Tài khoản B chỉ có giao dịch ở kỳ này, không có ở kỳ trước. Trong byAccount, AccountDelta của B có prevCount và prevTotal bằng bao nhiêu?',
+      options: [
+        'Null, vì map của kỳ trước không chứa khoá B',
+        '0 và 0, vì phía thiếu được coi là đóng góp bằng không',
+        'Bị loại khỏi báo cáo vì không có ở cả hai kỳ',
+        'Bằng số của tài khoản đứng trước nó theo thứ tự alphabet',
+      ],
+      answer: 1,
+      explain: 'Bước hợp nhất khoá lấy hợp của hai keySet và dùng getOrDefault với PeriodStats(0, 0) cho phía thiếu, nên B vẫn xuất hiện với prevCount 0 và prevTotal 0. Map.get trực tiếp cho null là nguồn của NullPointerException kinh điển; loại B khỏi báo cáo thì mất đúng thông tin tài khoản mới.',
+    },
+    {
+      q: 'Collectors.teeing nhận trực tiếp mấy downstream collector?',
+      options: [
+        'Một collector duy nhất',
+        'Đúng hai collector, muốn thêm chỉ số thứ ba phải lồng teeing',
+        'Tối đa năm collector',
+        'Không giới hạn, truyền bao nhiêu cũng được',
+      ],
+      answer: 1,
+      explain: 'API của teeing chỉ có dạng nhận hai collector con kèm một hàm gộp BiFunction. Muốn ba chỉ số như đếm, tổng và lớn nhất thì lồng teeing: teeing của một teeing con với collector thứ ba, rồi gộp tiếp ở lớp ngoài.',
+    },
+    {
+      q: 'Theo mô hình chi phí F cộng P nhân n nhân s, trường hợp nào vòng for thắng stream rõ rệt nhất?',
+      options: [
+        'Báo cáo một lần trên hai triệu dòng đã nằm trong RAM',
+        'Pipeline chạy trên danh sách 3 phần tử bên trong vòng lặp lồng được gọi hàng nghìn lần mỗi giây',
+        'Nguồn là Iterator chỉ duyệt được một vòng',
+        'Cần gom nhóm theo khoá bằng groupingBy',
+      ],
+      answer: 1,
+      explain: 'Khi n rất nhỏ và số lần gọi rất lớn, chi phí dựng pipeline cố định F nhân với số lần gọi áp đảo phép tính thật, nên vòng for cộng thẳng vào biến nguyên thủy thắng. Ngược lại với n lớn một lần gọi thì F không đáng kể và số lượt duyệt P mới quyết định; nguồn một lần ép P bằng 1 cho cả hai lựa chọn.',
+    },
+    {
+      q: 'Sau khi đã collect xong từ một Stream object, gọi tiếp một terminal operation nữa trên chính stream đó thì điều gì xảy ra?',
+      options: [
+        'Stream tự tạo lại từ đầu và chạy lần hai bình thường',
+        'Ném IllegalStateException vì stream đã được thao tác rồi',
+        'Trả về kết quả rỗng ở lần hai',
+        'Chỉ chạy lại phần tử đầu tiên',
+      ],
+      answer: 1,
+      explain: 'Mỗi Stream object chỉ dùng một lần: sau một terminal operation, stream đóng trạng thái và thao tác tiếp theo ném IllegalStateException với thông báo stream has already been operated upon. Muốn hai phép tính thì gộp bằng downstream và teeing trong một lần collect, hoặc tạo stream mới từ nguồn còn đọc lại được.',
+    },
+  ],
+  related: ['modern-008', 'modern-016', 'modern-067'],
+  tags: ['Stream', 'groupingBy', 'partitioningBy', 'teeing', 'outer join', 'Iterator', 'performance'],
 }
 );
 ;
