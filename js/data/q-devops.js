@@ -7166,9 +7166,12 @@ Với hệ nhiều repo, em coi container registry là hợp đồng giữa các
 - **Ansible (YAML playbook, agentless):** điều khiển máy đích qua SSH/WinRM, không cần cài agent. **Inventory** là danh sách host/group (file tĩnh hoặc **dynamic inventory** lấy từ Terraform output/cloud). **Playbook** gồm các task gọi **module** ({{apt}}, {{template}}, {{systemd}}, {{user}}); module viết sẵn để idempotent — "đảm bảo gói có mặt, bản đúng" — nên chạy lại không đổi nếu đã đúng. Lưu ý: idempotency đến từ *module*, không tự có nếu bạn dùng task {{shell/command}} bừa bãi.
 - **Idempotent** (lũy đẳng): chạy 1 lần hay N lần cho cùng kết quả, không gây tác dụng phụ lặp.
 
-~~~text
-[Terraform] --plan/apply--> [VPC, EC2, SG, RDS] --output (IP, endpoint)-->
-[dynamic inventory] --> [Ansible playbook] --SSH--> [cài JDK, deploy app, cấu hình systemd]
+~~~flow
+title: Terraform tạo hạ tầng, Ansible cấu hình
+tf[Terraform plan/apply] -> infra[VPC, EC2, SG, RDS]
+infra -> inv[Dynamic inventory]: output IP, endpoint
+inv -> play[Ansible playbook]
+play -> cfg[Cài JDK, deploy app, systemd]: SSH
 ~~~
 
 | Tiêu chí | Terraform | Ansible |
@@ -7292,16 +7295,16 @@ Hãy hình dung một ngân hàng như một tòa nhà giao dịch lớn. **SA**
 - **SA**: thường cần kinh nghiệm rộng hơn (nhiều hệ thống, tích hợp, bảo mật, chi phí) và kinh nghiệm giao tiếp với business; có thể là đích đến sau vài năm làm Platform/SRE.
 - **Infra/System hoặc Cloud Security**: chuyển được nhưng khoảng cách kiến thức lớn hơn (mạng chuyên sâu, Linux hệ thống, hoặc bảo mật/tuân thủ). Hợp nếu bạn thật sự thích mảng đó.
 
-~~~text
-Góc nhìn (từ gần app → gần hạ tầng/bảo mật):
-
-  [Dev Java] --hiểu app--> [DevOps/Platform] --độ tin cậy--> [SRE]
-       \\                         |                              |
-        \\                        v                              v
-         '------------------> [SA] (toàn cảnh)            [On-call/Incident]
-                                  |
-                 [Infra/System] --+-- [Cloud Security]
-                    (máy/mạng/OS)      (quyền/tuân thủ)
+~~~flow
+title: Góc nhìn các vai từ app tới hạ tầng
+dir: TB
+dev((Dev Java)) -> platform[DevOps/Platform: hiểu app]
+dev -> sa[SA: toàn cảnh]
+platform -> sre[SRE: độ tin cậy]
+platform -> sa
+sre -> oncall[On-call / Incident]
+infra[Infra/System: máy, mạng, OS] -> sa
+sec[Cloud Security: quyền, tuân thủ] -> sa
 ~~~
 
 ### Ví dụ đời thực (ngân hàng)
@@ -17441,20 +17444,14 @@ Hãy coi secret như **chìa khoá két tiền**. Git là **sổ ghi chép công
 - **HikariCP maxLifetime**: connection sống tối đa (mặc định 30 phút); connection cũ tự đóng, connection mới lấy credential mới từ Secret.
  
 ### Kiến trúc
-~~~text
-AWS Secrets Manager (prod/payment/db, prod/payment/gateway)
-         │  rotation luân phiên 2 user, TTL 30 ngày
-         ▼
-External Secrets Operator (ClusterSecretStore + ExternalSecret)
-         │  refreshInterval: 1h, sync thành K8s Secret
-         ▼
-Kubernetes Secret (namespace payments)  ──mount file──► /etc/secrets/
-                                                           spring.datasource.password
-                                                           spring.payment.gateway.key
-         ▼
-Spring Boot: spring.config.import=optional:configtree:/etc/secrets/
-         ▼
-Property spring.datasource.password, spring.payment.gateway.key sẵn sàng
+~~~flow
+title: Secret từ AWS tới Spring Boot qua file
+dir: TB
+sm[(AWS Secrets Manager)] -> eso[External Secrets Operator]: rotation 2 user, TTL 30d
+eso -> ks[Kubernetes Secret namespace payments]: refresh 1h, sync Secret
+ks -> files[/etc/secrets: mỗi file một property]: mount file
+files -> sb[Spring Boot configtree]
+sb -> props[Property sẵn sàng để đọc]
 ~~~
  
 ### Manifest ESO
@@ -17551,7 +17548,10 @@ Mỗi file trong {{/etc/secrets}} thành property: {{/etc/secrets/spring.datasou
 1. **ESO không sync được**: SA eso-sa thiếu IRSA role hoặc trust policy sai. Kiểm tra {{kubectl describe externalsecret}} xem điều kiện {{Ready}} False.
 2. **Secret mount nhưng app không đọc được**: quên {{SPRING_CONFIG_IMPORT}} hoặc mountPath sai. Kiểm tra {{kubectl exec}} ls /etc/secrets.
 3. **Rotation xong nhưng app vẫn dùng pass cũ**: HikariCP không đóng connection cũ. Phải đặt {{maxLifetime}} ≤ rotation interval, hoặc rolling restart.
-4. **File cert/key bị gộp dòng**: Secrets Manager lưu PEM có {{\n}} literal. Khi tạo Secret, ESO giữ nguyên {{\n}} → file mount có {{\n}} ký tự chứ không phải newline. Giải pháp: Secrets Manager lưu base64, ESO {{dataFrom}} với {{property}} base64 decode, hoặc dùng {{template}} trong ExternalSecret.
+4. **File cert/key bị gộp dòng**: Secrets Manager lưu PEM có {{
+}} literal. Khi tạo Secret, ESO giữ nguyên {{
+}} → file mount có {{
+}} ký tự chứ không phải newline. Giải pháp: Secrets Manager lưu base64, ESO {{dataFrom}} với {{property}} base64 decode, hoặc dùng {{template}} trong ExternalSecret.
  
 ### Trả lời mẫu khi phỏng vấn
 Tôi không để secret vào Git hay ConfigMap. Nguồn sự thật: AWS Secrets Manager (rotation luân phiên 2 user). External Secrets Operator (ESO) kéo secret về tạo K8s Secret, refreshInterval 1h. Pod mount Secret thành file {{/etc/secrets}}, Spring Boot đọc bằng {{spring.config.import=configtree:/etc/secrets/}} — mỗi file một property. Biến môi trường không dùng cho secret vì lộ qua /proc, crash dump, log. Rotation: Secrets Manager đổi pass 30 ngày/luân phiên, ESO sync, HikariCP maxLifetime 30 phút tự lấy credential mới, rolling restart Pod sau rotate. RBAC chặn exec Pod prod, etcd encryption at rest KMS. Audit: CloudTrail log ai đọc secret khi nào, Argo CD sync wave đảm bảo Secret có trước Deployment.
@@ -17567,7 +17567,9 @@ Cách xử lý: triển khai ESO + AWS Secrets Manager. Tạo ClusterSecretStore
 
 Kết quả đo được: 0 secret trong Git/ConfigMap. Rotation tự động 30 ngày, 0 sự cố 403 do hết hạn. CloudTrail truy vết: "payment-sa đọc prod/payment/db lúc 2026-10-15 14:30". Auditor accept zero-finding. Onboarding service mới: thêm 1 ExternalSecret, 5 phút xong.
  
-> Senior tip: **file cert/key PEM** trong Secrets Manager thường lưu {{\n}} literal — khi mount ra file thành {{\n}} ký tự chứ không phải newline, TLS handshake fail. Giải pháp: lưu base64 trong Secrets Manager, ExternalSecret dùng {{engineVersion: v2}} (Go template) để b64decode trường {{cert}} khi tạo Secret, hoặc dùng {{dataFrom.extract}} với {{property}} + {{decodingStrategy: Base64}}. Luôn test {{openssl x509 -in /etc/secrets/cert -noout -text}} sau khi mount.
+> Senior tip: **file cert/key PEM** trong Secrets Manager thường lưu {{
+}} literal — khi mount ra file thành {{
+}} ký tự chứ không phải newline, TLS handshake fail. Giải pháp: lưu base64 trong Secrets Manager, ExternalSecret dùng {{engineVersion: v2}} (Go template) để b64decode trường {{cert}} khi tạo Secret, hoặc dùng {{dataFrom.extract}} với {{property}} + {{decodingStrategy: Base64}}. Luôn test {{openssl x509 -in /etc/secrets/cert -noout -text}} sau khi mount.
 `,
 
     follow: [
@@ -18111,84 +18113,21 @@ Hãy coi secret như chìa khóa két sắt. **GitOps repo** là bản vẽ thi�
 - **Heap dump sanitization**: script xử lý file {{.hprof}} trước khi ship đi phân tích, xoá/che các field chứa secret.
 
 ### Kiến trúc end-to-end
-~~~text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         EXTERNAL SECRET STORE                               │
-│  ┌─────────────────────┐         ┌─────────────────────┐                  │
-│  │ AWS Secrets Manager │         │   HashiCorp Vault   │  (chọn 1 hoặc cả 2)│
-│  │  - Auto rotation    │         │  - Dynamic secrets  │                  │
-│  │  - IAM policies     │         │  - AppRole auth     │                  │
-│  │  - CloudTrail audit │         │  - Audit device     │                  │
-│  └──────────┬──────────┘         └──────────┬──────────┘                  │
-└─────────────┼────────────────────────────────┼────────────────────────────┘
-              │                                │
-              ▼                                ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    EXTERNAL SECRETS OPERATOR (ESO)                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │ ClusterSecretStore (cluster-scoped)                                 │   │
-│  │   provider: aws:                                                    │   │
-│  │     service: SecretsManager                                         │   │
-│  │     region: ap-southeast-1                                          │   │
-│  │     auth:                                                           │   │
-│  │       jwt:                                                          │   │
-│  │         serviceAccountRef:                                          │   │
-│  │           name: eso-sa                                              │   │
-│  │           namespace: external-secrets                               │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │ ExternalSecret (per namespace/env)                                  │   │
-│  │   refreshInterval: 1h                                               │   │
-│  │   secretStoreRef:                                                   │   │
-│  │     kind: ClusterSecretStore                                        │   │
-│  │     name: aws-secrets-manager                                       │   │
-│  │   target:                                                           │   │
-│  │     name: payment-api-secrets                                       │   │
-│  │     creationPolicy: Owner                                           │   │
-│  │   data:                                                             │   │
-│  │   - secretKey: db-password                                          │   │
-│  │     remoteRef:                                                      │   │
-│  │       key: prod/payment/db-password                                 │   │
-│  │       version: "AWSCURRENT"                                         │   │
-│  │   - secretKey: kafka-sasl-password                                  │   │
-│  │     remoteRef:                                                      │   │
-│  │       key: prod/payment/kafka-sasl                                  │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-└────────────────────────────┬──────────────────────────────────────────────┘
-                             │ Creates/Updates K8s Secret
-                             ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     KUBERNETES CLUSTER (per namespace)                      │
-│  ┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────┐ │
-│  │ K8s Secret          │  │ ConfigMap           │  │ Deployment          │ │
-│  │ payment-api-secrets │  │ payment-api-config  │  │ payment-api         │ │
-│  │ (from ESO)          │  │ (GitOps - plaintext)│  │                     │ │
-│  │                     │  │                     │  │ envFrom:            │ │
-│  │ stringData:         │  │ data:               │  │ - secretRef:        │ │
-│  │   db-password: ***  │  │   app.properties    │  │     name: ...       │ │
-│  │   kafka-sasl: ***   │  │   log.level: INFO   │  │ - configMapRef:     │ │
-│  │                     │  │                     │  │     name: ...       │ │
-│  └─────────────────────┘  └──────────┬──────────┘  └──────────┬──────────┘ │
-│                                      │                        │            │
-│                                      ▼                        ▼            │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │ Reloader / Wave Controller                                          │   │
-│  │   - Watch ConfigMap/Secret                                          │   │
-│  │   - On change: patch Deployment annotation                          │   │
-│  │     checksum/config: <sha256>                                       │   │
-│  │   - Deployment rolling restart (zero-downtime via maxSurge)         │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────────────┘
-                             │
-              ┌──────────────┴──────────────┐
-              ▼                             ▼
-    ┌─────────────────────┐       ┌─────────────────────┐
-    │ Spring Boot App     │       │ Audit & Leak        │
-    │ @Value / @Config    │       │ Prevention          │
-    │ @RefreshScope       │       │                     │
-    └─────────────────────┘       └─────────────────────┘
+~~~flow
+title: Kiến trúc ESO end-to-end
+dir: TB
+aws[(AWS Secrets Manager)] -> esoCtl[ClusterSecretStore qua IRSA]: auto rotation, audit
+vault[(HashiCorp Vault)] -> esoCtl: dynamic secret, AppRole
+esoCtl -> esoExt[ExternalSecret theo namespace/env]
+esoExt -> ksec[(K8s Secret từ ESO)]: Creates/Updates Secret
+config[ConfigMap GitOps plaintext] -> deploy[Deployment payment-api]
+ksec -> deploy: secretRef envFrom
+deploy -> reloader[Reloader / Wave Controller]
+reloader -> deploy: rolling restart khi đổi
+deploy -> app[Spring Boot @RefreshScope]
+app -> audit[Audit + leak prevention]
+group ESO: esoCtl, esoExt
+group Cluster: ksec, config, deploy, reloader
 ~~~
 
 ### Chi tiết triển khai
@@ -18351,11 +18290,11 @@ public class ConfigController {
     <encoder class="com.bank.logging.MaskingEncoder">
       <pattern>%d{ISO8601} [%thread] %-5level %logger{36} - %msg%n</pattern>
       <patterns>
-        <pattern>password\s*[=:]\s*\S+</pattern>
-        <pattern>token\s*[=:]\s*\S+</pattern>
-        <pattern>secret\s*[=:]\s*\S+</pattern>
-        <pattern>key\s*[=:]\s*\S+</pattern>
-        <pattern>authorization\s*[=:]\s*\S+</pattern>
+        <pattern>passwords*[=:]s*S+</pattern>
+        <pattern>tokens*[=:]s*S+</pattern>
+        <pattern>secrets*[=:]s*S+</pattern>
+        <pattern>keys*[=:]s*S+</pattern>
+        <pattern>authorizations*[=:]s*S+</pattern>
         <pattern>jdbc:.*://.*:.*@</pattern>
       </patterns>
       <replacement>***MASKED***</replacement>
@@ -18375,11 +18314,7 @@ INPUT=$1
 OUTPUT=\${INPUT%.hprof}-sanitized.hprof
 
 # Cách khuyến nghị: dùng Eclipse MAT headless với OQL để xuất dominator tree đã lọc
-# /opt/mat/MemoryAnalyzer -consolelog -application org.eclipse.mat.api.parse \
-#   $INPUT \
-#   -query "SELECT * FROM dominator_tree WHERE NOT (class.name MATCHES '.*[Pp]assword.*|.*[Ss]ecret.*|.*[Tt]oken.*|.*[Aa]pi[Kk]ey.*')" \
-#   -format hprof \
-#   $OUTPUT
+# /opt/mat/MemoryAnalyzer -consolelog -application org.eclipse.mat.api.parse #   $INPUT #   -query "SELECT * FROM dominator_tree WHERE NOT (class.name MATCHES '.*[Pp]assword.*|.*[Ss]ecret.*|.*[Tt]oken.*|.*[Aa]pi[Kk]ey.*')" #   -format hprof #   $OUTPUT
 
 # Thực tế: dùng Python script với thư viện jhprof (pip install jhprof) để parse và xoá object nhạy cảm
 # python3 sanitize_hprof.py $INPUT $OUTPUT
@@ -18468,16 +18403,15 @@ Hãy tưởng startup probe giống "bảo vệ cổng" chỉ kiểm tra "nhân 
 - **terminationGracePeriodSeconds**: tổng thời gian từ lúc Pod Terminating đến SIGKILL (mặc định 30s).
 
 ### Cơ chế luồng request vào Pod mới
-~~~text
-t=0        Pod created, startupProbe bắt đầu (period 5s)
-t=0..90s   App boot: Flyway, classpath scan, bean init, web server up
-t=90s      startupProbe pass (httpGet /actuator/health/liveness)
-t=90s      readinessProbe BẮT ĐẦU chạy (period 5s)
-t=90s      readinessProbe check /actuator/health/readiness → 200 OK (chỉ check web server up)
-t=90s      Pod Ready → thêm vào EndpointSlice → NHẬN TRAFFIC NGAY
-t=90s..    Request đầu tiên: class loading, JIT interpreter, HikariCP lazy getConnection
-t=90s..300s p99 vọt do cold JVM, connection pool warm-up
-t=300s     JIT C2 compile xong, pool ổn định, p99 về bình thường
+~~~flow
+title: Vì sao p99 vọt 90-300s sau rollout
+dir: TB
+t0[t0: Pod created, startupProbe chạy] -> boot[0-90s: Flyway, bean init, web up]
+boot -> pass[t90: startupProbe pass]
+pass -> ready[t90: readiness 200, Pod Ready]
+ready -> slice[Vào EndpointSlice, nhận traffic ngay]
+slice -> cold[90-300s: JIT lạnh, pool chưa ấm, p99 vọt]
+cold -> norm[t300: JIT C2 xong, p99 bình thường]
 ~~~
 
 ### Cấu hình đúng cho zero-downtime
@@ -18833,25 +18767,17 @@ Dynamic credential giống "mỗi nhân viên lấy chìa khóa tạm tại qu�
 - **HikariCP maximumPoolSize**: số connection tối đa pool giữ; mỗi connection = một session PostgreSQL.
 
 ### Kiến trúc cache + renewal
-~~~text
-Pod Startup
-    │
-    ▼
-Spring Cloud Vault / Vault Agent
-    │  (1) Authenticate với Vault (K8s auth: JWT SA token)
-    │  (2) Request dynamic cred: POST {{/v1/database/creds/payment-role}}
-    │      → Vault: CREATE ROLE "{{v-token-xxx}}" VALID UNTIL 'now + 4h'
-    │      → Return: username, password, lease_id, lease_duration=4h
-    ▼
-Cache in-memory (Spring Cloud Vault: {{vault.database.credential.cache=true}})
-    │
-    ▼
-HikariCP tạo pool với credential đã cache
-    │
-    ├── Background: Vault Agent / CSI driver renew lease (TTL 4h, renew tại 70%)
-    ├── preStop hook: POST {{/v1/sys/leases/revoke/{lease_id}}} (revoke-self)
-    ▼
-Pod Shutdown: connection pool close gracefully
+~~~flow
+title: Pod lấy credential động và cache từ Vault
+dir: TB
+pod[Pod Spring Boot khởi động] -> auth[Authenticate Vault qua K8s JWT]
+auth -> req[POST /database/creds/payment-role]
+req -> vault[Vault CREATE ROLE, lease 4h]
+vault -> cache[Cache credential in-memory]
+cache -> pool[HikariCP tạo pool với cred đã cache]
+pool -> renew[Ngoài luồng: renew lease]
+pool -> stop[preStop revoke-self khi tắt Pod]
+pool -> done[Shutdown: đóng pool graceful]
 ~~~
 
 ### Cấu hình Spring Cloud Vault cache
@@ -18884,12 +18810,7 @@ spring:
 ### Vault role cho PostgreSQL (TTL 4h)
 ~~~bash
 # Tạo role trên Vault
-vault write database/roles/payment-role \
-    db_name=postgresql \
-    creation_statements="CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}'; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO \"{{name}}\";" \
-    revocation_statements="REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM \"{{name}}\"; DROP ROLE IF EXISTS \"{{name}}\";" \
-    default_ttl="4h" \
-    max_ttl="8h"
+vault write database/roles/payment-role     db_name=postgresql     creation_statements="CREATE ROLE "{{name}}" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}'; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{{name}}";"     revocation_statements="REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM "{{name}}"; DROP ROLE IF EXISTS "{{name}}";"     default_ttl="4h"     max_ttl="8h"
 ~~~
 
 ### HikariCP pool sizing cho max replica
@@ -18922,7 +18843,7 @@ lifecycle:
       path: {{/internal/vault-revoke}}
       port: 8081
       # Hoặc exec nếu image có curl:
-      # command: ["sh", "-c", "curl -X POST -H \"X-Vault-Token: $(cat /var/run/secrets/vault/token)\" $VAULT_ADDR/v1/sys/leases/revoke/$(cat /vault/lease_id)"]
+      # command: ["sh", "-c", "curl -X POST -H "X-Vault-Token: $(cat /var/run/secrets/vault/token)" $VAULT_ADDR/v1/sys/leases/revoke/$(cat /vault/lease_id)"]
 ~~~
 
 ~~~java
@@ -21194,21 +21115,14 @@ Kafka consumer **không qua Ingress/Service** để nhận message. Traffic đi:
 2. **Shadow topic**: MirrorMaker replicate {{payment-events}} → {{payment-events-canary}}. Canary group chỉ subscribe shadow topic. Không duplicate, nhưng tốn storage và lag mirror.
 
 ### Kiến trúc canary consumer (tách group.id)
-~~~text
-Producer → payment-events (12 partition)
-                 │
-       ┌─────────┴─────────┐
-       ▼                   ▼
-stable group (6 pod)  canary group (1→6 pod)
-  group.id:              group.id:
-  payment-stable         payment-canary
-  (version 1.x)          (version 2.0)
-       │                   │
-       └─────────┬─────────┘
-                 ▼
-         So sánh metric:
-         lag, latency, error rate,
-         business success rate
+~~~flow
+title: Canary Kafka consumer tách group.id
+dir: TB
+prod[Producer] -> topic[(payment-events, 12 partition)]
+topic -> stable[Stable group 6 pod, version 1.x]: group payment-stable
+topic -> canary[Canary group 1-6 pod, version 2.0]: group payment-canary
+stable -> cmp[So sánh lag, latency, lỗi, business]
+canary -> cmp
 ~~~
 
 ### Argo Rollouts cho Kafka Consumer
