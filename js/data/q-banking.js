@@ -690,11 +690,11 @@ Một ngân hàng triển khai chuyển khoản liên ngân hàng, nhưng dev nh
   topic: 'banking',
   level: 'senior',
   q: 'Tính lãi tiền gửi/khoản vay trong code: dùng BigDecimal, quy ước ngày (actual/365), và làm tròn như thế nào?',
-  a: `**Tóm tắt:** Tiền trong code Java phải dùng BigDecimal, không dùng double, vì double bị sai số làm tròn (0.1 + 0.2 không bằng 0.3 chính xác). Tính lãi cần xác định quy ước ngày (ví dụ actual/365: chia số ngày thực tế cho 365) và quy tắc làm tròn (thường là làm tròn đến 2 chữ số thập phân theo HALF_UP). Dev phải viết mã tính lãi rõ ràng, kiểm tra được và không bị sai số tích lũy.
+  a: `**Tóm tắt:** Tiền trong code Java phải dùng BigDecimal, không dùng double, vì double bị sai số làm tròn (0.1 + 0.2 không bằng 0.3 chính xác). Tính lãi cần xác định quy ước ngày (ví dụ actual/365: chia số ngày thực tế cho 365) và quy tắc làm tròn. **VND không có đơn vị lẻ (không có xu), nên làm tròn về số nguyên (setScale(0, RoundingMode.HALF_UP)).** Quy tắc thường dùng là HALF_UP (làm tròn lên nếu chữ số tiếp theo ≥ 5), nhưng một số hợp đồng dùng HALF_EVEN (banker's rounding). Dev phải viết mã tính lãi rõ ràng, chỉ làm tròn **một lần ở bước cuối**, không làm tròn ở các bước trung gian.
 ### Tiền trong code là gì (giải thích từ đầu)
 Java có hai kiểu lưu số thực chính: double và BigDecimal. Double lưu số thực theo định dạng nhị phân, có các số không được lưu chính xác (ví dụ 0.1 + 0.2 = 0.30000000000000004). Vì sao? Vì double lưu 0.1 với một giá trị gần đúng, không chính xác. Cho tiền, sai số nhỏ này là không chấp nhận được, vì một đồng lệch cũng là lỗi.
 
-BigDecimal lưu số thực như một số nguyên lớn và vị trí chấm số thập phân, được tính chính xác đến từng chữ số thập phân. Do đó ngân hàng dùng BigDecimal cho tất cả phép toán tiền (số dư, lãi, phí, thuong).
+BigDecimal lưu số thực như một số nguyên lớn và vị trí chấm số thập phân, được tính chính xác đến từng chữ số thập phân. Do đó ngân hàng dùng BigDecimal cho tất cả phép toán tiền (số dư, lãi, phí, thưởng).
 ### Tính lãi tiền gửi/khoản vay
 Công thức lãi đơn: Lãi = Dư nợ × Lãi suất × Số ngày / 365 (quy actual/365).
 - Dư nợ: số tiền còn lại trong tài khoản gửi hoặc khoản vay.
@@ -703,23 +703,24 @@ Công thức lãi đơn: Lãi = Dư nợ × Lãi suất × Số ngày / 365 (quy
 - 365: số ngày trong một năm (quy actual/365, dùng ở Việt Nam và nhiều nước).
 
 Ví dụ: gửi 100 triệu, lãi suất 6% năm, gửi 30 ngày.
-Lãi = 100.000.000 × 0.06 × 30 / 365 = 493.150.68... VND.
-Làm tròn đến 2 chữ số thập phân: 493.150.68 VND.
+Lãi = 100.000.000 × 0.06 × 30 / 365 = 493.150,68... VND.
+**Làm tròn về số nguyên (VND không có đơn vị lẻ): 493.151 VND.**
 ### Làm tròn tiền
-Tiền phải làm tròn đến 2 chữ số thập phân (đơn vị tiền tệ nhỏ nhất). BigDecimal có phương thức setScale(2, RoundingMode.HALF_UP) để làm tròn đến 2 chữ số, làm tròn lên nếu chữ số thứ 3 >= 5.
+VND là đơn vị tiền tệ không có phần lẻ (không có xu). BigDecimal dùng phương thức {{setScale(0, RoundingMode.HALF_UP)}} để làm tròn về số nguyên, làm tròn lên nếu chữ số thập phân đầu tiên ≥ 5. Một số quốc gia khác (USD, EUR) làm tròn đến 2 chữ số, nhưng **ở Việt Nam luôn làm tròn về số nguyên**.
 
 Quy tắc làm tròn quan trọng:
-- Luôn làm tròn sau mỗi phép tính lãi, không để số dư trong gian.
-- Nếu có nhiều giao dịch, tổng tiền lãi sau khi làm tròn mỗi giao dịch phải bằng tổng tiền lãi của kỳ (nếu không, chênh lệch phải được điều chỉnh).
-- Không được làm tròn hai lần (làm tròn tron), vì sẽ sai.
+- **Chỉ làm tròn một lần ở bước cuối cùng**, sau khi đã tính xong toàn bộ biểu thức. Không làm tròn ở các bước trung gian (nhân, chia từng bước), nếu không sẽ sai số tích lũy.
+- Nếu có nhiều giao dịch, tổng tiền lãi của kỳ được tính từ tổng lãi thô của tất cả giao dịch, rồi làm tròn một lần ở bước cuối; nếu so sánh với kỳ có chênh lệch, điều chỉnh bằng bút toán điều chỉnh.
+- Không được làm tròn hai lần (làm tròn tròn), vì sẽ sai.
+- Hai chế độ làm tròn thường gặp: **HALF_UP** (làm tròn lên từ 5, phổ biến nhất) và **HALF_EVEN** (banker's rounding: 5 làm tròn đến số chẵn gần nhất, dùng trong một số hợp đồng tài chính quốc tế). Dev phải kiểm tra hợp đồng/sản phẩm dùng chế độ nào và dùng nhất quán.
 
 ~~~seq
 title: Tính lãi tiền gửi với BigDecimal
-actors: App | Tính lãi | CSDL
+actors: App | Tính lãi | CSDL | Khách
 App -> Tính lãi: tính lãi 100 triệu, 6%/năm, 30 ngày
 Tính lãi -> CSDL: đọc dư nợ, lãi suất, số ngày
 CSDL --> Tính lãi: dư nợ 100 triệu, 6%, 30 ngày
-Tính lãi --> App: 493.150,68 VND (đã làm tròn)
+Tính lãi --> App: 493.151 VND (đã làm tròn về số nguyên)
 App --> Khách: hiển thị số tiền lãi
 ~~~
 
@@ -731,12 +732,13 @@ public class InterestCalculator {
             .multiply(annualRate)
             .multiply(BigDecimal.valueOf(days))
             .divide(BigDecimal.valueOf(365), 10, RoundingMode.HALF_UP);
-        return interest.setScale(2, RoundingMode.HALF_UP);
+        // VND không có đơn vị lẻ -> làm tròn về số nguyên (scale 0)
+        return interest.setScale(0, RoundingMode.HALF_UP);
     }
 }
 ~~~
 
-Code trên tính lãi chính xác đến 10 chữ số thập phân trong gian, rồi làm tròn đến 2 chữ số ở bước cuối. Phép chia 365 dùng divide với scale cao để không bị mất dữ liệu ở giữa.
+Code trên tính lãi chính xác đến 10 chữ số thập phân ở các bước trung gian (dùng {{divide}} với scale cao), **chỉ làm tròn một lần ở cuối** bằng {{setScale(0, RoundingMode.HALF_UP)}}. Phép chia 365 dùng {{divide}} với scale cao để không bị mất dữ liệu ở giữa.
 ### Quy ước ngày (actual/365)
 Actual/365 nghĩa là chia số ngày thực tế (từ ngày đến ngày, bao gồm cả hai đầu và cuối nếu quy tắc cho phép) cho 365. Có nhiều quy ước khác (actual/360, 30/360...) nhưng actual/365 là thường gặp ở Việt Nam. Dev cần biết quy ước của sản phẩm và dùng đúng một quy ước cho toàn bộ tính toán, không trộn lẫn.
 
@@ -744,18 +746,19 @@ Ví dụ: gửi từ 1/1 đến 31/1 là 31 ngày. Lãi = dư nợ × 6% × 31 /
 ### Lỗi hay gặp
 - Dùng double cho tiền -> sai số, tài khoản lệ 1 đồng, kiểm toán không chấp nhận.
 - Làm tròn ở bước giữa, không chỉ bước cuối -> sai tổng tiền.
+- Làm tròn VND đến 2 chữ số thập phân (như USD) -> sai quy tắc tiền tệ Việt Nam.
 - Không ghi quy ước ngày (actual/365 hay 360) -> lãi sai khi so sánh với hệ thống cũ.
 - Tính lãi theo ngày lịch, không trừ ngày lễ/chủ nhật nếu quy tắc chỉ tính ngày làm việc -> sai số ngày.
 ### Ví dụ đời thực
 
-Một sổ tiền gửi 100 triệu đồng, lãi suất 6% mỗi năm, gửi 30 ngày. Dev tính lãi bằng kiểu double và làm tròn ở mỗi phép tính giữa. Triệu chứng: khách gọi khiếu nại số tiền lãi sai 1 đến 2 đồng so với tay tính, và trên 10.000 sổ tiền gửi thì tổng chênh lệch lên hàng chục nghìn đồng. Điều tra thấy code dùng double (0.1 + 0.2 không bằng 0.3 chính xác do lưu nhị phân), chia cho 365 gây sai số nhị phân, và làm tròn ở mỗi bước nhân chia. Nguyên nhân gốc: tiền trong Java phải dùng BigDecimal, và chỉ được làm tròn một lần ở bước cuối. Cách xử lý: viết lại bằng BigDecimal, tính lãi = gốc × lãi suất × ngày / 365 với độ dài lớn trong gian, rồi setScale(2, HALF_UP) ở cuối; kiểm tra lại 10.000 sổ, tổng lãi khớp với sổ cái kế toán. Kết quả: sai số lãi giảm xuống 0 đồng, báo cáo lãi lỗ cuối ngày khớp sổ cái, và kiểm toán chấp nhận.
+Một sổ tiền gửi 100 triệu đồng, lãi suất 6% mỗi năm, gửi 30 ngày. Dev tính lãi bằng kiểu double và làm tròn ở mỗi phép tính giữa. Triệu chứng: khách gọi khiếu nại số tiền lãi sai 1 đến 2 đồng so với tay tính, và trên 10.000 sổ tiền gửi thì tổng chênh lệch lên hàng chục nghìn đồng. Điều tra thấy code dùng double (0.1 + 0.2 không bằng 0.3 chính xác do lưu nhị phân), chia cho 365 gây sai số nhị phân, và làm tròn ở mỗi bước nhân chia. Nguyên nhân gốc: tiền trong Java phải dùng BigDecimal, và chỉ được làm tròn một lần ở bước cuối. Cách xử lý: viết lại bằng BigDecimal, tính lãi = gốc × lãi suất × ngày / 365 với độ dài lớn ở các bước trung gian, rồi {{setScale(0, HALF_UP)}} ở cuối; kiểm tra lại 10.000 sổ, tổng lãi khớp với sổ cái kế toán. Kết quả: sai số lãi giảm xuống 0 đồng, báo cáo lãi lỗ cuối ngày khớp sổ cái, và kiểm toán chấp nhận.
 ### Trả lời mẫu khi phỏng vấn
 
-"Tiền trong code Java phải dùng BigDecimal chứ không phải double, vì double lưu số thực theo định dạng nhị phân và bị sai số làm tròn, ví dụ 0.1 + 0.2 không bằng 0.3 chính xác — với tiền, một đồng lệch cũng là lỗi mà kiểm toán không chấp nhận. Tính lãi tiền gửi hoặc khoản vay dùng công thức Lãi = Dư nợ × Lãi suất năm × Số ngày / 365, quy ước này gọi là actual/365, ví dụ gửi 100 triệu đồng, lãi suất 6%/năm, gửi 30 ngày cho khoảng 493.150,68 đồng. Làm tròn tiền chỉ được thực hiện một lần ở bước cuối, dùng setScale(2, RoundingMode.HALF_UP) để giữ đúng 2 chữ số thập phân, không được làm tròn ở từng bước giữa vì tổng sẽ sai. Phép chia trong BigDecimal phải chỉ định scale và chế độ làm tròn, nếu không chương trình sẽ ném ArithmeticException. Tôi nhấn mạnh quy ước ngày phải được ghi vào tài liệu và dùng nhất quán trên toàn hệ thống, không được trộn actual/365 với actual/360 hay 30/360."
+"Tiền trong code Java phải dùng BigDecimal chứ không phải double, vì double lưu số thực theo định dạng nhị phân và bị sai số làm tròn, ví dụ 0.1 + 0.2 không bằng 0.3 chính xác — với tiền, một đồng lệch cũng là lỗi mà kiểm toán không chấp nhận. Tính lãi tiền gửi hoặc khoản vay dùng công thức Lãi = Dư nợ × Lãi suất năm × Số ngày / 365, quy ước này gọi là actual/365, ví dụ gửi 100 triệu đồng, lãi suất 6%/năm, gửi 30 ngày cho khoảng 493.151 đồng (VND làm tròn về số nguyên). Làm tròn tiền chỉ được thực hiện **một lần ở bước cuối**, dùng {{setScale(0, RoundingMode.HALF_UP)}} cho VND, không được làm tròn ở từng bước giữa vì tổng sẽ sai. Phép chia trong BigDecimal phải chỉ định scale và chế độ làm tròn, nếu không chương trình sẽ ném ArithmeticException. Tôi nhấn mạnh quy ước ngày phải được ghi vào tài liệu và dùng nhất quán trên toàn hệ thống, không được trộn actual/365 với actual/360 hay 30/360."
 
-> Senior tip: Trong phỏng vấn, hãy vẽ công thức lãi trên giấy: Lãi = Dư nợ × Lãi suất × Số ngày / 365, và nói rằng BigDecimal là bắt buộc. Hãy nhấn mạnh rằng phép chia trong BigDecimal cần chỉ định scale và RoundingMode, nếu không sẽ ném ArithmeticException khi chia không chia hết. Nếu có thể, hãy nói về một ví dụ sai số của double (0.1 + 0.2) để minh chứng.
+> Senior tip: Trong phỏng vấn, hãy vẽ công thức lãi trên giấy: Lãi = Dư nợ × Lãi suất × Số ngày / 365, và nói rằng BigDecimal là bắt buộc. Hãy nhấn mạnh rằng phép chia trong BigDecimal cần chỉ định scale và RoundingMode, nếu không sẽ ném ArithmeticException khi chia không chia hết. Nếu có thể, hãy nói về một ví dụ sai số của double (0.1 + 0.2) để minh chứng. **Lưu ý: VND không có xu, luôn làm tròn về số nguyên (scale 0), không phải 2 chữ số.**
 
-> Cụm từ: RoundingMode (che độ làm tròn) là quy tắc quy định chữ số thập phân ở vị trí làm tròn được xử lý thế nào (ví dụ HALF_UP = làm tròn lên nếu chữ số tiếp theo >= 5).
+> Cụm từ: RoundingMode (chế độ làm tròn) là quy tắc quy định chữ số thập phân ở vị trí làm tròn được xử lý thế nào (ví dụ HALF_UP = làm tròn lên nếu chữ số tiếp theo >= 5; HALF_EVEN = banker's rounding, 5 làm tròn đến số chẵn gần nhất).
 
   `,
   follow: [
@@ -8893,21 +8896,21 @@ Một doanh nghiệp vay 1.000.000.000 VND, lãi suất 12%/năm, tính từ 01/
   id: 'banking-121',
   topic: 'banking',
   level: 'senior',
-  q: 'Ngân hàng thay đổi giờ cut-off giữa ngày (ví dụ từ 16:00 thành 17:00): xử lý giao dịch đã đến giữa hai giờ cut-off như thế nào, hiển thị cho khách và cảnh báo lực operation như thế nào?',
-  a: `**Tóm tắt:** Khi thay đổi giờ cut-off giữa ngày, giao dịch đã đến giữa giờ cut-off cũ và giờ cut-off mới cần được phân loại rõ: những giao dịch đã chốt trước giờ mới vẫn xử lý trong ngày, những giao dịch đến sau giờ mới chuyển sang ngày làm việc tiếp theo; hệ thống phải hiển thị trạng thái chính xác cho khách và gửi cảnh báo cho lực operation để xử lý giao dịch đang treo.
+  q: 'Ngân hàng thay đổi giờ cut-off giữa ngày (ví dụ từ 16:00 thành 17:00): xử lý giao dịch đã đến giữa hai giờ cut-off như thế nào, hiển thị cho khách và cảnh báo đội vận hành như thế nào?',
+  a: `**Tóm tắt:** Khi thay đổi giờ cut-off giữa ngày, giao dịch đã đến giữa giờ cut-off cũ và giờ cut-off mới cần được phân loại rõ: giao dịch đến trước giờ cut-off mới xử lý trong ngày, giao dịch đến sau giờ cut-off mới chuyển sang ngày làm việc tiếp theo; hệ thống phải hiển thị trạng thái chính xác cho khách và gửi cảnh báo cho đội vận hành để xử lý giao dịch đang treo.
 
 ### Vấn đề khi thay đổi cut-off giữa ngày
 - Cut-off là giờ chốt xử lý trong ngày. Nếu đổi cut-off từ 16:00 sang 17:00, thì giao dịch đến từ 16:00 đến 17:00 bị "kẹt" giữa hai giới hạn.
 - Nếu hệ thống còn dùng giờ cut-off cũ, giao dịch 16:30 sẽ bị đặt PENDING và chuyển sang ngày hôm sau — đúng theo quy định cũ nhưng sai quy định mới.
 - Nếu hệ thống dùng giờ cut-off mới nhưng core banking vẫn chốt tại 16:00, giao dịch 16:30 được hiển thị thành công nhưng core không xử lý được trong ngày → tiền không về, khách gọi hotline.
-- Phải đồng bộ giữa kênh số, middleware và core banking về giờ cut-off mới trước khi áp dụng.
+- Phải đồng bộ giữa kênh số, middleware và core banking về giờ cut-off mới, trước khi áp dụng.
 
 ### Xử lý giao dịch giữa hai giờ cut-off
-+- Giao dịch đến trước giờ cut-off cũ (trước 16:00): xử lý trong ngày.
-+- Giao dịch đến giữa giờ cut-off cũ và mới (16:00–17:00): xử lý trong ngày theo quy định mới, hiển thị "đang xử lý" hoặc "thành công" nếu core đã nhận.
-+- Giao dịch đến sau giờ cut-off mới (sau 17:00): đặt PENDING, lên lịch xử lý ngày làm việc tiếp theo, hiển thị ngày dự kiến về tiền.
-+- Giao dịch đã nhận nhưng core chưa phản hồi trước khi cut-off đổi: đặt trạng thái UNKNOWN, lên lịch tra soát.
-+- Ghi log thời gian nhận giao dịch và thời gian áp dụng cut-off mới để trace lại sau này.
+- **Giao dịch đến trước giờ cut-off cũ (trước 16:00):** xử lý trong ngày.
+- **Giao dịch đến giữa giờ cut-off cũ và mới (16:00–17:00):** xử lý trong ngày theo quy định mới, hiển thị "đang xử lý" hoặc "thành công" nếu core đã nhận.
+- **Giao dịch đến sau giờ cut-off mới (sau 17:00):** đặt PENDING, lên lịch xử lý ngày làm việc tiếp theo, hiển thị ngày dự kiến về tiền.
+- **Giao dịch đã nhận nhưng core chưa phản hồi trước khi cut-off đổi:** đặt trạng thái UNKNOWN, lên lịch tra soát.
+- Ghi log thời gian nhận giao dịch và thời gian áp dụng cut-off mới để theo dõi sau này.
 
 ### Hiển thị cho khách
 - Không hiển thị "thành công" cho giao dịch chưa được core xác nhận.
@@ -8915,10 +8918,10 @@ Một doanh nghiệp vay 1.000.000.000 VND, lãi suất 12%/năm, tính từ 01/
 - Gửi thông báo push/SMS khi trạng thái giao dịch thay đổi.
 - Nếu khách chuyển tiền vào thứ 6 sau cut-off mới, tiền về thứ 2 (bỏ qua cuối tuần và ngày lễ).
 
-### Cảnh báo lực operation
+### Cảnh báo đội vận hành
 - Gửi cảnh báo khi có giao dịch đang treo giữa hai giờ cut-off (đã nhận, chưa chốt core).
 - Dashboard hiển thị số lượng giao dịch PENDING/UNKNOWN theo từng khoảng thời gian.
-- Lực operation xử lý thủ công giao dịch treo sau khi core xác nhận hoặc theo quy trình đối soát.
+- Đội vận hành xử lý thủ công giao dịch treo sau khi core xác nhận hoặc theo quy trình đối soát.
 - Ghi nhật ký ai thay đổi cut-off, khi nào, lý do — để kiểm toán sau này.
 
 ### Code ví dụ
@@ -8942,12 +8945,12 @@ Một ngân hàng đổi cut-off chuyển tiền liên ngân hàng từ 16:00 th
 ### Lỗi hay gặp
 - Không đồng bộ giờ cut-off giữa kênh số, middleware và core → giao dịch bị xử lý sai ngày.
 - Hiển thị "thành công" cho giao dịch chưa được core xác nhận → khách gọi hotline khi không thấy tiền.
-- Không ghi log thời gian thay đổi cut-off → không thể trace lại giao dịch bị kẹt.
-- Không có cảnh báo lực operation → giao dịch treo không được xử lý kịp.
+- Không ghi log thời gian thay đổi cut-off → không thể theo dõi giao dịch bị kẹt.
+- Không có cảnh báo đội vận hành → giao dịch treo không được xử lý kịp.
 - Quên bỏ qua cuối tuần và ngày lễ khi tính ngày làm việc kế tiếp → hiển thị ngày về sai.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi thay đổi giờ cut-off giữa ngày, tôi phân loại giao dịch theo thời gian nhận so với giờ cut-off mới: giao dịch trước giờ mới xử lý trong ngày, giao dịch sau giờ mới đặt PENDING và lên lịch ngày làm việc tiếp theo. Tôi đồng bộ giờ cut-off trên kênh số, middleware và core banking trước khi áp dụng, và hiển thị trạng thái chính xác cho khách — không báo thành công khi core chưa xác nhận. Tôi cũng gửi cảnh báo cho lực operation khi có giao dịch treo giữa hai giờ cut-off và ghi nhật ký ai thay đổi cut-off, khi nào, lý do để kiểm toán."
+"Khi thay đổi giờ cut-off giữa ngày, tôi phân loại giao dịch theo thời gian nhận so với giờ cut-off mới: giao dịch trước giờ mới xử lý trong ngày, giao dịch sau giờ mới đặt PENDING và lên lịch ngày làm việc tiếp theo. Tôi đồng bộ giờ cut-off trên kênh số, middleware và core banking trước khi áp dụng, và hiển thị trạng thái chính xác cho khách — không báo thành công khi core chưa xác nhận. Tôi cũng gửi cảnh báo cho đội vận hành khi có giao dịch treo giữa hai giờ cut-off và ghi nhật ký ai thay đổi cut-off, khi nào, lý do để kiểm toán."
 
 > Senior tip: Thay đổi cut-off giữa ngày là rủi ro cao — phải đồng bộ toàn bộ hệ thống (kênh số, middleware, core) trước khi áp dụng, và phải có kế hoạch rollback nếu core không kịp nhận giờ mới. Không bao giờ hiển thị "thành công" cho giao dịch chưa được core xác nhận.
 
@@ -8958,7 +8961,7 @@ Một ngân hàng đổi cut-off chuyển tiền liên ngân hàng từ 16:00 th
     'Làm sao đảm bảo khách không bị hiểu lầm về thời gian tiền về?',
     'Bạn ghi nhật ký thay đổi cut-off như thế nào để kiểm toán?'
   ],
-  tags: ['cut-off', 'business day', 'pending', 'operation', 'banking'],
+  tags: ['cut-off', 'business day', 'pending', 'operation', 'banking']
 },
 {
   id: 'banking-122',
