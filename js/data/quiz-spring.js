@@ -13996,6 +13996,358 @@ Cần phân biệt hai khái niệm hay bị trộn lẫn. **Bean definition** (
 
 > Senior tip: cấu hình production an toàn là chỉ mở đúng những gì hệ thống giám sát cần ({health} cùng các nhóm probe liveness/readiness), đặt Spring Security chặn các đường dẫn actuator bằng matcher chuyên dụng của Boot và yêu cầu quyền quản trị, đồng thời để cổng quản trị không lộ ra ngoài mạng nội bộ tin cậy. Nguyên tắc vàng: dấu sao trong exposure.include trên production giống việc treo chìa khóa cửa phòng server ngay bên ngoài cánh cửa — tiện debug bao nhiêu, rủi ro bấy nhiêu, và heapdump là thứ nguy hiểm nhất trong số đó vì nó sao chép cả bộ nhớ chứa bí mật của tiến trình.`
 },
+{
+  id: 'qz-testing-071',
+  topic: 'testing', level: 'senior',
+  q: `Class {{OrderService}} xử lý thanh toán bằng cách tự tạo đối tượng trong thân method: {{new PaymentClient().charge(amount)}}. Bạn chưa được sửa code production (đang chờ refactor sang inject dependency), nhưng vẫn muốn test {{OrderService}} với client giả mà không gọi cổng thanh toán thật. Cách nào làm được ngay trong test?`,
+  options: [
+    'Khai báo {{@Mock PaymentClient client;}} trong test class; khi {{OrderService}} tự {{new PaymentClient()}}, nó sẽ tự nhận được mock này',
+    'Dùng {{Mockito.mockConstruction(PaymentClient.class, ...)}} trong khối try-with-resources: mọi lệnh {{new PaymentClient()}} tạo ra **trong khối** sẽ nhận mock đã cấu hình, và mock tự hết hiệu lực khi đóng khối',
+    'Dùng {{Mockito.mockStatic(PaymentClient.class)}} để chặn cả constructor lẫn method của class',
+    'Không có cách nào ở tầng test; bắt buộc phải sửa production code sang inject {{PaymentClient}} thì mới test được'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: mockConstruction chặn các lệnh new được tạo trong phạm vi khối try-with-resources.**
+
+### Vì sao đúng
+{{@Mock}} chỉ thay thế đối tượng được **tiêm vào** từ bên ngoài. Ở đây {{OrderService}} tự gọi {{new PaymentClient()}} — Mockito không có "điểm tiêm" nào để chen vào, nên mock khai báo trong test class không bao giờ được dùng tới.
+
+{{Mockito.mockConstruction(Class, initializer)}} (có từ Mockito 3.5, dùng phổ biến ở Mockito 5) giải quyết đúng điểm này: trong thời gian khối try-with-resources còn mở, Mockito chặn **constructor** của class đó ở tầng bytecode. Mọi lệnh {{new PaymentClient(...)}} chạy trong khối đều không tạo object thật mà trả về mock do bạn cấu hình:
+
+~~~java
+try (MockedConstruction<PaymentClient> mocked =
+        Mockito.mockConstruction(PaymentClient.class, (mock, context) -> {
+            when(mock.charge(anyInt())).thenReturn(true);
+        })) {
+    boolean ok = orderService.thanhToan(500000); // bên trong tự new PaymentClient()
+    assertTrue(ok);
+} // đóng khối: các lệnh new sau khối này trở lại hành vi thật
+~~~
+
+Initializer còn nhận {{context}} chứa đối số constructor thực tế ({{context.arguments()}}) nếu cần stub theo từng cách tạo.
+
+### Vì sao các phương án còn lại sai
+- **{{@Mock}} tự thay thế lệnh new**: sai — mock chỉ đứng ở vị trí được inject (constructor/field do container hoặc test gán). Lệnh {{new}} nằm trong tay code production, test không chạm tới được.
+- **{{mockStatic}} chặn constructor**: sai — {{mockStatic}} mock các **method static**, không can thiệp vào việc tạo instance bằng {{new}}.
+- **Bắt buộc sửa production**: sai như khẳng định tuyệt đối — {{mockConstruction}} tồn tại chính cho trường hợp legacy chưa refactor được. Nhưng nó là biện pháp tạm: code "tự new" vẫn khó test, khó thay thế khi chạy thật, nên hướng lâu dài vẫn là inject dependency qua constructor.
+
+### Lưu ý thực tế
+Mock chỉ có hiệu lực **trong khối** và với object được tạo **sau khi** mockConstruction khởi tạo. Đóng khối (hoặc để try-with-resources tự đóng) là bắt buộc, nếu quên sẽ rò rỉ mock sang các test sau. Đây là công cụ "chụp X-quang" cho code legacy, không phải thiết kế khuyến nghị.
+
+> Senior tip: khi phỏng vấn được hỏi "test class tự new dependency thì làm sao", cấu trúc trả lời tốt là: (1) nêu mockConstruction dùng được ngay, (2) nói rõ giới hạn phạm vi khối, (3) kết luận refactor sang constructor injection mới là gốc rễ.`
+},
+{
+  id: 'qz-testing-072',
+  topic: 'testing', level: 'mid',
+  q: `Một {{@ParameterizedTest}} có 3 invocation: hai invocation chạy nội bộ, một invocation {{external=true}} cần gọi API thật của đối tác và cần token trong biến môi trường {{PARTNER_TOKEN}}. Trên máy CI thường không có token này. Bạn muốn invocation đó **không làm đỏ suite** khi thiếu token, nhưng các invocation còn lại vẫn chạy bình thường. Cách đúng trong JUnit 5 là gì?`,
+  options: [
+    'Dùng {{assertTrue(token != null)}} ở đầu test: thiếu token thì test fail rõ ràng, suite đỏ để nhắc bổ sung token',
+    'Gắn {{@DisabledIfEnvironmentVariable(named = "PARTNER_TOKEN", matches = ".*")}} lên cả method: thiếu token thì toàn bộ parameterized test bị tắt, kể cả các invocation nội bộ',
+    'Dùng {{Assumptions.assumeTrue(!external || token != null);}} ở đầu mỗi invocation: invocation thiếu điều kiện bị **abort** riêng lẻ, các invocation khác vẫn chạy và suite không đỏ',
+    'Bọc lời gọi API trong try/catch, nuốt mọi exception rồi return thầm lặng: invocation tự "xanh" dù không kiểm tra được gì'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Assumptions.assumeTrue abort từng invocation riêng lẻ thay vì fail toàn bộ.**
+
+### Vì sao đúng
+JUnit 5 có hai khái niệm kết quả khác nhau mà nhiều người nhầm lẫn:
+
+- **Failed (đỏ)**: test chạy và phát hiện sai — đây là tín hiệu thật sự cần xử lý.
+- **Aborted (hủy giữa chừng)**: điều kiện tiên quyết để test có ý nghĩa đã không thỏa, nên test **dừng tại đó mà không kết luận đúng/sai**. {{Assumptions.assumeTrue(...)}} khi điều kiện sai sẽ ném {{TestAbortedException}} và JUnit ghi invocation đó là aborted, không phải failed.
+
+Với {{@ParameterizedTest}}, mỗi bộ tham số là một invocation độc lập. Đặt {{assumeTrue}} ở đầu method với điều kiện theo tham số ({{external}}) nghĩa là: chỉ invocation cần API thật mới bị abort khi thiếu token; hai invocation nội bộ vẫn chạy trọn vẹn. Suite tổng thể không đỏ vì abort không bị tính là lỗi.
+
+~~~java
+@ParameterizedTest
+@MethodSource("cases")
+void kiemTra(boolean external, String muc) {
+    Assumptions.assumeTrue(!external || System.getenv("PARTNER_TOKEN") != null);
+    // ... phần còn lại của test
+}
+~~~
+
+### Vì sao các phương án còn lại sai
+- **{{assertTrue}}**: thiếu token sẽ **fail** — suite đỏ trên CI dù code không sai, đội ngũ quen dần với việc "đỏ giả" và bỏ qua cả đỏ thật. Assertion chỉ dùng khi điều kiện là **yêu cầu nghiệp vụ bắt buộc** của test.
+- **{{@DisabledIfEnvironmentVariable}}**: annotation này quyết định ở tầng method/class trước khi biết tham số từng invocation. Tắt cả method nghĩa là mất luôn hai invocation nội bộ — đúng ra chúng vẫn kiểm tra được logic trên CI.
+- **try/catch nuốt exception**: invocation "xanh" giả tạo — không phân biệt được "không chạy được vì thiếu token" với "chạy và pass thật", đồng thời nuốt cả lỗi thật của API client (timeout, sai định dạng) khiến bug bị che.
+
+> Senior tip: quy tắc chọn: điều kiện là **hạ tầng bên ngoài thiếu** (token, mạng, file mẫu) không có thì dùng assumption (aborted); điều kiện là **điều code phải đảm bảo** thì dùng assertion (failed). Khi xem báo cáo CI, đếm aborted tăng bất thường cũng là tín hiệu cần xử lý, đừng để aborted bị lãng quên vĩnh viễn.`
+},
+{
+  id: 'qz-testing-073',
+  topic: 'testing', level: 'lead',
+  multi: true,
+  q: `Bạn bật chạy song song trong JUnit 5 bằng cấu hình {{junit.jupiter.execution.parallel.enabled=true}} để rút ngắn thời gian CI. Hai test class {{OrderWriteTest}} và {{StockWriteTest}} cùng ghi vào một database dùng chung và cùng assert trên bảng đơn hàng. Phát biểu nào **đúng**? (Chọn 2)`,
+  options: [
+    'Gắn {{@ResourceLock(value = "orders-db", mode = ResourceAccessMode.READ_WRITE)}} lên cả hai class (hoặc các method xung đột) sẽ ép hai phía **chạy tuần tự với nhau**, trong khi vẫn song song với các test không dùng khóa này',
+    'Chỉ cần gắn khóa lên một trong hai class là đủ; class còn lại không khai báo khóa sẽ tự động né lịch chạy của class kia',
+    'Mode {{READ}} (mặc định của {{@ResourceLock}}) cho phép nhiều test cùng đọc tài nguyên dùng chung song song, và chỉ bị một test ghi {{READ_WRITE}} chặn lại',
+    '{{@ResourceLock}} tự động tạo schema riêng cho từng test nên dữ liệu không còn xung đột nữa'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: khóa READ_WRITE ép tuần tự hai phía cùng khai báo; mode READ cho phép đọc song song.**
+
+### Vì sao đúng
+Chạy song song đánh đổi tốc độ lấy nguy cơ tranh chấp tài nguyên: hai class cùng ghi bảng đơn hàng có thể xen kẽ nhau (một class vừa insert 5 hàng thì class kia đã đọc và assert sai số lượng). {{@ResourceLock}} là cơ chế **khóa lịch trình** của JUnit: các test khai báo cùng một tên tài nguyên (ví dụ {{orders-db}}) sẽ được điều phối theo mode:
+
+- {{READ_WRITE}}: khóa độc chiếm — chỉ một test giữ khóa tại một thời điểm, các test khóa cùng tài nguyên phải xếp hàng tuần tự. Vẫn song song được với những test không dùng khóa này.
+- {{READ}} (mặc định): khóa chia sẻ — nhiều test cùng giữ được đồng thời, nhưng một test {{READ_WRITE}} sẽ phải chờ tất cả khóa READ nhả ra.
+
+~~~properties
+# junit-platform.properties hoặc system property khi chạy test
+junit.jupiter.execution.parallel.enabled=true
+~~~
+~~~java
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "orders-db", mode = ResourceAccessMode.READ_WRITE)
+class OrderWriteTest { /* ... */ }
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Chỉ gắn khóa một phía**: khóa là hợp đồng hai chiều. Phía không biết khóa sẽ chạy bất cứ lúc nào, phía có khóa vẫn bị chen ngang — không có cơ chế "né tự động" nào cả. Mọi test đụng tài nguyên chung bắt buộc cùng khai báo một tên khóa.
+- **Tự tạo schema riêng**: {{@ResourceLock}} chỉ điều phối **thứ tự chạy**, tuyệt đối không đụng vào dữ liệu. Cả hai class vẫn ghi vào cùng một bảng và vẫn phải tự dọn dữ liệu của mình; khóa chỉ đảm bảo không assert giữa chừng khi đối thủ đang ghi.
+
+### Lưu ý thực tế
+Song song hóa không phải lúc nào cũng thắng: nếu phần lớn test cùng khóa một DB bằng READ_WRITE thì chúng vẫn tuần tự như cũ, chỉ thêm độ phức tạp. Lợi lớn nhất đến khi phần lớn test độc lập (unit test thuần) được song song, còn vài test ghi DB xếp hàng riêng. Tắt {{parallel.enabled}} thì khóa không còn tác dụng (mọi thứ vốn đã tuần tự).
+
+> Senior tip: trước khi bật parallel cho toàn suite, hãy rà soát các tài nguyên dùng chung vô hình: cổng cố định, file tạm cùng tên, biến static, một database duy nhất. ResourceLock giải quyết tranh chấp lịch trình, nhưng test vẫn nên tự cách ly dữ liệu của mình (mỗi test tự tạo và xóa hàng riêng) để chạy lặp lại ổn định.`
+},
+{
+  id: 'qz-testing-074',
+  topic: 'testing', level: 'senior',
+  q: `Service gọi chuỗi lồng nhau {{client.session().user().profile().displayName()}}, trong đó mỗi bước trung gian đều trả về một object khác. Bạn muốn stub ở điểm cuối chuỗi mà không phải tạo mock cho từng bước trung gian. Cách nào trong Mockito làm được điều này?`,
+  options: [
+    'Khai báo mock với {{@Mock(answer = Answers.RETURNS_DEEP_STUBS)}}: Mockito tự tạo mock con cho từng giá trị trả về trung gian, chỉ cần stub điểm cuối của chuỗi',
+    'Bắt buộc viết {{thenAnswer}} tự tạo từng object trung gian bằng tay rồi gắn vào mock cha; deep stubbing không tồn tại trong Mockito',
+    'Mock luôn trả về object thật do class đích tự khởi tạo bằng constructor mặc định ở mỗi bước trung gian',
+    'Deep stubs chỉ dùng được khi mọi kiểu trả về trung gian đều là interface; class thường thì không stub chuỗi được'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: RETURNS_DEEP_STUBS tự sinh mock cho từng bước trung gian của chuỗi.**
+
+### Vì sao đúng
+Mặc định, mock Mockito chưa stub trả về "giá trị mặc định" theo kiểu: {{null}} cho object, số 0, danh sách rỗng... Với chuỗi gọi lồng nhau, bước đầu trả {{null}} thì bước hai ném NullPointerException ngay trong test — đó là lý do người mới hay than "mock trả null".
+
+{{Answers.RETURNS_DEEP_STUBS}} đổi hành vi đó: khi một method chưa stub trả về một kiểu **mock được** (interface hoặc class không final), Mockito tự sinh một **mock con** cho lần gọi đó và dùng làm kết quả trả về, thay vì null. Nhờ vậy chuỗi nhiều tầng chạy thông suốt như object thật, và bạn chỉ cần stub điểm cuối:
+
+~~~java
+@Mock(answer = Answers.RETURNS_DEEP_STUBS)
+PartnerClient client;
+
+@Test
+void hienThiTen() {
+    when(client.session().user().profile().displayName()).thenReturn("Lan");
+    assertEquals("Lan", service.tenHienThi());
+}
+~~~
+
+Các bước trung gian không cần stub chỉ vì chúng tự trả mock con và điểm cuối bạn đã stub sẵn.
+
+### Vì sao các phương án còn lại sai
+- **Bắt buộc thenAnswer tự dựng từng tầng**: sai — viết tay được (gọn là deep stub) nhưng khẳng định "không tồn tại cách tự động" là sai; deep stubbing là tính năng chuẩn của Mockito từ lâu.
+- **Trả object thật tự new**: sai — tầng trung gian là **mock con**, method nào trên đó chưa stub vẫn trả mặc định rỗng chứ không chạy code thật. Niềm tin "nó chạy code thật" sẽ làm test xanh giả khi logic thật thay đổi.
+- **Chỉ interface**: sai lệch — deep stubs tạo mock cho cả class thường không final; chỉ khi kiểu trả về là final/kiểu nguyên thủy không mock được thì nó quay về giá trị mặc định rỗng tương ứng.
+
+### Đánh đổi cần nói khi phỏng vấn
+Deep stub che giấu mức độ coupling: service phụ thuộc một chuỗi 4 tầng object cho thấy API thiết kế rối, và khi cấu trúc chuỗi đổi, stub có thể lặng lẽ trả mặc định thay vì lỗi rõ ràng. Dùng được, nhưng câu trả lời Senior là dùng tiết kiệm và hướng tới làm phẳng API (DTO trả sẵn tên hiển thị) ở tầng thiết kế.
+
+> Senior tip: nếu chuỗi lồng nhau xuất hiện dày đặc trong test, đó là mùi thiết kế (smell): dependency đang bị "lê" qua nhiều tầng. Ưu tiên refactor phía production (trả DTO đã phẳng) hơn là nhân bản deep stub khắp test suite.`
+},
+{
+  id: 'qz-testing-075',
+  topic: 'testing', level: 'mid',
+  q: `Đoạn test dưới đây dùng AssertJ dạng soft assertions và không dùng extension quản lý nào của JUnit. Cả hai giá trị thực tế đều **sai** so với kỳ vọng. Khi chạy test, kết quả là gì?
+~~~java
+SoftAssertions softly = new SoftAssertions();
+softly.assertThat(order.getTotal()).isEqualTo(1000);   // thực tế là 900
+softly.assertThat(order.getStatus()).isEqualTo("PAID"); // thực tế là "PENDING"
+// (hết test, không còn dòng nào khác)
+~~~`,
+  options: [
+    'Test fail ngay tại dòng assert đầu tiên, giống assertThat thường',
+    'Test fail ở cuối test vì framework tự kích hoạt kiểm tra soft assertions',
+    'Test không biên dịch được vì thiếu lời gọi bắt buộc để tổng hợp lỗi',
+    'Test PASS: lỗi chỉ được ghi lại trong bộ nhớ, không ai ném ra cho đến khi bạn gọi {{softly.assertAll();}}'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: test pass giả — soft assertions chỉ ghi lỗi, phải tự gọi assertAll() mới ném lỗi.**
+
+### Vì sao đúng
+AssertJ có hai phong cách:
+
+- **Assert thường** {{assertThat(x).isEqualTo(y)}}: sai thì **ném AssertionError ngay lập tức**, test dừng tại dòng đó.
+- **Soft assertions**: mọi kiểm tra đều bị "nuốt" lại — AssertJ ghi nhận lỗi vào danh sách nội bộ thay vì ném. Mục đích là cho phép một test kiểm tra nhiều thuộc tính và báo cáo **tất cả lỗi cùng lúc** ở cuối, thay vì chết ở lỗi đầu tiên (khác JUnit {{assertAll}} ở câu qz-testing-051: JUnit assertAll nhận các Executable và thực thi hết rồi tự ném; còn SoftAssertions của AssertJ là một đối tượng bạn cầm tay và phải tự kết thúc bằng {{assertAll()}}).
+
+Nếu quên {{softly.assertAll();}}, danh sách lỗi nằm yên trong bộ nhớ rồi bị hủy cùng đối tượng khi test kết thúc — không dòng nào ném ra, JUnit kết luận PASS dù cả hai giá trị đều sai. Đây là một trong những bẫy "xanh giả" kinh điển khi mới dùng AssertJ.
+
+~~~java
+softly.assertThat(order.getTotal()).isEqualTo(1000);
+softly.assertThat(order.getStatus()).isEqualTo("PAID");
+softly.assertAll(); // thiếu dòng này = test luôn xanh
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Fail ngay dòng đầu**: đó là hành vi của assert thường; điểm khác biệt duy nhất của soft là **không** ném ngay.
+- **Framework tự kích hoạt cuối test**: chỉ đúng khi dùng extension quản lý của AssertJ ({{@InjectSoftAssertions}} cùng JUnit 5 extension) — extension mới tự gọi assertAll sau test. Ở đây tạo tay bằng {{new SoftAssertions()}} nên không ai tự gọi thay.
+- **Lỗi biên dịch**: thiếu {{assertAll()}} hoàn toàn hợp lệ về cú pháp — compiler không biết ý định của bạn, nên bẫy này đặc biệt nguy hiểm vì không có dấu hiệu nào lúc viết code.
+
+> Senior tip: quy ước trong team: hoặc dùng extension quản lý (framework tự assertAll) hoặc đặt {{softly.assertAll();}} ở dòng cuối cùng ngay khi tạo đối tượng, đừng để đến lúc nhớ mới thêm. Khi review test thấy SoftAssertions mà không thấy assertAll trong test đó, gần như chắc chắn đó là test chết.`
+},
+{
+  id: 'qz-testing-076',
+  topic: 'testing', level: 'senior',
+  multi: true,
+  q: `Test tích hợp khởi động một Kafka broker bằng GenericContainer (image {{apache/kafka}}, expose cổng 9092). Test thỉnh thoảng fail trong vài giây đầu với lỗi kết nối bị từ chối, dù {{container.isRunning()}} đã trả true và cổng đã được map ra ngoài. Phát biểu nào **đúng** về wait strategy? (Chọn 2)`,
+  options: [
+    '{{container.isRunning()}} trả true nghĩa là broker trong container đã sẵn sàng nhận produce/consume',
+    'Đặt {{.waitingFor(Wait.forLogMessage(".*\\\\[KafkaServer.*started.*", 1))}} để chờ đúng dòng log broker đã khởi động xong thay vì chờ cổng mở',
+    'Cách sửa chuẩn là thêm {{Thread.sleep(5000)}} ngay sau khi start container trong mọi test',
+    '{{Wait.forListeningPort()}} (mặc định của GenericContainer) chỉ chứng minh cổng exposed đã nhận kết nối được ở tầng socket, không chứng minh tiến trình bên trong đã sẵn sàng nghiệp vụ'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: chờ theo log sẵn sàng của ứng dụng, và hiểu đúng giới hạn của việc chờ cổng.**
+
+### Vì sao đúng
+Testcontainers dùng khái niệm **wait strategy** (chiến lược chờ): quy tắc quyết định khi nào {{start()}} được coi là "xong" và test được phép chạy tiếp. Mặc định với GenericContainer, chiến lược chờ cổng ({{Wait.forListeningPort()}}) chỉ khẳng định: cổng đã được Docker map ra máy host và socket chấp nhận kết nối. Nhưng một broker Kafka vừa khởi động tiến trình vẫn đang format thư mục log, nạp segment, bầu cử controller... — cổng có thể nghe được trong khi broker chưa xử lý được request hợp lệ. Đó là gốc rễ của lỗi "kết nối bị từ chối/không sẵn sàng" chỉ xuất hiện ngắt quãng ở vài giây đầu, nhất là trên CI máy yếu.
+
+{{Wait.forLogMessage}} chờ một dòng log **xác định** do chính ứng dụng ghi khi đã sẵn sàng, ví dụ dòng {{[KafkaServer id=0] started}} của broker:
+
+~~~java
+GenericContainer<?> kafka = new GenericContainer<>("apache/kafka:3.8.0")
+    .withExposedPorts(9092)
+    .waitingFor(Wait.forLogMessage(".*\\\\[KafkaServer.*started.*", 1));
+~~~
+
+Chờ theo tín hiệu nghiệp vụ thì nhanh khi máy nhanh và đủ lâu khi máy chậm, thay vì đánh cược bằng một mốc giây cố định.
+
+### Vì sao các phương án còn lại sai
+- **isRunning() là đã sẵn sàng**: sai — {{isRunning()}} chỉ hỏi Docker "tiến trình container còn sống không". Tiến trình sống khác với ứng dụng trong container đã qua giai đoạn khởi tạo.
+- **Thread.sleep(5000) là sửa chuẩn**: sai — ngủ cố định hoặc là thừa 5 giây ở mọi lần chạy khi máy nhanh, hoặc vẫn thiếu khi CI chậm hơn 5 giây. Nó biến lỗi race thành lỗi đánh cược thời gian, test vẫn flaky ở môi trường khác.
+
+### Lưu ý thực tế
+Khi dùng các module chuyên dụng (ví dụ {{KafkaContainer}} của Testcontainers), module đã tự đặt wait strategy phù hợp cho broker; bài toán chờ-log chủ yếu gặp với GenericContainer tự đóng gói image và tự cấu hình {{KAFKA_ADVERTISED_LISTENERS}} thủ công.
+
+> Senior tip: nguyên tắc chung cho mọi container: hỏi "tín hiệu nào chứng minh **ứng dụng** sẵn sàng", không hỏi "cổng đã mở chưa". Với HTTP dùng {{Wait.forHttp(...)}}, với log dùng {{forLogMessage}}, và chỉ khi không có tín hiệu nào khác mới dựa vào cổng.`
+},
+{
+  id: 'qz-testing-077',
+  level: 'senior',
+  topic: 'testing',
+  q: `Một repository được viết thuần SQL bằng {{JdbcTemplate}} và {{NamedParameterJdbcTemplate}}, không có JPA entity nào trong dự án. Bạn muốn viết test slice cho repository này thật nhanh, không nạp JPA, không nạp web layer. Lựa chọn phù hợp nhất là gì?`,
+  options: [
+    'Dùng {{@DataJpaTest}} vì chỉ slice này mới cung cấp bean {{JdbcTemplate}}',
+    'Dùng {{@JdbcTest}}: slice chỉ bật auto-configuration JDBC (DataSource, {{JdbcTemplate}}, giao dịch), rollback mặc định như {{@DataJpaTest}}; khi dùng Testcontainers phải đặt {{@AutoConfigureTestDatabase(replace = Replace.NONE)}}',
+    'Dùng {{@JsonTest}} để kiểm tra dữ liệu trả về dạng JSON từ repository',
+    'Bắt buộc dùng {{@SpringBootTest}} đầy đủ vì repository JDBC luôn cần toàn bộ context ứng dụng'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @JdbcTest là slice chuyên dụng cho tầng JDBC, cùng cơ chế rollback và Replace với DataJpaTest.**
+
+### Vì sao đúng
+Spring Boot cung cấp một **test slice** (lát cắt kiểm thử — chỉ nạp phần cấu hình liên quan đúng tầng đang test) cho từng công nghệ. {{@JdbcTest}} sinh ra cho {{JdbcTemplate}} đúng vai trò mà {{@DataJpaTest}} (câu qz-testing-039) làm với JPA:
+
+- Chỉ bật auto-configuration JDBC: {{DataSourceAutoConfiguration}}, bean {{JdbcTemplate}} / {{NamedParameterJdbcTemplate}} và hạ tầng giao dịch. Không nạp JPA, không web, không service của bạn.
+- Mặc định mỗi test chạy trong transaction và **rollback** khi xong, nên dữ liệu test không làm bẩn nhau — giống hệt cách {{@DataJpaTest}} hoạt động.
+- Khi cắm Testcontainers làm DataSource, phải khai báo {{@AutoConfigureTestDatabase(replace = Replace.NONE)}} để Spring không thay DataSource của container bằng database nhúng tự sinh — cùng một chốt chặn như với JPA.
+
+Nhờ đúng slice, test chỉ mất thời gian dựng vài bean JDBC thay vì toàn bộ ứng dụng, và lỗi khởi tạo của service/web không liên quan sẽ không làm test đỏ oan.
+
+### Vì sao các phương án còn lại sai
+- **{{@DataJpaTest}} mới có JdbcTemplate**: sai — {{@DataJpaTest}} là slice của JPA (entity, repository, EntityManager); kéo nó vào cho code JDBC thuần vừa thừa JPA vừa không đúng trọng tâm cấu hình. {{JdbcTemplate}} có slice riêng là {{@JdbcTest}}.
+- **{{@JsonTest}}**: slice cho Jackson (JSON), không nạp DataSource hay JdbcTemplate nào cả — không liên quan repository SQL.
+- **Bắt buộc {{@SpringBootTest}}**: sai như khẳng định tuyệt đối — {{@SpringBootTest}} chạy được nhưng nạp toàn bộ context (mọi service, web layer...), chậm và lẫn các lỗi khởi tạo không thuộc phạm vi test repository. Đúng triết lý slice là chỉ nạp đúng tầng cần kiểm.
+
+> Senior tip: khi chọn slice, tự hỏi "test này chạm vào ranh giới công nghệ nào?" — JSON thì {{@JsonTest}}, JPA thì {{@DataJpaTest}}, JDBC thuần thì {{@JdbcTest}}, web thì {{@WebMvcTest}}. Chọn đúng slice là cách rẻ nhất để suite nhanh mà vẫn dùng hạ tầng thật ở đúng tầng đó.`
+},
+{
+  id: 'qz-testing-078',
+  topic: 'testing', level: 'lead',
+  q: `Báo cáo JaCoCo của dự án báo tổng độ bao phủ dòng (line coverage) đạt 91%, nhưng khi mở riêng package {{com.shop.payment}} thì độ bao phủ nhánh (branch coverage) chỉ 38%: nhiều nhánh xử lý lỗi thanh toán (thẻ bị từ chối, timeout cổng thanh toán, trừ tiền trùng) chưa có test nào chạm tới. Phần lớn các package còn lại là DTO và class Lombok sinh sẵn getter/setter/equals. Đội ngũ đang bàn đặt "cổng chất lượng" (quality gate) trong CI. Cách chỉnh nào đúng nhất?`,
+  options: [
+    'Nâng ngưỡng line coverage toàn dự án lên 95% và chặn merge nếu không đạt, bất kể package nào',
+    'Bỏ mọi ngưỡng độ bao phủ vì metrics gây nhiễu, chỉ dựa vào review tay của đồng đội',
+    'Đặt ngưỡng **branch coverage riêng theo package lõi** (payment, pricing...) trên báo cáo JaCoCo từng package, loại trừ code sinh tự động khỏi mẫu số, và giữ line coverage toàn cục chỉ làm chỉ số tham chiếu',
+    'Chỉ theo dõi instruction coverage tổng tăng/giảm theo tuần là đủ để kết luận phần lõi đã an toàn'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: cổng theo branch coverage từng package lõi, loại code sinh tự động khỏi mẫu số.**
+
+### Vì sao đúng
+Con số 91% toàn cục là **trung bình cộng bị đánh lừa** theo hai cách chồng lên nhau:
+
+1. **Line coverage giấu nhánh**: một dòng {{if (status == REJECTED)}} được tính là "đã phủ" chỉ cần chạy qua một lần, kể cả khi nhánh xử lý từ chối tiền chưa bao giờ được thực thi (đây chính là khoảng trống ở câu qz-testing-028). Tiền chỉ mất ở các nhánh lỗi — đúng chỗ branch coverage đo.
+2. **Code sinh tự động thổi phồng mẫu số**: DTO và {{@Data}}/{{@Builder}} của Lombok sinh ra lượng lớn bytecode getter/setter/equals/hashCode được tính đã phủ "mặc định", kéo trung bình toàn cục lên cao trong khi package payment mỏng đi không ai thấy.
+
+Cách chỉnh đúng là đổi đơn vị đo: đặt ngưỡng branch coverage **cho từng package nghiệp vụ lõi** (payment, pricing, tính thuế...) dựa trên báo cáo JaCoCo tách theo package, đồng thời cấu hình loại trừ code sinh tự động (class {{*DTO}} thuần dữ liệu, code generated) khỏi phép tính. Khi đó ngưỡng thực sự chặn được tình trạng "tổng xanh, lõi rỗng", và các team không bị ép chạy đua viết test cho getter.
+
+### Vì sao các phương án còn lại sai
+- **Nâng line toàn cục lên 95%**: làm trầm trọng động cơ sai — cách nhanh nhất để đạt 95% là viết test gọi getter/equals của DTO cho đủ số, trong khi nhánh lỗi thanh toán vẫn trống. Ngưỡng toàn cục càng cao càng khuyến khích test vô nghĩa.
+- **Bỏ mọi ngưỡng**: cực đoan ngược lại — bỏ luôn tín hiệu cảnh báo sớm. Vấn đề không nằm ở việc đo, mà ở việc đo sai đơn vị (toàn cục, theo dòng) thay vì đúng chỗ rủi ro (package lõi, theo nhánh).
+- **Chỉ nhìn instruction coverage tổng**: độ bao phủ lệnh (instruction) là hạt thô hơn cả line, bị code sinh tự động chi phối tương tự và vẫn là con số toàn cục trung bình — không nhìn thấy package payment đang rỗng nhánh.
+
+### Lưu ý thực tế
+Branch coverage vẫn chưa phải "chất lượng test": test có thể chạy qua nhánh mà assert sai. Với package lõi, bổ sung mutation testing có chọn lọc (như PIT ở câu qz-testing-005) mới đo được assert có bắt được biến đổi logic hay không — nhưng mutation chạy chậm nên đặt cho vài package lõi, không đặt toàn dự án.
+
+> Senior tip: khi được hỏi "dự án cần bao nhiêu coverage", trả lời theo rủi ro thay vì một con số: ngưỡng branch cho các package chạm tiền/dữ liệu quan trọng, loại code sinh tự động khỏi mẫu số, và trình bày bằng ví dụ cụ thể (91% tổng nhưng 38% nhánh ở payment) cho thấy vì sao con số toàn cục không nói lên độ an toàn.`
+},
+{
+  id: 'qz-testing-079',
+  topic: 'testing', level: 'mid',
+  q: `Một dev đặt {{spring.datasource.url=jdbc:tc:postgresql:16-alpine:///shop}} trong cấu hình test và không khai báo container nào bằng code Java. Test nổ ngay khi khởi động datasource. Nguyên nhân phổ biến nhất và cách sửa đúng là gì?`,
+  options: [
+    'Thiếu module JDBC và module container PostgreSQL của Testcontainers trên classpath test: cần thêm {{org.testcontainers:jdbc}} và {{org.testcontainers:postgresql}} (scope test); chưa có chúng thì driver {{jdbc:tc:}} không tồn tại để mở container',
+    '{{jdbc:tc:}} tự tải toàn bộ dependency cần thiết về classpath ngay trong lần chạy đầu tiên nên không phải khai báo gì thêm',
+    '{{jdbc:tc:}} chỉ hỗ trợ database nhúng H2, PostgreSQL không dùng được cú pháp này',
+    'Phải khai báo thêm một field {{@Container PostgreSQLContainer}} thì {{spring.datasource.url}} dạng {{jdbc:tc:}} mới có container để trỏ tới'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: jdbc:tc cần module jdbc và module database tương ứng trên classpath; starter-test không chứa sẵn.**
+
+### Vì sao đúng
+{{jdbc:tc:postgresql:16-alpine:///shop}} là cú pháp **JDBC URL của Testcontainers** (JDBC support): thay vì bạn tự viết code mở container, driver JDBC đặc biệt này nhận URL, tự khởi động một container PostgreSQL từ image chỉ định, rewrite URL thành kết nối thật kiểu {{jdbc:postgresql://localhost:<cổng-ngẫu-nhiên>/shop}} rồi trả connection cho ứng dụng. Phần sau dấu {{:///}} là tên database, tương tự cấu trúc URL Postgres thông thường.
+
+Để driver đó tồn tại, classpath test phải có hai module:
+
+- {{org.testcontainers:jdbc}}: chứa driver {{jdbc:tc:}} và cơ chế rewrite URL.
+- {{org.testcontainers:postgresql}}: chứa định nghĩa container PostgreSQL mà driver khởi tạo theo image được ghi trong URL.
+
+Chỉ có {{spring-boot-starter-test}} thì chưa có hai module này (module theo từng loại database luôn phải khai báo riêng), nên datasource khởi động thất bại trước cả khi có container nào được mở — lỗi thường là không tìm thấy driver/URL không được hiểu.
+
+### Vì sao các phương án còn lại sai
+- **Tự tải dependency lúc chạy**: sai — JVM không có cơ chế tự chèn thêm thư viện vào classpath khi chạy test; thiếu jar là thiếu, không có lần chạy đầu tiên nào tự bổ sung.
+- **Chỉ hỗ trợ H2**: sai — H2 nhúng chạy trong tiến trình chứ không cần container; chính jdbc:tc sinh ra để mở container **PostgreSQL/MySQL/Oracle...** thật theo image trong URL, mỗi loại database cần module container tương ứng.
+- **Phải khai báo {{@Container}} kèm theo**: sai mục đích — ưu điểm của jdbc:tc là container được quản lý hoàn toàn qua URL, không cần field Java nào.{{@Container}} + {{@ServiceConnection}} (câu qz-testing-065) là cách viết code tường minh thay thế, hai cách dùng riêng lẻ chứ không phải bổ sung cho nhau.
+
+### Lưu ý thực tế
+Mỗi URL jdbc:tc khác nhau thường mở container riêng, nên jdbc:tc hợp cho ít test cần DB thật; dự án nhiều test class thường chuyển sang {{@ServiceConnection}} với container dùng chung để khỏi mở lại DB liên tục. Trong các slice như {{@DataJpaTest}} muốn giữ DataSource của container/jdbc:tc thì vẫn nhớ chốt {{@AutoConfigureTestDatabase(replace = Replace.NONE)}} như câu qz-testing-039.
+
+> Senior tip: khi gặp lỗi khởi động datasource với jdbc:tc, kiểm tra theo thứ tự: (1) đã có module jdbc chưa, (2) đã có module đúng loại database chưa, (3) image trong URL có tồn tại không. Ba câu hỏi này phủ gần hết nguyên nhân thay vì mò trong stack trace.`
+},
+{
+  id: 'qz-testing-080',
+  topic: 'testing', level: 'senior',
+  q: `Trong buổi review, một đồng đội bảo: "Test {{@DataJpaTest}} dùng PostgreSQL của Testcontainers này là unit test, vì nó chỉ kiểm đúng một repository và không hề gọi qua HTTP." Test có cài đặt Flyway và chạy khoảng 1,8 giây mỗi test. Nhận định đúng là gì?`,
+  options: [
+    'Đúng là unit test, vì tiêu chí phân loại là số class được kiểm tra trong một test',
+    'Đúng là unit test, vì không đi qua HTTP/controller thì test vẫn nằm trong một tiến trình',
+    'Đó là test đầu-cuối (end-to-end) vì có dùng Docker trong quá trình chạy',
+    'Đó là integration test: nó chạm tới một tiến trình ngoài (PostgreSQL thật trong container qua JDBC) và khởi tạo hạ tầng thật; phân loại theo ranh giới tiến trình, không theo số class hay việc có HTTP hay không'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: DataJpaTest với Testcontainers là integration test vì vượt ranh giới tiến trình.**
+
+### Vì sao đúng
+Định nghĩa thực dụng của {{unit test}} trong test pyramid: test chạy **trong cùng một tiến trình**, không chạm I/O ra bên ngoài, chỉ dùng dữ liệu trong bộ nhớ — nhờ vậy chạy trong vài mili giây, xác định và debug dễ. {{@DataJpaTest}} cộng Testcontainers phá vỡ cả hai điều kiện đó: mỗi test mở kết nối JDBC qua socket tới một **PostgreSQL thật đang chạy trong container riêng** (một tiến trình khác, thậm chí một máy ảo khác), lại còn chạy Flyway để dựng schema. Con số 1,8 giây mỗi test tự nó đã tố cáo: 200 test như vậy tốn khoảng 6 phút (200 × 1,8 giây = 360 giây) — không một unit test thuần nào có chi phí đó.
+
+Hệ quả thực tế của việc phân loại đúng tầng: test này thuộc **tầng integration** của kim tự tháp — giữ số lượng ít hơn unit test, tập trung vào những gì chỉ DB thật mới chứng minh được (như câu qz-testing-001 về khác biệt PostgreSQL thật với H2), và được xếp vào giai đoạn integration trong CI thay vì chặn vòng lặp phản hồi nhanh của developer.
+
+### Vì sao các phương án còn lại sai
+- **Theo số class được kiểm**: sai tiêu chí — một test kiểm tra một class nhưng cần cả database thật vẫn là integration; ngược lại một test kiểm tra nhiều class thuần túy trong bộ nhớ vẫn là unit. Kim tự tháp phân loại theo **chi phí và ranh giới cách ly**, không đếm class.
+- **Không HTTP là cùng tiến trình**: sai — ranh giới tiến trình nằm ở JDBC/socket tới container, không nằm ở HTTP. Controller chỉ là một ranh giới tiềm năng trong nhiều ranh giới (DB, broker, HTTP client...); vượt bất kỳ ranh giới nào ra tiến trình ngoài đều là integration.
+- **End-to-end vì có Docker**: sai — end-to-end là đi từ ranh giới ngoài nhất của hệ thống (qua API/UI) xuyên suốt mọi tầng tới dữ liệu. Test này dừng ở tầng persistence và kiểm tra trực tiếp repository, thuộc integration chứ không phải đầu-cuối.
+
+> Senior tip: khi bị hỏi "test này là unit hay integration", trả lời bằng ranh giới tiến trình: "có gọi ra một tiến trình ngoài Chương trình đang chạy (DB, broker, service khác) không?" Có là integration, không là unit. Cách phân loại này cũng quyết định tốc độ kỳ vọng và vị trí của test trong pipeline CI.`
+},
 );
 
 
