@@ -28,3 +28,6 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- Đã duyệt đủ 12 dòng trong ascii-15.verdict.json: approve 2 (ai-080, primer-007), fix 6 (aws-030, aws-039, aws-099, aws-116, claude-018, claude-024; đều có new_final), reject 4.
+- Lý do reject: aws-087 gốc là layout subnet kèm SG/route nên flow mới làm mất thông tin; claude-020 fan-out từ gateway làm sai chiều KB/skill/eval và thiếu Audit log/feature flag; ai-054 và claude-005 đề xuất ghi block 1 trong khi sơ đồ thật ở block 2 nên apply thử báo failed, đã đổi sang reject theo hướng dẫn của task.
+- Kiểm tra: check.js in OK (12 dòng hợp lệ); apply thử với target head vào thư mục tạm cho 8 edits applied, 0 failed, 0 already; các file tạm qua node --check.
