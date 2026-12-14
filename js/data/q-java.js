@@ -8332,7 +8332,7 @@ Một biểu thức như {{first + "-" + second}} có thể được biên dịc
 |---|---|---|
 | Nối vài giá trị trong một biểu thức | {{+}} | Dễ đọc, compiler tối ưu |
 | Nối trong vòng lặp | {{StringBuilder}} | Tái dùng buffer trong một lần tạo |
-| Buffer dùng chung giữa thread | Tránh chia sẻ; nếu bắt buộc cần thiết kế đồng bộ rõ | {{StringBuffer}} chỉ khoá từng method |
+| Buffer dùng chung giữa thread | Tránh chia sẻ; nếu bắt buộc cần thiết kế đồng bộ rõ | {{StringBuffer}} chỉ đồng bộ từng method |
 | Chuỗi cố định nhiều dòng | Text block hoặc hằng số | Không phải mục tiêu của builder |
 
 ### Pitfall production
@@ -8942,7 +8942,7 @@ for (long i = 0; i < 10_000_000L; i++) {
 
 ### Cache của wrapper và giới hạn
 
-{{Integer.valueOf}} (và các wrapper tích phân khác) cache theo chuẩn trong khoảng thường là **-128 đến 127** (có thể mở rộng upper bound Integer bằng {{-XX:AutoBoxCacheMax}}). Giá trị trong cache được tái sử dụng; ngoài khoảng, mỗi lần box tạo object mới. {{Long}}, {{Double}} trong vòng lặp tính toán hiếm khi nằm trong cache nhỏ này. Ngoài ra, so sánh {{Integer}} bằng {{==}} chỉ "đúng tình cờ" trong vùng cache — luôn dùng {{equals}} cho wrapper.
+{{Integer.valueOf}} (và các wrapper tích phân khác) cache theo chuẩn trong khoảng thường là **-128 đến 127** (có thể mở rộng upper bound Integer bằng {{-XX:AutoBoxCacheMax}}). Giá trị trong cache được tái sử dụng; ngoài khoảng, mỗi lần box tạo object mới. {{Long}} cũng cache -128 đến 127 như {{Integer}}; còn {{Double}} và {{Float}} không có cache tương tự, nên mỗi lần autobox thường tạo object mới. Ngoài ra, so sánh {{Integer}} bằng {{==}} chỉ "đúng tình cờ" trong vùng cache — luôn dùng {{equals}} cho wrapper.
 
 | Khía cạnh | Primitive ({{long}}, {{int}}) | Wrapper ({{Long}}, {{Integer}}) |
 |---|---|---|
@@ -8964,7 +8964,7 @@ Một job tính điểm xếp hạng duyệt 5 triệu bản ghi, cộng dồn �
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Autoboxing là cơ chế compiler tự chuyển primitive như int, long sang wrapper như Integer, Long, và unboxing là chiều ngược lại. Trong hot loop, boxing tạo object mới trên heap ở hầu hết giá trị ngoài vùng cache -128 đến 127, nên vài triệu vòng lặp có thể sinh vài triệu object tạm, làm tăng allocation rate và tần suất GC, kéo theo độ trễ. Unboxing lặp lại còn thêm chi phí gọi method và rủi ro NullPointerException nếu wrapper null. Vì vậy với biến tích luỹ, chỉ số, bộ đếm em luôn dùng primitive, tránh boxed trong cấu trúc dữ liệu nóng, và nếu cần map đếm tần suất cao em cân nhắc cấu trúc primitive-specialized thay vì Map<String, Integer> cập nhật liên tục. Em xác nhận bằng profiler/JFR xem allocation và GC thực sự đến từ đâu trước khi tối ưu."
+"Autoboxing là cơ chế compiler tự chuyển primitive như int, long sang wrapper như Integer, Long, và unboxing là chiều ngược lại. Trong hot loop, boxing tạo object mới trên heap ở hầu hết giá trị ngoài vùng cache -128 đến 127, nên vài triệu vòng lặp có thể sinh vài triệu object tạm, làm tăng allocation rate và tần suất GC, kéo theo độ trễ. Unboxing lặp lại còn thêm chi phí gọi method và rủi ro NullPointerException nếu wrapper null. Vì vậy với biến tích luỹ, chỉ số, bộ đếm em luôn dùng primitive, tránh boxed trong cấu trúc dữ liệu nóng, và nếu cần map đếm tần suất cao em cân nhắc cấu trúc primitive-specialized thay vì Map<String, Integer> cập nhật liên tục. Em xác nhận bằng profiler/JFR xem allocation và GC thực sự đến từ đâu trước khi tối ưu. Em cũng kiểm tra cả trường hợp wrapper null trước khi unboxing, vì một giá trị null tưởng là dữ liệu thiếu có thể biến thành NullPointerException khó trace ở hot loop."
 
 > Senior tip: Quy tắc nhanh: "hot path = primitive, cold/config path = thoải mái wrapper/generic". Khi buộc dùng collection generic, hãy đo allocation (JFR, {{-XX:+PrintGCDetails}} hoặc async-profiler alloc profile) thay vì suy luận; đôi khi chi phí I/O/DB át hết chi phí boxing.
 `,
@@ -9116,7 +9116,7 @@ Team tranh luận giữa hai cách parse ID: dùng {{Long.parseLong}} và cách 
 
 ### Trả lời mẫu khi phỏng vấn
 
-"JMH là framework chuẩn để viết microbenchmark cho Java vì nó kiểm soát những yếu tố làm benchmark tự viết sai: warmup để JIT biên dịch tối ưu trước khi đo, nhiều iteration và fork JVM riêng để giảm nhiễu, và Blackhole.consume để ngăn dead-code elimination hay constant folding loại bỏ phép tính. Em dùng @Benchmark cho phương thức đo, @State để giữ dữ liệu, @Setup để chuẩn bị ngoài vùng đo, chọn mode như AverageTime hay Throughput tuỳ câu hỏi. Em cẩn thận không đặt setup trong benchmark, không dùng hằng số làm đầu vào duy nhất, và đọc cả kết quả allocation/GC nếu cần. Đồng thời em không suy rộng microbenchmark ra toàn hệ thống: nó trả lời câu hỏi vi mô, còn hiệu năng end-to-end vẫn phải đo bằng profiler và load test."
+"JMH là framework chuẩn để viết microbenchmark cho Java vì nó kiểm soát những yếu tố làm benchmark tự viết sai: warmup để JIT biên dịch tối ưu trước khi đo, nhiều iteration và fork JVM riêng để giảm nhiễu, và Blackhole.consume để ngăn dead-code elimination hay constant folding loại bỏ phép tính. Em dùng @Benchmark cho phương thức đo, @State để giữ dữ liệu, @Setup để chuẩn bị ngoài vùng đo, chọn mode như AverageTime hay Throughput tuỳ câu hỏi. Em cẩn thận không đặt setup trong benchmark, không dùng hằng số làm đầu vào duy nhất, và đọc cả kết quả allocation/GC nếu cần. Đồng thời em không suy rộng microbenchmark ra toàn hệ thống: nó trả lời câu hỏi vi mô, còn hiệu năng end-to-end vẫn phải đo bằng profiler và load test. Em cũng luôn đặt warmup đủ để JIT ổn định, chọn fork phù hợp, và dùng Blackhole.consume cho mọi kết quả mà code tính toán, rồi so sánh allocation cùng thời gian."
 
 > Senior tip: Hãy dùng JMH khi bạn cần so sánh hai cách viết trong hot path đã được profiler xác định là nút thắt. Nếu chưa biết nút thắt ở đâu, bắt đầu bằng profiler (async-profiler, JFR) trước; tối ưu chỗ không hot chỉ tạo benchmark đẹp nhưng không cải thiện sản phẩm.
 `,
@@ -9188,7 +9188,7 @@ Một dịch vụ JSON API (Spring Boot 3, JDK 17) ở 2.000 req/s thấy p99 t�
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi dịch vụ chịu áp lực GC, em bắt đầu bằng đo: GC log để xem tần suất và pause, JFR hoặc async-profiler allocation profile để tìm kiểu object và stack trace cấp phát nhiều nhất trên workload thật. Em xác nhận allocation hot spot nằm ở hot path và tương quan với p99. Sau đó em giảm có mục tiêu: ví dụ bỏ nối chuỗi/boxing trong vòng lặp, dùng StringBuilder cục bộ, tham số hoá log, tránh collection trung gian và cấp initialCapacity hợp lý. Em tránh object pool tự viết cho object sống ngắn vì GC hiện đại xử lý tốt còn pool dễ gây bug; mọi buffer tái dùng phải an toàn luồng. Sau mỗi thay đổi em đo lại allocation rate, tần suất GC và p95/p99 cùng kịch bản tải để chắc cải thiện thực và không làm xấu long-tail."
+"Khi dịch vụ chịu áp lực GC, em bắt đầu bằng đo: GC log để xem tần suất và pause, JFR hoặc async-profiler allocation profile để tìm kiểu object và stack trace cấp phát nhiều nhất trên workload thật. Em xác nhận allocation hot spot nằm ở hot path và tương quan với p99. Sau đó em giảm có mục tiêu: ví dụ bỏ nối chuỗi/boxing trong vòng lặp, dùng StringBuilder cục bộ, tham số hoá log, tránh collection trung gian và cấp initialCapacity hợp lý. Em tránh object pool tự viết cho object sống ngắn vì GC hiện đại xử lý tốt còn pool dễ gây bug; mọi buffer tái dùng phải an toàn luồng. Sau mỗi thay đổi em đo lại allocation rate, tần suất GC và p95/p99 cùng kịch bản tải để chắc cải thiện thực và không làm xấu long-tail. Em cũng ưu tiên các thay đổi nhỏ ở allocation site chiếm tỷ trọng lớn nhất, rồi lặp lại cùng phiên bản tải, cùng dữ liệu và cùng cửa sổ đo để kết luận thay đổi thật sự hiệu quả."
 
 > Senior tip: "Allocation thấp" không phải mục tiêu tự thân — mục tiêu là độ trễ/throughput ổn định với chi phí hợp lý. Hãy ưu tiên sửa vài allocation site chiếm phần lớn (theo luật 80/20 từ profiler), giữ code đơn giản, và xem GC log + JFR như cặp công cụ mặc định khi điều tra p99 bất thường.
 `,
@@ -9228,27 +9228,27 @@ class Node<T> {
 
 ### Heap pollution - khi nào và vì sao
 - Raw type: {{List raw = new ArrayList<String>(); raw.add(123);}} // compile warning, runtime OK, nhưng {{String s = raw.get(1)}} ném CCE.
-- Varargs generic: {{void m(T... args)}} runtime sinh mảng theo type argument: nếu T là reifiable (String, Integer) → mảng {{String[]}}/{{Integer[]}}; nếu T non-reifiable (parameterized type) → {{Object[]}}. Nếu method lưu mảng đó hoặc ép thành {{T[]}} rồi ghi giá trị sai kiểu → pollution.
+- Varargs generic: {{void m(T... args)}} — mảng thực tế được tạo tại call site theo erasure của kiểu được suy ra (ví dụ {{String}} → {{String[]}}, {{List<String>}} → {{List[]}}; trong code generic với {{T}} chưa cụ thể thì erasure là {{Object[]}} hoặc bound). Nếu method lưu mảng đó ra ngoài hoặc ghi giá trị sai kiểu qua view {{T[]}} → pollution.
 - {{@SafeVarargs}} (Java 7+) khẳng định method không gây pollution; dùng khi bạn chắc chắn an toàn.
 
 ### Reifiable vs non-reifiable
 | Loại | Ví dụ | Có instanceof được không? |
 |---|---|---|
-| Reifiable (kiểu cụ thể) | {{String}}, {{List}}, {{int}}, {{List<?>}} | Có |
+| Reifiable (kiểu cụ thể) | {{String}}, {{List}}, {{List<?>}}, mảng | Có |
 | Non-reifiable (bị erasure) | {{List<String>}}, {{T}}, {{Map<K,V>}} | Không ({{list instanceof List<String>}} lỗi compile) |
 
 ### Pitfall production
 - Dùng raw type trong API public → caller mất kiểm tra kiểu, pollution lan rộng.
 - {{List<String>[]}} không tạo được (generic array creation error) vì mảng covariant + erasure = an toàn kiểu vỡ. Dùng {{List<List<String>>}}.
-- {{Collections.emptyList()}} trả {{List<Object>}} (kiểu inferred); gán vào {{List<String>}} cần unchecked cast.
+- {{Collections.emptyList()}} là phương thức generic; khi gán vào {{List<String>}} kiểu được suy ra từ mục tiêu nên không cần unchecked cast.
 
 ### Ví dụ đời thực
-Một thư viện cache cũ nhận {{Map<Object, Object>>}} raw. Service mới truyền {{Map<String, User>>}}; bên trong thư viện làm {{map.put(123, "raw")}}. Sau đó service đọc {{User u = map.get("key")}} ném {{ClassCastException: Integer cannot be cast to User}} ở chỗ hoàn toàn khác code gây ra. Điều tra heap dump thấy key {{Integer}} trong map. Sửa: ép thư viện dùng generic {{Map<K,V>>}} hoặc validate kiểu khi put. (số liệu kịch bản minh hoạ)
+Một thư viện cache cũ nhận {{Map<Object, Object>}} raw. Service mới truyền {{Map<String, User>}}; bên trong thư viện làm {{map.put(123, "raw")}}. Sau đó service đọc {{User u = map.get("key")}} ném {{ClassCastException: Integer cannot be cast to User}} ở chỗ hoàn toàn khác code gây ra. Điều tra heap dump thấy key {{Integer}} trong map. Sửa: ép thư viện dùng generic {{Map<K,V>}} hoặc validate kiểu khi put. (số liệu kịch bản minh hoạ)
 
 ### Trả lời mẫu khi phỏng vấn
-"Java generics chỉ tồn tại lúc compile. Compiler xoá toàn bộ tham số kiểu (erasure), {{List<String>}} và {{List<Integer>}} cùng là {{List}} raw type ở runtime. Để giữ đa hình, compiler sinh bridge method — method cầu nối với chữ ký sau erasure. Heap pollution xảy ra khi raw type hoặc varargs generic cho phép ghi giá trị sai kiểu vào cấu trúc dữ liệu mà không báo lỗi ngay; {{ClassCastException}} nổ sau đó ở chỗ đọc. Reifiable type (như {{List<?>}}, mảng) vẫn giữ thông tin kiểu ở runtime nên instanceof được; non-reifiable như {{List<String>}} thì không. Khi thiết kế API tôi tránh raw type, dùng {{List<?>}} hoặc bounded wildcard, và không tạo mảng generic. Tôi từng debug bug cache: thư viện raw type ghi {{Integer}} vào {{Map<String, User>>}}, đọc sau ném CCE ở chỗ khác; fix bằng validate kiểu tại biên giao dịch."
+"Java generics chỉ tồn tại lúc compile. Compiler xoá toàn bộ tham số kiểu (erasure), {{List<String>}} và {{List<Integer>}} cùng là {{List}} raw type ở runtime. Để giữ đa hình, compiler sinh bridge method — method cầu nối với chữ ký sau erasure. Heap pollution xảy ra khi raw type hoặc varargs generic cho phép ghi giá trị sai kiểu vào cấu trúc dữ liệu mà không báo lỗi ngay; {{ClassCastException}} nổ sau đó ở chỗ đọc. Reifiable type (như {{List<?>}}, mảng) vẫn giữ thông tin kiểu ở runtime nên instanceof được; non-reifiable như {{List<String>}} thì không. Khi thiết kế API tôi tránh raw type, dùng {{List<?>}} hoặc bounded wildcard, và không tạo mảng generic. Tôi từng debug bug cache: thư viện raw type ghi {{Integer}} vào {{Map<String, User>}}, đọc sau ném CCE ở chỗ khác; fix bằng validate kiểu tại biên giao dịch. Em cũng tránh để generic varargs array thoát ra ngoài method nếu chưa hiểu rõ runtime array type và nguy cơ heap pollution."
 
-> Senior tip: erasure không phải khuyết tắc — nó cho tương thích ngược (backward compatibility) với code trước Java 5. Câu trả lời lead là: "tôi hiểu erasure, bridge method, reifiable type, và biết **không** tạo {{new T[]}} hay {{List<String>[]}}; tôi dùng {{List<List<String>>}} hoặc {{@SafeVarargs}} khi cần."
+> Senior tip: erasure không phải khuyết điểm — nó cho tương thích ngược (backward compatibility) với code trước Java 5. Câu trả lời lead là: "tôi hiểu erasure, bridge method, reifiable type, và biết **không** tạo {{new T[]}} hay {{List<String>[]}}; tôi dùng {{List<List<String>>}} hoặc {{@SafeVarargs}} khi cần."
 `,
   follow: [
     'Bridge method là gì, và compiler sinh nó khi nào?',
@@ -9297,14 +9297,14 @@ Generics trong Java **invariant** (bất biến): {{List<String>}} **không** l�
 ### Pitfall production
 - Dùng {{? extends T}} cho parameter cần add → compile error, dev buộc cast raw type → mất an toàn.
 - Dùng {{? super T}} cho parameter cần get như {{T}} → chỉ nhận được {{Object}}, ép kiểu thủ công dễ sai.
-- {{Comparator<? super T>}} cho phép so sánh cha so sánh con (ví dụ {{Comparator<Number>}} sắp {{Integer}}); ngược lại {{Comparator<? extends T>}} chỉ so sánh đúng T.
+- {{Comparator<? super T>}} cho phép comparator của kiểu cha so sánh kiểu con (ví dụ {{Comparator<Number>}} sắp được {{List<Integer>}}); ngược lại comparator dạng {{? extends T}} chỉ bảo đảm cho một kiểu con cụ thể của {{T}}, không bảo đảm so sánh được mọi giá trị {{T}}.
 - Nested wildcard: {{List<? extends List<? extends Number>>}} khó đọc; tách thành method riêng.
 
 ### Ví dụ đời thực
 API xuất báo cáo nhận {{List<? extends Sale>}} để cho phép truyền {{List<OnlineSale>}}, {{List<OfflineSale>}}. Bên trong chỉ duyệt {{for (Sale s : list)}} và đọc field — đúng producer. Module nhập liệu nhận {{List<? super Sale>}} để {{add(new OnlineSale())}}, {{add(new OfflineSale())}} — đúng consumer. Dev junior nhầm dùng {{List<Sale>}} cho cả hai; client có {{List<OnlineSale>}} không truyền được (invariant), phải copy thủ công tốn O(n) và dễ sai. Sửa sang wildcard, client truyền trực tiếp, copy giảm đến 0, latency p99 nhập báo cáo từ 120ms xuống 45ms (số liệu kịch bản minh hoạ).
 
 ### Trả lời mẫu khi phỏng vấn
-"PECS: Producer Extends, Consumer Super. Khi một collection chỉ được **đọc** (producer) thì dùng {{? extends T}} — ví dụ {{List<? extends Number>}} nhận {{List<Integer>}}, lấy ra an toàn như {{Number}}. Khi chỉ được **ghi** (consumer) thì dùng {{? super T}} — ví dụ {{List<? super Integer>}} nhận {{List<Number>}}, {{add(1)}} an toàn. Generics Java invariant nên {{List<String>}} không gán cho {{List<Object>}}; wildcard xoay quan hệ subtype cho đúng mục đích. {{Comparator}} là consumer nên dùng {{Comparator<? super T>}}; {{Function}} consumer ở input producer ở output nên {{Function<? super T, ? extends R>}}. Tôi từng thấy team dùng {{List<Sale>}} cho cả nhập/xuất khiến client {{List<OnlineSale>}} phải copy; đổi sang {{? extends Sale}} và {{? super Sale}} client truyền trực tiếp, copy biến mất, p99 giảm."
+"PECS: Producer Extends, Consumer Super. Khi một collection chỉ được **đọc** (producer) thì dùng {{? extends T}} — ví dụ {{List<? extends Number>}} nhận {{List<Integer>}}, lấy ra an toàn như {{Number}}. Khi chỉ được **ghi** (consumer) thì dùng {{? super T}} — ví dụ {{List<? super Integer>}} nhận {{List<Number>}}, {{add(1)}} an toàn. Generics Java invariant nên {{List<String>}} không gán cho {{List<Object>}}; wildcard xoay quan hệ subtype cho đúng mục đích. {{Comparator}} là consumer nên dùng {{Comparator<? super T>}}; {{Function}} consumer ở input producer ở output nên {{Function<? super T, ? extends R>}}. Tôi từng thấy team dùng {{List<Sale>}} cho cả nhập/xuất khiến client {{List<OnlineSale>}} phải copy; đổi sang {{? extends Sale}} và {{? super Sale}} client truyền trực tiếp, copy biến mất, p99 giảm. Quy tắc em dùng khi đọc chữ ký API là xem tham số được đọc hay ghi: đọc ra thì extends, ghi vào thì super, còn cả đọc và ghi đúng kiểu {{T}} thì giữ nguyên {{List<T>}} không wildcard. Em kiểm tra thêm bằng các ví dụ {{List<Integer>}}, {{List<Number>}} và {{List<Object>}} trước khi chốt chữ ký."
 
 > Senior tip: nhớ bằng câu "GET = extends, ADD = super". Khi sign method, hỏi: "param này mình chỉ đọc hay chỉ ghi?" — trả lời đúng wildcard tự ra.
 `,
@@ -9351,15 +9351,15 @@ opt.ifPresentOrElse(v -> log.info(v), () -> log.warn("empty")); // cả hai nhá
 |---|---|---|
 | {{private Optional<String> field;}} | Serialize phiền, JPA proxy không hiểu, thêm indirection | Dùng {{String}} có thể {{null}}, validate ở setter/getter |
 | {{void foo(Optional<String> param)}} | Caller phải wrap, overload {{foo(String)}} {{foo()}} rõ ràng hơn | Overload hoặc dùng {{@Nullable}} + javadoc |
-| {{List<Optional<User>>> users}} | Phải unwrap lặp, rối logic | Lọc trước: {{users.stream().flatMap(Optional::stream).toList()}} |
+| {{List<Optional<User>> users}} | Phải unwrap lặp, rối logic | Lọc trước: {{users.stream().flatMap(Optional::stream).toList()}} |
 | {{opt.get()}} không check | Ném {{NoSuchElementException}} runtime | Dùng {{orElseThrow}}, {{orElse}}, {{ifPresent}} |
 | Trả {{Optional<Collection>}} | Collection rỗng đã biểu diễn "không có", Optional thừa | Trả collection rỗng ({{Collections.emptyList()}}) |
 
 ### Pitfall production
-- Optional field trong entity JPA: Hibernate không proxy được, serialization Jackson cần config {{SerializationFeature.WRITE_SINGLE_ELEM_ARRAYS_UNWRAPPED}}.
+- Optional field trong entity JPA: Hibernate/JPA không hỗ trợ sẵn {{Optional}} làm kiểu basic attribute nên phải viết converter (hoặc map kiểu thật rồi bọc {{Optional}} ở getter) mới lưu được, và Jackson chỉ serialize gọn khi đã đăng ký module JDK8; thiếu module này (trên Jackson bản cũ) nó xem Optional như bean thường và sinh object lồng dạng {"present": true} mà làm mất giá trị thật.
 - Optional parameter khiến call site rối: {{svc.foo(Optional.of(x))}} vs {{svc.foo(Optional.empty())}} vs {{svc.foo(null)}} ba cách khác nhau.
 - {{Optional.ofNullable}} nhận {{null}} an toàn; {{Optional.of}} ném NPE nếu arg null — dùng đúng chỗ.
-- Stream {{flatMap(Optional::stream)}} (Java 8) biến {{Stream<Optional<T>>}} thành {{Stream<T>}} bỏ qua rỗng — pattern hữu ích.
+- Stream {{flatMap(Optional::stream)}} (Java 9) biến {{Stream<Optional<T>>}} thành {{Stream<T>}} bỏ qua rỗng — pattern hữu ích.
 
 ### Ví dụ đời thực
 Service tìm user theo ID trả {{Optional<User>}}. Controller cũ dùng {{userOpt.get()}} → 500 khi không tìm thấy. Sửa: {{userOpt.orElseThrow(() -> new NotFoundException("user"))}} map thành HTTP 404. Một dev khác thêm {{Optional<String> note}} vào entity {{Order}}; Jackson serialize thành object lồng:
@@ -9369,7 +9369,7 @@ Service tìm user theo ID trả {{Optional<User>}}. Controller cũ dùng {{userO
 frontend parse lỗi. Sửa field thành {{String note}} cho phép {{null}}, đánh dấu {{@JsonInclude(JsonInclude.Include.NON_NULL)}} để bỏ field null. Kết quả: API ổn định, response JSON gọn, không còn 500 do unwrap sai.
 
 ### Trả lời mẫu khi phỏng vấn
-"Optional thiết kế cho return type biểu diễn 'có thể thiếu' ép caller xử lý rỗng. Tôi dùng {{orElseGet}} cho default tốn kém (lazy), {{orElse}} cho hằng số/rẻ. {{ifPresentOrElse}} xử lý hai nhánh gọn. Anti-pattern ba cái: (1) Optional field — JPA/serialize phiền, dùng field nullable; (2) Optional parameter — overload method rõ ràng hơn; (3) Optional trong collection — lọc rỗng trước bằng {{flatMap(Optional::stream)}}. Tôi từng sửa bug: entity có Optional field làm Jackson serialize thành object lồng, frontend hỏng; đổi thành String nullable xong. Và controller dùng {{get()}} ném 500, đổi {{orElseThrow}} map thành 404."
+"Optional thiết kế cho return type biểu diễn 'có thể thiếu' ép caller xử lý rỗng. Tôi dùng {{orElseGet}} cho default tốn kém (lazy), {{orElse}} cho hằng số/rẻ. {{ifPresentOrElse}} xử lý hai nhánh gọn. Anti-pattern ba cái: (1) Optional field — JPA/serialize phiền, dùng field nullable; (2) Optional parameter — overload method rõ ràng hơn; (3) Optional trong collection — lọc rỗng trước bằng {{flatMap(Optional::stream)}}. Tôi từng sửa bug: entity có Optional field làm Jackson serialize thành object lồng, frontend hỏng; đổi thành String nullable xong. Và controller dùng {{get()}} ném 500, đổi {{orElseThrow}} map thành 404. Tôi cũng nhớ {{orElseThrow()}} không tham số có từ Java 10 và ném {{NoSuchElementException}}, còn bản nhận supplier để ném exception nghiệp vụ đã có từ Java 8, nên dự án Java 17 dùng được cả hai nhưng phải chọn đúng ý nghĩa. Quy tắc quyết định của tôi là: vắng mặt là chuyện nghiệp vụ bình thường như không tìm thấy user thì trả {{Optional}}, còn giá trị luôn phải có thì không dùng Optional để che lỗi lập trình. Nếu buộc giữ Optional ở tầng biên, tôi đăng ký module JDK8 của Jackson thay vì tự chế cấu hình serialize."
 
 > Senior tip: Optional không phải "bảo hiểm chống null" — nó là **kiểu trả về có ngữ nghĩa**. Nếu bạn thấy Optional lan man field/param/collection, đó là code smell. Hãy trả collection rỗng thay vì Optional<Collection>, và overload method thay vì Optional param.
 `,
@@ -9413,6 +9413,7 @@ abstract class AppException extends Exception {
 }
 class BusinessException extends AppException { ... }      // checked: nghiệp vụ có thể khôi phục
 class SystemException extends RuntimeException { ... }    // luôn unchecked: infra lỗi
+class DataAccessException extends RuntimeException { ... } // unchecked: wrap SQLException, giữ cause ở tầng dưới
 class ValidationException extends BusinessException { ... } // checked: input sai, caller sửa được
 ~~~
 
@@ -9445,7 +9446,7 @@ try {
 Payment service ném {{InsufficientFundsException}} (checked) khi số dư không đủ; controller catch trả HTTP 400 với mã lỗi. DB connection fail ném {{DataAccessException}} (unchecked, wrap {{SQLException}} với cause); circuit breaker catch loại này, mở breaker, trả HTTP 503. Một lần dev catch {{SQLException}} rồi {{throw new RuntimeException(e.getMessage())}} — stack trace chỉ còn ở service, mất dòng {{PreparedStatement.execute}} gốc; DBA không biết query nào chậm. Sửa: wrap giữ cause, thêm {{requestId}} vào message. Log aggregation (ELK) tìm theo errorCode + requestId thấy ngay gốc.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi phân biệt checked và unchecked bằng câu: 'caller có làm gì được không?'. Khôi phục được (retry, fallback, nhờ user sửa) → checked. Bug, infra down, không khôi phục → unchecked. Custom exception base class giữ errorCode, severity, và **luôn truyền cause** vào super để stack trace gốc không mất. Wrap: {{throw new MyEx("msg", cause)}}; KHÔNG {{throw new MyEx(e.getMessage())}}. Try-with-resources tự addSuppressed cho lỗi close. Tôi từng gặp bug: dev wrap SQLException mất cause, DBA không truy vết được query chậm; sửa truyền cause thêm requestId vào message, log aggregation tìm được ngay."
+"Tôi phân biệt checked và unchecked bằng câu: 'caller có làm gì được không?'. Khôi phục được (retry, fallback, nhờ user sửa) → checked. Bug, infra down, không khôi phục → unchecked. Custom exception base class giữ errorCode, severity, và **luôn truyền cause** vào super để stack trace gốc không mất. Wrap: {{throw new MyEx("msg", cause)}}; KHÔNG {{throw new MyEx(e.getMessage())}}. Try-with-resources tự addSuppressed cho lỗi close. Tôi từng gặp bug: dev wrap SQLException mất cause, DBA không truy vết được query chậm; sửa truyền cause thêm requestId vào message, log aggregation tìm được ngay. Ở tầng biên tôi mới log và map sang HTTP bằng lớp advice chung, còn các tầng trong chỉ wrap và truyền tiếp để tránh log trùng nhiều lần cùng một lỗi. Với try-with-resources, lỗi khi đóng resource được gắn thành suppressed vào exception chính chứ không ghi đè mất lỗi gốc. Tôi cũng không catch {{Throwable}} hay {{Error}}, vì {{OutOfMemoryError}} thường cần dừng tiến trình có kiểm soát thay vì cố khôi phục ngay tại chỗ. Exception tự tạo của tôi còn phải bất biến và không chứa dữ liệu nhạy cảm trong message, để log ra ngoài không vô tình lộ token hay mật khẩu."
 
 > Senior tip: exception không phải để "báo lỗi" — nó là **hợp đồng khôi phục**. Checked = "caller PHẢI xử lý", Unchecked = "hệ thống tự xử lý (circuit breaker, retry, alert)". Đừng dùng exception cho control flow thông thường.
 `,
@@ -9555,12 +9556,12 @@ Hệ thống đơn hàng lưu lịch sử 50.000 sự kiện trong {{LinkedHashS
 ### Vấn đề symmetry với instanceof
 ~~~java
 class Point { int x, y; 
-  @Override boolean equals(Object o) {
+  @Override public boolean equals(Object o) {
     if (!(o instanceof Point)) return false; // instanceof
     Point p = (Point) o; return x==p.x && y==p.y; }
 }
 class ColorPoint extends Point { Color color; 
-  @Override boolean equals(Object o) {
+  @Override public boolean equals(Object o) {
     if (!(o instanceof ColorPoint)) return false;
     ColorPoint cp = (ColorPoint) o; return super.equals(cp) && color==cp.color; }
 }
@@ -9613,14 +9614,14 @@ record ColoredPoint(Point point, Color color) {} // equals theo cả hai field
 ### Pitfall production
 - Lombok {{@EqualsAndHashCode(callSuper=true)}} trên entity JPA: nếu subclass thêm field, symmetry vỡ; nếu không thêm field, callSuper thừa.
 - Dùng {{getClass() == o.getClass()}} (strict equality) thay instanceof: bảo toàn symmetry nhưng phá Liskov — subclass không thể equals cha, {{List<Point>}} chứa {{ColorPoint}} thì {{contains}} sai.
-- {{hashCode}} chỉ dùng field cha mà equals dùng thêm field con → hash collision gây {{HashMap}} hành vi lạ.
+- {{hashCode}} chỉ dùng field cha mà equals dùng thêm field con: không vi phạm contract (object bằng nhau vẫn cùng hash) nhưng va chạm nhiều hơn, làm {{HashMap}} chậm đi chứ không sai kết quả.
 - Mutable field trong equals/hashCode: object trong {{HashSet}} đổi field → mất object.
 
 ### Ví dụ đời thực
 Thư viện geometry dùng {{Point}} và {{ColorPoint}} kế thừa. Client code {{Set<Point>}} add {{ColorPoint}}; {{set.contains(new Point(1,2))}} trả true/false tuỳ cài equals. Với instanceof pattern: contains trả true nhưng {{ColorPoint}} trong set không equals {{Point}} → logic set vỡ. Với canEqual: {{ColorPoint}} không equals {{Point}}, set chứa {{ColorPoint}} thì {{contains(Point)}} đúng trả false. Team migrate sang record composition: {{record ColoredPoint(Point p, Color c)}}, equals tự động đúng, không còn bài toán inheritance. Test regression 0 lỗi equality sau 6 tháng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Equals trong inheritance dễ vi phạm symmetry: cha dùng instanceof thì cha.equals(con) true, nhưng con.equals(cha) false nếu con thêm field. Giải pháp canEqual pattern: cha có {{protected boolean canEqual(Object)}} trả true cho instanceof cha; con override trả true chỉ cho instanceof con. Trong equals, cha check {{other.canEqual(this)}} trước khi so sánh field. HashCode con phải kết hợp hash cha + field con. Cách hiện đại hơn: tránh inheritance cho value object, dùng composition (record ColoredPoint(Point p, Color c)) — record tự sinh equals/hashCode đúng. Tôi từng debug bug Set<Point> chứa ColorPoint: contains(Point) trả true/false bất định do symmetry vỡ; sửa sang canEqual rồi sau đó composition record."
+"Equals trong inheritance dễ vi phạm symmetry: cha dùng instanceof thì cha.equals(con) true, nhưng con.equals(cha) false nếu con thêm field. Giải pháp canEqual pattern: cha có {{protected boolean canEqual(Object)}} trả true cho instanceof cha; con override trả true chỉ cho instanceof con. Trong equals, cha check {{other.canEqual(this)}} trước khi so sánh field. HashCode con phải kết hợp hash cha + field con. Cách hiện đại hơn: tránh inheritance cho value object, dùng composition (record ColoredPoint(Point p, Color c)) — record tự sinh equals/hashCode đúng. Tôi từng debug bug Set<Point> chứa ColorPoint: contains(Point) trả true/false bất định do symmetry vỡ; sửa sang canEqual rồi sau đó composition record. Khi viết test, tôi kiểm tra cả hai chiều a.equals(b) và b.equals(a) vì lỗi symmetry chỉ lộ ra khi test đối xứng như vậy, chứ test một chiều rất dễ bỏ sót. Tôi cũng tránh đặt field có thể thay đổi vào equals và hashCode, vì object để trong HashSet mà đổi field sẽ không tìm thấy nữa dù reference vẫn còn nguyên. Với entity JPA có proxy do Hibernate tự sinh, tôi càng cẩn thận vì proxy có thể là subclass, nên composition thường là lựa chọn ít rủi ro hơn hẳn canEqual."
 
 > Senior tip: Nếu bạn thấy cần override equals trong subclass, hãy hỏi: "có thể dùng composition không?". Composition + record loại bỏ toàn bộ bài toán canEqual. Nếu buộc inheritance (framework yêu cầu), canEqual là bắt buộc.
 `,
@@ -9682,7 +9683,7 @@ for (String s : items) fn.apply(s); // JIT inline như direct call
 | Plugin system nạp class động, tên method chỉ biết lúc chạy | Reflection (cache {{Method}}) | Script engine, hot reload |
 | DI container, serialization, ORM mapping metadata | Reflection + cache, hoặc **compile-time processor** | Spring (runtime), Micronaut/Quarkus (compile-time) |
 | Sinh builder, equals/hashCode, toString, DTO mapper | Annotation Processor | Lombok, MapStruct, Immutables |
-| Validation constraint, OpenAPI spec generate | Annotation Processor | Hibernate Validator, SpringDoc |
+| Quét metadata runtime (validation, OpenAPI) trên class do người dùng định nghĩa | Reflection | Hibernate Validator, SpringDoc |
 
 ### Giảm overhead reflection thực tế
 1. **Cache {{Method}}/{{Field}}** trong {{static final}} hoặc {{ConcurrentHashMap}} — lookup một lần.
@@ -9701,7 +9702,7 @@ for (String s : items) fn.apply(s); // JIT inline như direct call
 Gateway API mapping 200 field request dùng reflection {{Method.invoke}}: p99 120ms, CPU 85%. Team viết cache {{MethodHandle}} per field: p99 45ms, CPU 50%. Tiếp tục dùng {{LambdaMetafactory}} sinh {{Function<String, Void>}} cache per handler: p99 18ms, CPU 22%, throughput tăng 4x. Số liệu kịch bản minh hoạ. Annotation processor (MapStruct) dùng cho mapper DTO entity: build sinh code mapper, runtime 0 reflection, compile-time tăng 30s nhưng loại bỏ toàn bộ mapping reflection.
 
 ### Trả lời mẫu khi phỏng vấn
-"Reflection tốn: kiểm tra truy cập, boxing, Object[] allocation, JIT không inline tốt. Annotation processor chạy lúc compile, sinh code, chi phí runtime 0. Dùng reflection khi metadata chỉ biết runtime (plugin, hot reload); dùng processor khi có thể sinh code (mapper, builder, validator). Giảm overhead: cache Method/Field, setAccessible một lần, lên MethodHandle, tốt nhất LambdaMetafactory sinh Function để JIT inline. Tôi từng tối ưu gateway mapping 200 field: reflection 120ms p99 -> MethodHandle 45ms -> LambdaMetafactory 18ms, CPU 85% -> 22%. MapStruct annotation processor cho mapper DTO: runtime 0 reflection."
+"Reflection tốn: kiểm tra truy cập, boxing, Object[] allocation, JIT không inline tốt. Annotation processor chạy lúc compile, sinh code, chi phí runtime 0. Dùng reflection khi metadata chỉ biết runtime (plugin, hot reload); dùng processor khi có thể sinh code (mapper, builder, validator). Giảm overhead: cache Method/Field, setAccessible một lần, lên MethodHandle, tốt nhất LambdaMetafactory sinh Function để JIT inline. Tôi từng tối ưu gateway mapping 200 field: reflection 120ms p99 -> MethodHandle 45ms -> LambdaMetafactory 18ms, CPU 85% -> 22%. MapStruct annotation processor cho mapper DTO: runtime 0 reflection. Tiêu chí quyết định của tôi là thời điểm biết được metadata: tên class và method chỉ biết lúc chạy qua plugin hay cấu hình ngoài thì reflection kèm cache là bắt buộc, còn annotation nằm ngay trên code của chính mình thì annotation processor sinh code lúc biên dịch sẽ rẻ và an toàn hơn. Với MethodHandle tôi lưu ý Lookup phải có quyền truy cập tới method đích, còn LambdaMetafactory phải khớp đúng kiểu chữ ký hàm của interface đích nếu không sẽ lỗi lúc link. Trước khi tối ưu tôi luôn đo bằng JMH hoặc profiler để chắc reflection thật sự nằm trong hot path."
 
 > Senior tip: "Reflection là last resort". Nếu bạn thấy reflection trong hot path, hãy hỏi: "có thể dịch sang compile-time processor hoặc LambdaMetafactory không?". Cache Method/Field là điều kiện tối thiểu.
 `,
@@ -9745,9 +9746,9 @@ class Evil implements Serializable {
 ### {{serialVersionUID}} và evolution
 - Không khai báo → JVM tính hash từ cấu trúc class (field, method, interface...). Thêm field private → UID đổi → {{InvalidClassException}} khi deserialize bản cũ.
 - Khai báo {{private static final long serialVersionUID = 1L;}} → tự quản lý. Nhưng **UID trùng không đảm bảo tương thích** — field mới/field xoá/kiểu đổi vẫn có thể gây lỗi logic hoặc default value sai.
-- {{Externalizable}} bắt buộc tự implement {{writeExternal}}/{{readExternal}}, không phụ thuộc UID mặc định.
+- {{Externalizable}} bắt buộc tự implement {{writeExternal}}/{{readExternal}} và vẫn cần khai báo {{serialVersionUID}} tường minh; tự viết tay giúp validate dữ liệu khi đọc, nhưng về bản chất vẫn là Java serialization nên không tự động an toàn với dữ liệu không tin cậy.
 
-### Hiệu năng và.format
+### Hiệu năng và định dạng
 - Binary Java serialization verbose: ghi tên class, field, type, handle (shared reference). Object 10 field ~500-1000 byte vs JSON ~200 byte vs protobuf ~50 byte.
 - Deserialization chậm: reflection, handle table, graph resolution.
 - Không hỗ trợ schema evolution tốt (required/optional field, default, rename).
@@ -9760,7 +9761,7 @@ class Evil implements Serializable {
 | **{{Externalizable}}** | Tự kiểm soát format, bỏ field transient, validate khi read | Viết tay nhiều, vẫn Java-only |
 | **Custom {{readObject}}/{{writeObject}}** | Giữ {{Serializable}} interface nhưng validate | Vẫn rủi ro gadget nếu không cấm class nguy hiểm |
 
-### Biên pháp phòng thủ nếu BẮT BUỘC dùng Serializable
+### Biện pháp phòng thủ nếu BẮT BUỘC dùng Serializable
 1. **ObjectInputFilter** (Java 9+): {{ObjectInputStream.setObjectInputFilter(info -> ...)}} chặn class không trong whitelist.
 2. **Không deserialize dữ liệu không tin cậy** — ký/hmac payload, hoặc dùng format an toàn.
 3. **{{transient}}** field nhạy cảm (password, key, session).
@@ -9776,7 +9777,7 @@ class Evil implements Serializable {
 Hệ thống legacy dùng Java RMI truyền {{Serializable}} command object. Pen-test phát hiện gadget chain {{CommonsCollections4}} cho RCE. Khắc phục: (1) bật {{ObjectInputFilter}} whitelist chỉ cho phép class command nội bộ; (2) migration sang JSON over HTTP + signature HMAC; (3) khai báo {{serialVersionUID}} rõ ràng cho các class còn dùng. Sau migration, 0 lỗ hổng deserialize, latency trung bình giảm từ 45ms (RMI serialize) xuống 12ms (JSON), payload giảm 70%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Java Serialization nguy hiểm: {{ObjectInputStream.readObject()}} tái tạo object bất kỳ trong classpath, attacker dùng gadget chain (ysoserial) kết hợp class benign có sẵn (HashMap, TemplatesImpl...) để RCE. Hiệu năng kém: format verbose, chậm, phụ thuộc serialVersionUID. Thay thế: JSON (Jackson), protobuf, MessagePack. Nếu buộc dùng Serializable: ObjectInputFilter whitelist class (Java 9+), transient field nhạy, validate trong readObject, ký payload. Tôi từng migration RMI Serializable sang JSON + HMAC: loại bỏ RCE, payload giảm 70%, latency 45→12ms. Quan trọng: không bao giờ deserialize dữ liệu không tin cậy."
+"Java Serialization nguy hiểm: {{ObjectInputStream.readObject()}} tái tạo object bất kỳ trong classpath, attacker dùng gadget chain (ysoserial) kết hợp class benign có sẵn (HashMap, TemplatesImpl...) để RCE. Hiệu năng kém: format verbose, chậm, phụ thuộc serialVersionUID. Thay thế: JSON (Jackson), protobuf, MessagePack. Nếu buộc dùng Serializable: ObjectInputFilter whitelist class (Java 9+), transient field nhạy, validate trong readObject, ký payload. Tôi từng migration RMI Serializable sang JSON + HMAC: loại bỏ RCE, payload giảm 70%, latency 45→12ms. Quan trọng: không bao giờ deserialize dữ liệu không tin cậy. Cụ thể, {{ObjectInputFilter}} (Java 9, JEP 290) cho phép tôi whitelist theo tên class, ví dụ chỉ cho phép các class DTO nội bộ rồi chặn mọi class còn lại, và tôi đặt filter ngay khi tạo {{ObjectInputStream}} trước khi đọc bất kỳ dữ liệu nào. Tôi cũng khai báo {{serialVersionUID}} tường minh để lỗi tương thích lộ ra có kiểm soát khi deploy, và đưa password hay token vào field {{transient}}. Custom {{readObject}} hay {{Externalizable}} chỉ giảm bề mặt tấn công khi có validate chặt, chứ bản thân chúng không biến dữ liệu không tin cậy thành an toàn."
 
 > Senior tip: Java Serialization là "legacy trap". Mặc định **cấm** trong thiết kế mới. Nếu thấy {{implements Serializable}} trong code review, hỏi: "tại sao không dùng JSON/protobuf?". Nếu phải dùng, **ObjectInputFilter whitelist là bắt buộc**.
 `,
@@ -10281,7 +10282,7 @@ Sự khác biệt then chốt:
 | Khi dùng | Chuỗi lặp lại nhiều, so sánh thường xuyên | Giảm heap tổng thể, bật cờ JVM |
 
 ### Rủi ro intern tất cả đầu vào người dùng
-Pool string intern gần như không bị GC (chỉ sạch khi class chứa hằng được unload, rất hiếm). Nếu intern mọi chuỗi từ người dùng (tên tài khoản, mã giao dịch, nội dung form), pool tăng mãi mà không bao giờ thu hồi → **OutOfMemoryError** (java.lang.OutOfMemoryError: Java heap space), ứng dụng bị treo/restart. Attacker cũng có thể gửi hàng triệu chuỗiUnique khác nhau để làm đầy pool (tấn công từ chối dịch vụ).
+Pool string intern gần như không bị GC (chỉ sạch khi class chứa hằng được unload, rất hiếm). Nếu intern mọi chuỗi từ người dùng (tên tài khoản, mã giao dịch, nội dung form), pool tăng mãi mà không bao giờ thu hồi → **OutOfMemoryError** (java.lang.OutOfMemoryError: Java heap space), ứng dụng bị treo/restart. Attacker cũng có thể gửi hàng triệu chuỗi unique khác nhau để làm đầy pool (tấn công từ chối dịch vụ).
 
 Do đó:
 - Chỉ intern chuỗi có giá trị từ tập nhỏ, dự đoán được (mã trạng thái, mã lỗi, mã tiền tệ, mã quốc gia).
@@ -10295,16 +10296,16 @@ Do đó:
 - Giữ tham chiếu interned string trong cache lâu dài trong khi chuỗi gốc đã không cần → pool không bao giờ thu hồi giá trị đó.
 
 ### Ví dụ đời thực
-Hệ thống xử lý hàng triệu sự kiện, mỗi sự kiện có trường {{status}} lấy từ tập nhỏ {{PENDING}}, {{APPROVED}}, {{REJECTED}}. Ban đầu status là String thông thường, mỗi sự kiện một bản sao, heap lớn. Với 5 triệu sự kiện, khoảng 300 MB chỉ là bản sao status. Équipe intern status khi tạo sự kiện: chỉ giữ 3 bản sao trong pool, so sánh status bằng {{==}}, heap giảm vài trăm MB và p95 xử lý giảm. Điều kiện là status chỉ từ tập nhỏ cố định, intern một lần khi tạo, tái sử dụng hàng triệu lần. Nếu intern mã giao dịch duy nhất mỗi sự kiện, pool sẽ tăng mãi — đã loại bỏ khỏi thiết kế.
+Hệ thống xử lý hàng triệu sự kiện, mỗi sự kiện có trường {{status}} lấy từ tập nhỏ {{PENDING}}, {{APPROVED}}, {{REJECTED}}. Ban đầu status là String thông thường, mỗi sự kiện một bản sao, heap lớn. Với 5 triệu sự kiện, khoảng 300 MB chỉ là bản sao status. Đội ngũ intern status khi tạo sự kiện: chỉ giữ 3 bản sao trong pool, so sánh status bằng {{==}}, heap giảm vài trăm MB và p95 xử lý giảm. Điều kiện là status chỉ từ tập nhỏ cố định, intern một lần khi tạo, tái sử dụng hàng triệu lần. Nếu intern mã giao dịch duy nhất mỗi sự kiện, pool sẽ tăng mãi — đã loại bỏ khỏi thiết kế.
 
 ### Trả lời mẫu khi phỏng vấn
-"String.intern() trả về tham chiếu chuẩn từ string pool (nằm trên heap từ Java 7, không còn PermGen), nên hai chuỗi bằng nhau sau intern trùng tham chiếu và so sánh bằng == được. G1 String Deduplication là cơ chế khác: GC gộp mảng byte[]/char[] trùng nhau trên heap để giảm bộ nhớ, nhưng không đổi ==. Em chỉ intern chuỗi từ tập nhỏ cố định (mã trạng thái, mã lỗi) được tái sử dụng nhiều lần; không intern chuỗi tự do từ người dùng vì pool gần như không bị GC, intern sai có thể gây OOM heap hay bị tấn công làm đầy pool. Nếu cần lưu nhiều chuỗi khác nhau, dùng HashSet/HashMap trên heap có thể bị GC thay vì intern pool. Em từng intern status của 5 triệu sự kiện, giảm vài trăm MB heap vì chỉ giữ 3 bản sao và so sánh bằng ==."
+"String.intern() trả về tham chiếu chuẩn từ string pool (nằm trên heap từ Java 7, không còn PermGen), nên hai chuỗi bằng nhau sau intern trùng tham chiếu và so sánh bằng == được. G1 String Deduplication là cơ chế khác: GC gộp mảng byte[]/char[] trùng nhau trên heap để giảm bộ nhớ, nhưng không đổi ==. Em chỉ intern chuỗi từ tập nhỏ cố định (mã trạng thái, mã lỗi) được tái sử dụng nhiều lần; không intern chuỗi tự do từ người dùng vì pool gần như không bị GC, intern sai có thể gây OOM heap hay bị tấn công làm đầy pool. Nếu cần lưu nhiều chuỗi khác nhau, dùng HashSet/HashMap trên heap có thể bị GC thay vì intern pool. Em từng intern status của 5 triệu sự kiện, giảm vài trăm MB heap vì chỉ giữ 3 bản sao và so sánh bằng ==. Điều kiện tiên quyết là tập giá trị phải nhỏ và đóng; tập giá trị mở theo người dùng thì hãy parse về enum hoặc dùng Map canonical có giới hạn kích thước, thay vì intern bừa mọi chuỗi nhận vào."
 
 > Senior tip: intern() là công cụ cho tập giá trị nhỏ, ổn định, được dùng lại nhiều lần. Mọi chuỗi độc lập từ người dùng hãy để trên heap thông thường, không intern. Nếu thấy code intern chuỗi nhập từ form hay header HTTP, đó là điềm báo rủi ro OOM heap.
 
 `,
   follow: [
-    'String pool intern nằm ở vùng nhớ nào, và tại sao intern sai có thể gây OOS Metaspace?',
+    'String pool intern nằm ở vùng nhớ nào, và tại sao intern sai có thể gây OutOfMemoryError trên heap?',
     'G1 String Deduplication khác intern() ở điểm nào, và nó có làm == trả true không?',
     'Bạn sẽ intern chuỗi nào, và tránh intern chuỗi nào trong ứng dụng web?'
   ],
@@ -10358,13 +10359,13 @@ Quy tắc phổ biến: lưu số tiền nhỏ nhất (ví dụ cents, đồng) 
 - {{new BigDecimal(0.1)}} thay vì {{new BigDecimal("0.1")}} mang sai số nhị phân từ đầu.
 - Dùng {{equals()}} so sánh tiền có scale khác → cho "không bằng" dù số tiền bằng nhau.
 - Chia BigDecimal không chỉ định RoundingMode → {{ArithmeticException}} khi số dư vô hạn.
-- Lưu BigDecimal vào {{HashSet}} làm key mà không chuẩn hoá scale → trùng dữ liệu theo cách không mong muốn.
+- Lưu BigDecimal vào {{HashSet}} làm key mà không chuẩn hoá scale → cùng một giá trị tiền với scale khác nhau bị coi là hai key khác nhau.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán tính thuế 8% trên đơn 100.000 đồng: tax = 8.000, làm tròn HALF_UP thành 8.00. Một module khác dùng double và in 8.000000000002, làm file đối soát sai 0.000000000002 mỗi đơn; qua 2 triệu đơn/ch tháng, sai số lúmenes nhưng report không khớp, bộ tài chính phải kiểm tra thủ công. Équipe thống nhất: lưu tiền bằng long đồng, dùng BigDecimal chỉ khi chia/thuế với HALF_UP scale 2, test biên 0.005, 0.015, 999.995. Sau đó đối soát khớp 100%, không còn sai lẻ.
+Hệ thống thanh toán tính thuế 8% trên đơn 100.000 đồng: thuế = 8.000 đồng, tức 8000.00 khi chuẩn hoá scale 2 bằng HALF_UP. Một module khác dùng double và in 8.000000000002, làm file đối soát sai 0.000000000002 mỗi đơn; qua 2 triệu đơn mỗi tháng, sai số tích lũy rất nhỏ nhưng report không khớp, bộ tài chính phải kiểm tra thủ công. Đội ngũ thống nhất: lưu tiền bằng long đồng, dùng BigDecimal chỉ khi chia/thuế với HALF_UP scale 2, test biên 0.005, 0.015, 999.995. Sau đó đối soát khớp 100%, không còn sai lẻ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tiền không dùng double vì số thực nhị phân không biểu diễn chính xác 0.1, sai số lẫn vào tính toán lặp lại. Em dùng BigDecimal với constructor String (không dùng double) và chọn scale phù hợp (thường 2 chữ số thập phân hoặc lưu cents bằng long). Khi chia, em luôn chỉ định RoundingMode, ví dụ HALF_UP, tránh ArithmeticException. Em phân biệt equals() (so sánh cả scale, nên 2.0 khác 2.00) với compareTo() (chỉ so sánh giá trị số); kiểm tra số tiền bằng nhau em dùng compareTo() == 0 hoặc chuẩn hoá scale trước. Với BigDecimal làm key HashSet, em chuẩn hoá scale để tránh trùng không mong muốn. Tôi từng xử lý báo cáo đối soát sai lẻ do double, thống nhất long đồng + BigDecimal khi chia, report khớp 100%."
+"Tiền không dùng double vì số thực nhị phân không biểu diễn chính xác 0.1, sai số lẫn vào tính toán lặp lại. Em dùng BigDecimal với constructor String (không dùng double) và chọn scale phù hợp (thường 2 chữ số thập phân hoặc lưu cents bằng long). Khi chia, em luôn chỉ định RoundingMode, ví dụ HALF_UP, tránh ArithmeticException. Em phân biệt equals() (so sánh cả scale, nên 2.0 khác 2.00) với compareTo() (chỉ so sánh giá trị số); kiểm tra số tiền bằng nhau em dùng compareTo() == 0 hoặc chuẩn hoá scale trước. Với BigDecimal làm key HashSet, em chuẩn hoá scale để tránh trùng không mong muốn. Tôi từng xử lý báo cáo đối soát sai lẻ do double, thống nhất long đồng + BigDecimal khi chia, report khớp 100%. Khi review code, tôi tìm ba dấu hiệu: khởi tạo BigDecimal từ double, phép chia không truyền RoundingMode, và so sánh tiền bằng equals trong khi scale từ các nguồn khác nhau. Với API, tôi ghi rõ scale cùng đơn vị tiền trong tài liệu để client không gửi số một trăm rồi server lại hiểu thành một trăm phẩy không không."
 
 > Senior tip: Quy ước tiền nên ghi rõ đơn vị (cents/đồng), scale và RoundingMode ở tài liệu API. Không bao giờ dùng float/double cho tiền, và không dùng equals() để so sánh BigDecimal tiền có thể khác scale.
 
@@ -11167,7 +11168,7 @@ public boolean equals(Object anObject) {
  
 ### String.hashCode và cache
 - Công thức: {{h = 31 * h + val[i]}} (dùng {{int}}, tràn được phép).
-- Field {{private int hash = 0}} ban đầu là 0 (giá trị sentinel vì hash của chuỗi rỗng là 0, chuỗi không rỗng không bao giờ hash = 0 trừ collision hiếm).
+- Field {{private int hash = 0}} ban đầu là 0 để đánh dấu chưa tính; chuỗi rỗng có hash 0, và một chuỗi không rỗng như chuỗi chứa ký tự U+0000 cũng cho hash 0 nên các bản JDK mới dùng thêm cờ {{hashIsZero}} để phân biệt.
 - Lần đầu gọi {{hashCode()}}, nếu {{hash == 0}}, tính và gán vào {{hash}}; lần sau trả thẳng {{hash}}.
 - Vì String immutable, hash không bao giờ đổi -> cache an toàn.
  
@@ -11197,7 +11198,7 @@ Khi {{==}} false dù nội dung giống: {{new String("hello")}}, concat lúc ru
 Một API kiểm tra quyền truy cập so sánh role bằng {{if (userRole == "ADMIN")}}. Dev test với literal "ADMIN" trong code nên pass. Production nhận role từ JWT claim (chuỗi mới) -> {{==}} luôn false -> toàn bộ user bị từ chối quyền admin. Sửa: dùng {{"ADMIN".equals(userRole)}} hoặc {{userRole.equals("ADMIN")}}. Thêm rule Sonar "StringEquality" chặn pattern này.
  
 ### Trả lời mẫu khi phỏng vấn
-"String.equals so sánh coder và từng byte trong mảng value; String.hashCode tính giá trị băm theo công thức 31*h+val một lần rồi cache vào field hash (do String immutable). Hai chuỗi literal giống nhau trỏ cùng object trong string pool nên == true; chuỗi tạo lúc runtime (new String, concat, đọc file) là object riêng, == false dù nội dung giống. Tôi không bao giờ dùng == để so sánh chuỗi từ input, luôn dùng equals hoặc Objects.equals để an toàn null."
+"String.equals so sánh coder và từng byte trong mảng value; String.hashCode tính giá trị băm theo công thức 31*h+val một lần rồi cache vào field hash (do String immutable). Hai chuỗi literal giống nhau trỏ cùng object trong string pool nên == true; chuỗi tạo lúc runtime (new String, concat, đọc file) là object riêng, == false dù nội dung giống. Tôi không bao giờ dùng == để so sánh chuỗi từ input, luôn dùng equals hoặc Objects.equals để an toàn null. Hệ số 31 trong hashCode là số nguyên tố lẻ gần lũy thừa của hai nên JVM tính nhanh bằng phép shift và trừ, đồng thời phân phối các chuỗi khác nhau khá đều. Trường hợp biên là chuỗi chứa ký tự null U+0000 hoặc chuỗi rỗng có hash bằng 0, nên các bản JDK mới dùng thêm cờ hashIsZero để biết 0 là giá trị thật đã tính chứ không phải chưa tính. Muốn == ra true, hai biến phải trỏ cùng một object trong string pool, thường là literal giống hệt, hằng ghép lúc biên dịch, kết quả intern() hoặc gán cùng tham chiếu."
  
 > Senior tip: với chuỗi dài (log, JSON, XML) hashCode lần đầu tốn O(n); nếu lặp hash trong cấu trúc dữ liệu (HashMap key) hãy cân nhắc intern() nếu tập giá trị nhỏ, hoặc cache hash thủ công. equalsIgnoreCase so sánh từng ký tự theo quy tắc unicode — dùng khi cần thiết thôi.`,
   follow: [
@@ -11260,13 +11261,13 @@ StringUTF16 -> byte[] value: emoji, surrogate pair → 2 byte/ký tự
 ### Pitfall
 - {{StringBuilder}}/{{StringBuffer}} cũng dùng {{byte[]}} + {{coder}} (Compact Strings) từ Java 9, nên chuỗi Latin-1 cũng tiết kiệm bộ nhớ trong builder.
 - {{getBytes(Charset)}} luôn chuyển đổi, có thể tạo byte[] mới lớn; đừng dùng trong hot path.
-- Latin-1 không chứa được ký tự > U+00FF (tiếng Việt có dấu, emoji) -> tự động lên UTF-16.
+- Latin-1 không chứa được ký tự > U+00FF (ví dụ {{ữ}} U+1EEF trong tiếng Việt hoặc emoji) -> tự động lên UTF-16.
  
 ### Ví dụ đời thực
 Service nạp 5 triệu đơn hàng, mỗi đơn có {{currency}} (VND/USD/EUR), {{status}} (5 giá trị), {{country}} (20 giá trị). Heap dump: 350 MB là byte[] của 3 trường này. Team chuyển {{currency}}, {{status}}, {{country}} sang enum khi parse JSON. Heap giảm 300 MB, Full GC từ 45s/10phút xuống 10s/30phút. Nếu không muốn đổi enum, dùng intern() cho status/currency, country dùng Map cache tự canonicalize.
  
 ### Trả lời mẫu khi phỏng vấn
-"Từ Java 9, String lưu byte[] kèm coder: coder=0 là Latin-1 (1 byte/ký tự), coder=1 là UTF-16 (2 byte/ký tự). ASCII/Latin-1 tiết kiệm 50% bộ nhớ. Khi thấy heap nhiều byte[] trùng, tôi dùng MAT nhóm theo mảng byte[] để tìm trường lặp (status, currency...). Giải pháp ưu tiên: đổi sang enum khi parse; tập giá trị nhỏ lặp nhiều thì intern(); bật G1 String Deduplication cho phần còn lại. Tôi từng giảm 300 MB heap bằng cách enum hoá 3 trường lặp trên 5 triệu đơn hàng."
+"Từ Java 9, String lưu byte[] kèm coder: coder=0 là Latin-1 (1 byte/ký tự), coder=1 là UTF-16 (2 byte/ký tự). ASCII/Latin-1 tiết kiệm 50% bộ nhớ. Khi thấy heap nhiều byte[] trùng, tôi dùng MAT nhóm theo mảng byte[] để tìm trường lặp (status, currency...). Giải pháp ưu tiên: đổi sang enum khi parse; tập giá trị nhỏ lặp nhiều thì intern(); bật G1 String Deduplication cho phần còn lại. Tôi từng giảm 300 MB heap bằng cách enum hoá 3 trường lặp trên 5 triệu đơn hàng. Khi phân tích heap dump bằng Eclipse MAT, tôi xem dominator tree và retained size để tìm String nào giữ byte[] lớn nhất, rồi nhóm các String theo nội dung mảng byte để thấy trường nào lặp nhiều nhất. Một chuỗi Latin1 tốn 1 byte mỗi ký tự còn UTF16 tốn 2 byte, nên chỉ cần một ký tự ngoài Latin1 là cả chuỗi chuyển sang UTF16 và tốn gấp đôi. Tôi đo hiệu quả bằng log stringdedup của GC sau khi bật thay vì đoán phần trăm tiết kiệm, và kiểm tra lại heap dump sau mỗi thay đổi để chắc chắn byte[] trùng thật sự giảm."
  
 > Senior tip: bật {{-XX:+UseStringDeduplication}} cùng G1 và theo dõi log {{-Xlog:stringdedup*=info}} để đo byte tiết kiệm thực tế. Không intern chuỗi tự do từ user (request ID, tên) — StringTable bắt đầu với 65536 bucket (từ Java 11 tự grow khi đầy), intern quá nhiều chuỗi duy nhất làm bảng phình to, phải grow/rehash và GC phải dọn liên tục, intern chậm đi (nguy cơ DoS).`,
   follow: [
@@ -11328,7 +11329,7 @@ String s = sb.toString();
 Module báo cáo dựng CSV hàng trăm nghìn dòng bằng {{+}} trong vòng lặp chậm rõ rệt; đổi sang {{StringBuilder}} có capacity ước lượng nhanh hơn đáng kể. Module khác ghi log bằng chuỗi ghép tại TPS cao -> sinh nhiều rác, young GC nặng. Dùng placeholder SLF4J -> allocation gần 0 khi log level WARN.
  
 ### Trả lời mẫu khi phỏng vấn
-"Từ Java 9, {{+}} dùng invokedynamic + StringConcatFactory, runtime sinh bytecode tối ưu. {{a+b+c}} nhanh ngang StringBuilder. Nhưng trong vòng lặp, mỗi vòng nối lại tạo String mới và chép lại toàn bộ chuỗi đã có, tổng O(n²), chậm. Tôi dùng StringBuilder với capacity ước lượng cho vòng lặp, concat có điều kiện, hoặc cần capacity. String.format chậm hơn rất nhiều vì parse pattern, tạo Formatter, boxing. Log luôn dùng placeholder SLF4J để lazy evaluation. Tôi dùng {{javap -c}} để xem invokedynamic mà javac sinh ra."
+"Từ Java 9, {{+}} dùng invokedynamic + StringConcatFactory, runtime sinh bytecode tối ưu. {{a+b+c}} nhanh ngang StringBuilder. Nhưng trong vòng lặp, mỗi vòng nối lại tạo String mới và chép lại toàn bộ chuỗi đã có, tổng O(n²), chậm. Tôi dùng StringBuilder với capacity ước lượng cho vòng lặp, concat có điều kiện, hoặc cần capacity. String.format chậm hơn rất nhiều vì parse pattern, tạo Formatter, boxing. Log luôn dùng placeholder SLF4J để lazy evaluation. Tôi dùng {{javap -c}} để xem invokedynamic mà javac sinh ra. Về bản chất, javac ghi recipe mô tả vị trí các hằng và tham số vào thuộc tính BootstrapMethods trong class file, còn lúc chạy JVM mới chọn chiến lược ghép tối ưu cho call site đó, đó là lý do {{+}} đơn giản ngoài vòng lặp nhanh ngang StringBuilder thủ công. Ngược lại, nối chuỗi mười nghìn phần tử bằng {{s += part}} trong vòng lặp phải sao chép lại toàn bộ chuỗi đã tích luỹ ở mỗi vòng nên tổng chi phí là bậc hai và cấp phát rất nhiều mảng tạm. Tôi ước lượng capacity cho StringBuilder từ số phần tử trung bình và dùng StringJoiner cho stream."
  
 > Senior tip: mặc định viết {{+}} cho concat đơn giản (Java 9+), chỉ dùng StringBuilder khi vòng lặp hoặc cần capacity. Dùng {{javap -c}} xem invokedynamic javac sinh ra. Log **luôn** placeholder SLF4J — lỗi performance hay gặp nhất production.`,
   follow: [
