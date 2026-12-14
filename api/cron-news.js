@@ -1,6 +1,6 @@
 'use strict';
 
-const { send, supabase, supabaseConfigured } = require('./_lib');
+const { send, supabase, supabaseConfigured, safeEqual } = require('./_lib');
 // feed list + RSS/Atom parsing live in api/_feeds.js (shared with scripts/news-candidates.js)
 const { FEEDS, fetchFeed } = require('./_feeds');
 
@@ -59,7 +59,7 @@ module.exports = async function handler(req, res) {
     send(res, 500, { error: 'CRON_SECRET not configured', code: 'not_configured' });
     return;
   }
-  if (auth !== 'Bearer ' + CRON_SECRET) {
+  if (!safeEqual(auth, 'Bearer ' + CRON_SECRET)) {
     send(res, 401, { error: 'invalid cron secret', code: 'unauthorized' });
     return;
   }

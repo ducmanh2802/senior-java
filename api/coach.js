@@ -67,7 +67,7 @@ module.exports = async function handler(req, res) {
   const b = ctx.body;
 
   if (b.mode === 'star') {
-    const notes = str(b.situation, 6000);
+    const notes = str(b.situation, 6000).replace(/<\s*\/\s*notes\s*>/gi, '');
     if (notes.trim().length < 80) return send(res, 400, { error: 'Kể thêm chi tiết về trải nghiệm (ít nhất vài câu: bối cảnh, bạn làm gì, kết quả)' });
     if (!(await charge(res, ctx.user, 'grade'))) return;
     const outcome = await askJson({
@@ -79,7 +79,7 @@ module.exports = async function handler(req, res) {
   }
 
   if (b.mode === 'cv') {
-    const cv = str(b.cv, 15000);
+    const cv = str(b.cv, 15000).replace(/<\s*\/\s*cv\s*>/gi, '');
     if (cv.trim().length < 300) return send(res, 400, { error: 'Dán toàn bộ nội dung CV (dạng chữ)' });
     if (!(await charge(res, ctx.user, 'grade'))) return;
     const outcome = await askJson({

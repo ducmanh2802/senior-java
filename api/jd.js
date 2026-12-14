@@ -59,7 +59,7 @@ module.exports = async function handler(req, res) {
   if (!aiConfigured()) return send(res, 503, { error: 'Server chưa cấu hình AI (OPENROUTER_API_KEY / GROQ_API_KEY / GEMINI_API_KEY…)', code: 'not_configured' });
   const ctx = await guard(req, res, { maxPerMinute: 10 });
   if (!ctx) return;
-  const jd = str(ctx.body.jd, 12000);
+  const jd = str(ctx.body.jd, 12000).replace(/<\s*\/\s*jd\s*>/gi, '');
   if (jd.trim().length < 200) return send(res, 400, { error: 'JD quá ngắn — dán toàn bộ mô tả công việc (ít nhất vài đoạn)' });
   const topics = (Array.isArray(ctx.body.topics) ? ctx.body.topics : []).slice(0, 60)
     .map(t => str(t && t.id, 30) + ' = ' + str(t && t.name, 60)).join('\n');

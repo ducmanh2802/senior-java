@@ -122,6 +122,9 @@ const CODE_SCHEMA = {
   additionalProperties: false,
 };
 
+// user text must not be able to close the wrapper tag and inject instructions after it
+const noClose = (s, tag) => String(s).replace(new RegExp('<\\s*/\\s*' + tag + '\\s*>', 'gi'), '');
+
 function answerPrompt(b) {
   const history = Array.isArray(b.history) ? b.history.slice(-4) : [];
   const sp = b.speech && typeof b.speech === 'object' ? b.speech : null;
@@ -131,7 +134,7 @@ function answerPrompt(b) {
     `<reference_answer>\n${str(b.reference, 12000)}\n</reference_answer>`,
     history.length ? `<earlier_turns>\n${history.map((h, i) => `Lượt ${i + 1}\nHỏi: ${str(h.question, 1000)}\nĐáp: ${str(h.answer, 3000)}`).join('\n\n')}\n</earlier_turns>\nCâu trả lời dưới đây là cho câu hỏi đào sâu cuối cùng; chấm nó trong bối cảnh các lượt trước.` : '',
     sp ? `<speech_metrics>thời lượng ${Math.round(Number(sp.seconds) || 0)}s, ${Number(sp.words) || 0} từ, ${Math.round(Number(sp.wpm) || 0)} từ/phút, từ đệm: ${str(JSON.stringify(sp.fillers || {}), 300)}</speech_metrics>` : '',
-    `<candidate_answer>\n${str(b.answer, 8000)}\n</candidate_answer>`,
+    `<candidate_answer>\n${noClose(str(b.answer, 8000), 'candidate_answer')}\n</candidate_answer>`,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -142,7 +145,7 @@ function codePrompt(b) {
     `<reference_solution>\n${str(b.reference, 8000)}\n${b.complexity ? 'Độ phức tạp tham khảo: ' + str(b.complexity, 200) : ''}\n</reference_solution>`,
     b.analysis ? `<static_analysis>\n${str(b.analysis, 3000)}\n</static_analysis>` : '',
     run ? `<test_run>passed ${Number(run.passed) || 0}/${Number(run.total) || 0}\n${str(run.output, 3000)}</test_run>` : '<test_run>chưa chạy test thật</test_run>',
-    `<candidate_code>\n${str(b.code, 12000)}\n</candidate_code>`,
+    `<candidate_code>\n${noClose(str(b.code, 12000), 'candidate_code')}\n</candidate_code>`,
   ].filter(Boolean).join('\n\n');
 }
 

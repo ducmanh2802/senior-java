@@ -211,7 +211,7 @@ function normalize(b) {
   return { config, transcript };
 }
 
-const render = transcript => transcript.map(t => (t.role === 'candidate' ? 'ỨNG VIÊN: ' : 'INTERVIEWER: ') + t.text).join('\n\n');
+const render = transcript => transcript.map(t => (t.role === 'candidate' ? 'ỨNG VIÊN: ' : 'INTERVIEWER: ') + String(t.text).replace(/<\s*\/\s*transcript\s*>/gi, '')).join('\n\n');
 
 function turnPrompt(config, transcript, elapsed) {
   return [

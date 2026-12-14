@@ -42,11 +42,37 @@
     return d;
   }
   function loadData() {
+    let raw = null;
     try {
-      return normalize(JSON.parse(localStorage.getItem(STORE_KEY)));
+      raw = localStorage.getItem(STORE_KEY);
+      return normalize(JSON.parse(raw));
     } catch (e) {
+      // unreadable save: keep the raw string under a side key (at most 2) so it can be recovered by hand
+      try {
+        if (raw) {
+          localStorage.setItem(STORE_KEY + '.corrupt-' + Date.now(), raw);
+          Object.keys(localStorage).filter(k => k.indexOf(STORE_KEY + '.corrupt-') === 0).sort().slice(0, -2)
+            .forEach(k => localStorage.removeItem(k));
+        }
+      } catch (e2) { /* storage full or blocked */ }
       return DEFAULT_DATA();
     }
+  }
+  // one small dismissible banner at a time per id (storage-full, unexpected error); text from i18n with fallback
+  const tr = (k, fb) => { try { const v = window.App && App.t ? App.t(k) : null; return v && v !== k ? v : fb; } catch (e) { return fb; } };
+  function banner(id, msg, actions) {
+    if (typeof document === 'undefined' || !document.body || document.getElementById(id)) return;
+    const el = document.createElement('div');
+    el.id = id; el.className = 'card row'; el.setAttribute('role', 'alert');
+    el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:72px;z-index:9999;max-width:560px;margin:0 auto;gap:8px;align-items:center';
+    const sp = document.createElement('span'); sp.style.flex = '1'; sp.textContent = '⚠️ ' + msg; el.appendChild(sp);
+    (actions || []).concat([{ label: tr('app.dismiss', 'Đóng'), fn: null }]).forEach(a => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn sm'; b.textContent = a.label;
+      b.addEventListener('click', () => { if (a.fn) a.fn(); else el.remove(); });
+      el.appendChild(b);
+    });
+    document.body.appendChild(el);
   }
   let data = loadData();
   // add n to today's counter without writing storage (callers save once)
@@ -59,7 +85,15 @@
   const store = {
     get data() { return data; },
     save() {
-      try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { /* private mode */ }
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); store.saveFailed = false; }
+      catch (e) {
+        // private mode / blocked storage stays silent; a full quota means progress is really lost: tell the user once
+        if (e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014)) {
+          store.saveFailed = true;
+          banner('saveFailedBanner', tr('app.error.saveFull', 'Không lưu được tiến độ (bộ nhớ trình duyệt đã đầy). Vào #/account để Xuất tiến độ trước khi mất dữ liệu.'),
+            [{ label: tr('app.openAccount', 'Mở tài khoản'), fn: () => { location.hash = '#/account'; } }]);
+        }
+      }
     },
     getStatus(id) { return data.progress[id] ? data.progress[id].s : null; },
     /**
@@ -447,8 +481,13 @@
       'app.error.render': 'Lỗi khi hiển thị',
       'app.error.load': 'Không tải được trang này',
       'app.error.loadHint': 'Mạng chập chờn hoặc mất kết nối nên mã của trang chưa tải xong. Kiểm tra kết nối rồi bấm Thử lại.',
-      'app.error.data': 'Một phần dữ liệu chưa tải được nên trang này có thể thiếu nội dung.',
+      'app.error.data': 'Không tải được một phần dữ liệu nên trang này có thể thiếu nội dung. Bấm Thử lại.',
       'app.retry': 'Thử lại',
+      'app.dismiss': 'Đóng',
+      'app.reload': 'Tải lại trang',
+      'app.openAccount': 'Mở tài khoản',
+      'app.error.saveFull': 'Không lưu được tiến độ (bộ nhớ trình duyệt đã đầy). Vào #/account để Xuất tiến độ trước khi mất dữ liệu.',
+      'app.error.unexpected': 'Có lỗi không mong muốn. Nếu trang hoạt động lạ, hãy tải lại.',
       'app.home': 'Về trang Tổng quan',
       'app.settings.ai': 'Cài đặt AI',
       'app.settings.theme': 'Đổi giao diện sáng/tối',
@@ -475,6 +514,11 @@
       'app.error.loadHint': 'The network dropped before the page code finished loading. Check your connection, then retry.',
       'app.error.data': 'Some data did not load, so this page may be incomplete.',
       'app.retry': 'Retry',
+      'app.dismiss': 'Dismiss',
+      'app.reload': 'Reload page',
+      'app.openAccount': 'Open account',
+      'app.error.saveFull': 'Progress could not be saved (browser storage is full). Open #/account and Export your progress before it is lost.',
+      'app.error.unexpected': 'Something unexpected went wrong. If the page misbehaves, reload it.',
       'app.home': 'Back to dashboard',
       'app.settings.ai': 'AI settings',
       'app.settings.theme': 'Toggle light/dark theme',
@@ -818,6 +862,19 @@
     document.querySelectorAll('.nav-group').forEach(d => d.addEventListener('toggle', () => {
       if (d.open) groups().forEach(o => { if (o !== d) o.removeAttribute('open'); });
     }));
+    // last-resort handlers: log, show one small dismissible toast with Reload (no stack for users).
+    // Errors inside a view's render() are already caught by renderView, so they never reach here.
+    const unexpected = (what) => {
+      console.error(what);
+      banner('unexpectedErrorBanner', tr('app.error.unexpected', 'Có lỗi không mong muốn. Nếu trang hoạt động lạ, hãy tải lại.'),
+        [{ label: tr('app.reload', 'Tải lại trang'), fn: () => location.reload() }]);
+    };
+    window.addEventListener('error', e => {
+      if (!e || !e.message || /ResizeObserver loop/.test(e.message) || (e.target && e.target !== window)) return;
+      if (!e.filename) return;   // cross-origin "Script error." carries nothing actionable
+      unexpected(e.error || e.message);
+    });
+    window.addEventListener('unhandledrejection', e => { unexpected(e && e.reason); });
     // "Thử lại" on the load-error card / data notice: failed files were dropped from the cache, so this re-requests them
     document.addEventListener('click', e => {
       if (e.target && e.target.closest && e.target.closest('[data-route-retry]')) { e.preventDefault(); route(); }

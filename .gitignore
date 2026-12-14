@@ -44,3 +44,24 @@ nul
 /C?*temp*
 /D?*Senior*
 /D?*Temp*
+
+# more agent junk (INTEGRATOR 2026-12): no tracked file matches these
+/*.js
+!/sw.js
+/*.mjs
+/*.qt
+/questions.json
+/new?questions.json
+/new-questions.json
+/hs_err_pid*.log
+/replay_pid*.log
+*.class
+*.bak
+*.new
+/.kilo-tmp-read/
+/patches/
+/scratchpad/
+scripts/_*
+scripts/tmp*
+scripts/fix_*
+scripts/*.qt
