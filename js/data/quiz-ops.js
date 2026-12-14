@@ -8288,5 +8288,282 @@ kinesis.putRecord(req);
 - **Jump 2 minor**: không hỗ trợ.
 
 > Senior tip: kubeadm upgrade plan kiểm tra version skew.`
+},
+{
+  id: 'qz-aws-124', topic: 'aws', level: 'senior', multi: true,
+  q: 'Một {{OrderPlaced}} được publish lên SNS topic; mỗi subscriber là một SQS queue riêng (email, kho, analytics). Consumer của analytics chết 5 ngày, hai queue còn lại vẫn xử lý bình thường. Khi analytics hồi phục, một ít sự kiện đầu đã không còn trong queue chính. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'SNS giao một bản sao độc lập vào từng queue; một queue hết hạn hay lỗi không làm mất bản sao ở các queue còn lại',
+    'Bản sao chưa được consumer nào nhận/xóa sẽ tự bị SQS xóa khi hết thời gian lưu giữ của message (mặc định 4 ngày, tối đa 14 ngày), dù consumer chỉ chết chứ không hề nhận message đó',
+    'SNS sẽ gửi lại vô hạn vào queue analytics cho tới khi consumer nhận và xóa, nên không cần lo mất sự kiện chỉ vì consumer chết',
+    'Tăng visibility timeout của queue analytics lên 12 giờ sẽ ngăn message hết hạn lưu giữ bị xóa',
+    'Mọi message hết hạn khi chưa ai nhận đều tự rơi xuống DLQ để sau này khôi phục'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** SNS fan-out tạo **bản sao độc lập** cho từng SQS queue, nên một consumer chết chỉ ảnh hưởng queue của nó. Nhưng SQS là hàng đợi có hạn lưu giữ: message chưa được xử lý và xóa sẽ **bị xóa khi hết retention** (thời gian lưu giữ), kể cả khi chưa ai từng nhận.
+
+### Đi từng bước với số liệu
+- Ngày 0: publish 1 sự kiện lên SNS. SNS đưa một bản sao vào queue email, một bản sao vào queue kho, một bản sao vào queue analytics. Ba bản sao này sống độc lập.
+- Queue email và kho được consumer lấy và xóa trong vài giây, nên không sao.
+- Queue analytics không có consumer trong 5 ngày. Retention mặc định của SQS là 4 ngày (cấu hình tối đa 14 ngày), nên bản sao của ngày 0 bị SQS xóa khi bước sang ngày 5 — trước cả khi consumer hồi phục.
+- Visibility timeout (thời gian ẩn message sau khi một consumer đã nhận) không liên quan: ở đây message **chưa ai nhận**, nên visibility timeout không chạy và không cứu được retention.
+
+### Hai đường đi của message bị lỗi, đừng nhầm nhau
+- **Chưa ai nhận, hết retention**: message bị xóa hẳn. Muốn giữ lâu hơn cho giai đoạn chết thì chỉ tăng retention tối đa tới 14 ngày, hoặc tự lưu archive ở nơi khác (ví dụ ghi sự kiện ra S3 trước khi publish).
+- **Đã nhận nhưng xử lý luôn lỗi**: nếu queue có redrive policy (chính sách chuyển vào DLQ - dead-letter queue - hàng đợi chứa message thất bại), sau số lần nhận tối đa (ví dụ 5) message được chuyển vào DLQ để điều tra và dùng cơ chế redrive đưa trở lại queue chính sau khi sửa bug.
+
+### Vì sao các phương án còn lại sai
+- **SNS gửi lại vô hạn cho tới khi xóa**: SNS coi việc đưa message vào SQS queue thành công là đã giao xong cho subscriber đó. Trách nhiệm giữ message từ đó thuộc về queue, có hạn retention.
+- **Tăng visibility timeout ngăn hết hạn**: visibility timeout chỉ tính **sau khi** message bị nhận; nó không kéo dài thời gian lưu giữ tối đa 14 ngày của queue.
+- **Hết hạn tự rơi xuống DLQ**: DLQ nhận message qua đường redrive sau khi nhận thất bại đủ lần; message chưa ai nhận mà hết retention thì bị xóa, không tự vào DLQ.
+
+> Senior tip: đặt alarm trên {{ApproximateAgeOfOldestMessage}} (tuổi của message cũ nhất chưa xử lý) và {{ApproximateNumberOfMessagesVisible}} cho từng queue subscriber. Nếu nghiệp vụ cần sống sót qua consumer chết hơn 14 ngày, SQS không phải nơi lưu trữ lâu dài: phải có archive riêng ngoài queue.`
+},
+{
+  id: 'qz-aws-125', topic: 'aws', level: 'mid',
+  q: 'Cần nối trực tiếp một SQS queue tới một Step Functions workflow: chỉ batch nào có message attribute {{orderType=PRIORITY}} mới đi tiếp, trước đó cần một Lambda enrichment bổ sung hạng khách hàng vào payload. Không muốn duy trì một Lambda trung gian tự polling queue và tự quản lý retry. Cơ chế nào phù hợp nhất?',
+  options: [
+    'Tạo EventBridge rule trên event bus mặc định rồi đặt SQS queue làm sự kiện nguồn cho rule',
+    'Amazon EventBridge Pipes: cấu hình source là SQS queue, filter theo message attribute, Lambda enrichment bổ sung dữ liệu, target là Step Functions; Pipes quản lý việc polling source và truyền batch tới target',
+    'Một SNS topic đứng giữa queue và workflow để tự lọc và biến đổi payload',
+    'Lambda event source mapping gắn trực tiếp SQS queue vào Step Functions mà không cần code Lambda'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** **EventBridge Pipes** là dịch vụ nối point-to-point (điểm-điểm) có quản lý sẵn giữa một source (nguồn) như SQS/Kinesis/DynamoDB stream và một target (đích) như Lambda, Step Functions hay API Gateway. Nó lo việc polling, lọc, enrichment và cấu hình batch thay cho code trung gian của bạn.
+
+### Pipes làm được những gì trong bài này
+- **Source polling**: Pipes tự đọc queue liên tục và gom batch theo {{BatchSize}} cùng cửa sổ thời gian cho phép {{MaximumBatchingWindowInSeconds}}, thay cho vòng lặp {{ReceiveMessage}} bạn tự viết.
+- **Filter**: chỉ batch khớp mẫu (ví dụ message attribute có {{orderType}} bằng {{PRIORITY}}) mới đi tiếp; batch không khớp bị loại theo cấu hình lọc của pipe, không tốn lượt gọi enrichment.
+- **Enrichment**: một Lambda nhỏ được gọi trước target để bổ sung hạng khách hàng vào payload. Enrichment chỉ nên làm việc tra cứu nhẹ, không ôm toàn bộ vòng đời queue.
+- **Transformation và target**: payload sau enrichment được biến đổi rồi gửi tới Step Functions để bắt đầu workflow. Khi cấu hình lỗi không xử lý được, pipe có DLQ (dead-letter queue) để giữ phần thất bại thay vì mất âm thầm.
+
+### Vì sao các phương án còn lại sai
+- **EventBridge rule trên bus**: rule tiêu thụ event đã được publish lên event bus theo cơ chế push (đẩy). Rule không tự polling một SQS queue sẵn có để kéo message ra; muốn dùng rule thì producer phải publish event lên bus ngay từ đầu.
+- **SNS topic ở giữa**: SNS là pub/sub fan-out (một tin gửi nhiều subscriber). Nó không polling queue, không enrichment và không biến đổi payload thành đầu vào của workflow như Pipes; đặt SNS sau queue cũng không có ý nghĩa vì SNS không tự kéo message từ queue.
+- **Lambda event source mapping vào Step Functions**: event source mapping là tính năng gắn source (ví dụ SQS) vào **một hàm Lambda** để Lambda tự được gọi khi có message. Đích của nó là code Lambda, không phải Step Functions, và nó không tự làm enrichment hay gọi workflow thay bạn.
+
+> Senior tip: nếu đích cuối cùng chỉ là một Lambda xử lý nghiệp vụ thuần, event source mapping thông thường đơn giản và đủ — Pipes lúc đó là thừa. Pipes đáng giá khi source và target không phải cặp Lambda trực tiếp, hoặc cần thêm tầng filter/enrichment/transform trước đích.`
+},
+{
+  id: 'qz-aws-126', topic: 'aws', level: 'mid',
+  q: 'Producer Java ghi telemetry kèm ảnh base64 khoảng 2,5 MB vào Kinesis Data Streams bằng {{PutRecord}} và nhận lỗi vượt quá kích thước tối đa của record. Cách xử lý nào đúng?',
+  options: [
+    'Tăng số shard của stream lên nhiều lần, vì mỗi record sẽ được chia đều và trần kích thước của một record tăng theo số shard',
+    'Bật enhanced fan-out cho consumer để producer gửi được record lớn hơn',
+    'Đưa blob lớn lên S3, record Kinesis chỉ chứa URI của blob kèm hash và metadata nhỏ (mẫu claim-check); khi gom nhiều record bằng {{PutRecords}} vẫn phải giữ mỗi lần gọi tối đa 500 record và tổng dữ liệu tối đa 5 MB',
+    'Gọi {{PutRecords}} một lần với 1000 record và tổng 8 MB; Kinesis sẽ tự chia nhỏ lần gọi này thành các phần hợp lệ'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Mỗi record Kinesis bị giới hạn **1 MB** (gồm cả dữ liệu và partition key), nên payload 2,5 MB không bao giờ ghi được dù stream có bao nhiêu shard. Mẫu đúng là **claim-check**: blob lớn nằm trên S3, trên stream chỉ đi một "phiếu nhận" nhỏ trỏ tới blob.
+
+### Các giới hạn cần nhớ
+- **Một record**: tối đa 1 MB. Ảnh base64 2,5 MB (base64 còn làm phình dữ liệu gốc thêm khoảng một phần ba) vượt trần này ngay ở record đầu tiên, trước cả khi nghĩ tới shard.
+- **Một lần gọi {{PutRecords}}**: tối đa 500 record **hoặc** 5 MB tổng dữ liệu, tùy điều kiện nào tới trước. Gửi 1000 record hay 8 MB trong một call đều bị từ chối một phần hoặc toàn bộ.
+- **Partition key** (khóa phân vùng) quyết định record vào shard nào; nó không nới trần 1 MB của record. Tăng số shard chỉ tăng tổng throughput (lượng dữ liệu qua được mỗi giây) của toàn stream, không tăng kích thước của một record đơn lẻ.
+
+### Áp dụng mẫu claim-check
+1. Producer upload blob 2,5 MB lên S3, nhận URI và mã băm (hash) của blob.
+2. Record Kinesis chỉ chứa URI, hash, kích thước và metadata vài trăm byte — nằm gọn trong trần 1 MB và cho phép gom batch {{PutRecords}} hiệu quả.
+3. Consumer đọc URI từ record, tải blob từ S3 rồi đối chiếu hash để chắc chắn không tải nhầm hay thiếu dữ liệu.
+
+### Vì sao các phương án còn lại sai
+- **Tăng shard nới trần record**: sai nguyên lý. Shard nhân tổng băng thông ghi của stream; từng record vẫn phải tự lọt trong 1 MB.
+- **Enhanced fan-out giúp producer ghi lớn**: enhanced fan-out chỉ cấp luồng đọc riêng 2 MB/s mỗi shard cho từng consumer. Nó không liên quan tới phía ghi hay trần kích thước record.
+- **{{PutRecords}} tự chia lần gọi**: Kinesis không tự cắt call vượt giới hạn thay bạn. Client phải tự chia batch sao cho mỗi call thỏa cả hai trần 500 record và 5 MB.
+
+> Senior tip: nén ảnh thường chỉ cứu được phần nào (2,5 MB base64 nén xong vẫn có thể trên 1 MB), nên đừng đặt cược vào nén để vừa record. Nếu blob là phần chính của dữ liệu, câu hỏi đúng hơn là có thực sự cần đưa blob qua stream, hay chỉ cần đưa tham chiếu và xử lý blob trên S3.`
+},
+{
+  id: 'qz-aws-127', topic: 'aws', level: 'senior',
+  q: 'Lambda Java đã bật SnapStart trên published version và gắn qua alias, nhưng latency p95 vẫn khoảng 950 ms. Log REPORT cho thấy {{Init Duration}} khoảng 140 ms còn {{Duration}} khoảng 910 ms, trong đó truy vấn cơ sở dữ liệu chiếm phần lớn. Kết luận và hướng xử lý đúng là gì?',
+  options: [
+    'Nút thắt nằm trong handler (truy vấn DB), không phải init; SnapStart chỉ giảm phần khởi tạo/restore, nên cần tối ưu truy vấn (chỉ mục, cấu trúc câu SQL) thay vì kỳ vọng SnapStart sửa độ trễ của handler',
+    'SnapStart không có tác dụng trên published version hay alias, nên bật lên cũng vô ích trong mọi trường hợp',
+    'Tăng memory lên cao nhất sẽ xóa thời gian chờ truy vấn DB vì CPU của Lambda tăng theo memory',
+    'Bật Provisioned Concurrency sẽ cho Lambda cache sẵn kết quả truy vấn DB trước khi request tới'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Dòng log REPORT của Lambda tách rõ hai phần: {{Init Duration}} là thời gian khởi tạo môi trường trước lần chạy đầu (phần SnapStart tác động), còn {{Duration}} là thời gian handler xử lý một invocation. Ở đây init chỉ 140 ms, còn 910 ms là handler — đa số là chờ DB. SnapStart không tối ưu được đoạn chờ này.
+
+### Đọc log REPORT như thế nào
+- {{Init Duration}} nhỏ (140 ms) nghĩa là phần khởi tạo JVM ghi vào snapshot và restore lại khá nhanh. Đây chính là phần SnapStart đã lo.
+- {{Duration}} 910 ms phản ánh công việc thật của handler: nhận request, chạy truy vấn, chờ DB trả lời, ghi log. Truy vấn thiếu chỉ mục (index) phải quét cả bảng, nên hàng trăm mili giây nằm ở DB, không nằm ở Lambda.
+- Kết luận thực tế: dù có xóa toàn bộ init, latency vẫn quanh 800 ms. Muốn p95 xuống mức thấp phải sửa truy vấn: thêm chỉ mục đúng cột lọc, tránh select thừa cột, hoặc đổi cấu trúc truy vấn.
+
+### Vì sao các phương án còn lại sai
+- **SnapStart vô dụng trên published version**: ngược lại, SnapStart chỉ áp dụng cho **published version/alias** (không áp dụng cho bản nháp $LATEST). Trường hợp này đã cấu hình đúng phạm vi; vấn đề là metric được đo ở phần khác.
+- **Tăng memory xóa chờ DB**: memory lớn hơn cho CPU mạnh hơn, giúp phần tính toán CPU nhanh hơn, nhưng thời gian chờ DB trả lời là chờ qua mạng và chờ ổ đĩa của DB — không bị xóa bởi CPU của Lambda.
+- **Provisioned Concurrency cache kết quả DB**: Provisioned Concurrency chỉ giữ sẵn môi trường đã khởi tạo để request đầu không phải init. Nó không thực thi trước handler và không cache kết quả truy vấn của nghiệp vụ.
+
+> Senior tip: trước khi bật bất kỳ tính năng giảm cold start nào, hãy tách {{Init Duration}} khỏi {{Duration}} trên log REPORT của từng invocation. Nếu init chiếm phần lớn, SnapStart hay Provisioned Concurrency mới là thuốc đúng; nếu Duration chiếm phần lớn, thuốc là sửa truy vấn DB và các lời gọi ra ngoài trong handler.`
+},
+{
+  id: 'qz-aws-128', topic: 'aws', level: 'lead',
+  q: 'RDS PostgreSQL read replica phục vụ báo cáo chạy một truy vấn lớn mất 8 phút thì bị hủy với lỗi {{canceling statement due to conflict with recovery}}. Primary vẫn khỏe. Nguyên nhân gốc và cách xử lý đúng là gì?',
+  options: [
+    'Read replica đồng bộ tuyệt đối nên không thể hủy truy vấn; lỗi này chỉ có thể do mạng đứt giữa app và DB',
+    'Chuyển truy vấn báo cáo sang Multi-AZ standby của DB instance để standby gánh tải phân tích thay primary',
+    'Tăng CPU cho replica sẽ xóa xung đột, vì xung đột chỉ xảy ra khi replica thiếu tài nguyên tính toán',
+    'Trên replica có cơ chế hot standby đang vừa đọc vừa áp dụng WAL từ primary; thay đổi ở primary (vacuum dọn tuple chết, DDL) xung đột với snapshot truy vấn dài nên truy vấn bị hủy để replay tiến lên — tách replica riêng cho analytics, tăng {{max_standby_streaming_delay}} và {{max_standby_archive_delay}} trên replica đó và chấp nhận replica lag lớn hơn, hoặc chuyển báo cáo dài sang snapshot tách riêng'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Replica PostgreSQL hoạt động kiểu **hot standby**: vừa nhận kết nối đọc, vừa áp dụng WAL (write-ahead log - nhật ký thay đổi của primary) đến. Khi WAL chứa thay đổi xung đột với truy vấn dài đang chạy (ví dụ vacuum dọn dẹp hay DDL), replica hủy truy vấn đó để replay kịp tiến độ thay vì kẹt lại sau lưng primary.
+
+### Cơ chế xung đột, đi từng bước
+- Truy vấn báo cáo chạy 8 phút trên một snapshot dữ liệu cũ. Trong lúc đó primary liên tục ghi WAL và replica áp dụng tuần tự.
+- Ở một thời điểm, WAL tới đoạn vacuum loại bỏ các tuple đã chết mà truy vấn đang đọc, hoặc một câu DDL (Data Definition Language - câu định nghĩa cấu trúc bảng) cần thay đổi mà snapshot cũ không tương thích.
+- Replica không thể vừa giữ snapshot cũ cho truy vấn dài vừa áp dụng thay đổi đó. Sau thời gian chờ cấu hình, nó hủy truy vấn để tiến lên — đó là lỗi {{canceling statement due to conflict with recovery}}.
+
+### Cách xử lý đúng
+- Đặt replica **dành riêng cho analytics** với parameter group riêng, tăng {{max_standby_streaming_delay}} và {{max_standby_archive_delay}} (mặc định 30 giây) lên mức lớn hơn thời lượng truy vấn. Replica sẽ chờ lâu hơn khi xung đột thay vì hủy ngay, đổi lại replica lag (độ trễ so với primary) tăng — chấp nhận được với báo cáo không cần dữ liệu tức thì.
+- Với báo cáo rất dài, cân nhắc chạy trên snapshot tách riêng không liên tục replay, hoặc rút ngắn truy vấn (điều kiện lọc, chỉ mục, chia nhỏ theo ngày rồi cộng gộp).
+
+### Vì sao các phương án còn lại sai
+- **Replica đồng bộ nên không hủy**: read replica replicate **bất đồng bộ**; chính cơ chế vừa replay vừa phục vụ đọc này tạo ra xung đột. Lỗi nêu rõ conflict with recovery, không phải lỗi mạng.
+- **Chuyển sang Multi-AZ standby**: standby của Multi-AZ DB instance (dạng cổ điển) được replicate đồng bộ nhưng **không phục vụ đọc**; nó chỉ tồn tại để failover. Không thể trỏ truy vấn báo cáo vào đó.
+- **Tăng CPU xóa xung đột**: xung đột là vấn đề ngữ nghĩa thứ tự replay, không phải thiếu CPU. Máy mạnh hơn có thể làm truy vấn ngắn đi đôi chút nhưng không đảm bảo không gặp đoạn WAL xung đột.
+
+> Senior tip: giám sát đồng thời {{ReplicaLag}} và thời lượng truy vấn dài nhất trên replica. Khi tăng delay để giữ truy vấn, lag sẽ phình ra lúc cao điểm ghi; cần alarm trên lag để biết báo cáo đang đọc dữ liệu cũ tới mức nào, thay vì thay đổi tham số rồi quên mất đánh đổi này.`
+},
+{
+  id: 'qz-aws-129', topic: 'aws', level: 'mid',
+  q: 'Job sao lưu upload object trực tiếp với storage class {{DEEP_ARCHIVE}} để rẻ nhất. Một giờ sau, đội kiểm tra thử tải lại object bằng {{GetObject}} để diễn tập khôi phục thì nhận lỗi trạng thái không hợp lệ. Cách lấy dữ liệu đúng là gì?',
+  options: [
+    'Gọi {{GetObject}} lại sau vài giây, vì Deep Archive chỉ chậm hơn Standard một chút và sẽ tự trả dữ liệu khi tới lượt',
+    'Gọi {{RestoreObject}} trước với số ngày duy trì bản sao tạm mong muốn và tầng truy xuất phù hợp; chỉ khi restore hoàn thành mới {{GetObject}} được, và sau khi hết hạn bản sao tạm thì object lại trở về trạng thái phải restore mới đọc được',
+    'Đặt lifecycle policy chuyển object từ Standard sang Deep Archive là đủ, vì sau khi chuyển xuống Deep Archive dữ liệu vẫn đọc ngay như Standard',
+    'Deep Archive thực chất là Glacier Instant Retrieval nên truy xuất trong vài mili giây như tên gọi của nó'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Object ở **DEEP_ARCHIVE** (lớp lưu trữ lâu dài, truy xuất hiếm hoi, rẻ nhất của S3) nằm trên băng từ (tape) và không đọc trực tiếp được. Muốn đọc phải gọi **RestoreObject** trước, chờ khôi phục xong trong nhiều giờ, và bản sao đã khôi phục chỉ tồn tại trong số ngày đã khai báo.
+
+### Quy trình lấy dữ liệu đúng
+1. Gọi {{RestoreObject}} với {{Days}} là số ngày giữ bản sao tạm (từ 1 tới 365 ngày) và chọn tầng truy xuất (tier). Với Deep Archive: tầng Standard khôi phục xong trong khoảng 12 giờ, tầng Bulk khoảng 48 giờ; không có tầng tức thì.
+2. Trong lúc chờ, {{HEAD Object}} cho thấy object đang ở trạng thái restore in progress; {{GetObject}} lúc này bị từ chối với lỗi trạng thái không hợp lệ.
+3. Restore hoàn thành thì đọc bằng {{GetObject}} như bình thường trong suốt cửa sổ ngày đã khai. Hết hạn, bản sao tạm bị xóa và object quay lại trạng thái băng từ, muốn đọc lại phải restore tiếp.
+
+### Vì sao các phương án còn lại sai
+- **Gọi lại sau vài giây**: Deep Archive không có đường đọc tức thì. Không có phép biến đổi thời gian chờ vài giây nào thay được quá trình khôi phục từ băng.
+- **Lifecycle policy tự mở khóa khi đọc**: lifecycle chỉ **di chuyển** object giữa các storage class. Chuyển một object xuống Deep Archive bằng lifecycle hay upload thẳng bằng {{StorageClass}} đều cho kết quả giống nhau: phải restore mới đọc được.
+- **Nhầm với Glacier Instant Retrieval**: Instant Retrieval mới là lớp đọc trong mili giây. Deep Archive ở đầu đối diện: rẻ nhất, đổi lại thời gian khôi phục tính bằng giờ.
+
+> Senior tip: diễn tập khôi phục hằng tuần không hợp với Deep Archive, vì mỗi lần diễn tập là một lần chờ 12–48 giờ và phát sinh phí truy xuất theo dung lượng. Nếu chu kỳ kiểm tra ngắn, cân nhắc Glacier Flexible Retrieval, Standard-IA hoặc Intelligent-Tiering; để Deep Archive cho dữ liệu cần giữ nhiều năm và chấp nhận khôi phục chậm khi có sự cố thật.`
+},
+{
+  id: 'qz-aws-130', topic: 'aws', level: 'senior', multi: true,
+  q: 'Hai worker cùng cập nhật một object metadata trên S3 bằng kiểu đọc-sửa-ghi (đọc giá trị bộ đếm, cộng một, ghi đè lại cùng key). Bộ đếm bị thất thoát tăng dù S3 có tính nhất quán mạnh. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Tính nhất quán mạnh chỉ đảm bảo PUT ghi đè xong thì GET thấy bản mới; nó không khóa object trong lúc đọc-sửa-ghi, nên hai PUT ghi đè cùng key vẫn theo kiểu bản ghi sau thắng và gây mất lần cập nhật',
+    'S3 tự khóa object từ lúc đọc tới lúc ghi xong, nên hai worker không thể ghi đè nhau nếu dùng cùng một key',
+    'Dùng ghi có điều kiện: đọc ETag hiện tại rồi PUT kèm {{If-Match}} bằng ETag đó, PUT chỉ thành công khi object chưa bị đổi; nếu thất bại thì đọc lại giá trị mới và thử lại (mẫu compare-and-swap)',
+    'Bật versioning là đủ, vì S3 sẽ tự hợp nhất nội dung của hai lần ghi thành một giá trị đúng',
+    'Với mọi lần cập nhật phải dùng {{If-None-Match: *}}, vì đây là điều kiện đúng cho cả ghi tạo mới lẫn ghi đè'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Nhất quán mạnh của S3 nói về **hiển thị sau khi ghi**, không phải giao dịch đọc-sửa-ghi. Hai worker đọc cùng một giá trị cũ rồi cùng ghi đè sẽ mất một lần cập nhật (lost update - thất thoát cập nhật). Chặn việc này bằng ghi có điều kiện theo ETag, gọi là CAS (compare-and-swap - so sánh rồi mới thay).
+
+### Tái hiện lỗi mất cập nhật
+~~~text
+Giá trị hiện tại = 10 (ETag v1)
+Worker A đọc -> 10          Worker B đọc -> 10
+Worker A ghi 11 (thành công)
+                             Worker B ghi 11 (đè lên bản của A)
+Kết quả cuối = 11, đáng lẽ phải là 12
+~~~
+GET sau mỗi PUT đều thấy đúng bản mới nhất, nhưng không ai trong hai worker bị báo lỗi. Đây là mất dữ liệu âm thầm, không phải lỗi nhất quán yếu.
+
+### Cách sửa bằng điều kiện If-Match
+1. Đọc object kèm ETag hiện tại (ETag là dấu vân tay của phiên bản nội dung, đổi mỗi lần nội dung đổi).
+2. PUT giá trị mới kèm điều kiện {{If-Match}} bằng ETag vừa đọc. S3 chỉ nhận PUT khi object vẫn mang ETag đó, tức chưa ai ghi xen giữa lúc bạn đọc.
+3. Nếu object đã bị worker kia ghi (ETag đổi), PUT bị từ chối với lỗi điều kiện không thỏa; worker đọc lại giá trị mới nhất rồi tính lại và thử lại, có kèm giãn cách tăng dần để tránh hai worker lặp lại cùng nhịp.
+
+### Vì sao các phương án còn lại sai
+- **S3 tự khóa lúc đọc-sửa-ghi**: S3 không có khóa hay transaction cho chuỗi đọc rồi ghi nhiều bước. Đây chính là lỗ hổng gây mất cập nhật.
+- **Versioning tự hợp nhất**: versioning giữ lại các phiên bản cũ để khôi phục và kiểm toán, nhưng GET mặc định vẫn trả phiên bản mới nhất. S3 không hiểu ngữ nghĩa bộ đếm nên không tự cộng gộp hai lần ghi với nhau.
+- **{{If-None-Match: *}} cho mọi cập nhật**: điều kiện này nghĩa là chỉ ghi khi object **chưa tồn tại** (tạo mới, create-only). Áp cho ghi đè một object sẵn có sẽ luôn thất bại. Ghi đè an toàn dùng {{If-Match}} với ETag vừa đọc.
+
+> Senior tip: mẫu đọc-sửa-ghi trên S3 chỉ hợp với tần suất ghi thấp và retry có giới hạn. Nếu nghiệp vụ là bộ đếm tăng liên tục, hãy dùng DynamoDB với toán tử cộng nguyên tử (ADD) thay vì tự xoay vòng CAS trên S3.`
+},
+{
+  id: 'qz-aws-131', topic: 'aws', level: 'lead', multi: true,
+  q: 'Một task ECS trên EC2 launch type không khai báo task role; một pod EKS dùng ServiceAccount không gắn IRSA hay Pod Identity. Cả hai đều gọi được AWS API bằng quyền ngoài ý muốn. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Không gắn role riêng thì trong mọi môi trường SDK đều không tìm thấy credential nào và mọi lời gọi AWS đều bị từ chối từ đầu',
+    'Trên EC2, SDK Java dò theo chuỗi credential mặc định sẽ xuống tới credential của EC2 instance profile gắn trên host; task thiếu task role vì vậy dùng chung quyền của host với mọi task khác trên cùng máy đó',
+    'Chỉ cần tắt IMDS trên node là pod/task tự động được cấp đúng role riêng theo từng workload',
+    'Trên EKS, pod thiếu IRSA/Pod Identity có thể rơi xuống credential của node role trong chuỗi credential mặc định của SDK; cần cấp role theo workload (IRSA hoặc Pod Identity) và giảm tối thiểu quyền của node role',
+    'IRSA cấp IAM role cho toàn bộ node group, nên mọi pod trên node đều dùng chung một role giống hệt node role'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** "Không gắn role" không đồng nghĩa "không có quyền". AWS SDK for Java v2 dò credential theo **chuỗi mặc định** nhiều tầng; khi tầng riêng cho workload vắng mặt, nó rơi xuống credential của máy chủ (host). Đó là lý do task/pod tưởng như không được cấp quyền vẫn gọi được AWS — bằng quyền của người khác.
+
+### Chuỗi credential mặc định rút gọn
+1. Biến môi trường và system property (cấu hình đặt sẵn trong tiến trình).
+2. Web identity token: file token do ECS/EKS tiêm vào khi workload được gắn role riêng (task role của ECS, IRSA/Pod Identity của EKS).
+3. ECS container credentials endpoint trên Fargate/EC2 khi có task role.
+4. EC2 instance metadata credential gắn với máy chủ (instance profile).
+
+### Áp vào hai trường hợp trong đề
+- **ECS trên EC2 thiếu task role**: tầng task role trống, SDK đi tiếp xuống credential của EC2 host. Mọi container trên cùng host dùng chung bộ quyền đó; một container yếu bị lợi dụng có thể dùng quyền host để gọi dịch vụ ngoài phạm vi của nó.
+- **EKS thiếu IRSA/Pod Identity**: pod không có web identity token riêng, SDK có thể lấy credential của node role qua metadata của node. Lại là quyền dùng chung của cả cụm pod trên node, phá nguyên tắc quyền tối thiểu (least privilege - chỉ cấp đúng quyền cần).
+
+### Vì sao các phương án còn lại sai
+- **Không gắn role thì không có credential nào**: chỉ đúng với môi trường không có host credential phía dưới như Fargate không task role. Trên EC2 hay node EKS, chuỗi mặc định luôn có tầng host chờ sẵn.
+- **Tắt IMDS là tự có role riêng**: tắt IMDS chỉ **chặn** đường rơi xuống credential của host; nó không tự tạo role cho workload. Pod/task vẫn cần IRSA/Pod Identity hay task role để có credential riêng mà hoạt động.
+- **IRSA cấp cho toàn node group**: IRSA gắn role cho **từng ServiceAccount** thông qua điều kiện trong trust policy, không phải cho cả node. Pod Identity cũng tạo association theo cặp namespace/ServiceAccount với một role cụ thể.
+
+> Senior tip: rà soát bằng cách chạy thử SDK trong workload và in ra danh tính credential đang dùng (ví dụ gọi {{sts:GetCallerIdentity}}): nếu ARN trả về là của instance profile hay node role trong khi bạn tưởng workload không có quyền, đó là dấu hiệu chuỗi mặc định đang rơi xuống host. Khắc phục gốc là cấp role riêng cho workload và thu hẹp node role chỉ còn quyền hạ tầng thật sự cần.`
+},
+{
+  id: 'qz-aws-132', topic: 'aws', level: 'senior',
+  q: 'Private subnet đã có S3 Gateway VPC Endpoint. IAM policy của app cho phép {{s3:GetObject}} trên cả bucket {{orders-prod}} và {{logs-archive}}, nhưng đọc từ subnet chỉ bucket đầu tiên dùng được, bucket thứ hai nhận {{AccessDenied}}. Kiểm tra cho thấy endpoint policy của gateway endpoint chỉ allow đọc thư mục của bucket đầu tiên. Nguyên nhân và cách sửa đúng là gì?',
+  options: [
+    'Gateway VPC Endpoint không có khái niệm endpoint policy; lỗi nằm hoàn toàn ở route table chưa trỏ tới bucket thứ hai',
+    'Thêm route {{0.0.0.0/0}} tới NAT cho bucket thứ hai để traffic né endpoint và chính sách của nó',
+    'Request qua endpoint phải thỏa cả IAM policy lẫn endpoint policy; endpoint policy đang hẹp hơn IAM nên bucket thứ hai bị chặn ngay tại endpoint — cho phép thêm bucket đó trong endpoint policy (hoặc nới endpoint policy cho đúng phạm vi cần) thay vì chỉ sửa IAM',
+    'Bucket policy của bucket thứ hai mặc định cấm mọi truy cập đến từ VPC endpoint, nên phải xóa bucket policy của nó'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Gateway VPC Endpoint có **endpoint policy** (chính sách đặt trên chính endpoint) hoạt động như danh sách cho phép cho mọi request đi qua endpoint. IAM cho phép là điều kiện cần nhưng chưa đủ: request còn phải lọt qua endpoint policy. Endpoint policy chỉ mở bucket đầu tiên, nên bucket thứ hai bị chặn dù IAM có cho phép.
+
+### Cơ chế hai lớp kiểm tra
+1. App trong private subnet gửi request tới S3; route của subnet khớp prefix list của S3 nên traffic đi qua gateway endpoint.
+2. Endpoint policy được xét trước: mặc định endpoint cho phép mọi hành động tới mọi tài nguyên, nhưng endpoint này đã được tùy biến chỉ cho đọc một bucket. Request tới bucket thứ hai không nằm trong danh sách cho phép nên bị từ chối ngay tại endpoint, IAM policy chưa kịp phát huy tác dụng.
+3. Chỉ khi request qua được endpoint policy, IAM policy và bucket policy mới xét tiếp. Nhiều lớp cùng cho phép thì request mới đi qua.
+
+### Sửa đúng
+- Mở rộng endpoint policy để cho phép đúng hành động trên đúng bucket thứ hai (theo nguyên tắc quyền tối thiểu, không mở {{s3:*}} trên {{*}} chỉ để hết lỗi cho nhanh).
+- Sau khi sửa, kiểm tra lại cả hai bucket từ trong subnet và từ ngoài subnet, vì endpoint policy chỉ áp cho traffic qua endpoint; đường đi khác vẫn chịu kiểm tra của IAM và bucket policy như cũ.
+
+### Vì sao các phương án còn lại sai
+- **Gateway endpoint không có policy**: Gateway endpoint hỗ trợ endpoint policy để giới hạn hành động và tài nguyên truy cập qua nó, nhất là với S3 và DynamoDB. Route table chỉ quyết định đường đi, không thay thế kiểm tra quyền này.
+- **Thêm route NAT để né endpoint**: route tới S3 trong subnet đã khớp prefix list của endpoint; cố né bằng NAT làm traffic đi vòng ra internet, tốn phí NAT và bỏ qua lớp kiểm soát tập trung, không sửa được gốc lỗi quyền.
+- **Xóa bucket policy của bucket thứ hai**: không có bằng chứng bucket policy cấm VPC endpoint; nguyên nhân đã xác định là endpoint policy hẹp. Xóa bucket policy còn làm mất lớp bảo vệ hiện có của bucket mà không giải quyết điểm nghẽn thật.
+
+> Senior tip: khi một {{AccessDenied}} chỉ xảy ra với đường đi qua VPC endpoint, hãy kiểm tra endpoint policy trước khi nới IAM. Ngược lại, endpoint policy rộng mở kèm IAM hẹp vẫn bị chặn như thường; luôn nhớ công thức: request qua được khi **mọi** lớp chính sách liên quan đều cho phép.`
+},
+{
+  id: 'qz-aws-133', topic: 'aws', level: 'senior',
+  q: 'API có nhịp ngày rõ rệt: ban đêm khoảng 100 request/phút, giờ cao điểm khoảng 5.000 request/phút, ngày nào cũng lặp lại. Alarm ngưỡng tĩnh {{request > 3.000/phút}} báo động mỗi trưa dù hệ thống khỏe vào giờ cao điểm. Cách đặt alarm hợp lý nhất là gì?',
+  options: [
+    'Tăng số evaluation periods lên thật dài, vì ngưỡng tĩnh sẽ đúng khi đánh giá đủ lâu vào bất kỳ giờ nào trong ngày',
+    'Đặt ngưỡng tĩnh cao hơn đỉnh cao điểm (ví dụ 6.000/phút), vì như vậy alarm không còn báo nhầm vào giờ cao điểm',
+    'Tắt alarm theo lịch ban ngày và chỉ bật ban đêm bằng một cron quen thuộc của đội, vì nhịp hệ thống cố định theo lịch',
+    'Dùng anomaly detection (phát hiện bất thường): alarm trên dải băng {{ANOMALY_DETECTION_BAND}} học từ lịch sử theo mùa vụ, chỉ báo khi lưu lượng lệch khỏi dải đã học, thay vì một ngưỡng cố định cho mọi giờ'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Lưu lượng có **tính mùa vụ** (seasonality - nhịp lặp theo giờ trong ngày) thì ngưỡng cố định luôn sai ở một đầu: đặt thấp báo nhầm giờ cao điểm, đặt cao bỏ sót bất thường ban đêm. **Anomaly detection** của CloudWatch học dải lưu lượng bình thường theo lịch sử và chỉ báo khi giá trị ra ngoài dải đó.
+
+### Anomaly detection hoạt động thế nào
+- CloudWatch xây dựng mô hình từ dữ liệu lịch sử của metric (thường cần khoảng hai tuần dữ liệu để học nhịp ngày và nhịp tuần ổn định) và suy ra, tại mỗi thời điểm, một **dải băng** (band) kỳ vọng, rộng hẹp theo số độ lệch chuẩn cấu hình (mặc định 2).
+- Biểu thức metric math {{ANOMALY_DETECTION_BAND(m1, 2)}} tạo ra hai biên trên và dưới của dải quanh metric gốc {{m1}}.
+- Alarm đặt trên bất phương trình với dải này: vào trạng thái ALARM khi metric thật ra ngoài dải tại số datapoint yêu cầu. Giữa trưa, 5.000 request/phút vẫn nằm trong dải của khung giờ cao điểm nên không báo nhầm; ban đêm, 1.500 request/phút (vốn rất nhỏ so với trưa) vẫn ra ngoài dải ban đêm nên báo đúng chỗ bất thường.
+
+### Vì sao các phương án còn lại sai
+- **Tăng dài evaluation periods**: nhiều datapoint chỉ làm alarm chậm lại và mượt nhiễu trong năm phút, còn ngưỡng 3.000 vẫn tĩnh. Giữa trưa mọi datapoint đều trên 3.000 nên vẫn báo, chỉ là báo muộn hơn.
+- **Đặt ngưỡng trên cả đỉnh cao điểm**: hết báo nhầm buổi trưa nhưng mất luôn khả năng phát hiện: ban đêm tăng đột biến lên 2.000 request/phút (gấp 20 lần nhịp thường) vẫn dưới ngưỡng 6.000 và không ai biết.
+- **Tắt alarm theo lịch cố định**: lịch cứng dễ lệch khi ngày lễ, chiến dịch khuyến mãi hay thay đổi múi giờ; quan trọng hơn, nó tắt luôn khả năng phát hiện bất thường chính trong khung giờ cao điểm khi hệ thống cần được canh chừng nhất.
+
+> Senior tip: anomaly detection cần giai đoạn học lịch sử và vẫn có thể báo nhầm trong tuần đầu hoặc khi hệ thống thay đổi quy mô thật sự (ra mắt tính năng làm tăng lưu lượng bền vững). Theo dõi alarm một thời gian và chỉnh độ rộng dải (số độ lệch chuẩn) thay vì tắt hẳn tính năng khi gặp vài báo nhầm đầu tiên.`
 }
 );
