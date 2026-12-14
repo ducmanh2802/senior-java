@@ -28,3 +28,7 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- Đã duyệt đủ 8 dòng của `lesson-15` (lesson-jpa-018..025): **approve 0 / fix 0 / reject 8** trong `logs/readability/out/lesson-15.verdict.json`.
+- Đánh giá nội dung trước khi thử áp: 018, 020, 021, 022 approve được; 019 (nhãn UPDATE mặc định), 023 (thứ tự chuỗi flush), 024 (nhánh NOWAIT ngược) và 025 (nút cuối sai với MANUAL) cần fix.
+- Thử áp `--target head` vào thư mục tạm: cả 8 dòng failed "không tìm thấy file" vì `apply.js` tìm `id: '...'` (có dấu cách) trong khi `js/data/lessons-jpa.js` dùng `id:'...'` (không dấu cách) — cùng lỗi idNeedles đã gặp ở lesson-13/14. Theo bước 6 của task, đã chuyển cả 8 thành reject kèm note nêu rõ tình trạng nội dung.
+- `node scripts/readability/check.js` → OK (8 dòng, note ≤100 ký tự); áp lại `--target head` → edits 0, không failed; `node scripts/validate.js` → OK (chỉ cảnh báo cũ không liên quan).
