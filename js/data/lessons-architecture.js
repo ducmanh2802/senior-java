@@ -2428,6 +2428,23 @@ Editor
 ### Hai ngăn cho undo và redo
 Một ngăn không đủ: khi undo, command bị đẩy sang redoStack; khi redo, lại quay về undoStack. Mỗi lần người dùng **thực hiện một thao tác mới** (type, delete, hoặc run một command tự thêm), hệ thống xoá mọi lệnh đang chờ trong redoStack — không còn đường redo về nhánh cũ nữa, vì lịch sử đã tách nhánh. Như vậy: sau khi undo, người dùng có kiểu chữ mới — redoStack phải rỗng.
 
+~~~flow
+title: Hai ngăn undo/redo: command di chuyển giữa hai ngăn
+dir: TB
+start[Người dùng gõ/xoá] -> push[Push command vào undoStack]
+push -> xoa[Xoá redoStack: không redo về nhánh cũ]
+xoa -> done1((Kết thúc))
+undo[Bấm Undo] -> pop1[Pop undoStack]
+pop1 -> exe1[Chạy command.undo()]
+exe1 -> push2[Push vào redoStack]
+push2 -> done2((Kết thúc Undo))
+redo[Bấm Redo] -> pop2[Pop redoStack]
+pop2 -> exe2[Chạy command.execute()]
+exe2 -> push3[Push vào undoStack]
+push3 -> done3((Kết thúc Redo))
+~~~
+Lệnh mới xóa redoStack vì lịch sử đã tách nhánh.
+
 ### Gộp thao tác gõ liên tiếp
 Khi gõ {{type("he")}} rồi {{type("llo")}} và cursor đang nằm ngay sau phần text của command chèn trước đó, editor thật coi hai lần gõ là một lệnh duy nhất. Quy tắc: **command mới là một InsertCmd, lịch sử không có lệnh pending (redoStack rỗng), và vị trí cursor nằm đúng ở cuối phần text của InsertCmd trên đỉnh stack** — khi đó chỉ cần nối text của command cũ: {{top.text += s}}. Nếu người dùng đã undo (hoặc đã xoá ký tự bằng delete) trước đó, hoặc lệnh trên đỉnh là DeleteCmd, thì phải mở một command mới. Không thể gộp qua ranh giới lệnh loại khác.
 
@@ -4010,6 +4027,21 @@ Inverted index:
 
 Truy vấn "java concurrency" → giao của [D1,D2] và [D1,D2] = [D1,D2]. Không cần quét toàn bộ.
 
+~~~flow
+title: Inverted index: từ khóa → danh sách tài liệu
+dir: TB
+d1((D1: Java concurrency)) -> j[java]
+d2((D2: Concurrency in Java)) -> j
+d2 -> c[concurrency]
+d1 -> c
+d3((D3: Spring Boot)) -> s[spring]
+d3 -> b[boot]
+j -> q[Truy vấn java concurrency]
+c -> q
+q -> kq[Kết quả: D1, D2 (giao)]
+~~~
+Truy vấn tra hai danh sách và lấy giao, không quét toàn bộ.
+
 ### Analyzer pipeline
 1. Character filter (lọc ký tự, ví dụ html strip).
 2. Tokenizer (tách theo khoảng trắng/dấu câu).
@@ -4161,6 +4193,21 @@ public class Main {
 
 ### Scale và HA
 Write đi vào primary shard, sau đó replicate sang replica. Query fan-out đến tất cả shard (primary hoặc replica), gộp kết quả. Thêm node → shard phân bố lại. Replica giúp chịu lỗi node và tăng throughput đọc.
+
+~~~flow
+title: Ghi vào primary shard, replicate sang replica; truy vấn fan-out
+dir: TB
+w[Ghi document] -> p[Primary shard P0]
+p --> r1[Replica R0]
+p --> r2[Replica R1]
+q[Truy vấn] -> fan[Fan-out tới mọi shard]
+fan -> p
+fan -> r1
+fan -> r2
+p -> seg[Refresh ~1s: segment searchable]
+seg -> q
+~~~
+Write vào primary, replicate sang replica; query fan-out mọi shard, refresh ~1s mới searchable.
 
 ### Near real-time
 Sau khi index doc, nó nằm trong buffer in-memory; refresh (~1s) flush thành segment searchable. Vì vậy search thấy doc sau ~1s, không tức thời. Có thể refresh thủ công cho test.

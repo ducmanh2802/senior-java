@@ -1103,6 +1103,20 @@ Hình dung một cái xô chứa token:
 
 Ta không cần một thread chạy nền để "nạp" token. Cách chuẩn là **nạp lười (lazy refill)**: mỗi lần có request, tính xem từ lần nạp trước đã trôi qua **bao nhiêu chu kỳ trọn vẹn**, rồi cộng token tương ứng:
 
+~~~flow
+title: Token bucket lazy refill: nạp theo chu kỳ tròn
+dir: TB
+req[Request mới] -> calc[Tính chu kỳ tròn từ lastRefill]
+calc -> nap{Có chu kỳ tròn mới?}
+nap -> them[Nạp token, lastRefill += k×interval]: có
+nap -> boQua[Giữ nguyên lastRefill]: không
+them -> lay{Lấy được 1 token?}
+boQua -> lay
+lay -> xuLy[Xử lý request, tokens--]: có
+lay -> cho[Chờ hoặc từ chối]: không
+~~~
+Nạp lỗi, lấy 1 token mỗi request; xô rỗng thì chờ hoặc từ chối.
+
 ~~~java
 long periods = (now - lastRefill) / refillIntervalMs;      // số chu kỳ trọn vẹn đã qua
 if (periods > 0) {
@@ -2399,6 +2413,18 @@ Bước 3: Tắt một Pod v1. Lúc đó số Pod sẵn sàng là 4 (vẫn đủ
 
 Bước 4: Lặp lại bước 1-3 cho đến khi 4 Pod đều là v2. Số Pod sẵn sàng thấp nhất trong toàn quá trình là 3 (4 - maxUnavailable 1).
 
+~~~flow
+title: Rolling update: tạo pod mới, đợi Ready, tắt pod cũ
+dir: TB
+batdau[4 Pod v1 Ready] -> tao[Tạo 1 Pod v2 (maxSurge)]
+tao -> doi[Đợi Pod v2 Ready]
+doi -> tat[Tắt 1 Pod v1 (maxUnavailable)]
+tat -> lap{Còn Pod v1 chưa?}
+lap -> ket[4 Pod v2, kết thúc]: có
+lap -> tao: chưa
+~~~
+K8s chỉ tắt pod cũ khi pod mới Ready; sẵn sàng thấp nhất = replicas − maxUnavailable.
+
 Vai trò của mỗi tham số:
 - maxSurge > 0: cho tạo Pod mới trước khi tắt Pod cũ, nên không có khoảng thời gian thiếu Pod trong khi chờ Pod mới boot.
 - maxUnavailable = 0: không tắt Pod cũ cho đến khi Pod mới Ready, bảo vệ toàn bộ capacity, nhưng rollout chậm hơn.
@@ -2575,6 +2601,16 @@ Câu hỏi: "Tính p99 latency và error budget?" — histogram_quantile + rate,
 Prometheus thu thập số liệu theo mô hình pull (Prometheus tự đi lấy, không phải ứng dụng đẩy):
 
 Bước 1: Prometheus giữ danh sách target (ví dụ các Pod của order-service, node, cơ sở dữ liệu) qua Kubernetes service discovery hoặc file cấu hình tĩnh.
+
+~~~flow
+title: Prometheus kéo số liệu (pull) rồi truy vấn PromQL
+dir: TB
+target[Target: order-service, node, DB] -> scrape[Scrape /metrics mỗi 15s]
+scrape -> tsdb[Lưu time series metric + nhãn]
+tsdb -> query[Chạy PromQL]
+query -> ket[Kết quả: tốc độ, p99]
+~~~
+Pull theo scrape_interval, lưu time series, truy vấn bằng PromQL.
 
 Bước 2: Mỗi scrape_interval (mặc định 15 giây), Prometheus kết nối tới đường dẫn {{/metrics}} của mỗi target, lấy toàn bộ số liệu hiện tại kèm thời gian điểm và nhãn (label), ví dụ {{job="order-service"}}, {{version="v2"}}.
 
@@ -4696,6 +4732,24 @@ class AlertEvaluator {
 
 Vì sao cần fall/rise? Mạng có thể chập chờn hoặc một request lỗi thoáng qua; nếu chỉ 1 lần lỗi đã loại backend thì dễ "false positive" (báo nhầm). Ngược lại, nếu đòi quá nhiều lần mới phục hồi thì backend đã khỏe vẫn bị bỏ qua lâu.
 
+~~~flow
+title: Health check: fall → DOWN, rise → UP, round-robin bỏ qua DOWN
+dir: TB
+check[LB kiểm tra định kỳ] -> thanh{Thành công?}
+thanh -> demOk[Tăng ok, reset fail]: có
+thanh -> demFail[Tăng fail, reset ok]: không
+demOk -> len{ok >= rise?}
+len -> up[UP: nhận traffic lại]: có
+len -> check: không
+up -> round[Round-robin qua backend UP]
+demFail -> xuat{fail >= fall?}
+xuat -> down[DOWN: bỏ qua round-robin]: có
+xuat -> check: không
+down -> check
+round -> check
+~~~
+fail = DOWN sau N lỗi liên tiếp; rise = UP sau M thành công liên tiếp.
+
 ### Cơ chế từng bước
 1. **Kiểm tra định kỳ**: LB gửi health check theo {{interval}} (ví dụ 2 giây). Kết quả mỗi lần là thành công (OK) hoặc thất bại (timeout, HTTP 5xx, không kết nối được).
 2. **Đếm fall**: mỗi lần thất bại liên tiếp tăng bộ đếm lỗi và đặt lại bộ đếm thành công. Khi bộ đếm lỗi đạt **fall** (ví dụ 3) → backend chuyển **DOWN**, LB ngừng gửi traffic tới nó.
@@ -5667,6 +5721,21 @@ String render(String text, Map<String, String> values) {
 **Golden path** (con đường chuẩn, được "lát sẵn" như đường nhựa để đi dễ) hoạt động hiệu quả khi template được xử lý theo quy trình chặt, có thể kiểm tra tự động. Đi từng bước và **vì sao**:
 
 1. **Thu thập tham số**: người dùng nhập {{name}}, {{team}}, {{port}} (hoặc chọn từ form). Vì sao: tên service và team là "danh tính" sẽ đi vào DNS (hệ thống phân giải tên miền), Kubernetes object, metric và quyền sở hữu on-call (người trực xử lý sự cố).
+
+~~~flow
+title: Golden path: validate → render → quét placeholder → xuất
+dir: TB
+nhap[Nhập name/team/port] -> val{Validate tên, port, team?}
+val -> baoloi[Báo lỗi rõ trường sai]: không
+val -> render[Render template: thay placeholder]: có
+render -> scan{Còn mẫu placeholder __CHỮ_HOA__?}
+scan -> dung[Dừng, báo lỗi]: có
+scan -> xuat[Xuất TreeMap, thứ tự ổn định]: không
+baoloi -> nhap
+dung -> nhap
+~~~
+Sau render, quét lại mọi file; còn mẫu placeholder thì dừng và báo lỗi.
+
 2. **Kiểm tra (validate) trước khi sinh**: từ chối {{name}} sai định dạng, {{port}} ngoài khoảng, {{team}} rỗng. Vì sao: sửa sai ở bước đầu rẻ; nếu sinh ra repo rồi mới phát hiện, lỗi sẽ lan vào CI, deploy và phải dọn dẹp thủ công.
 3. **Chuẩn hoá giá trị**: trim khoảng trắng {{team}}, chuyển port sang số. Vì sao: dữ liệu "bẩn" (thừa space) gây khác biệt khó thấy khi so sánh hoặc tra cứu.
 4. **Render template**: duyệt từng file mẫu, thay placeholder trong **đường dẫn** và **nội dung** bằng {{String.replace}} (thay mọi lần xuất hiện, không dùng regex). Vì sao: thay bằng regex dễ hiểu nhầm ký tự đặc biệt trong giá trị; quên thay trong đường dẫn sẽ tạo thư mục/file tên {{__NAME__}}.
