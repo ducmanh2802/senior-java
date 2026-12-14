@@ -28,3 +28,8 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+
+- Verdict: 5 approve, 1 fix, 2 reject (tổng 8 dòng).
+- Fix lesson-ai-018: sửa tiêu đề và chú thích vì ở ví dụ precision tăng từ 0,50 lên 0,67 chứ không giảm.
+- Reject lesson-ai-023 và lesson-ai-024: id viết bằng dấu nháy ngược nên apply.js không tìm thấy file, báo failed khi thử áp vào bản HEAD; theo hướng dẫn của task nên đổi thành reject.
+- Đã chạy check.js cho verdict: OK. Đã thử apply vào bản HEAD ra thư mục tạm: 6 dòng approve/fix đều applied, không có failed. Đã chạy validate.js: OK — không có lỗi.
