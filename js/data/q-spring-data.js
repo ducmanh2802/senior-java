@@ -5138,7 +5138,7 @@ Hình dưới tóm tắt cách Spring chọn bean khi nhiều bean cùng kiểu.
 - Inject {{Map}} mà quên key là tên bean (không phải qualifier) ⇒ tra cứu sai key.
 
 ### Cơ chế resolution chi tiết: @Priority và fallback theo tên
-Spring 4.1+ hỗ trợ {{@Priority}} (JSR-330) trên bean definition để quyết định ưu tiên khi có nhiều candidate và không có {{@Primary}} hay {{@Qualifier}}. Giá trị số **nhỏ hơn = ưu tiên cao hơn** (nghịch với @Order). Thứ tự ưu tiên đầy đủ:
+Spring 4.1+ hỗ trợ {{@Priority}} trên class của bean để quyết định ưu tiên khi có nhiều candidate và không có {{@Primary}} hay {{@Qualifier}}. Giá trị số **nhỏ hơn = ưu tiên cao hơn** (cùng quy ước với {{@Order}}). Lưu ý: {{@Priority}} đặt trên class bean mới có tác dụng khi chọn một candidate — đặt trên method {{@Bean}} không được tính ở mức bean definition (muốn gắn thứ tự cho từng method {{@Bean}} thì dùng {{@Order}}). Thứ tự ưu tiên đầy đủ:
 1. {{@Qualifier}} tại injection point (cao nhất)
 2. {{@Primary}} trên bean definition
 3. {{@Priority}} trên bean definition (giá trị nhỏ hơn thắng)
@@ -5146,19 +5146,22 @@ Spring 4.1+ hỗ trợ {{@Priority}} (JSR-330) trên bean definition để quy�
 5. Báo lỗi {{NoUniqueBeanDefinitionException}}
 
 ~~~java
+@Priority(10)   // trên class GatewayA: ưu tiên cao hơn (giá trị nhỏ hơn thắng)
+class GatewayA implements PaymentGateway { ... }
+
+@Priority(100)  // trên class GatewayB: ưu tiên thấp hơn
+class GatewayB implements PaymentGateway { ... }
+
 @Configuration
 public class PriorityConfig {
-    @Bean @Priority(10)  // ưu tiên cao hơn mặc định
-    PaymentGateway gatewayA() { return new GatewayA(); }
-
-    @Bean @Priority(100) // ưu tiên thấp
-    PaymentGateway gatewayB() { return new GatewayB(); }
+    @Bean PaymentGateway gatewayA() { return new GatewayA(); }
+    @Bean PaymentGateway gatewayB() { return new GatewayB(); }
 }
 ~~~
 Khi inject {{PaymentGateway}} không qualifier, Spring chọn {{gatewayA}} nhờ {{@Priority(10)}}.
 
 ### Inject collection và array
-Ngoài {{List}} và {{Map}}, Spring hỗ trợ inject **array** ({{Notifier[]}}) và {{Set<Notifier>}} (từ Spring 4.3). Array/Set/List hành vi y hệt {{List}} (sắp theo {{@Order}}/{{@Priority}}). {{Set}} loại bỏ trùng lặp theo bean instance (không bao giờ trùng vì mỗi bean là singleton riêng). Collection inject **luôn** nhận tất cả bean khớp kiểu, kể cả {{@Primary}} – không bị lọc bỏ.
+Ngoài {{List}} và {{Map}}, Spring hỗ trợ inject **array** ({{Notifier[]}}) và {{Set<Notifier>}}. Array/Set/List hành vi y hệt {{List}} (sắp theo {{@Order}}/{{@Priority}}). {{Set}} loại bỏ trùng lặp theo bean instance (không bao giờ trùng vì mỗi bean là singleton riêng). Collection inject **luôn** nhận tất cả bean khớp kiểu, kể cả {{@Primary}} – không bị lọc bỏ.
 
 ### Ví dụ đời thực
 Hệ thống thanh toán tích hợp 4 cổng: VNPAY (mặc định), MoMo, ZaloPay, ShopeePay. Mỗi cổng là một implementation của {{PaymentGateway}}.
