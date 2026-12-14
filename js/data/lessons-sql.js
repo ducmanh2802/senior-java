@@ -1992,6 +1992,20 @@ Index scan là DB dùng index B-tree để tìm trực tiếp các dòng thỏa 
 
 ### Nested Loop Join
 Nested loop join là thuật toán join đơn giản nhất: với mỗi dòng outer, tìm các dòng khớp trong inner.
+
+~~~flow
+title: Planner chọn thuật toán join
+dir: TB
+j[Câu JOIN cần thực thi] -> eq{So sánh bằng dấu = ?}
+eq -> nl0[Nested Loop cho join không bằng]: không
+eq -> sz{Outer nhỏ, inner có index?}: có
+sz -> nl[Nested Loop: n × log m]: có
+sz -> so{Hai bên đã có sẵn thứ tự?}: không
+so -> mj[Merge Join: n + m]: có
+so -> hj[Hash Join: n + m, cần RAM]: không
+~~~
+Đọc từ trên xuống: join không dùng dấu bằng chỉ chạy được bằng Nested Loop; join bằng thì planner chọn theo kích thước hai bên, index và thứ tự sẵn có.
+
 - **Chi phí**: 
   - Inner **không có index** trên khóa join: **n × m** (n = dòng outer, m = dòng inner). Ví dụ: 10.000 × 10.000 = 100 triệu phép so sánh.
   - Inner **có index** (B-tree) trên khóa join: **n × log m**. Ví dụ: 100 × log₂(10.000.000) ≈ 100 × 24 ≈ 2.400 bước.
@@ -2212,6 +2226,19 @@ LIMIT 20 OFFSET 100000;   -- trang 5001, mỗi trang 20
 
 ### Keyset pagination (seek method): nhớ "mốc cuối" thay vì đếm lại
 Keyset pagination (phân trang theo khóa, còn gọi seek method) dùng **khóa của dòng cuối trang trước** làm cursor (con trỏ vị trí). Thay vì "bỏ qua 100.000 dòng", ta nói "lấy các dòng đứng sau mốc này":
+
+~~~flow
+title: Keyset pagination đi tiếp từ mốc cursor
+dir: TB
+p1[Trang đầu: ORDER BY và LIMIT 20] -> cur[Lưu khóa của dòng cuối]
+cur -> qb[Trang sau: WHERE đứng sau mốc]
+qb -> bt[(Index B-tree (created_at, id))]: nhảy đúng vị trí
+bt -> rd[Đọc tiếp 20 dòng kế tiếp]
+rd -> nxt{Còn dòng sau trang này?}
+nxt -> qb: có, dùng cursor mới
+nxt -> done((Hết dữ liệu)): không
+~~~
+Mỗi trang chỉ nhảy thẳng tới mốc bằng B-tree rồi đọc tiếp, nên trang sâu không phải duyệt lại từ đầu như OFFSET.
 
 ~~~sql
 -- Trang đầu
@@ -2471,6 +2498,19 @@ Index Scan using orders_status_idx on orders  (cost=0.42..12.44 rows=10 width=48
 - **Index Only Scan**: nếu mọi cột cần đều nằm trong index, DB trả kết quả chỉ từ index, không chạm heap.
 
 Planner thích Index Scan khi **selectivity cao** (chỉ khớp ít dòng). Nếu khớp quá nhiều dòng, Seq Scan tuần tự lại thắng vì tránh nhảy ngẫu nhiên.
+
+~~~flow
+title: Planner chọn cách quét bảng
+dir: TB
+q[Một câu SELECT trên bảng] -> idx{Có index phù hợp cột lọc?}
+idx -> sel{Selectivity cao, khớp ít dòng?}: có
+idx -> sq[Seq Scan: đọc tuần tự toàn bảng]: không
+sel -> is[Index Scan: tìm index rồi fetch heap]: có
+sel -> bm{Khớp lượng dòng ở mức trung bình?}: không
+bm -> bs[Bitmap Scan qua các page: trung gian]: có
+bm -> sq: không
+~~~
+Khớp càng ít dòng thì Index Scan càng lợi; khớp phần lớn bảng thì planner quay lại Seq Scan để tránh nhảy ngẫu nhiên.
 
 ### Bitmap Index Scan / Bitmap Heap Scan
 Khi điều kiện khớp lượng dòng *trung bình* hoặc có nhiều điều kiện trên nhiều index, PostgreSQL dùng bitmap:
@@ -5415,6 +5455,18 @@ Các chế độ lock hữu ích:
 
 **Deadlock** (kẹt chết) xảy ra khi 2+ transaction chờ nhau theo vòng tròn.
 
+~~~seq
+title: Deadlock khi hai transaction khóa ngược nhau
+actors: T1 | T2 | Database
+T1 -> Database: Khóa tài khoản A thành công
+T2 -> Database: Khóa tài khoản B thành công
+T1 -> Database: Xin khóa B, phải chờ T2
+T2 -> Database: Xin khóa A, phải chờ T1
+Database -> Database: Phát hiện chu trình, chọn victim
+Database --> T1: Abort victim, trả lỗi 40P01
+~~~
+Trong ví dụ này T1 bị chọn làm victim và phải rollback; transaction còn lại chạy tiếp, còn ứng dụng của victim phải retry toàn bộ.
+
 **Timeline ví dụ** (chuyển tiền 2 chiều cùng lúc):
 
 ~~~text
@@ -5857,6 +5909,17 @@ class TransferService {
 ### Propagation: REQUIRED, REQUIRES_NEW, NESTED
 
 **Propagation** quy định hành vi khi method {{@Transactional}} gọi method {{@Transactional}} khác.
+
+~~~flow
+title: Chọn propagation theo mức độc lập
+dir: TB
+c[Method con được gọi] -> ind{Cần commit độc lập với cha?}
+ind -> rn[REQUIRES_NEW: treo cha, mở tx mới]: có
+ind -> sp{Cần thử lỗi rồi quay lại điểm cũ?}: không
+sp -> ne[NESTED: savepoint trong tx cha]: có
+sp -> rq[REQUIRED: dùng chung tx với cha]: không
+~~~
+Audit log cần sống sót dù transaction chính rollback thì chọn REQUIRES_NEW; thử một nhánh rồi quay lại thì chọn NESTED.
 
 | Propagation | Hành vi | Dùng khi nào |
 |---|---|---|

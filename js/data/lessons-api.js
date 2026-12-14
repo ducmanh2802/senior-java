@@ -16,6 +16,19 @@
   body: `### Một HTTP message gồm hai phần
 Với HTTP/1.1, mọi request hay response đều là **text có cấu trúc**, truyền trên TCP dưới dạng byte (HTTP/2 và HTTP/3 mã hoá nhị phân nhưng giữ nguyên ý nghĩa: method, status, header, body). Phần đầu (head) gồm **request line** (hoặc status line) và các **header**, mỗi header một dòng dạng {{Tên: giá trị}}; sau đó là **một dòng trống**, rồi tới **body**. Dòng trống chính là ranh giới: mọi thứ sau nó thuộc về body, kể cả khi body rỗng.
 
+~~~flow
+title: Một HTTP message gồm những phần nào
+dir: TB
+m[Request hoặc response] -> l1[Dòng đầu: method, URI hoặc status]
+l1 -> hd[Các header: mỗi header một dòng]
+hd -> sep[Dòng trống: ranh giới duy nhất]
+sep -> bd[Body: dữ liệu nằm sau dòng trống]
+bd -> ln{Độ dài body đã biết trước?}
+ln -> cl[Content-Length: đúng số byte]: có
+ln -> ck[Transfer-Encoding: chunked]: không
+~~~
+Mọi thứ trước dòng trống là metadata để đọc đường dẫn; mọi thứ sau dòng trống đều là body, kể cả khi body rỗng.
+
 ~~~text
 POST /accounts/42/transactions HTTP/1.1
 Host: api.bank.vn
@@ -264,6 +277,20 @@ Vài quy ước giúp API dễ đoán:
 Không dùng GET cho thao tác có side effect (gửi email, trừ tiền) chỉ vì "tiện gọi bằng trình duyệt". Proxy và crawler được phép gọi lại GET; hậu quả có thể rất đắt.
 
 ### 404, 405 và những lỗi hay bị gộp
+
+~~~flow
+title: Chọn mã lỗi theo từng tầng kiểm tra
+dir: TB
+r[Request tới API] -> rt{Route có tồn tại không?}
+rt -> e404((404 Not Found)): không
+rt -> md{Method được phép trên route?}: có
+md -> e405((405 kèm header Allow)): không
+md -> va{Dữ liệu qua được validate?}: có
+va -> e422((400 cú pháp, 422 nghiệp vụ)): không
+va -> ok((Xử lý và trả 2xx)): có
+~~~
+Đi từ ngoài vào trong: sai đường dẫn là 404, sai method là 405, còn dữ liệu sai quy tắc mới tới 400 hoặc 422.
+
 - **404**: không có tài nguyên tại URI này. Nếu path khớp route nhưng thiếu dữ liệu (account 42 không tồn tại), vẫn là 404.
 - **405**: path **tồn tại**, nhưng method không được hỗ trợ. Bắt buộc kèm header {{Allow: GET, PUT}} để client biết đường sửa. Đây là điểm rất hay bị làm ẩu: trả 404 cho mọi thứ khiến client tưởng sai URL.
 - **409**: request đúng cú pháp, đúng quyền, nhưng xung đột với trạng thái hiện tại — tạo trùng số tài khoản, chuyển tiền khi tài khoản đang bị phong toả. Client có thể thử lại sau khi đổi dữ liệu.
@@ -525,6 +552,19 @@ Lỗi hay gặp: so path bằng {{startsWith}} nên {{/accounts/42x}} khớp {{/
   ],
   body: `### Vấn đề: timeout không có nghĩa là request thất bại
 Client gửi {{POST /payments}} để trừ 100.000 VND. Server đã ghi giao dịch vào database, nhưng response bị mất trên đường về (mạng mobile chập chờn, load balancer restart, client timeout sau 30 giây). Client **không biết** giao dịch đã xảy ra hay chưa. Nếu nó retry, tiền có thể bị trừ hai lần; nếu không retry, có thể khách đã trả mà đơn hàng không được ghi nhận.
+
+~~~seq
+title: Retry cùng key không trừ tiền hai lần
+actors: Client | API | Database
+Client -> API: POST /payments, key K, trừ 100.000
+API -> Database: Chưa có K, ghi trạng thái xử lý
+API -> Database: Chạy nghiệp vụ, lưu kết quả theo K
+API --> Client: Response mất trên đường về
+Client -> API: Gửi lại cùng key K và body cũ
+API -> Database: Đã có kết quả của K, dừng lại
+API --> Client: Trả nguyên status và body đã lưu
+~~~
+Client giữ nguyên một key cho mọi lần retry của cùng một thao tác; sinh key mới mỗi lần gửi thì server không nhận ra trùng.
 
 Đây là bài toán **exactly-once** kinh điển. Ở tầng mạng, ta chỉ có **at-least-once** (có thể gửi trùng) hoặc **at-most-once** (có thể mất). Cách duy nhất để đạt hiệu ứng "exactly once" là at-least-once **cộng với** server có khả năng nhận ra request trùng — chính là **idempotency key**.
 
