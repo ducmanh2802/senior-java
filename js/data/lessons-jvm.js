@@ -5280,6 +5280,20 @@ Dữ liệu dump mẫu được hard-code trong constructor (xem starter).`,
 ### 1) Vì sao static cache không bound là leak
 Static field sống theo classloader → GC root. Map static → mọi key/value reachable → không bị thu hồi dù nghiệp vụ đã xong. Heap dùng tăng dần, full GC không giải phóng, cuối cùng OOM. Đây là leak phổ biến nhất trong Java service.
 
+~~~flow
+title: Static cache không giới hạn gây memory leak
+dir: TB
+request((Request mới)) -> put[put(key, value)]
+put -> map[(Static Map)]
+map -> grow{Heap tăng?}
+grow -> fullgc[Full GC chạy]: có
+fullgc -> check{Entry reachable từ GC root?}
+check -> noreclaim[Không thu hồi được]: có
+noreclaim -> oom[OOM: Java heap space]
+grow -> continue[Tiếp tục nhận request]: không
+~~~
+Static Map là GC root nên mọi entry luôn reachable; full GC không giải phóng được bộ nhớ.
+
 ### 2) Đo để xác nhận
 - Heap dump (jmap -dump, MAT): retained size của map và đường tới GC root (static field).
 - Metric: live set sau full GC tăng đều qua các lần dọn.
@@ -5377,6 +5391,19 @@ Dùng địa chỉ {{<0x...>}} để nối các thread thành chuỗi sở hữu
 
 ### Deadlock chắc chắn cần ≥2 dump
 Một thread {{BLOCKED}} trong dump 1 có thể chỉ chờ tạm thời (critical section dài). Nếu **cùng thread** vẫn {{BLOCKED}} trên **cùng lock** trong dump 2 và dump 3 (cách nhau vài giây), đó là dấu hiệu nghi ngờ deadlock/hang chặt, chưa chắc chắn. Xác định chắc chắn bằng vẽ lock owner chain: từ thread {{BLOCKED}} đi theo lock nó đang chờ → thread nắm lock đó → thread đó đang chờ lock nào tiếp. Nếu chuỗi quay về thread bắt đầu (chu trình wait-for), đó là deadlock xác định. Không có chu trình → thread nắm lock đang xử lý dài hoặc gọi I/O đồng bộ, không phải deadlock.
+
+~~~flow
+title: Lock owner chain - phát hiện deadlock
+dir: TB
+t1[Thread A: BLOCKED] -> lock1{Chờ lock L1}
+lock1 -> t2[Thread B: nắm L1]
+t2 -> lock2{Chờ lock L2}
+lock2 -> t3[Thread C: nắm L2]
+t3 -> lock3{Chờ lock L3}
+lock3 -> t1: quay về A = deadlock
+lock3 --> t4[Thread D: nắm L3, chạy I/O]: không quay về
+~~~
+Đi theo chuỗi chờ: BLOCKED thread → lock → owner → lock tiếp... Nếu quay về thread ban đầu là deadlock.
 
 ### Ví dụ đời thực
 Hệ thống xử lý thanh toán: dump 1 có 5 thread {{BLOCKED}} chờ lock trên {{PaymentService.lock}}, dump 2 (3 giây sau) vẫn 5 thread cùng chờ cùng lock, dump 3 vẫn vậy. Lock owner là thread "reconciliation" đang {{WAITING}} trên DB connection. Nguyên nhân: reconciliation thread nắm {{PaymentService.lock}} rồi gọi DB sync bên trong synchronized block → chặn mọi thread thanh toán. Sửa: tách lock, không gọi I/O bên trong synchronized block.
@@ -5583,6 +5610,22 @@ Mỗi entry được gán thời gian hết hạn khi put: {{expireAt = nowMs + 
 Không thể dựa vào {{System.currentTimeMillis()}} trong kiểm thử tự động vì thời gian trôi qua không kiểm soát được. Lớp cache cung cấp trường {{static long nowMs}} (mặc định là {{System.currentTimeMillis()}}), kiểm thử gán {{nowMs}} theo ý muốn để mô phỏng thời gian trôi qua. Tất cả get/put/size đều dùng {{nowMs}} thay vì gọi đồng hồ hệ thống.
 
 ### Kết hợp bound và TTL
+
+~~~flow
+title: Bounded cache với LRU + TTL eviction
+dir: TB
+get[get(key)] -> expire{Entry hết hạn?}
+expire -> remove_expired[Xoá entry, trả null]: có
+expire -> hit[Trả value]: không
+put[put(key, value, weight)] -> add[Thêm entry, cập nhật expireAt]
+add -> over{Total weight > maxWeight?}
+over -> evict_lru[Đuổi LRU cho đến dưới ngưỡng]: có
+over -> done[Hoàn tất]: không
+cleanup[Dọn dẹp định kỳ] -> remove_expired
+cleanup -> evict_lru
+~~~
+Kết hợp TTL (ưu tiên dọn hết hạn) và LRU weight-based (đuổi entry ít dùng khi vượt dung lượng).
+
 - get: nếu entry hết hạn → loại bỏ, trả về null.
 - put: thêm/cập nhật entry với {{expireAt}} mới; {{removeEldestEntry}} loại entry cũ nhất (LRU) khi vượt {{capacity}}.
 - size: dọn hết hạn trước, sau đó trả về số entry còn lại.
@@ -5776,6 +5819,18 @@ Thread dump JDK 21+ (jcmd <pid> Thread.print) phân biệt rõ hai loại thread
 2. Gọi **native method** (JNI, file I/O cũ, một số system call)
 
 Khi đó, virtual thread bị "ghim" vào carrier thread hiện tại. Carrier thread đó **không thể unmount** virtual thread này để chạy virtual thread khác cho đến khi virtual thread thoát khỏi {{synchronized}}/native region.
+
+~~~flow
+title: Virtual thread pinning vào carrier thread
+dir: TB
+vt1[virtual-thread-1] -> carrier[Carrier Thread]
+vt2[virtual-thread-2] --> carrier: chờ carrier
+vt1 -> sync[synchronized block]
+sync --> carrier: PINNING - carrier bị chiếm
+group Carrier: carrier, vt1
+vt3[virtual-thread-3] --> carrier: không thể chạy
+~~~
+Virtual thread vào synchronized/native call → bị pinning → carrier thread không thể chạy virtual thread khác.
 
 ~~~text
 "virtual-thread-100" #200 daemon prio=5 os_prio=0 cpu=45.67ms elapsed=30.00s tid=... nid=0x0 (virtual thread)
@@ -6138,6 +6193,19 @@ cache.remove(k);       // null! Entry kẹt ở bucket 5 mãi mãi
 ~~~
 
 Entry kẹt đó sống mãi (miễn map còn reachable), kéo theo value và cả object graph của key. Đây là leak **không phụ dung lượng cache** — dù cache có bound, entry kẹt không bị evict vì {{removeEldestEntry}} chỉ chạy sau {{put}}, không chạy khi key mutate.
+
+~~~flow
+title: Mutable key gây leak trong HashMap
+dir: TB
+put1[put(key, value)] -> hash1[hash = hash(key.v1)]
+hash1 -> bucket1[Bucket 5]
+mutate[key.setVersion(2)] -> hash2[hash = hash(key.v2)]
+hash2 -> bucket2[Bucket 7]
+get[get(key)] -> bucket2: tìm sai bucket
+remove[remove(key)] -> bucket2: không tìm thấy
+bucket1 -> leaked[Entry kẹt bucket 5 mãi]: retained
+~~~
+Key mutate đổi hashCode → entry kẹt ở bucket cũ, get/remove tìm bucket mới → leak vĩnh viễn.
 
 **Phát hiện**: Heap dump → retained size của map lớn hơn dự kiến nhiều so với {{size()}}; histogram {{HashMap$Node}} tăng nhưng {{cache.size()}} không tăng.
 
@@ -6549,6 +6617,20 @@ Mỗi entry bắt đầu bằng dòng không thụt lề mở đầu bằng dấ
 
 Xây dựng đồ thị: nút là thread; có cạnh từ thread T đến thread O khi **T đang chờ lock L và O đang giữ L**. Mỗi thread chỉ chờ tối đa một khoá nên mỗi nút có **ít nhất một cạnh đi ra** — để tìm chu kỳ, hãy đi theo con trỏ và xem có quay về nút cũ không.
 
+~~~flow
+title: Đồ thị chờ thread-lock-owner tìm deadlock
+dir: TB
+t1[Thread A] -> lock1{Chờ L1}
+lock1 -> t2[Thread B: nắm L1]
+t2 -> lock2{Chờ L2}
+lock2 -> t3[Thread C: nắm L2]
+t3 -> lock3{Chờ L3}
+lock3 -> t1: chu trình A→B→C→A = deadlock
+lock3 --> t4[Thread D: nắm L3, RUNNABLE I/O]: không chu trình
+t4 --> io[I/O chậm]: holder busy, không deadlock
+~~~
+Mỗi thread chỉ chờ 1 lock → đi theo cạnh cho đến khi quay về nút cũ (deadlock) hoặc gặp holder RUNNABLE I/O (giữ lock xuyên I/O).
+
 Ví dụ hai thread chuyển tiền ngược chiều:
 
 ~~~java
@@ -6908,6 +6990,22 @@ Ví dụ mô phỏng (số ước tính, tính đến byte):
 | 5 | 1.000 | 5.000 | 2.000.000 |
 
 Tổng byte tăng tuyến tính theo số đợt — đây là hình ảnh điển hình của live set đang rò rỉ. Trong code thực tế bạn có thể dùng JOL ({{GraphLayout}}) hoặc Caffeine {{estimatedSize()}} để ước tính; trong bài tập dưới, trọng lượng byte được truyền tay để kết quả xác định và kiểm thử được.
+
+~~~flow
+title: Unbounded vs Bounded cache - live set so sánh
+dir: LR
+unbounded[Unbounded Cache] -> grow1[Batch 1: +1K entry, +400KB]
+grow1 -> grow2[Batch 2: +1K entry, +800KB]
+grow2 -> grow3[Batch 3: +1K entry, +1.2MB]
+grow3 -> grow4[Batch N: tuyến tính, không dừng]
+grow4 -> oom[OOM]
+bounded[Bounded Cache (maxWeight + LRU)] -> put1[Put + LRU eviction]
+put1 -> stable1[Size đi ngang dưới ngưỡng]
+stable1 -> put2[Put tiếp]
+put2 -> stable2[Evict cũ, giữ mới]
+stable2 -> steady[Ổn định, không OOM]
+~~~
+Unbounded cache: live set tăng tuyến tính → OOM. Bounded cache: eviction LRU giữ live set đi ngang ở ngưỡng.
 
 ### 3) Live set sau GC là bằng chứng
 
@@ -8311,6 +8409,20 @@ class ThreadDumpAnalyzer {
 Biến {{static}} là **GC root**: gốc mà GC bắt đầu duyệt để tìm object còn sống. Mọi object mà static field trỏ tới (qua HashMap, qua entry, qua value) đều được coi là còn sống, GC không bao giờ thu hồi, cho dù nghiệp vụ đã dùng xong.
 
 Hãy hình dung static Map như một tủ lưu vật chung của toà nhà: ai cũng có thể bỏ đồ vào, không ai được phép dọn, nên tủ lấp đầy theo thời gian.
+
+~~~flow
+title: Static Map là GC root gây memory leak
+dir: TB
+gcroot[GC Root: static field] -> map[Static Map]
+map -> entry1[Entry 1: session-1]
+map -> entry2[Entry 2: session-2]
+map -> entryN[Entry N: session-N...]
+entry1 -> val1[UserSession object]
+entryN -> valN[UserSession object]
+gcroot --> map: full GC không xoá được
+map -> oom[Heap đầy → OOM]
+~~~
+Static field là GC root → Map và mọi entry/value đều reachable → GC không bao giờ thu hồi → leak.
 
 Ví dụ cache phiên đăng nhập:
 
