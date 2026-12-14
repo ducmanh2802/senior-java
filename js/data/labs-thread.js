@@ -11823,7 +11823,313 @@ public void pay(long orderId) {
     'Đề xuất sửa: không giữ synchronized qua transaction; chọn DB lock là nguồn chân lý duy nhất (đa pod); hoặc thứ tự tài nguyên toàn cục + timeout.'
   ],
   tags: ['deadlock', 'cross-resource', 'jstack', 'postgres', 'lock', 'transaction', 'monitor']
+},
+{
+  id: 'lab-thread-063',
+  category: 'thread',
+  title: 'CompletableFuture.get() trên thread web làm cạn kiệt Tomcat thread pool',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **Order API** (Spring Boot 3.4, Java 21) gọi dịch vụ định giá bên dưới để tính tổng đơn. Dev viết {{OrderController.getPrice()}} gọi {{pricingClient.fetchAsync()}} trả về {{CompletableFuture<Price>}}, rồi gọi {{.get()}} trên thread xử lý request Tomcat để chờ kết quả trước khi trả về khách hàng.
+
+**Triệu chứng:** Lúc cao điểm, khách hàng thấy lỗi 503 / connection refused, p99 tăng từ 200ms lên >10s. CPU thấp (~20%), không có exception rõ ràng. Actuator: Tomcat thread pool active=200/200, queue đang tăng. Restart là hết nhưng peak lại tái diễn.
+
+**Dữ liệu:** Thread dump lúc 14:02:10 và log truy cập.`,
+  artifacts: [
+    {
+      name: 'jstack-order-tomcat.txt',
+      lang: 'text',
+      content: `2026-11-10 14:02:10
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS mixed mode, sharing):
+
+"http-nio-8080-exec-45" #78 daemon prio=5 os_prio=0 cpu=12.40ms elapsed=120.10s tid=0x00007f3c8c1a1000 nid=78 waiting on condition  [0x00007f3c3d7f6000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078c123400> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.5/CompletableFuture.java:1898)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.5/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.5/ForkJoinPool.java:3725)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.5/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.5/CompletableFuture.java:2106)
+        at vn.pay.order.OrderController.getPrice(OrderController.java:42)
+        at org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter.invokeHandlerMethod(RequestMappingHandlerAdapter.java:930)
+        at org.apache.catalina.core.StandardEngineValve.invoke(StandardEngineValve.java:74)
+        at org.apache.catalina.connector.CoyoteAdapter.service(CoyoteAdapter.java:344)
+        at org.apache.coyote.http11.Http11Processor.service(Http11Processor.java:407)
+        at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1759)
+        at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.run(NioEndpoint.java:1715)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:1190)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1596)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+
+"http-nio-8080-exec-46" #79 daemon prio=5 os_prio=0 cpu=11.90ms elapsed=120.08s tid=0x00007f3c8c1a2000 nid=79 waiting on condition  [0x00007f3c3d8f7000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078c123520> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.5/CompletableFuture.java:1898)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.5/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.5/ForkJoinPool.java:3725)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.5/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.5/CompletableFuture.java:2106)
+        at vn.pay.order.OrderController.getPrice(OrderController.java:42)
+
+"http-nio-8080-exec-47" #80 daemon prio=5 os_prio=0 cpu=11.50ms elapsed=120.05s tid=0x00007f3c8c1a3000 nid=80 waiting on condition  [0x00007f3c3d9f8000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078c123640> (a java.util.concurrent.CompletableFuture$Signaller)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.CompletableFuture$Signaller.block(java.base@21.0.5/CompletableFuture.java:1898)
+        at java.util.concurrent.ForkJoinPool.unmanagedBlock(java.base@21.0.5/ForkJoinPool.java:3780)
+        at java.util.concurrent.ForkJoinPool.managedBlock(java.base@21.0.5/ForkJoinPool.java:3725)
+        at java.util.concurrent.CompletableFuture.waitingGet(java.base@21.0.5/CompletableFuture.java:1932)
+        at java.util.concurrent.CompletableFuture.get(java.base@21.0.5/CompletableFuture.java:2106)
+        at vn.pay.order.OrderController.getPrice(OrderController.java:42)
+
+"ForkJoinPool.commonPool-worker-2" #55 daemon prio=5 os_prio=0 cpu=912.04ms elapsed=120.20s tid=0x00007f3c8c1b1000 nid=55 runnable  [0x00007f3c3da19000]
+   java.lang.Thread.State: RUNNABLE
+        at sun.nio.ch.Net.poll(java.base@21.0.5/Native Method)
+        at sun.nio.ch.NioSocketImpl.timedRead(java.base@21.0.5/NioSocketImpl.java:280)
+        at vn.pay.pricing.PricingClient.fetch(PricingClient.java:30)
+        at vn.pay.pricing.PricingClient.lambda$fetchAsync$0(PricingClient.java:22)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.run(java.base@21.0.5/CompletableFuture.java:1768)
+        at java.util.concurrent.CompletableFuture$AsyncSupply.exec(java.base@21.0.5/CompletableFuture.java:1760)
+        at java.util.concurrent.ForkJoinTask.doExec(java.base@21.0.5/ForkJoinTask.java:373)
+        at java.util.concurrent.ForkJoinPool$WorkQueue.topLevelExec(java.base@21.0.5/ForkJoinPool.java:1312)
+        at java.util.concurrent.ForkJoinPool.scan(java.base@21.0.5/ForkJoinPool.java:1843)
+        at java.util.concurrent.ForkJoinPool.runWorker(java.base@21.0.5/ForkJoinPool.java:1808)
+        at java.util.concurrent.ForkJoinWorkerThread.run(java.base@21.0.5/ForkJoinWorkerThread.java:188)`
+    },
+    {
+      name: 'order-access.log',
+      lang: 'text',
+      content: `2026-11-10 14:01:50.123 [http-nio-8080-exec-40] INFO  vn.pay.order.OrderController - request id=ORD-1001 /price started product=ABC-123
+2026-11-10 14:02:08.450 [scheduling-1] WARN  vn.pay.order.ops.TomcatPoolReporter - tomcat threads busy: active=200/200, pendingConnections=63`
+    }
+  ],
+  questions: [
+    'Vì sao thread pool Tomcat bị cạn kiệt (active=200/200) trong khi CPU thấp và không có exception rõ ràng?',
+    'Tại sao gọi {{.get()}} trên thread web để chờ CompletableFuture là nguyên nhân dẫn đến 503/connection refused?',
+    'Sửa thế nào để request web không bị treo chờ async, và xử lý trường hợp dịch vụ dưới định giá chậm hoặc lỗi?'
+  ],
+  hints: [
+    'CompletableFuture.get() không có timeout sẽ block vô thời hạn thread gọi nó cho đến khi future hoàn tất.',
+    'Thread Tomcat gọi .get() thì NGỪNG xử lý request mới; 200 thread đều .get() thì pool cạn kiệt, request mới xếp hàng chờ rồi bị từ chối/timeout (client thấy 503/connection refused qua gateway/proxy).',
+    'Không nên block thread web để chờ async; hãy trả về CompletableFuture từ controller hoặc dùng .get(timeout, unit) với fallback.'
+  ],
+  answer: `**Tóm tắt:** Lỗi không phải CPU hay DB. {{OrderController.getPrice()}} gọi {{CompletableFuture.get()}} trên thread xử lý request Tomcat, block thread đó cho đến khi dịch vụ định giá trả về. Khi peak, toàn bộ 200 thread Tomcat đều đang WAITING (parking) tại {{CompletableFuture.get}} (qua {{CompletableFuture$Signaller}}); pool cạn kiệt, request mới xếp hàng chờ accept rồi bị từ chối/timeout (client/gateway phía trước thấy 503 hoặc connection refused). Sửa gốc là **không block thread web để chờ async**: trả về {{CompletableFuture}} từ controller, dùng {{.orTimeout()}} + {{handle()}} fallback, và cho async task chạy trên executor riêng.
+
+### Nguyên nhân gốc
+
+Trong {{OrderController}}:
+
+~~~java
+// OrderController.java — phiên bản lỗi
+@GetMapping("/price")
+public PriceResponse getPrice(@RequestParam String productId) {
+    CompletableFuture<Price> future = pricingClient.fetchAsync(productId); // chạy trên commonPool/executor
+    Price price = future.get(); // <-- BLOCK thread Tomcat vô thời hạn
+    return new PriceResponse(price);
+}
+~~~
+
+{{CompletableFuture.get()}} không có timeout sẽ block thread gọi cho đến khi future hoàn tất hoặc khi future bị exception. Thread Tomcat phụng vụ request hiện tại bị treo; không thể nhận request mới. Khi tất cả 200 thread Tomcat đều block trên {{.get()}}, pool cạn kiệt: request mới phải xếp hàng chờ có thread rảnh (hàng đợi accept/backlog của Tomcat), và khi hàng đợi đầy hoặc gateway/proxy phía trước hết kiên nhẫn chờ thì kết nối bị từ chối/timeout — client thấy 503/connection refused chứ không phải Tomcat tự trả 503. CPU thấp vì thread đang chờ, không tính toán. Dịch vụ định giá chậm (hoặc bị treo) làm mọi request cùng block, lan tỏa toàn bộ service.
+
+### Dẫn chứng
+
+- 3 thread {{http-nio-8080-exec-45/46/47}} WAITING (parking) tại {{jdk.internal.misc.Unsafe.park}} ← {{LockSupport.park}} ← {{CompletableFuture$Signaller.block}} ← {{ForkJoinPool.managedBlock}} ← {{CompletableFuture.waitingGet}} ← {{CompletableFuture.get}} ← {{OrderController.getPrice}} (mỗi thread chờ trên một {{Signaller}} riêng).
+- Thread {{ForkJoinPool.commonPool-worker-2}} RUNNABLE trong socket read đến dịch vụ định giá (chậm), nên future chưa xong → thread Tomcat tiếp tục chờ.
+- Log/metric: {{active=200/200, pendingConnections=63}}; các request đang chờ nên chưa có exception nào xuất hiện.
+
+### Cách sửa
+
+**Ngắn hạn:** thêm timeout cho {{.get()}} hoặc tốt hơn là không block thread web.
+
+**Dài hạn:**
+
+~~~java
+// OrderController.java — phiên bản sửa
+@GetMapping("/price")
+public CompletableFuture<PriceResponse> getPrice(@RequestParam String productId) {
+    return orderService.getPrice(productId); // trả về CompletableFuture, thread Tomcat không bị treo
 }
 
+// OrderService.java
+public CompletableFuture<PriceResponse> getPrice(String productId) {
+    return pricingClient.fetchAsync(productId)       // CompletableFuture trên executor riêng
+        .orTimeout(2, java.util.concurrent.TimeUnit.SECONDS) // timeout nếu đối tác chậm
+        .handle((price, ex) -> {
+            if (ex != null) {
+                return PriceResponse.fallback(productId); // fallback khi timeout/lỗi
+            }
+            return new PriceResponse(price);
+        });
+}
+~~~
 
+- Trả về {{CompletableFuture}} từ controller (Spring MVC hỗ trợ xử lý không đồng bộ); thread Tomcat giải phóng ngay, không chờ async.
+- Dùng {{.orTimeout()}} để không chờ vô thời hạn, và {{handle()}} để trả fallback khi timeout hoặc lỗi.
+- {{pricingClient.fetchAsync()}} nên chạy trên executor riêng có bound (không dùng commonPool cho I/O).
+
+### Phòng ngừa
+
+- Quy tắc: **không bao giờ** gọi {{.get()}}/{{.join()}} không timeout trên thread xử lý request web; trả về {{CompletableFuture}} hoặc dùng {{.get(timeout, unit)}} với fallback.
+- Giám sát Tomcat thread pool active/queue; alert khi active gần max.
+- Test tải peak với dịch vụ dưới bị delay (WireMock) trong CI.
+- Review code: grep {{.get()}} và {{.join()}} trong class Controller/Service xử lý request web.`,
+  rubric: [
+    'Nhận diện Tomcat thread pool cạn kiệt do .get() block thread web; trích jstack thread WAITING (parking) tại CompletableFuture.get/waitingGet qua CompletableFuture$Signaller.',
+    'Giải thích CompletableFuture.get() block thread gọi vô thời hạn; khi hết thread Tomcat thì request mới xếp hàng chờ accept rồi bị từ chối/timeout (gateway/client thấy 503), CPU thấp.',
+    'Đề xuất sửa: trả về CompletableFuture từ controller, dùng orTimeout + handle fallback, async task trên executor riêng.',
+    'Nêu phòng ngừa: quy tắc không block thread web, timeout, giám sát pool, review code .get()/.join().'
+  ],
+  tags: ['completablefuture', 'tomcat', 'thread-starvation', 'blocking-get', 'async']
+},
+{
+  id: 'lab-thread-064',
+  category: 'thread',
+  title: 'ReentrantLock không unlock trong finally khiến lock bị giữ mãi',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **Catalog** dùng {{ReentrantLock}} để bảo vệ bộ nhớ đệm trong cùng (in-memory cache) khi nhiều thread cập nhật giá sản phẩm đồng thời. Dev khóa lock ở đầu method nhưng chỉ gọi {{unlock()}} trong đường đi thành công; khi có exception (ví dụ phân tích giá lỗi), lock không được giải phóng.
+
+**Triệu chứng:** Sau vài giờ vận hành, API /catalog treo hoàn toàn. jstack cho thấy hàng trăm thread WAITING (parking) tại {{ReentrantLock.lock}} chờ cùng một khoá (AQS queue); thread giữ lock đầu tiên đã rời khỏi {{CacheService.get()}} sau exception nên không còn nằm trong critical section. CPU thấp, không deadlock theo detector JVM.
+
+**Dữ liệu:** Thread dump và log exception.`,
+  artifacts: [
+    {
+      name: 'jstack-catalog-lock.txt',
+      lang: 'text',
+      content: `2026-11-12 09:15:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.5+11-LTS mixed mode, sharing):
+
+"http-nio-8080-exec-102" #162 daemon prio=5 os_prio=0 cpu=3.20ms elapsed=300.10s tid=0x00007f3c8c1b1000 nid=162 waiting on condition  [0x00007f3c3e0f9000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078d45a600> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.parkAndCheckInterrupt(java.base@21.0.5/AbstractQueuedSynchronizer.java:2264)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireQueued(java.base@21.0.5/AbstractQueuedSynchronizer.java:2440)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@21.0.5/AbstractQueuedSynchronizer.java:2705)
+        at java.util.concurrent.locks.ReentrantLock.lock(java.base@21.0.5/ReentrantLock.java:325)
+        at vn.pay.catalog.CacheService.get(CacheService.java:31)
+        at vn.pay.catalog.ProductCatalog.getPrice(ProductCatalog.java:19)
+        at vn.pay.catalog.CatalogController.getPrice(CatalogController.java:33)
+        at org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter.invokeHandlerMethod(RequestMappingHandlerAdapter.java:930)
+        at org.apache.catalina.core.StandardEngineValve.invoke(StandardEngineValve.java:74)
+        at org.apache.coyote.http11.Http11Processor.service(Http11Processor.java:407)
+        at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1759)
+        at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.run(NioEndpoint.java:1715)
+        at org.apache.tomcat.util.threads.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:1190)
+        at java.lang.Thread.runWith(java.base@21.0.5/Thread.java:1596)
+        at java.lang.Thread.run(java.base@21.0.5/Thread.java:1583)
+
+"http-nio-8080-exec-103" #163 daemon prio=5 os_prio=0 cpu=3.10ms elapsed=300.08s tid=0x00007f3c8c1b2000 nid=163 waiting on condition  [0x00007f3c3e1fa000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078d45a600> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.parkAndCheckInterrupt(java.base@21.0.5/AbstractQueuedSynchronizer.java:2264)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireQueued(java.base@21.0.5/AbstractQueuedSynchronizer.java:2440)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@21.0.5/AbstractQueuedSynchronizer.java:2705)
+        at java.util.concurrent.locks.ReentrantLock.lock(java.base@21.0.5/ReentrantLock.java:325)
+        at vn.pay.catalog.CacheService.get(CacheService.java:31)
+        at vn.pay.catalog.ProductCatalog.getPrice(ProductCatalog.java:19)
+        at vn.pay.catalog.CatalogController.getPrice(CatalogController.java:33)
+
+"http-nio-8080-exec-104" #164 daemon prio=5 os_prio=0 cpu=3.05ms elapsed=300.05s tid=0x00007f3c8c1b3000 nid=164 waiting on condition  [0x00007f3c3e2fb000]
+   java.lang.Thread.State: WAITING (parking)
+        at jdk.internal.misc.Unsafe.park(java.base@21.0.5/Native Method)
+        - parking to wait for  <0x000000078d45a600> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+        at java.util.concurrent.locks.LockSupport.park(java.base@21.0.5/LockSupport.java:371)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.parkAndCheckInterrupt(java.base@21.0.5/AbstractQueuedSynchronizer.java:2264)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireQueued(java.base@21.0.5/AbstractQueuedSynchronizer.java:2440)
+        at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@21.0.5/AbstractQueuedSynchronizer.java:2705)
+        at java.util.concurrent.locks.ReentrantLock.lock(java.base@21.0.5/ReentrantLock.java:325)
+        at vn.pay.catalog.CacheService.get(CacheService.java:31)
+        at vn.pay.catalog.ProductCatalog.getPrice(ProductCatalog.java:19)
+        at vn.pay.catalog.CatalogController.getPrice(CatalogController.java:33)
+
+... (hơn 190 thread WAITING (parking) tương tự tại ReentrantLock.lock, cùng chờ khoá <0x000000078d45a600>)
+
+Lưu ý: thread http-nio-8080-exec-05 giữ lock đầu tiên đã ném NumberFormatException và rời khỏi CacheService.get (thread Tomcat được trả về pool, không còn nằm trong critical section để gọi unlock), nên lock không bao giờ được giải phóng cho các thread khác.`,
+    },
+    {
+      name: 'catalog-exception.log',
+      lang: 'text',
+      content: `2026-11-12 09:14:45.112 [http-nio-8080-exec-05] ERROR vn.pay.catalog.CacheService - lỗi phân tích giá: java.lang.NumberFormatException: For input string: "abc"
+        at vn.pay.catalog.CacheService.get(CacheService.java:35)
+2026-11-12 09:15:30.001 [scheduling-1] WARN  vn.pay.catalog.ops.CatalogWatchdog - /catalog chờ > 30s, thread pool active=200/200`
+    }
+  ],
+  questions: [
+    'Vì sao hàng trăm thread WAITING (parking) tại ReentrantLock.lock nhưng JVM deadlock detector không báo deadlock?',
+    'Tại sao lock bị giữ mãi sau khi có exception, và sao synchronized không gặp vấn đề này?',
+    'Sửa thế nào để lock luôn được giải phóng, kể cả khi có exception?'
+  ],
+  hints: [
+    'ReentrantLock không tự giải phóng khi thread kết thúc hoặc ném exception; phải gọi unlock() trong finally.',
+    'synchronized tự giải phóng monitor khi thread rời khối (dù có exception), nên không bị giữ mãi.',
+    'Luôn viết khóa lock rồi khối try/finally gọi unlock để đảm bảo giải phóng dù có exception.'
+  ],
+  answer: `**Tóm tắt:** {{ReentrantLock}} được khóa ở đầu method nhưng không gọi {{unlock()}} trong {{finally}}. Khi có exception (ví dụ {{NumberFormatException}} phân tích giá), đoạn sau lock không chạy nên lock bị giữ mãi. Các thread khác gọi {{lock.lock()}} thì WAITING (parking) vô thời hạn trên cùng một AQS queue ({{BLOCKED}} là trạng thái chờ intrinsic monitor của {{synchronized}}, không phải của {{ReentrantLock}}). Không giống {{synchronized}} (tự giải phóng khi thread thoát khối), {{ReentrantLock}} phải tự unlock. Sửa bằng cách luôn gọi unlock trong finally.
+
+### Nguyên nhân gốc
+
+Trong {{CacheService}}:
+
+~~~java
+// CacheService.java — phiên bản lỗi
+public Price get(String key) {
+    lock.lock();                                   // khóa lock
+    Price price;
+    try {
+        price = cache.get(key);                     // có thể ném exception
+    } catch (Exception ex) {
+        throw new CacheException("lỗi đọc cache", ex);
+    }
+    lock.unlock();                                  // chỉ chạy khi không có exception; exception ở trên nhảy thẳng ra ngoài
+    return price;
+}
+~~~
+
+Khi {{cache.get(key)}} ném exception, khối {{catch}} ném lại {{CacheException}} ra ngoài method và lệnh {{lock.unlock()}} ở dưới không bao giờ chạy. Lock giữ nguyên, và vì đây là {{ReentrantLock}} (JVM không tự giải phóng khi thread giữ lock rời khỏi method hay kết thúc), lock bị giữ mãi. Các thread sau gọi {{lock.lock()}} xếp vào AQS queue và WAITING (parking) mãi — trạng thái này khác {{BLOCKED}} ("waiting for monitor entry") của {{synchronized}}. CPU thấp vì thread đang chờ, không tính toán. JVM deadlock detector không báo deadlock vì không có chu trình chờ: không thread nào đang giữ khoá này lại đồng thời chờ một khoá khác (thread giữ lock đầu tiên đã rời khỏi method); đây là lock rò rỉ (lock leak), không phải deadlock.
+
+### Dẫn chứng
+
+- Hàng trăm thread {{http-nio-8080-exec-102/103/104...}} WAITING (parking) cùng chờ khoá {{<0x000000078d45a600>}} ({{ReentrantLock$NonfairSync}}): {{jdk.internal.misc.Unsafe.park}} ← {{LockSupport.park}} ← {{AbstractQueuedSynchronizer.acquire}} ← {{ReentrantLock.lock}} ← {{CacheService.get}}.
+- Thread giữ lock đầu tiên ({{http-nio-8080-exec-05}}) đã ném {{NumberFormatException}} và rời khỏi {{CacheService.get}} (được trả về pool), nên không còn thread nào đang chạy trong critical section để gọi {{unlock()}}.
+- Log: exception phân tích giá lúc 09:14:45, sau đó thread pool active=200/200 và request chờ >30s.
+
+### Cách sửa
+
+~~~java
+// CacheService.java — phiên bản sửa
+public Price get(String key) {
+    lock.lock();
+    try {
+        return cache.get(key);
+    } finally {
+        lock.unlock();                              // LUÔN giải phóng, dù có exception
+    }
+}
+~~~
+
+- Luôn đặt {{lock.unlock()}} trong {{finally}} để đảm bảo chạy dù có exception.
+- Hoặc dùng helper đóng gói lock (giống try-with-resources) để tránh quên unlock.
+- Nếu có thể, ưu tiên {{synchronized}} hoặc {{ConcurrentHashMap}} thay cho {{ReentrantLock}} thủ công.
+
+### Phòng ngừa
+
+- Quy tắc: {{lock.lock()}} phải luôn đi kèm {{unlock()}} trong {{finally}} cùng phương thức.
+- Review code: grep {{lock.lock()}} không kèm {{finally}}/{{unlock()}}.
+- Ưu tiên các lớp đồng bộ hóa cao cấp ({{ConcurrentHashMap}}, {{Atomic*}}) và {{synchronized}} khi đủ, hạn chế dùng {{ReentrantLock}} thủ công.
+- Test tải kéo dài (soak test) để phát hiện lock rò rỉ sau vài giờ vận hành.`,
+  rubric: [
+    'Nhận diện ReentrantLock không unlock khi có exception (không có finally), khác synchronized tự giải phóng.',
+    'Trích jstack: nhiều thread WAITING (parking) tại ReentrantLock.lock cùng chờ một khoá NonfairSync; thread giữ lock đầu tiên đã rời khỏi CacheService.get sau exception.',
+    'Đề xuất sửa: khóa lock rồi khối try/finally gọi unlock, hoặc helper try-with-resources.',
+    'Nêu phòng ngừa: quy tắc unlock trong finally, review code, ưu tiên synchronized/ConcurrentHashMap, test soak.'
+  ],
+  tags: ['reentrantlock', 'concurrency', 'lock-leak', 'waiting-parking', 'finally']
+}
 );
