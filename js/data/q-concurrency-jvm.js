@@ -11692,15 +11692,16 @@ Recommendation service fan-out 6 service. Bản CF trên commonPool: một servi
   topic: 'concurrency',
   level: 'lead',
   q: '{{anyOf}} khác {{allOf}} thế nào, kể cả khi nhánh hoàn tất đầu tiên bị lỗi? Dùng {{anyOf}} đua nhiều nguồn lấy kết quả đầu tiên (failover, nhiều replica) có những bẫy gì?',
-  a: `**Tóm tắt:** {{allOf}} hoàn tất khi TẤT CẢ future xong (lỗi nếu bất kỳ cái nào lỗi); {{anyOf}} hoàn tất khi BẤT KỲ future nào hoàn tất ĐẦU TIÊN — kể cả khi cái đó hoàn tất LỖI. Vì vậy anyOf có thể trả về một exception làm "kết quả", và các nhánh khác vẫn chạy (không tự huỷ). Dùng anyOf để đua nhiều nguồn (replica, nhà cung cấp dự phòng) lấy cái nhanh nhất; nhưng phải tự xử lý: nếu nhánh đầu tiên lỗi thì loại nó và chờ nhánh kế tiếp, đặt timeout, và huỷ các nhánh thua.
+  a: `
+**Tóm tắt:** {{allOf}} hoàn tất khi TẤT Cả future xong (lỗi nếu bất kỳ cái nào lỗi); {{anyOf}} hoàn tất khi BẤT KỜ — kể cả khi nhánh đầu tiên hoàn tất LỖI, và kết quả của anyOf là exception (join ném CompletionException). Dùng anyOf để đua nhiều nguồn (replica, nhà cung cấp dự phòng) lấy cái nhanh nhất; nhưng phải tự xử lý: nếu nhánh đầu tiên lỗi thì loại nó và đua lại phần còn lại, đặt timeout, và huỷ các nhánh thua.
 
 ### anyOf hoạt động thế nào
 ~~~text
 f1 (200 ms)   f2 (500 ms)   f3 (lỗi ở 100 ms)
-anyOf -> hoàn tất ngay khi f3 lỗi (100 ms), giá trị = exception của f3
+anyOf -> hoàn tất ngay khi f3 lỗi (100 ms), kết quả = exceptional completion
 ~~~
-- anyOf trả về {{CompletableFuture<Object>}} (kiểu chung), giá trị là kết quả của nhánh đầu tiên hoàn tất.
-- Nếu nhánh đầu tiên hoàn tất lỗi, anyOf vẫn hoàn tất "thành công" với giá trị là exception đó (không ném) → caller phải kiểm tra.
+- anyOf trả về {{CompletableFuture<Object>}} (kiểu chung); giá trị là kết quả của nhánh đầu tiên hoàn tất.
+- Nếu nhánh đầu tiên hoàn tất LỖI, anyOf vẫn "hoàn tất" nhưng kết quả là exception (exceptional completion) → join() ném CompletionException; không phải giá trị data.
 - Các nhánh khác KHÔNG bị huỷ; chúng vẫn chạy tới khi xong hoặc timeout.
 
 ### Đua nhiều nguồn lấy kết quả đầu tiên THÀNH CÔNG
@@ -11708,46 +11709,50 @@ anyOf -> hoàn tất ngay khi f3 lỗi (100 ms), giá trị = exception của f3
 static <T> T firstSuccess(List<CompletableFuture<T>> futures) {
     List<CompletableFuture<T>> pending = new ArrayList<>(futures);
     while (!pending.isEmpty()) {
+        pending.removeIf(CompletableFuture::isCompletedExceptionally);
+        if (pending.isEmpty()) break;
         CompletableFuture<Object> race =
                 CompletableFuture.anyOf(pending.toArray(new CompletableFuture[0]));
-        Object r = race.join();                       // nhánh đầu tiên hoàn tất
-        if (r instanceof Throwable) {                 // nhánh đó lỗi -> loại, thử tiếp
-            pending.removeIf(CompletableFuture::isCompletedExceptionally);
-            continue;
+        Object r;
+        try {
+            r = race.join();               // nhánh đầu tiên hoàn tất
+        } catch (CompletionException e) {
+            continue;                     // nhánh đầu tiên lỗi -> loại nhánh đó, đua tiếp phần còn lại
         }
         @SuppressWarnings("unchecked") T v = (T) r;
-        pending.forEach(f -> f.cancel(true));         // huỷ các nhánh thua (cố gắng)
+        pending.forEach(f -> f.cancel(true));  // huỷ các nhánh thua (cố gắng dừng)
         return v;
     }
     throw new RuntimeException("mọi nguồn đều lỗi");
 }
 ~~~
 - Mỗi vòng loại các future đã hoàn tất lỗi rồi đua lại phần còn lại.
-- {{cancel(true)}} chỉ cố gắng dừng; nhánh thua có thể vẫn chạy tới khi I/O xong (xem mục bẫy).
+- Khi một nhánh đầu tiên hoàn tất thành công, huỷ các nhánh còn lại (cancel(true) chỉ cố gắng dừng I/O đang chặn).
+- Nếu tất cả nhánh đều lỗi → ném RuntimeException; caller catch và xử lý theo nghiệp vụ.
 
 ### Bảng anyOf so với allOf
 | | {{allOf}} | {{anyOf}} |
 |---|---|---|
 | Hoàn tất khi | tất cả xong | một cái xong đầu tiên |
-| Nhánh lỗi | allOf lỗi | anyOf vẫn hoàn tất (giá trị = exception) |
+| Nhánh lỗi | allOf lỗi | anyOf hoàn tất exceptional (join ném CompletionException) |
 | Trả về | CF<Void> | CF<Object> |
 | Huỷ nhánh khác | không | không (phải tự huỷ) |
 | Dùng khi | tổng hợp mọi nhánh | đua tốc độ, failover, first-success |
 
 ### Bẫy thực tế
-- anyOf trả exception làm giá trị → quên kiểm tra {{instanceof Throwable}} → coi lỗi là dữ liệu.
-- Không huỷ nhánh thua → tốn tài nguyên, có thể ghi dữ liệu sau khi request đã trả.
-- anyOf với nhiều nhánh cùng lỗi → vẫn hoàn tất với một exception, không biết cái nào; muốn biết hết phải dùng allOf + handle.
+- Nhầm lẫn với hiểu "anyOf trả exception làm giá trị": thực tế nếu nhánh đầu tiên lỗi thì anyOf hoàn tất exceptional, join() ném; code cũ (kiểm instanceof Throwable trên kết quả join()) thì nhánh lỗi không bao giờ được xử lý.
+- Quên huỷ nhánh thua → tốn tài nguyên, có thể ghi dữ liệu sau khi request đã trả.
+- anyOf với nhiều nhánh cùng lỗi → vẫn hoàn tất exceptional, không biết cái nào; muốn biết hết phải dùng allOf + handle.
 - Không đặt timeout → nếu mọi nhánh treo, anyOf treo theo.
 - {{cancel(true)}} không dừng được I/O đang chặn → nhánh thua vẫn chiếm connection tới khi socket timeout.
 
 ### Ví dụ đời thực
-Đọc giá từ 3 nguồn (primary, replica1, replica2). Trước: gọi tuần tự primary → replica1 → replica2 khi lỗi; p99 900 ms. Sau: anyOf 3 nguồn, lấy cái nhanh nhất, huỷ 2 cái kia; p99 220 ms. Nhưng 0.5% request nhận exception của primary (vì primary lỗi nhanh, anyOf trả ngay lỗi) → thêm vòng lặp firstSuccess loại nhánh lỗi. Tỉ lệ lỗi cuối 0.02%. Đo: 99.5% request có giá trị từ nguồn nhanh nhất, 0.5% phải chờ nguồn thứ hai; số connection bị chiếm do nhánh thua giảm 90% sau khi đặt read timeout 300 ms ở client.
+Đọc giá từ 3 nguồn (primary, replica1, replica2). Trước: gọi tuần tự primary → replica1 → replica2 khi lỗi; p99 900 ms. Sau: anyOf 3 nguồn, lấy cái nhanh nhất; 0.5% request nhận exception của primary (primary lỗi nhanh, anyOf hoàn tất exceptional) → vòng lặp firstSuccess loại nhánh lỗi và lấy source kế tiếp; p99 220 ms, tỉ lệ lỗi cuối 0.02%. Số connection bị chiếm do nhánh thua giảm 90% sau khi đặt read timeout 300 ms ở client.
 
 ### Trả lời mẫu khi phỏng vấn
-"allOf chờ tất cả và fail nếu một nhánh lỗi; anyOf hoàn tất với nhánh đầu tiên xong, kể cả khi nhánh đó lỗi — nên anyOf có thể trả về một exception làm giá trị, và các nhánh khác không tự huỷ. Tôi dùng anyOf để đua nhiều nguồn lấy kết quả nhanh nhất, nhưng phải kiểm tra nếu kết quả là Throwable thì loại nhánh đó và đua lại phần còn lại, đặt timeout cho cả cụm, và chủ động huỷ các nhánh thua. Bẫy lớn nhất là quên kiểm tra exception (coi lỗi là dữ liệu) và không huỷ nhánh thua (tốn tài nguyên, có thể ghi dữ liệu muộn). Trong ví dụ đọc giá 3 nguồn, anyOf đưa p99 từ 900 ms xuống 220 ms; sau khi thêm vòng lặp first-success và read timeout 300 ms, tỉ lệ lỗi còn 0.02%."
-
-> Senior tip: anyOf là "nhanh nhất", không phải "đúng nhất". Nếu các nguồn có thể trả giá trị khác nhau (ví dụ replica cũ), đua tốc độ có thể trả dữ liệu lệch; khi đó hãy gắn version/checksum hoặc chỉ đua trong cùng một nhóm nguồn tương đương.`,
+"allOf chờ tất cả và fail nếu một nhánh lỗi; anyOf hoàn tất khi một nhánh hoàn tất ĐẦU TIÊN — kể cả khi nhánh đó lỗi, vì kết quả của anyOf là exception nên join() ném CompletionException. Tôi dùng anyOf để đua nhiều nguồn lấy kết quả nhanh nhất (failover, replica), nhưng phải viết first-success: loại nhánh lỗi, đua lại phần còn lại, huỷ nhánh thua và đặt timeout cho cả cụm. Bẫy lớn nhất là quên rằng join() ném khi nhánh đầu tiên lỗi, và không huỷ nhánh thua (tốn tài nguyên, có thể ghi dữ liệu muộn). Trong ví dụ đọc giá 3 nguồn, anyOf đưa p99 từ 900 ms xuống 220 ms; sau khi thêm vòng lặp first-success, 0.5% request nhận source kế tiếp và tỉ lệ lỗi còn 0.02%. Ngoài ra cancel(true) không dừng được I/O đang chặn nên tôi đặt timeout 300 ms ở client để hạn chế connection bị chiếm."
+> Senior tip: anyOf là "nhanh nhất", không phải "đúng nhất". Nếu các nguồn có thể trả giá trị khác nhau (ví dụ replica cũ), đua tốc độ có thể trả dữ liệu lệch; khi đó hãy gắn version/checksum hoặc chỉ đua trong cùng một nhóm nguồn tương đương.
+`,
   follow: [
     'anyOf trả về exception làm giá trị thì làm sao biết đó là lỗi?',
     'cancel(true) có dừng được nhánh thua đang chặn ở socket không?',
@@ -15337,9 +15342,11 @@ NMT có overhead khoảng 5%, chấp nhận được trên production để debu
   topic: 'jvm',
   level: 'lead',
   q: 'Dùng JFR để tìm allocation hotspot: continuous recording, event streaming, và cách tránh bẫy sampling?',
-  a: `**Tóm tắt:** Bật JFR continuous recording, xem event {{jdk.ObjectAllocationInNewTLAB}} / {{OutsideTLAB}}, aggregate theo stack trace. Dùng event streaming (JDK 16+) để bắt spike real-time. Tránh bẫy sampling của {{jdk.ObjectAllocationSample}} (throttle mặc định 150 mẫu/giây).
+  a: `
+**Tóm tắt:** Bật JFR continuous recording, xem event {{jdk.ObjectAllocationInNewTLAB}} / {{jdk.ObjectAllocationOutsideTLAB}}, aggregate theo stack trace. Dùng event streaming (JDK 16+) để bắt spike real-time. {{jdk.ObjectAllocationSample}} có từ JDK 16+, chỉ lấy mẫu với throttle mặc định 150 mẫu/giây nên nhẹ, dùng được trên production, nhưng không thay thế sự kiện chính xác (InNewTLAB/OutsideTLAB) để xác định hotspot chính xác.
 
-### Quy trình
+### Cơ chế (từng bước)
+Bật JFR continuous recording (-XX:StartFlightRecording=settings=profile) chạy liên tục với overhead thấp (~1%). Xem sự kiện jdk.ObjectAllocationInNewTLAB (object cấp phát trong TLAB của thread) và jdk.ObjectAllocationOutsideTLAB (object quá lớn, cấp phát ngoài TLAB), aggregate theo stack trace để biết class/method cấp phát nhiều nhất. Event streaming (JDK 14+, jdk.jfr.consumer.EventStream) đẩy sự kiện real-time, bắt được spike mà continuous recording có thể làm mượt.
 1. Bật continuous: {{-XX:StartFlightRecording=settings=profile}}.
 2. Dump sau incident: {{jcmd <pid> JFR.dump}}.
 3. Mở JMC → Memory → Allocations.
@@ -15351,37 +15358,37 @@ NMT có overhead khoảng 5%, chấp nhận được trên production để debu
 - Bắt spike mà continuous recording làm mượt.
 
 ### Bẫy sampling
-- {{jdk.ObjectAllocationSample}} chỉ lấy mẫu, throttle 150/s → bỏ sót hot path nhỏ.
+- {{jdk.ObjectAllocationSample}} chỉ lấy mẫu, throttle 150 mẫu/giây → không đủ để xác định hotspot chính xác; nhưng event này có từ JDK 16+, thiết kế nhẹ, có throttle nên dùng được trên production như một bổ trợ.
 - Dùng exact event (InNewTLAB/OutsideTLAB) cho chính xác.
 
 ### Ví dụ đời thực
 Service p99 spike 8s. Continuous recording dump sau sự cố không thấy gì. Event streaming bắt được allocation vọt ở JSON serializer → fix pooling → p99 ổn.
 
 ### Trả lời mẫu khi phỏng vấn
-JFR continuous recording + exact allocation event cho hotspot. Event streaming bắt spike real-time. Tránh sampling throttle.
-
-### Cơ chế (từng bước)
-Bật JFR continuous recording (-XX:StartFlightRecording=settings=profile) chạy liên tục với overhead thấp (~1%). Xem sự kiện jdk.ObjectAllocationInNewTLAB (cấp phát trong vùng luân quy của thread) và jdk.ObjectAllocationOutsideTLAB (cấp phát ngoài TLAB, thường object lớn), aggregate theo stack trace để biết class/method cấp phát nhiều nhất. Event streaming (JDK 14+, jdk.jfr.consumer.EventStream) đẩy sự kiện real-time, bắt được spike mà continuous recording có thể làm mượt. Tránh jdk.ObjectAllocationSample vì chỉ lấy mẫu và bị throttle mặc định 150 mẫu/giây, bỏ sót hot path nhỏ.
+JFR cho phép tìm hotspot cấp phát bằng continuous recording và event streaming. Continuous recording chạy liên tục với overhead thấp, ghi sự kiện jdk.ObjectAllocationInNewTLAB (object cấp phát trong TLAB của thread) và jdk.ObjectAllocationOutsideTLAB (object quá lớn, cấp phát ngoài TLAB); sau incident tôi dump bằng jcmd JFR.dump, mở JMC Memory → Allocations, aggregate theo stack trace để tìm class/method cấp phát nhiều nhất. Event streaming (JDK 14+, jdk.jfr.consumer.EventStream) đẩy sự kiện real-time, bắt được spike ngắn mà continuous recording có thể làm mượt. Về sampling, jdk.ObjectAllocationSample có từ JDK 16+, chỉ lấy mẫu với throttle mặc định 150 mẫu/giây nên nhẹ, dùng được trên production, nhưng không thay thế sự kiện chính xác vì bỏ sót hot path nhỏ. Tôi kết hợp JFR với async-profiler alloc để có flame graph chính xác, sửa (reuse, pooling, escape) và đo lại allocation rate. Thứ tự tôi dùng: continuous recording để có bức tranh sau incident, event streaming để bắt spike real-time, aggregate theo stack trace để xác định hotspot, rồi sửa và đo lại allocation rate để xác nhận cải thiện.
 
 ### Lỗi hay gặp
-- Dùng jdk.ObjectAllocationSample thay vì sự kiện chính xác (InNewTLAB/OutsideTLAB): chỉ lấy mẫu, throttle 150 mẫu/giây, bỏ sót hot path nhỏ.
+- Dùng {{jdk.ObjectAllocationSample}} thay cho sự kiện chính xác (InNewTLAB/OutsideTLAB): chỉ lấy mẫu, throttle 150 mẫu/giây, bỏ sót hot path nhỏ.
 - Chỉ xem continuous recording sau sự cố mà không dùng event streaming: spike ngắn có thể bị làm mượt, không bắt được.
-- Suy luống allocation cao từ JFR mà không liên hệ với code thực tế: phải aggregate theo stack trace để tìm method/chính xác class cấp phát.
+- Allocation cao từ JFR mà không liên hệ với code thực tế: phải aggregate theo stack trace để tìm method/chính xác class cấp phát.
 
 ### Trên production
 - Kết hợp JFR với async-profiler alloc để có flame graph chính xác, xác định xem allocation tập trung ở đâu.
 - Sau khi sửa (dùng lại object, pooling, escape analysis), đo lại allocation rate để xác nhận cải thiện.
 - Giữ continuous recording maxage đủ dài (ví dụ 6 giờ) để có dữ liệu khi sự cố xảy ra.
+
 ### Thuật ngữ
 - TLAB (Thread-Local Allocation Buffer): vùng nhớ nhỏ riêng của mỗi thread để cấp phát object nhanh, không cần khoá chung.
 - ObjectAllocationInNewTLAB: sự kiện JFR ghi object cấp phát trong TLAB.
 - ObjectAllocationOutsideTLAB: sự kiện JFR ghi object quá lớn, cấp phát ngoài TLAB.
-- Event streaming: đẩy sự kiện JFR real-time (JDK 14+), khác continuous recording lưu lại file.
+- Event streaming: đẩy sự kiện JFR real-time (JDK 16+), khác continuous recording lưu lại file.
+
 ### Ví dụ code
 ~~~bash
 -XX:StartFlightRecording=settings=profile,duration=60s
 ~~~
-> Senior tip: Kết hợp JFR với async-profiler alloc để có flame graph chính xác.`,
+> Senior tip: Kết hợp JFR với async-profiler alloc để có flame graph chính xác.
+`,
   follow: [
     'JFR overhead là bao nhiêu?',
     'Khi nào dùng async-profiler thay JFR?',
@@ -16303,14 +16310,15 @@ Heap là nơi object sống, được GC quản lý, đặt -Xmx để giới h�
   topic: 'jvm',
   level: 'mid',
   q: 'Trong container, bạn đặt heap JVM thế nào: -Xmx hay -XX:MaxRAMPercentage? Vì sao?',
-  a: `**Tóm tắt:** Trong container ưu tiên {{-XX:MaxRAMPercentage}} (ví dụ 75.0) để JVM tự tính heap từ cgroup limit; -Xmx cố định dễ sai khi limit thay đổi và bỏ qua overhead native.
+  a: `
+**Tóm tắt:** Trong container ưu tiên {{-XX:MaxRAMPercentage}} (ví dụ 75.0) để JVM tự tính heap từ cgroup limit; -Xmx cố định dễ sai khi limit thay đổi và bỏ qua overhead native.
 
 ### Vì sao không hard-code -Xmx
 - Container limit có thể thay đổi (K8s requests/limits). -Xmx cố định không theo limit → hoặc lãng phí hoặc OOMKilled.
 - JVM cần RAM cho native: metaspace, thread stack, code cache, direct buffer, GC structures → heap không được = 100% limit.
 
 ### MaxRAMPercentage
-- JVM đọc cgroup memory limit (Java 10+ container-aware), tính max heap = limit * percentage.
+- JVM đọc cgroup memory limit (Java 8u191+ container-aware), tính max heap = limit * percentage.
 - Khuyến nghị 70–75% cho service thông thường; workload allocation-heavy có thể 60%.
 
 ### Code ví dụ
@@ -16320,7 +16328,7 @@ java -XX:MaxRAMPercentage=75.0 -jar app.jar
 ~~~
 
 ### Pitfall
-- Java 8u191+ có hỗ trợ nhưng mặc định tắt; Java 10+ mới bật mặc định → bản cũ đọc host RAM → đặt heap quá lớn → OOMKilled.
+- Cờ container support ({{-XX:+UseContainerSupport}}) mặc định BẬT từ 8u191 (và JDK 10+); không cần đặt cờ tắt. Trên JDK 8 trước 8u191 hoặc JVM không container-aware thì phải bật cờ {{-XX:+UseContainerSupport}}.
 - Dùng cả -Xmx và MaxRAMPercentage: -Xmx thắng → percentage bị bỏ qua.
 - RSS vẫn có thể vượt limit do native memory (NMT) → cần monitor.
 
@@ -16328,9 +16336,10 @@ java -XX:MaxRAMPercentage=75.0 -jar app.jar
 Pod limit 4 GB đặt -Xmx3g, heap thực 3g nhưng native + thread stack + metaspace ~1.2g → RSS 4.2g → OOMKilled. Đổi sang MaxRAMPercentage=70 → heap 2.8g, RSS 3.9g, ổn định.
 
 ### Trả lời mẫu khi phỏng vấn
-Trong container tôi dùng MaxRAMPercentage khoảng 70-75% thay vì -Xmx cố định, vì JVM container-aware từ Java 10 đọc cgroup limit và tự tính heap, dành phần còn lại cho native memory. Hard-code -Xmx dễ sai khi limit thay đổi và bỏ qua overhead. Tôi cũng monitor RSS và native memory bằng NMT, và đặt MaxMetaspaceSize để tránh classloader leak.
+Trong container tôi dùng MaxRAMPercentage khoảng 70-75% thay vì -Xmx cố định. Lý do: container limit có thể thay đổi theo K8s requests/limits, -Xmx cố định không theo limit nên lãng phí hoặc OOMKilled. JVM container-aware (cờ {{-XX:+UseContainerSupport}} mặc định BẬT từ 8u191) đọc cgroup memory limit và tính max heap = limit nhân percentage. Ví dụ limit 2 GB và percentage 75 → heap khoảng 1.5 GB, phần còn lại dành cho metaspace, thread stack, code cache và native memory (NMT). Tôi cũng verify bằng {{jcmd <pid> VM.flags}}, theo dõi RSS so với limit bằng NMT, và đặt MaxMetaspaceSize để tránh classloader leak. Lưu ý không đặt cả -Xmx và MaxRAMPercentage vì -Xmx thắng; cần dump heap bằng jcmd VM.flags và theo dõi RSS vs limit, không chỉ heap. Nếu chạy local thì -Xmx cho debug, còn trong container luôn ưu tiên MaxRAMPercentage. Tôi kiểm tra bằng {{jcmd <pid> VM.flags}} để xác nhận MaxRAMPercentage được áp dụng và không bị -Xmx ghi đè.
 
-> Senior tip: Luôn verify bằng {{jcmd <pid> VM.flags}} và theo dõi RSS vs limit, không chỉ heap.`,
+> Senior tip: Luôn verify bằng {{jcmd <pid> VM.flags}} và theo dõi RSS vs limit, không chỉ heap.
+`,
   follow: ['Container-aware JVM hoạt động từ phiên bản nào?', 'Native memory gồm những thành phần nào?', 'Làm sao debug RSS cao hơn heap nhiều?']
 }
 ,
