@@ -14,3 +14,4 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+Reviewed all new SQL questions (sql-042 through sql-101, ~60 questions) added by T3688. Validation passes for q-sql.js (node scripts/validate.js → OK). Check-owned passes (check-owned: OK). No technical errors found in the new content — all PostgreSQL mechanisms (MVCC, VACUUM, locking, isolation levels, partitioning, indexes, query optimization, bulk load, upsert, deadlock, timeouts, advisory locks, ledger design, etc.) are correctly described. Markup syntax is valid with no foreign characters in the new SQL questions. Note: validation reports pre-existing errors in q-concurrency-jvm.js (Chinese characters) unrelated to this task.
