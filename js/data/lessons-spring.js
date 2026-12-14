@@ -41,6 +41,20 @@ Nếu A cần B trong constructor và B cần A, không tồn tại thứ tự t
 2. **Chọn constructor**: nếu class chỉ có một constructor, Spring dùng nó (không cần {{@Autowired}}). Spring nhìn kiểu tham số: {{OrderRepository}}.
 3. **Resolve dependency (phân giải phụ thuộc, tức tìm bean phù hợp)**: tìm bean khớp kiểu {{OrderRepository}}. Nếu có đúng 1 → dùng. Nếu có nhiều (ví dụ {{JdbcRepo}} và {{JpaRepo}}) → cần {{@Qualifier}} hoặc {{@Primary}}, không thì ném lỗi mơ hồ.
 4. **Tạo theo thứ tự đồ thị**: muốn {{OrderService}} thì phải có {{OrderRepository}} trước. Container tạo {{OrderRepository}} (nếu nó lại phụ thuộc cái khác thì tiếp tục đệ quy), rồi mới gọi {{new OrderService(repo)}}.
+
+~~~flow
+title: Container tạo bean theo thứ tự đồ thị phụ thuộc
+dir: TB
+need[Cần OrderService] -> find[Resolve OrderRepository]
+find -> sub{Repository còn phụ thuộc khác?}
+sub -> deep[Tạo dependency đó trước, đệ quy]: có
+deep -> mkRepo[Tạo OrderRepository]
+mkRepo -> call[Gọi constructor OrderService(repo)]
+call -> save[Lưu singleton vào registry]
+save -> done[(Lần sau lấy đúng instance đó)]
+~~~
+Phụ thuộc càng sâu container càng tạo trước; nếu A cần B mà B lại cần A thì không có thứ tự tạo được nên Spring báo lỗi ngay lúc khởi động.
+
 5. **Lưu singleton**: instance được cất vào registry của {{ApplicationContext}}. Lần sau ai cần {{OrderService}} cũng nhận đúng instance đó (trong cùng context).
 6. **Vì sao lại như vậy?**: tách "tạo" khỏi "dùng" giúp code nghiệp vụ chỉ lo logic, dễ thay implementation (test dùng fake, production dùng thật) mà không sửa {{OrderService}}.
 

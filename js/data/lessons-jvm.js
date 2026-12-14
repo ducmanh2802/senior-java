@@ -12240,6 +12240,18 @@ UserProfile load(String userId) {
 ~~~
 Số user là hữu hạn nhưng key thường không: key chứa sessionId, timestamp, hoặc câu query đầy đủ thì mỗi request sinh một key mới. Cache hit rate gần 0 nhưng vẫn ăn bộ nhớ, tệ hơn không có cache.
 
+~~~flow
+title: Cache static: không bound thì leak, có LRU thì ổn định
+dir: TB
+req[Request với key mới] -> put[Put entry vào static Map]
+put -> bound{Map có giới hạn size không?}
+bound -> leak[(GC root giữ mọi entry: heap tăng)]: không
+leak -> oom[(Chạm -Xmx: OutOfMemoryError)]
+bound -> evict[Có bound: loại entry LRU ít dùng nhất]: có
+evict -> stable[(Size ổn định quanh giới hạn)]
+~~~
+LRU là thứ tự loại entry ít được dùng gần đây nhất; bị loại khỏi Map thì entry không còn ai giữ nên GC thu được.
+
 ### Chứng minh đó là leak
 1. Theo dõi metric kích thước cache (cache.size()) và heap sau GC: leak là khi heap sau mỗi lần Full GC cao dần theo thời gian (đường răng cưa có đáy tăng).
 2. {{jcmd <pid> GC.class_histogram}} cho top class theo số instance: thấy HashMap$Node hoặc UserProfile hàng triệu.
@@ -12416,6 +12428,19 @@ void onImportFile(File f) {
 ~~~
 
 Ba dấu hiệu của mẫu này: (1) tạo thread bằng {{new Thread(...).start()}} ngay trong đường xử lý request, (2) thread chạy vòng lặp chờ việc nhưng hàng đợi của nó không có ai khác truy cập, (3) tham chiếu tới thread bị bỏ mất nên không cách nào dừng nó lại. Kết quả: cứ mỗi file import đến là thêm một thread sống thêm, **số thread tỉ lệ với tổng số việc đã nhận từ đầu đời process**, không tỉ lệ với số việc đang chạy.
+
+~~~flow
+title: Thread leak: mỗi việc thêm một thread sống mãi
+dir: TB
+f[File import mới] -> t[Thread mới cho file này]
+t -> q[Queue riêng, không ai gửi việc vào]
+q -> wait[Chờ take() mãi trong vòng lặp]
+wait -> ref{Còn giữ tham chiếu để dừng thread?}
+ref -> leak[(Thread sống mãi, giữ native stack)]: không
+leak -> oom[(Tích lũy: unable to create native thread)]
+ref -> stop[(interrupt hoặc join để dừng được)]: có
+~~~
+Daemon không cứu được: daemon chỉ là không ngăn JVM tắt, lúc process còn sống nó vẫn chiếm stack và giữ object.
 
 Chú ý một hiểu lầm phổ biến: đặt {{setDaemon(true)}} **không** cứu được. Thread daemon chỉ có nghĩa là "không ngăn JVM tắt máy khi không còn thread thường nào" — trong lúc process còn sống, thread daemon vẫn chiếm một native thread, một vùng stack và vẫn là GC root như thường.
 
@@ -12839,6 +12864,18 @@ class RequestProcessor {
 ~~~
 
 Nhìn thoáng qua code có vẻ "đầy đủ": đăng ký có, huỷ đăng ký có. Nhưng hãy lần theo đường đi khi bước (3) ném exception vì downstream timeout: lệnh gọi ném exception **nhảy thẳng ra khỏi hàm**, dòng (4) không bao giờ chạy, và session ở lại trong REGISTRY vĩnh viễn. Đây là lỗ hổng nằm ngay trên đường đi của lỗi — đường đi càng ít người để ý nhất.
+
+~~~flow
+title: Dòng huỷ đăng ký chỉ chạy trên nhánh thành công
+dir: TB
+p[process(Session)] -> put[(1) Đăng ký vào REGISTRY]
+put -> work{validate hoặc charge ném lỗi?}
+work -> succ[(2) Không lỗi: chạy remove dòng (4)]: không
+succ -> done[(Session được huỷ đăng ký)]
+work -> err[(3) Exception nhảy thẳng ra khỏi hàm]: có
+err -> orphan[(Session mồ côi ở lại REGISTRY)]
+~~~
+Sửa bằng finally: đặt remove vào finally để nó chạy cả khi exception, còn lỗi gốc vẫn bay lên trên như cũ.
 
 Số liệu cho thấy vì sao lỗi "nhỏ" này giết hệ thống chậm mà chắc: giả sử service nhận 500 request/giây và tỉ lệ lỗi downstream lúc cao điểm là 3%. Mỗi giây có 15 session mồ côi được sinh ra, tức 54.000 session/giờ. Nếu mỗi session giữ một đồ thị object đã rút gọn (retained size) khoảng 6KB — gồm chính Session, hồ sơ người dùng và vài danh sách — lượng bộ nhớ tích lũy là 54.000 × 6KB ≈ 324MB mỗi giờ. Heap 2GB sẽ OOM sau khoảng 6 giờ, thường là đúng lúc nửa đêm khi không ai theo dõi. Heap dump lúc đó cho thấy biểu đồ lớp (class histogram) của {{ConcurrentHashMap$Node}} và {{Session}} tăng tuyến tính theo thời gian, và đường dẫn tới GC root đi qua chính static field của registry.
 
@@ -13311,6 +13348,21 @@ Virtual thread **không unmount** được khỏi carrier khi:
 3. **File I/O blocking** không hẳn là pinning theo nghĩa chặt: thao tác file chặn cả carrier lẫn OS thread (JDK không unmount như network I/O), nhưng ở JDK 21 scheduler có thể tạm tăng thêm carrier bằng cơ chế Blocker/ManagedBlocker cho một số thao tác file. {{SocketChannel}}, {{HttpClient}} là network I/O — non-blocking và unmount tốt.
  
 Khi pinning xảy ra, virtual thread chiếm carrier thread suốt thời gian xử lý. Nếu nhiều virtual thread cùng pinning, carrier pool (mặc định = số CPU core) bị cạn, các virtual thread khác phải chờ mount → **throughput giảm mạnh dù CPU thấp**.
+
+~~~flow
+title: Pinning: virtual thread bị ghim trên carrier thread
+dir: TB
+vt[Virtual thread đang chạy] -> pin{Chạy synchronized hay native?}
+pin -> hold[(Bị pinning: không unmount được)]: có
+hold -> car[Giữ carrier suốt thời gian xử lý]
+car -> many{Nhiều virtual thread pinning cùng lúc?}
+many -> pool[(Carrier pool cạn theo số CPU)]: có
+pool -> wait[(Virtual thread khác chờ mount, chậm)]
+many -> ok[(Vẫn còn carrier rảnh)] : không
+pin -> unmount[(Chờ network I/O: unmount, nhường carrier)]: không
+~~~
+Unmount là tách virtual thread khỏi carrier khi chờ; bị pinning thì không tách được nên carrier bị chiếm cứng.
+
  
 Trong thread dump, virtual thread pinning thường hiện là {{RUNNABLE}} với carrier thread rõ ràng, và stack chứa {{synchronized}} hoặc native call. Để xác nhận pinning, xem stack frame có {{synchronized}}, {{FileInputStream.read}}, hay JNI không.
  
@@ -13672,6 +13724,20 @@ Trong production, kết hợp với JFR event {{jdk.VirtualThreadPinned}} (có s
 | **Công cụ tìm** | Heap dump + MAT, JFR OldObjectSample | **NMT**, {{jcmd VM.native_memory}}, {{pmap}}, {{ps -o rss}}, JFR {{jdk.NativeMemory*}} |
  
 **Ví dụ điển hình:** Ứng dụng Netty/Kafka dùng {{DirectByteBuffer}} pool. Heap chỉ 400MB/2GB, GC log bình thường, nhưng pod restart liên tục OOMKilled. {{jcmd VM.native_memory summary.diff}} cho thấy nhóm **Internal** tăng 500MB/giờ ({{DirectByteBuffer}} được NMT tính vào Internal, xem mục 4). Heap dump mở ra không thấy byte[] lớn nào — vì buffer nằm ngoài heap.
+
+~~~flow
+title: DirectByteBuffer ngoài heap: heap dump không thấy
+dir: TB
+buf[DirectByteBuffer cấp phát ngoài heap] -> ref{Code còn giữ tham chiếu?}
+ref -> dirty[Cache hoặc static giữ buffer]: có
+dirty -> gc{GC chạy và thu buffer object?}
+gc -> free[(Cleaner free native memory)]: có
+gc -> leak[(Cleaner không chạy: native tích lũy)]: không
+leak -> oom[(Pod bị OOMKilled, exit 137)]
+ref -> free2[(Không ai giữ: GC thu, Cleaner free)]: không
+~~~
+Buffer nằm ngoài heap nên heap dump và GC log trông bình thường; chỉ NMT nhóm Internal mới lộ ra chỗ phình.
+
  
 ### 2) DirectByteBuffer: bộ nhớ native do Java quản lý (có Cleaner)
  
@@ -14058,6 +14124,18 @@ Mỗi thread BLOCKED tạo một cạnh "thread này chờ thread đang giữ lo
 
 ### Hot monitor: đếm waiter theo địa chỉ
 Gom các dòng "waiting to lock" theo địa chỉ, địa chỉ nào có nhiều thread nhất là điểm nghẽn. Đây là cách phân biệt hai tình huống: một thread giữ lock lâu và 80 thread xếp hàng chờ (cần thu hẹp phạm vi synchronized, đổi sang ConcurrentHashMap hoặc StampedLock), so với 80 thread mỗi thread chờ một lock khác nhau (không phải nghẽn lock).
+
+~~~flow
+title: Hot monitor: đếm waiter theo địa chỉ lock
+dir: TB
+d[Đọc các dòng waiting to lock] -> g[Gom waiter theo địa chỉ monitor]
+g -> hot{Một địa chỉ có rất nhiều waiter?}
+hot -> fix[(Hot monitor: thu hẹp synchronized)]: có
+fix -> src[Mở stack thread đang giữ lock đó]
+hot -> ok[(Mỗi thread chờ một lock khác nhau)]: không
+~~~
+Ví dụ service checkout: 82 thread BLOCKED cùng một địa chỉ còn một thread giữ lock đang gọi remote nên cả nhóm nghẽn.
+
 ~~~java
 // Ý tưởng parser: cắt địa chỉ giữa '<' và '>' trong mọi dòng waiting to lock
 int i = line.indexOf("waiting to lock <");
@@ -14195,6 +14273,21 @@ byte[] handle(String key) {
 }
 ~~~
 Mỗi key mới thêm một entry. Sau mỗi Full GC, heap còn lại cao hơn lần trước: đường heap sau GC dốc lên. Khi chạm -Xmx, JVM spiral: GC chạy liên tục, tốn CPU, latency tăng, rồi OutOfMemoryError: Java heap space.
+
+~~~flow
+title: Cache static: không bound thì dốc heap, có bound thì chặn lại
+dir: TB
+req[Request với key mới] -> put[Put entry vào static CACHE]
+put -> b{Cache có giới hạn size không?}
+b -> leak[(Không bound: heap sau GC tăng dần)]: không
+leak -> oom[(Chạm -Xmx: GC liên tục rồi OOM)]
+b -> lim{size() vượt giới hạn chưa?}: có
+lim -> evict[removeEldestEntry: loại entry LRU]: có
+lim -> keep[(Còn chỗ: giữ nguyên entry)]: không
+evict -> stable[(Size bị chặn, heap không dốc lên)]
+keep -> stable
+~~~
+Entry bị loại khỏi Map thì không còn đường tham chiếu mạnh nên GC thu được; unbounded thì static field giữ tất cả.
 
 ### Bounded cache với thống kê
 Cache bound chưa đủ: cần biết nó có đáng tồn tại không. Ba số cần theo dõi: hit, miss và eviction. Hit rate = hit chia (hit + miss). Nếu eviction tăng nhanh và hit rate thấp, cache quá nhỏ hoặc key quá phân tán; nếu hit rate cao và eviction thấp, cache đang làm tốt.
