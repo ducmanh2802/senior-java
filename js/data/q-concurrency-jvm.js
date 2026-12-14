@@ -3831,7 +3831,7 @@ t.start();  // ném IllegalThreadStateException: mỗi Thread chỉ start đư�
 "Thread là người làm, còn Runnable và Callable là việc: Runnable không trả kết quả, Callable trả kết quả và ném được exception, lấy qua Future. start() mới tạo thread OS mới rồi gọi run trên thread đó; gọi thẳng run() chỉ là gọi method trên thread hiện tại, không lỗi gì nhưng mất song song, nên bug này hay chỉ lộ khi load test. Trong service thật tôi không new Thread mà submit vào ExecutorService có giới hạn, thread có tên và có shutdown; với Java 21 và task chờ I/O thì dùng virtual thread, nhưng vẫn giới hạn tài nguyên phía sau bằng semaphore hoặc connection pool. Với Spring thì dùng ThreadPoolTaskExecutor hoặc bật spring.threads.virtual.enabled."
 
 ### Ví dụ đời thực
-Một service báo cáo Spring Boot 3.2 (Java 21) nhận request tạo báo cáo PDF, mỗi báo cáo mất 3–5 giây CPU-intensive (Apache PDFBox). Ban đầu dùng {{@Async}} với executor mặc định {{ThreadPoolTaskExecutor}} core 8, max 20, queue 100. Dưới tải bình thường 50 request/phút chạy ổn. Một ngày marketing chạy campaign, burst 500 request trong 5 phút: queue đầy, {{ThreadPoolExecutor.AbortPolicy}} reject, client nhận 503. Log thấy {{RejectedExecutionException}} 400 lần. Điều tra: task PDFBox CPU-bound, virtual thread không giúp (carrier thread bị chiếm), thread pool platform thread cạn. Sửa: (1) tách executor chuyên cho PDF: {{ThreadPoolTaskExecutor}} core 4, max 8, queue 50, rejection CallerRunsPolicy (backpressure tự nhiên); (2) thêm Semaphore(8) trước submit để reject sớm ở controller trả 429 có {{Retry-After}} header; (3) cho phép client poll status thay vì chờ đồng bộ. Kết quả: burst 500 request, 400 request nhận 429 có Retry-After 30 s, 100 request xử lý xong trong 8 phút, p99 report generation 4.2 s, không còn 503 lỗi hệ thống. Thử virtual thread cho task này: throughput không tăng vì việc CPU-bound vẫn chỉ chạy trên số carrier bằng số vCPU (4), nên quay lại platform thread pool có giới hạn.
+Một service báo cáo Spring Boot 3.2 (Java 21) nhận request tạo báo cáo PDF, mỗi báo cáo mất 3–5 giây CPU-intensive (Apache PDFBox). Ban đầu dùng {{@Async}} với executor {{ThreadPoolTaskExecutor}} được cấu hình core 8, max 20, queue 100. Dưới tải bình thường 50 request/phút chạy ổn. Một ngày marketing chạy campaign, burst 500 request trong 5 phút: queue đầy, {{ThreadPoolExecutor.AbortPolicy}} reject, client nhận 503. Log thấy {{RejectedExecutionException}} 400 lần. Điều tra: task PDFBox CPU-bound, virtual thread không giúp (carrier thread bị chiếm), thread pool platform thread cạn. Sửa: (1) tách executor chuyên cho PDF: {{ThreadPoolTaskExecutor}} core 4, max 8, queue 50, rejection CallerRunsPolicy (backpressure tự nhiên); (2) thêm Semaphore(8) trước submit để reject sớm ở controller trả 429 có {{Retry-After}} header; (3) cho phép client poll status thay vì chờ đồng bộ. Kết quả: burst 500 request, 400 request nhận 429 có Retry-After 30 s, 100 request xử lý xong trong 8 phút, p99 report generation 4.2 s, không còn 503 lỗi hệ thống. Thử virtual thread cho task này: throughput không tăng vì việc CPU-bound vẫn chỉ chạy trên số carrier bằng số vCPU (4), nên quay lại platform thread pool có giới hạn.
 
 ### Trả lời mẫu khi phỏng vấn
 "Thread là người làm, Runnable/Callable là việc: Runnable không trả kết quả, Callable trả Future. start() tạo thread OS mới, run() chỉ gọi method trên thread hiện tại — bug mất song song chỉ lộ khi load test. Service thật: submit vào ExecutorService bounded, thread có tên, shutdown gracefully. Java 21: virtual thread cho I/O-bound, nhưng CPU-bound (PDF, crypto) vẫn dùng platform thread pool. Với Spring: ThreadPoolTaskExecutor hoặc spring.threads.virtual.enabled. Mỗi loại việc một executor riêng (payment-io, report-cpu) để thread dump biết pool nào nghẽn."
@@ -3932,7 +3932,7 @@ lock.wait();                 // ném IllegalMonitorStateException: không giữ 
 "Trong bốn hàm này chỉ wait nhả lock, và chỉ nhả monitor của chính object được gọi wait, nên nó bắt buộc phải gọi khi đang giữ monitor đó, nếu không sẽ ném IllegalMonitorStateException. Lý do là kiểm tra điều kiện và đi ngủ phải nguyên tử để không mất tín hiệu. sleep chỉ tạm dừng thread và giữ nguyên mọi lock, nên sleep trong synchronized là bug kinh điển làm mọi thread khác BLOCKED. join chờ thread khác kết thúc, bên trong dùng wait trên object Thread nên chỉ nhả monitor của Thread đó. yield chỉ là gợi ý cho scheduler. Trong code mới tôi thay join bằng Future hay CountDownLatch, và không dùng sleep để đồng bộ."
 
 ### Ví dụ đời thực
-Một hệ thống cache tự viết dùng {{ReentrantLock}} + 2 {{Condition}} (notFull, notEmpty) cho bounded buffer 10k entry. Producer là thread ingest log 50k entry/s, consumer là thread flush sang Elasticsearch 40k entry/s. Ban đầu code dùng {{if (queue.isEmpty()) notEmpty.await()}} thay vì {{while}}. Dưới tải bình thường chạy ổn định 2 tuần. Một ngày deploy Elasticsearch mới chậm 3x, consumer kịp flush 12k entry/s. Producer đẩy nhanh, buffer đầy, producer chờ notFull. Consumer lấy 1 entry rồi flush 250 ms, khi lấy entry thứ 2 buffer đã rỗng (producer đang chờ notFull), consumer {{notEmpty.await()}}. Lúc này producer được signal notFull, push 1 entry, signal notEmpty. Consumer thức dậy, nhưng dùng {{if}} nên không kiểm tra lại, gọi {{queue.remove()}} trên buffer rỗng → {{NoSuchElementException}}, consumer thread chết, producer chờ mãi notFull. Thread dump không còn thấy consumer thread (đã chết vì exception không được bắt), còn producer WAITING trên notFull. Sửa: đổi {{if}} thành {{while}} và bắt exception trong vòng lặp consumer để một lỗi flush không giết thread. Kết quả: không còn crash, buffer tự điều hòa tốc độ, p99 ingest 5 ms, p99 flush 280 ms. 
+Một hệ thống cache tự viết dùng {{ReentrantLock}} + 2 {{Condition}} (notFull, notEmpty) cho bounded buffer 10k entry. Producer là thread ingest log 50k entry/s, consumer là hai thread flush sang Elasticsearch 40k entry/s. Ban đầu code dùng {{if (queue.isEmpty()) notEmpty.await()}} thay vì {{while}}. Dưới tải bình thường chạy ổn định 2 tuần. Một ngày deploy Elasticsearch mới chậm 3x, consumer kịp flush 12k entry/s. Producer đẩy nhanh, buffer đầy, producer chờ notFull. Consumer lấy 1 entry rồi flush 250 ms, khi lấy entry thứ 2 buffer đã rỗng (producer đang chờ notFull), consumer {{notEmpty.await()}}. Lúc này producer được signal notFull, push 1 entry, signal notEmpty; nhưng consumer thứ hai giành lại lock trước và lấy entry vừa push. Consumer thứ nhất thức dậy, nhưng dùng {{if}} nên không kiểm tra lại, gọi {{queue.remove()}} trên buffer rỗng → {{NoSuchElementException}}, consumer thread chết, producer chờ mãi notFull. Thread dump không còn thấy consumer thread (đã chết vì exception không được bắt), còn producer WAITING trên notFull. Sửa: đổi {{if}} thành {{while}} và bắt exception trong vòng lặp consumer để một lỗi flush không giết thread. Kết quả: không còn crash, buffer tự điều hòa tốc độ, p99 ingest 5 ms, p99 flush 280 ms. 
 
 Ví dụ khác về sleep: service thanh toán gọi core banking API trong {{synchronized (account)}} block, {{Thread.sleep(2000)}} "chờ cập nhật". Tài khoản đó chỉ xử lý được 0.5 giao dịch/giây, p99 từ 50 ms trượt 3 s. Thread dump 180 thread BLOCKED ở {{account.lock}}. Sửa: đưa gọi API ra ngoài lock, dùng CompletableFuture callback cập nhật audit log. Kết quả: throughput từ 0.5 lên 200 txn/s, p99 80 ms.
 
@@ -4162,7 +4162,7 @@ return 0
 
 ### Ví dụ đời thực
 
-Flash sale voucher "TẾT2026" dành cho 1000 lượt. Triệu chứng: ứng dụng ghi 1200 đơn dùng voucher, vượt 200 lượt so với max_uses = 1000. Điều tra: log cho thấy hai luồng cùng đọc used = 999, mỗi luồng cộng 1 rồi ghi lại, cột cuối về 1001. Nguyên nhân: app đọc used lên Java, kiểm tra, sau đó UPDATE used = used + 1 — hai bước đọc-tính-ghi không nguyên tử, hai lần cập nhật chồng lên nhau, gọi là lost update. Cách xử lý: gộp kiểm tra và cập nhật thành một câu SQL:
+Flash sale voucher "TẾT2026" dành cho 1000 lượt. Triệu chứng: ứng dụng ghi 1200 đơn dùng voucher, vượt 200 lượt so với max_uses = 1000. Điều tra: log cho thấy hai luồng cùng đọc used = 999, mỗi luồng cộng 1 rồi ghi lại, cột cuối về 1001. Nguyên nhân: app đọc used lên Java và kiểm tra trong Java, sau đó mới UPDATE used = used + 1; kiểm tra và tăng nằm ở hai bước tách rời nhau (check-then-act), nên hai luồng cùng thấy used = 999 và cùng qua vòng kiểm tra trước khi UPDATE đầu tiên kịp chạy. Cách xử lý: gộp kiểm tra và cập nhật thành một câu SQL:
 
 ~~~sql
 UPDATE voucher
@@ -4172,6 +4172,8 @@ WHERE code = 'TET2026' AND used < max_uses;
 
 Kiểm tra affected rows: bằng 1 dùng thành công, bằng 0 đã hết lượt. Kết quả: không còn đơn vượt max_uses, không cần lock phân tán hay retry dồn dập.
 
+### Trả lời mẫu khi phỏng vấn
+"count++ không nguyên tử vì gồm đọc, cộng, ghi, nên hai thread cùng đọc một giá trị cũ sẽ ghi đè nhau và mất một lần cập nhật; volatile chỉ đảm bảo nhìn thấy giá trị mới chứ không gộp được ba bước thành một. Trong một JVM, tôi dùng AtomicInteger bằng CAS khi cần giá trị chính xác, LongAdder cho counter ghi nhiều đọc ít, còn lock khi phải cập nhật nhiều biến cùng lúc kèm một ràng buộc chung. Tôi cũng tránh check-then-act, kể cả với Atomic: kiểm tra tồn kho và trừ kho phải là một thao tác nguyên tử. Khi có nhiều instance, lock trong JVM vô dụng, nên tôi chuyển nguyên tử xuống nơi giữ dữ liệu: một UPDATE có điều kiện rồi kiểm tra affected rows là lựa chọn đầu tiên, optimistic locking khi xung đột hiếm, SELECT ... FOR UPDATE khi logic phức tạp, còn Redis Lua chỉ dùng khi một dòng quá nóng kèm job đối soát."
 > Senior tip: với bài toán trừ tồn kho hay voucher, tôi luôn bắt đầu bằng UPDATE có điều kiện và kiểm tra affected rows: một câu SQL, không cần lock phân tán, đúng tuyệt đối. Chỉ khi đo thấy một dòng "nóng" làm DB nghẽn (hàng nghìn request mỗi giây vào cùng một SKU) mới chuyển phần giữ chỗ lên Redis Lua, kèm job đối soát với DB.`,
   follow: [
     'Vì sao check-then-act vẫn sai kể cả khi dùng AtomicInteger?',
@@ -4282,6 +4284,8 @@ Semaphore permits = new Semaphore(10, true);     // semaphore fair
 
 Hai microservice chuyển tiền ngược chiều dùng {{tryLock}} và nhả lock ngay khi không khóa được, cứ lặp lại mà không chuyển được tiền. Triệu chứng: CPU về 100%, số giao dịch mỗi giây rơi xuống gần 0. Điều tra: thread dump cho thấy stack của hai luồng cứ quay lại trong vòng lặp retry; metric CPU cao nhưng throughput bằng 0. Nguyên nhân: livelock — hai luồng vẫn chạy, liên tục nhả ra rồi thử lại theo nhau, chẳng ai hoàn thành việc. Cách xử lý: thêm backoff ngẫu nhiên, ví dụ {{Thread.sleep}} 1–10 ms trước khi thử lại, hoặc khoá theo thứ tự id cố định của hai tài khoản. Kết quả: CPU giảm từ 100% xuống mức thường, throughput khôi phục, giao dịch hoàn thành.
 
+### Trả lời mẫu khi phỏng vấn
+"Ba hiện tượng này khác nhau ở việc hệ thống có tiến lên được hay không. Deadlock là các thread đứng im chờ nhau thành vòng, CPU thấp và thường thấy dòng báo deadlock trong thread dump. Livelock vẫn chạy và liên tục nhả rồi thử lại, CPU cao nhưng throughput bằng không, ví dụ tryLock không backoff hoặc retry storm khi timeout. Starvation thì hệ thống vẫn tiến, chỉ một số thread bị chen mãi nên phải xử lý bằng bulkhead, giới hạn hoặc fair lock có chọn lọc. Fair lock trao lock theo thứ tự chờ nên chống được starvation, nhưng mỗi lần chuyển giao phải đánh thức thread đầu hàng nên throughput giảm; tôi chỉ dùng sau khi đã đo thấy starvation thật và rút ngắn thời gian giữ lock."
 > Senior tip: livelock tôi gặp nhiều nhất không nằm trong code Java mà ở chính sách retry: client timeout 1 giây và retry ngay 3 lần, service vốn đang chậm vì quá tải lại càng quá tải hơn. Exponential backoff có jitter và circuit breaker chính là "fair lock" của hệ phân tán. Còn starvation trong JVM thường lộ ra qua p99.9 của một nhóm request tăng vọt; lúc đó tôi thử giảm thời gian giữ lock trước, fair lock là lựa chọn sau cùng.`,
   follow: [
     'Vì sao lock non-fair lại cho throughput cao hơn fair lock?',
@@ -4404,6 +4408,8 @@ Bean scope singleton nghĩa là "một instance cho mỗi ApplicationContext", d
 
 Ứng dụng dùng singleton {{FeeTable}} implements Serializable để lưu bảng phí, session replicate giữa các pod. Triệu chứng: cùng đơn hàng, hai pod tính phí khác nhau. Điều tra: heap dump cùng MAT cho thấy hai object {{FeeTable}} khác nhau; log cho thấy service deserialize session từ peer. Nguyên nhân: thiếu {{readResolve()}}, mỗi deserialize tạo object mới, hai instance trạng thái lệch nhau. Cách xử lý: thêm {{readResolve()}} trả về {{INSTANCE}}, hoặc dùng enum singleton (JVM tự chống serialization và reflection). Kết quả: chỉ còn một instance, tính phí nhất quán trên mọi pod.
 
+### Trả lời mẫu khi phỏng vấn
+"Tôi thường chọn enum khi singleton cần chống cả reflection lẫn serialization, vì JVM chỉ tạo đúng một hằng enum và việc deserialize cũng trả về hằng đó. Khi cần khởi tạo lazy mà không tốn synchronized trên đường nóng, tôi dùng holder idiom: class lồng chỉ khởi tạo khi truy cập lần đầu và JVM khoá khởi tạo class giúp thread thứ hai chờ đúng một instance. Eager với static final là cách đơn giản nhất khi việc tạo đối tượng rẻ và không có hại gì nếu tạo sớm. Cả ba đều phải cẩn thận với class loader, vì mỗi class loader có bản class riêng nên trong code không chặn được; và constructor ném lỗi thì class hỏng tới khi restart. Trong Spring, tôi để container quản lý bằng bean singleton thay vì tự viết singleton tĩnh."
 > Senior tip: trong phỏng vấn, tôi trả lời gọn: "enum nếu cần chống reflection và serialization, holder nếu cần lazy, còn trong Spring thì không tự viết singleton". Interviewer thường vặn tiếp chuyện ExceptionInInitializerError; biết rằng class khởi tạo lỗi là "hỏng vĩnh viễn" tới khi restart cho thấy bạn đã thật sự debug chuyện này trên production.`,
   follow: [
     'Vì sao enum singleton không bị phá bằng reflection?',
@@ -5827,7 +5833,7 @@ final class SingleFlight<K, V> {
         if (existing != null) {
             return existing;                                 // đã có người tải: chờ chung
         }
-        loaderPool.execute(() -> {                           // I/O chạy NGOÀI lock của map
+        try { loaderPool.execute(() -> {                           // I/O chạy NGOÀI lock của map
             try {
                 created.complete(loader.apply(key));
             } catch (Throwable t) {
@@ -5835,7 +5841,11 @@ final class SingleFlight<K, V> {
             } finally {
                 inFlight.remove(key, created);               // lỗi không bị giữ cho lần sau
             }
-        });
+        }); } catch (RuntimeException rejected) {
+            created.completeExceptionally(rejected); // pool đầy hoặc đã shutdown: không để future kẹt trong map
+            inFlight.remove(key, created);
+            throw rejected;
+        }
         return created;
     }
 }
@@ -5870,15 +5880,13 @@ Caffeine với {{refreshAfterWrite}} trả giá trị cũ trong lúc tải giá 
 ### Trả lời mẫu khi phỏng vấn
   "Khi một key cache nóng hết hạn và nhiều request cùng miss, mỗi request sẽ gọi DB một lần, gây cache stampede. Single-flight là giải pháp: request đầu tiên tạo một CompletableFuture, đặt vào ConcurrentHashMap, các request sau thấy future đó và chờ chung một kết quả. Ba điều phải làm đúng: không chạy I/O bên trong lock của map — loader phải chạy trên executor riêng; lỗi phải được completeExceptionally để mọi người chờ cùng nhận lỗi, không dính cho lần sau; timeout của từng người chờ phải dùng copy() — orTimeout trên future dùng chung thì người chờ đầu tiên hết kiên nhẫn sẽ làm cả 500 người nhận TimeoutException. Trên production tôi dùng Caffeine AsyncLoadingCache vì nó làm sẵn những việc này, hoặc tự viết SingleFlight như trên. Với nhiều instance, single-flight cục bộ chỉ giảm từ 500 × N xuống N lần tải; muốn 1 lần toàn cụm thì cần refresh chủ động hoặc lock phân tán."
 
-  > Senior tip: tôi đo hiệu quả bằng tỉ lệ "số lần gọi loader / số request miss": trước khi gộp gần bằng 1, sau khi gộp ở key nóng có thể còn 0.01. Nếu 20 instance mà DB vẫn không chịu nổi 20 lần tải đồng thời, giải pháp thường là refresh chủ động cộng jitter cho TTL, không phải lock phân tán.`,
+> Senior tip: tôi đo hiệu quả bằng tỉ lệ "số lần gọi loader / số request miss": trước khi gộp gần bằng 1, sau khi gộp ở key nóng có thể còn 0.01. Nếu 20 instance mà DB vẫn không chịu nổi 20 lần tải đồng thời, giải pháp thường là refresh chủ động cộng jitter cho TTL, không phải lock phân tán.`,
   follow: [
     'Vì sao gọi orTimeout trực tiếp trên future dùng chung là bug, và copy() giải quyết thế nào?',
     'refreshAfterWrite khác expireAfterWrite ở điểm nào đối với người dùng cuối?',
     'Khi nào lock phân tán đáng giá hơn single-flight cục bộ?'
   ],
   tags: ['single-flight', 'cache stampede', 'CompletableFuture', 'ConcurrentHashMap', 'Caffeine'],
-  refs: [
-  ]
 },
 {
   id: 'concurrency-031',
