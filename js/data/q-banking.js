@@ -12144,4 +12144,249 @@ Một công ty chứng khoán hư cấu xử lý khoảng 1,8 triệu giao dịc
   ],
   tags: ['đối soát', 'EOD', 'reconciliation', 'ba bên', 'sở giao dịch', 'lưu ký', 'idempotent batch', 'break', 'suspense']
 }
+,
+{
+  id: 'banking-163',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Khi khoản vay trả chậm, ngân hàng tính lãi quá hạn và lãi phạt chậm trả như thế nào? Phân biệt ba tầng lãi, đếm ngày ân hạn, và xử lý khi khách trả một phần giữa kỳ ra sao?',
+  a: `**Tóm tắt:** Trả chậm không làm toàn bộ khoản vay chuyển sang một mức lãi mới. Ngân hàng tách ba tầng: lãi trong hạn vẫn tính trên dư nợ còn trong hạn, **lãi quá hạn** tính trên phần gốc đã đến hạn mà chưa trả, và **lãi phạt chậm trả** tính trên chính số tiền lãi đã chậm trả. Số ngày tính bằng ngày lịch theo actual/365 trừ đi ngày ân hạn nếu hợp đồng có, và thứ tự phân bổ tiền khách trả phải theo điều khoản đã ký rồi ghi lại từng đoạn, không để lập trình viên tự quyết.
+
+### Thuật ngữ cần nắm trước
+- **Lãi trong hạn**: lãi áp dụng cho dư nợ chưa đến hạn trả, đúng hạn hợp đồng. Ví dụ gốc còn 18 tháng nữa mới đến hạn thì phần đó vẫn là trong hạn.
+- **Lãi quá hạn (overdue interest)**: lãi áp dụng riêng cho phần gốc đã đến hạn nhưng khách chưa trả. Mức thường cao hơn lãi trong hạn theo tỷ lệ ghi trong hợp đồng tín dụng.
+- **Lãi phạt chậm trả (penalty interest)**: tiền phạt tính trên số lãi khách đã chậm trả, không phải trên gốc. Hai tầng này hay bị gộp nhầm thành một.
+- **Ngày ân hạn (grace period)**: số ngày sau ngày đến hạn mà khách trả vẫn được coi là đúng hạn theo hợp đồng. Có hợp đồng cho 0 ngày, có hợp đồng cho vài ngày làm việc — phải đọc hợp đồng của sản phẩm đó, không đoán.
+- **Actual/365**: số ngày thực tế nhân với lãi suất năm rồi chia cho 365 cố định. Trong ví dụ của câu này, mẫu số giữ nguyên 365 kể cả năm nhuận vì đó là quy ước ghi trong hợp đồng; sản phẩm khác có thể chọn actual/actual.
+
+### Ba tầng lãi: mỗi tầng tính trên một con số khác nhau
+| Tầng | Tính trên cái gì | Tốc độ chạy khi khách trả chậm |
+|---|---|---|
+| Lãi trong hạn | Dư nợ gốc chưa đến kỳ trả | Vẫn tích lũy như bình thường trên phần chưa đến hạn |
+| Lãi quá hạn | Phần gốc đã đến hạn nhưng chưa trả | Chỉ phần này chịu mức cao hơn, thường bằng hệ số nhân lãi trong hạn theo hợp đồng |
+| Lãi phạt chậm trả | Số tiền lãi đã đến hạn mà chưa trả | Nhỏ nhất trong ba tầng vì cơ số là tiền lãi, không phải tiền gốc |
+
+Vì sao phải tách tầng: nếu áp mức quá hạn lên toàn bộ dư nợ thì một kỳ gốc trễ vài ngày sẽ thổi phồng lãi trên cả khoản vay còn dài hạn — khách khiếu nại đúng và ngân hàng mất uy tín. Tách tầng làm tiền phạt đúng tỷ lệ với phần vi phạm, và kiểm toán truy được từng tầng.
+
+### Đếm ngày, ân hạn và trả một phần giữa kỳ
+1. **Ngày đến hạn là mốc, ngày ân hạn là vùng đệm.** Giả sử hạn trả là ngày 10, hợp đồng cho 3 ngày lịch ân hạn. Khách trả trễ nhất ngày 13 thì chưa phát sinh lãi quá hạn. Trả ngày 22 thì số ngày chịu lãi quá hạn là khoảng từ sau ngày ân hạn tới ngày trả: tính bằng ChronoUnit.DAYS giữa ngày 13 và ngày 22 bằng 9 ngày. Quy ước đầu mở đầu đóng phải ghi rõ trong tài liệu tính lãi, lệch công thức một ngày là lệch tiền thật trên hàng triệu khoản.
+2. **Tích lũy theo ngày, ghi nhận theo kỳ.** Hệ thống cộng dồn tiền lãi vào tài khoản lệch tích lũy mỗi ngày, đến ngày trả mới bút toán ghi vào sổ. Làm tròn chỉ thực hiện lúc ghi nhận, không làm tròn từng ngày vì sai số lẻ mỗi ngày cộng dồn thành sai số lớn cuối kỳ.
+3. **Khách trả một phần thì phải cắt đoạn.** Nếu ngày 18 khách trả một nửa gốc quá hạn thì từ ngày 18 phần gốc quá hạn giảm một nửa: 5 ngày đầu tính trên đủ 50 triệu, 4 ngày còn lại tính trên 25 triệu. Code tính lãi phải duyệt theo các đoạn ngày có cùng một số dư, không lấy số dư cuối kỳ nhân toàn bộ số ngày.
+4. **Thứ tự phân bổ tiền trả theo hợp đồng.** Khi khách trả không đủ, khoản tiền đó chia vào các tầng theo thứ tự điều khoản đã ký — ví dụ lần lượt vào lãi phạt, lãi quá hạn, lãi trong hạn rồi mới tới gốc. Thứ tự khác nhau cho số dư quá hạn khác nhau ngay ngày hôm sau, nên đây là quyết định nghiệp vụ có văn bản, không phải sở thích của lập trình viên.
+
+~~~java
+// Tầng 2 và 3 chậm trả: tính theo ngày thực tế trên 365, làm tròn khi ghi nhận
+static BigDecimal overdueInterest(BigDecimal overduePrincipal,
+        BigDecimal inTermRate, long days) {
+    // Hợp đồng ví dụ: mức quá hạn = 150 phần trăm lãi trong hạn
+    BigDecimal overdueRate = inTermRate.multiply(new BigDecimal("1.5"));
+    return overduePrincipal.multiply(overdueRate)
+            .multiply(BigDecimal.valueOf(days))
+            .divide(new BigDecimal("365"), 0, RoundingMode.HALF_UP);
+}
+
+static BigDecimal penaltyOnOverdueInterest(BigDecimal overdueInterestDue,
+        BigDecimal penaltyRate, long days) {
+    // Tầng phạt tính trên chính tiền lãi chậm trả, không tính trên gốc
+    return overdueInterestDue.multiply(penaltyRate)
+            .multiply(BigDecimal.valueOf(days))
+            .divide(new BigDecimal("365"), 0, RoundingMode.HALF_UP);
+}
+~~~
+
+### Ví dụ tính tay khớp nhau
+Khoản vay còn dư nợ trong hạn 250 triệu, lãi trong hạn 9%/năm. Kỳ trả ngày 10/3 gồm gốc 50 triệu và lãi 3,75 triệu. Hợp đồng cho ân hạn tới hết ngày 13/3, khách trả đủ ngày 22/3 nên số ngày tính phạt là 9 ngày.
+- Lãi quá hạn trên gốc quá hạn: 50.000.000 × 13,5% × 9 / 365 = 166.438 đồng.
+- Lãi phạt trên lãi chậm trả, giả sử mức phạt bằng lãi trong hạn 9%/năm: 3.750.000 × 9% × 9 / 365 = 8.322 đồng.
+- Lãi trong hạn trên 250 triệu còn lại vẫn chạy độc lập, không bị nhân thêm 150%.
+
+~~~text
+Ngày 10/03 đến hạn gốc 50 tr + lãi 3,75 tr
+Ngày 11-13/03 trong ngày ân hạn: chưa tính phạt
+Ngày 14-22/03 tính 9 ngày: lãi quá hạn 166.438 đ
+                      lãi phạt chậm trả 8.322 đ
+~~~
+
+### Lỗi hay gặp trên production
+- Áp mức lãi quá hạn lên toàn bộ dư nợ thay vì chỉ phần gốc quá hạn: tiền lãi bị thổi phồng đúng lúc khách yếu nhất, khiếu nại và bỏ nợ tăng.
+- Đếm ngày ân hạn theo ngày làm việc trong khi hợp đồng ghi ngày lịch (hoặc ngược lại): lệch vài ngày trên toàn danh mục là lệch hàng tỷ đồng khi đối soát.
+- Trả một phần giữa kỳ mà không cắt đoạn tích lũy: hệ thống tính lãi quá hạn trên số dư cũ cả đoạn sau ngày trả một phần.
+- Để lập trình viên tự chọn thứ tự phân bổ tiền trả khi thiếu nợ: cùng một khoản trả cho ra hai số dư khác nhau giữa core và báo cáo thu hồi nợ.
+- Cộng lãi phạt vào cơ số để tính lãi phạt tiếp (lãi kép dây lên lãi phạt) trong khi hợp đồng không cho phép: bị kiểm toán yêu cầu hoàn lại.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu phát hiện qua đối soát lãi thu hồi rằng job cuối ngày tính lãi quá hạn bằng số ngày lịch từ ngày đến hạn, bỏ qua hoàn toàn ngày ân hạn. Với khoảng 48.000 khoản trễ một phần trong tháng, số tiền thu thừa ước tính 1,9 tỷ đồng, đã phải hoàn lại kèm thư xin lỗi khách hàng trong đợt rà soát tự nguyện. Sau sự cố, ngân hàng đưa ngày ân hạn thành tham số bắt buộc của sản phẩm tín dụng, thêm kiểm tra chéo độc lập giữa lãi gốc quá hạn và lãi phạt trong cùng một kỳ, và báo cáo đối soát lãi chuyển thành cổng chặn chốt ngày thay vì báo cáo tra cứu sau sự việc.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi khoản vay chậm trả tôi tách ba tầng thay vì đổi một mức lãi cho toàn khoản. Lãi trong hạn tiếp tục tính trên dư nợ chưa đến hạn. Lãi quá hạn tính riêng trên phần gốc đã đến hạn chưa trả, thường bằng hệ số nhân trong hợp đồng, ví dụ 150 phần trăm lãi trong hạn. Lãi phạt chậm trả là tầng riêng, tính trên chính số lãi khách đã nợ. Tôi đếm ngày lịch theo actual trên 365, trừ ngày ân hạn đúng theo hợp đồng của sản phẩm, và chỉ làm tròn khi bút toán ghi nhận chứ không làm tròn mỗi ngày tích lũy. Khách trả một phần giữa kỳ thì tôi chia tích lũy thành các đoạn theo số dư quá hạn tại từng đoạn. Thứ tự phân bổ tiền trả lấy từ hợp đồng và lưu lại để kiểm toán truy vết. Ví dụ gốc quá hạn 50 triệu trong chín ngày ở mức 13,5 phần trăm cho khoảng 166 nghìn đồng, cộng lãi phạt trên tiền lãi chậm trả khoảng 8 nghìn. Nói rõ con số cơ số của từng tầng là điểm nhà tuyển dụng ngân hàng kiểm tra đầu tiên."
+
+> Senior tip: Ứng viên senior nói ngay câu khóa: "Lãi quá hạn tính trên gốc quá hạn, lãi phạt tính trên lãi chậm trả — hai cơ số khác nhau, gộp lại là sai tiền." Kèm theo một ví dụ tính tay chín ngày như trên, ban tuyển dụng core banking thường dừng đào sâu vì đã thấy bạn hiểu cơ chế chứ không học thuộc định nghĩa.
+
+> Cụm từ: Lãi quá hạn là lãi trên gốc đã đến hạn chưa trả. Lãi phạt chậm trả là lãi trên tiền lãi chậm trả. Ngày ân hạn là vùng đệm sau ngày đến hạn. Tích lũy là cộng dồn tiền lãi chưa ghi sổ.`,
+  follow: [
+    'Khách trả một nửa gốc quá hạn vào ngày thứ năm của chín ngày trễ: bạn chia cách tính thành mấy đoạn và số ngày mỗi đoạn là bao nhiêu?',
+    'Hợp đồng ghi ân hạn theo ngày làm việc còn hệ thống đang đếm ngày lịch: lệch này gây hậu quả tiền tệ và khiếu nại thế nào?',
+    'Thứ tự phân bổ tiền trả vào phạt, lãi quá hạn, lãi trong hạn, gốc nên cố định ở đâu trong hệ thống để kiểm toán truy được?'
+  ],
+  tags: ['lãi quá hạn', 'lãi phạt', 'ngày ân hạn', 'actual/365', 'phân bổ tiền trả', 'tín dụng', 'BigDecimal']
+}
+,
+{
+  id: 'banking-164',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Giao dịch ngoại hối giao ngay USD/VND thỏa thuận ngày giá trị T+2, nhưng ngày đó là ngày lễ ở một trong hai nước: hệ thống tính ngày giá trị thế nào để tiền hai chiều vào đúng ngày làm việc của cả hai bên?',
+  a: `**Tóm tắt:** Ngày giá trị của một giao dịch ngoại hối phải là ngày làm việc đồng thời ở cả hai trung tâm tiền tệ liên quan. T+2 nghĩa là cộng hai **ngày làm việc chung**, lùi qua mọi ngày nghỉ của bất kỳ bên nào, và tính theo múi giờ của từng trung tâm. Nếu chỉ dùng lịch Việt Nam, tiền đô có thể hẹn vào ngày ngân hàng Mỹ nghỉ và giao dịch thất bại đúng lúc cần thanh toán.
+
+### Thuật ngữ cần nắm trước
+- **Giao dịch ngoại hối giao ngay (spot FX)**: hai bên đồng ý hôm nay đổi một lượng tiền tệ này lấy tiền tệ kia theo tỷ giá đã chốt, rồi chuyển tiền cho nhau vào ngày giá trị đã thỏa thuận.
+- **Ngày giá trị (value date)**: ngày mà tiền thật sự được ghi có vào tài khoản của mỗi bên, không phải ngày ký thỏa thuận.
+- **T+2**: cộng hai ngày làm việc vào ngày giao dịch. Phần "+2" đếm ngày làm việc chung của cả hai đồng tiền, không đếm ngày lịch.
+- **Trung tâm tiền tệ**: nơi đồng tiền được thanh toán. Đô la Mỹ thanh toán qua hệ thống Mỹ nên ngày nghỉ ở Mỹ chặn được ngày giá trị của đồng đô, dù Việt Nam vẫn làm việc.
+- **Ngày làm việc chung (joint business day)**: ngày vừa là ngày làm việc ở Việt Nam vừa là ngày làm việc ở Mỹ. Chỉ những ngày này mới được đếm vào T+2.
+
+### Vì sao phải dùng lịch hợp nhất thay vì lịch của ngày giao dịch
+Một giao dịch USD/VND có hai chân tiền di chuyển trên hai hệ thống khác nhau. Chân VND ghi có khi hệ thống thanh toán trong nước làm việc. Chân USD ghi có khi hệ thống của Mỹ làm việc. Nếu ngày giá trị rơi vào ngày lễ Mỹ, phía Mỹ không mở sổ nên chân đô đứng yên một ngày, còn chân tiền Việt đã bị trừ ra khỏi tài khoản của ngân hàng: ngân hàng vừa mất tiền Việt vừa chưa nhận đô, phát sinh vay qua đêm để bù thanh khoản và bị tính lãi phạt chậm giao. Lịch hợp nhất chặn tình huống đó từ lúc thỏa thuận, bằng cách không bao giờ hẹn ngày giá trị vào ngày nghỉ của một bên.
+
+### Cách hệ thống tính ngày giá trị từng bước
+1. **Xác định ngày giao dịch theo từng múi giờ.** Mốc thời gian giao dịch đến dạng UTC hoặc giờ hệ thống. Ngày giao dịch ở Việt Nam lấy theo múi Asia/Ho_Chi_Minh, ngày giao dịch phía Mỹ lấy theo múi của trung tâm thanh toán đô. Một lệnh lúc 1 giờ sáng thứ Bảy ở Việt Nam vẫn là chiều thứ Sáu ở Mỹ, hai bên có thể bất đồng về ngày giao dịch nếu mỗi bên tự suy diễn.
+2. **Đếm hai ngày làm việc chung từ ngày giao dịch.** Cứ cộng một ngày lịch rồi kiểm tra: ngày đó có là ngày làm việc ở cả hai lịch không. Là ngày chung thì tăng bộ đếm, là ngày nghỉ của bất kỳ bên nào thì bỏ qua, cho đến khi bộ đếm đạt 2.
+3. **Gắn giờ cut-off (giờ cuối nhận lệnh) của từng trung tâm.** Ví dụ thỏa thuận của ngân hàng trong câu này là lệnh nhận sau giờ cut-off của trung tâm sẽ chuyển sang ngày giao dịch kế tiếp trước khi đếm T+2. Giờ cut-off là quy định vận hành của từng hệ thống thanh toán, phải lấy từ thỏa thuận đối tác chứ không lấy mức giờ chung chung.
+4. **Lưu cả ba mốc vào giao dịch.** Ngày giao dịch, ngày giá trị và phiên bản lịch ngày lễ đã dùng được lưu cùng tỷ giá. Năm sau kiểm toán hỏi vì sao giao dịch năm ngoái hẹn ngày đó, hệ thống trả lời bằng lịch tại thời điểm giao dịch, không bằng lịch hôm nay.
+
+~~~java
+// Lịch ngày nghỉ của từng trung tâm, nạp từ nguồn lịch chính thức theo năm
+static boolean isJointBusinessDay(LocalDate day,
+        Set<LocalDate> vnHolidays, Set<LocalDate> usHolidays) {
+    boolean weekday = day.getDayOfWeek() != DayOfWeek.SATURDAY
+            && day.getDayOfWeek() != DayOfWeek.SUNDAY;
+    return weekday && !vnHolidays.contains(day) && !usHolidays.contains(day);
+}
+
+static LocalDate spotValueDate(LocalDate tradeDate, int plusBusinessDays,
+        Set<LocalDate> vnHolidays, Set<LocalDate> usHolidays) {
+    LocalDate day = tradeDate;
+    int counted = 0;
+    while (counted < plusBusinessDays) {
+        day = day.plusDays(1);              // tiến từng ngày lịch
+        if (isJointBusinessDay(day, vnHolidays, usHolidays)) {
+            counted++;                       // chỉ ngày chung của hai bên mới đếm
+        }
+    }
+    return day;                              // ngày giá trị của cả hai chân tiền
+}
+~~~
+
+| Cách tính ngày giá trị | Vào ngày lễ một bên | Hậu quả |
+|---|---|---|
+| Chỉ lịch trong nước | Tiền hẹn vào ngày đối tác nghỉ | Một chân bị trừ, chân kia đứng yên, phát sinh vay qua đêm |
+| Đếm ngày lịch thuần T+2 | Rơi vào cuối tuần hoặc lễ bất kỳ bên nào | Lệch một đến bốn ngày, sai kỳ báo cáo thanh khoản |
+| Lịch hợp nhất hai trung tâm | Tự lùi tới ngày làm việc chung kế tiếp | Hai chân tiền vào cùng một ngày giá trị đúng thỏa thuận |
+
+### Ví dụ tính tay khớp nhau
+Ngân hàng mua 500.000 USD với kỳ hạn T+2 vào thứ Sáu giao dịch, tỷ giá thỏa thuận 26.200 đồng cho một đô la. Số tiền phải trả là 13.100.000.000 đồng, tức 13,1 tỷ đồng.
+- Thứ Hai tuần sau là ngày lễ ở Mỹ, nên không được đếm.
+- Thứ Ba là ngày làm việc chung đầu tiên, bộ đếm bằng 1.
+- Thứ Tư là ngày làm việc chung thứ hai, bộ đếm bằng 2: ngày giá trị là thứ Tư.
+- Nếu hệ thống chỉ dùng lịch Việt Nam, ngày giá trị bị hẹn vào thứ Ba. Sáng thứ Ba ngân hàng đã trừ 13,1 tỷ đồng chân tiền Việt trong khi chân đô không thể ghi có vì Mỹ đóng cửa, buộc phải vay bù qua đêm khoảng 13,1 tỷ quy đổi và chịu chi phí lãi một đêm không đáng có.
+
+### Lỗi hay gặp trên production
+- Nạp lịch ngày lễ một lần rồi không cập nhật khi cơ quan có thẩm quyền công bố ngày nghỉ bù hoặc ngày lễ chuyển sang ngày làm việc kế tiếp khi trùng cuối tuần.
+- Lấy ngày giao dịch theo múi giờ máy chủ phần mềm đặt tại nước khác: lệnh giao dịch gần nửa đêm bị lệch ngày giao dịch một bên, đếm T+2 sai ngay từ đầu.
+- Dùng một lịch ngày lễ cho mọi cặp tiền tệ, quên rằng mỗi đồng tiền gắn với trung tâm thanh toán riêng của nó.
+- Không lưu phiên bản lịch đã dùng: khi lịch được sửa cho năm sau, không ai giải thích được ngày giá trị của giao dịch cũ.
+- Áp T+2 cố định cho mọi cặp tiền trong khi thỏa thuận của từng cặp có thể ngắn hơn: hẹn tiền muộn hơn thỏa thuận gây phạt chậm giao ở chiều ngược lại.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu triển khai tính ngày giá trị chỉ theo lịch trong nước cho giao dịch đô la. Vào đợt lễ dài ở Mỹ, khoảng 340 giao dịch với tổng trị giá quy đổi 2.400 tỷ đồng bị hẹn ngày giá trị sớm hơn một ngày làm việc chung, khiến ngân hàng phải vay qua đêm bù thanh khoản với chi phí lãi ước tính 610 triệu đồng cho tuần đó và hai lần suýt chậm giao chân đô. Sau sự cố, đội thanh toán đưa lịch hợp nhất thành quy tắc bắt buộc trong lõi tính ngày giá trị, bổ sung kiểm thử hồi quy cho mọi ngày lễ của cả hai lịch trong ba năm, và lưu mã phiên bản lịch kèm từng giao dịch để đối soát với đối tác bằng cùng một nguồn sự thật.
+
+### Trả lời mẫu khi phỏng vấn
+"Với giao dịch đô la tiền Việt tôi không bao giờ tính ngày giá trị bằng lịch trong nước đơn thuần. Ngày giá trị phải là ngày làm việc của cả hai trung tâm thanh toán, vì chân đô chỉ ghi có khi hệ thống Mỹ làm việc và chân tiền Việt cũng vậy. Hệ thống xác định ngày giao dịch theo múi giờ của từng trung tâm, rồi tiến từng ngày lịch và chỉ đếm những ngày không phải cuối tuần và không nằm trong ngày nghỉ của bất kỳ bên nào, cho đến khi đủ số ngày làm việc chung theo thỏa thuận. Lệnh đến sau giờ cut-off của trung tâm thì chuyển sang ngày giao dịch kế tiếp trước khi đếm. Tôi lưu ngày giao dịch, ngày giá trị và phiên bản lịch ngày lễ kèm tỷ giá vào chính giao dịch. Ví dụ thứ Sáu giao dịch mà thứ Hai là ngày lễ Mỹ thì thứ Ba mới là ngày làm việc chung đầu tiên và thứ Tư là ngày giá trị T+2. Dùng sai lịch trong nước hẹn tiền sớm một ngày, một chân bị trừ còn chân kia đứng yên và ngân hàng trả lãi vay qua đêm."
+
+> Senior tip: Câu chốt điểm ở vòng ngân hàng quốc tế: "T+2 đếm ngày làm việc chung, không đếm ngày lịch, và ngày giao dịch được hiểu theo múi giờ của từng trung tâm tiền tệ." Nói thêm việc lưu phiên bản lịch vào giao dịch cho thấy bạn hiểu kiểm toán sẽ hỏi lại quyết định này nhiều năm sau.
+
+> Cụm từ: Ngày giá trị là ngày tiền được ghi có thật. Ngày làm việc chung là ngày mở cửa ở cả hai trung tâm tiền tệ. Cut-off là giờ cuối nhận lệnh của trung tâm thanh toán. Múi giờ từng trung tâm quyết định ngày giao dịch của mỗi bên.`,
+  follow: [
+    'Lệnh đến lúc 1 giờ sáng thứ Bảy ở Việt Nam nhưng vẫn là chiều thứ Sáu ở Mỹ: hai bên lấy ngày giao dịch nào và hệ thống ghi thế nào?',
+    'Ngày lễ ở Mỹ rơi vào thứ Bảy và được chuyển sang thứ Hai: lịch hợp nhất của bạn xử lý ngày nghỉ bù này ra sao?',
+    'Đối tác dùng lịch khác và hẹn ngày giá trị lệch bạn một ngày: bạn đối chiếu bằng bằng chứng nào để xác định bên nào đúng thỏa thuận?'
+  ],
+  tags: ['spot FX', 'ngày giá trị', 'T+2', 'joint business day', 'lịch ngày lễ', 'cut-off', 'múi giờ', 'thanh khoản']
+}
+,
+{
+  id: 'banking-165',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Kênh số hiện đại gọi API REST bằng JSON, nhưng core banking cũ chỉ nhận thông điệp MQ định dạng cố định độ dài 256 ký tự và giới hạn throughput: lớp middleware/ESB phải dịch, kiểm soát timeout và đối soát ra sao để không làm mất dữ liệu hay làm lệch tiền?',
+  a: `**Tóm tắt:** Middleware (lớp trung gian nằm giữa kênh số và core cũ) ở đây không chỉ là một ống dẫn. Nó phải dịch JSON sang định dạng cố định có khuôn trường nghiêm ngặt, từ chối trường tiền tràn khuôn thay vì cắt, chia ngân sách timeout cho từng chặng, xếp hàng có chủ đích khi core đạt giới hạn thông lượng, và lưu bản gốc kèm bản đã dịch để đối soát ba bên cuối ngày. Sai một ký tự trong lớp dịch là sai tiền thật ở core.
+
+### Thuật ngữ cần nắm trước
+- **Middleware / ESB (Enterprise Service Bus)**: lớp trung gian đứng giữa hệ thống mới và hệ thống cũ, làm nhiệm vụ dịch định dạng, chuyển giao thức và điều phối luồng. ESB là tên gọi cho phiên bản có thêm khả năng định tuyến và chuyển đổi tập trung.
+- **Định dạng cố định độ dài (fixed-width)**: thông điệp gồm các trường nằm ở vị trí ký tự cố định, không có dấu ngắt trường. Trường số tiền 15 ký tự luôn chiếm đúng 15 vị trí kể cả khi có nhiều chữ số 0 đầu.
+- **Khuôn mẫu trường (copybook)**: tài liệu mô tả khuôn cũ gồm tên trường, vị trí, độ dài và định dạng của từng trường. Đây là hợp đồng duy nhất với core cũ.
+- **Hàng đợi thông điệp (message queue)**: hộp thư trung gian nơi thông điệp chờ tới lượt core xử lý, giúp bên gửi không phải chờ core rảnh ngay lập tức.
+- **Throughput (thông lượng)**: số giao dịch hệ thống xử lý được trong một giây. Core cũ có trần thông lượng vật lý từ phần cứng và phần mềm cũ, trần này không tự tăng khi thêm máy chủ kênh số.
+
+~~~seq
+title: Kenh so qua middleware toi core cu
+actors: Kenh | Middleware | Core cu
+Kenh -> Middleware: gui lenh chuan JSON
+Middleware -> Middleware: dich sang khuon co dinh 256 ky tu
+Middleware -> Middleware: kiem tra tran truong va han muc
+Middleware -> Core cu: gui thong diep MQ theo khuon
+Core cu --> Middleware: tra ma ket qua roi day vi tri
+Middleware --> Kenh: tra loi trong ngan sach timeout
+note Kenh..Core cu: cuoi ngay doi soat ba ben ban goc ban dich core
+~~~
+
+### Dịch định dạng: chỗ sai tiền nhiều nhất nằm ở đây
+1. **Số tiền không bao giờ bị cắt.** Trường tiền trong khuôn dài 15 ký tự, đơn vị đồng, có chữ số 0 đầu. Số tiền 100.000.000 đồng thành dãy 000000100000000. Nếu số tiền vượt khuôn, middleware từ chối ngay với lỗi rõ ràng trước khi chạm core, tuyệt đối không cắt bớt chữ số vì cắt số tiền là tạo ra giao dịch sai số tiền vẫn hợp lệ hình thức.
+2. **Đơn vị tiền nhỏ nhất khác nhau giữa tiền tệ.** Tiền Việt không có xu lẻ nên số nguyên đồng đi thẳng. Đồng đô có hai chữ số lẻ: 100,50 đô phải thành 10050 xu trong trường nguyên. Nếu nhầm hệ số 100 này, giao dịch đúng hình thức nhưng sai tiền một trăm lần. Quy tắc đổi đơn vị nằm trong bảng ánh xạ theo loại tiền có phiên bản.
+3. **Tên người thụ hưởng bị giới hạn độ dài và ký tự.** Khuôn chỉ cho 35 ký tự và tập ký tự hẹp. Tên 42 ký tự sẽ bị cắt hoặc mất dấu tiếng Việt theo quy tắc chuyển đổi có ghi rõ. Trường định danh như số tài khoản không được cắt bao giờ, còn trường hiển thị như tên có thể cắt nhưng phải lưu tên gốc ở middleware để đối soát và hiển thị lại cho khách đúng bản gốc.
+4. **Định dạng ngày và giờ có khuôn riêng.** JSON dùng định dạng quốc tế năm-tháng-ngày, khuôn cũ dùng ddmmyy nối liền. Dịch sai vị trí tháng và ngày cho ra ngày giá trị sai mà không báo lỗi cú pháp nào.
+5. **Dịch ngược để tự kiểm tra.** Sau khi tạo thông điệp cũ, middleware đọc ngược thông điệp theo khuôn và so từng trường quan trọng với JSON gốc: số tiền, số tài khoản, loại tiền, ngày giá trị. Lệch bất kỳ trường nào thì hủy thông điệp đó và xếp vào hàng điều tra, không gửi core rồi chờ đối soát cuối ngày mới phát hiện.
+
+### Ngăn sách timeout chia cho từng chặng
+Khách không quan tâm chặng nào chậm, khách chỉ thấy một lần gọi có trả lời trong hạn đã hứa hay không. Middleware nhận hạn chót tổng từ kênh, ví dụ 6 giây, rồi tự chia phần việc còn lại cho các chặng sau trừ thời gian dự phòng để trả lỗi gọn gàng.
+
+| Chặng | Ngân sách cho phép trong ví dụ | Việc khi vượt ngân sách |
+|---|---|---|
+| Nhận và kiểm tra JSON | 0,3 giây | Từ chối sớm với mã lỗi kiểm tra đầu vào |
+| Dịch khuôn và tự kiểm tra ngược | 0,2 giây | Xếp hàng điều tra, không gửi core |
+| Gửi MQ và chờ core xử lý | 3,5 giây phần lớn ngân sách | Ghi trạng thái chờ xác nhận để tra soát, không báo thất bại khẳng định |
+| Dự phòng trả lời và ghi nhật ký | 2 giây còn lại | Trả lỗi chờ xác nhận kèm mã tra soát cho kênh |
+
+Nếu chờ core quá ngân sách, middleware không được tự kết luận giao dịch thất bại vì core có thể đã ghi sổ mà giấy trả kết quả bị chậm trên đường về. Câu trả lời trung thực gửi kênh là chưa xác định kèm mã tra soát, và giao dịch đi vào luồng tra soát với core thay vì để khách bấm gửi lại từ đầu.
+
+### Throughput có trần: xếp hàng theo ưu tiên thay vì sập dây chuyền
+Core cũ trong ví dụ xử lý tối đa khoảng 300 giao dịch mỗi giây, là trần phần cứng không tăng được bằng thêm máy chủ kênh số. Khi kênh số gửi 800 lệnh mỗi giây giờ lương, phần thừa không biến mất nếu middleware cứ cố ép vào core: hàng đợi phình, mọi lệnh đều chậm, timeout lan sang cả lệnh đã vào core. Thiết kế đúng là xếp hàng có thứ tự ưu tiên tại middleware: giao dịch lương và giao dịch khẩn giữ phần công suất dự trữ, giao dịch thường dùng phần còn lại. Lệnh nằm trong hàng đợi quá hạn chót của khách thì bị hủy chủ động kèm lý do rõ ràng ngay tại middleware, tốt hơn nhiều so với giữ khách chờ rồi timeout mơ hồ ở cuối. Sức chứa hàng đợi và thời gian chờ p95 là chỉ số vận hành phải đo riêng cho từng mức ưu tiên.
+
+### Đối soát ba bên và lưu vết bản dịch
+Cuối ngày, ba nguồn được đối chiếu: bản JSON gốc kênh gửi, bản cố định middleware đã tạo từ bản gốc đó, và sổ ghi nhận của core. Ba chân phải nhất trí về số tiền, tài khoản và mã tra soát, nếu không giao dịch thành điểm lệch có chủ xử lý. Middleware lưu cả hai bản của mỗi giao dịch kèm phiên bản bảng ánh xạ đã dùng. Khi lệch xảy ra, câu hỏi đầu tiên luôn là lỗi nằm ở đâu: kênh gửi sai, middleware dịch sai, hay core ghi sai. Không có bản dịch được lưu thì câu hỏi này không trả lời được.
+
+### Lỗi hay gặp
+- Cắt lặng lẽ trường số tiền hoặc số tài khoản cho vừa khuôn thay vì từ chối: giao dịch sai tiền vẫn qua được mọi kiểm tra hình thức.
+- Dùng hệ số đơn vị tiền nhỏ nhất mặc định cho mọi loại tiền: tiền Việt có xu bị nhân thêm một trăm lần.
+- Cắt tên có dấu theo bảng chuyển đổi tự chế không ghi lại: tên khách trên sao kê lệch tên gốc, tra soát khiếu nại không giải thích được.
+- Chỉ đặt timeout tổng ở kênh mà không chia ngân sách: middleware tiêu hết thời gian chờ core, không còn phần nào để tra soát hay trả lỗi có mã.
+- Ép throughput vượt trần core bằng thêm luồng gửi: hàng đợi nội bộ của core phình, timeout dây chuyền sang cả giao dịch ưu tiên.
+- Không lưu bản đã dịch: đối soát cuối ngày thấy lệch tiền nhưng không phân biệt được lỗi dịch hay lỗi ghi sổ.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu chuyển kênh số sang core cũ qua middleware, đợt chạy thử cuối tháng phát hiện 214 giao dịch bị cắt tên thụ hưởng quá 35 ký tự và 3 giao dịch bị từ chối đúng lúc do số tiền tràn khuôn 15 ký tự. Nhờ vòng tự kiểm tra dịch ngược trước khi gửi core, cả 217 giao dịch đều bị chặn tại middleware kèm ảnh chụp bản gốc, không giao dịch sai nào vào core, và khách chỉ thấy lỗi cần rút gọn tên thụ hưởng. Sau đợt thử, ngân hàng quy định trường hiển thị được cắt theo quy tắc có ghi nhận còn trường định danh và tiền tuyệt đối không cắt, đồng thời bổ sung đối soát ba bên vào cổng chốt ngày. Đợt chạy thật đầu tiên xử lý khoảng 1,2 triệu giao dịch ngày lương với tỷ lệ lệch ba bên ở mức 0,004 phần trăm, toàn bộ nằm trong nhóm tên bị cắt đã biết từ trước.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi thiết kế middleware giữa kênh số hiện đại và core cũ thành bốn trách nhiệm rõ ràng. Thứ nhất là dịch có kiểm tra: JSON sang khuôn cố định theo copybook, số tiền tràn khuôn thì từ chối chứ không bao giờ cắt, đơn vị tiền nhỏ nhất đổi theo loại tiền có phiên bản, và sau khi dịch tôi đọc ngược thông điệp để so từng trường quan trọng với bản gốc. Thứ hai là ngân sách timeout chia theo chặng, phần lớn cho core nhưng luôn chừa dự phòng để trả trạng thái chưa xác định kèm mã tra soát thay vì báo thất bại khẳng định khi core có thể đã ghi sổ. Thứ ba là xếp hàng theo ưu tiên khi core chạm trần throughput, giao dịch khẩn có phần công suất dự trữ và lệnh quá hạn chót bị hủy chủ động tại middleware. Thứ tư là đối soát ba bên cuối ngày giữa bản gốc, bản đã dịch và sổ core, với cả hai bản lưu kèm phiên bản bảng ánh xạ. Ở vòng lead tôi nhấn mạnh: lớp dịch là nơi tạo ra giao dịch sai tiền hợp lệ hình thức, nên mọi quy tắc cắt, đổi đơn vị và chuyển ký tự đều phải có văn bản và lưu vết."
+
+> Senior tip: Câu ghi điểm ở vòng lead: "Không bao giờ cắt trường tiền hay số tài khoản cho vừa khuôn — từ chối kèm bản gốc là rẻ hơn rất nhiều so với đối soát một giao dịch sai tiền đã vào sổ." Ban tuyển dụng ngân hàng hỏi tiếp thường xoáy đúng vào ba điểm: đơn vị tiền lẻ của từng loại tiền, ngân sách timeout từng chặng, và bằng chứng phân biệt lỗi dịch với lỗi ghi sổ khi đối soát lệch.
+
+> Cụm từ: Middleware là lớp trung gian dịch và điều phối giữa hai hệ thống. Khuôn cố định là thông điệp mà mỗi trường nằm ở vị trí ký tự cố định. Copybook là tài liệu mô tả khuôn đó. Đơn vị tiền nhỏ nhất là xu hoặc cent dùng để lưu tiền nguyên. Throughput là số giao dịch xử lý trong một giây.`,
+  follow: [
+    'Tên thụ hưởng 42 ký tự mà khuôn chỉ có 35: trường nào được cắt, trường nào phải từ chối, và tên gốc lưu ở đâu để khách nhìn thấy đúng?',
+    'Core đạt trần 300 giao dịch mỗi giây lúc kênh gửi 800: bạn xếp hàng ưu tiên thế nào và lệnh nào được hủy chủ động tại middleware?',
+    'Đối soát cuối ngày thấy lệch tiền: bạn dùng bằng chứng nào trong middleware để phân biệt lỗi dịch với lỗi ghi sổ của core?'
+  ],
+  tags: ['middleware', 'ESB', 'fixed-width', 'copybook', 'timeout budget', 'throughput', 'đối soát ba bên', 'core banking cũ']
+}
 );
