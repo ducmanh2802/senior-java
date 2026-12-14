@@ -24657,5 +24657,300 @@ PSA thay PSP từ 1.25, cấu hình qua label namespace với 3 profile. Restric
 > Senior tip: Khi migrate từ PSP sang PSA, bắt đầu với warn/audit ở restricted để thấy vi phạm mà không chặn, rồi chuyển enforce sau khi fix. Kết hợp với NetworkPolicy và RBAC tối thiểu để defense in depth.`,
   follow: ['Seccomp RuntimeDefault khác Unconfined như thế nào?', 'AppArmor profile qua securityContext ở K8s 1.30?', 'Cách test Pod Security bằng kubectl dry-run?'],
   tags: ['Pod Security', 'PSA', 'securityContext', 'Kubernetes', 'Lead']
+},
+{
+  id: 'devops-275',
+  topic: 'devops',
+  level: 'senior',
+  q: 'CI monorepo đã cache Maven và chỉ build module đổi, p50 đạt 9 phút nhưng p95 tới 19 phút, dev cảm giác máy chập chờn. Bạn truy nguyên đuôi phân bố (hàng chờ runner, shard test mất cân bằng, test class khổng lồ, tranh CPU trong một runner) và kéo p95 xuống dưới 12 phút thế nào?',
+  a: `**Tóm tắt:** p50 là lần chạy trung vị và p95 là mốc mà 95% lần chạy nhanh hơn, nên p95 cao nghĩa là cứ 20 lần gửi code thì 1 lần chờ rất lâu. Khi cache và tập module ảnh hưởng đã đúng, phần còn lại của đuôi phân bố thường nằm ở ba chỗ: **hàng chờ runner** (chưa có máy trống), **shard mất cân bằng** (chia đều theo số lượng test thay vì theo thời lượng, nên một shard quyết định toàn bộ thời gian) và **tranh CPU** (quá nhiều fork JVM trên một máy làm mọi test chậm lại). Cách sửa là đo tách hàng chờ khỏi thời gian chạy, chia shard theo thời lượng lịch sử bằng thuật toán LPT (Longest Processing Time, xếp việc nặng nhất trước), tách test class khổng lồ theo từng method và đặt ngân sách fork theo số CPU thật của runner.
+
+### Từ gốc, giải thích như cho người mới
+- **Đuôi phân bố (tail)** là phần xấu nhất: đa số lần chạy nhanh nhưng một ít lần chạy rất chậm. Dev nhớ lần chậm nhất chứ không nhớ lần trung bình, nên phải quản lý p95 chứ không chỉ p50.
+- **Shard (mảnh test)** là một nhóm test chạy trên một máy riêng, các shard chạy song song. Giống chia việc rửa bát cho nhiều người: tổng thời gian xong bằng người chậm nhất chứ không bằng trung bình.
+- **Runner (máy chạy CI)** là máy tự động nhận job. Job xếp hàng chờ gọi là **queue time (thời gian chờ)**; thời gian job thật sự chạy gọi là **execution time**. Trộn hai con số này là nguyên nhân chẩn đoán sai kinh điển.
+- **Fork** là một tiến trình JVM con chạy một phần test. Nhiều fork trên một máy giúp song song nhưng mỗi fork cũng tốn bộ nhớ và giành CPU.
+- **Test class khổng lồ** là một file test chạy lâu bất thường, ví dụ 3 phút một mình, trong khi trung bình một class chỉ tốn khoảng 1 giây.
+
+### Bước 1: Tách hàng chờ khỏi thời gian chạy
+Lấy ít nhất 200 lần chạy gần nhất và tách ba mốc thời gian: lúc gửi job, lúc runner bắt đầu, lúc job xong. Một ảnh chụp điển hình:
+
+| Đoạn | p50 | p95 | Nhận xét |
+|---|---|---|---|
+| Hàng chờ runner | 0,4 phút | 4,8 phút | Đỉnh giờ sáng thứ Hai, pool runner hết chỗ |
+| Setup và tải cache | 0,8 phút | 1,5 phút | Phần này ổn nhờ cache đúng |
+| Chạy test (shard dài nhất) | 7,1 phút | 12,2 phút | Đây mới là ruột của vấn đề |
+| Đóng gói và báo cáo | 0,7 phút | 1,1 phút | Nhỏ và ổn định |
+
+Điểm mấu chốt dễ hiểu nhầm: tăng số shard làm tăng số job, nếu pool runner không đủ máy trống thì hàng chờ dài ra và p95 lại tệ đi. Song song chỉ rút ngắn thời gian khi có máy thật để chạy song song.
+
+### Bước 2: Vì sao chia đều số lượng vẫn lệch thời lượng
+Giả sử tổng thời gian test là 480 giây, chia 8 shard thì lý tưởng mỗi shard 60 giây. Nhưng test trong một monorepo lệch nhau cực mạnh: vài class tích hợp kiểm tra toàn bộ luồng thanh toán chạy 40–170 giây, trong khi hàng trăm unit test chỉ chạy dưới 1 giây. Chia đều theo số class (mỗi shard 320 class) thì shard nào xui chứa ba class nặng sẽ chạy 131 giây, các shard còn lại ngồi chờ. Thời gian CI bằng shard đó, không bằng con số trung bình 60 giây.
+
+Cách chia đúng là **LPT (Longest Processing Time)**: lấy thời lượng thật của từng test từ lần chạy trước (thường có trong file báo cáo JUnit của Surefire/Failsafe), sắp xếp giảm dần, rồi lần lượt giao test nặng nhất cho shard đang có tổng thời lượng nhỏ nhất. Chia việc nặng trước giống xếp vali: đồ to cho vào trước thì chỗ trống còn lại dễ lấp, tổng thời gian xong sớm hơn.
+
+~~~java
+import java.util.*;
+
+record TestInfo(String name, long seconds) {}
+
+final class ShardPlanner {
+    // Chia test thành các shard cân bằng theo thời lượng lịch sử
+    static List<List<String>> plan(List<TestInfo> tests, int shardCount) {
+        // Nặng nhất trước: đây là ý tưởng cốt lõi của thuật toán LPT
+        var sorted = tests.stream()
+                .sorted(Comparator.comparingLong(TestInfo::seconds).reversed())
+                .toList();
+        var shards = new ArrayList<List<String>>();
+        var loads = new long[shardCount];
+        for (int i = 0; i < shardCount; i++) shards.add(new ArrayList<>());
+        for (var t : sorted) {
+            int lightest = 0; // tìm shard đang nhẹ nhất
+            for (int i = 1; i < shardCount; i++) {
+                if (loads[i] < loads[lightest]) lightest = i;
+            }
+            shards.get(lightest).add(t.name());
+            loads[lightest] += t.seconds();
+        }
+        return shards;
+    }
 }
+~~~
+
+Ba lưu ý thực tế khi áp dụng: thứ nhất, dùng thời lượng trung vị của khoảng 10 lần chạy gần nhất chứ không dùng một lần duy nhất, vì một lần máy nghẽn sẽ làm lịch sử sai lệch. Thứ hai, test mới chưa có lịch sử thì gán thời lượng mặc định bằng trung vị của nhóm và ghi vào danh sách theo dõi, vì test mới hay là test nặng bất ngờ. Thứ ba, nếu hệ thống CI hỗ trợ chia shard theo thời lượng từ lần chạy trước thì dùng cơ chế sẵn có đó thay vì tự viết bộ chia trong pipeline.
+
+### Bước 3: Test class khổng lồ là sàn không phá vỡ được
+Dù chia LPT khéo đến đâu, một class đơn độc chạy 172 giây thì mọi shard đều phải chờ ít nhất 172 giây, vì một class không chia nhỏ được trong một shard. Đây là **sàn của shard (shard floor)**: thời gian tối thiểu không thể xuống thấp hơn. Cách chữa là tách class đó theo từng method (ví dụ chuyển mỗi kịch bản thanh toán thành một @ParameterizedTest riêng) rồi cho phép bộ chia gán từng method vào các shard khác nhau. Tách xong, sàn từ 172 giây xuống còn khoảng 20 giây, và LPT mới có đất dụng võ.
+
+### Bước 4: Ngân sách fork, đừng chia máy quá tay
+Trong một runner 4 vCPU, đặt 8 fork JVM song song không làm test nhanh gấp đôi. Mỗi fork cũng cần CPU cho biên dịch JIT (Just-In-Time compile, JVM tự tối ưu code nóng lúc chạy) và thu gom rác, cộng thêm container PostgreSQL/Kafka của Testcontainers cũng giành CPU. Quá đông thì mọi test chậm lại cùng lúc và xuất hiện timeout giả khó hiểu. Cách làm đúng là thực nghiệm: chạy cùng bộ test với forkCount bằng 1, 2 rồi 4 trên đúng loại runner thật và chọn mốc nhanh nhất, thường quanh số vCPU trừ đi phần cho container hạ tầng. Đặt thêm timeout cho từng test class để một test treo không giữ runner đến hết hạn job.
+
+### Bảng trade-off
+| Biện pháp | Giảm được | Đánh đổi |
+|---|---|---|
+| Chỉ tăng số runner | Hàng chờ p95 | Tiền máy tăng, không sửa được shard lệch |
+| Chia shard theo LPT | Shard dài nhất từ 131 giây xuống khoảng 68 giây | Phải lưu và đọc thời lượng lịch sử mỗi lần chạy |
+| Tách class khổng lồ theo method | Hạ sàn từ 172 giây xuống khoảng 20 giây | Test bị xé nhỏ, khó đọc luồng nghiệp vụ liền mạch |
+| Giảm fork cho vừa CPU | Hết timeout giả, thời gian thật giảm khoảng 12% | Chạy ít song song trong một máy hơn về lý thuyết |
+
+### Pitfall thực tế
+- **Đo trung bình toàn bộ CI rồi tối ưu theo trung bình**: p50 đẹp nhưng p95 vẫn xấu vì dev vẫn gặp lần chậm. Luôn báo cáo p50 và p95 tách riêng cho hàng chờ và thời gian chạy.
+- **Tăng shard khi pool runner đã kín**: thêm job chỉ làm hàng chờ dài ra vào giờ cao điểm. Phải nhìn hàng chờ trước khi quyết định chia thêm.
+- **Dùng thời lượng của một lần chạy duy nhất**: lần đó máy nghẽn nên shard lần sau bị lệch theo dữ liệu sai. Dùng trung vị của nhiều lần.
+- **Quên test mới**: test mới chưa có lịch sử thường bị xếp vào shard nhẹ nhất kèm vài test nặng, thành bom hẹn giờ. Gán mặc định và theo dõi riêng.
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 40 module, 200 lần gửi gần nhất cho p50 là 9 phút 07 giây nhưng p95 là 19 phút 40 giây, dev phàn nàn máy lúc nhanh lúc chậm.
+
+Điều tra: tách mốc thời gian cho thấy hàng chờ p95 là 4 phút 48 giây vào sáng thứ Hai, còn thời gian chạy p95 là 14 phút 20 giây. Mở báo cáo từng shard thì shard dài nhất chạy 12 phút 10 giây trong khi shard trung vị chỉ 6 phút 30 giây: bộ chia cũ chia đều theo số lượng class, và một class PaymentFlowIT chạy một mình 172 giây nằm trong shard nặng nhất.
+
+Cách xử lý: chuyển sang chia LPT theo thời lượng trung vị 10 lần chạy, tách PaymentFlowIT thành 9 method riêng, giảm forkCount từ 4 xuống 2 trên runner 4 vCPU (thực nghiệm cho thấy nhanh hơn khoảng 12% vì bớt tranh CPU với container Testcontainers), đồng thời bổ sung runner dự phòng cho khung giờ cao điểm sáng thứ Hai.
+
+Kết quả đo được: shard dài nhất xuống khoảng 6 phút 50 giây, hàng chờ p95 xuống 1 phút 10 giây, p95 toàn pipeline còn 11 phút 30 giây và p50 là 8 phút 40 giây trong 200 lần chạy tiếp theo. Không có biện pháp nào tăng cache hay giảm số test, chỉ sửa cách chia việc và cách đo.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không nhìn thời gian CI trung bình mà tách thành p50 và p95, đồng thời tách hàng chờ runner khỏi thời gian chạy thật, vì phần lớn đuôi xấu nằm ở hai chỗ khác nhau. Sau khi cache và tập module đã đúng, tôi thấy shard test bị chia đều theo số lượng class nên shard nặng nhất chạy gấp đôi shard trung vị, và có một test class chạy một mình 172 giây tạo thành sàn không chia nhỏ được. Tôi đổi sang chia theo thuật toán LPT dùng thời lượng trung vị của mười lần chạy gần nhất, tách class khổng lồ thành từng method riêng, và thực nghiệm ngân sách fork trên đúng loại runner để hết tranh CPU với container test. Nhờ vậy shard dài nhất giảm từ hơn 12 phút xuống dưới 7 phút, hàng chờ cao điểm cũng được xử lý bằng runner dự phòng, và p95 toàn pipeline từ gần 20 phút xuống khoảng 11 phút rưỡi mà không bỏ bớt test nào.
+
+> Senior tip: Khi CI p95 xấu, vẽ ba con số ra giấy theo thứ tự: hàng chờ p95, shard dài nhất và test đơn lẻ nặng nhất. Phần lớn vụ việc kết thúc ở một trong ba con số này. Và nhớ câu thần chú của song song hoá: thời gian xong bằng việc dài nhất, không bao giờ bằng trung bình.`,
+  follow: [
+    'Thuật toán LPT hoạt động thế nào và vì sao phải đưa test nặng nhất vào trước?',
+    'Một test class chạy 3 phút một mình thì chia shard kiểu gì mới hạ được sàn thời gian?',
+    'Đặt forkCount bao nhiêu trên runner 4 vCPU có container Testcontainers là hợp lý, kiểm chứng bằng cách nào?'
+  ],
+  tags: ['CI', 'p95', 'test sharding', 'LPT', 'forkCount', 'monorepo']
+},
+{
+  id: 'devops-276',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Chuyển image Spring Boot sang distroless tối giản thì sạch CVE, nửa tháng sau PDF hợp đồng vỡ tiếng Việt, số tiền format sai dấu thập phân và TLS tới đối tác nội bộ báo lỗi PKIX. Bạn truy nguyên phần hệ điều hành bị cắt (dữ liệu múi giờ, locale, font, chứng chỉ CA) và thiết kế smoke test trên image cuối thế nào?',
+  a: `**Tóm tắt:** Image tối giản cắt được CVE thừa nhưng cũng cắt luôn bốn thứ ứng dụng Java vẫn ngầm dùng từ hệ điều hành: **dữ liệu múi giờ**, **dữ liệu locale** (định dạng số và ngày theo ngôn ngữ), **font chữ** và **chứng chỉ CA** (chứng chỉ gốc để tin kết nối TLS). Máy dev không lộ vì Windows hay macOS có sẵn cả bốn thứ đó, còn container thì phải mang theo tường minh. Cách sửa là liệt kê bốn hợp đồng runtime này rồi kiểm chứng bằng **smoke test trên chính image cuối** sẽ deploy: format tiền tiếng Việt, đổi giờ sang Asia/Ho_Chi_Minh, sinh PDF có dấu và bắt tay TLS với đối tác, chạy ngay trong CI trước khi cho phép thăng hạng image.
+
+### Từ gốc, giải thích như cho người mới
+- **CVE (Common Vulnerabilities and Exposures)** là mã số của lỗi bảo mật đã công bố. Image càng nhiều gói hệ điều hành thì càng dễ dính CVE của gói đó.
+- **Distroless** là image chỉ chứa đúng thứ tối thiểu để chạy ứng dụng: không shell, không công cụ cài gói. Nó an toàn vì bề mặt tấn công nhỏ, nhưng cũng có nghĩa là không ai tự bổ sung thứ bị thiếu cho bạn.
+- **Tzdata** là gói dữ liệu múi giờ: một tập file liệt kê giờ các vùng trên thế giới và lịch sử đổi giờ mùa hè. Thiếu nó, các thành phần đọc giờ theo hệ điều hành chỉ còn lại UTC.
+- **Locale data** là dữ liệu định dạng theo ngôn ngữ và vùng: tiền Việt ghi 1.234.567,89 còn tiền Mỹ ghi 1,234,567.89. Trong JRE tự dựng bằng jlink, dữ liệu này nằm ở module jdk.localedata, và jlink có thể cắt thiếu nó nếu không khai báo.
+- **Font** là tập chữ để vẽ ký tự. Thư viện sinh PDF nếu không có font tiếng Việt và không nhúng font vào file sẽ vẽ ô vuông thay cho chữ có dấu.
+- **CA (Certificate Authority, tổ chức phát hành chứng chỉ)** là tổ chức ký phát chứng chỉ; các chứng chỉ gốc (root certificate) của họ nằm trong truststore (kho chứng chỉ tin cậy) để Java tin các kết nối do họ ký. CA nội bộ của ngân hàng hay đối tác nằm ngoài danh sách công cộng nên phải được thêm có chủ ý.
+
+### Vì sao máy dev xanh mà container đỏ
+Trên máy dev, hệ điều hành cho sẵn múi giờ đúng, font đủ dấu, dữ liệu locale đầy đủ và chứng chỉ nội bộ có thể đã được cài tay từ lâu. Chuyển sang image tối giản là lần đầu tiên ứng dụng phải sống với đúng những gì đóng gói trong image. Ba đường đọc giờ cũng khác nhau cần hiểu rõ: Java thuần đọc dữ liệu múi giờ đóng gói trong chính JDK nên thường vẫn đúng, nhưng thư viện native, tiến trình C đi kèm và cách ghi log theo giờ hệ thống lại đọc múi giờ của hệ điều hành. Khi hai lớp này lệch nhau, triệu chứng là giao dịch gần nửa đêm ghi lệch vài giờ giữa log và cơ sở dữ liệu, rất khó truy nguyên nếu không biết đường nào đọc gì.
+
+### Bốn hợp đồng runtime hay bị cắt
+| Hợp đồng | Thiếu thì triệu chứng gì | Cách mang theo đúng chỗ |
+|---|---|---|
+| Dữ liệu múi giờ | Giờ hệ thống lệch, giao dịch qua nửa đêm ghi sai ngày | Đặt -Duser.timezone=Asia/Ho_Chi_Minh tường minh trong ENTRYPOINT cho Java; copy dữ liệu zoneinfo vào image cho các thư viện native cần |
+| Locale data | NumberFormat tiếng Việt rơi về định dạng Mỹ, dấu phẩy và dấu chấm đổi chỗ | Với jlink thêm module jdk.localedata; với JRE đầy đủ kiểm tra trên image thật thay vì đoán theo tên base |
+| Font | PDF và ảnh báo cáo vỡ chữ có dấu thành ô vuông | Nhúng font tiếng Việt vào chính ứng dụng cho PDF, không dựa vào font của hệ điều hành |
+| Chứng chỉ CA | Bắt tay TLS tới đối tác nội bộ báo PKIX path building failed | Import chứng chỉ CA nội bộ vào truststore ngay trong bước build bằng keytool của JDK đi kèm builder |
+
+Điểm cần nhấn: chứng chỉ CA nội bộ không phải mật khẩu. Nó là chứng chỉ công khai của tổ chức phát hành, được phép nằm trong Git và trong image. Thứ tuyệt đối không được nằm trong image là khoá riêng và mật khẩu thật.
+
+### Thiết kế image bổ sung có chọn lọc
+Nguyên tắc là cắt hết thứ thừa nhưng bổ sung lại đúng bốn hợp đồng trên, và biến việc bổ sung thành một phần có kiểm tra trong CI chứ không phải ghi chú thủ công.
+
+~~~text
+Dockerfile (stage cuối rút gọn, kèm hợp đồng runtime):
+FROM eclipse-temurin:21-jdk AS builder
+# Chứng chỉ công khai của CA đối tác đặt cạnh Dockerfile (được phép commit, không phải mật khẩu)
+COPY partner-ca.crt /tmp/partner-ca.crt
+# Copy kho CA gốc mặc định của JDK rồi cộng thêm CA nội bộ, để không làm mất các CA công cộng
+RUN cp "$JAVA_HOME/lib/security/cacerts" /tmp/truststore.jks && \
+  keytool -importcert -noprompt -alias partner-ca \
+  -file /tmp/partner-ca.crt -keystore /tmp/truststore.jks -storepass changeit
+# Nếu tự dựng JRE bằng jlink: thêm jdk.localedata để giữ định dạng vi-VN
+# jlink --add-modules java.sql,java.xml,jdk.localedata,jdk.crypto.ec ...
+
+FROM gcr.io/distroless/java21-debian12:nonroot
+WORKDIR /app
+COPY --chown=65532:65532 app.jar /app/app.jar
+COPY --from=builder --chown=65532:65532 /tmp/truststore.jks /app/truststore.jks
+USER 65532:65532
+# Giờ đặt tường minh cho Java, không phó mặc cho múi giờ của máy chủ
+ENTRYPOINT ["java", "-Duser.timezone=Asia/Ho_Chi_Minh", \
+  "-Djavax.net.ssl.trustStore=/app/truststore.jks", \
+  "-Djavax.net.ssl.trustStorePassword=changeit", "-jar", "/app/app.jar"]
+~~~
+
+Ba quyết định trong đoạn trên đáng giải thích ở phỏng vấn. Một là giờ của nghiệp vụ được đặt bằng tham số của Java, chạy giống nhau trên mọi máy, thay vì hy vọng biến môi trường TZ được mọi thư viện đọc. Hai là truststore riêng được tạo bằng cách copy kho cacerts gốc của JDK rồi cộng thêm CA nội bộ, sau đó chỉ vào bằng tham số; nhờ vậy chứng chỉ nội bộ được tin mà các CA công cộng mặc định vẫn giữ nguyên. Ba là mật khẩu truststore mặc định công khai chỉ bảo vệ tính toàn vẹn của kho chứng chỉ công khai, không thay thế mật khẩu truy cập dịch vụ, đây vẫn là ranh giới phải nói rõ để không ai nhầm với bảo mật ứng dụng.
+
+### Smoke test hợp đồng trên image cuối
+Điểm cốt lõi: kiểm tra bằng **chính image digest sẽ deploy**, chạy bằng **chính lệnh entrypoint**, chứ không phải chạy jar trên máy dev. Bộ kiểm tra tối thiểu gồm bốn việc:
+
+~~~text
+1. Format tiền: 1234567.89 theo vi-VN phải ra 1.234.567,89
+2. Đổi giờ: một Instant cố định chuyển sang Asia/Ho_Chi_Minh phải đúng ngày giờ kỳ vọng
+3. Sinh PDF mẫu chứa Nguyễn Văn Đạt và trích xuất chữ, khẳng định không có ô vuông
+4. Bắt tay TLS tới sandbox của đối tác có CA nội bộ, khẳng định không lỗi PKIX
+~~~
+
+Chạy bộ này trong CI ngay sau khi build image và trước khi thăng hạng digest lên môi trường cao hơn. Test nào đỏ thì digest đó bị chặn, dù quét CVE xanh đến đâu. Cách này biến bốn hợp đồng runtime từ lời hứa trong tài liệu thành cổng kiểm tra tự động.
+
+### Bảng trade-off
+| Lựa chọn image | Lợi | Đánh đổi |
+|---|---|---|
+| JDK/JRE đầy đủ trên Debian | Đủ mọi thứ ngầm định, ít vỡ hành vi | Nặng, CVE hệ điều hành nhiều, phải vá định kỳ |
+| Distroless nguyên bản | Nhỏ nhất, ít CVE nhất | Thiếu bốn hợp đồng runtime, vỡ âm thầm trên production |
+| Distroless bổ sung có chọn lọc (đề xuất) | Nhỏ, ít CVE, hợp đồng runtime được kiểm tra tự động | Phải bảo trì danh sách bổ sung và bộ smoke test |
+| Alpine cộng thêm gói | Rất nhỏ | Thêm thư viện C musl khác glibc, phải kiểm tra cả hành vi DNS và thư viện native |
+
+### Pitfall thực tế
+- **Đặt TimeZone.setDefault trong code để chữa cháy**: máy dev và container có thể khác nhau âm thầm, lỗi chỉ lộ khi đổi base image. Đặt giờ tường minh ở entrypoint và kiểm tra trên image thật.
+- **Dựa vào biến môi trường TZ**: chỉ có tác dụng khi thư viện đọc nó và dữ liệu múi giờ tồn tại. Không thay được việc khai báo cho Java.
+- **Quên rằng jlink cắt theo module**: quên jdk.localedata thì định dạng số lặng lẽ rơi về mặc định, không có lỗi khởi động nào báo trước.
+- **Chỉ quét CVE rồi thăng hạng**: CVE đo phần bảo mật, không đo phần đúng hành vi. Image xanh CVE vẫn có thể vỡ PDF trên production.
+
+### Ví dụ đời thực
+Triệu chứng: một service hợp đồng chuyển từ image đầy đủ 412 MB với 94 CVE xuống distroless khoảng 218 MB còn 6 CVE mức thấp. Mười hai ngày đầu chạy ổn, đến khi có đợt in hợp đồng hàng loạt thì PDF vỡ toàn bộ chữ có dấu, thông báo số tiền gửi bằng email lại hiện định dạng Mỹ, và kết nối tới cổng đối tác nội bộ báo lỗi PKIX.
+
+Điều tra: runtime của service được tự dựng bằng jlink và danh sách module không có jdk.localedata nên NumberFormat rơi về en-US. Thư viện PDF khi đó dựa vào font hệ điều hành, mà distroless không có font tiếng Việt. Cổng đối tác dùng CA riêng chưa từng được import vào truststore của image, trước đây chạy trên image đầy đủ nên không lộ.
+
+Cách xử lý: thêm module locale data vào runtime, nhúng font tiếng Việt vào chính ứng dụng để sinh PDF, import CA nội bộ vào truststore ngay trong bước build, đồng thời đặt múi giờ tường minh trong entrypoint. Bộ smoke test bốn hợp đồng được thêm vào CI ngay sau bước build image.
+
+Kết quả đo được: image tăng nhẹ lên khoảng 226 MB và 8 CVE mức thấp vì thêm dữ liệu và font, đổi lại bốn hợp đồng đều xanh trên image thật. Trong hai tháng tiếp theo, bộ smoke test chặn được hai digest lỗi locale trước khi lên staging, không còn sự cố PDF hay PKIX nào phải xử lý tay trên production.
+
+### Trả lời mẫu khi phỏng vấn
+Khi chuyển sang image tối giản, tôi coi phần hệ điều hành bị cắt là một hợp đồng runtime phải liệt kê tường minh: dữ liệu múi giờ, dữ liệu locale, font chữ và chứng chỉ CA nội bộ. Máy dev không lộ những thiếu sót này vì hệ điều hành của máy dev có sẵn cả bốn thứ, còn container thì chỉ có đúng những gì đóng gói vào. Tôi bổ sung có chọn lọc: đặt múi giờ bằng tham số Java trong entrypoint, thêm module jdk.localedata khi tự dựng runtime bằng jlink, nhúng font tiếng Việt vào chính ứng dụng để sinh PDF và import CA nội bộ vào truststore ngay trong bước build. Quan trọng nhất, tôi chạy bộ smoke test bốn việc trên chính image digest sẽ deploy trong CI: format tiền tiếng Việt, đổi giờ sang Asia/Ho_Chi_Minh, sinh PDF mẫu và bắt tay TLS tới đối tác. Nhờ vậy một lần chuyển image giảm mạnh CVE nhưng không còn vỡ PDF, sai format tiền hay lỗi PKIX trên production.
+
+> Senior tip: Đừng hỏi base image nào tốt nhất theo tên, hãy hỏi image cuối chứa bốn hợp đồng runtime nào và bằng chứng kiểm tra trên chính digest là gì. Tên base thay đổi mỗi quý, còn hợp đồng thì nghiệp vụ của bạn giữ nguyên.`,
+  follow: [
+    'Vì sao NumberFormat tiếng Việt lặng lẽ rơi về định dạng Mỹ khi thiếu jdk.localedata mà không báo lỗi?',
+    'Chứng chỉ CA nội bộ có được nằm trong image và trong Git không, khác gì với mật khẩu truststore?',
+    'Bộ smoke test hợp đồng nên chạy ở cổng nào của CI để chặn digest lỗi trước khi thăng hạng?'
+  ],
+  tags: ['Docker', 'distroless', 'jlink', 'locale', 'tzdata', 'PKIX', 'smoke test']
+},
+{
+  id: 'devops-277',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Burn-rate alert đã bật nhưng on-call vẫn mệt và một lỗi âm ỉ ba ngày không ai xử lý: SLI đếm ở từng service nên retry nhân đôi lỗi, lỗi nghiệp vụ bị loại trừ quá tay còn độ trễ đo bằng trung bình. Bạn thiết kế lại SLI ở biên hành trình, cửa sổ burn-rate và ngân sách page thế nào để page hiếm mà cháy chậm vẫn bị bắt?',
+  a: `**Tóm tắt:** Vấn đề không nằm ở công thức burn-rate mà ở **định nghĩa SLI**: đếm lỗi ở từng service làm retry nhân lỗi lên nhiều lần, loại trừ mọi lỗi 4xx làm SLI xanh giả, và đo độ trễ bằng trung bình che mất đuôi chậm. Cách sửa là đo SLI của hành trình tại **biên nơi khách hàng chạm vào hệ thống**, loại trừ theo danh sách lý do minh bạch kèm dashboard theo dõi tỉ lệ bị loại, đo độ trễ bằng tỉ lệ request đủ nhanh qua bucket của histogram, rồi đặt ba tầng cửa sổ burn-rate: cháy nhanh thì page, cháy chậm thì ticket có hạn xử lý và dự phóng ngày cạn ngân sách, kèm ngân sách page mỗi tuần để chuông luôn đáng tin.
+
+### Từ gốc, giải thích như cho người mới
+- **SLI (Service Level Indicator, chỉ số mức dịch vụ)** là phép đo trải nghiệm thật, ví dụ tỉ lệ giao dịch thanh toán thành công và đủ nhanh ở nơi khách hàng cảm nhận.
+- **SLO (Service Level Objective, mục tiêu mức dịch vụ)** là cam kết đặt trên SLI, ví dụ 99,95% giao dịch thành công trong 30 ngày.
+- **Error budget (ngân sách lỗi)** là phần được phép hỏng đi kèm SLO: 0,05% của một triệu giao dịch là 500 giao dịch được phép lỗi trong kỳ.
+- **Burn-rate (tốc độ đốt)** là tốc độ tiêu ngân sách so với mức đều đặn: burn-rate bằng 3 nghĩa là đang tiêu nhanh gấp ba, ngân sách tháng sẽ cạn trong khoảng 10 ngày nếu giữ nguyên.
+- **Logical request (request logic)** là một lượt việc của khách hàng tính một lần, kể cả khi bên trong có thử lại (retry) nhiều lần.
+- **Bucket** là nhóm độ trễ trong histogram (biểu đồ phân bố): mọi request nhanh hơn 0,5 giây rơi vào nhóm le bằng 0,5, nên tỉ lệ đủ nhanh tính được trực tiếp mà không cần đoán.
+
+### Ba lỗi định nghĩa SLI làm burn-rate vô nghĩa
+**Lỗi một: đếm ở từng service thay vì ở biên hành trình.** Một giao dịch đi qua gateway rồi ba service nội bộ, mỗi service thử lại hai lần khi downstream chậm. Một giao dịch lỗi có thể bị đếm bốn lần ở bốn nơi khác nhau, và một downstream chậm tạo ra ba alert cùng cháy dù khách chỉ thấy một giao dịch chậm. Metric từng service rất quý để chẩn đoán nguyên nhân, nhưng SLI của hành trình phải đo một lần duy nhất tại điểm khách chạm vào. Giống đếm số khách không hài lòng ở cửa ra vào thay vì cộng mọi lời phàn nàn ở từng quầy.
+
+**Lỗi hai: loại trừ quá tay.** Loại lỗi do khách nhập sai số tiền là hợp lý. Nhưng loại mọi HTTP 4xx là tự bịt mắt: khi đối tác đổi mã lỗi và hệ thống của mình map sai, lỗi nghiệp vụ thật đội lốt 4xx và bị loại khỏi SLI, dashboard vẫn xanh. Quy tắc đúng là loại trừ theo danh sách mã lý do cụ thể được ghi rõ, đồng thời có dashboard riêng cho tỉ lệ bị loại trừ: tỉ lệ này tăng bất thường thì tự nó phải thành tín hiệu để điều tra.
+
+**Lỗi ba: độ trễ đo bằng trung bình.** Trăm request nhanh 100 mili giây và một request chậm 8 giây cho trung bình vẫn đẹp, nhưng khách của request chậm đó đã bỏ giỏ hàng. SLO độ trễ phải đo bằng tỉ lệ request hoàn thành trong ngưỡng, dùng bucket của histogram. Ngược lại, dùng percentile tính từ histogram bucket thô cho alert chính thì dao động mạnh khi lưu lượng thấp ban đêm, dễ báo giả.
+
+### Thiết kế SLI ở biên và recording rule
+SLI của hành trình thanh toán gồm hai thành phần nhân với nhau: giao dịch không lỗi được tính vào và hoàn thành trong 500 mili giây. Một request được tính là tốt khi outcome bằng success và rơi vào bucket le bằng 0,5. Phần bị loại trừ chỉ gồm các mã lý do nằm trong danh sách đã duyệt và có gắn nhãn riêng. Các nhãn outcome và reason không phải nhãn mặc định của bộ đo HTTP chuẩn, vì vậy gateway phải tự phát metric hành trình theo logical request và gắn hai nhãn này cho từng request; thiếu nhãn reason thật thì mọi bộ lọc loại trừ đều vô hiệu.
+
+~~~yaml
+# Recording rule: tính tỉ lệ tốt ở biên cho cửa sổ 30m, mẫu cho các cửa sổ burn-rate khác bên dưới
+- record: job:payment_good_ratio:ratio_rate30m
+  expr: |
+    sum(rate(payment_journey_requests_seconds_bucket{
+      service="payment-gateway", le="0.5",
+      outcome="success"}[30m]))
+    /
+    sum(rate(payment_journey_requests_seconds_count{
+      service="payment-gateway",
+      reason!~"customer_bad_amount|customer_bad_account"}[30m]))
+# Burn-rate = (1 - good_ratio) / 0.0005   (SLO 99,95% cho ngân sách lỗi 0,05%)
+~~~
+
+Ba điểm cần nói rõ khi phỏng vấn. Một là bộ đếm nằm ở gateway của hành trình chứ không cộng dồn service nội bộ, nên retry bên trong không nhân lỗi. Hai là tỉ lệ bị loại trừ bằng các reason trong danh sách có dashboard riêng và ngưỡng cảnh báo tăng bất thường. Ba là mọi cửa sổ burn-rate đều phải đọc từ cùng một cặp bộ đếm tử số và mẫu số này, nhưng với recording rule riêng cho từng độ dài cửa sổ (ví dụ 5 phút, 1 giờ, 6 giờ, 24 giờ, 3 ngày) thay vì dùng một tỉ lệ 30 phút cho tất cả, nên không có chuyện mỗi alert định nghĩa SLI một kiểu.
+
+### Ba tầng cửa sổ: cháy nhanh page, cháy chậm có hạn
+Công thức phần trăm ngân sách đã tiêu trong một cửa sổ bằng burn-rate nhân số giờ cửa sổ chia cho 720 giờ của kỳ 30 ngày. Từ công thức này suy ra các ngưỡng kinh điển:
+
+| Tầng | Burn-rate và cửa sổ | Ngân sách đã tiêu | Hành động |
+|---|---|---|---|
+| Page nhanh | 14,4 lần trên 1 giờ kèm xác nhận 5 phút | Khoảng 2% trong một giờ | Gọi on-call ngay |
+| Page chậm | 6 lần trên 6 giờ kèm xác nhận 30 phút | Khoảng 5% trong sáu giờ | Gọi on-call trong giờ |
+| Ticket cháy chậm | 3 lần trên 24 giờ kèm xác nhận 2 giờ | Khoảng 10% trong một ngày | Ticket có hạn xử lý một ngày làm việc |
+| Ticket xu hướng | 1 lần trên 3 ngày kèm xác nhận 6 giờ | Tiêu đúng nhịp đều | Vào hàng đợi tuần, không gọi người |
+
+Phần còn thiếu trong đa số thiết kế cũ là **dự phóng ngày cạn ngân sách**: lấy ngân sách còn lại chia cho tốc độ tiêu của 7 ngày gần nhất. Nếu dự phóng cạn ngân sách trong vòng 7 ngày mà tầng ticket chưa được xử lý, hệ thống tự leo thang thành page. Đây là chốt chặn bắt cháy chậm: sự cố âm ỉ không cần page ngay ngày đầu, nhưng không thể âm thầm qua cuối tuần rồi cạn ngân sách vào thứ Hai.
+
+### Ngân sách page và error budget policy
+Về phía con người, đặt ngân sách page cho mỗi người trực, ví dụ tối đa khoảng 4 page dẫn tới hành động mỗi tuần. Đo precision (tỉ lệ page dẫn tới hành động thật) hằng tháng: alert nào có precision dưới 30% trong bốn tuần liên tiếp thì hạ xuống ticket hoặc xoá, kèm owner và ngày rà soát. Về phía sản phẩm, ký error budget policy trước: khi ngân sách còn dưới 25% và dự phóng cạn trước cuối kỳ, team đóng băng tính năng rủi ro để tập trung ổn định, tranh luận ra feature hay sửa lỗi lúc đó chỉ còn là đọc con số dự phóng.
+
+~~~seq
+title: Từ SLI ở biên tới page hiếm nhưng cháy chậm không lọt
+actors: Gateway | Prometheus | Alertmanager | On-call
+Gateway -> Prometheus:phơi metric biên đã loại trừ minh bạch
+Prometheus -> Prometheus:tính recording rule tỉ lệ tốt
+Prometheus -> Alertmanager:gửi alert theo cửa sổ burn-rate
+Alertmanager --> On-call:page nhanh hoặc ticket có hạn
+On-call -> On-call:leo thang nếu dự phóng cạn ngân sách sớm
+~~~
+
+### Pitfall thực tế
+- **Cộng SLI của các service để được SLI hành trình**: retry và gọi chuỗi làm cùng một giao dịch bị đếm nhiều lần, burn-rate nội bộ cao giả trong khi khách vẫn ổn, hoặc ngược lại bị loại trừ che mất.
+- **Loại trừ theo nhóm mã HTTP**: che mất lỗi do đổi mapping với đối tác. Chỉ loại theo mã lý do nghiệp vụ cụ thể và giám sát tỉ lệ bị loại.
+- **Page ngay cho burn 3**: cháy chậm mà gọi người mỗi ngày thì precision sụp đổ và người trực lại mệt. Ticket có hạn cộng leo thang theo dự phóng mới là cân bằng đúng.
+- **Không có owner cho tỉ lệ loại trừ**: dashboard bị loại tăng là tín hiệu sớm nhất của nhiều sự cố mapping, bỏ không thì mất luôn lớp phòng thủ thứ hai.
+
+### Ví dụ đời thực
+Triệu chứng: SLO thanh toán 99,95% trong 30 ngày. Trong bốn ngày, tỉ lệ lỗi thật ở gateway là 0,15%, tức burn-rate bằng 3, nhưng dashboard SLO vẫn xanh vì cách tính cũ loại mọi lỗi 4xx. Đối tác đã đổi một mã lỗi, hệ thống map sai và giao dịch thật bị xếp vào nhóm bị loại.
+
+Điều tra: tỉ lệ bị loại trừ tăng từ 1,2% lên 4,1% trong bốn ngày mà không ai đặt ngưỡng cho con số này. Nếu cứ kéo dài, ngân sách tháng tiêu 3 chia 30 mỗi ngày, tức khoảng 10% mỗi ngày và cạn trước cuối kỳ. May mắn là lỗi mới vào đầu kỳ nên còn thời gian xử lý.
+
+Cách xử lý: tính lại SLI ở gateway theo request logic, thu hẹp loại trừ còn đúng hai mã lý do do khách tự gây, đặt dashboard và ngưỡng cho chính tỉ lệ bị loại, bật tầng ticket burn 3 trên 24 giờ với hạn một ngày làm việc cùng quy tắc leo thang theo dự phóng cạn ngân sách.
+
+Kết quả đo được: lỗi mapping được phát hiện ở ngày thứ nhất của sự cố nhờ tỉ lệ bị loại tăng, thay vì ngày thứ tư. Trong quý tiếp theo, precision của page đạt 9 trên 11 lần có hành động thật, số page mỗi người trực giảm từ khoảng 6 xuống còn 2 mỗi tuần, và không còn sự cố âm ỉ nào vượt quá một ngày làm việc mà không có owner xử lý.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi định nghĩa SLI là nơi hỏng đầu tiên chứ không phải công thức burn-rate. SLI của hành trình phải đo một lần tại biên nơi khách chạm vào, theo request logic, để retry nội bộ không nhân đôi lỗi. Phần loại trừ chỉ gồm các mã lý do cụ thể đã duyệt, kèm dashboard giám sát tỉ lệ bị loại vì đó là tín hiệu sớm của lỗi mapping với đối tác. Độ trễ đo bằng tỉ lệ request trong ngưỡng 500 mili giây qua bucket của histogram, không dùng trung bình. Trên nền đó tôi đặt ba tầng: burn-rate 14,4 trên 1 giờ và 6 trên 6 giờ thì page, burn-rate 3 trên 24 giờ thì ticket có hạn một ngày làm việc, kèm dự phóng ngày cạn ngân sách để cháy chậm tự leo thang nếu không ai xử lý. Cuối cùng là ngân sách page mỗi tuần và precision đo hằng tháng, alert kém thì hạ tầng hoặc xoá. Nhờ vậy page hiếm và đáng tin, còn lỗi âm ỉ bị bắt ở ngày đầu tiên qua tỉ lệ bị loại và ticket cháy chậm.
+
+> Senior tip: Hãy hỏi một câu cho mọi SLI: một giao dịch của khách bị đếm mấy lần, ở đâu, và ai được phép loại nó ra khỏi mẫu số. Ba câu trả lời đó quyết định burn-rate có ý nghĩa hay chỉ là con số trang trí trên dashboard.`,
+  follow: [
+    'Vì sao đếm lỗi ở từng service lại làm burn-rate sai, và retry làm lệch theo hướng nào?',
+    'Cháy chậm burn-rate 3 trong bốn ngày tiêu bao nhiêu phần trăm ngân sách 30 ngày và vì sao không page ngay?',
+    'Ngân sách page và precision được đo ra sao để quyết định hạ một alert xuống ticket hay xoá?'
+  ],
+  tags: ['SLO', 'SLI', 'burn-rate', 'error budget', 'alerting', 'on-call']
+},
 );
