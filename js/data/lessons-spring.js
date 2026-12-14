@@ -179,6 +179,19 @@ Giả sử caller gọi {{proxy.outer()}}, proxy chuyển tới target.outer(). 
 1. **Spring tạo bean và bọc proxy**: khi khởi động, container tạo {{OrderService}} (target), rồi tạo một proxy bọc quanh nó. Bean được đăng ký trong context là **proxy**. Ai {{@Autowired OrderService}} sẽ nhận proxy.
 2. **Caller gọi qua proxy**: {{controller}} gọi {{orderService.placeOrder()}} → lời gọi đi vào proxy → proxy chạy advice (ví dụ mở transaction) → proxy gọi {{target.placeOrder()}}.
 3. **Self-invocation bên trong target**: trong {{placeOrder()}}, code gọi {{this.audit()}}. {{this}} ở đây là **target thật**, không phải proxy → lời gọi đi thẳng {{target.audit()}}, **không** quay lại proxy → advice trên {{audit()}} ({{@Transactional}}, {{@Async}}, logging AOP) bị bỏ qua.
+
+~~~flow
+title: Gọi this bỏ qua proxy, mất advice
+dir: TB
+origin{Lời gọi audit() xuất phát từ đâu?}
+origin -> straight[Đi thẳng target.audit, không qua proxy]: gọi this trong target
+origin -> via[Qua proxy của bean được inject]: từ bên ngoài qua proxy
+straight -> miss[(Advice bị bỏ qua: mất transaction)]
+via -> adv[Advice chạy trước khi vào audit]
+adv -> target[Target thật: OrderService]
+~~~
+Proxy chỉ chặn lời gọi đi qua chính nó; lời gọi qua this.method trong target đi thẳng vào object thật nên advice không kịp chạy.
+
 4. **Vì sao Spring chọn proxy-based AOP?**: không cần sửa bytecode lúc biên dịch hay dùng agent đặc biệt; proxy tạo lúc runtime, dễ hiểu với phần lớn case. Đánh đổi: chỉ chặn lời gọi "từ ngoài vào" qua proxy.
 
 ~~~java
@@ -277,6 +290,20 @@ Transaction interceptor bao quanh method được gọi qua proxy. Nó lấy ho�
 
 ### REQUIRED và REQUIRES_NEW
 Trong một transaction T1, method REQUIRED dùng lại chính T1 (cùng connection). Bẫy kinh điển: method inner (REQUIRED, qua proxy) ném RuntimeException → interceptor của inner đánh dấu T1 là **rollback-only**; method outer bắt exception đó và "nuốt" đi, tưởng là xong; đến khi outer kết thúc và Spring thử commit thì phát hiện cờ rollback-only, rollback toàn bộ và ném {{UnexpectedRollbackException}}. Bắt exception không gỡ được cờ rollback-only. REQUIRES_NEW suspend T1, mở T2 và kết thúc T2 độc lập; nếu T2 commit nhưng T1 rollback, dữ liệu T2 vẫn còn. Khi connection pool nhỏ, transaction suspended vẫn giữ connection trong khi T2 cần connection khác, có thể gây cạn pool dưới tải.
+
+~~~flow
+title: REQUIRED dùng chung T1, REQUIRES_NEW mở T2 riêng
+dir: TB
+call[Gọi method @Transactional qua proxy] -> prop{Propagation nào?}
+prop -> req1{Còn T1 đang chạy?}: REQUIRED
+req1 -> join[REQUIRED dùng chung T1]: có
+req1 -> creat[REQUIRED tạo T1 mới]: không
+join -> same[(Cùng connection, cùng commit)]
+creat -> same
+prop -> susp[Treo T1, mở T2 độc lập]: REQUIRES_NEW
+susp -> sep[(T2 commit độc lập khi T1 rollback)]
+~~~
+REQUIRES_NEW tốn thêm một connection vì T1 bị treo vẫn giữ connection chờ; chỉ dùng khi inner phải commit độc lập.
 
 | Propagation | Có transaction ngoài | Kết quả |
 |---|---|---|
@@ -426,6 +453,18 @@ Với một singleton, Spring đi qua các bước theo đúng thứ tự sau:
 6. **BeanPostProcessor#postProcessAfterInitialization**: đây là nơi Spring **bọc bean bằng AOP proxy** (cho {{@Transactional}}, {{@Async}}…). Thứ được đưa vào context và inject cho bean khác là proxy này.
 7. Bean sẵn sàng sử dụng.
 
+~~~flow
+title: Vòng đời singleton: tạo rồi bọc proxy mới dùng
+dir: TB
+ctor[Tạo instance bằng constructor] -> inj[Inject dependency]
+inj -> aware[Aware callback nhận context] -> postc[@PostConstruct chạy] -> init[InitializingBean và init-method]
+init -> proxy[Bọc bean bằng AOP proxy] -> ready[(Bean sẵn sàng sử dụng)]
+ready -> scope{Bean thuộc scope nào?}
+scope -> dest[Singleton: gọi @PreDestroy khi đóng]: singleton
+scope -> own[Prototype: consumer tự đóng khi xong]: prototype
+~~~
+Proxy được bọc sau @PostConstruct nên @Transactional trong @PostConstruct không có tác dụng; với prototype, container không tự gọi destroy.
+
 Khi context đóng, singleton được hủy theo thứ tự: {{@PreDestroy}} → {{DisposableBean.destroy()}} → destroy-method. {{@PostConstruct}}/{{@PreDestroy}} thuộc package {{jakarta.annotation}} (Spring Boot 3; bản cũ là {{javax.annotation}}).
 
 Hệ quả quan trọng của bước 6: trong {{@PostConstruct}}, bean **chưa** được bọc proxy, và gọi method của chính nó là self-call — nên {{@Transactional}} trên method được gọi từ {{@PostConstruct}} không có tác dụng. Việc cần transaction lúc khởi động hãy đặt trong listener {{ApplicationReadyEvent}} hoặc gọi qua một bean khác.
@@ -573,6 +612,21 @@ Lỗi hay gặp:
 4. Nếu tham số có {{@Valid}} (cần dependency {{spring-boot-starter-validation}}), Bean Validation kiểm tra constraint như {{@NotBlank}}, {{@Email}}; vi phạm → {{MethodArgumentNotValidException}} → 400. Controller **không hề được gọi**.
 5. Controller gọi service, trả về object; converter serialize object đó thành JSON response.
 6. Exception ở bất kỳ bước nào được chuyển cho **HandlerExceptionResolver** — trong đó có các method {{@ExceptionHandler}} của bạn (thường đặt trong {{@RestControllerAdvice}}) — để chọn status và body.
+
+~~~flow
+title: POST /users: validate fail thì controller chưa chạy
+dir: TB
+client((Client)) -> filt[Filter chain trước DispatcherServlet]
+filt -> ds[DispatcherServlet nhận request] -> hm[HandlerMapping tìm handler]
+hm -> found{Có handler khớp URL không?}
+found -> nf[(Không khớp trả 404)]: không
+found -> conv[Convert JSON thành DTO]: có
+conv -> valid{Validate đạt chưa?}
+valid -> bad[(400 controller chưa chạy)]: không
+valid -> ctrl[Controller gọi service]: có
+ctrl -> resp[(Serialize kết quả thành JSON)]
+~~~
+Thứ tự cốt lõi là convert rồi validate rồi mới gọi controller; lỗi convert/validate đi qua HandlerExceptionResolver, bật problemdetails thì thành ProblemDetail.
 
 ~~~java
 record CreateUser(@NotBlank String email) {}
@@ -1014,6 +1068,23 @@ Mặc định (visibility mặc định của {{ObjectMapper}}):
 | Bất kỳ | có {{@JsonIgnore}} thì bị loại |
 
 Ví dụ: {{private String nick;}} **có** {{public String getNick()}} → vẫn được serialize qua getter. Nhưng {{private String nick;}} không getter, không annotation → biến mất khỏi JSON mà không ai hay. Đó là lỗi hay gặp khi dùng Lombok mà quên {{@Getter}}, hoặc khi đổi tên getter.
+
+~~~flow
+title: Một field có thành property JSON không?
+dir: TB
+f[Một field của object] -> ign{Có @JsonIgnore?}
+ign -> skip[(Bỏ qua, không vào JSON)]: có
+ign -> named{Có @JsonProperty?}: không
+named -> used[Serialize với tên JSON đã khai]: có
+used -> out[(Có mặt trong JSON)]
+named -> vis{Field public hoặc có getter public?}: không
+vis -> used2[Serialize qua field hay getter]: có
+used2 -> out
+vis -> miss{Chế độ strict tự viết của bài tập?}: không
+miss -> silent[(Bỏ im lặng, JSON thiếu field)]: không
+miss -> throw[(Mapper bài tập ném exception)]: có
+~~~
+Field private không getter và không annotation thì biến mất im lặng khi ghi JSON; nhánh strict là kiểm tra tự viết của bài tập, Jackson thật không có cờ này cho từng field lẻ.
 
 ### Quy tắc của mapper trong bài tập
 Đơn giản hoá: chỉ xét field. Có {{@JsonProperty("name")}} thì dùng tên đó. Không annotation nhưng field public thì dùng tên field. Không annotation và field không public thì bỏ qua im lặng (giống Jackson khi không có getter). {{@JsonIgnore}} luôn thắng: bỏ qua an toàn hơn lỡ serialize dữ liệu nhạy cảm như số CCCD, mật khẩu.
@@ -2789,6 +2860,17 @@ Cache stampede: một key hot hết hạn đúng lúc nhiều người cùng đ�
 4. Không (miss) → proxy chạy method thật, lấy kết quả, lưu vào cache với TTL, trả về caller.
 5. Method có {{@CacheEvict}} → sau khi chạy thành công, xóa key (hoặc toàn bộ cache) khỏi cache.
 
+~~~flow
+title: @Cacheable: hit trả ngay, miss mới chạy method
+dir: TB
+call[Lời gọi method @Cacheable] -> key[Tạo key từ tham số method]
+key -> hit{Cache còn key và chưa hết TTL?}
+hit -> ret[(Hit trả từ cache, không chạy method)]: có
+hit -> run[Miss chạy method thật, lấy dữ liệu]: không
+run -> save[Lưu kết quả vào cache kèm TTL] -> ret2[(Trả kết quả cho caller)]
+~~~
+Key phải chứa mọi tham số ảnh hưởng kết quả như tenantId; thiếu tenantId thì khách này đọc cache của khách khác.
+
 ~~~java
 @Cacheable(value = "showtimes", key = "#movieId + ':' + #showDate")
 public List<Showtime> showtimes(String movieId, LocalDate showDate) {
@@ -4551,6 +4633,20 @@ Khi nhiều advice khớp cùng một join point, thứ tự chèn quyết đị
 
 Ví dụ: {{RetryAspect(@Order(1))}} bao quanh {{TimedAspect(@Order(2))}}. Lần retry 1: Retry -> Timed -> method -> Timed -> Retry. Lần retry 2: Retry -> Timed -> method -> Timed -> Retry. Metric sẽ ghi nhận từng lần retry riêng biệt (đúng ý đồ: muốn biết mỗi lần thử tốn bao lâu).
 
+~~~flow
+title: @Order(1) bao ngoài @Order(2) bao method gốc
+dir: TB
+call[Caller gọi charge qua proxy] -> retry[RetryAspect @Order(1)]
+retry -> timed[TimedAspect @Order(2)] -> meth[Method gốc charge]
+meth -> tout[Timed dừng timer, ghi metric]
+tout -> ok{Thành công?}
+ok -> done[(Trả kết quả cho caller)]: có
+ok -> again{Còn lượt retry được không?}
+again -> retry: còn lượt thử
+again -> fail[(Hết lượt ném exception lên caller)]: hết lượt
+~~~
+Mỗi lần retry đều đi qua TimedAspect một lần nên metric ghi từng lần thử riêng; đổi @Order là đổi luôn ý nghĩa số đo này.
+
 ### Proxy thủ công: Interceptor chain (mô phỏng Spring AOP)
 Spring AOP bản chất là **proxy + interceptor chain**. Khi proxy nhận lời gọi, nó xây một danh sách interceptor (advice) theo thứ tự precedence, rồi chạy chain: interceptor 1 {{invoke}} -> interceptor 2 {{invoke}} -> ... -> method gốc. Mỗi interceptor quyết định: chạy interceptor tiếp theo ({{invocation.proceed()}}) hay trả kết quả ngay/ném exception.
 
@@ -4780,6 +4876,20 @@ for (Order o : orders) {
 ~~~
 
 Hệ quả: 1000 đơn hàng = 1001 query. DB CPU vọt, connection pool cạn, latency tăng tuyến tính với N. Trên production, N+1 thường bị che bởi data nhỏ ở dev, nhưng nổ khi dữ liệu lớn.
+
+~~~flow
+title: N+1: đọc cha từng cái là N query con
+dir: TB
+start[findAll nạp danh sách cha] -> q1[(1 query SELECT các cha)]
+q1 -> loop{Đã đọc hết cha chưa?}
+loop -> qn[(1 query con cho cha đó)]: chưa
+qn -> loop: sang cha tiếp theo
+loop -> tot[(Tổng cộng N+1 query)]: rồi
+tot -> fix{Cách sửa cần phân trang không?}
+fix -> one[(Fetch join 1 query JOIN cha con)]: không
+fix -> two[(Hai query lấy ID rồi fetch join)]: có
+~~~
+1000 đơn hàng thành 1001 query nên DB CPU vọt và pool cạn; fetch join nhân bản row cha nên không dùng với phân trang.
 
 ### Phát hiện N+1
 - **Log SQL**: bật {{logging.level.org.hibernate.SQL=DEBUG}} hoặc {{spring.jpa.show-sql=true}}. Tìm pattern query lặp lại với tham số khác nhau.
