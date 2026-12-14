@@ -4839,6 +4839,19 @@ Cách phổ biến: để biến môi trường trong file {{.env}} (không comm
 ### gitleaks quét secret
 {{gitleaks}} là công cụ mã nguồn mở quét secret trong code và lịch sử git. Cài làm pre-commit hook: mỗi lần commit, nó chặn nếu phát hiện mẫu key. Bật cả trong CI để chặn PR. Nếu gitleaks báo, đừng cố lách: xử lý gốc.
 
+~~~flow
+title: Hai cửa chặn secret trước khi vào git
+dir: TB
+dev[Dev commit code] -> pre[gitleaks chạy pre-commit]
+pre -> found{Phát hiện mẫu key?}
+found -> block1((Chặn commit)): có
+found -> ci[gitleaks chạy trên CI]: không
+ci -> cifound{CI thấy mẫu key?}
+cifound -> block2((Chặn merge PR)): có
+cifound -> ok((Cho qua)): không
+~~~
+Nếu key đã lỡ nằm trong lịch sử git thì chặn commit là chưa đủ: phải rotate key mới và thu hồi key cũ.
+
 ### Đừng dán key vào prompt
 Khi làm việc với agent, không paste key thật vào câu lệnh. Dùng placeholder như {{sk_test_...}} (key test của Stripe, không có tiền thật) hoặc {{YOUR_KEY}}. Prompt có thể bị log, và agent có thể gửi lên server.
 
@@ -5012,6 +5025,18 @@ Một app ví điện tử gọi Stripe charge khi khách bấm "Thanh toán". M
   minutes: 35,
   goals: ['Rules file chung', 'Review checklist team', 'Đo lường hiệu quả', 'Kể câu chuyện phỏng vấn'],
   body: `**Tóm tắt:** Để cả team thận trọng dùng agent (không phải chỉ mình bạn), cần: pairing và demo thật, một {{rules file}} + checklist chung, và đo lường bằng số liệu (số PR, thời gian review, bug lọt prod, tỷ lệ PR bị trả lại). Adoption đến từ niềm tin, niềm tin đến từ an toàn đo được.
+
+~~~flow
+title: Vòng lặp đưa team dùng agent an toàn
+dir: TB
+pair[Pairing và demo thật] -> rules[Rules file và checklist chung]
+rules -> measure[Đo 4 chỉ số mỗi tuần]
+measure -> trust{Số liệu có thuyết phục?}
+trust -> adopt((Team tự nguyện dùng)): có
+trust -> pair: không, demo lại task nhỏ
+adopt -> measure: đo tiếp tuần sau
+~~~
+Bốn chỉ số đo mỗi tuần: số PR/tuần, thời gian review mỗi PR, bug lọt production và tỷ lệ PR bị trả lại.
 
 ### Vì sao team e dè agent
 Dev thận trọng sợ agent sinh code rác, khó review, hoặc lộ secret. Ép dùng sẽ phản tác dụng. Cách hiệu quả là cho họ thấy quy trình an toàn qua demo thật, không phải hô hào.

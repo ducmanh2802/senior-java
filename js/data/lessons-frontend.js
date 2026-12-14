@@ -44,6 +44,17 @@ Union type string | number có nghĩa là giá trị là string hoặc number. G
 
 TypeScript không biết giữ thứ kiểu của union khi bạn truy cập thuộc tính, nên cần type guard — cách thu hẹp kiểu (narrowing), giống instanceof trong Java:
 
+~~~flow
+title: Type guard thu hẹp union khi truy cập
+dir: TB
+val[Nhận value: string hoặc number] -> chk{typeof value là string?}
+chk -> str[Trong nhánh này value là string]: có
+chk -> num[Nhánh else value là number]: không
+str -> up[Gọi value.toUpperCase()]
+num -> fx[Gọi value.toFixed(2)]
+~~~
+Nhờ thu hẹp kiểu, TypeScript biết chắc mỗi nhánh đang giữ kiểu nào nên gọi đúng method, giống if bằng instanceof trong Java.
+
 ~~~typescript
 function handle(value: string | number) {
     if (typeof value === 'string') {
@@ -268,6 +279,18 @@ app/
 
 Layout được lồng nhau: khi vào /dashboard/settings, Next.js render layout gốc, layout dashboard, rồi page settings. Layout không bị mounts lại khi chuyển giữa các page con, nên state (ví dụ sidebar mở/đóng) được giữ.
 
+~~~flow
+title: Layout lồng nhau tới page settings
+dir: TB
+req((Request /dashboard/settings)) -> root[layout.tsx gốc]
+root -> dash[layout.tsx dashboard]
+dash -> page[page.tsx settings]
+page -> inter{Cần tương tác người dùng?}
+inter -> client[Client Component: hydrate]: có
+inter -> static_html[HTML từ server, ít JS gửi client]: không
+~~~
+Layout cha không mount lại khi chuyển page con nên sidebar giữ trạng thái; chỉ phần cần tương tác mới dùng Client Component.
+
 ### Server Component vs Client Component
 Mặc định, mọi file trong app là Server Component: render trên server, không gửi JavaScript_component đến trình duyệt, có thể trực tiếp truy cập database/filesystem. Khi cần tương tác (onClick, useState, useEffect), thêm 'use client' ở dòng đầu file — đó thành Client Component, render trên server lần đầu rồi hidrat trên client.
 
@@ -468,6 +491,16 @@ Trong code server: process.env.API_BASE_URL. Trong client: process.env.NEXT_PUBL
 ### CORS phía Spring
 Next.js (dev chạy cổng 3000) gọi Spring Boot (cổng 8080) → nguồn khác nhau, trình duyệt áp dụng CORS. Spring phải cho phép nguồn của Next.js:
 
+~~~seq
+title: CORS: trình duyệt hỏi quyền trước khi gọi
+actors: Browser | Spring Boot
+Browser -> Spring Boot: OPTIONS preflight khi có Authorization
+Spring Boot --> Browser: Allow-Origin cổng 3000
+Browser -> Spring Boot: GET /api/orders kèm credentials
+Spring Boot --> Browser: 200 OK kèm JSON đơn hàng
+~~~
+Nếu preflight bị từ chối, trình duyệt không gửi request thật; với request đơn giản, request vẫn tới server nhưng trình duyệt chặn đọc kết quả khi Origin không được phép.
+
 ~~~java
 registry.addMapping("/api/**")
     .allowedOrigins("http://localhost:3000", "https://club-payouts.vercel.app")
@@ -658,6 +691,20 @@ export default function OnboardingPage() {
 ~~~
 
 useState('pending'/'done'/'error') là trạng thái loading và kết quả. Khi submit, button bị disable để tránh nhấn nhiều lần (giống disable nút Thanh toán khi đang gọi API).
+
+~~~flow
+title: Form onboarding: loading, done hay error
+dir: TB
+form[Người dùng submit form email] -> pend[pending: disable nút submit]
+pend -> act[Server Action validate email]
+act -> valid{Email hợp lệ?}
+valid -> stripe[Gọi Stripe bằng secret key]: có
+valid -> err((error: hiện thông báo)): không
+stripe -> okq{Stripe trả về link?}
+okq -> done((done: mở onboarding)): có
+okq -> err: không
+~~~
+Stripe secret key chỉ nằm trên server; client chỉ nhận URL onboarding khi thành công hoặc thông báo lỗi khi thất bại.
 
 ### Xử lý lỗi có cấu trúc
 Server Action nên trả về object có cấu trúc thay vì ném lỗi thô, giúp client hiển thị thông báo thân phân:

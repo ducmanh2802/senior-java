@@ -4419,6 +4419,19 @@ Chia đều theo **số lượng** là sai, vì thời lượng test chênh 20 l
 
 **LPT (Longest Processing Time)** — greedy đơn giản, bảo đảm makespan không quá 4/3 lần mức tối ưu:
 
+~~~flow
+title: LPT chia shard theo thời lượng lịch sử
+dir: TB
+hist[Lấy thời lượng từ JUnit XML] -> sort[Sắp xếp test giảm dần]
+sort -> pick[Chọn test chưa xếp tiếp theo]
+pick -> lightest{Shard nào nhẹ nhất?}
+lightest -> add[Gán test vào shard nhẹ nhất]
+add -> more{Còn test chưa xếp?}
+more -> pick: có
+more -> done((Makespan: shard chậm nhất)): không
+~~~
+Chia đều theo số lượng khiến shard chứa nhiều test nặng chạy lâu hơn hẳn; LPT cân bằng tổng thời gian nên giảm makespan.
+
 ~~~text
 durations: A 50s, B 40s, C 30s, D 25s, E 20s, F 5s     shards = 2
 
