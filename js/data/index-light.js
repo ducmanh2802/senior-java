@@ -4654,6 +4654,8 @@ window.DATA_INDEX = {
     {"id":"sd-105","title":"eKYC mở tài khoản: vòng đời dữ liệu sinh trắc — lưu có hạn, xoá khi rút đồng thuận và chứng minh đã xoá"},
     {"id":"sd-106","title":"Hệ thống trả góp / BNPL: đổi trả hàng, hoàn tiền một phần và tranh chấp với merchant — đảo khoản vay, giữ tiền đối soát, chống lạm dụng"},
     {"id":"sd-107","title":"eKYC mở tài khoản online: chống tấn công tiêm giả mạo (camera ảo/deepfake) — kiểm chứng nguồn ảnh, liveness NFC và hàng đợi duyệt thủ công khi bị tấn công"},
+    {"id":"sd-108","title":"Nền tảng form/khảo sát 1 triệu lượt/ngày — góc file đính kèm và trường nhạy cảm: presigned upload, cách ly quét virus, phân quyền theo trường, lưu có hạn"},
+    {"id":"sd-109","title":"Log tập trung cho 200 service — góc dữ liệu cá nhân và bí mật lọt vào pipeline: che tại nguồn, kỷ luật schema chống nổ mapping, quyền đọc log theo vai trò, xử lý khi đã lỡ lưu"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

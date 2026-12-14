@@ -17159,6 +17159,325 @@ Em chia tấn công eKYC thành hai nhóm khác nhau hẳn. Nhóm trình diễn 
     'Nhà cung cấp mô hình liveness cập nhật phiên bản làm điểm số lệch đột ngột: bạn phân biệt lỗi mô hình với đợt tấn công thật bằng tín hiệu nào trước khi đổi ngưỡng?'
   ],
   related: ['sd-095', 'sd-073']
+},
+{
+  id: 'sd-108',
+  title: 'Nền tảng form/khảo sát 1 triệu lượt/ngày — góc file đính kèm và trường nhạy cảm: presigned upload, cách ly quét virus, phân quyền theo trường, lưu có hạn',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Nền tảng form/khảo sát trực tuyến của bạn đã có form động, versioning, chống spam, xuất báo cáo và webhook chạy ổn định ở quy mô 1 triệu lượt trả lời mỗi ngày (bài sd-102 đã thiết kế phần lõi đó). Lần này một khách thuê lớn — chuỗi bán lẻ 1.200 cửa hàng — đặt hàng tính năng mới: form tuyển dụng nhân viên cửa hàng và khảo sát hiện trường tại quầy, trong đó hồ sơ BẮT BUỘC đính kèm file (CV, ảnh chụp giấy tờ, ảnh hiện trường), vài câu hỏi là dữ liệu nhạy cảm (số CCCD, thông tin sức khoẻ khai trong hồ sơ), và chủ form muốn đặt hạn giữ dữ liệu riêng cho từng form (ví dụ hồ sơ tuyển dụng giữ 180 ngày rồi xoá). Bài toán xoáy đúng phần file và dữ liệu nhạy cảm: file đi đường nào để không qua server ứng dụng, làm sao chặn file độc trước khi nhân sự mở ra, hồ sơ chưa sạch độc thì tính là đã nộp chưa, ai được xem trường nào, và file rác bỏ giữa chừng lấy tiền lưu trữ của ai. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt phạm vi trước khi vẽ và nói rõ phần lõi đã có không thiết kế lại: bài sd-102 đã chốt form version bất biến, chống spam, export async và webhook retry, bài này chỉ xoáy vòng đời FILE ĐÍNH KÈM và TRƯỜNG NHẠY CẢM. Functional: đính kèm bắt buộc/không bắt buộc theo câu hỏi, giới hạn dung lượng và loại file theo từng form, hồ sơ chỉ tính là nộp xong khi mọi file bắt buộc đã sạch độc, nhân sự xem/tải file theo đúng vai trò của trường chứa nó, chủ form đặt hạn giữ và nhận báo cáo xoá khi hết hạn. Non-functional: file không đi qua tiến trình ứng dụng, không ai tải được file chưa quét, link tải có hạn phút, tên file thật của người nộp không lộ trong đường dẫn lưu trữ, mọi lần tải file nhạy cảm đều có vết kiểm toán. Out-of-scope: versioning form, chấm điểm spam, công thức export, retry webhook (đã có ở sd-102). Câu hỏi phải hỏi interviewer: file tối đa bao nhiêu MB, có cần tải dở nộp tiếp không, hạn giữ tính từ lúc nộp hay lúc đóng đợt.` },
+    { name: 'Estimation', minutes: 5, guide: `Kế thừa quy mô nền: 1.000.000 lượt/ngày, giờ hành chính khoảng 28 lượt/giây, đỉnh gửi thư mời khoảng 280 lượt/giây. Giả định của đề này: khoảng 10% hồ sơ có file đính kèm, mỗi hồ sơ có file trung bình 2 file x 3 MB (CV PDF + ảnh giấy tờ) khoảng 6 MB, tức 100.000 hồ sơ x 6 MB khoảng 600 GB file mới/ngày, trung bình khoảng 7 MB/giây ghi, đỉnh gấp khoảng 10 lần khoảng 70 MB/giây — số này quyết định quét virus phải là pool ngang hàng, không phải quét trong request. Hạn giữ 180 ngày ở trạng thái ổn định khoảng 600 GB x 180 khoảng 108 TB bản sạch; nếu giữ 90 ngày khoảng 54 TB. Dung lượng là bài toán tiền, không phải bài toán băng thông ghi.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /forms/{id}/responses/{rid}/attachments/initiate {field_key, filename, size, declared_type} -> {attachment_id, mode SINGLE|MULTIPART, upload_url hoặc danh sách URL theo part, expires_at}; POST /forms/{id}/responses/{rid}/attachments/{aid}/complete {parts[]} -> trạng thái SCANNING; GET /forms/{id}/responses/{rid} trả trạng thái hồ sơ kèm trạng thái từng file; GET /attachments/{aid}/download-url (server kiểm quyền theo TRƯỜNG chứa file rồi mới ký link 5 phút). Bảng: attachment(id, response_id, field_key, quarantine_key, clean_key, size_bytes, detected_type, sha256, status, scan_engine_version, created_at, expires_at); phân loại lưu trong schema của form_version: mỗi câu hỏi có sensitivity PUBLIC|INTERNAL|PII|SENSITIVE; attachment_access_audit(id, attachment_id, actor_id, action, at) cho mọi lần ký link tải; form_retention(form_id, retention_days, delete_policy). Object key sinh bằng UUID ngẫu nhiên, tuyệt đối không chứa tên file thật hay tên người nộp.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ hai bucket tách biệt: bucket CÁCH LY (quarantine, không ai tải trực tiếp) và bucket SẠCH (chỉ mở khi đã quét đạt). Trình duyệt xin presigned URL từ Form service, tải thẳng lên bucket cách ly; S3 phát sự kiện ObjectCreated vào hàng đợi quét; pool scanner tải từng file xuống máy quét riêng, kiểm loại file thật bằng magic bytes, quét mã độc, đạt mới copy sang bucket sạch và cập nhật trạng thái CLEAN; hồ sơ chỉ chuyển COMPLETE khi mọi file bắt buộc đều CLEAN. File lớn hơn 50 MB đi multipart với part 16 MB để tải tiếp được. Tải xuống: server kiểm vai trò theo trường trước, ký presigned GET 5 phút, ghi audit. Vẽ ~~~flow cho vòng đời file và ~~~seq cho một hồ sơ do nhân sự mở xem.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu năm điểm: (1) vì sao upload thẳng bucket cách ly thay vì bucket sạch — file chưa quét là file chưa tin được, ai tải trước khi quét là tự mở cửa cho mã độc; (2) máy trạng thái file chặn trạng thái hồ sơ: nộp xong về mặt giao diện nhưng file còn SCANNING thì hồ sơ vẫn là PENDING_FILES, không lọt vào màn hình nhân sự và không vào export; (3) file mồ côi hai loại: multipart không bao giờ complete (S3 vẫn tính tiền phần đã tải) xử lý bằng lifecycle abort sau 7 ngày cộng job hết hạn bản ghi DB sau 24 giờ, và object có trong bucket nhưng DB không có bản ghi xử lý bằng job đối soát định kỳ; (4) phân quyền theo trường chứ không theo form: cùng một hồ sơ, nhân viên tổng hợp chỉ thấy bản đã che trường SENSITIVE, nhân sự phụ trách thấy đủ nhưng mỗi lần tải đều vào audit; tên file thật (CV_NguyenVanA.pdf) tự nó đã là dữ liệu cá nhân nên object key dùng UUID; (5) hạn giữ theo form: hết hạn thì xoá object sạch và cách ly, ghi tombstone và báo cáo xoá, nói thẳng bản sao dự phòng có cửa sổ hết hạn riêng chứ không hứa xoá tức thì khỏi mọi bản sao.` }
+  ],
+  rubric: [
+    'File tải thẳng lên bucket cách ly bằng presigned URL, không qua tiến trình ứng dụng; chỉ bucket sạch mới cho tải và chỉ mở sau khi quét đạt',
+    'Máy trạng thái file INITIATED -> UPLOADED -> SCANNING -> CLEAN/INFECTED/FAILED, và hồ sơ chỉ COMPLETE khi mọi file bắt buộc CLEAN',
+    'Kiểm tra loại file thật bằng magic bytes và checksum, không tin đuôi file hay Content-Type do trình duyệt khai',
+    'File lớn đi multipart presigned theo part để tải tiếp khi đứt mạng; hoàn tất bằng danh sách part và ETag, không ghép trong RAM của server',
+    'Dọn file mồ côi hai lớp: lifecycle abort multipart chưa hoàn tất sau 7 ngày, job hết hạn bản ghi UPLOADING sau 24 giờ, đối soát object trong bucket với DB',
+    'Phân loại nhạy cảm theo từng câu hỏi và phân quyền theo trường cho xem/tải/xuất; trường SENSITIVE được che mặc định với vai trò tổng hợp',
+    'Object key dùng UUID ngẫu nhiên, không chứa tên file thật hay định danh người nộp; link tải ký ngắn hạn sau khi kiểm quyền và ghi audit mọi lần tải',
+    'Quét virus là pool bất đồng bộ mở rộng theo backlog với cảnh báo tuổi file chờ quét lâu nhất, không quét đồng bộ trong request nộp hồ sơ',
+    'Ước lượng nối tiếp: khoảng 600 GB file/ngày từ 10% hồ sơ có đính kèm, dung lượng tích luỹ theo hạn giữ 90/180 ngày và đòn bẩy lifecycle chuyển tầng lạnh',
+    'Failure modes: hồ sơ kẹt SCANNING khi scanner chết, presigned URL bị chuyển tay, file nén bom dung lượng, xoá hết hạn mà bản sao dự phòng còn tồn tại'
+  ],
+  reference: `**Tóm tắt:** File đính kèm của form là bài toán **tin theo từng bước**: file vừa tải lên là file chưa tin được nên nằm ở bucket cách ly, quét sạch mới sang bucket sạch, và hồ sơ chỉ tính là đã nộp khi mọi file bắt buộc đã CLEAN. Ba trụ cột: (1) trình duyệt tải thẳng bằng presigned URL nên server ứng dụng không phải trung chuyển hàng trăm GB mỗi ngày; (2) máy trạng thái file đuổi theo máy trạng thái hồ sơ ở mọi màn hình (nhân sự không thấy file chưa sạch, export không lấy file chưa sạch); (3) quyền xem/tải được tính theo TRƯỜNG chứa file chứ không theo cả form, kèm hạn giữ riêng từng form và đối soát dọn file mồ côi để tiền lưu trữ không rò rỉ âm thầm.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Presigned URL:** link tải lên hoặc tải xuống tạm thời do server ký bằng khoá bí mật của object storage (ở đây là Amazon S3). Trình duyệt cầm link này tải thẳng lên S3 mà không cần khoá AWS. Ai có link cũng dùng được trong hạn, nên link tải xuống chỉ sống vài phút.
+- **Bucket cách ly (quarantine bucket):** thư mục lưu trữ riêng trên S3 cho file CHƯA quét. Không ứng dụng hay người nào được cấp link tải từ bucket này; file ở đây coi như vùng nghi nhiễm, giống phòng cách ly y tế: vào được, ra phải qua kiểm tra.
+- **Multipart upload:** cách tải file lớn bằng cách chia thành nhiều phần (part, ví dụ mỗi phần 16 MB), tải từng phần lên S3 rồi gọi hoàn tất để S3 ghép lại. Mất mạng giữa chừng chỉ tải lại phần dở. Phần đã tải được nhận diện bằng ETag (nhãn định danh của phần, xem lưu ý ở mục multipart).
+- **Magic bytes:** những byte đầu tiên của file tự khai loại thật của nó, ví dụ file PDF bắt đầu bằng dãy ký tự %PDF. Đuôi .pdf và Content-Type trình duyệt gửi đều có thể giả mạo; magic bytes đọc từ chính nội dung file thì khó giả hơn.
+- **Quét mã độc:** đưa file qua bộ máy nhận diện mã độc theo mẫu ký (giống phần mềm diệt virus: đối chiếu file với danh sách mẫu mã độc đã biết). Đề này dùng nguyên lý đó, không phụ thuộc một sản phẩm cụ thể.
+- **SSE-KMS:** kho lưu trữ tự mã hoá dữ liệu khi ghi đĩa bằng khoá do dịch vụ quản lý khoá của đám mây (AWS KMS) giữ. Mã hoá lúc lưu (at-rest) ngăn người lấy đĩa đọc trộm; nó không thay thế phân quyền đọc vì người có quyền qua API vẫn thấy bản rõ.
+- **Trường nhạy cảm theo câu hỏi:** mỗi câu hỏi trong form gắn nhãn mức nhạy cảm (công khai, nội bộ, dữ liệu cá nhân, nhạy cảm). Nhãn này quyết định ai thấy bản rõ, ai thấy bản che, có được xuất báo cáo hay không.
+- **Tombstone (bia mộ):** bản ghi đánh dấu một đối tượng đã bị xoá. Khi quyền truy cập và job đối soát dựa vào tombstone thay vì sự vắng mặt, người ta phân biệt được "đã xoá có chủ đích" với "mất dữ liệu bất thường".
+- **Lifecycle rule:** chính sách tự động của S3 chuyển tầng lưu trữ hoặc xoá object theo tuổi (ví dụ multipart chưa hoàn tất quá 7 ngày tự huỷ, object quá 180 ngày tự xoá theo hạn giữ của form).
+
+### Máy trạng thái của một file và của hồ sơ chứa nó
+| Trạng thái file | Ý nghĩa | Ai được tải xuống |
+|---|---|---|
+| INITIATED (đã cấp link) | Server đã ký URL tải lên, người nộp chưa tải hoặc đang tải | Không ai |
+| UPLOADED (đã lên bucket cách ly) | S3 đã nhận đủ phần, chờ quét | Không ai, kể cả chủ form |
+| SCANNING (đang quét) | Hàng đợi quét đang xử lý | Không ai |
+| CLEAN (sạch) | Đã quét đạt, đã sang bucket sạch | Người có quyền theo trường chứa file |
+| INFECTED (nhiễm độc) | Quét phát hiện mã độc | Chỉ đội an ninh xem trong vùng cách ly theo quy trình riêng |
+| FAILED/EXPIRED (lỗi/hết phiên) | Tải dở quá hạn, sai loại file khai báo, quét lỗi kỹ thuật | Người nộp tải lại bằng file mới |
+
+Luật nối hai máy trạng thái: **hồ sơ chỉ COMPLETE khi mọi file bắt buộc ở CLEAN**. Hồ sơ thiếu file bắt buộc hoặc còn file SCANNING ở trạng thái PENDING_FILES: nút nộp trên giao diện có thể đã bấm xong từ phía người nộp, nhưng nhân sự không thấy hồ sơ đó, báo cáo không đếm, webhook nộp thành công không bắn. Đây là điểm interviewer hay xoáy nhất, vì nhiều thiết kế dừng ở "tải lên xong là nộp xong" và để nhân sự mở nhầm file độc.
+
+### Luồng tải lên từng bước
+1. Trình duyệt gọi initiate kèm field_key, tên file, dung lượng và loại khai báo. Server kiểm tra câu hỏi đó có thuộc form version hiện tại, có cho đính kèm, dung lượng có vượt giới hạn của form không.
+2. Server tạo bản ghi attachment ở INITIATED, sinh object key bằng UUID ngẫu nhiên cho bucket cách ly, ký presigned URL. File từ 50 MB trở xuống: một URL PUT duy nhất với ràng buộc dung lượng và loại trong chữ ký. File lớn hoặc cần tải tiếp: ký nhiều URL theo part 16 MB.
+3. Trình duyệt PUT thẳng lên S3. Server ứng dụng không chạm vào byte nào của file; đây là lý do băng thông và bộ nhớ của app không phình theo tổng dung lượng file.
+4. Trình duyệt gọi complete. Server kiểm tra object tồn tại thật trên S3 (HEAD lấy dung lượng và checksum phía server), khớp với bản ghi INITIATED, rồi chuyển file sang UPLOADED và đẩy vào hàng đợi quét. Nếu người nộp không bao giờ gọi complete, bản ghi hết hạn sau 24 giờ và multipart dở bị lifecycle xoá sau 7 ngày.
+5. Scanner lấy file từ bucket cách ly xuống máy quét bỏ riêng, kiểm magic bytes khớp loại được phép của câu hỏi, quét mã độc. File nén được bung trong môi trường có hạn ngạch: dung lượng sau bung và tỉ lệ nén/bung có trần, vượt trần thì đánh dấu lỗi thay vì bung vô hạn (chống bom nén).
+6. Đạt: copy phía server sang bucket sạch, tính SHA-256 lưu vào DB làm dấu vân tay toàn vẹn, chuyển CLEAN, xoá bản ở cách ly sau khi copy xác nhận xong. Không đạt: chuyển INFECTED, không sang bucket sạch, báo cho chủ form và đội an ninh.
+7. Khi mọi file bắt buộc của hồ sơ đã CLEAN, hồ sơ chuyển COMPLETE; lúc này webhook nộp thành công mới bắn và hồ sơ mới hiện trên màn hình nhân sự.
+
+~~~flow
+title: Vòng đời một file đính kèm
+dir: TB
+browser((Trình duyệt người nộp))
+api[Form service cấp presigned URL]
+quar[(Bucket cách ly)]
+scan[Pool quét mã độc]
+clean[(Bucket sạch)]
+hr[Nhân sự có quyền theo trường]
+browser -> api: xin link tải lên theo câu hỏi
+api -> quar: ký URL, object key UUID
+browser -> quar: tải thẳng file lên
+quar --> scan: sự kiện có file mới
+scan -> clean: quét đạt mới copy sang
+clean -> hr: ký link tải 5 phút sau kiểm quyền
+~~~
+
+~~~seq
+title: Một hồ sơ có file bắt buộc đi tới COMPLETE
+actors: Người nộp | Form service | S3 cách ly | Scanner | Nhân sự
+Người nộp -> Form service: xin link tải CV cho câu hỏi cv
+Form service --> Người nộp: presigned URL 15 phút
+Người nộp -> S3 cách ly: PUT file thẳng lên S3
+Người nộp -> Form service: báo đã tải xong
+Form service -> Scanner: đẩy vào hàng đợi quét
+Scanner --> Form service: sạch, đúng loại PDF thật
+Form service -> Form service: mọi file bắt buộc CLEAN
+Form service --> Người nộp: hồ sơ đã nộp hoàn tất
+~~~
+
+### Multipart và tải tiếp khi đứt mạng
+Chỉ áp cho file lớn (ngưỡng của đề: trên 50 MB). Mỗi part tối thiểu 5 MiB theo luật của S3, đề chọn 16 MB để cân bằng: part nhỏ thì số request và vòng bắt tay tăng, part lớn thì đứt mạng ở phần cuối mất nhiều dung lượng tải lại. Hai lỗi thực tế phải nói đúng: (1) mọi part trừ part cuối phải đạt tối thiểu 5 MiB, gửi part nhỏ hơn sẽ bị từ chối lúc hoàn tất; (2) ETag của file ghép multipart KHÔNG phải MD5 của cả file (S3 băm từng part rồi băm tiếp các mã đó và thêm hậu tố số part ý nghĩa số phần đã ghép), nên kiểm toàn vẹn cuối cùng phải dựa vào SHA-256 của file sau khi ghép hoặc checksum phía server cung cấp, không tự so ETag với MD5 của file gốc. Người nộp mất mạng: client lưu uploadId và danh sách part đã xong, vào lại thì hỏi server các part S3 đã nhận rồi gửi tiếp phần thiếu; phiên tải có hạn (ví dụ 24 giờ) rồi hết hạn như file mồ côi.
+
+### Phân quyền theo trường và tên file thật
+Đây là phần khác hẳn các bài form thông thường. Cùng một form tuyển dụng có ba mức xem:
+| Trường | Phân loại | Nhân sự phụ trách | Nhân viên tổng hợp báo cáo | Xuất CSV mặc định |
+|---|---|---|---|---|
+| Họ tên, số điện thoại | Dữ liệu cá nhân | Xem bản rõ, tải CV | Thấy tên viết tắt hoặc đã che một phần | Che số điện thoại |
+| Số CCCD khai trong hồ sơ | Nhạy cảm | Chỉ nhân sự cấp duyệt xem, ghi audit | Không thấy | Không xuất |
+| Ghi chú sức khoẻ | Nhạy cảm | Chỉ xem khi hồ sơ vào khâu khám tuyển | Không thấy | Không xuất |
+| Ảnh hiện trường khảo sát | Nội bộ | Xem tải bình thường theo quyền form | Xem tải được | Kèm link tải theo quyền người xuất |
+
+Ba quyết định đi kèm: (1) quyền kiểm tra ngay tại thời điểm ký presigned GET, link sống 5 phút và không ai chuyển tiếp được sau hạn; (2) tên file thật của người nộp (thường chứa họ tên, ví dụ CV_NguyenVanA) không bao giờ đi vào object key hay URL — key là UUID, tên thật chỉ nằm trong DB sau lớp phân quyền như một trường dữ liệu cá nhân; (3) export tôn trọng mức che theo NGƯỜI XUẤT chứ không theo chủ form, để một lần xuất nhầm không thành rò rỉ hàng loạt.
+
+### Ước lượng và chi phí lưu trữ
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Hồ sơ có file mỗi ngày | 1.000.000 x 10% | khoảng 100.000 hồ sơ |
+| File mới mỗi ngày | 100.000 x 2 file x 3 MB | khoảng 600 GB/ngày |
+| Tốc độ ghi trung bình | 600 GB / 86.400 giây | khoảng 7 MB/giây |
+| Dung lượng tích luỹ, hạn 90 ngày | 600 GB x 90 | khoảng 54 TB |
+| Dung lượng tích luỹ, hạn 180 ngày | 600 GB x 180 | khoảng 108 TB |
+| Tiền lưu trữ bậc độ lớn (hạn 90 ngày) | 54.000 GB x khoảng 0,023 USD/GB-tháng (giá tham khảo tầng chuẩn một vùng phổ biến) | khoảng 1.240 USD/tháng chỉ tiền lưu trữ |
+
+Cách nói tiền trước interviewer: con số 0,023 là giá tham khảo lúc tính, tiền thật lấy bảng giá hiện hành của vùng triển khai; điểm kiến trúc không nằm ở số lẻ mà nằm ở ba đòn bẩy: hạn giữ theo từng form quyết định dung lượng ổn định bằng nhịp ghi nhân số ngày giữ, chuyển tầng lạnh sau hạn nóng giảm giá nhiều lần, và dọn multipart mồ côi tránh trả tiền cho file không bao giờ hoàn tất. Bucket cách ly không tích luỹ lâu dài vì file đạt được copy sang sạch rồi xoá bản cách ly, bản cách ly chỉ tồn tại trong lúc chờ quét.
+
+~~~java
+// Cấp URL tải lên cho Form service: ký bằng SDK AWS v2, hạn 15 phút.
+// Server chỉ ký và tạo bản ghi; byte của file đi thẳng trình duyệt -> S3.
+S3Presigner presigner = S3Presigner.create();
+PutObjectPresignRequest req = PutObjectPresignRequest.builder()
+    .signatureDuration(Duration.ofMinutes(15))          // link sống 15 phút
+    .putObjectRequest(PutObjectRequest.builder()
+        .bucket(quarantineBucket)
+        .key("q/" + UUID.randomUUID())                  // key UUID, không chứa tên thật
+        .contentLength(sizeBytes)                       // ràng buộc dung lượng trong chữ ký
+        .contentType(declaredType)
+        .build())
+    .build();
+String uploadUrl = presigner.presignPutObject(req).url().toString();
+// Sau complete: HEAD object trên S3 để lấy dung lượng thật + checksum,
+// khớp với bản ghi INITIATED rồi mới chuyển UPLOADED và xếp hàng quét.
+~~~
+
+### Hạn giữ, xoá và giới hạn phải nói thẳng
+Hết hạn giữ của form, job nền xoá object ở cả hai bucket, gắn tombstone vào bản ghi attachment và sinh báo cáo xoá theo form để chủ form đối chiếu. Hai giới hạn phải nói trung thực: (1) nếu bật versioning trên bucket, một object có nhiều phiên bản, xoá phải xoá từng phiên bản chứ không chỉ phiên bản hiện tại; (2) bản sao dự phòng của hệ thống hết hạn theo cửa sổ riêng (ví dụ bản sao cuốn chiếu trong 35 ngày): dữ liệu đã xoá khỏi hệ thống chạy vẫn có thể còn trong bản sao chưa hết tuổi, cách xử lý đúng chuẩn là đánh dấu tombstone và đảm bảo bản sao đó không được khôi phục thành dữ liệu sống mà không qua bộ lọc xoá, chứ không hứa "xoá tức thì khỏi mọi bản sao trên Trái Đất".
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Scanner chết hàng loạt, file kẹt SCANNING | Hồ sơ không bao giờ COMPLETE dù người nộp đã xong | Cảnh báo theo tuổi file chờ quét lâu nhất, pool quét mở rộng theo backlog, hồ sơ quá SLA hiện rõ cho chủ form |
+| Đứt mạng giữa multipart | Part dở nằm trên S3 vẫn bị tính tiền | uploadId lưu phía client để tải tiếp; lifecycle abort sau 7 ngày; job đối soát đếm GB mồ côi theo form |
+| Presigned URL tải xuống bị chuyển tay | Người ngoài tải file nhạy cảm trong hạn link | TTL 5 phút cho link tải, kiểm quyền tại thời điểm ký, audit mọi lần ký để truy vết |
+| File mạo danh PDF nhưng ruột là mã độc | Đuôi và Content-Type đều giả | Magic bytes + quét mã độc trước khi sang bucket sạch, không tin khai báo |
+| Bom nén: file zip nhỏ bung ra vài chục GB | Máy quét đầy đĩa, treo cả pool | Bung trong môi trường có trần dung lượng sau bung và tỉ lệ nén, vượt trần đánh dấu lỗi |
+| S3 phát sự kiện chậm hoặc mất | File nằm cách ly không ai quét | Job đối soát định kỳ liệt kê object UPLOADED quá hạn chưa có kết quả quét và xếp hàng lại |
+
+### Giám sát
+- Tuổi của file chờ quét lâu nhất và backlog theo số file cùng GB, tách theo form lớn.
+- Tỉ lệ INFECTED theo form và theo loại file thật phát hiện, để thấy chiến dịch gửi file độc theo form nào.
+- Dung lượng multipart mồ côi bị lifecycle thu hồi mỗi tuần, theo form.
+- Số hồ sơ ở PENDING_FILES quá hạn so với thời hạn người nộp được hứa, và số lần tải file SENSITIVE theo từng nhân sự (bất thường khi một tài khoản tải hàng trăm file trong giờ).
+
+### Ví dụ đời thực
+Chuỗi bán lẻ ở giả định của đề mở đợt tuyển 1.200 cửa hàng trong hai tuần, nhận khoảng 40.000 hồ sơ/tuần kèm CV và ảnh giấy tờ. Tuần đầu, đội an ninh thấy 63 file trong bucket cách ly bị đánh dấu INFECTED: phần lớn là file .doc giả danh CV chứa macro độc (macro là đoạn mã tự chạy được nhúng trong tài liệu văn phòng). Vì file chưa qua quét nên không nhân sự nào mở được, toàn bộ 63 hồ sơ bị giữ ở PENDING_FILES và chủ form được báo reasons theo từng hồ sơ để yêu cầu nộp lại bản sạch. Cùng đợt đó, job đối soát phát hiện khoảng 3,2 TB multipart dở của khoảng 9.000 phiên tải bị bỏ giữa chừng đang bị tính tiền lưu trữ; sau khi bật hết hạn bản ghi 24 giờ và lifecycle abort 7 ngày, dung lượng mồ côi thu về còn dưới 20 GB mỗi tuần đo được. Bài học rút ra: hai lỗi này cùng một gốc — coi tải lên xong là nộp xong — và được chặn bởi máy trạng thái file cộng với job đối soát, không phải bởi thêm máy quét.
+
+### Trả lời mẫu khi phỏng vấn
+Em xoáy bài này vào vòng đời file chứ không thiết kế lại phần lõi form. File không đi qua server ứng dụng: trình duyệt xin presigned URL rồi tải thẳng lên bucket cách ly, server chỉ tạo bản ghi và kiểm tra khi hoàn tất. File ở cách ly là vùng chưa tin được, scanner kiểm magic bytes và quét mã độc, đạt mới copy sang bucket sạch và hồ sơ mới được tính COMPLETE, thiếu một file bắt buộc chưa sạch thì hồ sơ vẫn PENDING_FILES và không hiện cho nhân sự. File lớn đi multipart theo part 16 MB để tải tiếp được, còn file mồ côi do bỏ giữa chừng được dọn bằng hết hạn bản ghi cộng lifecycle abort và job đối soát object với DB. Quyền xem tải tính theo trường: trường nhạy cảm như số CCCD chỉ nhân sự được duyệt xem và có audit, bản tên file thật không bao giờ nằm trong object key. Hạn giữ đặt theo từng form, hết hạn xoá kèm tombstone và báo cáo, em nói thẳng cửa sổ bản sao dự phòng riêng thay vì hứa xoá tức thì. Em theo dõi tuổi backlog quét, tỉ lệ nhiễm độc theo form và dung lượng mồ côi bị thu hồi mỗi tuần.
+
+> Senior tip: câu hỏi xoáy đắt nhất của đề này là "người nộp đã bấm nộp xong, vì sao nhân sự chưa thấy hồ sơ". Đáp án nằm ở máy trạng thái: nộp xong trên giao diện khác với COMPLETE trong hệ thống khi còn file chưa quét. Nói rõ bất biến đó, cộng với bucket cách ly không bao giờ có link tải và object key UUID không chứa tên thật, là đủ để interviewer thấy bạn đã nghĩ tới production chứ không chỉ vẽ mũi tên tải file lên S3.`,
+  followups: [
+    'Người nộp tải xong file bắt buộc nhưng scanner sập cả buổi chiều: hồ sơ của hàng nghìn người kẹt ở trạng thái nào, chủ form thấy gì, và bạn khôi phục backlog bằng cách nào không mất file?',
+    'Một ứng viên tải CV lên rồi bỏ ngang ở 60% multipart trong 3 tuần: tiền lưu trữ phần dở do ai chịu, hệ thống tự thu hồi ở những mốc nào và bạn đo được bằng chỉ số gì?',
+    'Nhân viên tổng hợp xuất CSV toàn bộ hồ sơ của một form tuyển dụng: những trường nào bị che hoặc loại theo vai trò của người xuất, và vì sao không lấy quyền của chủ form?',
+    'File tải lên khai là PDF nhưng magic bytes là file thực thi: hệ thống kết luận ở bước nào, người nộp nhận thông báo gì và hồ sơ chuyển trạng thái ra sao?',
+    'Chủ form đặt hạn giữ 30 ngày cho một đợt khảo sát, nhưng bản sao dự phòng còn cửa sổ 35 ngày: khi người trong cuộc yêu cầu xoá ngay, bạn trả lời và xử lý theo thứ tự nào?'
+  ],
+  related: ['api-059', 'security-047']
+},
+{
+  id: 'sd-109',
+  title: 'Log tập trung cho 200 service — góc dữ liệu cá nhân và bí mật lọt vào pipeline: che tại nguồn, kỷ luật schema chống nổ mapping, quyền đọc log theo vai trò, xử lý khi đã lỡ lưu',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Hệ thống log tập trung cho 200 service đã chạy theo thiết kế ở bài sd-103: agent trên mỗi node gửi log JSON vào Kafka, tầng nóng giữ 7 ngày để tìm trong vài giây, tầng lạnh giữ dạng Parquet trên S3 đủ 30 ngày, có cảnh báo tỉ lệ ERROR và vắng log. Lần này bài toán xoáy vào mặt tối của pipeline đó. Một service thanh toán ở bản phát hành chiều thứ Sáu đã bật log HTTP chi tiết ở production: header Authorization chứa access token (mã thông hành tạm thời), email và số điện thoại của khách hàng đi thẳng vào dòng log trong 6 giờ. Cùng lúc đội nền tảng phát hiện lưu trữ phình bất thường vì vài service tự thêm trường lạ vào log, và quyền đọc log hiện mở cho khoảng 800 kỹ sư toàn công ty. Bạn phải trình bày lớp kiểm soát dữ liệu cá nhân (PII - thông tin định danh cá nhân của con người) và bí mật (secret - khoá, token) cho pipeline log: ngăn từ nguồn ra sao, giữ schema log nhất quán thế nào, ai được đọc phần nào, và khi dữ liệu nhạy cảm đã lỡ nằm trong kho tìm kiếm thì xử lý theo thứ tự nào. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt lại phạm vi để không lặp bài sd-103: lưu nóng/lạnh, tìm kiếm, cảnh báo ERROR và vắng log, bão log và lấy mẫu đã thiết kế ở các bài trước, bài này CHỈ xoáy kiểm soát nội dung log. Ba yêu cầu Functional: (1) dữ liệu cá nhân và bí mật không vào được pipeline ở cả ba lớp ứng dụng, agent và ingestion; (2) khi lỡ lọt, phát hiện trong phút, khoanh được phạm vi dòng và người đã đọc, thu hồi được bí mật bị lộ; (3) schema log chung có chủ, trường lạ không âm thầm làm phình chi phí. Phi chức năng: quyền đọc log theo service và vai trò thay vì toàn công ty, mọi truy vấn chạm định danh đều có vết kiểm toán, quyết định xử lý dữ liệu đã lỡ lưu phải phân biệt rõ dữ liệu nào còn giá trị điều tra và dữ liệu nào phải xoá. Out-of-scope: thiết kế lại tầng nóng/lạnh và chính sách lấy mẫu lỗi (bài sd-103 và bài tail-sampling đã có), máy trạng thái file đính kèm (bài sd-108).` },
+    { name: 'Estimation', minutes: 5, guide: `Kế thừa quy mô nền từ sd-103 để số liệu nối nhau: 200 service trung bình 50 dòng/giây khoảng 10.000 dòng/giây, khoảng 864 triệu dòng/ngày, mỗi dòng khoảng 400 byte khoảng 346 GB/ngày thô, nóng 7 ngày khoảng 1,5 TB bản chính. Phần mới phải ước lượng: service sự cố chạy khoảng 400 dòng/giây trong 6 giờ khoảng 400 x 21.600 khoảng 8,6 triệu dòng chứa token — đó là quy mô khoanh vùng, không phải toàn bộ 864 triệu dòng. Giả định khoảng 2% dòng log toàn hệ có mang định danh người dùng ở dạng thô khoảng 17 triệu dòng/ngày nếu không che, nên che tại nguồn giảm khối lượng dữ liệu cá nhân phải bảo vệ đi khoảng 50 lần trước khi vào kho. Về độ phân biệt của trường: email của khoảng 2 triệu người dùng/tháng gấp khoảng 10.000 lần số giá trị của trường tên service (200 giá trị), cho thấy vì sao trường định danh không bao giờ được làm trường mục lục gốc.` },
+    { name: 'API & data model', minutes: 5, guide: `Đây là hạ tầng dữ liệu chứ không phải API nghiệp vụ, data model gồm bốn thứ: (1) schema log chung phiên bản 1 gồm các trường bắt buộc @timestamp dạng UTC, service.name, deployment.environment, trace.id, log.level, message, error.type, và danh sách trường tuỳ chọn được phép; (2) bảng quy tắc che redaction_rule(service_pattern, field_path, pattern_type, action: DROP|MASK|HASH, owner) do đội nền tảng sở hữu, không để từng team tự chế; (3) cấu hình mapping index nghiêm ngặt theo schema: trường lạ đến thì lưu nguyên văn bị gỡ khỏi mục lục và đếm vi phạm theo service, không tự sinh trường mục lục mới; (4) bảng kiểm toán truy vấn log_access_audit(actor, service_scope, time_range, has_identifier_field, rows_returned, at) và chính sách vai trò log_reader theo team, break-glass đọc toàn hệ có hạn tự hết.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ bốn chặng từ nguồn tới người đọc: ứng dụng chỉ ghi log có cấu trúc JSON qua logger allowlist (chỉ trường đã duyệt mới lọt qua được emitter), agent trên node che lần hai bằng bộ lọc mẫu đã biết (header Authorization, số thẻ có kiểm tra chữ số kiểm tra Luhn, định dạng email/số điện thoại/CCCD Việt Nam), Kafka đệm, rồi ingestion validator kiểm schema và che lần ba trước khi vào kho nóng; dòng vi phạm nặng vào nhánh cách ly kèm đếm theo service thay vì lặng lẽ nuốt. Người đọc đi qua cổng truy vấn theo vai trò: team chỉ thấy service của mình, truy vấn chạm trường định danh đã băm mới được qua, đọc toàn hệ phải break-glass. Vẽ ~~~flow cho bốn chặng và ~~~seq cho sự cố service thanh toán bị phát hiện tới lúc cách ly index theo giờ.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu năm điểm: (1) vì sao che ở ingestion là lớp yếu nhất — dữ liệu đã đi qua đĩa của node, qua Kafka và tồn tại vài bản sao trước khi được che, nên lớp mạnh nhất là allowlist tại logger của ứng dụng, hai lớp sau chỉ là lưới chắn; (2) định danh người dùng được thay bằng HMAC một chiều khoá riêng để vẫn truy vết được mọi dòng của cùng một người mà kho log không chứa email thô, kèm quyền giải mã tách riêng cho điều tra; (3) trường lạ và số giá trị phân biệt cardinality: mỗi tên trường mới sinh một trường mục lục trên mọi shard, và trường có hàng triệu giá trị như email làm mục lục phình theo số người dùng chứ không theo số dòng, nên schema nghiêm ngặt và đếm trường lạ mỗi ngày là đòn bẩy chi phí thật; (4) khi đã lỡ lưu: kho tìm kiếm dùng các đoạn dữ liệu bất biến nên không sửa dòng tại chỗ được, thứ tự xử lý là thu hồi bí mật bị lộ trước, dừng nguồn phát sinh, cách ly index theo giờ bị nhiễm, quyết định xoá cả index giờ đó hay chấp nhận giữ phần đã băm; (5) chứng minh không lọt bằng chuỗi lính canh sentinel: chèn chuỗi nhạy cảm giả vào log thử ở CI của từng service và quét mọi kho, có mặt là chặn phát hành.` }
+  ],
+  rubric: [
+    'Ba lớp che dữ liệu cá nhân/bí mật theo thứ tự mạnh-yếu: allowlist tại logger ứng dụng, bộ lọc mẫu tại agent, validator tại ingestion; nói rõ dữ liệu càng qua nhiều chặng càng mất khả năng thu hồi',
+    'Cấm log nguyên văn body request/token bằng thiết kế logger và kiểm thử sentinel trong CI cho cả 200 service, không dựa vào nhắc nhở miệng',
+    'Định danh người dùng thay bằng HMAC một chiều có khoá riêng: truy vết được cùng một người qua nhiều dòng mà kho log không chứa email/số điện thoại thô',
+    'Schema log chung có chủ: trường bắt buộc theo UTC/trace.id, trường lạ không tự sinh mục lục, đếm vi phạm theo service mỗi ngày',
+    'Giải thích cardinality và nổ mapping bằng con số: 200 giá trị tên service đối đầu khoảng 2 triệu email phân biệt, mỗi tên trường lạ nhân chi phí mục lục trên mọi shard',
+    'Quy trình khi đã lỡ lưu đúng thứ tự: thu hồi bí mật bị lộ, dừng nguồn phát sinh, cách ly index theo giờ bị nhiễm, quyết định xoá cả khối hay giữ phần đã xử lý',
+    'Nêu đúng giới hạn không sửa dòng tại chỗ trong kho segment bất biến: xoá theo truy vấn tạo vết xoá chậm và tốn tài nguyên, cách ly cả index giờ là lựa chọn có đánh đổi rõ',
+    'Phân quyền đọc log theo team/service và break-glass toàn hệ có hạn, mọi truy vấn chạm trường định danh đều vào audit',
+    'Ước lượng nối tiếp: khoảng 8,6 triệu dòng bị nhiễm trong 6 giờ ở 400 dòng/giây, khoảng 17 triệu dòng/ngày mang định danh thô nếu không che, nóng 7 ngày khoảng 1,5 TB',
+    'Failure modes: token hết hạn nên tưởng vô hại nhưng bị phát lại trong cửa sổ, khoá HMAC bị lộ làm định danh băm tra ngược được bằng từ điển email, xoá index giờ làm mất luôn bằng chứng điều tra'
+  ],
+  reference: `**Tóm tắt:** Pipeline log là nơi dữ liệu cá nhân và bí mật hay rò rỉ nhất vì log được ghi vội, đọc rộng và giữ lâu. Cách gỡ có thứ tự: (1) **ngăn tại nguồn** bằng logger allowlist — chỉ trường đã duyệt mới ra khỏi ứng dụng, hai lớp che tại agent và ingestion chỉ là lưới chắn phía sau; (2) **định danh được băm một chiều có khoá (HMAC)** ngay từ đầu để điều tra vẫn truy được một người qua nhiều dòng mà kho log không chứa email/số điện thoại thô; (3) **schema nghiêm ngặt** để trường lạ không tự sinh mục lục và làm phình chi phí; (4) khi đã lỡ lọt, xử lý theo thứ tự thu hồi bí mật, dừng nguồn, cách ly index theo giờ — không mơ sửa từng dòng trong kho đoạn bất biến. Ai chỉ dựng một bộ che ở cuối pipeline là đã chấp nhận dữ liệu nhạy cảm đi qua đĩa, qua hàng đợi và nằm đủ lâu để bị đọc.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Dữ liệu cá nhân (PII - Personally Identifiable Information):** thông tin gắn với một con người cụ thể, ví dụ họ tên, email, số điện thoại, số CCCD, số tài khoản. Trong log, PII thường lọt qua vì người ghi log muốn điều tra dễ nên chép cả email hay số điện thoại vào dòng log.
+- **Bí mật (secret):** khoá, mật khẩu, access token (mã thông hành tạm thời thay mật khẩu khi gọi API). Token trong log nguy hiểm theo cách khác PII: nó là chìa khoá dùng ngay được trong cửa sổ còn hiệu lực, không cần giải mã gì cả.
+- **Che dữ liệu (redaction/masking):** thay phần nhạy cảm bằng dấu che hoặc loại bỏ hẳn, ví dụ Authorization: Bearer [REDACTED], email che thành ng***@example.com. Che giữ được hình dạng dòng log để điều tra, nhưng phần đã che thì không khôi phục được.
+- **Log có cấu trúc (structured logging):** log ghi dạng JSON với từng trường có tên rõ ràng (service, level, traceId, message) thay vì dòng văn bản tự do. Có cấu trúc thì máy che và máy kiểm schema làm việc theo tên trường được, không phải đoán trong câu chữ.
+- **Schema log chung:** danh sách trường được phép kèm kiểu dữ liệu, có phiên bản, do một đội sở hữu. Giống biểu mẫu nhập liệu của ngân hàng: thêm ô mới phải qua phê duyệt, nhân viên không tự vẽ thêm ô vào biểu mẫu đang dùng chung.
+- **Cardinality (độ phân biệt):** số giá trị khác nhau mà một trường nhận. Tên service có 200 giá trị; email của 2 triệu người dùng có 2 triệu giá trị. Trường có độ phân biệt càng cao càng tốn mục lục để tra cứu.
+- **Mapping (cấu hình mục lục):** bản khai báo trường nào được lập mục lục (index - mục lục từ khoá tra ngược từ từ tới dòng) và tra kiểu gì. Mỗi tên trường mới được chấp nhận là thêm một cấu trúc mục lục phải duy trì trên mọi mảnh dữ liệu.
+- **Nổ mapping (mapping explosion):** hiện tượng trường lạ xuất hiện hàng loạt (ví dụ service ghi tên từng request làm khoá trường) khiến cấu hình mục lục phình tới mức cụm tìm kiếm chậm dần hoặc từ chối ghi index mới. Đây là lỗi chi phí rất thật của các kho tìm kiếm dạng văn bản.
+- **Segment bất biến:** kho tìm kiếm lưu dữ liệu thành các đoạn (segment) đã đóng băng; sửa hay xoá một dòng thực chất là ghi thêm một đoạn mới và đánh dấu vết xoá, chứ không sửa tại chỗ như bảng quan hệ. Hệ quả: việc xoá có chọn lọc từng dòng trong kho log luôn chậm và tốn tài nguyên hơn kỳ vọng.
+- **HMAC:** hàm băm một chiều dùng khoá bí mật, cùng một đầu vào và cùng khoá luôn ra cùng một dấu vân tay, nhưng không có khoá thì không đảo ngược được và không đối chiếu chéo với hệ khác được. Dùng HMAC cho định danh để nối các dòng của cùng một người mà không giữ email thô.
+- **Chuỗi lính canh (sentinel):** một chuỗi nhạy cảm GIẢ được cố ý đưa vào dữ liệu thử (ví dụ SENTINEL-SECRET-001) rồi quét mọi nơi log có thể xuất hiện. Thấy chuỗi lính canh ở kho nghĩa là đường rò rỉ vẫn mở; không thấy mới là bằng chứng bộ lọc chạy thật.
+- **Break-glass (phá kính):** cơ chế truy cập khẩn cấp toàn hệ thống: vượt qua phân quyền thường lệ theo quy trình có phê duyệt, có ghi vết và tự hết hạn sau vài giờ. Như chìa khoá dự phòng trong hộp kính của toà nhà: dùng được, nhưng chuông ghi lại ai đã dùng.
+
+### Ba lớp che và vì sao lớp càng muộn càng yếu
+| Lớp | Vị trí | Bắt được gì | Lỗ hổng còn lại |
+|---|---|---|---|
+| 1. Allowlist tại logger của ứng dụng | Ngay trong tiến trình app, trước khi dòng log ra khỏi máy | Mọi thứ theo thiết kế: chỉ trường đã duyệt mới qua được bộ phát log | Phụ thuộc kỷ luật từng service; phải có kiểm thử lính canh trong CI mới đáng tin |
+| 2. Bộ lọc mẫu tại agent | Trên node, trước khi gửi vào hàng đợi trung tâm | Mẫu đã biết quên ở lớp 1: header Authorization, định dạng email/số điện thoại/CCCD, số thẻ qua thuật toán Luhn | Dữ liệu đã nằm trên đĩa của node một thời gian ngắn; mẫu lạ không nằm trong danh sách thì lọt |
+| 3. Validator tại ingestion | Trước khi vào kho nóng | Dòng sai schema, trường lạ, mẫu nhạy cảm còn sót của hai lớp trước | Dữ liệu đã đi qua Kafka và nhân bản; che ở đây không thu hồi được các bản sao trước đó |
+
+Điểm miệng phải nói trước interviewer: **che ở ingestion là che cho kho, không phải che cho cả vòng đời dữ liệu**. Một access token bị lớp 1 và 2 bỏ lọt đã tồn tại trên đĩa node, trong hàng đợi Kafka hàng giờ, trong bản sao dự phòng của hàng đợi. Vì vậy thứ tự đầu tư là allowlist tại nguồn trước, bộ lọc mẫu ở agent là lưới chắn thứ hai, validator ingestion là lưới thứ ba đếm vi phạm để truy trách nhiệm về đúng service, chứ không phải ba lựa chọn thay thế ngang nhau. Thuật toán Luhn nhắc ở lớp 2 là phép kiểm tra chữ số cuối của số thẻ ngân hàng (tổng có trọng số chia hết cho 10): nó giúp bộ lọc phân biệt số thẻ thật với dãy số ngẫu nhiên không cố ý che thừa, nhưng nó chỉ là một mẫu trong danh sách, không phải bộ nhận diện dữ liệu cá nhân toàn năng.
+
+~~~flow
+title: Bốn chặng từ ứng dụng tới người đọc log
+dir: TB
+app[Ứng dụng: logger allowlist]
+agent[Agent trên node: lọc mẫu]
+kafka[(Kafka đệm log thô)]
+ingest[Ingestion: kiểm schema + che]
+hot[(Kho nóng 7 ngày)]
+cold[(Kho lạnh Parquet/S3)]
+reader[Người đọc theo vai trò]
+app -> agent: chỉ trường đã duyệt
+agent -> kafka: đã lọc mẫu nhạy cảm
+kafka -> ingest: dòng log qua validator
+ingest -> hot: ghi kho tìm nhanh
+ingest -> cold: ghi file chạy phân tích
+reader -> hot: đọc theo team, có audit
+~~~
+
+### Định danh băm HMAC: vẫn điều tra được mà không giữ email thô
+Khi một khách hàng báo lỗi, đội vận hành cần tìm mọi dòng log liên quan tới khách đó. Nếu log giữ email thô thì tìm dễ nhưng kho log thành bản sao dữ liệu cá nhân thứ hai nằm ngoài vùng kiểm soát của cơ sở dữ liệu chính. Cách thay: tại lớp 1, trường email/số điện thoại/userId được chuyển bằng HMAC-SHA256 với khoá riêng nằm trong dịch vụ quản lý khoá (KMS/Secrets Manager), chỉ dòng băm mới đi tiếp. Cùng một người luôn ra cùng một dấu vân tay nên truy vấn điều tra vẫn nối được mọi dòng; người đọc log thường không có khoá nên không tra ngược được.
+
+~~~java
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+
+// userTag: dấu vân tay HMAC của định danh, dùng thay email thô trong log.
+// Khoá nằm ở KMS/Secrets Manager, không nằm trong code hay cấu hình repo.
+String userTag(String identifier, byte[] hmacKey) throws Exception {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+    byte[] digest = mac.doFinal(identifier.trim().toLowerCase()
+            .getBytes(StandardCharsets.UTF_8));
+    return HexFormat.of().formatHex(digest);   // chỉ lưu vân tay này xuống log
+}
+~~~
+
+Hai giới hạn của HMAC phải nói thẳng: (1) khoá bị lộ thì kẻ có danh sách email có thể băm thử từng email và khớp dấu vân tay — tức định danh băm chỉ an toàn khi khoá được giữ chặt và xoay định kỳ kèm đổi phiên bản khoá; (2) băm một chiều không cho hiện email gốc khi điều tra sâu, lúc đó phải tra ngược sang hệ thống gốc bằng userId nội bộ chứ không khôi phục từ log. Đây là đánh đổi đúng bản chất: kho log phục vụ truy vết hành vi hệ thống, không phải nơi chứa hồ sơ khách hàng.
+
+### Schema nghiêm ngặt, cardinality và bài toán tiền của trường lạ
+Schema log chung của đề gồm trường bắt buộc: thời điểm UTC, tên service, môi trường triển khai, traceId để nối sang hệ thống truy vết, mức log, thông điệp, và loại lỗi khi có. Trường tuỳ chọn phải đăng ký trước khi dùng. Hành vi với trường lạ tại ingestion: không lập mục lục cho trường đó, giữ nội dung trong bản nguyên văn bị giới hạn quyền đọc, và tăng bộ đếm vi phạm theo service để nền tảng nhắc team trong ngày.
+
+Con số phải nói được thành lời: trường tên service có 200 giá trị phân biệt; trường email có thể có khoảng 2 triệu giá trị phân biệt trong một tháng (theo giả định quy mô người dùng của đề). Mục lục ngược của kho tìm kiếm lưu, với mỗi giá trị phân biệt, danh sách các dòng chứa nó — nên chi phí mục lục của trường email phình theo số người dùng, trong khi toàn bộ 200 service cộng lại vẫn nhỏ hơn một bậc. Trường lạ theo chiều ngược lại: mỗi TÊN trường mới làm cấu hình mục lục có thêm một trường phải duy trì trên mọi mảnh dữ liệu, và nếu một service vô tình lấy mã request ngẫu nhiên làm tên trường thì mỗi ngày sinh thêm hàng trăm nghìn tên trường — cấu hình mục lục nổ ra, cụm tìm kiếm chậm và có thể từ chối index mới. Đếm số tên trường mới mỗi ngày theo service là cảnh báo chi phí rẻ và hiệu quả nhất, rẻ hơn nhiều lần so với trả tiền cho kho phình rồi mới hỏi vì sao.
+
+### Khi dữ liệu nhạy cảm đã lỡ vào kho: thứ tự xử lý
+Đây là phần production thật nhất của đề, và thứ tự quan trọng hơn tốc độ:
+
+1. **Thu hồi bí mật trước, đừng xoá log trước.** Token đã vào log phải được thu hồi hoặc cho hết hiệu lực ngay (đăng xuất ép buộc các phiên bị ảnh hưởng, xoay khoá nếu là khoá dài hạn). Xoá dòng log mà không thu hồi token thì chìa khoá vẫn mở cửa trong cửa sổ còn hiệu lực.
+2. **Dừng nguồn phát sinh.** Tắt mức log chi tiết bằng cấu hình đẩy từ máy chủ trong phút, không chờ phát hành bản vá code; xác nhận bộ đếm mẫu nhạy cảm ở agent về 0 trước khi coi là đã dừng.
+3. **Khoanh phạm vi bằng số đếm, không bằng cảm tính.** Truy vấn đếm theo cửa sổ giờ và service bị nhiễm từ bản nguyên văn ở tầng đệm (chưa xoá vội) để biết có khoảng bao nhiêu dòng, từ lúc nào tới lúc nào.
+4. **Cách ly thay vì sửa.** Khoá quyền đọc đối với các index theo giờ bị nhiễm, thu hẹp những ai đã đọc được qua bảng kiểm toán truy vấn trong cửa sổ đó. Vì segment bất biến, sửa từng dòng là ghi đoạn mới cộng vết xoá chạy nền hàng giờ; nếu index giờ bị nhiễm chứa chủ yếu dòng độc của chính service gây sự cố, xoá cả index giờ đó và chấp nhận mất bằng chứng điều tra của riêng service đó thường rẻ và chắc hơn xoá chọn lọc. Phải nói rõ lựa chọn nào được chọn và đánh đổi gì.
+5. **Đóng vòng bằng kiểm thử lính canh.** Bổ sung mẫu nhạy cảm đã lọt vào danh sách lọc của cả ba lớp và thêm chuỗi lính canh vào CI của service gây ra sự cố; lần quét lính canh tiếp theo sạch mới đóng sự cố.
+
+Điểm xoáy interviewer hay hỏi: token trong log đã hết hạn 15 phút thì có cần xoá không. Câu trả lời đúng là vẫn xử lý theo dữ liệu cá nhân và nguy cơ phát lại: cùng một log line còn chứa email/số điện thoại đi kèm, và token hết hạn hôm nay không bảo đảm mẫu log đó không chứa thêm khoá dài hạn khác. Đánh giá theo từng loại bí mật trong dòng, không trả lời chung chung là hết hạn nên vô hại.
+
+~~~seq
+title: Phát hiện service thanh toán lọt token và cách ly
+actors: Agent | Nền tảng log | Service thanh toán | Kho nóng
+Agent -> Nền tảng log: đếm mẫu Authorization tăng đột biến
+Nền tảng log -> Service thanh toán: tắt log chi tiết từ máy chủ
+Nền tảng log -> Kho nóng: khoá đọc index giờ bị nhiễm
+Kho nóng --> Nền tảng log: truy vấn đã vào audit
+Nền tảng log -> Nền tảng log: thu hồi token, xoá index giờ
+~~~
+
+### Phân quyền đọc và kiểm toán truy vấn
+Quyền đọc log mặc định theo team: kỹ sư chỉ đọc được service thuộc team mình trong 7 ngày nóng; dữ liệu lạnh cần truy vấn có lý do. Truy vấn chạm trường định danh đã băm vẫn được phép cho điều tra có traceId, nhưng đọc bản nguyên văn chứa trường bị gỡ khỏi mục lục cần vai trò riêng. Đọc toàn hệ đi qua break-glass có người duyệt thứ hai, tự hết hạn sau 4 giờ, và mọi lần dùng đều vào bảng kiểm toán truy vấn với thời gian, người dùng, khoảng thời gian truy vấn và số dòng trả về. Nhờ bảng này, khi có sự cố rò rỉ, câu hỏi đầu tiên — ai đã kịp đọc phần bị nhiễm trước khi cách ly — có đáp án bằng dữ liệu chứ không bằng phỏng đoán.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Dòng mỗi ngày (nền sd-103) | 10.000 dòng/giây x 86.400 | khoảng 864 triệu dòng |
+| Dòng mang định danh thô nếu không che (giả định đề) | 864 triệu x 2% | khoảng 17 triệu dòng/ngày |
+| Dòng bị nhiễm trong sự cố mẫu | 400 dòng/giây x 6 giờ x 3.600 | khoảng 8,6 triệu dòng |
+| Nóng 7 ngày (nền sd-103) | 864 triệu x 7 ngày x 250 byte nén+mục lục | khoảng 1,5 TB bản chính |
+| Giá trị phân biệt: tên service | 200 service | 200 giá trị |
+| Giá trị phân biệt: email (giả định đề) | khoảng 2 triệu người dùng/tháng | khoảng 2 triệu giá trị |
+
+### Giám sát
+- Số dòng bị bộ lọc chạm tới theo mẫu nhạy cảm và theo service; một mẫu từ 0 nhảy lên hàng trăm mỗi giây là sự cố đang diễn ra, không phải việc của ngày mai.
+- Số tên trường lạ mới mỗi ngày theo service và tổng kích thước cấu hình mục lục, để bắt nổ mapping sớm.
+- Số dòng bị validator hạ quyền vì trường lạ, theo service; service đúng kỷ luật phải tiến về gần 0.
+- Truy vấn chạm trường định danh từ tài khoản ngoài scope service của họ, và thời gian từ lúc mẫu nhạy cảm tăng tới lúc cấu hình tắt log chi tiết có hiệu lực.
+
+### Ví dụ đời thực
+Một service thanh toán của hệ thống trong đề phát hành bản cập nhật chiều thứ Sáu và bật log HTTP chi tiết để gỡ lỗi đối soát. Trong 6 giờ cuối tuần, service chạy khoảng 400 dòng/giây, tức khoảng 8,6 triệu dòng, mỗi dòng chứa header Authorization cùng email hoặc số điện thoại khách hàng. Điều cứu đội nền tảng là bộ lọc mẫu ở agent đã đếm số dòng chạm mẫu Authorization theo phút: con số nhảy từ 0 lên khoảng 400 mỗi giây ngay trong giờ đầu, cảnh báo bắn trước khi có ai kịp đọc kho nóng. Đội xử lý theo thứ tự: đẩy cấu hình tắt log chi tiết từ máy chủ và xác nhận bộ đếm về 0 trong 11 phút; ép đăng xuất các phiên có token xuất hiện trong cửa sổ; khoá đọc hai index theo giờ bị nhiễm nặng nhất trong khi bảng kiểm toán cho thấy 9 người đã đọc thử trong cửa sổ đó (đều trong đội thanh toán có quyền theo service cũ); xoá hai index giờ bị nhiễm sau khi trích đủ số đếm phục vụ báo cáo sự cố, chấp nhận mất log điều tra 2 giờ của riêng service này. Sau sự cố, quyền đọc log được thu hẹp theo team (từ khoảng 800 người toàn công ty xuống còn khoảng 46 người có quyền đọc service thanh toán), và kiểm thử lính canh trong CI chặn hai bản phát hành sau của chính service đó vì còn log body ở môi trường thử nghiệm. Bài học đắt nhất: thứ phát hiện sự cố không phải người đọc log, mà là bộ đếm mẫu nhạy cảm chạy ngay tại agent.
+
+### Trả lời mẫu khi phỏng vấn
+Em coi pipeline log là một hệ thống xử lý dữ liệu cá nhân, không chỉ là ống dẫn chữ. Phòng ngừa theo ba lớp: lớp mạnh nhất là allowlist tại logger trong ứng dụng để chỉ trường đã duyệt mới ra khỏi tiến trình, lớp hai là bộ lọc mẫu tại agent cho header token, email, số điện thoại và số thẻ có kiểm Luhn, lớp ba là validator tại ingestion kiểm schema và đếm vi phạm theo service. Định danh người dùng em thay bằng HMAC có khoá riêng để vẫn truy được mọi dòng của cùng một người mà kho log không chứa email thô, và em nói rõ khoá lộ thì tra ngược bằng từ điển được nên khoá nằm trong KMS và có xoay vòng. Schema chung nghiêm ngặt vì mỗi trường lạ tự sinh mục lục trên mọi shard và trường email có khoảng 2 triệu giá trị phân biệt trong khi tên service chỉ có 200, nên tiền mục lục phình theo người dùng nếu thiết kế sai. Khi đã lỡ lọt, em thu hồi bí mật trước rồi mới tắt nguồn phát sinh, đếm phạm vi theo giờ, cách ly index bị nhiễm và quyết định xoá cả khối giờ vì segment bất biến không sửa dòng tại chỗ được. Quyền đọc theo team kèm break-glass hết hạn và bảng kiểm toán mọi truy vấn chạm định danh, để trả lời được ai đã đọc phần bị nhiễm. Em chứng minh bằng kiểm thử lính canh trong CI chứ không hứa miệng là đã che hết.
+
+> Senior tip: sai lầm kinh điển là dựng một bộ che thật mạnh ở cuối pipeline rồi tuyên bố log đã an toàn, trong khi token đã nằm trên đĩa node và trong hàng đợi vài giờ. Thứ đáng giá nhất của thiết kế là allowlist ở nguồn cộng bộ đếm mẫu nhạy cảm tại agent: nó biến sự cố 6 giờ thành cảnh báo ở phút đầu tiên, và biến câu hỏi "ai đã đọc phần bị nhiễm" thành một bảng kiểm toán có sẵn thay vì một cuộc họp phỏng đoán. Khi interviewer xoáy đoạn dữ liệu đã lỡ lưu, hãy nói thẳng là không sửa được dòng trong segment bất biến và đánh đổi xoá cả index giờ lấy bằng chứng điều tra — nói rõ đánh đổi được xem là Senior hơn là vẽ mũi tên xoá hoàn hảo.`,
+  followups: [
+    'Token trong log đã hết hạn 15 phút nhưng dòng log đó còn chứa email và số điện thoại: bạn vẫn cách ly index giờ bị nhiễm chứ, và quyết định dựa trên loại dữ liệu nào trong dòng?',
+    'Khoá HMAC của trường định danh bị lộ kèm theo danh sách email khách hàng: kẻ tấn công tra ngược được gì, và bạn xoay khoá thế nào khi mọi dòng log cũ đều băm bằng khoá cũ?',
+    'Một service ghi tên trường bằng mã đơn hàng ngẫu nhiên khiến số tên trường mới tăng 300.000 trong một ngày: bạn chặn ở ingestion bằng cách nào mà không làm mất message điều tra của service đó?',
+    'Index giờ bị nhiễm chứa cả log điều tra của 5 service khác dùng chung cụm: xoá cả index giờ hay xoá theo truy vấn, và bạn cân nhắc mất mát nào trước khi chọn?',
+    'Kỹ sư trực đêm cần đọc log toàn hệ lúc 2 giờ sáng để cứu sự cố: break-glass vận hành thế nào để vừa nhanh vừa không mở quyền toàn công ty vĩnh viễn?'
+  ],
+  related: ['security-047', 'security-021']
 }
 ];
 
