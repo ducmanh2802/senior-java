@@ -2567,6 +2567,16 @@ FIFO có giá cao hơn và throughput thấp hơn. Chỉ dùng khi nghiệp vụ
 3. Consumer nhận message, xử lý, rồi delete message.
 4. Nếu consumer crash trước delete, message sẽ xuất hiện lại sau visibility timeout.
 
+~~~flow
+title: Standard queue: xử lý xong mới delete message
+dir: TB
+prod[Producer gửi message] -> q[SQS lưu message, trả messageId]
+q -> c[Consumer nhận message, xử lý]
+c -> q: delete message sau khi xong
+q -> re[Message xuất hiện lại]
+~~~
+Standard queue: consumer xử lý xong rồi delete message; crash trước delete khiến message xuất hiện lại sau visibility timeout.
+
 ### So sánh và khi nào dùng
 Standard queue phù hợp throughput lớn và chấp nhận xử lý lại. FIFO phù hợp khi thứ tự quan trọng trong một đơn vị.
 
@@ -3042,14 +3052,24 @@ Một lần {{PUT}} S3 tối đa **5 GB**. Với file 2 GB, upload một lần r
 **ETag** (entity tag) là một chuỗi định danh phiên bản của object, S3 trả về khi PUT và trong header {{ETag}} khi GET/HEAD. Với object **ghi một lần** (không multipart), ETag = **MD5 hex** của nội dung (32 ký tự hex). Với object **multipart**, ETag = MD5 hex của **nối các digest 16 byte của từng part theo thứ tự số phần**, rồi thêm **"-N"** (N = số part), ví dụ {{9ffa069295e38c0d33a776af530a0e16-3}}. Nhờ hậu tố "-N", bạn biết ngay object này được ghép từ 3 part.
 
 ~~~text
-part 1 --MD5--> d1 (16 byte) --\
-part 2 --MD5--> d2 (16 byte) ----> nối d1+d2+d3 --MD5--> hex + "-3"  = ETag object
+part 1 --MD5--> d1 (16 byte) --part 2 --MD5--> d2 (16 byte) ----> nối d1+d2+d3 --MD5--> hex + "-3"  = ETag object
 part 3 --MD5--> d3 (16 byte) --/
 ~~~
 
 ### Conditional write: khoá lạc quan trong S3
 Từ 2024, S3 hỗ trợ **conditional write** trên {{PutObject}} và {{CompleteMultipartUpload}}:
 - {{If-None-Match: *}}: chỉ ghi nếu **chưa có** object ở key đó. Nếu đã có → trả về 412 (Precondition Failed). Đây là cách "create if not exists" nguyên tử, không cần đọc-rồi-ghi (vốn có race).
+
+~~~flow
+title: Conditional write create-if-not-exists
+dir: TB
+c1[Client tạo key] -> cw{Chưa có object ở key?}
+cw -> ok[Chỉ ghi khi chưa có object]: chưa có
+cw -> bad[Đã có object, trả 412]: đã có
+ok -> obj[(Object mới ghi)]
+~~~
+Conditional write If-None-Match: * chỉ ghi khi chưa có object; hai client cùng tạo key chỉ một request thành công.
+
 - {{If-Match: <etag>}}: chỉ ghi nếu object hiện tại đúng ETag đó (optimistic concurrency, chống lost update).
 
 Ví dụ: hai client cùng upload {{reports/2026/r1.json}} với presigned URL và {{If-None-Match: *}}. Dù đến gần như đồng thời, chỉ **một** request thành công, request kia nhận 412 — không có chuyện cả hai ghi đè nhau. Đây chính là "khoá lạc quan" (optimistic locking) ở tầng object store.

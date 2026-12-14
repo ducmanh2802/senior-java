@@ -582,6 +582,17 @@ RetryPolicy + TemplateEngine   (thành phần tách biệt)
 ~~~
 
 ### Observer cho subscriber
+
+~~~flow
+title: Observer: service thông báo cho subscriber
+dir: TB
+svc[NotificationService] -> sub1{Subscriber 1 hỗ trợ loại sự kiện?}
+sub1 -> notify1[Gọi notify]: có
+sub1 -> sub2{Subscriber 2 hỗ trợ?}: không
+sub2 -> notify2[Gọi notify]: có
+sub2 -> sub3[Subscriber kế tiếp]
+~~~
+
 Thay vì gọi trực tiếp từng kênh, hệ thống giữ một danh sách subscriber (các đối tượng thực hiện interface {{Subscriber}}). Khi có sự kiện cần thông báo, hệ thống gọi {{notify}} cho từng subscriber. Nếu muốn thêm SMS, bạn tạo một lớp mới implement {{Subscriber}} và đăng ký vào danh sách; không sửa code gửi sự kiện.
 
 Cơ chế hoạt động gồm ba bước cố định: (1) service duyệt danh sách subscriber, (2) hỏi {{supports(type)}} để lọc, (3) gọi {{notify(event)}}. Nhờ bước lọc, một subscriber chỉ quan tâm Push sẽ không bị làm phiền bởi sự kiện Email. Đây chính là điểm khiến Observer phù hợp với bài toán pub/sub trong bộ nhớ: publisher không biết subscriber là ai, chỉ biết hợp đồng chung.
@@ -1611,6 +1622,18 @@ Chiến lược chia là hiện thân rõ nhất của Open/Closed: Ledger khôn
 Chia 10 cent cho 3 người thì mỗi người 3 cent còn dư 1 cent. Phần dư phải phân phát theo cách xác định: quy ước **mỗi cent dư về người đứng đầu danh sách theo thứ tự**, từng người +1. Không phân phát ngẫu nhiên, vì test và UI cần kết quả lặp được. Tương tự với PercentSplit: mỗi người lấy floor của amount * percent / 100, phần còn lại phân như phần dư ở trên. Nếu tổng percent khác 100, ném IllegalArgumentException — expense bị từ chối trước khi đụng Ledger.
 
 ### Netting: tối giản số giao dịch thanh toán
+
+~~~flow
+title: Greedy netting tối giản giao dịch
+dir: TB
+debtor[Người net âm (nợ)] -> match[Nối với người net dương]
+creditor[Người net dương (được nợ)] -> match
+tien[Số tiền = min(nợ, được nợ)] -> giaoDich[Sinh giao dịch thanh toán]
+match -> tien
+tien -> capNhat[Cập nhật số dư, bỏ bên về 0]
+capNhat -> tiepTiep[Dùng đến khi hết danh sách]
+~~~
+
 Nợ thô có thể phức tạp như A phải B, B lại phải C, C lại phải A. Lưu ý tổng nợ bằng 0 — settle tối ưu nhất là không cần giao dịch nào. Thuật toán greedy chuẩn: (1) tách debtor (net âm) và creditor (net dương); (2) sắp debtor theo số nợ giảm dần (tie theo id tăng), creditor tương tự; (3) mỗi vòng nối một debtor và một creditor, số tiền là min(need, give), cập nhật số dư; bên nào về 0 thì bỏ khỏi danh sách. Với nhiều người thực tế greedy cho ra gần mức n-1 giao dịch — nói rõ với interviewer rằng tối ưu tuyệt đối là bài toán NP-hard, greedy là lựa chọn chính đáng.
 
 ### SOLID áp dụng ở đâu

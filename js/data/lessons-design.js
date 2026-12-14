@@ -6383,6 +6383,18 @@ long fee(String channel, long amount) {
 Ba vấn đề tích luỹ theo số kênh. Một, **thêm kênh thứ tư phải sửa hàm này** trong khi mọi nơi gọi nó cũng ngầm giả định danh sách kênh (validator, tài liệu, test). Hai, mỗi nhánh trộn hai việc khác nhau: chọn thuật toán và tính tiền. Ba, nhánh cuối {{return 0}} biến lỗi chính tả ("CARDD") thành giao dịch miễn phí thay vì lỗi lộ ra ngay. Chuỗi if/else không sai cho hai kênh; nó sai ở chỗ chi phí thay đổi tăng theo số kênh trong khi người viết phải nhớ mọi điểm chạm.
 
 ### Ba mảnh ghép của registry
+
+~~~flow
+title: FeeRegistry tra cứu kênh bằng snapshot
+dir: TB
+req[feeFor(channel, amount)] -> snap[Chụp snapshot bất biến]
+snap -> found{Channel có trong snapshot?}
+found -> fee[Tính phí bởi strategy]: có
+found -> def{Có default strategy?}: không
+def -> dfee[Tính phí bằng mặc định]: có
+def -> throw[Ném IllegalArgumentException]: không
+~~~
+
 1. **Interface chiến lược**: {{FeeStrategy}} với {{channel()}} (tên kênh tự khai) và {{feeVnd(amount)}}. Tự khai tên kênh quan trọng: registry không cần biết trước danh sách kênh.
 2. **Các cài đặt**: {{CardFeeStrategy}} 1,5%, {{WalletFeeStrategy}} 2.000đ + 0,5%, {{BankFeeStrategy}} cố định 5.000đ. Mỗi class chỉ lo phí của kênh mình, xem được riêng trong test.
 3. **Registry**: giữ {{Map<String, FeeStrategy>}} trong một snapshot bất biến, chuẩn hoá tên kênh bằng chữ hoa, và trả lời {{feeFor(channel, amount)}}.
@@ -6526,6 +6538,18 @@ Khi được hỏi "loại bỏ chuỗi if/else theo loại bằng pattern nào,
 - **Cách ly và hàng đợi thư chết (quarantine, DLQ)**: chuyển event đã hết ngân sách sang một nơi riêng để xem xét và phát lại bằng tay sau khi sửa dữ liệu gốc, thay vì để nó chặn đường của người khác.
 
 ### Ba điểm chết, ba hậu quả
+
+~~~flow
+title: FeeRegistry tra cứu kênh bằng snapshot
+dir: TB
+req[feeFor(channel, amount)] -> snap[Chụp snapshot bất biến]
+snap -> found{Channel có trong snapshot?}
+found -> fee[Tính phí bởi strategy]: có
+found -> def{Có default strategy?}: không
+def -> dfee[Tính phí bằng mặc định]: có
+def -> throw[Ném IllegalArgumentException]: không
+~~~
+
 Relay làm ba bước: đọc event chưa gửi, gửi lên broker, đánh dấu đã gửi trong outbox. Tiến trình có thể chết ở bất kỳ đâu:
 
 | Điểm chết | Gửi trước, đánh dấu sau | Đánh dấu trước, gửi sau |

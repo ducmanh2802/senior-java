@@ -5879,6 +5879,22 @@ long median = n % 2 == 1 ? xs.get(n / 2) : (xs.get(n / 2 - 1) + xs.get(n / 2)) /
 ### Cơ chế từng bước
 Mục tiêu là tính 4 chỉ số **DORA** (DevOps Research and Assessment — bộ nghiên cứu đo hiệu quả giao phần mềm) từ dữ liệu thô một cách **tự động, nhất quán, có thể lặp lại**. Đi từng bước:
 
+~~~flow
+title: Tính 4 chỉ số DORA theo các bước
+dir: TB
+raw[Dữ liệu thô từ hệ thống] -> norm[Chuẩn hoá định nghĩa]
+norm -> df[Deployment frequency]
+norm -> lt[Lead time: trung vị]
+df -> cfr[Change failure rate]
+cfr -> mtr[MTTR: trung bình]
+df -> score[So sánh tốc độ và ổn định]
+lt -> score
+cfr -> score
+mtr -> score
+score -> trend[Nhìn xu hướng trước/sau]
+~~~
+Sơ đồ đường đi tính 4 chỉ số DORA từ dữ liệu thô: trung vị cho lead time, trung bình cho MTTR, rồi nhìn xu hướng trước/sau.
+
 1. **Thu thập dữ liệu thô từ hệ thống** (Git, pipeline CI/CD, công cụ incident như PagerDuty/Jira): mỗi lần deploy ghi {{committedAt}} (lúc commit), {{deployedAt}} (lúc lên production), {{causedIncident}} (deploy này có gây sự cố không). Vì sao: dữ liệu tự động tránh "làm đẹp" khi nhập tay.
 2. **Chuẩn hoá định nghĩa**: thống nhất "deploy" (một lần đưa bản lên production thành công), "sự cố" (rollback, hotfix, hoặc incident mức P1–P2), và khoảng thời gian đo. Vì sao: nếu mỗi đội đếm khác nhau, chỉ số không so sánh và không tin cậy được.
 3. **Tính Deployment frequency** = {{số deploy / số ngày}}. Vì sao: phản ánh nhịp giao nhỏ, thường xuyên; nhưng cần gắn với ổn định (bước 5).
@@ -6425,6 +6441,21 @@ t=60s   hết terminationGracePeriodSeconds: còn sống thì SIGKILL (exit 137)
 
 ### Trong JVM: Spring đóng context theo thứ tự
 1. SIGTERM → shutdown hook → {{context.close()}}.
+
+~~~flow
+title: Thứ tự dừng của Spring trong graceful shutdown
+dir: TB
+sig[Pod nhận SIGTERM] -> hook[Shutdown hook chạy]
+hook -> cl[Đóng context]
+cl -> ref[Readiness chuyển REFUSING_TRAFFIC trước]
+ref -> web[Web server dừng nhận kết nối mới]
+web -> ph[SmartLifecycle theo phase]
+ph -> ex[Destroy singleton bean]
+ex -> ex2[ExecutorService drain, HikariCP đóng]
+ex2 -> done((JVM thoát sau mọi phase))
+~~~
+Thứ tự dừng: SIGTERM, shutdown hook, context.close(), readiness REFUSING_TRAFFIC, các phase, destroy bean, rồi JVM thoát.
+
 2. Readiness chuyển {{REFUSING_TRAFFIC}} **trước** khi dừng bean → {{/actuator/health/readiness}} trả 503.
 3. Dừng các bean SmartLifecycle theo phase (phase cao dừng trước). Web server là một phase: Tomcat/Jetty ngừng nhận kết nối mới và chờ request đang chạy. Mỗi phase chờ tối đa {{timeout-per-shutdown-phase}}; quá hạn Spring ghi log và **đi tiếp**, không chờ mãi.
 4. Destroy singleton bean: {{@PreDestroy}}, {{DisposableBean}}. {{ThreadPoolTaskExecutor}} mặc định **không chờ** ({{shutdownNow()}} — task đang chạy bị interrupt, task trong hàng đợi bị bỏ). Muốn chờ phải bật {{await-termination}} (tương ứng {{setWaitForTasksToCompleteOnShutdown(true)}} + {{setAwaitTerminationSeconds}}). HikariCP đóng pool sau; task vẫn chạy sẽ gặp lỗi "HikariDataSource has been closed".

@@ -5572,6 +5572,17 @@ Truyền thống: **epoll** (readiness notification) + **blocking read/write** h
 1. App setup io_uring ({{io_uring_setup}}): tạo SQ, CQ shared memory.
 2. App fill SQE ({{io_uring_prep_read}}, {{io_uring_prep_write}}, {{io_uring_prep_accept}}...), gán {{user_data}} (pointer to callback/context).
 3. App {{io_uring_submit}}: kernel xử lý SQE (có thể batch).
+
+~~~flow
+title: Luồng io_uring: fill SQE, submit, kernel fill CQE
+dir: TB
+app[App fill SQE, gán user_data] -> sub[io_uring_submit]
+sub -> kern[Kernel xử lý SQE, có thể batch]
+kern -> cq[Kernel fill CQE]
+cq -> res[Chạy callback với kết quả]
+~~~
+Luồng io_uring: app fill SQE, submit, kernel xử lý batch rồi fill CQE, completion sau mới chạy callback.
+
 4. Kernel hoàn thành -> fill CQE.
 5. App {{io_uring_peek_cqe}} / {{io_uring_wait_cqe}} lấy kết quả, chạy callback.
 

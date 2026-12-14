@@ -4888,6 +4888,19 @@ Tổng Nợ = 5 triệu, tổng Có = 5 triệu, bút toán vẫn cân bằng.
 ### Số dư tài khoản
 
 Số dư hiện tại của một tài khoản là hiệu giữa tổng số đã ghi Nợ và tổng số đã ghi Có:
+
+~~~flow
+title: Số dư tài khoản = hiệu giữa tổng Nợ và tổng Có
+dir: TB
+n[Tổng ghi Nợ] -> c[Tổng ghi Có]
+c -> d[d = tổng Nợ - tổng Có]
+n -> d
+d -> s{Điểm dương hay âm?}
+s -> ok((Nợ dư nếu dương)): dương
+s -> loi((Tài khoản bị âm)): âm
+~~~
+Số dư = hiệu giữa tổng ghi Nợ và tổng ghi Có; dương cho tài khoản có số dư bình thường Nợ, âm chỉ trái với tài khoản có số dư bình thường Có.
+
 - Với tài khoản có số dư bình thường là Nợ (tài sản, chi phí): số dư = tổng Nợ minus tổng Có. Nếu kết quả dương, tài khoản có nợ dư; nếu âm, tài khoản bị credited quá nhiều (lạ với tài sản).
 - Với tài khoản có số dư bình thường là Có (nợ, chủ sở hữu, doanh thu): số dư = tổng Có minus tổng Nợ.
 
@@ -5320,6 +5333,19 @@ Nếu không đối soát, sai sót sẽ lũy dần và cuối cùng dẫn đế
 
 Thứ tự ưu tiên: khớp chính xác trước, rồi khớp với sai số cho phép, rồi khớp 1-nhiều, cuối cùng là đánh dấu một bên.
 
+~~~flow
+title: Các kiểu khớp theo thứ tự ưu tiên
+dir: TB
+p[1-1 chính xác] -> t1{Cùng mã tham chiếu và số tiền?}
+t1 -> ok1[(Khớp chính xác)]: có
+t1 -> t2[1-1 sai số cho phép]
+t2 -> ok2[(Khớp tolerance)]: có
+t2 -> t3[1-nhiều]
+t3 -> ok3[(Khớp 1-nhiều)]: có
+t3 -> one[Chỉ có ở một bên]
+~~~
+Các kiểu khớp theo thứ tự ưu tiên: 1-1 chính xác, 1-1 tolerance, 1-nhiều, rồi đánh dấu một bên.
+
 ### Xây dựng báo cáo đối soát
 
 Báo cáo đối soát phải chứa:
@@ -5625,6 +5651,18 @@ Trong ngân hàng, tài sản không bao giờ được âm — đây là quy t�
 Mỗi bút toán phải có ít nhất 2 dòng (có thể nhiều hơn, ví dụ một giao dịch chuyển tiền ghi Nợ cho tài khoản đích, Có cho tài khoản nguồn, và Có thêm cho tài khoản phí). Tổng Nợ = Tổng Có. Nếu lệch, từ chối. Số dư âm bị chặn. Dùng long cho tiền.
 
 Sổ cái chỉ ghi thêm (append-only): không bao giờ UPDATE hoặc DELETE dòng đã ghi. Để sửa sai, ghi bút toán đảo (reversal) với mã tham chiếu đến bút toán gốc. Để tránh ghi trùng do retry, dùng mã idempotency (txId) làm khóa duy nhất — ghi lại cùng txId là no-op.
+
+~~~flow
+title: Ghi bút toán: idempotency, kiểm cân bằng, append-only
+dir: TB
+tx[Transaction có txId] -> idem{idempotency: txId đã có?}
+idem -> skip[(Không ghi lại nếu txId trùng)]: trùng
+idem -> bal[Kiểm tra cân bằng Nợ = Có]
+bal -> ok[(Đủ điều kiện ghi)]: hợp lệ
+bal -> loi[(Từ chối nếu lệch)]: lệch
+ok -> app[Ghi bút toán, append-only]
+~~~
+Ghi bút toán có idempotency key (txId) và kiểm cân bằng Nợ = Có trước khi ghi append-only.
 
 ### Ví dụ đời thực
 Ngân hàng xử lý 10 triệu giao dịch/ngày. Một bug ghi 1 dòng cho một giao dịch chuyển khoản → lệch 1 tỷ đồng sau 1 tháng. Kiểm tra cân bằng phát hiện ngay tại thời điểm ghi, từ chối bút toán lỗi, hệ thống không bị lệch sổ.
