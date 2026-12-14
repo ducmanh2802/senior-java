@@ -16497,5 +16497,420 @@ public void timeline(Incident incident, String note) {
     'Chỉ huy sự cố và người quản lý trực tiếp bất đồng về việc lùi lịch phát hành tối thứ Sáu: bạn xử lý xung đột đó trong kênh sự cố thế nào?'
   ],
   tags: ['Đào sâu dự án', 'sự cố production', 'post-mortem', 'incident commander', 'rollback', 'SEV1', 'lead']
+},
+{
+  id: 'scenario-243',
+  topic: 'scenario',
+  level: 'senior',
+  refs: [{"type": "doc", "title": "Upgrading Spring Boot", "url": "https://docs.spring.io/spring-boot/upgrading.html"}, {"type": "doc", "title": "Oracle JDK Migration Guide Release 17", "url": "https://docs.oracle.com/en/java/javase/17/migrate/"}],
+  q: 'Hệ thống bạn maintain đang ở Java 8 / Spring 4, sắp lên Java 17 / Spring Boot 3. Bạn lập lộ trình nâng cấp thế nào và chứng minh với ngân hàng rằng nâng cấp không làm vỡ nghiệp vụ tiền?',
+  a: `**Tóm tắt:** nâng cấp an toàn là hai đợt tách rủi ro, không phải một lần sửa hết lỗi biên dịch: đóng băng hành vi bằng test và số liệu baseline trước, thử JDK 17 ở đợt đầu, lên Spring Boot 3 ở đợt sau, rồi canary theo lưu lượng thật. Ở ngân hàng, "không vỡ" phải chứng minh bằng đối soát từng đồng trên batch chạy song song và đường rollback giữ nguyên artifact cũ, chứ không chỉ bằng bài test xanh.
+
+Thuật ngữ mở đầu: **legacy** là hệ cũ vẫn chạy production nhưng thiếu test/tài liệu; **JDK** là bộ công cụ Java; **javax và jakarta** là tên cũ/mới của cùng nhóm chuẩn thư viện, Spring Boot 3 dùng jakarta, giống đổi tên công ty mà vẫn một công ty; **breaking change** là thay đổi làm code cũ không biên dịch được hoặc đổi hành vi ngầm; **canary** là đưa bản mới cho một phần nhỏ lưu lượng dùng thử trước, như phát thuốc thử cho vài bệnh nhân rồi mới dùng đại trà; **WAS** là máy chủ ứng dụng chạy web doanh nghiệp thời cũ (WebLogic, JEUS...).
+
+### Cơ chế từng bước
+
+1. **Kiểm kê trước khi đụng code.** Chạy {{mvn dependency:tree}} liệt kê mọi thư viện, đánh dấu thư viện hết hỗ trợ (không có bản cho JDK 17 / jakarta), và tìm các API đã bị gỡ khỏi JDK: JAXB ({{javax.xml.bind}}) bị loại khỏi JDK 11, Nashorn (máy JavaScript nhúng) bị gỡ ở JDK 15, reflection vào ruột JDK nay bị module rào chặn nên thư viện cũ dùng {{setAccessible}} sẽ nổ lỗi. Thư viện hết hỗ trợ xử lý theo ba đường: nâng bản mới, thay bằng thư viện nhẹ hơn, hoặc giữ một tiến trình Java cũ nhỏ làm cầu nối — phương án cuối là nợ kỹ thuật phải ghi hạn trả.
+2. **Đo baseline và đóng băng hành vi.** Hai tuần trước nâng cấp, ghi p95 từng API, tỉ lệ lỗi 5xx, thời gian batch, số tiền tổng đối soát mỗi đêm. Đồng thời viết characterization test (test ghi lại đầu ra hiện tại dù đúng hay sai) và golden master (bản chụp đầu ra chuẩn) cho các luồng tiền và batch báo cáo: cho cùng dữ liệu đầu vào, bản cũ và bản mới phải ra cùng từng dòng.
+3. **Đợt một — JDK 17.** Spring Boot 2.7 là cầu nối hợp lệ: vẫn chạy được trên Java 8 nhưng đã hỗ trợ JDK 17, nên ta có thể lên JDK trước khi framework đổi tên package. Phát hiện sớm lỗi reflection, lỗi charset, lỗi thư viện đọc Excel cũ ở đợt rẻ này thay vì gộp chung lỗi jakarta.
+4. **Đợt hai — Spring Boot 3.** Đổi {{javax.*}} sang {{jakarta.*}} bằng công cụ chuyển đổi cơ giới (OpenRewrite) theo từng module rồi biên dịch ngay — chỉ đổi các package thuộc Jakarta EE đổi tên, không đổi bừa {{javax.crypto}} hay {{javax.net.ssl}} vốn vẫn giữ nguyên tên. Kèm theo: Hibernate 6 đổi cách đặt tên cột và một số mặc định truy vấn, Spring Security 6 bỏ {{authorizeRequests}} thay bằng chuỗi cấu hình lambda, cấu hình XML thời Spring 4 phải chuyển sang annotation và properties.
+5. **Chứng minh không vỡ ở ngân hàng.** Cho bản cũ và bản mới chạy song song qua một chu kỳ batch đầy đủ, so khớp đầu ra đến từng đồng. Lên production theo canary: đầu tiên chỉ đọc (tra cứu) cho 1% lưu lượng, không lỗi mới cho 5%, rồi mới cho ghi (chuyển tiền) ở một chi nhánh thí điểm. Schema database không đổi trong cùng đợt nâng cấp; nếu buộc đổi, dùng nguyên tắc expand-contract (thêm cột mới trước, code cũ vẫn chạy được, đợt sau mới bỏ cột cũ) để rollback chỉ cần đưa artifact cũ trở lại.
+
+~~~flow
+title: Lộ trình nâng cấp hai đợt có đường lui
+dir: TB
+base[Đo baseline và đóng băng hành vi] -> spike[Thử JDK 17 trên nhánh riêng]
+spike -> b27[Lên Boot 2.7 tương thích JDK 17]
+b27 -> b3[Lên Boot 3 và jakarta]
+b3 -> canary[Canary đọc rồi ghi]
+canary -> rel[Phát hành toàn bộ]
+rel --> back[Rollback artifact cũ]
+group Chứng minh không vỡ: base, spike, b27, b3, canary, rel, back
+~~~
+
+~~~java
+// Spring Security 6 (Boot 3): cấu hình chặn endpoint đổi từ authorizeRequests sang lambda
+@Bean
+SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http
+        // Chỉ đổi tên package javax -> jakarta ở import, logic nghiệp vụ giữ nguyên
+        .csrf(csrf -> csrf.disable())
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/api/transfer/**").hasRole("TELLER")
+            .anyRequest().authenticated())
+        .build();
+}
+~~~
+
+### Bảng trade-off
+
+| Cách làm | Ưu điểm | Cái giá / rủi ro |
+|---|---|---|
+| Nhảy thẳng Java 17 + Boot 3 một đợt | Nhanh, một chu kỳ kiểm thử | Lỗi JDK, lỗi jakarta, lỗi Hibernate lẫn nhau, khó rollback |
+| Hai đợt qua cầu nối Boot 2.7 | Biết rõ lỗi thuộc lớp nào, rollback từng đợt | Tốn thêm khoảng 3 tuần kiểm thử |
+| Giữ tiến trình Java cũ cho thư viện chết | Không bị một thư viện chặn cả dự án | Thêm một tiến trình phải vận hành và bảo mật riêng |
+
+### Ví dụ đời thực
+
+Hệ thống kênh nội bộ hư cấu của một tập đoàn (sau này làm mẫu cho kênh số ngân hàng), Java 8 / Spring 4 cấu hình XML, khoảng 80.000 dòng, test tự động gần như bằng không. Tuần spike phát hiện: thư viện đọc file kế toán dùng reflection vào class nội bộ JDK nên nổ trên JDK 17, và module báo cáo dùng JAXB đã bị gỡ. Cách xử lý: thay thư viện đọc file bằng bản hỗ trợ JDK 17, thêm JAXB dạng thư viện ngoài cho module báo cáo tạm thời và ghi nợ thay thế. Batch chạy song song bản cũ/mới trong 12 đêm: lệch 0 dòng trên 4,1 triệu dòng báo cáo. Canary 1% đọc trong 4 ngày, tỉ lệ lỗi 5xx không tăng (0,08% cả hai bản), rồi ghi tiền ở một chi nhánh thí điểm 2 tuần. Tổng lộ trình 11 tuần, quý đầu sau nâng cấp chỉ phát sinh 2 ticket hồi quy so với trung bình 5 ticket các quý trước.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không kể nâng cấp như chuyện sửa lỗi biên dịch. Việc đầu tiên là kiểm kê: thư viện nào hết hỗ trợ, API nào bị JDK gỡ bỏ, phần nào dùng reflection vào ruột JDK. Sau đó tôi đo baseline hai tuần và đóng băng hành vi của luồng tiền bằng golden master, vì ở ngân hàng điều đáng sợ nhất không phải app không khởi động được — lỗi đó lộ ngay — mà là app chạy bình thường nhưng lệch vài đồng mỗi giao dịch. Tôi tách hai đợt: lên JDK 17 qua cầu nối Boot 2.7 để lộ lỗi JDK riêng, rồi mới lên Boot 3 và đổi javax sang jakarta bằng công cụ cơ giới từng module. Cuối cùng chạy song song một chu kỳ batch để đối soát từng đồng, canary đọc trước ghi sau, và giữ artifact cũ để rollback trong vài phút vì đợt này không đổi schema. Kỹ năng maintain cũ ở đây thành lợi thế: tôi quen đọc hệ không test, đo số liệu trước khi đụng vào và tính đường lui trước khi tính đường tiến."
+
+> Senior tip: khi spike, đừng hỏi "code có biên dịch được trên JDK 17 không" mà hỏi "đầu ra có còn giống từng đồng không". Phần lớn sự cố nâng cấp ở ngân hàng là lệch âm thầm: mặc định đặt tên cột của Hibernate 6, làm tròn tiền, thứ tự sắp xếp theo locale — chỉ lộ ra khi so sánh đầu ra hai bản trên cùng dữ liệu, không lộ khi chạy test xanh.`,
+  follow: [
+    'Vì sao Boot 2.7 được gọi là cầu nối lên JDK 17, và trường hợp nào spike cho thấy phải nhảy thẳng lên Boot 3?',
+    'Một thư viện cũ không có bản JDK 17: bạn quyết định thay thế, thêm --add-opens hay giữ tiến trình riêng theo tiêu chí nào?',
+    'Rollback bản Boot 3 trong giờ giao dịch: những điều kiện nào khiến rollback artifact thôi là chưa đủ?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'Java 17', 'Spring Boot 3', 'jakarta', 'nâng cấp', 'characterization test']
+},
+{
+  id: 'scenario-244',
+  topic: 'scenario',
+  level: 'senior',
+  refs: [{"type": "doc", "title": "JEP 328: Flight Recorder", "url": "https://openjdk.org/jeps/328"}, {"type": "doc", "title": "HotSpot VM Garbage Collection Tuning Guide Release 17", "url": "https://docs.oracle.com/en/java/javase/17/gctuning/"}],
+  q: 'Giờ giao dịch, một node Java production CPU vọt 95% kèm heap tăng dần, có nguy cơ hết bộ nhớ. Bạn không được restart tuỳ ý vì là hệ thống ngân hàng. Bạn điều tra bằng thread dump, jcmd, GC log, heap dump và JFR theo thứ tự nào?',
+  a: `**Tóm tắt:** không restart và không heap dump ngay giữa giờ cao điểm — heap dump bắt JVM dừng toàn bộ luồng một lúc (pause) có thể rất dài. Thứ tự đúng: rút node khỏi bộ cân bằng tải để giảm thiệt hại, phân loại "CPU cao do luồng quay vòng" hay "do GC dọn rác liên tục" bằng thread dump và GC log, tìm object giữ bộ nhớ bằng JFR hoặc histogram nhẹ, chỉ heap dump khi đã giảm tải, rồi vá và restart lăn từng node ngoài giờ nhạy cảm.
+
+Thuật ngữ mở đầu: **heap** là vùng nhớ chứa dữ liệu Java quản lý, như một kho lớn; **GC** (dọn rác) là tiến trình tự động thu hồi object không còn ai dùng, giống nhân viên dọn kho ban đêm; **rò rỉ bộ nhớ (memory leak)** là object hết dùng nhưng vẫn bị giữ tham chiếu nên kho đầy dần; **thread dump** là ảnh chụp mọi luồng đang làm gì tại một thời điểm; **JFR** (Java Flight Recorder) là hộp đen ghi sự kiện CPU, bộ nhớ, luồng của JVM với chi phí thấp; **pause** là khoảng mọi luồng ứng dụng dừng để GC chạy.
+
+### Cơ chế từng bước
+
+1. **Giảm thiệt hại trước, kết luận sau.** Đưa node bệnh ra khỏi bộ cân bằng tải (drain: không nhận yêu cầu mới, yêu cầu đang chạy được xử lý xong), dồn lưu lượng sang các node khỏe. Đây là thao tác vận hành, không cần restart, và mua thời gian điều tra hàng chục phút.
+2. **Thread dump ba lần cách nhau 10 giây.** Cùng một vài luồng RUNNABLE quay lại cùng đoạn code ở cả ba ảnh là vòng lặp bận (busy loop) hoặc tính toán nặng; nhiều luồng chờ một khóa là nghẽn; luồng GC chiếm CPU là dấu hiệu phân bổ bộ nhớ quá lớn chứ không nhất thiết rò rỉ.
+3. **GC log và lượng heap còn lại sau GC.** Bật sẵn unified logging ({{java -Xlog:gc*}}) để xem nhịp GC và kích thước heap sống sót. Nếu sau full GC heap sống sót tăng đơn điệu qua các ngày là rò rỉ thật; nếu heap sống sót thấp mà CPU cao là ứng dụng tạo rác quá nhiều (cấp phát lớn rồi bỏ) chứ không phải rò rỉ.
+4. **Định vị object giữ bộ nhớ.** {{jcmd pid GC.class_histogram}} liệt kê lớp nào chiếm bao nhiêu đối tượng (lệnh này có thể gây pause ngắn nên làm khi đã drain). JFR ghi allocation theo vị trí cấp phát là bằng chứng mạnh nhất vì chỉ ra dòng code nào tạo object.
+5. **Heap dump là bước cuối, không phải bước đầu.** File dump thường lớn bằng dung lượng heap và làm JVM dừng lâu; chỉ làm khi node đã giảm tải, và phân tích bằng công cụ đọc heap (MAT, YourKit) để tìm đường giữ tham chiếu từ gốc rò (retainer chain) tới object bị giữ.
+6. **Xử lý không restart tuỳ ý:** vá cấu hình hoặc tắt tính năng gây rò bằng cờ tính năng, giới hạn tạm endpoint bệnh bằng circuit breaker (cầu dao tự ngắt khi đối tác chậm), tăng số node khỏe để chia tải, rồi restart lăn từng node — mỗi node thay lượt khi node khác đủ sức gánh — vào thời điểm đã được duyệt.
+
+~~~flow
+title: Điều tra CPU và heap khi không restart
+dir: TB
+alert[Cảnh báo CPU và heap] -> drain[Rút node khỏi cân bằng tải]
+drain -> td[Thread dump ba lần]
+drain -> gc[Đọc GC log và heap sau GC]
+td -> kind[CPU quay vòng hay GC ngốn]
+gc -> kind
+kind -> hunt[JFR và histogram tìm object]
+hunt --> dump[Heap dump khi đã giảm tải]
+dump -> fix[Vá và restart lăn từng node]
+~~~
+
+~~~bash
+# Ba ảnh thread cách nhau 10 giây: luồng bận lặp lại cùng stack là manh mối đầu
+jstack -l PID > td1.txt
+jstack -l PID > td2.txt
+# Heap còn dùng và phân bổ theo lớp, làm sau khi đã rút node khỏi LB
+jcmd PID GC.heap_info
+jcmd PID GC.class_histogram | head -n 30
+# JFR 120 giây: ghi cấp phát và CPU theo dòng code, chi phí thấp
+jcmd PID JFR.start duration=120s filename=/tmp/trace.jfr settings=profile
+jcmd PID JFR.stop
+~~~
+
+### Bảng trade-off
+
+| Công cụ | Bằng chứng cho | Cái giá trên production |
+|---|---|---|
+| Thread dump | Luồng nào bận, chờ khóa nào | Gần như không đáng kể, làm ngay được |
+| GC log | Phân biệt rò rỉ với cấp phát rác lớn | Cần bật sẵn từ lúc khởi động |
+| JFR | Dòng code cấp phát nhiều bộ nhớ nhất | Cần ghi trước hoặc bật thêm thông qua jcmd |
+| Heap dump | Đường giữ tham chiếu của object rò | Pause dài, file lớn bằng heap, phải giảm tải trước |
+
+### Ví dụ đời thực
+
+Kênh mobile ngân hàng hư cấu, 10 giờ 14 phút một node CPU 95%, heap 6,2/8 GB, tỉ lệ lỗi timeout tăng. Xử lý: drain node trong 2 phút; ba thread dump cho thấy 40 luồng cùng kẹt ở bước mã hóa chứng từ; GC log cho thấy heap sống sót sau full GC tăng từ 2,1 GB lên 5,8 GB trong 40 phút — rò rỉ thật, không phải thiếu RAM. Histogram chỉ ra mảng byte của chứng từ PDF và một cache tự viết không giới hạn theo mã giao dịch. JFR xác nhận cache này cấp phát 70% bộ nhớ cấp mới. Tạm thời: giữ node đã drain, tăng 2 node khỏe, tắt tính năng đính kèm chứng từ bằng cờ. Vá triệt để: giới hạn cache theo số mục và thời gian sống, giải phóng mảng byte sau khi gửi. Restart lăn từng node ngoài giờ cao điểm; ba ngày sau heap sống sót ổn định quanh 2,3 GB, không tái diễn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi phân loại trước khi kết luận. Thread dump ba lần cách nhau mười giây để xem CPU do đoạn code nào quay vòng hay do GC, rồi nhìn heap còn sống sau full GC trong GC log: tăng đơn điệu là rò rỉ, thấp mà CPU cao là cấp phát rác lớn. Giữa giờ giao dịch tôi không heap dump ngay vì nó dừng toàn bộ luồng ứng dụng; tôi drain node sang bộ cân bằng tải, dùng histogram và JFR để tìm lớp giữ bộ nhớ và dòng code cấp phát, chỉ heap dump khi node đã giảm tải để tìm đường giữ tham chiếu. Kinh nghiệm maintain legacy giúp tôi ở chỗ này: hệ ngân hàng cũng không cho restart tuỳ ý, nên thứ tự giảm thiệt hại, lấy bằng chứng rẻ trước bằng chứng đắt, cuối cùng mới vá và restart lăn từng node là kỹ năng chuyển thẳng sang được."
+
+> Senior tip: câu hỏi "có restart không" là bẫy. Restart giữa giờ giao dịch xóa sạch bằng chứng và có thể làm sự cố nặng hơn trên toàn cụm. Senior giỏi là người mua thời gian bằng drain và chia tải, lấy đủ thread dump, GC log và JFR trên node bệnh, rồi mới được restart có kế hoạch.`,
+  follow: [
+    'Heap sống sót sau full GC tăng nhưng CPU bình thường: đó là rò rỉ kiểu nào và histogram cần đọc ra sao?',
+    'JFR chưa được bật sẵn từ khi khởi động: bật thêm bằng jcmd giữa giờ cao điểm có rủi ro gì không?',
+    'Khi nào bạn chấp nhận heap dump dù biết nó gây pause, và bạn giảm thiệt hại của pause đó thế nào?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'memory leak', 'JFR', 'jcmd', 'GC log', 'heap dump', 'production']
+},
+{
+  id: 'scenario-245',
+  topic: 'scenario',
+  level: 'senior',
+  refs: [{"type": "doc", "title": "PostgreSQL EXPLAIN", "url": "https://www.postgresql.org/docs/current/sql-explain.html"}, {"type": "doc", "title": "PostgreSQL Indexes", "url": "https://www.postgresql.org/docs/current/indexes.html"}, {"type": "doc", "title": "PostgreSQL Table Partitioning", "url": "https://www.postgresql.org/docs/current/ddl-partitioning.html"}],
+  q: 'Truy vấn tra cứu trên bảng giao dịch lớn của Oracle/PostgreSQL chậm dần theo năm. Bạn tối ưu bằng execution plan, index, partition và batch thế nào để áp dụng sang core và kênh số ngân hàng?',
+  a: `**Tóm tắt:** đọc execution plan (lộ trình database quyết định để đọc dữ liệu) trên câu SQL thật kèm tham số thật trước khi sửa bất cứ thứ gì. Phần lớn truy vấn chậm ở bảng giao dịch nhiều năm tuổi đều do ba nguyên nhân: thiếu index khớp điều kiện lọc, thống kê (statistics) cũ khiến database chọn lộ trình sai, hoặc điều kiện không chạm được vào index. Sửa theo thứ tự rẻ trước đắt sau: viết lại truy vấn, index đúng thứ tự cột, partition theo thời gian, cuối cùng mới tách kho đọc — và batch luôn chia nhỏ có điểm dừng.
+
+Thuật ngữ mở đầu: **execution plan** là lộ trình database chọn, như người giao hàng chọn đường qua các kho; **index** là mục lục cuối sách giúp nhảy thẳng tới trang thay vì lật từng trang; **partition** là chia một bảng lớn thành nhiều ngăn theo tháng để chỉ mở ngăn cần xem; **statistics** là bản tóm tắt phân bố dữ liệu database dùng để chọn đường, cũ thì chọn sai; **batch** là xử lý hàng loạt chạy nền, ví dụ đối soát đêm.
+
+### Cơ chế từng bước
+
+1. **Lấy đúng câu SQL thật.** Bản sao kèm dữ liệu thật và tham số thật: cùng một câu với tham số khác (khách lớn/khách nhỏ, 1 ngày/90 ngày) có thể đi hai lộ trình khác nhau. Trên PostgreSQL chạy {{EXPLAIN (ANALYZE, BUFFERS)}}; trên Oracle dùng {{DBMS_XPLAN.DISPLAY_CURSOR}} hoặc {{EXPLAIN PLAN}}.
+2. **Đọc plan tìm chữ ký bệnh.** Quét toàn bảng (Seq Scan / TABLE ACCESS FULL) kèm "Rows Removed by Filter" rất lớn là thiếu index; node Sort lớn là mất lợi thế thứ tự của index; ước lượng số dòng lệch xa thực tế là thống kê cũ — chạy {{ANALYZE}} (PostgreSQL) hoặc {{DBMS_STATS}} (Oracle) trước khi kết luận.
+3. **Viết lại truy vấn.** Bỏ hàm quanh cột lọc ({{WHERE DATE(txn_time) = ...}} làm index vô dụng, viết thành khoảng {{txn_time >= :from AND txn_time < :to}}), bỏ ép kiểu thừa, chỉ lấy cột cần thay vì {{SELECT *}}.
+4. **Index đúng thứ tự.** Cột lọc đẳng thức ({{account_id = ?}}) trước, cột khoảng/sắp xếp ({{txn_time}}) sau, kèm cột duy nhất cuối cùng nếu cần phân trang keyset. Tạo index không khóa ghi: {{CREATE INDEX CONCURRENTLY}} ở PostgreSQL, nhánh {{ONLINE}} ở Oracle. Index trên cột ít chọn lọc (trạng thái đúng ở 99% dòng) thường vô giá trị.
+5. **Partition theo thời gian.** Bảng giao dịch tra cứu theo khoảng ngày là ứng viên lý tưởng: thêm điều kiện ngày vào truy vấn để database chỉ mở vài partition tháng gần nhất (partition pruning). Partition là quyết định thiết kế lớn, làm khi index đã không đủ, không làm thay index.
+6. **Batch an toàn.** Job tính phí/đối soát chia theo khoảng khóa nhỏ (keyset), commit từng lô, nghỉ giữa các lô và tự dừng khi tải OLTP (giao dịch trực tiếp) tăng; không giữ transaction dài quét cả bảng đang bị người dùng ghi.
+
+~~~flow
+title: Tối ưu truy vấn bảng giao dịch lớn
+dir: TB
+slow[Truy vấn chậm nhiều năm] -> plan[Đọc plan với tham số thật]
+plan -> stat[Cập nhật statistics rồi đọc lại]
+stat -> fix[Thiếu index hay điều kiện sai]
+fix -> idx[Index đúng thứ tự cột]
+idx -> part{Chưa đủ thì partition}
+part -> batch[Batch chia lô có điểm dừng]
+batch -> verify[Đo lại p95 và plan]
+~~~
+
+~~~sql
+-- Plan thật trước khi sửa: xem node nào quét và loại bao nhiêu dòng
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, amount, txn_time FROM transactions
+WHERE account_id = :acc
+  AND txn_time >= :from AND txn_time < :to
+ORDER BY txn_time DESC, id DESC
+LIMIT 50;
+
+-- Index theo đúng điều kiện lọc + thứ tự sắp xếp, tạo không khóa ghi
+CREATE INDEX CONCURRENTLY idx_txn_acc_time
+  ON transactions (account_id, txn_time DESC, id DESC);
+~~~
+
+### Bảng trade-off
+
+| Cách | Khi đúng | Cái giá |
+|---|---|---|
+| Viết lại truy vấn, bỏ hàm quanh cột | Điều kiện làm mất index | Phải rà soát mọi nơi gọi truy vấn |
+| Thêm index tổng hợp | Lọc đúng một vài tổ hợp nóng | Mỗi index làm ghi chậm hơn và tốn đĩa |
+| Partition theo tháng | Hầu hết truy vấn có khoảng ngày | Quyết định khó đảo ngược, thêm công vận hành |
+| Bảng tổng hợp / kho đọc riêng | Báo cáo quét lớn lặp lại | Số liệu chậm một nhịp, cần đồng bộ và đối soát |
+
+### Ví dụ đời thực
+
+Tra cứu lịch sử 90 ngày trên kênh số hư cấu: bảng transactions 180 triệu dòng ở Oracle kế thừa, p95 từ 300 mili giây tăng lên 4,8 giây sau 3 năm dữ liệu lớn. Plan cho thấy quét toàn bảng rồi loại 99,98% dòng bằng bộ lọc, ước lượng số dòng lệch thực tế 20 lần do thống kê chưa cập nhật từ đợt nạp dữ liệu lớn. Các bước: chạy lại thống kê, plan vẫn quét bảng; viết lại điều kiện ngày thành khoảng rõ ràng (trước đó bọc hàm ngày quanh cột); tạo index online (account_id, txn_time DESC, id DESC) tốn 38 GB đĩa và 70 phút chạy nền không chặn ghi. Kết quả p95 xuống 90 mili giây. Năm sau chuyển bảng sang partition theo tháng: truy vấn 90 ngày chỉ mở 3 partition, chi phí index mỗi partition nhỏ hơn nhiều, và xóa dữ liệu quá retention thành thao tác xóa cả ngăn trong vài giây.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không bắt đầu bằng thêm index. Tôi lấy câu SQL thật và tham số thật, chạy execution plan để xem node nào quét bao nhiêu dòng, rồi kiểm tra thống kê đã cập nhật chưa vì plan sai có thể chỉ do thống kê cũ. Nếu plan quét toàn bảng, tôi viết lại điều kiện để chạm được index, bỏ hàm quanh cột, rồi mới tạo index đúng thứ tự: cột đẳng thức trước, cột thời gian sau. Với bảng giao dịch nhiều năm, bước bền vững là partition theo tháng để truy vấn có khoảng ngày chỉ mở vài ngăn, còn batch đối soát thì chia lô nhỏ có điểm dừng để không tranh chấp giao dịch trực tiếp. Kinh nghiệm legacy ở đây chuyển thẳng sang core ngân hàng: cùng một bài toán bảng lớn, cùng thứ tự rẻ trước đắt sau, và luôn đo lại p95 sau khi sửa chứ không tin cảm giác."
+
+> Senior tip: ở bảng giao dịch, kẻ thù số một không phải thiếu index mà là thống kê cũ sau mỗi đợt nạp dữ liệu lớn và điều kiện bọc hàm quanh cột. Hai lỗi này tốn 10 phút phát hiện bằng plan, nhưng nếu bỏ qua, đội sẽ thêm vài index đắt đỏ vẫn không cải thiện được mili giây nào.`,
+  follow: [
+    'Cùng một truy vấn với hai tham số khác nhau cho hai plan khác nhau: bạn xử lý điểm mù này khi tạo index thế nào?',
+    'Partition theo tháng nhưng có truy vấn tra cứu không kèm điều kiện ngày: hệ quả gì và bạn đỡ bằng cách nào?',
+    'Index online trên bảng 180 triệu dòng đang bị ghi liên tục: bạn theo dõi chỉ số nào để chắc nó không làm chậm giờ giao dịch?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'EXPLAIN', 'index', 'partition', 'Oracle', 'PostgreSQL', 'batch']
+},
+{
+  id: 'scenario-246',
+  topic: 'scenario',
+  level: 'lead',
+  refs: [{"type": "doc", "title": "Strangler Fig", "url": "https://martinfowler.com/bliki/StranglerFigApplication.html"}],
+  q: 'Bạn được giao tách dần một module legacy (tính phí và đối soát giao dịch) thành service mới chạy song song, không được dừng hệ thống cũ. Bạn thiết kế strangler fig, anti-corruption layer và đồng bộ dữ liệu thế nào cho ngân hàng?',
+  a: `**Tóm tắt:** không viết lại toàn bộ rồi cắt chuyển một đêm. Tôi dùng strangler fig (mẫu thay cây cũ bằng cây mới mọc dần quanh thân cũ) với một cổng chuyển hướng: đầu tiên service mới chạy song song chỉ để đối chiếu, chưa ai dùng; khi số liệu khớp đủ lâu mới chuyển dần từng nhóm chi nhánh/khách qua cổng đó. Mỗi giai đoạn chỉ có một nơi được ghi dữ liệu (single writer), dữ liệu chảy một chiều sang hệ mới bằng CDC, và có job đối soát độc lập làm lưới an toàn cuối cùng.
+
+Thuật ngữ mở đầu: **strangler fig** là cách thay hệ thống dần từng miếng như cây mới mọc ôm cây cũ rồi lớn lên thay thế; **facade** (cổng chuyển hướng) là điểm điều phối đứng trước hai bản cũ/mới quyết định yêu cầu đi đâu; **anti-corruption layer (ACL)** là lớp phiên dịch đặt ở biên service mới, dịch mã và mô hình của hệ cũ sang ngôn ngữ nội bộ, như nhân viên phiên dịch đứng ở cửa không cho khách lạ vào thẳng kho; **CDC** là cơ chế đọc nhật ký thay đổi của database cũ rồi phát lại sang hệ mới; **dual-write** là ứng dụng tự ghi vào cả hai nơi, nguy hiểm vì không có transaction chung bao cả hai database; **cohort** là nhóm khách/chi nhánh chuyển đổi cùng nhau.
+
+### Cơ chế từng bước
+
+1. **Chọn điểm cắt (seam) đầu tiên.** Ưu tiên module ít ghi dữ liệu chung nhất và đo được bằng số: tính phí chỉ đọc giao dịch đã chốt rồi sinh phí, đối soát là công việc đọc và so khớp — cả hai tách trước được mà không đụng vào sổ tiền gốc. Module chạm sổ cái, số dư ghi cuối cùng.
+2. **Dựng facade và cờ chuyển hướng.** Mọi yêu cầu tính phí đi qua facade; cờ theo chi nhánh quyết định đi bản cũ hay bản mới. Rollback lúc này chỉ là tắt cờ, vì bản cũ vẫn là writer.
+3. **ACL dịch mô hình cũ.** Core/legacy dùng mã trạng thái số, tiền lưu số nguyên xu, ngày giờ kiểu cũ; service mới chỉ thấy enum nội bộ, {{Money}} theo đồng và mốc thời gian rõ ràng. Nhờ vậy sau này thay core, nghiệp vụ mới không phải sửa.
+4. **Đồng bộ một chiều bằng CDC.** Legacy vẫn là nguồn sự thật duy nhất; Debezium đọc nhật ký thay đổi của database cũ đẩy sang hàng đợi, service mới nạp lại theo khóa chính và phiên bản (idempotent: xử lý lại cùng sự kiện không tạo trùng). Tuyệt đối không dual-write từ ứng dụng và không ghi hai chiều — hai nguồn ghi cùng lúc sẽ lệch mà không bên nào biết đúng.
+5. **Đối soát độc lập hằng đêm.** Job ngoài cả hai hệ đếm số dòng và tổng tiền theo từng ngày, kênh; phần lệch tự nạp lại từ nguồn sự thật và phát cảnh báo khi vượt ngưỡng. Đây là bằng chứng trình CAB/kiểm toán, không phải lời hứa của người viết code.
+6. **Cắt chuyển tăng dần rồi mới đảo writer.** Chạy song song đọc-khẩn (shadow) vài tuần, chuyển 2% rồi 25% rồi toàn bộ theo cohort; chỉ khi service mới ổn định mới đổi nó thành nơi ghi chính và đóng đường cũ. Điểm khó đảo ngược là lần đảo writer — sau mốc này rollback bằng tắt cờ là không đủ, phải rollback dữ liệu, nên mốc đó cần duyệt riêng.
+
+~~~seq
+title: Chuyen dan luu luong tinh phi sang service moi
+actors: Client | Facade | Legacy | NewSvc | DB
+Client -> Facade: yeu cau tinh phi
+Facade -> Legacy: ban cu la nguoi ghi chinh
+Legacy --> Client: ket qua phi
+Facade -> NewSvc: chay song song de doi chieu
+NewSvc --> Facade: so phi de so sanh
+Facade --> Client: tra ket qua ban cu
+~~~
+
+~~~java
+// ACL: dịch mã trạng thái và tiền của legacy sang mô hình nội bộ của service mới
+public DomFee toDomain(LegacyFeeRow legacy) {
+    // Mã số của hệ cũ không được rò vào nghiệp vụ mới: đổi ngay ở biên
+    FeeStatus status = switch (legacy.getStatusCode()) {
+        case 1 -> FeeStatus.CALCULATED;
+        case 2 -> FeeStatus.POSTED;
+        case 9 -> FeeStatus.REVERSED;
+        default -> throw new IllegalArgumentException("ma trang thai la: " + legacy.getStatusCode());
+    };
+    // Hệ cũ lưu tiền dạng xu (số nguyên), nội bộ dùng đồng để kiểm toán dễ đọc
+    Money amount = Money.ofMinor(legacy.getAmountMinor());
+    return new DomFee(legacy.getTxnRef(), status, amount);
+}
+~~~
+
+### Bảng trade-off
+
+| Cách | Ưu điểm | Cái giá / rủi ro |
+|---|---|---|
+| Viết lại toàn bộ rồi cắt một đêm | Xong nhanh trên giấy | Rủi ro lớn nhất, không rollback được giữa chừng, dễ vỡ ngầm |
+| Strangler fig qua facade | Từng miếng có giá trị và quay lui được | Vận hành hai bản song song nhiều tháng |
+| Dual-write từ ứng dụng | Đồng bộ tức thì theo yêu cầu | Lệch im lặng khi một bên lỗi giữa chừng, khó đối soát |
+| CDC một chiều + đối soát | Một nguồn sự thật, tự chữa phần lệch | Số liệu hệ mới chậm một nhịp so với hệ cũ |
+
+### Ví dụ đời thực
+
+Module tính phí và đối soát của kênh thanh toán hư cấu, khoảng 60.000 dòng legacy, chạy cùng sổ giao dịch với kênh chính. Lộ trình 16 tuần: tuần 1-4 dựng facade và ACL, service mới chạy shadow (chỉ tính để so sánh, không dùng kết quả); đối soát đêm phát hiện lệch 0,18% số dòng do mã trạng thái hiếm gặp hệ cũ dùng cho giao dịch hoàn bị ACL xếp vào nhóm khác — sửa ACL, không sửa nghiệp vụ mới. Ba tuần liên tiếp lệch dưới 0,002% mới chuyển 2% chi nhánh thí điểm, rồi 25%, rồi toàn bộ trong tuần 14. Một lần rollback diễn tập giữa chừng: tắt cờ quay về bản cũ trong 3 phút, không mất giao dịch vì lúc đó legacy vẫn là writer duy nhất. Sau khi đảo writer, đóng đường cũ và xóa CDC ngược theo kế hoạch gỡ bỏ ghi trong ADR (hồ sơ quyết định kiến trúc) để hệ song song không thành vĩnh viễn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không đề xuất viết lại. Tôi chọn điểm cắt là phần chỉ đọc và tính được như tính phí và đối soát, dựng facade đứng trước hai bản và ACL để dịch mã trạng thái của core cũ sang mô hình nội bộ. Trong suốt giai đoạn chuyển đổi chỉ có một nơi được ghi, dữ liệu chảy một chiều bằng CDC, và một job đối soát độc lập so đếm dòng và tổng tiền mỗi đêm làm bằng chứng. Lưu lượng chuyển theo từng nhóm chi nhánh khi số liệu khớp đủ lâu, quay lui chỉ là tắt cờ chừng nào hệ cũ còn là writer. Tôi cũng nói thẳng cái giá: phải vận hành hai bản song song nhiều tháng và chấp nhận số liệu mới chậm một nhịp. Đó chính là ngôn ngữ ngân hàng: từng bước nhỏ, có đối soát, có đường lui, và không bao giờ có hai nguồn sự thật cùng ghi."
+
+> Senior tip: strangler thất bại hiếm khi do kỹ thuật dịch dữ liệu, mà do không ai gỡ bỏ bản cũ và lớp đồng bộ tạm. Ngay từ tuần đầu, hãy viết kế hoạch tháo facade, tắt CDC và xóa đường cũ kèm điều kiện kích hoạt; nếu không, "tạm thời song song" sẽ thành kiến trúc vĩnh viễn đắt đỏ nhất của hệ thống.`,
+  follow: [
+    'Khoảnh khắc đảo writer từ legacy sang service mới khác mọi bước trước ở điểm nào, và hồ sơ duyệt cho mốc đó cần gì?',
+    'CDC chậm 10 phút giờ cao điểm: người dùng và job đối soát nhìn thấy gì, và bạn phân biệt chậm với lệch thế nào?',
+    'ACL phát hiện mã trạng thái lạ của core giữa đêm: chặn, xếp nhóm mặc định hay cho qua, vì sao với dữ liệu tiền?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'strangler fig', 'anti-corruption layer', 'CDC', 'đồng bộ dữ liệu', 'microservice']
+},
+{
+  id: 'scenario-247',
+  topic: 'scenario',
+  level: 'mid',
+  refs: [{"type": "doc", "title": "What is AWS AppConfig", "url": "https://docs.aws.amazon.com/appconfig/latest/userguide/what-is-appconfig.html"}],
+  q: 'Quy trình release và hotfix ở môi trường tập đoàn cũ của bạn khác gì ngân hàng (CAB, rollback plan, feature flag, audit)? Bạn thích nghi thế nào mà vẫn giữ được tốc độ?',
+  a: `**Tóm tắt:** tập đoàn đã dạy tôi kỷ luật hồ sơ thay đổi, ngân hàng chỉ siết chặt hơn ở ba điểm: người duyệt độc lập với người viết, mọi lần lên production phải có đường lui diễn tập sẵn, và nhật ký kiểm toán (audit) không sửa được. Thích nghi đúng là giữ nhịp CI/CD tự động bên trong hàng rào kiểm soát, chứ không phải xin duyệt tay từng bước như thời ticket giấy.
+
+Thuật ngữ mở đầu: **release** là lần phát hành bản mới lên production; **hotfix** là bản vá khẩn ngoài lịch cho sự cố đang cháy; **CAB** (Change Advisory Board) là hội đồng xét duyệt thay đổi, gồm người vận hành, bảo mật, rủi ro chứ không chỉ đội phát triển; **rollback plan** là kế hoạch quay lại bản cũ gồm các bước cụ thể và người bấm nút; **feature flag** là công tắc bật/tắt tính năng từ cấu hình, giống cầu dao điện ở tổng thay vì tháo từng ổ cắm; **audit** là nhật ký ai làm gì, khi nào, chỉ thêm chứ không sửa; **maintenance window** là khung giờ bảo trì đã thông báo trước.
+
+### Cơ chế từng bước
+
+1. **Hồ sơ thay đổi (change request) vẫn là trung tâm.** Khác tập đoàn ở chỗ người duyệt cuối không thuộc đội viết code (segregation of duties: tách bạch người làm và người duyệt để không ai tự qua mặt chính mình). Hồ sơ nêu phạm vi, rủi ro, cửa sổ phát hành, người chịu trách nhiệm và tiêu chí dừng.
+2. **Rollback plan viết trước khi được duyệt.** Gồm artifact bản cũ đóng gói sẵn, các bước quay lui theo thứ tự, cách xử lý dữ liệu đã ghi sai trong lúc bản mới chạy (script bù trừ hoặc tắt tính năng), và ngưỡng kích hoạt quay lui đo bằng số: tỉ lệ lỗi 5xx, độ trễ p99, sai lệch đối soát. Rollback chưa diễn tập trên staging thì CAB ngân hàng thường không duyệt.
+3. **Feature flag thay phần việc của rollback khi có thể.** Tắt tính năng lỗi bằng cấu hình trong vài phút thay vì phát hành lại cả ứng dụng; flag còn cho phép bật dần theo chi nhánh hoặc phần trăm người dùng. Cái giá là nợ flag: mỗi flag phải có ngày hết hạn và chủ sở hữu, flag sống quá hạn là lỗi kiểm toán.
+4. **Hotfix đi đường khẩn cấp nhưng vẫn để lại vết.** CAB rút gọn (duyệt qua kênh sự cố, ghi biên bản), vá nhỏ nhất có thể, phát hành trong cửa sổ ngắn, rồi trong 24 giờ bổ sung đầy đủ hồ sơ và kiểm thử hồi quy. Khẩn cấp rút ngắn thời gian chờ duyệt, không bỏ qua người duyệt độc lập.
+5. **CI/CD trong hàng rào kiểm soát.** Pipeline tự động build, test, quét bảo mật và triển khai staging; cổng lên production vẫn có người duyệt độc lập và lịch cửa sổ. Tự động ở khâu lặp lại, con người ở khâu chịu trách nhiệm — đó là cách ngân hàng số hiện đại vẫn nhanh mà qua được kiểm toán.
+
+~~~flow
+title: Release ngân hàng có đường lui
+dir: TB
+cr[Hồ sơ thay đổi và rủi ro] -> cab[CAB duyệt độc lập]
+cab -> stage[Staging và diễn tập rollback]
+stage -> win[Phát hành trong cửa sổ]
+win -> mon{Chỉ số vượt ngưỡng}
+mon --> back[Rollback hoặc tắt flag]: Vượt ngưỡng
+mon -> close[Đóng hồ sơ và audit]: Ổn định
+group Quy trình phát hành: cr, cab, stage, win, mon, back, close
+~~~
+
+~~~yaml
+# Feature flag và ngưỡng quay lui khai báo cùng hồ sơ thay đổi, không để trong đầu người trực
+features:
+  new-fee-engine:
+    enabled: false            # mặc định tắt, bật theo chi nhánh thí điểm
+    allowBranches: [pilot-01] # chỉ một chi nhánh ở đợt đầu
+rollback:
+  artifact: app-1.4.2.jar     # bản cũ đóng gói sẵn, đã diễn tập quay lui
+  trigger: "5xx > 0.5% trong 5 phút hoặc lệch đối soát khác 0"
+  owner: oncall-lead          # một người duy nhất được bấm nút quay lui
+~~~
+
+### Bảng trade-off
+
+| Mô hình | Ưu điểm | Hạn chế ở ngân hàng |
+|---|---|---|
+| Duyệt tay tập đoàn kiểu cũ | Hồ sơ đầy đủ, dễ truy trách nhiệm | Chậm, tắc ở khâu chờ người |
+| CI/CD tự động hoàn toàn không cổng duyệt | Nhanh nhất | Không đáp ứng tách bạch duyệt và kiểm toán độc lập |
+| Tự động trong hàng rào kiểm soát | Vừa nhanh vừa có người chịu trách nhiệm | Phải đầu tư pipeline và diễn tập rollback |
+
+### Ví dụ đời thực
+
+Tập đoàn cũ của tôi phát hành theo lịch tháng, CAB họp tuần — kỷ luật ngược ở nhịp giấy tờ nhưng chậm ở khâu chờ. Sang ngân hàng hư cấu, một hotfix lệch tiền phí 0,01 mỗi giao dịch được phát hiện lúc 15 giờ 40. Quy trình đã chạy: CAB khẩn duyệt trong 20 phút qua kênh sự cố có ghi biên bản, cờ tính phí mới tắt trong 2 phút để dừng phát sinh, bản vá triển khai cửa sổ tối trong 40 phút kèm diễn tập rollback 6 phút trên staging, hồ sơ bổ sung đầy đủ trước 15 giờ hôm sau. Kiểm toán sau đó đối chiếu được cả ba mốc: ai duyệt, ai phát hành, ngưỡng nào kích hoạt — đó là phần việc quen thuộc với người từ môi trường tập đoàn chặt quy trình.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Điểm khác lớn nhất không phải ngân hàng chậm hơn tập đoàn, mà là người duyệt phải độc lập với người viết và đường lui phải diễn tập được, không chỉ viết trên giấy. Tôi giữ thói quen cũ là hồ sơ thay đổi có rủi ro, cửa sổ và tiêu chí dừng ngay từ đầu, rồi bổ sung hai thứ của ngân hàng: rollback plan có ngưỡng đo bằng số và người bấm nút duy nhất, cùng feature flag để tắt tính năng lỗi trong vài phút thay vì phát hành lại. Với hotfix, tôi đi đường khẩn cấp có biên bản và bổ sung hồ sơ trong 24 giờ, không bao giờ lấy lý do khẩn để bỏ người duyệt. Nhờ vậy tốc độ không mất: pipeline tự động phần lặp lại, con người chỉ chịu trách nhiệm ở cổng lên production."
+
+> Senior tip: ở ngân hàng, câu "em đã test kỹ" vô giá trị trước CAB nếu thiếu ba thứ: người duyệt độc lập, artifact cũ quay lui được trong thời gian đo được, và nhật ký audit khớp nhau. Chuẩn bị sẵn một lần rollback diễn tập thành công kèm mốc thời gian là bằng chứng mạnh hơn mọi lời hứa trong buổi phỏng vấn.`,
+  follow: [
+    'Bản mới đã ghi dữ liệu sai trong 10 phút trước khi bị tắt: rollback artifact có đủ không, và phần dữ liệu xử lý tiếp thế nào?',
+    'Feature flag đã sống 8 tháng chưa gỡ ở hệ ngân hàng: rủi ro kiểm toán cụ thể là gì và bạn dọn thế nào?',
+    'Hotfix lúc 15 giờ 40 thứ Sáu: bạn thương lượng với CAB thế nào để vừa nhanh vừa không phá hàng rào kiểm soát?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'release', 'hotfix', 'CAB', 'rollback', 'feature flag', 'audit']
+},
+{
+  id: 'scenario-248',
+  topic: 'scenario',
+  level: 'senior',
+  refs: [{"type": "doc", "title": "Testcontainers", "url": "https://www.testcontainers.org/"}, {"type": "doc", "title": "JUnit User Guide", "url": "https://junit.org/junit5/docs/current/user-guide/"}],
+  q: 'Code legacy ngân hàng không có test và phụ thuộc core/ESB thật. Bạn viết test thế nào để sửa an toàn (characterization test, seam, Testcontainers, mock hệ thống ngoài như core/ESB)?',
+  a: `**Tóm tắt:** không cố phủ test toàn bộ hệ cũ. Tôi khoanh đúng luồng tiền sắp sửa, viết characterization test (test ghi lại hành vi hiện tại, kể cả chỗ đang sai) và golden master (bản chụp đầu ra chuẩn) để khóa hành vi trước khi refactor, tạo seam (điểm cắt) chèn đồ giả cho core/ESB, và dùng Testcontainers chạy database thật thay cho giả lập tự chế. Mỗi bước sửa nhỏ đều phải có test xanh trước và sau.
+
+Thuật ngữ mở đầu: **characterization test** là test chụp lại việc hệ đang làm hôm nay để khi sửa còn biết mình làm hỏng gì; **golden master** là tập đầu vào/đầu ra chuẩn lưu sẵn để so khớp từng dòng; **seam** là điểm cắt thêm vào code để thay một mảnh thật bằng đồ giả khi test, như ổ điện chờ sẵn để cắm thiết bị thử; **ESB** (Enterprise Service Bus) là trạm trung chuyển tích hợp giữa các hệ thống trong ngân hàng; **Testcontainers** là thư viện dựng database/hàng đợi thật trong container dùng một lần cho mỗi bộ test; **fake** là bản giả chạy được thu nhỏ, **mock** chỉ ghi nhận lời gọi và trả kịch bản định sẵn.
+
+### Cơ chế từng bước
+
+1. **Chọn luồng tiền và chụp hành vi.** Với tính phí, đối soát, lãi suất: lấy tập giao dịch mẫu, chạy hệ cũ ghi đầu ra từng dòng vào golden master ở dạng dễ so (CSV/JSON sắp xếp ổn định). Lệch một đồng một dòng là test đỏ — đúng chuẩn ngân hàng.
+2. **Tạo seam bằng refactor nhỏ, hướng phụ thuộc ra ngoài.** Đưa lời gọi core/ESB ra sau một cổng (port) là interface: {{CorePort inquiry(String accountNo)}}. Code nghiệp vụ chỉ biết cổng, không biết HTTP hay MQ bên dưới. Tránh dùng mock sửa tĩnh (mockito-inline trên hàm tĩnh) vìtest đó khóa chặt vào chi tiết cài đặt và brittle khi sửa.
+3. **Fake cho hệ ngoài, container cho database.** Core trong test là fake trả tài khoản mẫu và ghi lại lời gọi để khẳng định "đã hỏi core đúng số tài khoản, số lần"; HTTP tới ESB mô phỏng bằng stub server (WireMock) trả timeout, trả mã lỗi để test nhánh UNKNOWN. Database dùng Testcontainers PostgreSQL/Oracle thật vì dialect SQL, khóa và làm tròn khác nhau giữa các hệ — H2 giả lập thường xanh ở test và đỏ ở production.
+4. **Khử các nguồn không xác định.** Ngày giờ hiện tại đưa qua {{Clock}} cố định, số ngẫu nhiên dùng seed cố định, mỗi test tự dọn dữ liệu (transaction rollback hoặc container mới) để test không dính nhau theo thứ tự chạy.
+5. **Sửa theo lát mỏng.** Mỗi lần chỉ đổi một quyết định nghiệp vụ, chạy characterization test quanh đó; hành vi cố ý đổi thì cập nhật golden master trong cùng thay đổi kèm lý do trong hồ sơ thay đổi, để kiểm toán thấy chỗ đổi là có chủ ý chứ không phải vô tình.
+
+~~~flow
+title: Viết test quanh code legacy để sửa an toàn
+dir: TB
+pick[Chọn luồng tiền sắp sửa] -> golden[Chụp golden master]
+golden -> seam[Tạo seam cho core và ESB]
+seam -> fake[Fake core và container database]
+fake -> small[Sửa một lát mỏng]
+small -> chk{Test xanh?}
+chk -> keep[Giữ test, cập nhật hành vi có chủ ý]: Xanh
+chk --> golden: Đỏ
+group Vòng kiểm chứng: pick, golden, seam, fake, small, keep
+~~~
+
+~~~java
+@Test
+void feeMatchesGoldenMaster() {
+    // Database thật trong container: không thay bằng H2 vì khác dialect và khóa
+    var repo = new JdbcFeeRepository(requirement("jdbc:tc:postgresql:16-alpine:///fees"));
+    // Seam: core thật được thay bằng fake trả tài khoản mẫu, không gọi hệ ngoài
+    CorePort fakeCore = accountNo -> new CoreAccount(accountNo, Money.of("1000000"));
+    var service = new FeeService(repo, fakeCore);
+    // Khẳng định khớp golden master đã chụp từ hệ cũ trên cùng tập dữ liệu
+    assertEquals(Money.of("11000"), service.calculate(txn("T-1", "500000")));
+}
+~~~
+
+### Bảng trade-off
+
+| Cách test | Bắt được gì | Điểm mù |
+|---|---|---|
+| Chỉ unit test thuần | Logic tính phí, làm tròn | Sai SQL, sai khóa, sai ánh xạ cột |
+| Mock toàn bộ database | Test nhanh, không cần hạ tầng | Xanh ở test, đỏ ở production vì dialect khác |
+| Testcontainers database thật | SQL và khóa như production | Chậm hơn và cần Docker trong CI |
+| Golden master batch | Lệch từng đồng trên dữ liệu lớn | Không chỉ ra nguyên nhân, chỉ ra vị trí lệch |
+
+### Ví dụ đời thực
+
+Module tính phí 9 năm tuổi của kênh thanh toán hư cấu: không test, gọi core qua ESB, phí tính theo biểu phí nhiều bậc. Trong 3 tuần, đội viết 214 characterization test khoanh 4 trường hợp tiền (phí chuẩn, phí tối thiểu, hoàn phí, giao dịch đêm), tạo seam {{CorePort}} và fake core, dùng container PostgreSQL cho bảng phí. Trước khi sửa một lỗi làm tròn xuống cho giao dịch lẻ đồng, golden master bắt được đúng 37 dòng lệch 1 đồng mà sửa tay theo dự tính sẽ làm lệch thêm 3 dòng liên quan biểu phí tối thiểu. Sau khi sửa có chủ ý, cập nhật 37 dòng đó kèm ghi chú hồ sơ; độ bao phủ phần tính phí từ gần 0 lên khoảng 70%, và hai lần thay đổi phí sau đó không còn ticket sai tiền.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không nói sẽ viết test toàn hệ, vì hệ legacy ngân hàng không có thời gian đó. Tôi khoanh luồng tiền sắp sửa, chụp golden master từ đầu ra hiện tại kể cả chỗ đang sai, rồi tạo seam cho core và ESB để test thay bằng fake mà không gọi hệ thật. Database thì dùng Testcontainers chạy thật vì SQL và khóa của H2 giả lập đã lừa tôi trước đây. Mỗi thay đổi nghiệp vụ là một lát mỏng, có test xanh trước và sau; hành vi cố ý đổi thì cập nhật golden master trong cùng lần sửa và ghi lý do. Đây là kỹ năng lõi của người maintain: hiểu hệ cũ bằng cách khóa hành vi của nó trước, rồi mới được phép sửa nó."
+
+> Senior tip: mệnh lệnh vàng khi sửa code tiền không test là "đừng sửa khi chưa chụp được hành vi". Characterization test dù xấu và sao chép hành vi sai vẫn đáng giá hơn refactor đẹp không lưới an toàn; chỉ khi lưới đã có mới bàn chuyện sửa hành vi, và sửa xong phải đối soát lại bằng golden master.`,
+  follow: [
+    'Golden master phát hiện đầu ra hiện tại đang sai tiền: bạn sửa hành vi hay giữ nguyên, và ghi hồ sơ thế nào?',
+    'Seam cho lời gọi ESB dùng giao thức cũ không phải HTTP: bạn thiết kế fake ở mức nào để test được nhánh timeout?',
+    'Testcontainers làm CI chậm gấp ba: bạn chia tầng test thế nào để vẫn giữ test database thật cho luồng tiền?'
+  ],
+  tags: ['Legacy sang ngân hàng', 'characterization test', 'golden master', 'seam', 'Testcontainers', 'mock', 'core banking']
 }
 );
+
+
