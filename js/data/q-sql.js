@@ -19,7 +19,7 @@ Hãy tưởng tượng mỗi phòng ban là một lớp học, và cô giáo x�
 - **Index-only scan**: DB trả kết quả chỉ bằng cách đọc index, không phải đọc bảng.
 
 ### Vì sao phải lọc ở lớp ngoài
-Window function **không** được phép xuất hiện trong {{WHERE}} (PostgreSQL báo "window functions are not allowed in WHERE", MySQL báo "Invalid use of window function"). Thứ tự xử lý logic của một câu SELECT là: FROM → WHERE → GROUP BY → HAVING → **window functions** → SELECT → DISTINCT → ORDER BY → LIMIT. Vì window function chạy *sau* WHERE, muốn lọc theo kết quả của nó thì phải bọc trong subquery/CTE rồi lọc ở bên ngoài.
+Window function **không** được phép xuất hiện trong {{WHERE}} (PostgreSQL báo "window functions are not allowed in WHERE", MySQL báo lỗi 3593 "You cannot use the window function '<tên hàm>' in this context"). Thứ tự xử lý logic của một câu SELECT là: FROM → WHERE → GROUP BY → HAVING → **window functions** → SELECT → DISTINCT → ORDER BY → LIMIT. Vì window function chạy *sau* WHERE, muốn lọc theo kết quả của nó thì phải bọc trong subquery/CTE rồi lọc ở bên ngoài.
 
 Cơ chế từng bước khi DB chạy câu mẫu bên dưới:
 1. **Đọc và lọc dòng (FROM + WHERE)**: lấy các nhân viên có lương khác NULL. Vì sao trước: giảm số dòng phải sắp xếp ở bước sau.
@@ -293,7 +293,7 @@ WHERE o.customer_id IS NULL;
 ### Hiệu năng
 - NOT EXISTS với index trên cột join ⇒ plan "Anti Join" (Nested Loop Anti Join hoặc Hash Anti Join).
 - Không có index, subquery có thể bị chạy lại cho từng dòng ngoài ⇒ tốn. Hãy kiểm tra bằng {{EXPLAIN (ANALYZE)}}.
-- PostgreSQL **không** chuyển {{NOT IN (subquery)}} thành anti-join (vì ngữ nghĩa NULL khác) ⇒ plan là "hashed SubPlan"; nếu tập con không vừa {{work_mem}} thì thành subplan chạy lại cho từng dòng ⇒ cực chậm. Thêm một lý do để dùng NOT EXISTS.
+- PostgreSQL trước bản 19 **không** chuyển {{NOT IN (subquery)}} thành anti-join (vì ngữ nghĩa NULL khác) ⇒ plan là "hashed SubPlan"; từ PostgreSQL 19 chỉ chuyển khi chứng minh được cả hai phía đều không chứa NULL, nên với cột nullable như {{orders.customer_id}} ở đây vẫn là hashed SubPlan; nếu tập con không vừa {{work_mem}} thì thành subplan chạy lại cho từng dòng ⇒ cực chậm. Thêm một lý do để dùng NOT EXISTS.
 
 ### Lỗi hay gặp
 1. **Đặt điều kiện thời gian sai chỗ**. Triệu chứng: với LEFT JOIN, viết {{WHERE o.created_at >= ...}} ở ngoài làm mất đúng những khách hàng ta muốn tìm (dòng NULL bị loại). Cách tránh: điều kiện thời gian phải nằm **bên trong** subquery của NOT EXISTS, hoặc trong {{ON}} của LEFT JOIN.
@@ -405,9 +405,9 @@ WHERE giảm số dòng đi vào bước gom nhóm (hash aggregate / sort) ⇒ �
 
 ### Ví dụ đời thực
 Triệu chứng: trang báo cáo "Top khách mua tháng 3" (MySQL 8.0, bảng {{orders}} khoảng 9,2 triệu dòng) bắt đầu hết timeout sau khi dữ liệu tích lũy; p95 của API báo cáo tăng từ 1,1 giây lên 27 giây, và dashboard giám sát DB ghi nhận CPU trung bình 78% trong khung giờ chạy báo cáo định kỳ.
-Điều tra: lấy slow query log (mức {{long_query_time}} 2 giây) và chạy {{EXPLAIN ANALYZE}}. Query gốc viết {{GROUP BY customer_id}} rồi đặt {{HAVING EXTRACT(MONTH FROM created_at) = 3 AND SUM(amount) > 1000000}}. Plan cho thấy HashAggregate phải xử lý gần 9,2 triệu dòng, {{actual time}} khoảng 24,8 giây, vì hàm {{EXTRACT()}} trên cột không cho phép dùng index và điều kiện tháng không được lọc sớm.
+Điều tra: lấy slow query log (mức {{long_query_time}} 2 giây) và chạy {{EXPLAIN ANALYZE}}. Query gốc viết {{GROUP BY customer_id}} rồi đặt {{HAVING EXTRACT(MONTH FROM created_at) = 3 AND SUM(amount) > 1000000}}. Plan cho thấy bước gom nhóm phải xử lý gần 9,2 triệu dòng, thời gian thực thi khoảng 24,8 giây, vì hàm {{EXTRACT()}} trên cột không cho phép dùng index và điều kiện tháng không được lọc sớm.
 Nguyên nhân gốc: đặt điều kiện trên cột gốc {{created_at}} ở HAVING thay vì WHERE, nên DB gom nhóm toàn bộ lịch sử đơn hàng trước khi loại.
-Cách xử lý: chuyển điều kiện thời gian sang WHERE dùng khoảng nửa mở {{WHERE created_at >= '2026-03-01' AND created_at < '2026-04-01'}}, giữ {{HAVING SUM(amount) > 1000000}}, thêm index {{(created_at, customer_id, amount)}}. Kết quả: HashAggregate chỉ nhận khoảng 780.000 dòng tháng 3, thời gian query giảm còn 1,4 giây, CPU giờ báo cáo giảm về dưới 20%; reviewer chốt quy tắc "điều kiện cột gốc luôn ở WHERE" vào checklist PR.
+Cách xử lý: chuyển điều kiện thời gian sang WHERE dùng khoảng nửa mở {{WHERE created_at >= '2026-03-01' AND created_at < '2026-04-01'}}, giữ {{HAVING SUM(amount) > 1000000}}, thêm index {{(created_at, customer_id, amount)}}. Kết quả: bước gom nhóm chỉ nhận khoảng 780.000 dòng tháng 3, thời gian query giảm còn 1,4 giây, CPU giờ báo cáo giảm về dưới 20%; reviewer chốt quy tắc "điều kiện cột gốc luôn ở WHERE" vào checklist PR.
 
 ### Trả lời mẫu khi phỏng vấn
 "WHERE lọc từng dòng trước khi gom nhóm, còn HAVING lọc các nhóm sau khi đã tính aggregate. Thứ tự logic là FROM, WHERE, GROUP BY, HAVING, rồi mới đến window function, SELECT, DISTINCT, ORDER BY và LIMIT; vì vậy WHERE không dùng được SUM hay alias của SELECT. Quy tắc của tôi là điều kiện nào trên cột gốc thì đặt ở WHERE, vì nó giảm số dòng đi vào bước hash aggregate hoặc sort, còn HAVING chỉ dành cho điều kiện trên tổng. Lỗi tôi hay sửa cho team là lọc tháng ở HAVING, đếm COUNT(*) sau LEFT JOIN nên khách không có đơn vẫn ra 1, và SUM trả NULL thay vì 0. Tôi luôn kiểm tra bằng EXPLAIN ANALYZE xem bước aggregate nhận bao nhiêu dòng."
@@ -1021,7 +1021,7 @@ CONNECT BY NOCYCLE PRIOR id = parent_id;
 
 ### Ví dụ đời thực
 Triệu chứng: hệ thống danh mục thương mại điện tử (PostgreSQL 15, bảng {{category}} 48.000 node, độ sâu tối đa 7 cấp) có API "lấy toàn bộ danh mục con" cho bộ lọc tìm kiếm. Sau khi thêm tính năng "danh mục ghim" (self-referencing cycle: node 1234 parent_id = 1234) và thiếu index {{parent_id}}, API timeout 22 giây và trả về lỗi 504 cho 340 request/phút lúc cao điểm. Log PostgreSQL ghi {{statement_timeout}} và temp file 1,2 GB.
-Điều tra: {{EXPLAIN (ANALYZE)}} của query recursive CTE cho thấy mỗi vòng lặp recursion đều full scan bảng (Seq Scan) vì thiếu index {{parent_id}}; phát hiện cycle trong {{path}} (id 1234 xuất hiện 2 lần) – self-referencing cycle khiến query không dừng: PostgreSQL không có giới hạn vòng lặp recursion mặc định, nên query chạy liên tục tới khi admin can thiệp ({{pg_cancel_backend}}) hoặc hết tài nguyên. Thử thêm index {{(parent_id)}} và chạy lại: mỗi vòng chỉ cần tìm con qua index, số vòng recursion tối đa bằng độ sâu cây (7 cấp) ⇒ query xong trong 180ms.
+Điều tra: {{EXPLAIN (ANALYZE)}} của query recursive CTE cho thấy mỗi vòng lặp recursion đều full scan bảng (Seq Scan) vì thiếu index {{parent_id}}; phát hiện cycle trong {{path}} (id 1234 xuất hiện 2 lần) – self-referencing cycle khiến query không dừng: PostgreSQL không có giới hạn vòng lặp recursion mặc định, nên query chạy liên tục tới khi admin can thiệp ({{pg_cancel_backend}}) hoặc hết tài nguyên. Thêm index {{(parent_id)}} giúp mỗi vòng chỉ cần tìm con qua index thay vì full scan; khi đã chặn cycle bằng điều kiện trên {{path}} thì số vòng recursion tối đa bằng độ sâu cây (7 cấp) và query thử nghiệm xong trong 180ms.
 Nguyên nhân gốc: (1) thiếu index {{parent_id}} khiến mỗi đệ quy full scan; (2) dữ liệu bẩn có self-referencing cycle mà query không có {{WHERE c.id <> ALL(s.path)}}; (3) không đặt {{statement_timeout}} cho query đệ quy.
 Cách xử lý: tạo index {{CREATE INDEX idx_cat_parent ON category(parent_id)}}, thêm điều kiện {{WHERE c.id <> ALL(s.path)}} vào recursive term, chuyển sang {{CYCLE id SET is_cycle USING path}} (PG 14+), đặt {{SET LOCAL statement_timeout = '5s'}} cho session API. Kết quả: API p95 180ms, query recursion chỉ cần tối đa 7 vòng (bằng độ sâu cây), cycle bị blocked ngay, QA thêm test case cycle vào migration script.
 
@@ -1062,15 +1062,12 @@ Hãy tưởng tượng quầy gửi xe: nhân viên muốn "nếu xe chưa có v
 4. Nếu trùng với dòng đã commit ⇒ khoá dòng đó và chạy nhánh {{DO UPDATE}}. Ở READ COMMITTED, PostgreSQL đảm bảo kết quả luôn là insert **hoặc** update, không ném lỗi trùng khóa.
 
 ~~~seq
-title: SELECT rồi INSERT dính race với ON CONFLICT
+title: ON CONFLICT: luồng sau chờ rồi DO UPDATE
 actors: Luồng A | Luồng B | PostgreSQL
-Luồng A -> PostgreSQL: SELECT: không có dòng
-Luồng B -> PostgreSQL: SELECT: không có dòng
-Luồng A -> PostgreSQL: INSERT: OK
-Luồng B -> PostgreSQL: INSERT: chờ Luồng A commit
+Luồng A -> PostgreSQL: INSERT ON CONFLICT: OK, chưa commit
+Luồng B -> PostgreSQL: INSERT ON CONFLICT: chờ A commit
 Luồng A -> PostgreSQL: COMMIT
-Luồng B -> PostgreSQL: INSERT: duplicate key!
-Luồng B -> PostgreSQL: kiểm tra lại: DO UPDATE OK
+Luồng B -> PostgreSQL: DO UPDATE: OK, không lỗi trùng khóa
 ~~~
 
 ### PostgreSQL: INSERT … ON CONFLICT (UPSERT)
@@ -1097,7 +1094,7 @@ WHEN NOT MATCHED THEN
     VALUES (src.account_id, src.currency, src.balance, src.updated_at);
 ~~~
 - {{USING}} có thể là subquery, bảng tạm, hoặc {{dual}} cho single row.
-- MERGE có từ Oracle 9i, lúc đó **chỉ có** nhánh {{WHEN MATCHED THEN UPDATE}}; từ 10g mới có thêm nhánh {{WHEN NOT MATCHED THEN INSERT}} và mệnh đề {{DELETE WHERE}}, và từ đó có thể viết đủ hai nhánh (hoặc chỉ một nhánh). Oracle **không** có cú pháp ON CONFLICT.
+- MERGE có từ Oracle 9i với cả hai nhánh {{WHEN MATCHED THEN UPDATE}} và {{WHEN NOT MATCHED THEN INSERT}} cùng bắt buộc xuất hiện; từ 10g hai nhánh trở nên tùy chọn (viết được chỉ INSERT hoặc chỉ UPDATE), thêm mệnh đề {{DELETE WHERE}} và WHERE riêng cho từng nhánh. Oracle **không** có cú pháp ON CONFLICT.
 - **Lưu ý concurrency**: MERGE không "khoá trước" dòng chưa tồn tại. Hai session cùng MERGE một khóa mới có thể cùng rơi vào nhánh NOT MATCHED ⇒ session sau dính {{ORA-00001}} (unique violation) ⇒ phải bắt lỗi và retry. PostgreSQL {{ON CONFLICT}} thì đảm bảo atomic insert-or-update ngay cả khi chạy song song (PostgreSQL 15 cũng có MERGE, nhưng MERGE của PG cũng có thể ném unique violation khi chạy đồng thời).
 
 ### Race condition của pattern SELECT-then-INSERT/UPDATE (anti-pattern)
