@@ -34,6 +34,23 @@ HotSpot chia heap thành các vùng theo **tuổi** của object. Hiểu vùng n
 
 Strong reference chỉ là biến thường. Ba loại còn lại là class trong {{java.lang.ref}}, đều có hàm {{get()}} để lấy lại object (trả null nếu đã bị clear), riêng {{phantom.get()}} **luôn** trả về null theo đặc tả. Lý do: phantom dùng để biết object **đã chết hẳn**, không phải để lấy lại object. JDK dùng cơ chế này cho {{Cleaner}} của {{DirectByteBuffer}} để giải phóng bộ nhớ off-heap.
 
+~~~flow
+title: Chỉ còn loại tham chiếu nào tới object?
+dir: TB
+q{Chỉ còn đường nào tới object?}
+q -> strong[Strong: còn từ GC root]: còn
+strong -> keep((Giữ object sống))
+q -> soft[Soft: còn soft reference]: còn
+soft -> pressure{Áp lực bộ nhớ cao?}
+pressure -> keepSoft((Giữ tạm thời)): chưa
+pressure -> dropSoft((Thu hồi trước OOM)): có
+q -> weak[Weak: hết strong reference]: còn
+weak -> dropWeak((Bị clear khi GC quét vùng chứa))
+q -> phantom[Phantom: chỉ để báo đã chết]: còn
+phantom -> done((Báo đã chết, get() = null))
+~~~
+Đọc từ trên xuống: object chỉ còn soft reference thì GC có thể giữ tạm nhưng sẽ thu hồi trước khi ném OutOfMemoryError; weak reference bị clear khi GC quét tới vùng chứa object; phantom không lấy lại được object, nó chỉ báo object đã chết.
+
 ~~~java
 Object strong = new Object();                         // không bao giờ bị xoá khi biến còn sống
 SoftReference<byte[]> soft = new SoftReference<>(new byte[10_000_000]);
@@ -394,6 +411,18 @@ Bất biến cần giữ: **object đen không được trỏ tới object trắ
 
 Cả hai đều cần **write barrier**: một đoạn code nhỏ chèn vào mỗi lệnh ghi reference. Barrier làm chậm ứng dụng một chút, nhưng đổi lấy pause ngắn hơn nhiều.
 
+~~~flow
+title: Tri-color marking: Trắng, Xám, Đen
+dir: TB
+w((Trắng: chưa thăm)) -> g((Xám: đang quét)): GC thăm lần đầu
+g -> b((Đen: đã quét xong)): quét hết cạnh con
+b -> risk{Có cạnh mới đen tới trắng?}
+risk -> regray[Tô xám lại object đen]: có, incremental update
+regray -> g: quét lại
+risk -> sweep[Trắng còn lại khi hết xám = rác]: không
+~~~
+Incremental update tô xám lại object đen như sơ đồ; G1 dùng SATB (ghi lại giá trị cũ) thay vì tô lại.
+
 ### Generational: tận dụng "hầu hết object chết trẻ"
 Weak generational hypothesis: phần lớn object chết rất sớm. Vì vậy GC chia heap và **chỉ quét young** trong minor GC. Object sống sót được promote sang old. Để tìm tham chiếu từ old generation trỏ vào young mà không quét cả old, JVM dùng **card table** (trong HotSpot mỗi card ứng với 512 byte heap, mỗi card là 1 byte trong bảng) và G1 có thêm **remembered set** cho từng region. Khi ghi một tham chiếu old → young, write barrier đánh dấu card bẩn; minor GC chỉ quét các card bẩn.
 
@@ -691,6 +720,17 @@ Khi lần đầu chạm tới một class, JVM không "chạy code" ngay. Nó đ
 3. **Initialization**: chạy static field initializer và static block theo thứ tự, đây là lúc code của bạn thực sự chạy.
 
 Chỉ bước 3 mới chạy static block. Hiểu điều này giải thích vì sao đọc một hằng số {{static final int}} không kích hoạt class: nó là **constant variable**, được compiler inline ngay vào nơi dùng.
+
+~~~flow
+title: Ba pha nạp class và điều kiện khởi tạo
+dir: TB
+touch[Code chạm tới class lần đầu] -> load[Loading: đọc bytecode vào Metaspace]
+load -> link[Linking: verify, gán giá trị mặc định]
+link -> active{Có active use?}
+active -> init[Initialization: chạy code static]: có
+active -> wait[Chưa chạy initialization]: không
+~~~
+Active use gồm new, đọc/gọi static không phải constant, static method và reflection; đọc constant variable được inline lúc biên dịch nên rơi vào nhánh không.
 
 ### Khi nào class được khởi tạo?
 JVM khởi tạo class khi có **active use**:
@@ -1575,6 +1615,19 @@ heap tối đa     = 2048 - 205 - 760     = 1083 MB  (khoảng 52.8% limit)
 ~~~
 
 Ví dụ này cố ý tính stack và code cache theo mức reserve (trường hợp xấu nhất). Thực tế nhiều team đặt {{MaxRAMPercentage}} 65–75% sau khi đo bằng NMT trên tải thật; con số đúng là con số **bạn đã đo**, không phải con số chép từ blog. Nguyên tắc đi kèm:
+
+~~~flow
+title: Ngân sách bộ nhớ: heap là phần còn lại
+dir: TB
+limit[Pod limit: 2048 MB] -> headroom[Headroom 10%: 205 MB]
+limit -> stack[Thread stack: 200 MB]
+limit -> direct[Direct buffer: 128 MB]
+limit -> meta[Metaspace: 192 MB]
+limit -> codecache[Code cache: 240 MB]
+limit -> heap[Heap tối đa: 1083 MB]
+group Ngoài heap: headroom, stack, direct, meta, codecache
+~~~
+Heap là phần còn lại sau khi trừ các vùng ngoài heap; headroom 205 MB dành cho cấu trúc GC, malloc và sai số, nên tăng heap mà không trừ các vùng này sẽ tràn limit và bị OOMKilled.
 
 - Đặt {{requests.memory}} bằng {{limits.memory}} để pod có QoS Guaranteed về bộ nhớ, ít bị evict khi node thiếu RAM.
 - Giới hạn tường minh những vùng mặc định không có trần: {{-XX:MaxMetaspaceSize}}, {{-XX:MaxDirectMemorySize}}, kích thước các thread pool. Khi vượt, bạn nhận một {{OutOfMemoryError}} có ghi tên vùng (rõ ràng, có log) thay vì một cú {{SIGKILL}} không lời giải thích.
@@ -2726,6 +2779,21 @@ Young Generation
 2. Copy các object sống sang **Survivor trống** (to-space). Mỗi object có một **age** (tuổi, lưu trong object header) — tăng lên 1 mỗi lần sống sót qua minor GC.
 3. Sau khi copy xong, **toàn bộ Eden và Survivor cũ** được coi là rỗng trong nháy mắt. Không cần duyệt từng object chết → thu hồi rất nhanh.
 
+~~~flow
+title: Object đi từ Eden tới Old như thế nào
+dir: TB
+new[Eden: object mới sinh] -> full{Eden đầy?}
+full -> stayEden((Tiếp tục cấp phát ở Eden)): chưa đầy
+full -> reach{Object còn reachable?}: đầy
+reach -> dead((Thu hồi, không copy)): không
+reach -> copy[Copy sang Survivor trống]: có
+copy -> age[Tăng tuổi (age) thêm 1]
+age -> over{Tuổi vượt ngưỡng hoặc Survivor đầy?}
+over -> old[Promote sang Old generation]: có
+over -> stay[Ở lại Survivor cho GC sau]: không
+~~~
+Hai vùng Survivor S0 và S1 luân phiên làm vùng đích trống; nếu object trẻ bị đẩy sang Old chỉ vì Survivor đầy thì đó là premature promotion.
+
 Ví dụ luồng di chuyển (đơn giản hóa):
 
 ~~~text
@@ -3063,6 +3131,19 @@ Trong JVM thật, minor GC còn phải xét tham chiếu từ old generation và
 | **Metaspace** | Metadata của class (cấu trúc, method, hằng số). Lưu ở Native Memory. | Toàn bộ thread dùng chung | {{-XX:MaxMetaspaceSize}} |
 
 **Ví dụ đời thực:** Hãy tưởng tượng Heap là **kho chứa hàng** lớn dùng chung cho cả công ty; Stack là **bàn làm việc cá nhân** của từng nhân viên; và Metaspace là **cuốn sổ tay quy trình** ghi lại cách làm việc của từng bộ phận.
+
+~~~flow
+title: Mỗi vùng nhớ đầy sẽ báo lỗi khác nhau
+dir: TB
+jvm[Tiến trình JVM] -> heap[Heap dùng chung (-Xmx)]
+jvm -> stack[Stack riêng mỗi thread (-Xss)]
+jvm -> meta[Metaspace: metadata class]
+heap -> eheap((OOM: Java heap space)): đầy
+meta -> emeta((OOM: Metaspace)): đầy
+stack -> estack((StackOverflowError)): đệ quy sâu
+~~~
+StackOverflowError không phải OutOfMemoryError: nó báo stack của một thread đã hết, thường vì đệ quy thiếu điểm dừng và mỗi lần gọi method lại thêm một frame chồng lên nhau.
+
 - Nếu kho đầy (Heap space), bạn không thể nhập thêm hàng mới.
 - Nếu bàn làm việc chất quá nhiều giấy tờ chồng lên nhau (Stack overflow), bạn không còn chỗ để viết.
 - Nếu cuốn sổ tay quy trình quá dày (Metaspace), thư viện không còn chỗ chứa.
@@ -3312,6 +3393,20 @@ protected Class<?> loadClass(String name, boolean resolve) {
 - **Cách ly (isolation)**: Hai webapp trên cùng Tomcat dùng hai {{WebappClassLoader}} khác nhau. Mỗi cái nạp class của webapp mình, không nhìn thấy class của webapp kia (trừ class do loader cha nạp).
  
 **Nghiêng quy tắc (break delegation)**: Tomcat {{WebappClassLoader}} nạp class từ {{WEB-INF/classes}} và {{WEB-INF/lib}} **trước** khi hỏi cha (ngược với parent delegation chuẩn). Điều này cho phép webapp dùng phiên bản thư viện khác với container. Tuy nhiên, class core JDK vẫn được bảo vệ vì Bootstrap vẫn nạp chúng đầu tiên.
+
+~~~seq
+title: Parent delegation: con hỏi cha trước
+actors: Webapp | App | Platform | Bootstrap
+Webapp -> App: loadClass("com.example.Foo")
+App -> Platform: loadClass("com.example.Foo")
+Platform -> Bootstrap: loadClass("com.example.Foo")
+Bootstrap --> Platform: không thấy trong JDK core
+Platform --> App: không thấy trong module JDK
+App --> Webapp: không thấy trên classpath ứng dụng
+Webapp -> Webapp: findClass() thấy Foo trong WEB-INF, defineClass()
+~~~
+Sơ đồ vẽ đường chuẩn: loader con hỏi cha trước, chỉ tự nạp khi cả chuỗi đều không thấy; Tomcat là ngoại lệ có chủ đích (nạp WEB-INF trước) nhưng vẫn không ghi đè được {{java.*}} của Bootstrap.
+
  
 ### 3) Metaspace — metadata class sống ở đâu?
  
@@ -3877,6 +3972,20 @@ Lỗi hay gặp:
 
 ### 2) Deadlock
 Thread A giữ L1 chờ L2, thread B giữ L2 chờ L1 → treo mãi. JVM phát hiện và in Found one Java-level deadlock.
+
+~~~flow
+title: Đọc thread dump từng bước
+dir: TB
+dump[Thread dump (jcmd Thread.print)] -> dl{Có dòng deadlock do JVM in?}
+dl -> yes[Đọc thread và lock id được liệt kê]: có
+yes -> fixDead[Phá chu kỳ: khóa theo thứ tự cố định]
+dl -> no[Không deadlock: đếm BLOCKED theo lock]: không
+no -> count[Nhóm thread BLOCKED theo lock id]
+count -> hot[Lock nhiều BLOCKED nhất là điểm nghẽn]
+hot -> holder[Thread giữ lock: đang ở SQL/API nào?]
+holder -> fixCont[Giảm synchronized hoặc sửa query chậm]
+~~~
+Đối chiếu 2-3 dump cách nhau 5-10 giây: stack không đổi là treo thật, stack đổi là chỉ chờ tạm thời; lock id trong dump có dạng <0x...> và thread giữ lock được ghi là locked.
 
 ### 3) Lock contention
 Nhiều thread BLOCKED trên cùng monitor → throughput giảm. Đếm số thread chờ mỗi lock id.
