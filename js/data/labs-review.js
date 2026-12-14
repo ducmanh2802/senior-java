@@ -2333,7 +2333,460 @@ public class ReconciliationJob {
   ],
   tags: ['code-review', 'scheduled', 'shedlock', 'distributed-lock', 'transaction', 'batch', 'pagination', 'bigdecimal', 'timezone', 'clock', 'exception-handling', 'unique-constraint', 'pull-request'],
 },
+{
+  id: 'lab-review-010',
+  category: 'review',
+  title: 'PR "Thêm cache Redis cho phí vận chuyển theo hạng khách hàng"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Checkout** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, Redis 7 dùng chung, 3 pod sau load balancer). Trang thanh toán đang chậm ở bước tính phí vận chuyển (p95 khoảng 180 ms vì mỗi lần tính phải tra bảng quy tắc phí theo tỉnh và cân nặng), một dev mid mở PR thêm **cache Redis** bằng Spring Cache cho hàm tính phí. Phí vận chuyển không hề giống nhau giữa các khách: cùng một kiện hàng ở Hà Nội nặng 2 kg, khách hạng BRONZE phải trả 30.000 đồng, khách SILVER được giảm 20% còn 24.000 đồng, khách GOLD dùng mã FREESHIP được miễn phí còn 0 đồng — và trong đợt sale 9.9, cả bảng quy tắc phí bị đội vận hành sửa liên tục. CI xanh (unit test pass). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; cao điểm dự kiến khoảng 6.000 lượt thanh toán mỗi phút.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phỏng vấn phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (khách thấy sai số tiền của người khác, lỗi chỉ nổ ở lần gọi thứ hai, giá cũ sống lại sau khi đã sửa giá) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7312.md', lang: 'text', content: `PR #7312  perf(checkout): cache phí vận chuyển bằng Redis
+Author: khanh.vo   Reviewers: bạn, lead.tuan   Base: release/2026.12
+
+## What
+- ShippingFeeService.quote(province, tier, voucherCode, weightKg): tính phí vận chuyển có cache Redis
+- Khoá cache: "fee:" + province + ":" + weightKg (theo PR: phí gốc chỉ phụ thuộc tỉnh và cân nặng)
+- CacheConfig: RedisCacheManager dùng Jackson serializer, TTL 30 phút
+- ShippingFeeService.updateFeeRule(): đội vận hành sửa phí gốc trong bảng shipping_fee_rules
+
+## Why
+- quote() p95 = 180 ms, phần lớn thời gian tra bảng quy tắc phí trong PostgreSQL.
+- Cao điểm 9.9 dự kiến ~6.000 lượt thanh toán/phút; bảng quy tắc có 63 tỉnh × 4 khoảng cân nặng.
+- Trong đợt sale, đội vận hành sửa phí gốc nhiều lần mỗi giờ (script cập nhật hàng loạt).
+
+## Notes
+- CI xanh: unit test dùng mock repository và SimpleCacheManager trong RAM (cache.type=simple ở profile test).
+- Test tay bằng Postman trên máy local (profile test): gọi quote() hai lần, lần hai nhanh hơn và kết quả đúng.
+- Chưa test với Redis thật; chưa đo hit rate; chưa thử hai khách khác hạng gọi liên tiếp cùng một kiện hàng.` },
+    { name: 'ShippingFeeService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class ShippingFeeService {
+
+    private final ShippingFeeRuleRepository rules;      // bảng shipping_fee_rules
+    private final VoucherRepository vouchers;
+    private final CacheManager cacheManager;
+
+    @Cacheable(value = "shipping-fee", key = "'fee:' + #province + ':' + #weightKg")   // line 10
+    public ShippingQuote quote(String province, MembershipTier tier, String voucherCode, int weightKg) {   // line 11
+        if (weightKg <= 0) {                                                       // line 12
+            throw new IllegalArgumentException("weightKg phai duong");
+        }
+        var rule = rules.findActiveByProvinceAndWeightBand(province, weightKg)     // line 15
+                .orElseGet(() -> ShippingFeeRule.defaultRule(province));           // line 16
+        BigDecimal fee = rule.getBaseFee();                                        // line 17
+        if (tier == MembershipTier.SILVER) {                                       // line 18
+            fee = fee.multiply(new BigDecimal("0.80"));                            // line 19: giảm 20%
+        } else if (tier == MembershipTier.GOLD) {                                  // line 20
+            fee = fee.multiply(new BigDecimal("0.50"));                            // line 21: giảm 50%
+        }
+        boolean freeShip = voucherCode != null                                     // line 23
+                && vouchers.existsValidCode(voucherCode.trim().toUpperCase());     // line 24
+        if (freeShip) {                                                            // line 25
+            fee = BigDecimal.ZERO;                                                 // line 26: miễn phí vận chuyển
+        }
+        return new ShippingQuote(province, tier, voucherCode, fee, rule.getVersion());   // line 28
+    }
+
+    @Transactional                                                                  // line 31
+    public void updateFeeRule(String province, int weightKg, BigDecimal newBaseFee) {   // line 32
+        var rule = rules.findActiveByProvinceAndWeightBand(province, weightKg)    // line 33
+                .orElseThrow();
+        var cache = cacheManager.getCache("shipping-fee");                        // line 35
+        cache.clear();                                                            // line 36: xoá TOÀN BỘ cache "cho chắc"
+        rule.setBaseFee(newBaseFee);                                              // line 37
+        rules.save(rule);                                                         // line 38
+        // transaction chỉ commit sau khi method này trả về; giữa dòng 36 và lúc commit,  // line 39
+        // luồng thanh toán khác có thể đọc lại giá cũ từ PostgreSQL rồi ghi vào cache    // line 40
+    }
+}
+
+// Kết quả tính phí: phí cuối cùng đã gồm giảm theo hạng và mã freeship       // line 44
+public record ShippingQuote(String province, MembershipTier tier, String voucherCode, BigDecimal fee, long ruleVersion) {}   // line 45
+
+enum MembershipTier { BRONZE, SILVER, GOLD }                                  // line 47` },
+    { name: 'CacheConfig.java', lang: 'java', content: `@Configuration
+public class CacheConfig {
+
+    @Bean                                                                      // line 5
+    public RedisCacheManager cacheManager(RedisConnectionFactory factory) {    // line 6
+        var configuration = RedisCacheConfiguration.defaultCacheConfig()       // line 7
+                .disableCachingNullValues()                                    // line 8
+                .entryTtl(Duration.ofMinutes(30))                              // line 9
+                .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(   // line 10
+                        new Jackson2JsonRedisSerializer<>(Object.class)));     // line 11: ép kiểu dữ liệu cache là Object
+        return RedisCacheManager.builder(factory)                              // line 13
+                .cacheDefaults(configuration)
+                .build();
+    }
+}
+
+// Ghi chú PR: chưa có bean ObjectMapper riêng cho cache, chưa đăng ký kiểu    // line 18
+// ShippingQuote với serializer, và chưa có CacheErrorHandler để Redis lỗi    // line 19
+// thì bỏ qua cache, đọc trực tiếp từ PostgreSQL.                             // line 20` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  cache:
+    type: redis                           # line 4
+    redis:
+      time-to-live: 30m                   # line 6
+  data:
+    redis:
+      host: redis.internal                # line 10
+      port: 6379
+      timeout: 2000ms                     # line 13
+      lettuce:
+        pool:
+          max-active: 8                   # line 17
+          max-idle: 8
+          min-idle: 0
+  datasource:
+    url: jdbc:postgresql://postgres:5432/checkout
+    username: checkout_user
+    password: \${DB_PASSWORD}             # line 24
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,caches    # line 31
+  endpoint:
+    health:
+      show-details: when-authorized
+
+# Ghi chú PR: chưa cấu hình CacheErrorHandler; Redis dùng chung cho cả tính năng khác,
+# giới hạn bộ nhớ 2 GB với chính sách allkeys-lru (đầy thì tự đuổi entry cũ nhất ít dùng).` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần cache phí vận chuyển cho đúng (khoá cache chứa mọi yếu tố làm thay đổi số tiền, serializer đọc lại đúng kiểu dữ liệu, xoá cache sau khi giao dịch đã lưu xong, xử lý mã voucher do người dùng tự gõ) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro tiền: khách nào dùng chung khoá "fee:Hà Nội:2" với khách nào? Nếu khách BRONZE không mã gọi trước, khách GOLD có mã FREESHIP gọi sau nhận kết quả gì — và chiều ngược lại thì ai mất tiền?',
+    'Lần gọi đầu tiên (cache miss) và lần gọi thứ hai (cache hit) đi qua những con đường khác nhau thế nào? Object.class ở CacheConfig dòng 11 khiến Jackson đọc JSON thành kiểu dữ liệu gì, và Spring ép kiểu sang ShippingQuote có thành công không?',
+    'Ở updateFeeRule(), cache bị xoá ở dòng nào so với lúc rules.save() và lúc transaction commit thật sự? Một luồng thanh toán chen vào giữa hai mốc đó sẽ nạp giá nào vào cache? Còn cache.clear() toàn bộ mỗi lần đội vận hành sửa một mức phí thì điều gì xảy ra với các khoá nóng?',
+  ],
+  answer: `**Tóm tắt:** PR có 3 blocker: khoá cache thiếu hạng khách và mã voucher nên khách này nhận số tiền của khách kia (GOLD dùng FREESHIP vẫn bị tính 30.000 đồng, hoặc khách thường nhận phí 0 đồng), serializer Jackson khai báo kiểu Object nên lần gọi cache hit thứ hai ném ClassCastException ngay tại trang thanh toán, và xoá cache trước khi transaction commit khiến luồng khác nạp lại giá cũ vào cache. Thêm 3 major: mỗi lần sửa phí lại xoá sạch cache vào giờ cao điểm, khoá dùng cân nặng thô và tên tỉnh thô không giới hạn nên phân mảnh và nở vô hạn, và Redis chậm hoặc chết thì trang thanh toán lỗi theo. Không approve; đề xuất bản sửa tách voucher ra khỏi cache, dùng serializer đúng kiểu và xoá cache sau commit.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Phí vận chuyển cá nhân hoá** là số tiền khác nhau tuỳ từng khách, dù cùng một kiện hàng. Ví dụ cùng đơn hàng nặng 2 kg ở Hà Nội: khách BRONZE trả 30.000 đồng, khách SILVER giảm 20% còn 24.000 đồng, khách GOLD có mã FREESHIP trả 0 đồng. Hệ quả trực tiếp: mọi yếu tố làm thay đổi số tiền (tỉnh, cân nặng, hạng khách, mã voucher) đều là một phần của danh tính bản sao trong cache.
+- **Khoá cache (cache key)** là nhãn dán trên ngăn tủ Redis để phân biệt các bản sao. Hai lượt tính phí chỉ được dùng chung một ngăn tủ khi chúng giống hệt nhau ở mọi yếu tố quyết định kết quả; thiếu một yếu tố là người sau lấy nhầm bản sao của người trước.
+- **Serializer** là bộ chuyển đối tượng Java thành chữ (JSON) để cất vào Redis, và chiều ngược lại. Nếu khai báo kiểu đích là Object thì khi đọc lại, Jackson không biết cần dựng thành ShippingQuote nên trả về một bản đồ khoá–giá trị (LinkedHashMap); Spring sau đó ép bản đồ đó sang ShippingQuote và ném ClassCastException.
+- **Cache hit và cache miss**: gọi lần đầu chưa có bản sao gọi là miss — tính từ PostgreSQL rồi cất vào Redis, mọi thứ trông bình thường. Gọi lần sau có bản sao gọi là hit — phải đọc và dựng lại đối tượng từ Redis, và đây chính là lúc lỗi serializer mới lộ ra. Vì vậy test gọi một lần hoặc dùng cache giả trong RAM không bao giờ bắt được lỗi này.
+- **Transaction commit** là thời điểm dữ liệu sửa trong PostgreSQL chính thức có hiệu lực với mọi người. Trước lúc commit, người khác vẫn đọc thấy giá cũ. Xoá cache trước commit tạo một khoảng trống nguy hiểm: luồng khác chen vào đọc giá cũ và cất lại vào cache, rồi giao dịch mới commit xong nhưng cache lại chứa giá cũ.
+- **Đuổi entry (eviction)** là khi Redis đầy bộ nhớ thì tự bỏ bớt bản sao cũ ít được dùng theo chính sách allkeys-lru. Entry nào càng ít được đọc (ví dụ khoá tạo từ cân nặng lẻ hiếm gặp) càng dễ bị đuổi, còn khoá nóng được đọc liên tục thì ở lại.
+- **TTL (time to live)** là hạn sống của mỗi bản sao trong cache; ví dụ 30 phút nghĩa là hết 30 phút bản sao tự bị xoá và lần gọi sau tính lại từ PostgreSQL.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | ShippingFeeService 10–28 | Khoá cache chỉ gồm tỉnh và cân nặng, nhưng kết quả còn phụ thuộc hạng khách (dòng 18–21) và mã voucher (dòng 23–26) đều nằm trong phần bị cache | Khách BRONZE gọi trước với phí 30.000 đồng thì khách GOLD có FREESHIP gọi sau cũng nhận 30.000 đồng và khiếu nại; chiều ngược lại, khách thường nhận phí 0 đồng của người dùng FREESHIP trước đó — công ty mất tiền vận chuyển hàng loạt |
+| Blocker | CacheConfig 10–11 | Serializer khai báo kiểu đích là Object.class: lần miss ghi JSON bình thường, lần hit Jackson dựng lại LinkedHashMap thay vì ShippingQuote | Lần gọi thứ hai trên cùng một khoá ném ClassCastException, trang thanh toán trả 500 đúng vào cao điểm 9.9; lỗi không lộ trong unit test vì test dùng SimpleCacheManager trong RAM bỏ qua Redis serializer |
+| Blocker | ShippingFeeService 36–38 | Xoá cache (dòng 36) trước khi lưu và commit transaction (dòng 38, commit sau khi method trả về): luồng thanh toán chen giữa sẽ đọc giá cũ từ PostgreSQL và ghi lại vào cache | Giá cũ sống lại trong cache suốt TTL 30 phút dù đội vận hành đã sửa giá xong; khách tiếp tục trả phí cũ (hoặc phí 0 đồng cũ) cả buổi sale mà không ai biết vì DB đã đúng |
+| Major | ShippingFeeService 36 | Mỗi lần sửa một mức phí lại gọi cache.clear() xoá toàn bộ cache shipping-fee thay vì chỉ các khoá bị ảnh hưởng | Script cập nhật hàng loạt lúc sale xoá sạch mọi khoá nóng mỗi lần chạy; các lượt thanh toán sau đó đồng loạt miss và đánh vào PostgreSQL đúng giờ cao điểm — cache càng chăm chỉ xoá thì càng vô dụng |
+| Major | ShippingFeeService 10, 12 | Khoá dùng cân nặng nguyên thô (mọi số nguyên 1, 2, 3... không có giới hạn trên) và tên tỉnh dạng chữ thô, trong khi quy tắc phí chỉ có 4 khoảng cân nặng | Hai kiện 2 kg và 3 kg cùng một khoảng phí vẫn tạo hai khoá riêng (phân mảnh, hit rate thấp), còn bot hoặc khách tò mò gửi weightKg = 1 đến 100000 sẽ tạo hàng triệu khoá rác, đầy Redis 2 GB và đuổi cả các khoá nóng theo allkeys-lru |
+| Major | application.yml 13, 17 | Không có CacheErrorHandler: Redis chậm (timeout 2 giây) hoặc tạm chết sẽ ném lỗi thẳng vào luồng thanh toán | Trang thanh toán chờ tối đa 2 giây rồi trả 500 dù PostgreSQL vẫn khoẻ; pool Lettuce tối đa 8 kết nối dùng chung càng nghẽn nhanh hơn ở mức 6.000 lượt mỗi phút — cache hỏng lẽ ra phải tự bỏ qua và đọc DB |
+| Minor | ShippingFeeService 10–11 | province không được kiểm tra null/trắng và không chuẩn hoá trước khi tạo khoá | province null tạo khoá "fee:null:2" dùng chung cho mọi khách bị lỗi gửi thiếu tỉnh (họ nhận phí mặc định của nhau), còn "Hà Nội " và "Hà Nội" là hai khoá khác nhau cho cùng một tỉnh |
+| Minor | application.yml 31 | management exposure mở cả endpoint caches | Ai chạm tới cổng quản trị cũng gọi được DELETE lên /actuator/caches và xoá sạch cache giữa giờ cao điểm (một dạng phá hoại không cần đăng nhập) |
+
+### Bản sửa đề xuất
+
+~~~java
+@Bean
+RedisCacheManager cacheManager(RedisConnectionFactory f) {
+    var cfg = RedisCacheConfiguration.defaultCacheConfig()
+            .entryTtl(Duration.ofMinutes(10))
+            .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(new Jackson2JsonRedisSerializer<>(ShippingQuote.class)));
+    return RedisCacheManager.builder(f).cacheDefaults(cfg).build();
+}
+@Service @RequiredArgsConstructor
+public class ShippingFeeService {
+    private final ShippingFeeRuleRepository rules; private final VoucherRepository vouchers; private final CacheManager cacheManager;
+    @Cacheable(value = "shipping-fee-v2", key = "'fee:' + #provinceCode + ':' + #tier + ':' + #band")
+    public ShippingQuote quoteBase(String provinceCode, MembershipTier tier, int band) {
+        var rule = rules.findActive(provinceCode, band).orElseThrow();
+        BigDecimal fee = rule.getBaseFee().multiply(tier.discountRate());
+        return new ShippingQuote(provinceCode, tier, null, fee, rule.getVersion());
+    }
+    public ShippingQuote quote(String provinceCode, MembershipTier tier, String voucher, int weightKg) {
+        var base = quoteBase(provinceCode, tier, bandOf(weightKg));
+        if (voucher == null || voucher.isBlank()) return base;
+        return vouchers.isFreeShip(voucher.trim().toUpperCase()) ? base.withFee(BigDecimal.ZERO) : base;
+    }
+    @Transactional
+    public void updateFeeRule(String provinceCode, int band, BigDecimal newFee) {
+        rules.findActive(provinceCode, band).orElseThrow().setBaseFee(newFee);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            public void afterCommit() { var c = cacheManager.getCache("shipping-fee-v2");
+                for (var t : MembershipTier.values()) c.evict("fee:" + provinceCode + ":" + t + ":" + band); } });
+    }
+}
+~~~
+
+- **Tách voucher ra khỏi cache**: phí gốc theo hạng được cache đúng một lần cho mỗi bộ (mã tỉnh, hạng, khoảng cân nặng); mã FREESHIP được kiểm tra và áp dụng ngoài cache mỗi lượt. Cách này vừa chặn rò rỉ số tiền giữa các khách, vừa tránh nhét chuỗi mã do người dùng tự gõ (kể cả mã sai, mã bot dò) vào khoá cache — nguồn tạo khoá vô hạn. Mã tỉnh và khoảng cân nặng (band) được chuẩn hoá ở biên API: tỉnh là một trong 63 mã cố định, cân nặng 1–50 kg đổi thành 4 khoảng, nên số khoá tối đa bị chặn ở 63 × 3 × 4 = 756 khoá. Trong bản sửa, discountRate(), withFee() và bandOf() là các hàm phụ trợ tự viết trong dự án (tỷ lệ giảm theo hạng, tạo bản sao ShippingQuote với phí mới, đổi cân nặng thành số thứ tự khoảng).
+- **Serializer đúng kiểu**: Jackson2JsonRedisSerializer nhận ShippingQuote.class trực tiếp nên lần hit dựng lại đúng đối tượng; đổi tên cache thành shipping-fee-v2 để các entry cũ ghi theo format Object không bị đọc nhầm trong lúc chuyển đổi. Nếu sau này một cache chứa nhiều kiểu dữ liệu, thay bằng GenericJackson2JsonRedisSerializer có bật thông tin kiểu đầy đủ.
+- **Xoá cache sau commit, xoá đúng khoá**: updateFeeRule() đăng ký xoá cache trong TransactionSynchronization.afterCommit() — chỉ khi PostgreSQL đã commit thật thì mới xoá đúng 3 khoá của tỉnh và khoảng cân nặng vừa sửa (3 hạng khách). Luồng thanh toán chen vào trước commit đọc giá cũ là đúng bản chất (giao dịch chưa có hiệu lực), và sau commit không còn cửa sổ nào ghi giá cũ ngược lại. Bỏ hẳn cache.clear() toàn cục cho từng lần sửa lẻ.
+- **TTL 10 phút** làm chốt an toàn cuối nếu còn đường ghi nào quên xoá; đội vận hành sửa phí bao nhiêu lần trong sale cũng không còn rủi ro sai phí kéo dài cả buổi.
+- **Fallback khi Redis lỗi**: đăng ký CacheErrorHandler chỉ log cảnh báo rồi cho phép đọc tiếp từ PostgreSQL, để cache (lớp đệm vô hình) hỏng không bao giờ làm sập trang thanh toán.
+
+### Test cần thêm trước khi approve
+
+- **Test cache hit với Redis thật (Testcontainers)**: gọi quote() hai lần trên cùng một khoá với Redis thật, assert lần hai vẫn trả đúng ShippingQuote và không ClassCastException. Test này bắt lỗi Object.class mà SimpleCacheManager trong unit test không bao giờ thấy.
+- **Test cách ly người dùng**: gọi lần lượt BRONZE không mã, SILVER, GOLD có FREESHIP, rồi lại BRONZE trên cùng tỉnh và cân nặng; assert bốn số tiền lần lượt là 30.000, 24.000, 0 và 30.000 đồng.
+- **Test đua xoá cache với sửa phí**: mô phỏng hai luồng — một luồng updateFeeRule() đang mở transaction chưa commit, một luồng quote() chạy chen vào; sau khi transaction commit, assert quote() trả phí mới chứ không phải phí cũ bị ghi ngược vào cache.
+- **Test sửa phí hàng loạt**: sửa một mức phí lúc cache đang nóng; assert hit rate của các tỉnh và khoảng cân nặng khác không sụp về 0 (không còn clear toàn cục), và chỉ đúng các khoá bị ảnh hưởng thay đổi.
+- **Test khoá bị chặn số lượng**: gửi các weightKg 1, 2, 3 cùng khoảng và chuỗi tỉnh có khoảng trắng thừa; assert dùng chung một khoá, và gửi mã voucher sai ngẫu nhiên hàng nghìn lần không tạo thêm khoá nào trong Redis.
+- **Test Redis chết**: dừng Redis tạm thời trong test tích hợp; assert quote() vẫn tính đúng từ PostgreSQL (chậm hơn nhưng không 500) và checkout không chờ quá timeout.
+
+### Cách viết comment review
+
+- Blocker: "Khoá hiện tại chỉ có tỉnh và cân nặng, nhưng kết quả còn phụ thuộc hạng và voucher nằm trong method bị cache (dòng 18–26): GOLD có FREESHIP gọi sau BRONZE sẽ bị tính 30.000 đồng. Đề xuất tách voucher ra ngoài cache như bản sửa attached, khoá gồm tỉnh + hạng + khoảng cân nặng."
+- Blocker: "Jackson2JsonRedisSerializer với Object.class chỉ lỗi ở lần hit: lần đầu ghi JSON bình thường, lần hai đọc lại thành LinkedHashMap rồi ép sang ShippingQuote sẽ ném ClassCastException. Đổi sang ShippingQuote.class như bản sửa; test hiện tại dùng SimpleCacheManager nên không bắt được."
+- Blocker: "cache.clear() ở dòng 36 chạy trước khi transaction commit: luồng thanh toán chen vào giữa sẽ đọc giá cũ và ghi lại vào cache, giá cũ sống tiếp 30 phút sau khi đã sửa. Chuyển xoá cache vào afterCommit và chỉ xoá đúng 3 khoá của tỉnh đó."
+- Major: "clear() toàn bộ mỗi lần sửa một mức phí sẽ xoá sạch khoá nóng ngay giữa sale. Xoá đúng khoá bị ảnh hưởng như bản sửa."
+- Khen phần làm tốt (validate cân nặng dương, tách updateFeeRule thành method riêng rõ ràng) và đề nghị pair 30 phút về hai chủ đề serializer và thứ tự commit/xoá cache trước khi sửa tiếp.
+
+> Senior tip: Mình soi mọi PR cache có dính tiền theo bốn câu hỏi: khoá có chứa mọi yếu tố làm thay đổi số tiền không (đặc biệt dữ liệu cá nhân hoá như hạng khách, mã khuyến mãi), serializer có đọc lại đúng kiểu ở lần hit không, việc xoá cache có đứng sau commit và đúng phạm vi khoá không, và đầu vào do người dùng tự gõ có bịt được số lượng khoá không. Một dấu hiệu kinh điển của PR cache chưa test thật: chạy đúng ở lần gọi đầu tiên với một người dùng duy nhất. Bắt tác giả test với Redis thật bằng hai tài khoản khác nhau — phần lớn lỗi cache sai tiền đều lộ ra ngay ở lượt gọi thứ hai.`,
+  rubric: [
+    'Chỉ ra khoá cache thiếu hạng khách và mã voucher nên khách này nhận số tiền của khách kia (GOLD FREESHIP vẫn trả phí thường hoặc khách thường nhận phí 0 đồng), đề xuất khoá gồm các yếu tố cá nhân hoá và tách voucher ra ngoài cache',
+    'Chỉ ra Jackson2JsonRedisSerializer với Object.class khiến lần cache hit đọc lại thành LinkedHashMap và ném ClassCastException khi ép sang ShippingQuote, đề xuất serializer đúng kiểu ShippingQuote.class',
+    'Chỉ ra xoá cache trước khi transaction commit tạo cửa sổ cho luồng khác nạp lại giá cũ vào cache, đề xuất xoá cache trong afterCommit',
+    'Chỉ ra cache.clear() toàn bộ mỗi lần sửa phí xoá sạch khoá nóng giữa giờ cao điểm, đề xuất chỉ xoá các khoá bị ảnh hưởng',
+    'Chỉ ra khoá dùng cân nặng thô không giới hạn và tên tỉnh thô gây phân mảnh, nở khoá vô hạn và đuổi khoá nóng, đề xuất chuẩn hoá mã tỉnh và khoảng cân nặng để chặn số lượng khoá',
+    'Chỉ ra thiếu phương án dự phòng khi Redis chậm hoặc chết khiến trang thanh toán lỗi theo, đề xuất CacheErrorHandler bỏ qua cache và đọc PostgreSQL',
+    'Đề xuất test với Redis thật: hit lần hai bắt lỗi serializer, hai khách khác hạng và voucher cách ly số tiền, đua sửa phí với thanh toán, Redis chết vẫn tính được phí',
+  ],
+  tags: ['code-review', 'redis', 'spring-cache', 'cache-key', 'personalization', 'membership-tier', 'voucher', 'jackson', 'serialization', 'classcast-exception', 'transaction', 'after-commit', 'cache-eviction', 'ttl', 'pull-request'],
+},
+{
+  id: 'lab-review-011',
+  category: 'review',
+  title: 'PR "Job nhắc nợ hoá đơn quá hạn bằng @Scheduled + @Async"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Billing** của một công ty phần mềm bán thuê bao (Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod sau load balancer). Mỗi hoá đơn thuê bao có hạn thanh toán; quá hạn mà khách chưa trả thì hệ thống phải gửi email nhắc thanh toán kèm số tiền còn nợ và hạn mới, mỗi hoá đơn chỉ nhắc một lần cho mỗi chu kỳ quá hạn. Yêu cầu nghiệp vụ: khách quá hạn phải nhận email nhắc trong vòng 10 phút. Một dev mid mở PR thêm job chạy mỗi 5 phút bằng @Scheduled kết hợp @Async và ShedLock, với ý định rõ ràng là "ba lớp chống trùng". CI xanh (unit test pass với mail giả lập gửi tức thì). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; hệ thống hiện có khoảng 280.000 hoá đơn đang mở, riêng đêm cuối tháng số hoá đơn quá hạn mới phát sinh lên tới khoảng 40.000, và nhà cung cấp email chỉ bảo đảm gửi ổn định khoảng 20 email mỗi giây.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phỏng vấn phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (khách nhận email trùng, khách quá hạn không nhận email nào, email đã gửi nhưng dữ liệu bị quay lại) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7325.md', lang: 'text', content: `PR #7325  feat(billing): job nhắc nợ hoá đơn quá hạn bằng @Scheduled + @Async
+Author: phuc.tran   Reviewers: bạn, lead.lan   Base: release/2026.12
+
+## What
+- PaymentReminderJob.run(): chạy sau mỗi 5 phút, quét hoá đơn có dueAt trong cửa sổ vừa qua, gửi email nhắc nợ
+- @Async("reminderExecutor") để job không chặn luồng lập lịch
+- @SchedulerLock chống chạy trùng giữa 3 pod; thêm synchronized "cho chắc thêm một lớp"
+- Biến lastProcessedEnd trong bộ nhớ để lượt sau quét tiếp từ mốc cũ, không quét lại từ đầu
+- ReminderSender.sendAndMark(): gửi email rồi đánh dấu remindedAt trong cùng transaction
+
+## Why
+- SLA nghiệp vụ: khách quá hạn nhận email nhắc trong vòng 10 phút.
+- Email chạy mỗi 5 phút; nhà cung cấp email gửi được khoảng 20 email/giây.
+- Đêm cuối tháng có khoảng 40.000 hoá đơn quá hạn mới; ngày thường khoảng 300 hoá đơn quá hạn mới mỗi 5 phút.
+- Ước tính một lượt quét gửi trọn vẹn mất 7–12 phút khi nhà cung cấp chậm.
+
+## Notes
+- CI xanh: unit test mock mail sender (gửi tức thì) và chạy đúng 1 pod.
+- Test tay trên staging 1 pod: gửi đúng, không trùng.
+- Chưa test 3 pod cùng lúc, chưa test nhà cung cấp email chậm 2 giây mỗi email, chưa test deploy/restart pod giữa lúc job đang chạy.` },
+    { name: 'PaymentReminderJob.java', lang: 'java', content: `@Component
+@RequiredArgsConstructor
+public class PaymentReminderJob {
+
+    private final InvoiceRepository invoices;
+    private final ReminderSender reminderSender;
+    private final Clock clock;                                                       // ZoneId Asia/Ho_Chi_Minh
+
+    private Instant lastProcessedEnd = Instant.now().minus(Duration.ofMinutes(5));   // line 9: mốc quét cũ nằm trong RAM của từng pod
+
+    @Scheduled(fixedDelay = 300_000)                                                 // line 12: sau khi lượt trước kết thúc 5 phút
+    @Async("reminderExecutor")                                                       // line 13
+    @SchedulerLock(name = "paymentReminder", lockAtMostFor = "PT2M", lockAtLeastFor = "PT1M")   // line 14
+    public synchronized void run() {                                                 // line 15: tác giả chú thích "synchronized chống trùng thêm một lớp"
+        Instant windowEnd = Instant.now(clock);                                      // line 16
+        Instant windowStart = lastProcessedEnd;                                      // line 17
+        lastProcessedEnd = windowEnd;                                                // line 18: đẩy mốc quét lên TRƯỚC khi gửi bất kỳ email nào
+        log.info("bat dau cua so {} den {}", windowStart, windowEnd);                // line 19
+        List<Invoice> batch = invoices.findByDueAtBetweenAndRemindedAtIsNull(windowStart, windowEnd);   // line 20
+        try {                                                                        // line 21
+            for (Invoice invoice : batch) {                                          // line 22
+                reminderSender.sendAndMark(invoice);                                 // line 23
+                log.info("da nhac invoice={} email={} amount={}", invoice.getId(),  // line 24
+                        invoice.getCustomerEmail(), invoice.getAmount());           // line 25: log từng hoá đơn ở mức INFO
+            }
+        } catch (Exception ex) {                                                     // line 27
+            log.info("loi khi gui nhac no: {}", ex.getMessage());                    // line 28: chỉ log message, lượt chạy coi như xong
+        }
+    }
+}
+
+@Service
+@RequiredArgsConstructor
+class ReminderSender {                                                               // line 35
+
+    private final JavaMailSender mailSender;
+    private final InvoiceRepository invoices;
+    private final Clock clock;
+
+    @Transactional                                                                   // line 41
+    public void sendAndMark(Invoice invoice) {                                       // line 42
+        mailSender.send(invoice.getCustomerEmail(),                                  // line 43: gửi email TRONG transaction
+                "Nhac thanh toan hoa don " + invoice.getId(),
+                "So tien con no: " + invoice.getAmount() + " dong");
+        invoice.setRemindedAt(Instant.now(clock));                                   // line 46
+        invoices.save(invoice);                                                      // line 47: lỗi ở đây sẽ rollback dấu remindedAt, nhưng email đã đi rồi
+    }
+}
+
+// Invoice { id, customerEmail, dueAt, remindedAt, amount,
+//           status: UNPAID | PAID | CANCELLED }   // các trạng thái có sẵn trong entity   // line 52` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  mail:
+    host: smtp.provider.internal              # line 4
+    port: 587
+    username: billing-smtp
+    password: \${SMTP_PASSWORD}               # line 7
+    properties:
+      mail:
+        smtp:
+          auth: true                          # line 11
+          starttls:
+            enable: true
+  task:
+    scheduling:
+      pool:
+        size: 1                               # line 17
+  datasource:
+    url: jdbc:postgresql://postgres:5432/billing
+    username: billing_user
+    password: \${DB_PASSWORD}                 # line 22
+    hikari:
+      maximum-pool-size: 20
+
+logging:
+  level:
+    com.example.billing: INFO                 # line 28
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+# Ghi chu PR:
+# - chua dat mail.smtp.connectiontimeout / timeout / writetimeout cho nha cung cap email   # line 38
+# - scheduler pool dung chung cho moi job @Scheduled trong ung dung                  # line 39
+# - OldFileCleanupJob (@Scheduled cron 2:00 dem, dong bo) quet thu muc file tam,
+#   khi thu muc day chay khoang 90 phut moi xong                                     # line 42` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại job nhắc nợ cho đúng (chỉ một pod gửi cho mỗi hoá đơn dù có @Async, mốc quét không mất cửa sổ khi lỗi hoặc restart, lỗi từng email không kéo theo cả lượt, email không nằm trong transaction) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: khách bị nhắc trùng hoặc không bao giờ được nhắc → email đã gửi nhưng dữ liệu quay lại → job quan trọng bị job khác giữ chỗ. @SchedulerLock ở dòng 14 ôm theo method nào: phần việc thật ở luồng nền của @Async, hay chỉ lời gọi async method trả về ngay lập tức? lockAtMostFor PT2M so với lượt chạy 7–12 phút trong mô tả PR thì sao?',
+    'Đếm mốc thời gian: lastProcessedEnd được cập nhật ở dòng 18, trước vòng lặp gửi ở dòng 21–26. Nếu email thứ 30 trong số 400 hoá đơn lỗi, catch ở dòng 27–28 làm gì, và lượt chạy sau truy vấn cửa sổ nào — những hoá đơn dueAt trong cửa sổ cũ có còn được thấy không? Biến này nằm ở đâu khi pod restart hoặc pod khác chiếm được khoá?',
+    'Nhìn ReminderSender: điều gì không quay ngược lại được khi transaction rollback ở dòng 47? Và câu truy vấn dòng 20 lọc theo những điều kiện nào — hoá đơn đã trả tiền xong trong lúc chờ nhắc có bị gửi thư đòi nợ không?',
+  ],
+  answer: `**Tóm tắt:** PR có 3 blocker: @Async làm lời gọi của @SchedulerLock trả về gần như ngay lập tức và khoá phân tán hết hạn sau 2 phút trong khi việc gửi chạy nền 7–12 phút, nên hai đến ba pod cùng gửi nhắc cho cùng một hoá đơn; mốc quét lastProcessedEnd là biến trong bộ nhớ của từng pod và được đẩy lên trước khi gửi, nên một lỗi giữa lượt hoặc một lần restart là mất vĩnh viễn cả cửa sổ hoá đơn quá hạn; và email được gửi bên trong transaction nên khi rollback, dấu đã nhắc bị quay lại trong khi email đã nằm trong hộp thư khách, lượt sau gửi trùng. Thêm 3 major: một email lỗi kéo sập cả lượt vì catch nằm ngoài vòng lặp, không đặt timeout cho nhà cung cấp email, và truy vấn không lọc trạng thái hoá đơn nên nhắc cả người đã trả tiền. Không approve; đề xuất bản sửa bỏ @Async khỏi method bị khoá, lưu mốc quét xuống PostgreSQL sau khi xong việc và tách việc gửi email khỏi transaction.
+
+### Giải thích thuật ngữ cho người mới
+
+- **@Scheduled với fixedDelay** là lịch chạy lặp lại của Spring: fixedDelay = 300000 nghĩa là "chờ 5 phút tính từ lúc lượt chạy trước kết thúc mới bắt đầu lượt sau". Nếu lượt trước chạy 12 phút thì chu kỳ thật là 17 phút; còn fixedRate là "cứ đúng mỗi 5 phút lại bắn một lượt mới bất kể lượt trước xong chưa" — hai khái niệm này rất dễ nhầm và chọn sai sẽ làm lệch nhịp quét.
+- **@Async** là annotation bảo Spring đưa lời gọi sang luồng khác thực thi rồi trả về ngay cho luồng gọi, như thuê thêm nhân viên chạy việc nền. Hệ quả quan trọng: phần bọc bên ngoài method (ví dụ ShedLock) chỉ ôm khoảng thời gian của lời gọi async, tức là gần như không ôm phần việc thật đang chạy ở luồng nền.
+- **ShedLock** là thư viện khoá phân tán lưu trong PostgreSQL: pod nhận được khoá thì chạy, pod khác bỏ qua lượt. lockAtMostFor là thời hạn cứng của khoá (quá PT2M là 2 phút thì khoá tự hết hạn dù việc chưa xong); lockAtLeastFor là thời gian giữ tối thiểu dù việc xong sớm (ở đây PT1M là 1 phút). Khoá chỉ có ý nghĩa khi khoảng thời gian được ôm chứa toàn bộ phần việc cần bảo vệ.
+- **synchronized** là khoá trong bộ nhớ của đúng một tiến trình Java. Ba pod là ba tiến trình riêng biệt, mỗi pod có một đối tượng job và một monitor riêng, nên synchronized không hề phối hợp được giữa các pod — nó chỉ xếp hàng các lượt gọi trong cùng một pod.
+- **Cửa sổ quét và mốc quét (watermark)** giống cách đọc một cuốn nhật ký theo trang: lượt này đọc các hoá đơn có dueAt từ mốc cũ đến hiện tại, rồi ghi lại mốc mới để lượt sau đọc tiếp. Nếu ghi mốc mới xuống bộ nhớ RAM trước khi đọc xong, và máy tắt giữa chừng, vài trang nhật ký chưa đọc sẽ không bao giờ được đọc lại. Mốc quét đúng phải nằm ở nơi bền vững (PostgreSQL) và chỉ tiến lên sau khi đã xử lý xong.
+- **Transaction** là nguyên tắc tất cả hoặc không có gì với dữ liệu trong PostgreSQL. Nhưng email đã bay ra ngoài hệ thống thì không có cơ chế nào thu hồi được: mail nằm trong hộp thư khách là sự kiện không thể rollback. Đặt thao tác gửi vào trong transaction vì vậy tạo ra hai tình huống xấu: rollback thì quên mất là đã gửi (lượt sau gửi lại), còn đánh dấu đã gửi trước rồi giao dịch lỗi thì mất luôn lần nhắc.
+- **At-least-once** (ít nhất một lần) là cách nghĩ đúng cho việc gửi thông báo: chấp nhận có thể gửi lại khi sự cố xảy ra, nhưng chặn trùng bằng một bản ghi ý định duy nhất cho mỗi hoá đơn và mỗi chu kỳ nhắc, thay vì cố ảo tưởng gửi đúng một lần (exactly-once) qua hai hệ thống không thuộc cùng một transaction.
+- **Scheduler pool** là nhóm luồng của Spring chuyên bắn các lượt @Scheduled đúng giờ. Mặc định chỉ có 1 luồng: một job đồng bộ chạy 90 phút sẽ chiếm độc luồng này và mọi job định kỳ khác đều phải xếp hàng chờ, dù job đó có dùng @Async vì ngay cả việc "bắn lượt" cũng chưa đến lượt.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | PaymentReminderJob 13–15 | @SchedulerLock ôm method @Async: lời gọi trả về ngay, ShedLock giữ khoá tối thiểu PT1M rồi nhả trong khi việc gửi ở luồng nền còn chạy 7–12 phút; lockAtMostFor PT2M cũng hết hạn giữa chừng. fixedDelay lại tính từ lúc lời gọi async trả về nên cùng một pod cũng tự chồng lượt | Pod khác giành được khoá sau 1–2 phút và gửi nhắc cho cùng các hoá đơn: khách nhận 2–3 email đòi nợ giống hệt nhau, tốn gấp nhiều lần hạn mức 20 email/giây của nhà cung cấp cho các hoá đơn khác — "ba lớp chống trùng" không lớp nào chống được |
+| Blocker | PaymentReminderJob 9, 17–20 | Mốc quét lastProcessedEnd là biến in-memory của từng pod và được đẩy lên trước khi gửi (dòng 18); truy vấn chỉ lấy hoá đơn có dueAt trong cửa sổ [mốc cũ, hiện tại] | Pod restart giữa chừng làm mốc quét khởi tạo lại theo giờ hiện tại nên khoảng trống giữa lượt cũ và lúc khởi động bị bỏ qua; một lỗi ở email thứ 30 trong cửa sổ 400 hoá đơn khiến 370 hoá đơn còn lại không bao giờ được nhắc vì lượt sau bắt đầu từ mốc mới đã đẩy lên — khách quá hạn im lặng, đúng nhóm khách cần nhắc nhất |
+| Blocker | ReminderSender 41–47 | Gửi email bên trong @Transactional: giữ kết nối PostgreSQL chờ nhà cung cấp email, và email đã gửi không thể rollback khi dòng 47 lỗi hoặc tiến trình chết trước commit | Dấu remindedAt bị quay lại như chưa từng nhắc trong khi email đã tới hộp thư khách: lượt sau gửi trùng; nếu sửa bằng cách đánh dấu trước rồi mới gửi thì lỗi ở bước gửi lại làm mất lần nhắc. Đây là ranh giới không thể nguyên tử hoá giữa PostgreSQL và email |
+| Major | PaymentReminderJob 21–28 | try/catch bọc ngoài toàn bộ vòng lặp: một email lỗi (hộp thư không tồn tại, nhà cung cấp trả 5xx cho một địa chỉ) là dừng cả lượt, các hoá đơn phía sau trong cùng cửa sổ bị bỏ qua và chỉ có một dòng log.info message không stack trace | Ở đợt cuối tháng 40.000 hoá đơn, vài chục hộp thư hỏng đầu cửa sổ có thể làm mất hàng nghìn lần nhắc hợp lệ mà không ai biết để xử lý — thiếu cách ly lỗi theo từng hoá đơn |
+| Major | application.yml 11, 38 | Chưa đặt connectiontimeout, timeout và writetimeout cho SMTP của nhà cung cấp | Một phiên kết nối treo lên nhà cung cấp chậm sẽ giữ luồng gửi và cả kết nối PostgreSQL trong transaction (ReminderSender) theo mà không có mốc dừng xác định; executor chỉ có vài luồng nên hàng đợi nhắc nghẽn dần, phá vỡ SLA 10 phút |
+| Major | PaymentReminderJob 20, 52 | Truy vấn chỉ lọc theo dueAt trong cửa sổ và remindedAt là null, không lọc status trong khi entity có sẵn UNPAID, PAID, CANCELLED | Hoá đơn khách vừa thanh toán xong lúc 09:02 nhưng job quét 09:05 vẫn gửi thư "chưa thanh toán" đòi số tiền đã trả; hoá đơn đã huỷ cũng bị nhắc — sai nghiệp vụ và uy tín trực tiếp với khách |
+| Minor | PaymentReminderJob 15 | Tác giả chú thích synchronized là lớp chống trùng thứ ba | synchronized chỉ hoạt động trong một tiến trình Java: mỗi pod có monitor riêng nên không ngăn được pod khác chạy song song; comment sai phạm vi bảo vệ khiến người đọc sau tưởng hệ thống đã an toàn |
+| Minor | PaymentReminderJob 24–25 | Log INFO từng hoá đơn kèm email khách hàng và số tiền còn nợ | Đêm cuối tháng sinh thêm khoảng 40.000 dòng log chứa dữ liệu cá nhân và tài chính, làm phình hệ thống log và lộ thông tin nợ của khách cho bất kỳ ai đọc được log |
+| Minor | PaymentReminderJob 20 | findByDueAtBetween dùng BETWEEN bao gồm cả hai đầu mút, trong khi cửa sổ liên tiếp được chia theo mốc [cũ, hiện tại] | Hoá đơn có dueAt trùng đúng mốc chia cửa sổ có thể được thấy ở hai lượt liên tiếp (hoặc bị sót tuỳ cách tính inclusive ở đầu còn lại), thay vì quy ước nửa mở [start, end) không trùng không sót |
+
+### Bản sửa đề xuất
+
+~~~java
+@Component
+@RequiredArgsConstructor
+public class PaymentReminderJob {
+
+    private final InvoiceRepository invoices;
+    private final ReminderSender sender;
+    private final CheckpointStore checkpoints;
+    private final Clock clock;
+
+    @Scheduled(cron = "0 */5 * * * *", zone = "Asia/Ho_Chi_Minh", scheduler = "reminderScheduler")
+    @SchedulerLock(name = "paymentReminder", lockAtMostFor = "PT15M", lockAtLeastFor = "PT4M")
+    public void run() {
+        var state = checkpoints.load("payment-reminder");
+        Instant windowEnd = Instant.now(clock);
+        var chunk = invoices.findDueInWindow(state.lastEnd(), windowEnd, 0, 500);
+        while (!chunk.isEmpty()) {
+            for (var invoice : chunk) sender.sendOne(invoice);
+            chunk = invoices.findDueInWindow(state.lastEnd(), windowEnd, chunk.nextAfterId(), 500);
+        }
+        checkpoints.advanceTo("payment-reminder", windowEnd);
+    }
+}
+~~~
+
+- **Bỏ @Async khỏi method bị ShedLock ôm** và cho lượt chạy đồng bộ từ đầu đến cuối trên luồng của reminderScheduler: khi đó khoảng thời gian ShedLock bảo vệ chứa toàn bộ việc gửi. lockAtMostFor đặt PT15M (lớn hơn thời gian chạy tối đa ước tính 12 phút cộng biên an toàn) và lockAtLeastFor PT4M (nhỏ hơn chu kỳ 5 phút để lượt kế tiếp không bị lỡ oan). Cron tường minh theo Asia/Ho_Chi_Minh và không còn fixedDelay bị tính sai do async trả về tức thì.
+- **Mốc quét bền vững, chỉ tiến sau khi xong**: lastEnd được đọc từ bảng checkpoint trong PostgreSQL đầu lượt và chỉ advanceTo(windowEnd) sau khi toàn bộ cửa sổ gửi xong. Pod restart đọc lại đúng mốc cũ nên không mất cửa sổ; lỗi giữa lượt thì mốc không tiến, lượt sau quét lại cửa sổ đó. Gửi theo từng mẻ 500 hoá đơn để bộ nhớ không phình ở đêm cuối tháng; nhắc trùng khi quét lại được chặn ở tầng dưới.
+- **Gửi email ngoài transaction, chống trùng bằng bản ghi ý định**: ReminderSender.sendOne() trước hết ghi một bản ghi nhắc với unique(invoice_id, chu kỳ) và commit riêng (nếu đã tồn tại thì bỏ qua, coi như đã xử lý), rồi mới gửi email ngoài transaction, cuối cùng cập nhật trạng thái SENT. Lỗi ở một hoá đơn được ghi FAILED theo từng hoá đơn rồi đi tiếp, không kéo theo cả lượt. Email có thể bị gửi lại sau sự cố giữa chừng (at-least-once) nhưng không bao giờ tạo hai bản ghi nhắc cho cùng một hoá đơn và chu kỳ.
+- **Lọc đúng nghiệp vụ**: truy vấn cửa sổ dùng nửa mở dueAt từ mốc cũ đến trước windowEnd và chỉ lấy status UNPAID hoặc OVERDUE chưa có bản ghi nhắc; hoá đơn vừa trả tiền hoặc đã huỷ không còn bị gọi tên.
+- **Cấu hình đặt ở yml và bean**: đặt mail.smtp.connectiontimeout, timeout, writetimeout ở mức giây, và định nghĩa hai bean TaskScheduler riêng — reminderScheduler (2 luồng) cho job nhắc nợ và scheduler riêng cho OldFileCleanupJob chạy 90 phút — bằng thuộc tính scheduler trên từng @Scheduled, để job dọn file không bao giờ giữ chỗ của job nhắc nợ.
+- **Log gọn và đủ dùng**: chỉ log INFO khi bắt đầu và kết thúc lượt kèm số lượng, log ERROR kèm stack trace khi một hoá đơn gửi lỗi (ghi theo invoice id, không ghi email và số tiền).
+
+### Test cần thêm trước khi approve
+
+- **Test hai pod tranh nhau gửi**: dựng hai instance job dùng chung PostgreSQL, cho mail sender giả lập chậm (mỗi email 200 ms, cả lượt khoảng 20 giây), kích hoạt đồng thời; assert chỉ một instance thực sự gửi và mỗi hoá đơn có đúng một bản ghi nhắc.
+- **Test restart giữa lượt**: cho job chạy được nửa cửa sổ (ví dụ môi trường giả lập ném lỗi ở hoá đơn thứ 30), khởi động lại instance mới từ mốc checkpoint cũ; assert các hoá đơn còn lại trong cửa sổ vẫn được nhắc và không hoá đơn nào bị mất.
+- **Test lỗi từng email**: cấu hình một hoá đơn có hộp thư không tồn tại ở giữa batch; assert các hoá đơn trước và sau vẫn được nhắc, hoá đơn lỗi có trạng thái FAILED để thử lại, và mốc quét vẫn tiến sau khi lượt kết thúc.
+- **Test email đi rồi mà lưu dữ liệu lỗi**: ép bước cập nhật trạng thái SENT ném lỗi sau khi email đã gửi; assert lượt chạy lại không gửi email thứ hai cho cùng hoá đơn nhờ bản ghi ý định unique.
+- **Test hoá đơn đã kết thúc**: một hoá đơn chuyển PAID và một hoá đơn CANCELLED nằm trong cửa sổ quét; assert cả hai đều không nhận email nhắc, còn hoá đơn UNPAID quá hạn vẫn nhận.
+- **Test job khác giữ scheduler**: cho OldFileCleanupJob giả lập chạy 90 phút (rút ngắn trong test), assert lượt nhắc nợ vẫn được bắn đúng nhịp 5 phút nhờ scheduler pool riêng.
+- **Test nhà cung cấp treo**: mail sender giả lập treo 60 giây cho một email; assert timeout ở mức giây cắt đứt, hoá đơn đó chuyển FAILED và lượt chạy hoàn thành phần còn lại.
+
+### Cách viết comment review
+
+- Blocker: "Phần việc bị ShedLock ôm ở đây là lời gọi @Async trả về ngay lập tức, còn việc gửi thật chạy nền 7–12 phút trong khi khoá tối đa chỉ PT2M: pod khác sẽ giành khoá và gửi trùng. Bỏ @Async khỏi method này, đặt lockAtMostFor lớn hơn thời gian chạy như bản sửa."
+- Blocker: "lastProcessedEnd nằm trong RAM từng pod và được đẩy lên ở dòng 18 trước khi gửi: một lỗi giữa vòng lặp là mất cả cửa sổ vì câu truy vấn lượt sau bắt đầu từ mốc mới. Lưu mốc này xuống PostgreSQL, chỉ tiến lên sau khi gửi xong toàn bộ cửa sổ."
+- Blocker: "Email gửi trong transaction thì không rollback được: DB quay lại remindedAt nhưng thư đã tới hộp khách. Ghi bản ghi ý định và commit trước, gửi email ngoài transaction, cập nhật SENT sau như bản sửa."
+- Major: "catch nằm ngoài vòng lặp khiến một hộp thư hỏng giết cả lượt và các hoá đơn phía sau. Cách ly lỗi theo từng hoá đơn, ghi FAILED và đi tiếp."
+- Khen phần làm tốt (ý tưởng dùng ShedLock đúng hướng, có Clock với ZoneId tường minh, đánh dấu remindedAt để không nhắc lại) và đề nghị pair về ranh giới giữa phần việc đồng bộ trong khoá và phần việc bất đồng bộ phía sau trước khi sửa tiếp.
+
+> Senior tip: Mọi job có tác dụng phụ ra bên ngoài (email, SMS, gọi API đối tác) mình đều thiết kế theo nguyên tắc không thể gửi đúng một lần: ghi ý định vào PostgreSQL và commit trước, làm việc bên ngoài transaction, rồi cập nhật kết quả; sự cố giữa chừng thì chấp nhận gửi lại nhưng chặn trùng bằng khoá duy nhất của ý định. Thêm hai thói quen: mốc quét của job là dữ liệu bền vững, tiến lên sau cùng chứ không bao giờ là biến RAM được đẩy lên đầu lượt; và khoá phân tán chỉ đáng giá khi nó ôm trọn phần việc đồng bộ — hễ thấy @Async xuất hiện cùng một method với @SchedulerLock là mình dừng lại hỏi ngay phần việc thật đang chạy ở đâu, trên luồng của ai.`,
+  rubric: [
+    'Chỉ ra @Async khiến ShedLock chỉ ôm lời gọi trả về tức thì và lockAtMostFor PT2M hết hạn giữa lượt 7–12 phút nên các pod gửi nhắc trùng nhau, đề xuất bỏ @Async khỏi method bị khoá và đặt thời hạn khoá lớn hơn thời gian chạy',
+    'Chỉ ra mốc quét lastProcessedEnd nằm trong bộ nhớ từng pod và được đẩy lên trước khi gửi nên lỗi giữa lượt hoặc restart làm mất vĩnh viễn cửa sổ hoá đơn, đề xuất lưu checkpoint trong PostgreSQL và chỉ tiến mốc sau khi xử lý xong',
+    'Chỉ ra gửi email trong transaction không rollback được phía email khi dữ liệu quay lại khiến lượt sau gửi trùng, đề xuất ghi bản ghi ý định commit trước rồi gửi ngoài transaction và cập nhật trạng thái sau',
+    'Chỉ ra catch ngoài vòng lặp khiến một email lỗi kéo sập cả lượt và mất các hoá đơn phía sau, đề xuất cách ly lỗi theo từng hoá đơn và ghi trạng thái FAILED',
+    'Chỉ ra truy vấn không lọc trạng thái hoá đơn nên nhắc cả người đã trả tiền hoặc hoá đơn đã huỷ, đề xuất chỉ quét hoá đơn còn nợ trong cửa sổ nửa mở',
+    'Chỉ ra chưa đặt timeout cho nhà cung cấp email và scheduler pool dùng chung 1 luồng bị job dọn file 90 phút giữ chỗ, đề xuất đặt timeout và tách scheduler pool riêng cho job nhắc nợ',
+    'Đề xuất test: hai pod tranh gửi với mail chậm chỉ gửi một lần, restart giữa lượt không mất cửa sổ, một email lỗi không kéo theo cả batch, lỗi sau khi gửi không bị gửi lại',
+  ],
+  tags: ['code-review', 'scheduled', 'async', 'shedlock', 'checkpoint', 'watermark', 'transaction', 'email', 'dual-write', 'timeout', 'scheduler-pool', 'exception-handling', 'pull-request'],
+},
 );
+
 
 
 

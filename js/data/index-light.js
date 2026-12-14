@@ -4501,6 +4501,8 @@ window.DATA_INDEX = {
     ["lab-review-007","review","PR \"API dat ve flash sale gioi han 1.000 ve\"","lead"],
     ["lab-review-008","review","PR \"Thêm cache Redis cho trang chi tiết sản phẩm\"","senior"],
     ["lab-review-009","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
+    ["lab-review-010","review","PR \"Thêm cache Redis cho phí vận chuyển theo hạng khách hàng\"","senior"],
+    ["lab-review-011","review","PR \"Job nhắc nợ hoá đơn quá hạn bằng @Scheduled + @Async\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
