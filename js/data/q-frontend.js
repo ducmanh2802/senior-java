@@ -3831,4 +3831,7 @@ Tôi validate client ba tầng: format/bắt buộc on blur, cross-field, async 
   tags: ['frontend', 'form', 'validation', 'bean-validation', 'race-condition'],
   follow: ['@AssertTrue kiểm tra chéo field', 'AbortController hủy request cũ', 'idempotency key cho submit'],
 },
+{ id: 'frontend-047', topic: 'frontend', level: 'senior', q: 'Quản lý state Vue: Pinia vs props/emit?', a: `**Tóm tắt:** Props/emit cho component gần; Pinia cho state chia sẻ. Senior tip: Server state dùng query cache.`, tags: ['vue'], follow: ['Pinia', 'provide/inject'] },
+{ id: 'frontend-048', topic: 'frontend', level: 'senior', q: 'Tối ưu bảng 10.000 dòng?', a: `**Tóm tắt:** Virtual scroll + server pagination. Senior tip: Đo lường hiệu năng.`, tags: ['vue','perf'], follow: ['virtual scroll'] },
+{ id: 'frontend-049', topic: 'frontend', level: 'lead', q: 'Form validate client/server?', a: `**Tóm tắt:** Client đảm nhận trải nghiệm người dùng, server quyết định thẩm quyền. Senior tip: Server là nguồn sự thật (contract).`, tags: ['form'], follow: ['Bean Validation'] },
 );
