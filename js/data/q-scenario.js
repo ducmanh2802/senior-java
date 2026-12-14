@@ -13152,22 +13152,24 @@ Service Java 17, 8 pod, deploy 10:00 thêm validation mã giảm giá (coupon co
   topic: 'scenario',
   level: 'lead',
   q: 'Consumer Kafka nhận webhook đối tác, xử lý theo batch 100 record và chỉ commit offset sau cả batch; một rebalance giữa batch làm cùng một webhook bị xử lý 3 lần. Vì sao, và bạn thiết kế exactly-once cho webhook inbound thế nào?',
-  a: `**Tóm tắt:** Webhook trùng do **Kafka consumer rebalance + batch processing + offset commit sau batch** — khi rebalance, partition bị revoke, consumer mới nhận partition và đọc từ offset cũ (chưa commit), reprocess record đã xử lý. Giải pháp exactly-once: **transactional outbox (inbound) + idempotent consumer + per-record offset commit (hoặc EOS exactly_once_v2)**. Kết hợp: consumer đọc record → kiểm tra dedup key trong DB (INSERT ON CONFLICT) → nếu mới thì ghi outbox + business logic trong **cùng một transaction DB** → commit offset **từng record** (hoặc dùng Kafka Transactions EOS).
+  a: `**Tóm tắt:** Webhook trùng do **Kafka consumer rebalance + batch processing + offset commit sau batch** — khi rebalance, partition bị revoke, consumer mới nhận partition và đọc từ offset cũ (chưa commit), reprocess record đã xử lý. Nguyên nhân rebalance phổ biến nhất là **xử lý batch quá lâu vượt {{max.poll.interval.ms}}** (mặc định 5 phút), không phải heartbeat timeout ({{session.timeout.ms}} mặc định 45 giây từ Kafka 3.0). Giải pháp exactly-once: **idempotent consumer (bắt buộc) + per-record offset commit + Kafka EOS cho ghi topic nội bộ**. Lưu ý: **Kafka EOS (transactional producer + read_committed) chỉ bao phủ read-process-write TRONG Kafka, KHÔNG bao phủ ghi DB**; ghi DB cần idempotent consumer / bảng dedup.
 ### Vì sao rebalance + batch + commit sau batch = trùng
 - Consumer config: {{max.poll.records=100}}, {{enable.auto.commit=false}}, commit offset thủ công **sau khi xử lý xong 100 record**.
-- Instance 1 đang xử lý record 1–100, vừa xong 70 record, chưa commit offset.
-- Instance 1 mất mạng 5 giây → heartbeat timeout → **rebalance** (CooperativeStickyAssignor revoke partition).
+- Instance 1 đang xử lý record 1–100, logic nghiệp vụ phức tạp / chậm (gọi HTTP, DB lock) làm vượt {{max.poll.interval.ms=300000}} (5 phút mặc định).
+- Consumer group coordinator coi instance 1 đã dead → **rebalance** (CooperativeStickyAssignor revoke partition).
 - Instance 2 nhận partition, {{position()}} trả về offset cũ (vẫn là offset trước batch 1–100 vì instance 1 chưa commit).
 - Instance 2 đọc lại record 1–100 → xử lý lại → webhook trùng.
 - Đây **không** phải bug Kafka, là **thiết kế consumer không an toàn cho exactly-once**.
 ### Thuật ngữ
-- **CooperativeStickyAssignor**: assignor Kafka 2.4+ giảm thiểu revoke bằng protocol hợp tác, nhưng vẫn revoke khi instance chết/timeout.
+- **CooperativeStickyAssignor**: assignor Kafka 2.4+ giảm thiểu revoke bằng protocol hợp tác, nhưng vẫn revoke khi instance chết/timeout hoặc vượt max.poll.interval.ms.
 - **Rebalance**: phân bổ partition lại giữa các instance trong consumer group.
 - **Offset commit**: lưu vị trí đã đọc. {{auto.commit}} nguy hiểm (commit trước khi xử lý xong). Thủ công commit sau batch có khe hở rebalance.
+- **max.poll.interval.ms**: thời gian tối đa giữa hai lần poll(); vượt ngưỡng này → consumer bị coi là treo và trigger rebalance. Mặc định 5 phút (300000ms).
+- **session.timeout.ms**: thời gian hết hạn heartbeat; mặc định 45 giây từ Kafka 3.0 (KIP-735). Mất mạng 5 giây KHÔNG gây rebalance.
 - **Transactional outbox (inbound)**: ghi dedup key + event payload vào DB trong **cùng transaction** với logic nghiệp vụ.
-- **EOS (Exactly-Once Semantics) Kafka**: {{isolation.level=read_committed}} + producer {{transactional.id}} + {{sendOffsetsToTransaction}} — atomic write + offset commit.
+- **EOS (Exactly-Once Semantics) Kafka**: {{isolation.level=read_committed}} + producer {{transactional.id}} + {{sendOffsetsToTransaction}} — atomic **ghi topic Kafka + commit offset**. **Không bao phủ ghi DB**.
 ### Giải pháp exactly-once inbound webhook (3 lớp bảo vệ)
-#### Lớp 1: Idempotent consumer (bắt buộc, đơn giản nhất)
+#### Lớp 1: Idempotent consumer (bắt buộc, đơn giản nhất) — **bao phủ cả ghi DB**
 Mỗi webhook có **business key ổn định** (ví dụ {{partner_order_id + event_type}}). Consumer:
 ~~~java
 @Transactional
@@ -13186,7 +13188,8 @@ public void process(ConsumerRecord<String, WebhookEvent> record) {
 ~~~
 - {{dedupRepo.insertIfAbsent}} = {{INSERT INTO webhook_seen(key) VALUES (?) ON CONFLICT DO NOTHING}} trả về rows affected.
 - **Quan trọng**: logic nghiệp vụ + ghi dedup phải trong **CÙNG MỘT TRANSACTION DB** (spring {{@Transactional}}). Nếu tách thì dual-write: ghi dedup xong crash → reprocess → trùng.
-#### Lớp 2: Per-record offset commit (giảm độ trùng, không loại bỏ hẳn)
+- **Đây là lớp duy nhất bảo vệ ghi DB**; Kafka EOS không thể thay thế được.
+#### Lớp 2: Per-record offset commit (giảm cửa sổ reprocess, không loại bỏ hẳn)
 Thay vì commit sau batch 100, commit **từng record** sau khi transaction DB commit thành công:
 ~~~java
 @KafkaListener(topics = "partner-webhook", groupId = "webhook-consumer")
@@ -13198,8 +13201,8 @@ public void listen(ConsumerRecord<String, WebhookEvent> record, Acknowledgment a
 - Spring Kafka {{Acknowledgment.acknowledge()}} commit offset **chỉ record hiện tại** (đặt {{ContainerProperties.AckMode.RECORD}} cho container factory).
 - Nếu crash giữa record 70 và 71: record 1–70 đã commit offset, record 71+ sẽ reprocess. Lớp 1 (dedup) sẽ chặn record 1–70.
 - Trade-off: commit từng record chậm hơn (network round-trip), nhưng an toàn hơn. Với 10k msg/s, overhead ~1-2ms/record — chấp nhận được cho webhook.
-#### Lớp 3: Kafka Exactly-Once Semantics (EOS) — chuẩn chính thức
-Dùng Kafka Transactions để **atomic ghi outbox (hoặc topic nội bộ) + commit offset**:
+#### Lớp 3: Kafka Exactly-Once Semantics (EOS) — **chỉ cho ghi topic Kafka nội bộ**
+Dùng Kafka Transactions để **atomic ghi topic outbox nội bộ + commit offset**:
 ~~~java
 @Bean
 public KafkaTransactionManager<String, Object> ktm(ProducerFactory<String, Object> pf) {
@@ -13221,25 +13224,27 @@ public void processTx(ConsumerRecord<String, WebhookEvent> record) {
 ~~~
 - Cần: {{producerFactory.transactionIdPrefix}}, {{kafkaTemplate.executeInTransaction}} hoặc {{@Transactional}} với {{KafkaTransactionManager}}.
 - Kafka đảm bảo: **hoặc cả ghi topic + commit offset thành công, hoặc cả hai rollback**. Không có trạng thái trung gian.
+- **Chỉ áp dụng cho ghi topic Kafka**; ghi DB vẫn cần Lớp 1 (dedup DB).
 - Consumer config: {{isolation.level=read_committed}} để chỉ đọc message đã commit transaction.
 ### So sánh ba cách
-| Cách | Exactly-once? | Độ phức tạp | Throughput | Khi dùng |
-|---|---|---|---|---|
-| Idempotent consumer (dedup DB) | **Có** (logic level) | Thấp | Cao | **Mặc định cho mọi webhook** |
-| Per-record offset commit | Giảm trùng, không 100% | Thấp | Trung bình | Kết hợp với lớp 1 |
-| Kafka EOS (Transactions) | **Có** (broker level) | Cao | Giảm 10-20% | Cần exactly-once mạnh, không tin DB dedup |
+| Cách | Bao phủ | Exactly-once? | Độ phức tạp | Throughput | Khi dùng |
+|---|---|---|---|---|---|
+| Idempotent consumer (dedup DB) | DB + logic | **Có** (logic level) | Thấp | Cao | **Mặc định cho mọi webhook** |
+| Per-record offset commit | Giảm cửa sổ reprocess | Không 100% | Thấp | Trung bình | Kết hợp với lớp 1 |
+| Kafka EOS (Transactions) | Chỉ ghi topic Kafka | **Có** (broker level) | Cao | Giảm 10-20% | Cần exactly-once mạnh cho topic nội bộ |
 
-**Khuyên dùng**: Lớp 1 (idempotent consumer) **luôn luôn có**. Lớp 2 (per-record commit) thêm vào nếu throughput cho phép. Lớp 3 (EOS) chỉ khi business yêu cầu chính thức exactly-once và sẵn sàng chịu complexity.
+**Khuyên dùng**: Lớp 1 (idempotent consumer) **luôn luôn có — đây là lớp duy nhất bảo vệ ghi DB**. Lớp 2 (per-record commit) thêm vào nếu throughput cho phép. Lớp 3 (EOS) chỉ khi cần exactly-once cho ghi topic Kafka nội bộ và sẵn sàng chịu complexity.
 ### Pitfall production
 - **Dedup key không ổn định**: dùng {{event_id}} do partner sinh → partner retry sinh UUID mới → dedup thất bại. Phải dùng **business key** ({{partner_order_id#event_type}}).
 - **Dedup table phình**: không dọn dẹp → bảng to, insert chậm. Job dọn record cũ hơn {{max(partner_retry_window) + buffer}} (ví dụ 7 ngày).
-- **Transactional outbox quên flush**: Spring {{@Transactional}} commit sau method return. Nếu crash giữa method return và DB commit thực tế (hiếm), có thể dual-write. Dùng {{TransactionSynchronizationManager}} callback hoặc Kafka EOS.
+- **Transactional outbox quên flush**: Spring {{@Transactional}} commit sau method return. Nếu crash giữa method return và DB commit thực tế (hiếm), có thể dual-write. Dùng {{TransactionSynchronizationManager}} callback hoặc Kafka EOS cho phần ghi topic.
 - **EOS {{transactional.id}} trùng**: mỗi instance consumer phải có {{transactional.id}} duy nhất. Dùng prefix + instance ID.
-- **Rebalance storm**: {{max.poll.interval.ms}} quá nhỏ → rebalance liên tục. Đặt {{max.poll.interval.ms = 300000}} (5 phút) cho xử lý batch chậm.
+- **Rebalance storm**: {{max.poll.interval.ms}} quá nhỏ → rebalance liên tục. Đặt {{max.poll.interval.ms = 300000}} (5 phút) cho xử lý batch chậm; tránh gọi HTTP/DLQ bên trong listener.
+- **Nhầm lẫn EOS bao phủ DB**: EOS **không** thay thế được dedup DB. Ghi DB luôn cần idempotent consumer.
 ### Ví dụ đời thực
-Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Deploy mới thêm batch processing 100 record + commit offset sau batch. 14:00 instance 1 GC pause 8 giây (> {{session.timeout.ms=6s}}) → rebalance → instance 2 reprocess batch 1–100. Đối tác báo 120 webhook trùng (1.2% traffic). Sửa: (1) thêm bảng {{webhook_seen}} PK {{business_key}}, consumer {{@Transactional}} insert dedup + logic cùng transaction; (2) đổi sang per-record offset commit ({{Acknowledgment.acknowledge()}} trong {{@KafkaListener}}); (3) config {{max.poll.interval.ms=300000}}, {{max.poll.records=50}}. Test chaos: kill -9 consumer giữa batch → reprocess bị chặn bởi dedup, 0 trùng. Deploy fix: 0 trùng trong 2 tuần, throughput 8k msg/s (giảm 5% do per-record commit, chấp nhận).
+Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Deploy mới thêm batch processing 100 record + commit offset sau batch, logic nghiệp vụ gọi HTTP chậm 30s/record. 14:00 instance 1 xử lý batch 1–100, vượt {{max.poll.interval.ms=300000}} (5 phút) → rebalance → instance 2 reprocess batch 1–100. Đối tác báo 120 webhook trùng (1.2% traffic). Sửa: (1) thêm bảng {{webhook_seen}} PK {{business_key}}, consumer {{@Transactional}} insert dedup + logic cùng transaction; (2) đổi sang per-record offset commit ({{Acknowledgment.acknowledge()}} trong {{@KafkaListener}}); (3) config {{max.poll.interval.ms=300000}}, {{max.poll.records=50}}, tách gọi HTTP ra worker riêng. Test chaos: kill -9 consumer giữa batch → reprocess bị chặn bởi dedup, 0 trùng. Deploy fix: 0 trùng trong 2 tuần, throughput 8k msg/s (giảm 5% do per-record commit, chấp nhận).
 ### Trả lời mẫu khi phỏng vấn
-"Webhook trùng 3 lần do Kafka consumer rebalance xảy ra giữa lúc đang xử lý batch 100 record mà chưa commit offset. Instance chết, partition chuyển sang instance khác, instance mới đọc lại từ offset cũ và xử lý lại. Tôi giải quyết bằng ba lớp: (1) **Idempotent consumer bắt buộc** — mỗi webhook có business key ổn định ({{partner_order_id#event_type}}), consumer dùng {{INSERT ON CONFLICT DO NOTHING}} trong cùng transaction DB với logic nghiệp vụ, trùng thì bỏ qua. (2) **Per-record offset commit** — commit offset từng record sau khi transaction DB xong, giảm cửa sổ reprocess. (3) **Kafka EOS** (nếu cần chính thức) — dùng Kafka Transactions atomic ghi topic nội bộ + commit offset. Lớp 1 là quan trọng nhất, luôn luôn có; lớp 2, 3 thêm vào tùy yêu cầu. Dedup key phải là business key, không dùng event_id do partner sinh. Table dedup có job dọn dẹp theo window retry của partner."
+"Webhook trùng 3 lần do Kafka consumer rebalance xảy ra giữa lúc đang xử lý batch 100 record mà chưa commit offset. Nguyên nhân rebalance phổ biến nhất là xử lý quá lâu vượt **max.poll.interval.ms** (mặc định 5 phút), không phải mất mạng gây heartbeat timeout (session.timeout.ms mặc định 45 giây từ Kafka 3.0). Instance bị coi là treo, partition chuyển sang instance khác, instance mới đọc lại từ offset cũ. Tôi giải quyết bằng ba lớp: (1) **Idempotent consumer bắt buộc** — mỗi webhook có business key ổn định ({{partner_order_id#event_type}}), consumer dùng {{INSERT ON CONFLICT DO NOTHING}} trong cùng transaction DB với logic nghiệp vụ, trùng thì bỏ qua. **Đây là lớp duy nhất bảo vệ ghi DB**. (2) **Per-record offset commit** — commit offset từng record sau khi transaction DB xong, giảm cửa sổ reprocess. (3) **Kafka EOS** (nếu cần) — dùng Kafka Transactions atomic ghi topic nội bộ + commit offset. **Lưu ý quan trọng: Kafka EOS chỉ bao phủ read-process-write TRONG Kafka, KHÔNG bao phủ ghi DB**. Lớp 1 là quan trọng nhất, luôn luôn có; lớp 2, 3 thêm vào tùy yêu cầu. Dedup key phải là business key, không dùng event_id do partner sinh. Table dedup có job dọn dẹp theo window retry của partner."
 ### Cơ chế từng bước: idempotent consumer + per-record commit
 1. Consumer {{@KafkaListener}} nhận {{ConsumerRecord}} + {{Acknowledgment ack}}.
 2. Gọi {{process(record)}} annotated {{@Transactional}}:
@@ -13251,13 +13256,13 @@ Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Depl
 4. Nếu crash giữa record N và N+1: record 1..N đã commit offset, N+1 sẽ reprocess → lớp 1 chặn.
 5. Dedup table: job dọn record {{created_at < now() - 7 days}} (partner retry window 3 ngày + buffer).
 
-> Senior tip: **Idempotent consumer là "vắc-xin" cho mọi webhook/Kafka consumer**. Không tin vào offset commit, không tin vào partner không retry, không tin vào không rebalance. Luôn có dedup table với business key ổn định, logic + dedup cùng transaction. Per-record commit và EOS là "bộ giáp" thêm, không thay thế vắc-xin. Và nhớ: business key phải do **nghiệp vụ định nghĩa**, không do partner sinh.`,
+> Senior tip: **Idempotent consumer là "vắc-xin" cho mọi webhook/Kafka consumer**. Không tin vào offset commit, không tin vào partner không retry, không tin vào không rebalance. Luôn có dedup table với business key ổn định, logic + dedup cùng transaction. **Kafka EOS là "bộ giáp" cho ghi topic nội bộ, không thay thế được vắc-xin cho DB**. Và nhớ: business key phải do **nghiệp vụ định nghĩa**, không do partner sinh.`,
   follow: [
     'Kafka EOS ({{sendOffsetsToTransaction}}) khác per-record {{ack.acknowledge()}} ở đâu về độ an toàn và performance?',
     'Nếu business key trùng cho hai sự kiện khác nhau (ví dụ cùng order_id, event_type nhưng payload khác), bạn xử lý dedup thế nào?',
     'Consumer crash sau khi DB commit nhưng trước khi {{ack.acknowledge()}} — record sẽ reprocess, lớp 1 chặn. Nhưng nếu crash **trước** DB commit mà sau khi đã ghi outbox nội bộ (topic khác) thì sao?'
   ],
-  tags: ['kafka', 'exactly-once', 'webhook', 'rebalance', 'idempotent', 'transactional-outbox', 'CooperativeStickyAssignor', 'EOS']
+  tags: ['kafka', 'exactly-once', 'webhook', 'rebalance', 'idempotent', 'transactional-outbox', 'CooperativeStickyAssignor', 'EOS', 'max.poll.interval.ms']
 },
 {
   id: 'scenario-207',
