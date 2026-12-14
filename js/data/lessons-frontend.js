@@ -835,6 +835,17 @@ Ví dụ sai (không làm): secret rò rỉ ra client.
 ### Middleware chặn route
 Next.js middleware (middleware.ts ở gốc hoặc trong src) chạy trước mỗi request, có thể rewrite, redirect, hoặc chặn. Dùng để bảo vệ route yêu cầu đăng nhập:
 
+~~~flow
+title: Middleware bảo vệ route
+dir: TB
+req((Request)) -> mw{Cần đăng nhập?}
+mw -> sess{Có session?}: cần đăng nhập
+sess -> next[NextResponse.next()]: có
+sess -> redir[Redirect /login]: không
+mw -> next: không cần
+~~~
+Middleware chỉ kiểm tra đăng nhập; phân quyền chi tiết nên làm ở server.
+
 ~~~tsx
 // middleware.ts
 import { NextResponse } from 'next/server';
@@ -955,6 +966,19 @@ Lỗi hay gặp: kiểm tra contains("Bearer") thay vì startsWith("Bearer ") (s
 Vercel là nền tảng triển khai frontend (static + serverless) phù hợp với Next.js. Kết nối repo GitHub, Vercel tự build và triển khai. Mỗi push lên nhánh tạo một preview deployment (URL tạm thời, ví dụ club-payouts-git-xyz.vercel.app), dùng để đánh thử trước khi gộp sang production.
 
 Luật déploi: production chỉ cập nhật khi pull request được gộp vào nhánh production (thường là main). Preview cho phép kiểm thử thực tế trên môi trường gần production mà không ảnh hưởng người dùng thật.
+
+~~~flow
+title: Quy trình deploy an toàn
+dir: TB
+dev((Dev)) -> branch[Tạo nhánh/PR]
+branch -> push[Push lên GitHub]
+push -> preview[Vercel Preview deployment]
+preview -> test[Kiểm thử trên preview]
+test -> review[Review code]
+review -> merge[Gộp vào main]
+merge -> prod[Production deployment]
+~~~
+Chỉ promote sang production sau khi preview chạy ổn.
 
 So với Java: preview giống triển khai lên staging để QA, production giống deploy lên môi trường thật sau khi test xong.
 
