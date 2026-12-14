@@ -28,3 +28,6 @@ Việc của bạn: là người duyệt, quyết định từng dòng đề xu�
 - Xong: đổi dòng `Status:` đầu file thành `Status: DONE`, Notes ghi số dòng approve / fix / reject.
 
 ## Notes
+- Verdict `logs/readability/out/lesson-11.verdict.json`: 2 approve (lesson-spring-018, lesson-spring-019), 6 fix (002 đảo thứ tự nhánh this/proxy, 003 đổi nút hỏi thành hình thoi, 004 tách nhánh cuối theo scope, 005 ghi rõ ProblemDetail chỉ khi bật problemdetails, 007 làm rõ strict là kiểm tra tự viết của bài tập + nhãn có/không khớp nút, 013 bỏ giả định miss luôn truy vấn DB), 0 reject.
+- `node scripts/readability/check.js logs/readability/out/lesson-11.verdict.json` → OK — 8 dòng hợp lệ.
+- Thử áp `--target head` → lessons-spring.js: applied 8, already 0, failed []; `node --check` file áp thử OK; `node scripts/validate.js` → OK (chỉ cảnh báo cũ không liên quan).
