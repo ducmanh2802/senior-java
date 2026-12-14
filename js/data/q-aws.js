@@ -9505,5 +9505,200 @@ Một cổng thanh toán đặt RTO 10 phút và RPO dưới 5 giây trong hồ 
     'Pilot light rẻ hơn warm standby bao nhiêu, và đánh đổi RTO ra sao?'
   ],
   tags: ['multi-region', 'active-passive', 'RPO', 'RTO', 'failover drill', 'warm standby', 'KMS', 'Secrets Manager', 'lead']
+},
+{
+  id: 'aws-133',
+  topic: 'aws',
+  level: 'senior',
+  q: 'API thanh toán ngân hàng chạy sau ALB cần bảo vệ trước DDoS, bot quét lỗ hổng, SQL injection và brute-force đăng nhập. Bạn thiết kế AWS WAF v2 và AWS Shield thế nào, quy tắc nào ưu tiên, và chi phí tăng bao nhiêu?',
+  a: `**Tóm tắt:** Đặt AWS WAF v2 làm lớp bảo vệ đầu tiên trước ALB (hoặc CloudFront/API Gateway) cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn số request/IP mỗi phút cho endpoint đăng nhập và thanh toán (chặn brute-force), AWS Managed Rules Core Rule Set chặn SQL injection/XSS, AWS Bot Control quản lý bot (chặn scraper, cho phép good bot như uptime monitor), và custom rule chặn User-Agent/IP lạ. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4 cơ bản; Shield Advanced trả phí bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team và giảm phí WAF, giá 3.000 USD/tháng cho mỗi tổ chức (không tính theo resource), chỉ bật cho API ngân hàng quan trọng. WAF là lớp bảo vệ đầu tiên, không thay thế kiểm tra bảo mật trong ứng dụng.
+
+### Thuật ngữ
+- Web ACL: tập hợp quy tắc WAF gắn vào ALB/CloudFront/API Gateway, đánh giá theo thứ tự ưu tiên.
+- Rate-based rule: giới hạn số request từ một IP trong một khoảng thời gian, chặn brute-force và quét lỗ hổng.
+- AWS Managed Rules (Core Rule Set): quy tắc có sẵn của AWS chặn SQL injection, cross-site scripting, lỗ hổng phổ biến OWASP Top 10.
+- AWS Bot Control: quản lý bot, chặn scraper và bot xấu, cho phép good bot qua token.
+- AWS Shield Standard: miễn phí, bảo vệ DDoS lớp 3/4 (SYN flood, UDP reflection) cho mọi tài khoản AWS.
+- AWS Shield Advanced: trả phí 3.000 USD/tháng/tổ chức, bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team, giảm phí WAF cho resource được bảo vệ.
+- CAPTCHA/challenge: WAF yêu cầu người dùng xác minh trước khi vào trang, chặn bot tự động.
+- Sampled request: WAF lưu mẫu request bị chặn để điều tra tại sao bị chặn.
+
+### Cơ chế bảo vệ từng bước
+1. Bot quét lỗ hổng: gửi hàng loạt request tới /api/login với các đường dẫn khác nhau. Rate-based rule chặn IP quá ngưỡng, AWS Managed Rules chặn payload SQL injection.
+2. Brute-force đăng nhập: rate-based rule giới hạn 5-10 request/IP/phút cho endpoint đăng nhập, vượt ngưỡng thì CAPTCHA hoặc Block.
+3. DDoS lớp 7: hàng triệu request HTTP đến ALB, WAF với rate-based rule + Shield Advanced chặn tại edge, traffic sạch mới về ALB.
+4. SQL injection: Managed Rule Core Rule Set nhận diện mẫu UNION SELECT, DROP TABLE trong body/query string và trả 403.
+
+### Bảng trade-off
+| Phương án | Chi phí | Bảo vệ | Khi dùng |
+|---|---|---|---|
+| Shield Standard | Miễn phí | DDoS lớp 3/4 cơ bản | Mọi tài nguyên AWS |
+| Shield Advanced | 3.000 USD/tháng/tổ chức + phí data transfer | DDoS lớp 7, DRT, giảm phí WAF | API ngân hàng quan trọng, rủi ro DDoS cao |
+| WAF rate-based | ~1 USD/triệu request (web ACL + rule) | Chặn brute-force, quét | Endpoint đăng nhập, thanh toán |
+| AWS Managed Rules | Miễn phí (Core Rule Set) hoặc phí/tháng/web ACL | Chặn SQLi/XSS/OWASP | API công khai |
+| AWS Bot Control | Phí bổ sung (targeted/targeted-with-challenge) | Quản lý bot, chặn scraper | Trang web công khai, API có bot |
+
+### Ví dụ đời thực
+Một app thanh toán ngân hàng sau ALB bị brute-force đăng nhập vào endpoint OTP: hơn 100 request/IP/giây từ một dải IP. Đội đặt rate-based rule WAF giới hạn 10 request/IP/phút cho /api/otp, vượt ngưỡng trả 429 và bắt buộc CAPTCHA. Kết quả: lưu lượng brute-force giảm 99%, ALB không còn quá tải, và team có sampled request để tra cứu IP tấn công. Đồng thời bật Shield Advanced cho tổ chức vì đây là API thanh toán quan trọng, chi phí 3.000 USD/tháng/tổ chức nhưng được bảo vệ DDoS lớp 7 và hỗ trợ DRT khi tấn công lớn.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi đặt AWS WAF v2 trước ALB làm lớp bảo vệ đầu tiên cho API ngân hàng. Ưu tiên quy tắc theo mức rủi ro: rate-based rule giới hạn request/IP cho endpoint đăng nhập và thanh toán để chặn brute-force và quét lỗ hổng, AWS Managed Rules Core Rule Set chặn SQL injection/XSS, AWS Bot Control quản lý bot, và custom rule chặn User-Agent/IP lạ. WAF trả về Block, CAPTCHA hoặc Count (chỉ đếm không chặn) để tôi theo dõi trước khi chặn chính thức. AWS Shield Standard miễn phí bảo vệ DDoS lớp 3/4; Shield Advanced trả phí 3.000 USD/tháng/tổ chức, bảo vệ DDoS lớp 7, hỗ trợ DDoS Response Team và giảm phí WAF, tôi chỉ bật cho API ngân hàng quan trọng. Tôi luôn bật logging WAF gửi Kinesis Firehose/S3 và CloudWatch metric để xem quy tắc nào chặn nhiều, điều chỉnh ngưỡng rate-based sao cho không chặn khách thật. Kinh nghiệm: WAF không thay thế kiểm tra bảo mật trong ứng dụng, chỉ là lớp bảo vệ đầu tiên; việc quan trọng là theo dõi sampled request và không đặt rate-based quá chặt ảnh hưởng khách thật.
+> Senior tip: bắt đầu bằng mode Count cho quy tắc mới, xem sampled request trong vài ngày để xác định ngưỡng chính xác, rồi mới chuyển sang Block. Rate-based quá chặt sẽ chặn khách thật vào giờ cao điểm và gây khiếu nại "không đăng nhập được".`,
+  follow: [
+    'Rate-based rule và custom rule IP allow-list khác nhau ở điểm nào?',
+    'Tại sao nên bắt đầu bằng mode Count trước khi chuyển sang Block cho quy tắc WAF mới?',
+    'Shield Advanced bao gồm gì mà Shield Standard không có, và chi phí tăng bao nhiêu?'
+  ],
+  tags: ['WAF', 'Shield', 'DDoS', 'bot', 'SQL injection', 'brute-force', 'rate-based', 'ngân hàng']
+},
+{
+  id: 'aws-134',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Dữ liệu nhạy cảm của ngân hàng (số thẻ, CMND) cần mã hóa khi lưu vào S3/RDS. Bạn thiết kế KMS envelope encryption, Customer Master Key và multi-region key thế nào, và ứng dụng Java mã hóa/giải mã ra sao?',
+  a: `**Tóm tắt:** Không mã hóa toàn bộ dữ liệu lớn trực tiếp bằng KMS (KMS giới hạn 4 KB mỗi lần mã hóa). Dùng envelope encryption: KMS sinh một data key, bản plaintext của data key dùng để mã hóa dữ liệu lớn, bản ciphertext của data key lưu kèm dữ liệu. Customer Master Key (CMK) quản lý vòng đời data key, multi-region key replica cho DR cross-region. Ứng dụng Java dùng AWS SDK Encryption Client hoặc gọi KMS GenerateDataKey/Decrypt để lấy data key, mã hóa AES-GCM ngoài ứng dụng, không gửi dữ liệu nhạy cảm qua KMS. Key policy vs IAM phân quyền rõ ràng, rotation CMK hàng năm.
+
+### Thuật ngữ
+- CMK (Customer Master Key): khóa chính do KMS quản lý, dùng để mã hóa/giải mã data key, không dùng trực tiếp mã hóa dữ liệu lớn.
+- Data key: khóa đối xứng (AES) sinh bởi KMS, dùng mã hóa dữ liệu lớn ngoài ứng dụng.
+- Envelope encryption: mã hóa dữ liệu bằng data key, sau đó mã hóa data key bằng CMK, lưu ciphertext data key kèm dữ liệu.
+- Multi-region key: CMK có primary ở vùng này và replica ở vùng khác, dùng mã hóa dữ liệu sao chép cross-region, failover key.
+- Key policy: policy trên CMK quyết định ai có quyền dùng khóa (kms:Encrypt, kms:Decrypt).
+- IAM policy: policy trên user/role quyết định xem có được gọi KMS không.
+- Key rotation: CMK tự tạo bản key mới hàng năm, bản cũ giữ để giải mã dữ liệu cũ.
+
+### Cơ chế envelope encryption từng bước
+1. Ứng dụng gọi KMS GenerateDataKey với CMK, nhận data key plaintext và ciphertext.
+2. Ứng dụng sinh IV ngẫu nhiên (12 byte cho GCM), dùng data key plaintext + IV mã hóa dữ liệu lớn (AES-GCM), sau đó xóa data key plaintext khỏi bộ nhớ.
+3. Lưu dữ liệu đã mã hóa kèm ciphertext data key VÀ IV (vào S3 object metadata hoặc cột riêng trong RDS).
+4. Khi giải mã: gửi ciphertext data key đến KMS Decrypt, nhận data key plaintext, dùng IV đã lưu để giải mã dữ liệu.
+5. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key (4 KB) qua KMS.
+
+### Mã Java: sinh data key và mã hóa dữ liệu bằng envelope encryption (≤ 30 dòng)
+~~~java
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
+import software.amazon.awssdk.regions.Region;
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+import javax.crypto.spec.GCMParameterSpec;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Arrays;
+
+public byte[] encrypt(String plaintext, String keyId) {
+    KmsClient kms = KmsClient.builder().region(Region.AP_SOUTHEAST_1).build();
+    var dk = kms.generateDataKey(GenerateDataKeyRequest.builder()
+        .keyId(keyId).keySpec("AES_256").build());
+    byte[] dataKeyPlain = dk.plaintext().asByteArray();
+    byte[] dataKeyCipher = dk.ciphertextBlob().asByteArray();
+    byte[] iv = new byte[12];
+    new SecureRandom().nextBytes(iv); // IV ngẫu nhiên 12 byte cho GCM
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(dataKeyPlain, "AES"),
+        new GCMParameterSpec(128, iv));
+    byte[] ct = c.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+    Arrays.fill(dataKeyPlain, (byte) 0);
+    // Trả về: ciphertext + IV + dataKeyCipher (cần lưu cả ba để giải mã)
+    return concatenate(ct, iv, dataKeyCipher);
+}
+
+private byte[] concatenate(byte[]... arrays) {
+    int total = Arrays.stream(arrays).mapToInt(a -> a.length).sum();
+    byte[] result = new byte[total];
+    int offset = 0;
+    for (byte[] a : arrays) {
+        System.arraycopy(a, 0, result, offset, a.length);
+        offset += a.length;
+    }
+    return result;
+}
+~~~
+
+### Bảng trade-off
+| Phương án | Chi phí | Bảo mật | Khi dùng |
+|---|---|---|---|
+| KMS CMK + envelope encryption | Phí KMS (request + key hàng tháng) | Cao, data key riêng mỗi đối tượng | Dữ liệu nhạy cảm lớn, cần kiểm soát khóa |
+| S3 SSE-KMS (AWS-managed key) | Phí KMS request | Trung bình, AWS quản lý khóa | Dữ liệu ít nhạy cảm, không cần kiểm soát khóa |
+| KMS multi-region key | Phí replica key + data transfer | Cao, failover key cross-region | Dữ liệu sao chép region dự phòng |
+| Client-side mã hóa bằng khóa ứng dụng | Miễn phí KMS | Thấp, khóa dễ rò rỉ | Không khuyến khích |
+
+### Ví dụ đời thực
+Một app ngân hàng lưu scan CMND vào S3. Ban đầu dùng SSE-S3 (mã hóa do S3 quản lý), nhưng đội bảo mật yêu cầu kiểm soát khóa và khả năng thu hồi khóa ngay khi nghi ngờ rò rỉ. Đội chuyển sang KMS CMK + envelope encryption: ứng dụng sinh data key qua KMS, mã hóa file CMND bằng AES-GCM với IV ngẫu nhiên, lưu ciphertext data key và IV kèm file vào S3. Khi nghi ngờ rò rỉ, đội vô hiệu hóa CMK ngay, mọi file mã hóa bằng CMK đó không thể giải mã nữa. Chi phí KMS tăng vài trăm USD/tháng nhưng kiểm soát khóa hoàn toàn và đáp ứng quy định bảo mật ngân hàng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi không mã hóa dữ liệu lớn trực tiếp bằng KMS vì KMS giới hạn 4 KB mỗi lần. Thay vào đó tôi dùng envelope encryption: KMS sinh data key, bản plaintext mã hóa dữ liệu lớn (AES-GCM) ngoài ứng dụng rồi bị xóa khỏi bộ nhớ, bản ciphertext của data key lưu kèm dữ liệu vào S3 hoặc RDS. Khi giải mã, gửi ciphertext data key đến KMS Decrypt, nhận data key plaintext, giải mã dữ liệu. Dữ liệu nhạy cảm không bao giờ gửi qua KMS, chỉ data key 4 KB. Tôi dùng CMK để quản lý vòng đời data key, key policy phân quyền rõ ràng (ai được Encrypt/Decrypt), và rotation CMK hàng năm. Với dữ liệu sao chép cross-region, tôi dùng multi-region key replica để dữ liệu ở vùng dự phòng có thể giải mã bằng khóa local. Kinh nghiệm: KMS là nơi quản lý khóa, không phải nơi mã hóa dữ liệu lớn; việc quan trọng là xóa data key plaintext khỏi bộ nhớ ngay sau khi dùng và có quy trình vô hiệu hóa khóa khi nghi ngờ rò rỉ.
+> Senior tip: không bao giờ lưu data key plaintext cùng với dữ liệu đã mã hóa (ví dụ cùng một file S3) — đó là để chìa khóa cùng chiếc túi. Ciphertext data key và IV có thể lưu kèm dữ liệu, plaintext data key chỉ tồn tại trong bộ nhớ ứng dụng trong thời gian ngắn nhất có thể. IV phải ngẫu nhiên mỗi lần mã hóa, dùng IV tĩnh (như all-zero) là lỗi bảo mật nghiêm trọng với AES-GCM.`,
+  follow: [
+    'Tại sao không mã hóa toàn bộ dữ liệu lớn trực tiếp bằng KMS?',
+    'Key policy và IAM policy khác nhau thế nào trong KMS?',
+    'Multi-region key giúp gì khi failover sang vùng dự phòng?'
+  ],
+  tags: ['KMS', 'envelope encryption', 'CMK', 'data key', 'multi-region key', 'mã hóa', 'ngân hàng']
+},
+{
+  id: 'aws-135',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Chuyển tiền ngân hàng phải cập nhật hai tài khoản và ghi lịch sử nguyên tử, nhưng DynamoDB TransactWriteItems chỉ hoạt động trong một region/account. Bạn dùng AWS Step Functions thiết kế saga orchestration cho chuyển tiền như thế nào, xử lý bù đắp (compensation) khi một bước thất bại, và checkpoint ra sao?',
+  a: `**Tóm tắt:** Chuyển tiền giữa hai tài khoản là distributed transaction: trừ tiền nguồn, cộng tiền đích, ghi lịch sử. DynamoDB TransactWriteItems chỉ nguyên tử trong cùng region/account (có thể cross nhiều bảng), không đủ khi dịch vụ tách biệt hoặc cross-region. Dùng AWS Step Functions làm orchestrator: state machine gọi từng Lambda/service bước (trừ nguồn → cộng đích → ghi lịch sử), mỗi bước có retry và catch. Nếu một bước thất bại sau khi đã trừ nguồn, Step Functions chạy compensation state (hoàn tiền nguồn) để hệ thống về trạng thái nhất quán. Checkpoint tự động ở mỗi trạng thái, có thể tiếp tục sau sự cố, và idempotency key đảm bảo không xử lý hai lần.
+
+### Thuật ngữ
+- Step Functions: dịch vụ làm workflow orchestration, quản lý trạng thái và chuyển tiếp giữa các bước.
+- State machine: định nghĩa luồng các trạng thái (Pass, Task, Choice, Fail, Succeed, Wait).
+- Orchestrator: thành phần trung tâm điều phối gọi các dịch vụ và theo dõi tiến độ (Step Functions).
+- Choreography: mỗi dịch vụ biết gọi dịch vụ kế tiếp, không có orchestrator trung tâm (không dùng ở đây).
+- Saga pattern: chuỗi giao dịch cục bộ, mỗi giao dịch có compensation transaction hoãn lại nếu sau này thất bại.
+- Compensation: bước hoàn tác (ví dụ hoàn tiền nguồn) khi bước sau thất bại.
+- Checkpoint: Step Functions lưu trạng thái sau mỗi bước, có thể tiếp tục từ điểm dừng.
+- Idempotency key: mã duy nhất do client sinh, đảm bảo không xử lý hai lần nếu retry.
+
+### Cơ chế saga chuyển tiền từng bước
+1. StartExecution: client bắt đầu Step Functions với idempotency key, số tiền, tài khoản nguồn/đích.
+2. Trừ nguồn: gọi service tài khoản trừ tiền nguồn, trạng thái lưu là PENDING.
+3. Cộng đích: gọi service tài khoản cộng tiền đích.
+4. Ghi lịch sử: ghi bản ghi chuyển tiền thành COMPLETED.
+5. Nếu bước 3 thất bại: chạy compensation "hoàn tiền nguồn", đánh dấu giao dịch FAILED.
+6. Nếu bước 4 thất bại: cả hai tài khoản đã cập nhật nhưng chưa có lịch sử, chạy compensation đảo ngược cả hai (trừ đích, cộng nguồn) hoặc đánh dấu PENDING_RECONCILIATION để xử lý thủ công.
+7. Checkpoint: Step Functions lưu trạng thái sau mỗi bước, nếu lỗi transient thì retry từ bước đó.
+
+### Mã Java: bắt đầu Step Functions execution (≤ 30 dòng)
+~~~java
+import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.StartExecutionRequest;
+import software.amazon.awssdk.regions.Region;
+
+public String startTransfer(String idempotencyKey, String source, String dest, long amount) {
+    SfnClient sfn = SfnClient.builder().region(Region.AP_SOUTHEAST_1).build();
+    String input = "{\"idempotencyKey\":\"" + idempotencyKey + "\",\"source\":\"" + source
+        + "\",\"dest\":\"" + dest + "\",\"amount\":" + amount + "}";
+    var req = StartExecutionRequest.builder()
+        .stateMachineArn(System.getenv("STATE_MACHINE_ARN"))
+        .name(idempotencyKey)
+        .input(input)
+        .build();
+    return sfn.startExecution(req).executionArn();
+}
+~~~
+
+### Bảng trade-off
+| Phương án | Chi phí | Tính nhất quán | Khi dùng |
+|---|---|---|---|
+| DynamoDB TransactWriteItems | Phí DynamoDB | Nguyên tử trong 1 region/account (đa bảng) | Giao dịch trong một region/account |
+| Step Functions saga | Phí state transition | Eventual, có compensation | Giao dịch nhiều dịch vụ/region |
+| Choreography (không orchestrator) | Phí event bus | Khó theo dõi, không khuyến khích | Luồng đơn giản, ít dịch vụ |
+
+### Ví dụ đời thực
+Một ví điện tử chuyển tiền từ ví A sang ví B: trừ 100.000 VND từ A, cộng 100.000 VND vào B, ghi lịch sử. Hai tài khoản nằm service khác nhau (service tài khoản tách biệt), không dùng được TransactWriteItems. Đội dùng Step Functions saga: trạng thái trừ A → cộng B → ghi lịch sử, nếu cộng B thất bại thì chạy hoàn tiền A và đánh dấu FAILED; nếu ghi lịch sử thất bại thì chạy compensation đảo ngược cả hai. Idempotency key làm tên execution, nếu client retry do mạng, Step Functions không chạy lại execution đã có. Kết quả: không còn trường hợp trừ một bên không cộng bên kia, và mỗi bước có checkpoint nên sau sự cố có thể tiếp tục từ nơi dừng.
+
+### Trả lời mẫu khi phỏng vấn
+Chuyển tiền ngân hàng là distributed transaction: trừ tiền nguồn, cộng tiền đích, ghi lịch sử phải thành công cùng lúc hoặc cùng thất bại. DynamoDB TransactWriteItems chỉ nguyên tử trong cùng region/account (có thể cross nhiều bảng), không đủ khi hai tài khoản nằm service khác nhau hoặc cross-region. Tôi dùng AWS Step Functions làm orchestrator: state machine gọi từng bước (trừ nguồn → cộng đích → ghi lịch sử), mỗi bước có retry và catch. Nếu bước cộng đích thất bại sau khi đã trừ nguồn, Step Functions chạy compensation hoàn tiền nguồn để hệ thống về trạng thái nhất quán. Nếu ghi lịch sử thất bại, compensation phải đảo ngược cả hai. Checkpoint tự động lưu trạng thái sau mỗi bước, có thể tiếp tục từ điểm dừng sau sự cố. Idempotency key làm tên execution, tránh xử lý hai lần khi client retry. Tôi không dùng choreography vì khó theo dõi trạng thái giao dịch phân tán. Kinh nghiệm: saga phù hợp giao dịch lâu, có nhiều bước; với giao dịch ngắn trong một region/account, TransactWriteItems vẫn đơn giản hơn.
+> Senior tip: idempotency key phải được sinh ở client và truyền qua toàn bộ luồng saga, không chỉ ở bước đầu. Nếu không, bước retry sau khi failover có thể cộng tiền đích hai lần. Và compensation phải idempotent: hoàn tiền hai lần phải được detect và bỏ qua.`,
+  follow: [
+    'Tại sao không dùng DynamoDB TransactWriteItems cho chuyển tiền hai service tách biệt?',
+    'Idempotency key trong saga được truyền như thế nào để không xử lý hai lần?',
+    'Compensation step phải idempotent sao, và xử lý thế nào nếu compensation cũng thất bại?'
+  ],
+  tags: ['Step Functions', 'saga', 'orchestration', 'compensation', 'idempotency', 'chuyển tiền', 'ngân hàng']
 }
 );
