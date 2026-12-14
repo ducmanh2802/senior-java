@@ -4672,6 +4672,8 @@ window.DATA_INDEX = {
     {"id":"sd-107","title":"eKYC mở tài khoản online: chống tấn công tiêm giả mạo (camera ảo/deepfake) — kiểm chứng nguồn ảnh, liveness NFC và hàng đợi duyệt thủ công khi bị tấn công"},
     {"id":"sd-108","title":"Nền tảng form/khảo sát 1 triệu lượt/ngày — góc file đính kèm và trường nhạy cảm: presigned upload, cách ly quét virus, phân quyền theo trường, lưu có hạn"},
     {"id":"sd-109","title":"Log tập trung cho 200 service — góc dữ liệu cá nhân và bí mật lọt vào pipeline: che tại nguồn, kỷ luật schema chống nổ mapping, quyền đọc log theo vai trò, xử lý khi đã lỡ lưu"},
+    {"id":"sd-110","title":"Chấm điểm tín dụng cho khoản vay tiêu dùng: thu thập dữ liệu, chạy luật + model, giải thích kết quả, audit, phản hồi dưới 5 giây"},
+    {"id":"sd-111","title":"Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},

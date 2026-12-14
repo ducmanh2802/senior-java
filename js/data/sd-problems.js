@@ -17478,6 +17478,253 @@ Em coi pipeline log là một hệ thống xử lý dữ liệu cá nhân, khôn
     'Kỹ sư trực đêm cần đọc log toàn hệ lúc 2 giờ sáng để cứu sự cố: break-glass vận hành thế nào để vừa nhanh vừa không mở quyền toàn công ty vĩnh viễn?'
   ],
   related: ['security-047', 'security-021']
+},
+{
+  id: 'sd-110',
+  title: 'Chấm điểm tín dụng cho khoản vay tiêu dùng: thu thập dữ liệu, chạy luật + model, giải thích kết quả, audit, phản hồi dưới 5 giây',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống chấm điểm tín dụng (credit scoring) cho khoản vay tiêu dùng. Quy mô: 10 triệu hồ sơ khách hàng, 50.000 hồ sơ mới/ngày, phải trả điểm và giải thích trong dưới 5 giây cho kênh online, audit đầy đủ 7 năm, tuân thủ quy định ngân hàng. Kết hợp rules (chính sách) và model ML. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: thu thập dữ liệu khách hàng, feature engineering, chạy rules + model, trả score + reason codes, lưu audit, hỗ trợ giải thích. Non-functional: latency <5s, throughput, availability, audit, tuân thủ. Hỏi: online vs batch? Có human review? Out-of-scope: thu thập dữ liệu ngoài (bureau) chi tiết. Chốt: quyết định cuối cùng do policy, không phải model.` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 hồ sơ/ngày = 0,58/s trung bình, peak 10-50/s. Feature lookup <100ms. Model inference <1s. Storage: 10M hồ sơ x 10KB = 100GB. Kết luận: bottleneck là data collection từ nhiều nguồn, không phải compute.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /credit/score {customerId, product, amount} -> {score, grade, decision, reasons, caseId}. Bảng application, credit_score (id, app_id, score, grade, model_version, rule_hits, features_snapshot, decided_at), audit_event. Feature store: Redis/Feast.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API -> Scoring service -> Data collector (parallel) -> Feature store -> Rules engine + ML model -> Decision + audit. Async: event stream -> feature updater, model training, case management. Explain sync path (<5s) và async path.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: feature engineering (payment history, utilization, bureau), rules vs ML, giải thích (SHAP/reason codes), model governance, fairness/bias, audit và replay, failure modes.` }
+  ],
+  rubric: [
+    'Thu thập dữ liệu song song từ nhiều nguồn với timeout',
+    'Feature store với feature versioning',
+    'Rules engine + ML kết hợp, policy quyết định cuối cùng',
+    'Latency <5s với fallback khi nguồn chậm',
+    'Giải thích được qua reason codes / SHAP',
+    'Audit trail đầy đủ và replay được',
+    'Model versioning, shadow mode, rollback',
+    'Fairness và bias monitoring',
+    'Fail-open/fail-closed có chủ đích',
+    'Failure modes và degradation'
+  ],
+  reference: `**Tóm tắt:** Credit scoring là bài toán **quyết định có giải thích được và audit được**, không chỉ độ chính xác. Sync path dưới 5 giây: thu thập dữ liệu song song với timeout, feature store, rules engine + model, trả score + reason codes. Policy (rules) quyết định cuối cùng; model chỉ hỗ trợ. Audit trail cho phép replay toàn bộ quyết định.
+
+### Yêu cầu
+- 10 triệu hồ sơ, 50.000 hồ sơ mới/ngày.
+- Phản hồi dưới 5 giây cho kênh online.
+- Audit 7 năm, tuân thủ quy định.
+- Kết hợp rules và ML, giải thích được.
+
+### Ước lượng
+- 50.000/86.400 = 0,58 hồ sơ/s trung bình; peak 10-50/s.
+- Feature lookup <100ms; model inference <1s; data collection <3s.
+- Storage: 10M x 10KB = 100GB; growth 50.000/ngày x 10KB = 500MB/ngày.
+
+### Kiến trúc
+~~~text
+Client (online/batch)
+   |
+   v
+Scoring API
+   |
+   +-- Data collector (parallel, timeout 2s)
+   |     +-- Core banking (account history)
+   |     +-- Credit bureau (external, cached)
+   |     +-- Internal feature store
+   |
+   +-- Feature engineering (versioned)
+   |
+   +-- Rules engine (policy)  --+
+   |                            +-- Decision + reasons
+   +-- ML model (score)       --+
+   |
+   +-- Audit writer (async) -> DB + object storage
+   |
+   v
+Response: score, grade, decision, reasons, caseId
+~~~
+
+~~~seq
+title: Chấm điểm tín dụng (sync path)
+actors: Client | Scoring API | Data collector | Feature store | Rules engine | ML model
+Client -> Scoring API: POST /credit/score
+Scoring API -> Data collector: thu thập dữ liệu song song
+Data collector -> Feature store: đọc feature đã cache
+Feature store --> Scoring API: feature vector
+Scoring API -> Rules engine: đánh giá policy
+Scoring API -> ML model: suy luận score
+Rules engine --> Scoring API: quyết định + lý do
+ML model --> Scoring API: score + SHAP
+note Scoring API: ghi audit (async)
+Scoring API --> Client: score, grade, decision, reasons
+~~~
+
+### Thu thập dữ liệu
+- Gọi song song nhiều nguồn với timeout (2s) và fallback (dùng cache cũ hoặc default).
+- Credit bureau external: cache kết quả 24h-7 ngày để giảm chi phí và latency.
+- Nếu một nguồn fail: ghi reason "data_missing", có thể downgrade decision (review thay vì approve).
+- Không block toàn bộ nếu một nguồn chậm: partial data + flag.
+
+### Feature engineering
+- Features: payment history (on-time rate, delinquency), utilization, debt-to-income, account age, bureau score, internal behaviour.
+- Feature store versioned: feature definition có version; score record lưu feature version để replay.
+- Point-in-time correctness: feature phải phản ánh trạng thái tại thời điểm scoring, không dùng future data (tránh leakage).
+
+### Rules engine (policy)
+- Policy biểu diễn bằng DSL versioned, hot-reload.
+- Ví dụ: if bureau score < 600 then reject; if DTI > 50% then review.
+- Rules có priority; rule đầu tiên match có thể stop.
+- Mỗi rule trả reason code.
+- Policy là nguồn sự thật cho quyết định; model chỉ cung cấp score tham khảo.
+
+### ML model
+- Model (GBM / logistic regression) trả score 0-1000 và grade.
+- Giải thích: SHAP values hoặc feature importance top-5 -> reason codes.
+- Lightweight để inference <1s; chạy in-process hoặc sidecar.
+- Model version trong score record.
+
+### Quyết định
+- score >= 700: approve (trong hạn mức).
+- 500-699: review (human).
+- <500: reject.
+- Rules có thể override: blacklist -> reject ngay; VIP -> approve với threshold thấp hơn.
+
+### Audit và replay
+- Lưu: input data snapshot, feature vector, feature version, rule hits, model version, score, decision, reasons, timestamp, actor.
+- Replay: chạy lại scoring với cùng input + version -> phải ra cùng kết quả (deterministic).
+- Retention 7 năm; object storage cho payload lớn.
+
+### Fairness và bias
+- Monitor approval rate theo segment (gender/age/region) — không dùng protected attributes làm feature nhưng proxy có thể.
+- Fairness metrics: disparate impact, equal opportunity.
+- Alert khi drift fairness.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Bureau down | Thiếu data | Dùng cache, downgrade to review, alert |
+| Model latency cao | Vượt 5s | Timeout + fallback rules-only |
+| Feature store down | Không score | Fallback rules-only, alert |
+| Data collector partial | Score kém chính xác | Flag + review |
+| Audit writer down | Mất audit | Queue + retry, không block response |
+
+### Giám sát
+- p99 latency, score distribution, approval/reject/review rate, model drift, fairness metrics, audit lag.
+
+> Senior tip: trong ngân hàng, một model 95% chính xác nhưng không giải thích được sẽ bị compliance từ chối. Tôi luôn giữ rules engine như lớp policy cuối cùng có thể tắt/bật trong 1 phút, và model chỉ là "cố vấn". Audit trail đầy đủ là điều kiện sống còn khi bị kiểm toán hoặc khiếu nại.`,
+  followups: [
+    'Nếu bureau tăng giá gấp 3, bạn thay đổi chiến lược data collection thế nào?',
+    'Làm sao phát hiện model drift trước khi nó ảnh hưởng portfolio?',
+    'Thiết kế A/B test cho model mới mà không rủi ro production?'
+  ],
+  related: ['design-005']
+},
+{
+  id: 'sd-111',
+  title: 'Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống livestream bán hàng (live commerce) có giỏ hàng và mã giảm giá trong phiên. Quy mô: 100.000 người xem đồng thời, khi host chốt deal thì hàng nghìn người đặt hàng cùng lúc, phải chống oversell, áp dụng mã giảm giá đúng, thanh toán thành công. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: xem livestream, chat, thêm giỏ, áp mã giảm giá, đặt hàng khi chốt deal, thanh toán, theo dõi đơn. Non-functional: 100k concurrent viewers, spike order khi chốt deal, chống oversell, consistency giá/mã. Hỏi: thanh toán sync hay async? Có reservation inventory? Out-of-scope: video streaming infrastructure (dùng CDN có sẵn).` },
+    { name: 'Estimation', minutes: 5, guide: `100k viewers, chat peak 10k msg/s. Order spike: 10k orders trong 10s = 1.000 TPS. Inventory: reservation TTL 5-10 phút. Kết luận: inventory reservation + idempotent order + async payment.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /cart, POST /cart/apply-coupon, POST /orders (reserve), POST /orders/{id}/pay. Bảng product, inventory (available, reserved), reservation (id, product_id, qty, expires_at, status), order, coupon, coupon_usage. Unique constraints.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: CDN video -> Chat service (WebSocket) -> Order service -> Inventory service (Redis + DB) -> Payment. Explain reservation flow, coupon validation, order idempotency. Nêu vì sao không trừ inventory trực tiếp khi add cart.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: reservation với TTL và release, chống oversell (atomic decrement), coupon race condition, idempotency, payment timeout và compensation, failure modes, monitoring.` }
+  ],
+  rubric: [
+    'Tách xem video (CDN) khỏi order path',
+    'Inventory reservation với TTL, không trừ khi add cart',
+    'Atomic decrement chống oversell',
+    'Coupon validation và giới hạn sử dụng race-safe',
+    'Idempotency cho order và payment',
+    'Payment async với compensation khi fail',
+    'Handle spike order khi chốt deal',
+    'Real-time inventory broadcast cho viewers',
+    'Failure modes và degradation',
+    'Giám sát oversell count, payment success'
+  ],
+  reference: `**Tóm tắt:** Live commerce là bài toán **spike traffic + inventory correctness**. Không trừ inventory khi thêm giỏ; chỉ reserve khi đặt hàng với TTL, atomic decrement chống oversell, coupon validate race-safe, payment async với compensation. Tách video streaming (CDN) khỏi order path.
+
+### Yêu cầu
+- 100.000 người xem đồng thời.
+- Spike order khi host chốt deal (hàng nghìn trong vài giây).
+- Chống oversell, áp mã giảm giá đúng, thanh toán thành công.
+
+### Ước lượng
+- 100k viewers, chat peak 10k msg/s.
+- Order spike: 10k orders trong 10s = 1.000 TPS.
+- Inventory: reservation TTL 5-10 phút; release khi timeout/ cancel.
+
+### Kiến trúc
+~~~text
+CDN (video) <-- viewers
+   |
+Chat service (WebSocket, scale ngang) -> Redis pub/sub
+   |
+Order service -> Inventory service (Redis + DB) -> Payment (async)
+   |                |
+   +-> Coupon service (validate + usage counter)
+~~~
+
+~~~seq
+title: Đặt hàng khi chốt deal
+actors: Viewer | Order service | Inventory service | Coupon service | Payment
+Viewer -> Order service: POST /orders (reserve)
+Order service -> Inventory service: reserve qty (atomic)
+Inventory service --> Order service: reservation id + TTL
+Order service -> Coupon service: validate + apply coupon
+Coupon service --> Order service: discount amount
+Order service -> Payment: tạo payment (async)
+Payment --> Viewer: redirect thanh toán
+Viewer -> Payment: hoàn tất thanh toán
+Payment -> Order service: webhook paid
+Order service -> Inventory service: commit reservation
+~~~
+
+### Inventory reservation
+- Add to cart: không chạm inventory.
+- Place order: reserve qty với TTL 10 phút (status RESERVED).
+- Commit: khi payment success, chuyển RESERVED -> SOLD (decrement available).
+- Release: job quét reservation hết TTL -> trả lại available.
+- Atomic decrement: Redis DECRBY hoặc DB conditional UPDATE WHERE available >= qty.
+
+### Chống oversell
+- Reserve atomic: nếu available < qty, trả lỗi "hết hàng".
+- Double-check ở DB với lock (SELECT ... FOR UPDATE) khi commit.
+- Idempotency: mỗi order có idempotency key; retry không reserve thêm.
+
+### Coupon race-safe
+- Coupon có limit tổng và per-user.
+- Validate + increment usage counter atomic (Redis INCR với check).
+- Nếu vượt limit: reject.
+- Mã giảm giá theo phiên (live coupon) có TTL và max usage.
+
+### Payment async
+- Order tạo với status PENDING_PAYMENT; payment link trả về.
+- Webhook payment success -> commit inventory + mark PAID.
+- Nếu payment fail/timeout: release reservation, mark CANCELLED.
+- Compensation: nếu commit fail sau payment success -> refund + alert.
+
+### Real-time inventory broadcast
+- Khi reservation/commit/release, publish event qua Redis pub/sub -> WebSocket -> viewers thấy số lượng còn.
+- Batch update để không flood (mỗi 1s).
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Inventory service down | Không đặt được | Fail-closed, retry, alert |
+| Payment webhook mất | Order treo | Job quét PENDING_PAYMENT, query payment status |
+| Redis pub/sub lag | Inventory hiển thị cũ | Polling fallback |
+| Spike quá lớn | Latency tăng | Rate limit per user, queue order |
+| Coupon race | Vượt limit | Atomic counter, reject |
+
+### Giám sát
+- Order TPS, reservation count, oversell count (phải 0), payment success rate, inventory accuracy, WebSocket connections.
+
+> Senior tip: sai lầm lớn nhất là trừ inventory khi "thêm vào giỏ" — với live commerce, hàng nghìn người add cart cùng lúc sẽ oversell ngay. Reserve chỉ khi đặt hàng, và luôn có TTL release. Idempotency key là bắt buộc vì client retry là chắc chắn khi mạng chập chờn.`,
+  followups: [
+    'Nếu payment gateway chậm 30s, bạn xử lý reservation TTL thế nào?',
+    'Làm sao phát hiện và xử lý gian lận coupon (dùng nhiều account)?',
+    'Thiết kế flash sale 1 triệu người xem với 1.000 sản phẩm giới hạn?'
+  ],
+  related: ['design-001']
 }
 ];
-
