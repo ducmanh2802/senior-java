@@ -11779,5 +11779,224 @@ LoadingCache<String, ProductMetadata> cache = Caffeine.newBuilder()
     'Alert: Old Gen growth trend, WeakHashMap không dùng làm cache có strong reference key.'
   ],
   tags: ['weakhashmap', 'weak-reference', 'old-gen', 'full-gc', 'cache-leak', 'caffeine', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-060',
+  category: 'gc',
+  title: 'Xuất Excel báo cáo: mảng byte 3MB tạo humongous object, G1 Full GC lặp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **export-báo-cáo** (Spring Boot 3.2, JDK 17.0.11, G1, {{-Xms6g -Xmx6g -XX:G1HeapRegionSize=4m}}) xuất file Excel doanh thu tháng cho hệ thống bán lẻ. Code dùng {{XSSFWorkbook}} (không streaming): đọc toàn bộ dữ liệu, nén workbook vào mảng {{byte[]}} khoảng **3MB**, rồi ghi ra file. Có tới **20 request xuất song parallel** trong đợt tài chính chiều tối.
+**Triệu chứng:** Lúc **20:00-20:20 ngày 05/03/2027**, p99 API trên pod tăng từ 300 ms lên **khoảng 9 giây**, Prometheus ghi nhận **Full GC lặp lại**, CPU 8 core khoảng 3.5/8. Pod không OOM, không có {{OutOfMemoryError}}. Sau 20:20 mọi thứ bình thường. Dev nghi "memory leak", đề xuất tăng heap lên 12 GB.
+**Dữ liệu thu thập:** GC log pod, jmap -histo, mã nguồn {{ReportService}}.`,
+  artifacts: [
+    {
+      name: 'gc-excel-export.log',
+      lang: 'text',
+      content: `[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] Memory: 24576M
+[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 4M
+[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 6G
+[2027-03-05T20:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 6G
+... (Young GC bình thường trước 20:05) ...
+[2027-03-05T20:05:12.340+0700][312.340s][info][gc] GC(420) Pause Young (Normal) (G1 Evacuation Pause) 4200M->1800M(6144M) 8.240ms
+[2027-03-05T20:05:13.560+0700][313.560s][info][gc] GC(421) Pause Young (Concurrent Start) (G1 Humongous Allocation) 4500M->2100M(6144M) 9.100ms
+[2027-03-05T20:05:14.780+0700][314.780s][info][gc] GC(422) Pause Young (Concurrent Start) (G1 Humongous Allocation) 4800M->2400M(6144M) 10.200ms
+[2027-03-05T20:05:16.000+0700][316.000s][info][gc] GC(423) Pause Young (Concurrent Start) (G1 Humongous Allocation) 5100M->2700M(6144M) 11.400ms
+[2027-03-05T20:05:17.220+0700][317.220s][info][gc] GC(424) Pause Full (Allocation Failure) 6000M->5400M(6144M) 4200.340ms
+... (Full GC lặp lại mỗi 20-30 giây trong đợt xuất Excel) ...`
+    },
+    {
+      name: 'jmap-histo-2015.txt',
+      lang: 'text',
+      content: `$ jmap -histo 1 | head -12
+  num     #instances         #bytes  class name
+-----------------------------------------------
+  1:       180000     5400000000  [B
+  2:        40000      800000000  org.apache.poi.xssf.usermodel.XSSFSheet
+  3:        20000      400000000  org.apache.poi.xssf.usermodel.XSSFWorkbook
+Total       220000     6200000000`
+    },
+    {
+      name: 'ReportService.java',
+      lang: 'text',
+      content: `package vn.report.service;
+
+import org.apache.poi.xssf.usermodel.*;
+import java.io.*;
+import java.util.*;
+
+@Service
+public class ReportService {
+
+    public byte[] exportRevenue(List<RevenueRow> rows) throws IOException {
+        // XSSFWorkbook không streaming: giữ toàn bộ workbook trong RAM
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            XSSFSheet sheet = workbook.createSheet("Doanh thu");
+            int rowIdx = 0;
+            for (RevenueRow r : rows) {
+                XSSFRow row = sheet.createRow(rowIdx++);
+                row.createCell(0).setCellValue(r.getDate());
+                row.createCell(1).setCellValue(r.getBranch());
+                row.createCell(2).setCellValue(r.getAmount());
+            }
+            // Ghi toàn bộ workbook vào mảng byte[] (buffer ~3MB cho file lớn)
+            try (ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                workbook.write(bos);
+                return bos.toByteArray();  // mảng byte[] ~3MB, humongous với region 4M
+            }
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Với region size 4M, tại sao mảng byte[] 3MB bị G1 đánh dấu là humongous object, và nó được cấp phát ở Young hay Old Gen?',
+    'Dẫn chứng từ GC log: nhiều {{Pause Young (Concurrent Start) (G1 Humongous Allocation)}} rồi {{Pause Full (Allocation Failure)}}, tại sao Old Gen sau Full GC chỉ giảm 6000M->5400M?',
+    'Sửa ngắn hạn và dài hạn, tại sao tăng {{G1HeapRegionSize}} giúp, và tăng heap 12 GB có giải quyết gốc không?'
+  ],
+  hints: [
+    'G1 coi object lớn hơn 50% region size là humongous. Với region 4M, ngưỡng là 2M, byte[] 3MB > 2M → humongous object.',
+    'Humongous object được cấp phát trực tiếp vào Old Gen, không qua Eden, và chiếm toàn bộ humongous region (làm tròn lên bội số region: 3MB → 1 region = 4MB), bỏ lỡ khoảng 1MB.',
+    'GC log ghi {{G1 Humongous Allocation}} khi Young GC phải xử lý humongous object, và Full GC dọn toàn bộ humongous region. Humongous region khó thu hồi (phải chờ Full GC) → Old Gen đầy nhanh.'
+  ],
+  answer: `**Tóm tắt:** Service xuất Excel dùng {{XSSFWorkbook}} (không streaming) nén toàn bộ workbook vào mảng {{byte[]}} khoảng **3MB** trước khi ghi file. Với {{-XX:G1HeapRegionSize=4m}}, ngưỡng humongous là **2M** (50% region), byte[] 3MB > 2M được G1 đánh dấu là humongous object. Humongous object được cấp phát trực tiếp vào **Old Gen**, không qua Eden, và chiếm toàn bộ humongous region (làm tròn lên bội số region: 3MB → 1 region = 4MB). Nhiều request xuất song song làm Old Gen đầy vì humongous region khó thu hồi (phải chờ Full GC), Young GC kèm {{(G1 Humongous Allocation)}}, sau đó Full GC lặp, p99 API ngầm. Sửa gốc: xuất **stream** (SXSSFWorkbook ghi trực tiếp ra OutputStream, không buffer 3MB RAM), hoặc tăng {{G1HeapRegionSize}} lên 16M/32M để object 3MB chiếm ít region hơn. Tăng heap chỉ trì hoãn.
+
+**Tại sao byte[] 3MB là humongous và đi đâu**
+1. G1 tính ngưỡng humongous = 50% × region size. Với region 4M, ngưỡng = 2M. Object > 2M (byte[] 3MB) → humongous.
+2. Humongous object **không qua Eden/Survivor**, được cấp phát trực tiếp vào Old Gen.
+3. Mỗi humongous object chiếm toàn bộ humongous region (làm tròn lên bội số region). 3MB với region 4M → chiếm 1 region (4MB), bỏ lỡ ~1MB. 20 request song song = 20 humongous object → 80 MB Old Gen chỉ cho buffer export.
+
+**Dẫn chứng artifact**
+- GC log: {{GC(421) ... (G1 Humongous Allocation)}}, {{GC(422) ... (G1 Humongous Allocation)}}, {{GC(423) ... (G1 Humongous Allocation)}} → Young GC liên tục do humongous allocation.
+- GC log: {{GC(424) Pause Full (Allocation Failure) 6000M->5400M(6144M) 4200.340ms}} → Full GC 4.2 giây, Old Gen chỉ giảm 600 MB (humongous object còn sống vì được tham chiếu trong response).
+- jmap-histo: **[B 180.000 instances ~5.4 GB** → mảng byte[] chiếm mở Old Gen.
+
+**Tăng heap 12 GB có giải quyết gốc? KHÔNG.**
+- Chỉ dời thời điểm Full GC đầu tiên từ 20 phút lên 40-50 phút.
+- Full GC trên heap 12 GB: mark toàn bộ 12 GB, pause **8-12 giây**, lâu hơn heap 6 GB.
+- Vẫn là humongous object ocupa Old Gen, p99 vẫn ngầm khi Full GC xảy ra.
+
+**Sửa ngắn hạn**
+1. Tăng {{-XX:G1HeapRegionSize=16m}} (hoặc 32m): byte[] 3MB < 50% × 16M = 8M → **không còn humongous**, đi qua Eden như object thường, dễ thu hồi hơn.
+2. Giới hạn số request xuất song song (semaphore hoặc queue) để không tạo 20 humongous object cùng lúc.
+
+**Sửa dài hạn (đúng kiến trúc)**
+1. Thay {{XSSFWorkbook}} bằng {{SXSSFWorkbook}} (streaming): ghi từng dòng trực tiếp ra OutputStream, **không buffer toàn bộ file vào RAM**, mảng byte[] biến mất.
+2. Hoặc ghi workbook trực tiếp ra file/OutputStream của response, không qua bos.toByteArray().
+3. Nếu phải in-memory: dùng buffer pool (ByteBuffer pool) tái sử dụng mảng byte[] thay vì tạo mới mỗi request.
+
+**Phòng ngừa**
+- Alert khi GC log có nhiều {{(G1 Humongous Allocation)}} trong 5 phút.
+- Theo dõi jmap-histo: [B (mảng byte[]) không nên là top 1 bởi bytes trong Old Gen.
+- Code review: cấm nén toàn bộ file lớn vào mảng byte[] trong controller/service; dùng stream cho file > 1 MB.
+- Load test: simulate 2x yêu cầu xuất song song, theo dõi Old Gen và tần suất Full GC.
+
+> Senior tip: Humongous object là "kẻ giết ngay láp tắc" của G1 — object lớn hơn 50% region bỏ qua Eden, đi thẳng Old Gen, chiếm toàn bộ humongous region, và chỉ dọn sạch được ở Full GC. Quy tắc: **G1HeapRegionSize phải lớn đủ** để object lớn nhất của ứng dụng (buffer export, bitmap, ma trận) không thành humongous, **hoặc** không tạo object lớn đó (dùng stream). Tăng heap không chữa humongous, chỉ làm Full GC lâu hơn.`,
+  rubric: [
+    'Phân biệt đúng: humongous object (object > 50% region) được cấp phát trực tiếp Old Gen, không qua Eden.',
+    'Dẫn chứng GC log: nhiều {{(G1 Humongous Allocation)}} rồi {{Pause Full (Allocation Failure)}}, Old Gen chỉ giảm nhẹ sau Full GC.',
+    'Dẫn chứng jmap-histo: [B 180.000 instances ~5.4 GB là top bytes Old Gen.',
+    'Chỉ đúng nguyên nhân: XSSFWorkbook buffer 3MB thành humongous object, 20 request song song làm Old Gen đầy.',
+    'Đề xuất: SXSSFWorkbook stream, tăng G1HeapRegionSize, giới hạn song song; giải thích tăng heap chỉ trì hoãn và Full GC lâu hơn.'
+  ],
+  tags: ['g1', 'humongous', 'humongous-allocation', 'old-gen', 'full-gc', 'allocation-failure', 'excel', 'xssf', 'sxssf', 'streaming', 'g1heapregionsize', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-061',
+  category: 'gc',
+  title: 'Reload quy định giá động: Metaspace tăng mãi, Full GC Metadata GC Threshold',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Hệ thống **định giá động** (Spring Boot 3.1, JDK 17, G1, {{-Xms4g -Xmx4g -XX:MaxMetaspaceSize=256m}}) cho sàn bán lẻ. Admin sửa quy định giá (mã giảm giá, hệ số khuyến mãi) trên giao diện, backend dùng **Groovy engine** biên dịch biểu thức tính giá thành class Java động. Mỗi lần lưu quy định, code tạo **GroovyClassLoader mới** và biên dịch script, không cache class đã nạp.
+**Triệu chứng:** Sau 2-3 ngày hoạt động, mỗi lần admin reload quy định (khoảng 4-5 lần/ngày), Metaspace tăng từ 95M lên 185M+. JVM kích hoạt {{Full GC (Metadata GC Threshold)}} mỗi 5 phút, pause 1.2-1.4 giây, p99 API tính giá tăng từ 50 ms lên 800 ms. Heap ổn định 1.2 GB, không OOM heap. Dev nghĩ "heap leak", đề xuất tăng heap 8 GB.
+**Dữ liệu thu thập:** GC log có thông tin Metaspace, mã nguồn {{PricingRuleEngine}}.`,
+  artifacts: [
+    {
+      name: 'gc-metaspace.log',
+      lang: 'text',
+      content: `[2027-03-10T14:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-03-10T14:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-03-10T14:00:00.012+0700][0.012s][info][gc,init] Memory: 8192M
+... (heap ổn định 1.2 GB) ...
+[2027-03-10T14:05:00.100+0700][300.100s][info][gc] GC(10) Pause Full (Metadata GC Threshold) 1200M->1180M(4096M) 1.200s
+[2027-03-10T14:05:00.100+0700][300.100s][info][gc,metaspace] GC(10) Metaspace: 95M->95M(108M), class space: 8M->8M(12M)
+[2027-03-10T14:10:00.200+0700][600.200s][info][gc] GC(11) Pause Full (Metadata GC Threshold) 1250M->1230M(4096M) 1.300s
+[2027-03-10T14:10:00.200+0700][600.200s][info][gc,metaspace] GC(11) Metaspace: 140M->140M(140M), class space: 12M->12M(14M)
+[2027-03-10T14:15:00.300+0700][900.300s][info][gc] GC(12) Pause Full (Metadata GC Threshold) 1300M->1280M(4096M) 1.400s
+[2027-03-10T14:15:00.300+0700][900.300s][info][gc,metaspace] GC(12) Metaspace: 185M->185M(185M), class space: 16M->16M(18M)
+... (Metaspace 95M -> 185M trong 3 reload, Full GC Metadata GC Threshold mỗi 5 phút) ...`
+    },
+    {
+      name: 'PricingRuleEngine.java',
+      lang: 'text',
+      content: `package vn.pricing.engine;
+
+import groovy.lang.*;
+import java.math.*;
+import java.util.*;
+
+@Service
+public class PricingRuleEngine {
+
+    public BigDecimal calculate(String script, Map<String, Object> vars) {
+        // Mỗi lần gọi tạo GroovyClassLoader MỚI, không cache class
+        GroovyClassLoader gcl = new GroovyClassLoader();
+        Class<?> clazz = gcl.parseClass(script);  // biên dịch class động vào Metaspace
+        GroovyObject obj = (GroovyObject) clazz.getDeclaredConstructor().newInstance();
+        return (BigDecimal) obj.invokeMethod("calculate", vars);
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao Metaspace tăng sau mỗi lần reload quy định giá, dù heap không đổi và không có OutOfMemoryError heap?',
+    'Dẫn chứng từ GC log: {{Full GC (Metadata GC Threshold)}} lặp lại, Metaspace 95M -> 140M -> 185M, tại sao heap sau Full GC không giảm nhưng Metaspace không thu hồi?',
+    'Sửa ngắn hạn và dài hạn, tại sao {{-XX:MaxMetaspaceSize}} chỉ là bảo hộ không phải chữa gốc, và tăng heap có giải quyết không?'
+  ],
+  hints: [
+    'GroovyClassLoader mới mỗi lần gọi → class mới được nạp vào Metaspace, class cũ không thể unload vì ClassLoader vẫn được tham chiếu.',
+    'Metaspace lưu metadata của class (không nằm heap). Full GC (Metadata GC Threshold) chạy khi Metaspace đạt ngưỡng nhưng chỉ thu hồi class nếu ClassLoader không còn tham chiếu.',
+    '-XX:MaxMetaspaceSize giới hạn kích thước Metaspace, vượt quá sẽ Metaspace OOM, không giải quyết việc class dồn dắng.'
+  ],
+  answer: `**Tóm tắt:** Engine tính giá dùng {{GroovyClassLoader}} mới cho mỗi lần biên dịch script quy định giá. Mỗi script được biên dịch thành class Java riêng, nạp vào **Metaspace** (không phải heap). Vì ClassLoader không được Cache và vẫn có tham chiếu, class cũ không thể unload → Metaspace tăng mãi sau mỗi reload (95M → 140M → 185M). Khi Metaspace đạt ngưỡng, JVM kích hoạt {{Full GC (Metadata GC Threshold)}}, pause 1.2-1.4 giây, nhưng heap gần như không giảm vì vấn đề nằm ở Metaspace không phải heap. Sửa gốc: **cache ClassLoader và class đã biên dịch** (key = nội dung script hoặc version), chỉ biên dịch lại khi script thay đổi; đặt {{-XX:MaxMetaspaceSize}} làm bảo hộ. Tăng Metaspace chỉ trì hoãn OOM.
+
+**Tại sao Metaspace tăng mãi**
+1. Mỗi script quy định giá được biên dịch thành class Java riêng thông qua {{gcl.parseClass(script)}}.
+2. Class metadata (bytecode, constant pool, method data) lưu vào **Metaspace**, không vào heap Java.
+3. {{GroovyClassLoader}} mới mỗi lần gọi → class cũ vẫn được tham chiếu bởi ClassLoader cũ, **class không thể unload** (Java chỉ unload class khi ClassLoader defining nó không còn được tham chiếu).
+4. Mỗi reload thêm class mới vào Metaspace → 95M → 140M → 185M trong 3 reload.
+
+**Dẫn chứng artifact**
+- GC log: {{GC(10) Pause Full (Metadata GC Threshold)}}, {{GC(11) ... (Metadata GC Threshold)}}, {{GC(12) ... (Metadata GC Threshold)}} → Full GC do Metaspace đạt ngưỡng, lặp lại mỗi 5 phút.
+- GC log metaspace: {{Metaspace: 95M->95M(108M)}}, {{140M->140M(140M)}}, {{185M->185M(185M)}} → Metaspace tăng, không thu hồi sau Full GC (capacity cũng tăng 108M → 140M → 185M).
+- Heap ổn định 1.2 GB (1200M->1180M, 1250M->1230M, 1300M->1280M) → không phải heap leak.
+
+**Tăng heap 8 GB có giải quyết? KHÔNG.**
+- Vấn đề nằm ở Metaspace (metadata class), không phải heap. Tăng heap không ảnh hưởng Metaspace.
+- Metaspace vẫn tăng mỗi reload, đến ngưỡng {{-XX:MaxMetaspaceSize=256m}} thì **Metaspace OOM** (không phải heap OOM).
+
+**Sửa ngắn hạn**
+1. Tăng {{-XX:MaxMetaspaceSize}} (ví dụ 512m) làm bảo hộ tránh OOM sớm, nhưng không chữa gốc.
+2. Giới hạn tần suất reload quy định giá (debounce admin UI).
+
+**Sửa dài hạn (đúng kiến trúc)**
+1. **Cache GroovyClassLoader và class đã biên dịch:** key = mã phiên bản script hoặc hash nội dung. Chỉ biên dịch lại khi script thực sự thay đổi.
+2. Đóng ClassLoader cũ sau khi đã có class thay thế (giảm trùng lặp metadata).
+3. Có thể dùng **Spring ScriptExecutor** hoặc compile trước (AOT) các quy định phổ biến thay vì biên dịch runtime.
+
+**Phòng ngừa**
+- Alert khi Metaspace tăng > 20 MB trong 1 giờ hoặc gần ngưỡng {{-XX:MaxMetaspaceSize}}.
+- Theo dõi GC log có {{Full GC (Metadata GC Threshold)}} lặp lại → dấu hiệu class dồn dắng.
+- Code review: cấm tạo ClassLoader mới mỗi request/reload; cache class đã biên dịch.
+- Load test: reload script 100 lần, theo dõi Metaspace growth.
+
+> Senior tip: Metaspace lưu metadata class, riêng biệt heap, **không thu hồi được class nếu ClassLoader còn sống**. Việc tạo ClassLoader mới mỗi lần reload tương đương "không bao giờ unload class" → Metaspace tăng mãi, Full GC (Metadata GC Threshold) không giải quyết được nhưng heap không giảm. Quy tắc: **cache ClassLoader và compiled class**, chỉ nạp mới khi script thực sự thay đổi; -XX:MaxMetaspaceSize là última prevents, không phải chiến lược quản lý.`,
+  rubric: [
+    'Phân biệt đúng: Metaspace lưu class metadata, riêng heap, class không thể unload nếu ClassLoader còn được tham chiếu.',
+    'Dẫn chứng GC log: {{Full GC (Metadata GC Threshold)}} lặp lại, Metaspace 95M -> 140M -> 185M, capacity Metaspace cũng tăng, heap không giảm.',
+    'Chỉ đúng nguyên nhân: GroovyClassLoader mới mỗi lần -> class mới nạp Metaspace, class cũ không unload.',
+    'Đề xuất: cache ClassLoader/biên dịch class, -XX:MaxMetaspaceSize bảo hộ; giải thích tăng heap không ảnh hưởng Metaspace.'
+  ],
+  tags: ['metaspace', 'metadata-gc-threshold', 'full-gc', 'groovy', 'classloader', 'class-unload', 'dynamic-class', 'jdk17', 'gc-tuning']
 }
 )
