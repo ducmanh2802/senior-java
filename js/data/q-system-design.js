@@ -62,7 +62,7 @@ Luôn trả lời được: "Nếu Redis chết thì sao?", "Nếu traffic tăng
 - Không chủ động nói consistency, monitoring, và chi phí vận hành.
 
 ### Ví dụ đời thực
-  Một ứng dụng fintech scale trung bình (khoảng 200.000 giao dịch/ngày) từng bị interviewer hỏi thiết kế hệ thống trong 45 phút. Ở phút thứ 5, interviewer không cho số liệu, ứng viên nói "tôi giả sử 10 triệu DAU" rồi vẽ sơ đồ total-giant. **Triệu chứng:** interviewer tiếp tục hỏi "vậy với 100 user thì sao?" và ứng viên không điều chỉnh được — lộ trình trở thành một bản thiết kế không phù hợp quy mô thật. **Điều tra:** ứng viên không đặt câu hỏi làm rõ yêu cầu, không tự ước lượng mà đi thẳng vào kiến trúc. **Nguyên nhân gốc:** bỏ qua bước làm rõ yêu cầu và ước lượng; interviewer không cho số là cố ý để xem ứng viên có tự đặt giả định và nói thành lời không. **Xử lý:** (1) 5 phút đầu hỏi rõ use case, out-of-scope, và tự đặt giả định số liệu; (2) mỗi bước nói to suy nghĩ; (3) chọn 1–2 điểm sâu thay vì nói toàn bộ hệ thống. **Kết quả:** lần sau ứng viên tập luyện theo 7 bước, interviewer nhận ra sự chuẩn bị có cấu trúc và đánh giá cao hơn về cách ứng viên xử lý không chắc chắn.
+  Một ứng viên từng được hỏi thiết kế hệ thống cho một ứng dụng fintech quy mô vừa (khoảng 200.000 giao dịch/ngày) trong 45 phút. Ở phút thứ 5, interviewer không cho số liệu, ứng viên nói "tôi giả sử 10 triệu DAU" rồi vẽ sơ đồ total-giant. **Triệu chứng:** interviewer tiếp tục hỏi "vậy với 100 user thì sao?" và ứng viên không điều chỉnh được — lộ trình trở thành một bản thiết kế không phù hợp quy mô thật. **Điều tra:** ứng viên không đặt câu hỏi làm rõ yêu cầu, không tự ước lượng mà đi thẳng vào kiến trúc. **Nguyên nhân gốc:** bỏ qua bước làm rõ yêu cầu và ước lượng; interviewer không cho số là cố ý để xem ứng viên có tự đặt giả định và nói thành lời không. **Xử lý:** (1) 5 phút đầu hỏi rõ use case, out-of-scope, và tự đặt giả định số liệu; (2) mỗi bước nói to suy nghĩ; (3) chọn 1–2 điểm sâu thay vì nói toàn bộ hệ thống. **Kết quả:** lần sau ứng viên tập luyện theo 7 bước, interviewer nhận ra sự chuẩn bị có cấu trúc và đánh giá cao hơn về cách ứng viên xử lý không chắc chắn.
 
 ### Trả lời mẫu khi phỏng vấn
   "Khi interviewer cho 45 phút cho một system design, tôi bắt đầu bằng 5 phút làm rõ yêu cầu: hỏi về use case chính, số lượng người dùng, read/write ratio, và điều không trong phạm vi. Sau đó 5 phút ước lượng — nếu không có số, tôi tự đặt giả định và nói to: 'Tôi giả sử 10 triệu DAU, peak gấp 3 lần trung bình'. Tiếp theo tôi vẽ API và data model, rồi kiến trúc tổng thể bằng một sơ đồ đơn giản. Cuối 13 phút tôi chọn 1–2 điểm nghẽn để đào sâu, ví dụ hot key hay cache stampede, giải thích cơ chế từng bước và đưa 2 phương án. 3 phút cuối so sánh trade-off và failure mode. 60 giây cuối tôi nói phần nào sẽ làm khác nếu có thêm thời gian. Toàn bộ tôi nói to suy nghĩ, không im lặng, để interviewer theo dõi tư duy."
@@ -141,8 +141,8 @@ kafka --> worker[Click worker] -> analytics[Analytics DB]
 ### Luồng đọc (quan trọng nhất)
 1. Chuẩn hoá code, kiểm tra định dạng.
 2. Tra Redis. Hit thì redirect ngay, **không chạm DB**.
-3. Miss thì đọc replica Postgres; nếu thấy thì set Redis TTL 24h kèm jitter.
-4. Không thấy thì trả 404 và cache "null" TTL ngắn (30–60 s) để chặn cache penetration.
+3. Miss thì đọc replica Postgres; nếu thấy thì set Redis TTL 24h kèm jitter. Nếu replica không thấy (có thể do replication lag với link vừa tạo), đọc primary một lần trước khi kết luận.
+4. Chỉ khi cả replica lẫn primary đều không có mới trả 404 và cache "null" TTL ngắn (30–60 s) để chặn cache penetration.
 5. Ghi click event **bất đồng bộ** vào Kafka, không chặn redirect.
 
 ### 301 hay 302?
@@ -214,18 +214,19 @@ Ví dụ capacity 100, refill 10/s: user im 10 giây được thêm 100 token (�
 Sai lầm phổ biến: đọc token, tính trong app, ghi lại. Hai request đồng thời đọc cùng giá trị {{tokens = 1}} và cả hai đều được qua ⇒ vượt giới hạn. Phải gộp tính toán và ghi vào **một lệnh nguyên tử**. Redis Lua script chạy đơn luồng nên phù hợp:
 
 ~~~text
--- KEYS[1] = rate:user:123 , ARGV = capacity, refill, now_ms, cost
+-- KEYS[1] = rate:user:123 , ARGV = capacity, refill, cost (now lấy từ đồng hồ Redis bằng TIME)
 local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
 local tokens = tonumber(data[1])
 local ts = tonumber(data[2])
-local now = tonumber(ARGV[3])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 if tokens == nil then
   tokens = tonumber(ARGV[1])
   ts = now
 end
 local refill = (now - ts) / 1000.0 * tonumber(ARGV[2])
 tokens = math.min(tonumber(ARGV[1]), tokens + refill)
-local cost = tonumber(ARGV[4])
+local cost = tonumber(ARGV[3])
 local allowed = 0
 if tokens >= cost then
   tokens = tokens - cost
@@ -375,7 +376,7 @@ Với 1.000 sản phẩm, sharding theo bucket thường thắng vì tính đún
 - **Minh bạch:** hiển thị số lượng còn lại có thể gây tranh chấp; thường chỉ hiện "còn hàng/hết hàng".
 
 ### Ví dụ đời thực
-  Một nền tảng thương mại điện tử chuẩn bị flash sale cho 1.000 sản phẩm. **Triệu chứng:** trước ngày bán, team test với 10.000 request/giây — mọi thứ ổn. Khi mở bán, 100.000 request trong 1 giây ập đến, và sau 5 phút có 3 khách báo đã đặt hàng thành công nhưng hệ thống hiển thị "hết hàng". **Điều tra:** kiểm tra log Redis Lua script: script kiểm tra stock và buyer set, nhưng do không có warmup, key stock:sku chưa được set trước khi bán — script thấy key không tồn tại, coi là {{left = 0}} (hết hàng) nên từ chối toàn bộ. **Nguyên nhân gốc:** không warmup tồn kho vào Redis trước giờ bán; script coi key không tồn tại là hết hàng thay vì là lỗi cấu hình. **Xử lý:** (1) warmup: trước giờ bán 5 phút, set stock:sku và buyer:sku vào Redis; (2) thêm check: nếu key không tồn tại thì ghi log và trả về lỗi hệ thống thay vì coi là hết hàng; (3) thêm đối chiếu Redis vs DB sau bán. **Kết quả:** sau khi fix, flash sale tiếp theo không còn hiện tượng từ chối toàn bộ do missing key.
+  Một nền tảng thương mại điện tử chuẩn bị flash sale cho 1.000 sản phẩm. **Triệu chứng:** trước ngày bán, team test với 10.000 request/giây — mọi thứ ổn. Khi mở bán, 100.000 request trong 1 giây ập đến, và sau 5 phút khách hàng đồng loạt thấy "hết hàng" dù sản phẩm vẫn còn kho. **Điều tra:** kiểm tra log Redis Lua script: script kiểm tra stock và buyer set, nhưng do không có warmup, key stock:sku chưa được set trước khi bán — script thấy key không tồn tại, coi là {{left = 0}} (hết hàng) nên từ chối toàn bộ. **Nguyên nhân gốc:** không warmup tồn kho vào Redis trước giờ bán; script coi key không tồn tại là hết hàng thay vì là lỗi cấu hình. **Xử lý:** (1) warmup: trước giờ bán 5 phút, set stock:sku và buyer:sku vào Redis; (2) thêm check: nếu key không tồn tại thì ghi log và trả về lỗi hệ thống thay vì coi là hết hàng; (3) thêm đối chiếu Redis vs DB sau bán. **Kết quả:** sau khi fix, flash sale tiếp theo không còn hiện tượng từ chối toàn bộ do missing key.
 
 ### Trả lời mẫu khi phỏng vấn
   "Khi phỏng vấn về flash sale, tôi luôn bắt đầu bằng một con số: 100.000 request/giây cho 1.000 sản phẩm nghĩa là hơn 99% request phải bị từ chối — vậy phần lớn công việc là từ chối thật nhanh, không phải tạo đơn. Kiến trúc có 4 tầng: (1) gateway rate limit và auth để loại bot sớm; (2) Redis Lua script làm 3 việc nguyên tử — kiểm tra user đã mua chưa, kiểm tra còn hàng, trừ kho và ghi buyer set; (3) Kafka để tạo đơn bất đồng bộ, API trả ngay 'đang xử lý'; (4) DB là chốt cuối: UPDATE có điều kiện {{available >= 1}} và unique constraint (user, sku). Script Lua là cốt lõi vì Redis chạy đơn luồng, hai request đồng thời không thể cùng đọc left = 1. Job dọn dẹp reservation hết hạn chạy mỗi 30 giây, và hoàn kho phải idempotent — chỉ hoàn khi reservation còn PENDING. Trade-off: không thể đảm bảo không oversell mà chỉ dùng Redis; DB constraint là chốt cuối."
@@ -485,7 +486,7 @@ Kết quả reconciliation phải lưu lại và có dashboard; "không có lệ
 - Audit log bất biến, có thể xuất cho kiểm toán.
 
 ### Ví dụ đời thực
-  Một công ty thanh toán nội bộ từng gặp sự cố khi một dev thay đổi logic tính phí mà không có test bảo vệ. **Triệu chứng:** sau khi deploy, 5.000 giao dịch trong ngày bị tính phí sai — nhiều giao dịch bị trừ phí kép, một số không bị trừ dù quy định phải trừ. **Điều tra:** ledger cho thấy nhiều txn có hai posting debit cùng direction do handler retry không idempotent: client retry cùng Idempotency-Key nhưng server không kiểm tra request hash, nên xử lý lại và ghi bút toán thứ hai. **Nguyên nhân gốc:** unique index chỉ trên (txn_id, account_id, direction) nhưng handler retry với cùng key mà khác payload hash — server không trả 409 mà xử lý lại. **Xử lý:** (1) thêm check request hash: cùng key khác payload trả 409; (2) mọi posting insert trong cùng transaction với idempotency record; (3) thêm job đối chiếu tổng debit-credit theo txn. **Kết quả:** sau khi fix, không còn giao dịch bị tính phí kép; job đối chiếu phát hiện 0 lệch trong 30 ngày.
+  Một công ty thanh toán nội bộ từng gặp sự cố khi một dev thay đổi logic tính phí mà không có test bảo vệ. **Triệu chứng:** sau khi deploy, 5.000 giao dịch trong ngày bị tính phí sai — nhiều giao dịch bị trừ phí kép, một số không bị trừ dù quy định phải trừ. **Điều tra:** ledger cho thấy nhiều txn có hai posting debit cùng direction do handler retry không idempotent: client retry cùng Idempotency-Key nhưng server không kiểm tra request hash, nên xử lý lại và ghi bút toán thứ hai. **Nguyên nhân gốc:** handler không tra cứu idempotency record theo Idempotency-Key trước khi xử lý (và không so request hash), nên mỗi retry bị coi là giao dịch mới với txn_id mới — unique index trên ledger_entry không chặn được. **Xử lý:** (1) thêm check request hash: cùng key khác payload trả 409; (2) mọi posting insert trong cùng transaction với idempotency record; (3) thêm job đối chiếu tổng debit-credit theo txn. **Kết quả:** sau khi fix, không còn giao dịch bị tính phí kép; job đối chiếu phát hiện 0 lệch trong 30 ngày.
 
 ### Trả lời mẫu khi phỏng vấn
   "Khi phỏng vấn về hệ thống thanh toán, tôi luôn bắt đầu bằng ba trụ cột: idempotency key cho mọi lệnh ghi, double-entry ledger bất biến làm nguồn sự thật, và reconciliation hằng ngày với sao kê đối tác. Ledger là bảng append-only: mỗi giao dịch gồm debit và credit cân bằng, tiền lưu bằng số nguyên đơn vị nhỏ nhất (VND là đồng, USD là cent) — không dùng double vì sai số binary. Idempotency: client gửi Idempotency-Key (UUID), server lưu key cùng request hash và response trong cùng transaction; key mới thì xử lý, key đã có và cùng hash thì trả response cũ, khác hash thì 409. State machine: INITIATED → AUTHORIZED → CAPTURED → SETTLED, mỗi chuyển là conditional update WHERE status = 'X'. Outbox pattern: ghi ledger + event vào cùng DB transaction, relay publish Kafka — tránh dual-write. Saga cho giao dịch phân tán: trừ A, cộng B, nếu B thất bại bù trừ A. Reconciliation: so provider_ref, có ở ta không có ở provider thì điều tra, có ở provider không có ở ta thì query provider. Trade-off: không có exactly-once thần kỳ, chỉ có at-least-once cộng với idempotent."
@@ -510,22 +511,21 @@ Kết quả reconciliation phải lưu lại và có dashboard; "không có lệ
 - **Ràng buộc:** provider bên thứ ba có rate limit và có lúc down.
 
 ### Kiến trúc
-~~~text
-Service A --\
-Service B ---> Notification API -> DB (notification, template)
-Service C --/         |
-                      v
-                Priority router
-             /        |         \
-        high(OTP)   normal      low(marketing)
-             \        |         /
-              Kafka topics (3 mức)
-                    |
-              Channel workers (email/sms/push)
-                    |
-              Provider adapters (SES, Twilio, FCM)
-                    |
-              Delivery status -> DB + webhook
+~~~flow
+title: Kiến trúc notification service
+dir: TB
+svc[Service nghiệp vụ] -> api[Notification API: nhận, trả 202]
+api -> db[(DB: notification, template)]
+api -> router[Priority router]
+router -> high[Topic high: OTP, bảo mật]
+router -> normal[Topic normal: xác nhận đơn]
+router -> low[Topic low: marketing]
+high -> worker[Channel workers: email SMS push]
+normal -> worker
+low -> worker
+worker -> provider[Provider adapters: SES, Twilio, FCM]
+provider --> worker: trạng thái gửi
+worker -> db: cập nhật trạng thái giao hàng
 ~~~
 API **chỉ nhận và trả 202**, không gọi provider đồng bộ. Gọi đồng bộ nghĩa là độ trễ và độ tin cậy của provider trở thành của bạn.
 
@@ -557,7 +557,7 @@ Ba topic riêng, ba nhóm worker riêng (hoặc cùng worker nhưng đọc topic
 Nếu dùng chung một queue với priority field, marketing ùa vào sẽ làm OTP chờ — đây là lỗi kinh điển. Tách topic là cách rẻ và chắc chắn nhất.
 
 ### Retry
-- Retry chỉ với lỗi **tạm thời**: timeout, 429, 5xx. Lỗi vĩnh viễn (email sai định dạng, số điện thoại không tồn tại, 4xx) thì đánh dấu FAILED, không retry.
+- Retry chỉ với lỗi **tạm thời**: timeout, 429, 5xx. Lỗi vĩnh viễn (email sai định dạng, số điện thoại không tồn tại, đa số 4xx trừ 408 và 429) thì đánh dấu FAILED, không retry.
 - **Exponential backoff + jitter**: 1s, 5s, 30s, 2m, 10m; jitter để tránh hàng nghìn worker cùng retry một thời điểm.
 - Giới hạn 5–8 lần rồi đẩy **DLQ**. DLQ phải có người xem và công cụ replay.
 - Với provider rate limit, worker tự điều tiết (token bucket) thay vì để provider trả 429 liên tục.
@@ -681,7 +681,7 @@ Tách ranking khỏi storage; cache kết quả ngắn hạn. Không chạy mode
   Một mạng xã hội có 30 triệu DAU từng gặp sự cố feed trễ 30 giây vào một tối thứ Sáu khi một diễn viên nổi tiếng đăng bài. **Triệu chứng:** p99 tải feed tăng từ 220 ms lên 30 giây, queue Kafka {{post-created}} lag lên 800k message, CPU của 4 fan-out worker vượt 90%. Người dùng phàn nàn "feed không cập nhật bài mới" trên group Facebook. **Điều tra:** dashboard Grafana cho thấy partition 3 của topic {{post-created}} có throughput đột ngột từ 2k msg/s lên 120k msg/s; log của fan-out worker cho thấy bài của celebrity đang bị fan-out thành 50 triệu lệnh {{ZADD feed:userId ...}} — mỗi follower một key nên không có hot key nào, điểm nghẽn là khối lượng ghi dồn vào một partition. **Nguyên nhân gốc:** celebrity có 50 triệu follower (vượt ngưỡng 10k tới 5.000 lần) nhưng hệ thống vẫn áp dụng push (fan-out on write) vì cờ celebrity chỉ được tính lại bằng job hằng đêm, tài khoản tăng follower đột biến chưa được đánh dấu. Một bài = 50 triệu bản ghi feed, mỗi bản là một ZADD; worker phải thực hiện 50 triệu thao tác Redis trong khi chỉ có 1 partition xử lý. **Xử lý:** (1) Đánh dấu celebrity ngay khi follower count vượt ngưỡng (không chờ job đêm) và áp dụng ngưỡng động theo throughput thực tế thay vì chỉ follower count; (2) celebrity chuyển sang pull — chỉ ghi 1 bản {{recent_posts}} của tác giả, feed service merge khi đọc; (3) worker batch ZADD theo lô 500 member thay vì từng người một, dùng pipeline; (4) giới hạn tốc độ fan-out của mỗi bài (backpressure) để một bài lớn không chặn cả partition. **Kết quả đo được:** sau 1 tuần, p99 feed trở về 280 ms, queue lag về 0, và bài của celebrity hiện trên feed follower ngay lần tải kế tiếp vì được merge khi đọc, không còn chờ fan-out worker.
 
 ### Trả lời mẫu khi phỏng vấn
-  "Khi interviewer hỏi về news feed, tôi bắt đầu bằng một con số: với 50 triệu DAU, 5 triệu bài mới mỗi ngày và trung bình 200 follower mỗi người, push toàn bộ tạo khoảng 1 tỷ bản ghi feed mỗi ngày — vẫn chịu được, nhưng một celebrity 50 triệu follower đăng một bài là 50 triệu lần ghi dồn cùng lúc — điều không thể. Vì vậy tôi chọn mô hình hybrid: push cho người dùng có dưới ngưỡng follower (ví dụ 10k), pull cho celebrity. Cơ chế là fan-out worker đọc event post-created từ Kafka, nếu follower dưới ngưỡng thì ZADD vào feed Redis sorted set của từng người; nếu celebrity thì không push, chỉ ghi recent_posts. Khi đọc, feed service lấy từ Redis ZSET của người dùng kết hợp với bài mới của celebrity đang theo dõi, merge theo timestamp. Trade-off là đọc feed của người theo dõi celebrity đắt hơn vì phải merge thêm nguồn lúc đọc, nhưng bù lại hệ thống không bị sập khi celebrity đăng bài. Kinh nghiệm thực tế của tôi là ngưỡng celebrity không nên cố định: một tài khoản chỉ 8k follower nhưng có bài viral có thể làm nghẽn worker nếu vẫn push. Vì vậy tôi dùng ngưỡng động dựa trên throughput thực tế và luôn có feature flag để tắt push cho một tài khoản cụ thể trong vòng 1 phút."
+  "Khi interviewer hỏi về news feed, tôi bắt đầu bằng con số: 50 triệu DAU, 5 triệu bài mới mỗi ngày, trung bình 200 follower mỗi người tạo khoảng 1 tỷ bản ghi feed mỗi ngày nếu push toàn bộ. Con số đó vẫn chịu được, nhưng một celebrity 50 triệu follower đăng một bài là 50 triệu lần ghi dồn cùng lúc — không thể. Vì vậy tôi chọn hybrid: push cho người dưới ngưỡng khoảng 10k follower, pull cho celebrity. Fan-out worker đọc event post-created từ Kafka; dưới ngưỡng thì ZADD vào feed Redis sorted set từng người, celebrity thì không push mà chỉ ghi recent_posts. Khi đọc, feed service lấy ZSET của người dùng và merge với bài mới của celebrity đang theo dõi theo timestamp. Trade-off là lượt đọc thêm nguồn này đắt hơn, nhưng hệ thống không sập khi celebrity đăng bài. Ngưỡng celebrity không nên cố định: tài khoản 8k follower có bài viral vẫn có thể làm nghẽn worker, nên tôi dùng ngưỡng động theo throughput và feature flag tắt push cho một tài khoản trong 1 phút."
 
 > Senior tip: ngưỡng celebrity không nên cố định cứng 10k. Tôi từng thấy một tài khoản 8k follower nhưng có bài viral nhận 2 triệu tương tác, làm worker fan-out nghẽn cả hàng đợi. Hãy dùng ngưỡng động theo tải thực tế và luôn có cơ chế tắt push cho một tài khoản cụ thể.`,
   follow: [
@@ -777,7 +777,7 @@ Nhóm 100k thành viên (kênh cộng đồng) không thể fan-out từng ngư�
 | Spam/flood | Quá tải | Rate limit theo user, chặn trước khi cấp seq |
 
 ### Ví dụ đời thực
-  Một nền tảng chat với 5 triệu user đồng thời từng mất tin nhắn hàng loạt vào tháng 12 khi một gateway node bị restart. **Triệu chứng:** hàng nghìn người dùng báo "tin nhắn bị mất" giữa một cuộc hội thoại nhóm 1-1; dashboard cho thấy một gateway node bị restart do CPU quá tải, và session registry trong Redis còn một số entry cũ pointing tới gateway đã chết. **Điều tra:** log gateway cho thấy khi node restart, client reconnect nhưng gateway mới không biết lastSeq của client nên trả về 50 tin đầu tiên thay vì các tin sau lastSeq. Lệnh {{HGET session:<userId> lastSeq}} trả về null vì key bị xoá TTL 60 giây trước khi reconnect. **Nguyên nhân gốc:** session registry dùng TTL 60 giây được refresh theo heartbeat, nhưng khi gateway restart, client reconnect trong vòng 2 giây và gateway mới không có lastSeq — client bị coi là lần đầu vào chat. **Xử lý:** (1) client gửi {{lastSeq}} một cách rõ ràng khi reconnect thay vì để gateway tự tra cứu; (2) server trả các tin từ {{lastSeq + 1}} với giới hạn số lượng, nếu quá nhiều thì tải theo trang; (3) tăng TTL session lên 5 phút và xoá session explicit khi đóng socket; (4) thêm retry: gateway mới nếu không có session thì hỏi message service theo conversation_id. **Kết quả đo được:** sau khi fix, reconnect mất 300 ms và không có tin nhắn nào bị mất; dashboard reconnect success rate từ 87% lên 99.9%.
+  Một nền tảng chat với 5 triệu user đồng thời từng mất tin nhắn hàng loạt vào tháng 12 khi một gateway node bị restart. **Triệu chứng:** hàng nghìn người dùng báo "tin nhắn bị mất" giữa một cuộc hội thoại 1-1; dashboard cho thấy một gateway node bị restart do CPU quá tải, và session registry trong Redis còn một số entry cũ pointing tới gateway đã chết. **Điều tra:** log gateway cho thấy khi node restart, client reconnect nhưng gateway mới không biết lastSeq của client nên trả về 50 tin đầu tiên thay vì các tin sau lastSeq. Lệnh {{HGET session:<userId> lastSeq}} trả về null vì lastSeq chỉ được giữ trong bộ nhớ session của gateway cũ chứ chưa từng được ghi vào Redis, gateway mới không tra được. **Nguyên nhân gốc:** session registry dùng TTL 60 giây được refresh theo heartbeat, nhưng khi gateway restart, client reconnect trong vòng 2 giây và gateway mới không có lastSeq — client bị coi là lần đầu vào chat. **Xử lý:** (1) client gửi {{lastSeq}} một cách rõ ràng khi reconnect thay vì để gateway tự tra cứu; (2) server trả các tin từ {{lastSeq + 1}} với giới hạn số lượng, nếu quá nhiều thì tải theo trang; (3) tăng TTL session lên 5 phút và xoá session explicit khi đóng socket; (4) thêm retry: gateway mới nếu không có session thì hỏi message service theo conversation_id. **Kết quả đo được:** sau khi fix, reconnect mất 300 ms và không có tin nhắn nào bị mất; dashboard reconnect success rate từ 87% lên 99.9%.
 
 ### Trả lời mẫu khi phỏng vấn
   "Chat realtime có ba phần độc lập cần thiết kế: kết nối, định tuyến và lưu trữ. Kết nối là WebSocket gateway giữ socket, không chứa business logic, mỗi node phục vụ 100k–500k connection. Định tuyến dùng session registry nhỏ trong Redis biết user đang ở gateway nào để đẩy tin — đây là thứ không thể thay thế bằng database vì sẽ tạo ra hàng triệu query mỗi giây. Lưu trữ dùng append tin nhắn với sequence number tăng dần cho mỗi conversation, không dùng timestamp client vì đồng hồ có thể sai. Về mất kết nối, chìa khóa là client reconnect phải gửi lastSeq đã nhận; server trả các tin từ lastSeq+1, giới hạn số lượng nếu quá nhiều. Về gửi trùng, hệ thống dùng at-least-once everywhere và client dedup theo clientMsgId; server lưu unique (conversation_id, client_msg_id) để retry không tạo hai tin. Trade-off là không cố gắng exactly-once vì trùng hiếm khi xảy ra và dedup rẻ hơn nhiều so với đảm bảo tuyệt đối."
@@ -846,13 +846,14 @@ Khi một key nóng hết hạn, hàng nghìn request cùng miss và cùng đọ
 Code single-flight tối giản:
 ~~~java
 User loadWithLock(String key, long id) {
-    if (redis.setIfAbsent("lock:" + key, "1", Duration.ofSeconds(3))) {
+    String token = UUID.randomUUID().toString();
+    if (redis.setIfAbsent("lock:" + key, token, Duration.ofSeconds(3))) {
         try {
             User u = repository.findById(id).orElseThrow();
             redis.set(key, u, Duration.ofMinutes(10));
             return u;
         } finally {
-            redis.delete("lock:" + key);
+            redis.executeScript("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end", "lock:" + key, token);   // Lua nguyên tử: chỉ xoá lock của chính mình
         }
     }
     sleep(50);
@@ -878,7 +879,7 @@ Một key được đọc hàng trăm nghìn lần/giây làm một node Redis q
 Đừng hứa "cache luôn đúng"; hãy nói rõ **độ trễ nhất quán chấp nhận được** và cách đo.
 
 ### Ví dụ đời thực
-  Một hệ thống đơn hàng dùng cache-aside cho catalog sản phẩm (100k sản phẩm, đọc 50k lần/giây). Một ngày 11/11, sau khi dev deploy mới, khách hàng thấy giá sản phẩm cũ trong 15 phút. **Triệu chứng:** p99 tải trang sản phẩm tăng từ 200 ms lên 2 giây, nhiều khách phàn nàn "giá không cập nhật" trên group Facebook. **Điều tra:** log ứng dụng cho thấy sau khi deploy, cache key {{product:<id>}} vẫn còn TTL 600 giây từ lần đọc trước deploy; dev đã sửa logic tính giá nhưng không xoá cache. Lệnh {{redis-cli KEYS product:*}} cho thấy hàng nghìn key vẫn giữ giá cũ. **Nguyên nhân gốc:** cache-aside chỉ xoá cache khi dữ liệu thay đổi từ cùng app; deploy mới là một "thay đổi" khác biệt — cache không tự invalidation. **Xử lý:** (1) thêm delayed double delete — xoá cache ngay sau commit rồi xoá lại sau 500 ms; (2) thêm TTL jitter 600–660 giây để không có hàng nghìn key hết hạn cùng lúc; (3) thêm CDC (Debezium) nghe binlog Postgres và xoá cache tự động — đáng tin nhất; (4) chuẩn bị feature flag để tắt cache trong 1 phút khi cần. **Kết quả đo được:** sau khi triển khai CDC, không có trường hợp nào cache stale vượt 1 giây; p99 trở về 180 ms.
+  Một hệ thống đơn hàng dùng cache-aside cho catalog sản phẩm (100k sản phẩm, đọc 50k lần/giây). Một ngày 11/11, sau khi dev deploy mới, khách hàng thấy giá sản phẩm cũ trong 15 phút. **Triệu chứng:** p99 tải trang sản phẩm tăng từ 200 ms lên 2 giây, nhiều khách phàn nàn "giá không cập nhật" trên group Facebook. **Điều tra:** log ứng dụng cho thấy sau khi deploy, cache key {{product:<id>}} vẫn còn TTL 600 giây từ lần đọc trước deploy; dev đã sửa logic tính giá nhưng không xoá cache. Lệnh {{redis-cli --scan --pattern 'product:*'}} cho thấy hàng nghìn key vẫn giữ giá cũ; tránh dùng KEYS trên production vì nó quét toàn bộ keyspace và chặn Redis. **Nguyên nhân gốc:** cache-aside chỉ xoá cache khi dữ liệu thay đổi từ cùng app; deploy mới là một "thay đổi" khác biệt — cache không tự invalidation. **Xử lý:** (1) thêm delayed double delete — xoá cache ngay sau commit rồi xoá lại sau 500 ms; (2) thêm TTL jitter 600–660 giây để không có hàng nghìn key hết hạn cùng lúc; (3) thêm CDC (Debezium) nghe binlog Postgres và xoá cache tự động — đáng tin nhất; (4) chuẩn bị feature flag để tắt cache trong 1 phút khi cần. **Kết quả đo được:** sau khi triển khai CDC, không có trường hợp nào cache stale vượt 1 giây; p99 trở về 180 ms.
 
 ### Trả lời mẫu khi phỏng vấn
   "Khi hỏi về caching, tôi luôn bắt đầu bằng cache-aside vì đó là mô hình mặc định: app tự đọc cache, miss thì đọc DB rồi set; khi ghi thì xoá cache SAU khi DB commit — xoá thay vì cập nhật vì hai request ghi đồng thời có thể cập nhật cache theo thứ tự ngược với DB. Ba vấn đề luôn phải trả lời: invalidation, stampede và hot key. Invalidation: xoá trước commit là sai vì request khác có thể nạp dữ liệu cũ; delayed double delete (xoá sau commit rồi xoá lại 500 ms) là giảm thiểu; CDC/Debezium nghe binlog là đáng tin nhất. Stampede: khi key nóng hết hạn, hàng nghìn request cùng miss; dùng single-flight mutex (SET NX PX) để chỉ một request load, các request khác chờ hoặc trả stale. Hot key: dùng L1 in-process cache (Caffeine) TTL 1–5 giây để giảm 90% request tới Redis, hoặc key replication. Trade-off là cache luôn không thể đúng tuyệt đối; điều quan trọng là biết stale tối đa chấp nhận được và cách đo."
@@ -981,7 +982,7 @@ Một nền tảng thương mại điện tử chạy job tính lại tồn kho 
 **Kết quả đo được:** sau 2 tuần không còn tồn kho âm do recalc. p99 thời gian Full GC của worker giảm từ 38 giây xuống 180 ms. Conditional update từ chối trung bình 0,3 lần/giờ (các trường hợp tranh chấp hiếm còn lại) và được log để theo dõi — chứng tỏ fencing đang bảo vệ đúng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi được hỏi về distributed lock, tôi luôn bắt đầu bằng việc hỏi có thể tránh lock không, vì unique constraint, conditional update hay partition theo key thường đúng và đơn giản hơn. Nếu buộc phải dùng lock, với Redis tôi dùng {{SET key token NX PX}} và release bằng Lua kiểm tra token để không xoá nhầm lock của người khác. Nhưng tôi nhấn mạnh rằng lock một mình không đủ cho tính đúng đắn: client có thể bị stop-the-world GC dài hơn TTL, lock hết hạn, client khác vào, rồi client cũ tỉnh dậy ghi đè. Ở production tôi từng gặp đúng kịch bản này với job tính tồn kho và Full GC 38 giây làm tồn kho bị tính sai. Cách giải quyết đúng là fencing token — một số thứ tự tăng dần mà tầng lưu trữ kiểm tra, từ chối ghi có token cũ. Ngoài ra tôi ưu tiên thiết kế để bỏ lock, ví dụ dùng một consumer duy nhất hoặc conditional update theo version. Khi cần bầu leader hoặc loại trừ chặt, tôi dùng etcd/ZooKeeper vì có consensus thật: lease/ephemeral node tự mất khi client chết, revision/zxid tăng dần dùng được làm fencing token; đổi lại phải vận hành thêm một cụm và độ trễ cao hơn Redis. Redlock thì tôi xem là giảm xác suất trùng cho các job không quan trọng, nhưng không dùng cho dữ liệu tiền hay tồn kho nếu không có ràng buộc thứ hai ở tầng dữ liệu."
+"Khi được hỏi về distributed lock, tôi luôn bắt đầu bằng câu hỏi có tránh được lock không, vì unique constraint, conditional update hay partition theo key thường đúng hơn. Nếu buộc phải dùng, với Redis tôi dùng {{SET key token NX PX}} và release bằng Lua kiểm tra token để không xoá nhầm lock của người khác. Nhưng lock một mình không đủ cho tính đúng đắn: client có thể bị stop-the-world GC dài hơn TTL, lock hết hạn, client khác vào, rồi client cũ tỉnh dậy ghi đè — kịch bản tôi từng gặp với job tính tồn kho, Full GC 38 giây làm tồn kho sai. Cách đúng là fencing token: một số thứ tự tăng dần mà tầng lưu trữ kiểm tra và từ chối ghi có token cũ. Tôi ưu tiên bỏ lock: một consumer duy nhất hoặc conditional update theo version. Khi cần bầu leader hay loại trừ chặt, tôi dùng etcd/ZooKeeper vì có consensus: lease/ephemeral node tự mất khi client chết, revision/zxid tăng dần làm fencing token; đổi lại phải vận hành thêm cụm, độ trễ cao hơn Redis. Redlock tôi chỉ xem là giảm xác suất trùng cho job không quan trọng, không dùng cho tiền hay tồn kho nếu thiếu ràng buộc ở tầng dữ liệu."
 
 > Senior tip: câu hỏi tôi luôn hỏi trong phỏng vấn là "nếu client giữ lock bị GC 40 giây thì sao?". Người trả lời "tăng TTL" chưa đủ; người trả lời "fencing token ở tầng storage" là người đã thực sự vận hành hệ thống phân tán.`,
   follow: [
