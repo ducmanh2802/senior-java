@@ -45,6 +45,24 @@ Hãy nhìn một luồng tạo đơn hàng từ đầu đến cuối. **Kafka** 
 2. **Ghi state nghiệp vụ**: {{INSERT}} vào bảng {{orders}}. Vì sao ghi trong transaction? Để nếu bước sau lỗi, đơn hàng "nửa vời" không bị lưu.
 3. **Ghi ý định phát event vào outbox (cùng transaction)**: {{INSERT}} một dòng vào bảng {{outbox}} chứa {{event_id}} (định danh duy nhất, ổn định), {{aggregate_id}} (ví dụ order id), {{event_type}}, {{payload}} (nội dung JSON). Đây là "ghi chú" nói rằng: khi commit xong, hãy gửi event này. Vì sao cùng transaction? Vì DB đảm bảo hai INSERT cùng commit hoặc cùng rollback.
 4. **Commit**: DB xác nhận. Từ thời điểm này, cả đơn hàng lẫn dòng outbox đều bền vững (durable — còn sau khi restart). **Chưa có message nào được gửi tới Kafka** ở bước này.
+
+~~~flow
+title: Transactional outbox tu DB den Kafka
+dir: TB
+req[Nhan request] -> tx[Mo transaction DB]
+tx -> orders[Ghi order vao DB]
+tx -> outbox[Ghi event vao outbox]
+orders -> commit[Commit ca hai cung bền]
+outbox -> commit
+commit -> relay[Relay doc outbox chua gui]
+relay -> publish[Publish len Kafka topic]
+publish -> ack{Broker ACK?}
+ack -> reject[Loi, thu lai] : khong
+ack -> mark[Danh dau sent_at] : co
+mark -> consumer[Consumer xu ly idempotent]
+~~~
+Order va outbox luu cung mot transaction DB; relay doc outbox, publish Kafka, moi danh dau sau ACK de tranh mat event.
+
 5. **Relay đọc outbox và publish**: một tiến trình riêng (relay/worker) quét các dòng outbox chưa gửi ({{sent_at IS NULL}}), gửi payload lên Kafka topic. **ACK** (acknowledgment) là xác nhận từ broker rằng message đã được nhận/lưu.
 6. **Đánh dấu đã gửi sau ACK**: chỉ khi broker ACK, relay mới cập nhật {{sent_at}}. Vì sao sau ACK? Nếu đánh dấu trước rồi broker lỗi, event coi như "đã gửi" nhưng thực ra mất. Nếu chết giữa bước 5 và 6, lần sau relay gửi lại — đây là **at-least-once delivery** (gửi ít nhất một lần, có thể trùng).
 7. **Consumer xử lý và phải idempotent**: consumer nhận event (có thể trùng) và áp dụng nghiệp vụ. Nó cần cơ chế chống trùng (xem bài idempotent consumer).
@@ -171,6 +189,24 @@ Broker thường chỉ biết consumer đã commit offset hay chưa, không bi�
 
 ### Dedup và version
 Bảng inbox có unique key (consumer, message_id). Consumer trong một DB transaction: insert inbox; nếu conflict thì kết thúc không làm side effect; nếu mới thì cập nhật projection rồi commit. Hai thao tác phải nguyên tử. Với event thay thế state, lưu version theo aggregate và chỉ áp dụng version lớn hơn hiện tại; event cũ đến muộn bị bỏ qua. Với event cộng dồn (charge, increment), version không thể tự thay thế dedup id.
+
+~~~flow
+title: Consumer idempotent: một message, một hiệu ứng
+dir: TB
+recv[Broker giao message] -> tx[Mở transaction DB]
+tx -> ins[INSERT inbox theo message_id]
+ins -> dup{Message đã có trong inbox?}
+dup -> end1((Kết thúc, không side effect)): có
+dup -> etype{Event thay thế state?}: chưa có
+etype -> ver{Version lớn hơn hiện tại?}: có
+etype -> apply[Áp dụng thay đổi lên projection]: không, cộng dồn
+ver -> apply: có
+ver -> commit[(Commit DB: inbox + state)]: không, chỉ ghi inbox
+apply -> commit
+commit -> off[Commit offset lên broker]
+off -> ok((Xong, đã commit offset))
+~~~
+Event cộng dồn đã qua dedup ở trên vẫn áp dụng một lần, không bỏ chỉ vì version. Nếu chết sau khi commit DB mà trước khi commit offset, broker giao lại message; lần hai INSERT đụng unique nên bị chặn ngay, không trừ tiền lần hai.
 
 ~~~java
 if (inbox.insertIfAbsent(message.id())) { // unique constraint là trọng tài giữa replicas
@@ -438,6 +474,21 @@ Retry ngay lập tức tạo retry storm: nhiều request cùng đánh vào depe
 
 Lỗi transient: network reset, 429/503 tùy hợp đồng. Lỗi permanent: schema không hợp lệ, thiếu field bắt buộc, poison message luôn ném cùng exception. Retry lỗi permanent chỉ trì hoãn message khác trong partition.
 
+~~~flow
+title: Retry có giới hạn: transient chờ, permanent vào DLQ
+dir: TB
+recv[Nhận message kèm số lần thử] -> proc[Chạy processor]
+proc -> okq{Thành công?}
+okq -> done((Xong, message rời hàng)): có
+okq -> kind{Lỗi transient hay permanent?}: không
+kind -> dlq[(DLQ kèm metadata để điều tra)]: permanent
+kind -> att{Chưa hết ngân sách thử?}: transient
+att -> wait[Chờ backoff tăng dần, thêm jitter]: còn ngân sách
+att -> dlq: hết ngân sách
+wait -> recv: đến hạn, thử lại
+~~~
+Lỗi permanent đi thẳng vào DLQ; lỗi transient chỉ thử lại khi chưa hết ngân sách, mỗi lần chờ lâu hơn và lệch nhau nhờ jitter.
+
 ### DLQ và khả năng vận hành
 DLQ giữ payload, message id, topic/partition/offset, số attempt, exception rút gọn và timestamp. Không đưa secret/PII không cần thiết vào header hoặc log. DLQ cần alert, quyền truy cập, retention, công cụ xem và quy trình sửa/replay. Replay phải bảo toàn idempotency và tránh tạo side effect hai lần.
 
@@ -583,6 +634,19 @@ Một trace có traceId chung; mỗi operation tạo spanId riêng và thường
 ### ThreadLocal không phải propagation
 MDC thường dựa trên ThreadLocal để log pattern in traceId. Thread pool tái sử dụng worker: request A đặt context rồi submit task, nhưng worker không kế thừa ThreadLocal mặc định. Nếu worker còn context cũ, task B có thể log nhầm A. Giải pháp an toàn là capture context khi submit, set trên worker, rồi restore/clear trong finally.
 
+~~~seq
+title: Trace context qua HTTP và thread pool
+actors: Client | Service A | Worker | Service B
+Client -> Service A: HTTP kèm header traceparent
+Service A -> Service A: capture Context hiện tại
+Service A -> Worker: submit kèm context đã capture
+Worker -> Worker: set context, tạo span con
+Worker -> Worker: finally restore hoặc clear
+Service A -> Service B: HTTP kèm traceparent mới
+Service B -> Service B: extract, span con cùng traceId
+~~~
+ThreadLocal không tự đi qua ranh giới thread hay tiến trình: qua thread pool phải capture tường minh, qua HTTP phải mang theo header traceparent.
+
 ~~~java
 Context captured = local.get(); // capture ở thread gọi submit
 executor.submit(() -> {
@@ -713,6 +777,25 @@ Idempotency key thường do client sinh một lần cho mỗi thao tác logic (
 | COMPLETED | REPLAY | trả đúng result đã lưu |
 | FAILED | BEGIN | cho phép thử lại |
 | khác hash | CONFLICT | 409, không dùng lại kết quả |
+
+~~~flow
+title: Idempotency key rẽ nhánh theo hash và trạng thái
+dir: TB
+req[Request tới kèm key và hash] -> exists{Đã có entry cho key này?}
+exists -> begin[Đặt PENDING rồi chạy business]: không có
+exists -> hash{Hash body có khớp?}: có
+hash -> conf((409 CONFLICT, không replay)): khác hash
+hash -> st{Hash khớp, entry ở trạng thái nào?}: khớp
+st -> pend{PENDING còn trong TTL?}: PENDING
+st -> replay((REPLAY kết quả đã lưu)): COMPLETED
+st -> begin: FAILED
+pend -> dup((409 vì đang xử lý dở)): còn
+pend -> prom[Quá TTL: PHANTOM_PROMOTE, chạy lại]: quá TTL
+begin -> run[Chạy business đúng một lần]
+prom -> run
+run -> save[(Gán result rồi mới đặt COMPLETED)]
+~~~
+Khác hash bị chặn ngay bằng 409; cùng hash thì kết quả phụ thuộc trạng thái đang lưu của key: PENDING còn TTL bị chặn, quá TTL được chạy lại, COMPLETED thì replay.
 
 ### Chuyển trạng thái nguyên tử
 Dùng {{ConcurrentHashMap.compute}} để mỗi key chỉ có một luồng sửa tại một thời điểm. compute khóa theo bin/key, không phải khóa toàn cục, nên các key khác vẫn chạy song song. Trong lambda: đọc entry, so hash, so trạng thái, rồi trả entry cũ hoặc entry mới. Không dùng khóa distributed ở đây vì bản thân bảng key đã là điểm tuần tự hóa.
@@ -997,6 +1080,28 @@ Ba hệ thống có transaction riêng và không có giao thức commit chung. 
 - Notify cuối: thông báo cho downstream chỉ khi dữ liệu đã biến mất.
 
 Response 200 khi mọi id đều 200. Chỉ cần một id lỗi thì trả 207 Multi-Status, trong {{detail}} mỗi id có code và msg riêng. Client phải đọc từng dòng, không được coi 207 là thành công.
+
+~~~flow
+title: Xoá từng id: lỗi giữa chừng thì ghi ledger
+dir: TB
+req[Orchestrator nhận lô id cần xoá] -> db[Xoá row DB cho từng id]
+db -> has{Row có tồn tại?}
+has -> skip((Coi như đã xoá, id này xong)): không
+has -> blob[Xoá blob trong object store]: có
+blob -> bok{Blob xoá thành công?}
+bok -> noti[Notify downstream đã xoá]: có
+bok -> led[(Ghi ledger: chờ bước còn thiếu)]: không
+noti -> nq{Notify thành công?}
+nq -> agg[Tổng hợp kết quả cả lô]: có
+nq -> led: không
+led -> agg
+skip -> agg
+agg -> q{Có id nào lỗi không?}
+q -> r200((Trả 200 khi tất cả đều xong)): không
+q -> r207((Trả 207 kèm detail từng id)): có
+r207 -> rec[Reconcile: chỉ chạy bước còn thiếu]
+~~~
+Thứ tự không đảo được: DB trước để tránh blob mồ côi, notify sau cùng; blob lỗi thì ledger chờ xoá blob tiếp, notify lỗi thì chờ notify lại, reconcile chỉ làm bước còn thiếu.
 
 ### Tiến độ và compensation
 Mỗi id có một tập bước đã xong. Retry bỏ qua bước đã xong nên không gọi xoá DB lần hai. Khi một bước lỗi, các bước trước đó đã thành công được ghi vào ledger:
@@ -2994,6 +3099,23 @@ Thực tế **kết hợp cả ba**: semaphore (bulkhead) giới hạn concurren
 
 {{Semaphore}} trong {{java.util.concurrent}} là bộ đếm giấy phép (permits). {{acquire()}} lấy permit (block nếu hết), {{release()}} trả lại. Dùng {{tryAcquire()}} để **không block** (fast reject).
 
+~~~flow
+title: Bulkhead tách permit theo từng dependency
+dir: TB
+req[Request từ thread pool của app] -> pick{Đích là dependency nào?}
+pick -> auth[(Auth internal: 200 permits)]: Auth
+pick -> pay[(Payment gateway: 15 permits)]: Payment
+pick -> llm[(LLM API: 8 permits)]: LLM
+auth -> gate{Semaphore đã chọn còn trống?}
+pay -> gate
+llm -> gate
+gate -> call[Gọi downstream]: còn permit
+gate -> rej((Fast reject 503 hoặc 429)): hết permit
+call -> rel[Finally: release permit]
+rel -> done((Trả kết quả cho caller))
+~~~
+Ba semaphore độc lập: Payment đầy chỉ làm request Payment bị fast reject, còn Auth và LLM vẫn có giấy phép riêng để chạy tiếp.
+
 ~~~java
 class Bulkhead {
     private final Semaphore semaphore;
@@ -4259,6 +4381,23 @@ Resilience4j dùng {{slidingWindowType}} = {{COUNT_BASED}} (mặc định) hoặ
 2. **OPEN**: mọi call bị từ chối (fail fast). Khi {{now - openedAt >= openMs}} thì chuyển HALF_OPEN.
 3. **HALF_OPEN**: chỉ cho tối đa {{permittedNumberOfCallsInHalfOpenState}} probe. Mỗi probe ghi kết quả: đủ {{halfOpenSuccessThreshold}} lần thành công thì về CLOSED và xóa cửa sổ, còn chỉ cần một probe lỗi là về OPEN ngay và ghi {{openedAt = now}}. Lưu ý Resilience4j làm khác ở đúng điểm này: nó chờ đủ {{permittedNumberOfCallsInHalfOpenState}} probe rồi mới so tỉ lệ lỗi với ngưỡng, nên một probe lỗi đơn lẻ chưa mở mạch ngay.
 
+~~~flow
+title: Breaker tỉ lệ lỗi: vòng đời ba trạng thái
+dir: TB
+closed[CLOSED: gọi bình thường, ghi cửa sổ] -> check{Đủ mẫu và lỗi vượt ngưỡng?}
+check -> opened[OPEN: fail fast, ghi openedAt]: có
+check -> closed: không, ghi tiếp
+opened -> wait{Đã chờ đủ thời gian mở?}
+wait -> half[HALF_OPEN: cho probe giới hạn]: đủ
+wait -> opened: chưa đủ
+half -> pok{Probe có lỗi không?}
+pok -> opened: có, mở lại ngay
+pok -> succ{Đủ probe thành công chưa?}: không lỗi
+succ -> half: chưa đủ
+succ -> closed: đủ, xoá cửa sổ
+~~~
+Ở bản rút gọn một probe lỗi mở lại ngay; Resilience4j chờ đủ số probe rồi mới so tỉ lệ lỗi với ngưỡng nên một probe lỗi đơn lẻ chưa mở mạch ngay.
+
 ### Tham số thực tế
 | Tham số | Ví dụ | Ý nghĩa |
 |---|---|---|
@@ -4563,6 +4702,23 @@ Nguyên tắc: fallback **không được giả mạo thành công** cho thao t�
 2. **Kiểm tra trạng thái**: nếu OPEN và chưa hết openMs thì tăng bộ đếm reject, trả fallback, **không gọi downstream** (tiết kiệm tài nguyên, tránh dồn lỗi).
 3. **Gọi downstream**: nếu thành công thì reset bộ đếm lỗi, tăng success; nếu ném lỗi thì tăng failure, và khi đủ ngưỡng (hoặc đang HALF_OPEN) thì mở mạch, ghi openedAt.
 4. **Ghi metrics**: mỗi lần gọi cập nhật state gauge, failure rate, reject count, và thời gian ở OPEN.
+
+~~~flow
+title: execute theo tên: OPEN của Payment không chặn Inventory
+dir: TB
+call[execute gọi theo tên dependency] -> lookup[Tra registry lấy breaker của tên đó]
+lookup -> openq{Breaker của tên này đang OPEN?}
+openq -> fb[Fallback của đúng dependency đó]: có
+openq -> down[Gọi downstream thật]: không
+down -> okq{Kết quả thế nào?}
+okq -> reset[Thành công: reset bộ đếm lỗi]: thành công
+okq -> fail[Lỗi: đủ ngưỡng thì OPEN breaker đó]: lỗi
+fb -> met[Ghi metric của breaker theo tên]
+reset -> met
+fail -> met
+met -> done((Dependency khác vẫn chạy bình thường))
+~~~
+Mỗi tên tra một breaker riêng: Payment OPEN thì chỉ Payment dùng fallback, Inventory vẫn gọi bình thường thay vì bị chặn oan.
 
 ### Cài đặt rút gọn
 ~~~java

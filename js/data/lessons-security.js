@@ -4095,6 +4095,23 @@ Base64url là **mã hoá biểu diễn** (encoding), không phải mã hoá bả
 4. **Tạo dữ liệu ký**: {{signingInput = headerB64 + "." + payloadB64}}. Chữ ký bao phủ cả header lẫn payload, nên sửa bất kỳ byte nào (kể cả đổi {{alg}}) cũng làm chữ ký sai.
 5. **Tính HMAC-SHA256**: {{HMAC(secret, signingInput)}} dùng {{javax.crypto.Mac}}. HMAC (Hash-based Message Authentication Code) là **băm có khoá**: nó trộn secret vào dữ liệu theo một cấu trúc cố định (rút gọn: {{H((K ⊕ opad) || H((K ⊕ ipad) || dữ liệu))}}). Vì attacker không có {{secret}} nên không tạo được chữ ký hợp lệ; nếu chỉ băm SHA-256 dữ liệu thì ai cũng băm lại được. **HMAC không mã hoá** payload: ai cũng decode base64url được. Secret nên dài **≥ 32 byte (256 bit)** — khoá ngắn hơn làm HMAC yếu đi và dễ bị dò.
 6. **Ghép token**: {{token = headerB64 + "." + payloadB64 + "." + base64url(signature)}}.
+
+~~~flow
+title: Ky JWT bang HMAC-SHA256
+dir: TB
+h[Header JSON] -> b64h[base64url header]
+p[Payload JSON] -> b64p[base64url payload]
+b64h -> input[header.payload]
+b64p -> input
+sk[Khoa bi mat] -> hmac[HMAC-SHA256]
+input -> hmac
+hmac -> sig[Chu ky]
+sig -> b64s[base64url chu ky]
+input -> token[Token: header.payload.signature]
+b64s -> token
+~~~
+Chu ky bao ca header va payload, sua bat ky byte nao cua hai phan nay cua lam chu ky sai.
+
 7. **Xác minh (verify), đúng thứ tự**: tách 3 phần → decode header → **kiểm {{alg}} trước** (chỉ chấp nhận {{HS256}}) → tính lại HMAC từ {{headerB64 + "." + payloadB64}} bằng cùng {{secret}} → so sánh chữ ký bằng {{MessageDigest.isEqual}} (constant-time) → **chỉ sau khi chữ ký hợp lệ mới tin claim** → kiểm {{now >= exp}} (đúng thời điểm {{exp}} là hết hạn), {{now < nbf}}, cho phép sai lệch đồng hồ nhỏ (clock skew, ví dụ 30–60 giây) → kiểm {{iss}}/{{aud}} nếu có.
 
 > **Vì sao kiểm chữ ký trước rồi mới kiểm claim?** Claim nằm trong phần attacker có thể sửa tự do. Nếu bạn đọc {{sub}} hay {{iss}} trước khi xác thực chữ ký, bạn đang ra quyết định trên dữ liệu chưa được chứng nhận — kể cả khi sau đó chữ ký sai, code đã kịp ghi log, phân quyền hay gọi service khác. Trật tự đúng: **chứng thực trước, rồi mới tin nội dung**.
@@ -4140,7 +4157,7 @@ class JwtDemo {
 ### Ký: ví dụ đầy đủ xử lý lỗi
 ~~~java
 String sign(String payloadJson, byte[] secret, long now) {
-  String h = b64("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+  String h = b64("{"alg":"HS256","typ":"JWT"}".getBytes(StandardCharsets.UTF_8));
   String p = b64(payloadJson.getBytes(StandardCharsets.UTF_8));
   String data = h + "." + p;
   try {
@@ -4754,6 +4771,19 @@ Có salt + chậm (ĐÚNG, ý tưởng BCrypt):
 ### BCrypt: salt + cost factor
 BCrypt là thuật toán băm mật khẩu dựa trên Blowfish cipher. Chuỗi BCrypt lưu trọn **phiên bản, cost, salt và hash** trong một chuỗi, ví dụ: {{$2b$12$R9h/cIPz0gi.URNNX3kh2O...}} ({{$2b$}} phiên bản, {{$12$}} cost = 2^12 vòng). Khi verify, thư viện tự tách salt/cost từ chuỗi đã lưu và băm lại để so.
 
+~~~flow
+title: BCrypt bam mat khau voi salt va cost
+dir: TB
+pw[Mat khau nhap] -> h[bcrypt(pw + salt, cost)]
+salt[Salt ngau nhien] -> h
+cost[Cost factor] -> h
+h -> luu[Luu hash co salt va cost]
+luu -> verify{Khop voi hash luu?}
+verify -> ok[Dang nhap thanh cong] : co
+verify -> sai[Tu choi] : khong
+~~~
+Salt ngau nhien moi user va cost factor lam bam chamm, chong rainbow table va brute-force.
+
 - **Cost factor**: mỗi tăng 1 thì thời gian băm tăng gấp đôi (2^cost). Cost 10 ~ 100ms, cost 12 ~ 250–400ms trên server thông thường (số liệu tham khảo, đo trên phần cứng thật). Chọn cost sao cho 1 lần verify ~ 250–500ms — đủ chậm với attacker, vẫn chấp nhận được với người dùng đăng nhập.
 - **Nâng cost theo thời gian**: phần cứng nhanh hơn mỗi năm; khi nâng cost, hash cũ vẫn verify được (cost nằm trong chuỗi). Chiến lược: khi user đăng nhập thành công và hash đang dùng cost thấp, **rehash** với cost mới rồi cập nhật DB (migrate dần, không cần ép đổi mật khẩu).
 - **Giới hạn 72 byte**: BCrypt chỉ dùng 72 byte đầu của mật khẩu (UTF-8), kể cả bản {{$2b$}} mới. Hệ quả: hai mật khẩu dài khác nhau nhưng **giống nhau ở 72 byte đầu** sẽ cho cùng hash và cùng đăng nhập được. Ví dụ mật khẩu {{72 ký tự A}} và {{72 ký tự A + 27 ký tự khác}} (đúng 72 byte đầu giống nhau, khác phần sau) là như nhau với BCrypt. Hiếm gặp, nhưng nếu hệ thống cho đặt mật khẩu rất dài thì phải biết; Argon2id không có giới hạn này.
@@ -5015,6 +5045,23 @@ String sigB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(sig);
 - **{{exp}} (expiration)**: thời điểm hết hạn (Unix seconds). Token hết hạn phải bị từ chối; nếu không, token bị đánh cắp dùng được mãi mãi. So sánh: {{nowSeconds < exp}}.
 - **{{iss}} (issuer)**: token do ai phát hành. Server phải kiểm tra {{iss}} đúng bên phát hành mong đợi; nếu không, token do hệ thống khác ký có thể bị chấp nhận.
 - **{{aud}} (audience)**: token dành cho dịch vụ nào. API {{orders}} phải từ chối token có {{aud}} là {{payments}}; ngăn token hợp lệ ở service A bị đem dùng ở service B.
+
+~~~flow
+title: Thu tu verify JWT
+dir: TB
+token[Token den] -> parts{Tam 3 phan?}
+parts -> reject[Tu choi] : khong
+parts -> alg{alg = HS256?}
+alg -> reject : khong
+alg -> sig{Chu ky hop le?}
+sig -> reject : khong
+sig -> exp{now < exp?}
+exp -> reject : khong
+exp -> iss{iss va aud hop le?}
+iss -> reject : khong
+iss -> ok[Chap nhan token] : co
+~~~
+Chu ky hop le chi la buoc dau; sau do phai kiem tra exp, nbf, iss, aud moi chap nhan token.
 
 ### Lỗi nghiêm trọng: {{alg: none}} và tin header từ client
 Header chứa {{alg}} do **client gửi lên**. Một lỗ hổng kinh điển: thư viện JWT cũ đọc {{alg}} từ header, nếu {{alg}} là {{none}} thì **bỏ qua verify chữ ký** và chấp nhận token. Attacker tự tạo payload có {{sub}} là {{admin}} và {{exp}} rất dài, đặt header có {{alg}} là {{none}}, gửi token không chữ ký → đăng nhập thành admin.
@@ -5482,6 +5529,26 @@ Base64URL chỉ là mã hóa ký tự, không phải bảo mật. Bất kỳ ai 
 
 ### Ký HMAC-SHA256
 HMAC (Hash-based Message Authentication Code) dùng một secret key để tạo hash. Chỉ ai có secret mới tạo được chữ ký hợp lệ. javax.crypto.Mac là API JDK để làm HMAC.
+
+~~~flow
+title: JWT tu ben trong: ky va kiem tra
+dir: TB
+h[Header] -> b64h[base64url]
+p[Payload] -> b64p[base64url]
+b64h -> input[header.payload]
+b64p -> input
+sk[Secret] -> hmac[HMAC-SHA256]
+input -> hmac
+hmac -> sig[Chu ky]
+sig -> token[header.payload.signature]
+input -> token
+token -> verify{Chu ky hop le?}
+verify -> reject[Tu choi] : khong
+verify -> exp{now < exp?}
+exp -> reject : khong
+exp -> ok[Chap nhan] : co
+~~~
+Ba phan Header, Payload, Signature noi bang dau cham; chu ky HMAC-SHA256 tinh tren header.payload.
 
 ~~~java
 import javax.crypto.Mac;
@@ -6467,6 +6534,23 @@ Bên kiểm tra tính lại HMAC rồi so với chữ ký nhận được bằng
 4. {{nbf}} (not before): chỉ nhận khi {{now >= nbf}}; trước đó token "chưa sinh ra".
 5. {{iss}} bằng issuer mong đợi; {{aud}} bằng audience của chính service này.
 
+~~~flow
+title: Verify JWT voi exp, nbf, leeway
+dir: TB
+token[Token den] -> alg{alg = HS256?}
+alg -> reject[Tu choi] : khong
+alg -> sig{Chu ky hop le?}
+sig -> reject : khong
+sig -> exp{now < exp + leeway?}
+exp -> reject : khong
+exp -> nbf{now >= nbf - leeway?}
+nbf -> reject : khong
+nbf -> aud{iss va aud hop le?}
+aud -> reject : khong
+aud -> ok[Chap nhan] : co
+~~~
+Leeway ngio bien het han va chua sinh ra de cho phep lech dong ho it giua cac may.
+
 ### Leeway: dung sai cho lệch đồng hồ
 Đồng hồ giữa các máy không bao giờ khớp tuyệt đối. Nếu authorization server nhanh hơn resource server 30 giây, một token vừa cấp có {{nbf}} = thời điểm của AS sẽ bị RS (đang ở 30 giây trước) coi là "chưa tới hạn" và từ chối oan. {{leeway}} (dung sai, thường 30–60 giây) nới biên: coi token hết hạn khi {{now >= exp + leeway}} và còn hiệu lực từ {{now >= nbf - leeway}}. Spring Security cho cấu hình {{clockSkew}} (mặc định 60 giây) đúng cho mục đích này. Leeway quá lớn (vài phút) thì token hết hạn vẫn dùng được lâu — cân nhắc theo độ nhạy.
 
@@ -7156,6 +7240,19 @@ Nếu verify luôn dùng hằng số ITERATIONS hiện tại, ngày bạn tăng 
 
 ### Ví dụ
 Chuỗi lưu: pbkdf2$6000$salt$hash. Verify đọc 6000, tính lại, so sánh. Nếu ITERATIONS hiện tại là 12000, sau khi verify thành công rehash với 12000 và lưu pbkdf2$12000$salt2$hash2.
+
+~~~flow
+title: Rehash mat khau khi dang nhap
+dir: TB
+stored[Chuoi hash da luu] -> read{Doc so vong tu chuoi}
+read -> verify{Verify mat khau dung?}
+verify -> reject[Tu choi] : khong
+verify -> rehash{So vong cu < so vong moi?}
+rehash -> ok[Giu hash cu] : khong
+rehash -> new[Bam lai voi so vong moi] : co
+new -> save[Luu hash moi thay the]
+~~~
+Verify doc so vong tu chuoi da luu, hash cu cu verify duoc; sau khi dang nhap thanh cong moi rehash voi so vong moi.
 
 ### Bẫy production
 - Không rehash: user cũ mãi dùng cost thấp.

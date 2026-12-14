@@ -8192,6 +8192,18 @@ Clock.fixed(Instant, ZoneId) tạo một clock không bao giờ thay đổi: m�
 - daysLate = max(0, daysBetween(dueDate, today)).
 - fee = daysLate * dailyRate.
 
+~~~flow
+title: Tinh phi tre han voi Clock.fixed
+dir: TB
+fixed[Instant co dinh] -> zone[chuyen mui gio]
+zone -> today[LocalDate hom nay]
+today -> due{so sanh voi LocalDate han}
+due -> late[Tinh so ngay tre] : co tre
+due -> zero[Phi = 0] : khong tre
+late -> fee[Phi = ngay tre * don gia]
+~~~
+Clock.fixed dong bang mot mốc thoi gian, chuyen sang mui gio nghiep vu roi lay LocalDate de so sanh voi han va tinh phi.
+
 ### Xử lý biên tháng
 Tháng có số ngày khác nhau (28, 29, 30, 31). Khi hạn cuối tháng và thanh toán đầu tháng sau, daysBetween vẫn chính xác vì LocalDate tính theo ngày lịch, không theo 24 giờ. Ví dụ hạn 31/01, thanh toán 01/02 → trễ 1 ngày. Hạn 30/04, thanh toán 01/05 → trễ 1 ngày. Không cần lo tháng nhuận hay số giây leap vì dùng LocalDate.
 
