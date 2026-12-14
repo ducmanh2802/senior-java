@@ -17599,4 +17599,362 @@ If I were to own a new service here, my approach would be: first, understand the
   ],
   tags: ['JPA', 'Hibernate', 'N+1', 'performance', 'Spring Data'],
 },
+{
+  id: 'english-319',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Walk me through a production incident you led where monitoring missed the problem for a while. What did you do first, and what did you fix afterwards?',
+  a: `**Tóm tắt:** Câu hỏi này kiểm tra cách bạn dẫn dắt sự cố (incident: lỗi nghiêm trọng trên môi trường thật) khi cảnh báo đến muộn. Điểm mạnh là nêu rõ **khoảng mù phát hiện (detection gap)**: thời gian hệ thống đã lỗi nhưng chưa ai biết. Cấu trúc trả lời nên là: triệu chứng bị bỏ sót → vai trò incident commander (người chỉ huy xử lý sự cố, không nhất thiết tự gõ code) → giảm thiệt hại trước → tìm nguyên nhân gốc → sửa hệ thống để lần sau phát hiện sớm. Con số phải khớp nhau: ở ví dụ dưới đây, phát hiện muộn 45 phút, khôi phục checkout trong 20 phút, sửa gốc trong đêm hôm đó.
+
+### Vì sao monitoring lại "mù" trong vụ này?
+Trước khi kể chuyện, hãy hiểu cơ chế để giải thích được cho interviewer:
+1. **Heap** là vùng nhớ mà JVM (máy ảo Java) dùng để chứa dữ liệu đang chạy, ví dụ các object trong bộ nhớ. Ví dụ đời thường: heap giống mặt bàn làm việc; càng nhiều giấy tờ, càng chật.
+2. **Garbage Collection (GC)** là cơ chế tự dọn các object không còn được dùng để thu hồi mặt bàn. Chỉ số đáng theo dõi là heap **sau GC**: nếu sau dọn mà vẫn đầy, nghĩa là dữ liệu thật cứ tích lũy, không phải rác tạm thời.
+3. **OutOfMemoryError (OOM)** xảy ra khi heap cạn hoàn toàn: JVM không cấp thêm nhớ được nữa và tiến trình (process) chết. Trên Kubernetes (hệ thống tự quản lý và khởi động lại các container), pod (một đơn vị chạy ứng dụng) bị khởi động lại gần như từ đầu.
+4. **Cache không giới hạn (unbounded cache)** là nơi lưu tạm dữ liệu hay dùng trong RAM để khỏi truy vấn lại database, nhưng không đặt giới hạn số lượng và không xóa mục cũ. Mỗi mặt hàng mới được thêm vào mà không bao giờ bị loại bỏ thì cache tăng mãi cho đến khi cạn heap.
+
+### Diễn biến sự cố theo từng bước
+1. **Giai đoạn mù (45 phút đầu):** Flash sale bắt đầu, tỷ lệ lỗi (error rate: phần trăm request thất bại) vẫn dưới 1% nên cảnh báo theo tỷ lệ lỗi không kích hoạt. Nhưng số mặt hàng (SKU: mã xác định một mặt hàng cụ thể) trên trang flash sale rất lớn; mỗi SKU được đưa giá vào cache, cache tăng từ khoảng 120 nghìn mục lên 1,35 triệu mục. Heap sau GC leo từ 60% lên 95%, độ trễ p99 (chỉ 1% request chậm hơn mức này; 99% còn lại nhanh hơn hoặc bằng) tăng từ 280ms lên 2,8 giây, nhưng chưa có cảnh báo nào theo ngưỡng heap.
+2. **Sụp đổ:** Một pod hết heap và chết, các pod còn lại gánh thêm tải rồi cũng chết lần lượt. Khi pod khởi động lại, cache trống trơn nên mọi request đều đánh xuống database cùng lúc (hiện tượng cold cache: cache lạnh vì vừa mất dữ liệu, phải tải lại từ đầu).
+3. **Bạn làm incident commander:** Việc đầu tiên không phải sửa code mà là khoanh vùng và truyền thông: tuyên bố phạm vi ảnh hưởng (blast radius: phần hệ thống nào bị ảnh hưởng), thông báo cho bộ phận kinh doanh và support, hẹn cập nhật mỗi 15 phút.
+4. **Giảm thiệt hại (mitigation):** Giảm tải có kiểm soát: tạm dừng hiển thị nhóm sản phẩm flash sale dài đuôi, giảm giới hạn cache qua cấu hình (config) mà không cần phát hành lại code, và khởi động lại pod theo từng đợt nhỏ để chúng không cùng lúc đánh vào database.
+5. **Nguyên nhân gốc (root cause):** Cache giá không giới hạn, không có thời gian hết hạn, cộng với việc chỉ cảnh báo theo tỷ lệ lỗi và CPU chứ không theo heap sau GC.
+
+### Code sửa lỗi: giới hạn cache cả về số lượng lẫn thời gian sống
+~~~java
+// Ý tưởng: cache có trần (ceiling) rõ ràng. Đầy quá trần thì loại bỏ mục cũ nhất.
+// Bản minh hoạ dùng cấu trúc chuẩn của JDK; production nên dùng thư viện cache chuyên dụng
+// có hỗ trợ đồng thời nhiều luồng tốt hơn (ví dụ Caffeine) và đo được số lần trúng/trượt cache.
+public class BoundedPriceCache {
+    static final int MAX_ENTRIES = 50_000;
+
+    private final Map<String, Long> cache = Collections.synchronizedMap(
+        new LinkedHashMap<String, Long>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+                return size() > MAX_ENTRIES; // vượt trần: bỏ mục lâu ít dùng nhất
+            }
+        });
+
+    public Long get(String sku) { return cache.get(sku); }
+    public void put(String sku, Long priceCents) { cache.put(sku, priceCents); }
+    public int size() { return cache.size(); }
+}
+~~~
+Lưu ý kỹ thuật quan trọng: giới hạn số mục chỉ giải quyết một nửa vấn đề. Giá có thể thay đổi trong ngày, nên mục cache còn cần **thời gian hết hạn (expiry/TTL: hết thời gian này thì dữ liệu coi như cũ và phải tải lại)**. Trong production, hãy dùng thư viện cache có sẵn cả hai cơ chế này thay vì tự viết, vì tự viết dễ sai khi nhiều luồng cùng truy cập.
+
+### Bảng trade-off khi xử lý sự cố kiểu này
+| Hành động | Lợi ích | Rủi ro / chi phí |
+|---|---|---|
+| Giảm giới hạn cache qua config, restart theo đợt | Khôi phục nhanh, không cần deploy code | Pod vừa restart có cold cache, phải giới hạn tốc độ đánh vào database |
+| Tắt hẳn cache trong lúc sự cố | Heap giảm ngay, đơn giản | Database chịu tải gấp nhiều lần, có thể sụp theo |
+| Deploy bản sửa unbounded cache ngay giữa sự cố | Sửa gốc triệt để | Chậm hơn (kiểm thử, duyệt, phát hành), rủi ro lỗi mới khi đang rối |
+| Chỉ tăng dung lượng heap (chỉnh -Xmx) | Câu giờ được thêm một lúc | Chỉ trì hoãn OOM nếu cache vẫn tăng không giới hạn |
+
+### Pitfall thực tế trên production
+- **Cảnh báo theo nguyên nhân thay vì triệu chứng:** Cảnh báo "heap sắp đầy" là cảnh báo nguyên nhân nội bộ; tốt hơn là cảnh báo cả triệu chứng (độ trễ p99 tăng, tỷ lệ lỗi tăng) lẫn xu hướng heap sau GC. Khi chỉ nhìn tỷ lệ lỗi, bạn mù cả 45 phút như ví dụ này.
+- **Restart tất cả pod cùng lúc:** Mọi pod đều cold cache và cùng tấn công database; phải restart theo đợt hoặc có lớp bảo vệ database (ví dụ hàng đợi, giới hạn kết nối).
+- **Hạ giới hạn trong config nhưng quên restart:** Heap cũ vẫn chứa 1,35 triệu mục; hạ trần không tự thu hồi nhớ đã dùng, cần restart có kiểm soát để giải phóng.
+- **Đổ lỗi cá nhân trong báo cáo:** Nói "anh A viết cache sai" sẽ làm mất lòng tin; báo cáo tử tế nói về hệ thống: thiếu giới hạn cache, thiếu cảnh báo heap, thiếu kiểm thử tải với số SKU lớn.
+
+### Ví dụ đời thực
+Flash sale 20:00 một sàn thương mại điện tử: 310 nghìn người truy cập đồng thời, danh mục khuyến mãi có khoảng 900 nghìn SKU khác nhau trong ngày. Cache giá tăng từ 120 nghìn lên 1,35 triệu mục vì mỗi SKU đều từng được xem, ước tính mỗi mục tốn khoảng vài trăm byte cộng overhead của Map, tổng cộng ăn hơn 1 GB trên heap 2 GB của mỗi pod. Sau 45 phút mù phát hiện, 3 trong 6 pod chết vì OOM, tỷ lệ lỗi checkout lên 18%, khoảng 41 nghìn lượt thanh toán thất bại trong 20 phút. Là incident commander, tôi tuyên bố blast radius là trang flash sale và checkout, cập nhật tình hình mỗi 15 phút cho kinh doanh, giảm hiển thị nhóm dài đuôi, hạ trần cache xuống 5.000 mục qua config và restart từng pod một. Tỷ lệ lỗi về dưới 1% sau 20 phút, p99 từ 2,8 giây xuống 340ms. Đêm đó team phát hành cache có giới hạn 50 nghìn mục kèm hạn dùng 10 phút, thêm cảnh báo heap sau GC vượt 80% trong 5 phút và xu hướng tăng liên tục, rồi kiểm thử tải với 2 triệu SKU. Flash sale tháng sau chạy hết sự kiện mà heap sau GC ổn định quanh 55-65%.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 160 từ)
+"During a flash sale, error rates stayed low, so we missed the real problem for forty-five minutes. Heap used after garbage collection kept climbing from sixty to ninety-five percent because an unbounded price cache stored every new SKU and never evicted old entries. Eventually pods ran out of memory, restarted, lost their caches, and hit the database all at once. As incident commander, I first announced the blast radius and a fifteen-minute update cadence. Then I stopped the sale traffic to the affected product category, lowered the cache limit through configuration, and rolled the pods in batches so they did not all hammer the database. Checkout errors fell from eighteen percent to under one percent within twenty minutes. That night we shipped a bounded cache with size and expiry limits, added an alert on heap after GC, and load-tested with twice the expected number of SKUs. The lesson was to alert on symptoms and memory growth trend, not only on error rate."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **incident commander**: /ˈɪnsɪdənt kəˈmɑːndər/ — người chỉ huy xử lý sự cố. Nhấn trọng âm đầu từ incident.
+- **detection gap**: /dɪˈtekʃn ɡæp/ — khoảng thời gian lỗi đã xảy ra nhưng chưa phát hiện.
+- **blast radius**: /blæst ˈreɪdiəs/ — phạm vi ảnh hưởng của sự cố.
+- **mitigation**: /ˌmɪtɪˈɡeɪʃn/ — hành động giảm thiệt hại tạm thời trước khi sửa gốc.
+- **evict**: /ɪˈvɪkt/ — loại bỏ mục khỏi cache khi đầy hoặc hết hạn.
+- **unbounded**: /ʌnˈbaʊndɪd/ — không có giới hạn. Người Việt hay đọc thành "un-bau-đờ".
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "I fixed the code and deployed it." | "First I mitigated: reduced the cache limit by config and restarted pods in batches. Then we shipped the bounded cache that night." |
+| "It was a memory leak." | "It was an unbounded cache: heap after GC rose from 60% to 95% over 45 minutes, then pods hit OutOfMemoryError." |
+| "We restarted all servers." | "All pods restarting together caused cold cache. I rolled them in batches to protect the database." |
+
+> Senior tip: Khi kể sự cố, interviewer Lead đánh giá cao việc bạn tách bạch ba mốc thời gian: **thời gian phát hiện (time to detect), thời gian giảm thiệt hại, thời gian khôi phục hoàn toàn (time to restore)**. Vụ ở trên: phát hiện muộn 45 phút, giảm thiệt hại trong 20 phút. Nêu thêm một câu chốt về phòng ngừa — "we now alert on heap-after-GC trend" — sẽ cho thấy bạn nghĩ ở cấp hệ thống chứ không chỉ sửa một dòng code.
+
+`,
+  follow: [
+    'What alert would you add so this is detected in five minutes next time, not forty-five?',
+    'How did you communicate with the business team while the sale was paused?',
+    'When would you choose to roll back the release instead of mitigating with config changes?',
+  ],
+  tags: ['incident', 'production', 'memory', 'cache', 'communication', 'english'],
+},
+{
+  id: 'english-320',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A product manager asks for real-time stock on every screen during a flash sale. How do you explain eventual consistency, and where would you still require strong consistency?',
+  a: `**Tóm tắt:** Đừng trả lời bằng định nghĩa khô khan. Hãy tách hai loại màn hình: quyết định mua (giữ chỗ một sản phẩm) phải **nhất quán mạnh (strong consistency: mọi nơi đọc đều thấy cùng một dữ liệu mới nhất tại cùng một thời điểm)**, còn màn hình hiển thị như kho vận và tìm kiếm có thể **nhất quán cuối cùng (eventual consistency: dữ liệu sẽ khớp nhau sau một khoảng trễ ngắn, chứ không phải ngay lập tức)**. Chìa khóa là cho PM thấy trade-off (sự đánh đổi): trả thêm độ trễ và chi phí cho sự đồng bộ tức thì ở mọi nơi, trong khi nghiệp vụ chỉ cần chính xác ở một điểm duy nhất là lúc giữ chỗ hàng.
+
+### Thuật ngữ cần hiểu trước khi nói chuyện với PM
+- **Database chính (primary)**: nơi ghi dữ liệu gốc, là "sự thật duy nhất" tại thời điểm ghi.
+- **Bản sao đọc (replica)**: bản sao dữ liệu dùng để đọc cho nhanh, được đồng bộ từ bản chính với một độ trễ nhất định. **Lag** là độ trễ đồng bộ này, tính bằng giây.
+- **Nguyên tử (atomic)**: thao tác diễn ra trọn vẹn hoặc không diễn ra chút nào; không có trạng thái dở dang ở giữa. Ví dụ đời thường: trừ tiền và ghi nợ phải xong cùng nhau, không được trừ tiền mà chưa ghi nợ.
+- **Read-your-writes**: người vừa ghi xong phải đọc lại thấy dữ liệu của chính mình. Khách hàng đặt hàng xong phải thấy đơn của mình, dù các màn hình khác có thể chậm hơn vài giây.
+- **Bán quá số lượng có sẵn (oversell)**: bán một mặt hàng nhiều hơn tồn kho thật, phải hủy đơn hoặc xin lỗi khách.
+
+### Cơ chế: vì sao chỉ quyết định giữ chỗ mới cần nhất quán mạnh?
+1. Hai khách hàng cùng bấm mua sản phẩm cuối cùng. Nếu mỗi người đọc một bản sao cũ (còn hàng) rồi cùng xác nhận, hệ thống bán trùng một sản phẩm cho hai người.
+2. Vì vậy bước **giữ chỗ (reservation)** phải là một thao tác nguyên tử trên database chính: chỉ trừ tồn kho khi tồn kho còn ít nhất 1. Database tự khóa dòng (row lock: khóa một dòng dữ liệu để không ai khác sửa cùng lúc) trong suốt thao tác này, nên hai khách không thể cùng thành công.
+3. Sau khi giữ chỗ thành công, hệ thống phát một thông điệp vào hàng đợi để cập nhật bản sao cho màn hình kho vận, tìm kiếm và báo cáo. Hàng đợi (message queue) đóng vai trò người đưa thư: chậm vài giây thì thư vẫn tới, miễn là thứ tự và không mất thư.
+4. Giao diện web hiển thị trạng thái trung gian rõ ràng ("đang giữ chỗ" rồi "đã xác nhận") thay vì giả vờ mọi màn hình đã cập nhật ngay.
+
+### Sơ đồ luồng flash sale
+~~~seq
+title: Giữ chỗ phải mạnh, hiển thị được phép chậm vài giây
+actors: Khách | API | DB chính | Bản sao kho
+Khách -> API: đặt mua sản phẩm cuối cùng
+API -> DB chính: trừ tồn kho nếu còn hàng
+DB chính --> API: giữ chỗ thành công (1 giây đã trừ)
+API --> Khách: Đang giữ chỗ, rồi Đã xác nhận
+API -> Bản sao kho: cập nhật tồn kho (bất đồng bộ)
+note DB chính..Bản sao kho: lag 5-30 giây là chấp nhận được
+~~~
+
+### Code giữ chỗ nguyên tử bằng một câu lệnh có điều kiện
+~~~java
+// Một câu UPDATE có điều kiện: database thực thi nguyên tử trên bản chính.
+// Trả về 1 = giữ chỗ thành công; trả về 0 = hết hàng, không trừ âm bao giờ.
+public boolean tryReserve(Connection conn, long productId, int qty) throws SQLException {
+    String sql = "UPDATE inventory SET stock = stock - ? WHERE product_id = ? AND stock >= ?";
+    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+        ps.setInt(1, qty);
+        ps.setLong(2, productId);
+        ps.setInt(3, qty);
+        return ps.executeUpdate() == 1;
+    }
+    // Sau khi commit tại bản chính, mới phát thông điệp cập nhật các bản sao đọc.
+    // Thông điệp tới chậm vài giây không làm sai quyết định giữ chỗ.
+}
+~~~
+Điểm cần nhấn với PM cấp kỹ thuật: câu lệnh trên **không** dùng khóa phân tán hay cơ chế phức tạp nào khác; tính đúng đắn đến từ việc mọi quyết định giữ chỗ đều đi qua cùng một bản chính theo cách nguyên tử. Đây là thiết kế đơn giản và dễ kiểm chứng hơn nhiều so với việc đồng bộ tức thì mọi bản sao.
+
+### Bảng trade-off để thuyết phục PM
+| Tiêu chí | Nhất quán mạnh ở mọi nơi | Mạnh ở bước giữ chỗ, eventual ở hiển thị |
+|---|---|---|
+| Nguy cơ oversell | Không | Không, vì giữ chỗ vẫn mạnh |
+| Độ trễ khi đặt hàng | Cao hơn: phải chờ mọi bản sao khớp | Thấp: chờ một lần ghi tại bản chính |
+| Chi phí hạ tầng và vận hành | Cao: đồng bộ tức thì tốn tài nguyên và khó xử lý khi mạng chập chờn | Thấp hơn: bản sao đồng bộ bất đồng bộ, chịu được gián đoạn ngắn |
+| Trải nghiệm kho vận | Thấy số tức thì | Có thể lệch 5-30 giây; nhân viên không được hứa hàng dựa trên màn hình này trong giờ sale |
+| Khi nào chọn | Tiền bạc, số dư tài khoản, quyết định không thể đảo ngược | Hiển thị tồn kho, số lượng thích, báo cáo, gợi ý sản phẩm |
+
+### Pitfall thực tế trên production
+- **Cho khách thấy "còn hàng" từ bản sao cũ rồi mới bị từ chối lúc thanh toán:** Đây là cảm giác tệ nhất. Cách giảm thiểu là bản sao chỉ dùng để gợi ý, còn nút mua phải qua bước giữ chỗ tại bản chính; thông báo hết hàng nên hiện càng sớm càng tốt nhưng không bao giờ là cam kết cuối cùng.
+- **Nhân viên kho nhìn màn hình chậm và đi lấy hàng đã bán:** Trong giờ flash sale, quy trình nghiệp vụ phải cấm hứa hàng theo màn hình kho vận; chỉ đơn đã xác nhận tại bản chính mới tiêu chuẩn để lấy hàng.
+- **Dùng eventual consistency cho cả bước trừ tiền:** Trừ kho có thể bù lại bằng hủy đơn, nhưng trừ tiền hai lần thì khó khôi phục và mất niềm tin. Ranh giới phải vẽ rõ: tiền và quyết định không đảo ngược thì mạnh; hiển thị thì eventually.
+- **Không đo lag:** Nếu bản sao chậm 5 phút thay vì 30 giây mà không ai biết, màn hình hiển thị thành nói dối. Cần đo và cảnh báo độ trễ đồng bộ.
+
+### Ví dụ đời thực
+Một sàn thương mại điện tử chạy flash sale 20:00 với khoảng 180 nghìn lượt giữ chỗ trong 10 phút cao điểm. Trước đây tồn kho hiển thị theo bản sao gần như tức thì nhưng hệ thống vẫn oversell khoảng 0,4% đơn (khoảng 700 đơn trong một đợt sale) vì hai request cùng đọc tồn kho cũ trước khi ghi. Sau khi chuyển giữ chỗ thành UPDATE nguyên tử có điều kiện tại bản chính và cho màn hình kho vận, tìm kiếm lag 5-30 giây kèm nhãn "cập nhật gần đây", oversell giảm xuống bằng 0 trong đợt sale kế tiếp. Thời gian đặt hàng trung bình giữ ở khoảng 180ms thay vì tăng lên 600ms như phương án đồng bộ tức thì mọi bản sao mà team đã thử nghiệm tải. Tỷ lệ khiếu nại "thấy còn hàng nhưng đặt không được" giảm từ 2,1% xuống 0,6% nhờ trạng thái "đang giữ chỗ" hiện rõ trong khoảng 1-2 giây chờ xác nhận.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 170 từ)
+"When a product manager asks for real-time stock everywhere, I first separate the decision that must be exact from displays that can lag. During a flash sale, if two customers try to buy the last unit, we must not oversell, so the reservation runs as one conditional database update on the primary store: decrease stock only when stock is at least one. The customer then sees reserving, then confirmed, which is read-your-writes for their own order. The warehouse dashboard and search availability are copies updated asynchronously, so they can be stale for five to thirty seconds. That is acceptable because staff do not promise a unit from the dashboard during the sale. The trade-off is clear: strong consistency where money or inventory is committed, eventual consistency where a short delay changes no decision. Implementation cost is one atomic update plus clear pending states in the UI. If the PM wants every screen instantaneous, we must pay for synchronous replication, accept higher latency, and still handle conflicts, with no business benefit."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **oversell**: /ˌəʊvərˈsel/ — bán quá số lượng có sẵn.
+- **reservation**: /ˌrezərˈveɪʃn/ — việc giữ chỗ hàng trước khi thanh toán hoàn tất.
+- **stale data**: /steɪl ˈdeɪtə/ — dữ liệu đã cũ, chưa kịp đồng bộ. Phát âm stale là "steo", không phải "sta-lê".
+- **trade-off**: /treɪd ɒf/ — sự đánh đổi giữa hai yếu tố.
+- **synchronous replication**: /ˈsɪŋkrənəs ˌreplɪˈkeɪʃn/ — sao chép đồng bộ trước khi xác nhận thành công.
+- **eventual consistency**: /ɪˈventʃuəl kənˈsɪstənsi/ — nhất quán cuối cùng, sẽ khớp sau một trễ ngắn.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "Eventual consistency means data is sometimes wrong." | "The reservation is strongly consistent, so we never oversell. Only display copies lag by seconds." |
+| "The PM wants real-time, so we make everything real-time." | "I ask which decisions need instant accuracy. Displays can lag 5-30 seconds with a clear pending state." |
+| "We would use a distributed lock." | "One conditional update on the primary is atomic and simpler. No lock service is needed for this step." |
+
+> Senior tip: Câu trả lời ghi điểm không nằm ở định nghĩa mà ở **ranh giới**: nói rõ quyết định nào bắt buộc mạnh (giữ chỗ, trừ tiền) và quyết định nào chấp nhận chậm (hiển thị). Kèm một con số đo được — ví dụ lag 5-30 giây, oversell từ 0,4% xuống 0 — sẽ thuyết phục PM hơn mọi định nghĩa. Nếu PM vẫn đòi tức thì mọi nơi, hãy hỏi ngược: "Điều gì thay đổi trong ngày sale nếu màn hình kho vận chậm 20 giây?" Thường câu trả lời là: không gì cả.
+
+`,
+  follow: [
+    'How would you measure replication lag and alert the team if it grows beyond 30 seconds?',
+    'What happens if the primary database is unavailable during the flash sale - do you fail closed or open?',
+    'How do you explain the pending state to customers so they do not think the order failed?',
+  ],
+  tags: ['consistency', 'inventory', 'flash-sale', 'trade-off', 'communication', 'english'],
+},
+{
+  id: 'english-321',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'How do you estimate a feature when the requirements are unclear? Walk me through what you do before you give any date.',
+  a: `**Tóm tắt:** Khi yêu cầu chưa rõ, cho một ngày cụ thể là bịa độ chính xác. Cách làm đúng gồm năm bước: viết lại mục tiêu và tiêu chí "xong" (done: những điều kiện phải thỏa mãn thì mới coi là hoàn thành), liệt kê các điểm chưa biết và rủi ro của từng điểm, dành một **discovery spike** (thử nghiệm khám phá có giới hạn thời gian, ví dụ tối đa 2 ngày, chỉ để trả lời câu hỏi chưa biết chứ không làm tính năng chính thức), đưa ra ước lượng dạng **khoảng** với giả định ghi thành văn bản, và cắt phạm vi thành phiên bản tối thiểu có giá trị trước (MVP: phần nhỏ nhất vẫn dùng được thật). Interviewer muốn nghe bạn dám nói "khoảng 7-9 ngày làm việc sau 2 ngày spike, với các giả định sau" thay vì "3 ngày".
+
+### Thuật ngữ cần hiểu trước
+- **Unknowns (điểm chưa biết)**: những câu trả lời chưa có, ví dụ dữ liệu thật lớn cỡ nào, ai được xuất dữ liệu nhạy cảm.
+- **Spike**: một khoảng thời gian ngắn, có giới hạn cứng, để thử một cách làm và trả lời câu hỏi kỹ thuật. Spike là để học, không phải để giao hàng: kết quả của spike là một quyết định (ví dụ "xuất CSV theo luồng đủ nhanh"), không phải tính năng hoàn chỉnh.
+- **Three-point estimate (ước lượng ba điểm)**: đưa ra ba con số — lạc quan (optimistic: thuận lợi nhất), khả dĩ nhất (most likely: thực tế nhất) và bi quan (pessimistic: nhiều trở ngại). Khoảng đưa cho PM nên dựa trên hai cực này, không phải một con số duy nhất.
+- **Assumptions log (nhật ký giả định)**: danh sách các điều bạn đang tạm tin là đúng; khi một giả định sai, ước lượng phải làm lại.
+- **MVP (minimum viable product)**: phiên bản nhỏ nhất mà người dùng vẫn hoàn thành được công việc chính, ví dụ chỉ xuất CSV cho quản trị viên.
+
+### Quy trình năm bước trước khi đưa ngày tháng
+1. **Viết lại mục tiêu bằng ngôn ngữ nghiệp vụ:** Ai là người dùng, họ cần làm xong việc gì, đo bằng kết quả gì. Ví dụ tính năng "xuất báo cáo doanh thu" phải rõ là để đóng sổ cuối tháng hay để phân tích hằng ngày; hai mục đích này cần độ chính xác và tốc độ khác nhau.
+2. **Liệt kê unknowns và chấm rủi ro:** Mỗi unknowns ghi kèm "nếu sai thì ảnh hưởng gì". Với tính năng xuất file, ba rủi ro lớn thường là: dữ liệu lớn cỡ nào (2 triệu dòng khác hẳn 20 nghìn dòng), định dạng file (CSV thuần khác Excel có định dạng đẹp), và phân quyền (ai được tải dữ liệu khách hàng).
+3. **Chạy spike có giới hạn thời gian:** Ví dụ 2 ngày để xuất thử 2 triệu dòng theo luồng (streaming: ghi từng phần ra file ngay khi đọc, không nạp toàn bộ vào bộ nhớ), đo dung lượng, bộ nhớ và thời gian. Đặt giới hạn cứng: hết 2 ngày thì dừng và báo cáo, dù chưa thử hết mọi khả năng.
+4. **Ước lượng dạng khoảng kèm giả định:** Dựa trên kết quả spike, đưa khoảng ngày làm việc và ghi rõ giả định: "7-9 ngày nếu chỉ xuất CSV, chỉ quản trị viên, dùng lại bộ lọc trên màn hình hiện tại; 11 ngày nếu thêm Excel có định dạng hoặc phân quyền theo phòng ban".
+5. **Điểm kích hoạt ước lượng lại (re-estimate trigger):** Ghi trước tình huống nào sẽ khiến ước lượng thay đổi, ví dụ khách hàng đổi định dạng file hay thêm nguồn dữ liệu mới, để việc thay đổi không thành tranh cãi "sao trễ hẹn".
+
+### Code spike: xuất file theo luồng để trả lời câu hỏi dữ liệu lớn
+~~~java
+// Mục đích của spike: trả lời "2 triệu dòng có làm tràn bộ nhớ không?" bằng thực nghiệm.
+// Đọc và ghi từng dòng (streaming) thay vì nạp toàn bộ danh sách vào bộ nhớ.
+public long exportCsv(Path out, Stream<SaleRow> rows) throws IOException {
+    long[] count = {0};
+    try (BufferedWriter w = Files.newBufferedWriter(out, StandardCharsets.UTF_8)) {
+        rows.forEachOrdered(r -> {
+            try {
+                w.write(r.toCsvLine());
+                w.newLine();
+                count[0]++;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+    return count[0]; // spike đo: thời gian, heap tối đa và dung lượng file sinh ra
+}
+~~~
+Giải thích cho người mới: cách ngây thơ là đọc toàn bộ 2 triệu dòng vào một danh sách trong RAM rồi mới ghi ra file; với một dòng vài trăm byte, danh sách này dễ ăn vài GB và làm chết tiến trình. Streaming giống như rót nước qua phễu: chỉ một ít nước trong phễu tại một thời điểm, tổng lượng rót có thể rất lớn mà phễu không tràn.
+
+### Bảng trade-off của ba cách trả lời khi PM hỏi "bao giờ xong?"
+| Cách trả lời | Lợi | Hại |
+|---|---|---|
+| Một ngày cụ thể ngay lập tức | PM dễ lên kế hoạch ngắn hạn | Thường sai; mất niềm tin khi trễ; team bị ép phải đúng con số bịa |
+| Khoảng ngày kèm giả định, sau spike ngắn | Trung thực, vẫn lên kế hoạch được; rủi ro lộ sớm | PM phải chấp nhận sự không chắc chắn trong vài ngày đầu |
+| Từ chối ước lượng cho đến khi rõ hết yêu cầu | Chính xác nhất trong lý thuyết | Không bao giờ bắt đầu được; yêu cầu thực tế không bao giờ rõ 100% |
+
+### Pitfall thực tế trên production
+- **Cho ngày rồi mới đi tìm hiểu:** Ngày tháng được ghi vào kế hoạch của nhiều bên, sau đó mọi câu hỏi phát hiện thêm đều thành "trễ tiến độ" thay vì "phát hiện rủi ro sớm".
+- **Spike không có giới hạn thời gian:** Không có hạn cứng, spike biến thành làm thật nửa vời và ăn hết ngân sách mà không trả lời được câu hỏi chính.
+- **Ước lượng lạc quan nhất:** Lấy con số thuận lợi nhất làm cam kết, cộng thêm việc quên thời gian kiểm thử, duyệt và sửa lỗi, là công thức cổ điển của trễ hẹn.
+- **Quên ghi giả định thành văn bản:** Khi khách hàng đổi yêu cầu, hai bên cãi nhau về trí nhớ thay vì đối chiếu danh sách giả định đã thống nhất.
+
+### Ví dụ đời thực
+Một team được giao tính năng "xuất báo cáo doanh thu cho khách hàng doanh nghiệp" với yêu cầu gốc chỉ có một câu. Ước lượng ngây thơ đầu tiên là 3 ngày. Sau khi liệt kê unknowns, team thấy ba điểm chưa biết: dữ liệu 12 tháng khoảng 2 triệu dòng, khách muốn file Excel đẹp, và chưa rõ nhân viên phòng ban nào được tải dữ liệu. Team đề xuất spike 2 ngày: phát hiện xuất CSV theo luồng mất khoảng 40 giây cho 2 triệu dòng và file khoảng 180 MB, heap ổn định; còn Excel có định dạng cho 2 triệu dòng vượt giới hạn thực tế và dễ tràn bộ nhớ. Phạm vi được cắt thành MVP: CSV, chỉ quản trị viên của khách hàng, dùng lại bộ lọc trên màn hình hiện tại. Ước lượng đưa cho PM là 7-9 ngày làm việc (bi quan 11 ngày nếu thêm phân quyền theo phòng ban), với lần ước lượng lại sau spike và sau lần duyệt mẫu với khách hàng. Kết quả: giao MVP trong 8 ngày làm việc, không sự cố bộ nhớ, và Excel đẹp được đưa vào giai đoạn hai khi có yêu cầu thật, thay vì đốt ngân sách ngay từ đầu.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 160 từ)
+"When requirements are unclear, I do not give a single date. First I restate the user, goal, and done criteria, then list unknowns such as data volume, permissions, formats, and filters. For an export feature, the big risks were two million rows, Excel limits, and who may download sensitive data. I proposed a two-day time-boxed spike to stream a sample export and check file size and memory. The spike showed CSV streaming was fine, but a styled Excel file for two million rows was not, so we split the scope. Version one would be CSV, administrator only, with the current filters used on screen. I estimated likely seven to nine working days, with a pessimistic eleven if permission rules changed. We recorded assumptions and a re-estimate trigger after the spike and after client review. The PM accepted the range because the alternatives were a false precise date today, or a date after discovery. We delivered version one in eight days without memory incidents."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **time-boxed spike**: /taɪm bɒkst spaɪk/ — thử nghiệm khám phá có hạn thời gian cứng. Phát âm spike là "spai-kờ".
+- **assumption**: /əˈsʌmpʃn/ — giả định, điều tạm tin là đúng. Người Việt hay đọc thành "át-sâm-pờ-trohn".
+- **pessimistic estimate**: /ˌpesɪˈmɪstɪk ˈestɪmət/ — ước lượng bi quan, tính cả trở ngại.
+- **scope**: /skəʊp/ — phạm vi tính năng sẽ làm. "Split the scope" là cắt phạm vi thành từng phần.
+- **done criteria**: /dʌn kraɪˈtɪəriə/ — tiêu chí để coi là hoàn thành.
+- **trade-off**: /treɪd ɒf/ — sự đánh đổi.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "About three days." | "After a two-day spike, likely seven to nine working days, assuming CSV only and administrator access." |
+| "Requirements are unclear, so I cannot estimate." | "I can estimate a range and list assumptions. The spike in two days will narrow the range." |
+| "We will work harder to meet the date." | "We cut version one to CSV for administrators. Excel formatting becomes phase two." |
+
+> Senior tip: Câu ghi điểm là câu có **cấu trúc rủi ro**, không phải con số nhanh nhất. Hãy luôn trả lời theo mẫu: mục tiêu đã rõ phần nào, unknowns lớn nhất là gì, spike nào sẽ trả lời chúng trong mấy ngày, khoảng ước lượng kèm giả định, và điều kiện nào buộc phải ước lượng lại. Một PM có kinh nghiệm sẽ tin người đưa khoảng 7-9 ngày kèm giả định hơn người hứa tròn 3 ngày mà không nói dựa trên điều gì.
+
+`,
+  follow: [
+    'How do you handle a PM who insists on a single fixed date for planning?',
+    'What would you do if the spike shows the optimistic estimate is impossible?',
+    'How do you keep the assumptions log from becoming a document nobody reads?',
+  ],
+  tags: ['estimation', 'requirements', 'spike', 'product-management', 'communication', 'english'],
+},
+{
+  id: 'english-322',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'Describe a time you pushed back on a deadline. How did you make your case without damaging the relationship?',
+  a: `**Tóm tắt:** Đẩy lùi deadline (push back: phản đối lịch hẹn một cách có chứng cứ, không phải từ chối vô cớ) ở cấp Lead không phải là nói "không kịp". Công thức ghi điểm gồm bốn phần: nêu **rủi ro đo được** nếu cố chạy đúng hạn, đưa **ba lựa chọn (options) kèm ngày tháng và chi phí của từng lựa chọn**, để người quyết định chọn và ký vào **quyết định ghi thành văn bản (decision log)**, rồi giao đúng lựa chọn đã chốt. Ví dụ dưới đây: hạn đóng sổ cuối tháng, tính năng đối soát thanh toán tự động hoàn toàn không kịp vì định dạng file ngân hàng chưa chốt; giải pháp thay thế là tự động đối soát phần khớp chính xác và xếp hàng xử lý tay phần còn lại, vẫn đóng sổ đúng hạn.
+
+### Thuật ngữ cần hiểu trước
+- **Đóng sổ (month-end close)**: thời điểm cuối tháng mà bộ phận tài chính khóa sổ sách; sai sót phát hiện sau đóng sổ thường tốn kém gấp nhiều lần vì phải mở lại sổ, giải trình kiểm toán.
+- **Đối soát (reconciliation)**: so khớp tiền thật nhận từ ngân hàng với các giao dịch đã ghi trong hệ thống, để tìm khoản lệch.
+- **Audit trail (dấu vết kiểm toán)**: nhật ký ghi ai làm gì, khi nào, dựa trên dữ liệu nào; thiếu nó thì kiểm toán sẽ hỏi và có thể phạt.
+- **Decision log**: biên bản quyết định ngắn ghi rõ ai chọn phương án nào, chấp nhận rủi ro gì, ngày nào. Đây là tấm khiên bảo vệ quan hệ làm việc: tranh cãi về trí nhớ biến thành đối chiếu văn bản.
+
+### Vì sao không thể chỉ nói "không kịp"?
+1. Người ra hạn thường có ràng buộc thật: khách hàng, hợp đồng, hoặc kỳ đóng sổ. Nói "không kịp" mà không cho lựa chọn thay thế sẽ bị hiểu là thái độ, không phải thông tin.
+2. Rủi ro phải đo được: "có thể lỗi" là ý kiến; "lỗi chỉ lộ ra sau đóng sổ, khi sửa một bút toán sai tốn gấp 10 lần và phải giải trình kiểm toán" là lập luận kinh doanh.
+3. Ba lựa chọn giúp người quyết định giữ quyền quyết định: họ chọn phương án chấp nhận được, bạn chịu trách nhiệm giao đúng phương án đó. Quan hệ được giữ vì quyền lực quyết định vẫn thuộc về PM và bộ phận tài chính.
+
+### Code của phương án đã chọn: khớp tự động phần chắc chắn, xếp hàng phần còn lại
+~~~java
+// Quy tắc: chỉ tự động khớp khi khớp chính xác cả số tiền lẫn mã tham chiếu.
+// Mọi trường hợp còn lại vào hàng xử lý tay, kèm lý do — không tự đoán.
+public MatchResult reconcile(BankLine bank, List<Payment> candidates) {
+    return candidates.stream()
+        .filter(p -> p.amount().equals(bank.amount())
+                  && p.reference().equals(bank.reference()))
+        .findFirst()
+        .map(p -> MatchResult.autoMatched(p.id(), bank.id()))
+        .orElseGet(() -> MatchResult.manualReview(bank, "NO_EXACT_MATCH"));
+}
+// Mọi quyết định autoMatched hay manualReview đều được ghi vào audit trail:
+// ai (hệ thống hay người duyệt), dữ liệu nào, lúc nào. Thiếu nhật ký này
+// thì phương án rút gọn cũng không qua được kiểm toán cuối tháng.
+~~~
+Vì sao quy tắc này an toàn cho kỳ đóng sổ: phần tự động chỉ xử lý giao dịch khớp tuyệt đối, nên sai sót gần như bằng không; phần chưa khớp đi vào hàng xử lý tay có người chịu trách nhiệm nhìn từng khoản. Đây là cắt phạm vi theo **mức rủi ro**, không phải cắt ngẫu nhiên để cho kịp hạn.
+
+### Bảng ba lựa chọn trình lên PM và bộ phận tài chính
+| Phương án | Nội dung | Xong khi nào | Rủi ro chính |
+|---|---|---|---|
+| A: Giữ nguyên phạm vi, chạy đúng hạn | Đối soát tự động 100% kể cả khoản lệch | Thứ Sáu trước đóng sổ | Định dạng file ngân hàng còn thay đổi; lỗi chỉ lộ sau đóng sổ, sửa tốn kém và phải giải trình |
+| B: Tự động phần khớp chính xác, xử lý tay phần còn lại (đã chọn) | Khoảng 80% giao dịch tự động; khoảng 20% vào hàng tay có nhật ký kiểm toán | Trễ 2 ngày so với kế hoạch gốc, vẫn trước đóng sổ | Cần nhân sự tài chính trực xử lý hàng tay trong những ngày đầu |
+| C: Hoãn toàn bộ sang kỳ sau | Không làm gì trong kỳ này | Kỳ đóng sổ kế tiếp | Bỏ lỡ kỳ đóng sổ, bộ phận tài chính đối soát thủ công toàn bộ, vi phạm cam kết với khách hàng |
+
+### Pitfall thực tế trên production
+- **Chỉ đưa một lựa chọn "hoãn":** PM không có gì để chọn nên sẽ tự chọn cách ép tiến độ; đưa ba lựa chọn kèm chi phí mới giữ được quyền quyết định cho cả hai bên.
+- **Đẩy lùi bằng cảm xúc hoặc uy tín cá nhân:** "Team em không làm kịp" yếu hơn nhiều so với "nếu chạy phương án A, lỗi sẽ lộ sau đóng sổ và chi phí sửa gấp khoảng 10 lần".
+- **Không ghi quyết định thành văn bản:** Khi sự cố xảy ra, mọi người nhớ khác nhau về việc ai đã chấp nhận rủi ro nào. Decision log một trang giải quyết việc này.
+- **Cắt phạm vi ngẫu nhiên để kịp hạn:** Cắt phần kiểm toán hay phần xử lý khoản lệch là cắt đúng chỗ nguy hiểm nhất; hãy cắt theo độ chắc chắn của dữ liệu như trong ví dụ.
+- **Thắng tranh luận nhưng thua quan hệ:** Chốt bằng câu hạ giọng như "em chỉ nêu rủi ro, anh chị quyết" và giao đúng hạn phương án đã chọn sẽ giữ được thiện chí cho các lần đàm phán sau.
+
+### Ví dụ đời thực
+Một tháng trước kỳ đóng sổ, PM yêu cầu hoàn thành đối soát thanh toán tự động hoàn toàn vào thứ Sáu, nhưng định dạng file của ngân hàng đối tác vẫn đang thay đổi và chưa có file mẫu ổn định. Tôi trình ba phương án với ngày tháng và rủi ro, trong đó phương án B tự động khớp các giao dịch khớp chính xác số tiền và mã tham chiếu (dự kiến khoảng 80% trong tổng khoảng 120 nghìn giao dịch mỗi ngày), phần còn lại vào hàng xử lý tay khoảng 20% với đầy đủ nhật ký kiểm toán. Tài chính và PM chọn phương án B và ký decision log, chấp nhận trễ 2 ngày so với kế hoạch gốc nhưng vẫn kịp đóng sổ. Ngày đầu chạy thật, tự động khớp được 81% giao dịch, hàng tay giúp ngăn 37 bút toán hạch toán sai trước khi khóa sổ, và kỳ đóng sổ hoàn thành đúng hạn. Hai tuần sau, khi định dạng file ngân hàng chốt ổn định, team bổ sung các quy tắc đối soát còn lại mà không phải viết lại phần đã chạy.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 155 từ)
+"A month before finance close, product asked us to finish fully automated payment reconciliation by Friday. I pushed back, not by refusing, but by showing three options with dates and risks. Option A kept the original scope, but the bank file format was still changing, so matching errors would appear after close, when correction is expensive. Option B automated exact matches on amount and reference, expected about eighty percent of transactions, and queued the rest for manual review with a full audit trail. Option C delayed everything to the next cycle and missed the close. We estimated B at two extra days against the original plan and could ship before close. Finance and product chose B and signed the decision log. On the first day, auto-match handled eighty-one percent, the manual queue prevented thirty-seven wrong postings, and we closed on time. Two weeks later we used the real bank file to finish the remaining rules."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **push back on a deadline**: /pʊʃ bæk ɒn ə ˈdedlaɪn/ — phản đối lịch hẹn kèm chứng cứ. Cụm này trung tính, khác "refuse" mang nghĩa từ chối thẳng.
+- **make your case**: /meɪk jɔː keɪs/ — trình bày lập luận thuyết phục. Người Việt hay dịch cứng thành "make case".
+- **audit trail**: /ˈɔːdɪt treɪl/ — dấu vết kiểm toán, nhật ký ai làm gì khi nào.
+- **trade-off**: /treɪd ɒf/ — sự đánh đổi.
+- **sign off on a decision**: /saɪn ɒf ɒn ə dɪˈsɪʒn/ — ký xác nhận phương án đã chọn.
+- **scope**: /skəʊp/ — phạm vi công việc. "Cut scope" là cắt phạm vi.
+- **month-end close**: /mʌnθ end kləʊz/ — kỳ đóng sổ cuối tháng.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "The deadline was impossible, so I said no." | "I presented three options with dates and risks. Finance chose option B and signed the decision log." |
+| "We worked overtime and delivered everything." | "We automated exact matches and queued the rest for manual review. That shipped before close without overtime." |
+| "Product management did not understand technology." | "I quantified the risk: errors would surface after close, when correction cost is about ten times higher." |
+
+> Senior tip: Ở cấp Lead, đẩy lùi deadline giỏi không phải là thắng cuộc tranh luận mà là **biến tranh luận thành quyết định có chữ ký**. Ba lựa chọn kèm ngày tháng, chi phí và rủi ro đo được cho phép PM cảm thấy mình vẫn quyết định, còn bạn được giao một kế hoạch khả thi. Câu chốt mạnh nhất khi kết thúc câu chuyện này là: "Finance chose option B and signed the decision log" — ngắn, rõ ràng và cho thấy bạn bảo vệ được cả tiến độ lẫn quan hệ.
+
+`,
+  follow: [
+    'What if the PM still chooses the riskiest option after seeing your three options?',
+    'How did you get finance to trust the manual review queue during the first close?',
+    'How is option B different from simply cutting corners to meet the deadline?',
+  ],
+  tags: ['deadline', 'negotiation', 'leadership', 'finance', 'communication', 'english'],
+},
 );
