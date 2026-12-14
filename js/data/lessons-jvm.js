@@ -4054,6 +4054,18 @@ Heap dump retained size; metric cache size tăng không ngừng; OOM Java heap s
 ### 4) Sửa: giới hạn + LRU
 Dùng LinkedHashMap accessOrder=true và remove eldest; hoặc Caffeine maximumSize + TTL.
 
+~~~flow
+title: Cache có giới hạn: đuổi entry LRU khi đầy
+dir: TB
+put[put entry mới vào cache] -> over{Size vượt maximumSize?}
+over -> keep((Giữ nguyên cache)): chưa vượt
+over -> evict[Đuổi entry dùng lâu nhất LRU]: có
+evict -> chk{Size còn vượt giới hạn?}
+chk -> evict: có, đuổi tiếp
+chk -> keep2((Đủ chỗ, giữ entry mới)): không
+~~~
+Vòng lặp đuổi entry cũ nhất chạy tới khi cache vừa giới hạn, nên heap không tăng vô hạn.
+
 ### 5) Ví dụ đời thực
 Cache in-memory không giới hạn → heap lớn, full GC diễn ra liên tục và lâu. Chuyển sang Caffeine có maximumSize và TTL → heap ổn định ở mức thấp, full GC biến mất.
 
@@ -4873,6 +4885,21 @@ Trên production hãy dùng Caffeine ({{maximumWeight}}, {{expireAfterWrite}}, {
 ### 1) Cơ chế pool
 ExecutorService giữ một tập thread cố định. Khi submit task, nếu hết thread rảnh thì task vào queue. Khi queue đầy, reject. Số thread tối đa = maximumPoolSize. Nếu task giữ thread lâu (chờ I/O), pool cạn kiệt nhanh.
 
+~~~flow
+title: Request xếp hàng khi pool hết thread rảnh
+dir: TB
+req[Request tới thread pool] -> free{Còn thread rảnh?}
+free -> run[Chạy task và chờ downstream]: có
+free -> queue{Còn chỗ trong queue?}: không
+queue -> wait[Request xếp hàng chờ trong queue]: còn chỗ
+queue -> rej((Bị reject ngay khi queue đầy)): không
+run -> slow{Downstream có chậm lâu?}
+slow -> run: có, thread bị giữ
+slow -> done((Task xong, trả thread về pool)): không
+wait -> run: có thread rảnh, lấy task khỏi queue
+~~~
+Downstream chậm giữ thread lâu nên pool cạn, queue đầy rồi reject dù CPU vẫn thấp; request trong queue chỉ chạy khi có thread rảnh.
+
 ### 2) Dấu hiệu
 - Metric: activeThreads == poolSize, queueSize tăng, rejectedCount tăng.
 - Thread dump: nhiều thread cùng trạng thái WAITING/BLOCKED tại cùng method (socketRead0, jdbc).
@@ -4964,6 +4991,15 @@ Interviewer hỏi: retained size là gì? Trả lời: lượng bộ nhớ bị 
 
 ### 5) Ví dụ số liệu
 Object A shallow 10, B 5, C 3; retained A = 18. Nếu A bị giải phóng, 18 đơn vị bộ nhớ được trả lại.
+
+~~~flow
+title: Retained của A là A cộng các object A giữ
+dir: TB
+a[A shallow 10] -> b[B shallow 5]
+b -> c[C shallow 3]
+c -> free((Giải phóng A thu hồi 18)): B, C chỉ A giữ
+~~~
+Chỉ cộng B và C khi mọi đường từ GC root tới chúng đều qua A; có đường vòng khác thì retained của A nhỏ hơn.
 
 ### Liên hệ phỏng vấn 2
 Interviewer hỏi thêm: khác biệt shallow và retained? Trả lời: shallow là kích thước chính, retained là tổng giữ.
@@ -5076,6 +5112,17 @@ Khi ứng dụng treo ngẫu nhiên và dump không có deadlock section, tôi l
 ### 1) ThreadLocal trong thread pool
 ThreadLocal gắn giá trị vào Thread object. Thread pool tái sử dụng cùng thread cho request sau, nên nếu không remove() sau request, giá trị cũ (thường chứa user context, connection) vẫn còn → leak và rò rỉ dữ liệu giữa request.
 
+~~~flow
+title: Thread còn dính giá trị cũ khi quay lại pool
+dir: TB
+r1[Request 1 set giá trị vào thread] -> end{Request xong đã remove chưa?}
+end -> keep[Giá trị còn dính thread trong pool]: không remove
+end -> clean((Thread sạch khi trả về pool)): có remove
+keep -> r2[Request 2 dùng lại thread đó]
+r2 -> wrong((Đọc nhầm giá trị cũ sót lại))
+~~~
+Không remove trong lúc kết thúc request làm giá trị cũ dính thread rồi sang request sau.
+
 ### 2) Listener không unregister
 Đăng ký listener vào event bus / observable nhưng không unregister khi component destroy → listener giữ tham chiếu tới object lớn → object không GC được. Trong web app: servlet filter, HttpSessionListener, application context listener.
 
@@ -5154,6 +5201,18 @@ JVM tự phát hiện deadlock cổ điển (synchronized) và in phần "Found 
 
 ### 4) Lock tranh chấp nhiều nhất
 Đếm số thread ở trạng thái BLOCKED và cùng "waiting to lock <monitor>". Lock có số waiter lớn nhất là bottleneck. Sửa: thu nhỏ synchronized block, dùng lock phân mảnh (ConcurrentHashMap segment), hoặc lock-free (CAS, atomic).
+
+~~~flow
+title: Tìm lock tranh chấp nhiều nhất trong dump
+dir: TB
+dump[Thread dump lúc hệ thống chậm] -> count[Đếm BLOCKED theo từng monitor]
+count -> max{Monitor nào nhiều waiter nhất?}
+max -> fix[Khử nóng bằng thu nhỏ hoặc chia lock]
+fix -> verify{Đếm lại bằng dump mới}
+verify -> done((Waiter giảm và p99 giảm)): đã đúng bệnh
+verify -> count: còn nóng, xét lock khác
+~~~
+Đếm lại sau khi sửa phân biệt đúng lock nóng với một đỉnh tải thoáng qua trong một dump.
 
 ### 5) Ví dụ đời thực
 API thanh toán p99 latency 2s. Ba thread dump cách 5s cho thấy 48/200 thread BLOCKED trên cùng monitor java.util.HashMap (lock 0x...), stack tại OrderService.updateStatus. Root cause: HashMap dùng chung cho cache order, synchronized toàn map. Sửa: ConcurrentHashMap + computeIfAbsent. p99 về 80ms.
