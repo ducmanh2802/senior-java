@@ -9062,6 +9062,20 @@ Giống cache, phải **xác nhận** leak chứ không đoán. Cách đo đơn 
 Nếu độ dài tăng **nghiêm ngặt** qua mọi mốc đo, đó là tín hiệu mạnh của leak do mất cân bằng producer/consumer.
 
 ### Sửa: hàng đợi có giới hạn + backpressure
+
+### Sửa: hàng đợi có giới hạn + backpressure
+~~~flow
+title: Producer - Bounded Queue - Consumer với Backpressure
+dir: TB
+producer[Producer: nhận request] -> q[Bounded Queue (capacity=N)]
+q -> consumer[Consumer: worker thread]
+consumer -> q: dequeue (lấy việc)
+q -> producer: offer trả false khi đầy
+producer -> caller[CallerRunsPolicy / Reject]: backpressure
+group Hệ thống: producer, q, consumer
+~~~
+Sơ đồ minh hoạ luồng: producer offer vào queue có capacity; khi đầy, offer trả false hoặc RejectedExecutionHandler ép producer chậm lại (backpressure).
+
 **Backpressure** (áp lực ngược) nghĩa là khi hệ thống quá tải, producer bị làm chậm hoặc bị từ chối, thay vì cứ đổ thêm việc vào bộ nhớ. Cách làm:
 - Dùng hàng đợi **có capacity** ({{ArrayBlockingQueue}} hoặc {{new LinkedBlockingQueue<>(capacity)}}).
 - Khi hàng đợi đầy, {{offer}} trả về {{false}} (thay vì {{put}} chặn vô hạn), hoặc {{RejectedExecutionHandler}} từ chối nhanh ({{AbortPolicy}} ném {{RejectedExecutionException}}), hoặc {{CallerRunsPolicy}} cho chính thread producer chạy task (làm chậm producer tự nhiên).
@@ -9351,6 +9365,27 @@ Hãy tưởng tượng bạn chụp ảnh một cái hồ lúc 12h và thấy m�
 Nếu chỉ nhìn một dump, bạn dễ báo động nhầm. Khi chụp **nhiều** dump cách nhau vài giây, cái gì **bất biến** (không đổi) qua mọi lần chụp mới là thứ đáng nghi. Đây chính là nguyên lý "phim" thay vì "ảnh": một bức ảnh cho bạn một khoảnh khắc, nhiều bức ảnh ghép lại cho bạn **chuyển động** — và chuyển động (hay sự đứng yên bất thường) mới nói lên bản chất.
 
 ### Cách chụp nhiều dump đúng
+
+### Cách chụp nhiều dump đúng
+~~~flow
+title: Quy trình chụp và so sánh nhiều thread dump
+dir: TB
+start((Bắt đầu)) -> dump1[jcmd Thread.print -l > dump-1.txt]
+dump1 -> wait1[Chờ 5 giây]
+wait1 -> dump2[jcmd Thread.print -l > dump-2.txt]
+dump2 -> wait2[Chờ 5 giây]
+wait2 -> dump3[jcmd Thread.print -l > dump-3.txt]
+dump3 -> map1[Đọc dump 1: tên thread, state, lock chờ]
+map1 -> map2[Đọc dump 2: tên thread, state, lock chờ]
+map2 -> map3[Đọc dump 3: tên thread, state, lock chờ]
+map3 -> cmp[So sánh 3 bản đồ]
+cmp -> stuck{Thread cùng state + lock ở 3 dump?}
+stuck -> stuckyes[Thread KẸT]: có
+stuck -> stuckno[Chỉ spike nhất thời]: không
+cmp -> hot{Lock nào bị nhiều BLOCKED nhất?}
+hot -> hotyes[Hot monitor = điểm nghẽn]: có
+~~~
+Sơ đồ quy trình: chụp 3 dump cách 5s -> biến mỗi dump thành bản đồ (thread, state, lock) -> so sánh tìm thread kẹt (stuck) và hot monitor.
 
 Công cụ (đều có sẵn trong JDK, không cần cài thêm):
 
@@ -9899,6 +9934,22 @@ Nếu **Live data tăng đều** qua các lần đo (cách nhau 10–30 phút) m
 > **Shallow size** = kích thước object chính (header + field). **Retained size** = shallow size + tổng retained size của object mà nó giữ duy nhất (không ai khác giữ). Dominator tree dùng retained size để tìm object "gốc" giữ cả một cây.
 
 ### Sửa: Bounded LRU Cache
+
+### Sửa: Bounded LRU Cache
+~~~flow
+title: Bounded LRU Cache - luồng get/put và eviction
+dir: TB
+get[get(key)] -> hit{Key có trong map?}
+hit -> hitret[Trả value]: có
+hit -> miss[put(key, load(key))]: không
+miss -> full{Map đã đạt maxSize?}
+full -> evict[Evict LRU entry (eldest)]: có
+full -> putnew[Put entry mới]: không
+evict -> putnew
+putnew -> ret[Trả value]
+~~~
+Sơ đồ luồng: get kiểm tra hit/miss; miss thì load value, nếu map đầy evict entry LRU (eldest) rồi put entry mới.
+
 Nguyên tắc: **giới hạn số entry** + **evict LRU (least recently used)** khi vượt giới hạn.
 
 **Cách 1: Tự viết với LinkedHashMap (access-order)**
@@ -10312,6 +10363,21 @@ Ví dụ: 8 core machine -> common pool 7 worker. Submit 1000 task, mỗi task g
 Common pool **không tự mở rộng** (khác {{ThreadPoolExecutor}}). Nếu queue nội bộ đầy ({{ForkJoinPool}} dùng work-stealing deque per worker, không có queue trung tâm chung), task mới submit có thể bị {{RejectedExecutionException}} (hiếm) hoặc chờ vô thời hạn trong {{ForkJoinPool.externalSubmit}}.
 Trong dump: worker thread {{RUNNABLE}} spin trong {{scan}} lâu, {{cpu}} tăng cao mà không tiến task -> pool đang bận rộn scan queue rỗng thay vì chạy task.
 ### 5) Work-stealing contention
+
+### 5) Work-stealing contention
+~~~flow
+title: ForkJoinPool Work-Stealing - worker deque và steal
+dir: LR
+w1[Worker 1: deque T1,T2,T3]
+w2[Worker 2: deque T4,T5]
+w3[Worker 3: deque rong]
+w3 -> w1: steal head
+w2 -> w1: steal head
+w1 -> t3[T3 pop tail]
+t3 -> w1: scan khi rong
+~~~
+Sơ đồ work-stealing: worker rảnh (deque rỗng) steal task từ head deque của worker bận; worker bận pop từ tail. Quá nhiều steal -> contention (scan/tryCompensate cao).
+
 ForkJoinPool dùng work-stealing: mỗi worker có deque riêng, worker rảnh lấy task từ deque của worker khác. Khi task rất nhỏ (fine-grained) hoặc rất nhiều worker tranh giành  cùng một task, chi phí steal trở nên đáng kể.
 Dấu hiệu trong dump: nhiều worker {{RUNNABLE}} liên tục trong {{ForkJoinPool.scan}} / {{ForkJoinPool.tryCompensate}} / {{ForkJoinPool.scan}} mà không thấy frame code nghiệp vụ. CPU cao nhưng throughput thấp.
 ### 6) Quy trình chẩn đoán production
@@ -10805,6 +10871,23 @@ class ManualAsyncCache<K, V> {
 | Cancel behavior | Future cancelled vẫn ở cache -> leak | Không có future pending trong cache |
 | Duplicate loading | {{computeIfAbsent}} dedup tốt | Caffeine dedup; manual cần pending map |
 | Memory safety | **RỘI RI** nếu không quản lý kỹ | **AN TOÀN** |
+
+| Memory safety | **RỘI RI** nếu không quản lý kỹ | **AN TOÀN** |
+~~~flow
+title: Cache Future (Leak) vs Cache Value / Caffeine AsyncCache (An toàn)
+dir: LR
+leak[Cache Future: Map<K, CompletableFuture>] -> f1[Future pending]
+f1 -> cb[Callback chain + captured context]
+leak -> f2[Future cancelled/failed]
+f2 -> leak: entry vẫn ở cache -> leak
+safe[Cache Value / Caffeine AsyncCache] -> v1[Value đã complete]
+safe -> pend[Pending map tách biệt]
+pend -> done{Complete?}
+done -> v1: thành công -> move to cache
+done -> clean: exception/cancel -> xoá pending
+~~~
+So sánh 2 pattern: Cache Future giữ future pending (callback, context) -> leak; Cache Value/Caffeine chỉ cache value done, pending map tách biệt tự dọn dẹp.
+
 ### 7) Ví dụ đời thực
 Hệ thống recommend peak 20k req/s. Cache key = userId, value = danh sách recommendation. Loader gọi service gRPC async ({{CompletableFuture}}). Dùng pattern cache future: {{cache.computeIfAbsent(userId, k -> loader.apply(k))}}. Sau 1 giờ: heap 4 GB -> 8 GB, full GC 20s. Heap dump MAT: {{CompletableFuture}} retained 3.2 GB (15k instance, mỗi instance retained ~200 KB do callback capture {{UserProfile}}, {{RequestContext}}). Nguyên nhân: future pending giữ callback chain, request cancel (client timeout) future cancelled nhưng entry vẫn ở cache. Sửa: chuyển sang Caffeine {{AsyncCache}} ({{maximumSize=50_000}}, {{expireAfterWrite=5m}}). Kết quả: heap ổn định 1.5 GB, full GC biến mất, p99 120ms -> 35ms.
 ### 8) Trả lời mẫu khi phỏng vấn
@@ -11138,6 +11221,19 @@ Trong thread dump, virtual thread pinned vẫn hiển thị là {{RUNNABLE}} (v�
 | **Pinning** (Java 21-23: synchronized; mọi bản: native/foreign) | RUNNABLE (trong synchronized/native) | RUNNABLE (câm ở đây) | Carrier thread KHÔNG thể chạy virtual thread khác |
 | **Blocking bình thường** (LockSupport.park, await, sleep, async I/O) | WAITING/TIMED_WAITING (đang park) | RUNNABLE (chạy virtual thread khác) | Carrier thread **thể** unmount và chạy virtual thread khác - **tính năng coti** của virtual thread |
 | **CPU-bound** | RUNNABLE (code Java thường) | RUNNABLE | Carrier chạy virtual thread đến khi nó yield/block/hoàn thành; scheduler không preempt theo time-slice giữa các virtual thread trên cùng carrier (OS vẫn preempt carrier như OS thread bình thường) |
+
+| **CPU-bound** | RUNNABLE (code Java thường) | RUNNABLE | Carrier chạy virtual thread đến khi nó yield/block/hoàn thành; scheduler không preempt theo time-slice giữa các virtual thread trên cùng carrier (OS vẫn preempt carrier như OS thread bình thường) |
+~~~seq
+title: Virtual Thread mount/unmount và pinning trên Carrier Thread
+actors: VirtualThread | CarrierThread | Scheduler
+VirtualThread -> CarrierThread: mount (chạy code Java)
+CarrierThread -> Scheduler: unmount khi block (park/sleep/async I/O)
+Scheduler -> CarrierThread: mount VirtualThread khác
+VirtualThread -> CarrierThread: PINNED (synchronized/native trên Java 21-23)
+note CarrierThread: Carrier câm, không unmount -> starvation
+~~~
+Sơ đồ sequence: virtual thread mount/unmount bình thường vs pinning (carrier không thể unmount, gây starvation).
+
   
 > **Senior tip:** Trên Java 21-23, nhiều dev nhầm lẫn {{synchronized}} là "blocking" nên thay bằng {{ReentrantLock}} để tránh pinning. Nhưng {{ReentrantLock}} cũng không phải giải pháp hoàn toàn (vẫn có overhead). Trên Java 21-23 tốt nhất là **tránh synchronized/JNI trong code chạy trên virtual thread** - dùng {{java.util.concurrent.locks}} (ReentrantLock, StampedLock) hoặc channel/queue để giao tiếp. Từ Java 24 (JEP 491) synchronized không cần thay chỉ vì pinning nữa, nhưng native block thì vẫn nên tránh.
 
@@ -11608,6 +11704,21 @@ pool.submit(() -> {
   
 Vì thread được reuse, {{ThreadLocalMap}} của thread **không bị xóa** giữa các task. Entry {{CTX -> UserContext}} sống mãi đến khi thread chết (pool shutdown) hoặc {{remove()}} được gọi. Weak key không cứu được ở đây vì {{CTX}} là static field nên ThreadLocal instance luôn có strong reference, key không bao giờ stale; chỉ có value trong map cần {{remove()}}.
 
+Vì thread được reuse, {{ThreadLocalMap}} của thread **không bị xóa** giữa các task. Entry {{CTX -> UserContext}} sống mãi đến khi thread chết (pool shutdown) hoặc {{remove()}} được gọi. Weak key không cứu được ở đây vì {{CTX}} là static field nên ThreadLocal instance luôn có strong reference, key không bao giờ stale; chỉ có value trong map cần {{remove()}}.
+~~~flow
+title: ThreadLocal Leak trong Thread Pool - thread reuse giữ value cũ
+dir: TB
+t1[Task 1] -> pool[Thread Pool (10 thread)]
+pool -> tl[ThreadLocalMap của Thread-1]
+tl -> entry[Entry: CTX -> UserContext(req1)]
+t2[Task 2 (cùng Thread-1)] -> tl
+entry -> leak[Value sống mãi, giữ request/session]
+t3[Task 3] -> tl: get() nhận context cũ!
+remove[CTX.remove() trong finally] -> tl: xoá entry
+tl -> clean[ThreadLocalMap sạch cho task sau]
+~~~
+Sơ đồ: Task 1 set ThreadLocal -> Task 2/3 reuse cùng thread thấy value cũ (leak) -> remove() trong finally xoá entry để task sau sạch.
+
 ### 3) Biến dạng leak thường gặp
 1. **Request context leak**: {{ThreadLocal<RequestContext>}} lưu {{HttpServletRequest}}, {{UserSession}}, {{Transaction}}. Mỗi request đặt giá trị, không remove -> thread giữ request context cũ. Request context có thể giữ {{InputStream}}, {{Connection}}, {{ResultSet}} -> retained size lớn.
 2. **Transaction leak**: {{ThreadLocal<Transaction>}} không remove sau commit/rollback -> giữ connection, lock DB.
@@ -11958,6 +12069,21 @@ Thread dump (jstack, jcmd Thread.print) liệt kê mỗi thread, trạng thái (
 ~~~
 
 ### 3) Tìm deadlock
+
+### 3) Tìm deadlock
+~~~flow
+title: Deadlock - vòng chờ lock giữa 2 thread
+dir: TB
+t1[Thread A] -> lock1[(Lock 1 - 0x1000)]
+lock1 -> t1: holds
+lock1 -> t2[Thread B]: waiting
+lock2[(Lock 2 - 0x2000)] -> t2: holds
+lock2 -> t1: waiting
+t1 -> deadlock[Vòng chờ: A giữ L1 chờ L2, B ngược lại]
+deadlock -> t1: A không thoát
+~~~
+Sơ đồ deadlock: Thread A giữ Lock 1 chờ Lock 2, Thread B giữ Lock 2 chờ Lock 1 -> vòng chờ, không ai thoát được.
+
 JVM in phần "Found one Java-level deadlock" nếu có. Mỗi deadlock gồm 2+ thread giữ lock A chờ lock B và ngược lại.
 
 ### 4) Đếm lock bị chờ
