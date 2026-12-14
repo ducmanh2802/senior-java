@@ -58,6 +58,22 @@ if (res.statusCode() != 200) { /* phân loại lỗi, xem mục 3 */ }
 ~~~
 
 ### 3. Lỗi và retry: phần quyết định độ ổn định
+
+~~~flow
+title: Lỗi và retry khi gọi LLM
+dir: TB
+c[(Gọi API provider)] -> e{Status lỗi?}
+e -> f[400/404/422/401/403]: không retry
+e -> rl[429/5xx/529]: retry
+rl -> r[(Retry: backoff + jitter + cap)]
+r -> c2[(Gọi lại)]
+c2 -> e: kiểm tra lại
+e -> o[Structured output từ provider]: 200
+o -> v[Validate cấu trúc ở server]
+v -> ok[(Output hợp lệ)]: đúng
+v -> bad[Lỗi: không bịa JSON giả]: sai cấu trúc
+~~~
+
 | Status | Ý nghĩa | Retry? |
 |---|---|---|
 | 400 / 404 / 422 | request sai (schema, model không tồn tại, prompt quá dài) | Không, sửa code |

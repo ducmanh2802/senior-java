@@ -9851,6 +9851,16 @@ Nếu một bút toán không cân bằng (ví dụ Nợ 1 triệu nhưng chỉ 
 
 Một batch là nhóm các bút toán thuộc cùng một giao dịch nghiệp vụ. Vòng đời:
 
+~~~flow
+title: Vòng đời một batch bút toán
+dir: TB
+n1[Nhận danh sách bút toán] -> n2[Kiểm tra mỗi bút toán cân bằng]
+n2 -> n3[Kiểm tra tổng batch cân bằng]
+n3 -> d{Cả hai cấp cân bằng?}
+d -> c[Commit]: có
+d -> r[Rollback]: không
+~~~
+
 1. Nhận danh sách bút toán (mỗi bút toán có nhiều dòng Nợ/Có).
 2. Kiểm tra cấp bút toán: mỗi bút toán trong batch phải tự cân bằng (tổng Nợ = tổng Có).
 3. Kiểm tra cấp batch: tổng Nợ tất cả bút toán = tổng Có tất cả.
@@ -9904,6 +9914,17 @@ Tôi wrap toàn bộ batch trong một DB transaction, kiểm tra cân bằng t�
 ### Watermark là gì
 
 Watermark là một timestamp logic: "tôi đã thấy tất cả sự kiện có event-time <= watermark". Nó cho phép hệ thống biết khi nào có thể đóng một cửa sổ thời gian và xuất kết quả.
+
+~~~seq
+title: Watermark và xử lý dữ liệu muộn
+actors: Source | Hệ thống | Vận hành
+Source -> Hệ thống: gửi sự kiện kèm event-time
+Hệ thống -> Hệ thống: cập nhật watermark
+Hệ thống -> Hệ thống: đóng cửa sổ, xuất kết quả
+Source -> Hệ thống: gửi sự kiện muộn
+Hệ thống -> Hệ thống: re-match nếu còn trong allowed lateness
+Hệ thống --> Vận hành: escalate nếu vẫn không khớp
+~~~
 
 ### Event-time và processing-time
 
@@ -9986,6 +10007,21 @@ Tôi dùng watermark + allowed lateness để xử lý late arrival, side output
 **Ví điện tử (e-wallet)** là dịch vụ cho phép khách lưu tiền và thanh toán qua điện thoại. Thay vì mỗi khách có một tài khoản ngân hàng thật, nhà phát hành ví chọn mô hình **pooled account (tài khoản tổng cáp)**: mở một tài khoản duy nhất tại ngân hàng partner, toàn bộ tiền khách nạp vào được pooled ở tài khoản này. Tại sao: mở số tài khoản ngân hàng thực tế cho mỗi khách phức tạp và tốn kém; tài khoản pooled quản lý tập trung giúp vận hành linh hoạt. Mỗi khách thì có một **tài khoản con (sub-account)** trong sổ của ví, và số tiền khách thấy trên app là tổng bút toán của sub-account đó.
 
 Ví dụ: ví có khách Lan và Minh. Sổ có ba tài khoản: POOLED (tổng cáp tại ngân hàng partner), CUST/lan (tài khoản con của Lan), CUST/minh (tài khoản con của Minh).
+
+~~~flow
+title: Giao dịch ví và invariant tổng sổ
+dir: TB
+t[(Giao dịch: nạp, chuyển, rút)] -> s{Bút toán cân bằng?}
+s -> k{Số dư tài khoản con >= 0?}: có
+s -> r[Rollback]: không
+k -> p{POOLED đủ tiền?}: có
+k -> r: không
+p -> i{Invariant tổng sổ đúng?}: có
+p -> r: không
+i -> a[Áp dụng bút toán, ghi txId]: có
+i -> r: không
+a -> cm[Commit]
+~~~
 
 | Thời điểm | Giao dịch | Tiền trong POOLED | CUST/lan | CUST/minh | Tổng CUST | Kiểm tra invariant |
 |---|---|---|---|---|---|---|
@@ -10265,6 +10301,26 @@ Ví dụ: GL tài khoản "Tiền gửi khách hàng" có Có 1.500.000.000 (t�
 Hai bên bằng về tổng số tiền KHÔNG có nghĩa mọi giao dịch đều khớp. Lỗi bù trừ: thiếu 1 triệu ở giao dịch A và thừa 1 triệu ở giao dịch B → tổng hai bên vẫn bằng, nhưng cả hai giao dịch A và B đều sai. Nếu chỉ đối soát tổng, sai sót này không bao giờ bị phát hiện. Do đó phải đối soát **từng giao dịch theo mã tham chiếu (ref)** duy nhất: mỗi giao dịch có một ref, hai bên tra cứu ref để thấy giao dịch đó có khớp số tiền hay không.
 
 ### Cơ chế đối soát theo ref (bước chi tiết)
+
+~~~flow
+title: Đối soát sổ bán lẻ theo ref
+dir: TB
+srcn[(Net GL và sub theo ref)] -> dup{Ref trùng một bên?}
+dup -> d[DUPLICATE_REF]: có
+dup -> j[Ghép theo ref]: không
+j -> c{Có cả hai bên?}
+c -> n{Net hai bên bằng?}: có
+c -> s{Phía nào có ref?}: không
+n -> mm[MATCHED]: bằng
+n -> x[AMOUNT_MISMATCH]: lệch
+s -> gl[GL_ONLY]: GL
+s -> sub[SUB_ONLY]: sub-ledger
+d -> su[(Khoản chờ: break)]
+x -> su
+gl -> su
+sub -> su
+mm -> ok[(Không break)]
+~~~
 
 1. **Tính tiền sạch theo ref cho mỗi bên**: với mỗi ref, cộng tất cả dòng Có và trừ tất cả dòng Nợ, thu được một con số sạch (net). Nhiều dòng cùng ref trên một bên được cộng vào một con số — điều này quan trọng vì một giao dịch lớn có thể được chia thành nhiều dòng bút toán.
 2. **Phát hiện ref trùng**: nếu cùng ref xuất hiện hơn một lần ở một bên (ví dụ đối tác gửi lại file do retry), đánh dấu **DUPLICATE_REF** — đây là lỗi hệ thống, không được bỏ qua và không được ghép khớp thường.
@@ -10562,6 +10618,21 @@ Ví dụ: Tháng 1 ngân hàng nhận USD 10.000 từ khách, tỷ giá 24.000 V
 - **Tài khoản chênh lệch tỷ giá (FX gain/loss)**: {{SYS/fx-gain}} (lãi) hoặc {{SYS/fx-loss}} (lỗ) — trên P&L, ghi nhận chênh lệch không thực hiện.
 
 ### Quy trình cuối kỳ
+
+~~~flow
+title: Revalue ngoại tệ: bút toán chênh lệch
+dir: TB
+f[(Tài khoản ngoại tệ FCY)] -> r[Closing rate]
+r -> n[VND mới = FCY x rate]
+n -> o[VND cũ: LCY shadow]
+o -> x{Chênh lệch?}
+x -> g1[Nợ LCY shadow]: chênh > 0
+g1 -> g2[Có SYS/fx-gain]
+x -> l1[Nợ SYS/fx-loss]: chênh < 0
+l1 -> l2[Có LCY shadow]
+x -> z[Không ghi bút toán]: chênh = 0
+~~~
+
 1. Lấy danh sách tài khoản ngoại tệ có số dư khác 0.
 2. Với mỗi tài khoản: lấy **số dư tiền tệ gốc (FCY balance)** — số này không bao giờ thay đổi khi revalue.
 3. Tính **giá trị VND mới** = FCY balance × **tỷ giá chốt (closing rate)** của ngày chốt kỳ.
@@ -10788,6 +10859,32 @@ Cuối quý 4 năm 2025, ngân hàng có vị thế USD 50 triệu (nostro + cho
 Cả hai đều tạo **credit** về tài khoản khách, nhưng chargeback có **reason code** và deadline nghiêm ngặt.
 
 ### Khớp ba nguồn (auth, clearing, settlement)
+
+~~~flow
+title: Khớp ba nguồn giao dịch thẻ theo ref
+dir: TB
+r[(Union các ref)] -> g[Map ref đến từng nguồn]
+g -> c{Phân loại}
+c -> full[FULL_MATCH]: đủ ba nguồn, khớp
+c -> pc[PARTIAL_CAPTURE]: clearing nhỏ hơn auth
+c -> mm[AMOUNT_MISMATCH]: lệch ngoài ngưỡng
+c -> sf[SETTLEMENT_FEE_DIFF]: settlement bằng clearing trừ phí
+c -> rb[REFUND]: credit ngược khớp gốc
+c -> cb[CHARGEBACK]: khiếu nại qua scheme
+c -> oa[ONLY_AUTH]: chỉ có auth
+c -> oc[ONLY_CLEARING]: chỉ có clearing
+c -> os[ONLY_SETTLEMENT]: chỉ có settlement
+full -> ok[(Không break)]
+sf -> ok
+rb -> ok
+cb -> ok
+pc -> su[(Khoản chờ: break)]
+mm -> su
+oa -> su
+oc -> su
+os -> su
+~~~
+
 Mỗi giao dịch có **mã tham chiếu (ref / transaction id)** duy nhất do scheme cấp (thường là RRN — Retrieval Reference Number). Thuật toán:
 1. Gom nhóm mỗi nguồn theo ref: {{Map<ref, AuthRecord>}}, {{Map<ref, ClearingRecord>}}, {{Map<ref, SettlementRecord>}}.
 2. Duyệt union của tất cả ref. Với mỗi ref:
