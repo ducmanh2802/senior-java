@@ -7299,5 +7299,236 @@ Tranh cãi nghiệm thu thường không phải do code sai, mà do hai bên hi�
 
 > Senior tip: hãy xin khách xác nhận tiêu chí nghiệm thu bằng một thư điện tử ngắn hoặc bình luận trong ticket kèm đường dẫn tài liệu; một dòng xác nhận văn bản giá trị hơn nhiều trang mô tả suông vì nó đóng dấu kỳ vọng của hai bên.`
 }
+,
+{
+  id: 'qz-behavioral-070',
+  topic: 'behavioral', level: 'senior',
+  q: 'Hai senior reviewer cùng review pull request của bạn và đưa ra lời khuyên ngược nhau: người khuyên tách service riêng, người khuyên giữ monolith để đơn giản. Bạn không đồng ý với cả hai vì thấy context hiện tại phù hợp một hướng thứ ba. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Làm theo người có cấp cao hơn hoặc tiếng nói to hơn để tránh cãi vã, hy vọng giải pháp của họ chạy được.',
+    'Bỏ qua cả hai lời khuyên và merge theo ý mình vì bạn là tác giả hiểu code nhất, không cần giải thích thêm.',
+    'Tổng hợp hai ý kiến, nêu trade-off của từng hướng, trình bày hướng thứ ba của bạn kèm lý do kỹ thuật và số liệu, mời cả hai discuss để tìm giải pháp chung.',
+    'Yêu cầu lead kỹ thuật vào quyết định thay mình, không tham gia thảo luận thêm để tránh mâu thuẫn.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Tổng hợp hai ý kiến, nêu trade-off của từng hướng, trình bày hướng thứ ba của bạn kèm lý do kỹ thuật và số liệu, mời cả hai discuss để tìm giải pháp chung.**
 
+### Vì sao đúng
+Khi nhiều senior đưa ra hướng khác nhau, đó là dấu hiệu vấn đề có nhiều trade-off hợp lệ. Senior xử lý bằng cách: (1) **Tổng hợp objectively**: viết tóm tắt ngắn gọn hai hướng, ưu/nhược điểm của từng cái (ví dụ: tách service → độc lập deploy, scale riêng, nhưng tăng độ phức tạp vận hành, latency mạng; giữ monolith → đơn giản, dễ debug, nhưng coupling, deploy all-or-nothing). (2) **Trình bày hướng thứ ba** (ví dụ: module boundary rõ ràng trong monolith, chuẩn bị cho tách sau) kèm lý do tại sao phù hợp context hiện tại (team size, deadline, domain stability). (3) **Mời discuss async** (comment PR hoặc meeting ngắn) để đạt consensus. Cách này thể hiện ownership, kỹ thuật sâu, và leadership không cần position.
+
+### Vì sao các phương án khác sai
+- **Làm theo người cấp cao hơn/tiếng to hơn**: authority bias, bỏ qua merit của ý tưởng. Giải pháp có thể không phù hợp context.
+- **Bỏ qua cả hai, merge theo ý mình**: bỏ lỡ góc nhìn có giá trị, và không document lý do chọn hướng thứ ba → người sau không hiểu tại sao.
+- **Nhờ lead quyết định hộ**: trốn trách nhiệm quyết định kỹ thuật. Bạn là người hiểu PR nhất, phải drive discussion.
+
+> Senior tip: ghi lại quyết định vào ADR (Architecture Decision Record) ngay trong PR: context, options, trade-off, decision, consequences. Sau này ai đọc PR hiểu ngay tại sao chọn hướng đó.`
+},
+{
+  id: 'qz-behavioral-071',
+  topic: 'behavioral', level: 'senior',
+  q: 'Production bị lỗi ngay sau khi nâng cấp thư viện thứ ba (third-party dependency) từ 2.x lên 3.0. Lỗi không phải do code của bạn thay đổi, mà do breaking change trong thư viện. Bạn đã review changelog trước khi nâng cấp nhưng bỏ sót một mục. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Rollback ngay về version 2.x, không báo cho ai vì "chỉ là nâng cấp thư viện", sau đó đọc kỹ changelog và lên kế hoạch nâng cấp lại.',
+    'Báo ngay cho team và lead: đã rollback về 2.x, lỗi do breaking change ở mục X trong changelog đã bỏ sót. Viết postmortem tập trung vào quy trình review dependency (checklist breaking change, test integration trên staging) để không lặp lại.',
+    'Giữ version 3.0 và viết workaround trong code của mình để bypass lỗi, không rollback vì đã mất công nâng cấp.',
+    'Đổ lỗi cho maintainer thư viện vì không ghi rõ breaking change, và yêu cầu team không dùng thư viện này nữa.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Báo ngay cho team và lead: đã rollback về 2.x, lỗi do breaking change ở mục X trong changelog đã bỏ sót. Viết postmortem tập trung vào quy trình review dependency (checklist breaking change, test integration trên staging) để không lặp lại.**
+
+### Vì sao đúng
+Senior sở hữu toàn bộ hệ thống, kể cả dependency. Cách xử lý chuyên nghiệp: (1) **Mitigation first**: rollback ngay để khôi phục dịch vụ (MTTR thấp nhất). (2) **Transparent communication**: báo team/lead đã rollback, nguyên nhân là breaking change ở mục cụ thể trong changelog mà bạn bỏ sót — không giấu, không đổ lỗi. (3) **Blameless postmortem**: tập trung vào quy trình — tại sao review changelog bỏ sót? Cần checklist breaking change bắt buộc, integration test trên staging bắt buộc trước khi merge dependency upgrade. (4) **Cải thiện hệ thống**: thêm CI step check breaking change (ví dụ: japicmp, binary compatibility), policy "không upgrade major version thiếu integration test pass".
+
+### Vì sao các phương án khác sai
+- **Rollback lén, không báo**: giấu sự cố làm team không biết context, nếu lỗi tái diễn ai cũng băn khoăn. Vi phạm nguyên tắc minh bạch.
+- **Giữ 3.0 + workaround**: workaround trong code production cho dependency bug là technical debt nguy hiểm, khó maintain, và che giấu root cause. Rollback an toàn hơn.
+- **Đổ lỗi maintainer**: breaking change ở major version là chuẩn semver, trách nhiệm nằm ở người upgrade (đọc changelog, test). Không dùng thư viện nữa thường không thực tế.
+
+> Senior tip: quy tắc upgrade dependency: major version = treat như feature mới, bắt buộc integration test trên staging, có rollback plan, review changelog bằng checklist (breaking change, deprecation, migration guide).`
+},
+{
+  id: 'qz-behavioral-072',
+  topic: 'behavioral', level: 'senior',
+  q: 'Team tuyển một senior mới có kinh nghiệm sâu hơn bạn về domain phức tạp (ví dụ: real-time trading, distributed systems). Bạn được giao onboard người ấy. Cách làm hiệu quả nhất là gì?',
+  options: [
+    'Onboard theo quy trình chuẩn cho mọi người mới: chạy qua toàn bộ codebase, đọc tài liệu, làm task nhỏ — không điều chỉnh vì họ đã senior.',
+    'Hẹn 1-1 ngay ngày đầu: công nhận mạnh điểm của người mới, hỏi họ muốn học gì từ team, chia sẻ context bạn biết (tribal knowledge, incident history, chính trị nội bộ), và mời họ lead một initiative nhỏ để đóng góp ngay.',
+    'Để người mới tự mò qua codebase 2 tuần, chỉ hỏi khi họ chủ động hỏi, vì senior thì phải tự chủ động.',
+    'Giao cho người mới refactor module phức tạp nhất ngay tuần đầu để "chứng minh trình độ" và team thấy giá trị.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Hẹn 1-1 ngay ngày đầu: công nhận mạnh điểm của người mới, hỏi họ muốn học gì từ team, chia sẻ context bạn biết (tribal knowledge, incident history, chính trị nội bộ), và mời họ lead một initiative nhỏ để đóng góp ngay.**
+
+### Vì sao đúng
+Onboard senior hire khác junior: họ không cần học cách code, họ cần **context** (tribal knowledge, incident history, chính trị nội bộ, architecture decisions không ghi trong doc) và **relationship**. Cách hiệu quả: (1) **Công nhận mạnh điểm ngay**: thiết lập psychological safety, không có động lực "chứng minh". (2) **Hỏi "anh/chị muốn học gì từ team?"**: đảo ngược power dynamic, cho thấy bạn respect expertise của họ. (3) **Chia sẻ tribal knowledge**: những thứ không có trong doc (vì sao chọn kiến trúc này, incident năm ngoái, stakeholder nào khó tính) — chỉ người trong team biết. (4) **Mời lead initiative nhỏ**: giúp họ build credibility nhanh, contribute value ngay, và team thấy họ "đồng đội mạnh" chứ không phải "người mới".
+
+### Vì sao các phương án khác sai
+- **Onboard y hệt junior**: lãng phí expertise, người mới thấy bị đối xử như người không am hiểu, mất động lực.
+- **Tự mò 2 tuần**: senior cũng cần context; 2 tuần tự mò vẫn bỏ lỡ tribal knowledge quan trọng.
+- **Giao refactor module phức tạp nhất ngay**: setup để thất bại. Không có context đủ, refactor dễ gây regression. Initiative nhỏ, low-risk tốt hơn.
+
+> Senior tip: "onboard senior = give context, not teach skills". Mục tiêu: họ productive và có voice trong team trong 2 tuần đầu.`
+},
+{
+  id: 'qz-behavioral-073',
+  topic: 'behavioral', level: 'senior',
+  q: 'Team bạn bị chặn bởi team khác (dependency cross-team): API mà bạn cần chưa sẵn sàng, team kia nói "sprint sau mới xong" nhưng deadline của bạn là tuần này. Bạn đã xin hòe, họ không đổi được. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Chờ team kia xong, báo manager là bị chặn, không làm gì thêm vì không phải lỗi của team mình.',
+    'Viết mock server giả lập API, implement feature dựa trên contract đã thỏa thuận, khi API thật sẵn sàng chỉ việc đổi endpoint. Đồng thời escalate sang lead/manager để align priority ở cấp cao.',
+    'Tự implement luôn phần backend của team kia vào codebase của team mình để không bị chặn, sau đó nhờ họ review.',
+    'Báo client/stakeholder rằng dự án sẽ trễ vì team khác, và không đề xuất giải pháp tạm thời.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Viết mock server giả lập API, implement feature dựa trên contract đã thỏa thuận, khi API thật sẵn sàng chỉ việc đổi endpoint. Đồng thời escalate sang lead/manager để align priority ở cấp cao.**
+
+### Vì sao đúng
+Cross-team dependency là rủi ro phổ biến. Senior xử lý bằng **unblock yourself first, align later**: (1) **Mock server / contract testing**: thỏa thuận contract (OpenAPI spec, sample request/response) với team kia, viết mock (WireMock, MockServer, hoặc simple stub) để develop và test feature độc lập. Khi API thật ready, chỉ đổi base URL. (2) **Escalate có data**: báo lead/manager: "Team A cần API X từ Team B. Team B commit sprint sau. Ta đang dùng mock để unblock. Cần align priority để Team B pull vào sprint này nếu business critical." — không phàn nàn, đưa solution (mock) và ask cụ thể (align priority). (3) **Document contract**: contract bằng văn bản (OpenAPI) tránh hiểu lầm sau này.
+
+### Vì sao các phương án khác sai
+- **Chờ passively**: victim mindset. Team mình đứng yên, deadline trễ, business chịu thiệt hại. Senior không bao giờ "chờ và hy vọng".
+- **Viết backend của team kia vào codebase mình**: violation ownership, tạo duplicate logic, sau này khó đồng bộ, team kia không chịu trách nhiệm maintain code của bạn.
+- **Báo trễ không có giải pháp**: stakeholder cần biết khi nào xong, không chỉ biết "trễ". Phải có mitigation (mock) và timeline.
+
+> Senior tip: luôn có "Plan B" cho cross-team dependency: mock, stub, feature flag tắt tính năng đợi dependency. Contract-first development (thỏa thuận interface trước) giảm rủi ro integration.`
+},
+{
+  id: 'qz-behavioral-074',
+  topic: 'behavioral', level: 'lead',
+  q: 'Business đẩy mạnh một tính năng mới quan trọng, nhưng cách tiếp cận họ muốn (ví dụ: lưu state phức tạp ở client, sync lên server cuối phiên) bạn thấy rủi ro cao về data consistency và security. Business nói "competitor đã làm vậy, phải kịp thời gian". Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Làm theo ý business vì họ trả lương, nếu sự cố xảy ra thì giải thích sau, không chống đối quyết định kinh doanh.',
+    'Từ chối cứng: "Cách này sai về mặt kỹ thuật, tôi không implement", không đưa ra giải pháp thay thế.',
+    'Nêu rủi ro cụ thể với số liệu/scenario (data loss khi user tắt tab, security risk khi trust client), đề xuất hướng thay thế đạt cùng mục tiêu business nhưng an toàn hơn (server-authoritative với optimistic UI), và trình bày trade-off để business quyết định.',
+    'Implement cách business muốn nhưng thêm comment TODO "cần refactor sau", hy vọng sau này có thời gian sửa.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Nêu rủi ro cụ thể với số liệu/scenario (data loss khi user tắt tab, security risk khi trust client), đề xuất hướng thay thế đạt cùng mục tiêu business nhưng an toàn hơn (server-authoritative với optimistic UI), và trình bày trade-off để business quyết định.**
+
+### Vì sao đúng
+Senior không phải "người nói không" cũng không phải "người làm theo lệnh". Cách chuyên nghiệp: (1) **Nêu rủi ro bằng ngôn ngữ business**: không nói "data consistency", mà nói "user nhập 30 phút form, tắt tab mất hết data → support ticket tăng, churn risk". Không nói "security risk", mà nói "attacker có thể gửi request giả mạo user khác → compliance violation, phạt tiền". (2) **Đề xuất alternative đạt cùng goal**: "Server-authoritative + optimistic UI: user thấy phản hồi ngay (UX tốt như client-state), nhưng server validate và lưu real-time (an toàn). Effort thêm ~20% nhưng giảm 90% rủi ro data loss." (3) **Trình bày trade-off**: "Cách A: nhanh 2 ngày, rủi ro cao. Cách B: chậm 2 ngày, an toàn, bền vững. Business chọn." Business thường chọn B khi hiểu rủi ro thực.
+
+### Vì sao các phương án khác sai
+- **Làm theo ý business, xử lý sau**: "xử lý sau" thường không bao giờ xảy ra. Sự cố production tốn gấp 10x effort so với làm đúng từ đầu.
+- **Từ chối cứng không alternative**: không hợp tác, business thấy engineering là blocker.
+- **Implement + TODO**: TODO không bao giờ được làm. Technical debt tích lũy làm chậm mọi feature sau.
+
+> Senior tip: "engineering partner" = hiểu business goal, nêu rủi ro bằng ngôn ngữ business, đưa alternative có trade-off rõ. Business respect người đưa cho họ lựa chọn có dữ liệu.`
+},
+{
+  id: 'qz-behavioral-075',
+  topic: 'behavioral', level: 'senior',
+  q: 'Một module core đã 5 năm tuổi, code rối, ít test, mỗi lần sửa đều gây bug ở chỗ khác. Business muốn thêm feature mới đụng module này. Bạn phải quyết định: refactor từ từ hay rewrite module này. Cách tiếp cận tốt nhất là gì?',
+  options: [
+    'Rewrite toàn bộ module trong 1 sprint riêng, sau đó feature mới build trên module mới, không làm feature trong lúc rewrite.',
+    'Refactor từ từ: viết characterization test cho module cũ, mỗi PR thêm feature mới kèm refactor một chút (boy scout rule), dùng feature flag để chuyển dần logic sang code mới.',
+    'Không refactor cũng không rewrite, chỉ thêm feature mới lên trên code cũ, chấp nhận technical debt vì business ưu tiên speed.',
+    'Tách team: một nửa rewrite, một nửa maintain cũ + feature mới, 2 track song song.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Refactor từ từ: viết characterization test cho module cũ, mỗi PR thêm feature mới kèm refactor một chút (boy scout rule), dùng feature flag để chuyển dần logic sang code mới.**
+
+### Vì sao đúng
+Module 5 năm, ít test, high coupling = **high risk rewrite**. Big bang rewrite thường thất bại: scope trôi, business feature delayed, edge case mất, team burnout. Cách senior (Strangler Fig cho code level): (1) **Characterization test**: ghi lại hành vi hiện tại của module (input → output) bằng test, tạo safety net. (2) **Boy scout rule**: mỗi PR thêm feature mới, refactor một chút vùng code đụng tới (rename, extract method, reduce coupling). (3) **Feature flag**: viết logic mới song song, bật flag cho % traffic, monitor, dần dần chuyển 100%. (4) **Incremental value**: business vẫn nhận feature mới đều đặn, không bị dừng.
+
+### Vì sao các phương án khác sai
+- **Rewrite 1 sprint**: 5 năm legacy không rewrite xong trong 1 sprint. Business feature dừng hẳn, risk cao, edge case mất.
+- **Không refactor, chỉ thêm feature**: technical debt compounding. Lần sau sửa càng khó, bug càng nhiều, velocity giảm dần đến 0.
+- **Tách team 2 track**: context switching, knowledge silo, rewrite team không hiểu business rule thực tế từ maintain team. Integration sau thường thất bại.
+
+> Senior tip: "refactor không phải project, là habit". Đặt ngưỡng: mỗi sprint reserve 20% capacity cho refactor/module health. Measure: cycle time, bug rate, code coverage của module đó theo tháng.`
+},
+{
+  id: 'qz-behavioral-076',
+  topic: 'behavioral', level: 'senior',
+  q: 'Sau một sự cố production (P1), bạn tham gia postmortem. Bạn nhận ra một quyết định của bạn 3 tháng trước (chọn caching strategy) là contributing factor. Team đang discuss root cause. Cách bạn xử lý trong postmortem là gì?',
+  options: [
+    'Im lặng, không nhắc đến quyết định của mình, tập trung vào các factor khác (deployment process, monitoring) để tránh bị blame.',
+    'Chủ động nói: "Quyết định caching của tôi 3 tháng trước bỏ qua scenario X, dẫn đến cache stampede khi traffic tăng. Tôi đã học được Y, và tôi đề xuất thay đổi Z để fix root cause này."',
+    'Giải thích rằng quyết định đó đúng lúc bấy giờ vì context khác, và lỗi do situation mới không lường trước được, không phải sai lầm của bạn.',
+    'Đề xuất team không bàn về quá khứ, chỉ focus vào action item going forward để tiết kiệm thời gian.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Chủ động nói: "Quyết định caching của tôi 3 tháng trước bỏ qua scenario X, dẫn đến cache stampede khi traffic tăng. Tôi đã học được Y, và tôi đề xuất thay đổi Z để fix root cause này."**
+
+### Vì sao đúng
+Blameless postmortem **không có nghĩa là không ai sở hữu vấn đề** — có nghĩa là không quy tội cá nhân (blame), nhưng phải xác định **root cause** chính xác để fix hệ thống. Senior thể hiện ownership bằng cách: (1) **Chủ động nhận**: "Quyết định của tôi..." — không chờ ai chỉ ra. (2) **Nêu cụ thể**: quyết định gì, bỏ sót scenario gì, mechanism dẫn đến sự cố (cache stampede). (3) **Chia sẻ bài học**: "Tôi học được Y" (ví dụ: cache cần TTL jitter, circuit breaker, hoặc write-through cho critical data). (4) **Đề xuất action item cụ thể**: thay đổi Z (ví dụ: thêm circuit breaker trước cache, monitoring cache hit ratio alert). Cách này biến sự cố thành cải thiện hệ thống, và xây dựng culture ownership.
+
+### Vì sao các phương án khác sai
+- **Im lặng, focus factor khác**: che giấu root cause thật. Postmortem không tìm được root cause → action item không giải quyết vấn đề cốt lõi → sự cố tái diễn.
+- **Biện minh "đúng lúc bấy giờ"**: defensive, không học được. Context thay đổi là hằng số, quyết định tốt phải anticipate change.
+- **Không bàn quá khứ, chỉ action item**: không hiểu root cause thì action item là đoán mò. "Going forward" không có "lessons learned" là vô nghĩa.
+
+> Senior tip: "I was wrong, here's what I learned, here's the fix" — câu nói mạnh nhất trong postmortem. Người dám nhận contributing factor của mình là người team tin tưởng nhất.`
+},
+{
+  id: 'qz-behavioral-077',
+  topic: 'behavioral', level: 'senior',
+  q: 'Một stakeholder quan trọng (VP Sales) thường xuyên nhắn tin trực tiếp cho bạn xin feature "nhỏ" bypass Product Owner và sprint planning. Feature thực tế không nhỏ, đụng core module. Bạn đã nói với PO nhưng PO sợ đối đầu với VP. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Làm feature cho VP để giữ mối quan hệ tốt, không báo PO và sprint planning, hy vọng không ảnh hưởng sprint.',
+    'Từ chối thẳng VP: "Phải qua PO và sprint planning", không giải thích lý do, làm VP cảm thấy bị cản trở.',
+    'Cảm ơn VP, giải thích impact thực tế (core module, effort 2 tuần, rủi ro regression), nói rằng bạn sẽ đưa vào backlog để PO prioritize, và mời VP discuss với PO về business value. Đồng thời báo PO bạn sẽ support PO trong cuộc discuss.',
+    'Báo manager của bạn rằng VP bypass process, nhờ manager handle, không trực tiếp nói chuyện với VP.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Cảm ơn VP, giải thích impact thực tế (core module, effort 2 tuần, rủi ro regression), nói rằng bạn sẽ đưa vào backlog để PO prioritize, và mời VP discuss với PO về business value. Đồng thời báo PO bạn sẽ support PO trong cuộc discuss.**
+
+### Vì sao đúng
+Stakeholder bypass process là anti-pattern phổ biến. Senior xử lý bằng cách **protect process, không reject người**: (1) **Cảm ơn và ghi nhận**: "Cảm ơn anh/chị quan tâm, feature này có vẻ có value." — giữ relationship. (2) **Nêu impact cụ thể**: "Đọc core module A, B, effort ~2 tuần, rủi ro regression payment flow." — VP hiểu "nhỏ" theo cảm nhận ≠ "nhỏ" theo effort. (3) **Redirect đúng process**: "Mình sẽ tạo ticket, PO sẽ prioritize. Anh/chị có muốn discuss với PO về business value không?" — đưa quyết định về PO (người own backlog). (4) **Support PO**: báo PO "VP xin feature X, mình đã redirect về backlog. Nếu PO cần support data để discuss với VP, mình sẵn sàng." — PO không đơn độc đối đầu.
+
+### Vì sao các phương án khác sai
+- **Làm lén cho VP**: bypass process, che giấu scope, sprint planning trở nên vô nghĩa. Lặp lại lần sau VP xin tiếp.
+- **Từ chối thẳng không giải thích**: VP thấy engineering cản trở business, relationship hỏng. Không educate VP về tại sao process quan trọng.
+- **Nhờ manager handle**: trốn trách nhiệm communication. Senior phải tự handle stakeholder communication, manager chỉ support khi cần escalate.
+
+> Senior tip: "process bảo vệ cả hai bên". Giải thích cho stakeholder: "Process giúp chúng ta không làm sai feature quan trọng, không gây bug production làm anh/chị mất uy tín với khách." Stakeholder hiểu process bảo vệ họ, sẽ tôn trọng.`
+},
+{
+  id: 'qz-behavioral-078',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn mentor một đồng nghiệp mid-level. Bạn đã pair programming, review code, cho feedback cụ thể, nhưng sau 3 tháng code của họ vẫn lặp lại cùng lỗi (biến tên mơ hồ, logic lồng sâu, thiếu null check). Bạn đã nói riêng 2 lần. Cách xử lý tiếp theo tốt nhất là gì?',
+  options: [
+    'Bỏ qua, nhận định người này "không thể thay đổi", tự sửa code của họ khi review để codebase sạch.',
+    'Báo lead/manager rằng người này không đủ trình độ, đề xuất chuyển team hoặc PIP (Performance Improvement Plan).',
+    'Hẹn 1-1 lần 3: nêu pattern cụ thể lặp lại (ví dụ: "3 tháng qua, 15 PR đều có biến tên 1 chữ cái, logic nested > 3 level"), hỏi gốc rễ (áp lực deadline? không hiểu convention? không đồng ý convention?), đồng ý action plan có deadline (ví dụ: 2 tuần tuân thủ naming convention, dùng linter), và follow-up hàng tuần.',
+    'Giao cho họ chỉ task đơn giản, không đụng core module, để giảm rủi ro cho codebase.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Hẹn 1-1 lần 3: nêu pattern cụ thể lặp lại (ví dụ: "3 tháng qua, 15 PR đều có biến tên 1 chữ cái, logic nested > 3 level"), hỏi gốc rễ (áp lực deadline? không hiểu convention? không đồng ý convention?), đồng ý action plan có deadline (ví dụ: 2 tuần tuân thủ naming convention, dùng linter), và follow-up hàng tuần.**
+
+### Vì sao đúng
+Feedback lặp lại không hiệu quả = cần **structured coaching conversation**, không phải bỏ qua hay escalate ngay. Cách senior: (1) **Dữ liệu cụ thể**: không nói chung "code khó đọc", mà "15 PR, 100% có single-letter variable, 80% nested > 3 level". Dữ liệu lấy từ PR history, không phải cảm nhận. (2) **Hỏi gốc rễ (root cause)**: có 3 khả năng chính — (a) **Capability gap**: không biết convention/best practice → training, pairing thêm. (b) **Process pressure**: deadline ép → chỉ kịp "make it work" → adjust scope, reserve time cho quality. (c) **Mindset disagreement**: không đồng ý convention → discuss why convention exists, hoặc adjust convention nếu có lý. (3) **Action plan có deadline & measurable**: "2 tuần: tất cả PR pass linter, zero single-letter variable, max nesting 2 level. Mình review prioritized." (4) **Weekly follow-up**: check progress, adjust plan. Nếu sau 2 chu kỳ (4-6 tuần) không cải thiện → mới escalate với data.
+
+### Vì sao các phương án khác sai
+- **Bỏ qua, tự sửa**: bạn thành bottleneck, người đó không học, codebase quality depends on bạn.
+- **Báo lead/manager ngay**: skip coaching step. PIP là nuclear option, chỉ khi đã exhaust coaching. Escalate sớm làm hỏng trust.
+- **Chỉ giao task đơn giản**: pigeonhole, người đó không bao giờ grow. Core module cũng cần người maintain.
+
+> Senior tip: coaching = data + empathy + accountability. "Tôi quan tâm đến sự phát triển của bạn, nên tôi invest thời gian coaching. Nếu không cải thiện, chúng ta sẽ cần discuss ở cấp khác." — rõ ràng, công bằng.`
+},
+{
+  id: 'qz-behavioral-079',
+  topic: 'behavioral', level: 'lead',
+  q: 'CEO/CTO yêu cầu team implement một tính năng bạn thấy rõ ràng vi phạm quy định bảo mật dữ liệu (ví dụ: log full credit card number, gửi PII sang third-party không có DPA). Business nói "competitor làm rồi, phải kịp launch, rủi ro chấp nhận được". Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Implement theo yêu cầu vì CEO/CTO quyết định, trách nhiệm pháp lý thuộc về công ty, không phải engineer.',
+    'Từ chối cứng: "Tôi không làm vi phạm pháp luật", không đề xuất giải pháp thay thế, sẵn sàng bị sa thải.',
+    'Nêu rủi ro pháp lý cụ thể (GDPR fine lên đến 4% global revenue, PCI DSS violation mất license thanh toán, criminal liability cho officer), đề xuất alternative đạt cùng mục tiêu nhưng compliant (tokenization, pseudonymization, DPA signed), và ghi nhận bằng văn bản (email) rằng bạn đã raise concern.',
+    'Implement nhưng thêm comment trong code "TODO: fix compliance sau", và không báo cho compliance/legal team.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Nêu rủi ro pháp lý cụ thể (GDPR fine lên đến 4% global revenue, PCI DSS violation mất license thanh toán, criminal liability cho officer), đề xuất alternative đạt cùng mục tiêu nhưng compliant (tokenization, pseudonymization, DPA signed), và ghi nhận bằng văn bản (email) rằng bạn đã raise concern.**
+
+### Vì sao đúng
+Legal/regulatory compliance là **non-negotiable boundary**. Senior engineer có trách nhiệm ethical và professional raise concern khi thấy vi phạm. Cách xử lý: (1) **Nêu rủi ro bằng số liệu pháp lý**: không nói "rủi ro bảo mật", mà nói "GDPR Article 32 violation fine lên đến 4% global revenue hoặc 20 triệu EUR; PCI DSS violation → mất quyền xử lý thẻ, business chết; officer cá nhân có thể bị truy cứu trách nhiệm hình sự." CEO/CTO hiểu ngôn ngữ tiền và pháp lý. (2) **Đề xuất alternative compliant**: "Tokenization: log token thay vì PAN, third-party chỉ nhận token. Pseudonymization: hash PII trước khi gửi. DPA (Data Processing Agreement) phải ký trước khi share data. Effort thêm 3-5 ngày, nhưng compliant." (3) **Ghi nhận bằng văn bản**: gửi email cho CEO/CTO + Legal/Compliance: "Mình raise concern về tính năng X vi phạm Y. Mình đề xuất Z. Nếu quyết định vẫn implement X, mình xin ghi nhận disagreement." — bảo vệ cả bản thân và công ty (có audit trail).
+
+### Vì sao các phương án khác sai
+- **Implement vì CEO quyết định**: "following orders" không phải lý do miễn trừ trách nhiệm pháp lý. Engineer ký code, engineer chịu trách nhiệm professional.
+- **Từ chối cứng không alternative**: nuclear option, không giúp business đạt goal. Chỉ dùng khi đã exhaust mọi alternative và vẫn bị ép vi phạm.
+- **Implement + TODO compliance**: TODO không bao giờ được làm. Comment trong code không phải legal defense. Compliance team không biết → audit fail.
+
+> Senior tip: "Compliance không phải blocker, là design constraint." Luôn involve Legal/Compliance sớm (design phase). Nếu bị ép vi phạm: raise bằng văn bản, đề xuất compliant alternative, nếu vẫn bị overrule → consider whistleblower channel hoặc rời đi. Integrity không có price tag.`
+}
 );
+
