@@ -3871,7 +3871,7 @@ Nếu có 50 tài khoản và mỗi tài khoản có hàng triệu giao dịch, 
 Trang tài khoản của support hiển thị 3 khoản mới nhất cho 240 tài khoản đang hoạt động. Bảng transaction có 26 triệu dòng. Query đầu dùng ROW_NUMBER trên toàn bảng để xếp hạng rồi lọc hạng nhỏ hơn hoặc bằng 3; p95 khoảng 680 ms và đọc 160 nghìn buffers. Sau khi index theo account_id, thời gian và id, nhóm thử LATERAL cho 240 tài khoản, thấy plan dừng sau vài dòng mỗi account; p95 giảm còn 95 ms và buffers xuống 7.800. Họ giữ window query cho báo cáo toàn bộ tài khoản, vì tập đầu vào ở báo cáo khác. Số liệu mang tính minh họa và phải được xác nhận trên workload thật.
 
 ### Trả lời mẫu khi phỏng vấn
-“LATERAL hữu ích khi tôi cần một truy vấn con phụ thuộc vào từng dòng ngoài, chẳng hạn lấy ba giao dịch mới nhất của mỗi tài khoản. Tôi lọc tài khoản trước, rồi subquery LATERAL nhận account id, sắp theo thời gian giảm dần và giới hạn ba dòng. Index bắt đầu bằng account_id, tiếp theo là created_at và khóa id để xử lý timestamp trùng. Nếu cần giữ tài khoản không có giao dịch, tôi dùng LEFT JOIN LATERAL. Tôi không mặc định cách này tốt hơn window function: khi đầu vào ít và top-N nhỏ, index lookup có thể dừng sớm; khi cần xử lý gần như mọi dòng, window function có thể tránh quá nhiều lần tra cứu. Tôi so sánh hai plan bằng actual rows, loops và buffers trên dữ liệu có phân bố gần production.”
+“LATERAL hữu ích khi tôi cần một truy vấn con phụ thuộc vào từng dòng ngoài, chẳng hạn lấy ba giao dịch mới nhất của mỗi tài khoản. Tôi lọc tài khoản trước, rồi subquery LATERAL nhận account id, sắp theo thời gian giảm dần và giới hạn ba dòng. Index bắt đầu bằng account_id, tiếp theo là created_at và khóa id để xử lý timestamp trùng. Nếu cần giữ tài khoản không có giao dịch, tôi dùng LEFT JOIN LATERAL. Tôi không mặc định cách này tốt hơn window function: khi đầu vào ít và top-N nhỏ, index lookup có thể dừng sớm; khi cần xử lý gần như mọi dòng, window function có thể tránh quá nhiều lần tra cứu. Tôi so sánh hai plan bằng actual rows, loops và buffers trên dữ liệu có phân bố gần production. Nếu dữ liệu tăng, tôi lại xem lại plan vì cardinality thay đổi có thể đảo ngược lựa chọn giữa LATERAL và window function.”
 
 > Senior tip: trong plan LATERAL, kiểm tra số {{loops}} của subplan. Nếu outer query trả hàng triệu dòng, một inner lookup rẻ nhưng lặp hàng triệu lần vẫn có thể thành nút thắt.`,
   follow: [
@@ -3928,7 +3928,7 @@ Khi timeout, câu lệnh bị hủy nhưng transaction thường ở trạng th�
 Một service có pool 40 connection, p99 tăng từ 120 ms lên 4 giây. Dashboard cho thấy 16 connection idle in transaction lâu hơn 90 giây; một luồng Java mở transaction trước khi gọi API đối tác nên giữ snapshot và connection khi chờ mạng. Nhóm sửa thứ tự để không giữ transaction qua network call, thêm timeout request 2 giây và timeout DB theo endpoint; lock_timeout 300 ms cho thao tác tương tác, còn báo cáo có ngân sách riêng. Sau triển khai, connection active cao điểm giảm từ 38 xuống 21, transaction lâu nhất dưới 3 giây. Đây là tình huống minh họa; timeout phải phù hợp SLO và tải thực tế.
 
 ### Trả lời mẫu khi phỏng vấn
-“Tôi phân biệt timeout chạy query, timeout chờ khóa và timeout session bị bỏ trong transaction. statement_timeout bảo vệ DB khỏi một câu lệnh chạy quá lâu; lock_timeout làm thao tác ghi fail nhanh khi đang chờ lock; idle_in_transaction_session_timeout xử lý session đã mở transaction nhưng không làm gì. Tôi không đặt một giá trị ngắn toàn cục cho mọi workload. Tôi chọn ngân sách theo endpoint và loại query, có thể dùng SET LOCAL để phạm vi chỉ một transaction, và đặt timeout DB phù hợp với deadline HTTP. Khi timeout, ứng dụng rollback transaction, ghi nhận lỗi và chỉ retry nếu thao tác an toàn, có giới hạn. Đồng thời tôi điều tra nguyên nhân bằng query plan, lock monitoring và số liệu connection pool; timeout chỉ là hàng rào, không phải cách sửa query tệ.”
+“Tôi phân biệt timeout chạy query, timeout chờ khóa và timeout session bị bỏ trong transaction. statement_timeout bảo vệ DB khỏi một câu lệnh chạy quá lâu; lock_timeout làm thao tác ghi fail nhanh khi đang chờ lock; idle_in_transaction_session_timeout xử lý session đã mở transaction nhưng không làm gì. Tôi không đặt một giá trị ngắn toàn cục cho mọi workload. Tôi chọn ngân sách theo endpoint và loại query, có thể dùng SET LOCAL để phạm vi chỉ một transaction, và đặt timeout DB phù hợp với deadline HTTP. Khi timeout, ứng dụng rollback transaction, ghi nhận lỗi và chỉ retry nếu thao tác an toàn, có giới hạn. Đồng thời tôi điều tra nguyên nhân bằng query plan, lock monitoring và số liệu connection pool; timeout chỉ là hàng rào, không phải cách sửa query tệ. Tôi cũng cảnh báo khi timeout xảy ra quá nhiều lần thay vì lùi lùi giãn giới hạn, để điều tra nguyên gốc thay vì che giấu vấn đề.”
 
 > Senior tip: đo cả thời gian lấy connection từ pool, thời gian chờ lock và thời gian chạy SQL. Nếu chỉ nhìn latency tổng, bạn dễ sửa nhầm query trong khi nguyên nhân là transaction giữ connection lúc chờ HTTP.`,
   follow: [
@@ -3989,7 +3989,7 @@ Sau khi nạp, index và constraint trên bảng chính có thể làm ghi chậ
 Một job nhận 2,4 triệu event/đêm. Phiên bản đầu gọi repository.saveAll với từng entity, giữ cả danh sách trong bộ nhớ và hoàn tất sau 31 phút; heap tăng thêm 1,1 GB. Đo SQL cho thấy cấu hình batching chưa hoạt động. Nhóm chuyển sang COPY vào staging theo lô, kiểm tra 0,07% dòng lỗi vào bảng reject, rồi upsert các dòng hợp lệ bằng khóa external_id. Job chạy 4 phút 20 giây, heap đỉnh thấp hơn 420 MB; retry cùng file không tạo bản ghi trùng. Đây là ví dụ minh họa, hiệu quả thực tế phụ thuộc disk, WAL, index và cấu hình DB.
 
 ### Trả lời mẫu khi phỏng vấn
-“Tôi trước tiên hỏi yêu cầu về tốc độ, xử lý lỗi và atomicity. Với vài triệu dòng trên PostgreSQL, COPY thường là lựa chọn thông lượng cao; JDBC batch dễ dùng hơn nếu cần mapping hoặc xử lý theo chunk. Tôi không coi JPA saveAll là bulk insert tự động: Hibernate có thể cần cấu hình batch, và persistence context giữ nhiều entity có thể làm heap tăng. Tôi thường nạp vào staging, validate schema và business rule, thống kê dòng hợp lệ/lỗi, rồi merge vào bảng chính theo unique key. Nếu commit theo chunk, job phải idempotent và có checkpoint để chạy lại an toàn; nếu cần all-or-nothing thì phải chấp nhận transaction và WAL lớn hơn. Tôi benchmark batch size, đo thời gian commit, WAL, heap và replication lag, thay vì chỉ so số dòng mỗi giây.”
+“Tôi trước tiên hỏi yêu cầu về tốc độ, xử lý lỗi và atomicity. Với vài triệu dòng trên PostgreSQL, COPY thường là lựa chọn thông lượng cao; JDBC batch dễ dùng hơn nếu cần mapping hoặc xử lý theo chunk. Tôi không coi JPA saveAll là bulk insert tự động: Hibernate có thể cần cấu hình batch, và persistence context giữ nhiều entity có thể làm heap tăng. Tôi thường nạp vào staging, validate schema và business rule, thống kê dòng hợp lệ/lỗi, rồi merge vào bảng chính theo unique key. Nếu commit theo chunk, job phải idempotent và có checkpoint để chạy lại an toàn; nếu cần all-or-nothing thì phải chấp nhận transaction và WAL lớn hơn. Tôi benchmark batch size, đo thời gian commit, WAL, heap và replication lag, thay vì chỉ so số dòng mỗi giây. Việc theo dõi replication lag cũng đảm bảo replica không bị trễ quá mức ảnh hưởng truy vấn đọc.”
 
 > Senior tip: theo dõi cả WAL generation và replication lag khi benchmark bulk load. Tốc độ nạp tăng không có ích nếu replica trễ hàng chục phút hoặc bảng chính bị khóa lâu.`,
   follow: [
@@ -4069,7 +4069,7 @@ Vì index {{idx_o_merchant_status_time}} bắt đầu bằng {{merchant_id}}, n�
 - Mỗi index tốn đĩa: trên 800 triệu dòng, một index 3 cột cỡ 60–90GB; 5 index là 300–450GB.
 - Mỗi INSERT phải cập nhật mọi index (gây WAL, buffer eviction). Đo thực tế: thêm 3 index làm p95 ghi tăng khoảng 0,6–1,2 ms.
 - Index làm loãng cache (shared_buffers) của cả truy vấn khác.
-- Index có tiền tố trùng ({{a}}) và ({{a, b}}) là dư: index hẹp hơn thường đã phục vụ được truy vấn của index rộng hơn.
+- Index có tiền tố trùng ({{a}}) và ({{a, b}}) là dư: index rộng hơn ({{a, b}}) thường đã phục vụ được truy vấn chỉ cần ({{a}}).
 
 ### Lỗi hay gặp
 - **Bỏ sót cột đầu**: điều kiện {{WHERE status = 'OPEN'}} không dùng được index {{idx(merchant_id, status)}}; đây là bẫy phổ biến nhất.
@@ -4082,14 +4082,10 @@ Vì index {{idx_o_merchant_status_time}} bắt đầu bằng {{merchant_id}}, n�
 Bảng {{orders}} 812 triệu dòng, 2,4TB, 5.000 merchant. Màn hình "đơn đang mở" của merchant lớn (1,8 triệu đơn) chạy p95 1,9 giây vì planner dùng index {{idx(merchant_id)}} rồi Sort 1,8 triệu dòng (đo bằng {{EXPLAIN (ANALYZE, BUFFERS)}}: {{Sort Method: external merge Disk: 210MB}} — tràn đĩa vì work_mem 4MB). Nhóm thêm {{idx_o_merchant_status_time(merchant_id, status, created_at DESC)}}: p95 còn 7 ms, không còn Sort. Truy vấn báo cáo theo ngày được thêm {{idx_o_merchant_time}}: 4,2 s → 180 ms. Sau 30 ngày, kiểm tra {{pg_stat_user_indexes}} thấy 4 index {{idx_scan = 0}} (do đổi contract API) và xoá chúng, tiết kiệm 168GB. Tổng dung lượng index giảm từ 420GB xuống 96GB; p95 ghi của API tạo đơn tăng 0,3 ms (chấp nhận được).
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi bắt đầu từ các truy vấn thật, không thêm index theo cảm tính. Với mỗi truy vấn tôi hỏi ba thứ: cột nào so sánh bằng, cột nào sắp xếp, cột nào là khoảng. Quy tắc tôi theo là equality trước, cột ORDER BY tiếp, cột range sau cùng, vì sau một range thì thứ tự của cột phía sau không còn toàn cục nên DB vẫn phải sort. Nếu ORDER BY khớp với index, DB đọc thẳng N dòng đầu và dừng, rất nhanh với LIMIT. Với truy vấn không có equality, tôi dùng partial index cho phần dữ liệu nóng, còn truy vấn toàn cục thì dùng index riêng hoặc materialized view. Tôi kiểm chứng bằng EXPLAIN ANALYZE, và định kỳ xoá index không được dùng: mỗi index là thuế trên mọi lần ghi và làm loãng cache."
+"Tôi bắt đầu từ các truy vấn thật, không thêm index theo cảm tính. Với mỗi truy vấn tôi hỏi ba thứ: cột nào so sánh bằng, cột nào sắp xếp, cột nào là khoảng. Quy tắc tôi theo là equality trước, cột ORDER BY tiếp, cột range sau cùng, vì sau một range thì thứ tự của cột phía sau không còn toàn cục nên DB vẫn phải sort. Nếu ORDER BY khớp với index, DB đọc thẳng N dòng đầu và dừng, rất nhanh với LIMIT. Với truy vấn không có equality, tôi dùng partial index cho phần dữ liệu nóng, còn truy vấn toàn cục thì dùng index riêng hoặc materialized view. Tôi kiểm chứng bằng EXPLAIN ANALYZE, và định kỳ xoá index không được dùng: mỗi index là thuế trên mọi lần ghi và làm loãng cache. Tôi cũng kiểm tra rằng index mới không làm trơn trệ các truy vấn ghi hiện có trên bảng lớn."
 
 > Senior tip: index tốt là index **đúng cho một truy vấn cụ thể**, không phải index "cho mọi truy vấn". Trước khi thêm index, hãy hỏi "truy vấn nào sẽ chậm gấp 10 lần nếu thiếu nó?" — nếu không trả lời được, đừng thêm.
 
-### follow
-- Vì sao {{idx(merchant_id, status, created_at)}} không dùng được cho truy vấn chỉ lọc {{status = 'OPEN'}}?
-- Khi nào dùng partial index thay vì composite index, và làm sao planner biết để chọn nó?
-- Bảng đã có index đúng nhưng vẫn Sort: bạn kiểm tra gì trước tiên?
 `,
   follow: [
     'Vì sao {{idx(merchant_id, status, created_at)}} không dùng được cho truy vấn chỉ lọc {{status = "OPEN"}}?',
@@ -4114,7 +4110,7 @@ Mỗi index entry chứa ctid trỏ tới dòng trong bảng. Khi cần cột kh
 Với 100.000 dòng nằm rải rác trên 100.000 trang, đó là 100.000 lần đọc ngẫu nhiên. Trên SSD NVMe mỗi lần ~50–100 micro giây, cộng lại là vài giây; trên đĩa mạng (EBS) còn tệ hơn. Index-only scan bỏ hẳn bước này nếu index đã có đủ dữ liệu.
 
 ### Visibility map: điều kiện bị bỏ quên
-PostgreSQL cần biết một dòng có "nhìn thấy được với mọi transaction" hay không. **Visibility map (VM)** là bitmap 1 bit cho mỗi trang heap: bit = 1 nghĩa là mọi tuple trên trang đều visible với mọi snapshot. VM chỉ được bật bởi **VACUUM** (và một phần bởi ANALYZE với cột? không — chính xác là VACUUM/WAL replay), nên nếu bảng bị UPDATE liên tục mà autovacuum không theo kịp, VM cũ → index-only scan vẫn phải kiểm tra từng dòng trong heap.
+PostgreSQL cần biết một dòng có "nhìn thấy được với mọi transaction" hay không. **Visibility map (VM)** là bitmap 1 bit cho mỗi trang heap: bit = 1 nghĩa là mọi tuple trên trang đều visible với mọi snapshot. VM chỉ được bật bởi **VACUUM** khi trang được xác định là all-visible (ANALYZE một mình không bật VM), nên nếu bảng bị UPDATE liên tục mà autovacuum không theo kịp, VM cũ → index-only scan vẫn phải kiểm tra từng dòng trong heap.
 
 ~~~text
 EXPLAIN (ANALYZE, BUFFERS) sau khi thêm INCLUDE nhưng chưa VACUUM:
@@ -4154,17 +4150,13 @@ Ví dụ {{CREATE INDEX idx_msg ON message (conversation_id, created_at DESC) IN
 - Cột thay đổi liên tục → VM liên tục bị xoá, index-only scan hiếm khi xảy ra.
 
 ### Ví dụ đời thực
-Bảng {{message}} 400 triệu dòng, màn hình danh sách hội thoại: {{SELECT id, preview, is_read, created_at FROM message WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 50}}. Index cũ {{idx(conversation_id, created_at)}} buộc đọc heap cho từng dòng; p95 640 ms. Nhóm thêm {{INCLUDE (preview, is_read)}}: index từ 8GB lên 21GB, nhưng sau VACUUM thì p95 còn 7 ms (Heap Fetches = 0). Nhóm cũng phát hiện autovacuum "chạy nhưng không xong" vì một transaction phân tích để mở 3 giờ: sau khi đặt {{idle_in_transaction_session_timeout = 5min}} và theo dõi {{pg_stat_activity.state}}, VM được cập nhật đều đặn.
+Bảng {{message}} 400 triệu dòng, màn hình danh sách hội thoại: {{SELECT id, preview, is_read, created_at FROM message WHERE conversation_id = $1 ORDER BY created_at DESC LIMIT 50}}. Index cũ {{idx(conversation_id, created_at)}} buộc đọc heap cho từng dòng; p95 640 ms. Nhóm thêm {{INCLUDE (id, preview, is_read)}}: index từ 8GB lên 21GB, nhưng sau VACUUM thì p95 còn 7 ms (Heap Fetches = 0). Nhóm cũng phát hiện autovacuum "chạy nhưng không xong" vì một transaction phân tích được mở suốt 3 giờ giữ snapshot cũ khiến VACUUM không đặt được VM cho các trang mới sửa: sau khi đặt {{idle_in_transaction_session_timeout = 5min}} và theo dõi {{pg_stat_activity.state}}, VM được cập nhật đều đặn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Index-only scan cần hai điều kiện: mọi cột truy vấn phải nằm trong index, và trang heap phải được visibility map đánh dấu all-visible. Thực tế tôi hay gặp trường hợp thứ hai bị bỏ quên: index đã có INCLUDE nhưng bảng bị update liên tục, autovacuum không kịp, nên EXPLAIN vẫn hiện Heap Fetches rất lớn và query vẫn chậm. Tôi kiểm tra bằng EXPLAIN ANALYZE BUFFERS, xem Heap Fetches, rồi VACUUM ANALYZE và kiểm tra transaction dài. INCLUDE tôi dùng cho payload nhỏ như preview, trạng thái; với cột lớn thì tôi không đưa vào index vì index sẽ phình và ghi chậm. Tôi cũng cân nhắc chi phí ghi: mỗi cột INCLUDE là thêm dữ liệu phải ghi mỗi lần insert hoặc update."
+"Index-only scan cần hai điều kiện: mọi cột truy vấn phải nằm trong index, và trang heap phải được visibility map đánh dấu all-visible. Thực tế tôi hay gặp trường hợp thứ hai bị bỏ quên: index đã có INCLUDE nhưng bảng bị update liên tục, autovacuum không kịp, nên EXPLAIN vẫn hiện Heap Fetches rất lớn và query vẫn chậm. Tôi kiểm tra bằng EXPLAIN ANALYZE BUFFERS, xem Heap Fetches, rồi VACUUM ANALYZE và kiểm tra transaction dài. INCLUDE tôi dùng cho payload nhỏ như preview, trạng thái; với cột lớn thì tôi không đưa vào index vì index sẽ phình và ghi chậm. Tôi cũng cân nhắc chi phí ghi: mỗi cột INCLUDE là thêm dữ liệu phải ghi mỗi lần insert hoặc update. Khi truy vấn cần nhiều cột hơn INCLUDE có chứa, DB sẽ quay lại heap fetch và lợi ích của covering index mất đi, nên tôi chỉ INCLUDE những cột thực sự được SELECT thường xuyên."
 
 > Senior tip: "index-only scan" trong kế hoạch không có nghĩa là "không đọc đĩa". Hãy luôn nhìn {{Heap Fetches}} và {{Buffers}}: nếu Heap Fetches lớn, bạn đang trả tiền cho một index-only scan giả.
 
-### follow
-- Visibility map được cập nhật khi nào, và transaction dài ảnh hưởng thế nào tới nó?
-- Vì sao thêm cột vào {{INCLUDE}} không giúp cho ORDER BY hay WHERE?
-- Khi nào index-only scan tốn hơn index scan bình thường?
 `,
   follow: [
     'Visibility map được cập nhật khi nào, và một transaction dài ảnh hưởng thế nào tới nó?',
@@ -4303,10 +4295,6 @@ Hệ thống thanh toán 20.000 giao dịch/giờ trên PostgreSQL 15. Ba tuần
 
 > Senior tip: isolation level cao không tự động làm code đúng. SERIALIZABLE chỉ phát hiện xung đột và ném lỗi; nếu không có retry đúng chỗ, bạn chỉ đổi "sai số dư" thành "giao dịch thất bại". Hãy đo tỷ lệ 40001 trước khi tăng mức.
 
-### follow
-- Vì sao ở REPEATABLE READ, câu {{UPDATE}} ghi giá trị tuyệt đối vẫn có thể phải retry ({{40001}}) thay vì âm thầm ghi đè?
-- Write skew khác serialization anomaly thế nào, và SERIALIZABLE phát hiện nó bằng cách nào?
-- Retry @Retryable đặt sai chỗ thì chuyện gì xảy ra với transaction?
 `,
   follow: [
     'Vì sao ở REPEATABLE READ, câu UPDATE ghi giá trị tuyệt đối vẫn có thể phải retry (40001) thay vì âm thầm ghi đè?',
@@ -4423,14 +4411,10 @@ Kèm theo:
 Job định giá chạy mỗi đêm cập nhật 10.000 SKU theo thứ tự nhận từ Kafka; API merchant cũng cho phép sửa giá một SKU bất kỳ. Trong 3 đêm, {{pg_stat_database.deadlocks}} tăng từ 2 lên 120/ngày; log cho thấy job update SKU 8841 rồi 8842, còn API update 8842 rồi 8841. Nhóm sửa: job gom SKU, sắp theo id tăng dần, chia lô 500, đặt {{lock_timeout = '2s'}}; API bọc retry 3 lần với backoff 50/100/200 ms. Sau 1 tuần: 0 deadlock, p95 API sửa giá từ 3,5 s (khi bị block) xuống 120 ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Deadlock là vòng chờ giữa các transaction giữ khoá chéo. PostgreSQL phát hiện qua wait-for graph sau deadlock_timeout mặc định 1 giây và abort một victim với 40P01; tôi đọc log để biết hai câu SQL nào update hai dòng theo thứ tự ngược nhau. Phòng ngừa số một là chuẩn hoá thứ tự lock: mọi luồng update nhiều tài khoản hay nhiều SKU đều sắp theo id tăng dần trước khi lock. Tôi cũng giữ transaction ngắn, không gọi HTTP hay tính toán nặng trong transaction, dùng SELECT FOR UPDATE SKIP LOCKED cho queue để worker không chờ nhau, và đặt lock_timeout để fail nhanh. Khi vẫn có deadlock, tôi retry có backoff ở lớp ngoài transaction, chỉ với 40P01 và 40001, tối đa 3 đến 4 lần."
+"Deadlock là vòng chờ giữa các transaction giữ khoá chéo. PostgreSQL phát hiện qua wait-for graph sau deadlock_timeout mặc định 1 giây và abort một victim với 40P01; tôi đọc log để biết hai câu SQL nào update hai dòng theo thứ tự ngược nhau. Phòng ngừa số một là chuẩn hoá thứ tự lock: mọi luồng update nhiều tài khoản hay nhiều SKU đều sắp theo id tăng dần trước khi lock. Tôi cũng giữ transaction ngắn, không gọi HTTP hay tính toán nặng trong transaction, dùng SELECT FOR UPDATE SKIP LOCKED cho queue để worker không chờ nhau, và đặt lock_timeout để fail nhanh. Khi vẫn có deadlock, tôi retry có backoff ở lớp ngoài transaction, chỉ với 40P01 và 40001, tối đa 3 đến 4 lần. Tôi cũng ghi log mỗi lần retry để theo dõi tần suất deadlock và biết khi nào cần thiết kế lại thứ tự lock."
 
 > Senior tip: deadlock gần như luôn là lỗi **thiết kế thứ tự lock**, không phải lỗi hạ tầng. Nếu log cho thấy hai câu update hai dòng theo chiều ngược nhau, đừng tăng deadlock_timeout hay giảm tải — hãy sắp xếp thứ tự lock.
 
-### follow
-- Vì sao deadlock chỉ xảy ra giữa các transaction, và transaction chỉ đọc có gây deadlock không?
-- {{FOR UPDATE SKIP LOCKED}} giúp gì cho worker queue, và nó có làm mất task không?
-- Vì sao retry phải đặt ở lớp ngoài transaction?
 `,
   follow: [
     'Vì sao deadlock chỉ xảy ra giữa các transaction, và transaction chỉ đọc có thể gây deadlock không?',
@@ -4537,17 +4521,13 @@ Ba mẹo đọc:
 - Dùng {{EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS)}} khi cần biết tham số đã dùng và từng cột đầu ra; dùng {{FORMAT JSON}} nếu muốn phân tích bằng script.
 
 ### Ví dụ đời thực
-Dashboard "đơn đang mở" của merchant trả p95 12 giây. Plan trên (Bitmap Heap Scan đọc 1,29 triệu trang, 8,3 giây) lặp lại mỗi lần load. Điều tra {{pg_stat_statements}} thấy câu query chiếm 38% thời gian DB. Nguyên nhân gốc: một dev viết {{WHERE created_at::date >= :from}} để "cho chắc", làm index mất tác dụng; thêm nữa bảng vừa được nạp lại 40 triệu dòng và chưa ANALYZE. Nhóm đổi sang {{created_at >= :from}} (bên Java truyền {{LocalDate.atStartOfDay()}}), chạy ANALYZE, tạo thống kê mở rộng {{stx_orders_merchant_status}}, đặt {{random_page_cost = 1.1}} cho session báo cáo. Kết quả: p95 12 s → 140 ms; I/O giảm từ 10GB xuống vài trăm KB mỗi lần chạy; CPU DB giảm 31%.
+Dashboard "đơn đang mở" của merchant trả p95 12 giây. Plan trên (Bitmap Heap Scan đọc 1,29 triệu trang, 8,3 giây) lặp lại mỗi lần load. Điều tra {{pg_stat_statements}} thấy câu query chiếm 38% thời gian DB. Nguyên nhân gốc: một dev viết {{WHERE created_at::date >= :from}} để "cho chắc", làm mất phần created_at của index (chỉ còn dùng được tiền tố merchant_id, status); thêm nữa bảng vừa được nạp lại 40 triệu dòng và chưa ANALYZE. Nhóm đổi sang {{created_at >= :from}} (bên Java truyền {{LocalDate.atStartOfDay()}}), chạy ANALYZE, tạo thống kê mở rộng {{stx_orders_merchant_status}}, đặt {{random_page_cost = 1.1}} cho session báo cáo. Kết quả: p95 12 s → 140 ms; I/O giảm từ 10GB xuống vài trăm KB mỗi lần chạy; CPU DB giảm 31%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi đọc plan từ trong ra ngoài, bắt đầu từ nút lá. Với mỗi nút tôi xem actual rows, loops, actual time và Buffers; thời gian nút cha đã gồm nút con, nên tôi tìm nút có actual time lớn nhất rồi giải thích nó bằng Rows Removed by Filter hoặc số loops. Ở ví dụ này bitmap index scan trả 3,68 triệu dòng, heap scan lọc còn 1,89 triệu, rồi sort top-N; dấu hiệu là Buffers read 1,29 triệu trang khoảng 10GB. Tôi kiểm tra predicate có sargable không: created_at::date làm index vô dụng, đây là lỗi hay gặp. Tôi viết lại predicate, ANALYZE, tạo thống kê mở rộng cho cặp cột tương quan, chỉnh random_page_cost theo ổ đĩa, và chỉ chỉnh work_mem cho session báo cáo. Sau đó tôi đo lại bằng chính câu EXPLAIN đó."
+"Tôi đọc plan từ trong ra ngoài, bắt đầu từ nút lá. Với mỗi nút tôi xem actual rows, loops, actual time và Buffers; thời gian nút cha đã gồm nút con, nên tôi tìm nút có actual time lớn nhất rồi giải thích nó bằng Rows Removed by Filter hoặc số loops. Ở ví dụ này bitmap index scan trả 3,68 triệu dòng, heap scan lọc còn 1,89 triệu, rồi sort top-N; dấu hiệu là Buffers read 1,29 triệu trang khoảng 10GB. Tôi kiểm tra predicate có sargable không: created_at::date làm mất phần created_at của index, đây là lỗi hay gặp. Tôi viết lại predicate, ANALYZE, tạo thống kê mở rộng cho cặp cột tương quan, chỉnh random_page_cost theo ổ đĩa, và chỉ chỉnh work_mem cho session báo cáo. Sau đó tôi đo lại bằng chính câu EXPLAIN đó. Nếu plan vẫn không ổn định sau khi sửa, tôi kiểm tra tham số planner và xem lại thống kê."
 
 > Senior tip: đừng đọc {{cost}} như mili giây. Nó là đơn vị do planner tự chọn; chỉ {{actual time}} và {{Buffers}} phản ánh thực tế. Và trước khi đổi query, hãy kiểm tra predicate có đang bọc hàm lên cột không — đó là nguyên nhân số một của "có index mà vẫn Seq Scan".
 
-### follow
-- {{rows}} và {{loops}} khác nhau thế nào, và khi nào phải nhân?
-- Vì sao thống kê cũ lại làm planner chọn bitmap scan thay vì index scan?
-- {{work_mem}} thấp thì plan sẽ khác ra sao, và nên đặt ở đâu?
 `,
   follow: [
     '{{rows}} và {{loops}} khác nhau thế nào, và khi nào phải nhân hai giá trị này?',
@@ -4607,8 +4587,6 @@ Limit
   ->  Merge Append   (chỉ liệt kê event_2026_02)
         ->  Index Scan using event_2026_02_account_id_created_at_idx on event_2026_02
               Index Cond: (account_id = 8841 AND created_at >= ... AND created_at < ...)
-        ->  Index Scan using event_2026_01_account_id_created_at_idx on event_2026_01
-              (không xuất hiện nếu điều kiện loại hẳn tháng 1)
 ~~~
 
 Nếu điều kiện là biến ({{created_at >= $1}}), PostgreSQL vẫn prune được ở **execution time** (từ phiên bản 11, cải thiện ở 12): giá trị tham số chỉ biết khi chạy, nhưng planner vẫn loại partition trước khi thực thi. Kiểm tra bằng {{EXPLAIN}} thật (không phải ANALYZE giả định) hoặc xem log {{plan_cache_mode}}.
@@ -4616,7 +4594,7 @@ Nếu điều kiện là biến ({{created_at >= $1}}), PostgreSQL vẫn prune �
 ### Index và constraint: những quy tắc riêng
 - **Unique/PK phải chứa partition key**: {{PRIMARY KEY (id)}} không hợp lệ nếu bảng partition theo {{created_at}}, vì id có thể trùng giữa các tháng. Phải dùng {{PRIMARY KEY (id, created_at)}} — khi đó không còn đảm bảo id duy nhất toàn cục. Đây là cái bẫy thiết kế lớn nhất.
 - **Index là local**: mỗi partition có index riêng. Truy vấn không có điều kiện trên partition key sẽ phải tìm trên **mọi** partition → chậm hơn bảng đơn.
-- **Tạo index không làm khoá ghi**: {{CREATE INDEX}} trên bảng cha lấy {{SHARE}} trên mọi partition (chặn ghi). Cách an toàn: {{CREATE INDEX ON ONLY event ...}}, rồi {{CREATE INDEX CONCURRENTLY}} trên từng partition, cuối cùng {{ALTER INDEX ... ATTACH PARTITION}}.
+- **{{CREATE INDEX}} trên bảng cha vẫn chặn ghi, và không hỗ trợ CONCURRENTLY**: {{CREATE INDEX}} trên bảng cha lấy {{SHARE}} trên mọi partition (chặn ghi), còn {{CREATE INDEX CONCURRENTLY}} trực tiếp trên bảng cha partition thì không được hỗ trợ. Cách an toàn: {{CREATE INDEX ON ONLY event ...}}, rồi {{CREATE INDEX CONCURRENTLY}} trên từng partition, cuối cùng {{ALTER INDEX ... ATTACH PARTITION}}.
 - **Foreign key**: từ PostgreSQL 12, bảng thường có thể tham chiếu **tới** bảng partition; bảng partition có thể tham chiếu bảng thường từ phiên bản 11.
 - **Default partition**: chứa dòng không khớp bound nào. Tiện, nhưng khi {{ATTACH}} partition mới, PostgreSQL phải kiểm tra default partition (có thể quét toàn bộ) — nên tạo CHECK constraint khớp bound trước khi attach.
 - **Quá nhiều partition**: planner phải duyệt danh sách; hàng nghìn partition làm planning mất hàng trăm ms và tốn RAM. Giữ ở mức vài trăm là hợp lý.
@@ -4651,14 +4629,10 @@ Hoặc giữ nguyên tên và {{ATTACH}} từng tháng cũ làm partition (cần
 Bảng {{event}} 2,4 tỷ dòng, 6,8TB, 24 tháng. Truy vấn 7 ngày gần nhất mất 48 giây (index scan toàn bảng), job DELETE dữ liệu 90 ngày chạy 6 giờ và tạo 900GB WAL mỗi đêm. Nhóm chuyển sang range partition theo tháng, giữ 3 tháng nóng trên SSD và các tháng cũ trên volume lớn, thêm BRIN index trên {{created_at}} cho partition cũ (append-only, BRIN rất nhẹ). Kết quả: truy vấn 7 ngày 1,9 giây; job dọn dữ liệu chỉ còn {{DROP TABLE}} mất 200 ms; WAL giảm 99%; dung lượng sau khi nén/dọn còn 4,1TB. Planning time tăng 12 ms (chấp nhận được), và nhóm đặt cảnh báo khi số partition vượt 200.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chọn partition khi bảng rất lớn và truy vấn hầu như luôn có điều kiện trên khóa partition. Với event tôi partition range theo tháng: mỗi tháng một bảng con, truy vấn 7 ngày chỉ đọc 1–2 partition nhờ pruning, còn dữ liệu cũ thì DROP partition thay vì DELETE, nên không có bloat và WAL nhỏ. Tôi phải nhớ unique key phải chứa partition key, nên không thể đảm bảo id duy nhất toàn cục; index là local cho từng partition; và nếu truy vấn thiếu điều kiện ngày thì phải quét mọi partition, chậm hơn bảng đơn. Tôi cũng theo dõi số partition và planning time: vài trăm là ổn, hàng nghìn thì planner và autovacuum đều khổ. Khi chuyển đổi từ bảng cũ tôi tạo bảng mới, nạp theo lô, rồi đổi tên trong transaction ngắn với lock_timeout."
+"Tôi chọn partition khi bảng rất lớn và truy vấn hầu như luôn có điều kiện trên khóa partition. Với event tôi partition range theo tháng: mỗi tháng một bảng con, truy vấn 7 ngày chỉ đọc 1–2 partition nhờ pruning, còn dữ liệu cũ thì DROP partition thay vì DELETE, nên không có bloat và WAL nhỏ. Tôi phải nhớ unique key phải chứa partition key, nên không thể đảm bảo id duy nhất toàn cục; index là local cho từng partition; và nếu truy vấn thiếu điều kiện ngày thì phải quét mọi partition, chậm hơn bảng đơn. Tôi cũng theo dõi số partition và planning time: vài trăm là ổn, hàng nghìn thì planner và autovacuum đều khổ. Khi chuyển đổi từ bảng cũ tôi tạo bảng mới, nạp theo lô, rồi đổi tên trong transaction ngắn với lock_timeout. Tôi cũng đặt cảnh báo khi số partition vượt ngưỡng để tránh planning chậm."
 
 > Senior tip: partition không làm truy vấn nhanh hơn — nó làm truy vấn **đọc ít dữ liệu hơn**. Nếu mọi truy vấn đều quét toàn bộ partition, bạn chỉ vừa thêm chi phí planning và một unique key bị hạn chế.
 
-### follow
-- Vì sao unique index trên bảng partition phải chứa partition key, và hệ quả nghiệp vụ là gì?
-- {{DETACH PARTITION CONCURRENTLY}} khác gì {{DETACH PARTITION}}, và khi nào dùng?
-- Partition theo hash khác range thế nào, và phù hợp với bài toán nào?
 `,
   follow: [
     'Vì sao unique index trên bảng partition phải chứa partition key, và hệ quả nghiệp vụ là gì?',
