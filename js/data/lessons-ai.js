@@ -3300,6 +3300,17 @@ missing-03   FAIL           PASS        cải thiện
 ~~~
 Ví dụ cho thấy pass rate không kể toàn bộ câu chuyện: cả hai bản đều 2/3 nhưng candidate làm hỏng refund-02 và sửa missing-03. Regression chính là case baseline pass và candidate fail; case đã fail trước đó không được gọi là regression mới, dù vẫn cần cải thiện.
 
+~~~flow
+title: So baseline và candidate theo từng case
+dir: TB
+run[Chạy cùng eval set] -> cmp{Baseline PASS, candidate FAIL?}
+cmp -> reg((REGRESSION)): có
+cmp -> ok1((Không phải regression)): không
+reg -> act[Sửa candidate rồi chạy lại]
+ok1 -> note[Tổng hợp kết quả theo từng case]
+~~~
+Chỉ khi baseline PASS mà candidate FAIL mới tính là regression; hai bản cùng 2/3 vẫn có thể hỏng một case quan trọng.
+
 ### 3. Chọn tiêu chí chấm
 Với output có cấu trúc, kiểm JSON parse được, trường bắt buộc, enum và invariant bằng code. Với agent, kiểm thêm tool nào đã gọi, số lần gọi, input có được phép, trạng thái cuối và side effect. Exact match (so sánh chuỗi giống hệt) phù hợp khi đầu ra là nhãn/format cố định, nhưng không phù hợp với câu trả lời tự nhiên có nhiều cách diễn đạt đúng.
 
@@ -3561,6 +3572,17 @@ tổng phải <= context window  (ví dụ 200.000)
 ~~~
 
 Ví dụ giả định với window 8.000 token: 400 + 600 + 50 + 300 = 1.350 token cố định, còn **6.650 token** cho memory. Nếu tokenizer của model đo một lượt hỏi–đáp tiếng Việt là khoảng 120 token (câu hỏi 40 + câu trả lời 80), ngân sách này chứa khoảng **55 lượt**; khi gần đầy phải cắt hoặc tóm tắt.
+
+~~~flow
+title: Ngân sách token: cắt trọn lượt khi vượt window
+dir: TB
+budget{Request vượt context window?} -> cut[Bỏ các lượt cũ nhất]: có
+cut -> again{Còn vượt ngân sách?}
+again -> sum[Tóm tắt phần cũ thành ký ức nén]: có, vẫn vượt
+again -> send((Gửi request, giữ system prompt)): không
+sum -> send
+~~~
+Cắt theo trọn lượt user rồi assistant, không cắt giữa cặp tool call và tool result; vẫn vượt thì tóm tắt phần cũ.
 
 Ước lượng ký tự chỉ phù hợp làm kiểm thử gần đúng; production nên dùng tokenizer phù hợp model và đối chiếu usage (thống kê số token) mà provider trả về, ví dụ {{prompt_tokens}}/{{completion_tokens}} hoặc {{input_tokens}}/{{output_tokens}} tùy API. Nếu request vượt giới hạn, provider có thể từ chối; đừng dựa vào giả định rằng nó sẽ tự cắt lịch sử an toàn, đặc biệt không được để mất system prompt.
 
@@ -3950,6 +3972,20 @@ Bài tập giữ history trong RAM: restart là mất, và nhiều instance khô
 
 Luồng khái quát: client khởi tạo kết nối và thương lượng capabilities (các tính năng hai bên hỗ trợ) → yêu cầu danh sách tool → host đưa mô tả/schema phù hợp cho model → model đề xuất tool call → client gửi request tới server → server validate, kiểm quyền rồi chạy handler → kết quả được trả lại để model diễn giải. Discovery (khám phá danh sách) và execution (thực thi) là hai bước riêng.
 
+~~~seq
+title: Một lần gọi tool qua MCP
+actors: Model | Client | Server
+Client -> Server: tools/list: xin danh sách tool
+Server --> Client: tên, mô tả và inputSchema
+Client -> Model: đưa schema đã lọc cho model
+Model -> Client: đề xuất gọi lookup_order
+Client -> Server: tools/call: lookup_order
+Server -> Server: validate, kiểm quyền, chạy handler
+Server --> Client: kết quả hoặc lỗi có mã ổn định
+Client -> Model: đưa kết quả để model diễn giải
+~~~
+Discovery chỉ lấy danh sách tool; execution mới gửi request và chỉ server chạy handler, model không tự chạm database.
+
 MCP dùng JSON-RPC 2.0 (quy tắc request/response JSON có method, parameters và id) với method chuẩn gồm {{tools/list}} và {{tools/call}}. Task này dùng tên rút gọn {{list_tools}} và {{call_tool}} làm request envelope (cấu trúc bọc các field) dễ đọc để luyện registry; code bài tập **không** phải MCP server tương thích wire protocol (định dạng thông điệp trên đường truyền). MCP còn có khởi tạo, capability negotiation (thống nhất tính năng), transport (kênh giao tiếp như stdio hoặc HTTP) và format kết quả theo đặc tả; tích hợp thật nên dùng SDK (bộ thư viện hỗ trợ tích hợp) Java tương thích và tuân theo version, thay vì tự nhận một dispatcher đơn giản là MCP hoàn chỉnh.
 
 ### 2. Vì sao registry cần schema?
@@ -4103,6 +4139,19 @@ class ScriptedLlmClient implements LlmClient {
 Retry **không** áp cho mọi lỗi. Phân loại:
 - **Retryable**: 429 (quota), 529 (overloaded), 500–599 (trừ 501/505), timeout exception. Đây là lỗi tạm thời, chờ rồi thử lại có thể thành công.
 - **Non-retryable**: 400 (sai schema), 401/403 (sai key/quyền), 404, 422. Gửi lại y nguyên vẫn sai, chỉ đốt quota.
+
+~~~flow
+title: Chỉ retry lỗi tạm thời, dừng khi lỗi cố định
+dir: TB
+call[Nhận lỗi từ primary] -> kind{Lỗi tạm thời? 429, 5xx, timeout}
+kind -> left{Còn lượt retry?}: có
+kind -> stop[Dừng primary: 400, 401, 403]: không
+left -> wait[Chờ backoff cộng jitter]: có
+left -> fb[Fallback một lần hoặc trả lỗi]: không
+wait -> try2[Thử lại primary]
+try2 -> kind: thử lại
+~~~
+Gửi lại lỗi 400/401/403 vẫn sai nên chỉ tốn quota; lỗi tạm thời mới chờ backoff rồi thử lại trong số lượt cho phép.
 
 Công thức backoff: {{delay = min(cap, base * 2^attempt)}} (attempt từ 0), cộng **jitter xác định** {{(attempt+1)*10}} ms để test ổn định. Production dùng full jitter {{random(0, delay)}}.
 
@@ -4429,9 +4478,21 @@ Giả sử với một câu hỏi, hệ thống trả về danh sách xếp hạ
 
 Ví dụ: relevant = {C1, C3} (2 chunk đúng), ranked = [C1, C7, C3, C9]. Với k=3: top-3 = [C1, C7, C3] có 2 đúng. Precision@3 = 2/3, Recall@3 = 2/2 = 1.0.
 
+~~~flow
+title: Ví dụ k=3: đếm chunk đúng trong top-3
+dir: TB
+top[Top-3: C1, C7, C3] -> hit{Số chunk đúng trong top-3: 2}
+hit -> prec[Precision@3 = 2/3]
+hit -> rec[Recall@3 = 2/2 = 1.0]
+hit -> miss[Chunk đúng bị sót: 0]
+~~~
+Precision thấp khi top-k chứa nhiều chunk rác; recall thấp khi chunk đúng bị sót ngoài top-k.
+
 ### 4. Hai chiến lược chunking: Fixed-size vs Delimiter-based
 - **FixedSizeChunker**: cắt cơ học theo số ký tự (ví dụ 500 ký tự). Ưu: đơn giản, không phụ thuộc ngôn ngữ. Nhược: có thể cắt giữa câu, làm embedding loãng.
-- **DelimiterChunker**: cắt theo dấu phân cách (ví dụ "\n\n" hoặc ". "). Ưu: giữ trọn ý/câu, embedding đặc thù hơn. Nhược: phụ thuộc định dạng tài liệu.
+- **DelimiterChunker**: cắt theo dấu phân cách (ví dụ "
+
+" hoặc ". "). Ưu: giữ trọn ý/câu, embedding đặc thù hơn. Nhược: phụ thuộc định dạng tài liệu.
 
 Trade-off: chunk nhỏ → recall cao hơn (dễ tìm thấy chunk chứa từ khóa) nhưng precision có thể giảm (nhiều chunk lẻ), context dài hơn khi gộp top-k. Chunk lớn → precision tốt hơn cho câu hỏi rộng nhưng có thể miss chi tiết nhỏ, embedding loãng. Thực tế thường kết hợp: chunk nhỏ có overlap (chồng lấp) 10-20%.
 
@@ -4442,7 +4503,9 @@ Trade-off: chunk nhỏ → recall cao hơn (dễ tìm thấy chunk chứa từ k
 - **Không đo latency/cost**: một config retrieval chậm 5s dù recall cao cũng không dùng được production.
 
 ### Ví dụ đời thực
-Hệ thống hỏi đáp tài liệu HR: 2.000 tài liệu, chunk fixed-size 500 ký tự → recall@5 = 0.62. Chuyển sang delimiter "\n\n" (cắt theo đoạn văn) → recall@5 = 0.78, precision@5 tăng từ 0.34 lên 0.41. Nghiệp vụ hỏi "chính sách thai sản" tìm được chunk đúng toàn bộ thay vì cắt giữa câu.
+Hệ thống hỏi đáp tài liệu HR: 2.000 tài liệu, chunk fixed-size 500 ký tự → recall@5 = 0.62. Chuyển sang delimiter "
+
+" (cắt theo đoạn văn) → recall@5 = 0.78, precision@5 tăng từ 0.34 lên 0.41. Nghiệp vụ hỏi "chính sách thai sản" tìm được chunk đúng toàn bộ thay vì cắt giữa câu.
 
 ### Trả lời mẫu khi phỏng vấn
 "Em không chỉ tin cảm giác retrieval tốt; em xây bộ 100 câu hỏi có nhãn (ground truth) do SME gán chunk đúng. Em đo precision@k và recall@k trên tập đó, so sánh fixed-size vs delimiter chunking. Kết quả delimiter thắng vì giữ trọn câu, embedding đặc thù hơn. Em lưu ý: không trộn dữ liệu tune prompt vào tập test, không chỉ nhìn một metric, và luôn đo latency retrieval. Nếu chỉ fix k=5 mà không đo, production sẽ surprise."
@@ -4743,6 +4806,21 @@ Lưu ý: điểm số phụ thuộc bộ nhãn và truy vấn; muốn kết lu�
 ### 1. Luồng RAG end-to-end: ingest, chunk, embedding, pgvector, truy vấn, prompt, LLM
 
 Một dự án RAG chạy qua hai giai đoạn: **ingest** (chuẩn bị một lần, chạy ngầm) và **query** (chạy mỗi lần người dùng hỏi). Hãy tưởng ingest giống việc lập chỉ mục sách vào thư viện, còn query giống việc độc giả hỏi thủ thư.
+
+~~~flow
+title: Luồng RAG: ingest và query
+dir: TB
+src[(Tài liệu nguồn)] -> chunk[Cắt thành chunk] -> emb[Biến thành embedding] -> pg[(pgvector)]
+askQ[Câu hỏi của người dùng] -> embQ[Biến câu hỏi thành vector]
+embQ -> ret[Tìm top-k gần nhất, lọc quyền]
+pg -> ret: vector của chunk
+ret -> prompt[Ghép prompt kèm nhãn nguồn] -> llm[Gọi LLM] -> chk{Trích dẫn có hợp lệ?}
+chk -> ans((Trả lời kèm trích dẫn)): có
+chk -> bad((Bỏ trích dẫn lạ, gắn cờ bịa)): không
+group Ingest một lần: src, chunk, emb, pg
+group Query mỗi lượt: askQ, embQ, ret, prompt, llm, chk, ans, bad
+~~~
+Ingest chạy ngầm một lần khi tài liệu đổi; query chạy mỗi lượt và chỉ được trích nguồn đã gửi.
 
 **Bước 1: Ingest — thu thập tài liệu.** Lấy tài liệu nguồn (hướng dẫn thẻ tín dụng, quy trình phê duyệt vay, câu hỏi thường gặp) từ cơ sở dữ liệu, file PDF hoặc wiki nội bộ. Mỗi tài liệu gắn metadata: mã tài liệu (docId), chủ đề, trang, thời gian cập nhật và vai trò được phép xem (allowedRoles). Ví dụ tài liệu "Biểu phí thẻ 2024" (docId = TARIFF-2024, trang 12, allowedRoles = ["khach-hang", "nhan-vien"]).
 
@@ -5195,6 +5273,20 @@ LIMIT 5;
 
 $1::vector là vector nhúng của câu hỏi (384 số). allowed_roles && $2::text[] dùng toán tử ghép mảng (overlap) của PostgreSQL: chỉ giữ đoạn mà người dùng có quyền xem. Lọc trong WHERE trước khi sắp xếp và LIMIT — nếu lọc sau, top-k có thể toàn tài liệu không được phép xem.
 
+~~~flow
+title: Top-k: lọc quyền trước khi xếp hạng
+dir: TB
+q[Vector câu hỏi] -> filt[Lọc allowedRoles trong WHERE]
+filt -> sort[Sắp xếp cosine và LIMIT k]
+sort -> low{Điểm quá thấp, dưới 0.3?}
+low -> drop[Loại đoạn này]: có
+low -> tie{Hoà điểm nhau?}: không
+tie -> tb[Chọn theo id tăng dần]: có
+tie -> prompt[Ghép prompt kèm nhãn nguồn]: không
+tb -> prompt
+~~~
+Lọc quyền phải xảy ra trong WHERE trước ORDER BY và LIMIT, nếu không top-k có thể toàn tài liệu không được phép xem.
+
 **Index HNSW:** HNSW (Hierarchical Navigable Small World) là cấu trúc đồ thị tìm hàng xóm gần đúng (approximate nearest neighbor): không quét hết hàng triệu vector mà vẫn trả kết quả nhanh (vài ms), đánh đổi một ít chính xác lấy tốc độ.
 
 ~~~sql
@@ -5414,6 +5506,24 @@ Ví dụ (vector 3 chiều): q = [1,1,0], c1 = [2,1,0], c2 = [0,0,1].
 Cần k chunk điểm cao nhất trong N chunk. Sắp xếp toàn bộ: O(N log N). Dùng **min-heap** (hàng đợi ưu tiên PriorityQueue, phần tử nhỏ nhất ở đỉnh) kích thước k:
 1. Duyệt từng chunk: bỏ qua nếu không đủ quyền; tính điểm s.
 2. Nếu heap chưa đủ k: đưa vào. Nếu đủ k và s tốt hơn đỉnh (phần tử kém nhất): bỏ đỉnh, đưa phần tử mới vào.
+
+~~~flow
+title: Lấy top-k bằng min-heap kích thước k
+dir: TB
+chunk[Chunk tiếp theo đã đủ quyền] -> score[Tính điểm cosine s]
+score -> full{Heap đã đủ k?}
+full -> put[Đưa chunk vào heap]: chưa đủ
+full -> better{s tốt hơn đỉnh heap?}: đủ
+better -> swap[Bỏ đỉnh, đưa s vào]: có
+better -> skip[Bỏ qua chunk này]: không
+put -> next{Còn chunk để duyệt?}
+swap -> next
+skip -> next
+next -> chunk: còn
+next -> out((Heap chứa đúng k chunk tốt nhất)): hết
+~~~
+Mỗi chunk chỉ so với đỉnh heap, tức phần tử kém nhất trong k phần tử tốt nhất hiện có, nên bộ nhớ luôn là O(k).
+
 3. Kết thúc: heap chứa k tốt nhất. Lấy ra và sắp xếp giảm dần theo điểm; **hoà điểm thì id tăng dần** (deterministic).
 
 Độ phức tạp O(N log k), bộ nhớ O(k).
