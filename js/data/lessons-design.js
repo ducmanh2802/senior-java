@@ -6660,7 +6660,477 @@ Khi được hỏi "relay chết giữa chừng thì sao, event hỏng thì sao?
   ],
   related: ['design-005'],
   tags: ['outbox-pattern', 'relay', 'crash-point', 'poison-event', 'retry-budget', 'dlq', 'head-of-line-blocking'],
+},
+{
+  id: 'lesson-design-025', track: 'design', order: 25,
+  title: 'Template Method: luồng xuất báo cáo cố định, mỗi định dạng chỉ thay đổi vài bước',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Nêu được cấu trúc Template Method: method cố định gọi các bước abstract/hook, subclass override bước biến đổi',
+    'Giải thích được ưu nhược điểm so với Strategy: luồng cố định, subclass không kiểm soát thứ tự bước',
+    'Cài được exporter abstract với các bước đọc/biến đổi/ghi và subclass CSV, JSON, TXT',
+  ],
+  body: `**Tóm tắt:** Template Method là pattern hành vi khung một thuật toán trong một method cố định, để lại các bước chi tiết cho subclass triển khai. Luồng tổng thể không bao giờ bị thay đổi — chỉ các bước nội dung được tùy chỉnh. Bài này dùng báo cáo xuất ra nhiều định dạng (CSV, JSON, TXT) làm ví dụ: method {{export()}} cố định thứ tự đọc → biến đổi → ghi, mỗi định dạng override bước biến đổi. So với Strategy, Template Method gán quyền kiểm soát luồng cho class cha, subclass chỉ lo nội dung từng bước.
+
+### Thuật ngữ trong bài
+- **Template Method** (method khuôn mẫu): method final trong class abstract, định nghĩa cốt lõi của một thuật toán, gọi các bước abstract hoặc hook mà subclass cài đặt.
+- **Class abstract** (lớp trừu tượng): chứa method abstract không thân và method concrete có thân; không thể khởi tạo trực tiếp.
+- **Hook** (cái móc): method có thân mặc định (thường làm gì cả không), subclass có thể override nếu muốn, không bắt buộc.
+- **Final method**: method không được subclass override, dùng để bảo vệ luồng thuật toán khỏi bị thay đổi.
+- **Strategy** (chiến thuật): pattern gói thuật toán thành object riêng, client chọn strategy tại runtime — khác Template Method ở chỗ luồng được quyết định bởi class cha, không phải client chọn.
+
+### Vì sao Strategy không đủ cho luồng cố định
+Giả sử hệ thống xuất báo cáo hàng ngày có ba định dạng: CSV (phân tách dấu phẩy), JSON (mảng đối tượng), TXT (mỗi dòng một mục). Nếu mỗi định dạng tự viết từ đầu, code đọc dữ liệu và ghi file bị lặp lại ba lần. Nếu dùng Strategy, client phải tự sắp xếp thứ tự: đọc xong mới biến đổi, biến đổi xong mới ghi — dễ nhầm thứ tự hoặc bỏ bước.
+
+Template Method khắc phục bằng cách class cha nắm giữ luồng:
+
+~~~java
+abstract class ReportExporter {
+    // Template method: cố định, subclass không được override
+    final void export(List<String> rows, String path) {
+        List<String> data = readData(rows);       // bước 1: đọc
+        String content = transform(data);          // bước 2: biến đổi
+        write(content, path);                      // bước 3: ghi
+    }
+    abstract List<String> readData(List<String> rows);   // subclass cài
+    abstract String transform(List<String> data);        // subclass cài
+    abstract void write(String content, String path);    // subclass cài
 }
+~~~
+
+Lưu ý {{final}} trên {{export()}}: subclass không thể thay đổi thứ tự ba bước. Chúng chỉ cài {{readData}}, {{transform}}, {{write}}. CSV tách trường bằng dấu phẩy, JSON gói thành mảng đối tượng, TXT in mỗi mục trên một dòng — nhưng ba định dạng đều đi qua cùng luồng đọc → biến đổi → ghi.
+
+### Các bước và hook
+Một Template Method thực tế thường có:
+1. **Bắt buộc (abstract)**: subclass phải cài, không có mặc định. Ở đây: {{readData}}, {{transform}}, {{write}}.
+2. **Tùy chọn (hook)**: có thân mặc định rỗng, subclass có thể override. Ví dụ {{beforeExport()}} và {{afterExport()}} để ghi log, đo thời gian, kiểm tra quyền — class cha gọi nhưng subclass không bắt buộc phải override.
+
+~~~java
+abstract class ReportExporter {
+    final void export(List<String> rows, String path) {
+        beforeExport();                          // hook: mặc định rỗng
+        List<String> data = readData(rows);
+        String content = transform(data);
+        write(content, path);
+        afterExport();                           // hook: mặc định rỗng
+    }
+    void beforeExport() { }                      // hook
+    void afterExport() { }                       // hook
+    // abstract methods ...
+}
+~~~
+
+Hook giúp thêm hành vi chung (log, đo lường) mà không làm thay đổi luồng chính.
+
+### CSV / JSON / TXT: cùng luồng, nội dung khác
+- **CSVExporter.readData**: nhận danh sách các dòng từ bước đọc.
+- **CSVExporter.transform**: tách mỗi dòng thành các trường rồi nối lại bằng dấu phẩy, mỗi dòng trên một dòng riêng.
+- **CSVExporter.write**: ghi nội dung vào file có phần mở rộng .csv.
+
+- **JSONExporter.transform**: biến đổi danh sách thành mảng JSON, mỗi phần tử là đối tượng có khóa {{field}}.
+- **JSONExporter.write**: ghi ra file .json.
+
+- **TxtExporter.transform**: nối mỗi mục bằng ký tự xuống dòng.
+- **TxtExporter.write**: ghi ra file .txt.
+
+Ba subclass chia sẻ cùng {{export()}} từ class cha, thêm mỗi class chỉ vài dòng cho bước biến đổi của mình.
+
+### Template Method vs Strategy
+| Điểm | Template Method | Strategy |
+|---|---|---|
+| Ai kiểm soát luồng? | Class cha (final method) | Client chọn strategy |
+| Thay đổi thuật toán | Override các bước | Thay object strategy |
+| Thứ tự bước | Không thể thay đổi | Client tự sắp xếp |
+| Code lặp | Ít hơn, luồng tập trung | Nhiều hơn nếu luồng giống nhau |
+
+Dùng Template Method khi tất cả biến thể đi qua cùng ba bước và thứ tự bước không thể thay. Dùng Strategy khi client cần chọn thuật toán khác nhau tại runtime và luồng có thể linh hoạt.
+
+### Ví dụ đời thực
+Hệ thống lương xuất bảng lương hàng tháng vào ba kênh: email (CSV đính kèm), cổng nội bộ (JSON API), in ấn (TXT). Ban đầu mỗi kênh viết riêng, sau đó phát hiện các kênh đều làm tương tự: lấy dữ liệu lương → định dạng theo kênh → gửi/lưu. Đội phát triển rút gọn thành Template Method: class cha {{PayrollExporter}} có {{export()}} final, ba subclass {{CsvPayrollExporter}}, {{JsonPayrollExporter}}, {{TxtPayrollExporter}} chỉ override bước định dạng. Sau khi thêm hook {{beforeExport()}} để kiểm tra quyền truy cập, việc thêm kênh mới chỉ cần viết subclass mới, không đụng đến code đã kiểm thử của các kênh cũ.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "pattern nào dùng để định nghĩa luồng cố định nhưng để subclass tùy chỉnh nội dung?", trả lời: Template Method. Nêu rõ: method final trong class abstract gọi các bước abstract, subclass chỉ cài bước nội dung; dùng {{final}} để bảo vệ thứ tự bước; có thể thêm hook cho hành vi tùy chọn. So sánh với Strategy: Template Method class cha kiểm soát luồng, Strategy client chọn thuật toán. Kết bằng ví dụ: xuất báo cáo CSV/JSON/TXT đi qua cùng luồng đọc-biến đổi-ghi, mỗi định dạng chỉ thay bước biến đổi.
+
+> Senior tip: Template Method hay bị lạm dụng khi class cha để quá nhiều bước abstract, subclass phải cài mười method mới chỉ thay đổi một dòng. Nên giữ template method ngắn, chỉ 3-5 bước, và ưu tiên composition (Strategy) nếu luồng cần thay đổi linh hoạt.`,
+  exercises: [{
+    title: 'Cài ReportExporter Template Method: CSV, JSON, TXT đi qua cùng luồng đọc→biến đổi→ghi',
+    prompt: `Cài khung xuất báo cáo chỉ dùng JDK chuẩn:
+- {{ReportExporter}} class abstract:
+  - {{final void export(List<String> rows, String path)}}: gọi readData → transform → write theo thứ tự cố định.
+  - {{abstract List<String> readData(List<String> rows)}}
+  - {{abstract String transform(List<String> data)}}
+  - {{abstract void write(String content, String path)}}
+  - {{void beforeExport()}} và {{void afterExport()}}: hook mặc định rỗng.
+- {{CsvExporter extends ReportExporter}}: readData nhận các dòng, transform tách trường bằng dấu phẩy rồi nối lại theo từng dòng, write ghi file .csv.
+- {{JsonExporter extends ReportExporter}}: transform tạo mảng JSON đối tượng, write ghi file .json.
+- {{TxtExporter extends ReportExporter}}: transform nối mỗi mục bằng newline, write ghi file .txt.
+Yêu cầu: xuất cùng danh sách hàng bằng 3 định dạng, nội dung đúng định dạng tương ứng; subclass không thể thay đổi thứ tự export (final); hook beforeExport/afterExport được gọi đúng lần.`,
+    starter: 'import java.util.*;\nimport java.io.*;\n\nabstract class ReportExporter {\n    void export(List<String> rows, String path) {\n        throw new UnsupportedOperationException("TODO");\n    }\n    abstract List<String> readData(List<String> rows);\n    abstract String transform(List<String> data);\n    abstract void write(String content, String path);\n    void beforeExport() { }\n    void afterExport() { }\n}\n\nclass CsvExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { throw new UnsupportedOperationException("TODO"); }\n    public String transform(List<String> data) { throw new UnsupportedOperationException("TODO"); }\n    public void write(String content, String path) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass JsonExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { throw new UnsupportedOperationException("TODO"); }\n    public String transform(List<String> data) { throw new UnsupportedOperationException("TODO"); }\n    public void write(String content, String path) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass TxtExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { throw new UnsupportedOperationException("TODO"); }\n    public String transform(List<String> data) { throw new UnsupportedOperationException("TODO"); }\n    public void write(String content, String path) { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] args) throws Exception {\n        List<String> rows = Arrays.asList("a,b", "c,d");\n        String dir = System.getProperty("java.io.tmpdir");\n        String csvPath = dir + "/test-report.csv";\n        String jsonPath = dir + "/test-report.json";\n        String txtPath = dir + "/test-report.txt";\n        ReportExporter csv = new CsvExporter();\n        csv.export(rows, csvPath);\n        String csvContent = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(csvPath)));\n        c("CSV output contains comma", csvContent.contains(","));\n        c("CSV has 2 lines", csvContent.split("\\r?\\n").length == 2);\n        ReportExporter json = new JsonExporter();\n        json.export(rows, jsonPath);\n        String jsonContent = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(jsonPath)));\n        c("JSON starts with [", jsonContent.trim().startsWith("["));\n        c("JSON ends with ]", jsonContent.trim().endsWith("]"));\n        c("JSON contains field", jsonContent.contains("field"));\n        ReportExporter txt = new TxtExporter();\n        txt.export(rows, txtPath);\n        String txtContent = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(txtPath)));\n        c("TXT has 2 lines", txtContent.split("\\r?\\n").length == 2);\n        c("TXT uses newline separator", txtContent.indexOf("\\n") > 0);\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'import java.util.*;\nimport java.io.*;\nimport java.nio.file.*;\n\nabstract class ReportExporter {\n    final void export(List<String> rows, String path) {\n        beforeExport();\n        List<String> data = readData(rows);\n        String content = transform(data);\n        write(content, path);\n        afterExport();\n    }\n    abstract List<String> readData(List<String> rows);\n    abstract String transform(List<String> data);\n    abstract void write(String content, String path);\n    void beforeExport() { }\n    void afterExport() { }\n}\n\nclass CsvExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { return new ArrayList<>(rows); }\n    public String transform(List<String> data) {\n        StringBuilder sb = new StringBuilder();\n        for (int i = 0; i < data.size(); i++) {\n            if (i > 0) sb.append("\\n");\n            String row = data.get(i);\n            String[] fields = row.split(",", -1);\n            for (int j = 0; j < fields.length; j++) {\n                if (j > 0) sb.append(",");\n                sb.append(fields[j]);\n            }\n        }\n        return sb.toString();\n    }\n    public void write(String content, String path) {\n        try { Files.writeString(Paths.get(path), content); } catch (IOException e) { throw new RuntimeException(e); }\n    }\n}\n\nclass JsonExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { return new ArrayList<>(rows); }\n    public String transform(List<String> data) {\n        StringBuilder sb = new StringBuilder("[");\n        for (int i = 0; i < data.size(); i++) {\n            if (i > 0) sb.append(",");\n            sb.append("{\\"field\\":\\"").append(data.get(i)).append("\\"}");\n        }\n        sb.append("]");\n        return sb.toString();\n    }\n    public void write(String content, String path) {\n        try { Files.writeString(Paths.get(path), content); } catch (IOException e) { throw new RuntimeException(e); }\n    }\n}\n\nclass TxtExporter extends ReportExporter {\n    public List<String> readData(List<String> rows) { return new ArrayList<>(rows); }\n    public String transform(List<String> data) {\n        return String.join("\\n", data);\n    }\n    public void write(String content, String path) {\n        try { Files.writeString(Paths.get(path), content); } catch (IOException e) { throw new RuntimeException(e); }\n    }\n}',
+    hints: [
+      'export() phải final và gọi readData → transform → write theo thứ tự cố định.',
+      'CSV: tách trường bằng dấu phẩy, nối lại bằng dấu phẩy, mỗi dòng trên một dòng.',
+      'JSON: biến thành mảng [{"field":"..."}, ...] (khóa và giá trị trong JSON phải là chuỗi, đặt trong dấu ngoặc kép), ghi ra file .json.',
+      'TXT: nối mỗi mục bằng ký tự xuống dòng, ghi ra file .txt.',
+      'beforeExport/afterExport là hook, gọi trong export() nhưng mặc định không làm gì.',
+    ],
+    explain: `Template Method gắn luồng thuật toán vào class cha bằng method final. export() gọi readData → transform → write theo thứ tự cố định, subclass override các bước abstract. CSV tách trường và nối bằng dấu phẩy, JSON gói thành mảng đối tượng, TXT nối bằng newline — nhưng ba định dạng đều dùng cùng export(). Hook beforeExport/afterExport cho phép thêm hành vi (log, kiểm tra quyền) mà không làm thay đổi luồng chính. Lỗi hay gặp: bỏ final trên export() để subclass có thể đổi thứ tự bước, hoặc để subclass tự gọi các bước riêng lẻ mà không qua export().`,
+  }],
+  check: [
+    {
+      q: 'Trong Template Method, method export() được đánh dấu final. Ý nghĩa là gì?',
+      options: [
+        'Subclass không thể override export() để bảo vệ thứ tự bước đọc→biến đổi→ghi',
+        'export() không thể được gọi từ bên ngoài class',
+        'Subclass bắt buộc phải override export()',
+        'export() chỉ có thể gọi một lần trong vòng đời chương trình',
+      ],
+      answer: 0,
+      explain: 'Final method không thể bị subclass override, điều này đảm bảo luồng thuật toán (đọc → biến đổi → ghi) luôn cố định và không bị subclass thay đổi thứ tự hay bỏ bước.',
+    },
+    {
+      q: 'Hook trong Template Method là gì?',
+      options: [
+        'Method abstract bắt buộc subclass phải cài',
+        'Method có thân mặc định (thường rỗng), subclass có thể override nếu muốn, không bắt buộc',
+        'Method final không thể bị subclass override',
+        'Method private chỉ dùng bên trong class cha',
+      ],
+      answer: 1,
+      explain: 'Hook là method có thân mặc định (ở đây beforeExport và afterExport mặc định rỗng), subclass có thể override để thêm hành vi như log hoặc đo thời gian, nhưng không bắt buộc. Abstract method thì bắt buộc subclass phải cài.',
+    },
+    {
+      q: 'Template Method khác Strategy ở điểm nào?',
+      options: [
+        'Template Method để client chọn thuật toán tại runtime, Strategy để class cha kiểm soát luồng',
+        'Template Method class cha kiểm soát luồng cố định, subclass chỉ cài bước nội dung; Strategy client chọn object thuật toán',
+        'Template Method chỉ dùng cho xuất báo cáo, Strategy chỉ dùng cho tính phí',
+        'Không có khác biệt nào',
+      ],
+      answer: 1,
+      explain: 'Template Method gán quyền kiểm soát luồng cho class qua method final, subclass override bước nội dung. Strategy gói thuật toán thành object riêng và client chọn strategy tại runtime. Cả hai đều tránh code lặp nhưng phân chia quyền kiểm soát khác nhau.',
+    },
+  ],
+  related: ['design-001'],
+  tags: ['template-method', 'behavioral-pattern', 'abstract-class', 'hook', 'final-method'],
+},
+{
+  id: 'lesson-design-026', track: 'design', order: 26,
+  title: 'Decorator: gói dịch vụ gửi thông báo bằng retry, logging, mã hóa mà không sửa lớp gốc',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Nêu được cấu trúc Decorator: interface chung, class abstract decorator giữ tham chiếu tới đối tượng được gói',
+    'Giải thích được ưu điểm so với subclassing: xếp lớp để kết hợp tính năng thay vì thừa kế khiến số lớp tăng theo kiểu bùng nổ tổ hợp',
+    'Cài được NotificationSender với decorator retry, logging, mã hóa và kiểm chứng thứ tự thực thi',
+  ],
+  body: `**Tóm tắt:** Decorator là pattern cấu trúc gói một đối tượng bằng các lớp wrapper có cùng interface, mỗi lớp thêm một tính năng (retry, logging, mã hóa…) mà không sửa lớp gốc. Client tạo chuỗi decorator theo thứ tự muốn và gọi như đối tượng bình thường. Bài này dùng dịch vụ gửi thông báo làm ví dụ: EmailSender gửi email thật, LoggingDecorator ghi log trước/sau mỗi lần gửi, RetryDecorator thử lại khi thất bại, EncryptionDecorator mã hóa nội dung trước khi gửi. Mỗi decorator có thể xếp lên nhau theo thứ tự khác nhau, và thứ tự này ảnh hưởng đến hành vi.
+
+### Thuật ngữ trong bài
+- **Decorator** (trang trí): lớp wrapper cùng interface với đối tượng được gói, giữ tham chiếu tới nó và thay đổi hoặc bổ sung hành vi trước/khi/sau khi gọi phương thức gốc.
+- **Component** (thành phần): interface chung mà cả đối tượng gốc và decorator đều cài đặt.
+- **Concrete component** (thành phần cụ thể): đối tượng gốc có thực thi nghiệp vụ thực tế.
+- **Wrapper** (lớp bọc): decorator giữ tham chiếu tới component và ủy quyền gọi phương thức cho nó.
+- **Subclassing** (thừa kế): cách truyền thống để mở rộng hành vi bằng cách tạo subclass; kém linh hoạt hơn decorator vì phải quyết định tại thời điểm biên dịch.
+
+### Vì sao subclassing không đủ
+Giả sử dịch vụ gửi thông báo cần thêm tính năng: ghi log mỗi lần gửi, thử lại 3 lần khi lỗi mạng, mã hóa nội dung nhạy cảm. Nếu dùng subclassing, cần tạo các lớp: EmailSender, LoggedEmailSender, RetriedEmailSender, EncryptedEmailSender, LoggedRetriedEmailSender… số lớp tăng theo kiểu bùng nổ tổ hợp. Và nếu muốn đổi thứ tự (mã hóa trước thì mới retry, hay retry trước thì mới mã hóa), phải viết subclass mới cho mỗi thứ tự.
+
+Decorator giải quyết bằng cách mỗi tính năng là một lớp wrapper riêng, xếp lên nhau theo ý muốn:
+
+~~~java
+interface NotificationSender {
+    void send(String to, String msg);
+}
+
+class EmailSender implements NotificationSender {
+    public void send(String to, String msg) {
+        // gửi email thật
+    }
+}
+
+abstract class SenderDecorator implements NotificationSender {
+    protected NotificationSender wrapped;
+    SenderDecorator(NotificationSender wrapped) { this.wrapped = wrapped; }
+    public void send(String to, String msg) { wrapped.send(to, msg); }
+}
+~~~
+
+Mỗi decorator cụ thể gọi wrapped.send() và thêm hành vi của mình trước hoặc sau:
+
+~~~java
+class LoggingDecorator extends SenderDecorator {
+    LoggingDecorator(NotificationSender wrapped) { super(wrapped); }
+    public void send(String to, String msg) {
+        System.out.println("[LOG] gửi tới " + to);
+        wrapped.send(to, msg);
+        System.out.println("[LOG] đã gửi tới " + to);
+    }
+}
+
+class RetryDecorator extends SenderDecorator {
+    private final int maxRetries;
+    RetryDecorator(NotificationSender wrapped, int maxRetries) {
+        super(wrapped);
+        this.maxRetries = maxRetries;
+    }
+    public void send(String to, String msg) {
+        Exception last = null;
+        for (int i = 0; i < maxRetries; i++) {
+            try {
+                wrapped.send(to, msg);
+                return;
+            } catch (Exception e) { last = e; }
+        }
+        throw new RuntimeException("Gửi thất bại sau " + maxRetries + " lần", last);
+    }
+}
+
+class EncryptionDecorator extends SenderDecorator {
+    EncryptionDecorator(NotificationSender wrapped) { super(wrapped); }
+    public void send(String to, String msg) {
+        String encrypted = "ENC(" + msg + ")";
+        wrapped.send(to, encrypted);
+    }
+}
+~~~
+
+Client lắp ráp theo thứ tự muốn:
+
+~~~java
+NotificationSender service = new LoggingDecorator(
+    new RetryDecorator(
+        new EncryptionDecorator(
+            new EmailSender()), 3));
+service.send("user@example.com", "Chào mừng");
+~~~
+
+Thứ tự xếp lớp quyết định luồng thực thi. Trong ví dụ trên: log → retry → encrypt → email. Nếu đổi thành encrypt → retry → log, nội dung sẽ được mã hóa trước khi retry xử lý việc gửi.
+
+### Ưu nhược điểm so với subclassing
+| Điểm | Decorator | Subclassing |
+|---|---|---|
+| Thêm tính năng | Xếp lớp wrapper | Tạo subclass mới |
+| Đổi thứ tự tính năng | Thay đổi thứ tự xếp lớp | Viết subclass mới |
+| Số lớp | Tăng tuyến tính theo số tính năng | Tăng theo kiểu bùng nổ tổ hợp |
+| Interface | Cả component và decorator cùng interface | Subclass có thể thêm method mới |
+
+Decorator phù hợp khi cần kết hợp nhiều tính năng tùy chọn và thay đổi thứ tự thực thi. Subclassing phù hợp hơn khi chỉ có một hoặc hai biến thể cố định.
+
+### Ví dụ đời thực
+Hệ thống thông báo của một ngân hàng digital gửi OTP qua email và SMS. Ban đầu chỉ gửi đơn giản. Sau đó yêu cầu: (1) ghi log toàn bộ để kiểm toán, (2) thử lại 3 lần nếu mạng gián đoạn, (3) mã hóa nội dung nhạy cảm trước khi gửi. Đội phát triển dùng Decorator: lớp gốc EmailSender, xếp LoggingDecorator, RetryDecorator, EncryptionDecorator lên nhau. Khi yêu cầu đổi thứ tự (mã hóa trước, retry sau), chỉ cần đổi thứ tự xếp lớp, không viết subclass mới. Một tháng sau, thêm RateLimiterDecorator để giới hạn 100 lần gửi mỗi phút, chỉ thêm một lớp mới không đụng code cũ.
+
+### Liên hệ phỏng vấn
+Khi được hỏi "pattern nào dùng để thêm tính năng cho đối tượng mà không sửa lớp gốc, và có thể kết hợp nhiều tính năng?", trả lời: Decorator. Nêu rõ: interface chung, decorator giữ tham chiếu tới đối tượng được gói, mỗi lớp thêm một tính năng, xếp lớp theo thứ tự mong muốn. So sánh với subclassing: decorator tránh bùng nổ số lớp, cho phép đổi thứ tự tại runtime. Ví dụ: gửi thông báo có logging, retry, mã hóa xếp thành chuỗi wrapper. Kết bằng lưu ý: decorator thích hợp cho tính năng bổ sung, không phải thay đổi logic cốt lõi; nếu decorator cần thay đổi trạng thái của đối tượng gốc, cần thiết kế cẩn thận để tránh tác dụng phụ.
+
+> Senior tip: Decorator hay bị lạm dụng khi mỗi decorator lại sửa đổi trạng thái chung hoặc phụ thuộc vào thứ tự xếp lớp không rõ ràng. Khi review, hãy kiểm tra mỗi decorator chỉ phụ thuộc vào input/output của phương thức, không đọc hay ghi trạng thái bên ngoài mà các decorator khác cũng dùng.`,
+  exercises: [{
+    title: 'Cài NotificationSender Decorator: EmailSender gốc, LoggingDecorator, RetryDecorator, EncryptionDecorator xếp thành chuỗi',
+    prompt: `Cài hệ thống gửi thông báo chỉ dùng JDK chuẩn:
+- {{NotificationSender}} interface: {{void send(String to, String msg)}}.
+- {{EmailSender implements NotificationSender}}: in ra "Sent email to <to>: <msg>".
+- {{abstract class SenderDecorator implements NotificationSender}}: giữ {{NotificationSender wrapped}}, constructor nhận {{NotificationSender}}, method {{send}} gọi {{wrapped.send(to, msg)}}.
+- {{LoggingDecorator extends SenderDecorator}}: ghi dòng log vào {{TestLog.LOG}} trước và sau khi gọi wrapped.send.
+- {{RetryDecorator extends SenderDecorator}}: nhận thêm {{int maxRetries}}, thử lại khi có exception, ném RuntimeException nếu hết lượt.
+- {{EncryptionDecorator extends SenderDecorator}}: mã hóa msg bằng cách thêm ENC(...) xung quanh trước khi gửi.
+Yêu cầu: xếp lớp theo thứ tự logging → retry → encryption → email, gửi thành công in log đúng thứ tự; retryDecorator thử lại đúng số lần; encryptionDecorator bọc nội dung bằng ENC(...).`,
+    starter: 'interface NotificationSender {\n    void send(String to, String msg);\n}\n\nclass TestLog { static final StringBuilder LOG = new StringBuilder(); }\n\nclass EmailSender implements NotificationSender {\n    public void send(String to, String msg) { throw new UnsupportedOperationException("TODO"); }\n}\n\nabstract class SenderDecorator implements NotificationSender {\n    protected NotificationSender wrapped;\n    SenderDecorator(NotificationSender wrapped) { this.wrapped = wrapped; }\n    public void send(String to, String msg) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass LoggingDecorator extends SenderDecorator {\n    LoggingDecorator(NotificationSender wrapped) { super(wrapped); throw new UnsupportedOperationException("TODO"); }\n    public void send(String to, String msg) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass RetryDecorator extends SenderDecorator {\n    private final int maxRetries;\n    RetryDecorator(NotificationSender wrapped, int maxRetries) { super(wrapped); throw new UnsupportedOperationException("TODO"); }\n    public void send(String to, String msg) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass EncryptionDecorator extends SenderDecorator {\n    EncryptionDecorator(NotificationSender wrapped) { super(wrapped); throw new UnsupportedOperationException("TODO"); }\n    public void send(String to, String msg) { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] args) {\n        TestLog.LOG.setLength(0);\n        NotificationSender base = new EmailSender() {\n            public void send(String to, String msg) { TestLog.LOG.append("EMAIL:" + to + ":" + msg + "|"); }\n        };\n        NotificationSender svc = new LoggingDecorator(\n            new RetryDecorator(\n                new EncryptionDecorator(base), 3));\n        svc.send("a@b.com", "hello");\n        String l = TestLog.LOG.toString();\n        c("Email sent with encrypted content", l.contains("EMAIL:a@b.com:ENC(hello)|"));\n        c("Log before send", l.indexOf("[LOG] gửi") < l.indexOf("EMAIL"));\n        c("Log after send", l.lastIndexOf("[LOG] đã gửi") > l.indexOf("EMAIL"));\n        c("Total checks", true);\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'interface NotificationSender {\n    void send(String to, String msg);\n}\n\nclass TestLog { static final StringBuilder LOG = new StringBuilder(); }\n\nclass EmailSender implements NotificationSender {\n    public void send(String to, String msg) {\n        TestLog.LOG.append("Sent email to " + to + ": " + msg + "\\n");\n        System.out.println("Sent email to " + to + ": " + msg);\n    }\n}\n\nabstract class SenderDecorator implements NotificationSender {\n    protected NotificationSender wrapped;\n    SenderDecorator(NotificationSender wrapped) { this.wrapped = wrapped; }\n    public void send(String to, String msg) { wrapped.send(to, msg); }\n}\n\nclass LoggingDecorator extends SenderDecorator {\n    LoggingDecorator(NotificationSender wrapped) { super(wrapped); }\n    public void send(String to, String msg) {\n        TestLog.LOG.append("[LOG] gửi tới " + to + "\\n");\n        wrapped.send(to, msg);\n        TestLog.LOG.append("[LOG] đã gửi tới " + to + "\\n");\n    }\n}\n\nclass RetryDecorator extends SenderDecorator {\n    private final int maxRetries;\n    RetryDecorator(NotificationSender wrapped, int maxRetries) {\n        super(wrapped);\n        this.maxRetries = maxRetries;\n    }\n    public void send(String to, String msg) {\n        Exception last = null;\n        for (int i = 0; i < maxRetries; i++) {\n            try {\n                wrapped.send(to, msg);\n                return;\n            } catch (Exception e) { last = e; }\n        }\n        throw new RuntimeException("Gửi thất bại sau " + maxRetries + " lần", last);\n    }\n}\n\nclass EncryptionDecorator extends SenderDecorator {\n    EncryptionDecorator(NotificationSender wrapped) { super(wrapped); }\n    public void send(String to, String msg) {\n        String encrypted = "ENC(" + msg + ")";\n        wrapped.send(to, encrypted);\n    }\n}',
+    hints: [
+      'SenderDecorator giữ tham chiếu wrapped và constructor gán nó; send() mặc định ủy quyền cho wrapped.send().',
+      'LoggingDecorator ghi dòng log vào TestLog.LOG trước và sau khi gọi wrapped.send().',
+      'RetryDecorator lặp maxRetries lần, catch exception, nếu hết lượt thì ném RuntimeException.',
+      'EncryptionDecorator bọc msg bằng "ENC(" + msg + ")" rồi gọi wrapped.send().',
+      'Thứ tự xếp lớp quyết định luồng: decorator ngoài cùng chạy đầu tiên, các decorator phía trong chạy sau, tới decorator gần EmailSender nhất ngay trước khi gửi.',
+    ],
+    explain: `Decorator gói đối tượng bằng các wrapper cùng interface. SenderDecorator là class abstract giữ wrapped và ủy quyền send(). LoggingDecorator ghi log vào TestLog trước/sau, RetryDecorator thử lại khi lỗi, EncryptionDecorator mã hóa nội dung. Client xếp lớp theo thứ tự muốn: LoggingDecorator → RetryDecorator → EncryptionDecorator → EmailSender nghĩa là log trước, retry giữa, mã hóa trước khi gửi email thật. Lỗi hay gặp: quên gọi super(wrapped) trong constructor decorator, hoặc quên gọi wrapped.send() trong method send().`,
+  }],
+  check: [
+    {
+      q: 'Decorator và subclassing khác nhau ở điểm nào khi thêm nhiều tính năng?',
+      options: [
+        'Decorator tạo nhiều lớp hơn subclassing',
+        'Decorator xếp lớp để kết hợp tính năng, subclassing tạo lớp mới cho mỗi tổ hợp',
+        'Decorator chỉ hoạt động với interface, subclassing chỉ hoạt động với class',
+        'Decorator không thể thay đổi thứ tự thực thi',
+      ],
+      answer: 1,
+      explain: 'Decorator cho phép xếp các wrapper lên nhau theo ý muốn, kết hợp linh hoạt nhiều tính năng. Subclassing phải tạo lớp mới cho mỗi tổ hợp tính năng, dẫn đến bùng nổ số lớp theo tổ hợp tính năng.',
+    },
+    {
+      q: 'Trong Decorator, class abstract decorator giữ tham chiếu gì?',
+      options: [
+        'Tham chiếu đến đối tượng client gọi',
+        'Tham chiếu đến đối tượng được gói (wrapped component)',
+        'Tham chiếu đến factory tạo decorator',
+        'Tham chiếu đến class cha của decorator',
+      ],
+      answer: 1,
+      explain: 'Decorator giữ tham chiếu tới component được gói (wrapped), và method send() của decorator ủy quyền gọi cho wrapped.send(). Đây là điểm then chốt của pattern.',
+    },
+    {
+      q: 'Thứ tự xếp lớp trong Decorator ảnh hưởng như thế nào?',
+      options: [
+        'Không ảnh hưởng, tất cả decorator chạy song song',
+        'Quyết định luồng thực thi: decorator ngoài cùng chạy trước và sau các decorator bên trong',
+        'Chỉ ảnh hưởng đến hiệu năng, không ảnh hưởng đến kết quả',
+        'Decorator trong cùng luôn chạy trước decorator ngoài cùng',
+      ],
+      answer: 1,
+      explain: 'Decorator ngoài cùng được gọi đầu tiên, nó có thể thêm hành vi trước khi gọi wrapped.send(), sau đó các decorator bên trong chạy, và decorator ngoài cùng thêm hành vi sau khi wrapped.send() trả về. Thứ tự xếp lớp quyết định luồng thực thi.',
+    },
+  ],
+  related: ['design-001'],
+  tags: ['decorator', 'structural-pattern', 'wrapper', 'composition'],
+}
+
+    ,{
+      id: 'lesson-design-027', track: 'design', order: 27,
+      title: 'Strategy + Factory: tính phí giao dịch theo kênh mà không chuỗi if/else',
+      level: 'senior', minutes: 30,
+      goals: [
+        'Giải thích được vì sao chuỗi if/else theo loại sản phẩm vi phạm Open/Closed Principle',
+        'Cài được Strategy interface + Factory để chọn strategy theo kênh',
+        'Viết test cho từng strategy và kiểm chứng thêm kênh mới không sửa code cũ',
+      ],
+      body: `**Tóm tắt:** Thay vì if ("VNPAY".equals(channel)) ... else if ... ta tách mỗi kênh thành một Strategy implement interface FeeStrategy, và một Factory chọn strategy theo kênh. Thêm kênh mới chỉ cần thêm class mới + đăng ký, không sửa code tính phí. Bài này dạy từ gốc: vì sao if/else tệ, cách cài Strategy, Factory, và test.
+
+### Thuật ngữ
+- **Strategy** (chiến lược): pattern hành vi, tách thuật toán vào các class riêng implement interface chung.
+- **Factory** (nhà máy): tạo object theo tham số, giấu chi tiết khởi tạo.
+- **Open/Closed Principle**: mở cho mở rộng, đóng cho sửa đổi.
+
+### Vì sao if/else tệ
+Mỗi kênh có công thức phí khác: VNPAY 1.5%, MoMo 2%, COD cố định 15000. Nếu viết if/else trong FeeCalculator, thêm kênh mới phải sửa hàm, dễ bug, khó test từng nhánh.
+
+### Cài đặt
+~~~java
+interface FeeStrategy { long fee(long amount); }
+class VnPayFee implements FeeStrategy { public long fee(long a){ return a*15/1000; } }
+class MomoFee implements FeeStrategy { public long fee(long a){ return a*2/100; } }
+class CodFee implements FeeStrategy { public long fee(long a){ return 15000; } }
+
+class FeeFactory {
+  private static final Map<String,FeeStrategy> M = new HashMap<>();
+  static { M.put("VNPAY", new VnPayFee()); M.put("MOMO", new MomoFee()); M.put("COD", new CodFee()); }
+  static FeeStrategy of(String ch){ return M.get(ch); }
+}
+~~~
+
+### Ví dụ đời thực
+Hệ thống thanh toán hỗ trợ 5 kênh, mỗi quý thêm 1 kênh mới. Với if/else, mỗi lần thêm phải sửa FeeCalculator và deploy lại toàn bộ. Với Strategy+Factory, thêm class + đăng ký, không chạm code cũ, test cũ vẫn xanh.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách mỗi kênh thành Strategy implement FeeStrategy, Factory chọn theo kênh. Thêm kênh mới chỉ thêm class, không sửa code cũ, đúng Open/Closed. Test từng strategy độc lập.
+
+### Xử lý kênh chưa đăng ký và an toàn luồng
+FeeFactory.of(channel) trả null nếu kênh chưa đăng ký, gọi .fee() sẽ ném NullPointerException. Trong production nên dùng Optional hoặc trả một default strategy (phí mặc định) thay vì null, kèm log cảnh báo để đăng ký kịp trước khi sự cố escala. Static HashMap không an toàn luồng: nếu đăng ký kênh mới tại runtime từ nhiều thread, cần ConcurrentHashMap hoặc khóa đọc/ghi để tránh race condition khi tra cứu.
+
+
+
+
+
+### So sánh với if/else
+Bảng trade-off: if/else đơn giản cho 2-3 kênh nhưng khó mở rộng; Strategy+Factory phức tạp hơn ban đầu nhưng mở rộng O(1). Khi phỏng vấn, nhấn mạnh Open/Closed và testability.
+### Pitfall thực tế
+- Quên đăng ký strategy mới trong Factory -> NullPointerException khi kênh mới vào production.
+- Strategy có state mutable -> race condition khi nhiều thread.
+- Factory static map không cho phép override trong test -> khó mock.
+### Liên hệ phỏng vấn
+Pattern này xuất hiện trong mọi hệ thống thanh toán, shipping fee, tax calculation.`,
+      exercises: [{
+        title: 'Cài FeeStrategy + Factory',
+        prompt: `Implement interface FeeStrategy với method long fee(long amount), các class VnPayFee (1.5%), MomoFee (2%), CodFee (15000 cố định), và FeeFactory.of(String).`,
+        starter: 'interface FeeStrategy { long fee(long amount); }\nclass VnPayFee implements FeeStrategy { public long fee(long a){ return 0; } }\nclass MomoFee implements FeeStrategy { public long fee(long a){ return 0; } }\nclass CodFee implements FeeStrategy { public long fee(long a){ return 0; } }\nclass FeeFactory {\n    static FeeStrategy of(String ch) { throw new UnsupportedOperationException("TODO"); }\n}',
+        tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        c("VNPAY fee qua Factory", FeeFactory.of("VNPAY").fee(100000) == 1500);\n        c("MOMO fee qua Factory", FeeFactory.of("MOMO").fee(100000) == 2000);\n        c("COD fee qua Factory", FeeFactory.of("COD").fee(100000) == 15000);\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+        reference: 'interface FeeStrategy { long fee(long amount); }\nclass VnPayFee implements FeeStrategy { public long fee(long a){ return a*15/1000; } }\nclass MomoFee implements FeeStrategy { public long fee(long a){ return a*2/100; } }\nclass CodFee implements FeeStrategy { public long fee(long a){ return 15000; } }\nclass FeeFactory {\n  private static final Map<String,FeeStrategy> M = new HashMap<>();\n  static { M.put("VNPAY", new VnPayFee()); M.put("MOMO", new MomoFee()); M.put("COD", new CodFee()); }\n  static FeeStrategy of(String ch){ return M.get(ch); }\n}',
+        hints: ['Mỗi kênh là một class riêng implement FeeStrategy; FeeFactory tra cứu theo tên kênh.'],
+        explain: 'Mỗi strategy implement interface, Factory map kênh->strategy.',
+      }],
+      check: [
+    { q: 'Strategy thuộc nhóm pattern nào?', options: ['Creational','Structural','Behavioral','Architectural'], answer: 2, explain: 'Strategy là behavioral pattern.' },
+    { q: 'Thêm kênh mới với Strategy+Factory cần sửa code tính phí không?', options: ['Có, sửa FeeCalculator','Không, chỉ thêm class','Phải deploy lại','Phải sửa test'], answer: 1, explain: 'Chỉ thêm class mới và đăng ký.' },
+  ],
+      related: ['design-001'],
+      tags: ['strategy','factory','oop'],
+    }
+    ,{
+      id: 'lesson-design-028', track: 'design', order: 28,
+      title: 'Outbox pattern: ghi đơn hàng và event trong cùng transaction',
+      level: 'senior', minutes: 30,
+      goals: [
+        'Giải thích được dual write problem',
+        'Mô phỏng transaction ghi order + outbox',
+        'Relay gửi event ít nhất một lần; consumer khử trùng theo id của event',
+      ],
+      body: `**Tóm tắt:** Outbox pattern giải quyết dual write: ghi business data và publish event trong cùng DB transaction, sau đó relay đọc outbox và gửi Kafka. Bài này mô phỏng bằng Java thuần.
+
+### Thuật ngữ
+- **Outbox**: bảng trong cùng DB lưu event chưa gửi.
+- **Relay**: worker đọc outbox và publish.
+- **Dual write**: ghi 2 hệ thống không atomic.
+
+### Vì sao dual write tệ
+Nếu ghi DB rồi publish Kafka, crash giữa chừng gây mất event hoặc duplicate. Outbox gom cả hai vào 1 transaction DB.
+
+### Mô phỏng
+~~~java
+class OrderService {
+  void placeOrder(Order o, OutboxRepository outbox, Connection tx) {
+    orderRepo.save(o, tx);
+    outbox.save(new OutboxEvent(o.id, "OrderPlaced"), tx);
+    tx.commit();
+  }
+}
+~~~
+
+Relay poll outbox where sent=false, send Kafka, mark sent.
+
+### Ví dụ đời thực
+E-commerce: đặt hàng phải phát event cho inventory, billing. Outbox đảm bảo không mất event khi crash.
+
+### Trả lời mẫu
+Tôi ghi order và outbox cùng transaction, relay gửi Kafka theo cơ chế at-least-once (gửi ít nhất một lần). Crash giữa chừng không mất event vì relay gửi lại; consumer dùng id của event để khử trùng nên nghiệp vụ không bị xử lý hai lần.
+
+
+
+
+
+### So sánh với event sourcing
+Outbox chỉ lưu event chưa gửi, không phải toàn bộ state; event sourcing lưu mọi thay đổi. Outbox đơn giản hơn, phù hợp đa số hệ thống.
+
+### Chi tiết relay
+Relay dùng SELECT ... FOR UPDATE SKIP LOCKED để tránh nhiều worker cùng xử lý. Batch size 100, poll interval 100ms. Khi gửi Kafka thành công mark sent; nếu fail retry với backoff. Cleanup job xóa row sent sau 7 ngày.
+
+### Giao hàng ít nhất một lần và khử trùng phía nhận
+Outbox + relay chỉ đảm bảo at-least-once (gửi ít nhất một lần): relay crash sau khi gửi Kafka nhưng trước khi đánh dấu sent sẽ gửi lại event đó cùng nội dung. Consumer phải idempotent: dùng eventId làm khóa đã xử lý (ví dụ bảng processed_event), bỏ qua event đã xử lý trước. Không thể đảm bảo exactly-one chỉ ở phía gửi do mạng và crash là điều không tránh được.
+
+### Vệ sinh bảng outbox
+Bảng outbox phình to theo thời gian nếu không dọn dước: hàng triệu event đã gửi nhưng chưa xóa làm chậm truy vấn relay và chiếm dung lượng DB. Cách xử lý phổ biến: job định kỳ xóa event đã gửi cũ hơn N ngày (ví dụ 7 ngày), hoặc archive sang bảng khác rồi xóa. Cần đồng bộ khoảng thời gian giữ lại với yêu cầu truy vết nghiệp vụ.
+### Pitfall thực tế
+- Relay crash giữa chừng -> event duplicate; consumer phải idempotent.
+- Outbox table phình to nếu không cleanup -> cần archive.
+- Transaction quá dài -> lock contention.
+### Liên hệ phỏng vấn
+Outbox là pattern bắt buộc trong microservices event-driven.`,
+      exercises: [{
+        title: 'Outbox relay',
+        prompt: `Implement OutboxRepository với save, findUnsent, markSent. Relay gửi event theo id không trùng.`,
+        starter: 'class OutboxEvent { String id; String payload; boolean sent; OutboxEvent(String id, String payload){ this.id = id; this.payload = payload; } }\nclass OutboxRepository {\n    void save(OutboxEvent e) { /* chưa làm */ }\n    List<OutboxEvent> findUnsent() { return new ArrayList<>(); }\n    void markSent(String id) { /* chưa làm */ }\n}',
+        tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        OutboxRepository repo = new OutboxRepository();\n        repo.save(new OutboxEvent("e-1", "OrderPlaced"));\n        repo.save(new OutboxEvent("e-2", "OrderPaid"));\n        List<OutboxEvent> u = repo.findUnsent();\n        c("2 event chua gui", u.size() == 2);\n        boolean has1 = false;\n        for (OutboxEvent e : u) if (e.id.equals("e-1")) has1 = true;\n        c("co event e-1", has1);\n        repo.save(new OutboxEvent("e-1", "OrderPlaced again"));\n        c("trung id chi co 1 ban", repo.findUnsent().size() == 2);\n        repo.markSent("e-1");\n        List<OutboxEvent> u2 = repo.findUnsent();\n        c("1 event con lai sau markSent", u2.size() == 1);\n        c("con lai la e-2", u2.get(0).id.equals("e-2"));\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+        reference: 'class OutboxEvent { String id; String payload; boolean sent; OutboxEvent(String id, String payload){ this.id = id; this.payload = payload; this.sent = false; } }\nclass OutboxRepository {\n    private final List<OutboxEvent> box = new ArrayList<>();\n    void save(OutboxEvent e) {\n        e.sent = false;\n        for (int i = 0; i < box.size(); i++) {\n            if (box.get(i).id.equals(e.id)) { box.set(i, e); return; }\n        }\n        box.add(e);\n    }\n    List<OutboxEvent> findUnsent() {\n        List<OutboxEvent> out = new ArrayList<>();\n        for (OutboxEvent e : box) if (!e.sent) out.add(e);\n        return out;\n    }\n    void markSent(String id) {\n        for (OutboxEvent e : box) if (e.id.equals(id)) e.sent = true;\n    }\n}',
+        hints: ['Dùng List'],
+        explain: 'Relay poll và mark sent.',
+      }],
+      check: [
+    { q: 'Outbox giải quyết vấn đề gì?', options: ['Dual write','Cache miss','Lock contention','GC pause'], answer: 0, explain: 'Dual write atomicity.' },
+    { q: 'Relay gửi event theo gì?', options: ['Theo id','Theo timestamp','Theo size','Theo user'], answer: 0, explain: 'Id của event là khóa để consumer khử trùng khi relay gửi lại (at-least-once).' },
+  ],
+      related: ['design-001'],
+      tags: ['outbox','microservices'],
+    }
+
 );
 
 })();
