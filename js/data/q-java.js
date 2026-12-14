@@ -9,7 +9,7 @@
 
 ### Cái gì - vì sao cần - cơ chế bên trong
 - **{{equals()}} là gì?** Phương thức trong {{java.lang.Object}} dùng để so sánh "nghiệp vụ" hai object có bằng nhau không. Mặc định (trong {{Object}}) nó so sánh địa chỉ tham chiếu (giống {{==}}), nên class tự định nghĩa "bằng nhau theo ý nghĩa" (ví dụ hai {{User}} cùng id) phải override.
-- **{{hashCode()}} là gì?** Trả về một số {{int}}. {{HashMap}} dùng số này để tính chỉ số bucket (ngăn): thường {{index = (n - 1) & hash}} với {{n}} là số bucket. Object nào hash về cùng index thì nằm cùng bucket; trong bucket, {{HashMap}} mới gọi {{equals()}} để phân biệt.
+- **{{hashCode()}} là gì?** Trả về một số {{int}}. {{HashMap}} dùng số này để tính chỉ số bucket (ngăn): trước tiên nó "trải" (spread) hash bằng {{h ^ (h >>> 16)}} để các bit cao cũng ảnh hưởng việc chọn bucket, rồi lấy {{index = (n - 1) & spreadHash}} với {{n}} là số bucket (lũy thừa của 2). Object nào hash về cùng index thì nằm cùng bucket; trong bucket, {{HashMap}} mới gọi {{equals()}} để phân biệt.
 - **Vì sao phải đi đôi?** {{HashMap.get(key)}} làm 2 bước: (1) dùng {{hashCode}} của key để nhảy thẳng tới bucket - rất nhanh, O(1) trung bình; (2) trong bucket có thể có nhiều phần tử va chạm, nên duyệt và gọi {{equals}} để tìm đúng key. Nếu bạn override {{equals}} nhưng quên {{hashCode}}, hai key "bằng nhau" theo {{equals}} có thể trả về hash khác → rơi vào 2 bucket khác → bước (1) tìm sai chỗ → {{get}}/{{contains}} trả {{null}}/{{false}} dù phần tử thực sự có trong map.
 
 ### Contract chi tiết (cần nhớ khi override)
@@ -40,7 +40,12 @@ class UserKey {
 // GOOD: dùng record (Java 16+) - tự sinh cả hai, immutable
 record UserKey(String id) {}
 // GOOD: tự viết, dùng cùng field với equals
-@Override public int hashCode() { return Objects.hash(id); }
+class UserKeyManual {
+    final String id;
+    UserKeyManual(String id) { this.id = id; }
+    // equals như trên, và thêm:
+    @Override public int hashCode() { return Objects.hash(id); }
+}
 ~~~
 
 ### Pitfall production
@@ -95,10 +100,10 @@ System.out.println(a == c);          // true
 
 ~~~seq
 title: Chuỗi "hello" — pool vs heap
-actors: JVM | String pool | Heap
-JVM -> String pool: literal "hello" → resolve khi load class
-String pool -> Heap: new String("hello") tạo object mới
-JVM -> String pool: intern() → trả về instance trong pool
+actors: Code | String pool | Heap
+Code -> String pool: literal "hello" vào pool khi load class
+Code -> Heap: new String("hello") tạo object mới ngoài pool
+String pool -> Code: intern() trả instance chuẩn trong pool
 ~~~
 ### Pitfall production
 - Cộng chuỗi trong vòng lặp bằng {{+}} tạo hàng nghìn object trung gian; dùng {{StringBuilder}} cho vòng lặp, {{String.join}} cho tập hợp.
@@ -238,7 +243,7 @@ public class NotFoundException extends BusinessException {
 ### Bên trong: chi phí của exception
 Tạo exception tốn kém chủ yếu ở bước **{{fillInStackTrace()}}** — JVM duyệt toàn bộ stack (thường 100–200 frame trong ứng dụng Spring) để ghi lại vết. Ném và bắt thì rẻ hơn nhiều. Vì vậy:
 - Dùng exception cho luồng **bất thường**, không dùng làm điều khiển luồng chính (ví dụ ném {{NotFoundException}} cho mỗi lần cache miss trong vòng lặp nóng).
-- Với lỗi nghiệp vụ xảy ra với tần suất rất cao và không cần stack trace, có thể dùng constructor {{RuntimeException(msg, cause, enableSuppression, writableStackTrace=false)}} — nhưng chỉ khi đã đo và thật sự cần.
+- Với lỗi nghiệp vụ xảy ra với tần suất rất cao và không cần stack trace, lớp con có thể gọi constructor **protected** bốn tham số của {{RuntimeException}} (message, cause, enableSuppression, writableStackTrace=false) từ constructor của chính nó — nhưng chỉ khi đã đo và thật sự cần.
 - Spring {{@Transactional}} mặc định **rollback với unchecked**, **không rollback với checked** — một lý do thực tế để lỗi nghiệp vụ là unchecked, hoặc khai báo {{rollbackFor}} rõ ràng.
 
 ### Ví dụ đời thực
@@ -274,7 +279,7 @@ Một service đặt lịch trả về lỗi 500 "Internal Server Error" cho m�
 
 ### finally
 - Chạy khi try thoát bình thường, khi có exception, khi {{return}}, {{break}}, {{continue}}.
-- **Không chạy** khi JVM chết: {{System.exit}}, {{Runtime.halt}}, crash native, kill -9.
+- **Không chạy** khi JVM chết: {{System.exit()}}, {{Runtime.getRuntime().halt()}}, crash native, kill -9.
 - {{return}} trong {{finally}} **che** exception/return trước đó — cực kỳ nguy hiểm, tránh tuyệt đối.
 
 ### finalize
@@ -367,7 +372,7 @@ title: PECS: Producer Extends, Consumer Super
 actors: List<Integer> | List<Number> | List<? extends Number> | List<? super Integer>
 List<Integer> -> List<? extends Number>: producer — chỉ đọc Number được
 List<Integer> -> List<? super Integer>: consumer — ghi Integer được
-List<? super Integer> -> List<Integer>: không — invariant, sai
+List<Integer> -> List<Number>: không được — generic invariant
 ~~~
 ### PECS áp dụng
 - {{Collections.copy(List<? super T> dest, List<? extends T> src)}} là ví dụ kinh điển.
@@ -434,7 +439,7 @@ public final class Period {
 - **Constructor**: bắt buộc nếu tham số mutable và bạn muốn giữ bất biến. Nếu không, caller giữ reference và sửa sau khi object tạo xong.
 - **Getter**: nếu field vẫn mutable (ví dụ {{Date}}), phải trả {{new Date(value.getTime())}}; nếu đã dùng {{List.copyOf}}/{{Collections.unmodifiableList}} thì không cần copy thêm.
 - {{Collections.unmodifiableList}} chỉ là **view**: nếu list gốc bị sửa, view vẫn thay đổi. {{List.copyOf}} tạo bản sao thật và bất biến, an toàn hơn cho giá trị.
-- Mảng luôn phải copy vì {{clone()}} của mảng trả bản mới nhưng getter trả thẳng mảng là hở.
+- Mảng luôn phải copy ở cả constructor lẫn getter (ví dụ bằng {{clone()}} hoặc {{Arrays.copyOf(...)}} tuỳ kiểu phần tử) vì mảng là mutable: trả thẳng mảng nội bộ là để hở, caller sửa được.
 
 ### Vì sao đáng làm
 - Thread-safe không cần lock; dùng làm key trong map an toàn; dễ cache và chia sẻ.
@@ -478,12 +483,12 @@ Một service cấu hình phí giữ object {{FeeSchedule}} trong cache dùng ch
   topic: 'core',
   level: 'senior',
   q: 'Phân biệt static nested class và inner class. Vì sao inner class dễ gây memory leak?',
-  a: `**Tóm tắt:** static nested class **không** giữ reference tới instance outer; inner (non-static) giữ ngầm {{this$0}} nên object inner sống thì outer cũng sống. Vì vậy mặc định hãy dùng static nested, chỉ dùng inner khi thật sự cần truy cập trạng thái outer.
+  a: `**Tóm tắt:** static nested class **không** giữ reference tới instance outer; inner (non-static) giữ ngầm {{this$0}} khi dùng tới outer nên object inner sống thì outer cũng sống (javac từ JDK 18 bỏ field này khi inner không dùng outer). Vì vậy mặc định hãy dùng static nested, chỉ dùng inner khi thật sự cần truy cập trạng thái outer.
 
 ### Khác biệt cơ bản
 - **Static nested**: khai báo {{static class Foo}} trong outer. Không cần instance outer, không có {{this$0}}, dùng như class top-level (chỉ khác phạm vi tên).
-- **Inner (non-static)**: mỗi instance gắn với một instance outer; compiler sinh field {{final Outer this$0}} và constructor nhận outer. Có thể gọi trực tiếp field/method của outer.
-- **Local class**: khai báo trong method, cũng giữ reference tới outer và capture biến local effectively final.
+- **Inner (non-static)**: mỗi instance gắn với một instance outer; constructor luôn nhận outer làm tham số đầu tiên, còn field {{final Outer this$0}} chỉ được sinh **khi inner dùng tới trạng thái của outer** (javac từ JDK 18, với đích biên dịch JDK 18+, bỏ field này nếu inner không dùng outer — trừ một số trường hợp tương thích serialization; các bản trước luôn sinh). Có thể gọi trực tiếp field/method của outer.
+- **Local class**: khai báo trong method; local class trong instance method cũng giữ reference tới outer và capture biến local effectively final.
 - **Anonymous class**: như local, giữ outer và biến capture; thường thấy trong listener/callback.
 
 ~~~java
@@ -557,7 +562,7 @@ Một service xuất báo cáo tạo một anonymous {{TimerTask}} để dọn f
 ### serialVersionUID
 - Nếu không khai báo, JVM tự tính từ signature class (field, method, modifier); chỉ cần thêm một field là giá trị đổi và dữ liệu cũ không đọc được.
 - Khai báo tường minh {{private static final long serialVersionUID = 1L;}} để kiểm soát tương thích.
-- Đổi version khi thay đổi **không tương thích** (xoá field, đổi type); thêm field mới thường tương thích và field mới nhận giá trị mặc định.
+- Đổi version khi thay đổi **không tương thích** (ví dụ đổi type của field); thêm/loại field thường vẫn tương thích — field mới khi đọc dữ liệu cũ nhận giá trị mặc định, field bị loại trong dữ liệu cũ bị bỏ qua.
 - Serialization mặc định ghi **toàn bộ object graph** theo tên class; đổi package/class name cũng làm hỏng.
 
 ### Cách hoạt động
@@ -2311,7 +2316,7 @@ BigDecimal good = BigDecimal.valueOf(0.1); // dùng Double.toString -> "0.1"
 
 ### RoundingMode
 - Cần thiết khi chia hoặc chuyển đổi scale: {{divide(divisor, scale, RoundingMode.HALF_UP)}}.
-- các mode phổ biến: {{HALF_UP}} (toán học), {{HALF_EVEN}} (banker's rounding, chuẩn IEEE 754R), {{DOWN}}/{{UP}}/{{CEILING}}/{{FLOOR}}.
+- các mode phổ biến: {{HALF_UP}} (toán học), {{HALF_EVEN}} (banker's rounding — làm tròn về số chẵn gần nhất, như quy ước IEEE 754), {{DOWN}}/{{UP}}/{{CEILING}}/{{FLOOR}}.
 - Không đặt scale cho {{divide}} sẽ ném {{ArithmeticException}} nếu không chia hết (non-terminating decimal).
 
 ### equals vs compareTo
@@ -2325,7 +2330,7 @@ new BigDecimal("1.0").compareTo(new BigDecimal("1.00")); // 0 (giá trị bằng
 
 ### Pitfall production
 - Quên {{divide}} kèm scale + rounding ⇒ exception lúc runtime khi chia 10/3.
-- Dùng {{double}} trung gian trong công thức ({{bd.add(BigDecimal.valueOf(0.1))}}) rồi convert về {{BigDecimal}} — sai số vẫn lạ.
+- Dùng {{double}} trung gian trong công thức (ví dụ tính ra {{0.1 + 0.2}} rồi mới chuyển sang {{BigDecimal}}) — sai số nhị phân đã lẫn vào từ trước khi convert.
 - Lưu DB: cột {{NUMERIC(19,4)}} hoặc {{DECIMAL}}; đừng dùng {{FLOAT}}/{{DOUBLE}}. Hibernate mapping {{@Column(precision = 19, scale = 4)}}.
 - Tiền tệ đa ngoại tệ: luôn kèm {{Currency}} (ISO 4217), không cộng/trừ tiền tệ khác nhau.
 
@@ -2360,7 +2365,7 @@ Một ví điện tử chia hoàn tiền 100.000đ cho 3 người bằng {{doubl
 | Kiểu | Mô tả | Dùng khi |
 |---|---|---|
 | {{Instant}} | UTC nanosecond, không timezone | Lưu trữ, log, so sánh, truyền giữa service |
-| {{LocalDateTime}} | Năm-tháng-ngày-giờ-phút-giây, **không** offset | Giao diện người dùng, lịch hẹn, sinh nhật |
+| {{LocalDateTime}} | Năm-tháng-ngày-giờ-phút-giây, **không** offset | Hiển thị lịch hẹn, giờ mở cửa treo tường |
 | {{OffsetDateTime}} | LocalDateTime + offset cố định (+07:00) | Giao tiếp với hệ thống ngoài chỉ gửi offset |
 | {{ZonedDateTime}} | LocalDateTime + ZoneId (IANA, có DST) | Business logic liên quan múi giờ, quy tắc mùa hè |
 
@@ -2378,13 +2383,13 @@ Instant back = vn.toInstant();                  // ngược về UTC
 ### Bug cut-off ngân hàng (thực tế)
 - Hệ thống cut-off giao dịch lúc 23:59:59 **theo múi giờ ngân hàng (ví dụ +07)**.
 - Nếu lưu {{LocalDateTime}} "2024-03-10 23:59:59" mà không lưu offset, ngày chuyển DST (nếu có) hoặc khi server đổi múi giờ, thời điểm thực tế sai lệch 1 tiếng.
-- Giải pháp: lưu {{Instant}} (UTC) trong DB cột {{TIMESTAMP WITH TIME ZONE}} (PostgreSQL) hoặc {{DATETIME}} (MySQL 8.0+ với {{TIMESTAMP}} tự convert). Khi query cut-off: {{WHERE created_at < '2024-03-11 00:00:00+07'}} (đã có offset).
+- Giải pháp: lưu {{Instant}} (UTC) trong DB cột {{TIMESTAMP WITH TIME ZONE}} (PostgreSQL); với MySQL dùng cột {{TIMESTAMP}} (lưu UTC, hiển thị theo timezone của session) — còn {{DATETIME}} không giữ thông tin timezone nên không tự convert. Khi query cut-off: {{WHERE created_at < '2024-03-11 00:00:00+07'}} (đã có offset).
 - Spring Boot: cấu hình {{spring.jpa.properties.hibernate.jdbc.time_zone=UTC}} và dùng {{@Column(columnDefinition = "TIMESTAMP WITH TIME ZONE")}}.
 
 ### Các lỗi hay gặp
 - {{LocalDateTime.now()}} lấy theo múi giờ JVM ({{ZoneId.systemDefault()}}); container Docker thường để UTC ⇒ sai so với múi giờ VN.
 - Parse string không có offset bằng {{LocalDateTime.parse}} rồi gán cho cột {{TIMESTAMP WITH TIME ZONE}} ⇒ DB dùng múi giờ session, không ổn định.
-- So sánh {{ZonedDateTime}} khác zone: phải {{toInstant()}} rồi so sánh, không so sánh field trực tiếp.
+- So sánh {{ZonedDateTime}}: {{compareTo}} so theo mốc thời gian thực tế trước; nhưng {{equals}} còn xét cả zone và giờ địa phương, nên muốn khẳng định "cùng một thời điểm" thì chuyển về {{Instant}} ({{toInstant()}}) rồi so sánh thay vì so từng field.
 - {{Period}} vs {{Duration}}: {{Period}} cho ngày/tháng/năm (date-based), {{Duration}} cho giờ/phút/giây/nano (time-based).
 
 ### Ví dụ đời thực
@@ -2449,7 +2454,7 @@ Heap -> Heap: hai Integer 128 khác object → == false
 
 ### So sánh wrapper
 - Luôn dùng {{equals}} cho wrapper; {{==}} chỉ đúng nhờ cache và là bug ngầm.
-- {{Comparator.naturalOrder()}} an toàn cho wrapper null (ném NPE), {{Comparator.nullsFirst}} xử lý null tường minh.
+- {{Comparator.naturalOrder()}} **không** an toàn với null (ném {{NullPointerException}} khi so sánh phần tử null); muốn xử lý null tường minh thì bọc bằng {{Comparator.nullsFirst(...)}} hoặc {{Comparator.nullsLast(...)}}.
 
 ### Bên trong: vì sao có cache -128..127
 {{Integer.valueOf(int)}} kiểm tra giá trị trong khoảng cache (mặc định -128..127, mở rộng phía trên bằng {{-XX:AutoBoxCacheMax}}) và trả về object đã tạo sẵn; ngoài khoảng thì {{new Integer}}. Autoboxing của compiler chính là lời gọi {{valueOf}}. Vì vậy {{==}} "đúng" với số nhỏ trong test (id 1, 2, 3) nhưng sai với dữ liệu thật (id 1000) — loại bug chỉ lộ ra trên production. {{Long}}, {{Short}}, {{Byte}}, {{Character}} (0..127) cũng có cache tương tự; {{Double}}/{{Float}} thì không.
@@ -2460,7 +2465,7 @@ Một service phân quyền so sánh {{if (user.getTenantId() == resource.getTen
 ### Trả lời mẫu khi phỏng vấn
 "Autoboxing là compiler tự chuyển giữa kiểu nguyên thuỷ và wrapper, thực chất gọi valueOf khi box và intValue khi unbox. Integer.valueOf có cache các giá trị từ âm 128 đến 127, nên so sánh hai Integer bằng dấu bằng bằng chỉ tình cờ đúng với số nhỏ, còn với số lớn hơn thì so sánh reference và ra false; đây là bug hay qua được test vì dữ liệu test thường nhỏ. Tôi luôn dùng equals hoặc so sánh giá trị nguyên thuỷ. Unbox một wrapper null sẽ ném NullPointerException, hay gặp khi map get trả về null rồi cộng vào int, hoặc entity có cột nullable map sang int. Trong vòng lặp nóng, boxing tạo rất nhiều object rác, nên tôi dùng kiểu nguyên thuỷ, mảng hoặc IntStream, LongAdder, thay vì collection của wrapper."
 
-> Senior tip: bật {{-XX:+PrintCompilation}} và {{-XX:+PrintInlining}} (flag diagnostic, cần kèm {{-XX:+UnlockDiagnosticVMOptions}}) để xem JIT có loại bỏ boxing không; trong code quan trọng (low latency), viết thủ công dùng primitive hoặc dùng thư viện primitive collection. Đừng tin rằng "JIT sẽ lo" — đo bằng JMH.`,
+> Senior tip: bật {{-XX:+PrintCompilation}} và {{-XX:+PrintInlining}} (riêng {{PrintInlining}} là flag diagnostic, cần kèm {{-XX:+UnlockDiagnosticVMOptions}}) để xem JIT có loại bỏ boxing không; trong code quan trọng (low latency), viết thủ công dùng primitive hoặc dùng thư viện primitive collection. Đừng tin rằng "JIT sẽ lo" — đo bằng JMH.`,
   follow: [
     'Vì sao {{Integer}} cache mặc định -128..127 và làm sao mở rộng?',
     'Ternary operator {{flag ? 1 : null}} ném NPE khi gán cho {{int}} — tại sao?',
@@ -2483,7 +2488,7 @@ try (var in = new FileInputStream("a.txt");
 } // out.close() chạy trước, rồi in.close()
 ~~~
 - Đóng theo LIFO (last in, first out) — giống stack; resource khai báo sau đóng trước.
-- Nếu constructor resource sau ném exception, resource trước vẫn được đóng (Java 9+ hỗ trợ resource final/effectively final).
+- Nếu khởi tạo resource khai báo sau ném exception, các resource đã khởi tạo trước đó vẫn được đóng. Từ Java 9, resource trong try còn có thể là biến {{final}}/effectively final đã khai báo sẵn.
 
 ### Suppressed exception
 - Nếu block try ném exception **và** close() cũng ném exception: exception close bị **suppressed** (gắn vào {{primary.getSuppressed()}}), exception chính vẫn là exception từ try block.
@@ -2524,7 +2529,7 @@ public final class DbResource implements AutoCloseable {
 ~~~
 - **Idempotent**: gọi {{close()}} nhiều lần an toàn.
 - **Không ném exception** trong {{close()}} trừ khi lỗi nghiêm trọng không thể bỏ qua (ví dụ flush buffer thất bại khi ghi log quan trọng). Nếu ném, caller không xử lý được dễ dàng.
-- **Thread-safe** nếu resource chia sẻ: dùng {{volatile}} hoặc {{synchronized}}.
+- Nếu resource được chia sẻ giữa nhiều thread, việc đóng phải đồng bộ hoá (ví dụ {{synchronized}} quanh mẫu check-then-set ở trên) — {{volatile}} đơn độc không đủ atomic cho mẫu đó.
 - Resource có state ({{InputStream}}, {{Connection}}) nên {{final}} class để tránh subclass phá vỡ logic đóng.
 
 ### Hình dưới cho thấy: try-with-resources đóng tài nguyên theo thứ tự ngược khai báo (LIFO) — resource khai báo sau đóng trước, và nếu cả thân try và close đều ném exception, exception của close được gắn vào getSuppressed của exception chính.
@@ -2610,7 +2615,7 @@ enum OrderState {
 
 ### Pitfall
 - {{EnumMap}} không thread-safe; dùng {{ConcurrentHashMap}} nếu chia sẻ.
-- {{EnumSet}} không serializable tốt qua một số framework cũ; test kỹ.
+- {{EnumSet}} và {{EnumMap}} đều không thread-safe như các collection khác; nếu chia sẻ giữa nhiều thread cần đồng bộ hoá hoặc dùng cấu trúc concurrent thay thế.
 - Switch trên enum: thêm case mới mà quên cập nhật switch ⇒ bug; dùng switch expression (exhaustive) để compiler bắt.
 
 ### Bên trong: vì sao EnumMap nhanh
@@ -2638,7 +2643,7 @@ Bảng {{orders}} lưu trạng thái bằng {{@Enumerated(EnumType.ORDINAL)}} (m
   topic: 'core',
   level: 'senior',
   q: 'Interface default/static/private method, diamond problem, và khi nào chọn abstract class thay vì interface?',
-  a: `**Tóm tắt:** Java 8+ cho phép default/static/private method trong interface; diamond problem giải quyết bằng quy tắc "class win" và bắt buộc override khi conflict; chọn abstract class khi cần state chung, constructor, hoặc non-public member; interface cho contract và multiple implementation.
+  a: `**Tóm tắt:** Java 8 cho phép default/static method, Java 9 thêm private method trong interface; diamond problem giải quyết bằng quy tắc "class win" và bắt buộc override khi conflict; chọn abstract class khi cần state chung, constructor, hoặc non-public member; interface cho contract và multiple implementation.
 
 ### Default method
 ~~~java
@@ -2646,7 +2651,7 @@ default void log() { System.out.println("log"); }
 ~~~
 - Cung cấp implementation mặc định, class implement có thể override.
 - Dùng để **mở rộng interface cũ** mà không phá binary compatibility (ví dụ {{Collection.stream()}}, {{Iterable.forEach()}}).
-- Không thể truy cập private field của class implement (chỉ dùng method public/protected khác).
+- Không thể truy cập private field của class implement; default method chỉ dựa được vào các method interface khai báo ({{public}} theo mặc định, hoặc private helper của chính interface), vì nó không biết class cụ thể phía sau {{this}}.
 
 ### Static method
 ~~~java
@@ -2716,12 +2721,12 @@ Một thư viện nội bộ có interface {{PaymentGateway}} dùng ở 14 servi
   topic: 'core',
   level: 'senior',
   q: 'Java I/O vs NIO: buffer, channel, {{Files}} API, đọc file lớn theo stream, zero-copy {{transferTo}}.',
-  a: `**Tóm tắt:** I/O truyền thống (stream) blocking, xử lý theo luồng byte/char (stream-oriented); NIO (New I/O) dùng **buffer + channel**, non-blocking, memory-mapped, zero-copy. {{Files}} API (Java 7+) tiện cho thao tác file hệ thống; đọc file lớn dùng {{Files.lines}}/{{Files.newInputStream}} + stream; {{transferTo}} truyền dữ liệu kernel-to-kernel không copy qua user space.
+  a: `**Tóm tắt:** I/O truyền thống (stream) blocking, xử lý theo luồng byte/char (stream-oriented); NIO (New I/O) dùng **buffer + channel**, hỗ trợ non-blocking cho socket qua {{Selector}} (với file, {{FileChannel}} vẫn blocking), memory-mapped, zero-copy. {{Files}} API (Java 7+) tiện cho thao tác file hệ thống; đọc file lớn dùng {{Files.lines}}/{{Files.newInputStream}} + stream; {{transferTo}} truyền dữ liệu kernel-to-kernel không copy qua user space.
  
 ### I/O truyền thống vs NIO
 | Đặc điểm | java.io (Stream) | java.nio (Buffer/Channel) |
 |---|---|---|
-| Mô hình | Blocking, byte/char stream | Buffer + Channel, non-blocking (Selector) |
+| Mô hình | Blocking, byte/char stream | Buffer + Channel; non-blocking qua {{Selector}} (chủ yếu cho socket, {{FileChannel}} vẫn blocking) |
 | Đơn vị đọc/ghi | Byte/char đơn lẻ hoặc mảng | Buffer ({{ByteBuffer}}, {{CharBuffer}}...) |
 | Memory-mapped | Không | {{FileChannel.map}} ({{MappedByteBuffer}}) |
 | Zero-copy | Không | {{transferTo}}/{{transferFrom}} |
@@ -2729,18 +2734,18 @@ Một thư viện nội bộ có interface {{PaymentGateway}} dùng ở 14 servi
 
 ### Buffer cơ bản
 ~~~java
-ByteBuffer buf = ByteBuffer.allocateDirect(8192); // off-heap, zero-copy ready
-buf.put(data);        // write mode
-buf.flip();           // chuyển sang read mode (limit=position, position=0)
-channel.read(buf);    // đọc vào buffer
-buf.compact();        // dời unread data về đầu, chuẩn bị đọc tiếp
+ByteBuffer buf = ByteBuffer.allocateDirect(8192); // off-heap
+channel.read(buf);    // đọc vào buffer: position tăng theo số byte đọc được
+buf.flip();           // chuyển sang chế độ đọc (limit = position, position = 0)
+// ... đọc dữ liệu bằng buf.get() trong khi hasRemaining() ...
+buf.compact();        // dời phần chưa đọc về đầu buffer, chuẩn bị đọc tiếp
 ~~~
 - {{allocateDirect}}: off-heap, dùng cho zero-copy, GC ít hơn nhưng allocation chậm hơn.
 - {{flip()}}, {{clear()}}, {{compact()}}, {{rewind()}} quản trị position/limit/capacity.
 
 ### Files API (Java 7+)
 - {{Files.readAllLines}}, {{Files.write}}, {{Files.copy}}, {{Files.move}}, {{Files.delete}}, {{Files.walk}}.
-- {{Files.lines(path)}} trả {{Stream<String>}} lazy, tự đóng stream khi xong (try-with-resources).
+- {{Files.lines(path)}} trả {{Stream<String>}} lazy; phải đóng bằng try-with-resources.
 - {{Files.newInputStream}}/{{newOutputStream}} trả stream chuẩn, dùng với NIO channel.
 
 ### Đọc file lớn (GB) không OOM
@@ -2766,9 +2771,9 @@ try (var in = FileChannel.open(src, StandardOpenOption.READ);
     long transferred = in.transferTo(0, in.size(), out); // kernel copy, không qua user buffer
 }
 ~~~
-- {{transferTo}} nhờ OS copy trực tiếp giữa 2 file descriptor (sendfile trên Linux), nhanh hơn và không tiêu tốn heap.
+- {{transferTo}} nhờ OS/JDK copy trực tiếp giữa hai file descriptor khi được hỗ trợ (ví dụ sendfile với socket hoặc copy_file_range giữa hai file), thay vì đi qua buffer trong user space của ứng dụng.
 - Yêu cầu: source là {{FileChannel}}, destination có thể là {{FileChannel}} hoặc {{SocketChannel}}.
-- Java 9+: {{transferTo}} trả về số byte đã transfer; có thể gọi lặp nếu không transfer hết.
+- {{transferTo}} trả về số byte đã truyền trong lần gọi đó và không đảm bảo truyền hết một lần — cần gọi lặp với phần còn lại nếu chưa đủ.
 
 ### Ví dụ đời thực
 Hệ thống lưu file log ứng dụng dạng text, mỗi ngày khoảng 8GB, cần lọc dòng chứa ERROR để điều tra sự cố. Lúc đầu dev dùng {{Files.readAllBytes}} load toàn bộ file vào bộ nhớ, máy OutOfMemoryError vì heap chỉ 2GB. Sửa sang {{Files.lines(path)}} đọc lazy theo dòng, lọc dòng chứa "ERROR" và in ra, dùng try-with-resources để tự đóng stream. Từ 8GB file chỉ tốn vài megabyte heap, job chạy xong trong vài phút không OOM. Nếu cần sao lưu file log sang ổ khác, em dùng {{FileChannel.transferTo}} sao chép kernel-to-kernel không qua bộ nhớ ứng dụng, nhanh hơn và không làm đầy heap.
@@ -2833,10 +2838,9 @@ String msg = new StringBuilder("User ").append(name).append(" has ").append(coun
 ~~~
 
 ### Benchmark gợi ý (JMH)
-- {{+}} / {{StringConcatFactory}}: ~1-2 ns/op cho 3-4 string ngắn.
-- {{StringBuilder}} thủ công: ~1-2 ns/op (tương đương).
-- {{String.format}}: ~50-100 ns/op (chậm 50-100x).
-- {{MessageFormat}}: còn chậm hơn.
+- {{+}} / {{StringConcatFactory}} và {{StringBuilder}} thủ công: gần tương đương nhau cho phép nối đơn giản; con số tuyệt đối (ns/op) phụ thuộc máy, độ dài chuỗi, số phần tử và việc kết quả có thoát ra ngoài method hay không — tự đo bằng JMH trên môi trường của bạn thay vì tin một con số cố định.
+- {{String.format}}: chậm hơn đáng kể (thường nhiều lần) vì mỗi lần gọi phải parse format string, tạo {{Formatter}} mới và boxing/unboxing tham số.
+- {{MessageFormat}}: còn chậm hơn do phải parse pattern và xử lý locale.
 
 ### Pitfall
 - Concat trong log statement: {{log.info("Processing " + id + " for " + user)}} — chuỗi được tạo **trước** khi kiểm tra log level; dùng code block dưới (SLF4J placeholder) để lazy evaluation.
@@ -2859,8 +2863,8 @@ log.info("Processing order {} for user {}", orderId, userName);
 Phần khác xây dựng báo cáo bằng vòng lặp nối chuỗi với {{+}}, mỗi vòng tạo một lời gọi invokedynamic riêng, chậm. Dùng {{StringBuilder}} với capacity ước lượng, thời gian xử lý báo cáo giảm từ vài giây xuống dưới một giây.
 
 ### Trả lời mẫu khi phỏng vấn
-"Từ Java 9, phép nối chuỗi bằng {{+}} dùng {{invokedynamic}} cùng {{StringConcatFactory}}, runtime sinh bytecode tối ưu thay vì cố định {{new StringBuilder()}} như trước. Kết quả {{a + b + c}} nhanh ngang {{StringBuilder}} thủ công và code dễ đọc hơn. Nhưng trong vòng lặp, mỗi lần nối tạo một lời gọi riêng nên em dùng {{StringBuilder}} với capacity ước lượng để tránh resize. {{String.format}} chậm hơn khoảng 50-100 lần vì phải phân tích chuỗi định dạng, tạo đối tượng {{Formatter}} mới và boxing/unboxing tham số mỗi lần gọi. Với logging, em luôn dùng placeholder SLF4J để chỉ tạo chuỗi khi cần, đây là lỗi performance phổ biến trong production. Em bật {{-XX:+PrintStringConcat}} nếu muốn xem chiến lược JIT chọn."
-> Senior tip: mặc định viết {{+}} cho concat đơn giản (Java 9+), chỉ dùng {{StringBuilder}} khi có vòng lặp hoặc cần capacity. Bật {{-XX:+PrintStringConcat}} để xem chiến lược JIT chọn. Với logging, **luôn dùng placeholder SLF4J** — đây là lỗi performance hay gặp nhất trong production.`,
+"Từ Java 9, phép nối chuỗi bằng {{+}} dùng {{invokedynamic}} cùng {{StringConcatFactory}}, runtime sinh bytecode tối ưu thay vì cố định {{new StringBuilder()}} như trước. Kết quả {{a + b + c}} nhanh ngang {{StringBuilder}} thủ công và code dễ đọc hơn. Nhưng trong vòng lặp, mỗi lần nối tạo một lời gọi riêng nên em dùng {{StringBuilder}} với capacity ước lượng để tránh resize. {{String.format}} chậm hơn nhiều lần vì phải phân tích chuỗi định dạng, tạo đối tượng {{Formatter}} mới và boxing/unboxing tham số mỗi lần gọi. Với logging, em luôn dùng placeholder SLF4J để chỉ tạo chuỗi khi cần, đây là lỗi performance phổ biến trong production. Em dùng {{javap -c}} nếu muốn xem bytecode {{invokedynamic}} thay cho chuỗi append tĩnh."
+> Senior tip: mặc định viết {{+}} cho concat đơn giản (Java 9+), chỉ dùng {{StringBuilder}} khi có vòng lặp hoặc cần capacity. Muốn kiểm chứng, xem bytecode bằng {{javap -c}} sẽ thấy {{invokedynamic}} gắn với {{StringConcatFactory}}. Với logging, **luôn dùng placeholder SLF4J** — đây là lỗi performance hay gặp nhất trong production.`,
   follow: [
     'Vì sao {{invokedynamic}} giúp concat nhanh hơn bytecode tĩnh?',
     '{{String.join}} khác {{Collectors.joining}} ở điểm nào?',
@@ -2935,10 +2939,10 @@ Ví dụ hợp lý là template method: {{AbstractStatementExporter}} có method
 - Chỉ nói đến runtime polymorphism (overriding) mà quên overloading là compile-time polymorphism.
 
 ### Ví dụ đời thực
-Dự án cũ tính phí giao dịch bằng chuỗi if/else kiểm tra loại cổng thanh toán, mỗi khi thêm VNPay hay MoMo team phải sửa lại class CheckoutService và ít ngày lại có bug nhánh mới không được couverture test. Refactor sang interface {{PaymentProcessor}} với method {{pay()}}, mỗi cổng là một lớp implements, CheckoutService giữ {{Map<PaymentMethod, PaymentProcessor>}} và gọi dynamic dispatch. Thêm cổng mới chỉ cần thêm lớp @Component mới, không đụng CheckoutService (Open/Closed). Lỗi hay gặp là dùng inheritance chỉ để tái sử dụng code, ví dụ {{OrderService extends BaseDao}} chỉ để gọi {{save()}}, gắn chặt hai lớp và vi phạm Liskov; nên dùng composition, inject {{OrderRepository}}.
+Dự án cũ tính phí giao dịch bằng chuỗi if/else kiểm tra loại cổng thanh toán, mỗi khi thêm VNPay hay MoMo, team phải sửa lại class CheckoutService và lại hay phát sinh bug ở nhánh mới mà test không bao phủ. Refactor sang interface {{PaymentProcessor}} với method {{pay()}}, mỗi cổng là một lớp implements, CheckoutService giữ {{Map<PaymentMethod, PaymentProcessor>}} và gọi dynamic dispatch. Thêm cổng mới chỉ cần thêm lớp @Component mới, không đụng CheckoutService (Open/Closed). Lỗi hay gặp là dùng inheritance chỉ để tái sử dụng code, ví dụ {{OrderService extends BaseDao}} chỉ để gọi {{save()}}, gắn chặt hai lớp và vi phạm Liskov; nên dùng composition, inject {{OrderRepository}}.
 
 ### Trả lời mẫu khi phỏng vấn
-"Encapsulation là giấu trạng thái và chỉ cho đổi qua method giữ ràng buộc, ví dụ {{Account.withdraw}} không cho số dư âm và đồng thời ghi lịch sử, tránh service nào cũng thay số dư trực tiếp. Abstraction là caller chỉ biết "cái gì" qua interface như {{PaymentProcessor.pay}}, không biết "làm thế nào". Inheritance là quan hệ "is-a" thật sự, ví dụ lớp xuất PDF và Excel kế thừa khung xuất chung và chỉ override từng bước. Polymorphism là cùng một lời gọi chạy implementation khác nhau theo object thực tế, nên thêm cổng thanh toán mới không sửa if/else. Tính chất hay bị sai nhất là inheritance: nhiều đội kế thừa chỉ để dùng lại code, nên dùng composition thay vì kế thừa theo chi."
+"Encapsulation là giấu trạng thái và chỉ cho đổi qua method giữ ràng buộc, ví dụ {{Account.withdraw}} không cho số dư âm và đồng thời ghi lịch sử, tránh service nào cũng thay số dư trực tiếp. Abstraction là caller chỉ biết "cái gì" qua interface như {{PaymentProcessor.pay}}, không biết "làm thế nào". Inheritance là quan hệ "is-a" thật sự, ví dụ lớp xuất PDF và Excel kế thừa khung xuất chung và chỉ override từng bước. Polymorphism là cùng một lời gọi chạy implementation khác nhau theo object thực tế, nên thêm cổng thanh toán mới không sửa if/else. Tính chất hay bị sai nhất là inheritance: nhiều đội kế thừa chỉ để dùng lại code, nên dùng composition thay vì kế thừa chỉ để dùng lại code."
 > Senior tip: khi trả lời, chọn một ví dụ xuyên suốt (thanh toán, tài khoản) rồi chỉ ra trade-off: "tôi ưu tiên composition, chỉ kế thừa khi có khung template rõ ràng". Interviewer ngân hàng thường hỏi tiếp sang SOLID và Strategy pattern, nên chuẩn bị sẵn ví dụ {{Map<Type, Strategy>}} như trên.`,
   follow: [
     'Composition over inheritance: cho một ví dụ bạn đã refactor từ kế thừa sang composition.',
