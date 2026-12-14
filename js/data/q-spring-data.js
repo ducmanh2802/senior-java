@@ -26668,4 +26668,245 @@ Chuẩn hóa là cách chia bảng lớn thành các bảng nhỏ liên kết b�
   ],
   tags: ['core', 'normalization', '1NF', '2NF', '3NF', 'denormalize']
 },
+{
+  id: 'spring-162',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Spring Boot 4 yêu cầu Java 17 tối thiểu và hỗ trợ tới Java 25. Vì sao code biên dịch trên JDK 25 vẫn nổ {{UnsupportedClassVersionError}} khi chạy trên Java 17 của production, và bạn khóa baseline Java 17 trong build/CI thế nào?',
+  a: `**Tóm tắt:** Boot 4 (Framework 7) chạy được từ Java 17 và hỗ trợ tới Java 25, nhưng đó là khoảng runtime được hỗ trợ, không phải lời hứa mọi bytecode đều chạy ở mọi phiên bản. Nếu máy biên dịch là JDK 25 mà không khóa mức đích, javac tạo bytecode của Java 25 (class file version 69); JVM 17 chỉ đọc tới version 61 nên ném {{UnsupportedClassVersionError}} ngay khi nạp class, ứng dụng không boot được. Cách khóa: đặt mức đích biên dịch là 17 ({{--release 17}}) trong Maven/Gradle và cho CI chạy lại trên JDK 17 thật.
+
+### Thuật ngữ cần nắm
++- **JDK (Java Development Kit)**: bộ công cụ gồm trình biên dịch javac và JVM để chạy chương trình.
++- **Bytecode**: mã máy của JVM nằm trong file .class; mỗi phiên bản Java có một số hiệu phiên bản riêng.
++- **Class file version**: con số trong header của file .class — Java 17 là 61, Java 21 là 65, Java 25 là 69.
++- **Runtime được hỗ trợ**: khoảng phiên bản JVM mà framework tuyên bố tương thích; Boot 4 là từ 17 tới 25.
++- **{{--release N}}**: tuỳ chọn của javac ép biên dịch và kiểm tra API đúng với phiên bản Java N, bất kể JDK đang dùng là bản nào.
++- **CI (tích hợp liên tục)**: hệ thống tự động biên dịch và chạy test mỗi khi có thay đổi code.
++- **CrashLoopBackOff**: trạng thái trên Kubernetes khi pod khởi động lại liên tục vì tiến trình chết ngay lúc khởi động.
+
+### Cơ chế từng bước: vì sao "hỗ trợ tới Java 25" không cứu được
+1. **Ba con số khác nhau, hay bị nhầm thành một.** Đó là (a) JDK dùng để biên dịch trên máy dev, (b) phiên bản bytecode ghi trong file .class, (c) JVM chạy ở production. Boot 4 quản lý chuyện (c): nó chạy trên JVM từ 17 tới 25. Nhưng (b) do build của chính bạn quyết định, và JVM ở (c) kiểm tra (b) rất nghiêm: gặp số hiệu lớn hơn khả năng của mình là từ chối nạp class.
+2. **Không khóa đích thì javac theo JDK đang dùng.** Biên dịch bằng JDK 25 không khai mức đích sẽ sinh bytecode version 69. Máy dev và CI cũng chạy JDK 25 nên mọi thứ xanh; production còn image Java 17 (version 61) thì JVM 17 đọc header thấy 69 lớn hơn 61 và ném lỗi, ứng dụng chết trước cả khi vào main.
+3. **Hai loại lỗi khác nhau.** Lỗi version xảy ra ngay khi nạp class. Còn nếu bytecode vẫn là 17 nhưng code gọi API chỉ có ở JDK mới (ví dụ {{SequencedCollection}} có từ Java 21), lỗi {{NoSuchMethodError}} chỉ nổ khi luồng chạy tới đúng dòng đó — khó chịu hơn vì muộn và lẻ tẻ.
+4. **Tính năng ngôn ngữ mới không tự kéo version của bytecode lên.** Pattern matching cho switch (Java 21), record pattern... muốn biên dịch được thì JDK phải đủ mới, nhưng bytecode đầu ra vẫn bị quyết định bởi mức đích, không phải bởi cú pháp. Khóa {{--release 17}} sẽ báo lỗi biên dịch ngay trên máy dev thay vì để nổ trên production.
+
+| Tình huống | Khi nào nổ | Dấu hiệu trong log |
+|---|---|---|
+| Bytecode Java 25 chạy trên JVM 17 | Ngay khi nạp class, lúc boot | {{UnsupportedClassVersionError: ... class file version 69.0 ... only recognizes up to 61.0}} |
+| Bytecode 17 nhưng gọi API Java 21 | Khi chạy tới dòng gọi API đó | {{NoSuchMethodError}} trỏ vào method của JDK |
+| Mọi thứ khóa 17, chạy JVM 17 tới 25 | Không nổ | Rủi ro chỉ còn ở thư viện bên thứ ba |
+
+### Cách khóa baseline trong build
+~~~text
+<!-- Maven: ép bytecode và API đúng Java 17 dù JDK đang dùng là 21 hay 25 -->
+<properties>
+    <maven.compiler.release>17</maven.compiler.release>
+</properties>
+~~~
+~~~text
+// Gradle: dùng toolchain để luôn biên dịch bằng đúng Java 17
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+~~~
+Ba lớp bảo vệ nên có cùng lúc:
+1. **Khóa mức đích trong build** như trên, để lỗi hiện ngay trên máy dev.
+2. **CI chạy một leg trên JDK 17 thật** (bên cạnh leg JDK mới nếu muốn thử tính năng mới), vì chỉ JVM 17 thật mới bắt được cả lỗi version lẫn lỗi gọi nhầm API JDK mới.
+3. **Khớp môi trường production**: ghi rõ phiên bản JVM trong Dockerfile/image và tài liệu vận hành, tránh chuyện "CI xanh, prod đỏ" vì hai nơi lệch JDK.
+
+### Ví dụ đời thực
+Một team nâng service lên Boot 4, laptop dev dùng JDK 25, CI cũng dùng image JDK 25 mới nhất. Họ viết thêm tính năng xử lý mới, build và test đều xanh. Production vẫn chạy image Java 17 cũ. Lúc triển khai, pod vào CrashLoopBackOff, log dừng ở {{UnsupportedClassVersionError}} với class file version 69.0 so với 61.0 mà JVM nhận diện được. Xử lý nóng có hai đường: nâng runtime production lên 21/25 (đúng khoảng Boot 4 hỗ trợ) hoặc biên dịch lại với mức đích 17 rồi phát hành lại. Team chọn đường thứ hai cho đợt này vì chưa kịp kiểm tra bản mới trên mọi môi trường, đồng thời khóa {{maven.compiler.release}} = 17 và thêm leg JDK 17 vào CI. Tháng sau họ mới nâng runtime toàn bộ lên 21 theo kế hoạch riêng, tách bạch với việc nâng framework.
+
+### Lỗi hay gặp
++- Hiểu "hỗ trợ tới Java 25" là "cứ biên dịch bằng JDK 25 là chạy khắp nơi" — nhầm runtime được hỗ trợ với bytecode đầu ra.
++- Chỉ khóa trong CI mà không khóa trong file build, dev vẫn phát hiện lỗi muộn vào lúc merge.
++- Nâng JDK, nâng Boot và đổi logic nghiệp vụ trong cùng một đợt phát hành, nổ lỗi không biết tại ai.
++- Quên kiểm tra thư viện bên thứ ba cũng có thể sinh bytecode mới, dù code của mình đã khóa 17.
+
+### Trả lời mẫu khi phỏng vấn
+"Boot 4 chạy từ Java 17 tới Java 25, nhưng đó là khoảng JVM được hỗ trợ. Bytecode do build của mình quyết định: biên dịch bằng JDK 25 không khóa mức đích sẽ tạo class file version 69, còn JVM 17 chỉ đọc tới 61 nên nổ UnsupportedClassVersionError ngay lúc nạp class, ứng dụng không boot được. Tôi khóa bằng cách đặt mức đích là 17 trong Maven hoặc Gradle, như thuộc tính release hay toolchain 17, để lỗi hiện ngay trên máy dev. Ngoài ra CI có một leg chạy trên JDK 17 thật, vì --release chỉ kiểm tra API và cú pháp, còn JVM 17 thật mới bắt trọn cả lỗi version lẫn lỗi gọi nhầm API mới. Khi nâng runtime production thì nâng riêng một đợt, tách khỏi đợt nâng framework."
+
+> Senior tip: con số class file version trong log (69.0 so với 61.0) cho biết ngay mức bạn vô tình biên dịch ra; đối chiếu nó với JVM production trước khi đọc bất kỳ dòng stack trace nào khác. Và đừng để việc nâng JDK bị quyết định bởi một đợt phát hành tính năng — nó xứng đáng là một đợt thay đổi riêng, có kiểm tra riêng.
+
+`,
+  follow: [
+    '{{UnsupportedClassVersionError}} và {{NoSuchMethodError}} khác nhau ở thời điểm nổ thế nào?',
+    'Khóa {{--release 17}} có thay thế được việc chạy CI trên JDK 17 thật không, vì sao?',
+    'Production đang Java 17, team muốn dùng tính năng Java 21 mới: bạn lên kế hoạch nâng runtime thế nào?'
+  ],
+  tags: ['Spring Boot 4', 'Java 17', 'bytecode', 'class file version', 'UnsupportedClassVersionError', 'CI'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
+  ]
+},
+{
+  id: 'spring-163',
+  topic: 'spring',
+  level: 'lead',
+  q: 'API đơn hàng đang có phiên bản 1 trên Spring Framework 7/Boot 4, chuẩn bị ra phiên bản 2. Làm thế nào quản lý vòng đời: giữ client cũ chưa cập nhật được, đo traffic theo từng version, gắn Deprecation/Sunset, xử lý request thiếu version hoặc version lạ, và quyết định khi nào xoá hẳn phiên bản 1?',
+  a: `**Tóm tắt:** Framework 7 cho khai báo nhiều version cùng tồn tại ({{ApiVersionConfigurer}} với danh sách supported versions, thuộc tính {{version}} trên mapping) và có sẵn cơ chế phát header Deprecation/Sunset qua {{ApiVersionDeprecationHandler}}. Việc còn lại là vận hành: đo traffic theo từng version để biết ai còn dùng bản cũ, thông báo trước nhiều tháng, xử lý request thiếu version hoặc version không được hỗ trợ bằng lỗi client rõ ràng (không âm thầm rơi xuống bản khác), và chỉ xoá phiên bản cũ khi số liệu cho thấy không còn client thật nào phụ thuộc.
+
+### Thuật ngữ cần nắm
++- **API versioning**: vận hành nhiều phiên bản của một API song song để client cũ không hỏng khi API thay đổi.
++- **Supported versions**: danh sách các version máy chủ chấp nhận, khai báo một lần ở cấu hình trung tâm.
++- **Deprecation header**: header báo "bản này sắp ngừng hỗ trợ" kèm thời hạn qua Sunset, theo RFC 8594/9745.
++- **Client (ứng dụng khách)**: app mobile, web hoặc hệ thống khác gọi API; mobile cũ có thể không cập nhật được ngay.
++- **Hợp đồng API (contract)**: định dạng request/response hai bên đã thống nhất; đổi cấu trúc là đổi hợp đồng.
++- **Problem Details**: định dạng lỗi chuẩn RFC 9457 mà Spring dùng để trả lỗi (cùng họ với câu spring-063).
++- **Force upgrade**: buộc người dùng cập nhật app mới mở được ứng dụng, biện pháp cuối khi bản cũ quá ít người dùng.
+
+### Cơ chế: hai version chạy song song thế nào
+1. Khai báo một lần danh sách version được hỗ trợ ở cấu hình dùng chung (đang dùng header {{API-Version}} làm ví dụ).
+2. Mỗi method gắn đúng version của nó; client cũ gửi version 1 vào method cũ, client mới gửi version 2 vào method mới. Cấu trúc response của hai method khác nhau hoàn toàn độc lập.
+3. Handler deprecation gắn header Deprecation và Sunset vào response của version sắp ngừng hỗ trợ, để client ghi log và báo cho người dùng.
+4. Phía client hiện đại gắn version qua {{ApiVersionInserter}} hoặc thuộc tính {{version}} trên {{@HttpExchange}} (xem câu spring-138), không tự chế header rải rác.
+
+~~~seq
+title: Hai version song song và thông báo ngừng hỗ trợ
+actors: AppCu | Gateway | OrderSvc
+AppCu -> Gateway: GET /orders, API-Version: 1
+Gateway -> OrderSvc: chuyển tiếp kèm header version
+OrderSvc --> Gateway: dữ liệu bản 1 + Sunset header
+Gateway --> AppCu: dữ liệu bản 1 như cũ
+~~~
+
+~~~java
+@Configuration
+public class WebConfig implements WebMvcConfigurer {
+    @Override
+    public void configureApiVersioning(ApiVersionConfigurer configurer) {
+        configurer.useRequestHeader("API-Version");
+        configurer.addSupportedVersions("1", "2"); // không bắt buộc: mặc định Spring tự suy từ version trên các mapping
+    }
+}
+
+@GetMapping(path = "/orders", version = "1")
+public List<OrderV1> danhSachBanCu() { /* hợp đồng cũ, không sửa nữa */ }
+
+@GetMapping(path = "/orders", version = "2")
+public List<OrderV2> danhSachBanMoi() { /* hợp đồng mới */ }
+~~~
+
+### Xử lý request thiếu version hoặc version lạ
++- **Version lạ** (ví dụ gửi "9" trong khi chỉ hỗ trợ "1" và "2"): trả lỗi client 4xx với Problem Details giải thích các version được hỗ trợ. Tuyệt đối không đoán rồi rơi xuống một version gần nhất, vì client sẽ nhận cấu trúc dữ liệu mà nó không hề được thiết kế để đọc.
++- **Thiếu version**: xử lý nhất quán cho mọi endpoint — hoặc cấu hình một version mặc định rõ ràng, hoặc trả lỗi. Điều nguy hiểm là mỗi endpoint một kiểu, có nơi trả bản mới nhất khiến client cũ parse lỗi rải rác khó truy vết.
++- **Baseline ("1+")**: chỉ mở rộng trong danh sách đã khai báo tới khi có method mới hơn; version chưa khai báo vẫn bị từ chối. Đừng lạm dụng baseline cho các endpoint còn thay đổi cấu trúc thường xuyên (điểm này câu spring-138 đã nhấn mạnh).
+
+### Đo traffic và quyết định xoá phiên bản cũ
+Vòng đời vận hành có bốn mốc, không mốc nào được quyết định bằng cảm tính:
+1. **Đo**: gắn version vào log và metric ngay từ ngày đầu (log theo header version, đếm request và lỗi theo từng version). Không đo thì mọi quyết định sau đều là đoán.
+2. **Thông báo**: khi ra version 2, đặt Sunset cho version 1 kèm một mốc xóa cụ thể cách đó vài tháng; header Deprecation/Sunset đi kèm response từ ngày đó.
+3. **Xuống dốc quan sát**: theo dõi đồ thị traffic của version 1 theo tuần. Traffic giảm dần nhờ người dùng cập nhật app là dấu hiệu khỏe.
+4. **Xóa**: chỉ khi traffic còn lại nằm dưới ngưỡng đã thỏa thuận trước (chẳng hạn dưới 0,1% lượng request trong nhiều tuần liên tiếp) và đã kiểm tra các nhóm client "im lặng" bên dưới. Xóa xong cũng phải giữ khả năng rollback cấu hình một thời gian.
+
+| Quyết định | Lợi | Rủi ro |
+|---|---|---|
+| Giữ version cũ lâu | Không hỏng client cũ, êm về vận hành | Phải duy trì hai hợp đồng, test và sửa lỗi nhân đôi |
+| Xoá sớm khi chưa đo kỹ | Nhanh gọn codebase | Client im lặng (app cửa hàng đồng bộ theo tháng) hỏng bất ngờ |
+| Xoá theo ngưỡng số liệu đã thỏa thuận | Quyết định có truy vết được | Phải có đo đạc tử tế từ đầu |
+
+### Ví dụ đời thực
+Một API đơn hàng phục vụ khoảng 2 triệu request mỗi ngày. Ngày ra version 2, traffic của version 1 là 38%. Nhóm gắn Sunset cách 4 tháng và đo traffic theo version hằng tuần: sau tháng đầu còn 9%, sau tháng ba còn 0,4%. Nhóm kiểm tra kỹ nhóm còn lại mới phát hiện phần lớn là app của vài cửa hàng chỉ đồng bộ lên máy chủ mỗi tháng một lần, đúng loại client dễ bị bỏ quên nhất. Nhóm liên hệ trực tiếp các cửa hàng này cập nhật app, đợi thêm một chu kỳ đồng bộ, khi traffic version 1 xuống dưới 0,1% trong ba tuần liên tiếp mới xoá method bản 1. Đợt xoá không gây sự cố nào, trong khi nếu xoá theo mốc lịch ban đầu, nhóm cửa hàng trên đã hỏng đúng kỳ đồng bộ tháng.
+
+### Lỗi hay gặp
++- Ra version mới và quyết định xoá bản cũ theo lịch, không theo số liệu traffic thực tế.
++- Không gắn version vào log/metric từ đầu, đến lúc cần quyết định thì không có dữ liệu.
++- Request thiếu version ở nơi này nơi kia, mỗi nơi tự rơi xuống một hành vi khác nhau.
++- Đặt version trong media type rồi bị cache hoặc gateway ở giữa làm mất, client mới bị trả nhầm bản cũ.
++- Sửa luôn hợp đồng của version cũ thay vì chỉ sửa ở version mới (phá vỡ client đang chạy).
+
+### Trả lời mẫu khi phỏng vấn
+"Trên Framework 7, tôi khai báo danh sách supported versions một chỗ, mỗi method gắn version của nó, và client gắn version bằng ApiVersionInserter hoặc thuộc tính version trên HttpExchange. Phần khó không nằm ở cấu hình mà ở vòng đời. Tôi đo traffic và lỗi theo từng version ngay từ đầu, gắn sẵn Deprecation và Sunset cho version sắp ngừng hỗ trợ với một mốc thời gian rõ ràng. Request thiếu version hay version lạ thì trả lỗi client theo Problem Details, không bao giờ đoán rồi rơi xuống một version khác vì client sẽ đọc sai cấu trúc. Chỉ xoá version cũ khi traffic của nó xuống dưới ngưỡng đã thỏa thuận trong nhiều tuần và đã rà các client im lặng như app đồng bộ theo tháng. Quyết định xoá khi đó là số liệu truy vết được, không phải cảm tính hay lịch phát hành."
+
+> Senior tip: phần trăm traffic nhỏ nhất thường nguy hiểm nhất, vì đó là các client không tự cập nhật được (thiết bị cửa hàng, hệ thống đối tác chạy theo lịch). Trước khi xoá một version, hãy liệt kê danh tính các client còn lại trong nhóm phần trăm cuối, không chỉ nhìn con số tổng.
+
+`,
+  follow: [
+    'Request gửi version lạ như "9" thì nên trả lỗi thế nào, vì sao không rơi xuống version gần nhất?',
+    'Bạn đặt ngưỡng traffic nào để quyết định xoá hẳn một phiên bản API cũ?',
+    'Header Sunset nên báo trước bao lâu, và client nên làm gì khi nhận header này?'
+  ],
+  tags: ['Spring Framework 7', 'Spring Boot 4', 'API versioning', 'Deprecation', 'Sunset', 'lifecycle'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' }
+  ]
+},
+{
+  id: 'spring-164',
+  topic: 'spring',
+  level: 'senior',
+  q: 'Nâng một service từ Boot 3.5 lên Boot 4.0: ứng dụng boot được, test xanh, nhưng vài endpoint trả JSON ngày giờ dạng khác hẳn trước và mobile parse lỗi hàng loạt. Vì sao chuyển Jackson 3 ({{tools.jackson}}) cùng Jakarta EE 11 dễ gây hỏng âm thầm như vậy, và bạn chẩn đoán bằng cây dependency và cấu hình {{ObjectMapper}} thế nào?',
+  a: `**Tóm tắt:** Nâng Boot 4 nguy hiểm nhất không phải lỗi crash ồn ào mà là đổi định dạng JSON âm thầm. Jackson 3 đổi package databind từ {{com.fasterxml.jackson}} sang {{tools.jackson}}; các annotation của module jackson-annotations (như {{@JsonFormat}}) vẫn ở {{com.fasterxml.jackson.annotation}} nên phần code đó biên dịch được, còn annotation thuộc databind như {{@JsonSerialize}} chuyển sang {{tools.jackson.databind.annotation}}; đồng thời cấu hình quen tay thời Jackson 2 (đăng ký module, mixin, mapper tự tạo bằng {{new ObjectMapper()}}) không còn áp dụng cho mapper do Boot 4 quản lý. Kết quả: ứng dụng boot bình thường, chỉ một số endpoint đổi cách ghi ngày giờ và client vỡ. Chẩn đoán bằng cây dependency, rà soát mọi chỗ tự tạo mapper, và khóa định dạng bằng test hợp đồng JSON.
+
+### Thuật ngữ cần nắm
++- **Jackson**: thư viện chuyển object Java thành JSON (serialize) và ngược lại (deserialize); Boot 4 dùng bản 3.
++- **Serialize**: biến object trong bộ nhớ thành chuỗi JSON gửi qua mạng.
++- **ObjectMapper**: đối tượng trung tâm của Jackson thực hiện serialize/deserialize; cấu hình của nó quyết định mọi định dạng.
++- **Annotation Jackson**: chú thích như {{@JsonFormat}} gắn trên trường để chỉ cách ghi; các annotation của jackson-annotations như {{@JsonFormat}}, {{@JsonProperty}} vẫn nằm trong package {{com.fasterxml.jackson.annotation}} ở Jackson 3, còn annotation thuộc databind như {{@JsonSerialize}} chuyển sang {{tools.jackson.databind.annotation}}.
++- **Cây dependency (dependency tree)**: danh sách phụ thuộc lồng nhau mà build nhìn thấy, dùng lệnh dependency:tree của Maven hoặc dependencies của Gradle.
++- **Test hợp đồng (contract test)**: test khóa định dạng request/response đã thỏa thuận giữa hai bên, đổi định dạng là test đỏ.
++- **Jakarta EE 11**: bộ chuẩn đi kèm Boot 4 (Servlet 6.1, Persistence 3.2, Validation 3.1); phần này thường nổ rõ ràng lúc boot/test, khác hẳn kiểu hỏng âm thầm của JSON.
+
+### Vì sao hỏng âm thầm chứ không crash
+1. **Hai package databind cùng tồn tại được.** Vì Jackson 3 là {{tools.jackson.databind}} còn Jackson 2 là {{com.fasterxml.jackson.databind}}, classpath không báo trùng class kiểu cũ. Một thư viện cũ kéo Jackson 2 vào vẫn chạy, chỉ là serialize bằng mapper của nó với cấu hình của nó, trong khi phần còn lại của app dùng mapper Jackson 3 của Boot 4. Hai nguồn định dạng khác nhau sống trong cùng một tiến trình.
+2. **Annotation cũ vẫn biên dịch.** Vì annotation không đổi package nhà, các {{@JsonFormat}} cũ qua được vòng biên dịch, nhưng nếu dữ liệu đi qua mapper Jackson 2 sót lại (hoặc ngược lại), ý nghĩa của chúng đổi theo cấu hình của mapper đó. Lỗi không xuất hiện ở bước build.
+3. **Mapper tự tạo bỏ qua cấu hình Boot.** Bất kỳ chỗ nào tự {{new ObjectMapper()}} đều không ăn cấu hình chung (định dạng ngày giờ, module đã đăng ký). Thời Boot 3 đây đã là nguồn lệch định dạng; sang Boot 4, import Jackson 2 ở các chỗ đó hoặc gãy biên dịch (nếu dọn sạch) hoặc được thư viện cũ "cứu" bằng cách kéo Jackson 2 trở lại, biến thành boomerang âm thầm.
+4. **Cấu hình Jackson 2 không tự chuyển.** Việc đăng ký module java.time hay mixin theo kiểu Jackson 2 không áp dụng cho mapper Jackson 3; ở Jackson 3 hỗ trợ java.time đã tích hợp trong databind và không cần đăng ký module riêng như trước (xem câu spring-136). Ai chép nguyên cấu hình cũ sang sẽ hoặc không biên dịch, hoặc bị bỏ qua một cách lặng lẽ.
+
+~~~java
+// SAI sau nâng cấp: mapper tự tạo, bỏ qua toàn bộ cấu hình chung của Boot 4
+ObjectMapper mapperCu = new ObjectMapper(); // Jackson 2 sót lại qua thư viện cũ
+
+// ĐÚNG: dùng mapper do Boot quản lý (Jackson 3, tools.jackson.databind.ObjectMapper)
+// và để Boot áp dụng cấu hình thống nhất cho mọi endpoint
+private final tools.jackson.databind.ObjectMapper mapper;
+
+public String ghiJson(OrderResponse response) {
+    return mapper.writeValueAsString(response); // một nguồn định dạng duy nhất
+}
+~~~
+
+### Quy trình chẩn đoán từng bước
+1. **Xem cây dependency trước tiên.** Tìm xem còn artefact Jackson 2 databind nào không, và artefact nào kéo nó vào. Nếu có, đó là nghi phạm số một cho các endpoint dùng thư viện đó.
+2. **Rà soát mọi chỗ tự tạo mapper.** Tìm kiếm {{new ObjectMapper}} và các import {{com.fasterxml.jackson.databind}} còn sót trong codebase.
+3. **So JSON trước và sau ở cùng một dữ liệu.** Lấy một response mẫu cố định (cùng đối tượng, cùng thời điểm) chạy qua mapper cũ và mới, diff từng trường. Trường ngày giờ đổi dạng là bằng chứng, không cần đoán.
+4. **Kiểm tra bean mapper đang dùng thật.** Ghi log hoặc kiểm tra trong test xem mapper được inject thuộc package nào và có đúng bean do Boot quản lý không.
+5. **Khóa bằng test hợp đồng.** Serialize các response quan trọng với dữ liệu cố định và khẳng định chuỗi JSON mong đợi; từ nay đổi định dạng sẽ đỏ ở CI chứ không đỏ ở máy khách.
+
+| Nguồn hỏng | Dấu hiệu | Cách sửa |
+|---|---|---|
+| Thư viện cũ kéo Jackson 2 databind | Chỉ endpoint qua thư viện đó sai định dạng | Nâng thư viện lên bản tương thích Jackson 3, hoặc cách ly mapper Jackson 2 của nó |
+| {{new ObjectMapper()}} rải rác | Định dạng lệch từng chỗ, không theo cấu hình chung | Inject mapper do Boot quản lý ở mọi nơi |
+| Cấu hình Jackson 2 chép nguyên sang | Module/mixin không có tác dụng với mapper Jackson 3 | Viết lại cấu hình theo Jackson 3, bỏ đăng ký module java.time cũ |
+| Thiếu test hợp đồng JSON | Chỉ phát hiện khi client thật báo lỗi | Thêm test serialize dữ liệu cố định cho các response quan trọng |
+
+### Ví dụ đời thực
+Một service nâng từ Boot 3.5 lên 4.0, boot và toàn bộ test nghiệp vụ đều xanh. Hai ngày sau, mobile báo lỗi parse hàng loạt ở màn hình chi tiết đơn hàng, khoảng 4% request lỗi. Điều tra bằng cây dependency phát hiện một thư viện gửi email nội bộ vẫn kéo Jackson 2 databind; endpoint chi tiết đơn hàng tình cờ serialize qua mapper tự tạo của thư viện đó. Cùng một đối tượng đơn hàng, endpoint danh sách (dùng mapper Boot 4) trả ngày giờ dạng chuỗi ISO bình thường, còn endpoint chi tiết trả trường {{ngayTao}} dạng số khác hẳn, khiến parser phía mobile chờ chuỗi nên nổ lỗi. Xử lý: nâng thư viện gửi email lên bản tương thích Jackson 3 (đồng thời loại Jackson 2 khỏi cây dependency), thay mọi {{new ObjectMapper()}} bằng mapper được inject, và thêm test hợp đồng serialize cho hai endpoint trên với dữ liệu cố định. Lỗi parse về không trong ngày, và lần nâng framework sau có lưới: test hợp đồng bắt được ngay ở CI.
+
+### Lỗi hay gặp
++- Chỉ sửa import cho biên dịch được rồi phát hành, không kiểm tra định dạng JSON đầu ra.
++- Thấy còn Jackson 2 trong cây dependency vẫn để yên vì "app vẫn chạy".
++- Để nhiều nguồn mapper tồn tại (Boot quản lý, tự tạo, của thư viện), mỗi nguồn một định dạng.
++- Chỉ test đơn vị nghiệp vụ, không có test nào khóa chuỗi JSON mong đợi.
++- Nhầm lỗi Jakarta EE 11 nổ lúc boot (dễ thấy) với lỗi JSON âm thầm (khó thấy, nguy hiểm hơn).
+
+### Trả lời mẫu khi phỏng vấn
+"Boot 4 chuyển Jackson sang bản 3 với package tools.jackson; các annotation của jackson-annotations vẫn ở com.fasterxml.jackson.annotation nên nhiều code cũ biên dịch được, dù annotation thuộc databind như @JsonSerialize đã chuyển sang tools.jackson.databind.annotation, rủi ro nằm ở chỗ đó. Hai databind Jackson 2 và 3 có package khác nhau nên cùng tồn tại trong classpath mà không báo trùng, và mỗi mapper tự tạo bằng new ObjectMapper lại bỏ qua cấu hình chung của Boot. Kết quả là ứng dụng boot bình thường nhưng một số endpoint đổi cách ghi ngày giờ âm thầm và client vỡ. Tôi chẩn đoán bằng cây dependency để tìm Jackson 2 sót lại qua thư viện cũ, rà mọi chỗ tự tạo mapper, so JSON trước và sau nâng cấp trên cùng một dữ liệu cố định, và cuối cùng khóa định dạng bằng test hợp đồng serialize. Jakarta EE 11 thường nổ rõ ràng lúc boot, còn JSON mới là thứ hỏng im lặng cần lưới an toàn riêng."
+
+> Senior tip: khi nâng framework, hãy diff JSON đầu ra của các endpoint quan trọng trước khi phát hành, bằng một dữ liệu mẫu cố định chạy trên cả hai phiên bản. Năm phút diff này rẻ hơn nhiều so với một đợt rollback vì mobile parse lỗi, và nó bắt được đúng loại hỏng âm thầm mà test nghiệp vụ không nhìn thấy.
+
+`,
+  follow: [
+    'Vì sao Jackson 2 và Jackson 3 cùng tồn tại trong classpath mà không báo lỗi trùng class?',
+    'Một thư viện cũ không nâng cấp được và vẫn kéo Jackson 2: bạn cách ly mapper của nó thế nào?',
+    'Test hợp đồng JSON khác test đơn vị serialize thông thường ở điểm nào?'
+  ],
+  tags: ['Spring Boot 4', 'Jackson 3', 'Jakarta EE 11', 'ObjectMapper', 'migration', 'contract test'],
+  refs: [
+    { type: 'doc', title: 'Spring Boot 4.0 Release Notes', url: 'https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes' },
+    { type: 'doc', title: 'Spring Boot 4.0.0 available now', url: 'https://spring.io/blog/2025/11/20/spring-boot-4-0-0-available-now/' }
+  ]
+},
 );
