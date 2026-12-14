@@ -14564,5 +14564,95 @@ Nhà máy ở Bắc Ninh nhận file đặt hàng từ hệ thống legacy đặ
 Một service gửi hoá đơn PDF đính kèm email mã hoá bằng lớp nội bộ cũ. Khi nâng JDK, build hỏng ở đúng dòng import đó. Nhóm thay bằng {{Base64.getMimeEncoder()}} để giữ nguyên định dạng xuống dòng mà hệ thống thư cũ chấp nhận, và bổ sung kiểm thử khứ hồi (mã hoá rồi giải mã) với dữ liệu dài hơn 57 bytes — ngưỡng mà xuống dòng MIME bắt đầu xuất hiện.
 
 > Senior tip: rà soát các import {{sun.misc.*}} và {{com.sun.*}} nội bộ trước mỗi lần nâng LTS bằng {{jdeps --jdk-internals}} — đây là nhóm lỗi compile xuất hiện hàng loạt trong các codebase lâu năm. Khi thay thế, nhớ kiểm tra khác biệt hành vi như xuống dòng, đệm ký tự và độ chặt của bộ giải mã bằng dữ liệu thật, đừng chỉ thay tên lớp rồi hy vọng giống hệt.`,
+},
+{
+  id: 'qz-kotlin-081', topic: 'kotlin', level: 'senior', q: 'Trong Kotlin, biểu thức user?.name?.length trả về gì nếu user là null?',
+  options: ['Ném NullPointerException', '0', 'null', 'chuỗi rỗng'],
+  answer: 2,
+  explain: `**Tóm tắt:** Toán tử ?. (safe call) trả về null ngay khi bất kỳ mắt xích nào null.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
 }
+, {
+  id: 'qz-kotlin-082', topic: 'kotlin', level: 'mid', q: 'Khai báo data class User(val name: String, val age: Int) tự sinh những phương thức nào?',
+  options: ['equals, hashCode, toString, copy, componentN', 'chỉ toString', 'chỉ equals và hashCode', 'getter/setter'],
+  answer: 0,
+  explain: `**Tóm tắt:** data class tự sinh equals, hashCode, toString, copy và componentN cho destructuring.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-083', topic: 'kotlin', level: 'senior', q: 'Hàm extension fun String.isEmail() có thể làm được điều nào?',
+  options: ['Thêm method vào String mà không sửa source', 'Truy cập private field', 'Gọi như method', 'Biến String thành subtype'],
+  answer: 0,
+  explain: `**Tóm tắt:** Extension thêm method mới cho kiểu có sẵn, gọi như method thông thường.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-084', topic: 'kotlin', level: 'senior', q: 'Scope function apply khác also ở điểm nào?',
+  options: ['apply dùng this, also dùng it; cả hai trả về receiver', 'apply trả về kết quả lambda', 'apply chỉ mutable', 'apply extension của Any?'],
+  answer: 0,
+  explain: `**Tóm tắt:** apply lambda receiver là this; also lambda param là it; cả hai trả về receiver.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-085', topic: 'kotlin', level: 'senior', q: 'Sealed class + when: nếu when là expression và sealed class có các subclass đã liệt kê đủ, điều gì xảy ra?',
+  options: ['Compiler báo lỗi nếu thiếu nhánh', 'Runtime ném MatchException', 'Trả về null cho nhánh thiếu', 'Tự động thêm else'],
+  answer: 0,
+  explain: `**Tóm tắt:** Với sealed class, when expression phải exhaustive; thiếu nhánh → lỗi compile.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-086', topic: 'kotlin', level: 'senior', q: 'Trong coroutine, launch và async khác nhau ở điểm nào?',
+  options: ['launch trả Job, async trả Deferred<T> có kết quả', 'launch blocking', 'launch single thread', 'cả hai trả Job'],
+  answer: 0,
+  explain: `**Tóm tắt:** launch fire-and-forget trả Job; async trả Deferred<T> để await lấy kết quả.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-087', topic: 'kotlin', level: 'senior', q: 'Hàm suspend fun fetch() có thể gọi từ đâu?',
+  options: ['Chỉ từ coroutine hoặc hàm suspend khác', 'Từ bất kỳ hàm thường', 'Chỉ từ main thread', 'Chỉ từ runBlocking'],
+  answer: 0,
+  explain: `**Tóm tắt:** suspend function chỉ gọi được trong coroutine context hoặc từ hàm suspend khác.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-088', topic: 'kotlin', level: 'mid', q: 'Để Java gọi một Kotlin companion object method như static, dùng annotation nào?',
+  options: ['JvmStatic', 'JvmOverloads', 'JvmField', 'JvmName'],
+  answer: 0,
+  explain: `**Tóm tắt:** JvmStatic sinh thêm static method trong class chứa companion.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-089', topic: 'kotlin', level: 'senior', q: 'Kotlin function fun greet(name: String = "world") từ Java gọi greet() (không args) sẽ thế nào?',
+  options: ['Compile error: Java không thấy default argument', 'Chạy với name=world', 'NPE', 'Chạy với name=null'],
+  answer: 0,
+  explain: `**Tóm tắt:** Java không hỗ trợ default arguments; cần JvmOverloads để sinh overload.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+, {
+  id: 'qz-kotlin-090', topic: 'kotlin', level: 'senior', multi: true, q: 'Những điều nào đúng về lateinit var trong Kotlin? (Chọn 3)',
+  options: ['Chỉ dùng với var, không val', 'Có thể dùng với primitive types', 'Phải là non-null reference type', 'Truy cập trước khi gán ném UninitializedPropertyAccessException'],
+  answer: [0, 2, 3],
+  explain: `**Tóm tắt:** lateinit chỉ dùng cho var (không phải val), chỉ cho reference types (không phải primitive), và truy cập trước khi gán ném UninitializedPropertyAccessException.
+
+### Vì sao đúng
+- **Chỉ var, không val**: lateinit yêu cầu khả năng gán sau khi khai báo, nên chỉ áp dụng cho {{var}}. {{val}} là bất biến, không thể gán sau.
+- **Không dùng cho primitive types**: lateinit chỉ hoạt động với reference types (class, interface, array...). Với primitive (Int, Boolean...) Kotlin dùng giá trị mặc định (0, false...) nên không cần lateinit.
+- **Phải là non-null reference type**: kiểu của lateinit var không được nullable ({{String?}}), vì cơ chế kiểm tra "đã gán hay chưa" dựa trên việc field có null hay không bên trong; cho phép null sẽ gây nhầm lẫn.
+- **Truy cập trước khi gán ném exception**: khi đọc lateinit var chưa được gán, runtime ném {{UninitializedPropertyAccessException}} với thông báo tên property.
+
+### Vì sao phương án sai
+- **Có thể dùng với primitive types**: sai. Primitive types không hỗ trợ lateinit; dùng {{lateinit var x: Int}} sẽ báo lỗi biên dịch.
+
+> Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}
+
 )
