@@ -12973,13 +12973,14 @@ Dịch vụ thanh toán gửi đối tượng ThanhToan (số tiền, thời gia
   topic: 'core',
   level: 'mid',
   q: 'String pool (chuỗi trung tâm) là gì, intern() làm gì, và khởi tạo String bằng "abc" khác new String("abc") ở đâu? Khi nào cần dùng intern() và rủi ro bộ nhớ nếu quá sử dụng?',
-  a: `**Tóm tắt:** String pool là vùng bộ nhớ heap (Java 7+) lưu các chuỗi được intern để tận dụng lại (string deduplication). Chuỗi viết bằng nháy kép ("abc") tự động được đưa vào pool. new String("abc") tạo đối tượng mới trên heap, không được thêm vào pool nếu không gọi intern(). == so sánh tham chiếu, equals() so sánh nội dung. intern() trả về chuỗi từ pool nếu có, ngược lại thêm vào pool. Quá sử dụng intern() tiêu tốn bộ nhớ pool (bảng string table trong native memory) không được xóa, có thể OOM.
+  a: `**Tóm tắt:** String pool là vùng bộ nhớ heap (Java 7+) lưu các chuỗi được intern để tận dụng lại (string deduplication). Chuỗi viết bằng nháy kép ("abc") tự động được đưa vào pool. new String("abc") tạo đối tượng mới trên heap, không được thêm vào pool nếu không gọi intern(). == so sánh tham chiếu, equals() so sánh nội dung. intern() trả về chuỗi từ pool nếu có, ngược lại thêm vào pool. Các entry của string table (bảng ở native memory) có thể bị GC khi không còn tham chiếu mạnh; nhưng intern hàng loạt chuỗi khác nhau có thể làm string table phình, tốn CPU/bộ nhớ và có thể OOM nếu intern quá nhiều chuỗi duy nhất (cờ JVM -XX:StringTableSize).
 
 ### Cơ chế hoạt động
 - Chuỗi literal "abc": compiler đưa vào constant pool, tại runtime JVM intern vào string pool, cùng một chuỗi chỉ có một đối tượng.
 - new String("abc"): tạo đối tượng String mới trên heap, mảng ký tự/byte mới, != với literal.
 - String.intern(): kiểm tra string pool, nếu có chuỗi giống nhau trả về tham chiếu đó, nếu chưa có thêm vào pool và trả về.
-- Java 7+: string pool (các đối tượng String) ở heap, nhưng bảng băm quản lý pool (string table) nằm ở native memory (off-heap). Chuỗi intern tại runtime có thể GC nếu không còn tham chiếu; literal compile-time được class loader giữ lại không GC.
+- Java 7+: string pool (các đối tượng String) nằm trên heap, nhưng bảng băm quản lý pool (string table) nằm ở native memory (off-heap). Entry trong string table (chuỗi intern) được GC khi không còn tham chiếu mạnh; literal compile-time được class loader giữ lại.
+- String deduplication của G1 (-XX:+UseStringDeduplication) dùng chung mảng byte để tối ưu trùng lặp trong G1; nó khác intern(): intern() đưa chuỗi vào string table (native memory), còn deduplication của G1 chỉ dùng chung mảng byte trên heap, không tạo entry trong string table.
 - == kiểm tra cùng tham chiếu, equals() kiểm tra cùng nội dung.
 
 ### Mã ví dụ (dưới 30 dòng)
@@ -13000,12 +13001,12 @@ public class StringPool {
 ~~~
 
 ### Ví dụ thực sự
-Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp nhiều lần. Nếu lưu String mới mỗi lần, bộ nhớ tăng nhanh. Dùng intern() cho request id để tất cả dòng cùng id chia sẻ một đối tượng String, giảm bộ nhớ đáng kể. Nhưng nếu intern tất cả chuỗi (bao gồm chuỗi duy nhất), string table tăng không hạn chế, bộ nhớ không giải phóng, có thể OOM. Nên chỉ intern chuỗi lặp lại nhiều lần và ngắn, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần.
+Dịch vụ xử lý log hàng triệu dòng, mỗi dòng có request id lặp nhiều lần. Nếu lưu String mới mỗi lần, bộ nhớ tăng nhanh. Dùng intern() cho request id để tất cả dòng cùng id chia sẻ một đối tượng String, giảm bộ nhớ đáng kể. Nhưng nếu intern hàng loạt các chuỗi duy nhất, string table (native memory) phình không giới hạn, tốn CPU/bộ nhớ và có thể OOM do string table phèng; các chuỗi đã intern vẫn có thể bị GC khi không còn tham chiếu mạnh. Nên chỉ intern chuỗi lặp lại nhiều lần và ngắn, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần.
 
 ### Trả lời mẫu khi phỏng vấn
-"String pool là vùng lưu chuỗi đã intern để tận dụng lại. Chuỗi literal "abc" tự động được intern, cùng một chuỗi chỉ có một đối tượng. new String("abc") tạo đối tượng mới trên heap, != với literal. intern() kiểm tra pool, nếu có trả về tham chiếu có sẵn, nếu chưa có thêm vào pool. == so sánh tham chiếu, equals() so sánh nội dung. Em chỉ dùng intern() cho chuỗi lặp lại nhiều lần (ví dụ request id, mã đơn vị) để giảm bộ nhớ, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần vì string table không được xóa, có thể OOM. Java 7+ string pool ở heap, nhưng string table ở native memory."
+"String pool là vùng lưu chuỗi đã intern để tận dụng lại. Chuỗi literal "abc" tự động được intern, cùng một chuỗi chỉ có một đối tượng. new String("abc") tạo đối tượng mới trên heap, != với literal. intern() kiểm tra pool, nếu có trả về tham chiếu có sẵn, nếu chưa có thêm vào pool. == so sánh tham chiếu, equals() so sánh nội dung. Em chỉ dùng intern() cho chuỗi lặp lại nhiều lần (ví dụ request id, mã đơn vị) để giảm bộ nhớ, tránh intern chuỗi dài hoặc chỉ xuất hiện một lần vì intern hàng loạt chuỗi duy nhất có thể làm string table phình và OOM nếu intern quá nhiều chuỗi duy nhất (cờ JVM -XX:StringTableSize); Java 7+ string pool (các đối tượng String) nằm trên heap, các entry của string table có thể bị GC khi không còn tham chiếu mạnh, nhưng bảng string table nằm ở native memory."
 
-> Senior tip: intern() không miễn phí: cần đồng bộ (contention) và string table không tự xóa. Chỉ dùng khi chuỗi lặp lại nhiều lần và ngắn. Nếu cần giảm bộ nhớ chuỗi trùng lặp nhiều, bật G1 GC với string deduplication (-XX:+UseStringDeduplication), không cần intern tay.`,
+> Senior tip: intern() không miễn phí: cần đồng bộ (contention), và các entry của string table có thể bị GC khi không còn tham chiếu mạnh; nhưng string table (bảng native memory) có thể phình khi intern hàng loạt chuỗi duy nhất (cờ JVM -XX:StringTableSize). Chỉ dùng khi chuỗi lặp lại nhiều lần và ngắn. Nếu cần giảm bộ nhớ chuỗi trùng lặp nhiều, bật G1 GC với string deduplication (-XX:+UseStringDeduplication), không cần intern tay.`,
   follow: [
     'Java 7 chuyển string pool từ PermGen sang heap có tác động như thế nào đến OOM?',
     'intern() trả về gì nếu chuỗi chưa có ở pool, và có thể GC không?',
