@@ -5410,11 +5410,16 @@ Một agent đơn tuần tự hợp lý nếu bước sau cần quyết định 
 
 Đầu tiên định nghĩa **task contract** (hợp đồng tác vụ): mục tiêu, nguồn được phép đọc, dữ liệu tối thiểu, schema kết quả, deadline và điều kiện báo “không đủ bằng chứng”. Worker chỉ nhận phần hồ sơ cần thiết, có taskId và không được tự tạo worker con không giới hạn.
 
-~~~text
-Orchestrator
-  |-- hợp đồng --> Worker hợp đồng ----|
-  |-- giao dịch --> Worker thanh toán -+--> Validator --> Tổng hợp
-  |-- chính sách --> Worker chính sách -|
+~~~flow
+title: Fan-out hồ sơ cho nhiều worker
+dir: TB
+orch[Orchestrator] -> w1[Worker hợp đồng]
+orch -> w2[Worker thanh toán]
+orch -> w3[Worker chính sách]
+w1 -> val[Validator]
+w2 -> val
+w3 -> val
+val -> agg[Tổng hợp]
 ~~~
 
 ### Gộp kết quả có kiểm soát

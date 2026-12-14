@@ -1143,18 +1143,19 @@ Giống đào tạo nhân viên mới ở tập đoàn:
 - **MCP (Model Context Protocol)**: chuẩn mở để kết nối model với công cụ và dữ liệu (Jira, Drive, DB nội bộ) qua một "server MCP".
 
 ### Kiến trúc đề xuất
-~~~text
-Nguồn: Confluence, SharePoint, Drive, PDF quy trình, Jira, ERP
-   | (pipeline ingest: chuẩn hoá, chia đoạn, gắn metadata: phòng ban, ngôn ngữ, ACL, ngày cập nhật)
-   v
-Kho tri thức: vector index + BM25 index (+ ACL theo document)
-   |
-Câu hỏi --> [Auth: user, phòng ban] --> Retrieval (hybrid, lọc theo ACL) --> top 10–20 đoạn
-                                                              |
-         system prompt cố định (cache) + đoạn truy xuất + câu hỏi --> Claude
-                                                              |
-                         Câu trả lời + trích dẫn nguồn (link tài liệu, ngày cập nhật)
-Dữ liệu sống (tồn kho, ticket) --> MCP server / tool có kiểm soát quyền
+~~~flow
+title: Knowledge cho Claude theo loại tri thức
+dir: TB
+sources[Nguồn: Confluence, SharePoint, Drive] -> ingest[Chuẩn hoá, chia đoạn, metadata + ACL]
+ingest -> store[(Vector index + BM25 index)]
+query[Câu hỏi] -> auth[Auth: user, phòng ban]
+auth -> retrieval[Hybrid retrieval lọc theo ACL]
+store -> retrieval
+retrieval -> prompt[Prompt + đoạn truy xuất + câu hỏi]: top 10-20 đoạn
+prompt -> claude[Claude]
+claude -> ans[Câu trả lời + trích dẫn nguồn]
+live[Dữ liệu sống] -> mcp[MCP server / tool có kiểm soát quyền]
+mcp -> claude
 ~~~
 
 ### Từng bước triển khai
@@ -1637,13 +1638,18 @@ Nếu Claude gọi nhiều tool một lượt và bạn chạy tuần tự, khi 
 Context là tài nguyên hữu hạn: càng nhiều token, độ chính xác và khả năng nhớ càng giảm (docs gọi là **context rot**). Một agent nghiên cứu đọc 30 trang web sẽ nhồi hàng trăm nghìn token vào context chính. Nếu giao cho 3 subagent, mỗi cái đọc 10 trang rồi trả về 1 trang tóm tắt, agent chính chỉ thấy 3 trang "sạch" để tổng hợp.
 
 ### Sơ đồ
-~~~text
-User ─▶ Orchestrator (system prompt: lập kế hoạch, tổng hợp)
-          │  tool: delegate(task, tools_profile)
-          ├─▶ Subagent A: "Tìm lỗi trong module billing" (Read, Grep)  ─┐
-          ├─▶ Subagent B: "Tìm lỗi trong module payment" (Read, Grep)  ─┼─▶ tóm tắt ≤ 500 từ
-          └─▶ Subagent C: "Chạy test suite" (Bash: chỉ mvn test)       ─┘
-Orchestrator đọc 3 bản tóm tắt ─▶ quyết định ─▶ trả lời user
+~~~flow
+title: Orchestrator giao việc cho subagent
+dir: TB
+user((User)) -> orch[Orchestrator: lập kế hoạch, tổng hợp]
+orch -> sa[Subagent A: lỗi billing · Read, Grep]
+orch -> sb[Subagent B: lỗi payment · Read, Grep]
+orch -> sc[Subagent C: chạy test · chỉ mvn test]
+sa -> sum[Tóm tắt <= 500 từ]
+sb -> sum
+sc -> sum
+sum -> orch
+orch -> user: trả lời
 ~~~
 
 ### Khi nào dùng / không dùng

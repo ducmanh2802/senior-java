@@ -2789,13 +2789,16 @@ Chuyển hệ thống lên cloud giống **chuyển một nhà hàng đang mở 
 6. **Cutover database (cửa sổ 1 giờ)**: dừng ghi ở nguồn → chờ CDC lag về 0 → kiểm tra số dòng/checksum các bảng trọng yếu → đổi cấu hình kết nối (DNS nội bộ) → mở ghi ở đích → smoke test nghiệp vụ.
 7. **Rollback**: chuẩn bị sẵn DMS task **chiều ngược** (AWS → on-prem) bật ngay sau cutover để on-prem không bị bỏ lại phía sau; tiêu chí rollback (ví dụ lỗi nghiệp vụ nghiêm trọng trong 72 giờ) được thống nhất trước.
 
-~~~text
-Tháng   1-2        3-4            5-7                 8            9
-      Khảo sát → Landing zone → Wave 1..3 service → Diễn tập DB → Cutover DB
-                  DX/VPN         (replatform ECS)     2-3 lần      cửa sổ 1h
-DB:   Oracle on-prem ══ DMS full load ══ CDC liên tục ════════╗
-                                                               ╚═► đích (RDS/Aurora)
-                                                     sau cutover: CDC ngược → on-prem (rollback)
+~~~flow
+title: Lộ trình 9 tháng đưa on-prem lên AWS
+dir: TB
+survey[Khảo sát · tháng 1-2] -> landing[Landing zone + VPN/DX · tháng 3-4]
+landing -> waves[Wave 1-3 · tháng 5-7: replatform ECS]
+waves -> drill[Diễn tập DB 2-3 lần · tháng 8]
+drill -> cutover[Cutover DB · tháng 9, cửa sổ 1 giờ]
+onprem[(Oracle on-prem)] -> dms[DMS full load + CDC liên tục]
+dms -> target[(RDS/Aurora)]
+cutover -> rollback[CDC ngược về on-prem: rollback]
 ~~~
 
 ### Chọn chiến lược
@@ -3242,15 +3245,24 @@ Hệ thống nội bộ ngân hàng: service A (subnet app) gọi service B (sub
   a: `**Tóm tắt:** Landing zone là **khung nhiều tài khoản AWS đã được quản trị sẵn** trước khi đưa workload lên: AWS Organizations với cấu trúc **OU** (Security, Infrastructure, Workloads Prod/NonProd, Sandbox), **Control Tower** để dựng và quản lý guardrail, **account vending** (Account Factory hoặc AFT) để cấp tài khoản mới theo chuẩn, **SCP** chặn những gì không bao giờ được phép, tài khoản **Log Archive** và **Audit** tách biệt, và tài khoản **Network** tập trung (Transit Gateway, kết nối on-prem, kiểm soát egress).
 
 ### Cấu trúc gợi ý cho ngân hàng
-~~~text
-Root (management account: chỉ dùng cho Organizations, billing)
-├── Security OU: Log Archive, Audit (Security Tooling: GuardDuty, Security Hub, Config tổng hợp)
-├── Infrastructure OU: Network (TGW, Direct Connect, egress firewall), Shared Services (CI/CD, ECR)
-├── Workloads OU
-│   ├── Prod OU: core-payments-prod, cards-prod, ...
-│   └── NonProd OU: core-payments-dev, ...-uat
-├── Sandbox OU: tài khoản thử nghiệm có ngân sách giới hạn
-└── Suspended OU: tài khoản chờ đóng
+~~~flow
+title: Cấu trúc Organizations theo OU
+dir: TB
+root[Root: chỉ billing + Organizations] -> sec[Security OU]
+root -> infra[Infrastructure OU]
+root -> work[Workloads OU]
+root -> sandbox[Sandbox OU: ngân sách giới hạn]
+root -> suspended[Suspended OU: chờ đóng]
+sec -> loga[Log Archive]
+sec -> audit[Audit]
+sec -> sectool[Security Tooling]
+infra -> network[Network: TGW, DX, egress]
+infra -> shared[Shared Services: CI/CD, ECR]
+work -> prod[Prod OU]
+work -> nonprod[NonProd OU]
+prod -> payp[core-payments-prod]
+prod -> cardsp[cards-prod]
+nonprod -> payd[core-payments-dev/uat]
 ~~~
 
 ### SCP guardrail (ví dụ)
@@ -6928,13 +6940,22 @@ Hãy xem credential tạm của task giống thẻ nhân viên bị kẻ trộm 
 5. Kẻ tấn công thử đọc object mã hoá SSE-KMS: cần {{kms:Decrypt}}, nhưng KMS key policy chỉ cho {{aws:PrincipalOrgID = o-xxxx}} và điều kiện {{kms:ViaService = s3.<region>.amazonaws.com}}. Principal ngoài org bị từ chối. Vì sao: thêm một lớp khóa độc lập với S3.
 6. CloudTrail ghi lại các lệnh GetObject/PutObject thất bại từ vpce lạ hoặc IP lạ; GuardDuty báo finding {{UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration}}. Vì sao: phát hiện sớm để thu hồi session token (revoke) trước khi thiệt hại lan rộng.
 
-~~~text
-Sơ đồ attempt:
-Task ECS (bị chiếm) --GetObject--> S3 bucket "khach-hang"
-    |  bucket policy: aws:SourceVpce = vpce-bank  -> nếu sai vpce: DENY
-    |  key policy KMS: aws:PrincipalOrgID = o-bank -> nếu sai org: DENY
-    +--PutObject--> bucket cua ke tan cong  -> task role KHONG co quyen ARN ngoai -> DENY
-CloudTrail + GuardDuty -> phat hien, revoke session token
+~~~flow
+title: Chặn truy cập dù credential task đã lộ
+dir: TB
+task[Task ECS bị chiếm] -> s3get[GetObject khach-hang]
+s3get -> bp{SourceVpce đúng vpce ngân hàng?}
+bp -> deny1[Deny: sai vpce]: không
+bp -> kms{KMS đúng PrincipalOrgID tổ chức?}: có
+kms -> deny2[Deny: sai org]: không
+kms -> allow1[Đọc object thành công]: có
+task -> s3put[PutObject bucket kẻ tấn công]
+s3put -> iam{Task role có quyền ARN ngoài?}
+iam -> deny3[Deny: least privilege]: không
+iam -> allow2[Nếu có quyền: PutObject lọt]: có
+s3get --> ct[CloudTrail + GuardDuty]
+s3put --> ct
+ct -> revoke[Thu hồi session token]
 ~~~
 
 ### Lớp phòng thủ (defense in depth)
@@ -8175,26 +8196,21 @@ Với 3 truy vấn chính, tôi chọn pk=accountId, sk=createdAt#txnId cho lị
 - **RPO/RTO thực tế**: DDB replication lag thường <1s (RPO), Global Accelerator failover ~30s + app reconnect ~1-2p (RTO).
  
 ### Kiến trúc active-passive (DDB + S3 + Global Accelerator)
-~~~text
-Region chính (ap-southeast-1)                    Region phụ (ap-southeast-3)
-+-------------------------+                      +-------------------------+
-| ALB -> ECS Fargate      |                      | ALB -> ECS Fargate      |
-|   (ghi + đọc DDB)       |                      |   (chỉ đọc DDB, standby)|
-+-----------+-------------+                      +-----------+-------------+
-            |                                                |
-            v                                                v
-+-------------------------+              REPLICATION         +-------------------------+
-| DynamoDB Global Tables  | <----------------------------> | DynamoDB Global Tables  |
-|   (multi-master)        |     async <1s typical          |   (multi-master)        |
-+-------------------------+                                  +-------------------------+
-            |                                                |
-            v                                                v
-+-------------------------+              CRR                 +-------------------------+
-| S3 bucket (chứng từ)    | -----------------------------> | S3 bucket (replica)     |
-+-------------------------+                                  +-------------------------+
- 
-Global Accelerator: 2 endpoint (ALB mỗi region), health check /actuator/health,
-failover tự động khi region chính unhealthy.
+~~~flow
+title: Active-passive DDB Global Tables + S3 + Global Accelerator
+dir: TB
+ga[Global Accelerator] -> albP[ALB ap-southeast-1]
+ga -> albS[ALB ap-southeast-3]
+albP -> ecsP[ECS Fargate: ghi + đọc]
+albS -> ecsS[ECS Fargate: chỉ đọc, standby]
+ecsP -> ddbP[(DynamoDB Global Tables)]
+ecsS -> ddbS[(DynamoDB Global Tables)]
+ddbP <-> ddbS: async, thường dưới 1 giây
+ecsP -> s3P[(S3 chứng từ)]
+s3P -> s3S[(S3 replica)]: CRR
+ecsS -> s3S
+group ap-southeast-1: albP, ecsP, ddbP, s3P
+group ap-southeast-3: albS, ecsS, ddbS, s3S
 ~~~
  
 ### Cơ chế failover từng bước

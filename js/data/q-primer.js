@@ -593,13 +593,15 @@ MCP giống **cổng USB-C cho AI**. Trước đây mỗi thiết bị một ki�
 - **Transport**: cách client và server nói chuyện: **stdio** (server chạy như tiến trình con trên máy, hợp cho công cụ local) hoặc **HTTP** (Streamable HTTP, server chạy từ xa). Thông điệp theo định dạng **JSON-RPC 2.0**.
 
 ### Luồng hoạt động
-~~~text
-Người dùng: "Query lấy đơn hàng tháng này sao chậm vậy?"
-  Claude (host) --list tools--> MCP server "db-inspector"
-                <-- [describe_table, explain_query, slow_queries]
-  Claude quyết định gọi: explain_query({"sql": "SELECT ... FROM orders WHERE ..."})
-  MCP server chạy EXPLAIN trong transaction READ ONLY -> trả plan (Seq Scan, 2.1s)
-  Claude: "Đang quét toàn bảng orders; nên thêm index (customer_id, created_at)..."
+~~~seq
+title: Luồng MCP từ câu hỏi tới lời giải
+actors: Người dùng | Claude | MCP server
+Người dùng -> Claude: Query lấy đơn hàng tháng này sao chậm?
+Claude -> MCP server: list tools
+MCP server --> Claude: describe_table, explain_query, slow_queries
+Claude -> MCP server: explain_query(sql)
+MCP server --> Claude: plan Seq Scan, 2.1s
+Claude --> Người dùng: Nên thêm index (customer_id, created_at)
 ~~~
 
 ### Khi nào viết MCP server
