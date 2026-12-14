@@ -6600,6 +6600,9 @@ Mỗi {{Condition}} có hàng đợi riêng (node waitStatus = CONDITION). {{awa
 - Quên {{unlock()}} trong {{finally}}: khác {{synchronized}}, ReentrantLock không tự nhả → treo toàn bộ luồng phía sau. Và await() phải nằm trong vòng {{while}} kiểm tra điều kiện, không phải {{if}}.
 - Đọc dump sai trạng thái: thread chờ trong AQS ở trạng thái WAITING (park), còn BLOCKED là của monitor {{synchronized}} — hai hướng điều tra khác nhau.
 
+### Ví dụ đời thực
+Dịch vụ thanh toán dùng {{ReentrantLock}} bảo vệ cập nhật số dú ví. Giờ cao điểm, p99 nhảy lên 5 giây, CPU thấp. Thread dump cho thấy 200 thread WAITING trên {{LockSupport.park}} trong {{AbstractQueuedSynchronizer.acquire}}, cùng chờ địa chỉ {{<0x00000006c2b1d4e8>}} (a {{ReentrantLock$NonfairSync}}). Xem {{Locked ownable synchronizers}} (cần cờ {{-l}}), thấy thread xử lý thanh toán #42 giữ lock đó, stack trace cho thấy nó gọi {{PaymentGateway.charge()}} (HTTP, 2–4 giây) bên trong khu vực khóa. Nguyên nhân gốc: I/O trong critical section. Sửa: tách gọi HTTP ra ngoài lock, chỉ khoá khi ghi số dú vào DB. Sau deploy, p99 về 120 ms, không còn thread WAITING trên lock đó. Bài học: nghi chờ lock thì đừng đoán — xem {{Locked ownable synchronizers}} trong dump để biết ai giữ lock và đang làm gì.
+
 ### Trả lời mẫu khi phỏng vấn
 "AQS là xương sống của ReentrantLock, Semaphore, CountDownLatch: một biến state kiểu int được đổi bằng CAS, và một hàng đợi FIFO (biến thể CLH) chứa node bao quanh thread đang chờ. Hai thread cùng lock(): thread đầu CAS state 0->1 thành công; thread thứ hai CAS fail, được thêm node vào tail, đánh dấu prev.waitStatus = SIGNAL, rồi LockSupport.park ngủ. Thread đầu unlock -> tryRelease -> unparkSuccessor quét từ tail tìm node đầu tiên waitStatus <= 0, unpark thread đó. Thread ngủ thức dậy, tự CAS state 0->1, thành công thì trở thành head. Lock non-fair cho phép barging: thread mới có thể CAS cướp lock trước người vừa unpark; fair thêm điều kiện hasQueuedPredecessors() nên phải xếp hàng — toàn bộ khác biệt nằm ở một dòng đó, fair chậm hơn vì mất cơ hội barging."
 
@@ -11751,6 +11754,7 @@ static <T> T firstSuccess(List<CompletableFuture<T>> futures) {
 
 ### Trả lời mẫu khi phỏng vấn
 "allOf chờ tất cả và fail nếu một nhánh lỗi; anyOf hoàn tất khi một nhánh hoàn tất ĐẦU TIÊN — kể cả khi nhánh đó lỗi, vì kết quả của anyOf là exception nên join() ném CompletionException. Tôi dùng anyOf để đua nhiều nguồn lấy kết quả nhanh nhất (failover, replica), nhưng phải viết first-success: loại nhánh lỗi, đua lại phần còn lại, huỷ nhánh thua và đặt timeout cho cả cụm. Bẫy lớn nhất là quên rằng join() ném khi nhánh đầu tiên lỗi, và không huỷ nhánh thua (tốn tài nguyên, có thể ghi dữ liệu muộn). Trong ví dụ đọc giá 3 nguồn, anyOf đưa p99 từ 900 ms xuống 220 ms; sau khi thêm vòng lặp first-success, 0.5% request nhận source kế tiếp và tỉ lệ lỗi còn 0.02%. Ngoài ra cancel(true) không dừng được I/O đang chặn nên tôi đặt timeout 300 ms ở client để hạn chế connection bị chiếm."
+
 > Senior tip: anyOf là "nhanh nhất", không phải "đúng nhất". Nếu các nguồn có thể trả giá trị khác nhau (ví dụ replica cũ), đua tốc độ có thể trả dữ liệu lệch; khi đó hãy gắn version/checksum hoặc chỉ đua trong cùng một nhóm nguồn tương đương.
 `,
   follow: [
