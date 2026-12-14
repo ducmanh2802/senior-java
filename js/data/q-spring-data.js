@@ -1106,7 +1106,8 @@ Một màn hình danh sách đơn hàng hiển thị 50 đơn/trang, mỗi đơn
     'Vì sao {{join fetch}} kết hợp {{Pageable}} lại gây cảnh báo {{HHH000104}}?',
     'Sự khác biệt giữa {{@BatchSize}} và {{default_batch_fetch_size}} là gì?'
   ],
-  tags: ['core', 'N+1', 'fetch join', 'EntityGraph', 'lazy loading', 'DTO projection']
+  tags: ['core', 'N+1', 'fetch join', 'EntityGraph', 'lazy loading', 'DTO projection'],
+  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }],
 },
 {
   id: 'jpa-002',
@@ -1725,7 +1726,8 @@ Một bảng {{orders}} 80 triệu dòng (PostgreSQL 15) có index {{idx_orders_
     'Vì sao index trên cột {{status}} (chỉ vài giá trị) thường không được optimizer dùng?',
     'Covering index hoạt động thế nào ở MySQL/InnoDB so với PostgreSQL?'
   ],
-  tags: ['core', 'index', 'B-tree', 'composite index', 'covering index', 'EXPLAIN']
+  tags: ['core', 'index', 'B-tree', 'composite index', 'covering index', 'EXPLAIN'],
+  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }, { company: 'NAB', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }],
 },
 {
   id: 'db-002',
@@ -1912,7 +1914,8 @@ EXPLAIN FORMAT=JSON SELECT ...;
     'Sự khác biệt giữa plan dự kiến và plan thực tế nói lên điều gì?',
     'Tại sao {{EXPLAIN ANALYZE}} trên câu {{UPDATE}} rất nguy hiểm?'
   ],
-  tags: ['core', 'EXPLAIN', 'query optimization', 'execution plan', 'index', 'statistics']
+  tags: ['core', 'EXPLAIN', 'query optimization', 'execution plan', 'index', 'statistics'],
+  seen: [{ company: 'NAB', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }],
 },
 {
   id: 'db-004',
@@ -8248,7 +8251,8 @@ SingletonPool --> Container: Trả bean (proxy) khi getBean
     'Sự khác biệt giữa BeanFactoryPostProcessor và BeanPostProcessor về thời điểm và phạm vi tác động?',
     'Tại sao proxy AOP phải được tạo ở afterInitialization chứ không phải before?'
   ],
-  tags: ['core', 'bean lifecycle', 'BeanDefinition', 'BeanPostProcessor', 'SmartInitializingSingleton', 'internals']
+  tags: ['core', 'bean lifecycle', 'BeanDefinition', 'BeanPostProcessor', 'SmartInitializingSingleton', 'internals'],
+  seen: [{ company: 'Naver', year: 2025, round: 'technical', url: 'https://viblo.asia/p/phong-van-hut-nhung-khong-guc-cau-chuyen-cua-backend-engineer-tro-lai-cuoc-dua-big-tech-PwlVmA9ZV5Z' }],
 },
 {
   id: 'spring-040',
