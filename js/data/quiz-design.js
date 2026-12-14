@@ -4537,10 +4537,10 @@ Kết quả A: -500.000, B: +500.000, C: 0
     multi: true,
     q: 'Hệ thống dùng idempotency key cho API chuyển tiền. Các tình huống nào có thể gây duplicate charge dù đã có idempotency key? (Chọn 2)',
     options: [
-      'Hai service khác nhau (API Gateway và Callback handler) dùng bảng idempotency key riêng biệt, không chia sẻ',
+      'Hai service khác nhau (API Gateway và Callback handler) dùng CHUNG một bảng idempotency key (Redis/DB chung) và truyền key xuyên suốt',
       'Client gửi request với key "txn-123", server xử lý thành công nhưng response bị mất; client retry với key "txn-124" (key mới)',
       'TTL của idempotency key là 24 giờ; đối tác retry sau 30 giờ do sự cố kéo dài',
-      'Server lưu key sau khi commit transaction nghiệp vụ, chứ không trong cùng transaction'
+      'Server lưu key TRONG CÙNG transaction với nghiệp vụ (cùng commit)'
     ],
     answer: [1, 2],
     explain: `**Đáp án đúng: Client retry với key mới (không dùng lại key cũ) · TTL key ngắn hơn cửa sổ retry của đối tác.**
@@ -4551,8 +4551,8 @@ Kết quả A: -500.000, B: +500.000, C: 0
 - **TTL 24h, đối tác retry sau 30h**: key đã bị xoá do hết TTL, request retry đến sau 30h bị coi là mới. TTL phải dài hơn SLA retry tối đa của đối tác (thường 48–72h).
 
 ### Vì sao các phương án khác sai
-- **Hai service dùng bảng key riêng**: nếu cùng một logical request đi qua hai entrypoint khác nhau (gateway + callback), cần chung kho dữ liệu idempotency (Redis/DB chung) hoặc key phải được truyền xuyên suốt. Việc tách bảng có thể gây duplicate nhưng không phải do cơ chế idempotency bản thân.
-- **Lưu key sau commit**: nếu lưu key trong transaction nghiệp vụ (cùng transaction) thì an toàn; nếu lưu SAU commit (transaction riêng) thì có khe hở: crash giữa commit nghiệp vụ và lưu key → key chưa lưu, retry sẽ xử lý lại. Cách đúng là key + nghiệp vụ CÙNG MỘT transaction.
+- **Hai service dùng chung bảng key và truyền key xuyên suốt**: đây là cách làm đúng — cùng idempotency key được tra cứu ở cả hai entrypoint, nên không gây duplicate. Chỉ khi tách bảng (mỗi service một bảng) thì cùng key có thể không được nhận diện ở cả hai bên.
+- **Lưu key trong cùng transaction với nghiệp vụ**: key và bút toán commit cùng lúc, crash giữa hai bước không thể xảy ra, không gây duplicate. Kém an toàn là lưu key SAU khi commit (transaction riêng): crash giữa commit nghiệp vụ và lưu key → key chưa lưu, retry sẽ xử lý lại.
 
 > Senior tip: Tách rõ "idempotency key do client tạo" (cho API public) và "mã tham chiếu nội bộ" (cho hệ thống con). Client public: server cấp key khi tạo intent, client dùng key đó cho mọi retry.`
   },

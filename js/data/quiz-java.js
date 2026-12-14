@@ -13359,8 +13359,8 @@ Ví dụ đời thường: extension là nhãn dán lên hộp theo tên ghi tr�
 > Senior tip: muốn hành vi đa hình thật theo đối tượng lúc chạy thì phải khai báo method thành viên {{open}} và ghi đè (override) ở lớp con. Extension chỉ nên dùng để bổ sung tiện ích cho kiểu có sẵn; đặt extension trùng tên với method ảo sẽ gây khó đọc và dễ hiểu nhầm khi review.`
 },
 {
-  id: 'qz-kotlin-074', topic: 'kotlin', level: 'senior', multi: true,
-  q: `Scope function là hàm nhận một khối lambda (khối code ẩn danh truyền vào) và thực thi nó trong phạm vi của đối tượng, ví dụ {{let}}. Đoạn sau có những nhận định nào đúng? (Chọn 2)
+  id: 'qz-kotlin-074', topic: 'kotlin', level: 'senior',
+  q: `Scope function là hàm nhận một khối lambda (khối code ẩn danh truyền vào) và thực thi nó trong phạm vi của đối tượng, ví dụ {{let}}. Đoạn sau có nhận định nào đúng?
 ~~~kotlin
 val ten: String? = "An Nguyen"
 val ketQua = ten?.let { tenDayDu ->
@@ -13371,13 +13371,12 @@ val ketQua = ten?.let { tenDayDu ->
 println(ketQua)
 ~~~`,
   options: [
-    `{{it}} trong let trong là chuỗi của let trong; tham số của let ngoài đã được đặt tên riêng nên vẫn dùng được trong này`,
-    `{{it}} trong let trong vẫn là tham số của let ngoài, nên đổi tên let ngoài không ảnh hưởng gì`,
-    `Đặt tên tham số cho lambda ngoài giúp truy cập giá trị ngoài khi đã lồng nhiều tầng let`,
+    `{{it}} bên trong let trong trỏ tới chính chuỗi mà let trong nhận (cũng là {{tenDayDu}}), và vì let ngoài đã đặt tên {{tenDayDu}} nên giá trị ngoài vẫn truy cập được`,
+    `{{it}} bên trong let trong trỏ về tham số của let ngoài, nên đổi tên tham số let ngoài không ảnh hưởng gì`,
     `let trong trả về chính chuỗi gốc thay vì kết quả lambda, nên {{ketQua}} là String`,
     `Không lồng được hai let vào nhau, đoạn code trên bị lỗi biên dịch`
   ],
-  answer: [0, 2],
+  answer: 0,
   explain: `**Đáp án đúng: {{it}} thuộc về let trong cùng, và đặt tên lambda ở tầng ngoài giúp không bị mất giá trị khi lồng nhau.**
 
 ### Vì sao đúng
