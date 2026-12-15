@@ -20667,13 +20667,13 @@ acme-infra/
   autoconfigure/          @AutoConfiguration, @ConfigurationProperties
     META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
     META-INF/spring-configuration-metadata.json   (sinh tự động)
-  starter/                chỉ pom, phụ thuộc autoconfigure (+ starter web tù chọn)
+  starter/                chỉ pom, phụ thuộc autoconfigure (+ starter web tùy chọn)
 ~~~
 20 service chỉ khai báo {{acme-infra-starter}}.
 
 ### Cơ chế từng bước
 1. Spring Boot đọc danh sách class trong {{AutoConfiguration.imports}} khi khởi động.
-2. Với mỗi auto-config, Spring kiểm tra điều kiện ở cấp lớp: {{@ConditionalOnClass}} (thư viện có trong classpath không — đọc bằng ASM, không nạp class), {{@ConditionalOnMissingBean}} (bean cùng kiểu đã được ai đó định nghĩa chưa), {{@ConditionalOnProperty}} (feature flag, dùng {{matchIfMissing = true}} để có giá trị mặc định).
+2. Với mỗi auto-config, Spring kiểm tra điều kiện ở cấp lớp như {{@ConditionalOnClass}} (thư viện có trong classpath không — đọc bằng ASM, không nạp class) và {{@ConditionalOnProperty}} (feature flag, dùng {{matchIfMissing = true}} để có giá trị mặc định); riêng {{@ConditionalOnMissingBean}} được đặt trên từng {{@Bean}} để kiểm tra bean cùng kiểu đã tồn tại chưa.
 3. Chỉ khi mọi điều kiện khớp, các {{@Bean}} bên trong được đăng ký thành bean của {{ApplicationContext}}.
 4. Bean do chính service định nghĩa trong {{@Configuration}} của nó được xem là đã tồn tại, nên {{@ConditionalOnMissingBean}} sẽ fail và auto-config nhường đường.
 
@@ -20721,14 +20721,14 @@ Vì kiểu bean đã tồn tại, {{@ConditionalOnMissingBean}} trong auto-confi
 
 ### Pitfall production
 - Đặt {{@ConditionalOnClass(X.class)}} trên method {{@Bean}}: khi X vắng mặt, Spring phải nạp class để đọc annotation ⇒ ném {{ClassNotFoundException}}/{{NoClassDefFoundError}}. An toàn hơn là để ở cấp lớp hoặc dùng {{name = "com.x.X"}} kiểu chuỗi.
-- Một bean chung (ví dụ {{ObjectMapper}} tùy chỉnh) được tất cả 20 service dùng ⇒ một service thay đổi ảnh hưởng hệ thống khác. Mỗi bean nên có tên riêng, hoặc để service tự tạo bean của mình.
+- Một bean mặc định dùng chung mà không có {{@ConditionalOnMissingBean}}: service muốn tùy biến sẽ phải sửa starter, và thay đổi đó ảnh hưởng mọi service còn lại khi nâng cấp. Mỗi bean nên có tên riêng và cho phép service tự định nghĩa thay thế.
 - Không viết test ⇒ xung đột bean chỉ phát hiện lúc chạy thực, sau khi deploy.
 
 ### Ví dụ đời thực
 Hệ thống 20 service dùng starter emit metric lệnh gọi Redis. Ban đầu auto-config đặt {{@Bean}} {{RedisCustomClient}} mà không có {{@ConditionalOnMissingBean}}. Service đơn hàng cần client với timeout riêng ⇒ lỗi "Bean name acmeRedisClient already defined" và cả hệ thống không start được. Sửa: đổi tên bean mặc định thành {{acmeDefaultRedisClient}}, thêm {{@ConditionalOnMissingBean}}, và viết test khởi động context kèm {{@Bean}} của service để xác nhận chỉ có một bean kiểu đó và nó do service tạo. Kết quả: 20 service start bình thường, mỗi service chủ động chọn dùng mặc định hay tự định nghĩa.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chia starter ra hai module: autoconfigure chứa {{@AutoConfiguration}} và {{@ConfigurationProperties}}, starter chỉ là pom phụ thuộc. Mọi bean đăng ký đều có {{@ConditionalOnMissingBean}} để service có thể tự định nghĩa bean thay thế, và dùng {{@ConditionalOnClass}}/{{@ConditionalOnProperty}} để mỗi service bật/tắt tính năng. Sinh {{spring-configuration-metadata.json}} để IDE gợi ý thuộc tính. Để chứng minh starter không bị ghi đè bean của service, tôi viết test khởi động {{ApplicationContext}} kèm {{@Bean}} tự định nghĩa của service và xác nhận context chỉ chứa một bean kiểu đó, do service cung cấp. Nếu service không định nghĩa, starter cung cấp giá trị mặc định an toàn."
+"Tôi chia starter ra hai module: autoconfigure chứa {{@AutoConfiguration}} và {{@ConfigurationProperties}}, starter chỉ là pom phụ thuộc. Mọi bean đăng ký đều có {{@ConditionalOnMissingBean}} để service có thể tự định nghĩa bean thay thế, và dùng {{@ConditionalOnClass}}/{{@ConditionalOnProperty}} để mỗi service bật/tắt tính năng. Sinh {{spring-configuration-metadata.json}} để IDE gợi ý thuộc tính. Để chứng minh starter không bị ghi đè bean của service, tôi viết test khởi động {{ApplicationContext}} kèm {{@Bean}} tự định nghĩa của service và xác nhận context chỉ chứa một bean kiểu đó, do service cung cấp. Nếu service không định nghĩa, starter cung cấp giá trị mặc định an toàn. Khi nâng cấp starter, tôi chạy lại đúng bộ test trên cho các service tiêu biểu, vì một bean mặc định mới có thể đổi hành vi của cả hai mươi service cùng lúc. Tôi cũng đặt {{@ConditionalOnClass}} bằng tên chuỗi ở cấp lớp cho thư viện tùy chọn để tránh nạp class không tồn tại. Nếu hai starter cùng đăng ký một kiểu bean, test context phải phát hiện xung đột ngay trong CI thay vì chờ tới lúc deploy."
 
 > Senior tip: starter nội bộ là API công khai của platform. Ba yêu cầu tối thiểu: mọi {{@Bean}} có {{@ConditionalOnMissingBean}}, mỗi property có mặc định hợp lý và được ghi vào {{spring-configuration-metadata.json}}, và có test chứng minh "service tự định nghĩa bean thì starter nhường đường". Với 20 service, ba điều này giúp nâng cấp starter mà không sợ xung đột bean.
   `,
@@ -20828,15 +20828,10 @@ public record DatabaseProperties(
 ) {}
 ~~~
  
-Kích hoạt group qua {{@Profile}} hoặc property:
-~~~java
-@Configuration
-@Profile("prod")
-@Validated(ProdProfile.class)  // bật validation group Prod
-class ProdValidationConfig {}
-~~~
+Group chỉ thực sự chạy khi {{@Validated}} đặt ngay trên chính class {{@ConfigurationProperties}} với đúng group đó. Đặt {{@Validated}} lên một {{@Configuration}} khác không kích hoạt được validation cho properties bean:
+Ví dụ, {{@Validated(ProdProfile.class)}} đặt ngay trên {{DatabaseProperties}} ở bản cấu hình dành cho production mới ép các rule prod chạy lúc khởi động. Muốn mỗi môi trường một tập rule, cách thực tế là tách bean cấu hình theo profile, chỉ khai báo rule ở group mặc định cho thuộc tính bắt buộc mọi môi trường, còn rule riêng của prod thì kiểm tra bằng bean validator riêng bật theo {{@Profile("prod")}}.
  
-Hoặc dùng {{spring.config.activate.on-profile}} trong YAML để bật group tương ứng.
+Nói ngắn gọn: profile quyết định bean nào được tạo, còn group chỉ chạy khi chính properties class khai báo {{@Validated(Group.class)}} tương ứng.
  
 ### Relaxed binding từ environment variable - cái bẫy
 Spring Boot bind env var theo quy tắc **relaxed binding**: kebab-case, snake_case, UPPER_SNAKE_CASE đều map về cùng property.
@@ -20856,9 +20851,16 @@ Spring Boot bind env var theo quy tắc **relaxed binding**: kebab-case, snake_c
 ### Pitfall production
 - **Generic type erasure**: {{List<TopicConfig>}} mất thông tin generic lúc runtime → Spring bind thành {{List<Map>}} thay vì {{List<TopicConfig>}}. Cách khắc phục: dùng **record/class có constructor** (Spring bind qua constructor argument, giữ được type), hoặc {{@ConstructorBinding}} (Boot 2), hoặc custom {{JsonDeserializer}} nếu qua JSON.
 - **Validation group không kích hoạt**: quên {{@Validated(Group.class)}} trên config class hoặc không có {{@Profile}} kích hoạt → rule prod không chạy ở môi trường prod.
-- **Duration/DataSize parse fail**: giá trị không đúng format ISO-8601 ({{PT30S}} thay vì {{30s}}) hoặc kích thước ({{1048576}} thay vì {{1MB}}) → app fail start với message không rõ ràng. Nên bật log debug {{org.springframework.boot.context.properties}} khi debug.
+- **Duration/DataSize thiếu đơn vị**: số trần không bị lỗi ngay mà bị hiểu theo đơn vị mặc định — {{Duration}} là milliseconds (trừ khi có {{@DurationUnit}}) và {{DataSize}} là bytes (trừ khi có {{@DataSizeUnit}}) — nên gõ {{30}} thay vì {{30s}} hay {{PT30S}} sẽ thành 30ms chứ không phải 30s, và {{1048576}} là 1048576 bytes chứ không phải 1MB; app vẫn khởi động với giá trị sai lặng lẽ. Chỉ giá trị sai định dạng hẳn (ví dụ hậu tố lạ như {{30x}}) mới làm app fail lúc khởi động. Nên bật log debug {{org.springframework.boot.context.properties}} khi debug.
 - **Env var override Map/List không đồng bộ**: dev set env var {{PLATFORM_MESSAGING_KAFKA_PRODUCER_PROPS_ACKS=all}} nhưng quên {{ENABLE_IDEMPOTENCE}} → config không hoàn chỉnh, behavior lạ.
  
+### Bảng mapping Duration/DataSize
+| Kiểu | Format YAML/env | Ví dụ |
+|---|---|---|
+| {{Duration}} | ISO-8601 ({{PT30S}}, {{PT5M}}, {{PT1H}}) hoặc Spring shorthand ({{30s}}, {{5m}}, {{1h}}) | {{30s}}, {{5m}}, {{1h}} |
+| {{DataSize}} | Số + đơn vị ({{B}}, {{KB}}, {{MB}}, {{GB}}, {{TB}}) | {{1MB}}, {{512KB}}, {{2GB}} |
+
+Lưu ý: {{DataSize}} parse case-insensitive, {{Duration}} shorthand chỉ hỗ trợ {{ns}}, {{us}}, {{ms}}, {{s}}, {{m}}, {{h}}, {{d}}.
 ### Ví dụ đời thực
 Triệu chứng: service payment deploy lên staging (profile {{staging}}) nhưng dùng cấu hình pool size của {{dev}} (maxPoolSize=2) thay vì {{staging}} (cần 20). Kết quả: connection pool cạn, request timeout hàng loạt.
  
@@ -20871,17 +20873,13 @@ Cách xử lý: thêm interface {{StagingProfile}} extends {{ProdProfile}} (kế
 Kết quả: staging giờ validate rule prod, pool size 20 được enforce, không còn timeout do pool cạn.
  
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng @ConfigurationProperties bind type-safe vào record (immutable, constructor binding tự động từ Boot 3). Nested object bind đệ quy, List/Map cần record/class constructor để giữ generic type. Duration/DataSize dùng chuỗi ISO-8601/đơn vị kích thước. Custom type cần Converter<String,T> bean. Validation group tách rule dev/test/prod: interface marker cho mỗi profile, @Validated(Group.class) kích hoạt. Relaxed binding từ env var chỉ dùng cho giá trị đơn giản – Map/List/nested object từ env var rất dễ sai, tôi cấm trong coding convention. Pitfall hay gặp: generic type erasure làm List bind thành List<Map>, validation group không khớp profile, env var override Map thiếu key. Tôi bắt buộc config phức tạp chỉ qua YAML/Config Server, env var chỉ cho secret và toggle đơn giản."
+"Tôi dùng @ConfigurationProperties bind type-safe vào record (immutable, constructor binding tự động từ Boot 3). Nested object bind đệ quy, List/Map cần record/class constructor để giữ generic type. Duration/DataSize dùng chuỗi ISO-8601/đơn vị kích thước. Custom type cần Converter<String,T> bean. Validation group tách rule dev/test/prod: interface marker cho mỗi profile, @Validated(Group.class) kích hoạt. Relaxed binding từ env var chỉ dùng cho giá trị đơn giản – Map/List/nested object từ env var rất dễ sai, tôi cấm trong coding convention. Pitfall hay gặp: generic type erasure làm List bind thành List<Map>, validation group không khớp profile, env var override Map thiếu key. Tôi bắt buộc config phức tạp chỉ qua YAML/Config Server, env var chỉ cho secret và toggle đơn giản. Trong review tôi soi ba thứ: property mới có mặc định an toàn cho môi trường yếu nhất không, validation có chặn giá trị nguy hiểm ngay lúc khởi động không, và tài liệu có nói rõ giá trị đó lấy từ file hay biến môi trường. Nếu một cấu hình chỉ dùng ở production, tôi thà để thiếu là khởi động thất bại rõ ràng còn hơn âm thầm chạy bằng giá trị mặc định sai."
  
 > Senior tip: hãy coi @ConfigurationProperties như **API contract** giữa app và môi trường. Mỗi property cần: (1) type rõ ràng, (2) validation bắt buộc cho giá trị critical, (3) default an toàn, (4) docs inline (JavaDoc trên field). Test bind: viết test dùng ApplicationContextRunner nạp property từ YAML/env var và assert object bind đúng.
  
-### Bảng mapping Duration/DataSize
-| Kiểu | Format YAML/env | Ví dụ |
-|---|---|---|
-| {{Duration}} | ISO-8601 ({{PT30S}}, {{PT5M}}, {{PT1H}}) hoặc Spring shorthand ({{30s}}, {{5m}}, {{1h}}) | {{30s}}, {{5m}}, {{1h}} |
-| {{DataSize}} | Số + đơn vị ({{B}}, {{KB}}, {{MB}}, {{GB}}, {{TB}}) | {{1MB}}, {{512KB}}, {{2GB}} |
+
  
-Lưu ý: {{DataSize}} parse case-insensitive, {{Duration}} shorthand chỉ hỗ trợ {{ns}}, {{us}}, {{ms}}, {{s}}, {{m}}, {{h}}, {{d}}.
+
  
 `,
   follow: [
@@ -20899,10 +20897,10 @@ Lưu ý: {{DataSize}} parse case-insensitive, {{Duration}} shorthand chỉ hỗ 
   topic: 'spring',
   level: 'lead',
   q: '20 service Boot 3 chung một Prometheus: dùng Observation API tạo custom observation, gắn exemplar trace ID, MeterFilter chặn cardinality và alert theo error budget thế nào?',
-  a: `**Tóm tắt:** Observability hiện đại không chỉ là metric/log/trace riêng lẻ mà là **liên kết ba trụ cột**. Micrometer **Observation API** (Boot 3.2+) thay thế Meter API thủ công: tự động đo latency, gắn trace ID làm **exemplar**, và cho phép custom attribute. **MeterFilter** chặn/rewrite tag gây high cardinality **tại nguồn** trước khi đẩy ra Prometheus. **SLO-based alert** dùng error budget burn rate (multi-window, multi-burn-rate) thay vì alert "error rate > 5%" – giảm false positive và phù hợp với SRE practice.
+  a: `**Tóm tắt:** Observability hiện đại không chỉ là metric/log/trace riêng lẻ mà là **liên kết ba trụ cột**. Micrometer **Observation API** (từ Spring Boot 3.0, Micrometer 1.10) thay thế Meter API thủ công: tự động đo latency, gắn trace ID làm **exemplar**, và cho phép custom attribute. **MeterFilter** chặn/rewrite tag gây high cardinality **tại nguồn** trước khi đẩy ra Prometheus. **SLO-based alert** dùng error budget burn rate (multi-window, multi-burn-rate) thay vì alert "error rate > 5%" – giảm false positive và phù hợp với SRE practice.
  
 ### Observation API vs Meter API
-| Đặc điểm | Meter API (cũ) | Observation API (mới, Boot 3.2+) |
+| Đặc điểm | Meter API (cũ) | Observation API (mới, từ Boot 3.0) |
 |---|---|---|
 | Lập trình | Thủ công: {{registry.timer("name").record(() -> ...)}} | Declarative: {{Observation.createNotStarted(...).observe(() -> ...)}} |
 | Trace correlation | Phải tự gắn tag {{trace_id}} | **Tự động** gắn trace ID từ {{ObservationContext}} làm exemplar |
@@ -20920,13 +20918,10 @@ public class OrderService {
     private final PaymentGateway payment;
  
     public Order placeOrder(PlaceOrderCommand cmd) {
-        return Observation.createNotStarted(
-                "order.place",  // metric name: order.place.latency, order.place.duration
-                convention -> convention
-                    .addLowCardinality("customer_tier", cmd.customerTier())  // tag metric
-                    .addHighCardinality("order_id", cmd.orderId())           // chỉ vào exemplar/trace
-                    .addHighCardinality("payment_method", cmd.paymentMethod())
-            , registry)
+        return Observation.createNotStarted("order.place", registry)
+            .lowCardinalityKeyValue("customer_tier", cmd.customerTier())
+            .lowCardinalityKeyValue("payment_method", cmd.paymentMethod())
+            .highCardinalityKeyValue("order_id", cmd.orderId())
             .observe(() -> {
                 Order order = repo.save(new Order(cmd));
                 payment.charge(order.getPaymentInfo());
@@ -20937,9 +20932,7 @@ public class OrderService {
 ~~~
  
 **Quy ước đặt tên observation**: {{domain.operation}} (ví dụ: {{order.place}}, {{payment.charge}}, {{inventory.reserve}}). Spring Boot tự sinh metric:
-- {{domain.operation.latency}} (Timer) – percentile, count, sum
-- {{domain.operation.duration}} (DistributionSummary) – nếu không cần percentile
-- {{domain.operation.error}} (Counter) – tag {{error.type}}
+Timer do observation sinh ra mang tên observation, ví dụ {{order.place}} cho nghiệp vụ đặt hàng, với histogram để tính percentile theo cấu hình của registry; khi có lỗi, timer mang thêm tag {{error}} chứa tên lớp exception (hoặc {{none}} khi không có lỗi) thay vì một metric đặt tên riêng.
  
 ### Exemplars: nối metric ↔ trace
 Exemplar là **một điểm dữ liệu metric kèm trace ID**. Khi query Prometheus thấy spike latency, click exemplar → mở trace trong Tempo/Jaeger → xem chi tiết request đó.
@@ -20948,14 +20941,11 @@ Exemplar là **một điểm dữ liệu metric kèm trace ID**. Khi query Prome
 // Tự động nếu có Micrometer Tracing + ObservationRegistry
 // Metric sample sẽ có exemplar: {trace_id="abc123", span_id="def456"}
  
-// Custom exemplar (khi không dùng tracing auto):
-Observation.createNotStarted("order.place", registry)
-    .contextualName("Place Order")
-    .addHighCardinality("trace_id", TraceContext.current().getTraceId())
-    .observe(() -> { ... });
+// Exemplar do tracing bridge tự gắn khi bật Micrometer Tracing;
+// không tự gắn trace_id bằng tay.
 ~~~
  
-Yêu cầu: **Micrometer Tracing** + **ObservationRegistry** + **Tracer** (OpenTelemetry/Zipkin). Spring Boot 3.2+ tự cấu hình khi có {{spring-boot-starter-observation}} và {{micrometer-tracing-bridge-otel}}.
+Yêu cầu: **Micrometer Tracing** cùng cầu nối tracing (ví dụ {{micrometer-tracing-bridge-otel}}) và một {{ObservationRegistry}} được actuator tự cấu hình khi có {{spring-boot-starter-actuator}}.
  
 ### MeterFilter: kiểm soát cardinality TẠI NGUỒN
 Thay vì để Prometheus bị sập rồi mới lo, chặn tag high-cardinality **ngay trong Micrometer**:
@@ -21028,7 +21018,7 @@ histogram_quantile(0.95,
 - Giảm alert fatigue: không page cho blip ngắn, không miss cho degradation kéo dài.
  
 ### Pitfall production
-- **Observation attribute high cardinality bị đẩy thành metric tag**: một dev dùng {{convention.addLowCardinality("order_id", ...)}} → Prometheus sập. Code review bắt buộc check {{addLowCardinality}} vs {{addHighCardinality}}.
+- **Observation attribute high cardinality bị đẩy thành metric tag**: một dev dùng {{lowCardinalityKeyValue("order_id", ...)}} → Prometheus sập. Code review bắt buộc phân biệt {{lowCardinalityKeyValue}} với {{highCardinalityKeyValue}}.
 - **MeterFilter deny quá chặt** chặn luôn tag cần thiết cho debugging (ví dụ {{endpoint}} pattern). Luôn có test {{MeterFilterVerify}}.
 - **Exemplar không hoạt động** vì thiếu {{micrometer-tracing}} dependency hoặc {{ObservationRegistry}} không shared. Kiểm tra metric có field {{exemplar}} trong {{/actuator/prometheus}}.
 - **SLO burn rate alert** cần dữ liệu đủ lâu (ít nhất 1h) để tính rate chính xác. Service mới deploy < 1h không nên bật alert này.
@@ -21044,13 +21034,13 @@ Nguyên gốc: Observation API tự sinh metric {{http.server.requests}} với t
 Cách xử lý:
 1. Thêm {{MeterFilter.deny(uri chứa số)}} cho {{http.server.requests}}.
 2. Cấu hình {{WebMvcTagsProvider}} trả URI pattern (/api/payments/{id}).
-3. Bật {{management.prometheus.metrics.export.enable.http.server.requests=true}} (mặc định) nhưng override tags.
+3. Giữ mặc định scrape {{http.server.requests}} nhưng ghi đè bộ tags qua tags provider/convention để thuộc tính {{uri}} chỉ còn dạng pattern.
 4. Thêm test {{MeterFilterVerify}} đảm bảo metric sample không có tag {{uri}} raw.
  
 Kết quả: Series count giảm từ 4.2M xuống 180k, Prometheus ổn định không còn OOM, scrape latency từ 30s xuống 2s.
  
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế observability cho 20 service trên 3 trụ cột: Observation API, MeterFilter, SLO burn rate. Observation API thay thế Meter API thủ công: declarative, tự gắn trace ID làm exemplar, phân biệt low/high cardinality attribute. Metric name theo quy ước {{domain.operation.latency}}, tag low cardinality chỉ dùng {{service}}, {{env}}, {{endpoint(pattern)}}, {{status}}, {{outcome}}. High cardinality ({{user_id}}, {{order_id}}, {{trace_id}}) chỉ vào observation attribute/exemplar, KHÔNG bao giờ thành metric tag – enforce bằng MeterFilter.deny tại nguồn. Alert dùng error budget burn rate (multi-window: 5m/1h, burn rate 14.4x/6x) thay vì ngưỡng cố định, tự scale theo traffic. Pitfall lớn nhất là dev nhầm addLowCardinality cho order_id – tôi bắt code review check convention này và có test MeterFilterVerify."
+"Tôi thiết kế observability cho 20 service trên 3 trụ cột: Observation API, MeterFilter, SLO burn rate. Observation API thay thế Meter API thủ công: declarative, tự gắn trace ID làm exemplar, phân biệt low/high cardinality attribute. Metric mang tên observation, ví dụ {{order.place}}, tag low cardinality chỉ dùng {{service}}, {{env}}, {{endpoint(pattern)}}, {{status}}, {{outcome}}. High cardinality ({{user_id}}, {{order_id}}, {{trace_id}}) chỉ vào observation attribute/exemplar, KHÔNG bao giờ thành metric tag – enforce bằng MeterFilter.deny tại nguồn. Alert dùng error budget burn rate (multi-window: 5m/1h, burn rate 14.4x/6x) thay vì ngưỡng cố định, tự scale theo traffic. Bẫy lớn nhất là dev dùng nhầm low-cardinality cho order_id – tôi bắt buộc review convention này và viết test kiểm tra meter sau filter. Tôi cũng tách dashboard theo service để nhìn burn rate riêng từng đội, vì một alert chung cho hai mươi service sẽ không chỉ rõ ai phải xử lý. Mỗi khi thêm một tag mới, người đề xuất phải nêu tập giá trị tối đa của tag đó; nếu không trả lời được, tag đó chỉ được vào observation attribute chứ không vào metric. Quy trình này giữ Prometheus dùng chung bền vững khi số service tăng."
  
 > Senior tip: hãy coi **cardinality là chi phí tiền thực**. Mỗi tag value mới = một time series = RAM + CPU + disk cho Prometheus. Trước khi thêm tag, hỏi: "Giá trị này có bao nhiêu trường hợp? Có ổn định không?". Nếu > 50 giá trị hoặc tăng theo user/request → KHÔNG tag metric, dùng observation attribute + exemplar. Prometheus khỏe là cả team ngủ ngon.
  
@@ -21786,7 +21776,7 @@ Lưu ý: {{flatMap}} có tham số thứ hai là concurrency; mặc định 256 
 Một API hiển thị đơn hàng cần gọi 5 dịch vụ con (khách hàng, sản phẩm, tồn kho, giá, khuyến mãi). Dùng {{flatMap}} cho ra response nhanh nhất nhưng thứ tự các phần tử không cố định – nếu client ghép theo mảng sẽ sai. Đổi sang {{flatMapSequential}}: vẫn gọi song song 5 dịch vụ (nhanh), nhưng kết quả trả đúng thứ tự, đổi lại tốn một buffer nhỏ. Đo được: flatMap ~180ms, concatMap ~520ms, flatMapSequential ~190ms.
 
 ### Trả lời mẫu khi phỏng vấn
-Reactor là mô hình lazy: các toán tử chỉ lắp ráp pipeline, không chạy gì cho tới khi có subscribe. Vì thế quên subscribe là lỗi im lặng rất hay gặp. Về cold với hot, cold phát lại từ đầu cho từng subscriber, còn hot chia sẻ một luồng phát chung, tôi hay dùng cache hoặc Sinks khi nguồn tốn kém mà bị subscribe nhiều lần. Về ba toán tử, flatMap chạy song song không giữ thứ tự và mặc định 256, concatMap tuần tự giữ thứ tự nhưng chậm, còn flatMapSequential vừa song song vừa giữ thứ tự nhờ đệm. Trong thực tế tôi chọn theo yêu cầu: cần thứ tự cho client thì dùng flatMapSequential, cần throughput thuần thì flatMap và đặt concurrency tường minh theo năng lực downstream để tránh quá tải.
+Reactor là mô hình lazy: các toán tử chỉ lắp ráp pipeline, không chạy gì cho tới khi có subscribe. Vì thế quên subscribe là lỗi im lặng rất hay gặp. Về cold với hot, cold phát lại từ đầu cho từng subscriber, còn hot chia sẻ một luồng phát chung, tôi hay dùng cache hoặc Sinks khi nguồn tốn kém mà bị subscribe nhiều lần. Về ba toán tử, flatMap chạy song song không giữ thứ tự và mặc định 256, concatMap tuần tự giữ thứ tự nhưng chậm, còn flatMapSequential vừa song song vừa giữ thứ tự nhờ đệm. Trong thực tế tôi chọn theo yêu cầu: cần thứ tự cho client thì dùng flatMapSequential, cần throughput thuần thì flatMap và đặt concurrency tường minh theo năng lực downstream để tránh quá tải. Khi debug một pipeline không chạy, việc đầu tiên của tôi là tìm điểm subscribe cuối cùng, thường là ở controller hoặc một subscriber tường minh. Nếu pipeline vẫn im lặng, tôi kiểm tra xem nguồn có phải cold publisher bị tạo rồi bỏ quên hay toán tử nào đã nuốt lỗi xuống dưới.
 
 > Senior tip: mặc định concurrency của {{flatMap}} là 256 (bằng {{Queues.SMALL_BUFFER_SIZE}}). Với downstream yếu (DB, API bên thứ ba), hãy truyền tham số concurrency nhỏ hơn và quan sát metric; đừng để mặc định biến 256 request thành một cơn bão.`,
   follow: [
@@ -21847,7 +21837,7 @@ Khi bật, log sẽ chỉ thẳng: "reactor.blockhound.BlockingOperationError: B
 Ngày Black Friday, một endpoint WebFlux gọi AWS SDK v1 {{describeInstance}} (blocking ~200ms) ngay trong handler. 8 event-loop thread bị chiếm dụng, p99 nhảy từ 120ms lên 4,2s, có lúc rớt request. Bật BlockHound, stack chỉ đúng dòng gọi SDK. Sửa bằng {{Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())}}. Sau khi deploy, p99 về ~140ms và không còn treo; số boundedElastic thread tăng nhưng nằm trong pool riêng nên không ảnh hưởng event loop.
 
 ### Trả lời mẫu khi phỏng vấn
-WebFlux dùng event loop với rất ít thread, nên một blocking call trên đó sẽ làm mọi request khác đứng chờ, biểu hiện là app không chết nhưng p99 tăng vọt rồi treo. Tôi bật BlockHound để biến blocking call thành lỗi kèm stack, nhờ đó định vị đúng dòng vi phạm. Cách sửa ưu tiên là không gọi blocking trên event loop: nếu không tách được thì bọc bằng fromCallable và subscribeOn boundedElastic, còn nếu là code blocking phức tạp thì tách hẳn sang một service MVC chạy virtual thread rồi gọi qua WebClient. Tôi cũng đặt concurrency và queue cho boundedElastic để tránh tràn. Sau khi sửa tôi đo lại p99 và số thread để xác nhận event loop không còn bị chiếm.
+WebFlux dùng event loop với rất ít thread, nên một blocking call trên đó sẽ làm mọi request khác đứng chờ, biểu hiện là app không chết nhưng p99 tăng vọt rồi treo. Tôi bật BlockHound để biến blocking call thành lỗi kèm stack, nhờ đó định vị đúng dòng vi phạm. Cách sửa ưu tiên là không gọi blocking trên event loop: nếu không tách được thì bọc bằng fromCallable và subscribeOn boundedElastic, còn nếu là code blocking phức tạp thì tách hẳn sang một service MVC chạy virtual thread rồi gọi qua WebClient. Tôi cũng đặt concurrency và queue cho boundedElastic để tránh tràn. Sau khi sửa tôi đo lại p99 và số thread để xác nhận event loop không còn bị chiếm. Tôi còn gắn cảnh báo theo số thread boundedElastic đang bận và thời gian chờ trong hàng đợi, vì chuyển blocking sang pool riêng mà không giới hạn cũng có thể làm nghẽn khi tải tăng. Với SDK cũ không có bản reactive, tách service riêng còn giúp tôi scale và deploy độc lập phần blocking, không kéo cả WebFlux vào bài toán thread.
 
 > Senior tip: đừng chỉ dựa vào "thấy treo mới sửa". Hãy bật BlockHound ngay từ môi trường CI/staging cho mọi service WebFlux; blocking call lọt vào event loop là lỗi sản xuất kinh điển và tốn rất nhiều thời gian điều tra nếu phát hiện muộn.`,
   follow: [
@@ -21869,7 +21859,7 @@ WebFlux dùng event loop với rất ít thread, nên một blocking call trên 
   a: `**Tóm tắt:** **Backpressure** là cơ chế consumer báo cho producer số phần tử nó chịu được (gọi {{request(n)}}); nếu producer vượt quá, ta dùng {{onBackpressureBuffer}} (đệm), {{onBackpressureDrop}} (bỏ), {{onBackpressureLatest}} (giữ mới nhất), hoặc {{limitRate}} (chặn nhịp). Xử lý lỗi bằng {{retryWhen(Retry.backoff)}} (thử lại có giãn cách) và {{timeout}} (giới hạn thời gian). Test bằng {{StepVerifier}} kết hợp {{withVirtualTime}} để "tua" thời gian mà không chờ thật.
 
 ### 1. Backpressure là gì
-Hãy hình dung một đường ống: producer bơm nước, consumer xả. Nếu consumer xả chậm mà producer bơm mạnh, nước tràn. Backpressure cho phép consumer nói "tôi chỉ nhận 10 phần tử" ({{request(10)}}), producer phải chờ. Đây là lý do Reactor không bị tràn bộ nhớ như {{Observable}} cũ.
+Hãy hình dung một đường ống: producer bơm nước, consumer xả. Nếu consumer xả chậm mà producer bơm mạnh, nước tràn. Backpressure cho phép consumer nói "tôi chỉ nhận 10 phần tử" ({{request(10)}}), producer phải chờ. Nhờ tín hiệu request này, producer không mặc nhiên đẩy vượt khả năng consumer — trừ khi ta chủ động đặt một buffer ở giữa.
 
 ### 2. Khi producer vẫn nhanh hơn: các toán tử
 | Toán tử | Hành vi | Rủi ro |
@@ -21918,9 +21908,9 @@ StepVerifier.create(repo.save(entity).retryWhen(Retry.backoff(3, Duration.ofSeco
 Một consumer Kafka reactive xử lý đơn hàng, mỗi tin nhắn mất 50ms ghi DB, nhưng topic đẩy 5.000 msg/s. Ban đầu dùng {{onBackpressureBuffer()}} không giới hạn, heap tăng 2GB rồi OOM sau 6 phút. Đổi sang {{onBackpressureBuffer(10_000)}} kèm {{limitRate(500)}} và Drop có log: heap ổn định ~600MB, throughput ~480 msg/s (consumer kiềm được), không còn OOM; số msg bị drop giảm còn gần 0 sau khi tăng số instance consumer.
 
 ### Trả lời mẫu khi phỏng vấn
-Backpressure là cách consumer yêu cầu đúng số phần tử nó chịu được, nhờ đó producer không làm tràn bộ nhớ. Khi producer vẫn nhanh hơn, tôi chọn theo bài toán: cần giữ đủ dữ liệu thì onBackpressureBuffer có giới hạn và limitRate, còn chấp nhận mất thì onBackpressureDrop hoặc Latest. Với lỗi, tôi dùng retryWhen với Retry.backoff để giãn cách tăng dần, tránh retry storm, và timeout để chặn treo. Để test, tôi dùng StepVerifier với withVirtualTime để tua thời gian, kiểm tra cả thứ tự phần tử lẫn việc thử lại và timeout mà không phải chờ thật. Trong một lần làm consumer Kafka, buffer không giới hạn gây OOM, tôi đặt buffer có hạn kèm limitRate và ổn định heap.
+Backpressure là cách consumer yêu cầu đúng số phần tử nó chịu được, nhờ đó producer không làm tràn bộ nhớ. Khi producer vẫn nhanh hơn, tôi chọn theo bài toán: cần giữ đủ dữ liệu thì onBackpressureBuffer có giới hạn và limitRate, còn chấp nhận mất thì onBackpressureDrop hoặc Latest. Với lỗi, tôi dùng retryWhen với Retry.backoff để giãn cách tăng dần, tránh retry storm, và timeout để chặn treo. Để test, tôi dùng StepVerifier với withVirtualTime để tua thời gian, kiểm tra cả thứ tự phần tử lẫn việc thử lại và timeout mà không phải chờ thật. Trong một lần làm consumer Kafka, buffer không giới hạn gây OOM, tôi đặt trần kèm limitRate và heap ổn định trở lại. Tôi luôn quan sát heap cùng số phần tử bị drop, vì buffer chỉ trì hoãn áp lực chứ không tạo thêm khả năng xử lý. Nếu dữ liệu không được phép mất, tôi tăng số consumer hoặc giảm tốc producer bằng limitRate thay vì đơn giản là nới buffer thật lớn.
 
-> Senior tip: {{onBackpressureBuffer()}} không tham số là "buffer vô hạn" – nó chỉ hoãn sự cố chứ không chữa. Luôn đặt trần cho buffer và đo heap; nếu dữ liệu không được phép mất thì kết hợp limitRate + tài nguyên tiêu thụ có kiểm soát thay vì phình bộ nhớ.`,
+> Senior tip: {{onBackpressureBuffer()}} không tham số của {{Flux}} là buffer **không giới hạn** (dung lượng hàng đợi khởi tạo nhỏ nhưng tự lớn lên khi cần), nên nó chỉ hoãn sự cố chứ không chữa — producer vẫn nhanh hơn consumer thì heap cứ phình tới OOM. Luôn đặt trần tường minh cho buffer và đo heap; nếu dữ liệu không được phép mất thì kết hợp limitRate với thêm consumer thay vì phình bộ nhớ.`,
   follow: [
     'Buffer có giới hạn bị tràn thì Reactor xử lý thế nào, và bạn có thể tuỳ biến hành vi đó ra sao?',
     '{{retryWhen}} với {{Retry.backoff}} khác gì {{retry}} thông thường, và vì sao jitter quan trọng?',
@@ -21955,7 +21945,7 @@ service.transfer(fromId, toId, amount)
 Spring Boot 3 cũng hỗ trợ {{@Transactional}} với R2DBC (ReactiveTransactionManager), nhưng phải đảm bảo chuỗi trả về được subscribe trong phạm vi proxy; nếu tách chuỗi rồi subscribe nơi khác, transaction dễ "mất". Với logic phức tạp, {{TransactionalOperator}} tường minh và dễ kiểm soát hơn.
 
 ### 2. Context propagation: traceId và MDC
-+{{Context}} là một {{Map}} bất biến đọc qua {{deferContextual}}. Để log vẫn in được traceId (vốn là ThreadLocal của SLF4J MDC), Reactor 3.5+ (Boot 3.2+) hỗ trợ **automatic context propagation** qua thư viện Micrometer context-propagation.
+{{Context}} là một {{Map}} bất biến đọc qua {{deferContextual}}. Để log vẫn in được traceId (vốn là ThreadLocal của SLF4J MDC), Reactor 3.5+ (Boot 3.2+) hỗ trợ **automatic context propagation** qua thư viện Micrometer context-propagation.
 
 ~~~java
 @Configuration
@@ -21973,7 +21963,7 @@ Mono<String> read = Mono.deferContextual(ctx ->           // đọc từ Context
         Mono.just("tenant=" + ctx.get("tenantId")));
 ~~~
 
-Khi có Micrometer Tracing, traceId/spanId được tự động đưa vào Context và áp ngược vào MDC khi log, nên log vẫn có traceId xuyên các chặng reactive.
+Khi có Micrometer Tracing, traceId/spanId được tự động đưa vào Context và áp ngược vào MDC khi log, nên log vẫn có traceId xuyên các chặng reactive. Muốn MDC được đồng bộ thật sự, cần đăng ký accessor cho ThreadLocal tương ứng (Micrometer Tracing tự đăng ký accessor cho tracing context); chỉ gọi {{Hooks.enableAutomaticContextPropagation()}} mà không đăng ký accessor thì MDC không tự theo.
 
 ### 3. Khi nào quay về MVC + virtual threads
 | Tiêu chí | Chọn WebFlux + R2DBC | Chọn MVC + virtual threads |
@@ -21989,7 +21979,7 @@ Nguyên tắc: reactive chỉ có lợi khi **toàn bộ** chuỗi non-blocking.
 Một hệ thống thanh toán dùng WebFlux + R2DBC, nhưng 30% logic kế toán phải gọi một hệ thống mainframe qua SDK blocking. Vì một nhánh blocking, cả pipeline reactive bị nghẽn và traceId mất trong log (MDC trống). Giải pháp: giữ nhánh chính bằng R2DBC + TransactionalOperator, còn đoạn gọi mainframe tách thành service MVC chạy virtual thread, bắc cầu bằng WebClient; bật context-propagation để traceId xuyên hai chặng. Kết quả: p99 từ 3,8s xuống 220ms, 100% log có traceId.
 
 ### Trả lời mẫu khi phỏng vấn
-Reactive không có ThreadLocal nên transaction phải đi theo luồng: tôi dùng TransactionalOperator để gói cả chuỗi trong một transaction, hoặc @Transactional với R2DBC nhưng phải đảm bảo subscribe nằm trong phạm vi proxy. Dữ liệu như traceId hay tenantId đi qua Reactor Context, và với Boot 3.2+ tôi bật context-propagation để tự động bắc cầu sang MDC, nhờ đó log vẫn có traceId. Về lựa chọn kiến trúc, reactive chỉ thắng khi toàn bộ I/O non-blocking; nếu còn JPA hoặc SDK blocking, tôi chọn MVC trên virtual threads để viết code đồng bộ mà vẫn mở nhiều kết nối. Trong một hệ thống thanh toán, một nhánh mainframe blocking làm nghẽn cả pipeline, tôi tách nó sang service riêng và bắc cầu, p99 giảm từ 3,8s xuống 220ms.
+Reactive không có ThreadLocal nên transaction phải đi theo luồng: tôi dùng TransactionalOperator để gói cả chuỗi trong một transaction, hoặc @Transactional với R2DBC nhưng phải đảm bảo subscribe nằm trong phạm vi proxy. Dữ liệu như traceId hay tenantId đi qua Reactor Context, và với Boot 3.2+ tôi bật context-propagation để tự động bắc cầu sang MDC, nhờ đó log vẫn có traceId. Về lựa chọn kiến trúc, reactive chỉ thắng khi toàn bộ I/O non-blocking; nếu còn JPA hoặc SDK blocking, tôi chọn MVC trên virtual threads để viết code đồng bộ mà vẫn mở nhiều kết nối. Trong một hệ thống thanh toán, một nhánh mainframe blocking làm nghẽn cả pipeline, tôi tách nó sang service riêng và bắc cầu, p99 giảm từ 3,8s xuống 220ms. Khi phải bridge sang service blocking, tôi truyền traceId qua header chuẩn và đặt timeout cho cả hai chiều, nếu không một chặng chậm sẽ giữ kết nối chờ vô hạn. Quyết định quay lại MVC cũng được tôi chốt bằng cách liệt kê mọi điểm vào ra của hệ thống, chỉ cần một mắt xích blocking chiếm tỷ trọng lớn là reactive không còn đáng đổi.
 
 > Senior tip: trước khi chọn WebFlux, hãy vẽ hết các điểm I/O. Chỉ cần một mắt xích blocking (JPA, SDK cũ, thư viện chưa có bản reactive) là lợi thế biến mất; khi đó MVC + virtual threads (Boot 3.2+, {{spring.threads.virtual.enabled=true}}) thường là quyết định đúng và ít rủi ro hơn.`,
   follow: [
@@ -22042,7 +22032,7 @@ Ví dụ: 3 test class đều dùng {{@SpringBootTest}} nhưng mock bean khác n
 Lạm dụng {{@DirtiesContext}} là nguyên nhân #1 làm suite chậm: ép Spring tạo context mới cho test/class tiếp theo.
 
 ### 4. Profile khác nhau → context khác nhau
-{{@ActiveProfiles("test")}} vs {{@ActiveProfiles("integration")}} → 2 cache key khác → 2 context. Nếu suite có 10 class test, 5 class dùng profile "test", 5 class dùng "integration" → 10 context thay vì 2 (nếu gom chung profile).
+{{@ActiveProfiles("test")}} vs {{@ActiveProfiles("integration")}} → 2 cache key khác → 2 context. Nếu suite có 10 class test, 5 class dùng profile "test" và 5 class dùng "integration" mà mọi cấu hình còn lại giống nhau, Spring tạo 2 context thay vì 1 — và nếu mỗi class lại khác thêm một mock nữa, số context sẽ nhân lên theo từng tổ hợp.
 
 ### 5. Cách đo số lần context khởi tạo
 Bật log DEBUG cho {{org.springframework.test.context.cache}}:
@@ -22051,7 +22041,7 @@ logging:
   level:
     org.springframework.test.context.cache: DEBUG
 ~~~
-Log sẽ in: 'Spring test context cache: [key=..., size=..., maxSize=...]' và 'Loaded context for ...' mỗi lần tạo mới. Hoặc dùng Gradle/Maven test listener in số context.
+Log DEBUG của package cache sẽ in thống kê cache (hit, miss) và mỗi lần một context mới được nạp cũng xuất hiện dòng log nạp context. Hoặc dùng Gradle/Maven test listener in số context.
 
 ### 6. Chiến lược giảm context (giảm 80–90% thời gian)
 1. **Gom mock vào base class chung**: Tạo abstract class có **đầy đủ** {{@MockitoBean}} mà mọi test con có thể cần (mock tất cả service, repository, client). Test con không khai báo thêm mock → cùng key → dùng chung context.
@@ -22095,9 +22085,9 @@ Hai class con dùng **chính xác cùng key** → 1 context cho cả hai.
 ### 9. Pitfall production (thực tế CI/CD)
 - **Flaky test do shared state**: Test A ghi vào static map, Test B đọc → pass khi chạy riêng, fail khi chạy suite. Nguyên nhân: context cache giữ singleton static, state lọt giữa test. Cách khắc phục: **không bao giờ** dùng static mutable state trong production code; test phải tự dọn state ({{@AfterEach}}).
 - **Testcontainers container riêng cho mỗi context**: Nếu mỗi context khởi tạo container PostgreSQL riêng (qua {{@DynamicPropertySource}} không dùng shared), CI sẽ khởi động hàng chục container → hết RAM, timeout. Dùng **shared container** (xem câu tiếp theo về {{@ServiceConnection}}).
-- **Boot 3.4 migration**: {{@MockBean}} → {{@MockitoBean}}. Nếu project mix hai annotation, cache key **khác nhau** (Boot tính key dựa trên annotation thực tế), dẫn đến context trùng lặp vô lý. Phải **search-replace toàn bộ** project một lần.
+- **Boot 3.4 migration**: {{@MockBean}} đã bị deprecated từ Spring Framework 6.2 / Boot 3.4 để thay bằng {{@MockitoBean}}. Dùng thống nhất một loại annotation trong toàn bộ suite và **search-replace toàn bộ** project một lần, tránh hai cơ chế mock song song gây khó bảo trì.
 
-### 10. Ví dụ đời thực
+### Ví dụ đời thực
 Dự án 1200 test: 800 unit test (không Spring), 400 integration test. Integration test dùng {{@SpringBootTest}} lẻ tẻ, mỗi class mock 2–3 service khác nhau, 50 class có {{@DirtiesContext}}. Suite CI mất 28 phút. Log context cache cho thấy **97 lần** khởi tạo context.
 Team thực hiện:
 1. Tạo {{BaseIntegrationTest}} gom 12 {{@MockitoBean}} phổ biến.
@@ -22106,30 +22096,26 @@ Team thực hiện:
 4. Chuẩn hoá profile {{test}} cho toàn bộ.
 Kết quả: Context khởi tạo **6 lần**, suite còn **6 phút 40 giây**. CI pipeline nhanh hơn 4x, chi phí build giảm 75%.
 
-### 11. Trả lời mẫu khi phỏng vấn
-"Spring TestContext cache application context theo khoá cấu hình: lớp cấu hình, profile, property, danh sách @MockitoBean, initializer. Hai test class khóa giống nhau dùng chung context; khác một mock, profile hay property là context mới – mất 10–20 giây mỗi lần. @MockitoBean (Boot 3.4+, thay @MockBean) thêm bean vào key, nên mock rải rác tạo ra context explosion. @DirtiesContext ép huỷ context, lạm dụng cũng làm chậm. Cách tôi tối ưu: tạo base class gom tất cả mock chung, ưu tiên slice test (@WebMvcTest, @DataJpaTest), chuẩn hoá một profile, tránh @DirtiesContext bằng cách dọn dữ liệu thủ công. Dự án trước tôi giảm từ 97 context xuống 6, suite từ 28 phút xuống dưới 7 phút."
+### Trả lời mẫu khi phỏng vấn
+"Spring TestContext cache application context theo khoá cấu hình: lớp cấu hình, profile, property, danh sách @MockitoBean, initializer. Hai test class khóa giống nhau dùng chung context; khác một mock, profile hay property là context mới – mất 10–20 giây mỗi lần. @MockitoBean (Boot 3.4+, thay @MockBean) thêm bean vào key, nên mock rải rác tạo ra context explosion. @DirtiesContext ép huỷ context, lạm dụng cũng làm chậm. Cách tôi tối ưu: tạo base class gom tất cả mock chung, ưu tiên slice test (@WebMvcTest, @DataJpaTest), chuẩn hoá một profile, tránh @DirtiesContext bằng cách dọn dữ liệu thủ công. Dự án trước tôi giảm từ 97 context xuống 6, suite từ 28 phút xuống dưới 7 phút. Nhờ gom mock vào base class, test con không khai báo thêm {{@MockitoBean}} nào nữa nên khoá cấu hình trùng nhau và dùng chung context. {{@DirtiesContext}} tôi chỉ giữ lại cho trường hợp không dọn được trạng thái toàn cục, vì mỗi lần dùng nó là một lần ép Spring tạo lại context tốn kém."
 
-> Senior tip: **Đo trước khi tối ưu**. Bật {{logging.level.org.springframework.test.context.cache=DEBUG}} chạy suite một lần, ghi số lần "Loaded context". Mục tiêu: **context count ≤ số slice type + 1** (ví dụ: 1 context cho WebMvcTest, 1 cho DataJpaTest, 1 cho SpringBootTest smoke). Nếu vượt quá, có mock rải rác hoặc profile lẫn lộn. Hãy fix ở base class, không fix ở từng test con.
+> Senior tip: **Đo trước khi tối ưu**. Bật {{logging.level.org.springframework.test.context.cache=DEBUG}} chạy suite một lần, ghi số lần "Loaded context". Mục tiêu: **context count ≤ số slice type + 1** (ví dụ: 1 context cho WebMvcTest, 1 cho DataJpaTest, 1 cho SpringBootTest smoke). Nếu vượt quá, có mock rải rác hoặc profile lẫn lộn. Hãy fix ở base class, không fix ở từng test con. Luôn giữ một smoke test {{@SpringBootTest}} không mock (hoặc mock tối thiểu) để verify wiring thật, vì slice test bỏ qua lỗi injection và auto-config.
 
 ### 12. Cơ chế bên trong: Spring tính cache key như thế nào
 Trong {{DefaultCacheAwareContextLoaderDelegate}}, Spring build key bằng:
 1. Thu thập {{MergedContextConfiguration}} từ test class (kết hợp class-level + method-level annotation).
 2. Tạo {{ContextCacheKey}} chứa: {{locations}}, {{classes}}, {{activeProfiles}}, {{propertySourceProperties}}, {{contextInitializers}}, {{parent}}, {{mockBeans}} (tên + kiểu), {{resourceBasePath}}.
-3. So sánh {{equals()}}/{{hashCode()}} với các key trong cache ({{ConcurrentReferenceHashMap}}).
+3. So sánh {{equals()}}/{{hashCode()}} với các key trong cache (bộ nhớ đệm LRU của TestContext).
 4. Nếu hit → trả context có sẵn (đã refresh). Nếu miss → tạo mới, refresh, put vào cache.
 Cache size mặc định 32 ({{spring.test.context.cache.maxSize}}), LRU eviction. Nếu suite lớn, có thể tăng: {{spring.test.context.cache.maxSize=64}}.
 
 ---
 
-### Trả lời mẫu khi phỏng vấn (phiên bản ngắn 60 giây)
-"Spring cache context theo key: config class, profile, property, @MockitoBean. Khác một cái là context mới – tốn 10–20 giây. @MockitoBean (Boot 3.4) thay @MockBean, thêm mock vào key. @DirtiesContext ép xoá context. Tối ưu: base class gom mock chung, dùng slice test (@WebMvcTest, @DataJpaTest), một profile, không @DirtiesContext. Project trước tôi giảm 97 context xuống 6, suite 28 phút xuống 7 phút."
 
-> Senior tip: Luôn có **một integration test smoke** dùng @SpringBootTest **không mock** (hoặc mock tối thiểu) để verify wiring thật. Slice test mock service → không bắt được lỗi dependency injection sai, circular dependency, hay auto-config missing. Smoke test 1–2 cái là đủ, chạy cuối suite."
 
-### 13. Follow-up questions
-- Tại sao Spring không tự động merge mock từ class cha và class con thành một key?
-- Khi nào nên dùng @TestConfiguration static inner class thay vì @MockitoBean field?
-- Làm sao cấu hình Testcontainers container dùng chung (shared) cho nhiều test class để không khởi động lại DB mỗi context?
+
+
+
 `,
   follow: [
     'Tại sao Spring không tự động merge mock từ class cha và class con thành một key?',
@@ -22148,7 +22134,7 @@ Cache size mặc định 32 ({{spring.test.context.cache.maxSize}}), LRU evictio
   topic: 'spring',
   level: 'senior',
   q: '{{@ServiceConnection}} (Boot 3.1+) kết hợp Testcontainers khác {{@DynamicPropertySource}} truyền thống thế nào, và giúp container dùng chung, chạy song song an toàn (kể cả ở dev time với {{TestApplication}}) ra sao?',
-  a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) là abstraction **khai báo kết nối dịch vụ** (PostgreSQL, Kafka, Redis, MongoDB, LocalStack...) mà Spring tự hiểu cách cấu hình property cho bạn – không cần tự viết {{@DynamicPropertySource}} set {{spring.datasource.url}}, {{spring.kafka.bootstrap-servers}}, v.v. Khi kết hợp Testcontainers, {{@ServiceConnection}} cho phép **container dùng chung (shared)** giữa nhiều test class/profile, **chạy song song an toàn** (parallel-safe) nhờ cơ chế **reusable container** của Testcontainers, và từ Boot 3.2 có **spring-boot-testcontainers** module + **TestApplication** để bật Testcontainers ngay cả khi **chạy ứng dụng ở dev mode** ({{mvn spring-boot:run}}, IDE run) – không chỉ trong test.
+  a: `**Tóm tắt:** {{@ServiceConnection}} (Spring Boot 3.1+) là abstraction **khai báo kết nối dịch vụ** (PostgreSQL, Kafka, Redis, MongoDB, LocalStack...) mà Spring Boot tự tạo bean chi tiết kết nối cho bạn – không cần tự viết {{@DynamicPropertySource}} set {{spring.datasource.url}}, {{spring.kafka.bootstrap-servers}}, v.v. Khi kết hợp Testcontainers, {{@ServiceConnection}} cho phép **container dùng chung (shared)** giữa nhiều test class/profile, **chạy song song an toàn** (parallel-safe) nhờ cơ chế **reusable container** của Testcontainers, và từ Boot 3.2 có **spring-boot-testcontainers** module + **TestApplication** để bật Testcontainers ngay cả khi **chạy ứng dụng ở dev mode** ({{mvn spring-boot:run}}, IDE run) – không chỉ trong test.
 
 ### 1. Trước Boot 3.1: {{@DynamicPropertySource}} – thủ công, dễ sai, container không shared
 Viết property thủ công cho mỗi dịch vụ:
@@ -22156,14 +22142,14 @@ Viết property thủ công cho mỗi dịch vụ:
 @DataJpaTest
 @Testcontainers
 class OrderRepositoryTest {
-    @Container static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}")
+    @Container static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16")
         .withReuse(true); // reusable container
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
-        r.add("{{spring.datasource.url}}", pg::getJdbcUrl);
-        r.add("{{spring.datasource.username}}", pg::getUsername);
-        r.add("{{spring.datasource.password}}", pg::getPassword);
+        r.add("spring.datasource.url", pg::getJdbcUrl);
+        r.add("spring.datasource.username", pg::getUsername);
+        r.add("spring.datasource.password", pg::getPassword);
         // Lặp lại cho Kafka, Redis, MongoDB... cực kỳ chán
     }
 }
@@ -22181,17 +22167,17 @@ Chỉ cần khai báo container, Spring tự nạp property phù hợp:
 class OrderRepositoryTest {
     @Container
     @ServiceConnection   // Spring đọc container type -> tự set spring.datasource.*
-    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}")
+    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16")
         .withReuse(true);
     // KHÔNG CẦN @DynamicPropertySource
 }
 ~~~
-Spring Boot 3.1+ nhận diện container class ({{PostgreSQLContainer}}, {{KafkaContainer}}, {{RedisContainer}}, {{MongoDBContainer}}, {{LocalStackContainer}}, ...) và tự động đăng ký property tương ứng vào {{Environment}}.
+Spring Boot 3.1+ nhận diện container class ({{PostgreSQLContainer}}, {{KafkaContainer}}, {{MongoDBContainer}}, {{LocalStackContainer}}, ...) và tạo bean {{ConnectionDetails}} tương ứng để auto-configuration dùng thay cho property kết nối trong file cấu hình.
 
 ### 3. Container dùng chung (Shared Container) – reusable across test classes
 Testcontainers **reusable container** ({{.withReuse(true)}}) giữ container sống suốt JVM process, gắn label {{testcontainers-reuse-enabled=true}} + hash cấu hình image. Container được **khởi tạo một lần**, các test class sau dùng lại.
 
-**Quan trọng:** Để shared hoạt động song song (parallel), Testcontainers dùng **file lock** ({{.testcontainers/}} trong home) để đảm bảo chỉ một thread khởi tạo container. Các thread khác chờ (wait) cho đến khi container ready.
+**Quan trọng:** Cơ chế reuse dựa trên nhãn Testcontainers gắn theo cấu hình container; container đã tồn tại và khớp nhãn thì được dùng lại thay vì tạo mới, nên nhiều test class trong cùng một JVM cùng chia sẻ một container đó.
 
 | Cấu hình | Hành vi |
 |---|---|
@@ -22284,7 +22270,7 @@ Khi chạy {{./mvnw spring-boot:run -Dspring-boot.run.mainClass=com.app.TestAppl
 abstract class BaseSharedContainerTest {
     @Container
     @ServiceConnection
-    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16-alpine}}")
+    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine")
         .withDatabaseName("testdb")
         .withUsername("test")
         .withPassword("test")
@@ -22292,7 +22278,7 @@ abstract class BaseSharedContainerTest {
 
     @Container
     @ServiceConnection
-    static KafkaContainer kafka = new KafkaContainer("{{apache/kafka:3.6}}")
+    static KafkaContainer kafka = new KafkaContainer("apache/kafka:3.6")
         .withReuse(true);
 
     // Cleanup data giữa test, KHÔNG dùng @DirtiesContext
@@ -22321,11 +22307,11 @@ Hai class con dùng **cùng container** {{pg}} và {{kafka}} – khởi động 
 ### 8. Pitfall production (thực tế CI/CD)
 - **Fork JVM nhiều (forkCount > 1) → container không shared cross-process**: Mỗi fork tạo container riêng → CI chậm, tốn RAM. **Luôn set forkCount=1** cho module test dùng Testcontainers.
 - **Reuse container giữa branch CI**: Testcontainers reuse dựa trên label image hash. Nếu branch A dùng {{postgres:16}}, branch B dùng {{postgres:15}} → container khác. Nếu cùng image, container có thể shared giữa build concurrently → **race condition dữ liệu**. Giải pháp: cô lập CI (mỗi build runner riêng) hoặc tắt reuse trong CI ({{.withReuse(false)}}), chấp nhận start mới mỗi build.
-- **Container không dọn dẹp khi test crash**: Reusable container sống sau JVM exit. Nếu test crash giữa chừng, container vẫn chạy, port bị chiếm. Testcontainers có **Ryuk** (sidecar container dọn dẹp) – đảm bảo bật {{TESTCONTAINERS_RYUK_DISABLED=false}} (mặc định bật).
+- **Container tái sử dụng không tự dọn**: Reusable container cố ý sống sau JVM exit nên Ryuk không dọn những container này; đổi image hoặc tham số khởi tạo thì phải dừng container cũ thủ công, nếu không lần chạy sau sẽ dùng container cấu hình cũ.
 - **Dev mode TestApplication + DevTools restart**: DevTools restart app context, **không restart container** (vì container gắn ở JVM process). Nếu Flyway migration thay đổi schema, dev restart app → migration chạy lại trên container cũ → OK. Nhưng nếu dev đổi image version ({{postgres:16}} → {{postgres:17}}), container cũ vẫn chạy → mismatch. Cách xử lý: {{docker stop $(docker ps -q --filter label=testcontainers-reuse-enabled=true)}} rồi run lại.
 - **Kubernetes CI (GitHub Actions, GitLab CI) không có Docker socket**: Testcontainers cần Docker daemon. GitHub Actions có sẵn ({{docker}} command), GitLab CI cần {{docker:dind}} service. Không dùng Testcontainers trong môi trường không có Docker.
 
-### 9. Ví dụ đời thực
+### Ví dụ đời thực
 Team 8 dev, CI GitHub Actions. Trước: mỗi dev cài PostgreSQL local (version khác nhau), CI dùng service {{postgres:16}} nhưng test class mỗi cái tự {{@DynamicPropertySource}} set URL, {{forkCount=4}} → 4 container mỗi build. Build mất 12 phút, flaky do port conflict.
 Sau migration:
 1. Thêm {{spring-boot-testcontainers}}, viết {{TestApplication}} + {{tc:}} URL.
@@ -22335,22 +22321,14 @@ Sau migration:
 Kết quả: Build CI **4 phút 30 giây** (giảm 62%), dev onboarding **0 phút cài DB**, flaky test **0** liên quan DB.
 
 ### Trả lời mẫu khi phỏng vấn
-"@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự tạo bean JdbcConnectionDetails trỏ vào container (ưu tiên hơn spring.datasource.*) – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount>1 làm container không shared cross-process, Ryuk dọn container khi crash, CI cần Docker daemon."
+"@ServiceConnection (Boot 3.1+) là abstraction: bạn khai báo @Container @ServiceConnection PostgreSQLContainer, Spring tự tạo bean JdbcConnectionDetails trỏ vào container (ưu tiên hơn spring.datasource.*) – không cần @DynamicPropertySource thủ công. Kết hợp .withReuse(true), container shared trong 1 JVM process. Để parallel an toàn: CI set forkCount=1 (1 process), JUnit parallel thread – container start 1 lần cho hàng trăm test class. Boot 3.2 thêm spring-boot-testcontainers + TestApplication + tc: URL scheme: dev chạy mvn spring-boot:run cũng dùng Testcontainers, không cài DB local, parity tuyệt đối. Pitfall: forkCount lớn hơn một làm container không dùng chung giữa các tiến trình, container tái sử dụng không tự dọn khi đổi cấu hình, và CI bắt buộc có Docker daemon. Để phân biệt shared container trong một tiến trình với container bị tạo lại ở mỗi fork JVM, tôi luôn kiểm tra cấu hình fork của build trước khi đổ lỗi cho Testcontainers. Container reuse dựa trên nhãn cấu hình nên khi đổi image hay đổi tham số khởi động, container cũ phải được dọn để lần chạy sau không dùng nhầm phiên bản cũ. Nếu CI chạy nhiều build trên cùng một máy, tôi cũng tắt reuse hoặc cô lập runner để hai build không tranh nhau một container và dữ liệu của nhau."
 
 > Senior tip: **Luôn dùng base class abstract cho shared container** – đừng để từng test class tự khai báo @Container. Viết cleanup data trong @AfterEach (truncate table) thay vì @DirtiesContext. Với Kafka, dùng @ServiceConnection KafkaContainer + EmbeddedKafka là thừa – Testcontainers KafkaContainer đủ mạnh, hỗ trợ transaction, compact topic,KRaft mode (Kafka 3.6+). Dev mode: commit TestApplication vào repo, dev mới clone -> run ngay, không đọc wiki cài đặt."
 
 ### 11. Cơ chế bên trong: Spring Boot nối container vào auto-config như thế nào
-Spring Boot 3.1+ **không ghi property** vào {{Environment}}; nó tạo bean {{ConnectionDetails}}, và auto-configuration ưu tiên bean này hơn mọi property kết nối. Mỗi loại container có một {{ContainerConnectionDetailsFactory}} (đăng ký qua {{spring.factories}}), nhận diện theo class container hoặc tên image:
-- {{JdbcContainerConnectionDetailsFactory}} (PostgreSQLContainer, MySQLContainer…) -> bean {{JdbcConnectionDetails}} (url, username, password, driver).
-- {{KafkaContainerConnectionDetailsFactory}} -> bean {{KafkaConnectionDetails}} (bootstrap servers).
-- {{RedisContainerConnectionDetailsFactory}} (image {{redis}}) -> bean {{RedisConnectionDetails}} (host/port; property tương ứng ở Boot 3 là {{spring.data.redis.*}}, không còn {{spring.redis.*}}).
-- {{MongoContainerConnectionDetailsFactory}} -> bean {{MongoConnectionDetails}} (connection string).
-Khi context refresh, Boot duyệt các container có {{@ServiceConnection}}, gọi factory tương ứng và đăng ký bean {{ConnectionDetails}} **trước** khi DataSource/KafkaTemplate được tạo; {{DataSourceAutoConfiguration}}, {{KafkaAutoConfiguration}}… dùng bean đó thay cho {{spring.datasource.url}}/{{spring.kafka.bootstrap-servers}} trong file cấu hình. Hệ quả: đọc {{spring.datasource.url}} bằng {{@Value}} trong test sẽ không thấy URL của container; muốn lấy giá trị thật thì inject {{JdbcConnectionDetails}}.
+Spring Boot 3.1+ **không ghi property** vào {{Environment}}; nó tạo bean thuộc họ {{ConnectionDetails}} mà auto-configuration ưu tiên hơn mọi property kết nối. Với mỗi container được đánh dấu {{@ServiceConnection}}, Boot nhận diện loại container rồi đăng ký bean chi tiết kết nối tương ứng — ví dụ bean {{JdbcConnectionDetails}} chứa url, username, password và driver cho PostgreSQL hay MySQL container. Bean này được đăng ký **trước** khi {{DataSource}} hay các client tương ứng được tạo, nên {{DataSourceAutoConfiguration}} dùng bean đó thay cho {{spring.datasource.url}} trong file cấu hình. Hệ quả: đọc {{spring.datasource.url}} bằng {{@Value}} trong test sẽ không thấy URL của container; muốn lấy giá trị thật thì inject bean {{JdbcConnectionDetails}}.
 
-### 12. Follow-up questions
-- Làm sao cấu hình Testcontainers reusable container trong CI có nhiều build chạy song song trên cùng runner (tránh race condition)?
-- @ServiceConnection hỗ trợ dịch vụ tùy chỉnh (custom container) như thế nào?
-- Khi dev dùng TestApplication + tc: URL, làm sao override property cho một dev cụ thể (ví dụ dùng PostgreSQL local thay vì container)?
+
 `,
   follow: [
     'Làm sao cấu hình Testcontainers reusable container trong CI có nhiều build chạy song song trên cùng runner (tránh race condition)?',
@@ -22411,7 +22389,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 
 @Test
 void getOrder_withJwt_ok() throws Exception {
-    given(orderService.find(1L)).willReturn(order).
+    given(orderService.find(1L)).willReturn(order);
     mockMvc.perform(get("/orders/1")
             .with(jwt().jwt(j -> j
                 .subject("user-123")
@@ -22449,14 +22427,14 @@ Test:
 @WebMvcTest(OrderController.class)
 @Import({SecurityConfig.class, OrderSecurity.class})  // import bean dùng trong SpEL
 class OrderControllerSecurityTest {
-    @Autowired MockMvc mockMvc.
-    @MockitoBean OrderService orderService.
+    @Autowired MockMvc mockMvc;
+    @MockitoBean OrderService orderService;
     @MockitoBean OrderSecurity orderSecurity;  // mock SpEL bean
 
     @Test
     @WithMockUser(authorities = "ORDER_READ")
     void getOrder_withAuthority_ok() throws Exception {
-        given(orderService.findDto(1L)).willReturn(dto).
+        given(orderService.findDto(1L)).willReturn(dto);
         mockMvc.perform(get("/orders/1"))
             .andExpect(status().isOk());
     }
@@ -22464,8 +22442,8 @@ class OrderControllerSecurityTest {
     @Test
     @WithMockUser(username = "alice", authorities = "USER")
     void getOrder_owner_ok() throws Exception {
-        given(orderService.findDto(1L)).willReturn(dto).
-        given(orderSecurity.isOwner(1L, "alice")).willReturn(true).
+        given(orderService.findDto(1L)).willReturn(dto);
+        given(orderSecurity.isOwner(1L, "alice")).willReturn(true);
         mockMvc.perform(get("/orders/1"))
             .andExpect(status().isOk());
     }
@@ -22473,13 +22451,13 @@ class OrderControllerSecurityTest {
     @Test
     @WithMockUser(username = "bob", authorities = "USER")
     void getOrder_notOwner_forbidden() throws Exception {
-        given(orderSecurity.isOwner(1L, "bob")).willReturn(false).
+        given(orderSecurity.isOwner(1L, "bob")).willReturn(false);
         mockMvc.perform(get("/orders/1"))
             .andExpect(status().isForbidden());  // 403
     }
 }
 ~~~
-**Quan trọng:** Phải {{@Import}} các bean dùng trong SpEL ({{@orderSecurity}}) – nếu không, expression evaluation fail (bean not found).
+**Quan trọng:** Phải {{@Import}} các bean dùng trong SpEL ({{@orderSecurity}}) – nếu không, expression evaluation fail (bean not found). Đồng thời {{SecurityConfig}} được import phải bật method security bằng {{@EnableMethodSecurity}} — nếu không, {{@PreAuthorize}} trên controller không được đánh giá trong slice test.
 
 ### 5. So sánh 3 client test: MockMvc vs WebTestClient vs TestRestTemplate
 | Client | Mô hình | Transport | Dùng cho | Ưu điểm | Nhược điểm |
@@ -22499,18 +22477,18 @@ class OrderControllerSecurityTest {
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
 class OrderIntegrationTest {
-    @Container @ServiceConnection static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("{{postgres:16}}").withReuse(true).
+    @Container @ServiceConnection static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16").withReuse(true);
     @Autowired TestRestTemplate restTemplate;  // auto-config basic auth / bearer token support
-    @Value("\${local.server.port}") int port.
+    @Value("\${local.server.port}") int port;
 
     @Test void getOrder_withRealJwt_ok() {
-        // Tạo JWT thật (dùng nimbus-jose-jwt hoặc test helper)
-        String token = JwtTestHelper.generateToken("user-123", List.of("order:read")).
-        HttpHeaders headers = new HttpHeaders().
-        headers.setBearerAuth(token).
+        // Tạo JWT thật bằng helper tự viết trong test (ký token bằng khóa test)
+        String token = JwtTestHelper.generateToken("user-123", List.of("order:read"));
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
         ResponseEntity<OrderDto> resp = restTemplate.exchange(
-            "/orders/1", HttpMethod.GET, new HttpEntity<>(headers), OrderDto.class).
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK).
+            "/orders/1", HttpMethod.GET, new HttpEntity<>(headers), OrderDto.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 }
 ~~~
@@ -22533,7 +22511,7 @@ Dùng {{TestRestTemplate}} khi cần test **real JWT verification** (JWKS, key r
 | Full stack WebFlux: Netty, reactive filter | WebTestClient.bindToServer() + @SpringBootTest(RANDOM_PORT) |
 | Performance/load test | Không dùng 3 cái trên – dùng k6, JMeter, Gatling |
 
-### 9. Ví dụ đời thực
+### Ví dụ đời thực
 E-commerce API: controller có {{@PreAuthorize("hasAuthority('ORDER_READ')")}}, service có {{@PreAuthorize("@orderSecurity.isOwner(#id, authentication.name)")}}. Team viết test:
 - 50 test {{@WebMvcTest}} + {{MockMvc}} + {{@WithMockUser}}/{{jwt()}} – chạy 30 giây.
 - 5 test {{@SpringBootTest(RANDOM_PORT)}} + {{TestRestTemplate}} + real JWT (nimbus-jose-jwt ký RS256) – chạy 2 phút.
@@ -22542,22 +22520,18 @@ CI: slice test parallel (forkCount=1, thread parallel), integration test sequent
 Bug bị bắt: Dev thêm {{@PreAuthorize("hasRole('ADMIN')")}} cho endpoint admin nhưng quên {{ROLE_}} prefix trong authority mapping. Slice test {{@WithMockUser(roles="ADMIN")}} pass (Spring tự thêm {{ROLE_}}), nhưng real JWT từ Keycloak trả {{realm_access.roles=["admin"]}} (lowercase, không prefix) -> production 403. Integration test {{TestRestTemplate}} + real JWT **bắt được bug này**. Sửa: custom {{JwtAuthenticationConverter}} map {{realm_access.roles}} -> {{ROLE_ADMIN}}.
 
 ### Trả lời mẫu khi phỏng vấn
-"Test Spring Security web layer: @WebMvcTest nạp slice MVC + Security, cho MockMvc. @WithMockUser tạo authentication giả (role -> ROLE_*, authority trực tiếp). Từ Security 6.1/Boot 3.1 có jwt() post-processor gắn JWT Authentication vào request MockMvc – token không ký thật, chỉ parse claim để test scope/authority. @PreAuthorize test bằng @WithMockUser(authorities=...) hoặc jwt(), nhớ @Import bean SpEL. So sánh 3 client: MockMvc (in-memory, nhanh, cho MVC, có jwt()), WebTestClient (cho WebFlux, có thể bind real server), TestRestTemplate (real HTTP, cho full stack integration test, verify real JWT/SSL/filter chain). Slice test dùng MockMvc (nhiều, nhanh), integration test dùng TestRestTemplate (ít, smoke). Pitfall: quên @Import SpEL bean, jwt() không verify signature, roles vs authorities nhầm lẫn."
+"Test Spring Security web layer: @WebMvcTest nạp slice MVC + Security, cho MockMvc. @WithMockUser tạo authentication giả (role -> ROLE_*, authority trực tiếp). Từ Security 6.1/Boot 3.1 có jwt() post-processor gắn JWT Authentication vào request MockMvc – token không ký thật, chỉ parse claim để test scope/authority. @PreAuthorize test bằng @WithMockUser(authorities=...) hoặc jwt(), nhớ @Import bean SpEL. So sánh 3 client: MockMvc (in-memory, nhanh, cho MVC, có jwt()), WebTestClient (cho WebFlux, có thể bind real server), TestRestTemplate (real HTTP, cho full stack integration test, verify real JWT/SSL/filter chain). Slice test dùng MockMvc (nhiều, nhanh), integration test dùng TestRestTemplate (ít, smoke). Pitfall: quên @Import SpEL bean, tưởng jwt() đã kiểm chữ ký, và nhầm roles với authorities dẫn tới 403 khó hiểu. Khi chuyển một test từ MockMvc sang TestRestTemplate, tôi giữ nguyên assertion về status và body để bảo đảm hai tầng test đang kiểm cùng một hợp đồng. Tôi cũng không dùng chung một helper sinh token giả cho cả hai tầng, vì token ký thật trong integration test là thứ duy nhất bắt được lỗi lệch thuật toán hay hết hạn. Cuối cùng, mọi endpoint công khai đều có riêng một test anonymous để khẳng định nó không vô tình đòi đăng nhập."
 
 > Senior tip: **Chiến lược test bảo mật 3 tầng**: (1) Slice test @WebMvcTest + MockMvc + @WithMockUser/jwt() – bao phủ 90% logic @PreAuthorize, hasAuthority, runs < 1 min. (2) Integration test @SpringBootTest(RANDOM_PORT) + TestRestTemplate + **real JWT ký thật** – verify JWKS, key rotation, clock skew, custom converter, runs 2–3 min. (3) Contract test (Pact/Schemathesis) – verify OAuth2 introspection endpoint, token revocation. Đừng chỉ test (1) – production sẽ sập ở chỗ signature verification, JWKS caching, token expiry. Luôn có test (2) cho luồng security critical."
 
 ### 11. Cơ chế bên trong: jwt() post-processor hoạt động như thế nào
-{{SecurityMockMvcRequestPostProcessors.jwt()}} trả {{RequestPostProcessor}} implement {{postProcessRequest}}. Khi {{MockMvc.perform(request.with(jwt()))}}:
-1. Tạo {{MutableJwt}} via {{Jwt.withTokenValue("mock-token").header(...).claim(...).build()}}.
-2. Tạo {{JwtAuthenticationToken}} với {{Jwt}} đó + authorities map từ claim {{scope}} ({{SCOPE_*}}) và {{roles}} ({{ROLE_*}}).
-3. Set {{SecurityContextHolder.getContext().setAuthentication(token)}} cho **thread hiện tại** (MockMvc chạy cùng thread test).
-4. Request đi qua {{SecurityFilterChain}} -> {{Authentication}} đã có -> {{FilterSecurityInterceptor}} evaluate {{@PreAuthorize}} -> pass/fail.
-**Không** đi qua {{JwtDecoder}}, **không** verify signature, **không** check {{exp}}/{{nbf}} (trừ nếu tự set claim {{exp}} quá khứ). Đây là **test double** cho authentication, không phải integration test JWT.
+{{SecurityMockMvcRequestPostProcessors.jwt()}} trả về một {{RequestPostProcessor}}. Khi {{MockMvc.perform(request.with(jwt()))}} chạy:
+1. Post-processor dựng một {{Jwt}} giả từ các claim bạn khai báo và tạo {{JwtAuthenticationToken}} mang theo các authority suy ra từ claim, ví dụ {{SCOPE_*}} cho scope và {{ROLE_*}} cho role.
+2. Token được đặt vào security context của request test để filter chain dùng ngay, thay vì chờ bộ lọc bearer token chạy.
+3. Controller và {{@PreAuthorize}} được đánh giá với authentication giả đó nên pass hoặc fail đúng như production.
+**Không** đi qua {{JwtDecoder}}, **không** kiểm chữ ký và **không** kiểm thời hạn token. Đây là **test double** cho authentication, không phải integration test JWT.
 
-### 12. Follow-up questions
-- Làm sao test @PreAuthorize với SpEL phức tạp (ví dụ gọi repository trong expression) mà không cần start full context?
-- Khi nào nên dùng WebTestClient bind to real server thay vì TestRestTemplate cho MVC app?
-- Làm sao cấu hình TestRestTemplate tự động gắn JWT cho mọi request trong integration test (interceptor)?
+
 `,
   follow: [
     'Làm sao test @PreAuthorize với SpEL phức tạp (ví dụ gọi repository trong expression) mà không cần start full context?',
