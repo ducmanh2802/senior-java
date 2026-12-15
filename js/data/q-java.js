@@ -18804,5 +18804,243 @@ API báo cáo đơn hàng trả {{List<OrderDto>}} khoảng 50 phần tử, 1.00
     'Làm sao bảo vệ Map và Set trả về tương tự danh sách?'
   ],
   tags: ['List.copyOf', 'List.of', 'unmodifiableList', 'shallow-copy', 'immutable', 'record', 'API-design', 'lead'],
+},
+{
+  id: 'collections-071',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Bạn dùng {{LinkedHashMap}} với {{accessOrder = true}} làm LRU cache trong bộ nhớ, và dùng {{computeIfAbsent}} (hoặc kiểm tra {{containsKey}} rồi mới {{get}}) để lấy sản phẩm. Các SKU hot được truy cập liên tục lại bị loại khỏi cache sớm hơn dự kiến. Vì sao, và cách dùng đúng là gì?',
+  a: `**Tóm tắt:** Với {{accessOrder = true}}, chỉ các thao tác thực sự truy cập giá trị — như {{get()}} và {{getOrDefault()}} — mới đưa entry về cuối danh sách (danh sách "đã dùng gần nhất"). {{containsKey()}}, {{computeIfAbsent()}} khi key đã có, và {{replace()}} không di chuyển entry. Nếu code chỉ kiểm tra tồn tại hoặc dùng {{computeIfAbsent}} trên key có sẵn, entry "nóng" vẫn nằm đầu danh sách → {{removeEldestEntry}} loại chúng đầu tiên → hit rate cache thấp hơn mong đợi. Cách sửa: dùng {{get()}} trực tiếp (trả {{null}} nếu thiếu), rồi mới tải từ cơ sở dữ liệu và {{put()}} khi miss.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **LRU** (Least Recently Used — ít dùng gần đây nhất): chính sách khi cache đầy, loại phần tử lâu nhất không được truy cập. Tính cục bộ thời gian: dữ liệu vừa dùng có khả năng được dùng lại ngay sau đó.
+- **{{LinkedHashMap}}**: HashMap kèm theo một danh sách liên kết doppi nối tất cả entry. Mặc định theo thứ tự chèn; constructor {{new LinkedHashMap<>(dungLuong, heSoTai, true)}} bật access-order: mỗi lần entry được truy cập sẽ được đưa về cuối danh sách, nên phần tử đầu luôn là "ít dùng gần đây nhất" — ứng viên bị loại đầu tiên.
+- **{{removeEldestEntry}}**: phương thức bảo vệ, được gọi sau mỗi {{put}}; trả về {{true}} thì entry đầu bị xoá. Đây là cách xây dựng LRU trên {{LinkedHashMap}}.
+- **Hit rate**: tỷ lệ yêu cầu tìm thấy trong cache. Hit rate thấp nghĩa là truy cập cơ sở dữ liệu nhiều hơn và latency cao hơn.
+
+| Thao tác | Cập nhật access-order? | Lý do |
+|---|---|---|
+| {{get(key)}} | Có | entry tồn tại → được đưa về cuối danh sách |
+| {{getOrDefault(key, macDinh)}} | Có | gọi {{get()}} bên trong |
+| {{put(key, value)}} | Có | thêm mới hoặc cập nhật → cuối danh sách |
+| {{containsKey(key)}} | Không | chỉ tìm node và trả boolean |
+| {{computeIfAbsent(key, hamTinhToan)}} khi key đã có | Không | trả về value cũ, không gọi afterNodeAccess |
+| {{replace(key, value)}} | Không | thay giá trị, không đổi thứ tự |
+
+### Mã ví dụ (sai và đúng)
+~~~java
+// SAI: computeIfAbsent trên key đã có KHÔNG cập nhật access-order
+record Product(String sku, String name, long price) {}
+class ProductCache1 extends LinkedHashMap<String, Product> {
+    private final int max = 10_000;
+    ProductCache1() { super(16, 0.75f, true); }   // access-order
+    Product get(String sku) {
+        return computeIfAbsent(sku, this::loadFromDb);   // key có sẵn: trả ngay, không di chuyển
+    }
+    @Override protected boolean removeEldestEntry(Map.Entry<String, Product> e) {
+        return size() > max;
+    }
 }
+
+// DÚNG: get() cập nhật access-order; chỉ put khi thực sự thiếu
+class ProductCache2 extends LinkedHashMap<String, Product> {
+    private final int max = 10_000;
+    ProductCache2() { super(16, 0.75f, true); }
+    Product get(String sku) {
+        Product p = super.get(sku);          // có → đưa về cuối (đã dùng gần nhất)
+        if (p == null) {                     // miss → tải từ cơ sở dữ liệu
+            p = loadFromDb(sku);
+            put(sku, p);               // put mới → cuối danh sách
+        }
+        return p;
+    }
+    @Override protected boolean removeEldestEntry(Map.Entry<String, Product> e) {
+        return size() > max;
+    }
+}
+~~~
+
+### Ví dụ đời thực (production)
+Service tra cứu thông tin sản phẩm cho trang chi tiết, cache 10.000 SKU. Ban đầu dùng {{computeIfAbsent}}. Các SKU hot (ví dụ iPhone 16) được truy cập mỗi giây, nhưng sau 30 phút lại bị loại khỏi cache → hit rate chỉ khoảng 68%, truy cập cơ sở dữ liệu gấp 3 lần dự kiến, p95 từ 15ms lên 120ms. Kiểm tra log hit/miss thấy entry hot không bao giờ di chuyển khỏi đầu danh sách vì {{computeIfAbsent}} không cập nhật access-order. Đổi sang {{get()}} + {{put()}} khi miss → hit rate khoảng 96%, số lần evict giảm 80%, p95 quay lại 18ms.
+
+### Pitfall production
+- {{containsKey}} rồi mới {{get}}: hai lần tra cứu, và nếu giữa hai lần entry bị evict thì {{get}} trả {{null}} — dễ gọi nhầm là miss.
+- {{get()}} trong access-order là thao tác ghi (sửa con trỏ danh sách liên kết), nên đọc nhiều luồng mà không đồng bộ có thể hỏng cấu trúc — vấn đề đa luồng đã được hỏi ở câu khác, nhớ khi mở rộng.
+- {{removeEldestEntry}} chỉ kiểm tra sau {{put}}: burst traffic có thể làm size vượt ngưỡng tạm thời.
+
+### Trả lời mẫu khi phỏng vấn
+"Với LinkedHashMap access-order, mỗi entry được nối trong danh sách liên kết; phần tử được truy cập mới nhất đi về cuối, phần tử đầu là ứng viên bị removeEldestEntry loại khi vượt max. Không phải thao tác đọc nào cũng cập nhật thứ tự: get() và getOrDefault() thì cập nhật, còn containsKey() hay computeIfAbsent() khi key đã có thì KHÔNG. Nếu dùng computeIfAbsent để lấy cache, các key hot được truy cập liên tục vẫn nằm đầu danh sách và bị loại sớm, hit rate thấp. Cách đúng là dùng get() trực tiếp — trả null nếu thiếu — rồi mới tải từ cơ sở dữ liệu và put khi miss. Tôi cũng nhớ get() trong access-order thực chất sửa cấu trúc danh sách, nên cache đa luồng phải đồng bộ hoặc dùng thư viện như Caffeine thay vì tự viết."
+
+> Senior tip: nghĩ hai lần trước khi tự viết LRU cache — get() trong access-order là thao tác ghi, nên đa luồng dễ hỏng cấu trúc (ConcurrentModificationException, vòng lặp vô hạn). Production chọn Caffeine (maximumSize, expireAfterWrite/Access, recordStats, W-TinyLFU); chỉ tự viết khi cache nhỏ và một luồng — và tuyệt đối không dùng computeIfAbsent/containsKey nếu cần đúng access-order.`,
+  follow: [
+    'Vì sao {{get()}} và {{getOrDefault()}} cập nhật access-order, nhưng {{containsKey()}} và {{computeIfAbsent()}} trên key đã có thì không?',
+    'Nếu cần đồng thời "tính giá trị nếu vắng" và đúng thứ tự LRU, bạn viết phương thức get như thế nào?',
+    'Cache đa luồng dùng LinkedHashMap access-order có thể hỏng thế nào, và khi nào nên chọn Caffeine thay vì tự viết?'
+  ],
+  tags: ['LinkedHashMap', 'LRU', 'accessOrder', 'removeEldestEntry', 'computeIfAbsent', 'hit rate', 'cache'],
+  refs: [
+    { type: 'doc', title: 'LinkedHashMap — Java SE 21 API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/LinkedHashMap.html' }
+  ]
+},
+{
+  id: 'collections-072',
+  topic: 'collections',
+  level: 'mid',
+  q: 'Bạn cần top-5 sản phẩm mang doanh thu cao nhất, cập nhật ngay mỗi khi có đơn hàng mới. Mỗi đơn có mã sản phẩm và số tiền; dùng {{HashMap}} lưu tổng tiền mỗi sản phẩm và {{PriorityQueue}} min-heap kích thước 5 — xử lý sao cho đúng khi tổng tiền của một sản phẩm thay đổi liên tục, và hai sản phẩm cùng doanh thu xếp ổn định như thế nào?',
+  a: `**Tóm tắt:** {{HashMap<String, BigDecimal>}} lưu tổng tiền theo mã sản phẩm (tiền tệ dùng {{BigDecimal}}, không dùng {{double}} vì lỗi làm tròn); {{PriorityQueue}} min-heap kích thước 5 giữ entry (mã, tổng tiền) có tổng tiền **nhỏ nhất trong 5** làm ngưỡng vào top. Mỗi đơn mới: cộng số tiền vào map, rồi offer entry mới vào heap. Khi đọc top-5, bỏ qua entry "stale" (tổng tiền trong heap khác tổng tiền hiện tại trong map). Hai sản phẩm cùng doanh thu → thêm mã sản phẩm vào comparator để thứ tự ổn định (deterministic). Chi phí O(log K) mỗi đơn, không sort toàn bộ.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **BigDecimal**: lớp Java tính toán số thập phân chính xác, dùng cho tiền tệ; {{double}}/{{float}} dùng nhị phân không thể biểu diễn chính xác 0.1, sai làm tròn thể hiện ở đơn hàng lớn.
+- **HashMap**: tra cứu/cập nhật O(1) trung bình; mỗi đơn → {{totals.merge(sku, amount, BigDecimal::add)}}. Bộ nhớ theo số mã phân biệt.
+- **PriorityQueue (min-heap)**: đỉnh là phần tử nhỏ nhất; thêm/xóa O(log K). Top-K dùng min-heap: chỉ giữ K lớn nhất, đỉnh = ngưỡng thấp nhất trong top-K.
+- **Stale entry**: entry heap lưu tổng tiền cũ; khi map đã tăng, entry heap sai → phát hiện và bỏ khi đọc.
+- **Deterministic**: kết quả cố định, không phụ thuộc thứ tự sự kiện — thêm mã làm tiêu chí phân cách khi tổng tiền bằng nhau.
+
+### Mã ví dụ
+~~~java
+class TopKRevenue {
+    private final Map<String, BigDecimal> totals = new HashMap<>();
+    private final int k = 5;
+    // min-heap theo tổng tiền tăng dần, mã sản phẩm tăng dần khi bằng nhau → deterministic
+    private final PriorityQueue<Map.Entry<String, BigDecimal>> heap =
+        new PriorityQueue<>(k, Comparator
+            .comparing(Map.Entry::getValue)
+            .thenComparing(Map.Entry::getKey));
+
+    void onOrder(String sku, BigDecimal amount) {
+        totals.merge(sku, amount, BigDecimal::add);                  // O(1) trung bình
+        heap.offer(Map.entry(sku, totals.get(sku)));                  // entry mới, O(log K)
+    }
+
+    List<String> topK() {
+        List<Map.Entry<String, BigDecimal>> valid = new ArrayList<>();
+        while (!heap.isEmpty()) {
+            Map.Entry<String, BigDecimal> e = heap.poll();
+            BigDecimal current = totals.get(e.getKey());
+            if (current != null && current.compareTo(e.getValue()) == 0) {
+                valid.add(e);
+            }
+        }
+        valid.forEach(heap::offer);
+        valid.sort((a, b) -> {
+            int c = b.getValue().compareTo(a.getValue());
+            if (c != 0) return c;
+            return a.getKey().compareTo(b.getKey());
+        });
+        List<String> result = new ArrayList<>();
+        for (int i = 0; i < Math.min(k, valid.size()); i++) {
+            result.add(valid.get(i).getKey());
+        }
+        return result;
+    }
+}
+~~~
+
+### Bảng trade-off
+| Cách làm | Chi phí mỗi đơn | Chi phí đọc top-K | Ghi chú |
+|---|---|---|---|
+| Rebuild heap từ map mỗi cửa sổ | O(1) | O(P log K) | Đơn giản, đọc chậm khi P lớn |
+| Cập nhật tăng dần + stale-check | O(log K) | O(K log K) + bỏ stale | Realtime, heap có thể phình do stale |
+| Count-Min Sketch + heap | O(1) | xấp xỉ | Chỉ cho xấp xỉ, **không dùng cho tiền** |
+
+### Pitfall production
+- Tiền tệ dùng {{double}}: sai làm tròn suy biến doanh thu top-K; luôn {{BigDecimal}}.
+- Heap phình do stale entry: mỗi đơn offer một entry mới, entry cũ không tự xóa → rebuild lại từ {{totals}} định kỳ.
+- Không thread-safe: mỗi partition duy trì heap riêng, sau đó cộng tổng tiền theo mã rồi rebuild heap.
+- null sku/amount: lọc trước; {{BigDecimal}} null làm hỏng {{BigDecimal::add}}.
+- Cùng doanh thu mà không có tie-breaker → thứ tự đọc không ổn định giữa các lần gọi.
+
+### Ví dụ đời thực (production)
+Flash sale: 120.000 đơn/giờ, khoảng 40.000 SKU. Bản đầu rebuild min-heap mỗi phút → đọc top-5 doanh thu tốn 700–900ms. Đổi sang cập nhật tăng dần mỗi đơn + stale-check → đọc vài miligiây, p99 dưới 20ms. Rebuild heap từ map mỗi 10 phút dọn stale entry. Kết quả khớp kho dữ liệu (sai lệch 0%).
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi dùng HashMap để tổng tiền theo mã sản phẩm — tiền dùng BigDecimal chứ không phải double để tránh sai làm tròn. Mỗi đơn mới merge cộng số tiền vào map rồi offer entry (mã, tổng) vào min-heap kích thước 5, O(log K) mỗi đơn, không sort toàn bộ. Đọc top-5 tôi bỏ qua entry stale — tổng trong heap khác tổng hiện tại trong map. Cùng doanh thu thì thêm mã vào comparator để kết quả ổn định. Heap có thể phình do entry cũ nên tôi rebuild định kỳ từ map; tiền tệ luôn BigDecimal, không dùng double."
+
+> Senior tip: tính toán tiền tệ trong Java luôn dùng BigDecimal (không dùng double/float); top-K phân tán luôn cộng dồn theo mã trước, mới heap sau — ghép top-K cục bộ của các shard sai khi mỗi sản phẩm có tổng tiền riêng lẻ trên từng shard.`,
+  follow: [
+    'Vì sao dùng min-heap (không phải max-heap) cho top-K, và tại sao tiền tệ phải dùng BigDecimal chứ không phải double?',
+    'Entry stale trong heap là gì, và kiểm tra tổng tiền trong map khi đọc đã đủ đúng chưa?',
+    'Khi heap phình lớn do nhiều entry cũ, bạn xử lý thế nào?'
+  ],
+  tags: ['top-K', 'PriorityQueue', 'HashMap', 'BigDecimal', 'min-heap', 'stale entry', 'revenue', 'streaming'],
+  refs: [
+    { type: 'doc', title: 'BigDecimal — Java SE 21 API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/math/BigDecimal.html' }
+  ]
+},
+{
+  id: 'collections-073',
+  topic: 'collections',
+  level: 'lead',
+  q: 'API trả bản sao của {{Map<String, OrderDto>}} bằng {{Collections.unmodifiableMap}} (hoặc {{Map.copyOf}}) để chặn caller thêm/xóa mục, nhưng caller vẫn sửa được **đối tượng value** (ví dụ {{order.setStatus(...)}}) và làm hỏng dữ liệu dùng chung. Dữ liệu đôi khi có mã khách hàng null hoặc số tiền null. Chọn cách nào, và xử lý null thế nào?',
+  a: `**Tóm tắt:** {{Map.copyOf}} (Java 10+) tạo bản sao thật: chặn put/remove/clear, nhưng **từ chối null key VÀ null value** (ném {{NullPointerException}}). {{Collections.unmodifiableMap}} chỉ là view: đổi map gốc thì view đổi theo, và cho phép null theo bản gốc. Cả hai chỉ chặn cấu trúc map — **value vẫn là cùng reference**, nên caller sửa trường của value object (ví dụ {{order.setStatus}}) vẫn làm thay đổi bản gốc dùng chung. Đối với API public, trả record/DTO value immutable hoặc deep-copy từng value; xử lý null trước khi copy.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+- **Reference (tham chiếu)**: biến lưu địa chỉ object trên heap; hai biến trỏ cùng object → sửa qua cái này, cái kia cũng thấy.
+- **Shallow copy**: {{Map.copyOf(map)}} tạo map mới chứa cùng reference value → cấu trúc map bất biến, value bên trong vẫn mutable.
+- **Immutable (bất biến)**: object không đổi sau khi tạo → chia sẻ an toàn giữa luồng, không cần khoá. Record là lựa chọn lý tưởng cho value.
+- **DTO**: object mang dữ liệu giữa các tầng, ít logic nghiệp vụ.
+
+### Mã ví dụ (sai và đúng)
+~~~java
+// SAI: Map.copyOf chặn sửa cấu trúc map, chứ không chặn sửa value bên trong
+public class OrderDto {
+    public String orderId;
+    public String status;   // mutable -> caller sửa được
+    public OrderDto(String id, String st) { orderId = id; status = st; }
+}
+
+class OrderApi {
+    private final Map<String, OrderDto> internal = new HashMap<>();
+    public Map<String, OrderDto> getOrders() {
+        return Map.copyOf(internal);   // caller không put/remove, nhưng order.setStatus(...) vẫn được
+    }
+}
+
+// DÚNG: trả record value immutable, tạo object mới cho mỗi mục
+public record OrderSummary(String orderId, String status) {}
+
+class OrderApi {
+    private final Map<String, OrderDto> internal = new HashMap<>();
+    public Map<String, OrderSummary> getOrders() {
+        Map<String, OrderSummary> copies = new HashMap<>();
+        for (var e : internal.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) continue;   // xử lý null trước khi copy
+            copies.put(e.getKey(), new OrderSummary(e.getValue().orderId, e.getValue().status));
+        }
+        return Map.copyOf(copies);   // map bất biến, value cũng bất biến (record)
+    }
+}
+~~~
+
+### Bảng so sánh
+| Tiêu chí | Map.copyOf | Collections.unmodifiableMap |
+|---|---|---|
+| Map thay đổi cấu trúc? | Không (bản sao thật) | Không (view bọc bản gốc) |
+| Null key? | NPE | Tuỳ bản gốc (HashMap cho 1 null key) |
+| Null value? | NPE | Tuỳ bản gốc |
+| Value bị caller sửa? | Có (cùng reference) | Có (cùng reference) |
+| Chi phí | O(n) copy | O(1) view |
+
+### Ví dụ đời thực (production)
+API báo cáo trả {{Map<String, OrderDto>}} mã đơn → đơn hàng, 1.000 request/giây. Module báo cáo gọi {{order.setStatus("GIAO")}} trên value lấy từ map → đơn trong service/internal cũng đổi trạng thái → khoảng 0.3% đơn hiển thị trạng thái sai trong 45 phút. Sửa: API trả {{Map<String, OrderSummary>}} (record value) qua {{Map.copyOf}} → caller sửa được object mà không ảnh hưởng service → 0 sự cố sau khi đổi.
+
+### Pitfall production
+- {{Map.copyOf}} ném {{NullPointerException}} nếu có **null key hoặc null value** — phải làm sạch/null-check trước; khác {{HashMap}} cho phép một null key.
+- Deep copy value tốn O(n) mỗi request — đo lường trước; thường trả record DTO chỉ chứa trường cần thiết là rẻ hơn.
+- Không bao giờ trả map nội bộ từ repository/service ra ngoài API public.
+
+### Trả lời mẫu khi phỏng vấn
+"Map.copyOf tạo bản sao thật chặn caller thêm/xóa mục, nhưng từ chối null key và null value; unmodifiableMap chỉ là view, đổi bản gốc thì view đổi theo, và cả hai chỉ chặn cấu trúc map — value vẫn là cùng reference nên caller sửa được field của value object. Đối với API public tôi trả map chứa record value (OrderSummary) — tạo object mới cho mỗi mục, chỉ chứa trường cần hiển thị, caller sửa thoải mái mà không ảnh hưởng bản gốc. Null key/value phải làm sạch trước khi gọi Map.copyOf, nếu không ném NPE. Nếu value lớn quá tôi cân nhắc deep copy, nhưng thường record DTO nhẹ hơn và rõ ràng hơn."
+
+> Senior tip: bất biến chỉ đúng mức đầu tiên — bản copy map chỉ bảo vệ cấu trúc, value mutable vẫn cần deep copy hoặc thiết kế lại thành record/immutable; Map.copyOf từ chối null key/value nên kiểm tra trước.`,
+  follow: [
+    'Map.copyOf có chặn caller sửa field của value object không, tại sao?',
+    'Map.copyOf vs Collections.unmodifiableMap khác nhau ở điểm nào về null và chi phí?',
+    'Value là record có component List/Map có thật sự bất biến không, và phải làm gì?'
+  ],
+  tags: ['Map.copyOf', 'Collections.unmodifiableMap', 'shallow copy', 'immutable', 'DTO', 'record', 'API design', 'lead'],
+  refs: [
+    { type: 'doc', title: 'Map — Java SE 21 API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Map.html' }
+  ]
+},
 );
