@@ -15539,6 +15539,289 @@ Luôn kết hợp @Scope(proxyMode = ScopedProxyMode.TARGET_CLASS) hoặc Scoped
 
 > Senior tip: @Scope("prototype") với scoped-proxy tạo instance target mới mỗi lần method được gọi trên proxy, không phải mỗi lần singleton được dùng như một lookup. Không dùng để chia sẻ state giữa các request hay giữa các lần gọi method. Dùng cho value object, command object có state ngắn hạn đã lấy trọn trong một lần gọi.`
 }
+,
+{
+  id: 'qz-testing-081',
+  topic: 'testing', level: 'mid', multi: true,
+  q: `Một test dùng mock {{OrderRepository}} nhưng **không stub** hai method: {{repo.findById(99L)}} (kiểu trả về là {{Optional<Order>}}) và {{repo.findAll()}} (kiểu trả về là {{List<Order>}}). Code production gọi {{repo.findById(99L).orElseThrow(() -> new NotFoundException())}} rồi duyệt kết quả của {{findAll()}} bằng vòng lặp for-each. Những phát biểu nào **đúng** về giá trị mock tự trả về khi chưa stub? (Chọn 2)`,
+  options: [
+    '{{findById(99L)}} chưa stub trả {{Optional.empty()}} chứ không phải null, nên {{orElseThrow}} ném đúng {{NotFoundException}} như test mong đợi',
+    'Mock trả null cho mọi method chưa stub có kiểu object, kể cả khi kiểu trả về là {{Optional}} hay {{List}}',
+    '{{findAll()}} chưa stub trả List rỗng (không phải null), nên vòng lặp duyệt kết quả chạy 0 lần thay vì ném NullPointerException',
+    'Cách trả giá trị rỗng thông minh này chỉ áp dụng khi mock một interface; mock một class thường luôn trả null cho method chưa stub'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: mock chưa stub trả Optional rỗng và List rỗng theo mặc định, không phải null.**
+
+### Vì sao đúng
+Mockito dùng một **default answer** (cách trả lời mặc định khi chưa stub) tên là {{RETURNS_DEFAULTS}}: khi method được gọi mà không có stub nào khớp, Mockito không trả null bừa mà trả về giá trị "rỗng nhưng đúng kiểu" — số nguyên thì 0, boolean thì false, tập hợp ({{List}}, {{Set}}, {{Map}}) thì tập rỗng, {{Optional}} thì {{Optional.empty()}}, {{Stream}} thì stream rỗng. Chỉ những kiểu object thông thường khác (ví dụ một entity, một DTO) mới trả null.
+
+Hệ quả lên hai đáp án đúng:
+- **{{findById(99)}} trả {{Optional.empty()}}**: đoạn {{.orElseThrow(...)}} được gọi trên một Optional thật (rỗng) nên ném đúng {{NotFoundException}}. Nếu mock trả null, chính lệnh gọi {{.orElseThrow}} đã ném NullPointerException trước khi tới được nhánh xử lý của bạn — test sẽ đỏ vì lý do sai.
+- **{{findAll()}} trả List rỗng**: vòng lặp for-each trên một List rỗng chạy đúng 0 vòng và kết thúc bình thường, giống hệt hành vi production khi bảng chưa có bản ghi nào.
+
+### Vì sao các phương án còn lại sai
+- **"Trả null cho mọi kiểu object"**: sai chính ở hai kiểu đặc biệt {{Optional}} và tập hợp. Phần "trả null" chỉ đúng với object thuần (entity, DTO...), không áp dụng cho các kiểu mà Mockito biết cách dựng bản rỗng.
+- **"Chỉ interface mới được trả rỗng, mock class trả null"**: sai — default answer là thuộc tính của bản thân mock, không phân biệt mock được tạo từ interface hay class. Mock class chưa stub cũng trả {{Optional.empty()}}, List rỗng, 0 và false như mock interface.
+
+### Đi từng bước cho người mới
+Trước hết đặt tên các vai cho dễ hình dung: **mock** là một diễn viên đóng thế thay cho đối tượng thật (ví dụ thay cho repository — lớp chuyên truy cập database), **stub** là lời thoại bạn soạn sẵn cho diễn viên đóng thế ("khi được hỏi về đơn 99 thì trả lời rỗng"), còn **default answer** là thói quen ứng xử của diễn viên khi bạn chưa soạn lời thoại cho tình huống đó. Mockito chọn thói quen {{RETURNS_DEFAULTS}} làm mặc định, và thói quen này chia theo loại dữ liệu trả về: số thì 0, đúng/sai thì false, danh sách/tập/bản đồ thì bản rỗng, {{Optional}} (một hộp có thể có hoặc không có giá trị) thì hộp rỗng, còn một đối tượng nghiệp vụ thông thường (đơn hàng, DTO — đối tượng chỉ mang dữ liệu) thì null. Lý do thiết kế như vậy là để mock "không nổ vô duyên": code production thường duyệt danh sách bằng vòng lặp hoặc gọi {{orElseThrow}} trên Optional, và cả hai đều cần một giá trị rỗng đúng kiểu để chạy tiếp thay vì chết vì null.
+
+Vẽ luồng của câu hỏi này thành ba bước: bước 1, service gọi {{findById(99)}} — mock chưa được stub nên trả {{Optional.empty()}}; bước 2, {{orElseThrow}} thấy hộp rỗng nên ném đúng {{NotFoundException}} (ngoại lệ "không tìm thấy") — đây chính là hành vi test muốn kiểm tra; bước 3, với {{findAll()}}, mock trả danh sách rỗng nên vòng lặp chạy 0 vòng và kết thúc bình thường, giống hệt lúc bảng đơn hàng thật sự chưa có dòng nào. Lỗi hay gặp nhất khi phỏng vấn là trả lời "mock chưa stub luôn trả null" — câu trả lời này đúng với đối tượng thường nhưng sai với Optional và các tập hợp, và người phỏng vấn thường đào tiếp bằng đúng ví dụ {{orElseThrow}} ở trên. Cách trả lời chắc tay: "Mockito trả giá trị rỗng đúng kiểu theo RETURNS_DEFAULTS; chỉ object thuần mới null. Vì vậy tôi vẫn stub tường minh ý định khi test nhánh rỗng."
+
+> Senior tip: giá trị mặc định thông minh này tiện nhưng dễ gây hiểu lầm — một test nhánh "không tìm thấy" có thể xanh chỉ vì mock tự trả {{Optional.empty()}} chứ không phải vì bạn đã chủ ý mô phỏng tình huống đó. Khi kiểm tra nhánh rỗng/không tìm thấy, hãy stub tường minh {{thenReturn(Optional.empty())}} / {{thenReturn(List.of())}} để ý định của test đọc được ngay trên dòng stub, đừng dựa vào trí nhớ về giá trị mặc định của Mockito.`
+},
+{
+  id: 'qz-testing-082',
+  topic: 'testing', level: 'mid',
+  q: `Enum {{OrderStatus}} có 5 hằng: {{DRAFT, PENDING, PAID, CANCELLED, REFUNDED}}. Bạn viết một {{@ParameterizedTest}} kiểm tra phí hủy đơn, với quy tắc: phí hủy chỉ áp dụng cho các trạng thái đã có hiệu lực (PENDING trở đi); {{DRAFT}} là trạng thái nháp cũ, không áp dụng phí hủy và phải loại khỏi test. Muốn test chạy đúng 4 invocation (4 trạng thái còn lại), cách khai báo {{@EnumSource}} nào đúng?`,
+  options: [
+    '{{@EnumSource(value = OrderStatus.class, mode = EnumMode.INCLUDE, names = "DRAFT")}}',
+    '{{@EnumSource(value = OrderStatus.class, mode = EnumMode.EXCLUDE, names = "DRAFT")}}',
+    '{{@EnumSource(OrderStatus.class)}}',
+    '{{@EnumSource(value = OrderStatus.class, mode = EnumMode.EXCLUDE)}} (không khai báo thuộc tính names)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: EXCLUDE kèm names = "DRAFT" — chạy mọi hằng trừ DRAFT, tức đúng 4 invocation.**
+
+### Vì sao đúng
+{{@EnumSource}} trong JUnit 5 có ba thuộc tính liên quan: {{value}} là enum cần lấy hằng, {{names}} là danh sách tên hằng được chọn, và {{mode}} quyết định {{names}} được hiểu theo nghĩa "chỉ lấy những hằng này" ({{INCLUDE}}, mặc định) hay "lấy mọi hằng trừ những hằng này" ({{EXCLUDE}}). Muốn loại đúng một hằng khỏi toàn bộ enum thì phải dùng cả hai: {{mode = EXCLUDE}} để đảo nghĩa, và {{names = "DRAFT"}} để chỉ định hằng bị loại. Kết quả: PENDING, PAID, CANCELLED, REFUNDED — 4 invocation, mỗi invocation là một lần chạy test độc lập với một hằng enum làm đối số.
+
+### Vì sao các phương án còn lại sai
+- **{{INCLUDE}} với {{names = "DRAFT"}}**: INCLUDE chỉ lấy các hằng được liệt kê trong names, nên test chỉ chạy 1 invocation với {{DRAFT}} — ngược hoàn toàn yêu cầu (chạy mọi trạng thái trừ DRAFT).
+- **{{@EnumSource(OrderStatus.class)}} thuần**: mode mặc định là INCLUDE và names rỗng được hiểu là "mọi hằng", nên cả 5 hằng đều chạy, kể cả DRAFT không thuộc phạm vi kiểm tra phí hủy.
+- **{{EXCLUDE}} mà không có names**: EXCLUDE loại các hằng có trong names; names rỗng thì không có hằng nào bị loại, kết quả vẫn là cả 5 invocation. Thiếu thuộc tính names là thiếu mất thông tin "loại hằng nào".
+
+### Đi từng bước cho người mới
+Trước hết hiểu hai từ dùng trong đề: **enum** (liệt kê) là một kiểu chỉ chứa một tập hằng cố định — ở đây là 5 trạng thái đơn hàng, thay vì dùng chuỗi tự do dễ gõ sai; còn **invocation** trong {{@ParameterizedTest}} (test tham số hoá — chạy cùng một test nhiều lần với nhiều bộ dữ liệu khác nhau) là một lần chạy độc lập, mỗi lần nhận một hằng enum làm đối số. {{@EnumSource}} là nguồn dữ liệu tự động lấy các hằng enum làm đối số cho test tham số hoá. Cách đọc annotation đáp án đúng như một câu tiếng Việt: "lấy mọi hằng của {{OrderStatus}}, trừ hằng tên DRAFT". Hai thuộc tính phải phối hợp nhau: {{mode = EXCLUDE}} mới chỉ nói "trừ đi", còn {{names = "DRAFT"}} mới nói "trừ đúng hằng nào". Thiếu một trong hai là mệnh đề chưa hoàn chỉnh — trừ mà không nói trừ ai thì không trừ ai cả, còn nói tên DRAFT mà giữ mode INCLUDE mặc định thì lại chỉ lấy đúng DRAFT, ngược hẳn ý định.
+
+Liệt kê cụ thể để tự kiểm chứng: toàn bộ enum có 5 hằng {{DRAFT, PENDING, PAID, CANCELLED, REFUNDED}}; loại {{DRAFT}} (nháp cũ, chưa có hiệu lực nên không tính phí hủy) thì còn 4 hằng; test do đó chạy 4 invocation, và trong báo cáo JUnit mỗi invocation hiện thành một test riêng kèm đối số của nó — nếu {{PENDING}} đỏ mà ba trạng thái kia xanh, bạn biết ngay phí hủy sai ở đúng trạng thái chờ xử lý. Lỗi hay gặp: viết {{INCLUDE}} rồi liệt kê 4 hằng còn lại cho đủ — cách này chạy đúng hôm nay nhưng khi enum thêm trạng thái mới (ví dụ {{SHIPPED}}), danh sách INCLUDE không tự cập nhật và trạng thái mới lọt khỏi test trong im lặng; EXCLUDE tránh được lỗi "quên bổ sung" này. Ngược lại, nếu nghiệp vụ chỉ kiểm tra đúng 2 trạng thái cụ thể trong một enum 20 hằng, INCLUDE lại là lựa chọn rõ ý hơn.
+
+> Senior tip: {{names}} được so khớp theo tên hằng dạng chuỗi, nên nếu sau này enum đổi tên {{DRAFT}} thành {{DRAFT_LEGACY}} mà quên sửa annotation, JUnit sẽ báo lỗi ngay ở bước khám phá test (discovery) vì tên không tồn tại — đó là tín hiệu tốt hơn là âm thầm chạy sai phạm vi. Khi enum còn nhỏ và ổn định, EXCLUDE đặc biệt tiện vì thêm một trạng thái mới vào enum sẽ tự động có invocation cho trạng thái đó, khỏi phải sửa danh sách INCLUDE.`
+},
+{
+  id: 'qz-testing-083',
+  topic: 'testing', level: 'senior',
+  q: `Một client dùng mẫu fluent-builder {{OrderQuery}}: các method {{whereActive()}} và {{limit(int n)}} đều trả về chính {{OrderQuery}}, còn {{execute()}} trả về danh sách đơn. Test mock {{OrderQuery}}, stub {{when(query.execute()).thenReturn(danhSach)}} rồi gọi chuỗi {{query.whereActive().limit(10).execute()}} — test nổ NullPointerException ngay tại {{limit(10)}}. Bạn không muốn stub tay từng mắt xích của chuỗi (và chuỗi có thể thêm mắt xích mới về sau), nhưng stub {{execute()}} ở cuối chuỗi vẫn phải áp dụng. Cấu hình mock nào đúng?`,
+  options: [
+    'Mock với {{Answers.RETURNS_DEEP_STUBS}}: mỗi method chưa stub tự trả một mock con mới, chuỗi gọi tiếp được trên mock con đó',
+    'Dùng {{@Spy}} bọc implementation thật của {{OrderQuery}} để các method tích lũy trạng thái như khi chạy thật',
+    'Mock với {{Answers.RETURNS_SELF}}: method trả về đúng kiểu của chính mock đó sẽ nhận lại chính mock, nên stub {{execute()}} ở đầu vẫn khớp ở cuối chuỗi',
+    'Dùng {{Mockito.mockStatic(OrderQuery.class)}} để chặn toàn bộ các lời gọi trong chuỗi bằng một lần stub duy nhất'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: RETURNS_SELF — mỗi mắt xích trả về chính mock, nên chuỗi fluent chạy xuyên suốt trên một instance.**
+
+### Vì sao đúng
+Nguyên nhân nổ lỗi: {{whereActive()}} chưa được stub nên mock trả giá trị mặc định cho kiểu object lạ là null; gọi tiếp {{.limit(10)}} trên null ném NullPointerException. {{Answers.RETURNS_SELF}} đổi hành vi mặc định đúng cho mẫu fluent: khi một method có kiểu trả về là **chính kiểu của mock** (ở đây {{OrderQuery}} trả {{OrderQuery}}), Mockito trả lại **chính mock đó** thay vì null. Nhờ vậy {{query.whereActive()}} trả về {{query}}, {{.limit(10)}} tiếp tục chạy trên cùng {{query}}, và cuối chuỗi {{execute()}} vẫn là method trên instance bạn đã stub bằng {{when(query.execute()).thenReturn(...)}} — stub khớp, chuỗi chạy trọn vẹn mà không cần stub từng mắt xích.
+
+### Vì sao các phương án còn lại sai
+- **{{RETURNS_DEEP_STUBS}}**: deep stubs trả một mock **con mới** cho mỗi method chưa stub. Chuỗi vẫn chạy tiếp được về mặt cú pháp, nhưng {{execute()}} ở cuối chuỗi là lời gọi trên mock con sinh ra ở bước {{limit(10)}}, không còn là instance gốc bạn đã stub — stub trả về ở cuối chuỗi sẽ không khớp, test lại sai kết quả.
+- **{{@Spy}} implementation thật**: spy chạy code thật, tức phải dựng được một {{OrderQuery}} thật với trạng thái nội bộ đúng, thường kéo theo truy vấn dữ liệu thật hay trạng thái rỗng chưa khởi tạo. Mục đích của mock ở đây là cách ly hoàn toàn, spy đi ngược mục đích đó.
+- **{{mockStatic}}**: mockStatic chỉ chặn các method **static** của class. Các method trong chuỗi là method instance trên một đối tượng cụ thể, static mock không can thiệp được.
+
+### Đi từng bước cho người mới
+Để hình dung chuỗi này, hãy nghĩ máy bán nước theo kiểu ra hiệu liên tiếp: khách nói "lấy chai còn lạnh" rồi "đổ đầy 500ml" rồi mới "rót ra" — mỗi câu ra hiệu trả lại chính cái máy để khách nói tiếp câu sau. Mẫu đó gọi là **fluent-builder** (trình dựng theo kiểu nối chuỗi): các method cấu hình trả về chính đối tượng hiện tại để method tiếp theo được gọi ngay trên kết quả. Trong test, bạn mock (tạo diễn viên đóng thế cho) {{OrderQuery}} và chỉ soạn lời thoại cho bước cuối {{execute()}}. Vấn đề xuất hiện ở bước đầu tiên: {{whereActive()}} chưa được stub (chưa soạn lời thoại) nên mock trả giá trị mặc định cho một object lạ là null, và gọi tiếp {{limit(10)}} trên null thì nổ NullPointerException — lỗi chết ở mắt xích thứ hai chứ không phải ở logic bạn muốn test.
+
+{{Answers.RETURNS_SELF}} sửa đúng điểm gãy này bằng quy tắc: method nào có kiểu trả về **đúng bằng kiểu của mock**, mock trả lại **chính mình** thay vì null. Luồng chạy khi đó là: {{whereActive()}} trả về chính {{query}}, {{limit(10)}} cũng trả về chính {{query}}, rồi {{execute()}} được gọi trên cùng một đối tượng {{query}} mà bạn đã stub — nên stub ở cuối chuỗi khớp hoàn toàn. So sánh bằng con số đối tượng: stub tay thì cần 2 stub trung gian cộng 1 stub cuối (3 dòng, thêm mắt xích là thêm dòng), còn RETURNS_SELF chỉ cần 1 stub cuối và chuỗi dài thêm bao nhiêu mắt xích tự trả về cũng được. Phân biệt với deep stubs (câu qz-testing-074) cho chắc: deep stubs trả **mock con mới** ở mỗi bước nên chuỗi chạy được nhưng stub cuối trượt đối tượng; RETURNS_SELF trả **chính mock gốc** nên stub cuối vẫn dính. Lỗi hay gặp khi phỏng vấn là chọn deep stubs chỉ vì "nó chạy tiếp được" mà quên hỏi "stub cuối có còn áp dụng không" — hãy luôn kiểm tra cả hai điều kiện: chuỗi không đứt và stub cuối khớp đúng đối tượng.
+
+> Senior tip: RETURNS_SELF chỉ tự trả self khi kiểu trả về khớp kiểu mock. Nếu builder đổi mẫu ở bước cuối — ví dụ {{limit(int)}} trả về một kiểu khác ({{PreparedQuery}}) thay vì chính nó — bước đó vẫn trả null và phải stub tường minh bằng {{thenReturn(...)}}. Khi nhìn thấy fluent API trong code production, hãy kiểm tra kiểu trả về của từng mắt xích trước khi chọn answer mode này.`
+},
+{
+  id: 'qz-testing-084',
+  topic: 'testing', level: 'senior',
+  q: `Hợp đồng API quy định: {{service.process(null)}} phải ném đúng {{IllegalArgumentException}} (controller map loại này thành lỗi 400). Lớp con {{ValidationException extends IllegalArgumentException}} bị map thành lỗi khác (422). Test hiện tại dùng {{assertThrows(IllegalArgumentException.class, ...)}} và vẫn xanh ngay cả khi code đổi sang ném lớp con — hợp đồng bị trôi mà không ai phát hiện. Cách viết nào bắt đúng yêu cầu "đúng loại, không chấp nhận lớp con"?`,
+  options: [
+    '{{Assertions.assertThrowsExactly(IllegalArgumentException.class, () -> service.process(null));}}',
+    '{{Assertions.assertThrows(IllegalArgumentException.class, () -> service.process(null));}}',
+    '{{assertThatThrownBy(() -> service.process(null)).isInstanceOf(IllegalArgumentException.class);}} (AssertJ)',
+    'Bọc trong try/catch: {{catch (IllegalArgumentException e) { assertEquals("input không được null", e.getMessage()); }}}'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: assertThrowsExactly — so khớp đúng class của ngoại lệ đã ném, lớp con cũng bị coi là sai hợp đồng.**
+
+### Vì sao đúng
+{{assertThrows}} của JUnit kiểm tra bằng quan hệ kế thừa: ngoại lệ ném ra được coi là đạt nếu nó là instance của class kỳ vọng **hoặc bất kỳ lớp con nào** của nó. Đó là hành vi thông thường — và cũng là chỗ hở trong tình huống này: {{ValidationException}} (con của {{IllegalArgumentException}}) vượt qua được phép kiểm tra instanceof, dù về hợp đồng API hai loại này bị map thành hai mã lỗi khác nhau (400 và 422). {{assertThrowsExactly}} siết chặt hơn: nó yêu cầu {{e.getClass()}} **bằng đúng** class kỳ vọng. Code đổi sang ném lớp con sẽ làm test đỏ ngay, đúng lúc hợp đồng vừa bị phá vỡ.
+
+### Vì sao các phương án còn lại sai
+- **{{assertThrows}}**: như phân tích ở trên, chấp nhận mọi subclass. Với hợp đồng phân biệt mã lỗi theo đúng loại ngoại lệ, độ lỏng này là lỗ hổng.
+- **AssertJ {{isInstanceOf(...)}}**: cũng là phép kiểm tra instanceof, subclass vẫn đạt — cùng một lỗ hổng, chỉ khác thư viện.
+- **try/catch rồi chỉ kiểm tra message**: khối catch {{IllegalArgumentException}} bắt được cả lớp con, và nếu message trùng thì vẫn xanh. Phép kiểm tra này không hề chạm tới yêu cầu "đúng loại", chỉ kiểm tra nội dung chuỗi đi kèm.
+
+### Đi từng bước cho người mới
+Cần phân biệt hai khái niệm hay bị trộn lẫn: **ngoại lệ** (exception — tín hiệu lỗi ném ra khi chương trình gặp tình huống không xử lý được tại chỗ) và **lớp con** (subclass — một class kế thừa từ class cha, ví dụ {{ValidationException}} là một loại đặc biệt của {{IllegalArgumentException}}). Trong Java, mọi đối tượng con đều "là một" đối tượng cha theo phép kiểm tra isinstance: một {{ValidationException}} cũng là một {{IllegalArgumentException}}. Đó là lý do {{assertThrows}} và AssertJ {{isInstanceOf}} đều cho test xanh khi code ném lớp con — chúng hỏi câu lỏng "có phải thuộc họ này không", trong khi hợp đồng API ở đây hỏi câu chặt "có đúng loại này không", vì hai loại bị controller ánh xạ (map) thành hai mã lỗi khác nhau: 400 cho nhập liệu sai dạng và 422 cho dữ liệu hợp dạng nhưng sai quy tắc nghiệp vụ.
+
+Vẽ luồng lỗi bị trôi: đầu vào null → code (sau một lần sửa refactor) ném {{ValidationException}} → test cũ dùng {{assertThrows}} vẫn xanh → người đọc tưởng hợp đồng 400 còn nguyên → production thực tế trả 422 cho cùng một lỗi nhập liệu, client bắt 400 để hiện thông báo lại không bắt được 422. {{assertThrowsExactly}} chặn đúng điểm này vì nó so sánh {{getClass()}} bằng đúng class kỳ vọng: ném lớp con là đỏ ngay, buộc người sửa code phải chủ động thừa nhận thay đổi hợp đồng. Lỗi hay gặp ở chiều ngược lại: lạm dụng {{assertThrowsExactly}} trong test thường ngày khiến test đỏ vì những thay đổi vô hại (ví dụ đổi từ ngoại lệ cha sang một lớp con có chủ đích và hợp lệ trong nội bộ, không lộ ra ngoài API). Cách trả lời khi phỏng vấn: "Mặc định tôi dùng assertThrows, vì nó khớp mức hợp đồng thông thường. Chỉ khi đúng loại ngoại lệ quyết định hành vi quan sát được — như mã lỗi HTTP khác nhau — tôi mới dùng assertThrowsExactly."
+
+> Senior tip: chiều ngược lại cũng đáng nhớ: trong đa số test thường ngày, {{assertThrows}} (chấp nhận subclass) mới là lựa chọn đúng, vì nó không trói test vào kiểu ngoại lệ cụ thể hơn mức hợp đồng thật sự đòi hỏi — refactor nội bộ đổi sang một subclass hợp lệ vẫn xanh. Chỉ dùng {{assertThrowsExactly}} khi chính xác loại ngoại lệ là một phần của hợp đồng quan sát được (như trường hợp map sang mã lỗi khác nhau ở đây); lạm dụng nó sẽ khiến test đỏ vì những thay đổi vô hại.`
+},
+{
+  id: 'qz-testing-085',
+  topic: 'testing', level: 'senior',
+  q: `Lớp test tích hợp {{OrderRepositoryTest}} gắn {{@Testcontainers(disabledWithoutDocker = true)}}. Đội infra chuyển CI sang runner mới chưa cài Docker daemon. Pipeline xanh suốt nhiều tuần, không một test đỏ; sau này xem báo cáo Surefire mới phát hiện số test bị skipped tăng vọt và thực tế không integration test nào chạy cả. Giải thích đúng và xử lý đúng là gì?`,
+  options: [
+    'Test bị Surefire bỏ qua vì tên lớp không kết thúc bằng {{Test}} theo quy ước hậu tố của nó, nên đổi tên lớp là xong',
+    'Container được tái sử dụng (reuse) từ lần chạy trước nên JUnit tự bỏ qua các test vì cho rằng đã chạy rồi',
+    'Lỗi nằm ở Spring context cache: context dùng chung từ test khác khiến Testcontainers không khởi động được Docker',
+    '{{disabledWithoutDocker = true}} khiến test bị **skip** toàn bộ khi Docker không khả dụng, nên pipeline xanh giả: cần cài Docker cho runner (và theo dõi số test executed/skipped trong báo cáo CI), chứ không chỉ nhìn trạng thái xanh'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: disabledWithoutDocker=true biến "không có Docker" thành skip toàn bộ, và skip không làm pipeline đỏ.**
+
+### Vì sao đúng
+{{@Testcontainers(disabledWithoutDocker = true)}} là cờ của extension JUnit 5 của Testcontainers: trước khi chạy bất kỳ test nào trong lớp, extension kiểm tra Docker có khả dụng trên máy này không. Không có Docker thì toàn bộ lớp bị đánh dấu **disabled/skipped** — JUnit ghi nhận là "bị bỏ qua", không phải failed. Hệ quả dây chuyền: không test nào đỏ → build xanh → merge êm — trong khi thực chất integration test phòng thủ cho repository đã không chạy một dòng nào trên runner mới. Cách xử lý đúng có hai lớp: (1) hạ tầng — cài Docker daemon cho runner CI (hoặc dùng job có Docker-in-Docker được cấu hình sẵn) để test thật sự được chạy; (2) quan sát — theo dõi số test **đã thực thi** và số **skipped** trong báo cáo (Surefire/Failsafe summary), đặt cảnh báo khi skipped tăng bất thường, thay vì chỉ tin vào màu xanh của pipeline.
+
+### Vì sao các phương án còn lại sai
+- **Quy ước đặt tên bị bỏ qua**: test bị loại khỏi vòng khám phá sẽ **không xuất hiện** trong báo cáo, chứ không lặng lẽ tăng số skipped; hiện tượng quan sát được (skipped tăng vọt) khớp với cơ chế skip có chủ đích của disabledWithoutDocker, không khớp với bị loại do tên.
+- **Reuse khiến JUnit bỏ qua test**: reuse chỉ ảnh hưởng việc container cũ được dùng lại hay tạo mới; nó không có quyền bỏ qua test. Trong tình huống này Docker không tồn tại nên container chưa kịp được xét chuyện tái sử dụng.
+- **Spring context cache**: cache context chỉ quyết định dùng lại ApplicationContext đã tạo; nó không ngăn Testcontainers khởi động và không liên quan tới việc Docker vắng mặt.
+
+### Đi từng bước cho người mới
+Đặt tên các vai cho rõ: **Docker daemon** là tiến trình nền trên máy chạy Docker (hệ thống đóng gói ứng dụng kèm môi trường chạy thành một đơn vị gọi là container — như một thùng hàng chuẩn hoá chứa sẵn phần mềm), và **Testcontainers** là thư viện để test tự khởi động các container đó (ví dụ một PostgreSQL thật) rồi dọn đi sau khi test xong. Trước khi chạy bất kỳ test nào, extension của Testcontainers phải "hỏi" Docker daemon còn sống không. Cờ {{disabledWithoutDocker = true}} nghĩa đen là: "nếu không có Docker thì tắt hẳn (disable) các test này thay vì báo lỗi". Hệ quả phân biệt ba trạng thái rất quan trọng: test **failed** (chạy và đỏ) làm pipeline đỏ; test **skipped/disabled** (không chạy) không làm pipeline đỏ và thường bị lướt qua trong màu xanh tổng.
+
+Luồng sự cố diễn ra như sau: runner CI mới chưa cài Docker daemon → extension kiểm tra và không thấy Docker → toàn bộ lớp {{OrderRepositoryTest}} bị đánh dấu skipped → Surefire (công cụ chạy test và in báo cáo của Maven) ghi số skipped tăng nhưng tổng kết vẫn "không lỗi" → pipeline xanh suốt nhiều tuần trong khi không một integration test (test tích hợp — chạy nhiều thành phần thật nối lại với nhau) nào thực thi. Cách phát hiện đúng là đọc con số chứ không đọc màu: so sánh số test **đã thực thi** (executed) trước và sau khi đổi runner — executed tuột từ vài trăm xuống gần 0 là tín hiệu khẩn, dù pipeline vẫn xanh. Xử lý gồm hai lớp như phần trên đã nêu: sửa hạ tầng (cài Docker cho runner) và sửa quan sát (cảnh báo khi skipped tăng bất thường). Lỗi hay gặp: tin rằng "xanh là chạy hết"; nguyên tắc nhớ khi phỏng vấn — mọi cờ skip có điều kiện đều phải kèm một con số executed được theo dõi, nếu không nó biến thành lỗ hổng im lặng.
+
+> Senior tip: nguyên tắc chung là "xanh chưa chắc đã chạy". Với mọi cơ chế skip có điều kiện (thiếu Docker, thiếu biến môi trường, profile khác), hãy kiểm tra số test executed thật trong báo cáo CI — một pipeline khỏe mạnh phải trả lời được câu "tuần này có bao nhiêu integration test đã chạy thật" bằng một con số, không phải bằng cảm giác. Nếu một suite là điều kiện bắt buộc để merge, cân nhắc bỏ {{disabledWithoutDocker}} (để thiếu Docker là đỏ rần rần trên CI) và chỉ bật cờ này cho máy dev cá nhân qua profile cấu hình riêng.`
+},
+{
+  id: 'qz-testing-086',
+  topic: 'testing', level: 'senior',
+  q: `Test class dùng {{@WebMvcTest(OrderController.class)}}; controller cần bean {{PaymentGateway}}. Một dev tạo class top-level {{com.shop.testing.FakePaymentConfig}} gắn {{@TestConfiguration}}, bên trong khai báo {{@Bean PaymentGateway}} trả về bản giả, và để file đó trên test classpath. Vậy mà context vẫn lỗi {{NoSuchBeanDefinitionException: PaymentGateway}} dù dev không hề sửa test class. Vì sao, và cách sửa đúng giữ nguyên lợi ích của test slice là gì?`,
+  options: [
+    'Chỉ cần đổi tên class giả thành {{PaymentGatewayConfig}} cho trùng tên bean cần tìm là Spring sẽ tự nhận diện qua classpath',
+    'Đặt class giả làm lớp lồng tĩnh (static nested) {{@TestConfiguration}} bên trong test class — hoặc gắn {{@Import(FakePaymentConfig.class)}} lên test class; Spring Test chỉ tự phát hiện {{@TestConfiguration}} dạng nested (hay được import tường minh), class top-level ở package khác không tự được nạp',
+    'Thêm {{@ComponentScan("com.shop.testing")}} lên chính ứng dụng production để quét cả cấu hình giả vào mọi lần chạy',
+    'Chuyển test sang {{@SpringBootTest}} đầy đủ thì mọi class gắn {{@TestConfiguration}} trên classpath sẽ tự được quét thành bean'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: @TestConfiguration chỉ được tự phát hiện khi nằm lồng trong test class (hoặc được @Import tường minh) — top-level ở package khác thì bị bỏ qua.**
+
+### Vì sao đúng
+{{@TestConfiguration}} là annotation đặc biệt dành cho cấu hình chỉ dùng trong test. Spring Test có cơ chế phát hiện riêng: nó tìm các class {{@TestConfiguration}} **được khai báo lồng bên trong test class** (dạng nested static class) và tự đưa vào test context; ngoài ra bạn có thể chủ động gắn {{@Import(FakePaymentConfig.class)}} lên test class để nạp một class cấu hình ở nơi khác. Ngược lại, một class top-level nằm trong package test khác — dù có gắn {{@TestConfiguration}} đầy đủ — không thuộc cả hai đường phát hiện trên nên bị bỏ qua hoàn toàn, và bean {{PaymentGateway}} không bao giờ xuất hiện trong context của slice {{@WebMvcTest}}. Sửa đúng: hoặc chuyển class giả vào thành nested static class trong chính test class, hoặc giữ nguyên vị trí nhưng thêm {{@Import}} — cả hai đều giữ được bản chất slice gọn nhẹ.
+
+### Vì sao các phương án còn lại sai
+- **Đổi tên class theo tên bean**: tên class không phải cơ chế phát hiện. Spring Test không quét classpath tìm class trùng tên với bean thiếu; đổi tên không thay đổi điều gì.
+- **{{@ComponentScan}} lên ứng dụng production**: đây là cách đưa cấu hình giả vào chính ứng dụng thật — hậu quả là bean giả có thể lấn át/gây xung đột khi chạy production, và sâu hơn nữa, các class {{@TestConfiguration}} vốn bị loại khỏi phép quét cấu phần (component scan) thông thường, nên đây vừa nguy hiểm vừa không đúng cơ chế.
+- **Chuyển sang {{@SpringBootTest}}**: thứ nhất là bỏ mất lợi ích slice (nạp toàn bộ context, chậm, dễ vướng bean thật); thứ hai, ngay cả trong {{@SpringBootTest}}, class {{@TestConfiguration}} top-level cũng không tự được quét — vấn đề gốc là đường phát hiện, không phải độ rộng của context.
+
+### Đi từng bước cho người mới
+Hiểu nền trước: trong Spring, một **bean** là một đối tượng được framework quản lý vòng đời (tự tạo, tự tiêm vào nơi cần qua constructor), và **ApplicationContext** là cái "kho" chứa các bean đó. Một **test slice** (lát cắt kiểm thử) như {{@WebMvcTest}} là chế độ chỉ nạp một lát mỏng liên quan đến tầng đang test (ở đây là tầng web/controller) thay vì nạp toàn bộ ứng dụng — nhanh và tập trung, nhưng cũng có nghĩa bean nào không được nạp vào lát thì controller cần đến sẽ báo thiếu bean. {{@TestConfiguration}} là annotation đánh dấu "class cấu hình này chỉ dùng trong test, hãy coi các method {{@Bean}} trong nó như bean thật khi chạy test". Vấn đề của câu hỏi là đường phát hiện: Spring Test tự tìm các {{@TestConfiguration}} **lồng bên trong test class** (giống như đặt một ngăn kéo phụ ngay trong tủ test) hoặc các class được {{@Import}} tường minh; một class top-level nằm ở package khác không thuộc hai đường đó nên bị bỏ qua hoàn toàn dù annotation đầy đủ và file nằm ngay trên test classpath (classpath là danh sách thư mục chứa code biên dịch mà chương trình nạp được khi chạy).
+
+Luồng sửa vì vậy rất gọn: hoặc chuyển class giả vào thành lớp lồng tĩnh (static nested class) trong chính test class, hoặc giữ nguyên vị trí và gắn {{@Import(FakePaymentConfig.class)}} lên test class — cả hai đều đưa bean {{PaymentGateway}} vào kho của slice mà không cần mở rộng context. Lỗi hay gặp khi phỏng vấn: đề xuất mở rộng slice thành {{@SpringBootTest}} đầy đủ "cho chắc" — cách này che lỗi bằng cách nạp cả ứng dụng thật (chậm hơn, dễ vướng bean thật ghi đè bean giả, và mất đúng lợi ích slice), đồng thời vẫn không sửa được gốc rễ vì class top-level vẫn không tự được phát hiện. Khi bean test "không thấy đâu", hãy lần theo thứ tự kiểm tra ở Senior tip bên dưới thay vì đổi tên class hay thêm quét classpath.
+
+> Senior tip: khi một @TestConfiguration "không có tác dụng", kiểm tra theo thứ tự: (1) nó có nested tĩnh (static) trong test class không, (2) có được @Import không, (3) test class có đúng là lớp đang chạy test đó không (cấu hình nested ở lớp cha thường không tự được tính nếu lớp cha chưa khai báo cấu hình qua @ContextConfiguration — đừng giả định nó được thừa kế tự động). Ba điểm này phủ gần hết các trường hợp "bean trong test config không thấy đâu".`
+},
+{
+  id: 'qz-testing-087',
+  topic: 'testing', level: 'lead',
+  q: `Một hệ thống legacy có độ bao phủ dòng (line coverage) toàn repo khoảng 42%. Lãnh đạo yêu cầu đặt cổng chất lượng (quality gate) chặn merge ở mức 80% bao phủ **toàn repo**, áp dụng ngay cho mọi pull request trong hai tuần. Nhóm senior phản đối và đề xuất phương án khác. Phương án nào hợp lý nhất về kỹ thuật và hành vi đội nhóm?`,
+  options: [
+    'Từ chối mọi cổng bao phủ: coverage không đo được chất lượng test nên đặt cổng chỉ gây nhiễu, cứ để tự quản theo review thủ công',
+    'Tuân thủ 80% toàn repo bằng cách viết nhanh test cho getter/setter, DTO và code generated cho đủ con số trong hai tuần',
+    'Hai cổng tách bạch: (a) chặn PR theo **độ bao phủ trên phần code mới/sửa** (diff coverage, ví dụ ≥80% branch trên đoạn đổi) và (b) toàn repo chỉ đặt baseline "không được giảm, tăng dần theo quý", loại code generated/DTO khỏi mẫu số; package lõi như thanh toán đặt ngưỡng riêng cao hơn',
+    'Chỉ chạy báo cáo bao phủ mỗi đêm để theo dõi, mọi PR đều merge tự do và kỳ vọng tỷ lệ tự tăng dần theo thời gian'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: cổng theo diff coverage cho PR + baseline toàn repo tăng dần — chặn rủi ro ở code mới mà không bắt mọi người gánh nợ legacy.**
+
+### Vì sao đúng
+Độ bao phủ 42% của repo chủ yếu là nợ lịch sử của hàng trăm nghìn dòng code cũ, không phải lỗi của pull request đang sửa một tính năng nhỏ. Ép 80% toàn repo ngay lập tức tạo ra hai hệ quả xấu: PR vô can bị chặn vì code cũ chưa có test, và đội ngũ bị khuyến khích "lấp số" bằng test vô nghĩa. Phương án hai cổng giải quyết đúng gốc: (a) **diff coverage** chỉ tính trên các dòng mới/sửa trong PR — ví dụ yêu cầu ≥80% branch coverage trên đoạn đổi — nên rủi ro mới bị chặn ngay tại cửa merge, trong khi phạm vi cần test luôn vừa sức với một PR; (b) toàn repo đặt **baseline không giảm** (ratchet): con số tổng chỉ được đi lên theo quý, loại code do framework sinh ra (class mapper do MapStruct sinh, DTO, getter tự sinh...) khỏi mẫu số để thước đo phản ánh đúng code con người viết; package thanh toán — nơi lỗi tốn tiền thật — đặt ngưỡng riêng cao hơn mức chung. Theo thời gian, mỗi PR đều bồi thêm test cho vùng nó chạm vào, tỷ lệ tổng tăng tự nhiên mà không cần chiến dịch chạy nước rút.
+
+### Vì sao các phương án còn lại sai
+- **Từ chối mọi cổng bao phủ**: vứt bỏ cả tín hiệu hữu ích lên code mới. Review thủ công không thay thế được việc đo tự động xem đoạn code vừa viết có test nào chạy qua các nhánh của nó không; bỏ cổng là bỏ luôn cơ chế nhắc viết test tại thời điểm rẻ nhất (ngay trong PR).
+- **Ép 80% toàn repo bằng test getter/DTO/generated**: đạt con số nhưng không đạt mục đích — đây chính là "coverage theatre": báo cáo đẹp, lỗi nghiệp vụ vẫn lọt. Hai tuần cũng không đủ để viết test thật cho 38 điểm phần trăm nợ legacy, kết quả tất yếu là lấp chỗ trống bằng test vô nghĩa.
+- **Chỉ báo cáo ban đêm, merge tự do**: không có phản hồi tại thời điểm sửa code thì dữ liệu chỉ để ngắm; thói quen viết test không hình thành vì không PR nào bị yêu cầu bổ sung gì. Theo dõi là cần, nhưng phải gắn với một quyết định (chặn hay cho qua) thì mới thay đổi hành vi.
+
+### Đi từng bước cho người mới
+Làm rõ các thước đo trước khi tranh luận con số: **line coverage** (độ bao phủ dòng) là tỷ lệ số dòng code đã được test chạy qua trên tổng số dòng — chạy qua một dòng một lần là tính, bất kể kết quả đúng/sai; **branch coverage** (bao phủ nhánh) chặt hơn, đếm cả việc mỗi rẽ nhánh (if/else, điều kiện) có được đi qua cả hai hướng hay không; còn **quality gate** (cổng chất lượng) là một quy tắc tự động chặn merge khi thước đo không đạt. Một **baseline** (mốc nền) "không được giảm" là quy tắc một chiều: con số hiện tại là sàn, chỉ được đi lên. Con số 42% toàn repo nghĩa là trong hơn một nửa tổng số dòng, chưa từng có test nào chạy qua — phần lớn là nợ lịch sử tích luỹ nhiều năm (code cũ không ai dám đụng, code tự sinh bởi framework như mapper do MapStruct tạo ra, DTO chỉ mang dữ liệu).
+
+Tính thử sức ép của yêu cầu ép 80% ngay: cần lấp 38 điểm phần trăm trên toàn repo trong hai tuần — tương ứng viết test cho hàng chục nghìn dòng legacy không thuộc thay đổi hiện tại, nên kết quả tất yếu là test lấp chỗ trống (getter/setter, DTO, code generated) để con số đẹp. Phương án hai cổng chia bài toán thành hai việc vừa sức: cổng theo **diff coverage** (bao phủ trên phần code mới/sửa trong chính PR đó, ví dụ tính riêng trên vài trăm dòng đổi) chặn rủi ro mới ngay lúc rẻ nhất để bổ sung test; còn baseline toàn repo dạng ratchet (bánh cóc — chỉ quay một chiều đi lên) đảm bảo tổng thể không trượt dốc mà không bắt một PR nhỏ phải gánh nợ của cả hệ thống. Loại code generated/DTO khỏi mẫu số để thước đo phản ánh đúng code con người viết cần được test. Lỗi hay gặp khi phỏng vấn: trả lời tuyệt đối "coverage vô dụng" — đúng là coverage không đo chất lượng khẳng định (assert), nhưng bỏ hẳn cổng trên code mới là vứt bỏ tín hiệu rẻ và hữu ích nhất tại thời điểm viết code.
+
+> Senior tip: khi tranh luận về con số bao phủ, hãy chuyển câu hỏi thành "bao phủ của **thay đổi lần này**" và "xu hướng toàn repo có đang đi lên không". Hai câu hỏi đó trả lời được bằng diff coverage và baseline ratchet trong JaCoCo/CI mà không cần một cuộc chiến KPI toàn cục. Riêng package thanh toán, cộng thêm mutation testing có chọn lọc để kiểm tra chất lượng assertion chứ không chỉ độ phủ.`
+},
+{
+  id: 'qz-testing-088',
+  topic: 'testing', level: 'lead', multi: true,
+  q: `Bộ test của một dự án đang thành hình "đồng hồ cát" (hourglass): 120 UI end-to-end chạy 38 phút và khoảng 8% test flaky, 30 integration test chạy 6 phút, chỉ 80 unit test chạy trong 20 giây. Thời gian phản hồi mỗi PR khoảng 45 phút và các flaky khiến đội quen tay bấm chạy lại cho xanh. Những hành động nào **đúng** để dịch chuyển về kim tự tháp test chuẩn? (Chọn 2)`,
+  options: [
+    'Trích logic thuần (ví dụ tính giá, khấu trừ, tính thuế) đang bị kiểm qua chuỗi UI ra khỏi controller/service để unit test trực tiếp không Spring context, không DB, không trình duyệt — lỗi chỉ đúng vào đúng test đó và chạy trong mili giây',
+    'Chạy song song 120 UI end-to-end trên 4 máy là đủ: giữ nguyên phân bổ hiện tại, chỉ cần rút thời gian tường của PR xuống khoảng 10 phút',
+    'Viết thêm unit test cho getter/setter và DTO để tỷ lệ unit test đạt khoảng 70% theo số đếm, cân lại kim tự tháp bằng số lượng',
+    'Giữ lại vài end-to-end dạng smoke cho luồng lõi đặt hàng → thanh toán → xem đơn; chuyển kiểm tra chi tiết từng nút bấm/hiển thị xuống test slice tầng dưới hoặc bỏ hẳn khi logic đã được unit test bao phủ'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: hạ logic xuống unit test và giữ end-to-end chỉ còn smoke cho luồng lõi.**
+
+### Vì sao đúng
+Cấu trúc hiện tại là hình đồng hồ cát: đỉnh phình gồm 120 test đắt nhất và mỏng manh nhất (UI end-to-end phải khởi động cả hệ thống + trình duyệt cho từng kịch bản), đáy lại mỏng (80 unit test). Với tỷ lệ flaky 8% trên 120 test, mỗi lần chạy kỳ vọng có gần 10 test đỏ giả (120 × 0,08 ≈ 9,6) — tín hiệu đỏ mất giá trị và đội hình thành thói quen "chạy lại cho xanh", tức bỏ qua cả đỏ thật. Hai hành động đúng cùng tấn công vào cấu trúc: (1) phần lớn logic nghiệp vụ thuần (tính giá, khấu trừ, thuế) vốn chỉ cần kiểm tra đầu vào → đầu ra, không cần trình duyệt/DB thật — tách ra và unit test trực tiếp: chạy mili giây, cách ly hoàn toàn, một lỗi chỉ vào đúng một test; (2) end-to-end chỉ giữ vai trò **smoke test** cho vài luồng lõi xuyên suốt hệ thống (đặt hàng → thanh toán → xem đơn) để chứng minh các mảnh ghép nối lại được — các kiểm tra chi tiết hiển thị từng nút bấm chuyển xuống test slice tầng dưới hoặc cắt bỏ vì logic đã có unit test bao.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ chạy song song trên 4 máy**: giảm thời gian tường nhưng giữ nguyên bệnh gốc — chi phí tính toán duy trì 120 test UI, tỷ lệ flaky theo từng test không giảm, và khoảng 10 flaky kỳ vọng vẫn xuất hiện mỗi vòng (chỉ xuất hiện nhanh hơn). Song song là thuốc giảm đau, không phải phẫu thuật cấu trúc.
+- **Lấp unit test bằng getter/setter để đủ tỷ lệ số đếm**: cân bằng kim tự tháp bằng số lượng là ngụy trang — test getter không kiểm chứng thêm hành vi nghiệp vụ nào, chỉ làm đẹp biểu đồ và tốn công bảo trì. Tỷ lệ tầng chỉ đáng kể khi test ở tầng đó kiểm chứng đúng loại rủi ro của tầng.
+
+### Đi từng bước cho người mới
+Định nghĩa nhanh ba tầng để hình dung hình dáng: **unit test** (test đơn vị) kiểm tra một mảnh logic nhỏ lẻ với đầu vào và đầu ra rõ ràng, không cần cơ sở dữ liệu hay trình duyệt; **integration test** (test tích hợp, gồm cả test slice) kiểm tra vài thành phần thật nối lại với nhau, ví dụ controller nối xuống database qua JPA; còn **end-to-end test** (test đầu cuối, qua giao diện người dùng thật) mô phỏng người dùng bấm nút từ đầu đến cuối nên chậm và dễ vỡ nhất. **Flaky test** là test lúc xanh lúc đỏ dù code không đổi (thường do chờ thời gian, thứ tự dữ liệu, hoặc tài nguyên dùng chung bị tranh nhau) — nó làm đỏ giả và dạy đội quen tay "chạy lại cho xanh". **Smoke test** là bản rút gọn của end-to-end: chỉ đi qua vài luồng lõi quan trọng nhất để xác nhận hệ thống còn nối thông được.
+
+Đọc con số của câu hỏi như một bài toán: 120 test UI với tỷ lệ flaky 8% cho kỳ vọng khoảng 9–10 test đỏ giả mỗi lần chạy đầy đủ, cộng 38 phút chạy UI và 45 phút phản hồi mỗi PR — tín hiệu đỏ vì thế mất giá trị, đỏ thật cũng bị bấm chạy lại cho qua. Kim tự tháp chuẩn (nhiều unit ở đáy, ít integration ở giữa, rất ít end-to-end ở đỉnh) xuất phát từ chi phí và độ ổn định tăng dần theo tầng: một phép tính thuế thuần (đầu vào số tiền, đầu ra số thuế) kiểm bằng unit test tốn mili giây và lỗi chỉ đích danh một test, trong khi kiểm cùng phép tính đó qua 6 lần bấm chuột trên trình duyệt tốn hàng chục giây và đỏ vì mười lý do phụ. Hành động trích logic thuần xuống unit và giữ UI chỉ còn smoke tấn công đúng cấu trúc: giảm số lượng test đắt, giữ lại lớp chứng minh các mảnh ghép nối thật. Lỗi hay gặp: đề xuất "chạy song song nhiều máy hơn" hay "viết thêm unit test cho getter" — cả hai chỉ giảm thời gian tường hoặc làm đẹp số đếm, không giảm số test đắt hay số đỏ giả kỳ vọng.
+
+> Senior tip: khi thuyết phục đội dịch chuyển kim tự tháp, hãy đo bằng ba con số của hiện trạng — thời gian phản hồi PR, tỷ lệ flaky, và số test đỏ giả kỳ vọng mỗi lần chạy (tổng test nhân tỷ lệ flaky) — rồi đặt mục tiêu cụ thể, ví dụ "PR feedback dưới 10 phút, flaky dưới 1%". Việc trích logic xuống tầng unit thường không cần viết lại từ đầu: phần lớn UI test đang kiểm tra lại đúng các phép tính thuần túy mà unit test viết trong một buổi chiều là bao phủ hết.`
+},
+{
+  id: 'qz-testing-089',
+  topic: 'testing', level: 'senior',
+  q: `Nhóm bật tái sử dụng container cho PostgreSQL trong Testcontainers: container khai báo {{.withReuse(true)}} và môi trường đặt {{TESTCONTAINERS_REUSE_ENABLE=true}}, dùng chung qua một lớp test trừu tượng. Hôm thứ Hai test A chèn đơn có mã {{A1}} và xanh. Hôm thứ Ba (cấu hình container không đổi) test B báo trùng dữ liệu: tìm theo mã {{A1}} thấy bản ghi của hôm trước, còn một khẳng định kỳ vọng danh sách rỗng thì thất bại. Nguyên nhân và xử lý đúng là gì?`,
+  options: [
+    'Container reuse được thiết kế để sống qua các lần chạy khi cấu hình container (hash của image/env/lệnh khởi tạo...) không đổi và không bị Ryuk dọn; dữ liệu của lần chạy trước còn nguyên trong DB dùng chung — test phải tự dọn trạng thái (xóa/truncate trong setup) hoặc tắt reuse cho suite cần DB sạch mỗi lần chạy',
+    'Đó là lỗi của Ryuk: nó bắt buộc phải xóa mọi container khi JVM dừng, kể cả container reuse, nên chỉ cần nâng phiên bản Testcontainers là dữ liệu tự sạch',
+    'Dữ liệu cũ đến từ Spring context cache: context dùng chung giữa các lần chạy giữ lại transaction chưa commit khiến bản ghi cũ "ma" xuất hiện ở lần chạy sau',
+    'Docker tự xóa container khi tiến trình dừng nên dữ liệu cũ không thể đến từ container; thủ phạm là chế độ thay thế database tự động của slice test đã trỏ nhầm sang DB nhúng còn sót dữ liệu'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: reuse giữ nguyên container (và dữ liệu) qua các lần chạy — suite phải tự chịu trách nhiệm dọn trạng thái hoặc tắt reuse.**
+
+### Vì sao đúng
+Reuse của Testcontainers hoạt động theo cơ chế nhận diện: container được định danh bằng một **hash** suy từ cấu hình khởi tạo (image, biến môi trường, lệnh chạy, bind mount...). Khi hash không đổi giữa các lần chạy, Testcontainers **tái sử dụng đúng container cũ** thay vì tạo mới tinh — đó chính là lợi ích (tiết kiệm vài chục giây khởi động DB mỗi lần) và cũng là cái giá: bên trong container đó, PostgreSQL vẫn là tiến trình cũ với dữ liệu của các lần chạy trước còn nguyên vẹn. Kể cả cơ chế dọn dẹp Ryuk cũng chủ ý **không xóa** reusable container, nếu không tính năng reuse không còn ý nghĩa. Hệ quả: test B hôm thứ Ba nhìn thấy bản ghi {{A1}} từ thứ Hai, và khẳng định "danh sách rỗng" thất bại vì DB dùng chung chưa từng được làm sạch. Xử lý đúng có hai hướng, tùy ưu tiên: (1) giữ reuse để nhanh, nhưng mọi test phải tự dọn trạng thái trong setup (@BeforeEach xóa/truncate bảng, hoặc cơ chế rollback bao bọc cẩn thận) — tức trả lại cho test nghĩa vụ cô lập dữ liệu; (2) tắt reuse cho các suite cần một DB sạch tuyệt đối mỗi lần chạy, chấp nhận chi phí khởi động lại container. Đổi cấu hình container (khác hash) cũng tạo container mới, nhưng đó là hệ quả chứ không phải cách dọn dữ liệu có chủ đích.
+
+### Vì sao các phương án còn lại sai
+- **"Lỗi Ryuk, nâng phiên bản là xong"**: Ryuk không xóa reusable container là hành vi có chủ đích theo thiết kế reuse, không phải bug. Nâng phiên bản không thay đổi hợp đồng này, và nếu Ryuk xóa thật thì reuse không còn tác dụng.
+- **"Spring context cache giữ transaction ma"**: context cache chỉ tồn tại trong một tiến trình JVM; dữ liệu ở đây sống qua cả ngày và qua nhiều JVM khác nhau trong chính container DB dùng chung. Thủ phạm nằm ở tầng container, không ở tầng context.
+- **"Docker tự xóa container khi tiến trình dừng, dữ liệu đến từ DB nhúng"**: khẳng định này phủ nhận tiền đề reuse — với container không reuse thì Docker/Testcontainers đúng là dọn sau mỗi lần chạy, nhưng container reuse được giữ lại có chủ đích; và dữ liệu cũ khớp chính xác với nội dung test A đã chèn hôm trước, là bằng chứng của DB dùng chung còn sót, không phải DB nhúng nào khác.
+
+### Đi từng bước cho người mới
+Nhắc lại các vai: **container** là một đơn vị đóng gói sẵn PostgreSQL chạy tách biệt, **reuse** (tái sử dụng) là tính năng giữ nguyên container đó qua nhiều lần chạy test thay vì xoá và tạo mới mỗi lần, còn **hash** (mã băm nhận diện) là một chuỗi ký tự ngắn suy ra từ cấu hình khởi tạo (image dùng phiên bản nào, biến môi trường nào, lệnh chạy ra sao) — cấu hình giống hệt thì hash giống hệt. **Ryuk** là tiến trình dọn dẹp đi kèm Testcontainers, tự xoá các container còn sót khi JVM (máy ảo Java chạy test) dừng, để tránh rò rỉ tài nguyên trên máy phát triển. Điểm mấu chốt cần nhớ: reusable container được đánh dấu riêng để Ryuk **không** xoá, và khi lần chạy sau tính ra cùng một hash, Testcontainers nối lại đúng container cũ đó — kể cả dữ liệu bên trong PostgreSQL của nó.
+
+Luồng của sự cố vì thế hoàn toàn tất yếu: thứ Hai test A chèn đơn mã {{A1}} vào DB dùng chung và xanh → container reuse không bị xoá → thứ Ba test B chạy trên cùng container, truy vấn theo mã {{A1}} thấy ngay bản ghi hôm trước, và khẳng định "danh sách rỗng" đỏ vì DB chưa từng sạch. Đây không phải dữ liệu "ma" từ cache nào cả: cache context của Spring chỉ sống trong một tiến trình JVM, còn dữ liệu này sống qua đêm trong chính tiến trình PostgreSQL cũ. Hai cách xử lý đúng tuỳ bối cảnh: giữ reuse để tiết kiệm vài chục giây khởi động mỗi lần thì test phải tự dọn (xoá sạch bảng trong bước chuẩn bị @BeforeEach, hoặc bọc test trong transaction tự rollback); còn suite cần DB sạch tuyệt đối — đặc biệt trên CI chạy song song nhiều nhánh — thì tắt reuse và chấp nhận chi phí tạo container mới. Lỗi hay gặp: tưởng nâng phiên bản Testcontainers sẽ tự dọn dữ liệu — không, việc giữ reusable container là thiết kế có chủ đích, nâng phiên bản không thay đổi hợp đồng đó.
+
+> Senior tip: reuse là thỏa thuận đánh đổi tốc độ lấy nghĩa vụ dọn dẹp: bật reuse ở máy dev cá nhân cùng lúc phải có kỷ luật truncate trong setup, còn trên CI thường nên tắt reuse (mỗi job là một môi trường sạch, chạy song song nhiều job dùng chung một container reuse còn sinh thêm va chạm dữ liệu giữa các nhánh song song). Nếu test của bạn giả định "DB trống khi test bắt đầu" mà không tự dựng lại điều kiện đó, hãy đọc lại giả định đó — nó chỉ đúng khi container thật sự là container mới.`
+},
+{
+  id: 'qz-testing-090',
+  topic: 'testing', level: 'senior',
+  q: `Service tính thuế gọi {{taxClient.vat(amount)}} (kiểu trả về là số nguyên, đầu vào {{Integer}}). Bạn muốn mock hoạt động như một máy tính thuế giả có quy tắc: trả 10% của {{amount}} truyền vào, thử với các mức 100000, 250000 và 1000000 mà không stub riêng từng giá trị; riêng {{amount == null}} phải ném {{IllegalArgumentException}} từ phía mock. Cách stub nào đúng?`,
+  options: [
+    '{{when(taxClient.vat(any())).thenReturn(10000, 25000, 100000);}} — khai báo dãy giá trị trả về cố định theo đúng thứ tự sẽ được gọi trong test',
+    'Dùng {{ArgumentCaptor}} bắt {{amount}} trong lúc verify rồi tự suy ra thuế kỳ vọng từ giá trị bắt được để so khớp',
+    'Khai báo {{@Spy}} bọc implementation thật của {{TaxClient}} để chính code thật tự tính 10% như khi chạy production',
+    '{{when(taxClient.vat(any())).thenAnswer(inv -> { Integer amount = inv.getArgument(0); if (amount == null) throw new IllegalArgumentException("amount"); return amount / 10; });}} — tính kết quả từ chính đối số của lượt gọi'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: thenAnswer — để stub tự tính kết quả từ đối số của từng lượt gọi, thay vì trả dãy giá trị cố định.**
+
+### Vì sao đúng
+{{thenAnswer}} nhận một lambda {{Answer}} được gọi **mỗi khi method bị gọi**, và lambda nhận về đối tượng mô tả lượt gọi hiện tại ({{InvocationOnMock}}). Từ đó bạn đọc được đối số thật bằng {{inv.getArgument(0)}} và tự quyết định kết quả: chia 10 cho ra đúng 10% của bất kỳ mức tiền nào — 100000, 250000 hay 1000000 đều đúng quy tắc mà không cần liệt kê; kèm nhánh {{null}} ném đúng ngoại lệ yêu cầu. Nói cách khác, {{thenAnswer}} biến mock thành một bản giả có hành vi (fake mini), khác bản chất với {{thenReturn}} chỉ phát lại giá trị soạn sẵn bất kể đầu vào.
+
+### Vì sao các phương án còn lại sai
+- **{{thenReturn(10000, 25000, 100000)}} dãy cố định**: giá trị trả về phụ thuộc **thứ tự và số lần gọi**, không phụ thuộc đối số. Chỉ cần service đổi thứ tự tính, gọi thừa một lần hay test chạy một kiểm tra phụ trước khi tới khẳng định chính là toàn bộ dãy lệch vị trí và cho kết quả sai im lặng (gọi quá số lần khai báo còn trả lại giá trị cuối vô thời hạn). Nhánh {{null}} ném ngoại lệ cũng không biểu diễn được trong dãy này. Cách viết này chỉ an toàn khi dãy gọi đã cố định cứng và ý nghĩa của từng vị trí rõ ràng.
+- **{{ArgumentCaptor}}**: captor là công cụ phía **xác minh** (verification) — nó bắt đối số để bạn kiểm tra sau khi method chạy, chứ không có quyền tạo ra giá trị trả về trong lúc method đang chạy. Dùng captor ở chỗ này là nhầm vai trò: bài toán cần "trả về đúng thuế theo đầu vào", captor chỉ giúp "kiểm tra đầu vào đã truyền là gì".
+- **{{@Spy}} implementation thật**: spy bọc code thật nên {{vat()}} sẽ chạy logic thật của client — bản chất là gọi đối tác thật (hoặc tối thiểu là dùng toàn bộ trạng thái/cấu hình thật của client), mất tính cách ly và tốc độ của unit test; hơn nữa quy tắc nghiệp vụ trong code thật có thể khác 10% như test mong muốn.
+
+### Đi từng bước cho người mới
+Đặt các vai cho dễ nhớ: **mock** là diễn viên đóng thế, **stub** là lời thoại soạn sẵn cho diễn viên, {{thenReturn}} là kiểu lời thoại phát lại nguyên văn một câu đã ghi sẵn bất kể khán giả vừa hỏi gì, còn {{thenAnswer}} là kiểu để diễn viên tự ứng biến theo câu hỏi vừa nghe. Trong Mockito, {{thenAnswer}} nhận một lambda (hàm ngắn viết tại chỗ) được gọi **mỗi lần method bị gọi**; lambda nhận về một đối tượng mô tả chính lượt gọi đó, từ đó đọc được đối số thật bằng {{getArgument(0)}} (đối số đầu tiên). Quy tắc thuế trong câu hỏi là một phép tính thuần theo đối số — "lấy 10% của số tiền truyền vào" — nên ứng biến theo đối số là hình dạng đúng: cùng một stub phục vụ 100000 cho 10000, 250000 cho 25000, 1000000 cho 100000, và thêm bất kỳ mức nào khác về sau đều đúng mà không cần sửa stub.
+
+Đối chiếu với dãy {{thenReturn(10000, 25000, 100000)}} để thấy cái giá của phát lại nguyên văn: giá trị trả về bị buộc vào **thứ tự và số lần gọi**, không vào đối số. Nếu service đổi thứ tự tính thuế cho hai khoản, hoặc một lần gọi phụ nào đó chạy trước khẳng định chính, toàn bộ dãy lệch một vị trí và cho kết quả sai trong im lặng; gọi quá số lần khai báo thì Mockito trả lại giá trị cuối cùng vô thời hạn, che mất lỗi. Nhánh {{null}} ném ngoại lệ cũng không biểu diễn được trong dãy cố định. Tách vai với {{ArgumentCaptor}} cho chắc: captor (bộ bắt đối số) là công cụ phía **xác minh** — nó ghi lại đối số đã truyền để bạn kiểm tra sau khi method chạy, chứ không tạo được giá trị trả về trong lúc method đang chạy. Lỗi hay gặp khi phỏng vấn: dùng dãy thenReturn vì "ngắn gọn" trong bài toán mà kết quả phụ thuộc đối số — nguyên tắc chốt: kết quả theo đối số thì {{thenAnswer}}, kết quả soạn sẵn theo kịch bản đã biết cứng thì {{thenReturn}}.
+
+> Senior tip: thenAnswer mạnh ở điểm biến mock thành một fake có quy tắc, nhưng chính vì vậy phải giữ logic trong lambda thật đơn giản và đúng spec (một phép tính, một nhánh lỗi) — nếu lambda bắt đầu chứa nhiều điều kiện nghiệp vụ, bạn đang viết implementation thứ hai của service và test sẽ kiểm tra bản sao đó chứ không kiểm tra code production. Khi logic giả phình to, đó là dấu hiệu nên tách một interface giả lập bằng tay (fake class) rõ ràng thay vì nhồi vào stub.`
+}
 );
 
 
