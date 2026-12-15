@@ -14695,6 +14695,281 @@ Predicate<SQLException> isSerializationFailure() {
 
 > Senior tip: serialization failure rate > 1% là dấu hiệu thiết kế cần xem lại (transaction quá dài, logic read-modify-write không cần thiết). Cân nhắc câu UPDATE nguyên tử có điều kiện (qz-db-957) hoặc SELECT FOR UPDATE thay vì isolation cao + retry.`
 },
+{
+  id: 'qz-api-106',
+  topic: 'api', level: 'senior',
+  q: `Client gọi {{POST /reports/monthly}} để xuất báo cáo PDF hàng tháng, xử lý mất 2–5 phút vì đọc hàng triệu dòng. Khách hàng không nên chặn kết nối HTTP trong suốt thời gian đó. Server nên phản hồi mã nào, và client làm gì tiếp theo?`,
+  options: [
+    '200 OK: server giữ kết nối mở, stream file PDF về ngay khi xong, client chờ trong suốt 2–5 phút',
+    '202 Accepted kèm header {{Location}} trỏ tới URL theo dõi tiến độ; client polling GET URL đó, khi xong nhận file báo cáo',
+    '201 Created: server tạo báo cáo ngay lập tức và gắn file PDF vào body phản hồi',
+    '504 Gateway Timeout: tác vụ quá dài nên server từ chối và báo lỗi hết thời gian'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 202 Accepted + header {{Location}}, client polling theo tiến độ.**
+
+### Tóm tắt
+**202 Accepted** có nghĩa server đã nhận request và chấp nhận xử lý, nhưng kết quả chưa sẵn sàng lúc phản hồi. Nó là mã thiết kế cho tác vụ chạy bất đồng bộ (asynchronous): xử lý lâu như xuất báo cáo, gửi email hàng loạt, sinh file xuất nhập khẩu. Server không giữ kết nối HTTP mở hàng phút, mà trả 202 ngay, kèm {{Location}} chỉ đường tới một tài nguyên trạng thái (ví dụ {{/jobs/123}}). Client sau đó gọi GET đường dẫn đó định kỳ (polling) để biết tiến độ; khi tác vụ hoàn tất, server trả 303 See Other hoặc 200 kèm file báo cáo; nếu thất bại, cùng URL đó báo trạng thái lỗi (ví dụ body ghi trạng thái {{failed}} kèm lý do) — không phải 404.
+
+### Vì sao đúng
+- **202 Accepted**: request được chấp nhận, xử lý tiếp sau, không block client. Thích hợp cho tác vụ kéo dài nhiều phút.
+- **{{Location}}**: cung cấp đường dẫn client dùng để tra cứu kết quả sau này, không phải client phải đoán endpoint.
+- **Polling GET**: client liên tục kiểm tra trạng thái cho tới khi thấy hoàn tất/thất bại. Có thể kết hợp header {{Retry-After}} để server gợi ý client đợi bao lâu mới lần kiểm tra tiếp, tránh gây quá tải server.
+
+### Vì sao các phương án còn lại sai
+- **200 OK giữ kết nối mở**: 200 nghĩa là kết quả đã kèm theo trong body ngay lúc phản hồi. Giữ kết nối mở 2–5 phút làm cạn kiệt connection pool, làm treo gateway và là mẫu thiết kế kém cho tác vụ dài.
+- **201 Created**: dùng khi server đã tạo một resource mới ngay lập tức và trả về nó. Ở đây báo cáo chưa tồn tại lúc phản hồi, chưa nên 201.
+- **504 Gateway Timeout**: 504 là lỗi (gateway chờ quá lâu từ server nguồn), không phải mã thiết kế cho tác vụ bất đồng bộ. Dùng 504 nghĩa là từ chối xử lý, không phải chấp nhận rồi xử lý sau.
+
+> Senior tip: khi thiết kế API bất đồng bộ, hãy ghi rõ luồng: client POST nhận 202 + Location, sau đó GET Location cho đến khi trạng thái hoàn tất, đồng thời giới hạn số lần polling và xử lý trường hợp tác vụ thất bại ở giữa chừng. Tránh để client gọi vô hạn dẫn đến quá tải server.`
+},
+{
+  id: 'qz-api-107',
+  topic: 'api', level: 'senior', multi: true,
+  q: `Do mạng gián đoạn, client gửi lại cùng một request hai lần. Phát biểu nào đúng về tính idempotent của các phương thức HTTP theo đặc tả? (Chọn 2)`,
+  options: [
+    '{{PUT /orders/123}} gửi hai lần với body thay thế hoàn toàn giống hệt nhau → hiệu quả bằng gọi một lần (idempotent)',
+    '{{POST /orders}} gửi hai lần với body đơn hàng mới giống hệt nhau → tạo ra hai đơn hàng khác nhau (không idempotent)',
+    '{{PATCH}} theo đặc tả HTTP được đảm bảo idempotent, nên gọi hai lần không làm thay đổi thêm',
+    '{{POST /orders/123}} vì URL đã có mã đơn hàng nên gọi hai lần chỉ tạo hoặc cập nhật một đơn (idempotent)'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: PUT gọi nhiều lần với cùng body có cùng hiệu quả (idempotent); POST gọi nhiều lần tạo nhiều resource (không idempotent).**
+
+### Tóm tắt
+**Idempotent** (tính đẳng đẳng) có nghĩa gọi một lần hay nhiều lần với cùng tham số thì kết quả tác động lên server giống nhau — không tạo thêm hay thay đổi thêm theo mỗi lần gọi. Theo đặc tả HTTP (RFC), {{PUT}} và {{DELETE}} là idempotent, còn {{POST}} và {{PATCH}} không được bảo đảm idempotent. Điều này quan trọng khi client tự động retry sau lỗi mạng: nếu phương thức không idempotent, retry có thể gây tác dụng phụ lặp (ví dụ tạo trùng đơn hàng).
+
+### Vì sao hai phát biểu đúng
+- **PUT {{/orders/123}} hai lần body giống**: {{PUT}} ý định thay thế hoàn toàn resource tại URL đó. Gọi lần hai với cùng body ghi đè lên cùng trạng thái, nên kết quả cuối cùng giống gọi một lần. Đây là lý do PUT dễ thử lại (retry) sau lỗi mạng hơn POST.
+- **POST {{/orders}} hai lần**: {{POST}} dùng để tạo resource mới, mỗi lần gọi tạo một bản ghi mới (có mã id mới), nên gọi hai lần sinh hai đơn hàng — đặc trưng của method không idempotent.
+
+### Vì sao hai phát biểu còn lại sai
+- **PATCH đảm bảo idempotent**: sai. {{PATCH}} dùng để cập nhật một phần, nhưng đặc tả HTTP **không bắt buộc** PATCH phải idempotent (tuỳ từng API triển khai). Không thể dựa vào đặc tả để khẳng định gọi hai lần PATCH không có thêm tác dụng.
+- **POST {{/orders/123}} idempotent vì URL có id**: sai. Tính idempotent gắn liền với **phương thức**, không phải URL. Dù URL trỏ tới một đơn hàng cụ thể, {{POST}} vẫn không được bảo đảm idempotent theo đặc tả; việc có id trong URL không đổi bản chất của POST.
+
+> Senior tip: khi thiết kế API cần retry an toàn, ưu tiên dùng {{PUT}}/{{DELETE}} cho các tác vụ có thể gọi lại. Với {{POST}} tạo mới, hãy bổ sung mã nghiệp vụ duy nhất sinh từ client, kiểm tra trùng và đặt ràng buộc duy nhất ở tầng lưu trữ trước khi chèn, giúp client retry an toàn sau lỗi mạng.`
+},
+{
+  id: 'qz-api-108',
+  topic: 'api', level: 'senior',
+  q: `Hai nhân viên cùng mở sản phẩm id = 5, server trả ETag là "{{v1}}". Nhân viên A lưu thành công, server trả ETag mới "{{v2}}". Nhân viên B sau đó lưu với header {{If-Match: "v1"}}. Server nên trả mã nào và kết quả như thế nào?`,
+  options: [
+    '200 OK: lưu thay đổi của B, ghi đè lên A (lost update)',
+    '412 Precondition Failed: từ chối lưu của B vì ETag hiện tại là "v2", không khớp "v1"',
+    '409 Conflict: từ chối vì hai người sửa cùng sản phẩm, nhưng không phân biệt ETag',
+    '404 Not Found: sản phẩm đã bị thay đổi nên B không tìm thấy'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 412 Precondition Failed, từ chối lưu của B để ngăn lost update.**
+
+### Tóm tắt
+{{ETag}} là một mã phiên bản (version identifier) mà server gắn kèm tài nguyên trong phản hồi, ví dụ "{{v1}}". Header {{If-Match}} cho phép client gửi yêu cầu có điều kiện: "chỉ lưu nếu ETag hiện tại của resource khớp với giá trị tôi gửi". Đây là cơ chế **khóa lạc quan (optimistic locking)** trên HTTP: ngăn hai client cùng ghi đè lên nhau mà không hay biết.
+
+### Vì sao đúng
+Khi A lưu thành công, server cập nhật resource và sinh ETag mới "{{v2}}". Bản sao của B vẫn mang ETag cũ "{{v1}}". B gửi {{If-Match: "v1"}}, server so sánh: ETag thực tế "{{v2}}" ≠ "{{v1}}" → điều kiện thất bại → trả **412 Precondition Failed**, không thay đổi resource. B phải đọc lại phiên bản mới, sửa trên cơ sở đó, rồi gửi lại với {{If-Match: "v2"}}.
+
+### Vì sao các phương án còn lại sai
+- **200 OK ghi đè**: đây là lost update (mất cập nhật) — thay đổi của A bị xoá âm thầm, tệ hại nhất khi nhiều người cùng sửa đồng thời.
+- **409 Conflict**: 409 là mã chung cho trạng thái xung đột, nhưng khi sử dụng {{If-Match}} và điều kiện tiền kỳ thất bại, đặc tả HTTP định nghĩa rõ là **412 Precondition Failed**. 409 ít chính xác hơn cho trường hợp này.
+- **404 Not Found**: resource vẫn tồn tại, chỉ là phiên bản đã đổi, không phải mất resource. 404 sẽ gây nhầm lẫn cho client.
+
+> Senior tip: kết hợp {{ETag}} + {{If-Match}} cho mọi endpoint cập nhật (PUT/PATCH) xử lý tài liệu có nhiều người cùng chỉnh sửa. Trả 412 kèm body ProblemDetail mô tả phiên bản hiện tại giúp client biết phải nạp lại dữ liệu mới trước khi thử lại.`
+},
+{
+  id: 'qz-api-109',
+  topic: 'api', level: 'mid',
+  q: `Trình duyệt gọi {{GET /products/5}}, server trả JSON kèm header {{ETag: "abc"}} và {{Cache-Control: max-age=60}}. Trong vòng 60 giây, trình duyệt cần hiển thị lại sản phẩm này. Điều gì xảy ra?`,
+  options: [
+    'Trong vòng 60 giây, trình duyệt vẫn phải gửi request kèm {{If-None-Match}} lên server ở mỗi lần hiển thị',
+    'Sau 60 giây, trình duyệt phải tải lại toàn bộ body ngay cả khi sản phẩm không đổi',
+    'Sau 60 giây, trình duyệt gửi {{If-None-Match: "abc"}}; nếu sản phẩm không đổi, server trả 304 Not Modified không có body',
+    '304 Not Modified chứa kèm body JSON mới nhất để trình duyệt cập nhật cache'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: trong 60 giây dùng cache không gọi server; sau 60 giây dùng If-None-Match và nhận 304 nếu không đổi.**
+
+### Tóm tắt
+**HTTP caching** cho phép trình duyệt hoặc trung gian lưu bản sao phản hồi để tái sử dụng, giảm lượt gọi và băng thông. {{Cache-Control: max-age=60}} cho biết bản sao được coi là tươi (fresh) trong 60 giây: trong khoảng này, trình duyệt dùng bản cache ngay, không liên hệ server. Khi bản sao hết hạn (stale), trình duyệt gửi yêu cầu có điều kiện kèm mã phiên bản cũ bằng header {{If-None-Match: "abc"}}; nếu server xác định resource vẫn theo phiên bản đó, nó trả **304 Not Modified** — không có body, trình duyệt tiếp tục dùng bản cache và kéo dài thời gian tươi.
+
+### Vì sao đúng
+- Trong 60 giây: freshness lifetime chưa hết, trình duyệt không cần request, tiết kiệm hoàn toàn lượt gọi.
+- Sau 60 giây: stale, trình duyệt gửi {{If-None-Match}}. Server so sánh ETag. Nếu khớp → 304 Not Modified (không body), client giữ bản cache. Nếu khác → 200 kèm body mới.
+
+### Vì sao các phương án còn lại sai
+- **Trong 60 giây vẫn phải gửi request mỗi lần**: sai, bản sao còn tươi trong 60 giây nên trình duyệt dùng cache ngay, không liên hệ server.
+- **Sau 60 giây phải tải toàn bộ body**: sai, khi ETag khớp server chỉ cần 304 không body, tiết kiệm băng thông.
+- **304 chứa body JSON mới nhất**: sai, 304 theo định nghĩa **không có body** (RFC cấm gửi body với 304). Mục đích của 304 là báo client giữ bản cũ.
+
+> Senior tip: {{ETag}}+/{{If-None-Match}} là xác thực lại (validation), còn {{Cache-Control}} là độ tươi (freshness). Hai cơ chế cùng dùng: max-age giảm số lần gọi, 304 tránh tải lại body khi nội dung chưa đổi. Dùng cặp này cho dữ liệu đọc nhiều thay đổi ít (danh mục sản phẩm, cấu hình tham chiếu).`
+},
+{
+  id: 'qz-api-110',
+  topic: 'api', level: 'mid',
+  q: `API ngân hàng trả lịch sử giao dịch chứa thông tin cá nhân của khách hàng. Manager bảo đặt {{Cache-Control: public, max-age=3600}} để client cache nhanh. Cách xử lý đúng cho dữ liệu nhạy cảm là gì?`,
+  options: [
+    '{{public, max-age=3600}}: mọi cache (browser và trung gian/CDN) đều được lưu, hiệu quả nhất',
+    '{{private, max-age=3600}}: chỉ trình duyệt của khách hàng được lưu, cache chung không được lưu',
+    '{{no-store}}: không bộ nhớ đệm nào được phép lưu bản sao, an toàn nhất cho dữ liệu nhạy cảm',
+    '{{must-revalidate}} đơn lẻ: cho phép lưu nhưng bắt buộc kiểm tra lại trước mỗi lần dùng, đủ an toàn'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: dùng {{no-store}} cho dữ liệu nhạy cảm, không để bất kỳ cache nào lưu bản sao.**
+
+### Tóm tắt
+{{Cache-Control}} điều khiển hành vi lưu trữ bản sao phản hồi trong các bộ nhớ đệm (trình duyệt, proxy, CDN). Các chỉ thị quan trọng:
+- **{{public}}**: cho phép cache chung (CDN, proxy mạng) lưu.
+- **{{private}}**: chỉ cho phép cache đơn lẻ (trình duyệt của người dùng) lưu, **không** cho cache chung.
+- **{{no-store}}**: cấm mọi cache lưu bản sao, mỗi lần đều phải lấy mới từ server — an toàn nhất cho dữ liệu nhạy cảm (thông tin tài khoản, mã thẻ, số dư).
+- **{{no-cache}}**: cho phép lưu nhưng buộc phải xác thực lại trước khi dùng.
+- **{{must-revalidate}}**: khi bản đã hết hạn, bắt buộc kiểm tra lại với server (không dùng bản stale khi server bất ngờ ngừng hoạt động).
+
+### Vì sao đúng
+Dữ liệu ngân hàng không được để lại bản sao trong cache chung (proxy/CDN) và tốt nhất là không để trong trình duyệt của máy công cộng. {{no-store}} chặt chẽ nhất: không cache ở bất kỳ tầng nào, tránh rò rỉ dữ liệu khi nhiều người dùng cùng máy hoặc proxy lưu nhầm.
+
+### Vì sao các phương án còn lại sai
+- **{{public}}**: nguy hiểm nhất — cache chung có thể lưu và trả lại dữ liệu của khách hàng A cho khách hàng B.
+- **{{private}}**: tốt hơn public nhưng vẫn lưu trong trình duyệt; máy chia sẻ có thể bị tra cứu lịch sử. Dữ liệu ngân hàng nên tránh lưu hoàn toàn.
+- **{{must-revalidate}} đơn lẻ**: chỉ bắt buộc kiểm tra lại sau khi hết hạn, vẫn cho phép lưu tạm. Không đủ chặt chẽ với bí mật tài chính.
+
+> Senior tip: cho dữ liệu nhạy cảm, kết hợp {{Cache-Control: no-store, no-cache}} và header {{Pragma: no-cache}} (hỗ trợ cache cũ), đồng thời tránh để mã thông báo hoặc dữ liệu khách hàng trong URL (URL dễ bị lưu trong log và lịch trình duyệt).`
+},
+{
+  id: 'qz-api-111',
+  topic: 'api', level: 'lead',
+  q: `Hệ thống microservice chạy trong mạng nội bộ có nhiều cuộc gọi service-to-service tần suất cao, cần truyền tải nhẹ, stream dữ liệu hai chiều và hợp đồng chặt chẽ. Nhóm đang tranh cãi dùng {{gRPC}} hay {{REST}}. Phát biểu nào đúng nhất?`,
+  options: [
+    '{{gRPC}} là lựa chọn phù hợp: dùng {{HTTP/2}}, mã nhị phân {{Protobuf}}, tạo mã từ tệp {{.proto}}, hỗ trợ streaming và hợp đồng chặt chẽ, hiệu quả cho nội bộ',
+    '{{REST}} luôn nhanh hơn {{gRPC}} vì JSON là văn bản, dễ đọc và không cần tạo mã',
+    '{{gRPC}} gọi trực tiếp từ trình duyệt web mà không cần gateway hoặc {{gRPC-Web}}',
+    '{{REST}} không phù hợp nội bộ vì không hỗ trợ mã hóa và hợp đồng'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: gRPC phù hợp hơn cho service-to-service nội bộ tần suất cao, cần streaming và hợp đồng chặt chẽ.**
+
+### Tóm tắt
+**{{gRPC}}** là framework gọi thủ tục từ xa (remote procedure call) hiện đại của Google, xây trên **{{HTTP/2}}**, dùng định dạng mã nhị phân **{{Protobuf}}** (Protocol Buffers) và sinh mã từ tệp hợp đồng **{{.proto}}**. **{{REST}}** là kiểu thiết kế API trên HTTP, thường dùng JSON văn bản, tự mô tả và thân thiện với trình duyệt.
+
+### Vì sao đúng
+Cho gọi nội bộ tần suất cao, gRPC thắng trên:
+- **{{HTTP/2}}**: kết nối duy trì, ghép kênh (multiplexing) nhiều stream trên một kết nối, giảm thiết lập kết nối.
+- **Mã nhị phân {{Protobuf}}**: kích thước nhỏ hơn JSON, serialize/deserialize nhanh hơn, giảm băng thông và CPU.
+- **Hợp đồng chặt chẽ từ {{.proto}}**: cấu trúc request/response rõ ràng, sinh code tự động cho nhiều ngôn ngữ, phát hiện sai sớm.
+- **Streaming hai chiều**: phù hợp cập nhật real-time, stream dữ liệu lớn.
+
+### Vì sao các phương án còn lại sai
+- **REST luôn nhanh hơn**: sai. JSON văn bản lớn hơn và chậm hơn xử lý nhị phân; REST thường kém gRPC về hiệu quả truyền tải, dù dễ debug hơn.
+- **gRPC gọi trực tiếp từ trình duyệt**: sai. Hầu hết trình duyệt không hỗ trợ gRPC thuần; cần **{{gRPC-Web}}** hoặc gateway HTTP/JSON chuyển tiếp. gRPC thích hợp giữa service, không phải trực tiếp khách hàng web.
+- **REST không phù hợp nội bộ**: sai. REST hoàn toàn dùng được nội bộ, chỉ kém hiệu quả hơn gRPC ở tình huống tần suất cao, dữ liệu lớn. REST vẫn là lựa chọn cho API công cộng và khách hàng trình duyệt.
+
+> Senior tip: quy ước thực tế là dùng {{gRPC}} cho service-to-service nội bộ (cùng cluster, mạng tin cậy), dùng {{REST}} cho API cung cấp ra bên ngoài và cho frontend/trình duyệt. Nếu dùng gRPC, nhớ thêm cấu hình timeout, retry tại client vì HTTP/2 stream dài có thể treo lâu.`
+},
+{
+  id: 'qz-api-112',
+  topic: 'api', level: 'mid', multi: true,
+  q: `API trả lỗi theo chuẩn {{ProblemDetail}} (RFC 7807/9457) với body chứa trường {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}}. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Body chuẩn chứa các trường {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}} giúp client hiểu lỗi một cách nhất quán',
+    'Trường {{type}} là một URL mà client bắt buộc phải truy cập trên trình duyệt để xem chi tiết lỗi',
+    'Trường {{instance}} là URI xác định yêu cầu cụ thể gây lỗi, dùng để tra cứu log hoặc liên hệ hỗ trợ',
+    'Vì có {{ProblemDetail}} body thì server không cần gửi mã trạng thái HTTP trên dòng phản hồi nữa'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: ProblemDetail chuẩn hóa cấu trúc lỗi, và instance dùng để xác định yêu cầu cụ thể.**
+
+### Tóm tắt
+{{ProblemDetail}} là chuẩn định dạng body lỗi HTTP (RFC 7807, được thay thế bởi RFC 9457). Thay mỗi API tự định nghĩa dạng lỗi riêng, ProblemDetail khuyên dùng các trường thống nhất: **{{type}}** (URI xác định loại lỗi), **{{title}}** (tóm tắt ngắn), **{{status}}** (mã trạng thái HTTP), **{{detail}}** (mô tả chi tiết từng lần xảy ra), **{{instance}}** (URI xác định lần gọi cụ thể). Điều này giúp client và hệ thống giám sát xử lý lỗi nhất quán.
+
+### Vì sao hai phát biểu đúng
+- **Các trường chuẩn**: type, title, status, detail, instance là cốt lõi của ProblemDetail, giúp client parse lỗi theo cách quen thuộc.
+- **{{instance}} xác định yêu cầu cụ thể**: instance thường là URI duy nhất cho lần request này (ví dụ URL kèm request-id), giúp đội ngũ vận hành tra cứu log liên quan hoặc yêu cầu khách hàng cung cấp khi báo lỗi.
+
+### Vì sao hai phát biểu còn lại sai
+- **{{type}} là URL bắt buộc truy cập**: sai. {{type}} là một **mã nhận dạng loại lỗi** (URI dạng tên), không nhất thiết là một trang web client phải mở. Client dùng type để phân loại lỗi lập trình, không phải để xem trên trình duyệt.
+- **ProblemDetail thay thế mã trạng thái**: sai. Mã trạng thái HTTP trên dòng phản hồi (ví dụ 400, 404) vẫn bắt buộc gửi. ProblemDetail chỉ là body bổ sung giúp giải thích chi tiết, không loại bỏ mã trạng thái.
+
+> Senior tip: khi trả ProblemDetail, hãy gán mã trạng thái HTTP phù hợp trên dòng phản hồi và đặt {{instance}} là một giá trị duy nhất mỗi request (ví dụ kèm request-id) để hỗ trợ vận hành tra cứu lỗi nhanh. Giữ detail ngắn gọn, không lộ stack trace hay dữ liệu nhạy cảm cho client ngoài.`
+},
+{
+  id: 'qz-api-113',
+  topic: 'api', level: 'senior',
+  q: `Client gọi {{PATCH /orders/123}} để hủy đơn hàng. Đơn hàng đang ở trạng thái {{SHIPPED}} (đã giao), không thể hủy; client gửi lại lý do hủy trống; và một lần gửi body không phải JSON hợp lệ. Theo thứ tự kiểm tra hợp lý, server trả mã trạng thái nào cho mỗi tình huống?`,
+  options: [
+    '{{409 Conflict}} khi đơn đã giao (xung đột trạng thái), {{422 Unprocessable Content}} khi lý do thiếu/hợp lệ sai, {{400 Bad Request}} khi body không phải JSON',
+    '{{422 Unprocessable Content}} cho cả ba vì đều là lỗi nhập liệu của client',
+    'Chỉ trả {{409 Conflict}} vì là mã quan trọng nhất, client sẽ tự hiểu phần còn lại',
+    'Trả {{400 Bad Request}} cho cả ba vì đều là lỗi do client gây ra'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 409 cho xung đột trạng thái, 422 cho ngữ nghĩa trường sai, 400 cho cú pháp request hỏng.**
+
+### Tóm tắt
+Ba mã này đều là lỗi do client (4xx) nhưng ở mức khác nhau:
+- **{{400 Bad Request}}**: request không thể hiểu vì cú pháp hỏng (ví dụ body không phải JSON hợp lệ, thiếu dấu ngoặc). Server chưa đọc được dữ liệu.
+- **{{422 Unprocessable Content}}**: cú pháp đúng, server đọc được, nhưng nội dung ngữ nghĩa không hợp lý (ví dụ lý do hủy trống, số lượng âm). Đây là lỗi kiểm chứng trường.
+- **{{409 Conflict}}**: dữ liệu đã hợp lệ về hình thức và ý nghĩa, nhưng xung đột với trạng thái hiện tại của resource (ví dụ đơn hàng {{SHIPPED}} đã giao nên không thể hủy).
+
+### Vì sao đúng
+Thứ tự 400 → 422 → 409 là hợp lý: trước hết phải đọc được request (cú pháp), rồi mới đánh giá ý nghĩa (ngữ cảnh), cuối cùng mới đối chiếu với trạng thái server (xung đột). Nếu body không phải JSON, server không thể biết lý do hủy hay trạng thái đơn, nên dừng ngay ở 400.
+
+### Vì sao các phương án còn lại sai
+- **422 cho cả ba**: nhầm cú pháp (400) và ngữ nghĩa (422). Body hỏng JSON không phải là "xử lý không được" về ngữ nghĩa, mà là chưa đọc được.
+- **Chỉ 409**: 409 chỉ đúng khi dữ liệu sạch sẽ và xung đột trạng thái. Lý do trống hay body hỏng JSON không phải xung đột trạng thái.
+- **400 cho cả ba**: đơn hàng {{SHIPPED}} không thể hủy là vấn đề trạng thái business, không phải cú pháp request hỏng, nên đúng là 409 chứ không phải 400.
+
+> Senior tip: hãy viết tài liệu API nêu rõ mỗi mã trạng thái dùng trong trường hợp nào, đồng thời dùng body ProblemDetail kèm trường {{detail}} và mã lỗi riêng để client hiển thị thông báo hữu ích thay vì chỉ dựa vào mã HTTP.`
+},
+{
+  id: 'qz-api-114',
+  topic: 'api', level: 'mid',
+  q: `Client gọi {{DELETE /orders/123}} và đơn hàng bị xóa thành công. Server không có dữ liệu nào cần trả về client. Mã trạng thái và body phù hợp nhất là gì?`,
+  options: [
+    '{{200 OK}} kèm body JSON {{"status": "deleted"}} để client biết kết quả',
+    '{{204 No Content}}: xóa thành công, không gửi body, client biết đơn đã mất từ mã trạng thái',
+    '{{202 Accepted}}: xóa đang xử lý nền, client cần polling để biết kết quả',
+    '{{201 Created}}: dùng cho mọi thao tác thay đổi dữ liệu thành công'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 204 No Content, không body, báo xóa thành công qua mã trạng thái.**
+
+### Tóm tắt
+**{{204 No Content}}** có nghĩa server đã xử lý thành công request nhưng không có nội dung nào cần trả về. Nó thích hợp cho {{DELETE}} thành công khi không cần trả lại thông tin về resource đã xóa (resource đã không còn tồn tại). Client hiểu là thao tác thành công từ chính mã trạng thái, không cần parse body.
+
+### Vì sao đúng
+Việc xóa đơn hàng là một thao tác thay đổi trạng thái và resource đích đã biến mất. Trả 204 nói rõ: thành công, không có body. Điều này tiết kiệm bandwidth và tránh client phải xử lý một body không mang thông tin.
+
+### Vì sao các phương án còn lại sai
+- **200 OK kèm body**: hợp lệ khi cần trả lại thông tin (ví dụ tóm tắt đơn đã xóa), nhưng ở đây không có dữ liệu cần trả, nên 204 gọn hơn và là quy ước phổ biến.
+- **202 Accepted**: dùng cho tác vụ được chấp nhận nhưng chưa hoàn tất (xử lý nền). Xóa đơn hàng thường hoàn thành ngay lập tức, không cần polling.
+- **201 Created**: chỉ dùng khi tạo resource mới (thường {{POST}}), không dùng cho xóa.
+
+> Senior tip: khi trả 204, không gửi body kèm theo (RFC cấm body với 204). Nếu client cần biết chi tiết đơn đã xóa để hiển thị thông báo, hãy lấy thông tin đó **trước** khi xóa, hoặc trả 200 kèm body tóm tắt. Không lạm dụng 202 cho thao tác đồng bộ hoàn thành ngay.`
+},
+{
+  id: 'qz-api-115',
+  topic: 'api', level: 'mid',
+  q: `Client gửi {{GET /products/5}} với header {{Accept: application/xml}}, nhưng API chỉ hỗ trợ JSON. Server nên phản hồi mã nào và body dạng gì?`,
+  options: [
+    '{{406 Not Acceptable}}: server không thể tạo dạng nội dung client yêu cầu, không trả body JSON',
+    '{{200 OK}} kèm body JSON vì server quyết định JSON là mặc định, bỏ qua Accept của client',
+    '{{415 Unsupported Media Type}}: vì client không gửi được JSON',
+    '{{501 Not Implemented}}: vì XML chưa được lập trình'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 406 Not Acceptable, server không thể cung cấp dạng nội dung client yêu cầu.**
+
+### Tóm tắt
+**Content negotiation** (thương lượng nội dung) cho phép client thông qua header {{Accept}} nói rõ dạng nội dung nó mong muốn (ví dụ {{application/json}} hoặc {{application/xml}}). Server chọn dạng phù hợp nhất mà nó hỗ trợ. Nếu server không hỗ trợ bất kỳ dạng nào trong danh sách {{Accept}} của client, nó trả **{{406 Not Acceptable}}** — không ép client nhận một dạng khác.
+
+### Vì sao đúng
+API chỉ hỗ trợ JSON, client yêu cầu XML, nên không có dạng chung mà cả hai đồng ý. Server trả 406 để client biết: "tôi không thể cung cấp dạng bạn yêu cầu", client có thể đổi header Accept hoặc thông báo người dùng. Không nên tự trả JSON bỏ qua Accept, vì client có thể không parse được hoặc mong đợi XML.
+
+### Vì sao các phương án còn lại sai
+- **200 OK JSON bỏ qua Accept**: vi phạm hợp đồng content negotiation; client yêu cầu XML mà nhận JSON sẽ lỗi parse.
+- **415 Unsupported Media Type**: 415 dùng khi **request body** gửi kèm loại nội dung server không hỗ trợ (ví dụ POST body là text/plain khi API chỉ nhận JSON). Ở đây là response dạng (Accept), nên là 406 chứ không phải 415.
+- **501 Not Implemented**: 501 nghĩa là server không hỗ trợ chức năng được yêu cầu (ví dụ method chưa cài đặt), không phải vì định dạng nội dung. XML được hỗ trợ rộng rãi, chỉ là API này chọn không hỗ trợ.
+
+> Senior tip: hãy khai báo rõ trong tài liệu API các dạng nội dung server hỗ trợ (ví dụ chỉ {{application/json}}), và dùng 406 khi client yêu cầu dạng ngoài danh sách. Cùng lúc đó, server nên luôn gán header {{Content-Type}} trên phản hồi để client biết thực sự nhận được dạng nào.`
+},
 );
 
 
