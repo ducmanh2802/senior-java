@@ -14,3 +14,9 @@ Bài học: chạy thêm node scripts/test-lessons.js tới khi pass.
 node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từng id.
 
 ## Notes
+
+Review lesson-design-029 (Chain of Responsibility) và lesson-design-030 (State pattern) trong js/data/lessons-design.js.
+- Kiến thức/markup: KHÔNG có lỗi (cơ chế CoR/State, so sánh CoR vs Decorator vs Strategy, ví dụ Spring FilterChain, transition đơn hàng đều đúng kỹ thuật; không backtick/`${` trong template literal; ~~~java cân đối).
+- Kiểm thử Java: node scripts/test-lessons.js lesson-design-029 → 6/6 PASS; lesson-design-030 → 8/8 PASS.
+- node scripts/validate.js: sạch cho lessons-design.js (các LỖI còn lại trong quiz-java.js, labs-sql-2.js, index-light.js là file không thuộc quyền sở hữu task này, không sửa).
+- node scripts/check-owned.js tasks/T3822R-review.md → OK.
