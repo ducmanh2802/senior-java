@@ -2038,6 +2038,7 @@ Kết quả diff cho thấy Direct memory tăng 1.3 GB (buffer ngoài heap, ví 
 ### Trả lời mẫu khi phỏng vấn
 "JVM có heap (young/old), metaspace, stack, code cache, direct memory. OOM Java heap space là heap, Metaspace là classloader leak, unable to create native thread là quá nhiều thread, RSS > Xmx là native. Tôi từng gặp pod 2 GB limit, Xmx 1.5 GB bị OOMKilled mà heap chỉ 600 MB — NMT diff chỉ ra direct buffer 1.3 GB do Netty cache response. Sửa: streaming parse thay {{Files.readAllBytes}}, set {{MaxDirectMemorySize}} 512 MB, Xmx 1 GB. RSS peak 1.6 GB, batch ổn định. Quan trọng: bật NMT, đọc diff, không chỉ nhìn heap."
 
+Khi đối mặt sự cố, tôi không tăng Xmx mù quáng trước khi đọc thông điệp lỗi: OOM heap space khác OOM Metaspace, và unable to create native thread không phải do thiếu heap. Heap dump có kích thước bằng heap lúc đó, cần ổ đĩa đủ lớn và thường dump trên pod đã rút khỏi load balancer. Metaspace nằm ngoài heap nên tăng Xmx không giúp lỗi Metaspace; nguyên nhân thường là classloader leak sau nhiều lần redeploy. Direct buffer và metaspace là native memory, nằm trong RSS nhưng ngoài heap, nên RSS luôn lớn hơn Xmx một chút là bình thường.
 > Senior tip: luôn bật {{-XX:NativeMemoryTracking=summary}} ở môi trường quan trọng; so sánh {{jcmd VM.native_memory baseline}} rồi {{summary.diff}} trước khi kết luận "leak heap" — nhiều lần RSS tăng là native (direct buffer, metaspace) chứ heap vẫn trong sạch.`,
   follow: [
     'Metaspace khác PermGen (trước Java 8) thế nào, vì sao đổi?',
@@ -2126,6 +2127,7 @@ Một e-commerce platform heap 16 GB, traffic 3k rps, p99 latency 450 ms do G1 m
 ### Trả lời mẫu khi phỏng vấn
 "Serial/Parallel là STW, G1 chia region mixed GC cân bằng latency/throughput, ZGC/Shenandoah concurrent pause < 1 ms. Tôi từng thử ZGC trên heap 16 GB: pause 2–4 ms rất đẹp nhưng CPU nhảy 55%→85%, throughput rơi 18%, p99 latency thực tế tăng vì app tranh CPU với GC threads. Quay lại G1 tune MaxGCPauseMillis 80, IHOP 35%, region 16 MB: pause 60–80 ms, CPU 58%, throughput 2.9k rps, p99 280 ms. Trade-off: ZGC tốn CPU concurrent, chỉ hợp khi có CPU headroom. Tôi đo 24h cho cả hai trước khi quyết."
 
+Trong thực tế, tôi không chọn GC chỉ theo ý kiến chung: cần đo p99 latency và tổng throughput trong ít nhất 24 giờ dưới tải thật, vì latency và throughput là bài toán đổi chỗ. ZGC pause thấp nhưng tốn nhiều CPU cho concurrent marking và relocation; nếu node đã chật CPU, chuyển ZGC có thể làm tổng latency xấu hơn mặc dù GC pause đẹp. G1 vẫn là lựa chọn an toàn cho đa số service web heap trung bình. CMS đã bị loại bỏ từ JDK 14, không nên copy flag CMS từ blog cũ; JVM từ chối khởi động nếu gặp flag CMS. Serial chỉ hợp container rất nhỏ dưới 2 core.
 > Senior tip: nhảy ZGC vì "pause thấp" chưa chắc đúng: ZGC có overhead CPU concurrent và throughput có thể giảm so với G1 cùng heap; đo p99 và tổng throughput 24h cho cả hai collector trước khi quyết — latency và throughput là bài toán đổi chỗ, chọn trên số liệu.`,
   follow: [
     'mixed GC của G1 chọn region thế nào?',
@@ -2217,6 +2219,7 @@ Team deploy Spring Boot service lên K8s pod limit 1 GB, copy Xmx 1g từ VM cũ
 ### Trả lời mẫu khi phỏng vấn
 "Trong container, RSS = heap + native (metaspace, stack, code cache, direct buffer). Xmx = limit là sai vì native đẩy tổng vượt limit, kernel OOMKill pod (exit 137) không có OOME hay heap dump. Tôi dùng MaxRAMPercentage: JVM đọc cgroup limit, lấy % làm heap, mặc định 25% quá ít, tôi bắt đầu 65%. Tôi từng gặp pod 1 GB, Xmx 1g bị OOMKilled — NMT chỉ ra native 600 MB. Sửa: MaxRAMPercentage 65%, MaxDirectMemorySize 256 MB, MaxMetaspaceSize 256 MB, giảm thread pool. RSS 930 MB < 1 GB, pod ổn định 14 ngày. Alert theo container memory, không chỉ heap."
 
+Mặc định MaxRAMPercentage là 25%, nên pod 1 GB chỉ được khoảng 256 MB heap — dễ gây GC dày và CPU cao dù pod còn thiếu RAM. Tôi thường bắt đầu từ 60–65%, sau đó tăng dần theo RSS đo được trong load test, bậc 5% mỗi lần, chứ không nhảy thẳng 75%. Cùng với đó, đặt trần MaxDirectMemorySize và MaxMetaspaceSize cho vùng native hay phình nhất, rồi theo dõi bằng Native Memory Tracking.
 > Senior tip: template tôi chia sẻ trong team: heap 65%, native 35% trong pod — chưa bị OOMKilled trong 2 năm. Tăng heap theo bước 50 → 60 → 65% sau khi đo RSS thật, không nhảy 75% ngay từ đầu.`,
   follow: [
     'OOMKilled (exit 137) khác OOM Java heap space thế nào?',
@@ -2303,6 +2306,7 @@ Một payment service triển khai dạng WAR trên Tomcat ném {{OutOfMemoryErr
 ### Trả lời mẫu khi phỏng vấn
 "OOME có nhiều loại: Java heap space, GC overhead limit exceeded, Metaspace, unable to create native thread, Direct buffer memory. Mỗi loại cạn vùng khác nên công cụ khác: heap dump + MAT cho heap, NMT cho native, đếm thread + ulimit cho native thread. Tôi từng gặp Metaspace OOME sau redeploy: MAT Dominator Tree chỉ ra 3 WebappClassLoader retained 1.2 GB, path qua ThreadLocal giữ JwtFilter static. Nguyên nhân: JDBC driver tự đăng ký vào DriverManager mà không được deregister, cộng ThreadLocal không clear khi redeploy. Sửa: contextDestroyed deregister driver + clear ThreadLocal, đặt MaxMetaspaceSize 512 MB. Redeploy 20 lần stable 280 MB. Luôn bật HeapDumpOnOutOfMemoryError từ đầu."
 
+HeapDumpPath phải trỏ đến ổ đĩa đủ lớn (kích thước bằng heap lúc OOM) và bền vững, không phải filesystem tạm của container — nếu không dump sẽ mất khi pod restart. Ngoài ra, không nên bắt OutOfMemoryError rồi chạy tiếp; ứng dụng sau OOM thường bị hỏng ngầm, nên dùng -XX:+ExitOnOutOfMemoryError để khởi động lại sạch sẽ.
 > Senior tip: bật HeapDumpOnOutOfMemoryError ngay khi boot với HeapDumpPath đủ disk; dump có thể dừng JVM vài giây, nhưng đó là dump duy nhất đáng tin vì ở đúng trạng thái OOM — dump sau restart không có giá trị điều tra như vậy.`,
   follow: [
     'OOM "Java heap space" mà dump không thấy object to — bước tiếp theo?',
@@ -2396,6 +2400,7 @@ Một hệ thống xử lý thanh toán gặp tình trạng Old Gen tăng dần 
 ### Trả lời mẫu khi phỏng vấn
 "Trong Java, leak là object không còn dùng nhưng vẫn reachable từ GC Roots, nên GC không được thu. Hay gặp nhất là cache static không có giới hạn, ThreadLocal trong thread pool không remove, listener không gỡ, và classloader leak khi redeploy. Tôi điều tra bằng cách nhìn heap sau GC theo thời gian: đi lên dạng bậc thang là leak. Sau đó lấy hai heap dump cách nhau khoảng một giờ trên pod đã rút traffic, so sánh histogram để xem class nào tăng đều, rồi dùng Dominator Tree và Path to GC Roots trong MAT để tìm field đang giữ. Trade-off là dump tốn pause và đĩa. Sửa thì thường là thay Map bằng Caffeine có maximumSize hoặc thêm remove trong finally."
 
+Một dấu hiệu leak không phải lúc nào cũng rõ ràng: heap cao trước GC là bình thường, chỉ khi đường old gen sau mỗi lần GC đi lên dạng bậc thang qua nhiều giờ mới xác định là leak chậm. Và không nên restart định kỳ để chữa leak — đó chỉ che triệu chứng, leak vẫn còn và sẽ nhanh hơn khi tải tăng.
 > Senior tip: thiết lập alarm theo xu hướng (so sánh heap sau full GC giữa hai thời điểm cách nhau 1 giờ) bắt được leak sớm hơn alert theo mốc cố định rất nhiều; Dominator Tree trong MAT là nơi tôi luôn mở đầu khi điều tra dump.`,
   follow: [
     'Path to GC Roots — exclude weak/soft references nghĩa gì, vì sao?',
@@ -2445,7 +2450,7 @@ Frame đầu của thread RUNNABLE thường chỉ ra method đang đốt CPU. N
 4. **Flame graph khi stack không đủ**:
 
 ~~~bash
-asprof -d 30 -e cpu -f flame.html <pid>   # async-profiler 3.x (bản cũ: profiler.sh)
+profiler.sh -d 30 -e cpu -f flame.html <pid>   # async-profiler 3.x (bản cũ: profiler.sh)
 # frame rộng nhất (nhiều sample nhất) = chỗ đốt CPU nhiều nhất
 # mặc định đã gồm cả native và kernel frame
 ~~~
@@ -2487,6 +2492,7 @@ Hệ thống Gateway của một sàn thương mại điện tử đột ngột 
 ### Trả lời mẫu khi phỏng vấn
 "Khi CPU 100%, tôi xác định process rồi dùng top -H để lấy thread đốt nhiều nhất, đổi TID sang hex nếu JDK 17 trở về trước, tìm nid đó trong jstack và đọc frame trên cùng; chụp vài lần để chắc. Tên thread cho tôi phân loại ngay: GC thread thì sang hướng heap và GC log, compiler thread thì là JIT, worker HTTP thì là code nghiệp vụ. Nếu stack chưa rõ, tôi chạy async-profiler 30 giây lấy flame graph, nó overhead thấp và thấy cả frame native. Trade-off: jstack rẻ nhưng chỉ là ảnh chụp, profiler chính xác hơn nhưng cần cài agent. Theo kinh nghiệm, CPU cao mà GC và JIT bình thường thì đa phần là busy-wait hoặc regex backtracking."
 
+Khi hot thread nằm ở native (ví dụ TLS handshake, nén), jstack không hiển thị frame native nên phải dùng async-profiler để nhìn thấy. async-profiler lấy mẫu có overhead thấp và không cần safepoint, nên an toàn chạy trên production; JFR phù hợp hơn cho dịch vụ nhạy latency vì ghi sự kiện chi tiết hơn nhưng tốn nhiều hơn.
 > Senior tip: tôi bắt đầu bằng async-profiler (lấy mẫu, không cần safepoint, an toàn trên prod) trước khi soi jstack tỉ mỉ; CPU 100% mà GC và JIT đều bình thường thì rất thường là busy-wait — tìm vòng while thiếu sleep/backoff trong review code.`,
   follow: [
     'CPU 100% mà hot thread nằm ở native — xác định thế nào?',
@@ -16575,6 +16581,7 @@ Một chương trình ghi log vào một tệp dùng chung từ nhiều thread. 
 
 "synchronized là từ khóa Java để chỉ một thread chạy một đoạn code tại một thời điểm, dùng khoá (monitor) gắn với mỗi object. Khi nhiều thread cùng đổi một biến mà không đồng bộ, kết quả sai do race condition: hai thread đọc giá trị cũ, cùng cộng, ghi lại và mất một phép cộng. synchronized đảm bảo chỉ một thread vào khu vực quan trọng, các thread khác chờ. Từ khóa này là reentrant: thread đang giữ khoá có thể vào lại đoạn bảo vệ bởi cùng khoá mà không tự chặn mình. Lưu ý synchronized chi phí nhỏ (chuyển bối cảnh, quản lý khoá) nên chỉ dùng cho đoạn ngắn cần truy cập dữ liệu chung; đoạn dài (I/O, DB) không nên để trong khoá. Xem câu senior concurrency-002 để so sánh synchronized với ReentrantLock, ReadWriteLock, StampedLock."
 
+Một lưu ý: synchronized chỉ bảo vệ một object mỗi lần; hai luồng khóa hai object khác nhau thì không chặn nhau và vẫn có thể xảy ra race. Đối với biến đếm đơn giản, AtomicInteger thường nhẹ hơn vì tránh chi phí khoá; và synchronized không thể bị ngắt khi chờ, nên nếu cần timeout thì dùng ReentrantLock tryLock.
 > Senior tip: synchronized là lựa chọn mặc định vì cú pháp gọn, không thể quên nhả khoá, và JVM tối ưu khi không tranh chấp. Khi cần thời gian chờ (tryLock với timeout), chờ mà bị ngắt, nhiều biến điều kiện (Condition), hoặc cho đọc áp đảo, hãy xem xét ReentrantLock, ReadWriteLock hoặc StampedLock — xem câu senior concurrency-002. Tránh để I/O hay gọi DB trong khối synchronized, đó là nguyên nhân phổ biến của hiệu năng kém và deadlock.`,
   follow: [
     'Hai thread gọi synchronized trên hai object khác nhau có chặn nhau không?',
@@ -16634,6 +16641,7 @@ Trang web tra cứu vé máy bay gọi 3 dịch vụ: kiểm tra giá (120 ms), 
 ### Trả lời mẫu khi phỏng vấn
 "CompletableFuture đại diện cho kết quả chưa có của một tác vụ bất đồng bộ, nối các bước xử lý mà không cần chờ ngất ngủ. thenApply biến đổi giá trị (map), thenCompose dùng khi bước tiếp theo tự trả về CompletableFuture (flatMap) để tránh lồng future trong future, và exceptionally cung cấp giá trị dự phòng khi tác vụ lỗi. Callback không-async chạy trên thread vừa hoàn thành bước trước; các hàm *Async không truyền executor chạy trên commonPool, pool dùng chung toàn JVM, nên tác vụ block (I/O, JDBC) phải truyền executor riêng. Tôi chỉ gọi join/get ở tier ngoài cùng, không gọi rải rác giữa chuỗi. Xem câu senior concurrency-005 (allOf, xử lý lỗi và executor)."
 
+Khi cần chờ nhiều CompletableFuture cùng hoàn thành, dùng allOf hoặc anyOf thay vì join từng cái một; allOf không trả về giá trị, nên phải lấy kết quả từ từng future gốc. Và đừng gọi join/get bên trong callback — đó là chặn thread đang chạy chuỗi, dễ gây deadlock trên commonPool.
 > Senior tip: Quy ước tôi áp dụng: callback then* chỉ được non-blocking; mọi I/O đi qua supplyAsync(fn, ioExecutor) riêng; join/get chỉ ở tier cuối (controller, batch-finish). Tránh "CF hell" và deadlock tự tạo trên commonPool. Xem câu senior concurrency-005 để đi sâu hơn.`,
   follow: [
     'thenApply và thenApplyAsync khác nhau ở điểm nào?',
@@ -16698,6 +16706,7 @@ Công cụ dòng lệnh Java đọc file lớn, ghi kết quả bằng thread po
 ### Trả lời mẫu khi phỏng vấn
 "ExecutorService giữ các thread worker sống cho đến khi tắt; không gọi shutdown thì JVM không thoát vì thread non-daemon giữ process sống. Cách tắt đúng là hai pha: shutdown() ngừng nhận task mới nhưng vẫn chạy task trong queue, sau đó awaitTermination() chờ task xong có thời gian; hết giờ thì shutdownNow() interrupt worker và trả lại task chưa chạy. shutdownNow không dừng ngay lập tức — chỉ gửi interrupt, task phải tự kiểm tra cờ và dừng. Thread chờ bị InterruptedException: tôi khôi phục cờ interrupt rồi thoát. Tổng thời gian chờ phải nhỏ hơn thời gian hệ điều hành cho phép process tắt (ví dụ 30 giây trên Kubernetes). Xem câu senior concurrency-016 (interrupt, ScheduledExecutorService, graceful shutdown trên Kubernetes)."
 
+Lưu ý quan trọng: interrupt chỉ bật cờ, không ngắt ép thread. Nếu task đang compute thuần túy thì bỏ qua cờ và chạy hết, nên shutdownNow không đảm bảo dừng ngay. Ngoài ra, bất kỳ task submit sau shutdown() bị từ chối bằng RejectedExecutionException.
 > Senior tip: Tôi luôn áp quy trình hai pha: shutdown, awaitTermination có timeout, hết giờ thì shutdownNow, tổng thời gian chờ phải nhỏ hơn terminationGracePeriodSeconds của pod (mặc định 30 giây) để tránh SIGKILL giữa chừng. Bẫy phổ biến: ScheduledExecutorService, một lần chạy ném exception thì mọi lần chạy sau bị huỷ âm thầm, exception nằm trong ScheduledFuture và không ai log — mọi job định kỳ phải có try/catch bao ngoài, log và metric. Xem câu senior concurrency-016 để đi sâu về interrupt và graceful shutdown.`,
   follow: [
     'shutdown() và shutdownNow() khác nhau ở điểm nào?',
