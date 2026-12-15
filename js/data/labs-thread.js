@@ -12131,5 +12131,406 @@ public Price get(String key) {
     'Nêu phòng ngừa: quy tắc unlock trong finally, review code, ưu tiên synchronized/ConcurrentHashMap, test soak.'
   ],
   tags: ['reentrantlock', 'concurrency', 'lock-leak', 'waiting-parking', 'finally']
+},
+{
+  id: 'lab-thread-065',
+  category: 'thread',
+  title: 'ShedLock hết hạn giữa chừng: job 20 phút chạy trùng trên 2 pod, khách bị trừ phí hai lần',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN Settlement** (Spring Boot 3.4, Java 21, PostgreSQL 15) chạy **3 pod** trên Kubernetes (tên pod trong log viết tắt là {{settlement-0}}, {{settlement-1}}, {{settlement-2}}). Mỗi pod có một job định kỳ {{@Scheduled(fixedRate = 300000)}} — cứ 5 phút gọi {{SettlementJob.processPending()}} một lần — để quét các đơn ở trạng thái {{PENDING}} từ 5 phút trước, gọi ngân hàng đối tác trừ phí {{15 000 đồng/đơn}}, ghi bản ghi quyết toán rồi đặt trạng thái thành {{SETTLED}}. Job được bọc bằng **ShedLock** để chỉ một pod chạy tại một thời điểm: {{@SchedulerLock(name = "settlement-batch", lockAtMostFor = "PT10M", lockAtLeastFor = "PT1M")}}.
+
+**Tiền sử:** Tháng 1/2026, lưu lượng thấp, job chạy khoảng **2 phút** nên cấu hình khóa 10 phút dư sức. Đến tháng 11/2026, lưu lượng tăng gấp 8 lần, job phình lên khoảng **20 phút**, nhưng không ai sửa cấu hình khóa.
+
+**Triệu chứng:** Sáng 18/11/2026, đội đối soát phát hiện **7 010 đơn bị trừ phí hai lần** (tổng khoảng 105 triệu đồng), trong khi hệ thống không báo lỗi nào: không exception, không deadlock, CPU và DB chỉ nhỉnh hơn bình thường. Thread dump lấy lúc 02:14 trên hai pod đều thấy thread {{scheduling-1}} đang {{RUNNABLE}} tại đúng dòng gọi ngân hàng — trông hoàn toàn khỏe mạnh.
+
+**Dữ liệu thu thập:** Thread dump của pod-0 và pod-1 lúc 02:14:30–31, log của cả hai pod và bảng {{shedlock}} trong PostgreSQL.`,
+  artifacts: [
+    {
+      name: 'jstack-pod0-0214.txt',
+      lang: 'text',
+      content: `2026-11-18 02:14:30
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+Hostname: settlement-0 (pod-0)
+
+"scheduling-1" #41 [18455] prio=5 os_prio=0 cpu=812340.18ms elapsed=902.44s tid=0x00007f9c1b04a000 nid=18455 runnable  [0x00007f9c19e11000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.4/SocketInputStream.java:171)
+        at java.net.SocketInputStream.read(java.base@21.0.4/SocketInputStream.java:140)
+        at java.io.BufferedInputStream.fill(java.base@21.0.4/BufferedInputStream.java:244)
+        at java.io.BufferedInputStream.read1(java.base@21.0.4/BufferedInputStream.java:286)
+        at java.io.BufferedInputStream.read(java.base@21.0.4/BufferedInputStream.java:351)
+        at sun.security.ssl.SSLSocketImpl.readApplicationData(java.base@21.0.4/SSLSocketImpl.java:1000)
+        at sun.security.ssl.SSLSocketImpl$AppInputStream.read(java.base@21.0.4/SSLSocketImpl.java:1210)
+        at java.io.InputStream.read(java.base@21.0.4/InputStream.java:218)
+        at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferImpl.java:137)
+        at org.apache.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:153)
+        at org.apache.http.impl.conn.DefaultHttpResponseParser.parseHeadLine(DefaultHttpResponseParser.java:138)
+        at org.apache.http.impl.DefaultBHttpClientConnection.receiveResponseHeader(DefaultBHttpClientConnection.java:163)
+        at org.apache.http.impl.execchain.RedirectExec.execute(RedirectExec.java:108)
+        at org.apache.http.impl.client.InternalHttpClient.doExecute(InternalHttpClient.java:184)
+        at vn.pay.settlement.bank.BankHttpClient.chargeFee(BankHttpClient.java:142)
+        at vn.pay.settlement.SettlementJob.processPending(SettlementJob.java:87)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+... (không có thread nào BLOCKED chờ khóa JVM; các thread còn lại của pod-0 đều RUNNABLE hoặc WAITING trong pool chờ việc)`
+    },
+    {
+      name: 'jstack-pod1-0214.txt',
+      lang: 'text',
+      content: `2026-11-18 02:14:31
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+Hostname: settlement-1 (pod-1)
+
+"scheduling-1" #42 [19201] prio=5 os_prio=0 cpu=271508.62ms elapsed=264.81s tid=0x00007f9c2c118000 nid=19201 runnable  [0x00007f9c2a8d7000]
+   java.lang.Thread.State: RUNNABLE
+        at java.net.SocketInputStream.socketRead0(java.base@21.0.4/Native Method)
+        at java.net.SocketInputStream.socketRead(java.base@21.0.4/SocketInputStream.java:171)
+        at java.net.SocketInputStream.read(java.base@21.0.4/SocketInputStream.java:140)
+        at java.io.BufferedInputStream.fill(java.base@21.0.4/BufferedInputStream.java:244)
+        at java.io.BufferedInputStream.read1(java.base@21.0.4/BufferedInputStream.java:286)
+        at java.io.BufferedInputStream.read(java.base@21.0.4/BufferedInputStream.java:351)
+        at sun.security.ssl.SSLSocketImpl.readApplicationData(java.base@21.0.4/SSLSocketImpl.java:1000)
+        at sun.security.ssl.SSLSocketImpl$AppInputStream.read(java.base@21.0.4/SSLSocketImpl.java:1210)
+        at java.io.InputStream.read(java.base@21.0.4/InputStream.java:218)
+        at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferImpl.java:137)
+        at org.apache.http.impl.io.SessionInputBufferImpl.fillBuffer(SessionInputBufferImpl.java:153)
+        at org.apache.http.impl.conn.DefaultHttpResponseParser.parseHeadLine(DefaultHttpResponseParser.java:138)
+        at org.apache.http.impl.DefaultBHttpClientConnection.receiveResponseHeader(DefaultBHttpClientConnection.java:163)
+        at org.apache.http.impl.execchain.RedirectExec.execute(RedirectExec.java:108)
+        at org.apache.http.impl.client.InternalHttpClient.doExecute(InternalHttpClient.java:184)
+        at vn.pay.settlement.bank.BankHttpClient.chargeFee(BankHttpClient.java:142)
+        at vn.pay.settlement.SettlementJob.processPending(SettlementJob.java:87)
+        at java.lang.Thread.run(java.base@21.0.4/Thread.java:1583)
+
+... (tương tự pod-0: không thread nào BLOCKED; hai JVM khác nhau, hai hostname khác nhau, cùng một mã nguồn đang chạy)`
+    },
+    {
+      name: 'settlement-pods-incident.log',
+      lang: 'text',
+      content: `{"@timestamp":"2026-11-18T02:00:00.041+07:00","host":"settlement-0","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"shedlock acquired name=settlement-batch lock_until=2026-11-18T02:10:00+07:00"}
+{"@timestamp":"2026-11-18T02:00:00.120+07:00","host":"settlement-0","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"batch start snapshot=14210 pending orders"}
+{"@timestamp":"2026-11-18T02:00:01.233+07:00","host":"settlement-1","level":"INFO","logger":"net.javacrumbs.shedlock.core.AbstractTaskLocker","thread":"scheduling-1","message":"lock present on db, skipping name=settlement-batch"}
+{"@timestamp":"2026-11-18T02:05:01.410+07:00","host":"settlement-1","level":"INFO","logger":"net.javacrumbs.shedlock.core.AbstractTaskLocker","thread":"scheduling-1","message":"lock present on db, skipping name=settlement-batch"}
+{"@timestamp":"2026-11-18T02:10:00.512+07:00","host":"settlement-0","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"batch progress processed=7200 of 14210"}
+{"@timestamp":"2026-11-18T02:10:07.905+07:00","host":"settlement-1","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"shedlock acquired name=settlement-batch lock_until=2026-11-18T02:20:07+07:00 (previous lock expired)"}
+{"@timestamp":"2026-11-18T02:10:08.140+07:00","host":"settlement-1","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"batch start snapshot=7010 pending orders"}
+{"@timestamp":"2026-11-18T02:19:42.318+07:00","host":"settlement-0","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"batch done processed=14210 elapsed=19m42s"}
+{"@timestamp":"2026-11-18T02:29:31.770+07:00","host":"settlement-1","level":"INFO","logger":"vn.pay.settlement.SettlementJob","thread":"scheduling-1","message":"batch done processed=7010 elapsed=19m24s"}
+
+-- shedlock table (PostgreSQL, truy vấn lúc 02:15 từ pod-1):
+ name             | lock_until                    | locked_at                  | locked_by
+------------------+-------------------------------+----------------------------+--------------
+ settlement-batch | 2026-11-18 02:20:07+07        | 2026-11-18 02:10:07+07     | settlement-1
+
+-- Kết quả đối soát sáng 18/11 (truy vấn trên settlement_record):
+ order_id co 2 ban ghi ghi phi khac nhau: 7010 don
+ tong phi bi tru trung: 7010 x 15000 = 105150000 VND
+ transaction_id mau bi trung: ST-20261118-0007312 (pod-0 luc 02:11:03, pod-1 luc 02:11:05)`
+    }
+  ],
+  questions: [
+    'Cả hai thread dump đều khỏe mạnh, không BLOCKED, không deadlock. Vì sao khách vẫn bị trừ phí hai lần? Hãy nối các mốc thời gian 02:00, 02:10:07 và 02:19:42 lại với nhau.',
+    'ShedLock là gì và hai tham số {{lockAtMostFor}} với {{lockAtLeastFor}} khác nhau thế nào? Vì sao cấu hình {{PT10M}} từng an toàn vào tháng 1 nay lại là nguyên nhân?',
+    'Ngoài lỗi đa pod, {{fixedRate = 300000}} trong khi job chạy 20 phút còn gây hệ quả gì ngay trong một pod?',
+    'Bạn sửa cả ngắn hạn (để không trừ trùng tối nay) và dài hạn (job phình tiếp vẫn an toàn) thế nào?'
+  ],
+  hints: [
+    'Nhìn artifact 3: pod-1 lấy được khóa lúc 02:10:07 với ghi chú previous lock expired — tức khóa của pod-0 đã tự hết hạn khi pod-0 mới chạy được một nửa.',
+    'Mở đầu cần hiểu: mỗi pod là một JVM riêng có đồng hồ scheduler riêng, nên cả 3 pod đều hẹn giờ chạy job; ShedLock là khóa dùng chung trong DB để chỉ một pod được chạy.',
+    'Hãy tính: job của pod-0 đã xử lý 7 200/14 210 đơn lúc 02:10:00, còn pod-1 chụp danh sách 7 010 đơn PENDING còn lại rồi cũng chạy từ đầu danh sách đó — hai pod cùng gọi ngân hàng cho cùng các đơn.'
+  ],
+  answer: `**Tóm tắt:** Đây không phải sự cố treo thread mà là sự cố **chạy trùng**. ShedLock được đặt {{lockAtMostFor = "PT10M"}} tức khóa tự hết hạn sau 10 phút dù job chưa xong; đến khi job phình lên 20 phút, khóa hết hạn giữa chừng, pod-1 tưởng pod-0 đã chết nên lấy khóa và chạy cùng một lô, trừ phí trùng 7 010 đơn. Thread dump khỏe mạnh vì cả hai pod đều đang làm việc thật, chỉ là làm **hai lần cùng một việc**.
+
+### Hiểu từ gốc: ba khái niệm cần nắm trước
+
+**1. {{@Scheduled}} là một đồng hồ báo thức nằm trong từng JVM.** Spring Boot tự tạo một bộ lập lịch chạy nền; mặc định nó chỉ có **một thread** tên là {{scheduling-1}}. Mỗi pod trên Kubernetes là một JVM độc lập, có đồng hồ của riêng mình. Vì vậy 3 pod đều hẹn cùng một job: lúc 02:00 cả ba đồng hồ cùng reo.
+
+**2. {{fixedRate}} tính giờ từ lúc lần chạy trước *bắt đầu*.** Đặt {{fixedRate = 300000}} nghĩa là cứ 5 phút tính từ mốc bắt đầu lần trước. Nếu job chạy 20 phút thì các mốc 5, 10, 15 phút đều đã qua: scheduler không chạy song song hai bản cùng một job trên một thread, mà lần chạy tiếp theo bắt đầu **ngay khi lần trước kết thúc** (bắt kịp lịch) — tức job chạy liên tục không nghỉ và các mốc giờ bị trễ dần. Khác với {{fixedDelay}} là "xong rồi mới đếm ngược tiếp 5 phút".
+
+**3. ShedLock là khóa tủ đồ dùng chung, chìa nằm trong DB.** Vì 3 pod không nhìn thấy nhau, ShedLock dùng một bảng PostgreSQL tên là {{shedlock}} gồm một dòng duy nhất cho mỗi tên job: {{name}}, {{lock_until}} (khóa có hiệu lực đến lúc nào), {{locked_at}}, {{locked_by}} (pod nào đang giữ). Pod nào muốn chạy thì thử ghi dòng này; ghi được là thắng, ghi không được là thua và bỏ qua lượt đó. Có hai núm quan trọng:
+
+| Tham số | Ý nghĩa đời thường |
+|---|---|
+| {{lockAtMostFor}} | Chiếc khóa tự mở ra sau tối đa bấy nhiêu phút, **kể cả khi người giữ vẫn đang làm** — cơ chế an toàn phòng khi pod bị chết giữa chừng thì pod khác còn giành chạy bù được |
+| {{lockAtLeastFor}} | Khóa giữ tối thiểu bấy lâu, tránh việc job vừa xong đã có pod khác chạy lại ngay trong cùng một cửa sổ |
+
+Điểm mấu chốt mà nhiều người nhầm: {{lockAtMostFor}} **không phải** là "cho phép job chạy tối đa bấy nhiêu phút". Nó là thời hạn của khóa. Nếu job chạy lâu hơn thời hạn đó, pod khác sẽ cướp khóa và chạy **song song** với pod đang chạy dở.
+
+### Nguyên nhân gốc
+
+Chuỗi nhân quả gồm ba mắt xích:
+
+1. **Job phình vượt cả chu kỳ lẫn thời hạn khóa.** Tháng 1 job chạy 2 phút: chu kỳ 5 phút và khóa 10 phút đều dư. Tháng 11 job chạy khoảng 20 phút (19m42s và 19m24s trong log): vượt chu kỳ 5 phút và vượt khóa 10 phút.
+2. **Khóa hết hạn giữa chừng.** Pod-0 lấy khóa lúc 02:00:00 với {{lock_until = 02:10:00}}. Lúc 02:10:00 pod-0 mới xử lý được 7 200/14 210 đơn. Pod-1 thử lấy khóa ở các lượt 02:00 và 02:05 đều thất bại (đúng thiết kế), nhưng ở lượt 02:10:07 thì dòng trong DB đã hết hạn nên pod-1 chiếm được khóa — ShedLock hiểu nhầm rằng pod-0 đã chết.
+3. **Code không tự phòng vệ khi chạy trùng.** Pod-1 chụp danh sách 7 010 đơn {{PENDING}} còn lại rồi lặp từ đầu danh sách: với mỗi đơn, **gọi ngân hàng trừ phí trước**, ghi bản ghi, rồi mới đặt {{SETTLED}}. Vì danh sách đã chụp sẵn trong bộ nhớ và vòng lặp không kiểm tra lại trạng thái đơn, pod-1 trừ phí các đơn mà pod-0 cũng đang (hoặc sắp) trừ phí. Ngân hàng không chặn trùng (mỗi lần gọi là một lệnh trừ phí hợp lệ), nên 7 010 đơn bị trừ hai lần.
+
+~~~text
+02:00:00  pod-0 lấy khóa (hết hạn 02:10:00), chạy, chụp 14 210 đơn
+02:00/02:05  pod-1 thử khóa -> còn hạn -> bỏ qua (đúng)
+02:10:00  pod-0 mới xong 7 200/14 210 đơn, khóa hết hạn
+02:10:07  pod-1 lấy khóa, chụp 7 010 đơn còn lại, chạy song song
+02:19:42  pod-0 xong 14 210 đơn; pod-1 vẫn đang trừ phí trùng các đơn đó
+02:29:31  pod-1 xong 7 010 đơn -> 7 010 đơn bị trừ phí 2 lần
+~~~
+
+Hệ quả thứ hai của {{fixedRate}}: ngay trong pod-0, lần chạy kế tiếp lẽ ra ở mốc 02:05 bị dồn đến 02:19:42 mới bắt đầu (thread scheduler duy nhất đang bận). Đây là chuyện trễ lịch, thứ yếu so với chuyện trùng lặp đa pod ở trên — và là lý do {{fixedRate}} phù hợp cho job ngắn, còn job dài thường nên dùng {{fixedDelay}} hoặc lịch cron theo cửa sổ thời gian đóng băng.
+
+### Dẫn chứng
+
+- Thread dump pod-0 lúc 02:14:30 và pod-1 lúc 02:14:31: {{scheduling-1}} đều {{RUNNABLE}} tại {{BankHttpClient.chargeFee(BankHttpClient.java:142)}} ← {{SettlementJob.processPending(SettlementJob.java:87)}}. Hai JVM, hai hostname khác nhau cùng chạy một job — bằng chứng trực tiếp của chạy trùng, không phải deadlock (không thread nào chờ khóa JVM).
+- Log pod-1 lúc 02:10:07: {{shedlock acquired ... (previous lock expired)}} và bảng {{shedlock}} cho thấy {{locked_by = settlement-1}}, {{lock_until = 02:20:07}} — khóa có hiệu lực 10 phút tính từ 02:10:07, trong khi pod-0 lúc đó vẫn đang chạy đến 02:19:42.
+- Số học khớp nhau: 14 210 đơn trừ 7 200 đơn đã xong lúc 02:10:00 bằng **7 010** — đúng bằng số đơn trong ảnh chụp của pod-1 và đúng bằng số đơn bị trừ trùng khi đối soát. Đơn mẫu {{ST-20261118-0007312}} bị trừ ở pod-0 lúc 02:11:03 và pod-1 lúc 02:11:05.
+- Dấu vết cấu hình: khóa 10 phút chỉ vừa với job 2 phút của tháng 1; log lượt chạy tháng 11 dài 19–20 phút đã vượt nó từ lâu mà không ai để ý vì không có cảnh báo nào.
+
+### Cách sửa
+
+**Ngăn trừ trùng tối nay (ngắn hạn):**
+
+~~~java
+// 1) lockAtMostFor phải LỚN HƠN thời gian chạy dài nhất đã đo được,
+//    cộng biên độ dự phòng (job 20 phút -> đặt 30-45 phút)
+@Scheduled(fixedRate = 300000)
+@SchedulerLock(name = "settlement-batch",
+               lockAtMostFor = "PT30M",   // trước đây: PT10M (nguyên nhân)
+               lockAtLeastFor = "PT2M")
+public void processPending() { /* ... */ }
+~~~
+
+~~~properties
+# Bật metric của ShedLock (nếu dùng bản hỗ trợ Micrometer) để thấy
+# số lần bị skip và thời gian giữ khóa; tối thiểu hãy log duration mỗi lần chạy
+~~~
+
+**Sửa bền vững (dài hạn) — đừng chỉ dựa vào khóa:**
+
+1. **Đặt {{lockAtMostFor}} theo số đo, có cảnh báo.** Đo thời gian chạy p99 của job; đặt khóa bằng khoảng 1,5 lần p99 đó. Thêm cảnh báo khi thời gian chạy vượt 80% thời hạn khóa — đó là dấu hiệu khóa sắp hết hạn giữa chừng. Nhược điểm cần biết: nếu pod chết giữa chừng, khóa bị giữ đến hết {{lockAtMostFor}} nên job bù sẽ trễ theo; đặt càng dài thì thời gian chết chờ càng lâu. Đây là đánh đổi cố hữu của ShedLock, không có cách đặt vừa dài vừa ngắn cùng lúc.
+2. **Nhận việc theo nguyên tử (claim-first) trong DB.** Trước khi gọi ngân hàng, hãy giành quyền xử lý đơn bằng một lệnh UPDATE có điều kiện; chỉ pod thắng mới được trừ phí. Như vậy dù khóa ShedLock có hết hạn và hai pod cùng chạy, mỗi đơn vẫn chỉ được trừ một lần:
+
+~~~java
+// Claim trước: UPDATE ... WHERE status='PENDING' là nguyên tử theo dòng.
+// Chỉ đúng 1 pod cập nhật được 1 dòng; các pod còn lại nhận kết quả 0 và bỏ qua.
+int claimed = jdbcTemplate.update(
+    "UPDATE settlement_order SET status='PROCESSING', claimed_by=?, claimed_at=now() "
+  + "WHERE id=? AND status='PENDING'", hostName, orderId);
+if (claimed == 0) {
+    continue; // pod khác đã claim đơn này -> tuyệt đối không gọi ngân hàng
+}
+bankClient.chargeFee(order);          // chỉ người thắng mới trừ phí
+jdbcTemplate.update(
+    "UPDATE settlement_order SET status='SETTLED' WHERE id=?", orderId);
+~~~
+
+Lưu ý của cách claim: nếu pod thắng chết sau bước claim mà trước bước trừ phí, đơn sẽ nằm ở {{PROCESSING}} mãi. Cần một cơ chế thu hồi: đơn ở {{PROCESSING}} quá 10 phút ({{claimed_at < now() - interval '10 minutes'}}) thì được phép claim lại. Đây là chi phí phải trả, nhưng đổi lại tính đúng đắn không còn phụ thuộc vào độ dài của khóa.
+3. **Đóng băng cửa sổ xử lý.** Với job chạy 20 phút mà chu kỳ chỉ 5 phút, hãy đổi sang lịch theo cửa sổ: mỗi lần chạy chỉ xử lý các đơn thuộc khoảng [mốc-5phút, mốc) đã đóng, không quét lại các đơn mới phát sinh. Khi đó dù một lần chạy bị lặp, nó lặp đúng cửa sổ cũ và bước claim ở trên chặn trùng.
+4. **Thu hồi thiệt hại và đối soát:** hoàn lại 7 010 khoản phí trùng (105 150 000 đồng) cho ngân hàng đối tác xử lý, và thêm truy vấn đối soát định kỳ đếm {{order_id}} có hai bản ghi phí để phát hiện sớm nếu tái diễn.
+
+### Phòng ngừa
+
+- Quy tắc đặt khóa: {{lockAtMostFor}} phải có con số đo lường đi kèm (ví dụ ghi trong tài liệu vận hành: "job p99 22 phút, khóa 30 phút, xem lại khi lưu lượng tăng gấp đôi").
+- Cảnh báo vận hành: thời gian chạy của job so với thời hạn khóa; số lần log "previous lock expired" khi pod gốc vẫn còn chạy.
+- Khi thêm pod hoặc tăng lưu lượng, rà soát lại mọi job có {{@SchedulerLock}}: thời gian chạy tăng theo tải, cấu hình khóa thì không tự tăng theo.
+- Test đa instance: chạy 2 JVM cùng lúc với job giả lập 12 phút và khóa 10 phút, xác minh không có đơn nào bị xử lý hai lần; test này sẽ đỏ ngay với cấu hình cũ.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Sự cố này không phải deadlock. Cả hai thread dump đều RUNNABLE tại dòng gọi ngân hàng, chỉ khác hostname — tức hai pod đang cùng chạy một job. ShedLock đặt lockAtMostFor mười phút trong khi job đã phình lên hai mươi phút, nên khóa tự hết hạn giữa chừng và pod thứ hai cướp được khóa, chụp cùng danh sách đơn còn lại rồi trừ phí trùng. Tôi xử lý theo hai lớp: trước mắt nới lockAtMostFor lên trên thời gian chạy đã đo và thêm cảnh báo khi job vượt tám mươi phần trăm thời hạn khóa; lâu dài chuyển sang claim từng đơn bằng UPDATE nguyên tử trạng thái PENDING trước khi gọi ngân hàng, để dù khóa có hết hạn, mỗi đơn cũng chỉ được trừ một lần, kèm cơ chế thu hồi đơn PROCESSING bị treo khi pod chết."
+
+> Senior tip: ShedLock chỉ bảo vệ ở mức "một pod được chạy", nó không bảo vệ dữ liệu ở mức "mỗi đơn chỉ được xử lý một lần". Khi hành động nghiệp vụ có tiền thật (trừ phí, ghi nợ), lớp bảo vệ cuối cùng phải nằm ở chính dòng dữ liệu — UPDATE có điều kiện trạng thái hoặc ràng buộc duy nhất — chứ không nằm ở một chiếc khóa có thời hạn. Và một thói quen rẻ tiền nhưng cứu nhiều lần: mỗi khi lưu lượng tăng gấp đôi, mở danh sách mọi {{lockAtMostFor}} ra xem lại, vì job sẽ dài ra mà khóa thì đứng yên.`,
+  rubric: [
+    'Chẩn đoán đúng là chạy trùng đa pod chứ không phải deadlock: trích hai thread dump RUNNABLE tại SettlementJob.processPending:87 trên hai hostname khác nhau và log shedlock acquired (previous lock expired) lúc 02:10:07.',
+    'Giải thích đúng ShedLock và phân biệt lockAtMostFor (thời hạn khóa tự hết hạn kể cả khi job chưa xong) với lockAtLeastFor; chỉ ra khóa PT10M vừa với job 2 phút tháng 1 nhưng job 20 phút tháng 11 vượt qua.',
+    'Nối được chuỗi số liệu: 14 210 đơn trừ 7 200 đơn xong lúc 02:10:00 bằng 7 010 đơn bị trừ trùng (105 150 000 đồng), và nêu hệ quả fixedRate trễ lịch trong một pod do scheduler 1 thread.',
+    'Đề xuất sửa hai lớp: nới lockAtMostFor theo thời gian chạy đã đo kèm cảnh báo, và claim nguyên tử từng đơn (UPDATE WHERE status=PENDING trước khi gọi ngân hàng) kèm thu hồi PROCESSING treo; nêu phòng ngừa bằng rà soát khi tăng tải và test đa instance.'
+  ],
+  tags: ['shedlock', 'scheduled', 'fixedRate', 'kubernetes', 'multi-instance', 'duplicate-processing']
+},
+{
+  id: 'lab-thread-066',
+  category: 'thread',
+  title: 'Log ghi đồng bộ: cứ 3 phút rưỡi request lại khựng 25 giây vì rollover nén gzip giữ khóa appender',
+  level: 'senior',
+  scenario: `**Bối cảnh:** **PayVN API** (Spring Boot 3.4, Java 21, Logback 1.5) chạy 4 pod trên Kubernetes, mỗi pod khoảng **850 req/s**. Log ghi ra file **đồng bộ** (không qua AsyncAppender) bằng {{RollingFileAppender}}: file đang ghi là {{/var/log/app/payvn.log}}, đầy **200 MB** thì cuốn sang file mới và **nén file cũ thành .gz ngay trong JVM**. Root level INFO, trung bình mỗi request sinh khoảng 7 dòng log.
+
+**Triệu chứng:** Từ 10:00 ngày 05/12/2026, cứ khoảng **3 phút rưỡi**, p99 của toàn bộ API vọt từ khoảng **50 ms lên 2,4–3,1 giây** trong khoảng 25 giây rồi tự trở về bình thường; throughput tụt từ 850 xuống khoảng 310 req/s trong các cửa sổ đó, ingress ghi nhận một số 502. CPU pod chỉ cao khoảng 35% (tính trên 4 nhân), heap bình thường, DB và các downstream không có dấu hiệu bất thường. Team trực nghi ngờ một job nền chạy theo chu kỳ nhưng chưa tìm ra.
+
+**Dữ liệu thu thập:** Thread dump {{jcmd}} lấy đúng lúc p99 vọt (10:07), cấu hình {{logback-spring.xml}}, danh sách file log kèm thời gian sửa, và bảng p99 theo phút.`,
+  artifacts: [
+    {
+      name: 'jstack-rollover-1007.txt',
+      lang: 'text',
+      content: `2026-12-05 10:07:12
+Full thread dump OpenJDK 64-Bit Server VM (21.0.4+7-LTS-151 mixed mode, sharing):
+
+"http-nio-8080-exec-23" #85 [22140] prio=5 os_prio=0 cpu=24180.55ms elapsed=1905.30s tid=0x00007fb3c41b2000 nid=22140 runnable  [0x00007fb3c33f6000]
+   java.lang.Thread.State: RUNNABLE
+        at java.util.zip.Deflater.def(java.base@21.0.4/Native Method)
+        at java.util.zip.DeflaterOutputStream.write(java.base@21.0.4/DeflaterOutputStream.java:166)
+        at java.util.zip.GZIPOutputStream.write(java.base@21.0.4/GZIPOutputStream.java:108)
+        at ch.qos.logback.core.rolling.helper.GzipCompressor... (nén file cũ)
+        at ch.qos.logback.core.rolling.RollingFileAppender.rollOver(RollingFileAppender.java:194)
+        at ch.qos.logback.core.rolling.RollingFileAppender.subAppend(RollingFileAppender.java:237)
+        - locked <0x00000007a41c3d08> (a ch.qos.logback.core.rolling.RollingFileAppender)
+        at ch.qos.logback.core.OutputStreamAppender.subAppend(OutputStreamAppender.java:228)
+        at ch.qos.logback.core.OutputStreamAppender.append(OutputStreamAppender.java:102)
+        at ch.qos.logback.core.UnsynchronizedAppenderBase.doAppend(UnsynchronizedAppenderBase.java:84)
+        at ch.qos.logback.core.spi.AppenderAttachableImpl.appendLoopOnAppenders(AppenderAttachableImpl.java:51)
+        at ch.qos.logback.classic.Logger.callAppenders(Logger.java:259)
+        at ch.qos.logback.classic.Logger.info(Logger.java:889)
+        at vn.pay.api.PaymentController.createOrder(PaymentController.java:74)
+
+"http-nio-8080-exec-41" #103 [22198] prio=5 os_prio=0 cpu=910.22ms elapsed=1902.11s tid=0x00007fb3c41e8000 nid=22198 waiting for monitor entry  [0x00007fb3c2f9d000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at ch.qos.logback.core.rolling.RollingFileAppender.subAppend(RollingFileAppender.java:237)
+        - waiting to lock <0x00000007a41c3d08> (a ch.qos.logback.core.rolling.RollingFileAppender)
+        at ch.qos.logback.core.OutputStreamAppender.subAppend(OutputStreamAppender.java:228)
+        at ch.qos.logback.core.OutputStreamAppender.append(OutputStreamAppender.java:102)
+        at ch.qos.logback.core.UnsynchronizedAppenderBase.doAppend(UnsynchronizedAppenderBase.java:84)
+        at vn.pay.api.PaymentController.createOrder(PaymentController.java:74)
+
+"http-nio-8080-exec-77" #139 [22244] prio=5 os_prio=0 cpu=885.47ms elapsed=1901.88s tid=0x00007fb3c41f9000 nid=22244 waiting for monitor entry  [0x00007fb3c2f7b000]
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at ch.qos.logback.core.rolling.RollingFileAppender.subAppend(RollingFileAppender.java:237)
+        - waiting to lock <0x00000007a41c3d08> (a ch.qos.logback.core.rolling.RollingFileAppender)
+        at ch.qos.logback.core.OutputStreamAppender.subAppend(OutputStreamAppender.java:228)
+        at ch.qos.logback.core.OutputStreamAppender.append(OutputStreamAppender.java:102)
+        at ch.qos.logback.core.UnsynchronizedAppenderBase.doAppend(UnsynchronizedAppenderBase.java:84)
+        at vn.pay.api.PaymentController.getOrder(PaymentController.java:118)
+
+... (đếm trên toàn bộ dump: 186/200 thread http-nio BLOCKED chờ cùng monitor <0x00000007a41c3d08>; thread giữ khóa duy nhất là exec-23)
+... (lấy thêm dump lúc 10:07:17 và 10:07:22: exec-23 vẫn RUNNABLE tại Deflater.def, các thread BLOCKED không đổi)`
+    },
+    {
+      name: 'logback-config-metrics.txt',
+      lang: 'text',
+      content: `<!-- logback-spring.xml (trích) -->
+<appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+  <file>/var/log/app/payvn.log</file>
+  <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+    <fileNamePattern>/var/log/app/payvn.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+    <maxFileSize>200MB</maxFileSize>
+    <maxHistory>7</maxHistory>
+    <totalSizeCap>3GB</totalSizeCap>
+  </rollingPolicy>
+  <encoder><pattern>%date %level [%thread] %logger - %msg%n</pattern></encoder>
+  <!-- immediateFlush không khai báo => mặc định true; KHÔNG có AsyncAppender -->
+</appender>
+<root level="INFO"><appender-ref ref="FILE"/></root>
+
+$ ls -lt /var/log/app | head -8
+-rw-r--r-- 1 app app 200M Dec  5 10:10 payvn.log
+-rw-r--r-- 1 app app  18M Dec  5 10:10 payvn.2026-12-05.3.log.gz
+-rw-r--r-- 1 app app  18M Dec  5 10:06 payvn.2026-12-05.2.log.gz
+-rw-r--r-- 1 app app  18M Dec  5 10:03 payvn.2026-12-05.1.log.gz
+-rw-r--r-- 1 app app  18M Dec  5 09:59 payvn.2026-12-05.0.log.gz
+
+# Luu luong log do tai pod (metrics): ~850 req/s x 7 dong/request x ~170 byte/dong
+#   ≈ 1,0 MB/s  ->  day 200 MB sau ~200 giay (3 phut 20 giay)
+# Thoi gian nen 200 MB thanh .gz do truck tiep (dung dong nguon goc o nhung luc khac):
+#   24,6 s / 26,1 s / 25,3 s o 3 lan cuon gan nhat
+
+# p99 theo phut (chi so cua pod nay):
+#   10:00  52 ms    10:04  48 ms    10:08  55 ms    10:12  51 ms
+#   10:01  49 ms    10:05  54 ms    10:09  47 ms    10:13  50 ms
+#   10:02  51 ms    10:06  49 ms    10:10 2900 ms  10:14  53 ms
+#   10:03 2400 ms   10:07 3100 ms  10:11  52 ms`
+    },
+    {
+      name: 'latency-watchdog.log',
+      lang: 'text',
+      content: `2026-12-05 10:03:12.410 [scheduling-1] WARN  vn.pay.api.ops.LatencyReporter - p99=2400ms throughput=318rps baseline=850rps
+2026-12-05 10:03:38.120 [scheduling-1] INFO  vn.pay.api.ops.LatencyReporter - p99=55ms throughput=846rps (da hoi phuc)
+2026-12-05 10:06:38.905 [scheduling-1] WARN  vn.pay.api.ops.LatencyReporter - p99=2600ms throughput=335rps baseline=850rps
+2026-12-05 10:07:05.530 [scheduling-1] INFO  vn.pay.api.ops.LatencyReporter - p99=51ms throughput=851rps (da hoi phuc)
+2026-12-05 10:10:02.317 [scheduling-1] WARN  vn.pay.api.ops.LatencyReporter - p99=2900ms throughput=302rps baseline=850rps
+2026-12-05 10:10:28.940 [scheduling-1] INFO  vn.pay.api.ops.LatencyReporter - p99=53ms throughput=849rps (da hoi phuc)`
+    }
+  ],
+  questions: [
+    'Vì sao p99 chỉ vọt thành chu kỳ khoảng 3 phút rưỡi rồi tự tốt trở lại, trong khi CPU, heap và DB đều bình thường? Khoảng thời gian giữa các lần vọt có liên quan gì tới con số trong cấu hình log?',
+    'Thread {{http-nio-8080-exec-23}} đang làm gì, vì sao một request thường lại giữ khóa khiến 186 thread còn lại {{BLOCKED}}? Khóa ở đây là khóa nào?',
+    'Sửa thế nào trong đêm nay và lâu dài? Đặc biệt: nếu chỉ bọc AsyncAppender quanh appender hiện tại thì có đủ không?'
+  ],
+  hints: [
+    'Tính thời gian làm đầy file: log sinh khoảng 1,0 MB/s, file đầy 200 MB sau khoảng 200 giây — trùng với chu kỳ vọt p99 trong artifact 2 và 3.',
+    'Đừng nhìn các thread đang chờ; hãy nhìn thread đang giữ khóa {{- locked <0x00000007a41c3d08>}}: nó RUNNABLE tại {{Deflater.def}}, tức đang nén dữ liệu chứ không phải đang xử lý nghiệp vụ.',
+    'Cân nhắc chuyện bọc AsyncAppender: trong 25 giây cuốn file, app vẫn sinh khoảng 5 950 log event mỗi giây — hàng đợi phải chứa bao nhiêu event mới không tràn trong lúc worker bị giữ ở bước nén?'
+  ],
+  answer: `**Tóm tắt:** Thủ phạm là **rollover kèm nén gzip chạy đồng bộ trên thread request**. File log đầy 200 MB sau khoảng 200 giây; thread request xui xẻo chạm ngưỡng phải nén file cũ (khoảng 25 giây) trong khi vẫn giữ khóa của {{RollingFileAppender}}, khiến gần như mọi thread Tomcat xếp hàng chờ ghi log. Sửa gốc là đưa việc nén ra ngoài đường đi của request thread — không nén trong JVM, hoặc để AsyncAppender hứng với đánh đổi rõ ràng.
+
+### Hiểu từ gốc: appender và rollover là gì
+
+**Appender** là bộ phận ghi log cuối cùng, kiểu như "người thư ký duy nhất" của cả ứng dụng: mọi thread nghiệp vụ đều phải đưa dòng log cho cùng một thư ký này để sắp chữ vào file. Để hai dòng log không bao giờ ghi chồng lên nhau giữa chừng, Logback cho thư ký làm việc trong một **khóa (monitor)**: mỗi lần ghi phải lấy khóa, ghi xong mới nhả. Bình thường việc này chỉ tốn vài chục micro giây nên không ai cảm thấy.
+
+**Rollover** là lúc file đang ghi đầy đến giới hạn {{maxFileSize = 200MB}}: thư ký đóng cuộn cũ lại, đổi sang cuộn mới và — trong cấu hình này vì mẫu tên kết thúc bằng {{.gz}} — **nén cuộn cũ thành file .gz** để tiết kiệm đĩa (200 MB chữ nén còn khoảng 18 MB). Tai hại nằm ở chỗ: việc cuốn + nén này được thực hiện bởi **thread vừa gọi log và chạm ngưỡng** — có thể là một thread request đang phục vụ khách — và trong toàn bộ thời gian nén, thread đó **vẫn giữ khóa** của appender. Thư ký bị khóa vào việc nén, các thread khác muốn ghi log đều phải đứng xếp hàng sau khóa, trong khi request của khách chưa trả lời được cho tới khi ghi log xong.
+
+### Nguyên nhân gốc
+
+~~~text
+Log sinh ~1,0 MB/s (850 req/s x 7 dong x ~170 byte)
+File 200 MB day sau ~200 s -> cuon file + nen .gz mat ~25 s
+Trong 25 s do: 1 thread giu khoa nen file, ~186 thread BLOCKED cho khoa
+-> p99 vot 2,4-3,1 s, throughput tut xuong ~310 req/s, roi tu hoi phuc
+~~~
+
+Vì sao CPU tổng chỉ khoảng 35%? Nén gzip là đơn luồng trên **một** nhân; pod có 4 nhân nên 1 nhân chạy 100% nén cộng phần còn lại nhàn rỗi cho ra khoảng 35%. Vì sao tự khỏi? Nén xong thì khóa được nhả, hàng đợi thread BLOCKED xả hết trong vài giây. Vì sao đúng chu kỳ 3 phút rưỡi? Đó chính là thời gian làm đầy 200 MB ở tốc độ log ~1,0 MB/s — lịch trình sự cố do **tốc độ sinh log** quyết định, không phải do một job nền nào.
+
+Đây là biến thể khác của bệnh "log đồng bộ chặn request": ở các sự cố thường gặp, khóa appender bị giữ trong lúc ghi đĩa xuống từng dòng, nên hệ thống chậm **liên tục**. Ở đây khóa chỉ bị giữ có chu kỳ, trong sự kiện rollover — vì vậy biểu đồ p99 răng cưa theo chu kỳ là manh mối chẩn đoán quan trọng nhất.
+
+### Dẫn chứng
+
+- Thread dump lúc 10:07:12: {{http-nio-8080-exec-23}} {{RUNNABLE}} tại {{Deflater.def}} ← {{GZIPOutputStream.write}} ← {{RollingFileAppender.rollOver(RollingFileAppender.java:194)}} và dòng {{- locked <0x00000007a41c3d08>}} cho thấy nó đang giữ monitor của appender. Ba dump liên tiếp trong 10 giây đều thấy nó ở {{Deflater.def}}.
+- 186/200 thread http-nio {{BLOCKED (on object monitor)}} cùng chờ một khóa {{<0x00000007a41c3d08>}} tại {{RollingFileAppender.subAppend}} ← {{OutputStreamAppender.append}} ← {{Logger.info}} — tức họ đều kẹt ở bước ghi log, không phải ở DB hay downstream.
+- Cấu hình: {{SizeAndTimeBasedRollingPolicy}}, {{maxFileSize=200MB}}, mẫu tên kết thúc {{.log.gz}} (nén đồng bộ), {{immediateFlush}} mặc định true, **không có AsyncAppender**.
+- Số học khớp nhau: các bản .gz 18 MB xuất hiện lúc 09:59, 10:03, 10:06, 10:10 — cách nhau khoảng 3 phút rưỡi; phép tính 200 MB / 1,0 MB/s ≈ 200 giây cho cùng một chu kỳ; ba lần nén đo được 24,6 s / 26,1 s / 25,3 s khớp độ rộng các cửa sổ p99 vọt trong log watchdog (10:03:12–10:03:38, 10:06:38–10:07:05, 10:10:02–10:10:28).
+
+### Cách sửa
+
+**Đêm nay (ngăn các đợt khựng lặp lại):**
+
+1. **Bỏ nén trong JVM:** đổi mẫu tên từ {{.log.gz}} thành {{.log}} thuần. Rollover khi đó chỉ là đổi tên file (công việc gần như tức thì tính bằng mili giây), việc nén để ngoài JVM làm sau bằng cron/systemd-tmpfiles/logrotate hoặc shipper log. Đây là thay đổi một dòng cấu hình và loại bỏ đúng nguyên nhân.
+2. **Giảm tạm thời khối lượng log** trên các đường nóng nếu cần thêm dư địa (ví dụ chuyển bớt log INFO chi tiết xuống DEBUG có điều kiện), nhưng nhớ đây chỉ là giảm đau: chu kỳ sẽ dài ra chứ gốc bệnh vẫn còn.
+
+**Lâu dài:**
+
+~~~xml
+<!-- Lua chon ben vung: ghi ra stdout, de nen/xoay nam ngoai JVM -->
+<appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+  <encoder><pattern>%date %level [%thread] %logger - %msg%n</pattern></encoder>
+</appender>
+<root level="INFO"><appender-ref ref="STDOUT"/></root>
+~~~
+
+1. **Ghi log ra stdout, để nền tảng nén và xoay ngoài JVM.** Đây là cách làm chuẩn trên Kubernetes: ứng dụng chỉ viết ra stdout, Fluent Bit/CloudWatch agent thu thập, nén và vận chuyển đi. App không còn tốn CPU nén, không còn rollover trong đường request, và pod chết cũng không mất đĩa log của node.
+2. **Nếu vẫn phải ghi file trong JVM:** chuyển rollover sang {{TimeBasedRollingPolicy}} theo ngày để việc cuốn + nén rơi vào giờ thấp điểm, đặt {{maxHistory}} kèm {{totalSizeCap}} đủ chặt, và cân nhắc không nén mà để shipper nén.
+3. **Bọc AsyncAppender — và hiểu rõ giới hạn của nó ở sự cố này.** AsyncAppender giúp thread request chỉ việc bỏ event vào hàng đợi rồi đi tiếp, việc cuốn + nén do worker duy nhất gánh. Nhưng hãy tính hàng đợi: trong 25 giây nén, app sinh khoảng 850 × 7 ≈ 5 950 event/giây, tức khoảng 150 000 event. Hàng đợi mặc định 256 chỗ sẽ tràn ngay; với cấu hình mặc định ({{neverBlock=false}}) thread request lại bị chặn như cũ, chỉ là chặn ở hàng đợi thay vì ở khóa file. Muốn async gánh được rollover phải hoặc đặt hàng đợi rất lớn (tốn RAM, vẫn không chịu được file lớn hơn), hoặc chấp nhận mất log trong cửa sổ nén bằng {{neverBlock=true}} kèm giám sát số event bị bỏ. Vì thế async là lớp giảm đau tốt, còn **bỏ nén đồng bộ trong JVM mới là sửa tận gốc**.
+4. **Bật {{immediateFlush=false}}** cho appender file nếu còn dùng file: giảm số lần ép ghi xuống đĩa ở nhịp thường. Lưu ý cách này không chữa rollover — nén vẫn giữ khóa như cũ — nên đừng nhầm là thuốc đặc trị.
+
+| Cách | Còn khựng khi rollover? | Đánh đổi |
+|---|---|---|
+| Bỏ .gz, nén ngoài JVM | Không (chỉ đổi tên file) | Đĩa tốn hơn tới khi job nén ngoài chạy |
+| Tăng maxFileSize lên 1 GB | Có, nhưng thưa gấp 5 lần và lâu hơn mỗi lần | Chỉ giảm tần suất, không chữa gốc |
+| AsyncAppender + neverBlock=true | Không chặn request | Mất log trong cửa sổ rollover nếu hàng đợi đầy |
+| Stdout + Fluent Bit nén ngoài | Không | Phụ thuộc hạ tầng nền tảng, đổi cách xem log |
+
+### Phòng ngừa
+
+- Quy tắc review cấu hình log: **cấm nén đồng bộ trong JVM trên đường request**; mọi thao tác nặng định kỳ của appender (cuốn, nén, xóa lịch sử) phải nằm ngoài request thread hoặc ngoài JVM.
+- Đo và cảnh báo **khối lượng log MB/s** cùng **thời gian còn lại tới lần rollover tiếp theo** (dung lượng file hiện tại chia tốc độ sinh); p99 răng cưa theo chu kỳ đều đặn là dấu hiệu kinh điển của rollover.
+- Bổ sung thời lượng rollover vào quan sát vận hành (log lại khi cuốn xong kèm thời gian nén); khi thời gian nén vượt vài giây là đã cần xử lý trước khi thành sự cố.
+- Khi kiểm thử tải, chạy đủ lâu để chạm ít nhất một lần rollover ở mức tải đỉnh — nhiều hệ thống chỉ lộ bệnh này ở production vì môi trường test không bao giờ ghi đủ 200 MB.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi nhìn biểu đồ p99 răng cưa đều đặn vài phút một lần, CPU thấp, nên không nghĩ tới downstream. Dump đúng lúc vọt cho thấy một thread request RUNNABLE tại Deflater.def trong RollingFileAppender.rollOver và giữ monitor của appender, còn khoảng 186 thread BLOCKED chờ cùng khóa đó tại subAppend. File log 200 MB đầy sau khoảng 200 giây vì tốc độ sinh khoảng một megabyte mỗi giây, và mỗi lần cuốn phải nén gzip mất khoảng 25 giây trên chính thread request. Hướng sửa của tôi là bỏ nén trong JVM trước, nén ngoài bằng job riêng hoặc chuyển sang stdout để Fluent Bit xử lý; nếu bọc AsyncAppender thì phải tính hàng đợi theo tốc độ sinh nhân thời gian rollover, nếu không hàng đợi lại thành điểm chặn mới."
+
+> Senior tip: Khi p99 vọt theo chu kỳ đều như nhịp đồng hồ, hãy chia dung lượng cho tốc độ sinh — rất nhiều "job nền bí ẩn" thực ra là rollover của log, cache hết hạn hàng loạt, hoặc khóa API hết hạn. Và một nguyên tắc chung: bất cứ việc IO nặng nào chạy định kỳ trên thread request (nén file, ghi DB theo lô, flush chỉ số) đều nên bị chất vấn "việc này có đổi tên thành chạy ở worker riêng được không" ngay từ lúc review cấu hình.`,
+  rubric: [
+    'Nhận diện rollover + nén gzip đồng bộ là nguyên nhân: trích thread exec-23 RUNNABLE tại Deflater.def/RollingFileAppender.rollOver và giữ khóa <0x00000007a41c3d08>, 186 thread BLOCKED chờ cùng monitor tại subAppend.',
+    'Giải thích được chu kỳ sự cố bằng số học: tốc độ sinh log khoảng 1,0 MB/s làm đầy 200 MB sau khoảng 200 giây, thời gian nén khoảng 25 giây khớp các cửa sổ p99 vọt 2,4-3,1 s và lý do CPU tổng thấp (nén đơn luồng trên 1/4 nhân).',
+    'Đề xuất sửa có phân tầng: bỏ nén trong JVM/log ra stdout để nén ngoài là sửa gốc; chỉ tăng maxFileSize là giảm tần suất; phân tích vì sao AsyncAppender một mình có thể chưa đủ (hàng đợi phải chứa khoảng 150 000 event trong 25 giây rollover, hoặc chấp nhận mất log bằng neverBlock=true).',
+    'Nêu phòng ngừa: cấm nén đồng bộ trên request thread khi review cấu hình log, cảnh báo khối lượng log và thời gian tới rollover, kiểm thử tải chạm ngưỡng rollover.'
+  ],
+  tags: ['logback', 'logging', 'rollover', 'gzip', 'appender-lock', 'blocked']
 }
 );

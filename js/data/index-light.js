@@ -4336,6 +4336,8 @@ window.DATA_INDEX = {
     ["lab-thread-062","thread","Deadlock giữa transaction DB và lock JVM khi huỷ đơn","senior"],
     ["lab-thread-063","thread","CompletableFuture.get() trên thread web làm cạn kiệt Tomcat thread pool","senior"],
     ["lab-thread-064","thread","ReentrantLock không unlock trong finally khiến lock bị giữ mãi","senior"],
+    ["lab-thread-065","thread","ShedLock hết hạn giữa chừng: job 20 phút chạy trùng trên 2 pod, khách bị trừ phí hai lần","senior"],
+    ["lab-thread-066","thread","Log ghi đồng bộ: cứ 3 phút rưỡi request lại khựng 25 giây vì rollover nén gzip giữ khóa appender","senior"],
     ["lab-gc-001","gc","Export đối soát cuối ngày: humongous allocation đẩy G1 vào Full GC","senior"],
     ["lab-gc-002","gc","Heap của ví tăng đều mỗi ngày: hai lần class histogram lộ listener không được gỡ","senior"],
     ["lab-gc-003","gc","OutOfMemoryError: Metaspace sau khi thêm rule khuyến mãi bằng Groovy","senior"],
