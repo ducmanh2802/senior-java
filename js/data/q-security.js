@@ -11345,4 +11345,282 @@ public class Customer {
   ],
   tags: ["Excessive Data Exposure", "DTO", "Projection", "@JsonView", "@JsonIgnore", "Field-Level Security"]
 },
+{
+  id: 'security-138',
+  topic: 'security',
+  level: 'senior',
+  q: 'Bạn rotate mật khẩu DB trong AWS Secrets Manager xong nhưng một nửa số pod Spring Boot vẫn báo lỗi đăng nhập database: bạn điều tra hiện tượng secret bị stale (đã cũ trong pod) thế nào và thiết kế cơ chế nhận secret mới mà không restart toàn bộ pod?',
+  a: `**Tóm tắt:** Secret trong kho trung tâm đã đổi nhưng từng pod có thể vẫn giữ bản cũ vì có ba tầng đều có thể trễ: tầng đồng bộ (ví dụ External Secrets Operator chỉ đồng bộ lên Kubernetes Secret theo khoảng thời gian), tầng nạp vào process (biến môi trường bị đóng băng lúc pod khởi động) và tầng connection pool (HikariCP giữ username/password đã sao chép lúc tạo pool, chỉ dùng khi mở connection mới). Điều tra bằng cách so phiên bản secret theo từng pod, sửa bằng cơ chế poll có jitter kèm đổi pool an toàn, hoặc rolling restart có thứ tự khi không tự refresh được.
+
+### 1. Vì sao đổi secret ở kho trung tâm không có nghĩa là mọi pod đã dùng secret mới
+
+Hãy hình dung secret như mật khẩu phòng họp. Đổi mật khẩu phòng họp ở bảng thông báo của công ty không làm tất cả nhân viên đang ngồi trong phòng tự động biết mật khẩu mới: mỗi người chỉ biết mật khẩu mới khi họ đọc lại bảng, hoặc khi trưởng nhóm báo lại. Pod cũng vậy, có ba tầng có thể làm nó biết chậm:
+
+- **Tầng 1, kho secret:** AWS Secrets Manager là dịch vụ của AWS chuyên lưu và xoay vòng secret (mật khẩu, API key). Mỗi lần xoay, nó tạo một phiên bản mới với nhãn AWSCURRENT trỏ vào bản hiện hành. Việc nhãn đổi là chuyện ở kho, chưa có gì tự động nói cho pod.
+- **Tầng 2, đồng bộ vào cụm Kubernetes:** External Secrets Operator là controller (chương trình nền trong cụm) sao chép secret từ kho ngoài vào Kubernetes Secret theo khoảng thời gian cấu hình, gọi là refreshInterval (ví dụ 10 phút, mặc định của operator là 1 phút). Nếu đặt 1 giờ, pod có thể trễ tới 1 giờ trừ khi có sự kiện kích hoạt đồng bộ sớm.
+- **Tầng 3, nạp vào tiến trình Java:** Cách nạp quyết định pod có bao giờ thấy bản mới không:\n  - Biến môi trường (env var) được gán lúc container khởi động rồi đóng băng: Secret trên Kubernetes có cập nhật cũng không đổi env trong tiến trình đang chạy, vì env là bản sao trong bộ nhớ tiến trình, giống số điện thoại ghi trên giấy dán tường (đổi số ở tổng đài thì tờ giấy vẫn là số cũ).\n  - Mount file (gắn secret thành file trong volume) thì file được cập nhật tại chỗ, app có thể đọc lại file khi cần.\n  - App tự gọi API lấy secret lúc khởi động rồi cache trong biến tĩnh (ví dụ một field final được gán một lần) cũng đóng băng tương tự env var.
+
+### 2. Tầng thứ tư hay bị quên: connection pool giữ credential cũ
+
+Ngay cả khi pod đọc được mật khẩu mới, pool HikariCP vẫn có thể dùng mật khẩu cũ một thời gian. HikariCP sao chép username/password vào cấu hình lúc tạo pool, và chỉ dùng chúng khi mở một connection vật lý mới tới PostgreSQL. Connection cũ đã xác thực thành công trước kia vẫn sống bình thường: đổi mật khẩu ở phía PostgreSQL không đá ra các phiên đang chạy, nó chỉ chặn lần đăng nhập mới. Hệ quả rất khó hiểu lúc đầu:
+
+- Sau rotate, pod vẫn chạy ổn vài phút vì đang dùng connection cũ trong pool.
+- Lỗi bắt đầu xuất hiện rải rác từng pod khi connection cũ bị tái chế (hết vòng đời connection theo maxLifetime, mặc định 30 phút ở HikariCP, hoặc bị đóng do lỗi mạng) và pool mở connection mới bằng mật khẩu cũ đã chết.
+- Đây là lý do triệu chứng thường là 'nửa số pod lỗi, lỗi tăng dần theo thời gian, restart pod thì hết' thay vì toàn bộ sập ngay lập tức.
+
+### 3. Cách điều tra từng bước
+
+~~~seq
+title: Luồng một lần rotate và chỗ pod bị trễ
+actors: Ops | Secrets Manager | Operator | Pod A | Pod B
+Ops -> Secrets Manager: xoay mật khẩu, nhãn AWSCURRENT đổi bản mới
+Secrets Manager --> Ops: xoay xong, bản cũ vẫn còn là AWSPREVIOUS
+Operator -> Secrets Manager: đồng bộ theo refreshInterval
+Operator -> Pod A: cập nhật Kubernetes Secret (file mount đổi theo)
+Pod B -> Pod B: chưa tới lượt đồng bộ, Secret vẫn bản cũ
+Pod A -> Pod A: đọc lại file, đổi pool sang mật khẩu mới
+Pod B -> Pod B: env var đóng băng, pool vẫn mật khẩu cũ
+Pod B --> Ops: connection tái chế -> lỗi 28P01 đăng nhập
+~~~
+
+1. **Xem phiên bản secret từng pod, không xem giá trị secret:** bắt buộc app lộ một trường trạng thái vô hại, ví dụ qua Actuator info hoặc log khởi động: VersionId của secret lần đọc cuối và thời điểm đọc (fetchedAt). Giá trị mật khẩu không bao giờ log. So hai pod khỏe và pod lỗi: nếu VersionId khác nhau thì là vấn đề đồng bộ/nạp secret; nếu giống nhau mà vẫn lỗi thì xem tầng pool.
+2. **Xem tầng đồng bộ:** kiểm tra Secret của Kubernetes có bản mới chưa (so annotation/nhãn đồng bộ của operator và thời điểm last synced), và refreshInterval thực tế trong ExternalSecret, không tin vào giá trị nhớ trong đầu.
+3. **Xem tầng nạp:** pod dùng env var hay file mount. Nếu là env var và pod chưa restart từ lúc rotate thì chắc chắn pod đang giữ secret cũ trong process, bất kể Secret trên cụm đã mới.
+4. **Xem tầng pool ở phía database:** đếm lỗi SQLState 28P01 (invalid password) trong log máy chủ PostgreSQL, vì các lần đăng nhập thất bại chỉ ghi ở log chứ không xuất hiện trong pg_stat_activity (view này chỉ liệt kê những phiên đã kết nối thành công). pg_stat_activity dùng để xác nhận chiều ngược lại: pod nào còn phiên sống và phiên đó do user nào mở. Nếu lỗi chỉ xuất hiện sau phút đầu của mỗi connection tái chế thì đúng là pool giữ credential cũ.
+5. **Đối chiếu thời điểm:** thời điểm lỗi đầu tiên cộng với maxLifetime của pool thường khớp với thời điểm rotate, đây là dấu hiệu phân biệt với lỗi mạng ngẫu nhiên.
+
+### 4. Thiết kế sửa: chọn một trong hai đường
+
+**Đường A, app tự refresh (không restart):** app định kỳ lấy secret mới nhất từ Secrets Manager (cache ngắn, ví dụ 60 giây, cộng jitter ngẫu nhiên để hàng trăm pod không gọi kho cùng một giây gây throttling), so VersionId với bản đang dùng, khác thì tạo pool mới, mở thử một connection, rồi đổi pool đang dùng sang pool mới và đóng pool cũ theo kiểu graceful (xem security-129). Điểm mấu chốt so với cách làm cũ: việc poll phải so VersionId, không poll mù và rebuild liên tục.
+
+**Đường B, chấp nhận restart nhưng có thứ tự:** nếu app nạp secret qua env var lúc khởi động thì chỉ có restart mới nạp được secret mới. Khi đó dùng rolling update của Kubernetes: thay pod theo từng đợt nhỏ (ví dụ tối đa 25% pod cùng lúc), mỗi đợt chờ readiness probe xanh mới thay tiếp. Đây vẫn là không downtime ở mức dịch vụ vì luôn còn pod cũ phục vụ, nhưng khác với Đường A ở chỗ pod cũ của đợt sau vẫn giữ secret cũ cho tới lượt của nó, nên database phải có hai credential cùng hợp lệ trong cửa sổ chuyển đổi. Với PostgreSQL, một role chỉ có đúng một mật khẩu tại một thời điểm nên không thể cho một user dùng cả hai mật khẩu: cách làm thực tế là tạo hai user DB luân phiên nhau (user cũ giữ mật khẩu cũ cho pod chưa cập nhật, user mới giữ mật khẩu mới), hoặc đổi mật khẩu ở DB ở bước cuối, sau khi mọi pod đã nhận bản mới.
+
+~~~java
+// Poller so VersionId: chỉ rebuild pool khi secret thật sự đổi
+@Component
+public class SecretPoller {
+    private volatile String currentVersion;      // VersionId đang dùng, không phải mật khẩu
+    private final AtomicReference<HikariDataSource> pool;
+
+    @Scheduled(fixedDelay = 60_000)
+    public void check() {
+        SecretValue v = secretsManager.getSecretValueNow(); // bản mới nhất ở kho
+        if (v.versionId().equals(currentVersion)) return;    // chưa đổi: không làm gì
+        HikariDataSource fresh = buildPool(v);               // tạo pool với mật khẩu mới
+        try (Connection c = fresh.getConnection()) { /* ping thử */ }
+        HikariDataSource old = pool.getAndSet(fresh);        // đổi atomically
+        currentVersion = v.versionId();
+        if (old != null) old.close();                        // đóng pool cũ: connection đang mượn bị đóng khi trả về, không cắt ngang giao dịch
+    }
+}
+~~~
+
+| Cách nạp secret | Pod tự thấy bản mới? | Chi phí | Rủi ro chính |
+|---|---|---|---|
+| Env var lúc khởi động | Không, phải restart pod | Thấp nhất | Secret cũ sống âm thầm trong pod lâu ngày |
+| Mount file, app poll file | Có, khi app đọc lại | Trung bình | Quên theo dõi file thì vẫn stale |
+| App poll Secrets Manager và rebuild pool | Có, chủ động | Cao hơn | Phải quản lý vòng đời hai pool |
+| Rolling restart có thứ tự | Có, theo đợt | Trung bình | Cần cửa sổ hai credential ở database |
+
+### 5. Lỗi production hay gặp
+
+- Chỉ đổi secret ở kho rồi tưởng xong: không có metric VersionId theo pod nên không ai biết pod nào còn dùng bản cũ cho tới khi lỗi đăng nhập nổ ra lúc 2 giờ sáng.
+- Đặt refreshInterval của operator là 1 giờ để giảm tải cho kho, nhưng quên mất con số đó chính là thời gian trễ tối đa của toàn bộ cụm.
+- App đọc secret lúc khởi động vào biến tĩnh final: tưởng là 'đọc từ Secrets Manager' nhưng thực chất đóng băng y như env var, restart là cách duy nhất.
+- Mật khẩu cũ bị vô hiệu ngay sau rotate kiểu một user duy nhất, trong khi một nửa số pod chưa kịp nhận bản mới: đây là tự gây sự cố mất kết nối.
+- Hàng trăm pod poll cùng chu kỳ không jitter: traffic dồn một giây, Secrets Manager trả lỗi throttling, đợt poll thất bại bị bỏ qua nên cửa sổ stale kéo dài thêm.
+
+### Ví dụ đời thực
+
+Một hệ thống thanh toán khoảng 30 pod trên Kubernetes rotate mật khẩu PostgreSQL lúc 01:00 bằng cơ chế một user duy nhất. 40 phút sau, khoảng một nửa số pod bắt đầu báo SQLState 28P01 rải rác, tỷ lệ lỗi tăng dần từ 0 lên 18% trong 20 phút, trong khi một nửa pod còn lại vẫn khỏe. Điều tra: VersionId mà app tự báo qua Actuator info cho thấy pod khỏe đang ở bản mới, pod lỗi ở bản cũ; các pod lỗi đều nạp secret qua env var nên không bao giờ tự cập nhật, và lỗi chỉ xuất hiện khi connection trong pool tái chế theo maxLifetime 30 phút. Xử lý khẩn: rolling restart có thứ tự từng đợt 25% pod, đồng thời tạo thêm một user DB thứ hai giữ mật khẩu cũ cho các pod chưa kịp cập nhật (một user PostgreSQL chỉ có một mật khẩu nên không giữ được cả hai mật khẩu cùng lúc), rồi vô hiệu user cũ sau khi rolling restart xong. Kết quả: hết lỗi đăng nhập sau 12 phút, không mất giao dịch nào vì luôn còn pod phục vụ. Về lâu dài, đội chuyển sang mount file cho secret, app poll VersionId mỗi phút có jitter và tự rebuild pool, đặt refreshInterval của operator là 5 phút, thêm metric secret_version theo pod; lần rotate sau diễn ra trong khoảng 3 phút toàn cụm mà không restart pod nào.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Em từng gặp ca rotate mật khẩu xong mà một nửa số pod vẫn báo lỗi đăng nhập database, và bài học là đổi secret ở kho trung tâm không đồng nghĩa pod đã dùng secret mới, vì có ba tầng trễ. Tầng đồng bộ từ kho vào Kubernetes Secret chạy theo refreshInterval nên có thể trễ nhiều phút. Tầng nạp vào tiến trình: biến môi trường bị đóng băng lúc pod khởi động, còn mount file thì cập nhật tại chỗ. Tầng cuối và hay bị quên nhất là connection pool HikariCP chỉ dùng mật khẩu khi mở connection vật lý mới, nên lỗi xuất hiện rải rác khi connection cũ tái chế chứ không sập ngay. Khi điều tra, em cho app báo VersionId của secret từng pod qua Actuator info để so sánh, đối chiếu với log lỗi 28P01 bên PostgreSQL, và xác định pod lỗi đều nạp qua env var. Cách sửa triệt để là app tự poll VersionId mỗi phút có jitter, khác bản cũ thì tạo pool mới, ping thử, đổi pool atomically và đóng pool cũ; nếu phải dùng env var thì rolling restart từng đợt nhỏ kèm cửa sổ hai credential ở database. Em cũng đặt cảnh báo khi VersionId giữa các pod lệch nhau quá lâu."
+
+> Senior tip: Câu trả lời ghi điểm Senior không nằm ở chữ 'không downtime' mà nằm ở việc kể được ba tầng trễ và dấu hiệu nhận biết từng tầng (VersionId lệch nhau, lỗi rải rác theo vòng đời connection). Luôn bắt app tự báo phiên bản secret đang dùng (chỉ VersionId và thời điểm đọc, tuyệt đối không log giá trị secret): khi sự cố xảy ra, đó là bằng chứng đầu tiên phân biệt lỗi đồng bộ với lỗi pool trong vài phút thay vì mò mẫm hàng giờ.`,
+  follow: [
+    'Vì sao đổi mật khẩu ở PostgreSQL không đá ngay các connection đang chạy, và điều này ảnh hưởng thế nào tới thời điểm lỗi xuất hiện?',
+    'RefreshInterval của External Secrets Operator và chu kỳ poll của app nên đặt bao nhiêu, và jitter giải quyết vấn đề gì?',
+    'Nếu bắt buộc nạp secret qua biến môi trường, bạn thiết kế rolling restart và cửa sổ hai credential ở database ra sao?'
+  ],
+  tags: ['Secret-rotation', 'AWS-Secrets-Manager', 'Kubernetes', 'External-Secrets', 'HikariCP', 'Stale-secret', 'VersionId']
+},
+{
+  id: 'security-139',
+  topic: 'security',
+  level: 'senior',
+  q: 'Kẻ tấn công gọi API gửi OTP qua SMS liên tục cho nhiều số điện thoại để làm ngân hàng tốn tiền cước SMS và spam người dùng (SMS pumping): bạn thiết kế giới hạn ở tầng GỬI OTP thế nào, khác gì với giới hạn ở tầng XÁC THỰC OTP?',
+  a: `**Tóm tắt:** Chống brute force ở tầng xác thực (đếm số lần nhập sai OTP) xử lý chuyện kẻ xấu đoán mã, còn tầng gửi OTP xử lý chuyện kẻ xấu khiến hệ thống tự nguyện gửi hàng chục nghìn SMS tốn tiền và làm phiền người dùng thật. Giới hạn tầng gửi gồm: tái dùng OTP còn hạn thay vì gửi SMS mới, cooldown giữa hai lần gửi, chặn theo nhiều chiều (số điện thoại, tài khoản, thiết bị, IP), chỉ gửi tới số đã gắn với tài khoản sau xác thực, và ngân sách phát hiện bất thường theo tốc độ chi tiền SMS.
+
+### 1. Vì sao tầng gửi là một bề mặt tấn công riêng
+
+OTP là mã xác thực một lần gửi qua SMS, ví dụ 6 chữ số người dùng nhập lại để xác nhận đăng nhập hoặc chuyển tiền. Mọi người thường nghĩ tấn công OTP là đoán mã, nhưng có một tấn công khác rẻ hơn nhiều: bắt hệ thống tốn tiền gửi mã.
+
+- **Spam (làm phiền):** kẻ tấn công nhập hàng loạt số điện thoại của người khác vào form xin OTP. Người dùng thật nhận SMS lạ liên tục, mất niềm tin, thậm chí tưởng ngân hàng bị lừa đảo.
+- **Vét tiền cước (SMS pumping hay toll fraud):** SMS quốc tế và SMS tới một số đầu số đặc biệt có cước cao hơn SMS nội địa nhiều lần. Kẻ tấn công dùng số thuộc các đầu số đắt cước do chính chúng kiểm soát (hoặc thông đồng với bên hưởng chia sẻ doanh thu cước). Mỗi lần hệ thống gửi OTP tới số đó, nhà mạng tính cước cao và một phần doanh thu quay lại cho kẻ tấn công. Chúng chỉ cần gọi API xin gửi OTP lặp lại là hệ thống tự đốt tiền thay chúng.
+- Điểm giống nhau: cả hai đều khai thác việc API gửi OTP thường không yêu cầu xác thực trước, ai gọi cũng được gửi.
+
+### 2. Phân biệt hai tầng giới hạn: gửi khác xác thực
+
+| | Tầng xác thực (nhập OTP) | Tầng gửi (xin OTP) |
+|---|---|---|
+| Câu hỏi bảo vệ | Mã có đúng không, đoán bao nhiêu lần thì khóa? | Có nên tốn một SMS không, gửi cho ai và bao lâu một lần? |
+| Giới hạn điển hình | Sai 5 lần thì vô hiệu OTP đó | Cooldown 60 giây, tối đa 3 lần gửi/giờ/số điện thoại |
+| Hậu quả nếu thiếu | Kẻ xấu đoán trúng mã 6 chữ số | Hóa đơn SMS phình to, người dùng bị spam |
+| Đếm theo chiều nào | Theo phiên OTP và tài khoản | Theo số điện thoại, tài khoản, thiết bị, IP, đầu số |
+
+Nhầm hai tầng này là lỗi thiết kế phổ biến: đội bảo mật đếm số lần nhập sai rất chặt, nhưng nút gửi lại mật không có giới hạn, nên kẻ tấn công vẫn vét được tiền cước mà không cần đoán mã nào cả.
+
+### 3. Cơ chế từng bước ở tầng gửi
+
+~~~seq
+title: Xin gửi OTP bị chặn ở tầng gửi trước khi tốn SMS
+actors: Client | API | Redis | SMS Provider
+Client -> API: xin OTP cho tài khoản đã gắn số điện thoại
+API -> Redis: kiểm tra cooldown và hạn mức theo phone, user, IP
+Redis --> API: OTP hiện tại còn hạn, không cần gửi mới
+API --> Client: mã cũ vẫn dùng được, không phát sinh SMS
+Client -> API: xin OTP lần hai sau khi hết hạn
+API -> Redis: trừ hạn mức gửi của giờ này
+Redis --> API: còn lượt, cho phép gửi
+API -> SMS Provider: gửi đúng một SMS tới số đã gắn tài khoản
+SMS Provider --> Client: một SMS duy nhất, đúng cước nội địa
+~~~
+
+1. **Tái dùng OTP còn hạn thay vì gửi SMS mới:** nếu người dùng bấm gửi lại trong lúc OTP cũ còn sống (ví dụ còn 3 phút trong tổng 5 phút), hệ thống trả lời 'mã trước đó vẫn còn hiệu lực' và không gửi SMS mới. Đây là chốt chặn rẻ tiền nhất: kẻ tấn công bấm gửi bao nhiêu lần cũng chỉ tốn một SMS đầu tiên. Lưu ý không gia hạn tuổi thọ OTP mỗi lần bấm gửi lại, nếu không OTP sống vô hạn.
+2. **Cooldown giữa hai lần gửi thật:** sau một lần gửi thành công, khóa gửi tiếp cho cùng số điện thoại, ví dụ 60 giây. Kẻ xấu muốn gửi 1.000 SMS phải chờ 1.000 phút cho một số, hoặc dàn trải qua nhiều số thì vướng các giới hạn chiều khác ở dưới.
+3. **Hạn mức theo nhiều chiều, đếm bằng Redis:** tối đa 3 lần gửi/giờ và 5 lần/ngày cho một số điện thoại; đồng thời theo tài khoản, theo thiết bị và theo IP. Chiều số điện thoại là quan trọng nhất vì tiền cước tính theo số nhận. Số điện thoại trong bộ đếm phải băm (hash) trước khi làm khóa, không lưu số thô trong Redis.
+4. **Chỉ gửi tới số đã gắn với tài khoản, không nhận số tùy ý từ client:** request xin OTP chỉ chứa tài khoản hoặc phiên đăng nhập, hệ thống tự tra số điện thoại đã xác thực của tài khoản đó. Nếu API cho client truyền số điện thoại bất kỳ, kẻ tấn công truyền số đắt cước của chúng vào là vét tiền thành công. Tương tự, không bao giờ trả lời 'số này chưa đăng ký' vì đó là cách dò danh sách khách hàng.
+5. **Thử thách con người sau ngưỡng mềm:** sau lần gửi thứ hai trong giờ, yêu cầu CAPTCHA (bài kiểm tra phân biệt người với máy) trước khi cho gửi tiếp. Người dùng thật bị thêm một bước nhỏ, bot tự động bị chặn ở đây.
+6. **Giám sát tốc độ chi tiền SMS như một chỉ số tài chính:** cảnh báo theo phút khi số SMS gửi tăng bất thường hoặc xuất hiện nhiều SMS tới đầu số quốc tế mới. Có sẵn công tắc dừng gửi theo từng đầu số trong lúc xử lý sự cố, thay vì tắt toàn bộ OTP của ngân hàng.
+
+~~~java
+public boolean requestOtp(String accountId, String phoneHash, String deviceId) {
+    // OTP còn hạn -> tái dùng, không tốn SMS mới
+    if (otpStore.hasLiveOtp(accountId)) return true;
+    // Cooldown 60 giây và hạn mức theo giờ, đếm ở Redis theo phone/user/device
+    if (!limiter.allowOncePerMinute("otp:cool:" + phoneHash)) return false;
+    if (!limiter.allow("otp:hour:" + phoneHash, 3)) return false;
+    if (!limiter.allow("otp:hour:user:" + accountId, 3)) return false;
+    if (!limiter.allow("otp:hour:dev:" + deviceId, 5)) return false;
+    String otp = new SecureRandom().ints(0, 1_000_000)
+            .limit(6).mapToObj(i -> String.valueOf(i % 10))
+            .collect(Collectors.joining()); // sinh 6 chữ số, chi tiết xem câu TOTP/OTP
+    otpStore.save(accountId, hashed(otp), Duration.ofMinutes(5));
+    smsProvider.send(phoneOf(accountId), otpMessage(otp)); // chỉ gửi số đã gắn tài khoản
+    return true;
+}
+~~~
+
+Lưu ý về đoạn code: SecureRandom là bộ sinh số ngẫu nhiên đủ mạnh cho OTP (không dùng Random thường vì đoán được chuỗi). OTP lưu ở dạng băm, không lưu plaintext, và thông điệp SMS nhắc người dùng không chia sẻ mã cho bất kỳ ai kể cả người tự xưng là nhân viên ngân hàng.
+
+### 4. Lỗi production hay gặp
+
+- Đếm giới hạn ở tầng xác thực rất chặt nhưng quên tầng gửi: hóa đơn SMS tháng đó cao gấp khoảng 9 lần bình thường mà hệ thống giám sát không báo vì chỉ theo dõi tỷ lệ nhập sai.
+- Cooldown chỉ tính theo IP: kẻ tấn công dùng botnet (mạng máy ma) mỗi IP gửi một lần là qua mặt, trong khi chiều số điện thoại không ai đếm.
+- Cho client truyền số điện thoại nhận OTP: kẻ tấn công truyền số đầu số đắt cước của chúng vào, mỗi lần gửi hệ thống trả cước quốc tế cao.
+- Mỗi lần bấm gửi lại là một SMS mới và một OTP mới: người dùng thật bấm nhầm vài lần cũng tốn tiền, kẻ xấu thì nhân lên hàng nghìn lần.
+- Thông báo phân biệt số đã đăng ký và chưa đăng ký: vừa lộ danh sách khách hàng, vừa giúp kẻ tấn công chọn số nạn nhân thật để spam.
+
+### Ví dụ đời thực
+
+Một ví điện tử phát hiện hóa đơn SMS một đêm là 36 triệu đồng thay vì mức thường khoảng 4 triệu, với khoảng 30.000 SMS, trong đó phần lớn gửi tới vài đầu số quốc tế lạ xuất hiện cùng lúc. Điều tra: API xin OTP nhận số điện thoại tùy ý từ request nên kẻ tấn công truyền số đầu số đắt cước của chúng vào và gọi vòng lặp; tầng xác thực OTP vẫn khóa sau 5 lần nhập sai nên không có tài khoản nào bị chiếm, nhưng tiền cước đã bị vét. Số điện thoại nhận SMS không theo mẫu người dùng thật: phân bổ có 71% thuộc các đầu số quốc tế mới, trong khi bình thường dưới 1%. Xử lý: chỉ gửi OTP tới số đã gắn tài khoản, tái dùng OTP còn hạn, thêm cooldown 60 giây và hạn mức 3 lần/giờ theo số điện thoại đã băm, cộng cảnh báo tốc độ chi tiêu SMS theo phút và công tắc dừng theo đầu số. Kết quả sau 7 ngày: SMS trong đêm trở lại mức khoảng 4 đến 5 triệu đồng mỗi ngày, số SMS tới đầu số quốc tế lạ về gần 0, tỷ lệ người dùng thật bị chặn nhầm dưới 0,1% vì OTP còn hạn vẫn dùng được ngay.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Em tách bạch hai tầng. Tầng xác thực trả lời câu hỏi mã có đúng không: sai 5 lần thì vô hiệu OTP đó, TTL 5 phút, đếm theo phiên và tài khoản. Tầng gửi trả lời câu hỏi có nên tốn một SMS bây giờ không, và đây là chỗ hay bị quên khiến ngân hàng bị vét tiền cước kiểu SMS pumping. Em giới hạn tầng gửi bằng một chuỗi chốt: nếu OTP cũ còn hạn thì tái dùng và không gửi SMS mới; cooldown 60 giây giữa hai lần gửi thật; hạn mức theo giờ và ngày tính trên số điện thoại đã băm, đồng thời theo tài khoản, thiết bị và IP trong Redis; chỉ gửi tới số đã gắn với tài khoản sau xác thực chứ không nhận số tùy ý từ client; sau ngưỡng mềm thì thêm CAPTCHA. Em cũng giám sát tốc độ chi tiền SMS như một chỉ số tài chính, có cảnh báo theo phút và công tắc dừng theo đầu số quốc tế. Em từng xử lý một đêm hóa đơn SMS tăng gấp khoảng 9 lần do các đầu số đắt cước lạ; sau khi khóa các chốt trên, chi phí về mức cũ."
+
+> Senior tip: Hãy biến chi phí SMS thành một chỉ số được giám sát như doanh thu: số SMS mỗi phút theo đầu số và cước ước tính. Attack vét tiền cước thường không bị phát hiện bằng các chỉ báo bảo mật thông thường (không có đăng nhập sai bất thường) mà chỉ lộ ra ở hóa đơn nhà mạng và biểu đồ tốc độ gửi, nên phải cảnh báo ở tầng gửi OTP, ngay trong hệ thống, trước khi hóa đơn đến tay tài chính.`,
+  follow: [
+    'Tầng gửi và tầng xác thực OTP nên đếm giới hạn theo những chiều nào, và vì sao chiều số điện thoại quan trọng nhất ở tầng gửi?',
+    'Tái dùng OTP còn hạn thay vì gửi SMS mới có nhược điểm gì về bảo mật và trải nghiệm, và bạn xử lý ra sao?',
+    'Làm sao phân biệt người dùng thật quên mật khẩu gửi OTP nhiều lần với bot vét cước để tránh chặn nhầm?'
+  ],
+  tags: ['OTP', 'SMS-Pumping', 'Toll-Fraud', 'Rate-Limit', 'Issuance-vs-Verification', 'Abuse-Prevention']
+},
+{
+  id: 'security-140',
+  topic: 'security',
+  level: 'lead',
+  q: 'Nhân viên ngân hàng có quyền tra cứu hồ sơ mọi khách hàng nhưng lén xem hồ sơ người nổi tiếng, người quen ngoài nhu cầu công việc (insider snooping): bạn thiết kế audit cho hành động ĐỌC dữ liệu nhạy cảm và kiểm soát truy cập đọc thế nào để ngăn chặn và phát hiện?',
+  a: `**Tóm tắt:** Audit ghi (ai tạo, ai sửa giao dịch) chưa đủ vì hành động xem trộm không sửa dữ liệu nên không để lại dấu vết nghiệp vụ. Cần read-audit (nhật ký truy cập đọc) ghi mọi lần xem hồ sơ nhạy cảm kèm lý do nghiệp vụ bắt buộc, quyền đọc mặc định bị che và chỉ mở theo hồ sơ công việc được phân công trong thời gian ngắn, cộng hàng rào phát hiện hành vi theo quy tắc (xem ngoài giao việc, xem người nổi tiếng trong danh sách theo dõi, xem khối lượng bất thường). Bản thân nhật ký đọc không chứa dữ liệu cá nhân thô, vì đó chính là kho bằng chứng nhạy cảm mới.
+
+### 1. Vì sao đọc trộm khó phát hiện hơn sửa trộm
+
+Hãy tưởng tượng thư viện có sổ mượn sách nhưng không có sổ ai đã đọc trang nào. Nhân viên sửa hồ sơ khách sẽ làm thay đổi dữ liệu, hệ thống nghiệp vụ tự sinh dấu vết. Còn nhân viên chỉ mở hồ sơ người nổi tiếng ra xem, đóng lại, không sửa một chữ: nghiệp vụ không đổi, log giao dịch im lặng hoàn toàn. Đây gọi là insider snooping (người nội bộ lén xem dữ liệu ngoài nhu cầu công việc, snooping nghĩa là rình mò, xem trộm nên nôm na như đọc nhật ký của người khác khi không được phép). Động cơ thường gặp: tò mò về người nổi tiếng, xem tài khoản của người quen, người thân, đối thủ, hoặc bán thông tin ra ngoài. Với ngân hàng, đây là vi phạm nghiêm trọng về bảo mật thông tin khách hàng và có thể bị phạt nặng nếu bị phát hiện qua khiếu nại hoặc kiểm toán chứ không phải do hệ thống tự phát hiện.
+
+### 2. Ba lớp kiểm soát: che mặc định, mở theo công việc, ghi lại mọi lần mở
+
+**Lớp 1, mặc định xem ít nhất có thể:** màn hình tra cứu mặc định chỉ hiện dữ liệu đã che (masked), ví dụ số tài khoản hiện 4 số cuối, CCCD hiện dạng ***1234. Hầu hết công việc hằng ngày (xác minh một giao dịch, tra cứu trạng thái) không cần số đầy đủ. Quyền xem đầy đủ là một quyền riêng, cấp theo vai trò và theo thời hạn, không phải hiển nhiên đi kèm quyền đăng nhập hệ thống nội bộ.
+
+**Lớp 2, quyền đọc đầy đủ chỉ mở theo hồ sơ công việc (just-in-time access):** just-in-time (JIT) nghĩa là 'đúng lúc cần, vừa đủ việc'. Nhân viên chỉ xem được hồ sơ đầy đủ của khách hàng gắn với hồ sơ công việc (case) được phân công cho mình, ví dụ case khiếu nại số tiền, case xác minh danh tính. Ngoài case phân công thì chặn ngay ở tầng ứng dụng, kể cả khi người đó có vai trò giao dịch viên. Trường hợp khẩn cấp ngoài giờ dùng break-glass (phá kính khẩn cấp, như đập tủ chữa cháy): mở tạm quyền xem toàn cục trong vài giờ, bắt buộc cấp trên phê duyệt, và toàn bộ lần xem trong cửa sổ đó được đưa vào danh sách rà soát bắt buộc ngày hôm sau. Break-glass được dùng đúng cách thì tốt, dùng bừa bãi thì phải lộ ra trong báo cáo rà soát.
+
+**Lớp 3, read-audit ghi lại mọi lần đọc nhạy cảm:** mỗi lần xem hay xuất dữ liệu nhạy cảm đều ghi một bản ghi gồm: ai xem (userId), xem của ai (subjectRef là mã khách đã băm một chiều bằng HMAC, không ghi tên hay số CCCD thô), xem lúc nào (UTC), qua màn hình hay API nào, mã hồ sơ công việc (caseId) đi kèm, mức dữ liệu đã xem (đầy đủ hay đã che), và kết quả (cho phép hay từ chối). Ghi cả lần bị từ chối vì đó là dấu hiệu dò xem. Bản ghi này đi vào kho chuyên dụng tách khỏi hệ thống nghiệp vụ, quyền xem kho chỉ dành cho bộ phận bảo mật và kiểm soát nội bộ, và chính việc mở kho audit cũng bị ghi lại.
+
+### 3. Kỹ thuật cài đặt: chặn ở tầng dịch vụ, không trông cậy vào giao diện
+
+Kiểm soát phải nằm ở mã chạy phía máy chủ, vì giao diện có thể bị bỏ qua bằng cách gọi thẳng API. Cách làm phổ biến là dùng một aspect (đoạn mã bao quanh, chạy trước và sau method được đánh dấu) của Spring AOP, kèm kiểm tra quyền theo ngữ cảnh (kiểu ABAC: access control theo thuộc tính như case được phân công, thời gian, vai trò, chứ không chỉ theo chức danh cố định):
+
+~~~java
+@AuditedRead(sensitive = true)
+public CustomerDetail view(String customerRef, String caseId) {
+    // Lớp 2: chỉ cho xem đầy đủ khi hồ sơ thuộc case được phân công cho người xem
+    if (!caseService.assignedTo(caseId, currentUser())) throw denied();
+    Customer c = customers.load(customerRef);
+    return CustomerDetail.forViewer(c, clearanceOf(currentUser())); // che theo quyền
+}
+
+@Around("@annotation(AuditedRead)")
+public Object audit(ProceedingJoinPoint jp) throws Throwable {
+    AuditCtx ctx = new AuditCtx(currentUser(), jp.getArgs(), traceId());
+    try {
+        Object result = jp.proceed();      // chạy nghiệp vụ thật
+        auditLog.record(ctx, "ALLOW", levelOf(result));
+        return result;
+    } catch (AccessDeniedException e) {
+        auditLog.record(ctx, "DENY", null); // ghi cả lần bị chặn để phát hiện dò xem
+        throw e;
+    }
+}
+~~~
+
+Hai điểm thiết kế đáng được nhấn mạnh trong phỏng vấn Lead: thứ nhất, lý do nghiệp vụ (caseId) là bắt buộc ở tầng API chứ không phải ô nhập tùy chọn trên giao diện, vì ô tùy chọn sẽ bị bỏ trống hàng loạt; thứ hai, audit được ghi ở cả nhánh thành công và nhánh từ chối, nên hành vi 'thử xem người nổi tiếng rồi bị chặn' cũng để lại bằng chứng.
+
+### 4. Phát hiện hành vi: quy tắc rõ ràng trước, học máy sau
+
+| Quy tắc phát hiện | Tín hiệu | Ý nghĩa |
+|---|---|---|
+| Xem ngoài case phân công | Không có caseId hợp lệ hoặc case không thuộc người xem | Trường hợp phổ biến nhất của snooping |
+| Xem người trong danh sách theo dõi | subjectRef thuộc nhóm VIP, người nổi tiếng, nhân viên nội bộ | Rủi ro lộ thông tin cao, rà soát bắt buộc |
+| Khối lượng bất thường | Một người xem 300 hồ sơ/tuần so với mặt bằng 20 | Có thể đang thu thập bán ra ngoài |
+| Ngoài giờ và cuối tuần | Xem hồ sơ đầy đủ lúc 2 giờ sáng, Chủ nhật | Ít có nhu cầu nghiệp vụ chính đáng |
+| Mẫu dò theo thứ tự | Xem liên tiếp nhiều số tài khoản kề nhau | Quét dữ liệu thay vì phục vụ khách cụ thể |
+
+Mỗi quy tắc sinh cảnh báo vào hàng chờ của bộ phận kiểm soát nội bộ, kèm bằng chứng từ read-audit. Quan trọng không kém: có quy trình rà soát định kỳ kể cả khi không có cảnh báo, ví dụ mỗi tuần kiểm soát viên xem mẫu các lần break-glass và danh sách xem khách VIP, vì quy tắc cứng chỉ bắt được hành vi rõ rệt. Khi đủ bằng chứng, xử lý gồm thu hồi quyền xem nhạy cảm ngay, cách ly khỏi dữ liệu khách, điều tra nội bộ và kỷ luật; ngân hàng cũng phải đánh giá nghĩa vụ thông báo cho cơ quan quản lý và khách hàng theo quy định áp dụng.
+
+### 5. Lỗi production hay gặp
+
+- Chỉ audit hành động ghi (tạo, sửa, xóa) mà quên hành động đọc: hệ thống đạt chứng nhận về kiểm soát thay đổi nhưng vẫn mù trước chuyện xem trộm.
+- Lý do xem là ô nhập tự do trên giao diện, nhân viên gõ chữ vô nghĩa cho qua: phải bắt buộc caseId hợp lệ ở API, không chấp nhận chuỗi tự do.
+- Nhật ký đọc chứa luôn tên khách và số CCCD dạng thô: kho bằng chứng trở thành kho dữ liệu cá nhân tập trung, bị rò rỉ là thảm họa thứ hai.
+- Quyền xem đầy đủ cấp vĩnh viễn theo chức danh: một người nghỉ thai sản 6 tháng vẫn giữ quyền, hoặc quyền được cấp cho một đợt dự án rồi không bao giờ thu hồi.
+- Cảnh báo có nhưng không ai rà soát: hàng chờ cảnh báo phình to, cuối cùng việc phát hiện lại đến từ khiếu nại của khách hàng, lúc đó đã muộn và phải giải trình với cơ quan quản lý.
+
+### Ví dụ đời thực
+
+Một ngân hàng thương mại rà soát định kỳ phát hiện một giao dịch viên đã mở hồ sơ đầy đủ của khoảng 340 khách hàng trong ba tuần, trong đó có 18 khách thuộc danh sách theo dõi VIP, mà không gắn với bất kỳ hồ sơ công việc nào; điều tra cho thấy phần lớn là tò mò và một số liên quan đến người quen. Trước đó hệ thống chỉ có audit ghi nên các lần xem không để lại dấu vết nghiệp vụ. Ngân hàng thu hồi quyền xem dữ liệu đầy đủ của nhân viên này, chuyển giao vụ việc cho bộ phận kiểm soát nội bộ và xử lý kỷ luật, đồng thời đánh giá thông báo theo quy định. Sau đó họ triển khai read-audit bắt buộc caseId ở tầng API, mặc định che dữ liệu, mở quyền đầy đủ theo case phân công và theo thời gian, cộng năm quy tắc phát hiện ở trên cùng báo cáo rà soát break-glass hằng ngày. Kết quả đo được sau hai quý: số lần xem hồ sơ đầy đủ không gắn case giảm khoảng 98%, thời gian từ lúc xem trộm tới lúc bị phát hiện rút từ hàng tháng xuống dưới một ngày đối với các trường hợp có cảnh báo, và kiểm toán nội bộ dùng read-audit làm bằng chứng trong các đợt kiểm tra quyền truy cập.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Em phân biệt audit ghi và audit đọc. Audit ghi chỉ trả lời ai đã sửa dữ liệu, còn xem trộm hồ sơ khách không sửa một chữ nào nên sẽ vô hình nếu chỉ dựa vào audit ghi. Em thiết kế ba lớp. Một là mặc định dữ liệu đã che, quyền xem đầy đủ là quyền riêng có thời hạn. Hai là xem đầy đủ chỉ mở theo hồ sơ công việc được phân công cho đúng nhân viên đó, theo cơ chế just-in-time; khẩn cấp dùng break-glass có cấp trên phê duyệt và rà soát bắt buộc ngày hôm sau. Ba là mọi lần xem hay xuất dữ liệu nhạy cảm đều vào read-audit ở tầng dịch vụ phía máy chủ, ghi người xem, khách hàng dưới dạng mã tham chiếu đã băm, mã hồ sơ công việc bắt buộc ở API, mức dữ liệu và cả lần bị từ chối. Trên đó em đặt quy tắc phát hiện: xem ngoài case, khách VIP theo dõi, khối lượng bất thường, ngoài giờ, quét theo thứ tự, kèm rà soát định kỳ. Cách này từng giảm khoảng 98% lượt xem đầy đủ không gắn công việc. Điểm yếu: quy tắc cứng chỉ bắt hành vi rõ, nên vẫn cần rà soát thủ công theo mẫu."
+
+> Senior tip: Đừng để read-audit tự nó trở thành vấn đề quyền riêng tư: ghi mã tham chiếu đã băm thay vì tên và số định danh thô, giới hạn quyền mở kho audit cho rất ít người, ghi lại cả việc mở kho, và đặt thời hạn lưu trữ rõ ràng. Một hệ thống giám sát xem trộm mà chính nó chứa toàn bộ lịch sử xem của mọi khách hàng thì chỉ dời rủi ro từ chỗ này sang chỗ khác.`,
+  follow: [
+    'Read-audit khác audit ghi ở điểm nào, và vì sao phải ghi cả lần truy cập bị từ chối?',
+    'Break-glass cho tình huống khẩn cấp được thiết kế và rà soát thế nào để không bị lạm dụng thành cửa hậu?',
+    'Nhật ký đọc chứa dữ liệu gì để vừa điều tra được vừa không tự tạo thành kho dữ liệu cá nhân tập trung?'
+  ],
+  tags: ['Read-Audit', 'Insider-Snooping', 'Privacy', 'Just-In-Time-Access', 'Break-Glass', 'ABAC', 'Banking']
+},
 );
