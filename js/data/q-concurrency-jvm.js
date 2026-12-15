@@ -17588,5 +17588,308 @@ Khi young GC chạy dày đặc, tôi không đoán bằng cảm tính mà bật
   refs: [
     { type: 'doc', title: 'JDK Flight Recorder API Programmer Guide (JDK 21)', url: 'https://docs.oracle.com/en/java/javase/21/jfapi/' }
   ]
+},
+{
+  id: 'concurrency-116',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết tay một bounded blocking queue (hàng đợi chặn có giới hạn) thread-safe bằng {{ReentrantLock}} + 2 {{Condition}}. Nêu invariant, vòng lặp chờ đúng, vì sao {{signal()}} được mà {{signalAll()}} thừa, và cách test đa luồng xác định. Đối chiếu với {{wait/notify}}.',
+  a: `**Tóm tắt:** Hàng đợi có sức chứa cố định (bounded queue) giống một khay đựng đúng N ô: producer (thread đặt hàng vào) phải chờ khi khay đầy, consumer (thread lấy hàng ra) phải chờ khi khay rỗng. Dùng một {{ReentrantLock}} bảo vệ mọi trạng thái, hai {{Condition}} tách riêng hai hàng chờ notFull và notEmpty, luôn kiểm tra điều kiện trong vòng lặp {{while}}, chỉ {{signal()}} đúng phía vừa được "cứu" khỏi trạng thái chờ, và luôn {{unlock()}} trong {{finally}}.
+
+### Thuật ngữ cần nắm
+- **Bounded queue**: hàng đợi có dung lượng tối đa cố định. Đầy thì {{put}} chờ, rỗng thì {{take}} chờ.
+- **Invariant (bất biến)**: điều luôn đúng tại mọi điểm ngoài vùng khoá. Ở đây: 0 <= count <= capacity; các phần tử hợp lệ nằm liên tiếp từ head, đúng count ô; tail là ô trống kế tiếp.
+- **Condition**: một hàng chờ có điều kiện gắn với lock. {{await()}} sẽ nhả lock và ngủ tới khi được {{signal()}}; {{signal()}} chỉ đánh thức một thread đang chờ trên Condition đó.
+- **Spurious wakeup (thức dậy giả)**: thread đang chờ có thể tự tỉnh dậy mà không ai gọi {{signal()}}. Vì vậy phải dùng {{while}} chứ không bao giờ dùng {{if}}.
+
+### Lời giải Java (JDK thuần, mảng vòng)
+~~~java
+class BoundedQueue<E> {
+    private final Object[] buf;
+    private int head, tail, count;
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition notFull = lock.newCondition();
+    private final Condition notEmpty = lock.newCondition();
+
+    BoundedQueue(int capacity) {
+        if (capacity <= 0) throw new IllegalArgumentException("capacity");
+        buf = new Object[capacity];
+    }
+
+    public void put(E e) throws InterruptedException {
+        if (e == null) throw new NullPointerException();
+        lock.lockInterruptibly();
+        try {
+            while (count == buf.length) notFull.await(); // đầy: nhả lock, ngủ
+            buf[tail] = e;
+            tail = (tail + 1) % buf.length; count++;
+            notEmpty.signal();                            // vừa có hàng: gọi consumer
+        } finally { lock.unlock(); }
+    }
+
+    public E take() throws InterruptedException {
+        lock.lockInterruptibly();
+        try {
+            while (count == 0) notEmpty.await();          // rỗng: nhả lock, ngủ
+            @SuppressWarnings("unchecked") E e = (E) buf[head];
+            buf[head] = null;                             // nhả tham chiếu, tránh giữ rác
+            head = (head + 1) % buf.length; count--;
+            notFull.signal();                             // vừa trống một ô: gọi producer
+            return e;
+        } finally { lock.unlock(); }
+    }
+
+    public boolean offer(E e, long timeout, TimeUnit u) throws InterruptedException {
+        long nanos = u.toNanos(timeout);
+        lock.lockInterruptibly();
+        try {
+            while (count == buf.length) {
+                if (nanos <= 0) return false;
+                nanos = notFull.awaitNanos(nanos);        // chờ có ngân sách thời gian
+            }
+            buf[tail] = e; tail = (tail + 1) % buf.length; count++;
+            notEmpty.signal(); return true;
+        } finally { lock.unlock(); }
+    }
 }
+~~~
+Bản {{poll(timeout)}} đối xứng: chờ tới hạn trên notEmpty rồi trả null nếu vẫn rỗng. {{lockInterruptibly()}} thay cho {{lock()}} để thread đang chờ lock vẫn huỷ được khi shutdown.
+
+### Vì sao từng bước như vậy
+1. **Mọi lần đọc/ghi count, head, tail đều nằm trong lock.** Cái gì: lock là vùng găng duy nhất. Vì sao cần: nếu không khoá, hai producer cùng đọc count chưa đầy rồi cùng ghi vào một ô, mất phần tử. Ví dụ: count = 9, capacity = 10; hai thread cùng thấy "còn chỗ", cùng ghi vào tail, một phần tử bị ghi đè.
+2. **{{while}} thay vì {{if}}.** Sau {{await()}}, thread phải xin lại lock rồi kiểm tra lại từ đầu: có thể bị thức giả, hoặc thread consumer khác đã lấy mất phần tử vừa được báo. Dùng {{if}} sẽ lấy trên hàng đợi rỗng hoặc ghi vượt sức chứa.
+3. **Không {{signal()}} trước khi đổi trạng thái.** Thứ tự đúng là đổi count rồi mới báo. Nếu báo trước, thread được gọi dậy có thể kiểm tra và quay lại ngủ vì trạng thái chưa đổi.
+4. **{{signal()}} là đủ, {{signalAll()}} là thừa ở đây.** Vì sao: mỗi lần put thành công chỉ tạo đúng một phần tử, nên chỉ cần đúng một consumer tỉnh dậy; mỗi lần take chỉ giải phóng đúng một ô, nên chỉ cần một producer. {{signalAll()}} đánh thức cả hàng chờ rồi tranh nhau lock, phần lớn quay lại ngủ: gọi là thundering herd (đàn bò cùng chạy qua một cửa hẹp). {{signalAll}} chỉ cần khi một thread ngủ tỉnh dậy có thể làm thay đổi điều kiện cho nhiều người khác nhau.
+
+### Race có thể xảy ra và cách chặn
+| Race | Hậu quả nếu sai | Cách chặn |
+|---|---|---|
+| Hai producer cùng check count | Ghi đè, vượt capacity | Một lock duy nhất + vòng lặp while |
+| Consumer thức giả khi hàng rỗng | Lấy phần tử không tồn tại | while (count == 0) await |
+| Producer bị gọi dậy nhưng ô trống bị lấy mất | Ghi vượt capacity | while nên kiểm tra lại |
+| Interrupt lúc đang chờ | Mất phần tử hoặc treo | Mutation chưa xảy ra trước await nên ném InterruptedException là an toàn; không nuốt ngoại lệ |
+| Quên unlock khi có exception | Toàn bộ hệ thống treo | unlock trong finally |
+
+### Đối chiếu với wait/notify
+| Khía cạnh | synchronized + wait/notify | ReentrantLock + Condition |
+|---|---|---|
+| Số hàng chờ | Một wait set duy nhất cho mỗi monitor | Nhiều Condition riêng: notFull, notEmpty |
+| Đánh thức có chọn lọc | Không: notify() chọn tuỳ ý một thread, có thể chọn nhầm phía | Có: signal() đúng Condition cần |
+| Hệ quả thực tế | Thường buộc notifyAll(), gây thundering herd | signal() chính xác, ít tranh chấp |
+| Tính năng thêm | Không có timeout chờ lock | tryLock(timeout), lockInterruptibly, fair |
+| Rủi ro | Đơn giản, không quên unlock | Quên unlock trong finally là treo |
+
+### Test bằng nhiều thread (xác định, không ngủ đoán mò)
+1. **Đơn luồng**: put 1..capacity rồi offer(timeout ngắn) phải trả false; take hết phải đúng thứ tự FIFO (vào trước ra trước); poll(timeout ngắn) trên hàng rỗng trả null.
+2. **Đa luồng tổng quát**: capacity 100, 4 producer mỗi producer put một dải số riêng, 3 consumer cộng dồn vào {{AtomicLong}} (bộ đếm nguyên tử, cộng mà không mất) và đếm số phần tử lấy được. Chờ bằng {{Future.get(timeout)}} với timeout thật, không dùng sleep. Kiểm tra: tổng bằng tổng kỳ vọng và số lượng bằng đúng số đã put, chứng minh không mất, không trùng, không ghi đè.
+3. **Test chặn**: khay đầy capacity phần tử, gọi offer với timeout 50 ms phải trả false (xác định vì không thuật toán nào giải phóng ô khi chưa có consumer); sau một lần take, offer phải thành công.
+
+### Khi nào dùng, khi nào không
+- Dùng: producer và consumer trong cùng một JVM, cần chặn có kiểm soát và backpressure (áp lực ngược: consumer chậm thì producer chậm theo thay vì phình RAM).
+- Không dùng: cần bền vững qua crash (cần Kafka hoặc DB), cần nhiều producer/consumer ở mức cực cao mà một lock duy nhất thành điểm nghẽn (khi đó cân nhắc {{ArrayBlockingQueue}}, {{LinkedBlockingQueue}} có sẵn hoặc ring buffer khoá mảnh).
+
+### Ví dụ đời thực
+Một pipeline nạp giao dịch: 4 producer ghi 200.000 giao dịch, queue capacity 100, giá trị giao dịch từ 1 tới 200.000. Bản sai dùng {{if}} và {{notifyAll}}: chạy ổn nhiều ngày vì hàng hiếm khi rỗng đúng lúc, tới một đợt consumer chậm 3 giây, 3 consumer cùng tỉnh dậy tranh nhau một phần tử, một consumer lấy trên hàng rỗng và chết vì lỗi, hai consumer còn lại chờ mãi. Thread dump cho thấy producer kẹt ở notFull. Bản đúng ở trên: test đa luồng ở trên chạy 20 lần liên tiếp đều khớp tổng 20.001.000.000 (200.000 x 200.001 / 2) và đúng 200.000 phần tử; độ trễ p99 của put khi không đầy là dưới 1 ms.
+
+### Trả lời mẫu khi phỏng vấn
+"Em cài bằng một mảng vòng cố định, một ReentrantLock ôm toàn bộ trạng thái gồm head, tail và count, và hai Condition riêng là notFull và notEmpty. Bất biến em giữ là count luôn nằm giữa 0 và capacity, và mọi lần đọc ghi trạng thái đều trong lock. Khi put mà hàng đầy, em await trên notFull và nhả lock; tỉnh dậy thì em kiểm tra lại bằng vòng while vì có thức giả và có thread khác tranh mất ô trống. Đặt xong một phần tử em signal đúng notEmpty, lấy ra một phần tử em signal đúng notFull, vì mỗi thao tác chỉ cứu đúng một thread phía bên kia nên signal là đủ, signalAll chỉ gây đánh thức thừa. Em luôn unlock trong finally và dùng lockInterruptibly để shutdown huỷ được thread đang chờ. Test thì em chạy bốn producer và ba consumer với latch xuất phát chung, timeout trên Future, và kiểm tra tổng cùng số lượng, nên không mất và không trùng phần tử. So với wait notify, điểm hơn là hai hàng chờ tách biệt giúp đánh thức đúng phía thay vì notifyAll."
+
+> Senior tip: khi phỏng vấn, hãy nói thêm câu này: trong production em hiếm khi tự cài hàng đợi mà dùng ArrayBlockingQueue có sẵn, nhưng cài tay một lần giúp em hiểu vì sao phải là vòng lặp while và vì sao signal đúng Condition rẻ hơn signalAll. Và luôn đặt giới hạn rõ: put chặn vô hạn khi consumer chết sẽ treo producer, nên ở biên hệ thống nên dùng offer có timeout kèm metric số lần từ chối.`,
+  follow: [
+    'Fair lock (khoá công bằng) của ReentrantLock đánh đổi điều gì, khi nào bật?',
+    'interrupt xảy ra đúng lúc thread vừa lấy phần tử ra khỏi hàng đợi thì sao?',
+    'Capacity nên chọn bao nhiêu theo định lượng (số lượng producer/consumer, độ trễ xử lý)?'
+  ],
+  tags: ['live-coding', 'bounded queue', 'Condition', 'producer-consumer', 'invariant']
+},
+{
+  id: 'concurrency-117',
+  topic: 'concurrency',
+  level: 'mid',
+  q: 'Live-coding: viết hàm retry gọi một thao tác có thể lỗi tạm thời, với exponential backoff (chờ tăng gấp đôi) cộng jitter (ngẫu nhiên hoá thời gian chờ), giới hạn số lần và ngân sách tổng, chỉ retry lỗi tạm thời, tiêm Clock/Sleeper để test xác định không cần chờ thật. Vì sao không retry mọi lỗi và không retry ngay lập tức?',
+  a: `**Tóm tắt:** Retry là gọi lại khi lỗi chỉ là tạm thời, với thời gian chờ tăng dần theo cấp số nhân và cộng thêm ngẫu nhiên để các client không cùng tỉnh dậy một lúc. Hàm retry phải có ba cái phanh: số lần tối đa, thời gian chờ tối đa cho một lần (cap), và ngân sách tổng cho cả quá trình (deadline). Chỉ retry lỗi tạm thời như mạng chập chờn hay mã 429/503; lỗi nghiệp vụ dứt khoát thì dừng ngay, interrupt thì khôi phục cờ đã bị ngắt và dừng.
+
+### Thuật ngữ cần nắm
+- **Exponential backoff**: lần chờ sau gấp đôi lần trước, ví dụ 100 ms, 200 ms, 400 ms. Vì sao: cho đối tác đang quá tải thời gian hồi phục thay vì đổ thêm việc.
+- **Jitter**: cộng phần ngẫu nhiên vào thời gian chờ, ví dụ chờ trong khoảng [base/2, base]. Vì sao: nếu 1.000 client cùng lỗi ở giây 0 và cùng tỉnh ở giây 1, chúng tạo một đợt sóng ver hai phá sập đối tác lần hai.
+- **Transient (tạm thời)**: lỗi có thể tự hết sau một lúc: timeout mạng, 429 Too Many Requests (quá tải, bị giới hạn tốc độ), 503 Service Unavailable, khoá chết của DB. Ngược lại **permanent (vĩnh viễn)**: sai dữ liệu đầu vào, không đủ quyền, lỗi lập trình.
+- **Idempotent (lặp lại an toàn)**: gọi nhiều lần cho kết quả như gọi một lần, ví dụ GET, hoặc PUT kèm khoá idempotency. POST nạp tiền mà không có khoá thì retry có thể trừ tiền hai lần.
+- **Sleeper/Clock tiêm vào (dependency injection)**: truyền hàm ngủ và đồng hồ từ ngoài vào thay vì gọi thẳng Thread.sleep và System.currentTimeMillis trong thân hàm, để test dùng bản giả ghi lại các khoảng chờ mà không chờ thật.
+
+### Lời giải Java (JDK thuần)
+~~~java
+interface Sleeper { void sleep(long millis) throws InterruptedException; }
+interface Retryable<T> { T run() throws Exception; }
+
+record Policy(int maxAttempts, long initialDelayMs, long maxDelayMs,
+              long maxElapsedMs, Predicate<Exception> retryable, Random random) {}
+
+static long baseDelay(Policy p, int attempt) {          // attempt = 1, 2, ...
+    long d = p.initialDelayMs();
+    for (int i = 1; i < attempt && d < p.maxDelayMs(); i++)
+        d = Math.min(p.maxDelayMs(), d * 2);            // nhân đôi, chặn trần, tránh tràn số
+    return d;
+}
+
+static <T> T execute(Retryable<T> op, Policy p, Sleeper sleeper, Clock clock)
+        throws Exception {
+    Instant deadline = clock.instant().plusMillis(p.maxElapsedMs());
+    Exception last = null;
+    for (int attempt = 1; attempt <= p.maxAttempts(); attempt++) {
+        try {
+            return op.run();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();         // khôi phục cờ đã bị ngắt
+            throw ie;
+        } catch (Exception e) {
+            last = e;
+            if (attempt == p.maxAttempts() || !p.retryable().test(e)) throw e;
+            long base = baseDelay(p, attempt);
+            long delay = base / 2 + (long) (p.random().nextDouble() * (base / 2 + 1));
+            if (clock.instant().plusMillis(delay).isAfter(deadline)) throw e;
+            try { sleeper.sleep(delay); }
+            catch (InterruptedException ie) {
+                Thread.currentThread().interrupt(); throw ie;
+            }
+        }
+    }
+    throw last;
+}
+~~~
+Công thức delay ở trên là **equal jitter**: một nửa cố định cộng một nửa ngẫu nhiên, luôn nằm trong [base/2, base] nên không vượt trần cap. Biến thể full jitter lấy ngẫu nhiên trong [0, base], rẻ hơn về tải nhưng lần chờ có thể rất ngắn. Policy production thường đặt: maxAttempts gồm lần đầu, ví dụ 4 (1 lần đầu + 3 lần thử lại), initialDelayMs 100, maxDelayMs 2.000, maxElapsedMs 10.000.
+
+### Vì sao từng quyết định như vậy
+1. **Chỉ retry lỗi tạm thời.** Cái gì: predicate quyết định theo loại ngoại lệ hoặc mã trạng thái HTTP. Vì sao: lỗi vĩnh viễn retry bao nhiêu lần cũng sai, chỉ tốn thời gian và che mất lỗi thật. Ví dụ: gửi đơn thiếu trường bắt buộc thì đối tác trả 400 mãi mãi; retry 4 lần chỉ làm chậm phản hồi từ 50 ms thành 10 giây.
+2. **Exponential kèm trần cap.** Vì sao cần trần: không trần thì baseDelay lần 10 đã là 100 giây, một request treo cả phút. Vòng nhân đôi ở trên dừng ngay khi chạm trần nên cũng tránh tràn số long khi attempt lớn.
+3. **Ngân sách tổng deadline riêng với số lần.** Cái gì: trước khi ngủ, kiểm tra lần chờ tiếp theo có vượt deadline không. Vì sao: 4 lần thử mỗi lần chờ 2 giây cộng thời gian gọi 1 giây đã là 11 giây, có thể vượt ngân sách của request cha. Deadline là phanh thứ hai độc lập.
+4. **Không nuốt InterruptedException.** Khi thread bị ngắt lúc đang ngủ, phải đặt lại cờ interrupt rồi ném lên. Nếu nuốt và retry tiếp, shutdown hoặc huỷ request sẽ không bao giờ dừng được thread này.
+5. **Không retry khi thao tác không idempotent.** Timeout là trường hợp nguy hiểm nhất: client không biết lệnh đã tới nơi chưa. Thứ tự đúng là retry kèm khoá idempotency phía server (mỗi lệnh một khoá duy nhất), hoặc chỉ retry thao tác đọc.
+
+### Race và bẫy cần nêu khi được hỏi
+| Bẫy | Triệu chứng | Cách chặn |
+|---|---|---|
+| Retry mọi lỗi | Lỗi 400 bị che, request chậm 10 giây mới trả lỗi | Predicate chỉ nhận lỗi tạm thời |
+| Retry ngay, không chờ | Cụm client tạo retry storm (bão thử lại) | Exponential backoff cộng jitter |
+| Không có trần và deadline | Một request giữ thread hàng phút | Cap cho mỗi lần chờ + ngân sách tổng |
+| Retry thao tác trừ tiền không khoá | Trừ tiền hai lần khi timeout giả | Khoá idempotency hoặc không retry |
+| Nuốt interrupt | Shutdown treo, thread không chết | Đặt lại cờ interrupt rồi ném |
+| Retry cả Error | OutOfMemoryError bị thử lại | Chỉ bắt Exception, để Error lan truyền |
+
+### Test xác định bằng Sleeper và Clock giả
+Bàn test không chờ thời gian thật: một Sleeper giả ghi lại danh sách delay rồi tự cộng vào một Clock giả đang biến đổi được (ví dụ AtomicLong chứa mili-giây hiện tại, Clock.fixed cộng dồn).
+1. **Thành công sau 3 lần lỗi tạm thời**: thao tác giả ném lỗi tạm thời 3 lần rồi trả "ok". Kiểm tra: kết quả ok, số lần gọi đúng 4, danh sách delay đúng 3 phần tử, mỗi phần tử nằm trong [base/2, base] tương ứng và tăng dần theo trần.
+2. **Lỗi vĩnh viễn**: predicate trả false. Kiểm tra: đúng 1 lần gọi, không có delay nào, ngoại lệ gốc lan truyền nguyên vẹn.
+3. **Hết ngân sách**: đặt maxElapsedMs nhỏ hơn tổng chờ. Kiểm tra: dừng trước maxAttempts và ném lỗi cuối cùng, không ngủ vượt deadline.
+4. **Interrupt**: Sleeper giả ném InterruptedException ở lần ngủ đầu. Kiểm tra: execute ném ngay và cờ interrupt của thread được đặt lại là true (nhớ xoá cờ bằng Thread.interrupted() sau test để không bẩn các test khác).
+
+### Ví dụ đời thực
+Một service gọi đối tác thanh toán, p99 300 ms. Bản cũ retry ngay 3 lần mọi lỗi: một buổi tối đối tác chậm, 2.000 request cùng timeout sau 1 giây và cùng retry ngay lập tức, lưu lượng gọi đối tác tăng gấp 4 trong 1 phút, đối tác trả 503 hàng loạt, tỷ lệ lỗi lên 38%. Bản mới dùng policy ở trên kèm predicate chỉ nhận timeout mạng, 429, 503 và khoá idempotency theo mã giao dịch: lần sóng tương tự tuần sau, các lần thử lại trải đều trong [50, 2.000] ms, tỷ lệ lỗi cao nhất chỉ 0,8%, số request bị từ chối vì quá tải giảm từ 38% xuống 1,2%, và không có giao dịch nào bị trừ hai lần vì khoá idempotency chặn bản sao.
+
+### Khi nào dùng, khi nào không
+- Dùng: gọi mạng/DB có lỗi chập chờn đã biết, thao tác idempotent, có ngân sách thời gian tổng rõ ràng.
+- Không dùng: lỗi nghiệp vụ dứt khoát, thao tác không lặp lại an toàn, hoặc hệ thống đã quá tải tới mức retry chỉ làm nặng thêm (khi đó cần circuit breaker cắt mạch và hàng đợi bền, ngoài phạm vi bài này).
+
+### Trả lời mẫu khi phỏng vấn
+"Em viết một vòng lặp thử tối đa maxAttempts lần, trong đó lần đầu tính là một lần thử. Chỉ những lỗi tạm thời mới được thử lại, ví dụ timeout mạng, 429, 503 hoặc khoá chết của DB; lỗi dữ liệu sai em dừng ngay vì thử lại không thay đổi kết quả. Thời gian chờ em tính theo cấp số nhân từ 100 mili giây gấp đôi mỗi lần, chặn ở trần 2 giây, rồi cộng jitter kiểu nửa cố định nửa ngẫu nhiên để các client không cùng tỉnh dậy một lúc. Em còn đặt một ngân sách tổng, trước khi ngủ em kiểm tra lần chờ tiếp theo có vượt deadline không thì dừng và ném lỗi gần nhất. Hai điểm em luôn nhấn mạnh là không bao giờ retry thao tác trừ tiền khi chưa có khoá idempotency, vì timeout rất mơ hồ, và không bao giờ nuốt InterruptedException mà phải đặt lại cờ rồi dừng. Để test, em tiêm Sleeper giả ghi lại các khoảng chờ và Clock giả tự tiến, nên test chạy trong mili giây mà vẫn khẳng định được đúng số lần gọi và khoảng chờ nằm trong cận."
+
+> Senior tip: khi được hỏi "sao không dùng Resilience4j hay Spring Retry", cứ trả lời thẳng: production em dùng thư viện đó, nhưng tự viết một bản 40 dòng trong phỏng vấn giúp em chứng minh ba phanh (số lần, trần chờ, ngân sách tổng) và việc phân loại lỗi tạm thời. Trong code thật, hãy log và đếm metric theo số lần thử lại: retry mà không có metric thì tới ngày sự cố bạn mù tịt nguyên nhân.`,
+  follow: [
+    'Full jitter khác equal jitter thế nào, khi nào chọn bản nào?',
+    'Retry-After từ server (ví dụ 429 kèm header) nên hoà với backoff của client ra sao?',
+    'Timeout ambiguous (không biết lệnh đã tới nơi chưa) xử lý thế nào với thao tác nạp tiền?'
+  ],
+  tags: ['live-coding', 'retry', 'exponential backoff', 'jitter', 'idempotent', 'testability']
+},
+{
+  id: 'concurrency-118',
+  topic: 'concurrency',
+  level: 'lead',
+  q: 'Live-coding: viết token bucket rate limiter (bộ giới hạn tốc độ kiểu xô thẻ) thread-safe không dùng khoá, nạp thẻ theo thời gian bằng một cổng đồng hồ tiêm vào, một vòng CAS trên AtomicReference (so sánh-và-gán nguyên tử). Nêu invariant, race cấp thừa thẻ, vì sao hai AtomicLong riêng lẻ là sai, và cách test đa luồng xác định bằng đồng hồ giả.',
+  a: `**Tóm tắt:** Token bucket là một cái xô chứa tối đa C thẻ; mỗi request lấy một thẻ mới được qua, thẻ được nạp lại liên tục theo thời gian với tốc độ R thẻ/giây, xô đầy thì thẻ nạp thêm bị bỏ đi (đây là cơ chế cho phép burst, tức bùng nổ ngắn hạn, có giới hạn). Cài đặt không khoá gói hai số phải luôn khớp nhau (số thẻ và mốc nạp gần nhất) vào một State bất biến, dùng vòng CAS trên {{AtomicReference}}: đọc trạng thái, tính số thẻ sau nạp, thử gán trạng thái mới, thua thì đọc lại và tính lại. Tiêm cổng đồng hồ {{LongSupplier}} để test đóng băng thời gian và chứng minh đúng số thẻ được cấp.
+
+### Thuật ngữ cần nắm
+- **Rate limiter**: bộ giới hạn số request đi qua trong một khoảng thời gian, bảo vệ tài nguyên chung như DB hay API đối tác.
+- **Capacity (sức chứa xô)**: số thẻ tối đa, quyết định burst lớn nhất được phép.
+- **Refill rate (tốc độ nạp)**: số thẻ nạp thêm mỗi giây khi xô chưa đầy.
+- **CAS (compare-and-swap, so sánh và gán)**: phép toán nguyên tử trên phần cứng: gán giá trị mới chỉ khi giá trị hiện tại vẫn bằng giá trị vừa đọc. Thua CAS nghĩa là có thread khác vừa sửa trước.
+- **Lazy refill (nạp lười)**: không có thread nền nạp thẻ định kỳ; mỗi lần gọi tự tính số thẻ đã nạp theo thời gian trôi qua kể từ mốc cuối.
+- **Nano clock đơn điệu**: đồng hồ đếm thời gian chạy liên tục (nanoTime), không nhảy ngược khi hệ thống chỉnh giờ, khác với giờ treo tường.
+
+### Lời giải Java (JDK thuần, không khoá)
+~~~java
+record State(double tokens, long lastNanos) {}
+
+class TokenBucket {
+    private final AtomicReference<State> state;
+    private final double capacity;
+    private final double ratePerSec;
+    private final LongSupplier nanoClock;
+
+    TokenBucket(double capacity, double ratePerSec, LongSupplier nanoClock) {
+        if (capacity <= 0 || ratePerSec <= 0)
+            throw new IllegalArgumentException("capacity, rate > 0");
+        this.capacity = capacity;
+        this.ratePerSec = ratePerSec;
+        this.nanoClock = nanoClock;
+        this.state = new AtomicReference<>(new State(capacity, nanoClock.getAsLong()));
+    }
+
+    boolean tryAcquire(int permits) {
+        if (permits <= 0) throw new IllegalArgumentException("permits > 0");
+        if (permits > capacity) return false;   // xin quá sức chứa: không bao giờ được
+        while (true) {
+            State cur = state.get();
+            long now = nanoClock.getAsLong();
+            long elapsed = Math.max(0L, now - cur.lastNanos());
+            double refill = Math.min(capacity,
+                    cur.tokens() + elapsed * ratePerSec / 1_000_000_000.0);
+            boolean granted = refill >= permits;
+            State next = new State(granted ? refill - permits : refill, now);
+            if (state.compareAndSet(cur, next)) return granted;
+            // thua CAS: thread khác đã gán trước, đọc lại và tính lại từ đầu
+        }
+    }
+}
+~~~
+Lưu ý mấu chốt của vòng lặp: khi CAS thua, cả phép nạp lẫn phép trừ đều bị huỷ bỏ cùng nhau và tính lại trên trạng thái mới nhất, nên không mất thẻ nạp cũng không cấp thừa. Khi không đủ thẻ vẫn CAS trạng thái đã nạp (refill, now) trước khi trả false, để mốc thời gian tiến lên và các lần gọi sau tính trên nền mới.
+
+### Invariant và race cần gọi tên
+1. **Invariant**: tại mọi thời điểm ngoài vòng lặp, 0 <= tokens <= capacity, và lastNanos không bao giờ đi ngược. Tổng số thẻ đã cấp tới thời điểm T không bao giờ vượt capacity cộng với R x thời gian đã trôi.
+2. **Race cấp thừa thẻ (bẫy kinh điển)**: hai thread cùng đọc tokens = 1, cùng tính "đủ", cùng trừ thành 0 và cùng trả true. Một thẻ bị bán hai lần. Vòng CAS chặn đúng chỗ này: chỉ một trong hai CAS thắng, thread thua đọc lại tokens = 0 và tính lại thành không đủ.
+3. **Vì sao hai AtomicLong riêng lẻ là sai**: mỗi biến tự nó nguyên tử, nhưng cặp (tokens, lastNanos) không nguyên tử cùng nhau. Thread A đọc tokens cũ, thread B nạp thẻ và đẩy mốc thời gian, A gán lại tokens cũ kèm mốc mới, thẻ vừa nạp bị nuốt mất hoặc bị tính hai lần tuỳ thứ tự xen kẽ. Gói cặp giá trị vào một State bất biến và CAS trên chính object đó biến phép cập nhật hai biến thành một phép nguyên tử duy nhất.
+4. **Đồng hồ đi ngược**: elapsed bị chặn bằng Math.max(0, ...) nên giờ hệ thống nhảy ngược không tạo thẻ âm; với nanoTime đơn điệu trường hợp này thực tế không xảy ra, nhưng chặn rẻ hơn là debug.
+5. **Xin nhiều thẻ hơn sức chứa**: trả false ngay. Nếu cho phép trừ âm thành "nợ", một request tham lam có thể chặn mọi request nhỏ phía sau rất lâu; chính sách nợ (borrowing) là quyết định nghiệp vụ riêng, không tự ý mặc định trong code nền.
+
+### CAS không khoá đổi lại điều gì
+| Khía cạnh | Vòng CAS trên AtomicReference | synchronized trên từng bucket |
+|---|---|---|
+| Chặn thread | Không: thread thua quay lại tính tiếp | Có: thread chờ khoá, hệ điều hành lo việc ngủ |
+| Đoạn găng nóng | Một key nóng bị nhiều thread tranh CAS có thể khiến vài thread lặp vô hạn (livelock cục bộ ở vòng CAS) | Hàng chờ khoá ngắn và có thứ tự |
+| Độ phức tạp | Phải tự viết vòng lặp và gói State | Ngắn, dễ đọc, JVM tối ưu monitor |
+| Fairness (công bằng) | Không đảm bảo thứ tự tới trước | Tới trước thường được phục vụ trước hơn |
+| Khi thắng | Nhiều key, tranh chấp thấp, cần độ trễ thấp | Một key cực nóng, đơn giản là đủ |
+
+Kết luận thực tế nêu trong phỏng vấn: bucket theo từng khoá (per-key) thì vùng găng đã tách theo key nên CAS hay synchronized đều đủ nhanh; CAS thắng khi cần tránh chặn và đo được tranh chấp khoá, còn một bucket toàn cục bị cả hệ thống tranh nhau thì synchronized ngắn gọn và dễ lý luận hơn. Đừng tuyên bố CAS luôn nhanh hơn.
+
+### Test đa luồng xác định bằng đồng hồ giả
+Chìa khoá là đóng băng thời gian: {{AtomicLong now}} đóng vai đồng hồ, truyền {{now::get}} vào bucket, test tự cộng giờ. Không có sleep, không phụ thuộc tốc độ máy.
+1. **Đóng băng ở t = 0, bắn 100 thread cùng lúc**: bucket capacity 10, rate 5/giây, 100 thread qua cổng xuất phát chung (CountDownLatch) cùng tryAcquire(1). Đếm số lần true bằng AtomicInteger. Khẳng định: đúng 10, không phải 9 hay 11. Đây là test bắt race cấp thừa trực tiếp.
+2. **Tiến đồng hồ 2 giây**: nạp thêm đúng 10 thẻ (5/giây x 2), bắn tiếp 100 thread. Khẳng định lại đúng 10 thẻ được cấp, chứng minh không cộng dồn vượt trần và không mất thẻ vì CAS thua.
+3. **Trần sức chứa**: tiến đồng hồ 100 giây rồi bắn: vẫn đúng 10, không phải 500, vì min(capacity, ...) chặn trên.
+4. **Trường hợp biên**: tryAcquire(0) ném ngoại lệ, tryAcquire(11) với capacity 10 trả false, và nhiều vòng lặp của cả bốn test liên tiếp trong CI để bắt race hiếm.
+
+### Ví dụ đời thực
+Một cổng API cho mỗi API key tối đa 100 request/giây với burst 200, bị 50.000 lần gọi/giây từ nhiều thread trong một instance. Bản đầu dùng hai AtomicLong riêng lẻ: đo được tổng số request được qua vượt giới hạn tới 8% trong giờ cao điểm, tức một key đáng lẽ tối đa 100 request/giây (burst 200) lại lọt khoảng 108 request/giây tính trung bình dài hạn, đối tác trả 429 dồn dập và một khách lớn bị khoá. Bản CAS ở trên và bản khoá theo từng bucket được benchmark cạnh nhau: ở tranh chấp vừa, CAS nhanh hơn khoảng 30% về độ trễ p99 của vòng kiểm tra; khi một key nóng bị 500 thread tranh nhau, bản CAS bắt đầu tốn CPU ở vòng lặp thua và bản synchronized trên bucket thắng. Quyết định cuối: CAS cho bucket theo key trong ConcurrentHashMap, cộng metric số request bị từ chối theo từng key và header Retry-After khi từ chối.
+
+### Trả lời mẫu khi phỏng vấn
+"Em cài token bucket bằng nạp lười: không có thread nền nào nạp thẻ, mỗi lần gọi em tính số thẻ có bằng số thẻ cũ cộng tốc độ nhân thời gian trôi qua, chặn ở sức chứa. Hai số thẻ và mốc nạp phải cập nhật cùng nhau nên em gói vào một State bất biến và dùng vòng CAS trên AtomicReference. Đọc trạng thái, tính nạp, nếu đủ thì trừ thẻ và thử CAS, không đủ thì CAS trạng thái đã nạp rồi trả false; thua CAS thì đọc lại tính lại từ đầu, như vậy thẻ không mất cũng không bị cấp thừa. Em nhấn mạnh bẫy hai AtomicLong riêng lẻ: từng biến nguyên tử nhưng cặp giá trị thì không, thread nọ có thể ghi đè phần nạp của thread kia. Đồng hồ em tiêm LongSupplier dùng nanoTime đơn điệu, xin quá sức chứa thì trả false ngay, và thời gian trôi qua bị chặn không âm. Test của em đóng băng đồng hồ bằng AtomicLong, bắn một trăm thread qua latch xuất phát chung và khẳng định đúng mười thẻ được cấp, rồi tiến giờ hai giây và khẳng định đúng mười thẻ nữa. Em cũng nói thẳng CAS không phải lúc nào cũng thắng: một bucket cực nóng thì synchronized ngắn gọn hơn."
+
+> Senior tip: ở vòng lead, interviewer hay gài câu "nhiều instance thì sao". Trả lời đúng là mỗi pod giới hạn riêng nên tổng quota nhân theo số pod; muốn giới hạn toàn cục phải dùng Redis với script Lua nguyên tử, đổi lại một vòng mạng mỗi request. Và dù dùng CAS hay khoá, hãy gắn metric denied theo key: mười phút gỡ sự cố "bị chặn oan" bắt đầu từ con số đó.`,
+  follow: [
+    'Một bucket toàn cục bị 500 thread tranh nhau: CAS vòng lặp thua hay synchronized tốt hơn, vì sao?',
+    'State theo API key lưu trong ConcurrentHashMap: key rác làm phình bộ nhớ thế nào, dọn ra sao?',
+    'tryAcquire với timeout (chờ tới khi có thẻ, tối đa X ms) cài trên nền CAS này thế nào?'
+  ],
+  tags: ['live-coding', 'token bucket', 'rate limiter', 'CAS', 'AtomicReference', 'invariant']
+},
 );
