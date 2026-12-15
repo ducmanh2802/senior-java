@@ -25288,4 +25288,271 @@ Tôi tách cấu hình thành hai loại khác hẳn nhau. Cấu hình thường
   ],
   tags: ['config-management', 'secret', 'rotation', 'kubernetes', 'aws-secrets-manager', 'spring-cloud-config', 'multi-env', 'external-secrets']
 },
+{
+  id: 'devops-281',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Sau khi bật remote build cache dùng chung, CI xanh bất thường nhưng staging lại nổ NoSuchMethodError dù source không đổi, và một job bị timeout vẫn ghi cache dở dang cho job sau dùng lại. Bạn phân biệt cache dependency với cache output của build, truy nguyên cache độc (poison) và thiết kế quyền ghi, khóa cache cùng build sạch ban đêm thế nào để vừa nhanh vừa không đánh mất niềm tin vào CI?',
+  a: `**Tóm tắt:** Remote build cache và cache thư mục dependency là **hai thứ khác loại** bị trộn thành một. Cache dependency (.m2 hay Gradle home) chỉ chứa thư viện tải từ kho phần mềm, sai thì tối đa là tải lại; còn **cache output** chứa class đã biên dịch và kết quả test của một lần chạy cụ thể, sai thì CI **xanh giả trên mã nguồn không phải của mình**. Cách sửa gồm bốn lớp: tách hai loại cache và đặt chính sách tin cậy khác nhau cho chúng, cho phép nhánh được bảo vệ mới được ghi output còn pull request chỉ đọc, khóa cache theo băm của mọi đầu vào thật (source, cấu hình build, phiên bản JDK, wrapper) thay vì theo tên nhánh, và chạy build sạch hoàn toàn không dùng cache mỗi đêm để đối chiếu, biến cache thành tối ưu chứ không bao giờ là nguồn sự thật.
+
+### Từ gốc, giải thích như cho người mới
+- **Remote build cache (bộ nhớ đệm build từ xa)** là kho chung lưu kết quả của từng việc nhỏ trong build (biên dịch một module, chạy một nhóm test). Lần sau gặp đúng việc y hệt thì lấy kết quả sẵn thay vì làm lại. Giống tủ đồ chung của cả xưởng: ai cũng gửi đồ vào, ai cũng lấy đồ ra.
+- **Cache dependency** là tủ khác hẳn: chỉ chứa các thư viện tải về từ kho phần mềm trung tâm (Maven Central hay kho nội bộ). Nội dung của nó có thể kiểm chứng lại bằng checksum (mã kiểm tra toàn vẹn) từ kho gốc.
+- **Cache độc (cache poisoning)** là khi tủ chung chứa đồ bẩn: một job hỏng, job bị cắt giữa chừng, hoặc một nhánh lạ ghi kết quả không khớp mã nguồn thật vào tủ, mọi job sau lấy nhầm đồ đó mà không hề hay biết.
+- **Khóa cache (cache key)** là nhãn dán trên ngăn tủ. Nhãn thiếu thành phần thì hai ngăn khác nhau bị coi là một.
+- **Build sạch (clean build)** là build xóa sạch kết quả cũ và không dùng cache nào, biên dịch lại từ mã nguồn. Đây là cách duy nhất để biết kết quả cache có đúng hay không.
+
+### Vì sao xanh giả là lỗi nguy hiểm nhất của CI
+CI chậm thì dev bực nhưng vẫn nhận ra. CI xanh giả thì nguy hiểm hơn nhiều: tín hiệu merge đáng tin nhất của team hoá ra đo một thứ không tồn tại. Output cache lưu thẳng file .class đã biên dịch. Nếu lần chạy trước ghi nhầm class cũ vào cache với nhãn trùng nhãn của lần chạy này, job hiện tại bỏ qua biên dịch, chạy test trên class cũ, báo xanh, đóng gói artifact từ class cũ, và lỗi thật chỉ nổ khi chạy trên staging bằng NoSuchMethodError hay hành vi lệch. Kiểm tra bằng mắt trên diff thì không thấy gì, vì diff hoàn toàn đúng.
+
+Ba đường đồ bẩn vào tủ chung hay gặp nhất:
+
+| Đường vào | Cơ chế | Triệu chứng điển hình |
+|---|---|---|
+| Job timeout hoặc bị hủy giữa chừng | Việc biên dịch ghi cache dở dang rồi job chết, cache vẫn nhận phần đã ghi | Lần sau restore thiếu file, lỗi khó hiểu kiểu thiếu class |
+| Nhánh lạ hoặc pull request ghi cache | Nhánh thử nghiệm sửa thư viện, ghi output của nó lên tủ chung với nhãn thiếu thành phần phân biệt | Main xanh trên output của nhánh lạ, deploy nổ |
+| Nhãn thiếu phiên bản JDK hoặc wrapper | Cùng source nhưng JDK khác cho ra class khác bytecode, nhãn lại giống nhau | Chạy được trên CI, nổ trên môi trường dùng JDK còn lại |
+
+### Tách hai loại cache, hai chính sách tin cậy
+Đây là điểm mấu chốt của cả câu, phải nói tách bạch khi phỏng vấn.
+
+**Cache dependency** chứa thư viện từ kho phần mềm. Chính sách đúng là: khóa theo băm của file cấu hình dependency và file khóa phiên bản, cho phép mọi job khôi phục, và khi nghi ngờ thì xóa thẳng vì tải lại từ kho gốc là cùng một nội dung đã được checksum ở kho. Đồ trong tủ này sai cùng lắm làm build đỏ, không làm xanh giả được.
+
+**Cache output** chứa kết quả suy ra từ mã nguồn của chính bạn. Chính sách đúng là ngược lại: chỉ job trên nhánh được bảo vệ (protected branch, ví dụ nhánh chính) mới được ghi, pull request và nhánh tính năng chỉ được đọc. Lý do là quyền ghi chính là quyền quyết định sự thật cho mọi người sau. Muốn siết hơn nữa thì đặt khóa cache kèm một tiền tố theo phạm vi tin cậy, ví dụ tiền tố tách riêng cho nhánh chính và cho pull request, để output của pull request không bao giờ rơi vào ngăn của nhánh chính kể cả khi nhãn còn lại trùng.
+
+~~~seq
+title: Cache độc đi từ pull request sang nhánh chính
+actors: PR job | Remote cache | Main CI | Artifact
+PR job -> Remote cache: ghi output biên dịch (nhãn thiếu JDK)
+Main CI -> Remote cache: khôi phục theo nhãn trùng
+Remote cache --> Main CI: output của PR, không phải của main
+Main CI -> Artifact: test xanh trên class lạ, đóng gói sai
+note Main CI..Remote cache: nổ NoSuchMethodError ở staging
+~~~
+
+### Khóa cache phải gồm mọi đầu vào thật
+Nguyên tắc: khóa là băm của **mọi thứ làm đổi kết quả**, không phải tên nhánh hay thời gian. Với một module Java, danh sách đầu vào tối thiểu gồm:
+
+1. Mã nguồn của module và các module nó phụ thuộc.
+2. File cấu hình build (pom.xml hay build.gradle) và file khóa phiên bản dependency nếu có.
+3. Phiên bản JDK chạy build, vì bytecode và hành vi biên dịch khác nhau theo JDK.
+4. Phiên bản build tool từ wrapper (mvnw, gradlew), vì bản mới có thể đổi cách biên dịch.
+5. Biến môi trường thật sự ảnh hưởng kết quả, ví dụ cờ bật tính năng lúc build.
+
+Thiếu một đầu vào trong danh sách này là mở cửa cho hai lần chạy khác nhau dùng chung một nhãn. Ngược lại, đưa thời gian hay số thứ tự lần chạy vào khóa thì cache không bao giờ trúng, đó là lỗi kinh điển bên kia.
+
+### Build sạch ban đêm là chốt chặn cuối
+Dù phân quyền và khóa cache đúng đến đâu, vẫn cần một lần chạy mỗi đêm cố ý **không dùng cache nào cả**: biên dịch từ mã nguồn trắng, chạy toàn bộ test. Lần chạy này chậm (điển hình 25 đến 35 phút cho monorepo 40 module) nên không đặt trên đường merge, nhưng nó là đáp án cho câu hỏi mọi người sẽ hỏi khi nghi ngờ: kết quả hôm qua có thật không. Hai lần chạy sạch liên tiếp đỏ một test mà ban ngày xanh nhờ cache thì sự cố nằm ở cache, không nằm ở test. Quy trình xử lý khi phát hiện cache độc cũng phải có sẵn trước khi sự cố xảy ra: dừng ghi vào namespace cache đó, xóa toàn bộ ngăn liên quan, cho mọi job chạy không dùng cache cho tới khi khóa mới được áp dụng, rồi mới khôi phục dần.
+
+Việc xóa cache nghe thì đau (CI chậm vài ngày) nhưng rẻ hơn rất nhiều so với một lần deploy artifact sai lên production rồi truy vết ngược về một tủ đồ chung mà không ai biết ai đã ghi gì.
+
+### Bảng trade-off
+
+| Cách làm | Tốc độ CI | Độ tin cậy |
+|---|---|---|
+| Mọi job đều đọc ghi cache chung, nhãn theo nhánh | Nhanh nhất lúc đầu | Xanh giả, khó truy vết, một job bẩn làm bẩn cả đội |
+| Tách cache dependency và output, chỉ nhánh chính ghi output | Nhanh gần như cũ, pull request vẫn được hưởng cache sạch của main | Cao, mất thêm công sức cấu hình phân quyền |
+| Không dùng output cache, chỉ cache dependency | Chậm hơn khoảng 30 đến 40 phần trăm so với có output cache | Cao nhất, nhưng build lại từ đầu mỗi lần |
+| Thêm build sạch ban đêm (bổ sung cho cả ba cách trên) | Không ảnh hưởng đường merge | Là chốt chặn phát hiện lệch giữa cache và sự thật |
+
+### Pitfall thực tế
+- **Cho pull request ghi cache output**: pull request là nơi mã lạ nhất, lại ghi vào tủ chung thì main kế thừa sự thật của mã lạ.
+- **Khóa cache chỉ gồm hash của pom.xml**: sửa một file Java trong thư viện dùng chung mà khóa không đổi thì mọi module phụ thuộc đều lấy output cũ.
+- **Quên phiên bản JDK trong khóa**: nâng JDK trên runner từ 17 lên 21 mà khóa giữ nguyên thì class biên dịch bằng JDK cũ được dùng trên môi trường mới.
+- **Chỉ xóa cache khi đã nổ trên production**: phải có sẵn quy trình xóa và chạy không cache, nếu không lúc sự cố mọi người sẽ tranh luận thay vì hành động.
+- **Coi tỉ lệ trúng cache cao là thành tích tuyệt đối**: trúng cao mà khóa thiếu đầu vào thì đó là tỉ lệ trúng của đồ nhầm.
+
+### Ví dụ đời thực
+Triệu chứng: monorepo 40 module bật remote build cache dùng chung được ba tuần, thời gian CI trung vị giảm từ 19 phút xuống 9 phút và tỉ lệ trúng cache đạt 88 phần trăm. Tuần thứ tư, staging nổ NoSuchMethodError ở module thanh toán trong khi pull request đã merge ghi rõ không đổi chữ ký hàm nào. CI của chính pull request đó vẫn xanh khi chạy lại.
+
+Điều tra: chạy lại đúng commit đó với build sạch không cache thì test đỏ ngay, còn chạy có cache thì xanh. Khóa cache của module thanh toán chỉ gồm băm của pom.xml và thư mục source của chính module, không gồm phần thư viện dùng chung và không gồm phiên bản JDK. Hai tuần trước, một pull request thử nghiệm nâng thư viện dùng chung lên bản thử rồi hủy giữa chừng, output dở dang của nó nằm trong cache với nhãn trùng nhãn của main. Ngoài ra runner vừa được nâng JDK từ 17 lên 21 nhưng khóa không hề hay biết.
+
+Cách xử lý: xóa toàn bộ namespace output cache, siết quyền ghi chỉ cho nhánh chính (pull request chỉ đọc), bổ sung khóa gồm băm thư viện dùng chung, phiên bản JDK và wrapper, đồng thời thêm build sạch ban đêm không dùng cache. Bốn ngày đầu tỉ lệ trúng cache tụt xuống 61 phần trăm vì khóa chặt hơn, sau hai tuần ổn định ở khoảng 84 phần trăm.
+
+Kết quả đo được: thời gian CI trung vị giữ ở khoảng 10 phút (chậm hơn 1 phút so với lúc khóa lỏng), không còn sự cố xanh giả trong hai quý tiếp theo, và build sạch ban đêm bắt được thêm một trường hợp khóa thiếu file cấu hình tài nguyên trước khi nó kịp lên staging.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách remote build cache thành hai loại khác hẳn nhau về độ tin cậy. Cache dependency chỉ chứa thư viện tải từ kho phần mềm, sai thì cùng lắm tải lại nên cho mọi job đọc ghi thoải mái. Còn cache output chứa class đã biên dịch và kết quả test suy ra từ mã nguồn, sai thì CI xanh giả và deploy artifact sai mà không ai nhìn thấy trên diff. Với cache output tôi chỉ cho job trên nhánh được bảo vệ ghi, pull request chỉ đọc, và đặt khóa gồm băm của toàn bộ đầu vào thật: mã nguồn, thư viện dùng chung, file cấu hình build, phiên bản JDK và wrapper. Tôi cũng chạy build sạch không dùng cache mỗi đêm để đối chiếu, vì cache chỉ là tối ưu chứ không bao giờ là nguồn sự thật. Một lần chúng tôi gặp đúng sự cố này: job bị hủy giữa chừng ghi output dở vào cache với nhãn thiếu JDK, main xanh rồi nổ ở staging. Xóa toàn bộ namespace cache, siết quyền ghi và khóa chặt lại thì CI chỉ chậm hơn một phút mà hai quý sau không còn xanh giả.
+
+> Senior tip: Khi CI xanh mà staging đỏ, câu hỏi đầu tiên không phải là code sai ở đâu mà là lần chạy xanh đó có thật sự biên dịch mã nguồn của mình không. Chạy lại đúng commit với cờ tắt mọi cache là phép thử rẻ nhất và thường trả lời ngay.`,
+  follow: [
+    'Vì sao cache dependency sai thì cùng lắm làm build đỏ, còn cache output sai lại làm CI xanh giả?',
+    'Khóa cache của một module Java phải gồm những đầu vào nào để hai lần chạy khác nhau không bao giờ dùng chung nhãn?',
+    'Phát hiện cache_output đã bị bẩn trên diện rộng thì quy trình cách ly và khôi phục diễn ra theo thứ tự nào?'
+  ],
+  tags: ['CI', 'remote build cache', 'cache poisoning', 'cache key', 'monorepo']
+},
+{
+  id: 'devops-282',
+  topic: 'devops',
+  level: 'senior',
+  q: 'Build image mất 9 phút, context gửi lên builder nặng 640 MB, sửa một dòng README là mất toàn bộ layer cache, và đội bảo mật tìm thấy file cấu hình chứa mật khẩu DB nằm trong một layer trung gian dù Dockerfile cuối trông rất sạch. Bạn thiết kế .dockerignore, thứ tự COPY và kiểm tra lịch sử layer thế nào để build nhanh trở lại mà không còn secret trong image?',
+  a: `**Tóm tắt:** Ba triệu chứng này cùng một gốc: Dockerfile đang **COPY cả thư mục dự án** thay vì chỉ những file build thật sự cần, và **không có .dockerignore**. Hệ quả là build context (toàn bộ thư mục gửi cho trình đóng gói) nặng hàng trăm MB phải chuyển qua mạng mỗi lần, mọi thay đổi vụn vặt đều làm mất layer cache, và file nhạy cảm trong thư mục gốc bị nướng vào một layer — kể cả khi layer sau xóa nó, ai tải image về vẫn trích được từ file nén của layer cũ. Cách sửa là dựng tường .dockerignore thật chặt, COPY theo thứ tự ít đổi trước nhiều đổi sau, giữ mọi secret ngoài image bằng multi-stage và BuildKit secret mount, rồi kiểm tra cả lịch sử layer chứ không chỉ bề mặt image cuối.
+
+### Từ gốc, giải thích như cho người mới
+- **Build context (ngữ cảnh build)** là toàn bộ thư mục được gửi cho trình đóng gói mỗi lần build. Giống bạn gửi cả vali cho thợ sửa khóa: vali càng to, lúc mở ra càng chậm, kể cả khi thợ chỉ cần mỗi cây chìa khóa.
+- **Layer (lớp)** là một lát mỏng của image. Mỗi lệnh COPY hay RUN tạo thêm một lát. Image cuối là chồng các lát xếp lên nhau, và từng lát đều tải về đầy đủ khi ai đó kéo image.
+- **.dockerignore** là danh sách đen đặt cạnh Dockerfile: những đường dẫn không bao giờ được gửi vào build context. Nó tương đương .gitignore nhưng cho việc đóng gói.
+- **Whiteout** là cơ chế của lớp phủ ghi đè: lệnh xóa ở lớp sau chỉ tạo một dấu hiệu che file cũ khi nhìn từ bề mặt cuối cùng. File cũ vẫn nằm nguyên trong file nén của lớp trước, ai có image đều mở ra xem được.
+- **Lịch sử layer** là danh sách các lệnh đã tạo ra từng lát. Ai kéo image đều đọc được nó, kể cả người không có quyền vào mã nguồn.
+
+### Vì sao context to làm build chậm trên cả hai đầu
+Mỗi lần build, máy của bạn (hay runner CI) phải đóng gói toàn bộ context gửi sang trình đóng gói. Một thư mục dự án Java điển hình chứa thư mục target với hàng trăm MB file biên dịch cũ, thư mục .git chứa toàn bộ lịch sử commit, file log, file cấu hình môi trường địa phương và ảnh chụp màn hình. Con số 640 MB trong tình huống này phân bổ thường gặp là khoảng 310 MB target, 180 MB .git và 150 MB còn lại là log cùng file cấu hình.
+
+Đau hơn context to là **cache bị phá bởi COPY cả thư mục**. Trình đóng gói quyết định tái dùng layer bằng cách so sánh đầu vào của lệnh COPY. Nếu Dockerfile ghi COPY . . ở đầu file thì thư mục đích cần toàn bộ mọi file, và chỉ cần sửa một dòng README hay một file log phát sinh trong lúc làm việc là đầu vào thay đổi, layer đó cùng toàn bộ layer sau nó bị build lại từ đầu. Đây là lý do sửa tài liệu cũng làm mất 6 phút biên dịch lại dependency.
+
+Nguyên tắc thứ tự COPY đúng là xếp theo **tần suất thay đổi**, từ ít đổi nhất đến nhiều đổi nhất: trước hết là file khai báo dependency để tải thư viện một lần rồi tái dùng, sau đó mới tới mã nguồn. Sửa code hằng ngày chỉ làm lại các lát cuối, phần tải thư viện nặng nhất vẫn được tái dùng.
+
+### .dockerignore: tường phải dựng trước khi quên
+Một danh sách khởi điểm cho dự án Maven (Gradle đổi tên thư mục build cho tương ứng) gồm các nhóm sau:
+
+~~~text
+.git
+target
+*.log
+.env
+.env.*
+*.jks
+*-keystore.jks
+.idea
+*.md
+Dockerfile
+.dockerignore
+~~~
+
+Ba lưu ý làm danh sách này sống được thay vì thành đồ trang trí. Một là phải rà lại mỗi quý, vì thư mục sinh ra mới (ví dụ thư mục báo cáo test hay thư mục tạm) sẽ lọt vào context ngay nếu không có người bổ sung. Hai là không được vô tình chặn file build thật sự cần như mvnw hay gradlew; chặn nhầm làm build đỏ ngay nên lỗi này tự lộ, không âm thầm. Ba là .dockerignore chỉ bảo vệ đường đi từ thư mục dự án, nó không thay thế việc tuyệt đối không đặt mật khẩu trong file cấu hình được commit vào Git ngay từ đầu.
+
+### Secret trong layer: xóa ở lớp sau không xóa được gì
+Tình huống kinh điển diễn ra như sau. Dockerfile có một lệnh COPY . . trong stage cuối, thư mục dự án chứa file cấu hình môi trường với mật khẩu DB. Lớp đó nướng file vào image. Vài tuần sau có người thêm lệnh xóa file đó ở lớp tiếp theo. Bề mặt image cuối sạch, quét thư mục cuối sạch, nhưng lớp trước vẫn chứa file nguyên vẹn. Bất kỳ ai kéo image về máy mình đều giải nén từng lớp và đọc được mật khẩu.
+
+Cách phòng thủ đúng có ba lớp. Thứ nhất, .dockerignore loại file nhạy cảm khỏi context ngay từ đầu. Thứ hai, chỉ COPY đúng file cần trong stage cuối, và giữ mọi thứ chứa secret trong stage build trung gian không bao giờ tiến vào image cuối bằng multi-stage. Thứ ba, khi bước build thật sự cần một credential (ví dụ kéo thư viện từ kho riêng), dùng BuildKit secret mount để credential chỉ tồn tại trong lúc chạy lệnh đó và biến mất sau khi lệnh kết thúc, thay vì ghi bằng ARG hay ENV rồi nằm vĩnh viễn trong lịch sử layer.
+
+Kiểm tra bằng chứng thay vì niềm tin: in lịch sử các lệnh tạo layer của image cuối, và thử giải nén riêng từng lớp của image đã đẩy lên registry xem có file nhạy cảm nào không. Nếu chỉ nhìn bề mặt thư mục cuối container thì không bao giờ phát hiện được dạng rò rỉ này.
+
+### Bảng trade-off
+
+| Cách làm | Lỗ hổng còn lại | Tốc độ build |
+|---|---|---|
+| COPY . . không .dockerignore | Context nặng, mất cache vì file vụn, secret nướng vào layer | Chậm ổn định quanh 9 phút |
+| Thêm .dockerignore và COPY có thứ tự | Vẫn còn nguy cơ quên file nhạy cảm mới phát sinh | Nhanh rõ rệt, thường xuống 3 đến 4 phút |
+| Cộng multi-stage cộng secret mount cộng kiểm tra lịch sử layer (đề xuất) | Phải duy trì danh sách chặn và vòng kiểm tra mỗi lần đổi Dockerfile | Nhanh nhất và có bằng chứng không chứa secret |
+
+### Pitfall thực tế
+- **Xóa file nhạy cảm ở layer sau rồi yên tâm**: đó là che mắt bề mặt, nội dung vẫn nằm trong file nén của layer trước cho bất kỳ ai kéo image.
+- **Chỉ thêm .dockerignore một lần rồi quên**: thư mục sinh ra mới trong quá trình làm việc sẽ lọt vào context cho tới lần rà soát tiếp theo.
+- **COPY . . đặt trước bước tải dependency**: đúng một dòng lệnh này phá hỏng toàn bộ chiến lược cache theo layer.
+- **Dùng ARG để truyền credential lúc build**: giá trị nằm vĩnh viễn trong lịch sử lệnh của image, ai xem lịch sử đều đọc được.
+- **Chặn cả file build cần thiết trong .dockerignore**: build đỏ ngay, đây là lỗi tự lộ nên ít nguy hiểm hơn các lỗi âm thầm ở trên.
+
+### Ví dụ đời thực
+Triệu chứng: pipeline build image mất 9 phút, trong đó chuyển context tốn khoảng 85 giây qua mạng và phần còn lại là build lại dependency mỗi lần có thay đổi vụn. Đội bảo mật tình cờ phát hiện file cấu hình môi trường chứa mật khẩu DB của staging nằm trong một layer của image đã đẩy lên registry nội bộ hai tuần, dù Dockerfile cuối không hề nhắc tới file đó.
+
+Điều tra: Dockerfile dùng COPY . . trong stage cuối và dự án không có .dockerignore. Thư mục .git nặng 180 MB, thư mục target 310 MB và file cấu hình môi trường nằm ngay gốc dự án đều bị gửi vào context mỗi lần. Lệnh xóa file cấu hình được thêm hai tuần trước chỉ tạo whiteout che bề mặt. Giải nén riêng lớp của lệnh COPY xác nhận mật khẩu còn nguyên.
+
+Cách xử lý: thêm .dockerignore gồm .git, target, log và mọi file cấu hình môi trường, chuyển stage cuối sang chỉ COPY đúng file jar đã tách layer, truyền credential kho thư viện riêng bằng secret mount, đồng thời thêm bước kiểm tra lịch sử layer và quét secret trên image trong CI. Image chứa mật khẩu cũ bị thu hồi khỏi registry và mật khẩu staging được xoay ngay vì phải coi như đã lộ.
+
+Kết quả đo được: context giảm từ 640 MB xuống khoảng 12 MB, thời gian build trung vị từ 9 phút xuống 3 phút rưỡi, và lần sửa tài liệu tiếp theo chỉ làm lại lát ứng dụng thay vì toàn bộ chuỗi. Kiểm tra lịch sử layer trên các image mới trong một quý không phát hiện thêm secret nào.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi nhìn sự cố này như ba triệu chứng của một gốc rễ: Dockerfile COPY cả thư mục dự án mà không có .dockerignore. Thư mục chứa target và .git nặng hàng trăm MB được gửi vào build context mỗi lần build, và vì COPY cả thư mục nên sửa một file tài liệu cũng làm mất layer cache của dependency. Nguy hiểm hơn, file cấu hình chứa mật khẩu bị nướng vào một layer, và lệnh xóa ở layer sau chỉ tạo whiteout che bề mặt chứ nội dung vẫn nằm trong file nén của layer trước cho bất kỳ ai kéo image về. Tôi dựng .dockerignore chặt trước, COPY theo thứ tự ít đổi trước nhiều đổi sau, giữ secret trong stage build bằng multi-stage và dùng secret mount khi bắt buộc phải có credential lúc build. Cuối cùng tôi kiểm chứng bằng lịch sử layer và giải nén từng lớp trong CI thay vì chỉ nhìn bề mặt image cuối. Sau sửa, context từ 640 MB xuống 12 MB, build từ 9 phút xuống khoảng 3 phút rưỡi, và mật khẩu trong layer cũ được thu hồi cùng xoay vòng ngay.
+
+> Senior tip: Khi build image chậm bất thường, nhìn hai con số trước tiên là kích thước context được in trong log của trình đóng gói và vị trí của dòng COPY trong Dockerfile. Phần lớn thời gian chết nằm ở một trong hai chỗ đó, và phần rò rỉ secret nguy hiểm nhất cũng nằm ở cùng một dòng COPY.`,
+  follow: [
+    'Vì sao xóa file ở layer sau không thu hồi được secret đã nằm trong layer trước?',
+    '.dockerignore và multi-stage bảo vệ khác nhau ở điểm nào, thiếu một trong hai thì còn lỗ hổng gì?',
+    'Credential cần lúc build như token kho thư viện riêng nên truyền bằng cách nào để không nằm trong lịch sử layer?'
+  ],
+  tags: ['Docker', 'build context', 'dockerignore', 'layer cache', 'secret', 'multi-stage build']
+},
+{
+  id: 'devops-283',
+  topic: 'devops',
+  level: 'lead',
+  q: 'Một sự cố thanh toán kéo dài 47 phút mà không page nào nổ: sau đợt nâng cấp hệ giám sát, nhãn job của service đổi tên làm recording rule tính SLI trả rỗng, burn-rate alert im lặng vì không có dữ liệu chứ không phải vì hệ thống khỏe, dashboard trống bị hiểu nhầm là bình thường. Bạn thiết kế watchdog, absent() và kiểm tra độ tươi của dữ liệu thế nào để việc mất tín hiệu đo tự nó thành một page trong năm phút?',
+  a: `**Tóm tắt:** Burn-rate alert chỉ đúng khi **dữ liệu còn chảy vào**. Khi chính hệ thống đo chết hoặc đổi tên nhãn, biểu thức cảnh báo không sai cũng không đúng — nó **trả rỗng**, và rỗng thì không bao giờ vượt ngưỡng. Cách sửa là xây một tầng giám sát cho chính tầng giám sát: dùng hàm absent() và kiểm tra độ tươi của mẫu dữ liệu gần nhất để phát hiện vắng mặt, dùng **watchdog alert** luôn cháy gửi tới một Alertmanager dự phòng độc lập để khi Prometheus chính im lặng thì kênh dự phòng lên tiếng, và bổ sung probe tổng hợp ngoài cụm giám sát. Nguyên tắc vàng cần nói ở phỏng vấn: **vắng mặt khác hẳn bằng không** — không có dữ liệu bao giờ được hiểu là khỏe mạnh.
+
+### Từ gốc, giải thích như cho người mới
+- **Recording rule (quy tắc ghi lại)** là phép tính chạy nền biến số liệu thô thành một chỉ số gọn sẵn, ví dụ tỉ lệ giao dịch tốt trong 30 phút. Burn-rate alert thường đọc chỉ số đã tính sẵn này thay vì tính lại từ dữ liệu thô mỗi giây.
+- **PromQL** là ngôn ngữ truy vấn của Prometheus. Hàm rate() tính tốc độ thay đổi của một bộ đếm trong cửa sổ thời gian; nếu cửa sổ không còn mẫu nào của series đó thì kết quả là không tồn tại, được biểu diễn bằng tập rỗng.
+- **absent()** là hàm trả về 1 khi biểu thức bên trong **không cho kết quả nào cả**. Nó là công cụ chuyên biệt để cảnh báo trên sự vắng mặt.
+- **Watchdog alert (cảnh báo canh gác)** là một alert cố định luôn ở trạng thái cháy, được gửi liên tục tới Alertmanager dự phòng. Bình thường con người không nhìn thấy nó. Khi Prometheus chính chết và ngừng gửi, alert canh gác cũng ngừng tới, và Alertmanager dự phòng báo động vì mất liên lạc.
+- **Độ tươi của dữ liệu (freshness)** là khoảng cách từ thời điểm hiện tại tới dấu thời gian của mẫu mới nhất của một series. Mẫu cũ 20 phút nghĩa là nguồn số liệu đã ngừng gửi từ 20 phút trước.
+
+### Vì sao vắng mặt không bao giờ vượt ngưỡng
+Hiểu cơ chế này là chìa khóa của cả câu. Burn-rate alert dạng thông thường kiểm tra điều kiện tỉ lệ lỗi hiện tại lớn hơn một ngưỡng nhân với tỉ lệ lỗi cho phép. Khi recording rule trả rỗng vì nhãn job đổi tên, biểu thức alert đọc series không tồn tại nên toàn bộ vế trái trở thành tập rỗng. Tập rỗng so với bất kỳ ngưỡng nào cũng cho kết quả rỗng, không fire. Alertmanager chỉ thấy không có alert nào cháy, và con người đọc dashboard trống thành hệ thống đang khỏe.
+
+Ba dạng mất dữ liệu hay gặp đều dẫn về cùng một kết cục im lặng:
+
+| Dạng mất dữ liệu | Cơ chế cụ thể | Dấu hiệu bên ngoài |
+|---|---|---|
+| Đổi tên nhãn sau nâng cấp | Service đổi nhãn job từ tên cũ sang tên mới, recording rule và alert vẫn lọc theo tên cũ | Dashboard phần trăm tốt trống trơn đúng lúc deploy hệ giám sát |
+| Service discovery mất mục tiêu | Cấu hình tự phát hiện target hỏng khiến Prometheus không còn scrape service | Chỉ số up của job đó biến mất hẳn, không có mẫu nào để đếm |
+| Prometheus chính chết hoặc đầy đĩa | Tiến trình giám sát dừng, không gửi alert nào về Alertmanager | Mọi dashboard đứng yên cùng một mốc thời gian |
+
+Điểm chung đáng sợ là cả ba dạng đều làm **mọi** alert phụ thuộc dữ liệu đó im theo, kể cả những alert tưởng như độc lập. Một recording rule hỏng duy nhất có thể tắt cùng lúc cả alert cháy nhanh lẫn alert cháy chậm của cùng một hành trình.
+
+### absent() và độ tươi: cảnh báo trên sự vắng mặt
+Lớp đầu tiên là viết alert cho chính sự vắng mặt. Với mỗi SLI quan trọng, bên cạnh alert burn-rate còn phải có alert kiểu absent() bao quanh biểu thức của recording rule tương ứng: nếu truy vấn recording rule không cho một mẫu nào trong vài phút thì đó tự nó là sự cố của hệ đo và phải page. Điều kiện thời gian đặt quanh 5 phút là đủ để phân biệt một lần scrape trễ với mất dữ liệu thật, vì chu kỳ thu thập mặc định thường là 15 đến 30 giây nên 5 phút im lặng đã là rất dài.
+
+Lớp thứ hai là kiểm tra độ tươi trực tiếp trên series gốc: lấy dấu thời gian của mẫu mới nhất, nếu khoảng cách tới hiện tại vượt quá vài lần chu kỳ scrape thì page. Cách này bắt được trường hợp target vẫn tồn tại trong cấu hình nhưng ngừng gửi số liệu, là vùng mà absent() trên recording rule có thể chậm phát hiện hơn vì cửa sổ tính của recording rule dài tới 30 phút.
+
+Lớp thứ ba là alert trên trạng thái thu thập: chỉ số up bằng 0 cho thấy một target cụ thể thất bại khi thu thập. Lưu ý giới hạn của nó: up bằng 0 chỉ xuất hiện khi target còn nằm trong cấu hình. Nếu service discovery làm target biến mất khỏi cấu hình thì không còn dòng up nào để bằng 0, và chỉ absent() mới bắt được. Đây là cặp bài kiểm tra phỏng vấn hay dùng để phân biệt người đọc tài liệu với người đã vận hành thật.
+
+### Watchdog: khi chính Prometheus chết thì ai lên tiếng
+Cả absent() lẫn độ tươi đều là biểu thức chạy **bên trong** Prometheus. Nếu Prometheus chính chết hoàn toàn thì không còn biểu thức nào chạy nữa, và Alertmanager chính cũng không nhận gì thêm. Lớp watchdog giải quyết đúng điểm mù này:
+
+1. Prometheus gửi một metric cố định luôn có giá trị 1, kèm một alert luôn cháy với mọi nhãn, tới một Alertmanager dự phòng qua một route riêng không đi qua kênh thông báo chính.
+2. Alertmanager dự phòng được cấu hình một rule im lặng ngược lại: nếu alert canh gác không xuất hiện trong khoảng 5 phút thì nó tự phát một thông báo tới kênh trực (ví dụ một webhook hoặc một dịch vụ nhắn tin độc lập với cụm giám sát).
+3. Kênh thông báo cuối của watchdog nên nằm ngoài cùng một nhà cung cấp với kênh chính, để một sự cố của nhà cung cấp nhắn tin không làm câm cả hai lớp cùng lúc.
+
+~~~seq
+title: Watchdog phát hiện Prometheus chính ngừng gửi
+actors: Prometheus | Alertmanager chính | Alertmanager dự phòng | On-call
+Prometheus -> Alertmanager dự phòng: watchdog luôn cháy
+note Prometheus..Alertmanager dự phòng: Prometheus chết, watchdog ngừng tới
+Alertmanager dự phòng -> On-call: mất liên lạc quá 5 phút, page
+On-call -> Prometheus: kiểm tra tiến trình và đĩa của Prometheus chính
+~~~
+
+Bổ sung cuối cùng là **probe tổng hợp độc lập**: một hệ thống ngoài cụm giám sát định kỳ gọi thử hành trình thật (ví dụ tạo một giao dịch kiểm tra nhỏ qua gateway) và đo tỉ lệ thành công theo cách hoàn toàn khác chuỗi scrape. Probe này không phụ thuộc nhãn, recording rule hay Prometheus, nên nó là lưới an toàn cuối cùng cho đúng loại sự cố trong câu hỏi — khi toàn bộ chuỗi đo nội bộ cùng hỏng một lúc. Đổi lại probe tạo giao dịch giả cần được tách bạch trong sổ cái và giới hạn tần suất để không làm bẩn dữ liệu nghiệp vụ.
+
+### Kiểm chứng tầng giám sát như kiểm chứng hệ thống thật
+Thiết kế xong trên giấy chưa đủ, phải diễn tập có kiểm soát trên môi trường staging giống production: đổi nhãn job có chủ ý rồi đo thời gian từ lúc đổi tới lúc watchdog page, dừng một target scrape rồi kiểm tra absent() có bắt được trong vòng mục tiêu không, và tắt hẳn Prometheus chính một lần để xác nhận kênh dự phòng kêu lên. Mỗi lần diễn tập ghi lại ba con số: thời gian mất dữ liệu, thời gian page, và những alert nào im lặng ngoài dự kiến. Lặp lại hằng quý gắn với lịch nâng cấp hệ giám sát, vì chính nâng cấp là lúc nhãn và cấu hình dễ đổi nhất.
+
+### Bảng trade-off
+
+| Cách làm | Bắt được | Không bắt được |
+|---|---|---|
+| Chỉ burn-rate alert trên recording rule | Cháy nhanh và cháy chậm khi dữ liệu còn chảy | Mọi dạng mất dữ liệu, im lặng giả khỏe |
+| Cộng absent() và kiểm tra độ tươi | Đổi nhãn, mất target khỏi cấu hình, target ngừng gửi số liệu | Prometheus chết hẳn vì biểu thức không còn nơi chạy |
+| Cộng watchdog tới Alertmanager dự phòng | Prometheus chết, mất kết nối tới Alertmanager chính | Lỗi logic trong chính biểu thức SLI khi dữ liệu vẫn chảy sai |
+| Cộng thêm probe tổng hợp ngoài cụm | Hỏng toàn bộ chuỗi đo nội bộ | Chi phí vận hành thêm và giao dịch giả phải quản lý riêng |
+
+### Pitfall thực tế
+- **Hiểu dashboard trống là hệ thống khỏe**: không có mẫu dữ liệu thì mọi tỉ lệ đều không định nghĩa được, trống là tín hiệu nguy hiểm chứ không phải tín hiệu an toàn.
+- **Chỉ dùng up bằng 0 mà không có absent()**: target biến mất khỏi cấu hình thì không còn dòng up để bằng 0, alert tưởng như bảo vệ lại im đúng lúc cần nhất.
+- **Đặt watchdog qua cùng Alertmanager và cùng kênh nhắn tin với alert chính**: khi kênh chính chết cả hai chết theo, watchdog chỉ có giá trị khi đường đi của nó độc lập thật.
+- **Không diễn tập tắt Prometheus thật**: mọi thiết kế trên giấy đều có thể sai ở bước gửi alert dự phòng, chỉ diễn tập có kiểm soát mới lộ ra.
+- **Để recording rule là điểm duy nhất ghi SLI**: thêm một đường tính trực tiếp từ dữ liệu thô cho alert quan trọng nhất để một recording rule hỏng không tắt được mọi cảnh báo.
+
+### Ví dụ đời thực
+Triệu chứng: đợt nâng cấp hệ giám sát cuối tuần đổi nhãn job của service thanh toán từ tên cũ sang tên mới theo chuẩn đặt tên chung. Recording rule tính tỉ lệ giao dịch tốt vẫn lọc theo tên cũ nên trả tập rỗng từ 21 giờ 10 phút. Từ 21 giờ 12 phút hệ thống thanh toán bắt đầu lỗi hàng loạt do một thay đổi cấu hình, nhưng burn-rate alert đọc recording rule rỗng nên không fire. Khách hàng báo qua tổng đài lúc 21 giờ 57 phút, tổng thời gian sự cố không được phát hiện là 47 phút.
+
+Điều tra: truy vấn tay recording rule cho tập rỗng trong khi dữ liệu thô của service vẫn đầy với nhãn mới. Alert absent() chưa từng được viết cho recording rule này, và Prometheus gửi watchdog tới chính Alertmanager đã cấu hình sai route nên không ai nhận ra kênh dự phòng cũng đang chết.
+
+Cách xử lý: viết absent() quanh recording rule của mọi hành trình chính, thêm kiểm tra độ tươi trên series gốc, tách watchdog sang Alertmanager dự phòng với kênh nhắn tin độc lập, đổi recording rule sang lọc theo nhãn mới và thêm một đường tính SLI trực tiếp từ dữ liệu thô cho alert cháy nhanh. Tháng sau diễn tập đổi nhãn có chủ ý trên staging cho kết quả page sau 4 phút.
+
+Kết quả đo được: trong hai quý tiếp theo, ba lần mất dữ liệu đo lường (một lần đổi nhãn, một lần target mất khỏi cấu hình, một lần Prometheus đầy đĩa) đều bị watchdog page trong từ 3 đến 5 phút, tổng thời gian mù giám sát của năm giảm từ hơn 3 giờ xuống dưới 15 phút, và không còn sự cố nào do khách hàng phát hiện trước hệ thống giám sát.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi coi mất dữ liệu đo lường là một dạng sự cố riêng, vì burn-rate alert trên recording rule rỗng sẽ im lặng chứ không bao giờ vượt ngưỡng. Khi nhãn job đổi sau nâng cấp, recording rule trả tập rỗng từ 21 giờ 10 phút và sự cố thanh toán thật bắt đầu ngay sau đó không được phát hiện trong 47 phút. Tôi sửa bằng ba lớp. Thứ nhất, absent() quanh mọi recording rule của hành trình chính và kiểm tra độ tươi của series gốc, để vắng mặt tự nó thành page trong khoảng 5 phút, lưu ý absent() khác up bằng 0 ở chỗ nó bắt được cả target biến mất khỏi cấu hình. Thứ hai, watchdog luôn cháy tới một Alertmanager dự phòng với kênh nhắn tin độc lập, để khi chính Prometheus chết thì mất liên lạc tự nó báo động. Thứ ba, probe tổng hợp ngoài cụm gọi thử hành trình thật làm lưới an toàn cuối. Tôi diễn tập đổi nhãn và tắt Prometheus trên staging hằng quý, và sau khi áp dụng mọi lần mù giám sát đều bị bắt trong 5 phút thay vì chờ khách hàng báo.
+
+> Senior tip: Mỗi khi ai đó khoe dashboard xanh, hãy hỏi một câu duy nhất: mẫu dữ liệu mới nhất của chỉ số này có dấu thời gian bao nhiêu phút trước. Nếu câu hỏi đó không trả lời được trong 10 giây, hệ thống giám sát đang vận hành bằng niềm tin chứ không phải bằng dữ liệu.`,
+  follow: [
+    'absent() và điều kiện up bằng 0 khác nhau ở trường hợp nào, vì sao cần cả hai?',
+    'Watchdog phải đi qua những thành phần độc lập nào để khi Prometheus chính chết nó vẫn kêu được?',
+    'Diễn tập tắt Prometheus trên production thật rủi ro ở đâu và bạn dựng lưới an toàn quay lại bằng cách nào?'
+  ],
+  tags: ['SLO', 'burn-rate', 'watchdog', 'absent', 'meta-monitoring', 'Prometheus', 'Alertmanager']
+},
 );
