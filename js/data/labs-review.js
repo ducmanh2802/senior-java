@@ -3266,6 +3266,510 @@ public class ReconciliationJob {
   ],
   tags: ['code-review', 'scheduled', 'shedlock', 'lock-scope', 'manual-trigger', 'authorization', 'data-readiness', 'snapshot', 'missed-trigger', 'catch-up', 'late-arriving-data', 'poison-row', 'quarantine', 'pull-request'],
 },
+{
+  id: 'lab-review-014',
+  category: 'review',
+  title: 'PR "Consumer Kafka xử lý sự kiện thanh toán": review trước khi merge',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Payments** (Spring Boot 3.3, Java 21, Kafka 3.7, PostgreSQL 15). Một đồng nghiệp mở PR #1042 thêm consumer đọc topic {{payment.events.v1}}: mỗi sự kiện thanh toán thành công phải được ghi vào sổ cái nội bộ (ledger, trạng thái PENDING), gọi dịch vụ gian lận (fraud service) để chuyển thành APPROVED/REJECTED và gửi biên lai cho khách. Yêu cầu nghiệp vụ: **không được mất sự kiện thanh toán, không được ghi trùng một sự kiện hai lần**, sự kiện lỗi không được làm tắc cả dòng xử lý. Tải đỉnh khoảng 120 sự kiện/giây trên 24 partition; fraud service có p99 khoảng 2 giây.
+
+Trước khi đọc code, nắm bốn thuật ngữ rồi mới review:
+
+- **Kafka** giống một bưu cục có nhiều ngăn xếp hàng: producer (bên gửi) bỏ thư (message/event, ở đây là một sự kiện thanh toán) vào một **topic** (chủ đề) có nhiều **partition** (nhiều hàng đợi song song, mỗi hàng đọc tuần tự). Consumer (bên đọc) thuộc một **consumer group** (nhóm người cùng chia việc đọc các partition).
+- **Offset** là số thứ tự của thư trong một partition, như số trang đã đọc trong một cuốn sổ. Khi consumer báo đã xử lý xong tới offset nào thì Kafka ghi nhận vị trí đó gọi là **commit offset** (đánh dấu đã đọc xong). Nếu chưa commit mà consumer chết hoặc bị thay ra khỏi nhóm, Kafka giao lại các thư chưa commit cho consumer khác — cơ chế này gọi là **redelivery** (giao lại). Vì giao lại có thể xảy ra bất cứ lúc nào, Kafka chỉ đảm bảo gửi **ít nhất một lần (at-least-once)**: một sự kiện có thể bị xử lý hai lần, nhưng không có cơ chế nào hứa xử lý đúng một lần cho các việc ngoài Kafka như ghi database hay gọi REST.
+- **max.poll.interval.ms** là thời hạn consumer phải quay lại **poll** (hỏi Kafka lấy thư tiếp) để chứng minh mình còn sống. Nếu mải xử lý mà quá 5 phút mặc định không poll, Kafka tưởng consumer đã chết, **thu hồi partition** và giao cho consumer khác (**rebalance**); các thư chưa commit bị giao lại từ đầu.
+- **DLT (dead letter topic)** là ngăn thư chết: nơi chứa các sự kiện xử lý mãi không xong (ví dụ dữ liệu hỏng vĩnh viễn) để người vận hành xem xét và xử lý tay, thay vì sự kiện đó tắc đầu partition hoặc bị nuốt mất âm thầm.
+
+Đọc mô tả PR và ba file code kèm theo rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa. Hãy tự đặt bốn câu hỏi theo thứ tự rủi ro tiền bạc: (1) tắt máy đúng lúc đang xử lý thì mất gì, (2) cùng một sự kiện bị giao lại thì trùng gì, (3) gọi dịch vụ chậm trong vòng đọc thư thì tắc gì, (4) dữ liệu nhạy cảm có bị ghi vào log không.`,
+  artifacts: [
+    { name: 'PR-1042.md', lang: 'text', content: `PR #1042  feat(payment): consume payment.events.v1 into ledger
+Author: dung.le   Reviewers: you, lead.pham   Base: release/2026.12
+
+## What
+- PaymentEventConsumer doc topic payment.events.v1 (24 partition, key = walletId)
+- Moi event: goi FraudClient.check (REST), ghi LedgerEntry trang thai PENDING qua PaymentLedgerService, gui bien lai
+- Workers = Executors.newCachedThreadPool() khai bao o bean cau hinh
+- Unit test PaymentEventConsumerTest (Mockito): mock fraud + ledger, cover happy path va fraud timeout
+
+## Why
+Dich vu so cai moi can nhan su kien thanh toan that de doi soat cuoi ngay.
+Tai dinh du kien ~120 event/s. SLA noi bo: consume lag p95 < 10 s.
+
+## Notes tu tac gia
+- Fraud service p99 ~2 s, dung RestClient mac dinh
+- Da test tren staging: gui 200 event mau, ledger nhan du, log dep
+- enable-auto-commit de mac dinh true cho nhe (theo blog huong dan)
+- Chua co DLT: "doi co su co that roi tinh tiep"` },
+    { name: 'PaymentEventConsumer.java', lang: 'java', content: `import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.stereotype.Component;
+
+@Component
+public class PaymentEventConsumer {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentEventConsumer.class);
+
+    private final PaymentLedgerService ledgerService;   // line 12
+    private final FraudClient fraudClient;              // line 13
+    private final java.util.concurrent.ExecutorService workers; // line 14, bean dung newCachedThreadPool()
+
+    // constructor omitted: Spring inject 3 bean o tren
+
+    @KafkaListener(topics = "payment.events.v1",
+                   groupId = "payment-ledger",
+                   containerFactory = "paymentListenerFactory") // lines 18-20
+    public void onMessage(ConsumerRecord<String, PaymentEvent> record) { // line 21
+        PaymentEvent event = record.value();
+        if (event == null || event.eventId() == null) {       // line 23
+            log.warn("event khong hop le offset={}", record.offset()); // line 24
+            return;                                          // offset van bi commit: mat event nay vinh vien
+        }
+        log.info("payment eventId={} wallet={} card={} amount={}", // line 27
+                event.eventId(), event.walletId(), event.cardNumber(), event.amount()); // line 28
+        try {
+            fraudClient.check(event);                     // line 30: REST dong bo ngay trong listener thread, p99 ~2 giay
+            workers.submit(() -> {                        // line 31: ghi so chay ngam o thread khac
+                try {
+                    ledgerService.record(event);          // line 33: ghi so cai
+                    sendReceipt(event);                   // line 34: gui bien lai
+                } catch (Exception ex) {                  // line 35
+                    log.warn("skip eventId={} loi={}", event.eventId(), ex.getMessage()); // line 36
+                }                                         // khong DLT, khong retry: viec coi nhu xong
+            });                                           // line 38
+        } catch (Exception ex) {                          // line 39: loi o buoc fraud cung bi nuot o day
+            log.warn("skip fraud eventId={} loi={}", event.eventId(), ex.getMessage()); // line 40
+        }                                                 // listener return, viec ghi so co the chua xong
+    }
+
+    private void sendReceipt(PaymentEvent event) {
+        // goi ReceiptClient (SMS/email): ngoai pham vi PR nay
+    }
+}
+
+record PaymentEvent(String eventId, String walletId, String cardNumber,
+                   java.math.BigDecimal amount, String currency) {}` },
+    { name: 'PaymentLedgerService.java', lang: 'java', content: `import java.math.BigDecimal;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class PaymentLedgerService {
+
+    private final LedgerEntryRepository ledgerRepository; // line 8
+
+    // constructor omitted
+
+    @Transactional // line 12
+    public void record(PaymentEvent event) { // line 13
+        if (event.amount() == null || event.amount().compareTo(BigDecimal.ZERO) <= 0) { // line 14
+            throw new IllegalArgumentException("amount phai lon hon 0"); // line 15
+        }
+        LedgerEntry entry = new LedgerEntry( // line 17
+                event.eventId(),
+                event.walletId(),
+                event.amount(),
+                event.currency());
+        ledgerRepository.save(entry); // line 22: insert thang, chua khử trùng theo eventId
+    } // TX commit o day, offset Kafka chua commit: crash giua hai diem nay -> redeliver -> insert lan 2
+
+    static class LedgerEntry { // line 25
+        private Long id;
+        private String eventId; // chua co unique constraint (event_id) o DB
+        private String walletId;
+        private BigDecimal amount;
+        private String currency;
+        private String status; // PENDING, sau do fraud cap nhat APPROVED/REJECTED
+
+        LedgerEntry(String eventId, String walletId, BigDecimal amount, String currency) {
+            this.eventId = eventId;
+            this.walletId = walletId;
+            this.amount = amount;
+            this.currency = currency;
+            this.status = "PENDING";
+        }
+
+        // getters/setters omitted
+    }
+}` },
+    { name: 'application-payment-kafka.yaml', lang: 'yaml', content: `spring:
+  kafka:
+    bootstrap-servers: kafka-1.internal:9092,kafka-2.internal:9092
+    consumer:
+      group-id: payment-ledger
+      auto-offset-reset: earliest
+      enable-auto-commit: true        # line 7
+      auto-commit-interval-ms: 5000   # line 8
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        max.poll.records: 500          # line 12
+        max.poll.interval.ms: 300000   # line 13: 5 phut
+        heartbeat.interval.ms: 3000    # line 14
+        session.timeout.ms: 45000      # line 15
+        spring.json.trusted.packages: com.example.payment # line 16
+payment:
+  fraud:
+    base-url: http://fraud-service:8080
+    # chua khai bao connectTimeout/readTimeout cho RestClient # line 20
+logging:
+  level:
+    com.example.payment: INFO` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần xử lý sự kiện cho đúng (commit offset khi nào, chống trùng khi redeliver, lỗi tạm thời và lỗi vĩnh viễn đi đâu, gọi fraud service chậm thì xử lý thế nào) và giải thích từng lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Vẽ dòng thời gian của một sự kiện theo thứ tự: listener nhận thư, gọi fraud đồng bộ ngay trong thread đọc, gửi việc ghi sổ sang thread ngầm rồi mới quay lại đọc tiếp, auto-commit mỗi 5 giây đánh dấu đã đọc. Nếu tắt máy ở từng mốc thì mốc nào mất việc, mốc nào trùng việc?',
+    'Tỉnh số học: một lượt poll lấy tối đa 500 thư, mỗi thư gọi REST 2 giây xử lý tuần tự trong container thread thì một lượt hết bao lâu so với hạn 300 giây giữa các lần poll? Kafka sẽ kết luận gì về consumer này?',
+    'Đọc phần catch: Exception bị bắt xong đi đâu, offset có tiến không, ai sẽ biết sự kiện thanh toán đó biến mất? Và đọc dòng log info: trường cardNumber là dữ liệu gì, log được lưu bao lâu và ai vào xem được?',
+  ],
+  answer: `**Tóm tắt:** PR này ở trạng thái hiện tại sẽ **mất sự kiện thanh toán âm thầm khi consumer crash hoặc gặp lỗi, ghi trùng sổ cái khi Kafka giao lại sự kiện, tự bị Kafka thu hồi partition vì xử lý trong vòng poll quá lâu, và ghi nguyên số thẻ vào log**. Bốn điểm đầu (auto-commit trước khi xử lý xong, không khử trùng theo eventId, nuốt Exception không có DLT, log số thẻ) là blocker — không approve. Phần sửa cốt lõi chỉ gồm ba việc: tắt auto-commit và chỉ commit sau khi ghi DB xong, ghi dấu đã xử lý kèm ràng buộc duy nhất theo eventId trong cùng transaction với sổ cái, và đưa lời gọi fraud chậm ra khỏi vòng poll. Không có bản sửa nào trong số này cần thêm hạ tầng mới.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Config 7–8 + Consumer 31–38 | {{enable-auto-commit=true}} mỗi 5 giây tự đánh dấu đã đọc bất kể xử lý xong chưa, trong khi phần ghi sổ được gửi xuống thread pool chạy ngầm (submit) rồi listener return ngay | Crash đúng lúc task ghi sổ còn nằm trong hàng đợi: offset đã commit, việc chưa ghi sổ, Kafka không bao giờ giao lại → **mất vĩnh viễn sự kiện thanh toán** |
+| Blocker | Ledger 17–22 | Ghi sổ thẳng bằng {{save()}}, không kiểm tra eventId đã xử lý, cột event_id không có unique constraint | Kafka giao lại (redeliver) sau rebalance hoặc crash giữa lúc commit DB và commit offset: insert lần hai → **một thanh toán thành hai dòng sổ cái**, đối soát lệch tiền |
+| Blocker | Consumer 35–40 | {{catch (Exception)}} ở cả bước fraud lẫn bước ghi sổ chỉ log warn rồi cho qua; offset vẫn tiến; không retry, không DLT | Fraud timeout, DB chớp lỗi hay dữ liệu hỏng đều bị **nuốt mất âm thầm**; không ai biết sự kiện nào đã biến mất để xử lý tay |
+| Blocker | Consumer 27–28 | Log thẳng {{event.cardNumber()}} (số thẻ đầy đủ) ở mức INFO | Số thẻ (dữ liệu thẻ/PAN, loại dữ liệu cá nhân và tài chính nhạy cảm nhất) nằm trong log trung tâm lưu 30 ngày, nhiều người xem được → rò rỉ, vi phạm quy định xử lý dữ liệu thẻ |
+| Major | Config 12–13 + Consumer 30 | Lời gọi fraud REST đồng bộ ngay trong listener thread; một lượt poll lấy tối đa 500 thư và xử lý tuần tự hết khoảng 1.000 giây, vượt xa hạn {{max.poll.interval.ms}} = 300 giây | Consumer bị coi là chết, Kafka **rebalance** liên tục, thư chưa commit bị giao lại cho người khác → trùng lặp ở blocker thứ hai và lag tăng vọt |
+| Major | Config 20 + Consumer 31 | RestClient chưa đặt connect/read timeout; không phân biệt lỗi tạm thời (timeout, 503) với lỗi vĩnh viễn (dữ liệu sai định dạng) | Một lời gọi treo làm thread treo theo; lỗi vĩnh viễn nếu retry sẽ tắc đầu partition, lỗi tạm thời nếu bỏ qua thì mất việc |
+| Major | Consumer 14 | Executor là {{newCachedThreadPool()}}: không có giới hạn thread và hàng đợi có kiểm soát | Khi fraud chậm hoặc lag dồn, thread phình không giới hạn, bộ nhớ và kết nối DB bị ăn theo, thay vì chịu áp lực ở một điểm nghẽn đo được |
+| Minor | Consumer 23–25 | Event thiếu eventId thì log rồi return, offset vẫn commit | Payload hỏng bị mất không dấu vết, không vào DLT để truy vết bên gửi |
+| Minor | Consumer 36, 40 | Log cảnh báo thiếu topic, partition, offset gốc; chỉ có message của ngoại lệ | Khó xác định cần replay lại đúng thư nào trong partition nào khi có sự cố |
+
+### Vì sao ba blocker đầu là một chuỗi, không phải ba lỗi rời rạc
+
+Hãy đi theo một sự kiện ở giờ cao điểm. Lượt poll lấy 500 sự kiện về một container thread. Listener nhận từng sự kiện, gọi fraud đồng bộ ngay trong thread đó (mất khoảng 2 giây cho mỗi sự kiện), rồi mới gửi phần ghi sổ xuống thread pool và quay lại xử lý sự kiện tiếp theo. Năm giây một lần, auto-commit đánh dấu các sự kiện đã poll là đã đọc — kể cả những sự kiện mà task ghi sổ còn nằm trong hàng đợi của thread pool chưa kịp chạm tới database. Nếu pod bị Kubernetes khởi động lại đúng lúc này, các sự kiện đó được coi là xong nhưng chưa sự kiện nào được ghi sổ: mất trắng mà không có lỗi nào trong log. Đó là vì **commit offset đi trước xử lý**, nguyên nhân gốc nằm ở cặp cấu hình auto-commit cộng việc ghi sổ chạy ngầm ngoài tầm nhìn của container.
+
+Nếu may mắn không crash, task ghi sổ chạy xong và gửi biên lai. Nhưng riêng phần gọi fraud đồng bộ trong listener đã giữ container thread khoảng 2 giây cho mỗi thư: xử lý 500 thư tuần tự hết gần 1.000 giây trong khi hạn poll là 300 giây: Kafka kết luận consumer chết, thu hồi partition. Consumer khác nhận lại các thư chưa commit và xử lý từ đầu — fraud bị gọi lại, biên lai gửi lại, và vì ledger không có unique theo eventId nên sổ cái có dòng trùng. Đây là bản chất của at-least-once: **Kafka hứa giao lại, nên phía xử lý bắt buộc phải tự chịu được việc bị xử lý hai lần**. Chống trùng ở đây không phải khóa idempotency phía HTTP mà là một bảng nhỏ các eventId đã xử lý, ghi trong cùng transaction với dòng sổ cái: lần giao thứ hai chạm unique constraint thì hiểu là đã xong.
+
+Còn khi fraud timeout: ngoại lệ bay lên khối catch, chỉ một dòng warn, offset vẫn tiến như chưa từng có chuyện gì. Người vận hành chỉ phát hiện mất tiền khi đối soát cuối ngày lệch — lúc đó log warn đã trôi và không có bản sao sự kiện để xử lý lại. DLT tồn tại đúng để biến mất-âm-thầm thành một hàng đợi nhìn thấy được: sự kiện hỏng nằm đó, có cảnh báo, có quy trình xử lý tay.
+
+### Bản sửa đề xuất
+
+~~~java
+@KafkaListener(topics = "payment.events.v1", groupId = "payment-ledger",
+               containerFactory = "paymentListenerFactory")
+public void onMessage(ConsumerRecord<String, PaymentEvent> record, Acknowledgment ack) {
+    PaymentEvent event = record.value();
+    validate(event); // eventId/amount/currency hop le; sai vinh vien -> NonRetryable, di DLT
+    ledgerService.recordOnce(event); // 1 TX: insert processed_events(event_id UNIQUE) + LedgerEntry PENDING + outbox
+    ack.acknowledge(); // chi ack sau khi DB da commit xong: crash truoc day -> redeliver -> lan 2 la no-op
+}
+~~~
+
+- **Cấu hình:** đặt {{enable-auto-commit: false}} và ack-mode thủ công (MANUAL_IMMEDIATE) cho container factory; {{max.poll.records}} giảm xuống khoảng 100 và tính lại theo thời gian ghi DB đo được (p99 một transaction vài chục mili giây → một lượt poll vài giây, cách xa hạn 300 giây). Đừng chữa cháy bằng cách nâng {{max.poll.interval.ms}} lên thật cao: con số đó chỉ che đi việc một lượt poll ôm việc quá lâu.
+- **Chống trùng:** {{recordOnce}} chạy trong một transaction duy nhất gồm ba bước ghi: dòng đánh dấu eventId trong bảng processed_events có unique constraint, dòng sổ cái PENDING, và một dòng outbox (thư chờ gửi) cho bước kiểm tra gian lận. Lần redeliver thứ hai gặp unique constraint thì coi như đã xử lý xong và ack bình thường. Kafka transaction (exactly-once trong nội bộ Kafka) không thay được việc này, vì nửa còn lại của việc nằm ở PostgreSQL: không hệ thống phân tán nào đảm bảo đúng-một-lần xuyên qua hai hệ lưu trữ khác nhau, nên phía ghi phải tự khử trùng.
+- **Đưa fraud ra khỏi vòng poll:** listener chỉ làm việc nhanh trong transaction trên (ghi sổ PENDING kèm outbox) rồi ack. Một worker riêng đọc outbox, gọi fraud với connect timeout khoảng 300 mili giây và read timeout khoảng 3 giây (p99 hiện tại 2 giây) và cập nhật trạng thái APPROVED/REJECTED. Đánh đổi cần nói rõ khi review: sổ cái ở trạng thái PENDING một lúc thay vì đã kiểm tra gian lận ngay — nếu nghiệp vụ bắt buộc phải chặn tiền trước khi ghi sổ thì phương án thay thế là giữ lời gọi đồng bộ nhưng phải tính lại {{max.poll.records}} theo công thức thời gian-xử-lý-nhân-số-thư nhỏ hơn nhiều so với hạn poll, đồng thời tăng số partition và consumer; với tải 120 sự kiện/giây mà mỗi sự kiện giữ thread 2 giây thì cần hàng trăm thread song song, tức là phương án đồng bộ không scale nổi ở tải này.
+- **Lỗi tạm thời và lỗi vĩnh viễn đi hai đường khác nhau:** gắn error handler vào container factory — lỗi tạm thời (timeout, HTTP 503, DB chớp lỗi) được retry với backoff tăng dần vài lần; lỗi vĩnh viễn (sai định dạng, eventId trống, HTTP 4xx do dữ liệu) hoặc hết số lần retry thì đẩy sang topic {{payment.events.v1.DLT}} kèm header ghi topic, partition, offset gốc để đối chiếu, và phát cảnh báo vận hành. DLT không phải thùng rác: cần quy trình xem, sửa dữ liệu rồi replay (phát lại) có kiểm soát.
+- **Gỡ bỏ dữ liệu nhạy cảm khỏi log:** dòng log chỉ giữ eventId, walletId dạng rút gọn và số tiền; tuyệt đối không log số thẻ đầy đủ. Nếu cần tra cứu một giao dịch cụ thể, eventId là đủ để tìm lại trong sổ cái.
+
+### Test cần thêm trước khi approve
+
+- **Test crash giữa chừng bằng Testcontainers (PostgreSQL + Kafka thật):** xử lý sự kiện tới bước ghi DB xong thì giết consumer trước khi ack, cho Kafka giao lại; assert chỉ có đúng một dòng sổ cái và một dòng processed_events, biên lai không gửi lần hai.
+- **Test offset không tiến khi xử lý lỗi:** cấu hình fraud giả lập timeout tạm thời; assert offset chưa commit, sự kiện được retry và cuối cùng xử lý thành công mà không trùng sổ.
+- **Test thư độc vào DLT:** gửi một sự kiện amount âm hoặc thiếu eventId; assert sau số lần retry quy định sự kiện nằm trong DLT kèm header offset gốc, và các sự kiện đứng sau trong cùng partition vẫn được xử lý tiếp.
+- **Test giới hạn poll:** giả lập fraud chậm 2 giây trong worker và burst 500 sự kiện; assert trong log không xuất hiện sự kiện consumer rời khỏi nhóm (leave group) và rebalance, thời gian một lượt poll nằm trong ngân sách đã tính.
+- **Test log không chứa số thẻ:** chụp toàn bộ log của consumer khi xử lý một sự kiện có số thẻ mẫu; assert chuỗi số thẻ không xuất hiện, chỉ còn eventId và số tiền.
+- **Test executor có giới hạn:** bơm tải vượt quá sức chứa ở giả lập fraud chậm; assert số thread bị chặn ở mức cấu hình và hàng đợi chờ được quan sát bằng metric, thay vì thread phình vô hạn.
+
+### Cách viết comment review
+
+- Blocker: "Auto-commit mỗi 5 giây đánh dấu xong trước khi thread ngầm kịp ghi sổ: pod chết đúng lúc task ghi sổ còn nằm trong hàng đợi là mất sự kiện vĩnh viễn mà không có lỗi nào trong log. Đề xuất tắt auto-commit, ack thủ công sau khi transaction ghi sổ commit xong như bản sửa."
+- Blocker: "Ledger chưa có unique theo eventId nên mỗi lần Kafka giao lại sau rebalance là một dòng sổ trùng. Đề xuất bảng processed_events với unique(event_id) ghi cùng transaction với dòng sổ; lần giao thứ hai sẽ thành no-op."
+- Blocker: "Khối catch nuốt mọi Exception rồi offset vẫn tiến: fraud timeout hay dữ liệu hỏng đều biến mất âm thầm tới khi đối soát cuối ngày lệch tiền. Đề xuất phân loại lỗi tạm thời retry, lỗi vĩnh viễn vào DLT kèm cảnh báo."
+- Blocker: "Log INFO đang in nguyên số thẻ: log trung tâm lưu 30 ngày và nhiều người xem được. Đề xuất chỉ log eventId và số tiền, bỏ hẳn trường card."
+- Major: "500 thư nhân 2 giây REST là khoảng 1.000 giây cho một lượt poll, vượt hạn 300 giây nên consumer sẽ bị thu hồi partition liên tục. Đề xuất đưa fraud xuống worker qua outbox như bản sửa, listener chỉ ghi DB nhanh trong transaction."
+- Khen phần làm tốt (validate amount ở tầng service rõ ràng, unit test happy path và timeout có sẵn) và hẹn pair 45 phút về mô hình at-least-once trước khi sửa, vì đây là chỗ dễ hiểu nhầm nhất giữa producer và consumer.
+
+> Senior tip: Khi review consumer Kafka, mình vẽ một đường thẳng thời gian gồm bốn mốc — nhận thư, xử lý xong, ghi DB commit, commit offset — rồi hỏi tại mỗi khoảng giữa hai mốc liên tiếp: tắt máy ở đây thì mất gì, trùng gì, ai phát hiện ra. Hầu hết sự cố mất/trùng sự kiện trên production đều nằm ở một khoảng như vậy: auto-commit đặt mốc cuối lên trước mốc xử lý, async fire-and-forget đặt mốc xử lý ra ngoài tầm nhìn của container, còn catch nuốt lỗi thì đặt mốc mất việc vào im lặng. Ba câu hỏi đó đáng giá hơn mọi checklist thuộc lòng.`,
+  rubric: [
+    'Chỉ ra enable-auto-commit=true kết hợp xử lý async (submit rồi return) làm offset được commit trước khi ghi sổ xong nên crash là mất vĩnh viễn sự kiện, đề xuất tắt auto-commit và ack thủ công sau khi DB commit',
+    'Chỉ ra không khử trùng theo eventId (không bảng processed events, không unique constraint) nên redeliver sau rebalance tạo dòng sổ cái trùng, đề xuất ghi dấu eventId duy nhất trong cùng transaction với dòng sổ',
+    'Chỉ ra catch Exception nuốt lỗi không retry không DLT làm sự kiện biến mất âm thầm, đề xuất phân loại lỗi tạm thời retry với backoff và lỗi vĩnh viễn hoặc hết retry thì vào dead letter topic kèm cảnh báo',
+    'Chỉ ra log in nguyên số thẻ là rò rỉ dữ liệu thẻ nhạy cảm vào log trung tâm, đề xuất bỏ trường card khỏi log chỉ giữ eventId và số tiền',
+    'Tính được một lượt poll 500 thư nhân khoảng 2 giây vượt max.poll.interval.ms 300 giây gây leave group và rebalance, đề xuất đưa fraud ra khỏi vòng poll qua outbox và worker riêng, kèm connect/read timeout cho RestClient',
+    'Nhận xét executor newCachedThreadPool không giới hạn gây phình thread khi chậm, đề xuất pool hữu hạn có hàng đợi và metric quan sát được',
+    'Đề xuất test crash giữa chừng bằng Testcontainers khẳng định không mất không trùng, test thư độc vào DLT, test log không chứa số thẻ và test không rebalance khi fraud chậm',
+  ],
+  tags: ['code-review', 'kafka', 'consumer', 'auto-commit', 'at-least-once', 'redelivery', 'deduplication', 'dead-letter-topic', 'max-poll-interval', 'rebalance', 'pii', 'pull-request'],
+},
+{
+  id: 'lab-review-015',
+  category: 'review',
+  title: 'PR "API tìm kiếm khách hàng cho back-office": review trước khi merge',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Core Banking** (Spring Boot 3.3, Java 21, PostgreSQL 15, Spring Security 6). Một đồng nghiệp mở PR #2210 thêm API tìm kiếm khách hàng cho màn hình back-office nội bộ (nghĩa là chỉ dùng trong công ty, không mở ra internet): nhân viên nhập từ khóa, chọn chi nhánh, bấm vào cột để sắp xếp trên lưới dữ liệu. Bảng customers có khoảng 300.000 dòng. Có hai loại người dùng: nhân viên chi nhánh (chỉ được xem khách hàng của chi nhánh mình) và quản trị back-office (xem được tất cả). Yêu cầu: **không rò dữ liệu của chi nhánh khác, không lộ thông tin đăng nhập, lưới mượt ở 300.000 khách hàng**.
+
+Trước khi đọc code, nắm sáu thuật ngữ rồi mới review:
+
+- **SQL injection** là lỗi khi dữ liệu người dùng gửi lên bị nối thẳng vào câu lệnh SQL thay vì chỉ được coi là một giá trị. Ví dụ đời thường: ô "sắp xếp theo" lẽ ra chỉ là một lựa chọn từ danh sách đóng, nhưng code lại chép nguyên văn những gì người dùng gõ vào cuối câu truy vấn, nên kẻ tấn công gõ vào đó một biểu thức SQL của riêng mình và database sẽ chạy nó.
+- **ORDER BY** là mệnh lệnh sắp xếp kết quả. Điểm khó hay bị hiểu nhầm: tên cột và hướng sắp xếp (ASC/DESC) là **định danh** trong câu lệnh chứ không phải giá trị, nên không thể dùng dấu chấm hỏi giữ chỗ (placeholder, cách truyền tham số an toàn của JDBC PreparedStatement) cho chúng. Đặt chuỗi của người dùng vào vị trí này bằng placeholder chỉ cho kết quả sắp xếp theo một hằng số, vô tác dụng. Cách sửa chuẩn là **danh sách cho phép (allowlist)**: người dùng chọn một mã như NAME, server tự ánh xạ sang đúng một đoạn SQL cố định do lập trình viên viết.
+- **Entity và DTO**: entity là khuôn dữ liệu khớp với bảng trong database (có cả những cột nội bộ không bao giờ được đưa ra ngoài). DTO (data transfer object) là bản sao gọn chỉ chứa đúng các trường màn hình cần. Trả thẳng entity ra JSON có nghĩa là mọi getter của entity đều thành dữ liệu công khai.
+- **passwordHash** là mật khẩu đã băm (thường bằng bcrypt): mật khẩu gốc không lưu, chỉ lưu kết quả băm một chiều. Nó không phải mật khẩu thô nhưng vẫn là **vật liệu đăng nhập**: kẻ tấn công lấy được bản băm có thể thử đoán mật khẩu offline không giới hạn tốc độ, và nếu người dùng tái sử dụng mật khẩu thì hậu quả lan sang hệ thống khác.
+- **N+1 query**: câu truy vấn chính lấy N dòng, rồi với mỗi dòng code lại bắn thêm một truy vấn phụ (tính ra 1 + N truy vấn). Giống việc lấy danh sách 20 học sinh cần một lượt, rồi đi hỏi tên lớp của từng em bằng 20 chuyến riêng.
+- **Phân quyền theo dòng (row-level)**: kiểm tra quyền không chỉ ở cửa ra vào ("đã đăng nhập chưa", "có vai trò back-office không") mà còn ở từng dữ liệu ("khách hàng này thuộc chi nhánh của người đang hỏi không"). Nhân viên chi nhánh A là người dùng hợp lệ, nhưng dữ liệu chi nhánh B vẫn phải vô hình với người đó — kể cả khi người đó tự sửa tham số chi nhánh trên address bar.
+
+Đọc mô tả PR và ba file code kèm theo rồi viết review như trên GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa. Hãy đọc theo thứ tự rủi ro: dữ liệu nào bị lộ ra ngoài (bảo mật) → ai xem được dữ liệu của ai (phân quyền) → truy vấn có bị lợi dụng không (injection) → tải 300.000 dòng có chịu nổi không (hiệu năng).`,
+  artifacts: [
+    { name: 'PR-2210.md', lang: 'text', content: `PR #2210  feat(admin): customer search API for back-office grid
+Author: hoa.nguyen   Reviewers: you, lead.pham   Base: release/2026.12
+
+## What
+- GET /api/admin/customers?keyword=&branchId=&sort=created_at,desc
+  (grid tren UI gui len ten cot + huong sap xep dang chuoi "cot,asc|desc")
+- CustomerSearchService dung JdbcTemplate, tra List<Customer>
+- Sau khi lay khach, service dien them ten chi nhanh vao field branchName
+- GET /api/admin/customers/{id} dung de click xem chi tiet nhanh
+
+## Why
+Thay the man hinh cu khoi chay. Bang customers hien co ~300.000 dong.
+Nguoi dung: nhan vien chi nhanh (staff) va quan tri back-office (admin).
+
+## Notes tu tac gia
+- API chi dung noi bo sau dang nhap nen chua them @PreAuthorize, tinh sau
+- Da chan cac tu nguy hiem: sort chua "drop" hoac ";" se bi tu choi
+- UI chua co phan trang: "keo het de khoi can xu ly them o frontend"
+- Test tren seed 5 khach hang: tim, loc, sap xep deu dung` },
+    { name: 'CustomerSearchController.java', lang: 'java', content: `import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * API noi bo cho man hinh back-office: nhan vien tim khach theo
+ * tu khoa, loc theo chi nhanh va sap xep theo cot tren grid.
+ */
+@RestController
+@RequestMapping("/api/admin/customers")
+public class CustomerSearchController {
+
+    private final CustomerSearchService service; // line 16
+
+    public CustomerSearchController(CustomerSearchService service) {
+        this.service = service;
+    }
+
+    @GetMapping // line 22: khong co @PreAuthorize tren method nay
+    public List<Customer> search( // line 23: tra thang entity Customer ra JSON
+            @RequestParam(required = false) String keyword, // line 24
+            @RequestParam(required = false) Long branchId,  // line 25: chi nhanh do client tu chon
+            @RequestParam(defaultValue = "created_at,desc") String sort) { // line 26: sort tho tu client
+        // Luu y: grid hien tai keo het danh sach (khong phan trang o UI)
+        // nen endpoint nay phai tra ve tat ca ket qua mot lan
+        return service.search(keyword, branchId, sort); // line 29
+    }
+
+    @GetMapping("/{id}") // line 32
+    public Customer detail(@PathVariable Long id) { // line 33: cung tra entity, khong kiem tra chi nhanh
+        return service.getById(id); // line 34
+    }
+}` },
+    { name: 'CustomerSearchService.java', lang: 'java', content: `import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Service;
+
+@Service
+public class CustomerSearchService {
+
+    private final JdbcTemplate jdbc;          // line 12
+    private final BranchRepository branches;  // line 13
+
+    // constructor omitted
+
+    public List<Customer> search(String keyword, Long branchId, String sort) { // line 17
+        if (sort != null && (sort.toLowerCase().contains("drop") || sort.contains(";"))) { // line 18
+            throw new IllegalArgumentException("sort khong hop le"); // line 19: blacklist check
+        }
+        String orderBy = (sort == null || sort.isBlank()) ? "created_at DESC" : sort; // line 21: giu nguyen sort client gui
+        String sql = "SELECT c.id, c.full_name, c.phone, c.email, c.branch_id, " // line 22
+                + "c.password_hash, c.status, c.created_at FROM customers c " // line 23
+                + "WHERE c.branch_id = ? AND (c.full_name LIKE ? OR c.phone LIKE ?) " // line 24
+                + "ORDER BY " + orderBy; // line 25: NOI CHUOI sort vao SQL
+        List<Customer> customers = jdbc.query(sql, customerRow(), // line 26: cac gia tri duoc bind bang ?, rieng sort thi khong
+                branchId, likePattern(keyword), likePattern(keyword));
+        customers.forEach(c -> c.setBranchName( // line 28: dien ten chi nhanh cho tung dong
+                branches.findById(c.getBranchId()) // line 29: mot lan goi repository cho MOI dong (N+1)
+                        .map(Branch::getName).orElse("?")));
+        return customers; // line 31: khong LIMIT, khong phan trang
+    }
+
+    public Customer getById(Long id) { // line 34
+        String sql = "SELECT c.id, c.full_name, c.phone, c.email, c.branch_id, "
+                + "c.password_hash, c.status, c.created_at FROM customers c WHERE c.id = ?";
+        return jdbc.queryForObject(sql, customerRow(), id); // line 37: khong kem dieu kien chi nhanh
+    }
+
+    private String likePattern(String keyword) { // line 40
+        String kw = keyword == null ? "" : keyword.trim(); // line 41: khong escape % va _
+        return "%" + kw + "%"; // line 42: wildcard cua client thanh wildcard SQL
+    }
+
+    private RowMapper<Customer> customerRow() { // line 45
+        return (ResultSet rs, int rowNum) throws SQLException -> { // line 46
+            Customer c = new Customer(); // line 47
+            c.setId(rs.getLong("id"));
+            c.setFullName(rs.getString("full_name"));
+            c.setPhone(rs.getString("phone"));
+            c.setEmail(rs.getString("email"));
+            c.setBranchId(rs.getLong("branch_id"));
+            c.setPasswordHash(rs.getString("password_hash")); // line 53: nap ca hash vao entity se bi Jackson ghi ra JSON
+            c.setStatus(rs.getString("status"));
+            Timestamp ts = rs.getTimestamp("created_at");
+            c.setCreatedAt(ts == null ? null : ts.toInstant());
+            return c;
+        };
+    }
+}` },
+    { name: 'Customer.java', lang: 'java', content: `import java.time.Instant;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+
+@Entity
+@Table(name = "customers")
+public class Customer {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY) // line 15
+    private Long id; // line 16
+
+    @Column(name = "full_name")
+    private String fullName;
+
+    @Column(name = "phone")
+    private String phone;
+
+    @Column(name = "email")
+    private String email;
+
+    @Column(name = "branch_id")
+    private Long branchId; // line 28: khoa ngoai toi chi nhanh dang so thuan
+
+    @Column(name = "password_hash") // line 30: khong co @JsonIgnore o day
+    private String passwordHash; // line 31: Jackson se ghi getter nay ra JSON
+
+    @Column(name = "status")
+    private String status;
+
+    @Column(name = "created_at")
+    private Instant createdAt;
+
+    @Transient
+    private String branchName; // line 40: service tu dien ten chi nhanh vao sau moi dong
+
+    // getters/setters omitted: co ca getPasswordHash() cho field o tren (line 42)
+}` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại API tìm kiếm cho đúng (sắp xếp an toàn, phân quyền theo chi nhánh, dữ liệu trả ra, phân trang và truy vấn) và giải thích từng lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo rủi ro dữ liệu: tham số sort đi thẳng vào SQL ở đâu, branchId do ai chọn, entity trả ra JSON mang theo những trường nào, @PreAuthorize có mặt ở đâu không. Nhân viên chi nhánh A có cách nào xem khách chi nhánh B chỉ bằng sửa tham số trên trình duyệt?',
+    'Đếm truy vấn và đếm dữ liệu: service lấy bao nhiêu dòng một lần, mỗi dòng lại gọi repository thêm mấy lần, payload JSON của 300.000 khách nặng khoảng bao nhiêu nếu mỗi khách vài trăm byte?',
+    'Thử qua mặt blacklist ở dòng 18 bằng một biểu thức không chứa chữ drop và không có dấu chấm phẩy. Và thử nghĩ: vì sao không thể thay đoạn nối chuỗi bằng một dấu chấm hỏi giữ chỗ ở vị trí ORDER BY?',
+  ],
+  answer: `**Tóm tắt:** API này có bốn blocker: **tham số sort được nối thẳng vào SQL (SQL injection đúng nghĩa, blacklist chặn drop không cứu được), không có phân quyền nên nhân viên chi nhánh nào cũng xem được mọi chi nhánh, entity mang passwordHash bị ghi thẳng ra JSON, và toàn bộ 300.000 khách được trả về trong một lần gọi không phân trang**. Cộng thêm N+1 khi điền tên chi nhánh và dữ liệu cá nhân (số điện thoại, email) bị trả rộng không cần thiết. Không approve; cả bốn blocker đều sửa được gọn bằng allowlist cho sort, ép phạm vi chi nhánh từ phía server, DTO chỉ chứa trường hiển thị, và đặt giới hạn trang ở server.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | Service 18–25 | Sort của client được nối thẳng vào chuỗi SQL sau chữ ORDER BY; chỉ chặn chữ drop và dấu chấm phẩy bằng blacklist | **SQL injection**: ví dụ payload chứa CASE WHEN và subquery đọc giá trị password_hash của một bản ghi, không chứa drop và không chứa chấm phẩy nên blacklist không chặn, qua nhiều lần request với thứ tự kết quả khác nhau để dò từng ký tự của bản băm mật khẩu |
+| Blocker | Controller 22–26 | Không có @PreAuthorize; branchId do client tự chọn và truyền thẳng xuống SQL | Bất kỳ tài khoản nhân viên đã đăng nhập nào cũng đổi branchId là xem được khách của **mọi chi nhánh khác** — lỗi phân quyền theo dòng, đúng loại dữ liệu nội bộ nhạy cảm nhất |
+| Blocker | Controller 23 + Entity 30–31 | Trả thẳng entity Customer ra JSON; entity có getPasswordHash() và không có @JsonIgnore | Mọi phản hồi đều kèm **passwordHash của từng khách**: bản băm bcrypt bị lộ ra ngoài có thể bị đoán mật khẩu offline không giới hạn |
+| Blocker | Service 31 + Controller 29 | Không phân trang, không LIMIT: trả toàn bộ kết quả một lần | 300.000 khách nhân vài trăm byte JSON là payload cỡ chục tới cả trăm MB trong một request: treo màn hình, tốn bộ nhớ heap của JVM, một nhân viên mở lưới là cả cụm khựng lại |
+| Major | Service 28–29 | Sau truy vấn chính, mỗi khách lại gọi findById một lần để lấy tên chi nhánh | **N+1**: trang 20 khách thành 21 lần gọi repository, không phân trang thành khoảng 300.001 lần gọi; vì mỗi lời gọi repository là một transaction riêng nên không trông cậy được vào cache của persistence context |
+| Major | Service 22–24 + Entity 18–25 | Trả cả email và số điện thoại thô cho mọi nhân viên được xem | Dữ liệu cá nhân bị phơi rộng quá mức cần thiết cho vai trò chi nhánh; không có ghi nhật ký ai đã tìm/xem khách nào để truy vết |
+| Major | Service 41–42 | Từ khóa được bọc % hai bên mà không escape ký tự % và _ do người dùng nhập | Người dùng gõ % là khớp mọi dòng; đồng thời mẫu %từ-khóa% có % ở đầu nên không dùng được index cây B thường, mỗi lần tìm là một vòng quét toàn bảng 300.000 dòng cộng thêm một vòng đếm tổng trang |
+| Minor | Controller 26 | Sort là chuỗi tự do "cột,hướng" không có danh sách trường hợp lệ | Người dùng gõ sai tên cột là lỗi 500 thay vì 400; khi thêm phân trang, sắp xếp chỉ theo created_at mà không có id làm mốc phụ sẽ khiến cùng một khách xuất hiện ở hai trang hoặc mất giữa các trang vì nhiều dòng bằng nhau ở cột đó |
+
+### Vì sao không dùng placeholder cho chỗ ORDER BY
+
+Nhiều người sửa injection bằng phản xạ: đổi đoạn nối chuỗi thành dấu chấm hỏi như các tham số giá trị khác. Với giá trị (tên chi nhánh, từ khóa) thì đúng — JdbcTemplate gọi PreparedStatement.setString và database luôn coi đó là dữ liệu, không bao giờ là lệnh. Nhưng tên cột và ASC/DESC là **định danh** (identifier/thứ tự sắp xếp), không phải giá trị: một placeholder ở đó chỉ là một hằng số, kết quả sắp xếp theo hằng số thì như không sắp xếp. PostgreSQL cũng không cho truyền tên cột qua tham số. Vì vậy ở vị trí này an toàn chỉ đến từ việc **server tự sinh đoạn SQL**: client chỉ được chọn từ một danh sách mã đóng (tên cột hiển thị trên lưới), còn chuỗi SQL thật và hướng ASC/DESC là hằng số do lập trình viên viết, không một ký tự nào của client lọt vào câu lệnh. Danh sách đen (blacklist) chặn vài từ khóa thì ngược lại: luôn thiếu một cách lách — payload CASE WHEN ở bảng trên không chứa drop, không chứa chấm phẩy, vậy mà vẫn đọc được dữ liệu.
+
+### Phân quyền theo chi nhánh phải ép ở server, không tin tham số
+
+@PreAuthorize chỉ giải quyết nửa bài toán: nó kiểm tra vai trò ở cửa vào (đã đăng nhập, có thuộc nhóm back-office không) nhưng không biết dòng dữ liệu nào thuộc chi nhánh của người đang hỏi. Nếu chỉ thêm @PreAuthorize rồi vẫn nhận branchId từ client, nhân viên chi nhánh A vẫn đổi số đó thành chi nhánh B là xem được — lỗi theo dòng vẫn nguyên vẹn. Cách làm đúng: lấy chi nhánh của người đang đăng nhập từ security context ở server (Spring Security Authentication), ép nó vào mệnh đề WHERE bất kể client gửi gì — gửi đúng chi nhánh của mình thì chạy bình thường, gửi sang chi nhánh khác thì từ chối 403. Chỉ vai trò quản trị back-office mới được chọn chi nhánh tùy ý. Một bẫy thực tế khi dùng @PreAuthorize trên Spring Boot 3 / Spring Security 6: phải có @EnableMethodSecurity bật method security, nếu không annotation đứng yên như trang trí mà không chặn gì — review nên kiểm tra cấu hình này trước khi kết luận đã an toàn.
+
+### Bản sửa đề xuất
+
+~~~java
+@PreAuthorize("hasAnyRole('BACK_OFFICE_ADMIN', 'BRANCH_STAFF')")
+@GetMapping
+public Page<CustomerView> search(@RequestParam(required = false) String keyword,
+                                 @RequestParam(required = false) Long branchId,
+                                 @RequestParam(defaultValue = "CREATED_AT") CustomerSort sortField,
+                                 @RequestParam(defaultValue = "DESC") SortDir dir,
+                                 @PageableDefault(size = 20) Pageable pageable,
+                                 Authentication auth) {
+    var me = users.findByUsername(auth.getName()).orElseThrow();       // chi nhanh lay tu server
+    if (me.isBranchStaff() && branchId != null && !me.branchId().equals(branchId)) {
+        throw new AccessDeniedException("khac chi nhanh cua ban");      // ep theo dong o server
+    }
+    Long scope = me.isBranchStaff() ? me.branchId() : branchId;          // staff khong duoc chon chi nhanh
+    Sort sort = Sort.by(dir == SortDir.ASC ? Direction.ASC : Direction.DESC,
+                        CustomerSort.columnOf(sortField)).and(Sort.by("id")); // id la moc phut on dinh trang
+    Pageable capped = PageRequest.of(pageable.getPageNumber(),
+                                     Math.min(pageable.getPageSize(), 100), sort); // server dat tran trang
+    return customers.search(scope, escapeLike(keyword), capped);         // tra DTO da chieu, khong tra entity
+}
+~~~
+
+- **Sort theo allowlist hai lớp:** enum CustomerSort chỉ gồm các mã mà lưới thực sự cần, mỗi mã ánh xạ tới đúng một tên cột cố định viết sẵn trong code, hướng sắp xếp là enum ASC/DESC do server diễn giải — không còn chuỗi tự do nào của client đi vào SQL. Thêm cột sắp xếp mới nghĩa là sửa enum phía server, đó chính là cái giá phải trả (và là điểm kiểm soát đúng chỗ).
+- **DTO thay entity:** định nghĩa record CustomerView chỉ gồm id, họ tên, số điện thoại (đã che một phần nếu vai trò không cần xem đủ), email rút gọn, tên chi nhánh và trạng thái — cố ý không có trường mật khẩu. Truy vấn dùng phép chiểu (projection) của JPA hoặc JOIN thẳng trong SQL: một câu SELECT nối bảng customers với bảng chi nhánh lấy sẵn branchName, và chỉ SELECT các cột DTO cần, không SELECT password_hash. Đây là phòng thủ theo chiều sâu: DTO thiếu trường thì dù ai đó quên @JsonIgnore, mật khẩu cũng không có đường ra.
+- **Xoá N+1 bằng một JOIN:** tên chi nhánh lấy trong cùng câu truy vấn chính thay vì vòng lặp findById; trang 20 khách tốn đúng một truy vấn dữ liệu (cộng một truy vấn đếm tổng khi cần hiển thị tổng số trang). Nếu sau này DTO cần thêm tập thẻ hay tài khoản của khách, vẫn theo nguyên tắc này: JOIN FETCH hoặc truy vấn chiểu theo mẻ thay vì truy cập quan hệ lười trong vòng lặp.
+- **Phân trang đặt trần ở server:** mặc định 20 dòng một trang, trần 100 dòng bất kể client xin bao nhiêu (ví dụ bằng cấu hình max-page-size của Spring Data web cộng kiểm tra tường minh như bản sửa). Sắp xếp luôn kèm id làm mốc phụ để thứ tự toàn phần ổn định giữa các trang. Tổng số trang hiển thị tốn thêm một truy vấn đếm; với từ khóa dạng %...% phải chấp nhận vòng quét bảng cho câu đếm đó hoặc bỏ hiển thị tổng chính xác — cần nói rõ đánh đổi này thay vì giả vờ miễn phí.
+- **Tìm theo từ khóa:** escape ký tự % và _ trong input của người dùng trước khi bọc %, và cân nhắc chỉ tìm theo tiền tố nếu nghiệp vụ cho phép để dùng được index, hoặc thêm index chữ ba (pg_trgm trên PostgreSQL) nếu bắt buộc tìm chuỗi con. Ít nhất phải ghi nhật ký kiểm toán: ai tìm từ khóa gì, xem chi tiết khách nào, khi nào.
+
+### Test cần thêm trước khi approve
+
+- **Test injection qua sort:** gửi các payload gồm biểu thức CASE WHEN kèm truy vấn con đọc password_hash, chuỗi chứa chấm phẩy và UNION, và tên cột tùy tiện bất kỳ; assert mọi payload đều bị từ chối 400 và không dòng SQL nào do client sinh ra chạm tới database (kiểm tra bằng log câu lệnh hoặc bảng customers không bị suy ra qua thứ tự kết quả).
+- **Test phân quyền theo chi nhánh:** đăng nhập bằng tài khoản chi nhánh A rồi gọi với branchId của chi nhánh B và gọi thẳng endpoint chi tiết của khách chi nhánh B; assert 403 và không một dòng dữ liệu của B xuất hiện. Tài khoản quản trị back-office gọi được mọi chi nhánh. Chưa đăng nhập là 401, vai trò không liên quan là 403.
+- **Test không lộ mật khẩu:** gọi cả hai endpoint, assert JSON không chứa khóa passwordHash và chuỗi băm mẫu không xuất hiện trong toàn bộ body; thực hiện như kiểm tra hợp đồng (contract test) để lần sau thêm trường vào DTO cũng bị bắt.
+- **Test phân trang và trần trang:** seed 250 khách; trang mặc định trả 20, xin size 250 chỉ nhận tối đa 100, duyệt hết các trang không trùng không sót nhờ mốc id phụ khi nhiều khách bằng nhau ở created_at.
+- **Test số lượng truy vấn:** bật thống kê truy vấn của datasource trong test; với trang 20 khách assert số truy vấn không vượt quá một truy vấn dữ liệu cộng một truy vấn đếm, bắt được hồi quy N+1.
+- **Test từ khóa chứa ký tự đặc biệt:** tìm với từ khóa là một dấu % duy nhất; assert chỉ các khách có dấu % thật trong dữ liệu mới khớp, không trả toàn bộ chi nhánh.
+
+### Cách viết comment review
+
+- Blocker: "Sort được nối thẳng vào SQL sau ORDER BY, còn blacklist chỉ chặn chữ drop: payload CASE WHEN đọc substring của password_hash không chứa drop nên vẫn lọt. ORDER BY không bind tham số được nên hướng sửa là enum allowlist phía server như bản sửa, client chỉ gửi mã cột."
+- Blocker: "Endpoint chưa có @PreAuthorize và branchId do client chọn nên nhân viên chi nhánh A sửa một số là xem được khách chi nhánh B. Đề xuất @PreAuthorize cho vai trò, cộng ép chi nhánh từ Authentication ở server như bản sửa; nhớ kiểm tra @EnableMethodSecurity đã bật."
+- Blocker: "Trả thẳng entity nên getPasswordHash() đi ra JSON theo mọi phản hồi. Đề xuất DTO chỉ gồm trường hiển thị và truy vấn chiểu chỉ SELECT những cột đó, bỏ hẳn password_hash khỏi câu SELECT."
+- Blocker: "Không phân trang sẽ trả 300.000 khách một lần, payload cỡ chục tới cả trăm MB. Đề xuất Pageable mặc định 20, trần 100 đặt ở server, sort kèm id làm mốc phụ để các trang không trùng sót."
+- Major: "Vòng lặp findById trong service là N+1 đúng nghĩa (mỗi lời gọi một transaction riêng nên không có cache nào cứu). Đề xuất JOIN lấy tên chi nhánh trong cùng câu truy vấn chính như bản sửa."
+- Khen phần làm tốt (các tham số giá trị đã bind bằng placeholder đúng cách, chia controller/service rõ ràng) và đề nghị pair về allowlist cho sort, vì đây là bẫy hay gặp nhất khi tự nối SQL cho ORDER BY.
+
+> Senior tip: Khi review một API tra cứu nội bộ, mình hỏi bốn câu: dữ liệu nhạy cảm nhất của entity có đường nào ra JSON không, người gọi có tự chọn được phạm vi dữ liệu thuộc về người khác không, đầu vào nào của client đang nằm trong câu lệnh thay vì đứng cạnh nó như một giá trị, và một lần gọi tệ nhất tải bao nhiêu dòng. Bốn câu này bắt được đúng bốn blocker của PR này. Đáng nhớ nhất là câu thứ ba: rất nhiều code đã bind tham số cẩn thận cho mọi chỗ trừ ORDER BY, vì định danh không bind được — đó là chỗ người viết tưởng đã an toàn nhất lại hở nhất.`,
+  rubric: [
+    'Chỉ ra sort được nối chuỗi vào SQL sau ORDER BY là SQL injection và blacklist chặn drop là không đủ (payload CASE WHEN không chứa drop vẫn lọt), đề xuất allowlist enum ánh xạ sang cột cố định phía server thay vì placeholder cho định danh',
+    'Chỉ ra thiếu @PreAuthorize và branchId do client tự chọn nên nhân viên chi nhánh xem được khách chi nhánh khác, đề xuất phân quyền vai trò cộng ép phạm vi chi nhánh từ Authentication phía server và kiểm tra @EnableMethodSecurity',
+    'Chỉ ra trả entity có getPasswordHash ra JSON làm lộ bản băm mật khẩu, đề xuất DTO chỉ chứa trường hiển thị với truy vấn chiểu không SELECT password_hash',
+    'Chỉ ra không phân trang trả toàn bộ khoảng 300.000 dòng một lần gây payload khổng lồ và quá tải, đề xuất Pageable mặc định nhỏ với trần kích thước trang đặt ở server kèm mốc sắp xếp phụ ổn định',
+    'Chỉ ra N+1 khi vòng findById điền tên chi nhánh cho từng dòng, đề xuất một câu JOIN lấy tên chi nhánh trong truy vấn chính và kiểm soát số truy vấn bằng test',
+    'Nhận xét dữ liệu cá nhân số điện thoại và email bị trả rộng cho mọi nhân viên và thiếu nhật ký kiểm toán truy cập, đề xuất thu hẹp trường theo vai trò và ghi audit',
+    'Đề xuất test: payload injection qua sort bị từ chối, truy cập chéo chi nhánh bị chặn, JSON không chứa passwordHash, trần trang được áp dụng và số truy vấn cho một trang bị giới hạn',
+  ],
+  tags: ['code-review', 'sql-injection', 'order-by', 'allowlist', 'authorization', 'row-level-security', 'password-hash', 'dto', 'pagination', 'n-plus-one', 'back-office', 'pull-request'],
+},
 );
 
 

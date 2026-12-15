@@ -4623,6 +4623,8 @@ window.DATA_INDEX = {
     ["lab-review-011","review","PR \"Job nhắc nợ hoá đơn quá hạn bằng @Scheduled + @Async\"","senior"],
     ["lab-review-012","review","PR \"Cache Redis cho trang sản phẩm (bản làm lại): warm-up, negative cache và xoá cache\"","senior"],
     ["lab-review-013","review","PR \"Job đối soát cuối ngày: chạy tay, bỏ sót ngày và dữ liệu đến muộn\"","senior"],
+    ["lab-review-014","review","PR \"Consumer Kafka xử lý sự kiện thanh toán\": review trước khi merge","senior"],
+    ["lab-review-015","review","PR \"API tìm kiếm khách hàng cho back-office\": review trước khi merge","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],
