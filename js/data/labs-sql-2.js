@@ -7909,4 +7909,680 @@ Trong trường hợp này, {{n_distinct}} của {{name}} là -0.85 (nghĩa là 
   tags: ['postgresql', 'explain', 'seq-scan', 'bitmap-or', 'or-condition', 'index', 'random-page-cost', 'union-all'],
 },
 
+{
+  id: 'lab-sql-100',
+  category: 'sql',
+  title: 'Cast UUID sang text ở vế cột (id::text = ?) phá primary key index: Seq Scan 18,5 triệu dòng',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ **customer-api** (Spring Boot 3.3, MyBatis, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM) quản lý hồ sơ khách hàng doanh nghiệp. Bảng {{customer_profile}} có **18.500.000 dòng** (heap ~3,9 GB); cột {{id}} kiểu {{uuid}} là khóa chính (primary key, PK), được sinh bằng {{gen_random_uuid()}} khi tạo khách. Endpoint tra cứu nội bộ GET /api/v1/customers/{id} chạy câu {{SELECT id, full_name, email, status FROM customer_profile WHERE id::text = ?}} — tức cột được **ép kiểu tường minh sang text** bằng toán tử {{::text}} ngay trong SQL, còn tham số giữ nguyên chuỗi được người gọi gửi lên.
+
+**Vì sao có {{::text}}?** Trước đây {{id}} là số nguyên tuần tự (Long) và DTO nhận vào là {{String}}. Khi bảng được chuyển sang UUID ở bản phát hành v2, một dev thêm {{::text}} vào vế cột vì "bind chuỗi vào cột uuid thì SQL báo lỗi không có toán tử so sánh". Lúc bảng mới có khoảng 200.000 dòng, câu này chạy ~40 ms nên không ai để ý.
+
+**Triệu chứng (19/11/2026, 09:15).** Bảng đã lên 18,5 triệu dòng: p95 của endpoint nhảy lên **2,9 giây**, CPU RDS 88% giờ cao điểm. DBA chạy {{EXPLAIN (ANALYZE, BUFFERS)}} và thấy **Seq Scan toàn bảng** dù PK index trên {{id}} tồn tại và khỏe. Kèm theo một báo lỗi khó hiểu của bộ phận hỗ trợ: vài đường link chứa UUID viết **chữ hoa** (ví dụ hệ thống đối tác gửi sang) trả **404 không tìm thấy khách**, dù khách đó tồn tại trong DB. Đã chạy {{ANALYZE}} lại mà plan không đổi.
+
+**Việc bạn có.** Ba artifact: plan trước/sau khi sửa trên staging, schema kèm {{pg_stat_statements}}, và log ứng dụng kèm đoạn mapper. Hãy chỉ ra vế nào của phép so sánh đã bị biến đổi, vì sao chữ hoa không khớp, và sửa đúng cách để không biến lỗi "404" thành lỗi 500 mới.`,
+  artifacts: [
+    {
+      name: 'explain-uuid-text-cast.txt',
+      lang: 'text',
+      content: `-- 2026-11-19 09:15:41 +07, psql tren RDS customer-primary (PostgreSQL 15.6)
+customer=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, full_name, email, status FROM customer_profile
+WHERE id::text = '7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71';
+                                                             QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on customer_profile  (cost=0.00..893214.55 rows=1 width=118) (actual time=0.018..2912.884 rows=1 loops=1)
+   Filter: ((id)::text = '7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71'::text)
+   Rows Removed by Filter: 18499999
+   Buffers: shared hit=18240 read=468912
+ Planning Time: 0.412 ms
+ Execution Time: 2913.107 ms
+(6 rows)
+
+-- Cùng câu trên staging sau khi sửa: ép kiểu ở vế tham số, KHÔNG ép vế cột id:
+customer=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, full_name, email, status FROM customer_profile
+WHERE id = '7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71'::uuid;
+                                                             QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using customer_profile_pkey on customer_profile  (cost=0.43..8.45 rows=1 width=118) (actual time=0.021..0.189 rows=1 loops=1)
+   Index Cond: (id = '7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71'::uuid)
+   Buffers: shared hit=9
+ Planning Time: 0.286 ms
+ Execution Time: 0.214 ms
+(5 rows)`,
+    },
+    {
+      name: 'schema-and-pg-stat-statements.txt',
+      lang: 'text',
+      content: `-- 2026-11-19 09:16:02 +07
+customer=# \\d customer_profile
+                                           Table "public.customer_profile"
+    Column    |           Type           | Collation | Nullable |      Default
+--------------+--------------------------+-----------+----------+-------------------
+ id           | uuid                     |           | not null |
+ full_name    | character varying(120)   |           | not null |
+ email        | character varying(255)   |           | not null |
+ status       | character varying(16)    |           | not null |
+ created_at   | timestamp with time zone |           | not null | now()
+Indexes:
+    "customer_profile_pkey" PRIMARY KEY, btree (id)
+    "customer_profile_email_key" UNIQUE, btree (email)
+
+customer=# SELECT reltuples::bigint AS est_rows,
+                  pg_size_pretty(pg_relation_size('customer_profile')) AS heap,
+                  pg_size_pretty(pg_relation_size('customer_profile_pkey')) AS pkey_idx
+           FROM pg_class WHERE relname = 'customer_profile';
+  est_rows  |  heap   | pkey_idx
+------------+---------+----------
+   18500000 | 3912 MB | 612 MB
+
+-- pg_stat_statements, 24 giờ gần nhất: câu tra theo id::text đứng đầu về tổng thời gian
+customer=# SELECT calls, round(total_exec_time::numeric,0) AS total_ms,
+                  round(mean_exec_time::numeric,1) AS mean_ms, rows
+           FROM pg_stat_statements
+           WHERE query LIKE '%id::text%'
+           ORDER BY total_exec_time DESC LIMIT 1;
+  calls  |    total_ms    | mean_ms |  rows
+---------+----------------+---------+---------
+   96412 | 280404661      | 2908.4  |   96412`,
+    },
+    {
+      name: 'app-log-and-mapper.txt',
+      lang: 'text',
+      content: `2026-11-19 09:15:38.204 DEBUG [http-nio-8080-exec-31] c.c.m.CustomerMapper.findById - Parameters: 7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71(String)
+2026-11-19 09:15:41.118 INFO  [http-nio-8080-exec-31] c.c.c.CustomerController - GET /api/v1/customers/7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71 -> 200 in 2914 ms (1 row)
+2026-11-19 09:17:02.553 INFO  [http-nio-8080-exec-44] c.c.c.CustomerController - GET /api/v1/customers/7D4F8C2A-3B1E-4F5A-9C6E-2D5B8A3F0E71 -> 404 in 2865 ms (0 rows)
+-- Khach voi id 7d4f8c2a-... (thuownng) ton tai trong DB; ban viet hoa ben tren van bi 404 du cung mot gia tri.
+
+-- CustomerMapper.xml (MyBatis) hien tai:
+<select id="findById" resultType="com.clienthub.customer.CustomerRow">
+    SELECT id, full_name, email, status
+    FROM customer_profile
+    WHERE id::text = #{customerId}
+</select>
+<!-- them ::text khi doi id Long -> uuid o ban v2: bind String truc tiep bao operator does not exist -->
+
+-- Thu sua tam tren staging: WHERE id = #{customerId}::uuid, roi goi id=khong-phai-uuid
+ERROR: invalid input syntax for type uuid (SQLSTATE 22P02) -> HTTP 500
+-- Loi nay xay ra vi chuoi sai dinh dang khong doi duoc sang uuid; chua co buoc kiem tra dinh dang truoc khi truy van.`,
+    },
+  ],
+  questions: [
+    'Nguyên nhân gốc khiến primary key index không được dùng là gì? Chỉ ra chính xác vế nào của phép so sánh bị biến đổi và dòng nào trong EXPLAIN chứng minh điều đó.',
+    'Vì sao cùng một UUID nhưng viết chữ hoa lại trả 404? Vì sao cách sửa nhanh "đổi ::text sang ::uuid ở vế còn lại" có thể tạo ra lỗi 500 mới với đầu vào sai định dạng?',
+    'Bạn sửa thế nào (ngắn hạn và dài hạn) để câu truy vấn dùng lại PK index và xử lý đúng cả UUID chữ hoa lẫn chuỗi không phải UUID?',
+  ],
+  hints: [
+    'Đọc kỹ dòng Filter trong plan trước khi sửa: vế trái không còn là cột id thuần mà là biểu thức (id)::text. PK index lưu giá trị uuid gốc, không lưu chuỗi 36 ký tự sau khi ép kiểu.',
+    'UUID trong DB là số nhị phân 128 bit; khi xuất ra text, PostgreSQL luôn viết dạng thường chuẩn (lowercase hex). So sánh text phân biệt hoa/thường, nên chuỗi chữ hoa không bao giờ bằng chuỗi đã xuất ra.',
+    'Đảo chiều ép kiểu: giữ cột nguyên vẹn và ép tham số sang uuid (id = ?::uuid), đồng thời đổi kiểu tham số trong Java sang UUID để framework tự kiểm tra định dạng và trả 400 (không phải 500) khi đầu vào sai.',
+  ],
+  answer: `**Tóm tắt:** Câu {{WHERE id::text = ?}} **ép cột khóa chính {{id}} (kiểu {{uuid}}) sang {{text}}** trước khi so sánh, thể hiện trong EXPLAIN là dòng {{Filter: ((id)::text = '...'::text)}}. PK index lưu giá trị uuid nhị phân gốc, không lưu chuỗi text sau ép kiểu, nên planner không tra được index và phải **Seq Scan 18,5 triệu dòng (2,9 giây)**. Sửa: ép kiểu ở **vế tham số** {{id = ?::uuid}} và đổi kiểu Java sang {{UUID}} để đầu vào sai định dạng bị chặn ở tầng API (trả 400) thay vì nổ lỗi 22P02 ở DB; ví dụ plan sau sửa là **Index Scan 0,21 ms**.
+
+### Kiến thức nền: UUID, khóa chính và điều kiện "đọc được bằng index"
+
+**UUID** (Universally Unique Identifier) là một định danh 128 bit, thường được viết ra để con người đọc thành 36 ký tự hệ thập lục phân dạng 8-4-4-4-12, ví dụ 7d4f8c2a-3b1e-4f5a-9c6e-2d5b8a3f0e71. Ví dụ đời thường: UUID giống biển số xe — dãy ký tự nhìn thấy chỉ là cách viết của một giá trị gốc; trong máy, PostgreSQL lưu đúng 16 byte nhị phân của giá trị đó. **Primary key index** (PK index, chỉ mục khóa chính) là cây B-tree lưu sẵn các giá trị 16 byte này theo thứ tự sắp xếp, kèm con trỏ tới dòng dữ liệu, để máy tính nhảy thẳng tới đúng dòng cần tìm thay vì đọc từng dòng — như mục lục sổ điện thoại xếp theo tên gốc, tra một phát là tới trang.
+
+Một điều kiện trong {{WHERE}} muốn dùng được index phải ở dạng **cột nguyên vẹn so với hằng số/tham số** (cột thuần = giá trị). Đây là điểm mấu chốt của khái niệm **sargable** (searchable argument, điều kiện tra cứu được): chỉ khi cột đứng trần, planner mới biết đi vào cây B-tree bằng khóa nào. Bất cứ phép biến đổi nào bọc lên cột trước khi so sánh — hàm như {{lower(cột)}}, phép tính, hay ép kiểu như {{id::text}} — đều làm biểu thức cần tra khác hẳn với thứ cây lưu trữ, nên index vô dụng dù index vẫn nằm đó khỏe mạnh.
+
+**Ép kiểu** là chuyển một giá trị từ kiểu này sang kiểu khác. Có hai loại cần phân biệt: **ép kiểu tường minh** (dev tự viết {{::text}}, {{CAST(... AS ...)}}) và **ép kiểu ngầm** (PostgreSQL tự làm khi hai vế lệch kiểu, như các bài phone so với tham số số). Bài này thuộc loại tường minh: cast nằm ngay trong SQL nên dễ phát hiện hơn, nhưng hậu quả lên index là y hệt — biểu thức trên cột không khớp cây.
+
+### Nguyên nhân gốc
+
+1. Ở bản v2, cột {{id}} được đổi từ Long sang {{uuid}}, nhưng DTO và mapper vẫn giữ tham số là {{String}}. Gọi {{WHERE id = ?}} với tham số chuỗi thì PostgreSQL báo không có toán tử so sánh {{uuid = varchar}} trực tiếp, nên dev "chữa cháy" bằng cách thêm {{::text}} vào **vế cột**: {{id::text = ?}}.
+2. Lúc chạy thật, PostgreSQL phải tính biểu thức {{(id)::text}} cho **từng dòng** rồi mới so với chuỗi đầu vào — đây chính là dòng {{Filter}} trong plan. Muốn dùng PK index, planner cần biểu thức {{id = hằng số}} để tra cây theo giá trị uuid gốc; biểu thức {{id::text}} là một thứ khác hẳn, cây không có lối vào.
+3. Hệ quả là planner chọn **Seq Scan**: đọc toàn bộ 18,5 triệu dòng, tính cast cho từng dòng, loại bỏ 18.499.999 dòng, giữ lại 1 dòng — 2.913 ms. {{ANALYZE}} không ăn vì đây không phải lỗi thống kê, mà là lỗi cấu trúc biểu thức.
+4. **Chữ hoa bị 404** là hậu quả thứ hai của cùng một cast: khi PostgreSQL xuất một uuid ra text, nó luôn dùng chữ thường chuẩn. So sánh text ({{=}} trên chuỗi) phân biệt hoa/thường, nên chuỗi chữ hoa gửi lên không bao giờ bằng chuỗi chữ thường mà hàm xuất ra, dù đó là cùng một UUID. Nói cách khác, cast sang text không chỉ phá index mà còn âm thầm thay đổi ngữ nghĩa so sánh.
+5. Nếu sửa vội bằng cách đảo cast sang vế tham số — {{id = ?::uuid}} — mà không kiểm tra định dạng, đầu vào như "khong-phai-uuid" sẽ nổ {{ERROR: invalid input syntax for type uuid}} (SQLSTATE **22P02**) và biến thành HTTP 500. Đây là đúng lỗi đã thấy khi thử trên staging (artifact 3). Ép kiểu tham số chỉ an toàn khi đã đảm bảo chuỗi nào gửi xuống cũng là UUID hợp lệ.
+
+### Dẫn chứng
+
+- Artifact 1, plan trước sửa: {{Seq Scan on customer_profile}}, dòng {{Filter: ((id)::text = '7d4f8c2a-...'::text)}} cho thấy cột bị bọc ép kiểu; {{Rows Removed by Filter: 18499999}} và {{Execution Time: 2913.107 ms}} khớp triệu chứng p95 2,9 giây. Plan sau sửa trên staging: {{Index Scan using customer_profile_pkey}} với {{Index Cond: (id = '...'::uuid)}}, {{Execution Time: 0.214 ms}} — cùng một câu, khác mỗi vị trí đặt cast.
+- Artifact 2: schema xác nhận {{id}} kiểu {{uuid}} và tồn tại {{customer_profile_pkey" PRIMARY KEY, btree (id)}} với 18.500.000 dòng, heap 3912 MB (khớp tổng số buffer của Seq Scan). {{pg_stat_statements}}: câu chứa {{id::text}} được gọi 96.412 lần/ngày với mean 2908,4 ms, tổng 280.404.661 ms — đủ giải thích CPU RDS 88%.
+- Artifact 3: log bind tham số dạng {{(String)}} và đoạn mapper có dòng WHERE id::text = #{customerId} kèm chú thích của dev khi chuyển đổi Long sang uuid. Dòng log thứ ba cho thấy UUID chữ hoa trả 404 sau 2865 ms (0 rows), trong khi bản chữ thường cùng giá trị trả 200 — đúng như dự đoán của cơ chế cast sang text.
+
+### Cách sửa
+
+**Ngắn hạn (sửa ngay, không đổi schema):**
+
+- Đảo chiều ép kiểu — giữ cột nguyên vẹn, chỉ ép **vế tham số** sang uuid. Trong SQL thuần:
+  ~~~sql
+  SELECT id, full_name, email, status
+  FROM customer_profile
+  WHERE id = CAST(? AS uuid);   -- cast nằm ở tham số: chỉ đổi 1 giá trị, không đổi cột
+  ~~~
+- Vì cast tham số sẽ ném lỗi 22P02 với chuỗi sai định dạng, phải chặn đầu vào ở tầng API trước khi xuống DB. Cách sạch nhất là đổi kiểu tham số trong Java sang {{UUID}}:
+  ~~~java
+  @GetMapping("/customers/{id}")
+  public CustomerResponse find(@PathVariable UUID id) {
+      // Spring tự chuyển chuỗi thành UUID; chuỗi sai định dạng
+      // bị chặn ngay tại đây (400) chứ không xuống tới PostgreSQL (500).
+      return customerService.findById(id);
+  }
+  ~~~
+  Khi đó mapper nhận tham số đã là UUID và câu SQL không còn cần cast nào: WHERE id = #{customerId} với kiểu bind là uuid. Mã nguồn lỗi định dạng ({{MethodArgumentTypeMismatchException}}) cần được handler toàn cục ánh xạ thành HTTP 400, kèm thông điệp rõ ràng, nếu chưa có sẵn.
+
+**Dài hạn (phòng bệnh tận gốc):**
+
+- Chuẩn hóa quy tắc: **kiểu Java của mọi tham số phải khớp kiểu cột** (cột uuid thì tham số UUID, cột date thì LocalDate, cột varchar thì String). Đây là nguyên nhân gốc ở tầng quy trình: DTO mang theo kiểu String từ thời id còn là Long, và không ai rà lại khi đổi kiểu cột.
+- Thêm vòng kiểm tra tự động: một test tích hợp chạy {{EXPLAIN (ANALYZE, BUFFERS)}} cho các endpoint tra cứu lõi trên dữ liệu cỡ production thu nhỏ, và fail build nếu plan xuất hiện Seq Scan trên bảng lớn hoặc Filter bọc quanh cột có index.
+- Rà soát toàn bộ mapper bằng tìm kiếm văn bản các mẫu cast trên cột đã index: {{::text}} trên cột uuid, {{lower(cột)}}, {{CAST(cột AS ...)}} trong mệnh đề {{WHERE}}. Mỗi chỗ phải hoặc bỏ cast, hoặc có index biểu thức tương ứng được chủ đích thiết kế (kèm ghi chú đánh đổi).
+- Không tạo thêm index trên biểu thức {{(id::text)}} như một cách "vá": nó tốn thêm một cây gần như trùng PK, vẫn giữ nguyên lỗi chữ hoa, và bắt mọi câu truy vấn sau này phải nhớ viết cast giống hệt mới dùng được. Sửa đúng vế cast rẻ hơn nhiều.
+
+### Lỗi hay gặp
+
+- Chỉ nhìn thấy "index tồn tại" rồi kết luận planner chọn sai, hoặc chạy {{ANALYZE}} / tạo thêm index trên {{id}} khi index đó đã có sẵn: lỗi nằm ở biểu thức {{WHERE}}, không nằm ở thống kê hay ở cây index.
+- Đặt cast ở vế cột vì thấy SQL "chạy đúng kết quả" trên bảng nhỏ: cast sang text cho kết quả đúng với đầu vào chữ thường nên bug bị che suốt giai đoạn bảng còn 200.000 dòng; chỉ khi bảng phình mới lộ chi phí.
+- Đảo cast sang tham số nhưng quên kiểm tra định dạng đầu vào: đổi được lỗi chậm (404/2,9 giây) thành lỗi 500 với mọi chuỗi không phải UUID gửi lên.
+- Quên trường hợp chữ hoa: so sánh uuid gốc không phân biệt cách viết hoa/thường của đầu vào, nhưng so sánh text thì có — sửa sang uuid ở vế tham số xử lý luôn cả hai.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Câu truy vấn viết id::text = ? nên PostgreSQL phải tính biểu thức id::text cho từng dòng trước khi so sánh; dòng Filter trong EXPLAIN ghi rõ ((id)::text = ...) trong khi PK index lưu giá trị uuid nhị phân gốc, nên planner không tra được cây và chọn Seq Scan 18,5 triệu dòng, 2,9 giây. Đây là cast tường minh đặt sai vế: bản chất giống hệt các bài ép kiểu ngầm phá index, chỉ khác là cast nằm ngay trong SQL. Tôi sửa bằng cách giữ cột nguyên vẹn và ép kiểu ở vế tham số, id = ?::uuid, đồng thời đổi kiểu tham số trong Java sang UUID để Spring kiểm tra định dạng ngay ở API và trả 400 thay vì để DB ném lỗi 22P02 thành HTTP 500. Cũng cần nói thêm: cast sang text còn làm UUID chữ hoa trả 404 vì text(uuid) luôn xuất dạng thường và so sánh chuỗi phân biệt hoa thường. Sửa xong plan thành Index Scan 0,21 ms. Dài hạn tôi chuẩn hóa kiểu Java khớp kiểu cột và thêm test EXPLAIN tự động cho các truy vấn lõi."
+
+### Phòng ngừa
+
+- Quy tắc review bắt buộc: trong {{WHERE}}, cấm ép kiểu/hàm lên cột đã có index; khi bắt buộc phải cast thì cast ở vế tham số. Tìm kiếm tĩnh trên mapper/repository trong CI với các mẫu {{::text}}, {{CAST( cột }} ngay từ đầu.
+- Test khói bằng EXPLAIN cho endpoint lõi trên tập dữ liệu lớn; cảnh báo khi {{pg_stat_statements}} ghi nhận câu Seq Scan trên bảng trên 1 triệu dòng.
+- Kiểm thử biên cho mọi tham số định danh: UUID chữ hoa, chuỗi thiếu đoạn, chuỗi hoàn toàn không phải UUID — kỳ vọng lần lượt là tìm thấy, 400, 400, không bao giờ 500 vì lỗi cú pháp đầu vào.
+- Khi đổi kiểu cột (Long sang UUID là ví dụ điển hình), rà soát toàn bộ DTO, mapper và client phải đổi kiểu tham số tương ứng trong cùng một đợt phát hành.
+
+> Senior tip: **"Cast ở vế nào" quan trọng hơn "có cast hay không".** Ép kiểu một tham số là đổi một giá trị; ép kiểu một cột là đổi điều kiện tra cứu của toàn bộ bảng. Khi EXPLAIN cho Seq Scan dù index vẫn đó, việc đầu tiên tôi làm là đọc kỹ dòng Filter/Index Cond: chỉ cần thấy {{(cột)::kiểu}} hay {{hàm(cột)}} ở vế trái là đã tìm thấy nghi phạm. Và với UUID nói riêng, mọi cast sang text đều phải bị chất vấn hai lần: nó phá PK index, và nó âm thầm làm sai lệch so sánh với đầu vào chữ hoa.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: cast ::text đặt lên cột id khiến biểu thức (id)::text không khớp PK index trên uuid gốc, dẫn tới Seq Scan; dẫn chứng bằng dòng Filter ((id)::text = ...) và Rows Removed 18499999',
+    'Giải thích đúng vì sao UUID chữ hoa trả 404: text(uuid) luôn xuất dạng thường chuẩn trong khi phép so sánh chuỗi phân biệt hoa/thường',
+    'Đề xuất sửa đúng: ép kiểu ở vế tham số (id = ?::uuid) và đổi kiểu tham số Java sang UUID để đầu vào sai định dạng bị chặn ở API với HTTP 400, tránh lỗi 22P02 thành HTTP 500; nêu phản biện tạo thêm index trên (id::text)',
+    'Có số liệu đối chứng: trước sửa Seq Scan 2913 ms / 96412 lần gọi mean 2908,4 ms, sau sửa Index Scan trên customer_profile_pkey 0,214 ms',
+    'Có phòng ngừa: quy tắc cấm cast lên cột đã index, test EXPLAIN tự động, kiểm thử biên UUID chữ hoa và chuỗi sai định dạng',
+  ],
+  tags: ['postgresql', 'uuid', 'primary-key', 'index', 'explicit-cast', 'seq-scan', 'sargable', 'mybatis'],
+},
+
+{
+  id: 'lab-sql-101',
+  category: 'sql',
+  title: 'Deadlock chu trình 3 transaction đối soát kho bạc 303→101→202→303: khóa theo thứ tự id thay vì chiều chuyển tiền',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Hệ thống ví điện tử **PaySettle** (Spring Boot 3.3, PostgreSQL **15.6** trên RDS, HikariCP) có ba tài khoản kho bạc (treasury account) trong cùng một bảng {{treasury_account}} ({{id}} bigint khóa chính, {{balance}} numeric): **101** là tài khoản vận hành, **202** là quỹ chi hộ, **303** là tài khoản thu phí chờ xử lý cuối ngày. Định kỳ lúc 23:47, ba job đối soát chạy **gần như đồng thời** và mỗi job chuyển tiền giữa hai tài khoản bằng cùng một hàm dùng chung {{transfer(từ, tới, số tiền)}}: hàm này khóa tài khoản nguồn bằng {{SELECT ... FOR UPDATE}}, trừ tiền, rồi khóa tài khoản đích và cộng tiền. Ba lệnh tối đó là: job thu phí chuyển **303 → 101** (1,2 tỷ đồng), job cấp vốn quỹ chi chuyển **101 → 202** (850 triệu đồng), và job hoàn vòng thu phí chuyển **202 → 303** (640 triệu đồng) — tạo thành một vòng chiều chuyển tiền khép kín 303 → 101 → 202 → 303.
+
+**Triệu chứng (18/11/2026, 23:47).** Khoảng 3–4 lần mỗi tuần, đúng vào lúc cả ba job trùng nhịp, **một** lệnh chuyển tiền bị PostgreSQL hủy giữa chừng và hiện HTTP 500 với lỗi {{deadlock detected}}. Số dư không bị sai (transaction bị hủy được rollback toàn bộ), nhưng lệnh đối soát phải chạy lại thủ công sáng hôm sau và báo cáo đối soát trễ hạn. CPU RDS chỉ 9%, HikariCP không cạn connection (waiting = 0) — không phải quá tải hay thiếu kết nối.
+
+Đội trực đã thử vài cách không ăn: tăng kích thước pool Hikari, và một bạn đề xuất tăng {{deadlock_timeout}} lên 5 giây cho "đủ thời gian tự gỡ". Cả hai đều không ngăn được sự cố.
+
+**Việc bạn có.** Ba artifact: log deadlock của PostgreSQL, ảnh chụp {{pg_locks}} kèm {{pg_blocking_pids}} ngay trước khi detector chạy, và log ứng dụng kèm đoạn code hàm chuyển tiền. Hãy dựng đồ thị chờ (wait-for graph), chỉ ra vì sao ba transaction này tạo thành chu kỳ khép kín, và đề xuất cách sửa để không còn chu kỳ nào ở bất kỳ thứ tự chuyển tiền nào.`,
+  artifacts: [
+    {
+      name: 'postgresql-deadlock.log',
+      lang: 'text',
+      content: `2026-11-18 23:47:13.118 +07 [33102] ERROR: deadlock detected
+2026-11-18 23:47:13.118 +07 [33102] DETAIL: Process 33102 waits for ShareLock on transaction 8841203; blocked by process 33103.
+2026-11-18 23:47:13.118 +07 [33102] DETAIL: Process 33103 waits for ShareLock on transaction 8841201; blocked by process 33101.
+2026-11-18 23:47:13.118 +07 [33102] DETAIL: Process 33101 waits for ShareLock on transaction 8841202; blocked by process 33102.
+2026-11-18 23:47:13.118 +07 [33102] HINT: See server log for wait events.
+2026-11-18 23:47:13.118 +07 [33102] CONTEXT: while locking tuple (0,7) in relation "treasury_account"
+2026-11-18 23:47:13.118 +07 [33102] STATEMENT: SELECT id, balance FROM treasury_account WHERE id = 202 FOR UPDATE
+-- deadlock_timeout = 1s. Anh xa pid <-> transaction <-> tai khoan dang giu khoa hang FOR UPDATE tren treasury_account:
+--   pid 33101, xid 8841201 (job thu phi, 303 -> 101): da khoa 303, dang cho 101.
+--   pid 33102, xid 8841202 (job cap von, 101 -> 202): da khoa 101, dang cho 202.
+--   pid 33103, xid 8841203 (job hoan vong, 202 -> 303): da khoa 202, dang cho 303.
+-- Chu ky cho: 33101 giu 303 cho 101 (33102 giu) -> 33102 giu 101 cho 202 (33103 giu) -> 33103 giu 202 cho 303 (33101 giu).`,
+    },
+    {
+      name: 'pg-locks-snapshot.txt',
+      lang: 'text',
+      content: `-- 2026-11-18 23:47:12.900 +07, chup 218 ms truoc khi detector bao deadlock luc 23:47:13.118
+paysettle=# SELECT a.pid, a.xid, a.wait_event, pg_blocking_pids(a.pid) AS blocked_by, left(a.query, 62) AS query
+FROM pg_catalog.pg_stat_activity a WHERE a.pid IN (33101, 33102, 33103) ORDER BY a.pid;
+  pid  |     xid     |    wait_event    | blocked_by | query
+-------+-------------+------------------+------------+---------------------------------------------------------------
+ 33101 | 8841201     | transactionid    | {33102}    | SELECT id, balance FROM treasury_account WHERE id = 101 FOR UPDATE
+ 33102 | 8841202     | transactionid    | {33103}    | SELECT id, balance FROM treasury_account WHERE id = 202 FOR UPDATE
+ 33103 | 8841203     | transactionid    | {33101}    | SELECT id, balance FROM treasury_account WHERE id = 303 FOR UPDATE
+(3 rows)
+-- Moi pid deu da giu khoa hang FOR UPDATE tren tai khoan nguon cua minh (33101 giu 303, 33102 giu 101, 33103 giu 202;
+-- khoa hang ghi trong tuple nen khong hien nhu khoa bang trong pg_locks) va dang cho khoa hang tai khoan dich:
+--   33101 cho 101 do 33102 giu; 33102 cho 202 do 33103 giu; 33103 cho 303 do 33101 giu.
+-- Khong pid nao giu connection qua gioi han, khong co query dai dang chay: day la chu ky cho, khong phai nghin co do tai.`,
+    },
+    {
+      name: 'app-settlement.log',
+      lang: 'text',
+      content: `2026-11-18 23:47:12.100 INFO  [treasury-1] c.p.t.TreasuryTransferService - transfer TRF-1118-A from=303 to=101 amount=1200000000 lock(303) ok
+2026-11-18 23:47:12.104 INFO  [treasury-2] c.p.t.TreasuryTransferService - transfer TRF-1118-B from=101 to=202 amount=850000000 lock(101) ok
+2026-11-18 23:47:12.106 INFO  [treasury-3] c.p.t.TreasuryTransferService - transfer TRF-1118-C from=202 to=303 amount=640000000 lock(202) ok
+2026-11-18 23:47:13.118 WARN  [treasury-2] c.p.t.TreasuryTransferService - transfer TRF-1118-B FAILED after 1014 ms: CannotAcquireLockException deadlock detected SQLState=40P01 (no retry configured)
+2026-11-18 23:47:13.205 INFO  [treasury-1] c.p.t.TreasuryTransferService - transfer TRF-1118-A COMMIT ok (1,200,000,000 VND moved 303 -> 101)
+2026-11-18 23:47:13.260 INFO  [treasury-3] c.p.t.TreasuryTransferService - transfer TRF-1118-C COMMIT ok (640,000,000 VND moved 202 -> 303)
+-- Ham dung chung hien tai (TreasuryTransferService.transfer): khoa theo CHIEU chuyen tien, nguon truoc dich sau
+--   lockAccount(fromId);              // SELECT ... FOR UPDATE tai khoan nguon
+--   updateBalance(fromId, -amount);
+--   lockAccount(toId);                // SELECT ... FOR UPDATE tai khoan dich
+--   updateBalance(toId, +amount); insertLedger(...)
+-- lockAccount(id) chi khoa dung 1 tai khoan duoc truyen vao, khong sap xep thu tu nao ca.`,
+    },
+  ],
+  questions: [
+    'Dựng wait-for graph từ artifact 1 và 2: mỗi process (pid, xid) đang giữ khóa FOR UPDATE trên tài khoản nào và đang chờ khóa của tài khoản nào do ai giữ? Chu kỳ khép kín gồm những cạnh nào?',
+    'Vì sao sửa thứ tự khóa riêng cho một cặp tài khoản (ví dụ chỉ ép 101 luôn trước 202) vẫn không đủ để loại bỏ deadlock này? Và vì sao tăng deadlock_timeout hay tăng pool Hikari không giải quyết được?',
+    'Sửa thế nào để không còn chu kỳ ở bất kỳ cặp/ba tài khoản nào, và xử lý ra sao với transaction bị PostgreSQL hủy (victim) để lệnh đối soát không bị mất?',
+  ],
+  hints: [
+    'Đọc ba dòng DETAIL trong log deadlock như ba cạnh của một đồ thị: 33102 chờ 33103, 33103 chờ 33101, 33101 chờ 33102 — một chu kỳ dài 3 đỉnh, không phải xung đột từng cặp.',
+    'Hàm transfer khóa theo chiều chuyển tiền (nguồn trước, đích sau), mà chiều chuyển tiền của ba job lại tạo thành vòng 303→101→202→303, nên thứ tự khóa giữa các job không bao giờ thống nhất với nhau.',
+    'Thuật toán sửa là gán cho mọi tài khoản một thứ tự toàn cục cố định (id tăng dần) và luôn khóa cả hai tài khoản theo thứ tự đó trước mọi thao tác, bất kể tiền chảy chiều nào; transaction đến sau sẽ chờ ngay ở khóa đầu tiên trong khi chưa giữ khóa nào.',
+  ],
+  answer: `**Tóm tắt:** Ba job đối soát cùng dùng hàm chuyển tiền khóa **theo chiều chuyển tiền** (khóa tài khoản nguồn rồi mới khóa tài khoản đích), trong khi ba chiều chuyển tiền đó tạo thành vòng khép kín 303 → 101 → 202 → 303. Kết quả là một **chu trình chờ dài 3 đỉnh**: 33101 giữ 303 chờ 101, 33102 giữ 101 chờ 202, 33103 giữ 202 chờ 303; không ai nhả khóa nên PostgreSQL phát hiện deadlock sau {{deadlock_timeout}} (1 giây) và hủy một transaction (SQLSTATE **40P01**). Sửa: khóa cả hai tài khoản theo **thứ tự id tăng dần cố định** bất kể chiều chuyển tiền, trong một helper dùng chung, kèm retry toàn transaction cho victim.
+
+### Kiến thức nền: deadlock, wait-for graph và khóa hàng
+
+**Deadlock** (khóa chết) xảy ra khi một nhóm transaction mỗi bên đang giữ một tài nguyên (ở đây là khóa hàng) và chờ tài nguyên do bên kia giữ, tạo thành **chu kỳ** trong đồ thị chờ (wait-for graph): đỉnh là transaction, cạnh A → B nghĩa là A đang chờ khóa do B giữ. PostgreSQL chạy **deadlock detector** mỗi khi một backend chờ khóa quá {{deadlock_timeout}} (mặc định 1 giây); nếu phát hiện chu kỳ, nó chọn một transaction làm **victim** (nạn nhân), rollback toàn bộ transaction đó và trả lỗi SQLSTATE **40P01**, để các transaction còn lại được tiếp tục. Cần nhấn mạnh: deadlock không phải lỗi của PostgreSQL mà là cơ chế bảo vệ dữ liệu — nó buộc một bên hủy bỏ để phá chu kỳ thay vì treo hệ thống mãi mãi.
+
+Hai khái niệm thường bị nhầm ở đây: **khóa bảng** (RowExclusiveLock...) quản lý việc đọc/ghi cả bảng và gần như không bao giờ tạo deadlock giữa các câu UPDATE thông thường; còn **khóa hàng** (row lock) do {{SELECT ... FOR UPDATE}} hoặc chính câu UPDATE lấy, ghi trực tiếp trong tuple dữ liệu nên không hiện thành hàng trong {{pg_locks}} — thay vào đó, backend chờ khóa hàng sẽ chờ transaction đang giữ khóa kết thúc, vì vậy log deadlock ghi dạng "waits for ShareLock on transaction ...". Khi đọc artifact, khóa hàng chính là thứ cần truy vết qua pid và xid.
+
+Ví dụ đời thường của chu trình 3 đỉnh: ba nhân viên cuối ngày, mỗi người giữ chìa khóa một kho và cần mở kho tiếp theo trong vòng khép kín để chuyển hồ sơ (người giữ kho 303 cần vào kho 101, người giữ 101 cần vào 202, người giữ 202 cần vào 303). Ai cũng giữ chìa của mình và chờ chìa của người kia — không có phép màu hay chờ lâu hơn mà tự thông được; phải có một người hủy bỏ (được hẹn thử lại sau) và, quan trọng hơn, phải đổi quy tắc làm việc ngay từ đầu.
+
+### Nguyên nhân gốc, từng bước
+
+1. Hàm dùng chung {{transfer}} khóa **theo chiều chuyển tiền**: khóa tài khoản nguồn bằng {{SELECT ... FOR UPDATE}}, trừ tiền, rồi mới khóa tài khoản đích. Thứ tự khóa do đó phụ thuộc vào cặp (nguồn, đích) của từng lệnh, không theo một quy tắc toàn cục nào.
+2. Ba job cuối ngày chạy chồng nhịp nhau. Lúc 23:47:12.100–12.106, cả ba đều khóa thành công tài khoản nguồn của mình: job A (33101, xid 8841201) giữ 303; job B (33102, xid 8841202) giữ 101; job C (33103, xid 8841203) giữ 202.
+3. Ngay sau đó mỗi job đi khóa tài khoản đích và **đều phải chờ**: A chờ 101 (B đang giữ), B chờ 202 (C đang giữ), C chờ 303 (A sedang giữ). Đồ thị chờ khép thành chu kỳ 33101 → 33102 → 33103 → 33101; không transaction nào có thể tiến lên hay tự nhả khóa của mình trước.
+4. Sau khoảng 1 giây chờ khóa ({{deadlock_timeout}} = 1s), backend 33102 chạy detector, tìm thấy chu kỳ và bị chọn làm victim: PostgreSQL rollback toàn bộ lệnh B (101 → 202, 850 triệu đồng) với SQLSTATE 40P01. Nhả khóa 101 của B khiến A lấy được 101 và commit lúc 23:47:13.205; A nhả 303 thì C lấy được 303 và commit lúc 23:47:13.260. Số dư không sai lệch vì mọi lệnh đều nguyên tử trong một transaction — nhưng lệnh B bị đánh dấu FAILED và không có retry, nên công việc đối soát bị mất.
+
+Điểm mấu chốt khiến ca này khó chẩn đoán hơn deadlock hai transaction quen thuộc: không có cặp tài khoản nào xung đột trực tiếp với nhau. A và B không chờ nhau theo kiểu đối đầu từng đôi; vòng chờ chỉ xuất hiện khi **cả ba** cùng chạy trong cùng cửa sổ vài chục mili giây. Đó cũng là lý do sự cố chỉ xảy ra 3–4 lần mỗi tuần, đúng lúc ba job trùng nhịp.
+
+### Dẫn chứng
+
+- Artifact 1 (log PostgreSQL): ba dòng DETAIL của cùng một sự kiện deadlock lúc 23:47:13.118 tạo thành vòng khép kín — Process 33102 waits for ShareLock on transaction 8841203; blocked by 33103 → Process 33103 waits ... 8841201; blocked by 33101 → Process 33101 waits ... 8841202; blocked by 33102. STATEMENT của victim là {{SELECT ... WHERE id = 202 FOR UPDATE}}, khớp việc B đang khóa tài khoản đích 202. Dòng chú thích ánh xạ pid/xid/tài khoản đang giữ khóa khớp hoàn toàn với đồ thị này.
+- Artifact 2 ({{pg_locks}} chụp lúc 23:47:12.900, 218 ms trước khi detector báo): cả ba pid đều ở trạng thái {{wait_event = transactionid}} với {{blocked_by}} lần lượt là {33102}, {33103}, {33101} — cùng một vòng chờ, trước cả khi lỗi nổ ra. Câu query chờ của từng pid cho biết đích mà nó đang xin khóa: 33101 chờ khóa 101, 33102 chờ 202, 33103 chờ 303.
+- Artifact 3 (log ứng dụng): ba lệnh đều khóa nguồn thành công trong cửa sổ 12.100–12.106; lệnh B FAILED với {{CannotAcquireLockException ... SQLState=40P01}} và ghi rõ "no retry configured"; hai lệnh còn lại COMMIT lần lượt lúc 13.205 và 13.260 ngay sau khi victim nhả khóa — đúng trình tự dây chuyền của một chu kỳ 3 đỉnh bị phá tại một điểm. Đoạn code ở cuối artifact cho thấy nguồn gốc: {{lockAccount(fromId)}} trước, {{lockAccount(toId)}} sau, không hề sắp xếp theo id.
+
+### Cách sửa
+
+**Sửa gốc: khóa theo thứ tự id tăng dần, bất kể chiều chuyển tiền.** Quy tắc vàng cho mọi transaction chạm nhiều tài khoản: luôn khóa cả hai tài khoản theo thứ tự {{id}} tăng dần (nhỏ trước, lớn sau), áp dụng trong **một helper dùng chung** — cấm các job tự khóa theo chiều nghiệp vụ:
+
+~~~java
+// Khóa cả hai tài khoản theo id tăng dần TRƯỚC mọi thao tác.
+// Chiều chuyển tiền chỉ quyết định trừ/cộng ở bước UPDATE, không quyết định thứ tự khóa.
+void lockBothInOrder(long fromId, long toId) {
+    long first = Math.min(fromId, toId);
+    long second = Math.max(fromId, toId);
+    lockAccount(first);   // SELECT ... FOR UPDATE tren tai khoan id nho hon
+    lockAccount(second);  // transaction den sau se dung cho ngay o day
+}
+
+void transfer(long fromId, long toId, BigDecimal amount) {
+    lockBothInOrder(fromId, toId);          // ca hai job deu khoa 101 truoc 303...
+    updateBalance(fromId, amount.negate()); // ...roi moi tru/cong theo chieu that
+    updateBalance(toId, amount);
+    insertLedger(...);
+}
+~~~
+
+Vì sao cách này phá mọi chu kỳ: với bất kỳ cặp tài khoản nào, mọi transaction đều xin khóa theo đúng một thứ tự toàn cục (id tăng dần). Transaction B khi khóa 101 → 202 sẽ khóa 101 trước; transaction A khi khóa 303 → 101 cũng khóa 101 trước rồi mới tới 303. Nếu có tranh chấp, bên đến sau sẽ **chờ ngay ở khóa đầu tiên trong khi chưa giữ khóa nào**, nên không thể hình thành vòng chờ — đồ thị chờ luôn không có chu kỳ vì cạnh chờ chỉ có thể đi từ khóa nhỏ tới khóa lớn. Cách làm tương đương ở tầng SQL là một câu khóa gộp có sắp xếp: {{SELECT id, balance FROM treasury_account WHERE id IN (?, ?) ORDER BY id FOR UPDATE}} rồi mới UPDATE — điểm cốt lõi là cả hai hàng được khóa theo thứ tự id, không phải theo biến nào truyền vào trước.
+
+**Xử lý victim và tính an toàn của retry:** deadlock không thể loại trừ tuyệt đối trong hệ phân tán (luôn có thể còn đường khóa khác ngoài dự kiến), nên khi PostgreSQL hủy một transaction với 40P01, ứng dụng phải **retry toàn bộ transaction** (bắt đầu lại từ bước khóa), với số lần giới hạn (3–5 lần) và backoff có jitter. Không được retry riêng câu lệnh lẻ: sau khi bị abort, transaction đã ở trạng thái hủy và mọi câu lệnh tiếp theo đều bị bỏ qua cho tới khi rollback. Vì retry có thể chạy lại một lệnh đã từng thành công ở phía gửi yêu cầu, mỗi lệnh chuyển tiền cần mang một mã định danh bất biến trong sổ ledger để phía nhận biết bản ghi đã tồn tại và không cộng tiền hai lần.
+
+**Các "cách sửa" không ăn và vì sao:**
+
+- Chỉ ép thứ tự cho một cặp, ví dụ "luôn khóa 101 trước 202": vòng 303 → 101 → 202 → 303 vẫn còn nguyên vì hai cặp (303, 101) và (202, 303) vẫn khóa ngược chiều nhau. Cần một **thứ tự toàn cục trên toàn bộ tập tài khoản**, không phải vá từng cặp.
+- Tăng {{deadlock_timeout}} lên 5 giây: chu kỳ chờ là trạng thái bế tắc vĩnh viễn, chờ lâu hơn chỉ làm lệnh FAILED muộn hơn 5 giây thay vì 1 giây; detector chậm hơn không làm cạnh chờ biến mất.
+- Tăng pool HikariCP: pool không cạn (waiting = 0) — đây là tranh chấp khóa hàng theo chu kỳ, không phải thiếu connection; thêm connection chỉ tạo thêm transaction có thể tham gia chu kỳ.
+- Chạy ba job tuần tự hóa bằng một khóa toàn cục của ứng dụng: loại được deadlock nhưng đánh đổi thông lượng và tạo điểm nghẽn mới; thứ tự khóa theo id xử lý đúng gốc rễ mà không cần tuần tự hóa.
+
+### Lỗi hay gặp
+
+- Tìm kiếm xung đột theo từng cặp A ↔ B rồi kết luận "không thấy cặp nào xung đột" và bỏ qua: chu kỳ dài 3 đỉnh chỉ lộ ra khi dựng toàn bộ đồ thị chờ từ cả ba dòng DETAIL.
+- Sửa thứ tự khóa trong một job mà quên hai job còn lại dùng chung hàm: chỉ cần một đường còn khóa theo chiều chuyển tiền là chu kỳ sống lại trong cửa sổ trùng nhịp tiếp theo.
+- Khóa nguồn, kiểm tra số dư, rồi mới khóa đích ở tít đoạn sau (transaction dài, xen kẽ đọc ghi): cửa sổ tạo chu kỳ càng rộng; phải khóa đủ cả hai tài khoản ngay đầu transaction rồi mới xử lý.
+- Bắt lỗi 40P01 bằng cách gắn cờ FAILED rồi báo cáo thủ công chạy lại hôm sau, thay vì retry toàn transaction ngay trong cửa sổ đối soát — đó là cách lệnh B bị mất ở sự cố này.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Ba lệnh đối soát chuyển tiền vòng khép kín 303 sang 101, 101 sang 202, 202 sang 303, và chúng dùng chung một hàm khóa tài khoản nguồn trước rồi khóa tài khoản đích. Khi cả ba cùng chạy, mỗi lệnh giữ khóa FOR UPDATE trên tài khoản nguồn của mình rồi chờ tài khoản đích do lệnh kia giữ: 33101 giữ 303 chờ 101, 33102 giữ 101 chờ 202, 33103 giữ 202 chờ 303. Đó là chu kỳ chờ dài ba đỉnh, không phải xung đột từng cặp; PostgreSQL phát hiện sau deadlock_timeout 1 giây và hủy một transaction với 40P01, hai lệnh còn lại chạy tiếp ngay sau khi victim nhả khóa — log commit ở 13.205 và 13.260 khớp đúng chuỗi đó. Tôi sửa bằng cách khóa cả hai tài khoản theo thứ tự id tăng dần trong một helper dùng chung, bất kể chiều chuyển tiền, để transaction đến sau luôn chờ ở khóa đầu tiên khi chưa giữ khóa nào nên không thể tạo chu kỳ. Tăng deadlock_timeout hay thêm connection vô ích vì đây là bế tắc cấu trúc chứ không phải thiếu tài nguyên. Đồng thời tôi thêm retry toàn transaction với backoff cho trường hợp victim còn sót lại, kèm mã định danh lệnh bất biến trong ledger."
+
+### Phòng ngừa
+
+- Đưa helper khóa theo thứ tự id vào một module dùng chung cho mọi luồng chạm treasury_account, và cấm khóa trực tiếp từng tài khoản ở tầng service; review code mới bắt buộc kiểm tra "transaction này khóa những tài khoản nào, theo thứ tự gì".
+- Viết test đồng bộ ép đúng cửa sổ nguy hiểm: ba luồng dùng {{CyclicBarrier}} để cùng khóa nguồn rồi cùng xin khóa đích trong vòng 303 → 101 → 202 → 303, khẳng định sau khi sửa không còn deadlock (chờ ở khóa đầu) và mọi lệnh đều hoàn tất.
+- Bật {{log_lock_waits}} và cảnh báo khi chỉ số deadlock trong {{pg_stat_database}} tăng theo giờ; dashboard theo dõi tỉ lệ retry 40P01 và thời gian chờ khóa dài nhất.
+- Giữ transaction khóa tiền thật ngắn: không gọi dịch vụ ngoài, không chờ thao tác lâu nào trong lúc đang giữ khóa hàng; khóa đủ cả hai tài khoản ngay đầu transaction.
+
+> Senior tip: **Đừng tìm deadlock theo từng cặp — hãy dựng toàn bộ đồ thị chờ.** Chu kỳ có thể dài 2, 3 hay nhiều đỉnh tùy số tài khoản và số job chạm tới chúng, và việc vá từng cặp chỉ dời sự cố sang cửa sổ trùng nhịp khác. Thứ tự khóa toàn cục theo id là một hợp đồng của cả hệ thống: một job duy nhất còn khóa theo chiều nghiệp vụ là đủ để chu kỳ sống lại. Và nhớ phân biệt đúng bản chất: deadlock detector hủy một transaction là cơ chế bảo vệ dữ liệu hoạt động đúng; nhiệm vụ của ứng dụng là không tạo chu kỳ, và khi victim vẫn xuất hiện thì tự hồi phục bằng retry toàn transaction thay vì đánh dấu FAILED chờ con người.`,
+  rubric: [
+    'Dựng đúng wait-for cycle 3 đỉnh: 33101 (xid 8841201) giữ 303 chờ 101 do 33102 giữ; 33102 (xid 8841202) giữ 101 chờ 202 do 33103 giữ; 33103 (xid 8841203) giữ 202 chờ 303 do 33101 giữ; victim 33102 bị hủy với SQLSTATE 40P01',
+    'Chỉ đúng nguyên nhân gốc: hàm transfer khóa theo chiều chuyển tiền (nguồn trước đích sau) trong khi ba chiều tạo vòng khép kín 303→101→202→303; giải thích được vì sao vá một cặp không đủ và vì sao tăng deadlock_timeout hay pool Hikari không hiệu quả',
+    'Đề xuất sửa đúng: khóa cả hai tài khoản theo thứ tự id tăng dần trong helper dùng chung trước mọi thao tác (bất kể chiều chuyển tiền), kèm retry toàn transaction với backoff và mã định danh lệnh chống cộng tiền trùng',
+    'Dẫn chứng đúng số liệu: ba dòng DETAIL trong log deadlock, pg_blocking_pids dạng {33102}/{33103}/{33101}, timeline khóa nguồn 12.100–12.106 và commit dây chuyền 13.205/13.260',
+    'Có phòng ngừa: helper khóa tập trung, test đồng bộ ba luồng ép cửa sổ trùng nhịp, log_lock_waits và cảnh báo pg_stat_database.deadlocks, transaction khóa tiền ngắn',
+  ],
+  tags: ['postgresql', 'deadlock', 'lock-ordering', 'wait-for-graph', 'for-update', 'treasury', 'retry'],
+},
+
+{
+  id: 'lab-sql-102',
+  category: 'sql',
+  title: 'Số điện thoại dạng +84 và có khoảng trắng làm nổ cast ngầm: Seq Scan rồi ERROR 22P02',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Công ty logistics **ShipFast** chạy ứng dụng tài xế (Spring Boot 3.3, Java 17, PostgreSQL **15.6** trên RDS, HikariCP). Bảng {{driver}} lưu **4.800.000** tài xế, cột {{phone}} kiểu {{varchar(25)}} và chỉ mục B-tree {{idx_driver_phone}} trên {{phone}} đã tồn tại từ lâu. Endpoint đăng nhập bằng số điện thoại nhận số từ app tài xế, chuẩn hoá sơ bộ thành dạng quốc tế rồi tra cứu bằng một hàm repository viết tay: {{findByPhone(BigDecimal phone)}} — tác giả chọn {{BigDecimal}} vì "số điện thoại toàn là chữ số". Câu SQL là {{SELECT id, full_name, status FROM driver WHERE phone = ?}} và Hibernate ghi log bind tham số dạng {{[NUMERIC]}}.
+
+Dữ liệu {{phone}} trong bảng không thống nhất định dạng vì tài xế đăng ký qua nhiều kênh: đa số lưu dạng nội địa **0901234567**, một nhóm lưu **+84901234567**, và đợt nhập dữ liệu từ đối tác ngày 04/04/2026 đưa thêm **240.000** dòng dạng có khoảng trắng như **0901 234 567** và **+84 901 234 567**.
+
+**Triệu chứng.** Từ tháng 1/2026, đăng nhập chậm khoảng **2,8 giây** dù có chỉ mục (CPU RDS một core gần 100%). Sau đợt nhập 04/04/2026, xuất hiện thêm hai triệu chứng lạ: một số lượt đăng nhập trả **HTTP 500** với lỗi {{invalid input syntax for type numeric: "0901 234 567"}}; và một số tài xế đăng ký qua đối tác báo **"không tìm thấy số điện thoại"** dù nhập đúng số của mình.
+
+**Việc bạn có.** Ba artifact: plan EXPLAIN trước khi nhập dữ liệu đối tác (bản chạy thật trên staging có dữ liệu giống hệt lúc đó), log ứng dụng sau khi nhập, và ảnh chụp thống kê định dạng {{phone}}. Hãy giải thích đủ cả ba triệu chứng bằng một nguyên nhân gốc, rồi đề xuất cách sửa cả ở tầng kiểu dữ liệu lẫn tầng dữ liệu.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `-- shipfast production, 2026-01-15: EXPLAIN (khong chay that, khong loi) va EXPLAIN ANALYZE tren staging cung du lieu
+shipfast=# EXPLAIN SELECT id, full_name, status FROM driver WHERE phone = 84901234567;
+            QUERY PLAN
+---------------------------------------------------------------
+ Seq Scan on driver  (cost=0.00..152340.00 rows=1 width=48)
+   Filter: ((phone)::numeric = 84901234567::numeric)
+
+shipfast=# -- EXPLAIN ANALYZE tren staging (du lieu 01/2026, moi dong deu dang chu so hoac +84 khong khoang trang):
+ Seq Scan on driver  (cost=0.00..152340.00 rows=1 width=48) (actual time=12.341..2871.552 rows=1 loops=1)
+   Filter: ((phone)::numeric = 84901234567::numeric)
+   Rows Removed by Filter: 4799999
+   Buffers: shared hit=18200 read=61100
+ Planning Time: 0.412 ms
+ Execution Time: 2874.885 ms
+-- Chi muc idx_driver_phone (phone) TON TAI tren driver(phone), nhung plan khong co Index Cond nao.
+-- Tham so bind tu ung dung: kieu NUMERIC (BigDecimal), gia tri 84901234567.`,
+    },
+    {
+      name: 'app-phone-login.log',
+      lang: 'text',
+      content: `2026-01-15T08:12:40.112Z INFO  [http-nio-8080-exec-31] c.s.m.obfuscate - binding parameter [1] as [NUMERIC] - [84901234567]
+2026-01-15T08:12:43.001Z INFO  [http-nio-8080-exec-31] c.s.d.DriverAuthController - POST /api/v1/driver/auth/phone-otp phone=84901234567 -> 200 in 2889 ms (1 row)
+2026-04-05T09:31:07.214Z INFO  [http-nio-8080-exec-44] o.h.type - binding parameter [1] as [NUMERIC] - [84901234567]
+2026-04-05T09:31:09.137Z ERROR [http-nio-8080-exec-44] o.h.engine.jdbc.spi.SqlExceptionHelper - SQL Error: 0, SQLState: 22P02
+2026-04-05T09:31:09.137Z ERROR [http-nio-8080-exec-44] c.s.d.DriverAuthController - POST /api/v1/driver/auth/phone-otp FAILED after 1923 ms: org.postgresql.util.PSQLException: ERROR: invalid input syntax for type numeric: "0901 234 567"
+2026-04-05T09:34:52.881Z INFO  [http-nio-8080-exec-52] o.h.type - binding parameter [1] as [NUMERIC] - [901234567]
+2026-04-05T09:34:55.760Z INFO  [http-nio-8080-exec-52] c.s.d.DriverAuthController - POST /api/v1/driver/auth/phone-otp phone=(849...) matched-prefix -> 200 in 2871 ms (0 rows) -- tai xe dang ky dang +84901234567, app gui 901234567
+-- Sau dot nhap 04/04/2026: cung mot cau SQL, co luc 200 cham 2,8 s, co luc 500 sau ~1,9 s, co luc 200 nhung 0 dong.`,
+    },
+    {
+      name: 'phone-formats.txt',
+      lang: 'text',
+      content: `-- shipfast=# SELECT phone_kind, count(*) FROM driver GROUP BY 1 ORDER BY 2 DESC;
+-- phone_kind tu phan loai bang bieu thuc REGEXP_LIKE tren cot phone (chay 1 lan ngoai gio cao diem):
+--   dang noi dia chu so thuan (0901234567) ......... 4.080.000 dong (85%)
+--   dang quoc te khong khoang trang (+84901234567) .   480.000 dong (10%)
+--   dang noi dia co khoang trang (0901 234 567) ....   192.000 dong (4%)
+--   dang quoc te co khoang trang (+84 901 234 567) .    48.000 dong (1%)
+--   tong: 4.800.000 dong khop SELECT count(*) FROM driver
+-- Vi du 3 dong co khoang trang lay mau truc tiep tu bang:
+--   id=3812774  phone='0901 234 567'   (nhap tu doi tac 04/04/2026)
+--   id=3812775  phone='+84 901 234 567'
+--   id=3812776  phone='0903 456 789'
+-- Kiem tra: SELECT '0901 234 567'::numeric;  -> ERROR invalid input syntax for type numeric
+-- Kiem tra: SELECT '+84901234567'::numeric;  -> 84901234567  (dau + duoc chap nhan)
+-- Kiem tra: SELECT '0901234567'::numeric = 901234567; -> true  (so 0 o dau bi mat khi ep kieu so)`,
+    },
+    {
+      name: 'explain-after-fix.txt',
+      lang: 'text',
+      content: `-- shipfast staging sau khi chuan hoa phone thanh dang 84xxxxxxxxx (11 chu so, khong dau +, khong khoang trang)
+-- va doi tham so bind sang String:
+shipfast=# EXPLAIN (ANALYZE, BUFFERS) SELECT id, full_name, status FROM driver WHERE phone = '84901234567';
+                                      QUERY PLAN
+---------------------------------------------------------------------------------------------
+ Index Scan using idx_driver_phone on driver  (cost=0.43..8.44 rows=1 width=48) (actual time=0.041..0.088 rows=1 loops=1)
+   Index Cond: ((phone)::text = '84901234567'::text)
+   Buffers: shared hit=5
+ Planning Time: 0.291 ms
+ Execution Time: 0.183 ms
+-- Cung cau tra cuu nay truoc do: Seq Scan 2874.885 ms, Rows Removed by Filter: 4799999, Buffers hit=18200 read=61100.`,
+    },
+  ],
+  questions: [
+    'Vì sao chỉ mục idx_driver_phone tồn tại nhưng PostgreSQL không dùng nó? Chỉ ra đúng dòng trong plan cho thấy điều đó.',
+    'Cùng một câu SQL, vì sao có lúc trả 200 sau 2,8 giây, có lúc HTTP 500 với lỗi invalid input syntax for type numeric, và có lúc 200 nhưng 0 dòng? Mỗi triệu chứng gắn với định dạng phone nào trong bảng?',
+    'Một bạn đề xuất tạo thêm expression index trên ((phone)::numeric). Vì sao cách đó không sửa triệt để, thậm chí không tạo được? Sửa đúng gồm những bước nào ở tầng bind tham số, chuẩn hoá dữ liệu và kiểm tra lại?',
+  ],
+  hints: [
+    'Đọc dòng Filter: ((phone)::numeric = 84901234567::numeric) — PostgreSQL đang ép cột phone sang numeric để so sánh với tham số numeric, nên biểu thức ở vế cột không còn là cột thô mà chỉ mục B-tree đang lưu.',
+    'Seq Scan phải thử biểu thức ép kiểu trên từng dòng cho tới hết bảng: chạm dòng 0901 234 567 có khoảng trắng thì phép ép kiểu nổ lỗi 22P02 ngay giữa chừng — vì vậy lỗi xuất hiện sau đợt nhập dữ liệu, không xuất hiện trước đó.',
+    'Phép bằng trên số không phải phép bằng trên chuỗi điện thoại: 0901234567 ép thành 901234567 (mất số 0 đầu), còn +84901234567 ép thành 84901234567 — hai số khác nhau dù là cùng một thuê bao.',
+    'Sửa có hai lớp: bind tham số đúng kiểu String để predicate trở thành varchar = varchar và dùng lại chỉ mục; đồng thời chuẩn hoá mọi phone về một định dạng duy nhất (ví dụ 84901234567) tại ranh giới ghi dữ liệu, có backfill cho dữ liệu cũ.',
+  ],
+  answer: `**Tóm tắt:** Câu tra cứu {{phone = ?}} bind tham số kiểu {{NUMERIC}} (vì hàm repository khai báo {{BigDecimal}}) khiến PostgreSQL **ép kiểu ngầm cột {{phone}} từ varchar sang numeric** trên từng dòng — dấu vết là dòng {{Filter: ((phone)::numeric = 84901234567::numeric)}} trong plan. Vì vế cột đã bị biến đổi, chỉ mục B-tree trên {{phone}} không còn khớp nên planner chọn **Seq Scan** toàn bảng 4,8 triệu dòng (~2,8 giây). Sau đợt nhập dữ liệu có khoảng trắng, Seq Scan chạm dòng {{0901 234 567}} thì phép ép kiểu nổ lỗi **22P02** (HTTP 500). Ngoài ra phép bằng trên số làm mất số 0 đầu và phân biệt dạng {{0...}} với {{+84...}} nên một số tài xế tra không ra. Sửa: bind tham số kiểu {{String}}, chuẩn hoá mọi số điện thoại về **một định dạng duy nhất** (dạng {{84901234567}}) khi ghi và khi truy vấn, backfill dữ liệu cũ — sau đó plan trở thành **Index Scan** 0,183 ms.
+
+### Kiến thức nền: những khái niệm dùng trong bài
+
+**Chỉ mục B-tree** (B-tree index) là một cây đã sắp xếp lưu sẵn các giá trị của cột kèm con trỏ tới dòng dữ liệu, giống mục lục sách sắp theo vần. PostgreSQL chỉ dùng được chỉ mục khi điều kiện lọc "khớp" với giá trị đã lưu: nó phải tìm được đúng điểm bắt đầu trong cây. Ví dụ đời thường: danh bạ xếp theo tên "Nguyễn Văn An" — tra đúng chuỗi "Nguyễn Văn An" thì lật mục lục là tới; còn nếu trước khi tra bạn bắt buộc phải đổi tên thành mã số nào đó thì cuốn danh bạ theo tên vô dụng, phải đọc cả cuốn.
+
+**Seq Scan** (sequential scan) là cách đọc tuần tự mọi dòng trong bảng rồi mới lọc, giống đọc hết cuốn danh bạ từ đầu đến cuối. Nó hợp lý khi cần đọc phần lớn bảng, nhưng là thảm hoạ khi chỉ cần 1 dòng trong 4,8 triệu dòng.
+
+**Ép kiểu ngầm** (implicit cast) là việc PostgreSQL tự chuyển một giá trị sang kiểu khác để phép so sánh thực hiện được, mà lập trình viên không viết trong SQL. Trong bài này, vế trái là {{varchar}} còn tham số là {{numeric}}: PostgreSQL không có toán tử so sánh trực tiếp hai kiểu đó đúng nghĩa, nên nó chèn phép ép {{(phone)::numeric}} lên cột.
+
+**E.164** là định dạng số điện thoại quốc tế chuẩn: gồm mã quốc gia và số thuê bao, viết liền không dấu cộng, không khoảng trắng — ví dụ số Việt Nam 0901234567 trở thành {{84901234567}}. Bài này dùng dạng E.164 bỏ dấu cộng làm dạng chuẩn duy nhất trong bảng.
+
+### Nguyên nhân gốc, từng bước
+
+1. **Kiểu tham số sai ngay từ chữ ký hàm.** {{findByPhone(BigDecimal phone)}} khiến Hibernate/pgjdbc gửi tham số ở kiểu {{NUMERIC}} (log artifact 2 ghi rõ {{binding parameter [1] as [NUMERIC]}}). Số điện thoại là một **định danh**, không phải một lượng đo được: nó có số 0 đầu có nghĩa, có mã quốc gia, không bao giờ đem cộng trừ hay so sánh lớn nhỏ. Chọn kiểu số cho một định danh là sai lầm gốc của ca này.
+
+2. **PostgreSQL ép kiểu lên cột nên chỉ mục bị bỏ qua.** Điều kiện thực thi thành {{(phone)::numeric = 84901234567::numeric}}. Chỉ mục {{idx_driver_phone}} lưu chuỗi thô {{0901234567}}; biểu thức {{(phone)::numeric}} là một biểu thức khác, không tra được trong cây → planner bỏ chỉ mục, chọn Seq Scan. Đây là lý do tháng 1–3/2026 đăng nhập đúng nhưng chậm 2,8 giây: mọi dòng đều phải đọc và ép kiểu để lọc.
+
+3. **Giá trị có khoảng trắng làm phép ép kiểu nổ lỗi giữa chừng.** Trước 04/04/2026 mọi dòng đều ép được (chuỗi chữ số, hoặc {{+849...}} vì PostgreSQL chấp nhận dấu cộng đầu số). Sau đợt nhập 240.000 dòng dạng {{0901 234 567}}, Seq Scan thử ép kiểu từng dòng và chạm dòng có khoảng trắng thì toàn bộ câu lệnh dừng với {{ERROR 22P02}}. Vì câu tra cứu không có {{LIMIT}}, nó phải quét tới cuối bảng (hoặc tới khi lỗi) nên lỗi nổ gần như chắc chắn; thời điểm nổ phụ thuộc vị trí vật lý của dòng lỗi đầu tiên trong bảng, khớp với log lỗi sau ~1,9 giây. Đây là điểm khác biệt quan trọng: **lỗi không nằm ở tham số đầu vào mà ở dữ liệu đã có trong bảng**, bị lộ ra vì chính phép ép kiểu trên cột.
+
+4. **Phép bằng trên số khác phép bằng trên chuỗi điện thoại.** {{'0901234567'::numeric}} bằng {{901234567}} (số 0 đầu biến mất), còn {{'+84901234567'::numeric}} bằng {{84901234567}}. Thuê bao đăng ký dạng {{+84...}} sẽ không khớp tham số dạng nội địa đã mất số 0 và ngược lại — đó là triệu chứng "đúng số mà không tìm thấy". Ngay cả khi sửa được lỗi tốc độ, semantics sai này vẫn còn nếu giữ nguyên phép so sánh số.
+
+### Dẫn chứng
+
+- Artifact 1: plan có **Seq Scan** và dòng **{{Filter: ((phone)::numeric = 84901234567::numeric)}}**; bản ANALYZE trên staging cho thấy **Rows Removed by Filter: 4799999** và **Execution Time: 2874.885 ms** — tức quét 4,8 triệu dòng để giữ lại 1 dòng. Dòng chú thích xác nhận chỉ mục tồn tại nhưng plan không có {{Index Cond}} nào.
+- Artifact 2: log tháng 1 ghi {{binding parameter [1] as [NUMERIC]}} và trả 200 sau 2889 ms; log tháng 4 cùng phép bind đó trả **500 sau 1923 ms** với **SQLState 22P02** và nguyên văn lỗi nhắc tới dòng {{0901 234 567}}; một lượt khác trả 200 nhưng **0 rows** khi app gửi số đã mất tiền tố {{84}} trong khi dòng tài xế lưu dạng {{+84...}}.
+- Artifact 3: thống kê định dạng đếm đúng tổng 4.800.000 dòng (85% + 10% + 4% + 1%), và ba phép kiểm tra tự thân chứng minh: khoảng trắng thì lỗi ép kiểu, dấu cộng đầu thì ép được, số 0 đầu thì biến mất khi ép số.
+- Artifact 4: sau khi chuẩn hoá và bind String, cùng câu tra cứu là **Index Scan using idx_driver_phone** với **{{Index Cond: ((phone)::text = '84901234567'::text)}}**, chỉ 5 buffer và 0,183 ms — nhanh hơn plan cũ khoảng 15.000 lần.
+
+### Cách sửa
+
+**Lớp 1 — sửa tầng ứng dụng (hết lỗi tốc độ và lỗi 22P02 ngay):** đổi chữ ký hàm thành nhận {{String}} và bind đúng kiểu varchar. Ép kiểu, nếu còn cần, chỉ đặt ở vế tham số (một giá trị duy nhất), tuyệt đối không để PostgreSQL ép lên cột đã có chỉ mục:
+
+~~~java
+// Sai: BigDecimal la kieu SO; PostgreSQL se ep cot phone (varchar) sang numeric tung dong.
+// Dung: phone la DINH DANH, giu nguyen String tu dau vao toi cau SQL.
+public Optional<Driver> findByPhone(String rawPhone) {
+    String canonical = PhoneNumbers.normalize(rawPhone); // bo dau +, khoang trang; 0xxx -> 84xxx
+    return driverRepo.findByPhone(canonical);            // String -> predicate varchar = varchar
+}
+~~~
+
+**Lớp 2 — sửa tầng dữ liệu (hết triệu chứng "0 rows"):** bind đúng kiểu mới chỉ khớp khi chuỗi gửi lên trùng khớp từng ký tự với chuỗi đã lưu; bảng đang chứa bốn định dạng cho cùng một thuê bao nên phải quy về một dạng chuẩn duy nhất. Cách làm an toàn theo hướng mở rộng rồi thu hẹp: thêm cột chuẩn hoá (hoặc chuẩn hoá thẳng cột {{phone}} theo lô nhỏ ngoài giờ cao điểm), viết hàm chuẩn hoá một chỗ duy nhất ở tầng ứng dụng (bỏ dấu cộng và khoảng trắng, đổi tiền tố nội địa {{0}} thành {{84}}), backfill từng lô vài nghìn dòng kèm kiểm tra đếm trùng sau chuẩn hoá, tạo lại chỉ mục trên dữ liệu đã sạch, chuyển câu truy vấn sang dạng chuẩn, rồi mới xoá các định dạng cũ. Từ nay mọi đường ghi (API đăng nhập, import đối tác, sửa hồ sơ) đều đi qua hàm chuẩn hoá đó và có kiểm tra định dạng ngay tại biên vào: chuỗi sau chuẩn hoá phải khớp mẫu {{84}} cộng 9 chữ số.
+
+**Vì sao không dùng expression index trên {{(phone)::numeric}}:** thứ nhất, tạo chỉ mục biểu thức buộc PostgreSQL tính biểu thức cho mọi dòng — nó sẽ nổ lỗi 22P02 ngay khi xây chỉ mục vì bảng còn dòng có khoảng trắng, nên cách này không tạo được trước khi dọn dữ liệu. Thứ hai, sau khi dọn khoảng trắng thì chỉ mục đó vẫn giữ semantics sai: {{090...}} và {{+84...}} ép ra hai số khác nhau. Thứ ba, nó giữ thói quen coi số điện thoại là số — mọi thay đổi định dạng sau này lại phá vỡ biểu thức. Expression index chỉ hợp lý khi biểu thức là quy tắc nghiệp vụ cố định trên dữ liệu sạch, không phải băng vá cho lỗi kiểu.
+
+### Lỗi hay gặp
+
+- Chỉ nhìn thấy lỗi 22P02 rồi kết luận "tham số đầu vào bẩn" và sửa mỗi phía client: đầu vào ở đây sạch, dòng gây nổ nằm trong bảng và chỉ bị chạm tới vì Seq Scan ép kiểu từng dòng.
+- Thấy chỉ mục tồn tại liền kết luận "chỉ mục hỏng, tạo lại chỉ mục": REINDEX không đổi plan vì nguyên nhân là biểu thức ở vế cột không khớp chỉ mục, không phải cấu trúc cây chỉ mục.
+- Vá bằng cách ép kiểu ngược lại ở vế cột, ví dụ viết {{CAST(phone AS numeric) = ...}} tường minh trong SQL: tường minh hay ngầm thì hậu quả như nhau — mất chỉ mục và vẫn nổ trên dữ liệu có khoảng trắng.
+- Chuẩn hoá dữ liệu mà quên chuẩn hoá đầu vào lúc truy vấn (hoặc ngược lại): hai phía lệch định dạng là triệu chứng "0 rows" quay lại ngay.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Đăng nhập tài xế chậm 2,8 giây rồi sau đợt import thì một số lượt 500 lỗi 22P02, một số lượt không tìm thấy số. Tôi đọc EXPLAIN ANALYZE thấy Seq Scan với Filter là phone cast numeric bằng tham số numeric — tức hàm repository khai báo BigDecimal cho số điện thoại, nên PostgreSQL ép cột varchar sang numeric trên từng dòng. Chỉ mục B-tree lưu chuỗi thô nên biểu thức đã cast không tra được, buộc Seq Scan 4,8 triệu dòng. Khi bảng có dòng dạng 0901 234 567 thì phép cast nổ lỗi ngay giữa chừng, đó là SQLState 22P02. Còn triệu chứng không tìm thấy là vì phép bằng trên số làm mất số 0 đầu và phân biệt dạng 0 với dạng +84. Tôi sửa hai lớp: bind tham số String để predicate thành varchar bằng varchar và dùng lại Index Scan, đồng thời chuẩn hoá toàn bộ dữ liệu về một định dạng E.164 duy nhất kèm backfill theo lô. Sau sửa plan là Index Scan 0,183 mili giây thay vì Seq Scan 2,8 giây, và tôi thêm kiểm tra định dạng ở mọi đường ghi dữ liệu."
+
+### Phòng ngừa
+
+- Quy ước kiểu ở ranh giới app–DB: mọi cột định danh dạng chuỗi (số điện thoại, mã SKU, số tài khoản dạng chuỗi) chỉ được bind bằng kiểu chuỗi tương ứng; code review kiểm tra chữ ký hàm repository có tham số số cho cột varchar hay không.
+- Bật cảnh báo trên {{pg_stat_statements}} cho các câu có {{mean_exec_time}} cao trên bảng lớn, và tập quán đọc dòng {{Filter}} trong EXPLAIN ANALYZE mỗi khi thấy Seq Scan trên bảng có chỉ mục phù hợp — dấu {{::numeric}} trên cột là tín hiệu kinh điển.
+- Mọi luồng import đối tác phải qua cùng một hàm chuẩn hoá và kiểm tra định dạng trước khi ghi; thêm ràng buộc kiểm tra (CHECK) cho định dạng chuẩn sau khi backfill xong để dữ liệu bẩn không quay lại.
+- Test tích hợp cho đường tra cứu này phải bao gồm cả ba dạng đầu vào: nội địa, quốc tế có dấu cộng và có khoảng trắng, khẳng định cùng tìm ra một tài xế với plan Index Scan.
+
+> Senior tip: **Số điện thoại không phải con số theo nghĩa toán học** — nó là một nhãn định danh có số 0 đầu và mã quốc gia, ép sang kiểu số vừa làm mất thông tin vừa phá chỉ mục. Khi gặp Seq Scan trên một cột rõ ràng đã có chỉ mục, việc đầu tiên là đọc dòng Filter xem cột có bị ép kiểu hay bọc hàm nào không; dấu vết {{(phone)::numeric}} như ở bài này gần như luôn là nguyên nhân, và lỗi dữ liệu đi kèm (khoảng trắng, dấu cộng) chỉ lộ ra vì phép ép kiểu buộc phải thử trên từng dòng.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: tham số BigDecimal/NUMERIC khiến PostgreSQL ép cột phone sang numeric (Filter ((phone)::numeric = ...)), biểu thức đã cast không khớp B-tree varchar nên Seq Scan thay vì Index Scan',
+    'Giải thích được cả ba triệu chứng nhất quán: chậm 2,8 s do Seq Scan 4,8 triệu dòng; HTTP 500 22P02 do Seq Scan ép kiểu chạm dòng có khoảng trắng 0901 234 567; 0 rows do phép bằng số làm mất số 0 đầu và phân biệt dạng 0... với +84...',
+    'Phản biện đúng đề xuất expression index trên ((phone)::numeric): không tạo được khi còn dòng khoảng trắng và vẫn sai ngữ nghĩa +84/0 sau khi dọn dữ liệu',
+    'Đề xuất sửa đúng hai lớp: bind tham số String giữ predicate sargable, và chuẩn hoá dữ liệu về một định dạng duy nhất tại mọi đường ghi kèm backfill; xác minh bằng EXPLAIN ANALYZE chuyển sang Index Cond như artifact 4',
+    'Dẫn chứng đúng số liệu: Filter ::numeric, Rows Removed 4799999, Execution Time 2874.885 ms so với 0.183 ms sau sửa, đếm định dạng 4.080.000/480.000/192.000/48.000 và SQLState 22P02',
+    'Có phòng ngừa: quy ước bind đúng kiểu cho cột định danh, cảnh báo Seq Scan kèm cast trên cột đã index, kiểm tra định dạng ở luồng import và test cả ba dạng số',
+  ],
+  tags: ['postgresql', 'index', 'implicit-cast', 'seq-scan', 'varchar', 'numeric', 'phone-number', 'sargable'],
+},
+
+{
+  id: 'lab-sql-103',
+  category: 'sql',
+  title: 'Job trả lãi khóa tài khoản theo số dư giảm dần đấu với lệnh chuyển tiền khóa theo id gây deadlock',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Ví điện tử **MoonPay** (Spring Boot 3.3, Java 17, PostgreSQL **15.6** trên RDS, HikariCP) có bảng {{wallet_account}} ({{id}} bigint khoá chính, {{balance}} numeric) lưu số dư từng ví. Hai luồng cùng cập nhật số dư trong transaction và đều dùng khoá hàng {{SELECT ... FOR UPDATE}}:
+
+- **Lệnh chuyển tiền tiết kiệm tự động** chạy đúng 00:00 hằng ngày, chuyển tiền giữa hai ví theo một helper dùng chung. Helper này đã được sửa sau một sự cố deadlock cũ: nó luôn khoá hai ví **theo id tăng dần** rồi mới trừ/cộng tiền.
+- **Job trả lãi đêm** chạy từ 00:00, chia danh sách ví thành từng cụm (chunk) 500 tài khoản cho mỗi transaction. Để kịp chốt báo cáo lãi suất theo hạn, job cố ý xử lý tài khoản có **số dư lớn trước**: nó khoá và cộng lãi lần lượt theo thứ tự {{balance}} giảm dần trong cụm. Job này không dùng helper khoá nêu trên.
+
+Đêm 01/12/2026, trong cụm đầu tiên job trả lãi đang xử lý hai ví xếp hạng 3 và 4 theo số dư: ví **202** (980.000.000 đồng) rồi tới ví **101** (940.000.000 đồng). Đúng lúc đó lệnh tiết kiệm tự động chuyển **50.000.000 đồng từ ví 101 sang ví 202**.
+
+**Triệu chứng.** Khoảng 2–3 lần mỗi tháng, đúng vào lúc 00:00, cả cụm trả lãi đầu tiên bị PostgreSQL huỷ giữa chừng với lỗi {{deadlock detected}} (SQLState **40P01**); sáng ra đối soát phát hiện **thiếu lãi của cả cụm 500 tài khoản**. Lệnh chuyển tiền 50 triệu đồng vẫn thành công. CPU RDS chỉ 8%, HikariCP không cạn kết nối (waiting = 0). Nhóm phát triển thắc mắc: "đường chuyển tiền đã khoá theo id tăng dần rồi, sao vẫn còn deadlock?"
+
+**Việc bạn có.** Ba artifact: log deadlock của PostgreSQL, ảnh {{pg_stat_activity}} chụp ngay trước khi bộ phát hiện deadlock chạy, và log ứng dụng kèm số dư đầu ngày. Hãy dựng đồ thị chờ (wait-for graph), chỉ ra hai thứ tự khoá nào đang xung đột, vì sao sự cố chỉ xảy ra thỉnh thoảng, và đề xuất cách sửa để không còn chu kỳ ở bất kỳ cặp ví nào.`,
+  artifacts: [
+    {
+      name: 'postgresql-deadlock.log',
+      lang: 'text',
+      content: `2026-12-01 00:00:07.141 +07 [41208] ERROR:  deadlock detected
+2026-12-01 00:00:07.141 +07 [41208] DETAIL:  Process 41208 waits for ShareLock on transaction 921771211; blocked by process 41231.
+2026-12-01 00:00:07.141 +07 [41208] DETAIL:  Process 41231 waits for ShareLock on transaction 921771204; blocked by process 41208.
+2026-12-01 00:00:07.141 +07 [41208] HINT:  See server log for query details.
+2026-12-01 00:00:07.141 +07 [41208] CONTEXT:  while locking tuple (0,41) in relation "wallet_account"
+2026-12-01 00:00:07.141 +07 [41208] STATEMENT:  SELECT id, balance FROM wallet_account WHERE id = 101 FOR UPDATE
+-- deadlock_timeout = 1s. Anh xa pid <-> transaction <-> vi dang giu khoa hang FOR UPDATE:
+--   pid 41208, xid 921771204 (job tra lai, cum 1): da khoa vi 202 (hang so du #3), dang cho khoa vi 101.
+--   pid 41231, xid 921771211 (lenh chuyen tien tiet kiem): da khoa vi 101, dang cho khoa vi 202.
+-- Chu ky cho: 41208 giu 202 cho 101 (41231 giu) -> 41231 giu 101 cho 202 (41208 giu).`,
+    },
+    {
+      name: 'pg-stat-activity.txt',
+      lang: 'text',
+      content: `-- 2026-12-01 00:00:07.050 +07, chup 91 ms truoc khi deadlock duoc bao luc 00:00:07.141
+moonpay=# SELECT pid, xid, wait_event_type, wait_event, pg_blocking_pids(pid) AS blocked_by, left(query, 70) AS query
+FROM pg_stat_activity WHERE pid IN (41208, 41231) ORDER BY pid;
+  pid  |     xid     | wait_event_type |   wait_event   | blocked_by | query
+-------+-------------+-----------------+----------------+--------------+----------------------------------------------------------------------
+ 41208 | 921771204   | Lock            | transactionid  | {41231}      | SELECT id, balance FROM wallet_account WHERE id = 101 FOR UPDATE
+ 41231 | 921771211   | Lock            | transactionid  | {41208}      | SELECT id, balance FROM wallet_account WHERE id = 202 FOR UPDATE
+(2 rows)
+-- Ca hai phien deu dang cho khoa hang cua ben kia (khoa hang duoc giu trong tuple du lieu,
+-- nen phien cho hien wait_event = transactionid thay vi mot hang rieng trong pg_locks).`,
+    },
+    {
+      name: 'app-night-jobs.log',
+      lang: 'text',
+      content: `2026-12-01T00:00:05.812+07 INFO  [interest-1] c.m.i.InterestBatchJob - chunk=1 size=500 order=SORT_BY_BALANCE_DESC start
+2026-12-01T00:00:06.104+07 INFO  [interest-1] c.m.i.InterestBatchJob - chunk=1 lock(202) ok balance=980000000 rank=3
+2026-12-01T00:00:06.118+07 INFO  [autosave-1] c.m.t.AutoSaveTransfer - TRF-1201-07 lock(101) ok (helper: id ASC)
+2026-12-01T00:00:06.138+07 INFO  [interest-1] c.m.i.InterestBatchJob - chunk=1 lock(101) account=101 balance=940000000 rank=4 -> waiting...
+2026-12-01T00:00:06.141+07 INFO  [autosave-1] c.m.t.AutoSaveTransfer - TRF-1201-07 lock(202) -> waiting...
+2026-12-01T00:00:07.141+07 WARN  [interest-1] c.m.i.InterestBatchJob - chunk=1 FAILED after 1329 ms: CannotAcquireLockException deadlock detected SQLState=40P01 (no retry)
+2026-12-01T00:00:07.205+07 INFO  [autosave-1] c.m.t.AutoSaveTransfer - TRF-1201-07 COMMIT ok moved=50000000 from=101 to=202 balance101=890000000 balance202=1030000000
+-- So du DAU ngay 01/12: wallet 101 = 940.000.000, wallet 202 = 980.000.000.
+-- Lai suat tham chieu 0,4%/thang: vi 202 se duoc cong 3.920.000 trong transaction cua job (chua commit nen bi rollback theo ca cum).
+-- Sau dem 01/12: doi soat phat hien cum 1 thieu lai; so du 101=890.000.000 va 202=1.030.000.000 khop lenh chuyen tien thanh cong, khong co 3.920.000 tien lai.`,
+    },
+  ],
+  questions: [
+    'Dựng wait-for graph từ artifact 1 và 2: mỗi transaction (pid, xid) đang giữ khoá hàng FOR UPDATE trên ví nào, đang chờ khoá của ví nào do ai giữ, và ai là victim bị PostgreSQL huỷ? Hậu quả với tiền lãi của cụm 500 tài khoản là gì?',
+    'Đường chuyển tiền đã khoá theo id tăng dần, job trả lãi cũng xác định (theo số dư giảm dần) — vậy vì sao hai transaction vẫn tạo thành chu kỳ? Điều kiện nào khiến sự cố chỉ xảy ra 2–3 lần mỗi tháng chứ không phải mỗi đêm?',
+    'Sửa thế nào để bất kỳ cặp ví nào cũng không tạo chu kỳ, mà vẫn giữ cách xử lý tài khoản số dư lớn trước cho báo cáo? Vì sao giảm kích thước cụm hay tăng deadlock_timeout không sửa được gốc? Transaction bị huỷ phải được xử lý lại ra sao để không cộng lãi hai lần?',
+  ],
+  hints: [
+    'Đọc hai dòng DETAIL như hai cạnh của đồ thị chờ: 41208 giữ 202 và chờ 101 do 41231 giữ; 41231 giữ 101 và chờ 202 do 41208 giữ — một chu kỳ khép kín.',
+    'So hai tiêu chí sắp xếp trên cùng cặp ví: theo id thì 101 trước 202; theo số dư giảm dần thì 202 (980 triệu) trước 101 (940 triệu). Chỉ cần hai thứ tự toàn cục khác nhau tồn tại trong hệ thống là một cặp nào đó sẽ bị khoá ngược nhau.',
+    'Tách bạch hai khái niệm: thứ tự XỬ LÝ (báo cáo lãi lớn trước) và thứ tự KHOÁ (phải là một thứ tự toàn cục duy nhất). Khoá cả cụm theo id tăng dần trước, rồi mới sắp xếp lại trong bộ nhớ theo số dư để tính và báo cáo.',
+    'Khi một cụm bị huỷ, toàn bộ cập nhật trong cụmrollback theo — chạy lại cả cụm thì an toàn với tiền đã cộng và chưa cộng trong cụm đó, nhưng cần một sổ ghi bút toán lãi với ràng buộc duy nhất theo (tài khoản, ngày trả lãi) để không cộng hai lần ở các lần chạy lại ngoài cụm.',
+  ],
+  answer: `**Tóm tắt:** Job trả lãi khoá các ví **theo số dư giảm dần** (202 có 980 triệu trước 101 có 940 triệu), còn lệnh chuyển tiền tiết kiệm — qua helper chung — khoá **theo id tăng dần** (101 trước 202). Hai transaction giữ khoá hàng của mình rồi cùng chờ khoá của nhau: **41208 giữ 202 chờ 101**, **41231 giữ 101 chờ 202** — một **wait-for cycle** hai đỉnh. PostgreSQL phát hiện sau {{deadlock_timeout}} (1 giây) và huỷ job trả lãi với **SQLSTATE 40P01**, làm toàn bộ cụm 500 tài khoản chưa được cộng lãi. Nguyên nhân gốc không phải một trong hai đường code nào "sai thứ tự nội bộ" mà là **hai thứ tự khoá toàn cục khác nhau cùng tồn tại trong hệ thống**. Sửa: tách thứ tự xử lý khỏi thứ tự khoá — khoá mọi tập ví theo **id tăng dần** bằng helper dùng chung ở mọi đường chạm số dư, job vẫn sắp xếp theo số dư trong bộ nhớ sau khi khoá; kèm chạy lại cả cụm khi bị huỷ với sổ bút toán lãi chống cộng trùng.
+
+### Kiến thức nền: dead lock, đồ thị chờ và khoá hàng
+
+**Deadlock** (khoá chết) xảy ra khi một nhóm transaction mỗi bên đang giữ một tài nguyên và chờ tài nguyên do bên kia giữ, tạo thành **chu kỳ** trong đồ thị chờ (wait-for graph): đỉnh là transaction, cạnh A → B nghĩa là A đang chờ khoá do B giữ. PostgreSQL chạy bộ phát hiện deadlock sau {{deadlock_timeout}} (mặc định 1 giây); khi thấy chu kỳ, nó chọn một transaction làm **victim** (nạn nhân), rollback toàn bộ transaction đó và trả lỗi SQLState **40P01** để phá chu kỳ. Deadlock detector làm đúng nhiệm vụ bảo vệ dữ liệu — lỗi nằm ở thiết kế thứ tự khoá của ứng dụng.
+
+**Khoá hàng** (row lock) do {{SELECT ... FOR UPDATE}} lấy được ghi trong chính tuple dữ liệu, nên phiên đang chờ khoá hàng hiện trong {{pg_stat_activity}} là {{wait_event_type = Lock}} với {{wait_event = transactionid}} (chờ transaction đang giữ khoá kết thúc) — log artifact 1 ghi dạng "waits for ShareLock on transaction ...". Phân biệt với **khoá bảng** (RowExclusiveLock mà câu UPDATE hay lấy trên cả bảng): khoá bảng giữa các câu UPDATE thông thường gần như không bao giờ tạo chu kỳ kiểu này; thứ cần truy vết ở đây là khoá hàng qua pid và xid.
+
+Một **thứ tự khoá toàn cục** (global lock ordering) là quy tắc xếp hạng mọi tài nguyên theo một tiêu chí duy nhất — ở đây là {{id}} tăng dần — mà **mọi** transaction đều tuân thủ khi xin khoá. Hệ quả toán học: transaction chỉ bao giờ chờ một khoá có hạng cao hơn mọi khoá nó đang giữ, nên các cạnh chờ luôn đi theo chiều hạng tăng dần và không thể khép thành chu kỳ. Đây là cơ chế gốc khiến cách sửa hoạt động, không phải mẹo thực hành.
+
+Ví dụ đời thường: hai nhân viên kho được giao nhặt hàng ở kệ 101 và kệ 202. Người thứ nhất nhặt theo thứ tự mã kệ tăng dần, người thứ hai nhặt theo cân nặng kiện hàng giảm dần. Mỗi người tự mình làm việc rất có hệ thống, nhưng với cặp kệ mà mã nhỏ lại nhẹ hơn, họ sẽ mỗi người giữ một kệ và chờ kệ còn lại — bế tắc. Muốn hết bế tắc phải quy ước một thứ tự đi lại duy nhất cho mọi người, việc chọn hàng trước hay sau vẫn tuỳ nghiệp vụ.
+
+### Nguyên nhân gốc, từng bước
+
+1. **Job trả lãi khoá theo thứ tự nghiệp vụ của báo cáo.** Cụm 1 gồm 500 tài khoản, job sắp xếp theo {{balance}} giảm dần để tài khoản lớn được chốt lãi trước cho báo cáo. Ví 202 (980.000.000 đồng, hạng 3) được khoá và cộng lãi dự kiến 3.920.000 đồng trong transaction của cụm lúc 00:00:06.104. Vì transaction của cụm chưa commit, mọi khoá đã lấy trong cụm vẫn được giữ cho tới cuối cụm.
+
+2. **Lệnh chuyển tiền khoá theo thứ tự id tăng dần của helper.** Lệnh tiết kiệm tự động chuyển 50.000.000 đồng từ 101 sang 202; helper khoá 101 trước (id nhỏ hơn) lúc 00:00:06.118 — chính xác vào cửa sổ job đang tính lãi cho 202 và chưa kịp xin khoá 101.
+
+3. **Hai bên cùng giữ một khoá và chờ khoá còn lại.** Lúc 00:00:06.138 job xin khoá 101 và treo chờ phiên 41231; lúc 00:00:06.141 lệnh chuyển tiền xin khoá 202 và treo chờ phiên 41208. Đồ thị chờ khép thành chu kỳ 41208 → 41231 → 41208; không bên nào có thể tiến lên hay tự nhả khoá trước.
+
+4. **Bộ phát hiện deadlock phá chu kỳ bằng cách huỷ một bên.** Sau khoảng 1 giây ({{deadlock_timeout}}) lúc 00:00:07.141, PostgreSQL chọn job trả lãi (pid 41208) làm victim: toàn bộ transaction cụm 1 bị rollback — kể cả 3.920.000 đồng lãi đã cộng tạm cho ví 202 và lãi của các ví hạng 1–2 trong cụm. Lệnh chuyển tiền lấy được khoá 202 và commit lúc 00:00:07.205: ví 101 còn 890.000.000, ví 202 lên 1.030.000.000 — đúng số dư artifact 3 ghi nhận, và con số này xác nhận tiền lãi 3.920.000 đã bị rollback chứ không cộng hai lần hay mất tiền chuyển khoản.
+
+Điểm mấu chốt: **mỗi đường tự thân đều xác định, nhưng hai tiêu chí sắp xếp khác nhau sẽ luôn có cặp tài khoản bị đảo thứ tự**. Với cặp (101, 202), id cho thứ tự 101→202 còn số dư cho 202→101. Cứ tồn tại hai thứ tự toàn cục khác nhau trong hệ thống thì đâu đó tồn tại một cặp bị khoá ngược — chỉ còn vấn đề thời gian và trùng nhịp.
+
+Vì sao chỉ 2–3 lần mỗi tháng: deadlock cần đủ ba điều kiện đồng thời — (a) hai ví nằm trong cùng một cụm transaction của job, (b) thứ tự theo số dư của cặp đó ngược với thứ tự theo id, (c) lệnh chuyển tiền chạm đúng cặp đó trong khoảng vài chục mili giây giữa lúc job khoá ví đầu và xin ví kế. Phần lớn các đêm thiếu ít nhất một điều kiện: cặp ví không cùng cụm, hoặc thứ tự trùng nhau, hoặc lệnh chuyển tiền chạy trước/sau khi job đã qua cặp đó. Hiếm gặp không có nghĩa là tự hết — nó là xác suất va chạm của một chu kỳ đang chờ sẵn.
+
+### Dẫn chứng
+
+- Artifact 1 (log PostgreSQL): hai dòng DETAIL tại cùng mốc 00:00:07.141 — **Process 41208 waits for ShareLock on transaction 921771211; blocked by 41231** và chiều ngược lại **41231 waits ... 921771204; blocked by 41208**. {{STATEMENT}} của victim là {{SELECT ... WHERE id = 101 FOR UPDATE}} khớp đúng bước job đang xin khoá ví 101.
+- Artifact 2 ({{pg_stat_activity}} lúc 00:00:07.050, 91 ms trước khi lỗi nổ): cả hai pid đều {{wait_event = transactionid}}, với {{blocked_by}} của mỗi pid là pid còn lại — đồ thị chờ hai đỉnh nhìn thấy trước cả khi detector chạy.
+- Artifact 3 (log ứng dụng): mốc khoá thành công 06.104 (job giữ 202) và 06.118 (chuyển tiền giữ 101) cách nhau 14 ms; job FAILED với **40P01** lúc 07.141 và ghi rõ không có retry; lệnh chuyển tiền COMMIT lúc 07.205 với số dư 890.000.000 / 1.030.000.000 khớp phép trừ tiền lãi bị rollback khỏi 980.000.000 gốc.
+
+### Cách sửa
+
+**Sửa gốc: một thứ tự khoá duy nhất cho mọi đường chạm số dư, tách hẳn khỏi thứ tự xử lý.** Mọi transaction chạm nhiều ví — chuyển tiền, trả lãi, hoàn phí, điều chỉnh tay của vận hành — đều khoá theo {{id}} tăng dần thông qua một helper dùng chung; không đường nào tự chọn tiêu chí khoá riêng. Job trả lãi đổi cách làm trong từng cụm:
+
+~~~java
+// Buoc 1: KHOA ca cum theo id tang dan truoc (thu tu kho toan cuc duy nhat).
+// Buoc 2: moi sap xep theo so du chi de tinh toan va bao cao, nam trong bo nho sau khi da khoa.
+List<WalletAccount> locked = repo.lockByIdsInOrder(chunkIds);   // SELECT ... WHERE id IN (...) ORDER BY id FOR UPDATE
+locked.sort(Comparator.comparing(WalletAccount::getBalance).reversed()); // thu tu XU LY: so du lon truoc
+for (WalletAccount w : locked) {
+    creditInterest(w, interestOf(w));   // cong lai trong cung transaction cua cum, khoa da giu san
+}
+insertInterestLedger(...);              // bang but toan lai, rang buoc duy nhat theo (wallet_id, posting_date)
+~~~
+
+Vì sao cách này phá mọi chu kỳ: mọi transaction đều xin khoá theo đúng một thứ tự toàn cục (id tăng dần) nên cạnh chờ chỉ có thể đi từ khoá nhỏ tới khoá lớn — đồ thị chờ không thể khép vòng. Transaction đến sau sẽ chờ ngay tại khoá đầu tiên trong khi chưa giữ khoá nào, không thể tạo bế tắc. Báo cáo lãi vẫn ưu tiên tài khoản lớn vì thứ tự xử lý sau khoá vẫn là số dư giảm dần; nghiệp vụ không mất gì.
+
+**Xử lý transaction bị huỷ:** dù đã có thứ tự khoá chung, vẫn phải chạy lại khi bị huỷ vì thực tế còn có thể tồn tại đường chạm khoá chưa chuyển đổi hết. Khi PostgreSQL trả 40P01, chạy lại **toàn bộ transaction cụm** (bắt đầu lại từ bước khoá) với số lần giới hạn và backoff có jitter — không retry từng câu lệnh lẻ vì transaction đã bị abort. Chống cộng lãi hai lần bằng sổ bút toán lãi chỉ cộng thêm (append-only) với ràng buộc duy nhất theo cặp (ví, ngày trả lãi): cụm bị rollback thì chưa có bút toán nào bền vững nên chạy lại an toàn; nếu lỗi xảy ra ở lần cộng đã commit một phần ở tầng khác, ràng buộc duy nhất chặn bản ghi trùng.
+
+**Các cách không sửa gốc:**
+
+- Giảm kích thước cụm từ 500 xuống 50: cửa sổ va chạm hẹp lại nên deadlock hiếm hơn, nhưng trong một cụm nhỏ vẫn tồn tại cặp đảo thứ tự — chu kỳ vẫn hình thành được, chỉ là xác suất thấp hơn. Đây là giảm tần suất, không phải loại bỏ nguyên nhân.
+- Tăng {{deadlock_timeout}} lên 5 giây: chu kỳ chờ là bế tắc vĩnh viễn, chờ lâu hơn chỉ làm cụm FAILED muộn hơn; detector không tự gỡ được cạnh chờ.
+- Tăng pool HikariCP: pool không cạn (waiting = 0) — đây là chu kỳ khoá hàng do thiết kế, không phải thiếu kết nối; thêm kết nối chỉ thêm transaction có thể tham gia chu kỳ.
+- Ép job chạy sau lệnh chuyển tiền bằng lịch chạy lệch nhau: cửa sổ trùng nhịp biến mất hôm nay nhưng hợp đồng thứ tự khoá vẫn vỡ ngầm; một lần chạy tay hay trễ lịch là chu kỳ quay lại.
+
+### Lỗi hay gặp
+
+- Kết luận "đường chuyển tiền đã sửa theo id rồi thì hết deadlock" mà không rà soát mọi đường còn lại chạm cùng bảng số dư: chỉ cần một job còn tự khoá theo tiêu chí riêng là chu kỳ sống lại — đặc biệt các job đêm và màn hình vận hành tay hay bị bỏ sót.
+- Nhầm thứ tự khoá với thứ tự xử lý: tưởng muốn báo cáo theo số dư lớn trước thì phải khoá theo số dư; thực tế khoá và xử lý là hai quyết định độc lập, khoá xong mới sắp xếp trong bộ nhớ là đủ.
+- Khoá từng ví xen kẽ tính toán trong cụm nên thời gian giữ khoá kéo dài và cửa sổ trùng nhịp rộng; khoá đủ cả cụm theo id ngay đầu transaction rồi mới xử lý sẽ thu hẹp cả cửa sổ lẫn nguy cơ chu kỳ.
+- Gắn cờ FAILED cho cụm rồi chờ vận hành chạy lại thủ công sáng hôm sau: đó là cách cả cụm 500 tài khoản mất lãi trong ca này, thay vì retry toàn cụm ngay trong đêm kèm chống cộng trùng.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Job trả lãi khoá ví theo số dư giảm dần để chốt tài khoản lớn trước cho báo cáo, còn lệnh chuyển tiền qua helper khoá theo id tăng dần. Đêm đó job giữ ví 202 có 980 triệu và chờ 101, lệnh chuyển tiền giữ 101 và chờ 202: log deadlock ghi hai Process chờ nhau qua hai transaction id, và ảnh pg_stat_activity chụp trước đó một phần chục giây cũng cho blocked_by qua lại giữa hai pid. PostgreSQL detector sau deadlock_timeout một giây huỷ job với 40P01, rollback cả cụm 500 tài khoản nên sáng ra thiếu lãi cả cụm, trong khi lệnh chuyển tiền commit bình thường. Bài học là tính xác định trong từng đường không đủ: cần một thứ tự khoá toàn cục duy nhất cho mọi đường chạm số dư. Tôi sửa bằng cách khoá cả cụm theo id tăng dần trước, rồi mới sắp xếp theo số dư trong bộ nhớ để tính lãi và báo cáo, đưa mọi đường chạm wallet_account qua một helper khoá chung, và thêm retry toàn cụm với sổ bút toán lãi có ràng buộc duy nhất để không cộng trùng. Giảm kích thước cụm hay tăng timeout chỉ giảm tần suất chứ không phá được chu kỳ."
+
+### Phòng ngừa
+
+- Gom mọi thao tác khoá trên bảng số dư vào một helper dùng chung và cấm khoá trực tiếp từng ví ở tầng service/job; đợt chuyển đổi phải rà soát cả job đêm, màn hình vận hành tay và các script sửa dữ liệu — dùng tìm kiếm toàn kho cho mọi {{FOR UPDATE}} và annotation khoá bi quan trên bảng này.
+- Viết test đồng bộ ép đúng cửa sổ nguy hiểm: hai luồng dùng rào đồng bộ (barrier) để cùng khoá ví đầu rồi cùng xin ví kế theo hai tiêu chí cũ, khẳng định sau khi sửa luồng đến sau chờ ngay ở khoá đầu và không còn deadlock; bao phủ cả cặp ví mà thứ tự id và thứ tự số dư ngược nhau.
+- Bật {{log_lock_waits}} và cảnh báo khi số deadlock theo giờ trong {{pg_stat_database}} tăng; theo dõi tỉ lệ retry 40P01 của job trả lãi như một chỉ số sức khoẻ độc lập.
+- Giữ transaction của cụm thật ngắn: khoá đủ cả cụm ngay đầu, không gọi dịch vụ ngoài trong lúc giữ khoá hàng, và cân nhắc giảm kích thước cụm như một biện pháp giảm thời gian giữ khoá — ghi rõ trong tài liệu là biện pháp phụ, không thay thế thứ tự khoá toàn cục.
+
+> Senior tip: **"Đã sửa thứ tự khoá" chỉ tính khi mọi đường chạm cùng dữ liệu đều dùng chung một thứ tự.** Deadlock kiểu này rất dễ bị bỏ sót vì mỗi code path nhìn vào đều hợp lý: job sắp theo số dư để kịp báo cáo, chuyển tiền sắp theo id cho chắc chắn. Sai lầm nằm ở cấp hệ thống — hai thứ tự toàn cục cùng tồn tại. Khi điều tra, đừng chỉ đọc code của transaction bị huỷ hay của transaction thắng; hãy liệt kê mọi nơi lấy khoá trên bảng rồi kiểm tra chúng có dùng chung một tiêu chí hay không. Thứ tự xử lý nghiệp vụ muốn thế nào cũng được, miễn là thứ tự xin khoá toàn hệ thống chỉ có một.`,
+  rubric: [
+    'Dựng đúng wait-for cycle hai đỉnh: pid 41208/xid 921771204 (job trả lãi) giữ ví 202 chờ ví 101 do pid 41231/xid 921771211 giữ; chiều ngược lại 41231 giữ 101 chờ 202; victim 41208 bị huỷ với SQLState 40P01 khiến cả cụm 500 tài khoản mất lãi còn lệnh chuyển tiền 50 triệu vẫn commit',
+    'Chỉ đúng nguyên nhân gốc ở cấp hệ thống: job khoá theo số dư giảm dần (202 trước 101) trong khi helper chuyển tiền khoá theo id tăng dần (101 trước 202) — hai thứ tự toàn cục khác nhau cùng tồn tại nên cặp này bị khoá ngược nhau và tạo chu kỳ; giải thích được ba điều kiện khiến sự cố hiếm (cùng cụm, đảo thứ tự, trùng nhịp mili giây)',
+    'Đề xuất sửa đúng: khoá theo id tăng dần làm thứ tự khoá duy nhất cho mọi đường chạm số dư qua helper chung, tách khỏi thứ tự xử lý theo số dư được sắp xếp trong bộ nhớ sau khi khoá; kèm retry toàn cụm khi bị huỷ với sổ bút toán lãi ràng buộc duy nhất chống cộng trùng',
+    'Phản biện đúng các cách không sửa gốc: giảm kích thước cụm chỉ giảm tần suất va chạm, tăng deadlock_timeout không phá được bế tắc vĩnh viễn, tăng pool Hikari không liên quan khi waiting = 0',
+    'Dẫn chứng đúng số liệu: hai dòng DETAIL chờ qua lại, pg_stat_activity blocked_by {41231}/{41208} lúc 00:00:07.050, mốc khoá 06.104/06.118, số dư 940.000.000/980.000.000 và kết quả 890.000.000/1.030.000.000 khớp với việc rollback tiền lãi 3.920.000',
+    'Có phòng ngừa: helper khoá tập trung và rà soát mọi đường FOR UPDATE trên bảng số dư kể cả job đêm và màn hình vận hành, test đồng bộ ép cặp đảo thứ tự, log_lock_waits và cảnh báo pg_stat_database.deadlocks, transaction cụm ngắn',
+  ],
+  tags: ['postgresql', 'deadlock', 'lock-ordering', 'wait-for-graph', 'for-update', 'batch-job', 'wallet', 'retry'],
+},
+
 );
+
+
