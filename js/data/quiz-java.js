@@ -14948,6 +14948,351 @@ Virtual thread sẽ await (unmount) khi chờ nativePool; carrier tự do phục
 - **E (AtomicIntegerFieldUpdater không dùng được cho record)**: Sai. {{AtomicIntegerFieldUpdater}} dùng được cho field {{volatile int}} của class thường. Record có field {{final}} (không volatile) nên không dùng được — nhưng lý do là field final/không volatile, không phải vì "là record". Class thường có field {{final int}} cũng không dùng được.
 
 > Senior tip: khi dùng {{getAndUpdate}}/{{accumulateAndGet}}, hãy viết hàm update **pure** (không log, không I/O, không sửa state ngoài) vì có thể chạy nhiều lần. {{AtomicStampedReference}} stamp do bạn quản lý — quên tăng stamp là bug ABA ngầm.`,
+},
+{
+  id: 'qz-core-120', topic: 'core', level: 'senior',
+  q: `Service dùng {{HashMap<UserProfile, Integer}} cache điểm thành viên. {{UserProfile}} override {{equals/hashCode}} dựa trên {{userId}} (final). Sau khi {{cache.put(profile, 100)}}, code khác sửa {{profile.userId = 999}} (giả sử bỏ final). Lúc sau {{cache.get(new UserProfile(999))}} trả về gì?`,
+  options: [
+    `100, vì key mới equals key cũ và hashCode cùng giá trị`,
+    `Thường trả về null, vì key cũ đã bị mutate nên hashCode thay đổi, entry vẫn nằm ở bucket cũ theo hashCode lúc put`,
+    `Ném ConcurrentModificationException vì key bị mutate trong khi trong map`,
+    `100, vì HashMap dùng identity khi phát hiện mutation`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: thường trả về null — mutation key làm vỡ hash contract.**
+ 
+### Vì sao đúng
+{{HashMap}} lưu entry theo {{hashCode()}} của key **tại thời điểm put**. Khi key bị mutate ({{userId}} đổi), {{hashCode()}} thay đổi, nhưng entry vẫn nằm ở bucket cũ (theo hashCode lúc put). Lúc {{get(new UserProfile(999))}}, key mới có hashCode mới → thường tra bucket khác → không tìm thấy entry cũ → trả {{null}} và entry cũ kẹt trong map không truy cập được theo key nữa (rò rỉ). Ngoại lệ hiếm không nên dựa vào: nếu hashCode mới tình cờ rơi đúng bucket cũ thì vẫn có thể tìm thấy, vì {{equals}} lúc này so cả hai cùng {{userId = 999}}.
+ 
+### Contract equals/hashCode
+- {{a.equals(b)}} ⇒ {{a.hashCode() == b.hashCode()}} (bắt buộc).
+- Nếu object dùng làm key trong HashMap/HashSet thì **phải immutable** các field tham gia equals/hashCode. Mutate sau khi put phá vỡ contract.
+ 
+### Vì sao các phương án còn lại sai
+- **100**: chỉ đúng nếu key không mutate; mutation phá vỡ định vị bucket.
+- **ConcurrentModificationException**: chỉ ném khi sửa cấu trúc map (put/remove) trong lúc iterate, không liên quan mutation key.
+- **Identity fallback**: HashMap không có cơ chế fallback identity.
+ 
+> Senior tip: bug này hay xuất hiện khi DTO từ request (Jackson deserialize) bị dùng làm key rồi sau đó service sửa field (setter). Luôn dùng {{record}} hoặc {{final}} field cho key; không bao giờ public setter trên field tham gia equals/hashCode.`,
+},
+{
+  id: 'qz-core-121', topic: 'core', level: 'senior', multi: true,
+  q: `Chọn 3 nhận định **đúng** về String immutability và an toàn trong Java. (Chọn 3)`,
+  options: [
+    `String immutable nên an toàn khi chia sẻ giữa nhiều thread không cần synchronized`,
+    `substring() JDK 7+ không share mảng nội bộ với chuỗi gốc, tránh rò rỉ bộ nhớ khi giữ substring nhỏ của chuỗi lớn`,
+    `String.intern() đưa chuỗi vào pool, giúp so sánh == nhanh nhưng pool là weak/soft reference nên GC có thể dọn`,
+    `StringBuilder không thread-safe; StringBuffer dùng synchronized mỗi method, chậm hơn đáng kể`,
+    `String concat trong loop (s += "x") tạo object mới mỗi vòng, GC áp lực lớn; nên dùng StringBuilder`
+  ],
+  answer: [0, 1, 4],
+  explain: `**Đáp án đúng: A, B, E.**
+ 
+### Phân tích từng nhận định
+- **A (Đúng)**: String immutable ⇒ thread-safe by nature. Nhiều thread đọc cùng một String không bao giờ race condition.
+- **B (Đúng)**: JDK 6 substring share mảng char[] (offset+count) → giữ substring 10 char của chuỗi 1 GB giữ nguyên 1 GB. JDK 7+ copy đúng range → giải quyết leak.
+- **C (Sai)**: Đặc tả không nói String pool là weak/soft reference và không được dựa vào giả định entry trong pool sẽ bị GC dọn. Literal gắn với constant pool của class chứa nó; {{intern()}} là cách chủ động đưa chuỗi vào String Table của JVM. Việc một entry cụ thể có sống tiếp qua GC hay không phụ thuộc cài đặt JVM, không phải tính chất được đặc tả để phát biểu như phương án này.
+- **D (Sai)**: StringBuffer synchronized mỗi method, nhưng khi không tranh chấp giữa các thread thì chi phí monitor không contended rất thấp, và HotSpot còn có thể loại bỏ khóa thừa (lock elision) nếu phân tích thấy buffer không thoát ra ngoài (escape). StringBuilder nhanh hơn nhờ tránh synchronized, nhưng "chậm đáng kể" trong mọi trường hợp là phóng đại — bottleneck thường nằm ở allocation, không ở khóa.
+- **E (Đúng)**: {{s += "x"}} trong loop tạo StringBuilder ngầm mỗi vòng (từ Java 9 dùng invokedynamic StringConcatFactory), allocation rác lớn. Dùng StringBuilder explicit tái sử dụng buffer.
+ 
+> Senior tip: log framework (SLF4J) dùng {{logger.debug}} với placeholder thay vì concat chuỗi để tránh allocation khi log level disabled. StringJoiner/Collectors.joining() cho join nhiều phần tử.
+~~~java
+logger.debug("msg {}", arg);
+~~~`,
+},
+{
+  id: 'qz-core-122', topic: 'core', level: 'mid',
+  q: `Đoạn code sau chạy trên Java 17, in ra gì?
+~~~java
+Integer a = 1000;
+Integer b = 1000;
+Integer c = Integer.valueOf(1000);
+Integer d = Integer.valueOf(1000);
+System.out.println((a == b) + " " + (c == d) + " " + (c == d));
+~~~`,
+  options: [
+    `false false false`,
+    `false true false`,
+    `true false true`,
+    `true true true`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: false false false.**
+ 
+### Phân tích từng phép so sánh
+- {{a == b}}: {{Integer a = 1000}} và {{Integer b = 1000}} dùng **autoboxing** → mỗi phép tạo **object mới** riêng biệt (1000 ngoài cache mặc định -128..127). Kết quả {{false}}.
+- {{c == d}}: {{Integer.valueOf(1000)}} **không cache** giá trị > 127 (mặc định), nên cũng tạo object mới mỗi lần gọi → {{false}}.
+- {{(c == d)}}: phép so sánh thứ ba giống hệt phép so sánh thứ hai (hai lời gọi {{valueOf(1000)}} riêng biệt, cùng nằm ngoài cache) → cũng {{false}}. Cặp ngoặc đơn ở đây không đổi ngữ nghĩa của {{==}}, nó chỉ làm biểu thức nối chuỗi đọc đúng ý — và là **bắt buộc**, như phân tích dưới đây.
+ 
+### Thứ tự ưu tiên toán tử: vì sao đề bài phải đặt ngoặc
+{{+}} nối chuỗi có độ ưu tiên **cao hơn** {{==}}. Nếu viết {{a == b + " " + c}} mà không đóng ngoặc, Java hiểu là {{a == (b + " " + c)}} — so sánh {{Integer}} với {{String}} bằng {{==}} → **lỗi biên dịch** (hai kiểu tham chiếu không chuyển đổi được cho nhau), chương trình không in ra gì. Vì vậy mỗi phép {{==}} phải đóng ngoặc trước khi nối:
+~~~text
+(a == b) + " " + (c == d) + " " + (c == d)
+~~~
+Cả ba phép {{==}} đều so sánh hai object {{Integer}} **khác instance** (1000 nằm ngoài cache mặc định -128..127 của HotSpot), nên cả ba đều {{false}} → in {{false false false}}.
+ 
+### Vì sao các phương án còn lại sai
+- **false true false**: sai ở phép thứ hai — {{valueOf(1000)}} không cache giá trị ngoài -128..127 (mặc định), mỗi lần gọi tạo object mới.
+- **true false true**: sai ở phép thứ nhất và thứ ba — autoboxing gán {{a = 1000}} cũng gọi {{Integer.valueOf(1000)}}, không tạo instance dùng chung với {{b}}.
+- **true true true**: chỉ đúng với giá trị trong cache (ví dụ 100) hoặc khi tự nâng giới hạn cache bằng {{-XX:AutoBoxCacheMax=1000}} — không phải mặc định của Java 17 trong đề bài.
+ 
+- **Ngoặc đơn là bắt buộc, không phải trang trí**: bỏ ngoặc ở phép đầu tiên là chương trình không biên dịch được nữa, chứ không cho kết quả {{true}} ở phép nào.
+ 
+### Ba phép so sánh trong đề bài, tóm lại
+- {{a == b}}: autoboxing → false
+- {{c == d}}: valueOf(1000) không cache → false (lần 1)
+- {{c == d}}: valueOf(1000) không cache → false (lần 2)
+→ In {{false false false}}.
+ 
+- **{{c}} và {{d}} là hai lời gọi riêng biệt**: không có cơ chế nào gộp hai lời gọi {{valueOf(1000)}} thành một instance dùng chung.
+ 
+- **{{true}} chỉ xuất hiện khi giá trị nằm trong cache**: mặc định HotSpot cache -128..127 (hoặc giới hạn tự nâng bằng {{-XX:AutoBoxCacheMax}}), còn 1000 không được cache nên không phép so sánh nào trả {{true}}.
+ 
+### Điểm học: **Luôn dùng ngoặc đơn rõ ràng** cho so sánh trong expression string concat. Và **không bao giờ dùng == cho Integer**.
+ 
+> Senior tip: bật {{-XX:AutoBoxCacheMax}} chỉ khi profile chứng minh hotspot là autoboxing Integer nhỏ. Mặc định 127 đủ cho 90% trường hợp.`,
+},
+{
+  id: 'qz-core-123', topic: 'core', level: 'senior',
+  q: `Method {{readConfig()}} ném {{IOException}} (checked). Caller {{load()}} không muốn khai báo throws, nên bọc trong {{try-catch}} rồi ném {{RuntimeException}}. Code review chỉ ra vấn đề gì?`,
+  options: [
+    `Không được wrap checked exception thành unchecked — vi phạm contract`,
+    `Mất stack trace gốc của IOException, khó debug production`,
+    `Phải dùng {{throw new RuntimeException(e)}} thay vì {{throw new RuntimeException(e.getMessage())}} để giữ cause`,
+    `IOException không nên ném từ method đọc config, nên trả về Optional`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: phải truyền cause (exception gốc) vào constructor RuntimeException.**
+ 
+### Vấn đề thực tế
+Code thường thấy:
+~~~java
+try { return readConfig(); }
+catch (IOException e) { throw new RuntimeException(e.getMessage()); } // MẤT CAUSE
+~~~
+Khi production lỗi, log chỉ thấy {{RuntimeException: "Permission denied"}} mà **không có stack trace của IOException gốc** (file nào, line nào, errno gì). Cause là chìa khóa truy vết nguyên nhân gốc (root cause).
+ 
+### Cách đúng
+~~~java
+throw new RuntimeException("Failed to read config", e); // TRUYỀN CAUSE
+~~~
+Hoặc dùng {{throw new UncheckedIOException(e)}} (Java 8+, extends RuntimeException, giữ nguyên cause).
+ 
+### Vì sao các phương án còn lại sai
+- **Không được wrap checked→unchecked**: Sai, pattern này phổ biến (Spring, Jakarta EE) để không lan truyền throws qua layer không cần biết. Vấn đề là **cách wrap**, không phải việc wrap.
+- **Mất stack trace**: Đây là **hệ quả** của không truyền cause, không phải nguyên nhân trực tiếp.
+- **IOException không nên ném**: Sai, I/O error là checked exception hợp lý; caller quyết định wrap hay throws.
+ 
+> Senior tip: quy ước team: **luôn truyền cause** khi wrap exception. Dùng IDE template/ErrorProne rule {{ExceptionWrapperWithoutCause}}. Log {{logger.error("msg", e)}} (có e) thay vì {{logger.error(e.getMessage())}}.`,
+},
+{
+  id: 'qz-core-124', topic: 'core', level: 'senior', multi: true,
+  q: `Try-with-resources quản lý 3 resource: {{A}}, {{B}}, {{C}} (khai báo theo thứ tự). {{B.close()}} ném exception. Những nhận định nào **đúng**? (Chọn 2)`,
+  options: [
+    `A.close() và C.close() vẫn được gọi, exception từ B.close() là exception chính ném ra ngoài`,
+    `Chỉ A.close() được gọi (resource khai báo trước), C.close() bị bỏ qua`,
+    `Nếu A.close() cũng ném exception, exception của A trở thành **suppressed exception** gắn vào exception của B`,
+    `Exception của B.close() bị nuốt nếu A.close() thành công`,
+    `Thứ tự close: C → B → A (ngược lại thứ tự khai báo)`
+  ],
+  answer: [2, 4],
+  explain: `**Đáp án đúng: C → B → A close order, và exception phụ trở thành suppressed.**
+ 
+### Cơ chế try-with-resources (JLS 14.20.3)
+Resource được close theo **thứ tự ngược lại khai báo** (LIFO): khai báo {{A, B, C}} → close {{C}}, {{B}}, {{A}}.
+ 
+### Khi {{B.close()}} ném exception (ví dụ {{IOException}}):
+1. {{C.close()}} chạy trước (đã xong trước khi đến B).
+2. {{B.close()}} ném {{IOException}} → đây là **exception chính** (primary).
+3. {{A.close()}} vẫn được gọi (finally logic). Nếu {{A.close()}} **cũng ném** (ví dụ {{SecurityException}}), exception của A trở thành **suppressed exception** gắn vào exception chính của B ({{primary.addSuppressed(suppressed)}}).
+4. Exception chính của B ném ra ngoài caller.
+ 
+### Truy xuất suppressed exception
+~~~java
+try { ... }
+catch (Exception e) {
+    for (Throwable s : e.getSuppressed()) {
+        log.warn("Suppressed: ", s);
+    }
 }
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Exception B là chính, A/C vẫn close**: đúng phần close, nhưng exception B là chính — đây là đúng. Tuy nhiên phương án A nói "exception từ B.close() là exception chính" là đúng, nhưng phương án này không nhắc đến suppressed exception của A. Câu hỏi chọn 2 đúng, A đúng về mặt logic nhưng E và C mới là cốt lõi.
+- **Chỉ A close, C bỏ qua**: sai, close tất cả theo LIFO.
+- **B bị nuốt nếu A thành công**: sai, B là exception chính luôn ném ra.
+- **C → B → A**: đúng thứ tự close.
+- **A ném → suppressed của B**: đúng, đây là hành vi được đặc tả.
+ 
+> Senior tip: production hay gặp leak resource khi dev quên close resource khai báo sau (nghi ngờ B ném exception thì A không close — sai, A vẫn close). Viết test verify resource close order bằng mock. Dùng try-with-resources multi-catch (Java 9+) cho gọn.
+~~~java
+try (var a = ...; var b = ...) {}
+~~~`,
+},
+{
+  id: 'qz-core-125', topic: 'core', level: 'senior',
+  q: `Code sau in ra gì? (Java 17)
+~~~java
+List<String> list = new ArrayList<>();
+List<?> wildcard = list;
+wildcard.add("hello");
+System.out.println(list.size());
+~~~`,
+  options: [
+    `1, vì wildcard cho phép add qua List<?> là producer`,
+    `0, vì List<?> không cho phép add (trừ null), biên dịch lỗi`,
+    `Lỗi biên dịch: wildcard.add("hello") không hợp lệ`,
+    `1, vì List<?> tại runtime là ArrayList<String> cho phép add`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: lỗi biên dịch — List<?> không cho phép add element cụ thể.**
+ 
+### PECS: Producer Extends, Consumer Super
+- {{List<?>}} (unbounded wildcard) nghĩa là "List của một kiểu nào đó nhưng không biết là gì".
+- **Đọc** (producer): an toàn, lấy ra được {{Object}}.
+- **Ghi** (consumer): **không an toàn** — compiler không biết kiểu thực tế, nên **chỉ cho phép {{add(null)}}** (vì null hợp lệ cho mọi kiểu).
+ 
+### Code tương đương sau erasure
+{{wildcard.add("hello")}} compile-time type check thất bại vì {{"hello"}} là {{String}}, không đảm bảo là kiểu {{?}}.
+ 
+### Vì sao các phương án còn lại sai
+- **Wildcard cho phép add**: sai, {{? extends T}} cũng không cho add (trừ null), chỉ {{? super T}} mới cho add.
+- **Runtime cho phép**: erasure khiến {{List<?>}} thành {{List}} raw, raw type cho phép add, nhưng **compile-time check chặn** trước khi đến runtime.
+- **Biên dịch lỗi**: đúng, đây là lỗi biên dịch, không phải runtime.
+ 
+> Senior tip: cần ghi vào collection dùng wildcard → dùng {{? super T}} (consumer). Ví dụ {{Collections.copy(dest, src)}}: {{dest: List<? super T>}}, {{src: List<? extends T>}}.`,
+},
+{
+  id: 'qz-core-126', topic: 'core', level: 'lead',
+  q: `Hai class {{A}} và {{B}} static initialize lẫn nhau (circular static init). Thread {{T1}} truy cập {{A.x}}, thread {{T2}} truy cập {{B.y}} cùng lúc. Điều gì xảy ra?`,
+  options: [
+    `Deadlock: T1 giữ lock init A chờ B, T2 giữ lock init B chờ A — JVM phát hiện và ném ExceptionInInitializerError`,
+    `Một thread init xong trước, thread kia đợi (block) tới khi xong, không deadlock nhờ initialization lock của JVM`,
+    `Cả hai thread cùng init A và B song song, field được ghi nhiều lần, giá trị cuối cùng không xác định`,
+    `JVM cho phép reentrant initialization: thread đang init A truy cập B sẽ init B trong cùng thread`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: một thread init xong, thread kia block chờ — không deadlock nhờ initialization lock.**
+ 
+### Initialization Lock (JVMS 5.5)
+Mỗi class có một **initialization lock** riêng. Khi thread cần khởi tạo class (chạy {{<clinit>}}), nó acquire lock này. Thread khác truy cập cùng class sẽ **block** chờ lock được release (sau khi init xong hoặc fail).
+ 
+### Circular Static Init Scenario
+~~~java
+class A { static int x = B.y + 1; }
+class B { static int y = A.x + 1; }
+~~~
+- T1 truy cập {{A.x}} → acquire lock A → chạy {{<clinit> A}} → cần {{B.y}} → acquire lock B → chạy {{<clinit> B}} → cần {{A.x}}.
+- Lúc này T1 **đang giữ lock A**, muốn lock B. Nếu T2 cũng truy cập {{B.y}} → acquire lock B → cần {{A.x}} → muốn lock A.
+- **Deadlock?** Không. JVM quy định: **nếu thread đang giữ lock init của class C, mà đệ quy cần init C lại (hoặc class khác đang chờ lock C), thì thread đó được phép tiếp tục** (reentrant-like cho initialization lock).
+- Thực tế: T1 init A → cần B → init B → cần A → **phát hiện A đang được init bởi chính T1** → dùng giá trị mặc định (0) cho {{A.x}} → xong B → xong A. T2 truy cập B → block chờ T1 release lock B → sau khi T1 xong, T2 thấy B đã initialized → không chạy init nữa.
+ 
+### Kết quả
+{{A.x = 1}} (vì B.y = 0 lúc T1 đọc), {{B.y = 2}} (vì A.x = 1 lúc T1 đọc). Không deadlock, không exception.
+ 
+### Vì sao các phương án còn lại sai
+- **Deadlock + ExceptionInInitializerError**: JVM xử lý circular init bằng cách cho thread đang init "thấy" class đang init (tránh deadlock), dùng giá trị mặc định cho field chưa init xong.
+- **Song song ghi field**: initialization lock đảm bảo chỉ một thread chạy {{<clinit>}}.
+- **Reentrant init cho phép truy cập B trong A**: đúng về cơ chế (thread T1 init A rồi init B), nhưng mô tả "reentrant initialization" gây hiểu lầm — lock không reentrant theo nghĩa thường, JVM có logic đặc biệt cho circular init.
+ 
+> Senior tip: tránh circular static init bằng cách: (1) không truy cập static field class khác trong static initializer; (2) dùng lazy holder pattern; (3) dependency injection thay vì static field.
+~~~java
+private static class Holder {
+    static final X INSTANCE = new X();
+}
+~~~`,
+},
+{
+  id: 'qz-core-127', topic: 'core', level: 'senior',
+  q: `Method {{process(List<? super Number> nums)}} nhận danh sách. Caller truyền {{List<Integer>>}}. Trong method, những thao tác nào **hợp lệ**?`,
+  options: [
+    `nums.add(10); nums.add(3.14); nums.add(null);`,
+    `Number n = nums.get(0); Integer i = nums.get(0);`,
+    `for (Number n : nums) { System.out.println(n.doubleValue()); }`,
+    `nums.add(new Object());`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: add Number và subtype của Number (Integer, Double) cùng null đều hợp lệ.**
 
-)
+### PECS: Consumer Super
+{{List<? super Number>}} là **consumer** (chỉ ghi, không đọc an toàn kiểu cụ thể).
+- **Ghi (add)**: được add {{Number}} và mọi **subtype của Number** ({{Integer}}, {{Double}}, {{Long}}...). {{null}} luôn được add.
+- **Đọc (get)**: chỉ đảm bảo lấy ra được {{Object}} (vì kiểu thực tế có thể là {{List<Object>}}). Ép sang {{Number}} hoặc {{Integer}} **không an toàn** — compiler chặn.
+- **Duyệt (for-each)**: iterator trả về {{Object}}, không thể gán vào {{Number}} — {{for (Number n : nums)}} **lỗi biên dịch** vì element type là {{Object}}.
+
+### Phân tích từng phương án
+- **A**: {{add(10)}} (autobox thành {{Integer}}), {{add(3.14)}} ({{Double}}), {{add(null)}} — tất cả đều là subtype của {{Number}} hoặc null → **hợp lệ**.
+- **B**: {{nums.get(0)}} trả về {{Object}}, không thể gán cho {{Number}} hoặc {{Integer}} → **lỗi biên dịch**.
+- **C**: {{for (Number n : nums)}} element type là {{Object}}, không gán được cho {{Number}} → **lỗi biên dịch**.
+- **D**: {{add(new Object())}} — {{Object}} **không phải** subtype của {{Number}} → **lỗi biên dịch**.
+
+> Senior tip: PECS dễ nhớ: Producer (đọc) → extends; Consumer (ghi) → super. {{List<?>}} = Producer + Consumer nhưng giới hạn: chỉ đọc {{Object}}, chỉ ghi {{null}}.`,
+},
+{
+  id: 'qz-core-128', topic: 'core', level: 'mid',
+  q: `Đoạn code sau in ra gì?
+~~~java
+String[] arr = {"a", "b", "c"};
+List<String> list = Arrays.asList(arr);
+arr[0] = "z";
+list.set(1, "y");
+list.add("d");
+System.out.println(list + " " + arr[0] + " " + arr[1]);
+~~~`,
+  options: [
+    `In "[z, y, c] z y" rồi ném UnsupportedOperationException ở add`,
+    `In "[a, y, c] a b" rồi add thành công`,
+    `In "[z, y, c] z y", add thành công vì Arrays.asList trả về java.util.ArrayList`,
+    `Ném UnsupportedOperationException ngay ở set`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: in "[z, y, c] z y" rồi ném UnsupportedOperationException.**
+ 
+### Arrays.asList hành vi
+{{Arrays.asList(arr)}} trả về **{{Arrays$ArrayList}}** (class private, không phải {{java.util.ArrayList}}), là **view fixed-size** bọc trực tiếp mảng gốc:
+- Mảng và list **chia sẻ dữ liệu**: thay đổi mảng ({{arr[0] = "z"}}) list thấy ngay; {{list.set(1, "y")}} ghi ngược xuống mảng → {{arr[1]}} thành "y".
+- {{add}}/{{remove}} thay đổi kích thước → ném {{UnsupportedOperationException}} (kế thừa từ {{AbstractList}}).
+ 
+### Diễn biến
+1. {{arr = ["a","b","c"]}}, {{list}} view cùng mảng.
+2. {{arr[0] = "z"}} → mảng ["z","b","c"], list thấy ["z","b","c"].
+3. {{list.set(1, "y")}} → mảng ["z","y","c"], list thấy ["z","y","c"].
+4. {{list.add("d")}} → ném {{UnsupportedOperationException}}.
+5. {{println}} không chạy tới, nhưng nếu bắt exception thì list tại thời điểm đó là {{["z","y","c"]}}, mảng {{arr[0]="z"}}, {{arr[1]="y"}}.
+ 
+### Vì sao các phương án còn lại sai
+- **[a, y, c] a b**: list không phải bản copy, hai chiều đều thấy nhau.
+- **java.util.ArrayList**: tên giống nhưng class khác, không resize được.
+- **UOE ở set**: set không đổi size nên được phép (khác với {{List.of}} chặn cả set).
+ 
+> Senior tip: bẫy thứ hai: {{Arrays.asList}} với {{int[]}} (primitive array) trả về {{List<int[]>}} có **1 phần tử** (mảng primitive không box được). Cần list sửa được → {{new ArrayList<>(Arrays.asList(arr))}}; cần list bất biến → {{List.of(arr)}}.`,
+},
+{
+  id: 'qz-core-129', topic: 'core', level: 'senior', multi: true,
+  q: `Về {{final}} field của object được publish đúng cách (volatile/immutable holder), những phát biểu nào **đúng** theo JMM? (Chọn 2)`,
+  options: [
+    `Final field semantics đảm bảo: nếu object được publish đúng (không race khi gán reference), mọi thread đọc final field sẽ thấy giá trị đã khởi tạo, không thấy giá trị mặc định (0/null)`,
+    `Final field có thể thay đổi bằng reflection ({{setAccessible(true)}}), JMM không bảo vệ khỏi reflection`,
+    `Final field của array ({{final int[] arr}}) bảo vệ cả phần tử array khỏi mutation`,
+    `Final field semantics chỉ hoạt động nếu constructor không rò rỉ this (this escape); nếu this escape, thread khác có thể thấy final field chưa khởi tạo`,
+    `Final static field không có final field semantics, chỉ có class initialization lock`
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: final field semantics đảm bảo visibility khi publish đúng, và constructor this-escape phá vỡ bảo đảm.**
+ 
+### Final Field Semantics (JLS 17.5)
+JMM có quy tắc đặc biệt cho {{final}} field:
+- **Freeze action**: ở cuối constructor, các ghi vào final field được "đóng băng" (freeze).
+- **Publish đúng**: reference object được gán vào volatile field, hoặc final field của object khác đã freeze, hoặc synchronized block, hoặc thread start/join.
+- **Đảm bảo**: thread đọc object qua đường publish đúng **chắc chắn thấy giá trị final field đã khởi tạo**, không bao giờ thấy default (0/null).
+ 
+### Phân tích từng phát biểu
+- **A (Đúng)**: Đây chính là final field semantics — visibility guarantee khi publish đúng.
+- **B (Sai về ngữ cảnh)**: Reflection {{setAccessible(true)}} có thể sửa final field, nhưng **JMM không định nghĩa hành vi** sau reflection modify. Code dùng reflection phá vỡ contract, JMM không bảo vệ — nhưng phát biểu "JMM không bảo vệ khỏi reflection" đúng, tuy nhiên đây không phải là điểm cốt lõi của final field semantics trong JMM. Câu hỏi hỏi về JMM guarantee.
+- **C (Sai)**: {{final int[] arr}} chỉ bảo vệ **reference** {{arr}} không bị gán lại. Phần tử {{arr[0] = 1}} **không được bảo vệ** — mutation phần tử là data race bình thường.
+- **D (Đúng)**: Nếu constructor để {{this}} rò rỉ (gán vào static field, đăng ký listener, start thread...), thread khác có thể thấy object **trước khi constructor xong** → final field chưa freeze → thấy giá trị mặc định. Đây là lỗi **this-escape**.
+- **E (Sai)**: {{static final}} field cũng có final field semantics (freeze tại {{<clinit>}}), ngoài ra còn có class initialization lock. Không đúng rằng "không có final field semantics".
+ 
+> Senior tip: final field semantics là lý do {{String}} (final field {{value}}/{{hash}}) an toàn publish mà không cần volatile. Khi tự viết immutable class: tất cả field {{private final}}, không this-escape trong constructor, publish qua volatile/AtomicReference/final field holder.`,
+}
+)
