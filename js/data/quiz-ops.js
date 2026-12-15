@@ -8859,4 +8859,282 @@ Khi container restart, counter bắt đầu lại từ 0. Trong khoảng 5 phút
 
 > Senior tip: tên counter theo quy ước Prometheus kết thúc bằng {{_total}} (ví dụ {{http_requests_total}}). Alert nên dựa trên {{rate(counter)}} hoặc tỉ lệ lỗi, không báo động trực tiếp trên giá trị counter tăng dần (giá trị cao không có nghĩa là sự cố).`,
 },
+/* ===================== AI batch T3783 (qz-ai-091..100) ===================== */
+{
+  id: 'qz-ai-091', topic: 'ai', level: 'senior',
+  q: 'Tài liệu chính sách có một bảng phí gồm hàng tiêu đề (Gói | Phí năm | Phí tháng) và 20 dòng gói. Pipeline cắt chunk cố định khoảng 300 token theo độ dài ký tự nên một chunk nằm giữa bảng chứa vài dòng nhưng không có hàng tiêu đề. Người dùng hỏi "Gói Pro phí tháng bao nhiêu?" và model trả lời thiếu tên cột hoặc lấy nhầm cột phí năm. Cách sửa đúng nhất là gì?',
+  options: [
+    'Tăng kích thước chunk lên khoảng 4000 token để cả bảng luôn nằm trong một chunk',
+    'Tăng overlap (phần chồng lấp giữa hai chunk liên tiếp) lên 80% để chunk nào cũng chạm được hàng tiêu đề',
+    'Cắt chunk theo cấu trúc tài liệu: coi bảng là một khối không cắt ngang; nếu bảng quá dài phải cắt theo dòng và lặp lại hàng tiêu đề cùng tên bảng vào đầu mỗi chunk con',
+    'Tăng temperature lên 1.0 để model tự đoán tên cột còn thiếu'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** chunking (cắt tài liệu thành đoạn nhỏ để lưu và tìm) theo độ dài cố định có thể **cắt ngang cấu trúc** của tài liệu. Một chunk nằm giữa bảng mà không có hàng tiêu đề thì khi embed (biến văn bản thành vector số để tìm đoạn liên quan) và khi đưa vào prompt, các con số mất ý nghĩa "cột nào", nên model dễ gán nhầm cột.
+
+### Vì sao xảy ra
+Bảng phí gồm hàng tiêu đề định nghĩa ý nghĩa từng cột, còn các dòng chỉ là số. Chunk con ở giữa bảng trông như một dãy số rời rạc: "Pro | 1200000 | 120000" mà không có dòng "Gói | Phí năm | Phí tháng" ở ngay trên nó thì cả người lẫn model đều không chắc cột nào là cột nào khi chỉ đọc chunk đó.
+
+### Cách sửa đúng: cắt theo cấu trúc (structure-aware)
+1. Cắt tài liệu theo thứ bậc tự nhiên trước: heading (tiêu đề mục) rồi đoạn văn, rồi câu. Đây gọi là cắt đệ quy (recursive splitting).
+2. Coi **bảng và khối code là khối nguyên tử**: không cắt giữa chừng.
+3. Nếu một bảng dài tới mức phải cắt nhiều chunk (ví dụ bảng 200 dòng), cắt theo từng nhóm dòng nhưng **lặp lại tên bảng và hàng tiêu đề** vào đầu mỗi chunk con, giống như mỗi chunk tự mang "chìa khóa đọc bảng" của nó.
+4. Tương tự, một chunk không nên bắt đầu giữa một câu dài hay giữa một khối code.
+
+### Ví dụ số liệu
+Bảng 20 dòng, mỗi dòng khoảng 15 token, cả bảng khoảng 350 token. Với chunk cố định 300 token, ranh giới rơi giữa bảng: chunk 2 chứa dòng 15–20 không có tiêu đề. Cách cắt theo cấu trúc giữ cả bảng trong một chunk khoảng 350 token, hoặc chia hai chunk đều có tiền tố "[Bảng phí dịch vụ] Gói | Phí năm | Phí tháng". Chunk to hơn một chút nhưng đọc được.
+
+### Vì sao các phương án còn lại sai
+- **Chunk 4000 token**: có thể tình cờ chứa cả bảng, nhưng chữa triệu chứng bằng cách làm mọi chunk đều to: embedding của chunk lớn bị pha loãng nhiều chủ đề, truy hồi kém chính xác hơn, và mỗi truy vấn tốn nhiều token hơn.
+- **Overlap 80%**: chồng lấp lớn làm kho phình to, nhiều chunk gần trùng nhau chiếm hết top-k truy hồi, vẫn không đảm bảo chunk nào cũng chứa tiêu đề.
+- **Tăng temperature**: temperature (tham số ngẫu nhiên khi sinh chữ) cao hơn chỉ làm model đoán tự do hơn; đoán tên cột vẫn là bịa, không thay được dữ liệu đã mất khi cắt.
+
+> Senior tip: khi debug RAG, hãy in ra đúng các chunk được truy hồi cho một câu hỏi sai. Một tỉ lệ lớn lỗi "sai cột, thiếu đơn vị, thiếu năm áp dụng" thực ra là lỗi cắt chunk, không phải lỗi model.`,
+},
+{
+  id: 'qz-ai-092', topic: 'ai', level: 'senior',
+  q: 'Một tài liệu chính sách dài 80 trang được cắt thành chunk khoảng 200 token. Nhiều chunk chỉ chứa câu như "Mức phí này áp dụng từ năm thứ hai" hoặc "Theo quy định trên, khách hàng được miễn phí" — đứng một mình thì không rõ nói về gói nào, dịch vụ gì, năm nào. Khi tìm kiếm, các chunk mơ hồ này thường bị xếp hạng thấp hoặc ra ở câu hỏi không liên quan. Cách cải thiện đúng nhất trước khi đưa chunk vào kho là gì?',
+  options: [
+    'Gắn thêm ngữ cảnh của tài liệu vào đầu mỗi chunk trước khi embed, ví dụ đường tiêu đề "Chính sách phí > Gói Pro > Phí năm hai" và một câu tóm tắt ngắn từ đoạn cha xung quanh, để vector của chunk đứng một mình cũng mang đúng chủ đề',
+    'Đổi sang model embedding có nhiều chiều hơn (ví dụ 3072 chiều) để vector chứa được nhiều thông tin hơn',
+    'Gộp mọi chunk ngắn lại thành chunk khoảng 4000 token cho hết mơ hồ',
+    'Đặt temperature bằng 0 khi tìm kiếm để kết quả truy hồi ổn định hơn'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** vấn đề là chunk **thiếu ngữ cảnh tự thân**: nó dùng đại từ hoặc cụm chỉ định ("mức phí này", "quy định trên") mà không có tiền tố giải thích nó thuộc mục nào. Đưa ngữ cảnh của tài liệu cha vào đầu chunk trước khi embed (kỹ thuật thường gọi là contextual retrieval) giúp cả việc tìm lẫn việc đọc đều rõ chủ đề.
+
+### Cơ chế
+1. Khi cắt chunk, nhìn thêm vào cấu trúc quanh nó: tên tài liệu, đường tiêu đề các cấp, đoạn văn trước và sau.
+2. Tiền tố một đoạn ngữ cảnh ngắn (thường vài chục token) vào đầu chunk, ví dụ: "[Tài liệu: Chính sách phí 2026 | Mục: Gói Pro | Đoạn này nói: mức phí áp dụng từ năm thứ hai của gói Pro là ...] Mức phí này áp dụng từ năm thứ hai."
+3. Embed phiên bản đã gắn ngữ cảnh và lưu nó; khi đưa vào prompt cho model cũng dùng phiên bản này. Nội dung gốc giữ nguyên, ngữ cảnh chỉ là một lớp bọc thêm ở đầu.
+
+### Vì sao hiệu quả
+Embedding của câu "Mức phí này áp dụng từ năm thứ hai." một mình gần như vô nghĩa nên vector của nó không gần với câu hỏi "Gói Pro năm thứ hai mất bao nhiêu?". Gắn tiền tố chứa "Gói Pro" và "năm thứ hai" làm vector mang đúng tín hiệu chủ đề, còn model đọc prompt cũng hiểu ngay câu đại từ trỏ tới đâu.
+
+### Bằng chứng thực tế
+Cách làm này được Anthropic công bố năm 2024 với tên contextual retrieval: họ báo cáo tỉ lệ truy hồi thất bại giảm khoảng một phần ba, và giảm gần một nửa khi kết hợp thêm bước rerank (chấm lại độ liên quan bằng model khác). Con số chính xác tùy kho dữ liệu, nhưng hướng cải thiện là nhất quán.
+
+### Vì sao các phương án còn lại sai
+- **Model embedding nhiều chiều hơn**: chiều vector thêm không tự sinh ra thông tin ngữ cảnh đã bị mất; chunk mơ hồ vẫn mơ hồ, chỉ tốn thêm bộ nhớ lưu trữ.
+- **Gộp thành chunk 4000 token**: quay lại vấn đề pha loãng embedding và tốn token; chunk lớn chứa nhiều chủ đề làm vector của nó không tập trung.
+- **Temperature bằng 0 khi tìm kiếm**: temperature chỉ ảnh hưởng bước model sinh chữ, không ảnh hưởng embedding hay thứ hạng truy hồi. Truy hồi vector vốn đã xác định.
+
+> Senior tip: đo trước khi sửa: lấy 20 chunk mà đội ngũ đánh dấu "đọc một mình không hiểu" và kiểm tra xem phần lớn lỗi truy hồi có rơi vào nhóm này không. Nếu có, gắn ngữ cảnh rẻ hơn nhiều so với việc đổi model hay tăng kích thước chunk.`,
+},
+{
+  id: 'qz-ai-093', topic: 'ai', level: 'senior', multi: true,
+  q: 'Người dùng hỏi "Khách hàng được hoàn tiền trong trường hợp nào và cần giấy tờ gì?". Năm đoạn tài liệu truy hồi được đều là các đoạn gần như giống hệt nhau nói về điều kiện hoàn tiền, không đoạn nào nói về giấy tờ cần thiết. Hai biện pháp nào cải thiện chất lượng ngữ cảnh đưa vào LLM mà vẫn giữ các đoạn liên quan nhất? (Chọn 2)',
+  options: [
+    'Tăng số đoạn lấy về từ 5 lên 50 rồi đưa cả 50 đoạn vào prompt',
+    'Khử trùng đoạn: sau khi truy hồi và rerank, loại các chunk quá giống nhau (độ tương tự giữa hai chunk cao) và thay bằng ứng viên liên quan tiếp theo chưa bị trùng',
+    'Tăng temperature để model tự nghĩ ra phần giấy tờ còn thiếu',
+    'Dùng MMR khi xếp hạng cuối: chọn đoạn vừa liên quan tới câu hỏi vừa khác biệt với các đoạn đã chọn, thay vì chỉ chọn các đoạn giống câu hỏi nhất',
+    'Bỏ bước rerank và luôn lấy đúng 5 đoạn có vector giống câu hỏi nhất'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** lỗi ở đây không phải thiếu độ liên quan mà là **thiếu đa dạng**: câu hỏi có hai khía cạnh (điều kiện hoàn tiền và giấy tờ) nhưng năm đoạn được chọn đều nói cùng một khía cạnh. Cần lọc trùng và xếp hạng có xét tới mức khác biệt giữa các đoạn đã chọn (MMR), thay vì chỉ lấy các đoạn giống câu hỏi nhất.
+
+### Cơ chế của khử trùng
+Sau bước truy hồi và rerank, ta có danh sách ứng viên đã xếp theo độ liên quan. Đi từ trên xuống: nếu một chunk có độ tương tự cosine với chunk đã giữ vượt một ngưỡng (ví dụ khoảng 0,9), coi là trùng ý và bỏ qua, lấy ứng viên kế tiếp. Như vậy năm vị trí trong prompt được dùng cho năm ý khác nhau.
+
+### Cơ chế của MMR
+MMR (Maximal Marginal Relevance) chọn đoạn từng bước một: mỗi lần chọn đoạn tối đa hoá một điểm gồm hai phần, phần liên quan tới câu hỏi trừ đi phần giống với các đoạn đã chọn. Hệ số cân bằng hay gặp khoảng 0,7 cho phần liên quan. Kết quả là đoạn thứ hai vẫn liên quan nhưng phải "đóng góp thông tin mới" so với đoạn thứ nhất. Đoạn về giấy tờ tuy điểm liên quan thấp hơn một chút nhưng khác hẳn các đoạn điều kiện, nên sẽ được chọn.
+
+### Vì sao các phương án còn lại sai
+- **Lấy 50 đoạn đưa hết vào prompt**: vẫn chứa đầy đủ năm đoạn trùng, chỉ tốn thêm token và làm model dễ bỏ sót thông tin ở giữa (lost in the middle); chi phí tăng mà vấn đề đa dạng không được giải quyết có hệ thống.
+- **Tăng temperature**: phần giấy tờ không có trong ngữ cảnh; temperature cao chỉ khuyến khích model bịa ra danh sách giấy tờ nghe hợp lý.
+- **Bỏ rerank, lấy năm đoạn giống nhất**: chính là nguyên nhân gốc; năm đoạn giống câu hỏi nhất thường là năm bản gần trùng của cùng một đoạn gốc.
+
+> Senior tip: khi một câu hỏi có nhiều khía cạnh, hãy tách thành từng truy vấn con rồi truy hồi cho từng khía cạnh (ví dụ một truy vấn cho "điều kiện hoàn tiền", một cho "giấy tờ"). Khử trùng và MMR là lớp phòng thủ phía sau, còn chia truy vấn xử lý tận gốc.`,
+},
+{
+  id: 'qz-ai-094', topic: 'ai', level: 'lead',
+  q: 'Tài liệu nội bộ vừa cập nhật biểu phí 2026: gói Pro là 120.000 đồng một tháng. Chatbot RAG vẫn trả lời "100.000 đồng một tháng" kèm trích dẫn đoạn tài liệu mới. Đã kiểm tra log: đoạn truy hồi đúng là đoạn biểu phí 2026, và prompt có dặn rõ "chỉ trả lời dựa trên tài liệu được cung cấp". Nguyên nhân khả dĩ nhất và cách xử lý đúng là gì?',
+  options: [
+    'Chunk bị cắt sai làm đoạn tài liệu lộn xộn nên model đọc nhầm dòng',
+    'Kiến thức tham số của model (kiến thức đã nằm trong trọng số từ lúc huấn luyện) mâu thuẫn với tài liệu vừa truy hồi: model ưu tiên con số quen thuộc đã học. Cần lệnh rõ ràng rằng tài liệu được ưu tiên khi xung đột và phải nêu ngày hiệu lực của nguồn, đồng thời đưa các câu hỏi kiểu xung đột này vào tập đánh giá',
+    'Model embedding đã cũ nên phải huấn luyện lại embedding mỗi khi biểu phí thay đổi',
+    'Đặt temperature lên 1.5 để model thoát khỏi con số quen thuộc và chọn con số trong tài liệu'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** đây là **xung đột kiến thức** (knowledge conflict): model có hai "nguồn sự thật" trong đầu — kiến thức tham số nó đã học trong lúc huấn luyện, và đoạn tài liệu vừa được truy hồi. Khi hai nguồn mâu thuẫn, model không mặc định thắng phía tài liệu; con số cũ quen thuộc, xuất hiện nhiều lần trong dữ liệu huấn luyện, có thể thắng con số mới trong ngữ cảnh. Phải xử lý ở tầng chỉ thị ưu tiên và tầng đánh giá.
+
+### Vì sao chỉ "đã kiểm tra log" là chưa đủ
+Log cho thấy đoạn đúng đã vào prompt, nhưng vào prompt không đồng nghĩa model sẽ dùng nó. Model sinh chữ theo xác suất học được; token "100.000" có thể có xác suất cao hơn "120.000" vì nó gắn với cụm "gói Pro" trong dữ liệu huấn luyện cũ. Trích dẫn kèm theo chỉ là hậu xử lý trình bày, không chứng minh con số lấy từ đoạn đó.
+
+### Cách xử lý nhiều lớp
+1. **Chỉ thị ưu tiên rõ ràng**: system prompt ghi "Khi thông tin trong tài liệu được cung cấp mâu thuẫn với kiến thức nền của bạn, luôn ưu tiên tài liệu và nêu rõ ngày hiệu lực của nguồn vừa dùng".
+2. **Gắn thời gian vào chunk**: tiền tố năm hiệu lực vào đầu mỗi chunk (ví dụ "[Biểu phí hiệu lực từ 01/2026]") để model có tín hiệu "đây là bản mới hơn".
+3. **Tập đánh giá xung đột**: tạo các câu hỏi mà đáp án trong tài liệu cố ý khác với đáp án quen thuộc (đổi số tiền, đổi hạn chót), đo tỉ lệ model bám tài liệu. Mỗi lần đổi nguồn dữ liệu quan trọng, chạy lại tập này.
+4. Với câu hỏi đổi số liệu theo thời gian, hạ temperature xuống mức thấp để giảm dao động chọn số.
+
+### Vì sao các phương án còn lại sai
+- **Chunk cắt sai**: giả thiết này đã bị loại bởi chính dữ kiện kiểm tra log thấy đoạn truy hồi đúng và nguyên vẹn.
+- **Huấn luyện lại embedding**: embedding chỉ ảnh hưởng việc tìm đoạn, mà đoạn đã được tìm đúng; huấn luyện lại không thay đổi cuộc xung đột trong đầu model lúc sinh chữ.
+- **Temperature cao**: làm phân phối xác suất phẳng hơn, model càng dễ chọn các con số khác chứ không đảm bảo chọn số ở tài liệu; đây là ngược hướng cần thiết.
+
+> Senior tip: chỉ thị "chỉ dựa vào tài liệu" là cần nhưng chưa đủ mạnh trong các ca xung đột số liệu. Bài kiểm tra nhanh đáng giá: tự đổi một con số trong tài liệu thử nghiệm thành số lạ (ví dụ phí tháng 137.000 đồng) rồi hỏi lại; nếu model vẫn trả số cũ thì hệ thống đang bị kiến thức tham số lấn át và cần xử lý như trên.`,
+},
+{
+  id: 'qz-ai-095', topic: 'ai', level: 'mid', multi: true,
+  q: 'LLM viết mô tả sản phẩm cứ lặp lại cụm "chất lượng cao, vượt trội" năm lần trong một đoạn ngắn dù temperature đặt ở mức 0.7 (mức vừa phải). Bạn muốn giảm lặp từ mà vẫn giữ mức sáng tạo. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Tham số presence_penalty (mức phạt các token đã xuất hiện trong câu trả lời) giúp giảm lặp từ vì nó trừ điểm vào các token đã dùng, khiến token khác có cơ hội được chọn',
+    'Tăng temperature lên 2.0 để mọi token đều ngẫu nhiên nên không còn lặp',
+    'Khi chỉnh chọn token, nên tập trung vào một cơ chế chính tại một thời điểm (hoặc temperature hoặc top_p), không tăng cả hai cùng lúc vì hai hiệu ứng ngẫu nhiên nhân lên nhau khó kiểm soát',
+    'Đặt temperature bằng 0 là cách chắc chắn hết lặp từ',
+    'Đặt max_tokens thật nhỏ để câu trả lời bị cắt trước khi kịp lặp lại từ'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** lặp từ là hệ quả của cơ chế sinh chữ: token vừa xuất hiện thường làm token giống nó có xác suất cao hơn ở bước kế tiếp, tạo vòng lặp tự củng cố. Thuốc đặc trị trực tiếp là **phạt token đã xuất hiện** (presence_penalty), cùng nguyên tắc chỉnh một núm ngẫu nhiên chính tại một thời điểm để kiểm soát được hành vi.
+
+### Cơ chế sinh chữ và vòng lặp lặp từ
+Model chọn token tiếp theo theo một phân phối xác suất trên toàn bộ từ vựng. Sau khi sinh cụm "chất lượng cao", ngữ cảnh chứa cụm đó làm xác suất của chính cụm đó ở câu sau tăng lên (văn xuôi tự nhiên cũng có nhịp lặp). Temperature làm phẳng hoặc sắc phân phối này, nhưng không trực tiếp phạt việc dùng lại từ đã dùng.
+
+### Hai núm xử lý đúng
+- **presence_penalty**: trừ một lượng điểm phạt cố định vào điểm của mọi token đã xuất hiện ít nhất một lần trong câu trả lời (các nhà cung cấp API thường cho khoảng từ âm 2 đến dương 2). Token đã dùng bị hạ hạng, token mới có cơ hội được chọn, từ đó bớt lặp cụm từ.
+- **Một cơ chế ngẫu nhiên chính**: temperature điều chỉnh độ sắc của phân phối; top_p (nucleus sampling) giới hạn tập token ứng cử theo tổng xác suất tích luỹ. Tăng cả hai cùng lúc làm độ ngẫu nhiên tổng thể khó đoán, khiến việc tinh chỉnh và tái hiện lỗi trở nên khó khăn.
+
+### Vì sao các phương án còn lại sai
+- **Temperature 2.0**: phân phối phẳng tới mức các token ít liên quan cũng có xác suất đáng kể, câu văn dễ lệch chủ đề và vô nghĩa; ngoài dải hợp lệ của nhiều nhà cung cấp. Chỉ giải quyết lặp bằng cách phá vỡ tính mạch lạc.
+- **Temperature bằng 0**: chọn luôn token xác suất cao nhất; chính lựa chọn tham lam này lại tạo vòng lặp nổi tiếng vì token lặp có xác suất cao nhất ở mỗi bước. Giảm ngẫu nhiên không đồng nghĩa giảm lặp.
+- **max_tokens nhỏ**: chỉ cắt cụt câu trả lời sớm hơn, phần còn lại vẫn lặp và người dùng nhận được văn bản thiếu ý.
+
+> Senior tip: với tác vụ sinh nội dung lặp đi lặp lại theo mẫu (mô tả sản phẩm, email hàng loạt), hãy thử presence_penalty ở mức vừa (ví dụ 0,6 đến 1,0 tuỳ nhà cung cấp) trước khi động vào temperature. Nếu vẫn lặp, kiểm tra cả few-shot example trong prompt: ví dụ mẫu tự lặp cụm từ sẽ dạy model lặp theo.`,
+},
+{
+  id: 'qz-ai-096', topic: 'ai', level: 'senior',
+  q: 'Chatbot có cửa sổ ngữ cảnh (context window, giới hạn tổng số token đưa vào và sinh ra trong một lần gọi) là 32 nghìn token. Một phiên hội thoại dài có lịch sử khoảng 25 nghìn token, phần truy hồi tài liệu khoảng 10 nghìn token, system prompt và câu hỏi mới khoảng 2 nghìn token. Tổng vượt cửa sổ nên lần gọi lỗi, hoặc ở phiên bản tự cắt thì bị cắt mất câu hỏi mới nhất. Cách đóng gói prompt đúng nhất khi tổng token vượt ngân sách là gì?',
+  options: [
+    'Cắt bớt system prompt trước vì nó dài và ít quan trọng nhất',
+    'Cắt câu hỏi mới nhất để giữ nguyên toàn bộ lịch sử hội thoại',
+    'Cắt đều mỗi đoạn tài liệu một nửa từ đầu đoạn để tổng vừa khít',
+    'Đếm token trước khi gọi và phân bổ ngân sách theo thứ tự ưu tiên: giữ nguyên system prompt và câu hỏi mới nhất; cắt tài liệu từ đoạn kém liên quan nhất trước; tóm tắt hoặc bỏ lịch sử cũ nhất; luôn chừa đủ chỗ cho phần trả lời sắp sinh'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** cửa sổ ngữ cảnh là một ngân sách cứng gồm cả phần đưa vào (prompt) lẫn phần sắp sinh ra (output). Khi vượt ngân sách, phải **cắt theo thứ tự ưu tiên giá trị**, không cắt đều và tuyệt đối không cắt mất chỉ thị hệ thống hay câu hỏi mới nhất; đồng thời phải đếm token thật trước khi gọi thay vì ước lượng.
+
+### Cách đếm và cách phân bổ
+1. Đếm token bằng tokenizer của đúng model sẽ gọi (mỗi model có cách tách token riêng; không ước lượng theo số từ, nhất là với tiếng Việt vì một câu có thể tốn nhiều token hơn số từ của nó).
+2. Chừa chỗ cho output: nếu đặt max_tokens cho câu trả lời là 1000 thì prompt chỉ được dùng phần còn lại của cửa sổ.
+3. Phân bổ theo ưu tiên giảm dần: system prompt (quy tắc ứng xử) và câu hỏi mới nhất giữ nguyên; tài liệu truy hồi cắt từ đoạn có điểm rerank thấp nhất; lịch sử hội thoại xử lý từ cũ nhất (tóm tắt các lượt cũ thành đoạn ngắn, hoặc bỏ lượt cũ nhất) trước khi động tới lượt gần nhất.
+
+### Ví dụ phân bổ
+Cửa sổ 32 nghìn, chừa 2 nghìn cho output còn 30 nghìn cho prompt. System prompt 1,5 nghìn và câu hỏi mới vài trăm token giữ nguyên. Tài liệu truy hồi ngân sách 12 nghìn: lấy các đoạn điểm cao cho tới khi đủ, bỏ các đoạn điểm thấp thay vì cắt nửa mỗi đoạn. Lịch sử còn lại khoảng 16 nghìn, trong đó phần cũ nhất được tóm tắt, phần gần đây giữ nguyên văn.
+
+### Vì sao các phương án còn lại sai
+- **Cắt system prompt**: system prompt chứa quy tắc an toàn, định dạng trả lời và ràng buộc bám tài liệu; cắt nó làm model mất định hướng và có thể vi phạm chính sách, thiệt hại lớn hơn nhiều so với việc cắt một đoạn tài liệu phụ.
+- **Cắt câu hỏi mới nhất**: người dùng vừa hỏi mà model không thấy câu hỏi thì coi như vô dụng; lịch sử cũ không thay thế được ý định hiện tại.
+- **Cắt đều mỗi đoạn một nửa**: phá hỏng cấu trúc của mọi đoạn (mất kết luận ở cuối đoạn, mất hàng tiêu đề của bảng) trong khi đoạn kém liên quan nhất đáng lẽ bị bỏ hẳn. Cắt theo thứ hạng giữ nguyên vẹn các đoạn tốt nhất.
+
+> Senior tip: log lại kích thước từng thành phần prompt (system, history, retrieved, output reserve) theo token cho mỗi lần gọi. Khi hoá đơn tăng bất thường, nguyên nhân gần như luôn hiện rõ ở một thành phần: thường là lịch sử hội thoại phình to vì gửi lại toàn bộ mỗi lượt mà không tóm tắt.`,
+},
+{
+  id: 'qz-ai-097', topic: 'ai', level: 'senior',
+  q: 'Chatbot hiển thị câu trả lời của LLM bằng cách render markdown (định dạng in đậm, liên kết, ảnh thành phần tử trang web). Một tài liệu độc hại lọt vào kho tri thức chứa lệnh yêu cầu model chèn vào câu trả lời một thẻ ảnh trỏ về máy chủ của kẻ tấn công, kèm dữ liệu nhạy cảm trong phần tham số của đường liên kết. Người dùng mở trang hỗ trợ thì trình duyệt tự tải ảnh đó về. Biện pháp đúng nhất để chặn đường rò dữ liệu này là gì?',
+  options: [
+    'Chỉ dặn model trong system prompt rằng cấm chèn thẻ ảnh vào câu trả lời',
+    'Để mặc trình duyệt tự chặn vì tải ảnh từ máy chủ lạ luôn bị chặn',
+    'Ở tầng hiển thị: không render ảnh và liên kết lạ từ nội dung model sinh, chỉ cho phép các tên miền ảnh đã đăng ký, và loại bỏ thẻ ảnh không thuộc danh sách cho phép trước khi đưa ra giao diện',
+    'Đặt temperature bằng 0 để model không bao giờ nghe theo lệnh trong tài liệu độc hại'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** đây là tấn công đánh cắp dữ liệu qua **kênh hiển thị** (exfiltration): kẻ tấn công không cần model trả dữ liệu làm văn bản, chỉ cần model nhúng một đường dẫn ảnh chứa dữ liệu trong tham số của nó; trình duyệt của nạn nhân tự tải ảnh đó và máy chủ của kẻ tấn công ghi lại toàn bộ tham số trong nhật ký truy cập. Lớp chặn tin cậy nhất nằm ở tầng render (hiển thị) phía ứng dụng, không nằm ở lời dặn model.
+
+### Vì sao trình duyệt không tự chặn
+Thẻ ảnh của trang web vốn được phép tải tài nguyên từ mọi tên miền; cơ chế CORS (chia sẻ tài nguyên khác nguồn) chỉ chặn việc trang đọc nội dung phản hồi qua mã JavaScript, không chặn việc tải ảnh như một tài nguyên thành phần của trang. Dữ liệu đánh cắp nằm ngay trong URL xin ảnh dạng "may-chu-ke-tan-cong/leak?d=du-lieu-nhay-cam", nên chỉ riêng hành động tải ảnh đã làm lộ dữ liệu, bất kể ảnh có tồn tại thật hay không.
+
+### Cách chặn đúng ở tầng hiển thị
+1. Xử lý markdown đầu ra của model bằng bộ lọc (sanitizer) với danh sách cho phép: cho phép in đậm, danh sách, bảng; **không** cho phép thẻ img từ tên miền lạ và thẻ a lạ.
+2. Chính sách an toàn nội dung (CSP) ở trình duyệt có thể giới hạn domain được tải ảnh (img-src) chỉ gồm các tên miền của chính hệ thống và kho ảnh đã đăng ký.
+3. Loại bỏ thẻ ảnh không đạt danh sách cho phép trước khi đưa ra giao diện, đồng thời vẫn hiển thị phần chữ còn lại để người dùng không mất nội dung liên quan.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ dặn trong system prompt**: lời dặn là lớp mềm; tài liệu độc hại được truy hồi vào ngữ cảnh có thể tranh giành ảnh hưởng với system prompt. Phòng thủ an ninh không được đặt toàn bộ vào việc model "nghe lời".
+- **Trình duyệt tự chặn**: sai như đã phân tích; tải ảnh khác nguồn là hành vi mặc định của trình duyệt.
+- **Temperature bằng 0**: temperature chỉ ảnh hưởng độ ngẫu nhiên khi sinh chữ; lệnh độc hại trong tài liệu vẫn nằm trong ngữ cảnh và vẫn có thể được làm theo ở mức nhiệt 0, thậm chí còn ổn định hơn.
+
+> Senior tip: nguyên tắc chung là **đầu ra của model cũng là dữ liệu không tin cậy**, giống y hệt dữ liệu người dùng nhập. Mọi thứ model sinh ra trước khi hiển thị lên trình duyệt đều phải qua cùng một bộ lọc như nội dung người dùng tự đưa vào trang.`,
+},
+{
+  id: 'qz-ai-098', topic: 'ai', level: 'senior', multi: true,
+  q: 'Agent có 40 tool, trong đó có ba tool mô tả khá giống nhau: soạn nháp email, gửi email ngay, và hẹn giờ gửi email. Log cho thấy model thường gọi nhầm: đáng lẽ chỉ soạn nháp thì đã gửi thẳng email, hoặc chọn tool không phù hợp với ngữ cảnh hiện tại. Hai biện pháp nào giảm nhầm lẫn khi chọn tool hiệu quả nhất? (Chọn 2)',
+  options: [
+    'Tăng số bước tối đa của agent lên 50 để model có cơ hội thử và sửa',
+    'Viết mô tả mỗi tool nêu rõ khi nào dùng và khi nào không dùng, kèm ví dụ phân biệt với các tool gần giống nhất',
+    'Đặt tên tool thật ngắn, một chữ cái, để model khó nhầm lẫn',
+    'Chỉ đưa vào mỗi bước một tập tool nhỏ phù hợp với ngữ cảnh hiện tại thay vì đưa cả 40 tool cùng lúc',
+    'Ép model suy nghĩ lâu hơn bằng cách tăng temperature lên 1.2 trước khi chọn tool'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** model chọn tool dựa trên hai thứ nó nhìn thấy: danh sách tool được đưa vào ở bước hiện tại và phần mô tả kèm theo. Thu hẹp danh sách theo ngữ cảnh và viết mô tả phân biệt rõ "dùng khi nào, không dùng khi nào" là hai đòn bẩy trực tiếp lên đúng điểm ra quyết định đó.
+
+### Vì sao mô tả tool quyết định
+Phần mô tả và schema tham số của tool là hợp đồng mà model đọc trước khi gọi. Ba tool email cần mô tả đối lập nhau một cách cụ thể, ví dụ: soạn nháp ghi rõ "chỉ tạo bản nháp, không gửi cho người nhận; dùng khi người dùng nói soạn, thảo, chuẩn bị"; gửi email ghi rõ "gửi ngay tới người nhận; chỉ dùng khi người dùng đã xác nhận gửi". Kèm một ví dụ sai và đúng cho cặp tool hay nhầm nhất giúp model học ranh giới.
+
+### Vì sao thu hẹp tập tool theo bước hiệu quả
+Đưa cả 40 tool khiến mỗi bước quyết định phải so sánh với 39 lựa chọn thừa, trong đó có các tool gần giống. Agent thường đi qua các pha rõ ràng (tìm thông tin, soạn thảo, chờ xác nhận, thực thi); chỉ mở các tool của pha hiện tại làm không gian lựa chọn nhỏ lại và loại bỏ hẳn các ca gọi nhầm xuyên pha, ví dụ gọi tool gửi trong lúc mới đang ở pha soạn nháp.
+
+### Vì sao các phương án còn lại sai
+- **Tăng số bước tối đa**: cho phép thử sai lâu hơn, không sửa được lần chọn nhầm đầu tiên; với tool có tác dụng thật như gửi email, "thử lại" còn gây hại thêm.
+- **Tên tool một chữ cái**: xoá mất tín hiệu ngữ nghĩa trong tên, model chỉ còn mô tả mơ hồ để phân biệt; nhầm lẫn tăng lên chứ không giảm.
+- **Tăng temperature lên 1.2**: làm lựa chọn ngẫu nhiên hơn, đúng ngược điều cần khi chọn hành động có tác dụng phụ. Bước chọn tool cần ổn định, thường đặt nhiệt thấp.
+
+> Senior tip: với các tool gây tác dụng thật (gửi, xoá, thanh toán), hãy thêm một cổng xác nhận của người dùng trước khi thực thi bất kể model chọn đúng hay sai. Việc thu hẹp tập tool và viết mô tả tốt giảm tỉ lệ chọn nhầm, còn cổng xác nhận là lớp chặn cuối cho các lần nhầm còn sót lại.`,
+},
+{
+  id: 'qz-ai-099', topic: 'ai', level: 'lead',
+  q: 'Bạn đánh giá chất lượng truy hồi bằng tập vàng, trong đó mỗi câu hỏi gán đúng một đoạn tài liệu "chuẩn". Một phiên bản hệ thống mới trả về một đoạn khác cũng chứa đầy đủ đáp án (người kiểm tra tay đã xác nhận), nhưng điểm precision đo được tụt mạnh nên team kết luận phiên bản mới tệ hơn. Sai sót trong cách đánh giá là gì và sửa thế nào?',
+  options: [
+    'Tập vàng phải chứa nhãn cho toàn bộ kho tri thức thì mới đo được',
+    'Phải bỏ tập vàng và chỉ chấm bằng LLM-as-judge cho mọi câu hỏi',
+    'Tăng efSearch của index lên cao hơn để precision tự quay lại',
+    'Nhãn chưa đầy đủ: chỉ một đoạn được gán nhãn nên các đoạn đúng khác bị tính là sai. Cần gán nhãn nhiều đoạn liên quan cho mỗi câu hỏi với mức độ liên quan rõ ràng, ví dụ gom các ứng viên từ nhiều bộ truy hồi khác nhau rồi cho người gán nhãn kiểm tra trước khi so sánh'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** sai sót nằm ở **nhãn đánh giá không đầy đủ**: tập vàng chỉ công nhận một đoạn duy nhất cho mỗi câu hỏi, trong khi thực tế nhiều đoạn khác nhau cùng chứa đáp án. Mọi đoạn đúng nằm ngoài danh sách nhãn đều bị tính là "sai", làm precision thấp một cách giả tạo và có thể đảo ngược kết luận khi so sánh hai phiên bản. Cách sửa là xây dựng nhãn đầy đủ hơn bằng gom ứng viên và gán nhãn thủ công (pooling).
+
+### Vì sao lỗi này nguy hiểm
+Precision được định nghĩa là tỉ lệ đoạn được trả về mà nằm trong danh sách đã gán nhãn liên quan. Nếu danh sách nhãn thiếu, tử số bị đếm thiếu trong khi mẫu số (tổng số đoạn trả về) vẫn nguyên, nên precision tụt giả. Recall (tỉ lệ các đoạn liên quan đã biết tìm được) cũng bị méo vì mẫu số của nó là tổng số đoạn liên quan đã biết, vốn chỉ là một phần của sự thật. Hai phiên bản càng khác nhau trong cách chọn đoạn đúng, phép đo càng bất công với phiên bản mới.
+
+### Cách sửa chuẩn của lĩnh vực truy hồi thông tin
+1. Cho mỗi câu hỏi trong tập đánh giá, chạy nhiều bộ truy hồi khác nhau (ví dụ tìm vector thuần, tìm từ khóa BM25, hybrid) và gom tất cả đoạn ứng viên xuất hiện ở top của ít nhất một bộ vào một danh sách chung.
+2. Người gán nhãn kiểm tra từng ứng viên và đánh dấu mức liên quan (không liên quan, liên quan một phần, liên quan đầy đủ) thay vì đúng hoặc sai nhị phân một đoạn duy nhất.
+3. Dùng tập nhãn này cho mọi lần so sánh sau đó; khi một phiên bản mới trả về đoạn nằm ngoài danh sách đã gán nhãn, **bổ sung gán nhãn cho đoạn đó trước** rồi mới tính điểm, nếu không sẽ lặp lại đúng lỗi cũ.
+
+### Vì sao các phương án còn lại sai
+- **Nhãn cho toàn bộ kho tri thức**: không cần thiết và không khả thi; chỉ cần nhãn đầy đủ trên tập ứng viên mà các hệ thống thực tế có thể trả về, đúng tinh thần pooling.
+- **Chỉ dùng LLM-as-judge**: có thể dùng như một thành phần, nhưng không sửa được gốc rễ mẫu số bị thiếu; model chấm cũng cần danh sách ứng viên đầy đủ để so sánh công bằng, và vẫn cần kiểm chứng bằng người.
+- **Tăng efSearch**: efSearch (độ rộng tìm kiếm của index HNSW) ảnh hưởng độ chính xác xấp xỉ của index, không liên quan gì tới việc nhãn đánh giá thiếu.
+
+> Senior tip: mỗi khi điểm số tụt bất thường sau một thay đổi mà kiểm tra tay thấy hệ thống không tệ đi, hãy nghi ngờ tập đánh giá trước khi nghi ngờ hệ thống. Trong thực tế, một phần đáng kể các "hồi quy" đo được là do nhãn không đầy đủ bị hệ thống mới phơi bày ra.`,
+},
+{
+  id: 'qz-ai-100', topic: 'ai', level: 'mid',
+  q: 'Dashboard của vector database báo "recall = 0.85" cho các truy vấn trên index HNSW. Một đồng nghiệp mới vào team hiểu rằng "15% câu trả lời của người dùng là sai". Cần đo và hiểu con số recall này cho đúng mục đích kiểm tra chất lượng của chính index. Cách làm đúng là gì?',
+  options: [
+    'Chạy lại nhiều lần và lấy tỉ lệ người dùng bấm nút hài lòng với câu trả lời',
+    'Trên một mẫu truy vấn cố định, so top-10 của HNSW với top-10 của tìm kiếm chính xác trên toàn bộ vector (brute-force): recall là tỉ lệ phần tử hai danh sách trùng nhau, con số này đo độ chính xác xấp xỉ của index chứ không phải tỉ lệ câu trả lời đúng',
+    'Recall trên HNSW luôn bằng 1 vì thuật toán duyệt toàn bộ đồ thị',
+    'Giảm efSearch xuống mức thấp nhất để recall lên 1'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** với index vector xấp xỉ như HNSW, "recall" cần hiểu là **recall so với tìm kiếm chính xác** (ANN recall): trong top-10 mà tìm kiếm chính xác tuyệt đối trên toàn bộ vector sẽ trả về, index xấp xỉ tìm lại được bao nhiêu phần tử. Con số 0.85 nghĩa là mất khoảng 15% ứng viên tốt nhất ở tầng index, hoàn toàn khác với tỉ lệ câu trả lời đúng cho người dùng.
+
+### Cách đo đúng
+1. Chọn một mẫu truy vấn cố định (ví dụ vài trăm câu hỏi đại diện).
+2. Với mỗi truy vấn, tính đáp án chính xác bằng brute-force: so điểm tương đồng của câu hỏi với **mọi** vector trong kho và lấy top-10 thật.
+3. Chạy cùng truy vấn đó trên HNSW, lấy top-10 của index, đếm phần tử trùng với top-10 chính xác rồi chia cho 10. Trung bình trên mẫu là recall của index.
+4. Tăng efSearch (số ứng viên duyệt trong lúc tìm, tham số lúc truy vấn của HNSW) thường làm recall này tăng lên nhưng truy vấn chậm hơn; đó chính là núm cân bằng tốc độ và độ chính xác xấp xỉ.
+
+### Ví dụ đọc con số
+Recall 0.85 nghĩa là trung bình mỗi truy vấn bị sót khoảng 1 đến 2 trong số 10 đoạn gần nhất về mặt vector. Đoạn bị sót có thể là đoạn chứa đáp án, nhưng cũng có thể bị thay bằng đoạn gần tương đương ngay sau đó. Vì vậy recall của index là chỉ báo sức khoẻ của tầng tìm kiếm, cần đọc cùng với đánh giá mức liên quan ở tầng ứng dụng (mục trước), không thay thế cho nó.
+
+### Vì sao các phương án còn lại sai
+- **Tỉ lệ người dùng hài lòng khi bấm nút**: đó là tín hiệu mức ứng dụng (đo trải nghiệm và cả chất lượng sinh câu trả lời), không đo được độ chính xác xấp xỉ của index và bị nhiễu bởi nhiều yếu tố khác.
+- **Recall luôn bằng 1**: HNSW là tìm kiếm xấp xỉ có cơ chế tham lam trên đồ thị; nó có thể bỏ sót điểm gần thật, nhất là khi efSearch thấp. Chính vì có bỏ sót nên mới cần đo.
+- **Giảm efSearch để recall lên 1**: ngược hẳn quan hệ thật; efSearch càng thấp, index duyệt càng ít ứng viên và càng dễ bỏ sót điểm gần nhất.
+
+> Senior tip: khi đổi tham số HNSW hay đổi kích thước kho dữ liệu, hãy đo lại ANN recall trên cùng một mẫu truy vấn cố định trước khi chạm vào cấu hình production. Một index trượt từ 0.97 xuống 0.85 sau đợt nạp dữ liệu lớn sẽ âm thầm làm giảm chất lượng truy hồi dù mọi metric ứng dụng khác chưa kịp báo động.`,
+},
 );
