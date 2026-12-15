@@ -17727,4 +17727,247 @@ Order service -> Inventory service: commit reservation
   ],
   related: ['design-001']
 }
+,
+{
+  id: 'sd-112',
+  title: 'Hệ thống trả góp / BNPL: duyệt hạn mức trong 3 giây, lịch trả nợ, nhắc nợ, phạt trễ hạn, đối soát với đối tác bán hàng',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống Buy Now Pay Later (BNPL — mua trước trả sau): khách mua hàng tại merchant (đối tác bán hàng) được duyệt hạn mức tín dụng trong 3 giây, sinh lịch trả nợ, nhắc nợ trước hạn, tính phạt trễ hạn, và đối soát tiền với merchant. Quy mô: 1 triệu giao dịch/ngày, 100 triệu USD dư nợ. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: duyệt hạn mức real-time, sinh lịch trả nợ (kỳ hạn, số tiền mỗi kỳ), nhắc nợ (push/SMS/email), tính phạt trễ hạn, thanh toán kỳ, đối soát với merchant (tính tiền phải trả merchant sau khi trừ phí). Non-functional: duyệt < 3s, consistency dư nợ, audit trail, không cấp trùng hạn mức. Out-of-scope: chấm điểm tín dụng mô hình ML chi tiết, KYC, thu hồi nợ cưỡng chế.` },
+    { name: 'Estimation', minutes: 5, guide: `1 triệu giao dịch/ngày ~ 12 TPS trung bình, peak 100 TPS. Dư nợ 100 triệu USD, mỗi khoản trung bình 200 USD -> 500.000 khoản vay đang mở. Mỗi khoản 3-6 kỳ -> ~2 triệu kỳ phải nhắc/thu mỗi tháng. Settlement hàng ngày với merchant.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bnpl/apply, POST /bnpl/checkout, GET /loans/{id}/schedule, POST /loans/{id}/pay, GET /settlements. Bảng: customer (id, credit_limit, used_credit), loan (id, customer_id, merchant_id, amount, status, created_at), installment (id, loan_id, due_date, amount, status, paid_at), payment (id, loan_id, amount, method, status), merchant (id, fee_rate, settlement_account), settlement (id, merchant_id, period, total, fee, net, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Merchant checkout -> BNPL API -> Credit service (duyệt hạn mức) -> Loan service (sinh lịch) -> Notification service (nhắc nợ) -> Payment service -> Settlement service. Tách Credit và Loan; nhắc nợ async.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: duyệt hạn mức atomic, sinh lịch trả nợ idempotent, nhắc nợ scheduled với retry, tính phạt trễ hạn với grace period, đối soát ba chiều, failure modes, monitoring.` }
+  ],
+  rubric: [
+    'Duyệt hạn mức trong 3s với credit check',
+    'Atomic trừ hạn mức khi checkout',
+    'Sinh lịch trả nợ đúng kỳ hạn và số tiền',
+    'Nhắc nợ async với retry và idempotency',
+    'Tính phạt trễ hạn với grace period',
+    'Thanh toán kỳ idempotent',
+    'Đối soát ba chiều với merchant',
+    'Audit trail cho mọi thay đổi dư nợ',
+    'Failure modes và compensation',
+    'Giám sát approval rate, default rate, settlement mismatch'
+  ],
+  reference: `**Tóm tắt:** BNPL là bài toán **credit + repayment schedule + settlement**. Duyệt hạn mức real-time (<3s) bằng credit service, trừ hạn mức atomic khi checkout, sinh lịch trả nợ, nhắc nợ async, phạt trễ hạn với grace period, đối soát ba chiều với merchant.
+
+### Yêu cầu
+- Duyệt hạn mức trong 3 giây.
+- Sinh lịch trả nợ (kỳ hạn, số tiền mỗi kỳ).
+- Nhắc nợ trước hạn.
+- Tính phạt trễ hạn.
+- Đối soát với merchant.
+
+### Ước lượng
+- 1 triệu giao dịch/ngày ~ 12 TPS trung bình, peak 100 TPS.
+- Dư nợ 100 triệu USD, mỗi khoản trung bình 200 USD -> 500.000 khoản vay đang mở.
+- Mỗi khoản 3-6 kỳ -> ~2 triệu kỳ phải nhắc/thu mỗi tháng.
+- Settlement hàng ngày với merchant.
+
+### Kiến trúc
+~~~text
+Merchant checkout -> BNPL API -> Credit service -> Loan service -> Notification -> Payment -> Settlement
+~~~
+
+~~~seq
+title: Checkout BNPL
+actors: Customer | Merchant | BNPL API | Credit service | Loan service | Notification
+Customer -> Merchant: chọn BNPL tại checkout
+Merchant -> BNPL API: POST /bnpl/checkout
+BNPL API -> Credit service: kiểm tra hạn mức còn lại
+Credit service --> BNPL API: approved + available_credit
+BNPL API -> Loan service: tạo khoản vay + sinh lịch trả nợ
+Loan service --> BNPL API: loan_id + schedule
+BNPL API -> Credit service: trừ available_credit (atomic)
+BNPL API --> Merchant: approved
+Merchant --> Customer: đơn hàng thành công
+Loan service -> Notification: lên lịch nhắc nợ theo kỳ
+~~~
+
+### Duyệt hạn mức
+- Credit service giữ credit_limit và used_credit per customer.
+- Duyệt: available = credit_limit - used_credit; nếu amount <= available -> approve.
+- Atomic: UPDATE customer SET used_credit = used_credit + amount WHERE used_credit + amount <= credit_limit.
+- Nếu 0 rows affected -> reject (hết hạn mức).
+- Timeout 3s: nếu credit service chậm, trả lỗi "thử lại" chứ không cấp trùng.
+
+### Sinh lịch trả nợ
+- Mỗi khoản chia thành N kỳ (thường 3-6), mỗi kỳ số tiền = amount / N (kỳ cuối hấp thụ phần dư).
+- due_date = created_at + i * period (ví dụ 2 tuần).
+- Idempotent: nếu retry checkout, không sinh thêm khoản vay (idempotency key).
+
+### Nhắc nợ
+- Job scheduler quét installment due trong 3 ngày tới -> gửi notification.
+- Notification service gửi push/SMS/email với retry và DLQ.
+- Idempotency: mỗi installment có reminder_sent flag; retry không gửi trùng.
+
+### Phạt trễ hạn
+- Grace period 3 ngày sau due_date.
+- Sau grace period: tính phạt = penalty_rate * amount hoặc flat fee.
+- Cập nhật installment.status = OVERDUE, cộng penalty vào kỳ tiếp theo.
+- Escalation: sau 30 ngày quá hạn -> chuyển trạng thái DEFAULTED, ngừng cấp hạn mức mới.
+
+### Thanh toán kỳ
+- Customer trả qua payment gateway.
+- Payment service ghi payment record, cập nhật installment.status = PAID.
+- Idempotent: payment_idempotency_key tránh trừ trùng.
+- Nếu thanh toán một phần: giữ status PARTIAL, tính số còn lại.
+
+### Đối soát với merchant
+- Settlement service tổng hợp theo merchant và kỳ (tuần/tháng).
+- Settlement = sum(loan.amount) - sum(fee) cho các khoản đã giải ngân trong kỳ.
+- Fee = merchant_fee_rate * amount.
+- Ba chiều đối soát: BNPL ledger vs merchant order vs payment gateway.
+- Mismatch -> alert, manual reconcile.
+
+### Audit trail
+- Mọi thay đổi credit_limit, used_credit, loan status, installment status ghi vào audit log (append-only).
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Credit service down | Không duyệt được | Fail-closed, retry, alert |
+| Payment gateway timeout | Thanh toán treo | Job quét PENDING, query status |
+| Notification failure | Khách không nhận nhắc | Retry + DLQ, fallback SMS |
+| Settlement mismatch | Sai tiền merchant | Alert, manual reconcile, freeze |
+
+### Giám sát
+- Approval rate, default rate, settlement mismatch count, notification delivery rate, credit utilization.
+
+> Senior tip: sai lầm lớn nhất là cấp hạn mức mới mà không trừ used_credit atomic — race condition giữa hai checkout cùng lúc sẽ overdraft. Luôn dùng conditional UPDATE. Nhắc nợ phải async và idempotent; đừng gửi trong transaction chính.`,
+  followups: [
+    'Nếu khách trả trước hạn, bạn xử lý lãi và penalty thế nào?',
+    'Làm sao phát hiện gian lận (mua rồi không trả)?',
+    'Thiết kế BNPL cho merchant nhỏ với settlement hàng tuần?'
+  ],
+  related: ['sd-094', 'banking-004']
+}
+,
+{
+  id: 'sd-113',
+  title: 'Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn, 50.000 hồ sơ/ngày',
+  kind: 'fintech',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống eKYC (electronic Know Your Customer — xác minh danh tính điện tử) để mở tài khoản online: khách chụp CCCD + selfie, đọc chip NFC trên CCCD, hàng đợi duyệt thủ công cho hồ sơ rủi ro, lưu ảnh an toàn, quy mô 50.000 hồ sơ/ngày. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: upload ảnh CCCD mặt trước/sau + selfie, đọc chip NFC, OCR trích xuất thông tin, so khớp mặt (face match), kiểm tra liveness, hàng đợi duyệt thủ công cho hồ sơ rủi ro, lưu ảnh an toàn (mã hoá, retention), quyết định approve/reject. Non-functional: 50k hồ sơ/ngày, xử lý < 60s cho hồ sơ tự động, bảo vệ dữ liệu cá nhân (PII), audit trail. Out-of-scope: chấm điểm tín dụng, mở tài khoản core banking chi tiết, sàng lọc AML danh sách cấm (chỉ nhắc).` },
+    { name: 'Estimation', minutes: 5, guide: `50.000 hồ sơ/ngày ~ 0,6 TPS trung bình, peak 5 TPS. Mỗi hồ sơ: 3 ảnh ~ 3 MB + chip data ~ 10 KB. Tổng ảnh ~ 150 GB/ngày. OCR + face match: ~ 5-10s/hồ sơ. Hàng đợi duyệt thủ công: 10% hồ sơ rủi ro -> 5.000 hồ sơ/ngày cần reviewer.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /ekyc/sessions, POST /ekyc/sessions/{id}/upload, POST /ekyc/sessions/{id}/nfc, GET /ekyc/sessions/{id}/status, POST /ekyc/review/{id}/decision. Bảng: ekyc_session (id, customer_id, status, risk_score, created_at), document (id, session_id, type, storage_key, hash), nfc_data (session_id, extracted_fields, portrait_hash), face_match (session_id, score, liveness_score), review_task (id, session_id, reviewer_id, status, decision, decided_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client app -> API gateway -> Upload service (presigned URL -> S3) -> Processing pipeline (OCR, face match, liveness) -> Risk scoring -> Auto-approve hoặc Manual review queue -> Decision. Upload trực tiếp lên S3; chip NFC tăng độ tin cậy.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: upload an toàn với presigned URL và encryption, xử lý ảnh, face match + liveness, risk scoring, manual review queue với SLA, lưu trữ và retention, failure modes, monitoring.` }
+  ],
+  rubric: [
+    'Upload ảnh trực tiếp lên object storage (không qua server app)',
+    'Mã hoá ảnh at rest và in transit',
+    'OCR + face match + liveness pipeline async',
+    'Chip NFC làm nguồn dữ liệu tin cậy',
+    'Risk scoring để phân luồng auto/manual',
+    'Hàng đợi duyệt thủ công với SLA và priority',
+    'Retention policy và xoá dữ liệu theo luật',
+    'Audit trail cho mọi quyết định',
+    'Failure modes và retry',
+    'Giám sát throughput, accuracy, review SLA'
+  ],
+  reference: `**Tóm tắt:** eKYC là bài toán **upload an toàn + pipeline xử lý async + phân luồng rủi ro**. Ảnh upload trực tiếp lên object storage mã hoá qua presigned URL, chip NFC làm nguồn dữ liệu tin cậy, OCR + face match + liveness chạy async, risk scoring quyết định auto-approve hay manual review, retention theo luật.
+
+### Yêu cầu
+- Chụp CCCD + selfie.
+- Đọc chip NFC.
+- Hàng đợi duyệt thủ công.
+- Lưu ảnh an toàn.
+- 50.000 hồ sơ/ngày.
+
+### Ước lượng
+- 50.000 hồ sơ/ngày ~ 0,6 TPS trung bình, peak 5 TPS.
+- Mỗi hồ sơ: 3 ảnh ~ 3 MB + chip data ~ 10 KB.
+- Tổng ảnh ~ 150 GB/ngày.
+- OCR + face match: ~ 5-10s/hồ sơ.
+- 10% hồ sơ rủi ro -> 5.000 hồ sơ/ngày cần reviewer.
+
+### Kiến trúc
+~~~text
+Client app -> API gateway -> Upload service (presigned URL) -> S3 (encrypted)
+   |                                                          |
+   +-> eKYC orchestrator -> OCR -> Face match -> Liveness
+                          -> Risk scoring -> Auto-approve / Manual review queue
+                          -> Decision service -> Core banking
+~~~
+
+~~~seq
+title: Luồng eKYC
+actors: Client | API Gateway | S3 | Orchestrator | AI Services | Reviewer
+Client -> API Gateway: POST /ekyc/sessions
+API Gateway --> Client: session_id + presigned URLs
+Client -> S3: PUT ảnh (trực tiếp)
+Client -> API Gateway: POST /ekyc/sessions/{id}/nfc (chip data)
+API Gateway -> Orchestrator: trigger processing
+Orchestrator -> AI Services: OCR trích xuất CCCD
+AI Services --> Orchestrator: fields + confidence
+Orchestrator -> AI Services: face match + liveness
+AI Services --> Orchestrator: score
+Orchestrator -> Orchestrator: risk scoring
+note Orchestrator..Client: Nếu score >= threshold -> auto-approve
+Orchestrator --> Client: approved
+note Orchestrator..Reviewer: Nếu score < threshold -> manual review
+Orchestrator -> Reviewer: enqueue review task
+Reviewer --> Orchestrator: decision
+Orchestrator --> Client: approved/rejected
+~~~
+
+### Upload an toàn
+- Client xin presigned URL từ Upload service (TTL 5 phút, chỉ PUT, content-type image/*, max size).
+- Upload trực tiếp lên S3, không qua server app.
+- S3 bucket: encryption at rest (SSE-KMS), versioning, block public access, lifecycle policy.
+- Sau upload, client gửi metadata (storage_key, hash SHA-256) về API; server verify hash.
+
+### Chip NFC
+- CCCD chip chứa dữ liệu cá nhân ký số bởi cơ quan cấp.
+- Client đọc chip qua NFC, gửi dữ liệu đã ký về server.
+- Server verify chữ ký với public key của cơ quan cấp -> dữ liệu tin cậy.
+- So khớp ảnh chân dung trong chip với ảnh selfie (face match).
+
+### Xử lý pipeline (async)
+- OCR trích xuất thông tin từ ảnh CCCD.
+- Face match: so khớp ảnh chân dung CCCD (hoặc chip) với selfie, trả score.
+- Liveness: kiểm tra selfie là người thật.
+- Risk scoring: kết hợp OCR confidence, face match score, liveness score, blacklist check, device fingerprint.
+- Nếu score >= threshold -> auto-approve; nếu không -> manual review queue.
+
+### Hàng đợi duyệt thủ công
+- Reviewer dashboard hiển thị hồ sơ kèm ảnh, thông tin OCR, score.
+- SLA: 90% hồ sơ review trong 2 giờ, 99% trong 8 giờ.
+- Priority: hồ sơ rủi ro cao xếp trước (priority queue).
+- Reviewer quyết định approve/reject với lý do; audit trail.
+- Nếu reviewer không xử lý trong SLA -> escalate.
+
+### Lưu trữ và retention
+- Ảnh lưu S3 mã hoá, retention theo luật (ví dụ 5 năm cho KYC).
+- Sau retention: xoá ảnh, giữ metadata và quyết định (compliance).
+- Access: chỉ reviewer và auditor được xem ảnh, qua presigned URL TTL ngắn (5 phút).
+- Audit log: mọi lần xem ảnh đều ghi vết.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| OCR service down | Không trích xuất được | Retry, fallback manual review |
+| Face match service down | Không so khớp được | Retry, fallback manual review |
+| S3 upload fail | Ảnh không lưu được | Retry upload, presigned URL mới |
+| Reviewer quá tải | SLA vi phạm | Auto-scale reviewer pool, alert |
+| Chip NFC không đọc được | Thiếu dữ liệu tin cậy | Fallback OCR + tăng risk score |
+
+### Giám sát
+- Throughput (hồ sơ/ngày), auto-approve rate, manual review rate, accuracy (false accept/reject), review SLA compliance, storage cost.
+
+> Senior tip: sai lầm lớn nhất là lưu ảnh CCCD qua server app rồi mới đẩy lên S3. Upload trực tiếp qua presigned URL là bắt buộc. Chip NFC là nguồn sự thật vì dữ liệu được ký số bởi cơ quan cấp; OCR chỉ là phụ trợ. Retention phải thiết kế ngay từ đầu.`,
+  followups: [
+    'Nếu liveness bị bypass bằng deepfake, bạn phát hiện thế nào?',
+    'Làm sao xử lý hồ sơ khi OCR confidence thấp nhưng chip NFC hợp lệ?',
+    'Thiết kế eKYC cho khách hàng không có smartphone (chỉ web)?'
+  ],
+  related: ['sd-107', 'sd-095']
+}
 ];

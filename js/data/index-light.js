@@ -4730,6 +4730,8 @@ window.DATA_INDEX = {
     {"id":"sd-109","title":"Log tập trung cho 200 service — góc dữ liệu cá nhân và bí mật lọt vào pipeline: che tại nguồn, kỷ luật schema chống nổ mapping, quyền đọc log theo vai trò, xử lý khi đã lỡ lưu"},
     {"id":"sd-110","title":"Chấm điểm tín dụng cho khoản vay tiêu dùng: thu thập dữ liệu, chạy luật + model, giải thích kết quả, audit, phản hồi dưới 5 giây"},
     {"id":"sd-111","title":"Livestream bán hàng có giỏ hàng và mã giảm giá trong phiên: 100.000 người xem, đặt hàng đồng thời khi chốt deal, chống oversell"},
+    {"id":"sd-112","title":"Hệ thống trả góp / BNPL: duyệt hạn mức trong 3 giây, lịch trả nợ, nhắc nợ, phạt trễ hạn, đối soát với đối tác bán hàng"},
+    {"id":"sd-113","title":"Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn, 50.000 hồ sơ/ngày"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
