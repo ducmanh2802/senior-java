@@ -6246,6 +6246,728 @@ class OnePass {
   ],
   related: ['modern-008', 'modern-016', 'modern-067'],
   tags: ['Stream', 'groupingBy', 'partitioningBy', 'teeing', 'outer join', 'Iterator', 'performance'],
+},
+{
+  id: 'lesson-modern-024',
+  track: 'modern',
+  order: 24,
+  title: 'Thứ tự pattern, dominance, case null và non-sealed leaf: thiết kế sealed hierarchy mở đúng chỗ (Java 21, bài tập Java 17)',
+  level: 'lead',
+  minutes: 40,
+  goals: [
+    'Giải thích vì sao pattern matching cho switch xét các nhánh theo thứ tự, và một pattern tổng quát đứng trước sẽ khiến các pattern con phía sau thành lỗi biên dịch unreachable case',
+    'Nêu đúng ba quy tắc thứ tự hay gặp: subtype trước supertype, nhánh có guard trước nhánh tổng quát cùng kiểu, và case null phải có mặt tường minh nếu selector có thể null',
+    'Trình bày trường hợp record pattern lồng không khớp khi một component trung gian là null, và vì sao phải có nhánh dự phòng cho None',
+    'Thiết kế một non-sealed leaf cho plugin đối tác trong một sealed hierarchy, và nêu rõ cái giá phải trả: mất exhaustiveness đúng tại nhánh mở đó',
+  ],
+  body: `**Tóm tắt:** Các bài trước trong track này đã dạy dùng {{record}} cộng {{sealed interface}} để mô hình hoá kết quả nghiệp vụ và để compiler bắt switch thiếu nhánh. Bài này đi vào nửa còn lại mà code thật hay vấp: **thứ tự các nhánh pattern**. Switch pattern matching của Java 21 xét các nhánh đúng theo thứ tự viết, nhánh khớp đầu tiên thắng; vì vậy một pattern tổng quát viết trước sẽ **nuốt** mọi pattern hẹp phía sau và compiler báo lỗi unreachable case. Kèm theo là ba bẫy cụ thể: selector bằng {{null}} ném NullPointerException nếu không có {{case null}}, record pattern lồng **không khớp** khi component ở giữa là {{null}}, và nhánh mở {{non-sealed}} cho plugin thì đánh đổi đúng cái bảo đảm exhaustive mà sealed mang lại. Bài tập biên dịch bằng Java 17 nên viết lại cùng kỷ luật thứ tự bằng chuỗi {{instanceof}} có pattern.
+
+### Thuật ngữ, nói một lần cho rõ
+- **Dominance (sự bị che khuất):** một nhánh không bao giờ được chọn vì một nhánh trước đó đã khớp mọi giá trị mà nó có thể khớp. Compiler Java 21 coi đây là lỗi biên dịch, không phải cảnh báo.
+- **Selector:** biểu thức sau từ khoá {{switch}}, là giá trị đang được xét. Nếu selector là {{null}} mà không có nhánh {{case null}}, Java 21 ném {{NullPointerException}} ngay khi vào switch.
+- **Universal pattern:** pattern khớp mọi giá trị không null, ví dụ {{case Payment p ->}} khi biến {{p}} có kiểu là chính kiểu của selector. Nó che khuất mọi nhánh phía sau.
+- **Non-sealed leaf:** một subtype được đánh dấu {{non-sealed}} để các class khác vẫn được phép mở rộng nó tiếp, trong khi các nhánh anh em còn lại của sealed hierarchy vẫn bị khoá chặt.
+- **Permits:** mệnh đề liệt kê các subtype trực tiếp được phép của một sealed type. Nếu mọi subtype nằm **cùng một file** (cùng compilation unit) thì compiler tự suy ra danh sách permits và ta được phép lược bỏ mệnh đề này; subtype nằm ở file khác thì phải liệt kê tường minh. Mọi subtype trực tiếp phải nằm cùng module và cùng package với sealed type.
+
+~~~flow
+title: Thu tu xet cac nhanh pattern
+sel[Selector vao switch] -> n1{Nhanh 1 khop?}
+n1 -> win1[Chon nhanh 1, dung lai]: co
+n1 -> n2{Nhanh 2 khop?}: khong
+n2 -> win2[Chon nhanh 2, dung lai]: co
+n2 -> n3{Nhanh 3 khop?}: khong
+n3 -> end[Het nhanh: loi neu switch expression]
+~~~
+
+### Quy tắc 1: subtype trước, supertype sau
+Pattern matching xét nhánh theo thứ tự viết nên sẵn. Hệ quả trực tiếp: nhánh cho kiểu con phải đứng **trước** nhánh cho kiểu cha.
+
+~~~java
+sealed interface Payment permits Card, Bank, PartnerPayment {}
+// Java 21 — viết đúng thứ tự
+long fee(Payment p) {
+    return switch (p) {
+        case null -> -1L;                       // null luôn phải có nhánh riêng nếu có thể xảy ra
+        case Card(String last4, long amount) -> amount / 100;   // hẹp trước
+        case Bank(long amount) -> 3000L;
+        case PartnerPayment pp -> 5000L;        // nhánh mở: xem mục dưới
+    };
+}
+~~~
+
+Nếu viết {{case Payment p ->}} ở đầu, compiler báo lỗi ở mọi nhánh sau vì không còn giá trị nào tới được chúng. Đây là khác biệt quan trọng so với {{if-else}}: đặt sai thứ tự trong {{if-else}} chỉ là lỗi logic chạy sai âm thầm, còn trong switch pattern, compiler **bắt** ngay. Kỷ luật thực tế: luôn xếp nhánh theo chiều hẹp dần, từ subtype cụ thể nhất tới supertype rộng nhất, và để nhánh tổng quát làm chốt cuối.
+
+### Quy tắc 2: nhánh có guard đứng trước nhánh tổng quát cùng kiểu
+Guard {{when}} thêm điều kiện phụ. Nhánh có guard chỉ khớp một **tập con** của kiểu, nên nó phải đứng trước nhánh không guard của cùng kiểu đó:
+
+~~~java
+// Java 21
+String route(ChargeResult r) {
+    return switch (r) {
+        case Declined(String code, boolean retryable) when retryable -> "RETRY " + code;
+        case Declined(String code, boolean retryable) -> "DECLINED " + code;
+        case Approved(long charged) -> "OK " + charged;
+    };
+}
+~~~
+
+Viết ngược thứ tự: nhánh {{Declined}} tổng quát đứng trước sẽ khớp cả trường hợp retryable, nhánh có guard phía sau không bao giờ được chọn và compiler báo unreachable. Một điểm tinh tế hay bị hỏi phỏng vấn: guard **không đóng góp** vào exhaustiveness. Compiler không suy luận điều kiện boolean có phủ hết giá trị hay không, nên mỗi kiểu vẫn cần một nhánh không guard làm "đáy" như ở trên.
+
+### Quy tắc 3: case null là nhánh tường minh, không tự có
+Với {{instanceof}}, {{null instanceof Card}} luôn là {{false}} nên chuỗi {{instanceof}} bỏ qua null một cách tự nhiên và rơi xuống cuối hàm. Với switch pattern thì khác: selector null **ném NullPointerException** trừ khi có {{case null}}.
+
+~~~java
+// Java 21: không có case null thì selector null ném NPE ngay khi vào switch
+String label(Payment p) {
+    return switch (p) {
+        case Payment pay -> pay.toString();
+    };
+}
+// Viết đúng: thêm case null -> "NULL" làm nhánh đầu tiên
+~~~
+
+Hệ quả production: dữ liệu từ DB hoặc JSON thiếu trường lúc nào cũng có thể tới tay ta dưới dạng {{null}}. {{case null}} là nơi ta quyết định tường minh ý nghĩa của "không có dữ liệu", thay vì để NullPointerException tự quyết thay. Trong bản Java 17 của bài tập, cùng kỷ luật đó viết thành {{if (e == null)}} ở dòng đầu tiên của chuỗi {{instanceof}}.
+
+### Bẫy lồng nhau: record pattern không khớp khi component ở giữa là null
+Record pattern lồng giả định chuỗi component không bị đứt giữa chừng:
+
+~~~java
+record Address(String city, int km) {}
+record Standard(Address to, int days) {}
+
+// Java 21
+String describe(Object d) {
+    return switch (d) {
+        case Standard(Address(String city, int km), int days) -> city;
+        default -> "unknown";
+    };
+}
+~~~
+
+Nếu {{Standard}} có {{to}} bằng {{null}}, pattern lồng **không khớp** (component cần bóc là một record nhưng giá trị là null) và execution rơi xuống nhánh sau. Đây là hành vi đúng theo đặc tả, nhưng nó là một bẫy đọc code: người viết tưởng nhánh đầu đã "chặn" mọi Standard, thực tế Standard có địa chỉ null lại trượt xuống default. Cách viết vững là thêm nhánh dự phòng tường minh phía sau cho trường hợp component null, thay vì dựa vào một {{default}} mơ hồ. Ở Java 17, cùng bẫy này xuất hiện dưới dạng {{s.to().city()}} ném NullPointerException khi {{to}} null, nên chuỗi instanceof phải kiểm tra từng tầng.
+
+### Non-sealed leaf: mở đúng một chỗ cho plugin
+Sealed hierarchy khoá chặt mọi subtype. Nhưng có tình huống nghiệp vụ cần mở: đối tác thứ ba tự thêm phương thức thanh toán của họ vào hệ thống, team lõi không muốn liệt kê trước mọi đối tác tương lai. Công cụ là {{non-sealed}}:
+
+~~~java
+sealed interface Payment permits Card, Bank, PartnerPayment {}
+record Card(String last4, long amount) implements Payment {}
+record Bank(long amount) implements Payment {}
+non-sealed class PartnerPayment implements Payment {   // mở đường cho mọi subclass khác
+    private final long amount;
+    PartnerPayment(long amount) { this.amount = amount; }
+    long amount() { return amount; }
+}
+~~~
+
+Ba hệ quả cần nêu rõ khi quyết định mở:
+
+1. **Mất exhaustiveness đúng tại nhánh mở.** Switch expression trên {{Payment}} vẫn phải có nhánh {{PartnerPayment}} làm chốt, nhưng compiler không còn biết còn bao nhiêu subclass của PartnerPayment tồn tại ngoài kia; mọi subclass mới đều rơi vào nhánh đó. An toàn của sealed chỉ còn nguyên ở các nhánh Card và Bank, đúng như thiết kế "mở một chỗ, khoá phần còn lại".
+2. **Record không làm non-sealed được.** Record là final theo mặc định nên record luôn là lá đóng. Muốn một nhánh mở phải dùng class thường đánh dấu {{non-sealed}}, và tự viết tay constructor, accessor, equals nếu cần.
+3. **Lược bỏ permits có điều kiện.** Nếu Card, Bank và PartnerPayment nằm cùng một file với sealed interface, ta được phép không viết mệnh đề {{permits}}. Khi tách mỗi subtype ra file riêng, mệnh đề permits bắt buộc phải liệt kê đủ, và mọi subtype trực tiếp buộc phải cùng package. Quên một cái tên trong permits khi tách file là lỗi biên dịch ngay, điều này thực ra có lợi: danh sách subtype luôn tường minh trong code.
+
+~~~flow
+title: Sealed khoa chat, non-sealed mo mot nhanh
+pay[Sealed Payment] -> card[(Card: record la)] 
+pay -> bank[(Bank: record la)]
+pay -> partner[PartnerPayment: non-sealed]
+partner -> sub1[Subclass doi tac A]
+partner -> sub2[Subclass doi tac B]
+~~~
+
+So với lựa chọn thay thế hay bị cân nhắc là dùng {{enum}}: enum không mang dữ liệu riêng theo từng hằng một cách tự nhiên (muốn mang dữ liệu phải nhồi field vào mọi hằng) và không cho mở rộng bên ngoài. Sealed hierarchy mạnh hơn ở chỗ mỗi variant là một kiểu riêng, bóc được đúng field của nó trong pattern, nhưng chính vì vậy kỷ luật thứ tự và null ở trên là cái giá phải học.
+
+### Ví dụ đời thực: nhánh tổng quát viết trước nuốt mất nhánh VIP
+Một cổng thanh toán minh hoạ có code tính phí xử lý trên {{Payment}} viết bằng chuỗi {{instanceof}} theo phong cách Java 17. Bản đầu đặt một nhánh kiểm tra kiểu {{Payment}} tổng quát ở đầu để "phòng trường hợp lạ" (trả phí mặc định 5000), rồi mới tới các nhánh thẻ và ngân hàng ở phía sau. Từ lần deploy đó, mọi giao dịch thẻ đều nhận phí mặc định 5000 thay vì phí thẻ theo phần trăm, đối soát cuối ngày lệch ở đúng nhóm giao dịch thẻ và đội trực mất nửa buổi mới thấy vấn đề nằm ở thứ tự nhánh. Điều đáng sợ là ở Java 17 code vẫn biên dịch và vẫn chạy, chỉ sai số tiền, vì compiler không kiểm tra dominance cho chuỗi {{instanceof}}. Khi chuyển sang switch pattern Java 21, đúng lỗi này bị compiler chặn ngay: nhánh tổng quát đứng trước khiến các nhánh hẹp phía sau thành unreachable case, và thêm {{default}} ở cuối cũng không cứu được — dominance là lỗi biên dịch bất kể có {{default}} hay không. Bài học: nhánh tổng quát đặt sai chỗ là lỗi tiền thật, và kỷ luật "hẹp trước, rộng sau, không default mơ hồ" là chốt chặn rẻ nhất.
+
+### Pitfall
+- **Đặt supertype pattern trước subtype pattern:** các nhánh sau thành unreachable case và lỗi biên dịch (thêm {{default}} ở cuối cũng không cứu được); bản Java 17 bằng {{instanceof}} tương ứng thì âm thầm sai logic như ví dụ trên.
+- **Quên case null:** selector null từ dữ liệu DB thiếu trường làm toàn bộ switch ném NullPointerException thay vì rơi vào một nhánh xử lý tường minh.
+- **Tưởng record pattern lồng bắt hết mọi bản ghi của kiểu ngoài:** component trung gian null làm pattern trượt không khớp, cần nhánh dự phòng.
+- **Mở non-sealed quá tay:** mở cả hierarchy ở nhiều chỗ thì sealed chỉ còn là hình thức, compiler không bắt được switch thiếu nhánh ở những chỗ đã mở.
+- **Lược bỏ permits khi subtype đã tách file:** lỗi biên dịch; chỉ lược được khi mọi subtype nằm cùng compilation unit.
+- **Cố làm record thành non-sealed:** không được, record là final; nhánh mở buộc phải là class thường.
+
+> Senior tip: khi review một switch pattern trên sealed type, hãy đọc nó theo đúng thứ tự xét của compiler và tự hỏi ba câu cho từng nhánh: nhánh này có bị nhánh trước nuốt không, null rơi vào đâu, và subtype mới của nhánh mở này sẽ rơi xuống đâu. Ba câu hỏi đó bắt được gần hết lỗi của pattern matching trong production.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: vì sao thứ tự nhánh trong switch pattern quan trọng hơn if-else; unreachable case trong switch pattern khác lỗi logic trong if-else ở điểm nào; selector null thì switch pattern làm gì và Java 17 xử lý khác ra sao qua instanceof; record pattern lồng có khớp khi component trung gian null không; non-sealed dùng khi nào và đánh đổi gì so với sealed hoàn toàn; khi nào được phép lược bỏ mệnh đề permits. Bài tập 1 bắt bạn viết chuỗi instanceof đúng kỷ luật null trước, hẹp trước ở Java 17; bài tập 2 mô phỏng non-sealed leaf với nhánh mở đặt cuối cùng.`,
+  exercises: [
+    {
+      title: 'Chuỗi instanceof đúng kỷ luật: null trước, subtype hẹp trước nhánh tổng quát sau cùng',
+      prompt: 'Cho sealed Hierarchy gồm {{record Click(String page)}}, {{record Purchase(long amountCents)}} và {{record Suspicious(long amountCents, boolean bot)}} đều implements {{Event}}. Viết {{EventRouter.route(Event)}}:\n- {{null}} trả về chuỗi NULL (nhánh null luôn đứng đầu).\n- Purchase trả về BILL cộng amountCents, ví dụ BILL 150000.\n- Suspicious có bot là true trả về QUARANTINE; bot là false trả về REVIEW cộng amountCents.\n- Click trả về FREE cộng page.\n- Trường hợp rơi xuống cuối (variant chưa xử lý) phải ném AssertionError kèm thông báo, không trả chuỗi rỗng.\nViết {{EventRouter.isBillable(Event)}} trả true **chỉ** khi là Purchase; null và hai variant còn lại trả false (lưu ý instanceof với null luôn false nên hàm này tự null-safe).\nDùng chuỗi {{instanceof}} có pattern (Java 17), không dùng switch pattern matching.',
+      starter: `sealed interface Event permits Click, Purchase, Suspicious {}
+record Click(String page) implements Event {}
+record Purchase(long amountCents) implements Event {}
+record Suspicious(long amountCents, boolean bot) implements Event {}
+
+class EventRouter {
+    static String route(Event e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static boolean isBillable(Event e) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("null di vao nhanh NULL", () -> eq("NULL", EventRouter.route(null)));
+        check("purchase tinh tien bill", () -> eq("BILL 150000", EventRouter.route(new Purchase(150000))));
+        check("suspicious bot bi cach ly", () -> eq("QUARANTINE", EventRouter.route(new Suspicious(999, true))));
+        check("suspicious nguoi that duoc review", () -> eq("REVIEW 999", EventRouter.route(new Suspicious(999, false))));
+        check("click mien phi", () -> eq("FREE home", EventRouter.route(new Click("home"))));
+        check("isBillable chi dung cho Purchase va tu null-safe", () -> {
+            eq(true, EventRouter.isBillable(new Purchase(1)));
+            eq(false, EventRouter.isBillable(new Click("x")));
+            eq(false, EventRouter.isBillable(new Suspicious(1, false)));
+            eq(false, EventRouter.isBillable(null));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface Event permits Click, Purchase, Suspicious {}
+record Click(String page) implements Event {}
+record Purchase(long amountCents) implements Event {}
+record Suspicious(long amountCents, boolean bot) implements Event {}
+
+class EventRouter {
+    static String route(Event e) {
+        if (e == null) return "NULL";                       // null đứng đầu, tường minh
+        if (e instanceof Purchase p) return "BILL " + p.amountCents();
+        if (e instanceof Suspicious s) return s.bot() ? "QUARANTINE" : "REVIEW " + s.amountCents();
+        if (e instanceof Click c) return "FREE " + c.page();
+        throw new AssertionError("variant chua xu ly: " + e);  // chốt cuối không nuốt lặng lẽ
+    }
+    static boolean isBillable(Event e) {
+        return e instanceof Purchase;   // instanceof với null luôn false: tự null-safe
+    }
+}`,
+      hints: [
+        'Dòng đầu tiên của route phải là kiểm tra null tường minh, vì instanceof với null luôn false nên null sẽ rơi thẳng xuống cuối hàm.',
+        'Pattern matching cho biến đã khớp kiểu: viết if (e instanceof Purchase p) rồi dùng ngay p.amountCents() mà không cần cast.',
+        'isBillable không cần kiểm tra null riêng: biểu thức e instanceof Purchase đã trả false khi e là null.',
+      ],
+      explain: 'Chuỗi instanceof ở Java 17 mô phỏng đúng kỷ luật thứ tự của switch pattern Java 21: null tường minh ở đầu, từng subtype hẹp được xét theo thứ tự, và chốt cuối ném AssertionError thay vì trả giá trị mặc định lặng lẽ. Điểm khác biệt đáng nhớ: với instanceof, null tự động trượt qua mọi nhánh nên isBillable null-safe miễn phí; còn switch pattern selector null sẽ ném NullPointerException nếu thiếu case null. Lỗi hay gặp: quên nhánh null trong route làm null rơi xuống AssertionError với thông báo sai bản chất; và đặt một nhánh kiểm tra kiểu cha chung quá sớm khiến các nhánh con phía sau không bao giờ tới được.',
+    },
+    {
+      title: 'Mô phỏng non-sealed leaf: nhánh mở đặt cuối làm chốt cho mọi subclass của đối tác',
+      prompt: 'Cho sealed interface {{Payment}} permits {{CardPayment}}, {{BankPayment}} và {{PartnerPayment}}. Hai record đầu là lá đóng; {{PartnerPayment}} là class thường đánh dấu {{non-sealed}} (đối tác được phép tự subclass) với {{amountCents()}}.\nViết {{Fee.of(Payment)}}:\n- {{null}} trả về -1.\n- CardPayment trả phí 1 phần trăm amountCents (chia nguyên cho 100).\n- BankPayment trả phí cố định 3000.\n- PartnerPayment trả phí cố định 5000: đây là nhánh mở đặt **cuối cùng**, mọi subclass tương lai của PartnerPayment đều rơi vào đây.\n- Rơi xuống cuối mà không khớp nhánh nào thì ném AssertionError.\nLưu ý thứ tự: nhánh PartnerPayment là chốt dự phòng cho cây con mở, không được đặt trước hai nhánh record đóng nếu sau này có nhánh tổng quát hơn.',
+      starter: `sealed interface Payment permits CardPayment, BankPayment, PartnerPayment {}
+record CardPayment(long amountCents) implements Payment {}
+record BankPayment(long amountCents) implements Payment {}
+non-sealed class PartnerPayment implements Payment {
+    private final long amountCents;
+    PartnerPayment(long amountCents) { this.amountCents = amountCents; }
+    long amountCents() { return amountCents; }
+}
+
+class Fee {
+    static long of(Payment p) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("null tra ve -1", () -> eq(-1L, Fee.of(null)));
+        check("card tinh 1 phan tram", () -> eq(2500L, Fee.of(new CardPayment(250000))));
+        check("bank phi co dinh", () -> eq(3000L, Fee.of(new BankPayment(123456))));
+        check("partner thuong roi vao nhanh mo", () -> eq(5000L, Fee.of(new PartnerPayment(777))));
+        check("subclass tuong lai cua partner cung roi vao nhanh mo", () -> {
+            class WalletPartner extends PartnerPayment {
+                WalletPartner(long a) { super(a); }
+            }
+            eq(5000L, Fee.of(new WalletPartner(42)));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `sealed interface Payment permits CardPayment, BankPayment, PartnerPayment {}
+record CardPayment(long amountCents) implements Payment {}
+record BankPayment(long amountCents) implements Payment {}
+non-sealed class PartnerPayment implements Payment {
+    private final long amountCents;
+    PartnerPayment(long amountCents) { this.amountCents = amountCents; }
+    long amountCents() { return amountCents; }
+}
+
+class Fee {
+    static long of(Payment p) {
+        if (p == null) return -1L;
+        if (p instanceof CardPayment c) return c.amountCents() / 100;
+        if (p instanceof BankPayment b) return 3000L;
+        if (p instanceof PartnerPayment pp) return 5000L;   // nhánh mở cuối cùng: nuốt mọi subclass đối tác
+        throw new AssertionError("variant chua xu ly: " + p);
+    }
+}`,
+      hints: [
+        'Nhánh PartnerPayment dùng instanceof bình thường: nó khớp cả PartnerPayment lẫn mọi subclass của nó, nên đặt nó cuối cùng làm chốt.',
+        'CardPayment chia nguyên cho 100 bằng phép chia số nguyên của long, không cần làm tròn phần lẻ.',
+        'Subclass của PartnerPayment khai báo trong test vẫn được instanceof PartnerPayment bắt đúng, đó chính là ý nghĩa của nhánh mở.',
+      ],
+      explain: 'Điểm cốt lõi là non-sealed biến một nhánh của sealed hierarchy thành cửa mở có kiểm soát: hai record CardPayment và BankPayment vẫn bị khoá chặt, compiler vẫn liệt kê được chúng, còn mọi subclass tương lai của PartnerPayment đều rơi vào đúng một nhánh instanceof cuối cùng. Cái giá là exhaustiveness mất đúng tại nhánh mở đó: thêm một subclass đối tác mới sẽ không làm code này lỗi biên dịch, và đó là chủ ý của thiết kế plugin, không phải sơ suất. Lỗi hay gặp: đặt nhánh mở (hoặc một nhánh kiểm tra kiểu cha chung) lên đầu chuỗi làm hai nhánh record phía sau không bao giờ được xét; quên nhánh null làm null rơi xuống AssertionError; và cố khai báo PartnerPayment bằng record, điều không biên dịch được vì record là final.',
+    },
+  ],
+  check: [
+    {
+      q: 'Trong switch pattern Java 21, nếu nhánh case Payment p (pattern tổng quát) đứng trước các nhánh case Card, case Bank thì điều gì xảy ra?',
+      options: [
+        'Các nhánh Card và Bank vẫn chạy bình thường khi gặp đúng kiểu',
+        'Compiler báo lỗi unreachable case cho các nhánh phía sau vì không còn giá trị nào tới được chúng',
+        'Card và Bank tự bị loại khỏi sealed hierarchy',
+        'Chỉ chạy chậm hơn vì phải xét thêm một nhánh',
+      ],
+      answer: 1,
+      explain: 'Pattern matching xét nhánh theo thứ tự viết và nhánh khớp đầu tiên thắng. Pattern tổng quát khớp mọi giá trị không null nên nuốt hết các nhánh hẹp phía sau, và compiler Java 21 báo lỗi unreachable case ngay lúc biên dịch. Đây là lợi thế so với if-else, nơi đặt sai thứ tự chỉ gây lỗi logic âm thầm.',
+    },
+    {
+      q: 'Selector của switch pattern bằng null và không có case null thì điều gì xảy ra?',
+      options: [
+        'Rơi xuống nhánh default gần nhất',
+        'Không nhánh nào khớp và hàm trả về giá trị mặc định của kiểu',
+        'Ném NullPointerException ngay khi vào switch',
+        'Tự động khớp nhánh đầu tiên',
+      ],
+      answer: 2,
+      explain: 'Switch pattern ném NullPointerException khi selector là null trừ khi có nhánh case null tường minh. Điều này khác instanceof, nơi null luôn cho kết quả false và tự trượt qua mọi nhánh. Vì dữ liệu null từ DB hay JSON là bình thường, case null nên được viết tường minh như một quyết định nghiệp vụ.',
+    },
+    {
+      q: 'Record pattern lồng case Standard(Address(String city, int km), int days) khi Standard có field to bằng null thì sao?',
+      options: [
+        'Khớp nhánh và biến city nhận null rồi dùng tiếp được',
+        'Pattern không khớp vì component cần bóc là record nhưng giá trị là null, execution rơi xuống nhánh sau',
+        'Ném NullPointerException ngay tại điểm khớp pattern',
+        'Compiler tự thêm nhánh xử lý null khi biên dịch',
+      ],
+      answer: 1,
+      explain: 'Record pattern chỉ khớp khi mọi component khớp pattern tương ứng; component null không khớp một record pattern nên cả nhánh lồng không khớp và execution đi tiếp các nhánh sau. Đây là hành vi đặc tả, nhưng là bẫy đọc code: cần nhánh dự phòng tường minh cho trường hợp component null thay vì dựa vào default mơ hồ.',
+    },
+    {
+      q: 'Mở một non-sealed leaf trong sealed hierarchy như PartnerPayment đánh đổi điều gì?',
+      options: [
+        'Mất toàn bộ kiểm tra exhaustiveness cho mọi nhánh của hierarchy',
+        'Mất exhaustiveness đúng tại nhánh mở: subclass mới của PartnerPayment rơi vào nhánh đó mà không làm code lỗi biên dịch, các nhánh đóng còn lại vẫn an toàn',
+        'Không đánh đổi gì, compiler vẫn bắt được mọi subclass tương lai',
+        'Record con buộc phải chuyển thành class thường nếu hierarchy có non-sealed',
+      ],
+      answer: 1,
+      explain: 'Non-sealed mở đúng một cây con: mọi subclass tương lai của PartnerPayment đều được nhánh PartnerPayment xử lý mà compiler không biết và không bắt lỗi, đổi lại các nhánh record đóng như Card và Bank vẫn được exhaustiveness bảo vệ. Record là final nên một record không thể là non-sealed; nhánh mở buộc phải là class thường.',
+    },
+  ],
+  related: ['core-008', 'modern-001'],
+  tags: ['pattern matching', 'sealed', 'non-sealed', 'dominance', 'case null', 'record pattern', 'Java 21'],
+},
+{
+  id: 'lesson-modern-025',
+  track: 'modern',
+  order: 25,
+  title: 'Top-K theo nhóm bằng custom Collector: combiner phải cắt lại K, characteristics và vì sao heap giới hạn thắng sorted toàn cục',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Viết một custom Collector giữ đúng K phần tử tốt nhất cho mỗi nhóm bằng heap giới hạn, thay vì gom toàn bộ rồi sắp xếp',
+    'Giải thích vì sao combiner của collector đó bắt buộc phải cắt lại về K, và lỗi gì xảy ra ở parallel stream nếu quên bước cắt này',
+    'Nêu đúng ý nghĩa của IDENTITY_FINISH, UNORDERED và CONCURRENT đối với collector tự viết, và trường hợp nào khai báo sai sẽ làm hỏng kết quả',
+    'Kết hợp partitioningBy, groupingBy và teeing trong cùng một báo cáo top-K: tách giao dịch đã chốt, đếm hai phía và tính tổng kèm danh sách top-K trên một lượt vào nhóm',
+  ],
+  body: `**Tóm tắt:** Bài toán "top 3 giao dịch lớn nhất của mỗi khách hàng" là nơi cách làm ngây thơ tốn kém nhất: gom toàn bộ giao dịch vào các danh sách theo nhóm rồi sắp xếp từng danh sách, tức là trả bộ nhớ tuyến tính theo tổng số giao dịch và thời gian tuyến tính nhân logarit theo cùng kích thước đó, chỉ để giữ lại 3 phần tử mỗi nhóm. Custom Collector giữ heap giới hạn K làm container: mỗi phần tử đi qua được xét một lần, heap luôn chỉ chứa tối đa K phần tử tốt nhất, nên bộ nhớ là K nhân số nhóm và thời gian là n nhân log K. Điểm chết của collector này nằm ở **combiner**: khi chạy song song mỗi luồng có một heap riêng, gộp hai heap mà không cắt lại về K thì kết quả cuối chứa bội số của K theo số heap tạm được gộp lại, sai kích thước mà không ngoại lệ nào báo. Bài này viết collector đó từng bước, rồi đặt nó xuống làm downstream của groupingBy, cạnh partitioningBy và teeing.
+
+### Thuật ngữ, nói một lần cho rõ
+- **Top-K:** K phần tử được xếp đầu theo một tiêu chí, ví dụ 3 giao dịch có số tiền lớn nhất. K là số nguyên nhỏ do người dùng chọn, thường từ 1 tới vài chục.
+- **Heap tối thiểu (min-heap):** cấu trúc cây lưu trữ mà phần tử nhỏ nhất luôn nằm ở gốc và truy cập được ngay. Ở đây "nhỏ nhất" tính theo thứ tự ta quan tâm, tức phần tử **tệ nhất trong số những phần tử đang được giữ** nằm ở gốc để loại bỏ nhanh.
+- **Container của Collector:** vật chứa trung gian tích luỹ dần trong lúc stream chạy, do supplier tạo ra, accumulator nhét phần tử vào, combiner gộp nhiều container, finisher biến thành kết quả cuối. Với collector top-K, container là một heap giới hạn K.
+- **Characteristics:** tập cờ gợi ý cho stream tối ưu hoá, gồm IDENTITY_FINISH (finisher chính là bản thân container, không biến đổi gì), UNORDERED (thứ tự kết quả cuối không quan trọng) và CONCURRENT (accumulator được gọi đồng thời trên cùng một container từ nhiều luồng).
+- **Vật chất hoá (materialize):** tạo ra danh sách chứa thật mọi phần tử, trái ngược với xử lý từng phần tử rồi bỏ qua. Gom bằng toList rồi sorted là vật chất hoá toàn bộ dữ liệu.
+
+### Cách làm ngây thơ và vì sao nó thua
+Viết thẳng bằng các collector có sẵn là:
+
+~~~java
+Map<String, List<Tx>> top3 = txs.stream().collect(Collectors.groupingBy(
+    Tx::customer,
+    Collectors.collectingAndThen(Collectors.toList(), list -> list.stream()
+        .sorted(byAmountDesc)
+        .limit(3)
+        .toList())));
+~~~
+
+Đoạn này đúng kết quả nhưng sai chi phí theo ba lớp:
+
+1. {{toList()}} vật chất hoá **toàn bộ** giao dịch vào các danh sách theo nhóm, dù cuối cùng mỗi nhóm chỉ giữ 3 phần tử. Với 2 triệu giao dịch, danh sách trung gian chứa 2 triệu tham chiếu.
+2. {{sorted}} sắp xếp cả danh sách của nhóm: chi phí so sánh khoảng n nhân log n theo kích thước nhóm, trong khi ta chỉ cần 3 phần tử đầu.
+3. Môn đệ tử của sai lầm này là {{limit}} đặt sau {{sorted}} vẫn không giúp gì, vì sorted là rào chắn một lượt phải nhận hết phần tử rồi mới đẩy phần tử đầu tiên xuống. Giới hạn 3 chỉ tiết kiệm ở bước sau, không tiết kiệm bước sắp xếp.
+
+Phép tính so sánh minh hoạ bằng số học, không cần đo máy: một nhóm có 40 giao dịch trung bình (2 triệu giao dịch chia 50 nghìn khách hàng) thì sắp xếp tốn khoảng 40 nhân log2(40) tức khoảng 40 nhân 5,3 là hơn 200 phép so sánh, trong khi heap giới hạn 3 tốn khoảng 40 nhân log2(3) tức khoảng 40 nhân 1,6 là chừng 64 phép thao tác heap. Chênh lệch lớn hơn khi nhóm lớn: nhóm 10 nghìn giao dịch sắp xếp tốn khoảng 10 nghìn nhân 13,3, heap tốn 10 nghìn nhân 1,6. Đây là số học của thuật toán, kết luận phải đo lại bằng JMH trên dữ liệu thật như các bài trước đã nhấn mạnh, nhưng chiều hướng thì không cần đo cũng biết.
+
+### Collector top-K từng bước
+Thiết kế container là {{PriorityQueue}} được truyền comparator **ngược chiều** với thứ tự mong muốn, để gốc của heap là phần tử tệ nhất trong số đang giữ:
+
+~~~java
+// Comparator cmp mô tả thứ tự mong muốn: phần tử "đầu" theo cmp là tốt nhất.
+// Heap dùng cmp.reversed() nên gốc heap là phần tử xấu nhất đang giữ.
+static <T> Collector<T, ?, List<T>> topK(int k, Comparator<? super T> cmp) {
+    if (k <= 0) throw new IllegalArgumentException("k phai duong");
+    return Collector.of(
+        () -> new PriorityQueue<>(cmp.reversed()),                 // supplier: heap rỗng
+        (heap, t) -> {                                              // accumulator
+            heap.offer(t);
+            if (heap.size() > k) heap.poll();                       // loại phần tử tệ nhất ở gốc
+        },
+        (left, right) -> {                                          // combiner: gộp và CẮT LẠI VỀ k
+            left.addAll(right);
+            while (left.size() > k) left.poll();
+            return left;
+        },
+        heap -> {                                                   // finisher: chép ra list đã sắp đúng thứ tự
+            List<T> out = new ArrayList<>(heap);
+            out.sort(cmp);
+            return out;
+        });
+}
+~~~
+
+Đọc từng bộ phận:
+
+- **Accumulator** nhét phần tử mới vào rồi nếu heap vượt quá k thì loại gốc, tức phần tử tệ nhất đang giữ. Invariant của heap sau mỗi lần nhét: chứa đúng các phần tử tốt nhất đã thấy cho tới lúc đó, tối đa k phần tử. Nhét một phần tử tốn log k, và phần lớn phần tử bị loại ngay sau khi nhét nếu không lọt vào top-k hiện tại.
+- **Finisher** chép heap ra một danh sách mới rồi sắp xếp theo đúng thứ tự mong muốn, vì {{PriorityQueue}} không đảm bảo thứ tự lặp; lặp trực tiếp qua heap cho ra thứ tự không xác định theo tiêu chí ta cần. Lỗi kinh điển là trả {{new ArrayList<>(heap)}} mà không sort, kết quả chạy đúng trên dữ liệu nhỏ rồi sai thứ tự âm thầm.
+- **Combiner** là điểm chết. Parallel stream chia dữ liệu cho nhiều luồng, mỗi luồng một heap riêng chứa tối đa k phần tử tốt nhất của phần việc của nó. Gộp hai heap bằng cộng dồn đơn thuần cho ra tới 2k phần tử, và với nhiều phần việc song song thì kết quả cuối có thể chứa bội số của k theo số heap tạm được gộp lại trước khi finisher chạy. Không ngoại lệ nào được ném, chỉ sai kích thước kết quả. Đó là lý do combiner ở trên phải cộng rồi cắt liên tục về k: sau cắt, heap chứa đúng k phần tử tốt nhất của hợp hai tập đã xét.
+
+~~~flow
+title: Top-K heap va combiner cat lai K
+stream[Luong phan tu] -> acc[offer roi poll neu vuot K]
+acc -> heapL[Heap luong A]
+acc -> heapR[Heap luong B]
+heapL -> comb[Gop hai heap]
+heapR -> comb
+comb -> trim[Cat lai ve dung K]
+trim -> fin[Finisher sort ban chep]
+~~~
+
+### Characteristics: khai báo sai là tự phá kết quả
+- **IDENTITY_FINISH:** chỉ khai báo khi finisher không làm gì ngoài trả container nguyên vẹn. Collector top-K ở trên finisher có sắp xếp và chép sang list, nên **không** được khai báo cờ này. Khai báo sai khiến stream bỏ qua finisher và trả thẳng heap — mà heap là {{PriorityQueue}} chứ không phải {{List}} — nên thường nổ {{ClassCastException}} ngay khi gán kết quả, chứ không chỉ sai thứ tự âm thầm.
+- **CONCURRENT:** chỉ khai báo khi accumulator an toàn để nhiều luồng gọi đồng thời trên **cùng một** container. {{PriorityQueue}} không đồng bộ hoá các thao tác ghép, nên khai báo CONCURRENT ở đây là lỗi đua dữ liệu. Không khai báo mới đúng: stream chạy song song dùng container riêng cho từng luồng rồi gộp bằng combiner, đó là đường mặc định an toàn. Muốn CONCURRENT thật phải đổi container thành cấu trúc đồng bộ và chấp nhận chi phí tranh chấp.
+- **UNORDERED:** tuyên bố thứ tự gặp gỡ của phần tử đầu vào không quan trọng, stream được tự do sắp xếp lại thứ tự xử lý để song song hoá rẻ hơn. Collector top-K tuyên bố được vì top-K theo tiêu chí tổng thể không phụ thuộc thứ tự gặp, nhưng thứ tự **tie-break** phải xác định trong comparator, xem mục dưới.
+
+### Khi nào stream chậm hơn vòng for ở bài toán này
+Top-K là trường hợp mà stream một lượt có lợi thế rõ, nhưng có ba vùng mà vòng for hoặc cách khác thắng:
+
+1. **K bằng 1:** chỉ cần phần tử lớn nhất, dùng {{maxBy}} hoặc một biến giữ quán quân trong vòng for; heap giới hạn 1 vẫn là heap, còn thừa máy móc. Đây là trường hợp suy biến nên tối ưu riêng.
+2. **K xấp xỉ kích thước nhóm:** khi k gần bằng số phần tử của nhóm, heap giới hạn không còn cắt được gì mà còn trả chi phí log k cho mỗi phần tử; sắp xếp toàn bộ một lần rồi lấy k phần tử đầu có thể tương đương hoặc thắng. Heap chỉ thắng khi k nhỏ hơn rất nhiều so với nhóm.
+3. **Danh sách nhỏ và gọi lặp lại trong đường nóng:** chi phí dựng pipeline stream cố định mỗi lần gọi nhân với tần suất gọi áp đảo phép tính như mô hình chi phí ở các bài trước. Vòng for cộng thẳng vào mảng long hoặc heap khai báo tay trên mảng nguyên thuỷ không có chi phí dựng pipeline đó.
+
+Chọn heap khi k nhỏ, nhóm lớn, và phép tính gọi một lần trên dữ liệu lớn đã nằm trong bộ nhớ. Chọn sắp xếp khi k lớn gần bằng nhóm. Chọn vòng for khi đường nóng gọi liên tục trên dữ liệu nhỏ.
+
+### Tie-break: thứ tự hoà phải xác định, nhất là khi chạy song song
+Hai giao dịch bằng tiền thì ai đứng trước trong top-K? Nếu comparator chỉ so tiền, parallel stream có thể cho thứ tự khác nhau giữa các lần chạy vì thứ tự gộp heap của combiner không xác định theo thứ tự gặp. Kết quả sai theo nghĩa nghiệp vụ nếu báo cáo in ra thứ tự khác nhau mỗi lần chạy. Cách chữa là đưa tie-break xác định vào comparator, ví dụ tiền giảm dần rồi mã giao dịch tăng dần. Khi đó top-K là một tập hợp được định nghĩa duy nhất, combiner gộp theo mọi thứ tự đều cho cùng kết quả cuối, và test song song có thể khẳng định chắc chắn thay vì so sánh lỏng.
+
+### Đặt top-K vào báo cáo thật: partitioningBy, groupingBy và teeing chung một bài
+Báo cáo thực tế thường cần nhiều thứ cùng lúc: chỉ tính top-K trên giao dịch **đã chốt sổ** (settled: đã đối soát xong, số tiền cuối cùng không còn thay đổi), đếm số giao dịch đã chốt và chưa chốt, và tổng tiền của nhóm đã chốt. Ba collector làm ba việc, phối hợp như sau:
+
+~~~java
+// partitioningBy tách settled, downstream đếm từng phía: cả hai key luôn có mặt
+Map<Boolean, Long> counts = txs.stream().collect(Collectors.partitioningBy(
+    Tx::settled, Collectors.counting()));
+
+// Chỉ nhánh đã chốt mới đi groupingBy với downstream top-K
+// (lấy danh sách thật từ partitioningBy(toList) rồi gom tiếp, như các bài trước)
+Map<String, List<Tx>> topSettled = settledTxs.stream().collect(Collectors.groupingBy(
+    Tx::customer,
+    TopK.topK(2, byAmountDescThenIdAsc)));
+
+// teeing trong downstream: đếm và cộng tiền trên cùng một phần tử của nhóm đã chốt
+Map<String, Stats> stats = settledTxs.stream().collect(Collectors.groupingBy(
+    Tx::customer,
+    Collectors.teeing(Collectors.counting(), Collectors.summingLong(Tx::amount),
+        (cnt, sum) -> new Stats(cnt, sum))));
+~~~
+
+Nhận xét chi phí: yêu cầu nghiệp vụ này vốn cần hai lượt vào dữ liệu đã chốt, một lượt cho top-K và một lượt cho đếm cộng. Muốn ép về một lượt thì dùng {{teeing}} bọc collector top-K và collector cộng tiền làm hai nhánh của teeing trong cùng một downstream, mỗi phần tử vào nhóm chỉ ghé classifier một lần rồi rẽ vào cả hai collector lá. Đánh đổi là mỗi phần tử trả chi phí heap, điểm đã phân tích ở trên; teeing không miễn phí, nó chỉ loại bỏ lượt duyệt thừa.
+
+### Ví dụ đời thực: báo cáo top giao dịch của khách hàng VIP
+Một hệ thống thẻ minh hoạ chạy báo cáo mỗi đêm: với khoảng 2 triệu giao dịch trong ngày và khoảng 50 nghìn khách hàng, báo cáo cần top 3 giao dịch lớn nhất của từng khách hàng trong số giao dịch đã chốt sổ, để đội chăm sóc gọi điện chủ động cho giao dịch bất thường. Bản đầu gom bằng toList rồi sorted và limit trong collectingAndThen: cả 2 triệu giao dịch được vật chất hoá vào heap của tiến trình báo cáo, thời gian chạy bị chi phối bởi sắp xếp từng nhóm và ép bộ nhớ (GC: thu gom rác, là tiến trình dọn các object không còn ai giữ) chạy liên tục. Bản sau dùng collector top-K ở trên với partitioningBy tách giao dịch đã chốt trước, bộ nhớ trung gian còn lại đúng 3 phần tử nhân 50 nghìn khách hàng cộng các heap tạm của luồng, và thời gian tỉ lệ với n nhân log 3 thay vì n nhân log kích thước nhóm. Một lỗi nữa lộ ra khi chuyển sang parallel để chạy nhanh hơn: bản đầu của collector tự viết quên cắt lại heap trong combiner, báo cáo cho ra có nhóm tới 9 giao dịch thay vì 3, đúng bội số của k vì mỗi heap tạm của một phần việc đều góp đủ k phần tử mà không bị cắt, và vì không ngoại lệ nào bị ném nên lỗi chỉ lộ khi đối soát số lượng dòng của báo cáo. Dữ liệu minh hoạ trong mục này là để diễn giải chi phí, con số đo thật phải lấy bằng JMH trên máy của team.
+
+### Pitfall
+- **Combiner không cắt lại về K:** kết quả parallel chứa bội số của K theo số heap tạm được gộp lại, sai âm thầm không ngoại lệ.
+- **Khai báo IDENTITY_FINISH khi finisher có sắp xếp:** stream bỏ qua finisher và trả thẳng heap (thường nổ ClassCastException khi gán sang List, vì heap không phải List).
+- **Trả danh sách chép từ heap mà không sort:** thứ tự lặp của PriorityQueue không phải thứ tự mong muốn.
+- **Khai báo CONCURRENT với PriorityQueue thường:** accumulator bị gọi đồng thời trên cùng một heap không đồng bộ, hỏng dữ liệu âm thầm.
+- **Comparator thiếu tie-break:** thứ tự top-K không xác định giữa các lần chạy parallel, báo cáo chập chờn khó đối soát.
+- **sorted rồi limit tưởng là tối ưu:** limit nằm sau rào chắn sorted nên không tiết kiệm được gì ở bước sắp xếp.
+- **Dùng heap khi K bằng 1 hoặc K gần kích thước nhóm:** thừa máy móc, maxBy hoặc sắp xếp toàn bộ thẳng thắng hơn.
+
+> Senior tip: khi viết custom Collector, hãy viết test cho combiner trước cả test tuần tự: collector đúng ở chạy tuần tự mà sai combiner vẫn là collector sai, và chỉ parallel stream mới lộ ra. Một test gọi parallelStream với dữ liệu đủ lớn để chia nhiều phần và khẳng định kích thước kết quả đúng bằng K sẽ bắt được lỗi combiner trong lần chạy đầu tiên.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: top-K mỗi nhóm làm bằng groupingBy thông thường tốn bộ nhớ ở đâu; custom Collector gồm bốn hàm nào và container là gì trong bài này; vì sao combiner phải cắt lại về K và hậu quả khi quên; IDENTITY_FINISH và CONCURRENT khai báo sai thì hỏng ra sao; heap giới hạn thắng sorted toàn cục ở hằng số nào và thua ở vùng nào; tie-break đóng vai trò gì khi chạy song song; partitioningBy và teeing phối hợp với downstream top-K ra sao trong một báo cáo thật. Bài tập 1 viết collector top-K với combiner cắt lại K và test parallel xác định; bài tập 2 đặt nó làm downstream trong báo cáo chỉ tính giao dịch đã chốt, kèm partitioningBy để đếm hai phía.`,
+  exercises: [
+    {
+      title: 'Custom Collector top-K: heap giới hạn K, combiner cắt lại K, finisher sắp xếp bản chép',
+      prompt: 'Viết {{TopK.topK}} nhận số nguyên k và một Comparator, trả về một Collector giữ đúng k phần tử tốt nhất theo Comparator đó (phần tử đứng đầu theo Comparator là tốt nhất, ví dụ Comparator sắp tiền giảm dần rồi mã giao dịch tăng dần). Yêu cầu:\n- {{k}} không dương thì ném IllegalArgumentException ngay khi tạo collector.\n- Container là {{PriorityQueue}} với comparator ngược chiều của Comparator truyền vào (gốc heap là phần tử tệ nhất đang giữ). Accumulator: offer phần tử, nếu heap vượt quá k thì poll loại gốc.\n- Combiner: cộng dồn heap phải vào heap trái rồi **cắt liên tục về đúng k** bằng vòng lặp poll, không được trả về heap chưa cắt.\n- Finisher: chép heap ra danh sách mới và sắp xếp theo Comparator, không trả thẳng heap và không drain heap gốc vì combiner có thể tái dùng container.\n- Không khai báo IDENTITY_FINISH (finisher có biến đổi) và không khai báo CONCURRENT (PriorityQueue không an toàn khi gọi đồng thời trên cùng container).\n- Stream rỗng cho danh sách rỗng; k lớn hơn số phần tử thì trả mọi phần tử đã sắp theo Comparator.\nDùng Collector.of bốn tham số supplier, accumulator, combiner, finisher.',
+      starter: `record Tx(String customer, long id, long amountCents) {}
+
+class TopK {
+    static <T> java.util.stream.Collector<T, ?, java.util.List<T>> topK(int k, java.util.Comparator<? super T> cmp) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static final Comparator<Tx> BY_AMOUNT_DESC_ID_ASC =
+        Comparator.comparingLong(Tx::amountCents).reversed().thenComparingLong(Tx::id);
+    public static void main(String[] args) {
+        check("k khong duong nem IllegalArgumentException", () -> {
+            try { TopK.topK(0, BY_AMOUNT_DESC_ID_ASC); throw new AssertionError("mong doi IAE"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        check("stream rong cho danh sach rong", () -> {
+            eq(List.of(), List.<Tx>of().stream().collect(TopK.topK(3, BY_AMOUNT_DESC_ID_ASC)));
+        });
+        check("top 3 dung thu tu va tie-break theo id tang dan", () -> {
+            List<Tx> txs = List.of(
+                new Tx("A", 5, 100), new Tx("A", 2, 300), new Tx("A", 9, 300),
+                new Tx("A", 1, 50), new Tx("A", 7, 200));
+            eq(List.of(new Tx("A", 2, 300), new Tx("A", 9, 300), new Tx("A", 7, 200)),
+               txs.stream().collect(TopK.topK(3, BY_AMOUNT_DESC_ID_ASC)));
+        });
+        check("k lon hon so phan tu tra het da sap", () -> {
+            List<Tx> txs = List.of(new Tx("A", 3, 10), new Tx("A", 1, 30));
+            eq(List.of(new Tx("A", 1, 30), new Tx("A", 3, 10)),
+               txs.stream().collect(TopK.topK(5, BY_AMOUNT_DESC_ID_ASC)));
+        });
+        check("parallel van dung K va dung thu tu (combiner phai cat lai)", () -> {
+            List<Tx> txs = new ArrayList<>();
+            for (long i = 1; i <= 2000; i++) txs.add(new Tx("A", i, i));
+            List<Tx> top = txs.parallelStream().collect(TopK.topK(3, BY_AMOUNT_DESC_ID_ASC));
+            eq(3, top.size());
+            eq(List.of(new Tx("A", 2000, 2000), new Tx("A", 1999, 1999), new Tx("A", 1998, 1998)), top);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Tx(String customer, long id, long amountCents) {}
+
+class TopK {
+    static <T> java.util.stream.Collector<T, ?, java.util.List<T>> topK(int k, java.util.Comparator<? super T> cmp) {
+        if (k <= 0) throw new IllegalArgumentException("k phai duong: " + k);
+        return java.util.stream.Collector.of(
+            () -> new java.util.PriorityQueue<T>(cmp.reversed()),
+            (heap, t) -> {
+                heap.offer(t);
+                if (heap.size() > k) heap.poll();        // loại phần tử tệ nhất ở gốc heap
+            },
+            (left, right) -> {
+                left.addAll(right);
+                while (left.size() > k) left.poll();     // cắt lại về đúng k: điểm chết của parallel
+                return left;
+            },
+            heap -> {
+                java.util.List<T> out = new java.util.ArrayList<>(heap);
+                out.sort(cmp);                            // chép ra rồi sắp, không drain heap gốc
+                return out;
+            });
+    }
+}`,
+      hints: [
+        'Heap dùng cmp.reversed() để gốc heap là phần tử tệ nhất trong số đang giữ; poll() luôn loại đúng phần tử đó.',
+        'Combiner phải addAll rồi vòng lặp while size lớn hơn k thì poll, giống hệt accumulator nhưng áp trên hợp của hai heap.',
+        'Finisher chép sang ArrayList mới rồi sort(cmp) vì thứ tự lặp của PriorityQueue không phải thứ tự mong muốn.',
+      ],
+      explain: 'Ba điểm quyết định kết quả: accumulator giữ invariant heap chứa tối đa k phần tử tốt nhất đã thấy; combiner cắt hợp hai heap về đúng k nên parallel stream không phình kết quả theo số luồng; finisher đổ heap ra danh sách mới và sắp xếp theo cmp vì PriorityQueue lặp không theo thứ tự. Test parallel với 2000 phần tử và khẳng định kích thước đúng bằng 3 là chốt bắt lỗi combiner quên cắt, lỗi mà chạy tuần tự không bao giờ lộ.\n\nLỗi hay gặp: khai báo IDENTITY_FINISH khiến stream bỏ qua finisher sắp xếp; quên sort bản chép ở finisher nên thứ tự ra sai trên dữ liệu đủ lớn; và drain heap ngay trong finisher bằng poll liên tục lên container gốc, phá invariant nếu container bị tái dùng.',
+    },
+    {
+      title: 'Báo cáo top giao dịch đã chốt: partitioningBy đếm hai phía, groupingBy với downstream top-K',
+      prompt: 'Cho {{record Tx(String customer, long id, long amountCents, boolean settled)}} và collector {{TopK.topK}} đã viết ở bài trước (được cung cấp sẵn trong starter, không phải viết lại). Viết {{TopReport.report(List<Tx> txs)}} trả về {{record Report(Map<Boolean, Long> counts, Map<String, List<Tx>> top2Settled)}}:\n- {{counts}}: dùng {{partitioningBy}} theo cờ settled với downstream counting, nên cả hai key true và false luôn có mặt; danh sách rỗng cho counts bằng 0 và 0.\n- {{top2Settled}}: chỉ xét giao dịch đã chốt (settled là true), gom theo customer bằng {{groupingBy}} với downstream {{TopK.topK(2, cmp)}} trong đó cmp sắp tiền giảm dần rồi mã giao dịch tăng dần làm tie-break. Khách hàng không có giao dịch đã chốt nào thì không xuất hiện trong map.\n- Giả sử customer không bao giờ null.',
+      starter: `record Tx(String customer, long id, long amountCents, boolean settled) {}
+record Report(Map<Boolean, Long> counts, Map<String, List<Tx>> top2Settled) {}
+
+class TopK {
+    static <T> java.util.stream.Collector<T, ?, java.util.List<T>> topK(int k, java.util.Comparator<? super T> cmp) {
+        if (k <= 0) throw new IllegalArgumentException("k phai duong: " + k);
+        return java.util.stream.Collector.of(
+            () -> new java.util.PriorityQueue<T>(cmp.reversed()),
+            (heap, t) -> {
+                heap.offer(t);
+                if (heap.size() > k) heap.poll();
+            },
+            (left, right) -> {
+                left.addAll(right);
+                while (left.size() > k) left.poll();
+                return left;
+            },
+            heap -> {
+                java.util.List<T> out = new java.util.ArrayList<>(heap);
+                out.sort(cmp);
+                return out;
+            });
+    }
+}
+
+class TopReport {
+    static Report report(List<Tx> txs) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("dem hai phia va chi lay giao dich da chot vao top", () -> {
+            List<Tx> txs = List.of(
+                new Tx("A", 1, 100, true), new Tx("A", 2, 900, false),
+                new Tx("A", 3, 500, true), new Tx("A", 4, 300, true),
+                new Tx("B", 5, 700, false));
+            Report r = TopReport.report(txs);
+            eq(Map.of(true, 3L, false, 2L), r.counts());
+            eq(List.of(new Tx("A", 3, 500, true), new Tx("A", 4, 300, true)), r.top2Settled().get("A"));
+            eq(1, r.top2Settled().size());
+        });
+        check("tie-break theo id khi bang tien", () -> {
+            List<Tx> txs = List.of(
+                new Tx("A", 9, 500, true), new Tx("A", 2, 500, true), new Tx("A", 5, 500, true));
+            Report r = TopReport.report(txs);
+            eq(List.of(new Tx("A", 2, 500, true), new Tx("A", 5, 500, true)), r.top2Settled().get("A"));
+        });
+        check("danh sach rong: counts du hai key bang 0, top rong", () -> {
+            Report r = TopReport.report(List.of());
+            eq(Map.of(true, 0L, false, 0L), r.counts());
+            eq(true, r.top2Settled().isEmpty());
+        });
+        check("khong co giao dich nao da chot", () -> {
+            Report r = TopReport.report(List.of(new Tx("A", 1, 10, false)));
+            eq(Map.of(true, 0L, false, 1L), r.counts());
+            eq(true, r.top2Settled().isEmpty());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `record Tx(String customer, long id, long amountCents, boolean settled) {}
+record Report(Map<Boolean, Long> counts, Map<String, List<Tx>> top2Settled) {}
+
+class TopK {
+    static <T> java.util.stream.Collector<T, ?, java.util.List<T>> topK(int k, java.util.Comparator<? super T> cmp) {
+        if (k <= 0) throw new IllegalArgumentException("k phai duong: " + k);
+        return java.util.stream.Collector.of(
+            () -> new java.util.PriorityQueue<T>(cmp.reversed()),
+            (heap, t) -> {
+                heap.offer(t);
+                if (heap.size() > k) heap.poll();
+            },
+            (left, right) -> {
+                left.addAll(right);
+                while (left.size() > k) left.poll();
+                return left;
+            },
+            heap -> {
+                java.util.List<T> out = new java.util.ArrayList<>(heap);
+                out.sort(cmp);
+                return out;
+            });
+    }
+}
+
+class TopReport {
+    static Report report(List<Tx> txs) {
+        // partitioningBy: cả hai key luôn có mặt, downstream counting đếm từng phía
+        Map<Boolean, Long> counts = txs.stream().collect(Collectors.partitioningBy(
+            Tx::settled, Collectors.counting()));
+        // comparator: tiền giảm dần, tie-break mã giao dịch tăng dần cho kết quả xác định
+        Comparator<Tx> cmp = Comparator.comparingLong(Tx::amountCents).reversed()
+            .thenComparingLong(Tx::id);
+        // chỉ giao dịch đã chốt mới vào top-K theo khách hàng
+        Map<String, List<Tx>> top2 = txs.stream()
+            .filter(Tx::settled)
+            .collect(Collectors.groupingBy(Tx::customer, TopK.topK(2, cmp)));
+        return new Report(counts, top2);
+    }
+}`,
+      hints: [
+        'Counts dùng partitioningBy(Tx::settled, Collectors.counting()) một lượt trên toàn bộ danh sách; kết quả luôn đủ hai key true và false.',
+        'Top-K chỉ chạy trên nhánh đã chốt: filter(Tx::settled) trước groupingBy, downstream là TopK.topK(2, cmp) đã được cung cấp sẵn.',
+        'Comparator tiền giảm dần rồi id tăng dần: Comparator.comparingLong(Tx::amountCents).reversed().thenComparingLong(Tx::id).',
+      ],
+      explain: 'Ba collector phối hợp đúng nhiệm vụ của từng cái: partitioningBy đếm cả hai phía trong một lượt với bảo đảm đủ hai key ngay cả khi một phía rỗng; groupingBy gom theo khách hàng; downstream topK giữ heap tối đa 2 phần tử cho mỗi khách hàng thay vì vật chất hoá toàn bộ giao dịch đã chốt rồi sắp xếp. Lọc settled bằng filter trước groupingBy là đủ ở đây vì chỉ nhánh đã chốt mới cần top-K; nếu sau này cần cả danh sách chưa chốt thì đổi sang partitioningBy với downstream toList như các bài trước và chấp nhận chi phí vật chất hoá.\n\nLỗi hay gặp: quên filter settled làm giao dịch chưa chốt lọt vào top và sai nghiệp vụ lặng lẽ; thiếu tie-break trong comparator làm thứ tự không xác định; và tự viết lại topK trong bài này thay vì dùng collector đã cho, dễ mang lỗi combiner sang.',
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao combiner của collector top-K bắt buộc phải cắt lại về đúng K sau khi gộp hai heap?',
+      options: [
+        'Để tiết kiệm bộ nhớ phụ, không liên quan đến kết quả',
+        'Vì parallel stream dùng một container riêng cho mỗi phần việc; gộp mà không cắt thì kết quả chứa bội số của K theo số heap tạm, sai kích thước âm thầm',
+        'Vì PriorityQueue tự ném ngoại lệ khi vượt quá K',
+        'Để finisher khỏi phải sắp xếp lại',
+      ],
+      answer: 1,
+      explain: 'Mỗi luồng tích luỹ một heap riêng tối đa K phần tử tốt nhất của phần việc của nó. Combiner cộng dồn các heap mà không cắt sẽ cho bội số của K theo số heap tạm của các phần việc, và không ngoại lệ nào được ném nên lỗi chỉ lộ khi kiểm tra kích thước kết quả. Cắt liên tục về K sau khi gộp giữ invariant heap chứa đúng K phần tử tốt nhất của hợp tập đã xét.',
+    },
+    {
+      q: 'Collector top-K có finisher chép heap ra danh sách mới rồi sắp xếp. Khai báo IDENTITY_FINISH cho nó thì điều gì xảy ra?',
+      options: [
+        'Không sao, stream vẫn gọi finisher như thường',
+        'Stream bỏ qua finisher và trả thẳng heap, nổ ClassCastException khi gán kết quả vì heap không phải List',
+        'Compiler báo lỗi vì IDENTITY_FINISH chỉ dùng cho toList',
+        'Finisher được gọi hai lần để chắc chắn',
+      ],
+      answer: 1,
+      explain: 'IDENTITY_FINISH là lời hứa với stream rằng finisher không biến đổi container, đổi lại stream được bỏ qua bước finisher và dùng container trực tiếp làm kết quả. Khai báo sai cho collector có finisher sắp xếp khiến stream trả thẳng container — ở đây là PriorityQueue chứ không phải List — nên thường nổ ClassCastException ngay khi gán kết quả, thay vì chỉ sai thứ tự âm thầm.',
+    },
+    {
+      q: 'Trường hợp nào sắp xếp toàn bộ danh sách của nhóm thắng heap giới hạn K?',
+      options: [
+        'Khi K bằng 3 và nhóm có hàng triệu phần tử',
+        'Khi K xấp xỉ kích thước nhóm, heap không còn cắt được gì mà còn trả chi phí log K cho mỗi phần tử',
+        'Khi dữ liệu nằm trong RAM',
+        'Khi chạy song song trên nhiều luồng',
+      ],
+      answer: 1,
+      explain: 'Heap giới hạn chỉ thắng khi K nhỏ hơn rất nhiều so với kích thước nhóm, vì nó thay chi phí n nhân log n của sắp xếp bằng n nhân log K. Khi K tiến gần kích thước nhóm thì lợi thế biến mất và đôi khi sắp xếp thẳng một lần rẻ hơn. Trường hợp suy biến K bằng 1 cũng nên dùng maxBy thay vì heap.',
+    },
+    {
+      q: 'Collectors.partitioningBy(pred, Collectors.counting()) trên danh sách không có phần tử nào đúng pred cho kết quả gì?',
+      options: [
+        'Map chỉ có key false, key true vắng mặt',
+        'Ném NoSuchElementException khi lấy key true',
+        'Map đủ cả hai key, key true bằng 0',
+        'Trả về null cho toàn bộ map',
+      ],
+      answer: 2,
+      explain: 'partitioningBy luôn trả đủ hai key true và false, khác groupingBy vốn chỉ tạo key cho nhóm có phần tử thật. Nhờ vậy downstream đếm cho kết quả 0 ở phía rỗng và code phía sau không cần getOrDefault hay kiểm tra null.',
+    },
+  ],
+  related: ['modern-001', 'modern-011'],
+  tags: ['Stream', 'custom Collector', 'top-K', 'PriorityQueue', 'combiner', 'groupingBy', 'partitioningBy', 'teeing'],
 }
 );
 ;
