@@ -5577,7 +5577,7 @@ ZSET lưu member-score và tự sort O(log N) mỗi op. In-memory → latency ms
 
 ### 3. Tie-breaker
 
-Redis tie-break theo member string lexicographically. Nếu muốn tie-break theo thời gian đạt điểm, encode score thành composite: score * 1e9 + (MAX_TS - ts) để người đạt sớm xếp trên.
+Redis tie-break theo member string lexicographically. Nếu muốn tie-break theo thời gian đạt điểm, encode score thành composite: score * 1e9 + (MAX_TS - ts) với ts tính bằng giây trong cửa sổ xếp hạng, để người đạt sớm xếp trên.
 
 ### 4. Khôi phục sau crash
 
@@ -5597,7 +5597,7 @@ Redis là cache; DB lưu score history. Khi Redis mất: rebuild ZSET từ DB (b
 ### Cơ chế chi tiết: ZSET internals
 
 ZSET lưu cặp (member, điểm) và tự động sắp xếp theo điểm. Bên trong Redis dùng hai cấu trúc kết hợp:
-- **Skip list (danh sách nhảy):** cấu trúc phân cấp giúp tìm, xóa, chèn trong O(log N) trung bình. Mỗi node có các pointer "nhảy" theo nhiều mức (mức 1 = linked list đơn, múc 2 = nhảy mỗi 2 nút...). Đơn giản hơn cây đỏ-đen nhưng tốn hơn một chút bộ nhớ.
+- **Skip list (danh sách nhảy):** cấu trúc phân cấp giúp tìm, xóa, chèn trong O(log N) trung bình. Mỗi node có các pointer "nhảy" theo nhiều mức (mức 1 = linked list đơn, mức 2 = nhảy mỗi 2 nút...). Đơn giản hơn cây đỏ-đen nhưng tốn hơn một chút bộ nhớ.
 - **Hash table:** tra cứu member -> điểm trong O(1), dùng cho ZSCORE.
 
 Với 10 triệu user, mỗi entry khoảng 72 bytes → ~720 MB, vừa vặn trong một Redis instance 2–4 GB. Đây là lý do ZSET phù hợp leaderboard: đọc top-K và tra thứ hạng nhanh, cập nhật thường xuyên.
@@ -5610,12 +5610,12 @@ Với 10 triệu user, mỗi entry khoảng 72 bytes → ~720 MB, vừa vặn tr
 
 ### Tie-breaker (xếp hạng cùng điểm)
 
-Redis chia như nhau theo chuỗi member theo thứ tự từ điển. Nếu muốn xếp hạng theo thời gian đạt điểm, mã hoá điểm thành composite: {{điểm * 1e9 + (MAX_TS - ts)}}. Điểm nguyên occupies phần cao, timestamp occupies phần thấp. MAX_TS là thời gian tương lai xa (ví dụ năm 2100). Công thức: {{composite = points * 1_000_000_000 + (MAX_TS - achieved_at_ms)}}. Người đạt sớm hơn có {{achieved_at_ms}} nhỏ hơn -> {{MAX_TS - achieved_at_ms}} lớn hơn -> composite lớn hơn -> xếp trên.
+Redis chia như nhau theo chuỗi member theo thứ tự từ điển. Nếu muốn xếp hạng theo thời gian đạt điểm, mã hoá điểm thành composite: {{điểm * 1e9 + (MAX_TS - ts)}}. Phần điểm chiếm phần cao, phần thời gian chiếm phần thấp. MAX_TS là mốc cuối của cửa sổ xếp hạng (ví dụ cuối mùa giải), còn ts tính bằng giây nên (MAX_TS - ts) luôn nhỏ hơn 1e9 và không lấn sang một điểm. Công thức: {{composite = points * 1_000_000_000 + (MAX_TS - achieved_at_sec)}}. Người đạt sớm hơn có {{achieved_at_sec}} nhỏ hơn -> {{MAX_TS - achieved_at_sec}} lớn hơn -> composite lớn hơn -> xếp trên. Cách mã hoá này chỉ đúng khi cửa sổ thời gian ngắn hơn 1e9 giây và số điểm không quá lớn so với độ chính xác của số thực mà Redis dùng làm điểm.
 
 ### Sharding và approximate rank
 
 Khi một leaderboard nhận hàng triệu update/giây, một ZSET key trở thành bottleneck (Redis đơn luồng). Sharding: chia thành N shard ZSET lb:{shard_i}, shard_key = hash(userId) % N.
-- **Top-K global:** query top-K từ mỗi shard, merge K-way bằng min-heap O(K × log N).
+- **Top-K global:** query top-K từ mỗi shard, merge K-way bằng max-heap O(K × log N) (mỗi shard đã sắp xếp giảm dần, mỗi lần lấy điểm lớn nhất còn lại).
 - **Rank user:** ZREVRANK trong shard + ZCOUNT đếm số user có điểm cao hơn trong shard, cộng rank các shard khác.
 - **Approximate rank:** chia khoảng điểm thành bucket (0–1000, 1001–2000...). Mỗi bucket đếm số user. Rank ≈ tổng bucket trên + offset trong bucket. Sai số < kích thước bucket.
 
@@ -5628,11 +5628,11 @@ Khi một leaderboard nhận hàng triệu update/giây, một ZSET key trở th
 
 ### Ví dụ đời thực: game leaderboard bị trùng điểm do client retry
 
-Một game di động có leaderboard theo điểm, hàng chục triệu người chơi. **Triệu chứng:** vào cuối tuần, một số người phàn nàn thứ hạng bị nhảy lên rồi xuống; hai người cùng điểm nhưng thứ hạng thay đổi giữa hai lần tải trang. **Điều tra:** log backend thấy nhiều lệnh {{ZINCRBY}} cho cùng userId đến cùng lúc do client retry khi mạng timeout. Mỗi retry là một {{ZINCRBY}} +10, nên userId bị cộng thêm 10 điểm dù chỉ hoàn thành level một lần. **Nguyên nhân gốc:** {{ZINCRBY}} atomic nhưng **không idempotent**: lặp lại lệnh lặp lại hiệu ứng. Ngoài ra, tie-break bằng chuỗi member (userId theo bảng chữ cái) không phản ánh thời gian đạt điểm, nên thứ hạng bất ổn. **Xử lý:** (1) thêm {{client_request_id}} vào request; server lưu set request_id gần nhất, nếu lặp trả kết quả cũ; hoặc dùng {{ZADD}} với {{GT}}. (2) Mã hoá thời gian vào điểm: {{điểm = points * 1_000_000_000 + (MAX_TS - achieved_at_ms)}}. (3) Rebuild hàng tuần từ DB score_history để đối chiếu Redis. **Kết quả đo được:** trùng điểm giảm từ ~2% xuống 0.03%, thứ hạng ổn định qua các lần reload.
+Một game di động có leaderboard theo điểm, hàng chục triệu người chơi. **Triệu chứng:** vào cuối tuần, một số người phàn nàn thứ hạng bị nhảy lên rồi xuống; hai người cùng điểm nhưng thứ hạng thay đổi giữa hai lần tải trang. **Điều tra:** log backend thấy nhiều lệnh {{ZINCRBY}} cho cùng userId đến cùng lúc do client retry khi mạng timeout. Mỗi retry là một {{ZINCRBY}} +10, nên userId bị cộng thêm 10 điểm dù chỉ hoàn thành level một lần. **Nguyên nhân gốc:** {{ZINCRBY}} atomic nhưng **không idempotent**: lặp lại lệnh lặp lại hiệu ứng. Ngoài ra, tie-break bằng chuỗi member (userId theo bảng chữ cái) không phản ánh thời gian đạt điểm, nên thứ hạng bất ổn. **Xử lý:** (1) thêm {{client_request_id}} vào request; server lưu set request_id gần nhất, nếu lặp trả kết quả cũ; hoặc dùng {{ZADD}} với {{GT}}. (2) Mã hoá thời gian vào điểm: {{điểm = points * 1_000_000_000 + (MAX_TS - achieved_at_sec)}}. (3) Rebuild hàng tuần từ DB score_history để đối chiếu Redis. **Kết quả đo được:** trùng điểm giảm từ ~2% xuống 0.03%, thứ hạng ổn định qua các lần reload.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi hỏi về leaderboard, tôi chọn Redis Sorted Set vì {{ZINCRBY}} atomic, {{ZREVRANGE}} lấy top O(log N), {{ZREVRANK}} tra thứ hạng — hết trong bộ nhớ, latency dưới 5ms. Điểm mấu chốt là **idempotency**: {{ZINCRBY}} cộng thêm điểm mỗi lần client retry, nên tôi luôn ghi nhận request_id để lặp lại không tăng điểm. Với tie-break, tôi mã hoá thời gian đạt điểm vào điểm bằng {{điểm * 1e9 + (MAX_TS - ts)}} để người đạt sớm xếp trên. Cuối cùng, Redis chỉ là view nhanh; tôi giữ CSDL làm source of truth và có script rebuild khôi phục khi Redis mất — cache có thể mất, điểm người dùng không được mất."
+"Khi hỏi về leaderboard, tôi chọn Redis Sorted Set vì {{ZINCRBY}} atomic, {{ZREVRANGE}} lấy top trong O(log N + K), {{ZREVRANK}} tra thứ hạng — hết trong bộ nhớ, latency dưới 5ms. Điểm mấu chốt là **idempotency**: {{ZINCRBY}} cộng thêm điểm mỗi lần client retry, nên tôi luôn ghi nhận request_id để lặp lại không tăng điểm. Với tie-break, tôi mã hoá thời gian đạt điểm vào điểm bằng {{điểm * 1e9 + (MAX_TS - ts)}} với ts tính bằng giây trong cửa sổ mùa giải, để người đạt sớm xếp trên. Cuối cùng, Redis chỉ là view nhanh; tôi giữ CSDL làm source of truth và có script rebuild khôi phục khi Redis mất — cache có thể mất, điểm người dùng không được mất. Tôi cũng bật AOF everysec kèm replica, sẵn sàng shard theo userId khi một leaderboard đơn thành hot key, và rebuild đối chiếu hàng tuần để phát hiện sớm lệch điểm giữa Redis và DB. Nếu client gửi tổng điểm mới thay vì delta, tôi dùng ZADD với GT để chỉ cập nhật khi điểm mới cao hơn."
 
 > Senior tip: Luôn có DB source of truth + rebuild script; Redis chỉ là view. Tie-break encode vào score để deterministic, tránh race.` ,
   follow: ['Tie-breaker?', 'Khôi phục?'],
@@ -5676,7 +5676,7 @@ Per-conversation sequence number; client reorder theo seq.
 
 Với nhóm nhỏ (< 1000 thành viên), server duy trì bản ghi conversationId -> danh sách connectionId của từng thành viên đang online (trong bộ nhớ hoặc Redis). Khi có message mới, server lặp qua danh sách và gọi gửi trực tiếp xuống từng WebSocket. Độ phức tạp O(N) với N = số thành viên online. Phù hợp vì N nhỏ, latency thấp, không qua trung gian.
 
-Với nhóm lớn / kênh công khai (celebrity, livestream chat), fan-out trực tiếp sẽ tốn quá nhiều CPU/memory trên gateway và gây thundering herd (nhiều quá trình cùng kích hoạt cùng lúc) khi broadcast. Chuyển sang mô hình pub/sub (công cấu publish-subscribe - người gửi publish message vào một kênh, nhiều người dùng subscribe kênh đó nhận message): message đẩy vào Redis Stream hoặc Kafka topic chat:{conversationId}. Các gateway instance subscribe topic này, nhận message và đẩy xuống connection của thành viên đang online trên instance đó. Số lượng subscriber = số gateway instance (thường 10–100), không phụ thuộc vào số user. Latency tăng thêm khoảng 1–2 ms do qua message broker, nhưng scale gần như vô hạn.
+Với nhóm lớn / kênh công khai (celebrity, livestream chat), fan-out trực tiếp sẽ tốn quá nhiều CPU/memory trên gateway và gây thundering herd (nhiều quá trình cùng kích hoạt cùng lúc) khi broadcast. Chuyển sang mô hình pub/sub (cơ chế publish-subscribe: người gửi gửi message vào một kênh, nhiều người dùng subscribe kênh đó nhận message): message đẩy vào Redis Stream hoặc Kafka topic chat:{conversationId}. Các gateway instance subscribe topic này, nhận message và đẩy xuống connection của thành viên đang online trên instance đó. Số lượng subscriber = số gateway instance (thường 10–100), không phụ thuộc vào số user. Latency tăng thêm khoảng 1–2 ms do qua message broker, nhưng scale gần như vô hạn.
 
 Ngưỡng chuyển đổi: thường đặt ở 500–1000 thành viên online. Có thể dùng feature flag (cờ điều khiển tính năng) bật/tắt pub/sub cho từng conversationId để xử lý sự cố nóng.
 
@@ -5696,7 +5696,7 @@ Một ứng dụng chat 2 triệu DAU dùng WebSocket + Redis pub/sub cho nhóm 
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi thiết kế chat realtime, tôi bắt đầu bằng nguyên tắc persist trước, broadcast sau - message phải ghi vào CSDL trước khi đẩy cho người nhận, đảm bảo không mất dữ liệu khi gateway crash. Với fan-out, tôi dùng hybrid: nhóm nhỏ (< 1k) đẩy trực tiếp từ gateway, nhóm lớn chuyển sang pub/sub qua Redis Stream/Kafka để tránh quá tải gateway. Presence theo dõi heartbeat 30s, TTL 60s trong Redis, chỉ thông báo cho người đang mở chat chứ không broadcast cho cả danh bạ. Điểm mấu chốt là idempotency: client phải gửi clientMessageId UUID, server deduplicate bằng bộ nhớ Redis set; và reconnect có cursor - client lưu lastMessageId, reconnect chỉ kéo message mới. Tôi từng gặp case thiếu hai thứ này khiến message trùng lặp 2% và reconnect mất tin 5%; sau khi thêm dedup key và cursor-based resume, cả hai đều gần như bằng 0."
+"Khi thiết kế chat realtime, tôi bắt đầu bằng nguyên tắc persist trước, broadcast sau - message phải ghi vào CSDL trước khi đẩy cho người nhận, đảm bảo không mất dữ liệu khi gateway crash. Với fan-out, tôi dùng hybrid: nhóm nhỏ (< 1k) đẩy trực tiếp từ gateway, nhóm lớn chuyển sang pub/sub qua Redis Stream/Kafka để tránh quá tải gateway. Presence theo dõi heartbeat 30s, TTL 60s trong Redis, chỉ thông báo cho người đang mở chat chứ không broadcast cho cả danh bạ. Điểm mấu chốt là idempotency: client phải gửi clientMessageId UUID, server deduplicate bằng bộ nhớ Redis set; và reconnect có cursor - client lưu lastMessageId, reconnect chỉ kéo message mới. Tôi từng gặp case thiếu hai thứ này khiến message trùng lặp 2% và reconnect mất tin 5%; sau khi thêm dedup key và cursor-based resume, cả hai đều gần như bằng 0. Thứ tự trong một cuộc trò chuyện do seq phía server gán quyết định, còn presence chỉ là best-effort để gửi push khi offline chứ không chặn việc gửi tin. Với load balancer, kết nối WebSocket đã thiết lập luôn ở nguyên gateway đã nhận handshake nên không bị chuyển gateway giữa chừng; sticky session chỉ cần khi gateway giữ state cục bộ (như bảng connection trong bộ nhớ) mà không dùng registry dùng chung — thiết kế của tôi lưu presence/connection trong Redis và fan-out qua pub/sub nên connection reconnect có thể vào bất kỳ gateway nào."
 
 > Senior tip: Luôn persist-first + cursor-based resume; presence là best-effort, không block message delivery.` ,
   follow: ['Fan-out?', 'Reconnect?'],
@@ -5752,7 +5752,7 @@ Khi client gọi GET /feed?cursor=... feed service:
 1. Đọc từ feed:{userId} (Redis ZSET) top N bài đã push (thường 50–100).
 2. Lấy danh sách celebrity mà user follow từ cache celebrity_follows:{userId}.
 3. Với mỗi celebrity, đọc recent_posts:{celebrityId} top M bài (M = 10–20).
-4. Merge K danh sách đã sắp xếp (K = 1 push + số celebrity follow) bằng **k-way merge** dùng min-heap O(tổng × log K). Loại bỏ duplicate postId (dùng hash set - cấu trúc lưu giá trị duy nhất).
+4. Merge K danh sách đã sắp xếp (K = 1 push + số celebrity follow) bằng **k-way merge** dùng max-heap O(tổng × log K) (vì mỗi danh sách đã sắp xếp giảm dần, mỗi lần lấy phần tử lớn nhất còn lại). Loại bỏ duplicate postId (dùng hash set - cấu trúc lưu giá trị duy nhất).
 5. Hydrate chi tiết bài (content, author, media) từ cache/CSDL theo batch postId — tránh N+1 query (tránh truy vấn CSDL nhiều lần lặp cho từng bài).
 6. Trả về cursor (score, postId) của bài cuối để trang sau.
 
@@ -5766,11 +5766,11 @@ Khi celebrity xoá/sửa bài:
 
 ### Ví dụ đời thực: feed bị duplicate bài khi merge push và pull
 
-Một nền tảng nội dung có 5 triệu DAU dùng hybrid fan-out: push cho user thường, pull cho celebrity. **Triệu chứng:** người dùng báo thấy cùng một bài twice trong feed (lần ở vị trí 3 và vị trí 15), và khi cuộn xuống bài bị mất. **Điều tra:** kiểm tra log feed service thấy hai nguồn trả về cùng postId: feed ZSET của user (push) trả bài do worker fan-out, và celebrity recent_posts (pull) cũng trả bài đó — merge không loại bỏ trùng. Ngoài ra, khi celebrity xoá bài, feed ZSET của follower vẫn giữ id cũ đến khi TTL (2h). **Nguyên nhân gốc:** merge push và pull là hai đường dữ liệu độc lập, không có cơ chế dedup (loại trùng) theo postId; và xoá bài không lan truyền sang feed cache đã push. **Xử lý:** (1) merge theo postId, loại bỏ id trùng trước khi trả; (2) dùng cursor phân trang ổn định (score, postId) để không skip/duplicate khi data thay đổi; (3) khi celebrity xoá bài, phát sự kiện post-deleted để fan-out worker gỡ id khỏi feed ZSET (dùng ZREM batch); (4) hydrate chi tiết bài qua batch, lọc bỏ bài đã xoá ở lớp cuối. **Kết quả đo được:** duplicate bài giảm từ ~3% xuống 0.1%, và bài xoá biến mất khỏi feed trung bình trong 2 giây thay vì 2h.
+Một nền tảng nội dung có 5 triệu DAU dùng hybrid fan-out: push cho user thường, pull cho celebrity. **Triệu chứng:** người dùng báo thấy cùng một bài hai lần trong feed (lần ở vị trí 3 và vị trí 15), và khi cuộn xuống bài bị mất. **Điều tra:** kiểm tra log feed service thấy hai nguồn trả về cùng postId: feed ZSET của user (push) trả bài do worker fan-out, và celebrity recent_posts (pull) cũng trả bài đó — merge không loại bỏ trùng. Ngoài ra, khi celebrity xoá bài, feed ZSET của follower vẫn giữ id cũ đến khi TTL (2h). **Nguyên nhân gốc:** merge push và pull là hai đường dữ liệu độc lập, không có cơ chế dedup (loại trùng) theo postId; và xoá bài không lan truyền sang feed cache đã push. **Xử lý:** (1) merge theo postId, loại bỏ id trùng trước khi trả; (2) dùng cursor phân trang ổn định (score, postId) để không skip/duplicate khi data thay đổi; (3) khi celebrity xoá bài, phát sự kiện post-deleted để fan-out worker gỡ id khỏi feed ZSET (dùng ZREM batch); (4) hydrate chi tiết bài qua batch, lọc bỏ bài đã xoá ở lớp cuối. **Kết quả đo được:** duplicate bài giảm từ ~3% xuống 0.1%, và bài xoá biến mất khỏi feed trung bình trong 2 giây thay vì 2h.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi hỏi về news feed celebrity, tôi giải thích ngay rằng push cho celebrity có triệu follower là không thể: một bài = 50 triệu ZADD, worker sẽ bị nghẽn. Vì vậy tôi dùng hybrid: push cho follower dưới ngưỡng (ví dụ 10k), pull cho celebrity. Khi đọc, feed service lấy từ Redis ZSET của người dùng kết hợp recent_posts của celebrity, merge theo timestamp, và dùng cursor (score, postId) để phân trang — không dùng OFFSET vì OFFSET lớn sẽ quét O(N) và khi data thay đổi liên tục sẽ gây skip/duplicate. Điểm hay bị bỏ qua là merge: hai nguồn push và pull có thể trả cùng postId, phải dedup theo postId trước khi trả; và khi xoá bài, phải phát sự kiện để worker gỡ id khỏi feed cache đã push, không thể chờ TTL 2h."
+"Khi hỏi về news feed celebrity, tôi giải thích ngay rằng push cho celebrity có triệu follower là không thể: một bài = 50 triệu ZADD, worker sẽ bị nghẽn. Vì vậy tôi dùng hybrid: push cho follower dưới ngưỡng (ví dụ 10k), pull cho celebrity. Khi đọc, feed service lấy từ Redis ZSET của người dùng kết hợp recent_posts của celebrity, merge theo timestamp, và dùng cursor (score, postId) để phân trang — không dùng OFFSET vì OFFSET lớn sẽ quét O(N) và khi data thay đổi liên tục sẽ gây skip/duplicate. Điểm hay bị bỏ qua là merge: hai nguồn push và pull có thể trả cùng postId, phải dedup theo postId trước khi trả; và khi xoá bài, phải phát sự kiện để worker gỡ id khỏi feed cache đã push, không thể chờ TTL 2h. Ngưỡng celebrity tôi không đặt cứng một con số, mà xét cả tốc độ đăng bài và mức tương tác, vì một tài khoản ít follower nhưng đăng rất dày cũng gây áp lực fan-out không kém. Khi đọc feed tôi còn theo dõi fan-out lag và độ trễ đọc để chỉnh ngưỡng kịp thời."
 
 > Senior tip: Hybrid fan-out là trade-off write vs read; chọn threshold follower count (ví dụ 10k) để chuyển sang pull.` ,
   follow: ['Tại sao hybrid?', 'Cursor khác OFFSET?'],
@@ -5823,17 +5823,17 @@ Tiering + lifecycle policy tự động chuyển cold sau 30 ngày không truy c
 ### Cơ chế chi tiết: Chunking strategy
 
 Có hai cách chia chunk:
-- **Fixed-size chunking (chia cố định 4MB):** đơn giản, dễ triển khai. Nhược điểm: thay đổi 1 byte ở đầu file làm dịch chuyển toàn bộ chunk sau đó -> không dedup được phần còn lại. Phù hợp cho file ít thay đổi (backup, lớp ảnh container).
+- **Fixed-size chunking (chia cố định 4MB):** đơn giản, dễ triển khai. Nhược điểm: thay đổi 1 byte ở đầu file làm dịch chuyển toàn bộ chunk sau đó -> không dedup được phần còn lại. Phù hợp cho file ít thay đổi (backup, các lớp ảnh của container).
 - **Content-Defined Chunking - CDC (chia theo nội dung, dùng Rabin fingerprinting - kỹ thuật vân tay nội dung):** ranh giới chunk quyết định bởi nội dung (hash cửa sổ trượt). Thay đổi cục bộ chỉ ảnh hưởng chunk chứa thay đổi -> dedup tốt cho file thường sửa (disk VM, kho code). Chi phí CPU cao hơn, nhưng tỷ lệ dedup tốt hơn 2–3x so với fixed-size.
 
-Production thường dùng CDC cho backup/VM, fixed-size cho object storage đơn giản. Kết hợp: file nhỏ (< 8MB) không chunk, file lớn dùng CDC. CDC tham số: kích thước cửa sổ (48–64 byte), min/max chunk size (2KB–512KB), kích thước trung bình mục tiêu (64KB–1MB). Chunk size quá nhỏ -> manifest lớn; quá lớn -> mức chi tiết dedup thô.
+Production thường dùng CDC cho backup/VM, fixed-size cho object storage đơn giản. Kết hợp: file nhỏ (< 8MB) không chunk, file lớn dùng CDC. CDC tham số: kích thước cửa sổ (48–64 byte), min/max chunk size (2KB–512KB), kích thước trung bình mục tiêu (64KB–256KB). Chunk size quá nhỏ -> manifest lớn; quá lớn -> mức chi tiết dedup thô.
 
 ### Cơ chế chi tiết: Cấu trúc manifest
 
 ~~~json
 {
   "fileId": "sha256:abc123...",
-  "size": 104857600,
+  "size": 8388608,
   "chunks": [
     {"hash": "sha256:chunk1...", "size": 4194304, "offset": 0},
     {"hash": "sha256:chunk2...", "size": 4194304, "offset": 4194304}
@@ -5847,7 +5847,7 @@ Manifest được lưu như một object riêng (cũng có content hash), ref co
 
 ### Cross-tenant privacy và salt
 
-Nếu dùng chung kho lưu trữ chunk cho nhiều tenant (khách hàng), hash chunk có thể rò rỉ thông tin: kẻ tấn công upload file đoán -> nếu chunk tồn tại -> biết tenant khác có file đó. Giải pháp: **salt per tenant** (muối cho mỗi tenant) — chunk hash = SHA-256(salt_tenant + nội dung chunk). Salt lưu trong cấu hình tenant, xoay thay đổi định kỳ. Trade-off: mất dedup cross-tenant (chấp nhận được vì bảo mật > lượng dung lượng saves). Nếu bắt buộc dedup cross-tenant (ví dụ kho chứa container công khai), dùng **convergent encryption** (mã hóa hoán quy - mã hóa chunk với khóa = hash(chunk)), nhưng cần mô hình mối đe dọa kỹ (kẻ tấn công có thể tra cứu từ điển).
+Nếu dùng chung kho lưu trữ chunk cho nhiều tenant (khách hàng), hash chunk có thể rò rỉ thông tin: kẻ tấn công upload file đoán -> nếu chunk tồn tại -> biết tenant khác có file đó. Giải pháp: **salt per tenant** (muối cho mỗi tenant) — chunk hash = SHA-256(salt_tenant + nội dung chunk). Salt lưu trong cấu hình của tenant và giữ nguyên sau khi đã có chunk, vì đổi salt sẽ làm lệch hash của mọi chunk cũ. Trade-off: mất dedup cross-tenant (chấp nhận được vì bảo mật quan trọng hơn dung lượng tiết kiệm được). Nếu bắt buộc dedup cross-tenant (ví dụ kho chứa container công khai), dùng **convergent encryption** (mã hóa hội tụ: mã hóa chunk bằng khóa suy ra từ chính hash của chunk), nhưng cần mô hình mối đe dọa kỹ (kẻ tấn công có thể tra cứu từ điển).
 
 ### Kiểm tra toàn vẹn và sửa chữa
 
@@ -5877,7 +5877,7 @@ Một dịch vụ lưu file doanh nghiệp có hàng triệu người dùng, dù
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi hỏi về lưu file dedup, tôi bắt đầu bằng content-addressable storage: id file = SHA-256(content), upload cùng nội dung -> cùng id -> skip lưu. Với file lớn, chunking 4MB giúp dedup phần — hai file có cùng phần đầu thì chunk đó không cần upload lại, rất hữu ích cho backup/versioning. Mỗi chunk/file có reference count; khi về 0 thì GC (xóa mềm + xóa cứng sau TTL). Điểm hay bị bỏ là orphan chunk: nếu upload xong chunk nhưng commit manifest thất bại, chunk trở thành orphan — tôi dùng TTL cho chunk pending và job GC chạy thường xuyên hơn. Với dedup cross-tenant, cần salt per tenant vì hash leak có thể cho biết tenant A có file nào đó. Cuối cùng, kiểm tra toàn vẹn xác thực hash sau upload/download để phát hiện hư hỏng dữ liệu."
+"Khi hỏi về lưu file dedup, tôi bắt đầu bằng content-addressable storage: id file = SHA-256(content), upload cùng nội dung -> cùng id -> skip lưu. Với file lớn, chunking 4MB giúp dedup phần — hai file có cùng phần đầu thì chunk đó không cần upload lại, rất hữu ích cho backup/versioning. Mỗi chunk/file có reference count; khi về 0 thì GC (xóa mềm + xóa cứng sau TTL). Điểm hay bị bỏ là orphan chunk: nếu upload xong chunk nhưng commit manifest thất bại, chunk trở thành orphan — tôi dùng TTL cho chunk pending và job GC chạy thường xuyên hơn. Với dedup cross-tenant, cần salt per tenant vì hash leak có thể cho biết tenant A có file nào đó. Cuối cùng, kiểm tra toàn vẹn xác thực hash sau upload/download để phát hiện hư hỏng dữ liệu. Tôi cũng phân biệt chunk pending chưa từng được manifest tham chiếu — loại này xoá nhanh sau một giờ — với chunk đã thuộc một manifest, loại này giữ vài ngày trong cửa sổ khôi phục rồi mới xoá hẳn. Job scrub định kỳ đọc lại một phần chunk và đối chiếu hash giúp phát hiện hư hỏng âm thầm."
 
 > Senior tip: CAS + ref count là nền tảng của Dropbox/borg; luôn có GC job và integrity check.` ,
   follow: ['Tại sao chunking?', 'Reference counting?'],
@@ -5896,7 +5896,7 @@ User chọn ghế → INSERT hold với expires_at = now + 10min, status=HOLD. D
 
 ### 2. Expiry worker
 
-Job định kỳ UPDATE seat SET status=AVAILABLE WHERE status=HOLD AND expires_at < now.
+Job định kỳ UPDATE seat SET status=AVAILABLE WHERE status=HOLD AND hold_expires_at < now.
 
 ### 3. Confirm
 
@@ -5931,10 +5931,10 @@ CREATE INDEX idx_seat_event_status ON seat(event_id, status);
 ~~~
 
 Khi user chọn ghế (có thể chọn nhiều), client gửi danh sách seatId kèm hold_token (UUID). Server chạy trong **một transaction**:
-1. SELECT * FROM seat WHERE id IN (...) AND status = 'AVAILABLE' FOR UPDATE — khoá row, serialize concurrent hold.
+1. SELECT * FROM seat WHERE id IN (...) AND status = 'AVAILABLE' ORDER BY id FOR UPDATE — khoá row theo thứ tự id cố định để serialize concurrent hold và tránh deadlock khi giữ nhiều ghế.
 2. Kiểm tra tất cả seat đều AVAILABLE. Nếu có seat đã HOLD/BOOKED -> rollback, trả lỗi SEAT_TAKEN.
 3. UPDATE seat SET status='HOLD', hold_expires_at=now() + interval '10 minutes', hold_token=?, version=version+1 WHERE id IN (...).
-4. Commit. Trả hold_id (UUID gom nhóm) cho client.
+4. Commit. Trả hold_token cho client để dùng lại khi retry cùng request (idempotency).
 
 hold_token quan trọng: nếu client gửi lại cùng request (retry), server thấy hold_token đã tồn tại -> trả hold hiện có thay vì tạo mới (idempotency).
 
@@ -5963,6 +5963,7 @@ CREATE TABLE waitlist (
   status VARCHAR(20) DEFAULT 'WAITING', -- WAITING, OFFERED, EXPIRED, FULFILLED
   offered_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,     -- TTL cho offer (ví dụ 10 phút)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), -- mốc vào hàng chờ, FIFO theo cột này
   UNIQUE (event_id, user_id)
 );
 ~~~
@@ -5973,15 +5974,15 @@ Khi seat bị release (expiry hoặc user hủy), worker lấy waitlist đầu t
 
 - **Pessimistic locking (SELECT FOR UPDATE):** khoá row ngay khi bắt đầu transaction. An toàn tuyệt đối, không có retry. Nhược điểm: throughput thấp (chỉ một transaction khoá row tại một thời điểm), dễ deadlock nếu khoá nhiều row (phải khoá theo thứ tự cố định). Phù hợp với hold phase (contention cao: nhiều user chọn cùng ghế).
 - **Optimistic locking (version column):** không khoá row; UPDATE có điều kiện WHERE id=? AND version=x. Nếu affected rows = 0 -> version thay đổi (conflict) -> rollback và retry (exponential backoff). Throughput cao, nhưng retry có thể lên đến 10–20 lần khi contention cao. Phù hợp với confirm phase (contention thấp: chỉ một user confirm một ghế).
-- **SELECT ... FOR UPDATE SKIP LOCKED:** tính năng Postgres — khoá row và bỏ qua row đã bị khoá bởi transaction khác. Dùng cho expiry worker: SELECT id FROM seat WHERE status='HOLD' AND expires_at < now() ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED — worker không cần đợi row đang được khoá bởi worker khác.
+- **SELECT ... FOR UPDATE SKIP LOCKED:** tính năng Postgres — khoá row và bỏ qua row đã bị khoá bởi transaction khác. Dùng cho expiry worker: SELECT id FROM seat WHERE status='HOLD' AND hold_expires_at < now() ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED — worker không cần đợi row đang được khoá bởi worker khác.
 
 ### Ví dụ đời thực: hold hết hạn và payment callback đến trễ -> oversell nhẹ
 
-Một nền tảng đặt vé máy bay có 20 triệu vé/năm, dùng hold TTL 10 phút + expiry worker + conditional confirm. **Triệu chứng:** hàng tháng có ~50 đơn bị từ chối dù đã thanh toán thành công ("đơn của bạn đã bị hủy vì hết thời gian giữ chỗ"), và 3 trường hợp vé bị bán quá 1 lần (sau khi đối chiếu). **Điều tra:** kiểm tra log expiry worker thấy job chạy mỗi 1 phút; một lần chạy bắt đầu lúc 10:00:00 và kết thúc lúc 10:02:30 (quá 2 phút do CSDL chậm). Trong khoảng đó, payment callback của 12 đơn đến và ghi BOOKED — nhưng expiry worker đã đọc row với status=HOLD và sau đó UPDATE thành AVAILABLE. **Nguyên nhân gốc:** expiry worker không dùng conditional update (chỉ WHERE status=HOLD AND expires_at < now) nên khi chạy sau payment callback, nó ghi Available lên một row vừa được BOOKED. Expiry worker và payment callback race trên cùng row. **Xử lý:** (1) expiry worker dùng conditional update WHERE status='HOLD' AND expires_at < now() — nếu payment callback vừa đổi sang BOOKED, affected rows = 0; (2) payment callback dùng conditional WHERE status='HOLD' AND expires_at > now() — nếu expiry worker vừa đổi sang AVAILABLE, affected rows = 0; (3) thêm column version để optimistic locking; (4) callback và expiry worker cùng khoá theo seat row (SELECT FOR UPDATE) khi cần. **Kết quả đo được:** oversell nhẹ từ 3 xuống 0, đơn bị hủy nhầm giảm từ 50 xuống 2 (2 đơn còn do payment provider chậm hơn 10 phút).
+Một nền tảng đặt vé máy bay có 20 triệu vé/năm, dùng hold TTL 10 phút + expiry worker + conditional confirm. **Triệu chứng:** hàng tháng có ~50 đơn bị từ chối dù đã thanh toán thành công ("đơn của bạn đã bị hủy vì hết thời gian giữ chỗ"), và 3 trường hợp vé bị bán quá 1 lần (sau khi đối chiếu). **Điều tra:** kiểm tra log expiry worker thấy job chạy mỗi 1 phút; một lần chạy bắt đầu lúc 10:00:00 và kết thúc lúc 10:02:30 (quá 2 phút do CSDL chậm). Trong khoảng đó, payment callback của 12 đơn đến và ghi BOOKED — nhưng expiry worker đã đọc row với status=HOLD và sau đó UPDATE thành AVAILABLE. **Nguyên nhân gốc:** expiry worker đọc trước danh sách ghế đang HOLD rồi UPDATE theo id mà không kiểm lại status='HOLD' tại thời điểm ghi, nên khi chạy sau payment callback nó vẫn ghi AVAILABLE lên một row vừa được BOOKED. Expiry worker và payment callback race trên cùng row. **Xử lý:** (1) expiry worker dùng conditional update WHERE status='HOLD' AND hold_expires_at < now() — nếu payment callback vừa đổi sang BOOKED, affected rows = 0; (2) payment callback dùng conditional WHERE status='HOLD' AND hold_expires_at > now() — nếu expiry worker vừa đổi sang AVAILABLE, affected rows = 0; (3) thêm column version để optimistic locking; (4) callback và expiry worker cùng khoá theo seat row (SELECT FOR UPDATE) khi cần. **Kết quả đo được:** oversell nhẹ từ 3 xuống 0, đơn bị hủy nhầm giảm từ 50 xuống 2 (2 đơn còn do payment provider chậm hơn 10 phút).
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Khi hỏi về đặt vé chống overbook, tôi bắt đầu bằng hold phase: user chọn ghế -> INSERT hold với expires_at = now + 10 phút, status=HOLD, và dùng SELECT FOR UPDATE trên seat row để serialize concurrent hold. Expiry worker là job định kỳ UPDATE seat SET status=AVAILABLE WHERE status=HOLD AND expires_at < now — nhưng điều hay bị bỏ là worker đó phải dùng conditional update, nếu không nó có thể ghi Available lên một row vừa được payment callback đổi sang BOOKED. Confirm cũng conditional: UPDATE seat SET status=BOOKED WHERE id=? AND status=HOLD AND expires_at > now; nếu 0 rows thì hold đã hết hạn. Với pessimistic vs optimistic: pessimistic (SELECT FOR UPDATE) serialize và an toàn nhưng throughput thấp, phù hợp với hold phase; optimistic (version column) throughput cao, retry khi conflict, phù hợp với confirm phase khi contention thấp. Luôn có expiry worker chỉ là cleanup, không phải authority."
+"Khi hỏi về đặt vé chống overbook, tôi bắt đầu bằng hold phase: user chọn ghế -> INSERT hold với expires_at = now + 10 phút, status=HOLD, và dùng SELECT FOR UPDATE trên seat row để serialize concurrent hold. Expiry worker là job định kỳ UPDATE seat SET status=AVAILABLE WHERE status=HOLD AND expires_at < now — nhưng điều hay bị bỏ là worker đó phải dùng conditional update, nếu không nó có thể ghi Available lên một row vừa được payment callback đổi sang BOOKED. Confirm cũng conditional: UPDATE seat SET status=BOOKED WHERE id=? AND status=HOLD AND expires_at > now; nếu 0 rows thì hold đã hết hạn. Với pessimistic vs optimistic: pessimistic (SELECT FOR UPDATE) serialize và an toàn nhưng throughput thấp, phù hợp với hold phase; optimistic (version column) throughput cao, retry khi conflict, phù hợp với confirm phase khi contention thấp. Luôn có expiry worker chỉ là cleanup, không phải authority. Khi giữ nhiều ghế, tôi luôn khoá theo thứ tự id cố định để tránh deadlock, và để worker hết hạn dùng SKIP LOCKED để không chờ row đang bị giữ. Hàng chờ khi hết vé xử lý theo FIFO, mỗi người được offer trong một khoảng ngắn trước khi chuyển lượt."
 
 > Senior tip: Luôn conditional update với status check; expiry worker chỉ là cleanup, không phải authority.` ,
   follow: ['Pessimistic vs optimistic?', 'Hold hết hạn?'],
@@ -6865,7 +6866,7 @@ Thêm trách nhiệm động mà không đổi interface. java.io: BufferedInput
 
 ### 3. Adapter
 
-Chuyển interface của class thành interface client mong đợi. Spring MVC: HandlerAdapter chuyển Controller method thành HandlerExecutionChain invocation.
+Chuyển interface của class thành interface client mong đợi. Spring MVC: DispatcherServlet lấy handler từ HandlerMapping (handler này đi kèm interceptor trong HandlerExecutionChain), rồi HandlerAdapter thích ứng handler đó thành cách gọi thống nhất để DispatcherServlet không phụ thuộc vào loại controller cụ thể.
 
 ### 4. So sánh
 
@@ -6885,7 +6886,7 @@ Ví dụ trong java.io: BufferedInputStream bao bọc FileInputStream, thêm b�
 
 **Adapter — cái gì:** lớp trung gian chuyển giao diện của một thành phần thành giao diện mà client mong đợi. **Vì sao cần:** dùng lại thành phần hiện có mà không được sửa code của nó. **Hoạt động:** client gọi method theo giao diện mục tiêu → adapter dịch sang method tương ứng của thành phần bên trong → trả kết quả về dưới dạng client hiểu.
 
-Ví dụ Spring MVC: HandlerAdapter dịch yêu cầu HTTP thành lời gọi method trên Controller (qua HandlerExecutionChain), để DispatcherServlet không cần biết chi tiết từng loại Controller.
+Ví dụ Spring MVC: DispatcherServlet nhận handler từ HandlerMapping, đóng gói cùng các interceptor thành HandlerExecutionChain, rồi giao handler cho HandlerAdapter phù hợp — chẳng hạn RequestMappingHandlerAdapter sẽ gọi method controller được đánh dấu để xử lý request. Nhờ vậy DispatcherServlet không cần biết chi tiết từng loại controller.
 
 ### Bảng so sánh
 
@@ -6909,7 +6910,7 @@ Kết quả: Giảm code kiểm tra quyền trùng lặp, thêm log truy cập c
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Ba mẫu này đều dùng đối tượng bọc nhưng mục đích khác nhau: Proxy kiểm soát quyền truy cập, ví dụ Spring AOP bắt đầu transaction và ghi log trước khi chạy method thực sự của service; Decorator thêm tính năng, ví dụ BufferedInputStream thêm bộ nhớ đệm cho luồng dữ liệu và có thể xếp nhiều lớp một lúc; Adapter chuyển giao diện, ví dụ HandlerAdapter trong Spring MVC dịch yêu cầu HTTP thành lời gọi method trên Controller. Tất cả đều giữ giao diện gốc, ngoại trừ Adapter chuyển đổi giao diện. Lưu ý quan trọng trên production: Spring AOP proxy không can thiệp lời gọi tự thân trong cùng class, nên khuyên transaction có thể lặng lẽ không chạy — hãy trích xuất method cần transaction ra class riêng. Tôi cũng khuyên ghi chú từng layer đọc trong luồng xử lý để team mới nắm rõ chỗ nào kiểm soát, chỗ nào thêm tính năng, chỗ nào chuyển giao diện."
+"Ba mẫu này đều dùng đối tượng bọc nhưng mục đích khác nhau: Proxy kiểm soát quyền truy cập, ví dụ Spring AOP bắt đầu transaction và ghi log trước khi chạy method thực sự của service; Decorator thêm tính năng, ví dụ BufferedInputStream thêm bộ nhớ đệm cho luồng dữ liệu và có thể xếp nhiều lớp một lúc; Adapter chuyển giao diện, ví dụ HandlerAdapter trong Spring MVC gọi handler (chẳng hạn method của @Controller) theo một cách thống nhất. Proxy và Decorator giữ nguyên giao diện của đối tượng được bọc, còn Adapter đổi sang giao diện mà client cần. Lưu ý quan trọng trên production: Spring AOP proxy không can thiệp lời gọi tự thân trong cùng class, nên khuyên transaction có thể lặng lẽ không chạy — hãy trích xuất method cần transaction ra class riêng. Tôi cũng khuyên ghi chú từng layer đọc trong luồng xử lý để team mới nắm rõ chỗ nào kiểm soát, chỗ nào thêm tính năng, chỗ nào chuyển giao diện."
 
 > Senior tip: Proxy = kiểm soát, Decorator = thêm, Adapter = chuyển. Nhớ bẫy gọi tự thân của Spring AOP.` ,
     follow: ['Spring AOP gọi tự thân vì sao không chạy?', 'Decorator trong java.io có nhược điểm gì?', 'Adapter khác Facade thế nào?'],
@@ -7005,7 +7006,7 @@ Interface "béo" ép implement method không dùng. Tách {{Chargeable}}, {{Refu
 Triệu chứng: thêm phương thức thanh toán mới mất 2 ngày và hay gây regression (lỗi quay lại) vì phải sửa 5 chỗ if-else trong service 1.200 dòng. Điều tra: service có 9 lý do thay đổi, unit test gọi mạng thật chạy 40 giây và hay flaky (lúc pass lúc fail). Xử lý: tách 4 trách nhiệm (S), gateway thành interface + inject {{List<PaymentGateway>}} (O,D), tách interface nhỏ (I), viết test với fake gateway chạy 0.8 giây. Kết quả: thêm cổng mới còn ~3 giờ (1 class + 1 test), bug thanh toán giảm từ 5 lỗi/2 sprint xuống 1 lỗi/2 sprint (sprint = chu kỳ 2 tuần).
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi refactor theo SOLID em đi từ vấn đề thật. Với service thanh toán 1.000 dòng trộn validate, gọi cổng, lưu DB, gửi mail, em tách theo Single Responsibility. Em thay if-else bằng interface PaymentGateway và inject danh sách implementation nên thêm cổng mới chỉ cần class mới - Open/Closed và Dependency Inversion. Em kiểm tra Liskov để mọi gateway thay thế được nhau, và tách interface nhỏ theo Interface Segregation. Mỗi bước em giữ test xanh để không đổi hành vi. Nhờ vậy code dễ test bằng fake và thêm luồng mới nhanh hơn."
+"Khi refactor theo SOLID em đi từ vấn đề thật. Với service thanh toán 1.000 dòng trộn validate, gọi cổng, lưu DB, gửi mail, em tách theo Single Responsibility. Em thay if-else bằng interface PaymentGateway và inject danh sách implementation nên thêm cổng mới chỉ cần class mới - Open/Closed và Dependency Inversion. Em kiểm tra Liskov để mọi gateway thay thế được nhau, và tách interface nhỏ theo Interface Segregation. Mỗi bước em giữ test xanh để không đổi hành vi. Trước khi tách, em viết characterization test ghi lại hành vi hiện tại bằng các trường hợp biên như số tiền null, bằng không và cổng lạ, để refactor không âm thầm đổi kết quả. Khi thêm cổng chỉ hỗ trợ thanh toán mà không có hoàn tiền, em tách luôn interface Refundable riêng thay vì bắt class đó ném UnsupportedOperationException, vì đó chính là chỗ dễ vi phạm Liskov và Interface Segregation. Nhờ vậy code dễ test bằng fake và thêm luồng mới nhanh hơn."
 
 > Senior tip: SOLID là công cụ, không phải mục tiêu. Refactor khi thấy "mùi" lặp lại (thêm case phải sửa nhiều chỗ, class phình, test khó) và luôn có test bảo vệ trước khi tách.`,
   follow: [
@@ -7075,7 +7076,7 @@ public class FeeService {
 | Muốn thêm biến thể không sửa class chọn (Open/Closed) | Over-engineering cho bài toán đơn giản |
 
 ### Pitfall trên production
-- **Key trùng:** hai bean trả cùng {{channel()}} → {{Collectors.toMap}} ném exception lúc khởi động. Fail-fast bằng merge function hoặc validate.
+- **Key trùng:** hai bean trả cùng {{channel()}} thì {{Collectors.toUnmodifiableMap}} ném exception lúc khởi động. Fail-fast đúng nghĩa là validate và báo lỗi trùng rõ ràng; merge function chỉ được dùng để báo lỗi, không âm thầm ghi đè một strategy khác.
 - **Thiếu strategy:** {{get}} trả null → báo lỗi rõ thay vì NullPointerException.
 - **State chia sẻ:** strategy là singleton bean mặc định; field mutable gây race condition (lỗi tranh chấp luồng). Giữ stateless.
 - **Tiêu chí phức tạp:** chọn theo tổ hợp (kênh + quốc gia) có thể nổ class; cân nhắc rule engine.
@@ -7084,9 +7085,9 @@ public class FeeService {
 Triệu chứng: tính phí giao dịch có 7 nhánh if-else, mỗi lần đổi biểu phí phải sửa code và deploy, 2 lần tính sai phí do quên nhánh. Điều tra: logic 180 dòng trộn trong một method, không unit test riêng từng kênh. Xử lý: tách mỗi kênh thành {{FeeStrategy}}, inject {{List}}, viết 1 test/strategy. Kết quả: thêm kênh mới 30 phút, đổi biểu phí một kênh không ảnh hưởng kênh khác, coverage (độ phủ test) module phí tăng từ 20% lên 85%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em dùng Strategy để thay chuỗi if-else bằng các class cùng interface. Ví dụ tính phí theo kênh: mỗi kênh là bean implement FeeStrategy với channel() và calculate(). FeeService inject List<FeeStrategy> rồi dựng Map tra cứu theo key runtime. Thêm kênh mới chỉ tạo class mới, tuân Open/Closed và dễ test từng strategy. Em lưu ý strategy phải stateless vì là singleton, xử lý key trùng lúc khởi động và báo lỗi rõ khi không tìm thấy. Nếu chỉ 1-2 nhánh ổn định em giữ if-else để tránh lạm dụng."
+"Em dùng Strategy để thay chuỗi if-else bằng các class cùng interface. Ví dụ tính phí theo kênh: mỗi kênh là bean implement FeeStrategy với channel() và calculate(). FeeService inject List<FeeStrategy> rồi dựng Map tra cứu theo key runtime. Thêm kênh mới chỉ tạo class mới, tuân Open/Closed và dễ test từng strategy. Em lưu ý strategy phải stateless vì là singleton, xử lý key trùng lúc khởi động và báo lỗi rõ khi không tìm thấy. Nếu chỉ 1-2 nhánh ổn định em giữ if-else để tránh lạm dụng. Nếu tiêu chí chọn là tổ hợp như kênh cộng quốc gia, em sẽ đổi key đơn thành method supports nhận một context object, để mỗi strategy tự khai báo mình áp dụng cho trường hợp nào thay vì tạo class cho mọi tổ hợp. Em cũng chủ động validate lúc khởi động để lỗi key trùng nổ ngay khi deploy, thay vì chờ đến lúc có request chạy thật."
 
-> Senior tip: Trong Spring, ưu tiên inject {{Map<String, T>}}/{{List<T>}} thay vì tự viết factory switch-case. Nhưng đừng biến mọi if thành Strategy - chỉ dùng khi biến thể là thuật toán thay thế được nhau.`,
+> Senior tip: Trong Spring, ưu tiên inject {{List<T>}} thay vì tự viết factory switch-case; nếu inject {{Map<String, T>}} thì key là tên bean, phải đặt tên bean trùng key tra cứu. Nhưng đừng biến mọi if thành Strategy - chỉ dùng khi biến thể là thuật toán thay thế được nhau.`,
   follow: [
     "Khi nào Strategy không đủ và bạn cần rule engine hoặc cấu hình trong DB?",
     "Làm sao chọn strategy theo nhiều tiêu chí (kênh + quốc gia) mà không tạo nổ tổ hợp class?",
@@ -7122,7 +7123,7 @@ public class Money {
 ~~~java
 public class Money {
     private final BigDecimal amount; private final String currency;
-    private Money(BigDecimal amount, String currency){ this.amount = amount; this.currency = currency; }
+    private Money(BigDecimal amount, String currency){ this.amount = Objects.requireNonNull(amount); this.currency = Objects.requireNonNull(currency); }
     public static Money vnd(long amount){ return new Money(BigDecimal.valueOf(amount), "VND"); } // tên rõ nghĩa
     public static Money of(BigDecimal amount, String currency){ return new Money(amount, currency); }
 }
@@ -7171,7 +7172,7 @@ public final class TransferCommand {
 Triệu chứng: module tạo lệnh chuyển tiền có constructor 7 tham số {{String}}, reviewer phát hiện bug nhầm {{fromAcc}} với {{toAcc}} 2 lần trong 3 tháng (compiler không bắt). Điều tra: call site {{new Cmd(a,b,c,d,e,f,g)}} không tự mô tả. Xử lý: chuyển sang builder immutable, validate bắt buộc trong {{build()}}, thêm {{idempotencyKey}} tuỳ chọn. Kết quả: bug nhầm tham số biến mất, code review nhanh hơn; thêm field mới chỉ thêm method builder, không phá vỡ mọi chỗ gọi như constructor dài.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em chọn cách tạo object theo độ phức tạp. Constructor đủ cho object nhỏ. Static factory method dùng khi cần tên có ý nghĩa như Money.vnd() hoặc ẩn implementation. Builder dùng khi nhiều tham số, nhất là tuỳ chọn, để call site dễ đọc và giữ object immutable, validate trong build(). Factory pattern dùng khi cần quyết định tạo loại nào theo runtime. Em tránh lạm dụng Lombok @Builder trên entity JPA vì dễ bỏ sót field bắt buộc; builder phù hợp cho DTO hay command bất biến."
+"Em chọn cách tạo object theo độ phức tạp. Constructor đủ cho object nhỏ. Static factory method dùng khi cần tên có ý nghĩa như Money.vnd() hoặc ẩn implementation. Builder dùng khi nhiều tham số, nhất là tuỳ chọn, để call site dễ đọc và giữ object immutable, validate trong build(). Factory pattern dùng khi cần quyết định tạo loại nào theo runtime. Em tránh lạm dụng Lombok @Builder trên entity JPA vì dễ bỏ sót field bắt buộc; builder phù hợp cho DTO hay command bất biến. Với Builder, em validate ngay trong build() cả ràng buộc giữa các field, ví dụ số tiền phải dương và tài khoản nguồn khác tài khoản đích, chứ không chỉ kiểm tra từng field riêng lẻ. Với static factory như Money.vnd(), tên method tự mô tả đơn vị tiền nên người đọc không phải đoán tham số còn lại là gì. Ngược lại, nếu object chỉ có hai ba tham số bắt buộc thì em vẫn giữ constructor rõ ràng thay vì dựng cả một Builder."
 
 > Senior tip: Ưu tiên object bất biến cho dữ liệu truyền qua nhiều tầng/luồng. Nếu {{@Builder}} khiến không biết field nào bắt buộc, hãy dùng constructor/factory tường minh.`,
   follow: [
@@ -7256,7 +7257,7 @@ public class LoyaltyListener {
 Triệu chứng: API tạo đơn mất 1.8s p95 (95% request nhanh hơn mức này) vì gọi tuần tự email, SMS, cộng điểm, audit. Điều tra: một lần SMS provider chậm kéo chậm cả tạo đơn. Xử lý: publish {{OrderCreatedEvent}}, chuyển tác vụ phụ sang {{@TransactionalEventListener(AFTER_COMMIT)}} + {{@Async}} với thread pool riêng (core 4, max 8, queue 200). Kết quả: p95 tạo đơn giảm còn 320ms; khi SMS lỗi, đơn vẫn tạo thành công và tác vụ SMS retry độc lập.
 
 ### Trả lời mẫu khi phỏng vấn
-"Observer trong Spring là event nội bộ: service publish event qua ApplicationEventPublisher, listener @EventListener sẽ nhận. Em dùng @TransactionalEventListener(AFTER_COMMIT) để chỉ chạy khi transaction đã commit, tránh gửi mail cho đơn chưa lưu. Logic phụ như gửi thông báo hay cộng điểm em tách listener và @Async để không kéo chậm request. Nhưng event in-process không đảm bảo bền vững: nếu app crash sau commit mà listener async chưa chạy thì mất. Với tác vụ quan trọng em dùng Transactional Outbox và message broker. Em chỉ dùng event cho side effect độc lập; bước bắt buộc thì gọi trực tiếp."
+"Observer trong Spring là event nội bộ: service publish event qua ApplicationEventPublisher, listener @EventListener sẽ nhận. Em dùng @TransactionalEventListener(AFTER_COMMIT) để chỉ chạy khi transaction đã commit, tránh gửi mail cho đơn chưa lưu. Logic phụ như gửi thông báo hay cộng điểm em tách listener và @Async để không kéo chậm request. Nhưng event in-process không đảm bảo bền vững: nếu app crash sau commit mà listener async chưa chạy thì mất. Với tác vụ quan trọng em dùng Transactional Outbox và message broker. Em chỉ dùng event cho side effect độc lập; bước bắt buộc thì gọi trực tiếp. Em cũng phân biệt rõ @EventListener chạy đồng bộ ngay trong transaction nên chưa commit mà đã gửi mail thì có thể sai, trong khi @TransactionalEventListener với fallbackExecution mặc định sẽ im lặng bỏ qua nếu publish ngoài transaction. Vì vậy listener đồng bộ mà cần thứ tự thì em gắn @Order, còn listener bất đồng bộ em không dựa vào thứ tự chạy."
 
 > Senior tip: Đừng dùng Spring event như message bus phân tán. Nó in-process, không có retry bền, không có back-pressure. Cần đảm bảo giao hàng giữa service thì dùng Kafka/RabbitMQ với Outbox.`,
   follow: [
