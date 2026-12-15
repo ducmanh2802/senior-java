@@ -2117,7 +2117,7 @@ Nhược điểm: phải khai báo route cho từng phiên bản (có thể dùn
 ### Đổi mới an toàn
 Dù chọn cách nào, thay đổi nên theo **expand/contract**: thêm field mới (giữ field cũ song song), đánh dấu {{Deprecation}}/{{Sunset}}, theo dõi traffic, rồi mới xóa ở phiên bản sau. Xem qz-api-013 và qz-api-037.
 
-> Senior tip: nhiều team lớn dùng URL path cho API công khai (dễ onboard đối tác) và header versioning cho API nội bộ (gọn hơn). Điều quan trọng là **nhất quán** trong toàn hệ thống.`
+> Senior tip: nhiều team lớn dùng URL path cho API công khai (dễ onboard đối tác) và header versioning cho API nội bộ (gọn hơn). Điều quan trọng là **nhất quán** trong toàn hệ thống.`,
 },
 {
   id: 'qz-spring-025',
@@ -15821,8 +15821,325 @@ Luồng của sự cố vì thế hoàn toàn tất yếu: thứ Hai test A chè
 Đối chiếu với dãy {{thenReturn(10000, 25000, 100000)}} để thấy cái giá của phát lại nguyên văn: giá trị trả về bị buộc vào **thứ tự và số lần gọi**, không vào đối số. Nếu service đổi thứ tự tính thuế cho hai khoản, hoặc một lần gọi phụ nào đó chạy trước khẳng định chính, toàn bộ dãy lệch một vị trí và cho kết quả sai trong im lặng; gọi quá số lần khai báo thì Mockito trả lại giá trị cuối cùng vô thời hạn, che mất lỗi. Nhánh {{null}} ném ngoại lệ cũng không biểu diễn được trong dãy cố định. Tách vai với {{ArgumentCaptor}} cho chắc: captor (bộ bắt đối số) là công cụ phía **xác minh** — nó ghi lại đối số đã truyền để bạn kiểm tra sau khi method chạy, chứ không tạo được giá trị trả về trong lúc method đang chạy. Lỗi hay gặp khi phỏng vấn: dùng dãy thenReturn vì "ngắn gọn" trong bài toán mà kết quả phụ thuộc đối số — nguyên tắc chốt: kết quả theo đối số thì {{thenAnswer}}, kết quả soạn sẵn theo kịch bản đã biết cứng thì {{thenReturn}}.
 
 > Senior tip: thenAnswer mạnh ở điểm biến mock thành một fake có quy tắc, nhưng chính vì vậy phải giữ logic trong lambda thật đơn giản và đúng spec (một phép tính, một nhánh lỗi) — nếu lambda bắt đầu chứa nhiều điều kiện nghiệp vụ, bạn đang viết implementation thứ hai của service và test sẽ kiểm tra bản sao đó chứ không kiểm tra code production. Khi logic giả phình to, đó là dấu hiệu nên tách một interface giả lập bằng tay (fake class) rõ ràng thay vì nhồi vào stub.`
+},
+{
+  id: 'qz-security-078',
+  topic: 'security', level: 'lead',
+  q: `Ứng dụng Spring Boot 3 chưa từng tự khai báo {{SecurityFilterChain}} nên chạy theo cấu hình mặc định của Spring Boot (mọi trang đều phải đăng nhập). Team thêm bean {{SecurityFilterChain}} đầu tiên chỉ cho API: {{securityMatcher("/api/**")}}, xác thực bằng JWT, {{permitAll}} cho {{/api/public/**}}. Họ kỳ vọng các trang web {{/admin/**}} vẫn được cấu hình mặc định bảo vệ như trước. Sau khi deploy, {{GET /admin/users}} không cần đăng nhập vẫn trả 200. Nguyên nhân là gì?`,
+  options: [
+    'Bean tự định nghĩa đầu tiên khiến cấu hình mặc định của Spring Boot tự tắt (back-off) vì đã có sẵn một {{SecurityFilterChain}} trong context; request {{/admin/**}} không khớp chain {{/api/**}} nên không qua bộ lọc bảo mật nào cả. Phải thêm chain catch-all phủ phần còn lại',
+    'Hai chain chạy song song và chain mặc định chỉ bảo vệ khi người dùng đã đăng nhập một lần',
+    '{{securityMatcher}} chỉ giới hạn rule phân quyền bên trong chain, các bộ lọc khác của chain vẫn chạy cho mọi request nên {{/admin/**}} bị hở là do thiếu rule',
+    'Spring Boot tự tạo thêm chain mặc định cho từng matcher riêng, chỉ cần restart là {{/admin/**}} được bảo vệ lại'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: định nghĩa một {{SecurityFilterChain}} bean khiến cấu hình mặc định tự tắt; phần URL không có chain nào phủ sẽ không được bảo vệ.**
+
+### Cái gì và vì sao cần
+Khi ứng dụng **chưa** có bean {{SecurityFilterChain}} nào, Spring Boot tự cấu hình một chain mặc định (thường là form login cho web, mọi request đều phải xác thực). Cơ chế này dựa trên nguyên tắc "chỉ tạo mặc định khi chưa có" (back-off). Ngay khi team tự khai báo **một** bean {{SecurityFilterChain}}, Spring Boot thấy "người dùng đã tự cấu hình bảo mật" nên **không tạo chain mặc định nữa** — nó không hợp nhất (merge) cấu hình tự viết với cấu hình mặc định.
+
+### Hoạt động thế nào
+Mỗi request được chọn đúng **một** chain có matcher khớp. Ở đây chỉ có chain khớp {{/api/**}}:
+- {{GET /api/orders}} → khớp chain JWT → được bảo vệ.
+- {{GET /admin/users}} → không khớp {{/api/**}} → **không có chain nào nhận**, request đi thẳng xuống controller như thể không có Spring Security.
+
+Đây là lỗ hổng cấu hình kinh điển sau khi "thêm chain đầu tiên cho API": tưởng các trang web cũ vẫn được bảo vệ như trước, thực ra lớp bảo vệ cũ đã bị gỡ toàn bộ.
+
+### Cách sửa đúng
+Thêm chain cuối phủ phần còn lại, ví dụ đặt chain API là {{@Order(1)}} và thêm chain web {{@Order(2)}} không khai báo matcher (khớp mọi request còn lại) với form login và rule {{/admin/**}} cần vai trò ADMIN. Quy tắc: **mỗi URL phải thuộc đúng một chain, và luôn phải có chain catch-all cuối cùng**.
+
+### Vì sao các phương án còn lại sai
+- **Chạy song song**: một request chỉ đi qua một chain duy nhất, và chain mặc định không còn tồn tại sau khi có bean tự định nghĩa.
+- **Matcher chỉ giới hạn rule bên trong**: sai, matcher nằm ở tầng chọn chain (FilterChainProxy chọn chain trước khi chạy bộ lọc), không khớp thì toàn bộ bộ lọc của chain đó không chạy.
+- **Restart là tự bảo vệ lại**: không có cơ chế tự sinh chain theo matcher; thiếu chain phủ thì vẫn hở sau restart.
+
+> Senior tip: khi thêm {{SecurityFilterChain}} đầu tiên vào một ứng dụng đang chạy cấu hình mặc định, hãy coi đó là lúc phải rà soát **toàn bộ** URL đã có chain phủ hay chưa, và viết test: gọi thử một endpoint web nội bộ khi chưa đăng nhập phải bị chuyển về trang đăng nhập hoặc 401/403, không bao giờ 200.`,
+},
+{
+  id: 'qz-security-079',
+  topic: 'security', level: 'mid',
+  q: `Sau khi khôi phục một máy chủ từ snapshot, daemon đồng bộ thời gian (NTP) trên máy đó chết. Resource server chạy trên máy này chậm hơn **4 phút** so với authorization server. Người dùng vừa đăng nhập xong (token còn hạn 15 phút) lập tức gọi API thì nhận 401, nhưng chỉ ở các instance trên máy lệch giờ này; chờ khoảng vài phút sau token lại dùng được. Nguyên nhân và cách xử lý đúng là gì?`,
+  options: [
+    'Token bị thu hồi ngay khi phát hành nên phải đăng nhập lại mãi mãi',
+    'Khóa ký RS256 đã xoay vòng giữa chừng nên chữ ký bị sai ở các instance này',
+    'Đồng hồ lệch khiến resource server thấy {{nbf}} (thời điểm bắt đầu hiệu lực) nằm trong **tương lai** so với giờ của nó và từ chối token; sửa gốc là khôi phục đồng bộ NTP cho mọi máy và cấu hình leeway (dung sai lệch giờ) khoảng 30–60 giây khi validate thời gian, không tắt kiểm tra {{exp}}/{{nbf}}',
+    'Tăng thời gian sống của access token lên một ngày để qua được giai đoạn lệch giờ'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: lệch đồng hồ làm token mới phát hành trông như chưa tới thời điểm hiệu lực; sửa bằng đồng bộ NTP và leeway vừa đủ, không tắt kiểm tra thời gian.**
+
+### Cái gì và vì sao cần
+JWT mang các claim thời gian: {{iat}} (phát hành lúc nào), {{nbf}} (chưa dùng trước thời điểm nào), {{exp}} (hết hạn sau thời điểm nào), đều tính bằng giây kể từ mốc 1970. Khi validate, resource server lấy **đồng hồ của chính nó** ra so với các mốc này. Hai máy khác nhau có thể lệch nhau vài giây, vài phút nếu đồng bộ thời gian bị hỏng.
+
+### Hoạt động thế nào
+Authorization server cấp token lúc 10:00 với {{nbf}} = 10:00, {{exp}} = 10:15. Resource server lệch chậm 4 phút, đồng hồ của nó đang là 09:56. Nó thấy {{nbf}} (10:00) **ở tương lai** so với giờ của nó (09:56) nên kết luận token chưa có hiệu lực và trả 401. Chờ tới 10:00 theo đồng hồ lệch, token bỗng "có hiệu lực" — khớp đúng triệu chứng hết 401 sau vài phút chờ. Ngược lại, máy lệch **nhanh** sẽ khiến token hết hạn bị dùng lâu hơn thực tế.
+
+### Cách xử lý đúng
+1. **Sửa gốc**: khôi phục đồng bộ NTP trên mọi máy (và cảnh báo khi lệch quá ngưỡng), vì lệch giờ còn phá vỡ nhiều thứ khác như log và token hết hạn.
+2. **Leeway vừa đủ**: khi cấu hình validator của JWT decoder (ví dụ timestamp validator của Nimbus/Spring Security), cho dung sai khoảng 30–60 giây để hấp thụ lệch nhỏ bình thường giữa các máy.
+3. Giám sát độ lệch đồng hồ như một chỉ số vận hành.
+
+### Vì sao các phương án còn lại sai
+- **Token bị thu hồi**: thu hồi không tự hết sau vài phút chờ, và không chỉ xảy ra ở riêng các instance lệch giờ.
+- **Xoay khóa RS256**: sai chữ ký sẽ lỗi ngay cả khi chờ lâu, và lỗi ở mọi instance dùng khóa mới.
+- **Tăng thời gian sống lên một ngày**: chỉ che triệu chứng ở mốc {{exp}}, token mới vẫn bị chặn ở mốc {{nbf}} trong vài phút đầu, đồng thời kéo dài cửa sổ dùng token bị đánh cắp.
+
+> Senior tip: khi thấy 401 hàng loạt "ngay sau khi đăng nhập" chỉ ở một vài instance, hãy so đồng hồ của các instance đó với authorization server trước khi nghi ngờ khóa ký hay cấu hình token.`,
+},
+{
+  id: 'qz-security-080',
+  topic: 'security', level: 'senior',
+  q: `Resource server dùng RS256. Một filter tự viết đọc {{alg}} từ header của token: nếu là RS256 thì verify bằng khóa công khai RSA tải từ JWKS; nếu là HS256 thì lấy **cùng dữ liệu khóa công khai đó** làm secret để verify HMAC. Kẻ tấn công tải khóa công khai từ endpoint JWKS (vốn là thông tin công khai), đổi {{alg}} thành HS256, sửa {{role}} thành admin rồi ký lại bằng HMAC dùng chính khóa công khai. Điều gì xảy ra và vì sao?`,
+  options: [
+    'Không thể tấn công được, vì khóa công khai không dùng để ký được nên không ai tạo được chữ ký HS256 hợp lệ',
+    'Token giả được chấp nhận: attacker dùng khóa công khai (ai cũng tải được) làm HMAC secret cho HS256 và tự ký payload đã sửa; server phải pin cứng thuật toán RS256 và không bao giờ dùng khóa công khai RSA làm secret đối xứng',
+    '{{kid}} trong header ngăn tấn công này vì attacker không biết {{kid}} nào sẽ khớp',
+    'Chỉ cần đặt thời gian sống access token thật ngắn là tấn công không còn tác dụng'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: đây là tấn công nhầm lẫn thuật toán (algorithm confusion) — khóa công khai RSA bị dùng nhầm làm secret HMAC cho HS256 nên attacker tự ký được token giả.**
+
+### Cái gì và vì sao cần
+RS256 là thuật toán **bất đối xứng**: phía phát hành giữ khóa riêng (private key) để ký, mọi bên khác chỉ cần khóa công khai để verify. Khóa công khai được đăng công khai qua JWKS chính là để ai cũng tải về verify được. HS256 là thuật toán **đối xứng**: cùng một secret vừa ký vừa verify, ai có secret thì ký được. Điểm nguy hiểm nằm ở chỗ filter tự viết cho phép **người gửi tự chọn thuật toán** qua header {{alg}} và dùng chung một nguồn khóa cho cả hai chế độ.
+
+### Hoạt động thế nào
+1. Attacker tải khóa công khai RSA từ JWKS — hợp lệ, không cần đánh cắp gì.
+2. Sửa payload thành {{role: admin}}, đổi header {{alg}} từ RS256 sang HS256.
+3. Ký payload bằng HMAC-SHA256 dùng chính các byte của khóa công khai làm secret.
+4. Filter thấy HS256 nên lấy khóa công khai làm HMAC secret và verify **khớp** → chấp nhận token giả.
+
+Nghịch lý "khóa công khai không ký được" là đúng với RS256, nhưng không cứu được hệ thống tự cho phép hạ thuật toán xuống HS256 bằng cùng dữ liệu đó.
+
+### Cách phòng đúng
+- **Pin cứng thuật toán** ở phía verify: decoder chỉ chấp nhận RS256 (ví dụ cấu hình NimbusJwtDecoder chỉ với khóa RSA), mọi token có {{alg}} khác đều bị từ chối.
+- Không bao giờ suy ra secret HMAC từ khóa công khai; hai loại khóa phục vụ hai mục đích khác nhau và không bao giờ dùng chung nguồn dữ liệu.
+
+### Vì sao các phương án còn lại sai
+- **{{kid}} ngăn tấn công**: {{kid}} chỉ là nhãn chọn khóa, attacker ghi nhãn khớp khóa công khai đang dùng là đủ.
+- **Token sống ngắn**: token giả có chữ ký hợp lệ theo cách verify của server, sống ngắn hay dài đều được chấp nhận trong thời gian đó.
+
+> Senior tip: nguyên tắc vàng khi verify JWT: **thuật toán do server quyết định, không do token quyết định**. Mọi code tự đọc {{alg}} để rẽ nhánh verify đều phải được review như một điểm nóng bảo mật.`,
+},
+{
+  id: 'qz-security-081',
+  topic: 'security', level: 'lead',
+  multi: true,
+  q: `Hệ thống dùng refresh token rotation kèm reuse detection: mỗi lần refresh, token cũ bị thu hồi và cấp cặp token mới trong cùng một "họ token" (token family). Sau khi bật tính năng tự tải lại ngầm, người dùng phàn nàn bị đăng xuất khỏi mọi thiết bị dù không hề bị đánh cắp token. Đoạn code refresh đang chạy đồng thời ở hai tab trình duyệt cùng gửi một refresh token cũ. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Hai tab hợp lệ dùng chung một refresh token gần như cùng lúc không phân biệt được với kẻ trộm dùng lại token đã thu hồi nếu server thu hồi toàn bộ họ token ngay lập tức; cần xử lý nguyên tử và một khoảng dung nạp ngắn cho các lần dùng đồng thời hợp lệ',
+    'Bỏ hẳn rotation và reuse detection là cách đúng để hết đăng xuất nhầm',
+    'Refresh token cũ xuất hiện lần hai chắc chắn là trộm nên thu hồi toàn bộ họ token trong mọi trường hợp là xử lý đúng duy nhất',
+    'Chỉ một giao dịch cập nhật được token cũ từ trạng thái còn hiệu lực sang đã thu hồi (ví dụ câu UPDATE kèm điều kiện trạng thái); request thua trong khoảng dung nạp ngắn có thể nhận kết quả thay thế đã lưu, còn dùng lại token cũ sau khoảng đó mới bị coi là đánh cắp và thu hồi họ token',
+    'Lưu refresh token dưới dạng JWT stateless không lưu trạng thái sẽ hết race vì không cần kiểm tra token cũ'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: race giữa hai lần refresh hợp lệ đồng thời phải được xử lý nguyên tử kèm khoảng dung nạp ngắn; chỉ dùng lại token cũ sau khoảng đó mới kết luận bị đánh cắp.**
+
+### Cái gì và vì sao cần
+Refresh token rotation: mỗi lần người dùng lấy access token mới, server thu hồi refresh token cũ và cấp một refresh token mới, tất cả nằm trong một **họ token** nối tiếp nhau. Reuse detection: nếu một refresh token **đã thu hồi** lại xuất hiện, server suy ra có kẻ trộm đã sao chép token và thu hồi toàn bộ họ token để khóa kẻ trộm ra ngoài. Cơ chế này rất mạnh, nhưng nó có một điểm mù: hai tab trình duyệt (hoặc một lần retry do mạng chập chờn) cùng gửi refresh token cũ gần như đồng thời cũng tạo ra hình ảnh giống hệt "dùng lại token đã thu hồi".
+
+### Hoạt động thế nào
+1. Hai tab cùng giữ refresh token R1 và cùng gọi refresh. Tab A thắng: R1 bị thu hồi, server cấp R2.
+2. Tab B gửi R1 chậm hơn một chút. Nếu server thấy R1 đã thu hồi và kích hoạt reuse detection ngay, nó thu hồi toàn bộ họ token gồm cả R2 vừa cấp — người dùng bị đăng xuất, đúng như phàn nàn.
+3. Cách xử lý chuẩn gồm hai phần: (a) **nguyên tử** — câu UPDATE thu hồi chỉ thành công đúng một lần nhờ điều kiện trạng thái (kèm ghi lại token thay thế), request thua cuộc không tự ý cấp thêm; (b) **khoảng dung nạp ngắn** (reuse interval, ví dụ vài giây tới khoảng mười giây): trong khoảng này, server trả lại kết quả thay thế đã lưu cho request đua thua thay vì kết luận trộm cắp. Chỉ khi token cũ bị dùng lại **sau** khoảng đó mới thu hồi cả họ token.
+
+### Vì sao các phương án còn lại sai
+- **Bỏ rotation**: loại bỏ luôn khả năng phát hiện trộm token bị đánh cắp — chữa triệu chứng bằng cách bỏ lớp bảo vệ.
+- **Dùng lại lần hai chắc chắn là trộm**: sai trong trường hợp đua đồng thời và retry mạng, hai tình huống này không phân biệt được với trộm cắp nếu không có khoảng dung nạp.
+- **JWT stateless cho refresh token**: không lưu trạng thái thì không thu hồi được, không xoay vòng được — mất luôn reuse detection.
+
+### Ví dụ số liệu
+Hai tab tải lại trang cùng một giây: tab A nhận R2 lúc 10:00:00.120, tab B gửi R1 lúc 10:00:00.180. Với khoảng dung nạp 10 giây, tab B nhận lại cặp thay thế hợp lệ và không ai bị đăng xuất. Nếu kẻ trộm dùng R1 lúc 10:05 (sau khoảng dung nạp), server mới thu hồi toàn bộ họ token.
+
+> Senior tip: khi phàn nàn "tự nhiên bị đăng xuất" tăng sau khi bật rotation, hãy kiểm tra log reuse detection theo thời gian dùng lại: các lần dùng lại chỉ cách lần xoay vòng vài trăm mili giây thường là đua hợp lệ, không phải trộm cắp.`,
+},
+{
+  id: 'qz-security-082',
+  topic: 'security', level: 'senior',
+  q: `API lưu access token dạng JWT **trong cookie** {{HttpOnly}} và cấu hình {{sessionCreationPolicy(STATELESS)}}. Team giữ CSRF protection với repository mặc định. Kết quả: các POST hợp lệ từ SPA cùng origin bị 403 "Invalid CSRF token", đồng thời server vẫn phát cookie {{JSESSIONID}} dù đã khai báo stateless. Nguyên nhân là gì?`,
+  options: [
+    'JWT stateless thì miễn nhiễm CSRF kể cả khi token nằm trong cookie, nên chỉ cần tắt CSRF là hết 403',
+    'CSRF token hết hạn trùng với {{exp}} của JWT nên phải gia hạn token đi kèm mỗi lần refresh',
+    'SameSite không được đặt nên trình duyệt không gửi cookie và server trả 403',
+    'Repository mặc định lưu CSRF token trong HttpSession, nhưng STATELESS không duy trì session để lưu và đối chiếu token (thậm chí bị kéo ngược về có session); với JWT trong cookie cần chuyển sang repository dạng cookie để SPA đọc gửi lại header, hoặc chuyển hẳn sang Bearer header thì mới tắt CSRF'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: repository CSRF mặc định dựa trên HttpSession nên không tương thích với API stateless dùng JWT trong cookie; cần mô hình token lưu ở cookie (double submit) hoặc chuyển sang Bearer header rồi mới tắt CSRF.**
+
+### Cái gì và vì sao cần
+CSRF (Cross-Site Request Forgery, giả mạo yêu cầu giữa các trang) khai thác việc trình duyệt **tự động gửi cookie** kèm mọi request. Access token đặt trong cookie cũng được gửi tự động như session cookie, nên JWT stateless **không** tự miễn CSRF. Chống CSRF bằng token đồng bộ: server phát một token riêng, client phải gửi lại token đó trong header/form khi gọi thao tác thay đổi trạng thái, trang độc hại không đọc được token này nên không giả mạo được.
+
+### Hoạt động thế nào
+Vấn đề nằm ở **nơi lưu** CSRF token. Repository mặc định của Spring Security lưu token trong HttpSession. Nhưng cấu hình STATELESS nghĩa là mỗi request độc lập, không có session để giữ token qua lại giữa các lần gọi: token được sinh ra không có nơi lưu ổn định để lần POST sau đối chiếu, kết quả là 403 oan cho request hợp lệ. Đồng thời, các thành phần khác thỉnh thoảng vẫn chạm vào HttpSession và kéo ngược server về trạng thái có session (phát JSESSIONID), phá mục đích stateless.
+
+### Cách xử lý đúng
+- Nếu giữ JWT trong cookie: dùng {{CookieCsrfTokenRepository.withHttpOnlyFalse()}} — CSRF token được đặt vào cookie chuyên dụng không HttpOnly để JavaScript của SPA đọc được và gửi lại ở header {{X-XSRF-TOKEN}}; server đối chiếu hai giá trị (mô hình double submit). Thiết lập cookie này nhất quán với {{Secure}} và {{SameSite}} phù hợp.
+- Nếu chuyển access token sang header {{Authorization: Bearer}} do JavaScript tự gắn: trình duyệt không tự gửi token nữa nên CSRF không còn cửa khai thác, lúc đó mới tắt CSRF cho chain API đó.
+
+### Vì sao các phương án còn lại sai
+- **Tắt CSRF vì stateless**: chỉ đúng với Bearer header; token trong cookie vẫn tự động gửi kèm nên vẫn cần chống CSRF.
+- **CSRF token hết hạn theo {{exp}}**: CSRF token không gắn với vòng đời của JWT.
+- **SameSite gây 403**: SameSite ảnh hưởng việc cookie có được gửi cross-site hay không, không giải thích được việc POST cùng origin bị lỗi token hay việc phát sinh JSESSIONID.
+
+> Senior tip: câu hỏi phỏng vấn hay gặp là phân biệt "JWT ở đâu" chứ không phải "JWT hay session": cookie thì lo CSRF, header Bearer thì lo XSS đọc được token. Repository CSRF phải khớp với mô hình lưu token đó.`,
+},
+{
+  id: 'qz-security-083',
+  topic: 'security', level: 'senior',
+  q: `Ứng dụng di động dùng OAuth2 Authorization Code kèm PKCE nhưng chọn {{code_challenge_method=plain}} vì cho là đơn giản. Gateway ghi access log chứa đầy đủ URL của request {{/authorize}} (kèm query string). Một đoạn log bị rò rỉ. Vì sao lớp bảo vệ PKCE trong cấu hình này gần như sụp đổ khi log bị lộ?`,
+  options: [
+    'plain chỉ chậm hơn S256 một chút vì server phải tính băm, attacker vẫn phải dò tìm {{code_verifier}} rất lâu',
+    'Với plain, {{code_challenge}} gửi đi chính là {{code_verifier}} nguyên văn, nên ai đọc được log đã có luôn verifier; ghép với authorization code bị chặn hoặc lộ trong cùng khoảng thời gian là đổi được token. Phải dùng S256 và không ghi log query string chứa dữ liệu nhạy cảm',
+    'Ứng dụng di động là public client không có client secret nên để plain hay S256 đều không khác gì nhau',
+    'Chỉ cần rút thời gian sống của authorization code xuống vài giây là plain trở nên an toàn tương đương S256'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: plain gửi verifier nguyên văn dưới tên challenge, nên rò rỉ log đồng nghĩa rò rỉ luôn chìa khóa mở của PKCE; phải dùng S256.**
+
+### Cái gì và vì sao cần
+PKCE (Proof Key for Code Exchange) bảo vệ authorization code của public client (ứng dụng di động, SPA không giữ được client secret): client sinh một chuỗi ngẫu nhiên gọi là {{code_verifier}}, gửi bản đã biến đổi của nó là {{code_challenge}} khi xin cấp code, rồi tới bước đổi code lấy token mới đưa verifier gốc ra để server đối chiếu. {{code_verifier}} phải là chuỗi ngẫu nhiên dài 43 đến 128 ký tự, đủ entropy để không đoán được.
+
+### Hoạt động thế nào
+Hai cách biến đổi cho kết quả khác nhau căn bản:
+- **S256**: {{code_challenge = BASE64URL(SHA256(code_verifier))}}. Log có lộ challenge thì attacker chỉ thấy một bản băm một chiều, không suy ngược ra verifier.
+- **plain**: {{code_challenge}} chính là {{code_verifier}} đưa thẳng lên URL. Request {{/authorize}} trong access log chứa nguyên verifier.
+
+Authorization code thường chỉ sống khoảng mười phút. Đoạn log rò rỉ cho attacker sẵn verifier nguyên văn; nếu attacker đồng thời chặn được code của phiên đó (ví dụ từ redirect), hắn mang code tới điểm cuối {{/token}} kèm verifier đọc từ log là đổi được access token và refresh token, như thể chính ứng dụng di động thật.
+
+### Vì sao các phương án còn lại sai
+- **Phương án plain chậm hơn khi tính băm**: hiểu nhầm về chi phí tính toán; điểm yếu của plain không phải tốc độ mà là challenge và verifier là một.
+- **Phương án public client thì không khác gì nhau**: chính vì không có client secret nên PKCE là chốt chặn duy nhất ngăn code bị dùng ở máy khác; hạ chuẩn PKCE là gỡ chốt đó.
+- **Phương án rút thời gian sống code xuống vài giây**: attacker tự động đổi code trong vài giây đầu sau khi đọc log, rút hạn không cứu được verifier đã lộ nguyên văn.
+
+> Senior tip: mặc định mọi cấu hình mới phải là S256, và coi query string của request ủy quyền là dữ liệu nhạy cảm: cắt bỏ khi ghi log hoặc băm các tham số như code, challenge, state trước khi lưu.`,
+},
+{
+  id: 'qz-security-084',
+  topic: 'security', level: 'mid',
+  q: `Authorization server cấp authorization code dùng một lần với thời gian sống 10 phút, nhưng tầng lưu trữ quên đánh dấu code đã dùng. Kẻ tấn công có được code (ví dụ từ log chuyển hướng) và đổi lấy token lần đầu thành công; ba phút sau hắn đổi lại chính code đó và nhận thêm một cặp token nữa. Xử lý đúng theo chuẩn OAuth2 là gì?`,
+  options: [
+    'Không có vấn đề gì, vì code chỉ sống 10 phút nên dùng lại trong thời hạn vẫn chấp nhận được',
+    'Chỉ cần từ chối lần dùng thứ hai và giữ nguyên cặp token đã cấp ở lần đầu',
+    'Code phải là dùng một lần và gắn với đúng client, đúng redirect_uri đã đăng ký; khi phát hiện code bị dùng lại lần hai phải từ chối và thu hồi các token đã được cấp dựa trên chính code đó',
+    'Kéo dài thời gian sống của code để ứng dụng di động tiện đổi token khi chạy nền chậm'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: authorization code là vé dùng một lần; bị dùng lại lần hai thì phải thu hồi cả token đã cấp từ lần dùng đầu.**
+
+### Cái gì và vì sao cần
+Authorization code hoạt động như một phiếu nhận đồ ở quầy giữ đồ: nó chỉ có giá trị tại quầy đổi (điểm cuối {{/token}}), chỉ dùng được **một lần**, và chỉ đúng người được ghi trên phiếu. Authorization server khi phát code phải ghi lại các thông tin ràng buộc: thuộc client nào, redirect_uri nào, hết hạn lúc nào, và đã dùng hay chưa.
+
+### Hoạt động thế nào
+Ở lần đổi hợp lệ, server phải đánh dấu code là đã dùng cùng lúc với việc cấp token. Nếu một code đã dùng xuất hiện lần nữa, có hai khả năng: hoặc client lỗi, hoặc code đã bị sao chép — trường hợp nào cũng là tín hiệu nguy hiểm. Chuẩn OAuth2 (RFC 6749, mục 4.1.2) quy định: nếu authorization server phát hiện code bị dùng lại, nó **phải từ chối** request đó và **nên thu hồi** (revoke) mọi token đã được cấp trước đó dựa trên code này, tức cả cặp token mà lần dùng đầu (có thể của kẻ trộm) nhận được.
+
+### Vì sao các phương án còn lại sai
+- **Còn hạn 10 phút thì dùng lại được**: thời gian sống ngắn chỉ giới hạn cửa sổ tấn công, không biến một vé dùng nhiều lần thành an toàn; ba phút sau vẫn đổi được token là minh chứng.
+- **Chỉ từ chối lần hai, giữ token lần đầu**: nếu lần đầu chính là của kẻ trộm, giữ lại token đó là giữ cửa cho kẻ trộm; thu hồi token đã cấp từ code bị dùng lại mới đóng được cửa này.
+- **Kéo dài thời gian sống code**: nới cửa sổ cho kẻ trộm bắt kịp và dùng lại, đi ngược mục đích của code dùng một lần.
+
+> Senior tip: khi thiết kế lưu trữ authorization code trong DB/cache, hãy luôn có trường trạng thái dùng và các ràng buộc client, redirect_uri, thời điểm hết hạn; viết test đổi code hai lần liên tiếp và kỳ vọng lần hai bị 400 kèm token lần đầu bị thu hồi.`,
+},
+{
+  id: 'qz-security-085',
+  topic: 'security', level: 'senior',
+  multi: true,
+  q: `Hàm đăng nhập làm như sau: tìm user theo email; **không thấy user thì trả 401 ngay**; thấy user thì gọi {{PasswordEncoder.matches(...)}} với Argon2id tốn khoảng 100 mili giây. Một chương trình dò tìm gửi hàng nghìn email khác nhau và ghi thời gian trả lời. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Đây là kênh phụ thời gian (timing side-channel) làm lộ email nào có tài khoản thật: email tồn tại trả lời chậm vì phải chạy Argon2id, email không tồn tại trả lời nhanh; khắc phục bằng cách chạy verify với một hash giả (dummy hash) đúng định dạng và tham số khi user không tồn tại',
+    'Tăng chi phí Argon2id lên nữa sẽ làm thời gian hai trường hợp bằng nhau',
+    'Cả thông báo lỗi lẫn thời gian trả lời đều là tín hiệu dò tìm: nên dùng thông báo chung "Thông tin đăng nhập không đúng" cho cả trường hợp không tồn tại và sai mật khẩu, đồng thời làm đều thời gian xử lý',
+    'Trường hợp không tồn tại nên trả 404 còn sai mật khẩu trả 401 để client hiển thị thông báo chính xác hơn',
+    'Đổi sang lưu mật khẩu dạng văn bản thuần để thời gian đăng nhập nhanh và đều nhau'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: thời gian trả lời khác nhau làm lộ tài khoản tồn tại hay không; phải chạy verify giả cho user không tồn tại và dùng thông báo lỗi chung.**
+
+### Cái gì và vì sao cần
+Kênh phụ (side-channel) là đường rò rỉ thông tin không qua nội dung trả lời mà qua các dấu vết khác, ở đây là **thời gian**. Hàm băm mật khẩu mạnh như Argon2id cố ý tốn tài nguyên để chống dò mật khẩu, nhưng chính sự tốn kém đó tạo ra khác biệt đo được: có chạy băm thì chậm, không chạy thì nhanh.
+
+### Hoạt động thế nào
+1. Email **có thật**: server tìm thấy user, chạy verify Argon2id khoảng 100 mili giây rồi mới trả 401 sai mật khẩu.
+2. Email **không có**: server không tìm thấy, trả 401 ngay sau vài mili giây.
+3. Kẻ tấn công gửi mỗi email nhiều lần và lấy trung bình thời gian (đo lặp lại làm giảm nhiễu mạng ngẫu nhiên), email nào trả lời chậm ổn định là email có tài khoản thật. Từ danh sách email rò rỉ ngoài kia, hắn lọc ra đúng các tài khoản tồn tại trong hệ thống để tập trung dò mật khẩu, lừa đảo hoặc gửi thư rác có chủ đích.
+
+Cách sửa gồm hai lớp: khi user không tồn tại, vẫn chạy một lần verify với **dummy hash** đã băm trước bằng cùng thuật toán và cùng tham số (ví dụ cùng mức bộ nhớ và số vòng) rồi mới trả lỗi, để thời gian hai nhánh tương đương nhau. Đồng thời mọi trường hợp thất bại đăng nhập đều trả **cùng một thông báo** và cùng mã trạng thái.
+
+### Vì sao các phương án còn lại sai
+- **Phương án tăng chi phí Argon2id**: làm nhánh có user chậm thêm, nới rộng khoảng lệch thời gian chứ không thu hẹp.
+- **Phương án trả 404 cho user không tồn tại**: biến manh mối thời gian thành đáp án công khai, còn tệ hơn kênh phụ.
+- **Phương án lưu văn bản thuần**: thời gian đều thật, nhưng đổi lấy việc mất toàn bộ bảo mật mật khẩu khi cơ sở dữ liệu rò rỉ.
+
+> Senior tip: ngoài dummy hash, hãy đặt giới hạn tần suất đăng nhập theo tài khoản và theo địa chỉ mạng; timing được san bằng nhưng kẻ tấn công vẫn bị làm chậm tổng thể. Khi review hàm đăng nhập, mọi đường trả lỗi sớm trước bước verify đều cần được soi như một lỗ hổng dò tìm tài khoản.`,
+},
+{
+  id: 'qz-security-086',
+  topic: 'security', level: 'senior',
+  q: `API danh sách sản phẩm cho phép sắp xếp động. Code kiểm tra như sau: lấy token đầu tiên của tham số {{sort}} bằng {{sort.split(",")[0]}}, nếu token đó nằm trong danh sách cột cho phép thì nối **toàn bộ chuỗi {{sort}} gốc** vào mệnh đề ORDER BY của native query. Kẻ tấn công gửi {{sort}} bắt đầu bằng một cột hợp lệ rồi thêm biểu thức con phía sau. Vì sao cách kiểm tra này bị qua mặt và sửa đúng là gì?`,
+  options: [
+    'Không qua mặt được vì cột đầu tiên đã nằm trong danh sách cho phép nên cả chuỗi đều an toàn',
+    'Chỉ cần đặt tham số vào dấu hỏi chấm của PreparedStatement là ORDER BY tự an toàn',
+    'Chặn mọi chuỗi chứa dấu chấm phẩy và các từ khóa như SELECT là đủ để bảo vệ ORDER BY',
+    'Code chỉ kiểm tra **một phần** của dữ liệu nhưng sử dụng **toàn bộ** dữ liệu, nên phần phía sau token hợp lệ vẫn là SQL tùy ý; phải ánh xạ toàn bộ lựa chọn đã kiểm tra sang hằng số SQL viết sẵn phía server (map từ mã ngắn sang đoạn ORDER BY cố định), chỉ nối hằng số từ map vào câu lệnh'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: kiểm tra một phần rồi dùng toàn bộ là lỗ hổng kinh điển; chỉ an toàn khi nối hằng số SQL phía server đã ánh xạ từ lựa chọn hợp lệ.**
+
+### Cái gì và vì sao cần
+Mệnh đề ORDER BY là **cú pháp** của câu lệnh SQL, không phải dữ liệu, nên không đưa tham số bằng dấu hỏi chấm được (khác với điều kiện WHERE lấy giá trị). Vì vậy phần động trong ORDER BY bắt buộc phải xử lý bằng một danh sách giá trị cho phép (whitelist) ở phía server. Điểm mấu chốt mà nhiều người làm sai: whitelist phải bao phủ **toàn bộ** những gì sẽ nối vào SQL, và tốt nhất là không nối chuỗi của người dùng dù chỉ một ký tự.
+
+### Hoạt động thế nào
+Code trong câu hỏi kiểm tra bằng cách tách chuỗi tại dấu phẩy và chỉ xét token đầu tiên: với {{sort = price,asc}} thì token đầu là {{price}}, hợp lệ. Nhưng khi nối vào SQL, code nối **cả chuỗi gốc**. Kẻ tấn công gửi phần đầu là cột hợp lệ, phần sau là biểu thức con, ví dụ phần sau chứa một câu SELECT con suy luận từng ký tự của dữ liệu nhạy cảm theo kiểu tiêm mù (blind injection). Câu kiểm tra nhìn vào {{price}} và cho qua, phần độc hại phía sau đi thẳng vào câu lệnh. SQL injection qua ORDER BY không cần dấu chấm phẩy hay lệnh DROP: một biểu thức điều kiện trong ORDER BY đã đủ để dò dữ liệu.
+
+### Cách sửa đúng
+Ánh xạ từ mã ngắn do client gửi sang đoạn SQL viết sẵn ở server, ví dụ một bản đồ cố định: mã {{price_asc}} thành hằng số {{price ASC}}, mã {{name_desc}} thành {{name DESC}}. Giá trị không có trong bản đồ thì mặc định một cách sắp xếp an toàn. Client chỉ chọn **khóa**; đoạn SQL thực tế do server tự viết, không một ký tự nào của client lọt vào câu lệnh. Hướng sắp xếp cũng được cố định trong hằng số như vậy, thay vì nối từ chuỗi truyền vào.
+
+### Vì sao các phương án còn lại sai
+- **Phương án cột đầu hợp lệ là cả chuỗi an toàn**: đúng như phân tích ở trên, phần sau token vẫn được nối nguyên văn.
+- **Phương án đặt tham số bằng dấu hỏi chấm**: không áp dụng được cho tên cột hay biểu thức trong ORDER BY.
+- **Phương án chặn dấu chấm phẩy và từ khóa bằng danh sách cấm**: tấn công mù dùng biểu thức điều kiện không cần chấm phẩy; danh sách cấm luôn thiếu một biến thể nào đó (hoa thường, khoảng trắng, chú thích), trong khi whitelist dạng ánh xạ hằng số không có bề mặt như vậy.
+
+> Senior tip: nguyên tắc áp dụng cho mọi đoạn SQL động: kiểm tra đầu vào xong phải **bỏ đi chuỗi gốc** và chỉ dùng hằng số phía server sinh ra từ kết quả kiểm tra. Review thấy mẫu "kiểm tra biến này rồi nối biến kia cùng nguồn gốc" là báo động đỏ.`,
+},
+{
+  id: 'qz-security-087',
+  topic: 'security', level: 'mid',
+  q: `Endpoint GET /api/users theo sau là orders (đường dẫn lồng nhau gồm mã người dùng rồi mã đơn hàng) kiểm tra {{userId}} trên đường dẫn có trùng với người đang đăng nhập hay không; nếu trùng thì lấy đơn hàng theo {{orderId}} và trả về. Người dùng A đăng nhập với {{userId}} của chính mình (hợp lệ) nhưng đổi {{orderId}} thành đơn của người dùng B và xem được toàn bộ đơn đó. Lỗi này là gì và sửa gốc ở đâu?`,
+  options: [
+    'Đây là IDOR lồng nhau: đã kiểm tra tài khoản cha trên đường dẫn nhưng chưa kiểm tra đơn hàng có thuộc về người đang đăng nhập hay không. Phải truy vấn theo cả {{orderId}} lẫn chủ sở hữu lấy từ phiên đăng nhập đã xác thực (lý tưởng là bỏ {{userId}} khỏi đường dẫn), và từ chối thống nhất khi không khớp',
+    'Kiểm tra {{userId}} trùng người đăng nhập là đủ; kẻ tấn công không đổi được {{orderId}} vì nó nằm trên đường dẫn',
+    'Đổi {{orderId}} sang UUID không đoán được là cách sửa gốc, không cần kiểm tra chủ sở hữu nữa',
+    'Mã hóa {{orderId}} trước khi đặt lên đường dẫn là đủ vì người dùng không tự chế được giá trị khác'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: kiểm tra tài khoản trên đường dẫn nhưng không kiểm tra quan hệ giữa đơn hàng và người đăng nhập vẫn là IDOR; phải lọc theo chủ sở hữu lấy từ phiên xác thực.**
+
+### Cái gì và vì sao cần
+IDOR (Insecure Direct Object Reference, tham chiếu đối tượng trực tiếp không an toàn) là lỗi phân quyền: máy chủ lấy một đối tượng theo định danh client gửi mà không xác minh người gọi có quyền với **chính đối tượng đó**. Trường hợp lồng nhau (nested resource) tinh vi hơn: đường dẫn có hai tầng người dùng rồi đơn hàng, code chỉ kiểm được tầng cha.
+
+### Hoạt động thế nào
+1. Người dùng A đăng nhập, principal của A có mã là chính {{userId}} của A, nên phép kiểm tra tầng cha luôn đạt.
+2. A giữ nguyên {{userId}} của mình, thay {{orderId}} bằng mã đơn của B.
+3. Server lấy đơn 999 theo mã và trả về, vì nó chưa từng hỏi: đơn này có thuộc về A không.
+
+Ví dụ đời thường: cửa hàng kiểm tra khách có đúng người đặt vé hay không ở cổng, nhưng không kiểm tra tên in trên vé có khớp người đưa vé không. Qua cổng được rồi thì cầm vé của bất kỳ ai cũng vào xem biểu diễn.
+
+### Cách sửa đúng
+Truy vấn phải khóa cả hai điều kiện trong cùng một câu, với chủ sở hữu lấy từ **phiên đăng nhập đã xác thực** chứ không lấy từ đường dẫn:
+~~~java
+// lấy đơn theo mã và chủ sở hữu của người đang đăng nhập
+Optional<Order> order = orderRepo.findByIdAndOwnerId(orderId, currentUserId);
+~~~
+Lý tưởng hơn, bỏ hẳn {{userId}} khỏi đường dẫn và chỉ dùng định danh từ token/phiên; khi không tìm thấy trong phạm vi chủ sở hữu thì trả lỗi thống nhất (thường là 404) để không lộ việc đơn có tồn tại ở nơi khác hay không.
+
+### Vì sao các phương án còn lại sai
+- **Phương án kiểm tra tầng cha là đủ**: kẻ tấn công giữ nguyên tầng cha của chính mình và chỉ đổi tầng con, phép kiểm tra vẫn đạt như minh họa ở trên.
+- **Phương án UUID không đoán được**: định danh khó đoán chỉ là lớp làm khổ việc dò tìm (security by obscurity); mã đơn của B vẫn lộ qua email, hóa đơn, lịch sử mua chung, nhật ký — và khi đã có mã, không kiểm tra chủ sở hữu thì vẫn xem được.
+- **Phương án mã hóa định danh**: mã hóa chỉ che giá trị khi truyền đi, người dùng hợp lệ vẫn đổi được sang mã hợp lệ của người khác nếu tự chế lại được cách mã hóa hoặc sao chép từ nguồn khác; bản chất vẫn thiếu kiểm tra quyền.
+
+> Senior tip: với mọi đường dẫn lồng nhau và mọi API nhận định danh từ client, hãy tự chất vấn "tôi đã kiểm tra đối tượng này thuộc về người gọi chưa" bằng hai tài khoản trong test tích hợp; đây là lỗi OWASP API Top 10 xuất hiện nhiều nhất ở các endpoint tưởng đã kiểm tra rồi.`,
 }
 );
+
 
 
 
