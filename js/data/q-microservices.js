@@ -3869,7 +3869,7 @@ Request giống **tập hồ sơ gốc** được chuyền tay qua nhiều phòn
 ### Các cách "chiếm hữu" request gây lỗi (từng ý)
 1. **Đổi encoding muộn**: {{setCharacterEncoding("UTF-8")}} chỉ có tác dụng **trước** khi param/body được đọc lần đầu; filter nào đã gọi {{getParameter()}} trước đó thì encoding cũ đã được dùng. Cách đúng: đặt encoding ở filter đầu tiên (Spring Boot đã có CharacterEncodingFilter).
 2. **Đọc body**: input stream chỉ đọc được **một lần**; filter đọc để log/xác minh chữ ký thì controller nhận body rỗng (400). {{ContentCachingRequestWrapper}} chỉ lưu khi body **đã được đọc**, nên muốn đọc body **trước** controller thì phải tự viết wrapper đọc toàn bộ body vào mảng byte rồi trả về stream mới mỗi lần {{getInputStream()}}.
-3. **Tin X-Forwarded-* từ client**: kẻ tấn công tự gửi {{X-Forwarded-For}} để giả IP. Chỉ xử lý header này khi request chắc chắn đi qua proxy tin cậy và proxy **ghi đè** header: dùng {{server.forward-headers-strategy=native}} với danh sách internal proxy của Tomcat, hoặc {{framework}} (ForwardedHeaderFilter) khi proxy phía trước luôn xóa/ghi đè header từ client.
+3. **Tin X-Forwarded-* từ client**: kẻ tấn công tự gửi {{X-Forwarded-For}} để giả IP. Chỉ xử lý header này khi request chắc chắn đi qua proxy tin cậy và proxy **ghi đè** header: dùng {{server.forward-headers-strategy=native}} với danh sách internal proxy của Tomcat, hoặc {{server.forward-headers-strategy=framework}} (ForwardedHeaderFilter) khi proxy phía trước luôn xóa/ghi đè header từ client.
 4. **Attribute trùng tên**: filter A và B cùng set {{tenantId}}; dùng tên có namespace ({{com.example.tenantId}}).
 
 ### Mẫu an toàn (từng bước)
@@ -4048,7 +4048,7 @@ Vì xóa trên DB, object store và downstream không thể nguyên tử, tôi l
   topic: 'microservices',
   level: 'mid',
   q: 'Quyết định topic thể hiện tinh thần "phía server có quyền": user-gọi delete n-fail mà server vẫn trả 200 khi chỉ 1 fail là bug; đưa bảng trạng thái HTTP cho từng kết quả (207/200/409/500), code chung trong envelope error có detail[].',
-  a: `**Tóm tắt:** "server có quyền" nghĩa là **server quyết định và trả status code phản ánh đúng sự thật**, client không phải đoán từ body. Xóa n mục mà có mục lỗi nhưng vẫn trả **200** là bug. Quy ước: tất cả thành công → 200/204; kết quả lẫn lộn → **207** kèm kết quả từng mục; cả yêu cầu vướng ràng buộc nghiệp vụ → **409**; lỗi tạm thời phía server/downstream → **503/500**. Mọi lỗi dùng **một envelope chung** (ví dụ theo ProblemDetail, RFC 9457) có mảng {{detail[]}} liệt kê từng id, status và lý do.
+  a: `**Tóm tắt:** "server có quyền" nghĩa là **server quyết định và trả status code phản ánh đúng sự thật**, client không phải đoán từ body. Xóa n mục mà có mục lỗi nhưng vẫn trả **200** là bug. Quy ước: tất cả thành công → 200/204; kết quả lẫn lộn → **207** kèm kết quả từng mục; cả yêu cầu vướng ràng buộc nghiệp vụ → **409**; lỗi tạm thời phía server/downstream → **503/500**. Mọi lỗi dùng **một envelope chung** (ví dụ theo ProblemDetail, RFC 9457) có mảng {{items[]}} liệt kê từng id, status và lý do.
 
 ### Hiểu nhanh
 Bạn nhờ bưu điện gửi 5 bưu kiện. Nhân viên nói "**OK, xong!**" (200) nhưng thực ra 1 kiện bị trả lại vì sai địa chỉ. Bạn về nhà yên tâm, vài ngày sau mới phát hiện. Một bưu điện tử tế sẽ đưa **biên nhận từng kiện** (207 + detail): 4 kiện đã gửi, 1 kiện bị từ chối vì sai địa chỉ (409), và nếu cả hệ thống vận chuyển đang sập thì nói thẳng "hôm nay chưa gửi được, mai quay lại" (503). Status code là **dòng chữ in to trên biên nhận**: phần mềm của client đọc dòng này trước tiên để quyết định có thử lại hay không.
@@ -4288,7 +4288,7 @@ DB-per-tenant:     100 DB × (backup + alert + nâng cấp version) → cần au
 "Đây là trade-off giữa cô lập và chi phí vận hành. DB-per-tenant cô lập gần tuyệt đối, dễ backup và xóa tenant, nhưng migration là N nhân M và mỗi DB cần giám sát, backup riêng; với team nhỏ, điều đó thường làm hệ thống kém an toàn hơn. Shared-schema chỉ cần một lần migration nhưng một query thiếu filter là lộ mọi tenant, nên tôi bật RLS của PostgreSQL và có test tự động chống rò. Tôi chọn theo số tenant, compliance và năng lực team: bắt đầu shared cộng RLS, tách tenant lớn sang schema hoặc DB riêng khi có yêu cầu thật, dùng AbstractRoutingDataSource để định tuyến và job migration theo lô."
 
 ### Ví dụ đời thực
-  SaaS quản trị bệnh viện 150 tenant: 140 bệnh viện tuyến huyện (tier Standard, shared-schema + RLS), 10 bệnh viện tuyến tỉnh (tier Enterprise, schema-per-tenant). Năm 2023, phát hành version 2.15 có migration {{ALTER TABLE patients ADD COLUMN insurance_id VARCHAR(20)}}. Triệu chứng: migration shared-schema xong 2 phút; 10 schema Enterprise chạy job Flyway song song 4 worker, 3 schema lỗi timeout (lock contention), 2 schema lệch phiên bản (bản ghi mới nhất trong {{flyway_schema_history}} là 2.14). Điều tra: Flyway log thấy {{canceling statement due to lock timeout}} trên {{patients}} (bảng 50M rows) ở 3 schema; 2 schema khác job bị kill OOM (container 512MB) do Java migration callback tải toàn bộ metadata. Nguyên nhân gốc: automation migration thiếu retry/backoff, resource limit quá thấp, không có kiểm tra phiên bản sau chạy. Xử lý: (1) tăng container migration 2GB, (2) Flyway config: {{lockRetryCount=60}}, {{outOfOrder=true}}, (3) job migration: chạy theo lô 3 schema/lô, chờ lô trước xong mới chạy lô sau, ghi kết quả từng schema vào bảng {{migration_audit}}, (4) test tự động: sau migration, với mỗi schema kiểm tra bản ghi thành công mới nhất trong {{flyway_schema_history}} đều là 2.16, (5) tenant Enterprise mới onboard: tạo schema, chạy Flyway baseline, add vào config routing. Kết quả: đợt sau migration 2.16 toàn 10 schema xong 8 phút, 0 lỗi, audit log đầy đủ. Đây là minh chứng: hybrid tenancy cần automation migration chặt (lô, retry, audit) chứ không chỉ chia schema.
+  SaaS quản trị bệnh viện 150 tenant: 140 bệnh viện tuyến huyện (tier Standard, shared-schema + RLS), 10 bệnh viện tuyến tỉnh (tier Enterprise, schema-per-tenant). Năm 2023, phát hành version 2.15 có migration {{ALTER TABLE patients ADD COLUMN insurance_id VARCHAR(20)}}. Triệu chứng: migration shared-schema xong 2 phút; 10 schema Enterprise chạy job Flyway song song 4 worker, 3 schema lỗi timeout (lock contention), 2 schema lệch phiên bản (bản ghi mới nhất trong {{flyway_schema_history}} là 2.14). Điều tra: Flyway log thấy {{canceling statement due to lock timeout}} trên {{patients}} (bảng 50M rows) ở 3 schema; 2 schema khác job bị kill OOM (container 512MB) do Java migration callback tải toàn bộ metadata. Nguyên nhân gốc: automation migration thiếu retry/backoff, resource limit quá thấp, không có kiểm tra phiên bản sau chạy. Xử lý: (1) tăng container migration 2GB, (2) Flyway config: {{lockRetryCount=60}}, {{outOfOrder=true}}, (3) job migration: chạy theo lô 3 schema/lô, chờ lô trước xong mới chạy lô sau, ghi kết quả từng schema vào bảng {{migration_audit}}, (4) test tự động: sau migration, với mỗi schema kiểm tra bản ghi thành công mới nhất trong {{flyway_schema_history}} đều là 2.15, (5) tenant Enterprise mới onboard: tạo schema, chạy Flyway baseline, add vào config routing. Kết quả: đợt sau migration 2.16 toàn 10 schema xong 8 phút, 0 lỗi, audit log đầy đủ. Đây là minh chứng: hybrid tenancy cần automation migration chặt (lô, retry, audit) chứ không chỉ chia schema.
 
 ### Trả lời mẫu khi phỏng vấn
 Đây là trade-off giữa cô lập và chi phí vận hành. Database-per-tenant cô lập gần như tuyệt đối, dễ backup và xóa tenant, nhưng migration là N nhân M và mỗi DB cần giám sát, backup riêng; với team nhỏ, điều đó thường làm hệ thống kém an toàn hơn trên thực tế. Shared-schema chỉ cần một lần migration nhưng một query thiếu filter là lộ mọi tenant, nên tôi bật RLS của PostgreSQL và có test tự động chống rò. Tôi chọn theo số tenant, compliance và năng lực team: bắt đầu shared cộng RLS, tách tenant lớn sang schema hoặc DB riêng khi có yêu cầu thật, dùng AbstractRoutingDataSource để định tuyến và job migration theo lô có retry và audit. Khi phỏng vấn, tôi tránh trả lời chọn DB-per-tenant cho an toàn, mà nêu rõ trade-off và lộ trình chuyển đổi, vì đó mới là câu trả lời senior. Tôi cũng nhắc rằng chi phí vận hành tỉ lệ với N nhân M nhân thời gian mỗi lần, còn rủi ro rò dữ liệu tỉ lệ với số tenant chung bảng.
@@ -4324,7 +4324,7 @@ orders-3/
 
 ### 2. Vì sao ghi xuống đĩa mà vẫn nhanh
 1. **Page cache**: broker ghi vào file qua OS, dữ liệu nằm ở page cache (RAM do kernel quản lý), lệnh ghi trả về ngay mà **không fsync** từng message (mặc định Kafka để OS tự flush). Consumer đọc dữ liệu vừa ghi thì đọc thẳng từ RAM. Cache nằm ngoài heap nên không tạo áp lực GC, và restart broker cache vẫn còn.
-2. **Batch**: producer gửi cả batch nhiều record; broker lưu nguyên batch (kể cả đã nén) xuống đĩa và gửi nguyên batch cho consumer. Không giải nén, không chuyển đổi.
+2. **Batch**: producer gửi cả batch nhiều record; mặc định broker lưu nguyên batch (kể cả đã nén từ producer) xuống đĩa và gửi nguyên batch cho consumer, không giải nén hay chuyển đổi (chỉ đổi nén/chuyển đổi khi cấu hình broker/producer lệch nhau).
 3. **Zero-copy**: khi consumer fetch, broker dùng {{FileChannel.transferTo}} (Linux {{sendfile}}): dữ liệu đi từ page cache thẳng ra socket, không copy qua bộ nhớ ứng dụng.
 ~~~text
 Đọc thông thường:  disk -> page cache -> heap JVM -> socket buffer -> NIC  (4 lần copy)
@@ -4337,7 +4337,7 @@ Lưu ý: bật **TLS** thì dữ liệu phải được mã hoá trong JVM trư�
 ### 3. Replication: ISR và high watermark
 Mỗi partition có 1 **leader** và các **follower**. Follower chủ động gửi fetch request tới leader để kéo dữ liệu (giống một consumer).
 - **ISR (in-sync replicas)**: tập replica bắt kịp leader. Follower không bắt kịp trong {{replica.lag.time.max.ms}} (mặc định 30 giây) bị loại khỏi ISR.
-- **High watermark (HW)**: offset lớn nhất mà mọi replica trong ISR đã có. Consumer **chỉ đọc được tới HW**, nên không bao giờ thấy record có thể bị mất khi leader đổi.
+- **High watermark (HW)**: ranh giới bằng LEO nhỏ nhất trong ISR; mọi offset nhỏ hơn HW đều đã có ở mọi replica trong ISR. Consumer **chỉ đọc các offset nhỏ hơn HW**, nên không bao giờ thấy record có thể bị mất khi leader đổi.
 ~~~text
 leader    : 0 1 2 3 4 5      (LEO = 6)
 follower A: 0 1 2 3 4 5      (LEO = 6)
@@ -4356,7 +4356,7 @@ ISR = {leader, A, B}  =>  HW = 4  => consumer đọc được offset 0..3
 
 | RF | min.insync.replicas | Mất 1 broker | Mất 2 broker |
 |---|---|---|---|
-| 3 | 1 | vẫn ghi được, có thể mất dữ liệu nếu leader chết tiếp | vẫn ghi, rủi ro cao |
+| 3 | 1 | vẫn ghi được, có thể mất dữ liệu nếu leader chết tiếp trước khi replica còn lại chép kịp | chỉ ghi tiếp nếu replica còn lại đủ điều kiện làm leader, rủi ro mất dữ liệu cao |
 | 3 | **2** | **vẫn ghi, không mất dữ liệu** | ngừng nhận ghi (an toàn) |
 | 3 | 3 | ngừng nhận ghi | ngừng nhận ghi |
 
@@ -4380,12 +4380,12 @@ Thêm {{unclean.leader.election.enable=false}} (mặc định): không cho repli
 - Consumer đọc dữ liệu cũ (replay vài ngày) không có trong page cache, phải đọc đĩa thật và đẩy dữ liệu nóng ra khỏi cache, làm producer và consumer realtime cùng chậm.
 
 ### Ví dụ đời thực
-  Hệ thống xử lý đơn hàng sàn TMĐT: topic {{orders}} 24 partition, RF=3, ingress trung bình 80 MB/s, peak Black Friday 250 MB/s. Năm 2023 Black Friday, producer gửi {{orders}} với {{acks=all}}, {{min.insync.replicas=2}}. Triệu chứng: lúc 20:15 producer bắt đầu nhận {{NotEnoughReplicasException}}, p99 latency tăng từ 15ms lên 2s; consumer lag tăng từ 0 lên 1.2M messages. Điều tra: {{kafka-topics.sh --describe}} thấy partition 5, 11, 18 {{UnderReplicated}}; broker 3 disk I/O wait 95% (NVMe cũ), follower partition 5, 11, 18 trên broker 3 không bắt kịp leader, bị kick khỏi ISR sau 30s ({{replica.lag.time.max.ms}}); ISR co từ 3 xuống 2, {{min.insync.replicas=2}} vẫn cho ghi nhưng chỉ còn leader + 1 follower. lúc 20:18 broker 3 disk full (log retention chưa kịp xoá segment cũ), broker 3 dừng hẳn; cùng lúc follower thứ hai của các partition này (trên broker 5, đĩa cũng quá tải) rớt khỏi ISR, ISR chỉ còn leader, nhỏ hơn {{min.insync.replicas}} → broker từ chối ghi, producer nhận {{NotEnoughReplicasException}}. Nguyên nhân gốc: (1) capacity planning thiếu disk headroom cho peak × RF, (2) không alert {{UnderMinIsrPartitions}} sớm, (3) heap broker 16GB trên máy 32GB, page cache chỉ 16GB, đọc đĩa liên tục khi follower sync. Xử lý: (1) scale thêm 3 broker mới, reassign partition, (2) giảm heap broker xuống 4GB, để 28GB cho page cache, (3) đặt {{retention.bytes}} và {{retention.ms}} cùng dùng, alert khi đĩa broker vượt 70%, (4) alert Prometheus: {{kafka_server_replicamanager_underreplicatedpartitions > 0}} và {{kafka_server_replicamanager_underminisrpartitioncount > 0}} với threshold 0, (5) producer config {{delivery.timeout.ms=120000}}, {{retries=Integer.MAX_VALUE}}. Kết quả: Black Friday năm sau peak 300 MB/s, p99 25ms, 0 {{NotEnoughReplicasException}}, consumer lag < 1000. Đây là minh chứng: {{acks=all}} + {{min.insync.replicas=2}} chỉ an toàn khi ISR không co lại còn 1; page cache và disk capacity là yếu tố quyết định throughput thực tế.
+  Hệ thống xử lý đơn hàng sàn TMĐT: topic {{orders}} 24 partition, RF=3, ingress trung bình 80 MB/s, peak Black Friday 250 MB/s. Năm 2023 Black Friday, producer gửi {{orders}} với {{acks=all}}, {{min.insync.replicas=2}}. Triệu chứng: lúc 20:15 producer bắt đầu nhận {{NotEnoughReplicasException}}, p99 latency tăng từ 15ms lên 2s; consumer lag tăng từ 0 lên 1.2M messages. Điều tra: {{kafka-topics.sh --describe}} thấy partition 5, 11, 18 {{UnderReplicated}}; broker 3 disk I/O wait 95% (NVMe cũ), follower partition 5, 11, 18 trên broker 3 không bắt kịp leader, bị kick khỏi ISR sau 30s ({{replica.lag.time.max.ms}}); ISR co từ 3 xuống 2, {{min.insync.replicas=2}} vẫn cho ghi nhưng chỉ còn leader + 1 follower. lúc 20:18 broker 3 disk full (log retention chưa kịp xoá segment cũ), broker 3 dừng hẳn; cùng lúc follower thứ hai của các partition này (trên broker 5, đĩa cũng quá tải) rớt khỏi ISR, ISR chỉ còn leader, nhỏ hơn {{min.insync.replicas}} → broker từ chối ghi, producer nhận {{NotEnoughReplicasException}}. Nguyên nhân gốc: (1) capacity planning thiếu disk headroom cho peak × RF, (2) không alert {{UnderMinIsrPartitionCount}} sớm, (3) heap broker 16GB trên máy 32GB, page cache chỉ 16GB, đọc đĩa liên tục khi follower sync. Xử lý: (1) scale thêm 3 broker mới, reassign partition, (2) giảm heap broker xuống 4GB, để 28GB cho page cache, (3) đặt {{retention.bytes}} và {{retention.ms}} cùng dùng, alert khi đĩa broker vượt 70%, (4) alert Prometheus: {{kafka_server_replicamanager_underreplicatedpartitions > 0}} và {{kafka_server_replicamanager_underminisrpartitioncount > 0}} với threshold 0, (5) producer config {{delivery.timeout.ms=120000}}, {{retries=Integer.MAX_VALUE}}. Kết quả: Black Friday năm sau peak 300 MB/s, p99 25ms, 0 {{NotEnoughReplicasException}}, consumer lag < 1000. Đây là minh chứng: {{acks=all}} + {{min.insync.replicas=2}} chỉ an toàn khi ISR không co lại còn 1; page cache và disk capacity là yếu tố quyết định throughput thực tế.
 
 ### Trả lời mẫu khi phỏng vấn
-"Kafka nhanh nhờ append-only segment file, page cache của OS làm buffer, và zero-copy sendfile tránh copy qua JVM heap. Độ bền không phải fsync mà là replication: RF=3, acks=all, min.insync.replicas=2 nghĩa là record chỉ ack khi leader và ít nhất 1 follower trong ISR đã ghi. High watermark đảm bảo consumer không đọc record có thể mất. Rủi ro lớn nhất là ISR co lại: nếu min.insync.replicas=1 thì lúc ISR còn 1, acks=all chẳng khác acks=1 và một broker chết là mất dữ liệu; với min.insync.replicas=2 thì partition ngừng nhận ghi thay vì mất dữ liệu. Production tôi gặp Black Friday disk full làm ISR co, producer nhận NotEnoughReplicasException. Giải pháp: giảm heap để nhường RAM cho page cache, alert UnderMinIsrPartitions > 0, capacity planning disk cho peak × RF."
+"Kafka nhanh nhờ append-only segment file, page cache của OS làm buffer, và zero-copy sendfile tránh copy qua JVM heap. Độ bền không phải fsync mà là replication: RF=3, acks=all, min.insync.replicas=2 nghĩa là record chỉ ack khi leader và ít nhất 1 follower trong ISR đã ghi. High watermark đảm bảo consumer không đọc record có thể mất. Rủi ro lớn nhất là ISR co lại: nếu min.insync.replicas=1 thì lúc ISR còn 1, acks=all chẳng khác acks=1 và một broker chết là mất dữ liệu; với min.insync.replicas=2 thì partition ngừng nhận ghi thay vì mất dữ liệu. Production tôi gặp Black Friday disk full làm ISR co, producer nhận NotEnoughReplicasException. Khi bật TLS, dữ liệu phải mã hoá trong JVM nên mất đường zero-copy qua sendfile, CPU broker tăng rõ, vì vậy tôi benchmark cả hai chế độ trước khi chốt capacity. Giải pháp: giảm heap để nhường RAM cho page cache, alert UnderMinIsrPartitionCount > 0, capacity planning disk cho peak × RF."
 
-> Senior tip: alert trên **UnderReplicatedPartitions > 0** và **UnderMinIsrPartitions > 0**; đó là tín hiệu sớm nhất trước khi producer bắt đầu nhận {{NotEnoughReplicasException}}. Khi benchmark, hãy so sánh throughput có và không có TLS, và đo p99 latency của {{acks=all}}, vì nó phụ thuộc follower chậm nhất trong ISR chứ không phải leader.`,
+> Senior tip: alert trên **UnderReplicatedPartitions > 0** và **UnderMinIsrPartitionCount > 0**; đó là tín hiệu sớm nhất trước khi producer bắt đầu nhận {{NotEnoughReplicasException}}. Khi benchmark, hãy so sánh throughput có và không có TLS, và đo p99 latency của {{acks=all}}, vì nó phụ thuộc follower chậm nhất trong ISR chứ không phải leader.`,
   follow: [
     'Vì sao Kafka không fsync từng message mà vẫn được coi là bền? Khi nào bạn vẫn cân nhắc flush thường xuyên hơn?',
     'ISR co lại còn 1 replica trong giờ cao điểm: producer, consumer và on-call nhìn thấy gì?',
@@ -4418,7 +4418,7 @@ send(record) --> serializer --> partitioner --> RecordAccumulator
                                     tối đa max.in.flight request chưa ack / kết nối
 ~~~
 1. **Serializer** biến key/value thành byte.
-2. **Partitioner**: có key thì chọn partition bằng hash murmur2 của key (cùng key cùng partition). **Không có key** thì từ Kafka 3.3 producer dùng chiến lược **sticky**: dồn record vào cùng một partition cho tới khi đầy batch rồi mới đổi partition, nên batch to hơn nhiều so với kiểu round-robin từng record.
+2. **Partitioner**: có key thì chọn partition bằng hash murmur2 của key (cùng key cùng partition). **Không có key** thì từ Kafka 2.4 producer dùng chiến lược **sticky**: dồn record vào cùng một partition cho tới khi đầy batch rồi mới đổi partition, nên batch to hơn nhiều so với kiểu round-robin từng record.
 3. **RecordAccumulator**: mỗi partition có một hàng đợi batch. Tổng bộ nhớ giới hạn bởi {{buffer.memory}} (mặc định 32 MB); đầy thì {{send()}} **block** tối đa {{max.block.ms}} (mặc định 60 s) rồi ném lỗi.
 4. **Sender thread** lấy batch khi batch đầy {{batch.size}} hoặc đã chờ đủ {{linger.ms}}, gộp các batch cùng broker vào một request.
 
@@ -4488,7 +4488,7 @@ Transaction ({{transactional.id}}) đi xa hơn: ghi nhiều partition và commit
   topic: 'microservices',
   level: 'lead',
   q: 'Team muốn dùng Kafka làm hàng đợi job vì "đã có sẵn Kafka". Vì sao consumer group truyền thống không hợp với work queue, Queues for Kafka (share group, KIP-932) giải quyết được gì và còn hạn chế gì?',
-  a: `**Tóm tắt:** Consumer group gán **cả partition cho một consumer** và chỉ lưu **một offset** cho mỗi partition, nên một job chậm chặn mọi job phía sau (head-of-line blocking), số worker tối đa bằng số partition, và không có ack/retry/hẹn giờ cho từng message. **Share group** (KIP-932) cho nhiều consumer cùng lấy record từ một partition và xác nhận **từng record**, nhưng không giữ thứ tự, và tính năng mới ở Kafka 4.x nên phải kiểm tra trạng thái phát hành trước khi dùng production.
+  a: `**Tóm tắt:** Consumer group gán **cả partition cho một consumer** và chỉ lưu **một offset** cho mỗi partition, nên một job chậm chặn mọi job phía sau (head-of-line blocking), số worker tối đa bằng số partition, và không có ack/retry/hẹn giờ cho từng message. **Share group** (KIP-932) cho nhiều consumer cùng lấy record từ một partition và xác nhận **từng record**, nhưng không giữ thứ tự, và đã production-ready từ Kafka 4.2, nhưng vẫn phải kiểm tra đúng phiên bản cluster trước khi dùng production.
 
 ### Vấn đề 1: head-of-line blocking theo partition
 ~~~text
@@ -4517,16 +4517,16 @@ Offset commit nghĩa là "mọi record trước offset này đã xong". Nếu re
 Ý tưởng: thêm loại group mới, nơi các consumer **chia nhau từng record** thay vì chia partition.
 - Nhiều consumer cùng đọc một partition; số consumer **có thể lớn hơn số partition**.
 - Broker cho consumer **mượn (acquire)** record kèm một khoá có thời hạn. Hết hạn mà chưa xác nhận thì record được giao cho consumer khác, giống visibility timeout của SQS.
-- Consumer xác nhận từng record: **ACCEPT** (xong), **RELEASE** (trả lại để giao lại), **REJECT** (không xử lý được, không giao lại).
+- Consumer xác nhận từng record: **ACCEPT** (xong), **RELEASE** (trả lại để giao lại), **REJECT** (không xử lý được, không giao lại); từ Kafka 4.2 có thêm **RENEW** để gia hạn khoá khi xử lý lâu hơn thời hạn mặc định.
 - Broker đếm **số lần giao** mỗi record; vượt giới hạn thì record bị bỏ qua (archive), chống poison message lặp vô hạn.
 - Client Java mới: {{KafkaShareConsumer}}.
 
-Trạng thái phát hành: early access ở Kafka 4.0, preview ở 4.1. Trước khi dùng production, đọc release notes và tài liệu đúng phiên bản cluster của bạn để biết đã ổn định chưa và cấu hình bật tính năng.
+Trạng thái phát hành: early access ở Kafka 4.0, preview ở 4.1 và production-ready (GA) ở Kafka 4.2. Trước khi dùng production, vẫn đọc release notes đúng phiên bản cluster của bạn để biết cấu hình bật tính năng (ví dụ nâng {{share.version}}) và mức tương thích của client/framework.
 
 ### Hạn chế cần nói rõ khi phỏng vấn
 - **Không có thứ tự**: record cùng key có thể được xử lý đồng thời bởi hai consumer. Cần thứ tự theo key thì vẫn dùng consumer group.
 - Số record đang được mượn trên mỗi partition có giới hạn, nên partition vẫn là đơn vị giới hạn ở mức nào đó.
-- Record bị REJECT hoặc vượt số lần giao chỉ bị bỏ qua; ở thiết kế ban đầu **không** tự chuyển sang DLQ, bạn vẫn phải tự ghi lại job lỗi để điều tra.
+- Record bị REJECT hoặc vượt số lần giao mặc định bị archive (bỏ qua khỏi nhóm) chứ **không** tự thành DLQ; từ Kafka 4.4 mới có DLQ tuỳ chọn cho share group (KIP-1191, cần bật {{share.version=2}} và cấu hình topic DLQ). Bạn vẫn phải tự ghi lại job lỗi để điều tra.
 - Không có hẹn giờ giao (delay) hay priority như broker hàng đợi chuyên dụng.
 - Không thay thế transaction exactly-once của consumer group; xử lý vẫn là at-least-once, handler phải idempotent.
 - Hệ sinh thái (framework, monitoring, managed service) cần thời gian để hỗ trợ đầy đủ.
@@ -4540,7 +4540,7 @@ Trạng thái phát hành: early access ở Kafka 4.0, preview ở 4.1. Trước
 Một hệ thống xuất PDF nhận 25 job/s vào topic {{pdf-jobs}} có 12 partition, nhưng duration xử lý lệch từ 2 đến 55 giây. Giờ cao điểm, p95 duration chờ tăng từ 20 giây lên 9 phút dù cụm có 24 pod. Lệnh {{kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group pdf-workers}} cho thấy lag dồn vào P3 và P7; log ứng dụng ghi nhận hai job 52 và 48 giây ở đầu hai partition này. Chỉ 12 pod được gán partition, 12 pod còn lại không có việc. Nguyên nhân gốc là head-of-line blocking và giới hạn song song theo partition, không phải broker thiếu CPU. Team chuyển phần render sang SQS để mỗi worker nhận job độc lập, dùng visibility timeout lớn hơn p99 duration render và redrive policy đưa job lỗi sang DLQ; Kafka vẫn giữ event nghiệp vụ. Với 36 worker, p95 chờ còn 28 giây, backlog 8.400 job hết sau 11 phút và không còn pod rảnh do thiếu partition.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi sẽ không mặc định coi Kafka là work queue chỉ vì hệ thống đã có Kafka. Trong consumer group, một partition chỉ thuộc về một consumer, còn offset commit đại diện cho toàn bộ tiến trình trước offset đó. Vì vậy, một PDF mất 60 giây có thể chặn nhiều job một giây phía sau, và số worker hữu dụng không vượt quá số partition. Nếu tôi tự xử lý song song rồi commit offset lớn nhất, tôi còn có nguy cơ bỏ qua job chưa hoàn tất hoặc phải xử lý lại cả một khoảng message khi crash. Share group của KIP-932 giải quyết phần lớn khoảng trống này: nhiều consumer cùng acquire record trên một partition và xác nhận từng record bằng ACCEPT, RELEASE hoặc REJECT. Đổi lại, tôi mất ordering theo key, vẫn phải thiết kế handler idempotent và chưa có delay hay priority như hàng đợi chuyên dụng. Trên production, tôi sẽ đo phân phối duration job, lag theo partition và nhu cầu retry trước khi chọn. Job ngắn, đều và cần replay có thể ở lại consumer group. Job dài, duration biến động và cần delayed retry thì tôi ưu tiên SQS hoặc RabbitMQ; share group chỉ là phương án khi phiên bản Kafka, công cụ giám sát và kinh nghiệm vận hành của team đã sẵn sàng."
+"Tôi sẽ không coi Kafka là work queue chỉ vì đã có Kafka. Trong consumer group, một partition chỉ thuộc về một consumer, còn offset commit đại diện cho mọi tiến trình trước đó. Vì vậy, một PDF mất 60 giây có thể chặn nhiều job một giây phía sau, và số worker hữu dụng không vượt quá số partition. Nếu tự xử lý song song rồi commit offset lớn nhất, tôi có nguy cơ bỏ qua job chưa xong hoặc xử lý lại cả khoảng message khi crash. Share group của KIP-932 giải quyết phần lớn khoảng trống này: nhiều consumer cùng acquire record trên một partition và xác nhận từng record bằng ACCEPT, RELEASE hoặc REJECT. Đổi lại, tôi mất ordering theo key, vẫn cần handler idempotent và chưa có delay hay priority như hàng đợi chuyên dụng. Trên production, tôi đo phân phối duration job, lag theo partition và nhu cầu retry trước khi chọn. Job ngắn, đều và cần replay có thể ở lại consumer group. Job dài, duration biến động và cần delayed retry thì tôi ưu tiên SQS hoặc RabbitMQ; share group chỉ là phương án khi phiên bản Kafka, công cụ giám sát và kinh nghiệm vận hành của team đã sẵn sàng."
 
 > Senior tip: khi team nói "đã có sẵn Kafka", hãy hỏi lại 3 câu: job dài nhất bao lâu, có cần thứ tự không, và job lỗi thì ai xử lý. Tôi từng thấy một topic 6 partition chứa job xuất Excel 3 phút: một sáng thứ Hai 200 người cùng bấm xuất, thời gian chờ lên 1 tiếng trong khi 20 pod khác ngồi chơi; chuyển sang SQS với 20 worker là hết.`,
   follow: [
@@ -4561,7 +4561,7 @@ Một hệ thống xuất PDF nhận 25 job/s vào topic {{pdf-jobs}} có 12 par
   topic: 'microservices',
   level: 'lead',
   q: 'Kafka topic thanh toán dùng {{replication.factor=3}}, {{acks=all}}, {{min.insync.replicas=2}}. Giải thích replication (leader/follower, ISR, high watermark) từng bước, và khi nào vẫn mất dữ liệu đã ack hay chưa ack?',
-  a: `**Tóm tắt:** Mỗi partition có 1 **leader** (nhận đọc/ghi) và các **follower** sao chép log từ leader; **ISR** (In-Sync Replicas) là tập replica đang bắt kịp leader. Với {{acks=all}} + {{min.insync.replicas=2}}, producer chỉ nhận ack khi leader và ít nhất 1 follower khác đã ghi vào log cục bộ. **High watermark** (HWM) là offset cao nhất mà mọi replica trong ISR đã có; consumer chỉ đọc tới HWM. Mất dữ liệu đã ack vẫn xảy ra nếu {{unclean.leader.election.enable=true}} và mọi ISR chết, buộc bầu một follower lạc hậu làm leader.
+  a: `**Tóm tắt:** Mỗi partition có 1 **leader** (nhận đọc/ghi) và các **follower** sao chép log từ leader; **ISR** (In-Sync Replicas) là tập replica đang bắt kịp leader. Với {{acks=all}} + {{min.insync.replicas=2}}, producer chỉ nhận ack khi leader và ít nhất 1 follower khác đã ghi vào log cục bộ. **High watermark** (HWM) là ranh giới bằng LEO nhỏ nhất trong ISR; consumer chỉ đọc các offset nhỏ hơn HWM. Mất dữ liệu đã ack vẫn xảy ra nếu {{unclean.leader.election.enable=true}} và mọi ISR chết, buộc bầu một follower lạc hậu làm leader.
 
 ### Hiểu nhanh (ví dụ đời thường)
 Hãy tưởng tượng một **sổ cái** ở quầy thu ngân (leader). Có 2 nhân viên khác (follower) ngồi chép lại từng dòng vào sổ phụ của mình. Chỉ khi **ít nhất 1 nhân viên chép phụ xác nhận đã ghi** (acks=all, min ISR=2 nghĩa là leader + 1 follower) thì thu ngân mới nói "đã nhận tiền" với khách. Khách chỉ được phép đọc báo cáo tới dòng mà **các replica trong ISR đều đã có** (high watermark), vì dòng chỉ leader có có thể biến mất nếu leader bị hỏng.
@@ -4571,19 +4571,19 @@ Hãy tưởng tượng một **sổ cái** ở quầy thu ngân (leader). Có 2 
 - **Leader**: replica duy nhất xử lý mọi request đọc/ghi của partition đó.
 - **Follower**: replica chỉ sao chép (fetch - kéo dữ liệu) từ leader, không phục vụ client trực tiếp.
 - **ISR (In-Sync Replicas)**: tập replica (gồm leader) mà độ trễ sao chép nằm trong ngưỡng {{replica.lag.time.max.ms}} (mặc định 30 giây). Follower quá chậm bị đuổi khỏi ISR.
-- **HW (High Watermark)**: offset lớn nhất mà **tất cả** replica trong ISR đã ghi; dữ liệu trên HW chưa "committed" với consumer.
+- **HW (High Watermark)**: ranh giới bằng LEO nhỏ nhất trong ISR; mọi offset **nhỏ hơn HW** đã có ở tất cả replica trong ISR và được coi là committed, offset từ HW trở đi chưa.
 - **LEO (Log End Offset)**: offset kế tiếp sẽ ghi trên từng replica.
 - **Unclean leader election**: cho phép bầu leader từ replica **không** thuộc ISR (có thể thiếu dữ liệu) - đánh đổi an toàn dữ liệu lấy tính sẵn sàng.
 
 ### Bên trong: dữ liệu trông thế nào
 Mỗi replica là một **log** (chuỗi file segment trên đĩa, ghi nối đuôi - append-only), mỗi message có offset tăng dần:
 ~~~text
-Broker 1 (Leader,  P0)  LEO=105  HW=102:  [98][99][100][101][102][103][104]
-Broker 2 (Follower,P0)  LEO=103  HW=102:  [98][99][100][101][102][103]      (đang fetch 104)
-Broker 3 (Follower,P0)  LEO=102  HW=102:  [98][99][100][101][102]           (chậm -> sắp bị đuổi ISR)
+Broker 1 (Leader,  P0)  LEO=105:  [98][99][100][101][102][103][104]
+Broker 2 (Follower,P0)  LEO=104:  [98][99][100][101][102][103]      (đang fetch 104)
+Broker 3 (Follower,P0)  LEO=102:  [98][99][100][101]           (chậm -> sắp bị đuổi ISR)
 
-ISR = {Broker1, Broker2} (Broker3 lag > 30s -> bị loại)
-Consumer chỉ thấy tới offset 102 (HW). Offset 103,104 chưa "commit".
+ISR = {Broker1, Broker2} (Broker3 lag > 30s -> bị loại)  =>  HW = min(105,104) = 104
+Consumer chỉ thấy tới offset 103 (nhỏ hơn HW). Offset 104 chưa "commit".
 ~~~
 
 ### Chuyện gì xảy ra theo thứ tự (produce với acks=all)
@@ -4591,8 +4591,8 @@ Consumer chỉ thấy tới offset 102 (HW). Offset 103,104 chưa "commit".
 2. Leader append vào log cục bộ (LEO leader tăng).
 3. Follower liên tục gửi **Fetch request** tới leader (cơ chế giống consumer nội bộ), leader trả về dữ liệu mới.
 4. Mỗi follower append vào log cục bộ, báo lại vị trí đã bắt kịp.
-5. Leader tính **HW = min(LEO của mọi replica trong ISR)**. Vì sao lấy min? Chỉ offset mà *mọi* ISR đều có mới an toàn nếu leader chết.
-6. Khi HW >= offset của batch producer gửi **và** số replica trong ISR >= {{min.insync.replicas}}, leader trả **ack** cho producer.
+5. Leader tính **HW = min(LEO của mọi replica trong ISR)**. Vì sao lấy min? Mọi offset nhỏ hơn HW đều có ở *mọi* ISR nên mới an toàn nếu leader chết.
+6. Khi HW đã vượt offset cuối của batch producer gửi (HW > offset cuối) **và** số replica trong ISR >= {{min.insync.replicas}}, leader trả **ack** cho producer.
 7. HW mới được lan truyền cho follower trong fetch response tiếp theo.
 
 ~~~seq
@@ -4606,15 +4606,15 @@ Follower(B2) -> Follower(B2): append, LEO=105
 Follower(B3) -> Leader(B1): Fetch(offset=102)
 Leader(B1) --> Follower(B3): data [102..104] (chậm)
 Leader(B1) -> Leader(B1): ISR={B1,B2}, HW=min(105,105)=105
-Leader(B1) --> Producer: ack (HW>=batch, ISR>=2)
+Leader(B1) --> Producer: ack (HW qua batch, ISR>=2)
 note Leader(B1)..Follower(B3): B3 lag quá 30s -> bị loại khỏi ISR, không chặn ack
 ~~~
 
 ### Mất dữ liệu xảy ra khi nào? (bảng kịch bản)
 | Kịch bản | Cấu hình | Kết quả | Vì sao |
 |---|---|---|---|
-| Leader chết, ISR còn follower bắt kịp | {{acks=all}}, {{min.insync.replicas=2}}, {{unclean.leader.election.enable=false}} | **Không mất** dữ liệu đã ack | Leader mới bầu từ ISR, ISR đã có >= HW |
-| Leader chết, mọi follower đều bị loại khỏi ISR; unclean **tắt** | như trên, {{unclean=false}} | Partition **ngừng ghi** (producer lỗi {{NotEnoughReplicas}}), **không mất** | Kafka ưu tiên an toàn, chấp nhận không sẵn sàng |
+| Leader chết, ISR còn follower bắt kịp | {{acks=all}}, {{min.insync.replicas=2}}, {{unclean.leader.election.enable=false}} | **Không mất** dữ liệu đã ack | Leader mới bầu từ ISR, mọi offset nhỏ hơn HW đều có trên ISR |
+| Leader chết, mọi follower đều bị loại khỏi ISR; unclean **tắt** | như trên, {{unclean=false}} | Partition **ngừng ghi** (chưa có leader đủ điều kiện), **không mất** | Kafka ưu tiên an toàn, chấp nhận không sẵn sàng |
 | Leader chết, mọi follower bị loại khỏi ISR; unclean **bật** | {{unclean.leader.election.enable=true}} | **Mất** dữ liệu đã ack | Bầu follower lạc hậu (LEO thấp) làm leader, HW bị cắt xuống LEO của nó; dữ liệu leader cũ có nhưng follower mới không có bị mất vĩnh viễn |
 | {{acks=1}} (chỉ leader ack) | {{acks=1}} | **Mất** dữ liệu đã ack nếu leader chết trước khi follower fetch | Producer nghĩ thành công nhưng chỉ leader có bản ghi |
 | {{acks=all}} nhưng {{min.insync.replicas=1}} | mặc định nguy hiểm | **Mất** nếu leader (ISR chỉ còn nó) chết sau ack, trước khi follower kịp chép | "all" lúc đó chỉ là leader |
@@ -4636,7 +4636,7 @@ Topic: payments  Partition: 0  Leader: 1  Replicas: 1,2,3  Isr: 1,2
 ~~~
 
 ### Ví dụ đời thực
-Topic {{payments}} có ba replica trên B1, B2, B3, dùng {{acks=all}} và {{min.insync.replicas=2}}. B3 chậm đĩa nên rời ISR; {{kafka-topics.sh --bootstrap-server broker:9092 --describe --topic payments}} lúc đó báo {{Replicas: 1,2,3}} nhưng {{Isr: 1,2}}. Một sự cố nguồn làm B1 và B2 cùng mất kết nối, trong khi cấu hình {{unclean.leader.election.enable=true}} cho phép B3 lên leader. Sau failover, 180 giao dịch đã được producer báo thành công nhưng không còn trên leader mới; metric {{UncleanLeaderElectionsPerSec}} tăng từ 0 lên 1 là dẫn chứng xác nhận đường bầu leader không sạch. Nguyên nhân gốc là ưu tiên availability khi không còn ISR, chứ không phải {{acks=all}} hoạt động sai. Team tạm chặn ghi, đối soát eventId với nguồn nghiệp vụ để khôi phục có kiểm soát, rồi tắt unclean election và alert khi ISR co lại. Bài kiểm thử lặp lại sự cố cho thấy partition từ chối ghi bằng {{NotEnoughReplicas}} thay vì mất dữ liệu đã ack; hệ thống chấp nhận 4 phút gián đoạn để giữ RPO bằng 0 cho bản ghi đã xác nhận.
+Topic {{payments}} có ba replica trên B1, B2, B3, dùng {{acks=all}} và {{min.insync.replicas=2}}. B3 chậm đĩa nên rời ISR; {{kafka-topics.sh --bootstrap-server broker:9092 --describe --topic payments}} lúc đó báo {{Replicas: 1,2,3}} nhưng {{Isr: 1,2}}. Một sự cố nguồn làm B1 và B2 cùng mất kết nối, trong khi cấu hình {{unclean.leader.election.enable=true}} cho phép B3 lên leader. Sau failover, 180 giao dịch đã được producer báo thành công nhưng không còn trên leader mới; metric {{UncleanLeaderElectionsPerSec}} tăng từ 0 lên 1 là dẫn chứng xác nhận đường bầu leader không sạch. Nguyên nhân gốc là ưu tiên availability khi không còn ISR, chứ không phải {{acks=all}} hoạt động sai. Team tạm chặn ghi, đối soát eventId với nguồn nghiệp vụ để khôi phục có kiểm soát, rồi tắt unclean election và alert khi ISR co lại. Bài kiểm thử lặp lại sự cố cho thấy partition ngừng ghi vì không bầu được leader đủ điều kiện, thay vì mất dữ liệu đã ack; hệ thống chấp nhận 4 phút gián đoạn để giữ RPO bằng 0 cho bản ghi đã xác nhận.
 
 ### Trả lời mẫu khi phỏng vấn
 "Với replication factor bằng ba, mỗi partition có một leader nhận ghi và hai follower liên tục fetch dữ liệu từ leader. ISR là tập replica đang bắt kịp; high watermark là ranh giới dữ liệu đã có trên mọi replica trong ISR và consumer không đọc vượt ranh giới đó. Khi tôi dùng acks=all với min.insync.replicas=2, toàn bộ ISR hiện tại phải ghi nhận batch và ISR phải có ít nhất hai replica trước khi producer nhận ack. Cấu hình này chịu được mất một replica đang trong ISR mà không mất bản ghi đã xác nhận. Một điểm hay bị bỏ sót là unclean leader election: nếu mọi ISR cùng mất và Kafka được phép chọn replica lạc hậu, leader mới có thể thiếu các offset đã ack, nên dữ liệu bị mất thật. Ngược lại, nếu tắt unclean election, partition sẽ ngừng phục vụ ghi khi không đủ replica an toàn; producer phải retry hoặc backpressure, không được fail-open. Trên production, tôi theo dõi UnderReplicatedPartitions, biến động ISR và UncleanLeaderElectionsPerSec, idempotence cũng được bật để retry không tạo duplicate. Tôi chọn đánh đổi availability lấy durability cho thanh toán, nhưng vẫn cần runbook vì acks=all không thay thế backup, đối soát hay kiểm thử failover."
