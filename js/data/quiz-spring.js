@@ -14348,6 +14348,353 @@ Hệ quả thực tế của việc phân loại đúng tầng: test này thuộ
 
 > Senior tip: khi bị hỏi "test này là unit hay integration", trả lời bằng ranh giới tiến trình: "có gọi ra một tiến trình ngoài Chương trình đang chạy (DB, broker, service khác) không?" Có là integration, không là unit. Cách phân loại này cũng quyết định tốc độ kỳ vọng và vị trí của test trong pipeline CI.`
 },
+{
+  id: 'qz-db-951',
+  topic: 'db', level: 'senior',
+  q: `Transaction A ở mức REPEATABLE READ đọc hàng order id = 10 (status = 'PENDING'). Transaction B cập nhật hàng đó thành 'SHIPPED' và commit. A sau đó chạy UPDATE orders SET status = 'CANCELLED' WHERE id = 10. PostgreSQL xử lý thế nào?`,
+  options: [
+    'A cập nhật thành công, status thành CANCELLED, ghi đè thay đổi của B (lost update được cho phép ở REPEATABLE READ)',
+    'PostgreSQL báo lỗi SQLSTATE 40001 (could not serialize access due to concurrent update) và abort transaction A, A phải retry',
+    'A bị chờ tại câu UPDATE cho đến khi B commit, rồi A cập nhật lên SHIPPED (giá trị B đã ghi) và thành công',
+    'A cập nhật thành công nhưng chỉ khi có @Version trên entity, nếu không PostgreSQL không phát hiện xung đột'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Ở REPEATABLE READ, PostgreSQL phát hiện write-write conflict: nếu dòng bạn UPDATE đã bị transaction khác sửa sau snapshot của bạn, PostgreSQL abort transaction của bạn với mã 40001.
+
+### Vì sao đúng
+REPEATABLE READ của PostgreSQL dùng snapshot isolation: mỗi transaction thấy snapshot cố định lúc bắt đầu. Khi A chạy UPDATE, PostgreSQL kiểm tra dòng id = 10: version hiện tại trong DB là do B ghi (SHIPPED), khác với version trong snapshot của A (PENDING). PostgreSQL không cho ghi đè (sẽ gây lost update) mà báo lỗi "could not serialize access due to concurrent update", SQLSTATE 40001. Transaction A bị đánh dấu aborted, mọi lệnh sau trong A đều lỗi cho đến khi rollback. Ứng dụng phải bắt lỗi 40001 và retry **toàn bộ logic** trong một transaction mới.
+
+### Vì sao các phương án còn lại sai
+- **Lost update được cho phép**: ngược lại, REPEATABLE READ chính là mức ngăn lost update bằng cách báo lỗi 40001.
+- **Chờ rồi cập nhật lên SHIPPED**: đó là hành vi của READ COMMITTED (chờ lock hàng), không phải REPEATABLE READ. Ở REPEATABLE READ, xung đột ghi được phát hiện lúc thực thi UPDATE, không chờ lock.
+- **Chỉ phát hiện với @Version**: @Version là cơ chế ứng dụng (optimistic locking), PostgreSQL phát hiện xung đột ở mức DB độc lập với ORM.
+
+### Cách retry đúng
+~~~java
+@Retryable(retryFor = {SQLException.class}, maxAttempts = 3, backoff = @Backoff(delay = 50))
+@Transactional
+public void cancelOrder(Long id) {
+    Order o = repo.findById(id).orElseThrow();
+    o.setStatus("CANCELLED");
+    repo.save(o); // flush lúc commit sẽ trigger 40001 nếu xung đột
+}
+~~~
+Lưu ý: retry phải bao quanh cả method @Transactional (transaction mới mỗi lần retry), không retry bên trong transaction cũ.
+
+> Senior tip: REPEATABLE READ báo 40001 khi cập nhật dòng đã bị transaction khác sửa sau snapshot. SERIALIZABLE (SSI) cũng báo 40001 nhưng phát hiện thêm read-write conflict (phantom). Xem qz-db-942 và qz-db-931.`
+},
+{
+  id: 'qz-db-952',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Về vacuum freeze và transaction ID wraparound trong PostgreSQL, phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Vacuum freeze gán txid đặc biệt FrozenTransactionId cho các tuple đủ tuổi, ngăn không cho chúng bị coi là "trong tương lai" khi transaction ID 32-bit quay vòng',
+    'Vacuum freeze chạy tự động mỗi khi autovacuum chạy, không cần cấu hình riêng, và chỉ tác động lên index chứ không đọc heap',
+    'Khi database gần ngưỡng wraparound (autovacuum_freeze_max_age), PostgreSQL ép buộc autovacuum chạy freeze ngay cả khi tải cao, và có thể từ chối transaction mới ghi nếu không kịp',
+    'Transaction ID wraparound chỉ xảy ra trên hệ thống chạy liên tục nhiều năm; ứng dụng khởi động lại mỗi tuần không bao giờ gặp'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Vacuum freeze gán FrozenTransactionId cho tuple cũ, ngăn wraparound; khi gần ngưỡng, PostgreSQL ép autovacuum freeze và có thể từ chối ghi mới.
+
+### Vì sao đúng
+PostgreSQL dùng transaction ID (txid) 32-bit để xác định tuple nào visible cho transaction nào. TxID tăng không ngừng và quay vòng sau ~4 tỷ. Tuple cũ nếu không được "đóng băng" (freeze) sẽ bị coi là "trong tương lai" sau khi quay vòng → dữ liệu mất. **Vacuum freeze** (chạy như một phần của VACUUM hoặc autovacuum) gán FrozenTransactionId (2) cho tuple đủ tuổi (tuổi > vacuum_freeze_min_age), đánh dấu "tuple này luôn visible cho mọi transaction".
+
+Khi tuổi transaction cũ nhất trong database tiến gần **autovacuum_freeze_max_age** (mặc định 200 triệu), PostgreSQL coi đây là mức khẩn cấp: autovacuum được kích hoạt ngay lập tức với ưu tiên cao, bỏ qua cost-based delay, chạy freeze gấp. Nếu tuổi transaction cũ nhất tiếp tục tiến gần ngưỡng wraparound (khoảng 2 tỷ transaction), PostgreSQL **từ chối transaction mới ghi** (chỉ cho read) để bảo vệ dữ liệu, báo lỗi "database is not accepting commands to avoid wraparound data loss".
+
+### Vì sao các phương án còn lại sai
+- **Freeze chạy tự động mọi lúc, chỉ đọc index**: freeze đọc **heap** để tìm tuple cần đóng băng, không chỉ index; và không phải mọi lần autovacuum đều freeze (chỉ khi tuple đủ tuổi).
+- **Chỉ hệ thống chạy nhiều năm mới gặp**: wraparound phụ thuộc vào **số transaction**, không phải thời gian. Hệ thống OLTP nặng (hàng triệu transaction/ngày) có thể chạm ngưỡng trong vài tuần. Khởi động lại app không reset txid của database.
+
+### Giám sát
+~~~sql
+SELECT datname, age(datfrozenxid) AS frozen_age,
+       ROUND(100 * age(datfrozenxid) / current_setting('autovacuum_freeze_max_age')::int) AS pct_towards_wraparound
+FROM pg_database
+WHERE datallowconn;
+~~~
+Cần alert khi pct > 50%.
+
+> Senior tip: bảng lớn cần tune autovacuum riêng (scale_factor thấp, cost_limit cao) để freeze kịp. Đừng tắt autovacuum; VACUUM FREEZE thủ công (vacuumdb -F) chỉ dùng trong bảo trì có kế hoạch. Xem qz-db-940, qz-db-943.`
+},
+{
+  id: 'qz-db-953',
+  topic: 'db', level: 'senior',
+  q: `Bảng events có index B-tree: CREATE INDEX ON events (created_at ASC). Query sau:
+~~~sql
+SELECT * FROM events WHERE created_at > '2026-01-01' ORDER BY created_at DESC LIMIT 10;
+~~~
+Planner có dùng index để tránh Sort không?`,
+  options: [
+    'Có, index ASC hỗ trợ cả ORDER BY ASC và DESC bằng cách quét ngược (Backward Scan), không cần Sort',
+    'Không, ORDER BY DESC conflict với ASC của index nên PostgreSQL phải thêm node Sort',
+    'Chỉ dùng được nếu tạo thêm index created_at DESC',
+    'Dùng được nhưng phải rewrite query thành ORDER BY created_at ASC LIMIT 10 rồi đảo ngược ở ứng dụng'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Có, index ASC dùng được cho ORDER BY DESC nhờ Backward Scan; planner quét ngược từ cuối index về đầu, không cần Sort.
+
+### Vì sao đúng
+Các trang lá của B-tree liên kết hai chiều (doubly linked). Index trên created_at ASC cho phép:
+- **Forward Scan**: quét từ trái sang phải → ORDER BY ASC
+- **Backward Scan**: quét từ phải sang trái → ORDER BY DESC
+Planner chọn Backward Scan, đọc 10 entry đầu tiên từ cuối index (giá trị created_at lớn nhất thỏa điều kiện > '2026-01-01') rồi dừng nhờ LIMIT. EXPLAIN sẽ hiện "Index Scan Backward using idx_events_created_at ... Limit".
+
+### Vì sao các phương án còn lại sai
+- **Conflict cần Sort**: sai, Backward Scan là tính năng chuẩn của B-tree; PostgreSQL dùng nó thường xuyên.
+- **Bắt buộc index DESC**: chỉ cần khi ORDER BY nhiều cột hướng trộn lẫn (ví dụ category ASC, created_at DESC) — lúc đó index (category, created_at) quét ngược cho category DESC nên không khớp, cần index (category, created_at DESC).
+- **Rewrite ở ứng dụng**: không cần, planner tối ưu hóa tự động.
+
+### Lưu ý về NULL
+Index ASC mặc định trả NULL cuối (NULLS LAST) khi quét forward, và NULL đầu (NULLS FIRST) khi quét backward. Nếu query là ORDER BY created_at DESC NULLS FIRST, Backward Scan của index ASC mặc định khớp (NULLS FIRST). Nếu query ORDER BY created_at DESC NULLS LAST, planner có thể không dùng Backward Scan (cần index ASC NULLS LAST hoặc index DESC NULLS LAST). Xem qz-db-028.
+
+> Senior tip: luôn kiểm tra EXPLAIN (ANALYZE, BUFFERS) xem có "Index Scan Backward" hay "Sort". Với LIMIT nhỏ, Backward Scan cực nhanh vì chỉ đọc đúng số entry cần thiết.`
+},
+{
+  id: 'qz-db-954',
+  topic: 'db', level: 'senior',
+  multi: true,
+  q: `Kết hợp partial index và covering index (INCLUDE) trong PostgreSQL. Câu nào đúng? (Chọn 2)`,
+  options: [
+    'CREATE INDEX ON orders (created_at) INCLUDE (status) WHERE status = \'PENDING\' — hợp lệ: index chỉ chứa hàng PENDING, và status nằm trong INCLUDE cho index-only scan',
+    'Partial index không thể có INCLUDE vì INCLUDE làm tăng kích thước index, trái với mục đích partial index là nhỏ gọn',
+    'CREATE INDEX ON orders (customer_id) INCLUDE (status, created_at) WHERE status = \'PENDING\' — query WHERE customer_id = ? AND status = \'PENDING\' ORDER BY created_at DESC LIMIT 20 dùng được index-only scan + backward scan',
+    'INCLUDE cột nằm trong điều kiện WHERE của partial index (ví dụ status) là thừa vì status đã biết giá trị, không cần lưu thêm'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Partial index + INCLUDE hợp lệ; cho phép index-only scan trên tập hàng thỏa điều kiện WHERE; query khớp điều kiện AND ORDER BY khớp hướng index thì dùng được cả hai tối ưu.
+
+### Vì sao đúng
+**Partial index**: chỉ index hàng thỏa WHERE status = 'PENDING' → index nhỏ, ghi nhanh (chỉ 0.1% hàng cần cập nhật index). **INCLUDE**: thêm cột vào lá index không tham gia sắp xếp → hỗ trợ index-only scan (không đọc heap khi visibility map all-visible).
+
+Kết hợp cả hai: {{CREATE INDEX ... ON orders (customer_id, created_at) INCLUDE (status) WHERE status = 'PENDING'}}:
+- Key: (customer_id, created_at) → tìm nhanh customer_id, sẵn sắp xếp cho ORDER BY created_at
+- INCLUDE (status) → index-only scan cho SELECT status
+- WHERE status = 'PENDING' → chỉ index hàng PENDING
+
+Query {{WHERE customer_id = ? AND status = 'PENDING' ORDER BY created_at DESC LIMIT 20}}: planner thấy điều kiện status khớp predicate index, dùng index (Backward Scan trên created_at trong key), trả status từ INCLUDE → **index-only scan + backward scan + limit pushdown**.
+
+### Vì sao các phương án còn lại sai
+- **Partial không được INCLUDE**: sai, PostgreSQL cho phép INCLUDE trên partial index từ bản 11. INCLUDE không làm index "to" đáng kể (chỉ thêm cột ở lá), vẫn nhỏ nhờ predicate WHERE.
+- **INCLUDE cột trong WHERE là thừa**: đúng là status = 'PENDING' cố định trong index, nhưng INCLUDE vẫn hữu ích cho index-only scan — planner không phải đọc heap để lấy status, và nếu sau này predicate index đổi (status IN (...)), INCLUDE vẫn dùng được.
+
+> Senior tip: partial + covering là "bom nguyên tử" cho query hot path trên trạng thái hiếm (PENDING, FAILED...). Chỉ cần đảm bảo query viết điều kiện khớp predicate (status = 'PENDING' chứ không phải status IN ('PENDING', 'PROCESSING')).`
+},
+{
+  id: 'qz-db-955',
+  topic: 'db', level: 'lead',
+  q: `Ứng dụng dùng pg_advisory_xact_lock(key) để đảm bảo chỉ một instance chạy job migration schema. Một instance crash giữa chừng trong transaction (khi đã lấy lock). Lock bị giải phóng khi nào?`,
+  options: [
+    'Lock vẫn giữ mãi cho đến khi instance khởi động lại và gọi unlock rõ ràng, vì advisory lock gắn với process',
+    'Lock tự giải phóng ngay khi transaction kết thúc (commit hoặc rollback), kể cả khi crash, vì pg_advisory_xact_lock gắn với transaction',
+    'Lock chỉ giải phóng khi session kết thúc (ngắt kết nối TCP), crash instance không tự giải phóng cho đến khi connection pool timeout',
+    'PostgreSQL phát hiện crash và giải phóng lock sau deadlock_timeout (mặc định 1 giây)'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** pg_advisory_xact_lock tự giải phóng khi transaction kết thúc (commit/rollback), kể cả crash — an toàn cho job scheduler.
+
+### Vì sao đúng
+PostgreSQL có hai loại advisory lock:
+- **Session-level** ({{pg_advisory_lock}}): gắn với session, giữ đến khi cùng session gọi unlock hoặc session ngắt kết nối. Nếu ứng dụng crash giữa chừng mà quên unlock, lock treo → các instance khác bị chặn vô thời hạn.
+- **Transaction-level** ({{pg_advisory_xact_lock}}): gắn với **transaction hiện tại**. Khi transaction kết thúc (commit thành công, rollback do lỗi, hoặc client ngắt kết nối giữa chừng khiến transaction bị abort), PostgreSQL **tự động giải phóng** mọi transaction-level lock của transaction đó.
+
+Do đó {{pg_advisory_xact_lock}} là lựa chọn an toàn cho migration lock, job scheduler: instance crash giữa chừng → transaction abort → lock tự giải phóng → instance khác có thể tiếp tục.
+
+### Vì sao các phương án còn lại sai
+- **Giữ mãi cho đến unlock rõ ràng**: đúng với session-level ({{pg_advisory_lock}}), sai với xact-lock.
+- **Chỉ giải phóng khi session kết thúc**: session-level mới vậy; xact-lock giải phóng sớm hơn (khi transaction xong).
+- **Phát hiện crash qua deadlock_timeout**: deadlock_timeout chỉ phát hiện deadlock (vòng chờ lock hàng), không liên quan advisory lock.
+
+### Cách dùng an toàn
+~~~sql
+BEGIN;
+SELECT pg_advisory_xact_lock(123456789); -- key duy nhất cho migration này
+-- chạy migration DDL
+COMMIT; -- lock tự giải phóng ở đây, hoặc ROLLBACK nếu lỗi
+~~~
+Nếu cần lock nhiều key theo thứ tự, luôn khóa theo thứ tự key tăng dần để tránh deadlock giữa các transaction advisory lock.
+
+> Senior tip: advisory lock không tự hết hạn theo thời gian (trừ transaction-level tự hết khi transaction xong). Không dùng session-level trong code có thể crash giữa chừng. Xem qz-db-937, qz-db-948.`
+},
+{
+  id: 'qz-db-956',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `So sánh PgBouncer ở chế độ **transaction pooling** và **session pooling**. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'Transaction pooling: connection PostgreSQL được trả về pool ngay sau khi transaction kết thúc (commit/rollback); client có thể dùng nhiều transaction trên một connection logic, PgBouncer multiplex nhiều client lên ít connection DB',
+    'Session pooling: client giữ connection PostgreSQL suốt vòng đời session; hiệu quả khi ứng dụng dùng prepared statement, SET LOCAL, temporary table, hoặc advisory lock session-level',
+    'Transaction pooling hỗ trợ đầy đủ mọi tính năng PostgreSQL: prepared statement, WITH HOLD cursor, LISTEN/NOTIFY, SET session, advisory lock session-level',
+    'Với transaction pooling, số connection PostgreSQL thực tế thường bằng max_connections để tận dụng toàn bộ tài nguyên DB'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** Transaction pooling trả connection DB ngay sau transaction (multiplex cao); session pooling giữ connection cả session (hỗ trợ tính năng stateful).
+
+### Vì sao đúng
+**Transaction pooling** (mode=transaction): PgBouncer gán connection PostgreSQL cho client **chỉ trong một transaction**. Client mở transaction → PgBouncer lấy connection DB thật từ pool → client chạy → commit/rollback → PgBouncer trả connection DB về pool. Nhiều client chia sẻ cùng một connection DB theo thời gian (multiplex). Phù hợp: ứng dụng stateless, dùng ORM (Hibernate) không phụ thuộc session state.
+
+**Session pooling** (mode=session): PgBouncer gán connection PostgreSQL cho client **suốt vòng đời session** (từ khi client kết nối đến khi ngắt). Connection DB bị chiếm dụng cho dù client idle. Phù hợp: ứng dụng dùng prepared statement (server-side), {{SET}} session-level, temporary table, {{LISTEN/NOTIFY}}, advisory lock session-level ({{pg_advisory_lock}}), {{WITH HOLD}} cursor.
+
+### Vì sao các phương án còn lại sai
+- **Transaction pooling hỗ trợ mọi tính năng**: sai, transaction pooling **không** hỗ trợ: server-side prepared statement (cần PgBouncer 1.21+ hoặc tắt), {{SET}} session, temp table, {{LISTEN/NOTIFY}}, advisory lock session-level, {{WITH HOLD}} cursor. Đây là đánh đổi để multiplex.
+- **Số connection DB bằng max_connections**: sai, mục đích PgBouncer là **giảm** connection DB. Với transaction pooling, vài trăm connection client có thể multiplex lên 20–50 connection DB thực.
+
+### Lưu ý khi dùng transaction pooling với Spring/Hibernate
+- Tắt server-side prepared statement: {{spring.datasource.hikari.data-source-properties.prepareThreshold=0}} (hoặc dùng PgBouncer 1.21+ hỗ trợ prepared statement qua protocol).
+- {{spring.jpa.open-in-view=false}} (mặc định true giữ session mở, xung đột với transaction pooling).
+- Kiểm tra {{hikaricp_connections_pending}} = 0 là dấu hiệu pool đủ lớn.
+
+> Senior tip: production thường dùng transaction pooling (giảm connection DB 10-20x). Nếu cần prepared statement cho hiệu năng, **nâng cấp** PgBouncer lên 1.21+ hoặc dùng session pooling cho service cụ thể.`
+},
+{
+  id: 'qz-db-957',
+  topic: 'db', level: 'senior',
+  q: `Bảng accounts có cột balance. Transaction A chạy: UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100. Transaction B cùng lúc chạy câu UPDATE y hệt. Hai transaction đều commit thành công. Kết quả balance cuối là bao nhiêu nếu balance ban đầu = 250?`,
+  options: [
+    '50 (cả hai trừ 100, lost update xảy ra)',
+    '150 (một transaction trừ thành công, transaction kia thấy balance = 150 sau khi A commit, điều kiện balance >= 100 vẫn thỏa nên trừ tiếp → 50; nhưng B đọc balance cũ = 250 nên UPDATE 0 hàng? Nhầm, câu trả lời này nói 150)',
+    '150 (A trừ xong còn 150; B chạy sau, đọc balance mới = 150, điều kiện balance >= 100 thỏa, trừ thêm 100 → 50; đáp án 150 là sai)',
+    '50 (A trừ xong còn 150; B chạy sau, đọc balance mới = 150, điều kiện balance >= 100 thỏa, trừ thêm 100 → 50)'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Câu UPDATE có điều kiện {{balance >= 100}} là nguyên tử: DB khóa hàng, đọc giá trị mới nhất, kiểm tra điều kiện, trừ 100 nếu thỏa. Kết quả cuối = 50.
+
+### Vì sao đúng
+Đây là **câu UPDATE nguyên tử có điều kiện** — mẫu chống lost update hiệu quả nhất cho flash sale, trừ tồn kho:
+~~~sql
+UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100;
+~~~
+PostgreSQL (và mọi DB ACID) thực hiện câu này như một thao tác **nguyên tử**:
+1. Lấy row-level lock trên hàng id = 1 (chặn transaction khác UPDATE/DELETE hàng này).
+2. Đọc giá trị {{balance}} **hiện tại trong DB** (đã commit).
+3. Kiểm tra {{balance >= 100}}.
+4. Nếu thỏa: ghi {{balance - 100}}; nếu không: không làm gì (affected rows = 0).
+5. Giải phóng lock khi transaction commit/rollback.
+
+Chạy lần lượt:
+- A lấy lock, đọc 250, 250 >= 100 → ghi 150, commit → lock giải phóng.
+- B lấy lock, đọc **150** (giá trị mới nhất đã commit), 150 >= 100 → ghi 50, commit.
+Kết quả cuối = **50**. Không lost update vì B đọc giá trị **sau khi A commit**, không đọc giá trị cũ.
+
+### Vì sao các phương án còn lại sai
+- **50 do lost update**: lost update chỉ xảy ra nếu pattern là "SELECT balance -> tính toán -> UPDATE balance = giá_tuyệt_đối" (đọc-sửa-ghi qua mạng). Câu UPDATE có điều kiện gộp đọc-kiểm tra-ghi vào một câu lệnh DB.
+- **150 (một transaction trừ, kia 0 hàng)**: sai, sau khi A commit, balance = 150 vẫn >= 100, nên B vẫn trừ được.
+- **150 (B đọc balance cũ = 250)**: sai, B đọc giá trị **mới nhất** nhờ row lock và MVCC, không đọc snapshot cũ.
+
+> Senior tip: đây là pattern "golden" cho flash sale, trừ tồn kho, trừ số dư: một câu UPDATE có điều kiện + kiểm tra affected rows (1 = thành công, 0 = hết hàng/không đủ). Không cần lock ứng dụng, không cần optimistic locking, không cần SERIALIZABLE. Xem qz-jpa-020.`
+},
+{
+  id: 'qz-db-958',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Về {{hot_standby_feedback}} và replication slot trong PostgreSQL streaming replication, phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    '`hot_standby_feedback = on` khiến standby báo `xmin` của transaction đang chạy về primary, primary giữ dead tuple lâu hơn (gây bloat) để tránh standby bị cancel query do conflict',
+    'Replication slot loại `physical` giữ WAL cho standby; nếu standby down quá lâu, primary có thể hết disk do WAL tích lũy, cần `max_slot_wal_keep_size` để giới hạn',
+    '`hot_standby_feedback` giải quyết mọi loại replication conflict (buffer pin, lock, snapshot) mà không có tác dụng phụ',
+    'Logical replication slot tự động giải quyết conflict bằng cách replay DDL trên standby, không cần `hot_standby_feedback`'
+  ],
+  answer: [0, 1],
+  explain: `**Tóm tắt:** hot_standby_feedback báo xmin về primary (bảo vệ standby khỏi cancel query, đổi lại primary bloat); replication slot giữ WAL (cần giới hạn size tránh hết disk).
+
+### Vì sao đúng
+**hot_standby_feedback = on**: Standby định kỳ gửi {{xmin}} (transaction ID cũ nhất còn đang chạy trên standby) về primary. Primary dùng xmin này để tính {{OldestXmin}} toàn cluster → **không VACUUM dead tuple mà xmin standby còn cần**. Kết quả: standby không bị cancel query "snapshot too old" (conflict type {{snapshot}}). Đánh đổi: primary giữ dead tuple lâu hơn → **bloat** tăng, autovacuum phải làm việc nhiều hơn.
+
+**Replication slot (physical)**: Đảm bảo primary không recycle WAL segment mà standby chưa replay. Nếu standby down hoặc lag lớn, WAL tích lũy trên primary → **hết disk**. PostgreSQL 13+ có {{max_slot_wal_keep_size}} (mặc định -1 = không giới hạn) để tự drop slot khi WAL vượt ngưỡng, hy sinh standby (phải rebuild) để bảo vệ primary.
+
+### Vì sao các phương án còn lại sai
+- **hot_standby_feedback giải quyết mọi conflict**: sai, chỉ giải quyết conflict type {{snapshot}} (xmin). Conflict type {{bufferpin}}, {{lock}}, {{deadlock}} vẫn xảy ra và cancel query trên standby.
+- **Logical replication slot tự giải quyết conflict**: logical replication có cơ chế riêng (replay DDL, conflict resolution), nhưng {{hot_standby_feedback}} vẫn hữu ích cho logical standby để tránh snapshot conflict. Không "tự động giải quyết mọi thứ".
+
+### Giám sát
+~~~sql
+-- Primary: xem slot WAL tích lũy
+SELECT slot_name, pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS wal_lag_bytes
+FROM pg_replication_slots;
+~~~
+
+> Senior tip: production nên bật {{hot_standby_feedback = on}} trên standby đọc (analytics/reporting), đồng thời tune autovacuum trên primary mạnh hơn (cost_limit cao, scale_factor thấp) để bù bloat. Replication slot luôn đặt {{max_slot_wal_keep_size}} (ví dụ 50GB) để primary không chết do standby down. Xem qz-db-009, qz-db-940.`
+},
+{
+  id: 'qz-db-959',
+  topic: 'db', level: 'senior',
+  q: `Bảng orders 50 triệu hàng có index B-tree trên (customer_id, created_at). Query:
+~~~sql
+SELECT * FROM orders WHERE customer_id = 123 AND created_at > '2026-01-01' ORDER BY created_at LIMIT 20;
+~~~
+Planner chọn Index Scan. Khi nào query này **không** dùng được index để tránh Sort?`,
+  options: [
+    'Khi customer_id không phân bố đều (skew), planner chuyển sang Seq Scan vì estimated rows quá nhiều',
+    'Khi ORDER BY created_at DESC mà index là ASC, planner buộc phải thêm Sort vì B-tree không quét ngược được trên cột thứ hai của composite index',
+    'Khi điều kiện created_at > ... trả về quá nhiều hàng (ví dụ 90% bảng), planner chọn Seq Scan vì đọc index + heap chậm hơn Seq Scan',
+    'Khi LIMIT 20, planner luôn dùng index vì chỉ cần 20 hàng, không bao giờ chọn Seq Scan'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Khi selectivity thấp (trả về quá nhiều hàng), planner chọn Seq Scan vì Index Scan + heap fetch chậm hơn Seq Scan tuần tự.
+
+### Vì sao đúng
+Composite index {{(customer_id, created_at)}} hỗ trợ tìm {{customer_id = 123}} (equality trên cột đầu) và range {{created_at > ...}} trên cột thứ hai. Các hàng cùng {{customer_id}} đã sắp xếp theo {{created_at}} trong index, nên {{ORDER BY created_at}} (ASC) **không cần Sort** — planner dùng Index Scan, đọc liên tục trong index, lấy 20 hàng đầu tiên (nhờ LIMIT pushdown) rồi dừng.
+
+Tuy nhiên, planner ước lượng chi phí dựa trên **selectivity**. Nếu {{customer_id = 123}} là khách "khủng" (ví dụ 10 triệu đơn trên 50 triệu), điều kiện {{created_at > '2026-01-01'}} trả về hàng triệu hàng. Lúc này:
+- Index Scan: phải đọc hàng triệu entry index + random I/O heap fetch cho từng hàng.
+- Seq Scan: đọc tuần tự toàn bộ bảng (sequential I/O nhanh hơn), filter trong bộ nhớ, rồi sort top 20.
+Planner có thể chọn Seq Scan + Sort vì **chi phí ước lượng thấp hơn** — đặc biệt khi {{random_page_cost}} cao (HDD) hoặc {{effective_cache_size}} thấp.
+
+### Vì sao các phương án còn lại sai
+- **Skew gây Seq Scan**: skew ảnh hưởng estimate, nhưng nguyên nhân chọn Seq Scan là selectivity thực tế cao, không phải skew bản thân.
+- **DESC conflict trên cột thứ hai**: sai, B-tree composite hỗ trợ Backward Scan trên toàn bộ key {{(customer_id, created_at)}} — quét ngược trả created_at DESC tự nhiên, không Sort.
+- **LIMIT 20 luôn dùng index**: LIMIT pushdown chỉ hoạt động khi planner chọn Index Scan. Nếu planner chọn Seq Scan, Sort vẫn chạy trên toàn bộ kết quả filter rồi mới LIMIT.
+
+### Cách kiểm soát
+{{SET enable_indexscan = off;}} (test) hoặc {{SET random_page_cost = 1.1;}} (SSD) để khuyến khích Index Scan. Dùng partial index {{WHERE customer_id = 123}} cho khách lớn nếu query hot path.
+
+> Senior tip: EXPLAIN (ANALYZE, BUFFERS) cho thấy "Rows Removed by Filter" cao trên Index Scan là dấu hiệu selectivity kém. Khi đó cân nhắc partial index cho khách lớn, hoặc partition theo customer_id.`
+},
+{
+  id: 'qz-db-960',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Ứng dụng dùng Spring Retry để retry transaction khi gặp PostgreSQL serialization failure (SQLSTATE 40001). Cách cấu hình nào **đúng** để retry có hiệu lực? (Chọn 2)`,
+  options: [
+    'Đặt @Retryable trên method @Transactional (transaction mới mỗi lần retry), bắt SQLException, maxAttempts = 3, backoff exponential',
+    'Đặt @Retryable bên TRONG method @Transactional (cùng transaction), bắt PSQLException, retry khi transaction còn mở',
+    'Cấu hình retry chỉ cho SQLSTATE 40001 (không retry mọi SQLException), dùng Predicate hoặc custom RetryContext',
+    'Retry vô hạn (maxAttempts = -1) cho đến khi thành công, vì serialization failure là lỗi tạm thời chắc chắn sẽ hết'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Retry phải bao quanh @Transactional (transaction mới mỗi lần), chỉ retry SQLSTATE 40001, có giới hạn lần và backoff.
+
+### Vì sao đúng
+Serialization failure (40001) xảy ra ở mức REPEATABLE READ/SERIALIZABLE khi commit. Transaction cũ đã bị **aborted** — không thể retry bên trong transaction đó (mọi statement sau abort đều lỗi). Phải **roll back transaction cũ, mở transaction mới**, chạy lại toàn bộ logic.
+
+**Cách đúng:**
+~~~java
+@Retryable(
+    retryFor = {SQLException.class},
+    maxAttempts = 3,
+    backoff = @Backoff(delay = 50, multiplier = 2), // 50ms, 100ms, 200ms
+    predicate = "isSerializationFailure" // chỉ retry 40001
+)
+@Transactional
+public void transferFunds(TransferRequest req) { ... }
+
+// Bean helper
+@Bean
+Predicate<SQLException> isSerializationFailure() {
+    return ex -> "40001".equals(ex.getSQLState());
+}
+~~~
+- {{@Retryable}} trên method {{@Transactional}}: Spring tạo proxy, mỗi lần retry gọi lại method → transaction mới.
+- {{predicate}} lọc chỉ {{SQLSTATE 40001}} — không retry deadlock (40P01), unique violation (23505), connection error...
+- {{maxAttempts = 3}} + {{exponential backoff}}: tránh retry storm khi tranh chấp cao; log khi vẫn fail sau 3 lần.
+
+### Vì sao các phương án còn lại sai
+- **Retry bên trong @Transactional**: transaction đã aborted, retry trong đó vô nghĩa (luôn lỗi).
+- **Retry vô hạn**: tranh chấp cao có thể kéo dài hàng giây/phút; retry vô hạn làm thread pool cạn, cascade failure. Phải có giới hạn và circuit breaker.
+- **Retry mọi SQLException**: deadlock (40P01) có thể retry nhưng strategy khác; unique violation (23505) retry chỉ tạo thêm lỗi.
+
+> Senior tip: serialization failure rate > 1% là dấu hiệu thiết kế cần xem lại (transaction quá dài, logic read-modify-write không cần thiết). Cân nhắc câu UPDATE nguyên tử có điều kiện (qz-db-957) hoặc SELECT FOR UPDATE thay vì isolation cao + retry.`
+},
 );
 
 
