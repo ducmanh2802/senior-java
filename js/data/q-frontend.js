@@ -1669,7 +1669,7 @@ Vite build ra thư mục dist với file JS/CSS có tên hash (ví dụ index-B7
 
 Ví dụ test form đăng nhập:
 
-~~~js
+~~~text
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LoginForm from '@/components/LoginForm.vue'
@@ -1716,7 +1716,7 @@ describe('LoginForm', () => {
 
 Ví dụ {{vi.mock}} cho axios:
 
-~~~js
+~~~text
 import axios from 'axios'
 vi.mock('axios')
 
@@ -1733,7 +1733,7 @@ it('xử lý lỗi 401 từ API', async () => {
 
 Ví dụ MSW (file {{mocks/handlers.js}}):
 
-~~~js
+~~~text
 import { http, HttpResponse } from 'msw'
 
 export const handlers = [
@@ -1748,7 +1748,7 @@ export const handlers = [
 ~~~
 
 Setup trong {{vitest.setup.js}}:
-~~~js
+~~~text
 import { setupServer } from 'msw/node'
 import { handlers } from './mocks/handlers'
 export const server = setupServer(...handlers)
@@ -1780,7 +1780,7 @@ Dự án 150 component, 400 test case. CI chạy {{vitest run --coverage}} mất
 - Trước đây dùng Jest + babel: 2 phút 30 giây. Chuyển sang Vitest giảm 75% thời gian CI.
 - Team đặt ngưỡng coverage 80% lines, 70% branches. Một PR mới thêm feature nhưng coverage giảm 2% → CI fail, buộc viết test cho branch {{error}} chưa cover.
 - Bug production: component {{OrderTable}} không hiển thị empty state khi API trả mảng rỗng. Test đã gọi:
-~~~js
+~~~text
 mount(OrderTable, { props: { data: [] } })
 ~~~
 và assert {{wrapper.text().includes('Không có dữ liệu')}} → bug bị bắt trước khi merge.
@@ -1805,7 +1805,7 @@ Vitest chạy test trên Vite, transform ESM trực tiếp nên nhanh, không c�
 
 Không để state rải rác ở từng step component. Step component **chỉ render UI**, bind {{v-model}} vào state tập trung, emit event khi người dùng tương tác (nhưng **không** tự validate hay điều hướng).
 
-~~~js
+~~~text
 // stores/wizard.js (Pinia setup store)
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
@@ -1943,7 +1943,7 @@ export const useWizardStore = defineStore('wizard', () => {
 
 ### Component cha điều phối (WizardContainer.vue)
 
-~~~vue
+~~~text
 <script setup>
 import { onMounted } from 'vue'
 import { useWizardStore } from '@/stores/wizard'
@@ -2003,7 +2003,7 @@ const CurrentStep = computed(() => steps.find(s => s.id === store.currentStep)?.
 - {{goToStep(step)}} kiểm tra tất cả bước trước đó đã valid (ngăn nhảy bước).
 - Vue Router {{beforeRouteLeave}} guard: nếu form {{dirty}} (có thay đổi so với draft ban đầu) và chưa submit, hiện confirm "Bạn có thay đổi chưa lưu, thoát sẽ mất dữ liệu?".
 
-~~~js
+~~~text
 // Trong component cha hoặc composable useWizardGuard
 import { useRouter } from 'vue-router'
 
@@ -2091,7 +2091,7 @@ Wizard chia form thành các bước, state tập trung ở Pinia (hoặc parent
 4. **Dùng trong template**: dùng directive {{v-t}} hoặc interpolation.
 5. **Dùng trong Composition API**: {{useI18n()}} trả về {{t}}, {{n}} (plural), {{d}} (datetime/number), {{locale}}.
 
-~~~js
+~~~text
 // i18n/index.js
 import { createI18n } from 'vue-i18n'
 
@@ -2128,7 +2128,7 @@ Mỗi ngôn ngữ có quy tắc plural khác nhau. {{vue-i18n}} dùng **CLDR plu
 
 Trong template: dùng directive {{v-tc}}.
 
-~~~js
+~~~text
 // messages/en.json
 {
   "cart": {
@@ -2155,7 +2155,7 @@ Trong template: dùng directive {{v-tc}}.
 
 Mặc định {{messages}} nạp tất cả locale → bundle to. Chỉ nạp locale hiện tại, load locale khác khi cần.
 
-~~~js
+~~~text
 // i18n/index.js (lazy load pattern)
 import { createI18n } from 'vue-i18n'
 
@@ -2259,7 +2259,7 @@ src/
 - Chuyển ngôn ngữ: user bật Settings -> chọn English -> {{loadLocale('en')}} dynamic import (chunk 42 KB) -> 300ms trên 4G -> giao diện đổi ngôn ngữ ngay, không reload trang.
 - Pluralization: giỏ hàng hiển thị "5 món hàng" (VI), "5 items" (EN), "5 items" (JA). Không cần logic {{if count === 1}} trong component.
 - Backend chỉ trả {{i18nKey}}: API {{/checkout}} trả object chứa {{errorCode}} và {{i18nKey}}. Frontend toast:
-~~~js
+~~~text
 $t('checkout.errors.insufficientFunds', { amount: 50000 })
 // → "Số dư không đủ, thiếu 50,000đ"
 ~~~
@@ -2661,7 +2661,7 @@ Ba màn hình (danh sách đơn hàng, chi tiết sản phẩm, tìm kiếm khá
 
 ### Code composable
 
-~~~js
+~~~text
 import { ref, shallowRef, onScopeDispose } from 'vue';
 
 export function useAsyncResource(fetcher, opts = {}) {
@@ -2697,7 +2697,7 @@ export function useAsyncResource(fetcher, opts = {}) {
 
 Dùng trong component:
 
-~~~js
+~~~text
 const { data, loading, error, reload } = useAsyncResource(
   signal => api.get('/orders', { signal })
 );
@@ -2775,7 +2775,7 @@ Tôi không viết lại loading và error ở từng component mà tách một 
 
 ### Code state và thao tác
 
-~~~js
+~~~text
 const form = reactive({
   email: '',
   lines: [{ id: 1, name: '', amount: 0 }],
@@ -2804,7 +2804,7 @@ const total = computed(() =>
 
 Template:
 
-~~~html
+~~~text
 <div v-for="line in form.lines" :key="line.id">
   <input :ref="el => setLineRef(line.id, el)" v-model="line.name" />
   <input v-model.number="line.amount" type="number" min="0" />
@@ -2892,7 +2892,7 @@ Tôi giữ form là một reactive object với mảng lines, mỗi dòng có id
 
 ### Code store chia theo miền
 
-~~~js
+~~~text
 export const useCartStore = defineStore('cart', () => {
   const lines = ref([]);                     // [{ sku, qty, price }]
   const count = computed(() => lines.value.reduce((s, l) => s + l.qty, 0));
@@ -2927,7 +2927,7 @@ export const useUiStore = defineStore('ui', () => {
 
 Log out:
 
-~~~js
+~~~text
 function logout() {
   useCartStore().$reset();
   useCheckoutStore().$reset();
@@ -2938,7 +2938,7 @@ function logout() {
 
 Component dùng store đúng cách:
 
-~~~js
+~~~text
 const cart = useCartStore();
 const { count, total } = storeToRefs(cart);   // giữ reactive
 const { add } = cart;                          // action destructure được
@@ -3014,7 +3014,7 @@ Refresh token sống 14 ngày. Nếu không xoay, một lần lộ là kẻ tấ
 
 ### Code client: single-flight
 
-~~~js
+~~~text
 let accessToken = null;          // chỉ trong bộ nhớ, không localStorage
 let refreshing = null;           // một Promise dùng chung cho mọi request
 
@@ -3831,7 +3831,291 @@ Tôi validate client ba tầng: format/bắt buộc on blur, cross-field, async 
   tags: ['frontend', 'form', 'validation', 'bean-validation', 'race-condition'],
   follow: ['@AssertTrue kiểm tra chéo field', 'AbortController hủy request cũ', 'idempotency key cho submit'],
 },
-{ id: 'frontend-047', topic: 'frontend', level: 'senior', q: 'Quản lý state Vue: Pinia vs props/emit?', a: `**Tóm tắt:** Props/emit cho component gần; Pinia cho state chia sẻ. Senior tip: Server state dùng query cache.`, tags: ['vue'], follow: ['Pinia', 'provide/inject'] },
-{ id: 'frontend-048', topic: 'frontend', level: 'senior', q: 'Tối ưu bảng 10.000 dòng?', a: `**Tóm tắt:** Virtual scroll + server pagination. Senior tip: Đo lường hiệu năng.`, tags: ['vue','perf'], follow: ['virtual scroll'] },
-{ id: 'frontend-049', topic: 'frontend', level: 'lead', q: 'Form validate client/server?', a: `**Tóm tắt:** Client đảm nhận trải nghiệm người dùng, server quyết định thẩm quyền. Senior tip: Server là nguồn sự thật (contract).`, tags: ['form'], follow: ['Bean Validation'] },
+{ id: 'frontend-047', topic: 'frontend', level: 'senior',
+  q: 'Quản lý state Vue (Pinia) và props/emit khi ứng dụng lớn: bạn quyết định state đặt ở đâu như thế nào? Hãy đưa ra tiêu chí, ví dụ cụ thể, và lỗi hay gặp khi dùng sai.',
+  a: `**Tóm tắt:** Chọn nơi đặt state theo phạm vi sống và số lượng component dùng: ref cục bộ cho UI state trong một component, props/emit cho quan hệ cha–con trực tiếp (1–2 cấp), provide/inject khi truyền sâu 3–4 cấp trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Dữ liệu từ server không nhân bản vào store mà dùng lớp cache có invalidate (TanStack Query). Dấu hiệu store bị dùng sai: destructure state mất reactive, logout không reset, SSR dùng chung instance cho mọi request.
+ 
+### Tiêu chí quyết định, 5 câu hỏi
+1. Chỉ component này dùng? Để ref cục bộ, không đưa lên store.
+2. Cha–con 1–2 cấp? props/emit: dữ liệu một chiều, sự kiện ngược lại.
+3. Sâu 3–4 cấp nhưng cùng một feature (theme, cấu hình form)? provide/inject, tránh prop drilling.
+4. Dùng ở nhiều route hoặc nhiều component không cùng cây? Pinia.
+5. Là dữ liệu từ API? Dùng cache + invalidate, đừng copy vào nhiều store.
+
+### Cơ chế so sánh
+| Đặc điểm | ref cục bộ | props/emit | provide/inject | Pinia |
+|---|---|---|---|---|
+| Phạm vi | 1 component | cây component | subtree | toàn app |
+| Vòng đời | cùng component | cùng cây | cùng subtree | singleton app |
+| Reactive | tự động | tự động | cần ref/reactive | tự động |
+| DevTools | không | không | không | có timeline action |
+
+### Ví dụ code: Pinia setup store chuẩn
+~~~text
+import { defineStore } from 'pinia';
+import { ref, computed } from 'vue';
+
+export const useUserStore = defineStore('user', () => {
+  const profile = ref(null);
+  const isAdmin = computed(() => profile.value?.role === 'ADMIN');
+  async function load() {
+    profile.value = await api.get('/me');
+  }
+  function $reset() { profile.value = null; }
+  return { profile, isAdmin, load, $reset };
+});
+~~~
+
+Component dùng store đúng cách:
+~~~text
+import { storeToRefs } from 'pinia';
+
+const user = useUserStore();
+const { profile, isAdmin } = storeToRefs(user); // giữ reactive
+const { load } = user; // action destructure trực tiếp được
+~~~
+
+### Lỗi hay gặp (production pitfalls)
+- Destructure state: hàm destructure cú pháp const làm mất reactive, phải dùng {{storeToRefs}}.
+- Gọi {{useUserStore()}} ở top-level module trước khi {{app.use(pinia)}}: không có active pinia.
+- Logout quên reset: người dùng B thấy tên và giỏ hàng của người dùng A trên cùng trình duyệt.
+- Persist plugin lưu token vào localStorage: XSS đọc được.
+- SSR dùng một pinia global cho mọi request: state người dùng trước rò sang người sau.
+- Store chứa state chỉ một màn hình dùng: state colocation biến mất, khó biết field nào còn sống.
+
+### Ví dụ đời thực
+Hệ thống 40 màn hình dùng chung một store user 40 field. Khi đăng xuất, code chỉ xoá token mà không reset store: người kế tiếp đăng nhập trên cùng máy thấy tên và avatar của người trước trong 2 giây, ghi nhận 12 báo cáo mỗi quý. Sửa bằng action {{$reset()}} gọi trong guard đăng xuất và sau khi đổi user, thêm test tự động kiểm tra store rỗng sau đăng xuất. Chia store theo domain (auth, cart, checkout, ui) giảm file từ 620 xuống 180 dòng, reset chỉ còn 3 lời gọi.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chọn theo phạm vi: ref cục bộ cho UI state, props/emit cho quan hệ cha–con 1–2 cấp, provide/inject khi truyền sâu trong cùng một feature, Pinia khi state sống qua nhiều route hoặc nhiều component không cùng cây. Với dữ liệu từ server, tôi không nhân bản vào store mà dùng lớp cache có invalidate sau mutation, vì bản sao trong store rất dễ lệch. Store là singleton nên tôi luôn có action {{$reset()}} và gọi nó khi đăng xuất hoặc đổi người dùng, tránh rò dữ liệu giữa các phiên, nhất là khi SSR dùng chung một instance cho mọi request.
+
+> Senior tip: Trước khi tạo store, hỏi hai câu: state này có sống lâu hơn component không, và có ai ngoài cây component này cần nó không. Hai câu trả lời "không" thì đừng tạo store.
+`,
+  tags: ['vue3', 'pinia', 'props', 'emit', 'provide-inject', 'state-management'],
+  follow: ['storeToRefs dùng khi nào', 'state colocation là gì', 'pinia trên SSR mỗi request một instance']
+},
+{ id: 'frontend-048', topic: 'frontend', level: 'senior',
+  q: 'Bảng 10.000 dòng làm chậm trình duyệt. Phân trang server-side và virtual scroll giải quyết như thế nào, nào dùng cái nào, và khi nào kết hợp cả hai?',
+  a: `**Tóm tắt:** Phân trang server-side: client chỉ yêu cầu trang hiện tại (ví dụ 20 dòng), server trả dữ liệu và tổng số dòng, trình duyệt render ít phần tử. Virtual scroll: chỉ render các dòng hiển thị trên màn hình (ví dụ 20 dòng), khi cuộn thay đổi nội dung của các phần tử DOM đã có. Cả hai giúp bảng mượt với dữ liệu lớn. Dùng phân trang server khi dữ liệu ở DB, tổng số lớn, cần tìm theo trang; dùng virtual scroll khi đã load hết dữ liệu ở client (dưới 50.000 dòng) muốn cuộn liên tục; có thể kết hợp: lấy dữ liệu bằng phân trang server, render trang hiện tại bằng virtual scroll.
+
+### Phân trang server-side
+1. Người dùng chọn trang/kích thước trang, client gửi {{GET /api/don-hang?trang=1&kichThuoc=20}}.
+2. Server lấy DB với {{LIMIT/OFFSET}} (PostgreSQL), trả danh sách 20 dòng và tổng 45.230 dòng.
+3. Vue render 20 dòng, hiển thị thanh phân trang (trang 1 / 2.262).
+4. Chuyển trang, gửi yêu cầu mới, thay thế danh sách.
+
+Code client:
+~~~text
+export default {
+  setup() {
+    const danhSach = ref([]);
+    const tongTrang = ref(1);
+    const dangTai = ref(false);
+
+    async function load(trang) {
+      dangTai.value = true;
+      const kq = await axios.get('/api/don-hang', { params: { page: trang - 1, size: 20 } });
+      danhSach.value = kq.data.danhSach; // 20 dòng
+      tongTrang.value = Math.ceil(kq.data.tong / 20);
+      dangTai.value = false;
+    }
+    return { danhSach, tongTrang, dangTai, load };
+  }
+};
+~~~
+
+Code server (Spring Data JPA):
+~~~java
+@GetMapping("/don-hang")
+public Page<DonHangDto> danhSach(
+    @RequestParam(defaultValue = "0") int page,
+    @RequestParam(defaultValue = "20") int size) {
+  Pageable pageable = PageRequest.of(page, size, Sort.by("ngayTao").descending());
+  return donHangRepository.findAll(pageable);
+}
+~~~
+{{Page}} chứa {{content}}, {{totalElements}}, {{totalPages}}. Ở PostgreSQL, Spring Data sinh câu truy vấn {{LIMIT/OFFSET}}.
+
+### Virtual scroll
+Với 10.000 dòng, render hết -> DOM lớn, treo. Virtual scroll chỉ render dòng nhìn thấy + đệm, khi cuộn thay đổi nội dung của các ô DOM đã có (giống RecyclerView Android).
+
+Cơ chế:
+~~~text
+<div class="khung" :style="{ height: tongDong * chieuCaoDong + 'px' }" @scroll="xuLyCuon">
+  <div class="noiDung" :style="{ transform: 'translateY(' + batDau * chieuCaoDong + 'px)' }">
+    <div v-for="(item, i) in hienThi" :key="item.id">{{ item.ten }}</div>
+  </div>
+</div>
+~~~
+Khung cao bằng tổng dòng × chiều cao một dòng, phần hiển thị dịch chuyển theo vị trí cuộn. Thư viện {{vue-virtual-scroller}} làm việc tương tự.
+
+### Nào dùng cái nào
+| Tính năng | Dùng khi | Không dùng khi |
+|---|---|---|
+| Phân trang server-side | Dữ liệu ở DB, tổng số lớn, cần tìm theo trang, xuất Excel | Dữ liệu ít (dưới 200 dòng), muốn cuộn liên tục không chia trang |
+| Virtual scroll | Đã load hết dữ liệu ở client (ví dụ 5.000 dòng), muốn cuộn liên tục | Dòng cao không bằng nhau và chưa xác định chiều cao cố định |
+| Kết hợp | Lấy dữ liệu bởi phân trang server, render trang hiện tại bởi virtual scroll | Ít gặp, thêm phức tạp |
+
+### Lỗi hay gặp
+- Phân trang client-side với 10.000 dòng: render hết, treo một số giây.
+- Virtual scroll với dòng cao không bằng nhau (văn bản nhiều dòng) chưa chiều cao cố định: vị trí cuộn bị sai.
+- Quên {{:key="item.id"}} ở virtual scroll: Vue dùng nhầm dữ liệu khi cuộn.
+- Phân trang server-side {{ORDER BY}} không có cột duy nhất: thứ tự dòng trôi dời giữa các trang.
+- Keyset pagination (seek method) cho trang sâu: {{WHERE (createdAt, id) < (?, ?) ORDER BY ... LIMIT 20}} thay {{OFFSET}} lớn.
+
+### Ví dụ đời thực
+Bảng lịch sử giao dịch ngân hàng 2 triệu dòng. Ban đầu load hết vào client: trình duyệt treo 8 giây. Chuyển sang phân trang server-side 50 dòng/trang: mỗi yêu cầu 120 ms, render ngay. Thanh cuộn hiển thị trang 1 / 40.000. Nhân viên tìm giao dịch tháng trước nhanh hơn. Với virtual scroll cho trang báo cáo 5.000 dòng đã load: render từ 2 giây xuống 40 ms, cuộn 60 fps.
+
+### Trả lời mẫu khi phỏng vấn
+Phân trang server-side chỉ yêu cầu trang hiện tại (ví dụ 20 dòng), server trả dữ liệu kèm tổng số (Spring Data Page, ở PostgreSQL là LIMIT/OFFSET), trình duyệt render ít phần tử. Virtual scroll chỉ render dòng nhìn thấy, khi cuộn thay đổi nội dung, dùng cho dữ liệu đã load hết ở client. Dùng phân trang server-side khi dữ liệu lớn ở DB cần tìm theo trang; dùng virtual scroll khi cuộn liên tục với dữ liệu nhỏ trung đã load hết; có thể kết hợp. Với 2 triệu dòng, phân trang server 50 dòng/trang giảm render từ 8 giây xuống 120 ms. Nếu người dùng cần cuộn liên tục 5.000 dòng đã tải, virtual scroll cho 60 fps.
+
+> Senior tip: Ở PostgreSQL, OFFSET lớn (trang 10.000+) chậm vì database quét qua tất cả dòng trước. Nếu người dùng cuộn sâu, dùng "seek method" (WHERE id > cuốiTrangTrước ORDER BY id LIMIT 20) hoặc chỉ cho vào trang gần đầu.
+`,
+  tags: ['pagination', 'virtual-scroll', 'table', 'spring-data-jpa'],
+  follow: ['LIMIT OFFSET', 'seek method', 'vue-virtual-scroller']
+},
+{ id: 'frontend-049', topic: 'frontend', level: 'lead',
+  q: 'Form phức tạp validate đồng bộ cả client và server: client kiểm tra định dạng/bắt buộc, server dùng Jakarta Bean Validation (@Valid, @NotBlank, @Email, @Pattern) trả HTTP 400 kèm map lỗi từng trường (field -> message). Bạn thiết kế luồng map lỗi thế nào để người dùng thấy đúng ô bị sai, và xử lý race condition khi người dùng sửa form trong khi chờ phản hồi?',
+  a: `**Tóm tắt:** Validation 2 phía: client-side kiểm tra trước khi gửi (định dạng, bắt buộc, cross-field như mật khẩu nhập lại), phản hồi ngay, UX tốt; server-side Jakarta Bean Validation (@Valid + BindingResult) là định đoạt cuối cùng, an toàn vì client có thể bị bỏ qua. Server trả HTTP 400 kèm map map lỗi từng trường, client đổ vào {{errors[fieldName]}} hiển thị dưới ô tương ứng. Chống race condition: mỗi lần submit tăng {{seq}}, response chỉ áp dụng nếu {{seq}} còn khớp; AbortController hủy request cũ khi người dùng sửa form. Không bao giờ xoá form khi lỗi server.
+
+### Các bước triển khai
+1. Xác định form (ví dụ đăng ký: họ tên, email, mật khẩu, nhập lại mật khẩu).
+2. Client: biến {{form}} (ref/reactive), hàm {{kiemTra()}} chạy khi blur hoặc submit, lưu lỗi từng trường, hiển thị dưới ô nhập.
+3. Validate chéo (cross-field): so sánh {{password}} và {{confirmPassword}}, gán lỗi cho {{confirmPassword}}.
+4. Kiểm tra trùng email bất đồng bộ: debounce 400 ms, AbortController hủy request cũ, đánh dấu phiên.
+5. Gửi bằng axios POST nếu {{kiemTra()}} trả true.
+6. Server: DTO có {{@Valid}}, controller có {{BindingResult}}, nếu sai trả 400 body là map lỗi từng trường, ví dụ { fieldName: message }.
+7. Client nhận lỗi, map theo {{fieldName}} (camelCase khớp property DTO), hiển thị, focus ô đầu tiên.
+8. Race condition: biến {{seq}} tăng mỗi submit, chỉ áp dụng response khi {{seq}} khớp; AbortController hủy request đang bay khi form thay đổi.
+
+Code client (Vue 3 Composition API):
+~~~text
+export default {
+  setup() {
+    const form = reactive({ hoTen: '', email: '', password: '', confirmPassword: '' });
+    const errors = ref({});
+    const submitting = ref(false);
+    let seq = 0;
+    let emailCheckSeq = 0;
+    let emailCtrl = null;
+
+    function kiemTra() {
+      const loi = {};
+      if (!form.hoTen || form.hoTen.trim().length < 2) loi.hoTen = 'Họ tên ít nhất 2 ký tự';
+      const emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+      if (!emailRegex.test(form.email)) loi.email = 'Email không hợp lệ';
+      if (form.password.length < 8) loi.password = 'Mật khẩu ít nhất 8 ký tự';
+      if (form.password !== form.confirmPassword) loi.confirmPassword = 'Mật khẩu và nhập lại không khớp';
+      errors.value = loi;
+      return Object.keys(loi).length === 0;
+    }
+
+    function checkEmailDuplicate(email) {
+      const my = ++emailCheckSeq;
+      if (emailCtrl) emailCtrl.abort();
+      emailCtrl = new AbortController();
+      setTimeout(async () => {
+        if (my !== emailCheckSeq) return;
+        const exists = await api.checkEmail(email, { signal: emailCtrl.signal });
+        if (my !== emailCheckSeq) return;
+        errors.value = { ...errors.value, email: exists ? 'Email đã tồn tại' : null };
+      }, 400);
+    }
+
+    async function gui() {
+      if (!kiemTra() || submitting.value) return;
+      const my = ++seq;
+      submitting.value = true;
+      errors.value = {};
+      try {
+        await api.post('/register', form);
+        if (my !== seq) return;
+        alert('Đăng ký thành công');
+      } catch (e) {
+        if (e.name === 'AbortError' || my !== seq) return;
+        if (e.response?.status === 400) {
+          Object.assign(errors.value, e.response.data); // { hoTen: '...', email: '...' }
+        } else {
+          errors.value._ = 'Hệ thống lỗi, vui lòng thử lại sau';
+        }
+      } finally {
+        if (my === seq) submitting.value = false;
+      }
+    }
+
+    return { form, errors, submitting, kiemTra, checkEmailDuplicate, gui };
+  }
+};
+~~~
+
+Code server (Spring Boot 3.x, Jakarta Bean Validation):
+~~~java
+public class RegisterDto {
+  @NotBlank(message = "Họ tên không được để trống")
+  @Size(min = 2, max = 100)
+  private String hoTen;
+
+  @NotBlank
+  @Email(message = "Email không hợp lệ")
+  private String email;
+
+  @NotBlank
+  @Size(min = 8, message = "Mật khẩu ít nhất 8 ký tự")
+  private String password;
+
+  @NotBlank(message = "Vui lòng nhập lại mật khẩu")
+  private String confirmPassword;
+
+  @AssertTrue(message = "Mật khẩu và nhập lại mật khẩu không khớp")
+  public boolean isPasswordMatch() {
+    return password != null && password.equals(confirmPassword);
+  }
+  // getters/setters
+}
+
+@RestController
+@RequestMapping("/api")
+public class RegisterController {
+  @PostMapping("/register")
+  public ResponseEntity<?> dangKy(@Valid @RequestBody RegisterDto dto, BindingResult result) {
+    if (result.hasErrors()) {
+      Map<String, String> loi = result.getFieldErrors().stream().collect(
+        Collectors.toMap(fe -> fe.getField(), fe -> fe.getDefaultMessage(), (a, b) -> a));
+      return ResponseEntity.badRequest().body(loi);
+    }
+    return ResponseEntity.status(201).build();
+  }
+}
+~~~
+
+{{@Valid}} tự động chạy Bean Validation trước khi controller chạy. {{BindingResult}} chứa lỗi từng trường. {{@AssertTrue}} cho phép validate cross-field trong DTO.
+
+### Bảng trade-off
+| Bước | Client-side | Server-side |
+|---|---|---|
+| Tốc độ | Ngay lập tức, không gửi mạng | Phải chờ phản hồi server |
+| UX | Báo lỗi ngay khi nhập sai | Báo lỗi sau bấm Submit |
+| Toàn cầu | Dễ bị bỏ qua (tắt JS, Postman) | Không thể bỏ qua, quyết định cuối |
+| Ví dụ | Email đúng định dạng, số dt 10 chữ số | Email đã tồn tại, đủ tiền, quyền truy cập |
+
+### Lỗi hay gặp
+- Chỉ validation client: attacker gọi API trực tiếp bằng Postman, dữ liệu rác vào CSDL.
+- Quên {{@Valid}} ở controller: Bean Validation không chạy, dữ liệu không kiểm tra.
+- Trả lời chung chung "Có lỗi xảy ra": người dùng không biết sửa trường nào.
+- Kiểm tra phức tạp (email đã tồn tại) ở client: dữ liệu client cũ.
+- Map lỗi server theo index mảng thay vì {{fieldName}}: hiển thị sai ô khi form đã thay đổi.
+- Xoá form khi lỗi server: người dùng mất toàn bộ dữ liệu đã nhập.
+- Không dùng {{seq}} + AbortController: response cũ ghi đè dữ liệu mới, hiển thị lỗi sai ô.
+
+### Ví dụ đời thực
+Form tạo đơn hàng 25 trường, 500 đơn/ngày. Chỉ validation client, 3% đơn bị thiếu số điện thoại do công cụ tự động gọi API. Sau thêm {{@Valid}} server và trả lời từng trường, tỉ lệ đơn thiếu thông tin giảm xuống dưới 0.2%, team giảm 10 giờ làm thủ tục mỗi tháng. Thêm {{seq}} + AbortController: người dùng sửa email giữa lúc gửi, response cũ bị bỏ qua, không còn hiện lỗi "Email đã tồn tại" cho email mới.
+
+### Trả lời mẫu khi phỏng vấn
+Validation 2 phía nghĩa là kiểm tra ở client và ở server. Client dùng hàm JavaScript kiểm tra từng trường (họ tên, email, mật khẩu, nhập lại mật khẩu) ngay khi người dùng rời ô, hiển thị lỗi dưới ô nhập và ẩn nút Submit nếu chưa hợp lệ, nhưng client có thể bỏ qua nên không bao giờ tin cậy. Server Spring Boot dùng {{@Valid}} Jakarta Bean Validation ({{@NotBlank}}, {{@Email}}, {{@Pattern}}, {{@AssertTrue}} cho cross-field) với {{BindingResult}}, nếu sai trả HTTP 400 kèm map lỗi map lỗi từng trường. Client map lỗi theo {{fieldName}} (camelCase khớp DTO) hiển thị dưới ô tương ứng, focus ô đầu tiên. Chống race condition: mỗi submit tăng {{seq}}, chỉ áp dụng response khi {{seq}} khớp; AbortController hủy request cũ khi form thay đổi. Client cho trải nghiệm người dùng nhanh, server duy trì chính xác và an toàn.
+
+> Senior tip: Validation client chỉ cho trải nghiệm người dùng, không bao giờ tin cậy. Luôn validation server trước khi ghi CSDL. Form lớn chia thành nhiều bước (multi-step form) và lưu tạm dữ liệu không nhạy cảm vào sessionStorage để không mất dữ liệu khi tải lại trang. Email, mật khẩu, CMND không được lưu nháp vào localStorage/sessionStorage.
+`,
+  tags: ['form', 'validation', 'spring-boot', 'axios', 'bean-validation', 'race-condition'],
+  follow: ['Jakarta Bean Validation', 'BindingResult', 'hiển thị lỗi từng trường', 'cross-field validation', 'AbortController']
+}
 );
