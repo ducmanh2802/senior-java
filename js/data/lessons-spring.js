@@ -8971,5 +8971,1403 @@ Lỗi hay gặp:
       { q: 'Vì sao queue không giới hạn nguy hiểm hơn queue bounded dù trông "không bao giờ lỗi"?', options: ['Vì queue vô hạn luôn chậm hơn', 'Vì nó giấu quá tải thành độ trễ tích lũy trong heap tới OutOfMemoryError', 'Vì Spring cấm queue vô hạn', 'Vì thread không bao giờ được tạo thêm'], answer: 1, explain: 'Không từ chối nghĩa là việc xếp hàng vô hạn trong heap; hệ thống có vẻ chạy nhưng độ trễ việc nền tăng tới hàng chục phút rồi chết OOM. Queue bounded + policy biến quá tải thành tín hiệu đo được.' }
     ],
     related: ['spring-009', 'spring-003', 'spring-010'], tags: ['@Async', 'Little law', 'ThreadPoolExecutor', 'backpressure', 'CallerRunsPolicy', 'rejection']
+  },
+  {
+    id: 'lesson-spring-029', track: 'spring', order: 29,
+    title: 'Vòng đời bean khi khởi tạo thất bại và khi tắt app: chuỗi dừng ở đâu, destroy chạy thế nào', level: 'senior', minutes: 45,
+    goals: ['Nêu đúng thứ tự ba cơ chế init (@PostConstruct, afterPropertiesSet, initMethod) và hai lượt BeanPostProcessor', 'Giải thích hậu quả khi một callback khởi tạo ném exception: bước sau bị bỏ qua và bean không vào được cache', 'Mô tả thứ tự destroy ngược thứ tự tạo và vì sao prototype không có destroy callback', 'Viết container nhỏ có đủ init/destroy, xử lý lỗi init và lỗi destroy không chặn nhau, kèm BeanPostProcessor bọc proxy đo thời gian'],
+    body: `**Tóm tắt:** Các bài lesson-spring-004, 015 và 023 đã dạy thứ tự vòng đời bean khi mọi thứ suôn sẻ. Bài này đi vào hai đường ít được hỏi tới nơi: **đường thất bại lúc khởi tạo** (một callback ném exception thì những bước nào bị bỏ qua, bean có được dùng nữa không) và **đường tắt app** (destroy chạy ngược thứ tự tạo ra sao, một @PreDestroy lỗi hoặc treo thì chuyện gì xảy ra). Nhớ một câu: khởi tạo thất bại thì bean không được vào cache và các bước sau nó bị cắt đứt; tắt app thì container hủy theo thứ tự ngược, và destroy của bean này không được phép chặn destroy của bean khác.
+
+### Ba cơ chế khởi tạo và vị trí của BeanPostProcessor
+
+Trước hết, vài thuật ngữ dùng trong cả bài:
+
+- **Bean**: object do Spring container (hộp quản lý object của ứng dụng) tạo ra, giữ lại và cấp phát cho nơi cần dùng, thay vì mỗi nơi tự {{new}} một cái.
+- **Callback**: method do container tự gọi vào đúng thời điểm trong vòng đời, bạn không gọi trực tiếp. Giống việc thuê căn hộ: bạn chỉ việc ở, ban quản lý tự gọi bạn vào các mốc ký biên bản nhận nhà, đóng tiền hằng tháng, trả nhà.
+- **BeanPostProcessor (BPP)**: plugin mà container gọi cho **mỗi bean** ở hai thời điểm — trước lúc khởi tạo chính thức ({{postProcessBeforeInitialization}}) và sau đó ({{postProcessAfterInitialization}}). Đây là chỗ Spring tự cài bọc proxy cho {{@Transactional}}, {{@Async}}...
+
+Một bean có **ba** cơ chế khởi tạo chính thức, chạy theo đúng thứ tự sau:
+
+1. {{@PostConstruct}} — annotation của chuẩn Jakarta (Spring Boot 3 dùng gói {{jakarta.annotation}}; bản cũ hơn là {{javax.annotation}}). Spring gọi nó qua một BPP có sẵn tên {{CommonAnnotationBeanPostProcessor}}, nên nó nằm **trong** lượt before của BPP.
+2. {{InitializingBean.afterPropertiesSet()}} — interface của Spring; bean implement giao diện này thì container gọi method này.
+3. **Init-method** — method thường được chỉ định tên qua {{@Bean(initMethod = "...")}} hoặc thuộc tính tương đương; không cần annotation, không cần implement interface nào.
+
+Thứ tự đầy đủ của một singleton (bean chỉ có đúng một instance trong cả container):
+
+~~~flow
+title: Khởi tạo singleton: ba cơ chế init nằm giữa hai lượt BPP
+dir: TB
+ctor[Tạo instance qua constructor] -> before[BPP: postProcessBefore]
+before -> pc[@PostConstruct]
+pc -> aps[afterPropertiesSet nếu có]
+aps -> im[initMethod nếu khai báo]
+im -> after[BPP: postProcessAfter, tạo proxy]
+after -> ready[(Bean vào cache, sẵn sàng dùng)]
+ready -> fail{Ném exception ở một callback?}
+fail -> cut[Bước sau bị cắt, bean không vào cache]: có
+~~~
+
+Bảng so sánh nhanh để chọn cơ chế:
+
+| Cơ chế | Khai báo ở đâu | Khi nào nên dùng |
+|---|---|---|
+| {{@PostConstruct}} | Trên method của chính class bean | Kiểm tra cấu hình, chuẩn bị nhẹ ngay trong class |
+| {{afterPropertiesSet}} | Implement {{InitializingBean}} | Ít dùng trong code nghiệp vụ hiện đại; hay gặp ở code thư viện/framework |
+| {{initMethod}} | Trong {{@Bean}} | Bean do thư viện tạo (SDK client...), không sửa được class của nó |
+
+### Khi một callback khởi tạo ném exception: chuỗi dừng ở đâu
+
+Đây là phần phỏng vấn hay đào sâu. Đi từng bước:
+
+- **{{@PostConstruct}} ném exception**: exception này ném ra từ bên trong {{postProcessBeforeInitialization}} của BPP xử lý annotation. Container đang duyệt chuỗi BPP lượt before, nên exception **cắt ngang lượt duyệt**: các BPP before còn lại chưa chạy thì thôi, và toàn bộ các bước sau — {{afterPropertiesSet}}, init-method, lượt after (nơi tạo proxy) — **không chạy nữa**.
+- **{{afterPropertiesSet}} ném**: {{@PostConstruct}} đã chạy xong, nhưng init-method và lượt after không chạy. Bean không được bọc proxy, tức là các tính năng dựa vào proxy cũng mất theo.
+- **Init-method ném**: tương tự, lượt after không chạy.
+- **Constructor ném exception**: còn sớm hơn nữa — chưa có instance nào để gọi callback cả.
+
+Hậu quả chung ở cả bốn trường hợp: **bean không được đưa vào singleton cache** (kho giữ các bean sống duy nhất của container). Ở ứng dụng Spring thật, điều này xảy ra ngay lúc context đang khởi động (refresh), nên app **không khởi động được** và báo lỗi {{BeanCreationException}} trỏ đúng bean gây lỗi. Đây là hành vi fail-fast (chết ngay, chết rõ ràng) — tốt hơn nhiều so với việc app lên được nhưng bean ở trạng thái nửa vời.
+
+Một hệ quả thực tế quan trọng: vì lỗi ở init callback làm chết cả quá trình khởi động, **init callback chỉ nên làm việc nhẹ và ít rủi ro** — kiểm tra cấu hình đã có đủ chưa, mở kết nối cần thiết. Việc nặng hoặc phụ thuộc hệ thống ngoài (quét dữ liệu lớn, gọi API của bên thứ ba) mà đặt trong {{@PostConstruct}} sẽ làm thời gian khởi động phình theo độ chậm của hệ thống ngoài, và hệ thống ngoài sập là app của bạn không lên nổi. Việc khởi động nặng thường được chuyển sang listener của sự kiện **ApplicationReadyEvent** (sự kiện phát khi context đã sẵn sàng phục vụ) hoặc một bean {{SmartLifecycle}} (bean tự bật/tắt theo vòng đời app: khi app lên thì {{start()}}, khi tắt thì {{stop()}}).
+
+~~~java
+@Service
+class ReportService {
+    private final ReportRepository repo;
+    ReportService(ReportRepository repo) { this.repo = repo; }
+
+    @PostConstruct
+    void validateConfig() {
+        // Việc nhẹ, rủi ro thấp: hợp để đặt ở khởi tạo.
+        if (repo == null) throw new IllegalStateException("thiếu repository");
+    }
+
+    // Việc nặng (nạp cache từ DB lớn, gọi API ngoài) KHÔNG đặt ở đây:
+    // nó chặn khởi động và một lỗi là app chết ngay từ lúc lên.
+}
+~~~
+
+### Khi tắt app: destroy chạy ngược thứ tự tạo
+
+Khi context đóng (shutdown), container gọi các callback hủy trên từng bean theo đúng thứ tự này: {{@PreDestroy}} → {{DisposableBean.destroy()}} → destroy-method (chỉ có khi khai báo). Và quan trọng: **bean được tạo sau bị hủy trước** — thứ tự ngược với thứ tự khởi tạo. Lý do rất đời thường: bean tạo sau thường là bean "dùng" bean tạo trước (ví dụ service dùng connection pool). Nếu đóng pool trước mà service chưa dọn xong lượt ghi cuối, dữ liệu mất. Hủy ngược giống tháo tháp đồ chơi xếp chồng: tháo cái trên cùng trước.
+
+Ba điểm hay bị hỏi và hay sai:
+
+- **Prototype không có destroy**: bean scope prototype (mỗi lần xin container một instance mới) thì container **không tự gọi** {{@PreDestroy}}/{{DisposableBean.destroy()}} khi đóng context, vì container không giữ tham chiếu tới các instance đã giao đi. Ai dùng prototype mà mở tài nguyên (connection, file, thread) thì người đó phải tự đóng, ví dụ cho bean implement {{AutoCloseable}} và dùng try-with-resources ở phía gọi.
+- **Một destroy lỗi không được chặn các destroy khác**: khi hủy hàng loạt, container cố gắng hủy hết các bean còn lại; lỗi của một bean được ghi nhận và báo ra, chứ không dừng giữa chừng để bean sau mãi không được dọn. Bài tập dưới đây quy định chặt hơn để kiểm tra được: chạy hết mọi bước destroy, rồi mới ném lỗi đầu tiên gặp phải.
+- **Destroy bị treo làm app không tắt được**: {{@PreDestroy}} chờ một việc không bao giờ xong (client không bao giờ trả lời, {{awaitTermination}} không có trần thời gian) thì tiến trình tắt treo theo. Spring Boot có cấu hình {{spring.lifecycle.timeout-per-shutdown-phase}} (mặc định 30 giây cho mỗi phase tắt) và cơ chế graceful shutdown của web server (ứng dụng chờ các request đang xử lý xong rồi mới đóng). Nhưng một {{@PreDestroy}} tự viết mà treo thì vẫn treo — phải tự đặt timeout cho mọi lệnh chờ trong đó.
+
+### Ví dụ đời thực: @PreDestroy treo vì chờ không có trần thời gian
+
+Một service có 12 replica (bản sao chạy song song), mỗi replica có một {{@PreDestroy}} gọi {{executor.awaitTermination(5, TimeUnit.MINUTES)}} để chờ pool xử lý nốt các job nền trước khi đóng. Trong một đợt rollback, các job nền kẹt ở một lời gọi mạng không timeout, executor không bao giờ kết thúc. Triệu chứng: lúc deploy, pod cũ treo nguyên trạng thái {{Terminating}} tới hạn grace period mặc định của Kubernetes (nền tảng chạy container, 300 giây) rồi bị giết cứng (kill -9). Hệ quả đo được: mỗi lần rollout mất thêm khoảng 5 phút cho mỗi đợt pod bị giết, consumer Kafka của pod đó chưa kịp rời nhóm (rebalance) nên các pod còn lại phải gánh thêm độ trễ xử lý. Điều tra bằng thread dump lúc đang treo cho thấy thread chính đứng ở {{awaitTermination}} trong method đóng executor. Cách sửa: đặt trần chờ ngắn và có đường lui — chờ tối đa 10 giây, sau đó gọi {{shutdownNow()}}, và đặt {{spring.lifecycle.timeout-per-shutdown-phase}} trong khoảng 15 giây để phase tắt bị cắt thay vì treo vô hạn. Sau khi sửa, rollout về đúng thời gian kỳ vọng và không còn pod bị giết cứng vì lý do này.
+
+### BeanPostProcessor bọc proxy đo thời gian, và destroy bám object nào
+
+Bài tập dưới đây kèm một BPP ở lượt afterInit bọc bean bằng proxy (object vỏ bọc bên ngoài, nhận lời gọi trước rồi mới chuyển vào bean thật) để đo và ghi log thời gian gọi. Điểm cần nhớ khi tự viết BPP kiểu này: **proxy là thứ được cấp cho nơi dùng**, còn các callback vòng đời (kể cả destroy) phải chạy trên **object thật đã chạy init** — object đó mới là cái nắm tài nguyên. Nếu destroy mà chạy qua lớp vỏ proxy không có method hủy, tài nguyên không được đóng. Mini container trong bài tập quy định rõ chỗ này: ghi lại object đã qua lượt before (object chạy toàn bộ callback init) để gọi destroy trên nó.
+
+### Lỗi hay gặp trên production
+
+- **Đặt việc nặng vào {{@PostConstruct}}**: khởi động chậm theo hệ thống ngoài, hệ thống ngoài lỗi là app không lên. Triệu chứng: startup time dao động theo độ chậm của DB/API bên ngoài thay vì ổn định.
+- **Prototype nắm tài nguyên mà không ai đóng**: container không gọi destroy cho prototype, connection/file/thread rò rỉ tăng dần tới khi hết tài nguyên.
+- **{{@PreDestroy}} chờ không trần thời gian**: {{awaitTermination}} hay lệnh chờ socket không timeout làm tiến trình tắt treo, cuối cùng bị giết cứng và mất lượt dọn dẹp cuối.
+- **Đóng tài nguyên sai thứ tự khi tự quản lý thủ công**: đóng connection pool trước khi bean dùng nó kịp flush dữ liệu cuối — mất dữ liệu lúc shutdown mà log không kêu.
+- **BPP ở lượt afterInit làm việc nặng cho từng bean**: chi phí nhân với số bean (vd 400 bean × 50 ms kiểm tra = 20 giây khởi động). Đọc cấu hình một lần rồi tra map trong bộ nhớ.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "vòng đời bean có những lỗi nào đáng sợ nhất", trả lời theo khung: khởi tạo thất bại thì chuỗi callback dừng tại chỗ và bean không vào cache, nên init callback chỉ làm việc nhẹ; tắt app thì destroy chạy ngược thứ tự tạo; prototype không có destroy; và {{@PreDestroy}} treo là nguyên nhân shutdown treo kinh điển. Đoạn trả lời mẫu:
+
+"Vòng đời bean của Spring có hai điểm tôi luôn kiểm tra khi review. Thứ nhất là đường khởi tạo thất bại: thứ tự là BeanPostProcessor lượt before, trong đó có @PostConstruct, rồi afterPropertiesSet, rồi init-method, rồi lượt after nơi tạo proxy. Nếu bất kỳ callback nào ném exception, các bước sau bị cắt và bean không vào singleton cache; lúc khởi động context thì app không lên luôn. Vì vậy tôi chỉ đặt việc nhẹ vào @PostConstruct, việc nặng chuyển sang ApplicationReadyEvent. Thứ hai là đường tắt app: destroy chạy ngược thứ tự tạo để bean dùng đóng trước bean bị dùng, và prototype thì container không gọi destroy nên consumer phải tự đóng tài nguyên. Tôi cũng luôn đặt timeout cho mọi lệnh chờ trong @PreDestroy, vì một destroy treo sẽ treo cả tiến trình shutdown và cuối cùng bị nền tảng giết cứng."
+
+> Senior tip: khi gặp lỗi khởi động với thông điệp dài về bean creation, đừng đọc từ đầu mà đọc từ dưới lên tới bean đầu tiên được nêu tên — đó là bean có callback ném exception, các bean còn lại trong thông điệp chỉ là hệ quả kéo theo vì chúng đang chờ bean đó.`,
+    exercises: [{
+      title: 'Mini container: thứ tự init/destroy đầy đủ, lỗi init cắt chuỗi, prototype không destroy, lỗi destroy không chặn nhau',
+      prompt: `Hoàn thiện {{MiniContainer}} mô phỏng vòng đời bean với đầy đủ ba cơ chế init và ba cơ chế destroy:
+
+- Đăng ký: {{register(type, scope)}} và {{register(type, scope, initMethod, destroyMethod)}} ({{initMethod}}/{{destroyMethod}} có thể là {{null}}). Scope gồm {{SINGLETON}} và {{PROTOTYPE}}.
+- {{addPostProcessor(pp)}}: thêm BeanPostProcessor, chạy theo đúng thứ tự đăng ký ở cả hai lượt.
+- {{beforeInit(bean, name)}} chạy trước mọi callback init; kết quả trả về được truyền tiếp cho processor sau và là object sẽ chạy init. {{afterInit}} chạy sau init-method; kết quả cuối cùng là object được cấp cho nơi dùng.
+- Thứ tự init của một bean: constructor không tham số → lượt beforeInit → method đánh dấu {{@PostConstruct}} → {{afterPropertiesSet()}} nếu bean implement {{InitializingBean}} → init-method theo tên đã đăng ký → lượt afterInit.
+- **Lỗi init**: nếu constructor hoặc bất kỳ callback init nào ném exception, container ném {{IllegalStateException}} bọc nguyên nhân gốc, **không** chạy các bước init còn lại, **không** chạy afterInit, và bean **không** được cache — lần {{get}} sau tạo lại từ đầu.
+- Singleton: {{get}} trả cùng một instance đã qua init đầy đủ; bean chỉ được ghi vào danh sách tạo khi init thành công trọn vẹn.
+- Prototype: mỗi lần {{get}} tạo instance mới và chạy init đầy đủ; container **không** gọi destroy cho prototype khi đóng.
+- {{close()}}: đánh dấu đã đóng trước, rồi hủy các singleton theo **thứ tự ngược thứ tự tạo**; với mỗi bean chạy {{@PreDestroy}} → {{destroy()}} nếu implement {{DisposableBean}} → destroy-method theo tên, tất cả gọi trên **object đã chạy init** (object sau lượt beforeInit, trước khi bị afterInit bọc proxy). Một bước destroy ném exception **không** ngăn các bước còn lại của bean đó và các bean khác; sau khi hủy xong hết, ném lỗi đầu tiên dưới dạng {{IllegalStateException}}. {{close()}} lần hai không làm gì. {{get}} sau khi đóng ném {{IllegalStateException}}.
+
+Vật liệu có sẵn (không sửa): annotation {{@PostConstruct}}/{{@PreDestroy}}; interface {{InitializingBean}}/{{DisposableBean}}; các fixture {{FullBean}} (đủ ba init + ba destroy), {{FailingBean}} (@PostConstruct luôn ném), {{ProtoBean}}, {{GoodBean}}, {{BadDestroyBean}} (@PreDestroy ném nhưng destroy vẫn phải chạy), {{TimedBean}} (implement {{Runnable}}). {{Recorder.LOG}} ghi dấu vết cho test đối chiếu.`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface PostConstruct {}
+@Retention(RetentionPolicy.RUNTIME) @interface PreDestroy {}
+interface InitializingBean { void afterPropertiesSet(); }
+interface DisposableBean { void destroy(); }
+enum Scope { SINGLETON, PROTOTYPE }
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+class FullBean implements InitializingBean, DisposableBean {
+    @PostConstruct void pc() { Recorder.LOG.add("pc"); }
+    public void afterPropertiesSet() { Recorder.LOG.add("aps"); }
+    public void initMethod() { Recorder.LOG.add("initMethod"); }
+    @PreDestroy void pre() { Recorder.LOG.add("preDestroy"); }
+    public void destroy() { Recorder.LOG.add("destroy"); }
+    public void destroyMethod() { Recorder.LOG.add("destroyMethod"); }
+}
+class FailingBean implements InitializingBean {
+    static int pcAttempts;
+    @PostConstruct void pc() { pcAttempts++; Recorder.LOG.add("pc"); throw new IllegalStateException("boom-pc"); }
+    public void afterPropertiesSet() { Recorder.LOG.add("aps"); }
+    public void initMethod() { Recorder.LOG.add("initMethod"); }
+}
+class ProtoBean {
+    @PostConstruct void pc() { Recorder.LOG.add("proto-pc"); }
+    @PreDestroy void pre() { Recorder.LOG.add("proto-destroy"); }
+}
+class GoodBean { @PreDestroy void pre() { Recorder.LOG.add("good-destroy"); } }
+class BadDestroyBean implements DisposableBean {
+    @PreDestroy void pre() { Recorder.LOG.add("bad-pre"); throw new IllegalStateException("boom-pre"); }
+    public void destroy() { Recorder.LOG.add("bad-disposable"); }
+}
+class TimedBean implements Runnable {
+    @PostConstruct void pc() { Recorder.LOG.add("timed-init"); }
+    @PreDestroy void pre() { Recorder.LOG.add("timed-destroy"); }
+    public void run() { Recorder.LOG.add("timed-run"); }
+}
+
+class MiniContainer {
+    static class Def {
+        final Class<?> type; final Scope scope; final String initMethod; final String destroyMethod;
+        Def(Class<?> t, Scope s, String i, String d) { type = t; scope = s; initMethod = i; destroyMethod = d; }
+    }
+    private final Map<Class<?>, Def> defs = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private boolean closed;
+
+    void register(Class<?> type, Scope scope) { register(type, scope, null, null); }
+    void register(Class<?> type, Scope scope, String initMethod, String destroyMethod) {
+        defs.put(type, new Def(type, scope, initMethod, destroyMethod));
+    }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+
+    @SuppressWarnings("unchecked")
+    <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        Def def = defs.get(type);
+        if (def == null) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        if (def.scope == Scope.SINGLETON && singletons.containsKey(type)) return (T) singletons.get(type);
+        // TODO chạy đủ vòng đời: beforeInit, @PostConstruct, afterPropertiesSet,
+        // initMethod, afterInit; lỗi init thì không cache. Singleton chỉ cache sau khi init thành công.
+        Object bean;
+        try {
+            Constructor<?> ctor = type.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            bean = ctor.newInstance();
+        } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+        if (def.scope == Scope.SINGLETON) singletons.put(type, bean);
+        return (T) bean;
+    }
+
+    void close() { closed = true; }
+}`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static PostProcessor logger() {
+    return new PostProcessor() {
+      public Object beforeInit(Object bean, String name) { Recorder.LOG.add("before:" + name); return bean; }
+      public Object afterInit(Object bean, String name) { Recorder.LOG.add("after:" + name); return bean; }
+    };
   }
+  public static void main(String[] x) throws Exception {
+    check("full init order and singleton cached", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(FullBean.class, Scope.SINGLETON, "initMethod", "destroyMethod");
+      c.addPostProcessor(logger());
+      Object a = c.get(FullBean.class);
+      eq(new ArrayList<>(Recorder.LOG), List.of("before:FullBean", "pc", "aps", "initMethod", "after:FullBean"));
+      Object b = c.get(FullBean.class);
+      if (a != b) throw new AssertionError("singleton must be same instance");
+      eq(Recorder.LOG.size(), 5);
+    });
+    check("init failure stops chain and bean not cached", () -> {
+      Recorder.LOG.clear();
+      FailingBean.pcAttempts = 0;
+      MiniContainer c = new MiniContainer();
+      c.register(FailingBean.class, Scope.SINGLETON, "initMethod", null);
+      c.addPostProcessor(logger());
+      for (int i = 0; i < 2; i++) {
+        try { c.get(FailingBean.class); throw new AssertionError("expected IllegalStateException"); }
+        catch (IllegalStateException ok) {}
+      }
+      eq(FailingBean.pcAttempts, 2);
+      if (Recorder.LOG.contains("aps") || Recorder.LOG.contains("initMethod") || Recorder.LOG.contains("after:FailingBean"))
+        throw new AssertionError("steps after failed init must not run: " + Recorder.LOG);
+      c.close();
+      if (Recorder.LOG.contains("aps")) throw new AssertionError("failed bean must never be destroyed as initialized");
+    });
+    check("prototype init each time but never destroyed by container", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(ProtoBean.class, Scope.PROTOTYPE);
+      Object a = c.get(ProtoBean.class);
+      Object b = c.get(ProtoBean.class);
+      if (a == b) throw new AssertionError("prototype must create new instances");
+      eq(Recorder.LOG, List.of("proto-pc", "proto-pc"));
+      c.close();
+      if (Recorder.LOG.contains("proto-destroy")) throw new AssertionError("container must not destroy prototype beans");
+    });
+    check("singleton destroy reverse order with all three steps", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(GoodBean.class, Scope.SINGLETON);
+      c.register(FullBean.class, Scope.SINGLETON, "initMethod", "destroyMethod");
+      c.get(GoodBean.class);
+      c.get(FullBean.class);
+      Recorder.LOG.clear();
+      c.close();
+      eq(new ArrayList<>(Recorder.LOG), List.of("preDestroy", "destroy", "destroyMethod", "good-destroy"));
+    });
+    check("destroy failure does not block other steps or beans", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(GoodBean.class, Scope.SINGLETON);
+      c.register(BadDestroyBean.class, Scope.SINGLETON);
+      c.get(GoodBean.class);
+      c.get(BadDestroyBean.class);
+      Recorder.LOG.clear();
+      try { c.close(); throw new AssertionError("expected IllegalStateException"); }
+      catch (IllegalStateException ok) {}
+      eq(new ArrayList<>(Recorder.LOG), List.of("bad-pre", "bad-disposable", "good-destroy"));
+    });
+    check("afterInit timing proxy but destroy on initialized target", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(TimedBean.class, Scope.SINGLETON);
+      c.addPostProcessor(new PostProcessor() {
+        public Object afterInit(Object bean, String name) {
+          return Proxy.newProxyInstance(bean.getClass().getClassLoader(), bean.getClass().getInterfaces(),
+            (p, m, a) -> { Recorder.LOG.add("proxy:" + m.getName()); try { return m.invoke(bean, a); } catch (InvocationTargetException e) { throw e.getCause(); } });
+        }
+      });
+      Runnable r = (Runnable) c.get(TimedBean.class);
+      r.run();
+      c.close();
+      eq(new ArrayList<>(Recorder.LOG), List.of("timed-init", "proxy:run", "timed-run", "timed-destroy"));
+    });
+    check("close idempotent and get after close throws", () -> {
+      Recorder.LOG.clear();
+      MiniContainer c = new MiniContainer();
+      c.register(GoodBean.class, Scope.SINGLETON);
+      c.get(GoodBean.class);
+      c.close();
+      c.close();
+      eq(Recorder.LOG, List.of("good-destroy"));
+      try { c.get(GoodBean.class); throw new AssertionError("expected IllegalStateException"); }
+      catch (IllegalStateException ok) {}
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface PostConstruct {}
+@Retention(RetentionPolicy.RUNTIME) @interface PreDestroy {}
+interface InitializingBean { void afterPropertiesSet(); }
+interface DisposableBean { void destroy(); }
+enum Scope { SINGLETON, PROTOTYPE }
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+class FullBean implements InitializingBean, DisposableBean {
+    @PostConstruct void pc() { Recorder.LOG.add("pc"); }
+    public void afterPropertiesSet() { Recorder.LOG.add("aps"); }
+    public void initMethod() { Recorder.LOG.add("initMethod"); }
+    @PreDestroy void pre() { Recorder.LOG.add("preDestroy"); }
+    public void destroy() { Recorder.LOG.add("destroy"); }
+    public void destroyMethod() { Recorder.LOG.add("destroyMethod"); }
+}
+class FailingBean implements InitializingBean {
+    static int pcAttempts;
+    @PostConstruct void pc() { pcAttempts++; Recorder.LOG.add("pc"); throw new IllegalStateException("boom-pc"); }
+    public void afterPropertiesSet() { Recorder.LOG.add("aps"); }
+    public void initMethod() { Recorder.LOG.add("initMethod"); }
+}
+class ProtoBean {
+    @PostConstruct void pc() { Recorder.LOG.add("proto-pc"); }
+    @PreDestroy void pre() { Recorder.LOG.add("proto-destroy"); }
+}
+class GoodBean { @PreDestroy void pre() { Recorder.LOG.add("good-destroy"); } }
+class BadDestroyBean implements DisposableBean {
+    @PreDestroy void pre() { Recorder.LOG.add("bad-pre"); throw new IllegalStateException("boom-pre"); }
+    public void destroy() { Recorder.LOG.add("bad-disposable"); }
+}
+class TimedBean implements Runnable {
+    @PostConstruct void pc() { Recorder.LOG.add("timed-init"); }
+    @PreDestroy void pre() { Recorder.LOG.add("timed-destroy"); }
+    public void run() { Recorder.LOG.add("timed-run"); }
+}
+
+class MiniContainer {
+    static class Def {
+        final Class<?> type; final Scope scope; final String initMethod; final String destroyMethod;
+        Def(Class<?> t, Scope s, String i, String d) { type = t; scope = s; initMethod = i; destroyMethod = d; }
+    }
+    private final Map<Class<?>, Def> defs = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> initialized = new LinkedHashMap<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private boolean closed;
+
+    void register(Class<?> type, Scope scope) { register(type, scope, null, null); }
+    void register(Class<?> type, Scope scope, String initMethod, String destroyMethod) {
+        defs.put(type, new Def(type, scope, initMethod, destroyMethod));
+    }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+
+    private void invokeAnnotated(Object bean, Class<? extends Annotation> ann) {
+        for (Method m : bean.getClass().getDeclaredMethods()) {
+            if (m.isAnnotationPresent(ann) && m.getParameterCount() == 0) {
+                m.setAccessible(true);
+                try { m.invoke(bean); }
+                catch (InvocationTargetException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                    if (cause instanceof Error) throw (Error) cause;
+                    throw new IllegalStateException(cause);
+                } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+            }
+        }
+    }
+
+    private void invokeNamed(Object bean, String methodName) {
+        try {
+            Method m = bean.getClass().getDeclaredMethod(methodName);
+            m.setAccessible(true);
+            m.invoke(bean);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IllegalStateException(cause);
+        } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+    }
+
+    @SuppressWarnings("unchecked")
+    <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        Def def = defs.get(type);
+        if (def == null) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        if (def.scope == Scope.SINGLETON && singletons.containsKey(type)) return (T) singletons.get(type);
+        String name = type.getSimpleName();
+        Object bean;
+        try {
+            Constructor<?> ctor = type.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            bean = ctor.newInstance();
+        } catch (InvocationTargetException e) {
+            throw new IllegalStateException("init failed for " + name, e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("init failed for " + name, e);
+        }
+        Object initializedTarget;
+        try {
+            for (PostProcessor pp : processors) {
+                bean = pp.beforeInit(bean, name);
+                if (bean == null) throw new IllegalStateException("processor returned null for " + name);
+            }
+            initializedTarget = bean;
+            invokeAnnotated(bean, PostConstruct.class);
+            if (bean instanceof InitializingBean) ((InitializingBean) bean).afterPropertiesSet();
+            if (def.initMethod != null) invokeNamed(bean, def.initMethod);
+            for (PostProcessor pp : processors) {
+                bean = pp.afterInit(bean, name);
+                if (bean == null) throw new IllegalStateException("processor returned null for " + name);
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("init failed for " + name, e);
+        }
+        if (def.scope == Scope.SINGLETON) {
+            singletons.put(type, bean);
+            initialized.put(type, initializedTarget);
+            creationOrder.add(type);
+        }
+        return (T) bean;
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        RuntimeException firstFailure = null;
+        List<Class<?>> reversed = new ArrayList<>(creationOrder);
+        Collections.reverse(reversed);
+        for (Class<?> type : reversed) {
+            Object target = initialized.get(type);
+            if (target == null) continue;
+            Def def = defs.get(type);
+            try { invokeAnnotated(target, PreDestroy.class); }
+            catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            try { if (target instanceof DisposableBean) ((DisposableBean) target).destroy(); }
+            catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            try { if (def != null && def.destroyMethod != null) invokeNamed(target, def.destroyMethod); }
+            catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+        }
+        if (firstFailure != null) throw new IllegalStateException("destroy failed", firstFailure);
+    }
+}`,
+      hints: ['Ba cơ chế init nằm giữa hai lượt processor: beforeInit → {{@PostConstruct}} → {{afterPropertiesSet}} → initMethod → afterInit; lỗi ở bất kỳ bước nào thì dừng ngay và không cache.', 'Ghi lại object sau lượt beforeInit vào một map riêng chạy chậm (LinkedHashMap) để dùng cho destroy; prototype thì không ghi vào map này.', 'close() phải đánh dấu đã đóng trước, duyệt danh sách tạo ngược thứ tự, và mỗi bước destroy bọc try/catch riêng để một lỗi không chặn các bước sau.'],
+      explain: `Bài tập kiểm chứng bốn quy tắc của đường thất bại và đường tắt app. Test thứ tự init đầy đủ bắt đúng vị trí của ba cơ chế giữa hai lượt BPP. Test FailingBean là trọng tâm: {{@PostConstruct}} ném thì {{afterPropertiesSet}}, initMethod và afterInit đều không chạy, bean không được cache nên lần get thứ hai thử tạo lại từ đầu ({{pcAttempts}} tăng lên 2) — đúng tinh thần "bean không vào cache khi init thất bại".
+
+Test destroy ngược thứ tự tạo dùng LOG bị xóa sạch sau khi tạo để chỉ còn dấu vết lúc đóng: FullBean tạo sau nên hủy trước với đủ ba bước, GoodBean hủy sau. Test BadDestroyBean xác nhận một {{@PreDestroy}} ném vẫn không chặn {{DisposableBean.destroy()}} của chính bean đó lẫn bean GoodBean, và exception chỉ được ném ra sau khi hủy xong tất cả. Test TimedBean xác nhận proxy đo thời gian là thứ được cấp cho nơi dùng, còn destroy chạy trên object đã init. Cuối cùng, prototype chỉ được init chứ container không bao giờ gọi destroy của nó — phần tử bị bỏ qua có chủ đích, không phải lỗi của container.
+
+Lỗi hay gặp:
+- Cache singleton ngay sau constructor, trước khi init xong: bean hỏng vẫn được cấp cho mọi nơi dùng.
+- Một try/catch bao cả vòng lặp destroy: một bean lỗi là các bean sau không được hủy.
+- Destroy trên object cuối chuỗi afterInit (proxy): method đánh dấu {{@PreDestroy}} trên class thật không được tìm thấy qua lớp vỏ.
+- Quên đảo thứ tự creationOrder khi đóng.`
+    }],
+    check: [
+      { q: 'afterPropertiesSet() của một bean ném exception. Điều gì xảy ra với các bước còn lại?', options: ['initMethod và lượt afterInit vẫn chạy bình thường', 'initMethod và lượt afterInit không chạy, bean không vào singleton cache', 'Chỉ afterInit bị bỏ qua, initMethod vẫn chạy', 'Không có hậu quả gì'], answer: 1, explain: '@PostConstruct đã chạy xong nhưng exception cắt ngang chuỗi: init-method và lượt BeanPostProcessor sau init (nơi tạo proxy) không chạy, bean không được đưa vào cache. Lúc khởi động context, lỗi này làm app không lên được.' },
+      { q: 'Hai singleton A (tạo trước) và B (tạo sau). Khi đóng context, thứ tự destroy là gì?', options: ['A trước, B sau', 'B trước, A sau, mỗi bean theo thứ tự @PreDestroy rồi DisposableBean.destroy rồi destroy-method', 'Chạy song song không thứ tự', 'Chỉ destroy bean cuối cùng'], answer: 1, explain: 'Destroy chạy ngược thứ tự tạo để bean dùng (thường tạo sau) đóng trước bean bị dùng. Trong mỗi bean, thứ tự là @PreDestroy, DisposableBean.destroy(), rồi destroy-method.' },
+      { q: 'Một bean prototype mở một file trong @PostConstruct. Khi context đóng, container có gọi @PreDestroy của nó không?', options: ['Có, giống singleton', 'Không: container không giữ instance prototype đã giao đi nên không tự gọi destroy, consumer phải tự đóng', 'Chỉ gọi nếu bean implement DisposableBean', 'Chỉ gọi khi app tắt đột ngột'], answer: 1, explain: 'Prototype không được container quản lý đến cùng: nó chạy init mỗi lần tạo nhưng không có destroy callback từ container. Tài nguyên do prototype mở phải do phía dùng tự đóng, ví dụ bằng try-with-resources.' },
+      { q: '@PreDestroy của một bean ném exception khi đóng context. Hành vi đúng trong mini container của bài này là gì?', options: ['Dừng hủy ngay, các bean còn lại không được hủy', 'Các bước destroy còn lại vẫn chạy, các bean khác vẫn hủy, lỗi đầu tiên được ném ra sau cùng', 'Nuốt lỗi im lặng và không báo gì', 'Tự khởi động lại bean đó'], answer: 1, explain: 'Quy định của bài: mỗi bước destroy được bọc riêng để lỗi không chặn các bước sau; hủy xong tất cả mới ném IllegalStateException bọc lỗi đầu tiên. Nguyên lý này cũng là hướng xử lý đúng khi tự viết code hủy hàng loạt.' }
+    ],
+    related: ['spring-002', 'spring-004', 'spring-011'], tags: ['bean lifecycle', 'init failure', 'destroy', 'prototype', 'graceful shutdown', 'BeanPostProcessor']
+  },
+  {
+    id: 'lesson-spring-030', track: 'spring', order: 30,
+    title: '@Async trên thread khác: ThreadLocal (MDC, SecurityContext) bị mất, exception của method void bị nuốt', level: 'senior', minutes: 50,
+    goals: ['Giải thích vì sao ThreadLocal, MDC và SecurityContext không tự sang được thread của thread pool', 'Viết decorator chụp ngữ cảnh ở thread caller lúc submit, đặt vào thread nền và khôi phục nguyên trạng trong finally', 'Giải thích exception của method @Async void đi vào handler thay vì bay về caller, còn Future thì nằm trong future', 'Nhận diện bẫy rò rỉ ngữ cảnh khi thread pool dùng lại thread và quên dọn'],
+    body: `**Tóm tắt:** Bài lesson-spring-024 đã dạy @Async chạy qua proxy trên thread pool, và lesson-spring-028 đã dạy tính kích thước pool. Bài này xử lý phần hậu quả còn lại mà cả hai bài chỉ nhắc thoáng qua: mọi thứ gắn với **thread hiện tại** — log trace id trong MDC, người dùng đăng nhập trong SecurityContext, transaction đang mở — đều **không tự đi theo** sang thread nền, vì thread nền có "ngăn tủ" riêng và đang trống. Muốn mang ngữ cảnh sang phải tự chụp lại lúc gửi việc (submit) ở thread caller, đặt vào ở thread nền, và dọn sạch trong khối finally. Còn exception của method {{void}} thì không bay về caller được nữa, nó đi vào một handler riêng — không cài handler tử tế là lỗi mất trắng.
+
+### Vì sao ngữ cảnh biến mất: ThreadLocal là ngăn tủ riêng của từng thread
+
+- **ThreadLocal**: một cơ chế của Java lưu dữ liệu **theo từng thread** — mỗi thread nhìn thấy một bản riêng của cùng một biến, như ngăn tủ có khóa riêng trong văn phòng chung: bạn cất đồ vào ngăn tủ của mình, người đứng cạnh mở ngăn tủ của họ thì trống rỗng. Thread mới sinh ra có ngăn tủ trống.
+- **MDC (Mapped Diagnostic Context)**: dữ liệu gắn kèm log theo thread, ví dụ {{traceId}} để nối các dòng log của một request lại với nhau. Web framework đặt traceId vào MDC ở đầu request trên thread HTTP.
+- **SecurityContextHolder**: nơi Spring Security lưu thông tin người dùng đã đăng nhập ({{Authentication}}) cho request hiện tại — mặc định cũng bằng ThreadLocal.
+- **Thread pool**: nhóm thread tái sử dụng để chạy việc nền. Thread trong pool đã được tạo sẵn từ trước và dùng chung cho nhiều việc khác nhau.
+
+Khi một request HTTP (chạy trên thread HTTP) gọi method {{@Async}}, proxy gửi việc sang thread pool và trả về ngay. Thread pool lấy một thread đang rảnh — ngăn tủ của thread đó trống, không có traceId, không có người dùng, không có transaction của request. Mọi dòng log ghi trong việc nền đều thiếu traceId, code kiểm tra người dùng hiện tại nhận về trống. Đây không phải lỗi của @Async, mà là hệ quả tất yếu của ThreadLocal: dữ liệu "dính theo thread" thì chỉ tồn tại trên thread đã đặt nó.
+
+~~~flow
+title: @Async đổi thread: ThreadLocal ở thread nền là trống
+dir: TB
+http[Thread HTTP: đã có traceId và user] -> submit[Gửi việc qua proxy @Async]
+submit -> pool[Thread pool rảnh: ngăn tủ đang trống]
+pool -> set[Đặt snapshot đã chụp vào ThreadLocal]
+set -> run[Việc nền chạy: log có traceId, biết user]
+run -> restore[finally: khôi phục rồi trả thread]
+~~~
+
+### Ba thứ dính thread hay bị mất nhất
+
+| Thứ | Lưu ở đâu | Sang thread nền được không | Cách mang sang |
+|---|---|---|---|
+| MDC (traceId...) | ThreadLocal của thư viện log | Không tự sang | Chụp snapshot lúc submit, đặt lại ở thread nền |
+| SecurityContext (người dùng) | ThreadLocal mặc định của Spring Security | Không tự sang | TaskDecorator chụp và đặt lại, hoặc truyền userId tường minh qua tham số |
+| Transaction (đang mở của caller) | ThreadLocal của TransactionSynchronizationManager | Không: thread mới không join được transaction của caller | Đặt {{@Transactional}} ngay trên method async để mở transaction riêng trên thread nền |
+
+Hai điểm cần nói rõ:
+
+- **Transaction không truyền qua @Async**. Method async chạy trên thread khác nên không nhìn thấy transaction của caller. Nếu việc nền cần ghi database nhất quán, đặt {{@Transactional}} trên chính method async: transaction sẽ mở trên thread nền khi việc bắt đầu chạy, độc lập với caller. Cũng đừng quên một hệ quả khác: caller có thể commit **sau** khi đã submit việc nền, nên việc nền có thể đọc dữ liệu trước lúc caller commit — thấy bản cũ hoặc không thấy bản mới.
+- **MODE_INHERITABLETHREADLOCAL không cứu được với thread pool**. SecurityContextHolder có chiến lược "kế thừa" (inheritable): thread con sinh ra sẽ sao chép ThreadLocal của thread cha. Nghe như giải pháp, nhưng thread pool tạo thread **trước** khi có request, lúc đó cha chưa có dữ liệu gì để kế thừa; và thread được tái sử dụng cho nhiều request khác nhau nên dữ liệu kế thừa một lần sẽ sai cho mọi lần sau. Chỉ hợp với thread được tạo mới ngay trong request.
+
+### Cách truyền ngữ cảnh đúng: chụp lúc submit, đặt ở việc nền, dọn trong finally
+
+Công cụ của Spring là {{TaskDecorator}}: một bộ bọc mỗi task trước khi đưa vào executor. Điểm mấu chốt là **thời điểm chụp**: {{decorate(...)}} chạy trên thread caller tại đúng lúc submit, nên snapshot phải chụp ở đó. Bắt chước ba bước:
+
+~~~java
+// Chạy ở thread caller, ngay lúc submit việc:
+TaskDecorator decorator = runnable -> {
+    var userSnapshot = SecurityContextHolder.getContext().getAuthentication();
+    var mdcSnapshot = MDC.getCopyOfContextMap(); // bản sao toàn bộ MDC
+    return () -> {
+        var previous = SecurityContextHolder.getContext().getAuthentication();
+        SecurityContextHolder.getContext().setAuthentication(userSnapshot);
+        MDC.setContextMap(mdcSnapshot);
+        try {
+            runnable.run();
+        } finally {
+            // Khôi phục nguyên trạng: thread này sắp được dùng cho việc khác.
+            SecurityContextHolder.getContext().setAuthentication(previous);
+            if (mdcSnapshot != null) MDC.clear(); else MDC.setContextMap(previousMdc);
+        }
+    };
+};
+executor.setTaskDecorator(decorator);
+~~~
+
+Ba nguyên tắc không được vi phạm:
+
+1. **Chụp ở caller, không chụp ở worker**: đọc ThreadLocal trong thread nền chỉ thấy ngăn tủ trống của chính nó.
+2. **Đặt vào trước khi chạy, khôi phục trong finally**: kể cả khi việc ném exception. "Khôi phục nguyên trạng" nghĩa là trả lại giá trị cũ của thread nền (thường là trống), không chỉ xóa mù quáng.
+3. **Quên dọn là rò rỉ chéo user**: thread pool tái sử dụng thread. Task của user A đặt SecurityContext rồi không dọn, task tiếp theo của user B chạy trên cùng thread sẽ đọc nhầm user A — đây là lỗi bảo mật chứ không chỉ là lỗi log. Đây chính là lý do bước finally quan trọng ngang bước đặt vào.
+
+Khi dữ liệu cần mang sang ít và rõ ràng (userId, traceId), phương án tường minh nhất là **truyền qua tham số method async** thay vì dùng ThreadLocal: chữ ký method nói rõ việc nền cần gì, test dễ, không có trạng thái ẩn. TaskDecorator hợp khi cần mang cả cụm ngữ cảnh có sẵn (toàn bộ MDC, cả Authentication) mà không muốn sửa mọi chữ ký method.
+
+### Exception: method void mất trắng vào handler, Future nằm trong future
+
+Khi @Async chuyển việc sang thread khác, caller đã trả về từ lâu, không còn ở đó để nhận exception. Spring xử lý theo loại giá trị trả về:
+
+- **Method trả {{void}}**: exception ném trong thread nền đi vào {{AsyncUncaughtExceptionHandler}} (handler cho exception chưa bắt được của method async). Handler mặc định chỉ ghi một dòng log ERROR — không đếm metric, không báo động, không retry. Việc "âm thầm mất" là mặc định, muốn biết phải tự cài handler đếm lỗi và phát cảnh báo.
+- **Method trả {{Future}} / {{CompletableFuture}}**: exception được đóng gói vào future (hoàn thành một cách lỗi). Caller phải gọi {{get()}} (nhận {{ExecutionException}}) hoặc đăng ký {{exceptionally(...)}} / {{whenComplete(...)}}; không ai đọc future là lỗi vẫn nằm im trong đó.
+- **Việc nghiệp vụ quan trọng không nên dựa vào @Async**: mất điện tiến trình là mất việc nền đang chờ trong queue, không có retry. Cần đảm bảo giao thì dùng message broker (Kafka/RabbitMQ...) hoặc outbox pattern như bài lesion-spring-009, còn @Async chỉ hợp cho việc phụ trợ chịu mất như gửi email thông báo, ghi log phụ.
+
+### Ví dụ đời thực: audit log thiếu toàn bộ traceId, và một vụ rò user suýt xảy ra
+
+Một hệ thống có service ghi audit log (nhật ký kiểm toán) chạy bằng {{@Async}} để không chậm request: khoảng 40.000 bản ghi mỗi ngày. Khi cần truy vết một giao dịch lỗi, team phát hiện **100%** dòng audit thiếu traceId và user — không nối được với request gốc, mất giá trị truy vết. Nguyên nhân: filter HTTP đặt traceId vào MDC trên thread HTTP, việc audit chạy trên thread pool nên MDC trống. Cách sửa: gắn TaskDecorator chụp MDC lúc submit như mẫu trên, và thêm test kiểm tra một dòng log nền có đủ traceId. Trong lúc điều tra, team còn tìm thấy một decorator cũ ở service khác chỉ đặt SecurityContext mà **không khôi phục trong finally**: khi task đó ném exception giữa chừng, user bị sót lại trên thread pool. Đã có ít nhất 2 dòng log ghi nhầm user trong một tuần từ đúng nguyên nhân này. Sau khi buộc mọi nền đều đi qua decorator chung có finally khôi phục nguyên trạng, cả hai loại lỗi biến mất; nhóm cũng thêm cảnh báo khi thấy Authentication khác trống xuất hiện trên thread pool.
+
+### Lỗi hay gặp trên production
+
+- **Đọc MDC/SecurityContext trong việc nền mà không truyền gì**: log thiếu traceId, user luôn trống — triệu chứng rõ nhất là "log nền không nối được với log request".
+- **Chụp snapshot trong thread nền**: chụp được ngăn tủ trống, đặt lại cũng trống, trông như đã truyền mà thực ra không.
+- **Đặt mà không khôi phục trong finally**: rò ngữ cảnh sang việc tiếp theo trên cùng thread pool, có thể là user khác — lỗi bảo mật nghiêm trọng.
+- **Tin MODE_INHERITABLETHREADLOCAL với thread pool**: thread pool tạo sẵn trước request nên không kế thừa được gì đúng.
+- **Method @Async void ném exception**: chỉ có một dòng log ERROR mặc định, không metric, không ai biết cho tới khi người dùng phản ánh mất email/mất bản ghi.
+- **Kỳ vọng việc nền join transaction của caller**: ghi database trong việc nền không cùng transaction với caller, dễ thấy dữ liệu chưa commit hoặc mất rollback chung.
+
+### Liên hệ phỏng vấn
+
+Câu hỏi kinh điển: "@Async có những cái bẫy nào?" Trả lời theo khung ba bẫy: exception bị nuốt, transaction không truyền, ThreadLocal không truyền. Đoạn trả lời mẫu:
+
+"@Async chạy việc trên thread pool, nên mọi thứ gắn với thread hiện tại đều ở lại thread cũ. Thứ nhất, MDC và SecurityContext dùng ThreadLocal nên thread nền nhận về trống; phải chụp snapshot ở thread caller bằng TaskDecorator, đặt vào thread nền và khôi phục trong finally, nếu quên khôi phục thì thread pool dùng lại thread sẽ rò user của việc trước sang việc sau. Thứ hai, transaction cũng gắn với thread qua TransactionSynchronizationManager nên việc nền không join được transaction của caller; cần nhất quán thì đặt @Transactional trên chính method async. Thứ ba, exception của method void không bay về caller được, nó vào AsyncUncaughtExceptionHandler và mặc định chỉ log một dòng; muốn quan sát được phải cài handler riêng, còn lỗi nghiệp vụ quan trọng thì không dựa vào @Async mà dùng message broker. Mặc định tôi luôn khai báo executor tường minh và gắn decorator truyền ngữ cảnh ngay từ đầu."
+
+> Senior tip: cách phát hiện nhanh nhất một @Async thiếu truyền ngữ cảnh là tìm một dòng log do thread nền ghi và xem traceId của nó có tồn tại trong hệ thống log tập trung không — nếu không, gần như chắc chắn MDC chưa được mang sang thread nền.`,
+    exercises: [{
+      title: 'Proxy @Async mô phỏng: truyền ThreadLocal snapshot, khôi phục nguyên trạng, lỗi void vào handler',
+      prompt: `Hoàn thiện {{AsyncGate.wrap(target, iface, executor, handler)}} — proxy mô phỏng @Async dùng {{java.lang.reflect.Proxy}}, trong đó {{handler}} là {{UncaughtHandler}} nhận (tên method, throwable) cho các lỗi của method {{void}}:
+
+- Method **không** có {{@Background}}: gọi target trực tiếp trên thread caller, unwrap exception của reflection.
+- Method có {{@Background}}: **chụp snapshot ngữ cảnh của thread caller ngay tại thời điểm gọi** (trước khi submit), rồi submit việc lên executor. Caller không bị chặn chờ việc nền.
+- Khi việc chạy trên thread nền: lưu ngữ cảnh hiện tại của thread nền, đặt snapshot vào, chạy method, và trong **finally khôi phục nguyên trạng** ngữ cảnh cũ của thread nền (gồm cả trường hợp việc ném exception, và cả trường hợp ngữ cảnh cũ là trống).
+- Method {{void}} ném exception: exception **không** bay về caller; gọi {{handler.handle(methodName, throwable)}} bằng exception thật (đã unwrap reflection) rồi kết thúc việc bình thường. Ngữ cảnh vẫn phải được khôi phục.
+- Method trả {{CompletableFuture}}: chạy nền như trên; khi thành công future hoàn thành với kết quả (nếu target tự trả một CompletableFuture thì phẳng hoá, lấy kết quả bên trong); khi ném exception, future hoàn thành một cách lỗi để caller nhận được qua {{get()}}.
+
+Vật liệu có sẵn (không sửa): annotation {{@Background}}; lớp {{RequestCtx}} với hai ThreadLocal user/trace cùng {{capture()}}/{{restore(snapshot)}} (restore tự xóa key khi giá trị null); interface {{Worker}} gồm {{fire}} (async void — id "boom" thì ném), {{job}} (async CompletableFuture — id "boom" thì ném), {{who}} (thường); {{WorkerImpl}} ghi tên thread + ngữ cảnh đọc được vào {{Recorder.LOG}} theo dạng {{thread:user/trace:id}}.`,
+      starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Background {}
+interface UncaughtHandler { void handle(String methodName, Throwable t); }
+
+class RequestCtx {
+    static final ThreadLocal<String> USER = new ThreadLocal<>();
+    static final ThreadLocal<String> TRACE = new ThreadLocal<>();
+    static String user() { return USER.get(); }
+    static String trace() { return TRACE.get(); }
+    static void set(String u, String t) { USER.set(u); TRACE.set(t); }
+    static void clear() { USER.remove(); TRACE.remove(); }
+    static class Snapshot {
+        final String user; final String trace;
+        Snapshot(String u, String t) { user = u; trace = t; }
+    }
+    static Snapshot capture() { return new Snapshot(USER.get(), TRACE.get()); }
+    static void restore(Snapshot s) {
+        if (s == null) { clear(); return; }
+        if (s.user == null) USER.remove(); else USER.set(s.user);
+        if (s.trace == null) TRACE.remove(); else TRACE.set(s.trace);
+    }
+}
+
+interface Worker {
+    @Background void fire(String id);
+    @Background CompletableFuture<String> job(String id);
+    String who();
+}
+class WorkerImpl implements Worker {
+    public void fire(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + RequestCtx.user() + "/" + RequestCtx.trace() + ":" + id);
+        if ("boom".equals(id)) throw new IllegalStateException("boom-fire");
+    }
+    public CompletableFuture<String> job(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + RequestCtx.user() + "/" + RequestCtx.trace() + ":" + id);
+        if ("boom".equals(id)) throw new IllegalStateException("boom-job");
+        return CompletableFuture.completedFuture("done:" + id);
+    }
+    public String who() { return RequestCtx.user(); }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+class AsyncGate {
+    static Object invokeUnwrapped(Object target, Method method, Object[] args) {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        } catch (IllegalAccessException e) { throw new RuntimeException(e); }
+    }
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor, UncaughtHandler handler) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] { iface }, (proxy, method, args) -> {
+            // TODO: method @Background thì chụp snapshot ngữ cảnh ở thread caller,
+            // submit việc lên executor, đặt snapshot ở thread nền và khôi phục trong finally;
+            // lỗi của method void đi vào handler, lỗi của method CompletableFuture vào future.
+            return invokeUnwrapped(target, method, args);
+        });
+    }
+}`,
+      tests: `import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+public class Main {
+  static int passed=0, total=0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch(Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static ThreadFactory named(String name) { return r -> new Thread(r, name); }
+  static UncaughtHandler noop() { return (m, t) -> {}; }
+  public static void main(String[] x) throws Exception {
+    check("context propagated to worker thread", () -> {
+      Recorder.LOG.clear(); RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, noop());
+        RequestCtx.set("alice", "t-1");
+        eq(w.job("a").get(5, TimeUnit.SECONDS), "done:a");
+        if (!Recorder.LOG.contains("async-worker:alice/t-1:a")) throw new AssertionError(Recorder.LOG);
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    check("snapshot captured at submit time not run time", () -> {
+      Recorder.LOG.clear(); RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, noop());
+        RequestCtx.set("alice", "t-1");
+        CompletableFuture<String> f = w.job("snap");
+        RequestCtx.set("bob", "t-2");
+        eq(f.get(5, TimeUnit.SECONDS), "done:snap");
+        if (!Recorder.LOG.contains("async-worker:alice/t-1:snap")) throw new AssertionError(Recorder.LOG);
+        if (Recorder.LOG.contains("async-worker:bob/t-2:snap")) throw new AssertionError("snapshot must be taken at submit time: " + Recorder.LOG);
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    check("void exception goes to handler not caller", () -> {
+      Recorder.LOG.clear(); RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      List<String> handled = Collections.synchronizedList(new ArrayList<>());
+      CountDownLatch latch = new CountDownLatch(1);
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, (m, t) -> {
+          handled.add(m + ":" + t.getClass().getSimpleName() + ":" + t.getMessage());
+          latch.countDown();
+        });
+        RequestCtx.set("alice", "t-1");
+        w.fire("boom");
+        if (!latch.await(5, TimeUnit.SECONDS)) throw new AssertionError("handler not invoked");
+        eq(handled, List.of("fire:IllegalStateException:boom-fire"));
+        if (!Recorder.LOG.contains("async-worker:alice/t-1:boom")) throw new AssertionError(Recorder.LOG);
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    check("future exception surfaced to caller", () -> {
+      Recorder.LOG.clear(); RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, noop());
+        RequestCtx.set("alice", "t-1");
+        CompletableFuture<String> f = w.job("boom");
+        try { f.get(5, TimeUnit.SECONDS); throw new AssertionError("expected ExecutionException"); }
+        catch (ExecutionException ee) {
+          String chain = String.valueOf(ee);
+          Throwable c = ee;
+          while (c != null) { chain += " <- " + c; c = c.getCause(); }
+          if (!chain.contains("boom-job")) throw new AssertionError(chain);
+        }
+      } catch (Throwable e) { if (e instanceof AssertionError) throw (AssertionError) e; throw new AssertionError(e); }
+      finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    check("worker context restored and not leaked to next task", () -> {
+      Recorder.LOG.clear(); RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, noop());
+        RequestCtx.set("alice", "t-1");
+        eq(w.job("x").get(5, TimeUnit.SECONDS), "done:x");
+        RequestCtx.clear();
+        eq(ex.submit(() -> RequestCtx.user() + "/" + RequestCtx.trace()).get(5, TimeUnit.SECONDS), "null/null");
+        ex.submit(() -> { RequestCtx.set("stale", "t-stale"); return null; }).get(5, TimeUnit.SECONDS);
+        RequestCtx.set("bob", "t-2");
+        eq(w.job("y").get(5, TimeUnit.SECONDS), "done:y");
+        if (!Recorder.LOG.contains("async-worker:bob/t-2:y")) throw new AssertionError(Recorder.LOG);
+        eq(ex.submit(() -> RequestCtx.user()).get(5, TimeUnit.SECONDS), "stale");
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    check("non-async method runs inline with caller context", () -> {
+      RequestCtx.clear();
+      ExecutorService ex = Executors.newSingleThreadExecutor(named("async-worker"));
+      try {
+        Worker w = (Worker) AsyncGate.wrap(new WorkerImpl(), Worker.class, ex, noop());
+        RequestCtx.set("alice", "t-1");
+        eq(w.who(), "alice");
+      } finally { RequestCtx.clear(); ex.shutdownNow(); }
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}`,
+      reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Background {}
+interface UncaughtHandler { void handle(String methodName, Throwable t); }
+
+class RequestCtx {
+    static final ThreadLocal<String> USER = new ThreadLocal<>();
+    static final ThreadLocal<String> TRACE = new ThreadLocal<>();
+    static String user() { return USER.get(); }
+    static String trace() { return TRACE.get(); }
+    static void set(String u, String t) { USER.set(u); TRACE.set(t); }
+    static void clear() { USER.remove(); TRACE.remove(); }
+    static class Snapshot {
+        final String user; final String trace;
+        Snapshot(String u, String t) { user = u; trace = t; }
+    }
+    static Snapshot capture() { return new Snapshot(USER.get(), TRACE.get()); }
+    static void restore(Snapshot s) {
+        if (s == null) { clear(); return; }
+        if (s.user == null) USER.remove(); else USER.set(s.user);
+        if (s.trace == null) TRACE.remove(); else TRACE.set(s.trace);
+    }
+}
+
+interface Worker {
+    @Background void fire(String id);
+    @Background CompletableFuture<String> job(String id);
+    String who();
+}
+class WorkerImpl implements Worker {
+    public void fire(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + RequestCtx.user() + "/" + RequestCtx.trace() + ":" + id);
+        if ("boom".equals(id)) throw new IllegalStateException("boom-fire");
+    }
+    public CompletableFuture<String> job(String id) {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":" + RequestCtx.user() + "/" + RequestCtx.trace() + ":" + id);
+        if ("boom".equals(id)) throw new IllegalStateException("boom-job");
+        return CompletableFuture.completedFuture("done:" + id);
+    }
+    public String who() { return RequestCtx.user(); }
+}
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+class AsyncGate {
+    static Object invokeUnwrapped(Object target, Method method, Object[] args) {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        } catch (IllegalAccessException e) { throw new RuntimeException(e); }
+    }
+    static Object wrap(Object target, Class<?> iface, ExecutorService executor, UncaughtHandler handler) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] { iface }, (proxy, method, args) -> {
+            if (!method.isAnnotationPresent(Background.class)) {
+                return invokeUnwrapped(target, method, args);
+            }
+            RequestCtx.Snapshot snapshot = RequestCtx.capture();
+            if (method.getReturnType() == void.class) {
+                executor.execute(() -> {
+                    RequestCtx.Snapshot previous = RequestCtx.capture();
+                    RequestCtx.restore(snapshot);
+                    try { invokeUnwrapped(target, method, args); }
+                    catch (Throwable t) { handler.handle(method.getName(), t); }
+                    finally { RequestCtx.restore(previous); }
+                });
+                return null;
+            }
+            java.util.concurrent.Callable<Object> task = () -> {
+                RequestCtx.Snapshot previous = RequestCtx.capture();
+                RequestCtx.restore(snapshot);
+                try { return invokeUnwrapped(target, method, args); }
+                finally { RequestCtx.restore(previous); }
+            };
+            java.util.function.Supplier<Object> supplier = () -> {
+                try { return task.call(); }
+                catch (RuntimeException e) { throw e; }
+                catch (Error e) { throw e; }
+                catch (Exception e) { throw new CompletionException(e); }
+            };
+            return CompletableFuture.supplyAsync(supplier, executor)
+                .thenCompose(v -> v instanceof CompletableFuture
+                    ? (CompletableFuture<Object>) v
+                    : CompletableFuture.completedFuture(v));
+        });
+    }
+}`,
+      hints: ['Chụp snapshot bằng {{RequestCtx.capture()}} ngay trong proxy, trước khi gọi {{executor.execute}} — lúc này code còn đang chạy trên thread caller.', 'Trong việc nền: lưu {{previous = RequestCtx.capture()}}, đặt snapshot vào, chạy việc trong try, và {{restore(previous)}} ở finally; lỗi của method void bắt ở đây và chuyển cho {{handler}}.', 'Đường CompletableFuture: bọc việc thành Supplier chạy bằng {{supplyAsync(supplier, executor)}}, nhớ phẳng hoá future lồng và để exception tự hoàn thành future một cách lỗi.'],
+      explain: `Ba điểm được kiểm chứng: (1) Ngữ cảnh được chụp ở caller lúc submit — test snapshot đổi ngữ cảnh của caller thành bob ngay sau lời gọi job, việc nền vẫn thấy alice của lúc submit, và rõ ràng là chạy trên thread async-worker chứ không phải thread main. (2) Lỗi của method void không bay về caller mà vào handler với đúng exception gốc đã unwrap, trong khi lỗi của method trả future được hoàn thành lỗi vào future để caller nhận qua {{get()}}. (3) Khôi phục nguyên trạng: sau khi việc xong, thread nền không còn alice (probe đọc được null/null) và khi thread nền có sẵn ngữ cảnh stale từ trước, nó vẫn được trả lại đúng stale sau việc — đây là điểm phân biệt khôi phục với xóa mù.
+
+Điểm khác với lesson-spring-024/028: hai bài trước tập trung vào việc nền chạy hay không và khi pool đầy thì sao; bài này tập trung vào **dữ liệu dính thread** và đường đi của exception, tức phần hậu quả mà người dùng @Async gặp đầu tiên trên production.
+
+Lỗi hay gặp:
+- Chụp snapshot ở trong task của thread nền: chụp được ngăn tủ trống của worker.
+- Đặt ngữ cảnh nhưng khôi phục ngoài finally (sau lời gọi việc): việc ném exception là sót ngữ cảnh trên thread pool dùng lại.
+- Chỉ {{clear()}} mà không lưu ngữ cảnh cũ của worker: phá vỡ ngữ cảnh mà việc nền của người khác để lại (hiếm khi quan trọng, nhưng test khôi phục nguyên trạng bắt đúng).
+- Đường void quên gọi handler, hoặc gọi handler bằng exception của reflection thay vì exception gốc.`
+    }],
+    check: [
+      { q: 'Một method @Async ghi log bằng traceId lấy từ MDC. Vì sao log của việc nền thiếu traceId?', options: ['Vì MDC không dùng được trong chương trình nhiều thread', 'Vì thread pool chạy trên thread khác, ThreadLocal của thread đó trống và không tự chứa dữ liệu của thread HTTP', 'Vì traceId bị xóa khi request kết thúc', 'Vì @Async tự động tắt MDC'], answer: 1, explain: 'MDC lưu theo ThreadLocal. Việc nền chạy trên thread pool, ngăn tủ ThreadLocal của thread đó chưa từng được đặt traceId của request, nên log đọc được giá trị trống. Phải chụp snapshot lúc submit và đặt lại ở thread nền.' },
+      { q: 'TaskDecorator truyền SecurityContext sang việc nền cần làm những bước nào theo đúng thứ tự?', options: ['Đặt ở thread nền rồi chụp snapshot ở caller', 'Chụp snapshot ở thread caller lúc submit, đặt vào thread nền trước khi chạy, khôi phục nguyên trạng trong finally', 'Chỉ cần đặt SecurityContextHolder ở chế độ kế thừa', 'Đọc SecurityContext trực tiếp trong thread nền là đủ'], answer: 1, explain: 'decorate() chạy trên caller lúc submit nên chụp ở đó mới đúng dữ liệu của request. Trong việc nền phải lưu ngữ cảnh cũ, đặt snapshot vào, chạy việc, và khôi phục trong finally để thread dùng lại không bị rò ngữ cảnh của việc trước.' },
+      { q: 'Method @Async trả void ném exception. Caller có nhận được exception không, và lỗi đi đâu?', options: ['Caller nhận exception ngay như bình thường', 'Exception bay về caller tại lần gọi method tiếp theo', 'Exception đi vào AsyncUncaughtExceptionHandler, mặc định chỉ ghi log ERROR', 'Exception bị nuốt hoàn toàn, không có cách nào biết'], answer: 2, explain: 'Method void trả về ngay khi submit, caller đã đi tiếp nên không còn ai nhận exception. Spring chuyển nó cho AsyncUncaughtExceptionHandler; handler mặc định chỉ log, muốn quan sát được phải tự cài handler đếm lỗi và báo động.' },
+      { q: '@Transactional trên caller và một method @Async trên thread nền. Transaction của caller có được dùng trong việc nền không?', options: ['Có, @Async tự truyền transaction sang', 'Không: transaction gắn với thread nên thread nền không thấy transaction của caller; muốn nhất quán thì đặt @Transactional trên chính method async', 'Có nếu đặt @Async trước @Transactional', 'Có nếu việc nền chỉ đọc dữ liệu'], answer: 1, explain: 'Transaction hiện tại được lưu trong ThreadLocal của TransactionSynchronizationManager. Thread nền có ThreadLocal trống nên không join được transaction của caller; gắn @Transactional lên method async để mở transaction riêng trên thread nền.' }
+    ],
+    related: ['spring-010', 'spring-003'], tags: ['@Async', 'ThreadLocal', 'MDC', 'SecurityContext', 'TaskDecorator', 'AsyncUncaughtExceptionHandler']
+  },
+{
+    id: 'lesson-spring-031', track: 'spring', order: 31,
+    title: 'Scope proxy, @Lazy và ObjectProvider: hoãn resolve dependency tới đúng thời điểm', level: 'senior', minutes: 35,
+    goals: ['Giải thích vì sao inject trực tiếp một bean prototype (tạo mới mỗi lần xin) vào singleton (một instance duy nhất cho cả app) chỉ dùng một instance duy nhất mãi mãi', 'Mô tả cơ chế scoped proxy từng bước: inject proxy lúc khởi động, resolve instance thật theo scope hiện tại ở mỗi lần gọi method', 'Phân biệt ba cách hoãn resolve — scoped proxy, @Lazy, ObjectProvider — theo thời điểm tạo instance thật và tình huống hợp', 'Viết mô phỏng: nhà cung cấp resolve instance mới mỗi lần dùng, và lazy proxy chưa tạo object thật tới lần gọi đầu tiên'],
+    body: `**Tóm tắt:** Inject trong Spring xảy ra đúng **một lần** vào lúc bean được tạo. Vì vậy singleton giữ một bean prototype thì giữ mãi đúng một instance đó, và singleton giữ một bean request-scoped thì container phải tạo instance thật ngay lúc khởi động — khi chưa có request nào — nên nổ lỗi {{ScopeNotActiveException}}. Ba cách sửa đều chung một ý tưởng "hoãn resolve": inject một thứ **chưa phải** instance thật (proxy, supplier, lazy proxy) và chỉ tạo hoặc lấy instance thật vào đúng thời điểm cần dùng.
+
+### Bài toán gốc: inject xảy ra một lần, scope quyết định mọi chuyện sau đó
+
+Vài thuật ngữ dùng xuyên suốt bài:
+
+- **Bean**: object do container (hộp quản lý object của Spring) tạo ra, giữ lại và cấp phát thay vì code tự gọi {{new}}.
+- **Scope (phạm vi sống)**: quy tắc container dùng để trả lời câu hỏi "mỗi lần xin bean này thì đưa instance cũ hay tạo mới?". Mặc định là **singleton**: cả app dùng chung đúng một instance. **Prototype**: mỗi lần container cấp bean thì tạo một instance mới hoàn toàn. **Request**: mỗi HTTP request (một lượt client gọi lên server) có một instance riêng, hết request thì instance đó bị hủy.
+- **Resolve dependency**: lúc tạo một bean, container tìm các bean nó cần và gán vào constructor/field của nó. Việc gán này chỉ xảy ra **đúng một lần** trong đời của bean được inject.
+
+Hệ quả suy ra trực tiếp: một singleton được tạo một lần lúc app khởi động, nên field prototype của nó được gán một lần và giữ mãi instance đó. Gọi method của singleton bao nhiêu lần cũng dùng lại đúng instance prototype cũ — kể cả khi prototype đó có **state mutable** (dữ liệu thay đổi được, ví dụ biến tổng tiền) thì state rò từ lần dùng trước sang lần dùng sau.
+
+~~~java
+@Service   // singleton: tạo một lần lúc khởi động, dùng cả đời app
+class CheckoutService {
+    private final PaymentContext ctx;   // PaymentContext là @Scope("prototype") giữ tổng tiền
+
+    CheckoutService(PaymentContext ctx) { this.ctx = ctx; }  // resolve ĐÚNG MỘT LẦN ở đây
+
+    void checkout(long amount) {
+        ctx.add(amount);          // lần gọi sau vẫn là ctx cũ: tổng tiền cộng dồn qua các đơn!
+        pay(ctx.total());
+    }
+}
+~~~
+
+Đây không phải lỗi của prototype hay singleton, mà là hệ quả của "gán một lần". Muốn mỗi lần dùng là một instance mới thì field không được giữ instance thật — nó phải giữ một **cơ chế xin instance**, và xin vào đúng thời điểm dùng. Ba cơ chế đó là phần còn lại của bài.
+
+### Vì sao bean request-scoped không inject trực tiếp vào singleton được
+
+Request-scoped bean chỉ tồn tại khi đang có HTTP request. Nhưng singleton được tạo lúc app khởi động (startup), tức trước mọi request. Nếu inject trực tiếp, container phải tạo instance thật của request bean ngay trong lúc khởi động → không có request đang hoạt động nào để gắn instance vào → ném {{ScopeNotActiveException}} và app không lên được. Ban đầu nghe vô lý ("tôi chỉ inject, chưa dùng mà"), nhưng đúng với mô hình "gán một lần": muốn gán thì phải có object thật trong tay ngay lúc đó.
+
+Cách thoát: inject một **proxy** thay vì instance thật. Proxy (object đứng thay mặt, nhận lời gọi rồi chuyển tiếp) được tạo ngay lúc khởi động là vô hại vì nó rỗng ruột; instance thật chỉ được tạo ở lần đầu có lời gọi thật, và chỉ khi đang nằm trong một request hợp lệ.
+
+### Scoped proxy hoạt động thế nào, từng bước
+
+**Scoped proxy** là proxy mà container tự tạo cho bean có scope không phải singleton (request, session, prototype) khi khai báo {{@Scope(proxyMode = ...)}} hoặc dùng sẵn {{@RequestScope}} / {{@SessionScope}}. Chuỗi sự kiện:
+
+1. Bean thật được khai là request-scoped, kèm proxyMode. Bean definition (bản khai báo cách tạo bean) ghi cả chế độ proxy này.
+2. Lúc khởi tạo, một BeanPostProcessor (móc can thiệp chạy sau init của mọi bean — xem lesson-spring-015 và 023) thay bean bằng proxy và đưa **proxy** vào context. Đây là lý do scoped proxy nối thẳng vào chủ đề vòng đời bean: nó sinh ra đúng ở mốc {{postProcessAfterInitialization}}, giống mọi AOP proxy khác.
+3. Singleton inject proxy đó. Lúc này chưa có instance thật nào của request bean tồn tại.
+4. Mỗi lần singleton gọi method qua proxy, proxy quay sang scope hiện tại (request đang chạy của thread gọi) để lấy instance thật của request đó rồi chuyển lời gọi sang. Hết request này sang request khác thì proxy tự lấy instance của request mới.
+
+~~~flow
+title: Scoped proxy hoãn resolve tới đúng lúc gọi method
+dir: TB
+inj[Singleton nhận proxy lúc khởi động] -> call[Gọi method qua proxy]
+call -> res[Proxy lấy instance thật theo scope]
+res -> req{Đang nằm trong một request?}
+req -> tgt[Chuyển lời gọi cho instance của request]: có
+req -> err[Không có request: lỗi ScopeNotActive]: không
+~~~
+
+Hai chế độ proxyMode quyết định proxy mang hình dáng gì:
+
+| Chế độ | Proxy dựa trên | Điều kiện | Ghi chú |
+|---|---|---|---|
+| {{INTERFACES}} | JDK dynamic proxy theo interface của bean | Bean phải có interface để inject theo kiểu interface | Method nào không nằm trên interface thì caller gọi qua proxy không thấy |
+| {{TARGET_CLASS}} | CGLIB subclass (class con tự sinh mở rộng class thật) | Class thật không được {{final}} | Mặc định của {{@RequestScope}} và {{@SessionScope}} |
+
+Điểm tinh tế của scoped proxy + prototype: vì resolve xảy ra **ở mỗi lần gọi method**, hai lời gọi method liên tiếp trên cùng một proxy prototype có thể chạm vào hai instance khác nhau. Trong một nghiệp vụ cần một instance nhất quán xuyên suốt nhiều lời gọi, scoped proxy prototype là sai lựa chọn — lúc đó cần xin instance một lần rồi giữ trong biến cục bộ (chính là mẫu ObjectProvider ở dưới).
+
+### Ba cách hoãn resolve và khi nào chọn cách nào
+
+| Cách | Inject cái gì | Tạo instance thật khi nào | Mỗi lần gọi lại có mới không | Hợp tình huống |
+|---|---|---|---|---|
+| Scoped proxy + request | Proxy của bean request | Mỗi lời gọi method, theo request hiện tại | Cùng request thì cùng instance; khác request thì khác | State riêng theo từng request (giỏ hàng tạm, thông tin người dùng của lượt gọi) |
+| {{@Lazy}} trên tham số inject | Lazy proxy (JDK/CGLIB) | Ở **lần gọi method đầu tiên**, sau đó dùng lại instance đó | Không — đã tạo là giữ nguyên | Bean tạo đắt/khởi tạo chậm; phá vòng phụ thuộc giữa hai bean |
+| {{ObjectProvider<T>}} | Nhà cung cấp, code tự gọi {{getObject()}} | Đúng tại dòng code gọi {{getObject()}} | Mỗi lần gọi {{getObject()}} một instance mới (với prototype) | Prototype cần mới đúng tại một điểm nghiệp vụ rõ ràng |
+
+Ba điểm dễ bị hỏi xoáy:
+
+- **{{@Lazy}} không chữa được bệnh prototype-in-singleton.** Nó chỉ dời thời điểm tạo tới lần gọi đầu; sau lần đầu, proxy giữ nguyên instance đó như inject trực tiếp. Ai dùng {{@Lazy}} để "mỗi lần dùng một prototype mới" là dùng sai công cụ.
+- **Scoped proxy prototype resolve theo từng method call**, còn ObjectProvider resolve theo từng lần code chủ động xin. Khi nghiệp vụ cần "một instance cho cả chuỗi thao tác", ObjectProvider cho điểm xin rõ ràng; scoped proxy khiến instance đổi giữa chừng mà code không hay biết.
+- **{{@Lookup}}** là biến thể khác cùng họ: method trong singleton được container thay thân bằng lệnh xin bean mới mỗi lần gọi method đó. {{ObjectProvider}} tường minh hơn và dễ test hơn, nên thực tế hiện đại ưu tiên nó.
+
+### Ví dụ đời thực: app crash-loop vì ScopeNotActiveException
+
+Một service mới thêm bean {{CurrentCart}} khai {{@Scope("request")}} để giữ giỏ hàng tạm của từng lượt gọi, rồi inject thẳng vào controller singleton (quên proxyMode, viết theo thói quen inject bean thường). Deploy lần đầu: app **không khởi động được**, log báo {{ScopeNotActiveException}} ngay ở bước tạo controller — lúc đó đội trực tưởng lỗi hạ tầng vì "code chạy ngon ở máy dev" (dev gọi qua test có request context sẵn nên không lộ). Điều tra bằng cách đọc stack trace thấy lỗi nằm ở thời điểm inject. Sửa bằng cách thêm scoped proxy (đổi sang {{@RequestScope}} vốn đã mặc định TARGET_CLASS), app lên bình thường; controller giữ proxy, mỗi request resolve đúng giỏ của mình. Bài học: lỗi ở đây không nằm ở method nào cả, mà nằm ở **thời điểm gán** — đọc stack trace phải nhìn mốc tạo bean, không phải dòng gọi method.
+
+Một biến thể lặng lẽ hơn của cùng bài toán: singleton giữ prototype {{PaymentContext}} có field tổng tiền (như ví dụ đầu bài). Không lỗi nào nổ ra, nhưng đơn thứ hai cộng thêm tiền của đơn thứ nhất. Triệu chứng chỉ lộ khi đối soát doanh thu lệch theo mẫu "số tiền gấp đôi kỳ lạ" — vì không có exception, cách duy nhất để tìm là lần theo vòng đời: ai tạo {{PaymentContext}}, inject vào đâu.
+
+### Liên hệ phỏng vấn
+
+Interviewer hay hỏi: "Inject prototype vào singleton thì sao? Inject request-scoped bean vào singleton thì sao? {{@Lazy}}, scoped proxy và {{ObjectProvider}} khác nhau ở điểm nào?" Câu trả lời gọn trong 60–90 giây: inject là gán một lần lúc tạo bean, nên singleton giữ prototype sẽ giữ mãi một instance, còn request bean thì chưa có request nào lúc khởi động nên tạo thẳng sẽ nổ {{ScopeNotActiveException}}. Cả ba cách đều hoãn resolve: scoped proxy tạo instance thật theo scope hiện tại ở mỗi lời gọi method (cùng request thì cùng instance), {{@Lazy}} chỉ dời việc tạo tới lần gọi đầu rồi giữ nguyên, còn {{ObjectProvider.getObject()}} cho code xin instance mới đúng tại điểm nghiệp vụ. Nhấn thêm câu chốt của người có kinh nghiệm: scoped proxy prototype đổi instance theo từng method call nên nguy hiểm khi nghiệp vụ cần nhất quán — lúc đó xin một lần bằng {{ObjectProvider}} rồi giữ biến cục bộ.
+
+> Senior tip: khi gặp lỗi lạ kiểu "dữ liệu của người dùng trước xuất hiện ở request sau", hãy kiểm tra scope và cách inject của bean giữ state đó trước khi đào vào logic nghiệp vụ — phần lớn các vụ này chết ở vòng đời bean, không phải ở thuật toán.`,
+    exercises: [
+      {
+        title: 'Singleton giữ prototype: sửa bằng nhà cung cấp (bản mô phỏng ObjectProvider)',
+        prompt: `Class {{WorkUnit}} mô phỏng một bean prototype: mỗi object mới có một {{id}} tăng dần. {{BadSingleton}} nhận sẵn một {{WorkUnit}} đã resolve — đây là cách inject trực tiếp gây lỗi, nó **đã chạy đúng như thiết kế sai** (mọi lần dùng đều là cùng một unit). {{FixedSingleton}} nhận một {{Supplier<WorkUnit>}} — tương đương {{ObjectProvider<WorkUnit>}} trong Spring: container không đưa instance, đưa "nhà cung cấp" để code tự xin khi cần.
+
+Hãy cài đặt {{FixedSingleton.use()}} sao cho **mỗi lần gọi** dùng một {{WorkUnit}} mới. Lưu ý: nhà cung cấp **không được** bị gọi trong constructor — thời điểm xin phải là lúc dùng.`,
+        starter: `class WorkUnit {
+    private static final java.util.concurrent.atomic.AtomicInteger SEQ = new java.util.concurrent.atomic.AtomicInteger();
+    private final int id = SEQ.incrementAndGet();
+    int id() { return id; }
+    String work() { return "unit-" + id; }
+}
+
+// Cách inject trực tiếp (đã cho sẵn): giữ mãi một instance prototype duy nhất
+class BadSingleton {
+    private final WorkUnit unit;
+    BadSingleton(WorkUnit unit) { this.unit = unit; }
+    String use() { return unit.work(); }
+}
+
+// Cách đúng: giữ nhà cung cấp, xin instance mới đúng lúc dùng
+class FixedSingleton {
+    private final Supplier<WorkUnit> provider;
+    FixedSingleton(Supplier<WorkUnit> provider) { this.provider = provider; }
+    String use() { throw new UnsupportedOperationException("TODO"); }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("bad singleton reuses one prototype forever", () -> {
+            BadSingleton bad = new BadSingleton(new WorkUnit());
+            eq(bad.use(), bad.use());   // hai lần dùng là cùng một instance: đây chính là lỗi
+        });
+        check("fixed singleton gets a fresh unit on every use", () -> {
+            java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+            Supplier<WorkUnit> provider = () -> { calls.incrementAndGet(); return new WorkUnit(); };
+            FixedSingleton fixed = new FixedSingleton(provider);
+            eq(0, calls.get());          // constructor chưa được xin instance nào
+            String first = fixed.use();
+            String second = fixed.use();
+            if (first.equals(second)) throw new AssertionError("hai lần dùng trùng instance: " + first);
+            eq(2, calls.get());          // đúng hai lần xin, mỗi lần một instance mới
+        });
+        check("fixed singleton matches fresh units one by one", () -> {
+            java.util.concurrent.atomic.AtomicInteger seq = new java.util.concurrent.atomic.AtomicInteger(100);
+            FixedSingleton fixed = new FixedSingleton(() -> new WorkUnit());
+            String a = fixed.use();
+            String b = fixed.use();
+            if (a.equals(b)) throw new AssertionError("use() phải luôn xin instance mới: " + a);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class WorkUnit {
+    private static final java.util.concurrent.atomic.AtomicInteger SEQ = new java.util.concurrent.atomic.AtomicInteger();
+    private final int id = SEQ.incrementAndGet();
+    int id() { return id; }
+    String work() { return "unit-" + id; }
+}
+
+class BadSingleton {
+    private final WorkUnit unit;
+    BadSingleton(WorkUnit unit) { this.unit = unit; }
+    String use() { return unit.work(); }
+}
+
+class FixedSingleton {
+    private final Supplier<WorkUnit> provider;
+    FixedSingleton(Supplier<WorkUnit> provider) { this.provider = provider; }
+    String use() { return provider.get().work(); }   // xin instance mới đúng tại điểm dùng
+}`,
+        hints: ['Đừng gọi {{provider.get()}} trong constructor rồi cất kết quả vào field — như vậy lại quay về đúng lỗi của {{BadSingleton}}, chỉ chậm hơn một bước.', 'Mỗi lần {{use()}} chạy: gọi {{provider.get()}} lấy một {{WorkUnit}} mới rồi gọi {{work()}} trên chính instance vừa xin đó.'],
+        explain: `Điểm được kiểm chứng là **thời điểm xin**: test đếm số lần nhà cung cấp bị gọi và khẳng định constructor gọi 0 lần, mỗi {{use()}} gọi đúng 1 lần và hai lần dùng cho hai instance khác nhau. Đây chính là khác biệt cốt lõi giữa inject trực tiếp (gán một lần lúc tạo singleton) và {{ObjectProvider}} (xin tại điểm dùng).
+
+Lỗi hay gặp:
+- Xin sẵn trong constructor rồi giữ field: vẫn là một instance duy nhất, test "hai lần dùng khác nhau" bắt ngay.
+- Gọi {{provider.get()}} hai lần trong một lần dùng (một lần kiểm tra, một lần lấy giá trị): tốn instance thừa và có thể lệch dữ liệu nếu supplier tạo state khác nhau.
+- Nhầm với {{@Lazy}}: lazy proxy vẫn giữ một instance sau lần gọi đầu, nên nó không thay được cách sửa ở bài tập này cho nhu cầu "mới mỗi lần".`
+      },
+      {
+        title: '@Lazy proxy: chưa tạo object thật tới lần gọi method đầu tiên',
+        prompt: `{{LazyProxy.create(iface, factory)}} mô phỏng cơ chế của {{@Lazy}} và scoped proxy ở mức JDK: trả về một proxy (object đứng thay mặt) cài interface {{Greeter}}, nhưng **không** gọi {{factory}} để tạo object thật {{RealGreeter}} vội. Object thật chỉ được tạo ở lần đầu proxy nhận một lời gọi method, rồi được giữ lại cho mọi lần gọi sau.
+
+Hãy cài đặt {{create}} bằng {{java.lang.reflect.Proxy}}: handler giữ target trong một field tạm trống, tạo khi cần bằng double-checked locking (kiểm tra hai lần với khóa) để nhiều thread gọi đồng thời cũng chỉ tạo một target. Khi chuyển lời gọi, nhớ bóc lớp bọc ngoại lệ của reflection ({{InvocationTargetException}}) để caller nhận đúng exception gốc.`,
+        starter: `interface Greeter { String greeting(); }
+
+class RealGreeter implements Greeter {
+    static final java.util.concurrent.atomic.AtomicInteger CREATED = new java.util.concurrent.atomic.AtomicInteger();
+    RealGreeter() { CREATED.incrementAndGet(); }
+    public String greeting() { return "xin chao"; }
+}
+
+class LazyProxy {
+    static <T> T create(Class<T> iface, Supplier<T> factory) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("target is not created at proxy creation time", () -> {
+            RealGreeter.CREATED.set(0);
+            Greeter g = LazyProxy.create(Greeter.class, RealGreeter::new);
+            eq(0, RealGreeter.CREATED.get());   // chỉ tạo proxy, chưa tạo object thật
+            if (!(g instanceof Greeter)) throw new AssertionError("proxy phải cài interface");
+        });
+        check("target is created on first call and reused after", () -> {
+            RealGreeter.CREATED.set(0);
+            Greeter g = LazyProxy.create(Greeter.class, RealGreeter::new);
+            eq("xin chao", g.greeting());
+            eq(1, RealGreeter.CREATED.get());   // lần gọi đầu mới tạo
+            eq("xin chao", g.greeting());
+            eq(1, RealGreeter.CREATED.get());   // các lần sau dùng lại target cũ
+        });
+        check("concurrent first calls create exactly one target", () -> {
+            RealGreeter.CREATED.set(0);
+            Greeter g = LazyProxy.create(Greeter.class, RealGreeter::new);
+            java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<java.util.concurrent.Future<String>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                futures.add(ex.submit(() -> { go.await(); return g.greeting(); }));
+            }
+            go.countDown();
+            for (java.util.concurrent.Future<String> f : futures) {
+                try { eq("xin chao", f.get()); }
+                catch (Exception e) { throw new AssertionError(e); }
+            }
+            ex.shutdown();
+            eq(1, RealGreeter.CREATED.get());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `interface Greeter { String greeting(); }
+
+class RealGreeter implements Greeter {
+    static final java.util.concurrent.atomic.AtomicInteger CREATED = new java.util.concurrent.atomic.AtomicInteger();
+    RealGreeter() { CREATED.incrementAndGet(); }
+    public String greeting() { return "xin chao"; }
+}
+
+class LazyProxy {
+    static <T> T create(Class<T> iface, Supplier<T> factory) {
+        java.lang.reflect.InvocationHandler handler = new java.lang.reflect.InvocationHandler() {
+            private volatile T target;
+            public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
+                T t = target;
+                if (t == null) {
+                    synchronized (this) {
+                        if (target == null) target = factory.get();
+                        t = target;
+                    }
+                }
+                try { return method.invoke(t, args); }
+                catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+            }
+        };
+        return (T) java.lang.reflect.Proxy.newProxyInstance(
+            LazyProxy.class.getClassLoader(), new Class<?>[] { iface }, handler);
+    }
+}`,
+        hints: ['Handler cần một ô chứa target ban đầu trống; mỗi lần lời gọi tới, nếu ô trống thì tạo bằng {{factory.get()}} rồi mới chuyển lời gọi.', 'Chuyển lời gọi bằng {{method.invoke(target, args)}}; nó ném {{InvocationTargetException}} bọc exception gốc, nên bắt và ném lại {{getCause()}}.'],
+        explain: `Bài tập này cài lại đúng cơ chế lõi của cả {{@Lazy}} lẫn scoped proxy ở mức JDK: object được inject chỉ là proxy rỗng ruột, target thật sinh ra ở lần gọi đầu. Phần khó là hai chi tiết: (1) double-checked locking với {{volatile}} để 16 thread cùng gọi lần đầu vẫn chỉ tạo một target — test đồng thời bắt đúng chỗ này; (2) bóc {{InvocationTargetException}} để exception gốc bay về caller nguyên vẹn, đúng như proxy của Spring.
+
+Lưu ý đối chiếu với Spring thật: scoped proxy của request scope resolve lại target **mỗi lời gọi method** (theo request hiện tại), còn {{@Lazy}} resolve một lần rồi giữ. Bài tập này theo mẫu {{@Lazy}}, nên target được giữ lại — đó là lựa chọn của bài, không phải của mọi loại proxy.
+
+Lỗi hay gặp: tạo target ngay trong {{create}} (test đầu tiên bắt được), quên khóa khi tạo lười (test đồng thời tạo nhiều target), hoặc để nguyên ngoại lệ reflection làm caller nhận exception lạ.`
+      }
+    ],
+    check: [
+      { q: 'Một bean prototype được inject trực tiếp (qua constructor) vào một singleton. Mỗi lần singleton gọi method của prototype đó, instance được dùng là gì?', options: ['Instance mới mỗi lần gọi, vì prototype luôn tạo mới', 'Cùng một instance duy nhất, vì resolve xảy ra đúng một lần lúc singleton được tạo', 'Chỉ tạo mới khi singleton khởi động lại', 'Instance mới chỉ trong cùng một HTTP request'], answer: 1, explain: 'Inject là phép gán xảy ra một lần lúc bean được tạo. Singleton chỉ được tạo một lần nên field prototype của nó giữ mãi instance đã gán lúc đó; scope prototype chỉ tạo mới khi container tự cấp bean, chứ không can thiệp vào field đã gán sẵn.' },
+      { q: 'Vì sao inject trực tiếp một bean @Scope("request") vào singleton thường làm app không khởi động được?', options: ['Vì bean request-scoped không được dùng trong web application', 'Vì lúc singleton được tạo (khởi động) chưa có HTTP request nào, container không tạo được instance thật của request bean và ném ScopeNotActiveException', 'Vì singleton không được phụ thuộc vào bean có scope hẹp hơn', 'Vì request bean bị hủy ngay sau khi khởi động'], answer: 1, explain: 'Inject trực tiếp ép container tạo instance thật ngay tại thời điểm gán. Singleton sinh ra lúc startup, trước mọi request, nên không có request context để gắn instance vào. Scoped proxy giải quyết bằng cách inject proxy rỗng ruột và chỉ resolve instance thật khi có lời gọi trong một request cụ thể.' },
+      { q: '@Lazy đặt trên tham số inject của một bean prototype có giải quyết được bài toán "mỗi lần dùng một instance mới" không?', options: ['Có, @Lazy tạo instance mới ở mỗi lần gọi method', 'Không: @Lazy chỉ dời việc tạo tới lần gọi đầu tiên, sau đó proxy giữ nguyên instance đó như inject trực tiếp', 'Có, miễn là đặt @Lazy ở cả constructor lẫn field', 'Không bao giờ có cách nào giải quyết bài toán này'], answer: 1, explain: '@Lazy thay instance bằng lazy proxy: target được tạo ở lần gọi method đầu và giữ lại cho mọi lần sau. Nó giải quyết thời điểm tạo và vòng phụ thuộc, chứ không tạo mới mỗi lần dùng. Muốn mới mỗi lần dùng phải dùng scoped proxy prototype (resolve mỗi method call) hoặc ObjectProvider.getObject()' },
+      { q: 'Nghiệp vụ cần một instance prototype nhất quán trong suốt một chuỗi thao tác, nhưng instance mới ở mỗi lần bắt đầu chuỗi. Cách nào hợp nhất?', options: ['Scoped proxy prototype, để proxy tự đổi instance giữa chừng', 'ObjectProvider: gọi getObject() một lần ở đầu chuỗi rồi giữ biến cục bộ dùng cho cả chuỗi', '@Lazy trên tham số inject', 'Inject trực tiếp như bình thường'], answer: 1, explain: 'ObjectProvider cho điểm xin tường minh: gọi getObject() đúng một lần khi bắt đầu chuỗi rồi dùng biến cục bộ đó xuyên suốt, lần chuỗi sau lại xin instance mới. Scoped proxy resolve theo từng method call nên instance có thể đổi giữa chừng mà code không kiểm soát được.' }
+    ],
+    related: ['spring-003', 'spring-002', 'spring-008'],
+    tags: ['scoped proxy', 'prototype', 'request scope', '@Lazy', 'ObjectProvider', 'proxyMode'],
+    refs: [
+      { type: 'doc', title: 'Spring Framework reference: Bean scopes', url: 'https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html', note: 'Mục về scoped beans và proxyMode' }
+    ]
+  },
+{
+    id: 'lesson-spring-032', track: 'spring', order: 32,
+    title: '@Async cùng @Transactional: thứ tự advisor quyết định transaction mở ở thread nào', level: 'senior', minutes: 35,
+    goals: ['Giải thích cơ chế advisor chain: các interceptor bọc nhau, interceptor ngoài cùng nhận lời gọi trước', 'Nêu đúng hậu quả hai thứ tự: async ngoài cùng thì transaction mở trên thread nền rồi mới commit; transaction ngoài cùng thì commit ngay khi submit, việc nền chạy không có transaction', 'Giải thích vì sao đặt order cho @EnableAsync/@EnableTransactionManagement có thể lặng lẽ đảo thứ tự và gây mất dữ liệu nửa vời', 'Viết mô phỏng chuỗi hai interceptor và khẳng định bằng test thứ tự sự kiện cùng tên thread'],
+    body: `**Tóm tắt:** Một method mang cả {{@Async}} lẫn {{@Transactional}} được bọc bởi **hai** interceptor xếp chồng nhau quanh lời gọi: interceptor ngoài cùng nhận lời gọi trước. Nếu interceptor async ở ngoài, việc chạy nền trên thread pool rồi transaction mới mở và commit trên chính thread nền đó. Nếu interceptor transaction ở ngoài, transaction mở trên thread caller, async submit việc nền và trả về ngay, transaction **commit ngay lúc đó — trước cả khi việc nền bắt đầu chạy** — và việc nền sau đó chạy mà không có transaction nào bao quanh.
+
+### Nhắc lại hai cơ chế trong một câu mỗi cái
+
+- **{{@Async}}**: proxy nhận lời gọi, gửi phần việc thật sang thread pool chạy nền và trả về ngay cho caller (thêm chi tiết ở lesson-spring-024 và 030). Nhớ hình ảnh lễ tân: nhận việc, đưa vào phòng sau xử lý, khách không phải chờ.
+- **{{@Transactional}}**: proxy mở một transaction (đơn vị làm việc "hoặc tất cả cùng thành công, hoặc hủy hết"), cho phần việc thật chạy bên trong, rồi commit hoặc rollback. Transaction đang mở được lưu trong {{ThreadLocal}} của thread đang chạy — dữ liệu "dính theo thread" như ngăn tủ khóa riêng đã nói ở lesson-spring-030: thread khác mở ngăn tủ của mình thì trống rỗng.
+
+Điểm nối duy nhất giữa hai cơ chế: **cả hai đều là AOP proxy** (bọc bean bằng BeanPostProcessor lúc khởi tạo — lesson-spring-015, 023). Khi một method có cả hai annotation, bean của nó nhận **hai advisor xếp chồng**: thứ tự chồng quyết định toàn bộ hành vi, và thứ tự đó do {{@Order}} của advisor quyết định — order càng nhỏ chạy càng sớm, tức càng ở vòng ngoài.
+
+### Nhìn chuỗi advisor như hai lớp bọc
+
+Tưởng tượng lời gọi đi qua hai nhân viên trực xếp hàng trước cửa phòng nghiệp vụ. Người đứng ngoài cùng (số thứ tự nhỏ nhất) gặp khách trước, làm phần việc của mình, rồi mới chuyển khách vào trong cho người tiếp theo; khi khách đi ra, thứ tự xử lý ngược lại:
+
+- Interceptor transaction: vào → mở transaction → cho phần trong chạy → ra: commit (hoặc rollback nếu lỗi).
+- Interceptor async: vào → submit phần trong sang thread pool → trả về ngay, **không đợi** phần trong chạy xong. Đây là điểm khác biệt chí mạng: async không "chạy xong rồi trả kết quả ngược ra" như transaction, nó cắt ngang chuỗi và trả về trong khi phần trong còn chưa bắt đầu trên thread khác.
+
+Vì vậy thứ tự hai lớp này không phải chi tiết trang trí — nó quyết định transaction mở trên thread nào và commit vào lúc nào so với việc thật.
+
+### Kịch bản A: async ở ngoài cùng — transaction sống trọn vẹn trên thread nền
+
+~~~seq
+title: Async ngoài cùng: transaction mở và commit trên thread nền
+actors: Caller | Async | Worker | Tx
+Caller -> Async: gọi method có cả @Async và @Transactional
+Async --> Caller: nhận future ngay, chưa có gì commit
+Async -> Worker: submit phần việc thật
+note Worker..Tx: phần việc bắt đầu trên thread nền
+Worker -> Tx: begin transaction trên thread nền
+Tx -> Worker: ghi dữ liệu trong transaction
+Worker -> Tx: commit sau khi việc xong
+~~~
+
+Đọc từng bước: caller gọi method → async interceptor (ngoài cùng) submit toàn bộ phần còn lại — bao gồm cả transaction interceptor — sang thread pool và trả future về ngay. Trên thread nền, transaction interceptor mở transaction, phần việc ghi dữ liệu chạy bên trong, xong xuôi mới commit. Nghĩa là transaction bao quanh đúng phần việc thật, rollback vẫn cứu được khi lỗi giữa chừng, và người khác chỉ nhìn thấy dữ liệu sau commit. Đây là hành vi mong muốn khi một method vừa cần chạy nền vừa cần nhất quán dữ liệu.
+
+### Kịch bản B: transaction ở ngoài cùng — commit trước cả khi việc nền bắt đầu (cái bẫy)
+
+~~~flow
+title: Tx ngoài cùng: commit xong trước khi việc nền chạy
+dir: TB
+txb[Tx begin trên thread của caller] -> sub[Async submit việc nền và trả ngay]
+sub -> txc[Tx commit ngay trên thread caller]
+txc -> work[Thread nền chạy: không còn transaction]
+work -> auto[Mỗi lệnh được tự commit riêng lẻ]
+auto -> bad((Dữ liệu nửa vời, không rollback được))
+~~~
+
+Trình tự: transaction interceptor mở transaction trên thread caller → async interceptor submit việc nền và trả về ngay → transaction interceptor thấy "phần trong đã trả kết quả" nên **commit lập tức**, trong khi việc thật còn chưa chạy trên thread nền. Khi việc nền chạy, {{ThreadLocal}} transaction của thread nền trống rỗng: không có transaction nào bao quanh, nên mỗi lệnh ghi database tự commit riêng lẻ (chế độ mặc định của database khi không có transaction mở). Lỗi xảy ra ở lệnh thứ hai thì lệnh thứ nhất đã nằm chắc trong database — không có rollback nào cứu được nữa. Triệu chứng điển hình: dữ liệu **nửa vời** (đơn hàng có, dòng kho không; hoặc ngược lại) với tỉ lệ lẻ tẻ, không có exception nào ở phía caller vì caller đã nhận kết quả từ lâu.
+
+### Hai kịch bản đặt cạnh nhau
+
+| Khía cạnh | Async ngoài (kịch bản A) | Transaction ngoài (kịch bản B) |
+|---|---|---|
+| Thread mở transaction | Thread nền (worker) | Thread caller (HTTP) |
+| Thời điểm commit | Sau khi việc thật chạy xong | Ngay khi submit xong, trước khi việc thật chạy |
+| Việc nền có transaction bao quanh | Có, trọn vẹn | Không — từng lệnh tự commit |
+| Lỗi giữa chừng có rollback được | Có, trên cùng thread nền | Không, các lệnh trước đã nằm trong database |
+| Caller nhận kết quả khi nào | Ngay khi submit (future) | Ngay khi submit (future), nhưng transaction đã đóng |
+| Người khác nhìn thấy dữ liệu khi nào | Sau commit trên thread nền | Từng lệnh một, ngay khi lệnh đó chạy |
+
+### Vì sao thứ tự dễ bị đảo một cách lặng lẽ
+
+Thứ tự advisor là cấu hình, không phải bất biến trong code nghiệp vụ. {{@EnableAsync}} và {{@EnableTransactionManagement}} đều nhận thuộc tính gán thứ tự cho advisor của mình; ngoài ra, style cấu hình bảo thủ hay đặt order cho transaction advisor để nó "chạy trước mọi thứ khác" (ví dụ trước advisor bảo mật) — vô tình đẩy transaction ra ngoài async. Mặc định của Spring Framework là advisor async được đăng ký với độ ưu tiên chạy trước advisor transaction, nên kịch bản A là mặc định khi không ai tùy biến; nhưng chỉ cần một cấu hình order nhỏ hơn cho transaction là toàn bộ hệ thống chuyển sang kịch bản B mà **không có dòng code nghiệp vụ nào thay đổi**, không có cảnh báo khởi động nào. Đây chính là loại lỗi "deploy bản này xong tự nhiên lệch dữ liệu" khó khoanh vùng nhất.
+
+Cách kiểm chứng trên production không cần đoán: nhìn **tên thread** gắn với lúc transaction bắt đầu/commit. Trong method nghiệp vụ, log {{Thread.currentThread().getName()}} ở đầu và cuối việc; transaction interceptor của Spring cũng ghi log ở mức trace/debug ({{org.springframework.transaction}}). Nếu commit xuất hiện trên thread HTTP trong khi việc thật chạy trên thread pool, hệ thống đang ở kịch bản B. Một cách kiểm tra khác rẻ hơn nhiều: thêm một test hồi quy (regression test — bài test giữ lại lỗi cũ để không tái phạm) khẳng định dữ liệu chỉ xuất hiện sau khi việc nền kết thúc, giống hệt bài tập dưới đây.
+
+### Ví dụ đời thực: lệch kho 2% đơn sau một thay đổi cấu hình thuần túy
+
+Một hệ thống thương mại, method tạo đơn mang sẵn {{@Transactional}} đóng đúng mọi thao tác ghi. Vận hành muốn email xác nhận gửi nền nên thêm {{@Async}} lên chính method đó. Vài tuần sau, một thay đổi cấu hình bảo mật đặt thứ tự cho transaction advisor nhỏ hơn để nó bao ngoài lớp kiểm tra quyền — không ai liên hệ tới hệ thống email. Ba ngày sau, đối soát phát hiện khoảng 2% đơn hàng bị lệch dòng kho: đơn đã tạo nhưng dòng trừ kho thiếu, tỉ lệ tăng đúng vào giờ cao điểm khi việc gửi email chậm. Điều tra bằng log thread name cho thấy transaction commit trên thread HTTP trước khi log gửi email xuất hiện trên thread pool — hệ thống đã ở kịch bản B từ bản deploy thay đổi cấu hình bảo mật. Khi email chậm và gây lỗi giữa chừng, phần ghi kho tự commit từng lệnh nên lệch một phần. Sửa: trả thứ tự advisor về mặc định (bỏ order tùy biến), transaction mở trên thread nền như kịch bản A; đồng thời thêm test hồi quy chốt thứ tự sự kiện. Kết quả: tỉ lệ lệch về 0 trong các ngày đối soát tiếp theo. Bài học đắt giá: **thứ tự advisor là một phần của hợp đồng hành vi** — đổi nó phải kèm test chứng minh.
+
+### Liên hệ phỏng vấn
+
+Câu hỏi xoáy thường là: "Method vừa {{@Async}} vừa {{@Transactional}} thì transaction mở ở đâu? Có chắc dữ liệu nhất quán không?" Trả lời theo cơ chế: cả hai đều là AOP proxy, các interceptor bọc nhau theo thứ tự advisor, interceptor ngoài cùng chạy trước. Async ở ngoài thì nó submit cả phần transaction xuống thread nền: transaction mở, chạy việc, commit đều trên thread pool nên rollback vẫn hoạt động. Transaction ở ngoài thì nó commit ngay khi async submit và trả về, việc nền chạy không có transaction bao quanh và từng lệnh tự commit — đây là nguồn gốc của dữ liệu nửa vời. Thứ tự mặc định của Spring Framework đặt async ở ngoài, nhưng nó là cấu hình advisor chứ không phải đặc tính của annotation: ai đặt order nhỏ hơn cho transaction advisor là đảo ngược lặng lẽ. Cách chứng minh trên production là nhìn tên thread lúc begin/commit.
+
+> Senior tip: khi một method cần cả chạy nền lẫn nhất quán dữ liệu, đừng phó mặc cho thứ tự mặc định — hãy có một test chốt thứ tự (thread nào mở transaction, commit trước hay sau việc thật). Test đó rẻ hơn nhiều so với một vụ đối soát lệch kho.`,
+    exercises: [
+      {
+        title: 'Mô phỏng chuỗi advisor: hai thứ tự, hai kết cục khác nhau',
+        prompt: `Hai lớp bọc quanh phần việc thật {{Job}}: {{TxJob}} mô phỏng interceptor transaction (ghi "tx-begin" khi vào, "tx-commit" khi phần trong trả về bình thường, "tx-rollback" khi phần trong ném lỗi), còn {{AsyncJob}} mô phỏng interceptor async (submit phần trong lên executor chạy nền và trả về ngay chuỗi "submitted"). {{EventLog}} ghi lại thứ tự sự kiện kèm tên thread đã ghi sự kiện đó. Nhiệm vụ của bạn: cài đặt cả hai lớp sao cho khi xếp chuỗi theo hai thứ tự khác nhau, hành vi đúng với cơ chế thật:
+
+- Async ngoài ({{new AsyncJob(new TxJob(work), executor)}}): caller nhận "submitted" ngay, transaction mở và commit trên thread nền sau khi việc xong, và rollback đúng cách khi việc ném lỗi.
+- Transaction ngoài ({{new TxJob(new AsyncJob(work, executor))}}): transaction mở **và commit trên thread caller ngay khi submit xong**, trước khi việc thật kịp chạy.
+
+Phần việc thật trong test bị chặn bằng latch (cổng chờ) để quan sát từng mốc một cách xác định, không dùng chờ theo thời gian.`,
+        starter: `class EventLog {
+    static final java.util.List<String> EVENTS = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    static final java.util.Map<String, String> THREADS = new java.util.concurrent.ConcurrentHashMap<>();
+    static void log(String event) { EVENTS.add(event); THREADS.put(event, Thread.currentThread().getName()); }
+    static void clear() { EVENTS.clear(); THREADS.clear(); }
+    static java.util.List<String> snapshot() {
+        synchronized (EVENTS) { return new java.util.ArrayList<>(EVENTS); }
+    }
+}
+
+interface Job { String run(); }
+
+class TxJob implements Job {
+    private final Job next;
+    TxJob(Job next) { this.next = next; }
+    public String run() { throw new UnsupportedOperationException("TODO"); }
+}
+
+class AsyncJob implements Job {
+    private final Job next;
+    private final java.util.concurrent.ExecutorService executor;
+    AsyncJob(Job next, java.util.concurrent.ExecutorService executor) { this.next = next; this.executor = executor; }
+    public String run() { throw new UnsupportedOperationException("TODO"); }
+}`,
+        tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            if (!latch.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("timeout chờ latch");
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+    }
+    static void finish(java.util.concurrent.ExecutorService ex) {
+        ex.shutdown();
+        try {
+            if (!ex.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("executor không kết thúc");
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+    }
+    public static void main(String[] args) {
+        check("async outer: tx begins and commits on worker after work", () -> {
+            EventLog.clear();
+            java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            Job work = () -> { EventLog.log("work"); started.countDown(); await(release); return "done"; };
+            java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                Job chain = new AsyncJob(new TxJob(work), ex);
+                eq("submitted", chain.run());
+                await(started);
+                if (EventLog.snapshot().contains("tx-commit")) throw new AssertionError("commit xuất hiện trước khi việc xong");
+                release.countDown();
+                finish(ex);
+                eq(java.util.List.of("tx-begin", "work", "tx-commit"), EventLog.snapshot());
+                eq(EventLog.THREADS.get("work"), EventLog.THREADS.get("tx-begin"));
+                if (EventLog.THREADS.get("tx-begin").equals(Thread.currentThread().getName()))
+                    throw new AssertionError("transaction phải mở trên thread nền, không phải caller");
+            } finally { ex.shutdownNow(); }
+        });
+        check("tx outer: tx commits on caller before work even runs", () -> {
+            EventLog.clear();
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            Job work = () -> { await(gate); EventLog.log("work"); return "done"; };
+            java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                Job chain = new TxJob(new AsyncJob(work, ex));
+                eq("submitted", chain.run());
+                // worker đang bị chặn ở gate: chỉ caller kịp ghi begin và commit
+                eq(java.util.List.of("tx-begin", "tx-commit"), EventLog.snapshot());
+                eq(Thread.currentThread().getName(), EventLog.THREADS.get("tx-commit"));
+                gate.countDown();
+                finish(ex);
+                eq(java.util.List.of("tx-begin", "tx-commit", "work"), EventLog.snapshot());
+                if (EventLog.THREADS.get("work").equals(Thread.currentThread().getName()))
+                    throw new AssertionError("việc thật phải chạy trên thread nền");
+            } finally { ex.shutdownNow(); }
+        });
+        check("async outer: failure on worker rolls back on worker", () -> {
+            EventLog.clear();
+            Job work = () -> { EventLog.log("work"); throw new IllegalStateException("boom"); };
+            java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                Job chain = new AsyncJob(new TxJob(work), ex);
+                eq("submitted", chain.run());
+                finish(ex);
+                eq(java.util.List.of("tx-begin", "work", "tx-rollback"), EventLog.snapshot());
+                eq(EventLog.THREADS.get("work"), EventLog.THREADS.get("tx-rollback"));
+            } finally { ex.shutdownNow(); }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `class EventLog {
+    static final java.util.List<String> EVENTS = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    static final java.util.Map<String, String> THREADS = new java.util.concurrent.ConcurrentHashMap<>();
+    static void log(String event) { EVENTS.add(event); THREADS.put(event, Thread.currentThread().getName()); }
+    static void clear() { EVENTS.clear(); THREADS.clear(); }
+    static java.util.List<String> snapshot() {
+        synchronized (EVENTS) { return new java.util.ArrayList<>(EVENTS); }
+    }
+}
+
+interface Job { String run(); }
+
+class TxJob implements Job {
+    private final Job next;
+    TxJob(Job next) { this.next = next; }
+    public String run() {
+        EventLog.log("tx-begin");
+        try {
+            String result = next.run();
+            EventLog.log("tx-commit");
+            return result;
+        } catch (RuntimeException e) {
+            EventLog.log("tx-rollback");
+            throw e;
+        }
+    }
+}
+
+class AsyncJob implements Job {
+    private final Job next;
+    private final java.util.concurrent.ExecutorService executor;
+    AsyncJob(Job next, java.util.concurrent.ExecutorService executor) { this.next = next; this.executor = executor; }
+    public String run() {
+        // Submit phần trong xuống thread nền và trả về ngay: caller không đợi việc chạy xong.
+        java.util.concurrent.CompletableFuture.supplyAsync(next::run, executor);
+        return "submitted";
+    }
+}`,
+        hints: ['{{TxJob}}: ghi "tx-begin", gọi {{next.run()}}, ghi "tx-commit" khi trả về bình thường; bắt {{RuntimeException}} để ghi "tx-rollback" rồi ném lại.', '{{AsyncJob}}: dùng {{CompletableFuture.supplyAsync(next::run, executor)}} gửi phần trong xuống nền rồi trả "submitted" ngay — tuyệt đối không gọi {{get()}} hay {{join()}} ở đây, gọi là mất tính async.'],
+        explain: `Ba điểm được kiểm chứng: (1) Async ngoài cùng: caller nhận "submitted" trong khi việc còn bị chặn bởi latch, transaction chỉ commit sau khi việc xong và cả ba sự kiện đều trên thread nền; (2) Transaction ngoài cùng: ngay khi lời gọi trả về, log đã có đủ begin lẫn commit trên thread caller dù việc thật còn bị chặn chưa chạy — đây chính là cơ chế commit sớm gây mất dữ liệu nửa vời; (3) Async ngoài cùng ném lỗi: rollback ghi trên thread nền, đúng phạm vi mà transaction bao quanh phần việc thật.
+
+Điểm cốt lõi cần nhớ: interceptor async trả về **trước** khi phần trong chạy xong, nên bất kỳ interceptor nào nằm ngoài nó đều nhìn thấy lời gọi "đã xong" và đóng lại việc của mình (commit) vào đúng thời điểm sai lầm đó. Thứ tự advisor vì thế là hợp đồng hành vi, không phải chi tiết cấu hình vụn vặt.
+
+Lỗi hay gặp khi cài bài tập này: trong AsyncJob lại chờ kết quả ({{get()}} / {{join()}}) khiến mọi thứ chạy đồng bộ và thứ tự sự kiện sai; bắt exception trong TxJob mà không ghi rollback khi phần trong chạy nền (exception ở thread nền không bay về caller nên vòng catch của caller không có tác dụng — rollback phải xảy ra ở chính thread đã mở transaction); dùng chờ theo thời gian thật thay cho latch khiến test chập chờn.`
+      }
+    ],
+    check: [
+      { q: 'Một method mang cả @Async lẫn @Transactional, advisor của async nằm ngoài cùng. Transaction mở ở thread nào và commit khi nào?', options: ['Thread caller, commit ngay khi submit', 'Thread nền, commit sau khi phần việc thật chạy xong', 'Thread caller, commit khi caller gọi get() trên future', 'Không có transaction nào được mở'], answer: 1, explain: 'Async ở ngoài cùng submit toàn bộ phần còn lại (kể cả interceptor transaction) xuống thread pool. Trên thread nền, transaction mở, phần việc chạy trong đó rồi mới commit — rollback vẫn hoạt động vì transaction bao quanh việc thật trên cùng một thread.' },
+      { q: 'Advisor của @Transactional nằm ngoài cùng (chạy trước async). Điều gì xảy ra với dữ liệu ghi trong việc nền?', options: ['Vẫn nhất quán như bình thường vì transaction tự truyền sang thread nền', 'Transaction commit ngay khi async submit và trả về, trước cả khi việc nền chạy; việc nền không có transaction bao quanh nên từng lệnh tự commit riêng lẻ', 'Việc nền bị hủy vì hết transaction', 'Caller chờ việc nền xong mới nhận được kết quả commit'], answer: 1, explain: 'Interceptor transaction ở ngoài thấy lời gọi trả về ngay khi async submit xong và commit lập tức trên thread caller. Thread nền có ThreadLocal transaction trống nên không có transaction bao quanh: lỗi giữa chừng không rollback được các lệnh đã tự commit, gây dữ liệu nửa vời.' },
+      { q: 'Vì sao đặt order nhỏ hơn cho advisor transaction (qua @EnableTransactionManagement) lại nguy hiểm?', options: ['Vì order nhỏ làm transaction chạy chậm hơn', 'Vì advisor order quyết định lớp nào ở ngoài cùng; đẩy transaction ra ngoài async là đảo ngược hành vi mà không có dòng code nghiệp vụ nào thay đổi', 'Vì Spring cấm đặt order cho transaction advisor', 'Vì order chỉ ảnh hưởng tới log, không ảnh hưởng hành vi'], answer: 1, explain: 'Interceptor có order nhỏ hơn nằm ở vòng ngoài và nhận lời gọi trước. Đặt transaction ra ngoài async chuyển hệ thống từ kịch bản transaction bao quanh việc nền sang kịch bản commit sớm — một thay đổi hành vi lặng lẽ, không cảnh báo, không exception.' },
+      { q: 'Làm thế nào để kiểm chứng hệ thống đang ở kịch bản nào trên production?', options: ['Đọc lại annotation trên method', 'Xem tên thread gắn với lúc transaction begin/commit so với lúc phần việc thật chạy: nếu commit trên thread HTTP trong khi việc chạy trên thread pool thì transaction đang ở ngoài cùng', 'Đếm số bean trong context', 'Tắt @Async rồi bật lại để so sánh'], answer: 1, explain: 'Tên thread là bằng chứng trực tiếp của cơ chế: transaction và phần việc thật phải ở cùng một thread và commit phải đến sau khi việc xong. Nếu log commit xuất hiện trên thread caller trước log của phần việc trên thread pool, hệ thống đang commit sớm theo kịch bản B.' }
+    ],
+    related: ['spring-004', 'spring-010', 'spring-042'],
+    tags: ['@Async', '@Transactional', 'advisor order', 'AOP proxy', 'executor'],
+    refs: [
+      { type: 'doc', title: 'Spring Framework reference: Task Execution and Scheduling', url: 'https://docs.spring.io/spring-framework/reference/integration/scheduling.html', note: 'Mục về @Async và EnableAsync' },
+      { type: 'doc', title: 'Spring Framework reference: Transaction management', url: 'https://docs.spring.io/spring-framework/reference/data-access/transaction.html', note: 'Mục về transaction interceptor và proxy' }
+    ]
+  },
 );
