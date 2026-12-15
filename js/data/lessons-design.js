@@ -7129,7 +7129,333 @@ Outbox là pattern bắt buộc trong microservices event-driven.`,
   ],
       related: ['design-001'],
       tags: ['outbox','microservices'],
+    },
+
+{
+  id: 'lesson-design-029', track: 'design', order: 29,
+  title: 'Chain of Responsibility: chuỗi middleware xử lý request, mỗi bộ lọc xử lý hoặc chuyển tiếp',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Nêu được cấu trúc Chain of Responsibility: interface handler, class abstract giữ tham chiếu handler kế tiếp, mỗi concrete handler xử lý hoặc chuyển tiếp',
+    'Giải thích được khác với Decorator: CoR có thể dừng tại bất kỳ handler nào, Decorator luôn gọi wrapped',
+    'Cài được chuỗi middleware: validation → auth → rate limit → logging → business logic, kiểm chứng ngắn gọn và dừng chuỗi',
+  ],
+  body: `**Tóm tắt:** Chain of Responsibility là pattern hành vi truyền yêu cầu qua chuỗi các handler. Mỗi handler có quyền xử lý yêu cầu và dừng chuỗi, hoặc chuyển tiếp cho handler tiếp theo. Không xác định trước handler nào sẽ xử lý — quyết định tại runtime. Bài này dùng chuỗi middleware xử lý HTTP request: kiểm tra định dạng request → xác thực → giới hạn tốc độ → ghi log → xử lý nghiệp vụ. Mỗi middleware là một handler độc lập, thêm hoặc bỏ middleware không sửa handler khác.
+
+### Thuật ngữ trong bài
+- **Chain of Responsibility** (chuỗi trách nhiệm): pattern hành vi, request đi qua chuỗi handler, mỗi handler xử lý hoặc chuyển tiếp.
+- **Handler** (xử lý viên): interface hoặc abstract class định nghĩa method xử lý request và tham chiếu tới handler kế tiếp.
+- **Concrete handler** (xử lý viên cụ thể): cài đặt logic xử lý cho một bước, ví dụ validation, auth, rate limit.
+- **Short-circuit** (ngắt mạch): handler xử lý xong trả kết quả, không chuyển tiếp cho handler tiếp theo.
+- **Decorator** (trang trí): pattern gói đối tượng, luôn gọi wrapped, không bao giờ dừng chuỗi — khác CoR ở chỗ CoR có thể dừng tại bất kỳ handler nào.
+
+### Vì sao if-else rải rác không đủ
+Giả sử API cần xử lý request theo ba bước: kiểm tra định dạng, xác thực token, giới hạn tốc độ. Nếu viết if-else trong một method, thêm bước mới phải sửa method đó, dễ bỏ sót, khó test từng bước. Nếu dùng Decorator, mỗi bước luôn gọi wrapped — không thể từ chối request ở bước giữa (ví dụ token sai thì vẫn phải gọi business logic).
+
+Chain of Responsibility giải quyết: mỗi handler quyết định tự xử lý (dừng chuỗi) hay chuyển tiếp. Token sai ở AuthHandler thì trả về 401, không gọi RateLimit hay Business. Thêm middleware mới chỉ chèn vào chuỗi, không sửa handler cũ.
+
+### Cài đặt
+~~~java
+interface Handler {
+    boolean handle(Request req);
+}
+
+abstract class AbstractHandler implements Handler {
+    protected Handler next;
+    public AbstractHandler setNext(AbstractHandler next) {
+        this.next = next;
+        return next;
     }
+}
+~~~
+
+Request chứa thông tin cần xử lý:
+
+~~~java
+class Request {
+    String path;
+    String token;
+    String clientIp;
+    boolean handled;
+    String result;
+    Request(String path, String token, String clientIp) {
+        this.path = path;
+        this.token = token;
+        this.clientIp = clientIp;
+    }
+}
+~~~
+
+Concrete handler ví dụ:
+
+~~~java
+class ValidationHandler extends AbstractHandler {
+    public boolean handle(Request req) {
+        if (req.path == null || req.path.isEmpty()) {
+            req.result = "400 đường dẫn rỗng";
+            req.handled = true;
+            return true;
+        }
+        if (next != null) return next.handle(req);
+        return false;
+    }
+}
+
+class AuthHandler extends AbstractHandler {
+    public boolean handle(Request req) {
+        if (req.token == null || !req.token.startsWith("Bearer ")) {
+            req.result = "401 token sai";
+            req.handled = true;
+            return true;
+        }
+        if (next != null) return next.handle(req);
+        return false;
+    }
+}
+~~~
+
+Lưu ý: mỗi handler chỉ gọi next.handle(req) khi nó không xử lý xong. Nếu xử lý xong (validation thất bại, auth thất bại…) thì trả true và không gọi next.
+
+### Xây dựng chuỗi
+Client lắp ráp chuỗi theo thứ tự mong muốn:
+
+~~~java
+AbstractHandler chain = new ValidationHandler();
+chain.setNext(new AuthHandler())
+     .setNext(new RateLimitHandler())
+     .setNext(new LoggingHandler())
+     .setNext(new BusinessHandler());
+
+Request req = new Request("/api/pay", "Bearer abc", "10.0.0.1");
+boolean ok = chain.handle(req);
+~~~
+
+Thứ tự quan trọng: Validation trước Auth (không gọi Auth cho request sai định dạng), Auth trước RateLimit (không tính hạn cho request chưa xác thực), Logging gần cuối (ghi tất cả request đã vượt qua các bộ lọc trước).
+
+### Chain of Responsibility vs Decorator
+| Điểm | Chain of Responsibility | Decorator |
+|---|---|---|
+| Mục tiêu | Xác định handler xử lý request | Thêm hành vi cho đối tượng |
+| Dừng chuỗi | Có, handler có thể trả kết quả và dừng | Không, luôn gọi wrapped |
+| Truyền request | Mỗi handler có thể sửa hoặc truyền bản gốc | Luôn delegate cho wrapped |
+| Thứ tự | Quan trọng, ảnh hưởng ai xử lý trước | Quan trọng, ảnh hưởng thứ tự xử lý |
+
+Decorator dùng khi mọi bước đều phải chạy (log trước, mã hóa giữa, gửi sau). Chain of Responsibility dùng khi chỉ một bước xử lý, các bước trước là bộ lọc có thể từ chối.
+
+### Ví dụ đời thực
+Hệ thống thanh toán nhận request nạp tiền. Chuỗi middleware: ValidationHandler kiểm tra số tiền lớn hơn 0 → AuthHandler xác thực API key → RateLimitHandler giới hạn 100 lượt mỗi phút mỗi IP → LoggingHandler ghi log yêu cầu → BusinessHandler cộng tiền vào ví. Nếu API key sai, AuthHandler trả 401 ngay, không gọi RateLimit hay Business. Một tháng sau yêu cầu thêm kiểm tra gian lận: chèn FraudHandler giữa RateLimit và Logging, không sửa các handler cũ.
+
+Spring FilterChain là ví dụ thực tế: mỗi filter có thể xử lý xong trả response hoặc gọi filterChain.doFilter() để chuyển tiếp.
+
+### Liên hệ phỏng vấn
+Khi được hỏi pattern nào dùng để xử lý request qua nhiều bước, mỗi bước có thể từ chối hoặc xử lý xong, trả lời: Chain of Responsibility. Nêu rõ: interface handler, mỗi handler giữ tham chiếu handler kế tiếp, xử lý xong thì dừng chuỗi (short-circuit), không xử lý thì chuyển tiếp. So sánh với Decorator: Decorator luôn gọi wrapped, CoR có thể dừng bất kỳ lúc nào. Ví dụ: middleware validation → auth → rate limit → logging → business logic, token sai thì dừng ngay tại AuthHandler.`,
+  exercises: [{
+    title: 'Cài Chain of Responsibility middleware: validation → auth → rate limit → business',
+    prompt: `Cài chuỗi xử lý request chỉ dùng JDK chuẩn:
+- Handler interface: boolean handle(Request req).
+- Request class: các trường path, token, clientIp, handled, result.
+- abstract class AbstractHandler implements Handler: giữ Handler next, method setNext trả về handler được đặt để cho phép chain.
+- ValidationHandler extends AbstractHandler: nếu path null hoặc rỗng, đặt result = "400 đường dẫn rỗng", handled = true, trả true; nếu không gọi next.
+- AuthHandler extends AbstractHandler: nếu token null hoặc không bắt đầu bằng "Bearer ", đặt result = "401 token sai", handled = true, trả true; nếu không gọi next.
+- RateLimitHandler extends AbstractHandler: nếu số lần gọi từ cùng clientIp vượt quá 3, đặt result = "429 quá hạn", handled = true, trả true; nếu không gọi next.
+- BusinessHandler extends AbstractHandler: đặt result = "200 OK", handled = true, trả true.
+Yêu cầu: xây chuỗi Validation → Auth → RateLimit → Business. Request path rỗng thì dừng tại Validation. Token sai thì dừng tại Auth. Gọi quá 3 lần từ cùng IP thì dừng tại RateLimit. Request hợp lệ thì đến BusinessHandler.`,
+    starter: 'class Request {\n    String path;\n    String token;\n    String clientIp;\n    boolean handled;\n    String result;\n    Request(String path, String token, String clientIp) {\n        this.path = path;\n        this.token = token;\n        this.clientIp = clientIp;\n    }\n}\n\ninterface Handler {\n    boolean handle(Request req);\n}\n\nabstract class AbstractHandler implements Handler {\n    protected Handler next;\n    public AbstractHandler setNext(AbstractHandler next) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass ValidationHandler extends AbstractHandler {\n    public boolean handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass AuthHandler extends AbstractHandler {\n    public boolean handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass RateLimitHandler extends AbstractHandler {\n    public boolean handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass BusinessHandler extends AbstractHandler {\n    public boolean handle(Request req) { throw new UnsupportedOperationException("TODO"); }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        AbstractHandler chain = new ValidationHandler();\n        chain.setNext(new AuthHandler()).setNext(new RateLimitHandler()).setNext(new BusinessHandler());\n\n        Request r1 = new Request("", "Bearer x", "ip1");\n        c("path rong dung o Validation", chain.handle(r1) && r1.handled && r1.result.equals("400 đường dẫn rỗng"));\n\n        Request r2 = new Request("/pay", null, "ip1");\n        c("token sai dung o Auth", chain.handle(r2) && r2.handled && r2.result.equals("401 token sai"));\n\n        Request r3 = new Request("/pay", "Bearer x", "ip2");\n        c("lan 1 ok", chain.handle(r3) && r3.handled && r3.result.equals("200 OK"));\n        Request r4 = new Request("/pay", "Bearer x", "ip2");\n        c("lan 2 ok", chain.handle(r4) && r4.handled && r4.result.equals("200 OK"));\n        Request r5 = new Request("/pay", "Bearer x", "ip2");\n        c("lan 3 ok", chain.handle(r5) && r5.handled && r5.result.equals("200 OK"));\n        Request r6 = new Request("/pay", "Bearer x", "ip2");\n        c("lan 4 bi rate limit", chain.handle(r6) && r6.handled && r6.result.equals("429 quá hạn"));\n\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'class Request {\n    String path;\n    String token;\n    String clientIp;\n    boolean handled;\n    String result;\n    Request(String path, String token, String clientIp) {\n        this.path = path;\n        this.token = token;\n        this.clientIp = clientIp;\n    }\n}\n\ninterface Handler {\n    boolean handle(Request req);\n}\n\nabstract class AbstractHandler implements Handler {\n    protected Handler next;\n    public AbstractHandler setNext(AbstractHandler next) {\n        this.next = next;\n        return next;\n    }\n}\n\nclass ValidationHandler extends AbstractHandler {\n    public boolean handle(Request req) {\n        if (req.path == null || req.path.isEmpty()) {\n            req.result = "400 đường dẫn rỗng";\n            req.handled = true;\n            return true;\n        }\n        return next != null && next.handle(req);\n    }\n}\n\nclass AuthHandler extends AbstractHandler {\n    public boolean handle(Request req) {\n        if (req.token == null || !req.token.startsWith("Bearer ")) {\n            req.result = "401 token sai";\n            req.handled = true;\n            return true;\n        }\n        return next != null && next.handle(req);\n    }\n}\n\nclass RateLimitHandler extends AbstractHandler {\n    private final java.util.Map<String, Integer> count = new java.util.HashMap<>();\n    private final int limit = 3;\n    public boolean handle(Request req) {\n        int c = count.merge(req.clientIp, 1, Integer::sum);\n        if (c > limit) {\n            req.result = "429 quá hạn";\n            req.handled = true;\n            return true;\n        }\n        return next != null && next.handle(req);\n    }\n}\n\nclass BusinessHandler extends AbstractHandler {\n    public boolean handle(Request req) {\n        req.result = "200 OK";\n        req.handled = true;\n        return true;\n    }\n}',
+    hints: [
+      'setNext phải lưu next và trả về next để cho phép nối chuỗi.',
+      'Mỗi handler chỉ gọi next khi không xử lý xong; xử lý xong thì đặt handled = true, result, trả true.',
+      'RateLimitHandler đếm số lần gọi theo clientIp, vượt quá limit thì trả 429.',
+      'BusinessHandler là cuối cùng, luôn xử lý xong.',
+    ],
+    explain: `Chain of Responsibility gán mỗi bước vào một handler. ValidationHandler kiểm tra path trước, AuthHandler kiểm tra token, RateLimitHandler đếm gọi theo IP, BusinessHandler xử lý cuối cùng. Mỗi handler chỉ gọi next.handle(req) khi nó không tự xử lý xong. Việc đặt result và handled rồi trả true là short-circuit, không chuyển tiếp xuống handler sau. Lỗi hay gặp: quên trả kết quả của next.handle(req), hoặc gọi next sau khi đã xử lý xong.`,
+  }],
+  check: [
+    {
+      q: 'Chain of Responsibility khác Decorator ở điểm nào?',
+      options: [
+        'Decorator có thể dừng chuỗi, Chain of Responsibility không',
+        'Chain of Responsibility có thể dừng tại bất kỳ handler nào, Decorator luôn gọi wrapped',
+        'Decorator chỉ dùng cho request, Chain of Responsibility chỉ dùng cho đối tượng',
+        'Không có khác biệt',
+      ],
+      answer: 1,
+      explain: 'Decorator là gói đối tượng, method của decorator luôn ủy quyền cho wrapped.send(), không bao giờ dừng. Chain of Responsibility mỗi handler có thể xử lý xong trả kết quả và dừng chuỗi (short-circuit), không gọi next.',
+    },
+    {
+      q: 'Trong Chain of Responsibility, handler nào gọi next.handle(req)?',
+      options: [
+        'Chỉ handler cuối cùng',
+        'Handler nào không tự xử lý xong yêu cầu',
+        'Mọi handler đều gọi next',
+        'Không handler nào gọi next',
+      ],
+      answer: 1,
+      explain: 'Handler chỉ gọi next.handle(req) khi nó không xử lý được hoặc không muốn xử lý request. Nếu xử lý xong (ví dụ auth thất bại), nó trả kết quả và không gọi next.',
+    },
+    {
+      q: 'Thứ tự handler trong chuỗi ảnh hưởng như thế nào?',
+      options: [
+        'Không ảnh hưởng, tất cả handler chạy song song',
+        'Xác định handler nào thấy request trước, có thể dừng chuỗi sớm',
+        'Chỉ ảnh hưởng đến hiệu năng',
+        'Handler cuối cùng luôn chạy dù handler trước đã dừng',
+      ],
+      answer: 1,
+      explain: 'Request đi qua các handler theo thứ tự lắp ráp. Nếu ValidationHandler trước thì path rỗng bị chặn ngay, không đến Auth hay Business. Thứ tự quyết định ai xử lý đầu tiên và khi nào chuỗi dừng.',
+    },
+  ],
+  related: ['design-001'],
+  tags: ['chain-of-responsibility', 'behavioral-pattern', 'middleware', 'short-circuit', 'handler'],
+},
+
+{
+  id: 'lesson-design-030', track: 'design', order: 30,
+  title: 'State pattern: máy trạng thái đơn hàng, mỗi trạng thái tự xử lý chuyển tiếp',
+  level: 'senior', minutes: 30,
+  goals: [
+    'Nêu được cấu trúc State pattern: interface trạng thái, context giữ trạng thái hiện tại, mỗi trạng thái concrete xử lý hành động và quyết định trạng thái sau',
+    'Giải thích được khác với Strategy: State thay đổi do trạng thái bên trong context, Strategy do client chọn',
+    'Cài được state machine đơn hàng: PENDING → PAID → SHIPPED → DELIVERED / CANCELLED, kiểm chứng transition hợp lệ',
+  ],
+  body: `**Tóm tắt:** State pattern gói mỗi trạng thái của một đối tượng thành một class riêng, đối tượng chính (context) thay đổi hành vi khi trạng thái chuyển. Thay vì method dài if-else kiểm tra trạng thái, mỗi trạng thái tự xử lý và quyết định trạng thái tiếp theo. Bài này dùng máy trạng thái đơn hàng: PENDING → PAID → SHIPPED → DELIVERED, với chuyển ngược PENDING → CANCELLED. Mỗi trạng thái có class riêng, biết những hành động nào được phép và trạng thái nào có thể chuyển đến.
+
+### Thuật ngữ trong bài
+- **State** (trạng thái): interface định nghĩa các hành động có thể thực hiện ở một trạng thái.
+- **Concrete state** (trạng thái cụ thể): class cài State, ví dụ OrderPending, OrderPaid, OrderShipped.
+- **Context** (bối cảnh): đối tượng giữ tham chiếu trạng thái hiện tại, chuyển giao công việc xử lý cho trạng thái.
+- **Transition** (chuyển trạng thái): việc chuyển từ trạng thái này sang trạng thái khác, phải đi qua kiểm tra hợp lệ.
+- **Strategy** (chiến lược): pattern client chọn thuật toán tại runtime — khác State ở chỗ State thay đổi tự động do trạng thái bên trong context.
+
+### Vì sao if-else theo trạng thái không đủ
+Giả sử đơn hàng có trạng thái PENDING, PAID, SHIPPED, DELIVERED, CANCELLED. Mỗi trạng thái cho phép hành động khác nhau: PENDING có thể thanh toán hoặc huỷ, PAID có thể giao hàng, SHIPPED có thể hoàn tất, DELIVERED và CANCELLED là trạng thái cuối. Nếu viết if-else trong Order, thêm trạng thái mới (ví dụ REFUNDED) phải sửa mọi method kiểm tra trạng thái, dễ bỏ sót, không test từng trạng thái độc lập.
+
+State pattern giải quyết: mỗi trạng thái là một class, tự chứa quy tắc chuyển tiếp. Order không cần biết chi tiết trạng thái, chỉ giao việc cho trạng thái hiện tại. Thêm trạng thái mới chỉ tạo class mới, không sửa Order.
+
+### Cài đặt
+~~~java
+interface OrderState {
+    void pay(Order order);
+    void ship(Order order);
+    void complete(Order order);
+    void cancel(Order order);
+    String name();
+}
+
+class Order {
+    private OrderState state;
+    private String id;
+    Order(String id) {
+        this.id = id;
+        this.state = new OrderPending();
+    }
+    void setState(OrderState state) { this.state = state; }
+    OrderState getState() { return state; }
+    String getId() { return id; }
+    void pay() { state.pay(this); }
+    void ship() { state.ship(this); }
+    void complete() { state.complete(this); }
+    void cancel() { state.cancel(this); }
+}
+~~~
+
+Concrete state:
+
+~~~java
+class OrderPending implements OrderState {
+    public void pay(Order order) { order.setState(new OrderPaid()); }
+    public void ship(Order order) { throw new IllegalStateException("Chưa thanh toán không thể giao hàng"); }
+    public void complete(Order order) { throw new IllegalStateException("Chưa giao hàng không thể hoàn tất"); }
+    public void cancel(Order order) { order.setState(new OrderCancelled()); }
+    public String name() { return "PENDING"; }
+}
+~~~
+
+Mỗi trạng thái chỉ cho phép transition hợp lệ. OrderPending.pay() chuyển sang OrderPaid, OrderPending.cancel() chuyển sang OrderCancelled, còn ship() và complete() ném exception vì chưa thanh toán.
+
+### Các trạng thái
+- **OrderPending**: pay → PAID, cancel → CANCELLED, ship/complete → exception.
+- **OrderPaid**: ship → SHIPPED, cancel → exception (đã thanh toán không thể huỷ trực tiếp), pay/complete → exception.
+- **OrderShipped**: complete → DELIVERED, pay/ship/cancel → exception.
+- **OrderDelivered**: tất cả ném exception (trạng thái cuối).
+- **OrderCancelled**: tất cả ném exception (trạng thái cuối).
+
+### State vs Strategy
+| Điểm | State pattern | Strategy |
+|---|---|---|
+| Ai thay đổi thuật toán? | Context tự động theo trạng thái bên trong | Client chọn strategy tại runtime |
+| Trạng thái | Mỗi state biết transition tới state khác | Strategy không biết về strategy khác |
+| Mục tiêu | Quản lý vòng đời, hành động tùy trạng thái | Chọn thuật toán thay thế |
+| Ví dụ | Đơn hàng PENDING → PAID → SHIPPED | Tính phí VNPAY / Momo / COD |
+
+State dùng khi đối tượng có trạng thái và hành động thay đổi tùy trạng thái. Strategy dùng khi client cần chọn thuật toán khác nhau.
+
+### Ví dụ đời thực
+Hệ thống đơn hàng online: khách hàng đặt đơn (PENDING), thanh toán thành công (PAID), kho vận đơn (SHIPPED), khách nhận hàng (DELIVERED). Nếu khách huỷ trước khi thanh toán, đơn về CANCELLED. Sau khi áp dụng State pattern, thêm trạng thái REFUNDED (hoàn tiền) chỉ cần tạo class OrderRefunded và thêm transition từ OrderDelivered, không sửa class Order hay các trạng thái khác. Mỗi trạng thái có audit log riêng khi chuyển tiếp.
+
+### Liên hệ phỏng vấn
+Khi được hỏi pattern nào dùng khi đối tượng hành động khác nhau tùy trạng thái, và trạng thái thay đổi theo quy tắc rõ ràng, trả lời: State pattern. Nêu rõ: interface trạng thái, mỗi trạng thái là class riêng, context giao việc cho trạng thái hiện tại, mỗi trạng thái quyết định chuyển tiếp. So sánh với Strategy: State thay đổi do trạng thái bên trong context, Strategy do client chọn. Ví dụ: đơn hàng PENDING → PAID → SHIPPED → DELIVERED, mỗi trạng thái chỉ cho phép hành động hợp lệ.`,
+  exercises: [{
+    title: 'Cài State pattern đơn hàng: PENDING → PAID → SHIPPED → DELIVERED, PENDING → CANCELLED',
+    prompt: `Cài máy trạng thái đơn hàng chỉ dùng JDK chuẩn:
+- OrderState interface: void pay(Order order), void ship(Order order), void complete(Order order), void cancel(Order order), String name().
+- class Order: giữ OrderState state, constructor nhận String id, khởi tạo trạng thái OrderPending. Method pay(), ship(), complete(), cancel() gọi tương ứng trên trạng thái hiện tại. Getter getState(), getId().
+- OrderPending: pay → OrderPaid; cancel → OrderCancelled; ship/complete ném IllegalStateException.
+- OrderPaid: ship → OrderShipped; pay/cancel/complete ném IllegalStateException.
+- OrderShipped: complete → OrderDelivered; pay/ship/cancel ném IllegalStateException.
+- OrderDelivered: tất cả method ném IllegalStateException.
+- OrderCancelled: tất cả method ném IllegalStateException.
+Yêu cầu: kiểm chứng transition hợp lệ, trạng thái không hợp lệ ném exception, tên trạng thái đúng.`,
+    starter: 'interface OrderState {\n    void pay(Order order);\n    void ship(Order order);\n    void complete(Order order);\n    void cancel(Order order);\n    String name();\n}\n\nclass Order {\n    private OrderState state;\n    private String id;\n    Order(String id) { this.id = id; throw new UnsupportedOperationException("TODO"); }\n    void setState(OrderState state) { throw new UnsupportedOperationException("TODO"); }\n    OrderState getState() { throw new UnsupportedOperationException("TODO"); }\n    String getId() { return id; }\n    void pay() { throw new UnsupportedOperationException("TODO"); }\n    void ship() { throw new UnsupportedOperationException("TODO"); }\n    void complete() { throw new UnsupportedOperationException("TODO"); }\n    void cancel() { throw new UnsupportedOperationException("TODO"); }\n}\n\nclass OrderPending implements OrderState {\n    public void pay(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void ship(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void complete(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void cancel(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public String name() { return "PENDING"; }\n}\n\nclass OrderPaid implements OrderState {\n    public void pay(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void ship(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void complete(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void cancel(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public String name() { return "PAID"; }\n}\n\nclass OrderShipped implements OrderState {\n    public void pay(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void ship(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void complete(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void cancel(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public String name() { return "SHIPPED"; }\n}\n\nclass OrderDelivered implements OrderState {\n    public void pay(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void ship(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void complete(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void cancel(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public String name() { return "DELIVERED"; }\n}\n\nclass OrderCancelled implements OrderState {\n    public void pay(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void ship(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void complete(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public void cancel(Order order) { throw new UnsupportedOperationException("TODO"); }\n    public String name() { return "CANCELLED"; }\n}',
+    tests: 'public class Main {\n    static int p = 0, n = 0;\n    static void c(String s, boolean b) { n++; if (b) { p++; System.out.println("PASS " + s); } else System.out.println("FAIL " + s); }\n    public static void main(String[] a) {\n        Order o = new Order("don-1");\n        c("khoi tao PENDING", o.getState().name().equals("PENDING"));\n\n        o.pay();\n        c("sau pay la PAID", o.getState().name().equals("PAID"));\n\n        try { o.pay(); c("pay lai PAID bi loi", false); } catch (IllegalStateException e) { c("pay lai PAID bi loi", true); }\n\n        o.ship();\n        c("sau ship la SHIPPED", o.getState().name().equals("SHIPPED"));\n\n        o.complete();\n        c("sau complete la DELIVERED", o.getState().name().equals("DELIVERED"));\n\n        try { o.cancel(); c("DELIVERED cancel bi loi", false); } catch (IllegalStateException e) { c("DELIVERED cancel bi loi", true); }\n\n        Order o2 = new Order("don-2");\n        o2.cancel();\n        c("PENDING cancel la CANCELLED", o2.getState().name().equals("CANCELLED"));\n        try { o2.pay(); c("CANCELLED pay bi loi", false); } catch (IllegalStateException e) { c("CANCELLED pay bi loi", true); }\n\n        System.out.println("RESULT " + p + "/" + n);\n    }\n}',
+    reference: 'interface OrderState {\n    void pay(Order order);\n    void ship(Order order);\n    void complete(Order order);\n    void cancel(Order order);\n    String name();\n}\n\nclass Order {\n    private OrderState state;\n    private String id;\n    Order(String id) {\n        this.id = id;\n        this.state = new OrderPending();\n    }\n    void setState(OrderState state) { this.state = state; }\n    OrderState getState() { return state; }\n    String getId() { return id; }\n    void pay() { state.pay(this); }\n    void ship() { state.ship(this); }\n    void complete() { state.complete(this); }\n    void cancel() { state.cancel(this); }\n}\n\nclass OrderPending implements OrderState {\n    public void pay(Order order) { order.setState(new OrderPaid()); }\n    public void ship(Order order) { throw new IllegalStateException("Chua thanh toan khong the giao hang"); }\n    public void complete(Order order) { throw new IllegalStateException("Chua giao hang khong the hoan tat"); }\n    public void cancel(Order order) { order.setState(new OrderCancelled()); }\n    public String name() { return "PENDING"; }\n}\n\nclass OrderPaid implements OrderState {\n    public void pay(Order order) { throw new IllegalStateException("Da thanh toan khong the thanh toan lai"); }\n    public void ship(Order order) { order.setState(new OrderShipped()); }\n    public void complete(Order order) { throw new IllegalStateException("Chua giao hang khong the hoan tat"); }\n    public void cancel(Order order) { throw new IllegalStateException("Da thanh toan khong the huys truc tiep"); }\n    public String name() { return "PAID"; }\n}\n\nclass OrderShipped implements OrderState {\n    public void pay(Order order) { throw new IllegalStateException("Da giao hang khong the thanh toan"); }\n    public void ship(Order order) { throw new IllegalStateException("Da giao hang khong the giao lai"); }\n    public void complete(Order order) { order.setState(new OrderDelivered()); }\n    public void cancel(Order order) { throw new IllegalStateException("Da giao hang khong the huys"); }\n    public String name() { return "SHIPPED"; }\n}\n\nclass OrderDelivered implements OrderState {\n    public void pay(Order order) { throw new IllegalStateException("Da giao hoan tat khong the thao tac"); }\n    public void ship(Order order) { throw new IllegalStateException("Da giao hoan tat khong the thao tac"); }\n    public void complete(Order order) { throw new IllegalStateException("Da giao hoan tat khong the thao tac"); }\n    public void cancel(Order order) { throw new IllegalStateException("Da giao hoan tat khong the thao tac"); }\n    public String name() { return "DELIVERED"; }\n}\n\nclass OrderCancelled implements OrderState {\n    public void pay(Order order) { throw new IllegalStateException("Da huys khong the thao tac"); }\n    public void ship(Order order) { throw new IllegalStateException("Da huys khong the thao tac"); }\n    public void complete(Order order) { throw new IllegalStateException("Da huys khong the thao tac"); }\n    public void cancel(Order order) { throw new IllegalStateException("Da huys khong the thao tac"); }\n    public String name() { return "CANCELLED"; }\n}',
+    hints: [
+      'Order khoi tao voi OrderPending, moi method pay/ship/complete/cancel giao cho trang thai hien tai.',
+      'Moi trang thai concrete chi cho phep transition hop le, con lai nem IllegalStateException.',
+      'OrderDelivered va OrderCancelled la trang thai cuoi, tat ca method deu nem exception.',
+      'setState thay doi trang thai cua Order.',
+    ],
+    explain: `State pattern gap moi trang thai vao class rieng. Order khong chua if-else kiem tra trang thai, chi goi method tren OrderState hien tai. OrderPending.pay() chuyen sang OrderPaid, OrderPending.cancel() chuyen sang OrderCancelled, ship/complete o PENDING nem exception vi chua thanh toan. OrderDelivered va OrderCancelled la trang thai cuoi, moi thao tac deu nem exception. Loi hay gap: de Order chua if-else kiem tra trang thai, hoac de trang thai cuoi van cho phep thao tac.`,
+  }],
+  check: [
+    {
+      q: 'State pattern khac Strategy o diem nao?',
+      options: [
+        'Strategy thay doi do trang thai ben trong context, State do client chon',
+        'State thay doi do trang thai ben trong context, Strategy do client chon',
+        'State chi dung cho don hang, Strategy chi dung cho tinh phi',
+        'Khong co khac biet',
+      ],
+      answer: 1,
+      explain: 'State pattern thay doi hanh vi tu dong khi trang thai ben trong context chuyen doi. Strategy la client chuan thuat toan tai runtime. State pattern moi state biet chuyen tiep toi state khac, Strategy khong.',
+    },
+    {
+      q: 'Trong State pattern, ai quyet dinh chuyen trang thai?',
+      options: [
+        'Client goi Order.setState truc tiep',
+        'Moi trang thai concrete quyet dinh chuyen sang trang thai nao',
+        'Order class chua if-else kiem tra tat ca trang thai',
+        'Khong ai, chuyen ngau nhien',
+      ],
+      answer: 1,
+      explain: 'Moi trang thai concrete (vi du OrderPending) tu quyet dinh: pay() chuyen sang OrderPaid, cancel() chuyen sang OrderCancelled. Order chi giao viec cho trang thai hien tai, khong can biet chi tiet.',
+    },
+    {
+      q: 'Trang thai cuoi (final state) trong vi du don hang la gi?',
+      options: [
+        'PENDING va PAID',
+        'DELIVERED va CANCELLED',
+        'SHIPPED va DELIVERED',
+        'Tat ca trang thai',
+      ],
+      answer: 1,
+      explain: 'DELIVERED va CANCELLED la trang thai cuoi: moi method (pay, ship, complete, cancel) deu nem IllegalStateException, khong the chuyen tiep nua.',
+    },
+  ],
+  related: ['design-001'],
+  tags: ['state-pattern', 'behavioral-pattern', 'state-machine', 'order-lifecycle'],
+}
 
 );
 
