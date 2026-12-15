@@ -4619,6 +4619,8 @@ window.DATA_INDEX = {
     ["lab-review-009","review","PR \"Job đối soát cuối ngày bằng @Scheduled\"","senior"],
     ["lab-review-010","review","PR \"Thêm cache Redis cho phí vận chuyển theo hạng khách hàng\"","senior"],
     ["lab-review-011","review","PR \"Job nhắc nợ hoá đơn quá hạn bằng @Scheduled + @Async\"","senior"],
+    ["lab-review-012","review","PR \"Cache Redis cho trang sản phẩm (bản làm lại): warm-up, negative cache và xoá cache\"","senior"],
+    ["lab-review-013","review","PR \"Job đối soát cuối ngày: chạy tay, bỏ sót ngày và dữ liệu đến muộn\"","senior"],
   ],
   bugs: [
     ["bug-001","Ví điện tử: khách rút được tiền hai lần","senior",["scenario"]],

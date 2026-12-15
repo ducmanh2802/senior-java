@@ -2785,6 +2785,487 @@ public class PaymentReminderJob {
   ],
   tags: ['code-review', 'scheduled', 'async', 'shedlock', 'checkpoint', 'watermark', 'transaction', 'email', 'dual-write', 'timeout', 'scheduler-pool', 'exception-handling', 'pull-request'],
 },
+{
+  id: 'lab-review-012',
+  category: 'review',
+  title: 'PR "Cache Redis cho trang sản phẩm (bản làm lại): warm-up, negative cache và xoá cache"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Storefront** của một sàn thương mại điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, một cụm Redis 7 dùng chung cho ba service, 3 pod sau load balancer). Trang chi tiết sản phẩm chậm (p95 khoảng 480 ms) nên một dev mid mở PR "làm lại cache" bằng Spring Cache: thêm negative cache cho sản phẩm chưa tồn tại, thêm bước warm-up nạp sẵn toàn bộ danh mục lúc khởi động, và tự xoá cache bằng RedisTemplate khi đổi giá. CI xanh (unit test dùng cache giả trong RAM). Tech lead nhờ bạn review trước khi merge vào nhánh release tối nay; ngày mai có đợt sale lớn dự kiến khoảng 8.000 request mỗi phút vào trang sản phẩm, danh mục hiện có khoảng 42.000 sản phẩm với hai ngôn ngữ tiếng Việt và tiếng Anh. Redis dùng chung có giới hạn bộ nhớ 2 GB, chính sách allkeys-lru (đầy bộ nhớ thì tự đuổi các entry ít dùng nhất).
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phỏng vấn phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (khách nhìn thấy giá và trạng thái sai, lỗi chỉ nổ khi hai service dùng chung Redis, pod khởi động lại giữa đợt sale) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7412.md', lang: 'text', content: `PR #7412  perf(product): lam lai cache Redis cho trang san pham (warm-up + negative cache + manual evict)
+Author: tuan.le   Reviewers: ban, lead.minh   Base: release/2026.12
+
+## What
+- ProductService.getProduct(productId, localeTag): @Cacheable(value = "product", key = "p:<locale>:<id>")
+- San pham khong ton tai thi tra null de cache lai trang 404 (negative cache), TTL dung chung 30 phut
+- ProductService.updatePrice(): luu gia moi xuong PostgreSQL roi dung RedisTemplate.delete() de xoa cache
+- ProductService.warmUp(): @PostConstruct nap san 42.000 san pham vao Redis luc khoi dong
+- Redis dung chung cung catalog-api va storefront-bff (cung database 0); hai service do cung dung ten cache "product"
+
+## Why
+- Trang chi tiet san pham p95 = 480 ms, ~70% thoi gian o DB query.
+- Sale lon ngay mai: du kien ~8.000 request/phut; danh muc ~42.000 san pham, 2 ngon ngu (vi-VN, en-US).
+- Moi entry cache chua ca mo ta HTML dai va anh thumbnail dang base64 (trung binh ~150 KB/entry).
+- Redis dung chung: maxmemory 2 GB, chinh sach allkeys-lru.
+
+## Notes
+- CI xanh: unit test dung SimpleCacheManager trong RAM, mock repository, chi goi getProduct() voi 1 san pham co that.
+- Test tay local (1 pod, Redis rieng tren may): doi gia xong thay gia moi; warm-up chay xong trong vai giay voi du lieu mau nho.
+- Chua test khi 3 service dung chung 1 Redis; chua do hit rate, dung luong entry, hay thoi gian warm-up voi 42.000 san pham that.
+- Log staging ghi thay locale den dang "vi", "vi-VN", "vi_VN", "VI-VN" lan nhau.`,
+    },
+    { name: 'ProductService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class ProductService {
+
+    private static final List<String> SUPPORTED_LOCALES = List.of("vi-VN", "en-US");  // line 7
+
+    private final ProductRepository products;          // Spring Data JPA
+    private final RedisTemplate<String, String> redis; // dung de xoa cache va warm-up thu cong
+    private final ObjectMapper objectMapper;           // ObjectMapper rieng cho warm-up
+
+    @Cacheable(value = "product", key = "'p:' + #localeTag + ':' + #productId")        // line 14
+    public ProductView getProduct(Long productId, String localeTag) {                    // line 15
+        return products.findById(productId)                                              // line 16
+                .map(p -> toView(p, localeTag))
+                .orElse(null);   // line 18: khong thay thi tra null de cache lai trang 404
+    }
+
+    private ProductView toView(Product p, String localeTag) {                            // line 21
+        // entry chua ca mo ta HTML dai va anh base64: trung binh ~150 KB / san pham       // line 22
+        return new ProductView(p.getId(), p.getName(localeTag), p.getPrice(), p.getCurrency(),   // line 23
+                p.getStatus(), p.getDescriptionHtml(), p.getImageBase64(), localeTag);
+    }
+
+    @Transactional                                                                       // line 27
+    public void updatePrice(Long productId, BigDecimal newPrice) {                       // line 28
+        Product p = products.findById(productId).orElseThrow();
+        p.setPrice(newPrice);                                                            // line 30
+        products.save(p);                                                                // line 31
+        for (String tag : SUPPORTED_LOCALES) {                                           // line 32
+            redis.delete("p:" + tag + ":" + productId);   // line 33: xoa bang RedisTemplate truc tiep
+        }
+    }
+
+    @Transactional                                                                       // line 37
+    public void updateStatus(Long productId, ProductStatus status) {                     // line 38
+        Product p = products.findById(productId).orElseThrow();
+        p.setStatus(status);                                                             // line 40
+        products.save(p);                                                                // line 41
+        // khong co dong nao xoa cache "product" o day (ngung kinh doanh / len ke lai)     // line 42
+    }
+
+    @PostConstruct                                                                       // line 45
+    public void warmUp() {                                                               // line 46
+        List<Product> all = products.findAll();                                          // line 47: ~42.000 san pham
+        for (Product p : all) {                                                          // line 48
+            for (String tag : SUPPORTED_LOCALES) {                                       // line 49
+                try {
+                    String json = objectMapper.writeValueAsString(toView(p, tag));       // line 51
+                    redis.opsForValue().set("p:" + tag + ":" + p.getId(), json,           // line 52
+                            Duration.ofDays(365));                                       // line 53
+                } catch (JsonProcessingException e) {
+                    throw new IllegalStateException("warm-up failed", e);                // line 55
+                }
+            }
+        }
+    }
+}
+
+// DTO duoc cache: chua ca mo ta HTML va anh base64                                    // line 59
+public record ProductView(Long id, String name, BigDecimal price, String currency,      // line 60
+        ProductStatus status, String descriptionHtml, String imageBase64, String localeTag) {}
+
+// Controller nhan locale dang chuoi tho tu request roi truyen thang xuong service:     // line 64
+//   @GetMapping("/{id}") ProductView detail(@PathVariable Long id,
+//          @RequestParam String locale) {            // vi / vi-VN / vi_VN deu qua day
+//       return service.getProduct(id, locale);       // tra thang ProductView ve client
+//   }` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  cache:
+    type: redis                        # line 4
+    redis:
+      use-key-prefix: true             # line 6
+      time-to-live: 30m                # line 8
+      cache-null-values: true          # line 9
+  data:
+    redis:
+      host: redis.shared.internal      # line 12
+      port: 6379
+      database: 0                      # line 14: dung chung voi catalog-api va storefront-bff
+      timeout: 2000ms                  # line 15
+  datasource:
+    url: jdbc:postgresql://postgres:5432/catalog
+    username: catalog_user
+    password: \${DB_PASSWORD}          # line 19
+
+logging:
+  level:
+    org.springframework.cache: DEBUG   # line 23
+
+# Ghi chu PR:
+# - chua co bean RedisCacheManager tuy chinh theo tung cache (TTL cho entry null, serializer)
+# - catalog-api va storefront-bff cung dat ten cache la "product" tren cung Redis nay
+# - Redis shared: maxmemory 2 GB, allkeys-lru (day thi tu duoi entry it dung nhat)` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại phần cache cho trang sản phẩm cho đúng (tách không gian khoá theo từng service và phiên bản dữ liệu, xoá cache đúng khoá thật khi đổi giá và đổi trạng thái, thời gian sống ngắn riêng cho mục không tồn tại, warm-up không chặn khởi động và ghi đúng định dạng, thu nhỏ giá trị cache) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro: khách nhìn thấy sai dữ liệu (giá cũ, sản phẩm đã ngừng kinh doanh vẫn mua được, sản phẩm mới tạo vẫn báo 404) → lỗi khi hai service dùng chung một Redis → pod khởi động không kịp giữa đợt sale. Khoá cache thật trong Redis có dạng gì khi use-key-prefix bật: "p:vi-VN:123" hay có thêm tiền tố tên cache ở đầu? Lệnh redis.delete ở dòng 33 xoá đúng khoá đó không?',
+    'Ba service cùng đặt tên cache là "product" trên cùng database 0: hai service ghi hai kiểu dữ liệu khác nhau vào đúng một ngăn tủ thì service còn lại đọc được gì? Còn đường ghi updateStatus ở dòng 37–42 thì ai xoá bản sao cũ? Mục không tồn tại được cache với TTL bao lâu, và sản phẩm được tạo mới ngay sau lần dò lỗi đầu tiên thì bao giờ mới nhìn thấy được?',
+    'Warm-up chạy ở @PostConstruct với 42.000 sản phẩm nhân hai ngôn ngữ: pod mất bao lâu mới sẵn sàng, và một lỗi ghi Redis lúc warm-up thì chuyện gì xảy ra với tiến trình khởi động? Khoá và định dạng warm-up tự ghi có khớp với khoá và định dạng @Cacheable đọc không? Mỗi entry khoảng 150 KB, warm-up ghi 2 locale cho mỗi sản phẩm thành 84.000 entry: tổng dung lượng là bao nhiêu GB, so với giới hạn 2 GB của Redis dùng chung?',
+  ],
+  answer: `**Tóm tắt:** PR tưởng đã xử lý xoá cache nhưng có 3 blocker: ba service dùng chung tên cache "product" trên cùng Redis nên đọc nhầm dữ liệu của nhau, lệnh xoá cache viết sai khoá thật nên xoá hụt lặng lẽ và giá cũ sống tiếp, và đổi trạng thái sản phẩm không xoá cache nên sản phẩm đã ngừng kinh doanh vẫn hiện nút mua. Thêm 3 major: negative cache giữ trang 404 suốt 30 phút cho sản phẩm vừa tạo, warm-up đồng bộ lúc khởi động chặn pod tới khi nạp xong 84.000 entry (thời gian chưa đo trong PR) mà còn ghi sai khoá và sai định dạng nên thực ra không làm nóng được gì, và giá trị cache phình tới khoảng 12,6 GB (84.000 entry × ~150 KB, gồm cả 2 locale) trên Redis chỉ chứa 2 GB dùng chung. Không approve; đề xuất bản sửa tách không gian khoá, xoá cache qua CacheManager và thu nhỏ DTO.
+
+### Giải thích thuật ngữ cho người mới
+
+- **Cache name (tên cache) và namespace (không gian tên)** giống như tên ngăn tủ trong một kho chung: Redis là một tủ hồ sơ khổng lồ chỉ phân biệt bằng nhãn khoá. Nếu ba service cùng dán nhãn "product" cho hai loại giấy tờ khác nhau, người sau mở ngăn lấy nhầm giấy của người trước. Tách namespace nghĩa là mỗi service dùng tên ngăn riêng, ví dụ "storefront-product-v2".
+- **Khoá thật trong Redis khi dùng Spring Cache**: với cấu hình use-key-prefix, khoá lưu thật là tên cache cộng hai dấu hai chấm cộng khoá của bạn, ví dụ "product::p:vi-VN:123" chứ không phải "p:vi-VN:123". Xoá bằng một khoá không khớp thì Redis trả về "không xoá được gì" một cách lặng lẽ, không ném lỗi — đây là loại lỗi nguy hiểm vì nhìn code tưởng đã xử lý.
+- **Negative cache** là việc cố ý cache cả kết quả "không tồn tại" để lần dò tiếp theo khỏi đánh vào PostgreSQL. Nó chỉ nên sống ngắn (vài chục giây đến một phút): sản phẩm vừa được tạo qua đợt nhập dữ liệu mà trang vẫn báo 404 thì khách và đội vận hành đều tưởng hệ thống hỏng.
+- **Warm-up** là nạp sẵn dữ liệu vào cache trước khi có khách, để những request đầu tiên không phải chịu độ trễ đọc cơ sở dữ liệu. Warm-up đúng phải ghi đúng khoá, đúng định dạng và đúng thời gian sống như đường đọc bình thường, và không được chặn tiến trình khởi động.
+- **TTL (time to live)** là hạn sống của mỗi mục cache; hết hạn thì mục tự bị xoá. TTL dài là con dao hai mặt: đỡ phải xoá thủ công, nhưng cũng giữ dữ liệu cũ lâu hơn.
+- **maxmemory và allkeys-lru**: Redis tự đặt trần bộ nhớ (ở đây 2 GB); khi đầy, chính sách allkeys-lru cho phép nó tự đuổi bất kỳ khoá nào ít được dùng gần đây, kể cả khoá nóng của service khác dùng chung Redis. Cache phình quá trần vì vậy không chỉ làm cache của mình kém hiệu quả mà còn đuổi dữ liệu của service bên cạnh.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | application.yml 12–14, ProductService 14 | Ba service dùng chung một Redis, cùng database 0, cùng đặt tên cache là "product" trong khi DTO và đơn vị tiền của mỗi service khác nhau | Hai service ghi và đọc vào đúng cùng một khoá thật: trang sản phẩm đọc nhầm JSON của storefront-bff, hiện giá 0 hoặc sai đơn vị, hoặc ném lỗi ép kiểu giữa đợt sale — lỗi không xuất hiện khi test một mình trên Redis riêng |
+| Blocker | ProductService 32–33 | Xoá cache bằng redis.delete với khoá "p:<locale>:<id>", trong khi khoá thật do Spring Cache ghi là "product::p:<locale>:<id>" vì use-key-prefix bật | Lệnh xoá không khớp khoá nào nên lặng lẽ không xoá được gì: giá cũ vẫn nằm trong Redis suốt TTL 30 phút dù code trông như đã xử lý, khách tiếp tục thấy giá trước khuyến mãi |
+| Blocker | ProductService 37–42 | updateStatus đổi trạng thái sản phẩm (ngừng kinh doanh, lên kệ lại) mà không xoá cache ở bất kỳ dòng nào | Bản sao trong cache vẫn ghi ACTIVE kèm nút mua: khách bấm mua sản phẩm đã ngừng kinh doanh, tạo đơn nháp rồi bị chặn ở khâu sau hoặc khiếu nại; đổi tên và ảnh sản phẩm cũng rơi vào đúng tình trạng này |
+| Major | ProductService 18, application.yml 8–9 | Sản phẩm không tồn tại được cache null với TTL dùng chung 30 phút bằng với dữ liệu thật | Bot hoặc sitemap dò SKU trước khi đợt nhập hàng chạy: khách vào sau khi sản phẩm đã được tạo vẫn nhận 404 tới gần hết 30 phút, ngay đầu đợt sale mà đội vận hành nhìn PostgreSQL thấy dữ liệu đã có |
+| Major | ProductService 45–56 | Warm-up đồng bộ trong @PostConstruct quét 42.000 sản phẩm nhân 2 ngôn ngữ, lỗi ghi thì ném exception làm hỏng khởi động; đồng thời tự ghi JSON thô bằng RedisTemplate với khoá thiếu tiền tố và TTL 365 ngày, không qua RedisCacheManager | Mỗi lần deploy hoặc restart, pod phải chờ nạp xong 84.000 entry mới khởi động xong (PR chưa đo thời gian này) và một lỗi Redis lúc warm-up là pod không lên được; tệ hơn, entry warm-up nằm ở khoá và định dạng khác hẳn đường đọc của @Cacheable nên không làm nóng được lần gọi thật nào mà chỉ tốn bộ nhớ Redis |
+| Major | ProductService 21–23, application.yml (ghi chú) | Giá trị cache chứa cả mô tả HTML và ảnh base64, trung bình khoảng 150 KB mỗi entry: 42.000 sản phẩm × 2 locale = 84.000 entry, nhân lên khoảng 12,6 GB | Vượt trần maxmemory 2 GB của Redis dùng chung ngay từ đợt warm-up đầu tiên: Redis liên tục đuổi entry theo allkeys-lru, kể cả khoá nóng của chính trang sản phẩm và của hai service bên cạnh; hit rate sụt, PostgreSQL bị đánh lại đúng giờ cao điểm |
+| Minor | ProductService 14–15, PR-7412 | Khoá cache dùng locale dạng chuỗi thô từ request, trong khi log ghi nhận các dạng "vi", "vi-VN", "vi_VN", "VI-VN" đều tồn tại | Cùng một ngôn ngữ bị chia thành nhiều khoá khác nhau: hit rate bị chia nhỏ, mỗi biến thể tự nạp một bản sao và tự hết hạn riêng, khó đo lường và khó xoá cho sạch |
+| Minor | ProductService 18, controller ở cuối file | Method trả null cho sản phẩm không tồn tại và controller trả thẳng kết quả về client | Tầng trên khó phân biệt "chưa có dữ liệu" với lỗi thật; chỉ cần một caller truy cập trường của kết quả null là ném NullPointerException trả 500 thay vì mã 404 đúng nghiệp vụ |
+
+### Bản sửa đề xuất
+
+~~~java
+@Service @RequiredArgsConstructor
+public class ProductService {
+    private static final List<String> SUPPORTED = List.of("vi-VN", "en-US");
+    private final ProductRepository products;
+    private final CacheManager caches;
+
+    @Cacheable(value = "storefront-product-v2", key = "#productId + ':' + #locale")
+    public ProductView getProduct(long productId, String locale) {
+        return products.findById(productId)
+                .map(p -> ProductView.of(p, locale))   // DTO gon: khong chua HTML dai va anh base64
+                .orElseThrow(() -> new ProductNotFoundException(productId));
+    }
+    @Transactional public void updatePrice(long id, BigDecimal price) {
+        products.findById(id).orElseThrow().setPrice(price); evictAllLocales(id);
+    }
+    @Transactional public void updateStatus(long id, ProductStatus s) {
+        products.findById(id).orElseThrow().setStatus(s); evictAllLocales(id);
+    }
+    private void evictAllLocales(long id) {
+        var c = caches.getCache("storefront-product-v2");
+        SUPPORTED.forEach(tag -> c.evict(id + ":" + tag));  // qua CacheManager: dung khoac that co tien to
+    }
+    @EventListener(ApplicationReadyEvent.class) @Async("warmUpExecutor")
+    public void warmUpAsync() {
+        var c = caches.getCache("storefront-product-v2");
+        products.findAllLight().forEach(p -> SUPPORTED.forEach(tag ->
+                c.put(p.getId() + ":" + tag, ProductView.of(p, tag))));  // cung dinh dang, cung TTL 30 phut
+    }
+}
+~~~
+
+- **Tách namespace và phiên bản cho từng service**: tên cache riêng theo service kèm số phiên bản ("storefront-product-v2") trên Redis dùng chung, và đổi sang tên mới mỗi khi đổi cấu trúc DTO. Như vậy catalog-api và storefront-bff không bao giờ đọc nhầm giấy của nhau, kể cả trong lúc triển khai cuộn (rolling deploy) khi bản cũ và bản mới cùng chạy. Nếu có điều kiện, tách hẳn Redis database hoặc cụm Redis riêng cho dữ liệu dính tiền.
+- **Xoá cache qua CacheManager với đúng khoá SpEL**: evictAllLocales() gọi cache.evict() bằng đúng biểu thức khoá của @Cacheable, để Spring tự cộng tiền tố tên cache. Mọi đường ghi làm thay đổi dữ liệu hiển thị — giá, trạng thái, tên, ảnh — đều phải đi qua hàm xoá này; updateStatus và đổi tên không còn là vùng trống. Thứ tự đúng là xoá cache sau khi transaction commit (đăng ký afterCommit), không phải xoá ngay trong transaction chưa commit: nếu xoá trước commit, một request khác có thể đọc giá cũ từ PostgreSQL và ghi lại vào cache trước khi giá mới kịp commit.
+- **Negative cache TTL ngắn và riêng (nếu còn giữ negative cache)**: mục không tồn tại phải được cache riêng với TTL khoảng 60 giây bằng withCacheConfiguration trong bean RedisCacheManager, thay vì dùng chung TTL 30 phút với dữ liệu thật. Muốn vậy method phải trả null trên một cache riêng dành cho mục không tồn tại rồi controller ánh xạ kết quả null thành 404; đoạn code ở trên ném ProductNotFoundException thì exception không được cache nên không còn negative cache nào để đặt TTL (đánh đổi: mỗi lần dò SKU chưa có lại tốn một lần vào PostgreSQL). Sản phẩm vừa nhập vẫn có thể báo 404 tối đa một phút, đủ để chặn bot dò SKU mà không giữ lỗi cả buổi sale.
+- **Warm-up chạy sau khi sẵn sàng, đi qua cùng CacheManager**: nghe ApplicationReadyEvent và chạy bất đồng bộ trên executor riêng, ghi bằng cache.put() nên khoá, định dạng Jackson và TTL khớp hệt đường đọc thật. Lỗi warm-up chỉ log cảnh báo chứ không giết tiến trình khởi động; kiểm chứng bằng hit rate sau warm-up chứ không tin vào số dòng đã nạp.
+- **Thu nhỏ giá trị cache**: DTO chỉ giữ phần trang sản phẩm thật sự cần ngay (tên, giá, tiền tệ, trạng thái, đường dẫn ảnh CDN); mô tả HTML dài và ảnh base64 bỏ ra khỏi cache, tải riêng khi cần hoặc để client tải ảnh trực tiếp từ CDN. Entry từ khoảng 150 KB xuống dưới 2 KB thì 84.000 entry (42.000 sản phẩm × 2 locale) chỉ tốn dưới 170 MB, nằm gọn trong trần 2 GB và không còn đuổi khoá của service khác.
+- **Chuẩn hoá locale ở biên API**: ánh xạ mọi dạng đầu vào ("vi", "vi_VN", "VI-VN") về một trong hai mã chuẩn của enum SupportedLocale trước khi vào service; khoá cache chỉ còn đúng hai biến thể cho mỗi sản phẩm, dễ đo hit rate và xoá cho hết.
+
+### Test cần thêm trước khi approve
+
+- **Test hai service dùng chung Redis**: dựng đúng topology production (hai DTO, một Redis, database 0), ghi entry từ service còn lại rồi gọi getProduct(); assert không đọc nhầm dữ liệu và không lỗi ép kiểu. Test này bắt lỗi va chạm namespace mà unit test một service không bao giờ thấy.
+- **Test xoá cache thật sự có hiệu lực**: sau updatePrice() và updateStatus(), gọi lại getProduct() ở cả hai locale và assert thấy giá mới và trạng thái mới, đồng thời đếm số lần repository bị gọi để chứng minh bản sao cũ đã bị xoá chứ không phải vô tình hết TTL.
+- **Test negative cache**: gọi SKU chưa tồn tại, tạo sản phẩm, gọi lại sau khi TTL ngắn của mục 404 hết (đặt 1 giây trong test); assert lần gọi tiếp theo thấy sản phẩm thật thay vì 404 suốt 30 phút.
+- **Test warm-up**: khởi động pod với Redis trống, assert tiến trình sẵn sàng ngay (warm-up không chặn khởi động), sau warm-up các lần gọi đầu tiên đều là cache hit với đúng số lần đọc PostgreSQL bằng 0; ép một lỗi ghi Redis trong lúc warm-up và assert pod vẫn lên được.
+- **Test dung lượng entry**: đo kích thước trung bình của giá trị cache và tính tổng với 42.000 sản phẩm; assert tổng nằm trong trần bộ nhớ Redis dùng chung kèm biên an toàn cho hai service còn lại.
+- **Test chuẩn hoá locale**: gọi lần lượt với "vi", "vi-VN", "vi_VN"; assert cả ba dùng chung một khoá và repository chỉ bị gọi một lần.
+
+### Cách viết comment review
+
+- Blocker: "Ba service đang dùng chung tên cache 'product' trên cùng Redis DB 0, DTO khác nhau nên sẽ đọc nhầm JSON của nhau. Đề xuất tách namespace theo service kèm phiên bản như bản sửa attached."
+- Blocker: "Khoá thật trong Redis là 'product::p:vi-VN:<id>' nhưng redis.delete ở dòng 33 xoá khoá 'p:vi-VN:<id>' nên không khớp và lặng lẽ không xoá được gì. Xoá qua CacheManager.evict đúng biểu thức khoá SpEL sẽ tự khớp tiền tố."
+- Blocker: "updateStatus() không có dòng xoá cache nào: sản phẩm đã ngừng kinh doanh vẫn hiện nút mua từ bản sao cũ. Mọi đường ghi (giá, trạng thái, tên) cần đi qua cùng một hàm evict như bản sửa."
+- Major: "Negative cache dùng chung TTL 30 phút sẽ giữ 404 cho sản phẩm vừa nhập cả buổi. Tách cache cho mục không tồn tại với TTL khoảng 60 giây."
+- Major: "Warm-up @PostConstruct chặn khởi động tới khi nạp xong 84.000 entry mỗi lần deploy, lỗi ghi là hỏng khởi động, mà còn ghi sai khoá và sai định dạng nên không nóng được cho đường đọc thật. Chuyển sang chạy nền sau khi sẵn sàng qua CacheManager.put như bản sửa."
+- Khen phần làm tốt (đã nghĩ tới negative cache và warm-up, tách DTO khỏi entity) và đề nghị pair 30 phút về cơ chế khoá thật của Spring Cache trước khi sửa tiếp.
+
+> Senior tip: Mình soi mọi PR cache theo bốn câu hỏi: tên cache có va chạm với service khác dùng chung Redis không, khoá xoá có khớp khoá thật (gồm cả tiền tố) không, mọi đường ghi có đường xoá tương ứng không, và giá trị cache có vừa với trần bộ nhớ dùng chung không. Thêm một thói quen: warm-up chỉ đáng tin khi đo được cache hit ngay sau đó — nạp xong 42.000 dòng mà hit rate vẫn bằng 0 thì đó là nạp vào khoá không ai đọc, một lỗi rất hay gặp khi tự ghi Redis bằng tay thay vì đi qua CacheManager.`,
+  rubric: [
+    'Chỉ ra ba service dùng chung tên cache "product" trên cùng Redis database 0 nên đọc nhầm dữ liệu và DTO của nhau, đề xuất tách namespace theo service kèm phiên bản dữ liệu',
+    'Chỉ ra redis.delete với khoá thiếu tiền tố "product::" nên lặng lẽ không xoá được entry nào, đề xuất xoá qua CacheManager.evict đúng biểu thức khoá SpEL',
+    'Chỉ ra updateStatus (và đổi tên) không xoá cache nên sản phẩm đã ngừng kinh doanh vẫn hiện mua được từ bản sao cũ, đề xuất mọi đường ghi đều evict',
+    'Chỉ ra negative cache dùng chung TTL 30 phút khiến sản phẩm vừa tạo vẫn báo 404 lâu, đề xuất TTL ngắn riêng khoảng 60 giây cho mục không tồn tại',
+    'Chỉ ra warm-up @PostConstruct chặn khởi động tới khi nạp xong 84.000 entry và lỗi ghi làm hỏng khởi động, đồng thời ghi sai khoá, sai định dạng, TTL lệch nên không làm nóng được đường đọc thật, đề xuất chạy nền sau khi sẵn sàng qua CacheManager',
+    'Chỉ ra entry chứa HTML mô tả và ảnh base64 khoảng 150 KB khiến tổng cache khoảng 12,6 GB (42.000 sản phẩm × 2 locale × ~150 KB) vượt trần 2 GB của Redis dùng chung và gây đuổi khoá hàng loạt, đề xuất DTO gọn không chứa dữ liệu nặng',
+    'Đề xuất test tích hợp với Redis dùng chung thật: hai service không đọc nhầm nhau, xoá cache có hiệu lực thật ở cả hai locale, negative cache hết hạn nhanh, warm-up không chặn khởi động mà vẫn hit, chuẩn hoá các dạng locale về một khoá',
+  ],
+  tags: ['code-review', 'redis', 'spring-cache', 'cache-name', 'namespace', 'key-prefix', 'cache-eviction', 'negative-caching', 'warm-up', 'ttl', 'maxmemory', 'eviction', 'dto', 'pull-request'],
+},
+{
+  id: 'lab-review-013',
+  category: 'review',
+  title: 'PR "Job đối soát cuối ngày: chạy tay, bỏ sót ngày và dữ liệu đến muộn"',
+  level: 'senior',
+  scenario: `Bạn là Senior trong team **Finance** của một ví điện tử (Spring Boot 3.3, Java 21, PostgreSQL 15, 3 pod sau load balancer). Mỗi đêm lúc 1:00 theo giờ Asia/Ho_Chi_Minh, hệ thống đối soát số dư cuối ngày của từng ví với sổ cái giao dịch của ngày hôm trước: khớp thì thôi, lệch thì tạo bút toán điều chỉnh cho kế toán xử lý trước khi khoá sổ lúc 8:00 sáng. Dữ liệu đầu vào gồm hai nguồn: số dư ví chốt cuối ngày trong PostgreSQL, và sổ cái được nạp từ file đối tác bởi một job nhập dữ liệu chạy từ 0:30 đến khoảng 1:20; riêng đối tác ngân hàng còn gửi bổ sung một số giao dịch muộn vào khoảng 3:00 sáng hôm sau. Một dev mid mở PR "hoàn thiện job đối soát": đã có khoá phân tán ShedLock, chia batch theo con trỏ id, so sánh tiền bằng compareTo và Clock theo Asia/Ho_Chi_Minh, đồng thời thêm endpoint chạy tay để vận hành đối soát lại khi cần. CI xanh (unit test pass với dữ liệu mẫu nhỏ, một pod). Tech lead nhờ bạn review trước khi merge vào đợt release tối nay — khung triển khai tối nay là 0:55 đến 1:10, tức đúng giờ job bắn.
+
+Đọc mô tả PR và code thay đổi rồi viết review như trên GitHub/GitLab: chỉ ra vấn đề, mức độ, đề xuất sửa.
+
+> Vòng code review là vòng phỏng vấn phổ biến cho Senior/Lead: người phỏng vấn đánh giá bạn **thấy lỗi gì trước** (tạo bút toán điều chỉnh sai tiền từ dữ liệu chưa về đủ, một ngày bị bỏ sót lặng lẽ, ai cũng chạy tay được đối soát) và **góp ý thế nào** (rõ ràng, có đề xuất, không chê người).`,
+  artifacts: [
+    { name: 'PR-7419.md', lang: 'text', content: `PR #7419  feat(finance): hoan thien job doi soat cuoi ngay + endpoint chay tay
+Author: hieu.pham   Reviewers: ban, lead.lan   Base: release/2026.12
+
+## What
+- ReconciliationJob.runDaily(): @Scheduled 01:00 Asia/Ho_Chi_Minh, @SchedulerLock PT1H, doi soat ngay hom qua
+- Chia batch 5.000 dong theo con tro id (bean BatchService co @Transactional rieng), so sanh tien bang compareTo()
+- Moc thoi gian lay tu Clock ZoneId Asia/Ho_Chi_Minh; ghi ReconciliationRun DONE/FAILED kem so dong khop/lech
+- Them POST /internal/reconciliation/run?date=yyyy-MM-dd de van hanh doi soat lai mot ngay bat ky
+
+## Why
+- Ke toan can ket qua doi soat truoc 08:00 de khoa so; bang ledger_entries co ~2.000.000 dong.
+- Job nhap file doi tac chay 00:30 -> khoang 01:20; doi tac ngan hang gui bo sung giao dich muon luc ~03:00.
+- Release toi nay trien khai 00:55 - 01:10 (restart ca 3 pod dung vao khung gio job ban).
+
+## Notes
+- CI xanh: unit test voi 200 dong mau, mock repository va mail/adjustment service.
+- Test tay staging 1 pod luc 10:00 sang (file doi tac da ve du): so lieu khop, chay tay dung.
+- Chua test luc dang deploy/restart pod; chua test khi file doi tac ve cham; chua test goi endpoint chay tay.`,
+    },
+    { name: 'ReconciliationJob.java', lang: 'java', content: `@Component
+@RequiredArgsConstructor
+public class ReconciliationJob {
+
+    private final BatchService batches;                  // bean khac, transaction theo batch
+    private final SettlementImportRepository imports;    // trang thai job nhap file doi tac
+    private final ReconciliationRunRepository runs;
+    private final Clock clock;                           // ZoneId Asia/Ho_Chi_Minh
+
+    @Scheduled(cron = "0 0 1 * * *", zone = "Asia/Ho_Chi_Minh")          // line 13
+    @SchedulerLock(name = "dailyReconciliation", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")  // line 14
+    public void runDaily() {                                             // line 15
+        LocalDate date = LocalDate.now(clock).minusDays(1);              // line 16: chi doi soat ngay hom qua
+        runForDate(date);                                                // line 17
+    }
+
+    public void runForDate(LocalDate date) {                             // line 20: dung chung cho ca chay tay
+        boolean importReady = imports.isFinished(date);                  // line 21
+        log.info("bat dau doi soat {} importReady={}", date, importReady);  // line 22
+        // import chua xong thi van doi soat phan da co (theo ghi chu PR) // line 23
+        long lastId = 0;
+        int matched = 0, mismatched = 0;
+        try {
+            while (true) {
+                var batch = batches.processBatch(date, lastId, 5000);    // line 27
+                if (batch.processed() == 0) break;
+                matched += batch.matched(); mismatched += batch.mismatched();
+                lastId = batch.lastId();                                 // line 30: con tro chi tien khi batch thanh cong
+            }
+            runs.save(ReconciliationRun.done(date, matched, mismatched));  // line 32
+            log.info("DONE {} matched={} mismatched={}", date, matched, mismatched);  // line 33
+        } catch (RuntimeException ex) {
+            log.error("doi soat loi ngay {}", date, ex);                 // line 35
+            runs.save(ReconciliationRun.failed(date, ex.getMessage()));
+            throw ex;
+        }
+    }
+    // khong co kiem tra luc khoi dong de chay bu ngay bi bo sot         // line 40
+}
+
+// Endpoint chay tay cho van hanh (duoi day cung file PR):               // line 43
+@RestController                                                          // line 44
+class ReconciliationController {                                         // line 45
+    private final ReconciliationJob job;
+
+    @PostMapping("/internal/reconciliation/run")                         // line 49
+    public String runManually(@RequestParam String date) {               // line 50
+        job.runForDate(LocalDate.parse(date));                           // line 51: goi thang core logic, bo qua @SchedulerLock
+        return "OK";                                                     // line 52
+    }
+    // khong co @PreAuthorize; SecurityConfig hien permitAll cho /internal/**  // line 54
+}` },
+    { name: 'ReconciliationService.java', lang: 'java', content: `@Service
+@RequiredArgsConstructor
+public class BatchService {
+
+    private final WalletBalanceRepository balances;
+    private final LedgerEntryRepository ledgerEntries;
+    private final LedgerSumRepository ledgerSums;         // cau truy van SQL SUM(amount)
+    private final AdjustmentRepository adjustments;
+    private final QuarantineRepository quarantined;       // bang cach ly dong loi (da co san)
+
+    @Transactional                                 // line 12: transaction rieng cho tung batch 5.000 dong
+    public BatchResult processBatch(LocalDate date, long lastId, int size) {   // line 13
+        var wallets = balances.findByDateAfterId(date, lastId, size);          // line 15: nguon 1 - so du cuoi ngay
+        int matched = 0, mismatched = 0;
+        long consumed = lastId;
+        for (WalletBalance w : wallets) {                                        // line 18
+            consumed = w.getId();
+            for (LedgerEntry e : ledgerEntries.findByWalletIdAndDate(w.getWalletId(), date)) {  // line 20: nguon 2, truy van rieng tung vi
+                if (e.getAmount() == null) {                                     // line 21: dong legacy nhap thieu cot tien
+                    throw new IllegalArgumentException("ledger amount null entry=" + e.getId());  // line 22
+                }
+            }
+            BigDecimal expected = ledgerSums.sumAmount(w.getWalletId(), date);   // line 24: SUM(amount) trong SQL
+            if (w.getAmount().compareTo(expected) != 0) {                        // line 25: expected co the la null
+                adjustments.save(Adjustment.open(w.getWalletId(), date, expected, w.getAmount()));  // line 26
+                mismatched++;
+            } else {
+                matched++;
+            }
+        }
+        return new BatchResult(wallets.size(), matched, mismatched, consumed);   // line 32
+    }
+}
+
+// LedgerSumRepository:                                                    // line 35
+//   @Query("select sum(e.amount) from LedgerEntry e
+//           where e.walletId = :walletId and e.entryDate = :date")         // line 37
+//   BigDecimal sumAmount(...);   // khong co dong nao khop -> SQL tra NULL` },
+    { name: 'application.yml', lang: 'yaml', content: `spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/wallet
+    username: wallet_user
+    password: \${DB_PASSWORD}             # line 6
+    hikari:
+      maximum-pool-size: 20               # line 8
+  task:
+    scheduling:
+      pool:
+        size: 2                           # line 12
+
+# Ghi chu PR:
+# - SecurityConfig dang permitAll cho /internal/** (de actuator di qua)   # line 16
+# - Job nhap file doi tac: cron 00:30, thuong ket thuc ~01:20, ghi trang thai vao settlement_imports
+# - Giao dich bo sung cua doi tac ngan hang co the ve luc ~03:00 hom sau
+# - Khung deploy release toi nay: 00:55 - 01:10 (restart pod dung gio 01:00 job ban)  # line 20` },
+  ],
+  questions: [
+    'Liệt kê các vấn đề bạn sẽ comment trên PR, xếp theo mức độ (blocker / major / minor). Mỗi vấn đề: dòng code, vì sao sai, hậu quả trên production.',
+    'Viết lại job đối soát cho đúng (chạy tay phải có phân quyền và đi qua cùng một khoá, không đối soát khi dữ liệu nguồn chưa về đủ và đọc hai nguồn trong cùng một ảnh chụp nhất quán, bắt kịp ngày bị bỏ sót lúc khởi động, quét lại giao dịch đến muộn mà không tạo bút toán trùng, cách ly dòng lỗi) và giải thích lựa chọn.',
+    'Bạn yêu cầu thêm test nào trước khi approve? Bạn sẽ viết comment review cho tác giả thế nào?',
+  ],
+  hints: [
+    'Đọc theo thứ tự rủi ro tiền: bút toán điều chỉnh được tạo từ dữ liệu chưa về đủ hay chưa → một ngày đối soát bị bỏ sót mà không ai biết → ai cũng kích hoạt được việc tạo bút toán. Nhìn dòng 21–23 của job: biến importReady được dùng để làm gì ngoài log? Số dư ở dòng 15 và sổ cái ở dòng 20–24 được đọc bằng mấy truy vấn, cách nhau bao lâu, trong lúc job nhập file đối tác còn đang chạy từ 0:30 đến 1:20 không?',
+    'Đếm các đường vào: @Scheduled ở dòng 13–17 có @SchedulerLock, còn endpoint ở dòng 49–52 gọi thẳng runForDate() — khoá phân tán có ôm đường này không, và ai được gọi endpoint này khi SecurityConfig permitAll cho /internal/**? Nếu cả 3 pod đều đang restart và không pod nào sống lúc 1:00 trong khung deploy 0:55–1:10, lượt bắn đó đi đâu và có cơ chế nào chạy bù khi pod lên lại không?',
+    'Xem con trỏ batch ở dòng 30 của job và vòng lặp ở BatchService: một dòng legacy amount null ở dòng 21–22 làm transaction của cả batch 5.000 dòng quay lại thế nào, và lượt chạy sau có tiến lên được không? Còn ví không có giao dịch nào trong ngày thì SUM ở dòng 24 trả về gì, và compareTo ở dòng 25 sẽ ra sao? Giao dịch đối tác gửi bổ sung lúc 3:00 cho ngày hôm qua thì lượt chạy hôm sau có bao giờ nhìn lại ngày hôm qua lần nữa không?',
+  ],
+  answer: `**Tóm tắt:** PR này đã xử lý các lỗi cơ bản của job đối soát (khoá phân tán, chia batch, compareTo, múi giờ) nhưng còn 4 blocker ở lớp sâu hơn: endpoint chạy tay không có phân quyền và bỏ qua luôn khoá phân tán nên bất kỳ ai chạm tới cổng nội bộ cũng tạo được bút toán điều chỉnh, job vẫn đối soát trên dữ liệu nhập chưa xong với hai nguồn đọc ở hai thời điểm khác nhau nên sinh bút toán lệch giả hàng loạt, và khung deploy khiến cả 3 pod không sẵn sàng đúng lúc 1:00 làm mất lượt chạy hôm đó mà không có cơ chế chạy bù. Thêm các major: giao dịch đến muộn lúc 3:00 không bao giờ được quét lại, một dòng legacy lỗi khoá cứng cả batch và kẹt tiến trình, và ví không có giao dịch khiến SUM trả NULL làm compareTo ném NullPointerException, rollback cả batch. Không approve; đề xuất bản sửa lấy cổng dữ liệu, ảnh chụp nhất quán và chạy bù làm trung tâm.
+
+### Giải thích thuật ngữ cho người mới
+
+- **@Scheduled và lượt bắn bị bỏ sót (missed trigger)**: Spring chỉ bắn lượt chạy đúng lúc bộ đếm giờ chạm mốc; nếu tiến trình đang tắt máy lúc 1:00 (deploy, restart, pod bị thu hồi) thì lượt bắn đó biến mất, Spring không lưu lại để chạy bù. Job định kỳ tin cậy vì vậy cần một bước kiểm tra lúc khởi động: ngày hôm qua đã có bản ghi DONE chưa, nếu chưa thì chạy bù ngay khi lên.
+- **Endpoint chạy tay** (manual trigger) là một đường HTTP để con người kích hoạt job theo yêu cầu vận hành, ví dụ đối soát lại một ngày sau sự cố. Nó là một cửa vào hệ thống thật sự: thiếu phân quyền thì đó là cửa mở cho bất kỳ ai chạm tới được mạng nội bộ, và nó phải đi qua cùng các cơ chế bảo vệ như đường tự động.
+- **Khoá phân tán ShedLock** chỉ bảo vệ đúng phần việc nó ôm: annotation đặt trên method @Scheduled thì chỉ lượt tự động được ôm; một lời gọi thẳng vào hàm lõi từ controller không đi qua annotation đó nên không có khoá nào cả.
+- **Ảnh chụp nhất quán (consistent snapshot)** là bức ảnh chụp toàn bộ dữ liệu tại một thời điểm duy nhất để so sánh. Đọc số dư lúc 1:05 rồi đọc sổ cái lúc 1:25 trong lúc dữ liệu vẫn đang được nạp vào là chụp hai mảnh của hai thời điểm khác nhau, ghép lại sẽ lệch giả. Một câu SQL JOIN duy nhất trong PostgreSQL đọc trên một snapshot của chính câu lệnh đó, nên hai phía của phép đối soát luôn thuộc về cùng một thời điểm.
+- **Dữ liệu đến muộn (late-arriving data)** là giao dịch thuộc ngày hôm qua nhưng đến hệ thống sau khi job đã chạy xong, ví dụ đối tác ngân hàng gửi bổ sung lúc 3:00. Job chỉ nhìn ngày hôm qua một lần duy nhất lúc 1:00 thì các giao dịch này không bao giờ được đối soát; cần quét lại cửa sổ vài ngày gần đây trong mỗi lượt chạy và dựa vào khoá duy nhất của bút toán để không tạo trùng.
+- **Dòng độc (poison row)** là một dòng dữ liệu hỏng khiến mọi lần xử lý đều chết đúng chỗ đó. Nếu cả batch dùng chung một transaction và con trỏ chỉ tiến lên khi batch thành công, dòng độc làm batch quay lại mãi mãi: job không tiến thêm được một dòng nào qua đêm này qua đêm khác.
+- **Cách ly (quarantine) và bảng chết (dead-letter)** là đưa dòng hỏng ra một nơi riêng để xử lý tay sau, thay vì để nó chặn đường của toàn bộ dữ liệu lành phía sau.
+
+### Các vấn đề theo mức độ
+
+| Mức | Dòng | Vấn đề | Hậu quả |
+|---|---|---|---|
+| Blocker | ReconciliationController 49–54, application.yml 16 | Endpoint chạy tay không có phân quyền nào, trong khi SecurityConfig đang permitAll cho toàn bộ /internal/** | Bất kỳ ai chạm tới được cổng nội bộ (kể cả một service khác bị chiếm quyền) đều kích hoạt được việc tạo bút toán điều chỉnh sai lệch sổ sách tuỳ ý với tham số ngày tự chọn — đây là quyền tạo tiền trên sổ, không thể để mở |
+| Blocker | ReconciliationJob 13–17, Controller 51 | @SchedulerLock chỉ đặt trên method chạy theo lịch; endpoint gọi thẳng runForDate() nên bỏ qua khoá: chạy tay song song với lượt tự động, hoặc hai người cùng bấm chạy tay, đều không ai chặn ai | Hai lượt chạy cùng một ngày tạo bút toán điều chỉnh trùng cho cùng các ví lệch; số dư bị sửa hai lần cho một sai lệch — sai tiền trực tiếp dù đường tự động đã khóa đúng |
+| Blocker | ReconciliationJob 21–23, BatchService 15, 20–24 | Job chỉ log biến importReady rồi vẫn đối soát khi file đối tác chưa nhập xong (thường tới 1:20), đồng thời đọc số dư và sổ cái bằng các truy vấn riêng rải rác trong lúc dữ liệu vẫn đang được nạp vào | Giao dịch về sau 1:00 bị tính là lệch trước khi kịp vào sổ: hàng loạt bút toán lệch giả mỗi đêm, kế toán phải gỡ tay, và đến khi đối chiếu thật thì không còn phân biệt được lệch nào là thật; sai tiền và mất niềm tin vào toàn bộ báo cáo đối soát |
+| Blocker | ReconciliationJob 13, 40; PR-7419 khung deploy | Không có kiểm tra chạy bù lúc khởi động: cả 3 pod đều không sẵn sàng lúc 1:00 trong khung deploy 0:55–1:10 thì lượt chạy hôm đó mất vĩnh viễn (một pod restart lẻ không đủ làm mất lượt vì các pod còn lại vẫn bắn @Scheduled và tranh khoá) | Ngày hôm đó không có bản ghi DONE cũng không có FAILED, kế toán khoá sổ lúc 8:00 tưởng đã đối soát xong trong khi toàn bộ sai lệch của ngày hôm trước nằm im cho đến kỳ kiểm toán sau — bỏ sót lặng lẽ là lỗi nghiêm trọng nhất của job tài chính |
+| Major | ReconciliationJob 16 | Mỗi lượt chỉ đối soát đúng ngày hôm qua một lần; giao dịch bổ sung của đối tác ngân hàng về lúc 3:00 cho ngày hôm qua không bao giờ được nhìn lại | Sai lệch thật phát sinh từ giao dịch đến muộn tồn tại vô thời hạn, không bút toán nào được tạo, số dư ví và sổ cái lệch nhau sang các ngày sau mà nguyên nhân bị che khuất |
+| Major | BatchService 18–22, Job 27–30 | Một dòng legacy thiếu cột tiền (amount null) ném exception làm rollback transaction của cả batch 5.000 dòng; con trỏ chỉ tiến khi batch thành công | Job kẹt cứng tại đúng batch đó qua mọi đêm chạy lại, toàn bộ phần còn lại của sổ cái không được đối soát, mà lỗi chỉ lặp lại y nguyên mỗi lần chạy tay — một dòng hỏng chặn cả hệ thống |
+| Major | BatchService 24–26 | SUM(amount) trong SQL trả NULL cho ví không có giao dịch nào trong ngày, code truyền thẳng xuống phép compareTo nên ném NullPointerException và rollback cả batch, chứ không tạo được bút toán | Ví không có giao dịch trong ngày làm cả batch rollback vì NullPointerException, các ví lành phía sau cũng không được đối soát trong lượt đó |
+| Minor | Controller 50–52, BatchService 20 | Endpoint nhận ngày tự do không kiểm tra ngày tương lai hay ngày hôm nay còn đang dở, và vòng lặp truy vấn sổ cái riêng cho từng ví trong batch | Chạy tay với ngày hôm nay lúc 9:00 sáng tạo bút toán từ dữ liệu chưa chốt; còn truy vấn theo từng ví (thêm khoảng 5.000 lượt đi về mỗi batch) làm lượt chạy dài ra và khoảng cách thời gian giữa hai nguồn đọc càng giãn, khuếch đại vấn đề ảnh chụp ở trên |
+
+### Bản sửa đề xuất
+
+~~~java
+@Component @RequiredArgsConstructor
+public class ReconciliationJob {
+    private final ReconciliationQueries queries;   // mot cau SQL JOIN duy nhat cho phep doi soat
+    private final AdjustmentRepository adjustments;
+    private final SettlementImportRepository imports;
+    private final ReconciliationRunRepository runs;
+    private final Clock clock;                     // Asia/Ho_Chi_Minh
+
+    @Scheduled(cron = "0 0 2 * * *", zone = "Asia/Ho_Chi_Minh")
+    @SchedulerLock(name = "dailyReconciliation", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
+    public void runDaily() { runLocked(LocalDate.now(clock).minusDays(1)); }
+
+    @PreAuthorize("hasRole('FINANCE_ADMIN')")
+    @SchedulerLock(name = "dailyReconciliation", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
+    public void runManually(LocalDate date) {      // ca duong chay tay deu qua cung mot khoa
+        if (!date.isBefore(LocalDate.now(clock))) throw new IllegalArgumentException("date must be in the past");
+        runLocked(date);
+    }
+    @EventListener(ApplicationReadyEvent.class) @Async("catchUpExecutor")
+    @SchedulerLock(name = "dailyReconciliation", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
+    public void catchUpMissedRuns() {              // pod vua len: chay bu ngay thieu (missed trigger), van qua cung mot khoa
+        LocalDate yesterday = LocalDate.now(clock).minusDays(1);
+        if (!runs.existsDone(yesterday)) runLocked(yesterday);
+    }
+    void runLocked(LocalDate date) {
+        if (!imports.isFinished(date)) {            // cong du lieu: chua ve du thi dung, khong doi soat phan do dang
+            throw new IllegalStateException("settlement import not finished for " + date);
+        }
+        var mismatches = queries.findMismatches(date.minusDays(1), date);  // quet ca ngay truoc do, du lieu muon ve 03:00 cung duoc bat
+        mismatches.forEach(m -> adjustments.upsert(m.toAdjustment()));  // unique(entry_date, wallet_id): khong trung, nhung cap nhat so tien khi du lieu muon lam doi lech
+        runs.save(ReconciliationRun.done(date, mismatches));
+    }
+}
+~~~
+
+- **Đưa endpoint vào sau phân quyền và cùng một khoá**: chạy tay chỉ dành cho vai trò FINANCE_ADMIN bằng @PreAuthorize, bỏ permitAll khỏi /internal/** (chỉ mở đúng các endpoint quản trị cần thiết với kiểm tra riêng), và đặt @SchedulerLock trực tiếp trên method chạy tay để mọi đường vào đều qua một khoá duy nhất. Validate ngày phải ở quá khứ so với Clock nghiệp vụ; ngày hôm nay chưa chốt và ngày tương lai bị từ chối ngay từ biên API.
+- **Cổng dữ liệu ở đầu lượt chạy**: nếu job nhập file đối tác chưa kết thúc cho ngày đối soát (trạng thái trong settlement_imports), lượt chạy dừng lại với lỗi rõ ràng để hệ thống cảnh báo và chạy lại sau, thay vì đối soát trên dữ liệu dở dang. Lịch đối soát phải đặt sau khi job nhập file đối tác thường kết thúc (~01:20), ví dụ 02:00 và vẫn trước hạn khoá sổ 08:00; đặt cổng mà vẫn bắn lúc 01:00 thì cổng sẽ chặn mọi lượt chạy bình thường mà không có cơ chế thử lại. Đây là ranh giới trách nhiệm giữa hai job: job đối soát chỉ được đọc một thế giới dữ liệu đã đóng băng.
+- **Một câu SQL cho một ảnh chụp nhất quán**: thay chuỗi truy vấn riêng lẻ (đọc số dư rồi vòng lặp đọc sổ cái từng ví) bằng một câu JOIN duy nhất tính tổng sổ cái theo ví và so với số dư trong cùng câu lệnh; PostgreSQL đảm bảo toàn bộ câu lệnh đọc trên một snapshot, nên hai phía phép đối soát không thể khác thời điểm. Câu lệnh này cũng xoá luôn lỗi N+1 trong vòng lặp và xử lý ví không có giao dịch bằng COALESCE(SUM(amount), 0) ngay trong SQL.
+- **Chạy bù lúc khởi động**: nghe ApplicationReadyEvent, kiểm tra ngày hôm qua đã có bản ghi DONE hay chưa; chưa có thì chạy bù ngay dưới cùng @SchedulerLock (nếu không, cả 3 pod cùng khởi động sẽ cùng chạy bù một ngày và tạo trùng). Việc restart đúng giờ bắn vì vậy chỉ làm chậm đối soát thêm vài phút chứ không làm mất cả một ngày, và bản ghi run trở thành bằng chứng kiểm toán cho mọi ngày.
+- **Quét lại cửa sổ giao dịch đến muộn**: mỗi lượt chạy đối soát cả ngày hôm qua lẫn ngày trước đó, và việc tạo bút toán dùng insert-or-update (upsert) với unique(entry_date, wallet_id) ở tầng cơ sở dữ liệu; giao dịch về lúc 3:00 được phát hiện ở lượt hôm sau, không tạo bút toán trùng cho cùng một ngày-ví mà còn cập nhật số tiền điều chỉnh nếu dữ liệu đến muộn làm thay đổi độ lệch.
+- **Cách ly dòng độc thay vì rollback cả batch**: dòng legacy thiếu cột tiền được ghi vào bảng quarantine kèm lý do và con trỏ vẫn tiến lên, để phần dữ liệu lành phía sau được đối soát trong đêm đó; đội dữ liệu xử lý các dòng cách ly vào ca sau thay vì toàn hệ thống kẹt cứng. Thêm cảnh báo khi số dòng cách ly vượt ngưỡng và khi số bút toán lệch của một lượt vượt ngưỡng bất thường, để kế toán không phải tự phát hiện sự cố từ báo cáo cuối tháng.
+
+### Test cần thêm trước khi approve
+
+- **Test chạy bù khi khởi động**: giả lập pod tắt đúng giờ bắn rồi bật lại lúc 1:30 (sau khi import đối tác kết thúc ~1:20) với ngày hôm qua chưa có bản ghi DONE; assert lượt chạy bù được kích hoạt khi khởi động và chỉ chạy một lần cho ngày đó.
+- **Test cổng dữ liệu chưa sẵn sàng**: đặt trạng thái nhập file đối tác là chưa xong và kích hoạt job; assert không bút toán điều chỉnh nào được tạo và bản ghi run ở trạng thái FAILED kèm lý do, thay vì DONE trên dữ liệu dở.
+- **Test giao dịch đến muộn**: chạy job ở lượt bắn đầu tiên cho ngày hôm qua, sau đó chèn giao dịch thuộc hôm qua (mô phỏng đối tác gửi 3:00), chạy lượt hôm sau; assert sai lệch mới được phát hiện và tạo đúng một bút toán, còn các ví đã khớp từ trước không bị tạo trùng.
+- **Test endpoint chạy tay**: gọi endpoint khi chưa đăng nhập (401), với tài khoản không có vai trò tài chính (403), và chạy tay song song với lượt tự động dùng chung PostgreSQL; assert chỉ một lượt thực sự chạy và số bút toán được tạo đúng một lần cho mỗi ví lệch.
+- **Test ngày không hợp lệ**: chạy tay với ngày hôm nay và ngày tương lai; assert bị từ chối 400 trước khi chạm vào dữ liệu.
+- **Test dòng độc**: chèn một dòng sổ cái amount null ở giữa batch 5.000 dòng; assert dòng đó vào bảng cách ly, 4.999 dòng còn lại vẫn được đối soát và con trỏ tiến qua batch trong cùng lượt chạy.
+- **Test ví không có giao dịch**: một ví mở mới với số dư đầu kỳ và không phát sinh trong ngày; assert được tính là khớp (SUM được coi là 0) chứ không tạo bút toán giả.
+
+### Cách viết comment review
+
+- Blocker: "Endpoint /internal/reconciliation/run không có phân quyền trong khi SecurityConfig permitAll cho /internal/**: ai chạm tới được cổng này cũng tạo được bút toán điều chỉnh. Đề xuất @PreAuthorize FINANCE_ADMIN và thu hẹp permitAll như bản sửa."
+- Blocker: "@SchedulerLock chỉ ôm method chạy theo lịch, còn endpoint gọi thẳng runForDate() nên hai đường chạy song song tạo bút toán trùng. Đặt khoá trực tiếp trên method chạy tay như bản sửa để mọi đường vào qua cùng một khoá."
+- Blocker: "importReady chỉ được log rồi vẫn đối soát, trong khi file đối tác thường tới 1:20 mới xong và hai nguồn được đọc bằng truy vấn riêng rải rác: đây là công thức của bút toán lệch giả hàng loạt. Thêm cổng dữ liệu ở đầu lượt và đối soát bằng một câu JOIN duy nhất trên một snapshot."
+- Blocker: "Cả 3 pod đều không chạy đúng 1:00 trong khung deploy tối nay thì lượt bắn mất vĩnh viễn, không có bản ghi nào cho biết ngày đó bị bỏ sót. Thêm kiểm tra chạy bù lúc khởi động (ApplicationReadyEvent) như bản sửa."
+- Major: "Một dòng legacy amount null làm rollback cả batch và con trỏ không tiến nên job kẹt cứng qua các đêm. Cách ly dòng hỏng vào bảng quarantine và cho con trỏ đi tiếp."
+- Khen phần làm tốt (đã có ShedLock cho đường tự động, chia batch theo con trỏ id, compareTo và Clock đúng chuẩn) và đề nghị pair về ranh giới giữa đường tự động và đường chạy tay trước khi sửa tiếp.
+
+> Senior tip: Khi review job tài chính, mình kiểm tra bốn câu hỏi: dữ liệu nguồn đã đóng băng chưa (cổng dữ liệu), hai phía của phép đối soát có cùng một thời điểm không (một câu SQL, một snapshot), lượt chạy bị mất có được chạy bù và để lại bằng chứng không, và mọi đường vào — kể cả nút chạy tay của vận hành — có qua cùng một khoá và cùng một cánh cửa phân quyền không. Một dấu hiệu kinh điển của job sắp sự cố: chạy tay lúc 10:00 sáng với dữ liệu đã về đủ thì đúng rực rỡ, còn chạy thật lúc 1:00 đêm với file đối tác chưa về, pod vừa restart và một dòng legacy hỏng thì lệch giả, sót ngày và kẹt batch cùng lúc.`,
+  rubric: [
+    'Chỉ ra endpoint chạy tay không có phân quyền trong khi /internal/** đang permitAll nên bất kỳ ai chạm tới được cũng kích hoạt tạo bút toán điều chỉnh, đề xuất @PreAuthorize vai trò tài chính và thu hẹp permitAll',
+    'Chỉ ra @SchedulerLock chỉ ôm đường chạy theo lịch còn endpoint gọi thẳng hàm lõi nên bỏ qua khoá và tạo bút toán trùng khi hai đường chạy song song, đề xuất đặt khoá trên method chạy tay',
+    'Chỉ ra job bỏ qua trạng thái nhập file đối tác chưa xong và đọc hai nguồn bằng truy vấn riêng rải rác nên tạo bút toán lệch giả, đề xuất cổng dữ liệu ở đầu lượt và một câu SQL JOIN trên một snapshot nhất quán',
+    'Chỉ ra không có chạy bù khi khởi động nên cả cụm không có pod nào chạy đúng giờ bắn làm mất lượt chạy cả ngày mà không để lại dấu vết, đề xuất kiểm tra ngày thiếu lúc ApplicationReadyEvent dưới cùng khoá phân tán',
+    'Chỉ ra giao dịch đối tác đến muộn lúc 3:00 cho ngày hôm qua không bao giờ được quét lại, đề xuất quét cửa sổ hai ngày kèm khoá duy nhất chống trùng bút toán',
+    'Chỉ ra dòng legacy amount null làm rollback cả batch và kẹt con trỏ qua nhiều đêm, cùng SUM null cho ví không có giao dịch làm compareTo ném NullPointerException rollback cả batch, đề xuất cách ly dòng hỏng vào quarantine và COALESCE trong SQL',
+    'Đề xuất test: restart đúng giờ bắn được chạy bù một lần, import chưa xong thì không tạo bút toán, giao dịch đến muộn được phát hiện ở lượt sau không trùng, endpoint bị chặn khi thiếu quyền và bị chặn khi chạy song song, dòng độc bị cách ly mà batch vẫn tiến',
+  ],
+  tags: ['code-review', 'scheduled', 'shedlock', 'lock-scope', 'manual-trigger', 'authorization', 'data-readiness', 'snapshot', 'missed-trigger', 'catch-up', 'late-arriving-data', 'poison-row', 'quarantine', 'pull-request'],
+},
 );
 
 
