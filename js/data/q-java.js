@@ -19043,4 +19043,211 @@ API báo cáo trả {{Map<String, OrderDto>}} mã đơn → đơn hàng, 1.000 r
     { type: 'doc', title: 'Map — Java SE 21 API', url: 'https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Map.html' }
   ]
 },
+{
+  id: 'modern-098',
+  topic: 'modern',
+  level: 'senior',
+  q: 'Record làm response DTO cho REST API: component List có thể bị sao chép hay tham chiếu, Jackson serialize record ra JSON thế nào, và khi nào chọn record thay vì class có setter?',
+  a: `**Tóm tắt:** Record rất hợp làm response DTO (GET) vì immutable, equals/hashCode/toString tự sinh, tên component thành khóa JSON qua phương thức truy cập. Nhưng component mutable (List, Map) chỉ bảo vệ tham chiếu, không bảo vệ nội dung: phải defensive copy bằng {{List.copyOf()}} trong compact constructor. Jackson (Spring Boot 3.x) serialize record qua accessor methods; tên component mặc định làm khóa JSON, dùng {{@JsonProperty}} để đổi tên. Record chọn cho response chỉ đọc, class có setter/builder chọn cho request tạo-sửa.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Response DTO:** đối tượng nhẹ chứa dữ liệu trả về client qua API, không ánh xạ trực tiếp bảng dữ liệu.
+- **Compact constructor:** constructor của record không liệt kê tham số; các tham số ẩn trùng tên component, gán lại giá trị cho tham số đó (không gán {{this.<component>}}, sẽ lỗi biên dịch vì field là final) thì giá trị tự được gán vào field khi constructor kết thúc, dùng để validate hoặc copy dữ liệu.
+- **Defensive copy:** tạo bản sao của đối tượng mutable nhận vào, để caller giữ reference cũ không thể sửa dữ liệu bên trong object mới.
+- **Accessor method:** phương thức truy cập tự sinh của record, tên giống component (ví dụ {{order.customer()}}).
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Record làm response DTO:** Java sinh constructor, getter (accessor), equals, hashCode, toString từ các component. Các field không gán lại được sau khi tạo (riêng component dạng {{List}}/{{Map}} vẫn cần defensive copy ở mục 2) → an toàn hơn khi chia sẻ giữa các tầng và gửi cho client, không lo field bị đổi sau khi validate.
+2. **Component mutable là điểm yếu:** record component là {{final}}, nhưng nếu component là {{List<String>}} thì reference không đổi, còn nội dung list có thể thêm/xoá. Nếu service gán thẳng list từ entity vào record, caller giữ list gốc có thể sửa → dữ liệu response bị hỏng nhầm. Sửa: trong compact constructor gọi {{List.copyOf(tags)}} tạo bản sao bất biến, accessor trả về list đã copy.
+3. **JSON serialization record:** Jackson truy cập record thông qua accessor methods (không cần annotation trên field), tên component làm khóa JSON. Ví dụ component {{totalAmount}} → khóa {{"totalAmount"}}; dùng {{@JsonProperty("total_amount")}} nếu muốn tên snake_case.
+4. **Record vs class có setter:** record không có setter → phù hợp response (chỉ đọc) và request đủ tất cả field; class có setter/builder phù hợp request tạo-sửa có field tùy chọn (ví dụ PATCH chỉ gửi một vài field).
+
+~~~java
+public record OrderResponse(
+    Long id,
+    String customer,
+    @JsonProperty("total_amount") BigDecimal totalAmount,
+    List<String> tags
+) {
+    public OrderResponse {
+        tags = tags == null ? List.of() : List.copyOf(tags); // defensive copy: bản sao bất biến (gán tham số, không gán this.tags)
+    }
+}
+// Controller
+@GetMapping("/orders/{id}")
+public OrderResponse get(@PathVariable Long id) {
+    Order order = orderRepo.findById(id).orElseThrow();
+    return new OrderResponse(order.getId(), order.getCustomer(), order.getTotalAmount(),
+        order.getTags().stream().map(Tag::getName).toList());
+}
+~~~
+
+### Bảng so sánh
+| Tiêu chí | Record DTO (response) | Class có setter (request) |
+|---|---|---|
+| Bất biến | Có (component final) | Không |
+| Setter | Không có | Có, dễ thay đổi từng field |
+| JSON | Tên component qua accessor | Trường qua field/getter |
+| Component List | Phải {{List.copyOf()}} trong constructor | Gán thẳng hoặc copy tuỳ chọn |
+| Dùng khi | GET response, chỉ đọc | POST/PUT/PATCH request có field tùy chọn |
+
+### Pitfall production
+- **Thiếu defensive copy:** record chứa List gán thẳng → caller sửa list gốc cũng sửa dữ liệu record, bug dữ liệu response lạ rất khó truy.
+- **{{List.copyOf()}} ném {{NullPointerException}}** nếu collection là null hoặc chứa phần tử null ({{List.of()}} cũng từ chối phần tử null); nếu cần giữ phần tử null thì lọc null trước hoặc copy bằng {{ArrayList}} rồi bọc {{Collections.unmodifiableList()}}.
+- **Tên JSON sai:** component không có {{@JsonProperty}} và tên component khác tên field API muốn → client nhận trường tên Java, có thể phá hợp đồng API trước đó.
+- **Record không có setter** vẫn deserialize được request (Jackson dùng canonical constructor, field tham chiếu thiếu trong JSON thành null) nhưng khó phân biệt field vắng mặt với null khi PATCH → với request tạo-sửa có nhiều trường tùy chọn nên dùng class hoặc builder, đừng ép record vào mọi chỗ.
+
+### Ví dụ đời thực (production)
+API GET /orders/{id} phục vụ khoảng 2.000 request/giây, mỗi đơn có danh sách thẻ tags trung bình 50 phần tử. Ban đầu service truyền thẳng list tags của entity (cùng một list object) vào record DTO mà không copy. Một đoạn code nội bộ khác trong cùng JVM vẫn giữ tham chiếu tới list gốc đó và gọi {{.add("xem lại")}} trên list để đánh dấu đơn cần xem lại → vì record chỉ giữ cùng tham chiếu, nội dung tags của DTO cũng bị thêm thẻ, triệu chứng: đơn hàng cũ đột nhiên có thẻ mới, báo cáo doanh thu sai khoảng 0,3% đơn trong một tuần. (Frontend không thể gây lỗi này: client chỉ nhận JSON qua HTTP chứ không chia sẻ object trong JVM với server.) Sửa: record compact constructor gọi {{List.copyOf(tags)}}, đoạn code nội bộ sửa list gốc không còn ảnh hưởng tới DTO đã tạo. Lỗi biến mất, p99 phản hồi vẫn dưới 5ms, heap không tăng bất thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng record làm response DTO cho API GET vì object immutable, equals/hashCode/toString tự sinh, chia sẻ giữa các tầng an toàn không lo dữ liệu bị đổi. Jackson serialize record thông qua accessor methods, tên component làm khóa JSON, có thể đổi tên bằng @JsonProperty. Lưu ý quan trọng: record component final chỉ bảo vệ tham chiếu, nếu component là List thì nội dung list vẫn có thể bị sửa, nên em defensive copy bằng List.copyOf trong compact constructor, và List.copyOf ném NPE nếu có phần tử null. Em chọn record cho response chỉ đọc, còn request tạo-sửa có nhiều trường tùy chọn (như PATCH) thì dùng class có setter hoặc builder. Ví dụ API GET đơn hàng trả OrderResponse: trước đây code nội bộ giữ cùng tham chiếu list tags với DTO nên sửa list gốc làm DTO bị thêm thẻ nhầm; sau khi thêm List.copyOf trong compact constructor, DTO là snapshot không bị ảnh hưởng, phản hồi p99 vẫn dưới 5ms."
+
+> Senior tip: Chọn record cho response DTO (chỉ đọc, an toàn chia sẻ), component mutable phải List.copyOf trong compact constructor; class có setter/builder cho request tạo-sửa; @JsonProperty đặt tên khóa JSON theo hợp đồng API; code review tìm record chứa List/Map chưa copy.
+
+`,
+  follow: [
+    'Vì sao record component final nhưng List bên trong vẫn có thể bị sửa?',
+    'Jackson serialize record dùng accessor method hay field, và đổi tên JSON field thế nào?',
+    'Khi nào chọn class có setter thay vì record cho DTO?'
+  ],
+  tags: ['record', 'DTO', 'Jackson', 'Spring Boot 3', 'List.copyOf', 'defensive copy', 'senior']
+},
+{
+  id: 'modern-099',
+  topic: 'modern',
+  level: 'lead',
+  q: 'Sealed interface cho kết quả xử lý message (xử lý thành công, thử lại, đưa vào dead-letter): switch pattern quyết định commit offset hay gửi dead-letter, guard when thêm điều kiện, và exhaustiveness khi hệ thống thêm trạng thái mới.',
+  a: `**Tóm tắt:** Sealed interface niêm phong tập kết quả xử lý message (Processed, Retry, DeadLetter), mỗi trạng thái là record mang dữ liệu riêng. Switch pattern matching (Java 21) nhận diện từng trạng thái (rồi đọc dữ liệu qua accessor của record) và quyết định hành động (commit offset, schedule retry, gửi dead-letter + cảnh báo); guard {{when}} thêm điều kiện (số lần thử quá giới hạn chuyển sang dead-letter). Compiler kiểm tra exhaustiveness: thêm trạng thái mới khiến mọi switch thiếu nhánh báo lỗi compile, bắt buộc xử lý trước khi deploy — hạn chế message độc hại (poison pill) treo consumer group.
+
+### Thuật ngữ (giải thích lần đầu)
+- **Sealed interface:** interface niêm phong, chỉ các lớp/record trong danh sách {{permits}} được implements; compiler biết toàn bộ loại khả thi tại compile-time.
+- **Message consumer:** thành phần đọc message từ hàng đợi (ví dụ Kafka topic), xử lý rồi xác nhận (commit offset) để không xử lý lại message cũ.
+- **Poison pill:** message lỗi dữ liệu (sai JSON, trường bắt buộc thiếu) khiến consumer lỗi mỗi lần đọc, nếu xử lý sai consumer sẽ lặp lại message đó vô tận và treo partition.
+- **Dead-letter queue (DLQ):** topic/lưu chỗ chứa message xử lý không thành công sau nhiều lần thử, để đội vận hành kiểm tra lại mà không mất dữ liệu.
+- **Exhaustiveness:** switch phải xử lý mọi subtype của sealed interface; thiếu nhánh thì code không biên dịch.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Mô hình kết quả consume:** mỗi message consumer trả về sealed interface {{ConsumeResult}}: {{Processed(offset)}} xử lý xong, {{Retry(offset, delayMs, attempt, reason)}} cần xử lý lại sau khoảng thời gian, {{DeadLetter(offset, reason, cause)}} bỏ qua message này và gửi vào dead-letter topic.
+2. **Switch pattern quyết định hành động:** {{case Processed p ->}} commit offset; {{case Retry r when r.attempt() >= 5 ->}} gửi dead-letter (quá số lần thử); {{case Retry r ->}} schedule lại sau {{delayMs}} với exponential backoff + jitter; {{case DeadLetter d ->}} ghi dead-letter topic, commit offset để bỏ qua message độc hại, gửi cảnh báo ops.
+3. **Guard when:** phân loại Retry theo số lần thử mà không cần if-else lồng.
+4. **Exhaustiveness:** thêm trạng thái mới (ví dụ {{Quarantine}}) → compiler báo lỗi mọi switch chưa xử lý, đội xử lý kịp trước khi deploy.
+
+~~~java
+public sealed interface ConsumeResult permits Processed, Retry, DeadLetter {}
+
+public record Processed(long offset) implements ConsumeResult {}
+public record Retry(long offset, long delayMs, int attempt, String reason) implements ConsumeResult {}
+public record DeadLetter(long offset, String reason, Throwable cause) implements ConsumeResult {}
+
+public void handle(ConsumeResult r) {
+    switch (r) {
+        case Processed p -> commitOffset(p.offset());
+        case Retry r when r.attempt() >= 5 -> {
+            sendToDeadLetter(r.offset(), "max retries exceeded", null);
+            commitOffset(r.offset()); // bỏ qua message độc hại, không lặp lại vô tận
+        }
+        case Retry r -> scheduleRetry(r.offset(), r.delayMs());
+        case DeadLetter d -> {
+            sendToDeadLetter(d.offset(), d.reason(), d.cause());
+            commitOffset(d.offset()); // gửi DLQ xong mới commit để bỏ qua message này
+        }
+    }
+}
+~~~
+
+### Bảng so sánh
+| Tiêu chí | Ném exception / try-catch | Sealed Result + switch |
+|---|---|---|
+| Rủi ro không rõ | Client không biết method ném lỗi gì | Kiểu trả về trực quan, tự tài liệu |
+| Thêm trạng thái mới | Phải nhớ cập nhật mọi catch/advice | Compiler báo lỗi mọi switch chưa xử lý |
+| Truyền dữ liệu kèm | Lỗi có message riêng rải rác | Record mang đầy đủ dữ liệu trong các component |
+| Dùng khi | Lỗi thật sự ngoại lệ | Kết quả dự kiến có nhiều trạng thái (message processing, checkout, validation) |
+
+### Pitfall production
+- **Dùng nhánh default trong switch sealed:** mất exhaustiveness, thêm trạng thái mới không bị compiler cảnh báo.
+- **Guard when không null-safe:** nếu guard truy cập component nullable (ví dụ reason/cause có thể null) → NullPointerException; trong ví dụ trên guard chỉ dùng attempt (int nguyên thủy) nên an toàn, các truy cập còn lại vẫn nên kiểm tra null trước.
+- **Retry storm:** retry exponential cần cap số lần (ví dụ 5), delay tối đa và jitter để không tự làm quá tải chính hệ thống (retry storm là tự gây tải, không phải DDoS từ bên ngoài).
+- **Dead-letter không xử lý:** message vào DLQ thì phải có người hoặc hệ thống kiểm tra, nếu không dữ liệu bị mất im lặng.
+
+### Ví dụ đời thực (production)
+Hệ thống xử lý khoảng 50.000 sự kiện Kafka/phút (xác nhận đơn, gửi email). Ban đầu consumer dùng try-catch: message bị hỏng JSON (poison pill) làm consumer lỗi mỗi lần đọc, lặp lại vô tận, treo whole partition khoảng 15 phút trước khi team reset offset thủ công. Refactor sang ConsumeResult sealed + switch: poison pill → DeadLetter, ghi vào dead-letter topic và commit offset để bỏ qua; sự cố tương tự sau đó xử lý trong 30 giây, dead-letter topic có cảnh báo ops. Thêm trạng thái Quarantine sau đó, compiler báo lỗi 3 switch chưa xử lý, đội bổ sung trong một PR.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng sealed interface niêm phong tập kết quả xử lý message: Processed (xử lý xong), Retry (thử lại sau khoảng thời gian), DeadLetter (bỏ qua và gửi dead-letter). Switch pattern với guard when phân loại Retry theo số lần thử: quá 5 lần thì gửi dead-letter, dưới 5 lần schedule lại với exponential backoff và jitter; Processed commit offset; DeadLetter ghi dead-letter topic, commit offset để bỏ qua message độc hại, đồng thời cảnh báo ops. Exhaustiveness đảm bảo khi hệ thống thêm trạng thái mới, mọi switch thiếu nhánh báo lỗi compile, bắt buộc xử lý trước deploy. Từ khi refactor, incident do poison pill treo partition giảm từ 15 phút xuống 30 giây."
+
+> Senior tip: Sealed + record + pattern matching là algebraic data type của Java (record = product type, sealed = sum type); khi domain thêm trạng thái, compiler là reviewer; dùng cho kết quả xử lý message, checkout, hoặc validation multi-trạng thái.
+
+`,
+  follow: [
+    'Vì sao không dùng nhánh default trong switch sealed?',
+    'Guard when-null-safe nên viết ra sao?',
+    'Exponential backoff nên cap số lần, delay tối đa và thêm jitter thế nào?'
+  ],
+  tags: ['sealed', 'pattern-matching', 'switch', 'java21', 'kafka', 'consumer', 'dead-letter', 'lead']
+},
+{
+  id: 'modern-100',
+  topic: 'modern',
+  level: 'senior',
+  q: 'SequencedCollection (Java 21) trong hàng đợi công việc nền: lấy công việc cũ nhất/mới nhất, chèn ưu tiên cao đầu hàng, duyệt lịch sử gần nhất, và các API collection mới hữu ích khác.',
+  a: `**Tóm tắt:** SequencedCollection (Java 21) chuẩn hoá thao tác đầu/cuối cho collection có thứ tự: getFirst/getLast lấy phần tử mà không xoá, addFirst/addLast chèn, removeFirst/removeLast lấy và xoá (đây mới là API chuẩn của SequencedCollection; riêng Deque có thêm pollFirst/pollLast lấy và xoá nhưng trả null khi rỗng), reversed() là view đảo ngược không copia. Dùng cho hàng đợi công việc nền (email, báo cáo): lấy công việc cũ nhất xử lý, chèn công việc ưu tiên cao đầu hàng, duyệt lịch sử gần nhất mà không copia. Các API liên quan: List.of/Set.of/Map.of tạo collection bất biến (Java 9+), Stream.toList() trả danh sách chỉ đọc (Java 16+), List.copyOf tạo bản sao an toàn.
+
+### Thuật ngữ (giải thích lần đầu)
+- **SequencedCollection:** collection có thứ tự phần tử và có thao tác đầu/cuối chuẩn hoá (List, Deque, Set có thứ tự như LinkedHashSet).
+- **Hàng đợi (queue):** cấu trúc xử lý công việc theo thứ tự đến (FIFO), lấy công việc cũ nhất trước.
+- **View:** reversed() không tạo bản sao mới, chỉ nhìn ngược lại collection gốc; sửa collection gốc trong lúc duyệt view có thể gây kết quả không ổn định.
+- **Collection bất biến:** List.of/Set.of/Stream.toList() tạo danh sách không thể add/sort, an toàn chia sẻ, ném UnsupportedOperationException nếu sửa.
+
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Lấy phần tử đầu/cuối không xoá:** {{getFirst()}}, {{getLast()}} trên SequencedCollection, ném {{NoSuchElementException}} nếu collection rỗng → kiểm tra {{isEmpty()}} trước.
+2. **Chèn ưu tiên cao:** {{addFirst()}} chèn công việc khẩn cấp vào đầu hàng, {{addLast()}} chèn cuối.
+3. **Lấy và xử lý:** {{removeFirst()}} lấy công việc cũ nhất và xoá khỏi hàng (ném {{NoSuchElementException}} nếu rỗng), thích hợp worker xử lý theo FIFO; trên {{Deque}} còn có {{pollFirst()}} tương đương nhưng trả null khi rỗng.
+4. **Xem lịch sử gần nhất:** {{reversed().stream().limit(N)}} duyệt từ mới về cũ, view không copia → giảm GC; nếu truyền cho caller hoặc lưu lâu, bọc {{List.copyOf()}} tạo bản sao.
+5. **API Java 21/16/9 hữu ích:** {{List.of()}}/{{Set.of()}}/{{Map.of()}} tạo collection bất biến nhanh; {{Stream.toList()}} (Java 16+) trả danh sách chỉ đọc; {{List.copyOf()}} tạo bản sao bất biến của bất kỳ collection nào.
+
+~~~java
+Deque<String> queue = new LinkedList<>();
+queue.addLast("job-email-1");          // thêm cuối hàng
+queue.addLast("job-report-2");
+queue.addFirst("job-urgent-3");        // chèn ưu tiên cao vào đầu
+
+String next = queue.peekFirst();       // job-urgent-3, chưa xoá
+String done = queue.pollFirst();       // lấy và xoá: job-urgent-3
+
+// Lịch sử 5 công việc gần nhất (view, không copia)
+List<String> recent = queue.reversed().stream().limit(5).toList();
+~~~
+
+### Bảng so sánh
+| API | Ý nghĩa | Lưu ý |
+|---|---|---|
+| getFirst/getLast | lấy phần tử đầu/cuối, không xoá | ném NoSuchElementException nếu rỗng |
+| peekFirst/pollFirst (Deque) | lấy đầu, (không xoá / lấy và xoá) | trả null nếu rỗng, an toàn hơn |
+| addFirst/addLast | chèn vào đầu/cuối | có trên LinkedList, ArrayDeque |
+| reversed() | view đảo ngược | không copia, sửa gốc ảnh hưởng stream |
+| Stream.toList() | danh sách chỉ đọc (Java 16+) | không add/sort sau này |
+
+### Pitfall production
+- **HashSet/HashMap không có thứ tự:** không phải SequencedCollection/SequencedMap; dùng LinkedList, ArrayDeque, LinkedHashSet, LinkedHashMap.
+- **reversed() là view:** collection gốc bị sửa trong lúc stream có kết quả không ổn định; cần snapshot List.copyOf nếu truyền cho caller.
+- **getFirst/getLast trên rỗng:** ném NoSuchElementException; kiểm tra isEmpty hoặc dùng peekFirst trả null.
+- **Stream.toList() bất biến:** không add/sort sau khi tạo; cần sửa dùng collect(Collectors.toCollection(ArrayList::new)).
+
+### Ví dụ đời thực (production)
+Hệ thống gửi email nền khoảng 20.000 email/giờ qua hàng đợi. Ban đầu dùng ArrayList và remove(0) để lấy công việc cũ nhất: mỗi remove O(n) vì dịch toàn bộ phần tử còn lại, p99 khoảng 140ms, CPU hàm xử lý queue cao. Chuyển sang LinkedList (SequencedCollection): pollFirst O(1), p99 giảm xuống 8ms, CPU giảm khoảng 40%. Dùng reversed().stream().limit(10) xem 10 công việc gần nhất mà không copia, GC ổn định. Thêm công việc khẩn cấp qua addFirst được xử lý trước các email thông thường.
+
+### Trả lời mẫu khi phỏng vấn
+"Em dùng SequencedCollection (LinkedList/ArrayDeque) cho hàng đợi công việc nền: getFirst/getLast xem công việc cũ nhất/mới nhất mà không xoá, addFirst chèn email khẩn cấp vào đầu hàng, removeFirst (hoặc pollFirst trên Deque) lấy và xoá công việc cũ nhất để worker xử lý FIFO. reversed().stream().limit(N) xem lịch sử gần nhất, view không copia nên giảm áp lực GC. Các API Java mới hữu ích khác: List.of/Set.of tạo collection bất biến nhanh, Stream.toList() (Java 16+) trả danh sách chỉ đọc, List.copyOf tạo bản sao an toàn. Lưu ý HashSet/HashMap không có thứ tự nên không áp dụng; getFirst trên collection rỗng ném ngoại lệ, nên kiểm tra isEmpty trước."
+
+> Senior tip: reversed() là view tận dụng trong stream pipeline lớn; nếu lưu lâu hoặc truyền cho caller, bọc List.copyOf(); ưu tiên peekFirst/pollFirst trả null khi hàng có thể rỗng, tránh try-catch NoSuchElementException.
+
+`,
+  follow: [
+    'HashSet có phải SequencedCollection không, chọn collection nào để có getFirst/pollFirst?',
+    'reversed() là view hay bản sao, hệ quả khi collection gốc thay đổi?',
+    'Stream.toList() trả danh sách sửa được không, khi nào cần ArrayList?'
+  ],
+  tags: ['SequencedCollection', 'Deque', 'Java 21', 'queue', 'LinkedList', 'Stream.toList', 'senior']
+},
 );
