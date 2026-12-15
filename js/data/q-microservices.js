@@ -5506,10 +5506,9 @@ Trang chi tiết sản phẩm có p99 450 ms, recommendation p99 tăng lên 1,8 
   a: `**Tóm tắt:** Cascading failure là quá tải ở một thành phần lan sang thành phần khác qua queue, thread và retry, khiến năng lực toàn chuỗi sụp dù ban đầu chỉ có một bottleneck. Load shedding chủ động từ chối công việc không thể xử lý kịp, giới hạn queue/concurrency và giữ năng lực cho request quan trọng thay vì nhận mọi request rồi để chúng timeout muộn.
 
 ### Vì sao queue dài nguy hiểm?
-Queue là hàng đợi công việc đang chờ worker. Khi tốc độ đến lớn hơn tốc độ xử lý, queue tăng mãi; request chiếm bộ nhớ và thường giữ thêm thread hoặc connection. Ví dụ service xử lý 800 request/giây nhưng nhận 1.200 request/giây: mỗi giây backlog tăng 400. Sau 30 giây có 12.000 request chờ, phần lớn đã quá deadline. Worker xử lý chúng vẫn gọi DB/downstream, nên tải vô ích lan tiếp.
+Queue là hàng đợi công việc đang chờ worker. Khi tốc độ đến lớn hơn tốc độ xử lý, queue tăng mãi; request chiếm bộ nhớ và thường giữ thêm thread hoặc connection. Ví dụ service xử lý 800 request/giây nhưng nhận 1.200 request/giây: mỗi giây backlog (số việc tồn đọng chưa xử lý) tăng 400. Sau 30 giây có 12.000 request chờ, phần lớn đã quá deadline (thời hạn xử lý tối đa của request). Worker xử lý chúng vẫn gọi DB/downstream, nên tải vô ích lan tiếp.
 
-Chuỗi thường diễn ra như sau:
-Chuỗi thường là DB chậm, pool connection cạn, request chờ, thread web bị giữ, latency tăng, client retry, request tăng thêm rồi nhiều service cùng cạn tài nguyên.
+Chuỗi thường diễn ra như sau: DB chậm làm pool connection cạn, request phải chờ, thread web bị giữ lâu, latency tăng và client retry, khiến request tăng thêm rồi nhiều service cùng cạn tài nguyên.
 Tăng thread hoặc queue vô hạn có thể dời điểm sập và làm recovery khó hơn. Trước khi chọn biện pháp, xác định bottleneck bằng queue depth/age, active thread, connection pool, CPU, latency và tỷ lệ lỗi; nhìn theo trace để biết hop nào chậm đầu tiên.
 
 ### Load shedding từng bước
@@ -5536,7 +5535,7 @@ return boundedExecutor.submit(() -> process(request));
 |---|---|---|
 | Queue lớn | Hấp thụ burst ngắn | Latency cao, memory lớn, xử lý request hết hạn |
 | Queue nhỏ + reject sớm | Giữ latency và bảo vệ dependency | Client thấy lỗi sớm, cần retry policy có kiểm soát |
-| Ưu tiên nghiệp vụ | Bảo vệ giao dịch quan trọng | Starvation nếu không có quota công bằng |
+| Ưu tiên nghiệp vụ | Bảo vệ giao dịch quan trọng | Starvation (luồng ít quan trọng bị bỏ đói) nếu không có quota công bằng |
 | Autoscaling | Bổ sung năng lực khi tải kéo dài | Không giúp nếu bottleneck là DB hoặc thời gian khởi động dài |
 
 Load shedding phù hợp hệ thống có tải lớn hơn công suất trong một khoảng thời gian. Nếu mọi request bắt buộc xử lý cuối cùng, ghi nhận vào durable queue phù hợp; không tùy tiện bỏ job đã được chấp nhận.
@@ -5549,10 +5548,10 @@ Load shedding phù hợp hệ thống có tải lớn hơn công suất trong m�
 - Autoscale cùng lúc nhiều pod, gây connection storm vào database.
 
 ### Ví dụ đời thực
-Chiến dịch tăng traffic từ 2.000 lên 8.000 request/giây; inventory DB chỉ xử lý ổn định 3.000. Queue HTTP tăng lên 24.000, p99 từ 300 ms lên 8 giây, rồi order và catalog cùng timeout. Nhóm đặt admission tối đa theo năng lực đo được, queue ngắn tối đa 200 ms, giảm ưu tiên báo cáo và recommendation, giới hạn concurrency inventory, trả 503 có Retry-After cho phần vượt ngưỡng. Luồng checkout giữ p99 dưới 900 ms; 31% request không thiết yếu bị từ chối sớm, DB ổn định và backlog không kéo dài sau chiến dịch.
+Chiến dịch tăng traffic từ 2.000 lên 8.000 request/giây; inventory DB chỉ xử lý ổn định 3.000. Queue HTTP tăng lên 24.000, p99 (99% request nhanh hơn ngưỡng này) từ 300 ms lên 8 giây, rồi order và catalog cùng timeout. Nhóm đặt admission tối đa theo năng lực đo được, queue ngắn tối đa 200 ms, giảm ưu tiên báo cáo và recommendation, giới hạn concurrency inventory, trả 503 có Retry-After cho phần vượt ngưỡng. Luồng checkout giữ p99 dưới 900 ms; 31% request không thiết yếu bị từ chối sớm, DB ổn định và backlog không kéo dài sau chiến dịch.
 
 ### Trả lời mẫu khi phỏng vấn
-“Em tìm service chậm đầu tiên trong trace và đối chiếu queue age, active threads, connection pool, throughput và retry. Cascading failure thường không bắt đầu ở tất cả các service cùng lúc; queue tăng ở bottleneck rồi giữ tài nguyên ở upstream. Em giới hạn concurrency và queue hữu hạn, từ chối sớm trước khi request hết deadline, đồng thời tắt hoặc giảm tính năng không thiết yếu. Với overload, 503 hoặc 429 cần Retry-After hợp lý, vì retry ngay chỉ khuếch đại sự cố. Em cũng tách pool hoặc quota theo ưu tiên nghiệp vụ để batch không chiếm tài nguyên checkout. Autoscaling chỉ có ích nếu dependency dưới còn năng lực. Sau sự cố, em xem queue age, shed rate và thời gian hồi phục để xác nhận hệ thống không chỉ trả lỗi nhanh mà thật sự phục hồi.”
+“Em tìm service chậm đầu tiên trong trace và đối chiếu queue age, active threads, connection pool, throughput và retry. Cascading failure thường không bắt đầu ở tất cả các service cùng lúc; queue tăng ở bottleneck rồi giữ tài nguyên ở upstream. Em giới hạn concurrency và queue hữu hạn, từ chối sớm trước khi request hết deadline, đồng thời tắt hoặc giảm tính năng không thiết yếu. Với overload, 503 hoặc 429 cần Retry-After hợp lý, vì retry ngay chỉ khuếch đại sự cố. Em cũng tách pool hoặc quota theo ưu tiên nghiệp vụ để batch không chiếm tài nguyên checkout. Autoscaling chỉ có ích nếu dependency dưới còn năng lực. Sau sự cố, em xem queue age, shed rate và thời gian hồi phục để xác nhận hệ thống không chỉ trả lỗi nhanh mà thật sự phục hồi. Em cũng đặt ngưỡng cảnh báo theo queue age và shed rate để kích hoạt load shedding trước khi p99 vượt ngân sách độ trễ mục tiêu.”
 
 > Senior tip: Đo “oldest queue age” cùng queue depth; một queue nhỏ nhưng chứa request quá hạn vẫn là dấu hiệu capacity policy sai.`,
   follow: [
@@ -5572,14 +5571,14 @@ Chiến dịch tăng traffic từ 2.000 lên 8.000 request/giây; inventory DB c
 ### Kubernetes dùng kết quả probe ra sao?
 **Probe** là lần kiểm tra định kỳ do kubelet (agent trên mỗi node) gọi vào container. Nếu readiness thất bại, Kubernetes ngừng đưa pod đó vào Service endpoint; container vẫn chạy để có thể hồi phục. Nếu liveness thất bại liên tiếp quá ngưỡng, kubelet restart container. Startup probe trì hoãn việc đánh giá liveness/readiness ban đầu cho đến khi ứng dụng khởi động xong.
 
-Hãy hình dung process là nhân viên trực quầy. Readiness hỏi quầy có thể nhận khách mới không; liveness hỏi nhân viên còn phản hồi không; startup cho nhân viên thời gian mở quầy. Nếu hệ thống gọi DB chậm, nhân viên có thể vẫn hoạt động nhưng tạm không sẵn sàng cho giao dịch phụ thuộc DB. Restart nhân viên không làm DB khỏe hơn, lại khiến nhiều pod đồng thời reconnect và chạy migration/cache warm-up.
+Hãy hình dung process là nhân viên trực quầy. Readiness hỏi quầy có thể nhận khách mới không; liveness hỏi nhân viên còn phản hồi không; startup cho nhân viên thời gian mở quầy. Nếu hệ thống gọi DB chậm, nhân viên có thể vẫn hoạt động nhưng tạm không sẵn sàng cho giao dịch phụ thuộc DB. Restart nhân viên không làm DB khỏe hơn, lại khiến nhiều pod đồng thời reconnect và chạy migration/cache warm-up (làm nóng cache: nạp sẵn dữ liệu vào bộ nhớ đệm trước khi nhận tải).
 
 ### Thiết kế probe an toàn
 1. Dùng health group tách biệt trong Spring Boot Actuator, ví dụ {{/actuator/health/liveness}} và {{/actuator/health/readiness}}. Đây là endpoint; cách đưa indicator vào group phải được cấu hình rõ.
 2. Liveness kiểm tra trạng thái nội bộ có ý nghĩa như process event loop/dispatcher còn trả lời. Tránh gắn mọi dependency từ xa vào liveness.
 3. Readiness kiểm tra điều kiện thực sự cần để nhận loại traffic đó. Nếu DB là bắt buộc cho mọi endpoint, DB không sẵn sàng có thể làm pod unready; nếu một dependency tùy chọn hỏng, không nhất thiết rút toàn bộ pod.
 4. Dùng startup probe cho ứng dụng khởi động chậm; chỉnh period, timeout, failure threshold dựa trên thời gian khởi động quan sát được. Tránh probe quá ngắn hoặc quá dày tạo tải.
-5. Khi shutdown, ngừng readiness trước khi drain request, xử lý SIGTERM và đặt grace period đủ dài. Khi rollout, giới hạn số pod unavailable và tốc độ tạo pod để tránh reconnect storm.
+5. Khi shutdown, ngừng readiness trước khi drain request, xử lý SIGTERM (tín hiệu dừng mà Kubernetes gửi xuống process) và đặt grace period (thời gian chờ tối đa trước khi bị tắt hẳn) đủ dài. Khi rollout, giới hạn số pod unavailable và tốc độ tạo pod để tránh reconnect storm.
 
 ~~~yaml
 startupProbe:
@@ -5611,7 +5610,7 @@ Liveness không phải bài kiểm tra “toàn hệ thống khỏe”. Nếu pr
 Một cụm có 20 pod, mỗi pod liveness gọi DB và timeout sau 1 giây. DB tăng latency lên 1,5 giây trong 30 giây; 15 pod bị restart, mỗi pod mở 40 connection lúc lên lại, tạo thêm 600 kết nối cùng lúc. Nhóm bỏ DB khỏi liveness, giữ DB indicator ở readiness cho endpoint cần DB, thêm startup probe 2 phút và rollout tối đa 2 pod một lượt. Trong lần DB chậm kế tiếp, pod không restart hàng loạt; số connection mới giảm còn dưới 80/phút và traffic chỉ chuyển sang pod còn sẵn sàng.
 
 ### Trả lời mẫu khi phỏng vấn
-“Em phân biệt ba câu hỏi: startup có đủ thời gian lên chưa, readiness có nên nhận request mới không, và liveness có cần restart process không. Kubernetes rút endpoint khi readiness fail nhưng restart container khi liveness fail, nên gắn DB vào liveness rất nguy hiểm: DB chậm có thể làm mọi pod restart và reconnect cùng lúc. Em dùng startup probe cho thời gian warm-up, liveness nhẹ và nội bộ, readiness chỉ gồm dependency thật sự bắt buộc cho traffic. Em cũng kiểm tra probe không dùng thread pool đang cạn, cấu hình ngưỡng từ dữ liệu startup, và drain request khi SIGTERM. Khi rollout, em giới hạn pod unavailable để không tạo thêm tải lên DB. Em theo dõi restart count, readiness transition và connection rate để biết probe có làm tình hình tệ hơn không.”
+“Em phân biệt ba câu hỏi: startup có đủ thời gian lên chưa, readiness có nên nhận request mới không, và liveness có cần restart process không. Kubernetes rút endpoint khi readiness fail nhưng restart container khi liveness fail, nên gắn DB vào liveness rất nguy hiểm: DB chậm có thể làm mọi pod restart và reconnect cùng lúc. Em dùng startup probe cho thời gian warm-up, liveness nhẹ và nội bộ, readiness chỉ gồm dependency thật sự bắt buộc cho traffic. Em cũng kiểm tra probe không dùng thread pool đang cạn, cấu hình ngưỡng từ dữ liệu startup, và drain request khi SIGTERM. Khi rollout, em giới hạn pod unavailable để không tạo thêm tải lên DB. Em theo dõi restart count, readiness transition và connection rate để biết probe có làm tình hình tệ hơn không. Em ghi rõ probe nào được phép chứa dependency bắt buộc và cấm gắn dependency từ xa vào liveness trong review cấu hình triển khai.”
 
 > Senior tip: Thử nghiệm probe khi DB bị chậm có kiểm soát ở staging; chỉ đọc YAML thường không phát hiện được việc health endpoint dùng chung pool với request.`,
   follow: [
@@ -5626,7 +5625,7 @@ Một cụm có 20 pod, mỗi pod liveness gọi DB và timeout sau 1 giây. DB 
   topic: 'microservices',
   level: 'lead',
   q: 'Một phiên bản mới thay đổi cache và thuật toán định giá; nhóm muốn tự động tăng canary rồi rollback nếu chất lượng giảm. Bạn chọn SLI/SLO, cửa sổ đánh giá, nhóm đối chứng và guardrail thế nào để không rollback vì nhiễu nhưng cũng không bỏ lỡ sự cố?',
-  a: `**Tóm tắt:** Canary đưa một tỷ lệ nhỏ traffic thật vào phiên bản mới để so sánh rủi ro trước khi rollout rộng. Tự động rollback chỉ đáng tin khi đo SLI gắn với trải nghiệm người dùng, so sánh canary với baseline trong cửa sổ đủ dữ liệu, đặt guardrail và ngưỡng rõ ràng, đồng thời giữ đường rollback tương thích với dữ liệu đã ghi.
+  a: `**Tóm tắt:** Canary đưa một tỷ lệ nhỏ traffic thật vào phiên bản mới để so sánh rủi ro trước khi rollout rộng. Tự động rollback chỉ đáng tin khi đo SLI gắn với trải nghiệm người dùng, so sánh canary với baseline trong cửa sổ đủ dữ liệu, đặt guardrail (chỉ số phụ để chặn tăng rollout khi xấu đi) và ngưỡng rõ ràng, đồng thời giữ đường rollback tương thích với dữ liệu đã ghi.
 
 ### Thuật ngữ và tín hiệu cần chọn
 **SLI** (Service Level Indicator) là chỉ số đo, như tỷ lệ checkout thành công hoặc p99 latency. **SLO** (Service Level Objective) là mục tiêu cho SLI trong một khoảng thời gian, ví dụ 99,9% checkout thành công trong 30 ngày. **Error budget** là phần lỗi cho phép trước khi vi phạm SLO; với 99,9% thì ngân sách lỗi là 0,1%.
@@ -5635,7 +5634,7 @@ Không dùng một metric đơn lẻ:
 - **Chỉ số chính:** tỷ lệ request thành công, p95/p99 latency, tỷ lệ giao dịch hoàn tất.
 - **Guardrail nghiệp vụ:** sai lệch giá, cache miss, duplicate order, refund, complaint.
 - **Guardrail hạ tầng:** CPU, memory, saturation, downstream error rate.
-- **Canary health:** so sánh cùng loại traffic/country/device giữa bản mới và baseline, tránh nhầm khác biệt cohort với lỗi version.
+- **Canary health:** so sánh cùng loại traffic/country/device giữa bản mới và baseline (phiên bản cũ đang chạy, dùng làm mốc so sánh), tránh nhầm khác biệt cohort (nhóm traffic có đặc điểm tương tự) với lỗi version.
 
 ### Quy trình rollout và rollback
 1. Trước rollout, kiểm tra telemetry có nhãn version, endpoint và cohort; giới hạn cardinality để metric không phình theo userId/orderId.
@@ -5643,7 +5642,7 @@ Không dùng một metric đơn lẻ:
 3. Dùng cửa sổ ngắn để bắt sự cố cấp tính và cửa sổ dài hơn để xác nhận xu hướng. Một lỗi nghiêm trọng như sai giá hoặc mất dữ liệu có thể rollback ngay; latency tăng nhẹ chỉ kích hoạt khi vượt ngưỡng đủ lâu và có mẫu đủ lớn.
 4. So sánh chênh lệch với baseline, không chỉ ngưỡng tuyệt đối. Ví dụ rollback nếu error rate canary cao hơn baseline 0,5 điểm phần trăm và vượt 1% trong 5 phút, sau ít nhất 1.000 request; các con số là ví dụ, phải hiệu chỉnh theo lưu lượng và SLO.
 5. Nếu guardrail vi phạm, dừng tăng traffic, chuyển traffic về version cũ, giữ log/metric để điều tra. Ghi rõ ai được phép override và audit lý do.
-6. Đảm bảo database/schema và event vẫn tương thích ngược; rollback binary không thể undo dữ liệu đã ghi sai. Dùng expand-contract, feature flag hoặc versioned data migration khi cần.
+6. Đảm bảo database/schema và event vẫn tương thích ngược; rollback binary không thể undo dữ liệu đã ghi sai. Dùng expand-contract (thêm cấu trúc mới trước, chuyển dữ liệu, rồi mới bỏ cấu trúc cũ), feature flag hoặc versioned data migration khi cần.
 
 ### Bảng trade-off
 | Quyết định | Quá nhạy | Quá lỏng |
@@ -5667,7 +5666,7 @@ Rollback tự động tốt cho tín hiệu có thể đo chắc. Thay đổi �
 Một nền tảng bán vé có SLO 99,95% checkout thành công, p99 dưới 800 ms. Bản mới cache giá làm p99 giảm 12% nhưng ở một tenant, giá khuyến mãi bị làm tròn sai. Nếu chỉ nhìn latency/5xx, canary sẽ được tăng traffic. Nhóm thêm guardrail chênh lệch giá và refund theo version, rollout 1% trong ít nhất 10 phút và 2.000 checkout, sau đó tăng dần. Khi sai lệch vượt 0,1% giao dịch, hệ thống dừng rollout và quay lại bản cũ trong 3 phút; dữ liệu cache được version hóa để bản cũ đọc được. Không có đơn giá sai nào được xác nhận sau khi guardrail kích hoạt.
 
 ### Trả lời mẫu khi phỏng vấn
-“Em định nghĩa trước SLI theo hành vi quan trọng với người dùng, không chỉ CPU hay 5xx. Ví dụ checkout success, p99 và guardrail về giá hoặc giao dịch trùng. Canary so sánh version mới với baseline trên traffic tương đương; em đặt minimum sample, cửa sổ ngắn để phát hiện sự cố nghiêm trọng và cửa sổ dài hơn để tránh nhiễu. Các ngưỡng phải dựa trên SLO và mức rủi ro nghiệp vụ. Nếu vượt guardrail, dừng tăng tỷ lệ và tự động route về bản cũ; thay đổi dữ liệu cần tương thích để rollback thực sự khả thi. Em cũng đảm bảo metric có version label nhưng không gắn user ID gây cardinality cao, và độ trễ telemetry ngắn hơn tốc độ rollout. Auto rollback là cơ chế bảo vệ, không thay thế kiểm thử hay quyền dừng khẩn cấp.”
+“Em định nghĩa trước SLI theo hành vi quan trọng với người dùng, không chỉ CPU hay 5xx. Ví dụ checkout success, p99 và guardrail về giá hoặc giao dịch trùng. Canary so sánh version mới với baseline trên traffic tương đương; em đặt minimum sample, cửa sổ ngắn để phát hiện sự cố nghiêm trọng và cửa sổ dài hơn để tránh nhiễu. Các ngưỡng phải dựa trên SLO và mức rủi ro nghiệp vụ. Nếu vượt guardrail, dừng tăng tỷ lệ và tự động route về bản cũ; thay đổi dữ liệu cần tương thích để rollback thực sự khả thi. Em cũng đảm bảo metric có version label nhưng không gắn user ID gây cardinality cao, và độ trễ telemetry ngắn hơn tốc độ rollout. Auto rollback là cơ chế bảo vệ, không thay thế kiểm thử hay quyền dừng khẩn cấp. Em luôn giữ bước dừng thủ công cho thay đổi chạm tới dữ liệu hoặc doanh thu, kể cả khi auto-rollback đã vận hành ổn định ở staging.”
 
 > Senior tip: Đặt tốc độ rollout chậm hơn tổng thời gian thu thập mẫu + trễ telemetry + thời gian phản ứng; nếu không, hệ thống có thể lên 100% trước khi biết canary đã lỗi.`,
   follow: [
@@ -5691,6 +5690,7 @@ Một nền tảng bán vé có SLO 99,95% checkout thành công, p99 dưới 80
 - **Control plane** (mặt phẳng điều khiển): thành phần trung tâm (Istio {{istiod}}, Linkerd control plane) phát cấu hình, chứng chỉ, chính sách xuống các proxy.
 - **Data plane** (mặt phẳng dữ liệu): tập hợp các sidecar proxy thực sự chuyển tiếp và áp chính sách lên từng request.
 - **mTLS** (mutual TLS): hai bên đều xác thực danh tính bằng chứng chỉ khi bắt tay TLS, không chỉ client tin server.
+- **BFF** (Backend for Frontend): service phía sau (backend) chuyên gom dữ liệu từ nhiều service để phục vụ một giao diện cụ thể như web hay mobile.
 
 ### Cơ chế từng bước và vì sao
 
@@ -5736,7 +5736,7 @@ Sidecar B --> Sidecar A: response
 Một nền tảng thương mại điện tử có 18 service Java trên Kubernetes, lưu lượng 4.000 req/s giờ cao điểm. Ban đầu chỉ dùng NGINX Ingress (gateway) và Resilience4j trong code. Sau audit bảo mật, yêu cầu mọi kết nối nội bộ phải mã hóa và có danh tính; ngoài ra team Go và Node bắt đầu viết service mới, không dùng Resilience4j được. Nhóm thí điểm Istio trên namespace checkout (5 service): bật mTLS PERMISSIVE 1 tuần rồi STRICT, cấu hình timeout 800 ms và retry 1 lần chỉ cho lỗi kết nối. Kết quả: 100% traffic nội bộ namespace được mTLS, p99 checkout tăng từ 420 ms lên 438 ms (+18 ms, ~4%), phát hiện 2 call không có timeout nhờ metric sidecar. Nhóm không bật mesh cho toàn cụm ngay mà mở rộng dần 3 namespace/tháng và chuẩn hóa "retry chỉ ở một tầng" để tránh nhân bội.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em phân biệt Gateway và Service Mesh theo ranh giới lưu lượng. Gateway nằm ở biên north-south, xử lý việc của client bên ngoài như xác thực JWT, rate limit theo tenant, routing và đôi khi BFF. Service Mesh nằm ở east-west, dùng sidecar như Envoy và control plane để áp mTLS, retry, timeout, load balancing và telemetry nhất quán cho traffic giữa các service mà không phải sửa code. Với hệ thống nhỏ, em chỉ dùng gateway và thư viện resilience trong app vì mesh thêm độ trễ và chi phí vận hành. Em đưa mesh vào khi có nhiều service hoặc đa ngôn ngữ, cần zero-trust nội bộ, hoặc cần canary/traffic shifting chính xác. Dù dùng gì, em vẫn tránh retry chồng nhiều tầng và nhớ mesh không thay thế logic nghiệp vụ hay phân quyền trong ứng dụng."
+"Em phân biệt Gateway và Service Mesh theo ranh giới lưu lượng. Gateway nằm ở biên north-south, xử lý việc của client bên ngoài như xác thực JWT, rate limit theo tenant, routing và đôi khi BFF. Service Mesh nằm ở east-west, dùng sidecar như Envoy và control plane để áp mTLS, retry, timeout, load balancing và telemetry nhất quán cho traffic giữa các service mà không phải sửa code. Với hệ thống nhỏ, em chỉ dùng gateway và thư viện resilience trong app vì mesh thêm độ trễ và chi phí vận hành. Em đưa mesh vào khi có nhiều service hoặc đa ngôn ngữ, cần zero-trust nội bộ, hoặc cần canary/traffic shifting chính xác. Dù dùng gì, em vẫn tránh retry chồng nhiều tầng và nhớ mesh không thay thế logic nghiệp vụ hay phân quyền trong ứng dụng. Em đo thử trên một namespace trước: độ trễ thêm, tài nguyên sidecar và tỷ lệ lỗi trước khi quyết định mở rộng ra toàn bộ cụm production."
 
 > Senior tip: Áp dụng mesh theo lộ trình: bật mTLS chế độ PERMISSIVE trước để quan sát, chuẩn hóa "chỉ retry ở một tầng", rồi mới chuyển STRICT; đo p99 và tài nguyên sidecar trên một namespace thí điểm trước khi mở rộng toàn cụm.`,
   follow: [
@@ -5780,7 +5780,7 @@ Payment Worker -> Payment Worker: child span xử lý
 1. **Tạo trace ở điểm vào**: gateway hoặc service đầu tiên sinh {{traceId}} và span gốc nếu request chưa có {{traceparent}}. Vì sao: mọi hop sau phải gắn vào cùng một "dây" để ghép lại được.
 2. **Lan truyền qua HTTP**: client HTTP (RestTemplate/WebClient với OTel instrumentation) tự chèn {{traceparent}} vào header; service nhận đọc header và tạo child span với {{parentSpanId}} tương ứng.
 3. **Lan truyền qua Kafka (bất đồng bộ)**: producer ghi trace context vào **record header** khi publish; consumer đọc header và tạo span tiếp tục (thường là link/child tùy quan hệ) thay vì tạo trace mới. Vì sao: nếu không truyền, luồng async bị đứt thành các trace rời, không tìm được nguyên nhân end-to-end.
-4. **Thu thập và hiển thị**: OTel SDK xuất span (OTLP) về collector rồi lưu ở backend; người vận hành tìm theo {{traceId}} hoặc truy vấn "trace có span payment > 500 ms".
+4. **Thu thập và hiển thị**: OTel SDK xuất span (OTLP, giao thức truyền telemetry của OpenTelemetry) về collector rồi lưu ở backend; người vận hành tìm theo {{traceId}} hoặc truy vấn "trace có span payment > 500 ms".
 5. **Sampling để kiểm soát chi phí**: lưu 100% trace ở hệ thống lớn rất tốn. Chiến lược phổ biến: head-based (quyết định ngay ở đầu, ví dụ 5%), tail-based (quyết định sau khi biết trace có lỗi/chậm thì giữ lại). Vì sao: tail-based giữ được trace "đáng tiền" (lỗi, chậm) nhưng cần bộ đệm và phức tạp hơn.
 
 ~~~java
@@ -5789,11 +5789,9 @@ Payment Worker -> Payment Worker: child span xử lý
 @RestController
 class OrderController {
   private final KafkaTemplate<String, OrderCreated> kafka;
-  private final ObservationRegistry registry;
 
-  OrderController(KafkaTemplate<String, OrderCreated> kafka, ObservationRegistry registry) {
+  OrderController(KafkaTemplate<String, OrderCreated> kafka) {
     this.kafka = kafka;
-    this.registry = registry;
   }
 
   @PostMapping("/orders")
@@ -5832,7 +5830,7 @@ Hệ thống đặt vé có 6 hop (gateway → order → inventory → payment �
   topic: 'microservices',
   level: 'mid',
   q: 'Quản lý cấu hình tập trung trong microservices: so sánh Spring Cloud Config, K8s ConfigMap/Secret, env variable; xử lý thay đổi cấu hình và bảo vệ secret như thế nào?',
-  a: `**Tóm tắt:** Cấu hình (URL DB, timeout, feature flag) nên **tách khỏi code và image** để cùng một bản build chạy được ở nhiều môi trường. Quản lý tập trung giúp hàng chục service đổi cấu hình nhất quán, có lịch sử và kiểm soát truy cập. Ba cách phổ biến: **environment variable** (đơn giản, 12-factor), **ConfigMap/Secret** (native Kubernetes), **Spring Cloud Config** (server đọc git, phân phối qua HTTP). Secret (mật khẩu, token) phải mã hóa, giới hạn quyền đọc, và ưu tiên dùng secret manager/External Secrets thay vì để lộ trong git.
+  a: `**Tóm tắt:** Cấu hình (URL DB, timeout, feature flag) nên **tách khỏi code và image** để cùng một bản build chạy được ở nhiều môi trường. Quản lý tập trung giúp hàng chục service đổi cấu hình nhất quán, có lịch sử và kiểm soát truy cập. Ba cách phổ biến: **environment variable** (đơn giản, theo triết lý 12-factor: tách cấu hình ra khỏi code), **ConfigMap/Secret** (native Kubernetes), **Spring Cloud Config** (server đọc git, phân phối qua HTTP). Secret (mật khẩu, token) phải mã hóa, giới hạn quyền đọc, và ưu tiên dùng secret manager/External Secrets thay vì để lộ trong git.
 
 ### Thuật ngữ (giải thích nhanh)
 - **Configuration** (cấu hình): tham số thay đổi theo môi trường (endpoint, cờ bật/tắt) nhưng không phải logic nghiệp vụ.
@@ -5850,7 +5848,7 @@ Hệ thống đặt vé có 6 hop (gateway → order → inventory → payment �
    - **Env var**: orchestrator tiêm {{DB_URL}}, {{TIMEOUT_MS}}. Đơn giản, nhưng đổi giá trị thường cần restart/redeploy pod.
    - **K8s ConfigMap/Secret**: mount file hoặc env; file mount có thể cập nhật theo chu kỳ kubelet nhưng ứng dụng phải tự đọc lại.
    - **Spring Cloud Config**: app gọi Config Server lúc khởi động ({{spring.config.import}}) lấy {{application.yml}} theo profile/label; có thể refresh từng service.
-4. **Quy trình thay đổi an toàn**: thay đổi qua pull request (gitOps), review, áp dụng dần (dev → staging → prod), có rollback bằng cách revert commit. Vì sao: cấu hình sai (timeout = 0, sai URL) cũng gây outage như code sai.
+4. **Quy trình thay đổi an toàn**: thay đổi qua pull request (GitOps: thay đổi khai báo trong git, công cụ tự áp vào cụm), review, áp dụng dần (dev → staging → prod), có rollback bằng cách revert commit. Vì sao: cấu hình sai (timeout = 0, sai URL) cũng gây outage như code sai.
 5. **Refresh động khi cần**: với giá trị thay đổi thường xuyên (feature flag, giới hạn), dùng {{@RefreshScope}} hoặc cơ chế watch; với secret/connection quan trọng, nhiều đội chọn rolling restart để đảm bảo trạng thái sạch.
 
 ~~~yaml
@@ -5890,7 +5888,7 @@ Một hệ thống có 24 microservice Spring Boot chạy trên Kubernetes. Ban 
 ### Trả lời mẫu khi phỏng vấn
 "Em tách cấu hình khỏi code theo 12-factor: cùng một image chạy nhiều môi trường nhờ biến tiêm từ ngoài. Với hệ thống nhỏ, biến môi trường là đủ. Trên Kubernetes, em dùng ConfigMap cho giá trị thường và Secret hoặc External Secrets cho mật khẩu, token, có mã hóa và rotation; không bao giờ commit secret vào git. Khi có nhiều Spring service cần quản trị tập trung, Spring Cloud Config đọc cấu hình từ git theo profile giúp có lịch sử và review. Em phân biệt cấu hình có thể refresh động như feature flag với cấu hình nhạy cảm thường áp dụng qua rolling restart để nhất quán. Quy trình thay đổi phải đi qua PR, áp dần từng môi trường và có đường rollback, vì cấu hình sai cũng gây outage. Em cũng tránh log lộ secret và đảm bảo Config Server có HA hoặc cache để không chặn khởi động."
 
-> Senior tip: Coi thay đổi cấu hình như thay đổi code: đưa vào git, review, triển khai dần và đo tác động; với secret hãy ưu tiên secret manager có rotation/audit thay vì "giấu" trong ConfigMap mã hóa base64.`,
+> Senior tip: Coi thay đổi cấu hình như thay đổi code: đưa vào git, review, triển khai dần và đo tác động; với secret hãy ưu tiên secret manager có rotation/audit thay vì "giấu" trong Kubernetes Secret mặc định chỉ được encode base64 (encode không phải mã hóa, ai cũng giải được).`,
   follow: [
     'Khi dùng Spring Cloud Config, bạn đảm bảo service vẫn khởi động được nếu Config Server tạm thời không khả dụng như thế nào?',
     'Làm sao phát hiện và xử lý cấu hình "lệch" giữa các instance sau một lần refresh thất bại một phần?',
@@ -5913,6 +5911,7 @@ Một hệ thống có 24 microservice Spring Boot chạy trên Kubernetes. Ban 
 - **Consumer-Driven Contract (CDC)**: consumer định nghĩa nó cần gì; provider phải thỏa mãn các kỳ vọng đó.
 - **Pact**: công cụ CDC phổ biến; consumer sinh file pact, provider verify pact.
 - **Pact Broker**: nơi lưu version pact và kết quả verify, hỗ trợ kiểm tra "an toàn deploy chưa" (can-i-deploy).
+- **CI** (Continuous Integration): hệ thống tự động chạy build và test mỗi khi có thay đổi code, để phát hiện lỗi sớm mà không cần người tự chạy tay.
 - **Spring Cloud Contract**: định nghĩa contract (Groovy/YAML), sinh test cho provider và stub (giả lập) cho consumer.
 
 ### Vì sao cần và cơ chế từng bước
@@ -5937,7 +5936,7 @@ Provider Verify -> Pact Broker: ghi kết quả verify
 
 ~~~java
 // Ví dụ ý tưởng Pact (consumer, JUnit 5): định nghĩa kỳ vọng và sinh pact
-@Pact(consumer = "order-web")
+@Pact(consumer = "order-web", provider = "catalog")
 V4Pact getOrder(PactDslWithProvider builder) {
   return builder
     .given("order 123 exists")
@@ -5974,7 +5973,7 @@ Contract test bổ sung, không thay thế hoàn toàn: vẫn cần một số E
 Hệ thống có 12 service; đội order (consumer) và catalog (provider) deploy độc lập mỗi ngày. Trước đây 1–2 lần/tháng catalog đổi tên field {{price}} thành {{unitPrice}} hoặc đổi kiểu khiến checkout lỗi 500 trên prod, phát hiện sau 20–30 phút nhờ alert. Nhóm áp dụng Pact: order-web định nghĩa 7 tương tác (giá, tồn kho, thông tin sản phẩm), CI publish lên Pact Broker. Khi một PR catalog đổi {{price}} thành {{unitPrice}}, bước provider verification fail trong 6 phút trên CI với thông báo thiếu field {{price}}, PR bị chặn trước khi merge. Sau 3 tháng, số sự cố "gãy tích hợp do đổi API" giữa cặp này giảm từ trung bình 1,5 lần/tháng xuống 0; thời gian feedback từ ~30 phút (prod) xuống < 10 phút (CI). Nhóm vẫn giữ 2 smoke E2E cho luồng checkout nhưng bỏ bớt 9 kịch bản E2E chỉ để kiểm tra hình dạng response.
 
 ### Trả lời mẫu khi phỏng vấn
-"Contract test giải quyết việc hai service hiểu khác nhau về API mà không phải dựng cả hệ thống. Khác với E2E chậm và dễ flake, contract test cho mỗi bên chạy độc lập: consumer mô tả nó cần request/response thế nào và sinh contract, provider verify rằng nó thực sự đáp ứng contract đó. Em dùng Pact theo hướng consumer-driven: consumer test tạo pact, publish lên Broker, CI của provider verify và can-i-deploy chặn deploy nếu chưa tương thích. Điểm quan trọng là contract chỉ khớp những gì consumer thực sự cần, tránh over-specify để không gãy giả, và phải thiết lập provider state cho dữ liệu. Contract test không thay thế E2E hay test nghiệp vụ, nhưng nó chuyển lỗi lệch giao diện từ prod về CI rất sớm. Với Spring thuần nội bộ, Spring Cloud Contract cũng là lựa chọn tốt để sinh stub cho consumer."
+"Contract test giải quyết việc hai service hiểu khác nhau về API mà không phải dựng cả hệ thống. Khác với E2E chậm và dễ flake, contract test cho mỗi bên chạy độc lập: consumer mô tả nó cần request/response thế nào và sinh contract, provider verify rằng nó thực sự đáp ứng contract đó. Em dùng Pact theo hướng consumer-driven: consumer test tạo pact, publish lên Broker, CI của provider verify và can-i-deploy chặn deploy nếu chưa tương thích. Điểm quan trọng là contract chỉ khớp những gì consumer thực sự cần, tránh over-specify để không gãy giả, và phải thiết lập provider state cho dữ liệu. Contract test không thay thế E2E hay test nghiệp vụ, nhưng nó chuyển lỗi lệch giao diện từ prod về CI rất sớm. Với Spring thuần nội bộ, Spring Cloud Contract cũng là lựa chọn tốt để sinh stub cho consumer. Em cũng lưu pact theo commit của consumer để truy được pact nào đã verify với bản provider nào khi có sự cố."
 
 > Senior tip: Tích hợp "can-i-deploy" vào pipeline triển khai và giữ contract ở mức tối thiểu consumer cần (type/shape, không khóa giá trị ngẫu nhiên); contract không ai verify tự động thì chỉ là tài liệu lỗi thời.`,
   follow: [
@@ -5993,7 +5992,8 @@ Hệ thống có 12 service; đội order (consumer) và catalog (provider) depl
   a: `**Tóm tắt:** **Event schema** (lược đồ sự kiện, mô tả cấu trúc field/kiểu của message) là "hợp đồng" giữa producer và các consumer. Khi producer đổi schema, consumer đang chạy có thể gãy nếu không kiểm soát. Dùng **Schema Registry** (kho đăng ký schema có version, ví dụ Confluent Schema Registry cho Avro/Protobuf/JSON Schema) để kiểm tra **compatibility** (tính tương thích) trước khi chấp nhận schema mới, và tuân thủ quy tắc tiến hóa (thêm field có default, không đổi nghĩa/xóa field tùy mode) để nhiều phiên bản producer/consumer cùng tồn tại an toàn.
 
 ### Thuật ngữ (giải thích nhanh)
-- **Schema Registry**: dịch vụ lưu schema theo subject/version, gắn {{schemaId}} vào mỗi message; serializer/ deserializer tra schema theo id để mã hóa/giải mã.
+- **Producer / Consumer / Topic (Kafka)**: producer là bên phát message, consumer là bên đọc và xử lý message, topic là kênh có tên mà các message được gom vào.
+- **Schema Registry**: dịch vụ lưu schema theo subject/version, gắn {{schemaId}} vào mỗi message; serializer/deserializer tra schema theo id để mã hóa/giải mã.
 - **Backward compatible** (tương thích ngược): consumer dùng schema MỚI đọc được dữ liệu ghi bằng schema CŨ. Cho phép: thêm field có giá trị mặc định, xóa field (nếu schema mới không cần). Vì sao hữu ích: triển khai consumer mới trước, vẫn xử lý được message cũ.
 - **Forward compatible** (tương thích tiến): consumer dùng schema CŨ đọc được dữ liệu ghi bằng schema MỚI. Cho phép: xóa field có default, thêm field (consumer cũ bỏ qua). Hữu ích khi producer nâng cấp trước.
 - **Full compatible**: vừa backward vừa forward; an toàn nhất khi thứ tự deploy không kiểm soát được.
@@ -6013,10 +6013,10 @@ Consumer -> Schema Registry: lấy schema id=42 (cache)
 Consumer -> Consumer: deserialize theo schema reader/writer
 ~~~
 
-1. **Đăng ký và kiểm tra**: khi producer khởi động hoặc gửi schema mới, nó đăng ký lên Registry; Registry từ chối nếu vi phạm mode (ví dụ BACKWARD mà xóa field không default). Vì sao: chặn breaking change ngay tại nguồn, trước khi message lỗi lan ra.
+1. **Đăng ký và kiểm tra**: khi producer khởi động hoặc gửi schema mới, nó đăng ký lên Registry; Registry từ chối nếu vi phạm mode (ví dụ với Avro: BACKWARD mà thêm field mới không có default, hoặc FORWARD mà xóa field mà schema cũ không có default). Vì sao: chặn breaking change ngay tại nguồn, trước khi message lỗi lan ra.
 2. **Gắn schema id vào message**: payload mang vài byte id thay vì nhúng cả schema, giúp nhỏ gọn và tra cứu chính xác phiên bản.
 3. **Consumer giải mã an toàn**: deserializer dùng **writer schema** (id trong message) và **reader schema** (schema consumer biết) để ánh xạ field; field mới có default được điền khi đọc dữ liệu cũ (backward), field thừa bị bỏ qua khi cần.
-4. **Triển khai theo mode**: với BACKWARD, deploy/ nâng cấp consumer trước rồi mới producer phát field mới; với FULL, thứ tự lỏng hơn nhưng quy tắc đổi chặt hơn. Vì sao: bảo đảm luôn có ít nhất một phía hiểu được phía kia trong cửa sổ rolling deploy.
+4. **Triển khai theo mode**: với BACKWARD, deploy/nâng cấp consumer trước rồi mới producer phát field mới; với FULL, thứ tự lỏng hơn nhưng quy tắc đổi chặt hơn. Vì sao: bảo đảm luôn có ít nhất một phía hiểu được phía kia trong cửa sổ rolling deploy.
 5. **Quản lý vòng đời**: đánh dấu deprecate field, theo dõi consumer nào còn dùng schema cũ (qua log/metric Registry), chỉ xóa sau khi không còn reader cũ.
 
 ### Quy tắc tiến hóa và bảng tương thích
@@ -6091,11 +6091,11 @@ Nền tảng giao hàng có 1 topic {{order.events}} với 3 producer team và 9
    - Tránh tách phần đang thay đổi liên tục hoặc dính transaction chặt với nhiều phần khác ngay từ đầu.
 
 3. **Thiết lập biên sở hữu dữ liệu**:
-   - Mục tiêu: mỗi service sở hữu dữ liệu của mình; service khác truy cập qua API/event, không nối thẳng DB nhau. Vì sao: DB chung là coupling ngầm khiến tách chỉ là hình thức.
+   - Mục tiêu: mỗi service sở hữu dữ liệu của mình; service khác truy cập qua API/event, không nối thẳng DB nhau. Vì sao: DB chung là coupling ngầm (liên kết chặt khó thấy) khiến tách chỉ là hình thức.
    - Dùng **database-per-service** dần dần; chấp nhận **eventual consistency** (nhất quán cuối cùng) khi dữ liệu nằm khác nơi.
 
 4. **Thực thi Strangler Fig tăng dần**:
-   - Đặt gateway/facade định tuyến; trích xuất một capability hẹp thành service mới.
+   - Đặt gateway/facade định tuyến; trích xuất một capability hẹp (một tính năng nghiệp vụ nhỏ) thành service mới.
    - Đồng bộ dữ liệu tạm thời nếu cần (CDC - Change Data Capture, bắt thay đổi dữ liệu, hoặc sự kiện), có cơ chế đối soát.
    - Chuyển traffic theo tỷ lệ (canary), giám sát, rồi cắt bỏ đường cũ. Vì sao: mỗi bước nhỏ có thể rollback, rủi ro thấp hơn viết lại.
 
@@ -6151,9 +6151,9 @@ Một công ty bán lẻ có monolith Java 8 năm tuổi, 450.000 dòng, 1 DB Or
 
 1. **Mỗi lần gọi LLM là một HTTP request ra ngoài** (api.anthropic.com, api.openai.com hoặc AWS Bedrock). Thời gian trả lời thường 0,5–4 giây, có thể 10 giây với output dài. Nếu nhúng thẳng vào service nghiệp vụ, service đó "cho mượn" thread và thời gian của nó cho một việc ngoài domain của nó.
 2. **Mỗi service tự giữ API key** thì key nằm rải rác ở nhiều config/secret. Mỗi lần rotate key phải deploy lại nhiều service; khi có sự cố không biết key nào bị lộ.
-3. **Không có chỗ nào biết tổng chi phí theo tenant hay theo model.** Hóa đơn nhà cung cấp tăng mà không quy được về service nào, nên không tách được chi phí nội bộ (chargeback).
+3. **Không có chỗ nào biết tổng chi phí theo tenant hay theo model.** Hóa đơn nhà cung cấp tăng mà không quy được về service nào, nên không tách được chi phí nội bộ (chargeback: quy chi phí về đúng team/tenant chịu trách nhiệm).
 4. **Đổi model phải sửa code ở mọi service.** Ví dụ đổi tác vụ phân loại sang model nhỏ, rẻ hơn: nếu mỗi service tự gọi thì phải sửa và test ở cả ba.
-5. **Khi nhà cung cấp trả 429 (rate limit) hoặc chậm, lỗi lan theo từng service.** Không có circuit breaker (cầu dao) và fallback (phương án dự phòng) dùng chung, nên mỗi team tự phát minh lại.
+5. **Khi nhà cung cấp trả 429 (rate limit) hoặc chậm, lỗi lan theo từng service.** Không có circuit breaker (cầu dao tự ngắt khi lỗi lặp lại) và fallback (phương án dự phòng) dùng chung, nên mỗi team tự phát minh lại.
 
 ### Luồng khi tách dịch vụ AI
 
@@ -6166,6 +6166,7 @@ AI Gateway -> Redis: kiểm tra cache và quota
 AI Gateway -> LLM API: gọi model (timeout, retry)
 LLM API --> AI Gateway: text + số token
 AI Gateway --> Order: kết quả + cost
+AI Gateway --> Support: kết quả + cost
 ~~~
 
 Điểm mấu chốt của sơ đồ: **cả Order và Support đều không biết model nào đang chạy**. Chúng chỉ biết hợp đồng HTTP của AI gateway. Nhờ vậy đổi model, thêm nhà cung cấp dự phòng hay siết quota đều không làm chúng phải deploy lại.
@@ -6209,9 +6210,9 @@ class AiGateway {
   }
 
   String summarize(String tenant, String text) {
-    quota.reserve(tenant, estimateTokens(text));   // chặn trước khi tốn tiền
     String hit = cache.get(tenant, text);
-    if (hit != null) return hit;                   // cache: không gọi model
+    if (hit != null) return hit;                   // cache: không tốn quota, không gọi model
+    quota.reserve(tenant, estimateTokens(text));   // chặn trước khi tốn tiền
     String out = chat.prompt().user(text).call().content();
     cache.put(tenant, text, out);
     quota.settle(tenant, out);                     // đối soát token thật
@@ -6232,7 +6233,7 @@ Service nghiệp vụ chỉ gọi HTTP tới gateway; nó không cần biết Sp
 
 ### Ví dụ đời thực
 
-Một hệ thống thương mại điện từ có 3 team: order (tóm tắt đơn), support (gán nhãn ticket) và catalog (mô tả sản phẩm). Ban đầu mỗi team tự gọi Anthropic với key riêng. Sau 2 tháng, hóa đơn LLM tăng từ 1.900 lên 4.300 USD/tháng, nhưng không ai biết vì sao: không có số liệu theo tenant. Nhóm dựng một AI gateway (Spring Boot + Spring AI) trước 3 service: mỗi team gọi HTTP nội bộ, gateway giữ key, đếm token theo tenant và có cache theo hash prompt. Kết quả sau 1 tháng: 41% số request là cache hit (mô tả sản phẩm ít đổi), chi phí còn 2.600 USD/tháng; thời gian p95 của order giảm 300ms vì bớt gọi trùng; việc đổi model cho tác vụ phân loại chỉ sửa 1 file cấu hình thay vì 3 service. Chi phí thêm: 1 service nhỏ (2 instance) và một dashboard Grafana.
+Một hệ thống thương mại điện tử có 3 team: order (tóm tắt đơn), support (gán nhãn ticket) và catalog (mô tả sản phẩm). Ban đầu mỗi team tự gọi Anthropic với key riêng. Sau 2 tháng, hóa đơn LLM tăng từ 1.900 lên 4.300 USD/tháng, nhưng không ai biết vì sao: không có số liệu theo tenant. Nhóm dựng một AI gateway (Spring Boot + Spring AI) trước 3 service: mỗi team gọi HTTP nội bộ, gateway giữ key, đếm token theo tenant và có cache theo hash prompt. Kết quả sau 1 tháng: 41% số request là cache hit (mô tả sản phẩm ít đổi), chi phí còn 2.600 USD/tháng; thời gian p95 của order giảm 300ms vì bớt gọi trùng; việc đổi model cho tác vụ phân loại chỉ sửa 1 file cấu hình thay vì 3 service. Chi phí thêm: 1 service nhỏ (2 instance) và một dashboard Grafana.
 
 ### Trả lời mẫu khi phỏng vấn
 
