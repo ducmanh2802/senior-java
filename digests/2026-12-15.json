@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-15",
+  "intro": "Hôm nay nhiều tin từ Inside Java và Spring Blog: Leyden tiếp tục đẩy việc làm trước ra khỏi đường găng khởi động, JDK 28 bỏ preview primitive patterns, và Spring Vault ra hai bài về xoay vòng secret và chứng chỉ TLS/mTLS tự động. Nhiều nguồn khác không truy cập được từ môi trường chạy nên số tin ít hơn thường lệ.",
+  "editor": "claude",
+  "items": [
+    {
+      "title_vi": "Project Leyden: cập nhật mới nhất về làm việc trước thời điểm chạy (AOT)",
+      "title": "Training Java: Ahead of Time Updates from Project Leyden",
+      "url": "https://inside.java/2026/12/14/training-java-ahead-of-time-updates/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Bài trên Inside Java (14/12/2026) tóm tắt phần trình bày của Dan Heidinga tại JavaOne 2026 về Project Leyden. Mục tiêu của Leyden là để ứng dụng Java khởi động nhanh hơn, làm nóng (warm up) sớm hơn và đạt hiệu năng đỉnh sớm hơn bằng cách làm trước một phần công việc. Từ JDK 25, nhóm đã đưa việc nạp lớp, liên kết và profiling phương thức ra khỏi đường găng nhờ training run, và hiện đang làm điều tương tự cho biên dịch JIT.",
+      "why": "Cold start và thời gian warm up ảnh hưởng trực tiếp tới autoscaling trên Kubernetes, Lambda và chi phí; Leyden là hướng chính thức của OpenJDK cho vấn đề này.",
+      "interview_q": "Service Spring Boot của bạn mất 40 giây để đạt p99 ổn định sau mỗi lần deploy. Bạn so sánh AOT cache/training run, CRaC và GraalVM native image thế nào, và chọn cái nào?",
+      "related": [
+        "jvm-001"
+      ],
+      "tags": [
+        "jvm",
+        "leyden"
+      ]
+    },
+    {
+      "title_vi": "JDK 28 bỏ tính năng preview primitive patterns: code dùng thử sẽ không biên dịch",
+      "title": "JDK 28: Discontinued Primitive Pattern Preview (Quality Outreach Heads-up)",
+      "url": "https://inside.java/2026/12/08/quality-heads-up/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "JDK 28 gỡ bỏ preview primitive patterns (bắt đầu từ JEP 455 ở JDK 23); early-access build 27 (4/12) đã không còn tính năng này. Lý do: Project Valhalla còn đang cân nhắc cách kiểu giá trị tuỳ biến liên quan tới phép chuyển đổi số, nên Project Amber chưa chốt tính năng gắn chặt với ngữ nghĩa hiện tại. Code như {{x instanceof float f}} hay {{case int v when v <= 400}} sẽ không biên dịch; primitive trong record pattern khớp đúng kiểu thành phần (chuẩn từ JDK 21) vẫn dùng được. Bytecode biên dịch với preview chỉ chạy đúng cùng phiên bản JDK.",
+      "why": "Ai thử preview feature trong codebase cần biết bytecode preview gắn với một phiên bản JDK và có thể bị gỡ; đây là lý do không nên đưa preview vào production.",
+      "interview_q": "Team muốn dùng preview feature của JDK mới trong service production. Bạn đánh giá rủi ro, cách cô lập (module, flag) và kế hoạch rút lui thế nào?",
+      "related": [
+        "modern-001"
+      ],
+      "tags": [
+        "jdk28",
+        "pattern-matching"
+      ]
+    },
+    {
+      "title_vi": "Runtime lớn giúp chương trình hiệu quả hơn: lập luận của Ron Pressler tại Devoxx",
+      "title": "Big Runtimes Make Efficient Programs",
+      "url": "https://inside.java/2026/12/10/devoxxbelgium-big-runtimes-efficient-program/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Ron Pressler (Devoxx Belgium 2026) lập luận rằng trực giác 'runtime nhỏ, quyết định nhiều ở thời điểm biên dịch thì chạy nhanh hơn' là sai. Theo tác giả, biên dịch AOT và quản lý bộ nhớ thủ công hay tĩnh có chi phí hiệu năng đáng kể ở chương trình lớn, còn JIT và GC di chuyển đối tượng của JVM bù lại các chi phí đó. Vì vậy runtime lớn không chỉ tiện lợi hơn mà còn có thể nhanh hơn. Bài chỉ là tóm tắt, chưa kèm số đo.",
+      "why": "Giúp bạn có lập luận có cấu trúc khi được hỏi vì sao chọn JVM thay vì Go/Rust hoặc native image cho dịch vụ lớn chạy lâu.",
+      "interview_q": "Đồng nghiệp đề nghị viết lại service Java sang Go vì 'nhanh hơn'. Bạn phản biện và đo gì trước khi quyết định?",
+      "related": [
+        "jvm-001"
+      ],
+      "tags": [
+        "jvm",
+        "jit",
+        "gc"
+      ]
+    },
+    {
+      "title_vi": "Spring Vault 4.1: ManagedSecret để xoay vòng credential cho connection pool",
+      "title": "Managed Secrets with Spring Vault revisited",
+      "url": "https://spring.io/blog/2026/12/04/vault-managed-secrets-revisited",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Mark Paluch giới thiệu {{ManagedSecret}} (Spring Vault 4.1): khai báo secret cùng consumer trong một API, consumer được gọi mỗi khi Vault tạo hoặc xoay vòng secret. Khó khăn thật nằm ở phía client: ít connection pool JDBC hỗ trợ đổi credential lúc chạy (HikariCP là một, nhưng cần listener cập nhật MXBean và soft-evict). Lưu ý: {{ManagedSecret}} không nhận giá trị ban đầu (Spring Vault không cache), chỉ nhận sự kiện xoay vòng và lỗi.",
+      "why": "Xoay vòng password DB mà không restart service là yêu cầu phổ biến ở ngân hàng/fintech; biết bẫy connection pool giúp tránh sự cố lúc rotate.",
+      "interview_q": "Vault xoay password DB mỗi giờ. Bạn bảo đảm HikariCP không dùng credential cũ và không rớt request thế nào?",
+      "related": [
+        "security-001"
+      ],
+      "tags": [
+        "vault",
+        "secrets"
+      ]
+    },
+    {
+      "title_vi": "Spring Vault: chứng chỉ TLS/mTLS tự cấp và tự xoay vòng bằng SSL bundle",
+      "title": "Managed Certificates with Spring Vault",
+      "url": "https://spring.io/blog/2026/12/10/vault-managed-certificates",
+      "source": "Spring Blog",
+      "category": "tech",
+      "summary": "Phần hai của chuỗi bài về Vault: {{ManagedCertificate}} cấp chứng chỉ từ PKI engine và lên lịch xoay vòng trước khi hết hạn. Spring Cloud Vault có thể đăng ký SSL bundle từ cấu hình YAML (role, common-name), dùng cho server TLS, trust bundle riêng và mTLS (server đặt {{client-auth: need}}, Spring Security ánh xạ CN sang user). Không cần PEM hay keytool. Mẫu hướng tới Spring Vault 4.1 và Spring Cloud Vault 5.1; connection pool và driver quyết định việc đổi credential lúc chạy có mượt không.",
+      "why": "Chứng chỉ ngắn hạn và mTLS nội bộ ngày càng phổ biến; tự động hoá việc cấp và xoay vòng giúp tránh sự cố hết hạn chứng chỉ lúc nửa đêm.",
+      "interview_q": "Thiết kế mTLS giữa các microservice: cấp, xoay vòng, thu hồi chứng chỉ và ánh xạ danh tính sang user ở tầng ứng dụng thế nào?",
+      "related": [
+        "security-001"
+      ],
+      "tags": [
+        "vault",
+        "tls",
+        "mtls"
+      ]
+    },
+    {
+      "title_vi": "Newscast: những điểm nổi bật của JDK 28 sau khi chốt tính năng",
+      "title": "Everything Great in JDK 28 (Inside Java Newscast #118)",
+      "url": "https://inside.java/newscast/118/",
+      "source": "Inside Java",
+      "category": "tech",
+      "summary": "Newscast #118 (5/12/2026) cho biết JDK 28 đã vào ramp-down phase 1 nên danh sách tính năng đã đóng băng. Chính thức: PEM API (JEP 542) và Structured Concurrency (JEP 543). Cải tiến GC/ZGC (JEP 546, 545, 535) và biên dịch code AOT (JEP 544). Preview: value classes (JEP 401), strict field initialization (JEP 539), lazy constants (JEP 547). Incubator: Simple JSON API (JEP 540) và Vector API (JEP 548).",
+      "why": "Biết lộ trình JDK tiếp theo giúp bạn trả lời câu hỏi nên nâng LTS nào và tính năng nào đáng đợi.",
+      "interview_q": "Team đang chạy Java 21. Bạn đánh giá thế nào việc nâng lên bản LTS kế tiếp và dùng Structured Concurrency khi nó chính thức?",
+      "related": [
+        "modern-001"
+      ],
+      "tags": [
+        "jdk28",
+        "jep"
+      ]
+    }
+  ]
+}
