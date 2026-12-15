@@ -19250,4 +19250,823 @@ Hệ thống gửi email nền khoảng 20.000 email/giờ qua hàng đợi. Ban
   ],
   tags: ['SequencedCollection', 'Deque', 'Java 21', 'queue', 'LinkedList', 'Stream.toList', 'senior']
 },
+{
+  id: 'core-129',
+  topic: 'core',
+  level: 'senior',
+  q: 'Viết một LRU cache từ đầu bằng HashMap kết hợp doubly linked list O(1) cho get/put, giải thích tại sao LinkedHashMap có sẵn không đủ trong production đa luồng, và so sánh với cách dùng LinkedHashMap(accessOrder=true).',
+  a: `**Tóm tắt:** LRU (Least Recently Used) cache cần O(1) cho get/put — dùng HashMap tra key → node, doubly linked list duy trì thứ tự truy cập (đầu = cũ nhất, cuối = mới nhất). LinkedHashMap(accessOrder=true) làm LRU đơn giản nhưng không thread-safe (get cũng sửa danh sách), không có TTL/stats, và bọc synchronizedMap làm mọi đọc thành tuần tự; production nên dùng Caffeine hoặc tự viết striped lock.
+### Thuật ngữ (giải thích lần đầu)
+- **LRU (Least Recently Used):** chính sách xoá phần tử lâu nhất không được truy cập khi cache đầy, dựa trên tính cục bộ thời gian (temporal locality: cái vừa dùng sắp dùng lại).
+- **Doubly linked list (danh sách liên kết đôi):** mỗi node có con trỏ prev/next, cho phép xoá/chèn O(1) khi đã có tham chiếu node; dùng dummy head/tail để tránh kiểm tra null.
+- **Striped lock (khóa phân mảnh):** chia cache thành N segment, mỗi segment một khoá riêng; key hash vào segment để giảm tranh chấp (như ConcurrentHashMap/Caffeine).
+### Cái gì - vì sao cần - cơ chế bên trong
+1. **Cấu trúc O(1):** HashMap<Key, Node> tra node theo key; Node chứa key, value, prev, next. Danh sách: head (dummy) <-> node1 <-> node2 <-> ... <-> tail (dummy). Head.next = entry cũ nhất (LRU), tail.prev = entry mới nhất (MRU).
+2. **Get(key):** HashMap.get(key) → node. Nếu có: unlink(node) rồi addToTail(node) (di chuyển lên MRU), trả value. O(1) vì HashMap O(1) trung bình + linked list unlink/add O(1).
+3. **Put(key, value):** Nếu key tồn tại: cập nhật value, unlink/addToTail. Nếu mới: tạo node, addToTail, HashMap.put(key, node). Nếu size > capacity: evict head.next (unlink + HashMap.remove).
+4. **Tại sao LinkedHashMap(accessOrder) không đủ production:**
+   - **Không thread-safe:** get cũng sửa danh sách (di chuyển entry ra cuối) → hai luồng cùng get có thể làm hỏng con trỏ (vòng lặp vô hạn, mất entry); nếu một luồng vừa lặp (iterate) vừa sửa thì có thể ném ConcurrentModificationException.
+   - **Bọc Collections.synchronizedMap()** biến mọi get/put thành tuần tự → throughput tụt dưới tải cao.
+   - **Không có TTL/expire, không có thống kê hit rate/eviction count.**
+   - **LRU thuần dễ "cache pollution":** một lần quét tuần tự đẩy hết entry nóng ra khỏi cache.
+5. **Cách làm an toàn đa luồng:**
+   - **Một khoá toàn cục (coarse lock):** ReentrantLock bảo vệ cả HashMap và linked list. Đơn giản nhưng throughput giới hạn (~100k ops/s trên 8 core).
+   - **Striped lock (khuyên dùng):** Chia N segment (ví dụ 64), mỗi segment một ReentrantLock + HashMap + linked list riêng. Key hash vào segment → chỉ lock segment đó. Guava Cache dùng segmented lock tương tự; Caffeine thì khác (ConcurrentHashMap kèm bộ đệm ghi/đọc để giảm tranh chấp), nhưng cùng ý tưởng tránh một khoá toàn cục.
+   - **Read-write lock:** ít hiệu quả vì get cũng là ghi (di chuyển node).
+### Code minh hoạ: LRU thread-safe striped (đơn giản hóa, ≤ 60 dòng)
+
+~~~java
+public final class StripedLruCache<K, V> {
+    private static final int STRIPES = 64;                    // lũy thừa 2, chia đều theo hash
+    private final Segment<K, V>[] segments;
+    private final int capacityPerStripe;
+
+    @SuppressWarnings("unchecked")
+    public StripedLruCache(int totalCapacity) {
+        this.capacityPerStripe = Math.max(1, totalCapacity / STRIPES);
+        this.segments = new Segment[STRIPES];
+        for (int i = 0; i < STRIPES; i++) segments[i] = new Segment<>(capacityPerStripe);
+    }
+
+    public V get(K key) {
+        int idx = spread(key.hashCode()) & (STRIPES - 1);
+        return segments[idx].get(key);
+    }
+
+    public void put(K key, V value) {
+        int idx = spread(key.hashCode()) & (STRIPES - 1);
+        segments[idx].put(key, value);
+    }
+
+    private static int spread(int h) { return h ^ (h >>> 16); } // giống HashMap spread
+
+    private static final class Segment<K, V> {
+        private final int capacity;
+        private final Map<K, Node<K, V>> map = new HashMap<>();
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Node<K, V> head = new Node<>(null, null), tail = new Node<>(null, null);
+        { head.next = tail; tail.prev = head; }
+
+        Segment(int capacity) { this.capacity = capacity; }
+
+        V get(K key) {
+            lock.lock();
+            try {
+                Node<K, V> node = map.get(key);
+                if (node == null) return null;
+                unlink(node);
+                addToTail(node);
+                return node.value;
+            } finally { lock.unlock(); }
+        }
+
+        void put(K key, V value) {
+            lock.lock();
+            try {
+                Node<K, V> node = map.get(key);
+                if (node != null) {
+                    node.value = value;
+                    unlink(node);
+                    addToTail(node);
+                } else {
+                    if (map.size() >= capacity) evictLru();
+                    node = new Node<>(key, value);
+                    map.put(key, node);
+                    addToTail(node);
+                }
+            } finally { lock.unlock(); }
+        }
+
+        private void evictLru() {
+            Node<K, V> lru = head.next;
+            if (lru != tail) {
+                unlink(lru);
+                map.remove(lru.key);
+            }
+        }
+
+        private void unlink(Node<K, V> n) {
+            n.prev.next = n.next;
+            n.next.prev = n.prev;
+        }
+        private void addToTail(Node<K, V> n) {
+            n.prev = tail.prev; n.next = tail;
+            tail.prev.next = n; tail.prev = n;
+        }
+    }
+
+    private static final class Node<K, V> {
+        final K key; V value; Node<K, V> prev, next;
+        Node(K key, V value) { this.key = key; this.value = value; }
+    }
+}
+~~~
+
+### Bảng so sánh
+
+| Cách làm | Thread-safe | Throughput | TTL/Expire | Stats | Độ phức tạp |
+|---|---|---|---|---|---|
+| LinkedHashMap(accessOrder) + synchronizedMap | Có | Thấp (toàn cục tuần tự) | Không | Không | Rất thấp |
+| LinkedHashMap + ReentrantLock toàn cục | Có | Trung bình | Tự thêm | Tự thêm | Thấp |
+| **Striped lock (như code trên)** | **Có** | **Cao (song song theo segment)** | **Tự thêm** | **Tự thêm** | **Trung bình** |
+| Caffeine (thư viện) | Có | Rất cao | Có | Có | Dùng ngay |
+
+### Pitfall production
+- **Quên unlink/addToTail trong put khi key đã tồn tại:** entry cũ giữ nguyên vị trí thay vì thành mới nhất → thứ tự LRU sai, entry chờ evict không đúng như mong đợi (không tự gây leak: node cũ vẫn là node duy nhất trong map/list).
+- **Capacity không chia hết cho STRIPES:** một số segment lớn hơn 1 entry → phân bố không đều; dùng capacityPerStripe = (total + STRIPES - 1) / STRIPES.
+- **Hash collision gây chệch segment:** spread(h) giúp phân bố đều hơn, nhưng key đặc biệt (custom hashCode tồi) vẫn dồn segment.
+- **Eviction listener làm I/O nặng trong lock:** block các request khác; đưa listener ra ngoài lock hoặc dùng queue bất đồng bộ.
+- **Không có TTL → entry lỗi thời sống mãi:** thêm timestamp vào Node, evict khi get/put nếu quá hạn, hoặc dùng ScheduledExecutorService dọn định kỳ.
+
+### Ví dụ đời thực (production)
+Service tra cứu cấu hình merchant (~50.000 key) dùng LinkedHashMap LRU 10.000 entry bọc synchronizedMap. Dưới 3.000 QPS, p99 lên 400ms: mọi get phải lấy khoá chung. Chuyển sang StripedLruCache 64 segment: p99 xuống 3ms, throughput tăng 10 lần. Thêm TTL 10 phút cho entry cấu hình ít đổi, evict listener ghi metric (evicted, expired) thay vì log. Một job đồng bộ cấu hình toàn bộ hàng đêm từng gây "cache stampede" (toàn bộ entry hết hạn cùng lúc) → thêm jitter ±30% vào TTL, job reload dùng computeIfAbsent theo segment để không block luồng khác.
+
+### Trả lời mẫu khi phỏng vấn
+"LRU cache cần O(1) get/put: HashMap tra key ra node, doubly linked list giữ thứ tự truy cập (head = LRU, tail = MRU). Get tìm node, unlink rồi addToTail; put thêm node mới vào tail, đầy thì evict head.next. LinkedHashMap(accessOrder=true) làm LRU vài dòng nhưng không thread-safe — get cũng sửa list nên bọc synchronizedMap thì mọi đọc thành tuần tự, throughput sập. Production tôi viết striped lock: chia 64 segment, mỗi segment một ReentrantLock + HashMap + list riêng; key hash vào segment → chỉ lock segment đó, các segment khác chạy song song. Code trên ~60 dòng, p99 từ 400ms xuống 3ms dưới 3k QPS. Thêm TTL, evict listener async, jitter TTL tránh stampede. Nếu không muốn tự maintain, dùng Caffeine — W-TinyLFU tốt hơn LRU, có sẵn stats, async loading, maximumSize/expire."
+
+> Senior tip: LRU tự viết là nơi bug concurrency hay xuất hiện nhất (ConcurrentModificationException, vòng lặp vô hạn, OOM do entry không bị evict). Luôn test stress đa luồng (ví dụ jcstress hoặc tự viết thread pool hammer get/put) trước khi đưa production. Nếu không cần custom behavior đặc biệt, ưu tiên Caffeine — đã được chứng minh ở quy mô lớn.
+
+`,
+  follow: [
+    'Vì sao get() trong LRU cũng được coi là thao tác ghi (write), và hệ quả với concurrency?',
+    'Striped lock chọn số segment bao nhiêu là hợp lý, và tại sao thường chọn lũy thừa của 2?',
+    'So sánh LRU vs W-TinyLFU (Caffeine) khi có một lần quét tuần tự lớn (cache pollution).'
+  ],
+  tags: ['LRU', 'HashMap', 'doubly linked list', 'striped lock', 'concurrency', 'cache', 'senior']
+},
+{
+  id: 'core-130',
+  topic: 'core',
+  level: 'senior',
+  q: 'Viết một expression parser đơn giản (recursive descent) xử lý + - * / và ngoặc đơn, tuân thủ ưu tiên toán tử (* / trước + -), trả về cây AST hoặc tính trực tiếp. Giải thích grammar, cách xử lý left-recursion, và test case biên.',
+  a: `**Tóm tắt:** Expression parser đọc chuỗi số và toán tử, xây dựng cây cú pháp trừu tượng (AST) hoặc tính giá trị ngay. Dùng **recursive descent** (đệ quy xuống) với grammar phân cấp theo ưu tiên: expression → term → factor. Left-recursion (A → A + B) bị loại bằng vòng lặp trong code. Xử lý khoảng trắng, số âm, ngoặc lồng, chia cho 0, token không hợp lệ.
+### Thuật ngữ (giải thích lần đầu)
+- **Recursive descent parser:** parser viết bằng hàm đệ quy, mỗi hàm xử lý một non-terminal của grammar; đọc token từ trái sang phải, backtracking tối thiểu (LL(1)).
+- **Grammar (ngữ pháp) BNF/EBNF:** quy tắc sinh chuỗi hợp lệ. Ở đây:
+~~~text
+expr = term {('+'|'-') term}
+term = factor {('*'|'/') factor}
+factor = number | '(' expr ')' | '-' factor
+~~~
+- **AST (Abstract Syntax Tree):** cây đại diện cấu trúc biểu thức; node lá là số, node trong là toán tử. Dùng để evaluate, optimize, hoặc codegen.
+- **Left-recursion:** quy tắc như {{ expr → expr + term }} khiến recursive descent lặp vô hạn; giải pháp: viết vòng lặp {{ while (match('+')) }} thay vì gọi đệ quy {{ expr() }}.
+### Grammar và mapping sang code
+
+~~~text
+expression := term (('+' | '-') term)*     // mức ưu tiên thấp nhất: + -
+term       := factor (('*' | '/') factor)*  // mức trung gian: * /
+factor     := NUMBER | '(' expression ')' | '-' factor  // mức cao nhất: số, ngoặc, unary minus
+~~~
+
+- {{ expression() }} xử lý {{ + }} {{ - }} (left-associative: a - b - c = (a - b) - c).
+- {{ term() }} xử lý {{ * }} {{ / }} (left-associative).
+- {{ factor() }} xử lý số, {{ ( expression ) }}, và unary minus {{ -factor }} (để parse {{ -3 * 4 }} đúng).
+
+### Code minh hoạ: Parser tính trực tiếp (≤ 60 dòng, có main test)
+
+~~~java
+public final class ExpressionParser {
+    private final String input;
+    private int pos = 0;
+
+    public ExpressionParser(String input) { this.input = input; }
+
+    public double parse() {
+        double result = expression();
+        skipWhitespace();
+        if (pos != input.length()) throw new ParseException("Unexpected char at " + pos + ": " + input.charAt(pos));
+        return result;
+    }
+
+    // expression := term (('+' | '-') term)*
+    private double expression() {
+        double result = term();
+        while (true) {
+            skipWhitespace();
+            if (match('+')) result += term();
+            else if (match('-')) result -= term();
+            else break;
+        }
+        return result;
+    }
+
+    // term := factor (('*' | '/') factor)*
+    private double term() {
+        double result = factor();
+        while (true) {
+            skipWhitespace();
+            if (match('*')) result *= factor();
+            else if (match('/')) {
+                double divisor = factor();
+                if (divisor == 0) throw new ArithmeticException("Division by zero");
+                result /= divisor;
+            } else break;
+        }
+        return result;
+    }
+
+    // factor := NUMBER | '(' expression ')' | '-' factor
+    private double factor() {
+        skipWhitespace();
+        if (match('-')) return -factor();                 // unary minus
+        if (match('(')) {
+            double result = expression();
+            skipWhitespace();
+            if (!match(')')) throw new ParseException("Missing ')' at " + pos);
+            return result;
+        }
+        return parseNumber();
+    }
+
+    private double parseNumber() {
+        skipWhitespace();
+        int start = pos;
+        boolean hasDot = false;
+        while (pos < input.length()) {
+            char c = input.charAt(pos);
+            if (c >= '0' && c <= '9') { pos++; }
+            else if (c == '.' && !hasDot) { hasDot = true; pos++; }
+            else break;
+        }
+        if (start == pos) throw new ParseException("Expected number at " + pos);
+        return Double.parseDouble(input.substring(start, pos));
+    }
+
+    private void skipWhitespace() { while (pos < input.length() && Character.isWhitespace(input.charAt(pos))) pos++; }
+    private boolean match(char c) { skipWhitespace(); if (pos < input.length() && input.charAt(pos) == c) { pos++; return true; } return false; }
+
+    public static void main(String[] args) {
+        String[] tests = {
+            "1 + 2 * 3",              // 7 (ưu tiên *)
+            "(1 + 2) * 3",            // 9 (ngoặc)
+            "10 - 5 - 2",             // 3 (left-assoc)
+            "-3 * 4",                 // -12 (unary minus)
+            "2 * -3",                 // -6 (unary trong factor)
+            "10 / 3",                 // 3.333...
+            "  2.5  +  3.1 ",         // 5.6 (khoảng trắng, số thực)
+            "((1+2)*3)/4",            // 2.25 (ngoặc lồng)
+        };
+        for (String t : tests) {
+            try {
+                System.out.printf("%-20s => %s%n", "\"" + t + "\"", new ExpressionParser(t).parse());
+            } catch (Exception e) {
+                System.out.printf("%-20s => ERROR: %s%n", "\"" + t + "\"", e.getMessage());
+            }
+        }
+        // Test lỗi
+        System.out.println("--- Error cases ---");
+        System.out.println("1 + : " + runCatch("1 +"));
+        System.out.println("1 / 0 : " + runCatch("1 / 0"));
+        System.out.println("(1 + 2 : " + runCatch("(1 + 2"));
+    }
+    private static String runCatch(String s) { try { return String.valueOf(new ExpressionParser(s).parse()); } catch (Exception e) { return e.getClass().getSimpleName() + ": " + e.getMessage(); } }
+    static class ParseException extends RuntimeException { ParseException(String m) { super(m); } }
+}
+~~~
+
+### Mở rộng sang AST (để evaluate sau, optimize, hoặc in cây)
+
+~~~java
+sealed interface Expr permits NumberExpr, BinaryExpr, UnaryExpr {}
+record NumberExpr(double value) implements Expr {}
+record BinaryExpr(Expr left, char op, Expr right) implements Expr {}
+record UnaryExpr(char op, Expr expr) implements Expr {}
+
+// Trong factor(): thay vì tính, trả về Expr
+// expression(): build BinaryExpr(left, '+', right) trong vòng lặp
+// evaluate(Expr): switch (e) { case NumberExpr n -> n.value(); case BinaryExpr b -> apply(b.op(), evaluate(b.left()), evaluate(b.right())); ... }
+~~~
+
+### Bảng test case biên (edge cases)
+
+| Input | Kết quả mong đợi | Lý do |
+|---|---|---|
+| {{ "" }} (rỗng) | ParseException | Không có token |
+| {{ "   " }} | ParseException | Chỉ khoảng trắng |
+| {{ "1 +" }} | ParseException | Thiếu operand phải |
+| {{ "+ 1" }} | ParseException | Unary + không hỗ trợ (có thể thêm) |
+| {{ "1 / 0" }} | ArithmeticException | Chia cho 0 |
+| {{ "(1 + 2" }} | ParseException | Thiếu {{ ) }} |
+| {{ ") 1 + 2 (" }} | ParseException | Token lạ |
+| {{ "- - 3" }} | 3 | Double unary minus |
+| {{ "2 * -3" }} | -6 | Unary minus trong factor |
+| {{ "2 ^ 3" }} | ParseException | {{ ^ }} không trong grammar |
+| {{ "1e10" }} | ParseException | Scientific notation không hỗ trợ |
+| {{ "0.1 + 0.2" }} | 0.30000000000000004 | Floating point precision (IEEE 754) |
+
+### Pitfall production
+- **Left-recursion gây stack overflow:** grammar {{ expr → expr + term }} dịch thẳng sang code đệ quy sẽ lặp vô hạn. Luôn viết vòng lặp {{ while (match('+')) }} trong {{ expression() }}.
+- **Unary minus priority:** {{ -3 * 4 }} phải là {{ (-3) * 4 }} chứ không phải {{ -(3 * 4) }}. Grammar {{ factor → '-' factor }} đảm bảo unary minus bind chặt hơn {{ * }}.
+- **Số thực precision:** dùng {{ double }} cho đơn giản; tài chính phải dùng {{ BigDecimal }} (thay parseNumber trả BigDecimal, evaluate dùng BigDecimal).
+- **Integer overflow:** {{ parseNumber }} dùng {{ Double.parseDouble }}; nếu cần {{ long }} chính xác cho số nguyên lớn, tự parse digit-by-digit.
+- **Stack overflow expression quá sâu:** recursive descent dùng call stack; expression lồng hàng nghìn ngoặc có thể StackOverflowError. Production có thể chuyển sang shunting-yard (iterative) hoặc tăng stack size.
+
+### Ví dụ đời thực (production)
+Team cần parse công thức tính phí động do admin cấu hình (ví dụ: {{ "baseFee + percent * amount - discount" }}), lưu dưới DB, evaluate cho mỗi giao dịch. Parser recursive descent được nhúng vào library shared, thêm hàm {{ compile(String) -> Expr }} trả về AST, cache AST theo chuỗi công thức (ConcurrentHashMap). evaluate(Expr, Map<String, Double> vars) thay NumberExpr bằng node biến (VariableExpr, nhớ thêm vào danh sách {{ permits }} của sealed interface) tra map. Dưới 50.000 TPS, p99 evaluate < 0.2ms. Test fuzzing 100.000 chuỗi ngẫu nhiên (bao gồm lỗi) không crash. Một bug production: công thức {{ "-amount" }} bị parse sai vì grammar cũ không có unary minus → sửa {{ factor → '-' factor }}, thêm test case.
+
+### Trả lời mẫu khi phỏng vấn
+"Expression parser dùng recursive descent với grammar phân cấp theo ưu tiên: expression (+ -) → term (* /) → factor (số, ngoặc, unary minus). Left-recursion trong grammar ({{ expr → expr + term }}) không viết đệ quy được, phải dùng vòng lặp {{ while(match('+')) }} trong {{ expression() }}. Factor xử lý unary minus {{ -factor }} để {{ -3*4 }} ra -12. Code trên ~60 dòng có main test các case: ưu tiên toán tử, ngoặc lồng, unary minus, số thực, lỗi chia 0, thiếu ngoặc. Mở rộng sang AST dùng sealed interface + record (NumberExpr, BinaryExpr, UnaryExpr) để compile một lần, evaluate nhiều lần với biến khác nhau — dùng cho công thức phí động. Pitfall: left-recursion, unary minus priority, floating point precision, stack overflow expression sâu. Production tôi cache AST, dùng BigDecimal cho tiền tệ, fuzzing test 100k case."
+
+> Senior tip: Recursive descent đơn giản và đọc hiểu dễ, nhưng expression sâu (hàng nghìn ngoặc) gây StackOverflowError. Shunting-yard algorithm (Dijkstra) dùng stack explicit iterative, không đệ quy, phù hợp production cần độ sâu không giới hạn. Nếu chỉ parse công thức config admin (thường < 50 token), recursive descent đủ và dễ maintain.
+
+`,
+  follow: [
+    'Vì sao grammar {{ expr → expr + term }} gọi là left-recursive, và recursive descent không xử lý được?',
+    'Muốn thêm toán tử {{ % }} (modulo) và {{ ^ }} (lũy thừa, right-associative), sửa grammar và code như thế nào?',
+    'So sánh recursive descent vs shunting-yard: khi nào chọn cái nào?'
+  ],
+  tags: ['parser', 'recursive descent', 'expression', 'AST', 'grammar', 'left-recursion', 'senior']
+},
+{
+  id: 'core-131',
+  topic: 'core',
+  level: 'lead',
+  q: 'Thiết kế consistent hashing với virtual node bằng TreeMap: thêm/bỏ node vật lý, tính tỉ lệ key bị dồn lại (redistribution ratio) khi scale cluster. Giải thích tại sao TreeMap, cách chọn số virtual node, và trade-off so với hash ring đơn giản.',
+  a: `**Tóm tắt:** Consistent hashing ánh xạ key và node lên vòng tròn hash (0..2^32-1 hoặc Long.MAX_VALUE). Key gán cho node **thứ nhất theo chiều kim đồng hồ** (successor). **Virtual node (vnodes):** mỗi node vật lý đại diện bởi nhiều điểm trên vòng (100–200 vn) để phân bố đều hơn. Dùng **TreeMap<Long, String>** (hash → nodeId) tra successor O(log N) bằng {{ ceilingEntry }}, wrap về {{ firstEntry }} nếu null. Scale: thêm node → chỉ key giữa node mới và predecessor bị dồn; bỏ node → key của node đó chuyển cho successor. Redistribution ratio ≈ 1/(N+1) khi thêm, 1/N khi bỏ (N = số node vật lý, giả sử vnodes đủ nhiều).
+### Thuật ngữ (giải thích lần đầu)
+- **Consistent hashing:** kỹ thuật phân tán key sao cho khi thêm/bỏ node, chỉ một phần nhỏ key phải di chuyển (khác với {{ hash % N }} — đổi N thì hầu như mọi key đổi chỗ).
+- **Hash ring:** không gian hash (0..2^32-1) hình dung thành vòng tròn; node và key đều hash lên vòng.
+- **Virtual node (vnode):** một node vật lý tạo ra nhiều điểm ảo trên ring (hash(nodeId + "#" + vnodeIndex)) để làm mịn phân bố, giảm hotspot.
+- **Successor:** trên ring, node đầu tiên gặp khi đi theo chiều kim đồng hồ từ vị trí key.
+- **Redistribution ratio:** tỷ lệ key phải đổi node so với tổng key khi topology thay đổi.
+### Tại sao TreeMap?
+- {{ TreeMap }} (Red-Black tree) hỗ trợ {{ ceilingEntry(key) }} — tìm entry ≥ key trong O(log M) (M = tổng vnodes).
+- Nếu {{ ceilingEntry }} trả null (key lớn hơn mọi vnode) → wrap về {{ firstEntry() }} (node nhỏ nhất) — chính xác mô hình vòng tròn.
+- {{ put }}/{{ remove }} vnode O(log M). Dễ iterate range để debug/visualize.
+- Thay vì tự viết balanced BST, TreeMap trong JDK đã tối ưu. Lưu ý TreeMap **không** thread-safe khi vừa đọc vừa ghi không đồng bộ: đọc đồng thời nhiều luồng chỉ an toàn khi không có luồng ghi xen vào; production đa luồng nên dùng ConcurrentSkipListMap hoặc một lock bao cả cấu trúc.
+
+### Code minh hoạ: ConsistentHash với TreeMap + virtual node (≤ 60 dòng, có main demo)
+
+~~~java
+import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+
+public final class ConsistentHash {
+    private final TreeMap<Long, String> ring = new TreeMap<>();
+    private final int virtualNodesPerPhysical;
+    private final int replicaHashShift; // dùng để tách hash vnode
+
+    public ConsistentHash(int virtualNodesPerPhysical) {
+        this.virtualNodesPerPhysical = virtualNodesPerPhysical;
+        this.replicaHashShift = 32 - Integer.numberOfTrailingZeros(virtualNodesPerPhysical); // ước lượng bit
+    }
+
+    // Thêm node vật lý: tạo virtualNodesPerPhysical vnode trên ring
+    public void addNode(String nodeId) {
+        for (int i = 0; i < virtualNodesPerPhysical; i++) {
+            long hash = hash64(nodeId + "#" + i);
+            ring.put(hash, nodeId);
+        }
+    }
+
+    // Bỏ node vật lý: xoá tất cả vnode của nó
+    public void removeNode(String nodeId) {
+        for (int i = 0; i < virtualNodesPerPhysical; i++) {
+            long hash = hash64(nodeId + "#" + i);
+            ring.remove(hash);
+        }
+    }
+
+    // Tra node cho key: successor trên ring
+    public String getNode(String key) {
+        if (ring.isEmpty()) throw new IllegalStateException("Empty ring");
+        long hash = hash64(key);
+        Map.Entry<Long, String> entry = ring.ceilingEntry(hash);
+        if (entry == null) entry = ring.firstEntry(); // wrap around
+        return entry.getValue();
+    }
+
+    // Ước lượng redistribution ratio khi thêm node mới vào cluster N node
+    public double estimateRedistributionRatioOnAdd(int currentPhysicalNodes) {
+        if (currentPhysicalNodes <= 0) return 1.0;
+        return 1.0 / (currentPhysicalNodes + 1); // lý thuyết: key giữa node mới và predecessor
+    }
+
+    // Ước lượng khi bỏ node
+    public double estimateRedistributionRatioOnRemove(int currentPhysicalNodes) {
+        if (currentPhysicalNodes <= 1) return 1.0;
+        return 1.0 / currentPhysicalNodes; // key của node bị bỏ chuyển cho successor
+    }
+
+    // Đo thực tế: sinh ngẫu nhiên key, đếm bao nhiêu đổi node sau khi add/remove
+    public double measureRedistributionRatio(String newNodeId, int sampleKeys) {
+        Map<String, String> before = new HashMap<>();
+        for (int i = 0; i < sampleKeys; i++) {
+            String key = "key-" + ThreadLocalRandom.current().nextLong(Long.MAX_VALUE);
+            before.put(key, getNode(key));
+        }
+        addNode(newNodeId);
+        int changed = 0;
+        for (var e : before.entrySet()) {
+            if (!getNode(e.getKey()).equals(e.getValue())) changed++;
+        }
+        removeNode(newNodeId); // khôi phục
+        return (double) changed / sampleKeys;
+    }
+
+    private static long hash64(String s) {
+        // Đầu ra 64-bit: Murmur3 fmix64 finalizer xáo trộn String.hashCode() 32-bit
+        // (đây là fmix64, không phải splitmix64; nó làm đều phân bố nhưng không tạo thêm entropy ngoài 32 bit của hashCode)
+        long z = (s == null ? 0 : s.hashCode()) & 0xffffffffL;
+        z = (z ^ (z >>> 33)) * 0xff51afd7ed558ccdL;
+        z = (z ^ (z >>> 33)) * 0xc4ceb9fe1a85ec53L;
+        return z ^ (z >>> 33);
+    }
+
+    public static void main(String[] args) {
+        ConsistentHash ch = new ConsistentHash(100); // 100 vnode/node
+        ch.addNode("node-1");
+        ch.addNode("node-2");
+        ch.addNode("node-3");
+
+        // Test phân bố 10000 key
+        Map<String, Integer> dist = new HashMap<>();
+        for (int i = 0; i < 10000; i++) {
+            String node = ch.getNode("key-" + i);
+            dist.merge(node, 1, Integer::sum);
+        }
+        System.out.println("Phân bố 3 node (100 vnode each): " + dist);
+
+        // Scale up: thêm node-4
+        double ratioAdd = ch.measureRedistributionRatio("node-4", 50000);
+        System.out.printf("Thực tế redistribution khi thêm node-4: %.2f%% (lý thuyết ~%.2f%%)%n",
+            ratioAdd * 100, ch.estimateRedistributionRatioOnAdd(3) * 100);
+
+        // Scale down: bỏ node-2
+        Map<String, String> before = new HashMap<>();
+        for (int i = 0; i < 50000; i++) before.put("key-" + i, ch.getNode("key-" + i));
+        ch.removeNode("node-2");
+        int changed = 0;
+        for (var e : before.entrySet()) if (!ch.getNode(e.getKey()).equals(e.getValue())) changed++;
+        System.out.printf("Thực tế redistribution khi bỏ node-2: %.2f%% (lý thuyết ~%.2f%%)%n",
+            (double) changed / 50000 * 100, ch.estimateRedistributionRatioOnRemove(3) * 100);
+
+        // In ring order (debug)
+        System.out.println("Ring (hash -> node):");
+        ch.ring.forEach((h, n) -> System.out.printf("  %016x -> %s%n", h, n));
+    }
+}
+~~~
+
+### Chọn số virtual node (vnodes)
+- **Ít vnode (≤ 50):** phân bố không đều, node vật lý có thể nhận gấp 2–3 lần key trung bình (hotspot).
+- **Vừa (100–200):** cân bằng tốt giữa độ đều và bộ nhớ/CPU (M = N * vnodes entry trong TreeMap). 100 vnode cho 100 node = 10.000 entry — nhẹ.
+- **Nhiều (≥ 500):** phân bố rất đều nhưng TreeMap to, {{ ceilingEntry }} chậm hơn (log M), thêm/xoá node tốn thời gian (xoá hàng trăm entry).
+- **Kinh nghiệm:** bắt đầu 100–150 vnode/node; đo {{ max(load) / avg(load) }} (imbalance ratio) trên thực tế, điều chỉnh.
+
+### Trade-off so với hash ring đơn giản (không vnode, hoặc dùng array + binary search)
+
+| Tiêu chí | TreeMap + vnode | Sorted Array + binary search | Hash ring đơn giản (1 vnode/node) |
+|---|---|---|---|
+| Thêm/xoá node | O(vnodes log M) | O(M) (phải shift array) | O(N) |
+| Tra successor | O(log M) | O(log M) | O(log N) |
+| Phân bố đều | Tốt (vnodes làm mịn) | Tốt (vnodes) | Kém (hotspot rõ) |
+| Bộ nhớ | TreeMap overhead (~48 byte/entry) | Mảng compact (8 byte/entry + object) | Nhỏ nhất |
+| Concurrency | ConcurrentSkipListMap hoặc lock | Read-write lock / copy-on-write | Đơn giản hơn |
+| Triển khai | Dễ (JDK built-in) | Tự quản lý mảng | Dễ |
+
+### Pitfall production
+- **Hash function yếu:** dùng {{ String.hashCode() }} thô (32-bit, collision nhiều) hoặc {{ Object.hashCode() }} không ổn định giữa JVM run. **Bắt buộc dùng hash 64-bit tốt trên toàn bộ chuỗi** (Murmur3, xxHash, SipHash...) — code trên chỉ dùng Murmur3 fmix64 để xáo trộn {{ String.hashCode() }} 32-bit thành đầu ra 64-bit, nên entropy vẫn bị giới hạn ở 32 bit; muốn đúng 64-bit phải hash toàn bộ bytes của chuỗi.
+- **Vnode count không đồng nhất:** node mới add vnodes khác node cũ → phân bố lệch. Luôn dùng cùng {{ virtualNodesPerPhysical }} cho toàn cluster.
+- **Key phân bố không đều thực tế:** key có prefix chung (user:1001:*, user:1002:*) → hash có thể chen chúc. Fix phải xác định (deterministic): dùng hàm hash tốt trên toàn bộ key để khuếch tán prefix, hoặc tiền-hash key một lần rồi dùng giá trị đó ở mọi lần tra. Tuyệt đối không cộng salt ngẫu nhiên mỗi lần tra — cùng một key sẽ rơi xuống node khác nhau mỗi lần gọi và mapping bị phá vỡ.
+- **TreeMap không thread-safe:** đa luồng thêm/xoá node + tra cứu đồng thời → dùng {{ ConcurrentSkipListMap }} hoặc bọc lock (ReentrantReadWriteLock ưu tiên read).
+- **Redistribution ratio lý thuyết ≠ thực tế:** vnodes hữu hạn + hash không hoàn hảo → ratio thực tế cao hơn 1/(N+1). Luôn đo {{ measureRedistributionRatio }} trước khi scale production.
+- **Không có replication:** consistent hashing chỉ quyết định **primary** node. Cần replica factor (ví dụ 3) → lấy successor, successor của successor... Xử lý failover: khi node chết, key chuyển cho successor (replica 1 thành primary).
+
+### Ví dụ đời thực (production)
+Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node-13: lý thuyết redistribution 1/13 ≈ 7.7%, đo thực tế 8.3% (50k sample). Bỏ node-5 (giữ 11 node): lý thuyết 1/12 ≈ 8.3%, thực tế 9.1%. Imbalance ratio (max/avg load) = 1.12 (rất tốt). Dùng {{ ConcurrentSkipListMap }} cho concurrent read/write, lock chỉ khi add/remove node. Failover: node chết → health checker gọi {{ removeNode }}, key tự động route sang successor (replica 1). Không downtime, client chỉ thấy cache miss một lần (rebuild từ DB). So với {{ hash % N }} cũ: scale 12→13 khiến 92% key đổi chủ, gây thundering herd đổ DB.
+
+### Trả lời mẫu khi phỏng vấn
+"Consistent hashing dùng TreeMap lưu (hash64 → nodeId), key tra successor bằng {{ ceilingEntry }} wrap {{ firstEntry }}. Mỗi node vật lý tạo 100–200 virtual node (hash(nodeId#i)) để phân bố đều. Thêm node: chỉ key giữa node mới và predecessor bị dồn (≈ 1/(N+1)). Bỏ node: key của node đó chuyển cho successor (≈ 1/N). Code demo ~60 dòng có hash64 (Murmur3 fmix64 trên hashCode), add/remove/getNode, estimate/measure redistribution ratio. Production dùng ConcurrentSkipListMap cho thread-safe, replication factor 3 lấy 3 successor liên tiếp. Pitfall: hash yếu (phải là hàm hash tốt trên toàn bộ chuỗi), vnode count không đồng nhất, redistribution ratio thực tế cao hơn lý thuyết do hash không hoàn hảo — luôn đo trước khi scale. So với {{ hash % N }}: scale 12→13 node, consistent hashing chỉ dồn ~8% key, còn modulo dồn 92%."
+
+> Senior tip: Consistent hashing chỉ giải quyết **data placement**, không giải quyết **data replication** hay **failover**. Production cần: (1) replication factor ≥ 3 (lấy N successor), (2) health check tự động removeNode khi node chết, (3) client/cache library cache mapping cục bộ (stale read acceptable) để giảm tra TreeMap, (4) monitor {{ redistribution_ratio }} và {{ imbalance_ratio }} khi scale. Nếu dùng Redis Cluster, nó đã làm sẵn (16384 hash slot + replica) — không tự viết lại trừ khi build infra tùy chỉnh.
+
+`,
+  follow: [
+    'Tại sao dùng hash 64-bit (splitmix64) thay vì {{ String.hashCode() }} 32-bit?',
+    'Consistent hashing so với rendezvous hashing (HRW) khác nhau ra sao, khi nào chọn cái nào?',
+    'Khi node bị nghi ngờ chậm (không chết hẳn), làm sao tránh chuyển key sang successor rồi phải chuyển lại (flapping)?'
+  ],
+  tags: ['consistent hashing', 'TreeMap', 'virtual node', 'distributed systems', 'scaling', 'lead']
+},
+{
+  id: 'core-132',
+  topic: 'core',
+  level: 'mid',
+  q: 'Live-coding: Viết LRU cache 2 cách — (a) dùng {{LinkedHashMap(accessOrder=true)}} 5 dòng, (b) tự cài {{HashMap}} + doubly linked list O(1). Có {{get}}, {{put}}, {{removeEldest}}, demo chạy. Interviewer sẽ hỏi: thêm TTL, thread-safe, weight-based eviction thì sửa sao?',
+  a: `**Tóm tắt:** LRU cache cần {{get}}/{{put}} O(1) và xoá phần tử cũ nhất khi đầy. Cách 1: {{LinkedHashMap(accessOrder=true)}} + override {{removeEldestEntry}} — 5 dòng, production-ready cho single-thread. Cách 2: {{HashMap<K, Node>}} + doubly linked list (head/tail sentinel) — {{get}} dịch node lên head, {{put}} thêm head, evict tail.prev; dùng khi cần mở rộng (TTL, weight, concurrent).
+### Cách 1: LinkedHashMap(accessOrder) — 5 dòng chuẩn
+  {{LinkedHashMap}} giữ thứ tự truy cập (access-order) khi {{accessOrder=true}}. Override {{removeEldestEntry}} trả {{size() > capacity}}. {{get}}/{{put}} tự cập nhật thứ tự nhờ implementation bên trong.
+  ~~~java
+  // LRU cache dùng LinkedHashMap — thread-unsafe, dùng cho single-thread hoặc bọc Collections.synchronizedMap
+  class LRUCacheLinked<K, V> extends LinkedHashMap<K, V> {
+      private final int capacity;
+      LRUCacheLinked(int capacity) {
+          super(capacity, 0.75f, true); // accessOrder = true
+          this.capacity = capacity;
+      }
+      @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+          return size() > capacity;
+      }
+      // Demo
+      public static void main(String[] args) {
+          LRUCacheLinked<String, Integer> cache = new LRUCacheLinked<>(3);
+          cache.put("a", 1); cache.put("b", 2); cache.put("c", 3);
+          System.out.println("After put a,b,c: " + cache); // {a=1, b=2, c=3}
+          cache.get("a"); // truy cập a -> a thành MRU
+          cache.put("d", 4); // evict b (LRU)
+          System.out.println("After get(a), put(d): " + cache); // {a=1, c=3, d=4}
+      }
+  }
+  ~~~
+### Cách 2: Tự cài HashMap + Doubly Linked List — O(1) thuần túy
+  Cấu trúc: {{HashMap<K, Node<K,V>> map}} + {{Node}} có {{prev}}/{{next}} trỏ tới sentinel {{head}} (MRU) và {{tail}} (LRU).
+  - {{get(key)}}: tìm node trong map, {{unlink}} nó khỏi list, {{addToHead}} (thành MRU), trả value.
+  - {{put(key, value)}}: nếu key tồn tại -> cập nhật value + moveToHead; nếu mới -> tạo node, {{addToHead}}, {{map.put}}; nếu {{size > capacity}} -> {{removeTail}} (LRU) và {{map.remove}}.
+  - {{addToHead}}, {{removeNode}}, {{moveToHead}}, {{popTail}} đều O(1) thao tác con trỏ.
+  ~~~java
+  // LRU cache tự cài — O(1) get/put, dễ mở rộng TTL/weight/concurrent
+  class LRUCache<K, V> {
+      static class Node<K, V> {
+          K key; V val; Node<K, V> prev, next;
+          Node(K k, V v) { key = k; val = v; }
+      }
+      private final int capacity;
+      private final Map<K, Node<K, V>> map = new HashMap<>();
+      private final Node<K, V> head = new Node<>(null, null), tail = new Node<>(null, null);
+      LRUCache(int capacity) { this.capacity = capacity; head.next = tail; tail.prev = head; }
+
+      public V get(K key) {
+          Node<K, V> node = map.get(key);
+          if (node == null) return null;
+          moveToHead(node);
+          return node.val;
+      }
+      public void put(K key, V value) {
+          Node<K, V> node = map.get(key);
+          if (node != null) { node.val = value; moveToHead(node); return; }
+          Node<K, V> nw = new Node<>(key, value);
+          map.put(key, nw); addToHead(nw);
+          if (map.size() > capacity) { Node<K, V> lru = popTail(); map.remove(lru.key); }
+      }
+      private void addToHead(Node<K, V> n) { n.next = head.next; n.prev = head; head.next.prev = n; head.next = n; }
+      private void removeNode(Node<K, V> n) { n.prev.next = n.next; n.next.prev = n.prev; }
+      private void moveToHead(Node<K, V> n) { removeNode(n); addToHead(n); }
+      private Node<K, V> popTail() { Node<K, V> lru = tail.prev; removeNode(lru); return lru; }
+
+      // Demo
+      public static void main(String[] args) {
+          LRUCache<String, Integer> cache = new LRUCache<>(3);
+          cache.put("a", 1); cache.put("b", 2); cache.put("c", 3);
+          System.out.println("get(a)=" + cache.get("a")); // 1
+          cache.put("d", 4); // evict b
+          System.out.println("get(b)=" + cache.get("b")); // null
+          System.out.println("get(c)=" + cache.get("c")); // 3
+      }
+  }
+  ~~~
+### Phân tích độ phức tạp & Clarify
+  | Yêu cầu | LinkedHashMap | Tự cài HashMap+DLL |
+  |---|---|---|
+  | {{get}}/{{put}} | O(1) trung bình (expected, theo HashMap) | O(1) trung bình (expected, vẫn phụ thuộc HashMap) |
+  | Eviction policy | Chỉ LRU (removeEldestEntry) | Dễ đổi: LFU, TTL, weight, ARC |
+  | Thread-safe | Không (bọc synchronizedMap thì tuần tự hoá) | Không (cần lock độc quyền bao cả map + list cho cả get lẫn put; ConcurrentHashMap một mình không đủ) |
+  | Memory overhead | Entry + linked list node (JDK internal) | Node object riêng (key, val, prev, next) |
+  | Code size | ~10 dòng | ~50 dòng |
+  **Clarify trước khi code:** (1) Single-thread hay multi-thread? (2) Cần TTL/expire không? (3) Capacity cố định hay dynamic? (4) Cache miss penalty cao (cần write-through/write-behind)?
+### Test case biên
+  - Capacity = 1: put A, put B -> chỉ B tồn tại.
+  - Get key không tồn tại -> null, không thay đổi thứ tự.
+  - Put key đã có -> cập nhật value, node lên MRU, size không tăng.
+  - Put null key/value (nếu cho phép) -> xử lý nhất quán.
+  - Concurrency: 2 thread put/get cùng lúc -> data race (cần lock bao trọn cả HashMap lẫn linked list; ConcurrentHashMap một mình không bảo vệ được thao tác gộp map+list).
+### Mở rộng khi interviewer hỏi tiếp
+  - **TTL (time-to-live):** Thêm field {{expireAt}} vào {{Node}}, {{get}} kiểm tra hết hạn -> remove trả null. Background thread dọn dẹp expired (hoặc lazy khi get/put).
+  - **Thread-safe:** Bọc bằng lock độc quyền ({{ReentrantLock}} hoặc striped lock theo segment) bao quanh **cả** get lẫn put. **Không** dùng read lock của {{ReentrantReadWriteLock}} cho get: get của LRU phải di chuyển node lên MRU nên tự nó là thao tác ghi — nhiều reader cùng giữ read lock sẽ đua nhau sửa linked list. RWLock chỉ hợp lệ nếu get không reorder, nhưng khi đó không còn là LRU chính xác nữa.
+  - **Weight-based eviction:** Thêm {{weight}} vào Node, track {{totalWeight}}, evict cho đến khi {{totalWeight <= capacity}}.
+  - **LFU / ARC:** Cần frequency counter (LFU) hoặc 2 list (ARC) — tự cài mới làm được, LinkedHashMap không hỗ trợ.
+  - **Distributed cache:** Dùng Redis ({{SET}} + {{EXPIRE}} + Lua script) hoặc consistent hashing sharding.
+### Pitfall production
+  - Dùng {{LinkedHashMap}} mà quên {{accessOrder=true}} -> thành FIFO (insertion-order), không phải LRU.
+  - {{removeEldestEntry}} trả {{size() >= capacity}} (sai) -> evict sớm 1 phần tử.
+  - Tự cài DLL: quên cập nhật {{prev}}/{{next}} khi {{addToHead}}/{{removeNode}} -> list vỡ, loop vô tận.
+  - Multi-thread không đồng bộ -> {{ConcurrentModificationException}} hoặc dữ liệu hỏng (node trỏ sai).
+### Ví dụ đời thực
+  Service gợi ý sản phẩm cache 10k item/user, capacity 100. Dùng {{LinkedHashMap}} ban đầu. Sau 3 tháng thêm yêu cầu: item có {{priority}} (weight), item hết hạn sau 1h (TTL). Chuyển sang tự cài: thêm {{weight}}, {{expireAt}} vào Node, {{get}} check TTL, eviction loop while {{totalWeight > capacity}}. Thêm lock độc quyền quanh cả get/put (hoặc striped lock theo segment) cho concurrent read-heavy (90% get) — vì get cũng sửa thứ tự nên vẫn phải đồng bộ hoá mỗi get, không có đường tắt bằng read lock. Latency p99 {{get}} < 0.5ms, eviction loop < 1ms.
+### Trả lời mẫu khi phỏng vấn
+  "LRU cache có 2 cách chính. Cách nhanh: extend LinkedHashMap(accessOrder=true) override removeEldestEntry trả size > capacity — xong 5 dòng, dùng cho single-thread hoặc bọc synchronizedMap. Cách đầy đủ: HashMap + doubly linked list với head/tail sentinel. Get tìm node, unlink, addToHead; Put thêm head, size > capacity thì popTail remove LRU. Cách 2 dài hơn (~50 dòng) nhưng dễ mở rộng: thêm TTL (field expireAt, check khi get), thread-safe (lock độc quyền bao cả get/put vì get cũng sửa thứ tự — không dùng read lock cho get), weight-based eviction (track totalWeight). Clarify trước: single/multi-thread, có TTL không, capacity động không. Test biên: capacity=1, get missing, put trùng key, concurrency. Production pitfall: quên accessOrder=true, removeEldestEntry sai dấu, DLL con trỏ vỡ, race condition."
+> Senior tip: LinkedHashMap(accessOrder=true) chỉ hỗ trợ LRU; nếu cần TTL, weight hoặc LFU thì phải tự cài HashMap + doubly linked list. Với đa luồng, bọc LinkedHashMap bằng Collections.synchronizedMap (an toàn nhưng tuần tự hoá mọi thao tác) hoặc tự cài striped lock bao cả map + list; đừng thay bằng ConcurrentHashMap một mình — nó không duy trì thứ tự LRU hay cơ chế evict, và get vẫn phải sửa thứ tự nên không thể chạy hoàn toàn song song kiểu read-only.
+  `,
+  follow: [
+    'Nếu dùng LinkedHashMap trong multi-thread, Collections.synchronizedMap đủ không, hay cần ConcurrentHashMap?',
+    'LFU cache tự cài thế nào? Cần thêm cấu trúc dữ liệu gì so với LRU?',
+    'Redis làm LRU thế nào (allkeys-lru, volatile-lru), và khác tự cài JVM ra sao?'
+  ],
+  tags: ['LRU', 'LinkedHashMap', 'doubly linked list', 'cache', 'live-coding', 'mid']
+},
+{
+  id: 'core-133',
+  topic: 'core',
+  level: 'mid',
+  q: 'Live-coding: Viết expression parser đệ quy xuống (recursive descent) xử lý + - * / ^, ngoặc (), số âm, biến (x, y), hàm (sin, max). Trả về AST hoặc tính trực tiếp. Interviewer hỏi: thêm operator mới (%), error recovery, precedence table externalized thì sửa sao?',
+  a: `**Tóm tắt:** Recursive descent parser dùng các hàm tương ứng ngữ pháp: {{expression}} (cấp thấp + -), {{term}} (* /), {{factor}} (^ unary), {{primary}} (số, biến, hàm, ngoặc). Mỗi hàm ăn token, trả về node AST hoặc giá trị. Tokenizer tách chuỗi thành {{NUMBER}}, {{IDENT}}, {{OP}}, {{LPAREN}}, {{RPAREN}}, {{COMMA}}, {{EOF}}. Precedence: ^ (right-assoc) > * / > + -; unary - có precedence cao hơn *.
+### Grammar (EBNF)
+  expression  = term { ('+' | '-') term }*
+  term        = factor { ('*' | '/') factor }*
+  factor      = primary [ '^' factor ]           // right-assoc
+  primary     = NUMBER | IDENT [ '(' args ')' ] | '(' expression ')' | '-' primary
+  args        = expression { ',' expression }*
+### Tokenizer & AST Node
+  ~~~java
+  enum Type { NUMBER, IDENT, PLUS, MINUS, MUL, DIV, POW, LPAREN, RPAREN, COMMA, EOF }
+  record Token(Type type, String text, double value) {}
+  sealed interface Expr permits Num, Var, Call, Binary, Unary {}
+  record Num(double value) implements Expr {}
+  record Var(String name) implements Expr {}
+  record Call(String fn, List<Expr> args) implements Expr {}
+  record Binary(Expr left, Type op, Expr right) implements Expr {}
+  record Unary(Type op, Expr expr) implements Expr {}
+  ~~~
+### Parser (recursive descent) — tính trực tiếp (interpreter pattern)
+  ~~~java
+  class Parser {
+      private final String input; private int pos = 0; private Token cur;
+      Parser(String input) { this.input = input; next(); }
+      private void next() { /* TODO tokenizer: skip space, đọc số/ident/op/paren rồi gán cur — snippet này lược bỏ thân hàm để tập trung vào parser, demo bên dưới giả định next() đã cài đặt */ }
+      double parse() { double v = expression(); if (cur.type != Type.EOF) throw new RuntimeException("Extra input"); return v; }
+      double expression() { double v = term(); while (cur.type == Type.PLUS || cur.type == Type.MINUS) { Type op = cur.type; next(); double r = term(); v = (op == Type.PLUS) ? v + r : v - r; } return v; }
+      double term() { double v = factor(); while (cur.type == Type.MUL || cur.type == Type.DIV) { Type op = cur.type; next(); double r = factor(); v = (op == Type.MUL) ? v * r : v / r; } return v; }
+      double factor() { double v = primary(); if (cur.type == Type.POW) { next(); double r = factor(); v = Math.pow(v, r); } return v; }
+      double primary() {
+          if (cur.type == Type.NUMBER) { double v = cur.value; next(); return v; }
+          if (cur.type == Type.IDENT) { String name = cur.text; next(); if (cur.type == Type.LPAREN) return call(name); return variable(name); }
+          if (cur.type == Type.LPAREN) { next(); double v = expression(); expect(Type.RPAREN); return v; }
+          if (cur.type == Type.MINUS) { next(); return -primary(); } // unary minus
+          throw new RuntimeException("Unexpected: " + cur);
+      }
+      double call(String fn) { expect(Type.LPAREN); List<Double> args = new ArrayList<>(); if (cur.type != Type.RPAREN) { args.add(expression()); while (cur.type == Type.COMMA) { next(); args.add(expression()); } } expect(Type.RPAREN); return builtin(fn, args); }
+      double builtin(String fn, List<Double> a) { return switch (fn) { case "sin" -> Math.sin(a.get(0)); case "cos" -> Math.cos(a.get(0)); case "max" -> a.stream().max(Double::compare).orElseThrow(); case "min" -> a.stream().min(Double::compare).orElseThrow(); default -> throw new RuntimeException("Unknown fn: " + fn); }; }
+      double variable(String name) { throw new RuntimeException("Variable not bound: " + name); } // dùng map biến thực tế
+      void expect(Type t) { if (cur.type != t) throw new RuntimeException("Expect " + t); next(); }
+  }
+  ~~~
+### Demo chạy (main)
+  ~~~java
+  public static void main(String[] args) {
+      System.out.println(new Parser("3 + 4 * 2 / (1 - 5) ^ 2").parse()); // 3.5
+      System.out.println(new Parser("-3 ^ 2").parse());                  // 9 = (-3)^2: primary xử lý unary trước, factor sau đó mới áp ^
+      System.out.println(new Parser("sin(0) + max(1, 2, 3)").parse());   // 3.0
+  }
+  ~~~
+### Phân tích độ phức tạp
+  - Time: O(n) token, mỗi token xử lý O(1) (mỗi hàm gọi đệ quy tối đa độ sâu precedence).
+  - Space: O(h) call stack, h = nesting depth (ngoặc, precedence). Expression 1000 token lồng sâu tạo ra hàng nghìn frame (mỗi cấp lồng đi qua expression→term→factor→primary) và có thể gây StackOverflowError tuỳ -Xss mặc định — không được mặc định là an toàn.
+  - Không backtracking: LL(1) predictive (peek 1 token).
+### Clarify trước khi code
+  (1) Tính trực tiếp (interpreter) hay build AST để dùng lại? (2) Precedence/associativity cố định hay configurable? (3) Hỗ trợ biến/hàm tuỳ biến? (4) Error handling: throw ngay hay thu lỗi, report vị trí, recover tiếp tục?
+### Test case biên
+  - Số âm: với grammar/code này, {{-3^2}} = 9 vì primary xử lý unary minus trước, factor sau đó mới áp {{^}} — tức là {{ (-3)^2 }}. (Ngược với Python/math convention {{ -3**2 = -9 }}, nơi {{^}} bind chặt hơn unary ở vế trái: muốn vậy phải đặt unary **ở trên** factor trong grammar.) Muốn {{ (-3)^2 }} tường minh thì viết {{ (-3)^2 }} vẫn là 9; muốn -9 theo convention Python thì phải đổi grammar, không thể chỉ đọc lại code này thành -9.
+  - Right-assoc ^: {{2^3^2}} = 2^(3^2) = 512, không phải (2^3)^2 = 64.
+  - Implicit multiplication: {{2(3+4)}} — grammar hiện tại không hỗ trợ (cần lookahead trong primary).
+  - Hàm 0/1/nhiều tham số: {{sin(0)}}, {{max(1)}}, {{max(1,2,3)}}.
+  - Lỗi: {{3 + * 4}}, {{(1+2}}, {{unknown(1)}}.
+### Mở rộng khi interviewer hỏi tiếp
+  - **Externalized precedence table:** Thay hardcode precedence bằng {{Map<Type, PrecedenceInfo>}} (precedence, associativity). {{expression(minPrec)}} loop while {{curPrec >= minPrec}}, recursive call với {{nextPrec}}.
+  - **Operator mới (%, //, <<):** Chỉ thêm token type, entry trong precedence table, case trong switch — không sửa cấu trúc parser.
+  - **Error recovery:** Bắt exception, sync tới token {{';'}} hoặc {{RPAREN}}/{{EOF}}, trả node {{ErrorExpr}}, tiếp tục parse.
+  - **Build AST thay vì eval:** Các hàm trả {{Expr}} node; sau đó có {{Evaluator}} duyệt AST (visitor) — tách parse khỏi eval, dễ optimize (constant folding, JIT compile AST).
+  - **Variable binding:** {{Map<String, Double> vars}} truyền vào {{Parser}}, {{variable}} lookup map.
+### Pitfall production
+  - Integer division: {{3/2}} = 1 (Java int) — parser dùng {{double}} nên {{1.5}}, ghi chú rõ.
+  - Stack overflow: expression rất sâu (nghìn ngoặc lồng) -> {{StackOverflowError}}; giải pháp: iterative parsing (shunting-yard) hoặc tăng {{-Xss}}.
+  - Number format: khoảng trắng, scientific notation ({{1e-3}}), underscore ({{1_000_000}}) — tokenizer cần xử lý.
+  - Identifier clash: biến {{max}} vs hàm {{max}} — quy ước: nếu theo sau {{'('}} thì là hàm.
+### Ví dụ đời thực
+  Team xây rule engine cho pricing: expression như {{base * (1 + tax) - discount(max(0, qty-100)*0.05, 50)}}. Parser recursive descent build AST, sau đó Evaluator compile sang bytecode (ASM) cho hot path 100k eval/sec. Thêm operator {{?:}} (ternary) và {{in}} (collection contains) bằng precedence table externalized — không động chạm parser core. Error recovery cho phép UI hiển thị nhiều lỗi cùng lúc (red squiggly).
+### Trả lời mẫu khi phỏng vấn
+  "Recursive descent parser: grammar expression->term->factor->primary, precedence: ^ (right) > */ > +-. Tokenizer tách NUMBER, IDENT, OP, paren. Mỗi hàm parse cấp độ precedence, trả về double (interpreter) hoặc Expr node (AST). Unary minus nằm trong primary nên được áp trước ^ trong code này: -3^2 = (-3)^2 = 9 (muốn -9 theo kiểu Python thì phải đặt unary ở trên factor). Demo 60 dòng có main test 3+4*2/(1-5)^2 = 3.5, -3^2 = 9, sin(0)+max(1,2,3)=3. Clarify: interpreter hay AST, precedence fixed/configurable, variable binding, error recovery. Mở rộng: externalize precedence table (Map<Type,PrecInfo>), thêm operator chỉ cập nhật table, error recovery sync tới ; hoặc ), build AST + visitor evaluator. Pitfall: integer division, stack overflow expression sâu, tokenizer scientific notation, variable vs function name clash."
+> Senior tip: Recursive descent là parser top-down (đi từ start symbol expression xuống term→factor→primary theo grammar), không phải bottom-up; shunting-yard là thuật toán iterative dùng stack tường minh chứ không xếp vào top-down/bottom-up của parser generator. Nếu thêm operator mới chỉ cần thêm token, precedence entry và case — parser core không đổi. Bẫy quen thuộc: 2^3^2 là right-assoc (512, không phải 64), và giá trị của -3^2 tuỳ grammar: code ở đây cho (-3)^2 = 9 vì unary nằm trong primary, còn Python cho -9 vì ** bind chặt hơn unary ở vế trái.
+  `,
+  follow: [
+    'Recursive descent so với shunting-yard (Dijkstra) khác nhau ra sao, khi nào chọn cái nào?',
+    'Làm sao thêm ternary operator {{a ? b : c}} (precedence thấp nhất, right-assoc) vào grammar?',
+    'Build AST xong, làm sao constant-folding (tính trước 2+3 thành 5) trước khi evaluate?'
+  ],
+  tags: ['parser', 'recursive descent', 'expression', 'AST', 'interpreter', 'live-coding', 'senior']
+},
+{
+  id: 'core-134',
+  topic: 'core',
+  level: 'lead',
+  q: 'Live-coding: Consistent hashing với virtual node (TreeMap), replication factor 3, health check tự động remove node fail, đo redistribution ratio thực tế vs lý thuyết. Interviewer hỏi: weighted node (capacity khác nhau), jump consistent hash (O(1) memory), rendezvous hashing (HRW) so sánh?',
+  a: `**Tóm tắt:** Consistent hashing map key -> node trên ring hash 64-bit. Dùng {{TreeMap<Long, String> ring}} lưu {{hash64(vnode) -> nodeId}}. Virtual node: mỗi node vật lý tạo {{V}} vnode (hash(nodeId#i)). {{getNode(key)}}: {{ring.ceilingEntry(hash(key))}} hoặc {{firstEntry}} (wrap). Replication factor {{R=3}}: lấy {{R}} successor liên tiếp (distinct nodeId). Health checker định kỳ ping, node fail -> {{removeNode}}. Redistribution ratio: thêm node -> key giữa node mới và predecessor bị dồn (~1/(N+1)); bỏ node -> key của node đó chuyển cho successor (~1/N).
+### Core implementation (≤ 60 dòng có main)
+  ~~~java
+  import java.util.*;
+  import java.util.concurrent.ConcurrentHashMap;
+  class ConsistentHash {
+      private final TreeMap<Long, String> ring = new TreeMap<>();
+      private final int vnodes;           // virtual nodes per physical node
+      private final int replication;      // replication factor
+      private final Set<String> live = ConcurrentHashMap.newKeySet();
+      ConsistentHash(int vnodes, int replication) { this.vnodes = vnodes; this.replication = replication; }
+      private long hash64(String s) {     // splitmix64
+          long z = (s.hashCode() & 0xffffffffL) + 0x9e3779b97f4a7c15L;
+          z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+          z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+          return z ^ (z >>> 31);
+      }
+      public void addNode(String nodeId) {
+          live.add(nodeId);
+          for (int i = 0; i < vnodes; i++) ring.put(hash64(nodeId + "#" + i), nodeId);
+      }
+      public void removeNode(String nodeId) {
+          live.remove(nodeId);
+          for (int i = 0; i < vnodes; i++) ring.remove(hash64(nodeId + "#" + i));
+      }
+      // Lấy R node distinct cho replication (successor trên ring)
+      public List<String> getNodes(String key) {
+          long h = hash64(key);
+          List<String> res = new ArrayList<>();
+          Set<String> seen = new HashSet<>();
+          NavigableMap<Long, String> tail = ring.tailMap(h, true);
+          Iterator<Map.Entry<Long, String>> it = (tail.isEmpty() ? ring.entrySet() : tail.entrySet()).iterator();
+          while (res.size() < replication && it.hasNext()) {
+              String n = it.next().getValue();
+              if (live.contains(n) && seen.add(n)) res.add(n);
+          }
+          // wrap around nếu chưa đủ
+          it = ring.entrySet().iterator();
+          while (res.size() < replication && it.hasNext()) {
+              String n = it.next().getValue();
+              if (live.contains(n) && seen.add(n)) res.add(n);
+          }
+          return res;
+      }
+      // Ước lượng redistribution ratio khi thêm/bỏ node (lý thuyết)
+      double estimateAddRatio(int newTotalNodes) { return 1.0 / (newTotalNodes); }
+      double estimateRemoveRatio(int oldTotalNodes) { return 1.0 / oldTotalNodes; }
+      // Đo thực tế bằng sample key: snapshot mapping TRƯỚC khi add, rồi mới add và đếm key đổi node
+      double measureRedistributionRatioOnAdd(String newNodeId, int sampleKeys) {
+          Map<String, List<String>> before = new HashMap<>();
+          for (int i = 0; i < sampleKeys; i++) {
+              String key = "key-" + i;
+              before.put(key, getNodes(key));
+          }
+          addNode(newNodeId);
+          int changed = 0;
+          for (var e : before.entrySet()) {
+              if (!getNodes(e.getKey()).equals(e.getValue())) changed++;
+          }
+          removeNode(newNodeId); // rollback
+          return (double) changed / sampleKeys;
+      }
+      public static void main(String[] args) {
+          ConsistentHash ch = new ConsistentHash(100, 3);
+          for (int i = 1; i <= 5; i++) ch.addNode("node-" + i);
+          System.out.println("Key 'user:100' -> " + ch.getNodes("user:100")); // 3 replica
+          System.out.println("Add node-6, estimate redistribute: " + (ch.estimateAddRatio(6)*100) + "%");
+          ch.addNode("node-6");
+          System.out.println("Key 'user:100' -> " + ch.getNodes("user:100")); // có thể đổi replica
+          ch.removeNode("node-3");
+          System.out.println("After remove node-3: " + ch.getNodes("user:100"));
+      }
+  }
+  ~~~
+### Thread-safe & Production hardening
+  - {{TreeMap}} không thread-safe: dùng {{ConcurrentSkipListMap}} (JDK built-in) cho concurrent read/write; {{addNode}}/{{removeNode}} cần lock ({{ReentrantReadWriteLock}} write lock) vì xoá nhiều entry.
+  - Health checker: thread riêng ping mỗi 5s, 3 lần fail -> {{removeNode}}; recovery -> {{addNode}} (cần fencing token tránh split-brain).
+  - Client-side cache mapping: client giữ local copy ring (stale read acceptable), refresh TTL 10s -> giảm tra server.
+### Weighted node (capacity khác nhau)
+  Node lớn (8-core, 32GB) nhận nhiều key hơn node nhỏ (2-core, 8GB). Cách: {{vnodesPerNode = baseVnodes * weight}} (weight = capacity ratio). Ví dụ node-1 weight=3 -> 300 vnode, node-2 weight=1 -> 100 vnode. Khi đó tỉ lệ key phải chuyển **không** còn là 1/(N+1) như trường hợp mọi node weight bằng nhau, mà xấp xỉ bằng tỉ trọng của node mới: {{weight_mới / tổng weight sau khi thêm}} (thêm node weight=2 vào cluster 20 node weight=1: 2/22 ≈ 9.1% key chuyển sang node mới, không phải 1/21).
+### So sánh: Consistent Hashing vs Jump Consistent Hash vs Rendezvous Hashing (HRW)
+  | Tiêu chí | Consistent Hashing (TreeMap+vnode) | Jump Consistent Hash | Rendezvous Hashing (HRW) |
+  |---|---|---|---|
+  | Memory | O(N×V) entry TreeMap | O(1) | O(N) (chỉ node list) |
+  | Add/Remove node | O(V log N) | Chỉ thêm bucket cuối O(1) (đổi N); bỏ bucket ở giữa không hỗ trợ trực tiếp | O(1) |
+  | Lookup | O(log N) | O(1) | O(N) (score all nodes) |
+  | Weighted node | Dễ (vnodes ∝ weight) | Khó (cần phân chia bucket) | Dễ (score × weight) |
+  | Replication | Lấy R successor | Phức tạp (bucket mapping) | Lấy top-R score |
+  | Use case | Cache cluster, DB sharding | Google Chubby, internal sharding | Thrift/Load balancer, nhỏ N |
+  Jump Consistent Hash (Google 2014): {{bucket = jump(key, N)}}, thêm node chỉ đổi {{N->N+1}}, key di chuyển xác định, O(1) memory. Nhược: không weighted tự nhiên, replication phức tạp.
+  Rendezvous/HRW: {{score = hash(key, nodeId)}}, chọn top-R score cao nhất. Ưu: đơn giản, weighted dễ, không cần ring. Nhược: O(N) lookup (N>100 chậm), thêm node phải re-score tất cả key.
+### Pitfall production
+  - Hash function yếu ({{String.hashCode()}} 32-bit) -> collision, hotspot. **Bắt buộc splitmix64/Murmur3/xxHash 64-bit**.
+  - Vnode count không đồng nhất giữa node -> phân bố lệch. Luôn dùng cùng base vnode, weight nhân vào.
+  - Redistribution ratio thực tế > lý thuyết do hash không hoàn hảo + vnode hữu hạn. **Luôn đo sample trước khi scale production**.
+  - Không có replication factor -> node fail mất data. Luôn {{R >= 3}}.
+  - Split-brain: network partition làm health checker nhầm node chết -> removeNode -> key dồn sang node khác -> khi node hồi phục thêm lại -> key dồn lần 2 (flapping). Giải pháp: fencing token, grace period, quorum.
+### Ví dụ đời thực
+  Cache cluster 20 node, 150 vnode/node (3000 entry TreeMap), 2M key, R=3. Thêm node-21 (weight=2 -> 300 vnode): lý thuyết tỉ trọng node mới 2/22 ≈ 9.1% key chuyển sang, đo sample 100k key -> 9.6%. Bỏ node-5 (fail): trước khi bỏ có 20 node nên lý thuyết 1/20 ≈ 5.0% key phải chuyển (key của node-5 chuyển cho successor), đo -> 6.1% (vnode hữu hạn). Imbalance ratio max/avg = 1.08. Health checker 5s interval, 3 fail -> remove, client cache TTL 10s. So với modulo hash: scale 20->21 dồn ~95% key, thundering herd đổ DB. Consistent hashing ở đây chỉ dồn ~9% (node mới weight=2; nếu thêm node weight=1 như các node cũ thì chỉ ~4.8% = 1/21), DB load tăng nhẹ, không downtime.
+### Trả lời mẫu khi phỏng vấn
+  "Consistent hashing: TreeMap<Long,String> ring, hash64 splitmix64, V virtual node per physical node. getNode = ceilingEntry wrap firstEntry. Replication factor R=3 lấy R successor distinct. addNode/removeNode xoá V entry. Weighted node: vnodes ∝ weight. Thread-safe: ConcurrentSkipListMap + RWLock cho add/remove. Health checker ping, fail -> removeNode. Redistribution ratio lý thuyết add=1/(N+1), remove=1/N; thực tế đo sample. So sánh: Jump Consistent Hash O(1) memory, add node chỉ đổi N, nhưng weighted/replication khó. Rendezvous HRW O(N) lookup, đơn giản, weighted dễ, phù hợp N nhỏ. Production pitfall: hash yếu, vnode không đồng nhất, redistribution ratio thực tế > lý thuyết, split-brain flapping. Demo 60 dòng có main test add/remove node, replication."
+> Senior tip: Consistent hashing chỉ giải quyết **data placement**, không giải quyết **data replication** hay **failover**. Production cần: (1) replication factor ≥ 3 (lấy N successor), (2) health check tự động removeNode khi node chết, (3) client/cache library cache mapping cục bộ (stale read acceptable) để giảm tra TreeMap, (4) monitor redistribution_ratio và imbalance_ratio khi scale. Nếu dùng Redis Cluster, nó đã làm sẵn (16384 hash slot + replica) — không tự viết lại trừ khi build infra tùy chỉnh.
+  `,
+  follow: [
+    'Jump Consistent Hash hoạt động như thế nào (bước nhảy bucket), và tại sao nó O(1) memory?',
+    'Khi node bị nghi ngờ chậm (không chết hẳn), làm sao tránh flapping (remove/add lặp lại)?',
+    'Consistent hashing dùng TreeMap có bottleneck ở root node khi read cực cao (million QPS) — giải pháp gì?'
+  ],
+  tags: ['consistent hashing', 'virtual node', 'TreeMap', 'replication', 'jump consistent hash', 'rendezvous hashing', 'distributed systems', 'live-coding', 'lead']
+},
 );
