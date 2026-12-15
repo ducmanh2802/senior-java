@@ -1,6 +1,6 @@
 # T3736R — Fact-check nội dung mới của T3736
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-security.js`
 
@@ -20,3 +20,5 @@ validate.js: không lỗi cho js/data/q-security.js. check-owned: OK.
 Các lỗi còn lại của validate.js (q-devops.js, lessons-devops.js, path.js, projects.js, index-light.js cũ) nằm ở file KHÔM sở hữu của tôi (làm việc của agent khác trong worktree chung), đã tồn tại trước tại HEAD (verify-staged.sh HEAD = OK), không được phép sửa theo AGENTS.md mục 3.
 
 Status: DONE
+
+- 2026-12-15T06:34 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
