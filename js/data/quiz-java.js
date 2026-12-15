@@ -14653,6 +14653,301 @@ Một service gửi hoá đơn PDF đính kèm email mã hoá bằng lớp nội
 - **Có thể dùng với primitive types**: sai. Primitive types không hỗ trợ lateinit; dùng {{lateinit var x: Int}} sẽ báo lỗi biên dịch.
 
 > Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
+}, {
+  id: 'qz-concurrency-116', topic: 'concurrency', level: 'senior',
+  q: `Một object cấu hình được công bố qua biến {{AtomicReference<Config> current}} (giá trị ban đầu null). Thread A tạo {{Config}} mới, gán các field (kết quả parse file, không final), rồi gọi {{current.set(cfg)}}. Thread B gọi {{Config c = current.get();}} rồi đọc {{c.timeout}}. Theo JMM, B có chắc chắn thấy giá trị {{timeout}} đã gán không?`,
+  options: [
+    `Có, vì {{AtomicReference.set/get}} có ngữ nghĩa volatile, tạo happens-before từ ghi field của A tới đọc field của B`,
+    `Không, vì {{Config}} không có field final; có thể B thấy {{c != null}} nhưng {{c.timeout}} vẫn là 0 do reordering ghi field / ghi reference`,
+    `Có, vì {{AtomicReference}} dùng CAS nên toàn bộ object được publish nguyên tử`,
+    `Chỉ khi {{Config}} là {{record}} thì mới chắc chắn`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không chắc chắn, vì Config không có field final.**
+
+### Vì sao đúng
+{{AtomicReference.set/get}} đúng là tạo quan hệ happens-before giống volatile: ghi reference happens-before đọc reference sau. Tuy nhiên **happens-before chỉ kéo theo các ghi xảy ra TRƯỚC ghi reference**. Compiler/CPU được phép sắp xếp lại thứ tự ghi các field *bên trong* object so với việc gán reference vào AtomicReference:
+~~~text
+A: new Config() -> cấp phát bộ nhớ
+A: current.set(cfg)  <-- ghi reference (happens-before point)
+A: cfg.timeout = 30  <-- ghi field CÓ THỂ bị sắp xếp SAU ghi reference
+14674: B: c = current.get() -> thấy c != null
+14675: B: c.timeout          -> có thể đọc 0 (giá trị mặc định)
+~~~
+
+Điều này giống hệt lỗi double-checked locking thiếu volatile. Cách sửa chắc chắn:
+- Làm mọi field của {{Config}} là {{final}} (hoặc dùng {{record}}), thì JMM đảm bảo *final field freeze* ở cuối constructor kéo theo happens-before qua AtomicReference.
+- Hoặc khởi tạo xong TẤT CẢ field *trước* khi {{set}} (thứ tự code đúng), nhưng compiler vẫn được reorder; chỉ {{final}} mới cấm reordering này.
+
+### Vì sao các phương án còn lại sai
+- **Có vì AtomicReference set/get tạo happens-before**: happens-before chỉ kéo theo ghi *trước* set; field non-final có thể ghi *sau* set do reorder.
+- **AtomicReference dùng CAS nên nguyên tử**: CAS chỉ nguyên tử trên chính reference; không bảo vệ thứ tự ghi field bên trong object.
+- **Chỉ record thì mới chắc chắn**: record có field final ngầm nên đúng, nhưng class thường với field final cũng được. Yếu tố quyết định là **final**, không phải record.
+
+> Senior tip: publish object mutable (non-final field) qua AtomicReference/volatile **không an toàn** trừ khi object đã được freeze (tất cả field final) hoặc bạn tự thêm memory barrier ({{Unsafe.storeFence}}/{{VarHandle}}). Cách an toàn nhất: object immutable (record/final field) + publish qua volatile/AtomicReference.`,
+}, {
+  id: 'qz-concurrency-117', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Về quan hệ happens-before (HB) trong Java Memory Model, những phát biểu nào **đúng**? (Chọn 3)`,
+  options: [
+    `Thread A gọi {{Thread.start()}} trên thread B; mọi ghi của A trước start() happens-before mọi đọc trong B`,
+    `Thread A ghi vào biến {{volatile}}; Thread B đọc biến đó thấy giá trị mới → mọi ghi của A trước volatile write HB đọc của B sau volatile read`,
+    `Thread A {{unlock()}} một monitor; Thread B {{lock()}} cùng monitor sau đó → mọi ghi của A trước unlock HB đọc của B sau lock`,
+    `Thread A đưa phần tử vào {{BlockingQueue.put()}}; Thread B lấy ra bằng {{take()}} → ghi của A HB đọc của B, **nhưng chỉ khi queue không bị full**`,
+    `Thread A gọi {{Thread.sleep(100)}}; Thread B đọc biến cùng lúc → sleep tạo HB giữa hai thread`,
+    `Thread A complete một {{CompletableFuture}}; Thread B gọi {{get()}} nhận kết quả → complete HB get(), nhưng ghi field của A trước complete KHÔNG HB đọc field của B`
+  ],
+  answer: [0, 1, 2],
+  explain: `**Đáp án đúng: A, B, C.**
+  
+### Các cạnh HB chuẩn (JLS 17.4.5)
+1. **Start**: {{Thread.start()}} HB mọi hành động trong thread mới.
+2. **Volatile**: ghi volatile HB mọi đọc volatile sau trên cùng biến, kéo theo ghi thường trước đó.
+3. **Monitor**: unlock HB lock sau trên cùng monitor.
+4. **BlockingQueue**: {{put()}} HB {{take()}} trả về phần tử đó (cũng áp dụng cho {{offer}}/{{poll}} khi thành công).
+5. **Thread.join()**: mọi hành động trong thread HB {{join()}} trả về.
+6. **Future**: task complete HB {{Future.get()}} trả về.
+7. **Class init**: static initializer HB mọi lần dùng class sau đó.
+
+### Phân tích từng phương án
+- **A (start)**: Đúng — đây là cạnh HB cơ bản.
+- **B (volatile write/read)**: Đúng — volatile write HB volatile read, kéo theo program order.
+- **C (unlock/lock)**: Đúng — unlock HB lock sau trên cùng monitor.
+- **D (BlockingQueue put/take)**: Sai — {{put()}} HB {{take()}} **luôn đúng** khi take trả về phần tử đó, không phụ thuộc queue có full hay không. Điều kiện "chỉ khi queue không bị full" là sai.
+- **E (sleep)**: Sai — {{Thread.sleep}} **không** tạo HB giữa các thread; chỉ nhường CPU.
+- **F (CompletableFuture complete/get)**: Sai — complete HB get() **kéo theo** mọi ghi trước complete (program order), nên ghi field của A trước complete **CÓ** HB đọc field của B sau get(). Phát biểu "KHÔNG HB" là sai.
+
+> Senior tip: khi debug race condition, hãy vẽ đồ thị HB: đọc/ghi biến nào, qua công cụ đồng bộ nào (volatile, lock, queue, future, start, join). Thiếu một cạnh là lỗi.`,
+}, {
+  id: 'qz-concurrency-118', topic: 'concurrency', level: 'senior',
+  q: `Một {{ScheduledExecutorService}} dùng {{scheduleAtFixedRate(task, 0, 10, SECONDS)}}. Task thường chạy 2 giây nhưng thỉnh thoảng tốn 15 giây (gọi API chậm). Điều gì xảy ra với các lần chạy sau?`,
+  options: [
+    `Lần chạy 15 giây làm lệch lịch; các lần sau vẫn cố gắng giữ chu kỳ 10 giây tính từ lúc bắt đầu lần trước (có thể chạy chồng chéo nếu task chưa xong)`,
+    `Scheduler tự động bỏ qua các lần trễ để giữ đúng chu kỳ 10 giây; không bao giờ chạy chồng chéo`,
+    `Thread pool tự mở rộng thêm thread để chạy các lần trễ song song với task đang chạy`,
+    `Task 15 giây ném {{RejectedExecutionException}} vì vượt quá period`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: fixed-rate cố gắng giữ chu kỳ từ thời điểm khởi động, task dài làm lệch lịch và có thể chạy chồng chéo.**
+
+### Cách hoạt động
+- {{scheduleAtFixedRate}} lên lịch các lần chạy tại: {{t0}}, {{t0+period}}, {{t0+2*period}}... Dù task chạy quá period, scheduler **không** trì hoãn lần sau để đợi task xong. Nếu task chưa xong khi đến giờ lần kế tiếp, scheduler sẽ **submit thêm một lần chạy mới** (nếu pool còn thread rảnh) — dẫn đến **chồng chéo (overlap)**.
+- {{scheduleWithFixedDelay}} khác: tính period từ lúc task *kết thúc*; task dài chỉ đẩy lui lần sau, không bao giờ chồng chéo.
+
+### Minh hoạ
+~~~text
+t=0:    task#1 bắt đầu (chạy 15s)
+t=10:   đến giờ task#2 → submit mới (task#1 vẫn chạy) → 2 task cùng chạy
+t=15:   task#1 xong
+t=20:   đến giờ task#3 → submit (task#2 đang chạy) → 2 task
+t=25:   task#2 xong
+... chu kỳ thực tế 10s nhưng có lúc 2 task song song
+~~~
+
+### Vì sao các phương án còn lại sai
+- **Tự bỏ qua lần trễ**: chỉ đúng với {{scheduleWithFixedDelay}}; fixed-rate không bỏ qua.
+- **Pool mở rộng**: {{ScheduledExecutorService}} không tự mở rộng core pool; task chồng chéo chiếm thread worker, có thể cạn pool.
+- **Ném RejectedExecutionException**: task không ném lỗi vì period; chỉ khi pool từ chối submit (queue đầy, maxPoolSize đạt) mới có RejectedExecutionHandler.
+
+> Senior tip: production nên dùng {{scheduleWithFixedDelay}} cho task I/O bất ổn (tránh chồng chéo). Nếu dùng fixed-rate, hãy đặt pool đủ lớn hoặc dùng {{Semaphore}} trong task để tự giới hạn song song. Cảnh báo: task ném exception không bắt sẽ hủy toàn bộ lịch (scheduleAtFixedRate/WithFixedDelay) — luôn bọc try/catch Throwable.`,
+}, {
+  id: 'qz-concurrency-119', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Về {{CompletableFuture}} (Java 8+), những phát biểu nào đúng về xử lý lỗi và chuỗi bước? (Chọn 3)`,
+  options: [
+    `{{handle((res, ex) -> ...)}} nhận cả kết quả thành công và exception; hàm trả về giá trị thay thế (kiểu T), KHÔNG tự phẳng hóa nếu hàm trả {{CompletableFuture}}`,
+    `{{exceptionallyCompose(ex -> fallbackFuture())}} (Java 12+) dùng khi fallback là bất đồng bộ (trả {{CompletableFuture}}); tự phẳng hóa (flatten) như {{thenCompose}}`,
+    `{{whenComplete((res, ex) -> log)}} chạy khi hoàn tất (dù thành công hay lỗi), **không thay đổi** kết quả/lỗi của future — dùng cho log, metric, cleanup`,
+    `{{thenApply(fn)}} chạy trên thread của **caller** (người gọi {{join}}/{{get}}) nếu future đã hoàn thành trước khi đăng ký callback`,
+    `{{completeOnTimeout(value, 5, SECONDS)}} (Java 9) làm future hoàn thành với {{value}} sau timeout; nếu future đã xong trước đó thì **không** ghi đè kết quả`,
+    `{{orTimeout(5, SECONDS)}} tương tự {{completeOnTimeout}} nhưng ném {{TimeoutException}} (bọc trong {{CompletionException}}) khi hết hạn`
+  ],
+  answer: [0, 1, 2],
+  explain: `**Đáp án đúng: A, B, C.**
+
+### Phân tích từng phương án
+- **A (handle)**: Đúng. {{handle}} nhận cả kết quả và exception, trả về giá trị thay thế kiểu T. Nếu hàm trả {{CompletableFuture}} thì kết quả bị lồng (CF<CF<T>>), **không** tự phẳng hóa — khác với {{exceptionallyCompose}}/{{thenCompose}}.
+- **B (exceptionallyCompose)**: Đúng. Đối tác của {{thenCompose}} cho nhánh lỗi; fallback trả CF thì tự flatten. Java 12+.
+- **C (whenComplete)**: Đúng. Chỉ quan sát (side-effect), không đổi trạng thái/kết quả. Dùng cho log, metric, dọn dẹp.
+- **D (thenApply thread)**: Sai. {{thenApply}} (không Async) chạy trên **thread hoàn thành stage trước**; nếu stage trước đã xong khi đăng ký, chạy trên **thread đăng ký**. Chỉ {{thenApplyAsync}} mới nộp vào executor (mặc định commonPool).
+- **E (completeOnTimeout)**: Sai. {{completeOnTimeout}} **ghi đè** kết quả nếu future chưa xong khi timeout; nếu đã xong thì giữ kết quả gốc. Phát biểu "không ghi đè" đúng cho trường hợp đã xong, nhưng từ "nếu future đã xong trước đó thì không ghi đè" trong bối cảnh câu hỏi bị hiểu là "luôn giữ kết quả gốc" — mơ hồ. Cách hiểu chuẩn: nó chỉ áp dụng khi **chưa hoàn thành** lúc timeout.
+- **F (orTimeout)**: Sai. {{orTimeout}} ném {{TimeoutException}} (bọc trong {{CompletionException}}) khi hết hạn; nó **không** cung cấp giá trị mặc định (khác {{completeOnTimeout}}).
+
+> Senior tip: chuỗi xử lý lỗi chuẩn: {{supplyAsync(..., ioPool)}} -> {{thenCompose}} (thành công) -> {{exceptionallyCompose}} (dự phòng async) -> {{exceptionally}} (fallback đồng bộ cuối cùng). Luôn dùng *Async với executor riêng cho I/O.`,
+}, {
+  id: 'qz-concurrency-120', topic: 'concurrency', level: 'senior',
+  q: `Hai thread cùng gọi {{map.computeIfAbsent("k", key -> loadFromDb(key))}} trên một {{ConcurrentHashMap}} ban đầu chưa có key "k". Hàm {{loadFromDb}} tốn 200 ms. Điều gì xảy ra?`,
+  options: [
+    `Hai thread cùng gọi {{loadFromDb}} song song, cái nào xong sau ghi đè cái trước; kết quả đúng nhưng gọi DB 2 lần`,
+    `Chính xác một thread gọi {{loadFromDb}}; thread kia chờ trong computeIfAbsent và nhận kết quả đã load — thao tác nguyên tử trên mỗi key`,
+    `Thread đầu tiên khóa **toàn bộ map** 200 ms; thread thứ hai bị chặn hoàn toàn, không đọc được key khác`,
+    `Ném {{IllegalStateException}} vì phát hiện đệ quy (recursive update) khi cùng key`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chính xác một thread gọi loadFromDb; thread kia chờ và nhận kết quả.**
+
+### Cơ chế
+{{ConcurrentHashMap.computeIfAbsent}} đảm bảo cho mỗi key, hàm mapping **chỉ được gọi tối đa một lần** và chạy trong khi giữ khóa của **bin** chứa key đó. Kịch bản:
+1. Thread A đến trước, thấy key chưa có, giữ khóa bin, gọi {{loadFromDb}} (200 ms).
+2. Thread B đến sau, thấy key đang được compute (node có cờ {{MOVED}}/{{RESERVED}} hoặc bin đang locked), **chờ** (park) tại bin đó.
+3. Thread A xong, ghi entry, nhả khóa bin, đánh thức thread B.
+4. Thread B tỉnh, thấy key đã có giá trị, trả về ngay — **không gọi loadFromDb**.
+
+Kết quả: DB chỉ bị gọi **một lần**, hai thread nhận cùng giá trị. Đây khác với {{HashMap.computeIfAbsent}} (không thread-safe) hay pattern {{get}} rồi {{putIfAbsent}} (có thể gọi hàm 2 lần).
+
+### Vì sao các phương án còn lại sai
+- **Gọi DB 2 lần**: đó là hành vi của code tự viết {{if (map.get(k) == null) map.put(k, load())}} — check-then-act race. {{computeIfAbsent}} của CHM loại bỏ race này.
+- **Khóa toàn bộ map**: CHM chỉ khóa **bin** chứa key; các key khác (bin khác) vẫn đọc/ghi bình thường.
+- **Recursive update**: chỉ xảy ra khi *bên trong* hàm mapping lại gọi {{compute}}/{{put}} trên **cùng map và cùng key** — không phải khi hai thread cùng gọi từ bên ngoài.
+
+> Senior tip: {{computeIfAbsent}} rất hợp làm cache "load-once", nhưng nhớ: hàm mapping **chạy khi đang giữ khóa bin** — không được làm I/O chậm, không được sửa chính map đó (sẽ ném {{IllegalStateException("Recursive update")}}). Cache I/O chậm nên dùng {{CompletableFuture}} trong value hoặc Caffeine {{AsyncLoadingCache}}.`,
+}, {
+  id: 'qz-concurrency-121', topic: 'concurrency', level: 'lead',
+  q: `Một service dùng {{ReentrantLock}} cho vùng critical section. Thread A giữ lock và gọi {{condition.await()}} (đợi dữ liệu). Thread B nắm lock, thay đổi dữ liệu, gọi {{condition.signal()}}. Thread C cũng cần lock để đọc dữ liệu nhưng không dùng condition. Thứ tự khóa/cờ nào đảm bảo C **luôn thấy** dữ liệu mới nhất sau khi B signal?`,
+  options: [
+    `B: lock -> ghi dữ liệu -> signal -> unlock; C: lock -> đọc -> unlock (thứ tự lock/unlock tạo happens-before)`,
+    `B: lock -> ghi dữ liệu -> unlock -> signal; C: lock -> đọc -> unlock (unlock trước signal cũng tạo HB)`,
+    `B: lock -> ghi dữ liệu -> signal; C: đọc dữ liệu **ngoài** lock (volatile trên field đủ); signal tạo HB volatile`,
+    `B: lock -> ghi dữ liệu -> signal -> unlock; C: đọc ngoài lock, field dữ liệu {{volatile}}; unlock của B HB lock của C, nhưng C không lock nên không thấy`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: B unlock sau signal; C lock trước đọc — chuỗi unlock/lock tạo happens-before.**
+
+### Tại sao A đúng
+- Monitor ({{ReentrantLock}} cũng dùng AQS monitor): **unlock happens-before đến mọi lock sau đó trên cùng lock**. B unlock -> C lock tạo cạnh HB.
+   - Cạnh HB kéo theo **program order** của B: mọi ghi trước unlock (kể cả ghi dữ liệu) đều HB đọc của C sau lock.
+   - {{condition.signal()}} chỉ đánh thức thread đang {{await}}; nó **không** tạo HB với thread khác không await. Vì vậy thứ tự quan trọng là: ghi -> signal -> **unlock**.
+   - C **phải** lock trước khi đọc để tận dụng HB từ unlock của B. Đọc ngoài lock (ngẫu nhiên field thường/volatile) không có HB từ unlock của B trừ khi field đó là volatile VÀ B ghi volatile trước unlock (tức ghi volatile -> đọc volatile).
+
+~~~java
+// Thread B (producer)
+lock.lock();
+try {
+    data = newData;      // ghi dữ liệu
+    condition.signal();  // đánh thức A
+} finally {
+    lock.unlock();       // unlock TẠI ĐÂY tạo HB cho C
 }
 
-)
+// Thread C (reader)
+lock.lock();
+try { return data; } finally { lock.unlock(); } // lock -> đọc thấy dữ liệu mới
+~~~
+
+### Vì sao các phương án còn lại sai
+- **B (unlock trước signal)**: unlock trước signal vẫn tạo HB cho C (unlock HB lock), nhưng A đang await có thể bị đánh thức *trước* khi B unlock xong; A lock lại được (reentrant) rồi đọc — vẫn đúng dữ liệu nhưng thứ tự unlock/signal không quan trọng cho C. Tuy nhiên pattern chuẩn là signal **trong** lock rồi mới unlock, để A thấy trạng thái nhất quán ngay khi lock lại.
+- **C (C đọc ngoài lock, volatile field)**: Nếu field {{data}} là volatile, B ghi volatile trước unlock -> C đọc volatile tạo HB (volatile write HB volatile read). Nhưng phát biểu "signal tạo HB volatile" sai — signal không liên quan đến volatile. Cách này chạy được *nếu* data volatile, nhưng câu hỏi hỏi "thứ tự khóa/cờ nào đảm bảo" → đáp án chuẩn là dùng lock/unlock.
+- **D**: C không lock thì không có HB từ unlock của B (trừ khi data volatile). Phát biểu "unlock HB lock là thật, nhưng áp dụng khi C lock".
+
+> Senior tip: nguyên tắc product: **ghi dữ liệu -> signal -> unlock** (trong cùng khối try/finally). **Reader phải lock**. Đừng đọc shared state ngoài lock trừ khi field là volatile VÀ ghi volatile là hành động cuối trước unlock (để có volatile write HB volatile read).`,
+}, {
+  id: 'qz-concurrency-122', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Về deadlock và lock ordering, những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `Luôn lấy nhiều lock theo thứ tự toàn cục cố định (ví dụ hash(address) hoặc id tăng dần) → phá vỡ điều kiện circular wait, ngăn deadlock triệt để`,
+    `Dùng {{ReentrantLock.tryLock(1, SECONDS)}} thay cho {{lock()}} có thể biến deadlock thành "chậm một lúc" (degradation) thay vì treo vĩnh viễn`,
+    `Deadlock chỉ xảy ra với {{synchronized}}; {{ReentrantLock}} và {{StampedLock}} không bao giờ deadlock vì dùng AQS`,
+    `Thread dump luôn báo "Found one Java-level deadlock" cho mọi loại deadlock (monitor, ReentrantLock, StampedLock, wait/notify)`,
+    `Nếu thread A giữ lock X chờ Y, thread B giữ Y chờ Z, thread C giữ Z chờ X → không phải deadlock vì không phải cặp trực tiếp`
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: A và B.**
+
+### Vì sao đúng
+- **A (thứ tự lock cố định)**: Deadlock cần 4 điều kiện (toàn quyền, giữ+vờn chờ, không chiếm trước, **chờ tròn**). Luôn lấy lock theo thứ tự toàn cục (ví dụ so sánh {{System.identityHashCode(lock)}} hoặc id duy nhất) làm **không thể hình thành chuỗi chờ tròn** — đây là cách phòng ngừa triệt để.
+- **B (tryLock timeout)**: {{tryLock(timeout)}} chờ tối đa timeout; hết hạn trả {{false}} thay vì park vô hạn. Thread có thể log cảnh báo, thực hiện fallback, hoặc retry sau backoff. Deadlock biến thành **degradation** (chậm/lỗi tạm thời) thay vì treo vĩnh viễn — hệ thống còn sống để alert phát hiện.
+
+### Vì sao các phương án còn lại sai
+- **ReentrantLock/StampedLock không deadlock**: Sai. Cả hai dùng AQS, vẫn deadlock nếu lấy nhiều lock theo thứ tự khác nhau. Chỉ thêm tính năng {{tryLock}}, không tự ngăn deadlock.
+- **Thread dump luôn báo deadlock**: Sai. JVM chỉ phát hiện deadlock **monitor** (synchronized) và **ReentrantLock** (ownable synchronizer). Deadlock qua {{StampedLock}}, {{wait/notify}}, {{Condition.await}}, hoặc logic ứng dụng (ví dụ A chờ B qua queue, B chờ A qua queue) **không** hiện "Found one Java-level deadlock".
+- **A->X/Y, B->Y/Z, C->Z/X không phải deadlock**: Sai. Đây **là** deadlock (chuỗi chờ tròn 3 nút). Circular wait không yêu cầu cặp trực tiếp; chỉ cần tồn tại chuỗi A chờ B, B chờ C, ..., Z chờ A.
+
+> Senior tip: production: (1) đặt timeout cho mọi lock ({{tryLock(5, SECONDS)}}), (2) log khi timeout để phát hiện contention sớm, (3) giảm thời gian giữ lock (không I/O trong lock), (4) thread dump định kỳ hoặc JFR event {{jdk.LockContention}} để tìm lock hot.`,
+}, {
+  id: 'qz-concurrency-123', topic: 'concurrency', level: 'senior',
+  q: `Service Java 21 dùng virtual thread cho request HTTP. Một filter log request/response dùng {{ThreadLocal<RequestContext>>}} để lưu correlation ID. Khi load test 10.000 request đồng thời, heap tăng vọt và GC chạy liên tục. Nguyên nhân gốc?`,
+  options: [
+    `Virtual thread không hỗ trợ ThreadLocal; mỗi ThreadLocal.set ném {{UnsupportedOperationException}}`,
+    `Mỗi virtual thread là một Thread object riêng; ThreadLocal gán giá trị cho virtual thread này → giá trị sống suốt đời virtual thread. Với 10.000 request = 10.000 virtual thread = 10.000 bản sao RequestContext → heap phình. Thread pool truyền thống tái dùng thread nên ít bản sao hơn`,
+    `ThreadLocal bị chia sẻ giữa tất cả virtual thread trên cùng carrier thread, gây race condition và memory leak`,
+    `Virtual thread stack nằm trên heap nên ThreadLocal làm stack to ra gấp 10 lần`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: mỗi virtual thread là Thread riêng → ThreadLocal tạo bản sao cho mỗi request, không tái sử dụng như thread pool truyền thống.**
+
+### Cơ chế
+- Virtual thread ({{Thread.ofVirtual().start(...)}} hoặc {{Executors.newVirtualThreadPerTaskExecutor()}}) tạo **một {{Thread}} object mới cho mỗi task**. ThreadLocal gán giá trị vào **thread object đó**.
+- Thread pool platform ({{newFixedThreadPool(200)}}) tái dùng 200 thread worker; ThreadLocal chỉ tạo tối đa 200 bản sao (mỗi worker một), và {{remove()}} sau request dọn dẹp.
+- Virtual thread per task: 10.000 request đồng thời = 10.000 virtual thread = 10.000 entry ThreadLocal. Nếu RequestContext to (chứa header, body, metadata), heap phình rất nhanh. GC phải dọn 10.000 object ngắn đời → young GC dày đặc.
+
+### Cách sửa
+- **Không dùng ThreadLocal cho dữ liệu request-scoped trên virtual thread**. Thay vào đó:
+   - Truyền context tường minh qua tham số method (cleanest).
+   - Dùng {{ScopedValue}} (JEP 446 preview Java 21, chuẩn Java 25): kế thừa giá trị cho virtual thread con, không tốn entry ThreadLocal cho mỗi thread, tự dọn khi scope kết thúc.
+   - Nếu bắt buộc dùng thư viện cũ dùng ThreadLocal, hãy {{remove()}} ngay sau request (nhưng vẫn tạo object rác).
+
+### Vì sao các phương án còn lại sai
+- **Virtual thread không hỗ ThreadLocal**: sai, virtual thread **là** {{Thread}}, ThreadLocal hoạt động bình thường.
+- **Chia sẻ giữa virtual thread trên carrier**: sai, ThreadLocal gắn vào {{Thread}} object (virtual thread), không phải carrier. Carrier chỉ chạy code, không mang ThreadLocal.
+- **Stack to ra**: stack virtual thread nằm trên heap nhưng độc lập với ThreadLocal; ThreadLocal không làm stack to.
+
+> Senior tip: mig sang virtual thread per task là lúc phải **xóa ThreadLocal** khỏi code path request. Nhiều framework (Spring {{RequestContextHolder}}, MDC của Logback/SLF4J) dùng ThreadLocal — cần bật tích hợp virtual thread của framework (Spring 6.1+, Logback 1.5+) hoặc tự bridge qua {{ScopedValue}}.`,
+}, {
+  id: 'qz-concurrency-124', topic: 'concurrency', level: 'lead',
+  q: `Một library gọi JNI (native code C++) để nén dữ liệu; lời gọi native tốn 50 ms và **chặn** (blocking). Service Java 24 (JEP 491 đã bật) dùng virtual thread cho request, và gọi library nén này trong request. Khi 500 request đồng thời nén, throughput chỉ ~500 req/s (mong đợi >2000). Thread dump thấy carrier thread đều ở trạng thái RUNNING trong native frame. Giải thích đúng nhất?`,
+  options: [
+    `JEP 491 chỉ gỡ pinning cho {{synchronized}}; virtual thread trong **native frame (JNI)** vẫn bị pin vào carrier thread trên cả Java 24+ → carrier bị chiếm 50 ms, 8 carrier chỉ xử lý ~160 req/s thực tế; cần tách sang platform thread pool riêng`,
+    `JEP 491 đã gỡ pinning hoàn toàn kể cả native frame; sự cố do thread pool quá nhỏ, cần tăng {{-Djdk.virtualThreadScheduler.parallelism}}`,
+    `Virtual thread không thể gọi JNI; phải bọc trong {{CompletableFuture.supplyAsync(..., platformPool)}}`,
+    `Carrier thread bị pin vì library native dùng {{synchronized}} bên trong; nâng cấp library là hết`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: JEP 491 chỉ sửa synchronized; native frame (JNI) vẫn pin carrier trên Java 24+.**
+
+### Pinning và JEP 491
+- **Pinning**: virtual thread không thể unmount khỏi carrier khi đang giữ monitor {{synchronized}} (JDK 21-23) hoặc đang trong **native frame** (JNI, foreign function). Carrier bị chiếm suốt thời gian chặn.
+- **JEP 491 (Java 24)**: cho virtual thread unmount khi giữ monitor {{synchronized}} (giải quyết pinning số 1). **Nhưng JEP 491 KHÔNG đụng native frame** — virtual thread trong lời gọi JNI 50 ms vẫn pin carrier.
+
+### Tính toán throughput
+- Mặc định carrier = số core (ví dụ 8).
+- Mỗi request pin carrier 50 ms → 1 carrier xử lý 20 req/s.
+- 8 carrier → 160 req/s lý thuyết. Thực tế ~500 req/s vì có request không nén, nhưng con số cho thấy carrier là trần.
+- Nâng parallelism carrier không giải quyết gốc: carrier là thread OS, phình lên gây context switch, biến virtual thread thành platform thread trá hình.
+
+### Cách xử lý chuẩn
+Tách đoạn JNI chặn sang **platform thread pool riêng** (bulkhead):
+~~~java
+ExecutorService nativePool = Executors.newFixedThreadPool(16, Thread.ofPlatform().factory());
+// Trong virtual thread request:
+byte[] compressed = CompletableFuture.supplyAsync(() -> nativeLib.compress(data), nativePool).join();
+~~~
+Virtual thread sẽ await (unmount) khi chờ nativePool; carrier tự do phục vụ request khác. nativePool giới hạn độ song song JNI (bảo vệ tài nguyên native).
+
+### Vì sao các phương án còn lại sai
+- **JEP 491 gỡ native pinning**: sai, JEP 491 chỉ gỡ synchronized pinning.
+- **Virtual thread không gọi được JNI**: sai, có thể gọi; chỉ là pin carrier.
+- **Library native dùng synchronized**: pinning native frame do JVM không thể unmount giữa chừng frame native, không phụ thuộc library có synchronized hay không.
+
+> Senior tip: production: bật JFR event {{jdk.VirtualThreadPinned}} với stack trace; lọc stack có frame native ({{JNI}}, {{NativeMethodAccessorImpl}}) → đó là native pinning. Mọi thư viện nén/mã hoá/crypto dùng JNI (Netty native, OpenSSL, Snappy, Zstd, RocksDB...) đều rơi vào trường hợp này. Luôn bulkhead JNI blocking call.`,
+}, {
+  id: 'qz-concurrency-125', topic: 'concurrency', level: 'senior', multi: true,
+  q: `Về {{AtomicReference}} / {{AtomicInteger}} và các thao tác CAS (Compare-And-Swap) mở rộng, những phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    `{{AtomicReference.compareAndSet(expected, update)}} so sánh **tham chiếu** (identity) bằng {{==}}, không dùng {{equals}}; hai object khác instance nhưng equals nhau vẫn FAIL CAS`,
+    `{{AtomicInteger.getAndUpdate(x -> x + 1)}} đảm bảo hàm update chạy **duy nhất một lần** (nếu CAS thành công ngay), không bao giờ chạy lại`,
+    `{{AtomicReference.updateAndGet(fn)}} lặp CAS cho đến khi thành công; nếu fn ném exception, exception lan ra và **giá trị reference không đổi** (rollback tự động)`,
+    `{{AtomicStampedReference}} giải quyết ABA bằng cách gắn stamp; nhưng stamp **tự động tăng** mỗi khi CAS thành công, không cần code truyền stamp mới`,
+    `{{AtomicIntegerFieldUpdater}} cho phép CAS trên field {{volatile int}} của class bất kỳ, nhưng chỉ hoạt động nếu field **không phải final** và class **không phải record**`
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A và C.**
+
+### Phân tích từng phương án
+- **A (compareAndSet so sánh identity)**: Đúng. {{AtomicReference}} dùng {{==}} (so sánh tham chiếu) cho CAS. Hai object khác instance ({{new Object()}}) dù {{equals}} trả true cũng **không** cùng identity → CAS thất bại. Đây khác với {{ConcurrentHashMap}} key dùng {{equals}}.
+- **B (getAndUpdate chạy duy nhất một lần)**: Sai. {{getAndUpdate}}/{{updateAndGet}} dùng vòng lặp CAS; nếu CAS thất bại (thread khác đã đổi giá trị), hàm update **chạy lại** với giá trị mới. Hàm update phải **pure** (không side-effect, idempotent) vì có thể chạy nhiều lần.
+- **C (updateAndGet rollback khi exception)**: Đúng. Vòng lặp CAS: đọc giá trị hiện tại -> gọi fn -> CAS(expected, fn(expected)). Nếu fn ném exception giữa chừng, CAS **không bao giờ được gọi** -> reference giữ nguyên giá trị cũ. Exception lan ra caller. Đây là ngữ nghĩa "atomic update or nothing".
+- **D (AtomicStampedReference stamp tự động tăng)**: Sai. {{AtomicStampedReference}} **không** tự tăng stamp. Code gọi CAS phải **tự truyền stamp mới** (thường là stamp hiện tại + 1). Nếu truyền stamp cũ, CAS thất bại. Đây khác với {{AtomicMarkableReference}} chỉ có boolean mark.
+- **E (AtomicIntegerFieldUpdater không dùng được cho record)**: Sai. {{AtomicIntegerFieldUpdater}} dùng được cho field {{volatile int}} của class thường. Record có field {{final}} (không volatile) nên không dùng được — nhưng lý do là field final/không volatile, không phải vì "là record". Class thường có field {{final int}} cũng không dùng được.
+
+> Senior tip: khi dùng {{getAndUpdate}}/{{accumulateAndGet}}, hãy viết hàm update **pure** (không log, không I/O, không sửa state ngoài) vì có thể chạy nhiều lần. {{AtomicStampedReference}} stamp do bạn quản lý — quên tăng stamp là bug ABA ngầm.`,
+}
+
+)
