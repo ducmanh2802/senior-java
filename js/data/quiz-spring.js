@@ -15210,6 +15210,335 @@ API chỉ hỗ trợ JSON, client yêu cầu XML, nên không có dạng chung m
 
 > Senior tip: hãy khai báo rõ trong tài liệu API các dạng nội dung server hỗ trợ (ví dụ chỉ {{application/json}}), và dùng 406 khi client yêu cầu dạng ngoài danh sách. Cùng lúc đó, server nên luôn gán header {{Content-Type}} trên phản hồi để client biết thực sự nhận được dạng nào.`
 },
+{
+  id: 'qz-spring-094',
+  topic: 'spring', level: 'lead',
+  multi: true,
+  q: 'Khi một method @Transactional gọi trực tiếp method @Transactional(propagation = Propagation.REQUIRES_NEW) cùng bean (this.()), về transaction xảy ra gì? (Chọn 2)',
+  options: [
+    'Qua this.() proxy bị bỏ qua nên REQUIRES_NEW không được áp dụng: inner method chạy cùng transaction ngoài, không suspend và không mở connection mới',
+    'Nếu inner method ném RuntimeException và outer không bắt, exception lan qua proxy ngoài làm transaction ngoài rollback — không có transaction vật lý thứ hai để rollback riêng',
+    'Nếu method REQUIRES_NEW ném exception và rollback, transaction hiện tại không bị ảnh hưởng',
+    'Spring ném IllegalTransactionStateException vì self-invocation cùng REQUIRES_NEW không hợp lệ'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: Qua this.() proxy bị bỏ qua, REQUIRES_NEW không được áp dụng; inner method chạy cùng transaction ngoài.**
+
+### Tóm tắt
+Khi method @Transactional gọi method @Transactional(propagation = REQUIRES_NEW) của cùng bean (this.()):
+- **Self-invocation bỏ qua proxy**: lời gọi this.() không đi qua proxy AOP của bean nên annotation @Transactional trên inner method không được interceptor xử lý. REQUIRES_NEW không xảy ra: không suspend transaction ngoài, không mở connection/transaction vật lý mới.
+- **Cùng unit-of-work**: inner method chạy trong transaction ngoài đang active trên cùng thread/connection vì outer method đã được gọi qua proxy từ bên ngoài.
+- **Ngoại lệ**: nếu inner method ném RuntimeException mà outer không bắt, exception lan qua proxy ngoài và làm transaction ngoài rollback theo quy tắc mặc định. Outer bắt và xử lý exception thì transaction ngoài có thể vẫn commit — đó là do outer xử lý, không phải do có transaction vật lý thứ hai rollback riêng.
+
+### Vì sao đúng
+- **Không suspend, không transaction mới**: đúng với self-invocation, trái với định nghĩa REQUIRES_NEW khi được gọi qua proxy/bean khác.
+- **Không có rollback riêng**: đúng, vì chỉ có một transaction vật lý duy nhất (của outer method); inner exception không được "cô lập" trong một transaction con độc lập.
+
+### Vì sao các phương án còn lại sai
+- **Transaction hiện tại không bị ảnh hưởng khi inner rollback**: sai trong tình huống this.() này; ngoại lệ không được bắt sẽ lan ra và rollback transaction ngoài. Câu này chỉ đúng khi REQUIRES_NEW được áp dụng thật qua proxy của bean khác.
+- **Ném IllegalTransactionStateException**: sai, Spring không ném lỗi này cho self-invocation; nó chỉ im lặng bỏ qua interceptor của inner method.
+
+### Lưu ý thực tế
+Nếu muốn REQUIRES_NEW trong cùng class, hãy trích method ra bean riêng hoặc dùng AopContext.currentProxy() với @EnableAspectJAutoProxy(exposeProxy = true), hoặc dùng TransactionTemplate. REQUIRES_NEW tạo thêm connection nên tránh dùng nhiều khi pool connection nhỏ và tải cao.
+
+> Senior tip: REQUIRES_NEW (khi được gọi qua proxy/bean khác) thích hợp cho các tác vụ cần commit độc lập (ghi nhật ký audit, gửi notification) ngay cả khi transaction ngoài rollback. Qua this.() thì không đạt được điều đó. Đừng lạm dụng — mỗi REQUIRES_NEW là một transaction vật lý mới, tốn connection pool.`
+},
+{
+  id: 'qz-spring-095',
+  topic: 'spring', level: 'senior',
+  q: `Method @Transactional có gọi method @Async khác bên trong cùng class, về transaction và exception của method @Async thì như thế nào?`,
+  options: [
+    '@Async bị bỏ qua qua this.(): method chạy đồng bộ cùng thread và cùng transaction; RuntimeException không được bắt sẽ rollback transaction ngoài',
+    '@Async chạy bên ngoài transaction hiện tại (transaction suspend), exception của async không gây rollback transaction ngoài và caller không bắt được',
+    '@Async không được gọi từ trong method @Transactional, Spring ném lỗi khởi động ứng dụng',
+    'Transaction ngoài bị rollback nếu method @Async ném exception, vì transaction được chia sẻ'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Qua this.() @Async bị bỏ qua, method chạy đồng bộ cùng thread/cùng transaction; RuntimeException không được bắt sẽ rollback transaction ngoài.**
+
+### Tóm tắt
+Khi một method @Transactional gọi method @Async bên trong cùng class (this.()):
+- **Self-invocation bỏ qua proxy**: lời gọi this.() không đi qua proxy AOP nên @Async không được áp dụng: không có thread/executor mới, method chạy đồng bộ ngay trong lời gọi.
+- **Cùng transaction**: vì chạy trên cùng thread với outer method đã mở transaction qua proxy, inner method tham gia cùng transaction đó (transaction gắn với thread hiện tại).
+- **Exception**: RuntimeException ném ra từ inner method truyền thẳng về outer method; nếu outer không bắt/xử lý thì lan qua proxy ngoài và rollback transaction ngoài. Nếu outer bắt và xử lý thì không rollback.
+- **Trường hợp qua bean khác**: nếu @Async được gọi qua proxy của bean khác, method chạy trên thread mới của executor và không có transaction của caller (transaction gắn theo thread nên thread mới không thấy transaction cũ; caller thread vẫn tiếp tục chạy song song chứ không bị "suspend" theo nghĩa REQUIRES_NEW).
+
+### Vì sao đúng
+Đúng là với this.() cả @Async lẫn cơ chế bất đồng bộ đều không được kích hoạt; behavior giống một lời gọi method thường đồng bộ trong cùng transaction.
+
+### Vì sao các phương án còn lại sai
+- **Chạy ngoài transaction / caller không bắt được**: sai với this.() — đó là behavior chỉ xảy ra khi gọi @Async qua proxy của bean khác (và khi đó transaction không truyền sang thread mới, chứ không phải được suspend như REQUIRES_NEW).
+- **Spring ném lỗi khởi động**: sai, Spring cho phép tổ hợp @Transactional + @Async, chỉ là self-invocation làm mất hiệu lực @Async.
+- **Transaction ngoài rollback nếu @Async ném exception vì transaction được chia sẻ**: chưa chính xác như một khẳng định tuyệt đối — trong tình huống this.() này lỗi rollback là do RuntimeException lan truyền không được bắt, không phải do transaction được "chia sẻ" với một thread async; outer bắt được exception thì transaction không rollback.
+
+### Lưu ý thực tế
+Nếu cần thật sự chạy async, hãy trích logic @Async ra bean riêng (hoặc gọi qua proxy hiện tại bằng AopContext.currentProxy()) và chấp nhận rằng transaction không truyền sang thread mới: thông tin cần ghi nên truyền qua tham số, hoặc dùng @TransactionalEventListener ở phase AFTER_COMMIT để chạy sau khi transaction gốc commit. Với @Async void qua proxy thật, exception không lan về caller — xử lý bằng AsyncUncaughtExceptionHandler; với @Async trả Future/CompletableFuture, exception nằm trong Future.
+
+> Senior tip: combo this.() + @Async/@Transactional là pitfall self-invocation kinh điển: annotation trên method được gọi nội bộ bị im lặng bỏ qua, method vẫn chạy nhưng đồng bộ/trong cùng transaction — ngược với ý đồ của người viết. Muốn chắc chắn, tách bean hoặc kiểm tra bằng log thread id/transaction status khi test.`
+},
+{
+  id: 'qz-spring-096',
+  topic: 'spring', level: 'lead',
+  multi: true,
+  q: 'Bean @Scope("prototype") inject vào bean @Singleton không có proxy, prototype instance sẽ ra sao? (Chọn 2)',
+  options: [
+    'Singleton giữ reference đến instance prototype đã tạo lúc inject đầu tiên',
+    'Mỗi lần singleton được dùng thì tạo instance prototype mới',
+    'Prototype hoạt động như singleton, chỉ tạo một lần',
+    'Ném IllegalArgumentException vì prototype không thể inject vào singleton'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: Giữ instance đầu tiên, prototype hoạt động như singleton nếu không dùng proxy.**
+
+### Tóm tắt
+Khi bean @Scope("prototype") inject vào bean @Singleton không có scoped-proxy, Spring chỉ tạo instance prototype một lần vào lúc inject vào singleton (thường là khởi tạo singleton). Sau đó mọi lần singleton được dùng đều dùng lại instance prototype cũ.
+
+- **Singleton**: 1 instance toàn lifecycle.
+- **Prototype (không proxy)**: inject vào singleton → instance prototype chỉ tạo 1 lần, tiếp theo dùng lại (không còn prototype behavior).
+- **Scope request/session**: tương tự, cần scoped proxy cho việc inject vào singleton.
+
+### Vì sao đúng
+- **Giữ instance đầu tiên**: đúng, vì inject chỉ diễn ra một lần khi tạo singleton.
+- **Prototype hoạt động như singleton**: đúng, prototype bị đóng băng thành singleton nếu không dùng scoped proxy.
+
+### Vì sao các phương án còn lại sai
+- **Mỗi lần tạo mới**: sai, chỉ đúng khi dùng @Scope(proxyMode = ScopedProxyMode.TARGET_CLASS) hoặc INTERFACES.
+- **Ném exception**: sai, Spring cho phép inject prototype vào singleton, không ném exception.
+
+### Lưu ý thực tế
+Nếu cần prototype inject vào singleton vẫn tạo instance mới mỗi lần, hãy dùng @Scope(proxyMode = ScopedProxyMode.TARGET_CLASS) hoặc ScopedProxyMode.INTERFACES, hoặc dùng ObjectFactory / ApplicationContext.getBean() thủ công trong method.
+
+> Senior tip: prototype bean inject vào singleton không có proxy là lỗi design phổ biến gây state không nhất quán hoặc memory leak. Luôn dùng scoped proxy hoặc ObjectProvider khi inject prototype vào singleton.`
+},
+{
+  id: 'qz-spring-097',
+  topic: 'spring', level: 'mid',
+  q: 'Auto-configuration có @ConditionalOnMissingBean(DataSource.class) sẽ bỏ qua tạo DataSource mặc định trong trường hợp nào?',
+  options: [
+    'Khi ứng dụng không có bean DataSource nào',
+    'Khi ứng dụng đã có bean DataSource do người dùng đăng ký',
+    'Khi classpath không có driver JDBC nào',
+    'Khi ứng dụng chạy trên môi trường production'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Bỏ qua tạo DataSource mặc định khi ứng dụng đã có bean DataSource do người dùng đăng ký.**
+
+### Tóm tắt
+**@ConditionalOnMissingBean** kiểm tra xem context đã có bean cùng type chưa:
+- **Nếu chưa có bean DataSource**: @ConditionalOnMissingBean kích hoạt → Spring tiếp tục xét các điều kiện khác của auto-configuration để tạo DataSource mặc định (ví dụ cần có URL cấu hình hoặc embedded database driver trên classpath), chứ không mặc nhiên tạo được trong mọi trường hợp.
+- **Nếu đã có bean DataSource do người dùng đăng ký**: @ConditionalOnMissingBean không kích hoạt → bỏ qua tạo DataSource mặc định, dùng bean của người dùng.
+
+### Vì sao đúng
+Đúng là khi user đã đăng ký bean DataSource, auto-configuration bỏ qua tạo DataSource mặc định.
+
+### Vì sao các phương án còn lại sai
+- **Không có bean DataSource**: ngược lại, nếu không có bean thì auto-configuration tạo DataSource mặc định, không bỏ qua.
+- **Không có driver JDBC**: liên quan đến việc tạo bean thành công, không phải điều kiện @ConditionalOnMissingBean đánh giá.
+- **Môi trường production**: @ConditionalOnMissingBean không đánh giá môi trường, chỉ đánh giá sự tồn tại bean trong context.
+
+### Lưu ý thực tế
+User configuration thường được xử lý trước auto-configuration nên @ConditionalOnMissingBean thường thấy bean DataSource do người dùng đăng ký. Thứ tự giữa các auto-configuration với nhau được kiểm soát bằng @AutoConfigureBefore/@AutoConfigureAfter trên auto-configuration class — các annotation này không dùng để xếp thứ tự user bean.
+
+> Senior tip: @ConditionalOnMissingBean đánh giá tại thời điểm bean definition của auto-configuration được phân tích, dựa trên các bean definition đã đăng ký trong context ở thời điểm đó. Nếu bean user là một bean definition được đăng ký muộn hơn trong quá trình phân tích, điều kiện có thể đánh giá sai — khi đó cần xem lại thứ tự xử lý configuration hoặc khai báo bean user ở tầng configuration thông thường được xử lý trước auto-configuration.`
+},
+{
+  id: 'qz-spring-098',
+  topic: 'spring', level: 'mid',
+  q: 'Khi dùng @Profile("prod") kết hợp với @ConditionalOnProperty(name = "app.mode", havingValue = "production") trên cùng một bean, bean được tạo khi nào?',
+  options: [
+    'Chỉ khi profile "prod" active VÀ app.mode = "production" (AND)',
+    'Khi profile "prod" active hoặc app.mode = "production" (OR)',
+    'Chỉ khi app.mode = "production", profile không ảnh hưởng',
+    'Luôn luôn tạo bean, cả profile lẫn property chỉ là gợi ý'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Cả profile "prod" active VÀ app.mode = "production" phải thỏa mãn (AND logic).**
+
+### Tóm tắt
+Khi kết hợp @Profile và @ConditionalOnProperty trên cùng bean, Spring đánh giá cả hai điều kiện cùng nhau (AND):
+- **@Profile("prod")**: kiểm tra profile hệ thống đang active (spring.profiles.active).
+- **@ConditionalOnProperty(name = "app.mode", havingValue = "production")**: kiểm tra property app.mode trong config/variable môi trường.
+
+Bean chỉ được đăng ký nếu cả hai đều thỏa mãn. Nếu chỉ một điều kiện thỏa mãn, bean bị bỏ qua.
+
+### Vì sao đúng
+Cấu hình conditional cùng lớp: Spring kiểm tra từng điều kiện tiên quyết và AND kết quả. Cả profile hệ thống và property config phải khớp.
+
+### Vì sao các phương án còn lại sai
+- **OR logic**: sai, @Profile và @ConditionalOnProperty cùng lúc là AND, không phải OR.
+- **Chỉ property**: sai, profile vẫn là điều kiện tiên quyết quan trọng.
+- **Luôn tạo**: sai, cả hai đều có tác dụng quyết định bean đăng ký.
+
+### Lưu ý thực tế
+Tránh dùng cùng lúc @Profile và @ConditionalOnProperty nếu có thể. Dùng @Profile cho môi trường hệ thống (dev/test/prod), @ConditionalOnProperty cho cài đặt ứng dụng (feature flag, giá trị tùy chỉnh).
+
+> Senior tip: @Profile đánh giá profile hệ thống, @ConditionalOnProperty đánh giá giá trị property. Nếu cần kết hợp OR, dùng annotation riêng hoặc cấu hình nhiều bean với điều kiện khác nhau.`
+},
+{
+  id: 'qz-spring-099',
+  topic: 'spring', level: 'senior',
+  q: 'Bảo vệ endpoint Actuator nhạy cảm như /actuator/env trong production theo best practice Spring Boot 3, cách nào đúng nhất?',
+  options: [
+    'Đặt management.endpoints.web.exposure.include=* là đủ vì Spring Security tự bảo vệ',
+    'Dùng Spring Security phân quyền endpoint, tách management.server.port sang cổng riêng, không expose env/heapdump ra internet',
+    'Tắt hoàn toàn Actuator bằng spring.main.show-banner=false, endpoint chỉ dùng qua JMX',
+    'Chỉ cần dùng firewall, endpoint Actuator mặc định đã đủ an toàn cho production'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Dùng Spring Security phân quyền endpoint, tách cổng management, không expose env/heapdump ra internet.**
+
+### Tóm tắt
+**Spring Actuator** cung cấp các endpoint quản lý (health, metrics, info, beans, env, mappings...). Mặc định trong Spring Boot 3, chỉ endpoint {{health}} được expose qua HTTP; các endpoint nhạy cảm như env, beans, heapdump không hề được mở mặc định — rủi ro chỉ xuất hiện khi bạn tự đặt {{management.endpoints.web.exposure.include}} để mở chúng (ví dụ {{*}}), hoặc để lộ cổng management ra ngoài. Cần bảo mật:
+- **Spring Security**: cấu hình /actuator/** hoặc /management/**.
+- **Health endpoint**: mặc định đã expose và thường để public cho load balancer/monitoring; {{info}} không mặc định được expose qua HTTP mà chỉ khi bạn đưa vào exposure.include.
+- **Endpoint nhạy cảm** (beans, env, mappings, heapdump nếu được mở): cần authentication/authorization (authenticated() hoặc role cụ thể).
+- **HTTPS**: mã hóa dữ liệu truyền đi.
+- **management.endpoint.<id>.enabled**: kết hợp với Security rule.
+
+### Vì sao đúng
+Cấu hình an toàn theo tiêu chí: health cho monitoring công khai, các endpoint nhạy cảm đã mở thì cần xác thực. Đây là best practice của Spring Team.
+
+### Vì sao các phương án còn lại sai
+- **exposure.include=***: vi phạm an toàn — tất cả endpoint bao gồm nhạy cảm công khai, attacker có thể lấy cấu hình chi tiết, beans, biến môi trường bí mật.
+- **Tắt hoàn toàn**: sai, actuator quan trọng cho production monitoring (health checks, metrics), nên bảo mật chứ không nên tắt.
+- **Chỉ dùng firewall**: firewall không kiểm soát nội bộ ứng dụng, các endpoint vẫn public trong ứng dụng và qua gateway.
+
+### Lưu ý thực tế
+Đặt management.endpoints.web.exposure.include=health,info để chỉ expose các endpoint ít nhạy cảm này, cấu hình Security bảo vệ endpoint nhạy cảm nếu buộc phải mở.
+
+> Senior tip: dùng management.endpoints.web.exposure.include=health,info để chỉ expose các endpoint ít nhạy cảm này, và cấu hình Security bảo vệ endpoint nhạy cảm nếu buộc phải mở.`
+},
+{
+  id: 'qz-spring-100',
+  topic: 'spring', level: 'mid',
+  q: 'Method @Transactional(readOnly = true) cùng với FlushModeType.MANUAL mang lại tác dụng nào đối với hiệu suất khi đọc dữ liệu?',
+  options: [
+    'Chỉ báo hiệu method chỉ đọc, không có tác dụng thực tế đến hiệu suất',
+    'Spring có thể skip dirty check, skip flush trước commit, dùng connection read-only nên giảm overhead',
+    'Hibernate bị tắt second-level cache, buộc dùng JDBC readonly statement',
+    'Method không thể commit được bất kỳ thay đổi nào, transaction bị vô hiệu hóa'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Spring có thể skip dirty check, flush, dùng connection read-only nên giảm overhead.**
+
+### Tóm tắt
+**@Transactional(readOnly = true)** là hint cho Spring và ORM về ý nghĩa method chỉ thực hiện các hoạt động đọc dữ liệu:
+- **Spring optimization**: skip dirty check (change tracking), skip flush trước commit, dùng JDBC READ_ONLY connection statement nên cải thiện hiệu suất.
+- **Hibernate**: có thể skip certain validations, nhưng vẫn tham gia transaction, commit vẫn được thực hiện.
+- **Không ngăn chặn write một cách tuyệt đối**: đây chủ yếu là hint để hạ tầng tối ưu. Với entity được quản lý, FlushMode.MANUAL khiến thay đổi không được flush tự động khi commit nên có thể bị mất âm thầm nếu code thật sự ghi mà không flush tường minh; đừng dùng readOnly thay cho validation/business rule bảo vệ thao tác ghi.
+
+Kết hợp **FlushModeType.MANUAL**: flush thủ công, kiểm soát khi nào flush vào DB, giảm flush không cần thiết.
+
+### Vì sao đúng
+Đúng là Spring tối ưu hóa dựa trên hint readOnly: không track changes, không flush tự động, dùng connection read-only.
+
+### Vì sao các phương án còn lại sai
+- **Không có tác dụng thực tế**: sai, có tác động rõ rệt đến performance qua optimization.
+- **Hibernate skip second-level cache**: sai, không liên quan trực tiếp đến readOnly annotation.
+- **Transaction bị vô hiệu hóa**: sai, transaction vẫn hoạt động và commit vẫn xảy ra; readOnly/MANUAL chỉ thay đổi hành vi flush/dirty checking.
+
+### Lưu ý thực tế
+Dùng @Transactional(readOnly = true) cho mọi method chỉ đọc (read-only queries, reports, data export). Kết hợp với @Query(nativeQuery = true) cho native queries có thể tối ưu thêm. Đừng dựa vào readOnly để ngăn chặn write operation trong code, logic business vẫn kiểm soát.
+
+> Senior tip: dùng @Transactional(readOnly = true) cho mọi method chỉ đọc. Kết hợp với FlushModeType.MANUAL khi cần kiểm soát flush chi tiết. Lưu ý: đừng dựa vào readOnly để ngăn chặn write operation.`
+},
+{
+  id: 'qz-spring-101',
+  topic: 'spring', level: 'lead',
+  multi: true,
+  q: 'Method @Async trả về CompletableFuture<String> ném ra RuntimeException. Future sẽ ở trạng thái nào khi caller gọi get()? (Chọn 2)',
+  options: [
+    'Completed normally với kết quả null',
+    'Completed exceptionally với RuntimeException',
+    'Waiting forever (blocking) - caller bị treo',
+    'Caller có thể xử lý qua whenComplete hoặc exceptionally'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: Future ở trạng thái completed exceptionally, caller có thể xử lý qua whenComplete/exceptionally.**
+
+### Tóm tắt
+Khi method @Async trả về CompletableFuture và ném exception:
+- **Future state**: completed exceptionally chứa exception đó.
+- **future.get()**: caller gọi get() sẽ ném ra exception tương tự method đã ném trực tiếp (trong ExecutionException wrapper).
+- **Không block caller**: exception xảy ra trong thread con, caller không bị ảnh hưởng trừ khi gọi get().
+- **Xử lý**: caller dùng whenComplete, exceptionally, hoặc get() với try-catch.
+
+### Vì sao đúng
+Spring submit callable của method @Async xuống executor; khi method ném exception, kết quả Future được hoàn thành exceptionally với exception đó (qua get() caller thấy ExecutionException bọc nguyên nhân gốc). Với method trả về Future, AsyncUncaughtExceptionHandler không được gọi — handler đó chỉ dành cho @Async trả về void; ở đây caller phải xử lý qua Future/CompletableFuture.
+
+### Vì sao các phương án còn lại sai
+- **Completed normally với null**: sai, chỉ xảy ra nếu method return null hoặc CompletableFuture.completedFuture(null).
+- **Waiting forever**: sai trong tình huống thông thường, task đã chạy và ném exception thì Future hoàn thành exceptionally chứ không treo; get() chỉ có thể treo nếu task không bao giờ được thực thi/hoàn thành (ví dụ bị loại khỏi hàng đợi khi executor quá tải với rejection policy phù hợp).
+
+### Lưu ý thực tế
+Luôn dùng whenComplete hoặc exceptionally handling cho CompletableFuture từ @Async, tránh gọi get() mà không có try-catch. Cân nhắc CompletableFuture.orTimeout(...) (Java 9+) nếu caller cần giới hạn thời gian chờ.
+
+> Senior tip: @Async CompletableFuture exception được capture trong future, caller phải xử lý. AsyncUncaughtExceptionHandler không bắt trường hợp trả Future (nó chỉ xử lý @Async void không có nơi trả exception về); đừng để exception async bị nuốt bằng cách xử lý CompletableFuture rõ ràng.`
+},
+{
+  id: 'qz-spring-102',
+  topic: 'spring', level: 'mid',
+  q: 'Event listener @TransactionalEventListener(propagation = Propagation.REQUIRES_NEW) bên trong method @Transactional sẽ hoạt động như thế nào?',
+  options: [
+    'Listener chạy trong transaction hiện tại, commit cùng method ngoài',
+    'Mặc định listener chạy ở phase AFTER_COMMIT trong transaction mới độc lập (REQUIRES_NEW), commit riêng sau khi transaction gốc đã commit',
+    'Listener không chạy vì Propagation.REQUIRES_NEW không hỗ trợ cho event',
+    'Listener chạy trong transaction mới nhưng chỉ Commit nếu method ngoài Commit thành công'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Mặc định listener chạy sau commit của transaction gốc (phase AFTER_COMMIT) trong transaction mới độc lập.**
+
+### Tóm tắt
+**@TransactionalEventListener** đánh dấu method lắng nghe sự kiện và tham gia transaction theo phase cấu hình. Phase mặc định là AFTER_COMMIT. Kết hợp **Propagation.REQUIRES_NEW**:
+- **Thứ tự mặc định**: nếu transaction gốc rollback, listener ở phase AFTER_COMMIT không được gọi. Nếu transaction gốc commit thành công, listener mới được gọi — lúc đó transaction gốc đã commit xong chứ không còn đang active để "suspend" rồi chờ resume.
+- **Transaction mới**: tại thời điểm listener chạy, REQUIRES_NEW tạo một transaction vật lý mới độc lập trên connection riêng để listener commit/rollback riêng.
+- **Commit độc lập**: listener transaction rollback không làm thay đổi kết quả transaction gốc (vốn đã commit); ngược lại transaction gốc cũng không thể rollback hộ listener transaction đã commit riêng.
+
+### Vì sao đúng
+Với phase mặc định AFTER_COMMIT, REQUIRES_NEW đảm bảo phần xử lý event chạy trong transaction vật lý mới, tách bạch vòng đời commit/rollback khỏi transaction gốc đã hoàn tất.
+
+### Vì sao các phương án còn lại sai
+- **Chạy trong transaction hiện tại**: sai với REQUIRES_NEW; chạy cùng transaction gốc là behavior của propagation REQUIRED trong các phase mà transaction gốc còn active (ví dụ BEFORE_COMMIT).
+- **Không chạy**: sai, REQUIRES_NEW hoàn toàn hỗ trợ cho event listener.
+- **Chỉ commit nếu method ngoài commit thành công**: diễn đạt chưa đúng bản chất — với phase mặc định, điều kiện "gốc commit thành công" là điều kiện để listener được gọi, còn transaction vật lý của listener sau đó commit/rollback độc lập; không có chuyện listener transaction chờ quyết định commit của gốc.
+
+### Lưu ý thực tế
+@TransactionalEventListener với REQUIRES_NEW hữu ích cho gửi email thông báo, ghi nhật ký audit sau khi business transaction đã commit, cần transaction riêng. Lưu ý mặc định AFTER_COMMIT nghĩa là listener không chạy khi transaction gốc rollback (kể cả khi muốn ghi audit cho cả trường hợp thất bại thì phải chọn phase khác như AFTER_COMPLETION hoặc ghi qua đường khác); transaction listener sẽ chậm hơn do tạo transaction mới, cân nhắc hiệu năng với số lượng event cao.
+
+> Senior tip: dùng @TransactionalEventListener REQUIRES_NEW cho các tác vụ cần commit độc lập (audit, notification) — và nhớ phase mặc định AFTER_COMMIT: chỉ chạy khi transaction gốc commit thành công. Đừng lạm dụng — mỗi REQUIRES_NEW là transaction vật lý mới, tốn connection pool.`
+},
+{
+  id: 'qz-spring-103',
+  topic: 'spring', level: 'lead',
+  q: 'Khi inject bean @Scope("prototype") vào bean @Singleton với proxyMode = ScopedProxyMode.TARGET_CLASS, mỗi lần singleton lookup thực hiện gì?',
+  options: [
+    'Tạo instance prototype mới và trả về',
+    'Trả về cùng instance prototype ban đầu',
+    'Tạo CGLIB proxy cho prototype, lookup thông qua proxy tạo instance mới mỗi lần',
+    'Ném BeanCreationException do proxy không hỗ trợ singleton'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Tạo CGLIB proxy cho prototype, lookup thông qua proxy tạo instance mới mỗi lần.**
+
+### Tóm tắt
+Khi @Scope("prototype") kèm @Scope(proxyMode = ScopedProxyMode.TARGET_CLASS) inject vào singleton, Spring tạo một **CGLIB proxy** bao bọc prototype bean:
+- **Proxy tạo**: Spring dùng CGLIB để tạo subclass proxy cho prototype bean và inject một proxy duy nhất vào singleton.
+- **Mỗi lần gọi method trên proxy = resolve target mới**: singleton giữ lại proxy; mỗi lần một method của prototype được gọi qua proxy, interceptor của scoped proxy giải quyết target từ ApplicationContext, và vì scope là prototype nên mỗi lần giải quyết như vậy tạo một instance prototype thực tế mới. Hệ quả hay gặp: state set qua một lần gọi method có thể không còn ở lần gọi method tiếp theo vì đã rơi vào instance khác.
+- **Không chia sẻ state giữa các lần gọi**: đừng giả định hai lần gọi method liên tiếp trên cùng proxy dùng chung một object prototype.
+
+### Vì sao đúng
+Đúng là cơ chế là CGLIB scoped-proxy giữ trong singleton, còn target prototype được tạo mới mỗi lần method được gọi qua proxy (không phải một instance prototype dùng lại cho mọi lần gọi).
+
+### Vì sao các phương án còn lại sai
+- **Cùng instance ban đầu**: sai, ví dụ này không dùng proxy, prototype sẽ biến thành singleton.
+- **Tạo instance prototype mới và trả về** (như một lookup độc lập): chưa mô tả đúng cơ chế của scoped-proxy trong singleton — singleton không lookup/trả về instance mới mỗi lần dùng, nó gọi method qua proxy và proxy mới resolve target mỗi lần gọi.
+- **Ném exception**: sai, proxy được tạo sẵn và hoạt động chính xác (với điều kiện class/method không final).
+
+### Lưu ý thực tế
+Luôn kết hợp @Scope(proxyMode = ScopedProxyMode.TARGET_CLASS) hoặc ScopedProxyMode.INTERFACES khi inject prototype vào singleton nhưng cần hành vi prototype thật. Để tránh giữ state sai lệch giữa các lần gọi, cân nhắc ObjectProvider/ApplicationContext.getBean() lấy instance một lần trong một business method rồi dùng instance đó thống nhất trong method. Chú ý dispose/resource cleanup nếu prototype quản lý tài nguyên ngoài DB (file, socket). Dùng @PreDestroy không hoạt động tự động với prototype - cần manual cleanup.
+
+> Senior tip: @Scope("prototype") với scoped-proxy tạo instance target mới mỗi lần method được gọi trên proxy, không phải mỗi lần singleton được dùng như một lookup. Không dùng để chia sẻ state giữa các request hay giữa các lần gọi method. Dùng cho value object, command object có state ngắn hạn đã lấy trọn trong một lần gọi.`
+}
 );
 
 
