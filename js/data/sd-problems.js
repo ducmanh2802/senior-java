@@ -17970,4 +17970,310 @@ Orchestrator --> Client: approved/rejected
   ],
   related: ['sd-107', 'sd-095']
 }
+,
+{
+  id: 'sd-114',
+  title: 'Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng, 20 triệu thành viên. Yêu cầu: cộng/trừ điểm theo giao dịch, điểm hết hạn theo lô (FIFO), đổi quà, chống gian lận, báo cáo. Quy mô: peak 5.000 giao dịch/phút cộng điểm, p99 cộng điểm dưới 200 ms, availability 99,9%. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: accrue points theo bill, redeem points đổi quà, expire theo lô (batch expiry), reverse khi refund/return, chống duplicate bill, report theo cửa hàng/khách. Non-functional: TPS, latency, availability, consistency (không mất điểm, không cộng hai lần). Hỏi: điểm có chuyển nhượng không, tỷ lệ quy đổi, grace period hết hạn, partial redeem. Out-of-scope: tier membership phức tạp.` },
+    { name: 'Estimation', minutes: 5, guide: `5.000 txn/phút = 83/s. Mỗi bill một accrual event. Storage: 83 x 86.400 x 500 byte ~ 3,6 GB/ngày. Points ledger append-only. Expiry job quét lô hết hạn hằng ngày. Kết luận: DB là bottleneck, cần index theo member và expiry date.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /loyalty/accrue {billId, memberId, amount, storeId}, POST /loyalty/redeem {memberId, rewardId, points}, GET /members/{id}/balance, GET /members/{id}/points (lô). Bảng member, points_ledger (id, member_id, bill_id unique, type, points, expiry_date, created_at), reward, redemption. Idempotency theo bill_id.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: POS -> API -> Loyalty service -> Primary DB (points ledger) + Redis (balance cache). Expiry worker batch. Fraud rules. Report pipeline qua CDC -> warehouse. Explain luồng accrue và redeem, FIFO expiry.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: FIFO expiry (điểm cũ hết hạn trước), redeem theo lô nào, reverse khi refund, chống duplicate bill, fraud (fake bill, self-redeem), consistency cache, failure modes.` }
+  ],
+  rubric: [
+    'Idempotency theo bill_id, không cộng điểm hai lần',
+    'Points ledger append-only với reversal',
+    'Expiry theo lô (FIFO) và grace period',
+    'Redeem trừ điểm theo thứ tự hết hạn gần nhất',
+    'Chống gian lận: duplicate bill, self-redeem, velocity',
+    'Balance materialized + cache với invalidation',
+    'Report qua CDC/warehouse, không đọc OLTP',
+    'Failure modes và retry',
+    'Audit trail đầy đủ',
+    'Tóm tắt trade-off'
+  ],
+  reference: `**Tóm tắt:** Loyalty là bài toán **ledger điểm** với expiry theo lô. Nguyên tắc: append-only ledger, idempotency theo bill_id, expiry FIFO, redeem trừ điểm theo lô hết hạn sớm nhất. Không bao giờ UPDATE balance trực tiếp.
+
+### Yêu cầu
+- 3.000 cửa hàng, 20 triệu thành viên.
+- Peak 5.000 giao dịch/phút = 83/s cộng điểm.
+- p99 cộng điểm dưới 200 ms, availability 99,9%.
+- Điểm hết hạn theo lô (batch expiry), đổi quà, chống gian lận.
+
+### Ước lượng
+- 83 accrual/s, 500 byte/event ~ 3,6 GB/ngày.
+- 20M member x balance cache ~ vài GB Redis.
+- Expiry job quét lô hết hạn mỗi đêm.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE member (
+  id BIGINT PRIMARY KEY,
+  tier VARCHAR(20),
+  created_at TIMESTAMPTZ
+);
+CREATE TABLE points_ledger (
+  id BIGSERIAL PRIMARY KEY,
+  member_id BIGINT NOT NULL,
+  bill_id VARCHAR(64) NOT NULL,
+  type VARCHAR(20) NOT NULL,   -- accrue/redeem/expire/reverse
+  points BIGINT NOT NULL,
+  expiry_date DATE,
+  lot_id BIGINT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (bill_id, type)
+);
+CREATE TABLE reward (
+  id BIGINT PRIMARY KEY,
+  name VARCHAR(100),
+  points_cost BIGINT NOT NULL,
+  stock INT NOT NULL
+);
+CREATE TABLE redemption (
+  id UUID PRIMARY KEY,
+  member_id BIGINT NOT NULL,
+  reward_id BIGINT NOT NULL,
+  points BIGINT NOT NULL,
+  status VARCHAR(20) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE balance (
+  member_id BIGINT PRIMARY KEY,
+  available_points BIGINT NOT NULL DEFAULT 0,
+  held_points BIGINT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+~~~
+
+### Luồng cộng điểm
+1. POS gửi POST /loyalty/accrue với billId.
+2. Loyalty service kiểm tra bill_id đã xử lý chưa (idempotent).
+3. Tính điểm theo quy tắc (ví dụ 1 điểm/10.000 VND).
+4. Ghi points_ledger type=accrue với expiry_date = created + 12 tháng.
+5. Cập nhật balance trong cùng transaction.
+6. Trả response.
+
+### Expiry theo lô (FIFO)
+- Mỗi accrue tạo một lot với expiry_date.
+- Job hằng đêm: SELECT lots WHERE expiry_date <= today AND remaining > 0.
+- Với mỗi lot: ghi points_ledger type=expire (points âm), giảm balance.
+- Grace period: điểm hết hạn cuối tháng vẫn dùng được đến ngày X.
+- Audit: lưu lot_id để truy vết.
+
+### Redeem đổi quà
+- Kiểm tra balance.available >= points_cost.
+- Trừ điểm theo FIFO: lot hết hạn sớm nhất trước.
+- Giảm stock reward (conditional UPDATE stock >= 1).
+- Ghi redemption + ledger type=redeem.
+- Nếu stock hết: rollback, trả lỗi.
+
+### Reverse khi refund/return
+- Khi bill bị refund: tìm accrual ledger theo bill_id, ghi reversal (points âm) với expiry_date null (không expire vì đã reverse).
+- Nếu điểm đã redeem/expired: xử lý theo policy (có thể âm balance hoặc block).
+
+### Chống gian lận
+- Duplicate bill: idempotency bill_id.
+- Velocity: cùng member accrue quá N bill/giờ -> review.
+- Self-redeem: cùng device/IP accrue và redeem -> alert.
+- Fake store: store-level anomaly detection.
+- Points transfer giữa member: thường không cho, hoặc giới hạn.
+
+### Kiến trúc
+~~~text
+POS -> API gateway -> Loyalty service -> Primary DB
+                            |              |
+                            |        balance (materialized)
+                            v
+                      Redis (balance cache)
+                            |
+                      Expiry worker (batch)
+                            |
+                      CDC -> Warehouse (report)
+~~~
+
+~~~seq
+title: Cộng điểm và đổi quà
+actors: POS | API gateway | Loyalty service | Primary DB | Redis
+POS -> API gateway: POST accrue/redeem
+API gateway -> Loyalty service: xử lý
+Loyalty service -> Primary DB: ghi ledger + balance (1 txn)
+Primary DB --> Loyalty service: OK
+Loyalty service -> Redis: invalidate/update cache
+Redis --> Loyalty service: OK
+Loyalty service --> API gateway: kết quả
+API gateway --> POS: phản hồi
+~~~
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Duplicate bill | Cộng hai lần | Idempotency bill_id unique |
+| Expiry job crash | Điểm không hết hạn | Re-run idempotent, alert |
+| Cache stale | Hiển thị điểm cũ | TTL ngắn, invalidation |
+| Redeem race | Vượt stock | Conditional update stock |
+| Refund sau redeem | Balance âm | Policy xử lý, alert |
+
+### Giám sát
+- Accrual/redeem TPS, p99 latency, expiry job duration, cache hit rate, fraud alert count.
+
+> Senior tip: tôi luôn coi points như tiền: append-only ledger, không UPDATE balance trực tiếp, và mọi thay đổi có reversal. Khi có tranh chấp với khách hàng, ledger là bằng chứng không thể chối cãi.`,
+  followups: [
+    'Nếu cần tier membership (Silver/Gold) thay đổi earn rate, schema thay đổi thế nào?',
+    'Làm sao migrate từ points legacy sang ledger mới mà không downtime?',
+    'Thiết kế referral program trên cùng ledger ra sao?'
+  ],
+  related: ['design-005']
+},
+{
+  id: 'sd-115',
+  title: 'Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Thiết kế hệ thống thu hộ/thanh toán hoá đơn (điện, nước, học phí) cho ngân hàng. Quy mô: 10 triệu giao dịch/tháng, tra cứu hoá đơn từ nhà cung cấp (provider), gạch nợ, đối soát cuối ngày, xử lý timeout khi đối tác chậm. p99 thanh toán dưới 5 giây, availability 99,9%. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Functional: tra cứu bill từ provider, thanh toán, gạch nợ, đối soát cuối ngày, refund/hoàn, query trạng thái. Non-functional: TPS, latency, availability, consistency (không mất tiền, không gạch nợ hai lần). Hỏi: provider sync hay async, timeout, retry, idempotency provider hỗ trợ không, trạng thái treo tối đa. Out-of-scope: e-invoice phát hành.` },
+    { name: 'Estimation', minutes: 5, guide: `10M txn/tháng = 3,8 txn/s trung bình, peak 50-100/s. Provider latency 1-5s. Storage: 10M x 1KB = 10 GB/tháng. Kết luận: DB không phải bottleneck; provider latency và timeout là.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /bills/inquiry {provider, customerRef}, POST /bills/pay {billRef, amount, idempotencyKey}, GET /bills/{id}. Bảng bill_payment (id, idem_key unique, provider, customer_ref, bill_ref, amount, status, provider_ref, created_at, settled_at). Outbox cho provider call.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> API -> Bill service -> Provider adapter -> Provider. Async worker xử lý timeout/retry. Reconciliation job cuối ngày. Explain vì sao không gọi provider đồng bộ trong request (timeout).` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: idempotency end-to-end, trạng thái treo, timeout handling (retry với cùng ref), reconciliation với sao kê provider, failure modes, monitoring.` }
+  ],
+  rubric: [
+    'Idempotency key từ client đến provider',
+    'State machine có trạng thái treo PENDING',
+    'Xử lý provider timeout bằng retry cùng ref',
+    'Reconciliation cuối ngày với sao kê provider',
+    'Outbox pattern cho provider call',
+    'Không gạch nợ hai lần (conditional update)',
+    'Failure modes và degradation',
+    'Monitoring pending count và mismatch',
+    'Audit trail đầy đủ',
+    'Tóm tắt trade-off'
+  ],
+  reference: `**Tóm tắt:** Thu hộ là bài toán **tích hợp với bên thứ ba không đáng tin cậy**. Ba trụ cột: idempotency key end-to-end, state machine có trạng thái treo PENDING, và reconciliation cuối ngày với sao kê provider. Provider chậm/timeout là trạng thái bình thường, phải thiết kế cho nó.
+
+### Yêu cầu
+- 10 triệu giao dịch/tháng = 3,8/s trung bình, peak 50-100/s.
+- p99 thanh toán dưới 5 giây, availability 99,9%.
+- Tra cứu bill từ provider, gạch nợ, đối soát cuối ngày.
+- Xử lý timeout khi đối tác chậm.
+
+### Ước lượng
+- 10M x 1KB = 10 GB/tháng storage.
+- Provider latency 1-5s là bottleneck, không phải DB.
+- Peak 100/s x 5s = 500 concurrent provider calls; cần pool và queue.
+
+### State machine
+~~~text
+INITIATED -> PENDING_PROVIDER -> SETTLED
+    |              |               |
+    +--> FAILED <--+               +--> REVERSED
+~~~
+Mỗi chuyển trạng thái là conditional update WHERE status = 'PENDING_PROVIDER'.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE bill_payment (
+  id UUID PRIMARY KEY,
+  idem_key VARCHAR(64) NOT NULL,
+  provider VARCHAR(30) NOT NULL,
+  customer_ref VARCHAR(64) NOT NULL,
+  bill_ref VARCHAR(64),
+  amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+  status VARCHAR(20) NOT NULL,
+  provider_ref VARCHAR(64),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  settled_at TIMESTAMPTZ,
+  UNIQUE (idem_key)
+);
+CREATE TABLE outbox (
+  id BIGSERIAL PRIMARY KEY,
+  aggregate_id UUID NOT NULL,
+  type VARCHAR(50) NOT NULL,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  published_at TIMESTAMPTZ
+);
+~~~
+
+### Luồng tra cứu bill
+1. Client gửi POST /bills/inquiry {provider, customerRef}.
+2. Bill service gọi Provider adapter (có timeout 3s).
+3. Nếu provider trả bill list: cache 5 phút trong Redis, trả client.
+4. Nếu timeout: trả lỗi retry, không lưu state.
+
+### Luồng thanh toán
+1. Client gửi POST /bills/pay {billRef, amount, idempotencyKey}.
+2. Bill service kiểm tra idem_key: mới thì xử lý; đã có thì trả response cũ.
+3. Ghi bill_payment INITIATED + outbox trong cùng DB transaction.
+4. Relay publish event -> Provider adapter.
+5. Adapter gọi provider với provider_ref = bill_payment.id (idempotent).
+6. Trả 202 kèm payment id.
+
+### Xử lý provider timeout
+- Adapter retry với cùng provider_ref; provider phải idempotent theo ref (hoặc adapter query trạng thái trước khi gửi lại).
+- Nếu provider không phản hồi sau N lần, payment ở PENDING_PROVIDER.
+- Job nền query provider theo ref để chốt (settled/failed).
+- Webhook từ provider idempotent theo provider_event_id.
+
+### Trạng thái treo và reconciliation
+- Payment PENDING quá X phút (ví dụ 10) được job quét; query provider.
+- Nếu provider nói thành công: settle; nếu thất bại: reverse; nếu không rõ: giữ pending và alert.
+- Hằng ngày tải sao kê provider, so khớp theo provider_ref: có ở ta không có ở provider (treo), có ở provider không có ở ta (webhook mất), lệch số tiền (alert).
+- Kết quả lưu lại, có dashboard.
+
+### Kiến trúc
+~~~text
+Client -> API gateway -> Bill service -> Primary DB
+                              |             |
+                              |       outbox table
+                              v             |
+                        Provider adapter <-- outbox relay
+                              |
+                        Provider network
+                              |
+                        Webhook receiver -> Primary DB
+                              |
+                        Reconciliation job (daily)
+~~~
+
+~~~seq
+title: Thanh toán hoá đơn qua provider
+actors: Client | API gateway | Bill service | Primary DB | Provider adapter | Provider
+Client -> API gateway: POST /bills/pay + idempotencyKey
+API gateway -> Bill service: chuyển request
+Bill service -> Primary DB: ghi INITIATED + outbox
+Primary DB --> Bill service: OK
+Bill service -> Provider adapter: gửi qua outbox (provider_ref)
+Provider adapter -> Provider: gọi provider (timeout handling)
+Provider --> Webhook receiver: kết quả thanh toán
+Webhook receiver -> Primary DB: cập nhật SETTLED/FAILED
+API gateway --> Client: trả 202 kèm payment id
+~~~
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Provider down | Payment treo | Giữ pending, retry exponential, alert |
+| Provider chậm | Timeout | Retry với cùng ref, job nền query |
+| Duplicate webhook | Settle hai lần | Conditional update WHERE status = PENDING |
+| Client retry | Tạo hai payment | Idempotency key unique |
+| Outbox relay chậm | Provider nhận trễ | Monitor lag, scale relay |
+
+### Giám sát
+- Pending count theo tuổi, p99 latency end-to-end, provider success rate, reconciliation mismatch count, DLQ size.
+
+> Senior tip: provider bên thứ ba sẽ chậm và timeout — đó là trạng thái bình thường, không phải ngoại lệ. Tôi luôn thiết kế state machine có PENDING và reconciliation hằng ngày từ ngày đầu, vì "thanh toán thành công nhưng chưa gạch nợ" là sự cố phổ biến nhất trong thu hộ.`,
+  followups: [
+    'Nếu provider thay đổi từ sync sang async, bạn điều chỉnh gì?',
+    'Thiết kế partial payment (thanh toán một phần hoá đơn) ra sao?',
+    'Làm sao xử lý khi provider trả về số tiền khác với bill gốc?'
+  ],
+  related: ['design-005']
+}
+
 ];
