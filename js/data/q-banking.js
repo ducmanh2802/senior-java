@@ -12674,5 +12674,225 @@ Một ngân hàng hư cấu đối soát 48 triệu dòng hai chiều mỗi đê
     'Phát hiện bút toán sai tài khoản ở kỳ đã khóa và đã gửi báo cáo: cặp đảo bút toán ghi ngày nào, dẫn chiếu gì, và báo cáo kỳ cũ xử lý ra sao?'
   ],
   tags: ['reconciliation', 'đối soát quy mô lớn', 'checkpoint', 'partition', 'sort-merge', 'đảo bút toán', 'kỳ đã khóa', 'snapshot rebuild']
+},
+{
+  id: 'banking-169',
+  topic: 'banking',
+  level: 'senior',
+  q: 'Bút toán đã ghi sai số tiền (ví dụ ghi 100.000.000 đồng trong khi lệnh thật chỉ 10.000.000 đồng) và người nhận đã tiêu một phần tiền đó: vì sao không sửa dòng cũ hay đảo toàn bộ, thiết kế bút toán đảo một phần và chuỗi sửa nhiều lần thế nào để sổ cái vẫn cân bằng theo từng loại tiền, không đảo trùng, không đảo ngược chính bút toán đảo, và xử lý ra sao khi tài khoản nhận không còn đủ tiền để đảo?',
+  a: `**Tóm tắt:** Bút toán sai số tiền được sửa bằng **bút toán đảo một phần (partial reversal)** ghi ở kỳ đang mở: ghi ngược đúng phần chênh lệch (90.000.000 đồng trong ví dụ), dẫn chiếu bút toán gốc, có người duyệt khác người tạo. Phần chênh được đảo bao nhiêu phải cộng dồn kiểm soát không vượt số tiền gốc, bút toán đảo không bao giờ bị đảo lại, và muốn sửa tiếp thì tạo bút toán điều chỉnh mới. Đảo vẫn phải ghi dù tài khoản nhận đã không còn đủ tiền, vì sổ phải ghi đúng sự thật; phần âm phát sinh xử lý ở tầng nghiệp vụ thu hồi, không phải chặn bút toán đảo.
+
+### Thuật ngữ cần nắm trước
+- **Bút toán đảo (reversal entry)**: cặp dòng Nợ/Có mới ghi ngược lại bút toán gốc, để tổng ròng của hai bút toán về 0 ở phần sai. Giống viết một dòng "huỷ giao dịch này" trong sổ thay vì tẩy dòng cũ: ai cũng thấy dòng cũ sai và dòng huỷ bên dưới.
+- **Đảo một phần (partial reversal)**: chỉ đảo phần số tiền sai, giữ lại phần đúng. Lệnh thật 10.000.000 đồng, ghi nhầm 100.000.000 đồng thì đảo 90.000.000 đồng, không đảo toàn bộ rồi ghi lại 10.000.000 đồng.
+- **Chuỗi sửa (correction chain)**: đường truy vết từ bút toán gốc sang các bút toán đảo và điều chỉnh theo quan hệ {{reversal_of_id}}. Kiểm toán đi dọc chuỗi này là thấy toàn bộ quá trình sửa tiền.
+- **Maker-checker (người tạo - người duyệt)**: người tạo bút toán đảo khác người duyệt bút toán đó, để một người không vừa gây sai vừa tự sửa sai.
+
+### Vì sao sửa dòng cũ hay đảo toàn bộ đều sai trong ví dụ này
+Sửa trực tiếp cột số tiền của dòng cũ phá hai thứ: báo cáo và đối soát của các đợt trước đã dùng số 100.000.000 đồng đó nên lịch sử không còn khớp sổ hiện tại; và không còn bằng chứng sai lệch đã xảy ra, kiểm toán không truy được ai sửa lúc nào. Đảo toàn bộ 100.000.000 đồng rồi ghi lại lệnh đúng 10.000.000 đồng cũng không sai về số dư cuối, nhưng làm mất dấu vết lệnh thật đã chạy: đối soát với file đối tác sẽ thấy một lệnh 100.000.000 đồng bị huỷ và một lệnh 10.000.000 đồng mới, trong khi thực tế khách chỉ gửi đúng 10.000.000 đồng một lần. Đảo một phần giữ nguyên sự thật "lệnh 10.000.000 đồng đã chạy, phần 90.000.000 đồng thừa là lỗi ghi sổ".
+
+### Cơ chế đảo một phần: bốn cửa kiểm soát bắt buộc
+1. **Khoá dòng gốc trong giao dịch ghi đảo**: đọc bút toán gốc bằng khoá hàng (SELECT FOR UPDATE ở PostgreSQL) rồi mới tính tổng đã đảo. Thiếu bước này, hai yêu cầu đảo song song cùng đọc tổng đã đảo bằng 0 rồi cùng ghi, phá vỡ giới hạn.
+2. **Tổng đảo không vượt gốc**: cộng số tiền của mọi bút toán đảo trỏ về gốc này, cộng phần định đảo mới, phải nhỏ hơn hoặc bằng số tiền gốc. Vượt là từ chối, vì đảo quá phần đúng sẽ tạo sai lệch ngược chiều.
+3. **Mã yêu cầu đảo duy nhất**: mỗi yêu cầu đảo mang một mã yêu cầu (request_id) lưu duy nhất ở tầng cơ sở dữ liệu. Mạng chập chờn, người vận hành bấm gửi lại thì lần hai đụng khoá duy nhất và bị từ chối an toàn, giống cơ chế file gửi trùng ở chu kỳ quyết tiền.
+4. **Bút toán đảo không được bị đảo**: mọi bút toán đảo đánh dấu cờ là bút toán đảo; hệ thống từ chối mọi yêu cầu có {{reversal_of_id}} trỏ vào một bút toán đảo. Muốn sửa chính một lần đảo sai thì tạo bút toán điều chỉnh mới có mã lý do riêng, chuỗi vẫn nối được mà không sinh vòng lặp đảo qua đảo lại.
+
+~~~java
+// Tao but toan dao mot phan: khoa goc, chong dao vuot va dao trung theo request_id
+@Transactional
+public Entry reversePartial(long originalId, BigDecimal amount, String reason, String requestId) {
+    if (repo.existsByRequestId(requestId)) return repo.findByRequestId(requestId); // gui lai: tra ket qua cu
+    Entry orig = repo.findForUpdate(originalId); // khoa hang goc trong giao dich nay
+    if (orig.isReversal()) throw new IllegalStateException("Khong dao mot but toan dao");
+    BigDecimal already = repo.sumReversalAmount(originalId);
+    if (already.add(amount).compareTo(orig.amount()) > 0)
+        throw new IllegalStateException("Tong tien dao vuot so tien goc");
+    return repo.save(Entry.reversalOf(orig, amount, reason, requestId)); // ghi o ky dang mo, can bang No = Co
 }
+~~~
+
+Mỗi bút toán đảo vẫn là một giao dịch sổ cân bằng theo từng loại tiền: phần ghi thừa ở vế Nợ được ghi ngược ở vế Có và ngược lại, nên kiểm tra tổng Nợ bằng tổng Có toàn sổ không đổi sau khi đảo. Số tiền đảo dùng đơn vị nhỏ nhất của loại tiền, không làm tròn lại ở bước này.
+
+### Khi người nhận đã tiêu tiền: đảo vẫn ghi, phần âm xử lý ở tầng nghiệp vụ
+Đây là chỗ ứng viên hay trả lời sai. Bút toán đảo không bị chặn bởi số dư tài khoản nhận: nếu chặn, sổ giữ nguyên số tiền sai mãi mãi chỉ vì người nhận đã tiêu tiền thừa. Đảo ghi xong, tài khoản nhận có thể âm. Phần âm là một khoản ngân hàng phải thu hồi từ khách, xử lý bằng thông báo, thoả thuận trả lại, hạn chế giao dịch cho tới khi số dư lành lại, theo chính sách của ngân hàng. Ngược lại ở tài khoản gửi, phần đảo 90.000.000 đồng quay về đúng số dư như lệnh thật chưa từng bị ghi thừa. Điểm cần nói rõ khi phỏng vấn: sổ cái ghi sự thật kế toán, nghiệp vụ thu hồi tiền là một luồng khác đi kèm, không ai được "nén" số tiền đảo xuống bằng số dư hiện có vì như vậy sổ lại sai.
+
+### Đảo toàn phần hay một phần: chọn theo bản chất sai sót
+| Trường hợp | Cách ghi đúng | Lý do |
+|---|---|---|
+| Ghi thừa số tiền, lệnh thật nhỏ hơn | Đảo một phần đúng phần chênh | Lệnh thật vẫn tồn tại, giữ dấu vết đối soát với đối tác |
+| Sai hoàn toàn tài khoản đích | Đảo toàn bộ rồi ghi bút toán đúng ở tài khoản đúng | Không còn phần nào của bút toán gốc là đúng |
+| Trùng một lệnh thành hai bút toán giống hệt | Đảo toàn bộ bản trùng | Một lệnh thật, một bản ghi thừa phải về 0 |
+| Đảo một phần nhưng phần đúng chưa rõ | Treo ở hàng đợi điều tra, không đảo đoán | Đảo sai lần nữa tạo chuỗi sửa dài và khó truy vết |
+
+### Lỗi hay gặp
+- Sửa trực tiếp số tiền trên dòng gốc cho "gọn sổ": mất bằng chứng, đối soát các đợt trước vỡ, kiểm toán đánh giá yếu.
+- Chỉ kiểm tra từng lần đảo nhỏ hơn số tiền gốc mà không cộng dồn: hai lần đảo một phần mỗi lần 60.000.000 đồng cho gốc 100.000.000 đồng vẫn lọt và tổng đảo thành 120.000.000 đồng.
+- Cho phép đảo một bút toán đảo để "may lại thật nhanh": sinh vòng đảo qua đảo lại, chuỗi truy vết không còn đầu cuối rõ ràng.
+- Không có mã yêu cầu duy nhất: người vận hành gửi lại yêu cầu đảo khi mạng chập chờn, tiền thừa bị trừ hai lần.
+- Chặn đảo vì tài khoản nhận thiếu tiền: sổ sai bị đóng băng, người gửi không được hoàn phần thừa.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu xử lý lệnh chuyển tiền nội bộ buổi sáng, một file lệnh từ kênh số bị lỗi nhân số tiền lên 10 lần ở tầng ghi sổ: lệnh thật 10.000.000 đồng thành bút toán 100.000.000 đồng ở cả hai vế. Người nhận tiêu 60.000.000 đồng trong 40 phút trước khi đối soát lệnh gốc phát hiện chênh lệch. Xử lý: tạo bút toán đảo một phần 90.000.000 đồng có maker-checker, người gửi về đúng số dư chỉ bị trừ 10.000.000 đồng, tài khoản người nhận còn 40.000.000 đồng trừ 90.000.000 đồng thành âm 50.000.000 đồng. Ngân hàng đóng băng hạn mức chi tiêu của tài khoản nhận, liên hệ khách thu hồi 50.000.000 đồng trong 3 ngày, tổng số tiền đã thu hồi đúng hạn 47.000.000 đồng, phần 3.000.000 đồng còn lại vào quy trình nợ phải thu. Chuỗi gốc, đảo được lưu bất biến và đối soát cuối ngày khớp cả hai vế ở tổng ròng đúng 10.000.000 đồng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi không bao giờ sửa dòng cũ trong sổ cái bất biến. Nếu bút toán ghi 100 triệu trong khi lệnh thật chỉ 10 triệu, tôi ghi bút toán đảo một phần đúng 90 triệu ở kỳ đang mở, dẫn chiếu bút toán gốc và mã lý do, có maker-checker duyệt. Trong giao dịch ghi đảo, tôi khoá dòng gốc rồi cộng dồn mọi phần đã đảo để không đảo vượt số tiền gốc, và mỗi yêu cầu đảo có mã duy nhất để gửi lại do mạng không tạo đảo trùng. Bút toán đảo không bao giờ bị đảo lại; muốn sửa lần đảo thì tạo bút toán điều chỉnh mới, chuỗi truy vết vẫn rõ. Nếu người nhận đã tiêu tiền thừa, tài khoản có thể âm sau khi đảo, nhưng tôi vẫn ghi đảo vì sổ phải đúng; phần âm chuyển sang luồng nghiệp vụ thu hồi và hạn chế chi tiêu. Ở ví dụ tôi từng xử lý sự cố nhân 10 lần số tiền, đảo một phần 90 triệu hoàn đúng phần thừa cho người gửi và khoản âm 50 triệu của người nhận được thu hồi theo hạn đã thoả thuận."
+
+> Senior tip: Câu chốt ghi điểm là phân biệt việc ghi sổ với việc thu hồi tiền: đảo luôn ghi đúng sự thật, thu hồi là luồng nghiệp vụ riêng. Hãy nêu kèm hai chốt kỹ thuật là cộng dồn tổng đã đảo trong lúc khoá dòng gốc và mã yêu cầu đảo duy nhất; interviewer banking thường đào tiếp đúng hai điểm này vì chúng là nơi sai sót tiền thật hay xảy ra nhất.
+
+> Cụm từ: Partial reversal là đảo một phần số tiền gốc. Correction chain là chuỗi gốc, đảo nối tiếp nhau. Request id là mã định danh yêu cầu để gửi lại không sinh bản ghi trùng.`,
+  follow: [
+    'Hai lần đảo một phần 60.000.000 đồng cho bút toán gốc 100.000.000 đồng chạy song song: khoá dòng gốc ngăn thế nào và lần thứ hai bị từ chối ở cửa nào?',
+    'Chính bút toán đảo bị ghi sai số tiền: vì sao không đảo lại bút toán đảo, và bút toán điều chỉnh mới phải dẫn chiếu những gì?',
+    'Tài khoản nhận âm 50.000.000 đồng sau khi đảo: khách quẹt thẻ tiếp bị chặn ở tầng nào, không phải ở tầng ghi sổ?'
+  ],
+  tags: ['ledger', 'bút toán đảo', 'partial reversal', 'điều chỉnh sổ cái', 'maker-checker', 'kiểm toán']
+},
+{
+  id: 'banking-170',
+  topic: 'banking',
+  level: 'senior',
+  q: 'File đối tác gửi một dòng tổng gộp nhiều lệnh nội bộ thành một, trong khi sổ nội bộ tách một lệnh thành nhiều dòng tiền gốc, phí và thuế: thiết kế thuật toán ghép một-nhiều và nhiều-một cho đối soát thế nào, vì sao không mò tìm tập con khớp tổng, khớp một phần xử lý ra sao, và dung sai tiền nên áp ở đâu để không nuốt mất lệch thật?',
+  a: `**Tóm tắt:** Ghép một-nhiều và nhiều-một trong đối soát gom cả hai vế theo một **khóa cụm (batch reference)** định trước: mã cụm của đối tác, ngày nghiệp vụ và đối tác. Hai bên gom xong mới so tổng cụm, số dòng con và từng dòng con khi có chi tiết. Tuyệt đối không mò mọi tập con để tìm tổng khớp, vì vừa chậm vừa ghép nhầm lệnh không liên quan. Phần khớp của một cụm đóng trước, phần dư chưa khớp vào hàng đợi có chủ sở hữu; **dung sai tiền** chỉ áp cho làm tròn và phí đã biết ở mức cụm, không áp cho tiền gốc.
+
+### Thuật ngữ cần nắm trước
+- **Khớp cụm (group matching)**: đem tổng của một nhóm dòng bên này so với tổng của nhóm bên kia theo cùng một khóa cụm, thay vì đòi khớp từng cặp một-một. Ví dụ đối tác gửi một dòng tổng 4.200.000.000 đồng, nội bộ có 1.247 dòng lệnh con cộng đúng tổng đó.
+- **Dòng tổng (net line)**: một dòng duy nhất trên file đối tác đại diện cho nhiều lệnh con đã gộp. Giống hoá đơn nhà hàng ghi một dòng "tiệc chiêu đãi 4,2 triệu" thay vì liệt kê từng món.
+- **Khớp một phần (partial match)**: trong một cụm, những dòng con tra được đối tác đóng trước, phần còn lại giữ ở hàng đợi chờ bổ sung. Không vì một lệnh thiếu mà đóng băng toàn bộ cụm đã khớp phần lớn.
+- **Dung sai (tolerance)**: khoảng lệch tiền được chấp nhận sẵn cho nguyên nhân đã biết, ví dụ làm tròn từng dòng phí chênh tối đa vài nghìn đồng trong cụm. Ngoài dung sai là lệch phải xử lý.
+- **Điểm lệch (break)**: trường hợp hai bên không khớp, cần quy tắc hoặc người xử lý.
+
+### Hai chiều ghép và khóa cụm là điều kiện tiên quyết
+Chiều thứ nhất là nhiều-một: file đối tác gửi một dòng tổng, sổ nội bộ có nhiều dòng lệnh con của cùng đợt. Chiều thứ hai là một-nhiều: một lệnh nội bộ tách thành dòng tiền gốc, dòng phí và dòng thuế, còn đối tác gửi một dòng gộp cả ba. Cả hai chiều đều cần một khóa cụm hai bên cùng dùng: thường là mã đợt đối tác cấp cộng ngày nghiệp vụ. Trước khi viết thuật toán, phải chốt với đối tác file tổng bắt buộc mang mã cụm và danh sách lệnh con suy ra được, hoặc tổng cụm kèm số lệnh con. Thiếu khóa cụm, hệ thống không đoán quan hệ gom nhóm: cụm không khóa được vào hàng đợi minh bạch để bổ sung dữ liệu, không mò số học.
+
+### Thuật toán bốn bước: gom theo khóa, so tổng, kiểm dòng con, đóng phần khớp
+1. **Chuẩn hoá và gom nhóm**: mọi dòng hai vế được chuẩn hoá khóa và tiền về đơn vị nhỏ nhất, rồi gom nhóm theo khóa cụm cộng đối tác cộng ngày nghiệp vụ. Gom nhóm là một lượt quét theo khóa đã định, không phải phép thử tổ hợp.
+2. **So tổng cụm**: cộng tiền gốc, phí và thuế riêng theo từng loại dòng tiền, so với tổng khai báo trên dòng tổng đối tác, đồng thời so số lượng dòng con. Tổng lệch vượt dung sai đã duyệt là cụm chưa đóng được.
+3. **Kiểm dòng con khi có chi tiết**: nếu đối tác gửi kèm danh sách lệnh con, khớp từng lệnh con một-một bên trong cụm. Bước này bắt lỗi hai dòng con sai lệch bù trừ nhau làm tổng vẫn khớp, lỗi mà so tổng một mình che mất.
+4. **Đóng phần khớp, mở phần dư**: dòng con khớp và tổng phần khớp đóng ngay; phần dư không tra được mở thành điểm lệch riêng có chủ sở hữu và hạn xử lý, tiền chênh giữ ở tài khoản treo. Cụm đóng hoàn toàn chỉ khi cả tổng và dòng con đều sạch.
+
+~~~java
+// Gom hai ve theo khoa cum dinh truoc, so tong tung loai dong tien va mo phan du lam break
+static GroupResult matchGroup(List<Row> ours, List<Row> theirs) {
+    BigDecimal oursTotal  = sum(ours,  Row::principal);   // tien goc noi bo
+    BigDecimal theirTotal = sum(theirs, Row::principal);  // tien goc doi tac khai bao
+    long diff = Math.abs(oursTotal.subtract(theirTotal).longValueExact());
+    if (diff <= GROUP_TOLERANCE_MINOR) // dung sai da duyet: chi lam tron va phi da biet
+        return GroupResult.closed(diff); // ghi nhan tong lech dung sai de doi soat cuoi thangs
+    // Tong lech vuot dung sai: khop tung lenh con co ma, phan du vao hang doi break
+    var matched = matchChildren(ours, theirs);
+    return GroupResult.partial(matched.closed(), matched.remainder());
+}
+~~~
+
+Chữ GROUP_TOLERANCE_MINOR ở ví dụ là đơn vị nhỏ nhất của loại tiền: với đồng Việt Nam, ngân hàng thường duyệt dung sai rất nhỏ theo cụm cho phần làm tròn dòng phí, và cộng dồn tổng dung sai đã dùng trong ngày để báo cáo. Tiền gốc của lệnh không có dung sai: lệch một đồng tiền gốc là phải có lý do nghiệp vụ.
+
+### Vì sao không mò tập con để tìm tổng khớp
+Cách mò là lấy mọi tập con của 1.247 dòng nội bộ tìm tập cộng đúng bằng dòng tổng đối tác. Thuật toán này vừa là bài toán khó về tính toán khi số dòng lớn, vừa nguy hiểm về nghiệp vụ: với hàng nghìn dòng sẽ luôn tồn tại nhiều tập con cộng ra cùng một tổng, và hệ thống có thể chọn nhầm tập gồm các lệnh không liên quan để ép khớp. Ghép nhầm còn tệ hơn không ghép: lệnh thật chưa được đối tác xác nhận bị đóng thành đã khớp, khiếu nại về sau không còn dấu vết. Khóa cụm định trước biến bài toán tổ hợp thành một lượt gom nhóm tuyến tính và suy ra từ dữ liệu đối tác cấp, đó là khác biệt cốt lõi giữa đối soát nghiệp vụ và trò mò số.
+
+### Dung sai đặt ở đâu và khi nào tuyệt đối không dùng
+| Loại chênh | Dung sai | Xử lý |
+|---|---|---|
+| Làm tròn phí từng dòng con cộng dồn trong cụm | Được, theo ngưỡng tiền duyệt trước và cộng dồn báo cáo | Đóng cụm, ghi tổng dung sai đã dùng |
+| Lệch phí do biểu phí đổi giữa ngày | Không tự đóng bằng dung sai | Đối chiếu biểu phí theo mốc hiệu lực, xử lý như lệch phí đã biết có bằng chứng |
+| Lệch tiền gốc dù rất nhỏ | Không bao giờ | Mở điểm lệch, giữ tiền chênh ở tài khoản treo |
+| Tổng khớp nhưng dòng con sai bù trừ | Không áp dung sai | Khớp từng lệnh con, mở hai điểm lệch riêng |
+
+Dung sai theo phần trăm tổng cụm là bẫy kinh điển: cụm 4.200.000.000 đồng với dung sai 0,01 phần trăm cho phép lệch 420.000 đồng nuốt mất một lệnh nhỏ. Dung sai đúng phải là số tiền tuyệt đối nhỏ đã duyệt theo loại dòng tiền, kèm hạn mức cộng dồn trong ngày.
+
+### Lỗi hay gặp
+- Mò tập con theo thuật toán tổng các phần tử (subset-sum) để ép khớp dòng tổng: ghép nhầm lệnh, đóng sai trạng thái đã khớp.
+- Chỉ so tổng cụm mà bỏ qua dòng con: hai lệnh sai bù trừ nhau làm tổng đẹp nhưng khách khiếu nại từng lệnh không tra được.
+- Đóng băng toàn bộ cụm vì thiếu một lệnh con: phần đã khớp 99 phần trăm không được ghi nhận, tiền bị treo không cần thiết và khách bị báo chậm oan.
+- Dung sai phần trăm theo tổng cụm lớn: lệch tiền thật bị nuốt trong ngưỡng.
+- Không bắt buộc khóa cụm trên file tổng: vận hành phải mò quan hệ gom nhóm bằng tay mỗi ngày.
+
+### Ví dụ đời thực
+Một ngân hàng hư cấu nhận file tổng ngày từ đối tác thanh toán: một dòng tổng 4.200.000.000 đồng gồm 1.247 lệnh con. Gom theo mã cụm đối tác cấp, nội bộ tra được 1.246 lệnh con cộng 4.180.000.000 đồng, thiếu một lệnh 20.000.000 đồng. Hệ thống đóng phần khớp 1.246 lệnh, mở điểm lệch 20.000.000 đồng có chủ sở hữu; ba giờ sau đối tác gửi file bổ sung chứa lệnh thiếu đúng mã cụm, điểm lệch tự đóng mà không cần sửa sổ. Trong một cụm khác, tổng tiền gốc khớp tuyệt đối nhưng dòng phí lệch cộng dồn 12.000 đồng do làm tròn từng dòng, nằm trong dung sai cụm đã duyệt 50.000 đồng; tổng dung sai dùng trong ngày được báo cáo là 310.000 đồng, dưới hạn mức cộng dồn 1.000.000 đồng nên cụm đóng bình thường. Tuần trước đó, một bản chạy thử mò tập con đã ghép nhầm 3 lệnh của đợt trước vào cụm này vì tổng trùng hợp khớp; sau sự cố đó ngân hàng bỏ hẳn cách mò và bắt buộc mọi file tổng mang mã cụm.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi ghép một-nhiều và nhiều-một bằng khóa cụm định trước, không bao giờ mò tập con. File tổng của đối tác mang mã cụm, ngày nghiệp vụ và tổng khai báo; sổ nội bộ của tôi gom theo đúng khóa đó, tách riêng tiền gốc, phí và thuế. Tôi so tổng cụm và số dòng con, rồi khớp từng lệnh con khi đối tác có chi tiết để bắt hai sai lệch bù trừ nhau. Phần khớp đóng ngay, phần dư mở điểm lệch có chủ sở hữu và giữ tiền ở tài khoản treo, không vì một lệnh thiếu mà đóng băng cả cụm. Dung sai tiền tôi chỉ áp ở mức cụm cho làm tròn phí với ngưỡng tuyệt đối đã duyệt và hạn mức cộng dồn trong ngày; tiền gốc lệch một đồng cũng phải có lý do. Ở ví dụ tôi từng vận hành, cụm 1.247 lệnh thiếu một lệnh 20 triệu vẫn đóng được phần khớp và tự đóng điểm lệch khi file bổ sung về sau ba giờ."
+
+> Senior tip: Nêu rõ hai nguyên tắc ghi điểm: khóa cụm là điều kiện tiên quyết thu được từ đối tác, không phải thứ thuật toán tự suy; và dung sai là số tiền tuyệt đối nhỏ cho làm tròn, không phải phần trăm của tổng cụm. Nói thêm việc đóng phần khớp và giữ phần dư thành điểm lệch riêng cho thấy bạn nghĩ theo vận hành thật, không chỉ theo thuật toán trên giấy.
+
+> Cụm từ: Batch reference là khóa cụm do đối tác cấp. Principal là tiền gốc, tách riêng khỏi phí và thuế. Tolerance là dung sai tiền đã duyệt. Subset-sum là bài toán mò tập con có tổng cho trước, thứ phải tránh ở đây.`,
+  follow: [
+    'Tổng cụm khớp tuyệt đối nhưng có hai lệnh con sai số tiền bù trừ nhau: bước kiểm dòng con phát hiện ra sao và mở mấy điểm lệch?',
+    'Đối tác gửi file tổng thiếu mã cụm: vì sao không dùng thuật toán mò tập con, và bạn đàm phán bổ sung dữ liệu thế nào?',
+    'Dung sai cụm theo phần trăm tổng so với số tiền tuyệt đối: cho ví dụ số học vì sao cách phần trăm nuốt mất lệnh nhỏ?'
+  ],
+  tags: ['đối soát', 'ghép cụm', 'một-nhiều', 'dung sai', 'break', 'partial match']
+},
+{
+  id: 'banking-171',
+  topic: 'banking',
+  level: 'lead',
+  q: 'Chu kỳ bù trừ ròng đến giờ quyết tiền T+1 nhưng một ngân hàng tham gia thiếu tiền tại tài khoản thanh toán: hệ thống quyết tiền xử lý nghẽn thanh khoản thế nào (chờ, cắt lệnh của bên thiếu, hoàn toàn bộ chu kỳ), tính cuối cùng (finality) giới hạn lựa chọn ra sao, và ngân hàng tham gia nên phòng ngừa bằng quản trị thanh khoản trong ngày như thế nào ở cấp độ thiết kế hệ thống?',
+  a: `**Tóm tắt:** Quyết tiền ròng chuyển tiền thật một lần theo số ròng của từng bên. Nếu một ngân hàng thiếu tiền tại tài khoản thanh toán, chu kỳ tắc vì các ngân hàng khác đang chờ tiền vào để trả tiếp: đó là **nghẽn thanh khoản (gridlock)**. Hệ thống có ba lựa chọn có thứ tự ưu tiên: cho bên thiếu thời gian bổ sung tiền trong ngày, cắt các lệnh của bên thiếu khỏi chu kỳ rồi tính lại số ròng, hoặc **hoàn toàn bộ chu kỳ (unwind)** khi chưa có **tính cuối cùng (finality)**. Sau finality không còn lựa chọn nào: tiền đã tính là tiền thật và được dùng tiếp ở hệ thống khác. Ngân hàng tham gia phòng ngừa bằng dự báo dòng tiền trong ngày, đệm thanh khoản và chỉ phát lệnh khi số dư dự kiến đủ, kèm ngưỡng cảnh báo sớm.
+
+### Thuật ngữ cần nắm trước
+- **Thanh khoản trong ngày (intraday liquidity)**: lượng tiền thật sẵn sàng tại tài khoản thanh toán trong từng thời điểm của ngày. Ví dụ đời thường: tiền trong tài khoản để trả hoá đơn hôm nay, khác với tiền sẽ về cuối ngày.
+- **Nghẽn thanh khoản (gridlock)**: các lệnh chờ lẫn nhau vì tiền vào chưa tới mà tiền ra đã tới hạn, không lệnh nào chạy được. Giống vòng xe chờ nhau ở ngã tư: xe nào cũng có đích nhưng không ai nhường được.
+- **Tính cuối cùng (settlement finality)**: thời điểm từ đó khoản thanh toán được coi là vô điều kiện và không thể đảo ngược. Trên thực tế là mốc pháp lý và kỹ thuật, sau mốc này các bên được dùng tiền tiếp ở hệ thống của mình.
+- **Hoàn chu kỳ (unwind)**: huỷ toàn bộ kết quả tính ròng của chu kỳ, mọi lệnh quay về chưa quyết tiền. Đây là biện pháp cuối cùng vì đổi lịch tất cả các bên.
+- **Lệnh chờ (queued payment)**: lệnh đã vào chu kỳ nhưng chưa quyết được do thiếu tiền, đang xếp hàng theo thứ tự ưu tiên.
+
+### Chuỗi sự cố: từ thiếu tiền đến ba lựa chọn xử lý
+Đến giờ quyết tiền, hệ thống tính số ròng phải trả của từng ngân hàng trong chu kỳ và trừ tiền trên tài khoản thanh toán. Ngân hàng M phải trả ròng 1.240.000.000.000 đồng nhưng số dư tại tài khoản thanh toán chỉ có 1.155.000.000.000 đồng, thiếu 85.000.000.000 đồng. Các ngân hàng khác đang chờ khoản ròng được nhận từ M để trả tiếp nghĩa vụ của mình, nên chu kỳ đứng. Ba lựa chọn theo thứ tự thường áp dụng:
+
+1. **Cho thời gian bổ sung tiền trong ngày**: M kịp huy động tiền, bán tài sản thanh khoản cao, hoặc dùng cơ chế cho vay trong ngày có tài sản bảo đảm mà nhiều hệ thống thanh toán lớn cung cấp cho ngân hàng tham gia. Chu kỳ chờ có hạn, vượt hạn chuyển sang lựa chọn hai. Đây là lựa chọn ít tổn thương nhất vì không đổi kết quả bù trừ đã công bố.
+2. **Cắt lệnh của bên thiếu rồi tính lại ròng**: hệ thống loại khỏi chu kỳ một số lệnh gửi đi lớn nhất của M vừa đủ để số ròng phần còn lại M trả nổi, tính lại số tiền ròng cho mọi bên và quyết tiền phần còn lại. Các lệnh bị cắt chờ chu kỳ sau, khách của M bị thông báo đang thanh toán. Lựa chọn này giữ được phần lớn chu kỳ chạy đúng hạn nhưng phức tạp về thông báo và pháp lý, nên phải có quy tắc cắt công bố trước.
+3. **Hoàn toàn bộ chu kỳ khi chưa final**: huỷ kết quả tính ròng, trả mọi lệnh về trạng thái trước chu kỳ. Chỉ dùng khi không có phương án nào khác và chưa bên nào được coi là đã nhận tiền cuối cùng. Hoàn chu kỳ làm mọi ngân hàng tham gia trễ thanh khoản, nên nằm cuối danh sách.
+
+~~~seq
+title: Xu ly thieu tien luc quyet tien T+1
+actors: Bank M \| HeThong \| BankKhac
+Bank M --> HeThong: gui lenh vao chu ky ngay T
+HeThong -> HeThong: tinh so rong, tru tien tai khoan thanh toan
+note Bank M..HeThong: thieu 85 ty tai tai khoan thanh toan
+HeThong -> Bank M: bao thieu tien, cho han bo sung trong ngay
+Bank M --> HeThong: bo sung du tien truoc han
+HeThong -> BankKhac: quyet tien phan rong duoc nhan
+note Bank M..BankKhac: chua final thi chua duoc dung tien tiep
+~~~
+
+### Finality là chốt chặn: vì sao không thể tuỳ ý hoàn
+Trước finality, hệ thống còn quyền sắp xếp lại: chờ, cắt lệnh, hoặc hoàn chu kỳ, vì chưa bên nào được pháp luật bảo vệ quyền nhận tiền đó. Sau finality, tiền ròng đã ghi có vào tài khoản của ngân hàng nhận, ngân hàng đó có thể đã dùng tiền ấy để trả nghĩa vụ ở chu kỳ khác. Hoàn lúc này theo chuỗi sẽ kéo sập các thanh toán phụ thuộc: đó là **rủi ro lan truyền (contagion)**. Vì vậy quy tắc vận hành phải công bố trước giờ finality là mốc cứng, các lựa chọn cắt lệnh và hoàn chu kỳ chỉ sống ở giai đoạn trước mốc đó. Khi thiết kế, mọi trạng thái lệnh phải phân biệt rõ đang chờ, đã quyết tiền nhưng chưa final, và đã final, để không có đường code nào gợi ý hoàn một chu kỳ đã final.
+
+### Phòng ngừa từ phía ngân hàng tham gia: thanh khoản là dữ liệu thời gian thực
+Ở vai ngân hàng tham gia, bài toán hệ thống là không để mình thành bên thiếu tiền. Ba lớp phòng ngừa:
+
+1. **Dự báo dòng tiền trong ngày theo khung giờ**: hệ thống cộng tiền vào dự kiến và lệnh ra theo lịch, hiện vị thế thanh khoản theo từng mốc giờ trong ngày. Lệnh lương lớn ra sớm hơn dự kiến 90 phút là tín hiệu phải thấy được trước giờ quyết tiền, không phải sau sự cố.
+2. **Đệm thanh khoản và ngưỡng cảnh báo sớm**: giữ một khoản đệm tại tài khoản thanh toán ở mọi thời điểm, ví dụ không để số dư dự kiến xuống dưới 5 phần trăm nghĩa vụ ròng lớn nhất của chu kỳ. Chạm ngưỡng là cảnh báo kho bạc huy động tiền trước, thay vì chờ hệ thống quyết tiền báo thiếu.
+3. **Phát lệnh có điều kiện số dư (liquidity-saving)**: lệnh ra được xếp hàng chờ trong nội bộ và chỉ phát vào chu kỳ khi số dư dự kiến sau lệnh vẫn trên đệm. Lệnh không gấp xếp sau lệnh quan trọng theo ưu tiên cấu hình. Đây là cơ chế giảm nhu cầu tiền thật cùng lúc mà không đổi bản chất lệnh.
+
+### Bảng đánh đổi ba lựa chọn xử lý
+| Lựa chọn | Lợi | Giá phải trả và điều kiện |
+|---|---|---|
+| Chờ bổ sung tiền trong ngày | Giữ nguyên kết quả bù trừ, không khách nào bị ảnh hưởng | Chỉ chạy khi bên thiếu huy động được tiền trong hạn cho phép |
+| Cắt lệnh của bên thiếu, tính lại ròng | Phần lớn chu kỳ đúng hạn, bên vô can không bị phạt | Phức tạp thông báo, phải có quy tắc cắt công bố trước, khách của bên thiếu bị chậm |
+| Hoàn toàn bộ chu kỳ | Sạch về mặt toán học, không bên nào chịu thiệt một phần | Làm trễ mọi bên, chỉ áp dụng trước finality và khi không còn cách khác |
+
+### Lỗi hay gặp
+- Coi số ròng mới tính là tiền đã về: trừ tiền cho người nhận trước finality, hệ thống phải hoàn ngược khi chu kỳ tắc.
+- Không có trạng thái chờ và hạn bổ sung tiền rõ ràng: chu kỳ đứng vô hạn, kho bạc các ngân hàng khác không biết mốc giờ nào quyết tiền.
+- Phát mọi lệnh ra ngay khi đủ số dư tại giây đó mà không nhìn dự báo: lệnh nhỏ buổi sáng ăn hết đệm, lệnh ròng cuối ngày thiếu tiền hệ thống.
+- Nghĩ hoàn chu kỳ luôn là nút thoát an toàn: sau finality hoàn là phá vỡ chuỗi thanh toán phụ thuộc ở hệ thống khác.
+- Không có quy tắc cắt lệnh công bố trước: khi sự cố xảy ra, việc chọn lệnh nào bị cắt thành tranh cãi pháp lý giữa các bên.
+
+### Ví dụ đời thực
+Một hạ tầng quyết tiền hư cấu xử lý chu kỳ ròng ngày lương: tổng lệnh hai chiều 38.000 tỷ đồng, sau bù trừ số tiền thật phải chạy khoảng 1.900 tỷ đồng. Buổi sáng quyết tiền T+1, ngân hàng M thiếu 85.000.000.000 đồng vì ba lệnh trả lương tổng 210 tỷ đồng ra sớm hơn dự báo 90 phút, trong khi tiền vào từ đối tác đến trễ 40 phút. Hệ thống mở cửa sổ chờ 30 phút theo quy tắc công bố; M huy động được 100 tỷ đồng qua tài sản thanh khoản cao và bổ sung đủ trước hạn. Chu kỳ quyết tiền xong, không lệnh nào bị cắt, khách không ai bị báo chậm. Sau sự cố, M bổ sung hai chốt: dự báo thanh khoản theo khung giờ có cảnh báo khi số dư dự kiến dưới 70 tỷ đồng, và lệnh ra trên 50 tỷ đồng phải qua cửa kiểm đệm trước khi phát vào chu kỳ. Ba tháng sau, số lần chạm ngưỡng cảnh báo tăng nhưng chu kỳ không tắc thêm lần nào.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi xử lý thiếu tiền lúc quyết tiền theo thứ tự: cho bên thiếu hạn bổ sung tiền trong ngày, nếu không kịp thì cắt các lệnh gửi đi lớn nhất của bên đó khỏi chu kỳ rồi tính lại số ròng cho phần còn lại, cuối cùng mới hoàn toàn bộ chu kỳ. Ba lựa chọn này chỉ tồn tại trước finality; sau finality tiền ròng đã là tiền thật và được dùng tiếp, hoàn ngược sẽ kéo theo rủi ro lan truyền nên không ai làm. Ở phía ngân hàng tham gia, tôi phòng ngừa bằng hệ thống: dự báo dòng tiền trong ngày theo khung giờ để thấy sớm lệnh lớn ra nhanh hơn dự kiến, giữ đệm thanh khoản với ngưỡng cảnh báo kho bạc, và chỉ phát lệnh ra khi số dư dự kiến sau lệnh vẫn trên đệm. Ở ví dụ tôi vận hành, chu kỳ thiếu 85 tỷ được bổ sung trong cửa sổ chờ 30 phút, không lệnh nào bị cắt."
+
+> Senior tip: Ở vòng lead, câu ghi điểm là thứ tự lựa chọn và chốt chặn finality: chờ, cắt lệnh, hoàn chu kỳ, rồi cứng nhắc sau finality. Nói kèm rủi ro lan truyền và việc quy tắc cắt lệnh phải công bố trước thể hiện bạn hiểu quyết tiền là cam kết pháp lý giữa nhiều ngân hàng, không chỉ là một job trừ tiền trong hệ thống của mình.
+
+> Cụm từ: Gridlock là nghẽn thanh khoản do các lệnh chờ tiền lẫn nhau. Finality là mốc tiền trở thành vô điều kiện. Unwind là hoàn toàn bộ chu kỳ chưa final. Contagion là rủi ro lan truyền khi một bên tắc kéo theo bên khác. Intraday liquidity là thanh khoản sẵn sàng trong ngày.`,
+  follow: [
+    'Cắt lệnh của bên thiếu để tính lại ròng: chọn cắt lệnh nào và thông báo cho khách của bên đó ra sao khi họ đã thấy lệnh được chấp nhận?',
+    'Sau finality một ngân hàng phát hiện mình đã nhận tiền từ chu kỳ bị tranh chấp: vì sao không hoàn được và tranh chấp xử lý bằng cơ chế nào thay thế?',
+    'Đệm thanh khoản đặt 5 phần trăm nghĩa vụ ròng lớn nhất: ngưỡng này bảo vệ thế nào trước lệnh lương lớn ra sớm 90 phút?'
+  ],
+  tags: ['settlement', 'thanh khoản', 'gridlock', 'finality', 'unwind', 'quản trị rủi ro']
+},
 );
