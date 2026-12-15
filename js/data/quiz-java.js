@@ -14654,6 +14654,390 @@ Một service gửi hoá đơn PDF đính kèm email mã hoá bằng lớp nội
 
 > Senior tip: kiểm tra interop và null safety khi dùng Kotlin.`
 }, {
+  id: 'qz-kotlin-091', topic: 'kotlin', level: 'senior',
+  q: `Kotlin smart cast tự động ép kiểu sau kiểm tra null. Đoạn sau có lỗi biên dịch ở đâu?
+~~~kotlin
+fun inHoa(s: String?) {
+    if (s != null) {
+        println(s.length) // A
+    }
+    println(s.length) // B
+}
+~~~`,
+  options: [
+    `Chỉ dòng A lỗi vì s là nullable bên trong if`,
+    `Chỉ dòng B lỗi vì smart cast chỉ có hiệu lực trong phạm vi if`,
+    `Cả hai đều lỗi vì smart cast không hoạt động với parameter`,
+    `Không lỗi, smart cast áp dụng cho cả hai dòng`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: chỉ dòng B lỗi vì smart cast chỉ có hiệu lực trong phạm vi if.**
+
+### Vì sao đúng
+- Trong block {{if (s != null)}}, compiler biết chắc chắn {{s}} không null nên tự ép kiểu thành {{String}} (smart cast) → dòng A truy cập {{s.length}} hợp lệ.
+- Sau block {{if}}, smart cast **không còn hiệu lực**; {{s}} vẫn có kiểu khai báo {{String?}} → dòng B truy cập {{s.length}} báo lỗi biên dịch "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver".
+
+### Điều kiện smart cast hoạt động
+1. Biến phải là {{val}} (hoặc parameter không bị gán lại).
+2. {{var}} property không bao giờ smart cast được vì có thể bị gán lại bất cứ lúc nào; {{var}} local chỉ smart cast được khi compiler chứng minh giá trị không bị sửa giữa lúc kiểm tra và lúc dùng, không bị lambda capture làm thay đổi và không phải delegated property.
+3. Phạm vi: chỉ trong block ngay sau kiểm tra (if, when, while condition, &&/|| expression).
+
+### Cách sửa dòng B
+- {{println(s?.length)}} (safe call).
+- {{println(s!!.length)}} (khẳng định không null, rủi ro NPE).
+- {{val safe = s; if (safe != null) ...}} (gán vào val local).
+
+> Senior tip: smart cast là một trong những tính năng Kotlin mạnh nhất giảm boilerplate null-check. Nhưng đừng lạm dụng {{var}} nơi không cần thiết — dùng {{val}} để tận dụng smart cast.`
+}, {
+  id: 'qz-kotlin-092', topic: 'kotlin', level: 'mid',
+  q: `Data class {{User(val ten: String, val diaChi: DiaChi)}} trong đó {{DiaChi}} là class thường có field {{thanhPho}} là {{var}}. Gọi {{user.copy()}} tạo bản sao. Thay đổi {{userCopy.diaChi.thanhPho = "Huế"}} ảnh hưởng thế nào?`,
+  options: [
+    `Không ảnh hưởng user gốc vì copy() tạo deep copy toàn bộ object graph`,
+    `Chỉ ảnh hưởng userCopy, user gốc giữ nguyên vì copy() tạo shallow copy`,
+    `Ảnh hưởng cả user gốc vì copy() shallow copy tham chiếu DiaChi (cùng object DiaChi)`,
+    `Lỗi biên dịch vì copy() không hỗ trợ nested mutable object`
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: ảnh hưởng cả user gốc vì copy() shallow copy tham chiếu DiaChi.**
+
+### Vì sao đúng
+{{data class copy()}} chỉ tạo **shallow copy**: các field trong primary constructor được copy tham chiếu (reference copy). Với {{val diaChi: DiaChi}}, bản sao {{userCopy}} trỏ tới **cùng một instance {{DiaChi}}** với {{user}}.
+~~~kotlin
+class DiaChi(var thanhPho: String)
+data class User(val ten: String, val diaChi: DiaChi)
+
+val user = User("An", DiaChi("Ha Noi"))
+val userCopy = user.copy()
+userCopy.diaChi.thanhPho = "Hue"
+println(user.diaChi.thanhPho) // "Hue" — user gốc cũng thay đổi!
+~~~
+
+### Deep copy cần tự viết
+Nếu cần deep copy, phải tự triển khai:
+~~~kotlin
+// DiaChi là class thường (không phải data class) nên không có copy() sẵn; tạo instance mới:
+fun User.deepCopy() = copy(diaChi = DiaChi(diaChi.thanhPho))
+~~~
+
+### Tại sao các phương án khác sai
+- **Deep copy toàn bộ**: copy() chỉ shallow; deep copy tốn kém và Kotlin không tự làm.
+- **Chỉ ảnh hưởng userCopy**: sai vì cùng tham chiếu object {{DiaChi}}.
+- **Lỗi biên dịch**: copy() luôn hợp lệ, không kiểm tra nested mutability.
+
+> Senior tip: data class chỉ an toàn cho immutable data. Có field {{var}} hoặc nested mutable object là "code smell" — hãy để nested object bất biến ({{val}}, data class với toàn {{val}}) thay vì chỉ đổi sang class thường vốn vẫn mutable như cũ.`
+}, {
+  id: 'qz-kotlin-093', topic: 'kotlin', level: 'senior',
+  q: `{{@JvmStatic}} trên hàm trong **companion object** sinh static method cho Java. Đoạn sau gọi từ Java như thế nào?
+~~~kotlin
+class MyClass {
+    companion object {
+        @JvmStatic
+        fun staticFun() = "static"
+    }
+    fun instanceFun() = "instance"
+}
+~~~`,
+  options: [
+    `Java gọi MyClass.staticFun() được; MyClass.instanceFun() cần instance`,
+    `Java gọi MyClass.instanceFun() được; staticFun() cần instance`,
+    `Cả hai đều gọi được như static method`,
+    `Cả hai đều cần instance MyClass`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Java gọi MyClass.staticFun() được; MyClass.instanceFun() cần instance.**
+
+### Cơ chế
+- {{@JvmStatic}} trên function trong {{companion object}} sinh thêm **static method** trong class bao ngoài ({{MyClass}}). Java gọi {{MyClass.staticFun()}} không cần instance.
+- Function thường trong class ({{instanceFun}}) là **instance method**; Java phải tạo {{new MyClass()}} rồi gọi {{.instanceFun()}}.
+- Nếu bỏ {{@JvmStatic}}, companion object function chỉ là instance method của object {{MyClass.Companion}} (một static field duy nhất), Java gọi {{MyClass.Companion.staticFun()}} chứ không có hàm {{getInstance()}} nào.
+
+### Extension function cho companion object
+Kotlin cho phép extension function trên companion object:
+~~~kotlin
+fun MyClass.Companion.extFun() = "ext"
+~~~
+Gọi từ Kotlin: {{MyClass.extFun()}}. Từ Java, extension top-level không thành instance method trên {{Companion}} mà thành static method trong lớp facade của file chứa extension (nhận {{MyClass.Companion}} làm tham số đầu tiên), nên không gọi kiểu {{MyClass.Companion.extFun()}} được.
+
+> Senior tip: luôn thêm {{@JvmStatic}} cho function trong companion object khi public API dùng từ Java. Kiểm tra bytecode bằng {{javap -c MyClass.class}} để xác nhận static method được sinh.`
+}, {
+  id: 'qz-kotlin-094', topic: 'kotlin', level: 'senior',
+  q: `Scope function {{run}} khác {{let}} ở điểm nào khi dùng với receiver không null?`,
+  options: [
+    `{{run}} dùng {{this}}, {{let}} dùng {{it}}; {{run}} trả về kết quả lambda, {{let}} trả về receiver`,
+    `{{run}} dùng {{this}}, {{let}} dùng {{it}}; cả hai đều trả về kết quả lambda`,
+    `{{run}} dùng {{it}}, {{let}} dùng {{this}}; {{run}} trả về receiver`,
+    `Khác nhau chỉ ở tên tham số, hành vi hoàn toàn giống nhau`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: {{run}} dùng {{this}}, {{let}} dùng {{it}}; cả hai đều trả về kết quả lambda.**
+
+### Bảng so sánh
+| Function | Tham chiếu receiver | Trả về | Dùng khi nào |
+|---|---|---|---|
+| {{let}} | {{it}} (lambda param) | Kết quả lambda | Transform, null-check, chuỗi xử lý |
+| {{run}} | {{this}} (lambda receiver) | Kết quả lambda | Tính toán, cấu hình rồi trả giá trị |
+| {{apply}} | {{this}} | Receiver | Cấu hình object, builder pattern |
+| {{also}} | {{it}} | Receiver | Side effect (log, debug), kiểm tra |
+
+### Ví dụ thực tế
+~~~kotlin
+// let: transform
+val len = "Kotlin".let { it.length } // 6
+
+// run: tính toán với this, trả kết quả
+val upper = "Kotlin".run { this.uppercase() } // "KOTLIN" (bản cũ toUpperCase() đã deprecated từ Kotlin 1.5)
+
+// apply: cấu hình, trả object
+val sb = StringBuilder().apply { append("A").append("B") } // StringBuilder("AB")
+
+// also: log, trả object
+val x = 5.also { println("Value: \$it") } // in "Value: 5", x = 5
+~~~
+
+### Sai lầm thường gặp
+- Dùng {{let}} với {{this}} (sai, {{let}} không có receiver).
+- Dùng {{run}} khi muốn trả object (nên dùng {{apply}}).
+- Lồng quá nhiều scope function làm code khó đọc.
+
+> Senior tip: quy tắc ngón tay: cần receiver (gọi method/property) → {{run}}/{{apply}}; cần tham số (transform) → {{let}}/{{also}}. Cần trả object → {{apply}}/{{also}}; cần trả giá trị mới → {{run}}/{{let}}.`
+}, {
+  id: 'qz-kotlin-095', topic: 'kotlin', level: 'senior',
+  q: `Sealed interface cho phép đa kế thừa. Khi dùng when expression exhaustive trên sealed interface, điều nào đúng?`,
+  options: [
+    `Chỉ cần cover mọi direct non-sealed subtype (lá, kể cả qua một sealed subtype trung gian), không cần else`,
+    `Phải cover tất cả subtype (kể cả subclass lồng sâu) vì compiler không biết hierarchy đầy đủ`,
+    `Sealed interface không hỗ trợ when exhaustive, chỉ sealed class mới được`,
+    `Phải thêm else vì sealed interface luôn có thể bị implements ở module khác`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: chỉ cần cover mọi direct non-sealed subtype, không cần else.**
+
+### Sealed interface và sealed class đều đóng hierarchy
+- Cả {{sealed interface}} lẫn {{sealed class}} đều bắt buộc các direct subtype nằm **cùng package và cùng module** với type đã sealed. Vì vậy compiler biết danh sách đầy đủ ngay khi biên dịch module, và {{when}} expression được check exhaustive như nhau; không cần {{else}}.
+- Module khác **không thể** tự thêm một class implements trực tiếp vào sealed interface: compiler báo lỗi "extending sealed ... from a different module is prohibited". Câu chuyện "ai đó thêm Mul ở module khác" là không thể với subtype trực tiếp.
+- Ranh giới exhaustive check là tập **direct non-sealed subtype**: subtype trực tiếp không còn sealed. Nếu có một sealed subtype trung gian, phải cover các lá của nó (hoặc một nhánh {{is}} lên chính subtype trung gian đó cũng bao phủ các lá).
+
+### Ví dụ sealed interface
+~~~kotlin
+sealed interface Expr
+data class Const(val value: Int) : Expr
+data class Sum(val left: Expr, val right: Expr) : Expr
+
+fun eval(e: Expr): Int = when (e) {
+    is Const -> e.value
+    is Sum -> eval(e.left) + eval(e.right)
+    // Biên dịch OK, không cần else: Const và Sum là toàn bộ direct non-sealed subtype
+    // (trong cùng package/module với Expr)
+}
+~~~
+
+### Khác biệt thật sự với sealed class
+- {{sealed interface}}: một class có thể implements nhiều sealed interface cùng lúc (đa kế thừa interface), không có constructor/state dùng chung; enum class cũng có thể implement sealed interface.
+- {{sealed class}}: chỉ kế thừa từ một class, có thể khai báo constructor và state dùng chung cho các subclass.
+- {{internal}} không phải điều kiện để exhaustive check: sealed đã tự giới hạn ở cùng module/package.
+
+> Senior tip: sealed class và sealed interface đều là hierarchy đóng cho exhaustive {{when}}; chọn interface khi cần đa kế thừa hoặc một type thuộc nhiều hierarchy đóng, chọn class khi các subtype cần chia sẻ constructor/state.`
+}, {
+  id: 'qz-kotlin-096', topic: 'kotlin', level: 'senior',
+  q: `Coroutine {{coroutineScope}} vs {{supervisorScope}}: khi một child coroutine ném exception, hành vi khác nhau thế nào?`,
+  options: [
+    `Cả hai đều huỷ tất cả child khác; khác nhau chỉ ở kiểu exception ném ra`,
+    `{{coroutineScope}}: một child fail → huỷ toàn bộ scope (structured concurrency). {{supervisorScope}}: child fail độc lập, không huỷ sibling`,
+    `{{supervisorScope}} huỷ tất cả child khi có exception; {{coroutineScope}} cho phép child fail độc lập`,
+    `Khác nhau chỉ ở dispatcher: supervisorScope dùng Dispatchers.Default`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: coroutineScope huỷ toàn bộ scope khi child fail; supervisorScope cách ly failure cho từng child.**
+
+### Structured Concurrency
+Mặc định coroutine tuân theo **structured concurrency**: parent chờ tất cả child, child fail → parent fail → huỷ siblings.
+
+### coroutineScope
+~~~kotlin
+coroutineScope {
+    launch { delay(100); throw RuntimeException("A") } // child 1
+    launch { delay(200); println("B") }                // child 2 - SẼ BỊ HUỶ
+}
+~~~
+// coroutineScope ném exception của child 1, child 2 bị cancelled
+
+### supervisorScope
+~~~kotlin
+supervisorScope {
+    launch { delay(100); throw RuntimeException("A") } // child 1
+    launch { delay(200); println("B") }                // child 2 - VẪN CHẠY
+}
+~~~
+// supervisorScope không ném exception ngay; child 2 hoàn thành bình thường
+// Exception của launch không propagate lên supervisorScope: nó được đưa tới
+// CoroutineExceptionHandler trong context của child (nếu có), ngược lại vào handler mặc định
+
+### Khi nào dùng gì
+- {{coroutineScope}}: các task **liên quan**, tất cả phải thành công hoặc toàn bộ rollback (ví dụ transaction, batch job).
+- {{supervisorScope}}: các task **độc lập**, fail một không ảnh hưởng khác (ví dụ fetch nhiều API, UI widget).
+
+> Senior tip: supervisorScope vẫn là structured concurrency (parent chờ children), chỉ khác policy failure. Với {{launch}} độc lập bên trong, hãy cài {{CoroutineExceptionHandler}} trong context của child (hoặc dùng {{async}} rồi {{await}}) để không bị mất exception.`
+}, {
+  id: 'qz-kotlin-097', topic: 'kotlin', level: 'mid',
+  q: `Hàm suspend {{withContext}} dùng để chuyển dispatcher. Đoạn code minh hoạ:
+~~~kotlin
+withContext(Dispatchers.IO) { blockingCall() }
+~~~
+Điều nào KHÔNG đúng?`,
+  options: [
+    `withContext không tạo coroutine mới, nó chỉ chuyển dispatcher của coroutine hiện tại`,
+    `withContext là suspend function, chỉ gọi được từ coroutine hoặc hàm suspend khác`,
+    `withContext trả về kết quả của block code bên trong`,
+    `withContext không thể dùng để giới hạn timeout, phải dùng withTimeout`
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: withContext CÓ THỂ dùng để giới hạn timeout (kết hợp với withTimeout mới tạo giới hạn; withContext một mình không tự đặt timeout).**
+
+### withContext cơ bản
+- {{withContext(newContext)}} chuyển coroutine hiện tại sang dispatcher/context mới, chạy block, trả về kết quả.
+- Không tạo coroutine mới (khác {{launch}}/{{async}}); cùng {{Job}} cha.
+- Suspend point: nếu dispatcher bận, coroutine suspend tại {{withContext}}.
+
+### Timeout với withContext
+Có thể giới hạn timeout cho block trong {{withContext}}:
+~~~kotlin
+// Cách 1: withTimeout bên trong
+withContext(Dispatchers.IO) {
+    withTimeout(5000) { blockingCall() }
+}
+
+// Cách 2: withTimeout bao ngoài (timeout cả việc chuyển dispatcher)
+withTimeout(5000) {
+    withContext(Dispatchers.IO) { blockingCall() }
+}
+
+// Cách 3: withContext + TimeoutCancellationException xử lý
+try {
+    withContext(Dispatchers.IO) { withTimeout(5000) { ... } }
+} catch (e: TimeoutCancellationException) { ... }
+~~~
+
+### Các phương án đúng
+- **A**: đúng, withContext không tạo coroutine mới, chỉ shift context.
+- **B**: đúng, là suspend function.
+- **C**: đúng, trả về giá trị cuối cùng của lambda.
+
+> Senior tip: withContext(Dispatchers.IO) cho blocking I/O (JDBC, file, HTTP client đồng bộ). withContext(Dispatchers.Default) cho CPU-intensive. Tránh withContext(NonCancellable) trừ khi cleanup bắt buộc phải chạy xong (giữ lock, release resource).`
+}, {
+  id: 'qz-kotlin-098', topic: 'kotlin', level: 'senior',
+  q: `Để Java gọi property trong Kotlin companion object như static field, annotation nào đúng?`,
+  options: [
+    `{{@JvmField}} trên property trong companion object`,
+    `{{@JvmStatic}} trên property trong companion object`,
+    `{{@JvmName}} trên property trong companion object`,
+    `Không thể, Java chỉ gọi được method static`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: {{@JvmField}} trên property trong companion object.**
+
+### Property trong companion object
+~~~kotlin
+class Config {
+    companion object {
+        @JvmField
+        val API_URL = "https://api.example.com"
+
+        @JvmStatic
+        var timeout: Int = 5000
+    }
+}
+~~~
+
+### Gọi từ Java
+~~~java
+String url = Config.API_URL;        // static field thật (nhờ @JvmField, không có getter)
+int t = Config.getTimeout();        // static getter (nhờ @JvmStatic trên var)
+Config.setTimeout(10000);           // static setter
+~~~
+Lưu ý: nếu chỉ gắn {{@JvmStatic}} cho {{API_URL}} thì Java phải gọi {{Config.getAPI_URL()}} (static method), **không** đọc được kiểu field {{Config.API_URL}}.
+
+### {{@JvmField}} vs {{@JvmStatic}}
+- {{@JvmField}}: sinh **field** (public static) KHÔNG có getter/setter. Dùng cho {{const}} (compile-time constant) hoặc property không cần logic getter/setter.
+  ~~~kotlin
+  companion object {
+      @JvmField val CONSTANT = "value" // public static final field
+  }
+  ~~~
+- {{@JvmStatic}}: sinh **static getter/setter** (method), phù hợp với property có backing field, custom getter/setter, hoặc {{var}}.
+
+### Không dùng annotation
+Không annotation: property thành instance field của {{Config.Companion}}, Java truy cập qua {{Config.Companion.getAPI_URL()}}.
+
+> Senior tip: {{const}} (compile-time constant) tự động thành static final field, không cần annotation. Muốn Java đọc/ghi thẳng field thì dùng {{@JvmField}}; muốn giữ getter/setter nhưng ở dạng static method của class bao ngoài thì dùng {{@JvmStatic}}.`
+}, {
+  id: 'qz-kotlin-099', topic: 'kotlin', level: 'senior',
+  q: `Kotlin {{@JvmOverloads}} kết hợp với tham số mặc định kiểu mảng. Hàm sau sinh ra bao nhiêu overload cho Java?
+~~~kotlin
+@JvmOverloads
+fun report(title: String, codes: IntArray = intArrayOf(), tags: Array<String> = arrayOf()) { ... }
+~~~`,
+  options: [
+    `2 overload: report(String), report(String, IntArray)`,
+    `3 overload: report(String), report(String, IntArray), report(String, IntArray, Array<String>)`,
+    `4 overload: thêm report(String, Array<String>)`,
+    `1 overload: chỉ sinh report(String, IntArray, Array<String>)`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: 3 overload — bỏ từng tham số mặc định từ cuối về đầu.**
+
+### Quy tắc @JvmOverloads
+Với {{n}} tham số có default value, compiler sinh **{{n}} overload** thêm vào hàm gốc (có tất cả tham số). Mỗi overload bỏ **một tham số mặc định từ cuối**.
+
+### Hàm ví dụ: 2 tham số mặc định (codes, tags)
+1. Gốc: {{report(String, IntArray, Array<String>)}} — đầy đủ tham số.
+2. Overload 1: {{report(String, IntArray)}} — bỏ {{tags}} (dùng default {{arrayOf()}}).
+3. Overload 2: {{report(String)}} — bỏ cả {{codes}} và {{tags}} (dùng default cả hai).
+
+### KHÔNG sinh: {{report(String, Array<String>)}} (bỏ {{codes}} nhưng giữ {{tags}}) — vì @JvmOverloads chỉ bỏ **hậu tố** (suffix) tham số mặc định.
+
+### Java gọi được (qua lớp facade của file chứa hàm top-level)
+~~~java
+report("Title");                           // overload 2
+report("Title", new int[]{1,2});           // overload 1
+report("Title", new int[]{1,2}, new String[]{"a"}); // gốc
+~~~
+
+### IntArray/Array không phải vararg
+{{codes: IntArray}} và {{tags: Array<String>}} ở đây là tham số mảng thông thường có giá trị mặc định, **không** phải {{vararg}}: từ Java bắt buộc truyền mảng nguyên khối. Chỉ khi khai báo {{vararg codes: Int}} thì phía Java mới thấy tham số {{int...}} và có thể truyền từng phần tử rời rạc.
+
+> Senior tip: @JvmOverloads chỉ bỏ suffix. Nếu cần overload "bỏ codes nhưng giữ tags", hãy đổi thứ tự tham số: {{fun report(title: String, tags: Array<String> = ..., codes: IntArray = ...)}} hoặc tự viết overload thủ công.`
+}, {
+  id: 'qz-kotlin-100', topic: 'kotlin', level: 'senior', multi: true,
+  q: `Những phát biểu nào đúng về inline function và reified type parameter trong Kotlin? (Chọn 3)`,
+  options: [
+    `{{inline}} function copy body vào call site, loại bỏ overhead tạo function object cho lambda parameter`,
+    `{{reified}} type parameter cho phép truy cập {{T::class}} bên trong function, chỉ hoạt động với {{inline}} function`,
+    `{{crossinline}} lambda không được dùng non-local return (return từ hàm bao ngoài), dùng khi lambda chạy trong context khác (ví dụ thread pool)`,
+    `{{noinline}} lambda vẫn được inlined cùng function cha, chỉ đánh dấu để tránh reified`,
+    `inline function có thể gọi đệ quy chính nó; compiler tự dừng copy body sau vài vòng để tránh code bloat`
+  ],
+  answer: [0, 1, 2],
+  explain: `**Đáp án đúng: A, B, C.**
+
+### inline function
+- {{inline}} yêu cầu compiler copy body function vào từng call site.
+- Lợi ích: loại bỏ overhead allocation function object cho lambda parameter ({{Function0}}, {{Function1}}...), cho phép non-local return trong lambda.
+- Chi phí: code size tăng (code bloat) nếu function lớn hoặc gọi nhiều nơi. Nên inline function nhỏ, có lambda parameter.
+
+### reified type parameter
+- Mặc định generic type bị **erasure** lúc runtime (JVM không biết {{T}}).
+- {{inline}} + {{reified}}: compiler biết type thực tế tại call site → thay {{T}} bằng type cụ thể → cho phép {{T::class}}, {{is T}}, {{as T}}, {{T::class.java}}.
+- Chỉ hoạt động với {{inline}} function (vì cần compile-time type info tại call site).
+
+### crossinline vs noinline
+- {{crossinline}}: lambda **không** cho phép non-local return ({{return}} thoát hàm bao ngoài). Dùng khi lambda thực thi trong context khác ({{launch}}, {{withContext}}, thread pool, callback async). Compiler cấm {{return}} trong lambda này.
+- {{noinline}}: lambda **không** được inline (giữ nguyên function object). Dùng khi lambda truyền cho function khác không inline, hoặc lưu trữ lambda. Không liên quan đến reified.
+
+### Recursive inline (phương án E sai)
+- Inline function **không thể đệ quy** (kể cả chu trình gián tiếp A gọi B gọi lại A): compiler báo lỗi recursion trong inline, chứ không "tự dừng copy sau vài vòng". {{@PublishedApi}} chỉ cho phép public inline function dùng internal declaration, không liên quan đệ quy; còn {{tailrec}} không áp dụng được cho {{inline}} function. Muốn đệ quy thì bỏ {{inline}} (hoặc tách bước đệ quy sang hàm thường).
+
+> Senior tip: pattern phổ biến: {{inline fun <reified T> Gson.fromJson(json: String): T = this.fromJson(json, T::class.java)}}. Tránh inline function lớn (> 20 dòng) hoặc không có lambda parameter — chi phí code bloat không đáng giá.`
+}, {
   id: 'qz-concurrency-116', topic: 'concurrency', level: 'senior',
   q: `Một object cấu hình được công bố qua biến {{AtomicReference<Config> current}} (giá trị ban đầu null). Thread A tạo {{Config}} mới, gán các field (kết quả parse file, không final), rồi gọi {{current.set(cfg)}}. Thread B gọi {{Config c = current.get();}} rồi đọc {{c.timeout}}. Theo JMM, B có chắc chắn thấy giá trị {{timeout}} đã gán không?`,
   options: [
