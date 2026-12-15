@@ -6515,5 +6515,253 @@ Trong code production, khi lọc danh sách theo điều kiện, dùng removeIf 
     ],
     related: ['collections-001', 'collections-002'],
     tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'removeIf', 'fail-fast']
+  },
+  {
+    id: 'lesson-collections-024',
+    track: 'collections',
+    order: 24,
+    title: 'TreeMap và NavigableMap: duyệt ngược và lấy-xoá nguyên tử (descendingMap, pollFirstEntry, pollLastEntry)',
+    level: 'senior',
+    minutes: 25,
+    goals: [
+      'Hiểu descendingMap/descendingKeySet/descendingIterator duyệt TreeMap từ khóa lớn nhất về nhỏ nhất',
+      'Dùng pollFirstEntry/pollLastEntry để lấy và xoá entry ở đầu/cuối cây trong một thao tác',
+      'Kết hợp headMap với descendingIterator để lấy N sự kiện mới nhất trước thời điểm T',
+      'Biết TreeMap không thread-safe và khi nào chọn ConcurrentSkipListMap'
+    ],
+    body: `**Tóm tắt:** TreeMap (cây đỏ-đen) không chỉ duyệt từ khóa nhỏ nhất lên lớn nhất. NavigableMap cung cấp {{descendingMap}}/{{descendingKeySet}}/{{descendingIterator}} để duyệt ngược (từ lớn nhất về nhỏ nhất), và {{pollFirstEntry}}/{{pollLastEntry}} để lấy và xoá entry ở hai đầu cây trong một thao tác. Hai công cụ này rất hữu dụng cho lấy N sự kiện gần nhất trước thời gian T, xử lý hàng đợi hết hạn và top-N theo khóa.
+
+### Duyệt ngược với descendingMap/descendingKeySet/descendingIterator
+{{descendingMap()}} trả về một view của TreeMap với thứ tự ngược: khóa lớn nhất trở thành đầu tiên. {{descendingKeySet()}} trả về Set view, {{descendingIterator()}} trả về Iterator đi từ lớn nhất xuống nhỏ nhất. Tất cả đều là view, không sao chép dữ liệu, nên sửa qua view là sửa cây gốc.
+
+Ví dụ lấy 3 khóa lớn nhất:
+~~~java
+TreeMap<Long, String> events = new TreeMap<>();
+events.put(100L, "A"); events.put(200L, "B"); events.put(300L, "C");
+Iterator<Long> it = events.descendingKeySet().iterator();
+while (it.hasNext()) System.out.println(it.next()); // 300, 200, 100
+~~~
+
+Kết hợp với {{headMap}}: lấy N sự kiện mới nhất có thời gian <= beforeTime
+~~~java
+NavigableMap<Long, String> before = events.headMap(beforeTime, true);
+Iterator<Map.Entry<Long, String>> it = before.descendingIterator();
+int count = 0;
+while (it.hasNext() && count < n) {
+    System.out.println(it.next().getValue());
+    count++;
+}
+~~~
+
+### Lấy và xoá nguyên tử: pollFirstEntry/pollLastEntry
+{{pollFirstEntry()}} lấy entry có khóa nhỏ nhất và xoá nó khỏi cây trong một thao tác; trả null nếu cây rỗng. {{pollLastEntry()}} tương tự cho khóa lớn nhất. Khác với {{firstEntry()}}/{{lastEntry()}} (chỉ xem, không xoá), poll* thao tác đọc + xoá nguyên tử — rất hữu dụng cho hàng đợi ưu tiên và xử lý sự kiện hết hạn.
+
+~~~java
+// Xử lý tác vụ hết hạn (key = thời gian hết hạn, value = số lượng)
+long total = 0;
+Map.Entry<Long, Integer> e = expiry.pollFirstEntry();
+while (e != null && e.getKey() <= now) {
+    total += e.getValue();
+    e = expiry.pollFirstEntry();
+}
+~~~
+
+Lưu ý: {{pollFirstEntry()}} đã xoá entry, nên không thể xem rồi quyết định. Nếu chỉ muốn peek dùng {{firstEntry()}}/{{lastEntry()}}.
+
+### So sánh: floorEntry/ceilingEntry (chỉ đọc) vs poll (đọc + xoá)
+| Phương thức | Thao tác | Cây bị thay đổi | Dùng khi |
+|---|---|---|---|
+| {{floorEntry}}/{{ceilingEntry}} | đọc entry gần nhất | không | tra cứu, báo giá, tìm lân cận |
+| {{pollFirstEntry}}/{{pollLastEntry}} | đọc + xoá entry đầu/cuối | có | xử lý hết hạn, hàng đợi, top-N lấy ra |
+
+### Lỗi hay gặp
+- {{descendingMap}} view không sao chép: xóa qua view xóa cây gốc.
+- {{pollFirstEntry}} trả null khi cây rỗng, phải kiểm tra null trước khi {{getKey}}/{{getValue}}.
+- {{firstEntry()}} trả entry bất biến: {{setValue()}} ném {{UnsupportedOperationException}}.
+- TreeMap không thread-safe: nhiều thread cùng {{pollFirstEntry}} có thể race; dùng {{ConcurrentSkipListMap}} hoặc đồng bộ hóa.
+
+### Ví dụ đời thực
+Hệ thống xử lý hàng triệu sự kiện cảm biến, mỗi sự kiện có timestamp. Cần lấy 100 sự kiện mới nhất trước mốc T để phân tích: dùng {{headMap(T, true).descendingIterator()}} và dừng sau 100 phần tử — không quét toàn bộ cây. Hệ thống xử lý coupon hết hạn: TreeMap<expiryTime, couponId>, mỗi phút gọi {{pollFirstEntry()}} khi key <= now để hủy coupon — O(log n) mỗi lần, không quét hết danh sách.
+
+### Trả lời mẫu khi phỏng vấn
+Khi cần duyệt TreeMap theo thứ tự ngược, tôi dùng descendingMap() hoặc descendingIterator(), cả hai là view không sao chép nên O(1) để tạo. Nếu cần lấy và xử lý entry ở đầu hoặc cuối cây (ví dụ tác vụ hết hạn, hàng đợi ưu tiên), tôi dùng pollFirstEntry() hoặc pollLastEntry() — thao tác đọc và xoá nguyên tử, trả null nếu rỗng. Phân biệt rõ với firstEntry()/lastEntry() chỉ peek không xoá, và với floorEntry/ceilingEntry chỉ đọc không thay đổi cây. TreeMap không an toàn đa luồng, nên với truy cập đồng thời tôi dùng ConcurrentSkipListMap hoặc khóa toàn bộ khối lặp.
+
+> Senior tip: pollFirstEntry/pollLastEntry là O(log n) và thao tác trực tiếp trên cây, không tạo iterator. Nếu cần lấy hàng loạt nhiều entry từ đầu cây, gọi pollFirstEntry() lặp lại từng cái tốn O(k log n); khi k lớn có thể không hiệu quả bằng cách duyệt iterator rồi xóa riêng. Chọn theo kích thước batch.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'Lấy N sự kiện mới nhất trước thời điểm T bằng descendingIterator',
+        prompt: 'Viết phương thức topNBefore(TreeMap<Long, String> events, long beforeTime, int n) trả về tối đa n mô tả của các sự kiện có thời gian <= beforeTime, được sắp xếp mới nhất trước (khóa lớn nhất trước). Dùng headMap(beforeTime, true) và descendingMap/descendingIterator. beforeTime < 0 hoặc n <= 0 trả danh sách rỗng.',
+        starter: 'import java.util.*;\n\nclass Solution {\n    public List<String> topNBefore(TreeMap<Long, String> events, long beforeTime, int n) {\n        // TODO: dùng headMap(beforeTime, true) + descendingMap để lấy tối đa n sự kiện mới nhất\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    public static void main(String[] args) {\n        Solution s = new Solution();\n        int pass = 0, total = 0;\n        TreeMap<Long, String> ev1 = new TreeMap<>();\n        ev1.put(100L, "A"); ev1.put(200L, "B"); ev1.put(300L, "C"); ev1.put(400L, "D");\n        total++; java.util.List<String> r1 = s.topNBefore(ev1, 350L, 2);\n        if (r1.equals(java.util.List.of("C", "B"))) { pass++; System.out.println("PASS t1"); } else System.out.println("FAIL t1: " + r1);\n        total++; java.util.List<String> r2 = s.topNBefore(new TreeMap<>(), 100L, 5);\n        if (r2.isEmpty()) { pass++; System.out.println("PASS t2"); } else System.out.println("FAIL t2: " + r2);\n        total++; java.util.List<String> r3 = s.topNBefore(ev1, 50L, 5);\n        if (r3.isEmpty()) { pass++; System.out.println("PASS t3"); } else System.out.println("FAIL t3: " + r3);\n        total++; java.util.List<String> r4 = s.topNBefore(ev1, 200L, 10);\n        if (r4.equals(java.util.List.of("B", "A"))) { pass++; System.out.println("PASS t4"); } else System.out.println("FAIL t4: " + r4);\n        total++; java.util.List<String> r5 = s.topNBefore(ev1, 300L, 0);\n        if (r5.isEmpty()) { pass++; System.out.println("PASS t5"); } else System.out.println("FAIL t5: " + r5);\n        System.out.println("RESULT " + pass + "/" + total);\n    }\n}',
+        reference: 'import java.util.*;\n\nclass Solution {\n    public List<String> topNBefore(TreeMap<Long, String> events, long beforeTime, int n) {\n        List<String> result = new ArrayList<>();\n        if (n <= 0) return result;\n        NavigableMap<Long, String> before = events.headMap(beforeTime, true);\n        for (Map.Entry<Long, String> e : before.descendingMap().entrySet()) {\n            if (result.size() >= n) break;\n            result.add(e.getValue());\n        }\n        return result;\n    }\n}',
+        hints: ['headMap(beforeTime, true) lấy các sự kiện có thời gian <= beforeTime', 'descendingMap() đảo ngược thứ tự để lấy mới nhất trước', 'Dùng for-each trên entrySet() và dừng khi đủ n phần tử'],
+        explain: 'Starter throw TODO nên không pass. Reference dùng headMap để lọc sự kiện trước mốc, descendingMap() đảo thứ tự, for-each lấy tối đa n phần tử mới nhất đầu tiên.'
+      },
+      {
+        title: 'Xoá tác vụ hết hạn bằng pollFirstEntry',
+        prompt: 'Viết phương thức drainExpired(TreeMap<Long, Integer> expiry, long now) xoá và trả về tổng số lượng (value) của các entry có khóa <= now. Dùng firstEntry() để peek và pollFirstEntry() để lấy-xoá nguyên tử. Nếu cây rỗng hoặc không có entry hết hạn, trả 0.',
+        starter: 'import java.util.*;\n\nclass Solution {\n    public long drainExpired(TreeMap<Long, Integer> expiry, long now) {\n        // TODO: dùng firstEntry() peek và pollFirstEntry() lấy-xoá entry có key <= now\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    public static void main(String[] args) {\n        Solution s = new Solution();\n        int pass = 0, total = 0;\n        TreeMap<Long, Integer> ex1 = new TreeMap<>();\n        ex1.put(10L, 5); ex1.put(20L, 3); ex1.put(30L, 2);\n        total++; long r1 = s.drainExpired(ex1, 25L);\n        if (r1 == 8L && ex1.size() == 1 && ex1.firstKey() == 30L) { pass++; System.out.println("PASS t1"); } else System.out.println("FAIL t1: " + r1 + " size=" + ex1.size());\n        total++; long r2 = s.drainExpired(new TreeMap<>(), 100L);\n        if (r2 == 0L) { pass++; System.out.println("PASS t2"); } else System.out.println("FAIL t2: " + r2);\n        total++; TreeMap<Long, Integer> ex3 = new TreeMap<>();\n        ex3.put(100L, 10); ex3.put(200L, 20);\n        long r3 = s.drainExpired(ex3, 50L);\n        if (r3 == 0L && ex3.size() == 2) { pass++; System.out.println("PASS t3"); } else System.out.println("FAIL t3: " + r3 + " size=" + ex3.size());\n        total++; TreeMap<Long, Integer> ex4 = new TreeMap<>();\n        ex4.put(10L, 1); ex4.put(20L, 2); ex4.put(30L, 3);\n        long r4 = s.drainExpired(ex4, 30L);\n        if (r4 == 6L && ex4.isEmpty()) { pass++; System.out.println("PASS t4"); } else System.out.println("FAIL t4: " + r4 + " size=" + ex4.size());\n        total++; TreeMap<Long, Integer> ex5 = new TreeMap<>();\n        ex5.put(10L, 5); ex5.put(20L, 3);\n        long r5 = s.drainExpired(ex5, 20L);\n        if (r5 == 8L && ex5.isEmpty()) { pass++; System.out.println("PASS t5"); } else System.out.println("FAIL t5: " + r5 + " size=" + ex5.size());\n        System.out.println("RESULT " + pass + "/" + total);\n    }\n}',
+        reference: 'import java.util.*;\n\nclass Solution {\n    public long drainExpired(TreeMap<Long, Integer> expiry, long now) {\n        long total = 0;\n        Map.Entry<Long, Integer> e = expiry.firstEntry();\n        while (e != null && e.getKey() <= now) {\n            total += e.getValue();\n            expiry.pollFirstEntry();\n            e = expiry.firstEntry();\n        }\n        return total;\n    }\n}',
+        hints: ['firstEntry() peek entry có khóa nhỏ nhất mà không xoá', 'pollFirstEntry() lấy và xoá entry đầu tiên, trả null nếu rỗng', 'Lặp finché entry đầu tiên có key <= now'],
+        explain: 'Starter throw TODO nên không pass. Reference dùng firstEntry() để peek, pollFirstEntry() để lấy-xoá, cộng dồn value của các entry hết hạn (key <= now).'
+      }
+    ],
+    check: [
+      {
+        q: 'descendingMap() trên TreeMap trả về gì?',
+        options: ['Bản sao của TreeMap theo thứ tự ngược', 'View của TreeMap theo thứ tự ngược', 'TreeMap mới đã sx ngược', 'null'],
+        answer: 1,
+        explain: 'descendingMap() trả về view (không sao chép dữ liệu), nhìn cùng cây gốc nhưng thứ tự ngược. Sửa qua view là sửa cây gốc.'
+      },
+      {
+        q: 'pollFirstEntry() trả về gì khi TreeMap rỗng?',
+        options: ['NoSuchElementException', 'null', 'Entry đầu tiên', 'IllegalStateException'],
+        answer: 1,
+        explain: 'pollFirstEntry() trả null khi cây rỗng, khác với firstEntry() ném NoSuchElementException. Phải kiểm tra null trước khi lấy getKey/getValue.'
+      }
+    ],
+    related: ['collections-011', 'collections-004'],
+    tags: ['TreeMap', 'NavigableMap', 'descendingMap', 'pollFirstEntry', 'pollLastEntry', 'headMap']
+  },
+  {
+    id: 'lesson-collections-025',
+    track: 'collections',
+    order: 25,
+    title: 'Iterator fail-fast sâu hơn: CME khi nào đến khi nào không, sửa cấu trúc vs sửa giá trị, Map view',
+    level: 'senior',
+    minutes: 25,
+    goals: [
+      'Hiểu ConcurrentModificationException không chỉ do đa luồng, mà cả trong một thread khi sửa cấu trúc bằng đường dẫn khác',
+      'Biết next() kiểm tra modCount nhưng hasNext() không, dẫn đến lỗi im lặng khi xoá phần tử cuối cùng',
+      'Phân biệt sửa cấu trúc (tăng modCount, gây CME) và sửa giá trị (không tăng modCount, an toàn khi đang lặp)',
+      'Dùng iterator.remove() trên Map view (entrySet/keySet/values) an toàn hơn map.remove() trong khi đang lặp'
+    ],
+    body: `**Tóm tắt:** ConcurrentModificationException (CME) không chỉ xuất hiện khi nhiều thread cùng sửa; ngay cả trong một thread, sửa cấu trúc collection bằng đường dẫn khác (list.add, map.remove) trong khi đang lặp cũng gây CME. Iterator.fail-fast chỉ là một heuristic: modCount được kiểm tra trong next(), không phải trong hasNext(), nên có thể xoá phần tử cuối cùng mà không ném exception. Bài này đi sâu vào những trường hợp CME đến và không đến, sự khác biệt giữa sửa cấu trúc và sửa giá trị, và cách xử lý an toàn khi duyệt Map view.
+
+### CME trong một thread: không chỉ là lỗi đa luồng
+Tên exception gợi ý race condition, nhưng cơ chế fail-fast trước hết là để bắt lỗi logic trong một thread. ArrayList giữ modCount tăng mỗi lần thay đổi cấu trúc (add, remove, clear). Khi tạo iterator, expectedModCount được chép từ modCount. Mỗi lần next() được gọi, iterator so sánh hai giá trị; nếu khác -> ném CME.
+
+~~~java
+List<String> ids = new ArrayList<>(List.of("a", "b", "c"));
+for (String id : ids) {
+    if (id.equals("b")) ids.add("d"); // sửa cấu trúc bằng đường dẫn khác
+}
+// CME được ném ở lần next() tiếp theo sau add
+~~~
+
+for-each cũng dùng iterator bên trong, nên bị ảnh hưởng như vòng for với iterator thủ công.
+
+### next() kiểm tra modCount, hasNext() không
+CME chỉ được ném khi next() được gọi. Điều này dẫn đến bẫy kinh điển: nếu phần tử bị xoá là phần tử cuối cùng của vòng lặp, không còn lệnh next() nào nữa để phát hiện, vòng lặp kết thúc bình thường mà kết quả vẫn đúng — unit test xanh, production có thể hỏng ngày mai khi dữ liệu thay đổi.
+
+~~~java
+List<String> list = new ArrayList<>(List.of("a", "b"));
+Iterator<String> it = list.iterator();
+it.next(); // "a"
+it.remove(); // xoá "a", modCount tăng
+it.hasNext(); // true, không kiểm tra modCount
+it.next(); // "b", modCount đã được kiểm tra ở đây
+~~~
+
+### Sửa cấu trúc vs sửa giá trị: những gì an toàn khi đang lặp
+Không phải mọi thao tác "sửa" đều làm modCount nhảy:
+- Sửa cấu trúc (tăng modCount, gây CME nếu đang lặp): add, remove, clear, put key mới vào Map.
+- Sửa giá trị (không tăng modCount, an toàn khi đang lặp): list.set(i, x), entry.setValue(v), put đè lên key đã có trong Map.
+
+Ví dụ an toàn: cập nhật trạng thái đơn hàng trong khi duyệt
+~~~java
+for (Order o : orders) {
+    if (o.isCancelled()) o.setStatus(OrderStatus.CANCELLED); // set giá trị, an toàn
+}
+~~~
+
+Ví dụ bị CME: xoá đơn đã hủy trong khi duyệt
+~~~java
+for (Order o : orders) { // CME nếu orders.remove(o) được gọi
+    if (o.isCancelled()) orders.remove(o);
+}
+~~~
+
+### Map view: entrySet, keySet, values là cửa nhìn vào bản gốc
+Iterator của map.entrySet(), keySet(), values() chia sẻ modCount của map. Xoá qua iterator.remove() trên entry iterator là an toàn (cập nhật modCount cho cả map và iterator), nhưng xoá qua map.remove(key) trong khi đang lặp entrySet khiến iterator khác ném CME.
+
+~~~java
+Map<String, Integer> map = new HashMap<>();
+map.put("a", 1); map.put("b", 2);
+for (Map.Entry<String, Integer> e : map.entrySet()) {
+    if (e.getValue() > 1) map.remove(e.getKey()); // CME: sửa cấu trúc bằng đường khác
+}
+// Đúng: dùng iterator.remove()
+for (Iterator<Map.Entry<String, Integer>> it = map.entrySet().iterator(); it.hasNext(); ) {
+    Map.Entry<String, Integer> e = it.next();
+    if (e.getValue() > 1) it.remove(); // an toàn
+}
+~~~
+
+### CME là heuristic, không phải hợp đồng
+modCount là int thường, không volatile, không cập nhật nguyên tử. Trong hệ thống nhiều thread, CME chỉ là triệu chứng: có khi không phát hiện race, có khi báo oan. CME không phải cơ chế đồng bộ hóa. Trong đa luồng, phải khóa toàn bộ khối lặp hoặc dùng cấu trúc an toàn (ConcurrentHashMap, CopyOnWriteArrayList).
+
+### Lỗi hay gặp
+- Dùng for-each và gọi collection.remove() bên trong -> CME.
+- Bắt CME rồi chạy lại vòng lặp -> che lỗi, không xử lý nguyên nhân.
+- Dùng map.remove(key) trong vòng lặp for-each trên entrySet -> CME.
+- Suy rằng CME chỉ xảy ra trong đa luồng -> bỏ qua lỗi logic đơn luồng.
+
+### Ví dụ đời thực
+Hệ thống xử lý đơn hàng: duyệt danh sách đơn hàng để cập nhật trạng thái (set, an toàn), đồng thời đơn bị hủy được chuyển sang hàng đợi khác (remove, gây CME nếu dùng for-each). Sửa bằng cách dùng iterator.remove() cho đơn bị hủy, và setStatus() cho đơn còn lại. Trong hệ thống nhiều đơn xử lý song song, dùng ConcurrentHashMap hoặc khóa danh sách trong toàn bộ thời gian duyệt.
+
+### Trả lời mẫu khi phỏng vấn
+ConcurrentModificationException không chỉ do nhiều thread; ngay cả trong một thread, sửa cấu trúc collection bằng đường dẫn khác khi đang lặp cũng gây CME. Iterator kiểm tra modCount trong next(), không phải trong hasNext(), nên xoá phần tử cuối cùng có thể không ném lỗi. Khi cần xoá phần tử trong khi duyệt, tôi dùng iterator.remove() hoặc removeIf nếu không cần iterator khác. Sửa giá trị qua list.set() hoặc entry.setValue() không tăng modCount nên an toàn. Trong đa luồng, CME là heuristic không phải hợp đồng, nên tôi đồng bộ hóa toàn bộ khối lặp hoặc dùng ConcurrentHashMap/CopyOnWriteArrayList tùy tình huống.
+
+> Senior tip: Khi xoá nhiều phần tử, removeIf thường nhanh hơn iterator.remove() trên ArrayList vì chỉ nén mảng một lần. Nhưng removeIf cũng tăng modCount, nên bất kỳ iterator nào được tạo trước đó và dùng tiếp sẽ ném CME. Nếu cần xoá và duyệt cùng lúc, hãy chọn iterator.remove() hoặc tạo danh sách mới thay vì sửa chỗ tại.
+
+### Liên hệ phỏng vấn
+`,
+    exercises: [
+      {
+        title: 'Xoá đơn đã hủy trong khi duyệt bằng iterator.remove',
+        prompt: 'Viết phương thức removeCancelled(List<String> orders) xoá tất cả phần tử có giá trị "CANCELLED" trong khi duyệt bằng iterator.remove(). Trả về số lượng phần tử đã xoá. KHÔNG dùng for-each kết hợp orders.remove() (sẽ gây CME).',
+        starter: 'import java.util.*;\n\nclass Solution {\n    public int removeCancelled(List<String> orders) {\n        // TODO: dùng iterator.remove() xoá phần tử "CANCELLED", trả về số lượng đã xoá\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    public static void main(String[] args) {\n        Solution s = new Solution();\n        int pass = 0, total = 0;\n        java.util.List<String> o1 = new java.util.ArrayList<>(java.util.List.of("A", "CANCELLED", "B", "CANCELLED", "C"));\n        total++; int r1 = s.removeCancelled(o1);\n        if (r1 == 2 && o1.equals(java.util.List.of("A", "B", "C"))) { pass++; System.out.println("PASS t1"); } else System.out.println("FAIL t1: r=" + r1 + " list=" + o1);\n        total++; java.util.List<String> o2 = new java.util.ArrayList<>(java.util.List.of("X", "Y", "Z"));\n        int r2 = s.removeCancelled(o2);\n        if (r2 == 0 && o2.equals(java.util.List.of("X", "Y", "Z"))) { pass++; System.out.println("PASS t2"); } else System.out.println("FAIL t2: r=" + r2 + " list=" + o2);\n        total++; java.util.List<String> o3 = new java.util.ArrayList<>(java.util.List.of("CANCELLED", "CANCELLED"));\n        int r3 = s.removeCancelled(o3);\n        if (r3 == 2 && o3.isEmpty()) { pass++; System.out.println("PASS t3"); } else System.out.println("FAIL t3: r=" + r3 + " size=" + o3.size());\n        total++; java.util.List<String> o4 = new java.util.ArrayList<>(java.util.List.of("CANCELLED"));\n        int r4 = s.removeCancelled(o4);\n        if (r4 == 1 && o4.isEmpty()) { pass++; System.out.println("PASS t4"); } else System.out.println("FAIL t4: r=" + r4 + " size=" + o4.size());\n        System.out.println("RESULT " + pass + "/" + total);\n    }\n}',
+        reference: 'import java.util.*;\n\nclass Solution {\n    public int removeCancelled(List<String> orders) {\n        int removed = 0;\n        Iterator<String> it = orders.iterator();\n        while (it.hasNext()) {\n            if ("CANCELLED".equals(it.next())) {\n                it.remove();\n                removed++;\n            }\n        }\n        return removed;\n    }\n}',
+        hints: ['Dùng Iterator<String> it = orders.iterator()', 'Gọi it.next() rồi kiểm tra giá trị, nếu là "CANCELLED" gọi it.remove()', 'it.remove() xoá phần tử vừa trả về bởi it.next(), cập nhật modCount đúng cách'],
+        explain: 'Starter throw TODO nên không pass. Reference dùng iterator để duyệt và it.remove() xoá phần tử đã hủy, cập nhật modCount nên không gây CME.'
+      },
+      {
+        title: 'Xoá entry của Map qua entrySet iterator',
+        prompt: 'Viết phương thức removeNonPositive(Map<String, Integer> map) xoá tất cả entry có giá trị <= 0 bằng iterator trên map.entrySet(). Trả về số lượng entry đã xoá. KHÔNG dùng map.remove(key) trong vòng lặp for-each (sẽ gây CME).',
+        starter: 'import java.util.*;\n\nclass Solution {\n    public int removeNonPositive(Map<String, Integer> map) {\n        // TODO: dùng iterator trên map.entrySet(), gọi it.remove() cho entry có value <= 0\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+        tests: 'public class Main {\n    public static void main(String[] args) {\n        Solution s = new Solution();\n        int pass = 0, total = 0;\n        java.util.Map<String, Integer> m1 = new java.util.HashMap<>();\n        m1.put("a", 1); m1.put("b", 0); m1.put("c", -1); m1.put("d", 2);\n        total++; int r1 = s.removeNonPositive(m1);\n        if (r1 == 2 && m1.equals(java.util.Map.of("a", 1, "d", 2))) { pass++; System.out.println("PASS t1"); } else System.out.println("FAIL t1: r=" + r1 + " map=" + m1);\n        total++; java.util.Map<String, Integer> m2 = new java.util.HashMap<>();\n        m2.put("x", 5); m2.put("y", 10);\n        int r2 = s.removeNonPositive(m2);\n        if (r2 == 0 && m2.size() == 2) { pass++; System.out.println("PASS t2"); } else System.out.println("FAIL t2: r=" + r2 + " size=" + m2.size());\n        total++; java.util.Map<String, Integer> m3 = new java.util.HashMap<>();\n        m3.put("p", 0); m3.put("q", -5);\n        int r3 = s.removeNonPositive(m3);\n        if (r3 == 2 && m3.isEmpty()) { pass++; System.out.println("PASS t3"); } else System.out.println("FAIL t3: r=" + r3 + " size=" + m3.size());\n        System.out.println("RESULT " + pass + "/" + total);\n    }\n}',
+        reference: 'import java.util.*;\n\nclass Solution {\n    public int removeNonPositive(Map<String, Integer> map) {\n        int removed = 0;\n        Iterator<Map.Entry<String, Integer>> it = map.entrySet().iterator();\n        while (it.hasNext()) {\n            Map.Entry<String, Integer> e = it.next();\n            if (e.getValue() <= 0) {\n                it.remove();\n                removed++;\n            }\n        }\n        return removed;\n    }\n}',
+        hints: ['Dùng Iterator<Map.Entry<String, Integer>> it = map.entrySet().iterator()', 'Kiểm tra e.getValue() <= 0 rồi gọi it.remove()', 'it.remove() trên entry iterator an toàn và cập nhật modCount của map'],
+        explain: 'Starter throw TODO nên không pass. Reference dùng iterator trên entrySet để xoá entry có giá trị <= 0, it.remove() an toàn không gây CME.'
+      }
+    ],
+    check: [
+      {
+        q: 'ConcurrentModificationException được ném ở phương thức nào của Iterator?',
+        options: ['hasNext()', 'next()', 'remove()', 'iterator()'],
+        answer: 1,
+        explain: 'CME chỉ được ném trong next() khi modCount khác expectedModCount. hasNext() không kiểm tra modCount, nên xoá phần tử cuối cùng có thể không ném lỗi.'
+      },
+      {
+        q: 'Thao tác nào KHÔNG tăng modCount, do đó an toàn khi đang lặp?',
+        options: ['list.add(x)', 'list.remove(x)', 'list.set(i, x)', 'list.clear()'],
+        answer: 2,
+        explain: 'list.set(i, x) sửa giá trị thay phần tử, không thay đổi cấu trúc nên không tăng modCount. add, remove, clear thay đổi cấu trúc và tăng modCount.'
+      },
+      {
+        q: 'Dùng map.remove(key) trong vòng lặp for-each trên map.entrySet() có gì xảy ra?',
+        options: ['An toàn', 'ConcurrentModificationException', 'NullPointerException', 'Không có gì'],
+        answer: 1,
+        explain: 'map.remove(key) là sửa cấu trúc bằng đường dẫn khác, làm modCount của map nhảy nhưng iterator trên entrySet không biết -> CME ở lần next() tiếp theo. Phải dùng iterator.remove().'
+      }
+    ],
+    related: ['collections-004', 'collections-011'],
+    tags: ['Iterator', 'ConcurrentModificationException', 'modCount', 'fail-fast', 'entrySet', 'map.remove']
   }
 );
