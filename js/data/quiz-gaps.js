@@ -7298,6 +7298,241 @@ Tranh cãi nghiệm thu thường không phải do code sai, mà do hai bên hi�
 - **Chỉ trao đổi miệng không lưu vết**: trí nhớ lệch nhau sau vài tuần và lệch múi giờ khiến việc hỏi lại càng khó; khi tranh cãi, văn bản là bằng chứng duy nhất, lời nói qua cuộc gọi không truy cứu được.
 
 > Senior tip: hãy xin khách xác nhận tiêu chí nghiệm thu bằng một thư điện tử ngắn hoặc bình luận trong ticket kèm đường dẫn tài liệu; một dòng xác nhận văn bản giá trị hơn nhiều trang mô tả suông vì nó đóng dấu kỳ vọng của hai bên.`
+},
+{
+  id: 'qz-remote-011',
+  topic: 'remote', level: 'senior',
+  q: `Một luồng thảo luận trong ticket về cách tính phí vận chuyển đã có 24 bình luận qua lại trong ba ngày làm việc mà vẫn chưa thống nhất công thức cho đơn dùng nhiều phiếu giảm giá. Mỗi vòng trả lời cách nhau khoảng 12 giờ vì các bên lệch múi giờ. Cách xử lý nào tháo được nút thắt này?`,
+  options: [
+    'Tiếp tục bình luận chi tiết từng trường hợp biên, chờ tới khi mọi người tự đồng ý với nhau',
+    'Tóm tắt hai đến ba phương án còn lại trong ticket kèm ví dụ số tiền cụ thể cho từng phương án, nêu rõ câu hỏi cần chốt và ai chốt, hẹn một buổi họp ngắn trong giờ trùng kèm tài liệu đọc trước, rồi ghi quyết định vào ticket sau buổi họp',
+    'Tự chọn công thức mình thấy hợp lý nhất và bắt đầu viết mã, không cần ghi lại vì sao các phương án kia bị loại',
+    'Chia nhỏ thành các cuộc trò chuyện riêng từng cặp qua tin nhắn để không bị người khác xen vào làm chậm tiến trình'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: đóng băng vòng bình luận dài, tóm tắt phương án kèm ví dụ số, chuyển sang một buổi họp ngắn có tài liệu đọc trước và ghi quyết định lại vào ticket.**
+
+### Vì sao đúng
+Giao tiếp **async** (bất đồng bộ: không cần cùng lúc online) rất hiệu quả khi mỗi tin tự chứa đủ ngữ cảnh, nhưng nó tốn kém khi tranh luận xoay vòng: mỗi vòng mất khoảng 12 giờ, 24 bình luận trong ba ngày vẫn chưa chốt được một công thức. Khi chi phí chờ vượt giá trị của việc bình luận thêm, việc đổi kênh là đúng: **sync** (đồng bộ: trao đổi trực tiếp cùng lúc) giúp tranh luận trực tiếp trong 30 phút. Điều kiện để buổi họp ngắn không lãng phí là tài liệu đọc trước (pre-read ngắn trong ticket): mỗi phương án kèm một ví dụ tính số cụ thể, chẳng hạn đơn 500 nghìn đồng dùng hai phiếu giảm giá 10 phần trăm và phí cố định 30 nghìn đồng thì ra tổng bao nhiêu theo từng phương án; kèm câu hỏi cần chốt và tên người chốt cuối cùng. Sau họp, quyết định và lý do loại phương án còn lại phải nằm ngay trong ticket để người vắng mặt đọc và kiểm chứng được, giống như một biên bản ngắn có thể tra cứu mọi lúc.
+
+### Vì sao các phương án khác sai
+- **Tiếp tục bình luận từng trường hợp biên**: thêm vòng 12 giờ nữa mà chưa chắc hội tụ; các trường hợp biên thường lộ rõ sau khi đã chốt nguyên tắc chung bằng ví dụ số, không cần tranh luận trước.
+- **Tự chọn và viết mã**: được việc nhanh nhưng phá niềm tin và rủi ro chọn sai nghiệp vụ; vài tuần sau không ai biết vì sao phương án kia bị loại.
+- **Trò chuyện riêng từng cặp**: phân mảnh ngữ cảnh thành nhiều luồng không ai thấy hết, người vắng mặt không biết chuyện gì đã quyết, và các cặp có thể hiểu khác nhau.
+
+> Senior tip: đặt ngưỡng thực hành cho nhóm lệch múi giờ là một luồng bình luận quá khoảng một ngày làm việc mà chưa hội tụ thì đổi sang họp ngắn có tài liệu đọc trước; họp mà không có tài liệu đọc trước chỉ biến thành vòng bình luận nói bằng miệng, tốn giờ trùng quý giá mà vẫn không chốt.`
+},
+{
+  id: 'qz-remote-012',
+  topic: 'remote', level: 'senior',
+  q: `Một RFC đề xuất chuyển bảng {{orders}} sang cách lưu mới. Phần thiết kế bảng và chỉ mục đã được reviewer chấp thuận, nhưng tài liệu không hề nói cách đưa thay đổi lên hệ thống thật, cách theo dõi sau khi lên, hay cách quay lại nếu hỏng. Thiếu sót nào quan trọng nhất trong tài liệu này?`,
+  options: [
+    'Chưa liệt kê chi tiết từng trường hợp kiểm thử của mọi hàm trong hệ thống',
+    'Chưa có ảnh chụp giao diện người dùng và chưa kể lịch sử phát triển của nhóm',
+    'Chưa chọn phông chữ và định dạng trình bày cho tài liệu cho thật chuyên nghiệp',
+    'Thiếu kế hoạch đưa lên hệ thống thật từng bước, cách bật tắt dần qua cờ tính năng, chỉ số để kiểm chứng và ngưỡng dừng, dữ liệu cũ được bổ sung ra sao, và cách quay lại bản cũ nếu hỏng'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: thiếu kế hoạch đưa lên thật, kiểm chứng, dữ liệu cũ và cách quay lại khi hỏng.**
+
+### Vì sao đúng
+Thiết kế đúng trên giấy chưa đủ, vì phần nguy hiểm nhất là lúc thay đổi chạm vào **dữ liệu thật của người dùng thật**. Cần có: (1) các bước đưa lên từng giai đoạn, ví dụ ghi cả định dạng cũ lẫn mới trong một thời gian rồi mới chuyển hẳn, kèm **backfill** (bổ sung dữ liệu cũ vào định dạng mới) chạy theo từng lô nhỏ để hỏng thì dừng được; (2) **feature flag** (cờ tính năng: một công tắc cấu hình từ xa cho phép bật/tắt phần mới cho một nhóm người dùng mà không cần phát hành mã mới) để đưa dần cho 1 phần trăm, rồi 10 phần trăm người dùng; (3) chỉ số kiểm chứng như tỷ lệ lỗi và thời gian phản hồi của luồng đặt hàng trước và sau khi chuyển, kèm ngưỡng dừng rõ ràng, ví dụ tỷ lệ lỗi tăng quá 0,5 phần trăm trong 10 phút thì dừng đưa tiếp; (4) cách quay lại bản cũ (rollback: khôi phục trạng thái và mã trước đó), đặc biệt phải nói rõ bước nào không quay lui được, chẳng hạn đã xóa cột cũ thì phải có bản sao lưu và kịch bản khôi phục. Không có các phần này, reviewer không thể đánh giá rủi ro thật của quyết định.
+
+### Vì sao các phương án khác sai
+- **Chưa liệt kê mọi trường hợp kiểm thử**: kế hoạch kiểm thử quan trọng nhưng thuộc tài liệu kiểm thử đi kèm, và nó không thay được câu hỏi khi đưa lên thật có hỏng dữ liệu hay không.
+- **Chưa có ảnh giao diện và lịch sử nhóm**: làm đẹp tài liệu, không giúp đánh giá rủi ro vận hành.
+- **Chưa chọn phông chữ**: thuần trình bày, không ảnh hưởng quyết định kỹ thuật nào.
+
+> Senior tip: với thay đổi chạm dữ liệu, câu hỏi đầu tiên của reviewer Senior thường là bước không đảo ngược được nằm ở đâu và nó xảy ra ở phút thứ mấy của kế hoạch; tài liệu trả lời được câu đó ngay từ đầu đỡ phải tranh luận về sau.`
+},
+{
+  id: 'qz-remote-013',
+  topic: 'remote', level: 'lead',
+  multi: true,
+  q: `Quản lý yêu cầu bạn ước lượng tính năng tích hợp một cổng thanh toán đối tác mới. Chưa ai trong nhóm từng làm với đối tác này, tài liệu của đối tác thiếu mục hoàn tiền, và bạn phải cam kết một mốc giao hàng cho khách vào tuần sau. Những cách ước lượng nào giúp con số đưa ra đáng tin hơn? (Chọn 3)`,
+  options: [
+    'Chia việc thành các phần đã biết và chưa biết; làm một đợt spike (thử nghiệm ngắn có thời hạn cố định để làm rõ điều chưa biết) kiểm chứng luồng hoàn tiền trong môi trường thử, rồi ước lượng lại phần còn lại dựa trên kết quả thử',
+    'Hỏi mỗi thành viên một con số ngày rồi lấy trung bình cộng để báo khách một mốc duy nhất được coi là chắc chắn',
+    'Trình bày ước lượng thành một khoảng kèm giả định và phụ thuộc, ví dụ 8 đến 13 ngày làm việc nếu đối tác cấp quyền hoàn tiền trong ba ngày và môi trường thử ổn định; nếu một phụ thuộc chậm thì mốc dời tương ứng',
+    'Tách thời gian chờ bên ngoài khỏi thời gian làm việc thuần, như thời gian chờ đối tác mở quyền hay chờ duyệt bảo mật, và liệt kê riêng để quản lý thấy phần nào không nằm trong tay nhóm',
+    'Âm thầm cộng thêm 50 phần trăm vào mọi con số rồi chỉ báo một ngày duy nhất, không giải thích phần đệm đó để trông chuyên nghiệp hơn'
+  ],
+  answer: [0, 2, 3],
+  explain: `**Đáp án đúng: chia phần đã biết và chưa biết rồi làm spike kiểm chứng, trình bày khoảng kèm giả định, và tách thời gian chờ bên ngoài khỏi thời gian làm việc thuần.**
+
+### Vì sao đúng
+Ước lượng đáng tin bắt đầu từ việc thừa nhận chỗ chưa biết nằm ở đâu. Chia nhỏ việc giúp tách phần quen thuộc, chẳng hạn gọi cổng thanh toán và ký yêu cầu, khỏi phần chưa biết như hoàn tiền; **spike** hai ngày kiểm chứng hoàn tiền trong môi trường thử biến chỗ chưa biết lớn nhất thành dữ kiện thật trước khi chốt số. Khoảng 8 đến 13 ngày kèm giả định trung thực hơn một mốc duy nhất, vì người đọc thấy ngay điều kiện nào thay đổi thì mốc đổi bao nhiêu. Tách thời gian chờ bên ngoài (chờ mở quyền, chờ duyệt) khỏi ngày-làm-việc thuần cũng quan trọng: phần chờ không do nhóm kiểm soát, và gom chung vào một con số sẽ làm nhóm trông như đang code chậm trong khi thực tế đang đứng chờ.
+
+### Vì sao các phương án khác sai
+- **Lấy trung bình một mốc duy nhất**: trung bình của các ý kiến không tạo thêm thông tin, và một mốc duy nhất cho cảm giác chắc chắn giả; khi một phụ thuộc trượt, toàn bộ mốc sụp mà không có cơ sở để thương lượng lại.
+- **Đệm âm thầm 50 phần trăm**: phần đệm giấu kín rất dễ bị quản lý phát hiện và cắt bỏ khi lập kế hoạch, thành ra bạn mất luôn dự phòng thật; nó cũng che mất thông tin rủi ro mà quản lý cần để quyết định.
+
+> Senior tip: khi báo ước lượng cho khách, hãy kèm một dòng với mỗi giả định là nếu giả định sai thì mốc dời bao nhiêu ngày; khách và quản lý sẵn sàng chấp nhận khoảng rộng kèm điều kiện rõ ràng hơn nhiều so với một ngày duy nhất nghe chắc chắn nhưng sụp đổ không có đường thương lượng.`
+},
+{
+  id: 'qz-remote-014',
+  topic: 'remote', level: 'senior',
+  q: `Lúc 2 giờ sáng cảnh báo báo hệ thống đang có tỷ lệ lỗi máy chủ tăng cao. Bạn là người trực ca on-call (trực xử lý sự cố ngoài giờ làm việc) và chỉ xem được màn hình giám sát từ xa. Quy trình xử lý đúng chuẩn trong khoảng 15 phút đầu tiên là gì?`,
+  options: [
+    'Tắt cảnh báo đi vì ban đêm không ai xử lý được, sáng mai hệ thống thường tự ổn định lại',
+    'Khởi động lại toàn bộ ứng dụng ngay lập tức để khỏi cần xem nguyên nhân là gì',
+    'Xác nhận đã nhận cảnh báo trong kênh sự cố chung, mở cẩm nang xử lý sự cố đã viết sẵn và làm theo đúng trình tự, ghi lại từng bước đã thử và kết quả, và nếu quá thời gian quy định, ví dụ 30 phút, mà chưa khống chế được thì leo thang lên người có thẩm quyền cao hơn đúng tuyến đã thỏa thuận',
+    'Chỉ tự mình xem biểu đồ rồi đi ngủ tiếp, xong việc mới kể lại cho đồng nghiệp vào hôm sau và không ghi lại gì trong kênh chung'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: xác nhận nhận việc trong kênh chung, làm theo cẩm nang sự cố đã viết sẵn, ghi lại từng bước, và leo thang đúng hạn nếu chưa khống chế được.**
+
+### Vì sao đúng
+Ca trực ngoài giờ chỉ bền vững khi nó có quy trình, không dựa vào trí nhớ và sự anh hùng lúc nửa đêm. Bốn phần cốt lõi: (1) **xác nhận đã nhận** (acknowledge: báo rõ trong kênh sự cố rằng mình đã thấy và đang xử lý) để không ai khác lo trùng và quản lý biết sự cố đã có người nắm; (2) mở **runbook** (cẩm nang xử lý sự cố: các bước kiểm tra đã được viết và thử trước, ví dụ xem máy chủ nào đang lỗi, kiểm tra kết nối cơ sở dữ liệu, mức dùng tài nguyên) và đi theo trình tự, vì lúc mệt mỏi con người rất dễ bỏ sót bước; (3) ghi lại từng bước đã thử kèm thời điểm và kết quả ngay trong kênh chung, để ca sau hoặc người leo thang tiếp nối được mà không lặp lại; (4) **leo thang** (escalation: chuyển lên người có quyền và kinh nghiệm xử lý cao hơn khi quá thời gian tự xử lý đã thỏa thuận) đúng lúc, ví dụ 30 phút không khống chế được thì gọi người thứ hai. Như vậy người trực không phải một mình gánh quyết định lớn lúc 2 giờ sáng.
+
+### Vì sao các phương án khác sai
+- **Tắt cảnh báo**: tự làm mù trước sự cố đang diễn ra; người dùng vẫn gặp lỗi còn nhóm thì tưởng mọi việc yên ổn.
+- **Khởi động lại toàn bộ ngay**: hành động mù quáng có thể chỉ che triệu chứng, làm mất nhật ký trong bộ nhớ và ngắt các giao dịch đang dở; nguyên nhân thật vẫn còn đó và sẽ quay lại.
+- **Tự xử lý im lặng không ghi trong kênh chung**: người khác không biết sự cố đã có người nắm nên có thể xử lý trùng, và khi cần leo thang thì không ai có ngữ cảnh để tiếp quản.
+
+> Senior tip: chất lượng ca trực đo bằng hai thứ: thời gian từ lúc phát cảnh báo tới lúc có người xác nhận đã nhận, và việc người leo thang có vào được ngữ cảnh trong năm phút đầu hay không; cả hai đều đạt được nhờ kênh ghi chép chung và cẩm nang viết sẵn, không nhờ sự tỉnh táo cá nhân.`
+},
+{
+  id: 'qz-remote-015',
+  topic: 'remote', level: 'mid',
+  q: `Cuối ngày làm việc của bạn ở Việt Nam, một ticket đã sẵn sàng để đồng nghiệp ở Mỹ xem xét vào buổi sáng của họ. Bạn muốn công việc không nằm chết qua đêm và sáng hôm sau phía Mỹ không phải đoán mình cần làm tiếp điều gì. Cách bàn giao cuối ca nào đúng?`,
+  options: [
+    'Viết một ghi chú bàn giao ngắn ngay trong ticket: trạng thái hiện tại, liên kết bản đề xuất gộp code, việc còn lại cụ thể cho người làm tiếp, thời hạn cần xong theo giờ của cả hai múi giờ, để hàng việc sẵn sàng cho múi giờ kế tiếp tự lấy làm tiếp',
+    'Để nguyên ticket trạng thái dang dở và nhắn một câu qua kênh chat rằng mai làm tiếp, sáng Mỹ tự đọc tin nhắn rồi đoán việc',
+    'Chờ tới ngày làm việc hôm sau của mình tự làm hết vì chỉ mình hiểu bối cảnh của ticket này',
+    'Gửi tệp mã nguồn qua thư điện tử cá nhân để đồng nghiệp phía Mỹ tự tải về sửa tiếp cho nhanh'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: ghi chú bàn giao ngắn tự chứa đủ ngữ cảnh trong chính ticket, để hàng việc sẵn sàng cho múi giờ kế tiếp làm tiếp ngay.**
+
+### Vì sao đúng
+Ưu điểm lớn nhất của nhóm trải đều nhiều múi giờ là công việc có thể **lăn qua đêm**: phần việc kết thúc ca Việt Nam được ca Mỹ tiếp nối buổi sáng của họ, gần như không có thời gian chết chờ. Điều kiện để lăn được là hàng chờ (queue: danh sách việc đã sẵn sàng làm theo thứ tự) chứa sẵn ngữ cảnh. Ghi chú bàn giao đạt chuẩn chỉ cần vài dòng nhưng đủ bốn ý: đang ở trạng thái nào (đã xong phần gì, kiểm thử nào đã đạt), liên kết bản đề xuất gộp code hay bản dùng thử, việc còn lại cụ thể để người tiếp quản bắt tay ngay không cần hỏi lại, và mốc thời gian tính theo cả hai múi giờ. Ví dụ đời thường: giống người gác ca đêm để lại sổ bàn giao ghi rõ máy nào đang chạy dở và việc tiếp theo là gì, người ca sáng đọc là làm được ngay.
+
+### Vì sao các phương án khác sai
+- **Để nguyên rồi nhắn một câu qua chat**: tin nhắn trôi giữa hàng trăm tin chat khác, thiếu liên kết và việc còn lại cụ thể; phía Mỹ phải đoán hoặc hỏi lại, mất thêm một vòng chờ 12 giờ.
+- **Chờ hôm sau mình tự làm hết**: lãng phí lợi thế múi giờ, việc nằm chết cả đêm trong khi người khác có mặt để làm.
+- **Gửi tệp qua thư cá nhân**: phân tán mã nguồn ra ngoài kênh làm việc chung, không có lịch sử xem xét, sai phiên bản rất dễ xảy ra và khó truy vết về sau.
+
+> Senior tip: ghi chú bàn giao tốt là ghi chú mà người tiếp quản đọc trong hai phút là bắt tay làm được luôn; nếu họ phải mở thêm ba tài liệu và nhắn hỏi hai câu thì ghi chú đó coi như chưa viết.`
+},
+{
+  id: 'qz-remote-016',
+  topic: 'remote', level: 'senior',
+  multi: true,
+  q: `Bạn làm thuê theo giờ (hourly: trả tiền theo số giờ làm việc đã ghi nhận được) cho một khách hàng nước ngoài trong mười hai tuần. Khách bắt đầu phàn nàn rằng họ không biết tiền giờ của mình đi vào việc gì. Những cách báo cáo giờ nào tạo được niềm tin mà không tốn nhiều công sức? (Chọn 2)`,
+  options: [
+    'Gửi một con số tổng cuối tháng, ví dụ 132 giờ, không kèm chi tiết vì khách tin vào uy tín của bạn là đủ',
+    'Mỗi tuần gửi một bảng giờ ngắn gắn với từng ticket hay cột mốc: đã làm gì, liên kết bản xem xét mã hoặc bản dùng thử, số giờ của việc đó, việc tuần tới, và phần thời gian chờ phía khách riêng',
+    'Làm tròn lên mỗi ngày thành 10 giờ cho tiện tính, vì chênh lệch nhỏ không ai kiểm tra được',
+    'Thỏa thuận trước trần số giờ mỗi tuần và báo trước bằng văn bản ngay khi sắp chạm trần hoặc cần thêm giờ ngoài kế hoạch, để khách không nhận hóa đơn bất ngờ',
+    'Chỉ báo giờ khi khách hỏi, còn lại tự nhớ trong đầu rồi cộng dồn vào cuối dự án mới gửi'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: bảng giờ tuần gắn với ticket và bằng chứng công việc, và thỏa thuận trần giờ kèm báo trước khi sắp vượt.**
+
+### Vì sao đúng
+Hợp đồng theo giờ đặt khách vào thế phải tin số giờ mình không tự kiểm chứng được, nên **minh bạch** là điều kiện để yên tâm trả tiền. Bảng tuần ngắn gắn mỗi khoản giờ với một đầu việc kiểm chứng được — ticket nào, bản đề xuất gộp code hay bản dùng thử nào minh chứng việc đã xong — biến con số giờ thành thứ khách đối chiếu được trong vài phút. Báo trước khi sắp chạm trần giờ đã thỏa thuận hoặc cần thêm giờ ngoài kế hoạch bảo vệ cả hai bên: khách không nhận hóa đơn bất ngờ, còn bạn không bị hiểu nhầm là tự ý tốn tiền của khách. Hai việc này tốn ít công hơn nhiều so với một lần tranh cãi về hóa đơn cuối dự án.
+
+### Vì sao các phương án khác sai
+- **Một con số tổng cuối tháng không chi tiết**: khách không có cách nào phân biệt giờ làm việc thật với giờ nghỉ hay giờ chờ, và chính sự không kiểm chứng được đó sinh ra nghi ngờ.
+- **Làm tròn lên mỗi ngày**: đây là khai khống dù với ý tốt cho tiện; khi bị phát hiện, toàn bộ uy tín của các báo cáo trước đó sụp đổ theo.
+- **Chỉ báo khi khách hỏi và cộng dồn bằng trí nhớ**: trí nhớ con người sai lệch vài giờ mỗi tuần là bình thường, cộng dồn cuối dự án sẽ tranh cãi từng giờ và cả hai bên đều không có bằng chứng.
+
+> Senior tip: tách bạch trong bảng giờ ba loại thời gian là làm việc trực tiếp, họp trao đổi, và thời gian chờ phía khách; nhiều contractor mất khách chỉ vì thời gian chờ bị tính như thời gian làm, trong khi tách riêng ra lại thể hiện sự trung thực và thường được khách trả thêm không tranh cãi.`
+},
+{
+  id: 'qz-remote-017',
+  topic: 'remote', level: 'senior',
+  q: `Bạn nhận khoán trọn gói tính năng giỏ hàng với giá và mốc giao đã thỏa thuận. Giữa chừng khách yêu cầu thêm thanh toán một chạm (một lần chạm là xác nhận trả tiền) vốn không có trong thỏa thuận, và nói rằng việc này nhỏ thôi, bạn tiện tay làm luôn giúp khách. Cách xử lý nào vừa giữ được quan hệ vừa bảo vệ tiến độ và giá của gói gốc?`,
+  options: [
+    'Tiện tay làm luôn miễn phí để khách vui, phần tính năng chính có chậm vài ngày cũng không sao vì khách sẽ thông cảm',
+    'Từ chối thẳng và không bao giờ làm thêm bất cứ thứ gì ngoài thỏa thuận, dù khách sẵn sàng trả thêm tiền đúng quy trình',
+    'Ghi việc thêm thành một yêu cầu thay đổi bằng văn bản: thêm báo giá riêng và tác động lên tiến độ tách khỏi gói gốc, chỉ bắt đầu khi khách duyệt bằng văn bản; phần giỏ hàng gốc vẫn giao đúng mốc và đúng giá đã ký',
+    'Trộn việc thêm vào gói gốc rồi âm thầm cắt bớt khâu kiểm thử của phần gốc để bù thời gian, khách không cần biết'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: xử lý việc phát sinh bằng một yêu cầu thay đổi có văn bản, báo giá riêng, và giữ gói gốc nguyên vẹn.**
+
+### Vì sao đúng
+Hiện tượng việc nhỏ phát sinh liên tục làm đội phạm vi lên được gọi là **scope creep** (phạm vi trượt dần: mỗi lần thêm một việc tiện tay, cộng dồn thành khối việc lớn): ví dụ đời thường như sửa một phòng trong nhà rồi tiện tay sửa cả cầu thang và mái, cuối cùng trả tiền và thời gian gấp nhiều lần dự kiến mà không bên nào thấy một quyết định rõ ràng. Thuốc chữa là **change order** (văn bản thỏa thuận việc phát sinh ngoài phạm vi gốc, ghi rõ phần việc thêm, giá thêm và ảnh hưởng tiến độ, có chữ duyệt của hai bên). Cách này vẫn giữ quan hệ tốt vì bạn không từ chối nhu cầu của khách, chỉ đặt nó vào đúng quy trình; phần gốc được bảo vệ nên mốc giao và chất lượng không bị việc thêm ăn mòn âm thầm.
+
+### Vì sao các phương án khác sai
+- **Tiện tay làm miễn phí**: tiền lệ này dạy khách rằng mọi việc thêm sau này đều miễn phí, và vài ngày chậm của phần gốc là giá thật phải trả dù khách chưa biết.
+- **Từ chối mọi việc ngoài thỏa thuận**: cứng nhắc ngược lại, đẩy khách đi tìm người khác làm phần thêm, trong khi quy trình yêu cầu thay đổi tồn tại chính là để xử lý các việc phát sinh có trả tiền.
+- **Âm thầm cắt kiểm thử**: đánh đổi chất lượng của phần đã bán trọn gói để bù việc chưa bán, khi lỗi lộ ra ở nghiệm thu thì cả hai bên đều thiệt và mất niềm tin.
+
+> Senior tip: câu trả lời khéo léo khi khách nói tiện tay làm luôn là khẳng định sẵn sàng làm, kèm ngay một báo giá nhỏ và dòng chữ phần giỏ hàng gốc vẫn giữ nguyên mốc giao; khách thường chấp nhận trả thêm cho phần thêm ngay khi thấy phần gốc của họ được bảo vệ rõ ràng.`
+},
+{
+  id: 'qz-remote-018',
+  topic: 'remote', level: 'mid',
+  q: `Nhóm của bạn gồm sáu lập trình viên, trong đó ba người ở Việt Nam. Cuối tháng 1, ba người này nghỉ Tết khoảng bảy ngày làm việc ngay trong một sprint (đợt làm việc ngắn theo nhịp, thường hai tuần) mười ngày của phía Mỹ, nhưng kế hoạch vẫn cam kết giao như một sprint bình thường đầy đủ. Cách lên kế hoạch nào đúng?`,
+  options: [
+    'Cam kết như cũ vì ngày nghỉ chỉ là chuyện cá nhân, nhóm sẽ tự bù lại sau kỳ nghỉ',
+    'Không nói gì trước, tới kỳ nghỉ tự nghỉ, phía Mỹ sẽ thấy tin nhắn báo vắng mặt và tự hiểu khối lượng giảm',
+    'Đổi toàn bộ thời hạn của phía Mỹ theo lịch Tết của Việt Nam khi chưa hề thảo luận với họ về năng lực còn lại của chính họ',
+    'Đưa lịch nghỉ lễ của mọi nước lên một lịch chung từ đầu quý, tính năng lực thực tế của sprint (số ngày-làm-việc của từng người trừ ngày nghỉ) trước khi cam kết, và chỉ nhận phần việc nằm trong năng lực còn lại, kèm phương án trực tối thiểu cho sự cố trong kỳ nghỉ'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: lập lịch nghỉ chung từ đầu quý, tính năng lực thực tế trước khi cam kết, và chỉ nhận việc trong phần năng lực còn lại.**
+
+### Vì sao đúng
+**Capacity** (năng lực làm việc thực tế: tổng số ngày-làm-việc mà mỗi người thật sự có trong kỳ) là căn cứ duy nhất đáng tin để cam kết. Tính bằng số liệu: sprint mười ngày với sáu người là tối đa 60 ngày-làm-việc; ba người Việt Nam nghỉ bảy ngày trong kỳ làm mất 21 ngày-làm-việc, năng lực thật còn khoảng 39 ngày-làm-việc, tức giảm khoảng một phần ba dù không ai lười đi. Cam kết theo con số 60 là hứa quá sức ngay từ đầu. Đưa lịch nghỉ lễ của mọi nước lên một lịch chung và tính capacity trước khi nhận việc giúp quản lý hai đầu chủ động cắt phạm vi, dời phần việc không gấp sang sprint sau, và thỏa thuận phương án trực tối thiểu cho sự cố trong kỳ nghỉ thay vì để sự cố rơi vào khoảng không người trực.
+
+### Vì sao các phương án khác sai
+- **Cam kết như cũ rồi tự bù sau**: bù bằng làm thêm ngoài giờ sau kỳ nghỉ là nợ sức khỏe và nợ chất lượng; nếu không bù nổi thì sprint trễ đúng lúc khách hàng phía Mỹ không có tín hiệu cảnh báo nào trước.
+- **Không nói trước, để đối tác tự hiểu qua tin nhắn vắng mặt**: tới lúc đó phía Mỹ mới biết năng lực giảm thì đã quá muộn để điều chỉnh cam kết với khách hàng của họ.
+- **Đổi toàn bộ thời hạn theo lịch của một nước**: áp đặt lịch một phía lên phía còn lại, trong khi phía Mỹ vẫn có đủ năng lực làm phần việc của họ; cách đúng là tính năng lực của cả nhóm rồi thỏa thuận phần việc chung.
+
+> Senior tip: lịch nghỉ lễ đa quốc gia nên được rà soát tại cuộc họp lập kế hoạch đầu mỗi quý và gắn ngay vào công cụ quản lý việc; phần lớn các câu chuyện vỡ kế hoạch cuối quý thực ra đều bắt đầu từ một kỳ nghỉ đã biết trước nhưng không ai đưa vào con số năng lực.`
+},
+{
+  id: 'qz-remote-019',
+  topic: 'remote', level: 'lead',
+  multi: true,
+  q: `Một RFC của bạn nhận mười lăm bình luận từ bốn người xem xét ở ba múi giờ. Nhiều ý kiến trùng nhau, có những ý mâu thuẫn trực tiếp, và bạn đang trả lời rời rạc từng dòng trong luồng bình luận nên không ai biết ý nào đã được tiếp thu. Cách tiếp thu phản hồi nào giúp tài liệu chốt nhanh và kiểm chứng được? (Chọn 2)`,
+  options: [
+    'Gộp các bình luận theo chủ đề, cập nhật tài liệu thành phiên bản mới, và thêm một bảng đối chiếu: từng ý kiến được sửa ở mục nào, hoặc không sửa vì lý do nào, để người xem xét kiểm tra bằng cách đối chiếu trực tiếp',
+    'Trả lời ngay từng bình luận trong đêm dù ngoài giờ làm việc để tỏ thiện chí, và không sửa tài liệu vì mọi trao đổi đã nằm trong luồng bình luận',
+    'Xóa các bình luận phản đối khỏi phần tóm tắt để tài liệu trông đồng thuận hơn và dễ được duyệt',
+    'Đánh dấu rõ các điểm còn mở cần chốt và người chịu trách nhiệm chốt từng điểm kèm hạn trả lời tính theo múi giờ của người xem xét; những điểm đã thống nhất thì ghi lại quyết định ngay trong tài liệu',
+    'Đồng ý sửa theo mọi ý kiến dù chúng mâu thuẫn nhau để người xem xét nào cũng hài lòng, kể cả đưa hai thiết kế ngược nhau cùng vào tài liệu'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: gộp bình luận theo chủ đề kèm bảng đối chiếu sửa đổi, và đánh dấu điểm còn mở kèm người chốt cùng hạn theo múi giờ.**
+
+### Vì sao đúng
+Với nhóm lệch múi giờ, tài liệu là nơi lưu sự thật chung, còn luồng bình luận chỉ là công cụ thảo luận tạm. Gộp mười lăm bình luận thành vài chủ đề giúp người xem xét thấy ngay ý của mình đã được xử lý ra sao; **bảng đối chiếu** (mục ghi từng ý → đã sửa ở đâu hoặc không sửa vì sao) cho phép mỗi reviewer kiểm chứng trong vài phút thay vì đọc lại toàn bộ luồng bình luận đã trôi qua nhiều ngày. Đánh dấu điểm còn mở kèm người chốt và hạn theo múi giờ của từng người giúp phần chưa thống nhất không bị trôi: ai cũng biết mình cần trả lời ý nào trước hạn nào, và khi hạn qua mà không có phản đối mới thì điểm đó được coi là đã chốt. Cách làm này cũng giữ được lập luận gốc, vì quyết định cuối cùng và lý do nằm ngay trong tài liệu, không nằm rải rác trong bình luận.
+
+### Vì sao các phương án khác sai
+- **Trả lời từng dòng trong đêm không sửa tài liệu**: tốn sức ngoài giờ mà tài liệu được duyệt vẫn là bản cũ chưa chứa các sửa đổi, người đọc sau này không tra được quyết định.
+- **Xóa phản đối khỏi tóm tắt**: tạo cảm giác đồng thuận giả; phản đối bị giấu sẽ quay lại lúc triển khai dưới dạng sự cố hoặc mất niềm tin.
+- **Đồng ý với mọi ý kiến mâu thuẫn**: không thể đưa hai thiết kế ngược nhau vào cùng một hệ thống; chiều lòng mọi người bề mặt thực chất là không ra quyết định nào.
+
+> Senior tip: khi gửi bản tài liệu mới cho người xem xét, hãy gửi kèm chính bảng đối chiếu và một dòng nêu rõ đã sửa gì so với bản trước; người ở múi giờ khác thường chỉ có vài phút buổi sáng để kiểm tra, bảng đối chiếu là thứ duy nhất giúp họ duyệt nhanh mà vẫn chặt.`
+},
+{
+  id: 'qz-remote-020',
+  topic: 'remote', level: 'senior',
+  q: `Một khách hàng muốn chốt cố định toàn bộ ngân sách ngay cho hai việc: việc thứ nhất là dịch vụ lưu trữ hồ sơ với phạm vi đã đóng băng, có mẫu tham chiếu và tiêu chí nghiệm thu rõ ràng từng trường hợp; việc thứ hai là tích hợp với một đối tác mới chưa từng làm việc cùng, dữ liệu đầu vào bẩn và chưa rõ cách xử lý hoàn tiền. Gói hợp đồng nào phù hợp cho từng việc?`,
+  options: [
+    'Việc thứ nhất khoán trọn gói theo từng cột mốc nghiệm thu rõ ràng; việc thứ hai tính tiền theo giờ có trần cho giai đoạn tìm hiểu và thử nghiệm trước, rồi mới chuyển sang khoán trọn gói cho phần việc đã rõ',
+    'Cả hai việc đều khoán trọn gói ngay từ đầu vì khách cần chắc chắn ngân sách, bất kể việc thứ hai phạm vi còn mù mờ',
+    'Cả hai việc đều tính tiền theo giờ không giới hạn vì linh hoạt nhất, khách tự chịu mọi chi phí vượt dự kiến',
+    'Việc thứ nhất tính theo giờ không giới hạn và việc thứ hai khoán trọn gói mù để hai bên cân bằng rủi ro cho nhau'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: việc phạm vi đã rõ thì khoán trọn gói theo mốc nghiệm thu, việc chưa rõ thì theo giờ có trần cho giai đoạn tìm hiểu rồi mới chuyển trọn gói phần đã rõ.**
+
+### Vì sao đúng
+Hai loại hợp đồng phân bổ rủi ro khác nhau. **Khoán trọn gói** (một khoản tiền cố định khi đạt từng cột mốc đã thỏa thuận) chuyển rủi ro vượt chi phí sang phía làm: khi phạm vi đã đóng băng và tiêu chí nghiệm thu kiểm chứng được như việc hồ sơ, đây là gói tốt vì cả hai bên biết chính xác mình nhận và trả gì. Ngược lại, **tính theo giờ** (trả theo số giờ làm việc đã ghi nhận) giữ rủi ro vượt chi phí ở phía khách vì tiền trả theo thời gian thật bỏ ra, nên nó phù hợp cho phần chưa biết như tích hợp đối tác mới với dữ liệu bẩn: không ai định giá trọn gói được một việc chưa rõ phạm vi mà không đoán mò. Giai đoạn tìm hiểu theo giờ có trần, ví dụ tối đa một tuần với báo cáo rõ phần nào đã rõ phần nào còn mờ, là cầu nối an toàn: sau đó phần đã rõ được đóng gói trọn gói, phần còn mờ tiếp tục tách thành các đợt tìm hiểu tiếp theo nếu cần. Cách ghép này cho khách sự chắc chắn ngân sách đúng ở những chỗ có thể chắc chắn, thay vì sự chắc chắn giả ở chỗ chưa thể.
+
+### Vì sao các phương án khác sai
+- **Cả hai trọn gói ngay**: việc thứ hai chưa rõ cách hoàn tiền và chất lượng dữ liệu, bên nhận khoán hoặc phải báo giá thổi phồng để phòng rủi ro, hoặc lãnh lỗ nặng khi sự thật xấu hơn dự đoán, và dễ cắt xén chất lượng để kịp giao.
+- **Cả hai theo giờ không giới hạn**: việc thứ nhất đã rõ phạm vi mà trả theo giờ thì khách mất lợi ích của giá cố định và không có mốc nghiệm thu ràng buộc; không giới hạn cũng làm khách không kiểm soát được tổng chi.
+- **Ghép ngược**: việc rõ ràng bị trả theo giờ không giới hạn còn việc mù mờ bị khoán cứng là tổ hợp tệ nhất, hai bên đều chịu rủi ro sai chỗ.
+
+> Senior tip: khi khách khăng khăng muốn một con số cố định cho việc chưa rõ, hãy đề xuất trần chi phí cho giai đoạn tìm hiểu và mốc thời gian để hai bên cùng xem lại báo giá; con số trần cụ thể thường thỏa mãn nhu cầu kiểm soát ngân sách của khách hơn một con số trọn gói đoán mò, sự chắc chắn giả của nó sẽ sụp đổ ngay ở lần thay đổi đầu tiên.`
 }
 ,
 {
