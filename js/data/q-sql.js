@@ -75,7 +75,7 @@ SELECT r.* FROM ranked r WHERE r.salary_rank = 2;
 ### Hiệu năng
 Window function buộc DB **sort theo (dept_id, salary)**. Nên có index {{(dept_id, salary DESC)}} để phần sort không tốn I/O; nếu bảng chỉ cần vài cột thì có thể đạt index-only scan. Với câu lấy dữ liệu ở Java, dùng native query + projection interface để đỡ thao tác map tay.
 
-### Lỗi hay gặp
+### Lỗi hay gặp / pitfall production / pitfall production
 1. **Chọn nhầm RANK khi nghiệp vụ là "lương thứ 2"**. Triệu chứng: báo cáo **rỗng** ở đúng những phòng có hai người cùng lương cao nhất, không báo lỗi gì nên rất dễ bị bỏ sót. Cách tránh: đọc kỹ nghiệp vụ ("mức" hay "người") và luôn test bằng dữ liệu có trùng lương.
 2. **Viết DENSE_RANK() trong WHERE**. Triệu chứng: lỗi "window functions are not allowed in WHERE". Cách tránh: bọc CTE/subquery rồi lọc ở lớp ngoài.
 3. **Quên xử lý NULL**. Triệu chứng: trên PostgreSQL người chưa có lương thành "hạng 1", nên "hạng 2" lại là người lương cao nhất. Cách tránh: {{WHERE salary IS NOT NULL}} hoặc {{NULLS LAST}}.
@@ -1011,7 +1011,7 @@ CONNECT BY NOCYCLE PRIOR id = parent_id;
 - Tìm đường đi giữa hai node (shortest path): cần thuật toán BFS, Recursive CTE không tối ưu.
 
 ### Lỗi hay gặp
-1. **Không phòng cycle**. Triệu chứng: query chạy vô hạn, CPU 100%, temp file phình to cho tới khi bị cancel ({{pg_cancel_backend}}). Cách tránh: path/CYCLE clause, giới hạn level, và luôn đặt {{statement_timeout}} cho các query loại này; thêm constraint/trigger chặn tạo vòng khi ghi dữ liệu.
+1. **Không phòng cycle**. Triệu chứng: query chạy vô hạn, CPU 100%, temp file phình to cho tới khi bị cancel ({{pg_cancel_backend}}). Cách tránh: path/CYCLE clause, giới hạn level, và luôn đặt statement_timeout cho các query loại này; thêm constraint/trigger chặn tạo vòng khi ghi dữ liệu.
 2. **Dùng UNION thay vì UNION ALL**. Triệu chứng: tốn sort/unique mỗi vòng lặp, chậm gấp nhiều lần. Cách tránh: {{UNION ALL}} + path.
 3. **SELECT * trong recursive term**. Triệu chứng: kéo theo cột không cần, tốn memory. Cách tránh: chỉ select cột cần thiết.
 4. **Path dạng text kiểm tra bằng LIKE không có dấu phân cách**. Triệu chứng: {{path}} nối chuỗi text vừa tốn bộ nhớ vừa dễ khớp nhầm (id 1 khớp trong "12") nên chặn oan node. Cách tránh: dùng mảng ({{ARRAY[id]}} và toán tử {{||}}) như ví dụ trên, hoặc có dấu phân cách hai đầu ở MySQL.
@@ -1039,8 +1039,8 @@ Cách xử lý: tạo index {{CREATE INDEX idx_cat_parent ON category(parent_id)
   id: 'sql-010',
   topic: 'sql',
   level: 'senior',
-  q: 'Cần upsert (INSERT nếu chưa có, UPDATE nếu đã có) vào account_balance, khóa duy nhất (account_id, currency). Viết lệnh PostgreSQL ({{ON CONFLICT}}) và Oracle ({{MERGE}}) thế nào, và vì sao SELECT rồi INSERT/UPDATE dính race condition?',
-  a: `**Tóm tắt:** Upsert bằng một câu lệnh ở DB: PostgreSQL {{INSERT … ON CONFLICT (account_id, currency) DO UPDATE …}}, Oracle {{MERGE INTO … USING … ON (…) WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT …}}. Tự viết {{SELECT}} check tồn tại rồi {{INSERT}}/{{UPDATE}} **có race condition**: hai luồng cùng thấy "chưa có" → cả hai INSERT → unique violation hoặc dữ liệu sai.
+  q: 'Cần upsert (INSERT nếu chưa có, UPDATE nếu đã có) vào account_balance, khóa duy nhất (account_id, currency). Viết lệnh PostgreSQL (ON CONFLICT) và Oracle ({{MERGE}}) thế nào, và vì sao SELECT rồi INSERT/UPDATE dính race condition?',
+  a: `**Tóm tắt:** Upsert bằng một câu lệnh ở DB: PostgreSQL {{INSERT … ON CONFLICT (account_id, currency) DO UPDATE …}}, Oracle {{MERGE INTO … USING … ON (…) WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT …}}. Tự viết {{SELECT}} check tồn tại rồi INSERT/UPDATE **có race condition**: hai luồng cùng thấy "chưa có" → cả hai INSERT → unique violation hoặc dữ liệu sai.
 
 ### Hiểu nhanh
 Hãy tưởng tượng quầy gửi xe: nhân viên muốn "nếu xe chưa có vé thì phát vé mới, có rồi thì cập nhật giờ". Nếu hai nhân viên cùng lúc nhìn sổ, cùng thấy "chưa có", rồi cùng phát vé – xe có hai vé. Đó là race condition của kiểu "kiểm tra rồi mới làm" (check-then-act). Upsert ở DB giống việc **chỉ có một cái máy phát vé có khoá**: hỏi và phát vé là một động tác duy nhất, người thứ hai chạm vào máy sẽ tự động chuyển sang nhánh "cập nhật". Unique index chính là ổ khoá của cái máy đó.
@@ -3609,7 +3609,7 @@ Hệ thống thanh toán công ty (PostgreSQL 15, Spring Boot 3.x) xử lý kho�
 
 Triệu chứng và điều tra:
 - Đối chiếu bảng {{account_ledger}} với {{accounts.balance}} thấy 12 ca lệch số dư trong ngày. Truy vết request cho thấy hai transaction T1, T2 cùng chạy ở mức {{READ COMMITTED}} (mặc định PostgreSQL): cả hai {{SELECT balance FROM accounts WHERE id = 1001}} đọc được 10 triệu, mỗi bên tính 10 - 5 = 5 và {{UPDATE}} ghi balance = 5. Transaction commit sau ghi đè transaction commit trước mà không báo lỗi — đây là **lost update** (mất cập nhật: ghi đè dựa trên dữ liệu đã cũ).
-- Đồng thời, {{pg_stat_database.deadlocks}} tăng từ ~2 ca/ngày lên ~40 ca/ngày. Log PostgreSQL ghi {{ERROR: deadlock detected}} (SQLSTATE {{40P01}}): hai giao dịch chuyển tiền ngược chiều (A→B và B→A) khóa hai dòng tài khoản theo thứ tự khác nhau nên chờ nhau vòng tròn.
+- Đồng thời, {{pg_stat_database.deadlocks}} tăng từ ~2 ca/ngày lên ~40 ca/ngày. Log PostgreSQL ghi ERROR: deadlock detected (SQLSTATE {{40P01}}): hai giao dịch chuyển tiền ngược chiều (A→B và B→A) khóa hai dòng tài khoản theo thứ tự khác nhau nên chờ nhau vòng tròn.
 
 Nguyên nhân gốc:
 - Không khóa dòng số dư khi đọc-ghi (read-modify-write) nên bị lost update ở {{READ COMMITTED}}.
@@ -5778,7 +5778,7 @@ PostgreSQL không chờ vô hạn. Mỗi khi một transaction phải chờ khó
 Lưu ý: victim thường là transaction vừa gửi yêu cầu khóa làm khép kín chu trình, không có gì đảm bảo đó là transaction "ít việc hơn". Vì vậy đừng dựa vào việc "transaction của tôi nhỏ nên không bị hủy".
 
 ### Lớp 1 — database: thứ tự khóa nhất quán
-Cách rẻ nhất để không tạo vòng là **không bao giờ** lấy nhiều khóa theo thứ tự khác nhau. Nếu mọi transaction đều khóa theo {{ORDER BY id}} (hoặc theo một thứ tự toàn cục cố định), vòng chờ không thể hình thành.
+Cách rẻ nhất để không tạo vòng là **không bao giờ** lấy nhiều khóa theo thứ tự khác nhau. Nếu mọi transaction đều khóa theo ORDER BY id (hoặc theo một thứ tự toàn cục cố định), vòng chờ không thể hình thành.
 
 ~~~sql
 -- Luôn sắp xếp theo id trước khi khóa
@@ -6571,7 +6571,7 @@ Một hệ thống phân phối có bảng {{events}} 2 tỷ dòng, 1,2 TB. Báo
   topic: 'sql',
   level: 'senior',
   q: '8 service gọi nhau, lỗi serialization 40001 xảy ra ở service giữ transaction. Bạn đặt retry ở tầng nào để tránh retry chồng retry, và viết retry thế nào (exception Spring nào, vì sao ngoài {{@Transactional}}, ngân sách, jitter, idempotency key)?',
-  a: `**Tóm tắt:** Chỉ nên retry ở **đúng một tầng** — tầng mở transaction. Nếu mỗi service đều retry, một request của khách có thể biến thành hàng chục lần gọi database (retry amplification) và làm sự cố nặng hơn. Spring dịch {{40001}} thành {{CannotSerializeTransactionException}}, {{40P01}} thành {{CannotAcquireLockException}}, {{55P03}} cũng thành {{CannotAcquireLockException}} (đều thuộc nhóm lỗi tạm thời). Retry phải nằm **ngoài** transaction: khi 40001 xảy ra, transaction đã bị đánh dấu lỗi, mọi câu sau sẽ nhận {{25P02}} (current transaction is aborted). Ngoài retry cần ngân sách, deadline, jitter, idempotency key và bốn metric để biết hệ thống đang retry mù hay retry có kiểm soát.
+  a: `**Tóm tắt:** Chỉ nên retry ở **đúng một tầng** — tầng mở transaction. Nếu mỗi service đều retry, một request của khách có thể biến thành hàng chục lần gọi database (retry amplification) và làm sự cố nặng hơn. Spring dịch {{40001}} thành {{CannotSerializeTransactionException}}, {{40P01}} thành CannotAcquireLockException, {{55P03}} cũng thành {{CannotAcquireLockException}} (đều thuộc nhóm lỗi tạm thời). Retry phải nằm **ngoài** transaction: khi 40001 xảy ra, transaction đã bị đánh dấu lỗi, mọi câu sau sẽ nhận {{25P02}} (current transaction is aborted). Ngoài retry cần ngân sách, deadline, jitter, idempotency key và bốn metric để biết hệ thống đang retry mù hay retry có kiểm soát.
 
 ### Ba mã lỗi và exception Spring
 | SQLSTATE | Tên | Nghĩa | Spring dịch thành |
@@ -6580,7 +6580,7 @@ Một hệ thống phân phối có bảng {{events}} 2 tỷ dòng, 1,2 TB. Báo
 | {{40P01}} | deadlock_detected | Vòng chờ lock, PostgreSQL chọn victim | {{CannotAcquireLockException}} (PessimisticLockingFailureException) |
 | {{55P03}} | lock_not_available | {{NOWAIT}} hoặc {{lock_timeout}} hết hạn | {{CannotAcquireLockException}} |
 
-Ba cái này **tạm thời**: thử lại có thể thành công. Ngược lại, {{23505}} (unique_violation), {{23503}} (foreign_key_violation) là lỗi dữ liệu — retry vô ích và phải báo cho người dùng. Đừng viết {{catch (Exception e)}} rồi retry mọi thứ, vì nó retry cả lỗi vĩnh viễn.
+Ba cái này **tạm thời**: thử lại có thể thành công. Ngược lại, {{23505}} (unique_violation), {{23503}} (foreign_key_violation) là lỗi dữ liệu — retry vô ích và phải báo cho người dùng. Đừng viết catch (Exception e) rồi retry mọi thứ, vì nó retry cả lỗi vĩnh viễn.
 
 ### Vì sao retry trong transaction là vô ích
 Khi PostgreSQL hủy câu lệnh vì 40001, nó **rollback toàn bộ transaction** (hoặc ít nhất đánh dấu transaction ở trạng thái aborted). Từ lúc đó, mọi câu lệnh trên connection đó trả về {{ERROR: current transaction is aborted, commands ignored until end of transaction block}} ({{25P02}}). Nếu bạn viết:
@@ -8269,7 +8269,7 @@ List<OrderRow> top50 = jdbc.query("""
 Bảng orders 500 triệu dòng, report top 50 đơn OPEN mỗi merchant. Index (merchant_id, status, created_at DESC) 24 GB, Heap Fetches 48.000/50.000 dòng, p95 640 ms. Thêm INCLUDE (id, total_amount): index 32 GB, sau VACUUM ANALYZE Heap Fetches = 0, p95 7 ms. (Chỉ INCLUDE total_amount thì id vẫn phải đọc heap nên không đạt Heap Fetches = 0.) UPDATE status liên tục khiến visibility map bị xoá; sau khi đặt autovacuum kịp và idle_in_transaction_session_timeout = '5min', VM ổn định, p95 giữ dưới 10 ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thêm INCLUDE (id, total_amount) vào index (merchant_id, status, created_at DESC) để query lấy id, total_amount hoàn toàn từ index, không đọc heap. Lưu ý index phụ không chứa khóa chính id, nên phải INCLUDE cả id — chỉ INCLUDE total_amount thì id vẫn buộc đọc heap. Điều kiện là mọi trang heap liên quan phải all-visible trong visibility map — nếu bảng ghi nhiều và VACUUM không kịp, EXPLAIN vẫn cho Heap Fetches lớn và query chậm như trước. Tôi chỉ INCLUDE cột nhỏ và cần thiết, không INCLUDE JSONB hay text lớn, và chắc chắn không dùng cho SELECT *. Tôi kiểm chứng bằng EXPLAIN (ANALYZE, BUFFERS): Index Only Scan kèm Heap Fetches = 0 mới là thật sự tránh heap."
+"Tôi thêm INCLUDE (id, total_amount) vào index (merchant_id, status, created_at DESC) để truy vấn lấy id, total_amount hoàn toàn từ index, không đọc bảng heap. Lưu ý index phụ không chứa cột khóa chính id, nên phải INCLUDE cả id — chỉ INCLUDE total_amount thì id vẫn buộc đọc heap. Điều kiện là mọi trang heap liên quan phải all-visible trong visibility map — nếu bảng ghi nhiều và VACUUM không kịp, EXPLAIN vẫn cho Heap Fetches lớn và truy vấn chậm như trước. Tôi chỉ INCLUDE cột nhỏ và cần thiết, không INCLUDE JSONB hay văn bản lớn, và chắc chắn không dùng cho SELECT *. Tôi kiểm chứng bằng EXPLAIN (ANALYZE, BUFFERS): Index Only Scan kèm Heap Fetches = 0 mới là thật sự tránh heap. Nếu Heap Fetches vẫn cao, tôi xem xét autovacuum và transaction dài idle, vì index-only scan ảo vẫn trả phí đọc heap. Tôi cũng không áp dụng INCLUDE cho mọi query, chỉ những query nóng đọc lại liên tục. Tôi luôn xem lại EXPLAIN sau khi thay đổi để đảm bảo Heap Fetches thực sự giảm."
 
 > Senior tip: Index Only Scan trong kế hoạch không có nghĩa là "không đọc đĩa" — hãy luôn xem Heap Fetches và Buffers; Heap Fetches lớn nghĩa là bạn trả phí cho một index-only scan ảo.`,
   follow: [
@@ -8337,7 +8337,7 @@ List<OrderRow> nextPage(String cursor, int size) {
 Bảng orders 50 triệu dòng, pageSize 20. OFFSET trang 2.000 (bỏ 40.000 dòng) mất 3,2 giây, trang 5.000 mất 11 giây; bot cào dữ liệu làm CPU DB 90%. Đổi sang keyset với index (merchant_id, status, created_at DESC, id DESC) và cursor base64: mọi trang 8–12 ms, p95 140 ms, CPU giảm 22%. Cursor ký HMAC, TTL 24 giờ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng keyset thay OFFSET vì OFFSET phải duyệt và bỏ qua toàn bộ các dòng phía trước, càng sâu càng chậm và kém ổn định khi có đơn mới. Query dùng WHERE (merchant_id, status, created_at, id) < cursor ORDER BY created_at DESC, id DESC LIMIT 51 với index khớp chính xác thứ tự đó, nên mọi trang nhanh như trang đầu. Cursor phải mã hóa đủ cột ORDER BY cộng id làm tie-break; thiếu id thì đơn cùng mili-giây bị lặp hoặc mất. Tôi chỉ hỗ trợ "tải thêm", không nhảy trang ngẫu nhiên; nếu UI bắt buộc số trang thì cache tổng hoặc OFFSET chỉ trên bảng nhỏ. Cursor ký HMAC để client không giả mạo."
+"Tôi dùng keyset thay OFFSET vì OFFSET phải duyệt và bỏ qua toàn bộ các dòng phía trước, càng sâu càng chậm và kém ổn định khi có đơn mới chèn. Query dùng WHERE (merchant_id, status, created_at, id) < cursor ORDER BY created_at DESC, id DESC LIMIT 51 với index khớp chính xác thứ tự đó, nên mọi trang nhanh như trang đầu. Cursor phải mã hóa đủ cột ORDER BY cộng id làm tie-break; thiếu id thì đơn cùng mili-giây bị lặp hoặc mất. Tôi chỉ hỗ trợ tải thêm, không nhảy trang ngẫu nhiên; nếu UI bắt buộc số trang thì cache tổng hoặc dùng OFFSET chỉ trên bảng nhỏ. Cursor ký HMAC để client không giả mạo, và tôi đặt TTL ngắn để cursor hết hạn. Nếu cần lọc nhiều điều kiện, tôi gộp vào cursor và giữ index khớp ORDER BY. Trước khi triển khai, tôi chạy EXPLAIN để xác nhận Index Scan không có bước Sort. Tôi cũng thử nghiệm cursor ở trang sâu để đảm bảo hiệu suất không giảm theo thời gian."
 
 > Senior tip: Nếu thấy mình viết OFFSET với số trang lớn, đó là tín hiệu cần đổi thiết kế, không phải cần thêm index. Keyset nhanh gấp nhiều lần ở trang sâu nhưng mất quyền truy cập ngẫu nhiên — chọn theo nhu cầu UI.`,
   follow: [
@@ -8408,7 +8408,7 @@ while (true) {
 Hệ thống giá 500 triệu đơn, job hàng tối cập nhật 5 triệu dòng từ file nhà cung cấp. Ban đầu một transaction UPDATE ... FROM 5 triệu dòng: API đơn hàng timeout, replica trễ 10 phút, WAL vài GB. Sửa sang staging UNLOGGED + MERGE batch 5.000, commit mỗi lô, sleep 50 ms: job 8 phút, mỗi lô khoá dưới 300 ms, replica lag dưới 30 giây, p95 API không tăng. Crash ở batch 1.200 (UNLOGGED staging bị truncate khi recovery, nên nạp lại file vào staging): chạy lại từ token 1.200, không đơn nào bị cập nhật hai lần.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi không bao giờ để một transaction cập nhật 5 triệu dòng. Nạp file vào staging UNLOGGED bằng COPY, rồi chạy nhiều batch nhỏ: mỗi batch MERGE 5.000 dòng từ staging vào orders theo batch_token, commit ngay, tăng token và lặp đến khi hết. Mỗi batch là transaction riêng nên khoá vài trăm milliseconds, replica theo kịp, API không bị chặn. batch_token làm job idempotent: crash giữa chừng chỉ chạy lại các batch chưa commit, không cập nhật nhầm đơn. Tôi cũng khử trùng staging trước (tránh lỗi cập nhật cùng một dòng hai lần) và theo dõi replication lag giữa các batch."
+"Tôi không bao giờ để một transaction cập nhật 5 triệu dòng. Nạp file vào bảng staging UNLOGGED bằng COPY, rồi chạy nhiều batch nhỏ: mỗi batch MERGE 5.000 dòng từ staging vào orders theo batch_token, commit ngay, tăng token và lặp đến khi hết. Mỗi batch là transaction riêng nên khoá vài trăm miligiây, replica theo kịp, API không bị chặn lâu. batch_token làm job idempotent: crash giữa chừng chỉ chạy lại các batch chưa commit, không cập nhật nhầm đơn. Tôi cũng khử trùng staging trước để tránh lỗi cập nhật cùng một dòng hai lần, và theo dõi replication lag giữa các batch. Nếu batch vẫn khoá lâu, tôi chia nhỏ hơn hoặc chuyển sang CDC/queue thay vì cập nhật khổng lồ trực tiếp trên bảng production. Tôi nghỉ ngơi ngắn giữa các batch để replica và I/O có thời gian theo kịp. Ngoài ra, tôi tránh để một transaction duy nhất giữ xmin quá lâu, tránh gây bloat bảng và chặn VACUUM."
 
 > Senior tip: Mỗi batch commit riêng là điều tối thiểu; nếu batch vẫn lớn, hãy chia nhỏ hơn hoặc chuyển sang CDC/queue thay vì các lần cập nhật khổng lồ trực tiếp trên bảng production.`,
   follow: [
@@ -8459,7 +8459,7 @@ Ví dụ số: fanout 400 thì depth 3 chứa được 400 × 400 × 400 = 64 tr
 Một API tra {{WHERE id = 123}} trên bảng 50 triệu dòng. Khi chưa có index, seq scan mất 1.8 giây. Thêm primary key B+tree, cùng truy vấn còn 0.4ms (depth 4, 4 page reads). Nhưng khi đổi sang {{WHERE status = 'OPEN'}} (chiếm 30% bảng), planner lại bỏ index và chọn seq scan 0.9 giây, vì index sẽ phải đọc 15 triệu row rải rác (random I/O) mất 2.1 giây.
 
 ### Trả lời mẫu khi phỏng vấn
-"Index là một cây B+tree trên đĩa. Mỗi nút là một page 8KB; nút trong chứa khóa và con trỏ, leaf chứa khóa và con trỏ tới heap. Fanout lớn nên cây chỉ sâu 3-4 tầng, tra khóa chính xác chỉ đọc 3-4 page thay vì quét cả bảng. Sau leaf, DB đọc heap để lấy các cột ngoài index, trừ khi là index-only scan. Cái giá phải trả là mỗi INSERT/UPDATE phải cập nhật index và index tốn thêm dung lượng. Tôi luôn nhìn số page reads chứ không chỉ số rows, vì một index đúng nhưng random I/O nhiều vẫn có thể chậm hơn seq scan khi selectivity thấp."
+"Index là một cây B+tree trên đĩa. Mỗi nút là một page 8KB; nút trong chứa khóa và con trỏ, leaf chứa khóa và con trỏ tới heap. Fanout lớn nên cây chỉ sâu 3-4 tầng, tra khóa chính xác chỉ đọc 3-4 page thay vì quét cả bảng. Sau leaf, DB đọc heap để lấy các cột ngoài index, trừ khi là index-only scan. Cái giá phải trả là mỗi INSERT/UPDATE phải cập nhật index và index tốn thêm dung lượng. Tôi luôn nhìn số page reads chứ không chỉ số rows, vì một index đúng nhưng random I/O nhiều vẫn có thể chậm hơn seq scan khi selectivity thấp. Trên thực tế, tôi xem xét depth và buffer cache trước khi quyết định thêm index hay chấp nhận seq scan. Root page thường ở trong cache nên đọc ít I/O nhất. Khi cần tra nhiều khóa liên tiếp, tôi kiểm tra xem index có nằm toàn bộ trong bộ nhớ đệm hay không."
 
 > Senior tip: Số page reads quan trọng hơn số rows; index đúng nhưng random I/O nhiều vẫn chậm.
 `,
@@ -8503,7 +8503,7 @@ Một API tra {{WHERE id = 123}} trên bảng 50 triệu dòng. Khi chưa có in
 Bảng {{orders}} có index (customer_id, status, created_at). Truy vấn {{WHERE customer_id = 42 AND status = 'OPEN'}} dùng đủ 2 cột, 0.3ms. Nhưng {{WHERE status = 'OPEN'}} (thiếu customer_id) buộc seq scan 1.2 giây trên 8 triệu dòng. Đổi thành 2 index riêng (customer_id) và (status, created_at) thì cả hai truy vấn đều nhanh, đánh đổi là ghi chậm hơn và tốn thêm dung lượng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Composite index là B+tree sắp xếp theo thứ tự khai báo cột. Cơ sở dữ liệu chỉ tận dụng được tiền tố liên tục từ cột đầu: equality trên a, b, c thì cả ba dùng được; nhưng nếu a là range thì b và c không thể dùng để nhảy index nữa. Điều kiện chỉ trên b cũng không dùng được prefix. ORDER BY cũng phải khớp prefix và đúng hướng sort thì mới tránh được bước Sort. Vì vậy khi thiết kế tôi theo thứ tự: cột equality trước, cột range sau, cột ORDER BY cuối cùng, và luôn kiểm tra lại bằng EXPLAIN."
+"Composite index là B+tree sắp xếp theo thứ tự khai báo cột. Cơ sở dữ liệu chỉ tận dụng được tiền tố liên tục từ cột đầu: equality trên a, b, c thì cả ba dùng được; nhưng nếu a là range thì b và c không thể dùng để nhảy index nữa. Điều kiện chỉ trên b cũng không dùng được prefix. ORDER BY cũng phải khớp prefix và đúng hướng sort thì mới tránh được bước Sort. Vì vậy khi thiết kế tôi theo thứ tự: cột equality trước, cột range sau, cột ORDER BY cuối cùng, và luôn kiểm tra lại bằng EXPLAIN. Nếu selectivity của cột đầu thấp, tôi cân nhắc tách thành nhiều index riêng thay vì một composite index lớn. Ví dụ, index (customer_id, status, created_at) phù hợp khi lọc theo customer_id trước, nhưng không giúp khi chỉ lọc status. Thứ tự cột trong index quyết định được query nào tận dụng được, nên tôi thiết kế theo truy vấn thực tế nhất."
 
 > Senior tip: Quy tắc vàng: equality columns -> range column -> ORDER BY columns.
 `,
@@ -8548,7 +8548,7 @@ Bảng {{orders}} có index (customer_id, status, created_at). Truy vấn {{WHER
 Một truy vấn {{SELECT status, total FROM orders WHERE customer_id = 7}} chiếm 40% CPU. Thêm index (customer_id) INCLUDE (status, total), EXPLAIN cho thấy Heap Fetches = 0, thời gian giảm từ 85ms xuống 12ms. Sau một lần VACUUM, tỉ lệ all-visible tăng từ 60% lên 99%, Heap Fetches về gần 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"Covering index là index chứa đủ cột mà truy vấn cần, thường dùng INCLUDE để thêm cột mà không ảnh hưởng sort key. Khi planner chọn index-only scan, nó chỉ đọc index và lấy cột từ leaf. Nhưng PostgreSQL vẫn kiểm tra visibility map của page heap tương ứng: nếu page chưa được VACUUM đánh dấu all-visible, DB phải đọc heap để kiểm tra MVCC visibility, dẫn đến Heap Fetches. Vì vậy tôi luôn theo dõi Heap Fetches trong EXPLAIN ANALYZE và đảm bảo autovacuum hoạt động, vì index-only scan với Heap Fetches cao gần như không còn lợi ích."
+"Covering index là index chứa đủ cột mà truy vấn cần, thường dùng INCLUDE để thêm cột mà không ảnh hưởng sort key. Khi planner chọn index-only scan, nó chỉ đọc index và lấy cột từ leaf. Nhưng PostgreSQL vẫn kiểm tra visibility map của page heap tương ứng: nếu page chưa được VACUUM đánh dấu all-visible, DB phải đọc heap để kiểm tra MVCC visibility, dẫn đến Heap Fetches. Vì vậy tôi luôn theo dõi Heap Fetches trong EXPLAIN ANALYZE và đảm bảo autovacuum hoạt động, vì index-only scan với Heap Fetches cao gần như không còn lợi ích. Tôi cũng tránh INCLUDE quá nhiều cột để không phình dung lượng và chậm ghi. Việc chọn INCLUDE thay vì thêm vào khóa chỉ phù hợp khi cột chỉ dùng để đọc ra, không dùng trong WHERE hay ORDER BY. Nếu autovacuum không kịp, tôi điều chỉnh kích thước fillfactor hoặc tần suất vacuum cho bảng đó."
 
 > Senior tip: Index-only scan với Heap Fetches cao gần như không còn lợi ích.
 `,
@@ -8591,7 +8591,7 @@ Một truy vấn {{SELECT status, total FROM orders WHERE customer_id = 7}} chi�
 Bảng {{users}} 10 triệu dòng, index (country, name). Truy vấn {{WHERE country = 'VN' AND age > 30}} (age không có trong index). Không ICP: 220k heap reads, 1.4 giây. Bật ICP: storage lọc age > 30 ngay trên index entry, chỉ 18k heap reads, còn 0.3 giây (khoảng 4-5x). Trong EXPLAIN, Extra hiển thị "Using index condition".
 
 ### Trả lời mẫu khi phỏng vấn
-"ICP là tối ưu của MySQL InnoDB: khi secondary index không chứa cột trong điều kiện lọc (ví dụ age), thay vì đọc clustered index cho mỗi entry rồi mới lọc, engine đẩy điều kiện xuống storage layer và lọc ngay trong index scan. Điều này giảm số lần đọc heap. Trong EXPLAIN, Extra hiển thị 'Using index condition'. ICP chỉ áp dụng khi điều kiện liên quan cột index nhưng không phải prefix seek, và giải pháp tốt nhất vẫn là tạo index đúng cột; ICP chỉ là lớp bù đắp khi index chưa tối ưu."
+"ICP là tối ưu của MySQL InnoDB: khi secondary index không chứa cột trong điều kiện lọc, thay vì đọc clustered index cho mỗi entry rồi mới lọc, engine đẩy điều kiện xuống storage layer và lọc ngay trong index scan. Điều này giảm số lần đọc heap. Trong EXPLAIN, Extra hiển thị Using index condition. ICP chỉ áp dụng khi điều kiện liên quan cột index nhưng không phải prefix seek, và giải pháp tốt nhất vẫn là tạo index đúng cột; ICP chỉ là lớp bù đắp khi index chưa tối ưu. Tôi không để ICP che mất việc thiết kế index sai, và tôi xác nhận Extra trong EXPLAIN trước khi kỳ vọng lợi ích. Nếu điều kiện viết trên biểu thức như YEAR(created_at), ICP không áp dụng được. Tôi luôn so sánh chi phí trước và sau khi bật ICP trên dữ liệu thật trước khi quyết định."
 
 > Senior tip: ICP giúp 2-5x nhưng không thay được index đúng.
 `,
@@ -8638,7 +8638,7 @@ Bảng {{users}} 10 triệu dòng, index (country, name). Truy vấn {{WHERE cou
 Một truy vấn {{WHERE phone = 84912345678}} trên cột varchar mất 900ms dù đã có index. EXPLAIN cho thấy Seq Scan vì số literal bị ép kiểu. Sửa thành {{WHERE phone = '84912345678'}} → Index Scan 0.6ms. Trường hợp khác: {{WHERE UPPER(email) = 'A@B.COM'}} không dùng index; tạo expression index trên UPPER(email) đưa về 0.8ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi đã thêm index mà query vẫn chậm, tôi không vội thêm index khác. Tôi chạy EXPLAIN (ANALYZE, BUFFERS) để xem plan thực tế. Sau đó kiểm tra predicate: có hàm trên cột, ép kiểu ngầm, OR, hoặc selectivity thấp không. Nếu stats cũ thì chạy ANALYZE. Nếu predicate non-sargable thì rewrite sang range hoặc tạo expression index. Tôi cũng hay kiểm tra estimated rows so với actual, vì lệch nhiều thường là dấu hiệu stats cũ hoặc skew (phân bố lệch)."
+"Khi đã thêm index mà query vẫn chậm, tôi không vội thêm index khác. Tôi chạy EXPLAIN (ANALYZE, BUFFERS) để xem plan thực tế, sau đó kiểm tra predicate: có hàm trên cột, ép kiểu ngầm, OR, hoặc selectivity thấp không. Nếu stats cũ thì chạy ANALYZE. Nếu predicate non-sargable thì rewrite sang range hoặc tạo expression index. Tôi cũng kiểm tra estimated rows so với actual, vì lệch nhiều thường là dấu hiệu stats cũ hoặc skew. Nếu số dòng khớp lớn, planner chọn seq scan là hợp lý — không phải lúc nào thêm index cũng giúp. Ví dụ, WHERE phone = 84912345678 trên cột varchar bị ép kiểu và bỏ index, sửa thành chuỗi ký tự thì index được dùng lại. Tôi ưu tiên sửa truy vấn và thống kê trước, mới cân nhắc thêm index nếu thực sự cần. Tôi cũng chú ý xem bộ nhớ đệm và phân bổ trang, vì những yếu tố này ảnh hưởng chi phí truy vấn hơn vừa nhìn."
 
 > Senior tip: "Index không được dùng" đôi khi lại là planner đúng — selectivity thấp thì seq scan nhanh hơn index.
 `,
@@ -8686,7 +8686,10 @@ UPDATE orders SET status='PAID' WHERE user_id=20;
 3. Foreign key và scan làm deadlock "vô cớ".
 
 ### Trả lời mẫu khi phỏng vấn
-"Deadlock trong InnoDB không chỉ do cùng một dòng. Vì khóa theo index, nếu WHERE không có index thì scan toàn bảng và khóa nhiều gap. Foreign key cũng khóa index ở bảng cha. Hai transaction khóa các khoảng khác nhau nhưng thứ tự ngược nhau vẫn deadlock. Giải pháp: thêm index phù hợp, giữ transaction ngắn, retry khi gặp deadlock."
+"Deadlock trong InnoDB không chỉ do cùng một dòng. Vì khóa theo index, nếu WHERE không có index thì scan toàn bảng và khóa nhiều gap. Foreign key cũng khóa index ở bảng cha. Hai transaction khóa các khoảng khác nhau nhưng thứ tự ngược nhau vẫn deadlock. Giải pháp: thêm index phù hợp, giữ transaction ngắn, và retry khi gặp deadlock với backoff nhỏ. Tôi đọc deadlock log để biết transaction nào giữ lock gì, chuẩn hóa thứ tự lock theo id tăng dần, và giảm phạm vi transaction. Deadlock không phải bug, nhưng không retry deadlock mới là bug. Tôi cũng kiểm tra SHOW ENGINE INNODB STATUS để xác định resource tranh chấp và query nào tham gia deadlock. Trong code, tôi luôn bắt exception deadlock và retry có giới hạn số lần để không vòng lặp vô tận. Việc retry phải được làm idempotent, giống xử lý tin nhắn nhiều lần, để không gây sai lệch dữ liệu."
+
+### Ví dụ đời thực
+Hai service cùng cập nhật tài khoản theo thứ tự ngược nhau gây deadlock mỗi giờ. Tôi chuẩn hóa thứ tự lock theo id tăng dần nên deadlock giảm xuống 0, rồi retry 3 lần với backoff 50–200 ms xử lý race còn lại.
 
 > Senior tip: "Deadlock log là bản đồ: đọc lock struct để biết transaction nào giữ lock gì."
 `,
@@ -8728,7 +8731,7 @@ SHOW ENGINE INNODB STATUS;
 3. Fix bằng thứ tự lock nhất quán.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi deadlock xảy ra, tôi đọc log để xem transaction nào giữ lock gì và đang chờ lock gì. Tôi tìm transaction giữ lock lâu nhất và thứ tự lock ngược. Sau đó tôi chuẩn hóa thứ tự lock trong code (luôn lock theo id tăng dần) và retry transaction deadlock với backoff nhỏ."
+"Khi deadlock xảy ra, tôi đọc log để xem transaction nào giữ lock gì và đang chờ lock gì. Tôi tìm transaction giữ lock lâu nhất và thứ tự lock ngược nhau. PostgreSQL dùng pg_stat_activity, pg_locks và pg_stat_database; MySQL dùng SHOW ENGINE INNODB STATUS phần LATEST DETECTED DEADLOCK. Sau đó tôi chuẩn hóa thứ tự lock trong code (luôn lock theo id tăng dần) và retry transaction deadlock với backoff nhỏ. Deadlock không phải bug, nhưng không retry mới là bug. Tôi cũng theo dõi retry rate và lock wait time để phát hiện sớm vấn đề thiết kế, và kiểm tra xem các transaction có giữ lock quá lâu không. Mục tiêu là sửa nguyên nhân gốc, chẳng hạn chuẩn hóa thứ tự lock, thay vì chỉ chịu nhìn deadlock lặp lại. Tôi cũng khuyến khích ghi lại deadlock thường xuyên để phân tích mẫu bắt nguồn, và kết hợp pg_stat_statements để truy tìm query hay bị khóa nhất."
 
 ### Đọc deadlock log PostgreSQL
 Log format: "ERROR: deadlock detected ... Process 12345 waits for ShareLock on transaction 67890; blocked by process 98765. Process 98765 waits for ShareLock on transaction 12345; blocked by process 12345." Kèm STATEMENT và query. Dùng pg_stat_activity để xem state/query. pg_locks để xem lock hiện tại.
@@ -8745,7 +8748,7 @@ SHOW ENGINE INNODB STATUS → LATEST DETECTED DEADLOCK section: transaction 1 ho
 ### Java/Spring
 Log SQL với p6spy hoặc Hibernate show_sql. Thêm retry cho DeadlockLoserDataAccessException / PSQLException (40P01). Monitoring: pg_stat_database deadlocks counter.
 
-### Ví dụ đời thực (bổ sung) (bổ sung)
+### Ví dụ đời thực
 Hai service cùng UPDATE account theo thứ tự ngược nhau → deadlock mỗi giờ. Chuẩn hoá lock ORDER BY id → 0 deadlock. Retry 3 lần với backoff 50-200ms xử lý race còn lại.
 ### Quan sát và metric production
 Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
@@ -8761,63 +8764,79 @@ Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_
   topic: 'sql',
   level: 'senior',
   q: 'Vì sao optimistic locking tệ cho import 20.000 dòng all-or-nothing, và pessimistic locking phù hợp hơn?',
-  a: `**Tóm tắt:** Optimistic locking cần kiểm tra version trước mỗi update; với 20.000 dòng all-or-nothing, số lần retry và conflict rất cao, nên pessimistic locking hoặc batch processing phù hợp hơn.
+  a: `**Tóm tắt:** Optimistic locking (khóa lạc quan) dùng cột version để kiểm tra xung đột khi UPDATE; với import 20.000 dòng all-or-nothing (toàn thành hoặc rollback hết), xác suất conflict rất cao vì mỗi dòng đều phải check version. Khi conflict xảy ra, cả transaction 20.000 dòng bị rollback và retry từ đầu → độ phức tạp~O(n²) worst case, gây timeout. Pessimistic locking (khóa bi quan) dùng {{SELECT ... FOR UPDATE}} khóa hàng loạt dòng trước rồi update tuần tự, loại bỏ conflict, phù hợp cho batch lớn all-or-nothing.
 
-### Kiến thức cần biết trước
-- **Optimistic locking**: đọc version, update nếu version khớp, fail nếu không.
-- **Pessimistic locking**: khóa trước khi sửa.
-- **All-or-nothing**: hoặc tất cả dòng thành công, hoặc rollback hết.
+### Hiểu nhanh
+Hãy tưởng tượng 20.000 người cùng sửa một bảng tính chung. Optimistic: mỗi người sửa xong mới kiểm tra "ai khác đã sửa dòng này chưa?" — nếu có, **toàn bộ 20.000 người phải làm lại từ đầu**. Pessimistic: trước khi sửa, mỗi người **đặt cờ "đang sửa" lên toàn bộ 20.000 dòng**, ai khác muốn sửa phải chờ. Cách sau chậm hơn lúc bắt đầu nhưng **đảm bảo xong một lần**, không bị lặp lại.
 
-### Cơ chế bên trong từng bước
-1. Optimistic: mỗi dòng cần check version.
-2. 20.000 dòng → 20.000 check, conflict cao.
-3. Retry toàn bộ transaction → tốn thời gian.
-4. Pessimistic: khóa trước, update tuần tự, ít conflict.
+### Cơ chế — tại sao optimistic thất bại với batch lớn
+1. **Mỗi UPDATE đều check version**: {{UPDATE product SET price = ?, version = version + 1 WHERE id = ? AND version = ?}}. Với 20.000 dòng = 20.000 lần check.
+2. **Xác suất conflict cao**: Trong môi trường concurrent, chỉ cần 1 dòng bị process khác sửa giữa lúc đọc và UPDATE là cả transaction fail.
+3. **Retry toàn bộ transaction**: Khi deadlock loser hoặc version mismatch, Spring/Hibernate rollback **cả 20.000 dòng**, không chỉ dòng conflict. Retry 3 lần = 60.000 UPDATE + 60.000 version check.
+4. **Lock escalation & deadlock**: Transaction dài giữ nhiều row lock → dễ deadlock với transaction khác, PostgreSQL chọn victim ngẫu nhiên → retry storm.
 
-### Ví dụ số cụ thể
-Import 20.000 sản phẩm: optimistic có thể conflict 5-10% mỗi batch → retry 2-3 lần → 60.000 check. Pessimistic: khóa 20.000 dòng, update 1 lần.
+### Pessimistic locking cho import all-or-nothing
+- {{SELECT ... FOR UPDATE}} (hoặc {{FOR NO KEY UPDATE}} nếu chỉ UPDATE cột không phải khóa) trên **batch nhỏ** (500–1000 dòng) để không hold lock quá lâu.
+- Lock được lấy **trước** khi xử lý business logic, nên không có conflict khi UPDATE.
+- Chunk size 500: 20.000 dòng = 40 transaction, mỗi transaction lock 500 dòng → lock wait time ngắn, deterministic.
+- Advisory lock ({{pg_advisory_xact_lock}}) có thể serialize toàn bộ import nếu chỉ có 1 import chạy tại một thời điểm.
 
-### Tự thử trên máy
-~~~sql
--- PostgreSQL
-BEGIN;
-SELECT * FROM product WHERE id IN (...) FOR UPDATE;
-UPDATE product SET price = ... WHERE id = ...;
-COMMIT;
+### Code Java minh hoạ (Spring Data JPA + JdbcTemplate)
+~~~java
+@Repository
+class ProductImportRepository {
+    private final JdbcTemplate jdbc;
+    ProductImportRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    @Transactional
+    public void importBatch(List<ProductPrice> prices) {
+        // Chia batch 500 dòng, mỗi batch 1 transaction
+        List<List<ProductPrice>> chunks = split(prices, 500);
+        for (List<ProductPrice> chunk : chunks) {
+            // Lock toàn bộ chunk trước
+            List<Long> ids = chunk.stream().map(ProductPrice::id).toList();
+            String inSql = ids.stream().map(i -> "?").collect(Collectors.joining(","));
+            jdbc.queryForList("SELECT id FROM product WHERE id IN (" + inSql + ") FOR UPDATE", ids.toArray());
+            // Update an toàn, không conflict
+            for (ProductPrice p : chunk) {
+                jdbc.update("UPDATE product SET price = ?, version = version + 1 WHERE id = ?", p.price(), p.id());
+            }
+        }
+    }
+}
 ~~~
 
-### Tóm lại 3 ý
-1. Optimistic conflict cao với batch lớn.
-2. Retry tốn thời gian.
-3. Pessimistic phù hợp all-or-nothing.
+### Bảng trade-off
+| Tiêu chí | Optimistic (@Version) | Pessimistic (FOR UPDATE) |
+|---|---|---|
+| Throughput concurrent thấp | Tốt | Kém (giữ lock) |
+| Import lớn all-or-nothing | **Tệ** (retry storm) | **Tốt** (deterministic) |
+| Conflict handling | Retry toàn bộ transaction | Wait lock (queue) |
+| Complexity | Thấp | Trung bình (batch, ordering) |
+| Deadlock risk | Cao (transaction dài) | Thấp (lock ngắn, thứ tự cố định) |
+
+### Lỗi hay gặp / pitfall production
+1. **Quên sắp xếp ID trước khi FOR UPDATE**: Lock theo thứ tự ngẫu nhiên → deadlock chắc chắn. Luôn {{ORDER BY id}} trước khi lock.
+2. **Chunk quá lớn**: Lock 20.000 dòng cùng lúc → block mọi transaction khác, pool connection cạn. Chunk 500–1000 là an toàn.
+3. **Transaction dài trong chunk**: Gọi API ngoài, sleep, logic phức tạp giữa FOR UPDATE và UPDATE → hold lock lâu. Chỉ làm UPDATE đơn giản trong transaction.
+4. **Không có index trên cột WHERE**: {{FOR UPDATE}} không dùng index → lock toàn bảng (Seq Scan + lock all). Phải có index.
+5. **Optimistic cho batch đọc-ghi nhiều user**: Chỉ dùng optimistic khi conflict hiếm (ví dụ user sửa profile), không dùng cho import/ETL.
+
+### Ví dụ đời thực
+Hệ thống nhập hàng ngày 20.000 SKU từ file CSV. Lúc đầu dùng {{@Version}} optimistic: trung bình 3 retry toàn bộ, chạy 12 phút, p95 18 phút, đôi khi timeout 30 phút. Chuyển sang pessimistic batch 500 dòng với {{FOR UPDATE}} + {{ORDER BY id}}: 0 retry, chạy 45 giây ổn định, CPU DB giảm 60%, không còn deadlock. Metric quan trọng: {{deadlock_retry_total}} từ 150/ngày xuống 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với import 20.000 dòng all-or-nothing, optimistic locking tệ vì mỗi dòng phải check version và conflict cao. Retry toàn bộ transaction tốn thời gian. Pessimistic locking khóa trước, update tuần tự, ít conflict hơn. Nếu cần throughput cao, dùng batch processing với chunk nhỏ và retry từng chunk."
+"Với import 20.000 dòng all-or-nothing, optimistic locking tệ vì mỗi dòng phải check version, conflict cao, và khi fail thì retry **toàn bộ 20.000 dòng** từ đầu — O(n²) worst case. Tôi dùng pessimistic locking: chia batch 500 dòng, mỗi batch {{SELECT ... FOR UPDATE ORDER BY id}} để lock theo thứ tự cố định tránh deadlock, rồi UPDATE an toàn. Kết quả: từ 12 phút 3 retry xuống 45 giây 0 retry, CPU DB giảm 60%. Quan trọng là luôn sort ID trước khi lock, chunk size 500–1000 để không hold lock quá lâu, và không gọi service ngoài trong transaction. Nếu chỉ một import chạy tại một thời điểm, advisory lock {{pg_advisory_xact_lock}} cũng đơn giản và hiệu quả."
 
-### Tại sao optimistic locking tệ cho import 20k dòng all-or-nothing
-Optimistic locking (version column) mỗi row UPDATE kiểm tra version; nếu conflict → retry toàn bộ transaction. Import 20k dòng: xác suất conflict cao, retry toàn bộ 20k → O(n²) worst case, timeout.
+### Checklist
+1. Xác định workload: all-or-nothing batch lớn → pessimistic; single-row concurrent edit → optimistic.
+2. Chia chunk 500–1000 dòng, {{ORDER BY id}} trước khi {{FOR UPDATE}}.
+3. Không logic phức tạp/gọi API ngoài giữa lock và update.
+4. Có index trên cột WHERE của FOR UPDATE.
+5. Monitor {{deadlock_retry_total}}, {{lock_wait_time_p99}}, chunk duration.
+6. Test load với dữ liệu thật trước production.
 
-### Pessimistic locking cho import
-SELECT ... FOR UPDATE trên batch nhỏ (100-1000 dòng) → lock range, update, commit. Throughput thấp hơn nhưng deterministic. Hoặc dùng advisory lock serialize toàn bộ import (nếu import không concurrent nhiều).
-
-### So sánh
-| Tiêu chí | Optimistic | Pessimistic |
-|---|---|---|
-| Throughput cao concurrent | tốt | kém |
-| Import lớn all-or-nothing | tệ | tốt |
-| Conflict handling | retry transaction | wait lock |
-| Complexity | thấp | cao |
-
-### Java/Spring
-@Version cho optimistic. @Lock(PESSIMISTIC_WRITE) cho pessimistic. Import: batch size 500, transaction per batch, retry per batch.
-
-### Ví dụ đời thực (bổ sung) (bổ sung)
-Import 20k sản phẩm với optimistic → 3 retry toàn bộ, 12 phút. Chuyển pessimistic batch 500 → 45 giây, 0 retry.
-### Quan sát và metric production
-Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
-### Java code / SQL mẫu và pitfall bổ sung
-Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
-> Senior tip: "Batch lớn + optimistic = retry storm."
+> Senior tip: "Batch lớn + optimistic = retry storm. Đừng cố gắng tune optimistic cho workload nó không thiết kế cho — dùng pessimistic, chunk nhỏ, sort ID, xong việc."
 `,
   follow: ['Khi nào dùng optimistic locking?', 'Chunk size bao nhiêu cho batch import?', 'Làm sao retry từng chunk?'],
   tags: ['optimistic locking', 'pessimistic locking', 'batch import', 'all-or-nothing'],
@@ -8827,48 +8846,102 @@ Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_
   topic: 'sql',
   level: 'lead',
   q: 'So sánh 4 cách cài pessimistic lock: SELECT FOR UPDATE, advisory lock, cột trạng thái/lease và distributed lock Redis. Trade-off từng cách?',
-  a: `**Tóm tắt:** SELECT FOR UPDATE khóa DB; advisory lock nhẹ hơn; cột trạng thái/lease không giữ connection; distributed lock Redis không giữ connection nhưng thêm dependency.
+  a: `**Tóm tắt:** Có 4 cách cài pessimistic lock: (1) {{SELECT ... FOR UPDATE}} khóa dòng dữ liệu thật, giữ connection trong transaction; (2) Advisory lock ({{pg_advisory_lock}}) khóa logic trong DB, không chạm dữ liệu, vẫn giữ connection; (3) Lease/cột trạng thái (status + expires_at) không giữ connection, phù hợp job chạy lâu; (4) Distributed lock qua Redis ({{SET NX EX}}) không giữ DB connection nhưng thêm dependency ngoài. Chọn theo: độ dài transaction, có distributed hay không, và khả năng chịu đựng dependency.
 
-### Kiến thức cần biết trước
-- **SELECT FOR UPDATE**: khóa dòng trong DB.
-- **Advisory lock**: khóa logic trong DB, không khóa dữ liệu.
-- **Lease**: cột trạng thái + thời gian hết hạn.
-- **Distributed lock**: khóa qua Redis/etcd.
+### Hiểu nhanh
+Hãy tưởng tượng bạn muốn "đặt chỗ" một tài nguyên để người khác không đụng. {{SELECT FOR UPDATE}} như đặt khóa thật lên cánh cửa phòng dữ liệu — ai mở cửa phải chờ, nhưng bạn phải đứng giữ chìa khóa (connection) suốt lúc đó. Advisory lock như treo biển "đang dọn" trên cửa — không khóa thật, mọi người tự tuân thủ, nhưng bạn vẫn phải ở đó. Lease như dán giấy "phòng này bận đến 14:00" — bạn dán xong về ngay, người khác đọc giờ là biết. Redis lock như nhờ bảo vệ tòa nhà giữ chìa khóa — bạn không cần ở đó, nhưng nếu bảo vệ nghỉ việc (Redis down) thì phiền.
 
-### Cơ chế bên trong từng bước
-1. SELECT FOR UPDATE: khóa dòng, giữ connection.
-2. Advisory lock: khóa logic, không dữ liệu.
-3. Lease: update cột status + expires_at, không giữ connection.
-4. Redis: SET NX EX, không giữ DB connection.
+### Cơ chế chi tiết từng cách
+1. **{{SELECT ... FOR UPDATE}}**: Mở transaction, {{SELECT * FROM tbl WHERE id = ? FOR UPDATE}} → DB đặt exclusive lock trên row(s). Lock giải phóng khi {{COMMIT}}/{{ROLLBACK}}. Giữ connection pool slot suốt transaction. Dùng {{FOR NO KEY UPDATE}} nếu chỉ UPDATE cột non-key để giảm conflict với {{INSERT ... ON CONFLICT}}.
+2. **Advisory lock**: {{SELECT pg_advisory_lock(123)}} (transaction-scoped) hoặc {{pg_advisory_xact_lock(123)}} (auto-release ở end of transaction). Không lock row, chỉ lock key số 64-bit. Phù hợp coordination giữa các session cùng DB (cron, migration, single-flight cache rebuild). Vẫn giữ connection.
+3. **Lease (cột trạng thái)**: Thêm cột {{status}} (PENDING/RUNNING/DONE) + {{expires_at}} timestamptz. Worker {{UPDATE job SET status='RUNNING', expires_at=now()+interval '10 min' WHERE id=? AND status='PENDING'}}. Nếu UPDATE trả 0 row → job đã bị lấy. Worker định kỳ {{UPDATE ... SET expires_at=now()+... WHERE status='RUNNING' AND id=?}} (heartbeat). Cleanup job dọn dính {{status='RUNNING' AND expires_at < now()}}. Không giữ connection giữa các heartbeat.
+4. **Redis distributed lock**: {{SET lock:job:123 <unique_token> NX EX 300}}. Token duy nhất (UUID) để tránh unlock nhầm lock của người khác. Lua script unlock an toàn: {{if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end}}. Cần handle: Redis down, network partition, clock drift. Dùng Redlock hoặc single-node Redis với Sentinel/Cluster cho HA.
 
 ### Bảng trade-off
-| Cách | Giữ connection | Khóa dữ liệu | Dependency | Use case |
+| Tiêu chí | SELECT FOR UPDATE | Advisory lock | Lease (cột trạng thái) | Redis lock |
 |---|---|---|---|---|
-| SELECT FOR UPDATE | Có | Có | DB | Transaction ngắn |
-| Advisory lock | Có | Không | DB | Job scheduler |
-| Lease | Không | Có | DB | Long-running |
-| Redis | Không | Có | Redis | Distributed |
+| Giữ DB connection | Có (suốt transaction) | Có (suốt transaction/xact) | **Không** (chỉ lúc UPDATE heartbeat) | **Không** |
+| Khóa dữ liệu thật | Có (row lock) | Không (logic key) | Có (row update) | Không (ngoài DB) |
+| Dependency | Chỉ DB | Chỉ DB | Chỉ DB | **Redis** |
+| Phù hợp | Transaction ngắn (<1s) | Coordination nội bộ DB, scheduler | Job dài (phút-giờ), async worker | Multi-instance, multi-service |
+| Failure mode | Deadlock, lock wait timeout | Leak nếu crash giữa chừng (xact_lock an toàn) | Stale lease → cleanup job | Split-brain nếu không fencing token |
+| Fencing token | Không cần (DB sequence) | Không cần | {{expires_at}} / version | **Bắt buộc** (token duy nhất) |
 
-### Ví dụ số cụ thể
-Job chạy 5 phút: SELECT FOR UPDATE giữ connection 5 phút → pool exhausted. Lease: update status='RUNNING', expires_at=now+5min → release connection ngay.
+### Code minh hoạ
+**Lease pattern (Spring + JdbcTemplate):**
+~~~java
+@Repository
+class JobLeaseRepository {
+    private final JdbcTemplate jdbc;
+    JobLeaseRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
-### Tự thử trên máy
-~~~sql
--- PostgreSQL advisory lock
-SELECT pg_advisory_lock(123);
--- release
-SELECT pg_advisory_unlock(123);
+    @Transactional
+    public boolean tryAcquire(long jobId, String workerId, int leaseMinutes) {
+        int updated = jdbc.update("""
+            UPDATE batch_job
+            SET status = 'RUNNING', worker_id = ?, expires_at = now() + (? || ' minutes')::interval
+            WHERE id = ? AND status = 'PENDING'
+            """, workerId, leaseMinutes, jobId);
+        return updated == 1;
+    }
+
+    @Transactional
+    public boolean heartbeat(long jobId, String workerId, int leaseMinutes) {
+        int updated = jdbc.update("""
+            UPDATE batch_job
+            SET expires_at = now() + (? || ' minutes')::interval
+            WHERE id = ? AND status = 'RUNNING' AND worker_id = ?
+            """, leaseMinutes, jobId, workerId);
+        return updated == 1;
+    }
+}
 ~~~
 
-### Tóm lại 3 ý
-1. SELECT FOR UPDATE đơn giản nhưng giữ connection.
-2. Lease phù hợp long-running.
-3. Redis phù hợp distributed nhưng thêm dependency.
+**Redis lock với fencing token (Lettuce):**
+~~~java
+@Component
+class RedisDistributedLock {
+    private final RedisCommands<String, String> redis;
+    RedisDistributedLock(RedisCommands<String, String> redis) { this.redis = redis; }
+
+    public String tryLock(String key, long ttlSeconds) {
+        String token = UUID.randomUUID().toString();
+        Boolean ok = redis.set(key, token, SetArgs.Builder.nx().ex(ttlSeconds));
+        return ok ? token : null;
+    }
+
+    public boolean unlock(String key, String token) {
+        String script = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+        return redis.eval(script, ScriptOutputType.INTEGER, new String[]{key}, token).equals(1L);
+    }
+}
+~~~
+
+### Lỗi hay gặp / pitfall production
+1. **Quên fencing token với Redis lock**: unlock nhầm lock của worker khác → data corruption. Luôn dùng token duy nhất + Lua script atomic unlock.
+2. **SELECT FOR UPDATE trên transaction dài**: Gọi API ngoài, sleep, batch lớn → connection pool exhausted, deadlock. Chỉ dùng cho transaction < 1 giây.
+3. **Advisory lock leak**: Dùng {{pg_advisory_lock}} (session-scoped) thay vì {{pg_advisory_xact_lock}} (transaction-scoped) → crash giữa chừng không tự unlock. Luôn dùng xact_lock hoặc try/finally unlock.
+4. **Lease không có cleanup job**: Worker crash, {{expires_at}} không được renew → job stuck RUNNING mãi. Cần cron dọn {{WHERE status='RUNNING' AND expires_at < now()}}.
+5. **Clock drift giữa app server và DB/Redis**: Lease expiry sai lệch. Dùng {{now()}} của DB ({{CURRENT_TIMESTAMP}}) thay vì app time. Redis TTL dùng server-side clock.
+6. **Redis HA split-brain**: Sentinel failover mà lock chưa replicate → 2 worker cùng nắm lock. Dùng Redlock (3+ master) hoặc chấp nhận rủi ro single-node.
+7. **Không index cột status/expires_at**: Lease query {{WHERE status='PENDING'}} full table scan. Phải có index {{(status, expires_at)}}.
+
+### Ví dụ đời thực
+Hệ thống xử lý file upload 10.000 file/ngày, mỗi file mất 3-5 phút (OCR, virus scan). Lúc đầu dùng {{SELECT FOR UPDATE}} trên job table: worker giữ connection 5 phút, pool 100 connection → chỉ xử lý 100 file song song, queue chờ 2 giờ. Chuyển sang **Lease pattern**: worker {{tryAcquire}} (50ms), xử lý 5 phút không giữ connection, {{heartbeat}} mỗi phút. Kết quả: 500 worker song song trên cùng pool 100 connection, throughput tăng 5x, không còn connection exhaustion. Cleanup job cron 5 phút dọn lease hết hạn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chọn lock theo thời gian giữ connection. Transaction ngắn dùng SELECT FOR UPDATE. Job dài dùng lease/cột trạng thái để không giữ connection. Distributed system dùng Redis lock nhưng phải handle expiry và fencing token. Advisory lock phù hợp scheduler trong cùng DB."
+"Tôi phân loại pessimistic lock theo 4 cấp độ: (1) SELECT FOR UPDATE — đơn giản, khóa row thật, nhưng giữ connection, chỉ dùng cho transaction ngắn dưới 1 giây; (2) Advisory lock — nhẹ, không lock data, phù hợp coordination nội bộ DB như scheduler, migration, dùng {{pg_advisory_xact_lock}} để auto-unlock; (3) Lease/cột trạng thái — không giữ connection, worker lấy lease rồi thả connection, heartbeat định kỳ, cleanup job dọn stale lease, lý tưởng cho batch job chạy phút-giờ; (4) Redis distributed lock — khi cần coordinate cross-service hoặc multi-instance không chung DB, bắt buộc có fencing token (UUID) + Lua script unlock atomic, và chấp nhận thêm dependency Redis. Quy tắc chọn: transaction ngắn → FOR UPDATE; job dài nội bộ DB → Lease; cross-service → Redis lock; coordination nhẹ → Advisory lock."
 
-> Senior tip: "Lock không giữ connection là chìa khóa cho job dài."
+### Checklist
+1. Xác định transaction/job duration: <1s → FOR UPDATE; >1s → Lease/Advisory/Redis.
+2. Có distributed (nhiều service, nhiều DB) không? Có → Redis lock (với fencing token).
+3. SELECT FOR UPDATE: có index WHERE, {{FOR NO KEY UPDATE}} nếu phù hợp, tránh logic dài trong transaction.
+4. Advisory lock: luôn dùng {{pg_advisory_xact_lock}} (transaction-scoped), key 64-bit không trùng.
+5. Lease: index {{(status, expires_at)}}, heartbeat interval < lease/3, cleanup job cron.
+6. Redis lock: token UUID, Lua unlock, TTL > max job time + buffer, monitor Redis latency.
+7. Test failure: kill worker giữa chừng, verify lock tự giải phóng / cleanup job chạy đúng.
+
+> Senior tip: "Connection pool là tài nguyên quý — job chạy 5 phút không được giữ connection 5 phút. Lease pattern biến lock từ 'giữ connection' thành 'giữ row status', giải phóng pool cho throughput thực sự."
 `,
   follow: ['Fencing token là gì và vì sao cần?', 'Làm sao tránh lock leak với lease?', 'Khi nào dùng Redis lock thay vì DB lock?'],
   tags: ['pessimistic lock', 'advisory lock', 'lease', 'distributed lock', 'Redis'],
@@ -8878,67 +8951,93 @@ SELECT pg_advisory_unlock(123);
   topic: 'sql',
   level: 'lead',
   q: 'Thiết kế retry strategy cho deadlock và lock timeout trong Java/Spring: backoff, idempotency và observability?',
-  a: `**Tóm tắt:** Retry deadlock/lock timeout cần backoff exponential, idempotency để tránh duplicate, và metrics để theo dõi retry rate.
+  a: `**Tóm tắt:** Deadlock (SQLState 40P01) và lock timeout (55P03) là lỗi transient — retry có thể thành công. Chiến lược đúng: (1) Chỉ retry lỗi transient, không retry logic bug; (2) Exponential backoff + jitter (50ms, 100ms, 200ms, max 3 lần) tránh thundering herd; (3) Operation **bắt buộc idempotent** (UPSERT, idempotency key) vì retry có thể chạy 2 lần; (4) Ghi metric {{deadlock_retry_total}}, {{deadlock_retry_exhausted_total}}, alert khi exhausted > 0. Spring: {{@Retryable}} trên method {{@Transactional}}.
 
-### Kiến thức cần biết trước
-- **Deadlock**: database rollback victim.
-- **Lock timeout**: transaction chờ quá lâu.
-- **Idempotency**: chạy lại không thay đổi kết quả.
-- **Backoff**: chờ tăng dần giữa retry.
+### Hiểu nhanh
+Deadlock giống hai người cùng đi qua cửa hẹp, mỗi người nắm một cái khóa mà người kia cần — không ai vào được, DB phải chọn một người "hy sinh" (victim) rollback. Lock timeout giống người đứng chờ quá lâu bỏ đi. Cả hai đều **transient** — chạy lại lúc sau có thể thành công vì đối thủ đã xong. Nhưng retry mù quáng nguy hiểm: nếu code không idempotent, chạy 2 lần = gộp tiền 2 lần. Vậy phải: bắt lỗi đúng mã, backoff có jitter, operation idempotent, và có metric để biết retry rate có cao bất thường không.
 
-### Cơ chế bên trong từng bước
-1. Catch SQLException với SQLState 40P01 (deadlock) hoặc 55P03 (lock not available).
-2. Retry với backoff exponential + jitter.
-3. Đảm bảo idempotency (upsert, unique constraint).
-4. Ghi metric retry count, latency.
+### Cơ chế — Deadlock và Lock Timeout trong PostgreSQL
+1. **Deadlock (40P01)**: Wait-for graph có cycle. PostgreSQL detect tự động, chọn victim (thường là transaction trẻ hơn hoặc ít work hơn) rollback, trả lỗi {{ERROR: deadlock detected}}. Victim **đã rollback toàn bộ**, không có partial commit.
+2. **Lock timeout (55P03)**: SET lock_timeout = '5s' hoặc {{statement_timeout}}. Transaction chờ lock quá thời gian → cancel statement, transaction vẫn mở (có thể retry trong cùng transaction nếu catch đúng).
+3. **Khác biệt**: Deadlock = rollback transaction; Lock timeout = cancel statement (transaction còn sống). Code xử lý khác nhau.
 
-### Ví dụ số cụ thể
-Retry 3 lần với backoff 50ms, 100ms, 200ms. Nếu vẫn fail → throw. Retry rate > 5% → alert.
+### Backoff Exponential + Jitter
+- Cần **jitter** (ngẫu nhiên) để tránh thundering herd: 100 thread cùng retry lúc 200ms → gây deadlock mới.
+- Công thức: {{delay = min(base * 2^attempt + random(0, base), maxDelay)}}. Ví dụ base=50ms, max=500ms: attempt 0→50-100ms, 1→100-200ms, 2→200-400ms.
+- Spring {{@Backoff(delay=50, multiplier=2, maxDelay=500, random=true)}} đã có jitter built-in.
 
-### Tự thử trên máy
+### Idempotency — Bắt buộc trước khi retry
+- **UPSERT**: INSERT ... ON CONFLICT (pk) DO UPDATE SET ... thay vì {{INSERT}} rồi {{UPDATE}} riêng.
+- **Idempotency key**: Client sinh UUID, server lưu key + kết quả. Retry cùng key → trả kết quả cũ, không chạy lại logic.
+- **Unique constraint**: DB chặn duplicate tại nguồn (ví dụ UNIQUE (transfer_id)).
+- Không idempotent: balance = balance + 100 (chạy 2 lần = +200). Phải viết balance = balance + 100 WHERE version = ? (optimistic) hoặc dùng idempotency key.
+
+### Spring Implementation
 ~~~java
-// Spring
-@Retryable(retryFor = {DeadlockLoserDataAccessException.class}, maxAttempts = 3, backoff = @Backoff(delay = 50, multiplier = 2))
-public void transfer(...) { ... }
+@Service
+@RequiredArgsConstructor
+class TransferService {
+    private final TransferRepository repo;
+    private final MeterRegistry metrics;
+
+    @Retryable(retryFor = {DeadlockLoserDataAccessException.class, CannotAcquireLockException.class},
+               maxAttempts = 3, backoff = @Backoff(delay = 50, multiplier = 2, maxDelay = 500, random = true))
+    @Transactional
+    public void transfer(String idempotencyKey, long from, long to, BigDecimal amount) {
+        // Idempotency check
+        if (repo.existsByIdempotencyKey(idempotencyKey)) return;
+
+        // Lock ordering: luôn lock account id nhỏ trước
+        long first = Math.min(from, to), second = Math.max(from, to);
+        repo.lockAccounts(first, second); // SELECT ... FOR UPDATE ORDER BY id
+
+        // Business logic...
+        repo.recordTransfer(idempotencyKey, from, to, amount);
+
+        metrics.counter("deadlock_retry_total").increment();
+    }
+
+    @Recover
+    public void recover(DeadlockLoserDataAccessException ex, String key, long from, long to, BigDecimal amount) {
+        metrics.counter("deadlock_retry_exhausted_total").increment();
+        log.error("Deadlock retry exhausted for key={}", key, ex);
+        throw new TransferFailedException("Deadlock after retries", ex);
+    }
+}
 ~~~
 
-### Tóm lại 3 ý
-1. Retry deadlock với backoff.
-2. Idempotency bắt buộc.
-3. Monitor retry rate.
+### Bảng trade-off
+| Chiến lược | Ưu | Nhược | Khi nào dùng |
+|---|---|---|---|
+| Retry 3 lần + backoff | Đơn giản, handle transient | Không fix root cause | Deadlock hiếm, idempotent dễ |
+| Không retry, fail fast | Phát hiện bug sớm | User thấy lỗi transient | Non-idempotent, critical path |
+| Queue + single worker | Loại bỏ deadlock hoàn toàn | Throughput thấp, bottleneck | High contention, low volume |
+
+### Lỗi hay gặp / pitfall production
+1. **Retry non-idempotent operation**: {{INSERT}} retry → duplicate row. Fix: UPSERT hoặc idempotency key.
+2. **Retry vô hạn (maxAttempts=-1)**: Deadlock liên tục → thread pool exhausted, OOM. Luôn set maxAttempts (3-5).
+3. **Backoff không có jitter**: 100 thread retry cùng lúc → thundering herd, deadlock storm. Luôn random=true.
+4. **Catch Exception quá rộng**: {{catch (Exception e)}} retry cả null pointer, bug logic → mask bug. Chỉ catch DeadlockLoserDataAccessException, {{CannotAcquireLockException}}, LockWaitTimeoutException.
+5. **Quên @Recover**: Retry exhausted mà không có fallback → exception mất context, khó debug. Luôn có {{@Recover}} log và throw business exception.
+6. **Lock ordering không nhất quán**: Thread A lock (1,2), Thread B lock (2,1) → deadlock chắc chắn. Luôn {{ORDER BY id}} khi lock multiple rows.
+7. **Metric thiếu**: Không biết retry rate bao nhiêu. Phải có {{deadlock_retry_total}}, {{deadlock_retry_exhausted_total}}, alert exhausted > 0.
+
+### Ví dụ đời thực
+Service chuyển tiền ngân hàng: peak 5.000 TPS, deadlock rate 0.8% do lock ordering sai (thread A lock from→to, thread B lock to→from). Retry 3 lần backoff 50-200ms + jitter: 99.9% success sau retry. Thêm idempotency key (UUID client-side) + unique constraint transfer_id: duplicate payment = 0. Fix root cause: chuẩn hóa lock {{ORDER BY id}} trong repo → deadlock rate giảm 0.02%. Monitoring: {{deadlock_retry_exhausted_total}} alert PagerDuty khi > 0/5 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi retry deadlock/lock timeout với backoff exponential và jitter. Trước đó đảm bảo operation idempotent (upsert, unique constraint). Tôi ghi metric retry count và latency; nếu retry rate > 5% thì alert. Không retry vô hạn vì có thể mask bug logic."
+"Deadlock và lock timeout là lỗi transient nên retry được, nhưng phải có 4 điều kiện: (1) Chỉ retry đúng exception — DeadlockLoserDataAccessException (40P01) và CannotAcquireLockException (55P03), không catch Exception chung. (2) Exponential backoff 50-100-200ms với jitter (Spring @Backoff(random=true)) tránh thundering herd. (3) Operation **bắt buộc idempotent** — dùng UPSERT {{ON CONFLICT}} hoặc idempotency key client-side + unique constraint DB, vì retry có thể chạy 2 lần. (4) Có metric {{deadlock_retry_total}} và {{deadlock_retry_exhausted_total}}, alert khi exhausted > 0. Spring: @Retryable(maxAttempts=3, backoff=@Backoff(delay=50, multiplier=2, random=true)) trên method {{@Transactional}}, kèm {{@Recover}} log context. Quan trọng: luôn lock accounts theo {{ORDER BY id}} để ngăn deadlock từ gốc — retry chỉ là băng gạc, root cause vẫn phải fix."
 
-### Retry strategy cho deadlock và lock timeout
-Deadlock: PostgreSQL abort transaction (40P01), MySQL abort transaction. Lock timeout: statement_timeout/lock_timeout exceeded → 55P03 (PG) hoặc Lock wait timeout (MySQL).
+### Checklist
+1. Chỉ retry transient errors: 40P01 (deadlock), 55P03 (lock timeout), không retry logic bug.
+2. Exponential backoff + jitter: base 50ms, multiplier 2, max 500ms, maxAttempts 3.
+3. Idempotency: UPSERT hoặc idempotency key + unique constraint — verify trước khi deploy.
+4. Lock ordering: luôn {{SELECT ... FOR UPDATE ORDER BY id}} khi lock multiple rows.
+5. Metrics: {{deadlock_retry_total}}, {{deadlock_retry_exhausted_total}}, alert exhausted > 0.
+6. @Recover method: log context, throw business exception có meaning.
+7. Load test: simulate contention, verify retry behavior và no duplicate.
 
-### Backoff
-Exponential backoff với jitter: 50ms, 100ms, 200ms, max 3 retries. Jitter tránh thundering herd. Log mỗi retry với SQL và params.
-
-### Spring
-@Transactional + @Retryable(maxAttempts=3, backoff=@Backoff(delay=50, multiplier=2, random=true)) trên method. Catch DeadlockLoserDataAccessException, CannotAcquireLockException.
-
-### Idempotency
-Retry requires idempotent operations: UPSERT (ON CONFLICT) thay vì INSERT; check existence trước. Nếu không idempotent, partial commit → data corruption.
-
-### Monitoring
-Counter deadlock_retry_total, deadlock_retry_exhausted_total. Alert nếu exhausted > 0.
-
-### Ví dụ đời thực (bổ sung) (bổ sung)
-Service thanh toán retry deadlock 3 lần → 99.9% success. Không idempotent INSERT retry → duplicate payment. Fix: UPSERT + idempotency key.
-### Quan sát và metric production
-Theo dõi retry rate, lock wait time, dead tuple count, partition pruning effectiveness. Alert khi retry rate > 5% hoặc lock wait p99 > 100ms. Dùng pg_stat_statements và pg_stat_activity để chẩn đoán. Tuning autovacuum và partition maintenance theo tải thực tế.
-### Java code / SQL mẫu và pitfall bổ sung
-Luôn chuẩn hóa thứ tự lock theo id tăng dần, batch commit, monitor n_dead_tup và retry rate. Pitfall: transaction dài giữ lock, autovacuum bị chặn, partition pruning không hoạt động với prepared statement cũ. Test tải với dữ liệu thật trước production.
-### Cấu hình Spring Boot mẫu
-~~~java
-@Retryable(retryFor = {DeadlockLoserDataAccessException.class, CannotAcquireLockException.class},
-           maxAttempts = 3, backoff = @Backoff(delay = 50, multiplier = 2, maxDelay = 500, random = true))
-@Transactional
-public void transfer(long from, long to, BigDecimal amount) { ... }
-~~~
-> Senior tip: "Retry là băng gạc, không phải thuốc chữa; root cause vẫn phải fix."
+> Senior tip: "Retry là băng gạc, không phải thuốc chữa. Nếu deadlock rate > 1%, đừng tune backoff — hãy fix lock ordering. Retry rate cao là symptom, không phải disease."
 `,
   follow: ['Khi nào không nên retry?', 'Làm sao đảm bảo idempotency cho transfer tiền?', 'Metric nào theo dõi lock contention?'],
   tags: ['retry', 'deadlock', 'lock timeout', 'idempotency', 'backoff'],
@@ -9013,7 +9112,7 @@ class CustomerRepository {
 Bảng customer 40 triệu dòng, orders 800 triệu dòng, 2% đơn có {{customer_id = NULL}} do bug ETL. Câu {{NOT IN}}: trả rỗng sau 8 ms (planner thấy SubPlan, không chạy gì nhiều vì phát hiện NULL ngay — hoặc nếu không phát hiện thì chạy 190 giây). Câu {{NOT EXISTS}}: 3,2 giây, trả 12.400 khách chưa mua, dùng {{Hash Anti Join}} trên customer_id. Đọc {{EXPLAIN (ANALYZE, BUFFERS)}}: nhánh {{SubPlan}} xuất hiện dòng {{Filter: NOT (customer_id = …)}} thay vì {{Hash Anti Join}}; {{actual rows}} của subplan tăng dần (loops = 40.000.000) là dấu hiệu tái thực thi. Sau khi sửa bug ETL điền customer_id và thêm {{NOT NULL}}, hai cách cho cùng kết quả nhưng {{NOT EXISTS}} vẫn nhanh hơn nhờ anti-join.
 
 ### Trả lời mẫu khi phỏng vấn
-"{{NOT IN}} với subquery có NULL luôn trả rỗng vì logic ba trị: so sánh với NULL cho UNKNOWN, mà WHERE chỉ giữ TRUE. Ngoài ra PostgreSQL không hạ {{NOT IN}} thành {{Hash Anti Join}}, nó chạy SubPlan nên chậm. Tôi đổi sang {{NOT EXISTS}} — planner biến thành {{Hash Anti Join}}: quét bảng con một lượt build hash, probe từng dòng cha, giữ dòng không match. Đọc {{EXPLAIN (ANALYZE, BUFFERS)}} phân biệt: {{NOT IN}} cho {{SubPlan}}/{{Hash SubPlan}}, {{NOT EXISTS}} cho {{Hash Anti Join}}. Trong production tôi luôn kiểm tra cột subquery có {{NOT NULL}} không, thêm ràng buộc, và dùng {{NOT EXISTS}} hoặc {{LEFT JOIN … WHERE IS NULL}} cho anti-join."
+"{{NOT IN}} với subquery có NULL luôn trả rỗng vì logic ba trị: so sánh với NULL cho UNKNOWN, mà WHERE chỉ giữ TRUE. Ngoài ra PostgreSQL không hạ {{NOT IN}} thành {{Hash Anti Join}}, nó chạy SubPlan nên chậm. Tôi đổi sang {{NOT EXISTS}} — planner biến thành {{Hash Anti Join}}: quét bảng con một lượt build hash, probe từng dòng cha, giữ dòng không match. Đọc {{EXPLAIN (ANALYZE, BUFFERS)}} phân biệt: {{NOT IN}} cho {{SubPlan}}/{{Hash SubPlan}}, {{NOT EXISTS}} cho {{Hash Anti Join}}. Trong production tôi luôn kiểm tra cột subquery có {{NOT NULL}} không, thêm ràng buộc, và dùng {{NOT EXISTS}} hoặc {{LEFT JOIN … WHERE IS NULL}} cho anti-join. Tôi từng gặp case báo cáo khách không mua trả rỗng do NULL trong orders.customer_id — đổi sang NOT EXISTS khắc phục ngay, query từ timeout về 3 giây."
 
 ### Checklist
 1. Tìm mọi {{NOT IN (SELECT …)}} trong codebase; kiểm tra cột subquery có thể NULL không.
@@ -9101,7 +9200,7 @@ class OrderItemRepository {
 Bảng customer 500.000 dòng (id bigint), order_item 20 triệu dòng (customer_id varchar). Một đồng nghiệp thêm cột collation mới, vô tình đặt order_item.customer_id sang collation en_US.utf8 trong khi customer.name dùng C; rồi viết {{JOIN ON o.customer_id = c.id}}. EXPLAIN cho Seq Scan cả hai, Nested Loop 500.000 × quét 20 triệu, chạy 45 giây, CPU DB 95%, p95 API đặt hàng tăng 8 giây. Đổi sang {{EXPLAIN (ANALYZE, BUFFERS)}}: thấy Filter (o.customer_id::bigint = c.id). Migration đổi customer_id sang bigint và đồng bộ collation; sau đó EXPLAIN cho {{Hash Join}} trên cả hai bảng, chạy 380 ms, CPU về 20%, p95 về 120 ms. Trong lúc chờ migration, dùng cột dẫn xuất để vá nóng: thêm order_item.customer_id_big bigint index, JOIN qua cột đó, giảm còn 1,1 giây.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi cột JOIN lệch kiểu hoặc lệch collation, DB phải cast/normalize một vế, làm index trên cột đó mất tác dụng; planner chuyển sang Seq Scan và Nested Loop hoặc Hash Join đọc toàn bộ. Tôi nhận biết qua EXPLAIN: thấy Seq Scan cả hai bảng, cột join không có Index Cond, hoặc Filter có COLLATE/cast. Cách sửa gốc là đồng bộ schema — migration đổi kiểu và collation thống nhất, ví dụ ALTER COLUMN ... TYPE bigint USING ...::bigint và thống nhất en_US.utf8. Nếu không đổi được schema, tôi thêm cột dẫn xuất đúng kiểu rồi index, hoặc cast ở phía không cần index để không phá index. Tôi luôn kiểm tra bằng EXPLAIN (ANALYZE, BUFFERS) trước và sau, và thêm ràng buộc kiểm tra trong CI để phát hiện lệch kiểu sớm."
+"Khi cột JOIN lệch kiểu hoặc lệch collation, DB phải cast/normalize một vế, làm index trên cột đó mất tác dụng; planner chuyển sang Seq Scan và Nested Loop hoặc Hash Join đọc toàn bộ. Tôi nhận biết qua EXPLAIN: thấy Seq Scan cả hai bảng, cột join không có Index Cond, hoặc Filter có COLLATE/cast. Cách sửa gốc là đồng bộ schema — migration đổi kiểu và collation thống nhất, ví dụ ALTER COLUMN ... TYPE bigint USING ...::bigint và thống nhất en_US.utf8. Nếu không đổi được schema, tôi thêm cột dẫn xuất đúng kiểu rồi index, hoặc cast ở phía không cần index để không phá index. Tôi luôn kiểm tra bằng EXPLAIN (ANALYZE, BUFFERS) trước và sau, và thêm ràng buộc kiểm tra trong CI để phát hiện lệch kiểu sớm. Tôi từng debug 45 giây query chỉ vì varchar join bigint — migration TYPE bigint USING ...::bigint giảm về 380 ms, p95 từ 8 giây xuống 120 ms."
 
 ### Checklist
 1. Liệt kê mọi cột JOIN và so sánh kiểu + collation hai bên (tra {{information_schema.columns}}).
@@ -9184,7 +9283,7 @@ class OrderRepository {
 Bảng order 500 triệu dòng, query trang merchant: WHERE merchant_id='M123' AND status='OPEN' ORDER BY created_at DESC LIMIT 50. Index cũ (status, merchant_id, created_at): status OPEN chiếm 1/3 bảng = 166 triệu dòng; planner Index Scan trên status rồi filter merchant, examine 180.000 entry, Buffers 6.400, p95 1,2 giây (vì phải lọc 180k rồi sort). Tạo index mới (merchant_id, status, created_at DESC) CONCURRENTLY (mất 8 phút, không lock ghi): examine 24, Buffers 48, p95 18 ms, CPU DB giảm 40%. Với một báo cáo khác WHERE status='PAID' AND merchant_id BETWEEN 'M1' AND 'M9' ORDER BY created_at, planner chọn BitmapAnd 2 index (merchant_id, status+created_at) và trả sau 240 ms, vì tổ hợp WHERE này không khớp prefix merchant_id đơn lẻ.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với index status, merchant_id, created_at, cột status ít chọn lọc đứng trước khiến quét nhiều entry, lại không khớp ORDER BY created_at sau merchant. Tôi đổi thứ tự thành merchant_id, status, created_at DESC để cột chọn lọc cao lọc trước, còn created_at khớp ORDER BY nên index trả sẵn thứ tự, không sort. Kết quả examine giảm 180.000 xuống 24, Buffers 6.400 xuống 48, p95 1,2 giây về 18 ms. Khi không thể một composite phục vụ mọi tổ hợp WHERE, tôi để PostgreSQL dùng BitmapAnd với 2 index rời — nó AND bitmap các index rồi đọc heap; cách này linh hoạt cho nhiều điều kiện nhưng không giữ ORDER BY, nên chỉ lợi khi không cần sort hoặc tập trả nhỏ. Tôi luôn kiểm tra bằng EXPLAIN (ANALYZE, BUFFERS) và tạo index CONCURRENTLY trên bảng lớn."
+"Với index status, merchant_id, created_at, cột status ít chọn lọc đứng trước khiến quét nhiều entry, lại không khớp ORDER BY created_at sau merchant. Tôi đổi thứ tự thành merchant_id, status, created_at DESC để cột chọn lọc cao lọc trước, còn created_at khớp ORDER BY nên index trả sẵn thứ tự, không sort. Kết quả examine giảm 180.000 xuống 24, Buffers 6.400 xuống 48, p95 1,2 giây về 18 ms. Khi không thể một composite phục vụ mọi tổ hợp WHERE, tôi để PostgreSQL dùng BitmapAnd với 2 index rời — nó AND bitmap các index rồi đọc heap; cách này linh hoạt cho nhiều điều kiện nhưng không giữ ORDER BY, nên chỉ lợi khi không cần sort hoặc tập trả nhỏ. Tôi luôn kiểm tra bằng EXPLAIN (ANALYZE, BUFFERS) và tạo index CONCURRENTLY trên bảng lớn. Production: 500M rows, index sai thứ tự gây p95 1.2s; fix composite index + CONCURRENTLY build 8 phút, p95 18ms, CPU giảm 40%."
 
 ### Checklist
 1. Đo {{EXPLAIN (ANALYZE, BUFFERS)}} query chậm: ghi rows examined, Buffers, có Sort không.
@@ -9204,87 +9303,101 @@ Bảng order 500 triệu dòng, query trang merchant: WHERE merchant_id='M123' A
   topic: 'sql',
   level: 'senior',
   q: 'So sánh Oracle, PostgreSQL, MSSQL: sequence/identity, paging (OFFSET/FETCH vs ROWNUM), empty string = NULL, NVL/COALESCE/ISNULL, MERGE/upsert. Vì sao code chuyển DB bị sai lầm ở chỗ này?',
-a: `**Tóm tắt:** Oracle dùng SEQUENCE, PostgreSQL dùng SEQUENCE/IDENTITY (GENERATED AS IDENTITY), MSSQL dùng IDENTITY; paging: Oracle 12c+ dùng OFFSET/FETCH, cũ dùng ROWNUM, PostgreSQL dùng OFFSET/FETCH, MSSQL dùng OFFSET/FETCH; empty string: Oracle coi '' = NULL, PostgreSQL/MSSQL phân biệt; NULL handling: Oracle NVL, PostgreSQL COALESCE, MSSQL ISNULL/COALESCE; upsert: Oracle MERGE, PostgreSQL INSERT ON CONFLICT, MSSQL MERGE. Chuyển DB thường sai vì giả định hành vi giống nhau.
+a: `**Tóm tắt:** Oracle dùng SEQUENCE, PostgreSQL dùng SEQUENCE/IDENTITY ({{GENERATED AS IDENTITY}} từ PG 10), MSSQL dùng IDENTITY gắn cột; Paging: Oracle 12c+ và PG/MSSQL dùng chuẩn {{OFFSET/FETCH}}, Oracle cũ dùng {{ROWNUM}}; Empty string: Oracle coi '' = NULL, PG/MSSQL phân biệt; NULL handling: Oracle {{NVL}} (2 tham số), PG {{COALESCE}} (chuẩn SQL, nhiều tham số), MSSQL {{ISNULL}}/{{COALESCE}}; Upsert: Oracle/MSSQL {{MERGE}} phức tạp, PG {{INSERT ... ON CONFLICT}} gọn, atomic. Chuyển DB sai khi giả định hành vi giống nhau — phải viết theo idiom từng DB.
 
-### Sequence/Identity
-Oracle: {{CREATE SEQUENCE seq}} -> {{seq.NEXTVAL}}, độc lập bảng. {{seq.CURRVAL}} lấy giá trị vừa sinh trong session (phải gọi NEXTVAL trước). PostgreSQL: {{CREATE SEQUENCE seq}} hoặc {{GENERATED AS IDENTITY}} (PG 10+), sequence độc lập. MSSQL: {{IDENTITY(1,1)}} gắn cột, không độc lập. {{lastval()}} PG, {{SCOPE_IDENTITY()}} MSSQL.
-~~~sql
--- Oracle
-CREATE SEQUENCE seq_order;
-INSERT INTO orders (id, ...) VALUES (seq_order.NEXTVAL, ...);
+### Hiểu nhanh
+Hãy tưởng tượng 3 người nói 3 ngôn ngữ khác nhau (Oracle, PostgreSQL, MSSQL) nhưng đều gọi là "SQL". Sequence như "máy phát số": Oracle/PG có máy riêng ({{CREATE SEQUENCE}}), MSSQL gắn máy vào cột ({{IDENTITY}}). Paging như "lật trang sách": chuẩn mới {{OFFSET/FETCH}} giống nhau, Oracle cũ dùng {{ROWNUM}} phức tạp. Empty string: Oracle coi chuỗi rỗng = "không có gì" (NULL), PG/MSSQL coi '' = "có chuỗi nhưng độ dài 0" — khác hẳn. NULL handling: {{COALESCE}} là ngôn ngữ chung, {{NVL}}/{{ISNULL}} là phương ngữ. Upsert: PG {{ON CONFLICT}} như "thử insert, trùng thì update", Oracle/MSSQL {{MERGE}} như "so sánh rồi quyết định" — phức tạp hơn.
 
--- PostgreSQL
-CREATE SEQUENCE seq_order;
-INSERT INTO orders (id, ...) VALUES (nextval('seq_order'), ...);
--- Hoặc GENERATED AS IDENTITY
-INSERT INTO orders (...) VALUES (...); -- id tự động
+### Cơ chế — Sequence & Identity
+- **Oracle**: {{CREATE SEQUENCE seq}} độc lập bảng. {{seq.NEXTVAL}} lấy giá trị tiếp, {{seq.CURRVAL}} xem giá trị vừa lấy (phải gọi NEXTVAL trước). Không reset khi {{TRUNCATE}}.
+- **PostgreSQL**: {{CREATE SEQUENCE}} hoặc {{GENERATED AS IDENTITY}} (PG 10+). {{nextval('seq')}} / {{lastval()}} trong session. Sequence độc lập, không reset khi {{TRUNCATE}}.
+- **MSSQL**: {{IDENTITY(1,1)}} gắn cột, không độc lập. {{SCOPE_IDENTITY()}} lấy giá trị vừa insert. {{TRUNCATE}} reset identity (hoặc {{DBCC CHECKIDENT}}).
+- **Portability**: Không portable. Repository pattern bọc logic sinh ID.
 
--- MSSQL
-CREATE TABLE orders (id BIGINT IDENTITY(1,1) PRIMARY KEY, ...);
-INSERT INTO orders (...) VALUES (...);
-SELECT SCOPE_IDENTITY();
-~~~
+### Cơ chế — Paging
+- **Oracle 12c+**: {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}} (chuẩn SQL:2008).
+- **Oracle cũ**: {{ROWNUM}} trong subquery — dễ sai, performance kém.
+- **PostgreSQL**: {{LIMIT m OFFSET n}} hoặc {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}}.
+- **MSSQL**: {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}} (2012+).
+- **Lưu ý**: {{OFFSET}} lớn chậm ở cả 3 (phải quét n dòng). Keyset pagination ({{WHERE (created_at, id) < (?, ?)}}) tốt hơn cho deep paging.
 
-### Paging
-Oracle 12c+: {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}}. Cũ: {{ROWNUM}} trong subquery (phức tạp, dễ sai). PostgreSQL: {{LIMIT m OFFSET n}} hoặc chuẩn {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}}. MSSQL: {{OFFSET n ROWS FETCH NEXT m ROWS ONLY}} (2012+). {{OFFSET}} lớn chậm ở cả 3 (phải quét n dòng), keyset pagination tốt hơn.
+### Cơ chế — Empty String & NULL
+- **Oracle**: '' **bằng** NULL. {{LENGTH('') IS NULL}}. {{UNIQUE}} cho phép nhiều '' (vì NULL không so sánh bằng nhau).
+- **PostgreSQL/MSSQL**: '' **khác** NULL. {{UNIQUE}} chỉ cho 1 ''.
+- **Hệ quả**: {{WHERE col = ''}} ở Oracle khớp NULL; PG/MSSQL chỉ khớp chuỗi rỗng. Migration phải thêm {{col IS NULL OR col = ''}} ở PG/MSSQL.
 
-### Empty string = NULL
-Oracle: '' **bằng** NULL ({{LENGTH('') IS NULL}}). PostgreSQL/MSSQL: '' **khác** NULL. Hệ quả: {{WHERE col = ''}} ở Oracle được hiểu như {{col IS NULL}}, PG/MSSQL chỉ khớp chuỗi rỗng thật; {{UNIQUE}} Oracle cho nhiều '' (vì NULL), PG/MSSQL chỉ cho một ''.
-~~~sql
--- Oracle: unique cho phép nhiều empty string
-INSERT INTO t(col) VALUES (''); INSERT INTO t(col) VALUES (''); -- THÀNH CÔNG
--- PostgreSQL/MSSQL: lỗi duplicate key
-~~~
+### Cơ chế — NULL Handling
+- **Oracle**: {{NVL(expr1, expr2)}} — 2 tham số, proprietary.
+- **PostgreSQL**: {{COALESCE(expr1, expr2, ...)}} — chuẩn SQL, nhiều tham số, đánh giá tuần tự.
+- **MSSQL**: {{ISNULL(expr1, expr2)}} — 2 tham số, không chuẩn; cũng hỗ trợ {{COALESCE}}.
+- **Best practice**: Luôn dùng {{COALESCE}} cho code portable.
 
-### NULL handling
-Oracle: {{NVL(expr1, expr2)}} (2 tham số). PostgreSQL: {{COALESCE}} (nhiều tham số, chuẩn SQL). MSSQL: {{ISNULL(expr1, expr2)}} (2 tham số, không chuẩn) và {{COALESCE}}. {{COALESCE}} portable nhất.
-~~~sql
--- Oracle
-NVL(commission, 0)
--- PostgreSQL
-COALESCE(commission, 0)
--- MSSQL
-ISNULL(commission, 0) -- hoặc COALESCE
-~~~
+### Cơ chế — Upsert / MERGE
+- **Oracle**: {{MERGE INTO t USING src ON (pk) WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...}} — verbose, cần {{USING}} clause.
+- **PostgreSQL**: {{INSERT INTO t (...) VALUES (...) ON CONFLICT (pk) DO UPDATE SET ...}} — gọn, atomic, chuẩn SQL:2003 ({{MERGE}} cũng có từ PG 15).
+- **MSSQL**: {{MERGE}} tương tự Oracle; không hỗ trợ {{ON CONFLICT}}.
 
-### Upsert/MERGE
-Oracle: {{MERGE INTO t USING ... ON (...) WHEN MATCHED THEN UPDATE ... WHEN NOT MATCHED THEN INSERT ...}}.
-PostgreSQL: {{INSERT INTO t (...) VALUES (...) ON CONFLICT (pk) DO UPDATE SET ...}} (ngắn, atomic).
-MSSQL: {{MERGE}} tương tự Oracle, hoặc {{UPSERT}} qua {{INSERT ... ON CONFLICT}} không hỗ trợ (dùng MERGE).
-~~~sql
--- PostgreSQL (khuyên dùng)
-INSERT INTO accounts (id, balance) VALUES (1, 100)
-ON CONFLICT (id) DO UPDATE SET balance = accounts.balance + 100;
-
--- Oracle MERGE
-MERGE INTO accounts a
-USING (SELECT 1 AS id, 100 AS amt FROM dual) s
-ON (a.id = s.id)
-WHEN MATCHED THEN UPDATE SET a.balance = a.balance + s.amt
-WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (s.id, s.amt);
-
--- MSSQL MERGE
-MERGE INTO accounts a
-USING (VALUES (1, 100)) s(id, amt)
-ON (a.id = s.id)
-WHEN MATCHED THEN UPDATE SET a.balance = a.balance + s.amt
-WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (s.id, s.amt);
-~~~
+### Bảng trade-off
+| Tính năng | Oracle | PostgreSQL | MSSQL |
+|---|---|---|---|
+| Sequence/Identity | SEQUENCE (độc lập) | SEQUENCE / GENERATED AS IDENTITY | IDENTITY (gắn cột) |
+| Paging chuẩn | OFFSET/FETCH (12c+) | LIMIT/OFFSET, OFFSET/FETCH | OFFSET/FETCH (2012+) |
+| Empty string = NULL | **Có** | Không | Không |
+| NULL handling | NVL (2 args) | COALESCE (n args, chuẩn) | ISNULL (2 args) + COALESCE |
+| Upsert | MERGE (phức tạp) | ON CONFLICT (gọn) / MERGE (15+) | MERGE (phức tạp) |
 
 ### Lỗi hay gặp khi chuyển DB
-1. Code Oracle dùng {{NVL}} -> PG/MSSQL lỗi. Dùng {{COALESCE}}.
-2. Code giả định empty string khác NULL -> Oracle sai logic unique/WHERE.
+1. Code Oracle dùng {{NVL}} → PG/MSSQL lỗi. Fix: dùng {{COALESCE}} mọi nơi.
+2. Code giả định empty string khác NULL → Oracle sai logic unique/WHERE. Fix: thêm {{col IS NULL OR col = ''}}.
 3. {{MERGE}} Oracle/MSSQL cần {{USING}} clause, PG dùng {{ON CONFLICT}} đơn giản hơn.
-4. Sequence Oracle không reset khi truncate; PG sequence độc lập; MSSQL IDENTITY reset bằng {{TRUNCATE}} hoặc {{DBCC CHECKIDENT}}.
-5. {{LAST_INSERT_ID()}} MySQL, {{SCOPE_IDENTITY()}} MSSQL, {{currval}} Oracle, {{lastval()}} PG — không portable.
+4. Sequence Oracle không reset khi {{TRUNCATE}}; PG sequence độc lập; MSSQL IDENTITY reset bằng {{TRUNCATE}}.
+5. {{LAST_INSERT_ID()}} MySQL, {{SCOPE_IDENTITY()}} MSSQL, {{currval}} Oracle, {{lastval()}} PG — không portable. Fix: repository pattern trả ID.
+
+### Code minh hoạ (Repository pattern)
+~~~java
+interface IdGenerator { long nextId(); }
+
+@Repository
+class OracleIdGenerator implements IdGenerator {
+    private final JdbcTemplate jdbc;
+    OracleIdGenerator(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public long nextId() { return jdbc.queryForObject("SELECT seq_order.NEXTVAL FROM dual", Long.class); }
+}
+
+@Repository
+class PgIdGenerator implements IdGenerator {
+    private final JdbcTemplate jdbc;
+    PgIdGenerator(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public long nextId() { return jdbc.queryForObject("SELECT nextval('seq_order')", Long.class); }
+}
+
+@Repository
+class MssqlIdGenerator implements IdGenerator {
+    private final JdbcTemplate jdbc;
+    MssqlIdGenerator(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public long nextId() { 
+        jdbc.update("INSERT INTO orders (...) VALUES (...)"); 
+        return jdbc.queryForObject("SELECT SCOPE_IDENTITY()", Long.class); 
+    }
+}
+~~~
 
 ### Ví dụ đời thực
-Dự án chuyển từ Oracle sang PostgreSQL: code dùng {{NVL}} -> đổi {{COALESCE}}; {{ROWNUM}} paging -> {{OFFSET/FETCH}}; empty string check {{col = ''}} không còn khớp NULL -> thêm {{col IS NULL OR col = ''}}; {{MERGE}} -> {{ON CONFLICT}}; sequence migration: tạo sequence PG, set value = max(id)+1 từ Oracle. Test 2 tuần phát hiện 12 chỗ quên {{COALESCE}} gây NULL propagation.
+Dự án chuyển từ Oracle sang PostgreSQL: code dùng {{NVL}} → đổi {{COALESCE}}; {{ROWNUM}} paging → {{OFFSET/FETCH}}; empty string check {{col = ''}} không còn khớp NULL → thêm {{col IS NULL OR col = ''}}; {{MERGE}} → {{ON CONFLICT}}; sequence migration: tạo sequence PG, set value = {{max(id)+1}} từ Oracle. Test 2 tuần phát hiện 12 chỗ quên {{COALESCE}} gây NULL propagation. Kết quả: 0 bug migration sau go-live.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi nhớ 5 khác biệt chính: (1) Sequence Oracle/PG độc lập, MSSQL IDENTITY gắn cột; (2) Paging Oracle 12c+ và PG/MSSQL dùng OFFSET/FETCH, Oracle cũ dùng ROWNUM; (3) Oracle '' = NULL, PG/MSSQL khác; (4) NVL Oracle, COALESCE chuẩn, ISNULL MSSQL; (5) Upsert: PG ON CONFLICT gọn, Oracle/MSSQL MERGE phức tạp. Khi chuyển DB tôi không copy-paste SQL, mà viết lại theo chuẩn của DB đích và có test integration so sánh kết quả."
+"Tôi nhớ 5 khác biệt chính giữa Oracle, PostgreSQL, MSSQL: (1) Sequence/Identity — Oracle và PG dùng sequence độc lập ({{CREATE SEQUENCE}}, {{GENERATED AS IDENTITY}}), MSSQL dùng {{IDENTITY}} gắn cột; (2) Paging — Oracle 12c+ và PG/MSSQL dùng chuẩn {{OFFSET/FETCH}}, Oracle cũ dùng {{ROWNUM}} phức tạp; (3) Empty string — Oracle coi '' = NULL ({{UNIQUE}} cho nhiều ''), PG/MSSQL phân biệt; (4) NULL handling — Oracle {{NVL}} 2 tham số, PG {{COALESCE}} chuẩn SQL nhiều tham số, MSSQL {{ISNULL}}/{{COALESCE}}; (5) Upsert — PG {{ON CONFLICT}} gọn, atomic, Oracle/MSSQL {{MERGE}} verbose cần {{USING}}. Khi chuyển DB tôi không copy-paste SQL, mà viết lại theo idiom DB đích, bọc trong repository pattern, có test integration so sánh kết quả trên DB thật."
 
-> Senior tip: Đừng viết SQL "chạy được trên cả 3" — nó sẽ kém hiệu năng ở tất cả. Viết theo idiom của DB đang dùng, bọc trong repository pattern, test integration trên DB thật.`,
+### Checklist
+1. Audit codebase: tìm {{NVL}}, {{ISNULL}}, {{ROWNUM}}, {{MERGE}}, {{IDENTITY}}, empty string checks.
+2. Thay {{NVL}}/{{ISNULL}} → {{COALESCE}}; {{ROWNUM}} → {{OFFSET/FETCH}}.
+3. Empty string: thêm {{col IS NULL OR col = ''}} ở PG/MSSQL.
+4. Upsert: PG dùng {{ON CONFLICT}}, Oracle/MSSQL giữ {{MERGE}} (hoặc viết stored proc chung).
+5. Sequence migration: tạo sequence PG, set {{SETVAL(max_id+1)}} từ Oracle.
+6. Test integration: chạy suite trên cả 3 DB (Testcontainers), so sánh kết quả.
+7. Repository pattern: bọc logic DB-specific (ID gen, paging, upsert) behind interface.
+
+> Senior tip: "Đừng viết SQL 'chạy được trên cả 3' — nó sẽ kém hiệu năng ở tất cả. Viết theo idiom của DB đang dùng, bọc trong repository pattern, test integration trên DB thật. Chi phí maintain 3 dialect rẻ hơn debug production do assumption sai."`,
   follow: [
     'Oracle SEQUENCE cache size ảnh hưởng gì khi failover RAC?',
     'PostgreSQL GENERATED AS IDENTITY có reset khi TRUNCATE không?',
@@ -9313,7 +9426,7 @@ CREATE TABLE production_log (
 CREATE INDEX idx_prod_line_date ON production_log (line_id, shift_date, shift_id);
 ~~~
 
-### (1) Sản lượng tích lũy theo ca trong ngày
+### Cơ chế — Tích lũy sản lượng (Cumulative Sum)
 {{ROWS UNBOUNDED PRECEDING}} tính từ đầu partition tới dòng hiện tại.
 ~~~sql
 SELECT
@@ -9328,7 +9441,7 @@ ORDER BY line_id, shift_date, shift_id;
 ~~~
 Kết quả: ca 1 = sản lượng ca 1; ca 2 = ca1+ca2; ca 3 = ca1+ca2+ca3.
 
-### (2) Hiệu suất so với ca trước (delta %)
+### Cơ chế — So với ca trước (LAG)
 {{LAG}} lấy giá trị dòng trước trong cùng partition.
 ~~~sql
 SELECT
@@ -9343,7 +9456,7 @@ FROM production_log;
 ~~~
 Tối ưu: dùng CTE tính LAG một lần.
 
-### (3) Phát hiện ca giảm > 20% so với trung bình 7 ngày
+### Cơ chế — Trung bình trượt 7 ca (Sliding Window Average)
 {{AVG() OVER ... ROWS BETWEEN 6 PRECEDING AND CURRENT ROW}} cửa sổ trượt 7 ca (kể cả ca hiện tại).
 ~~~sql
 WITH stats AS (
@@ -9361,7 +9474,7 @@ WHERE output_qty < avg_7_shifts * 0.8  -- giảm > 20%
 ORDER BY line_id, shift_date, shift_id;
 ~~~
 
-### ROWS vs RANGE — quan trọng
+### ROWS vs RANGE — Quan trọng
 - {{ROWS}}: đếm **số dòng vật lý**. {{ROWS BETWEEN 6 PRECEDING AND CURRENT ROW}} = 7 dòng gần nhất. An toàn cho mọi ORDER BY.
 - {{RANGE}}: đếm theo **giá trị ORDER BY**. {{RANGE BETWEEN INTERVAL '6 days' PRECEDING AND CURRENT ROW}} lấy các dòng có shift_date trong 6 ngày trước. Chỉ dùng cho ORDER BY kiểu số/ngày, **không** dùng cho timestamp có duplicate (sẽ gom toàn bộ dòng cùng timestamp).
 - Mặc định nếu không viết: {{RANGE UNBOUNDED PRECEDING}} (khác với ROWS!). Luôn viết tường minh {{ROWS}} cho cửa sổ trượt dòng.
@@ -9378,7 +9491,7 @@ SELECT DISTINCT ON (line_id, shift_date)
 FROM production_log;
 ~~~
 
-### NTILE(3) — phân chia ba nhóm hiệu suất theo ngày
+### NTILE(3) — Phân chia 3 nhóm hiệu suất
 ~~~sql
 SELECT
     line_id, shift_date, shift_id, output_qty,
@@ -9398,7 +9511,7 @@ FROM production_log;
 Nhà máy 10 dây chuyền, 3 ca/ngày, 6 tháng dữ liệu (~54.000 bản ghi). Query báo cáo hiệu suất ca: trước đây dùng 3 CTE + self-join, chạy 4.2 giây. Chuyển sang window function (cumulative SUM, LAG, AVG 7 ca, NTILE(3)): một CTE duy nhất, chạy 180 ms. Phát hiện ca đêm dây chuyền 7 giảm 25% so với trung bình 7 ca liên tục 3 ngày -> bảo trì dự phòng thay giảm áp suất bơm, tránh downtime 4 tiếng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng window function thay vì self-join cho bài toán chuỗi thời gian trên cùng thực thể. Tích lũy: SUM(...) OVER (PARTITION BY line,date ORDER BY shift ROWS UNBOUNDED PRECEDING). So với ca trước: LAG(output) OVER (...). Trung bình 7 ca trượt: AVG(...) OVER (ROWS BETWEEN 6 PRECEDING AND CURRENT ROW). Phân chia ba nhóm: NTILE(3) PARTITION BY line,date. Luôn dùng ROWS cho cửa sổ đếm dòng, tránh RANGE với timestamp. Window function không dùng trong WHERE nên bọc CTE. Kết quả: query 180 ms thay vì 4 giây, code gọn, dễ bảo trì."
+"Tôi dùng window function thay vì self-join cho bài toán chuỗi thời gian trên cùng thực thể. Tích lũy: {{SUM(...) OVER (PARTITION BY line,date ORDER BY shift ROWS UNBOUNDED PRECEDING)}}. So với ca trước: {{LAG(output) OVER (...)}}. Trung bình 7 ca trượt: {{AVG(...) OVER (ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)}}. Phân chia ba nhóm: {{NTILE(3) PARTITION BY line,date}}. Luôn dùng {{ROWS}} cho cửa sổ đếm dòng, tránh {{RANGE}} với timestamp. Window function không dùng trong {{WHERE}} nên bọc CTE, dùng {{WINDOW}} clause để reuse window spec. Kết quả: query 180 ms thay vì 4 giây, code gọn, dễ bảo trì. Production: phát hiện anomaly ca đêm dây chuyền 7 giảm 25% so với MA7, bảo trì dự phòng tránh downtime 4 tiếng."
 
 > Senior tip: Window function là "SQL nâng cao" nhưng thực tế chỉ là cách viết ngắn gọn cho self-join. Hãy thành thạo ROWS vs RANGE và frame mặc định (RANGE UNBOUNDED PRECEDING) — đó là nơi bug ẩn nhiều nhất.`,
   follow: [
@@ -9437,7 +9550,7 @@ CREATE TABLE lot_mix (
 );
 ~~~
 
-### (1) Tìm tất cả tổ tiên (ancestors) của một lot — đi ngược lên gốc
+### Cơ chế — Tìm tổ tiên (Ancestors)
 ~~~sql
 WITH RECURSIVE ancestors AS (
     -- Anchor: lot xuất phát
@@ -9477,7 +9590,7 @@ WITH RECURSIVE ancestors AS (
 SELECT * FROM ancestors WHERE level > 1;
 ~~~
 
-### (2) Tìm tất cả hậu duệ (descendants) từ một lot gốc — đi xuôi xuống
+### Cơ chế — Tìm hậu duệ (Descendants)
 ~~~sql
 WITH RECURSIVE descendants AS (
     -- Anchor: lot gốc
@@ -9500,7 +9613,7 @@ ORDER BY level;
 ~~~
 Với {{lot_mix}}: JOIN {{lot_mix lm ON lm.parent_lot_id = d.id}} thay vì {{l.parent_lot_id = d.id}}.
 
-### Cycle detection — phòng lặp vô tận
+### Cycle Detection — Phòng lặp vô tận
 Dữ liệu sai có thể tạo cycle: A -> B -> C -> A. Recursive CTE không có cycle detection sẽ chạy mãi (hoặc tới max recursion).
 
 **PostgreSQL 14+**: {{CYCLE}} clause (chuẩn SQL).
@@ -9555,7 +9668,7 @@ CONNECT BY NOCYCLE PRIOR parent_lot_id = id;
 
 **Kết luận**: Viết Recursive CTE cho code portable. Oracle 12c+ cũng hỗ trợ Recursive CTE.
 
-### Tính tổng qty theo cây (rollup)
+### Tính tổng qty theo cây (Rollup)
 ~~~sql
 WITH RECURSIVE tree AS (
     SELECT l.id, l.code, l.parent_lot_id, l.qty, 1 AS level
@@ -9581,7 +9694,7 @@ SELECT SUM(qty) AS total_qty_descendants FROM tree WHERE level > 1;
 Nhà máy thực phẩm 50.000 lot, đồ thị trộn/chia 3 cấp. Khách phàn nàn lot L-8888 có dị vật. Dùng recursive CTE tìm tổ tiên: 0.8 giây trả 12 lot nguyên liệu gốc (gồm 3 lô gà nhập ngày 12/11). Tìm hậu duệ từ 3 lô gà đó: 1.2 giây trả 84 lot thành phẩm (đã bán 67 lot). Thu hồi 67 lot trong 4 tiếng. Oracle CONNECT BY trước đây mất 3 giây và không hỗ trợ nhiều cha (lot_mix) -> phải viết PL/SQL phức tạp. Chuyển sang recursive CTE trên PostgreSQL: code ngắn 60%, hỗ trợ trộn nguyên liệu tự nhiên.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng Recursive CTE {{WITH RECURSIVE}}: anchor chọn lot xuất phát, recursive term JOIN ngược (tìm cha) hoặc xuôi (tìm con) qua parent_lot_id hoặc bảng lot_mix nếu nhiều cha. Luôn có {{WHERE level < 20}} và cycle detection: PG14+ dùng {{CYCLE id SET is_cycle USING path}}, cũ hơn dùng {{ARRAY}} lưu path kiểm tra {{NOT id = ANY(path)}}. Oracle CONNECT BY ngắn hơn nhưng proprietary, không hỗ trợ nhiều cha. Với traceability lot, recursive CTE là lựa chọn chuẩn, portable, và xử lý đồ thị DAG tự nhiên."
+"Tôi dùng Recursive CTE {{WITH RECURSIVE}}: anchor chọn lot xuất phát, recursive term JOIN ngược (tìm cha) hoặc xuôi (tìm con) qua parent_lot_id hoặc bảng lot_mix nếu nhiều cha. Luôn có {{WHERE level < 20}} và cycle detection: PG14+ dùng {{CYCLE id SET is_cycle USING path}}, cũ hơn dùng {{ARRAY}} lưu path kiểm tra {{NOT id = ANY(path)}}. Oracle CONNECT BY ngắn hơn nhưng proprietary, không hỗ trợ nhiều cha. Với traceability lot, recursive CTE là lựa chọn chuẩn, portable, và xử lý đồ thị DAG tự nhiên. Production: recall lot L-8888 dị vật — recursive CTE 0.8s tìm 12 tổ tiên, 1.2s tìm 84 hậu duệ, thu hồi 67 lot trong 4 tiếng. CONNECT BY cũ 3s và không hỗ trợ lot_mix."
 
 > Senior tip: Recursive CTE thực thi breadth-first hoặc depth-first tuỳ planner. Để ổn định, hãy thêm {{ORDER BY level}} ở truy vấn ngoài. Và nhớ: anchor + recursive term phải trả VÙNG CÙNG SỐ CỘT, CÙNG KIỂU — đây là lỗi thường gặp nhất.`,
   follow: [
