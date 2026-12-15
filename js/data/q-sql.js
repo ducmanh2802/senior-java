@@ -12365,5 +12365,349 @@ Chuỗi bán lẻ 4.200 cửa hàng POS offline, doanh thu tháng khoảng 5.200
     'Registry HASH theo account_id bảo đảm unique toàn cục bằng cơ chế nào, và khi nào 16 bucket là chưa đủ?'
   ],
   tags: ['partitioning', 'RANGE', 'value_date', 'late-arriving', 'DETACH', 'ATTACH', 'grace period', 'idempotency', 'unique constraint', 'HASH partition', 'retention', 'lead']
+},
+{
+  id: 'sql-144',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Báo cáo "giao dịch mới nhất mỗi tài khoản" chạy trên bảng transaction partition theo tháng (500 triệu dòng). Bạn dùng LATERAL JOIN hay ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, id DESC)? Khi nào cái nào nhanh hơn, và index composite thế nào để tránh Sort trong cả hai cách?',
+  a: `**Tóm tắt:** LATERAL JOIN chọn đúng N dòng mỗi tài khoản bằng index seek rồi LIMIT, phù hợp khi danh sách tài khoản đầu vào nhỏ (vài trăm). ROW_NUMBER() phải quét và xếp hạng mọi dòng trong phạm vi query rồi mới lọc, phù hợp khi cần kết quả cho hầu hết tài khoản. Cả hai cần index composite trên {{(account_id, created_at DESC, id DESC)}} để phục vụ cả ORDER BY lẫn seek. Bẫy: visibility map cũ khiến Index Only Scan vẫn phải Heap Fetch, làm LATERAL chậm ngang ROW_NUMBER.
+
+### Hiểu nhanh
+Hãy tưởng tượng bạn cần tìm "cuốn sách mới nhất" trên mỗi giá sách trong thư viện. **LATERAL JOIN** giống việc bạn đến từng giá, nhìn cuốn đầu tiên (đã sắp xếp) rồi lấy luôn — chỉ làm vài giá cần thiết. **ROW_NUMBER()** giống việc bạn dán số thứ tự lên **tất cả** cuốn sách trong thư viện rồi mới lọc những cuốn số 1 — tốn công nếu chỉ cần vài giá. Cả hai đều cần "mục lục" (index) đúng thứ tự: giá sách (account_id) → ngày xuất bản giảm dần (created_at DESC) → mã định danh (id DESC) để tie-break.
+
+### Thuật ngữ
+- **LATERAL JOIN**: cho phép subquery trong FROM tham chiếu cột của bảng đứng trước, chạy một lần cho mỗi dòng bảng ngoài.
+- **Index composite**: index trên nhiều cột theo đúng thứ tự, hỗ trợ cả seek theo tiền tố và trả về theo thứ tự.
+- **Index Only Scan**: đọc chỉ index, không chạm heap, cần visibility map đã cập nhật.
+- **Heap Fetches**: số lần Index Only Scan phải quay lại đọc heap vì visibility map chưa xác nhận trang.
+- **Partition pruning**: planner loại bỏ các partition không chứa dữ liệu thỏa điều kiện.
+
+### Cơ chế LATERAL JOIN
+1. Lấy danh sách tài khoản cần báo cáo (WHERE {{account_id IN (...)}} hoặc join từ bảng khách hàng hoạt động).
+2. Với mỗi tài khoản, subquery LATERAL chạy: {{SELECT ... FROM transaction t WHERE t.account_id = a.id ORDER BY t.created_at DESC, t.id DESC LIMIT 1}}.
+3. Nhờ index {{(account_id, created_at DESC, id DESC)}}, planner dùng Index Scan đi thuận (thứ tự trong index đã là created_at DESC, id DESC nên khớp sẵn ORDER BY), seek thẳng đến dòng đầu tiên của tài khoản đó, dừng sau LIMIT 1.
+4. Không có bước sort, không xếp hạng các dòng khác.
+5. Lưu ý partition: subquery trên đây không có điều kiện trên {{created_at}} nên planner phải dò index ở **mọi** partition tháng. {{account_id}} chỉ là cột đầu của index chứ không phải partition key, nên điều kiện trên account_id một mình không prune được partition nào.
+
+~~~sql
+SELECT a.id AS account_id, t.id, t.amount, t.created_at
+FROM account a
+JOIN LATERAL (
+    SELECT id, amount, created_at
+    FROM transaction
+    WHERE account_id = a.id
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+) t ON true
+WHERE a.active = true
+  AND a.id IN (/* danh sách vài trăm tài khoản */);
+~~~
+
+### Cơ chế ROW_NUMBER()
+1. Quét toàn bộ partition (hoặc các partition liên quan theo điều kiện ngày) của bảng transaction.
+2. Xếp hạng theo {{PARTITION BY account_id ORDER BY created_at DESC, id DESC}}.
+3. Lọc {{rn = 1}} ở lớp ngoài (CTE/subquery).
+4. WindowAgg phải duyệt mọi dòng trong phạm vi đó, kể cả các dòng cuối cùng bị lọc bỏ. Việc có phải thêm bước Sort hay không tuỳ planner có tận dụng được index {{(account_id, created_at DESC, id DESC)}} để cho ra dữ liệu đúng thứ tự WindowAgg cần hay không: dùng được index thì tránh Sort nhưng vẫn phải quét hết các dòng trong phạm vi; không dùng được (ví dụ chọn {{SELECT *}} rồi quét tuần tự) thì phải Sort toàn bộ — partition tháng 20 triệu dòng là Sort 20 triệu dòng, chi phí O(N log N).
+
+~~~sql
+WITH ranked AS (
+    SELECT t.*, ROW_NUMBER() OVER (
+        PARTITION BY t.account_id
+        ORDER BY t.created_at DESC, t.id DESC
+    ) AS rn
+    FROM transaction t
+    WHERE t.created_at >= '2026-01-01' AND t.created_at < '2026-02-01'
+)
+SELECT * FROM ranked WHERE rn = 1;
+~~~
+
+### Index composite thiết kế
+Cả hai cách đều cần index **khớp chính xác ORDER BY**:
+~~~sql
+-- Không dùng CONCURRENTLY trực tiếp trên bảng partitioned ở PostgreSQL 15
+-- (chưa hỗ trợ): tạo partitioned index bình thường, hoặc build index
+-- từng partition bằng CONCURRENTLY rồi ALTER INDEX ... ATTACH PARTITION.
+CREATE INDEX idx_txn_acc_created_id
+    ON transaction (account_id, created_at DESC, id DESC);
+~~~
+- {{account_id}} đầu tiên để seek theo tài khoản.
+- {{created_at DESC}} thứ hai để hỗ trợ ORDER BY created_at DESC (Index Scan đi thuận đã cho đúng thứ tự này, không cần Sort node).
+- {{id DESC}} làm tie-break cho ORDER BY id DESC.
+
+### LATERAL vs ROW_NUMBER: khi nào dùng cái nào
+| Tiêu chí | LATERAL JOIN | ROW_NUMBER() |
+|---|---|---|
+| Dữ liệu đầu vào | Ít tài khoản (vài trăm) | Nhiều tài khoản (hầu hết partition) |
+| Chi phí | O(k × số partition phải dò × log n) với k tài khoản | Quét mọi dòng trong phạm vi, O(N) nếu index cho sẵn thứ tự, O(N log N) nếu phải Sort |
+| Partition pruning | Chỉ khi subquery có điều kiện trên {{created_at}} | Chỉ khi CTE có điều kiện trên {{created_at}}; cả hai cách như nhau |
+| Covering index (INCLUDE) | Thêm amount, status vào INCLUDE để Index Only Scan | Cũng dùng được covering index nếu chỉ SELECT các cột trong index/INCLUDE; ví dụ trên dùng {{SELECT *}} nên không |
+
+### Bẫy visibility map & Heap Fetches
+Khi dùng Index Only Scan (covering index với INCLUDE), planner mong đợi không đọc heap. Nhưng nếu autovacuum không kịp cập nhật visibility map (transaction dài, insert/update nhiều), **Heap Fetches** lớn:
+~~~text
+Index Only Scan using idx_txn_acc_created_id on transaction
+  Heap Fetches: 487   <- query trả 500 dòng mà 487 lần vẫn phải đọc heap!
+  Buffers: shared hit=1800 read=320
+~~~
+Khi đó LATERAL JOIN chậm ngang ROW_NUMBER vì phải quay lại heap. Giải pháp: {{VACUUM ANALYZE}} để cập nhật visibility map, hoặc giảm {{autovacuum_vacuum_scale_factor}} cho bảng này. Bỏ INCLUDE không cứu được gì ở đây: Index Scan thường cũng phải đọc heap cho mỗi dòng, số lần Heap Fetch không giảm.
+
+### Ví dụ đời thực
+Bảng transaction 500 triệu dòng, partition RANGE theo tháng. API "giao dịch mới nhất 500 tài khoản VIP" dùng LATERAL JOIN với index {{(account_id, created_at DESC, id DESC) INCLUDE (amount, status)}}. Ban đầu p95 12 ms. Sau 2 tháng, p95 tăng lên 45 ms; EXPLAIN ANALYZE cho thấy Heap Fetches 487/500 dòng do autovacuum không kịp (bảng ghi 50k TPS). Giảm {{autovacuum_vacuum_scale_factor = 0.01}} cho bảng này, p95 quay về 10 ms. Thử ROW_NUMBER cho cùng báo cáo (cần toàn bộ 500 tài khoản): p95 380 ms vì phải quét và WindowAgg trên 20 triệu dòng của partition tháng (kèm Sort khi planner không tận dụng được thứ tự index). Kết luận: LATERAL cho tập nhỏ tài khoản, ROW_NUMBER cho tập lớn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn LATERAL JOIN khi báo cáo chỉ cần vài trăm tài khoản: subquery seek index {{(account_id, created_at DESC, id DESC)}}, LIMIT 1, không sort. Tôi chọn ROW_NUMBER khi cần hầu hết tài khoản: phải quét và WindowAgg trên toàn phạm vi query, và Sort thêm nếu planner không dùng được thứ tự của index. Cả hai cần index composite {{(account_id, created_at DESC, id DESC)}} để khớp ORDER BY. Bẫy tôi gặp: covering index với INCLUDE tưởng nhanh, nhưng Heap Fetches lớn do visibility map cũ làm chậm ngang ROW_NUMBER; lúc đó tôi VACUUM để cập nhật visibility map — bỏ INCLUDE không giảm số lần đọc heap. Muốn prune theo tháng thì cả hai cách đều phải có điều kiện trên created_at; điều kiện account_id một mình không prune được partition nào."
+
+> Senior tip: đừng đoán — hãy chạy EXPLAIN ANALYZE BUFFERS cả hai cách trên partition thật. Nếu Heap Fetches chiếm phần lớn số dòng trả về, lợi ích của Index Only Scan gần như mất hết: mỗi dòng vẫn đọc heap như Index Scan thường, trong khi index INCLUDE to hơn vẫn phải duy trì. LATERAL là "seek & stop", ROW_NUMBER là "scan/WindowAgg & filter" (kèm Sort nếu planner không dùng được thứ tự index); chọn theo độ rộng tập tài khoản đầu vào.
+
+`,
+  follow: [
+    'Khi nào ROW_NUMBER() nhanh hơn LATERAL dù tập tài khoản nhỏ?',
+    'Vì sao Index Only Scan vẫn có Heap Fetches, và autovacuum cấu hình thế nào để giảm?'
+  ],
+  tags: ['LATERAL JOIN', 'ROW_NUMBER', 'partition pruning', 'Index Only Scan', 'Heap Fetches', 'visibility map', 'covering index']
+},
+{
+  id: 'sql-145',
+  topic: 'sql',
+  level: 'senior',
+  q: 'Bảng transaction 2 tỷ dòng partition RANGE theo tháng trên created_at. Bạn tự động hóa vòng đời partition: tạo trước partition tháng sau (premake), tách partition cũ sang archive (DETACH), gộp partition quý (ATTACH), và theo dõi hiệu quả partition pruning. Viết script premake, quy trình DETACH/ATTACH an toàn, và cách đo pruning có thực sự hoạt động.',
+  a: `**Tóm tắt:** Partition RANGE theo tháng cần premake partition tháng sau trước ngày 1 để tránh lỗi "no partition of relation found". DETACH partition cũ (archive) chỉ sau kỳ ân hạn (grace period) để xử lý dữ liệu đến trễ. ATTACH partition quý vào bảng archive giúp gộp lưu trữ. Theo dõi partition pruning bằng {{EXPLAIN}} xem plan còn những partition nào (prune lúc planning thì partition bị loại vắng mặt hẳn, còn đúng 1 partition thì không có node Append), hoặc {{EXPLAIN (ANALYZE)}} / {{auto_explain}} với log_analyze bật xem {{Subplans Removed}} khi prune diễn ra lúc executor khởi tạo. DEFAULT partition là lưới an toàn nhưng không được để dữ liệu vào đó thường xuyên.
+
+### Hiểu nhanh
+Partition giống việc chia một kho lớn thành các phòng theo tháng. **Premake** là dọn sẵn phòng tháng sau trước khi hàng về. **DETACH** là khóa phòng tháng cũ, chuyển sang kho lưu trữ (archive schema). **ATTACH** là gộp nhiều phòng tháng thành một phòng quý cho lưu trữ lâu dài. **Pruning** là khi tìm hàng tháng 3, bạn chỉ mở phòng tháng 3 chứ không lội qua 11 phòng còn lại. Nếu query không có điều kiện partition key, bạn buộc phải mở hết 84 phòng — đó là lúc partition biến thành gánh nặng.
+
+### Thuật ngữ
+- **Premake**: tạo partition cho tháng tới trước ngày 1 (ví dụ chạy cron hàng ngày kiểm tra và tạo nếu thiếu).
+- **Grace period (kỳ ân hạn)**: số ngày giữ partition tháng cũ trước khi DETACH, để chờ dữ liệu đến trễ (POS offline đồng bộ muộn).
+- **DETACH PARTITION**: tách partition khỏi bảng cha, partition thành bảng độc lập; siêu nhanh vì chỉ metadata.
+- **ATTACH PARTITION**: gán một bảng có sẵn làm partition của bảng cha; cần CHECK constraint khớp bound để tránh quét toàn bảng.
+- **DEFAULT partition**: partition hứng dữ liệu không khớp bound nào; là lưới an toàn, nhưng query có điều kiện partition key chỉ chạm đúng một partition tháng sẽ prune luôn DEFAULT, còn query không có điều kiện partition key (hoặc khoảng chạm cả bound lẫn ngoài bound) thì DEFAULT vẫn bị quét.
+- **Subplans Removed**: chỉ xuất hiện trong EXPLAIN ANALYZE khi pruning xảy ra lúc executor khởi tạo (giá trị partition key chưa biết lúc planning, ví dụ tham số {{$1}} của prepared statement) — số partition bị loại ở giai đoạn đó. Prune lúc planning thì partition bị loại vắng mặt hẳn trong plan, không có dòng này.
+
+### Script premake an toàn
+Chạy cron mỗi 6 giờ (hoặc hàng ngày lúc 03:00):
+~~~sql
+DO $$
+DECLARE
+    v_offset int;
+    v_start  date;
+    v_end    date;
+    v_name   text;
+BEGIN
+    FOR v_offset IN 1 .. 2 LOOP
+        v_start := date_trunc('month', CURRENT_DATE + v_offset * interval '1 month')::date;
+        v_end   := v_start + interval '1 month';
+        v_name  := 'transaction_' || to_char(v_start, 'YYYY_MM');
+        -- Kiểm tra đã tồn tại
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relname = v_name AND n.nspname = 'public'
+        ) THEN
+            EXECUTE format(
+                'CREATE TABLE %I PARTITION OF transaction FOR VALUES FROM (%L) TO (%L)',
+                v_name, v_start, v_end
+            );
+            -- Tạo index local cho partition mới (đang rỗng)
+            EXECUTE format(
+                'CREATE INDEX ON %I (account_id, created_at DESC, id DESC)',
+                v_name
+            );
+            RAISE NOTICE 'Created partition %', v_name;
+        END IF;
+    END LOOP;
+END $$;
+~~~
+- Dùng {{DO $$ ... $$}} để chạy logic động trong một câu lệnh.
+- Không dùng {{CREATE INDEX CONCURRENTLY}} trong DO block: lệnh này không chạy được bên trong transaction/function. Partition mới còn rỗng nên {{CREATE INDEX}} thường đủ nhanh và chỉ khoá partition mới.
+- Nếu bảng cha đã có partitioned index {{(account_id, created_at DESC, id DESC)}} thì PostgreSQL tự tạo subindex tương ứng trên partition mới — khi đó bỏ dòng tạo index này để khỏi trùng. Dòng này chỉ cần khi hệ thống quản lý index thủ công theo từng partition.
+- Script tạo sẵn 2 tháng tới (current + 1, current + 2) để an toàn.
+
+### Quy trình DETACH có grace period
+Không DETACH ngay ngày 1 tháng sau. Giữ partition tháng cũ ít nhất **45 ngày** (tuỳ SLA dữ liệu đến trễ):
+~~~sql
+-- Chỉ chạy sau khi chắc chắn không còn dữ liệu đến trễ (ví dụ cron hàng tuần kiểm tra)
+ALTER TABLE transaction DETACH PARTITION transaction_2025_10;
+ALTER TABLE transaction_2025_10 SET SCHEMA archive;
+-- Index, constraint tự chuyển theo; dữ liệu không bị copy.
+~~~
+Trước DETACH, kiểm tra không còn INSERT vào partition đó (chạy {{pg_stat_user_tables}} xem {{n_tup_ins}} không tăng thêm trong vài ngày — bộ đếm này tích luỹ, không bao giờ giảm về 0).
+
+### Gộp partition quý bằng ATTACH
+Archive schema giữ partition theo tháng. Cuối năm, tạo một bảng partitioned cha mới cho quý (đủ bộ cột như transaction) rồi ATTACH thẳng các bảng tháng đã DETACH vào:
+~~~sql
+-- 1. Bảng cha cho quý: phải có ĐẦY ĐỦ cột như transaction rồi mới PARTITION BY
+CREATE TABLE archive.transaction_2025_q4 (
+    LIKE transaction INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+) PARTITION BY RANGE (created_at);
+
+-- 2. ATTACH thẳng các bảng tháng đã DETACH và chuyển sang schema archive
+ALTER TABLE archive.transaction_2025_q4 ATTACH PARTITION archive.transaction_2025_10 FOR VALUES FROM ('2025-10-01') TO ('2025-11-01');
+ALTER TABLE archive.transaction_2025_q4 ATTACH PARTITION archive.transaction_2025_11 FOR VALUES FROM ('2025-11-01') TO ('2025-12-01');
+ALTER TABLE archive.transaction_2025_q4 ATTACH PARTITION archive.transaction_2025_12 FOR VALUES FROM ('2025-12-01') TO ('2026-01-01');
+~~~
+- Không tạo trước các bảng tháng rỗng trùng tên: bảng tháng đã DETACH chính là partition sẽ attach; tạo thêm bảng rỗng cùng tên chỉ gây trùng tên và dữ liệu thật không attach vào được.
+- CHECK constraint khớp bound phải đặt trên **bảng sắp attach** ({{transaction_2025_10}}...) để PostgreSQL khỏi quét kiểm tra bound khi ATTACH; nếu bảng đó chưa có constraint suy ra được bound thì thêm trước, ví dụ {{ALTER TABLE archive.transaction_2025_10 ADD CONSTRAINT ... CHECK (created_at >= '2025-10-01' AND created_at < '2025-11-01')}}. Đặt CHECK trên bảng cha quý không thay thế được việc này.
+- Index local trên các bảng tháng vẫn theo bảng khi attach. Nếu bảng quý có partitioned index, PostgreSQL sẽ attach index local tương đương sẵn có hoặc tạo mới tương ứng trên partition vừa attach.
+
+### Đo partition pruning có thực sự hoạt động
+Dùng {{auto_explain}} hoặc chạy {{EXPLAIN (ANALYZE, BUFFERS)}} trên query thực:
+~~~sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, amount, created_at
+FROM transaction
+WHERE account_id = 8841
+  AND created_at >= '2026-02-10' AND created_at < '2026-02-17';
+~~~
+Nhìn plan (giá trị hằng số nên prune xảy ra lúc planning):
+~~~text
+Index Scan using transaction_2026_02_idx on transaction_2026_02
+  Index Cond: (account_id = 8841 AND created_at >= ... AND created_at < ...)
+~~~
+- 83 partition còn lại **vắng mặt hẳn** trong plan; còn đúng 1 partition nên planner bỏ luôn node Append, không có dòng Subplans Removed nào cả. Thiếu điều kiện {{created_at}} thì plan có node Append với đủ 84 child.
+- {{Subplans Removed: N}} chỉ xuất hiện với EXPLAIN ANALYZE khi pruning xảy ra lúc executor khởi tạo — giá trị partition key chưa biết lúc planning (ví dụ tham số {{$1}} của prepared statement), plan vẫn chứa Append rồi executor loại N partition ngay khi bắt đầu chạy.
+- Prepared statement với generic plan **vẫn prune được**, chỉ là prune ở giai đoạn khởi tạo ở trên chứ không phải lúc planning (plan vẫn chứa cả 84 child, tốn thời gian planning và lock). {{force_custom_plan}} chỉ giảm overhead đó cho báo cáo, không phải điều kiện để prune.
+
+### DEFAULT partition: lưới an toàn, không phải thùng rác
+~~~sql
+CREATE TABLE transaction_default PARTITION OF transaction DEFAULT;
+~~~
+- Dữ liệu sai partition key (ví dụ created_at = '2030-01-01' khi partition chỉ đến 2026) rơi vào DEFAULT.
+- **Không** để DEFAULT chứa dữ liệu thường xuyên: query không có điều kiện partition key buộc quét cả DEFAULT lẫn mọi partition. DEFAULT vẫn nhận partitioned index từ bảng cha như partition thường (index tạo trên bảng cha thì tự có subindex trên DEFAULT); chỉ khi hệ thống tự quản lý index theo từng partition mà quên DEFAULT thì DEFAULT mới thiếu index.
+- Cron hàng tuần: {{SELECT count(*) FROM transaction_default;}} nếu > 0 thì alert — có bug dữ liệu hoặc partition thiếu.
+
+### Bẫy vận hành
+1. **Quên premake**: ngày 1/1 partition tháng 1 chưa có -> INSERT lỗi "no partition of relation found for row" lúc 00:00 giờ cao điểm.
+2. **DETACH quá sớm**: POS offline đồng bộ ngày 30/12 về 2/1 tháng sau, partition tháng 12 đã DETACH -> dữ liệu rơi vào DEFAULT hoặc lỗi.
+3. **ATTACH không có CHECK trên bảng sắp attach**: attach partition 200GB mất 20 phút quét kiểm tra bound (khoá mạnh trên chính partition đó); có CHECK khớp bound trên bảng sắp attach thì gần như metadata-only, < 1 giây.
+4. **Query thiếu điều kiện created_at**: planner không prune, quét 84 partition, chậm gấp 50 lần.
+5. **Prepared statement generic plan**: tham số {{created_at >= $1}} vẫn prune được nhưng ở lúc executor khởi tạo (plan vẫn chứa cả 84 child, tốn planning/lock) — xem {{Subplans Removed}} trong EXPLAIN ANALYZE; chỉ dùng {{SET LOCAL plan_cache_mode = force_custom_plan}} khi overhead planning/locking đó là vấn đề.
+
+### Ví dụ đời thực
+Bảng transaction 2 tỷ dòng, 84 partition tháng. Cron premake chạy 6h/lần tạo 2 tháng tới. Grace period 45 ngày. DETACH/ATTACH quý chạy cuối tháng. {{auto_explain.log_min_duration = '500ms'}} kèm {{log_analyze = true}} bắt query chậm. Một đêm query báo cáo quên {{WHERE created_at ...}}, {{auto_explain}} ghi {{Subplans Removed: 0}}, alert Slack. Dev sửa thêm điều kiện, pruning quay về 1 partition, query 12s -> 45ms. Grace period 45 ngày bắt được 2.300 giao dịch POS offline đến trễ mỗi quý. DEFAULT partition alert 1 lần/năm do bug POS gán năm 2030.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia vòng đời partition thành 4 giai đoạn: premake (tạo trước 2 tháng), active (ghi dữ liệu), grace period (45 ngày chờ dữ liệu trễ), archive (DETACH sang schema archive, gộp quý bằng ATTACH có CHECK constraint). Premake cron 6h/lần tạo partition tháng sau, tạo luôn index local. DETACH chỉ sau 45 ngày và {{n_tup_ins}} không tăng thêm. ATTACH quý dùng CHECK constraint trên bảng sắp attach để metadata-only. Tôi đo pruning bằng EXPLAIN ANALYZE (partition bị loại vắng mặt trong plan khi prune lúc planning, hoặc nằm ở {{Subplans Removed}} khi prune lúc executor khởi tạo), bật auto_explain log_min_duration 500ms để bắt query thiếu điều kiện partition key. DEFAULT partition là lưới an toàn, có alert nếu có dữ liệu. Bẫy lớn nhất: query thiếu điều kiện created_at khiến planner quét 84 partition, và prepared statement generic plan dù vẫn prune lúc executor khởi tạo thì vẫn tốn planning/lock cả 84 partition -> cân nhắc force_custom_plan cho báo cáo."
+
+> Senior tip: partition không tự động làm nhanh — nó chỉ nhanh khi query có điều kiện partition key. Hãy đo pruning như một KPI: nếu query chỉ cần 1 tháng mà số partition bị loại ở cả hai giai đoạn (vắng mặt trong plan + Subplans Removed) nhỏ hơn tổng partition - 1 thì có query đang quét lung tung. Premake, grace period, DEFAULT alert là ba cái "bình an" để hệ thống không bao giờ downtime vì partition.
+
+`,
+  follow: [
+    'DETACH PARTITION CONCURRENTLY khác DETACH PARTITION ở điểm nào, và khi nào nên dùng?',
+    'Prepared statement generic plan vẫn prune được ở lúc executor khởi tạo: khác gì so với prune lúc planning, và khi nào vẫn nên dùng force_custom_plan?',
+    'Khi nào nên dùng DEFAULT partition, và làm sao ngăn nó trở thành "thùng rác" ẩn dữ liệu lỗi?'
+  ],
+  tags: ['partitioning', 'RANGE', 'premake', 'DETACH', 'ATTACH', 'grace period', 'partition pruning', 'auto_explain', 'DEFAULT partition', 'archive', 'zero-downtime']
+},
+{
+  id: 'sql-146',
+  topic: 'sql',
+  level: 'lead',
+  q: 'Bảng transaction partition theo tháng trên created_at, bảng order_item tham chiếu tới transaction và cũng partition theo tháng trên created_at. Bạn thiết kế referential integrity thế nào: FK composite khai báo trên order_item, trigger kiểm tra, hay bỏ FK dùng application logic? Phân tích trade-off và case production.',
+  a: `**Tóm tắt:** Từ PostgreSQL 12+ (gồm bản 15), FK được phép khi cả hai bảng đều partition, miễn khoá được tham chiếu là PK/unique của bảng cha — mà PK trên bảng partition bắt buộc chứa partition key. Transaction partition theo tháng trên created_at nên PK phải là {{(id, created_at)}}, và order_item phải mang cả {{transaction_id}} lẫn {{transaction_created_at}} để khai FK composite. Chỉ tham chiếu mỗi {{transaction(id)}} sẽ lỗi vì không tồn tại unique constraint đó. Khi không mang được composite key vào bảng con thì mới cân nhắc (2) trigger kiểm tra tự viết, hoặc (3) bỏ FK ở DB và đảm bảo bằng application logic + idempotency key + job đối soát định kỳ. Trade-off: FK composite an toàn nhất nhưng DETACH partition cha bị chặn khi còn dòng con tham chiếu; trigger chậm INSERT nhưng linh hoạt; application logic nhanh nhất nhưng có race window và cần đối soát. Case production: 1.200 dòng order_item bị báo mồ côi vì race condition khi INSERT order_item song song với DETACH partition transaction (dữ liệu thực ra còn nguyên ở cả hai phía bảng đã tách).
+
+### Hiểu nhanh
+Foreign key (FK) là "hợp đồng" database tự thực thi: "mọi order_item phải trỏ đến một transaction tồn tại". Nhiều người nhớ nhầm rằng PostgreSQL cấm FK giữa hai bảng partition. Từ PG 12+ (gồm PostgreSQL 15), FK được phép ở cả hai phía partition — miễn cột được tham chiếu là PK/unique constraint của bảng cha. Cái bị cấm là kiểu tham chiếu như {{REFERENCES transaction(id)}} ở đây: transaction partition theo created_at nên PK của nó bắt buộc là {{(id, created_at)}}, không tồn tại unique constraint {{(id)}} đơn độc. Muốn dùng FK thật, order_item phải mang thêm {{transaction_created_at}} để khớp đúng khoá composite đó.
+
+### Thuật ngữ
+- **Referential integrity**: tính toàn vẹn tham chiếu — dữ liệu con luôn có cha hợp lệ.
+- **Partitioned table**: bảng được chia thành nhiều partition con theo khóa (RANGE/LIST/HASH).
+- **Trigger {{RI_FKey_check_ins}}**: trigger nội bộ PostgreSQL chạy trước INSERT vào bảng con, SELECT trên bảng cha để kiểm tra FK.
+- **Idempotency key**: khóa do client sinh (external_id) để server nhận ra request lặp, dùng {{INSERT ... ON CONFLICT}}.
+- **DETACH PARTITION**: tách partition khỏi bảng cha; partition thành bảng độc lập nằm ngoài cây partition. Nếu còn FK composite thật trỏ vào partition này thì DETACH bị chặn cho tới khi xử lý xong dòng con.
+
+### Khi nào FK giữa hai bảng partition dùng được
+Điều kiện duy nhất về khoá: PK/unique của bảng cha partitioned phải chứa mọi cột partition key. FK khai trên order_item phải tham chiếu trọn bộ khoá đó, nên bảng con bắt buộc lưu cả {{transaction_id}} lẫn {{transaction_created_at}}. Nhờ composite đó, lúc INSERT order_item, PostgreSQL chỉ cần kiểm tra đúng 1 partition cha chứa transaction (theo {{transaction_created_at}}) chứ không phải dò cả 84 partition; ngược lại nếu chỉ có mỗi transaction_id thì không cách nào biết dòng cha nằm ở partition tháng nào.
+
+### Ba giải pháp thực tế
+
+#### 1. FK composite thật (cả hai bảng đều partition)
+~~~sql
+CREATE TABLE transaction (
+    id         bigint NOT NULL,
+    created_at timestamptz NOT NULL,
+    amount     numeric,
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE order_item (
+    id                     bigint NOT NULL,
+    transaction_id         bigint NOT NULL,
+    transaction_created_at timestamptz NOT NULL,
+    amount                 numeric,
+    created_at             timestamptz NOT NULL,
+    PRIMARY KEY (id, created_at),
+    FOREIGN KEY (transaction_id, transaction_created_at)
+        REFERENCES transaction (id, created_at)
+) PARTITION BY RANGE (created_at);
+
+CREATE INDEX ON order_item (transaction_id, transaction_created_at);
+~~~
+**Cả hai bảng đều partition được** — từ PostgreSQL 12+. **Chỉ đúng khi** order_item mang cả {{transaction_created_at}} và tham chiếu trọn khoá {{(id, created_at)}}; viết {{REFERENCES transaction(id)}} một mình sẽ lỗi "there is no unique constraint matching given keys".
+- **Ưu**: database tự kiểm tra cả INSERT/UPDATE phía con lẫn DELETE/UPDATE phía cha, không cần trigger tự viết; composite giúp chỉ kiểm tra 1 partition cha.
+- **Nhược**: bảng con phải mang partition key của cha; index trên cột tham chiếu phải tự tạo (PostgreSQL không tự tạo); DETACH partition cha khi còn dòng con tham chiếu sẽ bị FK chặn lại; thêm FK dạng validated trực tiếp trên bảng partition lớn phải quét kiểm tra và giữ khoá mạnh lâu (ở PostgreSQL 15 chưa có NOT VALID trên partitioned table).
+
+#### 2. Trigger kiểm tra thủ công (giả lập FK)
+Trên order_item (partition), tạo trigger {{BEFORE INSERT}} tự SELECT trên transaction:
+~~~sql
+CREATE OR REPLACE FUNCTION check_txn_exists() RETURNS trigger AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM transaction WHERE id = NEW.transaction_id AND created_at = NEW.transaction_created_at) THEN
+        RAISE EXCEPTION 'FK violation: transaction % not found', NEW.transaction_id USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_order_item_txn_fk
+BEFORE INSERT ON order_item
+FOR EACH ROW EXECUTE FUNCTION check_txn_exists();
+~~~
+- **Ưu**: order_item có thể partition; logic kiểm tra tùy chỉnh; nếu mang đủ {{transaction_created_at}} thì SELECT trên cha prune được xuống đúng 1 partition (chỉ có mỗi transaction_id thì phải dò index ở mọi partition cha).
+- **Nhược**: mỗi INSERT phải SELECT trên bảng cha (index seek trên PK), chậm hơn FK nội bộ; trigger chạy trong cùng transaction nên giữ khoá đọc trên bảng cha trong chốc lát; nếu DETACH partition cha chen vào giữa, trigger có thể thấy "không tồn tại" và từ chối INSERT hợp lệ. Trigger mẫu trên chỉ bao phủ INSERT — muốn chặt chẽ phải gắn thêm cho {{BEFORE UPDATE OF transaction_id, transaction_created_at}}, và trigger phía con không ngăn được DELETE ở cha tạo dòng mồ côi (muốn chặn chiều đó cần FK thật hoặc thêm trigger phía cha).
+
+#### 3. Application logic + idempotency + đối soát (không FK ở DB)
+- Client sinh {{external_id}} cho order_item, server {{INSERT ... ON CONFLICT (external_id, created_at) DO NOTHING}} — lưu ý unique index trên order_item vốn partition theo {{created_at}} nên bắt buộc chứa created_at; không tồn tại unique index {{(external_id)}} đơn độc trên bảng partitioned.
+- Application kiểm tra transaction tồn tại **trước** khi INSERT order_item (SELECT id FROM transaction WHERE id = ?).
+- Job đối soát hàng ngày: {{SELECT oi.* FROM order_item oi LEFT JOIN transaction t ON t.id = oi.transaction_id WHERE t.id IS NULL}} -> báo cáo order_item mồ côi. Job này phải tra cứu cả các partition cha đã DETACH sang archive, nếu không sẽ báo mồ côi giả các dòng con trỏ tới transaction đã tách khỏi cây partition.
+- **Ưu**: INSERT nhanh nhất (không trigger, không FK check); order_item partition thoải mái.
+- **Nhược**: có cửa sổ race condition (SELECT thấy transaction, nhưng trước khi INSERT order_item, transaction bị DETACH/DELETE); cần job đối soát bắt mồ côi.
+
+### Trade-off bảng so sánh
+| Giải pháp | INSERT latency | Dữ liệu mồ côi | Phức tạp vận hành | Hỗ trợ partition order_item |
+|---|---|---|---|---|
+| FK composite (cả hai partition) | thấp–trung bình (seek PK ở đúng 1 partition cha nhờ composite) | 0 | trung bình: con phải mang transaction_created_at; DETACH cha bị chặn khi còn con | **Có** |
+| Trigger kiểm tra | trung bình (index seek) | 0 với INSERT/UPDATE đã bao phủ; DELETE ở cha vẫn tạo mồ côi được | trung bình | **Có** |
+| App logic + đối soát | thấp nhất | có thể có (race window) | cao (cần job, alert) | **Có** |
+
+### Cạm bẫy production: DETACH partition cha khi con đang INSERT
+Case thật (khi dùng trigger/app logic, không dùng FK composite): Bảng transaction partition tháng, order_item partition tháng có trigger kiểm tra FK. Cron DETACH partition tháng 10 lúc 02:00. Cùng lúc, đơn hàng online INSERT order_item cho transaction tháng 10 (vừa tạo giây trước). Trigger SELECT trên transaction **không thấy** transaction nữa: partition tháng 10 vừa DETACH xong ở khoảng giữa lúc transaction được tạo và lúc INSERT order_item, nên dòng cha nằm ở bảng đã tách, không còn thuộc bảng cha partitioned. Trigger ném exception, đơn hàng lỗi 500, khách khiếu nại. Với FK composite thật (giải pháp 1), DETACH partition cha còn dòng con tham chiếu sẽ bị PostgreSQL chặn lại chứ không lặng lẽ tách ra — race này chỉ xảy ra ở trigger/app logic.
+
+**Giải pháp:**
+- **Grace period DETACH**: chỉ DETACH khi chắc chắn không còn INSERT vào partition đó (theo dõi {{pg_stat_user_tables.n_tup_ins}} không tăng thêm trong 7 ngày).
+- **Khoá DETACH**: chạy DETACH trong transaction có {{lock_timeout = '5s'}}; nếu có INSERT đang chạy, DETACH chờ rồi fail nhanh, không block INSERT lâu.
+- **Application retry đúng cách**: bắt FK violation rồi retry mù sau 100ms không cứu được — dòng cha đã DETACH sẽ không bao giờ hiện lại trong bảng cha. App phải tra cứu cả bảng archive tương ứng theo partition key của cha, không thấy ở cả hai nơi mới là FK violation thật; retry chỉ hợp khi lỗi do transaction cha chưa commit kịp.
+
+### Case production: 1.200 dòng order_item bị báo mồ côi sau DETACH
+Hệ thống điện tử partition transaction và order_item theo tháng. Dùng giải pháp 3 (app logic + đối soát). Cron lỗi chạy lúc 02:00 ngày 1/4 DETACH thẳng partition transaction tháng 3 (không grace period). Cùng lúc, 1.200 request đặt hàng cho transaction tháng 3 (vừa tạo) INSERT order_item. App logic SELECT transaction thấy tồn tại -> INSERT order_item thành công. Nhưng transaction sau đó bị DETACH -> các order_item này trỏ tới dòng cha đã rời khỏi bảng cha. Job đối soát đêm chỉ join với bảng cha nên báo 1.200 dòng mồ côi. Thực chất không mất dòng nào ở cả hai phía — dòng con vẫn trong order_item, dòng cha vẫn nguyên trong bảng đã DETACH — mà là hai nửa dữ liệu bị tách khỏi cùng một cây partition. Nguyên nhân: cửa sổ race giữa SELECT kiểm tra và INSERT order_item, cộng với DETACH không chờ grace period làm transaction "biến mất" khỏi mắt trigger/app (nhưng dữ liệu không hề bị xoá).
+
+**Sửa:**
+- Thêm cột {{transaction_created_at}} vào order_item, FK composite (hoặc logic kiểm tra) dùng cả transaction_id lẫn transaction_created_at.
+- Job đối soát chạy **mỗi 15 phút** thay vì hàng ngày.
+- DETACH chỉ sau 45 ngày grace period, và cron DETACH chạy lúc 03:00 khi traffic thấp nhất.
+- Thêm advisory lock namespace cho DETACH: {{pg_advisory_xact_lock(7002, 202603)}}; application INSERT order_item lấy shared advisory lock bằng {{pg_try_advisory_xact_lock_shared(7002, 202603)}} (hàm try trả về false thay vì chờ nếu DETACH đang giữ khoá độc quyền) -> INSERT rollback và retry sau 1s. Tháng khoá lấy theo {{transaction_created_at}} của cha.
+
+### Trả lời mẫu khi phỏng vấn
+"PostgreSQL 12+ cho phép FK ở cả hai phía partition, miễn khoá được tham chiếu là PK/unique của bảng cha và bắt buộc chứa partition key của cha. Với transaction partition theo created_at, PK phải là (id, created_at), nên order_item phải mang cả transaction_id lẫn transaction_created_at và khai FK composite (transaction_id, transaction_created_at) REFERENCES transaction(id, created_at); chỉ REFERENCES transaction(id) sẽ lỗi vì không có unique constraint khớp. Tôi có ba lựa chọn: (1) FK composite thật — an toàn nhất, cả hai bảng đều partition được, nhưng con phải mang partition key của cha và DETACH partition cha khi còn dòng con tham chiếu sẽ bị chặn; (2) trigger kiểm tra — dùng khi không mang được composite key, chặt chẽ chiều INSERT/UPDATE nhưng INSERT chậm hơn và DETACH chồng INSERT có thể làm trigger báo lỗi giả; (3) application logic + idempotency key + job đối soát — nhanh nhất nhưng có race window và cần đối soát. Tôi từng có 1.200 dòng bị báo mồ côi vì cron DETACH không grace period chồng INSERT (dữ liệu thực ra còn nguyên hai phía, chỉ lệch khỏi cây partition); sau khi thêm grace period 45 ngày, advisory lock cho DETACH/INSERT và job đối soát tra cả archive, 0 dòng mồ côi giả 6 tháng liên tiếp."
+
+> Senior tip: FK ở DB là "unit test chạy mãi mãi" — với PostgreSQL 12+ hãy ưu tiên FK composite thật (khoá cha chứa partition key) thay vì mặc định bỏ FK chỉ vì cả hai bảng đều partition. Chỉ khi không mang được partition key của cha vào bảng con mới chuyển sang trigger hoặc app logic + đối soát, và **luôn có job đối soát** chạy thường xuyên. DETACH partition (khi không dùng FK thật) là lúc nguy hiểm nhất: dữ liệu cha rời khỏi bảng cha trong khi con vẫn đang được ghi. Advisory lock là cách rẻ nhất để đồng bộ hai bên.
+
+`,
+  follow: [
+    'Trigger FK trên bảng partition có thể dùng partition pruning để chỉ kiểm tra partition cha liên quan không?',
+    'Advisory lock cho DETACH và INSERT: tại sao dùng pg_advisory_xact_lock cho DETACH mà pg_try_advisory_xact_lock_shared cho INSERT?',
+    'Khi nào nên chấp nhận "dữ liệu mồ côi tạm thời" và đối soát sau, thay vì chặn ở trigger?'
+  ],
+  tags: ['foreign key', 'partitioned table', 'trigger', 'referential integrity', 'DETACH PARTITION', 'advisory lock', 'idempotency', 'reconciliation', 'race condition']
 }
 );
