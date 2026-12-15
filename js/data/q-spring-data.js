@@ -15795,11 +15795,11 @@ Spring chính thức khuyến nghị constructor injection; từ Spring 4.3, m�
 - **{{Map<String, T>}} rỗng**: không có lỗi, chỉ là không có notifier nào chạy — nên có một test khẳng định số lượng bean tối thiểu.
 - **Inject theo kiểu khi có hai bean**: lỗi lúc chạy với thông báo {{NoUniqueBeanDefinitionException}} kèm tên field/param — đọc kỹ tên đó để biết chỗ nào thiếu {{@Qualifier}}.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Một service quản lý đơn hàng có 14 field {{@Autowired}}, trong đó {{FraudClient}} khai báo {{required = false}} vì "môi trường test không có module chống gian lận". Ở production, một lần deploy nhầm profile đã loại module đó khỏi context: service vẫn khởi động bình thường, mọi đơn không đi qua bước chấm điểm gian lận, khoảng 400 đơn/ngày bị duyệt mà không kiểm tra, thiệt hại quy ra khoảng 180 triệu đồng. Điều tra rất lâu vì không có log lỗi nào: field đơn giản là {{null}}, và dòng gọi {{fraudClient.score(order)}} nằm sau một {{if (fraudClient != null)}} nên im lặng bỏ qua. Sửa: chuyển sang constructor + {{ObjectProvider}}, thêm health check "có mặt FraudClient", và thêm một test khởi động context với từng profile để khẳng định bean bắt buộc tồn tại. Kết quả: profile thiếu bean làm deploy fail ngay ở CI thay vì âm thầm bỏ nghiệp vụ.
 
 ### Trả lời mẫu khi phỏng vấn
-"@Autowired do AutowiredAnnotationBeanPostProcessor xử lý, không phải JVM. Ở bước populateBean, post-processor này quét field và method có @Autowired, @Inject hoặc @Value, dựng InjectionMetadata rồi cache theo class, sau đó gọi resolveDependency cho từng điểm inject. resolveDependency tìm bean theo kiểu, nếu nhiều thì ưu tiên @Primary rồi @Priority rồi tên field, còn Map và ObjectProvider là các kiểu đặc biệt được xử lý riêng. Constructor injection chạy sớm hơn, trong createBeanInstance, nên nó là một phần của việc tạo object: dependency là final, không thể null, test được bằng new, và lỗi thiếu bean nổ ngay lúc khởi động. Vì vậy tôi dùng constructor injection cho dependency bắt buộc, và ObjectProvider cho dependency tuỳ chọn thay vì @Autowired(required=false) rồi null. Tôi cũng tránh @Autowired trên field static vì Spring bỏ qua, và luôn đọc kỹ UnsatisfiedDependencyException để biết field nào thiếu bean."
+"@Autowired do AutowiredAnnotationBeanPostProcessor xử lý, không phải JVM. Ở bước populateBean, post-processor này quét field và method có @Autowired, @Inject hoặc @Value, dựng InjectionMetadata rồi cache theo class, sau đó gọi resolveDependency cho từng điểm inject. resolveDependency tìm bean theo kiểu, nếu nhiều thì ưu tiên @Primary rồi @Priority rồi tên field, còn Map và ObjectProvider là các kiểu đặc biệt được xử lý riêng. Constructor injection chạy sớm hơn, trong createBeanInstance, nên nó là một phần của việc tạo object: dependency là final, không thể null, test được bằng new, và lỗi thiếu bean nổ ngay lúc khởi động. Vì vậy tôi dùng constructor injection cho dependency bắt buộc, và ObjectProvider cho dependency tuỳ chọn thay vì @Autowired(required=false) rồi null. Tôi cũng tránh @Autowired trên field static vì Spring bỏ qua, và luôn đọc kỹ UnsatisfiedDependencyException để biết field nào thiếu bean. Tôi phân biệt rõ ba kiểu inject: constructor cho dependency bắt buộc, setter chỉ dùng khi thật sự cần thay đổi sau khởi tạo, còn field injection tôi gần như không dùng trong code mới vì nó che giấu dependency và khó test. Khi gặp lỗi khởi động tôi đọc chuỗi nguyên nhân từ ngoài vào trong để thấy chính xác điểm inject nào thiếu bean."
 
 > Senior tip: nguyên tắc của tôi là "mọi dependency bắt buộc phải nằm trên constructor; dependency tuỳ chọn phải tự nói rõ khi vắng mặt thì làm gì". Khi một class có quá 6 tham số constructor, đó không phải vấn đề của Spring mà là dấu hiệu class đang làm quá nhiều việc — hãy tách nó.`,
 
@@ -15831,7 +15831,7 @@ Trong Spring Boot, {{TaskExecutionAutoConfiguration}} tạo bean {{applicationTa
 - Nó cũng là pool chạy {{parallelStream}}. Mọi task ở đây được giả định là "ngắn và không chặn".
 - Nếu 8 CPU, bạn có 7 worker. Mỗi request gọi 5 API đối tác mất 2 giây, 100 request đồng thời → 500 task blocking xếp hàng trên 7 worker; CPU gần như 0% nhưng p99 bùng nổ.
 - Triệu chứng nhận biết: thread dump cho thấy toàn {{ForkJoinPool.commonPool-worker-*}} đang ở {{socketRead}} hoặc {{park}}, và {{parallelStream}} ở chỗ khác trong app bỗng chậm theo.
-- Trên máy một CPU, {{CompletableFuture}} dùng {{ThreadPerTaskExecutor}} (mỗi task một thread mới), nên hành vi lại khác — đừng viết code dựa vào số CPU của máy dev.
+- Số worker của {{commonPool}} phụ thuộc {{availableProcessors()}} của máy chạy, nên đừng viết code dựa vào số CPU của máy dev.
 
 ### 3. Code: executor riêng, timeout, xử lý lỗi
 ~~~java
@@ -15892,7 +15892,7 @@ Ba chi tiết quan trọng:
 - **Mất context**: stage chạy ở thread khác nên MDC (trace id) và {{SecurityContext}} không tự truyền; dùng {{TaskDecorator}} hoặc {{ContextSnapshot}} nếu cần.
 - **Đặt {{@Async}} và {{@Transactional}} cùng method**: transaction gắn với thread, xem câu về thứ tự advisor.
 
-### 8. Ví dụ đời thực
+### Ví dụ đời thực
 Một aggregator báo giá chứng khoán gọi 5 API đối tác bằng {{supplyAsync}} mặc định. Ngày thường p99 800ms, không ai để ý. Flash sale 300 request/giây: 7 worker của {{commonPool}} đều nằm trong {{socketRead}}, các request khác phải xếp hàng, p99 nhảy lên 45 giây; đồng thời job báo cáo cuối ngày dùng {{parallelStream}} bị "đói" CPU và chạy chậm 40 phút, khiến báo cáo gửi trễ. Điều tra: thread dump cho thấy 7 thread {{ForkJoinPool.commonPool-worker-*}} đều chờ I/O, CPU chỉ 12%. Xử lý: chuyển sang {{ThreadPoolExecutor}} riêng 16–32 thread với queue 200, đặt {{orTimeout(1500ms)}} cho từng call, {{exceptionally}} trả {{Quote.unavailable}}, và thêm bulkhead {{Semaphore(50)}} cho toàn bộ request. Kết quả: p99 còn 1.8 giây, 0.6% request nhận giá trị mặc định nhưng không treo, job báo cáo trở lại bình thường, và metric {{executor.queued}} bắt được quá tải trước khi khách gọi.
 
 ### Trả lời mẫu khi phỏng vấn
@@ -15961,10 +15961,10 @@ Hai chi tiết hay bị bỏ sót:
 
 1. Nếu {{@Transactional}} có {{transactionManager}} hoặc {{value}} (ví dụ {{@Transactional("ledgerTx")}}), dùng đúng tên bean đó.
 2. Nếu không, tìm mọi bean {{TransactionManager}} trong context. Nếu chỉ có một, dùng nó.
-3. Nếu có nhiều, thử bean tên {{transactionManager}}.
-4. Nếu vẫn không phân định được: {{NoUniqueBeanDefinitionException}}.
+3. Nếu có nhiều, thử bean tên {{transactionManager}} (hoặc qualifier đặt trên target nếu có).
+4. Nếu vẫn không phân định được một cách không mơ hồ, đừng trông chờ vào suy đoán của Spring: với DB thứ hai, luôn chỉ định tường minh bằng qualifier (ví dụ {{@Transactional("ledgerTx")}}) thay vì để mặc định tự quyết định.
 
-Điểm cực kỳ quan trọng: bước 4 xảy ra **lúc gọi method** (advisor xác định transaction manager khi invoke), không phải lúc khởi động. Vì vậy một app có hai transaction manager vẫn boot xanh, rồi nổ ở request ghi đầu tiên — smoke test chỉ gọi health check sẽ không bắt được.
+Điểm cực kỳ quan trọng: bước trên xảy ra **lúc gọi method** (advisor xác định transaction manager khi invoke), không phải lúc khởi động. Vì vậy một app có hai transaction manager vẫn boot xanh, rồi vấn đề (không phân định được, hoặc chọn transaction manager mặc định không đúng DB cần ghi) mới lộ ở request ghi đầu tiên — smoke test chỉ gọi health check sẽ không bắt được.
 
 ### 4. Hai DB thì có atomic không
 {{@Transactional}} chỉ mở transaction trên **một** {{PlatformTransactionManager}} → một {{EntityManager}} → một {{Connection}} → một transaction của một DB. Câu lệnh trên DB còn lại không nằm trong transaction đó và tự commit từng câu. Ba lựa chọn:
@@ -15989,17 +15989,17 @@ Với luồng tiền, tôi không dùng best-effort: hoặc gộp về một DB 
 
 ### 6. Pitfall thật trên production
 - **{{@EnableJpaRepositories}} không khai báo {{basePackages}}**: nó scan toàn bộ package → entity bị map hai lần hoặc repository của DB này dùng EMF của DB kia. Lỗi kiểu {{Table "orders" is mapped twice}}.
-- **{{spring.jpa.*}} chỉ áp cho EMF của Boot**: EMF khai báo tay phải tự set {{hibernate.dialect}}, {{ddl-auto}}, {{open-in-view}}. Rất nhiều team tưởng đã tắt OSIV nhưng thực ra chỉ áp cho DB chính.
+- **{{spring.jpa.*}} chỉ áp cho EMF của Boot**: EMF khai báo tay phải tự cấu hình các thuộc tính JPA/Hibernate cần thiết (ví dụ {{hibernate.hbm2ddl.auto}}, và {{hibernate.dialect}} nếu muốn cố định thay vì để Hibernate tự nhận diện từ JDBC metadata); OSIV ({{spring.jpa.open-in-view}}) cũng không tự áp như mong đợi cho EMF khai báo tay. Rất nhiều team tưởng đã tắt OSIV nhưng thực ra chỉ áp cho DB chính.
 - **Flyway chỉ migrate DataSource chính**: DB ledger không được migrate, thiếu cột, job đêm insert lỗi âm thầm. Phải có hai bean {{Flyway}} với {{@FlywayDataSource}}.
 - **Health check chỉ kiểm tra DB chính**: {{DataSourceHealthIndicator}} của Boot chỉ soi bean {{@Primary}}; ledger chết mà readiness vẫn xanh → Kubernetes không restart pod.
 - **{{@PersistenceContext}} không có {{unitName}}**: hai EMF → {{NoUniqueBeanDefinitionException}} khi inject {{EntityManager}}.
 - **{{@Transactional}} trên method ghi cả hai DB**: chỉ một DB được rollback, DB kia đã ghi → phải thiết kế lại theo outbox/bù trừ, không có cách nào "vá" bằng annotation.
 
-### 7. Ví dụ đời thực
-Một core banking 12 service, 40.000 giao dịch/ngày, thêm {{ledgerDataSource}} (không primary) để ghi sổ cái. Sau deploy, cả cụm crashloop với {{BeanCreationException: Field em in OrderService required a bean of type 'EntityManagerFactory' that could not be found}}: thêm DataSource thứ hai làm {{HibernateJpaConfiguration}} rút lui. Downtime 2 giờ, khoảng 1.400 giao dịch bị từ chối. Sửa tạm: đặt {{@Primary}} cho DataSource core và khai báo {{coreEmf}}/{{coreTx}} tường minh. Ngay sau đó, 3 giao dịch ném {{NoUniqueBeanDefinitionException}} vì {{@Transactional}} không có qualifier — sửa bằng {{@Transactional("coreTx")}} và gọi {{ledgerTx}} tường minh ở bước ghi sổ. Tệ hơn, đối soát phát hiện 2 ngày sổ cái thiếu 168 triệu: {{spring.flyway}} chỉ migrate DB chính, bảng {{ledger_entry}} thiếu cột {{reference}} nên insert fail trong job đêm mà không ai để ý. Sửa: hai bean {{Flyway}} với {{@FlywayDataSource}}, thêm health indicator cho ledger, và thêm test khởi động context với cả hai DataSource để CI bắt lỗi ngay.
+### Ví dụ đời thực
+Một core banking 12 service, 40.000 giao dịch/ngày, thêm {{ledgerDataSource}} (không primary) để ghi sổ cái. Sau deploy, cả cụm crashloop với {{BeanCreationException: Field em in OrderService required a bean of type 'EntityManagerFactory' that could not be found}}: thêm DataSource thứ hai làm {{HibernateJpaConfiguration}} rút lui. Downtime 2 giờ, khoảng 1.400 giao dịch bị từ chối. Sửa tạm: đặt {{@Primary}} cho DataSource core và khai báo {{coreEmf}}/{{coreTx}} tường minh. Ngay sau đó, một số giao dịch ghi sổ cái không dùng đúng {{ledgerTx}} vì {{@Transactional}} ở bước đó không có qualifier — sửa bằng chỉ định tường minh {{@Transactional("ledgerTx")}} ở bước ghi sổ. Tệ hơn, đối soát phát hiện 2 ngày sổ cái thiếu 168 triệu: {{spring.flyway}} chỉ migrate DB chính, bảng {{ledger_entry}} thiếu cột {{reference}} nên insert fail trong job đêm mà không ai để ý. Sửa: hai bean {{Flyway}} với {{@FlywayDataSource}}, thêm health indicator cho ledger, và thêm test khởi động context với cả hai DataSource để CI bắt lỗi ngay.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi có hai DataSource, tôi không dựa vào auto-config của Boot nữa, vì HibernateJpaConfiguration và JpaRepositoriesAutoConfiguration dùng ConditionalOnSingleCandidate: hai bean không primary thì auto-config rút lui và app chết với lỗi thiếu EntityManagerFactory. Tôi khai báo tường minh cho từng DB: một HikariDataSource với ConfigurationProperties riêng, một LocalContainerEntityManagerFactoryBean có persistenceUnitName và packagesToScan riêng, một JpaTransactionManager riêng, và đánh Primary cho DB chính. EnableJpaRepositories phải có basePackages kèm entityManagerFactoryRef và transactionManagerRef, nếu không Spring scan cả hai package và báo entity bị map hai lần. Khi ghi sổ cái tôi luôn truyền tên transaction manager, vì Transactional không qualifier sẽ ném NoUniqueBeanDefinitionException lúc chạy chứ không lúc khởi động. Quan trọng nhất: hai DB khác nhau thì không có transaction chung, nên với tiền tôi không dùng ChainedTransactionManager best-effort mà chọn XA khi bắt buộc, hoặc outbox kèm bù trừ và đối soát định kỳ."
+"Khi có hai DataSource, tôi không dựa vào auto-config của Boot nữa, vì HibernateJpaConfiguration và JpaRepositoriesAutoConfiguration dùng ConditionalOnSingleCandidate: hai bean không primary thì auto-config rút lui và app chết với lỗi thiếu EntityManagerFactory. Tôi khai báo tường minh cho từng DB: một HikariDataSource với ConfigurationProperties riêng, một LocalContainerEntityManagerFactoryBean có persistenceUnitName và packagesToScan riêng, một JpaTransactionManager riêng, và đánh Primary cho DB chính. EnableJpaRepositories phải có basePackages kèm entityManagerFactoryRef và transactionManagerRef, nếu không Spring scan cả hai package và báo entity bị map hai lần. Khi ghi sổ cái tôi luôn truyền tên transaction manager tường minh thay vì trông chờ giá trị mặc định, vì xử lý transaction manager sai ở bước này chỉ lộ ra lúc chạy chứ không lúc khởi động. Quan trọng nhất: hai DB khác nhau thì không có transaction chung, nên với tiền tôi không dùng ChainedTransactionManager best-effort mà chọn XA khi bắt buộc, hoặc outbox kèm bù trừ và đối soát định kỳ. Tôi cũng cấu hình Flyway và health indicator riêng cho DB thứ hai, vì thiếu chúng thì DB phụ chết âm thầm mà readiness vẫn xanh. Cuối cùng tôi có test khởi động context với cả hai DataSource và ghi thử vào ledger để bắt lỗi transaction manager ngay ở CI."
 
 > Senior tip: nguyên tắc "một transaction, một database" giúp tránh phần lớn sự cố tiền. Khi buộc phải có hai DB, hãy coi mỗi DB là một biên nhất quán riêng và thiết kế bù trừ ngay từ đầu — đừng để "best-effort 1PC" trở thành nợ kỹ thuật mà chỉ người trực đêm mới biết.`,
   follow: [
@@ -18316,7 +18316,7 @@ Nó sinh {{META-INF/spring-configuration-metadata.json}} từ các class {{@Conf
 Công ty có {{acme-observability-starter}} dùng chung 20 service. Bản 1.2 thêm bean {{MetricsTee}} mở một kết nối tới collector, đặt {{matchIfMissing=true}}. Sau khi cả 20 service nâng, 6 service không hề cấu hình collector bắt đầu mở kết nối dư → collector quá tải, p99 ingest tăng gấp 3, 2 service chạm {{Too many open files}}. Điều tra: condition report cho thấy {{MetricsTee}} match ở mọi service. Xử lý: đổi sang {{matchIfMissing=false}}, thêm metadata deprecated cho property cũ, phát hành 1.3 kèm migration guide, bật dần từng service. Kết quả: collector ổn định, chỉ 3 service cần tính năng mới bật.
 
 ### Trả lời mẫu khi phỏng vấn
-"Starter nội bộ tôi coi là API công khai dùng cho 20 service, nên mọi thay đổi đều nhân 20 lần rủi ro. Auto-configuration đăng ký qua AutoConfiguration.imports; mọi bean mặc định có ConditionalOnMissingBean để service tự override, còn tính năng mới hoặc rủi ro thì đặt ConditionalOnProperty với matchIfMissing=false, để nâng starter không tự bật ở service chưa chủ động. Tôi thêm spring-boot-configuration-processor sinh spring-configuration-metadata.json cho IDE autocomplete và validate; property cũ đánh dấu deprecated kèm replacement và giữ alias vài bản trước khi bỏ. Tôi phát hành theo semantic version, MAJOR khi bỏ property, kèm changelog và bảng migrate, và mỗi starter có test ApplicationContextRunner cho các nhánh bật/tắt/override. Nhờ vậy nâng starter không phá service nào, và một thay đổi xấu bị chặn ở một service trước khi lan ra cả 20."
+"Starter nội bộ tôi coi là API công khai dùng cho 20 service, nên mọi thay đổi đều nhân 20 lần rủi ro. Auto-configuration đăng ký qua AutoConfiguration.imports; mọi bean mặc định có ConditionalOnMissingBean để service tự override, còn tính năng mới hoặc rủi ro thì đặt ConditionalOnProperty với matchIfMissing=false, để nâng starter không tự bật ở service chưa chủ động. Tôi thêm spring-boot-configuration-processor sinh spring-configuration-metadata.json cho IDE autocomplete và validate; property cũ đánh dấu deprecated kèm replacement và giữ alias vài bản trước khi bỏ. Tôi phát hành theo semantic version, MAJOR khi bỏ property, kèm changelog và bảng migrate, và mỗi starter có test ApplicationContextRunner cho các nhánh bật/tắt/override. Nhờ vậy nâng starter không phá service nào, và một thay đổi xấu bị chặn ở một service trước khi lan ra cả 20. Kinh nghiệm của tôi là không bao giờ để một starter tự bật tính năng mới ở mọi service chỉ vì nâng phiên bản. Mỗi lần phát hành tôi đều chạy bộ test của starter trên một service mẫu, đọc condition report để xác nhận bean nào match, bean nào không, rồi mới rollout từng đợt và theo dõi log cảnh báo property deprecated."
 
 > Senior tip: coi mỗi starter là sản phẩm có người dùng là 20 team khác. Ba thứ bắt buộc trước khi merge: mặc định bean có ConditionalOnMissingBean, tính năng mới default tắt, và metadata + migration guide. Thiếu một trong ba, hóa đơn sự cố sẽ đến từ service của người khác chứ không phải của bạn.`,
   follow: [
@@ -18347,7 +18347,7 @@ public class AuthProperties {
     private String token;      // bắt buộc nếu type=TOKEN
 
     @AssertTrue(message = "phải có password khi type=PASSWORD, token khi type=TOKEN")
-    boolean isCredentialPresent() {          // không tham số, trả boolean
+    public boolean isCredentialPresent() {     // không tham số, trả boolean
         return switch (type) {
             case PASSWORD -> password != null && !password.isBlank();
             case TOKEN    -> token != null && !token.isBlank();
@@ -18380,7 +18380,7 @@ class ProdSecurityCheck implements ApplicationRunner {
 {{ApplicationRunner}} chạy sau khi context ready; {{SmartInitializingSingleton}} chạy cuối quá trình tạo singleton. Vì nó ném exception, app không "sống" ở cấu hình không an toàn.
 
 ### Record: constructor validate vs @AssertTrue
-- Trong {{record}}, có thể validate chéo ngay trong **compact constructor** (ném {{IllegalArgumentException}}). NHƯNG lỗi này **không** đi qua failure analyzer của Boot: thông báo thô, không có property path, khó cho người trực đêm.
+- Trong {{record}}, có thể validate chéo ngay trong **compact constructor** (ném {{IllegalArgumentException}}). NHƯNG lỗi này không thành lỗi validate có cấu trúc như {{@AssertTrue}}: thiếu property path và các lỗi validate khác không được gom chung, thông báo thô, khó cho người trực đêm.
 - {{@AssertTrue}} đi qua Bean Validation nên báo cáo gộp vào {{BindValidationException}} với {{Binding to target ... failed}} và tên property — dễ sửa hơn. Ưu tiên {{@AssertTrue}} cho ràng buộc chéo; constructor chỉ dùng cho bất biến thuần (điều không biểu diễn được bằng annotation).
 
 ### Bảng chọn cách
@@ -18430,7 +18430,7 @@ Hệ thống có {{AuthProperties}} với {{type}}, {{password}}, {{token}}. M�
 | Đơn vị cơ sở (giây, byte) | timer xuất {{_seconds}} | đặt tên {{...Ms}} rồi vẫn ra giây → hiểu nhầm 1000 lần |
 | Counter hậu tố | Micrometer tự thêm {{_total}} | tự thêm {{_total}} vào tên → thành {{..._total_total}} |
 | Tag/label | {{region}}, {{outcome}}, snake_case thường | {{UserId}}, {{user-id}} lẫn lộn |
-| URI dạng mẫu, không ID thật | uri theo route template {{/orders/:id}} | {{uri=/orders/12345}} |
+| URI dạng mẫu, không ID thật | uri theo mẫu route của Spring, ví dụ /orders/{id} | {{uri=/orders/12345}} |
 
 {{PrometheusNamingConvention}} tự đổi {{.}} thành {{_}}, camelCase thành snake_case, thêm đơn vị và hậu tố. Nên trong code cứ dùng tên chấm với {{Timer}}; đừng tự nhúng đơn vị vào tên.
 
@@ -18534,16 +18534,16 @@ management:
 - Thiếu {{@ConditionalOnMissingBean}} → auto-config đè bean người dùng.
 
 ### Ví dụ đời thực
-Service dùng starter {{acme-cache-starter}} nhưng bean {{CacheClient}} không được tạo. Bật debug thấy Negative match: "did not find required class com.redis.clients.jedis.Jedis" — thiếu dependency jedis. Thêm dependency, bean xuất hiện. Một case khác: bean {{DataSource}} bị override vì hai starter cùng khai báo; bật {{allow-bean-definition-overriding=true}} tạm để thấy starter A thắng; sửa bằng đổi tên bean và {{@ConditionalOnMissingBean}}. Kết quả: startup rõ ràng, không còn override âm thầm.
+Service dùng starter {{acme-cache-starter}} nhưng bean {{CacheClient}} không được tạo. Bật debug thấy Negative match: "did not find required class redis.clients.jedis.Jedis" — thiếu dependency jedis. Thêm dependency, bean xuất hiện. Một case khác: bean {{DataSource}} bị override vì hai starter cùng khai báo; bật {{allow-bean-definition-overriding=true}} tạm để thấy starter A thắng; sửa bằng đổi tên bean và {{@ConditionalOnMissingBean}}. Kết quả: startup rõ ràng, không còn override âm thầm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi bean auto-config không được tạo, tôi bật debug=true để xem Condition Evaluation Report, tìm Negative match kèm lý do (thiếu class, property, hoặc bean đã có). Nếu bean bị override, tôi tạm bật allow-bean-definition-overriding=true để xác định bean nào thắng, rồi sửa bằng đổi tên hoặc ConditionalOnMissingBean. Tôi không để override bật vĩnh viễn. Tôi cũng dùng /actuator/conditions để kiểm tra runtime. Nhờ đó nguyên nhân rõ ràng và sửa đúng chỗ thay vì đoán."
+"Khi bean auto-configuration không được tạo, bước đầu tiên của tôi là bật debug=true để xem Condition Evaluation Report và đọc kỹ Negative matches trước, vì đó là nơi ghi lý do: thiếu class trên classpath, thiếu property, hoặc đã có bean cùng kiểu nên ConditionalOnMissingBean nhường đường. Positive matches giúp tôi xác nhận bean nào thật sự đã được tạo. Nếu không tiện bật debug lúc khởi động, tôi dùng endpoint /actuator/conditions để xem cùng báo cáo ở dạng JSON. Với lỗi bean bị override, tôi chỉ tạm bật spring.main.allow-bean-definition-overriding=true để xác định bean nào thắng theo thứ tự đăng ký, tìm ra nguyên nhân rồi tắt lại ngay, không bao giờ để cấu hình này ở production. Cách sửa đúng là đổi tên bean, thêm qualifier cho rõ ràng, hoặc bổ sung ConditionalOnMissingBean để auto-configuration nhường cho bean người dùng khai báo. Tôi cũng viết test bằng ApplicationContextRunner cho từng nhánh bật/tắt để khẳng định bean được tạo hoặc không được tạo đúng như mong đợi. Nhờ quy trình đó, nguyên nhân luôn rõ ràng từ log khởi động, tôi sửa đúng chỗ thay vì đoán mò và bật tắt cấu hình nguy hiểm một cách tùy tiện."
 
 > Senior tip: Condition Evaluation Report là bản đồ của auto-config. Luôn đọc Negative matches trước Positive; đó là nơi 90% sự cố auto-config ẩn.`,
   follow: [
     'Vì sao Spring Boot 2.1+ tắt bean overriding mặc định và khi nào cần bật tạm để điều tra?',
     '@ConditionalOnMissingBean đánh giá theo kiểu bean hay theo tên, và vì sao thứ tự auto-config ảnh hưởng?',
-    'Làm sao test một auto-config bằng ApplicationContextRunner để khẳng định bean được/tạo hoặc không được tạo?'
+    'Làm sao test một auto-config bằng ApplicationContextRunner để khẳng định bean được tạo hay không được tạo?'
   ],
   tags: ['auto-configuration', 'Condition Evaluation Report', 'debug', 'bean overriding', 'ConditionalOnMissingBean', 'actuator']
 },
@@ -18573,6 +18573,7 @@ Spring chuẩn hoá tên: bỏ dấu, gạch, gạch dưới, chữ hoa → lowe
 - **Constructor binding**: bind qua constructor; object **immutable** (record). Fail-fast hơn vì thiếu required field → lỗi bind lúc startup.
 ~~~java
 @ConfigurationProperties(prefix = "app.cache")
+@Validated
 public record CacheProperties(
     @NotNull String uri,
     @Min(1) int ttlSeconds,
@@ -18583,7 +18584,7 @@ public record CacheProperties(
 
 ### Profile-specific property
 - File {{application-prod.yml}} tự động nạp khi profile prod active.
-- Thứ tự ưu tiên (cao → thấp): command line args → env vars → {{application-prod.yml}} → {{application.yml}}.
+- Thứ tự ưu tiên (cao → thấp, rút gọn cho các nguồn thường gặp): command line args → env vars → {{application-prod.yml}} → {{application.yml}} (file profile thắng file không profile trong cùng một thư mục/location cấu hình).
 - {{spring.profiles.active=prod}} chọn profile; có thể active nhiều profile.
 
 ### Pitfall production
@@ -18596,7 +18597,7 @@ public record CacheProperties(
 Service có {{CacheProperties}} với {{uri}}, {{ttlSeconds}}. Dev đặt {{APP_CACHE_URI}} trong env (relaxed binding) và {{application-prod.yml}} override {{ttlSeconds=60}}. Constructor binding (record) đảm bảo {{uri}} không null; nếu thiếu env, app fail lúc startup với "Binding to target failed". Setter binding cũ cho phép object rỗng chạy tiếp → NPE lúc dùng. Chuyển sang record + {{@Validated}} → lỗi rõ tại startup.
 
 ### Trả lời mẫu khi phỏng vấn
-"ConfigurationProperties bind từ Environment theo prefix với relaxed binding, nên tên property linh hoạt giữa YAML, env, và properties. Tôi ưu tiên constructor binding qua record để object immutable và fail-fast khi thiếu field. Profile-specific file application-prod.yml được nạp theo spring.profiles.active với thứ tự ưu tiên rõ. Tôi luôn có @Validated để validate lúc bind, và test bằng ApplicationContextRunner cho cả trường hợp hợp lệ và thiếu field."
+"ConfigurationProperties bind giá trị từ Environment theo prefix, và relaxed binding giúp cùng một field nhận được nhiều cách viết khác nhau từ YAML, biến môi trường hay file properties, miễn là chuẩn hoá về cùng một tên. Tôi ưu tiên constructor binding qua record vì object bất biến, thiếu field bắt buộc sẽ lỗi ngay lúc khởi động thay vì chạy tiếp rồi nổ NullPointerException ở đâu đó rất xa. Với property theo profile như application-prod.yml, Spring nạp file đó khi profile tương ứng active và biến môi trường vẫn thắng file cấu hình, nên tôi đặt secret qua env chứ không commit vào file. Tôi luôn gắn @Validated để Bean Validation chạy lúc bind, và cẩn thận với relaxed binding vì gõ sai tên property có thể bị bỏ qua âm thầm thành giá trị mặc định. Tôi test bằng ApplicationContextRunner cả trường hợp hợp lệ lẫn thiếu field, để cấu hình sai bị chặn ngay ở CI thay vì lên production."
 
 > Senior tip: constructor binding + record là lựa chọn mặc định cho config mới; setter binding chỉ khi cần mutate hoặc nested phức tạp. Relaxed binding tiện nhưng dễ che lỗi gõ sai tên — luôn validate.`,
   follow: [
@@ -18639,9 +18640,9 @@ Timer.builder("http.server.requests")
 | Trạng thái on/off | Gauge (0/1) |
 
 ### Exemplar liên kết trace
-- Micrometer hỗ trợ exemplar từ version mới; Prometheus scrape exemplar khi {{scrape_configs}} bật {{exemplar_storage}}.
+- Micrometer hỗ trợ exemplar ở các bản mới; phía Prometheus phải bật exemplar storage trên server (cấu hình runtime của TSDB), khi đó exemplar đi kèm trong dữ liệu scrape.
 - Grafana hiển thị exemplar trên biểu đồ → click nhảy sang trace (Tempo).
-- Cần traceId trong MDC/context; Micrometer tự lấy từ tracing context (Brave/OpenTelemetry).
+- Cần traceId trong MDC/context; Micrometer tự lấy từ tracing context (Micrometer Tracing/OpenTelemetry).
 
 ### Pitfall production
 - Bật {{publishPercentiles}} client-side trên high traffic → heap tăng, cardinality cao.
@@ -18653,7 +18654,7 @@ Timer.builder("http.server.requests")
 Service có latency spike p99 từ 200ms lên 2s. Dashboard chỉ có average → không thấy spike. Thêm histogram + SLO 500ms → Prometheus alert khi tỷ lệ request > 500ms vượt 5%. Exemplar gắn traceId → click biểu đồ mở trace Tempo, thấy DB query chậm do missing index. Sửa index, p99 về 180ms. Alert SLO về 0.
 
 ### Trả lời mẫu khi phỏng vấn
-"Khi cần percentile và SLO cho latency, tôi dùng timer với publishPercentileHistogram và sla() để Prometheus tính histogram_quantile, thay vì publishPercentiles client-side tốn heap. Counter cho số lần, gauge cho trạng thái tức thời. Để điều tra spike, tôi bật exemplar gắn traceId vào sample metric, backend Prometheus + Tempo cho phép click từ biểu đồ sang trace cụ thể. Tôi tránh client-side percentile trên traffic cao và kiểm soát số bucket để scrape không chậm. Nhờ đó alert SLO rõ và điều tra nhanh."
+"Khi cần percentile và SLO cho latency, tôi dùng timer với publishPercentileHistogram và sla() để Prometheus lưu bucket counts rồi tính histogram_quantile ở phía server, thay vì publishPercentiles ở phía client vì cách đó tốn heap và muốn đổi percentile là phải deploy lại. Counter tôi dùng cho số lần như tổng request hay số lỗi, còn gauge chỉ cho giá trị tức thời như queue depth hay kích thước connection pool; dùng gauge cho latency thì mất phân phối và không tính được p99. Khi có latency spike, tôi dựa vào exemplar: một sample trong histogram gắn traceId, tôi click từ biểu đồ trên Grafana sang Tempo để xem đúng trace chậm, lần theo từng span tới câu query thiếu index. Tôi cũng giữ số bucket vừa phải, ví dụ quanh các ngưỡng SLO như 200ms, 500ms, 1s, 2s, để scrape không chậm và TSDB không phình. Nhờ vậy alert SLO chỉ bắn khi tỷ lệ request vượt ngưỡng thật sự cao, còn điều tra spike thì đi thẳng từ metric tới trace thay vì mở từng service ra đoán."
 
 > Senior tip: histogram ở phía server (Prometheus) cho phép đổi percentile mà không deploy lại code; client-side percentile thì phải deploy lại và tốn heap. Exemplar là cầu nối metric-trace, nhưng chỉ đáng giá khi team đã có tracing end-to-end.`,
   follow: [
@@ -18794,7 +18795,7 @@ follow: ['Query cache và entity cache khác nhau ra sao?', 'Làm sao invalidati
   topic: 'spring',
   level: 'mid',
   q: 'Review PR: hai method cùng class, method có @Transactional gọi method khác có @Transactional qua this, REQUIRES_NEW bị bỏ qua. Bạn thấy vấn đề gì và yêu cầu sửa thế nào?',
-  a: `**Tóm tắt:** Trong Spring, {{@Transactional}} hoạt động nhờ proxy. Khi một method trong cùng class gọi method khác qua {{this.method()}}, lời gọi **không đi qua proxy** → annotation trên method bị gọi bị bỏ qua hoàn toàn, kể cả {{propagation = REQUIRES_NEW}}. Điều này dẫn đến hai thao tác ghi lẽ ra nên tách transaction (trừ tiền, tạo đơn) lại chung một transaction, hoặc ngược lại, method con không có transaction riêng → dữ liệu lệch (trừ tiền nhưng không tạo đơn, hoặc tạo đơn nhưng không trừ tiền). Sửa: tách method sang bean riêng, hoặc inject chính bean qua proxy ({{@Lazy}}), hoặc dùng {{TransactionTemplate}}.
+  a: `**Tóm tắt:** Trong Spring, {{@Transactional}} hoạt động nhờ proxy. Khi một method trong cùng class gọi method khác qua {{this.method()}}, lời gọi **không đi qua proxy** → annotation trên method bị gọi bị bỏ qua hoàn toàn, kể cả {{propagation = REQUIRES_NEW}}. Điều này dẫn đến hai thao tác ghi lẽ ra tách transaction riêng (trừ tiền, tạo đơn) lại chạy chung trong transaction của method gọi: lỗi ở bước sau sẽ rollback cả hai, còn nếu method gọi bắt exception rồi vẫn commit thì tiền bị trừ mà không có đơn — ranh giới transaction không còn đúng như thiết kế. Sửa: tách method sang bean riêng, hoặc inject chính bean qua proxy ({{@Lazy}}), hoặc dùng {{TransactionTemplate}}.
  
 ### Code đang lỗi
 ~~~java
@@ -18827,12 +18828,12 @@ public class OrderService {
 ~~~
  
 ### Dòng lỗi và kịch bản hỏng dữ liệu
-- **Dòng 12, 13**: Gọi {{this.deductBalance()}} và {{this.createOrder()}} → không qua proxy AOP. Cả hai {{@Transactional(propagation = REQUIRES_NEW)}} bị bỏ qua.
+- **Lời gọi trong {{placeOrder}}**: Gọi {{this.deductBalance()}} và {{this.createOrder()}} → không qua proxy AOP. Cả hai {{@Transactional(propagation = REQUIRES_NEW)}} bị bỏ qua.
 - **Kịch bản hỏng**: 
-  1. {{placeOrder}} không có transaction (hoặc có {{REQUIRED}} nhưng không commit vì lỗi sau).
-  2. {{deductBalance}} chạy **ngoài transaction** → ghi DB tự commit (auto-commit true) hoặc chạy trong transaction của caller nếu có.
-  3. {{createOrder}} ném exception (ví dụ unique constraint trùng) → {{deductBalance}} **đã commit**, tiền đã trừ nhưng đơn không tạo.
-  4. Kết quả: tài khoản bị trừ {{amount}} nhưng không có order nào → mất dữ liệu, khách hàng khiếu nại.
+  1. {{placeOrder}} mở transaction {{REQUIRED}} (tx ngoài); {{REQUIRES_NEW}} trên hai method con bị bỏ qua nên không có transaction riêng nào được tạo.
+  2. {{deductBalance}} và {{createOrder}} đều chạy **trong tx ngoài** → cùng commit/rollback với {{placeOrder}}, không commit độc lập như ý đồ {{REQUIRES_NEW}}.
+  3. {{createOrder}} ném exception (ví dụ unique constraint trùng) lan ra ngoài {{placeOrder}} → tx ngoài rollback cả phần trừ tiền; ngược lại, nếu {{placeOrder}} bắt exception rồi vẫn return bình thường thì tx ngoài commit phần trừ tiền dù không có đơn.
+  4. Kết quả: ranh giới transaction sai thiết kế — trừ tiền không còn độc lập để đối soát/retry, hoặc bị commit thiếu đơn khi exception bị nuốt ở method gọi → lệch dữ liệu, khách hàng khiếu nại.
  
 ### Code đã sửa (tách bean - khuyến nghị nhất)
 ~~~java
@@ -18882,7 +18883,7 @@ class OrderServiceSelfInvocationTest {
     @Autowired OrderRepository orderRepo;
  
     @Test
-    void selfInvocation_REQUIRES_NEW_ignored_moneyDeductedButNoOrder() {
+    void selfInvocation_REQUIRES_NEW_ignored_sharesOuterTx() {
         // Given
         Account acc = accountRepo.save(new Account(1L, new BigDecimal("1000")));
  
@@ -18895,14 +18896,14 @@ class OrderServiceSelfInvocationTest {
         assertThatThrownBy(() -> spy.placeOrder(acc.getId(), new BigDecimal("200")))
             .isInstanceOf(DataIntegrityViolationException.class);
  
-        // Balance đã bị trừ 200 MẤT MÀ KHÔNG CÓ ORDER (vì REQUIRES_NEW bị bỏ qua)
+        // Balance vẫn 1000: cùng tx ngoài nên rollback chung - REQUIRES_NEW đã bị bỏ qua (nếu hoạt động đúng, trừ tiền đã commit riêng thành 800)
         Account after = accountRepo.findById(acc.getId()).orElseThrow();
-        assertThat(after.getBalance()).isEqualByComparingTo("800");  // FAIL: balance = 800 thay vì 1000
+        assertThat(after.getBalance()).isEqualByComparingTo("1000");
         assertThat(orderRepo.count()).isZero();                       // Không có order
     }
  
     @Test
-    void afterFix_REQUIRES_NEW_works_moneyRollbackOnOrderFail() {
+    void afterFix_REQUIRES_NEW_works_deductCommitsIndependently() {
         // Given - dùng code đã sửa (AccountService riêng)
         Account acc = accountRepo.save(new Account(1L, new BigDecimal("1000")));
  
@@ -18914,9 +18915,9 @@ class OrderServiceSelfInvocationTest {
         assertThatThrownBy(() -> spy.placeOrder(acc.getId(), new BigDecimal("200")))
             .isInstanceOf(DataIntegrityViolationException.class);
  
-        // Balance được ROLLBACK vì deductBalance chạy trong REQUIRES_NEW riêng và rollback khi caller rollback
+        // Balance còn 800: deductBalance chạy REQUIRES_NEW qua proxy nên đã commit riêng trước khi createOrder lỗi
         Account after = accountRepo.findById(acc.getId()).orElseThrow();
-        assertThat(after.getBalance()).isEqualByComparingTo("1000");  // PASS: balance nguyên vẹn
+        assertThat(after.getBalance()).isEqualByComparingTo("800");
         assertThat(orderRepo.count()).isZero();
     }
 }
@@ -18932,26 +18933,25 @@ class OrderServiceSelfInvocationTest {
 ### Comment review mẫu cho đồng nghiệp
 > **Code Review Comment:**
 > 
-> @author Anh, dòng 12–13: {{this.deductBalance()}} và {{this.createOrder()}} gọi qua {{this}} nên **không đi qua proxy AOP**. Hai annotation {{@Transactional(propagation = REQUIRES_NEW)}} bị bỏ qua hoàn toàn.
+> Trong {{placeOrder}}: {{this.deductBalance()}} và {{this.createOrder()}} gọi qua {{this}} nên **không đi qua proxy AOP**. Hai annotation {{@Transactional(propagation = REQUIRES_NEW)}} bị bỏ qua hoàn toàn.
 > 
-> **Kịch bản rủi ro**: {{deductBalance}} ghi DB (trừ tiền) rồi {{createOrder}} ném exception → tiền đã trừ nhưng không có đơn. Dữ liệu lệch irreversible.
+> **Kịch bản rủi ro**: {{deductBalance}} lẽ ra commit độc lập bằng {{REQUIRES_NEW}} lại dính vào tx của {{placeOrder}}; {{createOrder}} lỗi thì trừ tiền rollback theo, còn nếu exception bị bắt ở {{placeOrder}} thì tiền đã trừ mà không có đơn. Ranh giới transaction sai thiết kế.
 > 
 > **Yêu cầu sửa**: Tách {{deductBalance}} sang {{AccountService}} bean riêng (đúng SRP: OrderService lo đơn, AccountService lo tài khoản). Sau đó inject {{AccountService}} vào {{OrderService}} và gọi qua proxy. Xem code sửa ở trên.
 > 
-> Thêm test tích hợp kiểm tra: khi createOrder fail, balance phải rollback về giá trị ban đầu.
+> Thêm test tích hợp kiểm tra ngữ nghĩa transaction: tự gọi nội bộ thì trừ tiền rollback cùng tx ngoài; gọi qua bean riêng thì trừ tiền commit độc lập.
  
 ### Ví dụ đời thực
-Hệ thống đặt vé máy bay xử lý 50.000 giao dịch/ngày. Team viết {{BookingService}} có method {{confirmBooking()}} gọi nội bộ {{this.chargePayment()}} (REQUIRES_NEW) và {{this.issueTicket()}} (REQUIRES_NEW). Do self-invocation, cả hai REQUIRES_NEW bị bỏ qua. Sự cố: một ngày cao điểm, {{issueTicket}} gặp lỗi kết nối printer service (timeout 30s) → exception ném ra. {{chargePayment}} đã chạy xong và **commit** (vì không có REQUIRES_NEW) → 1.200 vé bị charge tiền nhưng không phát hành vé. Khách hàng khiếu nại hàng loạt, support phải hoàn tiền thủ công mất 3 ngày. Điều tra: thread dump không thấy transaction boundary; log Spring transaction DEBUG cho thấy chỉ có một transaction duy nhất cho {{confirmBooking}}. Nguyên nhân gốc: self-invocation bỏ qua REQUIRES_NEW. Sửa: tách {{PaymentService}} và {{TicketService}} riêng, inject vào {{BookingService}}. Thêm test tích hợp bắt buộc: khi issueTicket fail, payment phải rollback. Kết quả: không còn sự cố lệch tiền/vé.
+Hệ thống đặt vé máy bay xử lý 50.000 giao dịch/ngày. Team viết {{BookingService}} có method {{confirmBooking()}} gọi nội bộ {{this.chargePayment()}} (REQUIRES_NEW) và {{this.issueTicket()}} (REQUIRES_NEW). Do self-invocation, cả hai REQUIRES_NEW bị bỏ qua. Sự cố: một ngày cao điểm, {{issueTicket}} gặp lỗi kết nối printer service (timeout 30s) → exception ném ra. {{chargePayment}} lẽ ra commit độc lập bằng {{REQUIRES_NEW}} lại nằm trong transaction duy nhất của {{confirmBooking}} nên bị rollback theo khi {{issueTicket}} lỗi, dù cổng thanh toán đã thu tiền → 1.200 giao dịch tiền đã thu ở cổng nhưng không có vé và không còn bản ghi thanh toán tương ứng trong DB. Khách hàng khiếu nại hàng loạt, support phải đối soát và hoàn tiền thủ công mất 3 ngày. Điều tra: thread dump không thấy transaction boundary; log Spring transaction DEBUG cho thấy chỉ có một transaction duy nhất cho {{confirmBooking}}. Nguyên nhân gốc: self-invocation bỏ qua REQUIRES_NEW. Sửa: tách {{PaymentService}} và {{TicketService}} riêng, inject vào {{BookingService}}. Thêm test tích hợp bắt buộc: payment commit độc lập đúng thiết kế và issueTicket vẫn retry được khi fail. Kết quả: không còn sự cố lệch tiền/vé.
  
 ### Trả lời mẫu khi phỏng vấn
-"Spring @Transactional hoạt động nhờ proxy: container tạo proxy bọc bean, lời gọi đi qua proxy thì mới mở transaction. Khi method trong cùng class gọi method khác qua this, lời gọi không qua proxy → annotation trên method bị gọi bị bỏ qua, kể cả propagation REQUIRES_NEW. Vì vậy, hai thao tác ghi lẽ ra tách transaction (trừ tiền, tạo đơn) lại chung một transaction, hoặc method con chạy không transaction. Cách sửa chuẩn là tách method sang bean riêng (SRP), hoặc inject self qua @Lazy để có proxy, hoặc dùng TransactionTemplate. Trong thực tế tôi luôn tách service theo trách nhiệm: OrderService lo đơn, AccountService lo tài khoản, PaymentService lo thanh toán — mỗi service một bean, proxy hoạt động đúng, dễ test và dễ review."
+"Spring @Transactional hoạt động nhờ proxy: container tạo một proxy bọc quanh bean, và transaction chỉ được mở khi lời gọi đi qua proxy đó. Khi một method trong cùng class gọi method khác qua this, lời gọi chạm thẳng vào object thật nên bỏ qua proxy, toàn bộ annotation trên method bị gọi bị vô hiệu hoá, kể cả propagation REQUIRES_NEW, isolation hay rollbackFor. Hệ quả là hai thao tác ghi lẽ ra tách transaction riêng như trừ tiền và tạo đơn lại chạy chung trong transaction của method gọi, commit và rollback hoàn toàn khác thiết kế. Cách sửa chuẩn của tôi là tách method sang bean riêng đúng trách nhiệm, ví dụ OrderService lo đơn còn AccountService lo tài khoản và PaymentService lo thanh toán, rồi inject bean đó vào để gọi qua proxy. Hai phương án dự phòng là inject chính bean qua @Lazy hoặc dùng TransactionTemplate khi cần kiểm soát thủ công. Tôi cũng nhận diện cùng một gốc rễ này với @Async hay @Cacheable tự gọi nội bộ, và kiểm tra bằng log transaction trong interceptor cùng test ArchUnit để cấm self-invocation ngay từ khi commit."
  
-> Senior tip: trong review, hãy tìm mọi chỗ gọi method có @Transactional trong cùng class (this.x()). Đây là bug tiềm ẩn phổ biến nhất với transaction. Quy tắc team: **mỗi @Transactional method phải được gọi từ bean khác**, không bao giờ từ this. Dùng ArchUnit test để cấm: {{noClasses().that().areAnnotatedWith(Service.class).should().callMethodOnSelf()}}.
+> Senior tip: trong review, hãy tìm mọi chỗ gọi method có @Transactional trong cùng class (this.x()). Đây là bug tiềm ẩn phổ biến nhất với transaction. Quy tắc team: **mỗi @Transactional method phải được gọi từ bean khác**, không bao giờ từ this. Cấm bằng ArchUnit test dùng {{noClasses().should().callMethodWhere(...)}} với predicate so sánh origin owner và target owner của lời gọi.
  
-### Trả lời mẫu khi phỏng vấn (phiên bản mở rộng)
-Khi được hỏi về self-invocation trong phỏng vấn, tôi thường giải thích: "Spring AOP dùng proxy pattern. Bean được bọc trong một proxy, và các advice (transaction, cache, async) chỉ chạy khi lời gọi đi qua proxy. Gọi this.method() truy cập trực tiếp target object, bỏ qua proxy. Với @Transactional, điều này nghĩa là propagation, isolation, timeout, readOnly, rollbackFor... tất cả đều bị bỏ qua. Bug điển hình là hai operation ghi cần tách transaction (charge payment, create order) lại chung transaction, hoặc propagation.REQUIRES_NEW bị bỏ qua khiến operation con commit sớm. Tôi fix bằng cách tách ra service riêng - vừa giải quyết proxy issue, vừa tuân thủ Single Responsibility Principle."
+Lưu ý: gọi qua {{this.}} vẫn bỏ qua proxy kể cả khi dùng JDK dynamic proxy ({{spring.aop.proxy-target-class=false}}); chỉ lời gọi đi qua chính proxy mới được interceptor chặn. Method đánh dấu {{private}}, {{final}} hoặc {{static}} cũng không thể chặn được bằng proxy, nên {{@Transactional}} trên đó vô hiệu.
  
-> Senior tip: Spring Boot 3.2+ có thể dùng @Transactional trên interface default method kết hợp với proxy-target-class=false (JDK proxy) để self-invocation qua interface method hoạt động, nhưng cách này phức tạp và hiếm khi dùng. Cách an toàn và phổ biến nhất vẫn là tách bean.
+Cách an toàn và phổ biến nhất vẫn là tách bean riêng.
  
 ### Cơ chế chi tiết: tại sao self-invocation phá vỡ @Transactional
 1. Spring tạo bean target (class thật).
@@ -18967,7 +18967,6 @@ Khi được hỏi về self-invocation trong phỏng vấn, tôi thường gi�
 - {{@Cacheable}}: method con không được cache.
 - {{@Async}}: method con chạy đồng bộ.
 - {{@Retryable}}: method con không retry.
-- {{@EventListener}}: event không được publish nếu gọi nội bộ.
  
 Tất cả đều cùng nguyên nhân: **proxy chỉ chặn lời gọi từ bên ngoài**.
  
@@ -18978,10 +18977,12 @@ Dùng ArchUnit test:
 class SelfInvocationTest {
     @Test
     void noSelfInvocationOnTransactionalMethods() {
-        noMethods()
-            .that().areAnnotatedWith(Transactional.class)
-            .should().callMethodWhere(target -> target.getOwner().equals(target.getDeclaringClass()))
-            .because("@Transactional method không được gọi nội bộ (self-invocation) - proxy sẽ bị bỏ qua");
+        // callMethodWhere nhận predicate trên JavaMethodCall: so sánh origin owner
+        // với target owner của lời gọi và kiểm tra target có @Transactional.
+        // Cách viết predicate chi tiết tùy phiên bản ArchUnit, xem tài liệu thư viện.
+        noClasses().should().callMethodWhere(call ->
+            call.getOriginOwner().equals(call.getTargetOwner()))
+            .because("@Transactional không được gọi nội bộ qua this - proxy sẽ bị bỏ qua");
     }
 }
 ~~~
