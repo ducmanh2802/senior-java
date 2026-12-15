@@ -4514,6 +4514,8 @@ window.DATA_INDEX = {
     ["lab-sql-095","sql","Export JDBC giữ transaction 6 giờ bằng FETCH liên tục: idle timeout 60 giây không bao giờ kích hoạt","senior"],
     ["lab-sql-096","sql","ANALYZE chạy mỗi đêm vẫn đoán sai 52 lần: default_statistics_target bị đặt 1 cho toàn bộ database","senior"],
     ["lab-sql-097","sql","Phiên idle in transaction 6 giờ giữ khoá dòng đối soát: 214 câu UPDATE xếp hàng sau lưng nó","senior"],
+    ["lab-sql-098","sql","ALTER TABLE giờ cao điểm: AccessExclusiveLock chặn 312 query trong 4 phút","senior"],
+    ["lab-sql-099","sql","Query chậm do OR giữa 2 cột: Seq Scan dù có 2 index","senior"],
     ["lab-incident-001","incident","Ngân hàng đối tác chậm, cả luồng thanh toán sập và khách bị trừ tiền hai lần","senior"],
     ["lab-incident-002","incident","Flash sale 12:00: retry không backoff biến 2,400 request thành 27,000 request mỗi giây","senior"],
     ["lab-incident-003","incident","Consumer hạch toán đứng hình: lag Kafka 1.6 triệu, rebalance liên tục","senior"],

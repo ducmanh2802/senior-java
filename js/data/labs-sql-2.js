@@ -7689,5 +7689,224 @@ Ví dụ đời thường: bạn vào phòng họp, khoá cửa rồi ra ngoài 
   tags: ['postgresql', 'idle-in-transaction', 'row-lock', 'pg-locks', 'lock-queue', 'settlement', 'transaction'],
 },
 
-);
+{
+  id: 'lab-sql-098',
+  category: 'sql',
+  title: 'ALTER TABLE giờ cao điểm: AccessExclusiveLock chặn 312 query trong 4 phút',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ **OrderService** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM, pool HikariCP 40 kết nối) chạy migration thêm cột {{status}} và index cho bảng {{orders}} (48 triệu dòng, 120 GB) trong giờ cao điểm 19:00-21:00.
 
+Job release chạy {{ALTER TABLE orders ADD COLUMN status varchar(20) NOT NULL DEFAULT 'PENDING'}} rồi {{CREATE INDEX idx_orders_status ON orders(status)}}. Từ giây thứ 3, API đặt hàng p99 nhảy từ 220 ms lên hơn 30 giây rồi timeout hàng loạt; HikariCP báo "Connection is not available, request timed out after 30000ms". CPU RDS chỉ 14%, đĩa nhàn, không có câu lệnh chậm mới.
+
+Lúc 19:07, DBA chụp {{pg_stat_activity}} và {{pg_locks}}: một phiên giữ {{AccessExclusiveLock}} trên {{orders}} đã mở 4 phút, và **312 phiên** ở trạng thái {{active}} với {{wait_event_type = Lock}} xếp hàng sau nó.
+
+**Việc bạn có.** Ba artifact: ảnh {{pg_stat_activity}} lúc 19:07, chuỗi khoá trong {{pg_locks}}, và log ứng dụng. Hãy tìm vì sao một câu lệnh DDL "đơn giản" lại chặn cả hệ thống, xử lý ngay thế nào, và sửa lâu dài ra sao.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-1907.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 19:07:12 +07, RDS orders-primary (PostgreSQL 15.6)
+orders=# SELECT pid, state, wait_event_type, wait_event,
+        now() - xact_start AS xact_age, now() - query_start AS query_age, left(query, 80) AS query
+FROM pg_stat_activity
+WHERE (state = 'active' AND wait_event_type = 'Lock') OR pid = 90112
+ORDER BY pid LIMIT 6;
+  pid  |        state         | wait_event_type | wait_event    | xact_age | query_age | query
+-------+----------------------+-----------------+---------------+----------+-----------+--------------------------------------------------------------------------------
+ 90112 | active               | Lock            | relation      | 00:04:03 | 00:04:03  | ALTER TABLE orders ADD COLUMN status varchar(20) NOT NULL DEFAULT 'PENDING'
+ 91201 | active               | Lock            | relation      | 00:00:12 | 00:00:12  | SELECT * FROM orders WHERE id = 4821003
+ 91205 | active               | Lock            | relation      | 00:00:11 | 00:00:11  | INSERT INTO orders (customer_id, total) VALUES (912, 1850000)
+ 91218 | active               | Lock            | relation      | 00:00:09 | 00:00:09  | UPDATE orders SET status = 'SHIPPED' WHERE id = 4821003
+ 91230 | active               | Lock            | relation      | 00:00:08 | 00:00:08  | SELECT count(*) FROM orders WHERE customer_id = 912
+ 91244 | active               | Lock            | relation      | 00:00:07 | 00:00:07  | SELECT * FROM orders WHERE id = 4821004`,
+    },
+    {
+      name: 'pg-locks-1907.txt',
+      lang: 'text',
+      content: `-- pg_locks snapshot 19:07:12
+locktype | relation | mode                  | granted | pid
+---------+----------+-----------------------+---------+-------
+relation | orders   | AccessExclusiveLock    | t       | 90112
+relation | orders   | AccessShareLock       | f       | 91201
+relation | orders   | RowExclusiveLock      | f       | 91205
+relation | orders   | RowExclusiveLock      | f       | 91218
+relation | orders   | AccessShareLock       | f       | 91230
+relation | orders   | AccessShareLock       | f       | 91244
+
+-- blocking pid resolution
+SELECT blocked.pid AS blocked_pid, blocking.pid AS blocking_pid
+FROM pg_locks blocked
+JOIN pg_locks blocking ON blocking.locktype = blocked.locktype
+  AND blocking.relation = blocked.relation
+  AND NOT blocked.granted AND blocking.granted;
+-- result: 312 rows, all blocked_pid in 91xxx, blocking_pid = 90112`,
+    },
+    {
+      name: 'app-log-1907.txt',
+      lang: 'text',
+      content: `2026-11-11 19:03:09.412 WARN  HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-11-11 19:03:12.881 ERROR o.h.e.j.s.SqlExceptionHelper - ERROR: canceling statement due to lock timeout
+2026-11-11 19:03:15.002 WARN  c.z.h.p.HikariPool - Thread starvation or clock leap detected (housekeeping delta=29814ms).
+2026-11-11 19:07:12.117 INFO  c.v.o.migration.MigrationRunner - ALTER TABLE orders ADD COLUMN status ... completed in 243.7s
+2026-11-11 19:10:19.509 INFO  c.v.o.migration.MigrationRunner - CREATE INDEX idx_orders_status ON orders(status) completed in 187.4s`,
+    },
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['ALTER TABLE lấy AccessExclusiveLock, mọi query khác đều phải chờ.', 'lock_timeout mặc định 0 nghĩa là chờ vô hạn.', 'Migration an toàn: cột nullable trước, backfill theo batch, index CONCURRENTLY.'],
+  answer: `**Tóm tắt:** Câu lệnh {{ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT ...}} trên PostgreSQL 11+ không còn rewrite toàn bảng, nhưng vẫn cần {{AccessExclusiveLock}} trong thời gian ngắn; vấn đề là migration chạy **trong giờ cao điểm** và không có {{lock_timeout}}, nên một câu DDL chờ lock bị chặn bởi transaction đang mở, rồi mọi query sau nó xếp hàng theo FIFO cho tới khi DDL lấy được lock. Sửa ngắn hạn: đặt {{lock_timeout}}, {{statement_timeout}}, chạy ngoài giờ cao điểm, terminate migration nếu chờ lâu. Sửa lâu dài: migration an toàn nhiều bước (cột nullable, backfill theo batch, index {{CONCURRENTLY}}, NOT NULL sau cùng) và quy tắc review migration.
+
+### Vì sao một câu DDL "đơn giản" lại chặn hệ thống
+
+PostgreSQL dùng **lock cấp bảng**. {{ALTER TABLE}} cần {{AccessExclusiveLock}} — mức cao nhất, không tương thích với bất kỳ lock nào khác kể cả {{AccessShareLock}} của {{SELECT}}. Khi câu DDL bắt đầu, nó phải **chờ** các transaction đang mở trên bảng kết thúc. Quan trọng hơn: các câu lệnh mới tới sau DDL cũng phải chờ DDL, vì DDL xếp hàng FIFO và các query mới không được "chèn trước" DDL đang chờ. Kết quả là một câu DDL chờ lock kéo theo **toàn bộ traffic** trên bảng cùng chờ.
+
+Trong tình huống này, migration chạy lúc 19:03 trong giờ cao điểm. Có transaction đang mở trên {{orders}} (ví dụ một {{SELECT ... FOR UPDATE}} từ job đối soát), nên DDL chờ. 312 query mới tới sau DDL phải xếp hàng sau DDL. Sau 4 phút DDL mới lấy được lock, rồi chạy thêm 4 phút. Tổng thời gian API bị treo ~8 phút.
+
+### Dẫn chứng từ artifact
+
+- {{pg_stat_activity}}: pid 90112 state {{active}}, wait_event {{relation}}, xact_age 00:04:03, query {{ALTER TABLE orders ADD COLUMN status ...}} — DDL đang chạy 4 phút.
+- {{pg_locks}}: pid 90112 giữ {{AccessExclusiveLock}} granted = true trên {{orders}}; 5 phiên khác giữ {{AccessShareLock}}/{{RowExclusiveLock}} granted = false.
+- Kết quả join {{pg_locks}}: 312 hàng, tất cả blocked_pid trong 91xxx, blocking_pid = 90112.
+- Log ứng dụng: HikariCP timeout 30s từ 19:03:09; {{canceling statement due to lock timeout}}; migration hoàn thành 19:07:12 sau 243,7s.
+
+### Cách sửa
+
+**Ngắn hạn (ngay trong sự cố):**
+- Terminate migration: {{SELECT pg_terminate_backend(90112);}} — các query xếp hàng sẽ chạy lại ngay.
+- Đặt {{SET lock_timeout = '2s';}} và {{SET statement_timeout = '30s';}} cho phiên migration, để DDL tự huỷ nếu không lấy được lock trong 2 giây thay vì chờ vô hạn.
+- Chạy migration ngoài giờ cao điểm hoặc trong maintenance window.
+- Thêm retry: nếu lock timeout, đợi 30 giây rồi thử lại, tối đa N lần.
+
+**Dài hạn (migration an toàn):**
+1. {{ALTER TABLE orders ADD COLUMN status varchar(20);}} — cột nullable, không có DEFAULT, lock ngắn.
+2. Backfill theo batch: {{UPDATE orders SET status = 'PENDING' WHERE id BETWEEN ...}} chạy theo từng batch 1000 dòng (dùng ctid hoặc id range) và sleep giữa các batch, tránh lock dài.
+3. {{ALTER TABLE orders ALTER COLUMN status SET NOT NULL;}} — sau khi backfill xong.
+4. {{CREATE INDEX CONCURRENTLY idx_orders_status ON orders(status);}} — không block write, nhưng không trong transaction.
+5. Quy tắc review migration: mọi migration production phải có {{SET lock_timeout = ...;}} và {{SET statement_timeout = ...;}}; kiểm tra {{pg_stat_activity}} trước khi chạy.
+
+### Phòng ngừa
+
+- Cảnh báo khi số phiên {{wait_event_type = Lock}} trên cùng một relation vượt ngưỡng (ví dụ > 50).
+- Dashboard theo dõi {{pg_stat_activity}} theo state và wait_event_type.
+- Checklist migration: chạy ngoài giờ cao điểm, có {{SET lock_timeout = ...;}} và {{SET statement_timeout = ...;}}, có rollback plan, test trên bản sao dữ liệu thật.
+- Dùng công cụ như {{pgroll}} hoặc {{gh-ost}} cho migration zero-downtime trên bảng lớn.
+
+> Senior tip: **DDL không "chạy nhanh" chỉ vì bảng nhỏ trên máy dev.** Trên production, câu {{ALTER TABLE}} dù chỉ thêm cột nullable cũng phải lấy {{AccessExclusiveLock}} và phải chờ mọi transaction đang mở kết thúc. Không có {{lock_timeout}} thì một migration chờ lock có thể kéo theo hàng trăm query theo cơ chế FIFO, biến một câu lệnh "vô hại" thành sự cố toàn hệ thống.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: ALTER TABLE cần AccessExclusiveLock, xếp hàng FIFO khiến mọi query sau DDL cùng chờ',
+    'Dẫn chứng đúng số liệu: pid 90112 xact_age 4 phút, 312 phiên blocked, lock_timeout mặc định 0',
+    'Đề xuất sửa ngắn hạn đúng: terminate migration, lock_timeout 2s, statement_timeout, chạy ngoài giờ cao điểm',
+    'Đề xuất migration an toàn đúng: cột nullable, backfill theo batch, NOT NULL sau cùng, CREATE INDEX CONCURRENTLY',
+    'Có phòng ngừa: cảnh báo lock queue, dashboard pg_stat_activity, checklist migration, công cụ zero-downtime',
+  ],
+  tags: ['postgresql', 'ddl', 'access-exclusive-lock', 'lock-queue', 'migration', 'lock-timeout', 'create-index-concurrently'],
+},
+
+
+{
+  id: 'lab-sql-099',
+  category: 'sql',
+  title: 'Query chậm do OR giữa 2 cột: Seq Scan dù có 2 index',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ **SearchService** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM) có bảng {{products}} (12 triệu dòng, 4.2 GB) với 2 index: {{idx_products_name}} trên cột {{name}} và {{idx_products_sku}} trên cột {{sku}}. API tìm kiếm cho phép tìm theo tên hoặc SKU: {{WHERE name = ? OR sku = ?}}.
+
+Từ khi ra mắt tính năng tìm kiếm đa điều kiện, p99 của API nhảy từ 40 ms lên 2.8 giây; CPU RDS lên 85% trong giờ cao điểm. DBA chụp {{EXPLAIN (ANALYZE, BUFFERS)}} thấy **Seq Scan** trên {{products}} với {{Filter: ((name = $1) OR (sku = $2))}} và {{Rows Removed by Filter: 11999998}}, dù cả 2 index đều tồn tại. Người dev cho rằng PostgreSQL "không dùng index vì OR".
+
+**Việc bạn có.** Ba artifact: plan {{EXPLAIN}} đầy đủ, thống kê cột, và log ứng dụng. Hãy tìm vì sao planner chọn Seq Scan dù có 2 index, bạn xử lý ngay thế nào, và sửa lâu dài ra sao.`,
+  artifacts: [
+    {
+      name: 'explain-or-query.txt',
+      lang: 'text',
+      content: `-- EXPLAIN (ANALYZE, BUFFERS) 2026-11-12 10:14:33 +07
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, name, sku, price FROM products WHERE name = 'Laptop X1' OR sku = 'SKU-9912';
+
+Seq Scan on products  (cost=0.00..312456.78 rows=2 width=48) (actual time=0.021..2847.331 rows=2 loops=1)
+  Filter: ((name = 'Laptop X1'::text) OR (sku = 'SKU-9912'::text))
+  Rows Removed by Filter: 11999998
+  Buffers: shared hit=12480 read=300120
+Planning Time: 0.184 ms
+Execution Time: 2847.515 ms
+
+-- Indexes present
+\\d products
+Indexes:
+    "products_pkey" PRIMARY KEY, btree (id)
+    "idx_products_name" btree (name)
+    "idx_products_sku" btree (sku)`,
+    },
+    {
+      name: 'column-stats.txt',
+      lang: 'text',
+      content: `-- pg_stats for products
+schemaname | tablename | attname | n_distinct | correlation
+-----------+-----------+---------+------------+-------------
+public     | products  | name    | -0.85      | 0.92
+public     | products  | sku     | -1.00      | 0.99
+
+-- selectivity estimates
+-- name = 'Laptop X1' -> ~1 row
+-- sku = 'SKU-9912' -> ~1 row (unique)
+-- OR combined selectivity ~ 2 rows out of 12M`,
+    },
+    {
+      name: 'app-log-search.txt',
+      lang: 'text',
+      content: `2026-11-12 10:14:30.112 INFO  c.v.s.SearchController - search name=Laptop X1 sku=SKU-9912 took 2847ms
+2026-11-12 10:14:31.003 WARN  c.z.h.p.HikariPool - Thread starvation or clock leap detected (housekeeping delta=2850ms).
+2026-11-12 10:15:02.441 INFO  c.v.s.SearchController - search name=Phone Y2 sku=SKU-1122 took 2912ms
+2026-11-12 10:15:33.887 INFO  c.v.s.SearchController - search name=Phone Y2 sku=SKU-1122 took 2898ms`,
+    },
+  ],
+  questions: ['Nguyên nhân gốc là gì? Dẫn chứng từ artifact.', 'Bạn sẽ sửa thế nào, ngắn hạn và dài hạn?'],
+  hints: ['PostgreSQL có thể dùng BitmapOr cho OR giữa 2 cột, nhưng planner chọn Seq Scan khi ước lượng chi phí BitmapOr cao hơn.', 'UNION ALL giữa 2 query dùng index riêng có thể nhanh hơn Seq Scan.', 'Giảm random_page_cost cho SSD thường giúp planner chọn đúng plan.'],
+  answer: `**Tóm tắt:** Câu {{WHERE name = ? OR sku = ?}} với 2 cột khác nhau không tự động dùng 2 index qua {{BitmapOr}} trong mọi trường hợp; planner thường chọn {{Seq Scan}} vì ước lượng chi phí đọc toàn bảng thấp hơn chi phí đọc 2 index + heap. Sửa ngắn hạn: viết lại thành {{UNION ALL}} của 2 query dùng index riêng, hoặc dùng {{BitmapOr}} thủ công. Sửa lâu dài: thiết kế index phù hợp, full-text search, hoặc Elasticsearch cho tìm kiếm đa điều kiện.
+
+### Vì sao planner chọn Seq Scan dù có 2 index
+
+PostgreSQL có thể dùng **BitmapOr** để kết hợp 2 index: quét index {{name}}, quét index {{sku}}, OR bitmap, rồi fetch heap. Nhưng planner chỉ chọn cách này khi **ước lượng chi phí** thấp hơn Seq Scan. Chi phí Seq Scan = đọc toàn bảng (12M dòng × 4KB page). Chi phí BitmapOr = đọc 2 index + fetch heap theo bitmap (random I/O). Khi selectivity thấp (chỉ vài dòng khớp), chi phí BitmapOr thường thấp hơn. Nhưng planner ước lượng based on statistics; nếu statistics không chính xác hoặc correlation thấp, planner có thể đánh giá sai.
+
+Trong trường hợp này, {{n_distinct}} của {{name}} là -0.85 (nghĩa là ~85% giá trị distinct, correlation 0.92 — phân bố gần như sorted). {{sku}} có n_distinct -1.00 (unique, correlation 0.99). Planner ước lượng OR trả về ~2 dòng, nên BitmapOr nên được chọn. Nhưng thực tế plan là Seq Scan, chứng tỏ planner đánh giá chi phí BitmapOr cao hơn — có thể do {{random_page_cost}} mặc định 4.0 quá cao so với {{seq_page_cost}} 1.0, hoặc do correlation cao khiến planner nghĩ index scan sẽ trả về nhiều dòng hơn thực tế.
+
+### Dẫn chứng từ artifact
+
+- {{EXPLAIN}}: {{Seq Scan on products}}, Filter {{((name = 'Laptop X1') OR (sku = 'SKU-9912'))}}, {{Rows Removed by Filter: 11999998}}, Buffers shared hit=12480 read=300120, Execution Time 2847.515 ms.
+- Indexes: {{idx_products_name}} btree(name), {{idx_products_sku}} btree(sku) đều tồn tại.
+- {{pg_stats}}: name n_distinct -0.85, correlation 0.92; sku n_distinct -1.00, correlation 0.99.
+- Log: search took 2847ms, 2912ms, 2898ms — consistently slow.
+
+### Cách sửa
+
+**Ngắn hạn (ngay):**
+- Viết lại query thành {{UNION ALL}}:
+  {{SELECT id, name, sku, price FROM products WHERE name = 'Laptop X1' UNION ALL SELECT id, name, sku, price FROM products WHERE sku = 'SKU-9912' AND name <> 'Laptop X1';}}
+  — mỗi nhánh dùng index riêng, nhanh hơn nhiều.
+- Hoặc dùng {{BitmapOr}} thủ công bằng CTE:
+  {{WITH matched AS (SELECT id FROM products WHERE name = 'Laptop X1' UNION SELECT id FROM products WHERE sku = 'SKU-9912') SELECT p.* FROM products p JOIN matched m ON p.id = m.id;}}
+- Giảm {{random_page_cost}} xuống 1.1 nếu đĩa là SSD, giúp planner ưu tiên index scan:
+  {{SET random_page_cost = 1.1;}}
+
+**Dài hạn:**
+- Tạo index composite nếu pattern tìm kiếm thường xuyên là {{name}} và {{sku}} cùng lúc (AND): {{CREATE INDEX idx_products_name_sku ON products(name, sku);}} — index này không giúp cho OR, chỉ giúp AND.
+- Nếu tìm kiếm đa điều kiện phức tạp (OR, fuzzy, prefix), chuyển sang full-text search: {{CREATE INDEX idx_products_fts ON products USING gin(to_tsvector('simple', name || ' ' || sku));}} — dùng config 'simple' cho đa ngữ, hoặc 'english'/'vietnamese' nếu biết rõ ngôn ngữ.
+- Hoặc dùng Elasticsearch/OpenSearch cho tìm kiếm sản phẩm, PostgreSQL chỉ lưu trữ.
+- Thêm caching (Redis) cho kết quả tìm kiếm phổ biến.
+
+### Phòng ngừa
+
+- Monitoring query plan: cảnh báo khi query trên bảng > 1M dòng dùng Seq Scan.
+- Review index strategy khi thêm tính năng tìm kiếm mới.
+- Test plan trên dữ liệu production-size trước khi deploy.
+- Cân nhắc {{pg_stat_statements}} để theo dõi query chậm và plan thay đổi.
+
+> Senior tip: **PostgreSQL planner không "ngốc" — nó tối ưu dựa trên chi phí.** Khi {{random_page_cost}} = 4.0 (mặc định cho HDD) trong khi thực tế là SSD, planner sẽ đánh giá index scan đắt hơn thực tế và chọn Seq Scan. Giảm {{random_page_cost}} xuống 1.1 ({{SET random_page_cost = 1.1;}}) thường là "phép màu" cho workload OLTP trên SSD, và là bước đầu tiên nên thử trước khi viết lại query.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: planner chọn Seq Scan vì ước lượng chi phí BitmapOr cao hơn Seq Scan do random_page_cost mặc định 4.0',
+    'Dẫn chứng đúng số liệu: Rows Removed by Filter 11999998, Execution Time 2847 ms, Buffers read 300120',
+    'Đề xuất sửa ngắn hạn đúng: UNION ALL với điều kiện loại trùng, hoặc BitmapOr thủ công qua CTE',
+    'Đề xuất sửa dài hạn đúng: giảm random_page_cost cho SSD, index composite, full-text search, Elasticsearch',
+    'Có phòng ngừa: monitoring query plan, review index strategy, pg_stat_statements',
+  ],
+  tags: ['postgresql', 'explain', 'seq-scan', 'bitmap-or', 'or-condition', 'index', 'random-page-cost', 'union-all'],
+},
+
+);
