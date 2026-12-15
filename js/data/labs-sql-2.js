@@ -6904,6 +6904,790 @@ INSERT INTO order_counter(id, count) VALUES (1, 0) ON CONFLICT DO NOTHING; -- se
   ],
   tags: ['postgresql','count','seq-scan','reltuples','pg-class','estimate','counter-table','query-performance','explain-analyze'],
 },
- 
+{
+  id: 'lab-sql-094',
+  category: 'sql',
+  title: 'ANALYZE vừa chạy xong vẫn đoán sai 14 lần: bốn cột tương quan khiến planner nhân chéo selectivity',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Tập đoàn bán lẻ **GroupMart** chạy {{bi-service}} (Spring Boot 3.3, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM). Bảng {{sales_fact}} giữ **36.000.000 dòng** doanh thu trong 90 ngày gần nhất (13/08–10/11/2026, ~9,8 GB heap), mỗi dòng gắn thuộc tính của chuỗi cửa hàng do job ETL nối từ chiều cửa hàng: {{chain_id}}, {{chain_city}}, {{chain_region}}, {{chain_format}}, {{chain_banner}}, cộng {{ship_date}} và {{hub_id}}. Dashboard "Doanh thu tuần theo trung tâm giao hàng" chạy câu:
+
+~~~sql
+SELECT f.hub_id, h.hub_name, sum(f.amount) AS total
+FROM sales_fact f
+JOIN hub h ON h.id = f.hub_id
+WHERE f.chain_id = 'CG07'
+  AND f.chain_city = 'Hồ Chí Minh'
+  AND f.chain_region = 'SOUTH'
+  AND f.chain_format = 'HYPERMARKET'
+  AND f.chain_banner = 'CG-BLUE'
+  AND f.ship_date >= '2026-11-04' AND f.ship_date < '2026-11-11'
+GROUP BY f.hub_id, h.hub_name;
+~~~
+
+**Triệu chứng (11/11/2026, 10:14).** Câu này tốn **6,8 giây**, CPU RDS 92% một core. Điều lạ: statistics **vừa được làm mới lúc 08:02 sáng nay** (job ETL luôn chạy {{ANALYZE sales_fact}} khi nạp xong), DBA đã chạy {{ANALYZE}} tay thêm lúc 09:40 mà plan không đổi chút nào. EXPLAIN ANALYZE cho thấy planner chọn **Nested Loop**, ước lượng chỉ **90.953 dòng** nhưng thực tế trả **1.288.000 dòng**.
+
+**Điều đã thử, không ăn.** Tăng {{work_mem}} lên 512 MB, đề xuất tăng {{default_statistics_target}} lên 1000, một bạn đề xuất {{SET enable_nestloop = off}} cho session báo cáo.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE lúc 10:14, snapshot thống kê kèm dữ liệu thật về quan hệ giữa năm cột chuỗi, và EXPLAIN sau khi thử một cách sửa ở 11:05. Hãy tìm nguyên nhân gốc vì sao ANALYZE mới không cứu được plan này, và đề xuất cách sửa bền vững.`,
+  artifacts: [
+    {
+      name: 'explain-correlated-1014.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 10:14:26 +07, RDS groupmart-primary (PostgreSQL 15.6)
+groupmart=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT f.hub_id, h.hub_name, sum(f.amount) AS total
+FROM sales_fact f
+JOIN hub h ON h.id = f.hub_id
+WHERE f.chain_id = 'CG07'
+  AND f.chain_city = 'Hồ Chí Minh'
+  AND f.chain_region = 'SOUTH'
+  AND f.chain_format = 'HYPERMARKET'
+  AND f.chain_banner = 'CG-BLUE'
+  AND f.ship_date >= '2026-11-04' AND f.ship_date < '2026-11-11'
+GROUP BY f.hub_id, h.hub_name;
+                                                               QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=914102.20..914102.26 rows=6 width=24) (actual time=6836.412..6839.880 rows=6 loops=1)
+   Group Key: f.hub_id, h.hub_name
+   Buffers: shared hit=2144117 read=312
+   ->  Nested Loop  (cost=0.57..903412.10 rows=90953 width=16) (actual time=0.612..6831.205 rows=1288000 loops=1)
+         Buffers: shared hit=2144117 read=312
+         ->  Index Scan using idx_sales_fact_chain_date on sales_fact f  (cost=0.57..412850.30 rows=90953 width=16) (actual time=0.402..2105.331 rows=1288000 loops=1)
+               Index Cond: ((chain_id = 'CG07'::text) AND (ship_date >= '2026-11-04'::date) AND (ship_date < '2026-11-11'::date))
+               Filter: ((chain_city = 'Hồ Chí Minh'::text) AND (chain_region = 'SOUTH'::text) AND (chain_format = 'HYPERMARKET'::text) AND (chain_banner = 'CG-BLUE'::text))
+               Buffers: shared hit=1988204 read=312
+         ->  Index Scan using hub_pkey on hub h  (cost=0.43..8.45 rows=1 width=16) (actual time=0.003..0.004 rows=1 loops=1288000)
+               Index Cond: (id = f.hub_id)
+               Buffers: shared hit=155913 read=0
+ Planning Time: 0.941 ms
+ Execution Time: 6841.772 ms
+-- rows ước lượng 90.953, thực tế 1.288.000 (lệch ~14 lần); Nested Loop quay hub_pkey 1.288.000 lần.`,
+    },
+    {
+      name: 'stats-fresh-but-correlated.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 10:20:03 +07, RDS groupmart-primary
+groupmart=# SELECT relname, n_live_tup, n_mod_since_analyze, last_analyze, last_autoanalyze
+            FROM pg_stat_user_tables WHERE relname = 'sales_fact';
+   relname    | n_live_tup | n_mod_since_analyze |     last_analyze      |  last_autoanalyze
+--------------+------------+---------------------+-----------------------+-----------------------
+ sales_fact   |   36000000 |              184213 | 2026-11-11 08:02:14+07 | 2026-11-11 08:02:14+07
+-- Statistics mới cách đây 2 giờ (ETL nạp xong lúc 08:00 và ANALYZE luôn). n_mod_since_analyze
+-- 184.213 là phần phát sinh trong ngày, ngưỡng autoanalyze của bảng là 50.000 + 0.02*36.000.000 = 770.000.
+
+groupmart=# SELECT reloptions FROM pg_class WHERE relname = 'sales_fact';
+                     reloptions
+------------------------------------------------------
+ {autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=50000}
+-- Đã tune scale_factor theo bảng riêng; không phải vấn đề ngưỡng.
+
+groupmart=# SELECT attname, n_distinct, most_common_vals, most_common_freqs
+            FROM pg_stats WHERE tablename = 'sales_fact'
+              AND attname IN ('chain_id','chain_city','chain_region','chain_format','chain_banner');
+    attname     | n_distinct |          most_common_vals           |      most_common_freqs
+----------------+------------+-------------------------------------+---------------------------
+ chain_id       |          5 | {CG07,CG10,CG09}                    | {0.46,0.34,0.08}
+ chain_city     |          4 | {"Hồ Chí Minh",Đà Nẵng,Hà Nội}     | {0.49,0.34,0.08}
+ chain_region   |          3 | {SOUTH,CENTRAL,NORTH}               | {0.58,0.34,0.08}
+ chain_format   |          3 | {HYPERMARKET,SUPERMARKET}           | {0.54,0.37}
+ chain_banner   |          5 | {CG-BLUE,CG-PURPLE}                 | {0.46,0.34}
+-- Tần suất từng cột riêng lẻ đều đúng với dữ liệu thật (đối chiếu truy vấn bên dưới).
+
+groupmart=# SELECT chain_id, count(DISTINCT chain_city) AS cities,
+                   count(DISTINCT chain_region) AS regions,
+                   count(DISTINCT chain_format) AS formats,
+                   count(DISTINCT chain_banner) AS banners, count(*) AS rows
+            FROM sales_fact GROUP BY chain_id ORDER BY chain_id;
+ chain_id | cities | regions | formats | banners |   rows
+----------+--------+---------+---------+---------+----------
+ CG07     |      1 |       1 |       1 |       1 | 16560000
+ CG08     |      1 |       1 |       1 |       1 |  1080000
+ CG09     |      1 |       1 |       1 |       1 |  2880000
+ CG10     |      1 |       1 |       1 |       1 | 12240000
+ CG11     |      1 |       1 |       1 |       1 |  3240000
+-- Mỗi chain chỉ có đúng 1 thành phố / 1 vùng / 1 format / 1 banner: biết chain_id là biết cả bốn cột còn lại.
+
+groupmart=# SELECT count(*) FROM pg_stats_ext WHERE tablename = 'sales_fact';
+ count
+-------
+     0
+-- Không có extended statistics nào trên bảng này.`,
+    },
+    {
+      name: 'explain-after-extended-stats-1105.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 11:05:40 +07, DBA thử sửa sau khi business xác nhận BI tool tự sinh thêm predicate thuộc tính
+groupmart=# CREATE STATISTICS sales_fact_chain_stats (dependencies, mcv)
+            ON chain_id, chain_city, chain_region, chain_format, chain_banner FROM sales_fact;
+CREATE STATISTICS
+groupmart=# ANALYZE sales_fact;
+ANALYZE
+-- ANALYZE lần này mất ~51 giây (phải dựng thêm thống kê đa biến trên mẫu).
+
+groupmart=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT f.hub_id, h.hub_name, sum(f.amount) AS total
+FROM sales_fact f
+JOIN hub h ON h.id = f.hub_id
+WHERE f.chain_id = 'CG07'
+  AND f.chain_city = 'Hồ Chí Minh'
+  AND f.chain_region = 'SOUTH'
+  AND f.chain_format = 'HYPERMARKET'
+  AND f.chain_banner = 'CG-BLUE'
+  AND f.ship_date >= '2026-11-04' AND f.ship_date < '2026-11-11'
+GROUP BY f.hub_id, h.hub_name;
+                                                               QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=238410.55..238411.03 rows=6 width=24) (actual time=609.104..610.733 rows=6 loops=1)
+   Group Key: f.hub_id, h.hub_name
+   Buffers: shared hit=1988204 read=312
+   ->  Hash Join  (cost=1.92..229720.45 rows=1288368 width=16) (actual time=0.512..598.441 rows=1288000 loops=1)
+         Hash Cond: (h.id = f.hub_id)
+         Buffers: shared hit=1988204 read=312
+         ->  Seq Scan on hub h  (cost=0.00..26.40 rows=1240 width=16) (actual time=0.003..0.012 rows=1240 loops=1)
+         ->  Hash  (cost=1.20..1.20 rows=1240 width=16) (actual time=0.118..0.118 rows=1240 loops=1)
+               Buckets: 2048  Batches: 1  Memory Usage: 79kB
+               ->  Index Scan using idx_sales_fact_chain_date on sales_fact f  (cost=0.57..412850.30 rows=1288368 width=16) (actual time=0.402..2103.882 rows=1288000 loops=1)
+                     Index Cond: ((chain_id = 'CG07'::text) AND (ship_date >= '2026-11-04'::date) AND (ship_date < '2026-11-11'::date))
+                     Filter: ((chain_city = 'Hồ Chí Minh'::text) AND (chain_region = 'SOUTH'::text) AND (chain_format = 'HYPERMARKET'::text) AND (chain_banner = 'CG-BLUE'::text))
+ Planning Time: 1.104 ms
+ Execution Time: 611.890 ms
+-- rows ước lượng 1.288.368 khớp thực tế 1.288.000; Nested Loop (loops 1.288.000) đổi sang Hash Join (loops=1).`,
+    },
+  ],
+  questions: [
+    'Statistics vừa làm mới lúc 08:02, tần suất từng cột đều đúng, vậy vì sao planner vẫn ước lượng 90.953 dòng trong khi thực tế là 1.288.000? Chỉ ra phép nhân nào gây sai và vì sao phép nhân đó sai trong trường hợp này.',
+    'Việc plan không có dòng Rows Removed by Filter nào dưới Index Scan và bảng đếm distinct theo chain_id cho biết điều gì về quan hệ giữa năm cột? Hiện tượng này gọi là gì?',
+    'Đánh giá ba đề xuất: tăng default_statistics_target, SET enable_nestloop = off, và CREATE STATISTICS đa biến. Bạn chọn cách sửa nào về ngắn hạn và dài hạn, vì sao ANALYZE thêm lần nữa không giúp gì?',
+  ],
+  hints: [
+    'Planner nhân selectivity của từng predicate: 0,46 (chain) × 0,49 (city) × 0,58 (region) × 0,54 (format) × 0,46 (banner) × 0,0778 (ngày) ≈ 0,00253, nhân 36 triệu được ~90.953. Nhưng năm cột mô tả cùng một chuỗi nên không độc lập.',
+    'Mỗi chain_id chỉ có đúng 1 giá trị ở bốn cột còn lại (bảng đếm distinct đều bằng 1) và plan không có dòng Rows Removed by Filter (PostgreSQL chỉ in dòng này khi có ít nhất một dòng bị Filter loại): lọc thêm bốn predicate thuộc tính không loại thêm dòng nào sau khi đã lọc chain_id.',
+    'Extended statistics loại dependencies phát hiện phụ thuộc hàm và MCV đa biến lưu tần suất tổ hợp; nó dạy planner rằng các predicate này đi cùng nhau. Tăng statistics target chỉ làm chính xác hơn từng cột riêng lẻ, vẫn nhân chéo như cũ.',
+  ],
+  answer: `**Tóm tắt:** Statistics **mới nguyên** (ANALYZE 08:02, tần suất từng cột đều đúng) nhưng planner vẫn ước lượng **90.953 dòng** thay vì **1.288.000** (sai ~14 lần) nên chọn **Nested Loop** với 1.288.000 lần tra khóa chính bảng {{hub}}. Nguyên nhân: planner giả định các predicate trong {{WHERE}} **độc lập** và nhân độ chọn lọc (selectivity) của từng cột: 0,46 × 0,49 × 0,58 × 0,54 × 0,46 × 0,0778 ≈ 0,00253. Nhưng {{chain_id}}, {{chain_city}}, {{chain_region}}, {{chain_format}}, {{chain_banner}} hoàn toàn **tương quan**: mỗi chuỗi chỉ có đúng một giá trị ở bốn cột còn lại (phụ thuộc hàm), nên lọc thêm bốn predicate thuộc tính không loại thêm dòng nào — bằng chứng là plan không xuất hiện dòng {{Rows Removed by Filter}} nào dưới Index Scan (dòng này chỉ được in khi có dòng bị Filter loại). Sửa ngắn hạn: bỏ predicate thừa, chỉ giữ {{chain_id}} và khoảng ngày. Sửa dài hạn: {{CREATE STATISTICS ... (dependencies, mcv)}} cho nhóm cột này rồi ANALYZE lại; planner ước lượng 1.288.368 dòng, đổi sang **Hash Join**, còn **612 ms**.
+
+### Kiến thức nền trong 2 phút
+**Planner** (bộ lập kế hoạch) của PostgreSQL là phần chọn cách chạy câu SQL (Nested Loop, Hash Join, Merge Join...) dựa trên estimated cost. Để tính cost, nó cần biết mỗi bước lọc ra bao nhiêu dòng — con số này gọi là **ước lượng số dòng**, lấy từ **statistics** do {{ANALYZE}} sinh ra bằng cách lấy mẫu dữ liệu.
+
+Ba khái niệm then chốt của bài này:
+- **Selectivity (độ chọn lọc):** tỉ lệ dòng thỏa một điều kiện. Ví dụ {{chain_id = 'CG07'}} chiếm 46% bảng nên selectivity 0,46.
+- **Giả định độc lập (independence assumption):** với nhiều điều kiện nối bằng AND, planner mặc định nhân các selectivity lại. Ví dụ đời thường: nếu 46% dân là nữ và 49% dân ở thành phố lớn, planner "đoán" 0,46 × 0,49 = 22,5% là nữ ở thành phố lớn. Cách đoán này đúng khi hai tính chất không liên quan, sai nặng khi chúng dính nhau (như "biết là sinh viên thì gần như chắc chắn dưới 30 tuổi").
+- **Phụ thuộc hàm (functional dependency):** biết giá trị cột A là suy ra chắc chắn giá trị cột B. Ở đây mỗi {{chain_id}} chỉ có đúng 1 {{chain_city}}, 1 {{chain_region}}, 1 {{chain_format}}, 1 {{chain_banner}} nên bốn cột sau là hàm của cột đầu. Với dữ liệu dính như vậy, xác suất chung bằng xác suất của một mình {{chain_id}}, không phải tích của năm xác suất.
+
+### Nguyên nhân gốc, từng bước
+1. Job ETL nối thuộc tính chuỗi vào bảng fact (denormalization) để BI khỏi join chiều cửa hàng. Hậu quả: năm cột cùng mô tả một thực thể. Dashboard do BI tool sinh câu SQL tự thêm predicate thuộc tính mô tả bên cạnh khóa.
+2. 08:02 {{ANALYZE sales_fact}} chạy xong. Statistics từng cột đúng: CG07 = 0,46; Hồ Chí Minh = 0,49; SOUTH = 0,58; HYPERMARKET = 0,54; CG-BLUE = 0,46 (nhìn artifact 2, khớp với số dòng thật).
+3. 10:14 planner tính selectivity của cả WHERE bằng phép nhân độc lập: 0,46 × 0,49 × 0,58 × 0,54 × 0,46 × 0,0778 (khoảng 7 ngày trong 90 ngày histogram) ≈ 0,00253. Nhân 36.000.000 được **90.953 dòng**.
+4. Thực tế: {{chain_id = 'CG07'}} đã chiếm 46% và toàn bộ dòng CG07 đều thỏa bốn predicate còn lại (mỗi chuỗi có đúng một city/region/format/banner), nên số thật là 0,46 × 0,0778 × 36.000.000 ≈ **1.288.000 dòng**. Lệch ~14 lần, toàn bộ phần lệch rơi vào bốn predicate thừa: 1,288 triệu dòng qua được Index Cond rồi qua cả Filter mà không bị loại dòng nào (plan không có dòng {{Rows Removed by Filter}}).
+5. Với "90.953 dòng ở vòng ngoài", **Nested Loop** tra khóa chính bảng {{hub}} được tính là rẻ: lặp 90.953 lần, mỗi lần một Index Scan nhỏ. Thực tế vòng lặp chạy **1.288.000 lần** → 6,8 giây, CPU 92% một core (dữ liệu đã nằm trong buffer cache nên là bài toán CPU).
+6. ANALYZE tay lúc 09:40 không thay đổi gì vì statistics vốn đã mới — cái sai không nằm ở độ tươi của số liệu từng cột mà ở **mô hình nhân chéo** của planner. Đây là điểm khác hẳn lỗi statistics lỗi thời.
+
+~~~text
+Planner nghĩ:  CG07 (46%)  x  HCMC (49%)  x  SOUTH (58%)  x  HYPER (54%)  x  BLUE (46%)  x  7 ngày (7,78%)
+             = 0,25%  ->  90.953 dòng            (sai: năm cột là cùng một chuỗi)
+Thực tế:       CG07 (46%)  x  7 ngày (7,78%)  = 3,58%  ->  1.288.000 dòng
+             (lọc thêm city/region/format/banner loại 0 dòng: không có dòng Rows Removed by Filter)
+~~~
+
+### Dẫn chứng
+- Artifact 1: **Nested Loop rows=90953 (actual rows=1288000 loops=1)**, vòng trong **Index Scan hub_pkey loops=1288000**, dưới Index Scan **không có dòng Rows Removed by Filter** (0 dòng bị loại), Execution Time **6841.772 ms**.
+- Artifact 2: {{last_analyze = 2026-11-11 08:02:14}}, {{n_mod_since_analyze = 184213}} nhỏ hơn ngưỡng 770.000, reloptions đã có {{autovacuum_analyze_scale_factor=0.02}} — loại trừ nguyên nhân statistics cũ và ngưỡng autoanalyze.
+- Artifact 2: bảng đếm distinct theo {{chain_id}} đều bằng **1** ở cả bốn cột; {{pg_stats_ext}} đếm được **0** extended statistics.
+- Artifact 3: sau {{CREATE STATISTICS (dependencies, mcv)}} + {{ANALYZE}}, ước lượng **1.288.368** khớp thực tế **1.288.000**, plan đổi sang **Hash Join loops=1**, Execution Time **611.890 ms**.
+
+### Cách sửa
+**Ngắn hạn (hôm nay):**
+- **Bỏ predicate thừa:** sửa template câu báo cáo/BI chỉ giữ {{chain_id = 'CG07'}} và khoảng {{ship_date}}. Planner khi đó tính 0,46 × 0,0778 × 36.000.000 ≈ 1.288.000 và tự chọn Hash Join — không cần thêm statistics nào. Đây là cách sửa rẻ và chắc nhất nếu sửa được phía BI.
+- **{{SET enable_nestloop = off}}** cho session báo cáo chỉ là thuốc giảm đau tạm thời: nó ép Hash Join cho câu này nhưng che mất nguyên nhân và có thể làm chậm các câu khác trong cùng session.
+
+**Dài hạn:**
+- Nếu BI tool không sửa được hoặc còn nhiều truy vấn lọc nhóm cột này theo các tổ hợp khác nhau, tạo **extended statistics**: {{CREATE STATISTICS sales_fact_chain_stats (dependencies, mcv) ON chain_id, chain_city, chain_region, chain_format, chain_banner FROM sales_fact;}} rồi {{ANALYZE sales_fact;}}. Loại **dependencies** ghi nhận mức độ phụ thuộc hàm (chain_id quyết định bốn cột kia), loại **mcv** lưu tần suất của tổ hợp giá trị hay gặp. Planner dùng cả hai để tính selectivity chung thay vì nhân chéo mù quáng. Extended statistics đa biến có từ PostgreSQL 10 (dependencies) và 14 (mcv), chạy được trên bản 15.6 đang dùng.
+- Chỉ tạo extended statistics cho **nhóm cột thường bị lọc cùng nhau** vì ANALYZE phải dựng thêm thống kê cho mẫu (lần này mất ~51 giây thay vì vài giây) và tốn dung lượng lưu thống kê. Không tạo tràn lan cho mọi cặp cột.
+- Theo dõi các câu có tỉ lệ **rows thực tế / rows ước lượng lệch quá 10 lần** bằng {{auto_explain}} hoặc so EXPLAIN thủ công; lệch lớn mà statistics còn mới thì nghi ngay tương quan cột bị planner nhân chéo.
+- Về lâu dài cân nhắc bỏ bớt cột thuộc tính trùng lặp khỏi bảng fact nếu reporting không cần lọc theo chúng, giảm bề mặt sinh predicate thừa.
+
+**Về ba đề xuất đã nêu:**
+- **Tăng {{default_statistics_target}} lên 1000:** không chữa được gốc. Nó làm histogram/MCV từng cột chính xác hơn, nhưng planner vẫn nhân năm selectivity độc lập lại với nhau. Số từng cột vốn đã đúng sẵn.
+- **{{SET enable_nestloop = off}}:** chữa triệu chứng cho một câu, phá các câu khác có thể thật sự hợp Nested Loop. Chỉ nên dùng làm cứu hỏa vài giờ.
+- **ANALYZE lại lần nữa:** vô ích trong trường hợp này vì statistics đã mới từ 08:02; ANALYZE chỉ cập nhật số liệu từng cột, không dạy planner về tương quan giữa các cột. Chỉ sau khi tạo extended statistics thì ANALYZE mới có thêm việc để làm.
+
+### Phòng ngừa và monitoring
+- Bật {{auto_explain}} với {{log_analyze = on}} cho role báo cáo và cảnh báo khi tỉ lệ actual/estimated vượt 10 lần ở node lớn.
+- Khi thêm cột thuộc tính vào bảng fact bằng denormalization, rà soát xem BI có sinh predicate trên các cột phụ thuộc hàm không; ưu tiên lọc theo khóa tự nhiên duy nhất.
+- Khi planner sai mà statistics còn mới, kiểm tra ngay: (1) bảng đếm distinct để tìm phụ thuộc hàm, (2) {{pg_stats_ext}} đã có thống kê đa biến chưa.
+- Đưa {{CREATE STATISTICS}} vào quy trình thay đổi schema cùng với migration, kèm {{ANALYZE}} sau khi tạo.
+
+### Lỗi hay gặp
+- Cứ chạy ANALYZE mỗi khi plan xấu mà không kiểm tra statistics đã mới chưa — tốn thời gian và kết luận sai "DB hết thuốc".
+- Tăng {{default_statistics_target}} cho mọi cột với hy vọng planner "đoán đúng hơn" trong khi lỗi nằm ở giả định độc lập.
+- Tạo extended statistics nhưng quên {{ANALYZE}} nên thống kê đa biến không được dựng.
+- Ép plan bằng hint/{{enable_nestloop = off}} dài hạn rồi quên mất nguyên nhân, đến khi dữ liệu đổi thì vỡ chỗ khác.
+
+### Trả lời mẫu khi phỏng vấn
+"Statistics mới lúc 8 giờ sáng, tần suất từng cột đều đúng, nhưng planner vẫn ước lượng 90.953 dòng thay vì 1,288 triệu. Lý do là planner giả định các điều kiện độc lập và nhân selectivity: 0,46 nhân 0,49 nhân 0,58 nhân 0,54 nhân 0,46. Năm cột chain_id, city, region, format, banner lại mô tả cùng một chuỗi — mỗi chuỗi chỉ có một giá trị ở bốn cột kia, nên lọc thêm bốn điều kiện không loại dòng nào, bằng chứng là plan không có dòng Rows Removed by Filter nào. Tôi sửa ngắn hạn bằng cách bỏ predicate thừa khỏi câu BI; dài hạn tạo extended statistics loại dependencies và mcv cho nhóm cột rồi ANALYZE lại. Sau sửa ước lượng khớp thực tế, planner đổi từ Nested Loop sang Hash Join và thời gian từ 6,8 giây xuống 0,6 giây. Tăng statistics target hay ANALYZE thêm không giải quyết vì sai ở mô hình nhân chéo, không sai ở số liệu từng cột."
+
+> Senior tip: **Khi statistics còn mới mà planner vẫn đoán sai nhiều lần, đừng chạy ANALYZE nữa — hãy kiểm tra tương quan giữa các cột trong WHERE.** Dấu hiệu nhận biết: tỉ lệ actual/estimated lệch hàng chục lần, kèm việc Filter không loại được dòng nào (không có dòng {{Rows Removed by Filter}}) so với số dòng qua Filter. Cách sửa chuẩn theo thứ tự ưu tiên: bỏ predicate thừa trên cột phụ thuộc hàm, rồi mới đến extended statistics. Quy tắc rà soát trong review: mỗi khi ETL denormalize thêm thuộc tính của một thực thể vào bảng fact, phải tự hỏi "BI sẽ lọc theo những cột nào cùng nhau" — vì planner sẽ nhân chéo chúng.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: planner nhân selectivity giả định độc lập (0,46 × 0,49 × 0,58 × 0,54 × 0,46 × 0,0778 ≈ 90.953) trong khi năm cột tương quan hoàn toàn nên lọc thừa không loại dòng nào (plan vắng dòng Rows Removed by Filter), lệch ~14 lần so với 1.288.000',
+    'Dẫn chứng đúng: last_analyze 08:02 cùng ngày và MCV từng cột đúng (loại trừ statistics cũ), bảng đếm distinct theo chain_id đều bằng 1 (phụ thuộc hàm), pg_stats_ext = 0, Nested Loop loops=1.288.000 và 6.841 ms, sau sửa Hash Join 611 ms',
+    'Giải thích đúng vì sao ANALYZE thêm không giúp: thống kê từng cột đã mới, lỗi nằm ở mô hình nhân chéo của planner chứ không nằm ở độ tươi số liệu',
+    'Đề xuất sửa đúng: ngắn hạn bỏ predicate thừa chỉ giữ chain_id và ship_date; dài hạn CREATE STATISTICS (dependencies, mcv) cho nhóm cột rồi ANALYZE, kèm trade-off chi phí ANALYZE',
+    'Phản biện đúng default_statistics_target và enable_nestloop=off; có monitoring tỉ lệ actual/estimated và phòng ngừa khi denormalize cột thuộc tính',
+  ],
+  tags: ['postgresql', 'explain', 'statistics', 'extended-statistics', 'correlation', 'selectivity', 'nested-loop'],
+},
+{
+  id: 'lab-sql-095',
+  category: 'sql',
+  title: 'Export JDBC giữ transaction 6 giờ bằng FETCH liên tục: idle timeout 60 giây không bao giờ kích hoạt',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Công ty logistics **LogiShip VN** chạy {{statement-export}} (Spring Boot 3.3, Java 17, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM) — một job chạy ban đêm xuất lệnh thanh toán {{payment_instruction}} trong ngày ra từng file PDF trên ổ mạng NFS để đối soát với ngân hàng đối tác. Bảng {{payment_instruction}} có **22.418.203 dòng sống**; ứng dụng liên tục cập nhật cột {{status}} (PENDING → SENT → CONFIRMED) nên mỗi ngày phát sinh khoảng **1,9 triệu dead tuple**.
+
+Job xuất dùng JDBC thuần: mở connection với {{setAutoCommit(false)}}, đặt {{setFetchSize(1000)}} để đọc theo cơ chế **portal phía server** (server giữ vị trí đọc và snapshot, client xin từng lô 1.000 dòng một), mỗi dòng lại dựng một file PDF rồi ghi xuống NFS — thao tác ghi đĩa mạng này tốn trung bình ~45 ms mỗi dòng, nên mỗi lô 1.000 dòng chiếm ~45 giây xử lý phía client. Lát xuất của ngày 10/11 là **648.000 dòng**.
+
+**Triệu chứng (11/11/2026).** Trong 3 tuần heap của {{payment_instruction}} phình từ 5,6 GB lên **11,9 GB** (~300 MB/ngày ròng), {{n_dead_tup}} leo lên **9.641.777**, câu lọc theo {{status}} chậm dần. Điều lạ: {{idle_in_transaction_session_timeout}} **đã đặt 60 giây** từ đợt tuning tháng 9, vậy mà mọi đêm vẫn có một phiên giữ transaction từ 02:07 tới sáng hôm sau. VACUUM chạy lúc 03:40 và 07:40 đều ghi "0 removable".
+
+**Việc bạn có.** Ba artifact: ảnh chụp {{pg_stat_activity}} nhiều lần trong đêm, snapshot {{pg_stat_user_tables}} kèm log vacuum và cấu hình timeout, log job xuất kèm đoạn code đọc dữ liệu. Hãy giải thích vì sao timeout không cứu được, vì sao VACUUM không dọn được, và đề xuất cách sửa triệt để.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-samples.txt',
+      lang: 'text',
+      content: `-- 2026-11-11, RDS logiship-primary (PostgreSQL 15.6); DBA chụp lại pid 31042 ba lần trong đêm
+logiship=# SELECT pid, state, wait_event_type, wait_event, xact_start,
+        now() - xact_start AS xact_age, now() - state_change AS idle_for, left(query, 60) AS query
+        FROM pg_stat_activity WHERE pid = 31042;
+-- Lần 1, lúc 06:52:05 +07:
+  pid  |        state        | wait_event_type | wait_event |        xact_start        | xact_age | idle_for |                query
+-------+---------------------+-----------------+------------+--------------------------+----------+----------+----------------------------------------
+ 31042 | idle in transaction | Client          | ClientRead | 2026-11-11 02:07:00+07 | 04:45:05 | 00:00:38 | FETCH FORWARD 1000 FROM portal42
+-- Lần 2, lúc 07:57:41 +07:
+ 31042 | idle in transaction | Client          | ClientRead | 2026-11-11 02:07:00+07 | 05:50:41 | 00:00:47 | FETCH FORWARD 1000 FROM portal42
+-- Lần 3, lúc 08:12:31 +07:
+ 31042 | idle in transaction | Client          | ClientRead | 2026-11-11 02:07:00+07 | 06:05:31 | 00:00:41 | FETCH FORWARD 1000 FROM portal42
+-- xact_start đứng yên từ 02:07:00 cả đêm; idle_for mỗi lần chụp đều dưới 60 giây.
+-- Nhật ký trực đêm ghi nhận: khoảng nghỉ dài nhất quan sát được giữa hai lần FETCH là ~52 giây.`,
+    },
+    {
+      name: 'pg-tables-and-vacuum.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 08:12:58 +07, RDS logiship-primary
+logiship=# SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+            FROM pg_stat_user_tables WHERE relname = 'payment_instruction';
+   relname            | n_live_tup | n_dead_tup |    last_autovacuum
+----------------------+------------+------------+--------------------------
+ payment_instruction |   22418203 |    9641777 | 2026-11-11 07:40:13+07
+-- heap thực tế 11,9 GB trong khi 22,4 triệu dòng sống tương đương khoảng 5,6 GB ở ba tuần trước.
+
+logiship=# SHOW idle_in_transaction_session_timeout;
+ idle_in_transaction_session_timeout
+-------------------------------------
+ 60s
+logiship=# SHOW statement_timeout;
+ statement_timeout
+-------------------
+ 5min
+-- Cả hai timeout đều đã đặt nhưng phiên 31042 vẫn sống qua 6 giờ.
+
+-- log server (log_autovacuum_min_duration = 0), lượt vacuum 03:40:
+-- 2026-11-11 03:40:52 +07 [9081] LOG:  automatic vacuum of table "logiship.public.payment_instruction":
+--   found 0 removable tuples, 9641777 nonremovable tuples in 1559752 pages
+--   oldest xmin = 901228441 (held by pid 31042)
+--   statement: VACUUM (ANALYZE) payment_instruction
+-- Lượt 07:40 cũng ghi kết quả tương tự: 0 removable, oldest xmin vẫn là của pid 31042.`,
+    },
+    {
+      name: 'app-statement-export.log',
+      lang: 'text',
+      content: `2026-11-11 02:07:00.104 INFO  [main] c.l.s.StatementExportJob : export start date=2026-11-10 expectedRows=648000 fetchSize=1000 autoCommit=false
+-- Doan code doc du lieu (StatementExportJob.java, dong 88-121, rut gon):
+--   Connection conn = dataSource.getConnection();
+--   conn.setAutoCommit(false);                       // bat buoc de dung portal phia server
+--   Statement stmt = conn.createStatement(ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+--   stmt.setFetchSize(1000);
+--   ResultSet rs = stmt.executeQuery(
+--       "SELECT id, beneficiary, amount, status FROM payment_instruction "
+--     + "WHERE created_at >= '2026-11-10' AND created_at < '2026-11-11' ORDER BY id");
+--   while (rs.next()) { byte[] pdf = renderPdf(row); Files.write(nfsDir.resolve(id + ".pdf"), pdf); }
+--   conn.commit();
+2026-11-11 04:07:12.880 INFO  [main] c.l.s.StatementExportJob : progress batches=240 rows=240000 elapsed=02:00:12 (render+write ~45ms/row, NFS)
+2026-11-11 06:07:40.231 INFO  [main] c.l.s.StatementExportJob : progress batches=482 rows=482000 elapsed=04:00:40 (khong co COMMIT nao duoc ghi)
+2026-11-11 08:10:05.517 INFO  [main] c.l.s.StatementExportJob : progress batches=485 rows=485000 elapsed=06:03:05
+-- progress dung sau vong rs.next(): client xu ly het 1000 dong (~38-52 giay) moi gui FETCH tiep theo.
+-- Transaction chi COMMIT khi vong lap ket thuc (du kien ~10:15 neu khong bi dung).`,
+    },
+  ],
+  questions: [
+    'idle_in_transaction_session_timeout đã đặt 60 giây, xact_age đã 6 giờ 05 phút, vậy vì sao PostgreSQL không kết thúc phiên 31042? Phân biệt xact_age và idle_for trong artifact và cho biết timeout thực chất đo cái nào.',
+    'Vì sao VACUUM lúc 03:40 và 07:40 đều không xoá được dead tuple nào trong khi bảng có tới 9,6 triệu dead tuple? Liên hệ thuật ngữ oldest xmin với phiên 31042.',
+    'Cách đọc portal của job có vấn đề gì về vòng đời transaction? Bạn sửa thế nào về ngắn hạn và dài hạn để việc xuất không ghim snapshot cả đêm, và vì sao chỉ thêm timeout sẽ không đủ?',
+  ],
+  hints: [
+    'idle_in_transaction_session_timeout chỉ đếm khoảng thời gian nghỉ liên tục chờ lệnh của client; mỗi lần FETCH đến đúng lúc client xử lý xong 1.000 dòng (38–52 giây) thì bộ đếm lại về 0, nên không bao giờ chạm mốc 60 giây dù transaction đã 6 giờ.',
+    'Phiên 31042 giữ transaction mở từ 02:07 nên oldest xmin của bảng bị ghim tại 901228441 — mọi dead tuple sinh sau mốc đó đều bị VACUUM coi là chưa xoá được.',
+    'Portal phía server giữ một snapshot cho toàn bộ vòng đọc; phải tách việc đọc khỏi việc render/ghi file: đọc theo lô keyset với transaction ngắn cho từng lô, hoặc COPY ra file thô trong một lệnh liên tục rồi mới render PDF từ file.',
+  ],
+  answer: `**Tóm tắt:** Job xuất đọc dữ liệu bằng cơ chế **portal phía server** của JDBC ({{setFetchSize}}): một lệnh SELECT mở portal giữ snapshot, client xử lý xong từng lô 1.000 dòng (mỗi lô ~45 giây render PDF + ghi NFS) mới gửi FETCH tiếp. Transaction vì thế sống **6 giờ 05 phút** nhưng **không bao giờ idle liên tục quá 60 giây**, nên {{idle_in_transaction_session_timeout = 60s}} không bao giờ kích hoạt — timeout này chỉ đo khoảng nghỉ liên tục chờ lệnh, không đo tuổi transaction. Phiên giữ {{oldest xmin}} từ 02:07 làm VACUUM không xoá được dead tuple nào ({{0 removable, 9641777 nonremovable}}), bảng phình từ 5,6 GB lên 11,9 GB. Sửa ngay: terminate phiên treo rồi VACUUM. Sửa gốc: tách đọc khỏi xử lý — đọc theo lô keyset mỗi lô một transaction ngắn (commit trước khi render), hoặc COPY toàn bộ lát xuất ra file thô trong một lệnh chạy liên tục rồi render PDF từ file sau khi đã đóng transaction; kèm cảnh báo theo **xact_age** chứ không chỉ theo idle.
+
+### Kiến thức nền trong 2 phút
+**Portal (server-side cursor)** là con trỏ đọc dữ liệu nằm phía PostgreSQL: lệnh SELECT chạy tới đâu chưa rõ, server giữ vị trí và snapshot, client xin từng lô bằng FETCH. JDBC kích hoạt portal khi {{setAutoCommit(false)}} kèm {{setFetchSize(n)}} với ResultSet forward-only chỉ đọc — đổi lại, transaction bắt buộc mở từ FETCH đầu tiên tới khi đọc hết hoặc commit/rollback. Đọc hết 648 lô nghĩa là transaction và snapshot sống chừng đó lâu.
+
+**MVCC và horizon của VACUUM:** PostgreSQL không ghi đè dòng khi UPDATE; nó tạo phiên bản dòng mới và đánh dấu phiên bản cũ là dead tuple. Dead tuple chỉ được VACUUM thu hồi khi **không còn transaction nào có snapshot nhìn thấy nó**, ranh giới đó là {{oldest xmin}} — transaction cũ nhất đang mở. Một transaction mở cả đêm ghim ranh giới tại thời điểm nó bắt đầu, mọi rác sinh sau đó đều phải nằm lại trên đĩa.
+
+**Hai đồng hồ khác nhau cần phân biệt:**
+- **xact_age** = {{now() - xact_start}}: tuổi của transaction, đứng yên mốc bắt đầu cho tới khi commit/rollback.
+- **idle_for** = {{now() - state_change}}: thời gian phiên đang ở trạng thái hiện tại (ở đây là chờ lệnh FETCH tiếp theo).
+- **idle_in_transaction_session_timeout** chỉ nhìn đồng hồ thứ hai: phiên phải idle liên tục quá hạn mới bị kết thúc. Client cứ gửi lệnh ngắn đều đặn thì đồng hồ này reset liên tục.
+
+### Nguyên nhân gốc, từng bước
+1. 02:07 job mở transaction, portal giữ snapshot của lát cắt ngày 10/11. Snapshot này sống tới khi đọc xong 648.000 dòng.
+2. Client không đọc liền mạch: mỗi lô 1.000 dòng được render thành PDF và ghi NFS mất ~38–52 giây. Trong lúc đó backend ở trạng thái {{idle in transaction}}, chờ FETCH ({{wait_event = ClientRead}}).
+3. Hết mỗi lô, client gửi FETCH FORWARD 1000 — bộ đếm idle reset về 0. Khoảng nghỉ dài nhất quan sát được ~52 giây, luôn dưới ngưỡng 60 giây, nên timeout không bao giờ bắn dù transaction đã sống 6 giờ. {{statement_timeout = 5min}} cũng vô hiệu vì từng lệnh FETCH lẻ chỉ tốn mili giây.
+4. Trong 6 giờ đó hệ thống tạo ~1,9 triệu dead tuple/ngày từ UPDATE trạng thái, cộng dồn qua nhiều đêm. {{oldest xmin = 901228441}} bị phiên 31042 ghim từ 02:07 nên VACUUM 03:40 và 07:40 đều báo {{0 removable}}.
+5. Hệ quả lâu dài: heap phình 5,6 GB → 11,9 GB, câu lọc theo {{status}} phải quét qua cả dead tuple, đĩa tăng ~300 MB/ngày ròng (ban ngày VACUUM dọn được một phần nhưng trang đã phình ra chỉ được tái dùng chứ không tự co lại).
+
+~~~text
+02:07  BEGIN + SELECT ......... portal mở, snapshot bắt đầu (xact_age bắt đầu đếm)
+       FETCH 1000 -> client render+ghi NFS ~45 giây (backend idle, idle_for tăng tới ~45s)
+       FETCH 1000 -> bộ đếm idle RESET về 0  <-- timeout 60s không bao giờ chạm được
+       ... lặp 648 lần ...
+10:15  (dự kiến) đọc xong -> COMMIT -> snapshot được giải phóng
+Tổng tuổi transaction ~8 giờ, nhưng không có khoảng idle liên tục nào vượt 60 giây.
+~~~
+
+### Dẫn chứng
+- Artifact 1: ba lần chụp pid 31042 đều {{idle in transaction}}, {{xact_start = 02:07:00}} đứng yên, {{xact_age}} tới **06:05:31**, trong khi {{idle_for}} lần lượt **38s / 47s / 41s** — đều dưới 60 giây; query là {{FETCH FORWARD 1000 FROM portal42}}.
+- Artifact 2: {{idle_in_transaction_session_timeout = 60s}}, {{statement_timeout = 5min}} đều đã đặt; {{n_dead_tup = 9641777}}; log vacuum **"found 0 removable tuples ... oldest xmin = 901228441 (held by pid 31042)"** ở cả lượt 03:40 và 07:40.
+- Artifact 3: code đặt {{setAutoCommit(false)}} + {{setFetchSize(1000)}}, gọi {{renderPdf}} và ghi NFS **bên trong** vòng lặp đọc, progress 08:10 đạt **485.000 dòng / 06:03** mà chưa một lần COMMIT.
+
+### Cách sửa
+**Ngắn hạn (08:15 hôm nay):**
+- {{SELECT pg_terminate_backend(31042);}} — kết thúc phiên treo, giải phóng snapshot và {{oldest xmin}}. Job xuất dừng giữa chừng: các file PDF đã ghi của 485.000 dòng đầu vẫn dùng được vì lần xuất lại sẽ ghi đè theo {{id}} (idempotent theo tên file), phần còn lại xuất lại bằng cách đọc mới.
+- Chạy {{VACUUM payment_instruction;}} sau khi terminate để thu hồi dead tuple tích lũy và trả trang trống cho FSM tái dùng. Muốn thu hồi dung lượng đĩa về hệ điều hành phải dùng {{pg_repack}} ngoài giờ cao điểm ({{VACUUM FULL}} khóa bảng, không làm giờ cao điểm). VACUUM một mình không co file.
+
+**Dài hạn:**
+1. **Tách đọc khỏi xử lý bằng lô keyset, mỗi lô một transaction ngắn:** lặp theo khối id tăng dần, mỗi khối mở transaction chỉ để đọc tối đa vài nghìn dòng rồi **commit ngay trước khi render/ghi file**:
+   ~~~sql
+   SELECT id, beneficiary, amount, status FROM payment_instruction
+   WHERE id > :lastId AND id <= :maxId ORDER BY id LIMIT 5000;
+   ~~~
+   Chốt {{:maxId}} và điều kiện ngày lúc khởi động để lát xuất xác định. Đánh đổi cần nói rõ: mỗi lô đọc ở snapshot khác nhau, nên đây là lát cắt theo khóa id (dòng đã chốt không bị sửa ngược khi xuất) chứ không phải một snapshot MVCC duy nhất toàn bộ 648.000 dòng; với dữ liệu bất biến như lệnh thanh toán đã chốt thì chấp nhận được.
+2. **Hoặc COPY ra file thô trước:** một lệnh {{COPY (SELECT ...) TO STDOUT}} chảy liên tục phía server xuống file trên đĩa local/NFS, không có quãng client dừng xử lý giữa chừng nên transaction chỉ sống bằng thời gian ghi đĩa liên tục; render PDF từ file thô **sau khi** đã kết thúc phiên DB. Đây là lựa chọn tốt khi cần đúng một snapshot duy nhất.
+3. **Giữ timeout nhưng hiểu đúng giới hạn của nó:** {{idle_in_transaction_session_timeout}} đặt 30–60 giây vẫn đáng giữ như lưới an toàn cho phiên idle thật sự, nhưng nó **không** chặn được transaction sống dài nhờ lệnh ngắn đều đặn. Bổ sung lưới thứ hai: cảnh báo/monitor theo **tuổi transaction** — phiên nào {{now() - xact_start}} vượt 10–15 phút thì báo động (hoặc tự terminate với job nền đã đăng ký), bất kể idle_for là bao nhiêu. Bật thêm HikariCP {{leakDetectionThreshold}} khoảng 5 phút cho connection của job để có stack trace của người giữ connection.
+4. Không chỉ dựa vào {{statement_timeout}}: mỗi FETCH là một statement ngắn mili giây, timeout theo statement không nhìn thấy tổng tuổi transaction.
+5. Quy tắc review: vòng lặp đọc ResultSet không được chứa gọi mạng, ghi file chậm, render nặng hay bất kỳ I/O nào khác; cần xử lý thì đưa ra ngoài transaction hoặc chia lô rồi commit từng lô.
+
+### Phòng ngừa và monitoring
+- Dashboard top phiên theo {{now() - xact_start}} (xact_age) cho mọi database, cảnh báo khi vượt 10 phút; đừng chỉ nhìn cột state = idle in transaction.
+- Cảnh báo khi {{n_dead_tup}} của bảng nóng tăng liên tục hoặc log vacuum xuất hiện cụm từ {{nonremovable tuples}} — đó là tiếng kêu của horizon bị ghim.
+- Sau mỗi đợt terminate phiên treo luôn chạy thêm một lượt VACUUM; nếu không, visibility map và trang trống vẫn chưa được thu hồi.
+- Job xuất đọc portal không được đi qua PgBouncer ở chế độ transaction pooling vì portal là trạng thái gắn với backend cụ thể; nếu bắt buộc qua pooler thì dùng session pooling cho job này.
+
+### Lỗi hay gặp
+- Thấy timeout đã đặt 60 giây mà kết luận "không thể là idle in transaction" — timeout đo khoảng nghỉ liên tục, không đo tuổi transaction.
+- Tăng {{statement_timeout}} hoặc giảm {{idle_in_transaction_session_timeout}} xuống 5 giây để chữa: vẫn không chạm tới phiên FETCH đều đặn mỗi 45 giây, lại dễ giết các phiên hợp lệ khác.
+- Chạy VACUUM liên tục khi horizon còn bị ghim: vacuum vẫn quét toàn bộ heap rồi bỏ qua, tốn I/O mà không thu hồi được dòng nào.
+- Terminate phiên treo xong quên VACUUM, hoặc kỳ vọng VACUUM là thu nhỏ file đĩa (nó chỉ tái dùng trang trống, không trả dung lượng cho hệ điều hành).
+
+### Trả lời mẫu khi phỏng vấn
+"Phiên export giữ transaction 6 giờ nhưng idle timeout 60 giây không bắn, vì job dùng portal phía server của JDBC: đọc 1.000 dòng, render PDF và ghi NFS mất khoảng 45 giây, rồi lại FETCH tiếp. Mỗi FETCH reset bộ đếm idle về 0, nên khoảng nghỉ liên tục không bao giờ vượt 60 giây dù tuổi transaction đã 6 giờ — timeout này đo khoảng nghỉ, không đo tuổi transaction. Transaction mở lâu ghim oldest xmin, VACUUM không xoá được 9,6 triệu dead tuple, bảng phình gấp đôi. Tôi terminate phiên treo và VACUUM để thu hồi; sửa gốc bằng cách tách đọc khỏi xử lý: đọc theo lô keyset, mỗi lô một transaction ngắn commit trước khi render, hoặc COPY ra file thô liên tục rồi render sau. Đồng thời thêm cảnh báo theo xact_age vượt 10 phút, vì idle timeout đơn thuần không chặn được mẫu lỗi này."
+
+> Senior tip: **Phân biệt hai đồng hồ khi điều tra phiên giữ transaction: xact_age là tuổi thật của giao dịch, idle_for chỉ là độ dài lần nghỉ hiện tại.** Câu hỏi phỏng vấn hay bẫy ở chỗ đặt idle_in_transaction_session_timeout thật ngắn rồi tưởng đã chặn mọi transaction dài — thực tế client gửi lệnh ngắn đều đặn (portal FETCH, heartbeat, polling) sẽ reset bộ đếm mãi. Quy tắc của tôi: mọi database production đều có (1) idle timeout vừa phải làm lưới an toàn, (2) cảnh báo theo tuổi transaction tuyệt đối, (3) cấm I/O chậm nằm trong vòng đời của một transaction đọc. Một portal đọc duy trì qua đêm có thể âm thầm chặn VACUUM của cả hệ thống mà không một timeout nào lên tiếng.`,
+  rubric: [
+    'Giải thích đúng vì sao idle timeout không kích hoạt: nó đo khoảng idle liên tục, mỗi FETCH sau ~38–52 giây xử lý reset bộ đếm, nên ngưỡng 60 giây không bao giờ chạm dù xact_age đã 6 giờ 05 phút',
+    'Giải thích đúng cơ chế bloat: portal giữ transaction/snapshot từ 02:07, oldest xmin bị ghim tại 901228441 khiến VACUUM báo 0 removable với 9.641.777 nonremovable tuples',
+    'Dẫn chứng đúng số liệu: xact_start đứng yên qua ba lần chụp, idle_for 38s/47s/41s, query FETCH FORWARD 1000 FROM portal42, timeouts đã đặt 60s/5min, heap 5,6 GB lên 11,9 GB, code setAutoCommit(false)+setFetchSize và render trong vòng đọc',
+    'Đề xuất sửa đúng: terminate phiên treo + VACUUM (pg_repack nếu cần thu dung lượng), dài hạn tách đọc khỏi xử lý bằng lô keyset commit từng lô hoặc COPY ra file thô rồi render, kèm cảnh báo theo xact_age',
+    'Có phòng ngừa: dashboard tuổi transaction, cảnh báo nonremovable tuples, quy tắc review cấm I/O chậm trong transaction đọc, lưu ý PgBouncer transaction pooling với portal',
+  ],
+  tags: ['postgresql', 'vacuum', 'bloat', 'idle-in-transaction', 'jdbc', 'portal', 'cursor', 'export'],
+},
+{
+  id: 'lab-sql-096',
+  category: 'sql',
+  title: 'ANALYZE chạy mỗi đêm vẫn đoán sai 52 lần: default_statistics_target bị đặt 1 cho toàn bộ database',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Chuỗi bán lẻ **FastRetail** chạy {{report-service}} (Spring Boot 3.3, JdbcTemplate thuần, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM). Bảng {{order_fact}} lưu hoá đơn bán lẻ: **31.240.118 dòng** (~8,4 GB heap), phủ từ 01/2019 tới 11/2026. Vùng miền {{region_code}} có đúng 12 giá trị; vùng {{R2}} chiếm khoảng **46%** doanh số. Bảng danh mục {{branch}} chỉ có **720 dòng** (một dòng một chi nhánh), khoá chính trên {{id}}.
+
+Trang "Doanh thu tuần theo chi nhánh" chạy câu:
+~~~sql
+SELECT b.branch_name, sum(f.amount) AS total
+FROM order_fact f
+JOIN branch b ON b.id = f.branch_id
+WHERE f.region_code = 'R2'
+  AND f.sale_date >= '2026-11-04' AND f.sale_date < '2026-11-11'
+GROUP BY b.branch_name;
+~~~
+
+Trong tuần 04–11/11/2026, toàn hệ thống bán khoảng **3,91 triệu hoá đơn** (nhờ mở thêm chi nhánh và mùa khuyến mãi), riêng vùng R2 là **1,80 triệu dòng**.
+
+**Triệu chứng (11/11/2026, 09:40).** Báo cáo tốn **9,8 giây**, CPU RDS 97% một core. Điều lạ: statistics **vừa được làm mới lúc 02:03 sáng nay** bởi job {{ANALYZE}} đêm, {{n_mod_since_analyze}} chỉ 212.884 dòng — không phải lỗi thời theo kiểu thông thường. DBA chạy {{ANALYZE order_fact}} bằng tay lúc 09:12 mà plan không đổi một chút nào. EXPLAIN ANALYZE (artifact 1) cho thấy planner chọn **Nested Loop**, ước lượng chỉ **34.735 dòng** ở vòng ngoài nhưng thực tế trả **1.800.000 dòng**.
+
+**Việc bạn có.** Ba artifact: EXPLAIN ANALYZE lúc 09:40, snapshot thống kê kèm cấu hình mức database, và EXPLAIN sau khi sửa lúc 10:05. Hãy tìm vì sao ANALYZE mới không cứu được plan này, và đề xuất cách sửa bền vững.`,
+  artifacts: [
+    {
+      name: 'explain-target1-0940.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 09:40:18 +07, RDS fastretail-primary (PostgreSQL 15.6)
+fastretail=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT b.branch_name, sum(f.amount) AS total
+FROM order_fact f JOIN branch b ON b.id = f.branch_id
+WHERE f.region_code = 'R2'
+  AND f.sale_date >= '2026-11-04' AND f.sale_date < '2026-11-11'
+GROUP BY b.branch_name;
+                                                          QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=986241.90..986241.94 rows=41 width=24) (actual time=9840.112..9840.130 rows=41 loops=1)
+   Group Key: b.branch_name
+   Buffers: shared hit=9124412 read=1204
+   ->  Nested Loop  (cost=0.42..986231.55 rows=34735 width=20) (actual time=0.388..9835.220 rows=1800000 loops=1)
+         Buffers: shared hit=9124412
+         ->  Index Scan using idx_order_fact_region_date on order_fact f  (cost=0.42..986.10 rows=34735 width=20) (actual time=0.212..1504.311 rows=1800000 loops=1)
+               Index Cond: ((region_code = 'R2'::text) AND (sale_date >= '2026-11-04'::date) AND (sale_date < '2026-11-11'::date))
+               Buffers: shared hit=2401180
+         ->  Seq Scan on branch b  (cost=0.00..1.55 rows=720 width=24) (actual time=0.001..0.003 rows=720 loops=1800000)
+               Filter: (b.id = f.branch_id)
+               Rows Removed by Join Filter: 1294200000
+               Buffers: shared hit=6723232
+ Planning Time: 0.504 ms
+ Execution Time: 9841.706 ms
+-- rows ước lượng 34.735, thực tế 1.800.000 (lệch ~52 lần); Seq Scan branch chạy 1,8 triệu lần.`,
+    },
+    {
+      name: 'stats-fresh-but-target1.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 09:08:14 +07, RDS fastretail-primary (chụp trước lần chạy ANALYZE tay lúc 09:12)
+fastretail=# SELECT relname, n_live_tup, n_mod_since_analyze, last_analyze, last_autoanalyze
+            FROM pg_stat_user_tables WHERE relname = 'order_fact';
+   relname    | n_live_tup | n_mod_since_analyze |     last_analyze      |  last_autoanalyze
+--------------+---------------------+---------------------+-----------------------+-----------------------
+ order_fact   |  31240118 |              212884 | 2026-11-11 02:03:41+07  | 2026-11-11 02:03:41+07
+-- ANALYZE vừa chạy lúc 02:03 bởi job đêm. Lần chạy tay lúc 09:12 cho kết quả thống kê giống hệt (vẫn mẫu 300 dòng) nên plan không đổi, đúng như tình huống mô tả.
+
+fastretail=# SHOW default_statistics_target;
+ default_statistics_target
+---------------------------
+ 1
+fastretail=# SELECT name, setting, source FROM pg_settings WHERE name = 'default_statistics_target';
+            name             | setting | source
+-----------------------------+---------+----------
+ default_statistics_target | 1       | database
+-- source = database: có cấu hình riêng ở mức database (không phải mặc định 100 của PostgreSQL).
+
+fastretail=# SELECT setconfig FROM pg_db_role_setting WHERE setdatabase <> 0 AND setrole = 0;
+                       setconfig
+---------------------------------------------------------
+ {default_statistics_target=1}
+-- Dòng này sinh ra từ script tune_db.sql áp vào tháng 08/2026 để "tăng tốc ANALYZE" lúc migrate.
+
+fastretail=# SELECT attname, attstattarget FROM pg_attribute
+            WHERE attrelid = 'order_fact'::regclass AND attname IN ('region_code','sale_date','branch_id');
+   attname   | attstattarget
+-------------+---------------
+ region_code |            -1
+ sale_date   |            -1
+ branch_id   |            -1
+-- -1 nghĩa là "dùng default_statistics_target của database" -> kế thừa giá trị 1.
+
+fastretail=# SELECT attname, n_distinct, most_common_vals,
+              array_length(histogram_bounds, 1) AS hist_bounds_count
+            FROM pg_stats WHERE tablename = 'order_fact' AND attname IN ('region_code','sale_date');
+   attname   | n_distinct | most_common_vals | hist_bounds_count
+-------------+------------+------------------+-------------------
+ region_code |         12 | {R2}             |                 2
+ sale_date   |     2871 | {2026-11-10}     |                 2
+-- histogram_bounds của sale_date chỉ có 2 mốc: {2019-01-05, 2026-11-08} (mảng bị psql hiển thị rút gọn).
+-- most_common_vals của region_code chỉ có đúng 1 ô (target = 1): {R2} — giá trị phổ biến nhất nằm lại trong MCV nên tỉ trọng vùng được ước lượng đúng (~46%).`,
+    },
+    {
+      name: 'explain-after-target-fix-1005.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 09:52-10:05 +07, DBA sua cau hinh roi ANALYZE lai
+fastretail=# ALTER DATABASE fastretail SET default_statistics_target = 100;
+fastretail=# ALTER TABLE order_fact ALTER COLUMN region_code SET STATISTICS 500;
+fastretail=# ALTER TABLE order_fact ALTER COLUMN sale_date   SET STATISTICS 500;
+fastretail=# ALTER TABLE order_fact ALTER COLUMN branch_id   SET STATISTICS 500;
+fastretail=# ALTER TABLE order_fact SET (autovacuum_analyze_scale_factor = 0.02,
+                                        autovacuum_analyze_threshold = 10000);
+fastretail=# ANALYZE order_fact;
+ANALYZE
+-- phiên psql mới (kết nối lại sau khi đổi mức database); ANALYZE mất 41 giây.
+
+fastretail=# SELECT attname, n_distinct, array_length(histogram_bounds, 1) AS hist_bounds_count
+            FROM pg_stats WHERE tablename = 'order_fact' AND attname = 'sale_date';
+   attname   | n_distinct | hist_bounds_count
+-------------+------------+-------------------
+ sale_date   |     2871 |               501
+-- 500 moc histogram; region_code van ghi nhan R2 (freq ~0.46) nhu truoc.
+
+fastretail=# EXPLAIN (ANALYZE, BUFFERS)
+SELECT b.branch_name, sum(f.amount) AS total
+FROM order_fact f JOIN branch b ON b.id = f.branch_id
+WHERE f.region_code = 'R2'
+  AND f.sale_date >= '2026-11-04' AND f.sale_date < '2026-11-11'
+GROUP BY b.branch_name;
+                                                          QUERY PLAN
+-------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=22190.44..22190.48 rows=41 width=24) (actual time=1048.203..1048.221 rows=41 loops=1)
+   Group Key: b.branch_name
+   Buffers: shared hit=2402418 read=310
+   ->  Hash Join  (cost=1.62..21680.10 rows=1800000 width=20) (actual time=0.412..980.118 rows=1800000 loops=1)
+         Hash Cond: (b.id = f.branch_id)
+         Buffers: shared hit=2401180
+         ->  Seq Scan on branch b  (cost=0.00..1.55 rows=720 width=24) (actual time=0.003..0.011 rows=720 loops=1)
+               Buffers: shared hit=3
+         ->  Hash  (cost=1.20..1.20 rows=1800000 width=20) (actual time=1.102..1.102 rows=1800000 loops=1)
+               Buckets: 65536  Batches: 1  Memory Usage: 88kB
+               ->  Index Scan using idx_order_fact_region_date on order_fact f  (cost=0.42..986.10 rows=1800000 width=20) (actual time=0.212..902.204 rows=1800000 loops=1)
+                     Index Cond: ((region_code = 'R2'::text) AND (sale_date >= '2026-11-04'::date) AND (sale_date < '2026-11-11'::date))
+                     Buffers: shared hit=2401180
+ Planning Time: 0.611 ms
+ Execution Time: 1052.884 ms
+-- rows ước lượng 1.800.000 KHỚP thực tế; Nested Loop đã đổi sang Hash Join (loops=1).`,
+    },
+  ],
+  questions: [
+    'Statistics vừa làm mới lúc 02:03 và chạy ANALYZE tay lúc 09:12 không đổi plan. Điều gì trong artifact 2 giải thích nghịch lý này? Con số 1 và -1 ở hai chỗ khác nhau có liên quan thế nào?',
+    'Vì sao planner ước lượng 34.735 dòng trong khi thực tế 1.800.000? Phân tích riêng đóng góp của điều kiện region_code và điều kiện sale_date dựa trên histogram_bounds và most_common_vals.',
+    'Bạn sửa thế nào để plan đúng và giữ được độ đúng đó lâu dài? Đánh giá việc chỉ chạy ANALYZE, chỉ tăng autovacuum_analyze_scale_factor, và việc đặt default_statistics_target toàn database.',
+  ],
+  hints: [
+    'ANALYZE lấy mẫu 300 × default_statistics_target dòng. Với target = 1, mẫu chỉ 300 dòng trên bảng 31,2 triệu dòng; histogram chỉ có 2 mốc. Nhìn source = database trong pg_settings và attstattarget = -1 trong pg_attribute.',
+    'Điều kiện ngày: histogram 2 mốc trải 2019–2026 nên planner giả định tuần cuối chiếm 7/2.896 ngày ≈ 0,24% bảng, trong khi thực tế tuần cuối chiếm ~12,5% (3,91 triệu trên 31,24 triệu). Điều kiện vùng: target = 1 vẫn giữ đúng 1 giá trị phổ biến nhất trong MCV và đó là R2 với tần suất ~0,46, nên ước lượng vùng là đúng — toàn bộ sai số nằm ở điều kiện ngày.',
+    'Gốc rễ là cấu hình target bị đặt 1 ở mức database từ script tune_db.sql. Sửa: đặt lại 100 ở mức database, đồng thời SET STATISTICS 500 cho các cột lọc/join quan trọng rồi ANALYZE; thêm scale_factor theo bảng để ANALYZE tự chạy kịp sau mỗi đợt ETL lớn.',
+  ],
+  answer: `**Tóm tắt:** Statistics không hề cũ — {{ANALYZE}} vừa chạy lúc 02:03 — nhưng {{default_statistics_target}} của toàn bộ database bị đặt bằng **1** (từ script {{tune_db.sql}} tháng 08/2026 nhằm "tăng tốc ANALYZE" lúc migrate). Với target = 1, ANALYZE chỉ lấy mẫu **300 dòng** trên bảng 31,2 triệu dòng và dựng histogram chỉ với **2 mốc**; ba cột lọc/join đều có {{attstattarget = -1}} nên kế thừa giá trị 1 này. Hệ quả: planner giả định tuần cuối chỉ chiếm 0,24% bảng (thực tế ~12,5%), nhân với tỉ trọng R2 đúng ~46% lấy từ MCV, nhân ra **34.735 dòng** thay vì thực tế **1.800.000**, chọn **Nested Loop** và quét bảng {{branch}} 720 dòng ở vòng trong **1,8 triệu lần** → 9,8 giây. Chạy ANALYZE thêm bao nhiêu lần cũng vô ích vì mẫu vẫn 300 dòng. Sửa gốc: đặt lại {{default_statistics_target = 100}} ở mức database, đặt {{SET STATISTICS 500}} cho các cột lọc/join quan trọng, {{ANALYZE}} lại, kèm {{autovacuum_analyze_scale_factor = 0.02}} theo bảng.
+
+### Kiến thức nền: ANALYZE "đoán" bằng cách lấy mẫu
+PostgreSQL không đếm toàn bộ bảng mỗi khi lập kế hoạch. Lệnh {{ANALYZE}} **lấy mẫu ngẫu nhiên 300 × target dòng** và dựng thống kê trong {{pg_stats}}; planner dùng thống kê đó để ước lượng số dòng thỏa mãn mỗi điều kiện lọc rồi chọn plan rẻ nhất theo ước lượng.
+
+Ví dụ đời thường: muốn biết tỉ lệ khách thích vị cà phê nào, bạn hỏi 30.000 khách thì khá đúng. Nếu chỉ hỏi 3 người rồi kết luận, bạn sẽ đoán sai thảm hại. {{target = 1}} chính là "hỏi 3 người" ở đây: mẫu 300 dòng trên 31,2 triệu dòng.
+
+Ba thống kê liên quan trực tiếp tới vụ án này:
+- **Histogram bounds** (các mốc phân bố): chia khoảng giá trị thành các khoảng chứa số dòng xấp xỉ bằng nhau. Target = 100 cho 101 mốc; target = 1 cho đúng **2 mốc** — đầu và cuối. Câu lọc ngày 7 ngày trong một khoảng 8 năm bị giả định phân bố đều, nên tỉ trọng ước lượng chỉ 7/2.896 ngày.
+- **Most common values (MCV)**: danh sách giá trị phổ biến nhất kèm tần suất. Số ô MCV được giữ bị giới hạn theo target; với target = 1 danh sách chỉ giữ đúng **1 giá trị phổ biến nhất** — ở đây là R2 (~46% số dòng) nên tỉ trọng vùng vẫn được ước lượng đúng. Cái target = 1 phá hỏng là histogram của cột ngày (chỉ còn 2 mốc), không phải MCV của cột vùng.
+- **attstattarget = -1**: cột chưa đặt mục tiêu riêng, sẽ dùng {{default_statistics_target}} của database. Đây là "cửa hậu" khiến một cấu hình database xấu lây sang mọi bảng chưa được tune riêng.
+
+### Nguyên nhân gốc, từng bước
+1. Tháng 08/2026, script migrate {{tune_db.sql}} chạy {{ALTER DATABASE fastretail SET default_statistics_target = 1;}} với ý định tạm thời để ANALYZE chạy nhanh trong đêm chuyển dữ liệu. Không ai đặt lại.
+2. Từ đó, mọi {{ANALYZE}} (kể cả job đêm 02:03 và lần chạy tay 09:12) đều lấy mẫu 300 dòng: histogram của {{sale_date}} chỉ còn 2 mốc {2019-01-05, 2026-11-08}, MCV của {{region_code}} chỉ giữ đúng một giá trị là R2.
+3. Câu báo cáo 09:40: tỉ trọng bị đánh giá thấp duy nhất là ngày ≈ 0,24% (thực tế tuần cuối = 3,91/31,24 triệu ≈ 12,5%); tỉ trọng vùng R2 ≈ 46% được MCV một ô cho đúng. Tích: 31.240.118 × 0,46 × 0,0024 ≈ **34.735 dòng** — khớp đúng số trong plan. Thực tế: 31.240.118 × 0,46 × 0,125 ≈ **1.797.000**, làm tròn 1.800.000 dòng trong plan.
+4. Với "34.735 dòng" ở vòng ngoài, **Nested Loop** rẻ nhất trên giấy: mỗi dòng tra bảng {{branch}} 720 dòng bằng kiểm tra điều kiện nối. Thực tế vòng ngoài có 1,8 triệu dòng nên Seq Scan {{branch}} chạy **1.800.000 lần**, loại **1.294.200.000** dòng bằng bộ lọc nối — toàn bộ từ bộ nhớ đệm nên nghẽn CPU chứ không phải đĩa (khớp CPU 97% một core).
+5. 09:52 DBA đặt lại target ở mức database = 100, nâng {{SET STATISTICS 500}} cho ba cột liên quan và ANALYZE lại (41 giây): mẫu thành 150.000 dòng cho các cột đó, histogram {{sale_date}} có 501 mốc (MCV của region_code vẫn là R2 ≈ 0,46 như trước). Planner ước lượng đúng 1.800.000 dòng và đổi sang **Hash Join** (đọc {{branch}} một lần, dựng bảng băm, mỗi hoá đơn tra một lần) → 1,05 giây.
+
+~~~text
+Statistics với target=1 (mẫu 300 dòng)         Statistics sau khi sửa (target 100/500, mẫu 30.000-150.000)
+histogram sale_date: 2019 ............ 2026   histogram: 501 mốc chia đều theo lượng dữ liệu
+  (2 mốc: giả định đều -> tuần cuối 0,24%)       (tuần cuối rơi đúng mốc dày -> 12,5%)
+MCV region_code: {R2} (1 ô duy nhất, đúng 0,46)    MCV: R2 = 0,46
+ước lượng 34.735 dòng -> Nested Loop 9,8 s       ước lượng 1.800.000 -> Hash Join 1,05 s
+~~~
+
+### Dẫn chứng
+- Artifact 1: **"Nested Loop ... rows=34735 ... (actual rows=1800000 loops=1)"**, **"Seq Scan on branch ... loops=1800000"**, **"Rows Removed by Join Filter: 1294200000"**, Execution Time **9841 ms**.
+- Artifact 2: {{last_analyze = 2026-11-11 02:03:41}} (statistics mới), nhưng {{default_statistics_target = 1}} với {{source = database}}; dòng cấu hình mức database trong {{pg_db_role_setting}} gồm default_statistics_target=1; cả ba cột {{attstattarget = -1}}; histogram {{sale_date}} chỉ **2 mốc**, MCV của {{region_code}} chỉ có đúng 1 ô là {{R2}} tỉ trọng ~0,46 ({{n_distinct = 12}}) — ước lượng vùng đúng, sai lệch chỉ đến từ histogram ngày.
+- Artifact 3: sau khi đặt lại target và {{SET STATISTICS 500}} rồi ANALYZE, histogram có **501 mốc**, plan đổi sang **Hash Join**, Seq Scan branch **loops=1**, rows ước lượng **1.800.000** khớp thực tế, Execution Time **1052 ms**.
+
+### Cách sửa
+**Ngắn hạn (hôm nay):**
+- Đặt lại cấu hình ở mức database trong phiên quản trị: {{ALTER DATABASE fastretail SET default_statistics_target = 100;}} (giá trị mặc định của PostgreSQL). Lưu ý: cấu hình mức database chỉ áp dụng cho **phiên kết nối mới**, nên restart ứng dụng/report-service hoặc cho pool quay vòng connection sau khi đổi.
+- Nâng mục tiêu riêng cho cột lọc và cột nối quan trọng: {{ALTER TABLE order_fact ALTER COLUMN region_code SET STATISTICS 500;}} tương tự cho {{sale_date}} và {{branch_id}}, rồi {{ANALYZE order_fact;}}. Đặt riêng theo cột giúp các cột này đúng ngay cả khi sau này có ai đó lại chỉnh mức database.
+- Kiểm chứng bằng EXPLAIN ANALYZE: rows ước lượng phải khớp thực tế trong một bậc độ lớn và plan phải hết Nested Loop vòng trong lặp theo số dòng fact.
+
+**Dài hạn:**
+- {{ALTER TABLE order_fact SET (autovacuum_analyze_scale_factor = 0.02, autovacuum_analyze_threshold = 10000);}} → ngưỡng tự analyze ≈ 635.000 thay đổi, một tuần khuyến mãi vài triệu dòng sẽ kích hoạt analyze kịp thời thay vì chờ mặc định 10%.
+- Thêm {{ANALYZE order_fact;}} tường minh cuối job ETL cho các bảng fact lớn: ANALYZE với target đúng tốn vài chục giây trên mẫu 150.000 dòng, rẻ hơn nhiều rủi ro một plan sai chạy 10 giây suốt ngày.
+- Rà soát toàn bộ database bằng {{pg_settings}} và {{pg_db_role_setting}}: mọi cấu hình kiểu "tạm thời khi migrate" phải có người gỡ và ngày gỡ trong ticket. Cấm đặt {{default_statistics_target}} thấp ở mức database bằng quy tắc review cấu hình.
+- Tăng target chỉ ở những cột cần độ chính xác cao (cột lọc ngày, cột vùng miền lệch phân bố, cột khoá nối). Đặt 500 hay 1000 cho mọi cột của mọi bảng chỉ làm ANALYZE lâu hơn mà không thêm giá trị tương xứng.
+
+**Đánh giá các cách làm nửa vời:**
+- *Chỉ chạy ANALYZE thêm lần nữa:* vô ích — mẫu vẫn 300 dòng vì target vẫn 1. Đây là điểm mấu chốt phân biệt vụ này với lỗi statistics lỗi thời thông thường.
+- *Chỉ giảm scale_factor:* giúp ANALYZE chạy thường xuyên hơn nhưng mỗi lần vẫn là mẫu 300 dòng; độ chính xác không cải thiện.
+- *Ép Hash Join bằng hint hoặc tắt nestloop:* chữa triệu chứng, khoá cứng plan; khi tuần khuyến mãi qua đi và số dòng khớp giảm, Hash Join lại không còn tối ưu. Sửa mẫu thống kê mới là gốc.
+
+### Phòng ngừa và monitoring
+- Bật {{auto_explain}} với {{log_analyze = on}} và cảnh báo khi tỉ lệ **rows thực tế / rows ước lượng vượt 10 lần** ở bất kỳ node nào của các câu báo cáo quan trọng trong giờ cao điểm.
+- Kiểm tra định kỳ ba giá trị: {{default_statistics_target}} (kỳ vọng 100 trừ khi có lý do ghi trong ticket), {{array_length(histogram_bounds,1)}} của các cột lọc ngày, và {{attstattarget}} của cột mới thêm vào bảng fact.
+- Dashboard cho các bảng lớn: {{last_analyze}}, {{n_mod_since_analyze}} và ngày cấu hình database thay đổi lần cuối (theo dõi log DDL).
+- Mọi script migrate chạm tới cấu hình mức database phải kèm một script gỡ tường minh trong cùng ticket, có bước kiểm chứng bằng phiên kết nối mới.
+
+### Lỗi hay gặp
+- Thấy {{last_analyze}} mới toanh liền kết luận "statistics không phải vấn đề": statistics mới nhưng được sinh từ mẫu 300 dòng thì vẫn sai.
+- Đặt {{default_statistics_target = 1}} theo một bài viết "tăng tốc ANALYZE" rồi quên gỡ: tiết kiệm được vài giây ANALYZE, trả giá bằng plan sai trên toàn bộ database.
+- Chỉnh cấu hình mức database rồi kiểm chứng ngay trong phiên psql cũ: phiên cũ vẫn giữ giá trị cũ nên tưởng sửa không có tác dụng. Phải mở phiên mới.
+- Đặt {{SET STATISTICS}} cho cột nhưng quên ANALYZE: thống kê cũ trong {{pg_stats}} vẫn nguyên vẹn cho tới lần ANALYZE kế tiếp.
+
+### Trả lời mẫu khi phỏng vấn
+"Statistics vừa ANALYZE lúc 02:03 nhưng plan vẫn ước lượng 34.735 dòng thay vì 1,8 triệu, vì default_statistics_target của database bị đặt bằng 1 từ một script migrate. ANALYZE lấy mẫu 300 nhân target dòng, nên mẫu chỉ 300 dòng trên bảng 31 triệu: histogram sale_date còn đúng 2 mốc trải 8 năm khiến planner coi tuần cuối chỉ chiếm 0,24 phần trăm thay vì 12,5 phần trăm thực tế. Điều kiện vùng thì vẫn đúng: với target bằng 1, danh sách MCV chỉ giữ một giá trị phổ biến nhất và đó chính là R2 với tần suất 46 phần trăm. Ba cột đều attstattarget âm 1 nên kế thừa cấu hình xấu đó. Tôi đặt lại target ở mức database về 100, đặt SET STATISTICS 500 riêng cho cột lọc và cột nối, ANALYZE lại thì histogram có 501 mốc, planner chuyển sang Hash Join và thời gian từ 9,8 giây xuống 1 giây. Về lâu dài tôi đặt thêm autovacuum_analyze_scale_factor theo bảng và cảnh báo khi tỉ lệ dòng thực tế trên ước lượng lệch hơn 10 lần."
+
+> Senior tip: **Khi ANALYZE "vừa chạy xong" mà plan vẫn sai, đừng chạy lại ANALYZE lần thứ hai — hãy kiểm tra cấu hình sinh ra statistics đó.** Hai giá trị cần soi mỗi lần là {{default_statistics_target}} (và nguồn của nó trong {{pg_settings}}: mặc định, database hay role) và {{attstattarget}} của từng cột. Một con số 1 đặt ở mức database có sức phá hoại lớn hơn mọi lần quên ANALYZE, vì nó âm thầm làm sai mọi bảng cùng lúc và không để lại dấu hiệu "statistics cũ" nào để cảnh báo.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân gốc: default_statistics_target = 1 ở mức database (source = database, setconfig trong pg_db_role_setting) khiến ANALYZE chỉ lấy mẫu 300 dòng dù vừa chạy lúc 02:03; ba cột attstattarget = -1 nên kế thừa giá trị này',
+    'Phân tích đúng định lượng ước lượng 34.735 vs thực tế 1.800.000 (lệch ~52 lần): histogram sale_date 2 mốc khiến tỉ trọng tuần cuối bị tính ~0,24% thay vì ~12,5%, trong khi R2 vẫn là ô MCV duy nhất với tần suất ~0,46 nên ước lượng vùng đúng',
+    'Dẫn chứng đúng số liệu: Nested Loop rows=34735 actual 1800000, Seq Scan branch loops=1800000 và Rows Removed 1294200000, last_analyze mới, hist_bounds_count 2 rồi 501 sau khi sửa, Execution Time 9841 ms xuống 1052 ms',
+    'Đề xuất sửa đúng: đặt lại default_statistics_target = 100 ở mức database kèm phiên kết nối mới, SET STATISTICS 500 cho cột lọc/join rồi ANALYZE, autovacuum_analyze_scale_factor theo bảng và ANALYZE tường minh sau ETL',
+    'Phản biện đúng các cách nửa vời (chỉ ANALYZE lại, chỉ giảm scale_factor, ép hint) và có phòng ngừa: cảnh báo tỉ lệ thực tế/ước lượng, rà soát cấu hình database, kiểm tra pg_settings định kỳ',
+  ],
+  tags: ['postgresql', 'explain', 'statistics', 'analyze', 'statistics-target', 'histogram', 'autovacuum', 'nested-loop'],
+},
+{
+  id: 'lab-sql-097',
+  category: 'sql',
+  title: 'Phiên idle in transaction 6 giờ giữ khoá dòng đối soát: 214 câu UPDATE xếp hàng sau lưng nó',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Cổng thanh toán **VietPay** chạy {{payment-service}} (Spring Boot 3.3, Hibernate 6.4, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM). Mỗi giao dịch xác nhận đều cộng tiền vào một tài khoản đối soát dùng chung: bảng {{settlement_account}} có một dòng nóng duy nhất {{id = 'MAIN-VND'}} (cột {{balance}}), mọi confirmation đều chạy {{UPDATE settlement_account SET balance = balance + ? WHERE id = 'MAIN-VND'}} trong transaction. Bảng này có 1 dòng sống và khoảng 842.000 dead tuple tích lũy vì bị cập nhật liên tục.
+
+Job đối soát cuối ngày {{SettlementConfirmJob}} mở transaction, khoá dòng đối soát bằng {{SELECT ... FOR UPDATE}}, gọi API xác nhận với ngân hàng đối tác, rồi chờ webhook xác nhận từ ngân hàng mới cộng tiền và commit.
+
+**Triệu chứng (11/11/2026).** Từ 09:20, p95 của API xác nhận thanh toán nhảy từ 180 ms lên hơn 30 giây rồi timeout hàng loạt; HikariCP báo "Connection is not available". Điều lạ: CPU RDS chỉ 12%, đĩa nhàn, không có câu lệnh dài nào đang chạy. Lúc 15:05, DBA chụp {{pg_stat_activity}} thấy **214 phiên** ở trạng thái {{active}} với {{wait_event_type = Lock}} xếp hàng sau một phiên duy nhất. {{pg_stat_activity}} có một phiên {{idle in transaction}} đã mở **6 giờ** — chính là job đối soát từ 09:05. Ngân hàng đối tác xác nhận sau đó rằng webhook bị trễ tới 6 giờ do sự cố phía họ.
+
+**Việc bạn có.** Ba artifact: ảnh {{pg_stat_activity}} lúc 15:05, chuỗi khoá trong {{pg_locks}} nối phiên chờ với phiên giữ khoá, và log ứng dụng. Hãy tìm vì sao một phiên "idle" lại chặn cả hệ thống, bạn xử lý ngay thế nào, và sửa lâu dài ra sao.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-1505.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 15:05:31 +07, RDS vietpay-primary (PostgreSQL 15.6)
+vietpay=# SELECT pid, state, wait_event_type, wait_event,
+        now() - xact_start AS xact_age, now() - query_start AS query_age, left(query, 70) AS query
+FROM pg_stat_activity
+WHERE pid = 77120 OR (state = 'active' AND wait_event_type = 'Lock')
+ORDER BY pid LIMIT 8;
+  pid  |        state         | wait_event_type | wait_event    | xact_age | query_age | query
+-------+----------------------+-----------------+---------------+----------+-----------+------------------------------------------------------------------
+ 77120 | idle in transaction  | Client          | ClientRead    | 06:00:26 | 05:58:11  | SELECT balance FROM settlement_account WHERE id = 'MAIN-VND' FOR UPDATE
+ 78214 | active               | Lock            | transactionid | 00:00:41 | 00:00:38 | UPDATE settlement_account SET balance = balance + 1500000 WHERE id = 'MAIN-VND'
+ 78290 | active               | Lock            | transactionid | 00:00:39 | 00:00:36 | UPDATE settlement_account SET balance = balance + 420000 WHERE id = 'MAIN-VND'
+ 78301 | active               | Lock            | transactionid | 00:00:35 | 00:00:32 | UPDATE settlement_account SET balance = balance + 890000 WHERE id = 'MAIN-VND'
+ 78355 | active               | Lock            | transactionid | 00:00:27 | 00:00:24 | UPDATE settlement_account SET balance = balance + 610000 WHERE id = 'MAIN-VND'
+-- Tổng số phiên active đang chờ Lock lúc 15:05: 214 (đếm bằng count(*) cùng điều kiện trên).
+-- pid 77120 không chạy câu lệnh nào (ClientRead) nhưng xact_age đã 6 giờ 00 phút 26 giây.
+-- Các pid còn lại đều chờ trên transactionid: chờ transaction của 77120 kết thúc (commit/rollback).`,
+    },
+    {
+      name: 'pg-locks-chain.txt',
+      lang: 'text',
+      content: `-- 2026-11-11 15:05:44 +07, RDS vietpay-primary
+vietpay=# SELECT pid, locktype, transactionid, mode, granted
+FROM pg_locks
+WHERE transactionid = 912337771
+ORDER BY granted DESC, pid
+LIMIT 10;
+  pid  | locktype    | transactionid | mode            | granted
+-------+-------------+-----------------+-----------------+---------
+ 77120 | transactionid |     912337771 | ExclusiveLock    | t
+ 78214 | transactionid |     912337771 | ShareLock        | f
+ 78290 | transactionid |     912337771 | ShareLock        | f
+ 78301 | transactionid |     912337771 | ShareLock        | f
+ 78355 | transactionid |     912337771 | ShareLock        | f
+-- 77120 = transaction 912337771 đang giữ khoá dòng MAIN-VND (SELECT ... FOR UPDATE).
+-- 214 pid còn lại có granted = f: đang chờ ShareLock trên transaction 912337771.
+-- Khoá dòng nằm ở txn của 77120 nên chỉ nhả khi transaction đó COMMIT hoặc ROLLBACK.
+vietpay=# SELECT relname, n_live_tup, n_dead_tup, last_autovacuum
+FROM pg_stat_user_tables WHERE relname = 'settlement_account';
+   relname           | n_live_tup | n_dead_tup |    last_autovacuum
+---------------------+------------+------------+--------------------------
+ settlement_account |          1 |     842118 | 2026-11-11 13:40:08+07
+-- Hệ quả phụ: transaction 6 giờ ghim xmin horizon nên 842.118 dead tuple không dọn được.`,
+    },
+    {
+      name: 'app-settlement-job.log',
+      lang: 'text',
+      content: `2026-11-11 09:05:03.112 INFO  [scheduling-1] c.v.p.SettlementConfirmJob : batch start date=2026-11-11 ref=BANK-REQ-77120
+-- Doan code SettlementConfirmJob.confirmBatch() (rut gon, dong 61-118):
+--   @Transactional
+--   public void confirmBatch(String ref) {
+--       BigDecimal bal = accountRepo.lockMainAccount();  // SELECT ... FOR UPDATE id='MAIN-VND'
+--       bankClient.requestConfirmation(ref, bal);        // gọi HTTP sang ngân hàng đối tác
+--       confirmationLatch.await(6, TimeUnit.HOURS);      // chờ webhook xác nhận từ ngân hàng
+--       accountRepo.addBalance(totalConfirmed);          // UPDATE balance
+--   }  // commit chỉ xảy ra ở đây
+2026-11-11 09:05:04.201 INFO  [scheduling-1] c.v.p.SettlementConfirmJob : locked MAIN-VND, confirmation requested ref=BANK-REQ-77120, waiting webhook
+2026-11-11 09:20:47.330 WARN  [http-nio-8080-exec-3] c.z.h.pool.HikariPool : HikariPool-1 - Connection is not available, request timed out after 30000ms (total=30, active=29, idle=0, waiting=63)
+2026-11-11 15:05:31.902 ERROR [scheduling-1] c.v.p.SettlementConfirmJob : still waiting webhook for BANK-REQ-77120 after 06:00:28 (no commit, no rollback)`,
+    },
+  ],
+  questions: [
+    'Phiên 77120 ở trạng thái idle, không chạy câu lệnh nào, vậy vì sao 214 phiên khác phải chờ nó? Khoá dòng trong PostgreSQL được giữ và nhả theo cơ chế nào?',
+    'Bạn truy vết hàng đợi chờ từ các pid bị chặn về đúng phiên giữ khoá bằng artifact nào, và vì sao chỉ huỷ câu lệnh đang chờ (pg_cancel_backend) của phiên giữ khoá thì không giải quyết được?',
+    'Bạn xử lý ngay lúc 15:10 ra sao (kể cả rủi ro với lời gọi API ngân hàng đã gửi đi), và sửa lâu dài thế nào về code lẫn cấu hình để không tái diễn?',
+  ],
+  hints: [
+    'SELECT ... FOR UPDATE lấy khoá dòng ngay trong transaction; khoá chỉ nhả khi COMMIT/ROLLBACK. Phiên 77120 idle vì đang chờ webhook ngoài database, nhưng transaction vẫn mở nên vẫn giữ khoá dòng MAIN-VND.',
+    'Chuỗi bằng chứng: pg_stat_activity cho pid chờ có wait_event = transactionid; pg_locks cho thấy mọi pid chờ đều granted = f trên cùng transactionid 912337771 của pid 77120 có granted = t.',
+    'pg_cancel_backend chỉ huỷ statement đang chạy; phiên idle không có statement nên huỷ không nhả transaction. Phải pg_terminate_backend sau khi đối chiếu trạng thái với ngân hàng theo ref BANK-REQ-77120. Dài hạn: bỏ FOR UPDATE ôm chờ webhook, dùng trạng thái trung gian và khoá ngắn, đặt idle_in_transaction_session_timeout và lock_timeout.',
+  ],
+  answer: `**Tóm tắt:** Job đối soát chạy {{SELECT ... FOR UPDATE}} khoá dòng đối soát dùng chung {{MAIN-VND}} lúc 09:05, rồi **giữ nguyên transaction mở trong lúc chờ webhook ngân hàng 6 giờ**. PostgreSQL chỉ nhả khoá dòng khi transaction {{COMMIT}} hoặc {{ROLLBACK}}, nên dù phiên ở trạng thái {{idle in transaction}} (không chạy lệnh nào), nó vẫn giữ khoá dòng nóng duy nhất của hệ thống. Mọi API xác nhận thanh toán đều {{UPDATE}} đúng dòng đó nên xếp hàng phía sau: **214 phiên** chờ {{ShareLock}} trên transaction {{912337771}} của pid 77120, p95 vượt 30 giây trong khi CPU chỉ 12%. Xử lý ngay: đối chiếu trạng thái lệnh với ngân hàng theo ref {{BANK-REQ-77120}}, rồi {{pg_terminate_backend(77120)}} để rollback và nhả khoá ({{pg_cancel_backend}} vô dụng vì phiên idle không có statement đang chạy). Lâu dài: chuyển sang máy trạng thái (đánh dấu chờ xác nhận rồi commit ngay, khoá và cộng tiền trong một transaction ngắn sau khi webhook về), đặt {{idle_in_transaction_session_timeout}} và {{lock_timeout}}.
+
+### Kiến thức nền trong 2 phút
+**Khoá dòng (row lock)** là cơ chế bảo đảm chỉ một transaction được sửa một dòng tại một thời điểm. {{SELECT ... FOR UPDATE}} lấy khoá ngay khi đọc, trước cả khi có lệnh sửa, để transaction khác không chen vào giữa lúc đang tính toán. Điểm mấu chốt người mới hay nhầm: **khoá thuộc về transaction, không thuộc về câu lệnh**. Câu lệnh kết thúc nhưng transaction chưa đóng thì khoá vẫn còn nguyên; phiên "idle" chỉ nghĩa là đang chờ lệnh tiếp theo từ client, không nghĩa là không giữ gì cả.
+
+Ví dụ đời thường: bạn vào phòng họp, khoá cửa rồi ra ngoài nghe điện thoại 6 giờ. Người khác thấy phòng trống nhưng cửa vẫn khoá — họ phải đứng chờ đúng nghĩa đen. Phiên 77120 là người đó, dòng {{MAIN-VND}} là phòng họp, và vì mọi giao dịch đều phải vào cùng một phòng nên cả hệ thống xếp hàng.
+
+**Cách PostgreSQL biểu diễn hàng chờ:** transaction muốn sửa dòng đã bị khoá phải chờ tới khi transaction giữ khoá kết thúc. Trong {{pg_stat_activity}} nó hiện {{wait_event_type = Lock}}, {{wait_event = transactionid}}; trong {{pg_locks}} nó hiện một dòng {{granted = f}} với {{mode = ShareLock}} trên đúng {{transactionid}} của kẻ giữ. Đây là dấu vân tay để truy vết: mọi pid chờ cùng một transactionid thì kẻ giữ là pid có {{granted = t}} trên transactionid đó.
+
+### Nguyên nhân gốc, từng bước
+1. **09:05** {{SettlementConfirmJob.confirmBatch()}} mở transaction ({{@Transactional}} trên toàn bộ method), chạy {{SELECT balance ... FOR UPDATE}} khoá dòng {{MAIN-VND}} — dòng nóng duy nhất mà mọi xác nhận thanh toán đều cần {{UPDATE}}.
+2. Ngay sau đó job gọi HTTP sang ngân hàng đối tác rồi chờ webhook bằng latch tối đa 6 giờ. Thời gian chờ này nằm **bên trong** transaction: không commit, không rollback, connection Hikari bị giữ suốt.
+3. Webhook bị trễ 6 giờ vì sự cố phía ngân hàng. Phiên 77120 chuyển sang {{idle in transaction}} / {{ClientRead}} — bề mặt trông như "đang nghỉ", nhưng transaction 912337771 vẫn mở và khoá dòng vẫn bị giữ.
+4. Từ 09:20, các API xác nhận thanh toán chạy {{UPDATE settlement_account ...}} vào đúng dòng đó → phải chờ {{ShareLock}} trên transaction 912337771. Vì không có {{lock_timeout}} hay {{statement_timeout}} nào ở tầng database, các backend chờ vô hạn; connection phía ứng dụng cạn dần, Hikari báo timeout, p95 vượt 30 giây trong khi CPU RDS chỉ 12% (hệ thống chết vì chờ khoá, không phải vì quá tải tính toán).
+5. Hậu quả phụ: transaction mở 6 giờ ghim {{xmin}} horizon nên {{n_dead_tup}} của bảng đối soát đạt 842.118 mà VACUUM không dọn được — nhưng đây không phải nguyên nhân chính của sự cố lần này, đó là hệ quả cùng gốc.
+
+~~~text
+09:05  Job: BEGIN; SELECT ... FOR UPDATE (khoá MAIN-VND) -> gọi ngân hàng -> CHỜ WEBHOOK
+       |         transaction 912337771 mở, phiên chuyển idle in transaction
+09:20+       API thanh toán: UPDATE MAIN-VND -> chờ ShareLock trên txn 912337771 (granted=f)
+15:05  214 phiên xếp hàng sau lưng pid 77120; CPU 12% (chết vì chờ, không phải vì tải)
+       |    pg_terminate_backend(77120) -> ROLLBACK -> nhả khoá -> hàng đợi chạy tiếp
+~~~
+
+### Dẫn chứng
+- Artifact 1: pid 77120 {{idle in transaction}}, {{wait_event = ClientRead}}, {{xact_age = 06:00:26}}, câu cuối {{SELECT balance ... FOR UPDATE}}; 214 phiên {{active}} với {{wait_event_type = Lock}}, {{wait_event = transactionid}} cùng chạy {{UPDATE settlement_account}}; đếm tổng bằng {{count(*)}} cùng điều kiện là 214.
+- Artifact 2: trong {{pg_locks}}, pid 77120 có {{transactionid = 912337771, granted = t}}; mọi pid chờ đều {{granted = f}}, {{mode = ShareLock}} trên cùng transactionid đó. Bảng đối soát {{n_dead_tup = 842118}} dù chỉ 1 dòng sống.
+- Artifact 3: code đặt {{@Transactional}} ôm cả {{lockMainAccount()}}, lời gọi HTTP ngân hàng và {{confirmationLatch.await(6, HOURS)}}; log xác nhận khoá lúc 09:05:04 rồi "still waiting webhook ... after 06:00:28 (no commit, no rollback)"; Hikari timeout từ 09:20.
+
+### Cách sửa
+**Ngắn hạn (15:10 hôm nay), theo đúng thứ tự:**
+1. **Đối chiếu với ngân hàng trước khi giết phiên.** Job đã gửi lời gọi xác nhận {{BANK-REQ-77120}} đi; lệnh {{pg_terminate_backend}} sẽ rollback transaction phía database nhưng không thu hồi được lời gọi HTTP đã bay đi. Trước hết hỏi ngân hàng trạng thái của ref đó (đã xác nhận một phần chưa, tổng tiền đã chốt chưa) và ghi lại bằng chứng đối chiếu; nếu ngân hàng đã xác nhận thì ghi nhận số tiền vào luồng xử lý bù (dead-letter/reconciliation) thay vì để job tự cộng khi webhook về muộn.
+2. {{SELECT pg_terminate_backend(77120);}} — kết thúc backend, PostgreSQL rollback transaction 912337771 và nhả khoá dòng {{MAIN-VND}}. Cả hàng đợi 214 phiên được cấp khoá và chạy tiếp, không cần deploy gì.
+3. Kiểm chứng: {{pg_stat_activity}} không còn phiên chờ do 77120 gây ra, p95 API xác nhận trở về ~180 ms. Chạy thêm một lượt {{VACUUM settlement_account;}} ngoài giờ cao điểm để dọn 842.118 dead tuple bị ghim bởi horizon cũ.
+4. **Không dùng {{pg_cancel_backend(77120)}} làm cách xử lý:** nó chỉ huỷ statement đang chạy; phiên idle in transaction không có statement nào đang chạy nên bị huỷ cũng không đóng transaction, khoá vẫn bị giữ. Đây là lỗi vận hành rất hay gặp lúc trực đêm.
+
+**Dài hạn — sửa code:**
+- **Máy trạng thái, khoá ngắn:** transaction 1 chỉ ghi trạng thái lô đối soát là {{AWAITING_BANK}} kèm ref và tổng tiền dự kiến rồi **commit ngay** (không khoá dòng đối soát). Khi webhook về, transaction 2 ngắn gồm {{SELECT ... FOR UPDATE}} vào {{UPDATE balance}} rồi commit — thời gian giữ khoá tính bằng mili giây chứ không phải giờ.
+- Tuyệt đối không đặt lời gọi HTTP, chờ callback, chờ người duyệt hay bất kỳ I/O chậm nào bên trong một {{@Transactional}} có khoá dòng. Quy tắc review: mở đầu method có {{FOR UPDATE}} thì thân method chỉ được chứa toán tử trên dữ liệu đã khoá.
+- Nếu cần chống trùng khi webhook về hai lần, dùng cột trạng thái và điều kiện cập nhật nguyên tử ({{UPDATE ... SET status='CONFIRMED' WHERE ref=? AND status='AWAITING_BANK'}}) thay vì giữ khoá dài; số dòng ảnh hưởng bằng 0 chính là tín hiệu đã xử lý rồi.
+- Với dòng nóng dùng chung, cân nhắc chuyển sang ghi bút toán vào bảng ledger (chỉ INSERT) và tính số dư từ tổng bút toán định kỳ, giảm tranh chấp trên một dòng duy nhất. Đánh đổi: logic tính số dư phức tạp hơn, nên chỉ làm khi áp lực khoá thực sự lớn.
+
+**Dài hạn — sửa cấu hình database (lưới an toàn):**
+- {{ALTER ROLE payment_svc SET idle_in_transaction_session_timeout = '120s';}} — phiên nào idle trong transaction quá 2 phút sẽ bị PostgreSQL tự kết thúc và rollback. Lưu ý lưới này chỉ phát huy tác dụng khi code đã không còn chờ I/O bên trong transaction; đặt quá ngắn khi code còn sai sẽ giết các luồng hợp lệ và tạo lỗi rải rác khó hiểu.
+- Đặt {{lock_timeout}} cho role ứng dụng (ví dụ 5 giây) để câu lệnh chờ khoá quá lâu được báo lỗi sớm và phía ứng dụng retry có kiểm soát, thay vì xếp hàng vô hạn và cạn pool âm thầm.
+- Bật HikariCP {{leakDetectionThreshold}} khoảng 60 giây cho các job để có stack trace của nơi giữ connection mở transaction.
+
+### Phòng ngừa và monitoring
+- Cảnh báo khi số phiên {{active}} có {{wait_event_type = 'Lock'}} vượt ngưỡng (ví dụ 20) trong 1 phút, kèm truy vấn đệ quy tìm **pid gốc giữ khoá** (blocking pid) trong cùng một câu SQL để người trực biết phải terminate ai.
+- Cảnh báo theo **tuổi transaction** {{now() - xact_start}} quá 5 phút cho role ứng dụng, kể cả khi phiên đang idle — đừng chỉ nhìn nhãn trạng thái.
+- Dashboard hàng đợi chờ theo {{wait_event}} và transactionid bị chờ nhiều nhất; một transactionid duy nhất xuất hiện ở hàng trăm phiên chờ là tín hiệu của một dòng nóng bị khoá dài.
+- Diễn tập trực đêm: tình huống "một phím khoá chặn cả cổng thanh toán" phải có sẵn lệnh terminate, bước đối chiếu ref với đối tác và lệnh kiểm chứng trong runbook.
+
+### Lỗi hay gặp
+- Thấy phiên ghi {{idle}} liền kết luận "không gây hại": idle in transaction vẫn giữ khoá dòng, snapshot và xmin horizon như một phiên đang chạy.
+- Gọi {{pg_cancel_backend}} cho phiên idle rồi tưởng đã xử lý xong: backend không có statement đang chạy nên không có gì bị huỷ, khoá vẫn nguyên.
+- Terminate ngay mà không đối chiếu ref với ngân hàng: phía database đã rollback nhưng lời gọi bên ngoài có thể đã chốt tiền, tạo lệch sổ phải mất ngày đối soát lại.
+- Tăng kích thước Hikari pool để "chống nghẽn": chỉ làm hàng đợi chờ dài thêm, gốc rễ là một khoá bị giữ 6 giờ.
+- Nhìn CPU thấp liền đi tìm nguyên nhân mạng/đĩa: hàng đợi khoá có dấu hiệu CPU nhàn và đĩa nhàn rất đặc trưng.
+
+### Trả lời mẫu khi phỏng vấn
+"Sự cố không phải do tải mà do một phiên idle giữ khoá. Job đối soát SELECT FOR UPDATE khoá dòng tài khoản đối soát dùng chung lúc 9 giờ 5, rồi giữ transaction mở trong lúc chờ webhook ngân hàng sáu giờ. PostgreSQL chỉ nhả khoá dòng khi commit hoặc rollback, nên phiên dù idle vẫn giữ khoá, và vì mọi xác nhận thanh toán đều UPDATE đúng dòng đó nên 214 phiên xếp hàng chờ ShareLock trên transaction của nó, trong khi CPU chỉ 12 phần trăm. Tôi truy vết bằng pg_stat_activity thấy hàng loạt phiên chờ transactionid, rồi pg_locks cho thấy mọi phiên chờ đều granted bằng f trên cùng transactionid của pid 77120. Xử lý: đối chiếu ref với ngân hàng trước, sau đó terminate backend để rollback và nhả khoá; lưu ý cancel backend không tác dụng với phiên idle. Lâu dài tôi chuyển sang máy trạng thái: commit ngay khi gửi yêu cầu, chỉ khoá và cộng tiền trong một transaction ngắn khi webhook về, cộng thêm idle timeout và lock timeout làm lưới an toàn."
+
+> Senior tip: **Khi hệ thống "chết" mà CPU và đĩa đều nhàn, hãy tìm hàng đợi khoá trước khi tìm câu lệnh chậm.** Dấu vân tay là hàng loạt phiên {{active}} với {{wait_event = transactionid}} chĩa về một transactionid duy nhất. Và một câu phỏng vấn hay dùng để gài ứng viên: "idle in transaction có giữ khoá không?" — câu trả lời đúng là có, khoá thuộc về transaction chứ không thuộc về câu lệnh đang chạy. Quy tắc của tôi: bất kỳ {{SELECT FOR UPDATE}} nào cũng phải trả lời được câu "transaction này đóng trong bao lâu, và nếu đối tác bên ngoài chậm sáu giờ thì chuyện gì xảy ra".`,
+  rubric: [
+    'Chỉ đúng cơ chế: khoá dòng của SELECT FOR UPDATE thuộc về transaction và chỉ nhả khi COMMIT/ROLLBACK, nên phiên idle in transaction 6 giờ vẫn giữ khoá dòng MAIN-VND khiến 214 phiên UPDATE xếp hàng',
+    'Truy vết đúng chuỗi khoá: pg_stat_activity các pid chờ có wait_event_type=Lock, wait_event=transactionid; pg_locks mọi pid chờ granted=f trên transactionid 912337771 của pid 77120 granted=t; xact_age 6 giờ trong khi CPU chỉ 12%',
+    'Xử lý tức thời đúng và có thứ tự: đối chiếu ref BANK-REQ-77120 với ngân hàng trước, rồi pg_terminate_backend(77120) để rollback nhả khoá; nêu rõ pg_cancel_backend vô dụng với phiên idle',
+    'Sửa lâu dài đúng: máy trạng thái với transaction ngắn khi webhook về (không giữ FOR UPDATE qua HTTP/callback), điều kiện cập nhật nguyên tử chống trùng, idle_in_transaction_session_timeout và lock_timeout ở tầng database',
+    'Có phòng ngừa: cảnh báo hàng đợi Lock và blocking pid, cảnh báo tuổi transaction, runbook terminate kèm đối chiếu đối tác, quy tắc review không I/O chậm trong transaction có khoá',
+  ],
+  tags: ['postgresql', 'idle-in-transaction', 'row-lock', 'pg-locks', 'lock-queue', 'settlement', 'transaction'],
+},
+
 );
 
