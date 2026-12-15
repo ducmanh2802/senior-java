@@ -824,7 +824,7 @@ synchronized (f) {                     // f = node đầu bucket
 Một service cấu hình feature flag dùng {{ConcurrentHashMap}} làm registry. Lúc cao điểm, một endpoint gọi {{computeIfAbsent}} cho mỗi request để tải cấu hình từ DB: các thread cùng bucket xếp hàng chờ lock, latency p99 tăng từ 5ms lên 180ms và thread pool bị saturated. Điều tra bằng thread dump thấy hàng chục thread ở trạng thái BLOCKED trên cùng một node bucket. Xử lý: tách phần tải DB ra cache Caffeine với loading async, chỉ giữ {{ConcurrentHashMap}} cho kết quả đã tải; pre-size map với {{new ConcurrentHashMap<>(expected)}}; theo dõi {{mappingCount()}} và thời gian chờ. Kết quả p99 về 8ms, không còn thread bị chặn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Java 8 bỏ segment, dùng CAS để đặt node vào bucket rỗng và synchronized trên node đầu bucket khi có collision, nên mức đồng thời theo bucket thay vì cố định 16. Đọc không lock vì val và next là volatile. size() dùng baseCount cộng CounterCell giống LongAdder để giảm contention, nhưng tổng hợp không phải snapshot chính xác, chỉ nên dùng monitoring. Null bị cấm để get trả null không nhập nhằng với 'key không tồn tại'. Pitfall thường gặp là computeIfAbsent chạy DB bên trong lock bucket gây nghẽn, nên dùng cache có loading thay vì CHM thuần."
+"Java 8 bỏ segment, dùng CAS (casTabAt) để chèn node vào bucket rỗng không lock, có collision thì synchronized trên node đầu bucket (f) — nên mức đồng thời mở rộng theo số bucket chứ không cố định 16 segment nữa. Đọc (get) hoàn toàn không lock vì val và next là volatile, thấy giá trị mới ngay. size() dùng baseCount cộng mảng CounterCell (ý tưởng LongAdder): mỗi thread cộng vào cell riêng, đọc thì sumCount() duyệt toàn bộ mảng; nhưng lúc sum các thread khác vẫn đổi ⇒ kết quả chỉ ước lượng, không phải snapshot chính xác, chỉ dùng cho monitoring. Null bị cấm key và value: get trả null không phân biệt được 'key không có' và 'key có value null', phải containsKey mới biết, tạo race condition; cấm null cũng đơn giản hoá lock-free read vì sự hiện diện node đã đủ chứng minh key tồn tại. Pitfall điển hình: computeIfAbsent gọi DB bên trong lock bucket, hàng chục thread cùng bucket xếp hàng, p99 từ 5ms nhảy lên 180ms — phải tách loading ra cache Caffeine async, CHM chỉ giữ kết quả đã tải."
 
 > Senior tip: CHM rất tốt cho map cấu hình/registry đọc nhiều, nhưng không thay thế cache có eviction. Với hot key, cân nhắc {{LongAdder}}/{{striped lock}} thay vì {{compute}} trên cùng một key vì mọi thread sẽ xếp hàng trên cùng bucket.`,
   follow: [
@@ -864,7 +864,7 @@ Một service cấu hình feature flag dùng {{ConcurrentHashMap}} làm registry
 Một service xếp hạng sản phẩm giữ danh sách 300.000 ứng viên trong {{LinkedList}} vì "thường xuyên xoá phần tử bị loại". Code thực tế lại gọi {{list.get(i)}} trong vòng lặp for theo index → mỗi lần get duyệt từ đầu, tổng chi phí O(n²); request xếp hạng mất 4–9 giây. Đổi sang {{ArrayList}} và lọc bằng {{removeIf}} (một lần dịch mảng, O(n)): còn khoảng 35ms. Heap của danh sách cũng giảm từ khoảng 12MB (node + header) xuống khoảng 1,5MB cho mảng reference.
 
 ### Trả lời mẫu khi phỏng vấn
-"ArrayList lưu reference trong một mảng liên tục nên truy cập theo index là O(1), và duyệt tuần tự rất nhanh vì CPU đọc theo cache line 64 byte, các phần tử liền nhau nên gần như luôn trúng cache. Thêm vào cuối là amortized O(1), chèn hay xoá ở giữa thì phải dịch mảng. LinkedList thì mỗi phần tử là một node riêng có prev, next, nên mỗi phần tử tốn thêm khoảng 24 đến 32 byte và duyệt là đuổi theo con trỏ, mỗi bước có thể cache miss; get theo index là O(n). Về lý thuyết LinkedList thắng khi chèn xoá giữa danh sách lúc đã có iterator ở đúng chỗ, nhưng thực tế việc đi tới chỗ đó vẫn O(n). Nên tôi gần như luôn dùng ArrayList, cần queue hay stack thì ArrayDeque, và nếu nghi ngờ thì đo bằng JMH trên dữ liệu thật."
+"ArrayList lưu reference trong mảng liên tục nên truy cập index O(1), duyệt tuần tự cực nhanh nhờ cache line 64 byte — CPU pre-fetch cả dải, JIT tối ưu vòng lặp mảng rất tốt. Thêm cuối amortized O(1), chèn/xoá giữa phải System.arraycopy dịch phần tử. LinkedList mỗi phần tử là object riêng (header ~16 byte + 3 reference ~24 byte = ~40 byte/entry) nằm rải rác trên heap, duyệt là pointer chasing, mỗi next có thể cache miss; get(index) phải duyệt từ đầu/cuối O(n). Lý thuyết LinkedList thắng khi chèn/xoá giữa đã có ListIterator tại chỗ (O(1)), nhưng chi phí đi tới vị trí vẫn O(n) và locality kém. Thực tế backend gần như chỉ dùng ArrayList; queue/stack dùng ArrayDeque (mảng vòng, nhanh hơn LinkedList vài lần, ít heap hơn). Benchmark 300k phần tử: LinkedList get(i) trong vòng lặp mất 4–9 giây (O(n²)), ArrayList + removeIf chỉ 35ms, heap giảm từ 12MB xuống 1.5MB. Nên tôi luôn mặc định ArrayList, nghi ngờ thì đo JMH trên data thật."
 
 > Senior tip: nếu thấy {{LinkedList}} trong code, hỏi ngay "có thật sự cần chèn/xoá giữa với iterator không?"; 90% trường hợp đổi sang {{ArrayList}} hoặc {{ArrayDeque}} sẽ nhanh hơn và giảm heap. Đo bằng JMH trên dữ liệu thật thay vì tin cảm giác.`,
   follow: [
@@ -927,7 +927,7 @@ list.removeIf(String::isEmpty);
 Một scheduler giữ {{ArrayList<Job>}} dùng chung giữa thread lập lịch và thread API "huỷ job". Thỉnh thoảng (khoảng 3 lần/ngày) scheduler chết với CME; có lần không ném gì nhưng một job bị chạy hai lần. Đổi sang {{CopyOnWriteArrayList}} (danh sách nhỏ, đọc nhiều, sửa ít) cho danh sách job, và thao tác huỷ chuyển sang đặt cờ {{cancelled}} trên job thay vì xoá khỏi list khi đang duyệt. Không còn CME hay job chạy trùng trong 6 tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Collection thông thường như ArrayList, HashMap có field modCount tăng mỗi khi cấu trúc thay đổi. Iterator ghi lại giá trị đó lúc tạo và kiểm tra ở mỗi next; lệch thì ném ConcurrentModificationException. Điều này xảy ra ngay cả trong một thread, ví dụ remove trong vòng for-each. Cách đúng là xoá qua iterator.remove, hoặc dùng removeIf, replaceAll, compute. Lưu ý for theo index rồi remove không ném lỗi nhưng bỏ sót phần tử. Cơ chế này chỉ là best-effort: modCount không volatile nên đa luồng có thể không phát hiện gì mà dữ liệu vẫn hỏng. Với đa luồng tôi dùng collection concurrent: ConcurrentHashMap có iterator weakly consistent không ném lỗi, CopyOnWriteArrayList duyệt trên snapshot. Còn synchronizedList thì iterator vẫn fail-fast, phải tự đặt synchronized quanh cả vòng lặp."
+"ArrayList, HashMap có field modCount (int thường, không volatile) tăng mỗi khi cấu trúc thay đổi (add, remove, resize — không tính set). Iterator lưu expectedModCount lúc tạo, mỗi next()/remove() so sánh, lệch thì ném ConcurrentModificationException ngay. CME xảy ra cả trong single-thread: for-each rồi list.remove() sai, phải dùng it.remove() hoặc removeIf/replaceAll/compute. For theo index rồi remove(i) không ném CME nhưng bỏ sót phần tử do index dịch — bug âm thầm tệ hơn. modCount không volatile ⇒ đa luồng thread khác có thể không thấy giá trị mới, CME không bảo đảm phát hiện, dữ liệu có thể hỏng lặng lẽ (best-effort detection). Với đa luồng tôi dùng concurrent: CHM iterator weakly consistent không ném, thấy trạng thái tại một thời điểm; CopyOnWriteArrayList iterator trên snapshot an toàn tuyệt đối; synchronizedList vẫn fail-fast, phải tự synchronized(list) quanh cả vòng lặp. Pitfall: subList sửa list gốc gây CME, forEach sửa chính nó cũng CME."
 
 > Senior tip: trong code review, ưu tiên {{removeIf}}/{{computeIfAbsent}} vì vừa gọn vừa tránh CME; với CHM, đừng dựa vào {{size()}} để dừng vòng lặp trong môi trường đồng thời — dùng kết quả trả về của thao tác hoặc đếm cục bộ.`,
   follow: [
@@ -986,7 +986,7 @@ class LruCache<K, V> extends LinkedHashMap<K, V> {
 Một service tra cứu tỉ giá dùng {{LinkedHashMap}} access-order làm LRU 10.000 phần tử, bọc {{Collections.synchronizedMap}}. Dưới 2.000 request/giây, p99 lên 300ms: mọi {{get}} đều là thao tác ghi (di chuyển entry ra cuối danh sách) nên phải lấy cùng một khoá — hàng trăm thread xếp hàng. Chuyển sang Caffeine ({{maximumSize(10_000)}}, {{expireAfterWrite(5 phút)}}, {{recordStats()}}): p99 còn 4ms, hit rate đo được 97%. Thống kê còn cho thấy một job đêm quét toàn bộ mã tiền tệ cũ làm sạch cache LRU cũ mỗi đêm — chính sách W-TinyLFU của Caffeine giữ được các key nóng qua đợt quét đó.
 
 ### Trả lời mẫu khi phỏng vấn
-"LinkedHashMap nối các entry bằng một danh sách liên kết đôi. Khi khởi tạo với accessOrder bằng true, mỗi lần get hay put sẽ chuyển entry đó ra cuối danh sách, nên đầu danh sách luôn là entry lâu nhất không được dùng. Override removeEldestEntry trả về size lớn hơn giới hạn thì sau mỗi lần thêm, entry đầu bị xoá, thế là có LRU trong vài dòng. Nhưng tôi không dùng nó trong production cho cache dùng chung. Nó không thread-safe, và vì get cũng sửa danh sách nên bọc synchronized biến mọi lần đọc thành tuần tự. Nó không có TTL, không có thống kê, và LRU dễ bị một lần quét làm sạch cache. Production tôi dùng Caffeine: thread-safe, có maximumSize, expire, thống kê hit rate và chính sách W-TinyLFU tốt hơn LRU."
+"LinkedHashMap nối entry bằng doubly linked list (before/after). Constructor accessOrder=true chuyển sang access-order: mỗi get/put (kể cả compute/getOrDefault) di chuyển entry ra cuối, nên head luôn là LRU. Override removeEldestEntry trả size()>capacity thì sau mỗi put entry cũ nhất bị xoá — xong LRU trong ~10 dòng. Nhưng production tôi KHÔNG dùng: (1) không thread-safe, get cũng sửa list ⇒ bọc synchronizedMap biến mọi read thành tuần tự, p99 300ms ở 2k QPS; (2) get ở access-order di chuyển node về cuối (thay đổi thứ tự lặp) nhưng không tăng modCount ⇒ không ném CME khi lặp và get cùng lúc, nhưng thứ tự lặp bị thay đổi không dự đoán được; chỉ put/remove mới tăng modCount gây CME; (3) không TTL, không stats hit rate/eviction, LRU dễ cache pollution (quét tuần tự đẩy hết key nóng); (4) overhead 2 reference/entry, cache lớn entry nhỏ thì tốn heap đáng kể. Production dùng Caffeine: maximumSize, expireAfterWrite, recordStats(), W-TinyLFU policy giữ key nóng vượt qua đợt quét lớn, async loading, thread-safe, p99 4ms, hit rate 97% đo được. Còn có thể pin entry quan trọng bằng removeEldestEntry trả false cho key đó."
 
 > Senior tip: đừng tự viết LRU bằng LinkedHashMap trong service production trừ khi cache rất nhỏ và chỉ một thread truy cập. Caffeine không chỉ nhanh hơn mà còn tránh được pattern scan làm sạch cache, và có metric để biết cache có hiệu quả hay không.`,
   follow: [
@@ -19892,7 +19892,45 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   class Parser {
       private final String input; private int pos = 0; private Token cur;
       Parser(String input) { this.input = input; next(); }
-      private void next() { /* TODO tokenizer: skip space, đọc số/ident/op/paren rồi gán cur — snippet này lược bỏ thân hàm để tập trung vào parser, demo bên dưới giả định next() đã cài đặt */ }
+      private void next() {
+          skipWhitespace();
+          if (pos >= input.length()) { cur = new Token(Type.EOF, "", 0); return; }
+          char c = input.charAt(pos);
+          if (c >= '0' && c <= '9' || c == '.') { cur = scanNumber(); return; }
+          if (Character.isLetter(c) || c == '_') { cur = scanIdent(); return; }
+          pos++;
+          cur = switch (c) {
+              case '+' -> new Token(Type.PLUS, "+", 0);
+              case '-' -> new Token(Type.MINUS, "-", 0);
+              case '*' -> new Token(Type.MUL, "*", 0);
+              case '/' -> new Token(Type.DIV, "/", 0);
+              case '^' -> new Token(Type.POW, "^", 0);
+              case '(' -> new Token(Type.LPAREN, "(", 0);
+              case ')' -> new Token(Type.RPAREN, ")", 0);
+              case ',' -> new Token(Type.COMMA, ",", 0);
+              default -> throw new RuntimeException("Invalid char: " + c);
+          };
+      }
+      private Token scanNumber() {
+          int start = pos; boolean hasDot = false;
+          while (pos < input.length()) {
+              char c = input.charAt(pos);
+              if (c >= '0' && c <= '9') { pos++; }
+              else if (c == '.' && !hasDot) { hasDot = true; pos++; }
+              else break;
+          }
+          double val = Double.parseDouble(input.substring(start, pos));
+          return new Token(Type.NUMBER, input.substring(start, pos), val);
+      }
+      private Token scanIdent() {
+          int start = pos;
+          while (pos < input.length()) {
+              char c = input.charAt(pos);
+              if (Character.isLetterOrDigit(c) || c == '_') pos++; else break;
+          }
+          return new Token(Type.IDENT, input.substring(start, pos), 0);
+      }
+      private void skipWhitespace() { while (pos < input.length() && Character.isWhitespace(input.charAt(pos))) pos++; }
       double parse() { double v = expression(); if (cur.type != Type.EOF) throw new RuntimeException("Extra input"); return v; }
       double expression() { double v = term(); while (cur.type == Type.PLUS || cur.type == Type.MINUS) { Type op = cur.type; next(); double r = term(); v = (op == Type.PLUS) ? v + r : v - r; } return v; }
       double term() { double v = factor(); while (cur.type == Type.MUL || cur.type == Type.DIV) { Type op = cur.type; next(); double r = factor(); v = (op == Type.MUL) ? v * r : v / r; } return v; }
@@ -19901,12 +19939,12 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
           if (cur.type == Type.NUMBER) { double v = cur.value; next(); return v; }
           if (cur.type == Type.IDENT) { String name = cur.text; next(); if (cur.type == Type.LPAREN) return call(name); return variable(name); }
           if (cur.type == Type.LPAREN) { next(); double v = expression(); expect(Type.RPAREN); return v; }
-          if (cur.type == Type.MINUS) { next(); return -primary(); } // unary minus
+          if (cur.type == Type.MINUS) { next(); return -primary(); }
           throw new RuntimeException("Unexpected: " + cur);
       }
       double call(String fn) { expect(Type.LPAREN); List<Double> args = new ArrayList<>(); if (cur.type != Type.RPAREN) { args.add(expression()); while (cur.type == Type.COMMA) { next(); args.add(expression()); } } expect(Type.RPAREN); return builtin(fn, args); }
       double builtin(String fn, List<Double> a) { return switch (fn) { case "sin" -> Math.sin(a.get(0)); case "cos" -> Math.cos(a.get(0)); case "max" -> a.stream().max(Double::compare).orElseThrow(); case "min" -> a.stream().min(Double::compare).orElseThrow(); default -> throw new RuntimeException("Unknown fn: " + fn); }; }
-      double variable(String name) { throw new RuntimeException("Variable not bound: " + name); } // dùng map biến thực tế
+      double variable(String name) { throw new RuntimeException("Variable not bound: " + name); }
       void expect(Type t) { if (cur.type != t) throw new RuntimeException("Expect " + t); next(); }
   }
   ~~~
