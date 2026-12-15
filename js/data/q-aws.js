@@ -9700,5 +9700,390 @@ Chuyển tiền ngân hàng là distributed transaction: trừ tiền nguồn, c
     'Compensation step phải idempotent sao, và xử lý thế nào nếu compensation cũng thất bại?'
   ],
   tags: ['Step Functions', 'saga', 'orchestration', 'compensation', 'idempotency', 'chuyển tiền', 'ngân hàng']
+},
+{
+  id: 'aws-136',
+  topic: 'aws',
+  level: 'senior',
+  q: 'API Spring Boot chạy sau ALB, cần giới hạn số request mỗi client, cho phép đối tác gọi qua API key và phân biệt môi trường dev/staging/prod. Bạn chọn API Gateway loại nào (REST, HTTP hay WebSocket), thiết kế throttling và usage plans ra sao, và khi nào dùng trực tiếp ALB thay vì API Gateway?',
+  a: `**Tóm tắt:** API Gateway là lớp quản lý API đặt phía trước ALB, phù hợp khi cần throttling theo client, API key cho đối tác, usage plans theo từng môi trường và transform yêu cầu/phản hồi. Có ba loại: REST API (tùy chỉnh cao, phí cao nhất), HTTP API (nhẹ, rẻ, phù hợp backend Lambda/container), WebSocket API (kết nối lâu đôi chiều). Nếu chỉ cần cân bằng tải và TLS termination mà không cần quản lý API, ALB trực tiếp là đủ và rẻ hơn. Throttling dùng giới hạn giai đoạn (stage-level) và giới hạn tài khoản (account-level), usage plans gắn API key để theo dõi và giới hạn từng đối tác.
+
+### Ba loại API Gateway
+- REST API: mô hình tài nguyên đầy đủ, biến đổi yêu cầu và phản hồi bằng mapping template, phí cao nhất. Dùng khi cần kiểm soát chi tiết từng endpoint.
+- HTTP API: phiên bản nhẹ, tối ưu cho Lambda và container backend, phí thấp hơn REST khoảng 70%. Dùng cho phần lớn API Spring Boot sau ALB khi không cần mapping phức tạp.
+- WebSocket API: quản lý kết nối lâu, phù hợp chat và thông báo thời gian thực. Không dùng cho API REST thông thường.
+
+### Throttling và usage plans
+- Giới hạn giai đoạn (stage-level): số request giây tối đa cho mỗi giai đoạn (dev, staging, prod), chặn spike làm quá tải backend.
+- Giới hạn tài khoản (account-level): tổng throughput toàn account, phòng DDoS cơ bản.
+- Usage plan: gắn API key vào từng đối tác, thiết lập quota (số request mỗi ngày/tháng) và throttle (request mỗi giây). API Gateway trả 429 khi vượt ngưỡng.
+- API key: gửi qua header x-api-key trong mỗi yêu cầu đối tác.
+
+### Ví dụ mã Java: gọi API Gateway với API key (<= 30 dòng)
+~~~java
+HttpClient client = HttpClient.newBuilder().build();
+HttpRequest req = HttpRequest.newBuilder()
+    .uri(URI.create("https://abc123.execute-api.ap-southeast-1.amazonaws.com/prod/payment"))
+    .header("x-api-key", "da_kh_tri_key_cua_doi_tac")
+    .header("Content-Type", "application/json")
+    .POST(HttpRequest.BodyPublishers.ofString("{\"so_tien\":100000}"))
+    .build();
+HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+if (res.statusCode() == 429) {
+    // bi gioi han, doi va thu lai sau
+}
+~~~
+
+### Vi du doi thuc
+Mot cong ty fintech chay API thanh toan sau ALB, doi tac doanh nghiệp goi qua internet. Ban dau chi co ALB nen khong the gioi han tung doi tac: mot doi tac quay loi gui hang nghin request moi phut, lam cham toan bo he thong. Doi dat API Gateway HTTP API truoc ALB, tao usage plan cho tung doi tac voi API key rien, gioi han 100 request moi giay va quota 1 trieu request moi ngay. Ket qua: API Gateway tra 429 ngay tai edge, khong yeu cau den ALB hay Spring Boot. Chi phi API Gateway tang khoang 150 USD/thang nhung giam tai ALB va tran anh su cu dung dich vu. Dev/staging su dung giai dia rien voi gioi han nho hon, prod dung gioi han cao hon.
+
+### Tra loi mau khi phan van
+Toi dat API Gateway HTTP API truoc ALB vi phu hop backend Spring Boot, phi re hon REST va du tinh nang quan ly API. Toi tao giai dev, staging, prod voi gioi han giai day khac nhau, va dung usage plan gan API key cho tung doi tac de theo doi quota va throttle, tra 429 khi vuot ngung. Neu chi can can bang tai va TLS termination ma khong can quan ly API, toi dung ALB truc tiep vi re hon va don gian hon. WebSocket API chi dung khi can ket noi lau nhu chat. Kinh nghiem: throttling tai edge giam tai backend dan dang, nhung API key va usage plan phai duoc quan ly cang thuan de khong lam giian doan doi tac hop le.
+
+> Senior tip: hãy bat dau bang mode Count (chi dem khong chan) cho quy tac throttling moi, theo doi sampled request ngay ngay de xac dinh ngung chinh xac, roi moi chuyen sang Block. Throttling qua chat se chan khach thuc vao gio cao diem va gay khieu nai.`,
+
+  follow: [
+    'REST API, HTTP API va WebSocket API khac nhau o diem nao, va khi nao chon loai nao?',
+    'Usage plan va API key giup gi cho quan ly doi tac goi API?',
+    'Khi nao dung truc tiep ALB thay vi dat API Gateway truoc ALB?'
+  ],
+  tags: ['API Gateway', 'REST', 'HTTP', 'WebSocket', 'throttling', 'usage plan', 'API key', 'ALB']
+},
+{
+  id: 'aws-137',
+  topic: 'aws',
+  level: 'senior',
+  q: 'He thong Spring Boot can cache du lieu doc nhieu (danh muc san pham, ty gia, cau hinh) de giam tai cho RDS. Ban chon giua cache trong ung dung (Caffeine), ElastiCache Redis va DynamoDB DAX ra sao, va thiet ke invalidation va chien luoc doc/ghi nhu the nao?',
+  a: `**Tom tat:** Co ba lua chon cache: Caffeine trong ung dung (nhanh nhat, chi dung tren mot instance, khong chia se), ElastiCache Redis (chia se nhieu instance, co che do persistence va pub/sub, phu hop du lieu lon va nhieu client), DynamoDB DAX (tich hop DynamoDB, giam latency doc tu mili giay xuong micro giay, chi dung cho DynamoDB). Voi Spring Boot, thuong ket hop: Caffeine cho du lieu nho it thay doi tren moi instance, Redis cho du lieu chia se giua nhieu instance. Invalidation phai xay ra ngay khi du lieu goc thay doi, va dung chien luoc cache-aside (doc tu cache, neu miss thi doc DB va ghi vao cache).
+
+### Ba lua chon cache
+- Caffeine: thu vien Java trong ung dung, latency duoi 1 miligiay, mien phi, nhung moi instance co cache rien nen khong chia se duoc. Dung du lieu cau hinh, tham chieu it thay doi.
+- ElastiCache Redis: dich vu AWS quan ly, chia se giua nhieu instance Spring Boot, ho tro cau truc du lieu (hash, list, set), persistence va pub/sub. Dung cho session, hang doi, du lieu lon va nhieu client.
+- DynamoDB DAX: bo nho dem trong memoria cho DynamoDB, giam latency doc tu mili giay xuong duoi 1 miligiay, chi dung cho bang DynamoDB. Co chi phi them va chi hieu qua khi doc nhieu lan cung mot item.
+
+### Chien luoc doc/ghi va invalidation
+- Cache-aside: ung dung doc cache truoc, neu miss thi doc DB va ghi ket qua vao cache. Khi ghi DB, ung dung phai xoa hoac cap nhat cache tuong ung de khong bi du lieu cu.
+- TTL: dat thoi gian het han cho cache (vi du 60 giay cho ty gia, 15 phut cho danh muc) de tu dong lam moi, lam phong ngua khi quên invalidation.
+- Write-through: ghi vao cache va DB cung luc, phuc tap hon nhung cache luon moi.
+- Invalidation: khi cap nhat du lieu trong DB, xoa khoa cache tuong ung (hoac dung pub/sub Redis de thong bao cac instance khac xoa cache).
+
+### Vi du ma Java: cache-aside voi Caffeine (<= 30 dong)
+~~~java
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.LoadingCache;
+import java.util.concurrent.TimeUnit;
+
+public class DanhMucService {
+    private final LoadingCache<String, DanhMuc> cache = Caffeine.newBuilder()
+        .maximumSize(10_000)
+        .expireAfterWrite(10, TimeUnit.MINUTES)
+        .build(key -> db.layDanhMuc(key));
+
+    public DanhMuc layDanhMuc(String ma) {
+        return cache.get(ma);   // tu dong tai tu DB neu miss
+    }
+
+    public void capNhatDanhMuc(String ma, DanhMuc moi) {
+        db.capNhat(ma, moi);         // ghi DB dau
+        cache.put(ma, moi);          // cap nhat cache sau
+        // hoac cache.invalidate(ma) de lan sau doc tu DB
+    }
+}
+~~~
+
+### Vi du doi thuc
+He thong ban hang ngan hang co 20 instance Spring Boot sau ALB, doc danh muc san pham va ty gia ngoai te moi request. Ban dau moi instance doc truc tiep RDS, CPU database luon 60% vi truy van doc lap lai. Doi them Caffeine cho danh muc (TTL 15 phut) va ElastiCache Redis cho ty gia (chia se 20 instance, TTL 60 giay). Khi cap nhat ty gia, cong viec ghi Redis xoa cache cu va tat ca instance doc gia moi. Ket qua: QPS doc xuong RDS giam 85%, CPU database tu 60% xuong 15%, va latency doc danh muc tu 40 miligiay xuong duoi 2 miligiay. Khong con can scale RDS chi vi tai doc.
+
+### Tra loi mau khi phan van
+Toi ket hop nhieu loai cache tuy du lieu. Caffeine trong ung dung cho du lieu nho it thay doi va chi dung tren mot instance, latency thap nhat nhung khong chia se. ElastiCache Redis cho du lieu can chia se giua nhieu instance Spring Boot, ho tro pub/sub de thong bao invalidation. DynamoDB DAX chi dung khi doc nhieu lan cung mot bang DynamoDB va latency miligiay quan trong. Toi dung chien luoc cache-aside: doc cache truoc, neu miss thi doc DB va ghi cache; khi ghi DB toi xoa hoac cap nhat cache ngay de tranh du lieu cu, va dat TTL lam phong ngua. Kinh nghiem: invalidation quan hon hon chon cong cu — cache khong invalidation se gay du lieu cu va loi kho debug.
+
+> Senior tip: khong cache du lieu nhat cam (so the, CMND) vao Caffeine hay Redis khong ma hoa, va khong de TTL qua dai cho du lieu thay doi thuong xuyen. Luon co quy trinh xoa cache khi du lieu goc thay doi.`,
+
+  follow: [
+    'Caffeine, ElastiCache Redis va DynamoDB DAX khac nhau o diem nao, va khi nao dung loai nao?',
+    'Chien luoc cache-aside hoat dong the nao va invalidation phai lam khi nao?',
+    'Lam sao xu ly cache stampede khi nhieu instance cung miss cache va do het vao DB?'
+  ],
+  tags: ['cache', 'Caffeine', 'ElastiCache', 'Redis', 'DAX', 'DynamoDB', 'invalidation']
+},
+{
+  id: 'aws-138',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Cong ty co nhieu tai khoan AWS (prod, dev, security log archive) can cho team dev o tai khoan dev quan ly tai nguyen prod qua vai tro (role) chu khong phai chia sua access key. Ban thiet ke cross-account IAM role, instance profile, permission boundary va session policy ra sao, va thu hoi quyen khi can?',
+  a: `**Tom tat:** Khong bao giờ chia sua access key longa het giua tai khoan. Thay vao do, tai khoan dev dung AWS STS AssumeRole de lay credential tam thoi cua vai tro o tai khoan prod, vai tro prod co trust policy cho phep tai khoan dev gia dinh va permission boundary gioi han toi da duoc cap. Instance profile ghan vao EC2/ECS de ung dung lay credential tu dong qua metadata service. Session policy thu hiep quyen hon nua cho moi phien lam viec. Thu hoi quyen bang cach xoa trust policy, thay doi permission boundary hoac thu hoi session token, chu khong phai xoa access key vi khong co access key longa het.
+
+### Cross-account IAM role
+- Trust policy: tren vai tro o tai khoan prod, chi cho phep principal la ARN tai khoan dev (hoac user/role cu the) goi sts:AssumeRole. Khong cho phep tat ca tai khoan (AWS: *).
+- Permission boundary: gan vao vai tro hoac user de gioi han toi da quyen, ke khi IAM policy rong hon. Dung de phong team dev vo tin cap quyen qua lon.
+- Session policy: khi goi AssumeRole, truyen them session policy de thu hiep quyen hon nua cho moi phien lam viec (vi du chi cho doc S3 bucket cu the, khong ghi).
+- External ID: ma duy nhất do ben thu ba cung cap, dung trong trust policy de phong Confused Deputy problem khi doi tac ngoai goi vao tai khoan cua ban.
+
+### Instance profile
+- Instance profile la container chua IAM role, ghan vao EC2 khi launch hoac vao task ECS qua task role. Ung dung dung AWS SDK lay credential tam thoi tu metadata service (169.254.169.254), khong can luu access key trong code hoac bien moi truong.
+- Credential tu thay the moi vai gio, neu bi loy thi chi co hieu luc trong thoi gian ngan.
+
+### Thu hoi quyen
+- Khong co access key longa het de xoa, nen thu hoi bang cach: xoa hoac sua trust policy (bo tai khoan dev), thay doi permission boundary thu hiep hon, hoac khong gia han session. Credential tam thoi se het het theo thoi gian quy dinh (toi da 12 gio, thuong 1 gio).
+- Neu nghi som sai lham, tam ngung vai tro (dat trang thai) hoac thay doi trust policy ngay lap tuc.
+
+### Vi du ma Java: goi AssumeRole lay credential tam thoi (<= 30 dong)
+~~~java
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.regions.Region;
+
+public AwsSessionCredentials layCredentialTamThoi(String roleArn, String sessionName) {
+    StsClient sts = StsClient.builder().region(Region.AP_SOUTHEAST_1).build();
+    var req = AssumeRoleRequest.builder()
+        .roleArn(roleArn)            // arn:aws:iam::123456789012:role/ProdReadOnly
+        .roleSessionName(sessionName) // phan biet tung phien lam viec
+        .durationSeconds(3600)       // het het sau 1 gio
+        .build();
+    var res = sts.assumeRole(req);
+    return res.credentials();
+}
+~~~
+
+### Vi du doi thuc
+Mot cong ty fintech co 3 tai khoan AWS: dev, prod va security log archive. Team dev can xem log bao an o tai khoan archive de dieu tra su co, nhung khong duoc dang nhap truc tiep vao prod. Doi tao vai tro ArchiveReader o tai khoan archive voi trust policy cho phep tai khoan dev AssumeRole, va gan permission boundary chi cho phep doc S3 va CloudWatch Logs, khong xoa. Developer tu tai khoan dev goi AssumeRole, lay credential tam thoi 1 gio, truy xuat log, sau do credential het het. Khi mot developer nghi viec, doi xoa ARN cua nguoi do khoi trust policy (hoac khong gia han session), quyen truy cap bi thu hoi ngay ma khong can xoa access key longa het. Kinh nghiem: tat ca truy cap giua tai khoan deu qua role va credential tam thoi, khong bao gio luu access key longa het.
+
+### Tra loi mau khi phan van
+Toi khong bao giờ chia sua access key longa het giua tai khoan AWS. Thay vao do, toi dung AWS STS AssumeRole de lay credential tam thoi: vai tro o tai khoan dich co trust policy cho phep tai khoan nguon gia dinh, va permission boundary gioi han toi da quyen de tranh cap qua lon. Instance profile ghan vao EC2/ECS de ung dung lay credential tu dong qua metadata service, khong luu access key trong code. Session policy thu hiep quyen hon nua cho moi phien lam viec. Thu hoi quyen bang cach sua trust policy, thay doi permission boundary hoac de session het het, khong phai xoa access key. Kinh nghiem: external ID phong Confused Deputy khi doi tac ngoai goi vao tai khoan cua ban, va credential tam thoi giam thiet hai neu bi loy vi chi co hieu luc trong thoi gian ngan.
+
+> Senior tip: hay theo nguyen tac least privilege tren moi vai tro, va dung permission boundary lam lop an toan thu hai ngay khi IAM policy bi cau hinh sai. Khong bao gio luu access key longa het trong code, bien moi truong hoac image Docker.`,
+
+  follow: [
+    'Trust policy, permission boundary va session policy khac nhau o diem nao?',
+    'Instance profile giup ung dung EC2/ECS lay credential the nao ma khong can access key?',
+    'External ID dung de phong Confused Deputy problem la gi?'
+  ],
+  tags: ['IAM', 'cross-account', 'STS', 'AssumeRole', 'instance profile', 'permission boundary', 'session policy']
+},
+{
+  id: 'aws-139',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Truy cập EC2 để xử lý sự cố mà không mở cổng SSH và không cần bastion host: AWS Systems Manager Session Manager hoạt động thế nào, ưu điểm gì và bẫy nào cần tránh?',
+  a: `**Tóm tắt:** Session Manager của AWS Systems Manager cho vào terminal EC2 qua console AWS hoặc CLI mà không mở cổng 22, không cần quản SSH key và không cần bastion host; mọi session có thể ghi log vào CloudWatch Logs hoặc S3 để kiểm toán.
+
+### Thuật ngữ
+- **SSM Agent**: agent cài trên EC2, giữ kết nối xuất ra SSM endpoint qua port 443, nên EC2 không cần IP public và không cần mở cổng vào.
+- **Session Manager**: tính năng của Systems Manager tạo shell/tunnel tới EC2 qua SSM Agent, thay thế SSH truyền thống.
+- **Bastion host**: EC2 trung gian mở cổng SSH để vào các EC2 khác; người trực phải quản thêm một máy, và bastion trở thành điểm tấn công nếu cấu hình sai.
+- **IAM policy ssm:StartSession**: quyền bắt buộc để bắt đầu session, có thể hạn chế theo ID instance hay tag.
+- **CloudWatch Logs / S3**: nơi lưu dữ liệu session (lệnh nhập ra, thời gian, ai vào) để kiểm toán.
+- **VPC endpoint ssmmessages/ssm/ec2messages**: cho EC2 trong private subnet nói chuyện với SSM mà không qua Internet Gateway hay NAT Gateway.
+
+### Cơ chế từng bước: admin vào EC2 qua Session Manager
+1. Admin chọn EC2 trong console, bấm "Connect" → Session Manager. Vì sao: không cần SSH key, không cần biết IP public.
+2. Console gọi SSM, SSM kiểm tra IAM policy của admin (ssm:StartSession) và instance có SSM Agent chạy. Vì sao: kiểm soát ai vào, vào máy nào.
+3. SSM tạo tunnel qua SSM Agent (kết nối xuất, port 443) tới EC2. Vì sao: EC2 không cần mở cổng 22, không cần IP public, hoạt động trong private subnet.
+4. Terminal xuất hiện trong trình duyệt; mỗi lệnh ghi vào CloudWatch Logs/S3 nếu đã cấu hình. Vì sao: đầy đủ nhật ký ai làm gì, khi nào, chạy lệnh gì.
+
+~~~flow
+title: Session Manager thay SSH bastion
+dir: TB
+admin((Admin))
+console[AWS Console / CLI]
+ssm[Session Manager SSM]
+agent[SSM Agent trên EC2]
+ec2[EC2 private subnet]
+admin -> console: chọn EC2, bấm Connect
+console -> ssm: kiểm tra IAM ssm:StartSession
+ssm -> agent: tunnel qua SSM endpoint (443)
+agent -> ec2: shell/tunnel
+ec2 --> ssm: phản hồi terminal
+group VPC: agent, ec2
+~~~
+
+### So sánh Session Manager vs SSH / bastion
+| Tiêu chí | SSH trực tiếp | Bastion host | Session Manager |
+|---|---|---|---|
+| Mở cổng 22 | Có | Có (bastion) | Không |
+| Quản SSH key | Quản nhiều key | Quản key bastion | Không cần |
+| EC2 cần IP public | Có | Không (chỉ bastion) | Không |
+| Nhật ký session | auth.log (hệ thống) | Bastion log | CloudWatch/S3 tự động |
+| Quyền vào | SSH key + OS user | SSH key + bastion | IAM ssm:StartSession |
+
+### Lỗi hay gặp
+- **SSM Agent chưa cài hoặc không chạy.** Triệu chứng: bấm Connect nhưng session không tạo, báo instance chưa được quản lý. Cách tránh: cài SSM Agent qua user-data hoặc Amazon Systems Manager Quick Setup, dùng Amazon Linux 2/2023 có sẵn agent.
+- **EC2 không có đường đi tới SSM endpoint.** Triệu chứng: agent cài rồi nhưng vẫn không kết nối, vì private subnet không ra được Internet và không có VPC endpoint. Cách tránh: tạo VPC endpoint ssmmessages, ssm, ec2messages, hoặc cho NAT Gateway.
+- **IAM thiếu ssm:StartSession.** Triệu chứng: admin vào console thấy nút Connect xám hoặc bị AccessDenied. Cách tránh: gán policy AmazonSSMManagedInstanceCore cho instance role và ssm:StartSession cho user/admin, hạn chế resource bằng ID instance/tag.
+- **Không ghi log session.** Triệu chứng: vào xong không biết ai chạy lệnh gì. Cách tránh: bật cài đặt Session Manager ghi dữ liệu session vào CloudWatch Logs và S3.
+- **Quên rằng Session Manager vẫn là truy cập đặc quyền.** Triệu chứng: cho mọi dev vào root qua Session Manager. Cách tránh: kết hợp với OS user quyền hạn, sudo cần mật khẩu, và ghi toàn bộ lệnh.
+
+### Ví dụ đời thực
+Hệ thống Spring Boot chạy trên EC2 private subnet (không IP public, không mở SSH). Lúc 2h sáng service báo lỗi, người trực cần vào xem log. Trước đây team mở cổng 22 và giữ bastion host, nhưng bastion bị quét và SSH key dev bị lộ. Sau khi chuyển sang Session Manager: đóng cổng 22 trên mọi EC2, xóa bastion, gán SSM managed instance core cho instance role, tạo VPC endpoint ssmmessages/ssm/ec2messages, và ghi session vào CloudWatch Logs. Kết quả: người trực vào được EC2 trong vài giây qua console, không cần SSH key, không mở cổng 22, và mọi lệnh được lưu log để kiểm toán. Loại bỏ chi phí bastion host (một EC2 t3.medium chạy 24/7, khoảng 25-30 USD/tháng).
+
+### Trả lời mẫu khi phỏng vấn
+"Session Manager của AWS Systems Manager cho tôi vào terminal EC2 qua console hoặc CLI mà không mở cổng 22, không cần quản SSH key và không cần bastion host. SSM Agent chạy trên EC2 giữ kết nối xuất ra SSM endpoint qua port 443, nên EC2 có thể ở private subnet không có IP public. Trước khi kết nối, SSM kiểm tra IAM policy ssm:StartSession, nên kiểm soát chính xác ai được vào máy nào. Mọi session có thể ghi tự động vào CloudWatch Logs hoặc S3, đầy đủ ai vào, khi nào, chạy lệnh gì — rất cần cho kiểm toán bảo mật. So với bastion host, Session Manager loại bỏ cả việc quản bastion và rủi lo SSH key bị lộ. Tôi luôn bật VPC endpoint cho SSM để traffic không ra Internet, ghi toàn bộ session log, và kết hợp với quyền hệ điều hành giới hạn (không để mọi dev vào root)."
+
+> Senior tip: Session Manager thay SSH nhưng không thay quyền quản trị: hãy ghi toàn bộ session vào CloudWatch Logs/S3, kết hợp với OS user ít quyền, và không để mọi developer vào root qua một nút bấm trong console.`,
+
+  follow: [
+    'SSM Agent chưa cài hoặc EC2 private subnet không ra Internet thì Session Manager kết nối ra sao?',
+    'Vì sao Session Manager an toàn hơn bastion host kèm SSH key?',
+    'Làm sao hạn chế developer chỉ vào EC2 của chính team, không vào toàn bộ tài khoản?'
+  ],
+  tags: ['SSM', 'Session Manager', 'bastion', 'SSH', 'EC2', 'VPC endpoint', 'IAM']
+},
+{
+  id: 'aws-140',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Ứng dụng Spring Boot cần đăng nhập, đăng ký và quản lý người dùng: Amazon Cognito User Pools hoạt động thế nào, ứng dụng xác thực JWT như thế nào, và khi nào nên dùng Cognito thay vì tự viết?',
+  a: `**Tóm tắt:** Cognito User Pools là thư mục người dùng managed: đăng ký, đăng nhập, quên mật khẩu, MFA, và phát hành JWT (ID token + access token). Spring Boot làm resource server xác thực JWT bằng Spring Security OAuth2 Resource Server, không cần lưu mật khẩu người dùng.
+
+### Thuật ngữ
+- **User Pool**: thư mục người dùng của Cognito (đăng ký, đăng nhập, quên mật khẩu, MFA).
+- **User Pool Client**: ứng dụng gọi Cognito, có client ID và client secret (tùy chọn).
+- **ID token**: JWT chứa thông tin người dùng (sub, email, tên…).
+- **Access token**: JWT dùng để gọi API được bảo vệ.
+- **Refresh token**: dùng để lấy access token mới khi hết hạn mà không yêu cầu người dùng nhập lại mật khẩu.
+- **Hosted UI**: trang đăng nhập/đăng ký có sẵn của Cognito, tuỳ chỉnh domain và thương hiệu.
+- **OAuth2/OIDC**: chuẩn cho phép Spring Boot xác thực qua Cognito (luồng mã ủy quyền).
+- **JWT verification**: Spring Boot kiểm tra chữ ký JWT bằng public key của Cognito (jwks_uri), không cần gọi Cognito mỗi request.
+- **User Pools vs Identity Pools**: User Pools quản lý người dùng (đăng nhập), Identity Pools cấp quyền AWS cho người dùng đã xác thực (ví dụ tải file lên S3).
+
+### Cơ chế từng bước: đăng nhập và gọi API
+1. Người dùng truy cập trang web, được chuyển hướng đến Hosted UI của Cognito (hoặc ứng dụng tự render form). Vì sao: Cognito lo việc nhập, kiểm tra mật khẩu, MFA.
+2. Cognito xác thực, nếu thành công redirect quay lại ứng dụng kèm mã code (luồng mã ủy quyền). Vì sao: mã code tạm thời, ứng dụng không để mật khẩu người dùng.
+3. Backend dùng mã code đổi lấy ID token + access token + refresh token từ endpoint /oauth2/token của Cognito. Vì sao: backend nhận được token kèm chữ ký.
+4. Spring Boot xác thực JWT: lấy public key từ jwks_uri của Cognito, kiểm tra chữ ký, issuer, audience, expiration. Vì sao: không cần gọi Cognito mỗi request, xác thực cục bộ và nhanh.
+5. Người dùng gọi API kèm access token trong header Authorization: Bearer <token>. Spring Security Resource Server xác thực và trích xuất thông tin người dùng từ token.
+
+~~~seq
+title: Đăng nhập qua Cognito Hosted UI và gọi API
+actors: Người dùng | Trình duyệt | Cognito Hosted UI | Spring Boot | JWKS
+Người dùng -> Trình duyệt: bấm Đăng nhập
+Trình duyệt -> Cognito Hosted UI: chuyển hướng đến trang login
+Cognito Hosted UI --> Trình duyệt: form đăng nhập, nhập OTP/MFA nếu có
+Cognito Hosted UI --> Trình duyệt: quay lại với mã code
+Trình duyệt -> Spring Boot: gửi mã code
+Spring Boot -> Cognito: đổi mã code lấy ID token + access token
+Cognito --> Spring Boot: các token đã ký
+Spring Boot -> JWKS: lấy public key của Cognito (mã cache)
+JWKS --> Spring Boot: public key
+Spring Boot -> Spring Boot: xác thực chữ ký JWT, trích xuất người dùng
+Người dùng -> Spring Boot: gọi API kèm Bearer access token
+Spring Boot -> Spring Boot: xác thực access token, trả dữ liệu
+~~~
+
+### Cấu hình Spring Boot (ví dụ)
+~~~yaml
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_xxxxxxxxx
+          jwk-set-uri: https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_xxxxxxxxx/.well-known/jwks.json
+~~~
+Dependency: {{spring-boot-starter-oauth2-resource-server}}. Controller lấy thông tin người dùng bằng {{@AuthenticationPrincipal JwtAuthenticationToken}}.
+
+~~~java
+@GetMapping("/me")
+public String me(@AuthenticationPrincipal JwtAuthenticationToken token) {
+    return "Xin chào " + token.getToken().getClaims().get("email");
+}
+~~~
+
+### Lỗi hay gặp
+- **Lưu access token ở client-side storage không an toàn.** Triệu chứng: token bị lấy bằng XSS, attacker gọi API thành người dùng. Cách tránh: dùng HttpOnly cookie (nếu có Backend for Frontend) hoặc storage ngắn hạn, luôn dùng HTTPS.
+- **Không kiểm tra audience (aud) và issuer (iss).** Triệu chứng: token từ User Pool khác hoặc môi trường khác vẫn được chấp nhận. Cách tránh: cấu hình issuer-uri đúng, Spring Security tự kiểm tra aud nếu có nhiều client.
+- **Access token ngắn hạn (một giờ) mà không dùng refresh token.** Triệu chứng: người dùng phải đăng nhập lại liên tục. Cách tránh: client dùng refresh token để lấy access token mới, lưu refresh token bảo mật.
+- **Gọi API Cognito mỗi request để xác thực.** Triệu chứng: chậm và bị throttle Cognito. Cách tránh: xác thực JWT cục bộ qua JWKS, chỉ gọi Cognito khi đăng nhập/đăng ký/quên mật khẩu.
+- **Nhầm Cognito User Pools với Identity Pools.** Triệu chứng: muốn cấp quyền AWS (tải file S3) nhưng dùng User Pools, User Pools không cấp AWS credential. Cách tránh: User Pools cho đăng nhập, Identity Pools cho quyền AWS.
+- **Mật khẩu mặc định yếu hoặc không bật MFA.** Triệu chứng: tài khoản dễ bị dò mật khẩu. Cách tránh: bật policy mật khẩu mạnh, yêu cầu MFA cho quản trị.
+
+### Ví dụ đời thực
+Một ứng dụng thương mại điện tử cần 50.000 khách hàng đăng ký/đăng nhập, quên mật khẩu và mã OTP qua email. Trước đây team tự viết bảng users, mã hóa mật khẩu bằng BCrypt, và viết lại quên mật khẩu — sau 3 tháng vẫn phát hiện lỗi lưu sai salt và không có MFA. Sau khi chuyển sang Cognito User Pools: dùng Hosted UI cho đăng nhập, bật MFA qua email, policy mật khẩu ít nhất 8 ký tự có chữ hoa và số, và Spring Boot xác thực JWT qua {{spring-boot-starter-oauth2-resource-server}}. Kết quả: không còn lưu mật khẩu trong DB của riêng mình, đăng nhập/quên mật khẩu/MFA có sẵn, và mỗi API gọi chỉ xác thực JWT cục bộ (khoảng 1-2 ms) thay vì gọi Cognito. Chi phí Cognito: 50.000 MAU (người dùng hoạt động mỗi tháng) miễn phí 50.000 đầu, sau đó trả theo MAU.
+
+### Trả lời mẫu khi phỏng vấn
+"Cognito User Pools là thư mục người dùng managed của AWS: tôi dùng nó để đăng ký, đăng nhập, quên mật khẩu và MFA mà không phải tự lưu mật khẩu người dùng. Luồng phổ biến là Hosted UI: người dùng nhập mật khẩu tại Cognito, Cognito redirect quay lại ứng dụng với mã code, sau đó ứng dụng đổi lấy ID token và access token (JWT). Spring Boot đóng vai trò resource server: dùng Spring Security OAuth2 Resource Server, lấy public key từ JWKS endpoint của Cognito, xác thực chữ ký, issuer và audience của JWT, rồi trích xuất thông tin người dùng từ access token. Xác thực JWT cục bộ nên không cần gọi Cognito mỗi request, nhanh và không bị throttle. Cognito User Pools quản lý người dùng (đăng nhập), còn Identity Pools cấp quyền AWS cho người dùng đã xác thực — tôi không nhầm hai cái. Tôi luôn bật MFA cho quản trị, cấu hình policy mật khẩu mạnh, và dùng HTTPS cho mọi token."
+
+> Senior tip: Đừng tự viết module đăng nhập nếu không nhất thiết: Cognito đã lo đăng ký, quên mật khẩu, MFA và bảo vệ dò mật khẩu. Chỉ tự viết khi cần tính năng Cognito không có, và nhớ mã hóa mật khẩu (BCrypt/scrypt) nếu tự lưu.`,
+
+  follow: [
+    'Cognito User Pools và Identity Pools khác nhau ở điểm nào, dùng cái nào khi nào?',
+    'Spring Boot xác thực JWT từ Cognito ra sao mà không gọi Cognito mỗi request?',
+    'Access token hết hạn sau một giờ, ứng dụng làm sao để người dùng không phải đăng nhập lại?'
+  ],
+  tags: ['Cognito', 'User Pools', 'JWT', 'OAuth2', 'OIDC', 'Spring Security', 'authentication']
+},
+{
+  id: 'aws-141',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Sao lưu tập trung cho RDS, EBS, DynamoDB và EFS: AWS Backup hoạt động thế nào, lập kế hoạch sao lưu ra sao, và làm sao chứng minh việc restore thực sự hoạt động?',
+  a: `**Tóm tắt:** AWS Backup là dịch vụ sao lưu tập trung: quy định kế hoạch sao lưu (backup plan), giữ bản sao (retention), sao lưu chéo region (cross-region backup), và tập trung quản lý restore cho RDS, EBS, DynamoDB, EFS, Storage Gateway… thay vì cấu hình từng dịch vụ riêng rẽ.
+
+### Thuật ngữ
+- **Backup plan**: quy định tần suất sao lưu (hàng ngày, hàng tuần…), khoảng thời gian bắt đầu (backup window), và thời gian giữ (retention).
+- **Backup rule**: mỗi quy tắc trong plan: tần suất, retention, chuyển sang storage lạnh (cold storage), copy sang region khác.
+- **Recovery point**: một bản sao lưu cụ thể tại một thời điểm, dùng để restore.
+- **Backup vault**: kho chứa các recovery point, có thể mã hoá bằng KMS và gán policy truy cập.
+- **Cross-region backup**: sao chép recovery point sang region khác để phòng mất cả region (DR).
+- **Lifecycle**: chuyển bản sao lưu sang lớp lưu trữ rẻ hơn (cold storage) sau N ngày, hoặc xoá tự động.
+- **Restore**: khôi phục từ recovery point, có thể restore ra tài nguyên mới hoặc ghi đè (tuỳ dịch vụ).
+- **AWS Backup Audit Manager**: báo cáo tuân thủ kế hoạch sao lưu (có bản sao đủ, restore được không).
+
+### Cơ chế từng bước: thêm RDS vào AWS Backup và restore
+1. Tạo backup vault (mã hoá KMS), rồi tạo backup plan (ví dụ hàng ngày 02:00, giữ 35 ngày). Vì sao: tập trung một chỗ thay vì cấu hình snapshot RDS riêng lẻ.
+2. Gán resource (RDS instance, EBS volume, DynamoDB table, EFS file system) vào plan qua tag hoặc resource ID. Vì sao: mọi resource có tag đã được sao lưu, không bị bỏ sót khi thêm database mới.
+3. AWS Backup gọi API của từng dịch vụ (tạo snapshot RDS, snapshot EBS, backup DynamoDB, backup EFS) vào backup window. Vì sao: từng dịch vụ có cách sao lưu khác nhau, AWS Backup đóng vai trò điều phối.
+4. Khi cần restore: chọn recovery point, chọn restore ra RDS instance mới (hoặc PITR cho RDS), kiểm tra dữ liệu, rồi chuyển ứng dụng sang. Vì sao: restore kiểm chứng trước khi thay production.
+
+~~~flow
+title: AWS Backup quy định, dịch vụ thực hiện, restore từ recovery point
+dir: TB
+plan[Backup plan: hàng ngày 02:00]
+vault[Backup vault (KMS)]
+rds[RDS PostgreSQL]
+ebs[EBS volume]
+dynamo[DynamoDB table]
+efs[EFS file system]
+restore[Restore từ recovery point]
+plan -> vault: lưu recovery point
+rds -> plan: được gán qua tag hoặc ID
+ebs -> plan
+dynamo -> plan
+efs -> plan
+vault -> restore: chọn recovery point, khôi phục
+~~~
+
+### So sánh sao lưu bản địa vs AWS Backup
+| Tiêu chí | Snapshot từng dịch vụ | AWS Backup tập trung |
+|---|---|---|
+| Quản lý | Vào từng console dịch vụ | Một console, một plan |
+| Áp dụng resource mới | Nhớ cấu hình từng lần | Gán qua tag, tự động |
+| Cross-region | Tự cấu hình mỗi dịch vụ | Một quy tắc trong plan |
+| Kiểm toán restore | Thủ công, dễ bỏ | Audit Manager báo cáo |
+| Lifecycle (cold storage) | Thiết lập riêng | Quy tắc chung trong plan |
+
+### Lỗi hay gặp
+- **Chỉ sao lưu, không kiểm chứng restore.** Triệu chứng: đến lúc cần restore mới biết bản sao bị hỏng, không có quyền KMS ở region đích, hoặc restore mất lâu hơn dự kiến. Cách tránh: định kỳ restore thử vào môi trường staging và đo thời gian.
+- **Retention quá ngắn.** Triệu chứng: cần khôi phục dữ liệu từ 3 tuần trước nhưng bản sao chỉ giữ 7 ngày đã bị xoá. Cách tránh: đặt retention phù hợp với yêu cầu Business (RPO), ví dụ 35 ngày cho hoạt động, 1 năm cho tài chính.
+- **Backup vault không mã hoá hoặc policy truy cập lỏng.** Triệu chứng: attacker xóa toàn bộ bản sao lưu. Cách tránh: mã hoá vault bằng KMS, gán vault policy, dùng AWS Organizations SCP để ngăn xoá vault.
+- **Sao lưu DynamoDB bỏ qua chỉ số toàn bảng.** Triệu chứng: DynamoDB backup là bản toàn bảng, restore chậm nếu bảng lớn; cần lập kế hoạch restore song song. Cách tránh: dùng continuous backup (PITR) cho DynamoDB nếu cần restore về thời điểm gần.
+- **Quên rằng AWS Backup không sao lưu mọi thứ.** Triệu chứng: tưởng S3 hoặc Redshift đã được sao lưu vì nằm trong plan. Cách tránh: kiểm tra danh sách resource type được hỗ trợ (RDS, EBS, DynamoDB, EFS, Storage Gateway, EC2 AMI…).
+- **Cross-region backup tăng chi phí data transfer.** Triệu chứng: sao chép nhiều TB sang region khác làm hóa đơn data transfer tăng. Cách tránh: chỉ sao chép dữ liệu quan trọng, dùng lifecycle chuyển sang cold storage.
+
+### Ví dụ đời thực
+Một hệ thống ngân hàng dùng AWS Backup cho RDS PostgreSQL (đơn hàng), EBS (EC2), DynamoDB (session), EFS (tài liệu). Ban đầu mỗi dịch vụ có cách sao lưu riêng (snapshot RDS thủ công, script đọc EBS), và chưa bao giờ restore thử. Khi cần khôi phục bảng đơn hàng bị xóa nhầm, team mới biết snapshot RDS gần nhất là 24 giờ trước và mất hơn 4 giờ để restore, khiến hệ thống ngừng hoạt động. Sau khi dùng AWS Backup: tạo backup plan hàng ngày 02:00 giữ 35 ngày, bật cross-region sang ap-southeast-3, gán mọi resource qua tag backup=required, và chạy drill restore từng tháng. Kết quả: RPO giảm xuống 24 giờ (hoặc ít hơn với PITR), thời gian restore được biết trước, và khi cần khôi phục chỉ chừng 45 phút thay vì 4 giờ+. Chi phí AWS Backup tính theo GB lưu trữ và GB restore, rẻ hơn vận hành script riêng.
+
+### Trả lời mẫu khi phỏng vấn
+"AWS Backup giúp tôi quản lý sao lưu tập trung cho RDS, EBS, DynamoDB và EFS thay vì cấu hình từng dịch vụ riêng rẽ. Tạo một backup plan quy định tần suất (ví dụ hàng ngày 02 giờ sáng), thời gian giữ (retention, ví dụ 35 ngày), và sao lưu chéo region để phòng mất cả region. Tôi gán resource vào plan qua tag, nên khi thêm database mới thì tự động được bao vào sao lưu, không bị bỏ sót. Mỗi bản sao lưu là một recovery point trong backup vault (mã hoá bằng KMS). Khi cần restore, tôi chọn recovery point và khôi phục ra tài nguyên mới, kiểm tra trước khi đưa vào production. Quan trọng nhất: tôi không chỉ sao lưu mà còn định kỳ kiểm chứng restore vào staging và đo thời gian, vì bản sao chưa kiểm chứng restore không được coi là sao lưu. Tôi cũng dùng AWS Backup Audit Manager để báo cáo tuân thủ kế hoạch sao lưu."
+
+> Senior tip: Sao lưu chưa kiểm chứng restore không được coi là sao lưu. Hãy lập lịch restore drill định kỳ, đo thời gian restore thật, và viết vào runbook — khi sự cố xảy ra, người trực không được mò mẫm cách restore.`,
+
+  follow: [
+    'AWS Backup khác cách snapshot từng dịch vụ (RDS snapshot, EBS snapshot) ở điểm nào?',
+    'Làm sao chứng minh bản sao lưu thực sự restore được?',
+    'Khi nào nên dùng cross-region backup và chi phí tăng như thế nào?'
+  ],
+  tags: ['AWS Backup', 'sao lưu', 'restore', 'DR', 'retention', 'cross-region', 'RPO']
 }
 );
