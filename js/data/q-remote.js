@@ -7325,5 +7325,242 @@ DB[(DB: script migration)]
      'Sau backfill, Data team báo cáo warehouse vẫn sai vì đã ingest event sai cũ. Bạn xử lý correction event cho downstream ra sao?'
    ],
    tags: ['remote', 'on-call', 'data-integrity', 'reconciliation', 'backfill', 'distributed-systems', 'lead'],
+ },
+{
+  id: 'remote-076',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Team remote lệch múi giờ (Việt Nam, châu Âu, Bắc Mỹ) cần review design doc cho một tính năng mới trước khi code. Bạn cấu trúc tài liệu và quy trình review bất đồng bộ thế nào để mọi người chốt được quyết định mà không cần cuộc họp chung, và xử lý các điểm còn tranh cãi ra sao?',
+  a: `**Tóm tắt:** Khi team lệch múi giờ, cuộc họp chung là tài nguyên đắt: chỉ có 1–2 giờ giao nhau mỗi ngày, quyết định dễ bị người nói to nhất chi phối và không ai ghi lại lý do. Cách làm đúng là biến design doc thành **hợp đồng review bất đồng bộ**: tài liệu tự chứa đủ ngữ cảnh, câu hỏi mở có chủ sở hữu và hạn trả lời theo múi giờ, mọi ý kiến được neo vào từng mục, và điểm tranh cãi thật sự mới đưa vào một phiên đồng bộ ngắn 30 phút.
+
+### 1. Vì sao review qua họp chung thất bại ở team phân tán múi giờ
+- Cửa sổ giao nhau (overlap window) của Việt Nam với Bắc Mỹ chỉ khoảng 1 giờ/ngày; giờ đó thường dành cho standup và xử lý gấp, không đủ để đọc một design doc 10 trang.
+- Người dự họp ở múi giờ bất tiện (rạng sáng hoặc tối muộn) ít phản biện nhất — đúng những người có góc nhìn khác lại im lặng.
+- Quyết định nói miệng không để lại vết: hai tuần sau không ai nhớ đã chốt phương án nào, vì sao loại phương án còn lại.
+- Họp đông người biến thành đọc tài liệu nối tiếp: mỗi người 5 phút trình bày phần mình, không ai đọc phần của người khác.
+
+### 2. Cấu trúc design doc để người khác tự hiểu không cần tác giả
+Doc tốt phải trả lời được mà không cần hỏi lại tác giả. Khung cố định:
+1. **Context và vấn đề đo được**: số liệu cụ thể (ví dụ: tỷ lệ hoàn tiền xử lý tay 18%, mỗi đơn mất trung bình 6 phút), không viết chung chung là cần cải thiện trải nghiệm.
+2. **Mục tiêu và ngoài phạm vi (non-goals)**: nêu rõ cái gì cố ý không làm trong đợt này để reviewer khỏi đề xuất thêm.
+3. **Đề xuất**: luồng chính vẽ bằng sơ đồ, API/event contract cụ thể, thay đổi dữ liệu, điểm tích hợp với hệ thống hiện có.
+4. **Phương án đã cân nhắc và lý do loại bỏ**: bảng ngắn gồm phương án, ưu, nhược, lý do không chọn. Phần này quyết định chất lượng review nhiều nhất, vì reviewer phản biện trên phương án thay vì suy đoán phương án trong đầu tác giả.
+5. **Kế hoạch triển khai và rollback**: chia đợt, feature flag nào bảo vệ, điều kiện dừng.
+6. **Rủi ro và câu hỏi mở**: bảng gồm câu hỏi, người có thể trả lời, hạn chốt theo ngày và múi giờ.
+7. **Nhật ký quyết định (decision log)**: cuối doc, append từng quyết định kèm ngày và người chốt. Đây là phần bị bỏ qua nhiều nhất và quý nhất khi tranh cãi lặp lại.
+
+Không để nhận xét quan trọng nằm ngoài doc: mọi thỏa thuận qua chat phải được dán lại vào doc kèm đường dẫn, nếu không coi như chưa thỏa thuận.
+
+### 3. Quy trình review bất đồng bộ theo từng bước
+~~~seq
+title: Review design doc bất đồng bộ
+actors: Author | EUReviewer | USReviewer
+Author -> EUReviewer: Publish doc kem cau hoi mo va han
+Author -> USReviewer: Publish doc kem cau hoi mo va han
+EUReviewer --> Author: Comment neo theo tung muc
+USReviewer --> Author: Comment neo theo tung muc
+Author -> Author: Sua doc, ghi decision log
+Author -> EUReviewer: Moi xac nhan diem da chot
+Author -> USReviewer: Moi xac nhan diem da chot
+~~~
+- **T-48 giờ**: publish doc kèm bản ghi hình đi xuyên tài liệu khoảng 10 phút và danh sách reviewer theo vai trò (kiến trúc, bảo mật, vận hành), không mời tất cả mọi người.
+- **Vòng comment 1 (mỗi người trong giờ làm việc của họ)**: comment phải neo vào dòng/mục cụ thể, tách bạch ba loại: lỗi sự thật, rủi ro cần xử lý, ý kiến sở thích. Chỉ hai loại đầu mới chặn việc chốt.
+- **Tác giả phản hồi và sửa doc (không chỉ trả lời trong comment)**: mỗi comment đã xử lý đều dẫn đến một thay đổi trong doc hoặc một dòng từ chối có lý do trong decision log. Trả lời xuông trong thread mà doc không đổi là nguyên nhân doc thành rác sau hai vòng.
+- **Vòng xác nhận**: gửi lại bản sửa kèm danh sách điểm đã thay đổi, reviewer chỉ cần duyệt phần liên quan, đặt hạn im lặng được hiểu là không phản đối về điểm đó (silent consent có thời hạn ghi rõ, ví dụ 24 giờ làm việc).
+- **Chốt bằng quyết định ghi ngày**: trạng thái doc chuyển từ Draft sang Accepted kèm decision log, không để trạng thái lơ lửng là đã review xong một phần.
+
+### 4. Xử lý điểm tranh cãi thật sự
+Không phải mọi bất đồng đều cần họp. Chỉ leo thang đồng bộ khi thỏa cả ba điều kiện: hai bên đã trao đổi tối thiểu hai vòng bằng văn bản, bất đồng nằm ở quyết định khó đảo ngược (chọn công nghệ, đổi contract), và phiên tranh luận cần nối tiếp nhanh thay vì chờ một vòng qua đêm.
+- Chuẩn bị cho phiên 30 phút bằng danh sách đúng các điểm chưa thống nhất, phương án của mỗi bên tối đa ba dòng, và tiêu chí chọn (chi phí vận hành, thời gian ra mắt, rủi ro). Cấm trình bày lại toàn bộ doc.
+- Nếu vẫn không thống nhất, người có quyền quyết định (tech lead hoặc người sở hữu hệ thống) chốt và ghi lý do vào decision log; bất đồng được ghi lại thay vì xóa đi, để sau này có số liệu mới thì xem lại quyết định dựa trên dữ kiện thay vì tranh cãi lại từ đầu.
+- Đề xuất ngoài phạm vi phát sinh khi review được tách thành ticket riêng, ghi rõ không chặn đợt này, tránh doc phình vô hạn trong lúc chờ duyệt.
+
+### 5. Sai lầm hay gặp
+- Doc dài nhưng thiếu số liệu vấn đề: reviewer không biết mức độ ưu tiên nên mọi ý kiến đều ngang hàng.
+- Chỉ gửi đường dẫn qua chat không kèm hạn và câu hỏi mở: doc nằm im hai ngày rồi tác giả phải ping từng người.
+- Comment bằng lời nói trong cuộc gọi ngắn rồi không cập nhật doc.
+- Đặt hạn chốt tính theo giờ Việt Nam cho reviewer Mỹ, khiến hạn vừa qua khi họ bắt đầu ngày làm việc.
+
+### Ví dụ đời thực
+**Tình huống:** Team tại Việt Nam thiết kế tính năng hoàn tiền một phần cho hệ thống thanh toán, reviewer ở Đức và Mỹ, dự án dự kiến code trong 3 tuần.
+
+**Triệu chứng:** Hai buổi họp đầu mỗi buổi 60 phút chỉ kịp trình bày một nửa tài liệu; buổi thứ hai ở khung giờ 21:00 Việt Nam, reviewer Mỹ vắng mặt, quyết định chốt tạm phải làm lại khi họ đọc bản ghi.
+
+**Điều tra:** Doc 14 trang không có mục ngoài phạm vi và bảng phương án; 47 comment rải trong doc và ba kênh chat khác nhau, không phân biệt được comment nào đã được xử lý.
+
+**Cách xử lý:** Tác giả viết lại doc theo khung gồm số liệu hoàn tiền xử lý tay (18% số đơn, 6 phút/đơn), bảng ba phương án (hoàn tiền trực tiếp qua cổng, lệnh hoàn tiền bất đồng bộ qua event, xử lý tay có dashboard hỗ trợ) và lý do chọn lệnh hoàn tiền bất đồng bộ, kèm decision log. Publish trước 48 giờ kèm video đi xuyên tài liệu 10 phút. Hai vòng comment bất đồng bộ xử lý 41 điểm; 6 điểm còn lại đưa vào một phiên 30 phút trong giờ giao nhau, chốt hai quyết định khó đảo ngược.
+
+**Kết quả đo được:** Design được chấp thuận trong 5 ngày làm việc thay vì 2 tuần họp vòng vo, không phải hủy quyết định nào sau khi code bắt đầu, và khi tính năng ra mắt có tranh cãi về độ trễ hoàn tiền thì decision log cho thấy tiêu chí đã chọn trước là có thể chấp nhận độ trễ tối đa 15 phút.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Với team lệch múi giờ, tôi không tổ chức họp review design doc. Tôi viết doc tự chứa đủ ngữ cảnh: vấn đề kèm số liệu đo được, mục tiêu và phần ngoài phạm vi, đề xuất kèm contract cụ thể, bảng phương án đã cân nhắc kèm lý do loại bỏ, kế hoạch triển khai và rollback, và nhật ký quyết định ở cuối tài liệu. Tôi publish trước ít nhất 48 giờ kèm bản ghi hình đi xuyên tài liệu khoảng 10 phút, kèm bảng câu hỏi mở có người trả lời và hạn chốt theo từng múi giờ. Reviewer comment neo vào từng mục và phân loại rõ lỗi sự thật, rủi ro hay ý kiến sở thích. Tôi phản hồi bằng cách sửa trực tiếp vào doc và ghi quyết định vào nhật ký, không chỉ trả lời trong thread. Chỉ khi còn điểm tranh cãi khó đảo ngược sau hai vòng văn bản, tôi mới đưa đúng các điểm đó vào một phiên đồng bộ 30 phút với phương án và tiêu chí chọn chuẩn bị sẵn. Cách này tận dụng giờ làm việc của từng người, quyết định có vết để tra cứu, và tránh họp dài ở khung giờ bất tiện cho một nửa team."
+
+> Senior tip: Đầu tư vào mục phương án đã cân nhắc và nhật ký quyết định nhiều hơn phần mô tả giải pháp. Reviewer giỏi không tranh cãi về giải pháp bạn chọn nhiều bằng việc kiểm tra bạn đã loại phương án của họ vì lý do xác đáng hay chưa. Khi lý do loại bỏ được ghi rõ bằng số liệu, phần lớn tranh cãi tự tan, và sáu tháng sau khi cần đổi quyết định, team có sẵn dữ kiện để xem lại thay vì lục lại trí nhớ.`,
+  follow: [
+    'Reviewer không phản hồi trong hạn nhưng lại phản đối mạnh sau khi code đã bắt đầu. Bạn xử lý thế nào?',
+    'Design doc có hai phương án gần ngang nhau về kỹ thuật, khác nhau về chi phí vận hành dài hạn. Bạn thu thập dữ liệu ra sao trước khi chốt?',
+    'Làm sao bạn giữ nhật ký quyết định không bị phình thành tài liệu thứ hai mà không ai đọc?'
+  ],
+  tags: ['remote', 'async-review', 'design-doc', 'decision-log', 'cross-timezone']
+},
+{
+  id: 'remote-077',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Giữa sprint, task chính của bạn bị chặn bởi một team khác (chờ họ bàn giao schema event, quyền truy cập môi trường staging, hoặc bản phát hành thư viện dùng chung) và team bạn không có giờ sinh hoạt chung để họp. Bạn báo cáo tiến độ và thương lượng xử lý việc bị chặn thế nào để không bị coi là thụ động, đồng thời vẫn tiến triển phần việc của mình?',
+  a: `**Tóm tắt:** Bị chặn (blocked) không đáng sợ, **bị chặn một cách thụ động** mới đáng sợ. Senior dev báo cáo tiến độ bằng văn bản hằng ngày theo một khuôn cố định gồm: đã xong phần gì, đang chờ chính xác cái gì của ai đến ngày nào, tác động cụ thể lên mốc phát hành nếu trễ, phương án dự phòng đang chạy song song, và thời điểm sẽ leo thang. Đồng thời chủ động chuyển phần việc sang các lát cắt không phụ thuộc để tiến độ không đứng yên trong lúc chờ.
+
+### 1. Vì sao báo cáo bị chặn qua loa làm mất uy tín
+- Câu "đang chờ team kia" không chứa thông tin quản trị được: không biết chờ cái gì, ai chịu trách nhiệm, trễ tới đâu thì đổi kế hoạch. Quản lý nhận được câu đó sẽ phải tự đi hỏi lại từng người, và lần sau họ mặc định bạn không nắm tiến độ.
+- Ở team lệch múi giờ, thông tin không được viết xuống ngày hôm đó sẽ chờ thêm một chu kỳ ngày mới đến được người cần quyết định. Báo cáo chậm một ngày có thể thành trễ quyết định hai ngày.
+- Nếu không ghi tác động bằng ngày cụ thể lên mốc phát hành, phía bên kia không có lý do để ưu tiên: với họ, việc của bạn chưa bao giờ là gấp.
+
+### 2. Mẫu báo cáo tiến độ khi bị chặn (gửi hằng ngày, ngắn, trên ticket)
+Mỗi cập nhật tuân theo khuôn sáu dòng, độ dài tổng dưới 150 từ:
+- **Đã hoàn thành hôm nay**: kết quả cụ thể kiểm chứng được (PR đã merge, test đã xanh trên môi trường nào), không viết đang làm.
+- **Đang bị chặn bởi**: tên deliverable chính xác, team sở hữu, người chịu trách nhiệm đã xác nhận, ngày đã hẹn bàn giao.
+- **Tác động nếu trễ**: mốc phát hành lùi bao nhiêu ngày làm việc, hoặc tính năng nào phải cắt khỏi đợt này.
+- **Phương án dự phòng đang chạy**: phần việc không phụ thuộc đang tiến triển, hoặc bản giả lập (stub) đã dựng theo contract nào.
+- **Cần quyết định gì và của ai**: ví dụ cắt phạm vi giai đoạn một, hay chờ thêm hai ngày.
+- **Điểm cập nhật tiếp theo**: giờ cụ thể theo múi giờ của người nhận, để họ khỏi phải ping hỏi.
+
+Ghi trên ticket thay vì chỉ chat riêng: ticket là nơi quản lý và team phụ thuộc cùng đọc được, và lịch sử các dòng này chính là bằng chứng khi cần leo thang.
+
+### 3. Vẫn tiến triển phần việc của mình trong lúc chờ
+Thứ tự ưu tiên khi bị chặn một phần:
+1. **Tách lát cắt không phụ thuộc**: logic nghiệp vụ xử lý dữ liệu mẫu, giao diện hiển thị trạng thái chờ, xử lý lỗi khi dữ liệu đến chậm. Đa số task bị chặn ở một mảnh ghép, phần còn lại vẫn làm được nếu cố ý tách ra.
+2. **Dựng giả lập theo contract đã chốt**: định nghĩa interface từ phía dùng, viết bản giả lập trong bộ nhớ trả dữ liệu mẫu đúng schema, toàn bộ luồng nghiệp vụ và test chạy trên giả lập. Khi bản thật đến, chỉ đổi implementation phía sau interface.
+
+~~~java
+// Port phía ứng dụng dùng: chỉ phụ thuộc contract, không phụ thuộc team cung cấp
+public interface PaymentEventFeed {
+    PaymentEventPage fetch(long merchantId, String cursor);
+}
+
+// Bản giả lập dùng trong lúc chờ schema và endpoint thật của team Data
+public class InMemoryPaymentEventFeed implements PaymentEventFeed {
+    private final List<PaymentEvent> sample;
+
+    public InMemoryPaymentEventFeed(List<PaymentEvent> sample) {
+        this.sample = List.copyOf(sample);
+    }
+
+    @Override
+    public PaymentEventPage fetch(long merchantId, String cursor) {
+        // Trả dữ liệu mẫu đúng định dạng dự kiến để toàn bộ luồng phía sau chạy và test được
+        return new PaymentEventPage(sample, null);
+    }
+}
+~~~
+3. **Chuẩn bị phần tích hợp trước**: script kiểm tra contract, test hợp đồng tự động chạy khi endpoint thật có mặt, danh sách kiểm tra cut-over. Khi bàn giao đến, thời gian tích hợp còn vài giờ thay vì vài ngày.
+4. **Chỉ khi cả ba đường trên đều cạn mới đề xuất đổi người sang task khác**, và đề xuất đó kèm ngày quay lại, thay vì tự ý bỏ task đang chặn.
+
+### 4. Thang leo thang có ngày cụ thể
+| Thời điểm | Hành động | Nội dung bắt buộc |
+|---|---|---|
+| Ngày bị chặn xuất hiện | Nhắn trực tiếp người phụ trách bên kia | Deliverable cụ thể, ngày cần, tác động nếu trễ, phương án dự phòng của tôi |
+| Sau 1 ngày làm việc không có hồi đáp hoặc hẹn chắc chắn | Nhắc trên ticket, gắn nhãn chặn | Trích lại thỏa thuận trước đó, hỏi xác nhận ngày bàn giao mới |
+| Sau 2 ngày, hoặc khi tác động vượt mốc phát hành | Leo thang lên quản lý hai bên | Kèm số ngày trễ dự báo, phương án cắt phạm vi, chi phí của từng lựa chọn |
+| Trước ngày phát hành 3 ngày vẫn chưa có bàn giao | Đề xuất quyết định chính thức | Tách đợt phát hành, dùng phương án dự phòng, hoặc dời mốc — quản lý chọn, không để mặc định trôi |
+
+Nguyên tắc xuyên suốt: leo thang bằng dữ kiện (ngày, tác động, lựa chọn) chứ không bằng cảm xúc hay than phiền đi xin hộ. Mỗi lần leo thang đều nêu việc bạn đã tự làm để giảm tác động, để người quyết định chỉ phải chọn giữa các phương án, không phải giải quyết hộ từ đầu.
+
+### 5. Sai lầm hay gặp
+- Chỉ báo bị chặn khi đã quá muộn để thương lượng, lúc đó lựa chọn duy nhất là dời mốc phát hành.
+- Nhắn riêng lẻ cho một người bên kia mà không ghi trên ticket: khi người đó nghỉ phép, mọi thỏa thuận biến mất.
+- Chờ hoàn toàn, không dựng phương án dự phòng, rồi khi được hỏi tiến độ chỉ trả lời một câu chờ.
+- Leo thang quá sớm kiểu kêu ca thay vì tự xử lý phần mình làm được trước, khiến quản lý mất niềm tin vào các lần leo thang sau.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm tính năng đối soát thanh toán cho đợt phát hành cuối quý, phụ thuộc schema event và endpoint truy vấn của team Data ở múi giờ kém Việt Nam 5 giờ. Deadline tích hợp là thứ Sáu tuần sau.
+
+**Triệu chứng:** Thứ Hai team Data báo schema phải sửa vì thiếu trường mã giao dịch, hẹn lại thứ Năm mà chưa có ngày chắc chắn. Nếu chờ, phần đối soát không test được trên dữ liệu thật.
+
+**Cách xử lý:** Cùng ngày, bạn cập nhật ticket theo khuôn sáu dòng: phần giao diện và logic đối soát trên dữ liệu mẫu đã xong, bị chặn ở schema v2 và endpoint, tác động là trễ tích hợp tối đa 3 ngày làm việc, phương án dự phòng là chạy toàn bộ luồng trên bản giả lập theo contract dự kiến. Bạn dựng bản giả lập trong bộ nhớ và bộ test hợp đồng tự động, đồng thời xác nhận với team Data ngày bàn giao thứ Năm kèm điều kiện schema đóng băng. Thứ Tư chưa thấy bản nháp schema, bạn nhắc trên ticket gắn nhãn chặn; thứ Năm nhận schema nhưng thiếu một trường, bạn gửi ví dụ dữ liệu lỗi cụ thể trong ngày làm việc của họ thay vì chờ đến sáng hôm sau theo giờ Việt Nam.
+
+**Kết quả đo được:** Tích hợp thật mất nửa ngày vì test hợp đồng đã sẵn, phát hành đúng hạn dù bàn giao trễ 2 ngày so với kế hoạch ban đầu. Báo cáo hằng ngày giúp quản lý thấy rõ phương án cắt phạm vi (bỏ cảnh báo lệch tiền nhỏ khỏi đợt này) đã được chuẩn bị, nên khi cần quyết định không có cuộc họp khẩn nào.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi bị chặn bởi team khác, tôi báo cáo bằng văn bản trên ticket mỗi ngày theo khuôn cố định: hôm nay đã hoàn thành kết quả kiểm chứng được gì, đang chờ đúng deliverable nào của team nào đến ngày nào, nếu trễ thì mốc phát hành lệch bao nhiêu, phương án dự phòng đang chạy là gì, cần ai quyết định điều gì, và khi nào tôi cập nhật tiếp. Tôi không đứng yên chờ: tôi tách phần việc thành các lát cắt không phụ thuộc để làm tiếp, dựng bản giả lập phía sau interface theo contract đã chốt để toàn bộ luồng và test chạy được, và chuẩn bị sẵn test hợp đồng cho ngày tích hợp. Nếu quá một ngày không có hồi đáp chắc chắn, tôi nhắc trên ticket; nếu tác động vượt mốc phát hành, tôi leo thang lên quản lý hai bên kèm số ngày trễ dự báo và chi phí của từng lựa chọn cắt phạm vi, dùng phương án dự phòng hoặc dời mốc. Báo cáo như vậy biến việc bị chặn thành thông tin quản trị được: người quyết định thấy rõ tôi đã tự xử lý phần của mình và chỉ phải chọn giữa các phương án."
+
+> Senior tip: Câu chữ trong báo cáo bị chặn quyết định việc người khác có ưu tiên bạn hay không. Luôn viết theo tam giác ngày, tác động, lựa chọn: cần gì vào ngày nào, trễ thì mất gì cụ thể, và bạn đã chuẩn bị phương án nào sẵn. Người nhận ở múi giờ khác đọc được ba dòng này lúc nửa đêm của họ vẫn quyết định được ngay buổi sáng, thay vì phải chờ thêm một ngày để hỏi lại cho rõ.`,
+  follow: [
+    'Team phụ thuộc xác nhận một ngày bàn giao nhưng đến hạn lại xin lùi tiếp. Bạn điều chỉnh kế hoạch và lần leo thang tiếp theo ra sao?',
+    'Quản lý chọn cắt phạm vi đợt này để kịp hạn, nhưng khách hàng đã được hứa tính năng đầy đủ. Bạn truyền đạt và ghi nhận quyết định đó thế nào?',
+    'Khi nào bạn nên tự đổi sang task khác thay vì tiếp tục chờ, và làm sao tránh task bị bỏ rơi sau đó?'
+  ],
+  tags: ['remote', 'blocked', 'escalation', 'async-update', 'sprint']
+},
+{
+  id: 'remote-078',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Lúc 2 giờ sáng giờ Việt Nam, bạn là người trực on-call duy nhất đang tỉnh khi hệ thống thanh toán của team remote (team chính ở châu Âu và Bắc Mỹ) báo lỗi 5xx tăng đột biến và độ trễ p95 vượt ngưỡng sau một đợt triển khai buổi tối. Bạn xử lý sự cố trong giờ đầu tiên thế nào: quyết định rollback hay giảm thiểu tại chỗ, giao tiếp với ai khi phần còn lại của team đang ngủ, và bàn giao buổi sáng ra sao?',
+  a: `**Tóm tắt:** Giờ đầu tiên của sự cố ban đêm không dành để tìm nguyên nhân gốc sâu xa. Thứ tự đúng là **xác nhận sự cố có thật, khoanh vùng bằng dữ kiện sẵn có (triển khai gần nhất, cấu hình vừa đổi), chọn biện pháp dừng chảy máu rẻ và có thể đảo ngược nhất — thường là rollback hoặc tắt bằng feature flag — và giao tiếp theo nhịp cố định cho đến khi có người thay ca**. Tìm nguyên nhân gốc để lại cho buổi sáng, khi có đủ người và bằng chứng, trừ khi nguyên nhân đã lộ rõ ngay trong 10 phút đầu.
+
+### 1. Nguyên tắc giờ đầu tiên: dừng tác động trước, tìm gốc sau
+Lỗi tư duy phổ biến lúc nửa đêm là lao vào đọc code và tự sửa. Trong lúc bạn suy luận, mỗi phút sự cố tiếp tục đều tính tiền bằng giao dịch thất bại. Quy tắc vận hành:
+- Mọi hành động trong 30 phút đầu phải **đảo ngược được trong vài phút** (rollback bản triển khai, tắt feature flag, thu hẹp lưu lượng vào instance lỗi), không triển khai bản sửa nóng chưa qua quy trình.
+- Không thay đổi nhiều thứ cùng lúc: nếu vừa rollback vừa đổi cấu hình, khi hệ thống hồi phục bạn không biết biện pháp nào có tác dụng, và lần sau lặp lại sự cố sẽ không biết nên làm gì.
+- Mọi quyết định đều ghi xuống dòng thời gian của sự cố (incident timeline) ngay khi thực hiện, kể cả quyết định không làm gì. Ban ngày, dòng thời gian này là tư liệu chính cho phân tích sau sự cố (postmortem).
+
+### 2. Vòng 10 phút đầu: xác nhận và khoanh vùng
+1. **Nhận tín hiệu (acknowledge) trong 5 phút** và mở kênh sự cố: tạo dòng thời gian, khai báo mức độ nghiêm trọng ban đầu, nhắn trạng thái đầu tiên dù chỉ là đang xác nhận.
+2. **Xác nhận sự cố có thật, không phải nhiễu đo đạc**: nhìn bốn tín hiệu vàng cùng lúc (lỗi 5xx theo endpoint, độ trễ p95/p99, lưu lượng, độ bão hòa tài nguyên) và một phép kiểm tra tổng hợp từ ngoài hệ thống (synthetic check gọi luồng đặt hàng mẫu). Cảnh báo đơn lẻ từ một dashboard có thể là lỗi nhãn đo, không phải lỗi hệ thống.
+3. **Đối chiếu mốc thay đổi gần nhất**: đợt triển khai cuối, thay đổi cấu hình, thay đổi lưu lượng đột biến, sự cố phía nhà cung cấp. Phần lớn sự cố sau triển khai buổi tối có nguyên nhân trong thay đổi đó; khoanh vùng ở đây rẻ hơn nhiều so với đọc toàn hệ thống.
+4. **Ước lượng tác động bằng số**: tỷ lệ lỗi trên tổng giao dịch, số giao dịch bị ảnh hưởng trong khoảng thời gian, khách hàng nào đang gửi lỗi. Con số này quyết định mức độ nghiêm trọng và nội dung thông báo cho các bên liên quan.
+
+### 3. Bảng quyết định: rollback, tắt tính năng hay giảm thiểu tại chỗ
+| Điều kiện quan sát được | Biện pháp ưu tiên | Lý do |
+|---|---|---|
+| Lỗi bắt đầu đúng thời điểm triển khai, tỷ lệ lỗi cao (ví dụ 5xx trên 10% giao dịch) và bản trước chạy ổn định | Rollback về bản trước | Chi phí thấp, đã được kiểm chứng, thường hoàn thành trong vài phút |
+| Tính năng mới nằm sau feature flag và lỗi chỉ xuất hiện trên luồng đó | Tắt flag trước, rollback sau nếu cần | Tắt flag nhanh hơn và giữ nguyên phần còn lại của bản triển khai |
+| Không có thay đổi gần đây, tài nguyên bão hòa (CPU, kết nối cơ sở dữ liệu cạn) | Giảm tải có chọn lọc: giới hạn lưu lượng luồng ít ưu tiên, tăng số instance tạm thời | Rollback không giải quyết vấn đề không do triển khai gây ra |
+| Chưa rõ nguyên nhân, tác động đang lan rộng | Ưu tiên biện pháp đảo ngược nhanh nhất có sẵn, song song gọi người trực dự phòng | Ban đêm không đủ thông tin để tối ưu, cần mua thời gian trước |
+
+~~~text
+Checklist 30 phut dau ca truc dem
+[ ] Xac nhan su co co that: 4 tin hieu vang + synthetic check
+[ ] Ghi dong thoi gian: moc phat hien, moc trien khai gan nhat
+[ ] Uoc luong tac dong: ty le loi, so giao dich anh huong, bat dau tu luc nao
+[ ] Chon bien phap dung chay mau: rollback / tat feature flag / giam tai
+[ ] Thong bao lan dau: trang thai, tac dong bang so, ETA cap nhat tiep theo
+[ ] Chi dinh nguoi truc du phong neu su co keo dai qua 45 phut
+~~~
+
+### 4. Giao tiếp khi phần còn lại của team đang ngủ
+- **Thông báo theo nhịp cố định, kể cả khi chưa có tin mới**: cập nhật mỗi 30 phút với ba dòng là trạng thái hiện tại, biện pháp đã làm, thời điểm cập nhật tiếp theo. Im lặng lúc nửa đêm khiến các bên liên quan tự suy diễn tình hình tệ hơn thực tế và gọi đến đánh thức thêm người.
+- **Đánh thức người trực dự phòng (secondary on-call) khi**: sự cố vượt khoảng 45 phút chưa khống chế được, bạn cần một người thứ hai kiểm chứng, hoặc bạn đã xử lý liên tục đến ngưỡng mệt mỏi ảnh hưởng quyết định. Ngưỡng này ghi trong tài liệu trực từ trước, không tự nghĩ lúc 2 giờ sáng.
+- **Thông báo cho khách hàng khi chạm ngưỡng đã thỏa thuận** (ví dụ lỗi trên 5% giao dịch kéo dài quá 15 phút): bản nháp mẫu sẵn gồm thời điểm bắt đầu, phạm vi ảnh hưởng, giao dịch có bị mất tiền hay chỉ bị chậm, và thời điểm cập nhật tiếp theo. Không hứa giờ khắc phục chưa có cơ sở.
+- **Không đánh thức cả team**: thông điệp sự cố đi qua kênh đã cấu hình cho ca trực (điện thoại trực, kênh cảnh báo) chứ không nhắn riêng từng người. Người không cần giải quyết thì không bị kéo dậy.
+
+### 5. Bàn giao buổi sáng và phòng ngừa tái diễn
+Khi team chính thức bắt đầu ngày làm việc (ở châu Âu là khoảng 7–8 giờ sáng giờ Việt Nam), bàn giao gồm bốn phần viết sẵn trong dòng thời gian sự cố: chuyện gì xảy ra theo mốc giờ, biện pháp nào đã áp dụng và kết quả đo được, trạng thái hiện tại còn rủi ro gì, và việc còn dang dở cần người trong giờ hành chính xử lý (phân tích nguyên nhân gốc, liên hệ nhà cung cấp, bồi hoàn giao dịch bị ảnh hưởng). Người bàn giao đi ngủ sau khi bàn giao xong thay vì cố ôm tiếp đến khi kiệt sức — quyết định nửa tỉnh nửa mê sau sự cố dài là nguồn sự cố thứ hai.
+Hậu sự cố trong giờ hành chính: phân tích nguyên nhân gốc dựa trên dòng thời gian và bản ghi thay đổi, không phải dựa trên trí nhớ lúc nửa đêm; thêm cảnh báo còn thiếu (ví dụ cảnh báo theo tỷ lệ lỗi sau triển khai thay vì chỉ theo độ trễ tuyệt đối), và đưa đợt triển khai vào khung giờ thấp điểm có người quan sát thay vì triển khai tối rồi để ca đêm một mình gánh.
+
+### Ví dụ đời thực
+**Tình huống:** 02:05 giờ Việt Nam, cảnh báo p95 vượt ngưỡng và tỷ lệ 5xx ở API thanh toán tăng từ 0,3% lên 14% trong 6 phút. Đợt triển khai bản mới có giờ ở châu Âu đã chạy lúc 23:40 giờ Việt Nam, team châu Âu đã offline, ca tiếp theo ở Bắc Mỹ còn vài giờ nữa.
+
+**Triệu chứng:** Dashboard lưu lượng vẫn bình thường, không phải quá tải; lỗi tập trung ở endpoint tạo thanh toán, các endpoint tra cứu đơn vẫn trả lời tốt. Kiểm tra tổng hợp đặt hàng mẫu cũng thất bại ở bước thanh toán, xác nhận sự cố có thật.
+
+**Điều tra trong 12 phút đầu:** Đối chiếu mốc thay đổi: bản triển khai 23:40 sửa luồng tạo thanh toán và đổi cách quản lý kết nối cơ sở dữ liệu. Lỗi trên log có mẫu nhất quán ở nhóm kết nối chờ quá hạn. Ước lượng tác động: khoảng 9% giao dịch thanh toán trong 25 phút bị lỗi, chưa ghi nhận giao dịch bị trừ tiền hai lần.
+
+**Cách xử lý:** Bạn tuyên bố sự cố mức nghiêm trọng cao, ghi dòng thời gian, chọn rollback về bản trước vì lỗi tương quan chặt với thời điểm triển khai và quy trình rollback đã kiểm chứng, thay vì thử sửa cấu hình kết nối lúc nửa đêm. Rollback hoàn thành sau 9 phút, tỷ lệ 5xx về 0,4% trong 10 phút tiếp theo. Bạn thông báo ngắn cho khách hàng lúc 02:50 với số liệu tác động, cập nhật trạng thái mỗi 30 phút kể cả khi đã ổn định, và bàn giao cho team châu Âu khi họ bắt đầu ngày làm việc với dòng thời gian đầy đủ, bằng chứng lỗi kết nối, và khuyến nghị treo các đợt triển khai sau 22:00 giờ Việt Nam cho đến khi có thêm người quan sát.
+
+**Kết quả đo được:** Tổng thời gian lỗi cao khoảng 40 phút, không phát sinh giao dịch trừ tiền kép, khách hàng nhận thông báo đầu tiên trước khi nhiều người dùng tự phát hiện. Phân tích ban ngày xác định nguyên nhân là giới hạn kết nối mới đặt thấp hơn cấu hình thực tế của cụm, và bổ sung cảnh báo tỷ lệ lỗi theo endpoint trong 15 phút đầu sau mỗi triển khai.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Lúc 2 giờ sáng với vai trò on-call duy nhất, tôi xử lý theo thứ tự cố định. Năm phút đầu tôi nhận tín hiệu và mở dòng thời gian sự cố. Mười phút tiếp theo tôi xác nhận sự cố có thật bằng cả bốn tín hiệu vàng và một kiểm tra tổng hợp từ ngoài, rồi đối chiếu mốc thay đổi gần nhất, vì phần lớn sự cố ban đêm tương quan với đợt triển khai buổi tối. Tôi ước lượng tác động bằng số: tỷ lệ lỗi bao nhiêu, bao nhiêu giao dịch bị ảnh hưởng, từ khi nào. Sau đó tôi chọn biện pháp dừng chảy máu rẻ nhất và đảo ngược được: nếu lỗi bắt đầu đúng lúc triển khai và bản trước ổn định thì rollback, nếu tính năng mới nằm sau feature flag thì tắt flag trước, chỉ giảm tải tại chỗ khi vấn đề là bão hòa tài nguyên chứ không phải thay đổi. Tôi thông báo theo nhịp 30 phút một lần kể cả khi chưa có tin mới, và chỉ đánh thức người trực dự phòng khi sự cố quá 45 phút chưa khống chế hoặc tôi chạm ngưỡng mệt mỏi. Khi team chính bắt đầu ngày làm việc, tôi bàn giao bằng dòng thời gian đầy đủ và đi nghỉ. Phân tích nguyên nhân gốc để ban ngày làm trên bằng chứng, không suy luận lúc nửa đêm."
+
+> Senior tip: Văn hóa ca trực tốt được định bởi ngưỡng đã thỏa thuận từ trước khi xảy ra sự cố: rollback sau bao nhiêu phần trăm lỗi, đánh thức người dự phòng sau bao nhiêu phút, thông báo khách hàng ở mức tác động nào. Nếu các ngưỡng này chỉ tồn tại trong đầu người trực, mỗi ca đêm là một lần improvisation khác nhau và không bao giờ rút kinh nghiệm được. Hãy viết chúng vào tài liệu trực, diễn tập cùng team, và đo lại sau mỗi sự cố thật.`,
+  follow: [
+    'Rollback xong lỗi vẫn tiếp diễn vì nguyên nhân nằm ở cơ sở dữ liệu hoặc nhà cung cấp, không phải bản triển khai. Bạn chuyển hướng xử lý lúc 3 giờ sáng ra sao?',
+    'Bạn trực on-call một mình nhiều đêm liên tiếp và bắt đầu đưa ra quyết định chậm chạp. Bạn thiết kế lại lịch trực thế nào để tránh kiệt sức mà không cần thêm nhân sự?',
+    'Sau sự cố, phân tích nguyên nhân gốc cho thấy triển khai buổi tối bị cấm nhưng ban ngày không ai tuân thủ. Bạn làm cho quy định này thực thi được bằng cơ chế kỹ thuật ra sao?'
+  ],
+  tags: ['remote', 'on-call', 'incident-response', 'rollback', 'lead']
  }
 );
