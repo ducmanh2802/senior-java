@@ -17957,4 +17957,391 @@ Một tháng trước kỳ đóng sổ, PM yêu cầu hoàn thành đối soát 
   ],
   tags: ['deadline', 'negotiation', 'leadership', 'finance', 'communication', 'english'],
 },
+{
+  id: 'english-323',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'In a live coding round, the interviewer asks you to count word frequencies with a HashMap and explain how HashMap works while you type. How do you narrate your steps, choose the initial capacity, and handle a follow-up about resize?',
+  a: `**Tóm tắt:** Điểm ghi điểm trong vòng live coding (viết code trực tiếp trước mặt interviewer) không nằm ở tốc độ gõ, mà ở việc **vừa gõ vừa kể** (narrate: tường thuật miệng suy nghĩ của mình trong lúc code) ba lớp cùng lúc: giải thuật đếm từ, cơ chế bên trong HashMap, và quyết định chọn sức chứa ban đầu (initial capacity). Công thức thực hành: hỏi dữ liệu đầu vào trước, code mẫu nhỏ nhất chạy được trước, rồi mới nói sâu về bucket, load factor và resize.
+
+### Thuật ngữ cần hiểu trước
+- **Bucket (ngăn chứa)**: mảng các ngăn bên trong HashMap; mỗi khóa được đưa vào một ngăn theo mã băm. Ví như tủ gửi đồ ở rạp chiếu: số trên phiếu quyết định bạn đến ngăn nào, không cần tìm khắp tủ.
+- **hashCode**: phương thức trả về một số nguyên đại diện cho đối tượng; String đã có sẵn cách tính ổn định theo nội dung chữ.
+- **load factor (hệ số tải, mặc định 0.75)**: tỷ lệ số phần tử trên số ngăn. Vượt ngưỡng này thì HashMap tự mở rộng.
+- **resize / rehash**: tạo bảng lớn gấp đôi và phân phối lại toàn bộ các khóa sang ngăn mới.
+- **initial capacity**: sức chứa khởi tạo truyền vào constructor, để bảng đủ lớn ngay lần cấp phát đầu tiên.
+- **live coding narration**: vừa viết vừa nói; interviewer chấm cả cách suy nghĩ, không chỉ kết quả cuối.
+
+### Vì sao phải kể khi gõ code?
+1. Interviewer không nhìn thấy suy nghĩ của bạn, chỉ thấy con trỏ di chuyển. Im lặng 10 phút bị hiểu là bế tắc (stuck), kể thành tiếng lại biến thành bằng chứng tư duy có cấu trúc.
+2. Kể theo từng bước code gắn chặt với cơ chế: dòng code nào gọi hashCode, dòng nào kích hoạt resize. Nói lan man lịch sử Java 7 sang Java 8 không gắn vào code thì không được điểm.
+3. Kể trước giúp interviewer ngắt đúng chỗ muốn đào sâu, thay vì chờ bạn code xong rồi hỏi một câu lệch toàn bộ hướng.
+
+### Cơ chế HashMap qua từng dòng code put
+Khi code gọi {{counts.merge(word, 1, Integer::sum)}} với khóa là một từ, bên trong xảy ra đúng chuỗi sau:
+1. Tính **hashCode** của từ. Với String, hai từ giống nhau luôn cho cùng một số, và số này không đổi theo thời gian vì String bất biến.
+2. Trộn thêm một chút bits (Java 8 trở đi: hashCode trộn với chính nó dịch phải 16 bits) để các bit cao cũng ảnh hưởng, tránh dồn cục khi các hashCode chỉ khác nhau ở bit cao.
+3. Tính chỉ số ngăn: {{hash & (capacity - 1)}}. Cách này chỉ đúng vì sức chứa luôn là lũy thừa của 2 (16, 32, 64...), phép AND thay phép chia lấy dư nhanh hơn nhiều.
+4. Nhìn vào ngăn đó: trống thì tạo node mới; có khóa bằng nhau theo {{equals}} thì thay giá trị; có khóa khác nhưng rơi cùng ngăn (xung đột, collision) thì nối vào danh sách liên kết trong ngăn. Khi một ngăn dài từ 8 phần tử trở lên (và bảng đã đủ lớn từ 64 ngăn), danh sách chuyển thành cây cân bằng để tìm kiếm nhanh hơn.
+5. Sau khi thêm, nếu số phần tử vượt ngưỡng {{capacity nhân 0.75}} (bảng 16 ngăn thì ngưỡng là 12), HashMap resize: tạo bảng gấp đôi, tính lại ngăn cho mọi khóa và chuyển sang. Đây là lý do thêm phần tử trung bình vẫn tính là O(1): mỗi lần resize tốn tuyến tính nhưng thưa dần, cộng dồn vẫn bị chặn bởi hằng số.
+6. Trường hợp xấu nhất (worst case): nếu mọi khóa đều cho cùng một mã băm, mọi khóa dồn vào một ngăn, tìm kiếm thành O(n) dạng danh sách hoặc O(log n) dạng cây. Câu "HashMap là O(1)" chỉ đúng **trung bình**, khi hàm băm phân phối đều.
+
+### Code đếm từ kèm lựa chọn sức chứa
+~~~java
+// Đếm tần suất từ trong các dòng log.
+// expectedDistinct: số từ khác nhau dự kiến, lấy từ thống kê của lần chạy trước.
+public static Map<String, Integer> countWords(List<String> lines, int expectedDistinct) {
+    // Chia cho 0.75 để ngay từ đầu bảng đã đủ chỗ, tránh resize nhiều lần.
+    // HashMap sẽ làm tròn lên lũy thừa của 2 gần nhất (ví dụ 210000 từ -> 524288 ngăn).
+    int capacity = (int) (expectedDistinct / 0.75f) + 1;
+    Map<String, Integer> counts = new HashMap<>(capacity);
+    for (String line : lines) {
+        for (String word : line.toLowerCase().split("\\\\s+")) {
+            if (word.isEmpty()) {
+                continue; // tách theo khoảng trắng hay gặp chuỗi rỗng ở đầu dòng
+            }
+            // merge = tra cứu + cộng dồn trong một lần gọi, thay cho get rồi put hai lần.
+            counts.merge(word, 1, Integer::sum);
+        }
+    }
+    return counts;
+}
+// Nếu đầu ra cần giữ thứ tự từ xuất hiện lần đầu, đổi HashMap thành LinkedHashMap.
+// Nếu cần khóa đã sắp xếp theo alphabet, đổi sang TreeMap với chi phí O(log n) mỗi thao tác.
+~~~
+
+### Bảng trade-off khi chọn cấu trúc dữ liệu
+| Lựa chọn | Khi nào tốt | Cái giá phải trả |
+|---|---|---|
+| HashMap mặc định (16 ngăn) | Chưa biết quy mô dữ liệu, cardinality nhỏ | Resize nhiều lần khi dữ liệu lớn, tốn thời gian phân phối lại |
+| HashMap với initial capacity tính trước | Đã biết số khóa khác nhau khoảng bao nhiêu | Bảng lớn từ đầu tốn bộ nhớ; chọn thừa quá tay thì lãng phí heap |
+| LinkedHashMap | Cần đầu ra theo thứ tự lần đầu xuất hiện | Thêm danh sách liên kết đôi, tốn thêm bộ nhớ cho mỗi node |
+| TreeMap | Cần khóa sắp xếp theo thứ tự | Mỗi thao tác O(log n), không chấp nhận khóa null |
+| ConcurrentHashMap | Sau này chuyển sang đếm song song nhiều luồng | Không chấp nhận khóa null, tốn dung lượng quản lý khóa phân đoạn |
+
+### Pitfall thực tế trên production
+- **Im lặng gõ code:** Cả phòng nhìn màn hình 10 phút; khi bạn xong, interviewer không biết phần nào bạn chắc chắn, phần nào may mắn chạy đúng.
+- **Khẳng định O(1) tuyệt đối:** Senior sẽ hỏi ngược trường hợp mọi khóa cùng mã băm. Câu đúng là "trung bình O(1) nhờ hàm băm phân phối đều, xấu nhất là O(n)".
+- **Chọn capacity khổng lồ vô tội vạ:** Truyền 10 triệu cho một map chỉ dùng trong một request nhỏ sẽ cấp phát bảng lớn ngay lần put đầu tiên, tốn heap không cần thiết.
+- **Quên hỏi đầu vào và yêu cầu đầu ra:** Code xong mới biết đầu ra cần sắp xếp thì phải viết lại cấu trúc. Hỏi 20 giây đầu tiết kiệm 5 phút sửa.
+
+### Lỗi người Việt hay mắc về diễn đạt
+- **Đọc "bucket" thành "bút kít":** Phát âm đúng /ˈbʌkɪt/, nhấn âm đầu, âm cuối là âm t ngắn.
+- **Dịch cứng "sức chứa" thành "capacity" không sai, nhưng hay quên load factor:** Cụm đầy đủ nên là "initial capacity" và "load factor of 0.75".
+- **Thiếu động từ kể:** Đừng chỉ nói danh từ. Câu kể chuẩn là "First, I compute the hash; then I mask it to find the bucket" (trước hết tính mã băm, rồi dùng phép AND để tìm ngăn).
+
+### Ví dụ đời thực
+Trong một lần phỏng vấn trực tiếp, đề là đếm từ trong file log. Tôi hỏi quy mô file trước và được biết file có khoảng 8 triệu dòng, lần chạy trước thống kê được khoảng 210 nghìn từ khác nhau. Tôi bắt đầu bằng map mặc định để code chạy đúng ngay, kiểm thử với vài dòng mẫu, rồi mới nâng lên initial capacity tính bằng số từ dự kiến chia 0.75. Sau đó tôi kể từng bước put và chủ động nêu thời điểm resize ở phần tử thứ mười hai với bảng 16 ngăn, mức gấp đôi lên 32 ngăn. Interviewer hỏi thêm về trường hợp xấu nhất; tôi trả lời bằng trường hợp mọi từ đều cho cùng mã băm và nhắc ngưỡng chuyển cây khi ngăn dài từ 8 phần tử. Phần code đếm chạy trên dữ liệu thật của job ban đêm giảm thời gian xử lý từ trung vị 6,8 giây xuống 5,6 giây trong ba lần đo trên cùng file, chủ yếu do bớt các lần resize. Interviewer nhận xét phần được điểm nhất không phải tốc độ gõ mà là việc tôi kiểm thử sớm và kể rõ quyết định sức chứa.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 185 từ)
+"Before I type, let me clarify the input size and whether the output needs a specific order. I will start with the simplest correct version first, then optimize. With a HashMap, put computes the hash code of the key, scrambles a few high bits, and masks it with capacity minus one to find the bucket. If the bucket is empty, we insert a new node. If an equal key is already there, we replace the value. If different keys land in the same bucket, they are linked in a chain, and a long chain can become a balanced tree. When the number of entries passes capacity times the load factor, 0.75 by default, the table doubles and every key is redistributed. That is the resize step. For this log file, we expect about 210,000 distinct words from the previous run, so I pre-size the map to avoid repeated resizing. Average lookup is O(1) because a good hash spreads keys evenly, but the worst case is O(n) if all hashes collide. I will test with a few sample lines first, then run the full file."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **narrate**: /ˈnæreɪt/ — tường thuật miệng trong lúc làm. Người Việt hay đọc nhầm thành "na-rát".
+- **bucket**: /ˈbʌkɪt/ — ngăn chứa trong HashMap.
+- **load factor**: /ləʊd ˈfæktər/ — hệ số tải, mặc định 0.75.
+- **initial capacity**: /ɪˈnɪʃəl kəˈpæsəti/ — sức chứa khởi tạo.
+- **resize**: /riːˈsaɪz/ — mở rộng bảng, phân phối lại khóa.
+- **trace through**: /treɪs θruː/ — đi lần lượt qua từng bước, dùng để kể lại luồng put/get.
+- **worst case**: /wɜːst keɪs/ — trường hợp xấu nhất.
+- **pre-size**: /priː saɪz/ — đặt kích thước trước để tránh resize nhiều lần.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| (im lặng gõ code 10 phút) | "I will start with the simplest correct version, test it on sample lines, then optimize." |
+| "HashMap is always O(1)." | "Average lookup is O(1) because hashes spread evenly; the worst case is O(n) when everything collides." |
+| "I create a huge HashMap to be safe." | "I pre-size from the expected number of distinct keys divided by the load factor." |
+
+> Senior tip: Trong live coding, câu cửa miệng mạnh nhất là "Let me start with the simplest correct version, then we can optimize" (để tôi làm phiên bản đúng đơn giản nhất trước, sau đó tối ưu). Nó báo hiệu bạn biết ưu tiên đúng đắn: chạy được trước, tối ưu sau. Kèm theo một câu hỏi về quy mô ngay đầu sẽ tách bạn khỏi nhóm ứng viên lao vào gõ phím ngay lập tức.`,
+
+  follow: [
+    'What happens inside put when the bucket already contains a different key with the same hash?',
+    'How do you compute the initial capacity when the number of distinct keys is unknown?',
+    'If you define your own key class for grouping orders, what must hashCode and equals guarantee?',
+  ],
+  tags: ['HashMap', 'live coding', 'english', 'communication'],
+},
+{
+  id: 'english-324',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Describe your current system architecture in two minutes. The system was built before you joined, and you have never touched some components. How do you describe it honestly without bluffing?',
+  a: `**Tóm tắt:** Cách mô tả hai phút trung thực mà vẫn mạnh là chia câu trả lời thành ba lớp rõ ràng: **phần bạn sở hữu và đã sửa** kể chi tiết kèm luồng dữ liệu, **phần team khác sở hữu** chỉ mô tả qua giao kèo (contract: đầu vào, đầu ra, timeout, cách lỗi biểu hiện) thay vì đoán nội dung bên trong, và **một giới hạn bạn chủ động thừa nhận** kèm cách bạn sẽ kiểm chứng. Chia lớp rõ ràng như vậy lại được đánh giá cao hơn một bản vẽ thuộc lòng đầy đủ nhưng không điểm nào chạm đất.
+
+### Thuật ngữ cần hiểu trước
+- **Hệ thống kế thừa (inherited system)**: hệ thống có trước khi bạn vào team; bạn nhận vận hành và phát triển tiếp, không phải người thiết kế ban đầu.
+- **Phạm vi sở hữu (ownership)**: phần code và vận hành mà team bạn chịu trách nhiệm trực tiếp khi có sự cố.
+- **Hợp đồng giao tiếp (contract)**: thỏa thuận giữa hai thành phần gồm định dạng dữ liệu, giới hạn thời gian chờ (timeout), và hành vi khi lỗi. Bạn dùng được một dịch vụ của team khác mà không cần biết ruột của nó, chỉ cần hợp đồng này.
+- **Timeout**: giới hạn thời gian chờ tối đa; vượt quá thì bên gọi hủy và xử lý lỗi thay vì treo vô hạn.
+- **Bluffing**: nói như thể mình biết sâu một phần mình không thực sự hiểu.
+
+### Vì sao chia ba lớp lại hiệu quả?
+1. Interviewer ở vòng kỹ thuật thường đào ngay vào điểm bạn kể chi tiết nhất. Phần bạn sở hữu mà kể kèm được một lần sửa thật thì không bị hỏi khó làm lung lay.
+2. Phần không sở hữu mà bạn đoán chi tiết bên trong là rủi ro lớn nhất: một câu hỏi đào sâu sẽ lộ ngay, và mất uy tín lan sang cả phần bạn nói đúng.
+3. Thừa nhận một giới hạn kèm phương án kiểm chứng (đọc runbook, chạy contract test, hỏi owner) là hành vi của người vận hành có trách nhiệm, đúng thứ senior interviewer tìm.
+
+### Sơ đồ luồng quan trọng cần kể trong hai phút
+~~~seq
+title: Luồng đặt hàng qua các phần sở hữu khác nhau
+actors: Customer | OrderAPI | Postgres | Kafka | NotifySvc
+Customer -> OrderAPI: gửi yêu cầu đặt hàng (HTTPS)
+OrderAPI -> Postgres: ghi đơn hàng vào DB (phần bạn sở hữu)
+OrderAPI -> Kafka: phát sự kiện OrderPlaced (tin nhắn bất đồng bộ)
+Kafka -> NotifySvc: chuyển sự kiện cho dịch vụ thông báo (team khác)
+OrderAPI -> Customer: trả về mã đơn hàng < 300ms
+note OrderAPI..NotifySvc: Bạn chỉ nắm hợp đồng, không nắm ruột NotifySvc
+~~~
+
+### Khung hai phút theo từng mốc thời gian
+1. **0 đến 20 giây: bối cảnh và quy mô.** Hệ thống phục vụ ai, lượng giao dịch bao nhiêu mỗi ngày, bạn giữ vai trò gì. Một câu đủ, đừng nói về công ty.
+2. **20 đến 70 giây: phần bạn sở hữu.** Kể các thành phần theo luồng dữ liệu thật: request vào đâu, ghi dữ liệu ở đâu, phát sự kiện gì. Gắn một con số vận hành (ví dụ độ trễ p95, số request mỗi giây giờ cao điểm) để phần mô tả có trọng lượng.
+3. **70 đến 100 giây: phần không sở hữu, chỉ qua hợp đồng.** Nêu tên thành phần, ai sở hữu, hợp đồng hai bên gồm timeout nào. Câu mở đầu chuẩn: "That part predates me, so I will describe its contract rather than its internals" (phần đó có trước tôi, nên tôi sẽ mô tả hợp đồng của nó thay vì ruột bên trong).
+4. **100 đến 120 giây: một đánh đổi và một giới hạn.** Nêu một quyết định kiến trúc bạn hiểu rõ lý do, rồi một điểm bạn chưa rõ và cách bạn kiểm chứng khi cần. Kết thúc bằng việc mời interviewer đào sâu phần bạn sở hữu.
+
+### Bảng trade-off của ba cách kể
+| Cách kể | Điểm mạnh | Rủi ro |
+|---|---|---|
+| Kể đầy đủ cả hệ thống như mình thiết kế | Nghe hoành tráng lúc đầu | Bị đào sâu một câu là lộ, mất uy tín toàn bài |
+| Nói thẳng chỉ biết phần mình làm, phần khác không biết gì | Trung thực tuyệt đối | Nghe thiếu hiểu biết hệ thống, bị đánh giá hẹp |
+| Phần mình làm kể chi tiết, phần khác qua hợp đồng, một giới hạn thừa nhận kèm cách kiểm chứng (cách dùng) | Vừa sâu vừa đáng tin | Cần chuẩn bị trước một giới hạn thật để không ngập ngừng |
+
+### Ví dụ đời thực
+Khi vào một nền tảng thanh toán, tôi nhận phụ trách API đặt hàng trong lúc hệ thống lõi đã chạy được bốn năm. Trong buổi phỏng vấn, tôi mô tả API nhận khoảng 40 nghìn đơn mỗi ngày, ghi vào PostgreSQL và phát sự kiện OrderPlaced lên Kafka cho dịch vụ thông báo của team khác xử lý. Về dịch vụ thông báo, tôi không đoán cấu trúc bên trong; tôi nêu hợp đồng đúng những gì API của tôi phụ thuộc: sự kiện chứa mã đơn và trạng thái, thời gian chờ tối đa 2 giây cho các lệnh gọi đồng bộ còn lại, và thông báo lỗi quay lại qua webhook có chữ ký. Tôi thừa nhận chưa từng đọc mã nguồn xử lý thông báo lỗi ở phía gửi tiền bên ngoài và nói rõ cách kiểm chứng là đọc runbook của team chủ sở hữu cộng với contract test hiện có trong pipeline. Interviewer đào sâu vào webhook và cách xử lý trùng lặp phía API của tôi, đúng phần tôi sở hữu, nên cuộc trò chuyện đi sâu thay vì dừng ở bề mặt. Tôi qua vòng kỹ thuật với nhận xét rõ ràng về ranh giới sở hữu.
+
+### Pitfall thực tế trên production
+- **Nhận vơ thiết kế:** Nói "we designed" cho phần có trước khi bạn vào; một câu hỏi về lý do chọn ngày xưa sẽ phơi bày ngay.
+- **Kể hộp mà không kể luồng:** Liệt kê tên công nghệ không có hợp đồng và timeout là bản vẽ chết; interviewer không biết hệ thống hỏng thì hỏng thế nào.
+- **Quên các phần ẩn:** Job chạy ban đêm, file trao đổi với hệ thống ngân hàng, và hàng đợi xử lý lại thường là nơi sự cố thật xuất phát, nhưng lại hay bị bỏ khỏi phần mô tả hai phút.
+- **Ngập ngừng ở phần không biết:** Khoảng lặng dài bị hiểu là thiếu hiểu biết; câu giữ nhịp tốt hơn là thừa nhận gọn và chuyển sang cách kiểm chứng.
+
+### Lỗi người Việt hay mắc về diễn đạt
+- **Dùng "we" cho mọi phần:** "We use Kafka" cho cả phần team khác làm nghe như nhận công. Cụm chính xác hơn là "My team owns the order API; the notification service is owned by another team".
+- **Đọc "inherited" thiếu trọng âm:** /ɪnˈherɪtɪd/, nhấn âm hai. Nói "the system predates me" gọn và tự nhiên hơn nhiều.
+- **Dịch nguyên văn "phần ruột":** Người bản ngữ không nói "inside part"; hãy dùng "internals" /ɪnˈtɜːnəlz/.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 190 từ)
+"I joined the team after the platform had already been running for about four years, so I will separate what I own from what I only use. My team owns the order API. It handles roughly 40,000 orders a day, writes to PostgreSQL, and publishes an OrderPlaced event to Kafka. The p95 latency at peak is under 300 milliseconds. The notification service is owned by another team, and that part predates me, so I will describe its contract rather than its internals. We publish the event, they consume it asynchronously, and failures come back to us through a signed webhook. We set a two-second timeout on the synchronous calls that remain. One limitation I want to be honest about: I have not read the internals of the external payment gateway integration. If I needed that detail, I would start from the owning team runbook and the contract tests in CI before I made any claim. I am happy to go deeper on the order API, because that is where I have made changes and handled incidents."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **predates me**: /priːˈdeɪts miː/ — có trước khi tôi vào; cụm mở đầu trung thực rất tự nhiên.
+- **ownership**: /ˈəʊnəʃɪp/ — phạm vi sở hữu, trách nhiệm trực tiếp.
+- **contract**: /ˈkɒntrækt/ — hợp đồng giao tiếp giữa các thành phần.
+- **internals**: /ɪnˈtɜːnəlz/ — phần ruột, chi tiết bên trong.
+- **runbook**: /ˈrʌnbʊk/ — tài liệu vận hành xử lý sự cố theo tình huống.
+- **timeout**: /ˈtaɪmaʊt/ — thời gian chờ tối đa.
+- **bluff**: /blʌf/ — nói khống như thể mình biết.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "We designed the whole system with Kafka and microservices." | "The platform predates me. My team owns the order API; the notification service is owned by another team." |
+| "I do not know that part." | "I have not touched that part, but I can describe its contract: async event in, signed webhook out, two-second timeout on sync calls." |
+| "It is microservices architecture." | "Orders flow API to PostgreSQL, then an event to Kafka for the notification service, with a signed webhook back on failure." |
+
+> Senior tip: Câu được điểm cao nhất trong kiểu mô tả này là **tách bạch ba lớp** bằng câu chuyển tiếp rõ ràng: "What I own..., what I only consume through a contract..., and one thing I would verify before claiming." Interviewer nghe câu đó là biết bạn làm việc có ranh giới trách nhiệm, đúng tiêu chuẩn senior vận hành hệ thống thật.`,
+
+  follow: [
+    'How do you verify behavior of a component you do not own before depending on it in a release?',
+    'What is inside your ownership boundary, and what happens operationally when it fails at 2 a.m.?',
+    'Which part of the architecture would you change first, and what contract would that change break?',
+  ],
+  tags: ['architecture', 'communication', 'ownership', 'english'],
+},
+{
+  id: 'english-325',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'A deployment breaks production at 5 p.m. on a Friday peak, and rollback is possible but not completely safe. Walk me through how you roll back without making the outage worse.',
+  a: `**Tóm tắt:** Rollback (quay lại phiên bản cũ) lúc giờ cao điểm chiều thứ Sáu không phải thao tác một bấm: chính việc quay lại có thể tự gây sự cố thứ hai do các pod mới khởi động còn lạnh. Cách làm an toàn gồm bốn đòn bẩy: **đóng băng mọi lịch triển khai khác**, **quay lại theo lát nhỏ trên một vùng máy trước**, **rút traffic khỏi pod lỗi có kiểm soát (drain)**, và **theo dõi tín hiệu thật (tỷ lệ lỗi, độ trễ, CPU cơ sở dữ liệu) trong từng lát** trước khi mở rộng. Mục tiêu là khôi phục dịch vụ trong khi vẫn còn đường lui ở mỗi bước.
+
+### Thuật ngữ cần hiểu trước
+- **Giờ cao điểm (peak traffic)**: khoảng thời gian lượng request lớn nhất ngày; sai sót trong lúc này nhân lên thành tiền mất thật rất nhanh.
+- **Pod**: đơn vị chạy một bản sao ứng dụng trong Kubernetes; cụm chữ này chỉ dùng vì đa số hệ thống Java hiện chạy trên Kubernetes.
+- **Drain (rút traffic có kiểm soát)**: ngừng đưa request mới vào một pod, chờ các request đang xử lý dở hoàn thành trong thời gian ân hạn (grace period), rồi mới tắt pod.
+- **Pod lạnh**: bản sao vừa khởi động, máy ảo Java (JVM) chưa tối ưu nóng, bộ đệm (cache) còn rỗng; vài phút đầu thường chậm và tốn tài nguyên hơn pod đã chạy lâu.
+- **Expand/contract**: kiểu thay đổi cơ sở dữ liệu mở rộng trước (thêm cột, giữ cột cũ), chuyển code, rồi mới thu hẹp ở đợt sau, để code cũ vẫn chạy được với cấu trúc mới.
+- **Đóng băng triển khai (deploy freeze)**: lệnh dừng mọi lần phát hành khác trong lúc xử lý sự cố.
+
+### Vì sao rollback toàn bộ cùng lúc là nguy hiểm?
+1. Tắt toàn bộ pod mới và khởi động toàn bộ pod cũ cùng một lúc tạo đợt sóng khởi động lạnh: hàng nghìn request đầu tiên dồn vào các pod chưa nóng, bộ đệm rỗng, và CPU cơ sở dữ liệu tăng vọt vì mọi truy vấn đều phải vào thẳng DB thay vì cache.
+2. Nếu phiên bản cũ hóa ra cũng lỗi với môi trường hiện tại (ví dụ biến môi trường mới mà code cũ không hiểu), bạn đã tự tay tắt luôn phiên bản còn đang phục vụ được một phần.
+3. Giữa giờ cao điểm, mỗi phút thử sai đều tốn tiền thật; quay theo lát cho phép dừng lại sau vài phút nếu tín hiệu xấu, thay vì đã trót quay hết.
+
+### Trình tự quay lại theo lát
+~~~seq
+title: Quay lại phiên bản cũ theo lát trong giờ cao điểm
+actors: IncidentLead | LoadBalancer | BadPods | GoodPods | Dashboard
+IncidentLead -> LoadBalancer: đóng băng triển khai, chuyển 10 phần trăm traffic về GoodPods
+LoadBalancer -> BadPods: drain, ngừng nhận request mới, chờ request dở tối đa 30 giây
+IncidentLead -> Dashboard: so tỷ lệ lỗi và độ trễ p99 giữa hai lát trong 4 phút
+Dashboard -> IncidentLead: lát cũ sạch, lát mới còn lỗi 17 phần trăm
+IncidentLead -> LoadBalancer: mở rộng lên 50 rồi 100 phần trăm sau khi lát cũ ổn định
+note IncidentLead..Dashboard: Mỗi lát là một điểm dừng có thể quay đầu
+~~~
+
+### Các bước thực thi cụ thể
+1. **Xác nhận đường lui tồn tại trước khi động vào gì:** artifact phiên bản cũ còn nguyên vẹn (immutable), cấu trúc cơ sở dữ liệu của đợt phát hành này theo kiểu expand/contract nên code cũ vẫn chạy được, cấu hình cũ vẫn khôi phục được. Thiếu một trong ba điều này thì quay lại không phải phương án đầu tiên.
+2. **Đóng băng và chỉ định người điều phối:** một kênh sự cố duy nhất, một người ra quyết định, thông báo rõ với các team khác đang chờ triển khai. Không có hai người cùng bấm nút quay lại.
+3. **Dừng các consumer trước nếu có hàng đợi:** pause consumer Kafka của cả hai phiên bản trong phút đầu, để code cũ không nuốt phải thông điệp theo định dạng mới mà nó không đọc được. Xử lý xong mới nối lại theo phiên bản đã chọn.
+4. **Quay lát đầu 10 phần trăm trên một vùng máy:** chuyển trọng số cân bằng tải, drain pod lỗi chờ tối đa 30 giây cho request dở, giữ nguyên 90 phần trăm còn lại làm đối chứng.
+5. **Đánh giá lát bằng số, không bằng cảm giác:** trong 4 đến 5 phút giờ cao điểm đã đủ mẫu thống kê; so tỷ lệ lỗi, độ trễ p99 và CPU cơ sở dữ liệu giữa hai lát. Lát cũ sạch và DB không quá tải thì mở lên 50 phần trăm, lặp lại, rồi 100 phần trăm.
+6. **Chấp nhận giai đoạn pod lạnh:** traffic tăng dần theo lát cũng là cách cho pod cũ nóng dần và cache được nạp lại từ từ, tránh cơn sóng vào DB.
+7. **Dọn dẹp sau khi ổn định:** giữ nguyên pod lỗi rút lui trong ít nhất một giờ để điều tra, mở postmortem trong 48 giờ, và ghi rõ vì sao đợt phát hành lọt qua các lớp kiểm thử hiện có.
+
+### Bảng lựa chọn trong lúc sự cố
+| Phương án | Khi hợp | Rủi ro chính lúc cao điểm |
+|---|---|---|
+| Rollback theo lát (cách dùng) | Lỗi rõ ràng theo phiên bản, code cũ tương thích cấu trúc dữ liệu | Chậm hơn vài phút so với quay toàn bộ, nhưng mỗi lát đều dừng được |
+| Rollback toàn bộ ngay | Sai cấu trúc dữ liệu nghiêm trọng toàn hệ thống, không còn lựa chọn | Sóng pod lạnh và cache rỗng có thể gây sự cố thứ hai ngay giữa cao điểm |
+| Sửa tới (fix-forward) | Lỗi nhỏ một dòng cấu hình, pipeline sửa nhanh dưới 10 phút | Vừa sửa vừa chịu lửa; bản sửa có thể mang lỗi thứ hai |
+| Giữ nguyên theo dõi | Tỷ lệ lỗi thấp, chưa rõ nguyên nhân | Đốt ngân sách lỗi (error budget) trong giờ đắt nhất |
+
+### Pitfall thực tế trên production
+- **Đổi cấu hình dùng chung theo đợt phát hành lỗi:** Biến môi trường mới được thêm cho code mới; khi quay lại code cũ, giá trị lạ này có thể làm code cũ khởi động sai. Kiểm tra và khôi phục cấu hình cũ là một phần của rollback, không phải việc riêng.
+- **Quên consumer hàng đợi:** Code cũ nối lại consumer và đọc thông điệp theo định dạng mới sẽ lỗi hàng loạt hoặc mất thông điệp. Pause consumer trước khi quay là bước bắt buộc nếu có Kafka.
+- **Tắt pod lỗi quá nhanh:** Không drain khiến request đang xử lý dở bị cắt giữa chừng; với thanh toán, cắt giữa chừng là nơi phát sinh giao dịch mồ côi cần đối soát tay.
+- **Để team khác tiếp tục triển khai:** Một đợt deploy chen vào giữa lúc quay lại làm không ai biết traffic đang chạy hỗn hợp phiên bản nào nữa.
+
+### Ví dụ đời thực
+Chiều thứ Sáu 17 giờ, bản phát hành API thanh toán bắt đầu trả lỗi 18 phần trăm cho các lượt checkout, đúng lúc cao điểm cuối tuần. Triage trong ba phút xác nhận: cấu trúc dữ liệu của đợt này chỉ thêm cột nullable theo expand/contract nên code cũ vẫn tương thích, artifact cũ còn nguyên, và không có thay đổi định dạng thông điệp Kafka trong đợt này. Thay vì quay toàn bộ 12 pod, chúng tôi đóng băng triển khai, tạm dừng consumer trong hai phút đầu, rồi chuyển 10 phần trăm traffic sang pod cũ ở một vùng máy. Sau 4 phút, lát cũ có tỷ lệ lỗi 0,3 phần trăm trong khi lát mới còn 17 phần trăm; CPU cơ sở dữ liệu nhích lên khoảng 9 phần trăm do cache nạp lại, vẫn trong biên an toàn. Chúng tôi mở lên 50 phần trăm, chờ thêm một chu kỳ ngắn, rồi lên 100 phần trăm; toàn bộ quá trình quay mất khoảng 15 phút và lỗi toàn cục về mức nền trước khung giờ cao điểm còn lại. Pod lỗi được giữ lại một giờ để lấy heap dump và log; nguyên nhân là một hàm tính phí mới chia cho số ngày bằng không trong trường hợp biên chỉ xuất hiện ở traffic cuối tuần.
+
+### Lỗi người Việt hay mắc về diễn đạt
+- **Nói "rollback" như một động từ thường:** Cụm chuẩn là "roll back to the previous version" và "roll out gradually", phân biệt hướng quay lại và hướng mở rộng dần.
+- **Thiếu mốc thời gian cụ thể:** "We rolled back quickly" yếu hơn "We shifted ten percent first and watched it for four minutes" rất nhiều.
+- **Đọc "drain" thành "đờ-ren" kéo dài:** /dreɪn/, một âm tiết ngắn. "Grace period" /ɡreɪs ˈpɪəriəd/ là thời gian ân hạn chờ request dở hoàn thành.
+- **Đọc "peak" thành "píc":** /piːk/, âm i dài.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 195 từ)
+"At five on a Friday peak, my first job is to protect the rollback path itself. I confirm three things before touching traffic: the previous artifact is intact, this release used an expand and contract migration so the old code still works with the new schema, and we can restore the previous configuration. Then I freeze all other deployments and pause the Kafka consumers, so the old code cannot swallow new-format messages. I do not roll back everything at once, because twelve cold pods and empty caches can create a second incident in the database. Instead, I shift ten percent of traffic to the old version in one zone and drain the bad pods, giving in-flight requests thirty seconds to finish. For four minutes I compare error rate, p99 latency, and database CPU between the two slices. If the old slice is clean, I ramp to fifty, then one hundred percent. In a real case, the old slice showed 0.3 percent errors against 17 percent on the new code, database CPU rose about nine percent while caches warmed, and we were fully restored in fifteen minutes without a second spike."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **roll back**: /rəʊl bæk/ — quay lại phiên bản trước.
+- **drain**: /dreɪn/ — rút traffic có kiểm soát khỏi một pod.
+- **in-flight requests**: /ɪn flaɪt rɪˈquests/ — các request đang xử lý dở.
+- **grace period**: /ɡreɪs ˈpɪəriəd/ — thời gian ân hạn chờ hoàn thành.
+- **deploy freeze**: /dɪˈplɔɪ friːz/ — đóng băng triển khai trong lúc sự cố.
+- **cold start**: /kəʊld stɑːrt/ — khởi động lạnh, hiệu năng chưa ổn định.
+- **ramp traffic**: /ræmp ˈtræfɪk/ — tăng dần tỷ lệ traffic sang phiên bản mới hoặc cũ.
+- **error budget**: /ˈerər ˈbʌdʒɪt/ — ngân sách lỗi cho phép trước khi hệ thống coi là vi phạm cam kết.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "I would roll back immediately." | "First I verify the old artifact, schema compatibility, and configuration. Then I roll back in slices." |
+| "Rollback takes a few minutes." | "We shifted ten percent first, watched errors and database CPU for four minutes, then ramped to one hundred." |
+| "Then we fixed the bug the same night." | "We kept the bad pods for an hour for heap dumps, and ran a blameless postmortem within 48 hours." |
+
+> Senior tip: Ở cấp Lead, **cách bạn quay lại** mới là thứ được chấm, không phải tốc độ bấm nút. Một câu thể hiện rõ tư duy này là "Rollback is itself a deployment, so it gets the same staged rollout" (quay lại cũng là một đợt triển khai, nên nó cũng được mở theo từng giai đoạn). Câu đó biến thao tác khẩn cấp thành quy trình có kỷ luật trước mắt interviewer.`,
+
+  follow: [
+    'What do you do if the old version also errors after you shift the first ten percent?',
+    'How long do you watch each slice before ramping further during peak traffic?',
+    'What must be true about the database migration for a safe rollback to be possible?',
+  ],
+  tags: ['deployment', 'incident', 'rollback', 'leadership', 'english'],
+},
+{
+  id: 'english-326',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'Tell me about a time you improved performance. The interviewer pushes back: "How do you know your change caused the improvement, and not simply lower traffic that day?" How do you answer?',
+  a: `**Tóm tắt:** Câu trả lời mạnh không dừng ở con số trước và sau, mà chứng minh nhân quả bằng ba lớp bằng chứng: **đo tải lặp lại trong phòng thí nghiệm với cùng mức request mỗi giây**, **so sánh hai phiên bản chạy song song cùng một thời điểm qua canary**, và **xác nhận trên production thật khi traffic còn cao hơn mốc cũ**. Kèm theo là kỷ luật đo: bỏ qua giai đoạn khởi động làm nóng, chạy ba lượt lấy trung vị, và chỉ thay một biến mỗi lần. Interviewer hỏi câu phản biện đó để xem bạn đo có tử tế không, không phải để phủ nhận thành quả.
+
+### Thuật ngữ cần hiểu trước
+- **Độ trễ p95 / p99**: sắp xếp thời gian phản hồi của mọi request từ nhanh đến chậm; p95 là mức mà 95 phần trăm request nhanh hơn hoặc bằng, p99 tương tự cho 95 lấy ngưỡng cao hơn. p99 mô tả phần đuôi chậm nhất, là thứ người dùng cuối cảm nhận rõ nhất khi than chậm.
+- **Baseline (mốc đối chứng)**: số đo của phiên bản cũ lập ở cùng điều kiện tải để so sánh công bằng.
+- **Yếu tố nhiễu (confounder)**: thứ thay đổi cùng lúc với thay đổi của bạn (lượng traffic, dữ liệu, giờ trong ngày) khiến kết quả lệch mà không phải do code.
+- **Load test**: giả lập một lượng request cố định lên hệ thống để đo trong điều kiện kiểm soát được.
+- **Giai đoạn làm nóng (warm-up)**: vài phút đầu khi bộ đệm và tối ưu JIT của JVM chưa ổn định; số đo trong giai đoạn này phải bỏ đi.
+- **Canary split**: chia traffic thành hai lát song song chạy hai phiên bản cùng thời điểm, cùng điều kiện thật.
+
+### Vì sao so sánh trước và sau trên production hay bị gạt bỏ?
+1. Traffic thay đổi theo giờ, theo ngày trong tuần và theo chiến dịch; bản cũ đo lúc cao điểm còn bản mới đo lúc vắng thì con số đẹp là đương nhiên, không chứng minh được gì.
+2. Nhiều thay đổi chen vào cùng một đợt phát hành (thêm index, đổi cấu hình, sửa code) khiến không ai biết phần cải thiện đến từ đâu.
+3. Số đo một lần duy nhất có thể là may rủi: hệ thống vừa khởi động lại, cache vừa nạp xong, hay máy đo vừa được giải phóng tài nguyên.
+
+### Code của thay đổi được đo
+~~~java
+// Trước: controller trả thẳng entity.
+// Jackson duyệt cả đồ thị quan hệ lazy, payload trung bình khoảng 4,8 MB mỗi response,
+// phần lớn số byte là audit fields mà màn hình checkout không dùng tới.
+
+// Sau: projection DTO chỉ chứa đúng các trường màn hình cần.
+public record CheckoutView(long orderId, BigDecimal total, int itemCount, String status) {
+}
+
+public static CheckoutView toView(Order order) {
+    return new CheckoutView(
+            order.getId(),
+            order.getTotalAmount(),
+            order.getItems().size(),
+            order.getStatus().name());
+}
+// Giá trị của lớp DTO nằm ở việc chặn ngay từ đầu quyền duyệt đồ thị entity:
+// chỉ trường nào khai báo trong record mới lọt ra ngoài response.
+~~~
+
+### Cách chứng minh nhân quả trong ba lớp
+1. **Lớp một, load test lặp lại:** Chạy kịch bản giả lập 500 request mỗi giây trong 10 phút, bỏ 2 phút warm-up đầu, lặp ba lượt và lấy trung vị. Phiên bản cũ cho p95 khoảng 480 mili giây, CPU 78 phần trăm, payload trung bình 4,8 MB. Chỉ thay DTO ở lượt đo tiếp theo, mọi thông số khác giữ nguyên: p95 giảm còn 140 mili giây (nhanh hơn khoảng 71 phần trăm), CPU còn 41 phần trăm, payload còn khoảng 210 KB.
+2. **Lớp hai, canary cùng thời điểm:** Trên production thật lúc 18 giờ thứ Ba, chia traffic đều theo năng lực pod giữa hai phiên bản. Cùng khung giờ, cùng hỗn hợp request, lát cũ cho p95 khoảng 465 mili giây, lát mới khoảng 138 mili giây. Cùng thời điểm thì yếu tố giờ giấc và traffic bị triệt tiêu.
+3. **Lớp ba, xác nhận khi traffic cao hơn:** Đợt cao điểm kế tiếp tổng traffic là 620 request mỗi giây, cao hơn mốc 500 của load test, vậy mà p95 toàn cục vẫn ở mức 152 mili giây và tỷ lệ lỗi giữ ở 0,03 phần trăm. Đây là câu trả lời trực tiếp cho câu phản biện "traffic thấp hơn có phải lý do không": traffic cao hơn mà vẫn nhanh hơn thì nhân quả đã rõ.
+
+### Bảng các cách đo và giá trị chứng minh
+| Cách đo | Bằng chứng mạnh ở điểm nào | Điểm yếu cần né |
+|---|---|---|
+| Bấm giờ thủ công một request trên máy cá nhân | Gần như không có | Một mẫu duy nhất, máy và dữ liệu khác hẳn production |
+| Load test lặp lại cùng mức tải, bỏ warm-up, lấy trung vị ba lượt | Kiểm soát được mọi biến, thay một biến mỗi lần | Dữ liệu giả lập có thể lệch dữ liệu thật |
+| Canary song song cùng thời điểm trên production | Triệt tiêu yếu tố giờ và traffic | Chỉ so được sai khác nhỏ giữa hai lát traffic cân bằng |
+| So sánh trước và sau ở giờ cao điểm thật | Gắn với trải nghiệm người dùng thật | Phải đảm bảo traffic mốc sau không thấp hơn mốc trước |
+
+### Pitfall thực tế trên production
+- **Đo ngay khi vừa khởi động:** Cache rỗng và JIT chưa nóng làm phiên bản mới trông tệ oan; ngược lại, đo bản cũ khi cache đã ấm cũng làm mốc cũ đẹp giả tạo. Cả hai phía đều phải qua warm-up như nhau.
+- **Thay năm thứ cùng lúc:** Vừa đổi DTO vừa thêm index vừa tăng pool, xong xuôi không tách được đóng góp của từng thay đổi; khi có regression sẽ không biết quay lại đâu.
+- **Chọn lượt đo đẹp nhất:** Báo cáo lượt nhanh nhất trong năm lượt là tự lừa mình; trung vị của ba lượt mới là con số để trình bày.
+- **Quên đo tỷ lệ lỗi:** Nhanh hơn vì request lỗi sớm thì không phải cải thiện; mọi báo cáo hiệu năng phải đi kèm tỷ lệ lỗi và lượng CPU.
+- **Báo phần trăm không có mốc tuyệt đối:** "Nhanh hơn 70 phần trăm" cần kèm "p95 từ 480 xuống 140 mili giây ở cùng 500 request mỗi giây", nếu không interviewer không kiểm chứng được.
+
+### Ví dụ đời thực
+Endpoint hiển thị giỏ hàng trước thanh toán có p95 khoảng 480 mili giây trong load test ở 500 request mỗi giây, và CPU ứng dụng chạm 78 phần trăm giờ cao điểm buổi tối, trong khi CPU cơ sở dữ liệu chỉ ở mức 22 phần trăm. Phân tích hồ sơ CPU bằng JFR cho thấy phần lớn thời gian nằm ở tầng chuyển đổi JSON của cả đồ thị đơn hàng, gồm các trường quan hệ lười tải (lazy) và trường kiểm toán không ai dùng ở màn hình này. Thay đổi duy nhất ở đợt đầu là trả về projection DTO như trong đoạn code trên. Sau ba lượt load test lấy trung vị, p95 giảm xuống 140 mili giây, payload trung bình từ 4,8 MB xuống khoảng 210 KB, CPU còn 41 phần trăm. Sang thứ Ba, canary song song lúc 18 giờ cho lát cũ 465 mili giây so với lát mới 138 mili giây ở cùng mức tải trên mỗi pod. Đợt peak cuối tuần sau đó đạt 620 request mỗi giây mà p95 toàn cục vẫn là 152 mili giây, tỷ lệ lỗi 0,03 phần trăm. Chính bộ ba con số cùng tải này là phần tôi dùng để trả lời câu phản biện của interviewer.
+
+### Lỗi người Việt hay mắc về diễn đạt
+- **Nói "faster 70 percent" thiếu mốc:** Câu chuẩn phải có cùng một điều kiện tải: "at the same 500 requests per second, p95 dropped from 480 to 140 milliseconds".
+- **Đọc "percentile" sai trọng âm:** /pərˈsentaɪl/, nhấn âm hai. "p95 latency" đọc là "pee ninety-five latency".
+- **Nhầm "latency" và "throughput" /ˈθruːpʊt/:** Độ trễ là thời gian một request chờ, thông lượng là số request xử lý được mỗi giây; dùng sai từ sẽ bị bắt bài ngay.
+- **Quên nói warm-up:** Cụm "after a two-minute warm-up" là chi tiết nhỏ nhưng báo hiệu bạn từng tự tay chạy load test thật.
+
+### Trả lời mẫu khi phỏng vấn (khoảng 190 từ)
+"The honest answer is that a before and after number on production proves very little, because traffic differs by hour. So I measured in three layers. First, in the lab, I ran the same load test three times at 500 requests per second, discarded the first two minutes of warm-up, and took the median. The old version was at a p95 of 480 milliseconds with 78 percent CPU. I changed exactly one thing, returning a projection DTO instead of the entity, and p95 fell to 140 milliseconds, payload from 4.8 megabytes to about 210 kilobytes. Second, on production, I ran a canary split at the same moment, peak Tuesday evening, and the old pods were at 465 milliseconds against 138 for the new ones, under identical traffic. Third, the following peak actually had higher traffic, 620 requests per second, yet p95 stayed at 152 milliseconds with a 0.03 percent error rate. So no, it was not a quieter day. The evidence is same-load, same-moment, and then higher-load confirmation."
+
+### Từ vựng nên dùng (kèm phát âm hay sai)
+- **baseline**: /ˈbeɪslaɪn/ — mốc đối chứng đo ở cùng điều kiện.
+- **p95 latency**: /piː ˈnaɪnti faɪv ˈleɪtənsi/ — độ trễ p95.
+- **throughput**: /ˈθruːpʊt/ — thông lượng, số request mỗi giây hệ thống xử lý được.
+- **confounder**: /kənˈfaʊndər/ — yếu tố nhiễu làm lệch kết quả đo.
+- **warm-up**: /wɔːm ʌp/ — giai đoạn khởi động làm nóng cache và JIT.
+- **median**: /ˈmiːdiən/ — trung vị, giá trị giữa của các lượt đo.
+- **at the same load**: /æt ðə seɪm ləʊd/ — ở cùng mức tải, cụm chốt cho mọi con số so sánh.
+- **cherry-pick**: /ˈtʃeri pɪk/ — chọn lượt đo đẹp nhất để báo cáo, điều nên tránh.
+
+### Câu trả lời yếu và cách sửa
+| Weak | Better |
+|---|---|
+| "After my fix it became 70 percent faster." | "At the same 500 requests per second, p95 dropped from 480 to 140 milliseconds across three median runs." |
+| "Production got faster the next day." | "A same-moment canary split showed 465 versus 138 milliseconds, and the next peak was busier yet still faster." |
+| "I tested it on my laptop." | "I discarded a two-minute warm-up and took the median of three identical load test runs." |
+
+> Senior tip: Câu phản biện "how do you know it was your change" thực chất là bài kiểm tra tính trung thực khoa học, không phải kiểm tra kỹ thuật sửa chậm. Ứng viên senior trả lời bằng phương pháp đo (cùng tải, cùng thời điểm, traffic cao hơn vẫn nhanh) trước khi nhắc tới con số, và con số chốt được nói kèm điều kiện tải trong cùng một câu. Thứ tự đó mới là dấu hiệu của người đã từng đo thật trên production.`,
+
+  follow: [
+    'What would you measure first if CPU is low but p99 latency is still high?',
+    'How do you design a load test so the data volume matches production closely enough?',
+    'When would you trust a canary split comparison more than a lab load test?',
+  ],
+  tags: ['performance', 'measurement', 'load testing', 'english'],
+},
 );
