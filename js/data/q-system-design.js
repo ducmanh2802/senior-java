@@ -15799,13 +15799,254 @@ Một broker số tăng từ 50 nghìn lên 500 nghìn tài khoản trong một 
 ### Trả lời mẫu khi phỏng vấn
 "Em thiết kế theo nguyên tắc: đường tiền đồng bộ ngắn, mọi thứ còn lại bất đồng bộ. Backend tách theo năng lực nghiệp vụ — auth, account, OMS, market data, portfolio, payment, notification và partner API — mỗi service một database riêng. Dữ liệu cần nhất quán mạnh chỉ gồm số dư khả dụng, giữ tiền khi đặt lệnh và trạng thái lệnh vừa gửi; danh mục, thông báo, báo cáo đều eventual qua Kafka. Một lệnh đi: gateway xác thực, OMS kiểm tra sức mua và giữ tiền trong một transaction kèm lệnh ở trạng thái chờ gửi, relay gửi tới sở, báo cáo khớp quay về ghi nhận và phát sự kiện ngược ra portfolio, payment và notification. Phần tốn băng thông nhất không phải đường lệnh vài nghìn request mỗi giây mà là đẩy bảng giá cho một triệu người dùng. Em giữ đường tiền tối đa hai ba chặng đồng bộ và mọi sự kiện nghiệp vụ đều qua outbox để không mất khi publish lỗi."
 
-> Senior tip: Khi vẽ kiến trúc tổng thể, hãy bắt đầu bằng câu "dữ liệu nào sai một giây là mất tiền" — phần đó mới xứng đáng nhất quán mạnh và đồng bộ; phần còn lại để bất đồng bộ cho rẻ và khoẻ.`,
+  > Senior tip: Khi vẽ kiến trúc tổng thể, hãy bắt đầu bằng câu "dữ liệu nào sai một giây là mất tiền" — phần đó mới xứng đáng nhất quán mạnh và đồng bộ; phần còn lại để bất đồng bộ cho rẻ và khoẻ.`,
   follow: [
     'OMS ghi lệnh xong nhưng chưa kịp gửi tới sở thì tiến trình chết: hệ thống tự phát hiện và gửi bù thế nào?',
     'Payment là điểm nghẽn nhất quán mạnh duy nhất nhưng cũng là điểm chết đơn lẻ nhất: bạn bảo vệ nó bằng những gì?',
     'Khi nào bạn gộp service lại thành modular monolith thay vì giữ microservice?'
   ],
   tags: ['system-design', 'broker', 'oms', 'microservices', 'strong-consistency', 'kafka', 'architecture']
+},
+{
+  id: 'design-107',
+  topic: 'design',
+  level: 'mid',
+  q: 'Hệ thống đặt lịch khám 50 phòng khám: slot được sinh từ template ca làm việc của bác sĩ. Khi phòng khám đổi template (một lượt khám 15 phút đổi thành 20 phút, bác sĩ thêm kỳ nghỉ) thì sinh lại slot thế nào mà không phá các lịch đã đặt?',
+  a: `**Tóm tắt:** Slot là từng ô thời gian cụ thể đã ghi sẵn trong cơ sở dữ liệu, còn template chỉ là mẫu lặp lại để sinh slot. Khi template đổi, chỉ sinh lại các slot còn trống trong tương lai xa; slot đã có bệnh nhân giữ đúng giờ bắt đầu và thời lượng cũ như một bản chụp (snapshot), tuyệt đối không xoá rồi sinh lại toàn bộ.
+
+### Cái gì → vì sao cần
+- **Slot (ô lịch):** một khoảng thời gian cụ thể của một bác sĩ tại một phòng khám, ví dụ bác sĩ Lan khám 9 giờ đến 9 giờ 15 phút ngày mai. Hệ thống đặt lịch phải khoá, giữ chỗ và đếm số bệnh nhân trên từng slot nên slot cần là một dòng thật trong bảng {{appointment_slot}}, không phải tính toán tạm mỗi lần hiển thị.
+- **Template ca làm việc:** mẫu lặp lại theo tuần, ví dụ thứ Hai đến thứ Sáu, 8 giờ đến 12 giờ, mỗi bệnh nhân 15 phút. Template là khuôn, slot là từng chiếc bánh đã đúc ra từ khuôn.
+- **Sinh slot vật chất hoá (materialization):** chương trình chạy nền đọc template và đúc trước các slot của 60 ngày tới thành dòng trong bảng. Vì sao đúc trước: màn hình tìm lịch chỉ cần đọc các dòng đã có, bệnh nhân giữ chỗ thì có một dòng để khoá và cập nhật trạng thái, còn tính toán lúc hiển thị sẽ không có chỗ nào để hai người cùng giữ một ô.
+- **Cửa sổ đóng băng (freeze window):** khoảng vài chục giờ tới mà phòng khám không cho đổi khuôn nữa, ví dụ 48 giờ. Giống như nhà xe đã chốt danh sách khách chạy hôm nay thì không bán lại vé theo xe mới nữa.
+
+### Luồng sinh slot bình thường
+1. Mỗi đêm, job sinh thêm một ngày mới ở cuối chân trời 60 ngày cho từng bác sĩ. Chỉ thêm ngày mới nên mỗi đêm khoảng 50 phòng khám nhân 12 bác sĩ trung bình nhân 32 slot mỗi ngày (ca 8 giờ chia 15 phút) bằng khoảng 19.200 dòng, chạy vài phút.
+2. Toàn bộ chân trời 60 ngày có khoảng 1.152.000 dòng slot. Con số này trong PostgreSQL là bình thường, có chỉ mục (index) theo phòng khám, giờ bắt đầu và trạng thái để tìm lịch trống nhanh.
+3. Mỗi lần chèn dùng khoá duy nhất (doctor_id, clinic_id, starts_at) và bỏ qua nếu đã có, nên job chạy lại hai lần cũng không sinh trùng một ô.
+
+~~~java
+// Đúc slot từ template: mỗi ô là 15 phút, chèn trùng thì bỏ qua
+void generate(DoctorTemplate t, LocalDate from, LocalDate to) {
+    for (LocalDate day = from; !day.isAfter(to); day = day.plusDays(1)) {
+        Instant cursor = startOf(day, t.shiftStart(), t.zoneId()); // giờ của phòng khám
+        Instant shiftEnd = startOf(day, t.shiftEnd(), t.zoneId());
+        while (cursor.plus(t.slotMinutes(), MINUTES).compareTo(shiftEnd) <= 0) {
+            jdbc.update("""
+                INSERT INTO appointment_slot
+                  (doctor_id, clinic_id, starts_at, duration_minutes, status, template_version)
+                VALUES (?,?,?,?, 'AVAILABLE', ?)
+                ON CONFLICT (doctor_id, clinic_id, starts_at) DO NOTHING
+                """, t.doctorId(), t.clinicId(), cursor, t.slotMinutes(), t.version());
+            cursor = cursor.plus(t.slotMinutes(), MINUTES);
+        }
+    }
+}
+~~~
+
+### Khi template đổi giữa chừng thì làm từng bước
+1. **Đóng băng gần, đổi xa:** các slot trong 48 giờ tới giữ nguyên vì bệnh nhân đã được nhắc lịch và phòng khám đã xếp nhân sự theo lịch đó. Template mới chỉ áp dụng cho slot trống bắt đầu sau 48 giờ.
+2. **Chỉ xoá slot còn trống:** lệnh xoá có điều kiện trạng thái AVAILABLE và giờ bắt đầu sau mốc đóng băng. Slot đang HELD (đã giữ chỗ, chờ bệnh nhân xác nhận trong vài phút) hoặc BOOKED (đã đặt) không bao giờ nằm trong lệnh xoá này.
+3. **Sinh lại theo template mới:** ví dụ đổi 15 phút thành 20 phút thì các ô trống từ ngày thứ ba trở đi được đúc lại thành ô 20 phút. Slot đã đặt giữ nguyên giờ bắt đầu và thời lượng 15 phút cũ, vì lịch hẹn là một cam kết đã thông báo cho bệnh nhân.
+4. **Mỗi lịch hẹn lưu bản chụp riêng:** bảng appointment lưu duration_minutes và tên bác sĩ tại thời điểm đặt. Sau này template đổi tên ca hay độ dài khám, lịch cũ vẫn hiển thị đúng như lúc bệnh nhân đặt, không bị chạy theo khuôn mới.
+5. **Bác sĩ nghỉ phép là một template phủ:** kỳ nghỉ không sửa template gốc mà thêm một khoảng unavailable. Job xoá các slot AVAILABLE trong kỳ nghỉ; slot BOOKED trong kỳ nghỉ được đưa vào danh sách cần điều phối để nhân viên liên hệ dời lịch, không âm thầm xoá.
+
+### Bảng trade-off
+| Cách làm | Ưu điểm | Nhược điểm |
+|---|---|---|
+| Tính slot lúc hiển thị từ template | Không tốn dung lượng | Không có dòng để khoá và giữ chỗ, đổi template phá lịch cũ |
+| Đúc trước, đổi thì xoá hết làm lại | Đơn giản | Mất hoặc xô lệch lịch đã đặt, rất nguy hiểm |
+| Đúc trước, chỉ làm lại ô trống sau mốc đóng băng | An toàn với lịch đã đặt, tìm kiếm nhanh | Phải xử lý hai thời lượng cùng tồn tại trong vài ngày |
+
+### Lỗi hay gặp trên production
+- **Xoá cả slot BOOKED khi sinh lại:** chỉ một lệnh xoá thiếu điều kiện trạng thái là mất hàng loạt lịch đã hẹn. Bài học: mọi lệnh xoá slot phải có điều kiện trạng thái AVAILABLE ngay trong SQL, không dựa vào bộ nhớ của lập trình viên.
+- **Đổi thời lượng khiến hai lịch đã đặt chồng nhau:** nếu lịch cũ 9 giờ dài 20 phút mà lịch kế tiếp vẫn bắt đầu 9 giờ 15 phút thì chồng 5 phút. Cách tránh ở đây là giữ thời lượng cũ của lịch đã đặt, nên hai giờ bắt đầu cũ vẫn không chồng nhau; thời lượng mới chỉ áp cho ô trống.
+- **Múi giờ của phòng khám:** giờ bắt đầu ca là giờ địa phương của chi nhánh. Lưu giờ bắt đầu dạng thời điểm tuyệt đối (Instant theo UTC) và lưu kèm zoneId của phòng khám để hiển thị, nếu không đổi máy chủ là lệch lịch cả chuỗi.
+- **Job sinh slot chạy một transaction khổng lồ:** sinh 1,15 triệu dòng trong một transaction khiến khoá bảng lâu và rollback nặng. Chia nhỏ theo từng phòng khám và từng ngày, mỗi mẻ một transaction ngắn.
+
+### Ví dụ đời thực
+Một phòng khám trong chuỗi đổi thời lượng khám từ 15 lên 20 phút để bác sĩ tư vấn kỹ hơn. **Triệu chứng:** bản dựng đầu tiên xoá slot trống trong 60 ngày rồi sinh lại, nhưng quên loại trừ slot đã đặt nên 340 lịch hẹn biến mất khỏi màn hình lễ tân. **Điều tra:** các dòng appointment vẫn còn, chỉ là dòng slot tương ứng đã bị xoá. **Xử lý:** khôi phục từ bản sao lưu, sửa job chỉ xoá slot AVAILABLE sau mốc đóng băng 48 giờ và sinh lại theo khuôn 20 phút; 340 lịch cũ giữ nguyên 15 phút như bản chụp. **Kết quả đo được:** không mất lịch nào, trong 48 giờ đầu phòng khám có lẫn ô 15 và 20 phút nhưng màn hình hiển thị đúng từng ô, từ ngày thứ ba trở đi toàn bộ là ô 20 phút. Cùng đợt này bác sĩ thêm kỳ nghỉ 5 ngày, hệ thống xoá 96 slot trống và đưa 11 lịch đã đặt vào hàng chờ điều phối gọi điện dời.
+
+### Trả lời mẫu khi phỏng vấn
+"Em tách template và slot thành hai khái niệm. Template là mẫu ca làm việc lặp lại theo tuần, còn slot là từng ô thời gian cụ thể đã đúc trước vào bảng trong 60 ngày để em khoá giữ chỗ và tìm kiếm nhanh. Job mỗi đêm chỉ đúc thêm một ngày mới rồi chèn trùng thì bỏ qua nhờ khoá duy nhất theo bác sĩ, phòng khám và giờ bắt đầu. Khi phòng khám đổi thời lượng khám từ 15 lên 20 phút, em đóng băng 48 giờ tới, chỉ xoá slot còn trống sau mốc đó và đúc lại theo khuôn mới. Slot đã đặt giữ nguyên giờ bắt đầu và thời lượng tại thời điểm đặt nhờ mỗi lịch hẹn lưu bản chụp riêng, nên không mất lịch và không chồng giờ. Kỳ nghỉ của bác sĩ là một khoảng phủ riêng: xoá slot trống và đưa lịch đã đặt vào hàng chờ điều phối. Pitfall lớn nhất là lệnh xoá thiếu điều kiện trạng thái và múi giờ chi nhánh, nên em luôn để điều kiện AVAILABLE ngay trong SQL và lưu giờ bắt đầu dạng UTC kèm múi giờ phòng khám."
+
+> Senior tip: Mọi thay đổi khuôn lịch chỉ được chạm vào tương lai còn trống. Câu hỏi phỏng vấn hay gài bẫy ở đây là "đổi template có phá lịch đã đặt không" — đáp án mạnh nhất luôn là bản chụp tại thời điểm đặt cộng với mốc đóng băng, chứ không phải sinh lại toàn bộ cho sạch.`,
+  follow: [
+    'Slot đã đúc trước 60 ngày nhưng bác sĩ nghỉ đột xuất hôm nay: hệ thống xử lý phần hôm nay và phần tương lai khác nhau thế nào?',
+    'Vì sao không tính slot trực tiếp từ template mỗi khi hiển thị mà phải đúc trước thành dòng trong cơ sở dữ liệu?',
+    'Đổi thời lượng khám từ 20 phút xuống 15 phút có nguy hiểm hơn đổi từ 15 lên 20 phút không, vì sao?'
+  ],
+  tags: ['booking', 'slot', 'template', 'materialization', 'freeze-window', 'snapshot', 'healthcare', 'system-design']
+},
+{
+  id: 'design-108',
+  topic: 'design',
+  level: 'mid',
+  q: 'Import Excel 500.000 dòng từ đối tác: làm sao ánh xạ cột và ép kiểu từng ô cho đúng khi đối tác đổi thứ tự cột, thêm cột, và để số điện thoại, ngày tháng, số tiền ở nhiều định dạng khác nhau trong cùng một file?',
+  a: `**Tóm tắt:** Ánh xạ cột theo tên tiêu đề đã chuẩn hoá và đăng ký theo phiên bản mẫu (template version), không theo vị trí cột. Trước khi nạp dữ liệu, chạy một lượt kiểm tra trước chỉ đọc hàng tiêu đề để từ chối file sai mẫu trong vài giây, rồi ép kiểu từng ô theo thiết kế đã khai báo cho từng trường và báo lỗi theo đúng số dòng vật lý trong file.
+
+### Cái gì → vì sao cần
+- **Template import (mẫu nhập liệu):** bảng khai báo đầu vào của một đối tác gồm tên cột, cột nào bắt buộc, cột nào là số, ngày hay chữ, và phiên bản (ví dụ bản 1, bản 2) kèm ngày hiệu lực. File đến bất kỳ lúc nào cũng phải chỉ về đúng một phiên bản mẫu.
+- **Chuẩn hoá tiêu đề:** đổi tiêu đề cột về một dạng chung để so sánh: chữ thường, bỏ dấu tiếng Việt, bỏ khoảng trắng thừa, thay ký tự lạ bằng dấu gạch dưới. Ví dụ "Số Điện Thoại " và "SO DIEN THOAI" cùng thành {{so_dien_thoai}}.
+- **Ép kiểu (type coercion):** một ô trong Excel không phải lúc nào cũng là chữ. Ô có thể là số, ngày tháng lưu dưới dạng số, chữ, hoặc công thức. Ép kiểu là bước đổi giá trị thô trong ô thành đúng kiểu của trường đích, ví dụ đổi ô ngày thành thời điểm, ô số tiền thành số thập phân.
+- **Kiểm tra trước (preflight):** lượt đọc nhanh chỉ hàng tiêu đề và vài thuộc tính file để quyết định nhận hay từ chối, trước khi bỏ hàng giờ nạp 500.000 dòng vào cơ sở dữ liệu.
+
+### Vì sao ánh xạ theo vị trí cột là sai
+File của đối tác hôm nay có cột C là mã chẩn đoán, ngày mai họ chèn thêm cột ghi chú vào giữa thì cột C thành ghi chú và mã chẩn đoán trôi sang cột D. Ánh xạ theo vị trí vẫn chạy êm, không báo lỗi, nhưng nạp nhầm dữ liệu vào sai trường cho cả file. Ánh xạ theo tên đã chuẩn hoá thì thêm cột lạ chỉ là cột thừa được bỏ qua hoặc cảnh báo, còn thiếu cột bắt buộc thì bị từ chối ngay ở lượt kiểm tra trước.
+
+### Luồng xử lý từng bước
+1. **Nhận file và xác định mẫu:** đối tác gửi kèm mã mẫu và phiên bản, hoặc hệ thống chọn phiên bản theo ngày hiệu lực. Chưa chọn được mẫu thì chưa nạp một dòng nào.
+2. **Kiểm tra trước ở hàng tiêu đề:** đọc hàng tiêu đề thật, chuẩn hoá từng ô, đối chiếu với mẫu. Thiếu cột bắt buộc, có hai cột cùng chuẩn hoá thành một tên trường, hay cột bắt buộc bị đổi tên không nằm trong danh sách bí danh đều từ chối file trong vài giây kèm lý do cụ thể.
+3. **Đọc streaming từng dòng:** dùng chế độ đọc theo sự kiện của Apache POI để chỉ giữ một dòng trong bộ nhớ, không nạp 500.000 dòng vào RAM. Mỗi ô được đọc theo kiểu thật của ô chứ không đọc mù thành chữ.
+4. **Ép kiểu theo khai báo của trường:** mẫu khai báo từng trường là chữ, số nguyên, số tiền, ngày hay thời điểm, kèm định dạng cho phép. Ô sai kiểu thì ghi lỗi của dòng đó và đi tiếp các dòng khác.
+5. **Báo lỗi theo số dòng vật lý:** số dòng phải là số dòng người dùng nhìn thấy trong Excel, tính từ hàng tiêu đề, kể cả dòng trống đã bỏ qua. Dùng số dòng vật lý của thư viện đọc (ví dụ Row.getRowNum cộng 1) chứ không đếm dòng đã xử lý, nếu không file lỗi tải về sẽ chỉ sai dòng.
+
+~~~java
+// Chuẩn hoá tiêu đề để ánh xạ theo tên, không theo vị trí cột
+static String normalizeHeader(String raw) {
+    String s = Normalizer.normalize(raw.trim().toLowerCase(), Normalizer.Form.NFD)
+        .replaceAll("\\\\p{M}+", "")          // bỏ dấu ngũ âm
+        .replace('đ', 'd')                     // đ không tách thành dấu được
+        .replaceAll("[^a-z0-9]+", "_")         // khoảng trắng, dấu câu thành _
+        .replaceAll("^_+|_+$", "");
+    return s; // "Số Điện Thoại " -> so_dien_thoai
+}
+
+// Ánh xạ một ô theo khai báo kiểu của trường trong mẫu
+Object coerce(Cell cell, FieldSpec spec) {
+    return switch (spec.type()) {
+        case TEXT   -> cell.getCellType() == CellType.STRING
+                       ? cell.getStringCellValue().trim()
+                       : reject(cell, "FIELD_NOT_TEXT");      // số điện thoại bị nhập thành số
+        case DATE   -> cell.getCellType() == CellType.NUMERIC
+                       ? cell.getDateCellValue().toInstant()  // ô ngày của Excel là số seri
+                       : parseTextDate(cell, spec);           // chữ thì chỉ nhận định dạng mẫu cho phép
+        case MONEY  -> cell.getCellType() == CellType.NUMERIC
+                       ? cell.getNumericCellValue()           // ô số: giá trị đã là số, không parse lại
+                       : parseMoneyText(cell, spec.locale()); // ô chữ: parse theo locale của mẫu
+        case FORMULA-> cell.getCachedFormulaResultType() == CellType.NUMERIC
+                       ? cell.getNumericCellValue()
+                       : reject(cell, "FORMULA_NO_CACHED_VALUE");
+    };
+}
+~~~
+
+### Các bẫy ép kiểu gặp thật trong file Excel
+| Bẫy | Chuyện gì xảy ra | Cách xử lý đúng |
+|---|---|---|
+| Số điện thoại nhập thành số | Excel tự nuốt số 0 đầu, 0901234567 thành 901234567 và số 0 mất vĩnh viễn | Ô trường chữ mà là kiểu số thì báo lỗi FIELD_NOT_TEXT, yêu cầu đối tác xuất lại cột ở dạng chữ; không đoán thêm số 0 vì số quốc tế không bắt đầu bằng 0 |
+| Ngày lưu thành số seri | Excel lưu ngày là số đếm ngày, thư viện phải đổi ra ngày thật | Dùng phương thức đọc ngày của thư viện, không tự cộng số tay |
+| Ngày chữ mơ hồ như 03/04/2026 | Không biết là ngày 3 tháng 4 hay tháng 3 ngày 4 | Mẫu khai báo rõ thứ tự ngày tháng cho phép; ngoài định dạng đó thì báo lỗi, không đoán |
+| Số tiền lẫn dấu phẩy chấm | 1.234,56 theo kiểu Việt Nam, 1,234.56 theo kiểu Mỹ, cùng một chuỗi chữ hiểu ra hai số khác nhau | Ô đã là kiểu số thì lấy thẳng giá trị số; ô chữ thì parse theo locale đã khai báo trong mẫu |
+| Ô công thức chưa có giá trị tính sẵn | File tạo bằng chương trình khác chưa từng mở trong Excel nên ô công thức không có kết quả lưu kèm | Báo lỗi FORMULA_NO_CACHED_VALUE thay vì đọc được số 0 rồi nạp sai |
+| Ô trống khác ô số 0 | Trống là không có dữ liệu, 0 là dữ liệu bằng không | Phân biệt riêng khi đọc, trường bắt buộc trống thì lỗi còn 0 là hợp lệ |
+
+### Lỗi sản xuất hay gặp
+- **Đổi thứ tự cột nhưng vẫn nạp:** nguyên nhân gốc gần như luôn là ánh xạ theo vị trí cột. Phòng thủ: ánh xạ theo tên đã chuẩn hoá cộng kiểm tra trước ở hàng tiêu đề.
+- **File đổi tên cột tiếng Việt có dấu sang không dấu:** mẫu nên khai báo danh sách bí danh cho từng trường, ví dụ {{so_dien_thoai}} nhận cả "Số điện thoại" lẫn "SDT", thay vì bắt đối tác giữ nguyên một cách viết.
+- **Thêm cột mới ở giữa file:** coi là cột thừa. Nếu trường đó là cột bắt buộc của phiên bản mẫu mới hơn thì phải chuyển mẫu, không âm thầm nhận file của mẫu cũ vào trường của mẫu mới.
+- **File nén bung quá lớn:** file xlsx là một gói zip chứa XML. Kiểm tra trước cả giới hạn dung lượng file và tỉ lệ nén, từ chối file bung ra hàng gigabyte dù file gốc nhỏ, đây là dạng tấn công bằng gói zip phình to.
+- **Một dòng lỗi làm sai số dòng báo cáo:** đếm dòng đã xử lý thay vì số dòng vật lý khiến người sửa file mở Excel ra không tìm thấy dòng lỗi. Luôn báo số dòng vật lý tính cả hàng tiêu đề và dòng trống.
+
+### Ví dụ đời thực
+Một đối tác bảo hiểm gửi file 500.000 dòng khám bệnh. **Triệu chứng:** sau khi nạp, khoảng 2 phần trăm số điện thoại thiếu số 0 đầu và khoảng 8.000 mã chẩn đoán nằm trong cột ghi chú. **Điều tra:** hệ thống cũ ánh xạ theo vị trí cột, đối tác vừa chèn thêm cột ghi chú ở giữa, còn cột số điện thoại được xuất ở dạng số. **Xử lý:** chuyển sang mẫu có khai báo phiên bản và bí danh tiêu đề, thêm lượt kiểm tra trước từ chối file thiếu cột bắt buộc trong 3 giây, và ép kiểu nghiêm ngặt: 1.240 dòng có số điện thoại dạng số bị báo lỗi theo đúng số dòng vật lý để đối tác xuất lại cột dạng chữ. **Kết quả đo được:** file sau khi sửa nạp đủ 500.000 dòng, 0 số điện thoại mất số 0, và lần đối tác đổi thứ tự cột tiếp theo hệ thống vẫn nạp đúng vì ánh xạ theo tên.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không ánh xạ cột theo vị trí mà theo tên tiêu đề đã chuẩn hoá, khai báo trong một mẫu nhập liệu có phiên bản. File đến em chạy kiểm tra trước chỉ đọc hàng tiêu đề: thiếu cột bắt buộc hoặc trùng tên sau chuẩn hoá thì từ chối ngay trong vài giây, không nạp nửa file rồi mới phát hiện sai. Khi đọc streaming từng dòng, em ép kiểu theo khai báo của từng trường: trường chữ mà là ô số thì báo lỗi vì Excel đã nuốt số 0 đầu của số điện thoại, ngày trong Excel là số seri nên đọc bằng phương thức ngày của thư viện, ô công thức không có giá trị tính sẵn thì báo lỗi thay vì đọc thành số 0. Số tiền dạng chữ được parse theo locale của mẫu vì dấu phẩy chấm Việt Nam và Mỹ hiểu ngược nhau. Lỗi được báo theo số dòng vật lý trong Excel kể cả dòng trống, để người sửa mở file là thấy ngay dòng đó. Em từng xử lý file đối tác chèn thêm cột ghi chú làm sai 8.000 dòng, chuyển sang ánh xạ theo tên thì đổi thứ tự cột không còn ảnh hưởng."
+
+> Senior tip: Sai lầm nguy hiểm nhất khi import không phải file bị từ chối, mà là file được nhận và nạp sai một cách im lặng. Kiểm tra trước ở hàng tiêu đề cộng ép kiểu nghiêm ngặt theo mẫu biến lỗi im lặng thành lỗi ồn ào trong vài giây, và đó là lúc lỗi còn rẻ.`,
+  follow: [
+    'Đối tác đổi tên cột từ "Số điện thoại" sang "SĐT" giữa kỳ mà không báo trước: hệ thống phát hiện và xử lý thế nào?',
+    'Ô số điện thoại đã bị Excel nuốt mất số 0 đầu trước khi file gửi tới: vì sao không nên tự động thêm lại số 0?',
+    'Một file có 5 phần trăm dòng lỗi kiểu dữ liệu: nạp tiếp phần đúng và báo lỗi phần sai, hay từ chối cả file, bạn chọn theo tiêu chí nào?'
+  ],
+  tags: ['excel-import', 'header-mapping', 'template-version', 'type-coercion', 'preflight', 'data-quality', 'system-design']
+},
+{
+  id: 'design-109',
+  topic: 'design',
+  level: 'lead',
+  q: 'Hoá đơn điện tử đã được cấp mã bị sai tiền và sai mã số thuế của người mua, lại từng có lần gửi bị timeout không rõ phía cơ quan thuế đã nhận hay chưa: thiết kế hoá đơn điều chỉnh/thay thế và xử lý trạng thái UNKNOWN để không bao giờ có hai hoá đơn hợp lệ cho cùng một giao dịch?',
+  a: `**Tóm tắt:** Hoá đơn đã được cấp mã là chứng từ pháp lý, không sửa trực tiếp mà tạo hoá đơn điều chỉnh hoặc thay thế nối thành một chuỗi tham chiếu tới hoá đơn gốc. Khi gửi bị timeout, hoá đơn vào trạng thái UNKNOWN (chưa rõ đã được xử lý hay chưa) và hệ thống phải tra cứu phía cơ quan thuế trước, chỉ khi được xác nhận chưa nhận mới gửi lại cùng một số hoá đơn; chưa rõ thì đóng băng mọi hoá đơn thay thế cho giao dịch đó.
+
+### Cái gì → vì sao cần
+- **Hoá đơn điện tử (e-invoice):** chứng từ bán hàng được ký số và gửi cơ quan thuế (ở Việt Nam là Tổng cục Thuế, qua nhà cung cấp dịch vụ hoá đơn). Khi cơ quan thuế cấp mã, hoá đơn đó có giá trị pháp lý và không ai được sửa chữ số bên trong.
+- **Hoá đơn điều chỉnh:** hoá đơn mới ghi phần chênh lệch, ví dụ hoá đơn gốc 110 triệu gồm tiền hàng 100 và thuế giá trị gia tăng 10 phần trăm là 10, nay tiền hàng đúng là 80 nên thuế là 8, hoá đơn điều chỉnh ghi âm 22 triệu. Hoá đơn gốc vẫn còn đó, tổng hợp lệ là 110 cộng âm 22 bằng 88.
+- **Hoá đơn thay thế:** hoá đơn mới thay toàn bộ cho hoá đơn gốc khi sai thông tin như mã số thuế người mua, kèm tham chiếu tới mã của hoá đơn gốc để cơ quan thuế huỷ hiệu lực bản cũ. Hoá đơn cũ không bị xoá, nó bị vô hiệu bởi bản thay thế.
+- **Trạng thái UNKNOWN (chưa rõ):** request gửi đi bị timeout hoặc mất kết nối. Timeout chỉ nói là không nhận được câu trả lời, không nói phía kia không xử lý. Coi timeout là thất bại rồi gửi lại một hoá đơn mới là cách sinh ra hai hoá đơn hợp lệ cho một lần bán.
+- **Chuỗi hoá đơn (invoice chain):** mỗi hoá đơn điều chỉnh hay thay thế lưu mã hoá đơn gốc và mã của hoá đơn trước trong chuỗi, để kế toán và thanh tra đi ngược từ bản đang hiệu lực về tận hoá đơn đầu tiên.
+
+### Vòng đời có thêm nhánh UNKNOWN
+~~~flow
+title: Vòng đời hoá đơn khi gửi có timeout
+dir: TB
+draft[Chưa gửi] -> sending[Đang gửi]
+sending -> accepted[Đã cấp mã]: có mã thuế
+sending -> unknown[UNKNOWN: chưa rõ]: mất kết nối
+unknown -> verify[Tra cứu phía thuế]
+verify -> accepted: đã cấp mã
+verify -> rejected[Đã từ chối]: sửa dữ liệu
+verify -> sending: xác nhận chưa nhận
+accepted -> adj[Hoá đơn điều chỉnh/thay thế]
+~~~
+
+### Luồng xử lý từng bước
+1. **Cấp số trước khi gửi, cấp một lần duy nhất:** trong transaction tạo hoá đơn, hệ thống lấy số hoá đơn tiếp theo từ bảng dãy số và ghi một dòng nhật ký cấp số. Số đã cấp không bao giờ cấp lại cho hoá đơn khác, kể cả khi tiến trình chết ngay sau đó; số bị bỏ phí được ghi lý do vào nhật ký để giải thích khoảng trống khi kiểm toán.
+2. **Gửi và phân loại kết quả:** nhận mã hoá đơn của cơ quan thuế thì sang ACCEPTED và lưu mã. Nhận lỗi dữ liệu rõ ràng thì sang REJECTED để sửa dữ liệu. Timeout, mất kết nối hoặc lỗi 5xx không xác định được phía kia đã xử lý tới đâu thì sang UNKNOWN, tuyệt đối không xếp vào nhóm thất bại để gửi lại hoá đơn mới.
+3. **Tra cứu trước khi gửi lại:** với hoá đơn UNKNOWN, hệ thống gọi API tra cứu của nhà cung cấp theo số hoá đơn nội bộ hoặc mã tham chiếu đã gửi kèm. Ba kết quả: đã cấp mã thì cập nhật ACCEPTED và lưu mã; bị từ chối thì sửa dữ liệu rồi gửi lại; xác nhận chưa nhận thì mới gửi lại nguyên payload và nguyên số hoá đơn đó.
+4. **Đóng băng tạo hoá đơn thay thế khi còn UNKNOWN:** mỗi giao dịch bán chỉ có duy nhất một đầu chuỗi đang hiệu lực, ràng buộc bằng chỉ mục duy nhất một phần (partial unique index) trên cột sale_id cho các trạng thái đang sống. Hoá đơn gốc còn UNKNOWN thì không cho tạo bản điều chỉnh hay thay thế, vì lỡ gốc được cấp mã ngầm thì sẽ có hai chứng từ hợp lệ cùng một giao dịch.
+5. **Sửa sai bằng chuỗi điều chỉnh:** sai tiền hàng thì tạo hoá đơn điều chỉnh ghi phần âm chênh lệch như ví dụ 110 triệu ở trên; sai mã số thuế người mua thì tạo hoá đơn thay thế tham chiếu mã gốc. Bút toán kế toán ghi theo chuỗi: giữ nguyên bút toán gốc, thêm bút toán âm của điều chỉnh, không bao giờ sửa hay xoá bút toán cũ.
+6. **Đối soát cuối ngày là lưới đỡ cuối:** job đối soát so sánh danh sách hoá đơn nội bộ với dữ liệu phía nhà cung cấp thuế theo ngày. Lưới này chỉ phát hiện sót lọt, còn phòng ngừa chính là tra cứu trước khi gửi lại và chỉ mục duy nhất một đầu chuỗi, vì đối soát chạy sau khi hai hoá đơn hợp lệ đã sinh thì chỉ còn cách làm thủ tục huỷ rất nặng.
+
+~~~java
+// Timeout không có nghĩa là chưa xử lý: phải tra cứu trước khi gửi lại
+SendOutcome onTimeout(Invoice inv) {
+    // Trạng thái UNKNOWN: đóng băng hoá đơn thay thế cho giao dịch này
+    markUnknown(inv.id());
+
+    QueryResult q = taxClient.queryByOurNumber(inv.invoiceNo()); // số nội bộ đã gửi kèm
+    if (q.found() && q.hasTaxCode()) {
+        markAccepted(inv.id(), q.taxCode());   // phía thuế đã cấp mã, chỉ cập nhật nội bộ
+        return SendOutcome.ACCEPTED;
+    }
+    if (q.found() && q.rejected()) {
+        markRejected(inv.id(), q.reason());    // sửa dữ liệu rồi mới gửi lại
+        return SendOutcome.REJECTED;
+    }
+    if (q.confirmedNotReceived()) {
+        return resendSameNumber(inv);          // chưa nhận: gửi lại nguyên văn, cùng số cũ
+    }
+    return SendOutcome.STILL_UNKNOWN;          // chưa tra cứu được thì chờ, không đoán
+}
+~~~
+
+### Bảng trade-off
+| Cách xử lý timeout | Rủi ro | Đánh giá |
+|---|---|---|
+| Coi là thất bại, tạo hoá đơn mới gửi lại | Hai hoá đơn hợp lệ cho một lần bán nếu bản đầu đã được cấp mã | Nguy hiểm về pháp lý và kế toán |
+| Gửi lại cùng payload và cùng số hoá đơn | Nhà cung cấp có thể từ chối trùng nếu lần đầu đã qua | An toàn hơn khi có mã tham chiếu để đối chiếu, vẫn cần tra cứu để chắc chắn |
+| Vào UNKNOWN, tra cứu trước rồi mới quyết định | Thêm một lần gọi tra cứu và thời gian chờ | Cách đúng về nguyên tắc: biến chưa rõ thành đã rõ rồi mới hành động |
+
+### Lỗi hay gặp trên production
+- **Sửa trực tiếp hoá đơn đã cấp mã trong cơ sở dữ liệu:** nhanh gọn hôm nay, ngày mai đối chiếu với cơ quan thuế là lệch và không có dấu vết giải thích. Hoá đơn hợp lệ chỉ được nối chuỗi bằng hoá đơn mới.
+- **Tạo hoá đơn thay thế trong lúc bản gốc còn UNKNOWN:** đây là kẻ thù của bài toán này. Bản gốc có thể đã được cấp mã ngầm, bản thay thế lại được cấp mã thật, một giao dịch thành hai chứng từ hợp lệ.
+- **Dùng lại số hoá đơn bị bỏ phí:** dãy số liền mạch là thứ kiểm toán soi kỹ nhất. Số đã cấp mà không gửi phải có dòng nhật ký ghi lý do bỏ phí, không lặng lẽ quay vòng số đó cho khách khác.
+- **Điều chỉnh sai dấu:** hoá đơn điều chỉnh giảm tiền phải ghi giá trị âm theo quy ước của nhà cung cấp, ghi dương là cộng thêm tiền thay vì trừ. Tính tổng hiệu lực của chuỗi làm bước kiểm tra bắt buộc trước khi ký gửi.
+- **Tra cứu bằng mã tham chiếu không ổn định:** mỗi lần gửi lại mà đổi mã tham chiếu thì phía thuế không đối chiếu được hai lần gửi là một. Mã tham chiếu phải cố định theo số hoá đơn nội bộ ngay từ lần gửi đầu.
+
+### Ví dụ đời thực
+Một chuỗi bán lẻ xuất khoảng 12.000 hoá đơn mỗi ngày qua nhà cung cấp dịch vụ. **Triệu chứng:** tỉ lệ timeout khoảng 0,4 phần trăm, tức chừng 48 hoá đơn mỗi ngày rơi vào trạng thái chưa rõ, và kế toán phát hiện một hoá đơn gốc 110 triệu bị sai thuế suất. **Điều tra:** job tra cứu cho thấy trong 48 hoá đơn UNKNOWN, 41 bản thực ra đã được cấp mã (phản hồi bị mất trên đường về), 7 bản chưa đến được phía thuế. Quy trình cũ coi timeout là thất bại và tạo hoá đơn mới đã suýt sinh thêm bản hợp lệ thứ hai cho giao dịch khác trước đó. **Xử lý:** 41 hoá đơn cập nhật mã đã cấp mà không gửi lại, 7 hoá đơn gửi lại cùng số sau xác nhận chưa nhận, hoá đơn sai thuế suất xử lý bằng một hoá đơn điều chỉnh âm 22 triệu tham chiếu mã gốc. **Kết quả đo được:** tổng hiệu lực của chuỗi bị sai là 88 triệu khớp với tiền đúng, không có giao dịch nào có hai mã hợp lệ, và mọi khoảng trống trong dãy số đều có dòng nhật ký cấp số giải thích.
+
+### Trả lời mẫu khi phỏng vấn
+"Hoá đơn đã được cấp mã là chứng từ pháp lý nên em không bao giờ sửa trực tiếp trong cơ sở dữ liệu. Sai tiền thì em tạo hoá đơn điều chỉnh ghi phần chênh lệch âm, sai mã số thuế người mua thì tạo hoá đơn thay thế tham chiếu tới mã gốc, và toàn bộ nối thành một chuỗi để kế toán đi ngược được về hoá đơn đầu tiên. Phần khó nhất là timeout khi gửi: timeout chỉ nghĩa là em không nhận được câu trả lời, không nghĩa là phía thuế không xử lý. Vì vậy hoá đơn vào trạng thái UNKNOWN, em tra cứu theo số hoá đơn nội bộ đã gửi kèm: đã cấp mã thì chỉ cập nhật nội bộ, bị từ chối thì sửa dữ liệu, xác nhận chưa nhận mới gửi lại cùng số cũ. Trong lúc còn UNKNOWN, chỉ mục duy nhất theo giao dịch đóng băng mọi hoá đơn thay thế, nên không thể có hai hoá đơn hợp lệ cho một lần bán. Số hoá đơn cấp rồi thì không dùng lại, số bỏ phí ghi nhật ký lý do để kiểm toán đối chiếu dãy. Đối soát cuối ngày chỉ là lưới đỡ cuối, còn tra cứu trước khi gửi lại mới là chốt chặn chính."
+
+> Senior tip: Câu hỏi này thực chất kiểm tra một nguyên tắc của hệ phân tán: mất kết nối không đồng nghĩa thất bại. Ứng viên nói được timeout thì tra cứu trước khi gửi lại và đóng băng mọi hành động thay thế sẽ hơn hẳn ứng viên chỉ kể retry và hàng đợi.`,
+  follow: [
+    'Tra cứu phía cơ quan thuế cũng timeout nốt: hoá đơn UNKNOWN tồn tại bao lâu thì escalate cho người xử lý thủ công, và người đó được phép làm gì?',
+    'Hoá đơn điều chỉnh giảm tiền nhiều lần liên tiếp trên cùng một hoá đơn gốc: tổng hiệu lực của chuỗi được tính và kiểm tra ở bước nào trước khi ký gửi?',
+    'Một số hoá đơn đã cấp nhưng tiến trình chết trước khi gửi: khoảng trống trong dãy số được giải thích với kiểm toán thế nào?'
+  ],
+  tags: ['e-invoice', 'tax-authority', 'invoice-chain', 'adjustment', 'unknown-state', 'reconciliation', 'system-design']
 }
 
 );
