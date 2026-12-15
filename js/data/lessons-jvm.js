@@ -14424,5 +14424,686 @@ Trong production thay phần tự viết này bằng Caffeine recordStats() và 
   ],
   related: ['jvm-004', 'jvm-005'],
   tags: ['memory leak', 'cache', 'LRU', 'WeakReference', 'SoftReference']
+},
+{
+  id: 'lesson-jvm-047',
+  track: 'jvm',
+  order: 47,
+  title: 'Đọc thread dump JDK 17+: chết thật, chờ có chủ đích và lock giữ lúc đang chờ — ba kết luận khác nhau từ cùng một dump',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt BLOCKED nằm trong chu trình chờ (deadlock thật) với BLOCKED xếp hàng sau một lock và với WAITING lành của thread pool rảnh',
+    'Hiểu tùy chọn {{-l}} của {{jcmd Thread.print}} / {{jstack}} hiện chủ sở hữu của {{ReentrantLock}} (ownable synchronizer) ra sao và vì sao thiếu nó thì mất thông tin chủ sở hữu trong khối từng thread, dù bộ phát hiện deadlock của JVM vẫn báo chu trình ở cuối dump',
+    'Nhận ra bệnh "giữ lock trong lúc đang chờ việc khác" (ngủ, gọi mạng, chờ tín hiệu) dù dump không có chu trình nào',
+    'Biết giới hạn của bộ phát hiện deadlock trong JVM: không thấy deadlock cơ sở dữ liệu, khoá file hay lock phân tán',
+    'Viết bộ phân loại từ dữ liệu dump đã bóc tách: đếm trạng thái, tìm chu trình chờ, tìm lock bị chờ nhiều nhất và kết luận đúng mức',
+  ],
+  body: `**Tóm tắt:** Thấy nhiều thread {{BLOCKED}} không có nghĩa là deadlock. Ba tình huống trông giống nhau lúc mới nhìn nhưng xử lý ngược nhau: (1) các thread kẹp nhau thành **chu trình** giữ-chờ — chết thật, không tự hết; (2) hàng chục thread xếp hàng sau **một** lock trong khi chủ lock vẫn đang chạy — nghẽn kiểu đoàn xe, hệ thống vẫn tiến chậm; (3) chủ lock đang **ngủ hoặc chờ** một việc khác mà vẫn giữ lock — không có chu trình nhưng đoàn chờ vẫn dài mãi. Ngược lại, thread pool rảnh nằm ở {{WAITING}} là bình thường. Bài này dạy cách đọc dump JDK 17+ để tách ba tình huống đó ra, và viết chương trình phân loại tự động thay vì kết luận vội.
+
+### Thread dump là gì, lấy bằng lệnh nào
+**Thread dump** (ảnh chụp mọi thread) là bản ghi tại một thời điểm: mỗi thread gồm tên, trạng thái {{Thread.State}}, stack trace (danh sách các hàm đang gọi, dòng trên cùng là nơi thread đang đứng), và các dòng cho biết thread đang giữ hay đang chờ lock nào. Nó giống như bấm nút pause của camera an ninh: mọi người đứng yên một lát để chụp, rồi hoạt động tiếp.
+
+Để chụp được ảnh nhất quán, JVM buộc các thread dừng tạm ở **safepoint** — điểm an toàn trong code Java nơi JVM biết thread không đang sửa trạng thái nội bộ dở dang (ví dụ đổi cấu trúc một bảng băm). Vì thế lấy dump vài nghìn thread gây khựng vài chục mili giây; đủ dùng khi sự cố, đừng chạy vòng lặp mỗi giây trên production.
+
+Trên JDK 17+ dùng:
+~~~bash
+jcmd <pid> Thread.print -l
+jstack -l <pid>
+~~~
+Chữ {{-l}} là điểm mấu chốt của bài này (xem mục dưới). Trong container không cài sẵn công cụ JDK, gửi tín hiệu theo chuẩn Unix bằng lệnh {{kill -3 <pid>}}: JVM ghi thread dump ra stdout của tiến trình, không làm tiến trình chết. Trước khi restart một pod đang treo, luôn lưu dump ra file kèm thời gian — restart xong thì bằng chứng biến mất.
+
+### Bốn dòng quyết định trong một khối thread
+~~~text
+"http-nio-8080-exec-7" #84 daemon prio=5 os_prio=0 tid=0x00007f8c nid=0x2a03 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at com.shop.Config.refresh(Config.java:41)
+        - waiting to lock <0x000000076ab12345> (a java.lang.Object)
+        - locked <0x000000076ab67890> (a java.lang.Object)
+~~~
+Đọc từ trên xuống:
+- Dòng đầu: tên thread ({{http-nio-8080-exec-N}} là thread phục vụ request của Tomcat), chữ {{daemon}} nếu là thread nền (thread không daemon giữ JVM sống; daemon bị bỏ mặc khi JVM chuẩn bị tắt), và {{nid}} là id của thread ở tầng hệ điều hành, dùng để khớp với lệnh {{top -H}} / {{ps}} khi một thread đốt CPU.
+- Dòng {{Thread.State}}: trạng thái Java của thread (bảng bên dưới).
+- {{waiting to lock <địa chỉ>}}: thread đang chờ **vào** một monitor (chính là lệnh {{synchronized}}). Đây là dấu hiệu của {{BLOCKED}}. Địa chỉ trong dấu nhỏ hơn lớn hơn định danh của object lock: hai dòng có cùng địa chỉ là cùng một lock.
+- {{locked <địa chỉ>}}: thread này **đang giữ** monitor đó.
+- {{waiting on <địa chỉ>}}: thread vừa gọi {{Object.wait()}} trên object đó. Lưu ý đối xứng: {{wait()}} **nhả** monitor trước khi ngủ, nên thread này không còn giữ lock đó nữa — đừng đếm nó vào đoàn chờ.
+- {{parking to wait for <địa chỉ>}}: thread đang chờ trên một synchronizer của thư viện {{java.util.concurrent}} (ví dụ {{ReentrantLock}} công bằng, hoặc hàng đợi {{LinkedBlockingQueue}} của thread pool).
+
+### Tùy chọn -l: vì sao thiếu nó thì mất thông tin chủ sở hữu của ReentrantLock
+Monitor của {{synchronized}} là cấu trúc sẵn có trong JVM, nên dump thường luôn thấy chủ sở hữu. Còn {{ReentrantLock}}, {{ReentrantReadWriteLock}} thuộc thư viện {{java.util.concurrent}}: JVM gọi chúng là **ownable synchronizer** (synchronizer có chủ sở hữu mà ta hỏi được bằng {{getOwner()}}). Muốn dump in mục {{Locked ownable synchronizers:}} trong khối của thread đang giữ lock — liệt kê các synchronizer mà thread đó đang giữ — phải truyền {{-l}} cho {{jcmd Thread.print}} / {{jstack}}. Lưu ý một bẫy ngược: thiếu {{-l}} thì chỉ mất mục chi tiết trong khối từng thread; bộ phát hiện deadlock của JVM vẫn chạy độc lập với cờ này và vẫn in mục tự phát hiện ở cuối dump ({{Found one Java-level deadlock}}) đối với {{ReentrantLock}} trên JDK 17, kèm dòng cho biết lock đang chờ bị giữ bởi thread nào. Nói cách khác, cờ -l giúp bạn tự dựng đồ thị giữ-chờ và thấy chủ lock trong trường hợp tranh chấp chưa thành chu trình, chứ không phải điều kiện để JVM phát hiện deadlock.
+
+### Ba tình huống, ba cách xử lý
+| Tín hiệu trong dump | Kết luận | Tự hết không? | Xử lý |
+|---|---|---|---|
+| Chu trình giữ-chờ: A giữ L1 chờ L2, B giữ L2 chờ L1 | Deadlock thật | Không bao giờ (nếu không có timeout) | Thống nhất thứ tự lấy lock, hoặc {{tryLock}} có timeout kèm nhả lock đã giữ |
+| Nhiều thread cùng {{BLOCKED}} trên một địa chỉ, chủ lock vẫn {{RUNNABLE}} | Đoàn xe sau một lock nóng (convoy) | Có, nhưng tiến rất chậm | Thu hẹp phạm vi {{synchronized}}, chuyển lời gọi mạng/DB ra ngoài lock, cân nhắc lock mịn hơn |
+| Chủ lock đang {{TIMED_WAITING}} / {{WAITING}} vì ngủ, park hay chờ tín hiệu, vẫn giữ lock | Giữ lock trong lúc chờ việc khác | Chỉ khi việc chờ kết thúc | Đưa phần chờ ra ngoài vùng lock; vùng lock chỉ nên giữ vài việc cấp phát/chuyển trạng thái rất ngắn |
+| Worker của pool {{WAITING}} trên hàng đợi việc, không giữ lock nghiệp vụ nào | Rảnh bình thường | Không cần xử lý | Không làm gì; đây là trạng thái nơi thread pool đứng chờ việc mới |
+
+Vài chi tiết dễ bị hỏi ngược:
+- **Chu trình là điều kiện của deadlock, không phải chỉ "nhiều người chờ".** Một trăm thread xếp hàng sau một lock là đoàn xe; hai thread giữ-chờ vòng tròn là chết. Đếm số thread BLOCKED thôi là chưa đủ kết luận.
+- **Gọi {{interrupt()}} không cứu thread đang BLOCKED chờ monitor.** Ngắt chỉ đặt cờ ngắt; thread chờ vào monitor không kiểm tra cờ đó ở điểm chờ, nên {{Thread.sleep}} trong vùng {{synchronized}} cũng khác: sleep làm thread {{TIMED_WAITING}} nhưng **vẫn giữ monitor** (sleep không nhả lock), trong khi {{wait()}} thì nhả. Nhầm hai cái này là lỗi phỏng vấn rất phổ biến.
+- **{{join()}} và {{park()}} không hạn** đưa thread về {{WAITING}}: chờ thread khác kết thúc, hoặc chờ tín hiệu từ hàng đợi. Pool rảnh toàn {{WAITING}} là sức khỏe, không phải treo.
+- Thread ở trạng thái {{RUNNABLE}} chưa chắc đang chạy CPU: thread đang đọc socket cũng hiện {{RUNNABLE}} với frame trên cùng kiểu {{socketRead0}}. Muốn biết nó đang làm gì phải nhìn frame trên cùng của stack, không chỉ trạng thái.
+
+~~~flow
+title: Ba câu hỏi tách ba tình huống trong dump
+dir: TB
+q1{Có chu trình giữ-chờ không?}
+q1 -> dead[(Có: deadlock thật, không tự hết)]: có
+q1 -> q2{Có lock nào bị chờ bởi nhiều thread?}: không
+q2 -> q3{Chủ lock đang WAITING hay ngủ?}: có
+q2 -> convoy[(Đoàn xe: chủ lock vẫn chạy)]: không
+q3 -> hold[(Có: giữ lock lúc chờ việc khác)]: có
+q3 -> idle[(Không: WAITING lành của pool rảnh)]: không
+~~~
+Thứ tự câu hỏi quan trọng: chu trình luôn được xét trước, vì một dump vừa có chu trình vừa có lock nóng thì kết luận phải là deadlock. Bài tập dưới đây cài đúng thứ tự này.
+
+### Quy trình đọc nhanh một dump thật
+1. Kéo mục cuối dump xem có {{Found one Java-level deadlock}} không. Có thì ghi lại cặp thread và hai lock trong đó rồi mới phân tích tiếp.
+2. Gom các dòng {{waiting to lock}} theo địa chỉ: địa chỉ nào nhiều waiter nhất là lock nóng. Mở stack của thread đó xem dòng {{locked}} — đó là chủ lock.
+3. Nhìn frame trên cùng của chủ lock: đang gọi mạng/DB, đang ngủ, hay đang sửa dữ liệu thật?
+4. Lấy **ba dump cách nhau 5 đến 10 giây**. Chủ lock đứng nguyên một stack ở cả ba lần là kẹt thật; stack thay đổi là đang tiến dù chậm. Một dump đơn lẻ không phân biệt được hai trường hợp này.
+
+### Giới hạn: những thứ JVM không nhìn thấy
+Bộ phát hiện của JVM chỉ thấy lock Java **trong cùng một tiến trình**. Ba loại treo sau đây cho dump "sạch" mà hệ thống vẫn không tiến:
+- **Deadlock cơ sở dữ liệu:** hai transaction khoá hai dòng theo thứ tự ngược nhau. Thread Java đang {{RUNNABLE}} ở lời gọi JDBC chờ DB trả lời. Phải xem log khoá của DB (ví dụ {{pg_locks}} trên PostgreSQL), không phải thread dump.
+- **Lock phân tán và khoá file:** hai tiến trình (hoặc hai pod) chờ lock của nhau qua Redis/ZooKeeper hay file trên đĩa. Dump từng tiến trình một đều không có chu trình.
+- **Livelock / đói tài nguyên:** thread liên tục {{RUNNABLE}} nhưng không xong việc (quay vòng thử lại, chờ CPU vì quá nhiều thread). Cần nhìn CPU và nhiều dump liên tiếp, một dump là chưa đủ.
+
+Nếu nghi ngờ một thread kẹt ở code native (JNI: thư viện C/C++ gọi từ Java mà không bao giờ trả về), jstack/jcmd mặc định chỉ in stack Java. Trên JDK 17 không có tùy chọn {{-m}} cho {{jcmd Thread.print}} (lệnh chỉ nhận {{-l}} và {{-e}}), còn {{jstack -m}} với tiến trình đang chạy sẽ báo lỗi và chỉ sang công cụ {{jhsdb}}; để thấy cả frame native phía dưới, dùng {{jhsdb jstack --mixed --pid <pid>}} (thêm {{--locks}} nếu muốn kèm thông tin lock như cờ -l).
+
+### Ví dụ đời thực
+Một service thanh toán Java 17, heap 2 GB, 12 pod. p99 latency từ 180 ms vọt lên 9 giây, CPU chỉ 20 phần trăm nên không giống nghẽn CPU. Ba dump liên tiếp cho thấy 58 trong 60 thread HTTP đều {{BLOCKED}} chờ cùng một monitor, và mục cuối dump **không** có dòng deadlock nào — loại trừ chu trình. Chủ lock là thread làm mới cấu hình: nó giữ {{synchronized}} quanh cả đoạn gọi dịch vụ chống gian lận, bên trong có retry kèm {{Thread.sleep}} backoff 2 giây mỗi lần chờ. Vì sleep không nhả monitor, cả đoàn chờ đứng sau nó qua mỗi lần retry. Sửa: chỉ giữ lock trong vài micro giây để ghi snapshot cấu hình mới, toàn bộ lời gọi mạng và sleep chuyển ra ngoài vùng lock. Kết quả p99 về 210 ms, số thread BLOCKED tối đa còn 2. Bài học: thêm thread hay tăng heap đều vô dụng khi mọi thread xếp hàng sau một lock duy nhất.
+
+> Senior tip: Đừng đọc một dump rồi kết luận. Ba dump cách nhau vài giây phân biệt "đang chậm" với "đang kẹt" đáng tin hơn mọi suy đoán, và luôn lưu dump có timestamp vào file trước khi restart pod — sau restart, bằng chứng về chu trình hay khóa giữ lúc chờ sẽ biến mất.
+
+### Liên hệ phỏng vấn
+"Em lấy ba dump bằng {{jcmd <pid> Thread.print -l}} cách nhau 5 đến 10 giây, kèm cờ -l để thấy chủ sở hữu của ReentrantLock. Em dựng đồ thị giữ-chờ: có chu trình là deadlock thật và không tự hết; nhiều thread chờ một lock mà chủ vẫn RUNNABLE là đoàn xe do lock nóng; chủ lock đang TIMED_WAITING mà vẫn giữ lock là bệnh giữ lock lúc chờ. Thread pool rảnh nằm WAITING là bình thường. Em cũng lưu ý bộ phát hiện của JVM chỉ thấy lock Java trong tiến trình, nên deadlock cơ sở dữ liệu hay lock phân tán phải kiểm tra ở tầng đó."
+
+> Senior tip: Câu hỏi phỏng vấn hay bẫy nhất là "nhiều thread BLOCKED có phải deadlock không?" — đáp án chuẩn là chưa chắc: chỉ chu trình giữ-chờ mới là deadlock, còn lại là đoàn xe hoặc giữ lock lúc chờ, và cách sửa cho ba bệnh hoàn toàn khác nhau.`,
+  exercises: [
+    {
+      title: 'DumpVerdict: phân loại dump thành deadlock, giữ lock lúc chờ, đoàn xe hay lành',
+      prompt: `Bộ phân loại đầu vào đã bóc tách sẵn từ text dump thành các đối tượng {{TInfo}}:
+- {{name}}: tên thread;
+- {{state}}: trạng thái dạng chuỗi như {{"BLOCKED"}}, {{"WAITING"}}, {{"TIMED_WAITING"}}, {{"RUNNABLE"}};
+- {{waitingFor}}: địa chỉ lock thread đang chờ, hoặc {{null}} nếu không chờ lock nào;
+- {{holding}}: tập địa chỉ lock thread đang giữ.
+
+Hãy cài đặt {{DumpVerdict}} theo đúng thứ tự ưu tiên kết luận:
+- {{countByState()}}: đếm số thread theo từng trạng thái (chỉ gồm trạng thái xuất hiện).
+- {{deadlockThreads()}}: các thread **nằm trong chu trình** giữ-chờ (đi theo cạnh thread → chủ lock nó chờ mà quay lại điểm xuất phát), sắp xếp theo tên tăng dần. Thread chỉ đứng ở "đuôi" dẫn vào chu trình chứ không nằm trong vòng thì **không** được liệt kê. Không có chu trình thì trả về danh sách rỗng.
+- {{mostWaitedLock()}}: lock có nhiều thread chờ nhất (thread có {{waitingFor}} khác null). Hoà thì chọn địa chỉ nhỏ hơn theo thứ tự chuỗi. Không ai chờ lock nào thì trả về {{null}}.
+- {{verdict()}}: nếu có chu trình thì trả {{"DEADLOCK"}}. Ngược lại, nếu lock bị chờ nhiều nhất có chủ sở hữu đang ở trạng thái {{"WAITING"}} hoặc {{"TIMED_WAITING"}} (giữ lock trong lúc chờ việc khác) thì trả {{"LOCK_HELD_WHILE_WAITING"}}. Ngược lại, nếu vẫn còn lock bị chờ thì trả {{"CONTENDED"}}. Cuối cùng, nếu không ai chờ lock nào thì trả {{"HEALTHY"}}.
+
+Danh sách thread null thì coi như rỗng. Một lock có thể giả định chỉ có tối đa một chủ trong dữ liệu đầu vào.`,
+      starter: `class TInfo {
+    final String name;
+    final String state;
+    final String waitingFor;
+    final Set<String> holding;
+
+    TInfo(String name, String state, String waitingFor, Set<String> holding) {
+        this.name = name;
+        this.state = state;
+        this.waitingFor = waitingFor;
+        this.holding = holding;
+    }
+}
+
+class DumpVerdict {
+    private final List<TInfo> threads;
+
+    DumpVerdict(List<TInfo> threads) {
+        this.threads = threads == null ? List.of() : threads;
+    }
+
+    Map<String, Integer> countByState() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> deadlockThreads() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String mostWaitedLock() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    String verdict() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static TInfo t(String name, String state, String waitingFor, String... holding) {
+        return new TInfo(name, state, waitingFor, new HashSet<>(Arrays.asList(holding)));
+    }
+    public static void main(String[] args) {
+        check("đếm trạng thái", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("a", "BLOCKED", "L1"), t("b", "BLOCKED", "L1"),
+                t("c", "WAITING", null), t("d", "RUNNABLE", null),
+                t("e", "TIMED_WAITING", null)));
+            eq(Map.of("BLOCKED", 2, "WAITING", 1, "RUNNABLE", 1, "TIMED_WAITING", 1), v.countByState());
+        });
+        check("chu trình hai thread là deadlock, đuôi không bị tính oan", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("A", "BLOCKED", "L2", "L1"),
+                t("B", "BLOCKED", "L1", "L2"),
+                t("D", "BLOCKED", "L1")));
+            eq(List.of("A", "B"), v.deadlockThreads());
+            eq("DEADLOCK", v.verdict());
+        });
+        check("chu trình ba thread", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("A", "BLOCKED", "L2", "L1"),
+                t("B", "BLOCKED", "L3", "L2"),
+                t("C", "BLOCKED", "L1", "L3")));
+            eq(List.of("A", "B", "C"), v.deadlockThreads());
+            eq("DEADLOCK", v.verdict());
+        });
+        check("đoàn xe sau lock nóng, chủ đang chạy", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("owner", "RUNNABLE", null, "L1"),
+                t("w1", "BLOCKED", "L1"), t("w2", "BLOCKED", "L1"), t("w3", "BLOCKED", "L1")));
+            eq(List.of(), v.deadlockThreads());
+            eq("L1", v.mostWaitedLock());
+            eq("CONTENDED", v.verdict());
+        });
+        check("chủ giữ lock trong lúc ngủ chờ", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("owner", "TIMED_WAITING", null, "L1"),
+                t("w1", "BLOCKED", "L1"), t("w2", "BLOCKED", "L1")));
+            eq("L1", v.mostWaitedLock());
+            eq("LOCK_HELD_WHILE_WAITING", v.verdict());
+        });
+        check("pool rảnh toàn WAITING là lành", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("pool-1", "WAITING", null), t("pool-2", "WAITING", null),
+                t("main", "RUNNABLE", null)));
+            eq(null, v.mostWaitedLock());
+            eq(List.of(), v.deadlockThreads());
+            eq("HEALTHY", v.verdict());
+        });
+        check("hoà lock nóng chọn địa chỉ nhỏ hơn", () -> {
+            DumpVerdict v = new DumpVerdict(List.of(
+                t("owner2", "RUNNABLE", null, "L2"),
+                t("owner1", "RUNNABLE", null, "L1"),
+                t("w1", "BLOCKED", "L2"), t("w2", "BLOCKED", "L1")));
+            eq("L1", v.mostWaitedLock());
+            eq("CONTENDED", v.verdict());
+        });
+        check("danh sách null và rỗng là lành", () -> {
+            eq("HEALTHY", new DumpVerdict(null).verdict());
+            eq("HEALTHY", new DumpVerdict(List.of()).verdict());
+            eq(Map.of(), new DumpVerdict(List.of()).countByState());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class TInfo {
+    final String name;
+    final String state;
+    final String waitingFor;
+    final Set<String> holding;
+
+    TInfo(String name, String state, String waitingFor, Set<String> holding) {
+        this.name = name;
+        this.state = state;
+        this.waitingFor = waitingFor;
+        this.holding = holding;
+    }
+}
+
+class DumpVerdict {
+    private final List<TInfo> threads;
+    private final Map<String, TInfo> byName = new LinkedHashMap<>();
+    private final Map<String, String> ownerOfLock = new HashMap<>();
+
+    DumpVerdict(List<TInfo> threads) {
+        this.threads = threads == null ? List.of() : threads;
+        for (TInfo th : this.threads) {
+            byName.put(th.name, th);
+            if (th.holding != null) {
+                for (String lock : th.holding) ownerOfLock.putIfAbsent(lock, th.name);
+            }
+        }
+    }
+
+    Map<String, Integer> countByState() {
+        Map<String, Integer> counts = new HashMap<>();
+        for (TInfo th : threads) counts.merge(th.state, 1, Integer::sum);
+        return counts;
+    }
+
+    private String nextThread(String threadName) {
+        TInfo th = byName.get(threadName);
+        if (th == null || th.waitingFor == null) return null;
+        return ownerOfLock.get(th.waitingFor);
+    }
+
+    List<String> deadlockThreads() {
+        Set<String> inCycle = new TreeSet<>();
+        for (TInfo startThread : threads) {
+            Map<String, Integer> position = new LinkedHashMap<>();
+            String cur = startThread.name;
+            while (cur != null && !position.containsKey(cur)) {
+                position.put(cur, position.size());
+                cur = nextThread(cur);
+            }
+            if (cur != null) {
+                int from = position.get(cur);
+                for (Map.Entry<String, Integer> e : position.entrySet()) {
+                    if (e.getValue() >= from) inCycle.add(e.getKey());
+                }
+            }
+        }
+        return new ArrayList<>(inCycle);
+    }
+
+    String mostWaitedLock() {
+        Map<String, Integer> counts = new TreeMap<>();
+        for (TInfo th : threads) {
+            if (th.waitingFor != null) counts.merge(th.waitingFor, 1, Integer::sum);
+        }
+        String best = null;
+        int max = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (e.getValue() > max) { max = e.getValue(); best = e.getKey(); }
+        }
+        return best;
+    }
+
+    String verdict() {
+        if (!deadlockThreads().isEmpty()) return "DEADLOCK";
+        String hot = mostWaitedLock();
+        if (hot == null) return "HEALTHY";
+        String ownerName = ownerOfLock.get(hot);
+        TInfo owner = ownerName == null ? null : byName.get(ownerName);
+        if (owner != null && ("WAITING".equals(owner.state) || "TIMED_WAITING".equals(owner.state))) {
+            return "LOCK_HELD_WHILE_WAITING";
+        }
+        return "CONTENDED";
+    }
+}`,
+      hints: [
+        'Dựng bảng lock → chủ lock từ trường {{holding}} trước; cạnh chờ của một thread là {{waitingFor}} → chủ lock đó.',
+        'Tìm chu trình bằng cách đi từ mỗi thread và ghi vị trí từng thread đã thăm trong một {{LinkedHashMap}}; khi quay lại một thread đã có trong đường đi, phần từ vị trí đó trở đi là chu trình, phần đầu đường đi chỉ là đuôi.',
+        'Đếm waiter bằng {{TreeMap}} để duyệt theo thứ tự chuỗi ổn định; chỉ thay kết quả khi số đếm lớn hơn hẳn thì trường hợp hoà tự giữ địa chỉ nhỏ hơn.',
+        'Thứ tự kết luận: chu trình trước, rồi mới xét chủ lock nóng có đang WAITING/TIMED_WAITING không, cuối cùng mới là CONTENDED hoặc HEALTHY.',
+      ],
+      explain: `Điểm mấu chốt là **tách "nhiều người chờ" khỏi "chờ vòng tròn"**. Chu trình được tìm bằng đồ thị giữ-chờ: từ mỗi thread, đi theo cạnh "thread này chờ lock do thread kia giữ". Khi đường đi quay lại một thread đã xuất hiện trong chính đường đi đó, các thread từ vị trí quay lại trở đi nằm trong vòng; thread đứng trước vị trí đó (như D chờ A) chỉ là đuôi dẫn vào vòng nên không bị liệt kê oan. Đây chính là cách JVM tự phát hiện deadlock cho monitor và ownable synchronizer, và cũng là lý do một đoàn xe 58 thread sau một lock không tạo thành kết luận deadlock.
+
+Lỗi hay gặp:
+- Kết luận deadlock chỉ từ số đếm thread BLOCKED cao: đoàn xe sau lock nóng cũng có số đếm cao như vậy, nhưng cách sửa là thu hẹp vùng lock chứ không phải đổi thứ tự lấy lock.
+- Quên thứ tự ưu tiên: một dump có cả chu trình lẫn lock nóng mà trả về CONTENDED là sai mức nghiêm trọng.
+- Đánh dấu mọi thread chạm tới chu trình đều là "trong deadlock", kể cả đuôi dẫn vào vòng.
+
+Giới hạn của bài tập có chủ đích: quy tắc nhận diện giữ-lock-lúc-chờ ở đây chỉ xét chủ lock ở {{WAITING}}/{{TIMED_WAITING}}. Trên production thật, chủ lock đang {{RUNNABLE}} ở frame đọc socket bên trong {{synchronized}} cũng là giữ lock lúc chờ I/O — lúc đó phải nhìn thêm frame trên cùng của stack, đúng như quy trình đọc dump ở phần lý thuyết. Còn deadlock cơ sở dữ liệu hay lock phân tán thì không khai thác được từ dữ liệu đầu vào này, vì chúng nằm ngoài tiến trình Java.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Cờ {{-l}} khi lấy thread dump bằng {{jcmd Thread.print}} / {{jstack}} có tác dụng gì?',
+      options: [
+        'Bắt JVM chạy GC trước khi chụp để dump sạch hơn',
+        'In thêm chủ sở hữu của ownable synchronizer như {{ReentrantLock}} để dựng được đồ thị giữ-chờ',
+        'Chỉ chụp các thread daemon',
+        'Tự động gửi dump tới một máy chủ khác',
+      ],
+      answer: 1,
+      explain: `Thiếu cờ -l, dump không in mục Locked ownable synchronizers trong khối của từng thread, nên không thấy trực tiếp thread đó đang giữ ReentrantLock nào khi tự dựng đồ thị giữ-chờ — nhất là trường hợp tranh chấp chưa thành chu trình. Tuy nhiên bộ phát hiện deadlock của JVM vẫn làm việc độc lập với cờ này và vẫn in mục Found one Java-level deadlock ở cuối dump kể cả với ReentrantLock (JDK 17). Monitor của synchronized vốn luôn hiện chủ qua dòng locked nên không cần cờ này. Các phương án còn lại không liên quan tới ý nghĩa của cờ.`,
+    },
+    {
+      q: '50 thread cùng BLOCKED chờ một lock, chủ lock vẫn RUNNABLE và không có chu trình giữ-chờ nào. Đây là tình huống gì?',
+      options: [
+        'Deadlock chắc chắn, phải restart tiến trình',
+        'Đoàn xe sau một lock nóng: hệ thống vẫn tiến nhưng chậm, nên thu hẹp phạm vi synchronized hoặc chuyển lời gọi chậm ra ngoài lock',
+        'Thread pool rảnh bình thường',
+        'Lỗi tràn bộ nhớ heap',
+      ],
+      answer: 1,
+      explain: `Deadlock thật cần chu trình giữ-chờ, ở đây không có. Nhiều waiter trên một lock mà chủ vẫn đang chạy là nghẽn kiểu đoàn xe — sửa bằng thu hẹp vùng lock (đặc biệt không gọi mạng/DB trong khi giữ lock). Pool rảnh thì nằm ở WAITING chứ không BLOCKED, còn tràn heap là chuyện bộ nhớ, không thể hiện qua trạng thái thread này.`,
+    },
+    {
+      q: 'Một thread đang {{Thread.sleep(2000)}} ở trạng thái TIMED_WAITING trong khi đang giữ một monitor. Monitor đó có được nhả trong lúc ngủ không?',
+      options: [
+        'Có, giống hệt Object.wait()',
+        'Không, sleep không nhả monitor; chỉ wait() mới nhả trước khi ngủ',
+        'Có, nhưng chỉ khi thời gian ngủ từ 1 giây trở lên',
+        'Không đời nào giữ được lock quá vài mili giây',
+      ],
+      answer: 1,
+      explain: `Thread.sleep thay đổi trạng thái thành TIMED_WAITING nhưng không nhả bất kỳ lock nào — đây chính là bệnh giữ lock lúc chờ. Object.wait() thì ngược lại: nó nhả monitor được chỉ định rồi mới ngủ, và phải lấy lại monitor trước khi tiếp tục. Chính sự khác biệt này làm cho sleep trong synchronized trở thành một anti-pattern kinh điển.`,
+    },
+    {
+      q: 'Hệ thống treo hẳn nhưng cả ba thread dump đều sạch, mục cuối dump không báo deadlock. Nguyên nhân nào vẫn có thể xảy ra?',
+      options: [
+        'Không thể, dump sạch thì hệ thống không treo',
+        'Hai transaction cơ sở dữ liệu khoá hai dòng theo thứ tự ngược nhau',
+        'Thread pool có quá nhiều thread WAITING',
+        'JVM đã tự sửa mọi deadlock',
+      ],
+      answer: 1,
+      explain: `Bộ phát hiện trong JVM chỉ thấy lock Java trong cùng tiến trình. Deadlock ở tầng cơ sở dữ liệu (và lock phân tán, khoá file) làm thread Java đứng ở lời gọi JDBC trong trạng thái RUNNABLE, dump không có chu trình nào. Phải kiểm tra ở tầng DB, ví dụ bảng pg_locks trên PostgreSQL. Pool rảnh WAITING là bình thường, và JVM không tự sửa deadlock — nó chỉ phát hiện rồi in ra mục Found one Java-level deadlock.`,
+    },
+  ],
+  related: ['jvm-029', 'jvm-030', 'jvm-007'],
+  tags: ['thread dump', 'deadlock', 'jcmd', 'ownable synchronizer', 'hot lock'],
+},
+{
+  id: 'lesson-jvm-048',
+  track: 'jvm',
+  order: 48,
+  title: 'Cache static đã có giới hạn vẫn vô dụng khi key chứa phần duy nhất mỗi request: chuẩn hoá key, bound LRU và đọc hit rate',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích vì sao gắn giới hạn kích thước (bound) chỉ chặn được OOM chứ không cứu được một cache có hit rate gần 0 vì key sai',
+    'Nhận diện ba cách key tự phá cache: chứa request-id/timestamp duy nhất, chứa query người dùng kiểm soát vô hạn, chứa dữ liệu lớn trong chính key',
+    'Chuẩn hoá key bằng cách tách phần nghiệp vụ ổn định (mã sản phẩm, locale) khỏi phần nhiễu một lần duy nhất trước mọi thao tác put/get',
+    'Đọc hit rate để phân biệt "cache quá nhỏ" với "key sai / làm việc không có lần lặp thứ hai", kể cả hiện tượng quét tuần tự đẩy dữ liệu nóng ra khỏi cache (cache pollution)',
+    'Biết khi nào nên bỏ cache hẳn thay vì nới giới hạn',
+  ],
+  body: `**Tóm tắt:** Bài trước trong track này đã dạy bounded cache bằng LRU để chống rò bộ nhớ. Bài này đi tiếp một lớp nữa: một cache **đã có giới hạn** vẫn có thể vừa tốn bộ nhớ vừa vô dụng, nếu key chứa phần thay đổi ở mọi request (request-id, session, timestamp, tham số tracking). Khi đó không bao giờ có lần tra thứ hai trúng cùng một key: hit rate quanh 0 phần trăm, entry bị đuổi đi liên tục chỉ để thay entry khác cũng không bao giờ được dùng lại. Cách chữa không phải nới bound, mà là **chuẩn hoá key** về phần nghiệp vụ ổn định, rồi mới đo hit rate để quyết định cache có đáng tồn tại không.
+
+### Nhắc lại gốc rễ trong 30 giây
+Một field {{static}} là GC root: nó sống theo classloader, thường là suốt đời ứng dụng. Map tĩnh không giới hạn thì mọi object map trỏ tới đều reachable, GC không thu được dù nghiệp vụ đã xong — đó là memory leak kinh điển của lesson-jvm-001 và 046. Bounded cache (ví dụ {{LinkedHashMap}} access-order với {{removeEldestEntry}}, hoặc Caffeine {{maximumSize}}) chặn được đường tăng vô hạn đó. Nhưng bound chỉ trả lời câu hỏi "giữ tối đa bao nhiêu", nó không trả lời câu hỏi "giữ những gì có được dùng lại không". Sai key làm câu hỏi thứ hai hỏng hoàn toàn.
+
+### Ba cách key tự phá cache
+**Cách 1: key chứa phần duy nhất của từng request.** Ví dụ key là toàn bộ URL kèm request-id: {{/product/123?req=9f2c...}} hay chuỗi {{product:123|session:ab12...|ts:1739...}}. Hai request liên tiếp hỏi cùng một sản phẩm nhưng sinh hai key khác nhau, nên cache không bao giờ hit lần hai. Đây là lỗi thiết kế âm thầm nhất: size cache vẫn bị bound chặn, không OOM, không ai báo động — chỉ là tốn RAM và CPU cấp phát cho một cache không làm gì cả.
+
+**Cách 2: key chứa dữ liệu người dùng kiểm soát không giới hạn.** Query string có thể chứa tham số theo dõi ({{utm_source}}), bộ lọc tuỳ ý, hay chuỗi tìm kiếm tự do của người dùng. Số tổ hợp key gần như vô hạn theo định nghĩa, nên tỉ lệ trùng lặp tự nhiên đã thấp; kể cả khi có trùng thì việc đầu tiên là phải cắt bỏ phần không mang ý nghĩa nghiệp vụ trước khi đưa vào cache.
+
+**Cách 3: key quá lớn.** Dùng cả câu truy vấn dài, cả bản ghi JSON, hay cả body request làm key: mỗi entry tự nó đã nặng hàng chục KB. Bound theo số entry (ví dụ 10.000 entry) vẫn có thể giữ 200 MB chỉ riêng phần key. Bound đúng phải tính theo trọng lượng (byte của key cộng value) khi kích thước entry dao động lớn — nhưng với cách 1 và 2, sửa trọng lượng cũng không cứu được hit rate.
+
+### Tính toán hậu quả bằng số liệu
+Một service nhận 2.000 request/giây, key cache gồm cả request-id, value là bản đáp ứng 20 KB, bound 10.000 entry:
+- Mỗi giây sinh 2.000 entry **mới hoàn toàn**, không entry nào được đọc lần hai: hit rate 0 phần trăm.
+- Bound 10.000 bị thay hết sau 5 giây. Toàn bộ "cache" chỉ là một băng chuyền: vào trước ra trước, giữ tối đa khoảng 10.000 nhân 20 KB bằng 200 MB — đã chạm giới hạn OOM mà vẫn vô dụng.
+- Dòng cấp phát rác: 2.000 entry/giây nhân 20 KB bằng khoảng 40 MB/giây object mới chỉ để đổ vào cache rồi đuổi đi. Young generation bị kích thích liên tục, GC trẻ chạy dày hơn không cần thiết.
+- Tăng bound lên 100.000 chỉ làm băng chuyền dài ra gấp mười: giữ 2 GB rác thay vì 200 MB, hit rate vẫn 0 phần trăm. Đây là dấu hiệu chẩn đoán quan trọng nhất: **nới bound mà hit rate không đổi thì vấn đề nằm ở key, không nằm ở kích thước**.
+
+### Chuẩn hoá key: tách phần nghiệp vụ khỏi phần nhiễu
+Quy tắc kiểm tra một key có hợp lệ không có hai chiều:
+- Hai request khác nhau ở phần nhiễu (session khác, request-id khác, timestamp khác) nhưng cùng câu hỏi nghiệp vụ phải sinh **cùng** key.
+- Hai câu hỏi nghiệp vụ khác nhau (sản phẩm khác, locale khác, phiên bản dữ liệu khác) phải sinh **key khác** nhau.
+
+Phần nghiệp vụ ổn định thường là mã định danh của thực thể dữ liệu và các biến thể có ý nghĩa: productId, locale, phiên bản schema. Phần nhiễu cần loại trước khi vào cache: request-id, session id, timestamp truy vấn, tham số tracking, và đường dẫn không liên quan tới dữ liệu được cache.
+
+Trong bài tập dưới đây, key thô có dạng {{bizKey|nonce}} trong đó nonce là phần nhiễu duy nhất mỗi lần gọi. Việc chuẩn hoá là tách lấy phần trước dấu gạch đứng, áp dụng **một lần duy nhất** ở đầu cả {{put}} lẫn {{get}} — nếu chỉ chuẩn hoá một phía, phía còn lại sẽ không bao giờ gặp được entry đã lưu (đây là lỗi thực tế rất hay gặp khi sửa cache cũ: quên sửa một trong hai nơi).
+
+Trên production, chuẩn hoá bằng một hàm tường minh như {{cacheKeyOf(productId, locale)}} trả về một object key bất biến có {{equals}}/{{hashCode}} đúng, thay vì nối chuỗi tuỳ hứng ở nhiều nơi gọi khác nhau.
+
+### Đọc hit rate như một bác sĩ đọc nhiệt độ
+Hit rate bằng hits chia (hits cộng misses), chỉ nên đọc sau thời gian warm-up (khởi động, nạp dữ liệu nóng ban đầu):
+
+| Quan sát | Kết luận nghiêng về đâu | Thử nghiệm phân biệt |
+|---|---|---|
+| Hit rate gần 0 dù traffic nghiệp vụ lặp lại rõ ràng | Key chứa phần duy nhất mỗi request, hoặc dữ liệu không có lần dùng lại thứ hai | Nới bound gấp đôi: hit rate không đổi nghĩa là key/cách dùng sai |
+| Hit rate tăng rõ khi nới bound | Working set (tập dữ liệu đang nóng) lớn hơn sức chứa hiện tại | Cân nhắc tăng bound có kiểm soát kèm theo dõi bộ nhớ |
+| Hit rate cao nhưng bộ nhớ vẫn tăng | Entry quá nặng hoặc value giữ đồ thị lớn | Đo trọng lượng trung bình mỗi entry, không chỉ đếm entry |
+
+Một hiện tượng liên quan hay bị đổ oan cho "cache nhỏ": **cache pollution do quét tuần tự**. Một job duyệt một triệu key mỗi key đúng một lần (đối soát đêm, export toàn bộ) sẽ đẩy hết dữ liệu nóng ra khỏi cache LRU thuần, vì LRU tin rằng key vừa chạm tới là quan trọng. Dữ liệu quét một lần không thuộc về cùng một cache với dữ liệu nóng lặp lại — tách cache, hoặc bỏ qua cache cho đường quét, thường đúng hơn là tăng bound.
+
+### Khi nào nên bỏ cache hẳn
+Bound và chuẩn hoá key không cứu được mọi trường hợp. Hãy bỏ cache (hoặc không cache) khi: dữ liệu vốn duy nhất theo bản chất (mỗi request một bản ghi mới không ai đọc lại); dữ liệu thay đổi nhanh hơn chu kỳ tái dùng (cache chỉ vừa nạp đã hết hạn); hoặc không trích ra được key nghiệp vụ ổn định. Một cache có hit rate 0 phần trăm lần nào cũng là **thuế** thuần tuý: RAM, CPU cấp phát, độ phức tạp vận hành — mà không đổi lại độ trễ nào.
+
+~~~flow
+title: Hit rate gần 0 sau warm-up: đi đường nào?
+dir: TB
+hit{Hit rate tăng khi nới bound?}
+hit -> key[Sai ở key: chuẩn hoá về khóa nghiệp vụ]: không đổi
+hit -> big[Working set lớn hơn bound hiện tại]: tăng rõ
+key -> recheck{Đo lại hit rate sau chuẩn hoá}
+recheck -> keep[(Hit rate tử tế: giữ cache có bound)]: cao
+recheck -> drop[(Vẫn gần 0: bỏ cache đường này)]: thấp
+big -> keep
+~~~
+Chuẩn hoá key luôn phải làm trước khi kết luận bỏ cache: một cache sai key bị bỏ oan thì mất cả cơ hội tăng tốc thật sự phía sau nó.
+
+### Ví dụ đời thực
+Một catalog thương mại điện tử cache trang sản phẩm với key là toàn URL gồm cả {{utm_source}}, session id và dấu thời gian truy cập. Sau warm-up hit rate đo được 3 phần trăm, heap dao động quanh mức bound 10.000 entry nhưng GC trẻ chạy liên tục vì băng chuyền entry quay nhanh. Team chuẩn hoá key thành productId cộng locale, bound giữ nguyên 10.000 kèm TTL 10 phút trên Caffeine. Hit rate lên 94 phần trăm, heap ổn định ở 1,1 GB, tải cơ sở dữ liệu giảm khoảng 70 phần trăm vào giờ cao điểm. Lưu ý trong câu chuyện này: bound không hề thay đổi — thứ thay đổi là **định nghĩa của key**, và đó chính là thứ quyết định hit rate.
+
+> Senior tip: Mọi cache trên production nên xuất ba metric size, hit rate và số lần đuổi entry ngay từ ngày đầu. Cache không có hit rate được theo dõi là cache mù: nó có thể đã vô dụng từ ngày deploy mà không ai biết, và lần đầu tiên bạn phát hiện là lúc nhìn thấy băng chuyền entry trong heap dump.
+
+### Liên hệ phỏng vấn
+"Bound bằng LRU chỉ chặn được OOM do cache tĩnh tăng vô hạn, nó không cứu được cache sai key. Nếu key chứa request-id, session hay timestamp thì hit rate gần như 0 dù bound còn nguyên, và nới bound chỉ làm băng chuyền chứa rác dài thêm. Em chuẩn hoá key về phần nghiệp vụ ổn định — cùng câu hỏi nghiệp vụ thì cùng key, khác nghiệp vụ thì khác key — áp dụng ở cả put lẫn get, rồi mới đọc hit rate: tăng bound mà hit rate không đổi là dấu hiệu key sai, còn hit rate vẫn gần 0 sau chuẩn hoá thì em bỏ cache đường đó. Job quét tuần tự một lần từng key là trường hợp riêng vì nó đẩy dữ liệu nóng ra khỏi LRU."
+
+> Senior tip: Khi phỏng vấn hỏi "cache của bạn có bound rồi sao vẫn tốn bộ nhớ", hãy trả lời bằng hit rate và định nghĩa key trước khi nói tới kích thước: phần lớn sự cố cache trên production là key sai hoặc entry quá nặng, rất ít là do bound đặt chưa đủ lớn.`,
+  exercises: [
+    {
+      title: 'NormalizingCache: chuẩn hoá key trước khi vào cache LRU có bound và thống kê',
+      prompt: `Class {{NormalizingCache}} ở bản hiện tại lưu entry theo **key thô** và không có giới hạn, nên hit rate bằng 0 và bộ nhớ tăng vô hạn. Hãy sửa nó thành cache đúng theo đặc tả:
+
+Key thô có dạng {{bizKey|nonce}}: phần trước dấu gạch đứng là khóa nghiệp vụ ổn định, phần sau là nhiễu duy nhất của từng lần gọi (request-id, session...). Mọi thao tác phải chuẩn hoá về bizKey **trước** khi chạm vào map.
+- {{NormalizingCache(int maxSize)}}: sức chứa tối đa theo số entry đã chuẩn hoá. {{maxSize}} nhỏ hơn hoặc bằng 0 thì ném {{IllegalArgumentException}}.
+- {{put(String rawKey, int value)}}: lưu theo bizKey đã chuẩn hoá. Ghi đè cùng một bizKey (dù nonce khác) không làm tăng size và không tính là eviction.
+- {{get(String rawKey)}}: tra theo bizKey đã chuẩn hoá; tìm thấy thì tăng {{hits}} và trả về value, không thấy thì tăng {{misses}} và trả về {{null}}. {{get}} làm mới thứ tự LRU.
+- Khi số entry chuẩn hoá vượt {{maxSize}} thì loại entry ít dùng nhất (LRU) và tăng {{evictions}}.
+- {{size()}}: số entry theo bizKey. {{hitRate()}}: hits chia (hits cộng misses), bằng 0.0 khi chưa có lần get nào.
+- Key thô null thì ném {{NullPointerException}} ở cả put lẫn get. Key không có dấu gạch đứng thì dùng nguyên bản làm bizKey.`,
+      starter: `class NormalizingCache {
+    private final Map<String, Integer> map = new HashMap<>(); // bản lỗi: key thô, không bound
+    private int hits;
+    private int misses;
+    private int evictions;
+
+    NormalizingCache(int maxSize) {
+        // TODO: kiểm tra maxSize và khởi tạo map LRU có bound
+    }
+
+    void put(String rawKey, int value) {
+        map.put(rawKey, value); // TODO: chuẩn hoá key
+    }
+
+    Integer get(String rawKey) {
+        return map.get(rawKey); // TODO: chuẩn hoá key và đếm hit/miss
+    }
+
+    int size() { return map.size(); }
+    int hits() { return hits; }
+    int misses() { return misses; }
+    int evictions() { return evictions; }
+    double hitRate() { return 0.0; }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void throwsType(Class<?> type, Runnable r) {
+        try { r.run(); } catch (Throwable t) {
+            if (type.isInstance(t)) return;
+            throw new AssertionError("ném sai loại: " + t);
+        }
+        throw new AssertionError("phải ném " + type.getSimpleName());
+    }
+    public static void main(String[] args) {
+        check("khác nonce cùng bizKey thì hit", () -> {
+            NormalizingCache c = new NormalizingCache(10);
+            c.put("p1|req-001", 100);
+            eq(100, c.get("p1|req-999"));
+            eq(1, c.hits());
+            eq(0, c.misses());
+            eq(1, c.size());
+        });
+        check("khác bizKey thì miss", () -> {
+            NormalizingCache c = new NormalizingCache(10);
+            c.put("p1|a", 7);
+            eq(null, c.get("p2|a"));
+            eq(0, c.hits());
+            eq(1, c.misses());
+        });
+        check("ghi đè cùng bizKey khác nonce không tăng size và không evict", () -> {
+            NormalizingCache c = new NormalizingCache(2);
+            c.put("p|a", 1);
+            c.put("p|b", 2);
+            eq(1, c.size());
+            eq(0, c.evictions());
+            eq(2, c.get("p|c"));
+        });
+        check("bound LRU tính theo bizKey đã chuẩn hoá", () -> {
+            NormalizingCache c = new NormalizingCache(2);
+            c.put("a|1", 1);
+            c.put("b|2", 2);
+            eq(1, c.get("a|zzz"));   // a vừa dùng nên b thành cũ nhất
+            c.put("c|3", 3);          // vượt bound: loại b
+            eq(2, c.size());
+            eq(1, c.evictions());
+            eq(null, c.get("b|khac"));
+            eq(1, c.get("a|khac"));
+        });
+        check("hitRate đúng công thức và bằng 0 khi chưa get", () -> {
+            NormalizingCache c = new NormalizingCache(10);
+            eq(0.0, c.hitRate());
+            c.put("x|1", 5);
+            c.get("x|2"); c.get("x|3"); c.get("x|4");
+            c.get("y|1");
+            eq(0.75, c.hitRate());
+        });
+        check("key không có dấu gạch đứng dùng nguyên bản", () -> {
+            NormalizingCache c = new NormalizingCache(10);
+            c.put("plain", 42);
+            eq(42, c.get("plain"));
+            eq(42, c.get("plain|them"));
+            eq(null, c.get("other"));
+        });
+        check("maxSize không hợp lệ và key null bị từ chối", () -> {
+            throwsType(IllegalArgumentException.class, () -> new NormalizingCache(0));
+            throwsType(IllegalArgumentException.class, () -> new NormalizingCache(-3));
+            NormalizingCache c = new NormalizingCache(3);
+            throwsType(NullPointerException.class, () -> c.put(null, 1));
+            throwsType(NullPointerException.class, () -> c.get(null));
+            eq(0, c.hits());
+            eq(0, c.misses());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class NormalizingCache {
+    private final int maxSize;
+    private final Map<String, Integer> map;
+    private int hits;
+    private int misses;
+    private int evictions;
+
+    NormalizingCache(int maxSize) {
+        if (maxSize <= 0) throw new IllegalArgumentException("maxSize phai > 0");
+        this.maxSize = maxSize;
+        this.map = new LinkedHashMap<String, Integer>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                boolean evict = size() > NormalizingCache.this.maxSize;
+                if (evict) evictions++;
+                return evict;
+            }
+        };
+    }
+
+    private static String bizKey(String rawKey) {
+        Objects.requireNonNull(rawKey, "rawKey");
+        int i = rawKey.indexOf('|');
+        return i < 0 ? rawKey : rawKey.substring(0, i);
+    }
+
+    void put(String rawKey, int value) {
+        map.put(bizKey(rawKey), value);
+    }
+
+    Integer get(String rawKey) {
+        Integer v = map.get(bizKey(rawKey));
+        if (v == null) misses++; else hits++;
+        return v;
+    }
+
+    int size() { return map.size(); }
+    int hits() { return hits; }
+    int misses() { return misses; }
+    int evictions() { return evictions; }
+    double hitRate() {
+        int total = hits + misses;
+        return total == 0 ? 0.0 : (double) hits / total;
+    }
+}`,
+      hints: [
+        'Viết một hàm chuẩn hoá dùng chung lấy phần trước dấu gạch đứng đầu tiên (cả chuỗi nếu không có gạch), gọi ở đầu cả {{put}} lẫn {{get}} — chuẩn hoá một phía là sai toàn bộ bài.',
+        'Map LRU bằng {{LinkedHashMap}} access-order với {{removeEldestEntry}} trả về {{size() > maxSize}}; đếm eviction ngay tại hook này.',
+        'Kiểm tra null trước khi cắt chuỗi bằng {{Objects.requireNonNull}}, và kiểm tra {{maxSize}} trong constructor.',
+        'Hit rate chia cho tổng hits cộng misses, nhớ trường hợp tổng bằng 0 thì trả 0.0 để khỏi chia cho 0.',
+      ],
+      explain: `Điểm mấu chốt của bài là **chuẩn hoá phải xảy ra trước map, ở cả hai chiều put/get**. Bản lỗi lưu key thô nên hai lần gọi cùng một sản phẩm sinh hai entry khác nhau: hit rate bằng 0 đúng như lý thuyết về key chứa phần duy nhất mỗi request. Khi chuẩn hoá về bizKey, cùng một câu hỏi nghiệp vụ mới gặp lại đúng entry cũ, và bound LRU lúc này mới có ý nghĩa — nó đuổi entry ít dùng thật sự, chứ không đuổi entry "không bao giờ có lần hai" nào cả.
+
+Lỗi hay gặp:
+- Chỉ chuẩn hoá ở {{put}} mà quên ở {{get}} (hoặc ngược lại): một phía dùng key thô, phía kia dùng bizKey, kết quả vẫn miss 100 phần trăm dù code trông có vẻ đã sửa.
+- Đếm eviction ngoài hook {{removeEldestEntry}}: trường hợp ghi đè cùng bizKey làm size không tăng phải không tính eviction, còn đếm thủ công bằng cách so size trước/sau put rất dễ đếm sai các trường hợp biên.
+- Chia hit rate mà không xét hits cộng misses bằng 0 ở cửa sổ đầu chưa có get nào.
+- Dùng {{indexOf}} cần thiết: nếu cắt tại dấu gạch **cuối cùng** thay vì đầu tiên, key dạng biz|nonce|phụ sẽ lệch chuẩn hoá so với nơi gọi khác.
+
+Về chiến lược lớn hơn: bài tập cố ý tách hai quyết định thành hai bước — chuẩn hoá key trước, đo hit rate sau. Chỉ khi hit rate lên tử tế thì bound/LRU mới đáng bàn; nếu sau chuẩn hoá hit rate vẫn gần 0 vì dữ liệu vốn không có lần dùng thứ hai, kết luận đúng là bỏ cache đường đó, không phải tiếp tục nới bound.`,
+    },
+  ],
+  check: [
+    {
+      q: 'Một cache đã có bound LRU 10.000 entry nhưng hit rate đo được quanh 0 phần trăm, traffic nghiệp vụ lặp lại rõ ràng. Nghi phạm số một là gì?',
+      options: [
+        'Bound còn quá nhỏ, cần tăng lên 200.000 entry',
+        'Key chứa phần thay đổi mỗi request (request-id, session, timestamp) nên không bao giờ có lần tra thứ hai trúng',
+        'Heap của JVM bị đặt quá nhỏ',
+        'LRU là thuật toán quá cũ, phải đổi thuật toán đuổi entry',
+      ],
+      answer: 1,
+      explain: `Bound chỉ chặn số entry tối đa, nó không tạo ra lần tái sử dụng. Key chứa phần duy nhất mỗi request làm mọi lần tra đều miss dù traffic lặp lại ở tầng nghiệp vụ; nới bound chỉ kéo dài băng chuyền rác. Thuật toán đuổi entry và kích thước heap không giải thích được hit rate bằng 0 khi dữ liệu có lặp lại.`,
+    },
+    {
+      q: 'Bạn thử tăng bound lên gấp đôi trong một giờ và hit rate hầu như không đổi. Kết luận nào hợp lý nhất?',
+      options: [
+        'Cần tăng bound lên gấp mười nữa',
+        'Vấn đề không nằm ở sức chứa: hoặc key sai, hoặc dữ liệu không có lần dùng thứ hai — cần chuẩn hoá key rồi đo lại trước khi kết luận bỏ cache',
+        'Cache đã hỏng, xoá cache ngay lập tức',
+        'JVM cần khởi động lại để cache hoạt động',
+      ],
+      answer: 1,
+      explain: `Thử nghiệm nới bound là phép phân biệt: hit rate tăng rõ mới là working set lớn hơn bound. Không đổi nghĩa là nút thắt nằm ở định nghĩa key hoặc ở bản chất dữ liệu không lặp lại. Chuẩn hoá key nghiệp vụ rồi đo lại là bước tiếp theo; bỏ cache chỉ kết luận sau khi key đã đúng mà hit rate vẫn gần 0.`,
+    },
+    {
+      q: 'Đâu là cách chuẩn hoá key đúng cho cache trang sản phẩm?',
+      options: [
+        'Toàn bộ URL gồm utm_source, session id và thời điểm truy cập',
+        'Chỉ productId cộng locale (và phiên bản dữ liệu nếu có), bỏ session, timestamp và tham số tracking',
+        'Chỉ session id vì mỗi người dùng một bản xem khác nhau',
+        'Toàn bộ body của request dưới dạng chuỗi',
+      ],
+      answer: 1,
+      explain: `Cùng một sản phẩm và locale ở hai session khác nhau là cùng một câu hỏi nghiệp vụ nên phải cùng key. Session, timestamp truy cập và tham số tracking là phần nhiễu duy nhất mỗi lần gọi. Body request làm key vừa quá lớn vừa chứa nhiễu. Session id làm key thì mỗi người dùng một không gian riêng và gần như không bao giờ hit chéo.`,
+    },
+    {
+      q: 'Một job đêm duyệt tuần tự một triệu key, mỗi key đúng một lần, dùng chung cache với dữ liệu nóng ban ngày. Điều gì xảy ra với cache LRU thuần?',
+      options: [
+        'Không sao cả, LRU tự biết key nào quan trọng',
+        'Cache pollution: dữ liệu quét một lần đẩy hết dữ liệu nóng ra ngoài, hit rate ban ngày tụt mạnh',
+        'Job đêm làm hit rate tăng vì cache đầy hơn',
+        'LRU sẽ tự chuyển sang chế độ FIFO khi phát hiện quét',
+      ],
+      answer: 1,
+      explain: `LRU tin rằng key vừa được chạm tới là key quan trọng, nên một lượt quét tuần tự không lặp lại sẽ chiếm toàn bộ sức chứa và đuổi dữ liệu nóng đi hết. Đây là cache pollution kinh điển: cách xử lý là tách cache cho đường quét, bỏ qua cache cho dữ liệu một lần, hoặc dùng chính sách hợp nhất tần suất — không phải tăng bound vô hạn.`,
+    },
+  ],
+  related: ['jvm-004', 'jvm-005', 'jvm-010'],
+  tags: ['memory leak', 'cache', 'key chuẩn hoá', 'hit rate', 'LRU', 'cache pollution'],
 }
 );
