@@ -8695,6 +8695,246 @@ class OrderRepositoryTest {
 }
 ,
 {
+  id: 'qz-sql-077',
+  topic: 'sql', level: 'senior',
+  q: `Hai bảng {{orders}} (1M) và {{customers}} (100K). Query sau chạy rất chậm:
+~~~sql
+SELECT o.id, o.amount, c.name
+FROM orders o
+LEFT JOIN customers c ON c.id = o.customer_id
+WHERE c.status = 'ACTIVE';
+~~~
+Cơ chế nào làm query này chậm và cách sửa đúng?`,
+  options: [
+    'LEFT JOIN bị biến thành INNER JOIN bởi WHERE trên bảng phải, buộc planner quét toàn bộ customers trước; sửa: chuyển điều kiện c.status vào ON hoặc dùng EXISTS',
+    'Index trên customer_id bị bỏ qua vì type mismatch; sửa: CAST customer_id sang BIGINT',
+    'PostgreSQL không tối ưu LEFT JOIN với WHERE; sửa: viết lại thành UNION của INNER JOIN và NOT EXISTS',
+    'c.status cần partial index WHERE status = \'ACTIVE\'; LEFT JOIN và WHERE không liên quan'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: WHERE trên bảng phải biến LEFT JOIN thành INNER JOIN, planner quét toàn bộ customers; sửa: chuyển điều kiện vào ON hoặc dùng EXISTS.**
+### Vì sao đúng
+LEFT JOIN giữ mọi hàng orders. Khi thêm {{WHERE c.status = 'ACTIVE'}}, hàng nào không khớp (c.status NULL do LEFT JOIN) bị loại → hiệu quả giống INNER JOIN. Planner không dùng được index trên customers.id hiệu quả vì phải quét customers để lọc status trước khi join.
+Cách sửa 1: đưa điều kiện vào ON — {{LEFT JOIN customers c ON c.id = o.customer_id AND c.status = 'ACTIVE'}}. Cách 2: dùng EXISTS — {{WHERE EXISTS (SELECT 1 FROM customers c WHERE c.id = o.customer_id AND c.status = 'ACTIVE')}}.
+### Vì sao các phương án còn lại sai
+- **Type mismatch**: customer_id thường cùng kiểu với customers.id, không phải nguyên nhân chính.
+- **UNION**: không cần thiết, LEFT JOIN + điều kiện ON đã giải quyết.
+- **Partial index**: giúp lọc nhanh status='ACTIVE' nhưng không giải quyết bài toán "WHERE sau LEFT JOIN biến thành INNER".
+### Senior tip: quy tắc an toàn — **không bao giờ đặt điều kiện lọc bảng phải vào WHERE khi dùng LEFT JOIN**; luôn đưa vào ON clause. Điều này vừa giữ đúng ngữ nghĩa LEFT JOIN vừa cho planner đường đi tối ưu.`
+}
+,
+{
+  id: 'qz-sql-078',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Bảng {{events}} 50M dòng, cột {{created_at}} (timestamp) và {{tenant_id}} (int). Cần báo cáo tổng số event theo ngày cho tenant = 5, 30 ngày gần nhất. Index nào HỢP LÝ NHẤT? (Chọn 2)`,
+  options: [
+    'CREATE INDEX ON events (tenant_id, created_at)',
+    'CREATE INDEX ON events (created_at, tenant_id)',
+    'CREATE INDEX ON events (tenant_id, created_at::date) — expression index trên date(created_at)',
+    'CREATE INDEX ON events (tenant_id) INCLUDE (created_at)'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (tenant_id, created_at) và expression index (tenant_id, created_at::date).**
+### Vì sao 0 đúng
+Index {{(tenant_id, created_at)}} tận dụng leftmost prefix: lọc tenant_id = 5 (equality) trước, rồi range scan trên created_at cho 30 ngày. PostgreSQL dùng Index Scan, không cần Sort vì created_at đã sắp xếp trong index.
+### Vì sao 2 đúng
+Query gom theo {{date(created_at)}}. B-tree trên created_at gốc không khớp expression date(created_at). Expression index {{(tenant_id, created_at::date)}} lưu sẵn phần ngày, planner dùng được để gom nhóm (GROUP BY date(created_at)) không cần tính toán lại.
+### Vì sao 1 và 3 sai
+- **created_at, tenant_id**: cột range (created_at) đứng trước, cột equality (tenant_id) đứng sau → không dùng được prefix cho tenant_id = 5. Planner sẽ quét toàn bộ 30 ngày rồi lọc tenant_id.
+- **INCLUDE (created_at)**: INCLUDE chỉ dùng cho Index Only Scan khi SELECT chỉ lấy cột INCLUDE. Cần GROUP BY date(created_at) → planner vẫn phải đọc heap để lấy created_at gốc, INCLUDE không giúp GROUP BY expression.
+### Senior tip: khi GROUP BY function(cột), hãy cân nhắc expression index function(cột). Kiểm tra EXPLAIN: nếu thấy "GroupAggregate" kèm "Sort" trên cột date → chưa dùng được index; muốn "GroupAggregate" không Sort thì index phải khớp expression y hệt.`
+}
+,
+{
+  id: 'qz-sql-079',
+  topic: 'sql', level: 'senior',
+  q: `Window function: cần tính running total (tổng tích lũy) doanh thu theo ngày, nhưng chỉ tính trong 7 ngày gần nhất (sliding window). Cú pháp nào ĐÚNG?`,
+  options: [
+    'SUM(amount) OVER (PARTITION BY date ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)',
+    'SUM(amount) OVER (ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)',
+    'SUM(amount) OVER (ORDER BY date RANGE BETWEEN INTERVAL \'6 days\' PRECEDING AND CURRENT ROW)',
+    'SUM(amount) OVER (PARTITION BY date RANGE BETWEEN 6 PRECEDING AND CURRENT ROW)'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: SUM(amount) OVER (ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW).**
+### Vì sao đúng
+- Running total trên toàn bảng (không partition) → dùng {{ORDER BY date}} không {{PARTITION BY}}.
+- "7 ngày gần nhất" = 6 dòng trước + dòng hiện tại → {{ROWS BETWEEN 6 PRECEDING AND CURRENT ROW}}.
+- {{ROWS}} đếm số dòng vật lý (phù hợp khi mỗi ngày đúng 1 dòng). {{RANGE}} dùng giá trị ORDER BY (timestamp) — nếu timestamp có mili-giây khác nhau thì 1 ngày sẽ không khớp đúng 7 dòng.
+### Vì sao các phương án còn lại sai
+- **PARTITION BY date**: chia thành từng partition 1 ngày, running total trong 1 partition chỉ có 1 dòng → vô nghĩa.
+- **RANGE INTERVAL '6 days'**: PostgreSQL có hỗ trợ RANGE với INTERVAL (từ v11), nhưng RANGE là window theo giá trị và gộp các dòng cùng giá trị ORDER BY; câu hỏi nhắm tới "7 dòng gần nhất" nên ROWS là cú pháp đúng.
+- **PARTITION BY date + RANGE**: sai cả partition lẫn range syntax.
+### Senior tip: sliding window trên timestamp thực tế hay dùng LAG/LEAD hoặc subquery với điều kiện date BETWEEN ... vì ROWS giả định 1 dòng/ngày. Nếu có ngày thiếu (không dòng), 6 PRECEDING sẽ lấy 6 dòng có dữ liệu, không phải 6 ngày lịch.`
+}
+,
+{
+  id: 'qz-sql-080',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Bảng {{accounts}} (id, balance, version). Hai transaction cùng trừ 100 từ balance = 1000. Cách nào đảm bảo KHÔNG lost update VÀ hiệu năng tốt nhất ở mức tranh chấp cao? (Chọn 2)`,
+  options: [
+    'UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100; kiểm tra rows affected',
+    'SELECT * FROM accounts WHERE id = 1 FOR UPDATE; rồi UPDATE balance = balance - 100',
+    'Optimistic locking với @Version: UPDATE accounts SET balance = balance - 100, version = version + 1 WHERE id = 1 AND version = ?; retry khi 0 rows',
+    'SERIALIZABLE isolation level cho transaction trừ tiền'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: atomic UPDATE có điều kiện; optimistic locking với @Version và retry.**
+### Vì sao 0 đúng
+{{UPDATE ... WHERE id = 1 AND balance >= 100}} là **một câu lệnh nguyên tử** tại DB. Không đọc-sửa-ghi qua mạng, không lock dòng lâu, không retry storm. Kiểm tra {{rows affected}}: 1 = thành công, 0 = hết tiền hoặc race (transaction kia đã trừ trước). Hiệu năng tốt nhất cho hot row.
+### Vì sao 2 đúng
+Optimistic locking ({{@Version}}): UPDATE có điều kiện {{WHERE version = ?}}. Nếu version đã đổi → 0 rows → ném OptimisticLockException → ứng dụng retry (đọc lại version mới, trừ lại). Phù hợp khi tranh chấp trung bình, không muốn lock pessimistic.
+### Vì sao 1 và 3 sai
+- **SELECT ... FOR UPDATE**: pessimistic lock giữ row lock suốt transaction. Tranh chấp cao → hàng chờ lock, throughput giảm, dễ deadlock nếu lock nhiều dòng.
+- **SERIALIZABLE**: PostgreSQL dùng SSI, báo lỗi 40001 (serialization failure) khi xung đột → cũng phải retry, nhưng overhead predicate lock lớn hơn atomic UPDATE.
+### Senior tip: hot row (flash sale, trừ tồn kho) → atomic UPDATE có điều kiện (cách 0). Row ít tranh chấp (cập nhật hồ sơ) → @Version. FOR UPDATE chỉ khi cần read-modify-write phức tạp không gom được vào 1 UPDATE.`
+}
+,
+{
+  id: 'qz-sql-081',
+  topic: 'sql', level: 'senior',
+  q: `EXPLAIN ANALYZE hiển thị: {{Hash Join (cost=... rows=10000) -> Hash Cond: (o.customer_id = c.id) -> Seq Scan on orders o -> Hash -> Seq Scan on customers c}}. Bảng orders 1M, customers 100K. Điều kiện lọc: {{WHERE o.status = 'NEW' AND c.tier = 'GOLD'}}. Planner chọn Hash Join thay vì Nested Loop. Tại sao?`,
+  options: [
+    'Hash Join luôn nhanh hơn Nested Loop',
+    'Hai bảng đều lớn, không có index phù hợp trên cột join, planner ước lượng Nested Loop quá chậm do random I/O',
+    'Planner bị bug, nên chọn Hash Join',
+    'Hash Join dùng khi cần ORDER BY trên cột join'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: hai bảng đều lớn, không có index phù hợp, planner ước lượng Nested Loop quá chậm do random I/O.**
+### Vì sao đúng
+PostgreSQL có 3 join algorithm:
+- **Nested Loop**: tốt khi bảng ngoài nhỏ VÀ bảng trong có index trên cột join. Mỗi hàng ngoài → index lookup trong.
+- **Hash Join**: không cần index. Build hash table từ bảng nhỏ hơn (customers 100K), probe với bảng lớn (orders 1M). O(M+N) thay vì O(M*log N). Hiệu quả khi KHÔNG có index phù hợp.
+- **Merge Join**: cần cả hai đã sắp xếp (index hoặc Sort tạm).
+Ở đây: không index trên o.customer_id hoặc c.id, và cả hai bảng sau filter vẫn lớn (status='NEW' có thể 100K, tier='GOLD' 10K). Nested Loop sẽ làm 100K lần index lookup (hoặc Seq Scan) → random I/O khủng khiếp. Hash Join build hash 10K dòng rồi scan 100K dòng tuần tự → nhanh hơn.
+### Vì sao các phương án còn lại sai
+- **Hash Join luôn nhanh**: sai, Nested Loop tốt hơn khi bảng ngoài rất nhỏ (10 hàng) và bảng trong có index.
+- **Planner bug**: planner chọn dựa trên cost model + statistics, không bug.
+- **ORDER BY**: Hash Join không giữ thứ tự; Merge Join mới giữ.
+### Senior tip: muốn ép Nested Loop (khi biết dữ liệu nhỏ), hãy tạo index trên cột join của bảng trong. Khi join bảng lớn, Hash Join thường là lựa chọn đúng — đừng ép planner trừ khi hiểu rõ dữ liệu.`
+}
+,
+{
+  id: 'qz-sql-082',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Về NOT IN vs NOT EXISTS với NULL, phát biểu nào ĐÚNG? (Chọn 2)`,
+  options: [
+    'NOT IN (subquery) trả rỗng nếu subquery chứa bất kỳ NULL nào',
+    'NOT EXISTS (subquery) bị ảnh hưởng bởi NULL trong subquery',
+    'LEFT JOIN ... WHERE right.id IS NULL an toàn với NULL và thường nhanh hơn NOT IN',
+    'NOT IN và NOT EXISTS luôn cho cùng kết quả khi không có NULL'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: NOT IN trả rỗng khi subquery có NULL; LEFT JOIN ... IS NULL an toàn và thường tối ưu tốt hơn.**
+### Vì sao 0 đúng
+{{x NOT IN (1, 2, NULL)}} = {{x <> 1 AND x <> 2 AND x <> NULL}}. {{x <> NULL}} là UNKNOWN → toàn bộ AND thành UNKNOWN → không hàng nào được giữ → kết quả rỗng. Chỉ cần **một** NULL trong tập con là NOT IN "chết".
+### Vì sao 2 đúng
+{{LEFT JOIN right ON right.id = left.id WHERE right.id IS NULL}} là anti-join pattern. Planner tối ưu thành Hash Anti Join / Merge Anti Join, không bị NULL làm hỏng (IS NULL trên cột join khớp đúng ngữ nghĩa). Hiệu năng thường bằng hoặc tốt hơn NOT EXISTS.
+### Vì sao 1 và 3 sai
+- **NOT EXISTS bị ảnh hưởng NULL**: sai. EXISTS/NOT EXISTS chỉ quan tâm "có hàng nào thỏa điều kiện không", NULL trong hàng con không làm thay đổi logic true/false.
+- **Luôn cùng kết quả khi không NULL**: về mặt logic đúng, nhưng planner có thể chọn plan khác nhau (NOT EXISTS → semi-join; NOT IN → hash semi-join hoặc materialize). Khuyên dùng NOT EXISTS/LEFT JOIN cho nhất quán.
+### Senior tip: quy tắc "cấm NOT IN với subquery" — dùng NOT EXISTS hoặc LEFT JOIN ... IS NULL. Nếu bắt buộc NOT IN, thêm {{WHERE col IS NOT NULL}} vào subquery.`
+}
+,
+{
+  id: 'qz-sql-083',
+  topic: 'sql', level: 'senior',
+  q: `Upsert PostgreSQL với ON CONFLICT. Bảng {{users}} (id PK, email UNIQUE, name, updated_at). Cần: insert nếu email mới; nếu trùng email thì update name VÀ updated_at = now(). Cú pháp nào ĐÚNG?`,
+  options: [
+    'INSERT INTO users (email, name, updated_at) VALUES ($1, $2, now()) ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, updated_at = EXCLUDED.updated_at',
+    'INSERT INTO users (email, name, updated_at) VALUES ($1, $2, now()) ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name, updated_at = now()',
+    'INSERT INTO users (email, name, updated_at) VALUES ($1, $2, now()) ON CONFLICT (email) DO UPDATE SET name = $2, updated_at = now()',
+    'INSERT INTO users (email, name, updated_at) VALUES ($1, $2, now()) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, updated_at = now()'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: dùng EXCLUDED.name cho name, nhưng updated_at = now() (hàm gọi tại thời điểm UPDATE) thay vì EXCLUDED.updated_at.**
+### Vì sao đúng
+{{EXCLUDED}} chứa dòng **đề xuất insert** (giá trị $1, $2, now() tại thời điểm INSERT). Nếu dùng {{EXCLUDED.updated_at}}, cột updated_at sẽ nhận giá trị {{now() lúc INSERT}} — nếu conflict xảy ra sau vài giây/phút, updated_at sẽ sai (giữ timestamp cũ). Yêu cầu là "cập nhật updated_at = now() lúc update" → phải viết tường minh {{updated_at = now()}} trong DO UPDATE.
+### Vì sao các phương án còn lại sai
+- **EXCLUDED.updated_at**: lấy now() lúc INSERT, không phải lúc UPDATE.
+- **$2 thay vì EXCLUDED.name**: $2 là tham số INSERT, không tham chiếu được trong DO UPDATE (PostgreSQL không cho dùng tham số INSERT ở SET). Phải dùng EXCLUDED.name.
+- **ON CONFLICT (id)**: conflict target phải là UNIQUE/PK bị vi phạm. Email trùng → conflict trên (email), không phải (id).
+### Senior tip: luôn dùng EXCLUDED.cho_cột_input, nhưng hàm thời gian (now(), CURRENT_TIMESTAMP) hoặc sequence ghi tường minh trong DO UPDATE để nhận giá trị lúc update thực sự.`
+}
+,
+{
+  id: 'qz-sql-084',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Đọc EXPLAIN (ANALYZE, BUFFERS) của query join 2 bảng lớn. Phát hiện: {{Buffers: shared hit=50000 read=20000}}. Phân tích nào ĐÚNG? (Chọn 2)`,
+  options: [
+    'shared hit = đọc từ shared_buffers (RAM); shared read = đọc từ disk — hit cao tốt, read cao báo hiệu I/O bottleneck',
+    'shared hit + shared read = tổng block đọc; tỷ lệ hit/(hit+read) < 90% cần tăng shared_buffers',
+    'Buffers chỉ hiển thị khi bật option BUFFERS (thường kèm ANALYZE), không hiển thị với EXPLAIN đơn thuần',
+    'shared read = 0 nghĩa là toàn bộ dữ liệu đã trong RAM, query tối ưu hoàn hảo'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: hit=RAM/read=disk — hit cao tốt; Buffers chỉ có với ANALYZE.**
+### Vì sao 0 đúng
+{{shared hit}}: block đọc từ {{shared_buffers}} (RAM). {{shared read}}: block đọc từ disk (OS cache hoặc vật lý). Hit cao, read thấp → tốt. Read cao → I/O chậm, cân nhắc index tốt hơn, tăng shared_buffers, hoặc partition.
+### Vì sao 2 đúng
+{{Buffers}} chỉ in ra khi dùng {{EXPLAIN (ANALYZE, BUFFERS)}} hoặc {{EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)}}. EXPLAIN đơn thuần (không ANALYZE) không chạy query thực tế, không có Buffers.
+### Vì sao 1 và 3 sai
+- **Tỷ lệ hit < 90% tăng shared_buffers**: không phải luon đúng. Bảng lớn hơn RAM không thể cache hết. Quan trọng hơn: nhìn {{actual rows}} vs {{planned rows}}, và {{actual time}}. Read có thể do cold cache lần đầu; lần 2 hit sẽ cao.
+- **shared read = 0 = tối ưu hoàn hảo**: chỉ nói dữ liệu đang trong RAM. Query vẫn có thể chậm do CPU, Sort, Hash, lock contention, plan sai. Read=0 không bảo chứng "tối ưu".
+### Senior tip: luôn dùng {{EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)}} để parse dễ dàng. So sánh hit/read giữa các plan candidate (Index Scan vs Seq Scan vs Bitmap) để chọn plan ít I/O nhất.`
+}
+,
+{
+  id: 'qz-sql-085',
+  topic: 'sql', level: 'senior',
+  q: `Bảng {{orders}} có cột {{status}} (ENUM: 'NEW', 'PAID', 'SHIPPED', 'CANCELLED') và {{created_at}}. Index: {{CREATE INDEX ON orders (status, created_at)}}. Query:
+~~~sql
+SELECT * FROM orders
+WHERE status IN ('NEW', 'PAID') AND created_at > '2026-01-01'
+ORDER BY created_at DESC LIMIT 20;
+~~~
+PostgreSQL dùng Index Scan hay Index Scan Backward?`,
+  options: [
+    'Index Scan Backward — vì ORDER BY created_at DESC, index (status, created_at) cho phép quét ngược trên created_at trong từng status',
+    'Index Scan — ORDER BY DESC luôn ép planner dùng Scan xuôi rồi Sort',
+    'Bitmap Heap Scan — IN clause làm planner chọn Bitmap',
+    'Seq Scan — index không dùng được vì status IN có nhiều giá trị'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Index Scan Backward — index (status, created_at) cho phép quét ngược trên created_at.**
+### Vì sao đúng
+Index composite {{(status, created_at)}}: trong mỗi nhóm status, created_at được sắp xếp ASC. PostgreSQL hỗ trợ **Index Scan Backward** — đọc ngược từ cuối index về đầu. Với {{ORDER BY created_at DESC}}, planner nhảy tới status='PAID' (giá trị cuối trong IN list), đọc ngược created_at lấy 20 dòng mới nhất, nếu chưa đủ qua status='NEW' đọc ngược tiếp. Không cần node Sort. Điều kiện {{status IN ('NEW','PAID')}} dùng được index vì status là cột đầu.
+### Vì sao các phương án còn lại sai
+- **Index Scan + Sort**: PostgreSQL không ép Sort khi index hỗ trợ quét ngược.
+- **Bitmap Heap Scan**: IN với 2 giá trị nhỏ thường vẫn dùng Index Scan; Bitmap chỉ xuất hiện khi nhiều giá trị hoặc độ chọn lọc lớn.
+- **Seq Scan**: index (status, created_at) khớp hoàn toàn WHERE + ORDER BY.
+### Senior tip: kiểm tra EXPLAIN — nếu thấy "Index Scan Backward" kèm "Limit" không có "Sort" là đạt. Nếu status có nhiều giá trị (IN 10+ giá trị), planner có thể chuyển Bitmap; lúc đó cân nhắc partial index {{WHERE status IN ('NEW','PAID')}} hoặc tách query per status UNION ALL.`
+}
+,
+{
+  id: 'qz-sql-086',
+  topic: 'sql', level: 'lead',
+  multi: true,
+  q: `Cần xóa user chưa có order nào (bảng users 5M, orders 50M, orders.user_id nullable). Cách nào AN TOÀN VÀ HIỆU QUẢ NHẤT? (Chọn 2)`,
+  options: [
+    'DELETE FROM users WHERE id NOT IN (SELECT user_id FROM orders)',
+    'DELETE FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)',
+    'DELETE FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND o.user_id IS NOT NULL)',
+    'DELETE FROM users u LEFT JOIN orders o ON o.user_id = u.id WHERE o.id IS NULL'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: NOT EXISTS (an toàn NULL) và LEFT JOIN ... IS NULL (anti-join pattern).**
+### Vì sao 1 đúng
+{{NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)}} là **correlated subquery**. Planner tối ưu thành **Hash Anti Join** hoặc **Merge Anti Join**. Không bị NULL làm hỏng (khác với NOT IN). Chạy nhanh vì dừng sớm khi tìm thấy match (semi-join logic ngược).
+### Vì sao 3 đúng
+{{LEFT JOIN orders o ON o.user_id = u.id WHERE o.id IS NULL}} là **anti-join pattern** kinh điển. Planner nhận diện và dùng Hash Anti Join / Merge Anti Join — hiệu năng ngang NOT EXISTS. Cú pháp rõ ràng, dễ đọc, an toàn NULL.
+### Vì sao 0 và 2 sai
+- **NOT IN**: **rủi ro chết** nếu orders.user_id có NULL (nullable theo đề). NOT IN gặp NULL → trả rỗng → **xóa toàn bộ users**. Không bao giờ dùng NOT IN với cột nullable.
+- **NOT EXISTS + user_id IS NOT NULL**: dư thừa. NOT EXISTS đã an toàn NULL; thêm điều kiện IS NOT NULL không thêm giá trị, chỉ làm query dài hơn.
+### Senior tip: production rule — **DELETE/UPDATE với NOT IN = code review fail**. Luôn dùng NOT EXISTS hoặc LEFT JOIN ... IS NULL. Với bảng 50M, cân nhắc xóa theo lô (batch 10K) để tránh lock table lâu và bloat.`
+}
+,
+{
   id: 'qz-spring-933',
   topic: 'spring', level: 'senior',
   q: `Trong Spring Boot, method {{@Transactional}} tự gọi chính nó (self-invocation) qua {{this.doWork()}} thì transaction có mở không?`,
