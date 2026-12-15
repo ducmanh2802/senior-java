@@ -3860,5 +3860,211 @@ Hệ thống logistics (Spring Boot 3, Hibernate 6.4, Kotlin) bật enhancement 
 > Senior tip: bật enhancement chỉ khi entity là class thường open với var field. Data class dành cho DTO/value object; enhancement lo dirty-tracking và lazy attribute, còn lazy loading của entity vẫn là proxy subclass — hai cơ chế khác nhau, đừng gộp làm một. Nếu team muốn dùng data class cho entity, hãy tắt kỳ vọng enhancement và chấp nhận snapshot dirty checking — nhưng đừng vừa dùng data class vừa mong enhancement/flush tự động xử lý thay đổi qua copy().`,
   follow: ['Hibernate enhancement dirty tracking dùng SelfDirtinessTracker interface ra sao?', 'Data class entity với tất cả val (immutable) có dùng được enhancement không?', 'Làm sao verify enhancement đang hoạt động cho entity cụ thể?'],
   tags: ['data class', 'JPA', 'Hibernate', 'bytecode enhancement', 'dirty checking', 'lazy loading', 'proxy', 'optimistic locking']
+},
+{
+  id: 'kotlin-066', topic: 'kotlin', level: 'senior',
+  q: 'Kotlin gọi Java method có tham số đánh dấu {{@NotNull}} hoặc {{@NonNull}} (ví dụ SDK thanh toán yêu cầu idempotency key không null), nhưng giá trị phía Kotlin có thể null (thiếu header yêu cầu, cấu hình thiếu…). Nếu truyền null vào Java, NPE ném ở đâu, stack trace khó truy nguyên như thế nào, và bạn thiết kế ranh giới thế nào để lỗi ném rõ đúng chỗ, dễ debug?',
+  a: `**Tóm tắt:** Kotlin null-safety chỉ ép kiểm tra trong code Kotlin. Khi Kotlin gọi Java method có tham số {{@NotNull}}/{{@NonNull}} và truyền giá trị nullable từ Kotlin, Java không biết Kotlin đã kiểm tra; nếu giá trị null, Java ném {{NullPointerException}} bên trong chính method Java (ví dụ trong SDK thanh toán), stack trace chỉ đến code bên thứ ba chứ không rõ caller Kotlin nào truyền null → rất khó debug. Cách an toàn: kiểm tra null một lần tại adapter Kotlin trước khi gọi Java, ném lỗi rõ ràng kèm định danh yêu cầu; phía Java gắn annotation nullability nhất quán ({{@NullMarked}} cấp package, {{@NotNull}} tham số); viết contract test với fixture null.
+
+### Vì sao NPE ném bên trong Java
+
+Java method {{public void charge(@NotNull String idempotencyKey, @NotNull BigDecimal amount)}} thường bắt đầu bằng kiểm tra tương đương {{Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null")}}. Kotlin caller viết:
+
+~~~kotlin
+val key: String? = request.headers["Idempotency-Key"]
+paymentSdk.charge(key, amount)
+~~~
+
+Nếu {{key}} null, Kotlin biên dịch xong (vì platform type không bắt kiểm tra), chạy vào Java, Java ném NPE tại dòng {{requireNonNull}} bên trong SDK. Stack trace:
+
+~~~text
+java.lang.NullPointerException: idempotencyKey must not be null
+    at com.payment.sdk.PaymentSdk.charge(PaymentSdk.java:42)
+    at com.acme.PaymentControllerKt.charge(PaymentController.kt:18)
+~~~
+
+Trace chỉ đến dòng gọi ở Kotlin (line 18) nhưng không cho biết giá trị nào null và tại sao header thiếu; trong log tập trung tìm bằng requestId mới biết là header Idempotency-Key bị gateway xóa. Lúc cao điểm khuyến mãi, khoảng 12% yêu cầu thanh toán thất bại, đội vận hành mất 3 giờ để dò lại.
+
+### Thiết kế ranh giới an toàn
+
+1. **Adapter Kotlin mỏng**: mọi gọi Java SDK đi qua adapter, khai báo kiểu rõ ràng, kiểm tra null ngay đầu:
+~~~kotlin
+fun charge(idempotencyKey: String?, amount: BigDecimal): ChargeResult {
+    require(idempotencyKey.isNotBlank()) { "Thiếu idempotency key" }
+    return paymentSdk.charge(idempotencyKey!!, amount) // require đã chứng minh không null
+}
+~~~
+
+2. **Java side**: gắn {{@NullMarked}} trên package Java (JSpecify) hoặc {{@NotNull}}/{{@Nullable}} từng method; Kotlin compiler đọc được (bật {{-Xjsr305=strict}} hoặc cấu hình đọc JSpecify) thì coi tham số là non-null, truyền null sẽ lỗi compile tại Kotlin — bắt sớm hơn runtime.
+
+3. **Không dùng {{!!}} tuỳ tiện**: {{key!!}} vẫn ném NPE nếu null, chỉ đổi thông báo, không giúp truy vết. Chỉ dùng {{!!}} sau khi {{require}} đã chứng minh invariant.
+
+4. **Contract test**: test adapter với {{idempotencyKey = null}} → mong đợi ném lỗi rõ ràng/HTTP 400, không để null lọt vào SDK.
+
+### Ví dụ đời thực
+
+Hệ thống thanh toán (Spring Boot 3, Kotlin) gọi SDK Java của cổng thanh toán: {{charge(@NotNull String idempotencyKey, @NotNull BigDecimal amount)}}. Ban đầu controller Kotlin truyền {{headers["Idempotency-Key"]}} trực tiếp (có thể null nếu client không gửi). Trong đợt khuyến mãi 19:00–19:40, khoảng 12% yêu cầu POST /payment ném NPE tại {{PaymentSdk.java:42}}, tỷ lệ 500 tăng từ 0,1% lên 5,4% (khoảng 1.100 request/giờ bị ảnh hưởng).
+
+Điều tra: log tập trung (ELK) theo requestId thấy stack trace NPE nằm trong SDK, không thấy lý do header thiếu. Tái hiện: client cũ không gửi header Idempotency-Key → Kotlin truyền null → Java {{Objects.requireNonNull}} ném NPE.
+
+Nguyên nhân gốc: Kotlin coi platform type / nullable không bắt kiểm tra, null đi sâu vào Java và NPE ném bên trong SDK, stack trace không gắn ngữ cảnh business.
+
+Cách xử lý: (1) viết adapter {{PaymentAdapter.charge(idempotencyKey: String?, amount: BigDecimal)}} → gọi {{require}} để kiểm tra idempotency key không trống rồi mới gọi SDK; (2) controller gọi adapter, thiếu key trả 400 rõ ràng kèm requestId trong MDC; (3) phía Java thêm {{@NullMarked}} package và {{@NotNull}} tham số, Kotlin bật {{-Xjsr305=strict}} để compile bắt sớm; (4) contract test gọi adapter với null → assert ném {{IllegalArgumentException}}.
+
+Kết quả đo được: sau deploy, NPE liên quan idempotency key về 0 trong 14 ngày theo dõi, tỷ lệ 500 {{/payment}} về 0,1%, thời gian debug tương tự giảm từ 3 giờ xuống 10 phút.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Kotlin null-safety không bảo vệ gọi ra Java: nếu truyền giá trị nullable vào Java method có tham số @NotNull/@NonNull, Java ném NPE bên trong SDK, stack trace chỉ thấy code bên thứ ba và dòng gọi Kotlin, không biết giá trị nào null. Tôi xử lý bằng adapter Kotlin ở ranh giới: kiểm tra null một lần (require) với thông báo rõ ràng, thiếu thì trả 400 kèm requestId, không dùng !! tuỳ tiện. Pha Java thêm @NullMarked/@NotNull nhất quán, Kotlin bật -Xjsr305=strict để compile bắt sớm. Viết contract test với fixture null. Thực tế, SDK thanh toán ném NPE ở sâu trong stack vì thiếu idempotency key; adapter đã dứt điểm, NPE về 0 sau hai tuần theo dõi."
+
+> Senior tip: platform type là "lỗ thủng" của null safety khi gọi Java; quy tắc review là giá trị chạy qua ranh giới Java phải được chuẩn hoá ngay tại adapter, null không được lọt qua nhiều tầng, và log context có định danh yêu cầu nhưng không ghi dữ liệu nhạy cảm.`,
+  follow: ['Khi Java method tham số @NotNull nhưng Kotlin truyền null, NPE ném ở đâu?', '@NullMarked package khác annotate từng method ở điểm nào?', 'Vì sao không dùng !! tuỳ tiện ở ranh giới Java interop?'],
+  tags: ['null safety', 'platform types', 'Java interop', '@NotNull', 'adapter', 'contract test']
+},
+{
+  id: 'kotlin-067', topic: 'kotlin', level: 'lead',
+  q: 'Spring Boot 3 bật luồng ảo (virtual thread, {{spring.threads.virtual.enabled=true}}), nhưng gọi thư viện Java bên thứ ba có lệnh {{synchronized}} quanh tài nguyên dùng chung (ví dụ renderer báo cáo, không thể sửa nguồn thư viện). Lúc cao điểm nhiều virtual thread cùng chờ bên trong lệnh synchronized → bị ghim vào carrier thread → carrier thread cạn (số bằng lõi CPU) → p99 tăng mạnh và làm chậm toàn bộ ứng dụng. Bạn phát hiện pinning ra sao, và khi không thể sửa thư viện, cách xử lý duy nhất là gì để pinning không lan toàn bộ ứng dụng?',
+  a: `**Tóm tắt:** Virtual thread gắn (mount) và tháo (unmount) khỏi luồng chở (carrier thread), nhưng khi chạy bên trong khối {{synchronized}} hoặc phương thức native, virtual thread bị **pin** vào carrier thread — không tháo được khi block (JDK 21–23; JEP 491 ở JDK 24 giảm hạn chế này). Nếu thư viện bên thứ ba có {{synchronized}} và không thể sửa, nhiều virtual thread cùng chờ bên trong sẽ ghim carrier thread, carrier thread cạn (số bằng lõi CPU), p99 tăng mạnh và làm chậm toàn bộ ứng dụng. Cách duy nhất production-grade là **isolate**: gọi thư viện đó trên dispatcher riêng ({{Executors.newVirtualThreadPerTaskExecutor().asCoroutineDispatcher().limitedParallelism(n)}}), để carrier thread bị pin chỉ cạn pool riêng, không ảnh hưởng các request khác. Virtual thread không làm cơ sở dữ liệu nhanh hơn — pool kết nối và giới hạn downstream vẫn là nút thắt, cần bulkhead (Semaphore).
+
+### Vì sao synchronized pin virtual thread
+
+~~~java
+// Thư viện bên thứ ba, không thể sửa
+public class ReportRenderer {
+    public void render() {
+        synchronized (this) {   // virtual thread bị ghim vào carrier thread nếu block ở đây
+            ...
+        }
+    }
+}
+~~~
+
+Khi Spring Boot 3.2 chạy request trên virtual thread và gọi {{render()}}, virtual thread mount vào carrier thread. Lúc vào {{synchronized}}, nếu phải chờ monitor (thư viện đang dùng bởi request khác), virtual thread **không thể unmount** → carrier thread bị chiếm cứ cho đến khi xong {{synchronized}}. Mỗi core có một carrier thread (ví dụ 48); 200 request đồng thời gọi renderer chờ → 48 carrier thread bị ghim, các virtual thread khác (kể cả request HTTP nhẹ) không có carrier để chạy → p99 từ 200ms lên 6 giây.
+
+Lệnh {{synchronized}} quanh I/O cũng pin tương tự; JDK 24 (JEP 491) đã bỏ pinning do {{synchronized}} nhưng **vẫn pin do native method**, và nhiều hệ thống còn chạy JDK 17/21.
+
+### Phát hiện pinning
+
+- JFR event {{jdk.VirtualThreadPinned}} (bắt đầu ghi từ JDK 21; bật JFR profiling hoặc event {{jdk.VirtualThreadPinned}}).
+- JVM option {{-Djdk.tracePinnedThreads=full}} in ra stack trace mỗi lần pin vào log.
+- Thread dump ({{jcmd <pid> Thread.print}} hoặc {{/actuator/threaddump}}): thread {{RUNNABLE}} nằm trong {{synchronized}} block của thư viện, carrier thread count không giảm dưới tải.
+
+### Khi không thể sửa thư viện: isolate
+
+Thay {{synchronized}} bằng {{ReentrantLock}} là cách khử pinning — nhưng chỉ làm được nếu sở hữu source. Với thư viện bên thứ ba, cách duy nhất là giới hạn số virtual thread gọi thư viện đó sao cho carrier thread bị pin nằm trong pool riêng:
+
+~~~kotlin
+// Dispatcher riêng cho thư viện bị pin, limitedParallelism = số carrier thread dành cho nó
+val reportDispatcher = Executors.newVirtualThreadPerTaskExecutor()
+    .asCoroutineDispatcher()
+    .limitedParallelism(8)   // tối đa 8 virtual thread chạy thực tế cùng lúc
+
+suspend fun generateReport(id: Long): ByteArray =
+    withContext(reportDispatcher) { reportRenderer.render(id) }   // pin chỉ cạn pool 8 carrier, request HTTP khác không bị ảnh hưởng
+~~~
+
+Kết hợp {{Semaphore}} ở lớp service để giới hạn concurrency tổng thể theo khả năng CPU/thư viện. Các virtual thread khác (request REST thông thường) vẫn chạy trên carrier thread chung, không bị cạn bởi renderer.
+
+### Không nên để pinning lan toàn bộ ứng dụng
+
+Nếu gọi thư viện này trực tiếp trên {{Dispatchers.IO}} (mặc định 64 thread) hoặc trên virtual thread Tomcat chung, pinning cạn hết carrier thread dùng chung → toàn bộ ứng dụng suy giảm, rất khó chỉ ra thư viện nào là nguyên nhân.
+
+### Ví dụ đời thực
+
+API báo cáo (Spring Boot 3.2, JDK 21, Tomcat virtual thread) gọi thư viện Java báo cáo PDF của đối tác: {{synchronized}} quanh {{PdfRenderer}} dùng chung. Lúc cao điểm 2.000 báo cáo/giờ, 30% request ném timeout, p99 API báo cáo từ 400ms lên 12 giây, đồng thời API đặt hàng nói chung cũng chậm vì carrier thread bị cạn.
+
+Thread dump thấy 48 carrier thread {{RUNNABLE}} trong {{ReportRenderer.render()}} → chờ monitor. JFR event {{jdk.VirtualThreadPinned}} xuất hiện liên tiếp. Không thể sửa thư viện đối tác (vendor jar, không có source).
+
+Cách xử lý: (1) tạo {{reportDispatcher}} như trên với {{limitedParallelism(8)}}; (2) controller gọi {{withContext(reportDispatcher)}}; (3) thêm {{Semaphore(8)}} cùng dispatcher để chặn requests quá nhiều cùng lúc render (fail fast thay để chờ đợi mãi); (4) bật {{-Djdk.tracePinnedThreads=full}} trên staging để xác nhận pinning.
+
+Kết quả đo được: p99 API báo cáo về 500ms, API đặt hàng không còn bị chậm do carrier thread dùng chung bị cạn, 30% timeout mất hẳn.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Virtual thread pin vào carrier thread khi chạy trong {{synchronized}} hoặc native method, không unmount được khi block (JDK 21–23; JDK 24 JEP 491 giảm phần do {{synchronized}}). Nếu thư viện bên thứ ba có {{synchronized}} và không thể sửa, nhiều virtual thread pin cùng lúc sẽ cạn carrier thread (số bằng lõi CPU) và làm chậm toàn bộ ứng dụng. Tôi phát hiện bằng JFR event {{jdk.VirtualThreadPinned}}, option {{-Djdk.tracePinnedThreads=full}}, và thread dump thấy carrier thread {{RUNNABLE}} trong block {{synchronized}}. Khi không thể sửa thư viện, tôi isolate lời gọi trên dispatcher virtual thread riêng ({{newVirtualThreadPerTaskExecutor().asCoroutineDispatcher().limitedParallelism(n)}}) kèm {{Semaphore}}, để carrier thread bị pin chỉ cạn pool riêng. Tôi cũng nhớ virtual thread không làm DB nhanh hơn — HikariCP pool và giới hạn downstream vẫn là nút thắt, cần bulkhead. Thực tế, API báo cáo gọi thư viện PDF có {{synchronized}} gây 30% timeout và chậm cả API đặt hàng; dispatcher riêng đã dứt điểm, p99 về 500ms."
+
+> Senior tip: {{synchronized}} của thư viện bên thứ ba không thể thay bằng {{ReentrantLock}}; cách duy nhất là giới hạn việc gọi vào dispatcher riêng có {{limitedParallelism}} để pinning không lan tới toàn bộ carrier thread. Luôn đo pinning bằng JFR/trace trước khi kết luận "virtual thread không giúp".`,
+  follow: ['Virtual thread bị pin vào carrier thread khi nào?', 'JFR event nào phát hiện pinning?', 'Vì sao không thể thay synchronized của thư viện bên thứ ba bằng ReentrantLock?'],
+  tags: ['virtual thread', 'pinning', 'synchronized', 'JFR', 'Spring Boot 3', 'coroutine dispatcher', 'isolate']
+},
+{
+  id: 'kotlin-068', topic: 'kotlin', level: 'senior',
+  q: 'Entity Order có id do ứng dụng gán ({{UUID.randomUUID()}}) thay vì database sinh. Gọi {{repo.save(order)}} lần đầu, id khác null nên Spring Data coi entity đã tồn tại → thực hiện {{merge}} (SELECT trước rồi INSERT) thay vì {{persist}} (INSERT ngay). Batch nhập 10.000 đơn từ file upload → 20.000 query SQL, HikariCP pool 20 cạn ngay, request khác timeout 503. Bạn sửa thế nào, và các cạm bẫy của data class entity (no-arg constructor, equals/hashCode) liên quan như thế nào?',
+  a: `**Tóm tắt:** Với id do ứng dụng gán (không null trước khi lưu), {{Spring Data JPA save()}} gọi {{merge()}} — Hibernate SELECT theo id trước (không tìm thấy vì mới) rồi INSERT mới, mỗi đơn đôi query SQL. Batch 10.000 đơn → 20.000 query, connection pool 20 cạn, timeout 503. Sửa bằng {{Persistable<Order>}} với {{isNew()}} trả {{true}} khi entity chưa tồn tại (ví dụ {{version == null}}), Spring Data sẽ dùng {{persist()}} (chỉ 1 INSERT). Cùng lúc đó, data class entity mang các cạm bẫy: no-arg constructor do {{kotlin-jpa}} sinh qua reflection **không chạy** {{init}}/initializer (thuộc tính non-null tạm thời null, validation trong {{init}} bị bỏ qua), và {{equals}}/{{hashCode}} sinh tự động theo mọi thuộc tính có thể thay đổi sau khi gán id. Thiết kế an toàn: entity là {{open class}} (all-open cho {{@Entity}}), constructor protected không tham số chỉ cho JPA, constructor nghiệp vụ gán id + {{require()}} validation ngay, {{equals}}/{{hashCode}} theo business key bất biến (mã đơn hàng), {{toString}} chỉ in business key, không dùng {{copy()}} trên entity, DTO data class riêng cho API.
+
+### Vì sao save() đôi query
+
+~~~kotlin
+@Entity
+open class Order protected constructor() {
+    @Id
+    var id: UUID? = null                 // ứng dụng gán trước khi save
+
+    lateinit var code: String            // business key
+
+    constructor(code: String) : this() {
+        this.id = UUID.randomUUID()
+        require(code.isNotBlank()) { "Mã đơn hàng không được để trống" }
+    }
+}
+~~~
+
+{{order.id}} đã được gán (UUID random) → {{Spring Data}} thấy id khác null → coi là entity detached đã có trong DB → {{merge()}} → Hibernate chạy {{SELECT ... WHERE id=?}} (không tìm thấy) rồi {{INSERT}}. Batch upload 10.000 đơn: 10.000 SELECT + 10.000 INSERT. HikariCP pool 20, mỗi request giữ connection trong khi chờ SELECT/INSERT, pool cạn trong vài giây, các request khác (kể cả không liên quan) timeout 503.
+
+### Sửa bằng Persistable.isNew()
+
+Triển khai {{Persistable<Order>}}:
+
+~~~kotlin
+open class Order protected constructor() : Persistable<Order> {
+    @Id
+    var id: UUID? = null
+
+    @Version
+    var version: Long? = null            // null cho entity mới
+
+    lateinit var code: String
+
+    override fun isNew(): Boolean = version == null   // chưa persist => là mới
+
+    constructor(code: String) : this() {
+        this.id = UUID.randomUUID()
+        require(code.isNotBlank()) { "Mã đơn hàng không được để trống" }
+    }
+}
+~~~
+
+{{save()}} thấy {{isNew() == true}} → {{persist()}} → chỉ 1 {{INSERT}}, không SELECT. Batch 10.000 đơn giảm còn 10.000 query, pool không cạn, thời gian batch từ 30 giây xuống 8 giây (tùy kết nối DB), không 503 các request khác.
+
+### Cạm bẫy data class entity kèm theo
+
+Nếu khai báo {{data class Order(...)}}:
+
+1. **No-arg constructor (kotlin-jpa)** sinh qua reflection, **không chạy** khối {{init}} và initializer của thuộc tính. Validation {{require(code.isNotBlank())}} trong {{init}} không áp dụng khi Hibernate tạo đối tượng qua no-arg constructor; {{code}} (lateinit) tạm thời null, đọc trước khi Hibernate gán từ ResultSet ném {{UninitializedPropertyAccessException}}. Validation nghiệp vụ phải nằm trong constructor nghiệp vụ, không phải {{init}}.
+
+2. **equals/hashCode** sinh theo mọi thuộc tính primary constructor. Nếu so sánh theo {{id}} và {{code}}, và {{code}} được gán sau khi tạo, hashCode thay đổi → đối tượng đã nằm trong {{HashSet<Order>}} không còn tìm thấy ({{contains}}=false) → đơn bị cộng dồn/trùng khi gộp giỏ hàng. Dùng business key {{code}} (bất biến) cho {{equals}}/{{hashCode}}, không theo {{id}} hay trường mutable.
+
+3. **Class final** mặc định của Kotlin nếu thiếu plugin {{kotlin-spring}} + {{allOpen}} cho {{jakarta.persistence.Entity}} → Hibernate không tạo proxy subclass cho quan hệ lazy (ví dụ {{items}}) → {{LazyInitializationException}} khi truy cập ngoài transaction hoặc load đầy đủ.
+
+4. **{{copy()}}** tạo instance detached ngoài persistence context → thay đổi trên bản copy không tự flush, {{save(copy)}} gọi {{merge}} trả về instance managed khác, dễ nghĩ là đã lưu mà thay đổi biến mất.
+
+### Ví dụ đời thực
+
+Hệ thống nhập đơn hàng bulk (Spring Boot 3, Hibernate 6, Kotlin): tính năng upload file CSV nhập 10.000 đơn, {{Order}} là data class, id {{UUID.randomUUID()}} gán ở constructor, {{repo.save()}} trong vòng lặp.
+
+- **Triệu chứng:** lúc 09:00–09:10, API nhập file trả 504 timeout sau 30 giây; đồng thời API đặt hàng nói chung lỗi 503, {{hikaricp.connections.pending}} trung bình 210, {{active}} chạm 20/20.
+- **Điều tra:** log Hibernate SQL thấy mỗi đơn: {{select order0_.id from orders order0_ where order0_.id=?}} rồi {{insert into orders ...}}. 20.000 query cho 10.000 đơn. Thread dump thấy request nhập file giữ connection chờ SELECT.
+- **Nguyên nhân gốc:** id ứng dụng gán khác null → Spring Data {{merge}} → SELECT + INSERT.
+- **Cách xử lý:** (1) đổi {{Order}} thành {{open class}} implements {{Persistable<Order>}}, {{isNew()}} = {{version == null}}; (2) constructor nghiệp vụ gán id và {{require}} validation ngay; (3) {{equals}}/{{hashCode}} theo {{code}}, {{toString}} chỉ {{code}}; (4) cấu hình {{kotlin-spring}} + {{allOpen}} cho {{@Entity}}; (5) viết {{@DataJpaTest}}: save entity mới, assert chỉ 1 query (INSERT), không có SELECT; test mã trống bị từ chối.
+
+- **Kết quả đo được:** batch 10.000 đơn chỉ 10.000 query, thời gian xuống 8 giây, không còn 503 API đặt hàng, {{LazyInitializationException}} về 0.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Id do ứng dụng gán (UUID) khác null trước khi lưu khiến Spring Data JPA {{save()}} gọi {{merge()}} — Hibernate SELECT theo id (không tìm thấy) rồi INSERT, mỗi đơn đôi query. Batch 10.000 đơn lên 20.000 query, cạn pool 20 kết nối, các request khác timeout 503. Tôi sửa bằng {{Persistable<Order>}}, {{isNew()}} trả true khi {{version == null}}, thì {{save()}} dùng {{persist()}} chỉ 1 INSERT; query giảm một nửa, batch không còn timeout. Về Kotlin entity: no-arg constructor do kotlin-jpa sinh qua reflection không chạy {{init}}/initializer, nên validation đặt trong constructor nghiệp vụ chứ không phải {{init}}; {{equals}}/{{hashCode}} theo business key bất biến ({{code}}) không theo id hay trường mutable để tránh hash thay đổi phá {{HashSet}}; entity {{open class}} (all-open cho {{@Entity}}) để Hibernate tạo proxy lazy; không dùng {{copy()}} trên entity (tạo detached, thay đổi không flush); DTO data class riêng cho API. Test {{@DataJpaTest}} kiểm tra save mới chỉ 1 query và mã trống bị từ chối. Thực tế, nhập 10.000 đơn từ 30 giây timeout xuống 8 giây, không ảnh hưởng API đặt hàng."
+
+> Senior tip: id do ứng dụng gán + {{save()}} là cặp trả {{merge}} (SELECT+INSERT); dùng {{Persistable.isNew()}} để ép {{persist}} (chỉ INSERT). Data class dành cho DTO/value object, entity dùng {{open class}} + {{var}} + validation trong constructor nghiệp vụ, không để validation chỉ ở {{init}} vì Hibernate không chạy {{init}} khi sinh no-arg constructor.`,
+  follow: ['Vì sao id ứng dụng gán khác null khiến save() gọi merge (SELECT + INSERT)?', 'Persistable.isNew() thay đổi hành vi save() như thế nào?', 'No-arg constructor kotlin-jpa có chạy init block không, và validation đặt ở đâu?'],
+  tags: ['JPA', 'Hibernate', 'Spring Data JPA', 'Persistable', 'merge', 'persist', 'data class', 'entity', 'kotlin-jpa', 'all-open']
 }
 );
