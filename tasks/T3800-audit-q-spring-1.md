@@ -33,14 +33,14 @@ Xong: `Status: DONE`. Notes: bảng `id | lỗi | đã sửa` có ĐÚNG một d
 
 | id | lỗi | đã sửa |
 |---|---|---|
-| spring-132 | Có 2 heading "### Ví dụ đời thực" trùng lặp; Trả lời mẫu ~280 từ (quá dài) | Gộp 2 ví dụ thành 1 heading; cắt bớt Trả lời mẫu xuống ~180 từ |
-| spring-133 | Không lỗi | Không lỗi |
-| spring-134 | Trả lời mẫu ~280 từ (quá dài) | Cắt bớt Trả lời mẫu xuống ~180 từ |
-| spring-135 | Không lỗi | Không lỗi |
-| spring-136 | Trả lời mẫu ~120 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm kinh nghiệm nâng cấp thực tế) |
-| spring-137 | Trả lời mẫu ~108 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm nhắc nhở idempotent/jitter) |
-| spring-138 | Trả lời mẫu ~128 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm so sánh header vs path, ưu điểm client khai báo) |
-| spring-139 | Trả lời mẫu ~111 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm quy trình áp dụng từng gói, cảnh báo trước) |
-| spring-140 | Trả lời mẫu ~130 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm lưu ý test đầu tiên chậm do cache) |
-| spring-141 | Trả lời mẫu ~138 từ (quá ngắn, <150) | Mở rộng Trả lời mẫu lên ~180 từ (thêm lưu ý ServiceConnection cần Docker) |
+| spring-132 | ~~~seq thiếu ItemReader, ItemProcessor, ItemWriter trong actors | Bổ sung đủ actor vào dòng actors |
+| spring-133 | ~~~seq thiếu DB, JobRepository trong actors | Bổ sung DB, JobRepository vào dòng actors |
+| spring-134 | Không lỗi | Không lỗi |
+| spring-135 | Heading "### 7. Ví dụ đời thực" sai chuẩn | Đổi thành "### Ví dụ đời thực" |
+| spring-136 | Không lỗi | Không lỗi |
+| spring-137 | Không lỗi | Không lỗi |
+| spring-138 | Không lỗi | Không lỗi |
+| spring-139 | Không lỗi | Không lỗi |
+| spring-140 | Không lỗi | Không lỗi |
+| spring-141 | Không lỗi | Không lỗi |
 Reviewed-by: kilo (T3800R)
