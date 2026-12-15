@@ -900,4 +900,143 @@ Câu hỏi: giả định đĩa flush **chậm hơn** tốc độ ghi 500MB/s (t
 - **B (SAI):** SO_REUSEPORT dùng được cho **cả TCP lẫn UDP ngay từ Linux 3.9** (man socket(7): "can be employed with both TCP and UDP sockets"); các mốc 4.5/4.6 là lúc cơ chế chọn socket bằng BPF ({{SO_ATTACH_REUSEPORT_EBPF}}) hỗ trợ UDP/TCP. Với UDP, "connection" = 4-tuple được hash để chọn socket nhận datagram; dùng cho DNS server, game server UDP scale horizontal.
 - **D (SAI):** **SO_REUSEPORT KHÔNG migrate connection đã ESTABLISHED**. Connection mới (SYN) sau khi socket mới bind -> hash đến socket mới. Connection **đã ESTABLISHED** vẫn gắn với socket cũ cho đến khi đóng. Rolling update: process cũ **giữ connection cũ** cho đến khi client disconnect / idle timeout. Process mới chỉ nhận connection **mới**. Không "chuyển connection đang chạy" (khác với TCP repair / socket migration phức tạp).` 
   }
+
+,
+  {
+    id: 'qz-osnet-041',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Client Java mở connection TCP tới server, gửi dữ liệu rồi đóng. Quan sát bằng tcpdump thấy sau FIN exchange vẫn còn một socket ở trạng thái TIME_WAIT trong ~60 giây. Điều nào sau đây mô tả ĐÚNG nhất về TIME_WAIT?',
+    options: [
+      'TIME_WAIT chỉ xảy ra ở phía server vì server là bên đóng connection cuối',
+      'TIME_WAIT xảy ra ở phía chủ động đóng connection (active closer), giữ socket ~2*MSL để đảm bảo ACK cuối cùng đến và tránh dữ liệu cũ của connection trước bị nhầm với connection mới cùng 4-tuple',
+      'TIME_WAIT có thể tắt hoàn toàn bằng SO_LINGER(0) mà không có rủi ro',
+      'Thời gian TIME_WAIT cố định 30 giây trên mọi OS và không thể thay đổi'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** **TIME_WAIT** = trạng thái sau khi bên **chủ động đóng (active closer)** gửi ACK cuối. Giữ socket ~**2*MSL** (Maximum Segment Lifetime, thường 30-60s tuỳ OS). Hai mục đích: (1) đảm bảo ACK cuối cùng cho FIN của peer đến được (nếu mất, peer retransmit FIN, socket vẫn còn để ACK lại); (2) tránh **delayed segment** của connection cũ bị nhầm với connection mới dùng cùng 4-tuple (srcIP, srcPort, dstIP, dstPort).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** TIME_WAIT xảy ra ở **active closer**, không phải server. Client thường là active closer (HTTP client đóng connection). Server có thể là active closer trong một số trường hợp.
+- **C (SAI):** SO_LINGER(0) tắt TIME_WAIT nhưng gây **RST** thay vì graceful close, có thể làm mất dữ liệu chưa gửi và gây lỗi ứng dụng. Không khuyến nghị production.
+- **D (SAI):** Thời gian TIME_WAIT là **2×MSL** (~60s trên Linux vì MSL=30s), cố định theo kernel — không phải net.ipv4.tcp_fin_timeout (cái đó điều khiển FIN_WAIT_2 khi chờ FIN từ peer). Không cố định 30s.`
+  }
+,
+  {
+    id: 'qz-osnet-044',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'TLS 1.3 so với TLS 1.2 có cải tiến nào sau đây?',
+    options: ['TLS 1.3 hỗ trợ RSA key exchange', 'TLS 1.3 loại bỏ RSA key exchange và static DH, chỉ dùng (EC)DHE forward secrecy, handshake 1-RTT (0-RTT cho resumption)', 'TLS 1.3 không mã hoá handshake', 'TLS 1.3 bắt buộc client cert'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** TLS 1.3 **loại bỏ** RSA key exchange và static DH (vulnerable), **chỉ dùng (EC)DHE** (forward secrecy). Handshake **1-RTT** (0-RTT cho session resumption). Mã hoá nhiều hơn. Loại bỏ cipher cũ (RC4, 3DES, CBC).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** RSA key exchange bị loại bỏ trong 1.3.
+- **C (SAI):** TLS 1.3 mã hoá nhiều hơn, không phải ít hơn.
+- **D (SAI):** Client cert là tuỳ chọn, không bắt buộc.`
+  },
+  {
+    id: 'qz-osnet-045',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Linux load average hiển thị 3 số (1, 5, 15 phút). Load average > số CPU core luôn có nghĩa CPU bị saturate?',
+    options: ['Có, load average chỉ đếm runnable processes', 'Không, load average đếm cả processes ở trạng thái D (uninterruptible sleep, thường I/O wait), nên có thể cao do disk I/O mà CPU rảnh', 'Load average là phần trăm CPU', 'Load average chỉ áp dụng cho user space'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** Linux load average đếm **runnable + uninterruptible sleep (D state)**. D state thường là I/O wait (disk, NFS). Vì vậy load average cao có thể do **disk I/O bottleneck** chứ không phải CPU. Cần kết hợp mpstat, iostat, vmstat để phân biệt. CPU utilization (%) khác load average.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Load average không chỉ runnable, còn D state.
+- **C (SAI):** Load average là số process trung bình, không phải %.
+- **D (SAI):** Kernel cũng tính.`
+  },
+  {
+    id: 'qz-osnet-046',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'OOM killer của Linux chọn process để kill dựa trên gì?',
+    options: ['Process có PID lớn nhất', 'Process có oom_score cao nhất (dựa trên RSS, swap, nice, cgroup limit...); có thể điều chỉnh qua oom_score_adj', 'Process chạy lâu nhất', 'Process dùng CPU ít nhất'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** OOM killer tính **oom_score** cho mỗi process dựa trên memory usage (RSS + swap), điều chỉnh bởi oom_score_adj (-1000 đến 1000; -17 để disable). Process có score cao nhất bị kill. Có thể set oom_score_adj cho process quan trọng (DB) để tránh bị kill. Trong container, cgroup memory limit trigger OOM trong cgroup trước (container OOM), có thể kill container.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Không dựa PID.
+- **C (SAI):** Không dựa thời gian chạy.
+- **D (SAI):** Không dựa CPU.`
+  },
+  {
+    id: 'qz-osnet-047',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'cgroups v2 CPU throttling: container có limit 0.5 CPU. Trong 100ms period, process dùng hết 50ms CPU rồi bị throttle. Triệu chứng và cách đo?',
+    options: ['Container bị kill ngay lập tức', 'Process bị throttle (chờ period tiếp), latency tăng; đo bằng /sys/fs/cgroup/cpu.stat (nr_throttled, throttled_usec) hoặc Prometheus container_cpu_cfs_throttled_seconds_total', 'CPU usage luôn 100%', 'Không có ảnh hưởng performance'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** Khi container đạt CPU quota (0.5 CPU = 50ms/100ms), process bị **throttle** đến period tiếp theo. Triệu chứng: **latency spike** (p99 tăng), throughput giảm dù CPU average < limit. Đo: /sys/fs/cgroup/cpu.stat (nr_throttled, throttled_usec) hoặc metric container_cpu_cfs_throttled_seconds_total (cAdvisor/Prometheus). Giải pháp: tăng limit, hoặc dùng CPU shares thay vì hard limit, hoặc profile để giảm CPU usage.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Throttle không kill, chỉ delay.
+- **C (SAI):** CPU usage có thể thấp nhưng vẫn throttle do burst.
+- **D (SAI):** Có ảnh hưởng lớn.`
+  },
+  {
+    id: 'qz-osnet-048',
+    topic: 'osnet',
+    level: 'mid',
+    q: 'epoll so với select/poll: lợi thế chính là gì?',
+    options: ['epoll hỗ trợ UDP only', 'epoll là O(1) readiness notification (kernel trả về chỉ fd đã ready), trong khi select/poll là O(n) scan toàn bộ fd set; epoll hỗ trợ edge/level triggered', 'epoll không cần file descriptor', 'epoll nhanh hơn vì dùng thread pool'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** **epoll** là mechanism readiness notification **O(1)**: kernel chỉ trả về fd đã ready, không scan toàn bộ set. select/poll là **O(n)**. epoll hỗ trợ **edge-triggered (ET)** và **level-triggered (LT)**. Dùng cho high-concurrency server (Nginx, Netty epoll transport). Cần epoll_ctl để đăng ký fd.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** epoll hỗ trợ cả TCP/UDP.
+- **C (SAI):** epoll dùng fd.
+- **D (SAI):** epoll không dùng thread pool; là kernel mechanism.`
+  },
+  {
+    id: 'qz-osnet-049',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Nagle algorithm và TCP_NODELAY: trong ứng dụng RPC nhỏ nhiều request, nên cấu hình thế nào?',
+    options: ['Bật Nagle (mặc định) để giảm packet nhỏ', 'Tắt Nagle (TCP_NODELAY) để gửi ngay, tránh latency; kết hợp với delayed ACK awareness', 'Tắt cả Nagle và delayed ACK luôn an toàn', 'Nagle chỉ ảnh hưởng UDP'],
+    answer: 1,
+    explain: `**Đáp án đúng: B**
+
+**B:** **Nagle** gộp các segment nhỏ để giảm packet count, nhưng tăng latency (đợi ACK trước khi gửi tiếp). Với RPC nhỏ nhiều request, **TCP_NODELAY** (tắt Nagle) gửi ngay, giảm latency. Cần awareness về **delayed ACK** (receiver delay ACK ~40ms) có thể tương tác với Nagle gây stall (Nagle-delayed ACK deadlock). Java: socket.setTcpNoDelay(true).
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Nagle tăng latency cho RPC.
+- **C (SAI):** Tắt delayed ACK (TCP_QUICKACK) có thể tăng ACK traffic; cần cân nhắc.
+- **D (SAI):** Nagle chỉ TCP.`
+  },
+  {
+    id: 'qz-osnet-050',
+    topic: 'osnet',
+    level: 'lead',
+    multi: true,
+    q: 'Production backend trên Linux: để giảm TIME_WAIT exhaustion (Chọn 2)',
+    options: ['Bật tcp_tw_reuse=1 (cho client/outbound) để reuse TIME_WAIT socket cho connection mới', 'Tăng ephemeral port range (ip_local_port_range)', 'Bật tcp_tw_recycle (đã bị loại bỏ từ Linux 4.12)', 'Dùng connection pooling (HikariCP, HTTP client pool) để giảm số connection mới', 'Tắt keep-alive để đóng connection nhanh'],
+    answer: [0, 3],
+    explain: `**Đáp án đúng: A, D**
+
+**A:** tcp_tw_reuse=1 cho phép reuse TIME_WAIT socket cho **outbound connection mới** nếu timestamp tăng (RFC 1323). An toàn cho client. Không dùng cho server inbound.
+
+**D:** **Connection pooling** giảm số connection open/close, giảm TIME_WAIT count. HikariCP, HTTP client pool (OkHttp/HttpClient) là chuẩn.
+
+**Tại sao các đáp án sai:**
+- **B (không phải đáp án chính):** Tăng ephemeral port range giúp nhưng không giải quyết root cause; có thể dùng kèm.
+- **C (SAI):** tcp_tw_recycle **đã bị loại bỏ** từ Linux 4.12 (vấn đề NAT timestamp). Không dùng.
+- **E (SAI):** Tắt keep-alive tăng số connection open/close -> nhiều TIME_WAIT hơn, tệ hơn.`
+  }
 );
