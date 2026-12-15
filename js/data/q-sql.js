@@ -7381,7 +7381,7 @@ Java dùng {{Instant}} hoặc {{OffsetDateTime}}, không dùng {{LocalDateTime}}
 Hệ thống cho vay lưu lãi suất {{rate DOUBLE PRECISION}}. Tính lãi 100 triệu VND * 0.05%/ngày * 30 ngày: double ra 1.500.000,0000002 VND, BigDecimal HALF_UP ra 1.500.000 VND. Sai 0.0000002 VND/lần, 10 triệu hợp đồng mỗi tháng -> sai ~2 VND/tháng. Chuyển sang {{rate NUMERIC(19,8)}}, {{interest NUMERIC(19,0)}}, {{divide(..., 10, HALF_UP)}}: sai số về 0. Thêm BIGINT minor units cho VND (×1): INSERT/UPDATE nhanh hơn, index nhỏ hơn.
  
 ### Trả lời mẫu khi phỏng vấn
-Tôi không bao giờ dùng FLOAT/DOUBLE cho tiền vì nhị phân không biểu diễn chính xác 0.1. Tôi dùng NUMERIC(p,s) theo chuẩn SQL hoặc BIGINT minor units cho high-throughput. VND: NUMERIC(19,0) hoặc BIGINT ×1; USD: NUMERIC(19,4) hoặc BIGINT ×10000; tỷ giá: NUMERIC(19,6+); crypto: NUMERIC(38,18). Rounding: tiền HALF_UP, thống kê HALF_EVEN. Luôn truyền RoundingMode cho divide(). Thời gian dùng TIMESTAMPTZ + Instant/OffsetDateTime. Currency tách cột, UNIQUE (user_id, currency). Chọn kiểu dữ liệu tiền là quyết định khó sửa nhất — đổi double sang numeric trên bảng lớn là dự án migration.
+Khi lưu tiền, tôi không bao giờ dùng FLOAT hay DOUBLE vì nhị phân không biểu diễn chính xác 0.1 — ví dụ 0.1 + 0.2 bằng 0.30000000000000004, lũy theo hàng triệu giao dịch thành sai số tỷ VND. Tôi dùng NUMERIC(p,s) theo chuẩn SQL hoặc BIGINT lưu minor units. VND không lẻ: NUMERIC(19,0) hoặc BIGINT ×1. USD 4 chữ số thập phân: NUMERIC(19,4) hoặc BIGINT ×10000. Tỷ giá nội bộ cần 6-8 chữ số: NUMERIC(19,6) trở lên. Crypto như ETH: NUMERIC(38,18) cho wei. Quy tắc chọn precision: p phải lớn hơn hoặc bằng số chữ số nguyên tối đa cộng với scale. Rounding: tiền dùng HALF_UP (0.5 luôn lên), thống kê dùng HALF_EVEN để giảm bias tích lũy. Luôn truyền RoundingMode cho BigDecimal.divide, nếu không divide() ném ArithmeticException khi chia 100/3. Thời gian tiền dùng TIMESTAMPTZ với Instant hoặc OffsetDateTime, không dùng LocalDateTime vì múi giờ. Mỗi cột tiền phải đi kèm cột currency, không được trộn VND và USD trong cùng cột balance. Kiểu dữ liệu tiền là quyết định khó sửa nhất — đổi double sang numeric trên bảng lớn là một dự án migration đầy rủi ro.
  
 > Senior tip: Hãy test edge case: 100/3, 0.1+0.2, 1 tỷ * 0.0005% * 365. Nếu code không pass các case này trên CI, đừng deploy. Và luôn có integration test lưu số tiền, đọc lại, so sánh bit-by-bit.
 `,
@@ -7426,7 +7426,7 @@ CREATE TABLE transactions_default PARTITION OF transactions DEFAULT;
 ~~~
  
 ### Vì sao partition key phải trong PRIMARY KEY/UNIQUE
-PostgreSQL **không support global unique index** trên partitioned table (đến PG 17 vẫn vậy): mọi unique index/PRIMARY KEY **phải chứa partition key**. Để enforce uniqueness:
+PostgreSQL **không hỗ trợ global unique index** trên partitioned table (đến PG 17 vẫn vậy): mọi unique index/PRIMARY KEY **phải chứa partition key**. Để enforce uniqueness:
 - PK/UNIQUE **phải chứa partition key** -> uniqueness chỉ cục bộ trong từng partition.
 - Ví dụ: {{PRIMARY KEY (id, created_at)}} -> {{id}} unique trong cùng tháng, nhưng **có thể trùng id giữa các tháng**.
 - Cách khắc phục: dùng {{BIGSERIAL}} (sequence global) cho {{id}} -> id không trùng global, dù PK local. Hoặc dùng UUIDv7 (time-ordered) làm id.
@@ -7526,7 +7526,7 @@ ALTER TABLE order_items ADD CONSTRAINT fk_oi_txn
 Bảng transactions 500M rows, 2 TB. Partition by month: mỗi partition ~40M rows, 160 GB. Query đối soát tháng: pruning + local index -> 2 giây (trước 45 phút). Archival tháng 01/2026: {{DETACH PARTITION}} 50ms, {{ATTACH}} vào archive 30ms, zero downtime. {{pg_partman}} chạy 2h sáng: tự tạo partition 2026-12, detach 2024-11 sang archive. Index local: REINDEX partition 2026-11 mất 3 phút (vs 6 giờ full table). FK tới accounts (bảng thường, chiều từ partitioned table tới bảng thường): khai báo trực tiếp {{FOREIGN KEY (account_id) REFERENCES accounts(id)}} — PostgreSQL hỗ trợ chiều này.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi partition transactions by RANGE trên created_at hàng tháng. PK phải chứa created_at -> {{PRIMARY KEY (id, created_at)}}, dùng BIGSERIAL để id global unique. Local index trên (account_id, created_at) cho query pruning. Query luôn truyền created_at range. Archival: {{DETACH PARTITION}} -> {{ATTACH}} vào schema archive, instant, zero downtime. Dùng pg_partman tự động tạo partition mới 12 tháng trước, detach cũ 24 tháng. Không có global unique index trên PostgreSQL, nhưng từ PG 12 FK tới partitioned table đã được hỗ trợ — với điều kiện FK gồm cả partition key {{(transaction_id, transaction_created_at) -> (id, created_at)}}; trigger chỉ là phương án thay thế khi không muốn mang partition key sang bảng con.
+Tôi partition bảng transactions bằng RANGE trên created_at, chia theo tháng. Mỗi tháng một partition, ví dụ transactions_2026_01, transactions_2026_02, v.v. Primary key phải chứa partition key, nên tôi dùng PRIMARY KEY (id, created_at) và BIGSERIAL cho id để đảm bảo id duy nhất toàn cục dù PK chỉ cục bộ trong từng partition. Tôi tạo index local trên (account_id, created_at) cho mỗi partition để query pruning hoạt động: query luôn phải truyền khoảng created_at, nếu không PostgreSQL sẽ quét tất cả partition. Việc lưu trữ cũ tôi dùng DETACH PARTITION để tách partition ra, sau đó ATTACH vào schema archive — thao tác chỉ đổi metadata, zero-downtime, không copy dữ liệu. Tôi dùng pg_partman để tự động tạo partition mới 12 tháng trước và detach partition cũ 24 tháng. PostgreSQL không hỗ trợ global unique index trên partitioned table, nên mọi unique index phải chứa partition key. Nếu cần foreign key tới partitioned table (từ PG 12), khóa ngoại phải chứa cả partition key, ví dụ FOREIGN KEY (transaction_id, transaction_created_at) REFERENCES transactions (id, created_at). Partition chỉ nên dùng khi nó giải quyết query pattern thực tế, không phải chỉ vì bảng lớn.
  
 > Senior tip: Partition key selection quyết định mọi thứ. created_at tốt cho time-series (pruning tự nhiên), nhưng nếu query thường lọc theo account_id KHÔNG có time range, hãy cân nhắc hash partition trên account_id (PG 11+) hoặc composite range-hash (PG 13+). Đừng partition chỉ vì "bảng lớn" — partition phải giải quyết được query pattern thực tế.
 `,
@@ -7641,7 +7641,7 @@ Audit table: {{DELETE FROM accounts_audit WHERE account_id = ?}} xong. Bảng ch
 Hệ thống ví 1M user. Bảng accounts dùng soft delete: query quên filter -> 500 tài khoản đã đóng vẫn hiển thị, khách chuyển tiền vào tài khoản đóng -> incident. Chuyển sang audit table: trigger ghi accounts_audit (partition by month), bảng accounts chỉ 1M rows active. Unique (user_id, currency) hoạt động bình thường. GDPR request: {{DELETE FROM accounts_audit WHERE account_id = ?}} 200ms, {{DELETE FROM accounts WHERE id = ?}} 5ms. Đối soát point-in-time: {{SELECT * FROM accounts_audit WHERE account_id = ? AND changed_at <= '2026-11-17' ORDER BY changed_at DESC LIMIT 1}}.
  
 ### Trả lời mẫu khi phỏng vấn
-Fintech bắt buộc audit table cho ledger/accounts/transactions vì luật yêu cầu audit trail, point-in-time reconstruction, và GDPR right to be forgotten. Soft delete chỉ dùng cho reference data (category, config). Soft delete phá vỡ unique constraint (cần partial unique index PG 15+), FK trỏ tới bản xóa, mọi query phải filter deleted_at (dễ quên -> leak data), GDPR phải hard delete rối. Audit table tách biệt: bảng chính nhỏ, query nhanh, unique/FK bình thường, point-in-time query đơn giản, GDPR xoá audit riêng. Tôi dùng trigger AFTER INSERT/UPDATE/DELETE ghi JSONB vào audit table partition by month, có transaction_id để trace.
+Trong fintech, tôi chọn audit table cho ledger, accounts, transactions vì luật bắt buộc lưu vết thay đổi, hỗ trợ truy vấn điểm thời gian và đáp ứng GDPR right to be forgotten. Soft delete chỉ dùng cho dữ liệu tham chiếu như category, config. Soft delete có nhiều nhược điểm: mỗi query phải thêm WHERE deleted_at IS NULL (dễ quên gây rò rỉ dữ liệu đã xóa), unique constraint cần partial unique index, foreign key vẫn có thể trỏ đến bản đã xóa, và GDPR xoá dữ liệu rất phức tạp vì phải hard delete hoặc anonymize. Audit table tách biệt lưu mọi thay đổi qua trigger AFTER INSERT/UPDATE/DELETE, ghi old_data và new_data dạng JSONB, kèm changed_by và changed_at. Bảng chính giữ chỉ dữ liệu active, query nhanh, index nhỏ, unique và FK hoạt động bình thường. Truy vấn điểm thời gian đơn giản: SELECT * FROM audit WHERE account_id = ? AND changed_at <= ? ORDER BY changed_at DESC LIMIT 1. GDPR xoá lịch sử bằng DELETE FROM accounts_audit WHERE account_id = ?. Tôi partition audit table theo tháng trên changed_at để quản lý kích thước, và thêm transaction_id để liên kết với nghiệp vụ. Không bao giờ soft delete dữ liệu tiền.
  
 > Senior tip: Đừng bao giờ soft delete dữ liệu tiền. Luật ngân hàng/PCI-DSS/GDPR yêu cầu audit trail immutable. Soft delete là cho "danh mục hàng hóa", không phải cho "số dư ví". Nếu interviewer hỏi "tại sao không soft delete accounts?", câu trả lời: "vì tôi không muốn giải thích cho examiner tại sao số dư tài khoản đã đóng vẫn xuất hiện trong báo cáo".
 `,
@@ -7834,7 +7834,7 @@ Tuần 3: V3 migration drop {{balance}}, rename {{balance_minor}} -> {{balance}}
 Flyway callbacks tự động bật/tắt feature flag, verification fail sẽ stop pipeline. Không có incident, p99 không tăng.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi dùng expand/contract pattern cho zero-downtime migration. Nguyên tắc: expand (thêm cột nullable) -> dual-write deploy -> backfill batch -> verify -> switch read -> contract (drop cột cũ). Không bao giờ ADD COLUMN NOT NULL DEFAULT hay DROP COLUMN trực tiếp trên bảng lớn. Flyway callback beforeMigrate bật feature flag dual-write, afterMigrate chạy verification (so sánh count, sum, sample). Đổi kiểu tiền: thêm cột BIGINT, dual-write round(*10000), backfill, verify, switch, rename. Backfill batch 10k rows, commit, sleep 100ms để không chặn replication. Tuần 1 expand, tuần 2 verify+switch, tuần 3 contract.
+Tôi dùng expand/contract pattern cho zero-downtime migration. Nguyên tắc là: expand (thêm cột mới, nullable, không làm hỏng code cũ) → deploy code ghi cả cột cũ và mới (dual-write) → backfill dữ liệu cũ theo batch → verify dữ liệu mới khớp với cũ → chuyển đọc sang cột mới → contract (xóa cột cũ). Không bao giờ dùng ADD COLUMN NOT NULL DEFAULT hoặc DROP COLUMN trực tiếp trên bảng lớn vì sẽ khóa toàn bảng và gây downtime. Thay vào đó, thêm cột nullable, backfill batch 10.000 dòng mỗi lần commit, sau đó ALTER COLUMN SET NOT NULL. Flyway callback beforeMigrate bật feature flag dual-write, afterMigrate chạy verification so sánh count, sum và sample dữ liệu. Ví dụ đổi tiền NUMERIC sang BIGINT minor units: thêm cột balance_minor, dual-write ghi cả hai cột, backfill round(balance * 10000), verify, switch read, rồi drop cột cũ. Backfill batch 10k dòng, commit, sleep 100ms giữa các batch để không chặn replication. Luôn có runbook rollback và test migration trên staging với dữ liệu quy mô production trước khi deploy lên production.
  
 > Senior tip: Migration là phần nguy hiểm nhất trong deploy. Hãy có runbook: rollback plan cho từng bước, verification script có thể chạy độc lập, feature flag để tắt dual-write ngay nếu sai. Và luôn test migration trên staging với dữ liệu production-scale (pg_dump --data-only -> anonymize -> restore) trước khi lên prod.
 `,
@@ -7866,10 +7866,10 @@ UPDATE tạo row mới và đánh dấu row cũ dead; VACUUM dọn. Chậm dọn
 | Hot update | chain row | HOT update |
 
 ### Ví dụ đời thực
-Batch UPDATE 5 triệu row trong 1 transaction -> dead tuple 5 triệu, autovacuum blocked -> query 200ms lên 8s. Xử lý: batch 10k commit, monitor n_dead_tup.
+Hệ thống e-commerce: batch update giá 5 triệu SKU trong 1 transaction -> PostgreSQL dead tuple 5 triệu, autovacuum blocked -> p95 query từ 200ms lên 8s. Xử lý: batch 10k commit, theo dõi n_dead_tup qua pg_stat_user_tables, đặt autovacuum_vacuum_scale_factor thấp hơn cho bảng lớn.
 
 ### Trả lời mẫu khi phỏng vấn
-Cả hai MVCC nhưng lưu bản cũ khác nhau. Oracle undo -> ORA-01555. PostgreSQL tuple version + VACUUM -> bloat. Tránh transaction dài, batch commit, monitor.
+Cả Oracle và PostgreSQL đều dùng MVCC (Multi-Version Concurrency Control) nhưng lưu bản cũ ở nơi khác, dẫn đến các mode lỗi khác nhau. Oracle lưu bản cũ trong undo segment. Query dài đọc snapshot từ undo; nếu undo bị ghi đè trước khi query xong do retention quá ngắn, Oracle ném ORA-01555 "snapshot too old". Cách xử lý: tăng UNDO_RETENTION, đảm bảo tablespace undo đủ lớn, tránh transaction chạy dài song song với batch ghi lớn. PostgreSQL lưu bản cũ dưới dạng tuple version trong heap (cùng bảng). Mỗi UPDATE tạo tuple mới và đánh dấu tuple cũ là dead. Autovacuum dọn dead tuple; nếu vacuum chậm hoặc transaction dài giữ snapshot, dead tuple tích lũy gây bloat (bảng phình). Cách xử lý: tuning autovacuum, batch commit, đặt statement_timeout và idle_in_transaction_session_timeout. Oracle phù hợp workload OLTP nhiều update và cần Flashback Query. PostgreSQL chi phí thấp hơn nhưng cần giám sát bloat qua pg_stat_user_tables (cột n_dead_tup). Long transaction là kẻ thù của cả hai — tránh giữ transaction mở lâu trong code ứng dụng.
 
 ### Cơ chế chi tiết: tại sao Oracle báo ORA-01555
 Oracle giữ bản cũ trong undo tablespace với retention time. Query dài cần đọc snapshot tại thời điểm bắt đầu; nếu undo bị ghi đè trước khi query xong -> ORA-01555. Điều này xảy ra khi có transaction ghi lớn đồng thời. Giải pháp: tăng UNDO_RETENTION, tablespace đủ lớn, tránh long-running query cùng lúc với batch lớn.
@@ -7885,8 +7885,7 @@ Mỗi UPDATE tạo tuple mới, tuple cũ trở thành dead. Autovacuum dọn kh
 - PostgreSQL: autovacuum bị disable hoặc threshold quá cao -> bloat tăng dần.
 - Oracle: UNDO tablespace nhỏ -> ORA-01555 trong báo cáo dài.
 
-### Ví dụ đời thực (mở rộng)
-Hệ thống e-commerce: batch update giá 5 triệu SKU trong 1 transaction -> PostgreSQL dead tuple 5 triệu, autovacuum blocked -> p95 query từ 200ms lên 8s. Xử lý: batch 10k commit, theo dõi n_dead_tup qua pg_stat_user_tables, đặt autovacuum_vacuum_scale_factor thấp hơn cho bảng lớn.
+
 ### Bảng trade-off tổng hợp
 | Tiêu chí | Oracle | PostgreSQL |
 |---|---|---|
@@ -7897,8 +7896,7 @@ Hệ thống e-commerce: batch update giá 5 triệu SKU trong 1 transaction -> 
 | Khả năng flashback | có (Flashback Query) | không native |
 | Dọn dẹp | tự động theo retention | VACUUM/autovacuum thủ công/cấu hình |
 
-### Trả lời mẫu mở rộng
-Khi phỏng vấn, nhấn mạnh: cả hai MVCC nhưng placement khác nhau dẫn tới failure mode khác nhau. Oracle undo retention -> ORA-01555 khi retention hết. PostgreSQL heap version -> bloat khi vacuum chậm. Production: batch commit, monitor n_dead_tup, đặt statement_timeout và idle_in_transaction_session_timeout.
+
 > Senior tip: Long transaction là kẻ thù của cả hai; tránh giữ transaction mở lâu, trên PostgreSQL đặt statement_timeout và idle_in_transaction_session_timeout.
 `,
   follow: ['HOT update là gì?', 'pg_repack vs VACUUM FULL?', 'Oracle Flashback query?'],
@@ -7930,7 +7928,7 @@ Worker crash sau claim -> job stuck. Cần heartbeat/reclaim job processing > X 
 5 worker Java, job 2-5s, SKIP LOCKED throughput ~1 job/worker, không contention. Reclaim job > 10 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-SKIP LOCKED là chuẩn làm queue trong PostgreSQL. Transaction ngắn claim + status update, xử lý ngoài transaction. Cần idempotency, heartbeat reclaim, index phù hợp.
+Tôi dùng SKIP LOCKED để xây job queue trong PostgreSQL. Nhiều worker chạy câu SELECT ... WHERE status = 'pending' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED cùng lúc. Nếu một hàng đang bị worker khác khóa, SKIP LOCKED bỏ qua hàng đó và lấy hàng khác, nên nhiều worker không bị chặn nhau. Sau khi claim, tôi cập nhật status sang 'processing' và commit ngay trong transaction ngắn. Việc xử lý business logic nằm ngoài transaction để không giữ khóa hàng lâu. Tôi cần idempotency (mã job duy nhất) để tránh xử lý trùng nếu worker crash và restart. Đối với job kẹt ở trạng thái processing do worker crash, tôi có cron chạy mỗi 5 phút reclaim những job processing quá 10 phút. Index partial trên (status, created_at) giúp claim nhanh, không quét toàn bảng. Không dùng NOWAIT vì worker sẽ nhận lỗi ngay thay vì lấy job khác. Không giữ transaction mở trong lúc xử lý job — đây là nguyên nhân phổ biến gây contention và lock timeout trên production.
 
 ### Khi nào không dùng SKIP LOCKED
 Nếu job cần strict ordering hoặc xử lý toàn bộ batch theo thứ tự, SKIP LOCKED có thể bỏ sót job đang bị lock bởi worker khác. Dùng advisory lock hoặc queue table riêng. Monitor job stuck qua heartbeat.
@@ -7942,7 +7940,7 @@ Nếu job cần strict ordering hoặc xử lý toàn bộ batch theo thứ tự
 | Throughput | thấp | cao |
 | Phù hợp | claim duy nhất | nhiều worker |
 
-### Senior tip mở rộng
+> Senior tip: mở rộng
 Đặt statement_timeout và lock_timeout để tránh worker treo. Dùng partial index trên status='pending' để claim nhanh. Reclaim job stuck bằng cron mỗi 5 phút.
 ### Java code mẫu claim job
 ~~~java
@@ -7966,8 +7964,7 @@ public Optional<Job> claim() {
 ### Quan sát và metric
 Theo dõi: jobs_pending gauge, jobs_processing gauge, claim_latency histogram, reclaim_count. Alert khi jobs_processing > 2x worker count hoặc claim_latency p99 > 100ms. Dùng pg_stat_activity để xem transaction dài.
 
-### Trả lời mẫu mở rộng
-SKIP LOCKED là chuẩn làm queue trong PostgreSQL. Claim transaction ngắn: claim + status update rồi commit, xử lý ngoài transaction, sau UPDATE completed/failed. Cần idempotency, heartbeat reclaim, index partial trên status='pending'. Không giữ transaction mở trong lúc xử lý job.
+
 > Senior tip: Đừng giữ transaction mở trong lúc xử lý job.
 `,
   follow: ['NOWAIT vs SKIP LOCKED?', 'Reclaim job kẹt?', 'Hibernate 6 hỗ trợ SKIP LOCKED?'],
@@ -8055,7 +8052,7 @@ spring.jpa.properties.hibernate.order_inserts = true
 4. **Hibernate sequence cache bị hết khi restart ứng dụng**. Triệu chứng: sau restart, allocationSize số id chưa được dùng sẽ bị mất. Cách tránh: đếm số id còn lại hoặc dùng strategie tự thiết kế bảng bộ đếm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi dùng sequence cho id kỹ thuật vì nó cho phép pre-allocate và batch insert hiệu quả hơn đáng kể. Sequence trong PostgreSQL cho phép gọi nextval để lấy nhiều id cùng lúc, Hibernate cache trong JVM nên không cần round-trip đến DB cho mỗi insert. Khi cấu hình allocationSize phù hợp với batch size và bật hibernate.jdbc.batch_size + order_inserts, import 1 triệu bản ghi có thể hoàn thành dưới 10 giây trong khi IDENTITY có thể mất 30–60 phút vì mỗi row phải chờ DB sinh id. Tuy nhiên, sequence có tính side effect: nếu transaction rollback, sequence vẫn giữ id đó nên có thể xuất hiện lở mước trong dãy số. Vì vậy tôi chỉ dùng sequence cho id kỹ thuật, còn số hiệu nghiệp vụ quan trọng (như số hóa đơn, mã giao dịch) thì tôi thiết kế riêng qua bảng bộ đếm có transaction management rõ ràng. Senior tip: nếu dùng IDENTITY mà muốn batch, có thể cân nhắc UUID client-side để tránh conflict, nhưng sẽ làm giảm tính sắp xếp theo thời gian."
+"Tôi dùng sequence cho id kỹ thuật vì nó cho phép pre-allocate id và batch insert hiệu quả hơn đáng kể. Sequence trong PostgreSQL là object độc lập, Hibernate gọi nextval để lấy nhiều id cùng lúc qua allocationSize, cache trong JVM, sau đó insert mà không cần round-trip đến DB cho mỗi dòng. Cấu hình allocationSize bằng hoặc bội số của hibernate.jdbc.batch_size, cùng với hibernate.order_inserts = true. Kết quả: import 1 triệu bản ghi hoàn thành dưới 10 giây, trong khi IDENTITY có thể mất 30–60 phút vì mỗi INSERT phải chờ DB sinh id qua RETURN_GENERATED_KEYS, Hibernate không thể cache id trước. IDENTITY cũng làm hỏng JDBC batch — dù đặt batch_size = 100, Hibernate vẫn phải insert từng dòng riêng lẻ. Tuy nhiên, sequence có side effect: nếu transaction rollback, sequence không thu hồi id, gây lở mước trong dãy số. Vì sao tôi chỉ dùng sequence cho id kỹ thuật. Số hiệu nghiệp vụ quan trọng như số hóa đơn, mã giao dịch, tôi thiết kế riêng qua bảng bộ đếm có transaction management rõ ràng. Nếu dùng IDENTITY mà cần batch, có thể cân nhắc UUID client-side, nhưng mất tính sắp xếp theo thời gian."
 > Senior tip: allocationSize nên đặt bằng hoặc bội số của hibernate.jdbc.batch_size; tôi từng thấy allocationSize=1 với batch_size=100 → throughput còn thấp hơn IDENTITY vì mỗi insert vẫn gọi nextval. Kiểm tra bằng pg_stat_statements: số exec của nextval phải ≈ (số row / allocationSize), không phải số row.`,
   follow: ['allocationSize ảnh hưởng cache sequence?', 'UUID v7 lợi gì?', 'batch_size với IDENTITY?'],
   tags: ['sequence', 'identity', 'Hibernate', 'batch insert']
@@ -8084,7 +8081,7 @@ Báo cáo nhất quán: REPEATABLE READ. Logic đọc-rồi-ghi: SERIALIZABLE ho
 Hai transaction đọc stock=10, mỗi trừ 6 -> write skew stock âm. Dùng SERIALIZABLE hoặc FOR UPDATE.
 
 ### Trả lời mẫu khi phỏng vấn
-PostgreSQL mặc định READ COMMITTED; anomaly còn non-repeatable read, phantom, write skew. REPEATABLE READ cho báo cáo; SERIALIZABLE chống write skew. Với đọc-rồi-ghi dùng FOR UPDATE/SERIALIZABLE + retry 40001.
+PostgreSQL mặc định dùng READ COMMITTED: mỗi câu SELECT lấy snapshot riêng tại thời điểm chạy, nên anomaly còn lại là non-repeatable read (cùng SELECT hai lần trả kết quả khác), phantom (tập hàng thay đổi giữa các câu SELECT) và write skew (hai transaction đọc cùng dữ liệu rồi cùng ghi mâu thuẫn). READ COMMITTED phù hợp OLTP vì throughput cao. Khi cần báo cáo nhất quán trên nhiều câu query, tôi dùng REPEATABLE READ — snapshot lấy tại lần truy vấn đầu của transaction, mọi SELECT sau thấy cùng dữ liệu. Khi cần chống write skew, ví dụ hai nhân viên cùng đọc kho còn 1000 rồi mỗi trừ 600, tôi dùng SERIALIZABLE. PostgreSQL dùng SSI (Serializable Snapshot Isolation) với predicate lock để phát hiện write skew và abort transaction, trả lỗi 40001. Code cần retry tối đa 3 lần với backoff jitter khi gặp 40001. Với logic đọc-rồi-ghi trong READ COMMITTED, tôi dùng SELECT ... FOR UPDATE để khóa hàng trước khi cập nhật. REPEATABLE READ/SERIALIZABLE throughput thấp hơn, nên chỉ elevate khi thực sự cần, không dùng mặc định cho toàn bộ OLTP.
 
 ### Cơ chế snapshot từng level
 READ COMMITTED: mỗi câu lệnh có snapshot riêng tại thời điểm câu lệnh bắt đầu. Anomaly còn: non-repeatable read (cùng câu SELECT hai lần trả khác nhau), phantom (tập dòng thay đổi), write skew (hai transaction đọc cùng dữ liệu rồi cùng ghi mâu thuẫn).
@@ -8143,7 +8140,7 @@ Entity map bình thường; pruning ở DB. Batch insert theo partition.
 Bảng 500 triệu dòng partition by month: query tháng gần nhất scan 1 partition (~40 triệu). Drop partition cũ milliseconds.
 
 ### Trả lời mẫu khi phỏng vấn
-Partition theo ngày giúp pruning và maintenance nhanh, PK include partition key, index local. Dùng pg_partman, default partition. Java entity không đổi.
+Tôi partition bảng giao dịch bằng RANGE trên created_at, chia theo ngày hoặc tháng. Lợi ích lớn nhất là partition pruning: query có WHERE created_at trong một khoảng chỉ quét partition liên quan, bỏ qua các partition khác. Ví dụ bảng 500 triệu dòng partition by month, query tháng gần nhất chỉ quét một partition khoảng 40 triệu hàng thay vì 500 triệu, p95 giảm từ chục giây xuống vài trăm miligiây. Maintenance cũng dễ hơn: VACUUM, ANALYZE, REINDEX chạy trên từng partition riêng lẻ; drop partition cũ bằng DETACH PARTITION chỉ vài miligiây thay vì DELETE hàng triệu hàng. Primary key phải chứa partition key, nên tôi dùng composite PK (id, created_at) hoặc UUID. Mọi index và unique constraint cũng phải chứa partition key. Tôi dùng pg_partman để tự động tạo partition mới theo lịch trình và giữ default partition để catch dữ liệu ngoài khoảng (tránh insert fail khi đến tháng mới). Java entity không cần đổi, pruning diễn ra hoàn toàn ở phía DB. Partition chỉ nên dùng khi nó giải quyết query pattern thực tế, không phải chỉ vì bảng lớn.
 
 ### Chiến lược partition chi tiết
 RANGE partition trên created_at (daily/monthly). pg_partman tự tạo partition theo schedule. Default partition catch dữ liệu ngoài range (tránh insert fail). Constraint exclusion/pruning: WHERE created_at >= ... AND < ... chỉ scan partition liên quan.
@@ -8216,7 +8213,7 @@ List<OrderRow> top20 = jdbc.query("""
 Hệ thống đơn hàng 500 triệu dòng, merchant lớn 500.000 đơn/tháng. Ban đầu chỉ có index (merchant_id). Query top 20 tháng này Sort 500.000 dòng, p95 3,2 giây. Thêm index (merchant_id, created_at DESC): range scan 500.000, Sort trong bộ nhớ, p95 450 ms. Thử index (merchant_id, total_amount DESC): vì 80% đơn lớn của merchant nằm tháng trước, DB quét 120.000 đơn cũ trước khi đủ 20 đơn tháng này, p95 1,1 giây — kém hơn. Cuối cùng giữ index (merchant_id, created_at DESC), p95 450 ms, CPU giảm 60%. Số liệu minh họa, phụ thuộc phân bổ thời gian của đơn lớn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với query lọc merchant và tháng rồi sắp xếp theo tổng tiền, tôi sẽ thử hai index: (merchant_id, created_at DESC) để lọc trước rồi Sort, hoặc (merchant_id, total_amount DESC) để đọc theo thứ tự tiền và dừng sớm sau LIMIT 20. Nếu tháng này chỉ có một phần nhỏ lịch sử merchant, index ngày + Sort rẻ hơn; nếu đơn lớn tập trung gần đây, index tiền dừng sớm hơn. Tôi không đoán mà chạy EXPLAIN (ANALYZE, BUFFERS) để xem Sort đọc bao nhiêu dòng và có spill ra đĩa không. Nếu vẫn chậm, tôi tạo cả hai hoặc partial index cho merchant lớn, và nhớ mỗi index thêm là chi phí ghi cao hơn trên bảng 500 triệu dòng."
+"Tôi không chọn index trước mà chạy EXPLAIN (ANALYZE, BUFFERS) để xem dữ liệu thực tế. Hai lựa chọn: (merchant_id, created_at DESC) — DB range scan đơn vị merchant trong tháng, sau đó Sort theo total_amount để lấy 20 lớn nhất. Phù hợp khi tháng này chỉ có một phần nhỏ lịch sử merchant, Sort rẻ nếu work_mem đủ. Hoặc (merchant_id, total_amount DESC) — DB đọc theo thứ tự tiền giảm dần, LIMIT 20 dừng sớm, không cần Sort. Nhưng mỗi hàng đọc được phải lọc created_at trong tháng; nếu đơn lớn nhất của merchant nằm tháng trước, DB có thể quét hàng chục nghìn đơn cũ trước khi đủ 20 đơn tháng này. Từ kinh nghiệm, nếu đơn lớn tập trung gần đây, index tiền nhanh hơn; nếu đơn lớn phân tán theo thời gian, index ngày + Sort rẻ hơn. Nếu merchant lớn và nhỏ có hành trình khác nhau, tôi tạo cả hai index và để planner chọn. Nhớ mỗi index thêm chi phí ghi: mỗi INSERT cập nhật nhiều cấu trúc B-tree và sinh thêm WAL, trên bảng 500 triệu dòng p95 ghi sẽ tăng. Tôi theo dõi idx_scan = 0 để xóa index thừa và không bao giờ tạo index chỉ vì 'có thể dùng sau'."
 
 > Senior tip: quy tắc "equality trước, ORDER BY tiếp, range sau cùng" áp dụng khi cột ORDER BY cũng là cột lọc. Ở đây ORDER BY total_amount không xuất hiện trong WHERE, nên phải cân bằng giữa "lọc ít hàng rồi Sort" và "Sort miễn phí nhưng quét nhiều hàng để lọc" — EXPLAIN (ANALYZE, BUFFERS) là cơ sở duy nhất để quyết định.`,
   follow: [
