@@ -8396,5 +8396,239 @@ Cách khác hợp lệ: đặt {{<template v-for>}} ở ngoài và {{v-if}} cho 
 
 > Senior tip: luật thực dụng khi viết Vue 3: trên một phần tử chỉ nên có {{v-for}} **hoặc** {{v-if}}, đừng chồng cả hai. Cần lọc thì lọc ở dữ liệu (computed), cần ẩn hiện theo điều kiện của từng dòng thì đặt {{v-if}} vào phần tử con trong vòng lặp.`,
 }
+,
+{
+  id: 'qz-behavioral-080',
+  topic: 'behavioral', level: 'senior',
+  q: 'Cùng một buổi sáng bạn nhận 3 việc đều bị gọi là gấp: (1) gửi số liệu cho một trưởng phòng duyệt — bạn gửi xong chỉ ngồi chờ họ duyệt, không kiểm soát được thời gian của họ; (2) một hotfix nhỏ bạn tự làm được trong 45 phút và lỗi đang làm người dùng thật khó chịu; (3) chuẩn bị tài liệu cho cuộc họp chiều, làm được nhưng họp vẫn dùng được bản nháp. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Làm việc (3) trước vì cuộc họp chiều nhìn thấy kết quả ngay, hai việc kia để cuối ngày, lỗi của người dùng chờ thêm vài giờ cũng không sao.',
+    'Làm việc (2) trước để chặn lỗi đang ảnh hưởng người dùng thật; ngay đầu buổi gửi việc (1) kèm mốc giờ cần trả lời để người duyệt kịp hay biết; khi chờ duyệt thì chuẩn bị bản nháp của việc (3) và báo người liên quan tiến độ.',
+    'Ngồi chờ việc (1) được duyệt xong rồi mới bắt đầu, vì làm việc khác trong lúc chờ sẽ rối và khó tập trung.',
+    'Chia đều buổi sáng thành ba phần bằng nhau cho cả ba việc, xong việc nào hay việc đó, không cần phân biệt việc nào phụ thuộc người khác.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Làm việc (2) trước để chặn lỗi đang ảnh hưởng người dùng thật; ngay đầu buổi gửi việc (1) kèm mốc giờ cần trả lời để người duyệt kịp hay biết; khi chờ duyệt thì chuẩn bị bản nháp của việc (3) và báo người liên quan tiến độ.**
+
+### Vì sao đúng
+Nguyên tắc ưu tiên không phải là việc nào được gọi là gấp nhất, mà là: **việc nào chậm thêm một giờ thì thiệt hại lớn nhất, và việc nào không phụ thuộc ai khác**. Việc (2) đang gây khó chịu cho người dùng thật từng phút và bạn tự làm được trong 45 phút nên làm trước. Việc (1) bị chặn bởi người khác (đang chờ phê duyệt) thì cách xử lý đúng là biến nó thành việc chạy song song: gửi sớm ngay đầu buổi, ghi rõ mốc giờ bạn cần câu trả lời và ảnh hưởng nếu trễ, thay vì ngồi chờ. Trong lúc chờ, dùng thời gian để chuẩn bị bản nháp của việc (3) là hợp lý vì tài liệu họp chiều vẫn có tiến độ. Ví dụ đời thường: bạn đang chờ thợ sửa cửa, bạn nên nấu cơm và rửa rau trong lúc chờ chứ không ngồi nhìn cửa.
+
+### Vì sao các phương án khác sai
+- **Làm việc (3) trước**: chọn việc dễ thấy kết quả trước mắt trong khi lỗi thật đang ảnh hưởng người dùng; thứ tự ưu tiên bị đảo.
+- **Ngồi chờ việc (1)**: lãng phí toàn bộ thời gian làm được việc khác; việc bị chặn bởi người khác càng phải gửi sớm rồi chuyển sang việc tự chủ được, không phải ngồi chờ.
+- **Chia đều ba phần**: chia đều nghe công bằng nhưng là cách làm chậm mọi việc; đang sửa dở hotfix mà chuyển sang làm tài liệu thì cả hai đều chậm và dễ sai.
+
+> Senior tip: mỗi sáng tự hỏi ba câu: việc nào đang làm người dùng thiệt hại ngay? việc nào chờ người khác? việc nào tôi tự làm được ngay? Thứ tự làm là: chặn thiệt hại trước, gửi việc chờ duyệt kèm hạn trả lời, rồi làm việc tự chủ được trong lúc chờ.`
+},
+{
+  id: 'qz-behavioral-081',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn phát hiện một job tính tiền do chính bạn viết đã chạy trùng hai lần cách đây hai tuần: khoảng 1.200 khách bị trừ trùng, trung bình 250.000 đồng mỗi người. Code sửa chỉ mất một giờ, nhưng dữ liệu đã sai từ hai tuần trước và có thể còn sai tiếp ở lần chạy tới. Chỉ sửa code rồi chạy lại job có an toàn không? Cách xử lý tốt nhất là gì?',
+  options: [
+    'Sửa code xong chạy lại job ngay để tính bù, vì dữ liệu sẽ tự đúng lại sau lần chạy lại, không cần báo ai vì lỗi đã hai tuần và chưa ai khiếu nại.',
+    'Chờ khách hàng khiếu nại mới xử lý từng người, vì chủ động báo ra có thể làm to chuyện và ảnh hưởng uy tín cá nhân của bạn không đáng.',
+    'Xóa luôn các dòng giao dịch trùng trong cơ sở dữ liệu cho sạch, rồi sửa code, coi như sự việc chưa từng xảy ra.',
+    'Báo ngay cho lead và bộ phận kế toán/hỗ trợ: tạm dừng job để không phát sinh thêm sai lệch, trích danh sách 1.200 khách bị trừ trùng bằng truy vấn đối soát, lên phương án hoàn tiền hoặc bù trừ được duyệt, sửa code kèm kiểm thử rồi mới chạy lại có đối chiếu trước và sau.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Báo ngay cho lead và bộ phận kế toán/hỗ trợ: tạm dừng job để không phát sinh thêm sai lệch, trích danh sách 1.200 khách bị trừ trùng bằng truy vấn đối soát, lên phương án hoàn tiền hoặc bù trừ được duyệt, sửa code kèm kiểm thử rồi mới chạy lại có đối chiếu trước và sau.**
+
+### Vì sao đúng
+Đây không chỉ là lỗi code mà là **dữ liệu đã sai**, nên sửa code một mình không giải quyết được thiệt hại. Đối soát (reconciliation) nghĩa là so hai nguồn ghi chép độc lập với nhau — ở đây là lệnh trừ tiền thật ở hệ thống thanh toán và bản ghi trong cơ sở dữ liệu của bạn — để tìm đúng những dòng trùng; giống kế toán đối chiếu sổ tiền mặt với sao kê ngân hàng xem lệch ở đâu. Các bước đúng thứ tự: (1) **Ngăn chảy máu**: tạm dừng job để lần chạy tới không trừ trùng thêm. (2) **Đo thiệt hại bằng số liệu**: truy vấn trích đúng 1.200 khách, số tiền từng người, để kế toán duyệt phương án hoàn tiền/bù trừ. (3) **Sửa gốc**: sửa code kèm kiểm thử cho lần chạy trùng. (4) **Chạy lại có kiểm soát**: đối chiếu số giao dịch trước và sau để chắc chắn không trừ lần ba.
+
+### Vì sao các phương án khác sai
+- **Sửa code rồi chạy lại ngay**: lần chạy lại chính là lần trừ tiền thứ ba cho cùng một khoản; sửa code không tự động đảo lại tiền đã trừ sai hai tuần trước.
+- **Chờ khiếu nại**: 1.200 người bị trừ 250.000 đồng không tự im lặng mãi; đến khi khiếu nại qua ngân hàng thì thiệt hại uy tín và phí xử lý lớn hơn nhiều so với chủ động báo sớm.
+- **Xóa dòng trùng trong cơ sở dữ liệu**: xóa mất vết kiểm toán; kế toán không còn căn cứ hoàn tiền, và sau này không ai chứng minh được chuyện gì đã xảy ra.
+
+> Senior tip: với lỗi dữ liệu, câu hỏi đầu tiên không phải sửa code thế nào mà là còn bao nhiêu người bị ảnh hưởng và số tiền bao nhiêu. Luôn tính ra con số đó (ở đây: 1.200 người, khoảng 300 triệu đồng) trước khi đề xuất cách xử lý.`
+},
+{
+  id: 'qz-behavioral-082',
+  topic: 'behavioral', level: 'senior', multi: true,
+  q: 'Bản phát hành (release) của team còn 3 giờ. Pull request của bạn đã được một reviewer yêu cầu sửa từ hôm qua, bạn sửa xong và tải lại bản mới, nhưng 6 giờ qua reviewer không phản hồi thêm, bạn nhắn một lần cũng không được trả lời. Đâu là 2 việc nên làm? (Chọn 2)',
+  options: [
+    'Nhắn lại lịch sự kèm ngữ cảnh và mốc thời gian cần quyết định: nêu rõ bản phát hành đóng băng lúc mấy giờ, bạn cần câu trả lời trước mốc nào, và sẵn sàng giải thích trực tiếp để reviewer yên tâm.',
+    'Tự bấm nút hợp nhất (merge) bỏ qua review vì mình đã sửa theo góp ý và chờ quá lâu rồi, đằng nào cũng không ai biết.',
+    'Nhờ một reviewer thứ hai hoặc lead review thay, đồng thời ghi rõ trong pull request là đã xin ý kiến reviewer đầu nhưng quá thời hạn không phản hồi, để có dấu vết trách nhiệm rõ ràng.',
+    'Đăng một bình luận gay gắt công khai kiểu trách reviewer né việc, cố tình gây áp lực bằng xấu hổ trước mặt cả team.',
+    'Hủy luôn bản phát hành ngay lập tức mà không thử tìm người review thay, thà mất cả đợt phát hành còn hơn mạo hiểm.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng gồm hai việc: nhắn lại lịch sự kèm mốc thời gian cần quyết định, và nhờ reviewer thứ hai hoặc lead review thay đồng thời ghi rõ đã quá thời hạn.**
+
+### Vì sao hai việc này đúng
+Reviewer bận hoặc quên là chuyện thường gặp, xử lý đúng là **leo thang theo mức độ, có dấu vết văn bản** chứ không phải là tự ý bỏ qua hay hủy bỏ. Nhắn nhắc lại kèm ngữ cảnh deadline (bản phát hành đóng băng lúc mấy giờ, cần quyết định trước mốc nào) giúp reviewer hiểu mức khẩn mà không gây khó chịu; đồng thời đề nghị giải thích trực tiếp qua cuộc gọi ngắn thường tháo được vướng mắc nhanh hơn trao đổi qua lại bằng chữ. Nếu vẫn không phản hồi, nhờ người thứ hai review thay vẫn giữ được khâu kiểm tra chất lượng, và dòng ghi chú trong pull request cho mọi người thấy bạn đã xin ý kiến đúng quy trình — đó là dấu vết trách nhiệm khi có ai hỏi sau này. Ví dụ: phi công không tự bay khi chưa có người kiểm tra cuối, nhưng cũng không hủy chuyến bay nếu còn người kiểm tra thay được.
+
+### Vì sao các phương án khác sai
+- **Tự merge bỏ qua review**: cắt bỏ đúng khâu kiểm tra chất lượng của quy trình; nếu bản sửa có lỗi, không ai chịu trách nhiệm thay bạn.
+- **Đăng bình luận gay gắt công khai**: gây áp lực bằng xấu hổ làm hỏng quan hệ và không giúp reviewer có thêm thời gian; việc cần là có người review chứ không phải thêm xung đột.
+- **Hủy bản phát hành ngay**: phản ứng thái quá khi chưa thử phương án thay thế hợp lý (reviewer thứ hai); hủy phát hành làm thiệt hại cả team và khách hàng một cách không cần thiết.
+
+> Senior tip: quy tắc thực tế: nhắc lần một kèm mốc giờ cụ thể, song song tìm reviewer dự phòng, và luôn ghi lại bằng văn bản trong pull request. Ba việc này bảo vệ cả bản phát hành lẫn chính bạn khi bị hỏi tại sao lại merge vào thời điểm đó.`
+},
+{
+  id: 'qz-behavioral-083',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn kèm một bạn junior mới vào team được hai tháng. Bạn nhận thấy pull request của bạn ấy rất ít, trong cuộc họp đứng (stand-up) bạn ấy gần như không nói gì, và công việc đầu tiên được giao ước lượng hai ngày thì đã quá ngày thứ tư mà chưa thấy tiến độ. Bạn ấy không kêu ca gì. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Giao thêm một việc lớn hơn để thử thách, vì junior mới vào cần học cách tự xoay xở và tự tìm cách hỏi khi bí.',
+    'Nhắc khéo trước cả team trong cuộc họp stand-up rằng ai có khó khăn cứ hỏi, hy vọng bạn ấy nghe được và tự thay đổi.',
+    'Hẹn trao đổi riêng 1-1: nói rõ việc không biết và hỏi là bình thường, hỏi cụ thể phần nào đang khó, chia việc hiện tại thành các bước nhỏ nửa ngày có mốc kiểm tra và cùng làm mẫu một buổi (pair programming).',
+    'Mặc kệ, tháng đầu nào cũng vậy, để bạn ấy tự đọc tài liệu tự học thêm cho quen việc rồi sẽ tự ổn.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Hẹn trao đổi riêng 1-1: nói rõ việc không biết và hỏi là bình thường, hỏi cụ thể phần nào đang khó, chia việc hiện tại thành các bước nhỏ nửa ngày có mốc kiểm tra và cùng làm mẫu một buổi (pair programming).**
+
+### Vì sao đúng
+Người mới im lặng tuyệt đối, ít sản phẩm và chậm tiến độ thường không phải lười mà là **không dám hỏi** — trạng thái thường được gọi là thiếu an toàn tâm lý (psychological safety): tin rằng hỏi nhiều sẽ bị đánh giá là kém. Im lặng kéo dài làm việc càng trễ và càng ngại mở lời. Cách xử lý đúng: (1) trao đổi riêng, không phải trước team, để bạn ấy không phải giữ thể diện; (2) nói thẳng chuẩn mực là hỏi là bình thường và bạn mong được hỏi sớm; (3) hỏi cụ thể đang vướng ở đâu thay vì hỏi chung chung có khó không; (4) chia việc lớn thành bước nhỏ nửa ngày có mốc kiểm tra để sớm phát hiện chỗ tắc; (5) ngồi làm cùng một buổi để bạn ấy thấy cách một người có kinh nghiệm bắt đầu từ đâu. Giống dạy người mới bơi: xuống nước tập từng động tác nhỏ kèm người hướng dẫn, không phải ném xuống hồ sâu rồi bảo tự học.
+
+### Vì sao các phương án khác sai
+- **Giao việc lớn hơn để thử thách**: người đang tắc ở việc hai ngày mà giao việc lớn hơn chỉ làm tắc nặng hơn; tự xoay xở chỉ đúng khi đã có nền tảng tối thiểu.
+- **Nhắc khéo trước cả team**: nhắc chung chung trước đám đông hiếm khi chạm được người đang ngại; bạn ấy có thể hiểu đó là nhắc mình một cách gián tiếp và càng thu mình.
+- **Mặc kệ cho qua tháng đầu**: thời gian tự trôi không tự sinh kiến thức; đến lúc đánh giá thử việc mới phát hiện vấn đề thì cả hai đều bất ngờ.
+
+> Senior tip: dấu hiệu đáng lo nhất ở người mới không phải là làm sai hay làm chậm, mà là không phát ra tín hiệu gì. Việc im lặng kéo dài hơn một tuần là lúc mentor phải chủ động hẹn gặp, không phải ngồi chờ.`
+},
+{
+  id: 'qz-behavioral-084',
+  topic: 'behavioral', level: 'mid',
+  q: 'Bạn vừa triển khai tính năng thanh toán mới, bật bằng feature flag (công tắc bật/tắt tính năng từ xa, giống cầu dao điện) cho 5% người dùng. Một giờ sau bạn phát hiện chính code của mình khiến nhóm 5% này bị cộng tiền sai. Bản sửa đã kiểm thử xong, nhưng việc áp dụng cho toàn bộ 100% người dùng vào giờ cao điểm khá rủi ro. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Tắt flag ngay về 0% để tính năng mới dừng lập tức mà không cần triển khai lại, thông báo sự cố cho team, rồi sửa và kiểm thử kỹ trước khi bật lại từ tỉ lệ nhỏ tăng dần.',
+    'Triển khai bản sửa cho toàn bộ 100% người dùng ngay để xử lý nhanh gọn, vì bản sửa đã kiểm thử qua một lượt là đủ tin cậy.',
+    'Đợi thêm vì tỉ lệ bị ảnh hưởng chỉ 5% là thấp, theo dõi thêm vài giờ xem lỗi có tự hết không rồi mới quyết định.',
+    'Giữ nguyên flag và âm thầm sửa vào cuối tuần, vì chưa có ai khiếu nại về việc cộng tiền sai này.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Tắt flag ngay về 0% để tính năng mới dừng lập tức mà không cần triển khai lại, thông báo sự cố cho team, rồi sửa và kiểm thử kỹ trước khi bật lại từ tỉ lệ nhỏ tăng dần.**
+
+### Vì sao đúng
+Feature flag có giá trị lớn nhất đúng vào lúc này: nó là cầu dao ngắt tính năng từ xa, nên tắt flag về 0% là cách thu hồi nhanh nhất và an toàn nhất — không cần viết code, không cần triển khai lại, vài giây là lỗi ngừng phát sinh. Thứ tự xử lý chuẩn là: (1) **Chặn thiệt hại trước** bằng cách tắt flag; (2) thông báo ngắn cho team và người liên quan để không ai hiểu lầm; (3) sửa code và kiểm thử kỹ trên môi trường thử; (4) bật lại từ tỉ lệ nhỏ (ví dụ 1%) rồi tăng dần trong lúc theo dõi số liệu. Ví dụ đời thường: bếp điện làm cháy nồi thì việc đầu tiên là tắt cầu dao bếp, không phải thay cả cái bếp giữa giờ cao điểm.
+
+### Vì sao các phương án khác sai
+- **Triển khai bản sửa cho 100% ngay**: đổi một lần triển khai toàn cục vào giờ cao điểm chỉ để sửa lỗi của 5% người dùng là đổi rủi ro nhỏ thành rủi ro lớn; bản sửa đã qua một lượt kiểm thử chưa đủ đảm bảo.
+- **Đợi thêm theo dõi**: mỗi giờ chờ là thêm người dùng bị cộng tiền sai; tỉ lệ 5% của lưu lượng giờ cao điểm vẫn là con số người thật rất lớn.
+- **Âm thầm sửa cuối tuần**: thiệt hại tiền bạc tiếp tục tích lũy cả cuối tuần và khi bị phát hiện, việc giấu thông tin sẽ nặng hơn chính lỗi cộng tiền.
+
+> Senior tip: khi có flag, thứ tự vàng là tắt flag trước, tranh luận nguyên nhân sau. Thời gian tắt flag tính bằng giây, thời gian triển khai lại tính bằng chục phút đến hàng giờ; chọn cách chặn thiệt hại nhanh hơn luôn là lựa chọn đúng trong sự cố tiền bạc.`
+},
+{
+  id: 'qz-behavioral-085',
+  topic: 'behavioral', level: 'senior',
+  q: 'Bạn ước lượng một tính năng cần bốn tuần làm tử tế, nhưng bên đối tác yêu cầu phải có mặt trong sự kiện ra mắt sau hai tuần — mốc này không dời được. Quản lý kỹ thuật muốn bạn nhận lời làm đủ cả tính năng trong hai tuần. Cách phản hồi tốt nhất là gì?',
+  options: [
+    'Nhận lời làm đủ tính năng trong hai tuần bằng cách làm thêm giờ liên tục, vì từ chối hay mặc cả sẽ làm mất uy tín với đối tác và quản lý.',
+    'Từ chối thẳng rằng không thể, không đưa thêm thông tin gì, để quản lý tự tìm người khác làm thay nếu muốn.',
+    'Trình bày một bảng lựa chọn kèm đánh đổi: phương án A hai tuần làm phần lõi dùng được ngay và nhập tay phần còn lại, phương án B hai tuần làm đủ nhưng cắt kiểm thử nên rủi ro lỗi cao, phương án C dời phần chưa lõi sang đợt sau sự kiện; nêu rõ đề xuất của bạn và để người quyết định chọn, ghi lại thỏa thuận bằng văn bản.',
+    'Im lặng nhận lời rồi làm chậm dần, hy vọng đến lúc đó đối tác sẽ thông cảm và mốc sự kiện tự được nới ra.'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Trình bày một bảng lựa chọn kèm đánh đổi: phương án A hai tuần làm phần lõi dùng được ngay và nhập tay phần còn lại, phương án B hai tuần làm đủ nhưng cắt kiểm thử nên rủi ro lỗi cao, phương án C dời phần chưa lõi sang đợt sau sự kiện; nêu rõ đề xuất của bạn và để người quyết định chọn, ghi lại thỏa thuận bằng văn bản.**
+
+### Vì sao đúng
+Đàm phán deadline (hạn chót) giỏi không phải là nói không, mà là **đưa cho người quyết định các lựa chọn thật kèm cái giá của từng lựa chọn**. Phần lõi dùng được ngay (MVP, tức phiên bản tối thiểu đủ dùng cho mục đích chính, ví dụ quán ăn mở bán với thực đơn rút gọn trước khi đủ món) giúp sự kiện có thứ để trình diễn mà vẫn tử tế. Phương án nhập tay phần còn lại là cách hy sinh tạm thời: con người làm thay phần hệ thống chưa kịp tự động. Mỗi phương án ghi rõ thời gian, rủi ro và việc gì bị hy sinh; bạn nêu đề xuất của mình nhưng quyền chọn thuộc về người chịu trách nhiệm kinh doanh, và thỏa thuận được ghi lại để sau này không cãi nhau về việc ai đã đồng ý cắt phần nào.
+
+### Vì sao các phương án khác sai
+- **Nhận lời và làm thêm giờ liên tục**: thêm giờ mua được tốc độ trong ngắn hạn nhưng đánh đổi bằng sai sót, kiệt sức và nợ chất lượng; mốc hai tuần cho việc bốn tuần thì làm thêm giờ cũng không bù đủ.
+- **Từ chối thẳng không thông tin**: quản lý không có dữ liệu để quyết định và có cảm giác bị cản trở; từ chối mà không kèm lựa chọn thay thế là đứng ngoài cuộc.
+- **Im lặng làm chậm dần**: để người quyết định phát hiện trễ deadline vào phút chót; đến lúc đó mọi phương án đều tệ hơn vì không còn thời gian chuẩn bị phương án dự phòng.
+
+> Senior tip: công thức đàm phán hiệu quả gồm ba phần luôn đi cùng nhau: con số ước lượng, điều kiện kèm theo, và phương án thay thế với giá của nó. Thiếu bất kỳ phần nào, cuộc trao đổi dễ trượt thành cãi nhau về cảm tính.`
+},
+{
+  id: 'qz-behavioral-086',
+  topic: 'behavioral', level: 'lead', multi: true,
+  q: 'Một sự cố nghiêm trọng mức cao nhất (P1) do code của bạn gây ra đang làm người dùng không dùng được dịch vụ. Tám người cùng vào một kênh chat vừa sửa lỗi vừa tranh luận, quản lý liên tục nhắn hỏi xong chưa. Đâu là 2 việc nên làm để xử lý sự cố có tổ chức? (Chọn 2)',
+  options: [
+    'Tất cả cùng tập trung nghĩ cách sửa, ai có kết quả mới thì tự nhắn vào kênh chung lúc nào cũng được.',
+    'Chỉ định một người chỉ huy sự cố (incident commander, tức người đội trưởng điều phối như đội trưởng đội cứu hỏa) phân công việc, và một người riêng chịu trách nhiệm cập nhật trạng thái cho quản lý và khách hàng mỗi 15 đến 30 phút.',
+    'Giấu các kết quả xấu đi, chỉ báo tin tốt để quản lý khỏi lo lắng và gây áp lực thêm cho team sửa lỗi.',
+    'Tách vai trò rõ ràng: người sửa lỗi tập trung hoàn toàn vào nhật ký hệ thống và code, không bị hỏi dồn; người truyền thông trả lời các câu hỏi thay cho cả nhóm.',
+    'Mời toàn bộ công ty vào kênh sự cố để ai có ý tưởng gì thì đóng góp ngay cho phong phú.'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng gồm hai việc: chỉ định người chỉ huy sự cố và người cập nhật trạng thái riêng, đồng thời tách người sửa lỗi khỏi áp lực bị hỏi dồn.**
+
+### Vì sao đúng
+Trong sự cố P1, vấn đề lớn không chỉ là kỹ thuật mà là **náo loạn thông tin**: tám người cùng nói, người sửa bị hỏi tới tấp, quản lý không biết tiến độ thật. Người chỉ huy sự cố (incident commander) giống đội trưởng đội cứu hỏa: không nhất thiết tự cầm vòi nước, mà phân công ai làm gì, ai kiểm tra việc gì, tránh trùng việc và bỏ sót việc. Người truyền thông riêng cập nhật mỗi 15 đến 30 phút một lần, kể cả khi chưa có kết quả mới — báo đang kiểm tra phần nào, bước tiếp theo là gì — giúp quản lý và khách hàng yên tâm chờ mà không cần chen vào hỏi. Người sửa lỗi được tách khỏi vai trò trả lời để tập trung đọc nhật ký hệ thống và suy luận nguyên nhân.
+
+### Vì sao các phương án khác sai
+- **Tất cả cùng sửa và tự nhắn khi có kết quả**: chính là tình trạng náo loạn hiện tại; không ai phân công nên trùng việc, thiếu việc, và thông tin quan trọng bị trôi giữa hàng trăm tin nhắn.
+- **Giấu kết quả xấu**: quản lý và khách hàng ra quyết định dựa trên thông tin sai; khi sự thật lộ ra, mức độ mất niềm tin còn nặng hơn chính sự cố.
+- **Mời toàn công ty vào kênh**: thêm người chỉ thêm tiếng ồn và làm chậm quyết định; kênh sự cố cần đúng người có vai trò, không phải đám đông.
+
+> Senior tip: một sự cố được xử lý tốt thường có ba vai trò tách bạch: người chỉ huy điều phối, người sửa chữa kỹ thuật, và người truyền thông cập nhật tiến độ. Trộn cả ba vai trò vào một người là cách nhanh nhất làm người đó quá tải và sự cố kéo dài.`
+},
+{
+  id: 'qz-behavioral-087',
+  topic: 'behavioral', level: 'senior',
+  q: 'Một đồng nghiệp phát hiện lỗi do bạn gây ra đã và đang ảnh hưởng nhẹ đến người dùng trên production. Đồng nghiệp khuyên bạn: cuối tuần tự sửa lặng lẽ, đừng báo cáo vì báo cáo sẽ làm mọi chuyện phức tạp. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Đồng ý giữ kín cuối tuần, tự sửa lặng lẽ, vì đồng nghiệp đã có ý tốt muốn bảo vệ bạn khỏi quy trình rườm rà.',
+    'Sửa lặng lẽ ngay tối nay không cần báo ai, miễn là sửa xong thì coi như chưa từng xảy ra chuyện gì.',
+    'Xóa các đoạn nhật ký liên quan đến lỗi để không ai truy vết được nữa, tránh bị hỏi trách nhiệm về sau.',
+    'Cảm ơn đồng nghiệp đã phát hiện, nhưng vẫn báo cho lead hoặc người trực ca ngay với mức ảnh hưởng đã kiểm chứng, cùng lên kế hoạch sửa có người khác xem xét, và ghi nhận công của người đã giúp phát hiện.'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: Cảm ơn đồng nghiệp đã phát hiện, nhưng vẫn báo cho lead hoặc người trực ca ngay với mức ảnh hưởng đã kiểm chứng, cùng lên kế hoạch sửa có người khác xem xét, và ghi nhận công của người đã giúp phát hiện.**
+
+### Vì sao đúng
+Lời khuyên giữ kín xuất phát từ ý tốt nhưng đi ngược nguyên tắc xử lý sự cố: **thiệt hại đang tiếp tục phát sinh từng giờ** cho tới khi lỗi ngừng hẳn, và chỉ báo cáo minh bạch mới huy động được người khác cùng kiểm chứng mức ảnh hưởng. Báo cho lead kèm số liệu đã kiểm chứng (bao nhiêu người dùng, từ khi nào) giúp team quyết định mức khẩn và cách sửa an toàn; việc sửa có người khác xem xét tránh tình trạng một người vừa gây lỗi vừa tự sửa trong im lặng. Việc ghi nhận công lao của đồng nghiệp quan trọng không kém: người phát hiện lỗi nên được cảm ơn công khai để lần sau họ vẫn mạnh dạn lên tiếng thay vì giữ kín.
+
+### Vì sao các phương án khác sai
+- **Đồng ý giữ kín cuối tuần**: lỗi tiếp tục gây thiệt hại cả cuối tuần, và khi bị phát hiện chậm, câu hỏi sẽ là tại sao biết mà không báo — nặng hơn chính lỗi ban đầu.
+- **Sửa lặng lẽ tối nay không báo**: sửa không ai xem xét dễ sinh lỗi mới, và dữ liệu đã bị ảnh hưởng trong lúc chờ vẫn không được xử lý hay thống kê.
+- **Xóa nhật ký liên quan**: xóa dấu vết là hành vi phá hoại khả năng điều tra; không còn nhật ký thì không xác định được bao nhiêu người bị ảnh hưởng để xử lý hậu quả.
+
+> Senior tip: đừng đánh giá ý tốt của đồng nghiệp bằng việc nghe theo; hãy cảm ơn ý tốt đó một cách công khai rồi vẫn làm đúng quy trình minh bạch. Team tốt là team mà người phát hiện lỗi được khen, người gây lỗi được hỗ trợ sửa, chứ không phải nơi mọi người cùng nhau giấu sự cố.`
+},
+{
+  id: 'qz-behavioral-088',
+  topic: 'behavioral', level: 'mid',
+  q: 'Một stakeholder giao cho bạn việc được gọi là gấp hôm nay: yêu cầu chưa có tài liệu mô tả rõ, bạn chưa được cấp quyền truy cập hệ thống liên quan, và nhắn hỏi thêm thì chưa được trả lời. Cách xử lý tốt nhất là gì?',
+  options: [
+    'Ngồi chờ đến khi có đủ tài liệu và quyền truy cập mới bắt đầu, vì làm khi thiếu thông tin dễ sai và bị trách là làm ẩu.',
+    'Gửi tối đa ba câu hỏi cụ thể nhất kèm giả định tạm thời của bạn, bắt đầu ngay phần làm được không cần chờ (ví dụ phân tích dữ liệu mẫu có sẵn), hẹn rõ mốc giờ nếu chưa trả lời bạn sẽ báo tiến độ bị chặn, và thông báo cho lead biết tình trạng.',
+    'Tự đoán toàn bộ yêu cầu và làm một mạch cả ngày, vì đoán sai thì sửa sau cũng được, chờ đợi mới là chậm nhất.',
+    'Quay sang làm việc khác cả ngày mà không báo gì, vì việc gấp thiếu thông tin thì để đó, lúc nào có đủ thì làm tiếp.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Gửi tối đa ba câu hỏi cụ thể nhất kèm giả định tạm thời của bạn, bắt đầu ngay phần làm được không cần chờ (ví dụ phân tích dữ liệu mẫu có sẵn), hẹn rõ mốc giờ nếu chưa trả lời bạn sẽ báo tiến độ bị chặn, và thông báo cho lead biết tình trạng.**
+
+### Vì sao đúng
+Việc khẩn mà thiếu thông tin cần xử lý bằng cơ chế **chạy song song có mốc thời gian**, giống bắt đầu nấu món chính trong lúc chờ người nhà xác nhận gia vị: phần chưa cần xác nhận thì làm trước. Giả định tạm thời nghĩa là bạn viết rõ bạn đang tạm hiểu theo cách nào để người giao việc chỉ cần gật hoặc sửa một dòng, thay vì phải mô tả lại từ đầu — điều này làm giảm mạnh thời gian chờ trả lời. Hạn chế ba câu hỏi cụ thể nhất vì hỏi mười câu lan man khiến người trả lời trì hoãn. Thông báo cho lead là bước nâng cấp vấn đề (escalation) đúng mức: không phải phàn nàn mà là báo sự thật bị chặn ở đâu, để lead có thể thúc đẩy việc cấp quyền truy cập nếu cần.
+
+### Vì sao các phương án khác sai
+- **Ngồi chờ đủ thông tin mới bắt đầu**: lãng phí toàn bộ thời gian làm được việc; đến khi có đủ thông tin thì mốc hôm nay đã qua.
+- **Tự đoán toàn bộ làm một mạch**: đoán sai yêu cầu kinh doanh thì cả ngày công thành làm lại; khác biệt với giả định tạm thời ở chỗ giả định phải được viết ra để đối phương xác nhận, không phải ngầm tự quyết.
+- **Quay sang việc khác không báo gì**: người giao việc tưởng bạn đang làm, đến cuối ngày mới phát hiện chưa động tay; việc bị chặn mà không báo thì không ai tháo chặn được.
+
+> Senior tip: khi bị chặn bởi thông tin, sản phẩm đầu tiên bạn giao trong buổi sáng không phải là tính năng mà là một tin nhắn ngắn gồm ba câu hỏi, giả định tạm thời và mốc giờ bạn sẽ báo lại. Tin nhắn đó chính là cách xử lý chuyên nghiệp một việc gấp thiếu dữ liệu.`
+},
+{
+  id: 'qz-behavioral-089',
+  topic: 'behavioral', level: 'lead', multi: true,
+  q: 'Team bạn đón một người mới làm việc từ xa ở múi giờ khác hẳn. Tuần đầu bạn ấy chưa có máy tính công ty và quyền truy cập hệ thống, trong khi lịch họp cố định của team lại rơi vào 21 giờ theo giờ của bạn ấy. Đâu là 2 việc nên làm để tuần đầu không bị lãng phí và lần sau không lặp lại tình trạng này? (Chọn 2)',
+  options: [
+    'Trước ngày bắt đầu, nộp sẵn danh mục yêu cầu cấp máy tính và quyền truy cập, chỉ định một người đồng hành (buddy) và thỏa thuận khoảng giờ trùng nhau hợp lý để hỏi đáp, thay vì chờ đến ngày đầu mới bắt đầu xin.',
+    'Cho bạn ấy tự đọc toàn bộ wiki của team trong tuần đầu, tuần sau khi có máy tính và quyền truy cập hẵng bắt đầu giao việc cho quen.',
+    'Chuẩn bị sẵn lộ trình tuần đầu gồm tài liệu chọn lọc, video hướng dẫn nội bộ và bài tập mô phỏng nhỏ có thể làm trên máy cá nhân hoặc môi trường dùng chung, kèm mốc kiểm tra cuối tuần.',
+    'Đẩy toàn bộ lịch họp của team sang 21 giờ theo giờ của người mới để bạn ấy luôn theo được nhịp team mà không cần tính lại lịch.',
+    'Chờ bộ phận công nghệ thông tin cấp xong máy và quyền truy cập rồi mới liên lạc với người mới, tránh hứa trước những gì chưa có.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng gồm hai việc: chuẩn bị máy và quyền truy cập trước ngày bắt đầu kèm người đồng hành và giờ trùng hợp lý, và chuẩn bị lộ trình làm được ngay cả khi chưa có máy công ty.**
+
+### Vì sao đúng
+Tuần đầu bị lãng phí thường do chuẩn bị bắt đầu quá muộn chứ không phải lỗi của người mới. Danh mục yêu cầu cấp máy và quyền truy cập nộp trước ngày bắt đầu vài ngày giúp khâu hành chính chạy song song với thời gian chờ, thay vì nối tiếp sau ngày đầu. Người đồng hành (buddy) là đồng nghiệp được chỉ định để người mới có một đầu mối hỏi riêng thay vì lạc trong nhiều kênh. Khoảng giờ trùng (overlap) là phần giờ làm việc chung giữa hai múi giờ, là lúc duy nhất hai bên hỏi đáp trực tiếp được mà không ai phải thức khuya. Lộ trình làm được ngay — tài liệu chọn lọc, video hướng dẫn, bài tập nhỏ trên môi trường dùng chung — biến thời gian chờ máy thành thời gian học có mốc kiểm tra, giống học lý thuyết giao thông trong lúc chờ xe sẵn sàng.
+
+### Vì sao các phương án khác sai
+- **Cho tự đọc wiki cả tuần đầu**: đọc không có chọn lọc và không có mốc kiểm tra thì một tuần trôi qua mà không ai biết người mới hiểu tới đâu; thông tin quan trọng nhất thường nằm ở trao đổi với người thật.
+- **Đẩy mọi họp sang 21 giờ giờ của người mới**: bắt một người làm việc nửa đêm lâu dài là không bền vững và thể hiện chỉ quan tâm tiện cho team cũ; giờ trùng hợp lý phải cân bằng cả hai phía.
+- **Chờ công nghệ thông tin xong mới liên lạc**: người mới ở trạng thái không biết gì cả tuần đầu, cảm giác bị bỏ rơi; liên lạc sớm kèm lộ trình học ngay cả khi chưa có máy là cách giữ động lực tốt nhất.
+
+> Senior tip: chất lượng của một đợt đón người mới được quyết định trước ngày đầu tiên, ở khâu chuẩn bị máy, quyền truy cập, người đồng hành và giờ trùng. Lập một danh mục kiểm tra đón người mới dùng lại cho mọi đợt tuyển sau, để mỗi lần không phải phát minh lại từ đầu.`
+}
 );
 
