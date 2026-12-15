@@ -12300,4 +12300,287 @@ Vòng lặp phản hồi: downstream chậm (p99 380 ms) → attempt timeout →
   ],
   tags: ['allocation-rate', 'young-gc', 'stringbuilder', 'slf4j', 'log-debug', 'placeholder', 'isdebugenabled', 'retry-storm', 'jfr', 'feedback-loop', 'g1', 'jdk17']
 }
+,
+{
+  id: 'lab-gc-064',
+  category: 'gc',
+  title: 'Cache file Excel trong static Map không TTL: mảng byte[] 3 MB humongous tích lũy 20 ngày, Full GC lặp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Công ty TNHH **FinLedger** có service **report-export** (Spring Boot 3.2, JDK 17.0.10, G1) xuất file Excel doanh thu tháng cho hệ thống bán lẻ. Pod Kubernetes 4 vCPU, memory limit 8Gi. JVM khởi động với {{-Xms6g -Xmx6g -XX:+UseG1GC -XX:G1HeapRegionSize=4m -Xlog:gc*:file=/logs/gc.log:time,uptime,level,tags}}. Quy trình tải file có hai bước: bước 1 gọi {{POST /api/reports/export}} để sinh file, bước 2 gọi {{GET /api/reports/:id/download}} nhiều lần để tải lại. Để bước 2 khỏi phải sinh lại file, code lưu **toàn bộ nội dung file vào một static Map** ({{static Map<String, byte[]> FILE_CACHE}}), không đặt giới hạn số phần tử, không có TTL (TTL là thời gian tự hết hạn của một mục trong cache). Mỗi file khoảng **3 MB**, mỗi ngày sinh khoảng 25 file mới, file cũ không bao giờ bị xóa.
+
+**Thuật ngữ giải thích:**
+- **Region (vùng nhớ của G1):** G1 chia heap thành các ô bằng nhau. Với {{-XX:G1HeapRegionSize=4m}}, heap 6 GB có 1536 region, mỗi region 4 MB.
+- **Humongous object (đối tượng khổng lồ):** object có kích thước **từ nửa region trở lên** (từ 2 MB) được G1 xếp là humongous và cấp phát thẳng một dãy region liên tiếp trong old gen, không qua Eden như object nhỏ. Một mảng {{byte[]}} 3 MB là humongous, chiếm đúng 1 region.
+- **Eager reclaim (thu hồi sớm):** G1 thu hồi ngay các humongous object **đã không còn ai tham chiếu** ngay trong young GC gần nhất. Ngược lại, humongous object còn được tham chiếu (ở đây từ static Map) thì GC **không thu hồi được**, kể cả Full GC.
+
+**Triệu chứng:** Service chạy liên tục **20 ngày không restart**. Heap sau GC ngày đầu khoảng **1,9 GB**, đến ngày 20 khoảng **3,4 GB** và tăng đều mỗi ngày. Chiều **ngày 27/01/2027**, p99 của {{GET /api/reports/:id/download}} tăng từ 90 ms lên **khoảng 3,5 giây**, GC log xuất hiện {{Pause Full (Allocation Failure)}} lặp lại với thời gian 1,8–2,2 giây. Pod không bị OOMKilled, không có {{OutOfMemoryError}}. Dev on-call nghi "memory leak" và đề xuất tăng heap lên 12 GB.
+
+**Dữ liệu thu thập:** GC log JDK 17 của pod ngày 27/01 (đã lược bớt đoạn lặp), metric heap sau GC và số file trong cache hằng ngày, mã nguồn {{ReportDownloadService}}.`,
+  artifacts: [
+    {
+      name: 'gc-report-export-day20.log',
+      lang: 'text',
+      content: `[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.10+7 (release)
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Memory: 8192M
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 4M
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 6G
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 6G
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Parallel Workers: 4
+[2027-01-08T08:00:00.012+0700][0.012s][info][gc,init] Concurrent Workers: 3
+... (ngày 08/01: young GC bình thường, heap sau GC ~1900M, Humongous regions ~48) ...
+[2027-01-27T15:04:50.102+0700][1667090.090s][info][gc] GC(1201) Pause Young (Normal) (G1 Evacuation Pause) 5600M->4100M(6144M) 18.441ms
+[2027-01-27T15:05:10.330+0700][1667110.318s][info][gc,heap] GC(1201) Humongous regions: 500->500
+[2027-01-27T15:05:28.881+0700][1667128.869s][info][gc,start] GC(1202) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2027-01-27T15:05:28.934+0700][1667128.922s][info][gc,heap] GC(1202) Humongous regions: 500->512
+[2027-01-27T15:05:28.934+0700][1667128.922s][info][gc] GC(1202) Pause Young (Concurrent Start) (G1 Humongous Allocation) 5900M->3450M(6144M) 47.802ms
+[2027-01-27T15:05:36.480+0700][1667136.468s][info][gc] GC(1203) Pause Young (Normal) (G1 Humongous Allocation) 5950M->3520M(6144M) 52.337ms
+[2027-01-27T15:05:36.480+0700][1667136.468s][info][gc,heap] GC(1203) Humongous regions: 512->512
+[2027-01-27T15:05:43.700+0700][1667143.688s][info][gc,start] GC(1204) Pause Young (Concurrent Start) (G1 Humongous Allocation)
+[2027-01-27T15:05:43.700+0700][1667143.688s][info][gc,heap] GC(1204) Humongous regions: 512->512
+[2027-01-27T15:05:43.700+0700][1667143.688s][info][gc] GC(1204) Pause Young (Concurrent Start) (G1 Humongous Allocation) 6050M->3580M(6144M) 61.208ms
+[2027-01-27T15:06:02.601+0700][1667162.589s][info][gc] GC(1205) Pause Full (Allocation Failure) 6100M->3480M(6144M) 1834.902ms
+[2027-01-27T15:06:02.601+0700][1667162.589s][info][gc,heap] GC(1205) Humongous regions: 512->512
+[2027-01-27T15:06:20.115+0700][1667180.103s][info][gc] GC(1206) Pause Young (Normal) (G1 Humongous Allocation) 3600M->3500M(6144M) 44.118ms
+[2027-01-27T15:06:20.115+0700][1667180.103s][info][gc,heap] GC(1206) Humongous regions: 512->512
+... (Pause Full lặp lại trong suốt đợt tải file buổi chiều; Humongous regions không bao giờ giảm) ...`
+    },
+    {
+      name: 'metrics-cache-daily.txt',
+      lang: 'text',
+      content: `# Pod report-export-6d9f8c5b7-x2k4p, khởi động 2027-01-08T08:00:12+07:00, không restart trong 20 ngày
+# heap_after_gc = heap dùng ngay sau mixed GC gần nhất mỗi ngày lúc 23:50 (Prometheus: jvm_memory_used_bytes{area="heap"} mẫu sau GC)
+# cached_files   = số phần tử trong static FILE_CACHE (gauge tự ghi log 23:55)
+
+date        cached_files  heap_after_gc_MB  humongous_regions  full_gc_count_ngay
+2027-01-08       48              1920               48                0
+2027-01-10      124              2280              124                0
+2027-01-15      298              2790              298                3
+2027-01-20      402              3120              402                11
+2027-01-27      512              3450              512                36`
+    },
+    {
+      name: 'ReportDownloadService.java',
+      lang: 'text',
+      content: `package vn.finledger.report.service;
+
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.springframework.stereotype.Service;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Service
+public class ReportDownloadService {
+
+    // Cache nội dung file trong RAM để tải lại nhanh, KHÔNG có TTL, KHÔNG giới hạn kích thước
+    private static final Map<String, byte[]> FILE_CACHE = new ConcurrentHashMap<>();
+
+    public String exportRevenue(RevenueQuery query) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (SXSSFWorkbook workbook = new SXSSFWorkbook(100)) {
+            // ... ghi dữ liệu doanh thu vào workbook ...
+            workbook.write(baos);
+        }
+        byte[] fileBytes = baos.toByteArray();   // mảng khoảng 3 MB -> humongous với region 4M
+        String fileId = UUID.randomUUID().toString();
+        FILE_CACHE.put(fileId, fileBytes);        // lưu mãi trong static Map, không bao giờ xóa
+        return fileId;
+    }
+
+    public byte[] download(String fileId) {
+        return FILE_CACHE.get(fileId);            // tải lại bao nhiêu lần cũng đọc từ RAM
+    }
+}`
+    }
+  ],
+  questions: [
+    'Vì sao mảng byte[] 3 MB trở thành humongous object, và vì sao số humongous region tăng đều theo ngày chứ không giảm sau khi đợt xuất file kết thúc như các sự cố humongous thông thường?',
+    'Dẫn chứng từ GC log và bảng metric: chuỗi Pause Young (G1 Humongous Allocation), Pause Full (Allocation Failure) và các dòng Humongous regions cho thấy điều gì về trạng thái của các mảng byte[] trong cache?',
+    'Bạn sẽ sửa code thế nào để humongous regions không tích lũy? Phân tích vì sao tăng G1HeapRegionSize hay tăng heap chỉ là cách trì hoãn, không chữa gốc.'
+  ],
+  hints: [
+    'Region 4 MB nên object từ 2 MB trở lên là humongous; mỗi file 3 MB chiếm 1 region liên tiếp trong old gen. Câu hỏi mấu chốt là: sau khi request kết thúc, mảng byte[] còn ai giữ tham chiếu không?',
+    'Nhìn cột Humongous regions trong bảng metric theo ngày và dòng Humongous regions: 512->512 sau Pause Full. Nếu object đã chết, eager reclaim sẽ thu hồi ngay ở young GC kế tiếp; số không giảm chứng tỏ object vẫn reachable từ một GC root nào đó.'
+  ],
+  answer: `**Tóm tắt:** Không phải leak theo nghĩa code giữ object vô tình, mà là **cache file trong static Map không TTL, không giới hạn**: mỗi file Excel khoảng 3 MB được giữ mãi trong RAM. Với region 4 MB, mỗi mảng {{byte[]}} 3 MB là một humongous object chiếm 1 region. Sau 20 ngày, 512 file chiếm 512 region (khoảng 1536 MB dữ liệu, làm tròn lên khoảng 2 GB vùng heap), khiến heap sau GC tăng từ 1920 MB lên 3450 MB và G1 phải Full GC (Allocation Failure) lặp lại. Đây khác với sự cố humongous tạm thời (hết đợt export là tự hết): humongous ở đây **không bao giờ giảm** vì static Map là GC root giữ chúng.
+
+### Nguyên nhân gốc
+1. **Humongous object với region 4 MB:** Dòng khởi động JVM ghi {{Heap Region Size: 4M}}. Object từ nửa region, tức **từ 2 MB**, được G1 xếp là humongous và cấp phát thẳng vào old gen trên region liên tiếp, bỏ qua Eden. File Excel khoảng 3 MB sau {{toByteArray()}} rơi đúng ngưỡng này, mỗi file chiếm 1 region. Phân tích đời thường: G1 giống một bãi đỗ có các ô 4 MB; xe dài từ 2 MB trở lên phải đậu chắn cả ô, không được xếp vào dãy xe nhỏ.
+2. **Static Map giữ humongous mãi:** {{FILE_CACHE}} là trường {{static}} của bean. Static field là **GC root**: chừng nào class còn được nạp, GC coi mọi object mà nó tham chiếu là còn sống. Code chỉ {{put}} khi xuất file, không có lệnh {{remove}} nào, không TTL, không giới hạn số phần tử. Mỗi ngày thêm khoảng 25 file, số region humongous tăng tuyến tính theo thời gian, khớp đúng cột {{cached_files}} trong bảng metric.
+3. **Vì sao Full GC không thu hồi được:** G1 chỉ **eager reclaim** humongous object đã chết (không còn tham chiếu) ở young GC. Humongous còn sống thì không bị thu hồi (region humongous sống hoặc chết nguyên khối, không thu hồi từng phần). Full GC (Allocation Failure) dồn nén phần old gen thường, giảm heap từ 6100M xuống 3480M, nhưng dòng {{Humongous regions: 512->512}} chứng minh 512 region vẫn nguyên vẹn. Full GC lặp lại ~1,8 giây mỗi khi heap gần đầy: đợt xuất file cấp phát dồn dập khiến heap nhảy từ ~3,5 GB sau GC lên ~6,1 GB trong vài giây (thấy rõ ở GC(1203){{->}}GC(1205)), trong khi nền sống đã phồng lên 3,4 GB vì 512 region humongous không thu hồi được.
+
+### Dẫn chứng (trích dòng cụ thể)
+- {{GC(1202) Pause Young (Concurrent Start) (G1 Humongous Allocation) 5900M->3450M ... 47.802ms}} cùng dòng {{Humongous regions: 500->512}}: cấp phát file humongous mới đẩy old gen vượt ngưỡng IHOP, G1 khởi động chu kỳ đánh dấu đồng thời (Concurrent Start), và số region humongous tăng đúng 12 trong đợt cấp phát này.
+- {{GC(1205) Pause Full (Allocation Failure) 6100M->3480M(6144M) 1834.902ms}}: Full GC 1,83 giây. Ngay sau đó {{Humongous regions: 512->512}}: Full GC không giải phóng được region nào. Đây là chữ ký phân biệt "cache giữ object sống" với "rác humongous chờ thu hồi": nếu là rác, young GC kế tiếp sẽ thu hồi hàng loạt.
+- {{GC(1206) Humongous regions: 512->512}} sau một young GC bình thường: số region đứng nguyên, khẳng định toàn bộ 512 file vẫn được tham chiếu.
+- Bảng metric theo ngày: {{cached_files}} 48 → 124 → 298 → 402 → 512, {{heap_after_gc_MB}} 1920 → 3450, tăng gần như tuyến tính 25 file/ngày × 3 MB ≈ 75 MB/ngày. Đường heap sau GC đi lên đều đặn là dấu hiệu kinh điển của object sống tích lũy, không phải dao động theo đợt tải.
+- Phép tính khớp nhau: 512 file × 3 MB ≈ 1536 MB dữ liệu, làm tròn lên 512 region × 4 MB = 2048 MB vùng heap bị chiếm (phần dư trong region bị lãng phí). So với ngày đầu (đã có sẵn 48 file), số file tăng thêm là 512 − 48 = 464 file ≈ 1392 MB, xấp xỉ phần tăng của heap sau GC 3450 − 1920 = 1530 MB (phần chênh khoảng 140 MB là live heap khác tăng theo tải).
+
+### Cách sửa
+Thứ tự ưu tiên, chữa từ gốc ra ngoài:
+
+1. **Không lưu nội dung file trong heap.** Ghi file ra đĩa tạm ({{Files.createTempFile}}) hoặc object storage (S3, MinIO) ngay khi sinh, Map chỉ giữ {{fileId -> đường dẫn file}} (một String vài chục byte). Bước tải dùng stream đọc file ghi thẳng ra response, không tạo mảng {{byte[]}} 3 MB nào:
+
+~~~java
+// Sinh file: ghi thẳng ra đĩa, heap chỉ giữ khóa nhỏ
+Path path = Files.createTempFile("report-", ".xlsx");
+try (OutputStream out = Files.newOutputStream(path);
+     SXSSFWorkbook workbook = new SXSSFWorkbook(100)) {
+    // ... ghi dữ liệu ...
+    workbook.write(out);
+}
+fileIndex.put(fileId, path); // String -> Path, không phải byte[]
+
+// Tải file: stream, không nạp cả file vào RAM
+@GetMapping("/download/{id}")
+public StreamingResponseBody download(@PathVariable String id) throws IOException {
+    Path path = fileIndex.get(id);
+    return out -> {
+        try (InputStream in = Files.newInputStream(path)) {
+            in.transferTo(out);
+        }
+    };
+}
+~~~
+
+2. **Nếu vẫn muốn cache trong RAM thì phải có giới hạn và TTL.** Dùng Caffeine với {{maximumWeight}} (ví dụ tổng tối đa 100 MB) và {{expireAfterAccess}}, hoặc đơn giản hơn là xóa mục khỏi Map sau lần tải đầu tiên nếu nghiệp vụ cho phép. Kiểm tra bằng phép tính: giới hạn 100 MB theo trọng lượng byte[] thì tối đa khoảng 33 file (33 × 3 MB), tức 33 region humongous bị giữ, không đe dọa heap 6 GB.
+3. **Dọn file vật lý theo vòng đời:** file tạm phải có job xóa định kỳ theo hạn (ví dụ quá 24 giờ) để đĩa không đầy, thay cho việc giữ trong RAM vĩnh viễn như hiện nay.
+4. **Workaround bằng {{-XX:G1HeapRegionSize}}:** Tăng region lên 16 MB thì file 3 MB nhỏ hơn nửa region (8 MB), không còn là humongous nữa, số lần Concurrent Start giảm. Nhưng đây chỉ là trì hoãn: heap vẫn giữ 1,5 GB dữ liệu và tăng mãi theo ngày, vài tháng sau vẫn Full GC vì thiếu heap, chỉ khác thời điểm vỡ. Đồng thời region 16 MB trên heap 6 GB chỉ còn 384 region, mỗi lần dọn một region tốn kém hơn, phân mảnh nội bộ tăng. Chỉ nên dùng như biện pháp giảm đau tạm thời trong lúc sửa code.
+5. **Vì sao tăng heap lên 12 GB không giải quyết:** Lượng dữ liệu giữ tăng tuyến tính theo ngày (khoảng 75 MB/ngày). Heap 12 GB chỉ kéo dài thời điểm vỡ từ ngày 20 lên khoảng ngày 100, đổi lại mỗi lần Full GC trên heap lớn lại dài hơn. Gốc rễ nằm ở chỗ giữ file trong heap không giới hạn, phải sửa ở tầng lưu trữ.
+
+### Phòng ngừa
+- **Cấm static Map/Collection không giới hạn để chứa dữ liệu lớn:** object trên khoảng 1 MB không bao giờ đưa vào cache heap không có TTL và không có giới hạn dung lượng. Code review bắt buộc kiểm tra mọi {{static Map}}, {{static List}}: có TTL không, có trần kích thước không, ai xóa.
+- **Xuất và tải file dùng streaming là mặc định:** ghi ra file/object storage rồi stream ra response ({{StreamingResponseBody}}), tránh {{toByteArray()}} rồi giữ mảng trong RAM. Quy tắc ngón tay cái: dữ liệu lớn hơn vài MB mà chỉ cần ghi/tải một lần thì không bao giờ đi qua một mảng {{byte[]}} trong heap.
+- **Alert theo xu hướng nền, không chỉ theo đỉnh:** giám sát heap sau GC ({{jvm_memory_used_bytes}} mẫu ngay sau GC) và {{Humongous regions}} trong GC log. Đường nền đi lên đều đặn nhiều ngày liên tiếp là cảnh báo sớm của object sống tích lũy, trước khi xuất hiện Full GC. Alert thực dụng: heap sau GC tăng quá 20% trong 7 ngày mà không restart thì đánh giá lại cache.
+- **Test chịu tải có kiểm tra độ rò rỉ nền:** chạy lặp lại bài xuất file 1000 lần trong test tải, đo heap sau GC trước và sau. Nếu heap sau GC không quay về mức nền ban đầu thì nghi ngờ có cấu trúc giữ tham chiếu dài hạn.
+- **Đặt ngân sách bộ nhớ cho cache bằng số liệu:** mọi cache heap phải khai báo trần dung lượng (theo byte hoặc số phần tử) và ghi vào tài liệu vận hành, để khi sự cố xảy ra đối chiếu được ngay với GC log như bài này.
+
+> Senior tip: Khi GC log có Pause Full mà dòng Humongous regions vẫn không đổi (kiểu 512->512), đừng vội kết luận "G1 bị lỗi" hay tăng heap. Hãy hỏi một câu duy nhất: **object humongous này còn được ai tham chiếu, và tham chiếu đó có ngày hết hạn không?** Trong thực tế production, pattern dạng này gần như luôn kết thúc ở một static Map/cache không TTL nào đó. Đây cũng là câu trả lời phỏng vấn mạnh: humongous tạm thời hết đợt là tự hết, humongous tích lũy theo ngày là cache không biên, và cách phân biệt hai trường hợp chính là đọc dòng Humongous regions sau Full GC — đó là kỹ năng đọc GC log mà Senior phải có.
+`,
+  rubric: [
+    'Giải thích humongous object: region 4 MB nên object từ 2 MB trở lên là humongous, file 3 MB chiếm 1 region liên tiếp trong old gen; nêu được ngưỡng nửa region và vai trò của IHOP/Concurrent Start khi cấp phát humongous vượt ngưỡng.',
+    'Nhận ra cơ chế giữ sống: static FILE_CACHE là GC root, không TTL, không remove, không giới hạn nên mảng byte[] reachable mãi; đối chiếu eager reclaim chỉ áp dụng cho humongous đã chết, nên Full GC không thu hồi được.',
+    'Dẫn chứng định lượng khớp artifact: Humongous regions 500->512 rồi 512->512 sau Pause Full (Allocation Failure) 1834.902ms; bảng metric ngày 08/01 đến 27/01 cached_files 48->512 và heap sau GC 1920->3450 MB, phép tính (512−48) file × 3 MB ≈ 1392 MB xấp xỉ phần tăng heap sau GC 1530 MB (~25 file/ngày trung bình).',
+    'Đề xuất sửa chữa gốc: ghi file ra đĩa/object storage và stream tải (StreamingResponseBody), Map chỉ giữ đường dẫn; nếu cache RAM thì Caffeine maximumWeight + expireAfterAccess hoặc xóa sau tải. Phân tích G1HeapRegionSize=16m và tăng heap 12 GB chỉ trì hoãn (dữ liệu vẫn tăng 75 MB/ngày), có phòng ngừa bằng alert xu hướng heap-sau-GC/humongous, cấm static cache không biên cho dữ liệu lớn, test tải kiểm tra nền heap.'
+  ],
+  tags: ['g1', 'humongous', 'full-gc', 'gc-log', 'static-cache', 'streaming', 'excel', 'jdk17']
+}
+,
+{
+  id: 'lab-gc-065',
+  category: 'gc',
+  title: 'DevTools bật trên staging: nhiều RestartClassLoader cũ không unload được làm Metaspace tăng mãi, Full GC (Metadata GC Threshold) lặp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn thương mại điện tử **ShopVN** có service **price-engine** (Spring Boot 3.2, JDK 17.0.10, G1) cho tính giá sản phẩm theo khu vực. Ở môi trường staging (cùng cluster, cấu hình riêng), service được chạy bằng lệnh {{mvn spring-boot:run}} và bật Spring Boot DevTools. Mỗi lần sửa code, DevTools tạo một **RestartClassLoader mới** nạp class của phiên bản mới, bỏ RestartClassLoader cũ và restart toàn bộ context — loader cũ đáng lẽ phải trở nên unreachable để JVM unload các class của nó. Trong sự cố này loader cũ vẫn còn reachable (bằng chứng nằm ở kết quả {{jcmd VM.classloader_stats}} bên dưới) nên metadata của nó ở lại Metaspace. Riêng trong ngày 05/01, Metaspace đã tăng từ 60M lên 220M sau vài lần restart.
+
+**Thuật ngữ giải thích:**
+- **Metaspace:** vùng nhớ native lưu metadata của class (tên class, bytecode, constant pool, method data), nằm ngoài heap Java. Từ JDK 8 trở đi Metaspace thay thế PermGen; nếu không đặt {{-XX:MaxMetaspaceSize}} thì mặc định không giới hạn (chỉ bị chặn bởi RAM/container).
+- **Full GC (Metadata GC Threshold):** Full GC được kích hoạt khi Metaspace chạm ngưỡng kích hoạt GC (threshold động do JVM quản lý: tăng dần sau mỗi lần GC nếu vẫn cần thêm chỗ, và nằm dưới {{MaxMetaspaceSize}} nếu có đặt), nhằm unload class của các classloader đã unreachable. Dùng để phòng Metaspace OOM.
+- **RestartClassLoader:** class loader do DevTools tạo cho mỗi lần restart: loader mới nạp class của phiên bản mới, loader cũ bị bỏ. Class chỉ unload được khi loader đã định nghĩa chúng không còn reachable từ bất kỳ tham chiếu nào.
+
+**Triệu chứng:** Trong ngày **05/01**, staging restart lặp lại nhiều lần trong cùng một tiến trình, GC log ghi **Pause Full (Metadata GC Threshold)** mỗi ~2 giờ với pause 1,2–1,7 giây. Metaspace tăng theo từng lần restart (60M → 220M trong ngày), nhưng Full GC (Metadata GC Threshold) không giảm được vì các RestartClassLoader cũ vẫn reachable. Dev on-call kết luận "heap leak" và đề xuất tăng heap lên 8 GB, hoặc tắt DevTools.
+
+**Dữ liệu thu thập:** GC log JDK 17 của pod staging (đã lược bớt đoạn lặp), kết quả {{jcmd VM.classloader_stats}} và cờ DevTools trong cấu hình.`,
+  artifacts: [
+    {
+      name: 'gc-devtools-stage.log',
+      lang: 'text',
+      content: `[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.10+7 (release)
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Memory: 4096M
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 1G
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 2G
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Heap Region Size: 2M
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Parallel Workers: 4
+[2027-01-05T08:00:00.012+0700][0.012s][info][gc,init] Concurrent Workers: 1
+... (young GC bình thường mỗi ~20 giây, heap sau GC ~350 MB, Metaspace 60M) ...
+[2027-01-05T12:00:00.100+0700][14400.088s][info][gc] GC(10) Pause Full (Metadata GC Threshold) 1024M->1010M(2048M) 1.200s
+[2027-01-05T12:00:00.100+0700][14400.088s][info][gc,metaspace] GC(10) Metaspace: 60M->60M(128M), class space: 4M->4M(8M)
+[2027-01-05T14:00:00.200+0700][21600.188s][info][gc] GC(11) Pause Full (Metadata GC Threshold) 1100M->1090M(2048M) 1.400s
+[2027-01-05T14:00:00.200+0700][21600.188s][info][gc,metaspace] GC(11) Metaspace: 100M->100M(140M), class space: 6M->6M(10M)
+[2027-01-05T16:00:00.300+0700][28800.288s][info][gc] GC(12) Pause Full (Metadata GC Threshold) 1200M->1190M(2048M) 1.500s
+[2027-01-05T16:00:00.300+0700][28800.288s][info][gc,metaspace] GC(12) Metaspace: 150M->150M(180M), class space: 8M->8M(12M)
+[2027-01-05T18:00:00.400+0700][36000.388s][info][gc] GC(13) Pause Full (Metadata GC Threshold) 1400M->1390M(2048M) 1.600s
+[2027-01-05T18:00:00.400+0700][36000.388s][info][gc,metaspace] GC(13) Metaspace: 200M->200M(240M), class space: 10M->10M(14M)
+[2027-01-05T20:00:00.500+0700][43200.488s][info][gc] GC(14) Pause Full (Metadata GC Threshold) 1600M->1590M(2048M) 1.700s
+[2027-01-05T20:00:00.500+0700][43200.488s][info][gc,metaspace] GC(14) Metaspace: 220M->220M(256M), class space: 12M->12M(16M)
+... (Metaspace 60M -> 220M trong 12 giờ, Full GC Metadata GC Threshold mỗi 2 giờ) ...`
+    },
+    {
+      name: 'vm-classloader-stats-0505.txt',
+      lang: 'text',
+      content: `$ kubectl exec price-engine-6d9f8c5b7-x2k4p -- jcmd 1 VM.classloader_stats
+ClassLoader         Parent              CLD*               Classes   ChunkSz   BlockSz  Type
+0x0000000801f3a5b8  0x0000000800d01f28  0x00007f3a2c0a8e40      2812  16777216  14680064  spring.boot.devtools.restart.RestartClassLoader
+0x0000000801f3a2d0  0x0000000800d01f28  0x00007f3a2c0a8c90      2798  16777216  14680064  spring.boot.devtools.restart.RestartClassLoader
+... (5 dòng RestartClassLoader khác, cùng Parent là loader nền nạp thư viện, mỗi loader 2.750-3.050 class) ...
+0x0000000800d01f28  0x0000000800010d48  0x00007f3a9c2b5a10     18540 115343360 110100480  org.springframework.boot.loader.launch.LaunchedClassLoader
+0x0000000800010d48  0x0000000800010a60  0x00007f3a9c1e0c30       102   1048576    940112  jdk.internal.loader.ClassLoaders$AppClassLoader
+0x0000000800010a60  0x0000000000000000  0x00007f3a9c1e0950       112    786432    701232  jdk.internal.loader.ClassLoaders$PlatformClassLoader
+0x0000000000000000  0x0000000000000000  0x00007f3a9c1e0950      3214  20971520  20512488  <boot class loader>
+Total = 11                                                   42078 255590400 235014760
+ChunkSz: Total size of all allocated metaspace chunks
+BlockSz: Total size of all allocated metaspace blocks (each chunk has several blocks)`
+    },
+    {
+      name: 'application-devtools.properties',
+      lang: 'text',
+      content: `# Cấu hình DevTools trên staging: chạy mvn spring-boot:run với DevTools bật
+spring.devtools.restart.enabled=true
+spring.devtools.restart.additional-paths=classpath:/templates
+spring.devtools.restart.exclude=META-INF
+# spring.devtools.restart.enabled=false  <- đặt ở file cấu hình của profile prod riêng`
+    }
+  ],
+  questions: [
+    'Tại sao mỗi lần redeploy trên staging làm Metaspace tăng mãi, dù các class cũ không còn được dùng?',
+    'Dẫn chứng từ GC log: Full GC (Metadata GC Threshold) lặp lại mỗi 2 giờ nhưng Metaspace không giảm. Lý do là gì?',
+    'Bạn sẽ sửa cấu hình staging để Metaspace không tăng mãi? Phân tích vì sao tắt DevTools hoàn toàn là cách đúng và cách an toàn để giữ DevTools cho môi trường phát triển.'
+  ],
+  hints: [
+    'Mỗi lần DevTools restart, một RestartClassLoader mới được tạo và loader cũ bị bỏ; loader cũ chỉ unload được khi nó không còn reachable. Stats cho thấy nhiều RestartClassLoader cùng tồn tại: vậy điều gì giữ loader cũ sống?',
+    'Metaspace không giảm sau Full GC vì các RestartClassLoader cũ vẫn reachable; Full GC (Metadata GC Threshold) chỉ unload class khi loader đã định nghĩa class đó không còn tham chiếu. Nói cách khác: đây là Metaspace chứa class của classloader còn sống, không phải heap leak.'
+  ],
+  answer: `**Tóm tắt:** Ở staging, service chạy bằng {{mvn spring-boot:run}} với DevTools bật trong một tiến trình dài hạn. Mỗi lần restart, DevTools tạo một RestartClassLoader mới nạp class của phiên bản mới và bỏ loader cũ; metadata của class nằm trong Metaspace (vùng native, không nằm trong heap). Bình thường loader cũ unreachable và class của nó được unload khi GC chạy. Ở sự cố này, {{jcmd VM.classloader_stats}} cho thấy 7 RestartClassLoader cùng tồn tại — loader cũ vẫn còn reachable nên không unload được — Metaspace tăng từ 60M lên 220M trong ngày 05/01 và Full GC (Metadata GC Threshold) lặp lại mỗi ~2 giờ mà không giảm. Tắt DevTools trên staging (chạy jar đóng gói, mỗi lần redeploy là một JVM mới) là sửa gốc; ở máy dev DevTools vẫn dùng được nhưng phải đảm bảo context cũ đóng hết (thread/executor dừng, không để static/ThreadLocal giữ class cũ).
+
+### Nguyên nhân gốc
+1. **Metaspace lưu metadata của class, không nằm trong heap:** Từ JDK 8, Metaspace thay thế PermGen. Tên class, bytecode, constant pool và method data của mỗi class đều nằm trong Metaspace. Khi restart app, class của phiên bản cũ chỉ rời Metaspace khi JVM unload chúng, và điều kiện unload là loader đã định nghĩa chúng không còn reachable.
+2. **Loader cũ vẫn reachable chứ không bị DevTools giữ trong registry:** DevTools tạo RestartClassLoader mới cho mỗi lần restart, loader mới nạp class của phiên bản mới, còn loader của phiên bản trước bị bỏ. Nếu mọi tham chiếu tới loader cũ biến mất, GC sẽ unload toàn bộ class của nó. Stats trong artifact liệt kê **7 RestartClassLoader cùng tồn tại**, mỗi loader khoảng 2.800 class — trong khi một app đang chạy chỉ cần đúng 1 restart loader hiện tại. Sáu loader còn lại là loader của các lần restart trước vẫn còn reachable từ một tham chiếu sống lâu nào đó (thread của context cũ chưa dừng, static field hoặc ThreadLocal do class nạp bởi loader nền giữ instance/class của app, listener đăng ký vào registry tĩnh mà không gỡ...). Chính tham chiếu đó giữ metadata trong Metaspace, giống cơ chế classloader leak khi hot redeploy.
+3. **Full GC (Metadata GC Threshold) không thu hồi được class của loader còn sống:** Full GC này chạy khi Metaspace chạm ngưỡng kích hoạt GC do JVM quản lý (threshold động, tăng dần sau mỗi lần GC nếu vẫn cần thêm chỗ, nằm dưới {{MaxMetaspaceSize}} nếu có đặt; không đặt thì mặc định không giới hạn). Nó chỉ unload được class của loader đã unreachable, nên các dòng kiểu {{Metaspace: 220M->220M(256M)}} không giảm: 220M là mức dùng, 256M trong ngoặc là committed capacity, không phải mức dùng đạt tới. Đây là lý do lặp lại không giải quyết.
+4. **Tốc độ restart staging cao trong cùng một JVM:** Staging restart nhiều lần ngay trong tiến trình đang chạy (DevTools restart), mỗi lần thêm một loader mới và một loader cũ nữa bị giữ lại bởi cùng tham chiếu rò rỉ, nên số loader sống tăng theo số lần restart. Nếu mỗi redeploy là một tiến trình JVM mới (chạy jar đóng gói), loader của tiến trình cũ chết theo tiến trình và không tích lũy.
+
+### Dẫn chứng (trích dòng cụ thể)
+- {{GC(10) Pause Full (Metadata GC Threshold) 1024M->1010M ... 1.200s}}: Full GC đầu tiên trong artifact, Metaspace đang dùng 60M.
+- {{GC(11) Metaspace: 100M->100M(140M)}}: sau lần Full GC thứ hai, Metaspace dùng vẫn 100M — 140M trong ngoặc là committed capacity, không phải mức dùng tăng lên 140M. Full GC chạy mà mức dùng không giảm: class của các loader còn reachable không unload được.
+- {{GC(14) Metaspace: 220M->220M(256M), class space: 12M->12M(16M)}}: ở lần Full GC thứ năm, Metaspace dùng 220M, committed đã lên 256M. Ngưỡng kích hoạt GC bị chạm liên tục nên Full GC lặp lại mỗi ~2 giờ; không đặt {{MaxMetaspaceSize}} thì vùng native này cứ lớn dần tới khi bị container limit chặn.
+- Kết quả VM.classloader_stats: **7 RestartClassLoader cùng tồn tại**, mỗi loader khoảng 2.800 class, cùng parent là loader nền nạp thư viện. App chỉ cần 1 restart loader hiện tại; 6 loader còn lại là dấu hiệu loader cũ chưa unreachable.
+- Cờ DevTools trong cấu hình application-devtools.properties: {{spring.devtools.restart.enabled=true}} — bật cho môi trường phát triển/staging chạy dài hạn trong cùng một tiến trình.
+
+### Cách sửa
+1. **Tắt DevTools trên staging/production (cách đúng):** đặt {{spring.devtools.restart.enabled=false}} và chạy bản jar đóng gói như production; mỗi lần redeploy là một tiến trình JVM mới, loader của tiến trình cũ chết theo tiến trình nên không tích lũy. Staging cần kiểm chứng đúng hành vi của bản đóng gói, không cần DevTools restart trong tiến trình dài hạn.
+2. **Nếu giữ DevTools ở máy dev cục bộ:** giữ nguyên cơ chế restart trong cùng JVM của DevTools (mỗi lần restart vẫn tạo RestartClassLoader mới và bỏ loader cũ) nhưng phải đảm bảo không còn tham chiếu giữ loader cũ: context cũ đóng hoàn toàn, thread/executor/scheduler của app dừng khi context close, gỡ listener khỏi registry tĩnh, {{ThreadLocal.remove()}} trong các đường dọn dẹp. Đừng dựa vào cờ fork của Maven plugin để tránh tạo loader mới — fork chỉ quyết định app chạy trong tiến trình Maven hay tiến trình con, không thay đổi cơ chế classloader của DevTools.
+3. **Săn tham chiếu giữ loader cũ thay vì nới Metaspace:** chụp {{jcmd VM.classloader_stats}} (và heap dump nếu cần) trước và sau vài lần restart; nếu số RestartClassLoader tăng quá 1, tìm GC root giữ loader cũ (thread chưa dừng, static field, ThreadLocal trên thread pool không remove) và cắt tham chiếu đó — đây là cùng một cơ chế classloader leak khi hot redeploy. Hạ {{MaxMetaspaceSize}} không giải quyết mà chỉ khiến {{OutOfMemoryError: Metaspace}} đến sớm hơn.
+4. **Workaround bằng JVM flag:** không có flag nào unload được class của loader còn reachable; GC chỉ unload khi loader unreachable. Đặt trần Metaspace cao hơn (nếu đã đặt) hay không đặt trần đều chỉ thay đổi thời điểm chạm giới hạn vùng native, không chữa gốc.
+5. **Vì sao tăng heap lên 8 GB không giải quyết:** Metaspace không nằm trong heap; tăng heap vô hiệu với Metaspace. Chỉ đổi ngưỡng/trần Metaspace cũng vậy — sự cố kết thúc khi không còn loader cũ reachable, tức khi staging không chạy DevTools trong tiến trình dài hạn nữa.
+
+### Phòng ngừa
+- **Chỉ bật DevTools cho môi trường phát triển cục bộ**; production phải tắt DevTools (đã có quy ước phổ biến: DevTools chỉ hoạt động khi bật cờ; production thường không bật).
+- **Audit cấu hình DevTools:** Code review tìm {{spring.devtools.restart.enabled=true}} trong cấu hình staging/prod; production phải có {{spring.devtools.restart.enabled=false}}.
+- **Monitor Metaspace:** theo dõi mức dùng Metaspace qua metric {{jvm_memory_used_bytes}} với nhãn id Metaspace, hoặc cột Metaspace trong GC log; alert khi tăng > 20% trong 1 giờ. Khi thấy RestartClassLoader tăng nhanh hơn 1 loader hiện tại, đó là dấu hiệu loader cũ không được unload.
+- **Test kiểm tra class loader:** Chạy jcmd VM.classloader_stats trước và sau restart, đảm bảo số RestartClassLoader không tăng vô hạn trong production.
+- **Kiểm tra sau mỗi lần restart:** ở môi trường bắt buộc chạy dài hạn trong cùng một JVM, đếm số RestartClassLoader sau vài lần restart; nếu vượt quá loader hiện tại thì dừng và tìm tham chiếu giữ loader cũ (thread/static/ThreadLocal) thay vì restart tiếp.
+
+> Senior tip: Khi gặp Metaspace tăng mãi, hãy mở {{jcmd VM.classloader_stats}} và đếm số RestartClassLoader: bình thường chỉ có đúng 1 loader hiện tại, loader của các lần restart trước phải đã unreachable và bị unload. Nếu nhiều loader cùng tồn tại thì gốc là classloader leak — một thread chưa dừng, static field hay ThreadLocal đang giữ loader cũ — không phải lỗi GC. Câu trả lời phỏng vấn mạnh: DevTools mỗi lần restart tạo loader mới và bỏ loader cũ; class chỉ unload khi loader unreachable, nên Metaspace tăng đồng nghĩa có tham chiếu giữ loader cũ. Cách xử lý là tắt DevTools ở môi trường chạy dài hạn (mỗi deploy một JVM mới) và cắt tham chiếu giữ loader ở máy dev, chứ không tăng heap hay nới Metaspace.
+
+`,
+  rubric: [
+    'Giải thích Metaspace là vùng native lưu metadata class nằm ngoài heap; DevTools mỗi lần restart tạo RestartClassLoader mới nạp class của phiên bản mới và bỏ loader cũ; class chỉ unload khi loader đã định nghĩa chúng unreachable, và stats cho thấy loader cũ vẫn reachable nên chưa unload được.',
+    'Dẫn chứng từ GC log: Full GC (Metadata GC Threshold) lặp lại mỗi ~2 giờ, Metaspace dùng 60M→100M→150M→200M→220M (committed 128M→140M→180M→240M→256M) không giảm sau Full GC (kiểu 220M->220M); VM.classloader_stats có 7 RestartClassLoader cùng tồn tại, mỗi loader khoảng 2.800 class cùng parent là loader nền.',
+    'Đề xuất sửa đúng: tắt DevTools trên staging/production (spring.devtools.restart.enabled=false, chạy jar đóng gói, mỗi deploy là một JVM mới); ở máy dev giữ DevTools thì cắt tham chiếu giữ loader cũ (thread/executor dừng khi context close, gỡ static/ThreadLocal); tăng heap vô hiệu vì Metaspace ngoài heap, đổi trần Metaspace chỉ trì hoãn OOM.'
+  ],
+  tags: ['gc', 'metaspace', 'full-gc', 'metadata-gc-threshold', 'devtools', 'restartclassloader', 'jdk17']
+}
 )

@@ -4472,6 +4472,8 @@ window.DATA_INDEX = {
     ["lab-gc-061","gc","Reload quy định giá động: Metaspace tăng mãi, Full GC Metadata GC Threshold","senior"],
     ["lab-gc-062","gc","Một nửa số pod treo 4,2 giây: template cũ còn sót Parallel GC trên heap 24 GB","senior"],
     ["lab-gc-063","gc","Downstream chậm, retrystorm: log.debug nối payload 240 KB mỗi lần thử, young GC mỗi 300 ms","senior"],
+    ["lab-gc-064","gc","Cache file Excel trong static Map không TTL: mảng byte[] 3 MB humongous tích lũy 20 ngày, Full GC lặp","senior"],
+    ["lab-gc-065","gc","DevTools bật trên staging: nhiều RestartClassLoader cũ không unload được làm Metaspace tăng mãi, Full GC (Metadata GC Threshold) lặp","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],
