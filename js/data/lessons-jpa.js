@@ -5578,6 +5578,620 @@ Hibernate DirtyChecker so sánh snapshot; với DIRTY, WHERE clause chỉ thêm 
   check:[{q:'@OptimisticLocking(type=DIRTY) kiểm tra gì?',options:['Tất cả field của entity','Chỉ field đã sửa','Chỉ field được đánh dấu @Version','Không kiểm tra gì'],answer:1,explain:'DIRTY (versionless, không dùng @Version) chỉ đưa giá trị gốc của property đã đổi vào WHERE.'},{q:'@OptimisticLock(excluded=true) dùng để làm gì?',options:['Xóa field khỏi database','Loại field khỏi version check (ví dụ lastAccessedAt)','Tắt dirty checking cho field đó','Bắt buộc field luôn update'],answer:1,explain:'Field excluded không tham gia kiểm tra optimistic lock, không làm tăng @Version, nhưng vẫn update nếu dirty.'}],
   related:['jpa-008','jpa-011','jpa-031'],
   tags:['optimistic locking','@OptimisticLocking','DIRTY','@DynamicUpdate']
+},
+{
+  id: 'lesson-jpa-037',
+  track: 'jpa',
+  order: 37,
+  title: 'Persistence context chỉ đọc: readOnly bỏ snapshot và ngăn UPDATE âm thầm',
+  level: 'senior',
+  minutes: 30,
+  goals: [
+    'Giải thích được vì sao entity managed mặc định luôn tốn một snapshot để dirty checking đối chiếu khi flush',
+    'Biết ba cách bật chế độ read-only trong Hibernate: hint trên query, setReadOnly trên Session và @Immutable ở cấp class',
+    'Hiểu cái giá phải trả: sửa entity read-only thì thay đổi bị bỏ qua im lặng khi flush, không exception',
+    'Chọn đúng giữa entity read-only và DTO projection cho một đường đọc thuần'
+  ],
+  body: `**Tóm tắt:** Entity nạp kiểu **read-only (chỉ đọc)** vẫn nằm trong persistence context nhưng Hibernate không chụp snapshot cho nó, nên lúc flush không đối chiếu và không sinh UPDATE kể cả khi object trong bộ nhớ đã đổi. Đổi lại bạn tiết kiệm bộ nhớ/CPU và tránh được UPDATE giả cho các đường chỉ đọc như báo cáo; cái giá là update thật cũng bị nuốt im lặng, nên chỉ dùng khi chắc chắn không có ý định sửa.
+
+### Ôn từ gốc: persistence context và snapshot là gì
+**Persistence context** là "bàn làm việc" của một transaction: trong Hibernate nó là {{Session}}, trong JPA chuẩn là {{EntityManager}}. Mọi entity nạp lên bàn này đều được theo dõi. Entity ở trạng thái được theo dõi gọi là **managed** (được quản lý): bạn sửa field của nó mà không cần gọi save(), cuối transaction Hibernate tự ghi xuống DB. Cơ chế tự ghi đó gọi là **dirty checking** (kiểm tra bẩn): trước khi ghi, Hibernate phải biết field nào đã thay đổi so với lúc nạp.
+
+Muốn biết "đã thay đổi hay chưa", Hibernate cần một mốc để so: lúc entity được nạp, nó chụp một **snapshot** — hiểu đơn giản là một bản photocopy toàn bộ giá trị field tại thời điểm nạp, cất trong persistence context. Cuối transaction (hoặc lúc cần flush), Hibernate lấy object hiện tại so với bản photocopy: field nào khác thì sinh UPDATE cho field đó. Ví dụ đời thường: photocopy hợp đồng lúc nhận việc, cuối ngày mở photocopy ra đối chiếu với bản đang cầm — chỗ nào khác thì mới ghi nhận là "đã sửa". Bản photocopy chính là snapshot, và mỗi entity managed đều có một bản như vậy, kể cả khi bạn không hề định sửa gì.
+
+**Flush** là thời điểm Hibernate đối chiếu snapshot với trạng thái hiện tại và đẩy các thay đổi xuống DB (thường vào lúc commit, hoặc trước một query sắp chạy để dữ liệu kịp nhất quán). Transaction là một đơn vị công việc có mở đầu và kết thúc rõ ràng: mọi thứ nằm trong persistence context của transaction đó.
+
+~~~flow
+title: Flush đối chiếu entity bằng cách nào
+dir: TB
+load[Nạp entity vào Session] -> ro{Có bật read-only không}
+ro -> nosnap[Không chụp snapshot] : có
+ro -> snap[Chụp snapshot lúc nạp] : không
+snap -> cmp[So sánh với snapshot]
+nosnap -> skip[Bỏ qua khi flush]
+cmp -> dirty{Có field nào khác}
+dirty -> upd[Ghi UPDATE phần đã đổi] : có
+dirty -> none[Không ghi gì] : không
+~~~
+
+### Vấn đề: snapshot tốn bộ nhớ và CPU cho đường chỉ đọc
+Hãy hình dung một job báo cáo cuối ngày nạp 20.000 bản ghi đặt hàng (entity {{Order}}) chỉ để cộng doanh thu rồi xuất file, xong bỏ đi. Với cách nạp mặc định, cả 20.000 entity đều là managed: Hibernate chụp 20.000 snapshot (mỗi snapshot là một mảng giá trị mọi field, chưa kể snapshot cho từng collection bên trong entity) và giữ tất cả trong RAM suốt transaction. Cuối transaction nó còn phải duyệt lại 20.000 entity, so từng field với snapshot để kết luận "không có gì đổi". Toàn bộ chi phí đó là vô ích vì job này không sửa một đồng nào.
+
+Chưa hết, snapshot còn tạo ra một lớp lỗi khó chịu: **UPDATE âm thầm**. Trong lúc đọc, code thường tiện tay "chuẩn hoá" dữ liệu để hiển thị — gọi một setter gán lại trạng thái hiển thị, cắt khoảng trắng thừa của ghi chú, hay mapper ánh xạ qua lại làm object thay đổi so với snapshot. Object đã khác snapshot thì dirty checking kết luận "đã sửa" và sinh UPDATE thật ở lần flush kế tiếp, dù nghiệp vụ không hề yêu cầu thay đổi đó. UPDATE giả kéo theo hệ quả dây chuyền: ghi log audit như thể có người sửa, tăng {{@Version}} làm transaction khác conflict lạc quan oan, tốn I/O ghi xuống DB và khóa hàng trong lúc ghi.
+
+### Read-only: nạp mà không chụp snapshot, không kiểm tra bẩn
+Chế độ read-only giải quyết đúng hai vấn đề trên bằng một quyết định duy nhất ngay lúc nạp: entity này chỉ để đọc. Hibernate đánh dấu entity là read-only trong persistence context, **không chụp snapshot**, và khi flush thì bỏ qua hoàn toàn — không đối chiếu, không UPDATE. Entity vẫn nằm trên bàn làm việc, vẫn truy cập được quan hệ của nó, chỉ là Hibernate không còn theo dõi thay đổi của nó nữa.
+
+~~~java
+// Cách 1: hint trên query (Hibernate) — mọi entity do query này nạp đều read-only
+List<Order> orders = entityManager
+        .createQuery("select o from Order o where o.createdAt >= :from", Order.class)
+        .setHint("org.hibernate.readOnly", Boolean.TRUE)
+        .getResultList();
+
+// Cách 2: đặt trên Session — một entity cụ thể, hoặc mặc định cho mọi entity nạp sau đó
+session.setReadOnly(order, true);      // một entity
+session.setDefaultReadOnly(true);      // mọi entity nạp tiếp theo trong Session này
+
+// Cách 3: @Immutable ở cấp class (Hibernate-specific) — cả loại entity này không bao giờ đổi
+@Immutable
+@Entity
+public class ExchangeRate { /* bảng tỷ giá tra cứu, chỉ insert một lần */ }
+~~~
+
+Ba cách khác nhau ở **phạm vi quyết định**: hint trên query và {{setReadOnly}} là quyết định cho *lượt dùng này* — cùng một class {{Order}} vẫn có thể được nạp dạng managed ở transaction khác. {{@Immutable}} là quyết định cho *cả class*: loại entity đó theo thiết kế không bao giờ thay đổi sau khi lưu. Cả ba đều là tính năng riêng của Hibernate (hint {{org.hibernate.readOnly}} cũng được hiểu bởi Hibernate khi chạy JPA), không phải chuẩn JPA chung, nên chuyển ORM thì phần khai báo này phải thay.
+
+Một điểm ngữ nghĩa cần nắm rõ: chuyển một entity read-only trở lại dạng ghi được bằng {{session.setReadOnly(entity, false)}} sẽ khiến Hibernate chụp snapshot **tại thời điểm chuyển**, theo trạng thái hiện tại của object. Từ đó trở đi mọi thay đổi mới so với snapshot này mới được ghi. Nghĩa là thay đổi đã xảy ra trong giai đoạn read-only sẽ trở thành "mốc gốc" và không bao giờ được ghi xuống DB.
+
+### Cái bẫy nguy hiểm nhất: nuốt mất update thật
+Read-only không ném exception khi bạn sửa nó. Object trong bộ nhớ thay đổi bình thường, service chạy tiếp, transaction commit vui vẻ — chỉ là không có UPDATE nào được gửi xuống DB. Request sau nạp lại entity sẽ thấy giá trị cũ trong DB và team bắt đầu đi tìm "vì sao sửa không ăn". Đây là khác biệt căn bản với lỗi thường gặp: lỗi ném exception còn có cơ hội bị phát hiện trong test; read-only nuốt thay đổi một cách im lặng nên chỉ khi nào có người đối chiếu với DB mới lộ ra.
+
+Quy tắc thực hành rút ra từ đó:
+- Chỉ bật read-only cho các đường **đọc thuần có chủ ý từ đầu**: báo cáo, export, màn hình tra cứu, job tính toán không ghi. Nếu trong cùng một method vừa đọc vừa có nhánh sửa, đừng bật read-only cho query đó; tách thành hai query/hai transaction rõ ràng.
+- Khi bật read-only mặc định cho cả Session bằng {{setDefaultReadOnly(true)}}, nhớ rằng mọi entity nạp sau đó đều bị ảnh hưởng — kể cả entity mà đoạn code phía sau định sửa.
+- {{@Immutable}} chỉ dành cho dữ liệu tra cứu thực sự bất biến (tỷ giá đã chốt, danh mục mã cố định). Đặt nhầm lên entity nghiệp vụ đang đổi sẽ làm mất mọi update của cả hệ thống mà không một dòng log nào báo lỗi.
+
+### So sánh với các lựa chọn khác
+| Cách nạp | Snapshot | Có thể sinh UPDATE ngoài ý muốn | Khi nào hợp |
+|---|---|---|---|
+| Managed mặc định | Có, cho mọi entity | Có, khi code chạm vào object | Đường đọc–sửa lẫn nhau, entity cần ghi tiếp |
+| Read-only (hint/setReadOnly) | Không | Không, kể cả update thật cũng bị bỏ qua | Báo cáo, export, read model chỉ đọc nhưng vẫn cần entity |
+| DTO projection (trả thẳng DTO/record từ query) | Không có entity nào trong persistence context | Không, vì không có entity để sửa | Chỉ cần vài cột hiển thị, không cần quan hệ lười bành trướng |
+
+DTO projection là "đừng đưa entity lên bàn làm việc ngay từ đầu, query thẳng ra bản ghi rút gọn" — nhẹ nhất khi chỉ cần hiển thị, nhưng mất ngữ nghĩa entity (không có identity trong session, không truy cập lazy association sau đó). Read-only entity nằm ở giữa: vẫn là entity thật, vẫn dùng được trong persistence context, chỉ bỏ phần theo dõi thay đổi.
+
+### Ví dụ đời thực
+Một job tổng hợp doanh thu đêm nạp khoảng 18.000 {{Order}} để cộng tiền và xuất file đối soát. Cách nạp mặc định khiến job giữ đồng thời 18.000 snapshot trong RAM, và vì code map dữ liệu sang file có gọi setter chuẩn hoá ghi chú nên log SQL ghi nhận hàng nghìn lệnh UPDATE {{Order}} không mong muốn mỗi đêm, kèm theo audit thừa và vài lần conflict lạc quan giả với các job khác đang ghi cùng bảng. Sau khi chuyển query báo cáo sang hint read-only: số UPDATE giả về 0, job không còn giữ snapshot nên bộ nhớ đỉnh giảm rõ rệt và thời gian chạy job ngắn lại, còn các đường ghi thật vẫn dùng entity managed như cũ nên không bị ảnh hưởng. Điểm mấu chốt là chỉ đổi đúng một query thuần đọc, không đụng vào các luồng ghi.
+
+### Trả lời mẫu khi phỏng vấn
+Khi được hỏi vì sao entity nạp lên chỉ để đọc vẫn tốn tài nguyên, tôi sẽ nói: vì mặc định Hibernate chụp snapshot cho mọi entity managed để cuối transaction làm dirty checking, kể cả khi không ai định sửa. Với các job báo cáo nạp hàng chục nghìn dòng, snapshot làm tốn bộ nhớ và CPU một cách vô ích, tệ hơn là code hiển thị chạm vào object còn sinh UPDATE âm thầm kèm tăng version và audit giả. Cách xử lý là nạp read-only bằng hint org.hibernate.readOnly trên query, hoặc setReadOnly trên Session, hoặc @Immutable cho cả class nếu dữ liệu thực sự bất biến. Đánh đổi là Hibernate không còn theo dõi thay đổi, nên update thật cũng bị bỏ qua im lặng; vì vậy tôi chỉ dùng cho đường đọc thuần và tách bạch với đường ghi. Nếu chỉ cần vài cột hiển thị thì tôi cân nhắc DTO projection thay vì entity read-only.
+
+> Senior tip: Đừng bật readOnly mặc định cho cả Session trong service có cả đọc lẫn ghi — lỗi "sửa không ăn" do read-only nuốt update là một trong những lỗi khó debug nhất vì không có exception, không có log, chỉ có DB cũ nguyên vẹn. Kiểm tra nhanh bằng cách bật log SQL của transaction báo cáo: nếu thấy UPDATE cho bảng chỉ-đọc, đó là dấu hiệu query đang nạp managed thừa.
+
+### Liên hệ phỏng vấn
+Interviewer hay đào theo hướng: snapshot dùng để làm gì và tốn ở đâu; read-only khác @Immutable ở phạm vi nào; vì sao sửa entity read-only không báo lỗi và hậu quả là gì; khi nào chọn DTO projection thay cho entity read-only. Làm bài tập dưới đây bằng một persistence context tự viết là bạn trả lời được cả bốn câu bằng trải nghiệm tự tay mô phỏng.`,
+  exercises: [{
+    title: 'Viết MiniSession có chế độ read-only bỏ snapshot',
+    prompt: `Viết lớp {{MiniSession}} mô phỏng persistence context thu nhỏ với hai chế độ nạp entity {{Product}}:
+
+- {{register(Product p)}}: nạp dạng managed — chụp snapshot giá trị hiện tại.
+- {{registerReadOnly(Product p)}}: nạp dạng read-only — **không** chụp snapshot.
+- {{get(int id)}}: trả entity theo id.
+- {{setReadOnly(Product p, boolean readOnly)}}: đặt read-only = true thì bỏ snapshot; đặt false (trở lại dạng ghi được) thì chụp snapshot theo trạng thái hiện tại của object tại thời điểm chuyển.
+- {{hasSnapshot(int id)}}: entity có snapshot đang được giữ hay không.
+- {{flush()}}: trả danh sách chuỗi UPDATE cho các entity dạng ghi được có field khác snapshot (định dạng tự chọn nhưng phải chứa "{{id=<id>}}" và giá trị mới); entity read-only bị bỏ qua hoàn toàn. Sau flush, snapshot của entity đã ghi được làm mới theo trạng thái hiện tại.
+
+Lớp {{Product}} đã được viết sẵn hoàn chỉnh, bạn chỉ cần viết {{MiniSession}}.`,
+    starter: `class Product {
+    private final int id;
+    private String name;
+    private int price;
+
+    Product(int id, String name, int price) {
+        this.id = id;
+        this.name = name;
+        this.price = price;
+    }
+
+    int getId() { return id; }
+    String getName() { return name; }
+    int getPrice() { return price; }
+    void setName(String name) { this.name = name; }
+    void setPrice(int price) { this.price = price; }
 }
+
+class MiniSession {
+    void register(Product p) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void registerReadOnly(Product p) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    Product get(int id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void setReadOnly(Product p, boolean readOnly) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean hasSnapshot(int id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    java.util.List<String> flush() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void isTrue(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+    public static void main(String[] args) {
+        check("managed dirty generates one UPDATE then clean", () -> {
+            MiniSession s = new MiniSession();
+            Product p = new Product(1, "Ao", 100);
+            s.register(p);
+            p.setPrice(120);
+            java.util.List<String> out = s.flush();
+            eq(1, out.size());
+            isTrue(out.get(0).contains("id=1") && out.get(0).contains("120"), "UPDATE phải chứa id và giá mới: " + out);
+            eq(0, s.flush().size()); // snapshot đã làm mới sau flush
+        });
+        check("readOnly has no snapshot and no UPDATE", () -> {
+            MiniSession s = new MiniSession();
+            Product p = new Product(2, "Quan", 200);
+            s.registerReadOnly(p);
+            isTrue(!s.hasSnapshot(2), "read-only không được chụp snapshot");
+            p.setPrice(250);
+            eq(0, s.flush().size()); // sửa trong bộ nhớ nhưng bị bỏ qua
+            eq(250, p.getPrice());  // object trong RAM vẫn đổi, chỉ là không ghi DB
+        });
+        check("becoming writable snapshots current state then tracks new changes", () -> {
+            MiniSession s = new MiniSession();
+            Product p = new Product(3, "Mu", 50);
+            s.registerReadOnly(p);
+            p.setPrice(80);            // thay đổi trong giai đoạn read-only
+            s.setReadOnly(p, false);   // snapshot chụp tại đây = 80
+            eq(0, s.flush().size());   // thay đổi trước thời điểm chuyển không được ghi
+            p.setPrice(90);
+            java.util.List<String> out = s.flush();
+            eq(1, out.size());
+            isTrue(out.get(0).contains("90"), "chỉ thay đổi sau khi writable mới được ghi: " + out);
+        });
+        check("switching to readOnly discards pending change", () -> {
+            MiniSession s = new MiniSession();
+            Product p = new Product(4, "Giay", 300);
+            s.register(p);
+            p.setPrice(350);
+            s.setReadOnly(p, true);
+            isTrue(!s.hasSnapshot(4), "chuyển sang read-only phải bỏ snapshot");
+            eq(0, s.flush().size());
+        });
+        check("mixed session flushes only writable dirty entity", () -> {
+            MiniSession s = new MiniSession();
+            Product a = new Product(5, "A", 10);
+            Product b = new Product(6, "B", 20);
+            s.register(a);
+            s.registerReadOnly(b);
+            a.setPrice(11);
+            b.setPrice(21);
+            java.util.List<String> out = s.flush();
+            eq(1, out.size());
+            isTrue(out.get(0).contains("id=5"), "chỉ entity managed được ghi: " + out);
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `class Product {
+    private final int id;
+    private String name;
+    private int price;
+
+    Product(int id, String name, int price) {
+        this.id = id;
+        this.name = name;
+        this.price = price;
+    }
+
+    int getId() { return id; }
+    String getName() { return name; }
+    int getPrice() { return price; }
+    void setName(String name) { this.name = name; }
+    void setPrice(int price) { this.price = price; }
+}
+
+class MiniSession {
+    private static class Entry {
+        Product product;
+        boolean readOnly;
+        boolean hasSnapshot;
+        String snapName;
+        int snapPrice;
+    }
+
+    private final java.util.Map<Integer, Entry> entries = new java.util.HashMap<>();
+
+    private Entry entryOf(Product p) {
+        Entry e = new Entry();
+        e.product = p;
+        return e;
+    }
+
+    private void takeSnapshot(Entry e) {
+        e.snapName = e.product.getName();
+        e.snapPrice = e.product.getPrice();
+        e.hasSnapshot = true;
+    }
+
+    void register(Product p) {
+        Entry e = entryOf(p);
+        e.readOnly = false;
+        takeSnapshot(e);             // managed: chụp snapshot ngay lúc nạp
+        entries.put(p.getId(), e);
+    }
+
+    void registerReadOnly(Product p) {
+        Entry e = entryOf(p);
+        e.readOnly = true;
+        e.hasSnapshot = false;       // read-only: cố ý không chụp snapshot
+        entries.put(p.getId(), e);
+    }
+
+    Product get(int id) {
+        Entry e = entries.get(id);
+        return e == null ? null : e.product;
+    }
+
+    void setReadOnly(Product p, boolean readOnly) {
+        Entry e = entries.get(p.getId());
+        if (e == null) return;
+        e.readOnly = readOnly;
+        if (readOnly) {
+            e.hasSnapshot = false;   // bỏ snapshot cũ, từ đây không theo dõi nữa
+        } else {
+            takeSnapshot(e);         // mốc gốc mới = trạng thái hiện tại
+        }
+    }
+
+    boolean hasSnapshot(int id) {
+        Entry e = entries.get(id);
+        return e != null && e.hasSnapshot && !e.readOnly;
+    }
+
+    java.util.List<String> flush() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (Entry e : entries.values()) {
+            if (e.readOnly || !e.hasSnapshot) continue;   // read-only bị bỏ qua hoàn toàn
+            Product p = e.product;
+            if (!Objects.equals(p.getName(), e.snapName) || p.getPrice() != e.snapPrice) {
+                out.add("UPDATE product SET name='" + p.getName() + "', price=" + p.getPrice() + " WHERE id=" + p.getId());
+                takeSnapshot(e);     // đã ghi xong: mốc gốc chuyển sang trạng thái mới
+            }
+        }
+        return out;
+    }
+}`,
+    hints: [
+      'Mỗi entity trong session cần một bản ghi nội bộ gồm: object, cờ readOnly, và snapshot (name/price lúc nạp) chỉ tồn tại khi không read-only.',
+      'Khi chuyển từ read-only sang writable, snapshot mới lấy theo giá trị hiện tại — thay đổi trước đó tự nhiên thành mốc gốc và không được ghi.'
+    ],
+    explain: `Ba điểm mấu chốt của mô phỏng: (1) managed chụp snapshot lúc nạp và flush so snapshot hiện tại để quyết định UPDATE; (2) read-only không có snapshot và bị flush bỏ qua hoàn toàn, nên object trong RAM vẫn đổi nhưng DB không đổi — đúng bản chất "nuốt update im lặng" của Hibernate; (3) thời điểm chuyển read-only sang writable quyết định mốc gốc: snapshot chụp tại lúc chuyển, vì vậy thay đổi xảy ra trước lúc chuyển không bao giờ được ghi.
+
+Lỗi hay gặp ở bài này: quên làm mới snapshot sau flush khiến flush thứ hai vẫn báo UPDATE cũ; và khi setReadOnly(false) lại lấy snapshot cũ hoặc không chụp, khiến thay đổi từ giai đoạn read-only bị ghi bù ngoài ý muốn. Trong Hibernate thật, lookup bằng identity map và snapshot cho collection phức tạp hơn nhiều, nhưng hai nguyên lý ở trên — không snapshot thì không dirty checking, và snapshot chụp lại khi thành writable — là đúng với hành vi thật.`
+  }],
+  check: [
+    {
+      q: 'Entity được nạp bằng hint org.hibernate.readOnly=true rồi bị sửa field. Lúc flush/commit điều gì xảy ra?',
+      options: [
+        'Hibernate ném OptimisticLockException',
+        'Hibernate ghi UPDATE như entity managed bình thường',
+        'Thay đổi bị bỏ qua im lặng, không có UPDATE nào được gửi xuống DB',
+        'Cột bị sửa tự động chuyển thành NULL'
+      ],
+      answer: 2,
+      explain: 'Read-only nghĩa là không chụp snapshot và không dirty checking. Object trong bộ nhớ vẫn đổi, nhưng flush bỏ qua entity này nên DB giữ nguyên giá trị cũ và không có exception nào được ném — đây chính là "cái bẫy nuốt update".'
+    },
+    {
+      q: 'Khác biệt cốt lõi giữa @Immutable trên class và hint read-only trên một query là gì?',
+      options: [
+        '@Immutable là chuẩn JPA còn hint là riêng của Hibernate',
+        '@Immutable quyết định cho cả loại entity ở cấp khai báo class, còn hint chỉ quyết định cho lượt nạp của query đó',
+        'Hint bắt buộc phải kèm @DynamicUpdate',
+        '@Immutable tạo snapshot nhanh hơn hint'
+      ],
+      answer: 1,
+      explain: 'Cả hai đều là cơ chế Hibernate, không phải JPA chuẩn. @Immutable gắn với class: mọi lần nạp loại entity đó đều không bị dirty-check. Hint org.hibernate.readOnly gắn với query/lượt nạp cụ thể: cùng class đó ở transaction khác vẫn có thể được nạp dạng managed bình thường.'
+    },
+    {
+      q: 'Một query báo cáo chỉ đọc bị log SQL cho thấy hàng nghìn UPDATE thừa. Cách xử lý trực tiếp nhất là gì?',
+      options: [
+        'Thêm @DynamicUpdate lên entity',
+        'Xoá các setter trong entity',
+        'Nạp query đó kiểu read-only (hoặc trả DTO projection) để không chụp snapshot và không dirty checking',
+        'Đặt entity ở trạng thái detached ngay sau khi nạp'
+      ],
+      answer: 2,
+      explain: 'UPDATE thừa xuất phát từ dirty checking đối chiếu snapshot với object đã bị code hiển thị chạm vào. Read-only bỏ snapshot nên không còn đối chiếu và không sinh UPDATE; DTO projection cũng đạt mục đích tương tự vì không đưa entity vào persistence context. @DynamicUpdate chỉ thu hẹp cột trong UPDATE chứ không ngăn UPDATE thừa.'
+    }
+  ],
+  related: ['jpa-008', 'jpa-031', 'jpa-011'],
+  tags: ['readOnly', 'snapshot', 'dirty checking', 'persistence context', '@Immutable']
+},
+{
+  id: 'lesson-jpa-038',
+  track: 'jpa',
+  order: 38,
+  title: 'Bẫy @Version dạng thời gian: hai update cùng một ô thời gian làm lọt xung đột lạc quan',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích được cơ chế @Version phát hiện lost update bằng điều kiện WHERE version bằng bao nhiêu',
+    'Hiểu vì sao version dạng long tăng đơn điệu tuyệt đối, còn version dạng timestamp chỉ phân biệt được các lần ghi ở khác ô thời gian',
+    'Reproduce được tình huống hai transaction cùng đọc một mốc thời gian, cùng ghi trong cùng một giây và đều "thành công" mất dữ liệu mà không ai nhận exception',
+    'Chọn kiểu version an toàn cho cột version và biết độ phân giải của cột/đồng hồ mới là thứ quyết định, không phải kiểu dữ liệu khai báo'
+  ],
+  body: `**Tóm tắt:** @Version dạng số (long/int) tăng đúng một sau mỗi lần ghi thành công nên phân biệt tuyệt đối mọi lần cập nhật. @Version dạng timestamp đặt version bằng thời điểm ghi: hai transaction đọc cùng một mốc version rồi ghi vẫn trong cùng "ô thời gian" với mốc đã đọc (ví dụ mốc 10:00:00, ghi lúc 10:00:00.700) sẽ tạo version mới vẫn bằng mốc đã đọc, nên điều kiện kiểm tra vẫn khớp ở cả hai lần ghi và lost update lọt lưới mà không có exception nào. Vì vậy cột version nên dùng số nguyên tăng dần.
+
+### Ôn từ gốc: lost update và cách @Version phát hiện
+Trước hết cần ba thuật ngữ. **Transaction** là một đơn vị công việc nhất quán: ví dụ "đọc số dư, trừ tiền, ghi lại" phải trọn vẹn hoặc không làm gì cả. **Lost update** (mất cập nhật) là tai nạn kinh điển: hai transaction cùng đọc một bản ghi, cùng tính toán dựa trên giá trị cũ, rồi ghi đè nối tiếp lên nhau — kết quả của người ghi trước bị người ghi sau đè mất, dù cả hai đều tưởng mình thành công. Ví dụ: số dư tài khoản là 100 đồng. A đọc 100, trừ 30, định ghi 70. B cũng đọc 100, trừ 40, định ghi 60. Nếu tuần tự đúng thứ tự, kết quả phải là 30. Nhưng nếu xen kẽ đọc–ghi, bản ghi cuối cùng trong DB sẽ là 60 của B, và phép trừ 30 của A biến mất không dấu vết.
+
+**Optimistic locking** (khóa lạc quan) là cách JPA/Hibernate chống lost update theo kiểu "không khóa cửa ngay": cứ đọc tự do, nhưng khi ghi thì kiểm tra xem bản ghi có bị ai sửa trong lúc mình đọc không. Cách kiểm tra là cột {{@Version}}: mỗi bản ghi mang một số phiên bản. Khi đọc, ứng dụng nhớ lấy version hiện tại. Khi ghi, Hibernate sinh lệnh dạng:
+
+~~~sql
+UPDATE account
+SET balance = 70, version = 6
+WHERE id = 1 AND version = 5
+~~~
+
+Câu lệnh chỉ trúng đúng một hàng nếu version trong DB vẫn là 5 — tức không ai đụng vào từ lúc mình đọc. Nếu có người ghi trước, version trong DB đã thành 6, điều kiện {{version = 5}} không còn khớp, lệnh ảnh hưởng **0 hàng**, Hibernate nhận ra xung đột và ném lỗi lạc quan (thường là {{OptimisticLockException}} của JPA). Toàn bộ sức mạnh của cơ chế nằm trong một câu hỏi duy nhất: version mới sau mỗi lần ghi có **luôn khác** version cũ một cách phân biệt được hay không.
+
+~~~flow
+title: Một lệnh UPDATE có @Version đi qua đâu
+dir: TB
+read[Đọc bản ghi và nhớ version v] -> calc[Tính giá trị mới trên số liệu đã đọc] -> upd[UPDATE kèm WHERE version bằng v]
+upd -> hit{Khớp đúng một hàng không}
+hit -> ok[Commit: version thành giá trị mới] : có
+hit -> err[0 hàng: xung đột lạc quan] : không
+~~~
+
+### Version dạng số: tăng đúng một, không bao giờ trùng
+Với {{@Version long version}}, sau mỗi lần ghi thành công version mới = version cũ cộng một: 5 thành 6, 6 thành 7, bất kể hai lần ghi cách nhau bao lâu hay máy chủ có đồng hồ lệch nhau thế nào. Đây là **bộ đếm đơn điệu**: mỗi lần ghi tạo ra một giá trị mà chưa từng xuất hiện trước đó trên bản ghi này. Hệ quả: hai transaction cùng đọc version 5, người ghi trước đẩy lên 6 thành công; người ghi sau mang điều kiện {{version = 5}} tới thì 0 hàng khớp, xung đột bị phát hiện chắc chắn, ứng dụng đọc lại số dư mới (70) rồi trừ tiếp của mình (40) được 30 — đúng kết quả tuần tự. Không có khái niệm "hai lần ghi quá gần nhau" trong thế giới số đếm, vì khoảng cách thời gian không liên quan gì tới giá trị version.
+
+### Version dạng timestamp: dấu mốc bằng đồng hồ
+JPA cũng cho phép cột version có kiểu thời gian (ví dụ {{java.util.Date}} hay {{java.sql.Timestamp}}). Ý tưởng nghe rất hợp lý: version mới chính là thời điểm ghi, mà thời điểm ghi sau luôn muộn hơn thời điểm ghi trước, thế thì điều kiện {{version = mốc đã đọc}} đáng lẽ vẫn phân biệt được hai lần ghi. Nguồn thời điểm có thể do ứng dụng cung cấp lúc ghi hoặc do cơ sở dữ liệu sinh (ví dụ {{CURRENT_TIMESTAMP}}), nhưng dù lấy từ đâu, bản chất vẫn là: **version mới bằng "bây giờ" được làm tròn theo độ phân giải của hệ thống**.
+
+Chữ "làm tròn theo độ phân giải" là mấu chốt dễ bị bỏ qua. Độ phân giải là khoảng thời gian nhỏ nhất mà hệ thống phân biệt được: cột timestamp chỉ lưu tới giây thì hai thời điểm trong cùng một giây bị làm tròn thành một. MySQL chẳng hạn, kiểu {{TIMESTAMP}} mặc định có độ phân giải **một giây**; muốn lưu tới microsecond phải khai báo phần giây phân số như {{TIMESTAMP(6)}}. Ở tầng ứng dụng cũng vậy: code tự chế version bằng giây hiện tại (lấy thời gian rồi chia 1000), hay format timestamp ra chuỗi theo giây, đều làm độ phân giải thô đi dù cột DB có tinh đến đâu. PostgreSQL lưu timestamp tới microsecond nên va chạm hiếm hơn rất nhiều, nhưng về nguyên tắc hai lần ghi trong cùng một microsecond vẫn không phân biệt được — và thực tế bị va chạm chủ yếu đến từ việc cắt độ phân giải ở tầng ứng dụng hoặc cột giây của MySQL.
+
+### Tình huống lọt lưới, từng bước với mốc thời gian cụ thể
+Giả sử cột version là timestamp độ phân giải một giây, số dư bắt đầu là 100, version trong DB là mốc 10:00:00.
+
+1. Lúc 10:00:00.120, A đọc tài khoản: số dư 100, version = 10:00:00. A tính trừ 30, chuẩn bị ghi 70.
+2. Lúc 10:00:00.450, B cũng đọc tài khoản: số dư 100, version = 10:00:00. B tính trừ 40, chuẩn bị ghi 60.
+3. Lúc 10:00:00.700, A ghi: {{UPDATE ... SET balance=70, version=10:00:00 WHERE id=? AND version=10:00:00}}. Thời điểm ghi vẫn trong giây 10:00:00 nên version mới vẫn là 10:00:00. Lệnh khớp một hàng, A commit thành công — số dư trong DB giờ là 70.
+4. Lúc 10:00:00.900, B ghi với cùng điều kiện {{version = 10:00:00}}. Nhưng version trong DB **vẫn là 10:00:00** vì lần ghi của A không làm mốc thời gian thay đổi. Điều kiện khớp một hàng nữa, B commit thành công và đè số dư thành 60.
+
+Kết quả cuối: 60. Phép trừ 30 của A biến mất, mà không transaction nào nhận exception, không log lỗi nào được ghi. Đó là lost update lọt qua chính cơ chế được sinh ra để chống nó. Với version dạng long, bước 3 đẩy version 5 lên 6, bước 4 mang điều kiện {{version = 5}} tới và nhận 0 hàng khớp — xung đột lộ diện ngay để B retry trên số liệu mới.
+
+Lưu ý điểm tinh vi cần nói chính xác: lần ghi lọt lưới là lần ghi của người đến sau, với điều kiện version bằng mốc cả hai đã đọc. Nó vẫn khớp khi lần ghi trước **không làm mốc thời gian thay đổi**, tức người ghi trước đã ghi ngay trong cùng ô thời gian với mốc version hiện tại. Ngược lại, nếu người ghi trước ghi ở giây 10:00:01 thì version trong DB trở thành 10:00:01, khác mốc 10:00:00 mà người đến sau đang mang theo, và xung đột bị phát hiện bình thường. Nói ngắn gọn: timestamp version chỉ bảo vệ được khi lần ghi trước đã bước sang ô thời gian khác — còn các transaction ghi song song trong thời gian ngắn, đúng những tình huống tranh chấp cao mà optimistic locking sinh ra để bảo vệ, lại là lúc nó yếu nhất.
+
+### Vậy nên chọn kiểu version nào
+| Tiêu chí | Version dạng long/int | Version dạng timestamp |
+|---|---|---|
+| Phân biệt hai lần ghi liên tiếp | Tuyệt đối: tăng đúng một mỗi lần | Chỉ khi khác ô thời gian của cột/đồng hồ |
+| Phụ thuộc đồng hồ máy chủ | Không | Có: đồng hồ lệch giữa các máy làm mốc ghi "lùi" hoặc trùng |
+| Retry khi xung đột | Đọc lại version mới rồi thử lại trên dữ liệu mới | Chỉ retry được khi đã phát hiện; trường hợp lọt lưới thì không có gì để retry |
+| Dùng được khi | Mặc định cho mọi cột version | Hiếm hoi, khi nghiệp vụ chấp nhận được rủi ro và độ phân giải đủ mịn |
+
+Kết luận thực hành: **cột version dùng số nguyên tăng dần** ({{long}} hoặc {{int}}). Timestamp version chỉ nên cân nhắc khi tần suất ghi trên một hàng thưa và độ phân giải thực tế (cột DB cộng cách ứng dụng sinh thời gian) mịn hơn rất nhiều so với khoảng cách tối thiểu giữa hai lần ghi — và ngay cả lúc đó, rủi ro còn lại là rủi ro không có exception báo hiệu.
+
+### Ví dụ đời thực
+Một hệ thống kho trừ tồn theo thời gian thực: hai luồng xử lý đơn hàng cùng đọc tồn kho một mặt hàng ở mốc version dạng giây, cùng trừ số lượng của đơn mình phụ trách và ghi lại trong cùng một giây. Lệnh ghi thứ hai khớp điều kiện version vì mốc thời gian chưa đổi, tồn kho bị đè mất một đơn, dẫn tới bán vượt tồn thật. Điều tra bằng log SQL cho thấy cả hai UPDATE đều ảnh hưởng một hàng và đều commit thành công — không có lỗi nào trong log ứng dụng. Sau khi chuyển cột version sang số nguyên tăng dần, trường hợp tương tự bắt đầu ném xung đột lạc quan đúng nghĩa, luồng ghi sau đọc lại tồn kho mới rồi trừ tiếp, và sai lệch tồn kho biến mất. Bài học đắt giá là "không có exception" không đồng nghĩa "không có xung đột" khi cơ chế phát hiện dùng mốc thời gian thô.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi sẽ giải thích @Version hoạt động bằng một lệnh UPDATE kèm điều kiện version bằng giá trị đã đọc lúc nạp; nếu không ai sửa, một hàng khớp và version tăng, nếu có người sửa trước thì không hàng nào khớp và ta nhận exception lạc quan để đọc lại và retry. Điểm tôi nhấn mạnh là version mới bắt buộc phải phân biệt được tuyệt đối với version cũ. Với long thì mỗi lần ghi tăng đúng một nên chắc chắn phân biệt được, bất kể thời gian. Với timestamp thì version mới là thời điểm ghi làm tròn theo độ phân giải của cột và đồng hồ; hai transaction đọc cùng mốc và ghi vẫn trong cùng một giây với mốc đó (ví dụ mốc version 10:00:00, ghi lúc 10:00:00.7) sẽ có version mới vẫn trùng mốc cũ, điều kiện WHERE vẫn khớp và lost update lọt lưới mà không exception. Vì vậy trong thực tế tôi luôn dùng số nguyên làm cột version và coi timestamp version là đánh đổi chỉ chấp nhận được khi ghi thưa và độ phân giải đủ mịn.
+
+> Senior tip: Khi audit một hệ thống dùng @Version dạng timestamp, việc đầu tiên là kiểm tra độ phân giải thật của cột và cách ứng dụng sinh thời gian, đừng nhìn kiểu dữ liệu khai báo. MySQL TIMESTAMP không có phần giây phân số chỉ phân biệt tới từng giây, và code tự chế version bằng giây hiện tại cũng thô như vậy dù DB phía dưới có tinh cách mấy.
+
+### Các lỗi hay gặp
+- Tưởng timestamp luôn khác nhau nên hai lần ghi liên tiếp không thể trùng version — sai khi độ phân giải là giây và hai lần ghi nằm trong cùng một giây.
+- Tự chế version bằng thời gian ở tầng ứng dụng trên nhiều máy chủ: đồng hồ lệch nhau có thể làm version mới đi ngược, khiến xung đột bị phát hiện giả hoặc lọt lưới tuỳ tình huống.
+- Thấy không có exception lạc quan bao giờ thì kết luận hệ thống an toàn — với timestamp version, trường hợp nguy hiểm nhất chính là trường hợp im lặng.
+- Cố gắng cứu bằng retry vòng lặp: retry chỉ giúp khi xung đột được phát hiện; lần ghi lọt lưới không sinh exception nên vòng retry không có cơ hội chạy.
+
+### Liên hệ phỏng vấn
+Interviewer thường hỏi: điều kiện phát hiện xung đột của @Version là gì; version dạng long và timestamp khác nhau ở tính phân biệt thế nào; vì sao độ phân giải của cột quyết định an toàn chứ không phải tên kiểu; và khi nào timestamp version chấp nhận được. Bài tập dưới đây mô phỏng cả hai chế độ trên một kho dữ liệu giả là bạn chỉ ra được chính xác lần ghi nào lọt lưới và vì sao.`,
+  exercises: [{
+    title: 'Mô phỏng VersionedStore với version dạng long và dạng timestamp theo giây',
+    prompt: `Viết lớp {{VersionedStore}} mô phỏng một bảng có cột {{@Version}}, với hai chế độ version:
+
+- {{VersionedStore(Mode mode)}}: chọn chế độ {{LONG}} hoặc {{TIMESTAMP_SECONDS}}.
+- {{seed(long id, long balance, long initialVersion)}}: tạo bản ghi gồm số dư và version khởi tạo.
+- {{balance(long id)}} và {{version(long id)}}: đọc số dư/version hiện tại trong "DB".
+- {{update(long id, long expectedVersion, long newBalance, long nowSeconds)}}: mô phỏng **một lệnh UPDATE kèm điều kiện WHERE version bằng expectedVersion**. Nếu version hiện tại trong DB bằng expectedVersion thì lệnh khớp một hàng: ghi số dư mới, đặt version mới (chế độ LONG: expectedVersion cộng một; chế độ TIMESTAMP_SECONDS: nowSeconds — tức thời điểm ghi nhưng chỉ phân biệt tới từng giây) và trả về true. Nếu không khớp thì 0 hàng bị ảnh hưởng, không đổi gì và trả về false (tương ứng OptimisticLockException ở JPA thật).
+
+Hãy cài đặt đúng ngữ nghĩa này cho cả hai chế độ; các test sẽ cho thấy cùng một kịch bản xen kẽ đọc–ghi cho kết quả khác nhau giữa hai chế độ.`,
+    starter: `class VersionedStore {
+    enum Mode { LONG, TIMESTAMP_SECONDS }
+
+    VersionedStore(Mode mode) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void seed(long id, long balance, long initialVersion) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(long id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long version(long id) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean update(long id, long expectedVersion, long newBalance, long nowSeconds) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+    tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(long expected, long actual) {
+        if (expected != actual) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void isTrue(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+    public static void main(String[] args) {
+        check("LONG detects conflict when both write in same second", () -> {
+            VersionedStore s = new VersionedStore(VersionedStore.Mode.LONG);
+            s.seed(1, 100, 5);
+            // A đọc 100 (version 5), trừ 30 -> 70, ghi tại giây 1000
+            isTrue(s.update(1, 5, 70, 1000), "A ghi thành công");
+            eq(6, s.version(1));
+            // B cũng đọc 100 (version 5), trừ 40 -> 60, cùng giây 1000: phải bị phát hiện xung đột
+            isTrue(!s.update(1, 5, 60, 1000), "B phải nhận xung đột vì version đã là 6");
+            eq(70, s.balance(1));
+        });
+        check("LONG retry on fresh version succeeds", () -> {
+            VersionedStore s = new VersionedStore(VersionedStore.Mode.LONG);
+            s.seed(1, 100, 5);
+            s.update(1, 5, 70, 1000);
+            // B đọc lại: số dư 70, version 6; trừ 40 -> 30
+            isTrue(s.update(1, 6, 30, 1000), "retry với version mới phải thành công");
+            eq(30, s.balance(1));
+            eq(7, s.version(1));
+        });
+        check("TIMESTAMP_SECONDS loses update inside same second (the pitfall)", () -> {
+            // Cả hai cùng đọc bản ghi với version = 1000 (giây 1000) và số dư 100.
+            VersionedStore s = new VersionedStore(VersionedStore.Mode.TIMESTAMP_SECONDS);
+            s.seed(3, 100, 1000);
+            // A trừ 30 -> 70 và ghi trong cùng giây 1000: version mới vẫn là 1000, không đổi.
+            isTrue(s.update(3, 1000, 70, 1000), "A ghi trong cùng giây 1000, version mới vẫn 1000");
+            // B cũng mang điều kiện version = 1000 (mốc đã đọc lúc ban đầu) và tính trên số liệu cũ 100.
+            // Vì A không làm version thay đổi, điều kiện của B vẫn khớp: cả hai đều thành công.
+            isTrue(s.update(3, 1000, 60, 1000), "B cùng điều kiện version=1000 vẫn khớp: lost update lọt lưới");
+            eq(60, s.balance(3)); // phép trừ 30 của A bị đè mất, kết quả đúng phải là 30
+        });
+        check("TIMESTAMP_SECONDS detects conflict across different seconds", () -> {
+            VersionedStore s = new VersionedStore(VersionedStore.Mode.TIMESTAMP_SECONDS);
+            s.seed(4, 100, 1000);
+            isTrue(s.update(4, 1000, 70, 1001), "A ghi ở giây 1001");
+            isTrue(!s.update(4, 1000, 60, 1001), "B mang mốc cũ 1000 phải bị phát hiện vì DB đã là 1001");
+            eq(70, s.balance(4));
+        });
+        check("wrong expected version changes nothing", () -> {
+            VersionedStore s = new VersionedStore(VersionedStore.Mode.LONG);
+            s.seed(5, 100, 5);
+            isTrue(!s.update(5, 4, 50, 1000), "expectedVersion sai phải thất bại");
+            eq(100, s.balance(5));
+            eq(5, s.version(5));
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+    reference: `class VersionedStore {
+    enum Mode { LONG, TIMESTAMP_SECONDS }
+
+    private static class Row {
+        long balance;
+        long version;
+    }
+
+    private final Mode mode;
+    private final java.util.Map<Long, Row> rows = new java.util.HashMap<>();
+
+    VersionedStore(Mode mode) {
+        this.mode = mode;
+    }
+
+    void seed(long id, long balance, long initialVersion) {
+        Row r = new Row();
+        r.balance = balance;
+        r.version = initialVersion;
+        rows.put(id, r);
+    }
+
+    long balance(long id) {
+        return rows.get(id).balance;
+    }
+
+    long version(long id) {
+        return rows.get(id).version;
+    }
+
+    boolean update(long id, long expectedVersion, long newBalance, long nowSeconds) {
+        Row r = rows.get(id);
+        if (r == null || r.version != expectedVersion) {
+            return false; // UPDATE ảnh hưởng 0 hàng: xung đột lạc quan
+        }
+        r.balance = newBalance;
+        // LONG: tăng đúng một, phân biệt tuyệt đối. TIMESTAMP_SECONDS: bằng thời điểm ghi theo giây.
+        r.version = (mode == Mode.LONG) ? expectedVersion + 1 : nowSeconds;
+        return true;
+    }
+}`,
+    hints: [
+      'Mỗi bản ghi trong kho giả gồm balance và version. update chỉ thành công khi version trong kho bằng expectedVersion, đúng như mệnh đề WHERE của lệnh UPDATE thật.',
+      'Chế độ TIMESTAMP_SECONDS đặt version mới bằng nowSeconds truyền vào: hai lần ghi cùng một giây sẽ tạo version mới bằng nhau, đó chính là lỗ hổng cần tái hiện.'
+    ],
+    explain: `Bài tập cố tình cho hai chế độ cùng một kịch bản đọc–ghi xen kẽ. Ở chế độ LONG, lần ghi đầu tiên nâng version từ 5 lên 6 nên lần ghi thứ hai mang điều kiện version = 5 nhận 0 hàng và bị từ chối; retry bằng cách đọc lại version 6 và số dư 70 rồi ghi tiếp mới cho kết quả đúng 30. Ở chế độ TIMESTAMP_SECONDS, khi cả hai lần ghi rơi vào cùng một giây thì version mới vẫn bằng giây đó, điều kiện của người ghi sau vẫn khớp và phép trừ của người đầu bị đè mất — lost update lọt lưới đúng như bản chất.
+
+Lưu ý khi đọc test: kịch bản lọt lưới dùng mốc khởi tạo 1000 và cả hai lần ghi ở giây 1000, nên điều kiện version = 1000 của B vẫn đúng sau khi A ghi. Đây không phải lỗi của mô phỏng mà là chính xác hiện tượng thật với cột timestamp độ phân giải một giây. Lỗi hay gặp khi làm bài: đặt version mới ở chế độ timestamp bằng thời gian thực của máy chạy test — test sẽ không xác định và che khuất hiện tượng. Mô phỏng phải nhận nowSeconds làm tham số để kịch bản thời gian hoàn toàn do test quyết định.`
+  }],
+  check: [
+    {
+      q: 'Hai transaction cùng đọc version dạng timestamp ở mốc T=10:00:00 rồi lần lượt ghi vẫn trong cùng giây 10:00:00 (độ phân giải cột là giây, ví dụ ghi lúc 10:00:00.7 và 10:00:00.9). Điều gì xảy ra với người ghi sau?',
+      options: [
+        'Bị phát hiện xung đột và nhận OptimisticLockException',
+        'Lệnh UPDATE vẫn khớp vì version mới của người ghi trước vẫn bằng T, nên lost update lọt lưới không exception',
+        'Bị chặn bởi khoá hàng ở tầng cơ sở dữ liệu',
+        'Hibernate tự retry nên kết quả cuối cùng luôn đúng'
+      ],
+      answer: 1,
+      explain: 'Version mới của lần ghi trước bằng thời điểm ghi, làm tròn xuống cùng giây T nên không đổi so với mốc đã đọc. Điều kiện WHERE version = T của người ghi sau vẫn khớp một hàng, cả hai đều commit thành công và bản ghi của người trước bị đè mất.'
+    },
+    {
+      q: 'Vì sao version dạng long được coi là an toàn tuyệt đối trong optimistic locking?',
+      options: [
+        'Vì long lưu được giá trị lớn hơn timestamp',
+        'Vì mỗi lần ghi thành công đều tăng đúng một đơn vị bất kể thời gian hay đồng hồ máy chủ',
+        'Vì cơ sở dữ liệu tự sinh long',
+        'Vì long không bao giờ bị tràn số'
+      ],
+      answer: 1,
+      explain: 'Sức mạnh của optimistic locking nằm ở việc version mới luôn phân biệt được với mọi version trước đó trên cùng bản ghi. Bộ đếm tăng dần đảm bảo điều này vô điều kiện, không phụ thuộc đồng hồ hay độ phân giải thời gian.'
+    },
+    {
+      q: 'Một ứng dụng dùng cột version timestamp trên MySQL (kiểu TIMESTAMP mặc định) và không bao giờ thấy exception lạc quan. Giải thích đúng nhất là gì?',
+      options: [
+        'Hệ thống không bao giờ có xung đột ghi đồng thời',
+        'TIMESTAMP mặc định của MySQL có độ phân giải một giây nên lần ghi đầu vẫn trong cùng giây với mốc version đã đọc sẽ không bị phát hiện xung đột',
+        'Hibernate tự tắt optimistic locking cho cột timestamp',
+        'MySQL tự retry các UPDATE bị xung đột'
+      ],
+      answer: 1,
+      explain: 'Không có exception không chứng minh không có xung đột. TIMESTAMP không có phần giây phân số làm tròn thời điểm ghi xuống từng giây; lần ghi đầu vẫn trong cùng giây với mốc version đã đọc nên version mới trùng mốc cũ, điều kiện kiểm tra vẫn khớp và xung đột bị nuốt, không phải bị xử lý.'
+    }
+  ],
+  related: ['jpa-011', 'jpa-031', 'jpa-003'],
+  tags: ['@Version', 'optimistic locking', 'timestamp version', 'lost update']
+},
 );
 

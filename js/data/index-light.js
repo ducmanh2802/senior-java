@@ -3836,6 +3836,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jpa-034","track":"jpa","order":34,"title":"Pessimistic locking: SELECT FOR UPDATE, deadlock và khi nào dùng thay vì @Version","level":"senior","minutes":30,"ex":2},
     {"id":"lesson-jpa-035","track":"jpa","order":35,"title":"Persistence context là identity map: một session, một instance, và merge vs persist","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-jpa-036","track":"jpa","order":36,"title":"Optimistic locking theo field: @OptimisticLocking(DIRTY) và @DynamicUpdate để giảm conflict","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-jpa-037","track":"jpa","order":37,"title":"Persistence context chỉ đọc: readOnly bỏ snapshot và ngăn UPDATE âm thầm","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-jpa-038","track":"jpa","order":38,"title":"Bẫy @Version dạng thời gian: hai update cùng một ô thời gian làm lọt xung đột lạc quan","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-design-001","track":"design","order":1,"title":"Rate limiter: token bucket và sliding window log","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-002","track":"design","order":2,"title":"Cache eviction: LRU và LFU","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-design-003","track":"design","order":3,"title":"Consistent hashing và virtual nodes","level":"senior","minutes":30,"ex":1},
