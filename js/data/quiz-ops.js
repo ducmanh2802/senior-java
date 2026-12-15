@@ -8565,5 +8565,298 @@ GET sau mỗi PUT đều thấy đúng bản mới nhất, nhưng không ai tron
 - **Tắt alarm theo lịch cố định**: lịch cứng dễ lệch khi ngày lễ, chiến dịch khuyến mãi hay thay đổi múi giờ; quan trọng hơn, nó tắt luôn khả năng phát hiện bất thường chính trong khung giờ cao điểm khi hệ thống cần được canh chừng nhất.
 
 > Senior tip: anomaly detection cần giai đoạn học lịch sử và vẫn có thể báo nhầm trong tuần đầu hoặc khi hệ thống thay đổi quy mô thật sự (ra mắt tính năng làm tăng lưu lượng bền vững). Theo dõi alarm một thời gian và chỉnh độ rộng dải (số độ lệch chuẩn) thay vì tắt hẳn tính năng khi gặp vài báo nhầm đầu tiên.`
-}
+},
+{
+  id: 'qz-devops-216', topic: 'devops', level: 'mid',
+  q: 'Dockerfile multi-stage cho Spring Boot: stage build dùng Maven, stage runtime chỉ COPY jar vào image JRE. Bạn để ý mỗi lần đổi mã, Docker build lại chậm vì toàn bộ thư mục project (.git, target/, node_modules, file secret cục bộ) đều được gửi làm build context. Việc thêm file {{.dockerignore}} có ích gì, và ảnh hưởng thế nào đến image cuối cùng?',
+  options: [
+    '{{.dockerignore}} chỉ xóa file khỏi image sau khi build xong, không làm thay đổi build context hay tốc độ build',
+    'Loại bỏ các file/thư mục khỏi build context gửi tới Docker daemon: context nhỏ hơn, upload nhanh, layer cache ít bị invalidate, và tránh vô tình copy file nhạy cảm vào image; không thay thế multi-stage build',
+    '{{.dockerignore}} chỉ có tác dụng khi dùng {{docker compose}}, không ảnh hưởng {{docker build}}',
+    'Xóa file khỏi image nhưng Docker vẫn phải xử lý toàn bộ context, nên không làm build nhanh hơn'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** {{.dockerignore}} lọc **build context trước khi** Docker gửi context lên daemon, tương tự {{.gitignore}}. Nó làm build nhanh hơn, giảm invalidate cache layer, và ngăn file nhạy cảm trôi vào image; multi-stage build vẫn cần để loại công cụ build khỏi image runtime.
+
+### Build context là gì
+Khi chạy {{docker build}}, Docker gói thư mục context được chỉ định khi build (thường là dấu chấm, tức thư mục hiện hành, nơi thường đặt Dockerfile) và gửi đến daemon. Lệnh {{COPY . .}} trong stage build sẽ copy mọi thứ còn lại trong context vào image stage đó.
+
+### Ích của {{.dockerignore}}
+- Loại bỏ {{.git/}}, {{target/}}, {{node_modules/}}, {{*.md}}, và file secret cục bộ khỏi context → context nhỏ, gửi nhanh.
+- File bị ignore không nằm trong context nên không làm thay đổi nội dung các dòng {{COPY}} → layer cache ít bị invalidate vì những file không liên quan; layer dependency (copy pom trước) vẫn được cache khi pom không đổi.
+- Ngăn vô tình copy file mật (khoá, cấu hình cục bộ) vào image; dù xóa sau trong layer khác, dung lượng vẫn lớn và secret còn sót trong layer lịch sử.
+
+### Không thay thế multi-stage
+{{.dockerignore}} chỉ giảm context; multi-stage build (stage build dùng Maven, stage runtime chỉ JRE + jar) mới là cách giảm kích thước image cuối cùng và loại công cụ build.
+
+### Vì sao các phương án khác sai
+- **Chỉ xóa file sau build**: sai, nó tác động trước khi build, trong bước chuẩn bị context.
+- **Chỉ cho docker compose**: sai, {{docker build}} cũng đọc file này.
+- **Xóa trong image nhưng vẫn xử lý context**: sai, file bị ignore không nằm trong context nên daemon không cần xử lý.
+
+> Senior tip: kết hợp ba lớp: {{.dockerignore}} gọn context, multi-stage bỏ công cụ build, và Spring Boot layered jar (dependency → spring-boot-loader → snapshot-dependencies → application) để layer ít đổi nhất được cache lâu nhất.`,
+},
+{
+  id: 'qz-devops-217', topic: 'devops', level: 'mid',
+  q: 'Pod chạy worker Java không có web server, nên không có HTTP endpoint cho probe. Bạn cấu hình liveness probe dạng {{exec}} chạy lệnh {{test -f /tmp/healthy}} mỗi 10 giây. Nếu worker bị treo và không cập nhật file này, lệnh thoát mã khác 0. Điều kubelet sẽ làm gì?',
+  options: [
+    'Khởi động lại container vì liveness probe thất bại (mã thoát khác 0 = container không khỏe)',
+    'Gỡ Pod khỏi Service (EndpointSlice) nhưng không khởi động lại, đó là vai trò của readiness probe',
+    'Xoá toàn bộ Pod và tạo Deployment mới từ đầu',
+    'Chỉ ghi sự kiện vào log, không động tới container vì exec probe không được Kubernetes hỗ trợ'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** exec probe chạy một lệnh trong container; mã thoát 0 nghĩa là khỏe, mã khác 0 nghĩa là không khỏe. Với liveness probe, kubelet khởi động lại container khi probe thất bại đủ lần theo {{failureThreshold}}.
+
+### Các loại probe
+- {{httpGet}}: gọi HTTP endpoint (phù hợp web server như Spring Boot Actuator).
+- {{tcpSocket}}: kiểm tra cổng TCP có mở không.
+- {{exec}}: chạy lệnh tùy ý, phù hợp khi ứng dụng không có HTTP server (ví dụ kiểm tra file tín hiệu, hoặc kiểm tra cơ sở dữ liệu bằng dòng lệnh).
+
+### Chu kỳ của liveness probe
+Kubelet gọi định kỳ theo {{periodSeconds}}. Nếu sai {{failureThreshold}} lần liên tiếp, kubelet khởi động lại container (gửi SIGTERM rồi SIGKILL nếu cần). Pod vẫn giữ địa chỉ IP, không phải tạo Deployment mới.
+
+### Vì sao các phương án khác sai
+- **Gỡ khỏi Service nhưng không restart**: đó là readiness probe, quyết định Pod có nhận traffic hay không, không quyết định restart.
+- **Xoá Pod tạo Deployment mới**: probe không xáo trộn Deployment, chỉ restart container trong Pod hiện có.
+- **exec probe không được hỗ trợ**: sai, exec là một trong các kiểu probe chuẩn cùng httpGet và tcpSocket.
+
+> Senior tip: exec probe tạo process mới mỗi lần gọi; nếu probe rất thường và kiểm tra nặng, nó bản thân tiêu tốn CPU. Dùng httpGet nhẹ khi có thể, hoặc điều {{periodSeconds}} hợp lý (không quá 10 giây cho liveness quan trọng).`,
+},
+{
+  id: 'qz-devops-218', topic: 'devops', level: 'senior',
+  q: 'Container khai báo {{resources.requests.cpu: 250m}} và {{resources.limits.cpu: 1000m}} trên node 4 core. Phát biểu nào đúng về cách Kubernetes xử lý CPU cho container này?',
+  options: [
+    'Container bị giới hạn cứng ở 250m (0.25 core) mọi lúc, không được dùng thêm CPU cho dù node rảnh',
+    'Scheduler dùng request (250m) để đặt Pod và đảm bảo tối thiểu; container có thể burst lên 1000m (1 core) nếu node còn CPU trống; vượt 1000m thì bị CFS throttle, không bị kill',
+    'Limit 1000m nghĩa là kernel dành trước 1 core toàn thời gian cho container ngay cả khi container ngủ, nên node chỉ chứa tối đa 4 container như vậy',
+    'HPA tính phần trăm CPU sử dụng so với limit (1000m), nên ít khi trigger scale'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** CPU là tài nguyên **nén** (compressible): request đảm bảo tối thiểu và dùng cho scheduling, limit là trần sử dụng. Dùng dưới limit thì không bị throttling; vượt limit bị khóa tạm thời bởi CFS quota, container không bị kill.
+
+### Cách xử lý từng lớp
+- **Request (250m = 0.25 core):** scheduler dùng mức này khi xếp Pod lên node. Tổng request của các Pod trên node không vượt CPU allocatable của node, tránh đặt quá nhiều Pod lên một node.
+- **Sử dụng thực tế:** nếu node còn CPU trống, container có thể dùng hơn request, thậm chí lên đến limit.
+- **Limit (1000m = 1 core):** CFS cho phép 100ms CPU thời gian mỗi chu kỳ 100ms. Dùng hết sớm thì container bị "đóng băng" đến hết chu kỳ → latency spike (throttling), nhưng process vẫn sống.
+
+### CPU khác memory
+Memory không nén: vượt limit memory → OOMKilled. Vượt CPU limit → throttle, không kill. HPA tính CPU utilization so với **request** (CPU dùng thực tế / CPU request), không so với limit.
+
+### Vì sao các phương án khác sai
+- **Giới hạn cứng ở 250m**: request không phải trần; chỉ là mức đảm bảo. Node rảnh thì dùng hơn được cho tới limit.
+- **Dành trước 1 core toàn thời gian**: CPU không được dành trước vĩnh viễn ngoài request; chỉ khi container dùng thực sự mới được tính vào quota.
+- **HPA tính so với limit**: sai, mẫu số là request. Thiếu request thì HPA không tính được phần trăm utilization đúng cách.
+
+> Senior tip: với Java service latency-sensitive, nhiều đội đặt request và limit bằng nhau (Guaranteed QoS) hoặc chỉ đặt request, bỏ limit CPU, rồi dùng {{-XX:ActiveProcessorCount}} gói với request để JVM không tạo quá nhiều thread so với CPU đảm bảo. Giám sát metric {{container_cpu_cfs_throttled_seconds_total}} để biết có bị throttle hay không.`,
+},
+{
+  id: 'qz-devops-219', topic: 'devops', level: 'senior',
+  q: 'Container chỉ khai báo {{resources.limits.memory: 2Gi}} và {{resources.limits.cpu: 500m}}, không khai báo requests. Điều gì xảy ra với request và QoS class của Pod?',
+  options: [
+    'Request mặc định bằng 0 đối với cả hai, nên Pod nằm trong lớp BestEffort, dễ bị evict đầu tiên khi node áp lực',
+    'Kubernetes từ chối tạo Pod vì mọi container production phải có cả request và limit',
+    'Request tự động được tính bằng 50% limit để để lại biên an toàn',
+    'Chỉ có limit mà không có request: Kubernetes tự đặt request bằng giá trị limit (2Gi bộ nhớ, 500m CPU); nếu mọi container đều thế này thì Pod thuộc Guaranteed'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** Nếu container chỉ khai báo limit mà không khai báo request, Kubernetes tự gán request bằng giá trị limit. Với cả CPU và bộ nhớ đều limit-by-default, mọi container trong Pod đều có request bằng limit → Pod thuộc lớp QoS **Guaranteed**.
+
+### Hệ quả
+- **Scheduling:** scheduler đảm bảo Pod chỉ được đặt lên node có đủ 2Gi bộ nhớ và 500m CPU trống theo request.
+- **Eviction:** Pod Guaranteed ít khi bị kubelet evict do áp lực tài nguyên của node; kubelet evict BestEffort rồi Burstable trước, Guaranteed sau cùng (chỉ khi không còn lựa chọn nào khác mới phải evict Guaranteed). Vượt limit memory của container thì container đó bị OOMKilled.
+- **Java:** với {{-XX:MaxRAMPercentage}} tính theo limit container, heap tự co giãn theo 2Gi; phần còn lại cho metaspace, thread stack, code cache, direct buffer.
+
+### Vì sao các phương án khác sai
+- **Request mặc định 0, BestEffort**: chỉ đúng khi **không khai báo gì cả** (không request, không limit). Có limit thì request theo limit.
+- **Từ chối tạo Pod**: Kubernetes không bắt buộc request; chỉ khuyên dùng để scheduling và HPA dự đoán được.
+- **50% limit**: không có quy tắc tự động như vậy; admin tự quyết định giá trị request.
+
+> Senior tip: đối với service Java trên Kubernetes, việc đặt request bằng limit (hoặc chỉ khai báo limit) giảm nguy cơ Pod bị evict khi node hết bộ nhớ, nhưng nhớ còn phải để lại headroom cho non-heap (metaspace, stack, direct buffer) để không bị OOMKilled vì tổng RSS vượt limit.`,
+},
+{
+  id: 'qz-devops-220', topic: 'devops', level: 'senior', multi: true,
+  q: 'Deployment có 10 replica, strategy RollingUpdate với {{maxSurge: 2}} (20%) và {{maxUnavailable: 1}} (10%). Khi apply bản mới, hai phát biểu nào sau đây đúng? (Chọn 2)',
+  options: [
+    'Lúc đầu rollout, Kubernetes có thể tạo thêm tối đa 2 Pod mới (tổng cộng 12 Pod) trước khi bắt đầu xoá Pod cũ',
+    'Controller xoá toàn bộ Pod cũ ngay khi Pod mới vừa được tạo, bất kể Pod mới đã Ready hay chưa',
+    'Tại bất kỳ thời điểm trong lúc rollout, tổng số Pod sống không vượt quá 12 (10 desired + maxSurge 2)',
+    'Nếu Pod mới không bao giờ Ready do lỗi, Kubernetes tự động rollback về ReplicaSet cũ ngay lập tức'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** maxSurge hạn chế số Pod **thêm** so với desired; maxUnavailable hạn chế số Pod **không sẵn sàng** tối đa trong lúc cập nhật. Hai ngưỡng cùng kiểm soát mức độ xâm lấn của rolling update.
+
+### Các con số trong bài toán
+- Desired: 10 Pod.
+- maxSurge 2 → tối đa 10 + 2 = 12 Pod sống đồng thời.
+- maxUnavailable 1 → ít nhất 9 Pod phải sẵn sàng (Ready) mọi lúc. Controller có thể xoá trước một Pod cũ ngay cả khi Pod mới chưa Ready, miễn là số Ready vẫn không dưới 9 (ví dụ tạo 2 Pod surge chưa Ready rồi xoá 1 Pod cũ, còn 9 Pod cũ Ready).
+
+### Quy trình
+1. Tạo Pod mới (lên đến 2 Pod surge), tổng 12.
+2. Controller xoá Pod cũ dần dần khi vẫn giữ được số Ready tối thiểu 9 và tổng ≤ 12 (thường là khi Pod mới Ready; có thể xoá trước một ít Pod cũ trong giới hạn maxUnavailable ngay cả trước khi Pod mới Ready).
+3. Lặp lại cho đến khi 10 Pod mới Ready, 10 Pod cũ được xoá.
+
+### Vì sao các phương án khác sai
+- **Xoá toàn bộ Pod cũ ngay khi Pod mới vừa được tạo**: sai. Controller chỉ được xoá Pod cũ trong giới hạn mà số Pod Ready vẫn còn ít nhất 9; xoá toàn bộ Pod cũ khi Pod mới chưa Ready sẽ làm số Ready giảm xuống 0, vi phạm maxUnavailable.
+- **Tự rollback**: Deployment chỉ thiết lập điều kiện {{Progressing=False}} với lý do {{ProgressDeadlineExceeded}} sau {{progressDeadlineSeconds}} (mặc định 600 giây) và dừng lại; rollback thực hiện bởi người vận hành hoặc pipeline (ví dụ {{kubectl rollout undo}}).
+
+> Senior tip: kết hợp readiness probe cho Pod mới; nếu bản mới không bao giờ Ready, rollout sẽ kẹt ở giai đoạn đầu và người dùng ít bị ảnh hưởng (vẫn còn ít nhất 9 Pod cũ Ready trong ví dụ này), nhưng Deployment báo ProgressDeadlineExceeded sau 10 phút — cần rollback tay hoặc qua pipeline.`,
+},
+{
+  id: 'qz-devops-221', topic: 'devops', level: 'senior',
+  q: 'Bạn nhận một Helm chart mới từ team platform. Để hiểu chart có cấu trúc hợp lệ và biết đâu là nơi khai báo metadata, các thành phần nào sau đây là BẮT BUỘC phải có trong một chart?',
+  options: [
+    '{{Chart.yaml}} (metadata: tên chart, version, appVersion) là bắt buộc; {{values.yaml}}, {{templates/}}, {{charts/}} đều là tuỳ chọn',
+    '{{values.yaml}} bắt buộc vì không có nó chart không cài được gì',
+    '{{templates/}} phải chứa ít nhất một manifest Kubernetes, không thì helm install báo lỗi',
+    '{{charts/}} (thư mục chứa sub-chart/dependency) bắt buộc trong mọi chart'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Một Helm chart hợp lệ **bắt buộc phải có file {{Chart.yaml}}**. Các thành phần còn lại ({{values.yaml}}, thư mục {{templates/}}, thư mục {{charts/}} cho dependency) đều tuỳ chọn; chart có thể chỉ có {{Chart.yaml}} và không có template nào.
+
+### Vai trò từng thành phần
+- {{Chart.yaml}}: định danh chart (tên, phiên bản chart, phiên bản ứng dụng {{appVersion}}, mô tả). Helm đọc file này trước mọi thứ.
+- {{values.yaml}}: giá trị mặc định cho template; có thể bỏ trống nếu chart không dùng biến.
+- {{templates/}}: chứa manifest Go template; có thể trống (chart không sinh resource nào).
+- {{charts/}}: chứa sub-chart/dependency; chỉ cần khi chart phụ thuộc vào chart khác.
+
+### Ví dụ cấu hình triển khai nhiều môi trường
+Giữ nguyên chart, chỉ thay file values khi cài vào môi trường khác nhau:
+{{helm upgrade -i orders ./orders-chart -f values-prod.yaml --set image.tag=v1.2.3}}
+
+### Vì sao các phương án khác sai
+- **values.yaml bắt buộc**: sai, chart có thể không dùng biến gì cả.
+- **templates/ phải có manifest**: sai, chart rỗng template vẫn hợp lệ (hiếm dùng nhưng hợp lệ).
+- **charts/ bắt buộc**: sai, chỉ cần khi có dependency chart (ví dụ PostgreSQL sub-chart).
+
+> Senior tip: không sửa trực tiếp values.yaml trong chart khi triển khai production; hãy dùng file values riêng cho mỗi môi trường ({{values-dev.yaml}}, {{values-prod.yaml}}) và ghi đè qua {{-f}} hoặc {{--set}}. Khi merge, Helm ưu tiên: giá trị mặc định trong chart → các file {{-f}} theo thứ tự → {{--set}} (cao nhất, ghi đè cuối cùng).`,
+},
+{
+  id: 'qz-devops-222', topic: 'devops', level: 'mid',
+  q: 'Workflow GitHub Actions có hai job: job {{build}} compiles Spring Boot và sinh file JAR, job {{deploy}} chạy sau và cần file JAR đó để deploy lên server. Cách truyền file JAR giữa hai job chính xác và an toàn nhất là gì?',
+  options: [
+    'Cache file JAR bằng {{actions/cache}} trong job build, rồi restore cache trong job deploy',
+    'Dùng {{actions/upload-artifact}} trong job build kèm {{needs: build}} và {{actions/download-artifact}} trong job deploy',
+    'Commit file JAR vào repository sau khi build để job deploy pull về',
+    'Job deploy tự chạy lại {{mvn package}} để tự sinh JAR, không cần nhận file từ job build'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Dùng **artifact** để truyền file build giữa các job trong cùng workflow; dùng **cache** để tái sử dụng dependency (maven repository, node_modules) giữa các lần chạy workflow. Cache không phải lưu trữ file đảm bảo và không nên dùng làm artifact.
+
+### Cách làm đúng
+~~~yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { cache: maven }
+      - run: mvn -q package -DskipTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: target
+      - run: scp target/app.jar user@server:/opt/app/
+~~~
+
+### Phân biệt artifact và cache
+| | Artifact | Cache |
+|---|---|---|
+| Mục đích | Truyền file build giữa job, lưu lại cho audit | Tái sử dụng dependency để build nhanh hơn |
+| Độ bền | Lưu theo thời gian lưu giữ của artifact (mặc định 90 ngày, có thể tải về sau), không chỉ trong lúc workflow chạy | Tự động xoá nếu không được truy cập trong 7 ngày, không đảm bảo tồn tại |
+| Dùng cho JAR build | Có | Không (không đảm bảo, không dành cho artifact build) |
+
+### Vì sao các phương án khác sai
+- **Cache JAR**: cache có thể miss hoặc bị xoá, job deploy sẽ thất bại ngẫu nhiên; cache là cho dependency, không cho artifact build.
+- **Commit JAR vào Git**: repo phình to, lịch sử Git nặng, và JAR là artifact được sinh ra không nên lưu vào quản lý mã nguồn.
+- **Tự build lại trong deploy**: làm hai công việc build trùng lặp, mất thời gian, và hai bản build có thể khác nhau nếu dependency thay đổi giữa lúc.
+
+> Senior tip: artifact có thời gian lưu giữ (mặc định 90 ngày, có thể cấu hình) và có tải về từ giao diện GitHub sau khi chạy xong — hữu ích để xem xét bản build khi cần rollback hoặc điều tra sự cố. Cache thì chỉ dùng để làm nhanh build, không tuỳ thuộc vào nó cho độ chính xác của pipeline.`,
+},
+{
+  id: 'qz-devops-223', topic: 'devops', level: 'lead',
+  q: 'Dịch vụ Spring Boot có 3 instance, mỗi instance tự hiển thị latency theo phân vị p99 qua metric kiểu **Summary**. Bạn muốn tính p99 latency của **toàn bộ dịch vụ** (tổng hợp 3 instance) để alerts. Cách nào đúng và tại sao?',
+  options: [
+    'Dùng metric kiểu **Histogram**: mỗi instance xuất các bucket (_bucket, _sum, _count); Prometheus tổng hợp bucket của mọi instance rồi dùng {{histogram_quantile}} tính p99 toàn dịch vụ',
+    'Lấy p99 của mỗi instance rồi trung bình 3 con số — kết quả chính xác vì p99 là chỉ số trung bình có thể cộng',
+    'Histogram không thể tổng hợp được vì mỗi instance có range bucket khác nhau',
+    'Dùng Gauge lưu latency của từng request rồi tính avg_over_time để thay thế p99'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Phân vị (percentile) như p99 **không thể trung bình hoặc cộng** giữa các instance. Chỉ Histogram cho phép tổng hợp ở phía Prometheus nhờ cấu trúc bucket, sau đó tính {{histogram_quantile}} trên tổng bucket của tất cả instance.
+
+### Tại sao Summary không tổng hợp được
+Kiểu Summary tính toán phân vị ở phía client (mỗi instance tự tính p50/p90/p99 của riêng mình và xuất các giá trị đã tính sẵn). Không có cách nào tái cấu hợp các phân vị từ 3 instance thành p99 chính xác của toàn bộ — trung bình 3 con số p99 không ý nghĩa thống kê.
+
+### Cách dùng Histogram
+~~~text
+http_request_duration_seconds_bucket{le="0.1",instance="pod-1"} 120
+http_request_duration_seconds_bucket{le="0.1",instance="pod-2"} 95
+http_request_duration_seconds_bucket{le="0.1",instance="pod-3"} 150
+~~~
+Biểu thức tính p99 trong 5 phút trên toàn dịch vụ:
+{{histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))}}
+
+### Vì sao các phương án khác sai
+- **Trung bình 3 con số p99**: phân vị không tính được như vậy; kết quả không phản ánh thực tế (ví dụ một instance có p99 xấu bị lẫn mất trong trung bình).
+- **Histogram không thể tổng hợp**: sai — ý ngược lại, histogram được thiết kế chính để tổng hợp ở server Prometheus (với điều kiện các instance dùng cùng bucket).
+- **Gauge lưu latency từng request**: gauge chỉ lưu giá trị hiện tại, không phù hợp cho phân bố latency và không tính được p99; avg_over_time trên gauge chỉ cho trung bình của giá trị gauge, cũng không suy ra được phân bố latency.
+
+> Senior tip: chọn ranh giới bucket (bucket boundaries) phủ SLO của dịch vụ (ví dụ SLO 200 ms thì bucket: 0.05, 0.1, 0.2, 0.5, 1, 2, 5 giây). Bucket quá thô làm quantile không chính xác; bucket quá nhiều làm tăng cardinality và nặng hệ thống Prometheus.`,
+},
+{
+  id: 'qz-devops-224', topic: 'devops', level: 'mid',
+  q: 'Workflow Java dùng {{actions/cache@v4}} để cache thư mục ~/.m2/repository với key maven-{{runner.os}}-{{hashFiles("**/pom.xml")}}. Khi bạn thay đổi phiên bản một thư viện trong pom.xml, điều gì xảy ra và restore-keys giúp gì?',
+  options: [
+    'Key thay đổi → cache miss, build lần sau tải dependency lại từ internet (mất nhiều thời gian); restore-keys với tiền tố ngắn hơn (ví dụ maven-{{runner.os}}-) cho phép reuse phần cache cũ khi key chính miss',
+    'Cache tự động cập nhật thêm dependency mới, không có cache miss nào',
+    'hashFiles thay đổi làm toàn bộ cache của repository bị xoá',
+    'Chỉ job trên nhánh chính mới restore được cache; các PR không bao giờ restore được cache của nhánh chính'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Cache key thay đổi (do hashFiles của pom.xml đổi) → cache miss, Actions build lại dependency từ scratch. restore-keys là danh sách fallback: khi key chính miss, Actions thử restore các khóa khớp tiền tố, từ mới nhất đến cũ nhất, giúp tái sử dụng phần dependency chưa thay đổi.
+
+### Có thể restore cache giữa các nhánh
+Cache trong cùng repository có thể được restore bởi các workflow khác nếu khóa khớp (có giới hạn bảo mật với fork/PR từ nhánh ngoài). restore-keys không bắt buộc và không đảm bảo restore thành công.
+
+### Vì sao các phương án khác sai
+- **Tự động cập nhật**: cache là khóa-value immutable; key mới là entry mới, không cập nhật entry cũ.
+- **Xoá toàn bộ cache**: chỉ entry có key đó miss; các entry khác vẫn còn.
+- **Chỉ nhánh chính restore được**: không chính xác như vậy; cache được chia sẻ theo khóa trong repository (có giới hạn về fork/PR vì lý do bảo mật).
+
+> Senior tip: dùng restore-keys để fallback, nhưng luôn kiểm tra tính toàn vẹn của dependency restore (checksum). Cache hit rate cao làm build nhanh, nhưng cache bẩn (stale) có thể gây build thành công với dependency cũ — kiểm tra khi nâng cấp thư viện.`,
+},
+{
+  id: 'qz-devops-225', topic: 'devops', level: 'lead', multi: true,
+  q: 'Counter {{http_requests_total}} chỉ tăng và reset về 0 khi container restart. Bạn viết alert dùng {{rate(http_requests_total[5m])}}. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    '{{rate()}} tự xử lý trường hợp counter reset về 0 sau khi container restart (coi lượng tăng sau reset là giá trị hiện tại tính từ mốc 0), nên không gây mức sụt giảm giả tạo về mức request',
+    'Nếu counter giảm vì lý do khác (ví dụ instrumentation lỗi, giá trị giảm đột ngột không phải restart), {{rate()}} vẫn luôn trả số dương và chính xác',
+    '{{increase(http_requests_total[1h])}} cho tổng số request trong 1 giờ vừa qua, và hàm này cũng xử lý được việc counter reset',
+    'Có thể dùng {{rate()}} trên Gauge (ví dụ memory usage) vì gauge cũng chỉ tăng theo thời gian'
+  ],
+  answer: [0, 2],
+  explain: `**Tóm tắt:** Counter chỉ tăng (hoặc reset về 0 khi process restart). {{rate()}} và {{increase()}} được thiết kế để tính toán lại khi phát hiện reset, nên dùng cho counter. Gauge có thể tăng hay giảm, không nên dùng {{rate()}}/{{increase()}} cho gauge.
+
+### rate() khi restart
+Khi container restart, counter bắt đầu lại từ 0. Trong khoảng 5 phút, {{rate()}} phát hiện sự reset và coi phần tăng sau reset là giá trị hiện tại của counter (tính từ mốc 0, không cộng giá trị trước reset), nên đường metric không bị sụt giảm giả tạo về mức request — chỉ phản ánh throughput thực tế.
+
+### increase() trên khoảng dài
+{{increase(http_requests_total[1h])}} ước tính tổng số request trong 1 giờ vừa qua, tự xử lý các lần reset trong khoảng đó (cộng dồn các đoạn tăng).
+
+### Vì sao các phương án khác sai
+- **Counter giảm do lý do khác, {{rate()}} vẫn chính xác**: sai. Prometheus coi mọi lần giảm là một reset về 0; nếu giá trị giảm do lỗi instrumentation chứ không phải restart thật từ 0, kết quả {{rate()}} suy ra sẽ sai; cần sửa nguồn metric.
+- **{{rate()}} trên Gauge**: sai. Gauge có giá trị lên/xuống (memory, số kết nối); dùng {{rate()}} trên gauge cho kết quả vô nghĩa (ví dụ memory giảm thì rate là âm hoặc 0). Dùng gauge trực tiếp hoặc {{avg_over_time}}.
+
+> Senior tip: tên counter theo quy ước Prometheus kết thúc bằng {{_total}} (ví dụ {{http_requests_total}}). Alert nên dựa trên {{rate(counter)}} hoặc tỉ lệ lỗi, không báo động trực tiếp trên giá trị counter tăng dần (giá trị cao không có nghĩa là sự cố).`,
+},
 );
