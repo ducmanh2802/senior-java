@@ -11201,4 +11201,507 @@ Ngày 15/03: Khách mua sắm online 1.000.000đ. Auth 1.000.000đ (hold). Ngày
     related: ['banking-002', 'banking-024', 'banking-038'],
     tags: ['card', 'reconciliation', 'authorization', 'clearing', 'settlement', 'chargeback', 'refund', 'banking']
   },
+  {
+    id: 'lesson-banking-045',
+    track: 'banking', order: 45,
+    title: 'Kiểm kê sổ cái cuối ngày: trial balance, rebuild số dư từ nhật ký và phát hiện cache số dư bị lệch',
+    level: 'senior', minutes: 35,
+    goals: [
+      'Phân biệt nhật ký bút toán (journal — nguồn sự thật) với cache số dư chạy sẵn (running balance — chỉ là bản sao tăng tốc) và vì sao phải đối chiếu hai thứ này cuối ngày',
+      'Viết kiểm kê cuối ngày: tái tính (rebuild) số dư từng tài khoản từ toàn bộ nhật ký, so với số dư đang phục vụ, và kiểm tra bảng cân đối thử (trial balance: tổng số dư dương bằng trị tuyệt đối tổng số dư âm)',
+      'Gộp delta theo từng tài khoản ngay trong một bút toán trước khi kiểm tra cấm âm, để không từ chối oan một giao dịch hợp lệ chỉ vì thứ tự ghi dòng',
+      'Giữ nguyên tử khi từ chối: không ghi nửa bút toán, không đốt cháy txId, để khách nạp tiền xong có thể gửi lại đúng lệnh đó'
+    ],
+    body: `**Tóm tắt:** Số dư mà app hiển thị là một con số được tính sẵn và lưu lại (cache), còn **nhật ký (journal)** — danh sách mọi bút toán Nợ/Có đã ghi — mới là nguồn sự thật. Cuối ngày, một job kiểm kê sẽ tái tính lại số dư của từng tài khoản chỉ từ nhật ký, so với cache, đồng thời kiểm tra bảng cân đối thử: tổng các số dư dương phải bằng trị tuyệt đối của tổng các số dư âm. Lệch ở bất kỳ phép so nào cũng là sự cố phải điều tra, không được tự sửa cache cho "khớp".
+
+### Vì sao cần hai bản của cùng một con số
+Hãy tưởng tượng cửa hàng tạp hoá ngày xưa: cuốn **sổ nhật ký** ghi lần lượt từng lần bán hàng, còn bảng đen trước cửa ghi số tiền mặt đang có để khách nhìn nhanh. Bảng đen sai thì sửa lại từ sổ là xong; nhưng nếu sổ cũng sai thì không còn gì để đối chiếu. Ngân hàng chạy cùng một mô hình:
+
+- **Nhật ký bút toán (journal)**: chỉ ghi thêm, không sửa, không xoá. Mỗi giao dịch nghiệp vụ ghi một cụm bút toán cân bằng (tổng Nợ bằng tổng Có). Đây là bằng chứng pháp lý — kiểm toán viên sẽ đọc đúng thứ này.
+- **Số dư chạy sẵn (running balance)**: một con số lưu trên bảng tài khoản, cộng trừ dần mỗi lần ghi bút toán, để app tra cứu trong vài mili giây thay vì cộng lại hàng trăm triệu dòng nhật ký mỗi lần khách mở app.
+
+Vấn đề: cache số dư là nơi dễ lệch nhất. Một code path quên cập nhật, một job chạy nửa chừng khi crash, một người sửa tay trong database lúc xử lý sự cố nửa đêm — tất cả đều làm cache lệch khỏi nhật ký, trong khi nhật ký vẫn đúng. Không ai phát hiện cho tới khi khách khiếu nại hoặc kiểm toán tới. Vì vậy phép kiểm kê cuối ngày là lưới an toàn bắt buộc, giống như cuối tháng chủ tiệm lại đếm tiền mặt trong két và so với sổ.
+
+### Ba phép kiểm tra của job kiểm kê
+1. **Rebuild từng tài khoản**: cộng lại toàn bộ bút toán của một tài khoản từ nhật ký (tổng Có trừ tổng Nợ theo quy ước của bài này: bút toán {{debit}} là tiền đi ra, giảm số dư khách; {{credit}} là tiền đi vào, tăng số dư). Kết quả phải bằng đúng số dư cache. Lệch một đồng cũng là sự cố.
+2. **Bảng cân đối thử (trial balance)**: cộng mọi số dư dương lại, cộng trị tuyệt đối mọi số dư âm lại — hai tổng phải bằng nhau. Vì sao: mỗi bút toán cân bằng đưa đúng một lượng tiền từ bên Nợ sang bên Có, nên tổng toàn sổ luôn bằng 0, tức phần dương và phần âm triệt tiêu nhau. Đây là phép kiểm tra toàn cục rẻ tiền: nó bắt được cả lỗi ghi thiếu một phía dù chưa biết tài khoản nào sai.
+3. **Ràng buộc tài khoản khách không âm**: trong lúc rebuild, số dư cuối của tài khoản khách (tiền tố {{CA/}}) không được âm. Tài khoản nội bộ ({{SYS/}}) được âm vì chúng đứng ở phía "đối ứng" của sổ — ví dụ {{SYS/bank}} là tài khoản phản ánh tiền thật ở ngân hàng đối tác, mang số âm chính là phần đối lại của tiền khách.
+
+Lưu ý thứ tự: trial balance đúng **không** chứng minh từng tài khoản đúng. Hai tài khoản cùng sai theo hướng bù trừ nhau vẫn cho tổng cân. Ngược lại rebuild từng tài khoản đúng thì trial balance tự đúng. Nên coi trial balance là chuông báo cháy tầng hệ thống, còn rebuild là phép khám từng phòng.
+
+### Bẫy tinh vi: kiểm tra cấm âm phải theo delta gộp, không theo từng dòng
+Một bút toán hợp lệ có thể ghi **nhiều dòng trên cùng một tài khoản**. Ví dụ: khách Lan vừa được hoàn phí vừa phải trả tiền hàng trong cùng một giao dịch — bút toán ghi Nợ {{CA/lan}} 800.000đ (tiền hàng đi ra), Có {{CA/lan}} 100.000đ (phí hoàn lại), Có {{CA/minh}} 700.000đ (Minh nhận). Số dư Lan trước giao dịch là 795.000đ. Nếu code kiểm tra sau **từng dòng** thì ngay sau dòng Nợ 800.000đ, số dư Lan tạm xuống âm 5.000đ và code từ chối oan — dù kết quả cuối cùng của cả cụm là Lan còn 95.000đ, hoàn toàn hợp lệ.
+
+Cách đúng: trong một giao dịch, **gộp delta theo từng tài khoản trước** (Lan: −800.000 + 100.000 = −700.000), rồi mới kiểm tra số dư cuối và áp vào cache. Trạng thái sổ chỉ thay đổi ở cấp giao dịch nguyên tử, không có trạng thái tạm thời giữa các dòng.
+
+### Từ chối nguyên tử: không ghi nửa vời và không đốt txId
+Khi một giao dịch bị từ chối (lệch Nợ/Có hoặc làm tài khoản khách âm), sổ phải ở trạng thái như chưa từng nghe tới nó: không dòng nhật ký nào được thêm, cache không đổi một đồng, và đặc biệt **txId chưa được đánh dấu đã xử lý**. Chi tiết cuối này hay bị bỏ sót: nếu đánh dấu txId ngay khi nhận lệnh, thì lệnh bị từ chối do thiếu tiền sẽ không bao giờ gửi lại được nữa — khách nạp tiền xong bấm chuyển lại bằng đúng txId cũ (app giữ nguyên mã lệnh khi retry) sẽ bị coi là "trùng lặp" và mất tiền oan. Đánh dấu txId chỉ khi giao dịch đã ghi thành công.
+
+Quy ước lỗi trong bài tập: lệch cân bằng hay dữ liệu rác (số tiền bằng 0 hoặc âm, ít hơn 2 dòng) ném {{IllegalArgumentException}} — lỗi của người gửi lệnh; làm tài khoản khách âm ném {{IllegalStateException}} — xung đột với trạng thái sổ hiện tại. Phân biệt hai loại này giúp tầng trên trả đúng thông điệp cho khách.
+
+~~~flow
+title: Kiểm kê cuối ngày: rebuild và trial balance
+dir: TB
+j[(Nhật ký bút toán)] -> rb[Tái tính số dư từng tài khoản từ nhật ký]
+rb -> cmp{Kiểm cache bằng rebuild?}
+cmp -> ok1[(Khớp: giữ nguyên)] : khớp
+cmp --> fix[Lệch: mở sự cố, cấm tự sửa cache] : lệch
+j -> tb[Cộng tổng dương và tổng âm tuyệt đối]
+tb -> bal{Trial balance cân?}
+bal -> ok2[(Cân: sổ nhất quán toàn cục)] : cân
+bal --> fix
+~~~
+
+### Ví dụ đời thực
+Một ví điện tử xử lý khoảng 2 triệu giao dịch mỗi ngày với cache số dư trên bảng tài khoản. Job kiểm kê đêm thứ Ba báo: {{CA/khach-8841}} cache là 11.950.000đ nhưng rebuild từ nhật ký là 12.450.000đ — lệch đúng 500.000đ. Điều tra theo txId thấy một lệnh nạp tiền bị timeout ở tầng gateway: nhật ký đã ghi bút toán, nhưng tiến trình cập nhật cache chết giữa chừng nên cache thiếu 500.000đ. Tiền thật không mất (nhật ký đủ bằng chứng), xử lý là chạy lại bước áp delta vào cache cho đúng giao dịch đó, rồi thêm cảnh báo tự động: job kiểm kê lệch bất kỳ tài khoản nào thì chặn đóng ngày (EOD) và gửi ticket, thay vì chỉ ghi log rồi trôi qua. Sau thay đổi này, số lần khách khiếu nại "số dư trên app không khớp sao kê" giảm từ vài chục case mỗi tháng xuống gần như không còn.
+
+> Senior tip: Đừng biến job kiểm kê thành công cụ tự sửa số liệu. Nó chỉ được phép **báo động** và đóng băng ngày giao dịch; việc sửa cache phải qua quy trình có phê duyệt, vì chính lần "sửa cho khớp" không kiểm chứng mới là thứ biến một lỗi cache vô hại thành mất tiền thật.
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "Số dư trên app hiển thị sai so với sao kê. Bạn chứng minh bên nào đúng và tìm ra gốc rễ thế nào?"
+
+**Cách trả lời:** Không tranh luận bằng cảm tính — tái tính số dư trực tiếp từ nhật ký bút toán, vì nhật ký append-only là nguồn sự thật và mỗi giao dịch trong đó tự cân bằng Nợ bằng Có. Nếu rebuild khớp sao kê mà lệch cache thì lỗi nằm ở bước cập nhật cache (timeout, crash nửa chừng, sửa tay), sửa bằng cách áp lại delta của giao dịch tương ứng kèm phê duyệt. Nếu cả rebuild cũng lệch sao kê thì tìm theo txId xem cụm bút toán nào thiếu một phía. Bổ sung phép trial balance toàn cục mỗi đêm để phát hiện sớm: tổng số dư dương phải bằng trị tuyệt đối tổng số dư âm, lệch là chặn đóng ngày. Điểm senior: kiểm tra cấm âm phải gộp delta trong từng giao dịch trước khi xét, và txId chỉ được đánh dấu đã xử lý sau khi ghi thành công để lệnh bị từ chối vẫn gửi lại được.`,
+    exercises: [
+      {
+        title: 'JournalLedger: ghi bút toán, rebuild số dư và kiểm kê verify()',
+        prompt: `Viết class {{JournalLedger}} gồm {{Entry}} ({{account}}, {{debit}}, {{amount}}; {{debit = true}} là tiền **đi ra** khỏi tài khoản tức giảm số dư, {{false}} là tiền **đi vào** tức tăng số dư; {{amount}} luôn là số dương tính bằng đồng nguyên, dùng {{long}}).
+
+Quy ước tài khoản: tiền tố {{CA/}} là tài khoản khách, không được âm; tiền tố {{SYS/}} là tài khoản nội bộ của ngân hàng, được âm.
+
+1. {{post(String txId, List<Entry> entries)}} trả {{boolean}}:
+   - {{txId}} null/trắng, danh sách null hoặc ít hơn 2 dòng, số tiền bằng 0 hoặc âm, tên tài khoản null/trắng ⇒ ném {{IllegalArgumentException}}, không ghi gì cả.
+   - {{txId}} đã ghi thành công trước đó ⇒ trả {{false}} (no-op), kể cả khi nội dung gửi lại khác đi.
+   - Tổng Nợ khác tổng Có ⇒ ném {{IllegalArgumentException}}, không ghi gì cả, **không** đánh dấu txId.
+   - Gộp delta của từng tài khoản trong giao dịch này trước (một tài khoản có thể xuất hiện ở nhiều dòng), áp lên số dư hiện tại: nếu tài khoản {{CA/}} nào về âm ⇒ ném {{IllegalStateException}} và nguyên tử không ghi gì cả (không dòng nhật ký, không đổi cache, không đánh dấu txId).
+   - Ngược lại: thêm mọi dòng vào nhật ký, cập nhật cache theo delta đã gộp, đánh dấu txId, trả {{true}}.
+2. {{balance(String account)}} trả số dư từ cache; tài khoản chưa có ⇒ 0.
+3. {{recompute(String account)}} tái tính số dư chỉ từ nhật ký (tổng Có trừ tổng Nợ của tài khoản); tài khoản chưa có ⇒ 0.
+4. {{verify()}} trả {{true}} khi: với mọi tài khoản, cache bằng rebuild, **và** trial balance cân (tổng số dư dương bằng trị tuyệt đối tổng số dư âm); ngược lại {{false}}.
+
+Bạn có sẵn các trường {{balances}} (cache), {{journal}} (nhật ký) và {{postedTx}} (tập txId đã ghi). Không sửa các test.`,
+        starter: `import java.util.*;
+
+class JournalLedger {
+    static class Entry {
+        final String account;
+        final boolean debit;
+        final long amount;
+        Entry(String account, boolean debit, long amount) {
+            this.account = account; this.debit = debit; this.amount = amount;
+        }
+    }
+
+    private final Map<String, Long> balances = new HashMap<>();
+    private final List<Entry> journal = new ArrayList<>();
+    private final Set<String> postedTx = new HashSet<>();
+
+    boolean post(String txId, List<Entry> entries) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    long balance(String account) { return balances.getOrDefault(account, 0L); }
+
+    long recompute(String account) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    boolean verify() {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(long expected, long actual) {
+        if (expected != actual) throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static void isTrue(boolean b, String msg) { if (!b) throw new AssertionError(msg); }
+    static JournalLedger.Entry n(String acc, long amt) { return new JournalLedger.Entry(acc, true, amt); }
+    static JournalLedger.Entry c(String acc, long amt) { return new JournalLedger.Entry(acc, false, amt); }
+
+    public static void main(String[] args) {
+        JournalLedger l = new JournalLedger();
+        check("nap_tien_vao_vi_khach", () -> {
+            isTrue(l.post("T0", List.of(n("SYS/bank", 1_000_000), c("CA/lan", 1_000_000))), "post T0 phai true");
+            eq(1_000_000, l.balance("CA/lan"));
+            eq(-1_000_000, l.balance("SYS/bank"));
+        });
+        check("chuyen_tien_kem_phi", () -> {
+            isTrue(l.post("T1", List.of(n("CA/lan", 205_000), c("CA/minh", 200_000), c("SYS/fee", 5_000))), "post T1 phai true");
+            eq(795_000, l.balance("CA/lan"));
+            eq(200_000, l.balance("CA/minh"));
+            eq(5_000, l.balance("SYS/fee"));
+        });
+        check("lech_no_co_bi_tu_choi_nguyen_tu", () -> {
+            try {
+                l.post("T2", List.of(n("CA/lan", 10_000), c("CA/minh", 9_000)));
+                throw new AssertionError("phai nem IllegalArgumentException");
+            } catch (IllegalArgumentException expected) { }
+            eq(795_000, l.balance("CA/lan"));
+            isTrue(l.post("T2", List.of(n("CA/lan", 10_000), c("CA/minh", 10_000))), "txId bi tu choi phai gui lai duoc");
+            eq(785_000, l.balance("CA/lan"));
+        });
+        check("khach_am_bi_tu_choi_nguyen_tu", () -> {
+            try {
+                l.post("T3", List.of(n("CA/minh", 999_000), c("CA/lan", 999_000)));
+                throw new AssertionError("phai nem IllegalStateException");
+            } catch (IllegalStateException expected) { }
+            eq(210_000, l.balance("CA/minh"));
+            eq(785_000, l.balance("CA/lan"));
+        });
+        check("txid_trung_la_noop", () -> {
+            isTrue(!l.post("T1", List.of(n("CA/lan", 1_000), c("CA/minh", 1_000))), "trung txId phai tra false");
+            eq(785_000, l.balance("CA/lan"));
+            eq(210_000, l.balance("CA/minh"));
+        });
+        check("gop_delta_cung_tai_khoan_trong_giao_dich", () -> {
+            // Lan 785.000: tru 800.000 roi cong 100.000 ngay trong cung giao dich -> con 85.000, hop le.
+            // Kiem tra sau tung dong se tu choi oan vi tam thoi am 15.000.
+            isTrue(l.post("T4", List.of(n("CA/lan", 800_000), c("CA/lan", 100_000), c("CA/minh", 700_000))), "post T4 phai true");
+            eq(85_000, l.balance("CA/lan"));
+            eq(910_000, l.balance("CA/minh"));
+        });
+        check("du_lieu_rac_bi_tu_choi", () -> {
+            try { l.post("T5", List.of(n("CA/lan", 0), c("CA/minh", 0))); throw new AssertionError("amount 0 phai bi tu choi"); }
+            catch (IllegalArgumentException expected) { }
+            try { l.post("T6", List.of(n("CA/lan", 5_000))); throw new AssertionError("1 dong phai bi tu choi"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        check("rebuild_khop_cache_va_verify_true", () -> {
+            eq(l.balance("CA/lan"), l.recompute("CA/lan"));
+            eq(l.balance("CA/minh"), l.recompute("CA/minh"));
+            eq(l.balance("SYS/bank"), l.recompute("SYS/bank"));
+            eq(l.balance("SYS/fee"), l.recompute("SYS/fee"));
+            eq(0, l.recompute("CA/unknown"));
+            isTrue(l.verify(), "verify phai true: cache khop rebuild va trial balance can");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+
+class JournalLedger {
+    static class Entry {
+        final String account;
+        final boolean debit;
+        final long amount;
+        Entry(String account, boolean debit, long amount) {
+            this.account = account; this.debit = debit; this.amount = amount;
+        }
+    }
+
+    private final Map<String, Long> balances = new HashMap<>();
+    private final List<Entry> journal = new ArrayList<>();
+    private final Set<String> postedTx = new HashSet<>();
+
+    boolean post(String txId, List<Entry> entries) {
+        if (txId == null || txId.isBlank()) throw new IllegalArgumentException("txId trong");
+        if (postedTx.contains(txId)) return false;
+        if (entries == null || entries.size() < 2) throw new IllegalArgumentException("can it nhat 2 dong");
+        long totalDebit = 0, totalCredit = 0;
+        Map<String, Long> delta = new HashMap<>();
+        for (Entry e : entries) {
+            if (e == null || e.account == null || e.account.isBlank() || e.amount <= 0) {
+                throw new IllegalArgumentException("dong khong hop le");
+            }
+            if (e.debit) { totalDebit += e.amount; delta.merge(e.account, -e.amount, Long::sum); }
+            else { totalCredit += e.amount; delta.merge(e.account, e.amount, Long::sum); }
+        }
+        if (totalDebit != totalCredit) throw new IllegalArgumentException("lech No/Co");
+        for (Map.Entry<String, Long> en : delta.entrySet()) {
+            long next = balances.getOrDefault(en.getKey(), 0L) + en.getValue();
+            if (next < 0 && en.getKey().startsWith("CA/")) {
+                throw new IllegalStateException("tai khoan khach am: " + en.getKey());
+            }
+        }
+        journal.addAll(entries);
+        for (Map.Entry<String, Long> en : delta.entrySet()) {
+            balances.merge(en.getKey(), en.getValue(), Long::sum);
+        }
+        postedTx.add(txId);
+        return true;
+    }
+
+    long balance(String account) { return balances.getOrDefault(account, 0L); }
+
+    long recompute(String account) {
+        long sum = 0;
+        for (Entry e : journal) {
+            if (e.account.equals(account)) sum += e.debit ? -e.amount : e.amount;
+        }
+        return sum;
+    }
+
+    boolean verify() {
+        long positive = 0, negativeAbs = 0;
+        for (Map.Entry<String, Long> en : balances.entrySet()) {
+            if (en.getValue() != recompute(en.getKey())) return false;
+            if (en.getValue() > 0) positive += en.getValue(); else negativeAbs -= en.getValue();
+        }
+        return positive == negativeAbs;
+    }
+}`,
+        hints: [
+          'Tách ba pha: validate và cộng tổng Nợ/Có; gộp delta vào Map tạm; chỉ khi mọi kiểm tra qua mới ghi nhật ký, cập nhật cache và đánh dấu txId liền nhau.',
+          'Khác biệt then chốt giữa hai loại lỗi: dữ liệu rác và lệch Nợ/Có là IllegalArgumentException; tài khoản khách bị âm là IllegalStateException. Cả hai đều không được đánh dấu txId.',
+          'recompute chỉ đọc journal: dòng debit trừ, dòng credit cộng, lọc đúng account. verify() so cache với recompute từng tài khoản rồi cộng phần dương và trị tuyệt đối phần âm.'
+        ],
+        explain: `**Tóm tắt lời giải:** Bài tập này kiểm tra bốn bất biến cùng lúc: cụm bút toán tự cân bằng, tài khoản khách không âm xét theo delta đã gộp, ghi nguyên tử khi bị từ chối, và cache khớp với nhật ký khi rebuild.
+
+Điểm dễ sai nhất là kiểm tra cấm âm ngay trong vòng lặp duyệt dòng. Test gộp delta cùng tài khoản trong giao dịch cố tình đặt Lan ở 785.000đ rồi ghi Nợ 800.000đ và Có 100.000đ cho chính Lan trong cùng một giao dịch: xét sau từng dòng sẽ từ chối oan vì giữa chừng Lan âm 15.000đ, nhưng delta gộp là −700.000đ nên số dư cuối 85.000đ hoàn toàn hợp lệ. Cách làm đúng là cộng dồn delta vào một Map tạm theo tài khoản, kiểm tra trên số dư cuối của từng tài khoản, và chỉ áp vào cache khi toàn bộ giao dịch đạt.
+
+Bất biến thứ hai hay bị quên: giao dịch bị từ chối **không** đốt txId. Test lệch Nợ/Có gửi lại đúng txId đã bị từ chối và phải được chấp nhận; nếu bạn cộng txId vào tập đã xử lý ngay từ đầu hàm, lần gửi lại sẽ bị coi là trùng lặp và test này trượt. Chỉ ghi thành công mới đánh dấu txId — đây cũng là ý nghĩa nghiệp vụ thật: khách bị từ chối do thiếu tiền nạp xong có thể gửi lại chính lệnh đó.
+
+Về verify(): nó là phiên bản thu nhỏ của job kiểm kê cuối ngày. So cache với rebuild bắt được lỗi cập nhật nửa chừng; phép trial balance (tổng dương bằng trị tuyệt đối tổng âm) bắt được lỗi ghi thiếu một phía ở tầng toàn cục. Trong production, verify() chạy nền hằng đêm và lệch ở bất kỳ phép so nào cũng chặn đóng ngày, mở ticket điều tra theo txId — chứ không tự động sửa cache cho khớp.
+
+Lỗi hay gặp khác: cho phép số tiền bằng 0 hoặc âm (dòng 0 đồng làm nhật ký phình vô ích), quên kiểm tra null, và cộng dồn trực tiếp vào balances trong lúc validate nên giao dịch bị từ chối vẫn làm hỏng cache một phần.`
+      }
+    ],
+    check: [
+      { q: 'Cache số dư lệch với rebuild từ nhật ký. Đâu là nguồn sự thật và xử lý đúng?', options: ['Cache là sự thật vì app đang dùng nó; sửa nhật ký cho khớp cache', 'Nhật ký append-only là nguồn sự thật; điều tra giao dịch gây lệch, sửa cache qua quy trình có phê duyệt, không tự sửa nhật ký', 'Cộng trung bình hai con số rồi dùng tiếp', 'Xoá cả hai và để khách tự báo lại số dư'], answer: 1, explain: 'Đúng (B): nhật ký chỉ ghi thêm, không sửa, là bằng chứng pháp lý để tái tính số dư. Lệch cache thường do cập nhật nửa chừng khi crash/timeout; xử lý là tìm giao dịch tương ứng theo txId và áp lại delta vào cache qua phê duyệt. Sai (A): cache là bản sao tăng tốc, sửa nhật ký để khớp cache là phá bằng chứng kiểm toán. Sai (C): trung bình không có ý nghĩa kế toán. Sai (D): mất dữ liệu và vi phạm kiểm toán.' },
+      { q: 'Một giao dịch ghi Nợ CA/lan 800.000đ, Có CA/lan 100.000đ, Có CA/minh 700.000đ. Lan đang có 785.000đ. Giao dịch này phải được?', options: ['Từ chối vì ngay sau dòng Nợ, Lan tạm âm 15.000đ', 'Từ chối vì một tài khoản không được xuất hiện hai lần trong một giao dịch', 'Chấp nhận: gộp delta của Lan là trừ 700.000đ, số dư cuối 85.000đ hợp lệ', 'Chỉ ghi hai dòng đầu, bỏ dòng ghi Có cho Minh'], answer: 2, explain: 'Đúng (C): kiểm tra cấm âm xét theo delta gộp của cả giao dịch. Lan thay đổi ròng −800.000 + 100.000 = −700.000đ, từ 785.000đ xuống 85.000đ, không âm. Sai (A): thứ tự dòng ghi không tạo ra trạng thái sổ tạm thời; sổ chỉ đổi ở cấp giao dịch nguyên tử. Sai (B): một tài khoản xuất hiện nhiều dòng trong cùng giao dịch là bình thường (hoàn phí kèm chuyển tiền). Sai (D): ghi nửa giao dịch phá cân bằng Nợ/Có.' },
+      { q: 'Trial balance cuối ngày báo: tổng số dư dương không bằng trị tuyệt đối tổng số dư âm. Kết luận đúng là?', options: ['Chỉ là sai số làm tròn, bỏ qua', 'Sổ đang lệch ở tầng toàn cục — có giao dịch thiếu một phía hoặc cộng sai; chặn đóng ngày và điều tra, dù rebuild từng tài khoản có thể vẫn khớp cache', 'App hiển thị sai nhưng sổ vẫn đúng', 'Cứ tự cộng thêm một dòng bù để hai tổng bằng nhau'], answer: 1, explain: 'Đúng (B): mỗi bút toán cân bằng giữ tổng toàn sổ bằng 0, nên phần dương phải triệt tiêu phần âm. Lệch nghĩa là có cụm bút toán ghi thiếu phía hoặc áp cache sai ở đâu đó; phải chặn đóng ngày (EOD) và truy txId. Sai (A): tiền dùng long đồng nguyên, không có sai số làm tròn kiểu float. Sai (C): trial balance đọc từ sổ/cache, không liên quan hiển thị. Sai (D): ghi dòng bù không rõ nguồn gốc là bịa số liệu, vi phạm kiểm toán.' },
+      { q: 'Lệnh chuyển tiền bị từ chối vì tài khoản khách thiếu tiền. Sau khi khách nạp thêm tiền, app gửi lại với cùng txId. Hệ thống phải?', options: ['Coi là trùng lặp và bỏ qua vì txId đã thấy trước đó', 'Chấp nhận xét như lệnh mới, vì txId chỉ được đánh dấu sau khi ghi thành công', 'Bắt khách tạo txId mới trong mọi trường hợp', 'Chỉ chấp nhận nếu đổi số tiền'], answer: 1, explain: 'Đúng (B): đánh dấu txId gắn với việc ghi thành công. Giao dịch bị từ chối không ghi dòng nào và không đốt txId, nên retry sau khi nạp tiền xử lý bình thường — đây cũng là hành vi app retry tự nhiên. Sai (A): đánh dấu txId lúc nhận lệnh sẽ chặn mọi retry hợp lệ sau từ chối. Sai (C): ép đổi txId phá cơ chế chống trùng khi timeout. Sai (D): số tiền không liên quan điều kiện này.' }
+    ],
+    related: ['banking-003', 'banking-001'],
+    tags: ['ledger', 'double-entry', 'trial-balance', 'reconciliation-ledger', 'banking']
+  },
+  {
+    id: 'lesson-banking-046',
+    track: 'banking', order: 46,
+    title: 'Đối soát với cổng thanh toán: tách phí khỏi số tiền (gross/net), phân loại lệch phí và vì sao không nới tolerance để trốn lỗi',
+    level: 'senior', minutes: 35,
+    goals: [
+      'Phân biệt số tiền gộp (gross — số khách trả) và số tiền ròng đối tác trả về (net) kèm cột phí riêng, và vì sao so gross với net trực tiếp sẽ báo lệch mọi dòng',
+      'Viết FeeReconciler.reconcile ghép theo mã tham chiếu, phân loại matched / fee mismatch / amount mismatch / only internal / only partner, kèm tổng chênh phí',
+      'Hiểu bẫy bảng phí thay đổi giữa ngày và vì sao nới tolerance để "cho qua" là che giấu lỗi thu phí sai',
+      'Biết xử lý khi ref trùng thuộc bài đối soát đa tập, bài này giả định ref duy nhất mỗi bên'
+    ],
+    body: `**Tóm tắt:** File đối soát của cổng thanh toán ghi số tiền **ròng** (net) đã trừ phí, kèm một cột phí riêng, trong khi sổ nội bộ ghi số tiền **gộp** (gross) khách phải trả. So thẳng gross với net thì mọi giao dịch đều "lệch" đúng bằng phí — báo động giả che mất lệch thật. Cách đúng: ghép theo mã tham chiếu, cộng lại net + phí để kiểm tra khớp gross, rồi so riêng khoản phí với bảng phí kỳ vọng để bắt lỗi thu phí sai.
+
+### Gross và net: một giao dịch, hai con số
+Hãy hình dung bạn bán hàng giá 100.000đ qua một cổng thanh toán. Khách trả đúng 100.000đ — đó là số **gộp (gross)**. Cổng giữ lại 1.100đ phí dịch vụ (ví dụ 1,1 phần trăm) rồi mới chuyển 98.900đ về tài khoản của bạn — đó là số **ròng (net)**. Cả hai con số đều đúng, chỉ là chúng trả lời hai câu hỏi khác nhau: gross trả lời "khách đã trả bao nhiêu", net trả lời "tiền thật đã về bao nhiêu".
+
+Sổ nội bộ của bạn (thường là sổ cái ở các bài trước) ghi gross: Nợ tài khoản khách 100.000đ, Có doanh thu 98.900đ, Có tài khoản phí phải trả cổng 1.100đ. File đối soát cuối ngày của cổng chỉ có hai cột số trên mỗi dòng giao dịch: {{amount}} là net (98.900đ) và {{fee}} là phí (1.100đ). Cộng hai cột lại: 98.900 + 1.100 = 100.000, khớp gross. Phép cộng này là **tách phí (fee separation)** — tách khoản phí ra khỏi số tiền trước khi so, thay vì bắt hai con số khác bản chất phải bằng nhau.
+
+### Vì sao so thẳng gross với net là thảm hoạ vận hành
+Lỗi ngây thơ kinh điển: lấy {{amount}} của đối tác so thẳng với số tiền nội bộ. Kết quả: **mọi dòng đều lệch đúng bằng phí**. Với một cổng xử lý 500.000 giao dịch mỗi ngày và phí 1.100đ mỗi lệnh, báo cáo đối soát sinh ra nửa triệu dòng "lệch số tiền" mỗi đêm. Đội vận hành nhanh chóng học cách phớt lờ báo cáo — và chính lúc đó một lỗi thật (một giao dịch bị trừ tiền hai lần, hay cổng thu phí sai gấp đôi cho một nhóm khách) bị chìm trong tiếng ồn. Đây là bài học chung của mọi hệ thống cảnh báo: tín hiệu giả tràn ngập sẽ giết chết tín hiệu thật.
+
+### Ba phép kiểm tra trên mỗi cặp khớp theo ref
+Ghép hai bên theo **mã tham chiếu (ref)** — định danh giao dịch do bên tạo lệnh sinh ra và hai bên dùng chung. Với mỗi ref có ở cả hai bên, lần lượt kiểm tra:
+
+1. **Khớp gross**: {{net + fee}} của đối tác có bằng {{gross}} nội bộ không? Không bằng ⇒ **lệch số tiền (amount mismatch)**: tiền gốc đã sai — có thể do sửa giá sau thanh toán, hoàn tiền một phần chỉ ghi một bên, hay lỗi tính tiền. Đây là nhóm nghiêm trọng nhất.
+2. **Khớp phí**: khoản phí đối tác thu có bằng **phí kỳ vọng (expected fee)** theo biểu phí đã ký không? Tổng tiền đúng nhưng phí sai ⇒ **lệch phí (fee mismatch)**: tiền bán hàng không mất, nhưng bạn bị thu thiếu hoặc thừa phí. Thiếu phí thì cổng lỗ theo từng lệnh nhỏ; thừa phí thì khách hàng của bạn chịu thiệt và có rủi ro pháp lý. Cộng dồn phần chênh có dấu (phí thực thu trừ phí kỳ vọng) để biết đang lệch theo chiều nào và tổng thiệt hại.
+3. Cả hai đều đúng ⇒ **matched**.
+
+Ref chỉ có một bên vẫn như các bài đối soát trước: chỉ nội bộ có nghĩa là mình ghi sổ nhưng cổng chưa xử lý (timeout, lệnh treo); chỉ đối tác có nghĩa là cổng đã thu tiền thật nhưng sổ mình thiếu — nghiêm trọng hơn vì tiền đã về mà không có bút toán đối ứng.
+
+Giới hạn có chủ đích của bài này: giả định **ref là duy nhất ở mỗi bên**. Nếu một ref xuất hiện nhiều lần (đối tác gửi trùng do retry), phải chuyển sang khớp đa tập — đó là nội dung bài đối soát khi có giao dịch trùng. Đừng trộn hai khó khăn vào một thuật toán khi đang học từng cái một.
+
+### Bẫy bảng phí thay đổi giữa ngày
+Biểu phí không đứng yên: cổng có thể nâng phí từ 1,1% lên 1,2% từ giữa trưa theo thông báo trước một tuần. Nếu job đối soát dùng một con số phí kỳ vọng duy nhất cho cả ngày, mọi giao dịch sau giờ đổi phí sẽ báo fee mismatch giả hàng loạt — lại một đợt tiếng ồn mới. Cách xử lý đúng là biểu phí **có hiệu lực theo thời gian (effective-dated)**: mỗi dòng giao dịch lấy phí kỳ vọng theo timestamp của chính giao dịch đó, tức cần mốc thời gian đổi phí và quy tắc lấy phí tại thời điểm giao dịch. Bài tập dưới đây cố tình giữ phí kỳ vọng là một hằng số truyền vào để tập trung vào thuật toán ghép và phân loại; phần hiệu lực theo thời gian là việc của tầng dữ liệu biểu phí, không phải của hàm đối soát.
+
+Một bẫy ngược lại cũng nguy hiểm không kém: **nới tolerance (ngưỡng dung sai) cho êm báo cáo**. Đặt tolerance 2.000đ để "lệch phí nhỏ thì cho qua" nghe có vẻ thực dụng, nhưng tolerance là cái phễu nuốt mất mọi lỗi nhỏ có hệ thống: cổng thu thừa 1.500đ mỗi lệnh trên 500.000 lệnh mỗi ngày là 750 triệu đồng mỗi ngày bị tolerance nuốt trọn mà không ai hay. Tolerance chỉ nên dành cho sai số làm tròn có giải thích rõ ràng (ví dụ quy đổi ngoại tệ), không bao giờ dùng để che khoản phí định danh được.
+
+~~~flow
+title: Tách phí khi đối soát với cổng thanh toán
+dir: TB
+u[(Ghép hai bên theo ref)] -> both{Cả hai bên cùng có ref?}
+both --> oi[(Chỉ nội bộ: lệnh treo)] : không, chỉ nội bộ
+both --> op[(Chỉ đối tác: tiền về thiếu sổ)] : không, chỉ đối tác
+both -> gross{Net cộng phí bằng gross?}
+gross --> am[(Lệch số tiền)] : không
+gross -> fee{Phí bằng phí kỳ vọng?}
+fee --> fm[(Lệch phí: cộng chênh vào tổng)] : không
+fee -> ok[(Matched)] : có
+~~~
+
+### Ví dụ đời thực
+Một sàn thương mại điện tử đối soát với cổng thanh toán mỗi đêm trên khoảng 800.000 giao dịch. Trước khi tách phí, báo cáo báo 800.000 dòng lệch nên đội vận hành mặc định bỏ qua. Sau khi tách phí theo đúng cách của bài này, số dòng lệch thật giảm xuống vài chục mỗi đêm. Tuần sau đó, tổng chênh phí có dấu báo +180 triệu đồng trong 3 ngày — cổng đang thu thừa phí trên nhóm giao dịch QR vì biểu phí mới chưa cập nhật đúng kênh. Không có phép cộng dồn chênh phí có dấu này, lỗi sẽ nhập nhằng thành vài nghìn dòng fee mismatch rời rạc và trôi qua như các ngày khác. Xử lý: đối chiếu biểu phí đã ký, yêu cầu cổng hoàn phần thu thừa và tính lại phí cho các ngày ảnh hưởng; đồng thời gắn cảnh báo ngưỡng lên tổng tiền chênh phí tuyệt đối theo ngày.
+
+> Senior tip: Luôn báo cáo hai con số cạnh nhau cho nhóm lệch phí: **số dòng** và **tổng tiền chênh có dấu**. Số dòng cho biết phạm vi, tổng tiền cho biết mức độ thiệt hại và chiều lệch. Một lỗi thu phí có hệ thống sẽ lộ ra ngay ở tổng tiền, kể cả khi từng dòng chỉ lệch vài trăm đồng.
+
+### Liên hệ phỏng vấn
+**Câu hỏi:** "File đối soát của cổng thanh toán lệch với sổ nội bộ ở mọi giao dịch. Bạn xử lý thế nào mà không tắt cảnh báo đối soát?"
+
+**Cách trả lời:** Trước hết kiểm tra xem hai bên có đang so hai con số khác bản chất không: sổ nội bộ ghi gross khách trả, file cổng ghi net đã trừ phí kèm cột phí riêng. Tách phí ra trước — cộng net với phí để khớp gross, rồi so riêng khoản phí với biểu phí kỳ vọng. Như vậy báo động giả biến mất và lệch thật nổi lên thành ba nhóm rõ ràng: lệch số tiền (gross sai), lệch phí (thu sai phí, cộng dồn chênh có dấu để đo thiệt hại) và chỉ có một bên. Nhấn mạnh không nới tolerance để cho qua vì tolerance sẽ nuốt lỗi thu phí có hệ thống; và biểu phí phải hiệu lực theo thời gian gắn với timestamp giao dịch khi cổng đổi phí giữa kỳ.`,
+    exercises: [
+      {
+        title: 'FeeReconciler.reconcile: khớp gross/net và phân loại lệch phí',
+        prompt: `Viết {{FeeReconciler.reconcile(List<Tx> internal, List<Tx> partner, long expectedFee)}} trả {{Result}}.
+
+Quy ước dữ liệu:
+- {{Tx}} gồm {{ref}} (String), {{amount}} và {{fee}}, đều là {{long}} tính bằng đồng.
+- Bên nội bộ: {{amount}} là số tiền **gross** (khách trả), trường {{fee}} không dùng.
+- Bên đối tác: {{amount}} là số tiền **net** (đối tác chuyển về sau khi trừ phí), {{fee}} là phí đối tác đã thu trên dòng đó.
+- Giả định mỗi ref xuất hiện **tối đa một lần ở mỗi bên** (trùng ref là bài đa tập riêng). Danh sách null coi như rỗng.
+
+Phân loại từng ref:
+1. Có ở cả hai bên: nếu {{partner.amount + partner.fee != internal.amount}} ⇒ {{amountMismatch}} tăng 1.
+2. Ngược lại nếu {{partner.fee != expectedFee}} ⇒ {{feeMismatch}} tăng 1 và {{feeDiffTotal}} cộng thêm {{partner.fee - expectedFee}} (có dấu: dương là thu thừa, âm là thu thiếu).
+3. Ngược lại ⇒ {{matched}} tăng 1.
+4. Chỉ có ở nội bộ ⇒ {{onlyInternal}}; chỉ có ở đối tác ⇒ {{onlyPartner}}.
+
+{{Result}} có các trường {{matched}}, {{feeMismatch}}, {{amountMismatch}}, {{onlyInternal}}, {{onlyPartner}} (đều là {{int}}) và {{feeDiffTotal}} ({{long}}).`,
+        starter: `import java.util.*;
+
+class FeeReconciler {
+    static class Tx {
+        String ref;
+        long amount;
+        long fee;
+        Tx(String ref, long amount, long fee) {
+            this.ref = ref; this.amount = amount; this.fee = fee;
+        }
+    }
+
+    static class Result {
+        int matched, feeMismatch, amountMismatch;
+        int onlyInternal, onlyPartner;
+        long feeDiffTotal;
+    }
+
+    static Result reconcile(List<Tx> internal, List<Tx> partner, long expectedFee) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+        tests: `import java.util.*;
+
+public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(long expected, long actual, String what) {
+        if (expected != actual) throw new AssertionError(what + ": expected " + expected + " got " + actual);
+    }
+    static FeeReconciler.Tx tx(String ref, long amount, long fee) { return new FeeReconciler.Tx(ref, amount, fee); }
+
+    public static void main(String[] args) {
+        check("tach_phi_dung_ca_nam_nhom", () -> {
+            FeeReconciler.Result r = FeeReconciler.reconcile(
+                List.of(tx("A", 100_000, 0), tx("B", 50_000, 0), tx("C", 20_000, 0), tx("D", 30_000, 0), tx("E", 70_000, 0)),
+                List.of(tx("A", 98_900, 1_100), tx("B", 48_800, 1_200), tx("C", 18_000, 1_100), tx("E", 68_900, 1_100), tx("F", 9_000, 1_000)),
+                1_100);
+            eq(2, r.matched, "matched");
+            eq(1, r.feeMismatch, "feeMismatch");
+            eq(1, r.amountMismatch, "amountMismatch");
+            eq(1, r.onlyInternal, "onlyInternal");
+            eq(1, r.onlyPartner, "onlyPartner");
+            eq(100, r.feeDiffTotal, "feeDiffTotal");
+        });
+        check("phi_thu_thieu_am_diff", () -> {
+            FeeReconciler.Result r = FeeReconciler.reconcile(
+                List.of(tx("Y", 10_000, 0)),
+                List.of(tx("Y", 9_050, 950)),
+                1_100);
+            eq(0, r.matched, "matched");
+            eq(1, r.feeMismatch, "feeMismatch");
+            eq(-150, r.feeDiffTotal, "feeDiffTotal");
+        });
+        check("lech_tong_tien_khong_tinh_vao_fee_diff", () -> {
+            FeeReconciler.Result r = FeeReconciler.reconcile(
+                List.of(tx("Z", 20_000, 0)),
+                List.of(tx("Z", 18_000, 1_100)),
+                1_100);
+            eq(1, r.amountMismatch, "amountMismatch");
+            eq(0, r.feeMismatch, "feeMismatch");
+            eq(0, r.feeDiffTotal, "feeDiffTotal");
+        });
+        check("khop_het_khi_khong_co_phi", () -> {
+            FeeReconciler.Result r = FeeReconciler.reconcile(
+                List.of(tx("X", 1_000, 0), tx("W", 2_000, 0)),
+                List.of(tx("X", 1_000, 0), tx("W", 2_000, 0)),
+                0);
+            eq(2, r.matched, "matched");
+            eq(0, r.feeMismatch + r.amountMismatch + r.onlyInternal + r.onlyPartner, "cac nhom lech phai bang 0");
+        });
+        check("rong_va_null", () -> {
+            FeeReconciler.Result r = FeeReconciler.reconcile(List.of(), null, 1_100);
+            eq(0, r.matched + r.feeMismatch + r.amountMismatch + r.onlyInternal + r.onlyPartner, "tat ca phai bang 0");
+            eq(0, r.feeDiffTotal, "feeDiffTotal");
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+        reference: `import java.util.*;
+
+class FeeReconciler {
+    static class Tx {
+        String ref;
+        long amount;
+        long fee;
+        Tx(String ref, long amount, long fee) {
+            this.ref = ref; this.amount = amount; this.fee = fee;
+        }
+    }
+
+    static class Result {
+        int matched, feeMismatch, amountMismatch;
+        int onlyInternal, onlyPartner;
+        long feeDiffTotal;
+    }
+
+    static Result reconcile(List<Tx> internal, List<Tx> partner, long expectedFee) {
+        Result res = new Result();
+        Map<String, Tx> inMap = new HashMap<>();
+        if (internal != null) for (Tx t : internal) inMap.put(t.ref, t);
+        Map<String, Tx> paMap = new HashMap<>();
+        if (partner != null) for (Tx t : partner) paMap.put(t.ref, t);
+
+        Set<String> refs = new LinkedHashSet<>();
+        refs.addAll(inMap.keySet());
+        refs.addAll(paMap.keySet());
+        for (String ref : refs) {
+            Tx in = inMap.get(ref);
+            Tx pa = paMap.get(ref);
+            if (in != null && pa != null) {
+                if (pa.amount + pa.fee != in.amount) {
+                    res.amountMismatch++;
+                } else if (pa.fee != expectedFee) {
+                    res.feeMismatch++;
+                    res.feeDiffTotal += pa.fee - expectedFee;
+                } else {
+                    res.matched++;
+                }
+            } else if (in != null) {
+                res.onlyInternal++;
+            } else {
+                res.onlyPartner++;
+            }
+        }
+        return res;
+    }
+}`,
+        hints: [
+          'Ghép bằng Map ref đến Tx cho từng bên, duyệt tập hợp mọi ref, rồi phân loại theo thứ tự: lệch tổng tiền trước, lệch phí sau, khớp cuối cùng.',
+          'Phép cộng tách phí là pa.amount + pa.fee so với in.amount. Chỉ khi bằng nhau mới xét tiếp khoản phí; dòng lệch tổng tiền không được cộng vào feeDiffTotal.',
+          'feeDiffTotal cộng có dấu (pa.fee trừ expectedFee): dương là đối tác thu thừa, âm là thu thiếu. Test phi_thu_thieu kiểm tra dấu âm.'
+        ],
+        explain: `**Tóm tắt lời giải:** Ghép theo ref bằng hai Map, duyệt hợp các ref, rồi phân loại theo đúng thứ tự ưu tiên: tổng tiền trước, phí sau. Thứ tự này là điểm cốt lõi của bài — một dòng vừa lệch tổng tiền vừa lệch phí phải rơi vào amount mismatch, không được tính feeDiffTotal, vì khi tiền gốc đã sai thì khoản phí trên dòng đó không còn ý nghĩa để đối chiếu biểu phí.
+
+Test tach_phi_dung_ca_nam_nhom phủ cả năm nhóm trong một lần chạy. A và E khớp trọn vẹn (net cộng phí bằng gross, phí đúng 1.100). B tổng tiền khớp (48.800 cộng 1.200 bằng 50.000) nhưng phí thu 1.200 thay vì 1.100 nên là fee mismatch với chênh +100. C net cộng phí chỉ 19.100 so với gross 20.000 nên là amount mismatch, và test lech_tong_tien kiểm tra riêng rằng dòng như vậy không cộng gì vào feeDiffTotal. D chỉ có nội bộ, F chỉ có đối tác.
+
+Lỗi hay gặp thứ nhất: so thẳng partner.amount với internal.amount mà quên cộng phí — khi đó test đầu tiên báo matched bằng 0 dù dữ liệu hoàn toàn chuẩn, đúng như production thật sẽ báo lệch mọi dòng. Lỗi thứ hai: gộp chung lệch phí và lệch tiền làm một nhóm "mismatch" rồi mất khả năng truy nguyên thu phí sai. Lỗi thứ ba: cộng chênh phí bằng trị tuyệt đối làm mất thông tin chiều lệch; thu thừa và thu thiếu có cách xử lý thương mại hoàn toàn khác nhau nên phải giữ dấu.
+
+Trong production thật, expectedFee không phải một hằng số mà tra theo biểu phí hiệu lực tại timestamp của giao dịch, và feeDiffTotal theo ngày là chỉ số cảnh báo thương mại quan trọng không kém số dòng lệch.`
+      }
+    ],
+    check: [
+      { q: 'Sổ nội bộ ghi 100.000đ, file cổng ghi amount 98.900đ và fee 1.100đ. Đây là?', options: ['Lệch số tiền vì 98.900 khác 100.000', 'Khớp: cổng ghi số ròng, cộng phí 1.100 trở lại được đúng gross 100.000', 'Lệch phí vì cổng đã thu phí', 'Giao dịch bị trừ tiền hai lần'], answer: 1, explain: 'Đúng (B): file cổng ghi net đã trừ phí trong một cột riêng; tách phí bằng cách cộng net với fee được gross và khớp sổ nội bộ. Sai (A): so thẳng net với gross là so hai con số khác bản chất. Sai (C): thu phí là đúng biểu phí, không phải lệch. Sai (D): không có dấu hiệu trừ hai lần.' },
+      { q: 'Đối tác thu phí 1.200đ thay vì phí kỳ vọng 1.100đ, nhưng net cộng phí vẫn bằng gross. Phân loại và xử lý?', options: ['Matched vì tổng tiền đúng, bỏ qua', 'Lệch phí (fee mismatch), cộng +100 vào tổng chênh phí có dấu để đo thiệt hại và yêu cầu đối tác giải trình', 'Lệch số tiền nghiêm trọng nhất', 'Chỉ có một bên'], answer: 1, explain: 'Đúng (B): tiền bán hàng không mất nhưng phí bị thu thừa; phải đếm thành fee mismatch và cộng chênh có dấu để biết tổng thiệt hại theo ngày. Sai (A): bỏ qua sẽ nuốt lỗi thu phí có hệ thống. Sai (C): gross vẫn đúng nên không phải amount mismatch. Sai (D): ref có cả hai bên.' },
+      { q: 'Vì sao không nới tolerance (dung sai) lên vài nghìn đồng để báo cáo đối soát "sạch" hơn?', options: ['Vì tolerance làm chậm job đối soát', 'Vì tolerance sẽ nuốt trọn lỗi thu phí sai có hệ thống: thừa 1.500đ mỗi lệnh trên nửa triệu lệnh mỗi ngày là hàng trăm triệu đồng bị che giấu', 'Vì đối tác không cho phép', 'Vì tolerance chỉ dùng cho ngoại tệ'], answer: 1, explain: 'Đúng (B): lỗi nhỏ lặp lại có hệ thống tích thành tiền thật rất lớn; tolerance biến nó thành vô hình. Tolerance chỉ hợp lệ cho sai số làm tròn có giải thích rõ. Sai (A): tốc độ không phải vấn đề. Sai (C): quyết định tolerance là của chính hệ thống mình. Sai (D): nói quá tuyệt đối, nhưng điểm cốt lõi là không dùng tolerance che lỗi định danh được.' },
+      { q: 'Cổng đổi biểu phí giữa ngày từ 1.100đ lên 1.200đ. Job đối soát dùng một phí kỳ vọng duy nhất cho cả ngày sẽ gây ra?', options: ['Không vấn đề gì vì phí chênh ít', 'Mọi giao dịch sau giờ đổi phí báo fee mismatch giả hàng loạt, che mất lệch thật', 'Mọi giao dịch đều thành amount mismatch', 'Sổ cái mất cân bằng'], answer: 1, explain: 'Đúng (B): phí kỳ vọng phải hiệu lực theo thời gian, lấy theo timestamp của từng giao dịch. Sai (A): chênh 100đ trên hàng trăm nghìn lệnh là tiếng ồn lớn che mất lệch thật. Sai (C): net cộng phí vẫn bằng gross nên không phải amount mismatch. Sai (D): đối soát không ghi sổ cái nên không phá cân bằng sổ.' }
+    ],
+    related: ['banking-005', 'banking-024'],
+    tags: ['reconciliation', 'payment-gateway', 'fee', 'gross-net', 'banking']
+  }
 );
