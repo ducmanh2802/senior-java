@@ -11896,4 +11896,409 @@ trufflehog docker --image <registry>/app:<tag>
   ],
   tags: ['API-Key-Leak', 'GitHub', 'Docker-Image', 'Secret-Scanning', 'Incident-Response', 'CI-Cache']
 },
+{
+  id: 'security-144',
+  topic: 'security',
+  level: 'senior',
+  q: 'Khi endpoint GET /orders/{id} trả về đơn hàng, attacker thử ID người khác để đọc (BOLA). Bạn dùng @PostAuthorize với returnObject để kiểm tra quyền dựa trên owner trong entity. Vấn đề gì khi kết hợp @PostAuthorize + @Transactional cho endpoint ghi (PUT/POST)?',
+  a: `**Tóm tắt:** @PostAuthorize cho phép kiểm tra authorization **sau khi method chạy**, dựa trên **returnObject** (đối tượng trả về) thay vì chỉ input parameter. Điều này hữu ích khi quyền phụ thuộc vào dữ liệu mới load (ví dụ ownerId trong entity Order). Tuy nhiên, Spring Security method security interceptor mặc định bọc **ngoài** @Transactional (order thấp hơn), dẫn đến: @PostAuthorize từ chối → exception ném ra → **transaction vẫn đã commit** (vì interceptor security không tham gia transaction). Kết quả: dữ liệu ghi thành công nhưng client nhận 403 — **rất nguy hiểm cho endpoint ghi (POST/PUT/DELETE)**. Giải pháp: dùng @PreAuthorize + ownership check trong service (trước mutate), hoặc @PostAuthorize **chỉ cho read**; ghi dữ liệu phải check quyền trước khi thay đổi state.
+ 
+### @PostAuthorize cơ chế hoạt động
+ 1. Client gọi endpoint.
+ 2. Spring Security **MethodSecurityInterceptor** chặn method **sau khi** method body chạy xong và có kết quả.
+ 3. SpEL expression được evaluate với context: {{#returnObject}} (kết quả trả về), {{#id}} (parameter), {{principal}}, v.v.
+ 4. Nếu expression trả false → ném {{AccessDeniedException}}.
+ 
+ ~~~java
+ // ❌ NGUY HIỂM: @PostAuthorize trên endpoint ghi (PUT)
+ @PutMapping("/orders/{id}")
+ @PostAuthorize("returnObject.customerId == authentication.principal.id")
+ @Transactional
+ public Order updateOrder(@PathVariable Long id, @RequestBody OrderUpdate dto) {
+     Order order = orderRepo.findById(id).orElseThrow();
+     order.setStatus(dto.getStatus());      // mutate
+     return orderRepo.save(order);          // đã flush/commit trước khi @PostAuthorize evaluate
+ }
+ // Attacker gửi PUT /orders/999 (không phải của họ)
+ // → order người khác bị đổi status → DB commit → rồi @PostAuthorize trả false → 403
+ // Kết quả: dữ liệu đã thay đổi, attacker nhận lỗi nhưng damage đã xong
+ ~~~
+ 
+### @PreAuthorize (an toàn hơn) — check trước khi mutate
+ ~~~java
+ // ✅ ĐÚNG: @PreAuthorize với service check ownership
+ @PutMapping("/orders/{id}")
+ @PreAuthorize("@orderSecurity.canModify(#id, authentication.principal.id)")
+ @Transactional
+ public Order updateOrder(@PathVariable Long id, @RequestBody OrderUpdate dto) {
+     Order order = orderRepo.findById(id).orElseThrow();
+     order.setStatus(dto.getStatus());
+     return orderRepo.save(order);
+ }
+ 
+ @Component
+ @RequiredArgsConstructor
+ public class OrderSecurity {
+     private final OrderRepository orderRepo;
+     public boolean canModify(Long orderId, Long userId) {
+         // KIỂM TRA TRƯỚC KHI MUTATE — ownerId nằm trong entity
+         return orderRepo.existsByIdAndCustomerId(orderId, userId);
+     }
+ }
+ ~~~
+ 
+### Bảng so sánh @PreAuthorize vs @PostAuthorize
+ | Tiêu chí | @PreAuthorize | @PostAuthorize |
+ |---|---|---|
+ | Thời điểm check | **Trước** method chạy | **Sau** method chạy (có returnObject) |
+ | Dữ liệu có sẵn | Chỉ input parameter | Input + returnObject (entity vừa load/save) |
+ | Phù hợp cho | Ghi (POST/PUT/DELETE), read đơn giản | Read phức tạp (filter theo field entity) |
+ | Rủi ro @Transactional | **Không có** — check trước transaction | **Có** — security interceptor bọc ngoài transaction |
+ 
+### Pitfall thực tế: transaction commit trước khi deny
+ Spring AOP order mặc định:
+ - TransactionInterceptor order = {{Integer.MAX_VALUE}} ({{Ordered.LOWEST_PRECEDENCE}}, chạy **trong cùng**, gần method nhất)
+ - @PostAuthorize interceptor order = {{500}} ({{AuthorizationInterceptorsOrder.POST_AUTHORIZE}}; số order nhỏ hơn = precedence cao hơn = chạy **ngoài**, bao quanh transaction)
+ 
+ Quy trình khi @PostAuthorize từ chối trên endpoint @Transactional:
+ 1. TransactionInterceptor bắt đầu transaction.
+ 2. Method body chạy → mutate DB → flush.
+ 3. TransactionInterceptor commit transaction (hoặc commit khi method trả về bình thường).
+ 4. MethodSecurityInterceptor evaluate @PostAuthorize → false → ném exception.
+ 5. **Transaction đã commit, không rollback được** (exception ném ra ngoài transaction boundary).
+ 
+ > Lưu ý: {{@PostFilter}} cũng chạy sau method (lọc collection trả về) nên có cùng rủi ro post-commit; còn {{@PreFilter}} chạy **trước** method (lọc collection đầu vào) nên không gặp rủi ro này.
+ 
+### Ví dụ đời thực
+ - **Triệu chứng**: Hệ thống đặt hàng (Spring Boot 3, PostgreSQL) ghi nhận một số đơn hàng bị đổi status từ {{PENDING}} sang {{CANCELLED}} bởi user không phải chủ đơn. Log access cho thấy các request {{PUT /orders/10482}} từ user {{U2001}} trả {{403 Forbidden}}, nhưng DB vẫn ghi nhận status change.
+ - **Điều tra**: Endpoint update dùng {{@PostAuthorize("returnObject.customerId == ...")}} kết hợp {{@Transactional}}. Kiểm tra AOP order: security interceptor có precedence cao hơn transaction interceptor (order 500 < {{Integer.MAX_VALUE}}) → commit trước khi kiểm tra authorization.
+ - **Nguyên nhân gốc**: Dùng @PostAuthorize cho endpoint ghi (mutate) — security check chạy sau transaction commit.
+ - **Cách xử lý**: (1) Chuyển sang @PreAuthorize với custom {{PermissionEvaluator}} hoặc service bean check {{existsByIdAndCustomerId}}. (2) Giữ @PostAuthorize chỉ cho GET (read). (3) Thêm test tích hợp: user A PUT order của user B → verify DB **không** thay đổi (status vẫn nguyên), response 403. (4) Cấu hình {{spring.aop.auto=true}} và review order interceptor nếu cần custom.
+ - **Kết quả đo được**: Sau fix, 0 đơn hàng bị thay đổi bởi user không sở hữu trong 90 ngày; test tích hợp chặn 12 ca regression trong CI.
+ 
+### Trả lời mẫu khi phỏng vấn
+ "Em dùng @PostAuthorize khi cần kiểm tra quyền dựa trên object trả về (ví dụ ownerId trong entity vừa load), nhưng **chỉ cho endpoint read (GET)**. Với endpoint ghi (POST/PUT/DELETE), em dùng @PreAuthorize kết hợp service check ownership ({{existsByIdAndCustomerId}}) — như vậy quyền được verify **trước** khi mutate, transaction chỉ commit khi authorization pass. Em từng gặp bug production: @PostAuthorize trên PUT order, attacker đổi status đơn hàng người khác, DB commit xong rồi mới bị 403 — data đã thay đổi mà client nhận lỗi. Root cause: Spring Security interceptor bọc ngoài TransactionInterceptor (order 500 so với {{Integer.MAX_VALUE}} của transaction), nên transaction commit trước khi security deny. Cách sửa: chuyển sang @PreAuthorize + service check, giữ @PostAuthorize cho GET, thêm test âm tính verify DB không mutate khi 403."
+ 
+ > Senior tip: **@PostAuthorize chỉ dùng cho read** — nó evaluate sau method, nên dữ liệu đã có thể thay đổi. Với write: @PreAuthorize + ownership check trong service (trước mutate). Nếu buộc phải check sau khi load entity (ví dụ logic phức tạp trong entity), hãy tách: load entity → check trong service (throw exception) → mới mutate → save. Đừng tin returnObject cho mutating operation.`,
+  follow: [
+    'Tại sao @PostAuthorize interceptor mặc định có precedence cao hơn TransactionInterceptor (order 500 so với Integer.MAX_VALUE)? Có thể đổi không, đổi bằng cách nào?',
+    '@PostFilter lọc collection trả về có rủi ro tương tự không? Khi nào dùng @PostFilter an toàn?',
+    'Làm sao test tự động phát hiện endpoint ghi dùng @PostAuthorize thay vì @PreAuthorize?'
+  ],
+  tags: ['BOLA', '@PostAuthorize', '@PreAuthorize', 'Method Security', 'Transactional', 'Authorization', 'Spring Security']
+},
+{
+  id: 'security-145',
+  topic: 'security',
+  level: 'senior',
+  q: 'API "preview URL" dùng RestClient followRedirects=true, allowlist host partner.example.com. Attacker host hợp lệ redirect 302 sang 169.254.169.254 hoặc localhost:8080. Ngoài ra, attacker dùng @ (userinfo) và decimal/hex IP để bypass parser. Bạn phòng thủ SSRF qua redirect chain và URL parser differential thế nào?',
+  a: `**Tóm tắt:** SSRF qua **redirect chain** xảy ra khi server cho phép tự động follow redirect (301/302/307/308) từ host trong allowlist sang đích nội bộ (metadata cloud, localhost, private IP). Kết hợp **URL parser differential** (Java vs Node vs Go vs curl parse URL khác nhau), attacker bypass allowlist bằng: {{userinfo@}} ({{http://user@host}}), IP decimal ({{http://2130706433/}} = 127.0.0.1), IP hex ({{http://0x7f000001/}}), IPv6 embedding ({{http://[::ffff:127.0.0.1]/}}), URL encoding kép. Phòng thủ: **tắt auto follow redirect**, tự implement redirect loop với **validate IP từng hop**, **pin IP đã resolve** (resolve + connect cùng IP), chặn scheme không phải https, timeout ngắn, egress proxy.
+ 
+### Cơ chế redirect chain SSRF
+ 1. Client cung cấp URL: {{https://partner.example.com/webhook}} (host trong allowlist).
+ 2. Server {{RestClient}} GET → nhận {{302 Found}}, header {{Location: http://169.254.169.254/latest/meta-data/}}.
+ 3. Vì {{followRedirects=true}}, client tự động gọi URL trong Location → **lấy được metadata AWS**.
+ 4. Allowlist chỉ check host **đầu tiên**, không check các hop sau.
+ 
+### URL parser differential — bypass allowlist phổ biến
+ | Payload | Mô tả | Java URI.getHost() | Node new URL().hostname | curl |
+ |---|---|---|---|---|
+ | {{http://user@partner.example.com}} | userinfo @ | host = partner.example.com | host = partner.example.com | host = partner.example.com |
+ | {{http://169.254.169.254@partner.example.com}} | userinfo là IP nội bộ | **host = partner.example.com** (userinfo bỏ qua) | host = partner.example.com | host = partner.example.com |
+ | {{http://2130706433/}} | decimal IP (127.0.0.1) | host = 2130706433 (nguyên chuỗi) | host = 127.0.0.1 (đã chuẩn hóa) | resolve 127.0.0.1 |
+ | {{http://0x7f000001/}} | hex IP | host = 0x7f000001 (nguyên chuỗi) | host = 127.0.0.1 (đã chuẩn hóa) | resolve 127.0.0.1 |
+ | {{http://[::ffff:127.0.0.1]/}} | IPv6 mapped IPv4 | host = [::ffff:127.0.0.1] | hostname = [::ffff:7f00:1] | host = [::ffff:127.0.0.1] |
+ | {{https://partner.example.com@169.254.169.254/}} | host confusion | host = 169.254.169.254 | host = 169.254.169.254 | host = 169.254.169.254 |
+ 
+ > Nguy hiểm nằm ở chỗ validator và tầng kết nối parse/resolve **khác nhau**: Java {{URI.getHost()}} trả nguyên chuỗi {{2130706433}} hay {{0x7f000001}} (không tự đổi thành IP), trong khi Node/curl (và {{InetAddress.getAllByName("2130706433")}} ở Java) lại chuẩn hóa chúng thành {{127.0.0.1}} — allowlist so chuỗi thô sẽ trượt. Tương tự, validator tự cắt chuỗi bằng {{startsWith}}/{{contains}} dễ bị {{userinfo@}} đánh lừa, trong khi parser chuẩn luôn lấy phần **sau** dấu {{@}} làm host. **Không tin parser đơn lẻ** — phải normalize và validate IP sau khi resolve.
+ 
+### Code lỗi: RestClient tự động follow redirect, chỉ check host đầu
+ ~~~java
+ // ❌ NGUY HIỂM: followRedirects đang bật (true), allowlist chỉ host đầu
+ @PostMapping("/preview")
+ public String preview(@RequestParam String url) {
+     URI uri = URI.create(url);
+     if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new IllegalArgumentException("Host không cho phép");
+     
+     return restClient.get()
+         .uri(uri)
+         .retrieve()
+         .body(String.class); // redirect được follow tự động sang mọi hop, không validate lại
+ }
+ ~~~
+ 
+### Code đã sửa: manual redirect loop, validate IP từng hop, pin IP
+ ~~~java
+ // ✅ ĐÚNG: tắt auto redirect, tự validate từng hop
+ private static final int MAX_REDIRECTS = 5;
+ private static final Duration TIMEOUT = Duration.ofSeconds(3);
+ 
+ public String fetchSafe(String url) throws IOException {
+     String currentUrl = url;
+     Set<String> visited = new HashSet<>();
+     
+     for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
+         if (!visited.add(currentUrl)) throw new IOException("Redirect loop");
+         
+         URI uri = URI.create(currentUrl);
+         if (!"https".equals(uri.getScheme())) throw new IOException("Chỉ cho phép HTTPS");
+         if (!ALLOWED_HOSTS.contains(uri.getHost())) throw new IOException("Host không cho phép: " + uri.getHost());
+         
+         // Resolve IP và chặn internal IP TRƯỚC KHI KẾT NỐI
+         InetAddress[] addrs = InetAddress.getAllByName(uri.getHost());
+         for (InetAddress a : addrs) {
+             if (isInternalAddress(a)) throw new IOException("IP nội bộ bị chặn: " + a);
+         }
+         String pinnedIp = addrs[0].getHostAddress(); // pin IP đầu tiên
+         
+         // Request KHÔNG follow redirect (httpClient phải cấu hình followRedirects(NEVER)), connect tới pinnedIp
+         // (thay host bằng IP chỉ là cách minh họa — xem lưu ý SNI/TLS ngay sau code)
+         HttpRequest request = HttpRequest.newBuilder()
+             .uri(URI.create(currentUrl.replace(uri.getHost(), pinnedIp)))
+             .timeout(TIMEOUT)
+             .header("Host", uri.getHost()) // Host header cho virtual hosting phía HTTP (không thay được SNI/TLS)
+             .GET()
+             .build();
+         
+         HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+         
+         if (resp.statusCode() >= 300 && resp.statusCode() < 400) {
+             String location = resp.headers().firstValue("Location").orElse(null);
+             if (location == null) return resp.body();
+             // Resolve redirect URL tương đối/đối tuyệt đối
+             currentUrl = resolveRedirect(currentUrl, location);
+             continue; // validate hop tiếp theo
+         }
+         return resp.body();
+     }
+     throw new IOException("Quá số redirect cho phép");
+ }
+ 
+  private boolean isInternalAddress(InetAddress a) {
+      // isLinkLocalAddress() bao phủ 169.254.0.0/16 (gồm metadata AWS 169.254.169.254)
+      // isSiteLocalAddress() chỉ dành cho IPv6 site-local (fec0::/10, deprecated) — KHÔNG bao phủ RFC1918 IPv4
+      // Phải check RFC1918 thủ công: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+      byte[] addr = a.getAddress();
+      if (addr.length == 4) {
+          int b0 = addr[0] & 0xff;
+          int b1 = addr[1] & 0xff;
+          boolean rfc1918 = (b0 == 10) ||
+              (b0 == 172 && b1 >= 16 && b1 <= 31) ||
+              (b0 == 192 && b1 == 168);
+          boolean cgnat = b0 == 100 && b1 >= 64 && b1 <= 127; // 100.64.0.0/10
+          return a.isLoopbackAddress() || a.isLinkLocalAddress() || rfc1918 || cgnat
+              || a.isAnyLocalAddress() || a.isMulticastAddress();
+      }
+      // IPv6: loopback (::1), link-local (fe80::/10), unique-local (fc00::/7), multicast (ff00::/8)
+      return a.isLoopbackAddress() || a.isLinkLocalAddress()
+          || a.isSiteLocalAddress() // IPv6 unique-local/site-local (fc00::/7, fec0::/10)
+          || a.isAnyLocalAddress() || a.isMulticastAddress();
+  }
+ 
+ private String resolveRedirect(String base, String location) { /* resolve relative/absolute */ }
+ ~~~
+ 
+ > **Lưu ý SNI/TLS (điểm pin IP bằng IP-literal trong URI hay vỡ):** header {{Host}} chỉ là header tầng HTTP, **không thay được SNI** (tiện ích mở rộng trong TLS ClientHello, lấy từ hostname) và **không thay được hostname verification** của chứng thư. Thay host bằng IP trực tiếp trong URI HTTPS sẽ khiến SNI thành IP và chứng thư (cấp cho domain) bị coi là không khớp. Cách làm đúng khi cần pin: giữ nguyên **hostname trong URI/TLS** và custom tầng DNS/connect để nó kết nối tới đúng IP đã validate (ví dụ {{Dns}} tùy biến của OkHttp, hoặc connection manager/DNS resolver của Apache HttpClient), đồng thời vẫn phải gửi Host header cho virtual hosting. Ngoài ra {{currentUrl.replace(host, ip)}} ở trên chỉ là minh họa: thay chuỗi thô có thể thay nhầm cả path/query — bản thật nên dựng URI mới từ scheme/host/port/path/query.
+ 
+### Bảng trade-off
+ | Biện pháp | Bảo vệ | Chi phí |
+ |---|---|---|
+ | Tắt auto follow redirect | Client không tự nhảy hop khi chưa kiểm tra — vẫn phải validate từng hop nếu follow thủ công | Phải tự implement redirect logic |
+ | Validate IP từng hop (resolve + pin) | Chặn DNS rebinding + redirect sang internal | Resolve DNS thêm latency, pin IP cần xử lý SNI |
+ | Allowlist host + scheme HTTPS | Giảm bề mặt tấn công ban đầu | Phải maintain danh sách partner |
+ | Timeout ngắn (3s) | Tránh attacker treo connection | Có thể fail request chậm hợp lệ |
+ | Egress proxy (Envoy/Squid) | Tập trung policy, log, audit | Ops overhead, single point of failure |
+ 
+### Ví dụ đời thực
+ - **Triệu chứng**: Hệ thống preview link (Spring Boot) cho phép user nhập URL bài viết. Log outbound thấy request đến {{169.254.169.254}} từ IP server, tuy nhiên allowlist chỉ có {{partner.example.com}}. AWS metadata bị đọc, IAM role credential rò rỉ.
+ - **Điều tra**: Code dùng {{WebClient.get().uri(url)}} với follow redirect **được bật** trên HTTP client nền. User nhập {{https://partner.example.com/redirector}} → server nhận 302 Location={{http://169.254.169.254/...}}. Allowlist check host={{partner.example.com}} pass, redirect tự động chạy sang metadata.
+ - **Nguyên nhân gốc**: Tin auto redirect, không validate IP đích sau redirect, không pin IP đã resolve.
+ - **Cách xử lý**: (1) Tắt {{followRedirects}}, tự implement redirect loop tối đa 5 hop. (2) Mỗi hop: resolve DNS → chặn internal IP (loopback, link-local, site-local, 169.254, RFC1918, CGNAT) → pin IP → connect tới pinned IP qua custom DNS/connect (giữ nguyên hostname cho SNI/TLS, gửi kèm Host header cho virtual hosting phía HTTP). (3) Chỉ cho HTTPS, timeout 3s. (4) Log từng hop bị chặn kèm URL, IP, userId.
+ - **Kết quả đo được**: 0 request đến metadata/internal IP trong 60 ngày; redirect chain sang IP nội bộ và các dạng decimal/hex IP bị chặn ở bước resolve + validate IP; payload {{userinfo@}} bị chặn vì host trích xuất (phần sau dấu {{@}}) không nằm trong allowlist; log phát hiện 23 lần attacker thử bypass allowlist.
+ 
+### Trả lời mẫu khi phỏng vấn
+ "Em phòng thủ SSRF redirect chain bằng cách **tắt hoàn toàn auto follow redirect** ({{followRedirects=false}}), tự implement vòng lặp redirect tối đa 5 hop. Mỗi hop: parse URL, check allowlist host + scheme HTTPS, resolve DNS lấy tất cả IP, **chặn mọi IP nội bộ** (loopback, link-local, site-local, 169.254 metadata, RFC1918, CGNAT), **pin IP đầu tiên** rồi connect tới đúng IP đó (qua custom DNS/connect, giữ nguyên hostname cho SNI/TLS và gửi kèm Host header cho virtual host phía HTTP). Điều này chống cả redirect chain lẫn DNS rebinding (TOCTOU giữa resolve và connect). Em cũng chuẩn bị cho URL parser differential: không tin {{URI.getHost()}} đơn lẻ, normalize URL (bỏ userinfo, decode, lowercase) rồi validate IP sau resolve. Thực tế em từng xử lý sự cố preview URL bị redirect sang AWS metadata; sau khi pin IP và validate từng hop thì không còn request nào lọt ra nội bộ."
+ 
+ > Senior tip: **Allowlist host là lớp 1, validate IP là lớp 2, pin IP + manual redirect là lớp 3**. Không bao giờ dùng auto follow redirect cho URL do client cung cấp. Nếu có thể, hãy route mọi outbound HTTP qua **egress proxy** (Envoy/Squid) enforce policy tập trung — app chỉ gọi proxy, proxy mới quyết định allow/deny. Log đầy đủ: original URL, resolved IP, hop count, allow/deny reason để audit.
+ 
+### Sơ đồ luồng an toàn (manual redirect + pin IP)
+ 
+ ~~~seq
+ title: SSRF defense: manual redirect + pin IP
+ actors: App | DNS | Target
+ App -> DNS: resolve host (partner.example.com)
+ DNS --> App: IP list (54.123.45.67, ...)
+ App -> App: check IP không internal + pin 54.123.45.67
+ App -> Target: connect 54.123.45.67 (Host: partner.example.com)
+ Target --> App: 302 Location=http://169.254.169.254/...
+ App -> DNS: resolve 169.254.169.254
+ DNS --> App: 169.254.169.254
+ App -> App: detect internal IP -> CHẶN
+ note App..Target: không connect hop 2
+ ~~~
+ 
+ `,
+  follow: [
+    'DNS rebinding short TTL: attacker đổi A record từ IP external sang 169.254.169.254 giữa lúc resolve và connect — pin IP giải quyết thế nào?',
+    'SNI và hostname verification của chứng thư TLS khi connect bằng IP đã pin: giữ Host header có đủ không, cần cấu hình gì thêm?',
+    'IPv6 zone ID (eth0%25) và IPv4-mapped IPv6 (::ffff:192.168.x.x) bypass parser như thế nào?'
+  ],
+  tags: ['SSRF', 'Redirect Chain', 'DNS Rebinding', 'URL Parser Differential', 'Metadata', 'Allowlist', 'Pin IP']
+},
+{
+  id: 'security-146',
+  topic: 'security',
+  level: 'lead',
+  q: 'Hệ thống event-driven dùng Jackson activateDefaultTyping(ptv, NON_FINAL) để deserialize message từ Kafka. PolymorphicTypeValidator cấu hình allowIfSubType("com.myapp.") quá rộng — attacker craft payload với class gadget trong cùng package (hoặc java.util) lọt filter. Bạn thiết kế PTV an toàn và kết hợp ObjectInputFilter cho Java serialization fallback thế nào?',
+  a: `**Tóm tắt:** Jackson default typing ({{@JsonTypeInfo(use=CLASS)}} hoặc {{activateDefaultTyping(ptv, ...)}}) cho phép attacker chỉ định class deserialize qua **type id** trong JSON (mặc định ở dạng wrapper-array ["class", {...}], hoặc property {{@class}} nếu cấu hình include=PROPERTY). **PolymorphicTypeValidator (PTV)** là chốt chặn: nếu cấu hình **quá rộng** ({{allowIfSubType("com.myapp.")}} hoặc {{allowIfBaseType(Object.class)}}) thì gadget trong classpath ({{java.util}}, {{com.myapp}} có gadget) vẫn lọt. Giải pháp: PTV **chặt chẽ** — {{allowIfSubType}} chỉ cho **các interface/sealed class** tự định nghĩa (Builder không có {{denyIfSubType}}, muốn cấm một base type cụ thể như {{Object}} thì dùng {{denyForBaseType}}); kết hợp **ObjectInputFilter (JEP 290/415)** cho Java native serialization (Redis session, JMS, RMI) với whitelist lớp an toàn; **không bao giờ** bật default typing trên dữ liệu không tin cậy nếu không cần polymorphic thực sự.
+ 
+### Jackson default typing hoạt động thế nào
+ Khi bật default typing, Jackson ghi thêm type info vào JSON:
+ 
+ ~~~json
+ ["com.myapp.event.OrderCreated",{"orderId":123,"amount":100}]
+ ~~~
+ 
+ Khi deserialize, Jackson đọc type id (với cấu hình mặc định ở trên type id là phần tử đầu của wrapper-array; nếu cấu hình include=PROPERTY thì type id nằm ở property {{@class}}) và instantiate class đó. Nếu không có PTV hoặc PTV cho phép class đó → **attacker chỉ định class gadget bất kỳ** ({{java.util.PriorityQueue}}, {{org.springframework.beans.factory.config.PropertyPathFactoryBean}}, v.v.) → RCE qua gadget chain.
+ 
+### PTV cấu hình KHÔNG an toàn (phổ biến nhưng sai)
+ ~~~java
+ // ❌ NGUY HIỂM: allowIfSubType prefix quá rộng
+ PolymorphicTypeValidator ptv = BasicPolymorphicTypeValidator.builder()
+     .allowIfSubType("com.myapp.")     // cho TẤT CẢ class dưới package này
+     .allowIfSubType("java.util.")     // cho java.util — CỰC KỲ NGUY HIỂM (PriorityQueue, HashMap gadget)
+     .build();
+ 
+ ObjectMapper mapper = new ObjectMapper();
+ mapper.activateDefaultTyping(ptv, ObjectMapper.DefaultTyping.NON_FINAL);
+ ~~~
+ 
+ - {{allowIfSubType("com.myapp.")}} match mọi class **có sẵn trong classpath** bắt đầu bằng prefix đó — kể cả gadget vô tình nằm trong cùng package của mình.
+ - {{allowIfBaseType(Object.class)}} tương đương **tắt hoàn toàn** validation.
+ 
+### PTV an toàn: deny-by-default, allow interface/sealed class cụ thể
+ ~~~java
+  // ✅ ĐÚNG: chỉ cho interface/sealed class do TA định nghĩa, chặn java.*/org.springframework.*
+  PolymorphicTypeValidator securePtv = BasicPolymorphicTypeValidator.builder()
+      // Chỉ cho các type implement interface/sealed class đã biết
+      // (overload Class khớp mọi subtype của interface; overload String chỉ là khớp tiền tố tên class)
+      .allowIfSubType(DomainEvent.class)      // sealed interface
+      .allowIfSubType(DomainCommand.class)    // sealed interface
+      .allowIfSubType(DomainQuery.class)      // sealed interface
+      // Khi không khớp rule allow nào → trả về INDETERMINATE (chứ không tự DENY).
+      // Để deny-by-default, dùng custom PTV (StrictPtv dưới) hoặc chèn .denyForBaseType(Object.class)
+      .build();
+ 
+ // Hoặc dùng custom PTV kiểm tra class name chính xác
+ // (chữ ký chuẩn của PolymorphicTypeValidator từ Jackson 2.10: (MapperConfig, JavaType))
+ public class StrictPtv extends PolymorphicTypeValidator.Base {
+     private static final Set<String> ALLOWED = Set.of(
+         "com.myapp.event.OrderCreated",
+         "com.myapp.event.OrderCancelled",
+         "com.myapp.command.CreateOrder",
+         "com.myapp.query.GetOrder"
+     );
+     @Override public Validity validateBaseType(MapperConfig<?> ctxt, JavaType baseType) {
+         // Không chặn theo base type (thường là Object/interface) — để validateSubType quyết định theo từng subtype
+         return Validity.INDETERMINATE;
+     }
+     @Override public Validity validateSubType(MapperConfig<?> ctxt, JavaType baseType, JavaType subType) {
+         return ALLOWED.contains(subType.getRawClass().getName()) ? Validity.ALLOWED : Validity.DENIED;
+     }
+     @Override public Validity validateSubClassName(MapperConfig<?> ctxt, JavaType baseType, String subClassName) {
+         return ALLOWED.contains(subClassName) ? Validity.ALLOWED : Validity.DENIED;
+     }
+ }
+ ~~~
+ 
+### Kết hợp ObjectInputFilter cho Java native serialization
+ Nhiều hệ thống legacy dùng Java serialization cho Redis session, JMS message, RMI. Jackson PTV **không bảo vệ** đường này.
+ 
+ ~~~java
+ // ✅ ObjectInputFilter system-wide (JEP 290, Java 9+) — set qua system property hoặc code
+ // Chỉ cho phép: java.util.Collections, java.util.ArrayList, java.util.HashMap, com.myapp.dto.*, java.lang.* (cơ bản)
+ // Cú pháp: maxdepth=10;maxrefs=10000;maxbytes=1048576;com.myapp.dto.*;java.util.ArrayList;java.util.HashMap;java.lang.String;java.lang.Long;java.lang.Object;!*
+ // (java.lang.Object cần có vì pattern của component type cũng khớp mảng của nó, ví dụ Object[] mà ArrayList dùng khi serialize — thiếu thì filter reject cả dữ liệu hợp lệ)
+ 
+ @Configuration
+ public class DeserializationSecurityConfig {
+     @PostConstruct
+     public void configureObjectInputFilter() {
+         String filter = "maxdepth=10;maxrefs=10000;maxbytes=1048576;" +
+             "com.myapp.dto.*;" +                    // DTO của mình
+             "java.util.ArrayList;java.util.HashMap;java.util.LinkedHashMap;" +
+             "java.lang.String;java.lang.Long;java.lang.Integer;java.lang.Boolean;java.lang.Object;" +
+             "java.time.Instant;java.time.LocalDateTime;" +
+             "!*";                                   // DENY all else
+         ObjectInputFilter.Config.setSerialFilter(ObjectInputFilter.Config.createFilter(filter));
+     }
+ }
+ 
+ // Hoặc per-stream (linh hoạt hơn cho context khác nhau)
+ public Object deserializeSafe(byte[] data, ObjectInputFilter customFilter) throws IOException {
+     try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(data))) {
+         // Chỉ set khi có filter riêng; nếu không, JVM-wide filter (nếu đã đặt ở trên) tự áp dụng — setObjectInputFilter(null) sẽ ném NullPointerException
+         if (customFilter != null) ois.setObjectInputFilter(customFilter);
+         return ois.readObject();
+     }
+ }
+ ~~~
+ 
+### Bảng so sánh PTV strategy
+ | Strategy | Bảo vệ | Khó khăn |
+ |---|---|---|
+ | allowIfSubType(prefix) rộng | Dễ config | **Rất yếu** — gadget trong prefix lọt |
+ | allowIfSubType(interface/sealed) | Mạnh — chỉ cho type domain | Cần thiết kế sealed interface/hierarchy |
+ | Custom PTV (whitelist class name chính xác) | **Mạnh nhất** | Maintain danh sách khi thêm event mới |
+ | ObjectInputFilter (Java serialization) | Bắt buộc cho legacy path | Phải biết toàn bộ class cần thiết |
+ 
+### Pitfall thực tế
+ - **Spring Session trên Redis** mặc định dùng JDK serialization ({{JdkSerializationRedisSerializer}}) cho session attributes — blob bị poison trong Redis (khi attacker ghi được vào Redis) sẽ được deserialize mỗi khi app load session đó (kể cả qua actuator {{/actuator/sessions}} để truy vấn). Thiếu ObjectInputFilter thì đây là đường RCE độc lập với Jackson.
+ - **Kafka consumer** dùng {{JsonDeserializer}} với {{trusted.packages=*}} (cấu hình tự đặt kiểu cũ; mặc định hiện nay là {{java.util, java.lang}}) — lớp trusted-packages coi như không chặn class lạ.
+ - **@JsonTypeInfo(use=CLASS, include=WRAPPER_ARRAY)** trên field trong DTO — nếu DTO nhận từ client không tin cậy, attacker inject class name vào vị trí type id (phần tử đầu của wrapper-array) trong field đó.
+ - **Sealed interface** (Java 17+) giúp PTV chặt hơn: {{allowIfSubType(DomainEvent.class)}} chỉ cho permitted subclasses.
+ 
+### Ví dụ đời thực
+ - **Triệu chứng**: Hệ thống xử lý đơn hàng (Spring Boot, Kafka) nhận message {{OrderEvent}} từ topic. Một message độc hại chứa type id trỏ tới gadget class có trong classpath (ví dụ {{java.util.PriorityQueue}} kèm comparator là một gadget) được deserialize, kích hoạt gadget chain → attacker có thể thực thi code tùy ý trong container.
+ - **Điều tra**: Consumer config đặt {{trusted.packages=*}} (cấu hình kiểu cũ tự đặt; mặc định hiện nay của Spring Kafka là {{java.util, java.lang}}) — không validate type. ObjectMapper ở producer bật {{activateDefaultTyping}} với PTV {{allowIfSubType("com.myapp.")}}. Classpath có {{java.util.PriorityQueue}} (thành phần của gadget chain) — không nằm trong prefix nhưng Jackson default typing **ghi type id vào JSON**, attacker gửi JSON chứa type id {{java.util.PriorityQueue}} → lớp kiểm tra trusted-packages của Spring Kafka (dựa trên type header) cho qua vì đặt {{*}}, còn PTV chỉ bảo vệ khi chính ObjectMapper phía consumer được cấu hình bằng nó — PTV đặt ở phía producer không có tác dụng ở đây.
+ - **Nguyên nhân gốc**: (1) Trusted packages config quá rộng. (2) PTV prefix cho phép java.* nếu dev vô tình thêm. (3) Không có ObjectInputFilter cho Java serialization path (Redis session).
+ - **Cách xử lý**: (1) Cấu hình {{spring.kafka.consumer.properties.spring.json.trusted.packages=com.myapp.event,com.myapp.command}} (khóa mà JsonDeserializer đọc là {{spring.json.trusted.packages}}). (2) PTV custom whitelist class name chính xác (StrictPtv). (3) Bật ObjectInputFilter system-wide cho đường Java serialization (Redis session, JMS...) chặn java.util.PriorityQueue, org.apache.commons.collections... — lưu ý ObjectInputFilter chỉ bảo vệ Java serialization, không thay PTV/trusted-packages cho đường Jackson ở trên. (4) Migration sang sealed interface {{DomainEvent}} cho phép {{allowIfSubType(DomainEvent.class)}}. (5) Test: gửi message poison với 10 gadget phổ biến → verify deserialize throw exception.
+ - **Kết quả đo được**: 0 message poison deserialize thành công trong 120 ngày; CI gate chạy SpotBugs + FindSecurityBugs (rule {{DESERIALIZATION_OF_UNTRUSTED_DATA}}) và OWASP Dependency-Check để phát hiện deserialize dữ liệu không tin cậy cùng thư viện chứa gadget đã biết.
+ 
+### Trả lời mẫu khi phỏng vấn
+ "Em không bao giờ bật Jackson default typing trên dữ liệu không tin cậy trừ khi bắt buộc polymorphic. Nếu buộc, em dùng **PolymorphicTypeValidator chặt chẽ**: chỉ whitelist **interface/sealed class** do mình định nghĩa ({{DomainEvent}}, {{DomainCommand}}), hoặc custom PTV validate class name chính xác từ allowlist — **tuyệt đối không** dùng {{allowIfSubType("com.myapp.")}} hay {{allowIfBaseType(Object.class)}}. Cấu hình Spring Kafka {{trusted.packages}} giới hạn đúng package event/command. Song song, đường Java native serialization (Redis session, JMS) phải có **ObjectInputFilter** system-wide: whitelist DTO, collection an toàn, primitives, chặn {{!*}} phần còn lại. Em cũng dùng sealed interface (Java 17+) để PTV tự giới hạn subclasses. Thực tế em từng xử lý incident Kafka consumer deserialize PriorityQueue gadget do trustedPackages=* và PTV prefix quá rộng; sau khi chặt PTV + ObjectInputFilter + trustedPackages thì không còn gadget nào lọt."
+ 
+ > Senior tip: **Default typing là last resort** — ưu tiên DTO cụ thể, không polymorphic. Nếu phải polymorphic: sealed interface + PTV allowIfSubType(sealedInterface) + trusted.packages chặt. ObjectInputFilter **bắt buộc** system-wide (Java 17: {{ObjectInputFilter.Config.setSerialFilter}}), không chỉ per-stream. CI gate: SpotBugs FindSecurityBugs rule {{DESERIALIZATION_OF_UNTRUSTED_DATA}}, OWASP Dependency Check quét gadget trong dependency. Log mọi deserialize fail kèm class name bị từ chối để detect attacker dò classpath.
+ 
+### Sơ đồ luồng deserialize an toàn
+ 
+ ~~~flow
+ title: Deserialize an toàn: PTV + ObjectInputFilter
+ dir: TB
+ Input[JSON/Byte[]]
+ Jackson[Jackson ObjectMapper]
+ PTV[PolymorphicTypeValidator\nwhitelist class/interface]
+ SafeDTO[DomainEvent/Command\nsealed interface]
+ JavaSer[Java ObjectInputStream]
+ OIF[ObjectInputFilter\nwhitelist DTO/collections]
+ Result[Object an toàn]
+ 
+ Input --> Jackson
+ Jackson --> PTV
+ PTV -->|allow| SafeDTO
+ PTV -->|deny| Exception[Deserialize bị từ chối]
+ Input -.->|Java ser| JavaSer
+ JavaSer --> OIF
+ OIF -->|allow| Result
+ OIF -->|deny| Exception
+ ~~~
+ 
+ `,
+  follow: [
+    'Sealed interface vs custom PTV whitelist class name: ưu/nhược điểm khi team thêm event mới hàng tuần?',
+    'ObjectInputFilter pattern syntax chi tiết: maxdepth, maxrefs, maxbytes, array syntax; làm sao test filter không quá chặt chặn legitimate class?',
+    'Spring Kafka JsonDeserializer trusted.packages vs Jackson PTV: layer nào chạy trước, layer nào quyết định cuối?'
+  ],
+  tags: ['Unsafe Deserialization', 'Jackson', 'PolymorphicTypeValidator', 'ObjectInputFilter', 'Default Typing', 'Gadget Chain', 'Sealed Interface', 'Kafka']
+},
 );
