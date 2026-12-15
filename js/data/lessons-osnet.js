@@ -8374,5 +8374,637 @@ final class HandshakeDriver {
   ],
   related: ['osnet-011', 'osnet-013', 'osnet-009'],
   tags: ['codec pipeline', 'frame decoder', 'HTTP parser', 'SSLEngine', 'TLS', 'event loop', 'Netty', 'length-prefixed', 'delimiter', 'chunked encoding', 'handshake', 'ALPN']
+},
+{
+  id: 'lesson-osnet-016',
+  track: 'osnet',
+  order: 16,
+  title: 'TCP mất gói, retransmission và congestion window: vì sao p99 nhảy 3 giây dù CPU rảnh',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích được vì sao TCP phải gửi lại gói bị mất và hai cách phát hiện mất gói: hết thời gian chờ (RTO) và ba ACK trùng (fast retransmit)',
+    'Hiểu congestion window (cwnd) gồm hai giai đoạn slow start (tăng mũ) và congestion avoidance (tăng tuyến tính AIMD), và vì sao mỗi kết nối mới phải đi lại từ đầu',
+    'Tính được throughput bị mất gói bóp nghẹt bằng công thức Mathis: RTT càng lớn và tỉ lệ mất gói càng cao thì throughput một kết nối càng thấp',
+    'Biết nhìn trạng thái thật của socket bằng ss -i (cwnd, ssthresh, retrans, lost) và chọn đúng đòn bẩy ở tầng ứng dụng: tái sử dụng kết nối, giảm RTT, sửa nơi mất gói'
+  ],
+  body: `### Tóm tắt
+TCP không "bắn và quên": mỗi **segment** (đoạn dữ liệu TCP gửi đi) đều phải được bên nhận xác nhận bằng **ACK** (acknowledgement, gói xác nhận đã nhận). Nếu ACK không về đúng hẹn, phía gửi **gửi lại (retransmission)** segment đó. Đồng thời TCP tự giới hạn số segment được gửi mà chưa chờ ACK trong một **congestion window (cwnd, cửa sổ nghẽn)** — lượng dữ liệu "chịu trách nhiệm" với đường mạng tại một thời điểm. Mất gói làm cwnd co lại và lần gửi lại phải chờ theo nhịp **RTO (retransmission timeout, thời gian chờ tối đa trước khi gửi lại)** tăng mũ 200ms, 400ms, 800ms... nên ứng dụng Java thấy p99 nhảy từ 50ms lên 2-3 giây dù CPU và RAM bình thường. Code Java không điều khiển trực tiếp cwnd (kernel quản lý), nhưng hiểu cơ chế này giúp bạn phân biệt "server chậm" với "mạng mất gói", đọc đúng {{ss -i}}, và chọn đòn bẩy thật ở tầng ứng dụng.
+
+### Thuật ngữ cần biết
+- **Segment**: đơn vị dữ liệu TCP chia từ byte stream của ứng dụng để gửi đi; trên đường truyền nó nằm trong một gói tin IP.
+- **Sequence number (số thứ tự)**: số hiệu gán cho từng byte. Nhờ số thứ tự, bên nhận biết gói nào tới trước, gói nào bị thiếu ở giữa.
+- **ACK tích lũy (cumulative ACK)**: ACK xác nhận "tôi đã nhận liên tục tới byte N". Mất một gói ở giữa thì mọi byte sau nó, dù đã tới nơi, vẫn bị giữ lại chờ (giao theo thứ tự).
+- **RTT (round trip time, thời gian khứ hồi)**: thời gian một segment đi tới bên nhận và ACK quay về. Đo bằng mili giây; RTT càng lớn (khác vùng, xuyên lục địa) thì mọi cơ chế chờ càng dài.
+- **RTO (retransmission timeout)**: hạn chót chờ ACK. Quá hạn này mà chưa có ACK cho segment cũ nhất chưa được xác nhận, phía gửi cho là mất gói và gửi lại.
+- **cwnd (congestion window)**: số segment tối đa được phép "bay" trên mạng mà chưa cần ACK mới. Đây là phanh chủ động tự đặt để không làm nghẽn mạng.
+- **rwnd (receive window)**: số byte bên nhận quảng bá là mình còn chỗ chứa. Lượng dữ liệu thực gửi bị chặn bởi min(cwnd, rwnd).
+- **MSS (maximum segment size)**: payload tối đa trong một segment, thường 1460 byte với MTU 1500 (1500 trừ 20 byte header IP và 20 byte header TCP).
+- **ssthresh (slow start threshold)**: ngưỡng chuyển từ slow start sang giai đoạn thăm dò chậm. Thuật ngữ gọi tắt hay gặp trong {{ss -i}}.
+
+### Vì sao phải gửi lại, và TCP phát hiện mất gói bằng hai đường
+Mạng IP chỉ lo chuyển gói đi, không hứa gói sẽ tới nơi: router quá tải có thể lặng lẽ bỏ gói. TCP vì thế đặt quy tắc "gửi phải có biên nhận": gửi segment nào thì chờ ACK của nó. Hai đường phát hiện mất gói:
+
+1. **Đường chậm — chờ RTO**: hết thời gian chờ mà ACK chưa "tới được" byte cần xác nhận, phía gửi gửi lại toàn bộ cửa sổ chưa được xác nhận. RTO được tính từ RTT đo được theo nguyên lý RFC 6298: lấy trung bình đã làm mượt SRTT cộng biên độ dao động (RTO xấp xỉ SRTT + 4×RTTVAR), để đường mạng hơi jitter một chút thì không gửi lại oan. Mỗi lần timeout, RTO nhân đôi (backoff mũ) vì timeout liên tiếp là dấu hiệu mạng đang rất xấu, càng phải chậm lại.
+2. **Đường nhanh — ba ACK trùng (duplicate ACK)**: bên nhận thấy có lỗ hổng ở số thứ tự thì gửi lại ACK cũ cho mỗi segment tới sau lỗ hổng đó. Nhận đủ 3 chiếc ACK trùng, phía gửi biết segment bị thiếu nằm ngay trước byte đã được ACK, lập tức gửi lại nó mà không chờ RTO — gọi là **fast retransmit (gửi lại nhanh)**. Đây là lý do mất một gói không phải lúc nào cũng trễ cả giây: có lưu lượng đi liên tục để sinh ACK trùng thì phục hồi nhanh.
+
+**Điểm mấu chốt mà ứng dụng cảm nhận**: TCP giao dữ liệu cho ứng dụng Java theo đúng thứ tự byte. Một segment mất ở giữa làm đình trệ cả dòng đọc phía sau, dù các segment sau đã tới nơi (đang chờ trong bộ đệm). Hiện tượng này gọi là chặn đầu hàng đợi (head-of-line blocking) ở tầng TCP: một lỗ hổng nhỏ làm tắc cả đoàn xe phía sau.
+
+### Congestion window: thả chậm, tăng mũ, rồi thăm dò tuyến tính
+Gửi ào ạt ngay từ đầu sẽ làm nghẽn đường truyền trước khi biết đường chịu được bao nhiêu. Vì vậy TCP thăm dò năng lực đường mạng bằng cwnd:
+
+~~~flow
+title: cwnd phản ứng khi dữ liệu lưu thông
+dir: TB
+send[Gửi segment theo cwnd và chờ ACK] -> grow{Cwnd còn nhỏ hơn ssthresh?}
+grow -> ss[Cộng 1 MSS cho mỗi ACK: tăng mũ]: còn (slow start)
+grow -> ca[Cộng khoảng 1 MSS mỗi RTT]: không (AIMD)
+ss -> loss{Mất gói được phát hiện?}
+ca -> loss
+loss -> dup{Thấy đủ 3 ACK trùng?}
+dup -> fast[Gửi lại ngay, cwnd giảm một nửa]: có
+dup -> to[Hết RTO: gửi lại, RTO nhân đôi]: không
+fast -> send
+to -> send
+~~~
+
+- **Slow start (khởi động chậm)**: cwnd ban đầu thường là 10 segment (initial window theo RFC 6928). Mỗi segment được ACK thì cwnd cộng thêm 1 segment, nên sau một RTT cwnd gấp đôi: 10 → 20 → 40 → 80... Chỉ vài RTT là đạt tốc độ cao trên đường tốt, nhưng trên đường RTT 100ms thì cũng mất khoảng 400ms mới "nóng máy". Hệ quả thực tế lớn: **mỗi kết nối mới đều phải đi lại quá trình này từ đầu**. Mở kết nối mới cho từng request HTTP trên đường dài nghĩa là request nào cũng trả "phí khởi động" slow start — đây là một lý do nữa (ngoài handshake và TLS) để tái sử dụng kết nối qua pool của bài 002.
+- **Congestion avoidance (né nghẽn, mẫu AIMD)**: khi cwnd đạt ssthresh, TCP chuyển sang tăng chậm: cộng khoảng 1 MSS cho mỗi RTT không mất gói (additive increase) — thăm dò xem đường còn chịu được nữa không. AIMD là viết tắt của tăng tuyến tính, giảm mũ: tăng chậm rãi cộng, nhưng khi mất gói thì nhân đôi giảm (multiplicative decrease): cwnd bị chia đôi ngay. Mô hình Reno kinh điển: mất gói báo bằng fast retransmit thì cwnd giảm nửa rồi tăng tiếp tuyến tính; mất gói báo bằng timeout (đường đã rất xấu) thì cwnd về 1 và đi lại slow start trong khi RTO nhân đôi.
+- **Thuật toán hiện đại**: Linux mặc định dùng CUBIC khi tính cwnd tăng trưởng sau khi mất gói (vẫn thời gian khởi động slow start như trên, khác ở cách tăng khi đường dài và cwnd lớn); BBR không coi mất gói là nghẽn mà mô hình băng thông của đường truyền và RTT tối thiểu để đặt tốc độ gửi. Cả hai chạy trong kernel của máy gửi — ứng dụng Java không chọn trực tiếp, nhưng hãy nhớ khi đọc tài liệu vận hành: đổi thuật toán là việc ở tầng hệ điều hành của host chạy app, phải đo A/B chứ không đổi tuỳ tiện.
+
+### Toán: vì sao mất 1% gói giết chết throughput
+Công thức xấp xỉ của Mathis mô tả throughput một kết nối TCP trưởng thành khi mất gói ngẫu nhiên với tỉ lệ p:
+
+~~~text
+Throughput xấp xỉ = MSS / (RTT x căn bậc hai của p)
+Ví dụ MSS = 1460 byte, p = 1% (căn bậc hai = 0,1):
+- Trong LAN, RTT = 1ms:   1460 / (0,001 x 0,1) = 14.600.000 byte/s, khoảng 117 Mbps
+- Xuyên vùng, RTT = 100ms: 1460 / (0,1 x 0,1)   =    146.000 byte/s, khoảng 1,2 Mbps
+~~~
+
+Cùng một tỉ lệ mất 1%, chỉ đổi RTT từ 1ms lên 100ms đã làm throughput sụt 100 lần. Ba kết luận thực dụng rút ra:
+
+1. RTT là kẻ thù lớn nhất của một kết nối đơn: đặt service gọi nhau khác vùng (cross-region) thì cửa sổ một kết nối bị mất gói sẽ rất thấp.
+2. Giảm tỉ lệ mất gói (sửa tunnel, MTU, điểm nghẽn) hiệu quả hơn mọi tinh chỉnh ở tầng ứng dụng.
+3. Mở nhiều kết nối song song có thể cộng throughput vì mỗi kết nối có cwnd riêng, nhưng đổi lại tốn tải cho hạ tầng và có thể làm điểm nghẽn nặng hơn — chỉ dùng khi đã đo.
+
+### Vì sao code Java thấy p99 nhảy 2-3 giây
+~~~seq
+title: Một segment mất làm đình trệ cả dòng đọc
+actors: App | KernelGui | BenNhan
+App -> KernelGui: write() 64KB dữ liệu
+KernelGui -> BenNhan: gửi các segment theo cwnd
+BenNhan -> KernelGui: ACK còn thiếu 1 segment ở giữa
+KernelGui -> KernelGui: chờ gửi lại, byte sau bị giữ theo thứ tự
+KernelGui -> App: read() trả dữ liệu chậm một nhịp RTO
+~~~
+
+Chuỗi nhân quả trên production thường là: một đợt mất gói vài phần trăm → các luồng (thread) đang chặn trong {{read()}} / {{write()}} của socket Java chờ gửi lại theo nhịp RTO backoff → thread bị giữ lâu làm cạn dần pool kết nối xuống downstream → thêm chờ mượn kết nối → p99 nhảy giây. Nhìn từ ngoài rất giống "downstream chậm" hoặc "pool quá nhỏ", nhưng CPU thấp và log JVM không có GC pause; tăng pool size chỉ tạo thêm kết nối cùng chịu khổ trên đường mất gói. Điểm phân biệt nằm ở trạng thái socket ở kernel (mục dưới), không nằm trong log ứng dụng.
+
+### Chẩn đoán bằng ss -i: nhìn cwnd, retrans và lost thật
+~~~bash
+# Xem một kết nối đã thiết lập tới downstream kèm số liệu TCP chi tiết
+ss -tin dst 203.0.113.10:443
+# cwnd:18 ssthresh:9 rtt:84.2/12.3 mss:1460 retrans:0/137 lost:26
+#                     ^^^^          ^^^^^^^^^^^^^^^^  ^^^^^
+# cwnd nhỏ và hay giảm nửa, retrans/lost tăng liên tục => mất gói thật
+netstat -s | grep -i retrans   # tổng segment gửi lại của máy
+~~~
+
+Đọc bảng giá trị: {{cwnd}} tụt xuống một chữ số và dao động mạnh là dấu hiệu cwnd liên tục bị cắt vì mất gói; {{retrans}} và {{lost}} tăng đều là bằng chứng trực tiếp, không phải suy đoán. {{tcpdump}} trên đường truyền cũng thấy các gói gắn nhãn retransmission. Nguyên tắc chẩn đoán: CPU/RAM/GC bình thường mà p99 nhảy theo từng đợt thì kiểm tra {{ss -tin}} trước khi kết luận downstream chậm.
+
+### Đòn bẩy ở tầng ứng dụng (vì Java không đặt được cwnd)
+Java không có API đặt cwnd hay chọn thuật toán nghẽn; cwnd là trạng thái của kernel cho từng socket. Những việc code và cấu hình app làm được:
+
+1. **Tái sử dụng kết nối (connection pool, bài 002)** — tránh lặp handshake, TLS và slow start cho từng request; trên đường RTT cao, lợi ích này đo được bằng hàng trăm mili giây mỗi kết nối mới.
+2. **Giảm số RTT trên đường gọi**: đặt service cùng vùng/khu vực với downstream khi có thể, gộp nhiều lệnh nhỏ thành một lần gọi lớn. Mọi RTT tiết kiệm được đều rút ngắn cả thời gian khởi động cwnd lẫn nhịp chờ RTO.
+3. **Không bóp buffer thủ công quá nhỏ**: đặt {{SO_RCVBUF}} / {{SO_SNDBUF}} cố định quá nhỏ sẽ chặn cơ chế tự điều chỉnh buffer theo bandwidth-delay product của kernel Linux (autotuning). Chỉ đặt khi có số liệu cụ thể cho trường hợp đó.
+4. **Xử lý gốc mất gói** ở hạ tầng: lệch MTU qua VPN/tunnel, router quá tải, card mạng lỗi. Đây thường là điểm sửa một lần mà hiệu quả nhất.
+5. **Thay đổi thuật toán nghẽn là việc của hệ điều hành host** (ví dụ đặt {{net.ipv4.tcp_congestion_control}} trên máy chạy app): chỉ làm khi có đo lường A/B và quyền quản trị host; container chạy trên host nào thì kernel của host đó quyết định.
+
+### Ví dụ đời thực
+Một service gọi API đối tác xuyên vùng (RTT khoảng 80ms). Bình thường p99 khoảng 60ms. Một tuần nọ p99 nhảy lên 2-3 giây thành từng đợt, CPU chỉ 20%, GC bình thường. Kiểm tra {{ss -tin}} thấy {{retrans}} tăng liên tục, {{lost}} vài chục segment trên mỗi kết nối, cwnd dao động 4-18 thay vì quanh 120 như trước. {{tcpdump}} ghi nhận retransmission dồn dập quanh các đợt p99 nhảy. Theo công thức Mathis, với MSS 1460, RTT 80ms và mất gói 1% thì throughput một kết nối chỉ còn khoảng 1460 / (0,08 × 0,1) = 182.500 byte/s — đủ để các payload vài chục KB bị kéo dài và hàng đợi tích tụ. Điều tra hạ tầng: tunnel VPN có MTU lệch gây phân mảnh và mất gói khoảng 1% sau lần đổi cấu hình mạng. Xử lý: sửa MTU của tunnel cho nhất quán và giảm mất gói xuống dưới 0,01%, đồng thời giữ pool tái sử dụng kết nối. Kết quả: retrans gần như biến mất, p99 về khoảng 70ms, không cần tăng pool size một viên nào.
+
+### Lỗi thường gặp
+- Tăng pool size hoặc số thread khi gốc rễ là mất gói: thêm kết nối cùng khổ, chỉ làm điểm nghẽn nặng hơn và che mất tín hiệu thật.
+- Đặt timeout ở tầng ứng dụng ngắn hơn nhịp backoff của TCP rồi retry chồng lên: tải gửi lại nhân đôi ở hai tầng trong khi tầng TCP đang tự xử lý.
+- Bóp {{SO_SNDBUF}} / {{SO_RCVBUF}} nhỏ với ý định "cho chắc" mà vô tình tắt autotuning của kernel.
+- Kết luận "downstream chậm" chỉ nhìn log app, không kiểm tra {{ss -tin}} xem có retransmission hay không.
+- Mong có API Java đặt cwnd: không tồn tại; cwnd do kernel quản lý, app chỉ ảnh hưởng gián tiếp qua số kết nối, RTT và tỉ lệ mất gói.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **TCP phát hiện mất gói bằng hai đường nào?** → Hết RTO chưa thấy ACK (đường chậm, backoff mũ) và đủ ba ACK trùng (fast retransmit, đường nhanh).
+2. **Slow start tăng cwnd thế nào?** → Mỗi ACK cộng 1 segment, nên sau một RTT cwnd gấp đôi (10 → 20 → 40...), tới khi đạt ssthresh mới chuyển sang tăng tuyến tính.
+3. **Vì sao kết nối mới trên đường RTT cao luôn chậm lúc đầu?** → Phải trả phí handshake rồi đi lại slow start từ initial window khoảng 10 segment; vài RTT đầu kết nối chưa đạt tốc độ.
+4. **Thấy retrans/lost tăng trong ss -i thì sửa gì trước?** → Sửa điểm gây mất gói và giảm RTT/tái sử dụng kết nối; tăng pool size không chữa được mất gói.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi đúng tình huống của câu osnet-031: "p99 nhảy từ 50ms lên 2-3 giây, CPU/RAM bình thường, mất gói khoảng 1% — chuyện gì xảy ra ở tầng TCP và bạn chẩn đoán, xử lý ra sao?" Trả lời senior: nêu rõ hai đường phát hiện mất gói (RTO backoff và fast retransmit), cwnd co lại theo mẫu AIMD và dữ liệu sau lỗ hổng bị giữ theo thứ tự nên luồng Java treo ở read(), dẫn công thức Mathis để giải thích vì sao RTT 80-100ms với 1% mất gói chỉ còn khoảng 1-1,5 Mbps mỗi kết nối, chỉ ra bằng chứng {{ss -tin}} (cwnd sụt, retrans/lost tăng), và kết bằng đòn bẩy thật: sửa điểm mất gói, giảm RTT, tái sử dụng kết nối qua pool — nhấn mạnh tăng pool size không phải cách chữa. Bài tập dưới đây bắt bạn tự mô phỏng cwnd chạy qua các kịch bản mất gói để nhớ con số bằng tay.`,
+  exercises: [
+    {
+      title: 'Mô phỏng congestion window: slow start, AIMD và mất gói',
+      prompt: `Viết class {{CongestionController}} mô phỏng tầng TCP phía gửi của một kết nối (mô hình Reno rút gọn, đơn vị là segment):
+
+- Constructor {{CongestionController(int initialWindow, int ssthresh)}}: cwnd khởi tạo bằng {{initialWindow}}, ngưỡng chuyển giai đoạn bằng {{ssthresh}}. Cả hai phải dương, ngược lại ném {{IllegalArgumentException}}.
+- {{onAck(int ackedSegments)}}: ghi nhận số segment vừa được ACK mới trong lượt này. Nếu cwnd còn nhỏ hơn ssthresh (slow start): {{cwnd += ackedSegments}} (tăng mũ theo RTT). Ngược lại (congestion avoidance): {{cwnd += ackedSegments / cwnd}} bằng phép chia nguyên — khi ackedSegments bằng cwnd thì cộng đúng 1, tức tăng tuyến tính 1 segment mỗi RTT. ackedSegments nhỏ hơn hoặc bằng 0 thì không đổi gì.
+- {{onFastRetransmit()}}: mất gói phát hiện qua 3 ACK trùng. Đếm thêm một lần retransmission, đặt {{ssthresh = max(2, cwnd / 2)}}, rồi {{cwnd = ssthresh}} (giảm một nửa).
+- {{onTimeout()}}: mất gói phát hiện qua RTO. Đếm thêm một lần retransmission và một lần timeout, đặt {{ssthresh = max(2, cwnd / 2)}}, rồi {{cwnd = 1}} (về lại slow start).
+- Getter: {{cwnd()}}, {{ssthresh()}}, {{retransmits()}}, {{timeouts()}}.
+
+Ví dụ kiểm chứng tinh thần: khởi tạo (2, 16), gọi {{onAck(2)}} → cwnd 4; {{onAck(4)}} → 8; {{onAck(8)}} → 16; từ đó mỗi lượt ACK đủ một cửa sổ chỉ cộng thêm 1.`,
+      starter: `class CongestionController {
+    private int cwnd;
+    private int ssthresh;
+    private int retransmits;
+    private int timeouts;
+
+    CongestionController(int initialWindow, int ssthresh) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void onAck(int ackedSegments) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void onFastRetransmit() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void onTimeout() {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int cwnd() { throw new UnsupportedOperationException("TODO"); }
+    int ssthresh() { throw new UnsupportedOperationException("TODO"); }
+    int retransmits() { throw new UnsupportedOperationException("TODO"); }
+    int timeouts() { throw new UnsupportedOperationException("TODO"); }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    static CongestionController grownTo18() {
+        CongestionController c = new CongestionController(2, 16);
+        c.onAck(2); c.onAck(4); c.onAck(8);   // slow start: 4, 8, 16
+        c.onAck(16); c.onAck(17);              // avoidance: 17, 18
+        return c;
+    }
+    public static void main(String[] args) {
+        check("slow start doubles cwnd each round", () -> {
+            CongestionController c = new CongestionController(2, 16);
+            c.onAck(2); eq(4, c.cwnd());
+            c.onAck(4); eq(8, c.cwnd());
+            c.onAck(8); eq(16, c.cwnd());
+        });
+        check("congestion avoidance adds 1 per round", () -> {
+            CongestionController c = new CongestionController(2, 16);
+            c.onAck(2); c.onAck(4); c.onAck(8);
+            c.onAck(16); eq(17, c.cwnd());
+            c.onAck(17); eq(18, c.cwnd());
+        });
+        check("fast retransmit halves cwnd and counts", () -> {
+            CongestionController c = grownTo18();
+            c.onFastRetransmit();
+            eq(9, c.cwnd()); eq(9, c.ssthresh()); eq(1, c.retransmits()); eq(0, c.timeouts());
+            c.onAck(9); eq(10, c.cwnd());
+        });
+        check("timeout resets cwnd to 1 and slow-starts again", () -> {
+            CongestionController c = new CongestionController(10, 64);
+            c.onAck(10); eq(20, c.cwnd());
+            c.onTimeout();
+            eq(1, c.cwnd()); eq(10, c.ssthresh()); eq(1, c.retransmits()); eq(1, c.timeouts());
+            c.onAck(1); eq(2, c.cwnd());
+            c.onAck(2); eq(4, c.cwnd());
+        });
+        check("ssthresh has a floor of 2", () -> {
+            CongestionController c = new CongestionController(3, 64);
+            c.onTimeout();
+            eq(2, c.ssthresh()); eq(1, c.cwnd());
+        });
+        check("non-positive ack changes nothing", () -> {
+            CongestionController c = new CongestionController(5, 64);
+            c.onAck(0); eq(5, c.cwnd());
+            c.onAck(-3); eq(5, c.cwnd());
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `class CongestionController {
+    private int cwnd;
+    private int ssthresh;
+    private int retransmits;
+    private int timeouts;
+
+    CongestionController(int initialWindow, int ssthresh) {
+        if (initialWindow <= 0 || ssthresh <= 0) {
+            throw new IllegalArgumentException("initialWindow and ssthresh must be positive");
+        }
+        this.cwnd = initialWindow;
+        this.ssthresh = ssthresh;
+    }
+
+    void onAck(int ackedSegments) {
+        if (ackedSegments <= 0) return;
+        if (cwnd < ssthresh) {
+            cwnd += ackedSegments;            // slow start: mỗi ACK cộng 1 segment
+        } else {
+            cwnd += ackedSegments / cwnd;     // avoidance: cộng dồn xấp xỉ 1 segment mỗi RTT
+        }
+    }
+
+    void onFastRetransmit() {
+        retransmits++;
+        ssthresh = Math.max(2, cwnd / 2);
+        cwnd = ssthresh;
+    }
+
+    void onTimeout() {
+        retransmits++;
+        timeouts++;
+        ssthresh = Math.max(2, cwnd / 2);
+        cwnd = 1;
+    }
+
+    int cwnd() { return cwnd; }
+    int ssthresh() { return ssthresh; }
+    int retransmits() { return retransmits; }
+    int timeouts() { return timeouts; }
+}`,
+      hints: [
+        '{{onAck}} rẽ nhánh theo điều kiện {{cwnd < ssthresh}}: đúng thì cộng thẳng số segment vừa ACK, sai thì cộng {{ackedSegments / cwnd}} (chia nguyên).',
+        'Cả hai đường mất gói đều đặt {{ssthresh = max(2, cwnd / 2)}} trước; khác nhau ở chỗ fast retransmit đặt cwnd bằng ssthresh mới, còn timeout đặt cwnd bằng 1.',
+        'Đừng quên đếm số lần: fast retransmit và timeout đều tăng retransmits, chỉ timeout mới tăng timeouts.'
+      ],
+      explain: `Bài tập mô phỏng đúng hình dạng của mẫu Reno kinh điển để bạn nhớ bằng tay ba con số hay bị hỏi phỏng vấn: slow start **gấp đôi mỗi RTT** (mỗi ACK cộng 1 segment nên một RTT đủ ACK thì cwnd tăng gấp đôi), congestion avoidance **cộng 1 segment mỗi RTT** (AIMD: additive increase), và mất gói thì **nhân đôi giảm** — fast retransmit chia đôi cwnd, timeout đưa cwnd về 1.
+
+Ba điểm cần hiểu đúng khi đối chiếu với kernel thật:
+
+- Kernel cộng phần lẻ theo từng ACK bằng số thực (mỗi ACK cộng MSS × MSS / cwnd), cộng dồn qua một RTT đủ thì thành đúng khoảng 1 MSS. Bản chia nguyên ở đây là rút gọn để test xác định; hành vi nhìn thấy từ {{ss -i}} vẫn là tăng chậm tuyến tính.
+- Linux mặc định dùng CUBIC thay cho Reno ở giai đoạn tránh nghẽn và tăng trưởng theo hàm bậc ba theo thời gian từ lần mất gói cuối; BBR lại không dựa vào mất gói mà mô hình băng thông và RTT tối thiểu. Cả ba đều chung một tinh thần: thăm dò cho tới khi gặp dấu hiệu nghẽn rồi lùi lại — đó là phần ứng dụng Java cảm nhận được qua độ trễ và trạng thái socket.
+- Ứng dụng Java không gọi được các hàm này: controller chạy trong kernel theo từng socket. Giá trị của bài tập là đọc đúng {{ss -i}} (cwnd tụt một chữ số, retrans/lost tăng) và chọn đúng đòn bẩy: tái sử dụng kết nối để khỏi trả phí slow start, giảm RTT, sửa điểm mất gói — thay vì tăng pool size.
+
+Lỗi hay gặp trong bài: quên đặt sàn {{max(2, ...)}} cho ssthresh khiến cwnd kẹt ở 0 hoặc 1; để nhánh avoidance cộng thẳng ackedSegments như slow start làm cwnd bùng nổ mũ ngay cả sau khi đã qua ngưỡng; đếm timeout vào cả hai bộ đếm hoặc quên bộ đếm retransmits ở một trong hai đường mất gói.`
+    }
+  ],
+  check: [
+    {
+      q: 'p99 nhảy từ 50ms lên 2-3 giây thành từng đợt, CPU/RAM bình thường, mạng mất gói khoảng 1%. Cơ chế ở tầng TCP là gì?',
+      options: [
+        'GC pause dài do heap đầy',
+        'Mất gói khiến TCP chờ gửi lại theo nhịp RTO backoff 200ms, 400ms, 800ms..., đồng thời cwnd co lại và dữ liệu sau lỗ hổng bị giữ theo thứ tự',
+        'Downstream xử lý chậm nên thread chờ ở tầng ứng dụng',
+        'TLS handshake lại từ đầu cho mỗi request'
+      ],
+      answer: 1,
+      explain: 'Đáp án đúng là cơ chế retransmission của TCP: segment mất phải chờ hết RTO (nhân đôi mỗi lần) hoặc chờ đủ 3 ACK trùng mới gửi lại nhanh, cwnd bị cắt làm throughput sụt, và dữ liệu phía sau lỗ hổng bị giữ vì TCP giao theo thứ tự. GC pause sẽ thấy trong log GC và CPU cao; downstream chậm thì không giải thích được phân bố lỗi theo đợt mất gói; TLS handshake không lặp theo đợt như vậy khi kết nối được tái sử dụng.'
+    },
+    {
+      q: 'Một kết nối mới bắt đầu slow start với initial window 10 segment. Sau một RTT nhận đủ 10 ACK, cwnd tăng thành bao nhiêu (theo mô hình lý thuyết)?',
+      options: ['11 segment', '20 segment', '100 segment', 'Không đổi cho tới khi đầy buffer nhận'],
+      answer: 1,
+      explain: 'Slow start cộng 1 segment cho mỗi ACK: 10 ACK thì cộng 10, cwnd từ 10 lên 20 tức gấp đôi sau một RTT. Cộng 1 mỗi RTT là giai đoạn congestion avoidance sau khi qua ssthresh; 100 là nhầm với tăng mũ theo số RTT (10 nhân đôi vài lần) chứ không phải một RTT; buffer nhận (rwnd) là giới hạn phía nhận, không quyết định tốc độ tăng của slow start.'
+    },
+    {
+      q: 'MSS 1460 byte, RTT 100ms, tỉ lệ mất gói 1%. Theo công thức Mathis xấp xỉ, throughput một kết nối khoảng bao nhiêu?',
+      options: [
+        '146 KB/s (khoảng 1,2 Mbps)',
+        '14,6 MB/s (khoảng 117 Mbps)',
+        '146 MB/s',
+        'Không đổi, vẫn bằng băng thông đường truyền'
+      ],
+      answer: 0,
+      explain: 'Throughput xấp xỉ = MSS / (RTT × căn bậc hai của p) = 1460 / (0,1 × 0,1) = 146.000 byte/s, khoảng 1,2 Mbps. Con số 14,6 MB/s là kết quả ở RTT 1ms trong LAN; 146 MB/s sai lệch một nghìn lần; và mất gói ngẫu nhiên bóp throughput qua cwnd dù băng thông thô của đường truyền lớn hơn nhiều.'
+    },
+    {
+      q: 'Fast retransmit khác timeout ở điểm nào?',
+      options: [
+        'Fast retransmit chờ hết RTO rồi gửi lại và đặt cwnd bằng 1',
+        'Fast retransmit phát hiện mất gói từ 3 ACK trùng nên gửi lại ngay không chờ RTO, và giảm cwnd một nửa',
+        'Hai cơ chế giống hệt nhau, chỉ khác tên gọi',
+        'Fast retransmit chỉ xảy ra khi kết nối đã đóng'
+      ],
+      answer: 1,
+      explain: 'Ba ACK trùng cho thấy bên nhận đang thiếu đúng một segment và vẫn nhận được lưu lượng phía sau, nên phía gửi gửi lại ngay và giảm cwnd một nửa (bắt đầu lại bằng ssthresh mới). Timeout mới là đường chậm: chờ RTO với backoff nhân đôi và đưa cwnd về 1. Hai đường khác nhau cả về tín hiệu kích hoạt lẫn mức trừng phạt cwnd, và fast retransmit không liên quan tới trạng thái đóng kết nối.'
+    }
+  ],
+  related: ['osnet-031', 'osnet-006', 'osnet-040', 'osnet-038'],
+  tags: ['TCP', 'congestion window', 'cwnd', 'slow start', 'AIMD', 'retransmission', 'RTO', 'fast retransmit', 'Mathis', 'ss -i', 'mất gói', 'connection pool']
+},
+{
+  id: 'lesson-osnet-017',
+  track: 'osnet',
+  order: 17,
+  title: 'Nhiều event loop: boss/worker, channel affinity và một loop chậm không kéo chết cả server',
+  level: 'senior',
+  minutes: 40,
+  goals: [
+    'Giải thích được vì sao một event loop duy nhất (bài 005) bị giới hạn bởi một core CPU và một handler chậm sẽ chặn mọi kết nối trên loop đó',
+    'Hiểu mô hình boss/worker của Netty: boss chỉ accept kết nối mới, worker xử lý đọc/ghi, và mỗi channel bị gán cố định vào đúng một worker (channel affinity) suốt vòng đời',
+    'Nêu được vì sao không chuyển một channel đang sống sang loop rảnh khác: thứ tự byte của stream và quyền sở hữu trạng thái bởi một thread duy nhất',
+    'Phân biệt SO_REUSEPORT (kernel chia tải khi bind) với SO_REUSEADDR, và biết các lỗi kinh điển khi chạy nhiều loop: tự deadlock trên loop, sửa state channel từ thread lạ, tưởng thêm loop sẽ cân lại kết nối cũ'
+  ],
+  body: `### Tóm tắt
+Bài 005 mô hình hoá một event loop duy nhất phục vụ nhiều kết nối không chặn: ít thread, không tốn bộ nhớ cho hàng nghìn thread, nhưng loop đó chạy trên **một core duy nhất**. Máy 8 core mà chỉ dùng một loop thì 7 core đứng nhìn, throughput chạm trần ở một core; và một handler chậm (nhất là gọi JDBC blocking ngay trong handler) sẽ giữ thread loop lại và làm trễ mọi kết nối trên loop đó. Production xử lý bằng cách **nhân bản reactor thành một nhóm loop**: một (hoặc vài) **boss loop** chỉ làm nhiệm vụ accept kết nối mới, còn **worker loop** (thường bằng số core hoặc gấp đôi số core) chia nhau xử lý đọc/ghi. Mỗi channel (một kết nối) được gán cố định vào đúng một worker trong suốt vòng đời — quy tắc gọi là **channel affinity (gắn chặt theo kênh)**. Cái giá của gắn chặt là mất cân bằng cục bộ (một channel nặng ghim vào một loop), cái lợi là trạng thái của channel chỉ do một thread chạm vào nên không cần lock và thứ tự byte được giữ nguyên.
+
+### Thuật ngữ cần biết
+- **Reactor (mô hình phản ứng)**: mẫu thiết kế một vòng lặp chờ sự kiện sẵn sàng (có dữ liệu đọc, viết được, có kết nối mới) rồi gọi handler xử lý tương ứng.
+- **Boss loop / worker loop**: trong Netty, bossGroup chỉ chấp nhận kết nối mới từ cổng listen; workerGroup chịu trách nhiệm đọc/ghi cho các channel đã nhận. Tách riêng để accept không bị nghẽn bởi xử lý dữ liệu.
+- **Channel**: một kết nối (hoặc cổng listen) đã đăng ký vào một event loop; toàn bộ sự kiện của nó mãi mãi chạy trên loop đó.
+- **Channel affinity (gắn chặt)**: channel thuộc về đúng một loop từ lúc được accept tới lúc đóng; không di chuyển giữa các loop.
+- **Hàng đợi của loop (task queue)**: mỗi loop có hàng đợi riêng kiểu nhiều người gửi, một người tiêu thụ. Mọi việc cho channel (đọc, ghi, đóng, task chéo thread) đều xếp hàng ở đây và chạy trên thread của loop.
+- **Round-robin (xoay vòng)**: cách gán mặc định "lần lượt 0, 1, 2, 0, 1..." cho channel mới vào các worker; đơn giản, xác định, nhưng mù tải.
+- **Hot loop (loop nóng)**: tình trạng một worker ôm channel nặng và bão hoà trong khi worker khác rảnh, do channel cũ không được cân lại.
+
+### Vì sao một loop là không đủ
+Hai giới hạn độc lập của một loop duy nhất:
+
+1. **Giới hạn một core**: event loop là một thread xử lý tuần tự; phần việc đắt CPU như giải nén, mã hoá TLS, parse JSON lớn đều chạy trên thread đó. Trên máy 8 core, một loop bão hoà lúc tổng CPU của tiến trình mới khoảng một phần tám — phần còn lại rảnh mà throughput vẫn chạm trần, độ trễ xếp hàng trong loop tăng dần.
+2. **Giới hạn một handler chậm**: handler của một channel mà gọi database bằng JDBC (giao thức chặn, chờ kết quả trả về mới đi tiếp) trong 200ms sẽ giữ thread loop 200ms đó. Mọi channel trên cùng loop phải chờ sau nó: đóng băng cục bộ theo phạm vi loop. Đây là cùng một bài học "không chặn event loop" của các bài 007 và 009, nhưng khi có nhiều loop thì phạm vi thiệt hại thu hẹp lại theo từng loop — đó chính là một phần lợi ích của việc nhân bản reactor, cộng với việc dùng đủ core.
+
+### Boss/worker và cách channel được phân về các loop
+~~~flow
+title: Boss accept rồi giao channel cho worker
+dir: LR
+boss[Boss: accept kết nối mới] -> pick{Gán xoay vòng worker}
+pick -> w0[Worker 0: channel 0,3,6]
+pick -> w1[Worker 1: channel 1,4,7]
+pick -> w2[Worker 2: channel 2,5,8]
+~~~
+
+Luồng từng bước: boss chấp nhận (accept) kết nối mới → chọn worker kế tiếp theo vòng tròn → đăng ký channel vào đúng worker đó → từ nay mọi sự kiện đọc/ghi/đóng của channel xếp vào hàng đợi của worker và chạy trên thread của worker. Netty mặc định đặt số worker là gấp đôi số core (con số khởi điểm để bù thời gian chờ I/O, không phải luật), boss thường một loop là đủ vì accept rất rẻ so với xử lý dữ liệu. Vượt xa số core thì thêm thread chỉ gây tranh chấp cache và chuyển ngữ cảnh; ít hơn số core thì phí core. Con số đúng phải đo bằng CPU của từng thread loop khi tải thật, không lấy mặc định làm chân lý.
+
+Ba việc tuân thủ khi nhiều loop cùng chạy:
+
+- **Gửi việc chéo thread phải qua đúng loop**: code ở thread ngoài (thread nghiệp vụ, callback của thư viện) muốn chạm vào một channel thì xếp task vào hàng đợi của loop sở hữu channel đó. Netty làm việc này thay bạn khi gọi ghi dữ liệu lên channel; tự sửa trực tiếp buffer hay trạng thái channel từ thread lạ phá vỡ quy tắc một chủ sở hữu và gây race khó truy vết.
+- **Không bao giờ chặn thread loop**: JDBC, gọi HTTP đồng bộ, ngủ (sleep), chờ khóa trong handler đều giữ loop. Việc chặn phải offload sang executor riêng rồi nối kết quả về lại đúng loop của channel (bài 007/009) — và ngay cả khi đã offload, downstream dùng chung (ví dụ connection pool xuống DB) bão hoà vẫn kéo mọi loop xuống cùng lúc; nhiều loop không cứu được tài nguyên chung đã cạn.
+- **Không tự deadlock trên loop**: thread loop mà chặn chờ một kết quả mà việc hoàn tất kết quả đó lại xếp hàng sau trong chính loop đó thì chờ mãi. Triệu chứng là một loop thread đứng yên trong thread dump, không chạy, không thoát. Cách tránh: không block trên loop, công việc chờ đợi đẩy sang executor khác.
+
+### Vì sao không chuyển channel sang loop rảnh (vấn đề mất cân bằng)
+Câu hỏi phỏng vấn kinh điển đi kèm: "một worker đang quá tải, sao không chuyển bớt channel sang worker rảnh?" Ba lý do:
+
+1. **Thứ tự byte của một stream**: dữ liệu của một kết nối TCP là một dòng có thứ tự; hai thread cùng đọc một dòng sẽ xén đoạn và xáo thứ tự. Chỉ một thread đọc stream theo tuần tự mới giữ đúng ngữ nghĩa.
+2. **Quyền sở hữu trạng thái**: buffer đọc dở, bộ máy trạng thái giao thức, pipeline của channel được thiết kế để chỉ một thread chạm vào nên không cần lock. Chuyển loop giữa chừng đồng nghĩa chuyển chủ sở hữu: phải chờ mọi task đang chạy của channel xong, đăng ký lại với selector của loop mới, xử lý dữ liệu đã đọc dở — đắt và dễ sai, nên thực tế không ai chuyển.
+3. **Hệ quả chấp nhận được**: thêm worker sau khi chạy chỉ áp dụng cho kết nối mới. Kết nối sống lâu (WebSocket, HTTP/2 dài hạn) giữ loop cũ tới khi đóng, nên hệ thống mới được cân bằng thật sau lần khởi động lại hoặc khi kết nối cũ tự thay mới. Trong đợt triển khai, nhóm vận hành biết điều này và không tưởng rằng bật thêm loop là cân lại tải ngay.
+
+Mất cân bằng còn có một nguồn nữa: gán xoay vòng (round-robin) không biết tải. Một channel nặng (broadcast, tải file lớn) làm loop của nó nóng dù số channel mỗi loop bằng nhau. Cách xử lý trong thực tế là tách loại lưu lượng (nhóm loop riêng cho broadcast), điều tiết bằng backpressure trong từng channel như bài 007, và chấp nhận rằng một stream đơn lẻ không thể chia cho nhiều loop.
+
+### SO_REUSEPORT: để kernel chia tải thay vì boss
+Có một cách chia tải khác ở tầng thấp hơn: với tuỳ chọn socket {{SO_REUSEPORT}} (Linux từ kernel 3.9), nhiều socket có thể cùng bind một cổng; kernel dùng hàm băm của bộ bốn giá trị (địa chỉ IP nguồn, cổng nguồn, địa chỉ IP đích, cổng đích) để chọn một socket nhận kết nối mới. Hệ quả: cùng một client luôn vào cùng một worker (affinity sinh ra từ kernel), không cần tiến trình boss đứng giữa, và mỗi worker tự có accept queue của riêng mình. Nginx dùng mô hình nhiều worker process bind cùng cổng bằng cách này. Trong Java NIO có {{StandardSocketOptions.SO_REUSEPORT}} (từ Java 9), nhưng khả năng hỗ trợ phụ thuộc hệ điều hành nên phải kiểm tra môi trường chạy thật. Phân biệt rõ với {{SO_REUSEADDR}} của câu osnet-033: reuseaddr chỉ cho phép bind lại một cổng đang ở TIME_WAIT, không chia tải gì cả.
+
+| Mô hình | Số thread xử lý | Một handler chậm ảnh hưởng | Độ phức tạp |
+|---|---|---|---|
+| Thread-per-connection | Mỗi kết nối một thread | Chỉ kết nối đó, nhưng tốn RAM và khó chứa hàng chục nghìn kết nối | Logic đơn giản, vận hành nặng |
+| Một event loop | 1 | Mọi kết nối trên loop đó | Trung bình |
+| Nhiều loop gắn chặt (boss/worker) | Khoảng số core | Chỉ các kết nối cùng loop sở hữu | Cao nhất: quản lý vòng đời và tải chéo loop |
+
+### Ví dụ đời thực
+Một máy chủ WebSocket 8 core phục vụ 60.000 kết nối bằng một boss và một worker cho "gọn code". Giờ cao điểm: tổng CPU của tiến trình chỉ khoảng 13% nhưng một core bão hoà 100%, độ trễ hàng đợi trong loop tăng, thông điệp gửi chậm dần ở mọi phòng chat. Chuyển sang 8 worker: throughput từ khoảng 90.000 thông điệp/giây lên khoảng 410.000 thông điệp/giây, CPU tổng khoảng 85% — không tuyến tính vì vẫn còn khoá dùng chung ở tầng nghiệp vụ và cache phía dưới, nhưng hết nghẽn một core. Vẫn còn một hot loop: vài chục channel broadcast phòng lớn mở đúng lúc dồn vào worker 3 theo vòng xoay vòng. Thay vì chuyển channel đang sống (không làm được như đã nêu), đội vận hành tách lưu lượng broadcast sang một nhóm loop riêng và để kết nối cũ tự thay mới khi client nối lại. Vụ việc không cần đổi giao thức, chỉ đổi cách nhân bản reactor và thói quen không chặn loop.
+
+### Lỗi thường gặp
+- Gọi JDBC hoặc HTTP client đồng bộ ngay trong handler của loop: một truy vấn chậm đóng băng mọi channel cùng loop, nhìn như "sập một phần server".
+- Sửa trực tiếp trạng thái và buffer của channel từ thread nghiệp vụ thay vì xếp task lên đúng loop sở hữu channel.
+- Thread loop chặn chờ kết quả mà chính loop đó phải hoàn tất → tự deadlock khó nhận ra vì không có exception nào ném ra.
+- Tưởng tăng số worker sau khởi động sẽ chia lại các kết nối cũ: vòng xoay vòng chỉ áp dụng cho kết nối mới, kết nối dài hạn giữ loop cũ.
+- Để số worker vượt xa số core với kỳ vọng nhanh hơn: thêm thread tranh chấp CPU và cache, latency dao động tệ hơn.
+- Nhầm {{SO_REUSEPORT}} với {{SO_REUSEADDR}}: cái trước chia tải ở kernel theo hàm băm bốn giá trị, cái sau chỉ cho bind lại cổng đang TIME_WAIT.
+- Kỳ vọng nhiều loop cứu được khi downstream dùng chung đã cạn: connection pool xuống DB đầy thì mọi loop cùng chờ mượn kết nối, nhân bản thread không tạo thêm tài nguyên chung.
+
+### Kiểm tra nhanh (nhớ cho phỏng vấn)
+1. **Một event loop trên máy 8 core bão hoà thì CPU tổng của tiến trình khoảng bao nhiêu?** → Khoảng một phần tám, vì một loop là một thread chạy trên một core.
+2. **Boss loop làm gì, worker loop làm gì?** → Boss chỉ accept kết nối mới và gán channel cho worker; worker đăng ký channel vào selector của mình và xử lý mọi sự kiện đọc/ghi/đóng của nó.
+3. **Vì sao channel không được chuyển sang loop rảnh khi loop hiện tại quá tải?** → Stream phải có một chủ sở hữu duy nhất để giữ thứ tự byte và tránh lock; chuyển chủ sở hữu giữa chừng tốn kém, dễ sai và thực tế không làm.
+4. **SO_REUSEPORT chia tải thế nào?** → Kernel băm bộ bốn giá trị của kết nối để chọn socket cùng bind một cổng, nên cùng một client luôn vào cùng một worker mà không cần boss đứng giữa.
+
+### Liên hệ phỏng vấn
+Interviewer hay hỏi: "Netty dùng bao nhiêu thread để xử lý kết nối?", "Sao channel không chuyển sang event loop rảnh hơn?", "Một handler bị chặn thì chuyện gì xảy ra?" Trả lời senior: nêu rõ mô hình boss/worker với số worker khởi điểm thường gấp đôi số core rồi đo lại bằng CPU thực tế, nhấn mạnh channel affinity — một channel một loop suốt vòng đời để giữ thứ tự byte và không cần lock trạng thái — giải thích hệ quả hai mặt của gắn chặt (một handler chậm chỉ tê liệt các channel cùng loop, và thêm loop không cân lại kết nối cũ), phân biệt {{SO_REUSEPORT}} ở tầng kernel với {{SO_REUSEADDR}}, và chốt bằng kỷ luật không chặn thread loop và không tự deadlock chờ kết quả trên chính loop đó. Bài tập dưới đây bắt bạn tự mô phỏng việc gán vòng tròn, tính gắn chặt ổn định và tính cô lập giữa các loop bằng Java thuần.`,
+  exercises: [
+    {
+      title: 'Mô phỏng multi-loop reactor: gán xoay vòng, gắn chặt và cô lập từng loop',
+      prompt: `Viết class {{MultiLoopReactor}} mô phỏng một nhóm worker loop (mô hình đơn luồng xác định: test tự gọi {{runLoop}} để chạy từng loop, không cần thread thật):
+
+- Constructor {{MultiLoopReactor(int workerCount)}}: số worker loop, phải dương, ngược lại ném {{IllegalArgumentException}}.
+- {{assignChannel(int channelId)}}: gán channel vào worker theo vòng xoay vòng cho channel mới (channel đầu tiên vào loop 0, tiếp theo 1, 2, rồi lại 0...). Nếu channel đã được gán trước đó thì trả lại loop cũ và **không tốn lượt** xoay vòng. Trả về số thứ tự loop sở hữu channel.
+- {{loopOf(int channelId)}}: loop sở hữu channel, hoặc -1 nếu channel chưa được gán.
+- {{submit(int channelId, String task)}}: xếp một việc vào hàng đợi của loop sở hữu channel. Channel chưa được gán thì ném {{IllegalArgumentException}}.
+- {{runLoop(int loop)}}: chạy hết các việc đang chờ của loop đó theo đúng thứ tự FIFO, trả về danh sách các việc đã chạy theo thứ tự; hàng đợi của loop đó trống sau khi chạy, các loop khác không bị ảnh hưởng. Loop ngoài phạm vi ném {{IllegalArgumentException}}.
+- {{pending(int loop)}}: số việc đang chờ ở loop đó (loop ngoài phạm vi ném {{IllegalArgumentException}}).
+- {{channelCount(int loop)}}: số channel đang thuộc loop đó (loop ngoài phạm vi ném {{IllegalArgumentException}}).`,
+      starter: `import java.util.*;
+
+class MultiLoopReactor {
+    MultiLoopReactor(int workerCount) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int assignChannel(int channelId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int loopOf(int channelId) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    void submit(int channelId, String task) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    List<String> runLoop(int loop) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int pending(int loop) {
+        throw new UnsupportedOperationException("TODO");
+    }
+
+    int channelCount(int loop) {
+        throw new UnsupportedOperationException("TODO");
+    }
+}`,
+      tests: `public class Main {
+    static int passed = 0, total = 0;
+    static void check(String name, Runnable r) {
+        total++;
+        try { r.run(); passed++; System.out.println("PASS " + name); }
+        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }
+    }
+    static void eq(Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            throw new AssertionError("expected " + expected + " got " + actual);
+    }
+    public static void main(String[] args) {
+        check("round-robin assignment of new channels", () -> {
+            MultiLoopReactor r = new MultiLoopReactor(3);
+            eq(0, r.assignChannel(100));
+            eq(1, r.assignChannel(101));
+            eq(2, r.assignChannel(102));
+            eq(0, r.assignChannel(103));
+            eq(1, r.assignChannel(104));
+            eq(2, r.channelCount(0)); eq(2, r.channelCount(1)); eq(1, r.channelCount(2));
+        });
+        check("affinity is stable and re-assign consumes no turn", () -> {
+            MultiLoopReactor r = new MultiLoopReactor(3);
+            eq(0, r.assignChannel(100));
+            eq(1, r.assignChannel(101));
+            eq(0, r.assignChannel(100));   // gán lại: trả loop cũ, không tốn lượt
+            eq(2, r.assignChannel(102));   // lượt kế tiếp vẫn là loop 2
+            eq(0, r.loopOf(100)); eq(-1, r.loopOf(999));
+        });
+        check("runLoop drains only its own queue, FIFO order", () -> {
+            MultiLoopReactor r = new MultiLoopReactor(2);
+            r.assignChannel(1);  // loop 0
+            r.assignChannel(2);  // loop 1
+            r.assignChannel(3);  // loop 0
+            r.submit(2, "b1");
+            r.submit(1, "a1");
+            r.submit(3, "a2");
+            r.submit(2, "b2");
+            eq(List.of("a1", "a2"), r.runLoop(0));
+            eq(0, r.pending(0)); eq(2, r.pending(1));   // loop 1 chưa bị đụng tới
+            eq(List.of("b1", "b2"), r.runLoop(1));
+            eq(0, r.pending(1));
+        });
+        check("submit to unknown channel is rejected", () -> {
+            MultiLoopReactor r = new MultiLoopReactor(2);
+            try { r.submit(42, "x"); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        check("invalid worker count and loop index are rejected", () -> {
+            try { new MultiLoopReactor(0); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+            MultiLoopReactor r = new MultiLoopReactor(2);
+            try { r.runLoop(99); throw new AssertionError("phai nem IllegalArgumentException"); }
+            catch (IllegalArgumentException expected) { }
+        });
+        System.out.println("RESULT " + passed + "/" + total);
+    }
+}`,
+      reference: `import java.util.*;
+
+class MultiLoopReactor {
+    private final int workerCount;
+    private final Map<Integer, Integer> owner = new HashMap<>();
+    private final List<Deque<String>> queues = new ArrayList<>();
+    private int nextWorker = 0;
+
+    MultiLoopReactor(int workerCount) {
+        if (workerCount <= 0) throw new IllegalArgumentException("workerCount phai duong");
+        this.workerCount = workerCount;
+        for (int i = 0; i < workerCount; i++) queues.add(new ArrayDeque<>());
+    }
+
+    int assignChannel(int channelId) {
+        Integer existed = owner.get(channelId);
+        if (existed != null) return existed;
+        int loop = nextWorker % workerCount;
+        nextWorker++;
+        owner.put(channelId, loop);
+        return loop;
+    }
+
+    int loopOf(int channelId) {
+        return owner.getOrDefault(channelId, -1);
+    }
+
+    void submit(int channelId, String task) {
+        int loop = loopOf(channelId);
+        if (loop < 0) throw new IllegalArgumentException("channel chua duoc gan: " + channelId);
+        queues.get(loop).addLast(task);
+    }
+
+    List<String> runLoop(int loop) {
+        checkLoop(loop);
+        List<String> done = new ArrayList<>();
+        Deque<String> q = queues.get(loop);
+        while (!q.isEmpty()) done.add(q.pollFirst());
+        return done;
+    }
+
+    int pending(int loop) {
+        checkLoop(loop);
+        return queues.get(loop).size();
+    }
+
+    int channelCount(int loop) {
+        checkLoop(loop);
+        int n = 0;
+        for (int ownerLoop : owner.values()) if (ownerLoop == loop) n++;
+        return n;
+    }
+
+    private void checkLoop(int loop) {
+        if (loop < 0 || loop >= workerCount) {
+            throw new IllegalArgumentException("loop ngoai pham vi: " + loop);
+        }
+    }
+}`,
+      hints: [
+        'Giữ một map {{channelId -> loop}} để trả lời gắn chặt: {{assignChannel}} tra map trước, chưa có mới lấy {{nextWorker}} rồi tăng bộ đếm.',
+        'Mỗi loop một hàng đợi {{Deque}} riêng; {{submit}} chỉ xếp vào hàng của loop sở hữu, {{runLoop}} chỉ xả hàng của đúng loop được gọi.',
+        'Kiểm tra phạm vi loop ở một hàm phụ dùng chung cho {{runLoop}}, {{pending}} và {{channelCount}} để ném {{IllegalArgumentException}} nhất quán.'
+      ],
+      explain: `Bài tập mô phỏng ba tính chất cốt lõi của nhóm loop trong Netty mà không cần socket thật:
+
+- **Gán xoay vòng cho channel mới**: boss chọn worker kế tiếp theo vòng tròn. Cách này đơn giản và xác định nhưng mù tải — channel nặng có thể dồn vào một loop (hot loop) như ví dụ đời thực trong bài.
+- **Gắn chặt (affinity)**: channel đã gán thì mãi thuộc loop đó; gán lại trả loop cũ và không tốn lượt. Đây là bất biến giúp trạng thái của channel chỉ do một thread chạm vào: production không cần lock cho buffer và bộ máy trạng thái của từng channel, đổi lại mọi thể loại trạng thái dùng chung (cache, bộ đếm) vẫn phải tự làm thread-safe.
+- **Cô lập theo loop**: {{runLoop(0)}} chỉ xả hàng của loop 0, việc của loop 1 còn nguyên — mô phỏng đúng ý "một handler chậm chỉ tê liệt các channel cùng loop" chứ không kéo cả server. Giới hạn cần nói rõ khi phỏng vấn: cô lập này dừng ở ranh giới loop; tài nguyên dùng chung như connection pool xuống DB cạn thì mọi loop cùng khựng lại.
+
+Về thread-safety thật: bản mô phỏng chạy đơn luồng để test xác định. Netty thật cho mỗi loop một thread sở hữu hàng đợi của nó và dùng hàng đợi kiểu nhiều người gửi, một người tiêu thụ để các thread khác xếp việc vào đúng loop mà không tranh chấp. Lỗi hay gặp nhất khi tự cài đặt: để {{assignChannel}} tra map nhưng vẫn tăng bộ đếm vòng tròn ở cả trường hợp đã gán (làm lệch nhịp gán các channel sau), dùng chung một hàng đợi cho mọi loop (phá trắng tính cô lập), và quên kiểm tra channel chưa gán trong {{submit}} khiến việc bị xếp sai chủ sở hữu.`
+    }
+  ],
+  check: [
+    {
+      q: 'Một event loop duy nhất đang bão hoà CPU trên máy 8 core. Tổng CPU của tiến trình khi đó khoảng bao nhiêu?',
+      options: [
+        'Khoảng 100%, vì server đã dùng hết máy',
+        'Khoảng một phần tám, vì một loop là một thread chạy trên một core',
+        'Khoảng 50%, nửa còn lại cho GC',
+        'Không xác định được nếu chưa xem heap'
+      ],
+      answer: 1,
+      explain: 'Event loop xử lý tuần tự trên một thread nên chỉ chạy đầy được một core; trên máy 8 core thì tổng CPU của tiến trình khoảng 12,5% dù core đó đã bão hoà. Đây là dấu hiệu kinh điển của một loop duy nhất, không liên quan heap hay GC, và là lý do nhóm worker loop ra đời.'
+    },
+    {
+      q: 'Handler của một channel gọi JDBC blocking mất 200ms trong một nhóm nhiều worker loop. Ảnh hưởng là gì?',
+      options: [
+        'Toàn bộ server đứng yên 200ms như khi chỉ có một loop',
+        'JVM tự chuyển việc đó sang worker pool khác',
+        'Các channel cùng loop sở hữu bị trễ theo nhịp đó, các loop khác vẫn xử lý bình thường',
+        'Chỉ channel đó chậm, không channel nào khác bị ảnh hưởng kể cả cùng loop'
+      ],
+      answer: 2,
+      explain: 'Thread loop bị giữ 200ms, mọi việc xếp hàng sau nó trong cùng loop đều trễ theo — gồm các channel khác cùng loop. Loop khác có thread riêng nên không bị ảnh hưởng. JVM không tự offload thay bạn; còn khẳng định chỉ một channel chậm là sai chính vì các channel cùng loop dùng chung thread đó.'
+    },
+    {
+      q: 'SO_REUSEPORT khác SO_REUSEADDR ở điểm nào?',
+      options: [
+        'SO_REUSEPORT cho nhiều socket cùng bind một cổng và kernel chia kết nối mới theo hàm băm bộ bốn giá trị; SO_REUSEADDR chỉ cho bind lại cổng đang TIME_WAIT',
+        'Hai tuỳ chọn giống hệt nhau, chỉ khác hệ điều hành hỗ trợ',
+        'SO_REUSEADDR chia tải, còn SO_REUSEPORT chỉ cho bind lại cổng',
+        'SO_REUSEPORT tự bật TLS cho kết nối được chia tải'
+      ],
+      answer: 0,
+      explain: 'SO_REUSEPORT sinh ra để nhiều socket cùng lắng nghe một cổng: kernel băm (IP nguồn, cổng nguồn, IP đích, cổng đích) của từng kết nối mới để chọn socket, nên cùng một client luôn vào cùng một worker mà không cần boss. SO_REUSEADDR chỉ nới điều kiện bind lại một cổng đang ở TIME_WAIT, hoàn toàn không chia tải.'
+    },
+    {
+      q: 'Sau khi server đang chạy nhận thêm worker loop mới, điều gì xảy ra với các kết nối cũ?',
+      options: [
+        'Netty tự chuyển một nửa kết nối cũ sang loop mới',
+        'Mọi kết nối cũ bị đóng rồi mở lại trên loop mới',
+        'Vòng xoay vòng cân bằng lại chỉ áp dụng cho kết nối mới; kết nối cũ giữ loop sở hữu tới khi đóng vì stream cần một chủ sở hữu duy nhất',
+        'Kết nối cũ chuyển loop mỗi khi loop cũ quá tải'
+      ],
+      answer: 2,
+      explain: 'Channel affinity là bất biến: một channel thuộc một loop suốt vòng đời để giữ thứ tự byte và tránh lock trạng thái. Thêm worker chỉ thay đổi lựa chọn cho channel được accept sau đó; kết nối sống lâu như WebSocket giữ loop cũ cho tới khi đóng, nên cân bằng thật sự chỉ đạt được sau khi kết nối cũ tự thay mới hoặc server khởi động lại.'
+    }
+  ],
+  related: ['osnet-027', 'osnet-033', 'osnet-021'],
+  tags: ['event loop', 'boss/worker', 'channel affinity', 'Netty', 'reactor', 'SO_REUSEPORT', 'round-robin', 'hot loop', 'I/O multiplexing']
 }
 );

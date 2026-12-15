@@ -4259,6 +4259,8 @@ window.DATA_INDEX = {
     {"id":"lesson-osnet-013","track":"osnet","order":13,"title":"Java NIO Selector event loop và non-blocking I/O","level":"senior","minutes":45,"ex":1},
     {"id":"lesson-osnet-014","track":"osnet","order":14,"title":"Connection pool chaos testing: fault injection, latency injection và failure domain simulation","level":"lead","minutes":45,"ex":1},
     {"id":"lesson-osnet-015","track":"osnet","order":15,"title":"Event loop với protocol codec pipeline: frame decoder, HTTP/1.1 parser, SSL engine","level":"lead","minutes":50,"ex":1},
+    {"id":"lesson-osnet-016","track":"osnet","order":16,"title":"TCP mất gói, retransmission và congestion window: vì sao p99 nhảy 3 giây dù CPU rảnh","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-osnet-017","track":"osnet","order":17,"title":"Nhiều event loop: boss/worker, channel affinity và một loop chậm không kéo chết cả server","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-frontend-001","track":"frontend","order":1,"title":"TypeScript cho dev Java: kiểu dữ liệu, generic, null/an toàn và async/await","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-002","track":"frontend","order":2,"title":"Next.js App Router: thư mục app/, layout, page, Server Component và Client Component","level":"mid","minutes":40,"ex":1},
     {"id":"lesson-frontend-003","track":"frontend","order":3,"title":"Gọi API Spring Boot: fetch ở server, cache/revalidate, biến môi trường và CORS","level":"senior","minutes":45,"ex":1},
