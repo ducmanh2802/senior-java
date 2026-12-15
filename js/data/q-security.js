@@ -11623,4 +11623,277 @@ Một ngân hàng thương mại rà soát định kỳ phát hiện một giao 
   ],
   tags: ['Read-Audit', 'Insider-Snooping', 'Privacy', 'Just-In-Time-Access', 'Break-Glass', 'ABAC', 'Banking']
 },
+{
+  id: 'security-141',
+  topic: 'security',
+  level: 'lead',
+  q: 'Chính sách phân quyền back-office phình to sau 3 năm tích luỹ (hàng chục vai trò, hàng trăm quyền, mỗi đội tự thêm annotation): bạn tổ chức RBAC + ABAC thành một policy tập trung có kiểm thử và truy vết được thế nào, để kiểm toán trả lời được "hôm qua nhân viên này có quyền duyệt giao dịch đó không", thay vì rải luật trong từng controller?',
+  a: `**Tóm tắt:** Khi phân quyền rải rác trong code, không ai trả lời được toàn cảnh và mỗi đợt kiểm toán phải đọc hàng trăm annotation rời rạc. Cách làm đúng là tách **PEP** (điểm cưỡng chế — nơi chặn) khỏi **PDP** (điểm ra quyết định — nơi giữ luật): mọi API đều hỏi chung một PDP, PDP dùng **RBAC** (phân quyền theo vai trò — nhóm quyền cố định) làm khung và **ABAC** (phân quyền theo thuộc tính — xét thêm chi nhánh, số tiền, người tạo) cho từng vụ việc. Chính sách được quản lý như mã nguồn: có phiên bản, có kiểm thử ma trận quyền trong CI, thay đổi chính sách phải qua maker-checker riêng, và mỗi quyết định ghi lại phiên bản chính sách để truy vết về sau.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **Pep và Pdp**: hãy hình dung bảo vệ ngân hàng. {{PEP}} là chốt gác ở cửa phòng duyệt lệnh: chỉ biết hỏi "có cho qua không". {{PDP}} là văn phòng quy định ngồi sau: giữ sổ tay luật và trả lời có hoặc không kèm lý do. Tách hai vai này để khi luật đổi, ta sửa sổ tay một chỗ, không đi sửa từng chốt gác.
+- **RBAC**: thẻ phòng ban. Có thẻ "{{MANAGER}}" thì vào được khu quản lý. Đơn giản, dễ hiểu, nhưng thẻ không biết bạn đang làm vụ nào.
+- **ABAC**: bảo vệ nhìn thêm hồ sơ vụ việc. Ngoài thẻ, còn xem bạn thuộc chi nhánh nào, giao dịch bao nhiêu tiền, giao dịch do ai lập, đang mấy giờ. Cùng một thẻ Quản lý nhưng duyệt giao dịch của chi nhánh mình được, chi nhánh khác thì không.
+- **Deny-by-default (mặc định từ chối)**: sổ tay không có luật nào cho phép thì chốt gác chặn. Thiếu thuộc tính đầu vào cũng chặn, không tự cho qua. Đây là nguyên tắc quan trọng nhất: hệ thống mới thêm màn hình mà quên viết luật thì bị chặn chứ không bị hở.
+- **Toxic combination (tổ hợp quyền độc hại)**: một người đồng thời có hai quyền mà tách riêng thì an toàn, gom lại thì nguy hiểm, ví dụ vừa được "{{tạo lệnh chuyển tiền}}" vừa được "{{duyệt lệnh}}", hoặc vừa sửa chính sách quyền vừa tự cấp quyền cho mình.
+
+### 2. Vì sao rải luật trong controller sẽ hỏng dần
+Ban đầu mỗi đội tự viết {{@PreAuthorize}} trong controller của mình cho nhanh. Sau 3 năm xuất hiện bốn bệnh:
+1. **Không nhìn thấy toàn cảnh**: kiểm toán hỏi "ai trong ngân hàng duyệt được lệnh trên 5 tỷ" thì phải lục vài trăm file, và đáp án còn có thể sai vì luật nằm rải rác, trùng lặp, mâu thuẫn nhau.
+2. **Thuộc tính lấy từ chỗ không tin được**: có nơi lấy {{branchId}} từ request do client gửi lên. Client sửa một số là qua mặt được kiểm tra chi nhánh. Thuộc tính để ra quyết định phải lấy từ nguồn tin cậy: hồ sơ nhân viên của phòng nhân sự, dữ liệu giao dịch đã lưu trong kho, thẻ định danh từ máy chủ đăng nhập — **không bao giờ** từ thân request.
+3. **Không truy vết được quá khứ**: nhân viên duyệt một lệnh gian lận rồi đổ thừa "lúc đó tôi có quyền hợp lệ". Nếu luật nằm trong code đã deploy nhiều phiên bản, không ai biết hôm đó hệ thống áp phiên bản luật nào.
+4. **Thay đổi quyền không qua kiểm soát**: lập trình viên sửa annotation trong một pull request nghiệp vụ bình thường là đã nới quyền thật. Việc cấp quyền phải khó ngang việc chuyển tiền trong hệ thống tiền.
+
+### 3. Kiến trúc PDP tập trung hoạt động thế nào
+~~~seq
+title: PDP tap trung cho back-office
+actors: Nguoi dung | PEP o API | PDP | Nguon thuoc tinh
+Nguoi dung -> PEP o API: goi API duyet lenh
+PEP o API -> PDP: hoi quyet dinh kem thuoc tinh
+PDP -> Nguon thuoc tinh: lay chi nhanh, vai tro, nguoi tao lenh
+Nguon thuoc tinh --> PDP: thuoc tinh tin cay
+PDP --> PEP o API: cho phep hoac tu choi kem ly do
+PEP o API --> Nguoi dung: ket qua va ma ly do neu bi tu choi
+note PDP..Nguon: PDP khong tin thuoc tinh tu request cua client
+~~~
+
+- **PEP nằm ở tầng dịch vụ, không chỉ ở controller**: controller chỉ là cửa ngõ đầu tiên, nhưng kiểm tra cuối cùng phải ở method nghiệp vụ (trong Spring Security 6 là {{AuthorizationManager}} gắn qua {{@EnableMethodSecurity}} hoặc cấu hình method security bằng lambda). Lý do: một job nội bộ hay một service khác gọi thẳng method nghiệp vụ sẽ bỏ qua controller. Ẩn nút trên giao diện càng không phải kiểm soát.
+- **PDP là một thư viện hoặc dịch vụ dùng chung**: quyết định trong một lượt gọi API nội bộ nên chạy trong tiến trình (in-process) cùng ứng dụng với chính sách đã đóng gói theo phiên bản, thay vì gọi một dịch vụ từ xa mỗi request — gọi từ xa thêm độ trễ và biến PDP thành điểm chết duy nhất của toàn hệ thống. Khi số dịch vụ lớn và cần đổi luật thật tức thì, mới cân nhắc dịch vụ PDP riêng kèm bộ nhớ đệm (cache) chính sách và cơ chế dự phòng chặn toàn bộ khi không hỏi được.
+- **Bốn nhóm thuộc tính đưa vào PDP**: chủ thể (người dùng, vai trò, chi nhánh, cấp trên), đối tượng (giao dịch: người tạo, số tiền, chi nhánh, trạng thái), hành động (tạo, duyệt, xuất báo cáo) và môi trường (giờ làm việc, mạng nội bộ, thiết bị quản lý). Thiếu bất kỳ thuộc tính nào mà luật cần thì PDP trả lời từ chối kèm mã lý do, không đoán.
+
+~~~java
+// PEP: mọi method nhạy cảm đều đi qua đúng một AuthorizationManager dùng chung
+public final class MakerCheckerManager
+        implements AuthorizationManager<MethodInvocation> {
+
+    private final PolicyEngine policy; // PDP: thư viện dùng chung, chính sách theo phiên bản
+
+    @Override
+    public AuthorizationDecision check(Supplier<Authentication> auth,
+                                       MethodInvocation invocation) {
+        // Thuộc tính lấy từ hồ sơ nhân viên và bản ghi đã lưu, không lấy từ request
+        PolicyRequest req = PolicyRequest.of(auth.get(),
+                invocation.getMethod(),
+                invocation.getArguments());
+        PolicyDecision d = policy.decide(req); // thiếu thuộc tính -> deny
+        audit.record(req, d); // ghi cả quyết định lẫn phiên bản chính sách
+        return new AuthorizationDecision(d.allowed());
+    }
+}
+~~~
+
+### 4. Chính sách như mã nguồn: phiên bản, kiểm thử, phê duyệt
+Chính sách phân quyền được lưu thành định nghĩa có cấu trúc (ví dụ {{YAML}} hoặc bảng luật sinh từ mã) trong kho mã riêng, kèm ba kỷ luật:
+1. **Có phiên bản và ký số**: mỗi lần phát hành chính sách đánh số phiên bản, ví dụ {{policy-v2026.11}}. Các dịch vụ nạp đúng một phiên bản đã ký, không tự sửa luật trên máy chủ. Nhờ vậy tranh chấp "hôm đó hệ thống cho phép" tra được bằng cách mở đúng phiên bản đó ra đọc.
+2. **Kiểm thử ma trận quyền trong CI**: viết kiểm thử tự động dạng tham số hoá cho mọi tổ hợp vai trò × hành động × tình huống biên: maker tự duyệt (phải chặn), checker khác chi nhánh (phải chặn), giao dịch vừa trên ngưỡng cần hai người duyệt, nhân viên đã nghỉ việc. Thêm kiểm thử phát hiện **tổ hợp quyền độc hại**: quét toàn bộ gán quyền hiện tại, nếu một tài khoản đồng thời có quyền tạo và duyệt cùng loại lệnh thì CI đỏ.
+3. **Thay đổi chính sách qua maker-checker riêng cho chính sách**: người soạn luật và người phê duyệt phải khác nhau, thay đổi có hiệu lực vào một mốc giờ rõ ràng thay vì âm thầm áp ngay lúc nửa đêm. Quyền tạm (cấp cho dự án 2 tuần) tự hết hạn và phải được quản lý của nhân viên xác nhận lại định kỳ (recertification — xác nhận lại quyền còn cần không).
+
+| Tiêu chí | Luật rải trong code | PDP tập trung | PDP từ xa mỗi request |
+|---|---|---|---|
+| Trả lời kiểm toán "ai có quyền gì" | Phải lục hàng trăm file | Đọc một bộ chính sách theo phiên bản | Đọc một bộ chính sách |
+| Đổi luật khẩn cấp | Deploy lại từng dịch vụ | Phát hành phiên bản chính sách mới, dịch vụ nạp lại | Sửa một chỗ, có hiệu lực ngay |
+| Độ trễ mỗi lần kiểm tra | Không đáng kể | Không đáng kể (chạy trong tiến trình) | Thêm một lượt gọi mạng |
+| Khi PDP hỏng | Không ảnh hưởng | Chính sách cũ vẫn chạy | Phải chọn chặn hết hoặc cho qua tạm |
+| Rủi ro | Mâu thuẫn, khó thấy toàn cảnh | Cần kỷ luật phiên bản và kiểm thử | Điểm chết duy nhất, thêm hạ tầng |
+
+### 5. Lỗi production hay gặp
+- **Tin thuộc tính từ token cũ**: token đăng nhập chứa chi nhánh lúc đăng nhập; nhân viên chuyển chi nhánh mà token còn hạn dài thì PDP quyết định theo dữ liệu cũ. Với hành động nhạy cảm, PDP tra lại thuộc tính từ hồ sơ nhân sự thay vì tin token.
+- **Chỉ kiểm tra ở controller**: một endpoint nội bộ mới hoặc job gọi thẳng service là lọt qua chốt gác duy nhất. Chốt phải ở method nghiệp vụ.
+- **PDP trả "cho qua" khi thiếu dữ liệu** để tránh lỗi hệ thống: đây là lỗ hổng chết người. Thiếu thuộc tính phải là từ chối kèm mã lý do để vận hành thấy được.
+- **Cấp quyền vĩnh viễn cho dự án tạm thời**: quyền cấp cho đợt chuyển đổi hệ thống năm ngoái vẫn còn nguyên trên tài khoản của người đã đổi phòng ban. Cần hạn tự hết và rà soát định kỳ.
+- **Quên ghi quyết định kèm phiên bản chính sách**: khi có tranh chấp, chỉ biết nhân viên đã duyệt mà không chứng minh được hệ thống lúc đó cho phép theo luật nào bản nào.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Kiểm toán nội bộ (đợt rà soát 1.900 tài khoản back-office) yêu cầu ngân hàng liệt kê mọi người có quyền duyệt lệnh chuyển tiền trên 5 tỷ trong quý trước. Đội dự án mất 9 ngày lục annotation trong 14 dịch vụ, đưa ra ba con số khác nhau ở ba buổi họp, và cuối cùng thừa nhận không chứng minh được.
+- **Điều tra**: Gộp các luật rải rác lại phát hiện 37 tài khoản có tổ hợp quyền độc hại (vừa tạo được lệnh vừa duyệt được), trong đó 4 tài khoản là của người đã chuyển phòng ban từ hai năm trước mà quyền cũ không bị thu hồi.
+- **Cách xử lý**: Chuyển mọi kiểm tra về một PDP dùng chung đóng gói theo phiên bản, đặt PEP ở method nghiệp vụ, viết kiểm thử ma trận 214 trường hợp trong CI gồm cả quét tổ hợp quyền độc hại, áp maker-checker cho chính thay đổi chính sách, và ghi phiên bản chính sách vào từng quyết định đã lưu.
+- **Kết quả đo được**: Thời gian chuẩn bị bằng chứng cho kiểm toán giảm từ 9 ngày xuống còn khoảng 2 giờ (xuất danh sách theo phiên bản chính sách và thuộc tính nhân viên tại thời điểm truy vấn). 37 tài khoản độc hại được tách quyền hoặc thu hồi; hai đợt rà soát sau không phát hiện tổ hợp độc hại mới vì CI chặn từ lúc gán quyền.
+
+### Trả lời mẫu khi phỏng vấn
+"Em từng thấy phân quyền rải rác trong controller trở thành vấn đề kiểm toán: luật nằm ở hàng trăm annotation, không ai trả lời được ai có quyền gì và hôm đó hệ thống áp luật nào. Em thiết kế lại bằng cách tách điểm cưỡng chế khỏi điểm ra quyết định. Mọi method nghiệp vụ nhạy cảm đi qua một AuthorizationManager dùng chung, đó là điểm cưỡng chế. Điểm ra quyết định là một thư viện chính sách dùng chung chạy trong tiến trình của từng dịch vụ, dùng RBAC làm khung vai trò và ABAC xét thêm thuộc tính tin cậy như chi nhánh của nhân viên, người tạo lệnh, số tiền và trạng thái giao dịch; thuộc tính tuyệt đối không lấy từ request của client. Chính sách được đóng gói theo phiên bản có ký số, thay đổi chính sách phải qua maker-checker riêng, và mỗi quyết định đều ghi kèm phiên bản chính sách để truy vết. Em viết kiểm thử ma trận quyền trong CI, gồm cả quét tổ hợp quyền độc hại như một người vừa tạo vừa duyệt. Nguyên tắc em giữ là mặc định từ chối: thiếu thuộc tính thì chặn kèm mã lý do, không cho qua. Nhờ vậy thời gian chuẩn bị bằng chứng kiểm toán giảm từ nhiều ngày xuống còn khoảng hai giờ, và tổ hợp quyền độc hại bị chặn ngay từ lúc gán chứ không chờ kiểm toán phát hiện."
+
+> Senior tip: Câu ghi điểm không phải trích dẫn tên mô hình RBAC hay ABAC, mà là nói rõ **ai được phép thay đổi chính sách và bằng chứng nào chứng minh quyết định hôm qua là đúng luật hôm qua**. Hệ thống phân quyền tốt là hệ thống mà câu hỏi của kiểm toán có đáp án trong vài giờ, không phải trong 9 ngày lục code. Và hãy chủ động nêu nhược điểm của phương án PDP từ xa: thêm điểm chết duy nhất và độ trễ, nên với hệ thống nội bộ thà đóng gói chính sách theo phiên bản vào từng dịch vụ còn hơn gọi mạng mỗi request.
+`,
+  follow: [
+    'PDP chạy trong tiến trình với chính sách đóng gói theo phiên bản khác gì quyết định từ xa mỗi request, và khi nào thì chọn làm ngược lại?',
+    'Làm sao tự động phát hiện tổ hợp quyền độc hại khi số vai trò và quyền tăng lên hàng nghìn tổ hợp?',
+    'Nhân viên chuyển chi nhánh giữa lúc token còn hạn: PDP cần tra lại thuộc tính từ nguồn nào để không quyết định sai?'
+  ],
+  tags: ['RBAC', 'ABAC', 'PDP', 'Policy-As-Code', 'Segregation of Duties', 'Phan-quyen', 'Back-Office']
+},
+{
+  id: 'security-142',
+  topic: 'security',
+  level: 'senior',
+  q: 'Cột số CCCD đã mã hoá AES nhưng DBA mở pgAdmin vẫn xem được số rõ, support xuất báo cáo Excel thấy tràn số thật: bạn chặn lộ PII ở tầng PostgreSQL (quyền theo cột, view che, row-level security) và tách dịch vụ giải mã riêng thế nào, để cả người có quyền vào kho dữ liệu lẫn đội vận hành ứng dụng đều không tự ý đọc được dữ liệu gốc?',
+  a: `**Tóm tắt:** Mã hoá cột chỉ bảo vệ khi mất bản sao kho dữ liệu. Người dùng hợp lệ như DBA (quản trị cơ sở dữ liệu) hay tài khoản ứng dụng vẫn đọc được số rõ nếu ứng dụng tự giải mã rồi trả ra mọi nơi. Cần thêm ba hàng rào ở tầng kho: **quyền theo cột** trong PostgreSQL chỉ cho đọc cột đã che, **view che dữ liệu** và **RLS** (row-level security — lọc dòng theo chi nhánh) cho truy vấn hằng ngày, và một **dịch vụ giải mã riêng** là nơi duy nhất chạm tới khoá trong KMS (dịch vụ quản lý khoá của AWS) để mở số rõ khi có hồ sơ công việc. Tài khoản ứng dụng chính chỉ thấy bản mã và chỉ mục tra cứu, DBA thấy bản mã, còn log và file export mặc định chỉ có bản đã che.
+
+### 1. Giải thích thuật ngữ và vì sao mã hoá cột một mình chưa đủ
+- **PII** (thông tin định danh cá nhân): số CCCD, số điện thoại, tên, địa chỉ. Đây là dữ liệu mà lộ ra là lộ danh tính một con người.
+- **Mã hoá ở kho (at rest)**: dữ liệu nằm trong đĩa ở dạng bản mã. PostgreSQL trên RDS (dịch vụ cơ sở dữ liệu có quản lý của AWS) mã hoá cả ổ đĩa giúp khi mất đĩa hoặc mất bản chụp (snapshot) thì kẻ trộm không đọc được. Nhưng DBA đăng nhập vào chính cơ sở dữ liệu và chạy một câu {{SELECT}} hợp lệ vẫn nhận số rõ, vì với anh ta truy vấn là hợp lệ. Mã hoá ổ đĩa không chống người có quyền truy cập hợp lệ.
+- **Mã hoá cột (application-level encryption)**: ứng dụng mã hoá riêng cột nhạy cảm bằng **AES-GCM** (thuật toán mã hoá có xác thực, mỗi lần mã hoá dùng một số ngẫu nhiên gọi là {{IV}} nên cùng số điện thoại cho ra bản mã khác nhau) trước khi ghi vào kho. Kho chỉ chứa bản mã. Nhưng nếu ứng dụng lấy khoá từ KMS, giải mã, rồi ghi nguyên số vào log hay trả cho mọi màn hình thì rào này chỉ chặn người trộm đĩa, không chặn người trong nhà.
+- **RLS**: chính cơ sở dữ liệu tự lọc dòng. Nhân viên chi nhánh A chỉ nhìn thấy khách thuộc chi nhánh A ngay cả khi viết truy vấn thiếu điều kiện {{WHERE}}, vì chính sách gắn trên bảng ép điều kiện đó vào mọi truy vấn.
+- **KMS**: nơi sinh và giữ khoá mã hoá. Ứng dụng gửi dữ liệu và xin mã hoá hoặc giải mã, khoá thật không rời khỏi KMS. Ai được dùng khoá nào do chính sách của KMS quyết định, tách khỏi quyền vào bảng dữ liệu.
+
+### 2. Thiết kế từng bước: ai thấy cái gì
+Nguyên tắc xuyên suốt: **không một tài khoản nào vừa chạm được khoá giải mã vừa tự ý đọc được toàn bộ bảng**. Tách thành ba tài khoản và một dịch vụ:
+1. **Tài khoản ứng dụng chính** chỉ có quyền đọc ghi bản mã và cột chỉ mục tra cứu (blind index — giá trị băm có khoá để tìm đúng số điện thoại mà không cần giải mã cả bảng). Tài khoản này không có quyền gọi thao tác giải mã trên KMS.
+2. **Dịch vụ giải mã tên là pii-vault** chạy riêng, là nơi duy nhất có quyền xin KMS giải mã. Nó nhận yêu cầu kèm mã hồ sơ công việc (caseId), kiểm tra nhân viên có được phân công vụ việc đó không, mới giải mã và trả số rõ hoặc bản che tuỳ quyền. Mỗi lần giải mã ghi một dòng nhật ký truy cập đọc: ai, của khách nào dưới dạng mã tham chiếu, lúc nào, lý do nào.
+3. **Tài khoản DBA và tài khoản báo cáo** chỉ được cấp quyền lên các **view đã che** và các cột không nhạy cảm. Họ không có quyền trên bảng gốc chứa cột mã hoá, và dù có xem được bản mã cũng không có khoá để mở.
+4. **Tài khoản chỉ kiểm tra sức khoẻ và sao lưu** không có quyền đọc dữ liệu nghiệp vụ nào.
+
+~~~sql
+-- Support chỉ đọc được view đã che, không chạm bảng gốc
+GRANT SELECT ON customer_masked TO support_role;
+REVOKE SELECT ON customers FROM support_role;
+-- RLS: ép lọc theo chi nhanh ngay trong kho, ke ca khi truy van quen dieu kien
+ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY branch_isolation ON customers
+  USING (branch_id = current_setting('app.branch_id')::int);
+~~~
+
+Ứng dụng mở mỗi transaction bằng câu lệnh đặt ngữ cảnh chi nhánh rồi mới truy vấn, để chính sách RLS ở trên có giá trị để so sánh. Với PostgreSQL 15 trở lên cú pháp này hoạt động như mô tả. Điểm mấu chốt là nhân viên thuộc chi nhánh khác không mở được hồ sơ bằng cách sửa tham số trên màn hình, vì lớp lọc nằm trong kho chứ không nằm trong câu truy vấn ứng dụng viết.
+
+~~~java
+// Dich vu giai ma rieng: noi duy nhat co quyen goi KMS Decrypt
+public String revealFullPhone(String caseId, String customerRef) {
+    // Kiem tra nhan vien duoc phan cong case nay, khong thi dung ngay
+    authorizationService.requireCaseAssigned(caseId, currentUser());
+    String cipher = customerRepo.loadPhoneCipher(customerRef); // ban ma trong kho
+    byte[] plain = kms.decrypt(cipher); // khoa nam trong KMS, khong xuat ra ngoai
+    readAudit.record(currentUser(), customerRef, caseId, "FULL_REVEAL");
+    return new String(plain, StandardCharsets.UTF_8);
+}
+~~~
+
+### 3. Che ở mọi đầu ra, không chỉ màn hình chính
+Khoá và quyền tầng kho mới chặn đường đọc trực tiếp vào bảng. Đường vòng còn lại là nơi dữ liệu đã mở số rõ bị sao chép tiếp:
+- **Log**: không in nguyên đối tượng khách hàng vì hàm {{toString}} của đối tượng thường đổ mọi trường ra một dòng. Chỉ ghi trường nghiệp vụ cần thiết và số đã che ngay cả trong log nội bộ, vì kho log tập trung thường có nhiều người đọc hơn bảng khách hàng và giữ lâu hơn.
+- **File export và báo cáo**: mặc định xuất bản đã che. Xuất số rõ là một hành động riêng cần phê duyệt, file có thời hạn tải xuống ngắn và được ghi nhật ký. Đây là đường lộ kinh điển: màn hình che kỹ nhưng một nút xuất Excel cho trọn số.
+- **Công cụ giám sát hiệu năng (APM)**: tham số câu truy vấn được ghi vào dấu vết (span). Tắt ghi tham số ở nơi có dữ liệu nhạy cảm hoặc che trước khi gửi ra ngoài, nếu không kho giám sát thành bản sao PII thứ hai.
+- **Thông báo lỗi**: thông điệp lỗi hay dính dữ liệu người dùng nhập. Vệ sinh thông điệp trước khi trả client và trước khi ghi log đầy đủ.
+
+Ba lớp này trả lời ba câu khác nhau: mã hoá cột trả lời "mất đĩa thì có lộ không", quyền theo cột và RLS trả lời "người trong nhà đọc quá phạm vi có bị chặn không", che ở đầu ra trả lời "dữ liệu hợp lệ đi tới nơi không nên đến có bị lộ không". Thiếu bất kỳ lớp nào là hổng, không lớp nào thay thế được lớp kia.
+
+### 4. Bảng phân quyền đọc theo vai trò
+| Vai trò | Bảng gốc (bản mã) | View đã che | Xem số rõ | Gọi giải mã KMS |
+|---|---|---|---|---|
+| Ứng dụng chính | Đọc ghi bản mã và blind index | Có | Không | Không |
+| Dịch vụ pii-vault | Đọc bản mã theo case | Có | Có, theo case phân công | Có, duy nhất |
+| Support và DBA | Không | Có (đã che) | Không | Không |
+| Báo cáo và kho dữ liệu | Không | Có (đã che) | Không, export rõ cần phê duyệt riêng | Không |
+| Kiểm toán nội bộ | Không | Có | Qua quy trình phê duyệt, ghi nhật ký | Không trực tiếp |
+
+### 5. Lỗi production hay gặp
+- **Mã hoá xong nhưng khoá nằm trong file cấu hình cạnh kho dữ liệu**: trộm được cả đĩa lẫn cấu hình là mở được toàn bộ. Khoá phải ở KMS với chính sách tách riêng.
+- **Cấp tài khoản ứng dụng quyền toàn quyền lên bảng gốc "cho tiện"**: một lỗi truy vấn rò rỉ là đọc trọn bảng. Quyền phải theo cột và theo view, tối thiểu cho công việc.
+- **RLS nhưng ứng dụng quên đặt ngữ cảnh chi nhánh**: chính sách so sánh với giá trị rỗng rồi hoặc chặn hết hoặc cho qua hết tuỳ cách viết. Phải kiểm thử bằng tài khoản hai chi nhánh khác nhau.
+- **Dịch vụ giải mã trả số rõ không cần caseId**: nhân viên có quyền xem màn hình là xem được mọi khách. Giải mã phải gắn với hồ sơ công việc được phân công và ghi nhật ký đọc.
+- **Quên đường phụ**: che màn hình kỹ nhưng log Hibernate mức TRACE ghi tham số, file export cho trọn số, và bản sao lưu (backup) cũ chứa số rõ từ thời chưa mã hoá. Phải rà cả bản sao lưu cũ và đặt thời hạn huỷ.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Rà soát định kỳ phát hiện DBA trực ca đêm mở một câu truy vấn trực tiếp vào bảng khách hàng kiểu "xem thử khách nổi tiếng" và chụp màn hình chứa khoảng 1.240 số CCCD và số điện thoại dạng rõ, dù cột nhạy cảm đã mã hoá AES ở tầng ứng dụng.
+- **Điều tra**: Ứng dụng chính dùng một tài khoản cơ sở dữ liệu có quyền đọc toàn bộ bảng và có quyền gọi giải mã KMS, nên chỉ cần một truy vấn tay là thấy đường vòng qua chính ứng dụng. Ngoài ra nút xuất báo cáo của đội vận hành trả số đầy đủ cho 63 nhân sự, trong khi màn hình nghiệp vụ chỉ hiện bản đã che cho 1.900 nhân viên.
+- **Cách xử lý**: Thu hồi quyền đọc bảng gốc của tài khoản ứng dụng và DBA, cấp quyền theo cột và view đã che, bật RLS theo chi nhánh, chuyển giải mã sang dịch vụ riêng bắt buộc caseId và ghi nhật ký đọc, mặc định export bản che và yêu cầu phê duyệt cho export rõ, đồng thời rà soát và huỷ các bản sao lưu cũ chứa số rõ.
+- **Kết quả đo được**: Ba tháng sau, rà soát quyền và nhật ký giải mã cho thấy không còn lần truy vấn tay nào chạm bảng gốc; số lượt xem số rõ giảm từ khoảng 1.200 lần mỗi ngày xuống còn khoảng 60 lần mỗi ngày có caseId đi kèm, và thời gian cấp bằng chứng cho kiểm toán về quyền đọc khách hàng giảm từ nhiều ngày còn vài giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Em không nói mã hoá cột là xong, vì mã hoá ở kho chỉ chống mất đĩa hay mất bản chụp, không chống người có quyền truy cập hợp lệ như DBA hay tài khoản ứng dụng bị lạm dụng. Em thiết kế ba lớp. Tầng kho dùng quyền theo cột và view đã che cho support và DBA, cộng row-level security theo chi nhánh để chính cơ sở dữ liệu ép lọc dòng kể cả khi câu truy vấn quên điều kiện. Tầng ứng dụng tách tài khoản chỉ thấy bản mã và blind index để tra cứu, còn giải mã nằm ở một dịch vụ riêng là nơi duy nhất có quyền gọi KMS; dịch vụ đó bắt buộc mã hồ sơ công việc được phân công và ghi nhật ký đọc mỗi lần mở số rõ. Tầng đầu ra thì che ở log, thông báo lỗi, công cụ giám sát và file export, mặc định export bản che, export rõ phải phê duyệt. Em từng xử lý sự cố DBA truy vấn trực tiếp ra hơn một nghìn số CCCD nên nguyên tắc của em là không tài khoản nào vừa chạm khoá giải mã vừa đọc được toàn bảng. Sau khi tách quyền, lượt xem số rõ có lý do nghiệp vụ tăng tính minh bạch và giảm mạnh lượt xem không gắn công việc."
+
+> Senior tip: Khi phỏng vấn, hãy chủ động phân biệt ba loại mã hoá hay bị trộn lẫn: mã hoá ổ đĩa chống mất thiết bị, mã hoá cột chống lộ bản sao kho, còn quyền theo cột, RLS và dịch vụ giải mã riêng mới chống người trong nhà đọc quá phạm vi. Câu hỏi đào sâu thường là "DBA có quyền root thì chặn kiểu gì" — đáp án thật thà là ở tầng hệ điều hành vẫn còn bề mặt rủi ro, nhưng giảm thiểu bằng cách không bao giờ lưu số rõ trong kho, tách khoá KMS khỏi tài khoản kho dữ liệu, và ghi nhật ký mọi lần giải mã để phát hiện sau đó.
+`,
+  follow: [
+    'Row-level security trong PostgreSQL hoạt động thế nào và ứng dụng phải đặt ngữ cảnh gì trong mỗi transaction?',
+    'Vì sao mã hoá ổ đĩa RDS không thay thế được mã hoá cột khi người tấn công có tài khoản ứng dụng hợp lệ?',
+    'Dịch vụ giải mã riêng cần kiểm tra những gì trước khi trả số rõ, và nhật ký đọc nên chứa gì để không tự thành kho PII?'
+  ],
+  tags: ['PII', 'Ma-hoa-cot', 'PostgreSQL', 'Row-Level-Security', 'KMS', 'Masking', 'Phan-quyen-cot']
+},
+{
+  id: 'security-143',
+  topic: 'security',
+  level: 'senior',
+  q: 'API key lộ trên GitHub đã revoke nhưng tuần sau đối tác vẫn gọi được bằng key cũ, và một bản Docker image cũ trong registry vẫn chứa file cấu hình có key: bạn truy vết và vô hiệu hoá mọi bản sao của secret (lịch sử Git, image layer, cache CI, bản build đã phát hành) thế nào, thay vì chỉ xoá commit và thu hồi key một lần?',
+  a: `**Tóm tắt:** Secret đã lộ phải coi như đã nằm ở mọi bản sao mà nó từng đi qua: lịch sử Git ở mọi nhánh và fork, từng lớp của Docker image, bộ nhớ đệm (cache) của CI, bản build đã phát hành và máy phát triển. Xoá commit hay xoá file ở lớp mới **không** xoá được bản sao cũ. Quy trình đúng gồm bốn việc song song: **thu hồi key tại nhà cung cấp** để bản sao mất sức mạnh, **thống kê mọi bản sao** bằng quét tự động trên từng kho chứa, **vô hiệu hoá hoặc xây lại từng bản sao** (image phải dựng mới từ nguồn sạch và gỡ các thẻ trỏ tới bản cũ), và **chứng minh bằng quét lại** rằng không còn bản nào chứa secret đó trước khi đóng sự cố.
+
+### 1. Giải thích thuật ngữ bằng ví dụ đời thường
+- **Bản sao của secret**: hãy hình dung một chìa khoá bị photocopy. Thu hồi chìa gốc ở ổ khoá không làm các bản photocopy trong túi người khác biến mất nếu ổ khoá vẫn nhận cùng một mã. Với API key, "thu hồi" nghĩa là báo nhà cung cấp khoá đó không còn hợp lệ nữa, khi đó mọi bản sao vô dụng cùng lúc. Nếu chỉ xoá commit mà không thu hồi, bản sao vẫn mở cửa bình thường — đó là lỗi hay gặp nhất.
+- **Lịch sử Git**: Git lưu toàn bộ các phiên bản đã commit. Xoá file ở commit mới giống như gạch một dòng trong sổ nhưng các trang trước vẫn còn nguyên. Muốn sạch phải viết lại lịch sử ở mọi nhánh, và mọi máy đã clone vẫn giữ bản cũ cho tới khi họ kéo bản sạch và rà soát.
+- **Docker image layer (lớp của ảnh container)**: image đóng gói gồm nhiều lớp xếp chồng. Nếu một lớp sớm chứa file cấu hình có key, thì dù lớp sau xoá file đó, lớp sớm vẫn nằm nguyên trong image và ai tải image về đều trích ra được. Xoá file ở lớp trên chỉ che đi trên bề mặt, không gỡ lớp dưới.
+- **Cache CI và bản build**: hệ thống tích hợp liên tục (CI — máy tự động chạy kiểm thử và đóng gói khi có mã mới) lưu bộ nhớ đệm thư viện và bản đóng gói trung gian. Key lọt vào biến môi trường của job hay vào file cấu hình đóng trong bản build thì bản build phát hành cho đối tác cũng chứa key.
+- **Blast radius (phạm vi ảnh hưởng)**: key chạm được hệ thống nào, tạo ra những bí mật con nào trong thời gian lộ. Phạm vi này quyết định phải dựng lại những gì ngoài chính key đó.
+
+### 2. Vì sao "đã revoke" vẫn bị dùng lại được
+Ba cớ chuyện thật hay gặp. Thứ nhất, đội ứng cứu chỉ thu hồi key trên **một** môi trường, trong khi cùng giá trị key đang được cấu hình ở môi trường đối tác hoặc bản thử nghiệm. Thứ hai, sau khi thu hồi, một bản deploy cũ tự động quay lui (rollback) về image cũ chứa key cũ, và vì hệ thống tự động hoá tin image đó là hợp lệ nên dịch vụ chạy lại bằng key đã thu hồi thất bại hoặc tệ hơn là được cấp lại key cũ trong lúc ứng cứu. Thứ ba, key bị lộ đủ quyền tự tạo khoá con, kẻ tấn công đã tạo khoá mới độc lập trước khi ta thu hồi, nên thu hồi một key là chưa đủ.
+
+### 3. Quy trình truy vết mọi bản sao, từng bước
+~~~flow
+title: Truy vet ban sao cua secret da lo
+dir: TB
+git[Lich su Git va fork]
+img[Docker image trong registry]
+ci[Cache va ban build CI]
+dev[May phat trien va ban clone]
+svc[Dich vu dang chay]
+revoke[Thu hoi key tai nha cung cap]
+scan[Quet lai tung kho chua]
+git -> revoke
+img -> revoke
+ci -> revoke
+dev -> revoke
+svc -> revoke
+revoke -> scan
+~~~
+
+1. **Thu hồi trước, dọn sau**: vô hiệu hoá key tại nhà cung cấp và mọi khoá con tạo ra trong cửa sổ lộ. Đây là bước giữa trong toàn bộ quy trình, hy vọng "chắc chưa ai thấy" không bao giờ được đặt cược trên kho công khai vì bot quét secret hoạt động liên tục.
+2. **Lập bản đồ bản sao**: quét tự động (bằng các công cụ như {{gitleaks}} hoặc {{trufflehog}}) trên bốn kho chứa: toàn bộ lịch sử Git kể cả nhánh đã xoá và fork, mọi image trong registry kèm từng lớp của image, bộ nhớ đệm và bản đóng gói của CI, và các bản build đã phát hành cho khách hàng. Kết quả là một danh sách kho chứa kèm dấu vết (digest của image, commit chứa key, mốc thời gian) để xử lý triệt để.
+3. **Vô hiệu hoá từng bản sao**:
+   - **Git**: viết lại lịch sử để gỡ secret khỏi mọi commit, ép đồng bộ các nhánh, và thông báo rõ để người clone tự huỷ bản cũ. Việc này chỉ là vệ sinh bề mặt, giá trị bảo mật đến từ bước thu hồi ở trên.
+   - **Image**: gỡ hoặc cách ly (quarantine) mọi thẻ và digest chứa key, dựng lại image mới từ nguồn sạch trong đó secret được cấp lúc chạy qua trình quản lý bí mật thay vì đóng gói vào image, rồi quét image mới xác nhận sạch trước khi cho phép deploy. Không được để cơ chế quay lui tự động trỏ về digest cũ.
+   - **CI**: xoá bộ nhớ đệm liên quan, thu hồi mọi bản đóng gói trung gian có chứa key, và bảo đảm biến môi trường chứa key cũ bị thay thế trên mọi job.
+4. **Săn dấu vết sử dụng**: đọc nhật ký phía nhà cung cấp theo key đó trong toàn bộ cửa sổ lộ để biết kẻ tấn công đã làm gì, vô hiệu hoá tài nguyên được tạo ra trong khoảng đó, và theo dõi bất thường sau sự cố một thời gian.
+5. **Chứng minh đóng sự cố**: quét lại cả bốn kho chứa và lưu báo cáo sạch kèm danh sách hành động đã làm. Sự cố chỉ đóng khi có bằng chứng không còn bản sao nào dùng được key cũ.
+
+~~~bash
+# Quet toan bo lich su Git (ke ca nhay da xoa khoi be mat lam viec)
+gitleaks detect --source . --log-opts="--all" --report-format json
+# Quet tung lop cua mot image da phat hanh de biet key nam o lop nao
+trufflehog docker --image <registry>/app:<tag>
+~~~
+
+### 4. Bảng đối chiếu bề mặt hay bị quên
+| Nơi secret trú ngụ | Dấu hiệu nhận biết | Xử lý triệt để |
+|---|---|---|
+| Commit mới nhất | Thấy ngay khi mở kho | Viết lại lịch sử và thu hồi key |
+| Commit cũ, nhánh đã xoá, fork | Quét lịch sử toàn cục mới thấy | Thu hồi key là chính, viết lại lịch sử là phụ |
+| Lớp sớm của Docker image | Xoá file ở lớp sau nhưng trích lớp dưới vẫn ra key | Gỡ digest cũ, dựng lại image sạch |
+| Bản build gửi đối tác | Đối tác vẫn gọi được bằng key cũ | Thu hồi phía nhà cung cấp, thông báo đối tác nâng cấp |
+| Cache CI và biến môi trường job | Job sau vẫn dùng giá trị cũ | Xoá cache, thay biến trên mọi job |
+| Máy phát triển đã clone | Không quét tập trung được | Thông báo huỷ bản clone cũ, quét nơi làm việc |
+
+### 5. Lỗi production hay gặp
+- **Tuyên bố xong sau khi xoá commit**: bản sao vẫn dùng được key cho tới khi thu hồi tại nhà cung cấp, và image cũ trong registry vẫn chứa key cho bất kỳ ai kéo về.
+- **Xoá file ở lớp Docker mới rồi tưởng sạch**: lớp cũ vẫn trong image, chỉ cần trích lớp đó là ra nguyên file cấu hình.
+- **Quên cơ chế quay lui**: đêm ứng cứu hệ thống tự quay lui về image cũ, hoặc người trực đề phòng sự cố tự deploy lại bản cũ cho ổn định, key cũ sống lại.
+- **Chỉ thu hồi một khoá mà quên khoá con**: nếu key lộ có quyền tạo khoá mới, kẻ tấn công có thể đã tạo đường quay lại độc lập.
+- **Đóng sự cố không có bằng chứng quét lại**: vài tuần sau một đợt quét định kỳ lại tìm thấy chính giá trị đó trong một kho chứa bị quên, và không ai biết nó còn dùng được không.
+
+### Ví dụ đời thực
+- **Triệu chứng**: Một API key dịch vụ bên thứ ba bị commit lên kho công khai lúc 03:12, máy quét secret của nhà cung cấp báo lúc 03:29. Đội ứng cứu thu hồi key và viết lại lịch sử Git trong cùng buổi sáng, tưởng đã xong. Ba ngày sau, notebook giám sát ghi nhận một địa chỉ IP lạ vẫn gọi thành công bằng chính giá trị key cũ, và đối tác báo dịch vụ của họ báo lỗi "key bị thu hồi" nên một lượng nhỏ lưu lượng thật bị chặn.
+- **Điều tra**: Với đối tác, bản build cũ được đóng gói kèm file cấu hình chứa key nên sau khi thu hồi thì đối tác cần bản build mới — đây là hệ quả chấp nhận được và xử lý bằng kênh thông báo. Với địa chỉ IP lạ, truy vết cho thấy một image cũ (digest phát hành hai tháng trước, vẫn còn trong registry và còn thẻ quay lui) chứa file cấu hình có key ở lớp thứ ba; một tiến trình quét nội bộ tự động kéo image đó về để kiểm thử đã gọi thử ra ngoài bằng key cũ, và chính tiến trình đó để lộ dấu vết tưởng như tấn công.
+- **Cách xử lý**: Gỡ mọi digest và thẻ chứa key khỏi registry, dựng lại image sạch với secret cấp lúc chạy từ trình quản lý bí mật, xoá cache CI liên quan, vô hiệu hoá cơ chế quay lui về bản cũ, quét lại toàn bộ lịch sử Git, image và bản build bằng công cụ quét secret, đồng thời đọc nhật ký nhà cung cấp trong cửa sổ lộ để xác nhận không có lời gọi thành công nào ngoài các lần kiểm thử nội bộ đã giải thích được.
+- **Kết quả đo được**: Sau khi gỡ bản cũ, không còn lời gọi nào bằng key đã thu hồi; báo cáo quét lại trên 4 kho chứa cho kết quả sạch. Thời gian từ phát hiện tới đóng sự cố có bằng chứng là khoảng 2 ngày thay vì tuyên bố đóng vội trong 3 giờ đầu, đổi lại không còn lần tái phát nào trong 6 tháng kiểm tra định kỳ sau đó.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi một API key lộ, em tách quy trình thành thu hồi quyền và dọn mọi bản sao. Thu hồi là việc duy nhất làm bản sao mất sức mạnh, nên em làm ngay tại nhà cung cấp và xử lý cả khoá con tạo ra trong cửa sổ lộ. Song song em lập bản đồ bản sao bằng quét tự động trên bốn nơi: toàn bộ lịch sử Git kể cả nhánh đã xoá và fork, từng lớp của Docker image trong registry, bộ nhớ đệm và bản đóng gói của CI, và bản build đã phát hành cho đối tác. Em nhấn mạnh hai chỗ hay bị quên: xoá file ở lớp Docker mới không gỡ được lớp cũ chứa key, và cơ chế quay lui có thể tự hồi sinh image cũ chứa key đã thu hồi. Cách xử lý là gỡ digest cũ, dựng lại image sạch với secret cấp lúc chạy từ trình quản lý bí mật thay vì đóng vào image, xoá cache CI, rồi quét lại cả bốn nơi làm bằng chứng đóng sự cố. Em từng có một sự cố mà key tưởng đã thu hồi vẫn gọi được vì một image cũ còn thẻ quay lui, nên bài học của em là sự cố chỉ đóng khi chứng minh được không còn bản sao nào dùng được nữa."
+
+> Senior tip: Phân biệt rõ **thu hồi** (làm bản sao vô dụng) với **dọn dẹp** (xoá bản sao). Dọn dẹp mà không thu hồi là vô nghĩa, thu hồi mà không dọn bản sao thì rủi ro nằm ở chỗ đối tác bị gián đoạn và ở các bản cũ chờ cơ hội quay lại. Ghi điểm bằng cách nêu cơ chế quay lui và image layer là hai nơi bản sao hay sống sót nhất sau một đợt ứng cứu tưởng thành công.
+`,
+  follow: [
+    'Vì sao xoá file cấu hình ở lớp Docker mới nhất vẫn không loại bỏ key khỏi image cũ?',
+    'Cơ chế tự động quay lui khi deploy có thể hồi sinh secret đã thu hồi như thế nào, và chặn cách nào?',
+    'Bạn chứng minh sự cố lộ key đã đóng bằng bằng chứng gì ngoài lời khẳng định "đã revoke xong"?'
+  ],
+  tags: ['API-Key-Leak', 'GitHub', 'Docker-Image', 'Secret-Scanning', 'Incident-Response', 'CI-Cache']
+},
 );
