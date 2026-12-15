@@ -10599,7 +10599,7 @@ Một service ghi 2 triệu sự kiện/giây trên 32 vCPU, mỗi sự kiện t
 
 Nhưng một chỗ khác trong hệ thống dùng bộ đếm để kiểm tra hạn mức "tối đa 100.000 request/phút cho mỗi API key": ở đó {{LongAdder}} cho phép vượt 50–100 request do sai số khi cộng ô. Giữ {{AtomicLong}} cho hạn mức, chỉ dùng {{LongAdder}} cho số liệu thống kê.
 
-Kết quả: CPU của service giảm 9 điểm phần trăm, p99 giảm 6%, và hạn mức vẫn chính xác.
+Kết quả: CPU của service giảm mạnh theo đúng phần đếm đã đo (từ 35% xuống dưới 4%), p99 giảm 6%, và hạn mức vẫn chính xác.
 
 ### Trả lời mẫu khi phỏng vấn
 "Tôi chọn theo tỷ lệ đọc/ghi và theo yêu cầu chính xác. AtomicLong là một ô duy nhất, cập nhật bằng vòng CAS; khi 32 thread cùng ghi, phần lớn CPU nằm trong vòng lặp thử lại. LongAdder kế thừa Striped64: giá trị nằm rải trên base cộng nhiều Cell, mỗi thread ghi vào ô riêng, khi đọc mới cộng lại. Với 2 triệu sự kiện/giây trên 32 vCPU, JMH cho thấy AtomicLong còn khoảng 2 triệu phép/giây còn LongAdder đạt khoảng 380 triệu, nên tôi chọn LongAdder cho thống kê. Nhưng tôi không dùng nó cho hạn mức hay số tiền, vì sum() không phải ảnh chụp nguyên tử và có thể lệch vài đơn vị; ở đó tôi giữ AtomicLong hoặc khoá. Tôi cũng không dùng nó khi đọc thường xuyên, vì mỗi lần đọc phải cộng N ô. Về đo lường, tôi dùng JMH có fork, warmup và Blackhole, đo ở 1/2/4/8/16/32 thread để thấy điểm gãy, chứ không đo bằng for với nanoTime."
@@ -11343,7 +11343,7 @@ Một nền tảng có 40 microservice Spring Boot 3.2: 6 service xử lý webho
 ### Vì sao allOf làm mất kết quả khi một nhánh lỗi
 1. Mỗi future có ba trạng thái: chưa xong, đã xong có giá trị, đã xong lỗi (exceptional).
 2. allOf chỉ hoàn tất khi tất cả future con đã xong; nếu bất kỳ nhánh nào ở trạng thái lỗi, allOf hoàn tất ở trạng thái lỗi và mang theo exception đó.
-3. {{join()}} ném ngay, nên code không chạy tiếp tới phần đọc 4 nhánh còn lại — dù chúng đã có giá trị sẵn trong bộ nhớ. Đây là "fail-fast" ở tầng gộp, không phải ở tầng từng nhánh.
+3. {{join()}} ném ngay, nên code không chạy tiếp tới phần đọc 4 nhánh còn lại — dù chúng đã có giá trị sẵn trong bộ nhớ. Từ góc nhìn của caller, lỗi chỉ lộ ra khi join() ở tầng gộp — allOf không fail-fast ngay khi một nhánh lỗi.
 
 ### Cách chuẩn hoá từng nhánh (Result pattern)
 ~~~java
@@ -11453,7 +11453,7 @@ CompletableFuture<Profile> all = CompletableFuture.allOf(a, b, c)
 Dịch vụ tổng hợp gọi 3 API, ban đầu chỉ đặt orTimeout(2 s) cho cả cụm. Một API có p99 thật 300 ms nhưng thỉnh thoảng chậm 1.9 s (do GC pause của chính nó). Nhiều request chờ 1.9 s, p99 của ta là 2 s; pool 32 thread cạn, request xếp hàng, p99 vọt lên 6 s. Điều tra: thread dump thấy 32 worker io-pool chờ socket, còn API chậm vẫn chạy (CF đã timeout nhưng socket chưa đóng vì client không có timeout). Sửa: đặt timeout ở HTTP client (connect 300 ms, read 500 ms) để dừng thật, cộng orTimeout(700 ms) từng nhánh và completeOnTimeout(cache rỗng) cho nhánh phụ. Kết quả: p99 từ 6 s xuống 480 ms, pool không cạn, tỉ lệ timeout 1.2% (đúng nhánh phụ).
 
 ### Trả lời mẫu khi phỏng vấn
-"orTimeout và completeOnTimeout đều dựa trên một Delayer daemon dùng chung, hết giờ thì hoàn tất chính CF đó; orTimeout ném TimeoutException, completeOnTimeout trả giá trị mặc định. Điều quan trọng là cả hai không dừng công việc gốc: chúng chỉ đóng future, thread đang chạy supplyAsync vẫn giữ tới khi I/O xong. Vì vậy tôi luôn đặt timeout ở tầng I/O (HTTP client, JDBC) để dừng thật, rồi dùng orTimeout như lớp bảo vệ, và với chuỗi phụ thuộc tôi đặt orTimeout bên trong lambda thenCompose để tính giờ từ lúc bước chạy. Tôi đo p99 thật rồi đặt timeout bằng khoảng 1.5 lần p99, và luôn log khi completeOnTimeout kích hoạt để không che lỗi downstream."
+"orTimeout và completeOnTimeout đều dựa trên một Delayer daemon dùng chung, hết giờ thì hoàn tất chính CF đó; orTimeout ném TimeoutException, completeOnTimeout trả giá trị mặc định. Điều quan trọng là cả hai không dừng công việc gốc: chúng chỉ đóng future, thread đang chạy supplyAsync vẫn giữ tới khi I/O xong. Vì vậy tôi luôn đặt timeout ở tầng I/O (HTTP client, JDBC) để dừng thật, rồi dùng orTimeout như lớp bảo vệ, và với chuỗi phụ thuộc tôi đặt orTimeout bên trong lambda thenCompose để tính giờ từ lúc bước chạy. Tôi đo p99 thật rồi đặt timeout bằng khoảng 1.5 lần p99, và luôn log khi completeOnTimeout kích hoạt để không che lỗi downstream. Tôi cũng đặt một timeout tổng cho cả pipeline và đặt timeout từng bước lớn hơn p99 thật khoảng 1,5 lần, vì đặt ngắn hơn p99 thật sẽ gây timeout hàng loạt rồi retry storm. Và tôi không trông chờ orTimeout dừng thread đang kẹt ở socket: nó chỉ đóng future và hủy task hẹn giờ khi future đã xong trước, muốn dừng thật phải đặt timeout ở HTTP client hoặc JDBC."
 
 > Senior tip: timeout ở tầng I/O mới là timeout thật; orTimeout chỉ là cái "phanh khẩn" phía trên. Nếu chỉ dùng orTimeout mà quên timeout của HTTP client, bạn sẽ thấy CF timeout nhưng pool vẫn cạn vì thread còn kẹt trong socket — đúng kiểu sự cố "CF báo timeout nhưng service vẫn chết".`,
   follow: [
@@ -11518,7 +11518,7 @@ Lưu ý: mỗi supplyAsync phải truyền io (executor riêng); nếu không, c
 Pipeline "tạo hoá đơn": A = validate đơn (30 ms) → B = tính giá (50 ms) → C = ghi hoá đơn (80 ms) = 160 ms tuần tự. D = kiểm tra tín dụng (120 ms), E = chốt khuyến mãi (90 ms) độc lập. Bản đầu viết tất cả bằng thenCompose nối đuôi (kể cả D, E) → 160 + 120 + 90 = 370 ms. Sau khi tách: chuỗi A→B→C bằng thenCompose, D/E bằng supplyAsync song song → max(160, 120, 90) = 160 ms, giảm 57%. Dưới tải 800 rps, throughput tăng 2.1 lần, p99 từ 520 ms xuống 240 ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"thenCompose là flatMap, dùng khi bước sau phụ thuộc kết quả bước trước và tự trả về CompletableFuture — các bước đó chạy tuần tự. thenCombine ghép hai future độc lập, allOf chờ nhiều future độc lập. Trong pipeline có chuỗi A→B→C và hai nhánh D, E, tôi viết chuỗi bằng thenCompose, D và E bằng supplyAsync trên executor riêng để chúng song song với chuỗi, rồi dùng allOf để ghép cả ba. Tổng thời gian là max của chuỗi và các nhánh, không phải tổng. Lỗi hay gặp là dùng thenCompose cho nhánh độc lập (biến song song thành tuần tự), hoặc quên executor nên chạy trên commonPool. Tôi cũng chỉ join ở tầng ngoài cùng để giữ lợi ích async."
+"thenCompose là flatMap, dùng khi bước sau phụ thuộc kết quả bước trước và tự trả về CompletableFuture — các bước đó chạy tuần tự. thenCombine ghép hai future độc lập, allOf chờ nhiều future độc lập. Trong pipeline có chuỗi A→B→C và hai nhánh D, E, tôi viết chuỗi bằng thenCompose, D và E bằng supplyAsync trên executor riêng để chúng song song với chuỗi, rồi dùng allOf để ghép cả ba. Tổng thời gian là max của chuỗi và các nhánh, không phải tổng. Lỗi hay gặp là dùng thenCompose cho nhánh độc lập (biến song song thành tuần tự), hoặc quên executor nên chạy trên commonPool. Tôi cũng chỉ join ở tầng ngoài cùng để giữ lợi ích async. Tôi luôn truyền executor riêng cho mỗi supplyAsync thay vì dùng commonPool mặc định, vì commonPool dùng chung cho cả JVM và một callback blocking có thể làm nghẽn các tác vụ khác. Khi cần deadline, tôi đặt timeout cho toàn bộ pipeline lớn hơn đường phụ thuộc dài nhất, chứ không đặt nhỏ hơn nhánh chậm nhất rồi tự gây timeout oan cho cả cụm đã xong phần lớn công việc."
 
 > Senior tip: trước khi viết code, hãy vẽ đồ thị phụ thuộc: mũi tên là "phải có kết quả trước", không có mũi tên là "độc lập". Mọi nhánh không có mũi tên đều phải là supplyAsync song song; mọi mũi tên là thenCompose. Vẽ xong, thời gian lý thuyết chính là đường đi dài nhất — nếu code chạy chậm hơn con số đó, bạn đã biến cái gì đó thành tuần tự.`,
   follow: [
@@ -11576,7 +11576,7 @@ ContextRegistry registry = ContextRegistry.getInstance();
 registry.registerThreadLocalAccessor("traceId",
     MDC::get,                              // giá trị hiện tại
     v -> MDC.put("traceId", v),            // cài
-    v -> MDC.remove("traceId"));           // dọn
+    v -> { if (v == null) MDC.remove("traceId"); else MDC.put("traceId", v); }); // khôi phục giá trị cũ của worker
 
 ContextSnapshot snapshot = ContextSnapshot.captureAll();   // chụp mọi accessor
 Runnable task = snapshot.wrap(() -> doWork());             // tự cài/dọn, không quên finally
@@ -11586,7 +11586,7 @@ Runnable task = snapshot.wrap(() -> doWork());             // tự cài/dọn, k
 - Spring 6 + Micrometer Observation tự tích hợp; với @Async có thể dùng {{TaskDecorator}}.
 
 ### Virtual thread và ScopedValue
-- Virtual thread vẫn dùng ThreadLocal được (mỗi VT có ThreadLocal riêng), nhưng {{InheritableThreadLocal}} KHÔNG được kế thừa mặc định cho VT (phải bật).
+- Virtual thread vẫn dùng ThreadLocal và {{InheritableThreadLocal}} được. InheritableThreadLocal mặc định được kế thừa từ thread tạo VT tại lúc VT được tạo (có thể tắt bằng inheritInheritableThreadLocals(false)), nên với executor tạo VT mới cho mỗi task, context truyền được từ thread submit; với platform pool thì thread tạo một lần nên vẫn không đúng cho từng request.
 - {{ScopedValue}} (preview từ Java 21–24, chính thức từ JDK 25 qua JEP 506) là giá trị bất biến gắn với một phạm vi (scope), tự hết hạn khi ra khỏi scope và không bị "quên xoá" như ThreadLocal — phù hợp hơn để truyền context (trace, auth) khi dùng virtual thread và structured concurrency.
 - Với structured concurrency, subtask fork trong scope kế thừa ScopedValue rẻ (chia sẻ, không copy).
 
@@ -11608,7 +11608,7 @@ Runnable task = snapshot.wrap(() -> doWork());             // tự cài/dọn, k
 Order service gọi 3 bước qua CompletableFuture. Log trong bước async không có traceId → khi xem trace trên Tempo/Jaeger, span con đứt, không ghép được với request gốc. Điều tra: thread dump + log cho thấy các bước chạy trên pool-1-thread-*, MDC rỗng. Thêm context-propagation + wrap executor: 100% log async có traceId, tỉ lệ trace đứt giảm từ 18% xuống 0.3%, MTTR của sự cố giảm khoảng 40% vì lần được đúng chuỗi xử lý.
 
 ### Trả lời mẫu khi phỏng vấn
-"MDC và context của OpenTelemetry nằm trong ThreadLocal, nên khi CompletableFuture chạy task trên executor khác, thread đó không có giá trị và log mất traceId, trace đứt. Tôi chụp context ở thread gốc rồi cài lại trên thread chạy task, luôn dọn bằng finally; nhưng làm thủ công dễ sót và chỉ che được MDC. Vì vậy tôi dùng io.micrometer:context-propagation: đăng ký ThreadLocalAccessor cho MDC và OTel, rồi ContextSnapshot.captureAll().wrap(task) để tự cài/dọn mọi context. Với virtual thread thì ThreadLocal vẫn chạy nhưng InheritableThreadLocal không kế thừa mặc định, còn ScopedValue là hướng thay thế không leak. Sau khi thêm, trace đứt giảm từ 18% xuống 0.3%."
+"MDC và context của OpenTelemetry nằm trong ThreadLocal, nên khi CompletableFuture chạy task trên executor khác, thread đó không có giá trị và log mất traceId, trace đứt. Tôi chụp context ở thread gốc rồi cài lại trên thread chạy task, luôn dọn bằng finally; nhưng làm thủ công dễ sót và chỉ che được MDC. Vì vậy tôi dùng io.micrometer:context-propagation: đăng ký ThreadLocalAccessor cho MDC và OTel, rồi ContextSnapshot.captureAll().wrap(task) để tự cài/dọn mọi context. Với virtual thread, ThreadLocal vẫn chạy và InheritableThreadLocal mặc định được kế thừa từ thread tạo VT lúc tạo, còn ScopedValue từ JDK 25 là hướng thay thế tự hết hạn khi ra khỏi scope nên không leak như ThreadLocal. Tôi giữ nguyên tắc wrapper phải dọn context trong finally và áp cho mọi executor, vì sót một executor là sót context ở đó, còn quên dọn sẽ làm request sau thấy traceId của request trước, tức là lẫn dữ liệu giữa các request chứ không chỉ mất log. Sau khi thêm, trace đứt giảm từ 18% xuống 0.3%."
 
 > Senior tip: context propagation là chuyện "ai dọn". Một wrapper chỉ đúng khi nó dọn trong finally và áp cho mọi executor; nếu không, bạn không mất context — bạn LẪN context giữa các request, và đó là sự cố bảo mật (request A thấy dữ liệu B).`,
   follow: [
@@ -11630,7 +11630,7 @@ Order service gọi 3 bước qua CompletableFuture. Log trong bước async kh�
 |---|---|---|---|
 | Mô hình | composition (ghép callback) | scope có vòng đời | thread nhẹ, 1 VT cho mỗi task |
 | Huỷ dây chuyền | thủ công, dễ sót | tự động (1 lỗi huỷ còn lại) | không tự huỷ nhóm |
-| Lan truyền lỗi | bọc trong CompletionException, dễ mất ngữ cảnh | throwIfFailed ném lỗi gốc | theo cơ chế thường (join/get) |
+| Lan truyền lỗi | bọc trong CompletionException, dễ mất ngữ cảnh | join() ném FailedException bọc lỗi gốc (API preview JDK 25 dùng open/Joiner) | theo cơ chế thường (join/get) |
 | Task mồ côi | dễ có (fire-and-forget) | không (scope chặn) | có, nếu không join |
 | Stack trace | callback trên thread khác, khó đọc | mỗi subtask là VT, stack rõ | stack như thread thường |
 | Độ chín | ổn định lâu | preview (JDK 21→25 đổi API) | chính thức JDK 21 |
@@ -11678,7 +11678,7 @@ Recommendation service fan-out 6 service. Bản CF trên commonPool: một servi
   level: 'lead',
   q: '{{anyOf}} khác {{allOf}} thế nào, kể cả khi nhánh hoàn tất đầu tiên bị lỗi? Dùng {{anyOf}} đua nhiều nguồn lấy kết quả đầu tiên (failover, nhiều replica) có những bẫy gì?',
   a: `
-**Tóm tắt:** {{allOf}} hoàn tất khi TẤT Cả future xong (lỗi nếu bất kỳ cái nào lỗi); {{anyOf}} hoàn tất khi BẤT KỜ — kể cả khi nhánh đầu tiên hoàn tất LỖI, và kết quả của anyOf là exception (join ném CompletionException). Dùng anyOf để đua nhiều nguồn (replica, nhà cung cấp dự phòng) lấy cái nhanh nhất; nhưng phải tự xử lý: nếu nhánh đầu tiên lỗi thì loại nó và đua lại phần còn lại, đặt timeout, và huỷ các nhánh thua.
+**Tóm tắt:** {{allOf}} hoàn tất khi TẤT CẢ future xong (lỗi nếu bất kỳ cái nào lỗi); {{anyOf}} hoàn tất khi BẤT KỲ — kể cả khi nhánh đầu tiên hoàn tất LỖI, và kết quả của anyOf là exception (join ném CompletionException). Dùng anyOf để đua nhiều nguồn (replica, nhà cung cấp dự phòng) lấy cái nhanh nhất; nhưng phải tự xử lý: nếu nhánh đầu tiên lỗi thì loại nó và đua lại phần còn lại, đặt timeout, và huỷ các nhánh thua.
 
 ### anyOf hoạt động thế nào
 ~~~text
@@ -11740,7 +11740,7 @@ static <T> T firstSuccess(List<CompletableFuture<T>> futures) {
 > Senior tip: anyOf là "nhanh nhất", không phải "đúng nhất". Nếu các nguồn có thể trả giá trị khác nhau (ví dụ replica cũ), đua tốc độ có thể trả dữ liệu lệch; khi đó hãy gắn version/checksum hoặc chỉ đua trong cùng một nhóm nguồn tương đương.
 `,
   follow: [
-    'anyOf trả về exception làm giá trị thì làm sao biết đó là lỗi?',
+    'anyOf hoàn tất exceptional khi nhánh đầu tiên lỗi thì caller nhận biết lỗi đó thế nào?',
     'cancel(true) có dừng được nhánh thua đang chặn ở socket không?',
     'Nếu cần biết TẤT CẢ nhánh nào lỗi thì dùng anyOf hay allOf + handle?'
   ],
@@ -12188,7 +12188,7 @@ Ring buffer (Disruptor): mảng cố định kích thước 2^N, producer ghi v�
 Sàn forex xử lý 200k tick/s; p99 latency 50µs với single-thread + Disruptor. Khi chuyển sang 8 thread với lock, p99 tăng lên 2ms do contention và GC.
 
 ### Trả lời mẫu khi phỏng vấn
-"Matching engine thường single-thread vì determinism và latency: một thread không lock, cache nóng, xử lý lệnh theo thứ tự đến. Dùng Disruptor ring buffer pre-allocated để producer/consumer không allocation, đạt hàng triệu ops/s. Nhiều thread chỉ scale throughput nhưng tăng jitter; với trading, latency p99 quan trọng hơn throughput thô."
+"Matching engine thường chạy một thread cho mỗi phân vùng, thường là theo symbol, vì thứ tự khớp lệnh phải xác định: lệnh đến trước thì xử lý trước, không có hai thread cùng tranh nhau sửa order book. Một thread duy nhất loại bỏ lock, context switch và cache invalidation khi nhiều lõi cùng ghi dữ liệu nóng, nên cache L1/L2 và cơ chế dự đoán rẽ nhánh luôn nóng. Tôi dùng ring buffer kiểu Disruptor đã cấp phát sẵn: producer ghi vào slot theo sequence bằng CAS, consumer chỉ đọc khi barrier cho phép, và đường nóng không tạo object mới. Đánh đổi là công suất của một phân vùng bị giới hạn bởi một lõi, nên khi mỗi lệnh nặng vì tính toán hay I/O, tôi tách theo symbol thành nhiều phân vùng độc lập. Trong ví dụ sàn forex của tôi, bản single-thread giữ p99 khoảng 50µs ở 200.000 tick/giây, còn bản 8 thread dùng lock chung làm p99 vọt lên khoảng 2ms vì tranh chấp. Tôi cũng ghim thread khớp lệnh trên một core riêng và đẩy logging bất đồng bộ, gọi DB ra ngoài vòng xử lý."
 
 ### Khi nào dùng / không dùng
 Dùng khi: hệ thống cần xử lý lệnh theo thứ tự rõ ràng (determinism) và latency ultra thấp, ví dụ sàn giao dịch, đặt vé, đấu giá, volume lệnh cao nhưng mỗi lệnh xử lý nhanh. Không dùng khi: nghiệp vụ cần xử lý song song nhiều tác vụ độc lập, hoặc mỗi lệnh nặng (tính toán phức tạp, gọi I/O nhiều) — thì single-thread trở thành nút thắt; nên chia theo symbol (mã giao dịch) cho mỗi thread thay vì dùng lock chung.
@@ -12202,7 +12202,8 @@ Dùng khi: hệ thống cần xử lý lệnh theo thứ tự rõ ràng (determi
 - Matching engine nên gắn vào một core CPU riêng (pin thread) để cache L1/L2 nóng liên tục và branch predictor học được chuỗi lệnh, không chia carrier với request khác.
 - Theo dõi p99 latency (99% lệnh nhanh hơn con số này), không chỉ trung bình; một nhịp dừng của GC hay lock contention làm p99 vọt từ microsecond lên millisecond.
 - Không đặt logging đồng bộ, gọi DB hay HTTP bên trong vòng xử lý lệnh của matching engine; đẩy những việc đó ra hàng đợi nền khác.
-> Senior tip: Nếu cần scale, scale bằng sharding theo symbol (mỗi symbol một thread/core), không phải lock chung.`
+> Senior tip: Nếu cần scale, scale bằng sharding theo symbol (mỗi symbol một thread/core), không phải lock chung.`,
+  follow: ['Vì sao single-thread trong matching engine lại cho độ trễ thấp hơn nhiều thread dù throughput bị giới hạn bởi một lõi?', 'Nếu mỗi lệnh phải tính toán nặng hoặc gọi I/O, dùng single-thread cho toàn sàn có vấn đề gì và người ta scale bằng cách nào?', 'Hai producer cùng ghi ring buffer không qua sequence/CAS thì mất lệnh thế nào?']
 }
 ,
 {
@@ -12219,7 +12220,7 @@ Mỗi allocation mới trong hot path → GC phải dọn → pause → jitter l
 Hệ thống tick processing: trước tối ưu allocation 2KB/tick → GC pause 5ms mỗi giây. Sau allocation-free: 0 allocation trong hot path, GC pause 0.3ms, p99 latency từ 8ms xuống 0.5ms.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hot path trading phải allocation-free: pre-allocate object trong ring buffer, reuse, primitive collections. Chọn ZGC/Generational ZGC để pause < 1ms. Warm-up JIT bằng traffic giả trước go-live. Đo bằng JFR và GC log, không đoán."
+"Tôi bắt đầu bằng cách đo chứ không đoán: xem allocation rate và sự kiện GC bằng JFR, rồi dùng HdrHistogram đọc p99 thật, vì max-pause cài đặt chỉ là ý định, không phải số đo. Trong hot path giao dịch, nguyên tắc của tôi là allocation-free: object và buffer được cấp phát sẵn trong ring buffer hoặc object pool rồi tái sử dụng, dùng mảng nguyên thủy thay vì ArrayList chứa Integer để tránh autoboxing, và không logging đồng bộ hay tạo thread mới trong vòng xử lý. Về collector, tôi cân nhắc ZGC hoặc Generational ZGC vì pause thường dưới một mili giây, nhưng chỉ khi CPU còn headroom; nếu CPU gần tràn, GC đồng thời có thể gây allocation stall. Trước khi nhận traffic thật, tôi warm-up bằng traffic giả để JIT biên dịch các method nóng. Trong hệ thống tick của tôi, bỏ allocation trong hot path đưa GC pause từ khoảng 5ms xuống 0,3ms và p99 từ khoảng 8ms xuống 0,5ms. Bài học tôi rút ra là đổi collector đứng sau bước giảm allocation, không thay thế được việc đó."
 
 ### Khi nào dùng / không dùng
 Dùng khi: đường nóng (hot path) xử lý rất nhiều yêu cầu mỗi giây (tick giao dịch, đặt hàng) và latency p99 phải ổn định dưới một vài mili giây. Không dùng khi: xử lý batch ngang hàng, throughput quan trọng hơn độ chậm của từng lệnh — thì chấp nhận pause lâu hơn để tiết kiệm CPU.
@@ -12247,8 +12248,9 @@ for (Tick t : ticks) {
 }
 ~~~
 ### Lưu ý triển khai
-Không nên coi ZGC là "bàn phím cao cấp" giải quyết mọi vấn đề latency; nếu ứng dụng allocation quá nhiều, ZGC vẫn phải làm việc nhiều và tốn CPU. Luôn đo allocation rate trước, rồi mới cân nhắc đổi collector. Trên container, gán CPU limit tương ứng để ZGC có đủ headroom cho concurrent relocation. Nếu CPU đã gần tràn, đổi sang ZGC có thể làm tổng latency tệ hơn.
-> Senior tip: Không tin vào max-pause setting; đo thực tế bằng HdrHistogram và JFR GC events.`
+Không nên coi ZGC là đũa thần giải quyết mọi vấn đề latency; nếu ứng dụng allocation quá nhiều, ZGC vẫn phải làm việc nhiều và tốn CPU. Luôn đo allocation rate trước, rồi mới cân nhắc đổi collector. Trên container, gán CPU limit tương ứng để ZGC có đủ headroom cho concurrent relocation. Nếu CPU đã gần tràn, đổi sang ZGC có thể làm tổng latency tệ hơn.
+> Senior tip: Không tin vào max-pause setting; đo thực tế bằng HdrHistogram và JFR GC events.`,
+  follow: ['Vì sao đổi sang ZGC mà không giảm allocation trước vẫn không giải quyết được pause?', 'CPU đã gần tràn ở giờ cao điểm thì ZGC có thể gây allocation stall thế nào?', 'Warm-up JIT bằng traffic giả trước go-live để làm gì, và đo hiệu quả bằng công cụ nào?']
 }
 ,
 {
@@ -12283,10 +12285,10 @@ Không nên coi ZGC là "bàn phím cao cấp" giải quyết mọi vấn đề 
 - **Conflation**: market data feed (giá, orderbook top-of-book), UI real-time dashboard, strategy chỉ cần latest price. **Không dùng** cho: order execution (mỗi tick là lệnh, không được bỏ), audit trail, thanh toán, risk management.
 
 ### Ví dụ đời thực
-Sàn chứng khoán đẩy market data 50.000 tick/s cho 200 symbol đến 50.000 WebSocket client. Không có conflation: mỗi client nhận 50k msg/s, network 2 Gbps, CPU serialize JSON 100%, GC young GC liên tục. Có conflation 100 ms window: mỗi symbol chỉ đẩy 10 msg/s, tổng 2.000 msg/s, network giảm 75%, CPU serialization giảm 90%, p99 latency từ 80 ms xuống 15 ms. Backpressure ở tầng WebSocket: mỗi client có send buffer 100 tick; client chậm đọc → buffer đầy → server ngưng đẩy cho client đó (không block các client khác), log metric slow_client_count. Kết hợp: conflation giảm tải toàn hệ thống, backpressure bảo vệ từng client chậm.
+Sàn chứng khoán đẩy market data 50.000 tick/s cho 200 symbol đến 50.000 WebSocket client. Không có conflation: mỗi client nhận 50k msg/s, network 2 Gbps, CPU serialize JSON 100%, GC young GC liên tục. Có conflation 100 ms window: mỗi symbol chỉ đẩy 10 msg/s, tổng 2.000 msg/s (chỉ còn khoảng 4% số message gốc), CPU serialization giảm 90%, p99 latency từ 80 ms xuống 15 ms. Backpressure ở tầng WebSocket: mỗi client có send buffer 100 tick; client chậm đọc → buffer đầy → server ngưng đẩy cho client đó (không block các client khác), log metric slow_client_count. Kết hợp: conflation giảm tải toàn hệ thống, backpressure bảo vệ từng client chậm.
 
 ### Trả lời mẫu khi phỏng vấn
-"Backpressure là cơ chế bảo vệ: khi consumer chậm, producer phải giảm tốc (block, drop, hoặc báo lỗi) thay vì nhận dữ liệu vô hạn gây OOM. Conflation là tối ưu cho market data: gộp nhiều tick cùng symbol trong một window (ví dụ 100 ms), chỉ giữ latest price, bỏ tick trung gian. Tôi dùng backpressure cho mọi pipeline (Kafka consumer pause, HTTP 429, bounded queue reject) và conflation cho dữ liệu giá real-time nơi chỉ latest quan trọng. Trong ví dụ 50k tick/s cho 200 symbol, conflation 100 ms giảm xuống 2k msg/s, network giảm 75%, p99 từ 80 ms xuống 15 ms. Lưu ý: conflation làm mất history tick trung gian, nên nếu cần audit phải lưu raw stream riêng vào Kafka/DB."
+"Backpressure là cơ chế bảo vệ: khi consumer chậm, producer phải giảm tốc (block, drop, hoặc báo lỗi) thay vì nhận dữ liệu vô hạn gây OOM. Conflation là tối ưu cho market data: gộp nhiều tick cùng symbol trong một window (ví dụ 100 ms), chỉ giữ latest price, bỏ tick trung gian. Tôi dùng backpressure cho mọi pipeline (Kafka consumer pause, HTTP 429, bounded queue reject) và conflation cho dữ liệu giá real-time nơi chỉ latest quan trọng. Trong ví dụ 50k tick/s cho 200 symbol, conflation 100 ms giảm xuống 2k msg/s từ 50k msg/s, p99 từ 80 ms xuống 15 ms. Lưu ý: conflation làm mất history tick trung gian, nên nếu cần audit phải lưu raw stream riêng vào Kafka/DB. Với WebSocket, tôi đặt send buffer có giới hạn cho từng client: client chậm nào thì chỉ ngắt kết nối của client đó và ghi metric slow_client_count, chứ không để một client chậm làm block cả server. Nguyên tắc là không bao giờ dùng unbounded queue, vì queue vô hạn chỉ đổi việc quá tải thành OOM chậm hơn mà thôi."
 
 > Senior tip: Conflation là trade-off độ chính xác ngắn hạn (bỏ tick trung gian) đổi ổn định hệ thống. Chỉ áp cho dữ liệu "latest wins" như giá thị trường. Luôn có metric slow_client_count và alert khi vượt ngưỡng; backpressure không phải để "chữa cháy" mà để thiết kế hệ thống tự điều tiết.`,
   follow: ['Làm sao client khôi phục sau khi bị ngắt do slow consumer mà không mất dữ liệu quan trọng?', 'Conflation áp cho giá thị trường, tại sao không áp cho lệnh khớp lệnh?', '50.000 WebSocket connection trên một server: giới hạn thực tế là gì?'],
