@@ -4406,6 +4406,8 @@ window.DATA_INDEX = {
     ["lab-gc-059","gc","WeakHashMap làm cache nhưng key bị strong reference -> Old Gen tăng đều, Full GC lặp","senior"],
     ["lab-gc-060","gc","Xuất Excel báo cáo: mảng byte 3MB tạo humongous object, G1 Full GC lặp","senior"],
     ["lab-gc-061","gc","Reload quy định giá động: Metaspace tăng mãi, Full GC Metadata GC Threshold","senior"],
+    ["lab-gc-062","gc","Một nửa số pod treo 4,2 giây: template cũ còn sót Parallel GC trên heap 24 GB","senior"],
+    ["lab-gc-063","gc","Downstream chậm, retrystorm: log.debug nối payload 240 KB mỗi lần thử, young GC mỗi 300 ms","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],

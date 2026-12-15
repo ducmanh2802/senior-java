@@ -11998,5 +11998,306 @@ public class PricingRuleEngine {
     'Đề xuất: cache ClassLoader/biên dịch class, -XX:MaxMetaspaceSize bảo hộ; giải thích tăng heap không ảnh hưởng Metaspace.'
   ],
   tags: ['metaspace', 'metadata-gc-threshold', 'full-gc', 'groovy', 'classloader', 'class-unload', 'dynamic-class', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-062',
+  category: 'gc',
+  title: 'Một nửa số pod treo 4,2 giây: template cũ còn sót Parallel GC trên heap 24 GB',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Sàn thương mại điện tử **ShopFast** có service **order-api** (Spring Boot 3.2, JDK 17.0.11) xử lý đặt hàng, SLA p99 dưới 300 ms. Service chạy **6 pod** trên Kubernetes, mỗi pod memory limit 28Gi, CPU limit 8, mỗi pod nhận khoảng 1/6 lưu lượng qua một Service chung. Heap đặt {{-Xms24g -Xmx24g}} trên cả 6 pod, dữ liệu sống thật (session giỏ hàng, danh sách đơn đang xử lý) khoảng **17–18 GB** ổn định suốt ngày.
+
+Tháng 3/2026, team chuyển cấu hình JVM sang Helm chart mới: {{-XX:+UseG1GC -XX:MaxGCPauseMillis=200}}. Nhưng trong lúc chuyển đổi, một Deployment cũ tên **order-api-legacy** (3 replica, dùng chart cũ copy từ template của service batch-report) vẫn chạy song song với Deployment mới **order-api** (3 replica). Chart cũ còn giữ {{-XX:+UseParallelGC -XX:+UseParallelOldGC -XX:ParallelGCThreads=8}}.
+
+**Thuật ngữ ngắn:**
+- **Config drift (lệch cấu hình):** Các bản sao của cùng một service chạy với cấu hình khác nhau mà không ai phát hiện, vì mã nguồn giống hệt nhau.
+- **Parallel GC:** Bộ thu gom rác (GC) theo hướng throughput (xử lý nhiều việc nhất mỗi giây) trên JDK 17, gồm Parallel Scavenge cho young generation và Parallel Old cho old generation. Khi cần dọn triệt để, nó **dừng toàn bộ ứng dụng (stop-the-world)** để quét và nén (compact) toàn bộ heap.
+- **MaxGCPauseMillis:** Mục tiêu thời gian pause mong muốn (mặc định 200 ms). Với G1, JVM dùng nó để chọn kích thước young generation và số old region dọn mỗi lần. Đây là **khuyến nghị mềm**, không phải cam kết cứng.
+
+**Triệu chứng:** Từ tháng 3 đến nay, p99 toàn service thỉnh thoảng vọt từ ~150 ms lên **khoảng 5 giây** trong vài phút, rồi tự hết, không khớp giờ cao điểm. Alert ghi nhận "p99 spike ngẫu nhiên", team nghi downstream thanh toán chập chờn. Heap sau GC của cả service ổn định ~18 GB, không OOM, không Full GC trên dashboard tổng hợp vì metric bị gộp 6 pod vào một đường.
+
+**Dữ liệu thu thập:** Tách metric theo từng pod, GC log của một pod cũ và một pod mới, output {{jcmd 1 VM.flags}} của hai pod, và hai file cấu hình Deployment.`,
+  artifacts: [
+    {
+      name: 'per-pod-metrics-24h.txt',
+      lang: 'text',
+      content: `# Prometheus tách theo pod, 24h ngày 12/12/2026. Cửa sổ p99 xấu nhất trong ngày: 14:00-14:05
+pod                          deployment       rps   p99(14:00)  max_pause_24h  full_gc_24h  heap_sau_gc
+order-api-7f9-p2m4x          order-api        148     141 ms      178 ms         0            17,9 GB
+order-api-7f9-q8t2n          order-api        155     152 ms      185 ms         0            18,1 GB
+order-api-7f9-r5w9k          order-api        151     146 ms      171 ms         0            17,8 GB
+order-api-legacy-5c8-b3d7p   order-api-legacy 149     812 ms     4.212 s        11           18,0 GB
+order-api-legacy-5c8-h9k2m   order-api-legacy 152    4.850 s     4.198 s        12           17,9 GB
+order-api-legacy-5c8-t6v4r   order-api-legacy 150     4.910 s     4.225 s        11           18,2 GB
+
+# Lưu lượng, heap sau GC gần như giống hệt nhau giữa 6 pod.
+# Chỉ khác ở cột max_pause và full_gc. p99 toàn service (gộp 6 pod) cửa sổ 14:00: 4,9 s.`
+    },
+    {
+      name: 'gc-log-pod-cu.log',
+      lang: 'text',
+      content: `[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+9 (release)
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Memory: 28672M
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 24G
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] UseParallelGC: true
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] UseParallelOldGC: true
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] ParallelGCThreads: 8
+... (Pause Young vài chục ms, đã lược bớt) ...
+[2026-12-12T14:01:47.300+0700][227.300s][info][gc] GC(31) Pause Young (Allocation Failure) 17400M->2100M(24576M) 38.412ms
+[2026-12-12T14:01:47.338+0700][227.338s][info][gc] GC(32) Pause Full (Ergonomics)
+[2026-12-12T14:01:47.338+0700][227.338s][info][gc,task] GC(32) Using 8 workers of 8 for full compaction
+[2026-12-12T14:01:48.120+0700][228.120s][info][gc,phases] GC(32)   Phase 1: Mark live objects 782.011ms
+[2026-12-12T14:01:48.430+0700][228.430s][info][gc,phases] GC(32)   Phase 2: Prepare for compaction 151.204ms
+[2026-12-12T14:01:48.760+0700][228.760s][info][gc,phases] GC(32)   Phase 3: Adjust pointers 331.540ms
+[2026-12-12T14:01:51.510+0700][231.510s][info][gc,phases] GC(32)   Phase 4: Compact heap 2750.133ms
+[2026-12-12T14:01:51.548+0700][231.548s][info][gc,cpu] GC(32) User=31.80s Sys=0.90s Real=4.21s
+[2026-12-12T14:01:51.548+0700][231.548s][info][gc] GC(32) Pause Full (Ergonomics) 22500M->18000M(24576M) 4210.512ms`
+    },
+    {
+      name: 'gc-log-pod-moi.log',
+      lang: 'text',
+      content: `[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+9 (release)
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Memory: 28672M
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 24G
+[2026-12-12T13:58:00.012+0700][0.012s][info][gc,init] MaxGCPauseMillis: 200
+... (Pause Young đều đặn, đã lược bớt) ...
+[2026-12-12T14:01:12.441+0700][3132.441s][info][gc] GC(512) Pause Young (Normal) (G1 Evacuation Pause) 21400M->17900M(24576M) 42.110ms
+[2026-12-12T14:03:40.882+0700][3280.882s][info][gc] GC(513) Pause Young (Mixed) (G1 Evacuation Pause) 22100M->18200M(24576M) 118.204ms
+[2026-12-12T14:03:41.010+0700][3280.990s][info][gc] GC(514) Pause Remark 22150M->22150M(24576M) 6.882ms
+# Không có Pause Full nào trong 24h. Pause dài nhất 185 ms (xem metric per-pod).`
+    },
+    {
+      name: 'deployment-drift.txt',
+      lang: 'text',
+      content: `# kubectl get deploy -n shopfast | grep order-api
+order-api          3/3     1         3           214d
+order-api-legacy   3/3     1         3           231d
+
+# kubectl get svc order-api -o yaml (rút gọn): selector gộp CẢ HAI deployment
+  selector:
+    app: order-api
+# => request được chia đều cho 6 pod thuộc 2 deployment khác nhau.
+
+# Helm values order-api (chart mới): JAVA_OPTS=-Xms24g -Xmx24g -XX:+UseG1GC -XX:MaxGCPauseMillis=200
+# Helm values order-api-legacy (chart cũ, copy từ batch-report): JAVA_OPTS=-Xms24g -Xmx24g -XX:+UseParallelGC -XX:+UseParallelOldGC -XX:ParallelGCThreads=8
+
+$ kubectl exec order-api-legacy-5c8-h9k2m -- jcmd 1 VM.flags | grep -E "UseG1GC|UseParallelGC|ParallelGCThreads|MaxGCPauseMillis|MaxHeapSize"
+-XX:+UseParallelGC -XX:+UseParallelOldGC -XX:ParallelGCThreads=8 -XX:MaxHeapSize=25769803776
+
+$ kubectl exec order-api-7f9-q8t2n -- jcmd 1 VM.flags | grep -E "UseG1GC|UseParallelGC|ParallelGCThreads|MaxGCPauseMillis|MaxHeapSize"
+-XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:MaxHeapSize=25769803776`
+    }
+  ],
+  questions: [
+    'Vì sao p99 vọt lên 5 giây một cách ngẫu nhiên, không khớp giờ cao điểm? Dữ liệu nào trong artifact giải thích hiện tượng "lúc nhanh lúc chậm" này?',
+    'Hai nhóm pod có heap (24 GB), heap sau GC (khoảng 18 GB) và lưu lượng gần như giống hệt, vậy vì sao một nhóm pause tối đa 185 ms còn nhóm kia pause 4,2 giây? Giải thích dòng Pause Full (Ergonomics) và con số User=31.80s so với Real=4.21s.',
+    'Đây có phải memory leak hay lỗi downstream không? Nếu giữ nguyên Parallel GC cho pod cũ và chỉ thêm -XX:MaxGCPauseMillis=50 vào thì có hết pause 4,2 giây không? Sửa ngay hôm nay và sửa hệ thống để không tái diễn thế nào?'
+  ],
+  hints: [
+    'Đừng nhìn metric gộp toàn service. Tách theo pod: cột nào khác biệt duy nhất giữa hai nhóm pod trong bảng per-pod-metrics?',
+    'Dòng GC(32) User=31.80s, Real=4.21s: 8 worker chạy song song trong 4,21 giây (8 × 4,21 ≈ 33,7). Pause Full ở Parallel GC là stop-the-world: mọi request thread trên pod đó đứng yên suốt 4,21 giây.',
+    'Pause Full (Ergonomics) xuất hiện khi JVM tự quyết định phải compact toàn bộ heap (adaptive sizing), không phải vì hết heap. MaxGCPauseMillis với Parallel GC chỉ ảnh hưởng cách chọn kích thước vùng nhớ trẻ, không đặt trần cho thời gian compact toàn heap.'
+  ],
+  answer: `**Tóm tắt:** Không phải leak, không phải downstream. Ba pod thuộc Deployment **order-api-legacy** vẫn chạy **Parallel GC trên heap 24 GB** do cấu hình sót lại từ template cũ, trong khi ba pod mới chạy G1. Khi Parallel GC kích hoạt **Pause Full (Ergonomics)** (mỗi pod cũ khoảng 11–12 lần/ngày), toàn bộ pod dừng 4,2 giây; request nào rơi đúng vào những giây đó chờ khoảng 5 giây. Vì chỉ 1/2 lưu lượng đi qua pod cũ và mỗi lần Full GC chỉ kéo dài vài giây, p99 toàn service nhìn như spike ngẫu nhiên. Sửa gốc: xóa Deployment legacy, hợp nhất cấu hình JVM về một nguồn duy nhất, thêm kiểm tra collector ngay khi khởi động và alert theo từng pod.
+
+### Vì sao triệu chứng trông ngẫu nhiên
+
+Service Kubernetes chọn pod theo kiểu chia đều trong số 6 pod có label {{app=order-api}}, mà selector này khớp cả hai Deployment. Người dùng không biết request của mình rơi vào pod mới hay pod cũ. Pod mới (G1) pause tối đa 185 ms trong 24 giờ; pod cũ (Parallel) có 11–12 lần Full GC 4,2 giây. Xác suất một request trúng đúng 4,2 giây Full GC là nhỏ, nên ban ngày trông bình thường, thỉnh thoảng p99 cửa sổ 5 phút vọt lên 4,9 giây (bảng per-pod-metrics: pod legacy p99 cửa sổ 14:00 là 4.850–4.910 ms, pod mới 141–152 ms, trong khi rps và heap sau GC của hai nhóm gần như giống hệt nhau: khoảng 150 rps, 17,8–18,2 GB). Metric gộp 6 pod làm mất tín hiệu này: đường trung bình trông "chập chờn" giống lỗi downstream.
+
+### Cơ chế: cùng heap, khác bộ thu gom, khác hẳn pause
+
+- **Pod cũ — Parallel GC:** Khi heap cũ đạt ngưỡng do adaptive sizing quyết định (Pause Full (Ergonomics)), Parallel Old GC dừng toàn bộ ứng dụng rồi chạy 4 giai đoạn: mark object sống (782 ms), prepare for compaction (151 ms), adjust pointers (332 ms), compact heap (2.750 ms). Tổng 4.210 ms. Dòng {{User=31.80s Sys=0.90s Real=4.21s}} cho thấy 8 GC worker chạy song song: 31,8 giây CPU dồn vào 4,21 giây tường. Chạy song song giúp đốt CPU nhanh hơn nhưng **thời gian dừng vẫn là 4,21 giây**, mọi request thread đứng yên tại safepoint. Đây là thiết kế tối ưu throughput cho batch chạy nền, không dành cho API tương tác có SLA p99.
+- **Pod mới — G1:** G1 chia heap 24 GB thành nhiều region, đánh dấu old generation đồng thời với ứng dụng (concurrent marking) và chỉ dừng ngắn để evacuate từng nhóm region. Trong log: Pause Young 42 ms, Mixed 118 ms, Remark 7 ms, tối đa 185 ms/ngày. G1 không cần compact toàn heap trong một lần dừng, trừ khi thực sự hết chỗ.
+
+Heap sau GC của cả hai nhóm đều khoảng 18 GB và ổn định 24 giờ, không tăng dần: đây là dữ liệu sống thật, không phải leak (leak sẽ làm đáy heap sau GC tăng theo ngày). Cả hai nhóm có cùng mã nguồn, cùng lưu lượng — biến số khác duy nhất là collector, được xác nhận bằng {{jcmd 1 VM.flags}}: pod cũ {{+UseParallelGC, ParallelGCThreads=8}}, pod mới {{+UseG1GC, MaxGCPauseMillis=200}}.
+
+### Vì sao chỉ thêm MaxGCPauseMillis=50 cho Parallel GC không cứu được
+
+{{MaxGCPauseMillis}} là mục tiêu mềm. Với Parallel GC, nó chủ yếu ảnh hưởng cách JVM chọn kích thước young generation và tốc độ nén về phía trước, chứ không đặt trần cho một lần Full GC compact toàn bộ heap 24 GB: khi adaptive sizing quyết định phải compact, 18 GB dữ liệu sống vẫn phải quét và di chuyển trong lúc ứng dụng dừng, và thời gian đó tính bằng giây. Đặt mục tiêu càng thấp với Parallel GC còn có thể làm young generation nhỏ đi, GC xảy ra dày hơn, tốn thêm CPU. Với G1, cờ này có ý nghĩa hơn vì G1 điều chỉnh quy mô từng lần evacuate theo mục tiêu pause — nhưng đó là lý do pod mới đã ổn, không phải lý do để giữ Parallel GC cho pod cũ.
+
+### Cách sửa
+
+**Ngay hôm nay:**
+1. Xóa Deployment **order-api-legacy** sau khi drain (tuần tự giảm replica về 0), đồng thời tăng Deployment **order-api** từ 3 lên 6 replica để giữ dung lượng. Cả 6 pod dùng một Helm values duy nhất: {{-Xms24g -Xmx24g -XX:+UseG1GC -XX:MaxGCPauseMillis=200}}. Kiểm tra memory limit 28Gi đủ cho heap 24 GB cộng Metaspace, direct buffer và thread stack (đang chạy ổn định nên giữ nguyên).
+2. Chạy lại {{jcmd 1 VM.flags}} trên cả 6 pod mới sau khi scale để xác nhận không còn pod nào dính Parallel GC.
+
+**Dài hạn (chống tái diễn):**
+- Trong {{ApplicationRunner}} lúc khởi động, ghi log tên collector từ {{ManagementFactory.getGarbageCollectorMXBeans()}} và fail-fast nếu không khớp kỳ vọng (G1 Young/Old Generation). Pod khởi động sai cấu hình phải bị phát hiện trong 30 giây đầu, không phải sau 3 tháng.
+- Alert **theo từng pod**, không alert mỗi khi gộp service: pause GC tối đa của bất kỳ pod nào vượt 1 giây trong 5 phút, hoặc xuất hiện label {{cause="Ergonomics"}}.
+- Quy trình release: render Helm template và diff toàn bộ cấu hình JVM trước khi deploy; cấm hai Deployment cùng selector của một service mà khác JAVA_OPTS. Khi chuyển đổi chart, rollout phải thay thế hẳn Deployment cũ chứ không chạy song song lâu dài.
+
+> Senior tip: Khi p99 spike "ngẫu nhiên" mà mã nguồn và lưu lượng không đổi, hãy tách metric theo pod trước khi nghi downstream. Config drift là lỗi production rất thực tế: hai nhóm pod cùng một Service, cùng heap, khác collector — nhìn dashboard gộp vào thì trông như hạ tầng chập chờn. Kiểm tra {{jcmd VM.flags}} trên từng replica là phép thử 1 phút, rẻ hơn hàng tuần debug downstream.`,
+  rubric: [
+    'Nhận diện config drift: 3 pod order-api-legacy chạy Parallel GC, 3 pod order-api chạy G1, cùng selector Service nên lưu lượng chia đều; bằng chứng từ bảng per-pod (max_pause 4,2s so với 185 ms) và VM.flags hai pod.',
+    'Giải thích Pause Full (Ergonomics) 4.210 ms: Parallel GC dừng toàn bộ ứng dụng, 8 worker compact song song (User=31.80s, Real=4.21s), các giai đoạn mark/prepare/adjust/compact; vì chỉ trúng vài giây mỗi khoảng 2 giờ nên p99 trông ngẫu nhiên.',
+    'Chứng minh không phải leak/downstream: heap sau GC cả hai nhóm ~18 GB ổn định, rps tương đương, khác biệt duy nhất là collector; leak sẽ làm đáy heap tăng dần.',
+    'Giải thích vì sao MaxGCPauseMillis=50 không cứu Parallel GC (chỉ là mục tiêu mềm cho kích thước young, không chặn Full GC compact toàn heap) và vì sao G1 với cờ này giữ pause dưới ~185 ms.',
+    'Sửa đúng hệ thống: xóa Deployment legacy và hợp nhất một nguồn cấu hình JVM, kiểm tra collector lúc khởi động (fail-fast), alert GC pause theo từng pod thay vì gộp service.'
+  ],
+  tags: ['parallel-gc', 'g1', 'full-gc', 'ergonomics', 'config-drift', 'kubernetes', 'helm', 'per-pod-metrics', 'jdk17']
+},
+{
+  id: 'lab-gc-063',
+  category: 'gc',
+  title: 'Downstream chậm, retrystorm: log.debug nối payload 240 KB mỗi lần thử, young GC mỗi 300 ms',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **pay-gateway** (Spring Boot 3.2, JDK 17.0.11, G1, {{-Xms2g -Xmx2g}}, memory limit 3Gi) chuyển lệnh lương doanh nghiệp sang ngân hàng đối tác. Mỗi lệnh lương là một HTTP request có payload JSON khoảng **240 KB** (danh sách vài nghìn nhân viên), mỗi pod xử lý khoảng **80 lệnh/giây** lúc bình thường. {{PaymentClient}} gọi ngân hàng với tối đa 3 lần thử (attempt), timeout 300 ms mỗi lần, nghỉ 50–100 ms giữa các lần; chú ý log ở mức {{DEBUG}} viết trong vòng lặp retry. Logback production đặt root ở {{INFO}}.
+
+**Thuật ngữ ngắn:**
+- **Downstream / upstream:** Downstream là hệ thống được gọi tới (ngân hàng đối tác); upstream là hệ thống gọi vào pay-gateway (hệ thống lập lịch lương của doanh nghiệp). Cả hai phía đều có cơ chế retry.
+- **Retry storm (bão retry):** Khi một lỗi làm mọi request thử lại nhiều lần, và phía gọi lại thử lại toàn bộ, lượng công việc nhân lên theo cấp số, làm lỗi nặng thêm.
+- **Allocation rate (tốc độ cấp phát):** Số byte bộ nhớ ứng dụng tạo ra mỗi giây. Càng cao, vùng Eden (nơi cấp phát object mới trong young generation) đầy càng nhanh, young GC chạy càng dày.
+- **Placeholder của SLF4J:** Truyền các giá trị làm đối số riêng để SLF4J ghép chuỗi hộ, thay vì tự nối chuỗi bằng dấu +. SLF4J chỉ ghép chuỗi khi mức log thực sự bật; khi tắt, nó bỏ qua gần như toàn bộ chi phí.
+
+**Triệu chứng:** Lúc **10:05 ngày 12/12/2026**, ngân hàng đối tác chậm (p99 từ 120 ms lên 380 ms, vượt timeout 300 ms). Từ 10:07, p99 của pay-gateway vọt từ 180 ms lên **1,6–2,3 giây**, CPU tăng từ 34% lên 91%, GC log cho thấy **young GC mỗi khoảng 300 ms** (bình thường mỗi khoảng 1,7 giây), mỗi pause 22–38 ms. Không có Full GC, heap sau young GC vẫn khoảng 900 MB / 2 GB. Dev on-call cho rằng "downstream chậm nên GC mới vậy" và đề xuất tăng heap lên 4 GB.
+
+**Dữ liệu thu thập:** GC log trước và trong sự cố, bảng metric theo thời điểm, kết quả JFR allocation 30 giây lúc đỉnh sự cố, và mã nguồn {{PaymentClient}}.`,
+  artifacts: [
+    {
+      name: 'gc-pay-before-during.log',
+      lang: 'text',
+      content: `### Bình thường, 09:30 ngày 12/12/2026 (một pod)
+[2026-12-12T09:30:02.114+0700][10922.114s][info][gc] GC(5021) Pause Young (Normal) (G1 Evacuation Pause) 1510M->905M(2048M) 8.412ms
+[2026-12-12T09:30:03.821+0700][10923.821s][info][gc] GC(5022) Pause Young (Normal) (G1 Evacuation Pause) 1512M->907M(2048M) 7.988ms
+[2026-12-12T09:30:05.497+0700][10925.497s][info][gc] GC(5023) Pause Young (Normal) (G1 Evacuation Pause) 1514M->906M(2048M) 8.204ms
+# Khoảng cách young GC ~1,7s. Eden 310 region x 1M (heap 2G) = ~310MB; allocation ~0,18 GB/s.
+
+### Đỉnh sự cố, 10:20 ngày 12/12/2026 (cùng pod)
+[2026-12-12T10:20:00.412+0700][41396.412s][info][gc,heap] GC(88410) Eden regions: 310->0(310)
+[2026-12-12T10:20:00.412+0700][41396.412s][info][gc,heap] GC(88410) Survivor regions: 18->27(46)
+[2026-12-12T10:20:00.412+0700][41396.412s][info][gc,heap] GC(88410) Old regions: 905->932
+[2026-12-12T10:20:00.442+0700][41396.442s][info][gc] GC(88410) Pause Young (Normal) (G1 Evacuation Pause) 1520M->938M(2048M) 30.112ms
+[2026-12-12T10:20:00.731+0700][41396.731s][info][gc] GC(88411) Pause Young (Normal) (G1 Evacuation Pause) 1531M->941M(2048M) 34.540ms
+[2026-12-12T10:20:01.058+0700][41397.058s][info][gc] GC(88412) Pause Young (Normal) (G1 Evacuation Pause) 1526M->939M(2048M) 36.208ms
+# Khoảng cách ~300-320ms. Không Full GC, không Concurrent Mark Cycle bất thường.
+# Heap sau young GC giữ ~0,9 GB như lúc bình thường => không phải memory leak.`
+    },
+    {
+      name: 'metrics-timeline.txt',
+      content: `# Mỗi pod pay-gateway, thống kê trong cửa sổ 5 phút. Downstream = ngân hàng đối tác.
+thời điểm     inbound    attempts/   attempt-log  allocation  young_gc   young_pause  debug_events  downstream_p99  cpu
+             req/s/pod  lệnh        /s/pod       GB/s        mỗi        p50          /s (INFO)      ms
+09:30        80         1,0         80           0,18        1,7 s      8 ms          0             120             0,34
+10:07        118        1,9         224          0,52        600 ms    15 ms          0             320             0,58
+10:20        176        2,7         475          1,05        300 ms    30 ms          0             380             0,91
+10:45        82         1,0         83           0,19        1,7 s      8 ms          0             125             0,35
+
+# inbound tăng 80 -> 176 req/s/pod vì hệ thống lập lịch lương (upstream) tự retry
+# toàn bộ lệnh khi pay-gateway trả 504. attempts/lệnh là retry nội bộ của PaymentClient.
+# debug_events = 0 vì root=INFO: không dòng DEBUG nào được ghi xuống đĩa.`
+    },
+    {
+      name: 'jfr-allocation-30s.txt',
+      lang: 'text',
+      content: `$ jcmd 1 JFR.start duration=30s filename=/tmp/pay.jfr settings=profile   # lúc 10:20
+$ jfr print --events jdk.ObjectAllocationSample /tmp/pay.jfr | (đã lọc, tổng hợp theo frame ứng dụng đầu tiên)
+
+ weight%   frame ứng dụng đầu tiên                                        frame JDK gần nhất
+ -------   -------------------------------------------------------------------   ---------------------------
+   68,4%   vn.paygw.client.PaymentClient.callWithRetry(PaymentClient.java:142)  java.lang.StringBuilder.append
+    9,1%   vn.paygw.client.PaymentClient.callWithRetry(PaymentClient.java:139)  trang thai exception/timeout
+    6,8%   vn.paygw.json.PayloadSerializer.serialize(...)                    StringBuilder / byte[]
+    5,2%   vn.paygw.web.PayController.handle(...)                            jackson readValue
+   10,5%   (khác)
+
+# Allocation by class (30s): byte[] 41% (mảng nội bộ của StringBuilder khi dùng Latin1),
+# java.lang.StringBuilder 19%, java.lang.String 11%, còn lại rải rác.
+# 68,4% + phần byte[]/String do chính dòng 142 tạo = khoảng 71% tổng allocation.`
+    },
+    {
+      name: 'PaymentClient.java',
+      lang: 'text',
+      content: `// ===== vn/paygw/client/PaymentClient.java (rút gọn) =====
+@Service
+public class PaymentClient {
+    private static final Logger log = LoggerFactory.getLogger(PaymentClient.class);
+    // logback-spring.xml (production): <root level="INFO"/>  -> DEBUG TẮT
+
+    // payload: String JSON khoảng 240 KB (danh sách vài nghìn nhân viên), đã serialize sẵn để gửi HTTP
+    public BankResponse callWithRetry(String paymentId, String payload) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return bankClient.post(payload);          // timeout 300 ms mỗi lần
+            } catch (BankTimeoutException e) {
+                // DÒNG 142: nối chuỗi bằng dấu + TRONG vòng lặp retry
+                log.debug("attempt " + attempt + " payId=" + paymentId
+                        + " payload=" + payload + " err=" + e.getMessage());
+                if (attempt == 3) throw e;
+                sleepMillis(attempt == 1 ? 50 : 100);
+            }
+        }
+        throw new IllegalStateException("unreachable");
+    }
+}`
+    }
+  ],
+  questions: [
+    'Code log không đổi, mức DEBUG đang tắt (debug events = 0/s), vậy vì sao allocation chỉ vọt lên khoảng 1,05 GB/s đúng lúc downstream chậm? Hãy nhân các hệ số khuếch đại từ bảng metric.',
+    'Từ GC log, hãy tính vì sao young GC chuyển từ mỗi 1,7 giây xuống mỗi 300 ms, và vì sao mỗi lần pause dài từ 8 ms lên 22–38 ms. Đây có phải memory leak không?',
+    'Bạn sửa thế nào để phá vỡ vòng lặp phản hồi (downstream chậm → retry → allocation/GC → chậm thêm → upstream retry)? Vì sao tăng heap lên 4 GB hay chuyển ZGC không phải lời giải gốc? Cần phòng ngừa gì để lần tới phát hiện sớm?'
+  ],
+  hints: [
+    'Java tính biểu thức nối chuỗi TRƯỚC khi gọi log.debug, nên StringBuilder và các bản sao của payload 240 KB được tạo ở dòng 142 dù DEBUG tắt. Số lần chạy dòng đó mỗi giây bằng số attempt, không bằng số lệnh.',
+    'Eden khoảng 310 MB không đổi. Allocation 0,18 GB/s cho khoảng cách 1,7 giây; allocation 1,05 GB/s cho khoảng cách 310/1050 ≈ 0,3 giây. Survivor tăng 18→27 region nên pause dài hơn.',
+    'Số attempt-log/giây nhân lên vì hai tầng retry: upstream retry toàn bộ lệnh (inbound 80→176) và mỗi lệnh thử nội bộ trung bình 2,7 lần. 176 × 2,7 ≈ 475 dòng/giây, mỗi dòng cấp phát khoảng 1,2 MB khi StringBuilder giãn mảng để chứa payload 240 KB.'
+  ],
+  answer: `**Tóm tắt:** Đây là **allocation rate phình to do retry storm nhân với một câu log.debug nối payload 240 KB bằng dấu +**. Ở dòng 142, mỗi lần thử thất bại đều tạo một StringBuilder chứa toàn bộ payload rồi vứt đi, vì mức INFO không ghi dòng DEBUG nào. Lúc bình thường mỗi pod chỉ có 80 attempt/s nên rác từ log không đáng kể; khi ngân hàng chậm vượt timeout 300 ms, upstream retry toàn bộ lệnh (80→176 req/s) và mỗi lệnh thử nội bộ trung bình 2,7 lần, tạo khoảng 475 attempt-log/s. Allocation tăng 0,18→1,05 GB/s, young GC dày từ mỗi 1,7 giây xuống **mỗi 300 ms**, CPU và độ trễ tăng thêm làm upstream retry mạnh hơn — vòng lặp phản hồi. Heap sau GC phẳng khoảng 0,9 GB nên không phải leak. Sửa gốc: bỏ payload khỏi câu log, dùng placeholder và guard, chỉ log một lần khi bỏ cuộc, đồng thời giảm khuếch đại retry.
+
+### Cơ chế: một dòng log, ba tầng nhân bội
+
+1. **Java đánh giá đối số trước khi gọi hàm.** Biểu thức {{attempt + ... + payload + ...}} được biên dịch thành {{new StringBuilder().append(...).append(payload)...toString()}} và chạy xong rồi mới vào {{log.debug}}. SLF4J kiểm tra mức độ ở trong hàm, quá muộn: StringBuilder, mảng byte[] nội bộ và String kết quả đã được cấp phát. Đây là lý do {{debug_events = 0/s}} nhưng allocation vẫn vọt.
+2. **Payload lớn và StringBuilder giãn mảng theo lũy thừa hai.** Để chứa chuỗi khoảng 240 KB, mảng nội bộ phải giãn 16→32→…→512 KB; tổng byte cấp phát trong các lần giãn xấp xỉ 2 lần kích thước cuối, cộng thêm String kết quả 240 KB, nên mỗi lần chạy dòng 142 cấp phát khoảng **1,2 MB** rác. JFR xác nhận: 68,4% allocation đến từ {{PaymentClient.java:142}}, và byte[] + StringBuilder + String chiếm khoảng 71%.
+3. **Retry nhân số lần chạy.** Bình thường: 80 lệnh/s × 1,0 attempt = 80 dòng/s × 1,2 MB ≈ 0,1 GB/s, chìm trong allocation nền 0,18 GB/s. Sự cố: upstream retry toàn bộ lệnh làm inbound 80→176 req/s, mỗi lệnh trung bình 2,7 attempt nội bộ (timeout 380 ms > giới hạn 300 ms nên hầu hết lệnh thử lần 2), tổng khoảng 475 attempt/s × 1,2 MB ≈ 0,57 GB/s từ riêng dòng log, cộng allocation do exception timeout (9,1% theo JFR) và phần nền tăng theo inbound, đạt khoảng 1,05 GB/s như metric.
+
+### Đọc GC log: tần suất và độ dài pause
+
+Eden khoảng 310 region × 1 MB ≈ 310 MB không đổi giữa hai thời điểm. Thời gian làm đầy Eden ≈ kích thước Eden / allocation rate: bình thường 310/180 ≈ 1,7 giây; lúc sự cố 310/1050 ≈ 0,3 giây — khớp khoảng cách young GC đo được (1,7s → 300 ms). Mỗi pause dài từ 8 ms lên 22–38 ms vì Survivor tăng 18→27 region: request đang chờ timeout 300 ms "sống sót" qua nhiều chu kỳ young GC liên tiếp (chu kỳ 300 ms cùng cỡ thời gian chờ), nên GC phải copy đi copy lại object của các request đang bay. Heap sau young GC giữ khoảng 0,9 GB ở cả hai thời điểm, không tăng dần: **không phải leak**, chỉ là rác sinh ra nhanh hơn.
+
+Vòng lặp phản hồi: downstream chậm (p99 380 ms) → attempt timeout → dòng 142 cấp phát 1,2 MB → young GC mỗi 300 ms và CPU 91% → p99 pay-gateway 1,6–2,3 giây (3 attempt × 300 ms timeout + GC pause + hàng đợi) → upstream hết kiên nhẫn ở deadline của nó và retry toàn bộ lệnh → inbound và số attempt tăng tiếp. Chính GC và CPU lãng phí cho log rác làm sự cố lâu hồi phục hơn cả nguyên nhân gốc.
+
+### Cách sửa
+
+**Ngay trong sự cố / hotfix:**
+1. Bỏ payload khỏi câu log. Chỉ ghi số lần thử, định danh và kích thước dữ liệu (số byte của payload), dùng cơ chế placeholder của SLF4J với các đối số truyền riêng như trong đoạn code bên dưới. Truyền {{payload}} (tham chiếu sẵn có) vào placeholder cũng không tốn bản sao khi DEBUG tắt, nhưng payload lương là dữ liệu nhạy cảm nên không nên log ở bất kỳ mức nào.
+2. Bọc các câu log chẩn đoán tốn kém bằng guard, và chỉ log **một lần** khi từ bỏ (attempt cuối) ở mức WARN gồm paymentId, số attempt và loại lỗi — đủ để đối soát, không nhân theo số lần retry:
+
+~~~java
+} catch (BankTimeoutException e) {
+    if (log.isDebugEnabled()) {
+        log.debug("attempt {} payId={} payloadBytes={} err={}",
+                attempt, paymentId, payload.length(), e.getMessage());
+    }
+    if (attempt == 3) {
+        log.warn("payment {} failed after {} attempts: {}", paymentId, attempt, e.getMessage());
+        throw e;
+    }
+    sleepMillis(attempt == 1 ? 50 : 100);
+}
+~~~
+
+**Phá vỡ khuếch đại retry:**
+- Giới hạn tổng ngân sách thời gian cho một lệnh (deadline gồm cả các lần retry, ví dụ 900 ms cho cả 3 attempt), thay vì cho mỗi attempt 300 ms rồi cộng dồn vô hạn khi upstream cũng retry.
+- Thêm jitter cho thời gian nghỉ giữa các lần thử để các lệnh không thử lại đồng loạt vào đúng lúc downstream đang nghẽn.
+- upstream chỉ retry khi pay-gateway xác nhận chưa xử lý (trả mã rõ ràng), và đặt trần số lần retry toàn cục (retry budget theo tỉ lệ request thành công) để bão retry không tự khuếch đại không giới hạn.
+
+**Vì sao tăng heap hay đổi ZGC không chữa gốc:** Heap 4 GB chỉ làm Eden to hơn, giãn khoảng cách young GC từ 300 ms lên khoảng 600 ms, nhưng vẫn phải cấp phát và thu gom khoảng 0,57 GB/s rác vô ích từ dòng log, CPU 91% không giảm tương xứng. ZGC giảm thời gian pause nhưng không giảm lượng rác và CPU ghép chuỗi. Nguồn rác phải bị cắt ở dòng 142 trước; cấu hình GC chỉ điều chỉnh hậu quả.
+
+### Phòng ngừa
+
+- Dashboard sự cố downstream luôn đặt cạnh **retry multiplier** (attempt/lệnh và inbound req/s) và **allocation mỗi lệnh** {{rate(jvm_gc_memory_allocated_bytes_total)}} / inbound rate; alert khi allocation/lệnh tăng quá 50% so với nền, kể cả khi chưa có Full GC.
+- Audit tĩnh: cấm nối chuỗi bằng dấu + trong các câu {{log.debug}}/{{log.trace}}, cấm log payload/dữ liệu nhạy cảm; tìm bằng grep các mẫu nối chuỗi chứa biến trong lời gọi log.
+- Chaos test định kỳ: giả lập downstream chậm vượt timeout và đo allocation cùng số attempt, xác nhận hệ thống không tự khuếch đại.
+- Bật JFR liên tục cấu hình default để khi sự cố xảy ra có sẵn dữ liệu allocation, tránh phải bật nóng giữa chừng.
+
+> Senior tip: Khi downstream chậm mà GC log bỗng dày đặc, đừng chỉ nhìn GC — hãy đếm xem **mỗi giây có bao nhiêu attempt** và mỗi attempt cấp phát bao nhiêu. Một câu log tưởng như "đã tắt ở production" vẫn tạo ra StringBuilder và bản sao payload nếu viết bằng dấu +, và retry biến chi phí nhỏ đó thành hàng trăm MB mỗi giây. Quy tắc thực dụng: log chẩn đoán trong vòng lặp retry chỉ chứa id, số lần thử, kích thước dữ liệu và mã lỗi — không chứa chính dữ liệu.`,
+  rubric: [
+    'Giải thích cơ chế đánh giá đối số: biểu thức nối chuỗi chạy trước khi log.debug kiểm tra mức INFO, nên StringBuilder/byte[]/String (khoảng 1,2 MB do giãn mảng chứa payload 240 KB) vẫn được cấp phát dù debug events = 0/s; dẫn chứng JFR 68,4% tại PaymentClient.java:142.',
+    'Nhân đúng các hệ số khuếch đại: upstream retry inbound 80→176 req/s, retry nội bộ 1,0→2,7 attempt/lệnh, tổng khoảng 475 attempt-log/s; đối chiếu allocation 0,18→1,05 GB/s.',
+    'Đọc GC log định lượng: Eden ~310 MB không đổi, khoảng cách young GC tính được 1,7s → 300 ms từ allocation rate; pause 8→22–38 ms vì Survivor 18→27 region do request chờ timeout sống qua nhiều chu kỳ GC; kết luận không leak vì heap sau GC phẳng ~0,9 GB.',
+    'Sửa đúng điểm gốc: bỏ payload khỏi log, dùng placeholder {} kèm guard isDebugEnabled cho câu chẩn đoán và chỉ log WARN một lần khi bỏ cuộc; cắt khuếch đại bằng deadline tổng và jitter.',
+    'Giải thích vì sao tăng heap hoặc ZGC chỉ làm giảm hậu quả (giãn khoảng cách GC, giảm pause) mà không cắt nguồn rác và CPU ghép chuỗi; có phòng ngừa bằng alert allocation/lệnh + retry multiplier, audit tĩnh cấm nối chuỗi trong log, chaos test downstream chậm.'
+  ],
+  tags: ['allocation-rate', 'young-gc', 'stringbuilder', 'slf4j', 'log-debug', 'placeholder', 'isdebugenabled', 'retry-storm', 'jfr', 'feedback-loop', 'g1', 'jdk17']
 }
 )
