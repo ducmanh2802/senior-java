@@ -22566,7 +22566,7 @@ Hình dưới minh họa luồng tạo metadata và restart.
  
 ~~~seq
 title: Spring Batch job restart luồng
-actors: App | JobRepository | Step
+actors: App | JobRepository | Step | ItemReader | ItemProcessor | ItemWriter
 App -> JobRepository: createJobExecution(JobInstance, params)
 JobRepository --> App: JobExecution (id=101, status=STARTED)
 App -> Step: execute(StepExecution)
@@ -22643,18 +22643,12 @@ Step importStep(JobRepository jobRepository, PlatformTransactionManager tx,
 ### Ví dụ đời thực
 Một ngân hàng import file CSV 2 triệu dòng giao dịch mỗi đêm. Job cấu hình chunk 500, skip limit 1000 cho ValidationException, retry 3 lần cho TransientDataAccessException. Đêm thứ 3, file có 1.200 dòng lỗi format (ValidationException). Job fail ở chunk 1500 với {{SkipLimitExceededException}}. ExecutionContext đã lưu {{current.count = 750000}}. Sửa: tăng skip limit lên 2000, restart job → job đọc ExecutionContext, {{FlatFileItemReader.open()}} seek đến dòng 750001, chạy tiếp và hoàn tất. Không cần đọc lại 750k dòng đầu. Thời gian restart: 8 phút thay vì 45 phút chạy từ đầu.
 
-### Trả lời mẫu khi phỏng vấn
-"Spring Batch 5 job chunk-oriented: JobRepository lưu JobInstance (logic), JobExecution (mỗi lần chạy), StepExecution, và ExecutionContext (state để restart). Step chunk-oriented đọc-process-ghi theo transaction. Restart: tạo JobExecution mới cho cùng JobInstance, framework gọi ItemReader.open(ExecutionContext) để khôi phục vị trí. Skip policy bỏ qua item lỗi (skipLimit tổng step), retry policy thử lại transient error (retryLimit trong transaction). Batch 5 thay JobBuilderFactory/StepBuilderFactory bằng constructor inject JobRepository vào JobBuilder/StepBuilder, API fluent type-safe. Pitfall: ExecutionContext to lớn, skip limit cao che mất dữ liệu, retry không idempotent, identifying params dùng timestamp làm mất restart. Kinh nghiệm: chỉ lưu offset/count trong ExecutionContext, alert skip count, dùng business key làm params."
-
-> Senior tip: **ExecutionContext chỉ lưu state phục hồi (offset, cursor, count), không lưu object domain**. Với {{FlatFileItemReader}}, nó tự lưu {{current.count}}; với {{JdbcPagingItemReader}}, lưu {{page}} và {{parameterValues}}. Nếu tự viết reader, implements {{ItemStream}} và chỉ serialize những gì cần để {{open()}} seek lại.
-
-### Ví dụ đời thực (bổ sung)
 Team xử lý báo cáo ngày: job đọc 5 file CSV, mỗi file một step, dùng {{Flow}} để chạy tuần tự. Step 3 (file lớn) fail do connection timeout lúc nửa đêm. ExecutionContext step 3 lưu {{current.count = 1,250,000}}. Sáng hôm sau, ops restart job với cùng tham số ngày. JobInstance đã tồn tại → tạo JobExecution mới. Step 1, 2 thấy status COMPLETED trong JobExecution cũ → **bỏ qua** ({{allowStartIfComplete=false}} mặc định). Step 3 restart từ dòng 1.25M, step 4, 5 chạy bình thường. Tổng thời gian 22 phút thay vì 1h10 nếu chạy lại từ đầu.
 
-### Trả lời mẫu khi phỏng vấn (bổ sung)
-"Batch 5 bỏ Factory pattern, JobBuilder/StepBuilder nhận JobRepository trong constructor. Điều này làm config rõ ràng hơn, dễ mock trong test (inject JobRepository mock), và tránh lỗi 'factory not initialized' khi dùng ngoài Spring context. Restart nhờ ExecutionContext: ItemReader implements ItemStream, open() đọc offset từ context. Skip/retry cấu hình ở step builder: skipLimit áp dụng cả step, retryLimit trong transaction chunk. Tôi luôn cảnh báo team: không để skip limit quá cao che mất data loss, và chỉ retry operation idempotent."
+### Trả lời mẫu khi phỏng vấn
+"Spring Batch 5 job chunk-oriented: JobRepository lưu JobInstance (logic), JobExecution (mỗi lần chạy), StepExecution, và ExecutionContext (state để restart). Step chunk-oriented đọc-process-ghi theo transaction. Restart: tạo JobExecution mới cho cùng JobInstance, framework gọi ItemReader.open(ExecutionContext) để khôi phục vị trí. Skip policy bỏ qua item lỗi (skipLimit tổng step), retry policy thử lại transient error (retryLimit trong transaction). Batch 5 thay JobBuilderFactory/StepBuilderFactory bằng constructor inject JobRepository vào JobBuilder/StepBuilder, API fluent type-safe. Pitfall: ExecutionContext to lớn, skip limit cao che mất dữ liệu, retry không idempotent, identifying params dùng timestamp làm mất restart. Kinh nghiệm: chỉ lưu offset/count trong ExecutionContext, alert skip count, dùng business key làm params. Tôi luôn test restart bằng cách kill job giữa chừng (SIGTERM) trên staging, kiểm tra ExecutionContext trong DB và verify job chạy tiếp từ đúng vị trí."
 
-> Senior tip: test restart bằng cách kill job giữa chừng (SIGTERM) trên staging, kiểm tra ExecutionContext trong DB và verify job chạy tiếp từ đúng vị trí. Đừng chỉ test happy path.
+> Senior tip: **ExecutionContext chỉ lưu state phục hồi (offset, cursor, count), không lưu object domain**. Với {{FlatFileItemReader}}, nó tự lưu {{current.count}}; với {{JdbcPagingItemReader}}, lưu {{page}} và {{parameterValues}}. Nếu tự viết reader, implements {{ItemStream}} và chỉ serialize những gì cần để {{open()}} seek lại.
 
 ### Follow-up
 - Vì sao ExecutionContext không nên serialize entity JPA?
@@ -22702,7 +22696,7 @@ Hình dưới so sánh local vs remote partitioning.
 
 ~~~seq
 title: Remote partitioning luồng
-actors: Master Job | Queue | Worker Pod 1 | Worker Pod 2
+actors: Master Job | Queue | Worker Pod 1 | Worker Pod 2 | DB | JobRepository
 Master Job -> Queue: PartitionRequest(partition1, minId=1, maxId=1M)
 Master Job -> Queue: PartitionRequest(partition2, minId=1M+1, maxId=2M)
 Queue --> Worker Pod 1: nhận partition1
@@ -22984,7 +22978,7 @@ Team phát triển hệ thống e-commerce modular monolith 8 module: {{catalog}
 Kết quả: CI fail nhanh khi dev mới import internal class; diagram PlantUML auto-gen giúp architect review kiến trúc hàng tuần; onboarding dev mới đọc diagram hiểu module boundary trong 30 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Spring Modulith enforce modular monolith bằng 3 trụ cột: {{ApplicationModules.verify()}} check static dependency (module chỉ dùng named interface của module khác, không circular), {{@NamedInterface}} khai báo public API (package {{api}} hoặc class annotated), {{@ApplicationModuleTest}} test module cô lập với dependency mock. {{Documenter}} sinh PlantUML/Mermaid cho diagram kiến trúc, commit vào CI artifact. CI pipeline: chạy verify ở phase test, fail build nếu vi phạm; sinh diagram, render PNG, comment PR. Pitfall: verify chỉ check static import, reflection/@Autowired string bypass được → cần code review + ArchUnit. Named interface bắt buộc khai báo, không thì module thành 'đ'île' không ai dùng được. Sub-module không hỗ trợ → phẳng hóa package."
+"Spring Modulith enforce modular monolith bằng 3 trụ cột: {{ApplicationModules.verify()}} check static dependency (module chỉ dùng named interface của module khác, không circular), {{@NamedInterface}} khai báo public API (package {{api}} hoặc class annotated), {{@ApplicationModuleTest}} test module cô lập với dependency mock. {{Documenter}} sinh PlantUML/Mermaid cho diagram kiến trúc, commit vào CI artifact. CI pipeline: chạy verify ở phase test, fail build nếu vi phạm; sinh diagram, render PNG, comment PR. Pitfall: verify chỉ check static import, reflection/@Autowired string bypass được → cần code review + ArchUnit. Named interface bắt buộc khai báo, không thì module thành 'đ'île' không ai dùng được. Sub-module không hỗ trợ → phẳng hóa package. Với dự án lớn, tôi áp dụng từng bước: đầu tiên định nghĩa module boundary bằng package-structure, thêm @NamedInterface cho API công khai, viết test verify vào CI, sau đó dùng @ApplicationModuleTest cho integration test module. Diagram auto-gen giúp architect review kiến trúc hàng tuần, onboarding dev mới hiểu boundary trong 30 phút."
 
 > Senior tip: **Kết hợp Modulith + ArchUnit**: Modulith check module boundary (named interface), ArchUnit check layer rule (controller không gọi repository, service không dùng entity JPA trực tiếp). Hai công cụ bổ sung nhau, cùng chạy trong CI {{verify}} phase. Modulith 1.3+ hỗ trợ Spring Boot 3.2+, Java 21.
 
@@ -23103,7 +23097,7 @@ DB -> Kafka: Capture change via CDC
 - **Single publisher throughput**: resubmit lúc khởi động single-thread. Event spike 100k → backlog lớn. **Giải pháp**: dùng {{IncompleteEventPublications.resubmitIncompletePublications(ResubmissionOptions)}} (batch size, max in-flight) hoặc custom publisher đa luồng (cần xử lý ordering).
 - **Transaction boundary**: event publish trong transaction rollback → không insert {{event_publication}} → listener không bao giờ nhận. Đúng behavior. Nhưng nếu listener làm side-effect (gửi email) → cần outbox pattern cho side-effect riêng.
 
-### 7. Ví dụ đời thực
+### Ví dụ đời thực
 Hệ thống fintech modular monolith 6 module: {{wallet}}, {{ledger}}, {{kyc}}, {{notification}}, {{reporting}}, {{audit}}. Dùng Modulith event publication 1 năm:
 - {{wallet}} publish {{WalletCreditedEvent}} → {{ledger}} listen (ghi sổ), {{notification}} listen (gửi email), {{audit}} listen (ghi log).
 - Volume: 50k event/ngày, resubmit định kỳ 5s/lần (batch 100) → xử lý kịp.
@@ -23337,21 +23331,21 @@ Nền tảng 20 service, team bật 2LC {{READ_WRITE}} cho bảng {{product}} (g
   a: `**Tóm tắt:** Spring Boot 4.0 (GA tháng 11/2025) xây dựng trên Spring Framework 7, yêu cầu Java 17 tối thiểu và hỗ trợ đến Java 25, dùng Jakarta EE 11 (Servlet 6.1, Persistence 3.2, Validation 3.1), tách codebase thành các jar nhỏ hơn (modularization), đổi tên một số starter, chuyển sang Jackson 3 (package tools.jackson) và coi Jackson 2 là lỗi thời. Kế hoạch an toàn: chạy trên Boot 3.5 mới nhất → sửa cảnh báo lỗi thời → dùng OpenRewrite recipe nếu có → test kỹ → triển khai canary.
 
 ### Thuật ngữ cần nắm
-+- **Spring Boot**: framework phổ biến để triển khai ứng dụng Java, xây dựng trên Spring Framework, tự cấu hình nhiều thành phần để khởi động nhanh.
-+- **Spring Framework**: nền tảng cốt lõi của Spring (container bean, tiêm phụ thuộc, MVC…), Boot là phiên bản đóng gói sẵn sàng của nó.
-+- **Microservices**: kiến trúc chia ứng dụng lớn thành nhiều dịch vụ nhỏ, mỗi dịch vụ tự triển khai và nói chuyện qua HTTP hoặc thông điệp.
-+- **GA (General Availability)**: phiên bản chính thức, ổn định cho môi trường production.
-+- **JDK**: bộ công cụ phát triển Java; Java 17 là phiên bản hỗ trợ dài hạn phổ biến.
-+- **Jakarta EE**: tập hợp tiêu chuẩn Java doanh nghiệp (Servlet, Persistence/JPA, Validation…), phiên bản 11 đi kèm Boot 4.
-+- **Servlet**: tiêu chuẩn Java xử lý request HTTP trên server; phiên bản 6.1.
-+- **Persistence (JPA)**: tiêu chuẩn lưu dữ liệu quan hệ vào cơ sở dữ liệu qua Java; phiên bản 3.2.
-+- **Validation**: tiêu chuẩn kiểm tra dữ liệu đầu vào (ví dụ {{@NotBlank}}); phiên bản 3.1.
-+- **Jackson**: thư viện chuyển object Java thành JSON và ngược lại; phiên bản 3 đổi tên package.
-+- **Starter**: gói dependency gộp sẵn các thư viện cần cho một tính năng (ví dụ spring-boot-starter-web).
-+- **Auto-configuration**: Spring Boot tự cấu hình bean dựa vào các thư viện có trong classpath.
-+- **Deprecation**: đánh dấu thành phần cũ "khuyên không dùng nữa", vẫn chạy nhưng có thể bị xóa ở bản sau.
-+- **OpenRewrite**: công cụ tự động viết lại mã nguồn theo công thức sửa (recipe).
-+- **Canary**: triển khai phiên bản mới cho một phần nhỏ lượng truy cập trước khi mở rộng toàn bộ.
+- **Spring Boot**: framework phổ biến để triển khai ứng dụng Java, xây dựng trên Spring Framework, tự cấu hình nhiều thành phần để khởi động nhanh.
+- **Spring Framework**: nền tảng cốt lõi của Spring (container bean, tiêm phụ thuộc, MVC…), Boot là phiên bản đóng gói sẵn sàng của nó.
+- **Microservices**: kiến trúc chia ứng dụng lớn thành nhiều dịch vụ nhỏ, mỗi dịch vụ tự triển khai và nói chuyện qua HTTP hoặc thông điệp.
+- **GA (General Availability)**: phiên bản chính thức, ổn định cho môi trường production.
+- **JDK**: bộ công cụ phát triển Java; Java 17 là phiên bản hỗ trợ dài hạn phổ biến.
+- **Jakarta EE**: tập hợp tiêu chuẩn Java doanh nghiệp (Servlet, Persistence/JPA, Validation…), phiên bản 11 đi kèm Boot 4.
+- **Servlet**: tiêu chuẩn Java xử lý request HTTP trên server; phiên bản 6.1.
+- **Persistence (JPA)**: tiêu chuẩn lưu dữ liệu quan hệ vào cơ sở dữ liệu qua Java; phiên bản 3.2.
+- **Validation**: tiêu chuẩn kiểm tra dữ liệu đầu vào (ví dụ {{@NotBlank}}); phiên bản 3.1.
+- **Jackson**: thư viện chuyển object Java thành JSON và ngược lại; phiên bản 3 đổi tên package.
+- **Starter**: gói dependency gộp sẵn các thư viện cần cho một tính năng (ví dụ spring-boot-starter-web).
+- **Auto-configuration**: Spring Boot tự cấu hình bean dựa vào các thư viện có trong classpath.
+- **Deprecation**: đánh dấu thành phần cũ "khuyên không dùng nữa", vẫn chạy nhưng có thể bị xóa ở bản sau.
+- **OpenRewrite**: công cụ tự động viết lại mã nguồn theo công thức sửa (recipe).
+- **Canary**: triển khai phiên bản mới cho một phần nhỏ lượng truy cập trước khi mở rộng toàn bộ.
 
 ### Những gì thay đổi trong Spring Boot 4.0
 1. **Java 17 là nền tảng tối thiểu**. Ứng dụng vẫn phải biên dịch và chạy được trên Java 17, Boot 4 hỗ trợ đến Java 25. Nếu dự án đang dùng Java 11, phải nâng JDK trước.
@@ -23389,13 +23383,13 @@ import tools.jackson.databind.ObjectMapper;
 Hệ thống microservices gồm order-service và payment-service chạy Boot 2.7 với Java 11. Nhóm dự định nhảy trực tiếp sang Boot 4.0. Kết quả: build thất bại vì Java 11 không đủ, và import {{javax.validation.*}} bị lỗi sau khi Jakarta EE chuyển sang 3.x. Điều tra và chỉnh kế hoạch: (1) nâng JDK lên 17 trên mọi môi trường, (2) nâng trung gian lên Boot 3.5 mới nhất và sửa hết deprecation, (3) đổi import {{javax}} → {{jakarta}} và {{com.fasterxml.jackson}} → {{tools.jackson}}, (4) mới nâng Boot 4.0 trên nhánh thử, chạy test toàn bộ, sau đó canary 5% traffic trong một tuần. Kết quả: không incident nào trên production.
 
 ### Lỗi hay gặp
-+- Nâng thẳng từ Boot 2.x hoặc 3.x cũ sang 4.0 mà bỏ qua 3.5 mới nhất → lỗi tích lũy khó chẩn đoán.
-+- Quên đổi package Jackson → ClassNotFoundException khi serialize JSON.
-+- Giữ cấu hình Jackson 2 (JavaTimeModule, mixin) không tương thích Jackson 3 → serialization ngày giờ sai định dạng.
-+- Thư viện bên thứ ba chưa hỗ trợ Jakarta EE 11 hoặc Jackson 3 → lỗi classpath.
+- Nâng thẳng từ Boot 2.x hoặc 3.x cũ sang 4.0 mà bỏ qua 3.5 mới nhất → lỗi tích lũy khó chẩn đoán.
+- Quên đổi package Jackson → ClassNotFoundException khi serialize JSON.
+- Giữ cấu hình Jackson 2 (JavaTimeModule, mixin) không tương thích Jackson 3 → serialization ngày giờ sai định dạng.
+- Thư viện bên thứ ba chưa hỗ trợ Jakarta EE 11 hoặc Jackson 3 → lỗi classpath.
 
 ### Trả lời mẫu khi phỏng vấn
-"Trước khi nâng Spring Boot 3.5 lên 4.0, tôi kiểm tra bản 3.5 mới nhất đã chạy xanh và không còn cảnh báo lỗi thời. Boot 4 yêu cầu Java 17 tối thiểu, dùng Jakarta EE 11 (Servlet 6.1, Persistence 3.2, Validation 3.1), tách codebase thành các jar nhỏ hơn, đổi tên một số starter, và chuyển Jackson sang phiên bản 3 với package tools.jackson — Jackson 2 bị lỗi thời. Tôi sẽ sửa hết deprecation, dùng OpenRewrite nếu nhóm có, chuyển import Jackson, nâng build plugin, rồi chạy test tích hợp và contract test giữa các microservice. Triển khai dùng canary: một phần traffic trước, quan sát metric, mới mở rộng toàn bộ. Mục tiêu là không incident trên production."
+"Trước khi nâng Spring Boot 3.5 lên 4.0, tôi kiểm tra bản 3.5 mới nhất đã chạy xanh và không còn cảnh báo lỗi thời. Boot 4 yêu cầu Java 17 tối thiểu, dùng Jakarta EE 11 (Servlet 6.1, Persistence 3.2, Validation 3.1), tách codebase thành các jar nhỏ hơn, đổi tên một số starter, và chuyển Jackson sang phiên bản 3 với package tools.jackson — Jackson 2 bị lỗi thời. Tôi sẽ sửa hết deprecation, dùng OpenRewrite nếu nhóm có, chuyển import Jackson, nâng build plugin, rồi chạy test tích hợp và contract test giữa các microservice. Triển khai dùng canary: một phần traffic trước, quan sát metric, mới mở rộng toàn bộ. Mục tiêu là không incident trên production. Kinh nghiệm thực tế: nâng thẳng từ 2.x hoặc 3.x cũ sang 4.0 thường gặp lỗi tích lũy khó chẩn đoán; tôi luôn đi qua 3.5 mới nhất trước."
 
 > Senior tip: đừng nâng framework và business logic cùng lúc. Tách nhánh chỉ nâng framework, đánh xanh test, rồi mới điều chỉnh logic nếu cần. Ghi lại danh sách deprecation đã sửa để cả nhóm tránh làm lại.
 
@@ -23418,17 +23412,17 @@ Hệ thống microservices gồm order-service và payment-service chạy Boot 2
   a: `**Tóm tắt:** Spring Framework 7 (đi kèm Spring Boot 4) đưa hai khả năng chịu lỗi (resilience) vào chính spring-core/spring-context: **retry** (thử lại khi gặp lỗi tạm thời) qua {{@Retryable}} và {{RetryTemplate}}, và **giới hạn đồng thời** (concurrency limit) qua {{@ConcurrencyLimit}} — bật bằng {{@EnableResilientMethods}}. Mặc định, retry tối đa 3 lần thử lại sau lần gọi đầu tiên bị thất bại, cách nhau 1 giây, và retry với mọi exception. Thuộc tính {{maxRetries}} (mặc định 3) ở Framework 7 chỉ tính số lần **thử lại** (không tính lần gọi đầu), khác Spring Retry ({{maxAttempts}} tính cả lần gọi đầu). Các tính năng như circuit breaker, bulkhead, rate limiter, metrics Framework 7 chưa có → vẫn dùng Resilience4j.
 
 ### Thuật ngữ cần nắm
-+- **Resilience (khả năng chịu lỗi)**: hệ thống tiếp tục hoạt động hoặc khôi phục nhanh khi thành phần bị lỗi. Ví dụ mạch điện có cầu chì: khi một thiết bị cháy cầu chì, chỉ mất một nhánh mạch chứ không phải cả nhà.
-+- **Retry (thử lại)**: gọi lại thao tác vừa bị lỗi. Ví dụ gọi điện lại khi số bận.
-+- **Concurrency limit (giới hạn đồng thời)**: giới hạn số luồng thực thi cùng một việc cùng lúc. Ví dụ thang máy chỉ cho tối đa 4 người cùng lần.
-+- **Circuit breaker (ngắt mạch)**: ngừng gọi dịch vụ đang lỗi trong một khoảng thời gian để tránh làm nặng nề hệ thống. Ví dụ cầu chì điện ngắt khi quá tải.
-+- **Bulkhead (vách ngăn)**: tách nhóm tài nguyên để lỗi của nhóm này không lan sang nhóm khác. Ví dụ tàu chia khoang để nước tràn không chìm cả con tàu.
-+- **Rate limiter (giới hạn tốc độ)**: giới hạn số lượng yêu cầu trong một khoảng thời gian. Ví dụ quầy check-in sân bay chỉ nhận 60 khách mỗi phút.
-+- **Metrics (số liệu đo lường)**: chỉ số như số lần retry, thời gian phản hồi, lỗi mỗi giờ.
-+- **Proxy**: lớp vỏ gọi method thay cho bean gốc, dùng cho AOP (xem thêm câu spring-006).
-+- **Reactive**: kiểu xử lý không chặn luồng, trả về {{Mono}} (một kết quả) hoặc {{Flux}} (nhiều kết quả).
-+- **Spring Retry**: thư viện retry cũ của Spring, hiện các tính năng cốt lõi được đưa vào Spring Framework 7.
-+- **Resilience4j**: thư viện resilience phổ biến cho Java, cung cấp circuit breaker, bulkhead, rate limiter, retry.
+- **Resilience (khả năng chịu lỗi)**: hệ thống tiếp tục hoạt động hoặc khôi phục nhanh khi thành phần bị lỗi. Ví dụ mạch điện có cầu chì: khi một thiết bị cháy cầu chì, chỉ mất một nhánh mạch chứ không phải cả nhà.
+- **Retry (thử lại)**: gọi lại thao tác vừa bị lỗi. Ví dụ gọi điện lại khi số bận.
+- **Concurrency limit (giới hạn đồng thời)**: giới hạn số luồng thực thi cùng một việc cùng lúc. Ví dụ thang máy chỉ cho tối đa 4 người cùng lần.
+- **Circuit breaker (ngắt mạch)**: ngừng gọi dịch vụ đang lỗi trong một khoảng thời gian để tránh làm nặng nề hệ thống. Ví dụ cầu chì điện ngắt khi quá tải.
+- **Bulkhead (vách ngăn)**: tách nhóm tài nguyên để lỗi của nhóm này không lan sang nhóm khác. Ví dụ tàu chia khoang để nước tràn không chìm cả con tàu.
+- **Rate limiter (giới hạn tốc độ)**: giới hạn số lượng yêu cầu trong một khoảng thời gian. Ví dụ quầy check-in sân bay chỉ nhận 60 khách mỗi phút.
+- **Metrics (số liệu đo lường)**: chỉ số như số lần retry, thời gian phản hồi, lỗi mỗi giờ.
+- **Proxy**: lớp vỏ gọi method thay cho bean gốc, dùng cho AOP (xem thêm câu spring-006).
+- **Reactive**: kiểu xử lý không chặn luồng, trả về {{Mono}} (một kết quả) hoặc {{Flux}} (nhiều kết quả).
+- **Spring Retry**: thư viện retry cũ của Spring, hiện các tính năng cốt lõi được đưa vào Spring Framework 7.
+- **Resilience4j**: thư viện resilience phổ biến cho Java, cung cấp circuit breaker, bulkhead, rate limiter, retry.
 
 ### Các tính năng mới
 **1. {{@Retryable}} khai báo retry.** Đánh dấu method sẽ được tự động retry nếu ném exception. Cần {{@EnableResilientMethods}} trên class cấu hình.
@@ -23470,13 +23464,13 @@ public void guiThongBao() { /* ... */ }
 Dịch vụ thanh toán gọi cổng thẻ qua HTTP. Lần đầu gọi bị lỗi mạng tạm thời → {{@Retryable}} thử lại 3 lần, cách nhau 1 giây, thành công lần thứ hai. Nếu cổng thẻ hoàn toàn ngừng hoạt động, Resilience4j circuit breaker ngắt gọi sau 5 lần thất bại, trả lỗi nhanh cho khách thay để hàng chục request chờ timeout 30 giây. Kết quả: thời gian phục hồi giảm từ phút xuống giây, và khách không thấy màn hình trắng chờ.
 
 ### Lỗi hay gặp
-+- Retry thao tác không idempotent (ví dụ trừ tiền) → tiền bị trừ hai lần.
-+- Retry trong transaction đã bị đánh dấu rollback-only → lần thử lại cũng thất bại.
-+- Quên jitter khiến nhiều client retry cùng lúc vào cùng thời điểm → làm quá tải dịch vụ mục tiêu.
-+- Gọi method qua this → không qua proxy → retry không chạy, không có cảnh báo.
+- Retry thao tác không idempotent (ví dụ trừ tiền) → tiền bị trừ hai lần.
+- Retry trong transaction đã bị đánh dấu rollback-only → lần thử lại cũng thất bại.
+- Quên jitter khiến nhiều client retry cùng lúc vào cùng thời điểm → làm quá tải dịch vụ mục tiêu.
+- Gọi method qua this → không qua proxy → retry không chạy, không có cảnh báo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Framework 7 đưa retry và giới hạn đồng thời vào core bằng {{@Retryable}}, {{RetryTemplate}}, {{@ConcurrencyLimit}} và {{@EnableResilientMethods}}. Mặc định retry tối đa 3 lần thử lại sau thất bại ban đầu, cách 1 giây, retry mọi exception. Thuộc tính {{maxRetries}} ở Framework 7 chỉ tính lần thử lại, khác Spring Retry {{maxAttempts}} tính cả lần đầu. Cả hai đều dựa vào proxy nên gọi nội qua this không được retry. Tôi dùng Framework 7 cho retry đơn giản, và vẫn giữ Resilience4j khi cần circuit breaker, bulkhead, rate limiter hoặc metrics — ví dụ ngắt gọi cổng thẻ khi nó lỗi thay vì để hàng chục request chờ timeout."
+"Framework 7 đưa retry và giới hạn đồng thời vào core bằng {{@Retryable}}, {{RetryTemplate}}, {{@ConcurrencyLimit}} và {{@EnableResilientMethods}}. Mặc định retry tối đa 3 lần thử lại sau thất bại ban đầu, cách 1 giây, retry mọi exception. Thuộc tính {{maxRetries}} ở Framework 7 chỉ tính lần thử lại, khác Spring Retry {{maxAttempts}} tính cả lần đầu. Cả hai đều dựa vào proxy nên gọi nội qua this không được retry. Tôi dùng Framework 7 cho retry đơn giản, và vẫn giữ Resilience4j khi cần circuit breaker, bulkhead, rate limiter hoặc metrics — ví dụ ngắt gọi cổng thẻ khi nó lỗi thay vì để hàng chục request chờ timeout. Thực tế: chỉ retry thao tác idempotent, luôn thêm jitter để tránh thundering herd."
 
 > Senior tip: chỉ retry thao tác idempotent hoặc có thể an toàn chạy lại; có idempotency key cho thao tác liên quan tiền. Luôn thêm jitter vào thời gian chờ retry để tránh nhiều client làm quá tải dịch vụ cùng lúc.
 
@@ -23498,16 +23492,16 @@ Dịch vụ thanh toán gọi cổng thẻ qua HTTP. Lần đầu gọi bị l�
   a: `**Tóm tắt:** Spring Framework 7 / Spring Boot 4 cung cấp API Versioning nguyên gốc: cấu hình phiên bản qua header (ví dụ API-Version), query, media type hoặc path ({version}) bằng Java config {{ApiVersionConfigurer}}; đánh dấu method bằng thuộc tính {{version}} trên {{@GetMapping}}/{{@RequestMapping}}, hỗ trợ baseline ("1.2+") và header lỗi thời (Deprecation/Sunset theo RFC 8594/9745). Côté client, dùng {{ApiVersionInserter}} trên {{RestClient}}/{{WebClient}} và thuộc tính {{version}} trên {{@HttpExchange}}. HTTP service client cho phép khai báo client qua interface ({{@HttpExchange}}), framework tự sinh proxy; có thể nhóm các client chia chung cấu hình (client group) bằng {{@ImportHttpServices}}. Trước đây, dev tự viết filter/interceptor đọc header version và tách controller theo phiên bản. Về client HTTP: RestTemplate đã được Spring công bố deprecate (tài liệu 7.0 ghi deprecated, kế hoạch @Deprecated từ 7.1 và gỡ ở 8.0), Feign qua Spring Cloud OpenFeign; client khai báo là lựa chọn mới cho API REST rõ ràng.
 
 ### Thuật ngữ cần nắm
-+- **API versioning**: quản lý nhiều phiên bản của một API để người dùng cũ không hỏng khi API thay đổi.
-+- **Header/query/media type/path**: bốn cách đặt phiên bản vào yêu cầu HTTP (trong tiêu đề, tham số URL, loại nội dung, hoặc trong đường dẫn).
-+- **Semantic version**: phiên bản theo dạng chính.phụ.sửa (ví dụ 1.2), dùng để so sánh phiên bản.
-+- **Baseline version**: phiên bản cơ sở (ví dụ "1.2+") nghĩa method hỗ trợ phiên bản đó và các phiên bản sau trong danh sách được chấp nhận cho đến khi có method mới — không tự động mở rộng danh sách phiên bản chấp nhận.
-+- **Deprecation header**: header thông báo API cũ sẽ bị bỏ (Deprecation, Sunset) theo chuẩn RFC 8594/9745.
-+- **HTTP service client**: khai báo client REST qua interface Java, framework tự sinh proxy thực hiện gọi HTTP.
-+- **Proxy**: lớp vỏ thay bean gốc trong khi gọi method.
-+- **RestTemplate**: client HTTP đồng bộ cũ của Spring, đang trên lộ trình deprecate (thay bằng RestClient).
-+- **Feign / OpenFeign**: client khai báo qua interface do Spring Cloud cung cấp.
-+- **Client group (nhóm client)**: nhóm nhiều HTTP service chia chung cấu hình kết nối (base-url, timeout).
+- **API versioning**: quản lý nhiều phiên bản của một API để người dùng cũ không hỏng khi API thay đổi.
+- **Header/query/media type/path**: bốn cách đặt phiên bản vào yêu cầu HTTP (trong tiêu đề, tham số URL, loại nội dung, hoặc trong đường dẫn).
+- **Semantic version**: phiên bản theo dạng chính.phụ.sửa (ví dụ 1.2), dùng để so sánh phiên bản.
+- **Baseline version**: phiên bản cơ sở (ví dụ "1.2+") nghĩa method hỗ trợ phiên bản đó và các phiên bản sau trong danh sách được chấp nhận cho đến khi có method mới — không tự động mở rộng danh sách phiên bản chấp nhận.
+- **Deprecation header**: header thông báo API cũ sẽ bị bỏ (Deprecation, Sunset) theo chuẩn RFC 8594/9745.
+- **HTTP service client**: khai báo client REST qua interface Java, framework tự sinh proxy thực hiện gọi HTTP.
+- **Proxy**: lớp vỏ thay bean gốc trong khi gọi method.
+- **RestTemplate**: client HTTP đồng bộ cũ của Spring, đang trên lộ trình deprecate (thay bằng RestClient).
+- **Feign / OpenFeign**: client khai báo qua interface do Spring Cloud cung cấp.
+- **Client group (nhóm client)**: nhóm nhiều HTTP service chia chung cấu hình kết nối (base-url, timeout).
 
 ### Cách cấu hình phiên bản (phía server)
 **1. Chọn nơi đặt phiên bản bằng Java config.**
@@ -23568,21 +23562,21 @@ Mỗi nhóm chia chung cấu hình HTTP client (RestClient hoặc WebClient qua 
 Spring Boot 4 tự áp dụng khởi tạo cho mỗi nhóm thông qua auto-configuration RestClient/WebClient.
 
 ### Khi nào chọn cái nào
-+- **HTTP service client khai báo**: API REST có nhiều endpoint, muốn một API Java rõ ràng, dễ test và duy trì. Thay cho RestTemplate/Feign trong hầu hết trường hợp mới.
-+- **RestTemplate**: chỉ còn hợp với code cũ; Spring đã công bố deprecate, code mới dùng RestClient.
-+- **Feign (Spring Cloud OpenFeign)**: nếu dự án đã dùng Spring Cloud và cần tính năng riêng của Feign.
+- **HTTP service client khai báo**: API REST có nhiều endpoint, muốn một API Java rõ ràng, dễ test và duy trì. Thay cho RestTemplate/Feign trong hầu hết trường hợp mới.
+- **RestTemplate**: chỉ còn hợp với code cũ; Spring đã công bố deprecate, code mới dùng RestClient.
+- **Feign (Spring Cloud OpenFeign)**: nếu dự án đã dùng Spring Cloud và cần tính năng riêng của Feign.
 
 ### Ví dụ đời thực
 Hệ thống đơn hàng có API lấy đơn hàng phiên bản 1, sau đó ra phiên bản 2 thay đổi cấu trúc phản hồi. Nhóm đánh dấu method cũ version = "1.1" và method mới version = "2.0". Ứng dụng khách cũ gửi header API-Version: 1.1 vẫn nhận cấu trúc cũ; ứng dụng mới gửi 2.0 nhận cấu trúc mới. Khi version 1.1 sẽ ngừng hỗ trợ, server gửi header Deprecation và Sunset để khách dự định sớm chuyển đổi. Không cần viết filter tùy chỉnh hay tách controller /v1, /v2.
 
 ### Lỗi hay gặp
-+- Quên cấu hình client → mọi request thiếu header version, server nhận phiên bản mặc định hoặc lỗi 4xx.
-+- Path version ({version}) phải được khai báo làm URI variable, không đặt tự do trong đường dẫn.
-+- Lạm dụng baseline version ("1.2+") khiến code khó theo dõi method nào hỗ trợ phiên bản nào; nhớ rằng baseline không tự động chấp nhận phiên bản mới chưa khai báo.
-+- Gọi method qua this trong cùng class không qua proxy, nhưng đây là vấn đề của phía server controller, không ảnh hưởng client khai báo.
+- Quên cấu hình client → mọi request thiếu header version, server nhận phiên bản mặc định hoặc lỗi 4xx.
+- Path version ({version}) phải được khai báo làm URI variable, không đặt tự do trong đường dẫn.
+- Lạm dụng baseline version ("1.2+") khiến code khó theo dõi method nào hỗ trợ phiên bản nào; nhớ rằng baseline không tự động chấp nhận phiên bản mới chưa khai báo.
+- Gọi method qua this trong cùng class không qua proxy, nhưng đây là vấn đề của phía server controller, không ảnh hưởng client khai báo.
 
 ### Trả lời mẫu khi phỏng vấn
-"Framework 7 / Boot 4 hỗ trợ versioning API nguyên gốc: cấu hình phiên bản qua header API-Version, query, media type hoặc path bằng ApiVersionConfigurer, đánh dấu method bằng thuộc tính version trên @GetMapping, hỗ trợ baseline 1.2+ và header lỗi thời Deprecation/Sunset. Phía client dùng ApiVersionInserter trên RestClient/WebClient hoặc thuộc tính version trên @HttpExchange. Trước đây dev tự viết filter đọc header và tách controller /v1, /v2 — viết nhiều code và dễ sót. HTTP service client cho phép khai báo client qua interface, framework tự sinh proxy, và nhóm client (@ImportHttpServices) chia chung cấu hình kết nối. Tôi chọn client khai báo cho API REST mới, dùng RestClient cho gọi đơn giản nội bộ (RestTemplate đang bị deprecate), và chỉ dùng Feign khi đã dùng Spring Cloud."
+"Framework 7 / Boot 4 hỗ trợ versioning API nguyên gốc: cấu hình phiên bản qua header API-Version, query, media type hoặc path bằng ApiVersionConfigurer, đánh dấu method bằng thuộc tính version trên @GetMapping, hỗ trợ baseline 1.2+ và header lỗi thời Deprecation/Sunset. Phía client dùng ApiVersionInserter trên RestClient/WebClient hoặc thuộc tính version trên @HttpExchange. Trước đây dev tự viết filter đọc header và tách controller /v1, /v2 — viết nhiều code và dễ sót. HTTP service client cho phép khai báo client qua interface, framework tự sinh proxy, và nhóm client (@ImportHttpServices) chia chung cấu hình kết nối. Tôi chọn client khai báo cho API REST mới, dùng RestClient cho gọi đơn giản nội bộ (RestTemplate đang bị deprecate), và chỉ dùng Feign khi đã dùng Spring Cloud. Thực tế: header versioning linh hoạt hơn path versioning vì không đổi URL, và client khai báo giảm boilerplate so với Feign."
 
 > Senior tip: khi có nhiều phiên bản, hãy lưu log theo header API-Version để biết phiên bản nào vẫn được dùng nhiều, rồi mới quyết định ngừng phiên bản cũ. Không xóa phiên bản cũ đột ngột vì sẽ hỏng ứng dụng khách đang chạy.
 
@@ -23604,14 +23598,14 @@ Hệ thống đơn hàng có API lấy đơn hàng phiên bản 1, sau đó ra p
   a: `**Tóm tắt:** Từ Spring Framework 7 và Spring Boot 4, Spring dùng JSpecify ({{@Nullable}}, {{@NullMarked}}) thay cho các annotation null safety cũ trong {{org.springframework.lang}} (bị đánh dấu lỗi thời). JSpecify là **type-use annotation**: đánh dấu trực tiếp trên kiểu dữ liệu, nên vị trí đặt rất quan trọng — ví dụ {{@Nullable Object[]}} có nghĩa phần tử của mảng có thể null còn mảng không, ngược lại {{Object @Nullable []}} có nghĩa mảng có thể null còn phần tử không. Để kiểm tra khi build, dùng NullAway với {{NullAway:OnlyNullMarked=true}}. Kotlin 2 là nền tảng mới của Framework 7/Boot 4 và tự dịch JSpecify sang null safety của Kotlin, giúp chấm dứt "platform type". Lộ trình cho codebase lớn: đánh giá, annotate theo gói package, bật cảnh báo IDE, cấu hình NullAway vào CI, sửa dần từng phần.
 
 ### Thuật ngữ cần nắm
-+- **NullPointerException (NPE)**: lỗi Java khi truy cập method/trường trên đối tượng null, lỗi runtime phổ biến nhất.
-+- **Null safety (an toàn null)**: ép code khai báo rõ ràng kiểu nào có thể null để tránh NPE.
-+- **Type-use annotation**: annotation đặt trực tiếp trên kiểu dữ liệu (ví dụ trên trường, tham số, giá trị trả về), thay vì chỉ trên khai báo.
-+- **JSpecify**: tiêu chuẩn annotation null safety của hệ thống Java (org.jspecify.annotations).
-+- **NullAway**: công cụ kiểm tra null safety khi biên dịch (build time), phát hiện NPE tiềm ẩn trước khi chạy.
-+- **javac**: trình biên dịch Java của JDK.
-+- **Platform type (Kotlin)**: kiểu Kotlin khi tương tác Java không biết null hay không, phải tự đoán.
-+- **package-info.java**: file khai báo annotation cho toàn bộ gói package.
+- **NullPointerException (NPE)**: lỗi Java khi truy cập method/trường trên đối tượng null, lỗi runtime phổ biến nhất.
+- **Null safety (an toàn null)**: ép code khai báo rõ ràng kiểu nào có thể null để tránh NPE.
+- **Type-use annotation**: annotation đặt trực tiếp trên kiểu dữ liệu (ví dụ trên trường, tham số, giá trị trả về), thay vì chỉ trên khai báo.
+- **JSpecify**: tiêu chuẩn annotation null safety của hệ thống Java (org.jspecify.annotations).
+- **NullAway**: công cụ kiểm tra null safety khi biên dịch (build time), phát hiện NPE tiềm ẩn trước khi chạy.
+- **javac**: trình biên dịch Java của JDK.
+- **Platform type (Kotlin)**: kiểu Kotlin khi tương tác Java không biết null hay không, phải tự đoán.
+- **package-info.java**: file khai báo annotation cho toàn bộ gói package.
 
 ### Cách dùng JSpecify
 **1. {{@NullMarked}} đặt cho gói package.** Trong file package-info.java:
@@ -23644,10 +23638,10 @@ public @Nullable DonHang timDonHang(@Nullable String maDonHang) { /* ... */ }
 
 ### Kiểm tra lúc build bằng NullAway
 Cấu hình khuyên dùng:
-+- {{NullAway:OnlyNullMarked=true}}: chỉ kiểm tra các gói đã đánh dấu {{@NullMarked}}.
-+- {{NullAway:CustomContractAnnotations=org.springframework.lang.Contract}}: hiểu annotation {{@Contract}} của Spring (ví dụ {{Assert.notNull}}).
-+- {{NullAway:JSpecifyMode=true}}: kiểm tra đầy đủ ngữ nghĩa JSpecify (mảng, varargs, generic), nhưng chế độ này còn đang phát triển và thường cần JDK 22 trở lên.
-+- Nếu dự án giữ baseline Java 17: có dùng toolchain Java 22+ và cài cờ biên dịch {{--release 17}} (xem mã mẫu jspecify-nullaway-demo).
+- {{NullAway:OnlyNullMarked=true}}: chỉ kiểm tra các gói đã đánh dấu {{@NullMarked}}.
+- {{NullAway:CustomContractAnnotations=org.springframework.lang.Contract}}: hiểu annotation {{@Contract}} của Spring (ví dụ {{Assert.notNull}}).
+- {{NullAway:JSpecifyMode=true}}: kiểm tra đầy đủ ngữ nghĩa JSpecify (mảng, varargs, generic), nhưng chế độ này còn đang phát triển và thường cần JDK 22 trở lên.
+- Nếu dự án giữ baseline Java 17: có dùng toolchain Java 22+ và cài cờ biên dịch {{--release 17}} (xem mã mẫu jspecify-nullaway-demo).
 
 ### Lợi ích với Kotlin
 Kotlin 2 là phiên bản nền tảng mới của Framework 7 và Boot 4. Kotlin tự dịch annotation JSpecify thành null safety của Kotlin, bao gồm cả generic. Dev Kotlin không còn gặp "platform type" khi gọi API Spring — mã Spring trông như được viết bằng Kotlin.
@@ -23665,12 +23659,12 @@ Kotlin 2 là phiên bản nền tảng mới của Framework 7 và Boot 4. Kotli
 Một công ty có khoảng 500.000 dòng code Spring. Sau khi đánh dấu các gói cốt lõi bằng {{@NullMarked}} và chạy NullAway, nhóm phát hiện 23 chỗ có thể trả null dẫn đến NPE khi chạy production (ví dụ trả về cấu hình chưa khởi tạo). Sửa bằng {{@Nullable}} và kiểm tra null trước khi dùng, incident do NPE giảm xuống gần không có trong quý sau.
 
 ### Lỗi hay gặp
-+- javac báo "cannot attach type annotation" trên Java mới khi import class có type-use annotation nhưng class đó không có trong classpath — đang có dự khắc, có thể giảm thành cảnh báo.
-+- Dùng sai vị trí annotation trên mảng hoặc kiểu lồng nhau dẫn kiểm tra sai kết quả.
-+- NullAway JSpecify mode còn đang phát triển, có thể báo nhầm → dùng {{@SuppressWarnings("nullness")}} và ghi lý do khi cần.
+- javac báo "cannot attach type annotation" trên Java mới khi import class có type-use annotation nhưng class đó không có trong classpath — đang có dự khắc, có thể giảm thành cảnh báo.
+- Dùng sai vị trí annotation trên mảng hoặc kiểu lồng nhau dẫn kiểm tra sai kết quả.
+- NullAway JSpecify mode còn đang phát triển, có thể báo nhầm → dùng {{@SuppressWarnings("nullness")}} và ghi lý do khi cần.
 
 ### Trả lời mẫu khi phỏng vấn
-"Từ Spring Framework 7 / Boot 4, Spring chuyển sang JSpecify: {{@Nullable}}, {{@NullMarked}} thay cho {{org.springframework.lang}} (bị lỗi thời). JSpecify là type-use annotation, nên vị trí đặt quyết định kết quả: {{@Nullable Object[]}} có nghĩa phần tử nullable còn mảng không; {{Object @Nullable []}} ngược lại. Dùng NullAway khi build với OnlyNullMarked=true chỉ kiểm tra gói đã đánh dấu, và CustomContractAnnotations để hiểu @Contract của Spring. Kotlin 2 là nền tảng mới và tự dịch JSpecify sang null safety Kotlin, hết platform type. Với codebase lớn, tôi đánh dấu gói-by-gói bằng @NullMarked, bật cảnh báo IDE, đưa NullAway vào CI, rồi sửa từng phần thay vì biến đổi toàn bộ kho code một lúc."
+"Từ Spring Framework 7 / Boot 4, Spring chuyển sang JSpecify: {{@Nullable}}, {{@NullMarked}} thay cho {{org.springframework.lang}} (bị lỗi thời). JSpecify là type-use annotation, nên vị trí đặt quyết định kết quả: {{@Nullable Object[]}} có nghĩa phần tử nullable còn mảng không; {{Object @Nullable []}} ngược lại. Dùng NullAway khi build với OnlyNullMarked=true chỉ kiểm tra gói đã đánh dấu, và CustomContractAnnotations để hiểu @Contract của Spring. Kotlin 2 là nền tảng mới và tự dịch JSpecify sang null safety Kotlin, hết platform type. Với codebase lớn, tôi đánh dấu gói-by-gói bằng @NullMarked, bật cảnh báo IDE, đưa NullAway vào CI, rồi sửa từng phần thay vì biến đổi toàn bộ kho code một lúc. Thực tế: bắt đầu từ API công khai, để NullAway chạy cảnh báo trước, mới bắt lỗi build."
 
 > Senior tip: null safety là công cụ, không phải mục tiêu. Đánh dấu các gói API công khai đầu, để NullAway chạy ở chế độ cảnh báo trước, mới bắt lỗi build; tránh biến đổi 500 ngàn dòng code một đêm vì có thể tạo ra hàng trăm conflict khi merge.
 
@@ -23735,7 +23729,7 @@ Spring Boot in log khi tạo/huỷ context. Bạn có thể bật logging DEBUG 
 Một suite 200 test dùng {{@SpringBootTest}} với {{@WebEnvironment.RANDOM_PORT}}, mỗi test có 2–3 {{@MockitoBean}} khác nhau và 10 test đánh {{@DirtiesContext}}. Log cho thấy mỗi test tạo context mới (không reuse), mỗi context 3 giây → suite mất 10 phút. Team thống nhất dùng profile {{test}} duy nhất, bỏ {{@DirtiesContext}} ở 8 test không cần, nhóm test mock Repository vào cùng một cấu hình. Số context giảm từ 200 xuống 8, suite chạy 2 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Spring Boot cache ApplicationContext theo cache key bao gồm class cấu hình, profile active, và các bean đã thay thế. Khi dùng {{@MockitoBean}} thay một bean, key thay đổi nên Spring tạo context mới; {{@DirtiesContext}} buộc context huỷ sau test, test kế tiếp tạo context mới; profile khác nhau cũng tạo key khác nhau. Việc tạo context lặp lại làm test chậm vì mỗi context khởi tạo vài giây. Tôi đo số context qua log DEBUG của TestContextManager hoặc đếm log "context freshly loaded". Để giảm, tôi giữ profile nhất quán trong suite, hạn chế {{@MockitoBean}} và {{@DirtiesContext}}, nhóm test dùng chung cấu hình, và ưu tiên slice test như {{@WebMvcTest}} để context nhẹ hơn. Trong một dự án thật, cách này giúp tôi giảm suite 200 test từ 10 phút xuống 2 phút."
+"Spring Boot cache ApplicationContext theo cache key bao gồm class cấu hình, profile active, và các bean đã thay thế. Khi dùng {{@MockitoBean}} thay một bean, key thay đổi nên Spring tạo context mới; {{@DirtiesContext}} buộc context huỷ sau test, test kế tiếp tạo context mới; profile khác nhau cũng tạo key khác nhau. Việc tạo context lặp lại làm test chậm vì mỗi context khởi tạo vài giây. Tôi đo số context qua log DEBUG của TestContextManager hoặc đếm log \"context freshly loaded\". Để giảm, tôi giữ profile nhất quán trong suite, hạn chế {{@MockitoBean}} và {{@DirtiesContext}}, nhóm test dùng chung cấu hình, và ưu tiên slice test như {{@WebMvcTest}} để context nhẹ hơn. Trong một dự án thật, cách này giúp tôi giảm suite 200 test từ 10 phút xuống 2 phút. Test đầu tiên trong suite thường chậm nhất vì context cache, test sau đó nhanh nếu reuse context."
 
 > Senior tip: context cache là lý do tại sao test đầu tiên trong suite thường chậm nhất, còn test sau đó nhanh nếu reuse context. Nếu bạn thấy test chào mừng chạy 5 giây mà test thứ hai chạy 0.5 giây, đó là context cache đang hoạt động.`,
   follow: [
@@ -23838,7 +23832,7 @@ public class TestApplication {
 Một team chuyển từ cài PostgreSQL local sang Testcontainers + {{@ServiceConnection}}. Trước đây, 5 dev mỗi người cài PostgreSQL cổng 5432, khi hai dev chạy ứng dụng cùng lúc bị xung đột cổng, và CI thường fail vì database local chưa được reset. Sau khi chuyển: mỗi test class dùng container với cổng động, CI chạy song song 4 job không bị xung đột, và dev dùng {{TestApplication}} khởi động container cùng ứng dụng local. Thời gian setup môi trường giảm từ 30 phút (cài database, migrate schema) xuống 2 phút (chạy TestApplication), và flaky test do database stale giảm 90%.
 
 ### Trả lời mẫu khi phỏng vấn
-"{{@ServiceConnection}} ra mắt từ Spring Boot 3.1, thay thế phần lớn công việc thủ công của {{@DynamicPropertySource}}. Thay vì mình bắt Testcontainers container, lấy cổng và đăng ký property bằng {{DynamicPropertyRegistry.add()}}, mình chỉ cần thêm {{@Container}} và {{@ServiceConnection}}, Spring tự phát hiện container, lấy JDBC URL/cổng thực tế và inject vào Environment. Code ít hơn, sai sót ít hơn. Container có thể khai báo static để dùng chung trong class, và Testcontainers dùng cổng động nên nhiều test chạy song song trên cùng máy không bị xung đột cổng. Ở dev time, module {{spring-boot-testcontainers}} kết hợp class {{TestApplication}} cho phép khởi động container cùng ứng dụng local, không cần cài database trên máy. Trong dự án thật, cách này giúp tôi bớt xung đột cổng giữa các dev và giảm setup môi trường từ 30 phút xuống 2 phút."
+"{{@ServiceConnection}} ra mắt từ Spring Boot 3.1, thay thế phần lớn công việc thủ công của {{@DynamicPropertySource}}. Thay vì mình bắt Testcontainers container, lấy cổng và đăng ký property bằng {{DynamicPropertyRegistry.add()}}, mình chỉ cần thêm {{@Container}} và {{@ServiceConnection}}, Spring tự phát hiện container, lấy JDBC URL/cổng thực tế và inject vào Environment. Code ít hơn, sai sót ít hơn. Container có thể khai báo static để dùng chung trong class, và Testcontainers dùng cổng động nên nhiều test chạy song song trên cùng máy không bị xung đột cổng. Ở dev time, module {{spring-boot-testcontainers}} kết hợp class {{TestApplication}} cho phép khởi động container cùng ứng dụng local, không cần cài database trên máy. Trong dự án thật, cách này giúp tôi bớt xung đột cổng giữa các dev và giảm setup môi trường từ 30 phút xuống 2 phút. Lưu ý: {{@ServiceConnection}} chỉ hoạt động nếu Testcontainers tìm được container đang chạy (Docker local hoặc Testcontainers cloud)."
 
 > Senior tip: {{@ServiceConnection}} chỉ hoạt động nếu Testcontainers tìm được container đang chạy (Docker local hoặc Testcontainers cloud). Nếu môi trường CI không có Docker, hãy fallback sang {{@DynamicPropertySource}} với container chạy sidecar, hoặc dùng embedded database (H2/PostgreSQL embedded) cho unit test.`,
   follow: [
@@ -26672,7 +26666,7 @@ Chuẩn hóa là cách chia bảng lớn thành các bảng nhỏ liên kết b�
   a: `**Tóm tắt:** Boot 4 (Framework 7) chạy được từ Java 17 và hỗ trợ tới Java 25, nhưng đó là khoảng runtime được hỗ trợ, không phải lời hứa mọi bytecode đều chạy ở mọi phiên bản. Nếu máy biên dịch là JDK 25 mà không khóa mức đích, javac tạo bytecode của Java 25 (class file version 69); JVM 17 chỉ đọc tới version 61 nên ném {{UnsupportedClassVersionError}} ngay khi nạp class, ứng dụng không boot được. Cách khóa: đặt mức đích biên dịch là 17 ({{--release 17}}) trong Maven/Gradle và cho CI chạy lại trên JDK 17 thật.
 
 ### Thuật ngữ cần nắm
-+- **JDK (Java Development Kit)**: bộ công cụ gồm trình biên dịch javac và JVM để chạy chương trình.
+- **JDK (Java Development Kit)**: bộ công cụ gồm trình biên dịch javac và JVM để chạy chương trình.
 +- **Bytecode**: mã máy của JVM nằm trong file .class; mỗi phiên bản Java có một số hiệu phiên bản riêng.
 +- **Class file version**: con số trong header của file .class — Java 17 là 61, Java 21 là 65, Java 25 là 69.
 +- **Runtime được hỗ trợ**: khoảng phiên bản JVM mà framework tuyên bố tương thích; Boot 4 là từ 17 tới 25.
@@ -26745,9 +26739,9 @@ Một team nâng service lên Boot 4, laptop dev dùng JDK 25, CI cũng dùng im
   a: `**Tóm tắt:** Framework 7 cho khai báo nhiều version cùng tồn tại ({{ApiVersionConfigurer}} với danh sách supported versions, thuộc tính {{version}} trên mapping) và có sẵn cơ chế phát header Deprecation/Sunset qua {{ApiVersionDeprecationHandler}}. Việc còn lại là vận hành: đo traffic theo từng version để biết ai còn dùng bản cũ, thông báo trước nhiều tháng, xử lý request thiếu version hoặc version không được hỗ trợ bằng lỗi client rõ ràng (không âm thầm rơi xuống bản khác), và chỉ xoá phiên bản cũ khi số liệu cho thấy không còn client thật nào phụ thuộc.
 
 ### Thuật ngữ cần nắm
-+- **API versioning**: vận hành nhiều phiên bản của một API song song để client cũ không hỏng khi API thay đổi.
+- **API versioning**: vận hành nhiều phiên bản của một API song song để client cũ không hỏng khi API thay đổi.
 +- **Supported versions**: danh sách các version máy chủ chấp nhận, khai báo một lần ở cấu hình trung tâm.
-+- **Deprecation header**: header báo "bản này sắp ngừng hỗ trợ" kèm thời hạn qua Sunset, theo RFC 8594/9745.
+- **Deprecation header**: header báo "bản này sắp ngừng hỗ trợ" kèm thời hạn qua Sunset, theo RFC 8594/9745.
 +- **Client (ứng dụng khách)**: app mobile, web hoặc hệ thống khác gọi API; mobile cũ có thể không cập nhật được ngay.
 +- **Hợp đồng API (contract)**: định dạng request/response hai bên đã thống nhất; đổi cấu trúc là đổi hợp đồng.
 +- **Problem Details**: định dạng lỗi chuẩn RFC 9457 mà Spring dùng để trả lỗi (cùng họ với câu spring-063).
@@ -26837,13 +26831,13 @@ Một API đơn hàng phục vụ khoảng 2 triệu request mỗi ngày. Ngày 
   a: `**Tóm tắt:** Nâng Boot 4 nguy hiểm nhất không phải lỗi crash ồn ào mà là đổi định dạng JSON âm thầm. Jackson 3 đổi package databind từ {{com.fasterxml.jackson}} sang {{tools.jackson}}; các annotation của module jackson-annotations (như {{@JsonFormat}}) vẫn ở {{com.fasterxml.jackson.annotation}} nên phần code đó biên dịch được, còn annotation thuộc databind như {{@JsonSerialize}} chuyển sang {{tools.jackson.databind.annotation}}; đồng thời cấu hình quen tay thời Jackson 2 (đăng ký module, mixin, mapper tự tạo bằng {{new ObjectMapper()}}) không còn áp dụng cho mapper do Boot 4 quản lý. Kết quả: ứng dụng boot bình thường, chỉ một số endpoint đổi cách ghi ngày giờ và client vỡ. Chẩn đoán bằng cây dependency, rà soát mọi chỗ tự tạo mapper, và khóa định dạng bằng test hợp đồng JSON.
 
 ### Thuật ngữ cần nắm
-+- **Jackson**: thư viện chuyển object Java thành JSON (serialize) và ngược lại (deserialize); Boot 4 dùng bản 3.
+- **Jackson**: thư viện chuyển object Java thành JSON (serialize) và ngược lại (deserialize); Boot 4 dùng bản 3.
 +- **Serialize**: biến object trong bộ nhớ thành chuỗi JSON gửi qua mạng.
 +- **ObjectMapper**: đối tượng trung tâm của Jackson thực hiện serialize/deserialize; cấu hình của nó quyết định mọi định dạng.
 +- **Annotation Jackson**: chú thích như {{@JsonFormat}} gắn trên trường để chỉ cách ghi; các annotation của jackson-annotations như {{@JsonFormat}}, {{@JsonProperty}} vẫn nằm trong package {{com.fasterxml.jackson.annotation}} ở Jackson 3, còn annotation thuộc databind như {{@JsonSerialize}} chuyển sang {{tools.jackson.databind.annotation}}.
 +- **Cây dependency (dependency tree)**: danh sách phụ thuộc lồng nhau mà build nhìn thấy, dùng lệnh dependency:tree của Maven hoặc dependencies của Gradle.
 +- **Test hợp đồng (contract test)**: test khóa định dạng request/response đã thỏa thuận giữa hai bên, đổi định dạng là test đỏ.
-+- **Jakarta EE 11**: bộ chuẩn đi kèm Boot 4 (Servlet 6.1, Persistence 3.2, Validation 3.1); phần này thường nổ rõ ràng lúc boot/test, khác hẳn kiểu hỏng âm thầm của JSON.
+- **Jakarta EE 11**: bộ chuẩn đi kèm Boot 4 (Servlet 6.1, Persistence 3.2, Validation 3.1); phần này thường nổ rõ ràng lúc boot/test, khác hẳn kiểu hỏng âm thầm của JSON.
 
 ### Vì sao hỏng âm thầm chứ không crash
 1. **Hai package databind cùng tồn tại được.** Vì Jackson 3 là {{tools.jackson.databind}} còn Jackson 2 là {{com.fasterxml.jackson.databind}}, classpath không báo trùng class kiểu cũ. Một thư viện cũ kéo Jackson 2 vào vẫn chạy, chỉ là serialize bằng mapper của nó với cấu hình của nó, trong khi phần còn lại của app dùng mapper Jackson 3 của Boot 4. Hai nguồn định dạng khác nhau sống trong cùng một tiến trình.
