@@ -11723,6 +11723,325 @@ class Resource {
   ],
   related: ['microservices-001'],
   tags: ['distributed lock', 'fencing token', 'stale lock']
+},
+{
+  id: 'lesson-microservices-047', track: 'microservices', order: 47,
+  title: 'Circuit breaker từ bên trong: 3 trạng thái với Clock giả', level: 'senior', minutes: 35,
+  goals: ['Hiểu 3 trạng thái Closed/Open/Half-Open.', 'Dùng Clock giả để test deterministic.', 'Đếm lỗi bằng sliding window.'],
+  body: `**Tóm tắt:** Circuit breaker bọc lời gọi service ngoài; khi tỉ lệ lỗi vượt ngưỡng thì mở mạch (fail fast) một thời gian, rồi thử lại một vài request để xem service hồi phục chưa.
+
+### Vì sao cần
+Service B chậm/lỗi làm thread pool của A bị chặn → cascade failure. Circuit breaker ngăn A tiếp tục gọi B khi B đã rõ ràng đang hỏng, trả lỗi ngay (fail fast) để A còn phục vụ được phần còn lại.
+
+### 3 trạng thái
+- **Closed (đóng):** cho phép gọi; đếm lỗi trong sliding window.
+- **Open (mở):** không gọi; trả lỗi ngay; chờ timeout.
+- **Half-Open (nửa mở):** cho phép một số request thử; nếu thành công → Closed, nếu thất bại → Open.
+
+### Sliding window đếm lỗi
+Giữ các lần gọi trong cửa sổ thời gian (ví dụ 10 giây). Tỉ lệ lỗi = số lỗi / tổng số. Khi tổng ≥ ngưỡng và tỉ lệ ≥ ngưỡng → Open.
+
+### Clock giả (testability)
+Không dùng System.currentTimeMillis() trong logic; inject Clock. Test dùng FakeClock để đẩy thời gian mà không sleep.
+
+### Ví dụ đời thực
+Resilience4j circuit breaker với sliding window; Hystrix (đã deprecated) dùng rolling window.
+
+### Trả lời mẫu khi phỏng vấn
+Circuit breaker là pattern fail-fast: theo dõi lỗi, mở mạch khi service downstream hỏng, half-open để probe hồi phục, tránh cascade failure.
+
+### Lỗi hay gặp
+- Ngưỡng quá nhạy (failure-rate threshold quá thấp) → mở mạch liên tục (flapping) dù service chỉ lỗi lác đác.
+- Không inject clock → test phải sleep thật, chậm và flaky.
+- Half-open cho quá nhiều request → probe làm service đang hồi phục bị quá tải.
+
+### So sánh
+Retry + circuit breaker kết hợp: retry xử lý lỗi tạm thời, circuit breaker xử lý lỗi kéo dài.
+
+### Chi tiết thêm
+Sliding window nên tính theo số lượng request hoặc theo thời gian; Resilience4j mặc định theo số lượng (COUNT_BASED) và có TIME_BASED. Half-open chỉ cho phép một số lượng request rất nhỏ (thường 1–3) để probe; nếu thành công thì chuyển Closed, nếu thất bại thì reset timeout và ở lại Open. Cần phân biệt lỗi "business" (không tính) và lỗi "infrastructure" (tính). Circuit breaker nên có fallback (cache, default value) để graceful degradation. Metrics: state transitions, failure rate, slow call rate.
+
+> Senior tip: Luôn inject Clock và đo failure rate; circuit breaker mà không metric thì chỉ là code đẹp.
+
+### Thêm về sliding window
+Sliding window theo số lượng request dễ implement và deterministic; theo thời gian phản ánh traffic thực tế hơn. Half-open probe count nên nhỏ (1) để tránh làm service đang hồi phục bị quá tải. Circuit breaker nên expose metrics state transition để alert. Fallback nên trả cached value hoặc default thay vì lỗi thô. Kết hợp với bulkhead để giới hạn concurrency. Kết hợp retry với backoff có giới hạn cho lỗi tạm thời, và tránh retry khi mạch đang Open vì chỉ làm chậm việc fail-fast. Test với FakeClock và deterministic supplier.
+
+### Checklist production
+- Đặt ngưỡng dựa trên baseline failure rate.
+- Alert khi state chuyển Open.
+- Log request bị reject do open.
+- Đảm bảo fallback không gây side effect.
+- Review ngưỡng định kỳ theo traffic.`,
+  exercises: [{
+    title: 'Cài CircuitBreaker 3 trạng thái',
+    prompt: `Implement circuit breaker với Clock giả. {{CircuitBreaker.call(supplier)}}: Closed → gọi; nếu lỗi tăng counter; khi tỉ lệ lỗi vượt ngưỡng (>= minCalls và failureRate >= threshold) → Open. Open → nếu chưa hết waitDuration trả lỗi ngay (fail fast); sau waitDuration → Half-Open. Half-Open → cho phép tối đa permittedCalls request thử; thành công → Closed; thất bại → Open. Window theo thời gian 10 giây: ghi mốc thời gian (theo Clock) của từng lần gọi, loại các lần gọi cũ hơn 10 giây trước khi tính {{failureRate}}. Cập nhật window và trạng thái phải đồng bộ (thread-safe) nhưng không giữ lock trong lúc gọi supplier.`,
+    starter: `import java.util.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now(){ return t; }
+    public void advance(long ms){ t += ms; }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int minCalls;
+    private final double threshold;
+    private final long waitMs;
+    private final int permitted;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfCalls = 0;
+    private static final long WINDOW_MS = 10000;
+    static class Call {
+        final long at; final boolean ok;
+        Call(long at, boolean ok){ this.at=at; this.ok=ok; }
+    }
+    private final Deque<Call> window = new ArrayDeque<>();
+    public CircuitBreaker(Clock clock, int minCalls, double threshold, long waitMs, int permitted){
+        this.clock=clock; this.minCalls=minCalls; this.threshold=threshold; this.waitMs=waitMs; this.permitted=permitted;
+    }
+    public <T> T call(Supplier<T> s){
+        // TODO
+        return s.get();
+    }
+    public State state(){
+        if(state==State.OPEN && clock.now()-openedAt >= waitMs){ state=State.HALF_OPEN; halfCalls=0; }
+        return state;
+    }
+}`,
+    tests: `public class Main {
+    static int p=0,t=0;
+    static void ck(String n, Runnable r){ t++; try{ r.run(); p++; System.out.println("PASS "+n);} catch(Throwable e){ System.out.println("FAIL "+n+": "+e);} }
+    static void yes(boolean v, String m){ if(!v) throw new AssertionError(m); }
+    public static void main(String[] a){
+        FakeClock c = new FakeClock();
+        CircuitBreaker cb = new CircuitBreaker(c, 3, 0.5, 1000, 1);
+        for(int i=0;i<3;i++){
+            try { cb.call(() -> { throw new RuntimeException("boom"); }); }
+            catch(Exception e){ }
+        }
+        ck("opens after threshold failures", () -> yes(cb.state()==CircuitBreaker.State.OPEN, "state="+cb.state()));
+        int[] downCalls = {0};
+        ck("fail fast while open without calling downstream", () -> { boolean thrown=false; try { cb.call(() -> { downCalls[0]++; return "x"; }); } catch(RuntimeException e){ thrown=true; } yes(thrown, "not thrown"); yes(downCalls[0]==0, "downstream invoked while open"); });
+        c.advance(1001);
+        ck("half-open after wait", () -> yes(cb.state()==CircuitBreaker.State.HALF_OPEN, "state="+cb.state()));
+        ck("successful probe closes", () -> { String r = cb.call(() -> "ok"); yes("ok".equals(r), "bad result"); yes(cb.state()==CircuitBreaker.State.CLOSED, "state="+cb.state()); });
+        FakeClock c2 = new FakeClock();
+        CircuitBreaker cb2 = new CircuitBreaker(c2, 3, 0.5, 1000, 1);
+        for(int i=0;i<3;i++){ try { cb2.call(() -> { throw new RuntimeException("boom"); }); } catch(Exception e){ } }
+        c2.advance(1001);
+        ck("failed probe reopens", () -> { boolean thrown=false; try { cb2.call(() -> { throw new RuntimeException("still down"); }); } catch(RuntimeException e){ thrown=true; } yes(thrown, "probe failure not propagated"); yes(cb2.state()==CircuitBreaker.State.OPEN, "state="+cb2.state()); });
+        ck("still open before second wait elapses", () -> yes(cb2.state()==CircuitBreaker.State.OPEN, "state="+cb2.state()));
+        System.out.println("RESULT "+p+"/"+t);
+    }
+}`,
+    reference: `import java.util.*;
+import java.util.function.Supplier;
+
+interface Clock { long now(); }
+
+class FakeClock implements Clock {
+    private long t;
+    public long now(){ return t; }
+    public void advance(long ms){ t += ms; }
+}
+
+class CircuitBreaker {
+    enum State { CLOSED, OPEN, HALF_OPEN }
+    private final Clock clock;
+    private final int minCalls;
+    private final double threshold;
+    private final long waitMs;
+    private final int permitted;
+    private State state = State.CLOSED;
+    private long openedAt = 0;
+    private int halfCalls = 0;
+    private static final long WINDOW_MS = 10000;
+    static class Call {
+        final long at; final boolean ok;
+        Call(long at, boolean ok){ this.at=at; this.ok=ok; }
+    }
+    private final Deque<Call> window = new ArrayDeque<>();
+    public CircuitBreaker(Clock clock, int minCalls, double threshold, long waitMs, int permitted){
+        this.clock=clock; this.minCalls=minCalls; this.threshold=threshold; this.waitMs=waitMs; this.permitted=permitted;
+    }
+    public <T> T call(Supplier<T> s){
+        synchronized(this){
+            if(state==State.OPEN){
+                if(clock.now()-openedAt >= waitMs){ state=State.HALF_OPEN; halfCalls=0; }
+                else throw new RuntimeException("circuit open");
+            }
+            if(state==State.HALF_OPEN){
+                if(halfCalls>=permitted) throw new RuntimeException("too many probes");
+                halfCalls++;
+            }
+        }
+        try {
+            T r = s.get();
+            onSuccess();
+            return r;
+        } catch(Exception e){
+            onFailure();
+            throw e;
+        }
+    }
+    private synchronized void prune(long now){
+        while(!window.isEmpty() && now - window.peekFirst().at > WINDOW_MS) window.pollFirst();
+    }
+    private synchronized void onSuccess(){
+        if(state==State.HALF_OPEN){ state=State.CLOSED; reset(); }
+        else { long now=clock.now(); prune(now); window.addLast(new Call(now, true)); }
+    }
+    private synchronized void onFailure(){
+        if(state==State.HALF_OPEN){ state=State.OPEN; openedAt=clock.now(); reset(); return; }
+        long now=clock.now(); prune(now); window.addLast(new Call(now, false));
+        int total=window.size(); int fails=0;
+        for(Call call : window){ if(!call.ok) fails++; }
+        if(total>=minCalls && (double)fails/total>=threshold){ state=State.OPEN; openedAt=now; }
+    }
+    private void reset(){ window.clear(); }
+    public synchronized State state(){
+        if(state==State.OPEN && clock.now()-openedAt >= waitMs){ state=State.HALF_OPEN; halfCalls=0; }
+        return state;
+    }
+}`,
+    hints: ['Inject Clock; dùng now() thay vì System time.', 'Half-open chỉ cho permitted request.', 'Trước khi tính tỉ lệ lỗi, loại các lần gọi cũ hơn WINDOW_MS (10 giây) khỏi window.'],
+    explain: `Circuit breaker 3 trạng thái với Clock giả; sliding window 10 giây loại các lần gọi cũ trước khi tính tỉ lệ lỗi; cập nhật trạng thái đồng bộ nhưng không giữ lock khi gọi supplier; test deterministic.`
+  }],
+  check: [
+    { q: 'Trạng thái nào fail fast?', options: ['Closed', 'Open', 'Half-Open', 'Disabled'], answer: 1, explain: 'Open trả lỗi ngay.' },
+    { q: 'Vì sao inject Clock?', options: ['Tăng tốc', 'Test không sleep', 'Bảo mật', 'Logging'], answer: 1, explain: 'Test deterministic.' }
+  ],
+  related: ['microservices-001'],
+  tags: ['circuit breaker', 'resilience', 'clock injection']
+},
+{
+  id: 'lesson-microservices-048', track: 'microservices', order: 48,
+  title: 'Saga orchestration có compensation: hoàn tác theo thứ tự ngược', level: 'senior', minutes: 40,
+  goals: ['Hiểu saga orchestration vs choreography.', 'Compensation phải idempotent.', 'Thứ tự hoàn tác ngược.'],
+  body: `**Tóm tắt:** Saga chia transaction phân tán thành các bước local; nếu một bước thất bại, các bước đã thành công được hoàn tác (compensate) theo thứ tự ngược, và mỗi bước compensate phải idempotent.
+
+### Saga là gì
+Transaction phân tán qua nhiều service thường không dùng 2PC (two-phase commit) vì cơ chế này blocking và gắn chặt các service; mỗi service thực hiện bước local và publish event. Nếu bước sau fail, các bước trước được compensate (hoàn tác nghiệp vụ), không phải rollback DB.
+
+### Orchestration vs Choreography
+- **Orchestration:** một orchestrator trung tâm điều phối các bước và compensation.
+- **Choreography:** các service tự lắng nghe event và react; không có trung tâm.
+
+### Compensation idempotent
+Bước compensate có thể được gọi nhiều lần (retry, duplicate event). Phải idempotent: gọi 2 lần cho cùng order cho kết quả như gọi 1 lần (ví dụ: refund chỉ thực hiện nếu chưa refund).
+
+### Thứ tự hoàn tác ngược
+Bước 1 (reserve inventory) → bước 2 (charge payment) → bước 3 (ship). Nếu bước 3 fail, compensate bước 2 rồi bước 1 (ngược), không compensate bước 3 (chưa thành công).
+
+### Ví dụ đời thực
+Đặt hàng e-commerce: reserve stock → charge card → create shipment. Nếu shipment fail → refund card → release stock.
+
+### Trả lời mẫu khi phỏng vấn
+Saga dùng compensation thay vì distributed transaction; orchestration dễ debug, compensation phải idempotent và theo thứ tự ngược.
+
+### Lỗi hay gặp
+- Compensation không idempotent → duplicate refund.
+- Hoàn tác sai thứ tự → release stock trước refund → inconsistency.
+- Không lưu trạng thái saga → crash giữa chừng không recover.
+
+### So sánh
+Orchestration dễ quan sát và debug; choreography linh hoạt nhưng khó trace. 2PC mạnh nhất nhưng blocking và coupling cao.
+
+### Chi tiết thêm
+Saga state machine nên persist (DB) để recover sau crash; mỗi bước cần retry với backoff; compensation cũng retry. Dùng outbox pattern để publish event reliably. Idempotency key cho mỗi bước. Monitoring: saga completion rate, compensation count, stuck sagas.
+
+> Senior tip: Compensation là business logic, không phải rollback DB; thiết kế idempotent từ đầu.
+
+### Thêm về saga state
+Saga state machine persist giúp recover sau crash; mỗi bước retry với backoff; compensation cũng retry. Dùng outbox pattern để publish event reliably. Idempotency key cho mỗi bước. Monitoring: saga completion rate, compensation count, stuck sagas. Compensation phải là business operation, không phải DB rollback. Orchestration dễ debug và quan sát hơn choreography. Cần xử lý duplicate event và partial failure.
+
+### Checklist production
+- Persist saga state và step status.
+- Idempotency key mọi bước.
+- Alert saga stuck.
+- Retry với exponential backoff.
+- Test compensation order và idempotency.`,
+  exercises: [{
+    title: 'Saga 3 bước với compensation',
+    prompt: `Mô phỏng đặt hàng 3 bước: reserve stock → charge payment → ship. Nếu bước 3 (ship) throw, compensate bước 2 (refund) rồi bước 1 (release stock) theo thứ tự ngược. Mỗi compensate phải idempotent: gọi 2 lần không double refund/release. Trả về trạng thái cuối (SUCCESS/COMPENSATED).`,
+    starter: `import java.util.*;
+
+class Saga {
+    static class Order { String id; boolean stockReserved, charged, shipped; boolean refunded, released; }
+    private final List<String> log = new ArrayList<>();
+    public String run(Order o){
+        try {
+            reserve(o);
+            charge(o);
+            ship(o); // may throw
+            return "SUCCESS";
+        } catch(Exception e){
+            // TODO compensate in reverse
+            return "COMPENSATED";
+        }
+    }
+    void reserve(Order o){ o.stockReserved=true; log.add("reserve"); }
+    void charge(Order o){ o.charged=true; log.add("charge"); }
+    void ship(Order o){ throw new RuntimeException("ship failed"); }
+    void refund(Order o){ if(!o.refunded){ o.refunded=true; log.add("refund"); } }
+    void release(Order o){ if(!o.released){ o.released=true; log.add("release"); } }
+    public List<String> log(){ return log; }
+}`,
+    tests: `public class Main {
+    static int p=0,t=0;
+    static void ck(String n, Runnable r){ t++; try{ r.run(); p++; System.out.println("PASS "+n);} catch(Throwable e){ System.out.println("FAIL "+n+": "+e);} }
+    static void yes(boolean v, String m){ if(!v) throw new AssertionError(m); }
+    public static void main(String[] a){
+        Saga saga = new Saga();
+        Saga.Order o = new Saga.Order(); o.id="o1";
+        String r = saga.run(o);
+        ck("compensated on ship failure", () -> yes("COMPENSATED".equals(r), "r="+r));
+        ck("refund and release done", () -> { yes(o.refunded, "not refunded"); yes(o.released, "not released"); });
+        ck("compensation order refund then release", () -> { List<String> l=saga.log(); int i=l.indexOf("refund"); int j=l.indexOf("release"); yes(i>=0 && j>=0 && i<j, "order wrong: "+l); });
+        saga.refund(o); saga.release(o);
+        ck("idempotent compensate", () -> { long rf=saga.log().stream().filter("refund"::equals).count(); long rl=saga.log().stream().filter("release"::equals).count(); yes(rf==1 && rl==1, "double compensate: "+saga.log()); });
+        System.out.println("RESULT "+p+"/"+t);
+    }
+}`,
+    reference: `import java.util.*;
+
+class Saga {
+    static class Order { String id; boolean stockReserved, charged, shipped; boolean refunded, released; }
+    private final List<String> log = new ArrayList<>();
+    public String run(Order o){
+        try {
+            reserve(o);
+            charge(o);
+            ship(o);
+            return "SUCCESS";
+        } catch(Exception e){
+            if(o.charged) refund(o);
+            if(o.stockReserved) release(o);
+            return "COMPENSATED";
+        }
+    }
+    void reserve(Order o){ o.stockReserved=true; log.add("reserve"); }
+    void charge(Order o){ o.charged=true; log.add("charge"); }
+    void ship(Order o){ throw new RuntimeException("ship failed"); }
+    void refund(Order o){ if(!o.refunded){ o.refunded=true; log.add("refund"); } }
+    void release(Order o){ if(!o.released){ o.released=true; log.add("release"); } }
+    public List<String> log(){ return log; }
+}`,
+    hints: ['Compensate theo thứ tự ngược: ship fail → refund → release.', 'Idempotent: kiểm tra flag trước khi thực hiện.'],
+    explain: `Saga compensation idempotent và thứ tự ngược; persist state để recover.`
+  }],
+  check: [
+    { q: 'Compensation phải có tính chất gì?', options: ['Atomic', 'Idempotent', 'Synchronous', 'Transactional'], answer: 1, explain: 'Gọi nhiều lần không double effect.' },
+    { q: 'Thứ tự hoàn tác khi bước 3 fail?', options: ['1→2→3', '3→2→1', '2→1', '1→2'], answer: 2, explain: 'Ngược các bước đã thành công: 2 rồi 1.' }
+  ],
+  related: ['microservices-001'],
+  tags: ['saga', 'compensation', 'orchestration']
 }
 
 )

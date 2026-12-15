@@ -3921,6 +3921,8 @@ window.DATA_INDEX = {
     {"id":"lesson-microservices-044","track":"microservices","order":44,"title":"Tiến hoá schema và tương thích ngược/tiến: thêm field thì ai deploy trước, xoá field thì ai redeploy trước","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-microservices-045","track":"microservices","order":45,"title":"Consistent hashing ring: gán key cho node với xáo trộn tối thiểu","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-microservices-046","track":"microservices","order":46,"title":"Distributed lock với fencing token: tránh ghi cũ đè ghi mới","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-microservices-047","track":"microservices","order":47,"title":"Circuit breaker từ bên trong: 3 trạng thái với Clock giả","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-microservices-048","track":"microservices","order":48,"title":"Saga orchestration có compensation: hoàn tác theo thứ tự ngược","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-db-001","track":"db","order":1,"title":"Isolation level qua lịch xen kẽ: dirty read, non-repeatable read và lost update","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-db-002","track":"db","order":2,"title":"Optimistic locking: version check và retry có giới hạn","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-db-003","track":"db","order":3,"title":"B-tree index và full scan: đếm phép so sánh, hiểu chọn lọc","level":"mid","minutes":25,"ex":1},
