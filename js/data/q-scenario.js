@@ -16911,6 +16911,550 @@ Module tính phí 9 năm tuổi của kênh thanh toán hư cấu: không test, 
   ],
   tags: ['Legacy sang ngân hàng', 'characterization test', 'golden master', 'seam', 'Testcontainers', 'mock', 'core banking']
 }
+,
+{
+  id: 'scenario-249',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Bảng production bị DROP nhầm lúc 15:00 nhưng WAL archiving KHÔNG được bật (chỉ có base backup hằng ngày lúc 02:00). Bạn khôi phục dữ liệu thế nào để RPO ít nhất, và giao tiếp với stakeholder ra sao?',
+  a: `**Tóm tắt:** Khi không có WAL archive, PITR liên tục không khả thi — RPO thực tế là base backup cuối (02:00), mất ~13 giờ dữ liệu. Giải pháp: dùng **logical replication / streaming replica còn hoạt động** làm nguồn khôi phục gần real-time, hoặc **pg_dump từ read replica** để lấy dữ liệu mới nhất, sau đó merge ngược vào production. Song song: triển khai WAL-G/pgBackRest ngay, test restore, và rà soát quy trình DROP.
+
+### Làm rõ tình huống
+- Lúc 15:00: {{DROP TABLE orders}} chạy trên primary.
+- Base backup cuối: 02:00 hôm nay (pg_basebackup đầy đủ).
+- **WAL archiving: KHÔNG bật** (archive_mode = off). Không có WAL segment lịch sử.
+- Read replica (streaming) vẫn chạy bình thường, replication lag ~1 giây.
+- Ứng dụng vẫn ghi dữ liệu mới sau 15:00 (INSERT/UPDATE vào các bảng khác, orders đã không còn).
+
+### Tại sao không dùng PITR truyền thống
+PITR cần base backup + **toàn bộ WAL segment từ backup đến mốc khôi phục**. Không có WAL archive → không thể replay đến 14:59. Nếu restore base backup 02:00 và promote, **mọi giao dịch từ 02:00–15:00 trên TẤT CẢ bảng sẽ mất** (không chỉ orders). RPO = 13 giờ — không chấp nhận được.
+
+### Giải pháp 1: Khôi phục từ read replica (streaming) — ưu tiên cao nhất
+Read replica nhận streaming replication từ primary, có dữ liệu **gần real-time** (lag ~1s). Nó **vẫn còn bảng orders** với dữ liệu đến 14:59:59.
+~~~bash
+# Trên read replica: xuất dữ liệu bảng orders
+pg_dump -h replica-host -p 5432 -U postgres \
+  --table=orders \
+  --data-only --column-inserts \
+  -f /tmp/orders_replica.sql
+~~~
+- Nạp file vào **bảng tạm** trên primary (đã tạo lại {{orders}} rỗng sau DROP).
+- Đối chiếu row count / checksum với CDC log (Debezium) hoặc audit log ứng dụng.
+- Merge: {{INSERT INTO orders SELECT * FROM orders_temp ON CONFLICT (id) DO NOTHING;}} — giữ dữ liệu mới (nếu có), khôi phục dữ liệu cũ.
+- Nếu có FK cascade đã xoá order_items/payments: lặp lại quy trình cho các bảng con theo thứ tự cha → con.
+
+### Giải pháp 2: Logical replication (pg_logical / pglogical) — nếu replica cũng bị DROP
+Nếu DROP replicate sang replica (DDL replication bật), hoặc không có replica: dựng **logical replication** từ một **physical backup cũ** (02:00) lên instance tạm, bật logical replication publish {{orders}}, subscribe từ instance tạm đó sang primary mới. Cách này phức tạp hơn, chỉ dùng khi giải pháp 1 không khả thi.
+
+### Giải pháp 3: Bù từ CDC log / application audit log — lớp cuối
+Nếu cả replica và logical replication đều không lấy được: dùng **Debezium CDC log** (Kafka topic) hoặc **application audit log** (ghi từng INSERT/UPDATE/DELETE kèm timestamp). Replay các event từ 02:00 đến 15:00 vào bảng tạm, merge ngược. Chậm và dễ lỗi, chỉ dùng khi hết đường khác.
+
+### Bảng trade-off
+| Phương án | RPO ước tính | Độ phức tạp | Khi nào dùng |
+|---|---|---|---|
+| pg_dump từ streaming replica | ~1 giây (lag replica) | Thấp | Replica còn sống, chưa bị DROP |
+| Logical replication từ backup cũ | ~0 (nếu sync xong) | Cao | Replica cũng mất, cần near-zero RPO |
+| Replay CDC / audit log | Tùy log retention | Trung bình | Hết đường khác, có log đầy đủ |
+| Chỉ dùng base backup 02:00 | 13 giờ | Thấp | **Không bao giờ** nếu có đường khác |
+
+### Pitfall production
+- **Quên rằng DROP TABLE replicate sang streaming replica** (nếu {{enable_ddl_replication = on}} hoặc PG 15+ mặc định replicate DDL). Phải kiểm tra replica **ngay khi phát hiện** — nếu replica còn bảng thì vui, nếu đã mất thì chuyển giải pháp 2/3.
+- **Primary đã tạo lại bảng orders rỗng** sau DROP (ứng dụng tự migrate hoặc thủ công). pg_dump từ replica nạp vào bảng tạm, **KHÔNG nạp trực tiếp** vào bảng chính để tránh conflict PK với dữ liệu mới (nếu ứng dụng đã ghi được vài dòng test).
+- **Sequence PK (orders_id_seq) lệch**: DROP không reset sequence. Sau merge, kiểm tra {{SELECT last_value FROM orders_id_seq}} so với {{max(id)}} trong bảng, {{setval}} nếu cần.
+- **Không có WAL archive = không có PITR**. Đây là bài học đắt: setup WAL-G/pgBackRest đẩy WAL liên tục sang S3, test restore hằng quý.
+
+### Ví dụ đời thực
+Hệ thống SaaS 200 tenant, PostgreSQL 15, primary + 1 streaming replica. 15:00 DBA junior chạy {{DROP TABLE orders}} (quên WHERE). Phát hiện 15:05 qua alert {{n_tup_del}} spike. Kiểm tra: WAL archiving **chưa bật** (ticket setup WAL-G đang chờ duyệt 2 tuần). Replica **vẫn còn bảng orders** (DDL replication tắt). 15:07: {{pg_dump --table=orders}} từ replica (2.1M dòng, 180MB), nạp vào bảng tạm primary, đối chiếu CDC log Debezium: khớp 2.099.850/2.1M dòng (thiếu 150 dòng do lag 1s). Merge ngược, {{ON CONFLICT DO NOTHING}}, 0 conflict. Smoke test API pass. 15:22 mở traffic. Giao tiếp: tenant được báo "dữ liệu đơn hàng 02:00–15:00 đã khôi phục 99.99%, 150 dòng cuối cùng sẽ bù từ log CDC trong 1 tiếng". 15:30 setup WAL-G đẩy S3, test restore thành công. RPO thực tế ~1 giây (nhờ replica), không phải 13 giờ.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi DROP TABLE lúc 15:00 mà không có WAL archive, PITR truyền thống không dùng được vì RPO sẽ là 13 giờ (base backup 02:00). Tôi kiểm tra ngay streaming replica — nếu replica còn bảng orders (DDL replication tắt), tôi pg_dump từ replica, nạp vào bảng tạm trên primary, đối chiếu CDC log, merge ngược bằng ON CONFLICT DO NOTHING. Nếu replica cũng mất, tôi dựng logical replication từ backup cũ hoặc replay CDC log. Trong suốt quá trình tôi giao tiếp minh bạch: nêu rõ RPO thực tế, dữ liệu nào khôi phục được, dữ liệu nào phải bù thủ công. Sau sự cố ưu tiên số 1 là bật WAL-G đẩy WAL liên tục sang S3 và test restore định kỳ — không có WAL archive thì không có PITR."
+
+> Senior tip: **Không có WAL archive = không có PITR**. Base backup hằng ngày chỉ để disaster recovery toàn cụm, không khôi phục được một bảng. Luôn có ít nhất một streaming replica với DDL replication TẮT (hoặc logical replica) làm "bảo hiểm" khôi phục bảng đơn lẻ. Test pg_dump từ replica hằng tháng — script chạy 5 phút nhưng cứu vãn 13 tiếng dữ liệu.
+
+`,
+  follow: [
+    'Nếu streaming replica cũng bị DROP (DDL replication bật), bạn lấy dữ liệu từ đâu?',
+    'Ứng dụng đã tạo lại bảng orders rỗng và ghi 500 đơn mới trước khi bạn kịp khôi phục — ON CONFLICT DO NOTHING xử lý thế nào?',
+    'Làm sao tự động hóa kiểm tra "replica còn bảng không" ngay khi alert DROP kích hoạt?'
+  ],
+  tags: ['PITR', 'WAL-archive', 'streaming-replica', 'logical-replication', 'CDC', 'disaster-recovery', 'postgresql', 'incident']
+}
+,
+{
+  id: 'scenario-250',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy 10:00, CPU service tăng từ 30% lên 95%, p99 tăng, throughput giảm. Thread dump thấy hàng trăm thread mới tên {{pool-xxx-thread-x}} ở trạng thái RUNNABLE, gọi HTTP client chờ downstream. Bạn điều tra bằng JFR/async-profiler và sửa thread pool exhaustion thế nào?',
+  a: `**Tóm tắt:** CPU cao + throughput giảm + hàng trăm thread {{pool-xxx-thread-x}} RUNNABLE chờ HTTP = **thread pool exhaustion do unbounded queue** — downstream chậm, request tích lũy trong queue, thread pool tạo thread mới liên tục (unbounded hoặc corePoolSize = maxPoolSize lớn), context-switch ngốn CPU, throughput sụt. Điều tra: async-profiler {{-e cpu}} flame graph cột rộng ở {{Thread.run}} / {{Socket.read}} → JFR {{jdk.ExecutionSample}} xác nhận stack trace qua {{ThreadPoolExecutor}} → đọc config pool và downstream latency. Sửa: bounded queue + rejection handler + circuit breaker / timeout / bulkhead.
+
+### Vì sao "CPU cao + throughput giảm + nhiều thread pool" = thread pool exhaustion
+- **Code nóng**: ít thread, method nghiệp vụ chiếm CPU.
+- **Lock contention**: thread BLOCKED, wall-clock cao.
+- **Allocation rate**: GC thread chiếm CPU.
+- **Thread pool exhaustion**: downstream chậm → request xếp hàng trong queue → pool tạo thread mới (nếu unbounded hoặc maxPoolSize lớn) → hàng trăm thread RUNNABLE chờ I/O (Socket.read) → CPU ngốn cho **context switch** và **kernel scheduling**, throughput giảm vì phần lớn thread không làm việc hữu ích.
+
+### Thuật ngữ
+- **corePoolSize / maxPoolSize**: số thread tối thiểu / tối đa. Nếu queue unbounded, maxPoolSize không bao giờ đạt (luôn dùng corePoolSize). Nếu queue bounded + đầy → tạo thread tới maxPoolSize.
+- **Bounded queue (ArrayBlockingQueue)**: queue có giới hạn, đầy thì áp dụng {{RejectedExecutionHandler}}.
+- **Context switch**: CPU lưu trạng thái thread A, nạp thread B. Hàng trăm thread chờ I/O → context switch rate vọt (mpstat {{cs}} cao).
+- **Bulkhead**: cô lập tài nguyên (thread pool, connection pool) cho từng downstream để downstream chậm không lan sang service khác.
+
+### Điều tra bằng async-profiler (cpu) và JFR
+~~~bash
+# 1. async-profiler cpu flame graph (60s)
+./profiler.sh -e cpu -d 60 -f /tmp/cpu.html <pid>
+# Flame graph: cột rộng nhất là java.net.SocketInputStream.read / HttpClient.flush
+# Cha: ThreadPoolExecutor$Worker.run -> RunnableFuture.run -> YourHttpClient.call
+# Nhiều frame {{Thread.run}} cùng lúc = nhiều thread đang chờ I/O
+
+# 2. JFR: ExecutionSample + ThreadSleep/ThreadPark
+jcmd <pid> JFR.start name=pool duration=60s filename=/tmp/pool.jfr
+jfr print --events jdk.ExecutionSample /tmp/pool.jfr
+# Stack trace mẫu: ThreadPoolExecutor$Worker.run -> ... -> HttpClient.execute
+jfr print --events jdk.ThreadPark /tmp/pool.jfr
+# Xem thread park bao lâu, ở đâu (thường là queue.take() hoặc Socket.read)
+
+# 3. mpstat / pidstat xác nhận context switch
+mpstat -P ALL 5  # cs (context switch) cao bất thường
+pidstat -w -p <pid> 5  # cswch/s (voluntary + non-voluntary) cao
+~~~
+- Nếu flame graph cpu thấy {{Socket.read}} chiếm 70%+, và số thread pool từ metric ({{tomcat_threads_busy}} hoặc custom {{executor_pool_size}}) vọt từ 50 lên 400 → xác nhận thread pool exhaustion.
+
+### Code minh hoạ lỗi và cách sửa
+~~~java
+// SAI: Unbounded queue + FixedThreadPool (core=max=200) -> downstream chậm -> tạo 200 thread chờ I/O
+@Bean
+ExecutorService downstreamExecutor() {
+    return Executors.newFixedThreadPool(200); // LinkedBlockingQueue unbounded
+}
+
+// SAI: ThreadPoolExecutor unbounded queue, maxPoolSize lớn
+new ThreadPoolExecutor(50, 500, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+
+// ĐÚNG: Bounded queue + CallerRunsPolicy (backpressure lên caller) + timeout
+@Bean
+ThreadPoolTaskExecutor downstreamExecutor() {
+    ThreadPoolTaskExecutor ex = new ThreadPoolTaskExecutor();
+    ex.setCorePoolSize(20);
+    ex.setMaxPoolSize(50);
+    ex.setQueueCapacity(200);                    // Bounded queue!
+    ex.setThreadNamePrefix("downstream-");
+    ex.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy()); // backpressure
+    ex.initialize();
+    return ex;
+}
+
+// Client HTTP: timeout kết nối + timeout đọc + circuit breaker (Resilience4j)
+@Bean
+HttpClient httpClient() {
+    return HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(2))
+        .build();
+}
+// Resilience4j: @CircuitBreaker(name = "downstream", fallbackMethod = "fallback")
+~~~
+
+### Bảng trade-off
+| Cấu hình pool | Hành vi khi downstream chậm | Rủi ro |
+|---|---|---|
+| FixedThreadPool (unbounded queue) | Tạo thread tới max, chờ vô hạn | Thread explosion, OOM, CPU context switch |
+| Bounded queue + AbortPolicy | Reject ngay khi queue đầy | Caller nhận exception, phải xử lý retry/fallback |
+| Bounded queue + CallerRunsPolicy | Caller tự chạy task (backpressure) | Caller bị chậm, bảo vệ downstream không quá tải |
+| Bounded queue + DiscardOldestPolicy | Xoá task cũ nhất trong queue | Mất request cũ, ít dùng cho webhook/API quan trọng |
+
+### Pitfall production
+- **newFixedThreadPool / newCachedThreadPool**: unbounded queue, nguy hiểm production. **Cấm dùng** cho I/O-bound downstream.
+- **QueueCapacity quá lớn** (10k): tương đương unbounded, chậm phát hiện downstream die. Đặt queueCapacity ≈ corePoolSize * 5–10.
+- **Không có timeout HTTP**: thread chờ vô hạn downstream không bao giờ trả về. Luôn set connect timeout + read timeout.
+- **Không có circuit breaker**: downstream die, caller vẫn gửi request, pool exhausted. Circuit breaker fail-fast, bảo vệ pool.
+- **Shared pool cho nhiều downstream**: một downstream chậm cạn pool, các downstream khác không gọi được. **Bulkhead**: pool riêng cho từng downstream quan trọng.
+
+### Ví dụ đời thực
+Service Java 17, 6 pod, deploy 10:00 thêm tính năng gọi dịch vụ định giá (pricing service) qua {{Executors.newFixedThreadPool(200)}}. 10:05 pricing service chậm (GC pause 30s), p99 từ 200ms lên 5s. Thread pool unbounded queue tích lũy request, tạo 200 thread chờ Socket.read mỗi pod. {{mpstat}} cs từ 2k/s lên 45k/s, CPU 95%, throughput giảm từ 1.2k xuống 300 req/s. async-profiler cpu: 78% {{SocketInputStream.read}} từ 200 thread {{pool-1-thread-x}}. JFR ExecutionSample xác nhận stack trace qua {{PricingClient.getPrice}}. Sửa: (1) {{ThreadPoolTaskExecutor}} core=20, max=50, queueCapacity=200, {{CallerRunsPolicy}}; (2) HTTP client timeout 2s connect + 5s read; (3) Resilience4j circuit breaker failureRateThreshold=50%, waitDurationInOpenState=30s; (4) bulkhead: pool riêng cho pricing. Deploy 10:25: CPU 35%, throughput 1.1k req/s, pricing p99 400ms (với fallback), 0 thread explosion.
+
+### Trả lời mẫu khi phỏng vấn
+"CPU tăng tới 95% mà GC bình thường, heap ổn, thread dump thấy hàng trăm thread {{pool-xxx-thread-x}} RUNNABLE đang chờ {{Socket.read}} — đó là chữ ký của thread pool exhaustion do unbounded queue. Downstream chậm, request tích lũy, pool tạo thread mới liên tục, context switch ngốn CPU, throughput sụt. Tôi xác minh bằng async-profiler cpu: flame graph cột rộng {{Socket.read}}, stack trace qua {{ThreadPoolExecutor}}. JFR ExecutionSample cùng chỉ về chỗ đó. mpstat {{cs}} vọt xác nhận context switch cao. Sửa: bỏ {{Executors.newFixedThreadPool}}, dùng {{ThreadPoolTaskExecutor}} bounded queue (200), core=20 max=50, {{CallerRunsPolicy}} để backpressure lên caller. Thêm HTTP timeout 2s/5s, Resilience4j circuit breaker, và bulkhead pool riêng cho từng downstream. Sau fix CPU về 35%, throughput phục hồi."
+
+### Cơ chế từng bước: confirm thread pool exhaustion
+1. {{jstack <pid>}} → đếm thread {{pool-*-thread-*}} RUNNABLE, stack trace ở {{Socket.read}} / {{ThreadPoolExecutor$Worker.run}}.
+2. {{./profiler.sh -e cpu -d 60 -f cpu.html <pid>}} → flame graph cột rộng {{Socket.read}}, nhiều frame {{Thread.run}}.
+3. {{jcmd <pid> JFR.start ...}} → {{jfr print --events jdk.ExecutionSample}} → confirm method gọi HTTP client.
+4. {{mpstat -P ALL 5}} / {{pidstat -w -p <pid> 5}} → {{cs}} / {{cswch/s}} cao bất thường.
+5. Đọc config pool: unbounded queue? maxPoolSize lớn? không timeout HTTP? không circuit breaker?
+6. Sửa: bounded queue + rejection handler + timeout + circuit breaker + bulkhead.
+
+> Senior tip: **{{Executors.newFixedThreadPool}} / {{newCachedThreadPool}} = cấm dùng cho I/O-bound downstream production**. Luôn bounded queue, luôn timeout HTTP, luôn circuit breaker, luôn bulkhead. Một downstream chậm không được phép làm sập cả service. Và nhớ: {{CallerRunsPolicy}} biến caller thành "van áp lực" — caller chậm là feature, không phải bug, nó bảo vệ downstream và pool.
+
+`,
+  follow: [
+    'CallerRunsPolicy khác AbortPolicy ở chỗ nào về trải nghiệm caller và bảo vệ downstream?',
+    'Nếu downstream chết hẳn (connection refused), circuit breaker mở sau bao nhiêu request thất bại, và fallback trả gì?',
+    'Làm sao monitor thread pool health (queue size, active threads, rejection rate) để cảnh báo sớm trước khi CPU vọt?'
+  ],
+  tags: ['thread-pool', 'exhaustion', 'bounded-queue', 'CallerRunsPolicy', 'circuit-breaker', 'bulkhead', 'context-switch', 'async-profiler', 'JFR', 'Resilience4j']
+}
+,
+{
+  id: 'scenario-251',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Đối tác báo nhận webhook trùng 3 lần. Điều tra cho thấy: CDC (Debezium) phát event trùng khi connector restart, consumer Kafka không có idempotency key, và partner retry trên 5xx. Bạn thiết kế exactly-once inbound webhook 3 lớp như thế nào?',
+  a: `**Tóm tắt:** Webhook trùng 3 lần do **ba nguyên nhân cộng hưởng**: (1) CDC Debezium phát duplicate event khi connector restart (snapshot + streaming overlap), (2) Consumer Kafka không có idempotent dedup, (3) Partner retry trên 5xx do consumer crash giữa chừng. Giải pháp **3 lớp bảo vệ bắt buộc**: Lớp 1 — **Idempotent consumer (bắt buộc, bảo vệ DB)** dùng business key ổn định + {{INSERT ON CONFLICT DO NOTHING}} trong cùng transaction. Lớp 2 — **Per-record offset commit + exactly-once semantics (EOS) Kafka** cho ghi topic nội bộ. Lớp 3 — **Partner-side idempotency** (yêu cầu partner dedup theo business key) + retry policy có jitter. **Lưu ý: Kafka EOS chỉ bao phủ read-process-write TRONG Kafka, KHÔNG bao phủ ghi DB** — lớp 1 là quan trọng nhất.
+
+### Phân tích ba nguyên nhân cộng hưởng
+| Nguyên nhân | Cơ chế | Dấu hiệu |
+|---|---|---|
+| **CDC duplicate** | Debezium connector restart: snapshot mode {{initial}} đọc lại bảng, overlap với streaming offset cũ → phát event trùng cho cùng một row | Cùng {{source.lsn}} / {{source.ts_ms}} nhưng offset Kafka khác |
+| **Consumer thiếu idempotency** | Consumer xử lý mỗi event mà không kiểm tra đã xử lý chưa | Cùng business key được xử lý nhiều lần |
+| **Partner retry 5xx** | Consumer crash sau khi ghi DB nhưng trước khi commit offset / ack partner → partner nhận 5xx → retry | Access log partner thấy 3 request cách nhau vài giây, status 500/502/504 |
+
+### Thuật ngữ
+- **Debezium snapshot.mode**: {{initial}} (đọc full bảng lúc start), {{never}} (chỉ streaming), {{when_needed}}. Restart với {{initial}} gây duplicate nếu offset chưa commit.
+- **Business key ổn định**: khoá nghiệp vụ không đổi giữa các lần phát event (ví dụ {{order_id#event_type}}), khác với {{event_id}} do hệ thống sinh.
+- **Transactional outbox (inbound)**: ghi dedup key + payload vào DB **cùng transaction** với logic nghiệp vụ.
+- **EOS (Exactly-Once Semantics) Kafka**: {{transactional.id}} + {{sendOffsetsToTransaction}} + {{isolation.level=read_committed}} — atomic ghi topic Kafka + commit offset.
+
+### Lớp 1: Idempotent consumer — BẮT BUỘC, bảo vệ DB (quan trọng nhất)
+Mỗi webhook event mang **business key** (ví dụ {{partner_order_id#PAYMENT_RECEIVED}}). Consumer:
+~~~java
+@Transactional
+public void process(ConsumerRecord<String, WebhookEvent> record) {
+    String dedupKey = record.value().businessKey(); // partner_order_id#event_type
+    // Cổng dedup nguyên tử: INSERT ... ON CONFLICT DO NOTHING
+    int inserted = dedupRepo.insertIfAbsent(dedupKey);
+    if (inserted == 0) {
+        log.info("Duplicate webhook skipped: {}", dedupKey);
+        return; // Đã xử lý, bỏ qua
+    }
+    // Logic nghiệp vụ: cập nhật đơn, ghi ledger, phát event nội bộ...
+   orderService.handleWebhook(record.value());
+    // Ghi outbox nội bộ nếu cần
+   outboxRepo.save(new InternalEvent(...));
+}
+~~~
+- {{dedupRepo.insertIfAbsent}} = {{INSERT INTO webhook_seen(key) VALUES (?) ON CONFLICT DO NOTHING}} trả về rows affected.
+- **Logic nghiệp vụ + ghi dedup PHẢI trong CÙNG MỘT TRANSACTION DB** ({{@Transactional}}). Nếu tách → dual-write: ghi dedup xong crash → reprocess → trùng.
+- **Đây là lớp DUY NHẤT bảo vệ ghi DB**. Kafka EOS không thể thay thế.
+- Dedup table: PK {{key}}, index {{created_at}}, job dọn record cũ hơn {{partner_retry_window + buffer}} (ví dụ 7 ngày).
+
+### Lớp 2: Per-record offset commit + Kafka EOS — giảm cửa sổ reprocess, exactly-once cho topic nội bộ
+#### 2.1 Per-record offset commit (giảm cửa sổ, không loại bỏ hẳn duplicate)
+Thay vì batch commit, commit offset **từng record** sau khi transaction DB xong:
+~~~java
+@KafkaListener(topics = "partner-webhook", groupId = "webhook-consumer",
+    containerFactory = "kafkaListenerContainerFactory")
+public void listen(ConsumerRecord<String, WebhookEvent> record, Acknowledgment ack) {
+    process(record); // @Transactional, bao gồm dedup + logic
+    ack.acknowledge(); // commit offset record này (sync)
+}
+~~~
+- Factory config: {{AckMode.RECORD}}. Nếu crash giữa record N và N+1: record 1..N đã commit offset, N+1 sẽ reprocess → Lớp 1 chặn.
+- Trade-off: commit từng record chậm hơn (network round-trip), overhead ~1-2ms/record — chấp nhận được cho webhook.
+
+#### 2.2 Kafka EOS (Transactions) — exactly-once cho ghi topic Kafka nội bộ
+Dùng Kafka Transactions để **atomic ghi topic outbox nội bộ + commit offset**:
+~~~java
+@Bean
+public KafkaTransactionManager<String, Object> ktm(ProducerFactory<String, Object> pf) {
+    KafkaTransactionManager<String, Object> tm = new KafkaTransactionManager<>(pf);
+    tm.setTransactionIdPrefix("webhook-tx-");
+   return tm;
+}
+
+@Transactional("ktm") // Kafka transaction
+public void processTx(ConsumerRecord<String, WebhookEvent> record) {
+   String dedupKey = record.value().businessKey();
+   int inserted = dedupRepo.insertIfAbsent(dedupKey);
+   if (inserted == 0) return;
+   orderService.handleWebhook(record.value());
+   // Ghi event nội bộ ra topic outbox (CÙNG transaction Kafka)
+   kafkaTemplate.send("internal.order-updated", record.key(), new OrderUpdatedEvent(...));
+   // Offset commit TỰ ĐỘNG được Kafka quản lý qua sendOffsetsToTransaction
+}
+~~~
+- Cần: {{producerFactory.transactionIdPrefix}} duy nhất mỗi instance (prefix + instance ID).
+- Consumer config: {{isolation.level=read_committed}} để chỉ đọc message đã commit transaction.
+- **Chỉ áp dụng cho ghi topic Kafka**; ghi DB vẫn cần Lớp 1.
+
+### Lớp 3: Partner-side idempotency + retry policy — phòng thủ cuối cùng
+- **Yêu cầu partner**: dedup theo **business key** ({{partner_order_id#event_type}}), KHÔNG dùng {{event_id}} do hệ thống sinh (vì CDC duplicate có event_id khác nhau).
+- **Cung cấp cho partner**: endpoint {{GET /webhook/status?business_key=...}} để partner tự kiểm tra, và endpoint {{POST /webhook/replay}} để replay thủ công.
+- **Retry policy phía mình** (khi gửi webhook ra partner): exponential backoff + jitter, max 5 lần, timeout 10s, chỉ retry 5xx/network, KHÔNG retry 4xx.
+- **Monitoring**: alert khi {{duplicate_rate > 0.1%}}, {{retry_rate > 5%}}, {{DLQ_size > 0}}.
+
+### So sánh ba lớp
+| Lớp | Bao phủ | Exactly-once? | Độ phức tạp | Khi nào bắt buộc |
+|---|---|---|---|---|
+| **1. Idempotent consumer (dedup DB)** | DB + logic | **Có** (logic level) | Thấp | **LUÔN LUÔN** — lớp duy nhất bảo vệ DB |
+| **2. Per-record commit + EOS Kafka** | Giảm cửa sổ reprocess / topic Kafka | Topic Kafka: Có | Trung bình | Cần exactly-once mạnh cho topic nội bộ |
+| **3. Partner dedup + retry policy** | Partner không xử lý trùng | Phụ thuộc partner | Thấp (hợp đồng) | Luôn yêu cầu trong contract |
+
+### Pitfall production
+- **Dedup key không ổn định**: dùng {{event_id}} do CDC sinh → CDC restart sinh {{event_id}} mới → dedup thất bại. **Phải dùng business key** ({{partner_order_id#event_type}}).
+- **CDC snapshot.mode = {{initial}} khi restart**: gây duplicate event. Giải pháp: dùng {{snapshot.mode = never}} + bootstrap snapshot riêng, hoặc accept duplicate và phụ thuộc Lớp 1.
+- **Consumer crash SAU DB commit TRƯỚC offset commit / ack partner**: record reprocess → Lớp 1 chặn. Nhưng partner đã nhận 5xx → retry → Lớp 3 chặn.
+- **EOS {{transactional.id}} trùng**: mỗi instance phải có {{transactional.id}} duy nhất. Dùng prefix + instance ID (hostname + PID).
+- **Không dọn dedup table**: bảng phình, insert chậm. Job dọn {{created_at < now() - 7 days}}.
+- **Nhầm lẫn EOS bao phủ DB**: **EOS KHÔNG bao phủ ghi DB**. Ghi DB luôn cần Lớp 1.
+
+### Ví dụ đời thực
+Hệ thống nhận webhook ngân hàng qua Kafka 12 partition, 3 consumer. Debezium connector restart lúc 02:00 (snapshot.mode=initial) phát duplicate event cho 1.200 đơn. Consumer không có idempotency → xử lý trùng 1.200 đơn. Partner nhận 5xx (consumer crash giữa chừng) → retry 2 lần. Tổng trùng: 1.200 * 3 = 3.600 webhook trùng. Sửa: (1) Thêm bảng {{webhook_seen}} PK {{business_key}} ({{partner_order_id#event_type}}), consumer {{@Transactional}} insert dedup + logic cùng transaction; (2) Đổi sang per-record offset commit ({{Acknowledgment.acknowledge()}}); (3) Bật Kafka EOS cho ghi topic {{internal.order-updated}}; (4) Yêu cầu partner dedup theo business key, cung cấp endpoint check status; (5) Debezium đổi {{snapshot.mode=never}}, bootstrap snapshot thủ công. Test chaos: kill -9 consumer giữa batch → reprocess bị chặn bởi Lớp 1, partner retry bị chặn bởi Lớp 3. Deploy fix: 0 trùng trong 3 tuần, throughput 10k msg/s.
+
+### Trả lời mẫu khi phỏng vấn
+"Webhook trùng 3 lần do ba thứ cộng hưởng: CDC Debezium restart phát duplicate event, consumer Kafka không có idempotency, partner retry trên 5xx. Tôi giải quyết bằng ba lớp: (1) **Idempotent consumer BẮT BUỘC** — mỗi event có business key ổn định ({{partner_order_id#event_type}}), consumer dùng {{INSERT ON CONFLICT DO NOTHING}} trong CÙNG transaction DB với logic nghiệp vụ. **Đây là lớp duy nhất bảo vệ DB**, Kafka EOS không thay thế được. (2) **Per-record offset commit** — commit offset từng record sau khi transaction DB xong, giảm cửa sổ reprocess. (3) **Kafka EOS** (nếu cần) — atomic ghi topic nội bộ + commit offset. (4) **Partner-side** — yêu cầu partner dedup theo business key, cung cấp endpoint check status, retry policy có jitter. Lưu ý quan trọng: **Kafka EOS chỉ bao phủ read-process-write TRONG Kafka, KHÔNG bao phủ ghi DB**. Business key phải do nghiệp vụ định nghĩa, không do CDC/partner sinh. Dedup table có job dọn dẹp theo window retry của partner."
+
+### Cơ chế từng bước: 3 lớp bảo vệ
+1. Consumer nhận record → {{@Transactional process(record)}}:
+   - {{dedupRepo.insertIfAbsent(businessKey)}} → {{INSERT ON CONFLICT DO NOTHING}}.
+   - Nếu {{rowsAffected == 0}} → return (đã xử lý).
+   - Logic nghiệp vụ + ghi outbox nội bộ.
+   - Transaction commit.
+2. {{ack.acknowledge()}} commit offset record này (per-record).
+3. Nếu dùng EOS: {{@Transactional("ktm")}} bao quanh process + {{kafkaTemplate.send(outboxTopic)}} → Kafka tự commit offset qua {{sendOffsetsToTransaction}}.
+4. Partner nhận webhook → dedup theo {{business_key}} → nếu trùng trả 200 OK, không xử lý.
+5. Dedup table: job dọn {{created_at < now() - 7 days}}.
+
+> Senior tip: **Idempotent consumer là "vắc-xin" cho mọi webhook/Kafka consumer**. Không tin vào CDC không duplicate, không tin vào offset commit, không tin vào partner không retry. Luôn có dedup table với business key ổn định, logic + dedup cùng transaction. **Kafka EOS là "bộ giáp" cho ghi topic nội bộ, không thay thế được vắc-xin cho DB**. Và nhớ: CDC duplicate là bình thường (restart, rebalance, snapshot overlap) — thiết kế consumer **luôn an tâm duplicate** thay vì hy vọng CDC không duplicate.
+
+`,
+  follow: [
+    'Debezium snapshot.mode {{initial}} vs {{never}} vs {{when_needed}}: khi nào dùng cái nào để tránh duplicate mà vẫn có dữ liệu đầy đủ?',
+    'Nếu business key trùng cho hai sự kiện khác nhau (cùng order_id, event_type nhưng payload khác), bạn xử lý dedup thế nào?',
+    'Consumer crash SAU khi DB commit, TRƯỚC khi ghi outbox topic Kafka (EOS) — record sẽ reprocess, Lớp 1 chặn DB, nhưng outbox topic có bị thiếu event không?'
+  ],
+  tags: ['webhook', 'exactly-once', 'CDC', 'Debezium', 'idempotent', 'Kafka', 'EOS', 'transactional-outbox', 'rebalance', 'partner-retry', 'snapshot-mode']
+},
+{
+  id: 'scenario-252',
+  topic: 'scenario',
+  level: 'lead',
+  q: 'Lúc 15:07 bảng {{orders}} trên PostgreSQL production bị DROP TABLE nhầm và WAL archiving đang bật tốt. Bạn là người phụ trách ca sự cố. Trong 30 phút đầu, bạn phối hợp các bên và quyết định hướng khôi phục thế nào để vừa cứu dữ liệu vừa giữ thông tin minh bạch cho khách hàng?',
+  a: `**Tóm tắt:** 30 phút đầu không bắt đầu bằng câu SQL khôi phục, mà bằng bốn quyết định song song: tuyên bố sự cố và đóng băng thay đổi, xác định dữ liệu nào thật sự đã mất và dữ liệu nào còn nằm trong WAL (Write-Ahead Log, nhật ký ghi mọi thay đổi trước khi ghi vào bảng), chọn khôi phục tại chỗ hay khôi phục sang một bản sao bên cạnh rồi mới chuyển đổi, và thiết lập nhịp cập nhật thông tin cố định cho nội bộ, đội hỗ trợ và khách hàng. Kỹ thuật PITR (Point-In-Time Recovery, khôi phục tới một mốc thời gian) chỉ cứu được khi có bản sao nền gần nhất cộng với WAL được lưu trữ liên tục tới trước thời điểm DROP.
+
+### Giải thích thuật ngữ ngay tại chỗ
+- **WAL archiving**: PostgreSQL chép liên tiếp các đoạn WAL đã đóng sang nơi lưu trữ (thường là S3) để sau này khôi phục được dữ liệu đã mất, kể cả khi ổ đĩa chính hỏng.
+- **PITR**: lấy bản sao nền (base backup, ảnh chụp toàn bộ cụm lúc nửa đêm chẳng hạn) rồi cho hệ thống phát lại WAL theo thứ tự thời gian và dừng đúng mốc ta chọn, ví dụ 15:06:59 ngay trước lệnh DROP.
+- **RPO (Recovery Point Objective)**: dữ liệu được phép mất tối đa bao lâu tính theo thời gian. **RTO (Recovery Time Objective)**: hệ thống được phép gián đoạn tối đa bao lâu. Hai con số này phải hỏi được từ nghiệp vụ và quản lý rủi ro, không tự đoán.
+- **Incident lead**: người điều phối sự cố, không nhất thiết tự gõ lệnh. Việc của họ là phân vai, ra quyết định, giữ mốc cập nhật.
+
+### 30 phút đầu, phút 0-5: khoanh vùng và bảo toàn bằng chứng
+1. Xác nhận phạm vi bằng dữ liệu thay vì lời đồn: bảng nào, cụm DB nào, lệnh DROP do phiên đăng nhập nào chạy lúc mấy giờ, ứng dụng đang lỗi ở API nào, tỉ lệ lỗi tăng từ bao nhiêu lên bao nhiêu. Xem audit của RDS/CloudTrail hoặc pgAudit nếu có trước khi phỏng đoán nguyên nhân.
+2. Tuyên bố mức nghiêm trọng cao nhất khi đường ghi đơn hàng bị ảnh hưởng, mở cầu sự cố (incident bridge), và đặt ba vai tách bạch: người điều phối, kỹ sư DB phụ trách khôi phục, người ghi dòng thời gian. Người viết timeline là bắt buộc vì sau sự cố mọi câu hỏi đều quay lại chuyện gì xảy ra lúc nào.
+3. Đóng băng deploy và các thay đổi cấu hình liên quan. Không tạo lại bảng trống ngay: tạo lại có thể khiến vài luồng tưởng hệ thống đã ổn và ghi dữ liệu mới vào một bảng rỗng, làm bước hợp nhất sau này phức tạp hơn nhiều.
+4. Kiểm tra điều kiện tiên quyết của PITR trước khi hứa với ai bất cứ thời hạn nào:
+~~~sql
+-- WAL có còn được lưu trữ liên tục tới tận thời điểm sự cố không
+SELECT archived_count, failed_count, last_archived_time, last_failed_time
+FROM pg_stat_archiver;
+-- Trên cụm nguồn còn sống sót một phần: phiên nào còn treo, lệnh nào đang chạy
+SELECT pid, usename, application_name, state, query_start, left(query, 120)
+FROM pg_stat_activity WHERE state <> 'idle';
+~~~
+   Nếu {{last_failed_time}} nằm trước 15:07 hoặc có đoạn WAL bị thiếu, PITR tới 15:06:59 là không thể và ta phải chuyển sang lộ trình khác (đối soát từ outbox, log giao dịch, đối tác) ngay lập tức, thay vì lãng phí 40 phút khôi phục rồi mới biết không tới được mốc cần.
+
+### Phút 5-30: quyết định khôi phục tại chỗ hay bản sao bên cạnh
+Đây là quyết định quan trọng nhất, và nó rút gọn thành một câu hỏi: từ lúc 15:07 tới nay có luồng nghiệp vụ nào đã ghi thành công dữ liệu mới không?
+- **Chưa có dữ liệu mới nào được ghi** (API ghi vẫn lỗi nên không có dòng mới): khôi phục tại chỗ tới mốc trước DROP là nhanh nhất, ít rủi ro nhất. Các yêu cầu thất bại trong thời gian gián đoạn xử lý bằng hàng đợi hoặc cho khách tải lại thao tác.
+- **Đã có dữ liệu mới được ghi** (ai đó đã tạo lại bảng, hoặc một đường ghi dự phòng đã chạy): khôi phục tại chỗ sẽ đè mất dữ liệu mới đó. Khi ấy phải khôi phục sang một cụm phụ bên cạnh (side instance) tới mốc trước DROP, mở cụm phụ ở chế độ chỉ đọc để trích xuất và đối chiếu, rồi mới quyết định điểm hợp nhất.
+
+| Tiêu chí | Khôi phục tại chỗ | Khôi phục sang cụm phụ rồi hợp nhất |
+|---|---|---|
+| Tốc độ mở lại dịch vụ | Nhanh hơn, không cần chuyển kết nối | Chậm hơn, thêm bước trích xuất và đối chiếu |
+| Dữ liệu ghi sau sự cố | Bị đè mất nếu khôi phục vượt qua mốc đó | Được giữ lại và hợp nhất có kiểm soát |
+| Rủi ro thao tác | Thấp nếu chưa có dữ liệu mới | Cao hơn ở bước hợp nhất, cần khóa nghiệp vụ rõ ràng |
+| Khi nào chọn | Chưa có dòng mới nào lọt qua | Đã có dòng mới, hoặc chưa chắc chắn |
+
+Một bẫy kinh điển: khôi phục tại chỗ tới mốc **sau** DROP thì bảng vẫn không tồn tại. Mốc khôi phục phải là thời điểm ngay trước khi lệnh DROP bắt đầu, và phải tính tới cả transaction đang mở dở tại thời điểm đó. Sau khi phát lại WAL xong, kiểm tra ba thứ trước khi mở ghi trở lại: bảng tồn tại với đúng số dòng kỳ vọng, index và khóa ngoại đầy đủ, và một transaction thử ghi-đọc-xóa thành công.
+
+### Phần giao tiếp: nhịp cố định quan trọng hơn độ chính xác tuyệt đối
+- **Nhịp 15 phút một lần** cho cầu sự cố: chuyện đã xác nhận, chuyện đang làm, trở ngại, mốc tiếp theo, và thời điểm cập nhật tiếp theo. Ghim một mẫu thông báo ngắn để người mới vào ca đọc là hiểu thay vì phải hỏi lại.
+- **Với quản lý**: nói bằng tác động nghiệp vụ và độ tin cậy của con số ETA (thời gian hoàn thành dự kiến). Phân biệt rõ ba mức: ước lượng chắc chắn, ước lượng có điều kiện (nếu WAL không thiếu), và chưa ước lượng được. Không hứa một giờ cụ thể khi bước khôi phục chưa bắt đầu phát WAL.
+- **Với khách hàng và đội hỗ trợ**: trang trạng thái và kịch bản trả lời sẵn cho support. Chỉ nói sự thật đã xác nhận (đang gián đoạn ở tính năng nào, đơn nào bị ảnh hưởng, tiền có bị trừ hai lần không), không suy đoán nguyên nhân, không nêu tên người thao tác, và có câu trả lời cho câu hỏi tiền đâu: giao dịch nào đã ghi nhận thì được đảm bảo, giao dịch nào chưa ghi nhận thì khách được thử lại không bị trừ trùng.
+- **Với đối tác**: nếu có webhook hay file đối soát bị gián đoạn, thông báo chủ động kèm khung thời gian bù dữ liệu, để đối tác không tự suy diễn thành mất mát.
+
+~~~seq
+title: Điều phối sự cố DROP bảng và khôi phục
+actors: Lead | DBA | App | Support
+Lead -> DBA: Xác nhận WAL còn tới 15:06:59 không
+DBA --> Lead: Đủ, bắt đầu khôi phục cụm phụ
+Lead -> App: Đóng băng deploy, giữ hàng đợi ghi
+App --> Lead: Chưa có dòng mới nào lọt qua
+Lead -> Support: Cập nhật trạng thái lần 2 cho khách
+note Lead..Support: Nhịp cập nhật mỗi 15 phút
+~~~
+
+### Trade-off và pitfall
+- Tuyên bố khôi phục quá sớm trước khi kiểm tra tính liên tục của WAL là lỗi tốn kém nhất: hàng chục phút phát lại rồi phát hiện thiếu một đoạn ở phút cuối.
+- Đừng để nhiều người cùng tự khôi phục theo nhiều hướng. Một người điều phối, một người chạm vào DB, phần còn lại là quan sát viên.
+- Thông báo theo kiểu trấn an nhưng không có mốc cập nhật tiếp theo khiến khách và quản lý tự đi tìm thông tin ở nguồn khác, tạo ra nhiều phiên bản sự thật.
+- Sau khi khôi phục xong, dữ liệu mới phát sinh trong thời gian gián đoạn qua hàng đợi phải đối soát trước khi gọi là xong: đếm số sự kiện vào và ra, kiểm tra không có sự kiện nào bị xử lý hai lần.
+
+### Ví dụ đời thực
+15:07 hệ thống thương mại điện tử báo tỉ lệ lỗi API đơn hàng nhảy từ 0,2% lên 38% trong 3 phút. 15:10 tuyên bố sự cố mức cao nhất, đóng băng deploy. 15:14 kiểm tra {{pg_stat_archiver}}: WAL lưu trữ liên tục tới 15:06:58, không có đoạn thiếu, nên PITR tới mốc ngay trước DROP là khả thi; RPO cửa sổ mất dữ liệu tính bằng 0 giây theo WAL. Vì API ghi đang lỗi toàn bộ nên chưa có đơn mới nào lọt vào DB, chọn khôi phục tại chỗ. Bản sao nền lúc 02:00 nặng 850GB, cần phát lại khoảng 13 giờ WAL (khoảng 120GB), tốc độ phát thực tế đo được trên cụm phụ thử trước là 5GB/phút nên ETA đưa ra là 40-55 phút kèm điều kiện. Cập nhật khách hàng tại 15:15, 15:30, 15:50 và 16:10 khi mở lại ghi. Tổng gián đoạn 62 phút. Sau sự cố: tài khoản ứng dụng bị thu hồi quyền DDL (tạo/đổi cấu trúc bảng), tài khoản migration chuyên dụng chỉ cấp theo phiếu có người duyệt thứ hai, truy cập tương tác vào production chuyển sang cơ chế break-glass có ghi audit, và thêm cảnh báo khi {{failed_count}} của WAL archiving tăng.
+
+### Trả lời mẫu khi phỏng vấn
+"Nếu tôi là người phụ trách ca khi một bảng production bị DROP nhầm, tôi sẽ xử lý trên ba mặt trận cùng lúc, với DB chỉ là một trong ba. Thứ nhất là bảo toàn và xác nhận phạm vi: bảng nào, phiên nào, lỗi lan tới đâu, và quan trọng nhất là WAL archiving có liên tục tới ngay trước thời điểm xảy ra sự cố không, vì điều đó quyết định việc khôi phục tới mốc thời gian có khả thi hay không. Thứ hai là quyết định khôi phục tại chỗ hay sang một cụm phụ, dựa trên một câu hỏi duy nhất: trong thời gian sự cố có dữ liệu mới nào đã được ghi thành công không, vì khôi phục tại chỗ sẽ đè lên dữ liệu đó. Thứ ba là giao tiếp: cầu sự cố có phân vai rõ ràng, nhịp cập nhật mười lăm phút một lần cho nội bộ, quản lý, đội hỗ trợ và khách hàng, mỗi lần đều nêu mốc cập nhật tiếp theo thay vì một lời hứa giờ giấc chung chung. Sau khi phục vụ trở lại, tôi đối soát hàng đợi sự kiện chưa xử lý, và đóng góp vào thay đổi quy trình: thu hồi quyền đổi cấu trúc bảng của tài khoản ứng dụng, duyệt hai người cho mọi lệnh DDL trên production, và cảnh báo khi việc lưu trữ WAL thất bại. Với vai trò lead, giá trị tôi mang lại không phải tự tay gõ lệnh khôi phục nhanh nhất, mà là ra quyết định đúng với thông tin chưa đầy đủ và giữ mọi bên cùng nhìn một dòng thời gian."
+
+> Senior tip: khi tôi điều phối sự cố mất dữ liệu, câu hỏi đầu tiên luôn là WAL có liên tục tới mốc cần khôi phục không, trả lời bằng số liệu của pg_stat_archiver chứ không phải niềm tin. Rất nhiều đợt khôi phục tốn hàng giờ chỉ vì phát hiện đoạn WAL thiếu ở phút cuối, trong khi năm phút kiểm tra từ đầu sẽ chuyển ngay sang lộ trình đối soát từ outbox và log giao dịch.`,
+  follow: [
+    'Hệ thống không bật WAL archiving, chỉ có bản sao nền lúc 02:00. Lúc 15:00 mất bảng thì bạn nói gì với quản lý và làm gì tiếp theo?',
+    'Trong lúc khôi phục tại chỗ mất 50 phút, làm sao để khách thanh toán không bị trừ tiền hai lần khi thử lại?',
+    'Sau sự cố, bạn thay đổi quy trình phân quyền và duyệt lệnh DDL trên production thế nào để sự cố tương tự không lặp lại?'
+  ],
+  tags: ['incident-management', 'PITR', 'WAL', 'PostgreSQL', 'communication']
+},
+{
+  id: 'scenario-253',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Sau deploy lúc 10:00, CPU mọi pod tăng từ 30% lên 90%, p99 tăng, traffic không đổi. Bạn có khoảng 15 phút trước khi phải quyết định rollback. Dùng JFR và async-profiler trên production thế nào để tìm đúng thủ phạm mà không làm hệ thống tệ thêm?',
+  a: `**Tóm tắt:** chụp bằng chứng trước khi rollback xóa nó đi, nhưng trong cửa sổ rất ngắn: dành 2 phút xác nhận CPU tăng thật và không phải do traffic hay giới hạn CPU của container, 1 phút lấy thread dump mẫu và GC log, rồi ghi JFR (Java Flight Recorder, trình ghi sự kiện tích hợp sẵn trong JDK) trong 60 giây và vẽ flame graph bằng async-profiler ở ba chế độ cpu, alloc và wall. Đọc kết quả theo phân biệt ba chữ ký: đốt CPU thật, chờ khóa và I/O, và churn cấp phát bộ nhớ gây áp lực GC (Garbage Collection, thu gom bộ nhớ).
+
+### Hai công cụ dùng để làm gì, khác nhau chỗ nào
+- **JFR** đi kèm JDK 11 trở lên không cần cài thêm. Nó ghi mẫu ngăn xếp (stack sample) của các luồng đang chạy, sự kiện vòng đời, cấp phát và khóa. Ghi bằng cấu hình {{settings=profile}} tiêu tốn thường dưới 1% CPU, đủ an toàn để bật trên production trong lúc đang sự cố.
+- **async-profiler** là công cụ ngoài JDK, dùng bộ đếm phần cứng của CPU (và cơ chế AsyncGetCallTrace của JVM) để vẽ flame graph: biểu đồ ngọn lửa trong đó bề ngang của mỗi khung là thời gian, khung càng rộng càng tốn. Nó mạnh hơn ở ba điểm: xem được mã native (mã máy không phải Java), đo cấp phát bộ nhớ, và quan trọng nhất là chế độ wall-clock thấy cả luồng đang chờ chứ không chỉ luồng đang chạy.
+- Nguyên tắc chung: profiler trên production đang sự cố phải ngắn, có giới hạn kích thước file, và chỉ chụp trên 1-2 pod thay vì toàn bộ cụm.
+
+### Trình tự 15 phút
+**Phút 0-3, xác nhận CPU tăng là thật và thuộc về tiến trình Java:**
+- So sánh cùng giờ hôm qua và trước deploy: traffic (request/giây), số replica, CPU tính theo đơn vị tuyệt đối (millicore) chứ không chỉ phần trăm của giới hạn. Pod bị bóp CPU (throttling) do giới hạn container cũng biểu hiện như CPU 90% của 1 core nhưng tiến trình Java không hề đốt nhiều: kiểm tra số lần bị throttled trong metric của container trước khi đổ tội cho code.
+- Lấy GC log và thread dump mẫu làm mốc đối chiếu: hai lần cách nhau 10 giây. Thread dump cho thấy luồng RUNNABLE đang làm gì; nếu đa số luồng kẹt ở trạng thái chờ khóa thì đây không phải bài toán đốt CPU dù biểu đồ CPU vẫn cao vì các luồng khác quay vòng thử lại.
+
+**Phút 3-8, ghi JFR trong 60 giây:**
+~~~bash
+# pid 1 thường là tiến trình Java chính trong container Spring Boot
+jcmd 1 JFR.start duration=60s maxsize=100M filename=/tmp/cpu-60s.jfr settings=profile
+# lấy file ra máy phân tích, mở bằng JDK Mission Control (JMC)
+kubectl cp <pod>:/tmp/cpu-60s.jfr ./cpu-60s.jfr
+~~~
+   Trong JMC xem {{ExecutionSample}} (mẫu ngăn xếp của luồng đang chạy, mặc định khoảng 10ms một mẫu ở cấu hình profile): 60 giây cho khoảng 6.000 mẫu, đủ để khung tốn 30% thời gian hiện lên rõ ràng. Tìm khung của chính code ứng dụng (tên gói của công ty) thay vì các khung thư viện chung chung.
+
+**Phút 8-13, async-profiler ở ba chế độ để phân biệt chữ ký:**
+~~~bash
+./profiler.sh -d 30 -f /tmp/cpu-flame.html 1
+./profiler.sh -e alloc -d 30 -f /tmp/alloc-flame.html 1
+./profiler.sh -e wall -d 30 -f /tmp/wall-flame.html 1
+~~~
+   - Chế độ cpu hẹp và tập trung vào một hàm của ứng dụng: đốt CPU thật, hướng xử lý là sửa thuật toán hoặc tắt tính năng vừa deploy.
+   - Chế độ cpu bình thường nhưng wall phình to ở các khung chờ khóa (lock, synchronized) hoặc chờ I/O: vấn đề là tranh chấp và chờ đợi, sửa bằng giảm thời gian giữ khóa, không phải tối ưu vòng lặp.
+   - Chế độ alloc phình ở việc tạo chuỗi, sao chép mảng, parse đi parse lại cùng một dữ liệu: CPU bị ăn bởi vòng đời đối tượng và GC, sửa bằng tái sử dụng bộ đệm đã biên dịch, parse một lần, giảm log tạo chuỗi vô ích.
+
+**Phút 13-15, quyết định:** bằng chứng đủ rõ thì sửa đúng điểm nóng hoặc tắt bằng feature flag; chưa đủ rõ và SLO (mục tiêu mức dịch vụ) đang vi phạm thì rollback, vì chụp thêm mất bằng chứng gốc nhưng bản ghi JFR 60 giây đã lưu lại để điều tra sau trên staging.
+
+### Trade-off và pitfall
+| Khía cạnh | JFR | async-profiler |
+|---|---|---|
+| Cài đặt | Có sẵn trong JDK 17/21 | Cần mang công cụ vào container, có thể cần quyền perf |
+| Độ sâu | Chỉ ngăn xếp Java và sự kiện JVM | Thêm mã native, cấp phát, wall-clock |
+| Rủi ro trên production | Thấp, cấu hình profile đã tối ưu cho việc này | Thấp khi ghi ngắn, nhưng phải kiểm tra quyền trước sự cố |
+| Đầu ra | File .jfr mở bằng JMC | Flame graph HTML xem ngay trên trình duyệt |
+
+- Đừng chụp profiler bằng một lệnh dài 5 phút trên một pod đang quá tải: chính việc ghi và copy file có thể là giọt nước tràn ly. Ngắn và có giới hạn dung lượng là bắt buộc.
+- Flame graph đọc theo bề ngang là thời gian tích lũy bao gồm hàm con (inclusive), còn cần nhìn khung tự thân (self) để biết lệnh nào thật sự đốt CPU. Một hàm bao ngoài rộng chưa chắc là thủ phạm nếu nó chỉ gọi xuống một vòng lặp con.
+- async-profiler chế độ cpu không nhìn thấy luồng đang BLOCKED hay chờ I/O; kết luận đốt CPU chỉ đúng khi cả cpu và wall đều phình cùng một chỗ.
+- Trong container, cần kiểm tra tiến trình Java nhận đúng giới hạn CPU: JVM hiện đại tự đọc giới hạn của cgroup, nhưng nếu giới hạn đổi sau khi JVM khởi động thì số liệu phần trăm sẽ gây hiểu lầm.
+
+### Ví dụ đời thực
+Deploy 10:00 thêm tính năng tính chiết khấu mới. CPU mọi pod từ 30% lên 90% của giới hạn 2 core, p99 từ 210ms lên 680ms, traffic giữ 1.200 request/giây. 2 phút đầu xác nhận không throttling bất thường và số request không đổi. Thread dump cho thấy gần như toàn bộ luồng làm việc ở trạng thái RUNNABLE trong gói tính giá. Ghi JFR 60 giây: khoảng 6.000 mẫu, khung tự thân lớn nhất là hàm đánh giá rule chiết khấu chiếm 54%, hàm khớp rule chiếm 23%, còn lại là thư viện thông thường. async-profiler xác nhận: flame graph cpu và wall trùng nhau ở cùng hai hàm (đốt CPU thật, không phải chờ), còn alloc chỉ ở mức bình thường nên GC không phải thủ phạm. Nguyên nhân: rule được biên dịch lại từ văn bản cho từng sản phẩm trong giỏ, và vòng lặp kiểm tra mọi rule cho mọi dòng hàng thay vì tra cứu theo danh mục. Xử lý trong cửa sổ sự cố: tắt feature flag của thuật toán mới trong 3 phút, CPU về 34%, p99 về 230ms, không cần rollback toàn bộ bản deploy. Bản sửa sau đó: biên dịch rule một lần và giữ trong bộ nhớ tĩnh, lập chỉ mục rule theo loại hàng, chụp JFR nền 60 giây mỗi giờ trên một pod để lần sau có mốc so sánh trước-sau deploy.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi CPU tăng ngay sau deploy mà traffic không đổi, tôi coi bằng chứng là thứ mất đi nhanh nhất vì rollback sẽ xóa trạng thái lỗi. Tôi dành vài phút đầu để loại trừ các nguyên nhân không phải code: traffic có thật sự đứng yên không, pod có bị bóp bởi giới hạn CPU của container không, và GC có đang đốt phần lớn thời gian không. Sau đó tôi chụp JFR trong sáu mươi giây bằng jcmd với cấu hình profile và giới hạn kích thước file, rồi mở bằng JDK Mission Control để tìm khung ngăn xếp chiếm phần lớn số mẫu. Tôi dùng thêm async-profiler ở ba chế độ: cpu để tìm vòng lặp đốt thời gian, alloc để tìm việc cấp phát gây áp lực thu gom bộ nhớ, và wall để phân biệt luồng đang chờ khóa hay chờ mạng với luồng thực sự chạy. Chỉ khi cả flame graph cpu và wall cùng phình vào một hàm của ứng dụng thì tôi mới kết luận đó là đốt CPU thật. Quyết định cuối cùng bám vào thời hạn: nếu bằng chứng rõ thì tắt tính năng hoặc sửa điểm nóng, nếu chưa rõ mà mục tiêu dịch vụ đang vi phạm thì rollback và phân tích bản ghi đã chụp trên môi trường thử."
+
+> Senior tip: quy trình của tôi là chụp 60 giây JFR trước mọi lần rollback do CPU, dù chỉ để lưu bằng chứng. Bảy mươi phần trăm sự cố CPU sau deploy có chữ ký rất đặc trưng trên flame graph: đốt CPU thật thì cpu và wall trùng nhau, chờ khóa thì wall phình mà cpu bình thường, cấp phát thừa thì alloc graph phình trước khi GC log xấu đi. Phân biệt đúng ba chữ ký này giúp quyết định sửa trong vài phút thay vì rollback may rủi rồi đoán lại từ đầu.`,
+  follow: [
+    'Flame graph cpu hẹp nhưng p99 vẫn cao: bạn kiểm tra tiếp điều gì để phân biệt chờ khóa, chờ I/O và bị bóp CPU bởi giới hạn container?',
+    'async-profiler không chạy được trong container vì thiếu quyền perf: bạn chuyển sang công cụ nào và đánh đổi điều gì?',
+    'Làm sao thiết lập chụp JFR nền định kỳ để lần deploy sau có bản ghi trước-sau mà so sánh được?'
+  ],
+  tags: ['CPU', 'JFR', 'async-profiler', 'flame-graph', 'troubleshooting']
+},
+{
+  id: 'scenario-254',
+  topic: 'scenario',
+  level: 'senior',
+  q: 'Đối tác báo họ nhận cùng một lệnh thanh toán tới 3 lần, vào 15:00:05, 15:00:07 và 15:00:27, đều ghi nhận HTTP 200 phía họ, nhưng mã định danh sự kiện mỗi lần mỗi khác nên hệ thống lọc trùng của họ không nhận ra. Bạn điều tra và sửa từ phía bên gửi thế nào?',
+  a: `**Tóm tắt:** ba lần gửi cách nhau 2 giây rồi 20 giây là dấu vết của vòng retry và một lần khởi động lại tiến trình gửi, nhưng nguyên nhân gốc khiến đối tác không lọc được trùng là phía gửi sinh mã định danh sự kiện mới trong mỗi lần thử thay vì gắn một mã cố định cho một sự kiện nghiệp vụ. Sửa bằng cách sinh mã đó một lần khi ghi sự kiện vào outbox (bảng chờ gửi dùng chung transaction với nghiệp vụ), mọi lần gửi lại đều dùng nguyên mã đó, và kiểm chứng bằng cách đối chiếu ba lần gửi theo mã lệnh thanh toán chứ không phải theo mã sự kiện.
+
+### Giải thích thuật ngữ ngay tại chỗ
+- **Webhook**: lời gọi HTTP từ hệ thống này sang hệ thống khác để thông báo một việc vừa xảy ra, ví dụ hệ thống gửi thông báo đã trừ tiền sang đối tác.
+- **Publisher**: bên gửi webhook trong câu chuyện này, chính là hệ thống của bạn. Đối tác là receiver, bên nhận.
+- **Outbox pattern**: thay vì gửi webhook ngay trong lúc xử lý nghiệp vụ, ta ghi một dòng sự kiện vào bảng outbox trong cùng một transaction với dữ liệu nghiệp vụ (hoặc mất cùng được cùng mất). Tiến trình nền riêng đọc bảng này và gửi đi. Ưu điểm quyết định là sự kiện không bị rơi vào khoảng trống giữa hai hệ thống khi tiến trình chết giữa chừng.
+- **At-least-once**: cách gửi bảo đảm gửi ít nhất một lần, chấp nhận có thể gửi trùng. Qua HTTP không tồn tại bảo đảm gửi đúng một lần, vì tin nhắn xác nhận của đối tác có thể bị mất trên đường về dù đối tác đã xử lý xong. Mọi thiết kế đúng đều phải sống chung với việc gửi trùng, chỉ khác nhau ở chỗ trùng có nhận ra được không.
+
+### Điều tra, đối chiếu ba lần gửi theo mã nghiệp vụ
+Bắt đầu từ phía đối tác vì họ đang giữ bằng chứng rõ nhất: cùng một mã lệnh thanh toán, cùng payload, ba mốc thời gian, ba mã sự kiện khác nhau. Đối chiếu ngược sang log phía gửi:
+1. Log gửi lần một lúc 15:00:05: đối tác trả 200 sau 2,8 giây nhưng timeout đọc của HTTP client đặt 2 giây nên phía gửi ghi nhận là lỗi và xếp retry. Đây là lần gửi thành công ở phía nhận nhưng thất bại ở phía gửi, khoảng cách 2 giây khớp nhịp backoff đầu tiên.
+2. Log gửi lần hai lúc 15:00:07: nhận 200 nhanh trong 300ms. Nhưng ngay sau đó pod bị thay thế vì đợt deploy, tiến trình chết trước khi kịp đánh dấu dòng outbox là đã gửi.
+3. Log gửi lần ba lúc 15:00:27: pod mới đọc lại dòng outbox vẫn còn trạng thái chờ, gửi lại lần nữa.
+
+Kết luận then chốt nằm ở chỗ cả ba lần gửi đều mang mã sự kiện khác nhau. Bộ lọc trùng phía đối tác hoạt động theo khóa (nguồn gửi, mã sự kiện) nên ba mã khác nhau được coi là ba sự kiện khác nhau hoàn toàn. Mã sự kiện được sinh bằng hàm tạo UUID trong vòng lặp gửi, một lỗi rất nhỏ về vị trí đặt câu lệnh nhưng phá vỡ toàn bộ cơ chế nhận diện trùng ở đầu nhận. Bài học điều tra: muốn ghép các lần gửi trùng lại với nhau, hãy đối chiếu theo mã nghiệp vụ ổn định như mã lệnh thanh toán, không đối chiếu theo mã sự kiện vốn là thứ đang bị nghi ngờ.
+
+### Sửa gốc: mã sự kiện phải là dữ liệu bền, sinh một lần duy nhất
+~~~java
+// Sinh mã sự kiện MỘT lần, ngay khi ghi outbox trong cùng transaction nghiệp vụ
+String eventId = UUID.randomUUID().toString();
+jdbc.update(
+  "INSERT INTO outbox(event_id, payment_id, payload, status, created_at) "
+  + "VALUES (?, ?, ?::jsonb, 'PENDING', ?)",
+  eventId, paymentId, payloadJson, Instant.now());
+
+// Tiến trình gửi chỉ đọc mã có sẵn; mọi lần thử lại dùng nguyên mã đó
+for (OutboxRow row : claimPendingBatch()) {
+  try {
+    sendWebhook(row.eventId(), row.payload());   // header Idempotency-Key/event_id không đổi
+    markSent(row.eventId());                     // chỉ đánh dấu sau khi nhận phản hồi
+  } catch (Exception e) {
+    scheduleRetry(row.eventId(), backoff(e));    // giữ nguyên event_id, chỉ đổi thời điểm gửi lại
+  }
+}
+~~~
+Ba thay đổi quan trọng, theo thứ tự ảnh hưởng:
+1. **Sinh mã trong transaction ghi outbox**, không sinh trong vòng lặp gửi. Mã trở thành thuộc tính của sự kiện nghiệp vụ, không phải thuộc tính của lần thử.
+2. **Đánh dấu đã gửi chỉ sau khi nhận phản hồi**, và chấp nhận khoảng trống nhỏ giữa lúc đối tác xử lý xong và lúc ta đánh dấu xong. Khoảng trống này không xóa được bằng lập trình phía gửi, nó được bao phủ bằng việc đối tác lọc trùng theo mã đã ổn định.
+3. **Claim có khóa khi lấy lô chờ gửi** (ví dụ {{SELECT ... FOR UPDATE SKIP LOCKED}} hoặc cho thuê một khoảng thời gian): khi có nhiều replica cùng gửi, tránh việc hai replica đọc cùng một dòng trong cùng một giây và gửi hai lần liên tiếp với cùng một mã. Cùng mã thì đối tác lọc được, nhưng không cần tạo ra trùng không cần thiết.
+
+### Phần hợp đồng với đối tác nên nói rõ những gì
+- Mã sự kiện không bao giờ thay đổi trong vòng đời của một sự kiện nghiệp vụ; đối tác lưu các mã đã xử lý kèm mã lệnh và coi trùng mã là trùng sự kiện.
+- Đối tác nên trả 200 ngay khi đã ghi nhận sự kiện bền (persist) thay vì chờ xử lý nghiệp vụ nặng xong mới trả lời, để giảm khả năng timeout ở phía gửi vốn là nguồn sinh ra lần gửi thứ hai.
+- Hai bên thống nhất cửa sổ lưu mã đã xử lý, ví dụ 7 ngày cho thấy trong file đối soát, và một kênh tra soát khi số đếm lệch.
+
+~~~seq
+title: Gửi webhook có mã sự kiện ổn định qua nhiều lần thử
+actors: Relay | Outbox | Partner
+Relay -> Outbox: Đọc dòng chờ gửi kèm event_id cố định
+Relay -> Partner: Gửi sự kiện lần 1
+Partner --> Relay: Phản hồi chậm, quá timeout phía gửi
+Relay -> Outbox: Giữ nguyên event_id, hẹn gửi lại
+Relay -> Partner: Gửi lại cùng event_id
+Partner --> Relay: 200, lọc trùng theo event_id
+Relay -> Outbox: Đánh dấu đã gửi
+~~~
+
+### Trade-off và pitfall
+| Cách đặt sinh mã | Hệ quả |
+|---|---|
+| Sinh trong vòng lặp gửi | Mỗi lần thử lại là một sự kiện mới ở phía đối tác, lọc trùng vô hiệu |
+| Sinh khi ghi outbox | Mọi lần thử trùng mã, đối tác nhận diện và bỏ qua các lần dư |
+| Đánh dấu đã gửi trước khi gửi | Nếu tiến trình chết giữa chừng thì sự kiện mất hẳn, không gửi lại được |
+
+- Đừng sửa bằng cách tăng timeout đọc thật dài để né lần gửi thứ hai: đối tác chậm thật sẽ làm kẹt luồng gửi và vẫn có thể vượt mọi timeout đặt ra. Timeout ngắn kèm mã ổn định là thiết kế bền hơn.
+- Kiểm tra tính đúng sau khi sửa phải đếm theo mã nghiệp vụ: báo cáo số mã lệnh thanh toán có nhiều hơn một mã sự kiện sẽ phải về đúng bằng 0, còn số lần gửi dư theo cùng mã là chấp nhận được và đo được.
+- Một sai lầm phụ hay gặp: header mang mã sự kiện được sinh tự động bởi thư viện hoặc interceptor mỗi request. Rà soát toàn bộ đường gửi để chỉ còn một nơi duy nhất gắn mã từ dữ liệu outbox.
+
+### Ví dụ đời thực
+Đối tác ví điện tử báo trong 3 ngày có 1.842 lệnh thanh toán, trong đó 61 lệnh bị xử lý trùng một lần phụ (3,3%). Tra log ba bên khớp nhau: các bản gửi dư tập trung đúng vào hai cửa sổ là thời điểm đối tác xử lý chậm bất thường (timeout phía gửi ngắn hơn thời gian đối tác trả lời) và thời điểm deploy thay pod. Payload của các lần dư giống hệt nhau ngoại trừ mã sự kiện và dấu thời gian. Sau khi chuyển việc sinh mã vào lúc ghi outbox và giữ nguyên mã qua mọi lần gửi lại, đợt đo 7 ngày tiếp theo ghi nhận 57 lần gửi dư còn lại đều mang đúng mã sự kiện của lần đầu nên bị đối tác loại bỏ, số lần xử lý trùng nghiệp vụ về 0, và cảnh báo mới được thêm: cùng một mã lệnh thanh toán xuất hiện với hai mã sự kiện khác nhau thì bắn cảnh báo ngay vì đó là dấu hiệu mã đã bị sinh lại ở đâu đó trong hệ thống.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi đối tác báo nhận ba lần cùng một lệnh thanh toán với ba mã sự kiện khác nhau, tôi đối chiếu theo mã lệnh nghiệp vụ trước, vì đó là khóa ổn định để ghép các lần gửi lại với nhau, còn mã sự kiện chính là thứ đang bị nghi ngờ. Ba mốc thời gian cách nhau hai giây rồi hai mươi giây khớp với nhịp thử lại phía gửi, cộng thêm một lần khởi động lại tiến trình trước khi kịp đánh dấu đã gửi. Nguyên nhân gốc không nằm ở việc gửi trùng, vì gửi trùng là điều không tránh khỏi qua HTTP khi phản hồi thành công có thể bị mất trên đường về. Nguyên nhân gốc là mã sự kiện được sinh mới trong mỗi lần thử, nên bộ lọc trùng phía đối tác coi ba lần gửi là ba sự kiện khác nhau. Cách sửa là sinh mã sự kiện một lần khi ghi vào bảng outbox trong cùng transaction nghiệp vụ, để mã trở thành thuộc tính bền của sự kiện, mọi lần gửi lại đều dùng nguyên mã đó, và chỉ đánh dấu đã gửi sau khi nhận phản hồi. Tôi cũng thêm cảnh báo đếm số mã lệnh có từ hai mã sự kiện trở lên, vì đó là chỉ báo trực tiếp của lỗi lớp này. Phần còn lại là hợp đồng với đối tác: họ lưu mã đã xử lý và trả lời thành công ngay khi đã ghi nhận bền, còn phía gửi chấp nhận gửi dư nhưng không bao giờ sinh lại định danh."
+
+> Senior tip: khi một webhook bị báo gửi trùng, tôi luôn hỏi thêm một câu trước khi mở log phía mình: ba lần gửi có cùng mã sự kiện không. Nếu khác mã, vấn đề nằm ở nơi sinh định danh và thường sửa trong một buổi. Nếu cùng mã mà vẫn xử lý trùng, vấn đề nằm ở phía nhận chưa lưu mã đã xử lý. Hai câu trả lời dẫn tới hai cuộc điều tra hoàn toàn khác nhau, và trộn lẫn chúng là lý do nhiều vụ webhook trùng kéo dài hàng tuần mới tìm ra gốc.`,
+  follow: [
+    'Cùng mã sự kiện mà đối tác vẫn xử lý trùng: khi đó lỗi nằm ở phía nào và bạn yêu cầu đối tác thay đổi điều gì trong hợp đồng?',
+    'Tiến trình gửi chết đúng giữa lúc đối tác đã xử lý xong và lúc bạn kịp đánh dấu đã gửi: cửa sổ trùng này còn lại bao nhiêu và làm sao thu hẹp?',
+    'Làm thế nào để phát hiện sớm lỗi sinh lại mã sự kiện trước khi đối tác phải là người báo cho bạn?'
+  ],
+  tags: ['webhook', 'outbox', 'event-id', 'publisher', 'retry']
+},
 );
 
 
