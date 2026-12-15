@@ -10489,8 +10489,8 @@ API -> Job DB -> Kafka (Document processing) -> Worker Pool -> LLM API -> Result
 Hệ thống xử lý hóa đơn tự động bị hụt quota LLM vì một khách hàng đẩy 50.000 hóa đơn cùng lúc. **Xử lý:** Đưa ra "chính sách công bằng" (fair usage policy) và chia Kafka topic theo mức độ ưu tiên/tài khoản khách hàng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hệ thống xử lý batch cần queue để decoupling (tách rời) và rate limiter để kiểm soát quota. Em dùng Kafka, partition theo khách hàng. Worker kiểm tra quota tại Redis trước khi gọi LLM. Chi phí được tính bằng Kafka consumer đọc log request. Nếu LLM lỗi, em dùng fallback model rẻ hơn. Quan trọng là không xử lý đồng bộ, luôn async và có observability chi phí."
-> Senior tip: Chi phí LLM rất cao. Hãy luôn nghĩ tới việc cache kết quả (semantic cache) nếu cùng một loại tài liệu được xử lý nhiều lần.`,
+"Hệ thống xử lý batch cần queue để decoupling (tách rời) và rate limiter để kiểm soát quota. Em dùng Kafka, partition theo khách hàng. Worker kiểm tra quota tại Redis trước khi gọi LLM. Chi phí được tính bằng Kafka consumer đọc log request. Nếu LLM lỗi, em dùng fallback model rẻ hơn. Quan trọng là không xử lý đồng bộ, luôn async và có observability chi phí. Hệ thống của em có 3 lớp: lớp 1 (ingest) đọc tài liệu từ S3 và đẩy vào Kafka; lớp 2 (worker pool) rút tài liệu từ Kafka, kiểm tra rate limit qua Redis token bucket, gọi LLM API; lớp 3 (monitoring) thu thập chi phí qua Kafka consumer và xuất báo cáo định kỳ. Em sử dụng circuit breaker để ngăn chặn khi LLM provider gặp error, và có fallback model rẻ hơn để duy trì SLA. Chi phí được tính bằng Kafka consumer đọc log request, sau đó đẩy về Grafana để quản lý budget theo từng khách hàng."
+> Senior tip: Chi phí LLM rất cao. Hãy luôn nghĩ tới việc cache kết quả (semantic cache) nếu cùng một loại tài liệu được xử lý nhiều lần. Em cũng khuyến nghị thiết lập ngưỡng budget theo từng dự án và cảnh báo sớm khiapproaching giới hạn.`,
   follow: [
     'Cách xử lý khi tài liệu quá dài vượt context window của LLM?',
     'Cách xử lý khi tài liệu là file scan bị mờ, không đọc được?',
@@ -10565,8 +10565,9 @@ Query -> Hybrid Retriever (BM25 + Vector) -> Candidate List (Top-100) -> Reranke
 - **Filter:** Filter các sản phẩm không còn hàng, danh mục từ phía Retriever để lớp 2 không phải rerank thừa.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với tìm kiếm sản phẩm, em dùng Hybrid Search kết hợp BM25 cho từ khoá chính xác và Vector cho ngữ nghĩa, trộn kết quả bằng RRF. Top-100 được rerank bởi Cross-Encoder để đảm bảo chính xác. Để p99 < 200ms, em dùng quantization vector, cache kết quả phổ biến và filter ở lớp 1."
-> Senior tip: Đừng quên yếu tố kinh doanh: sản phẩm của đối tác ưu tiên, sản phẩm bán chạy, sản phẩm còn hàng cần có boost/weight trong ranking.`,
+"Với tìm kiếm sản phẩm, em dùng Hybrid Search kết hợp BM25 cho từ khoá chính xác và Vector cho ngữ nghĩa, trộn kết quả bằng RRF. Top-100 được rerank bởi Cross-Encoder để đảm bảo chính xác. Để p99 < 200ms, em dùng quantization vector, cache kết quả phổ biến và filter ở lớp 1. Em cũng khảo sát boosting cho sản phẩm có đặt sao cho các sản phẩm quan trọng và hàng có tồn kho đều luôn xuất hiện ở top kết quả. Em theo dõi click-through rate và conversion rate từ kết quả tìm kiếm để điều chỉnh trọng số. Đối tác sản phẩm cũng được xác định ưu tiên theo doanh số và margin profit, giúp cân bằng giữa trải nghiệm khách hàng và lợi nhuận kinh doanh."
+> Senior tip: Đừng quên yếu tố kinh doanh: sản phẩm của đối tác ưu tiên, sản phẩm bán chạy, sản phẩm còn hàng cần có boost/weight trong ranking. Em khuyến nghị thực hiện A/B test cho chiến dịch boost để đo lường tác động thực tế đến doanh số và Satisfaction Score."
+`,
   follow: [
     'Làm sao để update index realtime khi sản phẩm mới lên sàn?',
     'Cách đánh giá (eval) xem hệ thống tìm kiếm này có tốt hơn tìm kiếm cũ không?',
