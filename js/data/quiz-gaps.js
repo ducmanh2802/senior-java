@@ -6825,7 +6825,8 @@ Lead bảo vệ team và quản lý expectation.
 - **Bỏ testing**: rủi ro production.
 
 > Senior tip: protect the team, manage expectations.`
-},
+}
+,
 {
   id: 'qz-frontend-123',
   topic: 'frontend', level: 'senior',
@@ -8397,6 +8398,518 @@ Cách khác hợp lệ: đặt {{<template v-for>}} ở ngoài và {{v-if}} cho 
 > Senior tip: luật thực dụng khi viết Vue 3: trên một phần tử chỉ nên có {{v-for}} **hoặc** {{v-if}}, đừng chồng cả hai. Cần lọc thì lọc ở dữ liệu (computed), cần ẩn hiện theo điều kiện của từng dòng thì đặt {{v-if}} vào phần tử con trong vòng lặp.`,
 }
 ,
+{
+  id: 'qz-frontend-153',
+  topic: 'frontend', level: 'senior',
+  q: `Vue 3: một composable dùng {{ref}} cho mảng và {{shallowRef}} cho object lớn. Code:
+~~~js
+const list = ref([1, 2, 3])
+const bigObj = shallowRef({ data: [...Array(10000)].map((_, i) => ({ id: i })) })
+
+// Gán mới
+list.value = [4, 5]
+bigObj.value = { data: [...Array(5000)].map((_, i) => ({ id: i })) }
+
+// Mutate
+list.value.push(6)
+bigObj.value.data.push({ id: 999 })
+~~~
+Những dòng nào trigger re-render?`,
+  options: [
+    'Chỉ gán mới (list.value = ..., bigObj.value = ...) trigger; mutate (push) không trigger.',
+    'list.value.push(6) trigger (ref array proxy bắt push); bigObj.value.data.push(...) KHÔNG trigger (shallowRef không proxy lồng).',
+    'Cả gán mới và mutate đều trigger cho cả hai biến.',
+    'bigObj.value.data.push(...) trigger vì object bên trong vẫn reactive.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: list.value.push(6) trigger; bigObj.value.data.push(...) không trigger.**
+
+### Cơ chế
+- **ref array**: {{list.value}} là **proxy array** (từ reactive). Proxy array nắm bắt method mutation (push, pop, splice, sort...) → trigger dependency.
+- **shallowRef object**: {{bigObj.value}} **không** được bọc proxy. Chỉ gán mới {{bigObj.value = ...}} mới trigger. Mutation bên trong ({{bigObj.value.data.push(...)}}) sửa property trên object thô, không qua proxy → **không trigger**.
+
+### Minh hoạ
+~~~js
+const list = ref([1,2,3])
+list.value.push(4)          // ✅ trigger (proxy array)
+list.value = [1,2,3,4]      // ✅ trigger (setter ref)
+
+const big = shallowRef({ items: [] })
+big.value.items.push(1)     // ❌ KHÔNG trigger (shallowRef không proxy lồng)
+big.value = { items: [1] }  // ✅ trigger
+~~~
+
+### Cách ép trigger khi cần
+Dùng {{triggerRef(bigObj)}} sau khi mutate:
+~~~js
+bigObj.value.data.push({ id: 999 })
+triggerRef(bigObj)   // ép re-render
+~~~
+
+### Vì sao các phương án khác sai
+- **Chỉ gán mới trigger**: sai cho ref array (push cũng trigger nhờ proxy).
+- **Cả hai mutate đều trigger**: shallowRef không proxy lồng.
+- **shallowRef proxy lồng**: shallowRef chỉ "shallow" (nghĩa là không đệ quy proxy).
+
+> Senior tip: shallowRef dành cho object/array lớn chỉ **replace toàn bộ** (immutable pattern). Nếu cần mutate lẻ tẹ, dùng ref thường hoặc bọc object lồng bằng reactive riêng.`
+},
+{
+  id: 'qz-frontend-154',
+  topic: 'frontend', level: 'senior',
+  q: `Vue 3: component dùng computed có setter (writable computed). Code:
+~~~js
+const firstName = ref('An')
+const lastName = ref('Nguyen')
+
+const fullName = computed({
+  get() { return \`\${firstName.value} \${lastName.value}\` },
+  set(val) {
+    const parts = val.trim().split(' ')
+    firstName.value = parts[0] || ''
+    lastName.value = parts.slice(1).join(' ') || ''
+  }
+})
+~~~
+Template: {{<input v-model="fullName" />}}. Khi user gõ "Le Van An", firstName và lastName thành gì?`,
+  options: [
+    'firstName="Le", lastName="Van An"',
+    'firstName="Le Van An", lastName=""',
+    'firstName="Le", lastName="Van" (An bị mất)',
+    'Không cập nhật được vì computed readonly mặc định.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: firstName="Le", lastName="Van An".**
+
+### Cơ chế writable computed
+~~~js
+computed({ get, set })
+~~~
+tạo computed **có thể gán**. Khi v-model gán giá trị mới, setter chạy:
+1. {{val = "Le Van An"}}
+2. {{parts = ["Le", "Van", "An"]}}
+3. {{firstName.value = "Le"}}
+4. {{lastName.value = "Van An"}} ({{parts.slice(1).join(' ')}})
+
+Getter sau đó tính lại: {{"Le Van An"}} → input hiển thị đúng.
+
+### Khi nào dùng
+- Format/parse giá trị nhập (chuyển tiền tệ, ngày tháng, tên).
+- Đồng bộ 2+ ref từ một input.
+- Validation + transform trong một chỗ.
+
+### Vì sao các phương án khác sai
+- **firstName="Le Van An"**: setter chia theo space, phần đầu là firstName.
+- **An bị mất**: {{slice(1)}} lấy từ index 1 đến cuối, join lại thành "Van An".
+- **Readonly mặc định**: computed có setter là writable; v-model hoạt động bình thường.
+
+> Senior tip: setter computed nên **đồng bộ và xác định, không gọi API/async**; side effect hợp lệ của nó chỉ nên là gán lại các ref nguồn. Nếu logic phức tạp (gọi API validate), dùng watch + method thay vì setter computed.`
+},
+{
+  id: 'qz-frontend-155',
+  topic: 'frontend', level: 'senior',
+  multi: true,
+  q: `Vue 3: watch theo dõi **nhiều nguồn** (array của source). Code:
+~~~js
+const a = ref(1)
+const b = ref(2)
+
+watch([a, b], ([newA, newB], [oldA, oldB]) => {
+  console.log(newA, newB, oldA, oldB)
+})
+~~~
+Khi gán {{a.value = 10}}, callback nhận tham số gì? (Chọn 2)`,
+  options: [
+    '{{newA = 10, newB = 2, oldA = 1, oldB = 2}}',
+    '{{newA = 10, newB = undefined, oldA = 1, oldB = undefined}}',
+    'Callback chỉ chạy khi **cả hai** source thay đổi cùng lúc.',
+    'Callback chạy khi **bất kỳ** source nào thay đổi.',
+    '{{oldA, oldB}} luôn là undefined vì watch multi-source không cung cấp oldValue.'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: callback nhận mảng giá trị mới/cũ theo thứ tự source; callback chạy khi bất kỳ source nào thay đổi.**
+
+### Cơ chế watch multi-source
+{{watch([source1, source2, ...], callback)}}:
+- Callback nhận **hai mảng**: {{[newVal1, newVal2, ...]}}, {{[oldVal1, oldVal2, ...]}}.
+- **Chạy khi bất kỳ source nào thay đổi** (không cần cả hai).
+- Source không đổi → giá trị cũ và mới **giống nhau** trong mảng.
+
+### Ví dụ
+~~~js
+watch([a, b], ([newA, newB], [oldA, oldB]) => { ... })
+
+a.value = 10  // callback: [10, 2], [1, 2]
+b.value = 20  // callback: [10, 20], [10, 2]
+~~~
+
+### Vì sao các phương án khác sai
+- **newB = undefined**: source không đổi vẫn có giá trị trong mảng ({{2}}).
+- **Chỉ chạy khi cả hai thay đổi**: đó là logic AND tự viết, không phải cơ chế watch.
+- **oldValue undefined**: multi-source **có** cung cấp mảng oldValue đầy đủ.
+
+> Senior tip: watch multi-source tiện khi logic phụ thuộc nhiều ref (ví dụ: filter + sort + pagination). Nếu chỉ cần derived state, computed tự động theo dõi mọi dependency trong getter (giống multi-source ngầm).`
+},
+{
+  id: 'qz-frontend-156',
+  topic: 'frontend', level: 'mid',
+  q: `Vue 3: v-for render component có **nhiều root node** (fragment). Code:
+~~~html
+<!-- Child.vue -->
+<template>
+  <div class="header">Header</div>
+  <div class="body">Body</div>
+</template>
+
+<!-- Parent.vue -->
+<Child v-for="item in items" :key="item.id" />
+~~~
+Key đặt như trên có hoạt động đúng không?`,
+  options: [
+    'Đúng. Key gắn vào vnode của Child (đơn vị Vue dùng để track từng instance trong v-for), nên dù template của Child có nhiều root thì mỗi Child vẫn được nhận diện/reorder đúng theo item.id.',
+    'Sai, fragment không hỗ trợ key; phải bọc bằng một element cha duy nhất.',
+    'Đúng miễn là Child dùng <template v-for> bên trong.',
+    'Sai, key chỉ hoạt động với single root element; fragment sẽ báo warning và key bị bỏ qua.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Đúng, key hoạt động bình thường dù Child có nhiều root.**
+
+### Cơ chế
+- Trong Parent, {{v-for}} tạo một chuỗi vnode của Child; {{:key="item.id"}} gắn vào **vnode của Child** — đây là đơn vị thuật toán diff dùng để nhận diện từng phần tử/component instance khi reorder/thêm/xoá.
+- Bên trong Child, Vue 3 tự bọc các root node bằng một **Fragment vnode** (không render thêm DOM element). Fragment nằm ở một lớp bên dưới component vnode, không làm key ở Parent mất chỗ gắn.
+- Hệ quả: đổi thứ tự items thì Vue di chuyển/reuse đúng instance Child theo id, state nội bộ của từng Child (ô input đang gõ, trạng thái mở/đóng...) đi cùng item của nó.
+
+Tương tự, khi viết trực tiếp nhiều element con trong {{v-for}}, Vue 3 đặt key trên chính {{template}} — {{template v-for="item in items" :key="item.id"}} — và key đó trở thành key của Fragment vnode cho mỗi lần lặp. Đây là cách Vue 3 khuyến nghị (khác Vue 2 phải đặt key lên từng element con).
+
+### Lưu ý phân biệt (không phải lỗi key)
+Nhiều root chỉ ảnh hưởng tới **fallthrough attributes** (class/style/attr không khai báo là prop sẽ rơi vào root nào?): khi không có single root, Vue không tự quyết định attr rơi vào đâu, dev phải tự bind {{$attrs}} lên node mong muốn. Đó là chuyện attributes, không phải key của {{v-for}} ở Parent.
+
+### Vì sao các phương án khác sai
+- **Phải bọc div cha duy nhất**: không cần thiết cho key vì fragment; bọc thêm div thừa còn có thể đổi layout/CSS.
+- **Đúng miễn là Child dùng <template v-for> bên trong**: không liên quan; key ở Parent đã gắn vào Child vnode. Nếu trong cùng một template dùng {{template v-for}} với nhiều element con thì key phải đặt trên chính {{template}} đó, không đặt lên từng element con (đặt sai chỗ sẽ bị compiler cảnh báo).
+- **Warning và bỏ qua**: không có cơ chế này cho key đặt trên component trong {{v-for}}.
+
+> Senior tip: với mọi {{v-for}} hãy dùng key duy nhất và ổn định (ví dụ {{item.id}}, không dùng index khi list có reorder); điều này đúng cả khi component con có nhiều root. ESLint rule {{vue/require-v-for-key}} giúp bắt lỗi thiếu key, còn {{vue/no-v-for-template-key-on-child}} cấm đặt key lên element con của {{template v-for}} (key phải đặt trên {{template}}). Không cần ép single-root chỉ vì key.`
+},
+{
+  id: 'qz-frontend-157',
+  topic: 'frontend', level: 'senior',
+  q: `Vue 3: component bọc trong {{<KeepAlive>}}. User điều hướng rời component A rồi quay lại. Thứ tự lifecycle hook chạy là gì?`,
+  options: [
+    'onUnmounted → onMounted (component destroy và tạo mới mỗi lần).',
+    'onDeactivated → onActivated (component cached, không destroy).',
+    'onBeforeUnmount → onBeforeMount → onMounted.',
+    'onUnmounted → onActivated (destroy rồi activate từ cache).'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: onDeactivated → onActivated.**
+
+### KeepAlive lifecycle
+Khi component trong {{<KeepAlive>}}:
+- **Rời component**: không unmount, mà **deactivate**. Chạy {{onDeactivated}} (thay vì onBeforeUnmount/onUnmounted). Component instance **giữ trong memory** (cùng state, DOM detached).
+- **Quay lại component**: không mount mới, mà **activate**. Chạy {{onActivated}} (thay vì onBeforeMount/onMounted). State khôi phục nguyên vẹn. Lưu ý: {{onActivated}} còn chạy cả lần đầu component được chèn vào DOM trong KeepAlive (ngay sau {{onMounted}}), không chỉ lúc quay lại từ cache.
+
+### Trình tự đầy đủ
+~~~text
+// Lần đầu mount (onActivated cũng chạy ngay lần đầu, sau onMounted)
+onBeforeMount → onMounted → onActivated
+
+// Rời (deactivate)
+onDeactivated
+
+// Quay lại (activate)
+onActivated
+
+// Rời lần nữa
+onDeactivated
+
+// Unmount thật (KeepAlive bị remove hoặc max cache full)
+onBeforeUnmount → onUnmounted
+~~~
+
+### Ứng dụng thực tế
+- **onDeactivated**: pause timer, close WebSocket, abort fetch, save scroll position.
+- **onActivated**: resume timer, reconnect WebSocket, restore scroll, refresh data nếu stale.
+
+### Vì sao các phương án khác sai
+- **onUnmounted → onMounted**: đó là không có KeepAlive.
+- **onBeforeUnmount → onBeforeMount**: không có hook này cho deactivate/activate.
+- **Destroy rồi activate**: component không bị destroy khi deactivate.
+
+> Senior tip: dùng {{include/exclude}} hoặc {{max}} prop của KeepAlive để kiểm soát cache. Với tab UI, KeepAlive + onActivated/onDeactivated cho UX mượt mà (không mất input, scroll).`
+},
+{
+  id: 'qz-frontend-158',
+  topic: 'frontend', level: 'senior',
+  q: `Axios interceptor refresh token: nhiều request cùng lúc nhận 401. Server dùng **refresh token rotation** (trả access + refresh token mới mỗi lần). Code client dùng {{isRefreshing}} + queue. Nếu request A refresh thành công, cập nhật token, retry queue. Request B trong queue dùng token nào để retry?`,
+  options: [
+    'Request B dùng access token MỚI (vừa cập nhật từ A) để retry.',
+    'Request B dùng access token CŨ (trước khi A refresh) để retry.',
+    'Request B tự gọi refresh endpoint riêng (bỏ qua queue).',
+    'Request B bị reject ngay vì queue chỉ retry request gốc (A).'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Request B dùng access token MỚI (vừa cập nhật từ A) để retry.**
+
+### Cơ chế queue + rotation
+Khi nhiều request 401 cùng lúc:
+1. Request A vào interceptor, thấy {{!isRefreshing}}, set {{isRefreshing = true}}, gọi refresh API.
+2. Request B, C... thấy {{isRefreshing = true}}, **push callback vào queue** chờ.
+3. Request A nhận response: {{access_new}}, {{refresh_new}}. **Cập nhật storage/cookie CẢ HAI token**.
+4. Request A retry chính nó với {{access_new}}.
+5. Queue duyệt: mỗi callback nhận {{access_new}} làm tham số, set header Authorization, retry request gốc.
+
+### Code minh hoạ
+~~~js
+let isRefreshing = false
+const queue = []
+
+axios.interceptors.response.use(res => res, async err => {
+  if (err.response?.status === 401 && !err.config._retry) {
+    err.config._retry = true
+    if (!isRefreshing) {
+      isRefreshing = true
+      try {
+        const { access, refresh } = await refreshApi()
+        updateTokens(access, refresh)  // cập nhật CẢ HAI
+        queue.forEach(cb => cb(access)) // <-- truyền access MỚI cho queue
+        err.config.headers.Authorization = 'Bearer ' + access
+        return axios(err.config)
+      } catch (e) {
+        clearTokens(); queue.forEach(cb => cb(null)); throw e
+      } finally { isRefreshing = false; queue.length = 0 } // queue là const: không gán lại mảng được, chỉ xoá phần tử
+    }
+    // Request B, C... chờ queue
+    return new Promise((resolve, reject) => queue.push(access => {
+      err.config.headers.Authorization = \`Bearer \${access}\`
+      if (access) resolve(axios(err.config)); else reject(err) // refresh thất bại: reject request chờ, không retry bằng Bearer null
+    }))
+  }
+  return Promise.reject(err)
+})
+~~~
+
+### Vì sao các phương án khác sai
+- **Dùng token cũ**: token cũ đã hết hạn (đó là lý do 401), retry với token cũ vẫn 401.
+- **Tự gọi refresh**: phá vỡ queue, gây race condition (rotation invalidate token cũ).
+- **Reject queue**: queue tồn tại để retry tất cả request chờ, không chỉ A.
+
+> Senior tip: lưu refresh token trong **HttpOnly cookie** → client không quản lý refresh token; interceptor chỉ gọi refresh endpoint (cookie tự gửi), server set cookie mới. Queue chỉ cần retry với access token mới từ response.`
+},
+{
+  id: 'qz-frontend-159',
+  topic: 'frontend', level: 'senior',
+  q: `Spring Boot 3 + Spring Security 6: CORS config cho phép frontend (https://app.example.com) gọi API với cookie HttpOnly. Preflight OPTIONS request có header {{Access-Control-Request-Headers: Authorization, Content-Type}}. Server trả {{Access-Control-Allow-Headers: Authorization}}. Kết quả?`,
+  options: [
+    'Preflight pass, request thật được gửi.',
+    'Preflight fail: browser chặn vì allow-headers **thiếu Content-Type** so với request-headers.',
+    'Preflight pass vì Authorization đủ; Content-Type là simple header không cần liệt kê.',
+    'Preflight fail vì wildcard * không được dùng với credentials.'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Preflight fail vì allow-headers thiếu Content-Type.**
+
+### Quy tắc preflight Access-Control-Allow-Headers
+Browser so khớp **từng header** trong {{Access-Control-Request-Headers}} với {{Access-Control-Allow-Headers}}:
+- {{Access-Control-Request-Headers: Authorization, Content-Type}} yêu cầu **cả hai**.
+- Server chỉ trả {{Access-Control-Allow-Headers: Authorization}} → **thiếu Content-Type** → browser từ chối preflight.
+
+### Header "simple" vs "non-simple"
+Các tên header **CORS-safelisted** (thường không trigger preflight và không bắt buộc liệt kê): {{Accept}}, {{Accept-Language}}, {{Content-Language}}, {{Range}} (chỉ với các giới hạn byte-range chuẩn), và {{Content-Type}} **nhưng chỉ safelisted khi essence của nó** (bỏ tham số như {{charset}}, không phân biệt hoa thường) thuộc 3 giá trị: {{application/x-www-form-urlencoded}}, {{multipart/form-data}}, {{text/plain}}.
+{{Content-Type: application/json}} **KHÔNG** safelisted → **bắt buộc** liệt kê trong allow-headers.
+
+### Cấu hình đúng
+~~~java
+CorsConfiguration config = new CorsConfiguration();
+config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With"));
+// Không dùng "*" làm lối tắt ở đây: với request có cookie (credentials), "*" trong Access-Control-Allow-Headers bị hiểu theo nghĩa literal chứ không phải wildcard, và Authorization không được wildcard bao phủ theo Fetch spec — phải liệt kê tường minh.
+~~~
+
+### Vì sao các phương án khác sai
+- **Pass vì Authorization đủ**: browser kiểm tra **tất cả** header yêu cầu, không phải một cái.
+- **Content-Type simple header**: chỉ 3 giá trị content-type đơn giản mới simple; application/json không phải.
+- **Wildcard * với credentials**: trong đề, server trả {{Access-Control-Allow-Headers: Authorization}} chứ không trả {{*}} nên đây không phải nguyên nhân fail của tình huống này. (Lưu ý riêng: ở request có credentials, {{*}} trong Allow-Headers bị hiểu literal và không bao phủ Authorization, nên cũng không được dùng {{*}} thay cho danh sách tường minh tại tầng HTTP.)
+
+> Senior tip: với request có cookie/credentials, hãy liệt kê tường minh đầy đủ {{Authorization, Content-Type, X-Requested-With, Accept}} (đừng dựa vào {{*}}). Kiểm tra preflight bằng curl: {{curl -X OPTIONS -H "Origin: https://app.example.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: Authorization, Content-Type" https://api.example.com/api/test}}.`
+},
+{
+  id: 'qz-frontend-160',
+  topic: 'frontend', level: 'senior',
+  q: `SPA Vue 3 (history mode) deploy cùng Spring Boot trong JAR. Static assets có hash ({{app.abc123.js}}). Spring Boot cấu hình:
+~~~java
+registry.addResourceHandler("/**").addResourceLocations("classpath:/static/");
+~~~
+App có {{@RestController}} với {{@GetMapping("/api/users")}} và chưa cấu hình SPA fallback resolver/view-controller riêng. Kết quả thực tế: {{GET /api/users}} vẫn trả JSON 200 bình thường, nhưng F5 tại {{/dashboard}} lại trả 404. Dev kết luận handler {{/**}} đã nuốt API và tự fallback index.html cho mọi route. Kết luận nào đúng?`,
+  options: [
+    'Không đúng như dev kết luận: RequestMappingHandlerMapping (order 0) được DispatcherServlet xét trước resource handler /** (order mặc định Integer.MAX_VALUE - 1) nên /api/users vẫn vào @RestController; còn /dashboard không có controller lẫn file tĩnh trùng khớp nên nhận 404 NoResourceFoundException chứ không tự ra index.html khi chưa cấu hình fallback riêng.',
+    'Thiếu Cache-Control cho assets, nhưng routing hoạt động đúng.',
+    'Spring Boot không hỗ trợ serve static và API cùng lúc.',
+    'Hash trong tên file làm resource handler không tìm thấy file.'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: resource handler /** không nuốt @RestController; /dashboard 404 vì chưa cấu hình fallback riêng.**
+
+### Cơ chế Spring MVC handler mapping
+DispatcherServlet duyệt các HandlerMapping theo thuộc tính {{order}} của từng mapping, **không theo thứ tự gọi các method cấu hình** trong WebMvcConfigurer:
+- {{RequestMappingHandlerMapping}} (chứa @RestController/@GetMapping) mặc định order {{0}}.
+- Resource handler ({{ResourceHttpRequestHandler}} cho {{/**}}) mặc định order {{Integer.MAX_VALUE - 1}} — tức xét **sau** controller.
+Vì vậy pattern {{/**}} của resource handler **không nuốt** được route {{/api/users}} đã có @GetMapping: mapping controller trả handler trước nên DispatcherServlet dừng ở đó. Độ cụ thể của pattern (pattern cụ thể thắng {{/**}}) chỉ quyết định khi các pattern cùng nằm trong một HandlerMapping (ví dụ hai @GetMapping trong controller), không quyết định giữa controller và resource handler.
+
+Hệ quả với cấu hình trong đề (chỉ khai báo resource handler {{/**}}, chưa có resolver/view-controller fallback riêng):
+- {{/api/users}} có controller → trả JSON 200.
+- {{/dashboard}} không có controller, cũng không có file tĩnh {{static/dashboard}} → resource handler ném {{NoResourceFoundException}} → 404. Nó không tự trả {{index.html}} cho mọi SPA route; {{index.html}} chỉ là welcome page cho {{/}} (và resource handler chỉ trả file khi file thật tồn tại trong {{classpath:/static/}}).
+
+### Cấu hình WebMvcConfigurer đúng
+~~~java
+@Override
+public void addResourceHandlers(ResourceHandlerRegistry registry) {
+  // 1. Static assets (cụ thể)
+  registry.addResourceHandler("/assets/**")
+    .addResourceLocations("classpath:/static/assets/")
+    .setCacheControl(CacheControl.maxAge(365, ChronoUnit.DAYS).cachePublic().immutable());
+}
+
+@Override
+public void addViewControllers(ViewControllerRegistry registry) {
+  // 2. SPA fallback (chung nhất) - order thấp nhất
+  registry.addViewController("/**").setViewName("forward:/index.html");
+  // Spring Boot 3: view controller mặc định order = Ordered.LOWEST_PRECEDENCE
+}
+~~~
+
+### Cạm bẫy còn lại của fallback catch-all
+Fallback {{/**}} (view controller order thấp nhất) chỉ nhận các request **chưa có handler nào khác khớp**. Hệ quả cần biết: một route API gõ sai như {{/api/typo}} (không có @GetMapping nào khớp) cũng sẽ rơi vào fallback và nhận index.html với status 200 thay vì 404 JSON, che mất lỗi API. Khi triển khai fallback thật, hãy loại trừ prefix {{/api/}} khỏi fallback (ví dụ resolver chỉ trả index.html cho path không bắt đầu bằng {{/api/}} và thường không có đuôi file tĩnh), thay vì dựa vào thứ tự đăng ký.
+
+### Vì sao các phương án khác sai
+- **Thiếu Cache-Control cho assets**: Cache-Control chỉ ảnh hưởng thời gian browser/cache giữ file hash, không liên quan việc {{/dashboard}} có được fallback hay không.
+- **Không hỗ trợ cùng lúc**: sai, Spring Boot phục vụ cả @RestController lẫn static trong cùng JAR; {{/dashboard}} 404 chỉ vì chưa cấu hình fallback cho client-side route.
+- **Hash làm handler miss**: tên file có hash chỉ là tên file thật trong thư mục assets; request đúng tên file vẫn khớp resource handler. Hash liên quan cache (immutable lâu dài) chứ không liên quan fallback.
+
+> Senior tip: sau khi cấu hình fallback, luôn test ba trường hợp: {{/api/users}} (JSON 200 từ controller), F5 tại {{/dashboard}} (index.html từ fallback) và một route API gõ sai như {{/api/typo}} (phải là 404 JSON, không phải HTML). Đặt fallback ở order thấp nhất — view controller mặc định {{Ordered.LOWEST_PRECEDENCE}} — và loại trừ {{/api/}} khỏi fallback; đừng dựa vào thứ tự đăng ký trong config.`
+},
+{
+  id: 'qz-frontend-161',
+  topic: 'frontend', level: 'lead',
+  multi: true,
+  q: `Nginx reverse proxy trước Spring Boot phục vụ SPA Vue 3. Cấu hình Nginx:
+~~~nginx
+location / {
+  try_files $uri $uri/ /index.html;
+}
+location /api/ {
+  proxy_pass http://spring:8080;
+}
+location /assets/ {
+  expires 1y;
+  add_header Cache-Control "public, immutable";
+}
+~~~
+Request {{/api/users}} có được proxy lên Spring không, và {{try_files}} trong block {{/}} có ảnh hưởng gì tới request này? (Chọn 2)`,
+  options: [
+    'Có. Nginx chọn location prefix dài nhất nên /api/users vào block /api/ và được proxy_pass lên Spring; thứ tự viết block / trước block /api/ không quyết định kết quả (chỉ regex location — không có trong cấu hình này — mới có thể thắng prefix thường).',
+    'Thiếu {{proxy_set_header Host $host;}} trong /api/ block.',
+    'Không ảnh hưởng tới /api/users: try_files chỉ chạy khi request đã được chọn vào block /, nên nó chỉ quyết định fallback cho các SPA route như /dashboard, không chặn request đã vào /api/.',
+    'Cần thêm {{location @fallback { rewrite ^ /index.html last; }}} và dùng try_files $uri $uri/ @fallback; thay vì /index.html trực tiếp.',
+    'Spring Boot phải config context-path /api để Nginx proxy đúng.'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: (0) /api/users được proxy vì /api/ thắng / theo longest prefix; (2) try_files trong block / không chạy với request đã vào /api/.**
+
+### Cách Nginx chọn location
+Nginx chọn location theo quy tắc:
+1. Exact match {{= /path}}
+2. Nếu longest matching prefix có {{^~}} thì dùng ngay, bỏ qua regex
+3. Regex {{~}} / {{~*}} theo thứ tự xuất hiện trong file (regex đầu tiên khớp thắng)
+4. Không regex nào khớp → dùng **longest prefix match** đã nhớ
+
+Với cấu hình này không có regex location. {{/api/users}} khớp cả prefix {{/}} lẫn {{/api/}}; prefix dài hơn là {{/api/}} nên block proxy_pass được chọn **bất kể thứ tự viết hai block trong file**. Đặt block {{/api/}} trước {{/}} chỉ là thói quen đọc cho gọn, không phải điều kiện để proxy hoạt động. (Ngược lại, chính regex mới là thứ có thể thắng prefix thường — xem Senior tip.)
+
+### try_files chỉ hoạt động trong block đã được chọn
+{{try_files}} không tham gia vào bước chọn location. Vì {{/api/users}} đã vào block {{/api/}} (chỉ có proxy_pass), dòng {{try_files $uri $uri/ /index.html}} trong block {{/}} không hề được thực thi với request này — nó không thể "nuốt" request API.
+
+{{try_files}} chỉ quyết định khi request rơi vào block {{/}} (ví dụ {{/dashboard}}): Nginx thử file thật rồi thư mục, không thấy mới chuyển nội bộ (internal redirect) sang {{/index.html}}, tìm location lại cho URI mới và trả file index. Đây là mẫu SPA fallback chuẩn và hoạt động đúng với cấu hình trong đề.
+
+### Kết luận cấu hình
+Không cần sửa thứ tự block hay thêm {{@fallback}} để {{/api/users}} được proxy — cấu hình trong đề đã đúng về routing. Dưới đây là dạng tường minh hay dùng (thêm {{try_files $uri =404}} cho assets để file hash bị thiếu trả 404 rõ ràng, và proxy_set_header cho backend):
+~~~nginx
+# 1. Static assets
+location /assets/ {
+  expires 1y;
+  add_header Cache-Control "public, immutable";
+  try_files $uri =404;
+}
+
+# 2. API proxy
+location /api/ {
+  proxy_pass http://spring:8080;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+# 3. SPA fallback (chỉ áp dụng cho request vào block /)
+location / {
+  try_files $uri $uri/ /index.html;
+}
+
+# 4. index.html no-cache
+location = /index.html {
+  add_header Cache-Control "no-cache, must-revalidate";
+}
+~~~
+
+### Vì sao các phương án khác sai
+- **Thiếu proxy_set_header Host**: không liên quan routing — request vẫn được proxy_pass; thiếu header chỉ khiến backend không nhận được Host/X-Forwarded-* đúng như ý.
+- **Cần @fallback + rewrite**: không cần thiết (routing vốn đã đúng); {{try_files $uri $uri/ /index.html}} trực tiếp là mẫu SPA fallback chuẩn. {{@fallback}} hữu ích khi cần xử lý nội bộ mà không đổi URI hoặc khi fallback không phải file tĩnh, không phải điều kiện tiên quyết.
+- **Spring Boot context-path**: {{proxy_pass}} không có URI part (không có dấu / sau host:port) nên giữ nguyên {{/api/users}} khi chuyển lên Spring; @RestController mặc định map theo path đó khi {{server.context-path}} rỗng. Chỉ khi thêm URI part (ví dụ {{proxy_pass http://spring:8080/;}}) Nginx mới cắt tiền tố {{/api/}} — lúc đó mới cần đối chiếu với mapping/context-path của Spring.
+
+> Senior tip: luôn test thực tế bằng curl cả {{/api/users}} (JSON từ Spring) và {{/dashboard}} (index.html). Cạm bẫy thật không phải thứ tự block mà là regex location: một regex khớp request sẽ thắng prefix thường (trừ khi longest prefix có {{^~}}), nên đừng thêm regex theo đuôi file thiếu kiểm soát vào cấu hình đang có proxy.`
+},
+{
+  id: 'qz-frontend-162',
+  topic: 'frontend', level: 'senior',
+  q: `Vue 3: composable {{useFetch}} dùng AbortController cleanup. Component A mount, gọi fetch, user chuyển route trước khi fetch xong (component unmount). Sau 5 giây fetch resolve. Điều gì xảy ra nếu **không** dùng AbortController?`,
+  options: [
+    'Fetch tự hủy khi component unmount; không có side effect.',
+    'Fetch tiếp tục chạy tới khi xong; callback gán dữ liệu vào ref của component đã unmount (effect/render đã dừng nên không re-render và Vue không có cảnh báo kiểu đó), lãng phí băng thông.',
+    'Fetch bị cancel bởi browser vì tab không active.',
+    'Component unmount chờ fetch xong mới destroy (blocking).'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Fetch không tự hủy; nó chạy tiếp và callback ghi vào ref không còn component lắng nghe, chủ yếu gây lãng phí tài nguyên.**
+
+### Cơ chế
+Vue **không quản lý** fetch/XMLHttpRequest lifecycle. {{onUnmounted}} chỉ chạy cleanup code do dev viết.
+- Không AbortController → fetch **không bị hủy**, tiếp tục đến server.
+- Response về → callback {{.then()}} vẫn chạy → gán {{data.value = res}}.
+- Component đã unmounted → các reactive effect (render effect, watcher/computed khai báo trong setup) đã bị dừng (stop). Gán vào {{data}} lúc này chỉ sửa giá trị của ref object còn sót trong closure, **không re-render** (không còn effect nào lắng nghe) và Vue **không phát warning** kiểu "Cannot update state on unmounted component" — câu cảnh báo đó thuộc về React đời cũ, không phải Vue. (Nếu {{data}} là ref dùng chung ở module/Pinia store chứ không phải ref riêng của component đã unmount, lần gán muộn này còn có thể ghi đè dữ liệu mới hơn vừa được tải.)
+- Bandwidth, CPU và một connection trong connection pool của browser vẫn bị tiêu tốn cho request/parse JSON không còn ai dùng.
+
+### Pattern chuẩn
+~~~js
+export function useFetch(url) {
+  const data = ref(null)
+  const error = ref(null)
+  
+  onMounted(() => {
+    const controller = new AbortController()
+    fetch(url, { signal: controller.signal })
+      .then(res => res.json())
+      .then(json => { data.value = json })
+      .catch(e => { if (e.name !== 'AbortError') error.value = e })
+    onUnmounted(() => controller.abort())
+  })
+  
+  return { data, error }
+}
+~~~
+
+### Vì sao các phương án khác sai
+- **Tự hủy**: Vue không hook vào fetch lifecycle.
+- **Browser cancel khi tab inactive**: chỉ xảy ra khi tab background (Page Visibility API), không phải unmount component.
+- **Blocking unmount**: Vue lifecycle không block cho async task.
+
+> Senior tip: mọi async task trong onMounted (fetch, setTimeout, WebSocket, EventSource, IntersectionObserver) **bắt buộc** có cleanup trong onUnmounted. Dùng composable tập trung (useFetch, useWebSocket) để tránh quên.`
+},
 {
   id: 'qz-behavioral-080',
   topic: 'behavioral', level: 'senior',
