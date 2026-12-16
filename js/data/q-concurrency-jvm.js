@@ -15308,7 +15308,7 @@ NMT có overhead khoảng 5%, chấp nhận được trên production để debu
   level: 'lead',
   q: 'Dùng JFR để tìm allocation hotspot: continuous recording, event streaming, và cách tránh bẫy sampling?',
   a: `
-**Tóm tắt:** Bật JFR continuous recording, xem event {{jdk.ObjectAllocationInNewTLAB}} / {{jdk.ObjectAllocationOutsideTLAB}}, aggregate theo stack trace. Dùng event streaming (JDK 16+) để bắt spike real-time. {{jdk.ObjectAllocationSample}} có từ JDK 16+, chỉ lấy mẫu với throttle mặc định 150 mẫu/giây nên nhẹ, dùng được trên production, nhưng không thay thế sự kiện chính xác (InNewTLAB/OutsideTLAB) để xác định hotspot chính xác.
+**Tóm tắt:** Bật JFR continuous recording, xem event {{jdk.ObjectAllocationInNewTLAB}} / {{jdk.ObjectAllocationOutsideTLAB}}, aggregate theo stack trace. Dùng event streaming (JDK 14+) để bắt spike real-time. {{jdk.ObjectAllocationSample}} có từ JDK 16+, chỉ lấy mẫu với throttle mặc định 150 mẫu/giây nên nhẹ, dùng được trên production, nhưng không thay thế sự kiện chính xác (InNewTLAB/OutsideTLAB) để xác định hotspot chính xác.
 
 ### Cơ chế (từng bước)
 Bật JFR continuous recording (-XX:StartFlightRecording=settings=profile) chạy liên tục với overhead thấp (~1%). Xem sự kiện jdk.ObjectAllocationInNewTLAB (object cấp phát trong TLAB của thread) và jdk.ObjectAllocationOutsideTLAB (object quá lớn, cấp phát ngoài TLAB), aggregate theo stack trace để biết class/method cấp phát nhiều nhất. Event streaming (JDK 14+, jdk.jfr.consumer.EventStream) đẩy sự kiện real-time, bắt được spike mà continuous recording có thể làm mượt.
@@ -15319,7 +15319,7 @@ Bật JFR continuous recording (-XX:StartFlightRecording=settings=profile) chạ
 5. Fix (reuse, pooling, escape) → đo lại allocation rate.
 
 ### Event streaming
-- JDK 16+ {{jdk.jfr.consumer.EventStream}} đẩy event real-time.
+- JDK 14+ {{jdk.jfr.consumer.EventStream}} đẩy event real-time.
 - Bắt spike mà continuous recording làm mượt.
 
 ### Bẫy sampling
@@ -15346,7 +15346,7 @@ JFR cho phép tìm hotspot cấp phát bằng continuous recording và event str
 - TLAB (Thread-Local Allocation Buffer): vùng nhớ nhỏ riêng của mỗi thread để cấp phát object nhanh, không cần khoá chung.
 - ObjectAllocationInNewTLAB: sự kiện JFR ghi object cấp phát trong TLAB.
 - ObjectAllocationOutsideTLAB: sự kiện JFR ghi object quá lớn, cấp phát ngoài TLAB.
-- Event streaming: đẩy sự kiện JFR real-time (JDK 16+), khác continuous recording lưu lại file.
+- Event streaming: đẩy sự kiện JFR real-time (JDK 14+), khác continuous recording lưu lại file.
 
 ### Ví dụ code
 ~~~bash
@@ -16270,7 +16270,7 @@ Kết quả: p99 API ổn sau deploy, chi phí hàm serverless giảm khoảng 4
 Service Spring Boot restart liên tục với OOM Metaspace: nguyên nhân là mỗi request tạo proxy CGLIB mới mà không cache → load hàng triệu class. Fix: cache proxy, đặt MaxMetaspaceSize=256m để fail sớm.
 
 ### Trả lời mẫu khi phỏng vấn
-Heap là nơi object sống, được GC quản lý, đặt -Xmx để giới hạn. Stack là bộ nhớ riêng mỗi thread cho frame method, fixed size, đệ quy sâu gây StackOverflowError. Metaspace chứa metadata class từ Java 8, cấp native memory, mặc định không giới hạn; classloader leak gây OOM Metaspace. Khi gặp OOM, trước tiên xem message để biết vùng, sau đó dùng jcmd VM.native_memory hoặc heap dump.
+Heap là vùng nhớ chung của toàn JVM, nơi lưu mọi object tạo bằng từ khóa new, được garbage collection tự động thu hồi khi không còn ai tham chiếu; giới hạn heap bằng -Xms/-Xmx. Stack là vùng nhớ riêng của mỗi thread, theo kiểu vào sau ra trước: mỗi lần gọi method JVM đẩy một frame lên stack chứa biến cục bộ và tham chiếu, method xong thì tháo frame; stack đầy do đệ quy quá sâu gây StackOverflowError. Metaspace là native memory (ngoài heap) chứa metadata của class (bytecode, constant pool, annotation), từ Java 8 thay thế PermGen; mặc định không giới hạn nên cần đặt -XX:MaxMetaspaceSize, nếu không classloader leak có thể ăn hết RAM và gây OutOfMemoryError: Metaspace. Hết heap gây Java heap space, hết stack gây StackOverflowError, hết metaspace gây OutOfMemoryError: Metaspace. Khi gặp OOM, tôi trước tiên đọc thông điệp sau dấu hai chấm để biết vùng nào cạn, sau đó lấy heap dump bằng jcmd GC.heap_dump và xem Dominator Tree trong MAT, hoặc dùng Native Memory Tracking để kiểm tra native memory.
 
 > Senior tip: Luôn đặt -XX:MaxMetaspaceSize để OOM xảy ra sớm và rõ ràng thay vì ăn hết RAM host.`,
   follow: ['Vì sao từ Java 8 bỏ PermGen và dùng Metaspace?', 'Làm sao phân biệt OOM heap và OOM metaspace qua message?', 'Thread stack size ảnh hưởng thế nào đến số thread tối đa?']
@@ -16346,7 +16346,7 @@ Trong container tôi dùng MaxRAMPercentage khoảng 70-75% thay vì -Xmx cố �
 Log: {{[12.4s][info][gc] Pause Full (System.gc()) 1024M->1020M(1024M) 850ms}}. Heap hầu như không giảm → memory leak; pause 850ms → p99 spike. Dùng heap dump + MAT tìm dominator.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi đọc GC log JDK 17 với -Xlog:gc*:file=gc.log:time,uptime,level,tags. Mỗi dòng cho timestamp, loại pause, heap trước-sau và capacity, pause time. Tôi theo dõi pause time p99 và xu hướng heap sau GC: nếu sau GC tăng dần qua các chu kỳ → leak. Full GC thường là tín hiệu xấu cần điều tra nguyên nhân.
+Dòng GC log JDK 17 dùng unified logging, có dạng như: [0.123s][info][gc] Pause Young (Normal) (G1 Evacuation Pause) 24M->8M(64M) 3.2ms. Các trường chính: timestamp (0.123s) là thời gian kể từ khi JVM khởi động; loại pause (Young/Mixed/Full) cho biết dọn vùng nào; nguyên nhân như (G1 Evacuation Pause); 24M->8M là heap used trước và sau GC; (64M) là heap capacity (committed) hiện tại; 3.2ms là pause time, thời gian JVM dừng ứng dụng (stop-the-world). Ngoài ra có metaspace (5M->5M(16M)), thời gian user/sys/real và GC cause (Allocation Failure, System.gc(), Metadata GC Threshold). Tôi theo dõi pause time p99 (không chỉ average) và xu hướng heap sau mỗi GC: nếu heap sau GC tăng dần qua nhiều chu kỳ, đó là dấu hiệu memory leak. Full GC thường là tín hiệu xấu cần điều tra nguyên nhân. Tôi bật log bằng -Xlog:gc*:file=gc.log:time,uptime,level,tags và dùng GCViewer/VisualVM để vẽ đồ thị pause cùng heap trend. Nên đọc GC log kèm metric, không chỉ nhìn pause một lần.
 
 > Senior tip: Bật {{-Xlog:gc*:file=...:time,uptime,level,tags}} và dùng GCViewer/VisualVM để vẽ đồ thị pause + heap trend.`,
   follow: ['G1 có những loại pause nào?', 'Làm sao bật GC log đúng cách trên JDK 17?', 'Khác biệt giữa committed và reserved heap?']
@@ -16390,7 +16390,7 @@ public class Leak {
 Service tăng heap sau GC từ 200 MB lên 1.8 GB sau 6 giờ. Heap dump MAT: dominator là static HashMap trong SessionManager giữ 1.2M session đã hết hạn. Fix: dùng weak reference hoặc TTL cache (Caffeine expireAfterWrite).
 
 ### Trả lời mẫu khi phỏng vấn
-GC root là các reference gốc: local variable trong stack đang chạy, static field, JNI ref, monitor. GC traversal từ root; object không reachable sẽ bị thu. Leak xảy ra khi object vẫn reachable qua một root dù logic không còn dùng, ví dụ static collection, ThreadLocal chưa remove, listener chưa unregister. Để debug tôi lấy heap dump với jcmd GC.heap_dump và phân tích dominator tree trong MAT.
+GC root là điểm xuất phát mà JVM dùng để duyệt reachability: biến cục bộ trong stack frame đang chạy, static field của class đã loaded, JNI reference, object đang bị monitor (synchronized) và classloader. GC bắt đầu từ các root này, đánh dấu mọi object còn đạt được; object không còn reachable từ bất kỳ root nào thì được thu hồi. Leak xảy ra khi object vẫn reachable qua một root dù logic đã không dùng nữa, ví dụ static collection không bao giờ clear, listener/callback không unregister, ThreadLocal không remove trong thread pool, inner class giữ reference outer, hay cache không có eviction. Có reachable nhưng không còn dùng logic vẫn là leak. Để debug, tôi lấy heap dump bằng jcmd GC.heap_dump /tmp/heap.hprof, mở MAT, xem Dominator Tree theo retained size để tìm object giữ nhiều bộ nhớ nhất, rồi dùng Path to GC Roots để tra chuỗi tham chiếu giữ object đó sống, từ đó xác định dòng code cần sửa.
 
 > Senior tip: Dùng {{jcmd <pid> GC.heap_dump /tmp/heap.hprof}} rồi MAT; tìm "path to GC roots" để biết vì sao object còn sống.`,
   follow: ['WeakReference giúp gì trong cache?', 'ThreadLocal leak trong thread pool xảy ra thế nào?', 'Cách lấy heap dump không làm downtime?']
