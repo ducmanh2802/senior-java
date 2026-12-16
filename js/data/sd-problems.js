@@ -19054,6 +19054,405 @@ Tôi gắn mỗi yêu cầu của khách một traceId duy nhất, mỗi bước
     'TraceId bị lộ ra log hoặc URL, bạn ngăn chặn rò rỉ thông tin nội bộ hệ thống thế nào?'
   ],
   related: []
+},
+{
+  id: 'sd-120',
+  title: 'Đặt phòng khách sạn nhiều kênh (website + OTA): chống overbooking, giữ phòng tạm, đồng bộ tồn phòng, huỷ và hoàn tiền',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống đặt phòng khách sạn phục vụ 10.000 khách sạn, 500.000 phòng, cho phép đặt qua website trực tiếp và đồng bộ với 20+ OTA (Online Travel Agency — đại lý du lịch trực tuyến như Booking.com, Agoda, Expedia). Quy mô: 100.000 đặt phòng/ngày, đỉnh lễ tết 500.000/ngày. Yêu cầu: **không overbooking** (bán vượt số phòng thực tế), **giữ phòng tạm** 15 phút khi khách đang điền thông tin, **đồng bộ tồn phòng hai chiều** với OTA theo thời gian thực, **huỷ và hoàn tiền** linh hoạt theo chính sách từng phòng. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: xem phòng, chọn ngày, giữ phòng tạm, thanh toán, nhận xác nhận, huỷ miễn phí/huỷ có phí, hoàn tiền, quản lý chính sách giá linh hoạt (rate plan). Non-functional: không overbooking, đồng bộ OTA < 5 giây, giữ phòng tạm atomic, availability 99.95%, p99 đặt phòng < 3 giây. Hỏi: OTA hỗ trợ push (webhook) hay chỉ pull (polling), rate limit OTA, có channel manager trung gian không. Out-of-scope: chương trình trung thành, upsell, review.` },
+    { name: 'Estimation', minutes: 5, guide: `100k đặt/ngày = 1.16 đặt/giây trung bình, đỉnh 500k/ngày = 5.8 đặt/giây. Nhưng traffic xem phòng (search/availability) lớn hơn đặt phòng 100x: 500k QPS đỉnh. Tồn phòng: 500k phòng x 365 ngày = 182.5M bản ghi availability. Redis cache availability: 500k phòng x 100 byte = 50 MB. Đồng bộ OTA: 20 OTA x 10k hotel x 50 phòng = 10M mapping. Kết luận: read path (search) là bottleneck, cần cache đa tầng; write path (booking) cần atomic inventory.` },
+    { name: 'API & data model', minutes: 5, guide: `API: GET /availability?hotel_id&checkin&checkout&rooms, POST /holds {hotel_id, room_type_id, checkin, checkout, guest_count, idempotency_key} -> hold_id + expires_at, POST /bookings {hold_id, payment_token} -> booking_id, POST /bookings/{id}/cancel. Bảng room_type (hotel_id, room_type_id, total_rooms), inventory (hotel_id, room_type_id, date, available_rooms, version), holds (id, hotel_id, room_type_id, checkin, checkout, qty, status, expires_at, version), bookings (id, hold_id, status, amount, cancellation_policy_id), ota_mapping (hotel_id, room_type_id, ota_id, ota_room_type_code), ota_sync_log (id, ota_id, hotel_id, date, action, status).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Client -> CDN (cache search) -> API Gateway -> Availability Service (Redis cache + DB) -> Booking Service (atomic hold + booking) -> Payment -> OTA Sync Service (outbox -> Kafka -> OTA adapters). Search path: CDN cache availability 30s, Redis cache 5s, DB fallback. Booking path: atomic hold bằng Lua script (check available >= qty, decr, set TTL 15m), payment confirm -> booking, hold expire -> release inventory. OTA sync: outbox pattern, webhook receiver cho OTA push, polling scheduler cho OTA pull.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: atomic hold bằng Redis Lua (check + decr + TTL trong một lệnh), overbooking prevention bằng version/optimistic lock trên inventory, OTA sync conflict resolution (last-write-win với vector clock hoặc priority), rate limit OTA adapter, idempotency cho hold/booking/cancel, partial cancellation (huỷ một phần đêm), refund policy engine, compensation khi OTA sync fail.` }
+  ],
+  rubric: [
+    'Atomic hold: Redis Lua script check available + decr + set TTL 15 phút trong một lệnh nguyên tử',
+    'Overbooking prevention: optimistic lock (version) trên inventory DB, conditional UPDATE available_rooms = available_rooms - qty WHERE version = expected',
+    'OTA sync hai chiều: push (webhook) ưu tiên, pull (polling) dự phòng; conflict resolution với timestamp + priority',
+    'Rate limit per OTA adapter để không bị ban, circuit breaker khi OTA lỗi',
+    'Idempotency key cho hold, booking, cancel (client gửi, server lưu unique)',
+    'Search availability: CDN cache (30s) -> Redis (5s) -> DB; cache invalidation khi inventory thay đổi',
+    'Hold expire: TTL Redis tự động release, không phụ thuộc cron; double-check khi payment confirm',
+    'Partial cancel: cập nhật inventory cho các ngày huỷ, tính phí theo policy',
+    'Refund engine: policy-based, async processed, reconciliation hàng ngày',
+    'Daily reconciliation: so sánh inventory DB với OTA, mismatch > 0 alert'
+  ],
+  reference: `**Tóm tắt:** Hệ thống đặt phòng khách sạn là bài toán **inventory management realtime** với ba thách thức: (1) **atomic hold** — giữ phòng tạm 15 phút không bị race condition; (2) **overbooking prevention** — không bán vượt số phòng thực tế ngay cả khi đồng thời cao; (3) **OTA sync** — đồng bộ tồn phòng hai chiều với 20+ OTA có rate limit, protocol khác nhau. Giải pháp cốt lõi: Redis Lua script cho hold atomic, optimistic lock trên DB cho inventory, outbox pattern cho OTA sync, cache đa tầng cho search.
+
+### 1. Yêu cầu và quy mô
+- 10.000 khách sạn, 500.000 phòng, 100.000 đặt/ngày (trung bình), 500.000/ngày (đỉnh).
+- Giữ phòng tạm 15 phút khi khách đang điền thông tin.
+- Đồng bộ tồn phòng với 20+ OTA (Booking.com, Agoda, Expedia...) < 5 giây.
+- Huỷ và hoàn tiền theo chính sách từng phòng (miễn phí, một phần, không hoàn).
+- Không overbooking, availability 99.95%, p99 đặt phòng < 3 giây.
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Đặt phòng trung bình | 100.000 / 86.400 | ~1,16/s |
+| Đặt phòng đỉnh (lễ tết) | 500.000 / 86.400 | ~5,8/s |
+| Search availability QPS | Đặt phòng x 100 | ~500-600 QPS đỉnh |
+| Inventory records | 500.000 phòng x 365 ngày | 182,5M rows |
+| Redis cache availability | 500.000 x 100 byte | ~50 MB |
+| OTA mapping | 20 OTA x 10.000 hotel x 50 room type | 10M records |
+
+Nhận xét: Search QPS cao (500-600) nhưng read-heavy, cache CDN + Redis hiệu quả. Booking QPS thấp nhưng write-critical, cần atomic.
+
+### 3. Atomic Hold (Trái tim: Redis Lua Script)
+Khi khách chọn phòng và bấm "Đặt ngay", tạo **hold** (giữ phòng tạm) 15 phút:
+~~~lua
+-- KEYS[1] = inv:{hotel_id}:{room_type_id}:{date} (Hash: available, version)
+-- ARGV = {qty, hold_id, ttl_ms}
+local function check_and_decr(key, qty, hold_id, ttl)
+    local data = redis.call('HMGET', key, 'available', 'version')
+    local available = tonumber(data[1])
+    local version = tonumber(data[2])
+    if available < qty then return {0, 'NOT_ENOUGH'} end
+    redis.call('HSET', key, 'available', available - qty, 'version', version + 1)
+    -- Lưu hold reference để release khi expire
+    redis.call('SADD', 'holds:' .. hold_id, key)
+    redis.call('EXPIRE', key, math.ceil(ttl / 1000))
+    return {1, version + 1}
+end
+-- Chạy cho tất cả ngày trong [checkin, checkout)
+local results = {}
+for i = 1, #ARGV, 3 do
+    local key = ARGV[i]
+    local qty = tonumber(ARGV[i+1])
+    local res = check_and_decr(key, qty, hold_id, ARGV[i+2])
+    if res[1] == 0 then
+        -- Rollback: release các key đã decr
+        for j = 1, i-1, 3 do
+            local k = ARGV[j]
+            redis.call('HINCRBY', k, 'available', qty)
+            redis.call('HINCRBY', k, 'version', -1)
+        end
+        return {0, res[2]}
+    end
+    table.insert(results, res[2])
+end
+return {1, results}
+~~~
+- **Tại sao Lua?** Redis thực thi script nguyên tử: không request khác xen giữa check available và decr. Rollback tự động nếu một ngày bất kỳ hết phòng.
+- **Hold TTL 15 phút**: Redis EXPIRE tự động xoá key hold, Lua script cleanup (HINCRBY available) khi expire — không cần cron job.
+- **Idempotency**: Client gửi {{idempotency_key}}, server lưu {{holds:{idempotency_key} = hold_id}}. Request trùng trả hold_id cũ.
+
+### 4. Overbooking Prevention (Optimistic Lock trên DB)
+Redis cache có thể mất dữ liệu khi failover. DB là nguồn sự thật cuối cùng:
+~~~sql
+UPDATE inventory
+SET available_rooms = available_rooms - :qty,
+    version = version + 1
+WHERE hotel_id = :hotel_id
+  AND room_type_id = :room_type_id
+  AND date = :date
+  AND version = :expected_version
+  AND available_rooms >= :qty;
+-- Nếu affected_rows = 0: retry với version mới hoặc trả lỗi OVERBOOKED
+~~~
+- Booking Service: sau khi payment thành công, gọi UPDATE trên từng ngày trong [checkin, checkout). Retry tối đa 3 lần với version mới.
+- Reconciliation hàng ngày: so sánh {{available_rooms}} DB với Redis cache, mismatch > 0 -> alert và tự sync.
+
+### 5. OTA Sync Hai Chiều
+**Architecture:**
+~~~text
+Booking Service -> Outbox (Kafka) -> OTA Sync Service
+                                    |-- Push Adapter (webhook receiver cho OTA hỗ trợ)
+                                    |-- Pull Adapter (polling scheduler cho OTA chỉ hỗ trợ API)
+                                    |-- Rate Limiter per OTA (token bucket)
+                                    |-- Circuit Breaker per OTA
+                                    v
+                              OTA APIs (Booking.com, Agoda, Expedia...)
+~~~
+- **Push (Webhook)**: OTA gửi {{InventoryChange}} hoặc {{BookingNotification}} -> Webhook receiver -> validate signature -> update local inventory -> ACK 200. Ưu tiên push để realtime.
+- **Pull (Polling)**: Scheduler chạy 30s/lần, gọi OTA API {{GET /availability?last_modified=...}} -> diff -> update local. Dự phòng khi push fail.
+- **Conflict Resolution**: Khi local và OTA đều thay đổi inventory cùng lúc:
+  - Vector clock hoặc {{last_modified}} timestamp + source priority (Direct booking > OTA push > OTA pull).
+  - Last-write-win với ghi log conflict để audit.
+
+### 6. Search Availability (Cache đa tầng)
+~~~text
+Client -> CDN (cache key: hotel+checkin+checkout+rooms, TTL 30s, stale-while-revalidate 60s)
+              |
+              v (miss)
+         API Gateway -> Availability Service
+              |                |
+              |                v
+              |          Redis Cache (TTL 5s, key: avl:{hotel}:{room_type}:{checkin}:{checkout})
+              |                |
+              |                v (miss)
+              |          PostgreSQL (inventory table, index hotel_id + room_type_id + date)
+              |                |
+              +----------------+
+                     |
+                     v
+              Trả về: available_rooms, price, rate_plan
+~~~
+- **Cache Invalidation**: Khi inventory thay đổi (booking, cancel, hold expire), publish event {{inventory_changed}} -> Availability Service xóa Redis key liên quan. CDN dùng {{stale-while-revalidate}} để không bị thundering herd.
+
+### 7. Huỷ và Hoàn Tiền
+- **Huỷ**: {{POST /bookings/{id}/cancel}} -> kiểm tra {{cancellation_policy}}:
+  - FREE: release inventory toàn bộ ngày, refund 100%.
+  - PARTIAL: release inventory, tính phí huỷ (ví dụ 1 đêm đầu), refund phần còn lại.
+  - NONE: không release inventory (giữ phòng cho khách khác), không refund.
+- **Release inventory**: Gọi {{UPDATE inventory SET available_rooms = available_rooms + :qty, version = version + 1 WHERE ...}} cho các ngày bị huỷ.
+- **Refund async**: Tạo {{refund_job}} -> Payment Service xử lý -> callback cập nhật booking status {{REFUNDED}}. Reconciliation hàng ngày so sánh refund amount với policy.
+
+### 8. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Redis failover mất hold data | Khách giữ phòng nhưng Redis không có | Booking confirm: double-check DB, nếu DB còn available thì cho booking; nếu không thì refund |
+| OTA rate limit exceeded | Sync bị chặn, inventory lệch | Backoff exponential, queue local, alert ops; reconciliation hàng ngày bắt mismatch |
+| OTA push webhook trùng/lạc thứ tự | Inventory sai | Idempotency key cho webhook (OTA booking_id + timestamp), conditional update |
+| Payment timeout sau hold | Hold expire, phòng bị release | Payment service: nếu timeout, kiểm tra hold còn hiệu lực -> extend TTL 5 phút -> retry |
+| Partial cancel race với booking mới | Inventory lệch | Optimistic lock trên inventory, retry |
+
+### 9. Giám sát
+- Hold success rate, hold expire rate, booking conversion rate.
+- OTA sync lag (p50, p99), sync error rate per OTA.
+- Inventory mismatch count (DB vs Redis, DB vs OTA) - alert khi > 0.
+- Overbooking attempts (blocked by optimistic lock).
+- Search cache hit rate (CDN, Redis), p99 latency.
+
+### Ví dụ đời thực
+Một chuỗi khách sạn 200 khách sạn tại Việt Nam. Trước đây dùng hệ thống cũ: cron job chạy 5 phút/lần sync OTA, inventory lưu MySQL không version, hold bằng SELECT FOR UPDATE. **Vấn đề**: (1) Overbooking 2-3 phòng/ngày do race condition giữa OTA pull và booking trực tiếp, (2) Hold bị deadlock khi 500 người cùng đặt phòng Tết, (3) OTA sync lag 10-15 phút dẫn đến bán phòng đã hết.
+**Sau redesign**:
+1. Redis Lua hold atomic -> hold success rate 99.9%, zero deadlock.
+2. Optimistic lock version trên DB -> overbooking = 0.
+3. OTA push webhook + pull polling 30s -> sync lag p99 < 3 giây.
+4. CDN cache search -> search p99 120ms (trước 800ms).
+**Kết quả**: Doanh thu tăng 15% do giảm overbooking compensation, complaint giảm 80%, ops team không phải can thiệp thủ công OTA sync.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia ba luồng: search, booking, OTA sync. Search dùng CDN (30s) + Redis (5s) + DB fallback, invalidation bằng event khi inventory thay đổi. Booking: atomic hold 15 phút bằng Redis Lua script (check available + decr + TTL trong một lệnh), payment confirm thì booking, hold expire tự release. Overbooking prevention: optimistic lock version trên DB, conditional UPDATE. OTA sync: outbox pattern, push webhook ưu tiên (realtime), pull polling 30s dự phòng, rate limit + circuit breaker per OTA, conflict resolution bằng timestamp + priority. Huỷ/hoàn tiền theo policy, refund async, reconciliation hàng ngày so DB với OTA. Metric quan trọng: inventory mismatch count (target = 0), OTA sync lag p99 < 5s."
+
+> Senior tip: **đừng bao giờ tin inventory trên OTA là chính xác**. Luôn có reconciliation hàng ngày (hoặc 6h/lần) so sánh DB với OTA. Mismatch > 0 là bug P0. Và hold TTL phải dùng Redis EXPIRE + Lua cleanup, không dùng cron — cron chết là hàng nghìn phòng kẹt holding vô tận.
+`,
+  followups: [
+    'Nếu một OTA không hỗ trợ webhook và chỉ cho polling 1 phút/lần, bạn thiết kế sync thế nào để vẫn near-realtime?',
+    'Khách đặt 10 phòng cùng lúc (group booking), atomic hold và payment confirm xử lý như thế nào?',
+    'Làm sao xử lý "rate parity" (giá phải như nhau mọi kênh) khi OTA chạy promotion flash sale 2 tiếng?',
+    'Nếu khách sạn muốn overbooking có kiểm soát (ví dụ cho overbook 10% vì tỷ lệ no-show lịch sử 15%), bạn thêm logic gì?'
+  ],
+  related: ['design-016', 'design-044', 'ecommerce-001']
+},
+{
+  id: 'sd-121',
+  title: 'Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime',
+  kind: 'bigtech',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống quản lý kho và giao hàng chặng cuối (last-mile delivery) cho một sàn thương mại điện tử: 50 kho phân phối, 200.000 SKU, 500.000 đơn/ngày (đỉnh 2 triệu/ngày). Yêu cầu: **tồn kho phân tán** (multi-warehouse), **giữ hàng tạm** (reserve inventory) khi khách đặt, **phân tuyến shipper tối ưu** (route optimization), **theo dõi trạng thái đơn realtime** cho khách và CSKH, hỗ trợ **huỷ đơn**, **trả hàng**, **giao lại**. Bạn có 45 phút.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Chốt functional: nhập kho, chuyển kho, điều chỉnh tồn kho, reserve khi đặt hàng, confirm/phát hành đơn, phân tuyến giao hàng (auto assign shipper), theo dõi GPS shipper, cập nhật trạng thái đơn (Đang xử lý, Đang lấy hàng, Đang giao, Đã giao, Huỷ, Trả hàng, Giao lại), CSKH dashboard. Non-functional: reserve atomic, không oversell, phân tuyến < 2 giây/đơn, tracking realtime < 5 giây delay, availability 99.95%. Hỏi: có kho lạnh, hàng cồng kềnh, COD, giao hẹn giờ không. Out-of-scope: định giá vận đơn, hợp đồng shipper, warehouse management system (WMS) chi tiết.` },
+    { name: 'Estimation', minutes: 5, guide: `500k đơn/ngày = 5,8 đơn/giây trung bình, đỉnh 2M/ngày = 23 đơn/giây. Nhưng reserve inventory: mỗi đơn trung bình 3 SKU -> 6M reserve ops/ngày đỉnh = 69 ops/giây. Tracking GPS: 10k shipper online x 5 giây/lần = 2k updates/giây. Tồn kho: 50 kho x 200k SKU = 10M inventory records. Phân tuyến: 23 đơn/giây x 10 shipper candidate = 230 route calculations/giây. Kết luận: reserve inventory và tracking GPS là luồng write chính; phân tuyến cần algorithm hiệu quả.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /orders {items[], shipping_address, cod_amount?} -> order_id, POST /orders/{id}/cancel, GET /orders/{id}/tracking. POST /inventory/reserve {order_id, items[{sku_id, qty, warehouse_id?}]}, POST /inventory/release {reservation_id}. POST /delivery/assign {order_id} -> shipper_id + route. GET /delivery/{id}/location. Bảng inventory (warehouse_id, sku_id, qty_on_hand, qty_reserved, version), reservations (id, order_id, warehouse_id, sku_id, qty, status, expires_at), orders (id, status, shipping_address, assigned_shipper_id, route_id), delivery_routes (id, order_id, shipper_id, waypoints_json, status, started_at, completed_at), shipper_locations (shipper_id, lat, lng, heading, speed, updated_at).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Order Service -> Inventory Service (atomic reserve multi-warehouse) -> Payment -> Fulfillment Service (chọn kho tối ưu, tạo picking list) -> Routing Service (phân tuyến shipper, route optimization) -> Tracking Service (GPS ingestion, WebSocket push realtime) -> Notification Service. Inventory: Redis Lua reserve (check on_hand - reserved >= qty, incr reserved, TTL 30 phút). Routing: heuristic (nearest warehouse -> nearest shipper -> route optimization OSRM/Valhalla). Tracking: shipper app -> WebSocket -> Gateway -> Kafka -> Tracking Service -> Redis (latest location) + TimescaleDB (history) -> WebSocket push cho client/CSKH.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu: atomic reserve multi-warehouse (single order có thể split nhiều kho), warehouse selection algorithm (độ ưu tiên: same-city > nearest > has_all_items), route optimization (TSP/VRP heuristic, time window), shipper assignment (fairness, workload balance, rating), realtime tracking (WebSocket scale, connection management), cancel/return flow (release reserve, reverse logistics), SLA monitoring (pickup SLA, delivery SLA, exception handling).` }
+  ],
+  rubric: [
+    'Atomic reserve multi-warehouse: Redis Lua script check (on_hand - reserved) >= qty cho tất cả SKU, incr reserved, TTL 30 phút, rollback nếu một SKU thất bại',
+    'Warehouse selection: thuật toán ưu tiên same-city -> nearest -> has_all_items, hỗ trợ split order đa kho',
+    'Route optimization: VRP heuristic (nearest neighbor + 2-opt), time window (hẹn giờ), capacity constraint (shipper max 20 đơn/lượt)',
+    'Shipper assignment: fairness (round-robin weighted by rating), workload balance, geofence',
+    'Realtime tracking: WebSocket gateway scale ngang, Redis pub/sub cho location broadcast, TimescaleDB cho history',
+    'Cancel/return: release reserve (conditional update), reverse logistics tạo đơn trả hàng, giao lại là đơn mới reference đơn cũ',
+    'SLA monitoring: pickup SLA (shipper đến kho < 30p), delivery SLA (giao đúng hẹn), exception alert (shipper deviate route, khách không nghe máy)',
+    'Idempotency cho reserve, assign, status update',
+    'Daily reconciliation: inventory DB vs WMS, delivery completed vs tracking'
+  ],
+  reference: `**Tóm tắt:** Hệ thống kho và giao hàng chặng cuối là bài toán **inventory reservation phân tán** kết hợp **route optimization realtime**. Ba trụ cột: (1) **Atomic multi-warehouse reserve** — một đơn hàng có thể split nhiều kho, reserve tất cả SKU nguyên tử hoặc không reserve cái nào; (2) **Warehouse selection + route optimization** — chọn kho tối ưu, phân tuyến shipper công bằng, tính toán route < 2 giây; (3) **Realtime tracking** — GPS ingestion 2k updates/giây, WebSocket push cho client/CSKH < 5 giây delay.
+
+### 1. Yêu cầu và quy mô
+- 50 kho phân phối, 200.000 SKU, 500.000 đơn/ngày (trung bình), 2.000.000/ngày (đỉnh).
+- Reserve inventory khi đặt: atomic, không oversell, TTL 30 phút (chờ thanh toán/confirm).
+- Phân tuyến shipper tự động: route optimization, fairness, workload balance.
+- Theo dõi trạng thái đơn realtime: GPS shipper 5 giây/lần, client/CSKH thấy vị trí < 5 giây delay.
+- Hỗ trợ huỷ đơn, trả hàng, giao lại, COD, giao hẹn giờ.
+
+### 2. Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Đơn trung bình | 500.000 / 86.400 | ~5,8/s |
+| Đơn đỉnh (Sale) | 2.000.000 / 86.400 | ~23/s |
+| Reserve ops (3 SKU/đơn) | 23 x 3 | ~69 ops/s đỉnh |
+| Inventory records | 50 kho x 200.000 SKU | 10M records |
+| Shipper online peak | 10.000 shipper | 2.000 GPS updates/s |
+| Route calculations | 23 đơn/s x 10 candidate | 230 routes/s |
+
+Nhận xét: Reserve QPS thấp nhưng write-critical (atomic). Tracking GPS 2k updates/s write-heavy, cần TimescaleDB partition theo thời gian. Route optimization 230/s cần heuristic nhanh.
+
+### 3. Atomic Multi-Warehouse Reserve (Redis Lua)
+Một đơn có thể split nhiều kho (ví dụ SKU A ở Kho Hà Nội, SKU B ở Kho TP.HCM). Reserve phải **all-or-nothing**:
+~~~lua
+-- KEYS: inv:{warehouse_id}:{sku_id} (Hash: on_hand, reserved, version)
+-- ARGV: {order_id, ttl_ms, sku_count, warehouse_1, sku_1, qty_1, warehouse_2, sku_2, qty_2, ...}
+local order_id = ARGV[1]
+local ttl = tonumber(ARGV[2])
+local sku_count = tonumber(ARGV[3])
+local reserved_keys = {}
+
+-- Phase 1: Check all
+for i = 1, sku_count do
+    local wh = ARGV[1 + i * 3]
+    local sku = ARGV[2 + i * 3]
+    local qty = tonumber(ARGV[3 + i * 3])
+    local key = 'inv:' .. wh .. ':' .. sku
+    local data = redis.call('HMGET', key, 'on_hand', 'reserved')
+    local on_hand = tonumber(data[1])
+    local reserved = tonumber(data[2])
+    local available = on_hand - reserved
+    if available < qty then
+        return {0, 'INSUFFICIENT', wh, sku, available, qty}
+    end
+    table.insert(reserved_keys, {key, qty})
+end
+
+-- Phase 2: Reserve all (atomic)
+for _, item in ipairs(reserved_keys) do
+    local key = item[1]
+    local qty = item[2]
+    redis.call('HINCRBY', key, 'reserved', qty)
+    redis.call('HINCRBY', key, 'version', 1)
+    -- Track for TTL cleanup
+    redis.call('SADD', 'reservations:' .. order_id, key)
+end
+redis.call('EXPIRE', 'reservations:' .. order_id, math.ceil(ttl / 1000))
+return {1, 'RESERVED'}
+~~~
+- **All-or-nothing**: Phase 1 check tất cả, Phase 2 mới incr reserved. Nếu một SKU fail -> rollback (không incr).
+- **TTL 30 phút**: Redis EXPIRE trên key {{reservations:{order_id}}}. Khi expire, Lua cleanup script {{HINCRBY reserved -qty}} cho tất cả key trong set.
+- **Confirm/Release**: Thanh toán thành công -> {{POST /inventory/confirm {order_id}}} (chuyển reserved -> on_hand -qty, xóa reservation). Huỷ/timeout -> {{POST /inventory/release {order_id}}} (giảm reserved).
+
+### 4. Warehouse Selection Algorithm
+Khi order tạo, chọn kho tối ưu cho từng SKU:
+~~~text
+Priority scoring cho warehouse w đối với SKU s tại địa chỉ khách:
+score(w, s) = 
+    1000 * has_stock(w, s)                    -- phải có hàng
+  + 500  * (warehouse_city == customer_city)  -- ưu tiên cùng thành phố (giảm lead time)
+  + 200  * (1 / distance_km(w, customer))     -- gần hơn tốt hơn
+  + 100  * (w.has_all_items ? 1 : 0)          -- kho có đủ tất cả SKU -> tránh split
+  - 50   * current_utilization(w)             -- tránh kho quá tải
+
+Chọn warehouse có score cao nhất cho mỗi SKU.
+Nếu một SKU không có kho nào đủ -> order FAILED (hoặc backorder).
+~~~
+- **Split order**: Nếu không kho nào có đủ tất cả SKU, split thành nhiều {{fulfillment_order}} (mỗi fulfillment_order gán một kho, một shipper).
+- **Inventory rebalance**: Job hàng ngày di chuyển hàng từ kho dư sang kho thiếu dựa trên forecast demand.
+
+### 5. Route Optimization & Shipper Assignment
+**VRP Heuristic (Vehicle Routing Problem)** cho 23 đơn/giây:
+1. **Cluster**: Nhóm đơn theo khu vực (geohash/H3 resolution 7 ~ 5km).
+2. **Seed**: Mỗi cluster gán shipper gần trung tâm cluster nhất (rating > 4.5, workload < 15 đơn).
+3. **Route**: Nearest neighbor + 2-opt improvement cho từng shipper (tối đa 20 đơn/lượt, time window 2h).
+4. **Assign**: Gán route cho shipper, shipper nhận qua app (accept/reject 30s). Reject -> reassign.
+
+~~~java
+// Pseudocode assign
+List<Route> optimize(List<Order> orders, List<Shipper> shippers) {
+    // 1. Cluster by H3 cell
+    Map<H3Cell, List<Order>> clusters = orders.stream()
+        .collect(groupingBy(o -> H3.geoToH3(o.lat, o.lng, 7)));
+    
+    List<Route> routes = new ArrayList<>();
+    for (var entry : clusters.entrySet()) {
+        List<Order> clusterOrders = entry.getValue();
+        // 2. Find best shipper
+        Shipper best = shippers.stream()
+            .filter(s -> s.rating >= 4.5 && s.currentLoad < 15)
+            .min(Comparator.comparing(s -> distance(s.location, entry.getKey().center)))
+            .orElse(null);
+        if (best == null) continue; // queue for later
+        
+        // 3. Build route (TSP heuristic)
+        List<Waypoint> waypoints = buildRoute(best.location, clusterOrders);
+        Route route = new Route(best.id, waypoints, clusterOrders);
+        routes.add(route);
+        best.currentLoad += clusterOrders.size();
+    }
+    return routes;
+}
+~~~
+- **Fairness**: Round-robin weighted by rating. Shipper rating thấp nhận ít đơn hơn.
+- **Workload balance**: Không cho một shipper > 20 đơn/lượt, > 50 đơn/ngày.
+
+### 6. Realtime Tracking (WebSocket + TimescaleDB)
+~~~text
+Shipper App --WebSocket 5s--> [Tracking Gateway (sticky session)]
+                                    |
+                                    v
+                            [Tracking Service]
+                            |       |       |
+                            v       v       v
+                        Redis      Kafka    TimescaleDB
+                        (latest)  (stream)  (history)
+                            |       |
+                            v       v
+                    [WebSocket Push]  [Analytics/Cold path]
+                            |
+                            v
+                    Client App / CSKH Dashboard
+~~~
+- **Gateway**: 10k shipper -> 50 gateway node (200 conn/node), sticky session.
+- **Redis**: {{shipper:{id}}} = {lat, lng, heading, speed, updated_at} (TTL 30s). Pub/sub channel {{tracking:{order_id}}} broadcast cho client.
+- **TimescaleDB**: Hypertable {{shipper_locations}} partition by day, index {{shipper_id, time}}. Retention 90 ngày.
+- **Client push**: WebSocket connection per order (client sub {{tracking:{order_id}}}). CSKH dashboard sub nhiều order.
+
+### 7. Cancel / Return / Re-delivery Flow
+- **Cancel (chưa pickup)**: {{POST /orders/{id}/cancel}} -> Inventory release (giảm reserved) + Order status = CANCELLED + Shipper notification (nếu đã assign).
+- **Cancel (đã pickup)**: Tạo {{return_order}} (reverse logistics), shipper mang về kho, status = RETURNED.
+- **Return (khách trả hàng)**: Tạo {{return_order}} + refund async. Kho nhận hàng -> quality check -> restock (tăng {{on_hand}}).
+- **Re-delivery (giao lại)**: Tạo {{redelivery_order}} reference {{original_order_id}}, chọn shipper mới, không reserve inventory (đã có hàng trên tay shipper hoặc tại kho).
+
+### 8. SLA Monitoring & Exception Handling
+| SLA | Target | Alert |
+|---|---|---|
+| Pickup SLA | Shipper đến kho < 30 phút sau assign | > 45 phút -> alert ops, reassign |
+| Delivery SLA | Giao đúng hẹn (time window) | Trễ > 30 phút -> alert, notify khách |
+| Exception | Shipper deviate route > 2km, khách không nghe máy 3 lần | Auto create exception ticket, CSKH can thiệp |
+
+### 9. Failure Modes
+| Sự cố | Ảnh hưởng | Xử lý |
+|---|---|---|
+| Redis failover mất reserve | Reserve bị mất, oversell risk | Confirm: double-check DB inventory; Reconciliation 6h/lần |
+| Shipper GPS mất 2 phút | Tracking delay, route sai | Client: hiển thị "Cập nhật vị trí..." + last known; Shipper app: cache local, sync khi reconnect |
+| Route optimization timeout (>2s) | Assign chậm | Fallback: nearest shipper greedy, async optimize sau |
+| Inventory DB vs Redis mismatch | Oversell/undersell | Reconciliation 6h: so sánh on_hand - reserved DB vs Redis, auto-sync |
+| Shipper reject đơn liên tục | Đơn kẹt assigning | Penalty score, exclude 1h, auto reassign |
+
+### 10. Giám sát
+- Reserve success rate, reserve latency p99.
+- Route optimization latency p99, route quality (actual km vs planned km).
+- Shipper assignment fairness (Gini coefficient), workload distribution.
+- Tracking GPS ingestion rate, WebSocket connection count, push latency p99.
+- Pickup SLA compliance, Delivery SLA compliance, Exception rate.
+- Inventory reconciliation mismatch count (target = 0).
+
+### Ví dụ đời thực
+Sàn TMĐT 50 kho, 100k đơn/ngày. Hệ thống cũ: reserve bằng SELECT FOR UPDATE MySQL (deadlock nhiều khi sale), warehouse selection hardcode priority list, route thủ công dispatch team 20 người, tracking polling 30s. **Vấn đề**: (1) Deadlock reserve 500 lỗi/ngày sale, (2) Split order không tối ưu -> chi phí ship tăng 20%, (3) Dispatch thủ công chậm -> pickup SLA 60%, (4) Tracking polling tốn battery shipper, delay 30s.
+**Sau redesign**:
+1. Redis Lua reserve -> zero deadlock, reserve p99 50ms.
+2. Warehouse selection scoring -> split order giảm 40%, chi phí ship giảm 12%.
+3. Auto routing VRP heuristic -> dispatch team giảm từ 20 -> 3 người, pickup SLA 95%.
+4. WebSocket tracking -> GPS ingestion 2k/s, client delay < 2s, shipper battery tiết kiệm 30%.
+**Kết quả**: Chi phí vận hành giảm 25%, NPS giao hàng tăng từ 3.2 -> 4.6, zero oversell incident 6 tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chia ba domain: Inventory, Fulfillment, Tracking. Inventory: atomic multi-warehouse reserve bằng Redis Lua (check all SKU -> incr reserved all-or-nothing, TTL 30p auto-release). Warehouse selection: scoring same-city > nearest > has_all_items, hỗ trợ split order. Fulfillment: VRP heuristic (cluster H3 -> nearest shipper -> 2-opt route), fairness weighted by rating, auto assign < 2s. Tracking: WebSocket gateway sticky session, Redis latest location + pub/sub push, TimescaleDB history. Cancel/return: release reserve, reverse logistics, re-delivery reference đơn cũ. SLA: pickup < 30p, delivery on-time, exception auto-ticket. Reconciliation 6h inventory DB vs Redis vs WMS. Metric quan trọng: inventory mismatch = 0, pickup SLA > 95%."
+
+> Senior tip: **đừng tối ưu route cho từng đơn riêng lẻ** — phải batch cluster theo khu vực rồi optimize toàn cục (VRP). Một đơn đơn lẻ nearest neighbor có thể làm shipper chạy vòng tròn. Và tracking WebSocket phải có sticky session + connection drain khi deploy mới — nếu không shipper bị disconnectstorm, GPS backlog lên trời.
+`,
+  followups: [
+    'Nếu có kho lạnh (cold storage) yêu cầu xe chuyên dụng, warehouse selection và routing thay đổi thế nào?',
+    'Hàng cồng kềnh (large item) cần 2 shipper, routing và assignment xử lý ra sao?',
+    'Giao hẹn giờ khung 2 tiếng (time window), VRP heuristic thêm constraint gì?',
+    'Shipper offline giữa chặng giao hàng (mất điện thoại), hệ thống detect và reassign thế nào?',
+    'Cross-docking (chuyển hàng giữa các kho trung chuyển trước khi giao), inventory flow thiết kế ra sao?'
+  ],
+  related: ['design-044', 'ecommerce-001', 'logistics-001']
 }
 ];
 

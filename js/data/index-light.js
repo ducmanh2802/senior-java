@@ -4894,6 +4894,8 @@ window.DATA_INDEX = {
     {"id":"sd-117","title":"eKYC mở tài khoản: một người nhiều hồ sơ — khôi phục phiên bỏ dở và chống mở trùng khi nộp song song"},
     {"id":"sd-118","title":"Hệ thống phát video theo yêu cầu (VOD): mã hóa đa bitrate, CDN, DRM, theo dõi lượt xem, hết hạn link"},
     {"id":"sd-119","title":"Hệ thống theo dõi phân tán (distributed tracing) cho dịch vụ vi mô: OpenTelemetry, lấy mẫu, lưu trữ truy vết và cảnh báo độ trễ cao"},
+    {"id":"sd-120","title":"Đặt phòng khách sạn nhiều kênh (website + OTA): chống overbooking, giữ phòng tạm, đồng bộ tồn phòng, huỷ và hoàn tiền"},
+    {"id":"sd-121","title":"Quản lý kho và giao hàng chặng cuối: tồn kho nhiều kho, giữ hàng khi đặt, phân tuyến shipper, theo dõi trạng thái đơn realtime"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
