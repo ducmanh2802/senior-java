@@ -2602,8 +2602,8 @@ Một ví đối soát thủ công bằng Excel với 3 ngân hàng đối tác:
 ### Hệ thống core banking hiện đại
 - Số cái bất biến: chỉ được thêm dòng mới, không sửa/xóa dòng cũ; mỗi thay đổi là một sự kiện.
 - Hướng sự kiện: mỗi giao dịch phát ra một sự kiện, các hệ thống liên quan nhận và phản ứng ngay (thực thời).
-- Microservices: tach core, thanh toan, kenh so thanh cac dich vu doc lap.
-- Batch cuoi ngay van con nhung nhe hon, chi tong ket so lieu va doi soat.
+- Microservices: tách core, thanh toán, kênh, các dịch vụ độc lập.
+- Batch cuối ngày vẫn còn nhưng nhẹ hơn, chỉ tổng kết số liệu và đối soát.
 
 | Tiêu chí | Mainframe | Hiện đại |
 |---|---|---|
@@ -2723,7 +2723,7 @@ Một ngân hàng số từng xử lý timeout bằng cách báo khách "giao d�
 - Không có mã tham chiếu duy nhất xuyên suốt → không tra soát được.
 - Sửa trạng thái bằng tay trong DB thay vì qua quy trình có duyệt.
 ### Trả lời mẫu khi phỏng vấn
-"Với NAPAS 24/7, timeout nghĩa là chưa biết kết quả, vì có thể NAPAS chưa nhận lệnh, hoặc đã xử lý thành công nhưng phản hồi bị mất. Nên tôi không coi timeout là thất bại: giao dịch chuyển sang trạng thái chờ tra soát, tiền của người gửi được tạm giữ, app hiển thị đang xử lý và không cho gửi lại lệnh mới. Mỗi lệnh có mã tham chiếu duy nhất; một job hỏi trạng thái theo mã đó với backoff và cập nhật máy trạng thái idempotent: thành công thì ghi nợ chính thức, thất bại thì hoàn tiền tạm giữ. Những giao dịch vẫn chưa rõ sẽ được chốt trong đối soát cuối ngày với file của NAPAS, hoặc đi vào quy trình tra soát chính thức có thời hạn và maker-checker. Không tự động gửi lại lệnh, vì đó là cách nhanh nhất để chuyển tiền hai lần."
+"Với NAPAS 24/7, timeout nghĩa là chưa biết kết quả, vì có ba khả năng: NAPAS chưa nhận lệnh, hoặc đã xử lý thành công nhưng phản hồi bị mất, hoặc giao dịch đang xử lý. Nên tôi không coi timeout là thất bại: giao dịch chuyển sang trạng thái chờ tra soát, tiền người gửi được tạm giữ, app hiển thị đang xử lý và không cho gửi lại. Mỗi lệnh có mã tham chiếu duy nhất; một job hỏi trạng thái với backoff (1, 5, 15, 60 phút) cập nhật máy trạng thái idempotent: thành công thì ghi nợ chính thức, thất bại thì hoàn tiền tạm giữ. Giao dịch chưa rõ chốt trong đối soát cuối ngày hoặc quy trình tra soát chính thức có maker-checker. Không tự động retry, vì đó là cách nhanh nhất gây chuyển tiền trùng."
 
 > Senior tip: đo tỉ lệ giao dịch rơi vào trạng thái chờ tra soát theo giờ và theo ngân hàng nhận. Tỉ lệ tăng đột biến thường là dấu hiệu sớm nhất của sự cố phía đối tác — trước cả khi họ thông báo.
   `,
@@ -2829,7 +2829,7 @@ Trade-off: lưu PAN tại mỗi dịch vụ đơn giản nhưng rò rỉ PAN là
 ### Ví dụ đời thực (production)
 Ngân hàng ABC xử lý 2.000 giao dịch thẻ/giây (QPS) vào giờ cao điểm, latency dưới 200 ms. Trước đây payment lưu PAN rõ ràng, toàn bộ hệ thống payment trong phạm vi PCI DSS. Sau vault + tokenization: payment chỉ lưu token, duy nhất vault chạm PAN, phạm vi thu hẹp xuống 3 máy chủ vault. Dịch vụ khác bị xâm nhập → hacker chỉ có token, không dùng được.
 ### Trả lời mẫu khi phỏng vấn (khoảng 60–90 giây)
-"Trong kiến trúc microservices, em bảo vệ số thẻ bằng tokenization: thay PAN bằng token ngẫu nhiên, chỉ vault biết ánh xạ và được phép lấy PAN khi cần. Mã hóa và lưu khóa trong HSM, khóa không ra ngoài thiết bị. Mọi truy cập PAN hoặc token được ghi log append-only, lưu WORM, giữ ít nhất 7 năm. Chỉ vault nằm trong phạm vi PCI DSS, các dịch vụ khác chỉ giữ token, nằm ngoài phạm vi kiểm tra, giảm chi phí tuân thủ. Nếu dịch vụ khác bị xâm nhập, hacker chỉ có token, không dùng được nếu không gọi được vault. Khuyến nghị: mã hóa toàn bộ dữ liệu truyền, dùng log WORM, không cache PAN rõ ràng. Giải pháp này giảm phạm vi tuân thủ, giảm rủi ro sự cố và đảm bảo latency thấp dưới 200 ms."
+"Trong kiến trúc microservices, em bảo vệ số thẻ bằng tokenization: thay PAN bằng token ngẫu nhiên, chỉ vault biết ánh xạ và được phép lấy PAN khi cần. Mã hóa và lưu khóa trong HSM, khóa không ra ngoài thiết bị. Mọi truy cập PAN hoặc token được ghi log append-only, lưu WORM, giữ ít nhất 7 năm. Chỉ vault nằm trong phạm vi PCI DSS, các dịch vụ khác chỉ giữ token, nằm ngoài phạm vi kiểm tra, giảm chi phí tuân thủ đáng kể. Nếu dịch vụ khác bị xâm nhập, hacker chỉ có token, không dùng được nếu không gọi được vault. Khuyến nghị: mã hóa toàn bộ dữ liệu truyền, dùng log WORM, không cache PAN rõ ràng. Giải pháp này giảm phạm vi tuân thủ, giảm rủi ro sự cố và đảm bảo latency thấp dưới 200 ms."
 
 > Cụm từ: PAN là số thẻ thật (16 chữ số), dữ liệu nhạy cảm nhất.
 > Cụm từ: WORM là lưu trữ ghi một lần, đọc nhiều lần, không sửa/xóa.
@@ -2903,15 +2903,15 @@ public void transfer(String from, String to, BigDecimal amount) {
 ### Ví dụ đời thực
 Một ngân hàng xử lý 300.000 chuyển tiền/ngày. Buổi chiều, hệ thống trễ nhiên nhiều giao dịch lỗi deadlock. Điều tra thấy hai luồng chuyển tiền ngược chiều (A->B và B->A) không sắp xếp thứ tự khóa tài khoản: G1 khóa A xong chờ B, G2 khóa B xong chờ A. Postgres hủy một giao dịch, luồng lỗi deadlock tăng lên 40 ca/ngày. Cách xử lý: sửa code để luôn khóa tài khoản có id nhỏ hơn trước, thêm monitoring lock_wait. Kết quả: deadlock giảm về dưới 5 ca/ngày, giao dịch chạy liên lặp trong giờ cao điểm.
 ### Trả lời mẫu khi phỏng vấn
-"Em thiết kế chuyển tiền theo sổ cái kép: mỗi giao dịch ghi hai bút toán, Nợ ở tài khoản gửi và Có ở tài khoản nhận, tổng Nợ bằng tổng Có, chỉ INSERT chứ không sửa dòng cũ. Để tránh deadlock khi nhiều giao dịch đụng cùng hai tài khoản, em luôn khóa hai hàng tài khoản theo thứ tự mã tăng dần (id nhỏ trước) trong một giao dịch DB, nên hai giao dịch chuyển ngược chiều không bao giờ chờ vòng tròn. Số dư hiển thị cho khách em lấy từ bảng số dư snapshot, được cập nhật trong cùng giao dịch với bút toán ledger; hằng ngày em đối soát tổng bảng snapshot với tổng ledger để phát hiện sai sớm. Tất cả số tiền đều dùng BigDecimal chứ không phải double."
+"Em thiết kế chuyển tiền theo sổ cái kép: mỗi giao dịch ghi hai bút toán, Nợ ở tài khoản gửi và Có ở tài khoản nhận, tổng Nợ bằng tổng Có, chỉ INSERT chứ không sửa dòng cũ. Để tránh deadlock khi nhiều giao dịch đụng cùng hai tài khoản, em luôn khóa hai hàng tài khoản theo thứ tự mã tăng dần (id nhỏ trước) trong một giao dịch DB, nên hai giao dịch chuyển ngược chiều không bao giờ chờ vòng tròn. Số dư hiển thị cho khách em lấy từ bảng số dư snapshot, được cập nhật trong cùng giao dịch với bút toán ledger; hằng ngày em đối soát tổng bảng snapshot với tổng ledger để phát hiện sai sớm. Tất cả số tiền đều dùng BigDecimal chứ không phải double. Em cũng lưu phiên bản (version) trên hàng tài khoản để hỗ trợ khóa lạc quan nếu cần mở rộng."
 
 > Senior tip: Trong phỏng vấn, hãy nói số dư là một con số dẫn xuất (derived) từ sổ cái, không phải nguồn sự thật. Nguồn sự thật là các bút toán không bao giờ bị sửa. Khi khóa nhiều tài khoản, luôn đặt quy tắc khóa theo thứ tự id tăng dần cho toàn hệ thống, không để mỗi người tự quyết.
 
   `,
   follow: [
-    'Neu hai giao dich chuyen A-sang-B va B-sang-A cung luc, tai sao khoa theo thu tu id tang dan vua phong deadlock vua khong giam nhieu hieu nang?',
-    'So du snapshot bi lech so voi ledger thi xu ly ra sao khong dung dung he thong?',
-    'Mot but toan dieu chinh (reversal) khi ghi sai so tien duoc viet nhu the nao tren so cai append-only?'
+    'Nếu hai giao dịch chuyển A-sang-B và B-sang-A cùng lúc, tại sao khóa theo thứ tự id tăng dần vừa phòng deadlock vừa không giảm nhiều hiệu năng?',
+    'Số dư snapshot bị lệch so với ledger thì xử lý ra sao không đùng hệ thống?',
+    'Một bút toán điều chỉnh (reversal) khi ghi sai số tiền được viết như thế nào trên sổ cái append-only?'
   ],
   tags: ['core', 'double-entry', 'ledger', 'deadlock', 'balance snapshot', 'transaction']
 },
@@ -2968,7 +2968,7 @@ WHERE status = 'CHO_DOI_FILE' AND created_at < now() - interval '48 hours';
 ### Ví dụ đời thực
 Một văn phòng giao dịch xử lý tiền cho doanh nghiệp. Một ngày, 200 giao dịch bị timeout vì hệ thống đối tác bị treo. Dev sai lầm tự động hoàn tiền cho hết sau 30 phút, kết quả 15 giao dịch thực đã thành công ở đối tác, tiền được hoàn về người gửi nhưng người nhận vẫn đủ tiền -> ngân hàng mất 450 triệu, phải gọi điện lỗi mỗi khách. Cách xử lý: dừng hoàn tự động, chuyển sang trạng thái chờ, kiểm file đối soát hôm sau, chỉ hoàn khi có xác nhận thất bại hoặc quá 7 ngày với phê duyệt nhân viên. Kết quả: tháng sau không còn trừ tiền hai lần, khiếu nại giảm 90%.
 ### Trả lời mẫu khi phỏng vấn
-"Khi giao dịch sang đối tác bị timeout, em không coi đó là thất bại — chỉ là chưa biết kết quả. Giao dịch chuyển sang trạng thái chờ, tiền người gửi được giữ tạm (hold), ứng dụng thông báo khách 'đang xử lý' và không cho gửi lại lệnh mới. Vì đối tác chỉ gửi file đối soát hàng ngày, không có API hỏi trạng thái, hệ thống chờ file hôm sau: giao dịch trong file và thành công thì ghi nợ chính thức, trong file và thất bại thì hoàn tiền tạm giữ, không có trong file thì chuyển cho nhân viên liên hệ đối tác. Mỗi giao dịch chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian TTL (ví dụ 7 ngày) kèm phê duyệt nhân viên. Mã tham chiếu duy nhất được lưu để đối soát chính xác khi file đến."
+"Khi giao dịch sang đối tác bị timeout, em không coi đó là thất bại — chỉ là chưa biết kết quả. Có ba khả năng: đối tác chưa nhận lệnh, đã xử lý thành công nhưng phản hồi bị mất, hoặc đang xử lý. Giao dịch chuyển sang trạng thái chờ, tiền người gửi được giữ tạm (hold), ứng dụng thông báo khách 'đang xử lý' và không cho gửi lại lệnh mới. Vì đối tác chỉ gửi file đối soát hàng ngày, không có API hỏi trạng thái, hệ thống chờ file hôm sau: giao dịch trong file và thành công thì ghi nợ chính thức, trong file và thất bại thì hoàn tiền tạm giữ, không có trong file thì chuyển cho nhân viên liên hệ đối tác. Mỗi giao dịch chỉ hoàn tiền khi có xác nhận thất bại hoặc sau thời gian TTL (ví dụ 7 ngày) kèm phê duyệt nhân viên. Mã tham chiếu duy nhất được lưu để đối soát chính xác khi file đến. Job quét hold quá 48 giờ gửi cảnh báo, quá 7 ngày cần phê duyệt mới hoàn."
 
 > Senior tip: Vội hoàn tiền ngay khi timeout là sai lầm trong thanh toán. An toàn của tiền quan trọng hơn trải nghiệm nhanh: thà để khách chờ còn hơn hoàn/ghi trùng sai. Luôn có một giới hạn thời gian chờ hold và một người chịu trách khi hold quá hạn.
 
