@@ -16427,6 +16427,366 @@ PostgreSQL **server-side prepared statement** (tạo khi driver JDBC.prepareStat
 
 > Senior tip: mọi DDL đổi kiểu cột (ALTER TYPE, ALTER COLUMN TYPE, DROP/CREATE INDEX trên cột tham số) đều invalidate prepared statement. Quy trình deploy an toàn: (1) dừng traffic, (2) chạy migration, (3) DISCARD PLANS / restart pool, (4) mở traffic.`
 }
+,
+{
+  id: 'qz-api-116',
+  topic: 'api', level: 'lead',
+  q: 'Client gọi {{POST /reports}} để xuất báo cáo PDF mất vài phút. Server nhận request, kiểm tra nhanh, đẩy vào hàng đợi xử lý nền và trả về ngay lập tức cho client biết "đã nhận, đang xử lý". Theo RFC 9110, mã trạng thái nào phù hợp nhất?',
+  options: [
+    '200 OK kèm body báo cáo (client chờ tới khi xong)',
+    '201 Created kèm Location trỏ tới báo cáo (dù báo cáo chưa xong)',
+    '202 Accepted: server đã nhận và đang xử lý, client nên polling hoặc webhook để lấy kết quả',
+    '204 No Content: xử lý xong mà không trả gì'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: 202 Accepted.**
+ 
+### Tóm tắt
+{{202 Accepted}} (RFC 9110) nghĩa là request **đã được chấp nhận để xử lý**, nhưng việc xử lý **chưa hoàn tất**. Server thường trả kèm cơ chế để client kiểm tra tiến độ (polling URL trong header {{Location}}, hoặc {{Retry-After}}, hoặc webhook callback). Thích hợp cho tác vụ dài (xuất báo cáo, gửi email hàng loạt, chuyển video).
+ 
+### Vì sao đúng
+Khi tác vụ mất nhiều giây/phút, giữ kết nối HTTP mở (200) gây timeout ở gateway, load balancer, hoặc client. 202 cho phép server đóng kết nối request nhanh, xử lý bất đồng bộ, và cung cấp cách client lấy kết quả sau.
+~~~text
+POST /reports
+-> 202 Accepted
+   Location: /reports/abc123/status
+   Retry-After: 30
+   { "status": "processing", "estimate_seconds": 120 }
+ 
+GET /reports/abc123/status (polling)
+-> 200 OK { "status": "done", "download_url": "..." }
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **200 OK kèm body báo cáo**: buộc client chờ đợi toàn bộ quá trình xử lý, dễ timeout và lãng phí kết nối.
+- **201 Created**: dùng khi resource **đã được tạo xong** (xem qz-api-014); ở đây báo cáo chưa có.
+- **204 No Content**: dùng khi xử lý xong và không có gì trả về; không phù hợp khi xử lý chưa xong.
+ 
+> Senior tip: luôn trả {{Location}} (hoặc link trong body) trỏ tới endpoint trạng thái, và {{Retry-After}} gợi ý khoảng polling. Kết hợp với webhook (xem qz-api-019) để client không phải polling.`
+},
+{
+  id: 'qz-api-117',
+  topic: 'api', level: 'senior',
+  q: 'API {{GET /products/42}} trả {{ETag: "abc123"}} và body JSON. Client lưu ETag và lần sau gửi {{If-None-Match: "abc123"}}. Server so sánh ETag hiện tại vẫn là "abc123" (do dùng **weak ETag** W/"abc123" và nội dung JSON thay đổi một chút như thay đổi thứ tự key). Theo RFC 9110, server nên trả mã nào?',
+  options: [
+    '304 Not Modified vì weak ETag khớp',
+    '200 OK kèm body mới vì weak ETag không đảm bảo byte-by-byte identical',
+    '412 Precondition Failed vì ETag weak không dùng được cho If-None-Match',
+    '400 Bad Request vì weak ETag không hợp lệ'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 304 Not Modified — weak ETag khớp thì vẫn trả 304 cho GET/HEAD.**
+ 
+### Tóm tắt
+ETag có hai loại: **strong** (ví dụ "{{abc123}}") và **weak** (ví dụ "{{W/"abc123"}}"). Weak ETag chỉ khẳng định *ngữ nghĩa* (semantic equivalence) của biểu diễn giống nhau, không đảm bảo byte-by-byte identical. Theo RFC 9110, **cho GET/HEAD**, weak ETag **được phép** dùng cho {{If-None-Match}}; nếu khớp thì trả 304. {{If-Match}} dùng so sánh strict (strong comparison), nên weak ETag coi như không khớp. Chỉ khi **cập nhật (PUT/PATCH/DELETE)** thì **{{If-Match}} bắt buộc phải dùng strong ETag**; weak ETag sẽ bị coi là không khớp (trả 412).
+ 
+### Vì sao đúng
+Trong tình huống này là **GET** có {{If-None-Match}}. Weak ETag khớp → server trả **304 Not Modified**, client dùng bản cache. Đây là hành vi đúng theo chuẩn: weak ETag đủ cho caching (GET/HEAD), không đủ cho optimistic locking khi ghi.
+ 
+### Vì sao các phương án còn lại sai
+- **200 OK vì weak ETag không đảm bảo byte-identical**: sai, RFC cho phép weak ETag cho caching; 304 là đúng.
+- **412 Precondition Failed**: 412 chỉ khi điều kiện tiền đề thất bại; weak ETag khớp thì điều kiện *đạt*, không thất bại. 412 mới xảy ra khi {{If-Match}} dùng weak ETag cho ghi.
+- **400 Bad Request**: weak ETag hoàn toàn hợp lệ (bắt đầu bằng {{W/}}).
+ 
+### So sánh nhanh
+| Header | Strong ETag | Weak ETag |
+|---|---|---|
+| If-None-Match (GET) | 304 nếu khớp | 304 nếu khớp |
+| If-Match (PUT/PATCH) | 412 nếu không khớp | **Luôn coi như không khớp** (trả 412) |
+ 
+> Senior tip: sinh weak ETag (hash nội dung ngữ nghĩa, bỏ qua khoảng trắng/thứ tự key) cho caching GET; sinh strong ETag (hash byte-to-byte hoặc cột {{version}} DB) cho {{If-Match}} khi ghi.`
+},
+{
+  id: 'qz-api-118',
+  topic: 'api', level: 'senior',
+  q: 'API {{GET /search?q=java}} trả kết quả khác nhau tùy theo header {{Accept-Language}} (vi, en) và {{Accept}} (application/json, text/csv). Server dùng caching (CDN, proxy). Header nào bắt buộc phải có trong response để cache lưu đúng bản cho mỗi biến thể?',
+  options: [
+    'Cache-Control: private',
+    'Vary: Accept-Language, Accept',
+    'Content-Language: vi',
+    'Content-Type: application/json'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: Vary: Accept-Language, Accept.**
+ 
+### Tóm tắt
+{{Vary}} (RFC 9110) nói cho cache (browser, CDN, proxy) biết: **response thay đổi theo header nào trong request**. Nếu không có Vary, cache có thể nhầm trả bản tiếng Việt cho client yêu cầu tiếng Anh, hoặc bản JSON cho client yêu cầu CSV.
+ 
+### Vì sao đúng
+Trong ví dụ, response khác nhau theo {{Accept-Language}} (ngôn ngữ) và {{Accept}} (định dạng). Server phải khai báo:
+~~~text
+Vary: Accept-Language, Accept
+~~~
+Cache sẽ lưu **riêng biệt** mỗi tổ hợp giá trị của hai header này. Khi request mới đến, cache so sánh header request với header đã lưu; chỉ khi khớp hết mới trả bản cache.
+ 
+### Vì sao các phương án còn lại sai
+- **Cache-Control: private**: chỉ cấm cache dùng chung lưu, không giải quyết việc phân biệt bản cache cho các biến thể ngôn ngữ/định dạng.
+- **Content-Language**: chỉ báo ngôn ngữ của body hiện tại, không hướng dẫn cache cách lưu biến thể.
+- **Content-Type**: chỉ báo định dạng hiện tại, tương tự.
+ 
+### Bẫy hay gặp
+Vary quá nhiều giá trị (ví dụ {{User-Agent}}) làm cache fragmentation: mỗi client có bản cache riêng, hiệu quả cache giảm mạnh. Chỉ Vary các header thực sự ảnh hưởng response (Accept, Accept-Language, Accept-Encoding...). Với CDN hiện đại, có thể dùng **cache key customization** thay vì Vary.
+ 
+> Senior tip: nếu API trả JSON cho {{Accept: application/json}} và CSV cho {{Accept: text/csv}}, **bắt buộc** có {{Vary: Accept}}. Kiểm tra bằng {{curl -I}} xem response có Vary đúng không.`
+},
+{
+  id: 'qz-api-119',
+  topic: 'api', level: 'senior',
+  q: 'Client gửi {{GET /products?page=2}} với header {{Accept: application/json;q=0.9, text/csv;q=0.8}}. Server hỗ trợ cả JSON và CSV. Theo RFC 9110, server nên trả định dạng nào?',
+  options: [
+    'JSON vì q=0.9 cao hơn 0.8',
+    'CSV vì client liệt kê CSV sau cùng',
+    'Server tự chọn mặc định là JSON, bỏ qua q-value',
+    '406 Not Acceptable vì server không hỗ trợ q-value'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: JSON vì q=0.9 cao hơn 0.8.**
+ 
+### Tóm tắt
+Header {{Accept}} cho phép client liệt kê các media type mong muốn kèm **quality factor (q-value)** từ 0 đến 1 (mặc định 1). Server nên chọn media type có **q-value cao nhất** trong số những type nó hỗ trợ. Ví dụ: {{Accept: application/json;q=0.9, text/csv;q=0.8}} → server ưu tiên {{application/json}}.
+ 
+### Vì sao đúng
+Quy tắc content negotiation (RFC 9110): server duyệt danh sách media type client chấp nhận, tính điểm q-value (cao hơn = ưu tiên hơn), loại những type server không hỗ trợ, chọn type còn lại có q-value cao nhất. Nếu bằng nhau, server tự quyết định (thường theo thứ tự client liệt kê).
+ 
+### Ví dụ
+~~~text
+Accept: application/json;q=0.9, text/csv;q=0.8
+Server hỗ trợ: JSON, CSV
+-> Chọn JSON (q=0.9 > 0.8)
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **CSV vì liệt kê sau cùng**: thứ tự chỉ dùng khi q-value bằng nhau; q-value khác nhau thì q-value quyết định.
+- **Server tự chọn bỏ qua q-value**: vi phạm content negotiation; client có thể nhận định dạng không mong muốn.
+- **406 Not Acceptable**: 406 chỉ khi **không có type nào** trong Accept mà server hỗ trợ; ở đây JSON và CSV đều hỗ trợ.
+ 
+> Senior tip: q-value hữu ích khi client chấp nhận nhiều định dạng nhưng có sở thích (ví dụ mobile app ưu tiên JSON nhẹ, desktop có thể CSV). Luôn test content negotiation bằng {{curl -H "Accept: ..."}} để chắc server chọn đúng.`
+},
+{
+  id: 'qz-api-120',
+  topic: 'api', level: 'lead',
+  multi: true,
+  q: 'So sánh {{307 Temporary Redirect}} và {{308 Permanent Redirect}} về việc bảo toàn method và body khi chuyển hướng. Phát biểu nào đúng? (Chọn 2)',
+  options: [
+    '307 và 308 đều bắt buộc client **giữ nguyên method và body** (POST vẫn POST, body gửi lại)',
+    '307 dùng cho chuyển hướng tạm thời, 308 dùng cho chuyển hướng vĩnh viễn',
+    '307 cho phép client đổi POST thành GET, 308 thì không',
+    'Chỉ 308 mới giữ method, 307 hành vi không xác định'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: cả 307 lẫn 308 đều giữ method và body; khác nhau ở tính vĩnh viễn/tạm thời.**
+ 
+### Tóm tắt
+RFC 9110 định nghĩa cặp redirect bảo toàn method:
+- **307 Temporary Redirect**: tạm thời, client **bắt buộc giữ method và body** khi theo redirect.
+- **308 Permanent Redirect**: vĩnh viễn, client **bắt buộc giữ method và body** khi theo redirect.
+ 
+Khác với 301/302 (thường đổi POST thành GET) và 303 (luôn đổi thành GET).
+ 
+### Vì sao đúng
+- **Giữ method/body**: đúng, cả 307 và 308 đều có yêu cầu này. Client không được đổi POST thành GET, body phải gửi lại nguyên vẹn.
+- **Tạm thời vs vĩnh viễn**: 307 = tạm thời (client có thể dùng URL gốc lần sau); 308 = vĩnh viễn (client nên cập nhật bookmark/link sang URL mới).
+ 
+### Vì sao các phương án còn lại sai
+- **307 cho phép đổi POST thành GET**: sai, đó là hành vi của 301/302 (legacy) và 303. 307 cấm đổi method.
+- **Chỉ 308 giữ method**: sai, 307 cũng giữ.
+ 
+### Bảng tóm tắt
+| Mã | Vĩnh viễn? | Giữ method/body? |
+|---|---|---|
+| 301 | Có | Không đảm bảo (thường POST→GET) |
+| 302 | Không | Không đảm bảo |
+| 303 | Không | Luôn đổi thành GET |
+| 307 | Không | **Có** |
+| 308 | Có | **Có** |
+ 
+> Senior tip: di chuyển API endpoint (ví dụ {{/v1/orders}} → {{/v2/orders}}) dùng **308** để client cũ POST vẫn hoạt động. Dùng 307 cho chuyển hướng tạm thời (bảo trì, A/B test). Lưu ý: nhiều HTTP client cũ không hỗ trợ 307/308 tốt; cần test thực tế.`
+},
+{
+  id: 'qz-api-121',
+  topic: 'api', level: 'lead',
+  q: 'API dùng {{ProblemDetail}} (RFC 9457) trả lỗi validation. Team muốn thêm field {{errors}} (mảng chi tiết từng trường) và field {{traceId}} (liên kết log). Cách mở rộng đúng theo chuẩn?',
+  options: [
+    'Thêm field {{errors}} và {{traceId}} trực tiếp vào body JSON; ProblemDetail cho phép extension member tự do',
+    'Phải đăng ký RFC mới cho mỗi field mở rộng',
+    'Chỉ được dùng 5 trường chuẩn (type, title, status, detail, instance), không được thêm gì',
+    'Dùng header {{X-Errors}} và {{X-Trace-Id}} thay vì body'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: ProblemDetail cho phép extension member tự do — thêm field {{errors}}, {{traceId}} vào body là hợp chuẩn.**
+ 
+### Tóm tắt
+RFC 9457 (thay RFC 7807) định nghĩa {{ProblemDetail}} với 5 trường chuẩn ({{type}}, {{title}}, {{status}}, {{detail}}, {{instance}}) — **tất cả đều tuỳ chọn**. Quan trọng hơn, chuẩn **cho phép extension member**: bất kỳ field nào không nằm trong 5 trường chuẩn đều được coi là extension, client phải bỏ qua extension mà nó không hiểu. Đây là cách mở rộng linh hoạt mà không phá vỡ tương thích.
+ 
+### Vì sao đúng
+Body ProblemDetail ví dụ:
+~~~json
+{
+  "type": "https://api.shop.vn/problems/validation-failed",
+  "title": "Dữ liệu không hợp lệ",
+  "status": 422,
+  "detail": "email: định dạng sai; age: phải lớn hơn 0",
+  "instance": "/users",
+  "errors": [
+    { "field": "email", "message": "định dạng sai" },
+    { "field": "age", "message": "phải lớn hơn 0" }
+  ],
+  "traceId": "abc-123-def"
+}
+~~~
+{{errors}} và {{traceId}} là extension member — hoàn toàn hợp lệ.
+ 
+### Vì sao các phương án còn lại sai
+- **Đăng ký RFC mới cho mỗi field**: không cần, extension member là cơ chế mở rộng chuẩn.
+- **Chỉ 5 trường chuẩn, không được thêm**: sai, extension member là tính năng chính thức.
+- **Dùng header tùy chỉnh**: làm client khó parse (phải đọc cả header lẫn body); chuẩn khuyến nghị dùng body extension.
+ 
+> Senior tip: đặt tên extension member **không trùng** tên chuẩn (type, title, status, detail, instance). Dùng tên có ý nghĩa (errors, traceId, requestId, retryAfter...). Spring {{ProblemDetail.setProperty()}} dùng để gán extension.`
+},
+{
+  id: 'qz-api-122',
+  topic: 'api', level: 'senior',
+  q: 'API phân trang dùng cursor (keyset pagination) trả header {{Link}} (RFC 8288) thay vì nhúng cursor trong body JSON. Client nhận {{Link: <https://api.shop.vn/products?cursor=eyJ0IjoiMjAyNi...>; rel="next"}}. Ưu điểm chính của cách này so với nhúng cursor trong body là gì?',
+  options: [
+    'Header Link cho phép client (và trình duyệt, crawler) khám phá phân trang **không cần parse body JSON**, hỗ trợ preload/prefetch tự động',
+    'Header Link bảo mật hơn vì cursor không lộ trong body response',
+    'Header Link giảm kích thước response vì không cần trường nextCursor trong JSON',
+    'Header Link bắt buộc cho tất cả API phân trang theo RFC 9110'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Header Link cho phép khám phá phân trang không cần parse body, hỗ trợ preload/prefetch tự động.**
+ 
+### Tóm tắt
+Header {{Link}} (RFC 8288) cung cấp **siêu dữ liệu liên kết** ở cấp HTTP header. Client (thư viện HTTP, trình duyệt, crawler, công cụ API generic) có thể đọc {{rel="next"}}, {{rel="prev"}}, {{rel="first"}}, {{rel="last"}} **mà không cần hiểu cấu trúc body JSON**. Điều này cho phép:
+- Trình duyệt **prefetch/preload** trang kế tiếp.
+- Crawler/API client generic tự động theo dõi phân trang.
+- Tách biệt logic phân trang khỏi schema response body.
+ 
+### Ví dụ
+~~~text
+Link: <https://api.shop.vn/products?cursor=abc>; rel="next",
+      <https://api.shop.vn/products?cursor=first>; rel="first",
+      <https://api.shop.vn/products?cursor=last>; rel="last"
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Bảo mật hơn**: cursor trong header vẫn lộ (header không mã hóa). Bảo mật cursor nhờ ký HMAC (opaque cursor), không nhờ header.
+- **Giảm kích thước response**: header cũng tốn bytes; lợi ích chính không phải kích thước.
+- **Bắt buộc cho mọi API**: RFC 8288 là **tuỳ chọn**, không bắt buộc. Nhiều API vẫn nhúng cursor trong body (đơn giản cho client tự viết).
+ 
+### Khi nào dùng
+Dùng Link header khi muốn API **generic-friendly** (hỗ trợ công cụ không biết schema body). Với API nội bộ có client tự viết, nhúng cursor trong body JSON ({{nextCursor}}) đơn giản hơn và đủ dùng.
+ 
+> Senior tip: có thể dùng **cả hai** — body JSON có {{nextCursor}} cho client tự viết, header Link cho crawler/generic client. Không xung đột.`
+},
+{
+  id: 'qz-api-123',
+  topic: 'api', level: 'lead',
+  multi: true,
+  q: 'Webhook gửi sự kiện thanh toán tới server đối tác. Để đảm bảo **at-least-once delivery** (gửi ít nhất một lần) và **idempotency** (xử lý nhiều lần giống một lần) ở phía nhận, thiết kế nào đúng? (Chọn 2)',
+  options: [
+    'Phía gửi: retry với exponential backoff cho đến khi nhận 2xx; kèm {{X-Event-Id}} duy nhất cho mỗi sự kiện (không đổi khi retry)',
+    'Phía nhận: lưu {{X-Event-Id}} đã xử lý (với TTL), nếu thấy trùng thì bỏ qua và trả 200 OK',
+    'Phía gửi: chỉ gửi một lần, nếu thất bại thì ghi log và báo ops xử lý thủ công',
+    'Phía nhận: không cần kiểm tra trùng vì HTTP đảm bảo exactly-once',
+    'Phía gửi: dùng {{X-Event-Id}} mới mỗi lần retry để phía nhận phân biệt được lần retry'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: phía gửi retry backoff kèm event ID cố định; phía nhận deduplicate theo event ID.**
+ 
+### Tóm tắt
+Webhook bản chất là **at-least-once** (mạng lỗi, timeout → gửi lại). Để an toàn, cần **idempotency** ở phía nhận: xử lý cùng một sự kiện nhiều lần cho kết quả như một lần.
+ 
+### Vì sao đúng
+- **Phía gửi**: retry với exponential backoff + jitter (tránh thundering herd). **Giữ nguyên {{X-Event-Id}}** (UUID duy nhất cho sự kiện) qua các lần retry. Nếu đổi ID mỗi lần retry, phía nhận không thể deduplicate.
+- **Phía nhận**: khi nhận webhook, kiểm tra {{X-Event-Id}} trong store (Redis/DB) với TTL (ví dụ 7 ngày). Nếu đã có → đã xử lý → trả 200 OK ngay, **không xử lý lại**. Nếu chưa có → xử lý nghiệp vụ → lưu ID → trả 200 OK.
+ 
+### Vì sao các phương án còn lại sai
+- **Chỉ gửi một lần**: mạng không tin cậy; không retry sẽ mất sự kiện khi timeout.
+- **HTTP đảm bảo exactly-once**: sai, HTTP không có cơ chế exactly-once; at-least-once là thực tế.
+- **ID mới mỗi retry**: phá vỡ deduplication; phía nhận sẽ xử lý lặp sự kiện.
+ 
+### Quy trình an toàn
+~~~text
+Gửi: POST /webhook  X-Event-Id: evt-123  (fail, retry 3s)
+     POST /webhook  X-Event-Id: evt-123  (fail, retry 10s)
+     POST /webhook  X-Event-Id: evt-123  (200 OK)
+Nhận: kiểm tra evt-123 trong Redis SETNX (TTL 7 ngày)
+     -> lần 1: chưa có -> xử lý -> lưu -> 200
+     -> lần 2,3: đã có -> bỏ qua -> 200
+~~~
+ 
+> Senior tip: kết hợp HMAC (xem qz-api-019) để xác thực nguồn + event ID để chống replay + idempotency key để chống trùng xử lý. Ba lớp bảo vệ này đi kèm nhau.`
+},
+{
+  id: 'qz-api-124',
+  topic: 'api', level: 'senior',
+  q: 'Server trả {{429 Too Many Requests}} kèm header {{Retry-After: 120}}. Client là thư viện HTTP tự động retry. Theo RFC 9110, giá trị {{Retry-After}} có thể ở hai dạng nào?',
+  options: [
+    'Chỉ được là số giây (delta-seconds)',
+    'Chỉ được là HTTP-date (ví dụ Wed, 21 Oct 2026 07:28:00 GMT)',
+    'Được cả hai: **delta-seconds** (số giây từ giờ hiện tại) **HOẶC HTTP-date** (thời điểm tuyệt đối)',
+    'Phải là ISO 8601 duration (ví dụ PT2M)'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: Retry-After chấp nhận cả delta-seconds (số giây) LẺY HTTP-date.**
+ 
+### Tóm tắt
+Header {{Retry-After}} (RFC 9110) có hai dạng giá trị hợp lệ:
+1. **delta-seconds**: số nguyên không âm — giây từ thời điểm nhận response.
+2. **HTTP-date**: timestamp tuyệt đối — thời điểm client có thể thử lại (format RFC 7231, ví dụ {{Wed, 21 Oct 2026 07:28:00 GMT}}).
+ 
+Client **phải hỗ trợ cả hai** để tuân thủ chuẩn. Thư viện HTTP tốt (Go http.Client, Java HttpClient, Python httpx...) đều parse được cả hai.
+ 
+### Ví dụ
+~~~text
+Retry-After: 120                    # delta-seconds: thử lại sau 120 giây
+Retry-After: Wed, 21 Oct 2026 07:28:00 GMT  # HTTP-date: thử lại sau thời điểm này
+~~~
+ 
+### Vì sao các phương án còn lại sai
+- **Chỉ delta-seconds**: bỏ qua dạng HTTP-date hợp lệ.
+- **Chỉ HTTP-date**: bỏ qua dạng delta-seconds phổ biến hơn.
+- **ISO 8601 duration**: không phải định dạng chuẩn của Retry-After.
+ 
+> Senior tip: khi server trả Retry-After, client nên **giới hạn tối đa** thời gian chờ (ví dụ max 5 phút) để tránh bị treo quá lâu do server cấu hình sai. Kết hợp exponential backoff riêng của client để an toàn hơn.`
+},
+{
+  id: 'qz-api-125',
+  topic: 'api', level: 'lead',
+  multi: true,
+  q: 'Team thiết kế API versioning cho hệ thống microservice. Phát biểu nào đúng về các chiến lược versioning? (Chọn 2)',
+  options: [
+    'Version trong URL path ({{/v1/orders}}, {{/v2/orders}}): dễ thấy, dễ debug, client rõ ràng đang dùng version nào',
+    'Version trong header {{Accept}} ({{application/vnd.shop.v2+json}}): URL sạch, nhưng client khó khám phá và debug (curl cần header phức tạp)',
+    'Version trong query param ({{/orders?version=2}}): được khuyến nghị làm mặc định vì đơn giản và RESTful',
+    'Không versioning, dùng backward-compatible changes seul: đủ cho mọi hệ thống, không bao giờ cần breaking change'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: URL path versioning dễ thấy/dễ debug; Accept header versioning URL sạch nhưng khó debug.**
+ 
+### Tóm tắt
+Ba chiến lược chính versioning API:
+ 
+| Chiến lược | Ví dụ | Ưu điểm | Nhược điểm |
+|---|---|---|---|
+| **URL path** | {{/v1/orders}}, {{/v2/orders}} | Rõ ràng, dễ debug, cache-friendly, client thấy ngay version | URL "bẩn" version, cần route mới cho mỗi version |
+| **Accept header** | {{Accept: application/vnd.shop.v2+json}} | URL sạch, tách version khỏi resource, content negotiation chuẩn | Khó debug (curl -H), client khó khám phá, cache phức tạp (Vary) |
+| **Query param** | {{/orders?version=2}} | Dễ implement, không đổi URL | Không cache-friendly, dễ bị bỏ qua, không RESTful chuẩn |
+ 
+### Vì sao đúng
+- **URL path**: phổ biến nhất cho API public (Stripe, GitHub, AWS...). Dễ test, dễ log, dễ routing.
+- **Accept header**: đúng chuẩn content negotiation (RFC 9110), nhưng chi phí vận hành cao (client phải set header, log khó đọc, CDN cache cần Vary). Thường dùng khi version thay đổi *định dạng* (media type) chứ không phải resource.
+ 
+### Vì sao các phương án còn lại sai
+- **Query param khuyến nghị mặc định**: không; ít dùng cho versioning chính vì cache key phức tạp và dễ bị proxy bỏ qua.
+- **Không versioning, chỉ backward-compatible**: lý tưởng nhưng không thực tế. Breaking change (đổi tên field, xoá field, đổi kiểu dữ liệu) không thể tránh khỏi khi nghiệp vụ tiến hóa. Versioning cho phép chuyển đổi an toàn.
+ 
+### Chiến lược thực tế
+Nhiều API lớn dùng **URL path versioning** cho major version (v1, v2), kết hợp **backward-compatible** cho minor change trong cùng version. Accept header dùng khi cần negotiation đa dạng (JSON, CSV, Protobuf...).
+ 
+> Senior tip: khi ra v2, **không xoá v1 ngay**. Chạy song song, theo dõi traffic v1, thông báo deprecation (header {{Sunset}}, {{Deprecation}}, tài liệu), mới xoá khi traffic v1 về 0.`
+}
 );
 
 
