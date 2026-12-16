@@ -1,6 +1,6 @@
 # T3832R — Fact-check nội dung mới của T3832
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/q-security.js`
 
@@ -30,3 +30,4 @@ Không chỉnh văn phong, độ dài, bố cục; không thêm/xoá câu hỏi.
 ### Blocker (không do task này, không thể tự xử lý theo quy tắc 3 AGENTS.md)
 - `js/data/labs-sql-2.js` trong working tree có lỗi cú pháp (`]`, dòng 8828) do tác vụ khác để lại trước khi tôi nhận task; tại HEAD file này cú pháp OK (`node --check` qua). File này không thuộc quyền sở hữu của T3832R (mà Owns chỉ `js/data/q-security.js`), nên tôi không được sửa.
 - Do labs-sql-2.js lỗi cú pháp, `node scripts/build-light-index.js` crash ngay khi nguồn dữ liệu → không tái sinh được `js/data/index-light.js` (validate báo "đã cũ"). index-light.js đã tham chiếu security-147 (được tái sinh bởi tác vụ khác trước đó). Cần tác vụ sở hữu labs-sql-2.js sửa xong rồi chạy build-light-index.js để validate in ra OK hoàn toàn.
+- 2026-12-16T11:29 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
