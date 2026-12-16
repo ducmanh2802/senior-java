@@ -13727,7 +13727,7 @@ API GET /eta:
 **Model Update Pipeline:**
 - Daily 03:00: Retrain LightGBM với 7 ngày data mới (incremental {{init_model}}).
 - Shadow deployment: Model mới chạy song song 10% traffic, so sánh MAE realtime.
-- Promote nếu MAE tốt hơn hoặc bằng champion, không 나쁜 hơn > 5%.
+- Promote nếu MAE tốt hơn hoặc bằng champion, không kém hơn > 5%.
 
 ### 6. Battery Optimization — Adaptive Location
 Location update là kẻ tiêu tốn pin số 1. Chiến lược **adaptive frequency**:
@@ -18726,6 +18726,334 @@ Tôi tách hệ thống thành ba lớp rõ ràng: phiên là lần làm việc 
     'Tỉ lệ giữ chỗ trùng tăng đột biến trong một giờ, bạn phân biệt khách thật quay lại với tấn công dò CCCD thế nào?'
   ],
   related: ['sd-113', 'sd-107']
-}
+},
+{
+  id: 'sd-118',
+  title: 'Hệ thống phát video theo yêu cầu (VOD): mã hóa đa bitrate, CDN, DRM, theo dõi lượt xem, hết hạn link',
+  kind: 'streaming',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống phát video theo yêu cầu cho nền tảng học trực tuyến và giải trí. Khách hàng tải video lên, hệ thống mã hóa thành nhiều độ phân giải và bitrate (HLS/DASH), phân phối qua CDN toàn cầu, bảo vệ nội dung bằng DRM, theo dõi lượt xem theo từng khách hàng và ngăn chặn chia sẻ link xem trái phép. Đường thẳng đã chạy ở quy mô 100.000 video, 5 triệu lượt xem mỗi ngày. Bài này tập trung vào luồng phát: từ khi người bấm phát cho đến khi khung hình xuất hiện trên màn hình, bao gồm chọn độ phân giải phù hợp với mạng, lấy khóa phát từ máy chủ license DRM, và tính lượt xem chính xác. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ phạm vi: luồng tải lên, mã hóa, phân phối, phát, bảo vệ, theo dõi lượt xem và hết hạn. Functional: người dùng tải video, hệ thống mã hóa thành nhiều bản (360p, 480p, 720p, 1080p), phát trực tuyến qua HLS hoặc DASH, chất lượng tự điều chỉnh theo mạng, chỉ người có quyền mới xem qua DRM, đếm lượt xem theo khách hàng và thiết bị, link xem hết hạn sau khoảng thời gian đề quy định, chặn khu vực theo quốc gia. Non-functional: độ trễ từ bấm phát đến khung hình đầu dưới hai giây ở vùng nội địa, tỷ lệ lỗi phát dưới một phần ngàn, hỗ trợ triệu lượt xem cùng lúc, chi phí lưu video và băng thông CDN kiểm soát được. Out-of-scope: streaming trực tiếp đã có bài riêng, chỉnh sửa video và phụ đề đã có bài riêng, ứng dụng di động riêng lẻ đã có bài riêng.` },
+    { name: 'Estimation', minutes: 5, guide: `Giả định của đề: 100.000 video, trung bình mỗi video 10 phút, bitrate trung bình 2 Mbps sau mã hóa đa chất lượng, dung lượng lưu khoảng 150 MB mỗi video nên tổng khoảng 15 TB. Lượt xem 5 triệu mỗi ngày, mỗi lượt xem trung bình xem 6 phút và kéo khoảng 90 MB dữ liệu nên băng thông xuống khoảng 450 TB mỗi ngày, trung bình khoảng 5.2 GB/giây và đỉnh giờ cao gấp 4 lần khoảng 20 GB/giây. Lưu video gốc tạm trước khi mã hóa thêm khoảng 30 TB. Mã hóa một video 10 phút mất khoảng 3 phút trên một máy transcoder, nên hàng đợi mã hóa dịp tải cao cần nhiều máy song song. CDN tỷ lệ cache hit giả định 85 phần trăm vì video phổ biến được xem nhiều lần, chỉ 15 phần trăm yêu cầu lấy từ gốc.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /videos tải lên và trả video_id; GET /videos/{id}/manifest trả danh sách bản mã hóa và URL playlist HLS/DASH đã ký tạm thời; GET /videos/{id}/segments/{quality}/{index} trả đoạn video qua CDN; POST /drm/license trả khóa phát sau xác thực quyền xem; POST /views ghi nhận lượt xem; GET /videos/{id}/stats xem số lượt xem. Bảng: videos(id, title, uploader_id, status, duration_seconds, created_at, expires_at), video_versions(video_id, quality, bitrate, codec, container, playlist_url, segment_count, file_size_bytes, status), drm_licenses(video_id, key_id, key_version, encrypted_key, license_server_url), view_events(id, video_id, user_id, device_id, watched_seconds, completed, created_at), geo_blocks(country_code, action).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ luồng: Client tải video lên API -> storage tạm -> transcoder sinh nhiều bản HLS/DASH -> lưu vào bucket đối tượng và phân phối qua CDN toàn cầu. Khi phát, Client gọi API lấy manifest đã ký, CDN phục vụ đoạn video, nếu hết cache lấy từ gốc. Để xem video bằng DRM, Client gọi máy chủ license, máy chủ kiểm tra quyền và trả khóa mã hóa, trình phát giải mã đoạn video. Vẽ ~~~seq cho luồng phát có DRM. Tách biệt storage tạm, bucket lưu mã hóa, và cluster transcoder để job mã hóa bị treo không ảnh hưởng phát.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu theo thứ tự: (1) vì sao dùng HLS/DASH thay vì trực tiếp phát file MP4 nguyên bản; (2) thang chất lượng ABR và cách client chuyển chất lượng dựa trên băng thông thực tế chứ không phải theo thiết bị; (3) vì sao CDN cần cache theo từng đoạn thay vì toàn bộ video, và thời gian cache sau khi hết hạn link; (4) luồng DRM: trình phát yêu cầu license, máy chủ kiểm tra quyền và trả khóa, trình phát giải mã từng đoạn, và việc xoay khóa định kỳ; (5) tính lượt xem chính xác: tính khi đã xem đủ ngưỡng thời gian, chống làm giả lượt xem bằng thiết bị và ký hiệu session, không tính lượt xem của chính chủ video; (6) hết hạn link: URL có ký hiệu thời gian và chữ ký, CDN kiểm tra chữ ký trước khi phục vụ; (7) chặn khu vực ở cạnh CDN dựa trên địa chỉ IP của client, không gửi yêu cầu về gốc nếu bị chặn.` }
+  ],
+  rubric: [
+    'Tách biệt luồng tải lên, mã hóa và phát để job mã hóa bị chậm không treo luồng phát',
+    'Dùng HLS hoặc DASH với nhiều bản mã hóa khác nhau để client chọn chất lượng phù hợp mạng',
+    'CDN cache theo đoạn video và theo vùng địa lý để giảm tải về gốc và chi phí băng thông',
+    'URL phát đã ký tạm thời có thời gian hết hạn và chữ ký để không ai chia sẻ link vĩnh viễn',
+    'DRM quy trình lấy license, kiểm tra quyền, trả khóa mã hóa và trình phát giải mã đoạn video',
+    'Tính lượt xem chỉ khi đủ ngưỡng thời gian và chống làm giả bằng thiết bị và ký hiệu session',
+    'Hết hạn link bằng ký hiệu thời gian trong URL và CDN kiểm tra chữ ký trước khi phục vụ',
+    'Chặn khu vực ở cạnh CDN dựa trên địa chỉ IP, không cần gửi yêu cầu về gốc',
+    'Tách storage tạm, bucket lưu mã hóa và cluster transcoder để domino lỗi không lan rộng',
+    'Giám sát độ trễ đầu khung hình, tỷ lệ lỗi phát và tỷ lệ cache hit CDN mỗi vùng'
+  ],
+  reference: `**Tóm tắt:** Phát video theo yêu cầu không phải là đưa toàn bộ file MP4 cho client, mà là cắt video thành nhiều đoạn nhỏ, mã hóa mỗi đoạn ở nhiều chất lượng, phân phối qua CDN, và chỉ cho phép xem khi có license DRM hợp lệ. Client chọn chất lượng theo mạng thực tế qua playlist HLS hoặc DASH, CDN phục vụ đoạn đã cache và lấy từ gốc khi hết cache, máy chủ license trả khóa giải mã sau khi kiểm tra quyền, và lượt xem chỉ được tính khi xem đủ ngưỡng thời gian kèm ký hiệu session để chống làm giả.
 
+### Giải thích thuật ngữ (đọc trước)
+- **HLS (HTTP Live Streaming):** định dạng cắt video thành đoạn nhỏ và dùng file playlist để client biết tải đoạn nào, chất lượng nào.
+- **DASH (Dynamic Adaptive Streaming over HTTP):** tương tự HLS, định dạng mở cho video thích nghi chất lượng theo mạng.
+- **Transcoding:** mã hóa lại video gốc thành nhiều bản khác nhau về độ phân giải và bitrate.
+- **ABR (Adaptive Bitrate Streaming):** client tự chuyển chất lượng cao hoặc thấp tùy băng thông mạng lúc đó.
+- **CDN (Content Delivery Network):** hệ thống máy chủ phân tán ở nhiều vùng để lưu bản sao đoạn video gần người xem.
+- **Cache hit ratio:** tỉ lệ lượt xem được phục vụ trực tiếp từ CDN không cần lấy từ gốc.
+- **DRM (Digital Rights Management):** hệ thống bảo vệ nội dung, chỉ trả khóa giải mã cho người có quyền xem.
+- **License server:** máy chủ cấp khóa giải mã sau khi xác thực người xem có quyền.
+- **Signed URL:** link có chữ ký và thời gian hết hạn, chỉ dùng được trong khoảng thời gian quy định.
+- **Geo-blocking:** chặn phát video theo quốc gia dựa trên địa chỉ IP của người xem.
+
+### Yêu cầu và quy mô
+- 100.000 video, trung bình 10 phút mỗi video, dung lượng lưu khoảng 15 TB.
+- 5 triệu lượt xem mỗi ngày, mỗi lượt xem trung bình 6 phút, khoảng 90 MB dữ liệu, băng thông xuống khoảng 450 TB mỗi ngày.
+- Trung bình khoảng 5.2 GB/giây, giờ cao điểm gấp 4 lần khoảng 20 GB/giây.
+- Độ trễ từ bấm phát đến khung hình đầu dưới hai giây ở vùng nội địa, tỷ lệ lỗi phát dưới một phần ngàn.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Dung lượng lưu video đã mã hóa | 100.000 video x khoảng 150 MB | khoảng 15 TB |
+| Video gốc tạm trước mã hóa | giả định thêm | khoảng 30 TB |
+| Băng thông xuống trung bình | 5 triệu lượt x 90 MB / 86.400 giây | khoảng 5.2 GB/giây |
+| Băng thông giờ cao điểm | trung bình x 4 | khoảng 20 GB/giây |
+| Tỷ lệ cache hit CDN | giả định của đề | khoảng 85 phần trăm |
+| Lấy từ gốc khi hết cache | 15 phần trăm | giữ tải gốc thấp |
+
+Kết luận phải nói thành lời: tài nguyên đắt nhất là băng thông CDN và storage, cluster transcoder chỉ cần đủ để không làm xếp hàng video mới tải lên.
+
+### Luồng phát và bảo vệ
+1. Người dùng bấm phát, trình phát gọi API lấy manifest cho video_id.
+2. API trả playlist HLS/DASH đã ký tạm thời, danh sách các bản chất lượng và URL đoạn.
+3. Trình phát chọn bản chất lượng dựa trên mạng, tải đoạn video qua CDN.
+4. Nếu đoạn hết cache, CDN lấy từ bucket lưu mã hóa ở gốc.
+5. Trước khi phát đoạn được bảo vệ bằng DRM, trình phát gọi máy chủ license, máy chủ kiểm tra quyền và trả khóa mã hóa.
+6. Trình phát giải mã đoạn và hiển thị. Lượt xem được tính khi xem đủ ngưỡng thời gian và có ký hiệu session hợp lệ.
+7. Hết hạn link: URL có ký hiệu thời gian, CDN kiểm tra chữ ký trước khi phục vụ, hết thời gian thì từ chối.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE videos (
+  id             UUID PRIMARY KEY,
+  title          VARCHAR(200) NOT NULL,
+  uploader_id    UUID NOT NULL,
+  status         VARCHAR(20) NOT NULL,
+  duration_seconds INT NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ
+);
+CREATE TABLE video_versions (
+  video_id       UUID NOT NULL,
+  quality        VARCHAR(10) NOT NULL,
+  bitrate        INT NOT NULL,
+  codec          VARCHAR(20) NOT NULL,
+  container      VARCHAR(10) NOT NULL,
+  playlist_url   VARCHAR(500) NOT NULL,
+  segment_count  INT NOT NULL,
+  file_size_bytes BIGINT NOT NULL,
+  status         VARCHAR(20) NOT NULL,
+  PRIMARY KEY (video_id, quality)
+);
+CREATE TABLE drm_licenses (
+  video_id        UUID NOT NULL,
+  key_id          VARCHAR(64) NOT NULL,
+  key_version     INT NOT NULL,
+  encrypted_key   TEXT NOT NULL,
+  license_server_url VARCHAR(300) NOT NULL,
+  PRIMARY KEY (video_id, key_id)
+);
+CREATE TABLE view_events (
+  id             UUID PRIMARY KEY,
+  video_id       UUID NOT NULL,
+  user_id        UUID NOT NULL,
+  device_id      VARCHAR(64),
+  watched_seconds INT NOT NULL,
+  completed      BOOLEAN NOT NULL DEFAULT false,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE geo_blocks (
+  country_code   VARCHAR(2) PRIMARY KEY,
+  action         VARCHAR(10) NOT NULL
+);
+~~~
+Ba điểm phải giải thích khi phỏng vấn. Một là video_versions lưu một dòng cho mỗi chất lượng của cùng một video, client chọn bản phù hợp từ playlist. Hai là drm_licenses chứa khóa đã mã hóa, không lưu khóa thô. Ba là view_events ghi từng lượt xem với thời gian xem và thiết bị để chống làm giả.
+
+### Luồng phát có DRM
+~~~text
+Client -> API: lấy manifest video đã ký
+API --> Client: playlist HLS/DASH kèm URL đoạn
+Client -> CDN: tải đoạn video chất lượng đã chọn
+CDN --> Client: đoạn video, nếu hết cache lấy từ gốc
+Client -> License server: yêu cầu khóa giải mã kèm chứng chỉ quyền
+License server --> Client: khóa mã hóa nếu có quyền
+Client -> Trình phát: giải mã đoạn và hiển thị
+Trình phát -> API: gửi lượt xem khi đủ ngưỡng thời gian
+~~~
+
+~~~seq
+title: Phát video có bảo vệ DRM
+actors: Client | API | CDN | License server | Gốc
+Client -> API: bấm phát, lấy manifest
+API --> Client: playlist đã ký
+Client -> CDN: tải đoạn video
+CDN --> Client: đoạn từ cache
+Client -> License server: yêu cầu khóa giải mã
+License server -> Gốc: kiểm tra quyền xem
+Gốc --> License server: có quyền
+License server --> Client: trả khóa mã hóa
+Client -> Client: giải mã và phát đoạn
+Client -> API: ghi lượt xem khi đủ thời gian
+~~~
+
+### Thang chất lượng ABR và chọn chất lượng
+Trình phát không chọn chất lượng theo loại thiết bị, mà theo băng thông thực tế đo được từ các đoạn trước. Playlist chứa nhiều bản với bitrate tăng dần, trình phát bắt đầu từ bản thấp hoặc trung bình, sau đó nâng hoặc giảm tùy tốc độ tải đoạn gần nhất. Điều này tránh tình trạng đoạn lớn quá trên mạng chậm làm video treo đệm, và không lãng phí băng thông trên mạng nhanh bằng cách đuổi bản cao nhất không cần thiết.
+
+### CDN cache theo đoạn
+Toàn bộ video file MP4 quá lớn để cache làm một khối, nên cắt thành đoạn nhỏ (ví dụ 2 đến 10 giây) và cache từng đoạn. Video phổ biến được xem nhiều lần thì đoạn đầu có cache hit cao, đoạn cuối ít xem hơn có thể hết cache. CDN cũng cache theo vùng để người xem ở cùng thành phố lấy từ máy chủ cạnh gần nhất, giảm độ trễ và chi phí băng thông quốc tế.
+
+### DRM: lấy license và giải mã
+Trình phát không nhận file video thô, mà nhận đoạn đã mã hóa. Trước khi phát, trình phát gửi yêu cầu license đến máy chủ, kèm thông tin thiết bị và chứng chỉ quyền. Máy chủ kiểm tra người dùng đã mua hoặc được phép xem chưa, nếu có trả khóa giải mã được bọc bởi khóa công khai của trình phát. Trình phát dùng khóa riêng để giải mã ra khóa thực, rồi giải mã đoạn video. Việc xoay khóa định kỳ làm giảm rủi ro nếu một khóa bị lộ.
+
+### Tính lượt xem chính xác
+Chỉ tính lượt xem khi khách đã xem đủ ngưỡng thời gian đề quy định, ví dụ 30 giây hoặc 10 phần trăm thời lượng video, để tránh tính nhấn phát vô ý. Mỗi lượt xem đi kèm ký hiệu session và thiết bị để phát hiện làm giả: cùng một thiết bị làm mới liên tục, cùng một IP tạo hàng trăm lượt trong vài phút, hoặc lượt xem không có hành động tương tác đều là dấu hiệu nghi vấn. Không tính lượt xem của chính chủ video hoặc người đã xem video đó trong cùng một ngày quá nhiều lần.
+
+### Hết hạn link và chữ ký
+URL phát chứa ký hiệu thời gian hết hạn và chữ ký tạo ra từ khóa bí mật chỉ có API và CDN biết. CDN kiểm tra chữ ký trước khi phục vụ đoạn, nếu hết thời gian hoặc chữ ký sai thì từ chối. Điều này ngăn người dùng chia sẻ link xem vĩnh viễn trên mạng xã hội. Khi khách muốn xem lại sau thời gian hết hạn, phải gọi API lại để nhận link mới.
+
+### Chặn khu vực theo quốc gia
+CDN lấy địa chỉ IP của người xem, tra bảng quốc gia và so với danh sách chặn. Nếu quốc gia bị chặn, CDN từ chối ngay tại cạnh mà không gửi yêu cầu về gốc, tiết kiệm băng thông và giảm tải gốc. Lưu ý địa chỉ IP không phải luôn chính xác 100 phần trăm do VPN và proxy, nên chính sách chặn khu vực nên có đường khiếu nại và không dùng làm cơ sở duy nhất để kết luận gian lận.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Một máy transcoder treo | Video mới tải lên không được mã hóa kịp | Tách cluster transcoder, job thất bại quay lại hàng đợi và chạy trên máy khác |
+| Nút cache CDN lỗi một vùng | Người xem ở vùng đó phải lấy từ gốc, tăng tải gốc | CDN tự chuyển sang vùng khác hoặc điều hướng lưu lượng, cảnh báo đội vận hành |
+| Máy chủ license down | Không ai có thể xem video bảo vệ DRM | Sao lưu máy chủ license nhiều vùng, chuyển lưu lượng khi một vùng thất bại |
+| Link hết hạn giữa lúc xem | Đoạn kế tiếp bị từ chối, video dừng | Trình phát gọi API nhận link mới trước khi hết hạn, không đợi đến giây cuối |
+| Làm giả lượt xem | Số liệu xem sai, ảnh hưởng doanh thu và báo cáo | Chỉ tính xem đủ ngưỡng, dùng ký hiệu thiết bị và session, chặn IP và thiết bị nghi vấn |
+
+### Giám sát
+- Độ trễ từ bấm phát đến khung hình đầu theo từng vùng và chất lượng.
+- Tỷ lệ lỗi phát theo từng bước: lấy manifest, tải đoạn, lấy license, giải mã.
+- Tỷ lệ cache hit CDN theo từng vùng, cảnh báo khi giảm bất thường.
+- Số lượt xem thực và số lượt xem bị chặn do nghi làm giả theo ngày.
+- Tải về từ gốc theo từng video phổ biến, để biết video nào cần giữ cache lâu hơn.
+
+### Ví dụ đời thực
+Một nền tảng học trực tuyến giả định có 100.000 bài giảng video, 5 triệu lượt xem mỗi ngày. Trước khi dùng CDN và mã hóa đa chất lượng, học sinh ở khu vực xa bị treo nhiều vì tải toàn bộ video MP4 từ một máy chủ duy nhất, và một số học sinh chia sẻ link xem trên mạng xã hội khiến người không phải học sinh cũng xem miễn phí. Sau khi chuyển sang HLS, CDN toàn cầu, URL đã ký hết hạn và DRM, độ trễ đầu khung hình giảm từ hơn 10 giây xuống dưới hai giây ở vùng nội địa, tỷ lệ lỗi phát dưới một phần ngàn, và số lượt xem trái phép giảm đáng kể. Con số ở đây là minh họa vận hành, điểm phỏng vấn muốn nghe là bạn đo tỷ lệ cache hit, độ trễ đầu khung hình và lượt xem thực sau khi chống làm giả, chứ không chỉ khoe đã phân phối được nhiều video.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi chia hệ thống thành ba phần rõ ràng: phần tải lên và mã hóa sinh nhiều bản HLS/DASH, phần phân phối qua CDN toàn cầu cache theo đoạn, và phần phát có DRM để chỉ người có quyền mới xem. Client chọn chất lượng theo mạng thực tế qua playlist, CDN phục vụ đoạn đã cache và lấy từ gốc khi hết cache, máy chủ license trả khóa giải mã sau khi kiểm tra quyền. Lượt xem chỉ tính khi xem đủ ngưỡng thời gian kèm ký hiệu thiết bị và session để chống làm giả. Link xem đã ký có thời gian hết hạn và CDN kiểm tra chữ ký trước khi phục vụ, ngăn chia sẻ link vĩnh viễn. Chặn khu vực ở cạnh CDN dựa trên địa chỉ IP, không gửi yêu cầu về gốc nếu bị chặn. Tôi giám sát độ trễ đầu khung hình, tỷ lệ lỗi phát, tỷ lệ cache hit CDN và lượt xem thực sau khi chống làm giả.
+
+> Senior tip: sai lầm đắt nhất trong hệ thống phát video là cố gắng cache toàn bộ file video lớn làm một khối trên CDN. Nên cắt thành đoạn nhỏ và cache từng đoạn, vì đoạn phổ biến được xem nhiều lần thì có giá trị cache cao, còn đoạn cuối ít xem không cần giữ lâu. Càng quan trọng, không nên chọn chất lượng video theo loại thiết bị, mà phải để client tự điều chỉnh theo băng thông mạng thực tế, nếu không sẽ gây treo đệm trên mạng chậm hoặc lãng phí băng thông trên mạng nhanh.`,
+  followups: [
+    'Nếu một video được xem bởi hàng triệu người trong cùng một giờ, bạn giữ cache thế nào mà không làm hết bộ nhớ CDN?',
+    'Khách dùng VPN để vượt qua chặn khu vực, bạn phát hiện và xử lý thế nào mà không chặn oan khách thật?',
+    'Máy chủ license bị tấn công từ chối dịch vụ, bạn sao cho hệ thống xem DRM vẫn hoạt động?',
+    'Lượt xem bị làm giả bằng hàng nghìn thiết bị ảo, bạn phát hiện mẫu lệnh và chặn thế nào?',
+    'Hết hạn link xem giữa lúc khách đang xem, bạn làm sao video không gián đoạn?'
+  ],
+  related: []
+},
+{
+  id: 'sd-119',
+  title: 'Hệ thống theo dõi phân tán (distributed tracing) cho dịch vụ vi mô: OpenTelemetry, lấy mẫu, lưu trữ truy vết và cảnh báo độ trễ cao',
+  kind: 'observability',
+  level: 'senior',
+  prompt: `Bạn thiết kế hệ thống theo dõi phân tán cho nền tảng dịch vụ vi mô gồm hơn 200 dịch vụ, mỗi yêu cầu của khách đi qua nhiều dịch vụ và cơ sở dữ liệu. Khi yêu cầu chậm hoặc thất bại, đội vận hành cần truy vết toàn bộ hành trình của yêu cầu giữa các dịch vụ, xem mỗi bước tốn bao lâu, và tìm điểm nghẽn. Hệ thống phải hỗ trợ lấy mẫu để không lưu hết mọi yêu cầu, truy vết theo traceId và serviceName, và cảnh báo khi độ trễ cao bất thường. Đường thẳng đã chạy ở quy mô 100 triệu yêu cầu mỗi ngày, hơn 200 dịch vụ. Bài này tập trung vào luồng truy vết: từ khi ứng dụng khách tạo traceId, các dịch vụ truyền ngữ cảnh theo W3C trace context, bộ thu thu thập span, lưu trữ cột, và truy vết theo traceId. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ phạm vi: instrumentation, lấy mẫu, lưu trữ, truy vết, cảnh báo. Functional: mỗi yêu cầu có traceId duy nhất, mỗi bước trong dịch vụ là span có spanId và parentId, ngữ cảnh truyền giữa dịch vụ theo W3C trace context, lấy mẫu theo tỷ lệ đề quy định (ví dụ 10 phần trăm yêu cầu, 100 phần trăm yêu cầu lỗi), lưu span để truy vết sau này, truy vết theo traceId, serviceName, operationName và thời gian, cảnh báo khi độ trễ p95 của một dịch vụ vượt ngưỡng. Non-functional: chi phí thêm cho mỗi yêu cầu dưới một phần trăm, lưu trữ dữ liệu truy vết 7 đến 30 ngày, truy vết trả về trong giây, không làm chậm dịch vụ nghiệp vụ. Out-of-scope: thu thập số liệu theo thời gian đã có bài riêng, ghi log tập trung đã có bài riêng, giám sát trải nghiệm người dùng cuối đã có bài riêng.` },
+    { name: 'Estimation', minutes: 5, guide: `Giả định của đề: 100 triệu yêu cầu mỗi ngày, mỗi yêu cầu đi qua trung bình 6 dịch vụ nên tạo khoảng 600 triệu span mỗi ngày. Lấy mẫu 10 phần trăm yêu cầu bình thường và 100 phần trăm yêu cầu lỗi, giả định 1 phần trăm yêu cầu lỗi thì lưu khoảng 61 triệu span mỗi ngày. Mỗi span khoảng 500 byte nên dung lượng lưu khoảng 30 GB mỗi ngày, lưu 7 ngày khoảng 210 GB và 30 ngày khoảng 900 GB. Truy vết theo traceId cần chỉ mục trên traceId và thời gian. Bộ thu thu thập span cần xử lý khoảng 7.000 span/giây trung bình và đỉnh giờ gấp 5 lần.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /v1/traces gửi span từ bộ thu; GET /v1/traces/{traceId} trả toàn bộ span của một truy vết; GET /v1/traces lọc theo serviceName, operationName, thời gian, độ trễ, lỗi; GET /v1/services trả danh sách dịch vụ và quan hệ; POST /v1/alerts tạo cảnh báo độ trễ. Bảng: traces(trace_id, root_service_id, root_operation_name, start_time, duration_ms, status, service_count), spans(span_id, trace_id, parent_span_id, service_id, operation_name, start_time, duration_ms, status, kind, attributes), span_links(trace_id, span_id, linked_trace_id, linked_span_id), service_map(service_id, caller_service_id, callee_service_id, request_count, error_count, avg_duration_ms), alerts(alert_id, service_id, metric, threshold, duration, enabled).` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ luồng: ứng dụng khách và dịch vụ nghiệp vụ dùng SDK OpenTelemetry tạo span và truyền ngữ cảnh qua header W3C trace context, gửi span đến bộ thu thu thập (collector), bộ thu gộp và gửi đến hệ thống lưu trữ cột (ví dụ ClickHouse hoặc Elasticsearch), truy vết qua API truy vấn. Vẽ ~~~seq cho ngữ cảnh truyền giữa ba dịch vụ. Tách biệt bộ thu thu thập, lưu trữ và truy vấn để bộ thu bị quá tải không ảnh hưởng dịch vụ nghiệp vụ, và lấy mẫu ở bộ thu để không gửi hết span về lưu trữ.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu theo thứ tự: (1) tại sao traceId và spanId phải duy nhất toàn hệ thống và dùng mã băm ngẫu nhiên (traceId 128 bit, spanId 64 bit); (2) ngữ cảnh truyền theo W3C trace context qua header HTTP, các dịch vụ không cần biết nhau nhưng vẫn liên kết span; (3) lấy mẫu ở đầu (head-based) lấy trước khi biết kết quả, lấy mẫu ở cuối (tail-based) giữ toàn bộ span của yêu cầu lỗi hoặc chậm, kết hợp hai kiểu; (4) lưu trữ cột cho truy vết nhanh theo traceId và serviceName, chỉ mục phù hợp; (5) suy ra bản đồ dịch vụ từ span theo caller và callee, không cần cấu hình thủ công; (6) cảnh báo độ trễ p95 theo từng dịch vụ và từng thao tác, không dùng trung bình vì bị che một điểm nghẽn; (7) chi phí instrumentation thấp bằng cách gửi span không đồng bộ và bỏ qua khi dịch vụ bận.` }
+  ],
+  rubric: [
+    'Mỗi yêu cầu có traceId duy nhất, mỗi bước là span có spanId và parentId để liên kết thành cây',
+    'Ngữ cảnh truyền giữa dịch vụ theo W3C trace context qua header HTTP, không cần dịch vụ biết nhau',
+    'Lấy mẫu để không lưu hết: tỷ lệ yêu cầu bình thường và tỷ lệ cao hơn cho yêu cầu lỗi hoặc chậm',
+    'Lưu trữ cột với chỉ mục trên traceId, serviceName, operationName và thời gian',
+    'Truy vết theo traceId xem toàn bộ hành trình và thời gian mỗi bước',
+    'Suy ra bản đồ dịch vụ từ span theo caller và callee, không cấu hình thủ công',
+    'Cảnh báo độ trễ p95 theo từng dịch vụ và thao tác, không dùng trung bình',
+    'Chi phí instrumentation thấp, gửi span không đồng bộ và bỏ qua khi dịch vụ bận',
+    'Tách biệt bộ thu thu thập, lưu trữ và truy vấn để domino lỗi không lan rộng',
+    'Lưu dữ liệu truy vết 7 đến 30 ngày và xóa theo vòng đời'
+  ],
+  reference: `**Tóm tắt:** Theo dõi phân tán gắn mỗi yêu cầu của khách một traceId duy nhất, mỗi bước xử lý trong một dịch vụ là một span có spanId và parentId, các span được liên kết thành cây qua ngữ cảnh truyền theo W3C trace context. Bộ thu thu thập span từ các dịch vụ, lưu vào hệ thống cột, và cho phép truy vết theo traceId để thấy toàn bộ hành trình và thời gian mỗi bước. Lấy mẫu kiểm soát chi phí lưu trữ, bản đồ dịch vụ được suy ra tự động từ quan hệ caller-callee, và cảnh báo dựa trên độ trễ p95 chứ không phải trung bình.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Trace ID:** mã duy nhất gắn cho toàn bộ hành trình của một yêu cầu qua nhiều dịch vụ, tất cả span của cùng một yêu cầu có cùng traceId.
+- **Span ID:** mã duy nhất của một bước xử lý trong một dịch vụ, có thời gian bắt đầu và thời gian kết thúc.
+- **Parent ID:** spanId của bước gọi trước, dùng để nối các span thành cây theo thứ tự gọi.
+- **W3C trace context:** tiêu chuẩn truyền ngữ cảnh truy vết qua header HTTP, ví dụ traceparent và tracestate.
+- **Span:** một đơn vị công việc trong một dịch vụ, ghi tên thao tác, thời gian bắt đầu, thời gian kết thúc, trạng thái và thuộc tính.
+- **Lấy mẫu (sampling):** chỉ lưu một phần span để kiểm soát chi phí, ví dụ 10 phần trăm yêu cầu bình thường và 100 phần trăm yêu cầu lỗi.
+- **Head-based sampling:** quyết định lưu hay không ngay khi yêu cầu bắt đầu, trước khi biết kết quả.
+- **Tail-based sampling:** đợi toàn bộ span của yêu cầu đến, sau đó quyết định lưu dựa trên kết quả (lỗi hoặc chậm).
+- **Bản đồ dịch vụ (service map):** hình vẽ các dịch vụ và quan hệ gọi nhau, suy ra từ span caller-callee.
+- **p95 độ trễ:** độ trễ mà 95 phần trăm yêu cầu nhanh hơn, dùng để phát hiện điểm nghẽn không bị trung bình che đi.
+
+### Yêu cầu và quy mô
+- 100 triệu yêu cầu mỗi ngày, hơn 200 dịch vụ.
+- Mỗi yêu cầu đi qua trung bình 6 dịch vụ, tạo khoảng 600 triệu span mỗi ngày.
+- Lưu khoảng 61 triệu span mỗi ngày sau lấy mẫu, mỗi span 500 byte, khoảng 30 GB mỗi ngày.
+- Lưu 7 ngày khoảng 210 GB, lưu 30 ngày khoảng 900 GB.
+- Bộ thu xử lý khoảng 7.000 span/giây trung bình, đỉnh giờ gấp 5 lần.
+- Chi phí thêm cho mỗi yêu cầu dưới một phần trăm.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Span tạo mỗi ngày | 100 triệu yêu cầu x 6 dịch vụ | khoảng 600 triệu span/ngày |
+| Span lưu sau lấy mẫu | 600 triệu x khoảng 10 phần trăm cộng span lỗi | khoảng 61 triệu span/ngày |
+| Dung lượng lưu mỗi ngày | 61 triệu span x 500 byte | khoảng 30 GB/ngày |
+| Lưu 7 ngày | 30 GB x 7 | khoảng 210 GB |
+| Lưu 30 ngày | 30 GB x 30 | khoảng 900 GB |
+| Bộ thu trung bình | 600 triệu span / 86.400 giây | khoảng 7.000 span/giây |
+
+Kết luận phải nói thành lời: lấy mẫu là chìa khóa kiểm soát chi phí, chỉ lưu toàn bộ span của yêu cầu lỗi hoặc chậm, còn yêu cầu bình thường lấy mẫu thấp để vẫn thấy bản đồ dịch vụ và độ trễ tổng thể.
+
+### Luồng truy vết
+~~~text
+Dịch vụ A -> SDK tạo span, traceId mới, gửi header W3C
+Dịch vụ A -> Dịch vụ B: gọi kèm header trace context
+Dịch vụ B -> SDK tạo span, parentId là span của A
+Dịch vụ B -> Cơ sở dữ liệu: truy vấn, tạo span loại client
+Dịch vụ B --> Dịch vụ A: trả kết quả
+Tất cả dịch vụ -> Bộ thu thu thập: gửi span không đồng bộ
+Bộ thu thu thập -> Lưu trữ cột: ghi span theo traceId
+Người vận hành -> API truy vấn: tìm theo traceId
+API --> Người vận hành: toàn bộ span của yêu cầu và thời gian mỗi bước
+~~~
+
+~~~seq
+title: Ngữ cảnh truy vết truyền qua ba dịch vụ
+actors: Dịch vụ A | Dịch vụ B | Cơ sở dữ liệu | Bộ thu | Lưu trữ
+Dịch vụ A -> Dịch vụ B: gọi API kèm header traceparent
+Dịch vụ B -> Cơ sở dữ liệu: truy vấn kèm trace context
+Cơ sở dữ liệu --> Dịch vụ B: trả kết quả
+Dịch vụ B --> Dịch vụ A: trả phản hồi
+Dịch vụ A -> Bộ thu: gửi span A
+Dịch vụ B -> Bộ thu: gửi span B
+Cơ sở dữ liệu -> Bộ thu: gửi span truy vấn
+Bộ thu -> Lưu trữ: ghi span theo traceId
+~~~
+
+### Trace ID và Span ID duy nhất
+TraceId phải duy nhất toàn hệ thống để không nhẫn lẫn hai yêu cầu khác nhau. Dùng mã băm ngẫu nhiên 64 bit hoặc 128 bit, không dùng số tự động tăng vì dễ bị trả lại khi khởi động lại dịch vụ. SpanId duy nhất trong phạm vi một traceId, dùng để liên kết cha con. ParentId là spanId của bước gọi trước, khi không có cha thì là trace gốc. Cây span cho thấy thứ tự gọi và thời gian mỗi bước, từ đó thấy dịch vụ nào làm chậm yêu cầu.
+
+### Ngữ cảnh truyền theo W3C trace context
+Các dịch vụ truyền trace context qua header HTTP, ví dụ traceparent chứa phiên bản, traceId, spanId và cờ lấy mẫu. Dịch vụ nhận header, tạo span mới gắn traceId từ header và parentId là spanId của bước gọi trước, sau đó truyền header tiếp khi gọi dịch vụ khác. Các dịch vụ không cần biết nhau hoặc cùng dùng một thư viện, chỉ cần tuân thủ tiêu chuẩn header là đủ để liên kết span thành cây theo yêu cầu của khách.
+
+### Lấy mẫu: head-based và tail-based
+Lấy mẫu ở đầu (head-based) quyết định lưu hay không ngay khi yêu cầu bắt đầu, ví dụ 10 phần trăm yêu cầu. Lợi điểm là đơn giản và kiểm soát chi phí trước, nhược điểm là có thể bỏ qua yêu cầu lỗi hoặc chậm nếu lấy mẫu không chọn chúng. Lấy mẫu ở cuối (tail-based) đợi toàn bộ span của yêu cầu đến, sau đó quyết định lưu dựa trên kết quả: yêu cầu lỗi, độ trễ cao, hoặc có tiêu chí đặc biệt thì lưu 100 phần trăm. Kết hợp hai kiểu: lấy mẫu thấp ở đầu để thấy bản đồ dịch vụ, lấy mẫu cao ở cuối cho yêu cầu lỗi và chậm.
+
+### Lưu trữ cột và truy vết
+Lưu span vào hệ thống cột (ví dụ ClickHouse hoặc Elasticsearch) với chỉ mục trên traceId, serviceName, operationName và thời gian. Truy vết theo traceId lấy toàn bộ span của yêu cầu, sắp xếp theo thời gian bắt đầu, và hiển thị cây gọi với thời gian mỗi bước. Chỉ mục phù hợp giúp truy vết trả về trong giây dù có hàng chục triệu span. Lưu dữ liệu 7 đến 30 ngày và xóa theo vòng đời để kiểm soát chi phí storage.
+
+### Bản đồ dịch vụ tự động
+Suy ra bản đồ dịch vụ từ span: mỗi span có service_id và nếu có parent_span_id của dịch vụ khác thì có quan hệ caller-callee. Tổng hợp số lần gọi, số lỗi và độ trễ trung bình theo cặp dịch vụ để vẽ bản đồ. Không cần cấu hình thủ công, bản đồ tự cập nhật khi dịch vụ mới được thêm hoặc thay đổi. Bản đồ giúp thấy dịch vụ nào gọi nhiều nhất và điểm nghẽn có thể nằm ở đâu.
+
+### Cảnh báo độ trễ
+Cảnh báo dựa trên độ trễ p95 của từng dịch vụ và từng thao tác, không dùng trung bình vì trung bình có thể bị một số yêu cầu cực kỳ chậm hoặc cực kỳ nhanh che đi điểm nghẽn thực sự. p95 nghĩa là 95 phần trăm yêu cầu nhanh hơn con số này, còn lại 5 phần trăm chậm hơn. Cảnh báo khi p95 vượt ngưỡng qua một khoảng thời gian để tránh báo nhầm do nhịp động bình thường. Cảnh báo theo từng thao tác giúp biết thao tác nào trong dịch vụ gây chậm, chứ không chỉ biết dịch vụ nào chậm.
+
+### Chi phí instrumentation thấp
+SDK tạo span và gửi đến bộ thu không đồng bộ, không làm chậm xử lý yêu cầu chính. Khi dịch vụ bận hoặc bộ thu không phản hồi, SDK bỏ qua span thay vì chặn yêu cầu. Thuộc tính span chỉ ghi thông tin cần thiết, không lưu toàn bộ nội dung yêu cầu hoặc phản hồi để tránh rò rỉ dữ liệu nhạy cảm và làm tăng kích thước span.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Bộ thu thu thập down | Span không được gửi, mất dữ liệu truy vết | Dịch vụ gửi span vào hàng đợi cục bộ, bộ thu quay lại lấy lại, hàng đợi đầy thì bỏ qua span cũ |
+| Lưu trữ cột quá tải | Truy vết chậm hoặc không trả về | Tách nhóm lưu trữ theo thời gian, truy vết dữ liệu gần nhất ưu tiên, mở rộng lưu trữ |
+| Lấy mẫu quá thấp | Thiếu span cho yêu cầu lỗi, không thấy điểm nghẽn | Tăng tỷ lệ lấy mẫu cho yêu cầu lỗi và chậm, theo dõi tỷ lệ span bị mất |
+| TraceId trùng nhau | Hai yêu cầu khác nhau bị gộp thành một cây | Dùng mã ngẫu nhiên đủ dài, kiểm tra va chạm khi ghi span |
+| Span không có parentId | Cây span bị đứt, không thấy toàn bộ hành trình | SDK đảm bảo mỗi span không phải gốc đều có parentId, log cảnh báo nếu thiếu |
+
+### Giám sát
+- Số span tạo, gửi và lưu mỗi ngày theo từng dịch vụ.
+- Tỷ lệ span bị mất do bộ thu down hoặc hàng đợi đầy.
+- Độ trễ p95 theo từng dịch vụ và từng thao tác, cảnh báo khi vượt ngưỡng.
+- Số truy vết theo traceId mỗi ngày và thời gian trả về truy vết.
+- Bản đồ dịch vụ thay đổi theo thời gian, phát hiện dịch vụ mới hoặc quan hệ gọi bất thường.
+
+### Ví dụ đời thực
+Một nền tảng thương mại điện tử giả định có hơn 200 dịch vụ vi mô, 100 triệu yêu cầu mỗi ngày. Khi khách phàn nàn thanh toán chậm, đội vận hành trước đây phải hỏi từng đội quản trị dịch vụ và ghép log theo thời gian, mất vài giờ vẫn không tìm được nguyên nhân. Sau khi đưa hệ thống theo dõi phân tán, họ nhập traceId của yêu cầu thanh toán, thấy toàn bộ hành trình: dịch vụ thanh toán gọi dịch vụ tích điểm, dịch vụ tích điểm gọi cơ sở dữ liệu chậm do chỉ mục thiếu, độ trễ 80 phần trăm ở bước truy vấn cơ sở dữ liệu. Sau khi thêm chỉ mục, độ trễ p95 của dịch vụ tích điểm giảm từ hai giây xuống 200 mili giây. Con số ở đây là minh họa vận hành, điểm phỏng vấn muốn nghe là bạn dùng traceId để truy vết toàn bộ hành trình, thấy bước nào chậm nhất, và đo p95 chứ không phải trung bình.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi gắn mỗi yêu cầu của khách một traceId duy nhất, mỗi bước trong một dịch vụ là một span có spanId và parentId, các span được liên kết thành cây qua header W3C trace context truyền giữa dịch vụ. Bộ thu thu thập span không đồng bộ, lưu vào hệ thống cột với chỉ mục trên traceId và serviceName. Lấy mẫu kiểm soát chi phí: lấy mẫu thấp cho yêu cầu bình thường, lấy mẫu cao cho yêu cầu lỗi hoặc chậm. Truy vết theo traceId thấy toàn bộ hành trình và thời gian mỗi bước. Bản đồ dịch vụ được suy ra tự động từ quan hệ caller-callee. Cảnh báo dựa trên độ trễ p95 theo từng dịch vụ và thao tác, không dùng trung bình. Tôi đảm bảo chi phí instrumentation thấp bằng cách gửi span không đồng bộ và bỏ qua khi dịch vụ bận.
+
+> Senior tip: sai lầm đắt nhất trong theo dõi phân tán là lưu hết mọi span của mọi yêu cầu, chi phí storage và truy vấn sẽ tăng không kiểm soát. Nên lấy mẫu thông minh: tỷ lệ thấp cho yêu cầu bình thường để vẫn thấy bản đồ dịch vụ và độ trễ tổng thể, tỷ lệ cao cho yêu cầu lỗi và chậm để tìm điểm nghẽn. Càng quan trọng, cảnh báo dựa trên độ trễ p95 chứ không phải trung bình, vì trung bình có thể bị một số yêu cầu cực kỳ chậm che đi điểm nghẽn thực sự đối với đa số khách.`,
+  followups: [
+    'Nếu một yêu cầu đi qua nhiều vùng địa lý, bạn lấy mẫu và lưu span thế nào để tuân thủ quy định dữ liệu không được chuyển qua ranh giới?',
+    'Hai dịch vụ dùng ngôn ngữ lập trình khác nhau, bạn đảm bảo ngữ cảnh truy vết vẫn được truyền đúng không?',
+    'Lấy mẫu ở cuối cần đợi toàn bộ span đến, bạn xử lý thế nào khi một dịch vụ không gửi span hoặc gửi trễ?',
+    'Số lượng dịch vụ tăng từ 200 lên 500, bản đồ dịch vụ và truy vết theo traceId mở rộng thế nào?',
+    'TraceId bị lộ ra log hoặc URL, bạn ngăn chặn rò rỉ thông tin nội bộ hệ thống thế nào?'
+  ],
+  related: []
+}
 ];
+

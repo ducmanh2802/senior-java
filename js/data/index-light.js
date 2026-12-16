@@ -4884,6 +4884,8 @@ window.DATA_INDEX = {
     {"id":"sd-115","title":"Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)"},
     {"id":"sd-116","title":"BNPL khi kỳ đầu vỡ: retry auto-debit theo ngày lương, cam kết trả nợ và cơ cấu lại lịch có kiểm soát"},
     {"id":"sd-117","title":"eKYC mở tài khoản: một người nhiều hồ sơ — khôi phục phiên bỏ dở và chống mở trùng khi nộp song song"},
+    {"id":"sd-118","title":"Hệ thống phát video theo yêu cầu (VOD): mã hóa đa bitrate, CDN, DRM, theo dõi lượt xem, hết hạn link"},
+    {"id":"sd-119","title":"Hệ thống theo dõi phân tán (distributed tracing) cho dịch vụ vi mô: OpenTelemetry, lấy mẫu, lưu trữ truy vết và cảnh báo độ trễ cao"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
