@@ -9609,4 +9609,324 @@ Trong JUnit thật, mẫu này tương ứng với việc tạo fixture mới tr
   related: ['testing-002', 'testing-009'],
   tags: ['flaky test', 'fixture isolation', 'shared state', 'test order', 'quarantine', 'deterministic'],
 },
+{
+  id: 'lesson-testing-027',
+  track: 'testing',
+  order: 27,
+  title: 'Test double cho cổng thanh toán: stub có điều kiện theo đầu vào, fake outbox và spy ghi số tiền',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Phân biệt được stub có điều kiện (kết quả phụ thuộc tham số), fake có trạng thái và spy ghi lại lời gọi ngay trong một luồng thanh toán',
+    'Tự viết được ConditionalPaymentGateway trả APPROVED/DECLINED/ném timeout theo hậu tố thẻ và đếm số lần gọi kèm số tiền',
+    'Tự viết được FakeMailOutbox lưu thư trong bộ nhớ để test khẳng định bằng trạng thái cuối thay vì verify thứ tự gọi',
+    'Chốt được hợp đồng ba nhánh của CheckoutService: duyệt, từ chối và timeout, gồm trạng thái đơn và việc có gửi thư hay không',
+  ],
+  body: `**Tóm tắt:** Cổng thanh toán (payment gateway — dịch vụ bên ngoài xử lý thẻ và trừ tiền) là nơi mà một stub **có điều kiện** phát huy tác dụng: kết quả trả về phụ thuộc vào tham số đầu vào, chẳng hạn thẻ kết thúc bằng {{0002}} thì bị từ chối, thẻ kết thúc bằng {{9999}} thì cổng không trả lời (timeout), còn lại đều được duyệt. Kết hợp với **fake outbox** — một hộp thư giả lưu thư trong bộ nhớ để test đọc lại trạng thái cuối — bạn kiểm thử được cả ba nhánh nghiệp vụ của luồng thanh toán mà không gọi cổng thật lần nào.
+
+### Vì sao cổng thanh toán không bao giờ được gọi thật trong unit test
+Một unit test (kiểm thử mức đơn vị) chỉ nên kiểm tra logic của **một** lớp. CheckoutService của bài này làm ba việc: gọi cổng thanh toán, lưu trạng thái đơn và xếp thư xác nhận vào outbox (**outbox** là nơi chứa tạm các thư chuẩn bị gửi, để việc ghi đơn và việc xếp thư đi cùng nhau thay vì phải gửi thư ngay lập tức). Nếu test gọi cổng thật, nó sẽ chậm (đợi mạng), chỉ chạy được khi có mạng và có tài khoản sandbox (môi trường thử của cổng), và quan trọng nhất: bạn **không điều khiển được** cổng trả lời thế nào. Muốn tái hiện nhánh "thẻ bị từ chối" hay "cổng im lặng quá lâu" tại thời điểm bạn cần thì gần như không thể.
+
+Ba nhánh đó chính là thứ nghiệp vụ bắt buộc phải test:
+
+| Nhánh | Cổng trả lời | Đơn phải thành | Thư xác nhận |
+|---|---|---|---|
+| Duyệt (approved) | Chấp nhận trừ tiền | {{CONFIRMED}} | Gửi đúng một thư |
+| Từ chối (declined) | Không trừ được tiền | {{FAILED}} | Không gửi |
+| Timeout | Không có phản hồi trong thời hạn chờ | {{PENDING}} | Không gửi, chờ đối soát |
+
+Để lái cả ba nhánh trong test, ta cần một stub mà kết quả **thay đổi theo đầu vào** — đó là stub có điều kiện.
+
+### Ba vai trò double trong cùng một luồng
+Bài 013 đã phân biệt dummy, stub, spy, mock và fake theo mục đích. Bài này ghép ba loại vào một luồng cụ thể. Chú ý rằng một đối tượng viết tay có thể đóng **đồng thời** hai vai trò:
+
+| Đối tượng | Vai trò chính | Vì sao |
+|---|---|---|
+| ConditionalPaymentGateway | Stub có điều kiện + spy | Trả kết quả theo hậu tố thẻ (stub), lại ghi {{attempts}}, {{lastCard}}, {{lastAmount}} để test kiểm tra sau (spy) |
+| FakeMailOutbox | Fake (có trạng thái) | Lưu thư thật vào danh sách trong bộ nhớ; test đọc lại danh sách thay vì đặt kỳ vọng trước (mock) |
+| Bản đồ trạng thái đơn trong service | Trạng thái để khẳng định | Test đọc {{statusOf(orderId)}} sau khi chạy — đây là khẳng định bằng trạng thái cuối (state verification) |
+
+Ranh giới giữa các loại khá mờ khi viết tay, và đó là chuyện bình thường: điều quan trọng là **mỗi khẳng định trong test đang dựa vào bằng chứng nào** — trạng thái cuối, hay chuyện một lời gọi đã xảy ra với đúng tham số.
+
+### Stub có điều kiện: kết quả phụ thuộc tham số
+Stub thường gặp trả **một** giá trị cố định (cổng luôn duyệt). Stub có điều kiện trả giá trị khác nhau tùy tham số — trong Mockito nó tương ứng với {{thenAnswer}}, còn viết tay thì là một bảng quyết định theo hậu tố thẻ:
+
+~~~java
+class ConditionalPaymentGateway implements PaymentGateway {
+    private int attempts;
+    private String lastCard;
+    private long lastAmount;
+
+    @Override public PaymentResult charge(String cardNumber, long amountVnd) {
+        attempts++;                       // ghi lại lời gọi (vai trò spy)
+        lastCard = cardNumber;
+        lastAmount = amountVnd;
+        if (cardNumber.endsWith("9999")) {          // kịch bản: cổng im lặng
+            throw new GatewayTimeoutException("gateway timeout");
+        }
+        if (cardNumber.endsWith("0002")) {          // kịch bản: thẻ bị từ chối
+            return PaymentResult.DECLINED;
+        }
+        return PaymentResult.APPROVED;              // mặc định: duyệt
+    }
+}
+~~~
+
+Quy tắc hậu tố là **quy ước riêng của bài tập**, cố ý đơn giản và đọc được như một bảng kịch bản. Ngoài đời, các cổng cũng có quy ước thẻ thử trong môi trường sandbox: ví dụ Stripe công bố thẻ {{4242 4242 4242 4242}} luôn duyệt và {{4000 0000 0000 0002}} luôn bị từ chối. Nguyên tắc chuyển sang Mockito:
+
+~~~java
+when(gateway.charge(anyString(), anyLong()))
+    .thenAnswer(invocation -> {
+        String card = invocation.getArgument(0);
+        return card.endsWith("0002") ? PaymentResult.DECLINED : PaymentResult.APPROVED;
+    });
+~~~
+
+Hàm trả lời nhận đúng tham số của lời gọi hiện tại nên quyết định được theo thẻ và số tiền. Một stub viết tay còn có lợi thế: dùng lại nguyên vẹn qua nhiều test, không phải khai báo lại kỳ vọng ở từng test, và bảng kịch bản nằm ở một chỗ để cả team đọc.
+
+### Fake outbox: kiểm tra tác dụng phụ bằng trạng thái
+Gửi thư là **tác dụng phụ** (side effect — việc làm thay đổi thế giới bên ngoài logic tính toán) mà bạn không quan sát được qua giá trị trả về của {{checkout}}. FakeMailOutbox cài đặt cùng giao diện {{MailOutbox}} nhưng lưu mọi thư vào một danh sách trong bộ nhớ:
+
+~~~java
+class FakeMailOutbox implements MailOutbox {
+    private final List<String> messages = new ArrayList<>();
+
+    @Override public void enqueue(String to, String subject) {
+        messages.add(to + "|" + subject);   // lưu thật, đọc lại được
+    }
+}
+~~~
+
+Sau khi chạy luồng, test khẳng định bằng cách **đọc danh sách**: đúng một thư, đúng người nhận, đúng tiêu đề; hoặc danh sách rỗng ở nhánh từ chối. Cách này bền hơn hẳn việc verify thứ tự gọi, vì nó không quan tâm service enqueue ở bước nào hay dùng bao nhiêu lần gọi nội bộ — chỉ quan tâm kết quả cuối đúng hợp đồng nghiệp vụ. Đây cũng là lý do fake hợp với outbox, repository và cache: những nơi có trạng thái đọc-được-sau-khi-ghi.
+
+Một bẫy kinh điển: khai báo danh sách bằng biến tĩnh ({{static}}) trong fake. Khi đó mọi test chia sẻ một hộp thư và kết quả phụ thuộc thứ tự chạy. Danh sách phải là trường thực thể, mỗi test một {{new FakeMailOutbox()}} riêng.
+
+### Hợp đồng ba nhánh và ý nghĩa của từng khẳng định
+CheckoutService nhận hai collaborator qua constructor là cổng thanh toán và outbox, đồng thời tự giữ một bản đồ trạng thái đơn hàng trong bộ nhớ. Hợp đồng chốt như sau: gọi cổng **đúng một lần** với đúng thẻ và số tiền; duyệt thì đơn {{CONFIRMED}} kèm một thư; từ chối thì đơn {{FAILED}} và không có thư; timeout thì đơn {{PENDING}}, không có thư, và **không ném lỗi ra ngoài** — lỗi chỉ được bắt riêng theo kiểu {{GatewayTimeoutException}}, không bắt mọi {{RuntimeException}}.
+
+Timeout cần suy nghĩ một câu sâu hơn: cổng im lặng **không có nghĩa là tiền chưa bị trừ** — có thể cổng đã trừ xong nhưng phản hồi lạc trên đường về. Vì vậy {{PENDING}} không phải là trạng thái cuối cho người dùng, mà là "chưa biết, cần đối soát sau" (đối soát là khâu so khớp lại các giao dịch với cổng). Bài tập này chỉ chốt phần kiểm thử được trong một đơn vị; ở hệ thật, nhánh này đi cùng mã giao dịch và cơ chế tra cứu lại phía cổng.
+
+Mỗi khẳng định trong test vì thế thuộc một trong hai họ: trạng thái cuối (đơn {{CONFIRMED}}, outbox có đúng một thư "...|Payment successful: ORD-1") và tương tác đáng giá tiền thật (cổng bị gọi đúng một lần với đúng số tiền). Verify số tiền là hợp đồng nghiệp vụ vì đó là tiền thật của khách; verify thứ tự các lệnh nội bộ thì không.
+
+### Ví dụ đời thực: stub luôn duyệt che mất nhánh từ chối
+Một tình huống hay gặp: team stub cổng thanh toán luôn trả duyệt để test "chạy cho nhanh", rồi không test nào lái được nhánh từ chối. Khi cổng thật bắt đầu từ chối thật (thẻ hết hạn, số dư không đủ) với tần suất vài phần trăm trên hàng trăm nghìn giao dịch mỗi ngày, service vẫn ghi đơn {{CONFIRMED}} và gửi thư "thanh toán thành công" cho khách bị từ chối. Triệu chứng xuất hiện ở tổng đài trước khi xuất hiện trong log: số đơn "thành công" cao bất thường so với số tiền thực thu, khách khiếu nại đã nhận thư xác nhận nhưng tài khoản không bị trừ. Cách xử lý đúng là bổ sung stub có điều kiện theo thẻ để cả ba nhánh đều có test chạy mỗi lần commit — sai lệch như trên sẽ đỏ ngay ở CI thay vì đỏ ở tổng đài.
+
+### Bẫy hay gặp
+- **Stub trả {{null}} mặc định**: một mock Mockito chưa được stub thì trả {{null}} cho kiểu đối tượng như enum, khiến code rẽ sang nhánh sai hoặc ném {{NullPointerException}} khó lần. Stub có điều kiện viết tay hoặc {{thenAnswer}} khai báo rõ mọi nhánh tránh được chuyện này.
+- **Bắt ngoại lệ quá rộng**: {{catch (Exception e)}} nuốt cả lỗi lập trình trong service lẫn timeout của cổng, khiến đơn treo ở {{PENDING}} mà không ai biết. Bắt đúng {{GatewayTimeoutException}}.
+- **Verify bằng {{any()}} quá lỏng**: khẳng định "cổng đã được gọi" mà không kiểm số tiền sẽ xanh ngay cả khi service trừ sai số tiền của đơn khác.
+- **Gửi thư trước khi charge**: nếu enqueue thư xác nhận trước khi biết kết quả cổng, nhánh từ chối vẫn có thư. Thứ tự trong hợp đồng là: charge trước, chỉ enqueue sau duyệt.
+- **Fake dùng biến tĩnh**: xem mục fake outbox ở trên — đây là nguồn flaky theo thứ tự chạy rất khó truy.
+
+### Liên hệ phỏng vấn
+Câu hỏi hay gặp là "Bạn test luồng thanh toán thế nào khi không gọi được cổng thật, và khi nào bạn dùng stub, khi nào dùng fake?". Mẫu trả lời của một senior nghe như sau: "Tôi không bao giờ gọi cổng thật trong unit test vì không kiểm soát được nhánh từ chối hay timeout và mỗi lần gọi đều là một chi phí. Tôi viết một stub có điều kiện theo tham số, trong Mockito là thenAnswer, để thẻ thử này luôn duyệt, thẻ kia luôn từ chối và thẻ nọ thì ném timeout, nên cả ba nhánh nghiệp vụ đều có test. Phần ghi thư và lưu đơn tôi thay bằng fake trong bộ nhớ, rồi khẳng định trên trạng thái cuối: đơn đã xác nhận chưa, outbox có đúng một thư không. Tôi chỉ verify tương tác ở đúng hợp đồng tiền thật, ví dụ cổng được gọi một lần với đúng số tiền, chứ không verify thứ tự các bước nội bộ vì điều đó khóa chặt test vào cách cài đặt. Timeout tôi đánh dấu đơn là chờ đối soát thay vì kết luận thất bại, vì im lặng phía cổng không đồng nghĩa tiền chưa bị trừ."
+
+> Senior tip: Giá trị thật của stub có điều kiện nằm ở **bảng kịch bản dùng chung**. Khi có thêm một mã từ chối mới từ cổng (ví dụ thẻ hết hạn có mã riêng), chỉ cần thêm một dòng vào bảng hậu tố và một test cho nhánh đó; nếu mỗi test tự khai báo mock riêng, bảng kịch bản sẽ phân tán và rất dễ sót nhánh. Kiểm tra lại trong bài tập: khẳng định {{attempts}} và {{lastAmount}} của spy là thứ bắt được lỗi "charge hai lần" và "charge sai số tiền" — hai lỗi thanh toán đắt nhất — trong khi vẫn để phần lớn khẳng định dựa trên trạng thái cuối để refactor thoải mái.
+`,
+  exercises: [
+    {
+      title: 'ConditionalPaymentGateway, FakeMailOutbox và CheckoutService ba nhánh',
+      prompt: 'Hãy hoàn thiện ba class còn trống để CheckoutService lái được cả ba nhánh thanh toán bằng test double viết tay:\n\n- {{ConditionalPaymentGateway.charge(cardNumber, amountVnd)}}: ghi lại lời gọi ({{attempts}} tăng một, lưu thẻ và số tiền gần nhất), rồi quyết định theo hậu tố thẻ — kết thúc bằng {{9999}} thì ném {{GatewayTimeoutException}}, kết thúc bằng {{0002}} thì trả {{PaymentResult.DECLINED}}, còn lại trả {{PaymentResult.APPROVED}}.\n- {{FakeMailOutbox.enqueue(to, subject)}}: lưu thư vào danh sách dưới dạng {{to + "|" + subject}}; {{messages()}} trả danh sách đã lưu, {{count()}} trả số thư.\n- {{CheckoutService.checkout(orderId, email, cardNumber, amountVnd)}}: gọi cổng đúng một lần; nếu duyệt thì lưu đơn {{CONFIRMED}} và xếp một thư có tiêu đề {{Payment successful: <orderId>}}; nếu từ chối thì lưu {{FAILED}} và không xếp thư; nếu cổng ném {{GatewayTimeoutException}} thì bắt riêng lỗi này, lưu {{PENDING}}, không xếp thư và không ném tiếp. Trả về đúng chuỗi trạng thái đã lưu.',
+      starter: 'import java.util.*;\n\nenum PaymentResult { APPROVED, DECLINED }\n\nclass GatewayTimeoutException extends RuntimeException {\n    GatewayTimeoutException(String message) { super(message); }\n}\n\ninterface PaymentGateway {\n    PaymentResult charge(String cardNumber, long amountVnd);\n}\n\nclass ConditionalPaymentGateway implements PaymentGateway {\n    private int attempts;\n    private String lastCard;\n    private long lastAmount;\n\n    @Override public PaymentResult charge(String cardNumber, long amountVnd) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    int attempts() { return attempts; }\n    String lastCard() { return lastCard; }\n    long lastAmount() { return lastAmount; }\n}\n\ninterface MailOutbox {\n    void enqueue(String to, String subject);\n}\n\nclass FakeMailOutbox implements MailOutbox {\n    private final List<String> messages = new ArrayList<>();\n\n    @Override public void enqueue(String to, String subject) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    List<String> messages() { return messages; }\n    int count() { return messages.size(); }\n}\n\nclass CheckoutService {\n    private final PaymentGateway gateway;\n    private final MailOutbox outbox;\n    private final Map<String, String> orders = new HashMap<>();\n\n    CheckoutService(PaymentGateway gateway, MailOutbox outbox) {\n        this.gateway = gateway;\n        this.outbox = outbox;\n    }\n\n    String checkout(String orderId, String email, String cardNumber, long amountVnd) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    String statusOf(String orderId) { return orders.get(orderId); }\n}',
+      tests: 'public class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n    static void eq(Object expected, Object actual) {\n        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n    public static void main(String[] args) {\n        check("approved charges once, confirms and enqueues exactly one mail", () -> {\n            ConditionalPaymentGateway gw = new ConditionalPaymentGateway();\n            FakeMailOutbox outbox = new FakeMailOutbox();\n            CheckoutService svc = new CheckoutService(gw, outbox);\n            eq("CONFIRMED", svc.checkout("ORD-1", "lan@example.com", "4242424242420000", 500_000));\n            eq("CONFIRMED", svc.statusOf("ORD-1"));\n            eq(1, gw.attempts());\n            eq("4242424242420000", gw.lastCard());\n            eq(500_000L, gw.lastAmount());\n            eq(1, outbox.count());\n            eq("lan@example.com|Payment successful: ORD-1", outbox.messages().get(0));\n        });\n        check("declined marks FAILED and sends no mail", () -> {\n            ConditionalPaymentGateway gw = new ConditionalPaymentGateway();\n            FakeMailOutbox outbox = new FakeMailOutbox();\n            CheckoutService svc = new CheckoutService(gw, outbox);\n            eq("FAILED", svc.checkout("ORD-2", "lan@example.com", "4000000000000002", 120_000));\n            eq("FAILED", svc.statusOf("ORD-2"));\n            eq(1, gw.attempts());\n            eq(0, outbox.count());\n        });\n        check("gateway timeout marks PENDING, sends no mail and does not propagate", () -> {\n            ConditionalPaymentGateway gw = new ConditionalPaymentGateway();\n            FakeMailOutbox outbox = new FakeMailOutbox();\n            CheckoutService svc = new CheckoutService(gw, outbox);\n            eq("PENDING", svc.checkout("ORD-3", "lan@example.com", "4111111111119999", 99_000));\n            eq("PENDING", svc.statusOf("ORD-3"));\n            eq(1, gw.attempts());\n            eq(0, outbox.count());\n        });\n        check("conditional stub decides by card suffix and defaults to approved", () -> {\n            ConditionalPaymentGateway gw = new ConditionalPaymentGateway();\n            eq(PaymentResult.APPROVED, gw.charge("4242424242424242", 1_000));\n            eq(PaymentResult.DECLINED, gw.charge("4000000000000002", 1_000));\n            boolean timedOut = false;\n            try { gw.charge("4111111111119999", 1_000); }\n            catch (GatewayTimeoutException e) { timedOut = true; }\n            eq(true, timedOut);\n            eq(3, gw.attempts());\n        });\n        check("two orders stay independent and the outbox holds only the approved mail", () -> {\n            ConditionalPaymentGateway gw = new ConditionalPaymentGateway();\n            FakeMailOutbox outbox = new FakeMailOutbox();\n            CheckoutService svc = new CheckoutService(gw, outbox);\n            eq("CONFIRMED", svc.checkout("ORD-4", "a@example.com", "4242424242420000", 10_000));\n            eq("FAILED", svc.checkout("ORD-5", "b@example.com", "4000000000000002", 20_000));\n            eq("CONFIRMED", svc.statusOf("ORD-4"));\n            eq("FAILED", svc.statusOf("ORD-5"));\n            eq(2, gw.attempts());\n            eq(20_000L, gw.lastAmount());\n            eq(1, outbox.count());\n            eq("a@example.com|Payment successful: ORD-4", outbox.messages().get(0));\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.util.*;\n\nenum PaymentResult { APPROVED, DECLINED }\n\nclass GatewayTimeoutException extends RuntimeException {\n    GatewayTimeoutException(String message) { super(message); }\n}\n\ninterface PaymentGateway {\n    PaymentResult charge(String cardNumber, long amountVnd);\n}\n\nclass ConditionalPaymentGateway implements PaymentGateway {\n    private int attempts;\n    private String lastCard;\n    private long lastAmount;\n\n    @Override public PaymentResult charge(String cardNumber, long amountVnd) {\n        attempts++;\n        lastCard = cardNumber;\n        lastAmount = amountVnd;\n        if (cardNumber.endsWith("9999")) {\n            throw new GatewayTimeoutException("gateway timeout");\n        }\n        if (cardNumber.endsWith("0002")) {\n            return PaymentResult.DECLINED;\n        }\n        return PaymentResult.APPROVED;\n    }\n\n    int attempts() { return attempts; }\n    String lastCard() { return lastCard; }\n    long lastAmount() { return lastAmount; }\n}\n\ninterface MailOutbox {\n    void enqueue(String to, String subject);\n}\n\nclass FakeMailOutbox implements MailOutbox {\n    private final List<String> messages = new ArrayList<>();\n\n    @Override public void enqueue(String to, String subject) {\n        messages.add(to + "|" + subject);\n    }\n\n    List<String> messages() { return messages; }\n    int count() { return messages.size(); }\n}\n\nclass CheckoutService {\n    private final PaymentGateway gateway;\n    private final MailOutbox outbox;\n    private final Map<String, String> orders = new HashMap<>();\n\n    CheckoutService(PaymentGateway gateway, MailOutbox outbox) {\n        this.gateway = gateway;\n        this.outbox = outbox;\n    }\n\n    String checkout(String orderId, String email, String cardNumber, long amountVnd) {\n        PaymentResult result;\n        try {\n            result = gateway.charge(cardNumber, amountVnd);\n        } catch (GatewayTimeoutException e) {\n            orders.put(orderId, "PENDING");\n            return "PENDING";\n        }\n        if (result == PaymentResult.APPROVED) {\n            orders.put(orderId, "CONFIRMED");\n            outbox.enqueue(email, "Payment successful: " + orderId);\n            return "CONFIRMED";\n        }\n        orders.put(orderId, "FAILED");\n        return "FAILED";\n    }\n\n    String statusOf(String orderId) { return orders.get(orderId); }\n}',
+      hints: [
+        '{{ConditionalPaymentGateway.charge}} đếm và lưu số tiền **trước** khi quyết định theo hậu tố: {{9999}} ném timeout, {{0002}} trả DECLINED, còn lại APPROVED.',
+        '{{FakeMailOutbox.enqueue}} chỉ gồm một dòng thêm vào danh sách với dấu phân cách: {{messages.add(to + "|" + subject)}}.',
+        '{{CheckoutService.checkout}} bọc lời gọi cổng trong {{try/catch}} bắt riêng {{GatewayTimeoutException}} để ghi PENDING; duyệt thì ghi CONFIRMED rồi mới enqueue thư; từ chối thì ghi FAILED và không enqueue.',
+      ],
+      explain: 'Bài tập này chốt ba thói quen của test thanh toán bằng test double viết tay:\n\n- **Stub có điều kiện theo tham số**: một bảng quyết định theo hậu tố thẻ lái được cả ba nhánh duyệt / từ chối / timeout trong mọi test, thay vì mỗi test tự khai báo một mock luôn duyệt và vô tình không bao giờ chạm tới nhánh từ chối.\n- **Fake có trạng thái để khẳng định bằng trạng thái cuối**: FakeMailOutbox lưu thư thật vào danh sách nên test đọc "có đúng một thư không, nội dung gì" thay vì verify số lần gọi enqueue. Cách khẳng định này sống sót qua refactor bên trong service.\n- **Spy chỉ dùng cho hợp đồng tiền thật**: {{attempts}}, {{lastCard}} và {{lastAmount}} bắt đúng hai lỗi đắt nhất — gọi cổng hai lần và gọi với sai số tiền — trong khi timeout được bắt riêng theo kiểu và chuyển thành trạng thái {{PENDING}} chờ đối soát, không kết luận vội là thất bại.\n\nTrong Mockito thật, mẫu này tương ứng với {{thenAnswer}} cho cổng thanh toán, một fake outbox viết tay trong test, và verify có chọn lọc chỉ trên số tiền và số lần gọi cổng ở biên hệ thống.',
+    },
+  ],
+  check: [
+    {
+      q: 'Vì sao stub cổng thanh toán nên trả kết quả theo tham số (thẻ) thay vì luôn trả APPROVED?',
+      options: [
+        'Vì stub luôn duyệt chạy nhanh hơn khi test',
+        'Vì một stub luôn duyệt không bao giờ lái được nhánh từ chối và timeout, khiến hai nhánh nghiệp vụ bắt buộc không có test nào bao phủ',
+        'Vì Mockito bắt buộc dùng thenAnswer cho mọi stub',
+        'Vì cổng thật ngoài đời cũng quyết định theo hậu tố thẻ 0002 và 9999',
+      ],
+      answer: 1,
+      explain: `Stub có điều kiện cho phép một đối tượng dùng lại lái cả ba nhánh duyệt, từ chối và timeout theo đầu vào, nên mọi nhánh đều có test chạy thường xuyên. (A) sai vì tốc độ khác biệt không đáng kể và không phải lý do chọn thiết kế. (C) sai vì thenAnswer chỉ là một lựa chọn của Mockito. (D) sai vì hậu tố 0002/9999 là quy ước riêng của bài tập để đọc thành bảng kịch bản; sandbox thật của các cổng dùng số thẻ thử nguyên si khác nhau.`,
+    },
+    {
+      q: 'Test khẳng định outbox chứa đúng một thư sau khi thanh toán duyệt. Cách khẳng định này thuộc loại nào?',
+      options: [
+        'Khẳng định bằng trạng thái cuối, vì fake lưu thư thật và test đọc lại danh sách',
+        'Khẳng định bằng tương tác, vì test đã verify thứ tự gọi enqueue',
+        'Khẳng định bằng bao phủ lệnh, vì thư đã được ghi',
+        'Không phải khẳng định, vì outbox là đối tượng giả',
+      ],
+      answer: 0,
+      explain: `FakeMailOutbox lưu dữ liệu thật trong bộ nhớ, nên đọc lại danh sách thư là kiểm tra trạng thái cuối của hệ thống sau khi chạy — bền với refactor và không khóa vào cách service gọi enqueue. (B) sai vì test không hề đặt kỳ vọng thứ tự gọi trước như mock. (C) lẫn với code coverage, một thước đo khác hẳn. (D) sai vì fake vẫn là bằng chứng hợp lệ, miễn nó giữ đúng ngữ nghĩa quan trọng như "thư đã xếp thì đọc lại được".`,
+    },
+    {
+      q: 'Cổng thanh toán timeout (không phản hồi). Hợp đồng đúng trong bài này là gì?',
+      options: [
+        'Ném lỗi timeout ra ngoài để tầng trên tự xử lý',
+        'Ghi đơn FAILED và gửi thư báo thất bại ngay',
+        'Ghi đơn PENDING, không gửi thư và không kết luận thất bại, vì tiền có thể đã bị trừ mà phản hồi lạc',
+        'Thử gọi lại cổng ngay trong cùng request cho tới khi có phản hồi',
+      ],
+      answer: 2,
+      explain: `Timeout nghĩa là "chưa biết kết quả": cổng có thể đã trừ tiền rồi mà phản hồi không về tới nơi, nên kết luận FAILED và báo khách thất bại sẽ sai trong chính trường hợp đó. Ghi PENDING và chờ đối soát là an toàn. (A) đẩy việc quyết định lên tầng trên mà không lưu lại trạng thái chờ, dễ mất dấu đơn. (D) biến một lần gọi thành nhiều lần trừ tiền tiềm ẩn khi chưa có cơ chế chống trùng ở cổng.`,
+    },
+  ],
+  related: ['testing-003', 'testing-044', 'testing-057'],
+  tags: ['test double', 'conditional stub', 'thenAnswer', 'fake outbox', 'payment gateway', 'spy', 'state verification'],
+},
+{
+  id: 'lesson-testing-028',
+  track: 'testing',
+  order: 28,
+  title: 'Ca đêm qua nửa đêm với Clock: trạng thái ca, phút còn lại và biên 06:00 bằng khoảng nửa mở',
+  level: 'senior',
+  minutes: 35,
+  goals: [
+    'Giải thích được vì sao ca 22:00–06:00 phải được so sánh bằng Instant chứ không bằng ngày lịch, và dựng timeline ca qua nửa đêm',
+    'Dùng Clock.fixed đóng băng "bây giờ" ở 21:59, 23:30, 02:00 hôm sau, 05:59 và đúng 06:00 để test ba trạng thái của ca',
+    'Tính phút đêm bằng giao của khoảng cần tính với hai cửa sổ đêm mỗi ngày, thay vì đếm từng phút',
+    'Nhận diện các bẫy lệch múi giờ, bẫy toMinutes cắt giây và bẫy tính trùng phút biên 06:00 cho hai ca',
+  ],
+  body: `**Tóm tắt:** Ca đêm 22:00 hôm nay đến 06:00 ngày mai là bài toán thời gian hay sai nhất trong quản lý ca: phút 02:00 thuộc ngày lịch **hôm sau** nhưng vẫn nằm trong một ca đã bắt đầu từ hôm trước. Cách làm đúng là so sánh mọi mốc bằng {{Instant}} (mốc thời gian tuyệt đối, không phụ thuộc múi giờ) theo khoảng nửa mở {{[start, end)}} — đúng 06:00 là hết ca — rồi dùng {{Clock.fixed}} đóng băng "bây giờ" ở từng mốc biên để test cả ba trạng thái SCHEDULED, WORKING và COMPLETED trong vài mili giây.
+
+### Ca đêm qua nửa đêm: ngày lịch gây bẫy
+Hãy vẽ trục thời gian của một ca bắt đầu lúc 22:00 ngày 01/03 và kết thúc lúc 06:00 ngày 02/03, giờ tại Việt Nam:
+
+~~~text
+01/03  21:59   22:00                    02:00        05:59  06:00
+        |--------|==============================|----------|------|
+       SCHED.        cùng một ca WORKING        còn 1 phút  COMPLETED
+              ca bắt đầu ở đây          nửa đêm 01->02/03 không đổi ca
+~~~
+
+Đoạn code ngây thơ hay gặp là so **ngày lịch**: "hôm nay có phải ngày bắt đầu ca không". Đến 02:00 ngày 02/03, ngày lịch đã đổi sang 02/03 trong khi ca vẫn đang diễn ra, nên điều kiện sai và hệ thống báo ca chưa bắt đầu (hoặc đã kết thúc). Ngày lịch là một khái niệm gắn với múi giờ và chỉ đúng cho bài toán "hôm nay là ngày nào"; còn quyết định một thời điểm có nằm trong ca hay không phải là phép so sánh hai {{Instant}}:
+
+~~~java
+Instant now = Instant.now(clock);        // mốc tuyệt đối, đọc từ Clock đã tiêm
+if (now.isBefore(shiftStart)) return "SCHEDULED";
+if (now.isBefore(shiftEnd))    return "WORKING";
+return "COMPLETED";
+~~~
+
+### Khoảng nửa mở [start, end): vì sao đúng 06:00 là hết ca
+Một **khoảng nửa mở** là khoảng tính cả điểm đầu, không tính điểm cuối: {{[start, end)}} chứa mọi mốc t thỏa {{start <= t < end}}. Áp vào ca đêm: đúng 22:00 là vào ca, đúng 06:00 là **đã hết ca** — mốc 05:59 còn 1 phút, mốc 06:00:00 trở đi là COMPLETED.
+
+Quy ước này không phải sở thích cá nhân mà là cách duy nhất để các ca liên tiếp ghép nhau khít khít:
+
+~~~text
+Ca đêm   [22:00, 06:00)   Ca sáng [06:00, 14:00)   Ca chiều [14:00, 22:00)
+Phút 06:00 thuộc đúng một ca duy nhất — không ca nào bị tính trùng, không phút nào bị bỏ sót.
+~~~
+
+Nếu một nơi dùng {{isBefore(end)}} và nơi khác dùng {{!isAfter(end)}} cho cùng một ca, phút 06:00 bị tính lương đêm cho cả ca đêm lẫn ca sáng. Mỗi ca bị trùng một phút mỗi đêm; với vài trăm ca mỗi đêm nhân 30 đêm của một tháng, sai số tích lũy lên tới hàng nghìn phút lương mỗi tháng và gần như không truy được từ bảng lương cuối kỳ. Chốt quy ước nửa mở ở một chỗ trung tâm và test đúng mốc biên là cách tránh hẳn lớp lỗi này.
+
+### Instant, ZoneId và Clock trong bài toán ca
+Ba khái niệm cần tách bạch. **Instant** là một điểm trên trục thời gian toàn cầu, không có múi giờ: {{2026-03-02T06:00:00+07:00}} và {{2026-03-01T23:00:00Z}} là cùng một Instant. **ZoneId** là quy tắc múi giờ, ở đây cố định là {{Asia/Ho_Chi_Minh}} — Việt Nam hiện không áp dụng giờ tiết kiệm ánh sáng ban ngày (DST), nên mỗi ngày đều có đúng 24 giờ và ca đêm luôn đủ 480 phút. **LocalDateTime** là giờ tường không múi giờ, chỉ dùng để dựng dữ liệu test rồi gắn múi giờ bằng {{atZone(ZONE)}}.
+
+Production đọc "bây giờ" qua {{Instant.now(clock)}} với Clock được tiêm vào service, thay vì gọi {{Instant.now()}} trực tiếp. Test dựng Clock cố định tại từng mốc cần kiểm tra:
+
+~~~java
+static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+static Instant t(String local) {
+    return LocalDateTime.parse(local).atZone(ZONE).toInstant();
+}
+NightShiftService at2359 = new NightShiftService(Clock.fixed(t("2026-03-01T23:59:00"), ZONE));
+~~~
+
+Nhờ vậy cả năm mốc biên — 21:59, 23:30, 02:00 hôm sau, 05:59 và đúng 06:00 — đều test được tức thì, không cần ngủ, không phụ thuộc máy chạy test đang là mấy giờ.
+
+### Ba trạng thái ca và hai con số phút
+Service trong bài có bốn hàm — ba hàm đầu ở bảng dưới cộng {{nightMinutes}} xét ở mục sau — và mỗi hàm cần một quy ước chốt rõ cả trường hợp biên:
+
+| Hàm | Trước ca | Đang trong ca | Sau ca (kể cả đúng 06:00) |
+|---|---|---|---|
+| {{status}} | SCHEDULED | WORKING | COMPLETED |
+| {{minutesUntilStart}} | Số phút tới 22:00 | 0 | 0 |
+| {{minutesRemaining}} | Toàn bộ ca, 480 phút | Số phút tới 06:00 | 0 |
+
+Cả hai hàm phút đều **kẹp dưới tại 0** (kết quả âm vô nghĩa về nghiệp vụ), và đều dựa trên {{Duration.between(a, b).toMinutes()}}. Chi tiết cần biết của {{toMinutes()}}: nó cắt bỏ phần giây lẻ, nên ở 05:59:30 còn lại 30 giây nhưng trả về 0 phút trong khi trạng thái vẫn WORKING. Bài tập này chốt mốc theo đúng phút; hệ thật tính lương theo giây thì phải chuyển sang {{getSeconds()}} hoặc chốt quy ước làm tròn ngay từ đầu — điều cần tránh là mỗi nơi trong code làm tròn một kiểu.
+
+### Tính phút đêm bằng giao khoảng, không đếm từng phút
+Phụ cấp đêm thường tính cho giờ thuộc cửa sổ 22:00–06:00. Mỗi ngày lịch có hai cửa sổ đêm: buổi sáng sớm {{[00:00, 06:00)}} và buổi tối {{[22:00, 24:00)}}. Số phút đêm trong một khoảng tùy ý {{[from, to)}} là tổng giao của nó với từng cửa sổ, mà giao của hai khoảng tính bằng một công thức duy nhất: bắt đầu lấy giá trị lớn hơn trong hai điểm đầu, kết thúc lấy giá trị nhỏ hơn trong hai điểm cuối, dương mới cộng, không dương thì bằng 0.
+
+~~~java
+static long overlapMinutes(Instant from, Instant to, Instant wStart, Instant wEnd) {
+    Instant s = from.isAfter(wStart) ? from : wStart;   // max cua hai diem bat dau
+    Instant e = to.isBefore(wEnd) ? to : wEnd;          // min cua hai diem ket thuc
+    if (!e.isAfter(s)) return 0;
+    return Duration.between(s, e).toMinutes();
+}
+~~~
+
+Ví dụ khoảng 20:00 ngày 01/03 đến 02:00 ngày 02/03: giao với cửa sổ tối 01/03 cho 120 phút (22:00–24:00), giao với cửa sổ sớm 02/03 cho 120 phút (00:00–02:00), tổng đúng 240 phút. Vòng lặp theo ngày chỉ cần quét từ ngày của {{from}} trừ một ngày đến ngày của {{to}} cộng một ngày là bao trọn do cửa sổ kề biên. Cách tính này có độ phức tạp tỉ lệ số ngày, không phụ thuộc khoảng dài bao nhiêu phút, và đúng cả khi đầu vào lệch giây lẻ.
+
+Cách đếm từng phút một cũng cho kết quả đúng trên dữ liệu cách đều phút, nhưng nó chậm hơn theo đúng nghĩa đen của khoảng, và âm thầm sai khi mốc đầu vào không thẳng hàng theo phút: điểm bắt đầu ở giây 30 sẽ đếm lệch một phút. Trong code tính lương, giao khoảng là cách viết vừa rõ chủ đích ("phần nào của khoảng này nằm trong đêm") vừa an toàn trước dữ liệu xấu.
+
+### Bẫy production hay gặp
+- **So ngày lịch thay vì Instant**: giải thích ở mục đầu — ca qua nửa đêm bị báo sai trạng thái ngay khi bước sang ngày mới, thường vào đúng lúc ít người trực nhất.
+- **Đọc giờ tường không múi giờ**: server đặt múi giờ UTC trong khi nhân viên ở Việt Nam; 02:00 giờ Việt Nam là 19:00 UTC của ngày trước. Dùng {{LocalDateTime.now()}} không gắn ZoneId sẽ lệch cả ca đi 7 tiếng. Mọi mốc nghiệp vụ phải đi qua một ZoneId cố định của địa bàn vận hành.
+- **Clock theo máy ở test**: test dùng {{Clock.systemDefaultZone()}} sẽ xanh trên máy dev múi giờ này và đỏ trên CI múi giờ khác. Test phải dùng {{Clock.fixed}} với ZoneId chốt cứng.
+- **Hai quy ước biên khác nhau**: một nơi dùng nửa mở, nơi khác tính cả điểm cuối, làm phút 06:00 dính vào hai ca. Quy ước phải nằm ở một helper dùng chung.
+- **{{toMinutes()}} cắt giây lẻ**: phút còn lại bằng 0 mà trạng thái vẫn WORKING sẽ gây tranh cãi với nhân viên nếu xuất hiện trên giao diện; hoặc chấp nhận độ phân giải phút của nghiệp vụ, hoặc tính theo giây xuyên suốt.
+
+### Liên hệ phỏng vấn
+Câu hỏi hay gặp là "Bạn kiểm thử logic ca đêm bắt qua nửa đêm thế nào, và vì sao không chờ tới ca thật để test?". Mẫu trả lời của một senior nghe như sau: "Tôi biến thời gian thành một dependency được tiêm vào service thay vì đọc đồng hồ hệ thống trực tiếp, rồi test bằng Clock cố định. Nhờ đó tôi đóng băng bây giờ vào đúng các mốc biên: một phút trước giờ vào ca, giữa ca trước nửa đêm, hai giờ sáng hôm sau vẫn trong cùng một ca, một phút trước khi tan ca và đúng mốc tan ca. Bài toán được so sánh bằng Instant theo khoảng nửa mở nên hai ca liên tiếp ghép nhau không trùng và không sót phút nào. Với tiền phụ cấp, tôi tính giao của khoảng làm việc với hai cửa sổ đêm mỗi ngày thay vì đếm từng phút, để cả với dữ liệu lệch giây lẻ thì số phút vẫn đúng. Cách này test chạy trong mili giây và cho kết quả giống hệt trên mọi máy, kể cả khi CI ở múi giờ khác."
+
+> Senior tip: Khi hệ thống có nhiều loại ca và nhiều địa bàn, hãy chốt **một** helper nhận (start, end, zone) và trả về trạng thái cùng các khoảng giao, rồi mọi màn hình và báo cáo lương đều gọi nó. Lỗi biên 06:00 chỉ có thể sống sót khi mỗi nơi tự viết một cách so sánh riêng. Trong bài tập, hãy thử đổi Clock về đúng 06:00:00 và 05:59:59 để thấy quy ước nửa mở bảo vệ cả trạng thái lẫn số phút — đó chính là test mà người viết code ca đêm nên viết đầu tiên.
+`,
+  exercises: [
+    {
+      title: 'NightShiftService: trạng thái ca qua nửa đêm và phút đêm bằng giao khoảng',
+      prompt: 'Hãy hoàn thiện {{NightShiftService}} nhận một {{Clock}} đã tiêm sẵn (trường {{clock}} và hằng {{ZONE}} giờ Việt Nam đã cho). Ca đêm mẫu chạy từ 22:00 ngày 01/03/2026 đến 06:00 ngày 02/03/2026, tức 480 phút, theo khoảng nửa mở {{[shiftStart, shiftEnd)}}:\n\n- {{status(shiftStart, shiftEnd)}}: trả {{SCHEDULED}} nếu bây giờ (theo Clock) trước giờ vào ca, {{WORKING}} nếu đang trong ca, {{COMPLETED}} nếu từ mốc tan ca trở đi — đúng 06:00 đã là COMPLETED.\n- {{minutesUntilStart(shiftStart, shiftEnd)}}: số phút tới giờ vào ca, bằng 0 từ lúc vào ca trở đi.\n- {{minutesRemaining(shiftStart, shiftEnd)}}: trước ca thì bằng toàn bộ thời lượng ca; trong ca bằng số phút tới mốc tan ca; sau ca bằng 0.\n- {{nightMinutes(from, to)}}: tổng số phút của khoảng {{[from, to)}} thuộc cửa sổ đêm 22:00–06:00 giờ Việt Nam, tính cho mọi ngày mà khoảng chạm tới; khoảng rỗng hoặc ngược ({{to}} không sau {{from}}) trả 0. Gợi ý: với mỗi ngày, cộng giao của khoảng với cửa sổ {{[00:00, 06:00)}} và cửa sổ {{[22:00, 24:00)}} của ngày đó trong múi giờ {{ZONE}}.',
+      starter: 'import java.time.*;\n\nclass NightShiftService {\n    static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");\n    private final Clock clock;\n\n    NightShiftService(Clock clock) { this.clock = clock; }\n\n    String status(Instant shiftStart, Instant shiftEnd) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    long minutesUntilStart(Instant shiftStart, Instant shiftEnd) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    long minutesRemaining(Instant shiftStart, Instant shiftEnd) {\n        throw new UnsupportedOperationException("TODO");\n    }\n\n    long nightMinutes(Instant from, Instant to) {\n        throw new UnsupportedOperationException("TODO");\n    }\n}',
+      tests: 'import java.time.*;\n\npublic class Main {\n    static int passed = 0, total = 0;\n    static void check(String name, Runnable r) {\n        total++;\n        try { r.run(); passed++; System.out.println("PASS " + name); }\n        catch (Throwable t) { System.out.println("FAIL " + name + ": " + t); }\n    }\n    static void eq(Object expected, Object actual) {\n        if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + " got " + actual);\n    }\n    static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");\n    static Instant t(String local) { return LocalDateTime.parse(local).atZone(ZONE).toInstant(); }\n    static NightShiftService at(String localNow) {\n        return new NightShiftService(Clock.fixed(t(localNow), ZONE));\n    }\n    public static void main(String[] args) {\n        Instant start = t("2026-03-01T22:00:00");\n        Instant end = t("2026-03-02T06:00:00");\n        check("21:59 before shift: SCHEDULED, 1 minute to start, full shift remaining", () -> {\n            NightShiftService s = at("2026-03-01T21:59:00");\n            eq("SCHEDULED", s.status(start, end));\n            eq(1L, s.minutesUntilStart(start, end));\n            eq(480L, s.minutesRemaining(start, end));\n        });\n        check("23:30 in shift: WORKING with 390 minutes remaining", () -> {\n            NightShiftService s = at("2026-03-01T23:30:00");\n            eq("WORKING", s.status(start, end));\n            eq(0L, s.minutesUntilStart(start, end));\n            eq(390L, s.minutesRemaining(start, end));\n        });\n        check("02:00 next day is still the same shift: WORKING with 240 minutes remaining", () -> {\n            NightShiftService s = at("2026-03-02T02:00:00");\n            eq("WORKING", s.status(start, end));\n            eq(240L, s.minutesRemaining(start, end));\n        });\n        check("half-open boundary: 05:59 WORKING with 1 minute left, exactly 06:00 COMPLETED", () -> {\n            eq("WORKING", at("2026-03-02T05:59:00").status(start, end));\n            eq(1L, at("2026-03-02T05:59:00").minutesRemaining(start, end));\n            eq("COMPLETED", at("2026-03-02T06:00:00").status(start, end));\n            eq(0L, at("2026-03-02T06:00:00").minutesRemaining(start, end));\n            eq("COMPLETED", at("2026-03-02T06:00:01").status(start, end));\n        });\n        check("nightMinutes overlaps the 22:00-06:00 windows across midnight", () -> {\n            NightShiftService s = at("2026-03-01T12:00:00");\n            eq(240L, s.nightMinutes(t("2026-03-01T20:00:00"), t("2026-03-02T02:00:00")));\n            eq(480L, s.nightMinutes(start, end));\n            eq(30L, s.nightMinutes(t("2026-03-01T05:30:00"), t("2026-03-01T07:00:00")));\n            eq(0L, s.nightMinutes(t("2026-03-01T06:00:00"), t("2026-03-01T22:00:00")));\n            eq(0L, s.nightMinutes(end, start));\n        });\n        System.out.println("RESULT " + passed + "/" + total);\n    }\n}',
+      reference: 'import java.time.*;\n\nclass NightShiftService {\n    static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");\n    private final Clock clock;\n\n    NightShiftService(Clock clock) { this.clock = clock; }\n\n    String status(Instant shiftStart, Instant shiftEnd) {\n        Instant now = Instant.now(clock);\n        if (now.isBefore(shiftStart)) return "SCHEDULED";\n        if (now.isBefore(shiftEnd)) return "WORKING";\n        return "COMPLETED";\n    }\n\n    long minutesUntilStart(Instant shiftStart, Instant shiftEnd) {\n        Instant now = Instant.now(clock);\n        if (!now.isBefore(shiftStart)) return 0;\n        return Duration.between(now, shiftStart).toMinutes();\n    }\n\n    long minutesRemaining(Instant shiftStart, Instant shiftEnd) {\n        Instant now = Instant.now(clock);\n        if (!now.isBefore(shiftEnd)) return 0;\n        if (now.isBefore(shiftStart)) return Duration.between(shiftStart, shiftEnd).toMinutes();\n        return Duration.between(now, shiftEnd).toMinutes();\n    }\n\n    long nightMinutes(Instant from, Instant to) {\n        if (!to.isAfter(from)) return 0;\n        long total = 0;\n        LocalDate first = LocalDateTime.ofInstant(from, ZONE).toLocalDate().minusDays(1);\n        LocalDate last = LocalDateTime.ofInstant(to, ZONE).toLocalDate().plusDays(1);\n        for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {\n            total += overlapMinutes(from, to, d.atStartOfDay(ZONE).toInstant(), d.atTime(6, 0).atZone(ZONE).toInstant());\n            total += overlapMinutes(from, to, d.atTime(22, 0).atZone(ZONE).toInstant(), d.plusDays(1).atStartOfDay(ZONE).toInstant());\n        }\n        return total;\n    }\n\n    private static long overlapMinutes(Instant from, Instant to, Instant wStart, Instant wEnd) {\n        Instant s = from.isAfter(wStart) ? from : wStart;\n        Instant e = to.isBefore(wEnd) ? to : wEnd;\n        if (!e.isAfter(s)) return 0;\n        return Duration.between(s, e).toMinutes();\n    }\n}',
+      hints: [
+        'Đọc bây giờ một lần bằng {{Instant.now(clock)}} rồi so với hai mốc: trước ca là SCHEDULED, trước mốc tan ca là WORKING, còn lại COMPLETED.',
+        '{{minutesUntilStart}} trả 0 ngay khi đã tới giờ vào ca, ngược lại là {{Duration.between(now, shiftStart).toMinutes()}}; {{minutesRemaining}} trước ca bằng {{Duration.between(shiftStart, shiftEnd)}} tức 480 phút.',
+        '{{nightMinutes}} quét từng ngày từ ngày của {{from}} trừ một đến ngày của {{to}} cộng một, cộng giao khoảng với hai cửa sổ đêm của mỗi ngày; giao khoảng lấy điểm đầu lớn hơn và điểm cuối nhỏ hơn.',
+      ],
+      explain: 'Bài tập này chốt cách xử lý ca qua nửa đêm thành ba thói quen:\n\n- **So Instant theo khoảng nửa mở**: trạng thái ca chỉ phụ thuộc {{now}} nằm trước, trong hay sau {{[start, end)}}, nên mốc 02:00 hôm sau vẫn là WORKING của ca bắt đầu hôm trước, và đúng 06:00:00 đã là COMPLETED. Hai ca liên tiếp ghép nhau không trùng phút biên.\n- **Clock cố định với ZoneId chốt cứng**: test đóng băng "bây giờ" ở 21:59, 23:30, 02:00, 05:59 và 06:00 để bao trọn các biên trong mili giây, và kết quả không phụ thuộc múi giờ của máy chạy test.\n- **Phút đêm bằng giao khoảng**: tổng 240 phút cho khoảng 20:00–02:00 gồm 120 phút cửa sổ tối và 120 phút cửa sổ sớm; cách này đúng với cả dữ liệu lệch giây lẻ và không phụ thuộc độ dài khoảng.\n\nTrong hệ thật, cùng một helper ca như vậy còn dùng cho chấm công, tính lương phụ cấp đêm và cảnh báo quá giờ, nên quy ước biên phải nằm ở một chỗ dùng chung thay vì mỗi màn hình tự so sánh một kiểu.',
+    },
+  ],
+  check: [
+    {
+      q: 'Lúc 02:00 ngày 02/03, ca bắt đầu 22:00 ngày 01/03 vẫn đang chạy. Vì sao so ngày lịch sẽ sai?',
+      options: [
+        'Vì ngày lịch 02/03 khác ngày bắt đầu ca 01/03 nên điều kiện "hôm nay là ngày của ca" thành sai, trong khi mốc tuyệt đối vẫn nằm trong [22:00, 06:00)',
+        'Vì Java không có ngày 02/03 trong tháng 3',
+        'Vì Clock cố định luôn trả về ngày hôm trước',
+        'Vì múi giờ Việt Nam không có nửa đêm',
+      ],
+      answer: 0,
+      explain: `Quyết định "đang trong ca" là phép so Instant với hai mốc của ca, không liên quan ngày lịch mang nhãn nào. Mốc 02:00 ngày 02/03 nằm trọn trong khoảng [22:00 ngày 01/03, 06:00 ngày 02/03) nên là WORKING dù ngày lịch đã đổi. (B) và (D) là chuyện bịa không có thật. (C) sai vì Clock.fixed trả đúng Instant đã chốt; vấn đề nằm ở tiêu chí so sánh theo ngày chứ không phải ở Clock.`,
+    },
+    {
+      q: 'Vì sao ca được chốt theo khoảng nửa mở [start, end) thay vì tính cả hai đầu?',
+      options: [
+        'Vì nửa mở giúp ca ngắn hơn nên chạy nhanh hơn',
+        'Để phút biên 06:00 thuộc về đúng một ca duy nhất, các ca liên tiếp ghép nhau không trùng và không sót phút nào',
+        'Vì thư viện java.time bắt buộc phải dùng nửa mở',
+        'Để không phải xử lý mốc 02:00 qua nửa đêm',
+      ],
+      answer: 1,
+      explain: `Với quy ước nửa mở, điểm cuối của ca đêm là điểm đầu của ca sáng và mỗi phút chỉ thuộc đúng một ca, nên tổng thời lượng các ca liên tiếp cộng lại không bị đếm trùng ở biên. (A) sai vì độ dài thực tế của ca không đổi theo quy ước ghi. (C) sai vì đây là quy ước nghiệp vụ do người viết chốt nhất quán, thư viện chỉ cung cấp công cụ so sánh. (D) sai vì điểm khó của ca đêm là nửa đêm chứ không phải biên 06:00, và nửa mở không tự giải quyết chuyện đó, việc so bằng Instant mới giải quyết.`,
+    },
+    {
+      q: 'Test muốn khẳng định trạng thái ca lúc đúng 06:00:00 và lúc 05:59:59 mà không cần chờ ngoài đời. Cách làm đúng là gì?',
+      options: [
+        'Cho test ngủ tới 06:00 rồi mới khẳng định',
+        'Đọc LocalDateTime.now() của máy chạy test và hy vọng rơi đúng biên',
+        'Tiêm Clock.fixed tại đúng hai mốc đó với ZoneId cố định, rồi khẳng định khác nhau giữa WORKING và COMPLETED',
+        'Sửa giờ của hệ điều hành máy CI trước khi chạy test',
+      ],
+      answer: 2,
+      explain: `Clock cố định biến "bây giờ" thành dữ liệu đầu vào của test, nên hai mốc biên kiểm tra được tức thì và lặp lại giống hệt trên mọi máy. (A) và (D) không khả thi trong CI và vẫn phụ thuộc tốc độ máy. (B) là nguồn flaky kinh điển vì giờ máy chạy test không rơi vào biên cần kiểm tra một cách xác định.`,
+    },
+  ],
+  related: ['testing-005', 'testing-055', 'testing-027'],
+  tags: ['clock', 'instant', 'night shift', 'half-open interval', 'timezone', 'boundary test', 'fixed clock'],
+},
 );

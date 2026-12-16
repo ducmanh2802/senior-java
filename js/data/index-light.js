@@ -4131,6 +4131,8 @@ window.DATA_INDEX = {
     {"id":"lesson-testing-024","track":"testing","order":24,"title":"Clock.tick: làm tròn mốc thời gian để test rate limit theo phút và tránh lệch ở biên giây","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-testing-025","track":"testing","order":25,"title":"Contract testing tự viết: stub nhà cung cấp trả payload vỡ hợp đồng và consumer phải fail rõ ràng","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-testing-026","track":"testing","order":26,"title":"Test flaky do chạy chung trạng thái: cách ly fixture để thứ tự chạy nào cũng xanh","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-testing-027","track":"testing","order":27,"title":"Test double cho cổng thanh toán: stub có điều kiện theo đầu vào, fake outbox và spy ghi số tiền","level":"senior","minutes":35,"ex":1},
+    {"id":"lesson-testing-028","track":"testing","order":28,"title":"Ca đêm qua nửa đêm với Clock: trạng thái ca, phút còn lại và biên 06:00 bằng khoảng nửa mở","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-api-001","track":"api","order":1,"title":"HTTP từ bên trong: method an toàn, status code và header","level":"mid","minutes":25,"ex":1},
     {"id":"lesson-api-002","track":"api","order":2,"title":"Thiết kế REST resource, validation và lỗi chuẩn Problem Details","level":"mid","minutes":30,"ex":1},
     {"id":"lesson-api-003","track":"api","order":3,"title":"Idempotency key cho POST: chống trừ tiền hai lần","level":"senior","minutes":35,"ex":1},
