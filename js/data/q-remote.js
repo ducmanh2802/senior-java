@@ -7562,5 +7562,211 @@ Hậu sự cố trong giờ hành chính: phân tích nguyên nhân gốc dựa 
     'Sau sự cố, phân tích nguyên nhân gốc cho thấy triển khai buổi tối bị cấm nhưng ban ngày không ai tuân thủ. Bạn làm cho quy định này thực thi được bằng cơ chế kỹ thuật ra sao?'
   ],
   tags: ['remote', 'on-call', 'incident-response', 'rollback', 'lead']
+},
+{
+  id: 'remote-079',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Làm remote cho công ty nước ngoài, bạn cần đổi tên một cột trong bảng orders trên PostgreSQL (ví dụ status -> order_status) vì team khác dùng cột đó trong query. Bạn làm sao để đổi cột mà không làm hỏng dịch vụ đang chạy, và team khác cập nhật code theo đúng thứ tự nào?',
+  a: `**Tóm tắt:** Đổi tên cột trực tiếp trên bảng đang chạy sẽ làm hỏng mọi query đang dùng cột cũ ngay lập tức (lỗi 500, API trả về null). Quy trình an toàn là **thêm cột mới, ghi đồng hai cột, chuyển đọc, xóa cột cũ** — từng bước nhỏ, mỗi bước có thể rollback, và team khác cập nhật code theo thứ tự: ghi -> đọc mới -> xóa cột cũ. Mỗi bước đều được review và deploy riêng.
+
+### 1. Vì sao không đổi tên cột một lần
+PostgreSQL không phải "đổi tên cột" an toàn cho ứng dụng đang chạy: ALTER TABLE ... RENAME COLUMN tác động ngay lập tức đến tất cả query đang dùng cột cũ. Nếu backend đang chạy SELECT order_id, status FROM orders, sau khi đổi thành order_status, query cũ bị lỗi column "status" does not exist. Với remote, team khác ở múi giờ khác có thể đang deploy code dùng cột cũ vào đúng lúc bạn đổi -> incidente chéo múi giờ.
+
+Thuật ngữ (giải thích lần đầu): **Backward compatible** (hữu lạc ngược) — thay đổi database mà code cũ vẫn chạy được, không cần deploy kèm theo; **Rolling deploy** (triển khai luân phiên) — thay thế pod/server từng vài, hệ thống vẫn phục vụ trong khi deploy; **Downtime** (ngừng hoạt động) — thời gian dịch vụ không phản hồi; **Migration** (di trú) — script thay đổi cấu trúc database có phiên bản, chạy lần một trên mỗi môi trường.
+
+### 2. Quy trình 5 bước (không downtime)
+Giả sử cột cũ status (varchar), cột mới order_status (varchar), cùng giá trị.
+
+Bước 1 — **Thêm cột mới**: ALTER TABLE orders ADD COLUMN order_status VARCHAR(50);
+Bước 2 — **Ghi đồng**: code ghi viết vừa vào status vừa vào order_status (hoặc trigger DB), backfill dữ liệu cũ sang cột mới theo batch nhỏ.
+Bước 3 — **Chuyển đọc**: code đọc lấy từ order_status (cả backend và team khác), giữ status làm fallback.
+Bước 4 — **Xóa cột cũ**: sau khi xác nhận không còn code nào đọc status, ALTER TABLE orders DROP COLUMN status;
+Bước 5 — **Dọn dẹp**: xóa trigger/backfill, commit migration cuối.
+
+### 3. Mẫu code Java (Spring Data JPA + native SQL backfill)
+~~~java
+@Transactional
+public void backfillStatus() {
+    int batch = 1000;
+    long offset = 0;
+    while (true) {
+        int updated = jdbcTemplate.update(
+            "UPDATE orders SET order_status = status WHERE order_status IS NULL AND id > ? LIMIT ?",
+            offset, batch);
+        offset += batch;
+        if (updated < batch) break;
+    }
+}
+~~~
+Lưu ý: PostgreSQL 15+ không hỗ trợ LIMIT trong UPDATE trực tiếp như trên; trong thực tế dùng CTE (WITH ... UPDATE ... RETURNING) hoặc query con. Code trên minh hoạ ý tưởng, điều chỉnh cú pháp theo phiên bản PostgreSQL bạn dùng.
+
+
+### 4. Thứ tự team khác cập nhật code
+| Bước | Team sở hữu database | Team khác (dùng cột) | Lí do |
+|---|---|---|---|
+| 1 | Thêm cột mới, ghi đồng, backfill | — | Database sẵn sàng trước |
+| 2 | — | Cập nhật code để **ghi** vào cả 2 cột (hoặc cột mới) | Ghi mới không làm hỏng đọc cũ |
+| 3 | — | Cập nhật code **đọc** từ cột mới, giữ cột cũ làm fallback | Đọc mới vẫn chạy nếu cột cũ còn |
+| 4 | Xóa cột cũ | Xóa code đọc/ghi cột cũ | Chỉ xóa khi chắc không còn ai dùng |
+| 5 | Dọn migration | — | Kết thúc |
+
+Quan trọng: bước 2 và 3 của team khác phải được review và deploy **trước** khi bạn xóa cột cũ (bước 4). Nếu xóa trước, dịch vụ của họ hỏng ngay.
+
+### 5. Pitfall production
+- Backfill toàn bộ bảng hàng triệu dòng cùng lúc: khóa bảng, dịch vụ chậm. Phải backfill theo batch nhỏ và theo thời gian.
+- Dùng ALTER TABLE ... RENAME COLUMN trực tiếp: khiến query cũ lỗi ngay, không có thời gian team khác cập nhật.
+- Xóa cột cũ quá sớm trước khi team ở múi giờ khác đã deploy code đọc mới: hỏng dịch vụ họ vào đêm hôm đó.
+- Không có migration có phiên bản: team khác không biết schema đã thay đổi, deploy code dựa trên cột cũ.
+
+### Ví dụ đời thực
+**Tình huống:** Bạn làm remote cho công ty EU (team backend ở Đức UTC+1, bạn VN UTC+7). Cần đổi cột status -> order_status trên bảng orders (5 triệu dòng).
+
+**Triệu chứng:** Nếu đổi trực tiếp, API của team Đức báo lỗi "column status does not exist" sau khi bạn deploy migration.
+
+**Điều tra:** Bạn kiểm tra mọi query dùng cột status (qua log slow query và tìm trong repo team Đức).
+
+**Cách xử lý:**
+1. Bước 1: Thêm cột order_status, ghi đồng, backfill batch 1000 dòng.
+2. Gửi Pull Request cho team Đức: cập nhật code ghi và đọc, review, deploy trước khi bạn xóa cột cũ.
+3. Chờ team Đức xác nhận deploy xong (quá gap múi giờ, nên thông báo trước 1 ngày).
+4. Bước 4: Xóa cột status, chạy thử trong staging trước production.
+
+**Kết quả:** Không downtime, team Đức không bị hỏng API, migration hoàn tất trong 3 ngày làm việc (vừa vặn gap múi giờ).
+
+
+### Trả lời mẫu khi phỏng vấn
+
+"Tôi không đổi tên cột trực tiếp trên bảng đang chạy vì sẽ làm hỏng mọi query đang dùng cột đó ngay lập tức. Thay vào đó, tôi làm 5 bước: thêm cột mới, ghi đồng hai cột và backfill dữ liệu cũ, chuyển phần đọc sang cột mới, rồi chỉ xóa cột cũ sau khi chắc không còn code nào đọc. Mỗi bước được deploy riêng và có thể rollback. Với team khác ở múi giờ khác, tôi gửi Pull Request để họ cập nhật code ghi/đọc trước khi tôi xóa cột cũ, và thông báo trước để họ kịp deploy qua gap múi giờ. Tôi cũng backfill theo batch nhỏ để không khóa bảng lâu. Cách này đảm bảo không downtime và không làm hỏng dịch vụ của team khác."
+
+> Senior tip: Luôn để cột cũ tồn tại thêm một sprint sau khi xóa (hoặc đánh dấu deprecated) để team khác có thời gian khắc phục nếu quên cập nhật. Xóa cột là bước cuối cùng, không phải bước đầu tiên.`,
+  follow: [
+    'Nếu team khác không kịp cập nhật code vào hạn bạn xóa cột cũ, bạn làm gì — xóa vẫn hay hoãn?',
+    'Bảng có 50 triệu dòng, backfill batch nhỏ vẫn chậm. Bạn dùng cách nào để backfill không ảnh hưởng production?',
+    'Sau khi đổi cột, bạn phát hiện một script cron của team khác vẫn đọc cột cũ. Bạn xử lý ra sao mà không chỉ trích công khai?'
+  ],
+  tags: ['remote', 'database', 'schema-migration', 'postgresql', 'backward-compatible', 'senior']
+ },
+
+{
+  id: 'remote-080',
+  topic: 'remote',
+  level: 'senior',
+  q: 'Bạn cần viết design doc (tài liệu thiết kế) cho một tính năng backend lớn và gửi team khác múi giờ review bất đồng bộ, không có cuộc họp sync chung. Bạn cấu trúc doc và quản lý quy trình review thế nào để nhận được phản hồi hữu ích, chốt quyết định đúng hạn, không bị nghi ngơ?',
+  a: `**Tóm tắt:** Design doc (tài liệu thiết kế) là bản mô tả vấn đề, phương án và hậu quả của một tính năng trước khi code. Với team phân tán múi giờ, doc không phải để "có tài liệu" — nó là công cụ **giảm chi phí quyết định**: reviewer đọc lúc sở tại, phản hồi ghi bằng comment, và bạn chốt quyết định dựa trên phản hồi đó thay vì kéo mọi người vào một cuộc họp sync khó xếp lịch. Quy trình: cấu trúc doc rõ -> gửi kèm hạn chót review và cách bình chọn -> xử lý phản hồi -> ghi quyết định và ý kiến phản đối.
+
+### 1. Cấu trúc design doc hiệu quả cho review bất đồng bộ
+Reviewer ở múi giờ khác chỉ đọc được một lần rồi đi làm việc khác, nên doc phải tự chứa đủ thông tin để họ phản hồi mà không cần hỏi bạn lại.
+
+| Phần | Nội dung | Lí do |
+|---|---|---|
+| Title + Status | Tên tính năng, trạng thái (Draft / In Review / Accepted / Rejected / Superseded) | Ai cũng biết doc đang ở giai đoạn nào |
+| Context | Bối cảnh, metric, nỗi đau cụ thể (ví dụ: "API thanh toán timeout làm sập monolith") | Reviewer hiểu tại sao cần tính năng |
+| Goals / Non-goals | Điều muốn đạt và KHÔNG làm trong lần này | Tránh mở rộng phạm vi (scope creep) |
+| Proposed Solution | Phương án chính, đi từng bước, có diagram nếu cần | Nền tảng để reviewer phản hồi |
+| Alternatives considered | Các phương án khác xem xét và lý do loại | Tránh câu hỏi "bạn đã xem xét X chưa?" |
+| Consequences | Tác động rõ ràng: chi phí, người, rủi ro, hiệu năng | Quyết định có căn cứ, không dựa cảm nhận |
+| Open questions | Cần reviewer trả lời, kèm hạn chót | Người đọc biết chính xác phải làm gì |
+| Decision / Dissenting opinions | Quyết định cuối + ý kiến phản đối được ghi lại | Có dấu vết, không quay lại phá bỏ sau này |
+
+### 2. Quản lý quy trình review bất đồng bộ
+- Gửi doc kèm **hạn chót review rõ ràng** (ghi cả UTC và giờ địa phương của mỗi team, ví dụ: "đóng bình chọn vào thứ Sáu 17:00 UTC / 00:00 Thứ Bảy UTC+7").
+- Yêu cầu reviewer vote: Approve / Request Changes / Abstain (tránh bỏ phiếu trắng).
+- Mỗi comment phải gắn dòng code/phần doc và nói rõ "lý do" + "mức độ" (bắt buộc sửa hay đề xuất). Tránh comment mơ hồ như "tôi không đồng ý" không kèm lý do.
+- Nếu phản đối gay gắt, thêm mitigation plan vào doc hoặc chạy Proof of Concept (PoC) nhỏ, mời chuyên gia review, và escalate lên Architect Lead nếu cần.
+- Sau khi chốt, mọi ý kiến phản đối được ghi vào mục Dissenting opinions, và team áp dụng **Disagree and commit** — ai phản đối cũng cam kết hỗ trợ thi hành.
+
+### 3. Mẫu phần Open questions (ghi sao cho reviewer không phải đoán)
+❌ Kém: "Bạn nghĩ sao về phương án này?"
+✅ Tốt: "Cho đến thứ Ba 14:00 UTC, xin xác nhận: (1) độ trễ 200ms giữa hai service có chấp nhận được không? (2) ai sở hữu vận hành (operational burden) của Pulsar cluster sau khi triển khai?"
+
+Thuật ngữ (giải thích lần đầu): **Async review** (đánh giá bất đồng bộ) — reviewer phản hồi theo thời gian của họ, không phải cùng lúc trong một cuộc họp; **Disagree and commit** (bất đồng nhưng cam kết) — sau khi quyết định chốt, tất cả đồng ý hỗ trợ thực hiện ngay cả khi trước đó phản đối; **Supersede** (thay thế) — đánh dấu doc cũ không còn hiệu lực khi có doc mới.
+
+
+### Ví dụ đời thực
+**Tình huống:** Team VN (UTC+7), Đức (UTC+1), Mỹ (UTC-7) cần quyết định tách service Payment ra khỏi monolith. Cuộc họp sync 1 giờ không chốt được vì ai cũng nói quan điểm, không ai có quyền quyết định.
+
+**Cách xử lý:** Viết ADR-style design doc: Context nêu incident gần đây, Decision "tách Payment service, dùng sự kiện bất đồng bộ", Consequences nêu thẳng chi phí (tăng 2 instance + hệ thống thông điệp), Alternatives đã xem xét. Gửi 3 team, hạn chót 5 ngày làm việc, vote Approve / Request Changes / Abstain. Team Đức Request Changes lo gánh vận hành -> thêm mitigation (team VN sở hữu 3 tháng đầu, runbook chung, lịch trực xoay vòng). Team Mỹ Approve. ArchLead Approve. ADR Status=Accepted, ghi Dissenting opinions của Đức.
+
+**Kết quả:** Từ draft đến Accepted mất 6 ngày (trước đây 3 tuần không chốt). 3 team đều có tiếng nói. Sau 6 tháng, review lại ý kiến phản đối: gánh vận hành thực tế thấp hơn dự kiến, giữ nguyên quyết định.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Khi team phân tán múi giờ cần quyết định thiết kế quan trọng, tôi không cố gắng kéo mọi người vào một cuộc họp sync — đó là cách chắc chắn thất bại. Tôi viết design doc có cấu trúc: Context nêu metric và nỗi đau cụ thể, Decision ngắn gọn có thể kiểm chứng, Consequences nêu thẳng chi phí/người/rủi ro, Alternatives đã xem xét. Tôi gửi doc kèm hạn chót review rõ ràng (cả UTC và giờ địa phương), yêu cầu vote Approve/Request Changes/Abstain. Nếu có phản đối gay gắt, tôi thêm kế hoạch giảm rủi ro hoặc chạy thử nhỏ, và escalate lên Architect Lead nếu cần. Mọi ý kiến phản đối được ghi vào mục Dissenting opinions, và sau khi chốt áp dụng Disagree and commit. Cách này giúp các team đều có tiếng nói, quyết định có dấu vết, không ai quay lại phá bỏ sau này."
+
+> Senior tip: Design doc không phải để "có tài liệu" — nó là công cụ giảm chi phí quyết định sau này. Khi dev mới vào team đọc doc và hiểu "tại sao chọn phương án này, điều kiện nào đã thay đổi nên có thể Supersede", doc đã hoàn thành sứ mệnh. Luôn có Status, luôn có Dissenting opinions, luôn có đường Supersede.`,
+  follow: [
+    'Reviewer không comment trước hạn chót. Bạn tự triển khai phương án mặc định hay chờ thêm, và căn cứ vào gì để quyết định?',
+    'Hai reviewer ở hai múi giờ phản biện trực tiếp về phương án. Bạn định hướng và chốt quyết định ra sao mà không kéo dài?',
+    'Design doc đã Accepted nhưng 3 tháng sau giả định sai (ví dụ chi phí hệ thống thông điệp cao gấp 3 lần). Bạn Supersede doc cũ ra sao mà không làm mất niềm tin team?'
+  ],
+  tags: ['remote', 'design-doc', 'architecture-decision', 'async', 'timezone', 'consensus', 'senior']
+ },
+
+{
+  id: 'remote-081',
+  topic: 'remote',
+  level: 'lead',
+  q: 'Bạn là on-call duy nhất lúc 2 giờ sáng giờ Việt Nam. API thanh toán của bạn bắt đầu lỗi 5xx, nhưng bạn nghi ngờ lỗi do cổng thanh toán bên thứ ba (vendor) hoặc nhà cung cấp dịch vụ, không phải do bản triển khai của team bạn. Bạn điều tra, quyết định và báo cáo thế nào để không quay đầu sai hướng và không làm căng thẳng team ở múi giờ khác?',
+  a: `**Tóm tắt:** Khi sự cố bùng phát ban đêm, bản năng đầu tiên là nghi ngờ bản triển khai mới nhất và rollback ngay. Nhưng nếu lỗi thực sự do vendor / nhà cung cấp dịch vụ (cổng thanh toán, SMS, email, database managed service...), rollback code của bạn không cải thiện gì, vừa làm mất tính năng vừa làm tổn thất niềm tin. Quy trình đúng: xác nhận sự cố có thật -> kết nối với metric thay đổi gần nhất -> phân biệt lỗi do bản thân hay do vendor -> chọn biện pháp dừng chảy máu phù hợp -> thông báo theo nhịp độ -> bàn handoff sáng sớm bằng bằng chứng.
+
+### 1. Khai báo sự cố và mở dòng thời gian (incident timeline)
+Ngay khi xác nhận sự cố (lỗi 5xx tăng đột biến), bạn khai báo mức nghiêm trọng phù hợp (P1 nếu ảnh hưởng thanh toán, P2 nếu ảnh hưởng tính năng phụ) và mở dòng thời gian sự cố ghi mọi hành động, mốc giờ, quyết định. Dòng thời gian này là bằng chứng để phân tích sau này và bàn giao cho team sáng sớm.
+
+Thuật ngữ (giải thích lần đầu): **On-call** (làm Ca trực) — nhân viên phụ trách xử lý sự cố ngoài giờ hành chính; **P1/P2/P3** (mức độ nghiêm trọng) — P1 = hệ thống chính không hoạt động, ảnh hưởng nhiều khách; P2 = tính năng quan trọng lỗi nhưng hệ thống vẫn chạy; P3 = lỗi nhẹ, ảnh hưởng ít; **5xx** (lỗi máy chủ) — mã trạng thái HTTP 5xx nghĩa máy chủ không xử lý được yêu cầu (500, 502, 503, 504); **Vendor / nhà cung cấp dịch vụ** — bên thứ ba cung cấp dịch vụ mà hệ thống của bạn phụ thuộc (cổng thanh toán, nhà cung cấp SMS, database đám mây...).
+
+### 2. Phân biệt lỗi do bản thân hay do vendor (10-15 phút đầu)
+Không rollback ngay lập tức trừ khi có bằng chứng chắc chắn. Các bước:
+
+- **Kết nối với thay đổi gần nhất**: Bản triển khai mới có trong 30-60 phút qua không? Có thay đổi cấu hình, feature flag, schema không? Nếu sự cố bắt đầu đúng sau một triển khai của team bạn, nghi ngờ bản thân trước.
+- **Kiểm tra bốn tín hiệu vàng**: lưu lượng (trafic), độ trễ (latency), tỷ lệ lỗi (error rate), độ bão hòa (saturation). Nếu lưu lượng bình thường nhưng lỗi tăng, không phải bão hòa tài nguyên.
+- **Xác định lỗi tập trung ở tính năng nào**: Nếu chỉ endpoint gọi vendor lỗi, còn các endpoint khác bình thường -> nghi ngờ vendor. Nếu tất cả endpoint đều lỗi -> nghi vấn hệ thống của bạn.
+- **Xem log và trace**: Tìm mã lỗi cụ thể từ vendor (ví dụ: 502 Bad Gateway từ cổng thanh toán, timeout kết nối đến database managed service). Nếu log cho thấy lỗi nằm ở đối tác bên ngoài, đó là bằng chứng mạnh.
+
+### 3. Quyết định biện pháp dừng chảy máu (stem the bleeding)
+Chọn biện pháp rẻ nhất, dễ đảo ngược nhất, phù hợp với nguyên nhân:
+
+| Nguyên nhân nghi ngờ | Biện pháp 2 giờ sáng | Khi nào dùng |
+|---|---|---|
+| Lỗi bắt đầu sau triển khai của team bạn, bản trước ổn định | Rollback về bản trước | Lỗi tương quan chặt với triển khai, quy trình rollback đã kiểm chứng |
+| Tính năng mới nằm sau feature flag | Tắt feature flag | Có sẵn flag, tắt không ảnh hưởng tính năng cốt lõi |
+| Lỗi do vendor / dịch vụ bên thứ ba | Tắt tạm tính năng phụ thuộc vendor, thông báo người dùng | Vendor xác nhận sự cố hoặc bằng chứng mạnh lỗi nằm ở bên ngoài |
+| Bão hòa tài nguyên | Giảm tải tạm thời (giới hạn yêu cầu) | Lỗi do quá tải chứ không phải thay đổi code |
+
+Nguyên tắc: chỉ rollback hoặc tắt tính năng khi bạn tin vào bằng chứng. Nếu nghi ngờ vendor, hãy liên hệ vendor / kiểm tra trang trạng thái của họ (status page) trước khi kết luận.
+
+
+### 4. Làm việc với vendor / nhà cung cấp dịch vụ
+- Kiểm tra trang trạng thái công khai của vendor (ví dụ: trang status của cổng thanh toán) xem họ đã khai báo sự cố chưa.
+- Nếu có contrato dịch vụ (SLA - cam kết mức dịch vụ) và kênh hỗ trợ khẩn cấp, gửi ticket kèm mã lỗi, mốc giờ, số giao dịch ảnh hưởng.
+- Không gọi vendor hàng phút một lần — cứ mỗi 30 phút cập nhật một lần, tránh làm trễ quy trình xử lý của họ.
+- Ghi lại mọi tương tác với vendor vào dòng thời gian sự cố (ai gọi, khi nào, vendor trả lời gì).
+
+### 5. Thông báo và bàn giao (handoff)
+- Thông báo ngắn cho người liên quan (khai báo sự cố) ngay khi xác định mức P1/P2, kèm số liệu tác động (tỷ lệ lỗi, số giao dịch ảnh hưởng, từ khi nào).
+- Cập nhật trạng thái mỗi 30 phút kể cả khi chưa có tin mới — người quản lý và khách hàng không muốn bị để trong bóng tối.
+- Chỉ đánh thức người trực dự phòng khi sự cố quá 45 phút chưa kiểm soát hoặc bạn đạt ngưỡng mệt mỏi.
+- Khi team chính bắt đầu giờ hành chính, bàn giao bằng dòng thời gian đầy đủ: chuyện gì xảy ra theo mốc giờ, biện pháp đã áp dụng và kết quả, trạng thái còn rủi ro, việc còn dang dở (liên hệ vendor, bồi hoàn giao dịch). Sau bàn handoff, bạn đi ngủ thay vì cố xử lý tiếp khi kiệt sức.
+
+### Ví dụ đời thực
+**Tình huống:** 02:05 giờ Việt Nam, tỷ lệ 5xx API thanh toán tăng từ 0,3% lên 14% trong 6 phút. Đợt triển khai của team châu Âu đã chạy 23:40, team họ đã nghỉ, ca Bắc Mỹ chưa bắt đầu.
+
+**Điều tra:** Lưu lượng bình thường, không phải quá tải. Lỗi tập trung ở endpoint gọi cổng thanh toán. Kiểm tra trang trạng thái của cổng thanh toán -> họ đang khai báo sự cố giảm hiệu năng. Log cho thấy mã 502 từ vendor, không phải lỗi code của bạn.
+
+**Quyết định:** Không rollback code team bạn (vì lỗi do vendor). Thay vào đó, tắt tạm tính năng thanh toán qua cổng này, chuyển người dùng sang phương án thay thế hoặc thông báo tạm thời, và mở ticket với vendor kèm mã lỗi.
+
+**Bàn giao:** Sáng sớm, bạn bàn giao cho team châu Âu bằng dòng thời gian, bằng chứng 502 từ vendor, và khuyến nghị treo các đợt triển khai sau 22:00 giờ Việt Nam cho đến khi có người quan sát. Tổng thời gian sự cố khoảng 40 phút, không giao dịch bị trừ tiền kép.
+
+### Trả lời mẫu khi phỏng vấn
+
+"Lúc 2 giờ sáng làm on-call duy nhất, tôi xử lý theo thứ tự cố định. Năm phút đầu tôi nhận tín hiệu và mở dòng thời gian sự cố. Mười phút tiếp theo tôi xác nhận sự cố có thật bằng cả bốn tín hiệu vàng và kiểm tra từ bên ngoài, rồi đối chiếu mốc triển khai gần nhất. Tôi phân biệt lỗi do bản thân hay do vendor bằng cách xem mã lỗi cụ thể và trang trạng thái của nhà cung cấp. Nếu bằng chứng chỉ ra vendor, tôi không rollback code của mình — tôi tắt tạm tính năng phụ thuộc vendor, thông báo người dùng, và mở ticket với vendor kèm số liệu. Tôi cập nhật trạng thái mỗi 30 phút và chỉ đánh thức người dự phòng khi sự cố quá 45 phút chưa khống chế. Sáng sớm tôi bàn giao bằng dòng thời gian đầy đủ và đi nghỉ, để team buổi sáng phân tích nguyên nhân gốc trên bằng chứng chứ không phải suy luận lúc nửa đêm."
+
+> Senior tip: Văn hóa ca trực tốt được định bởi ngưỡng đã thỏa thuận trước khi sự cố xảy ra: rollback sau bao nhiêu phần trăm lỗi, đánh thức người dự phòng sau bao nhiêu phút, thông báo khách hàng ở mức tác động nào. Nếu ngưỡng chỉ nằm trong đầu người trực, mỗi ca đêm là một lần improvisation khác nhau và không rút kinh nghiệm được. Hãy viết vào tài liệu trực, diễn tập với team, và xem lại sau mỗi sự cố thật.`,
+  follow: [
+    'Rollback xong nhưng lỗi vẫn tiếp diễn vì nguyên nhân nằm ở database hoặc nhà cung cấp, không phải bản triển khai. Bạn chuyển hướng xử lý lúc 3 giờ sáng ra sao?',
+    'Bạn trực on-call một mình nhiều đêm liên tiếp và bắt đầu đưa ra quyết định chậm chạp. Bạn thiết kế lại lịch trực thế nào để tránh kiệt sức mà không cần thêm nhân sự?',
+    'Sau sự cố, phân tích nguyên nhân gốc cho thấy triển khai buổi tối bị cấm nhưng ban ngày không ai tuân thủ. Bạn làm cho quy định này thực thi được bằng cơ chế kỹ thuật ra sao?'
+  ],
+  tags: ['remote', 'on-call', 'incident-response', 'vendor', 'third-party', 'rollback', 'lead']
  }
 );
