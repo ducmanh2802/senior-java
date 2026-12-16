@@ -5772,7 +5772,7 @@ try (Arena arena = Arena.ofConfined()) {                 // chỉ thread tạo r
 ~~~
 - {{Arena.ofConfined()}}: một thread, đóng rẻ. {{Arena.ofShared()}}: nhiều thread dùng chung, đóng tốn hơn vì phải bảo đảm không thread nào đang truy cập. {{Arena.ofAuto()}}: để GC quản lý, giống ByteBuffer. {{Arena.global()}}: sống tới khi JVM tắt.
 - Cần đưa vào API cũ nhận ByteBuffer: {{seg.asByteBuffer()}}.
-- Java 21 LTS: FFM còn là preview, cần {{--enable-preview}}, thường chưa dùng cho production; Java 25 LTS thì dùng được.
+- Java 21 LTS: FFM còn là preview, cần {{--enable-preview}}; Java 22 đã chính thức (JEP 454), không cần preview flag và dùng được trong production.
 
 ### Xử lý sự cố direct buffer
 - Đo: {{BufferPoolMXBean}} pool tên "direct", hoặc metric Micrometer {{jvm_buffer_memory_used_bytes}} với tag id=direct.
@@ -6210,7 +6210,7 @@ Nếu {{callServiceA}} ném exception, {{scope.join()}} sẽ kích hoạt hủy 
 - **Tương thích**: cần JDK phù hợp và bật preview nếu dùng.
 
 ### Tình trạng API (quan trọng khi trả lời)
-Structured concurrency là **preview** qua nhiều phiên bản: JEP 453 (Java 21), rồi các bản preview tiếp theo ở Java 22, 23, 24; ở Java 25 (JEP 505) API được thiết kế lại — tạo scope bằng {{StructuredTaskScope.open(...)}} với các **Joiner** thay cho các lớp con {{ShutdownOnFailure}}/{{ShutdownOnSuccess}} của bản Java 21. Muốn dùng phải bật {{--enable-preview}} và chấp nhận API có thể đổi. Vì vậy trong production, nhiều team vẫn dùng executor virtual thread + {{Future}} hoặc thư viện có cơ chế tương tự (Kotlin coroutine), và chỉ thử structured concurrency ở phần ít rủi ro.
+Structured concurrency là **preview** qua nhiều phiên bản: JEP 453 (Java 21, preview đầu tiên), rồi JEP 481 (Java 24, preview thứ hai). API vẫn chưa chính thức, muốn dùng phải bật {{--enable-preview}} và chấp nhận API có thể đổi. Vì vậy trong production, nhiều team vẫn dùng executor virtual thread + {{Future}} hoặc thư viện có cơ chế tương tự (Kotlin coroutine), và chỉ thử structured concurrency ở phần ít rủi ro.
 
 ### Ví dụ đời thực
 API "trang chủ cá nhân hoá" gọi song song 4 service bằng {{CompletableFuture}}. Khi service gợi ý lỗi ngay lập tức, 3 lời gọi còn lại vẫn chạy tới hết timeout 2 giây — tốn thread, tốn quota của downstream; tệ hơn, một lời gọi bị "bỏ rơi" vẫn ghi log và metric sau khi request đã trả về, làm trace rối. Bản thử với structured concurrency (Java 21 preview, {{ShutdownOnFailure}}): lỗi của một nhánh làm scope **huỷ** các nhánh còn lại ngay, không còn task mồ côi, thread dump hiển thị quan hệ cha–con giữa các task. Số lời gọi thừa tới downstream khi có lỗi giảm khoảng 70%. Team giữ nó trong một service nội bộ chờ API ổn định.
@@ -7083,7 +7083,7 @@ Vấn đề nằm ở ObjectMonitor của JVM (mô hình monitor HotSpot đượ
 - **Triệu chứng điển hình**: bật virtual threads cho một endpoint I/O-bound nhưng throughput không tăng, **CPU thấp** trong khi mọi carrier đều đang bị chiếm (pinned, nằm chờ I/O), latency tăng theo số request đồng thời → tìm chỗ {{synchronized}} bao lời gọi blocking (driver JDBC cũ, code gọi JNI, thư viện chỉ giữ {{synchronized}} lúc init) và pinning do native frame.
 - **Cấu hình carrier**: nếu phần lớn thời gian là pinning không sửa được (thư viện native), tăng {{jdk.virtualThreadScheduler.parallelism}} là giảm đau, nhưng đừng đặt nó quá lớn so với số core vì carrier block vẫn chiếm CPU scheduling.
 - **Không "pool" virtual thread**: {{Executors.newVirtualThreadPerTaskExecutor()}} là đúng; gộp 1 triệu task vào một pool 10 virtual thread chỉ tái tạo lại deadlock của pool platform. Giới hạn concurrency bằng {{Semaphore}} (ví dụ 200 request đồng thời xuống DB) — connection pool vẫn là trần tuyệt đối, virtual thread không nhân bản thêm connection.
-- **Context**: log MDC/{{SecurityContext}} và {{ThreadLocal}}-based instrumentation phải được viết lại quanh virtual thread ({{ScopedValue}} là hướng đi: preview ở JDK 21–24, chính thức từ JDK 25); Spring Boot 3.2+ có {{spring.threads.virtual.enabled=true}} cho web MVC server.
+- **Context**: log MDC/{{SecurityContext}} và {{ThreadLocal}}-based instrumentation phải được viết lại quanh virtual thread ({{ScopedValue}} là hướng đi: chính thức từ JDK 21, JEP 429); Spring Boot 3.2+ có {{spring.threads.virtual.enabled=true}} cho web MVC server.
 - **KPI thật**: trước/sau khi bật, so sánh requests/giây trên mỗi core, p99 và số thread OS trong container ({{/proc}} hoặc metric {{process.threads}}). Virtual thread thắng ở **cùng một số core phục vụ nhiều request đang chờ**, không thắng ở tốc độ từng request.
 
 ### Lỗi hay gặp
@@ -17106,7 +17106,7 @@ follow: [
 Service thanh toán p99 SLO 8 ms trên JDK 21 heap 4 GB. Ban đầu G1 với MaxGCPauseMillis=8 vẫn thỉnh thoảng pause 25 ms → p99 40 ms. Đổi sang ZGC generational, p99 xuống 6 ms, CPU tăng 8% nhưng vẫn trong budget. Trade-off chấp nhận được vì SLO quan trọng hơn throughput.
 
 ### Trả lời mẫu khi phỏng vấn
-"Với p99 dưới 10 ms và heap 4 GB trên JDK 21, tôi chọn Generational ZGC vì pause dưới 1 ms nhờ relocation concurrent và colored pointer. G1 phù hợp khi pause 10–50 ms chấp nhận được và cần throughput cao; Shenandoah phù hợp JDK 17 với pause thấp. Quyết định dựa trên SLO latency, heap size và phiên bản JDK. Tôi luôn đo thực tế bằng GC log và JFR trước khi chốt, vì overhead CPU của ZGC có thể ảnh hưởng throughput."
+"Với p99 dưới 10 ms và heap 4 GB trên JDK 21, tôi chọn Generational ZGC vì pause thường dưới 1 ms nhờ relocation concurrent và colored pointer, đáp ứng SLO latency nghiêm ngặt. G1 là lựa chọn nếu pause 10–50 ms vẫn chấp nhận được và ưu tiên throughput cao, nhưng với heap 4 GB G1 mixed GC thường pause 10–30 ms, dễ vượt ngưỡng 10 ms. Shenandoah phù hợp hơn trên JDK 17, còn trên JDK 21 tôi ưu tiên ZGC generational. Quyết định của tôi không dựa theo trào lưu mà dựa trên số liệu thực: đo pause phân vị (p99, p99.9) bằng JFR GC phase event, xem GC log và throughput. ZGC tốn thêm CPU khoảng 10–20% nên cần headroom CPU, nếu pod CPU đã sát trần thì G1 đã chỉnh có thể ổn định hơn. Tôi luôn chạy thử trên canary và so sánh p99 end-to-end trước khi chốt cấu hình cho toàn bộ fleet."
 
 > Senior tip: Không chọn GC theo trào lưu; đo pause distribution (p99, p99.9) bằng JFR GC phase event và so sánh throughput. ZGC overhead CPU có thể tăng 10–20% — cần headroom CPU.
 `,
@@ -17153,7 +17153,7 @@ Service thanh toán p99 SLO 8 ms trên JDK 21 heap 4 GB. Ban đầu G1 với Max
 Pod limit 4 GB, -Xmx2 GB. Sau 3 ngày RSS 3,8 GB → OOMKilled. NMT cho thấy Thread committed 1,6 GB (3200 thread từ unbounded executor) và Direct 600 MB (Netty leak). Sửa: giới hạn thread pool 200, leak fix, MaxDirectMemorySize=512m. RSS ổn định 2,9 GB.
 
 ### Trả lời mẫu khi phỏng vấn
-"Pod bị OOMKilled dù heap chưa đầy vì RSS là tổng heap + metaspace + thread stack + direct buffer + native. Với limit 4 GB và -Xmx2 GB, nếu tạo 3000 thread với stack reserve 1 MB/thread và chạy sâu, phần stack committed/RSS có thể lên tới hàng GB → vượt limit. Tôi bật NativeMemoryTracking=detail và chạy jcmd VM.native_memory summary để phân rã committed theo category. Sau đó đặt MaxDirectMemorySize, giảm Xss, giới hạn thread pool và bật UseContainerSupport. Quan trọng là heap sizing phải chừa chỗ cho native; quy tắc thumb: -Xmx = 60–70% container limit."
+"Pod bị OOMKilled dù heap chỉ dùng 1,2 GB vì kernel giết process theo tổng RSS, không theo heap Java. RSS bao gồm heap, metaspace, stack của từng thread, direct buffer, code cache và cấu trúc GC. Với limit 4 GB và -Xmx2 GB, nếu tạo 3000 thread với stack reserve 1 MB/thread, phần stack committed/RSS có thể lên tới hàng GB và đẩy tổng vượt limit. Tôi bật NativeMemoryTracking=detail, chạy jcmd VM.native_memory summary để phân rã committed theo category, đồng thời đếm thread bằng Thread.print và đọc direct buffer qua BufferPoolMXBean. Sau đó tôi đặt MaxDirectMemorySize, giảm Xss, giới hạn thread pool và bật UseContainerSupport. Heap sizing phải chừa chỗ cho native: quy tắc là -Xmx bằng 60–70% container limit, phần còn lại dành cho metaspace, stack, direct buffer và JVM overhead. Tăng limit pod mà không tìm hạng mục rò rỉ chỉ làm sự cố đến chậm hơn."
 
 > Senior tip: Luôn đặt -Xmx = 60–70% container limit; phần còn lại cho native. NMT có overhead ~5–10% performance, chỉ bật khi điều tra.
 `,
@@ -17196,7 +17196,7 @@ Pod limit 4 GB, -Xmx2 GB. Sau 3 ngày RSS 3,8 GB → OOMKilled. NMT cho thấy T
 Service allocation 200 MB/s nhưng heap ổn định → GC nhiều. Bật JFR continuous 30 phút, JMC cho thấy 40% allocation từ {{ObjectMapper.writeObject}} tạo byte[] tạm. Sửa: reuse buffer và streaming serialization → allocation giảm 60%, GC pause giảm 3x.
 
 ### Trả lời mẫu khi phỏng vấn
-"JFR là công cụ profiling có sẵn trong JDK với overhead thấp. Tôi bật continuous recording để giữ window gần nhất, hoặc dùng RecordingStream để stream event real-time. Để tìm allocation hotspot, tôi đọc event ObjectAllocationInNewTLAB/OutsideTLAB trong JMC, sắp xếp theo total size và stack trace. Kết hợp với method profiling để thấy method nào vừa allocate vừa consume CPU. JFR an toàn cho production vì overhead dưới 2%, không cần restart."
+"JFR là công cụ profiling có sẵn trong JDK với overhead dưới 2%, an toàn để chạy trên production mà không cần restart. Tôi bật continuous recording để giữ window thời gian gần nhất trên disk, hoặc dùng RecordingStream để stream sự kiện real-time khi cần xử lý ngay. Để tìm allocation hotspot, tôi mở file .jfr bằng JMC, vào tab Memory → Allocation, sắp xếp theo tổng dung lượng và xem stack trace của class đứng đầu — điều đó chỉ ra chính xác method và dòng code tạo ra nhiều object nhất. Tôi kết hợp với method profiling (jdk.ExecutionSample) để thấy method vừa allocate vừa tốn CPU. JFR lấy mẫu sự kiện cấp phát ObjectAllocationInNewTLAB và OutsideTLAB, nên tổng byte là số ngoại suy nhưng đủ tin cậy để xếp hạng hotspot. Sau khi sửa, tôi ghi lại JFR dưới cùng mức tải để chứng minh hiệu quả thay vì khẳng định theo cảm tính. Allocation cao không tự là lỗi: chỉ cần sửa khi nhịp young GC dày đến mức pause ăn vào p99."
 
 > Senior tip: JFR recording có thể dump khi gặp OOM: {{-XX:+HeapDumpOnOutOfMemoryError}} kết hợp JFR dump on exit. Dùng jcmd JFR.dump để lấy snapshot tức thì mà không dừng ứng dụng.
 `,
