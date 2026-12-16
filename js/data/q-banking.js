@@ -3332,7 +3332,7 @@ Kết quả: không còn khiếu nại lãi sai, kiểm toán chấp nhận báo
  
  ~~~seq
  title: RTGS vs DNS luong xu ly
- actors: NganHangA | RTGS | NganHangB | NganHangA | DNS/NAPAS | NganHangB
+ actors: NganHangA | RTGS | NganHangB | DNS | NHNN
  note right of NganHangA: RTGS: chuyen 1 ty
  NganHangA -> RTGS: pacs.008 (UETR=abc, 1 ty)
  RTGS -> RTGS: tru tai khoan A, cong tai khoan B
