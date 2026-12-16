@@ -11825,7 +11825,7 @@ Nếu rollback: A=5.000.000, B=2.000.000  (giữ nguyên, không mất tiền)
 ### Chi tiết 4 chữ cái ACID
 
 **A – Atomicity (vô phân chia)**
-Transaction giống một chiếc túi:nil bạn mang tới siêu thị: hoặc túi đầy hàng và bạn thanh toán hết, hoặc túi rỗng và bạn bỏ ra ngoài. Database không cho phép \"nửa túi\". Nếu ứng dụng bị treo, điện áp mất, hoặc lệnh SQL thứ hai lỗi, database tự động rollback hoàn toàn.
+Transaction giống một chiếc túi bạn mang tới siêu thị: hoặc túi đầy hàng và bạn thanh toán hết, hoặc túi rỗng và bạn bỏ ra ngoài. Database không cho phép \"nửa túi\". Nếu ứng dụng bị treo, điện áp mất, hoặc lệnh SQL thứ hai lỗi, database tự động rollback hoàn toàn.
 - Ví dụ sai nếu thiếu atomicity: trừ tiền tại A rồi ứng dụng crash trước khi cộng B ⇒ tiền mất 1 triệu.
 
 **C – Consistency (tính nhất quán)**
@@ -11859,9 +11859,9 @@ Nguyên nhân gốc: thiếu transaction bao quanh hai thao tác \"trừ tiền 
 Cách xử lý: gói hai thao tác vào {{BEGIN … COMMIT}}; nếu bất kỳ bước nào thất bại thì {{ROLLBACK}} hoàn toàn; thêm yêu cầu API cộng ví phải idempotent (chạy lại không bị công hai lần) để retry an toàn. Sau khi sửa, số khiếu nại \"tiền bị kẹt\" giảm xuống 0 trong tháng sau.
 
 ### Trả lời mẫu khi phỏng vấn
-"Transaction là nhóm các thao tác database được xử lý như một đơn vị duy nhất: hoặc thành công tất cả (commit), hoặc hủy bỏ hoàn toàn (rollback), không có việc làm nửa chừng. ACID gồm Atomicity (tất cả hoặc không gì cả), Consistency (dữ liệu luôn thoả các ràng buộc), Isolation (các transaction song song không nhìn thấy dữ liệu chưa commit của nhau), Durability (dữ liệu đã commit được ghi vào đĩa, không mất khi máy hỏng). Ví dụ chuyển tiền giữa hai tài khoản: trừ tài khoản A và cộng tài khoản B phải được gói trong một transaction, nếu bước cộng lỗi thì toàn bộ hủy bỏ, số tiền tổng cộng không thay đổi. PostgreSQL đảm bảo durabilty bằng WAL – ghi nhật ký trước khi cập nhật dữ liệu chính."
+"Transaction là nhóm các thao tác database được xử lý như một đơn vị duy nhất: hoặc thành công tất cả (commit), hoặc hủy bỏ hoàn toàn (rollback), không có việc làm nửa chừng. ACID gồm Atomicity (tất cả hoặc không gì cả), Consistency (dữ liệu luôn thoả các ràng buộc), Isolation (các transaction song song không nhìn thấy dữ liệu chưa commit của nhau), Durability (dữ liệu đã commit được ghi vào đĩa, không mất khi máy hỏng). Ví dụ chuyển tiền giữa hai tài khoản: trừ tài khoản A và cộng tài khoản B phải được gói trong một transaction, nếu bước cộng lỗi thì toàn bộ hủy bỏ, số tiền tổng cộng không thay đổi. PostgreSQL đảm bảo durability bằng WAL – ghi nhật ký trước khi cập nhật dữ liệu chính, và mặc định dùng mức Read Committed để cân bằng giữa độc lập và hiệu năng. Nếu thiếu Atomicity tiền có thể biến mất; thiếu Durability thì dữ liệu đã commit lại mất sau mất điện."
 
-> Mid tip: câu trả lời tốt không chỉ liệt kê 4 chữ cái ACID, mà phải gắn từng chữ vào **hệ quả thực tế** nếu thiếu chữ đó (tiền bị mất, số dư sai, transaction khác thấy dữ liệu mid-way, dữ liệu biến mất sau mất điện). Nói thêm "PostgreSQL mặc định Read Committed" là điểm cộng cho vị trí mid.
+> Senior tip: câu trả lời tốt không chỉ liệt kê 4 chữ cái ACID, mà phải gắn từng chữ vào **hệ quả thực tế** nếu thiếu chữ đó (tiền bị mất, số dư sai, transaction khác thấy dữ liệu mid-way, dữ liệu biến mất sau mất điện). Nói thêm "PostgreSQL mặc định Read Committed" là điểm cộng cho vị trí mid.
 
 `,
   follow: [
@@ -11962,9 +11962,9 @@ Nguyên nhân gốc: bọc cột {{created_at}} trong hàm ⇒ index không áp 
 Cách xử lý: viết lại thành {{created_at >= TIMESTAMP '2026-03-01 00:00:00' AND created_at < TIMESTAMP '2026-04-01 00:00:00'}}. Kết quả: plan đổi thành Index Scan, actual time xuống còn 18 ms, CPU giờ cao điểm giảm từ 90% về 35%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Index là cấu trúc dữ liệu riêng (thường là B-tree) giúp database tìm hàng theo cột mà không phải đọc toàn bộ bảng, giống mục lục sách. Index hiệu quả khi điều kiện WHERE là cột thô so sánh giá trị cố định. Nếu bọc cột trong hàm như date_trunc hoặc viết LIKE bắt đầu bằng %%, database không thể duyệt mục lục theo thứ tự ⇒ phải quét toàn bộ bảng (Seq Scan). Cách sửa là viết điều kiện trên cột thô, dùng khoảng nửa mở cho thời gian, và chỉ dùng LIKE đầu chuỗi; tìm kiếm giữa chuỗi nên dùng Full-Text Search. Tôi từng sửa API tìm đơn hàng từ 3,8 giây xuống 18 ms bằng cách bỏ hàm date_trunc ra khỏi WHERE."
+"Index là cấu trúc dữ liệu riêng (thường là B-tree) giúp database tìm hàng theo cột mà không phải đọc toàn bộ bảng, giống mục lục sách. Index hiệu quả khi điều kiện WHERE là cột thô so sánh giá trị cố định. Nếu bọc cột trong hàm như date_trunc hoặc viết LIKE bắt đầu bằng %%, database không thể duyệt mục lục theo thứ tự ⇒ phải quét toàn bộ bảng (Seq Scan). Cách sửa là viết điều kiện trên cột thô, dùng khoảng nửa mở cho thời gian, và chỉ dùng LIKE đầu chuỗi; tìm kiếm giữa chuỗi nên dùng Full-Text Search. Tôi từng sửa API tìm đơn hàng từ 3,8 giây xuống 18 ms bằng cách bỏ hàm date_trunc ra khỏi WHERE. Lưu ý index giúp đọc nhanh nhưng làm chậm ghi: mỗi INSERT/UPDATE phải cập nhật mọi index, nên chỉ tạo cho cột thực sự lọc, join hoặc sắp xếp."
 
-> Mid tip: khi phỏng vấn, hãy nhấn mạnh **index chỉ giúp đọc, làm chậm ghi**. Nếu bảng ghi nhiều (log, sự kiện) thì tạo ít index, chỉ cho cột thực sự cần tìm. Và luôn kèm ví dụ số thực (ms before/after) nếu có – điều này khiến câu trả lời đi từ lý thuyết sang kinh nghiệm thực tế.
+> Senior tip: khi phỏng vấn, hãy nhấn mạnh **index chỉ giúp đọc, làm chậm ghi**. Nếu bảng ghi nhiều (log, sự kiện) thì tạo ít index, chỉ cho cột thực sự cần tìm. Và luôn kèm ví dụ số thực (ms before/after) nếu có – điều này khiến câu trả lời đi từ lý thuyết sang kinh nghiệm thực tế.
 
 `,
   follow: [
@@ -12072,7 +12072,7 @@ SELECT * FROM customers, orders;   -- mỗi khách ghép mỗi đơn, số dòng
 Luôn ghi rõ {{ON}} (hoặc {{USING}}) để tránh explosion.
 
 ### Trả lời miệng 1 phút
-"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT."
+"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT. Dùng COALESCE để gán giá trị mặc định cho cột NULL, và COUNT(DISTINCT id) khi cần đếm đơn không trùng."
 
 ### Ví dụ đời thực
 Triệu chứng: trang quản trị khách hàng (PostgreSQL 14, bảng {{customers}} 200.000 dòng, {{orders}} 1,5 triệu dòng) có nút \"Xuất Excel tất cả khách kèm đơn hàng gần nhất\"; sau khi dữ liệu tăng, file Excel bị trùng khách (một khách xuất 5 dòng vì có 5 đơn) và một số khách biến mất khỏi báo cáo.
@@ -12081,9 +12081,9 @@ Nguyên nhân gốc: dùng INNER JOIN cho báo cáo cần tất cả khách, và
 Cách xử lý: dùng {{LEFT JOIN}} và đưa điều kiện {{o.created_at}} vào {{ON}}; nếu chỉ muốn một đơn gần nhất per khách, dùng {{DISTINCT ON (c.id)}} hay window function {{ROW_NUMBER}} ở subquery. Kết quả báo cáo đúng 200.000 dòng, mỗi khách một dòng (hoặc NULL nếu chưa mua).
 
 ### Trả lời mẫu khi phỏng vấn
-"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT."
+"INNER JOIN chỉ giữ hàng có khớp ở cả hai bảng, còn LEFT JOIN giữ tất cả hàng bảng trái và nếu không tìm hàng khớp ở bảng phải thì các cột bảng phải là NULL. Ví dụ danh sách khách hàng kèm đơn hàng: INNER JOIN chỉ cho khách đã mua, LEFT JOIN cho tất cả khách (khách chưa mua thì cột đơn hàng là NULL). Lỗi hay gặp là đặt điều kiện lọc cột bảng phải ở WHERE – điều đó biến LEFT JOIN thành INNER JOIN, làm mất khách chưa có đơn; điều kiện đó phải đặt vào ON. Một lưu ý khác là LEFT JOIN sinh NULL nên code Java phải xử lý null, và JOIN nhiều bảng có thể nhân dòng, làm sai kết quả COUNT. Dùng COALESCE để gán giá trị mặc định cho cột NULL, và COUNT(DISTINCT id) khi cần đếm đơn không trùng."
 
-> Mid tip: câu hỏi JOIN là câu hỏi cơ bản nhưng interviewer thường seguito \"vậy LEFT JOIN với điều kiện WHERE trên bảng phải thì ra sao?\" – hãy trả lời confidently: \"nó biến thành INNER JOIN, vì NULL không thoả điều kiện WHERE, trừ khi bạn đặt điều kiện vào ON\". Đó là điểm phân biệt giữa người chỉ biết cú pháp và người đã viết SQL production.
+> Senior tip: câu hỏi JOIN là câu hỏi cơ bản nhưng interviewer thường seguito \"vậy LEFT JOIN với điều kiện WHERE trên bảng phải thì ra sao?\" – hãy trả lời confidently: \"nó biến thành INNER JOIN, vì NULL không thoả điều kiện WHERE, trừ khi bạn đặt điều kiện vào ON\". Đó là điểm phân biệt giữa người chỉ biết cú pháp và người đã viết SQL production.
 
 `,
   follow: [
@@ -12100,7 +12100,7 @@ Cách xử lý: dùng {{LEFT JOIN}} và đưa điều kiện {{o.created_at}} v�
   a: `**Tóm tắt:** {{EXPLAIN}} cho database \"dự đoán\" kế hoạch thực thi (plan) mà không chạy query; {{EXPLAIN ANALYZE}} chạy thực sự và in ra thời gian thực. Kết quả quan trọng nhất là **tên node** (Seq Scan, Index Scan…), **rows** (số hàng dự kiến vs thực tế) và **actual time** (thời gian thực milliseconds). Nếu rows thực tế lệch jauh rows dự kiến, hoặc có Seq Scan trên bảng lớn ⇒ query cần tối ưu (thêm index, viết lại điều kiện WHERE…).
 
 ### Hiểu nhanh
-Hãy tưởng tượng bạn đi mua sách ở thư viện. Th librarian có hai cách:
+Hãy tưởng tượng bạn đi mua sách ở thư viện. Thủ thư có hai cách:
 - **Seq Scan**: duyệt quyển sách từ quyển đầu đến quyển cuối trên kệ, xem quyển nào có từ khóa bạn cần ⇒ chậm nếu kệ có ngàn quyển.
 - **Index Scan**: tra mục lục computer, thấy quyển nào cần ⇒ đi thẳng lấy quyển đó ⇒ nhanh.
 
@@ -12192,9 +12192,9 @@ Nguyên nhân gốc: bọc cột lọc trong hàm ⇒ index bỏ qua ⇒ Seq Sca
 Cách xử lý: viết lại thành khoảng nửa mở {{created_at >= '2026-11-01' AND created_at < '2026-12-01'}} ⇒ plan đổi thành Index Scan, Execution Time xuống 24 ms, shared hit thay vì shared read (dữ liệu trong RAM). CPU giờ cao điểm giảm từ 90% về 40%.
 
 ### Trả lời mẫu khi phỏng vấn
-"EXPLAIN ANALYZE là lệnh của database để xem query thực sự chạy thế nào: dùng index hay quét toàn bảng, xem bao nhiêu hàng, mất bao nhiêu milliseconds. Kết quả quan trọng là tên node (Seq Scan hay Index Scan), số hàng dự kiến vs thực tế (rows/Actual rows) và Execution Time. Nếu thấy Seq Scan trên bảng lớn, hoặc Actual rows lệch jauh rows dự kiến ⇒ cần thêm index hoặc cập nhật thống kê bằng ANALYZE. cost chỉ là đơn vị ảo dùng so sánh kế hoạch, không phải thời gian thực. Tôi từng cải thiện báo cáo doanh thu từ 4,2 giây xuống 24 ms bằng cách viết lại điều kiện WHERE khỏi hàm và thêm index, chấm bằng EXPLAIN ANALYZE."
+"EXPLAIN ANALYZE là lệnh của database để xem query thực sự chạy thế nào: dùng index hay quét toàn bảng, xem bao nhiêu hàng, mất bao nhiêu milliseconds. Kết quả quan trọng là tên node (Seq Scan hay Index Scan), số hàng dự kiến vs thực tế (rows/Actual rows) và Execution Time. Nếu thấy Seq Scan trên bảng lớn, hoặc Actual rows lệch jauh rows dự kiến ⇒ cần thêm index hoặc cập nhật thống kê bằng ANALYZE. cost chỉ là đơn vị ảo dùng so sánh kế hoạch, không phải thời gian thực. Tôi từng cải thiện báo cáo doanh thu từ 4,2 giây xuống 24 ms bằng cách viết lại điều kiện WHERE khỏi hàm và thêm index, chấm bằng EXPLAIN ANALYZE. Luôn kèm BUFFERS để biết dữ liệu đọc từ RAM hay từ đĩa, và chạy EXPLAIN ANALYZE trên staging chứ không phải production trực tiếp khi câu query ghi dữ liệu."
 
-> Mid tip: khi phỏng vấn, hãy nhấn mạnh **luôn chạy EXPLAIN ANALYZE, không chỉ EXPLAIN**, vì dự đoán đôi khi sai. Và hãy biết phân biệt {{cost}} (đơn vị ảo, chỉ so sánh plan) với {{Execution Time}} (thời gian thực ms). Nếu có thể, nhắc đến {{BUFFERS}} để biết dữ liệu đọc từ RAM hay từ đĩa – điều đó cho thấy vấn đề là thiếu index hay thiếu RAM.
+> Senior tip: khi phỏng vấn, hãy nhấn mạnh **luôn chạy EXPLAIN ANALYZE, không chỉ EXPLAIN**, vì dự đoán đôi khi sai. Và hãy biết phân biệt {{cost}} (đơn vị ảo, chỉ so sánh plan) với {{Execution Time}} (thời gian thực ms). Nếu có thể, nhắc đến {{BUFFERS}} để biết dữ liệu đọc từ RAM hay từ đĩa – điều đó cho thấy vấn đề là thiếu index hay thiếu RAM.
 
 `,
   follow: [
@@ -12566,7 +12566,7 @@ Khi đó LATERAL JOIN chậm ngang ROW_NUMBER vì phải quay lại heap. Giải
 Bảng transaction 500 triệu dòng, partition RANGE theo tháng. API "giao dịch mới nhất 500 tài khoản VIP" dùng LATERAL JOIN với index {{(account_id, created_at DESC, id DESC) INCLUDE (amount, status)}}. Ban đầu p95 12 ms. Sau 2 tháng, p95 tăng lên 45 ms; EXPLAIN ANALYZE cho thấy Heap Fetches 487/500 dòng do autovacuum không kịp (bảng ghi 50k TPS). Giảm {{autovacuum_vacuum_scale_factor = 0.01}} cho bảng này, p95 quay về 10 ms. Thử ROW_NUMBER cho cùng báo cáo (cần toàn bộ 500 tài khoản): p95 380 ms vì phải quét và WindowAgg trên 20 triệu dòng của partition tháng (kèm Sort khi planner không tận dụng được thứ tự index). Kết luận: LATERAL cho tập nhỏ tài khoản, ROW_NUMBER cho tập lớn.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi chọn LATERAL JOIN khi báo cáo chỉ cần vài trăm tài khoản: subquery seek index {{(account_id, created_at DESC, id DESC)}}, LIMIT 1, không sort. Tôi chọn ROW_NUMBER khi cần hầu hết tài khoản: phải quét và WindowAgg trên toàn phạm vi query, và Sort thêm nếu planner không dùng được thứ tự của index. Cả hai cần index composite {{(account_id, created_at DESC, id DESC)}} để khớp ORDER BY. Bẫy tôi gặp: covering index với INCLUDE tưởng nhanh, nhưng Heap Fetches lớn do visibility map cũ làm chậm ngang ROW_NUMBER; lúc đó tôi VACUUM để cập nhật visibility map — bỏ INCLUDE không giảm số lần đọc heap. Muốn prune theo tháng thì cả hai cách đều phải có điều kiện trên created_at; điều kiện account_id một mình không prune được partition nào."
+"Tôi chọn LATERAL JOIN khi báo cáo chỉ cần vài trăm tài khoản: subquery seek index {{(account_id, created_at DESC, id DESC)}}, LIMIT 1, không sort. Tôi chọn ROW_NUMBER khi cần hầu hết tài khoản: phải quét và WindowAgg trên toàn phạm vi query, và Sort thêm nếu planner không dùng được thứ tự của index. Cả hai cần index composite {{(account_id, created_at DESC, id DESC)}} để khớp ORDER BY. Bẫy tôi gặp: covering index với INCLUDE tưởng nhanh, nhưng Heap Fetches lớn do visibility map cũ làm chậm ngang ROW_NUMBER; lúc đó tôi VACUUM để cập nhật visibility map — bỏ INCLUDE không giảm số lần đọc heap. Muốn prune theo tháng thì cả hai cách đều phải có điều kiện trên created_at; điều kiện account_id một mình không prune được partition nào. Chạy EXPLAIN ANALYZE BUFFERS trên partition thật để xác nhận, đừng đoán. Sai lựa chọn này trên 500 triệu dòng có thể làm báo cáo chậm từ vài mili-giây lên hàng trăm mili-giây."
 
 > Senior tip: đừng đoán — hãy chạy EXPLAIN ANALYZE BUFFERS cả hai cách trên partition thật. Nếu Heap Fetches chiếm phần lớn số dòng trả về, lợi ích của Index Only Scan gần như mất hết: mỗi dòng vẫn đọc heap như Index Scan thường, trong khi index INCLUDE to hơn vẫn phải duy trì. LATERAL là "seek & stop", ROW_NUMBER là "scan/WindowAgg & filter" (kèm Sort nếu planner không dùng được thứ tự index); chọn theo độ rộng tập tài khoản đầu vào.
 
