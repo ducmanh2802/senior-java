@@ -13601,6 +13601,372 @@ Một ứng viên làm firmware (phần mềm nhúng) cho xe máy điện hai n�
     'Cam kết hai đến ba năm nên gắn với mục tiêu cụ thể nào để hiring manager tin được?'
   ],
   tags: ['career-switch', 'commitment', 'hiring-manager', 'embedded', 'job-hopping', 'behavioral'],
-  seen: [{ company: 'Grab', year: 2025, round: 'hiring manager', url: 'https://viblo.asia/p/lam-sao-de-anh-khai-co-duoc-vi-tri-backend-engineer-tai-grab-aNj4vke2J6r' }]
+  seen: [{ company: 'Grab', year: 2025, round: 'hiring manager', url: 'https://viblo.asia/p/lam-sao-de-anh-khai-co-duoc-vi-tri-backend-engineer-tai-grab-aNj4vke2J6r' }],
+},
+{
+  id: 'behavioral-106',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Vì sao bạn rời công ty cũ, và bạn trả lời câu này trong phỏng vấn như thế nào để không để lại ấn tượng xấu?',
+  a: `**Tóm tắt:** Câu hỏi lý do nghỉ việc không hỏi bạn chê gì công ty cũ mà hỏi bạn kể chuyện rời đi một cách chuyên nghiệp thế nào. Câu trả lời tốt phải trung thực, không chê bai sếp cũ hay đồng nghiệp, và kết thúc bằng lý do gắn liền với vị trí mới.
+
+### Interviewer muốn đánh giá gì
+- Trung thực nhưng lịch sự: bạn nói sự thật mà không đổ lỗi cho người khác.
+- Khả năng tự đánh giá: bạn có rút kinh nghiệm từ trải nghiệm cũ không.
+- Động lực mới: lý do bạn tìm việc mới gắn với công ty bạn ứng tuyển hay chỉ muốn chạy trốn.
+- Tính chuyên nghiệp: bạn có biết giữ quan hệ tốt khi rời đi không.
+
+### Khung trả lời (ba bước)
+- Bước 1 – cảm ơn: nêu một điều cụ thể bạn học được ở công ty cũ, ví dụ "Tôi biết ơn vì được sở hữu module thanh toán suốt hai năm."
+- Bước 2 – lý do rời: lý do trung tính, gắn với công việc chứ không phải con người, ví dụ "dự án đang thu hẹp, phần còn lại là bảo trì."
+- Bước 3 – nhìn về tương lai: lý do bạn chọn công ty mới, ví dụ "tôi muốn đi tiếp hướng thiết kế hệ thống lớn."
+
+### Câu trả lời mẫu
+> "Tôi biết ơn công ty hiện tại vì đã cho tôi sở hữu module thanh toán suốt hai năm, từ thiết kế đến vận hành. Tôi tìm cơ hội mới vì dự án gần đây đang thu hẹp, phần việc còn lại chủ yếu là bảo trì và xử lý sự cố, trong khi tôi muốn đi tiếp hướng thiết kế hệ thống lớn và vận hành dự phòng. Vị trí này của công ty anh đang xây dựng hệ thống ví điện tử với lượng giao dịch lớn, đúng là thách thức tôi muốn nhận. Tôi cũng muốn làm ở một nơi có thể gắn bó dài hạn, vì tôi thấy roadmap của team khớp với hướng tôi muốn đi."
+
+### Những điều nên tránh
+- Chê sếp cũ hoặc đồng nghiệp: interviewer sẽ nghĩ sau này bạn sẽ chê họ.
+- Chỉ nói lương thấp: họ sẽ lo bạn nhảy tiếp khi có lương cao hơn.
+- Nói chi tiết nội bộ sản phẩm cũ: vi phạm bí mật thương mại và làm bạn thiếu tín nhiệm.
+- Nói "tôi bị sa thải" nếu chưa chuẩn bị câu trả lời: hãy chuẩn bị câu trả lời trung thực và ngắn gọn trước.
+- Hứa "tôi sẽ ở mãi" nếu bạn không chắc: bằng chứng thời gian ở công ty cũ quan trọng hơn lời hứa.
+
+### Ví dụ đời thực
+Một ứng viên làm hỗ trợ kỹ thuật ở sàn thương mại một năm, sau đó tự học Java tám tháng và làm API quản lý kho cho cửa hàng người quen với khoảng 300 đơn mỗi ngày. Khi phỏng vấn vào vị trí backend đầu tiên, anh bị hỏi lý do rời việc hỗ trợ kỹ thuật. Anh trả lời: "Ở hỗ trợ kỹ thuật, tôi gặp rất nhiều lỗi do thiết kế API không tốt, và tôi phát hiện mình muốn là người thiết kế hệ thống chứ không chỉ là người xử lý hậu quả. Tôi tự học Java và làm một API thật cho cửa hàng người quen, rồi ứng tuyển vị trí backend." Câu trả lời này để lại ấn tượng tốt vì ứng viên biết chuyển từ "chạy trốn công việc cũ" sang "chạy tới mục tiêu mới."
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi biết ơn công ty hiện tại vì đã cho tôi sở hữu module thanh toán suốt hai năm, từ thiết kế đến vận hành. Tôi tìm cơ hội mới vì dự án gần đây đang thu hẹp, phần việc còn lại chủ yếu là bảo trì. Tôi muốn đi tiếp hướng thiết kế hệ thống lớn và vận hành dự phòng. Vị trí này của công ty anh đang xây dựng hệ thống ví điện tử với lượng giao dịch lớn, đúng là thách thức tôi muốn nhận. Tôi cũng muốn làm ở một nơi có thể gắn bó dài hạn, vì tôi thấy roadmap của team khớp với hướng tôi muốn đi."
+
+> Senior tip: trước khi trả lời, hãy xác định "lý do một câu" của mình — câu duy nhất bạn sẽ nói nếu bị hỏi lại ba lần. Câu đó phải trung tính, không chê ai, và phải dẫn tự nhiên tới lý do bạn chọn công ty mới. Nếu bạn bị sa thải, hãy nói thẳng nhưng ngắn: "Dự án bị đóng do mất vốn, và tôi đã được thông báo trước một tháng."`,
+  follow: [
+    'Nếu bạn bị sa thải, bạn kể lý do thế nào để interviewer vẫn tin tưởng?',
+    'Bạn nói lý do rời công ty cũ thế nào để không chê bai sếp cũ nhưng vẫn trung thực?'
+  ],
+  tags: ['reason-for-leaving', 'hr-screening', 'professionalism', 'behavioral'],
+},
+{
+  id: 'behavioral-107',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Khi HR hỏi "bạn mong muốn mức lương bao nhiêu", bạn trả lời thế nào trong vòng screening đầu tiên?',
+  a: `**Tóm tắt:** Ở vòng HR đầu, mục tiêu là **không tự giới hạn mình bằng một con số cứng** mà đưa ra một khoảng dựa trên thị trường, đồng thời giữ lối thoát để đàm phán sau. Không trả lời quá thấp (bị coi là kém kỹ năng) hay quá cao (bị loại ngay).
+
+### Interviewer muốn đánh giá gì
+- Mức độ chuẩn bị: bạn có biết mức lương thị trường cho vị trí này không.
+- Cách định giá bản thân: dựa trên giá trị mang lại chứ không phải chi phí sống.
+- Khả năng đàm phán: biết lúc nào nhường, lúc nào giữ.
+- Sự chín chắn: bạn có biết mình sẽ nói "không" khi nào không.
+
+### Cách trả lời (ba lựa chọn)
+- Lựa chọn 1 – đảo ngược câu hỏi: "Ngân sách cho vị trí này khoảng bao nhiêu, và phần nào là biến động được?" Đây là cách hay nhất vì bạn lấy thông tin trước khi nêu con số của mình.
+- Lựa chọn 2 – đưa khoảng: "Dựa trên thị trường cho senior backend ở Việt Nam với năm năm kinh nghiệm, tôi mong khoảng 35–45 triệu đồng/tháng trước thuế, có thể thoả thuận dựa trên tổng gói phúc lợi." Khoảng này để không bị khóa ở một con số.
+- Lựa chọn 3 – nếu bị ép con số duy nhất: lấy mức trung vị của thị trường và nêu rõ đây là con số tham khảo, chưa chắc chắn.
+
+### Những điều nên tránh
+- Đưa một con số cứng đơn lẻ: mất toàn bộ đòn bẩy đàm phán, và có thể tự giới hạn dưới mức thị trường.
+- Nói dối về mức lương hiện tại hoặc về offer khác: môi trường IT Việt Nam nhỏ nên thông tin lương lan nhanh, rất dễ bị phát hiện.
+- Chỉ nói về lương cứng: hãy nói về tổng giá trị, và biết rõ mức tối thiểu chấp nhận được trước khi vào phỏng vấn.
+- Đàm phán quá cứng ở lượt đầu, hoặc dùng đòn bẩy "tôi có offer khác" khi chưa thật.
+- Bỏ qua thưởng, phúc lợi, bảo hiểm, cổ phiếu — ở Việt Nam, phần lớn giá trị offer nằm ngoài lương cứng.
+
+### Ví dụ đời thực
+Một ứng viên vào vòng HR tại công ty product làm ví điện tử. HR hỏi "anh mong muốn lương bao nhiêu". Anh đáp: "Tôi đang tra cứu mức lương cho senior backend ở Việt Nam, khoảng 35–45 triệu đồng/tháng trước thuế tùy vào tổng gói phúc lợi. Tôi cũng quan tâm đến thưởng quý, bảo hiểm và chế độ làm việc linh hoạt. Nếu tổng giá trị phù hợp, tôi có thể thoả thuận." HR đánh giá cao vì anh đã có dữ liệu, không đưa con số cứng, và để lại không gian đàm phán. Cuối cùng offer chốt ở 42 triệu cùng thưởng quý hai tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Dựa trên thị trường cho vị trí backend năm năm kinh nghiệm ở Việt Nam, tôi mong muốn mức lương trong khoảng 35–45 triệu đồng/tháng trước thuế, có thể thoả thuận tùy theo tổng gói phúc lợi bao gồm thưởng quý, bảo hiểm và các phúc lợi khác. Tôi cũng quan tâm đến chế độ làm việc và cơ hội phát triển. Nếu công ty có ngân sách đã phê duyệt cho vị trí này, tôi rất sẵn sàng nghe và thảo luận để tìm cách phù hợp cho cả hai bên."
+
+> Senior tip: hãy xác định mức lương tối thiểu chấp nhận được (mức từ chối nếu thấp hơn) trước khi phỏng vấn và ghi lại bằng số. Khi đã có con số đó trong đầu, bạn thương lượng rất khác — bạn bình tĩnh hơn, và biết chính xác lúc nào nên dừng. Người không có mức từ chối này thường nhận lại offer kém hơn mức họ có thể đạt, chỉ vì sợ nói "không".`,
+  follow: [
+    'Nếu HR bắt bạn nói một con số duy nhất, bạn nói số nào và tại sao?',
+    'Tổng gói phúc xuất ngoài lương cứng có những phần nào bạn ưu tiên nhất?'
+  ],
+  tags: ['salary-expectation', 'hr-screening', 'negotiation', 'behavioral'],
+},
+{
+  id: 'behavioral-108',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Vì sao bạn chọn công ty này, và bạn đã nghiên cứu về công ty như thế nào trước khi ứng tuyển?',
+  a: `**Tóm tắt:** Câu hỏi này không khen công ty mà kiểm tra **bạn có thật sự muốn làm ở đây, hay chỉ gửi đơn mà thôi**. Câu trả lời mạnh phải liên kết nghiên cứu cụ thể về sản phẩm/công nghệ/team với kinh nghiệm và mục tiêu nghề nghiệp của bạn.
+
+### Interviewer muốn đánh giá gì
+- Động lực thật: bạn chọn họ, hay chỉ cần một công việc bất kỳ.
+- Mức độ chuẩn bị: bạn đã đọc về sản phẩm, công nghệ, team trước khi ứng tuyển chưa.
+- Độ liên quan: kinh nghiệm của bạn giải quyết được vấn đề thật của công ty không.
+- Tính bền vững: bạn có khả năng ở lại lâu dài hay chỉ muốn thử xem sao.
+
+### Cách trả lời (bốn thành phần)
+- Thành phần 1 – sản phẩm/công nghệ cụ thể: "Tôi thấy công ty đang xây dựng hệ thống ví điện tử xử lý 50.000 giao dịch mỗi ngày."
+- Thành phần 2 – liên kết kinh nghiệm: "Tôi từng tối ưu hệ thống thanh toán giảm lỗi từ 0,5% xuống 0,05%, và muốn áp dụng kinh nghiệm này vào hệ thống ví."
+- Thành phần 3 – mục tiêu nghề nghiệp: "Trong hai năm tới, tôi muốn đi sâu vào hệ thống tài chính công, và đây là nơi phù hợp."
+- Thành phần 4 – câu hỏi ngược: "Tôi thấy team đang triển khai microservice, anh cho biết team chia nhỏ service theo miền nào?"
+
+### Câu trả lời mẫu
+> "Tôi chọn công ty này vì ba lý do. Thứ nhất, tôi theo dõi sản phẩm ví điện tử của anh trong một năm và thấy hệ thống đang xử lý lượng giao dịch lớn, đúng là thách thức kỹ thuật tôi muốn giải quyết. Thứ hai, tôi từng thiết kế và vận hành module thanh toán cho ngân hàng điện tử, giảm tỷ lệ lỗi giao dịch xuống dưới 0,1%, và tôi muốn áp dụng kinh nghiệm này vào hệ thống ví. Thứ ba, trong hai năm tới tôi muốn chuyên sâu vào hệ thống tài chính công, và roadmap của team khớp với hướng tôi muốn đi. Cuối cùng, tôi đã đọc về công nghệ stack của anh (Spring Boot, PostgreSQL, Kafka) và thấy mình có thể đóng góp ngay từ tháng đầu."
+
+### Những điều nên tránh
+- Nói chung chung: "công ty anh lớn, uy tín, tôi muốn học hỏi" — không có gì cụ thể.
+- Chỉ nói về lương, phúc lợi, nơi làm việc — nghe như bạn chỉ quan tâm đến cái bạn nhận được, không phải cái bạn đưa ra.
+- Không nghiên cứu trước: nếu bạn không biết công ty làm gì, interviewer sẽ thấy bạn không nghiêm túc.
+- Khen quá nhiều mà không liên kết với bản thân: hãy nói công ty tốt ở đâu, và bạn đóng góp thế nào.
+
+### Ví dụ đời thực
+Một ứng viên vào vòng HR tại công ty outsourcing làm dự án cho ngân hàng. Anh đã đọc báo cáo hàng năm của ngân hàng, biết rằng ngân hàng đang triển khai chuyển đổi số và xây dựng hệ thống core banking mới. Trong phỏng vấn, anh nói: "Tôi thấy ngân hàng đang thay đổi hệ thống core banking, và tôi từng di chuyển hệ thống thanh toán từ monolith sang microservice trong 18 tháng, giảm thời gian ngừng hoạt động xuống dưới 30 phút mỗi năm. Tôi muốn áp dụng kinh nghiệm di chuyển này vào dự án core banking của ngân hàng." Anh được tuyển vì interviewer thấy anh đã nghiên cứu và có kinh nghiệm trực tiếp liên quan.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chọn công ty này vì ba lý do. Thứ nhất, tôi theo dõi sản phẩm ví điện tử của anh và thấy hệ thống đang xử lý lượng giao dịch lớn, đúng là thách thức kỹ thuật tôi muốn giải quyết. Thứ hai, tôi từng thiết kế và vận hành module thanh toán cho ngân hàng điện tử, giảm tỷ lệ lỗi giao dịch xuống dưới 0,1%, và tôi muốn áp dụng kinh nghiệm này vào hệ thống ví. Thứ ba, trong hai năm tới tôi muốn chuyên sâu vào hệ thống tài chính công, và roadmap của team khớp với hướng tôi muốn đi. Tôi đã đọc về công nghệ stack của anh và thấy mình có thể đóng góp ngay từ tháng đầu."
+
+> Senior tip: trước vòng phỏng vấn, hãy dành 30 phút đọc trang web, blog kỹ thuật, và nếu có thể dùng thử sản phẩm của công ty. Trong câu trả lời, hãy nhắc đến một tính năng cụ thể bạn đã dùng hoặc đọc về — điều này chứng minh bạn thực sự quan tâm, không chỉ gửi đơn massa.`,
+  follow: [
+    'Nếu bạn được chọn, điều gì trong sản phẩm/công nghệ của công ty bạn muốn cải thiện đầu tiên?',
+    'Bạn đã dùng thử sản phẩm của công ty chưa, và cảm nhận của bạn ra sao?'
+  ],
+  tags: ['why-this-company', 'hr-screening', 'motivation', 'behavioral'],
+},
+{
+  id: 'behavioral-109',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Mục tiêu nghề nghiệp của bạn trong 2–3 năm tới là gì, và vị trí này giúp bạn đạt được nó như thế nào?',
+  a: `**Tóm tắt:** Interviewer không muốn nghe "tôi muốn làm trưởng phòng" mà muốn nghe **mục tiêu gắn với việc thật**, có thể đo được, và khớp với những gì team cần. Câu trả lời tốt có ba mốc thời gian và liên kết trực tiếp với vị trí ứng tuyển.
+
+### Interviewer muốn đánh giá gì
+- Động lực bền vững: bạn muốn phát triển chuyên môn hay chỉ muốn chức danh.
+- Độ liên quan: mục tiêu của bạn khớp với công việc của team không.
+- Tính cụ thể: có số liệu và mốc thời gian hay chỉ là lời hứa suông.
+- Tính thực tế: mục tiêu có thể đạt được trong thời gian 2–3 năm không.
+
+### Ba mốc thời gian (2–3 năm)
+- Năm 1: sở hữu một module hoặc tính năng từ thiết kế đến vận hành, trực on-call độc lập.
+- Năm 2: dẫn dắt một đợt nâng cấp nhỏ, ví dụ giảm tỉ lệ lỗi hoặc tăng hiệu năng, mentor một thành viên mới.
+- Năm 3: đi lên senior trong một lĩnh vực cụ thể (thanh toán, ví điện tử, core banking…) đúng hướng team đang thiếu người.
+
+### Câu trả lời mẫu
+> "Năm đầu, tôi muốn sở hữu trọn một module và trực on-call độc lập, để hiểu rõ hệ thống từ thiết kế đến vận hành. Năm hai, tôi muốn dẫn dắt một đợt nâng cấp nhỏ cho module đó, ví dụ giảm tỉ lệ lỗi thanh toán xuống dưới ngưỡng team đặt ra, và mentor một thành viên mới. Tới năm ba, hướng tôi muốn đi là senior backend chuyên mảng thanh toán, đúng hướng team đang thiếu người. Vị trí này giúp tôi đạt được mục tiêu vì team đang xây dựng hệ thống ví điện tử với lượng giao dịch lớn, và tôi sẽ có cơ hội làm việc trực tiếp với hệ thống tài chính công."
+
+### Những điều nên tránh
+- Hứa "tôi cam kết lâu dài" mà không có mục tiêu cụ thể: không ai tin.
+- Chỉ nói về lương và chức danh: hãy nói thêm giá trị bạn muốn tạo ra.
+- Mục tiêu không liên quan đến vị trí: ví dụ ứng tuyển backend nhưng nói muốn làm frontend.
+- Quên hỏi ngược roadmap của team để mục tiêu khớp nhau.
+
+### Ví dụ đời thực
+Một ứng viên làm backend hai năm tại công ty outsourcing muốn ứng tuyển vị trí senior tại công ty product. Trong phỏng vấn, anh nói: "Năm đầu, tôi muốn sở hữu module xử lý giao dịch từ thiết kế đến vận hành và trực on-call độc lập. Năm hai, tôi muốn dẫn dắt việc giảm tỷ lệ lỗi giao dịch từ 0,5% xuống 0,1% và mentor một thành viên mới. Năm ba, tôi muốn trở thành senior backend chuyên mảng thanh toán." Interviewer đánh giá cao vì mục tiêu gắn với hệ thống mà team đang xây dựng, không phải lời hứa chung chung.
+
+### Trả lời mẫu khi phỏng vấn
+"Năm đầu, tôi muốn sở hữu trọn một module và trực on-call độc lập, để hiểu rõ hệ thống từ thiết kế đến vận hành. Năm hai, tôi muốn dẫn dắt một đợt nâng cấp nhỏ cho module đó, ví dụ giảm tỉ lệ lỗi thanh toán xuống dưới ngưỡng team đặt ra, và mentor một thành viên mới. Tới năm ba, hướng tôi muốn đi là senior backend chuyên mảng thanh toán, đúng hướng team đang thiếu người. Vị trí này giúp tôi đạt được mục tiêu vì team đang xây dựng hệ thống ví điện tử với lượng giao dịch lớn, và tôi sẽ có cơ hội làm việc trực tiếp với hệ thống tài chính công."
+
+> Senior tip: trước vòng hiring manager, hãy hỏi trước về roadmap và khoảng trống của team, rồi gắn cam kết 2–3 năm vào đúng khoảng trống đó. Hiring manager không cần một người hứa ở mãi, họ cần một người mà kế hoạch 3 năm tới trùng với kế hoạch của team — và lịch sử chuyển việc đã được kể thành một đường thẳng có logic.`,
+  follow: [
+    'Cam kết hai đến ba năm nên gắn với mục tiêu cụ thể nào để hiring manager tin được?',
+    'Nếu roadmap của team thay đổi sau năm đầu, bạn sẽ điều chỉnh mục tiêu như thế nào?'
+  ],
+  tags: ['career-goal', 'hr-screening', 'commitment', 'behavioral'],
+},
+{
+  id: 'behavioral-110',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Hãy kể về lần bạn phải làm việc dưới áp lực lớn hoặc deadline gấp. Bạn xử lý như thế nào và kết quả ra sao?',
+  a: `**Tóm tắt:** Câu hỏi này đánh giá **bạn ưu tiên như thế nào khi không đủ thời gian làm tất cả**, và bạn có giữ giọng lạnh, giao tiếp rõ ràng với stakeholder hay không. Ở ngân hàng, áp lực thường đến từ giờ cao điểm giao dịch, báo cáo cuối tháng, hoặc sự cố sản xuất cần khẩn cấp.
+
+### Interviewer muốn đánh giá gì
+- Khả năng ưu tiên: bạn biết gì là quan trọng nhất, gì có thể hoãn.
+- Giữ bình tĩnh: bạn không hoảng loạn khi áp lực tăng.
+- Giao tiếp: bạn cập nhật tiến độ cho manager và stakeholder định kỳ.
+- Kết quả: có số liệu trước/sau, không chỉ mô tả hành động.
+
+### Khung STAR cho câu này
+- S — Situation: bối cảnh, deadline, range tác động (số tiền, số người bị ảnh hưởng).
+- T — Task: vai trò của bạn, phải giao kết gì trong thời gian bao nhiêu.
+- A — Action: chuỗi hành động theo thứ tự thời gian, cách bạn chia task, điều gì bạn từ chối hoặc hoãn.
+- R — Result: kết quả định lượng (SLO,MTTR, số tiền, số người) và bài học lâu dài.
+
+### Câu trả lời mẫu
+> "Tháng 12 năm ngoái, dịch vụ thanh toán của sàn thương mại cần triển khai tính năng tính thuế mới trước ngày 31/12 để tuân thủ quy định mới. Lúc đó còn chưa đầy hai tuần, và team đã có hai vấn đề production cần xử lý. Tôi đề xuất chia thành hai luồng: một người xử lý hai vấn đề production, còn lại ba người tập trung tính năng thuế. Tôi cũng nghỉ hẹn tất cả họp không liên quan và báo tiến độ mỗi ngày với PM. Kết quả: tính năng thuế được deploy đúng hạn vào ngày 30/12, hai vấn đề production được xử lý trong 48 giờ, và không có sự cố nào xảy ra trong giờ cao điểm cuối năm. Tỷ lệ lỗi giao dịch giữ ở mức dưới 0,1% trong suốt tháng 12."
+
+### Những điều nên tránh
+- Chỉ kể làm việc nhiều giờ: "tôi làm thêm 10 giờ mỗi ngày" không chứng minh bạn thông minh, chỉ chứng minh bạn không quản lý thời gian tốt.
+- Không ưu tiên: cố làm hết mọi thứ trong khi deadline chập chờn.
+- Không cập nhật manager: để manager bất ngờ khi deadline đến mà việc chưa xong.
+- Bỏ qua bài học: sau sự áp buộc, bạn thay đổi quy trình gì để không lặp lại.
+
+### Ví dụ đời thực
+Một dịch vụ báo cáo tài chính (Spring Boot 3.1, PostgreSQL 15) cần xuất báo cáo cuối tháng cho ngân hàng vào ngày 5 của mỗi tháng. Tháng trước, báo cáo chậm hơn dự kiến vì volume giao dịch tăng gấp 3, và team chỉ còn ba ngày để khắc phục. Tôi phân tích log và thấy truy vấn tạo báo cáo chạy N+1 query. Tôi đề xuất hoãn tính năng mới không liên quan, tập trung ba người tối ưu truy vấn, và deploy patch trong 36 giờ. Kết quả: thời gian xuất báo cáo giảm từ 45 phút xuống 8 phút, đúng hạn ngày 5, và trong hai tháng sau không còn tình trạng báo cáo chậm.
+
+### Trả lời mẫu khi phỏng vấn
+"Tháng 12 năm ngoái, dịch vụ thanh toán cần triển khai tính năng tính thuế mới trước ngày 31/12 để tuân thủ quy định mới. Còn chưa đầy hai tuần, và team đã có hai vấn đề production cần xử lý. Tôi đề xuất chia thành hai luồng: một người xử lý hai vấn đề production, còn lại ba người tập trung tính năng thuế. Tôi cũng nghỉ hẹn tất cả họp không liên quan và báo tiến độ mỗi ngày với PM. Kết quả: tính năng thuế được deploy đúng hạn vào ngày 30/12, hai vấn đề production được xử lý trong 48 giờ, và không có sự cố nào xảy ra trong giờ cao điểm cuối năm. Tỷ lệ lỗi giao dịch giữ ở mức dưới 0,1% trong suốt tháng 12."
+
+> Senior tip: khi áp lực lớn, việc quan trọng nhất không phải là làm mọi thứ mà là **ra quyết định điều gì không làm**. Hãy nói rõ với stakeholder điều gì sẽ được hoãn, và lý do tại sao. Điều này thể hiện tư duy hệ thống, không chỉ là làm việc vội vã.`,
+  follow: [
+    'Nếu deadline bị kéo ngắn giữa chừng, bạn sẽ cắt tính năng nào đầu tiên và tại sao?',
+    'Bạn cập nhật tiến độ cho manager và stakeholder mỗi bao lâu khi đang dưới áp lực?'
+  ],
+  tags: ['pressure', 'deadline', 'prioritization', 'hr-screening', 'behavioral'],
+},
+{
+  id: 'behavioral-111',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Hãy kể về lần bạn có quan điểm khác với đồng nghiệp trong cách giải quyết một vấn đề kỹ thuật. Bạn xử lý như thế nào và kết quả ra sao?',
+  a: `**Tóm tắt:** Interviewer không hỏi "bạn có bao giờ tranh chấp không" mà đánh giá **bạn tranh luận bằng dữ liệu và lợi ích sản phẩm chứ không bằng bản tính cá nhân**, và bạn vẫn giữ quan hệ làm việc tốt dù quan điểm của mình không được chọn.
+
+### Interviewer muốn đánh giá gì
+- Kỹ năng ảnh hưởng không phải quyền lực: bạn thuyết phục được đồng nghiệp không.
+- Chất lượng lập luận: bạn dùng số liệu, demo hay chỉ dùng cảm tính.
+- Khả năng đồng cảm: bạn hiểu lý do đứng phía bên kia không.
+- Tính chuyên nghiệp khi thua: bạn vẫn thực hiện đầy đủ quyết định dù không đồng ý.
+
+### Khung STAR cho câu này
+- S — Situation: ai đề xuất gì, vấn đề kỹ thuật là gì, áp lực ra sao.
+- T — Task: bạn phải làm gì — thách thức quyết định mà vẫn giữ quan hệ làm việc.
+- A — Action: cách bạn thu thập bằng chứng, đề xuất phương án thay thế, và cách bạn trình bày.
+- R — Result: quyết định cuối cùng là gì, số liệu ra sao, quan hệ làm việc còn tốt không.
+
+### Câu trả lời mẫu
+> "Có một lần tôi và đồng nghiệp bất đồng về cách lưu cache cho danh sách sản phẩm. Đồng nghiệp đề xuất lưu toàn bộ danh sách vào Redis để giảm tải DB, trong khi tôi lo là danh sách thay đổi liên tục sẽ làm cache lệch dữ liệu. Tôi không nói 'cách của bạn sai' mà đề xuất đo thử: chúng ta chạy bản thử với 5% traffic thật trong ba ngày. Kết quả: hit rate cache chỉ 18% vì danh sách sản phẩm bị sửa liên tục, và thời gian serialize khi đọc cache làm latency tăng 12 ms. Tổng độ trễ gần như không giảm, trong khi đội infra phải vận hành thêm cụm Redis. Tôi trình bày bằng số liệu: "đề xuất nhắm vào 40% tải DB, nhưng hit rate 18% thì tải DB giảm ít, latency gần như không đổi, và ta thêm một hệ thống phải trực cùng bài toán cache lệch dữ liệu". Đồng nghiệp đồng ý dừng, và team chọn hướng thứ hai: thêm composite index cho truy vấn tìm kiếm và trả số lượng sản phẩm cùng response danh sách. Kết quả sau hai tuần: tổng tải DB giảm khoảng 28% mà không thêm hạ tầng mới, API danh sách sản phẩm giảm từ 380 ms xuống 210 ms. Đồng nghiệp sau đó mời tôi review cùng các đề xuất cache tiếp theo."
+
+### Những điều nên tránh
+- Câu chuyện không có bằng chứng: "tôi nghĩ cách đó sẽ chậm" — hãy có số liệu hoặc nói rõ bạn đã đo thế nào.
+- Tấn công cá nhân hoặc nói "bạn đồng nghiệp sai": kể cả khi đúng, cách nói quyết định kết quả.
+- Đặt mình lên trên người khác: "tôi đã cảnh báo rồi" là câu trả lời của người không biết chịu trách nhiệm.
+- Câu chuyện kết thúc ở việc "tôi thắng": interviewer muốn biết bạn xử lý thế nào dù thắng hay thua.
+- Bỏ qua khía cạnh con người: một câu chuyện bất đồng mà không có chi tiết về cách bạn bảo vệ quan hệ làm việc sẽ thiếu thuyết phục.
+
+### Ví dụ đời thực
+Một dự án thanh toán (Spring Boot 3.0, PostgreSQL 14, Redis 7) đang chịu tải 2.000 RPS ở cao điểm. Đồng nghiệp đề xuất cache toàn bộ giỏ hàng vào Redis để giảm tải DB 40%. Triệu chứng sau khi triển khai bản thử 5% traffic trong 3 ngày: cache hit rate chỉ 18% vì giỏ hàng bị sửa liên tục, serialization overhead làm latency đọc tăng 12 ms, tổng latency gần như không giảm, trong khi đội infra phải vận hành thêm cụm Redis. Điều tra: tôi dùng pg_stat_statements và phát hiện 2/3 tải giỏ hàng đến từ một truy vấn thiếu composite index và một API header gọi đếm số món ở mọi trang. Tôi trình bày số liệu cho đồng nghiệp — hit rate 18%, latency +12ms, DB load giảm không đáng kể, thêm chi phí vận hành Redis. Đồng nghiệp đồng ý dừng cache, team chuyển sang thêm composite index và trả số món trong response giỏ hàng. Kết quả đo được sau 2 tuần: tổng tải DB giảm 28% không thêm hạ tầng, API giỏ hàng từ 380 ms xuống 210 ms, tiết kiệm khoảng $400/tháng Redis.
+
+### Trả lời mẫu khi phỏng vấn
+"Một lần tôi và đồng nghiệp bất đồng về cách lưu cache cho danh sách sản phẩm. Đồng nghiệp đề xuất lưu toàn bộ danh sách vào Redis để giảm tải DB, trong khi tôi lo là danh sách thay đổi liên tục sẽ làm cache lệch dữ liệu. Tôi đề xuất đo thử với 5% traffic trong ba ngày: hit rate chỉ 18% vì danh sách bị sửa liên tục, serialization làm latency tăng 12ms, tổng độ trễ không giảm. Tôi dùng pg_stat_statements tìm ra 2/3 tải do truy vấn thiếu index và API đếm số món gọi ở mọi trang. Tôi trình bày bằng số liệu, đồng nghiệp đồng ý dừng, team thêm composite index. Kết quả: DB load giảm 28%, latency từ 380ms xuống 210ms, tiết kiệm $400/tháng Redis. Bài học: bất đồng phải dùng bằng chứng, không dùng cảm tính, và luôn đề xuất phương án thay thế có đo được."
+
+> Senior tip: chuẩn bị hai phiên bản cho cùng một sự kiện: một phiên bản cho vị trí senior và một cho vị trí lead. Ở vai trò senior, bạn tập trung vào việc làm rõ vấn đề và đưa ra bằng chứng; ở vai trò lead, bạn tập trung vào việc đưa ra lựa chọn đã cân nhắc chi phí cơ hội và tự quyết khi không thể có đồng thuận. Cùng một sự kiện, hai mức kỳ vọng hoàn toàn khác nhau.`,
+  follow: [
+    'Nếu bạn không thuyết phục được đồng nghiệp, bạn làm gì để vẫn thực hiện quyết định của họ hết sức?',
+    'Bạn thu thập bằng chứng như thế nào để đưa vào cuộc thảo luận kỹ thuật?'
+  ],
+  tags: ['peer-conflict', 'disagreement', 'technical-discussion', 'behavioral'],
+},
+{
+  id: 'behavioral-112',
+  topic: 'behavioral',
+  level: 'lead',
+  q: 'Tại sao anh/chị nên tuyển bạn thay vì các ứng viên khác? Bạn có điểm mạnh gì khác biệt?',
+  a: `**Tóm tắt:** Câu hỏi này không khen bản thân mà hỏi **bạn định giá mình thế nào và điểm mạnh của bạn giải quyết được vấn đề gì cho công ty**. Câu trả lời mạnh phải có bằng chứng cụ thể, không chỉ danh sách tính cách hay kỹ năng.
+
+### Interviewer muốn đánh giá gì
+- Tự nhận thức: bạn có biết điểm mạnh thật của mình không.
+- Độ khác biệt: bạn có gì mà người khác không có, và điều đó quan trọng với công ty như thế nào.
+- Bằng chứng: số liệu và ví dụ thật, không chỉ lời khen bản thân.
+- Độ liên quan: điểm mạnh của bạn giải quyết được vấn đề thật của team không.
+
+### Cách xây dựng câu trả lời (ba thành phần)
+- Thành phần 1 – điểm mạnh cụ thể: "Tôi thiết kế hệ thống có sẵn sàng cao, không chỉ viết API."
+- Thành phần 2 – bằng chứng: "Tôi từng giảm tỷ lệ lỗi giao dịch từ 0,5% xuống 0,05% và tăng năng lực lên 2000 đơn/giờ."
+- Thành phần 3 – giá trị cho công ty: "Ở vị trí này, tôi sẽ giúp team thiết kế hệ thống ví điện tử với ít sự cố hơn và vận hành ổn định hơn."
+
+### Câu trả lời mẫu
+> "Anh nên tuyển tôi vì ba điểm mạnh. Thứ nhất, tôi thiết kế hệ thống có sẵn sàng cao, không chỉ viết API chạy được. Tôi từng thiết kế module thanh toán xử lý 2000 đơn/giờ tại giờ cao điểm với tỷ lệ lỗi dưới 0,1%, và viết tài liệu thiết kế để toàn team hiểu rõ luồng dữ liệu. Thứ hai, tôi không chỉ viết code mà còn tối ưu hệ thống: tôi dẫn dắt việc giảm tỷ lệ lỗi giao dịch từ 0,5% xuống 0,05% bằng cách tối ưu query database và điều chỉnh connection pool. Thứ ba, tôi có kinh nghiệm làm việc trực tiếp với hệ thống tài chính công, hiểu rõ yêu cầu về an toàn, kiểm toán và báo cáo. Với vị trí này, tôi sẽ giúp team thiết kế hệ thống ví điện tử với ít sự cố hơn, vận hành ổn định hơn, và giảm thời gian điều tra sự cố."
+
+### Những điều nên tránh
+- Chỉ khen bản thân mà không có bằng chứng: "tôi làm việc chăm chỉ, thích thách thức" không có giá trị.
+- So sánh tiêu cực với người khác: "tôi tốt hơn những ứng viên khác vì họ không có kinh nghiệm tôi có" — nghe thô lỗ và thiếu chuyên nghiệp.
+- Điểm mạnh không liên quan đến vị trí: ứng tuyển backend nhưng nói điểm mạnh là thiết kế giao diện.
+- Quên kết nối với vấn đề của công ty: hãy nói điểm mạnh của bạn giải quyết được vấn đề gì cho team.
+
+### Ví dụ đời thực
+Một ứng viên vào vòng phỏng vấn cuối tại công ty product làm ví điện tử. Anh được hỏi tại sao nên tuyển anh thay vì các ứng viên khác. Anh trả lời: "Tôi có ba điểm mạnh. Thứ nhất, tôi từng thiết kế hệ thống thanh toán xử lý 50.000 giao dịch mỗi ngày với tỷ lệ lỗi dưới 0,05%. Thứ hai, tôi đã tối ưu query database giúp giảm latency từ 800ms xuống 120ms. Thứ ba, tôi đã hướng dẫn ba thành viên mới và viết tài liệu thiết kế cho năm microservice. Tôi muốn áp dụng kinh nghiệm này vào hệ thống ví điện tử của công ty anh, giúp team ít gặp sự cố hơn và vận hành ổn định hơn." Anh được tuyển vì interviewer thấy bằng chứng cụ thể và liên kết với vấn đề của công ty.
+
+### Trả lời mẫu khi phỏng vấn
+"Anh nên tuyển tôi vì ba điểm mạnh. Thứ nhất, tôi thiết kế hệ thống có sẵn sàng cao, không chỉ viết API chạy được. Tôi từng thiết kế module thanh toán xử lý 2000 đơn/giờ tại giờ cao điểm với tỷ lệ lỗi dưới 0,1%, và viết tài liệu thiết kế để toàn team hiểu rõ luồng dữ liệu. Thứ hai, tôi không chỉ viết code mà còn tối ưu hệ thống: tôi dẫn dắt việc giảm tỷ lệ lỗi giao dịch từ 0,5% xuống 0,05% bằng cách tối ưu query database và điều chỉnh connection pool. Thứ ba, tôi có kinh nghiệm làm việc trực tiếp với hệ thống tài chính công, hiểu rõ yêu cầu về an toàn, kiểm toán và báo cáo. Với vị trí này, tôi sẽ giúp team thiết kế hệ thống ví điện tử với ít sự cố hơn, vận hành ổn định hơn, và giảm thời gian điều tra sự cố."
+
+> Senior tip: trước khi trả lời, hãy tìm ra ba điểm mạnh khác biệt của bạn và mỗi điểm đều có một bằng chứng số liệu. Khi nói, hãy kết nối từng điểm mạnh với một vấn đề thật mà công ty đang gặp — ví dụ "điểm mạnh này giúp tôi giải quyết vấn đề X mà team đang lo lắng". Điều này biến câu khen bản thân thành câu trình bày giá trị kinh doanh.`,
+  follow: [
+    'Điểm mạnh nào của bạn mà các ứng viên khác thường không có, và tại sao điều đó quan trọng với công ty này?',
+    'Bạn có bằng chứng số liệu nào để chứng minh điểm mạnh mà bạn vừa nói không?'
+  ],
+  tags: ['why-hire-me', 'differentiation', 'value-proposition', 'hr-screening', 'behavioral'],
+},
+{
+  id: 'behavioral-113',
+  topic: 'behavioral',
+  level: 'senior',
+  q: 'Ngân hàng vận hành 24/7, bạn đã làm việc ca làm, on-call, hoặc trực trước đây chưa? Bạn quản lý sức khỏe và cân bằng công việc – cuộc sống như thế nào?',
+  a: `**Tóm tắt:** Câu hỏi này kiểm tra **bạn có sẵn sàng vận hành hệ thống liên tục không**, và bạn có cách quản lý sức khỏe bền vững hay không. Ở ngân hàng, sự cố có thể xảy ra bất cứ lúc nào, và senior backend thường phải tham gia on-call hoặc trực theo ca.
+
+### Interviewer muốn đánh giá gì
+- Sẵn sàng vận hành: bạn đã trải nghiệm on-call hoặc trực chưa, và cảm thấy thế nào.
+- Quản lý sức khỏe: bạn có cách nghỉ ngơi và phục hồi sau ca làm hay không.
+- Cân bằng công việc – cuộc sống: bạn không bị cháy hết sức (burnout) sau vài tháng.
+- Tính trách nhiệm: bạn chịu trách nhiệm cho hệ thống mình xây dựng, không chỉ ném cho người khác.
+
+### Cách trả lời (nếu đã có trải nghiệm on-call)
+- Mô hình on-call: tuần lượt, mỗi tuần một người, hoặc theo ca (sáng, chiều, đêm).
+- Cách xử lý sự cố: nhận cảnh báo qua SMS/Slack, truy cập hệ thống, điều tra, khắc phục, ghi nhận vào postmortem.
+- Cách nghỉ ngơi: sau khi trực, bạn nghỉ bù hoặc điều chỉnh công việc hôm sau để không bị mệt mỏi lẫn nhau.
+- Công cụ hỗ trợ: monitoring, alerting, runbook để giảm tải tinh thần khi trực.
+
+### Cách trả lời (nếu chưa từng on-call)
+- Thể hiện sự sẵn sàng: "Tôi chưa từng on-call chính thức nhưng tôi đã viết runbook và tham gia xử lý sự cố sau giờ làm việc."
+- Nêu niềm tin: "Tôi hiểu hệ thống tài chính cần vận hành 24/7 và tôi sẵn sàng tham gia on-call tuần lượt."
+- Đề xuất cách quản lý: "Tôi sẽ thiết lập alerting rõ ràng, chỉ thức đánh thức khi sự cố thực sự nghiêm trọng, và cùng team chia sẻ gánh nặng on-call."
+
+### Những điều nên tránh
+- Nói "tôi không làm việc ngoài giờ": nghe không linh hoạt với hệ thống vận hành 24/7.
+- Nói "tôi làm on-call mỗi đêm, không bao giờ nghĩ": nghe như bạn không quản lý sức khỏe, dễ cháy hết sức.
+- Không nhắc công cụ: monitoring, alerting, runbook là phần không thể thiếu của on-call chuyên nghiệp.
+- Bỏ qua phần phục hồi: hãy nói bạn nghỉ ngơi thế nào sau khi trực để không ảnh hưởng công việc hôm sau.
+
+### Ví dụ đời thực
+Một dịch vụ xử lý giao dịch thẻ tín dụng (Spring Boot 3.1, PostgreSQL 15, Kafka) vận hành 24/7 cho ngân hàng. Team chia thành ba ca on-call: sáng (8h–16h), chiều (16h–24h), đêm (24h–8h), mỗi người trực một tuần rồi nghỉ hai tuần. Tôi trực ca đêm và nhận cảnh báo qua Slack khi tỷ lệ lỗi giao dịch vượt 0,5%. Tôi dùng runbook đã viết trước để điều tra: kiểm tra Kafka consumer lag, PostgreSQL connection pool, và API gateway. Sau khi khắc phục, tôi ghi nhận vào postmortem và hôm sau tôi nghỉ bù nửa ngày để phục hồi. Trong ba tháng, team không có thành viên nào báo cáo đau mỏi hay cháy hết sức vì gánh nặng on-call được chia sẻ đều đặn.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi chưa từng on-call chính thức theo mô hình tuần lượt, nhưng tôi đã tham gia xử lý sự cố sau giờ làm việc nhiều lần và viết runbook cho ba microservice. Tôi hiểu hệ thống tài chính cần vận hành 24/7 và tôi sẵn sàng tham gia on-call tuần lượt. Cách tôi quản lý sức khỏe: sau khi trực, tôi sẽ nghỉ bù hoặc điều chỉnh công việc hôm sau để không bị mệt mỏi lẫn nhau. Tôi cũng nghĩ rằng on-call chuyên nghiệp cần alerting rõ ràng (chỉ thức đánh thức khi sự cố thực sự nghiêm trọng), runbook đã viết trước, và cùng team chia sẻ gánh nặng để không ai bị cháy hết sức."
+
+> Senior tip: on-call không phải là "mọi đêm đều thức" mà là "thức khi sự cố thực sự nghiêm trọng". Hãy thiết lập alerting theo mức độ nghiêm trọng (P1 gọi điện, P2 tin nhắn, P3 email vào sáng hôm sau), viết runbook cho các sự cố phổ biến, và cùng team luân phiên on-call để gánh nặng chia đều. Điều này giúp hệ thống ổn định mà team vẫn khỏe mạnh.`,
+  follow: [
+    'Nếu bạn nhận được cảnh báo sự cố lúc 2 giờ sáng và bạn không phải người trực, bạn nhận biết qua kênh nào?',
+    'Bạn thiết lập alerting theo mức độ nào để không bị thức đêm quá nhiều nhưng vẫn phát hiện sự cố kịp thời?'
+  ],
+  tags: ['on-call', '24/7', 'banking-operations', 'work-life-balance', 'behavioral'],
+},
+{
+  id: 'behavioral-114',
+  topic: 'behavioral',
+  level: 'mid',
+  q: 'Hãy kể về lần ưu tiên công việc của bạn bị thay đổi đột ngột. Bạn điều chỉnh như thế nào và thông báo cho các bên liên quan ra sao?',
+  a: `**Tóm tắt:** Câu hỏi này đánh giá **bạn linh hoạt và tổ chức lại công việc thế nào khi ưu tiên thay đổi**, và bạn có giữ stakeholder được thông tin kịp thời hay không. Ở ngân hàng, ưu tiên có thể thay đổi do yêu cầu nhà điều hành, sự cố sản xuất, hoặc thay đổi quy định.
+
+### Interviewer muốn đánh giá gì
+- Linh hoạt: bạn không cứng nhắc khi kế hoạch bị thay đổi.
+- Tái ưu tiên: bạn biết gì là quan trọng mới, gì có thể hoãn.
+- Giao tiếp: bạn cập nhật stakeholder kịp thời, không để họ bất ngờ.
+- Kết quả: công việc quan trọng nhất vẫn được hoàn thành đúng hạn.
+
+### Khung trả lời (ba bước)
+- Bước 1 – bối cảnh: kế hoạch ban đầu, ưu tiên thay đổi thành gì, lý do thay đổi.
+- Bước 2 – hành động: bạn đánh giá lại công việc, cắt bớt hoặc hoãn gì, tập trung vào gì.
+- Bước 3 – giao tiếp: bạn thông báo cho manager, stakeholder, và team kịp thời với lý do rõ ràng.
+
+### Câu trả lời mẫu
+> "Tháng 6 năm ngoái, team đang phát triển tính năng xuất báo cáo tài chính cho ngân hàng, dự kiến deploy vào ngày 15. Nhưng vào ngày 10, nhà điều hành yêu cầu thêm tính năng kiểm tra gian lận ngay lập tức vì có dấu hiệu gian lận thẻ tín dụng. Tôi nhanh chóng đánh giá lại: tính năng xuất báo cáo có thể hoãn được ba ngày vì báo cáo tháng này chưa đến hạn gửi, trong khi tính năng kiểm tra gian lận là cấp thiết. Tôi báo cho PM và stakeholder biết trong ngày hôm đó, đề xuất lại lộ trình: ba ngày đầu làm tính năng kiểm tra gian lận, sau đó quay lại hoàn thành xuất báo cáo. Kết quả: tính năng kiểm tra gian lận được deploy vào ngày 13, phát hiện và khóa ba giao dịch đáng ngờ; xuất báo cáo được deploy đúng hạn vào ngày 16; và không có stakeholder nào bị bất ngờ vì đã được thông báo trước."
+
+### Những điều nên tránh
+- Không cập nhật stakeholder: để họ bất ngờ khi deadline trượt hoặc tính năng không xong.
+- Cố giữ nguyên kế hoạch cũ: không điều chỉnh khi ưu tiên thực sự đã thay đổi.
+- Không nêu rõ lý do thay đổi: stakeholder sẽ nghĩ bạn không quản lý được công việc.
+- Bỏ qua công việc đã làm một nửa: hãy đưa ra kế hoạch rõ ràng cho việc sẽ quay lại sau.
+
+### Ví dụ đời thực
+Một dịch vụ chuyển tiền nội địa (Spring Boot 3.0, PostgreSQL 14) đang phát triển tính năng chuyển tiền ngân hàng quốc tế, dự kiến deploy tháng sau. Trung tháng, ngân hàng nhận yêu cầu từ nhà điều hành về giới hạn giao dịch tiền mặt mới, phải triển khai trong một tuần. Tôi dẫn dắt team tái ưu tiên: hoãn tính năng chuyển tiền quốc tế (vẫn có thể làm tháng sau), tập trung ba người vào giới hạn tiền mặt, và báo cho team kinh doanh biết trong ngày hôm đó. Kết quả: giới hạn tiền mặt được triển khai đúng hạn yêu cầu của nhà điều hành, chuyển tiền quốc tế deploy hai tuần sau như đã thống nhất lại với stakeholder, và không có xung đột giữa các team.
+
+### Trả lời mẫu khi phỏng vấn
+"Tháng 6 năm ngoái, team đang phát triển tính năng xuất báo cáo tài chính cho ngân hàng, dự kiến deploy vào ngày 15. Nhưng vào ngày 10, nhà điều hành yêu cầu thêm tính năng kiểm tra gian lận ngay lập tức vì có dấu hiệu gian lận thẻ tín dụng. Tôi nhanh chóng đánh giá lại: tính năng xuất báo cáo có thể hoãn được ba ngày vì báo cáo tháng này chưa đến hạn gửi, trong khi tính năng kiểm tra gian lận là cấp thiết. Tôi báo cho PM và stakeholder biết trong ngày hôm đó, đề xuất lại lộ trình: ba ngày đầu làm tính năng kiểm tra gian lận, sau đó quay lại hoàn thành xuất báo cáo. Kết quả: tính năng kiểm tra gian lận được deploy vào ngày 13, phát hiện và khóa ba giao dịch đáng ngờ; xuất báo cáo được deploy đúng hạn vào ngày 16; và không có stakeholder nào bị bất ngờ vì đã được thông báo trước."
+
+> Senior tip: khi ưu tiên thay đổi, việc quan trọng nhất không phải là làm mọi thứ mà là **ra quyết định điều gì sẽ hoãn** và **thông báo kịp thời cho stakeholder**. Hãy luôn có kế hoạch B (công việc nào sẽ làm sau nếu ưu tiên thay đổi) và gửi email báo cáo trong ngày thay đổi xảy ra. Điều này tạo tín nhiệm và tránh tất cả mọi người đều bị bất ngờ.`,
+  follow: [
+    'Nếu nhiều ưu tiên cao cùng xuất hiện, bạn quyết định cái nào làm trước dựa trên tiêu chí gì?',
+    'Bạn thông báo cho stakeholder về sự thay đổi ưu tiên bằng kênh nào và trong bao lâu?'
+  ],
+  tags: ['changing-priorities', 'flexibility', 'stakeholder-communication', 'hr-screening', 'behavioral'],
 }
 );
