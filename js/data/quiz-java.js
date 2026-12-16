@@ -15678,5 +15678,249 @@ JMM có quy tắc đặc biệt cho {{final}} field:
 - **E (Sai)**: {{static final}} field cũng có final field semantics (freeze tại {{<clinit>}}), ngoài ra còn có class initialization lock. Không đúng rằng "không có final field semantics".
  
 > Senior tip: final field semantics là lý do {{String}} (final field {{value}}/{{hash}}) an toàn publish mà không cần volatile. Khi tự viết immutable class: tất cả field {{private final}}, không this-escape trong constructor, publish qua volatile/AtomicReference/final field holder.`,
+},
+{
+  id: 'qz-collections-062', topic: 'collections', level: 'mid',
+  q: 'Config loader đọc dữ liệu từ DB vào {{HashMap}}. Một dòng bị thiếu giá trị nên map chứa cặp ("timeout", null). Đoạn code sau in ra gì?\n~~~java\nMap<String, Integer> config = new HashMap<>();\nconfig.put("timeout", null);\nconfig.put("retry", 3);\nSystem.out.println(config.getOrDefault("timeout", 30));\nSystem.out.println(config.getOrDefault("missing", 30));\n~~~',
+  options: [
+    '30 và 30',
+    'null và 30',
+    '30 và null',
+    'Cả hai lần đều ném NullPointerException'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: null và 30.**
+
+### Cơ chế getOrDefault phân biệt bằng sự tồn tại của node, không phải bằng giá trị
+1. {{getOrDefault(key, defaultValue)}} tìm node theo hash của key. Nếu **không có node** cho key đó → trả giá trị mặc định.
+2. Key "timeout" **có node thật** trong bảng (chỉ là value của node bằng null) → hàm trả value của node, tức null. Giá trị mặc định 30 không được dùng.
+3. Key "missing" không có node nào → trả mặc định 30.
+
+### Vì sao các phương án còn lại sai
+- **A) 30 và 30**: tưởng giá trị mặc định được dùng mỗi khi value là null. Sai: mặc định chỉ áp khi key vắng mặt.
+- **C) 30 và null**: đảo ngược hai trường hợp — đúng ra key thiếu mới được nhận mặc định.
+- **D) ném NullPointerException**: {{getOrDefault}} không tự ném gì cả khi trả null. NPE chỉ xuất hiện sau đó nếu code gán kết quả vào kiểu nguyên thuỷ ({{int timeout = config.getOrDefault(...)}}) và JVM phải unbox null — lỗi nổ ở dòng dùng giá trị, xa nguồn gốc, nên rất khó truy vết.
+
+> Senior tip: đây chính là sự mơ hồ khiến ConcurrentHashMap cấm null value: {{get}} trả null vừa có thể là "key không tồn tại" vừa là "value là null". Khi nạp config từ DB vào HashMap, lọc bỏ dòng null ngay từ bước nạp (hoặc kiểm tra {{containsKey}}) thay vì trông chờ giá trị mặc định cứu giúp.`,
+},
+{
+  id: 'qz-collections-063', topic: 'collections', level: 'senior',
+  q: 'Đoạn code sau chạy trên Java 17 cho kết quả gì? (Một luồng duy nhất, không có thread nào khác động vào map.)\n~~~java\nMap<String, Integer> m = new HashMap<>(Map.of("a", 1, "b", 2));\nfor (Map.Entry<String, Integer> e : m.entrySet()) {\n    System.out.print(e.getKey() + "=" + e.getValue() + " ");\n    m.put(e.getKey(), e.getValue() * 10);\n}\nSystem.out.println("-> " + m);\n~~~',
+  options: [
+    'a=10 b=20 {a=10, b=20}, không có ngoại lệ nào',
+    'a=1 b=2 {a=10, b=20}, nhưng ném ConcurrentModificationException ngay lần put đầu tiên',
+    'a=1 b=2 {a=10, b=20}, không có ngoại lệ nào',
+    'a=1 b=2 {a=10, b=20}, nhưng HashMap tự sao chép entrySet nên lần put không đổi được map gốc'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: in ra a=1 b=2, map thành {a=10, b=20}, không có ngoại lệ nào.**
+
+### Vì sao không ném ConcurrentModificationException
+- Iterator của HashMap kiểm tra số đếm sửa đổi cấu trúc (modCount) mỗi lần gọi {{next()}}. Nếu modCount thay đổi giữa hai lần duyệt → ném {{ConcurrentModificationException}}.
+- Bên trong {{putVal}} của HashMap, modCount **chỉ tăng khi tạo node mới** (key chưa có trong map). Ghi đè value của key đã tồn tại chỉ là thay trường value tại node sẵn có — không thêm bớt mapping nào nên không tính là sửa đổi cấu trúc, modCount giữ nguyên, iterator không phát hiện gì.
+- Thứ tự giá trị in: khi ghé "a" thì value còn là 1 (lần put nhân 10 xảy ra sau khi in); khi ghé "b", "b" chưa bị đụng vào nên vẫn in 2. Sau vòng lặp cả hai đều đã là giá trị mới.
+
+### Vì sao các phương án còn lại sai
+- **A) in a=10 b=20**: sai thứ tự thời điểm — giá trị mà iterator đọc là giá trị tại lúc ghé node, trước lần put của chính node đó.
+- **B) ném CME ngay lần put đầu**: CME (nếu có) chỉ nổ ở lần {{next()}} kế tiếp chứ không nổ trong {{put}}; hơn nữa trường hợp này modCount không đổi nên không nổ luôn.
+- **D) HashMap tự sao chép entrySet**: sai, entrySet là view trực tiếp lên bảng băm, không có bản sao; bằng chứng là map gốc đổi thành {a=10, b=20}.
+
+> Senior tip: "không ném CME" không đồng nghĩa "nên làm vậy". Sửa map trong lúc duyệt dựa vào chi tiết modCount rất dễ vỡ khi sau này đổi sang put thêm key mới trong cùng vòng lặp (lúc đó CME nổ ngay). Muốn nhân value hàng loạt, hãy duyệt trên danh sách key đã tách riêng, hoặc dùng {{replaceAll}} / {{forEach}} của Map.`,
+},
+{
+  id: 'qz-collections-064', topic: 'collections', level: 'senior',
+  q: 'Đoạn code sau được viết với ý định xoá mọi phần tử "a" khỏi danh sách. Nó in ra gì?\n~~~java\nList<String> list = new ArrayList<>(List.of("a", "a", "b"));\nfor (int i = 0; i < list.size(); i++) {\n    if (list.get(i).equals("a")) {\n        list.remove(i);\n    }\n}\nSystem.out.println(list);\n~~~',
+  options: [
+    '[a, b]',
+    '[b]',
+    '[a, a, b]',
+    'Ném ConcurrentModificationException vì sửa danh sách trong lúc duyệt'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: [a, b] — vẫn còn một phần tử "a" sót lại.**
+
+### Bấm từng bước để thấy phần tử bị "trượt" qua con trỏ
+1. {{i = 0}}: phần tử tại chỉ số 0 là "a" → xoá. Mảng dồn trái một vị trí: danh sách thành [a, b] (phần tử "a" thứ hai trượt xuống chỉ số 0).
+2. Vòng lặp tự tăng {{i}} thành 1: {{list.get(1)}} là "b" → không xoá. Phần tử "a" thứ hai ở chỉ số 0 đã bị bỏ qua vĩnh viễn.
+3. {{i = 2}}: {{i < size}} sai (size đã rút xuống 2) → dừng. Kết quả [a, b].
+
+### Vì sao các phương án còn lại sai
+- **B) [b]**: đây là ý định của người viết code, không phải kết quả thật; nó bỏ qua việc {{i}} vẫn tăng sau khi xoá.
+- **C) [a, a, b]**: chỉ đúng nếu các lệnh remove không có tác dụng gì, trong khi remove(0) có xoá thật một phần tử.
+- **D) ném CME**: duyệt bằng chỉ số không dùng iterator nên không có kiểm tra modCount nào chạy cả. Đây mới là phần nguy hiểm: lỗi là lỗi logic chạy im lặng cho dữ liệu sai, không nổ ngoại lệ để lộ ra.
+
+> Senior tip: ba cách viết đúng cho bài toán "xoá theo điều kiện": (1) duyệt ngược từ cuối danh sách về đầu, (2) dùng iterator và gọi {{iterator.remove()}}, (3) gọi thẳng {{list.removeIf(x -> x.equals("a"))}} (Java 8+) — bản thân removeIf dùng mảng đánh dấu rồi dồn mảng một lần nên vừa gọn vừa tránh được bẫy trượt vị trí này.`,
+},
+{
+  id: 'qz-collections-065', topic: 'collections', level: 'senior',
+  q: 'Đoạn code sau chạy trên Java 17 cho kết quả gì?\n~~~java\nTreeMap<Integer, String> m = new TreeMap<>();\nm.put(10, "a"); m.put(20, "b"); m.put(30, "c"); m.put(40, "d"); m.put(50, "e");\nNavigableMap<Integer, String> sub = m.subMap(20, true, 50, false);\nSystem.out.println(sub.keySet());\nsub.put(50, "x");\nSystem.out.println("đã put xong");\n~~~',
+  options: [
+    '[20, 30, 40] và put(50, "x") thành công, map gốc có thêm 50 -> "x"',
+    '[20, 30, 40, 50] và put(50, "x") thành công vì 50 là biên phải',
+    '[30, 40] và put(50, "x") ném NullPointerException',
+    '[20, 30, 40] và put(50, "x") ném IllegalArgumentException vì 50 nằm ngoài khoảng của view'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: in [20, 30, 40], rồi put(50, "x") qua view ném IllegalArgumentException.**
+
+### Cơ chế subMap kèm cờ bao gồm biên
+- Dạng đầy đủ {{subMap(fromKey, fromInclusive, toKey, toInclusive)}} của NavigableMap cho phép chốt từng biên mở/đóng. Ở đây khoảng là [20, 50): chứa 20, không chứa 50 → tập khoá {20, 30, 40}.
+- subMap là **view** nhìn vào map gốc, không phải bản copy độc lập.
+- View có khoảng hợp lệ bị khoá cứng theo hợp đồng SortedMap: ghi một khoá nằm ngoài khoảng qua view (ở đây 50 là biên phải đã đóng) → ném {{IllegalArgumentException}}. Lỗi nổ ngay tại chỗ put, không âm thầm lọt vào map gốc.
+
+### Vì sao các phương án còn lại sai
+- **A) put thành công**: chỉ đúng với khoá nằm trong khoảng; 50 nằm ngoài nên bị chặn.
+- **B) chứa cả 50**: sai quy ước biên phải — dạng hai tham số {{subMap(from, to)}} và dạng bốn tham số với {{toInclusive = false}} đều **không** bao gồm toKey.
+- **C) bỏ qua cả 20 và ném NPE**: sai hai chỗ — cờ {{true}} ở biên trái nghĩa là bao gồm 20; ngoại lệ của trường hợp ghi ngoài khoảng là IllegalArgumentException chứ không phải NPE.
+
+> Senior tip: subMap rất hợp cho truy vấn theo khoảng thời gian (ví dụ giá trong một phiên). Nếu cần snapshot độc lập để giữ lâu hoặc trả ra ngoài, hãy copy tường minh {{new TreeMap<>(sub)}}; còn ghi qua view thì luôn ghi trong khoảng, ngoài khoảng sẽ nổ IllegalArgumentException ngay thay vì lặng lẽ làm hỏng view.`,
+},
+{
+  id: 'qz-collections-066', topic: 'collections', level: 'senior',
+  q: 'Một dev viết báo cáo "5 đơn đầu tiên theo thứ tự tăng dần của mã đơn" bằng PriorityQueue như sau, rồi kỳ vọng danh sách báo cáo luôn đã sắp xếp. Báo cáo thực tế lại không đúng thứ tự. Nguyên nhân và cách sửa đúng là gì?\n~~~java\nPriorityQueue<Integer> pq = new PriorityQueue<>();\npq.add(5); pq.add(1); pq.add(4); pq.add(2); pq.add(3);\nList<Integer> baoCao = new ArrayList<>();\nfor (Integer x : pq) baoCao.add(x);\nSystem.out.println(baoCao); // kỳ vọng [1, 2, 3, 4, 5]\n~~~',
+  options: [
+    'PriorityQueue mặc định sắp giảm dần nên phải đảo ngược danh sách báo cáo',
+    'Iterator của PriorityQueue không duyệt theo thứ tự đã sắp xếp đầy đủ; heap chỉ đảm bảo phần tử nhỏ nhất ở gốc. Muốn danh sách đã sắp xếp phải poll dần vào list mới (hoặc copy sang ArrayList rồi sort)',
+    'Lỗi nằm ở ArrayList: for-each làm mất thứ tự, chỉ cần dùng pq.toArray() thì kết quả sẽ tự sắp xếp',
+    'Muốn lấy phần tử nhỏ nhất đúng thứ tự phải thay PriorityQueue bằng TreeSet vì peek của PriorityQueue không tin cậy'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: iterator không đảm bảo thứ tự đã sắp xếp; phải poll dần hoặc copy rồi sort.**
+
+### Heap chỉ đảm bảo tính chất cục bộ, không đảm bảo thứ tự duyệt
+- PriorityQueue lưu phần tử trong một mảng heap nhị phân: mỗi phần tử cha <= các phần tử con của nó. Hệ quả duy nhất được đảm bảo là **phần tử nhỏ nhất nằm ở gốc** — đó là thứ {{peek()}} và {{poll()}} đọc.
+- Iterator duyệt mảng heap theo thứ tự vật lý trong bộ nhớ, thứ tự này thoả tính chất cha-con cục bộ nhưng **không phải** thứ tự đã sắp xếp toàn cục. Ví dụ heap có thể chứa [1, 3, 2, 5, 4] — gốc đúng là 1 nhưng nhìn toàn mảng thì không tăng dần.
+- {{poll()}} lấy gốc rồi heapify lại cây, nên poll lặp lại lần lượt cho ra dãy đã sắp xếp đúng. Đây là cơ chế đúng để xuất báo cáo đã sắp.
+
+### Vì sao các phương án còn lại sai
+- **A) mặc định giảm dần**: sai chiều — PriorityQueue mặc định là min-heap, phần tử nhỏ nhất ở gốc; muốn max-heap phải truyền Comparator.reverseOrder().
+- **C) lỗi do ArrayList / toArray tự sắp**: sai nguyên nhân. {{toArray()}} cũng trả mảng theo thứ tự vật lý của heap chứ không tự sắp xếp; ArrayList chỉ là nơi chứa kết quả.
+- **D) peek không tin cậy, phải dùng TreeSet**: peek/poll của PriorityQueue đọc đúng phần tử nhỏ nhất; lỗi nằm ở cách *duyệt toàn bộ*. TreeSet cho duyệt đã sắp thật, nhưng thay cấu trúc chỉ vì hiểu nhầm iterator là thừa.
+
+> Senior tip: phân biệt rõ ba thao tác: {{peek}} đọc một phần tử đầu, {{poll}} lấy một phần tử đầu, còn **duyệt toàn bộ bằng iterator thì không có gì hay ho hơn thứ tự nội bộ của heap**. Cần toàn bộ đã sắp xếp: poll hết vào list (chi phí O(n log n)); chỉ cần vài phần tử đầu: poll đúng số đó rồi dừng.`,
+},
+{
+  id: 'qz-collections-067', topic: 'collections', level: 'senior',
+  q: 'Đoạn code sau chạy trên Java 17 cho kết quả gì?\n~~~java\nMap<String, Integer> cache = new ConcurrentHashMap<>();\nObject v = cache.computeIfAbsent("a", k -> null);\nSystem.out.println(v + " " + cache.size() + " " + cache.containsKey("a"));\n~~~',
+  options: [
+    'null 0 false',
+    'null 1 true — entry được tạo với value null',
+    'Ném NullPointerException giống hệt put(key, null)',
+    'In ra null 0 false nhưng bị treo do giữ khoá bin trong khi chạy hàm'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: null 0 false — không tạo entry, không ném ngoại lệ.**
+
+### Hai lớp "null" khác nhau trong ConcurrentHashMap
+1. **Null ở đầu vào**: value truyền thẳng vào {{put}}, {{putIfAbsent}}, {{merge}} (tham số value) hoặc key null → bị chặn ngay bằng NullPointerException, vì map concurrent không lưu được value null (lý do: {{get}} trả null sẽ mơ hồ giữa "không có key" và "value là null" khi nhiều thread quan sát đồng thời).
+2. **Null ở kết quả hàm**: khi hàm tạo giá trị của {{computeIfAbsent}} chạy xong và trả null, ConcurrentHashMap hiểu là "không tạo được giá trị để lưu" → **không ghi mapping nào**, trả null cho người gọi. Không có ngoại lệ, không có entry nào trong map (kiểm chứng trực tiếp trên JDK 17).
+
+### Vì sao các phương án còn lại sai
+- **B) tạo entry với value null**: sai — chính việc cấm này là lý do hàm trả null bị bỏ qua thay vì được lưu.
+- **C) ném NPE như put**: chỉ đúng với null ở đầu vào; null-return của hàm là trường hợp được định nghĩa rõ ràng là không-lưu.
+- **D) bị treo do khoá bin**: hàm chỉ trả hằng null tức thì, không có đệ quy nào lên cùng bin nên không treo (treo/đệ quy mới là trường hợp hàm gọi lại compute trên cùng key như câu IllegalStateException "Recursive update").
+
+> Senior tip: bẫy thực tế của ngữ nghĩa này: code tưởng đã cache được kết quả "không tìm thấy trong DB" bằng cách trả null — hậu quả là mỗi request lại truy vấn DB một lần (cache miss lặp lại mãi mãi). Muốn cache cả kết quả âm, hãy lưu một đối tượng sentinel thật (ví dụ {{Optional.empty()}} hoặc hằng NOT_FOUND) làm value.`,
+},
+{
+  id: 'qz-collections-068', topic: 'collections', level: 'mid',
+  q: 'Service nội bộ trả danh sách id khách hàng cho client bằng List.of. Một ngày client gọi Collections.sort lên danh sách nhận được và hệ thống vỡ trên production. Đoạn code và cách sửa đúng ở phía service là gì?\n~~~java\npublic List<Long> layIdHopLe() {\n    return List.of(3L, 1L, 2L);\n}\n// Phía client:\nList<Long> ids = service.layIdHopLe();\nCollections.sort(ids); // nổ UnsupportedOperationException\n~~~',
+  options: [
+    'Collections.sort không sort được kiểu Long nên mới tự ném UnsupportedOperationException',
+    'List.of chỉ cấm add phần tử nên sort vẫn chạy bình thường; lỗi nằm ở bản build production khác bản dev',
+    'List.of trả danh sách bất biến nên sort (thao tác sửa tại chỗ) ném UnsupportedOperationException; service nên trả bản copy sửa được như new ArrayList<>(List.of(...)), hoặc ghi rõ contract bất biến trong tài liệu API',
+    'Đổi List.of thành Arrays.asList là tương đương vì Arrays.asList sửa được cả add/remove ở mọi vị trí'
+  ],
+  answer: 2,
+  explain: `**Đáp án đúng: List.of bất biến khiến sort nổ; service phải trả copy sửa được hoặc công bố rõ contract bất biến.**
+
+### Vì sao sort nổ trên list bất biến
+- {{List.of(...)}} trả về danh sách **bất biến cả về cấu trúc lẫn phần tử**: mọi thao tác sửa (add, remove, set, clear, sort) đều ném {{UnsupportedOperationException}}.
+- {{Collections.sort}} sắp xếp tại chỗ bằng cách gọi {{set}} lên danh sách — mà set cũng là một mutator bị cấm — nên nổ ngay lần hoán đổi đầu tiên. Lỗi mang tính trì hoãn: nó chỉ xuất hiện khi có client thật sự sort, nên test happy-path không chạm vào sẽ không lộ.
+- Đây là bài học về biên API: kiểu trả về của service là một phần của contract. Trả list bất biến mà không nói rõ là đặt bẫy cho mọi caller phía sau.
+
+### Vì sao các phương án còn lại sai
+- **A) sort không sort được Long**: sai nguyên nhân — sort chạy tốt với Long trên list sửa được; nguyên nhân nổ là tính bất biến, không phải kiểu dữ liệu.
+- **B) List.of chỉ cấm add**: sai phạm vi — set và sort đều bị cấm như add; giả thuyết "bản build khác nhau" không có cơ sở.
+- **D) Arrays.asList tương đương, sửa được cả add/remove**: Arrays.asList cho set/sort được (vì nó là view lên mảng), nhưng add/remove làm thay đổi kích thước vẫn ném UnsupportedOperationException — không tương đương mọi mặt.
+
+> Senior tip: khi thiết kế API trả về collection, quyết định rõ ngay từ đầu: caller có được sửa hay không. Được sửa → trả defensive copy kiểu {{new ArrayList<>(...)}}. Không được sửa → giữ List.of/copyOf nhưng ghi rõ "unmodifiable" trong javadoc, vì List.copyOf cũng bất biến như List.of chứ không phải bản sửa được.`,
+},
+{
+  id: 'qz-collections-069', topic: 'collections', level: 'lead', multi: true,
+  q: 'Về {{ConcurrentHashMap}} với các hàm {{compute}}, {{computeIfAbsent}} và {{merge}} (Java 8+), những phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Hàm kết hợp của {{merge}} trả về null thì entry hiện có (nếu có) bị xoá khỏi map',
+    '{{computeIfAbsent}}: hàm tạo giá trị trả về null thì map vẫn tạo entry với value null',
+    '{{merge}} chấp nhận tham số value đầu vào là null và tự hoãn sang lần gọi sau',
+    '{{compute}}: hàm quay lại trả về null thì entry của key đó bị xoá nếu đang tồn tại, và compute trả về null',
+    'Cả ba hàm đều ném NullPointerException mỗi khi hàm do người dùng truyền vào trả về null'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: merge trả null thì xoá entry; compute trả null thì xoá entry.**
+
+### Bảng ngữ nghĩa khi hàm người dùng trả null (đã kiểm chứng trên JDK 17)
+| Hàm | Hàm trả null | Kết quả trên map |
+|---|---|---|
+| {{computeIfAbsent}} | không lưu gì | key không có entry mới, hàm trả null |
+| {{compute}} | xoá mapping | entry của key (nếu có) bị loại bỏ, trả null |
+| {{merge}} | xoá mapping | entry hiện có bị loại bỏ, trả null |
+
+Điểm chung: **null ở kết quả hàm không bao giờ ném ngoại lệ** — nó là tín hiệu hợp lệ mang nghĩa "không lưu / xoá". Ngược lại, **null ở tham số đầu vào** (key null cho cả ba hàm; riêng merge còn có tham số value null) bị chặn ngay bằng NullPointerException trước khi hàm chạy.
+
+### Vì sao các phương án còn lại sai
+- **B) computeIfAbsent tạo entry value null**: sai — ConcurrentHashMap không bao giờ chứa value null; hàm tạo trả null thì không có entry nào được sinh ra (xem thêm câu 067).
+- **C) merge nhận value null**: sai — value null ở đầu vào ném NPE ngay, không có khái niệm hoãn sang lần sau.
+- **E) cả ba đều ném NPE khi hàm trả null**: sai, đây chính là điểm phân biệt then chốt: NPE dành cho null đầu vào, còn null kết quả hàm là tín hiệu xoá/không-lưu được định nghĩa sẵn.
+
+> Senior tip: idiom thực tế dùng chính ngữ nghĩa này: trong {{compute}}/{{merge}} trả null để biểu thị "phần tử đã hết hạn, hãy xoá khỏi cache"; và trong {{computeIfAbsent}} đừng bao giờ trông vào việc hàm trả null để cache kết quả âm — phải dùng sentinel object làm value thật.`,
+},
+{
+  id: 'qz-collections-070', topic: 'collections', level: 'lead',
+  q: 'Một HashMap từng có một bucket chứa 8 entry cùng một bucket nên đã chuyển bucket đó sang cây đỏ-đen. Sau đó map nhận thêm nhiều key khác, vượt ngưỡng hệ số tải nên resize gấp đôi bảng. Trong quá trình resize, bucket của cây được tách thành hai nửa theo bit hash mới: một nửa còn 3 node, một nửa còn 7 node. Điều gì xảy ra với hai nửa này?',
+  options: [
+    'Cây bị phá bỏ và toàn bộ 10 entry bị mất khỏi map trong lúc tách',
+    'Mọi bucket dạng cây đều quay về danh sách liên kết ngay khi có resize, bất kể còn bao nhiêu node',
+    'HashMap phải tạo bảng mới gấp bốn lần dung lượng cũ để tránh phải tách cây',
+    'Nửa còn 3 node được chuyển ngược về danh sách liên kết (untreeify); nửa còn 7 node giữ dạng cây vì vẫn vượt ngưỡng 6 node'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: nửa ≤ 6 node untreeify về danh sách liên kết, nửa > 6 node giữ cây.**
+
+### Cơ chế tách bin cây khi resize
+1. Khi bảng gấp đôi (từ n lên 2n), mỗi bucket cũ tách thành hai bucket: các entry có bit hash mới bằng 0 ở lại chỉ số cũ (lo), bit bằng 1 sang chỉ số cũ + n (hi). Nguyên tắc này áp dụng cả với bucket đang ở dạng cây đỏ-đen.
+2. Sau khi tách, HashMap xét từng nửa: nếu số node của nửa đó không vượt quá {{UNTREEIFY_THRESHOLD}} (= 6) thì dựng lại nửa đó thành danh sách liên kết thông thường (untreeify) — với tối đa 6 node, duyệt tuyến tính rẻ hơn việc duy trì cây và tra cứu O(log n) không đáng kể.
+3. Nửa còn 7 node vẫn vượt ngưỡng 6 nên giữ dạng cây. Không entry nào bị mất trong quá trình này — chỉ đổi cấu trúc lưu trữ nội bộ của từng nửa.
+
+### Vì sao các phương án còn lại sai
+- **A) mất entry khi tách**: sai — tách chỉ là phân phối lại hai nửa vào hai bucket mới, toàn bộ entry được giữ nguyên.
+- **B) mọi cây đều dissolve khi resize**: sai — untreeify chỉ áp cho nửa nào sau tách còn ≤ 6 node; nửa lớn vẫn là cây.
+- **C) bảng gấp bốn**: sai — hệ số resize của HashMap luôn là 2 (nhân đôi), bất kể bucket đang ở dạng cây hay danh sách.
+
+> Senior tip: treeify/untreeify là cơ chế tự thích ứng hai chiều quanh ngưỡng 8/6 node chứ không phải trạng thái một chiều. Khi gặp bucket dài bất thường trên production, gốc rễ thường vẫn là hashCode phân phối kém (nhiều key rơi cùng bucket) — resize chỉ cứu được khi các key phân tán đều theo hash, còn hashCode hằng số thì resize bao nhiêu lần vẫn một bucket như câu 028.`,
+},
+{
+  id: 'qz-collections-071', topic: 'collections', level: 'mid',
+  q: 'Code khởi động nạp khoảng một triệu dòng từ file vào ArrayList bằng vòng lặp add thông thường. Hệ thống ghi nhận GC pause tăng vọt ở các mốc kích thước khoảng 10, 15, 22, 33... nghìn phần tử trên đường nạp. Phát biểu nào đúng về cơ chế bên trong của ArrayList?',
+  options: [
+    'ArrayList cấp sẵn mảng 10 phần tử ngay trong constructor mặc định và nhân đôi dung lượng mỗi lần hết chỗ',
+    'Mảng được cấp lười ở lần add đầu tiên (10 ô); khi đầy, mảng mới lớn hơn khoảng 1,5 lần bản cũ (cũ + cũ/2) rồi copy toàn bộ sang',
+    'ArrayList tự mở rộng bằng cách nối thêm đúng một ô vào cuối mảng nên không bao giờ phải copy dữ liệu',
+    'Không bao giờ xảy ra resize nếu vòng lặp add chỉ chạy trên một luồng duy nhất'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: cấp mảng lười với 10 ô, mỗi lần hết chỗ mảng mới ≈ 1,5 lần cũ rồi copy toàn bộ.**
+
+### Cơ chế cấp phát và tăng trưởng của ArrayList
+1. {{new ArrayList<>()}} **chưa cấp mảng nào** — trường mảng nội bộ trỏ tới mảng rỗng dùng chung. Mảng thật đầu tiên (10 ô tham chiếu) chỉ được cấp ở lần add đầu tiên.
+2. Mỗi khi add vượt quá sức chứa, ArrayList cấp mảng mới có kích thước {{cũ + cũ/2}} (tăng khoảng 1,5 lần: 10 → 15 → 22 → 33 ...) rồi sao chép toàn bộ tham chiếu cũ sang. Các mốc 10, 15, 22, 33... phần tử trong dữ liệu quan sát chính là các đợt copy này.
+3. Nhờ tăng trưởng hình học 1,5 lần, chi phí copy dàn trải (amortized) giúp add ở cuối có độ phức tạp trung bình O(1) — nhưng mỗi đợt resize vẫn là một lần copy O(n) thật và tạm thời giữ cả hai mảng cùng lúc, nên đợt copy ở kích thước triệu phần tử gây pause đo được.
+
+### Vì sao các phương án còn lại sai
+- **A) cấp sẵn 10 ô trong constructor và nhân đôi**: sai hai điểm — mảng được cấp lười ở lần add đầu, và hệ số tăng là khoảng 1,5 lần chứ không phải nhân đôi.
+- **C) nối thêm một ô**: sai — mảng Java có kích thước cố định, "mở rộng" luôn là cấp mảng mới liền kề rồi copy; nối từng ô sẽ khiến tổng chi phí nạp thành O(n²).
+- **D) một luồng thì không resize**: sai — resize phụ thuộc số phần tử so với sức chứa, không liên quan số luồng; vòng lặp một luồng vẫn kích hoạt đủ các đợt copy.
+
+> Senior tip: biết trước số dòng sẽ nạp thì khai báo sức chứa ngay từ đầu — {{new ArrayList<>(1_000_000)}} — để không phải trả chi phí copy lặp lại và không giữ hai bản mảng song song trong đợt resize cuối. Đây là cùng nguyên tắc với pre-size HashMap, chỉ khác là ở ArrayList bạn nhìn thấy pause trực tiếp trong GC log.`
 }
 )
