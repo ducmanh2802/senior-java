@@ -63,7 +63,7 @@
     { id: 'bank', icon: '🏦', label: 'Ngân hàng / Fintech', topics: ['banking', 'db', 'sql', 'concurrency', 'security', 'microservices', 'scenario'], coding: true, codingCount: 1 },
     { id: 'scenario', icon: '🔥', label: 'Tình huống thực tế', topics: ['scenario', 'db', 'design'], coding: false },
     { id: 'coding', icon: '💻', label: 'Coding round', topics: [], codingOnly: true, coding: true, codingCount: 3 },
-    { id: 'full', icon: '🔁', label: 'Full loop', topics: null, coding: true, codingCount: 1 }
+    { id: 'full', icon: '🔁', label: 'Full loop', topics: ['core', 'spring', 'jpa', 'db', 'scenario', 'behavioral'], coding: true, codingCount: 1 }
   ];
   const DIFF_LABEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
   const COUNTS = [5, 8, 10, 15];
@@ -452,18 +452,48 @@
   }
 
   // ---------- session ----------
+  // Áp preset từ công ty (companies.js ghi 'sjp.mock.preset' rồi mở #/mock), sau đó xoá key để không áp dụng lần sau.
+  function applyCompanyPreset() {
+    try {
+      const raw = localStorage.getItem('sjp.mock.preset');
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      localStorage.removeItem('sjp.mock.preset');
+      if (!p || typeof p !== 'object') return;
+      if (Array.isArray(p.topics) && p.topics.length) {
+        S.cfg.topics = p.topics.slice();
+        S.cfg.codingOnly = false;
+      }
+      if (typeof p.english === 'boolean') S.cfg.english = p.english;
+      if (typeof p.coding === 'boolean') S.cfg.coding = p.coding;
+      if (typeof p.codingCount === 'number' && p.codingCount >= 0) S.cfg.codingCount = p.codingCount;
+    } catch (e) { /* storage bị khóa hoặc dữ liệu hỏng: bỏ qua */ }
+  }
+
   function buildItems() {
     const items = [];
     let pool = S.cfg.codingOnly ? [] : availableQuestions();
     // Shuffle trước để giữ ngẫu nhiên trong từng nhóm, sau đó mới ưu tiên câu chưa thuộc.
     pool = App.shuffle(pool);
     if (S.cfg.preferUnseen) pool = orderQuestions(pool);
-    const take = Math.min(S.cfg.count, pool.length);
-    let chosen = pool.slice(0, take);
-    if (S.cfg.preset === 'full' && chosen.length && !chosen.some(q => q.topic === 'behavioral')) {
-      // Đảm bảo có ít nhất 1 câu behavioral (thay câu cuối) nếu pool có sẵn.
-      const beh = pool.find(q => q.topic === 'behavioral');
-      if (beh) { chosen[chosen.length - 1] = beh; }
+    let chosen = [];
+    if (S.cfg.preset === 'full') {
+      // Loop thật: 5 câu Java/Spring/DB + 1 scenario + 1 behavioral (+ 1 coding có chạy test).
+      const jsTopics = ['core', 'spring', 'jpa', 'db'];
+      const jsPool = pool.filter(q => jsTopics.indexOf(q.topic) !== -1).slice(0, 5);
+      const scenPool = pool.filter(q => q.topic === 'scenario').slice(0, 1);
+      const behPool = pool.filter(q => q.topic === 'behavioral').slice(0, 1);
+      chosen = jsPool.concat(scenPool, behPool);
+      // Nếu pool hẹp không đủ, bổ sung câu còn lại (vẫn trong các topic đã chọn) cho đủ count.
+      if (chosen.length < S.cfg.count) {
+        const have = new Set(chosen.map(q => q.id));
+        const rest = pool.filter(q => !have.has(q.id));
+        chosen = chosen.concat(rest.slice(0, S.cfg.count - chosen.length));
+      }
+      chosen = chosen.slice(0, S.cfg.count);
+    } else {
+      const take = Math.min(S.cfg.count, pool.length);
+      chosen = pool.slice(0, take);
     }
     for (let i = 0; i < chosen.length; i++) items.push({ kind: 'q', data: chosen[i] });
 
@@ -1339,6 +1369,8 @@
       S.setupBound = false;
       S.sessionBound = false;
       S.phase = 'setup';
+      // Áp preset từ công ty nếu có (sau khi click 'Phỏng vấn thử theo công ty này').
+      applyCompanyPreset();
       renderSetup(root);
 
       const onBeforeUnload = e => {

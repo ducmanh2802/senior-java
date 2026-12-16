@@ -451,9 +451,15 @@
 
     root.querySelector('#coMockBtn').addEventListener('click', () => {
       try {
+        const aw = Number(c.algoWeight || 0);
+        let codingCount = 0;
+        if (aw >= 0.5) codingCount = 2;
+        else if (aw >= 0.25) codingCount = 1;
         localStorage.setItem('sjp.mock.preset', JSON.stringify({
           topics: c.focus || [],
           english: !!c.englishRequired,
+          coding: codingCount > 0,
+          codingCount: codingCount,
         }));
       } catch (e) { /* private mode */ }
       App.navigate('#/mock');
