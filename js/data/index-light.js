@@ -4106,6 +4106,8 @@ window.DATA_INDEX = {
     {"id":"lesson-jvm-046","track":"jvm","order":46,"title":"Memory leak điển hình: cache static không giới hạn và sửa bằng LRU","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-jvm-047","track":"jvm","order":47,"title":"Đọc thread dump JDK 17+: chết thật, chờ có chủ đích và lock giữ lúc đang chờ — ba kết luận khác nhau từ cùng một dump","level":"senior","minutes":35,"ex":1},
     {"id":"lesson-jvm-048","track":"jvm","order":48,"title":"Cache static đã có giới hạn vẫn vô dụng khi key chứa phần duy nhất mỗi request: chuẩn hoá key, bound LRU và đọc hit rate","level":"senior","minutes":30,"ex":1},
+    {"id":"lesson-jvm-049","track":"jvm","order":49,"title":"Phản ứng sự cố production: đọc thread dump để tìm deadlock và lock nóng nhất","level":"senior","minutes":40,"ex":1},
+    {"id":"lesson-jvm-050","track":"jvm","order":50,"title":"Memory leak cache static không giới hạn: xác nhận bằng jcmd, sửa bằng LRU có giới hạn","level":"senior","minutes":40,"ex":1},
     {"id":"lesson-sql-001","track":"sql","order":1,"title":"Join từ bên trong: nested loop, hash join, merge join và đếm phép so sánh","level":"senior","minutes":30,"ex":1},
     {"id":"lesson-sql-002","track":"sql","order":2,"title":"Offset và keyset pagination: vì sao trang càng xa càng chậm","level":"senior","minutes":25,"ex":1},
     {"id":"lesson-sql-003","track":"sql","order":3,"title":"Window function: ROW_NUMBER, RANK và running total, tự cài bằng Java","level":"senior","minutes":30,"ex":1},
