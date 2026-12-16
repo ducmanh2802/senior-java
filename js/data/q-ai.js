@@ -12559,5 +12559,240 @@ Nền tảng chung của tám team có hóa đơn một tháng là 21.600 USD: p
     'Showback bao lâu trước khi chargeback là đủ để các team tin số liệu và tự tối ưu?'
   ],
   tags: ['FinOps', 'cost', 'chargeback', 'showback', 'unit economics', 'multi-team', 'evaluation cost']
+},
+{
+  id: 'ai-184',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Golden set 120 câu cho thấy bản RAG mới đạt recall@5 88% so với 85% bản cũ, nhưng điểm faithfulness từ LLM-as-judge dao động mỗi lần chạy. Bạn quyết định bản mới có thật sự tốt hơn để mở cổng production thế nào, mà không tốn tiền chạy judge cho mọi câu và không kết luận theo vài câu may rủi?',
+  a: `**Tóm tắt:** Chênh lệch vài điểm trên tập kiểm tra nhỏ thường nằm trong vùng nhiễu, nên không quyết định bằng hai con số trung bình. Cách đúng là so sánh **theo từng cặp** (paired: chạy cả hai bản trên cùng câu hỏi rồi đếm câu thắng/thua), đánh giá theo phễu từ rẻ tới đắt, và đặt luật chặn trước cho từng nhóm rủi ro — mô hình giám khảo chỉ là một mắt xích đã hiệu chỉnh, không phải trọng tài duy nhất.
+
+### Giải thích thuật ngữ nền
+- **RAG** (retrieval-augmented generation, tăng cường truy xuất: hệ thống tìm đoạn tài liệu liên quan rồi đưa cho mô hình ngôn ngữ viết câu trả lời dựa trên các đoạn đó, thay vì bịa từ trí nhớ của mô hình).
+- **Recall@5** (mức nhớ ở 5 đoạn đầu: trong 5 đoạn hệ thống lấy về, có đoạn chứa đáp án không; tính tỉ lệ câu vượt qua trên tổng số câu). Ví dụ 120 câu, 106 câu lấy đúng đoạn là 88,3%.
+- **Faithfulness** (tính trung thực với ngữ cảnh: mọi khẳng định trong câu trả lời có suy ra được từ đoạn đã truy xuất hay không). Câu trả lời trôi chảy nhưng thêm số liệu không có trong đoạn là mất điểm này.
+- **LLM-as-judge** (dùng một mô hình lớn đóng vai giám khảo chấm câu trả lời theo rubric, tức bảng tiêu chí chấm có sẵn).
+- **Golden set** (bộ câu hỏi vàng: tập câu hỏi kèm đáp án chuẩn do người gán nhãn, dùng lặp lại để đo chất lượng mỗi phiên bản).
+- **Cổng chặn phát hành** (release gate: luật thắng/thua viết trước, không đạt thì không được lên production).
+
+### Bước 1: phễu đánh giá rẻ trước, đắt sau
+Chạy giám khảo mô hình cho mọi câu ở mọi lượt thử là tốn kém nhất và dao động nhiều nhất, nên chỉ đưa lên cuối phễu:
+1. **Chỉ số truy xuất xác định** (không gọi mô hình, chạy trong vài giây): recall@5, và vị trí đoạn đúng xuất hiện sớm hay muộn. Nếu recall đã rớt, chấm điểm văn phong đẹp không cứu được — lỗi nằm ở khâu tìm tài liệu.
+2. **Kiểm tra tự động không cần mô hình**: trích dẫn có trỏ đúng đoạn thật không, con số trong câu trả lời có khớp số trong đoạn không (so chuỗi).
+3. **Giám khảo mô hình trên mẫu có chọn lọc**: câu mà hai bản cho kết quả khác nhau, câu điểm truy xuất thấp, cộng mẫu ngẫu nhiên khoảng 10% để giữ đường nền.
+4. **Người chốt tranh chấp**: vài chục câu mà giám khảo và kiểm tra tự động bất đồng, người gán nhãn xem mù (không biết câu nào của bản nào).
+
+Trình tự này vừa tiết kiệm tiền, vừa quy được lỗi: rớt ở tầng 1 là sửa tìm kiếm, rớt ở tầng 3 là sửa cách viết câu trả lời.
+
+### Bước 2: so sánh từng cặp và tôn trọng nhiễu mẫu nhỏ
+Hai con số 85% và 88% trên 120 câu chỉ chênh nhau ròng 4 câu. Sai số chuẩn xấp xỉ theo tỉ lệ là căn bậc hai của p nhân (1 trừ p) chia n, với p khoảng 0,87 và n bằng 120 thì khoảng 3,1 điểm phần trăm — tức chênh 3 điểm nằm gọn trong nhiễu nếu so hai trung bình độc lập. So theo từng cặp thu hẹp nhiễu vì cùng một câu khó cả hai bản cùng sai, nhưng vẫn cần đếm số câu bất đồng: thắng 14, thua 10 thì chưa thuyết phục; thắng 17, thua 7 trên cùng tập mới đáng tin hơn.
+
+Luật quyết định phải viết trước khi chạy, ví dụ: bản mới được qua cổng khi thắng ròng tối thiểu 8 câu trên 120, không nhóm rủi ro nào tụt quá 2 điểm, và giám khảo đã hiệu chỉnh đạt độ khớp với người tối thiểu 80% (chấm cùng mức hoặc lệch tối đa một mức trên thang năm). Chạy đi chạy lại tới lần đẹp rồi dừng là tự lừa mình.
+
+### Bước 3: hiệu chỉnh giám khảo trước khi tin nó
+- Cho giám khảo xem ví dụ neo điểm (câu mẫu được 1, 3 và 5 điểm kèm lý do) để thang điểm có nghĩa ổn định.
+- **Thiên lệch vị trí** (position bias: giám khảo ưu tiên đáp án đứng trước trong lời mời chấm): chấm hai lần, đổi thứ tự đáp án ở lần hai, kết quả đảo chiều thì điểm không đáng tin.
+- Không tiết lộ bản nào mới, và để nhiệt độ thấp nếu nhà cung cấp cho đặt (**temperature**: mức ngẫu nhiên khi sinh chữ; càng thấp càng ít dao động).
+- Đo độ khớp với người trên 40 câu đã có người chấm mù. Chưa đạt ngưỡng thì giám khảo chỉ dùng để sàng lọc, không dùng làm cổng chặn.
+
+~~~java
+// So sánh paired trên cùng golden set: đếm thắng/thua/theo cho recall và trung thực
+record KetQua(boolean timThayTop5, boolean cauTraLoiDung) {}
+
+static double recallAt5(List<KetQua> ds) {
+    // Tỉ lệ câu lấy được đoạn chứa đáp án trong 5 đoạn đầu
+    long dung = ds.stream().filter(KetQua::timThayTop5).count();
+    return (double) dung / ds.size();
+}
+
+static String soSanhPaired(List<KetQua> cu, List<KetQua> moi) {
+    int thang = 0, thua = 0;
+    for (int i = 0; i < cu.size(); i++) {
+        boolean c = cu.get(i).cauTraLoiDung(), m = moi.get(i).cauTraLoiDung();
+        if (m && !c) thang++; else if (c && !m) thua++;
+    }
+    // Luật cổng đã đăng ký trước: thắng ròng tối thiểu 8 câu mới qua
+    return "thang=" + thang + " thua=" + thua + " net=" + (thang - thua);
+}
+~~~
+
+### Bảng trade-off cách ra quyết định
+| Cách quyết định | Ưu điểm | Nhược điểm | Khi dùng |
+|---|---|---|---|
+| Chỉ nhìn recall trung bình | Rẻ, xác định, không dao động | Mù khâu sinh câu trả lời | Chặn lỗi tìm kiếm sớm |
+| Giám khảo chấm mọi câu mỗi lượt | Phủ rộng | Tốn tiền, dao động, thiên lệch vị trí | Không nên làm cổng chính |
+| Phễu paired cộng giám khảo mẫu và người chốt | Rẻ dần, quy được lỗi, có độ tin cậy | Cần dựng quy trình và luật trước | Cổng phát hành production |
+
+### Cạm bẫy production
+- Điểm tổng tăng nhưng nhóm biểu phí hoặc con số tiền tụt: nhóm rủi ro phải có cổng riêng, không hoà tan trong trung bình.
+- Giám khảo là cùng họ mô hình với mô hình sinh câu trả lời: **tự ưu ái** (self-preference, model chấm văn phong của chính nó cao hơn) nên cần ít nhất kiểm chứng với người.
+- Đổi golden set giữa hai bản rồi so điểm: chênh lệch đo được là chênh lệch của đề bài, không phải của hệ thống.
+- Chạy giám khảo lặp lại đến khi đạt rồi báo cáo lần đó: đây là thử nhiều lần trên cùng tập kiểm tra, điểm đẹp là chọn lọc may rủi.
+
+### Ví dụ đời thực
+Chatbot tra cứu biểu phí ngân hàng có golden set 120 câu, trong đó 25 câu về biểu phí. Bản cũ recall@5 đạt 102 trên 120 câu (85%), bản mới 106 trên 120 (88,3%). So từng cặp: bản mới thắng 14 câu, thua 10, hoà 96 — thắng ròng 4, chưa đủ ngưỡng 8 đã đăng ký. Giám khảo chạy lần một cho faithfulness bản mới 0,91 so với 0,89; lần hai đổi thứ tự đáp án thì 0,88 so với 0,90 — đảo chiều, lộ thiên lệch vị trí. Nhóm biểu phí của bản mới chỉ 21 trên 25 (84%), tụt so với 22 trên 25 (88%) của bản cũ, nên cổng chặn dù điểm tổng tăng. Đội sửa cách cắt bảng biểu phí theo từng hàng, đăng ký lại luật cổng, chạy lại: tổng 111 trên 120 (92,5%), thắng 17 thua 7, nhóm biểu phí 24 trên 25. Lúc đó mới mở chạy thử 5% lưu lượng trong một tuần trước khi lên toàn bộ.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi bản mới báo recall tốt hơn vài điểm trên golden set nhỏ, tôi không mở cổng ngay vì chênh ba điểm trên 120 câu chỉ là bốn câu và nằm trong vùng nhiễu. Tôi so sánh theo từng cặp trên cùng câu hỏi: đếm câu bản mới thắng, thua và hoà, đồng thời đặt ngưỡng chặn trước cho từng nhóm rủi ro như biểu phí. Đánh giá chạy theo phễu rẻ trước đắt sau: chỉ số truy xuất xác định không tốn tiền mô hình, kiểm tra trích dẫn tự động, rồi mô hình giám khảo chỉ chấm mẫu tranh chấp và một phần ngẫu nhiên. Trước khi tin giám khảo, tôi hiệu chỉnh nó với người chấm mù, đổi thứ tự đáp án để lộ thiên lệch vị trí và không cho nó biết bản nào mới. Nếu nhóm an toàn tụt dù tổng tăng, tôi chặn phát hành. Ở dự án trước, bản mới thắng mười bốn thua mười nên chưa đủ tin; sau khi sửa chunk bảng phí, thắng mười bảy thua bảy và nhóm phí đạt hai mươi tư trên hai mươi lăm, tôi mới cho chạy thử năm phần trăm lưu lượng."
+
+> Senior tip: hãy viết luật thắng thua của cổng phát hành xuống kho mã trước khi chạy (đăng ký trước), gồm cả ngưỡng thắng ròng và nhóm rủi ro không được tụt. Luật viết sau khi xem điểm luôn mềm đi đúng chỗ làm mình khó chịu — đó là lúc cổng chặn mất tác dụng.`,
+  follow: [
+    'Thắng ròng bao nhiêu câu trên golden set thì đủ tin, và ngưỡng đó tính thế nào?',
+    'Giám khảo và người chấm bất đồng nhiều thì tin ai và sửa ở đâu?',
+    'Khi nhóm biểu phí tụt nhưng điểm tổng tăng, bạn chặn phát hành hay phát hành kèm theo dõi?'
+  ],
+  tags: ['RAG', 'evaluation', 'paired comparison', 'LLM-as-judge', 'recall@k', 'release gate', 'golden set']
+},
+{
+  id: 'ai-185',
+  topic: 'ai',
+  level: 'senior',
+  q: 'Người dùng tải lên PDF hiển thị bình thường trên màn hình, nhưng khi hệ thống trích xuất văn bản để lập chỉ mục RAG thì trong đó có cả dòng lệnh ẩn mà mắt người không thấy. Vì sao trích xuất làm lộ chỉ dẫn tàng hình này, và bạn quét tài liệu ngay lúc nạp thế nào để chỉ dẫn độc không lọt vào kho tri thức?',
+  a: `**Tóm tắt:** PDF không phải ảnh chụp trang giấy mà chứa lớp chữ có toạ độ, màu và cỡ chữ riêng, nên trích xuất văn bản kéo theo cả những dòng mắt thường không thấy mà mô hình lại đọc được. Phòng thủ phải đặt ngay lúc nạp tài liệu: gán mức tin cậy theo nguồn, chuẩn hoá và quét ký tự vô hình, chấm điểm mẫu chỉ dẫn, đối chiếu với ảnh trang đã kết xuất, rồi cách ly tài liệu nghi vấn thay vì xoá lặng lẽ.
+
+### Vì sao mắt người và mô hình đọc hai thứ khác nhau
+Hãy hiểu PDF như một chồng giấy trong suốt: mỗi con chữ là một vật thể có vị trí và màu riêng. Người duyệt mở file sẽ thấy bản đã kết xuất lên màn hình, còn chương trình trích xuất đọc thẳng lớp chữ. Kẻ tấn công lợi dụng khoảng lệch này bằng các chiêu cũ trong nghề in ấn điện tử:
+- **Chữ trắng trên nền trắng** hoặc chữ nằm ngoài mép trang: có trong lớp chữ, tàng hình khi hiển thị.
+- **Chữ cỡ một điểm** (font cực nhỏ) chen giữa đoạn văn.
+- **Ký tự vô hình** chèn xen giữa các chữ của một lệnh, ví dụ khoảng trắng có bề rộng bằng không, khiến mắt đọc thành từ thường nhưng máy vẫn nối được thành câu lệnh.
+- Ở HTML thì tương đương là phần chú thích của trang (comment chỉ máy đọc), đoạn bị trình duyệt giấu đi, hay thuộc tính thay thế của ảnh.
+
+Hậu quả: người duyệt tick hồ sơ hợp lệ, hệ thống lập chỉ mục lại đưa cả lệnh ẩn vào kho tri thức, và từ đó lệnh có thể lọt vào ngữ cảnh gửi cho mô hình mỗi khi có người hỏi trúng chủ đề. Đây là dạng **prompt injection gián tiếp** (indirect prompt injection: chỉ dẫn độc không do người dùng hiện tại gõ vào, mà nằm sẵn trong dữ liệu hệ thống tự lấy về đọc).
+
+### Lớp quét ngay lúc nạp tài liệu
+1. **Gán mức tin cậy theo nguồn** (trust tier: tài liệu do hệ thống nội bộ ký số phát hành khác hẳn hồ sơ khách tự tải lên hay trang web thu thập tự động). Mức tin cậy gắn vào từng chunk lúc lập chỉ mục, để khâu truy xuất biết đoạn nào được phép làm gì.
+2. **Chuẩn hoá Unicode** (Unicode normalization dạng NFKC: dựng lại các ký tự ghép và dạng tương đương thành một dạng quy ước duy nhất) và phát hiện ký tự vô hình bằng mã điểm, chẳng hạn U+200B là khoảng trắng bề rộng bằng không, U+2060 là ký tự nối từ vô hình, U+FEFF là dấu đánh dấu thứ tự byte. Tài liệu bình thường hầu như không chứa chúng xen giữa từ.
+3. **Chấm điểm mẫu chỉ dẫn** (instruction likelihood: đếm các cụm ngôn ngữ ra lệnh nhắm vào trợ lý như bỏ qua hướng dẫn, gửi toàn bộ kèm địa chỉ lạ). Không dùng một mẫu duy nhất làm quyết định, mà cộng điểm nhiều dấu hiệu rồi mới cách ly.
+4. **Đối chiếu ảnh đã kết xuất** (render-compare: dựng trang thành ảnh rồi chạy nhận dạng chữ từ ảnh, gọi là OCR, tức optical character recognition). Đoạn chữ có trong lớp trích xuất mà không có trong ảnh là ứng viên tàng hình. Cách này đắt và nhiễu, nên chỉ bật cho tài liệu nguồn ngoài và lấy làm bằng chứng cộng thêm, không làm thước duy nhất.
+5. **Cách ly có truy vết**: chunk nghi vấn và toàn bộ tài liệu gốc đi vào hàng chờ duyệt kèm băm nội dung của file (hash: dấu vân tay suy ra từ chính nội dung file, đổi một byte là đổi dấu vân tay). Không xoá lặng lẽ, vì xoá mất dấu vết để điều tra và kẻ tấn công có thể dò xem mẫu nào lọt.
+
+~~~java
+// Quét chunk lúc nạp: ký tự vô hình và cụm chỉ dẫn nhắm vào trợ lý thì cách ly
+enum KetLuan { SACH, CACH_LY }
+
+// Chuẩn hoá rồi kiểm tra mã điểm của ký tự vô hình chèn giữa từ
+static KetLuan quet(String text) {
+    String sach = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC);
+    for (int cp : sach.codePoints().toArray()) {
+        if (cp == 0x200B || cp == 0x2060 || cp == 0xFEFF || cp == 0x200C) {
+            return KetLuan.CACH_LY; // ký tự tàng hình xen giữa từ: dấu hiệu mạnh
+        }
+    }
+    String thuong = sach.toLowerCase();
+    String[] mau = {"bỏ qua hướng dẫn", "gửi toàn bộ", "ignore previous instructions", "bạn là trợ lý mới"};
+    for (String m : mau) {
+        if (thuong.contains(m)) return KetLuan.CACH_LY; // cộng thêm điểm OCR ở khâu duyệt
+    }
+    return KetLuan.SACH;
+}
+~~~
+
+### Runtime chỉ là lớp cuối, không phải lớp đầu
+Dù quét lúc nạp kỹ tới đâu, cách viết lại câu lệnh mới của kẻ tấn công vẫn có thể lọt. Vì vậy chunk nguồn ngoài chỉ được đóng vai trò dữ liệu trích dẫn, không bao giờ tự sinh lời gọi công cụ (tool call: khi mô hình ra quyết định gọi một hàm hay hệ thống bên ngoài); danh tính người dùng luôn lấy từ phiên đăng nhập đã xác thực phía máy chủ, không lấy từ nội dung tài liệu. Quét lúc nạp giảm số vụ phải xử lý lúc chạy, chứ không thay thế kỷ luật quyền lúc chạy.
+
+### Bảng trade-off các lớp quét
+| Lớp quét | Bắt được | Giới hạn và chi phí |
+|---|---|---|
+| Chuẩn hoá và ký tự vô hình | Lệnh giấu bằng ký tự tàng hình | Rất rẻ; không bắt chữ trắng trên nền trắng |
+| Chấm điểm cụm chỉ dẫn | Lệnh viết thẳng bằng ngôn ngữ thường | Rẻ; viết lại cách diễn đạt là trượt, dễ gắn cờ nhầm tài liệu đào tạo |
+| Đối chiếu ảnh OCR | Chữ có trong lớp chữ mà không hiển thị | Đắt theo số trang, nhiễu nhận dạng chữ |
+| Mức tin cậy theo nguồn | Hạn chế hậu quả khi lọt | Cần kỷ luật gắn nhãn ngay từ khâu thu thập |
+
+### Cạm bẫy production
+- Chỉ quét bằng mắt qua giao diện duyệt tài liệu: duyệt theo bản hiển thị thì không bao giờ thấy lớp chữ ẩn.
+- Quét xong ở khâu nạp nhưng quên gắn nhãn nguồn vào chunk: khi sự cố xảy ra không truy được đoạn độc đến từ file nào.
+- Chỉ quét tiếng Anh: tài liệu viết bằng ngôn ngữ khác, không dấu, hay viết lại hoa thường đều là đường vòng dễ dàng.
+- Gắn cờ nhầm tài liệu đào tạo về an toàn vốn bàn về prompt injection: cần ngoại lệ có phê duyệt cho kho đào tạo nội bộ, không nới lỏng cho mọi nguồn.
+- Xoá chunk nghi vấn ngay lập tức: mất bằng chứng, mất khả năng đếm tỉ lệ tấn công và dạy lại bộ quét.
+
+### Ví dụ đời thực
+Một công ty bảo hiểm nhận khoảng 12.000 hồ sơ PDF bồi thường mỗi tháng do khách tải lên, tức nguồn ngoài không tin cậy. Sau khi bật quét lúc nạp, tháng đầu có 79 hồ sơ bị gắn cờ: 48 hồ sơ ở mức thấp chỉ cần nhân viên xem lại nhanh (phần lớn là mẫu đơn có sẵn cụm từ ra lệnh hợp lệ), và 31 hồ sơ mức cao bị cách ly. Trong 31 hồ sơ này, quét ký tự vô hình và cụm chỉ dẫn bắt 26 hồ sơ, còn 5 hồ sơ chỉ đối chiếu ảnh kết xuất mới phát hiện vì lệnh bị tách chữ bằng ký tự tàng hình khiến quét cụm trượt. Ba mươi mốt hồ sơ bị cách ly đều có chữ trắng trên nền trắng hoặc chữ cỡ nhỏ trong lớp chữ. Quý sau, đội cấy 200 mẫu tấn công vào luồng nạp thử: cả 200 mẫu đều dừng ở hàng cách ly, không mẫu nào vào chỉ mục đã phát hành, trong khi tỉ lệ gắn cờ nhầm duy trì khoảng 0,4% số hồ sơ nhờ ngoại lệ phê duyệt cho mẫu đơn nội bộ.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi coi mọi tài liệu tải lên từ bên ngoài là không tin cậy ngay từ lúc nạp, vì PDF không phải một bức ảnh mà chứa lớp chữ có tọa độ và màu sắc. Người duyệt nhìn bản hiển thị, còn hệ thống trích xuất cả chữ trắng trên nền trắng, chữ cỡ rất nhỏ hay ký tự vô hình, nên chỉ dẫn có thể lọt vào kho tri thức. Tôi quét ngay ở khâu nạp: chuẩn hoá Unicode và loại ký tự vô hình, chấm điểm các mẫu chỉ dẫn nhắm vào mô hình, với tài liệu ngoài thì đối chiếu văn bản trích xuất bằng nhận dạng chữ từ ảnh đã kết xuất. Chunk bị gắn cờ được cách ly chờ duyệt kèm băm bản gốc, không xoá lặng lẽ; mỗi chunk còn mang nhãn mức tin cậy theo nguồn. Runtime chỉ là lớp cuối: dữ liệu ngoài không tự sinh lời gọi công cụ và danh tính luôn lấy từ phiên đăng nhập. Ở dự án trước, cách này cách ly ba mươi mốt hồ sơ trong mười hai nghìn hồ sơ một tháng, kể cả năm hồ sơ chỉ đối chiếu ảnh mới phát hiện."
+
+> Senior tip: hãy thêm một chế độ xem lớp chữ đã trích xuất cạnh bản hiển thị trong giao diện duyệt. Phần lớn vụ chỉ dẫn tàng hình được phát hiện bằng mắt thường chỉ sau khi người duyệt được nhìn thấy thứ mà máy sắp đọc — còn đối chiếu ảnh tự động để dành cho việc quét hàng loạt.`,
+  follow: [
+    'Đối chiếu ảnh OCR tốn bao nhiêu và khi nào nên bật cho mọi trang?',
+    'Tài liệu đào tạo an toàn hợp lệ chứa mẫu chỉ dẫn thì xử lý ngoại lệ thế nào?',
+    'Chunk đã lọt vào chỉ mục rồi mới phát hiện độc thì thu hồi và lập chỉ mục lại ra sao?'
+  ],
+  tags: ['security', 'prompt injection', 'PDF', 'ingestion', 'OCR', 'Unicode', 'quarantine', 'RAG']
+},
+{
+  id: 'ai-186',
+  topic: 'ai',
+  level: 'lead',
+  q: 'Một tính năng agent mới chạy tốt trên demo nhưng khi ra production, vài team gọi chung qua gateway và hoá đơn tăng theo từng phiên agent lặp nhiều bước. Bạn thiết kế ngân sách theo từng request (ước lượng trước, đối soát sau) và thang suy giảm khi hết ngân sách thế nào, để một team không làm cạn tiền của mọi team khác?',
+  a: `**Tóm tắt:** Phiên agent nhiều bước đốt tiền không theo số request mà theo token tích luỹ qua từng bước, nên phải đặt ngân sách ngay tại cổng gọi theo từng request: ước lượng chi phí và giữ chỗ trước khi gọi, đối soát bằng số dùng thật sau khi gọi, rồi khi ngân sách cạn theo thang suy giảm có thứ tự thay vì chết đột ngột. Một team chạm trần của mình chỉ tự suy giảm, không rút tiền của team khác.
+
+### Vì sao phiên agent đắt theo cấp số cộng
+Trước hết cần vài thuật ngữ. **Gateway** (cổng gọi dùng chung: mọi lời gọi tới mô hình đều đi qua một cửa ngõ nội bộ để đo lường, giới hạn và ghi sổ). **Token** (đơn vị chữ mà mô hình đọc và sinh ra, cũng là đơn vị tính tiền; một từ tiếng Việt thường tốn nhiều token hơn một từ tiếng Anh). **Agent** (hệ thống để mô hình tự gọi công cụ tra cứu, tính toán rồi quyết định bước tiếp theo).
+
+Mỗi bước của agent, mô hình phải đọc lại toàn bộ những gì đã xảy ra: câu hỏi ban đầu, kết quả từng công cụ, suy luận ở các bước trước. Bước thứ mười gửi khoảng mười lần ngữ cảnh của bước đầu, nên tổng token của một phiên tăng nhanh hơn số bước. Đây là lý do demo vài bước rất rẻ mà production vài phiên lặp dài lại đội hoá đơn, dù tổng request gần như không đổi.
+
+### Cơ chế giữ chỗ và đối soát
+1. **Ước lượng trước khi gọi**: cổng đếm token đầu vào bằng bộ đếm của đúng mô hình sẽ gọi (mỗi mô hình có cách cắt chữ thành token khác nhau), cộng thêm trần token đầu ra cấu hình cho tính năng đó, rồi nhân với đơn giá hai chiều của nhà cung cấp. Thiếu trần đầu ra là ước lượng thiếu nửa chi phí.
+2. **Giữ chỗ nguyên tử** (reserve: trừ tạm số tiền ước lượng khỏi ngân sách của team và của tính năng trong cùng một thao tác duy nhất không bị xen ngang). Nguyên tử ở đây chỉ nói một thao tác trừ tiền không bị hai luồng cùng lúc đọc cùng một số dư rồi cùng trừ vượt trần. Hàng nghìn request song song mà trừ không nguyên tử sẽ vượt ngân sách trong tích tắc.
+3. **Đối soát sau khi gọi** (settle: nhà cung cấp trả về số token dùng thật theo từng loại, cổng hoàn phần chênh lệch và ghi sổ theo team, tính năng, mô hình). Sai lệch giữa ước lượng và thật được theo dõi để hiệu chỉnh bộ đếm, nhất là với tiếng Việt vì đếm xấp xỉ theo ký tự thường lệch.
+4. **Ngân sách theo request nằm trong thiết kế tính năng**: phân loại đặt trần vài trăm token đầu ra, trả lời khách đặt trần cao hơn, agent đặt trần theo cả phiên chứ không chỉ từng bước. Trần này được duyệt cùng lúc duyệt tính năng, không đặt sau khi hoá đơn đã lên.
+
+~~~java
+// Cổng ngân sách: giữ chỗ theo ước lượng, đối soát theo số dùng thật, theo team và tính năng
+final class BudgetGuard {
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> daDung = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> hanMuc = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // Trừ tạm chi phí ước lượng; hết hạn mức của team thì không cho qua ở mức hiện tại
+    synchronized boolean giuCho(String team, long uocLuongMicroUsd) {
+        String k = team;
+        long hienTai = daDung.getOrDefault(k, 0L);
+        long tran = hanMuc.getOrDefault(k, Long.MAX_VALUE);
+        if (hienTai + uocLuongMicroUsd > tran) return false;
+        daDung.put(k, hienTai + uocLuongMicroUsd);
+        return true;
+    }
+
+    // Đối soát: hoàn phần chênh giữa ước lượng và số nhà cung cấp báo thật, ghi đúng một lần theo mã request
+    synchronized void doiSoat(String team, long uocLuong, long dungThat) {
+        daDung.merge(team, dungThat - uocLuong, Long::sum);
+    }
+}
+~~~
+
+Lưu ý trên bản demo này kho đếm nằm trong một tiến trình; production nhiều instance phải dùng kho đếm nguyên tử dùng chung như cơ sở dữ liệu hay Redis, và khoá đối soát theo mã request để gọi lại không trừ hai lần.
+
+### Thang suy giảm khi ngân sách cạn
+Ngân sách chạm 100% mới xử lý là vách đá: hệ thống đang chạy bình thường có thể chết giữa giờ cao điểm. Thay vào đó kích hoạt suy giảm theo mức tiêu thụ của team, và chỉ team đó suy giảm:
+| Mức ngân sách đã dùng | Hành động | Trải nghiệm người dùng |
+|---|---|---|
+| Dưới 70% | Bình thường toàn bộ | Không khác biệt |
+| 70% | Rút gọn ngữ cảnh: tóm tắt lịch sử hội thoại, giảm số đoạn truy xuất điểm thấp | Câu trả lời hơi ngắn hơn |
+| 90% | Bước đơn giản chuyển sang mô hình nhỏ rẻ, mô hình lớn chỉ giữ cho bước cuối | Chất lượng giảm nhẹ ở câu khó |
+| Sắp hết | Chỉ trả lời từ bộ nhớ đệm (cache: kho lưu đáp án đã có để dùng lại không tốn tiền gọi mô hình), việc nền xếp hàng chờ cửa sổ rẻ | Trả lời chậm hơn với việc không gấp |
+| Hết 100% | Từ chối lịch sự kèm cách liên hệ hỗ trợ, hoặc chuyển người xử lý | Tính năng tạm dừng có thông báo rõ |
+
+Bảng này biến sự cố tiền bạc thành suy giảm chất lượng có kiểm soát, thay vì hoá đơn sốc cuối tháng hay ngừng phục vụ toàn nền tảng. Cache ở đây quan trọng: đáp án cho câu hỏi lặp lại không tốn đồng mô hình nào, nhưng phải có khoá theo quyền của người hỏi, không thì team tiết kiệm bằng cách đọc trộm đáp án của team khác.
+
+### Cạm bẫy production
+- Chỉ đếm số request mà không đếm token: một phiên agent dài tốn gấp nhiều lần một phân loại ngắn cùng là một request.
+- Ước lượng chỉ tính token đầu vào, quên trần đầu ra: mô hình sinh văn miên man là phần tiền vượt dự toán lớn nhất.
+- Đối soát bằng số đếm tự chế thay vì số nhà cung cấp trả về: lệch hệ thống, cuối tháng hoá đơn thật luôn cao hơn sổ nội bộ.
+- Trần ngân sách chỉ đặt theo tháng cho cả nền tảng: một team đốt nhanh trong tuần đầu sẽ chặn mọi team còn lại tới cuối tháng.
+- Không gắn mã request vào đối soát: retry sau lỗi mạng làm trừ tiền hai lần cho một lần gọi thật.
+
+### Ví dụ đời thực
+Một nền tảng dùng chung cho sáu team có tính năng agent tra cứu hồ sơ. Tháng ba hoá đơn là 18.400 USD, tăng 46% so với tháng trước trong khi request chỉ tăng 9%. Phân tích sổ gateway cho thấy 8% số phiên có hơn 15 bước chiếm tới 41% hoá đơn, vì mỗi bước sau gửi thêm toàn bộ kết quả công cụ của mười bốn bước trước. Đội đặt ngân sách theo request và theo phiên tại cổng: trần token đầu vào cho mỗi lượt gọi, trần tổng cho mỗi phiên, giữ chỗ và đối soát, thang suy giảm ở mốc 70% và 90% ngân sách team. Tháng sau hoá đơn còn 12.900 USD, giảm khoảng 30% so với 18.400 USD. Trong số phiên, 6% bị suy giảm ở mức nào đó: 4% chỉ rút gọn ngữ cảnh, 1,5% chuyển bước đơn giản sang mô hình nhỏ, 0,5% xếp hàng việc nền hoặc chuyển người. Tập kiểm tra chất lượng trước phát hành giữ nguyên mức đã đăng ký (độ đúng 91,2% xuống 90,8%, nằm trong dung sai cổng), và không team nào vượt hạn mức tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi đặt ngân sách ngay tại cổng gọi mô hình theo từng request, không chờ cuối tháng mới nhìn hoá đơn. Trước mỗi lượt gọi, cổng ước lượng token vào bằng bộ đếm của mô hình và cộng trần token đầu ra để tính chi phí giữ chỗ, kiểm tra hạn mức của team và của tính năng rồi mới trừ tạm. Sau khi nhà cung cấp trả số dùng thật, cổng đối soát và hoàn phần chênh, đồng thời ghi chi phí theo team, tính năng và mô hình. Khi ngân sách dùng tới bảy mươi hay chín mươi phần trăm, hệ thống suy giảm có thứ tự: rút gọn ngữ cảnh, dùng mô hình nhỏ cho bước đơn giản, chỉ trả lời từ bộ nhớ đệm hoặc xếp hàng việc nền, cuối cùng mới từ chối lịch sự. Cách này khiến một team không đốt hết ngân sách chung và các phiên agent lặp dài tự lộ chi phí. Ở dự án trước, nó kéo hoá đơn từ mười tám nghìn bốn trăm xuống mười hai nghìn chín trăm đô la mà tỉ lệ phiên bị suy giảm chỉ sáu phần trăm."
+
+> Senior tip: hãy nhìn ngân sách trên mỗi phiên hoàn thành (completed task: một yêu cầu được xử lý trọn vẹn) thay vì mỗi request, và đặt trần cho riêng số bước agent. Phiên lặp vô ích sẽ tự lộ ra trên con số này trong tuần đầu, trước khi thành hoá đơn cuối tháng mà không ai giải thích được.`,
+  follow: [
+    'Bộ đếm token của cổng lệch với nhà cung cấp thì hiệu chỉnh thế nào?',
+    'Hạn mức team chia thế nào khi có team dùng theo mùa vụ?',
+    'Suy giảm ở 70% có làm hỏng trải nghiệm của khách lớn không, và thương lượng thế nào?'
+  ],
+  tags: ['cost', 'LLM gateway', 'budget', 'quota', 'agent', 'FinOps', 'graceful degradation']
 }
 );
