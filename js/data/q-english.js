@@ -18343,5 +18343,296 @@ Endpoint hiển thị giỏ hàng trước thanh toán có p95 khoảng 480 mili
     'When would you trust a canary split comparison more than a lab load test?',
   ],
   tags: ['performance', 'measurement', 'load testing', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-327',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A production outage lasted 45 minutes and broke checkout for thousands of customers. You need to write the customer-facing incident summary — the email or in-app banner customers see. How do you structure it, what do you say, and what do you avoid?',
+  a: `**Tóm tắt:** Thông báo sự cố gửi khách hàng không phải là postmortem kỹ thuật. Nó phải ngắn gọn, trung thực, dùng ngôn ngữ thường ngày, nêu rõ đã xảy ra gì, khách hàng trải nghiệm gì, đội ngũ đang làm gì, và bù đắp gì nếu có. Tránh thuật ngữ, đổ lỗi, và hứa hẹn quá cao. Mục tiêu là giữ niềm tin, không phải giấy tờ bảo vệ đội ngũ.
+
+### Cấu trúc thông báo (mỗi phần một câu hoặc một đoạn ngắn)
+
+1. **Đã xảy ra gì** — một câu, không khoá kỹ thuật. Ví dụ: Hệ thống thanh toán của chúng tôi bị gián đoạn trong 45 phút.
+2. **Khách hàng bị ảnh hưởng như thế nào** — rõ ràng, không làm mờ. Ví dụ: Khách hàng không thể hoàn thanh đơn hàng trong khoảng thời gian này.
+3. **Chúng tôi đang làm gì** — hành động đã hoàn thành và đang tiến hành. Ví dụ: Chúng tôi đã khôi phục dịch vụ và đang giám sát chặt chẽ.
+4. **Tiến độ và bước tiếp theo** — thời gian dự kiến hoàn toàn ổn định, hoặc dịch vụ đã bình thường.
+5. **Xin lỗi và bù đắp** — nếu có ảnh hưởng tài chính, nêu rõ hình thức bù đắp hoặc liên hệ hỗ trợ.
+
+### Mẫu thư thông báo (văn bản)
+
+~~~text
+Thủ câu: Cập nhật về sự cố hệ thống thanh toán
+
+Kính gửi quý khách,
+
+Chúng tôi muốn thông báo về sự cố hệ thống thanh toán đã xảy ra vào hôm nay từ 14:00 đến 14:45. Trong khoảng thời gian này, quý khách có thể gặp khó khăn khi hoàn thanh đơn hàng trên ứng dụng và website.
+
+Dịch vụ đã được khôi phục hoàn toàn vào 14:45 và đang hoạt động ổn định. Bộ kỹ thuật của chúng tôi đang giám sát hệ thống 24/7 để đảm bảo mọi thứ quay lại bình thường.
+
+Chúng tôi xin lỗi vì sự bất tiện này gây ra. Nếu quý khách cần hỗ trợ liên quan đến đơn hàng bị ảnh hưởng, vui lòng liên hệ bộ chăm sóc khách hàng qua hotline 1900-xxxx hoặc email support@example.com.
+
+Trân trọng,
+Đội ngũ Kỹ thuật
+~~~
+
+### Những điều cần tránh
+
+- **Thuật ngữ kỹ thuật:** khách hàng không hiểu connection pool exhausted hay circuit breaker open. Hãy nói hệ thống quá tải hoặc dịch vụ tạm thời không khả dụng.
+- **Đổ lỗi:** đừng nói do nhà cung cấp bên ngoài hay do một thành viên trong đội ngũ. Hãy nhận trách nhiệm với đại từ chúng tôi.
+- **Hứa hẹn quá cao:** đừng hứa sẽ không bao giờ xảy ra lại. Hãy nói chúng tôi đang kiểm tra để ngăn ngừa sự cố tương tự.
+- **Thiếu hành động tiếp theo:** khách hàng muốn biết phải làm gì bây giờ (thử lại đơn hàng, liên hệ hỗ trợ, hay chờ).
+
+### Trả lời mẫu khi phỏng vấn
+
+I would write the customer message like a short, honest note, not an engineering postmortem. First, one sentence on what happened: our payment system was unavailable for forty-five minutes. Second, the customer impact: customers could not complete checkout during that window. Third, what we did: service is restored and we are monitoring it around the clock. Fourth, what happens next: we are investigating the root cause to prevent recurrence. Finally, an apology and a clear way to get help, such as a support hotline or email. I would avoid jargon like connection pool exhaustion, avoid blaming any team or vendor, and never promise it will never happen again. The goal is to keep trust, not to write a legal defense.
+
+### Useful phrases
+
+- Our payment system was unavailable for forty-five minutes.
+- Customers could not complete checkout during that window.
+- Service is restored and we are monitoring it around the clock.
+- We are investigating the root cause to prevent recurrence.
+- We apologize for the inconvenience.
+
+### Lỗi người Việt hay mắc
+
+- Dùng thuật ngữ kỹ thuật như timeout, circuit breaker mà không giải thích.
+- Nói do lỗi của bên thứ ba và dừng lại, không nêu rõ khách hàng bị ảnh hưởng thế nào.
+- Hứa sẽ không bao giờ xảy ra lại, một cam kết không thể giữ.
+- Quên cách khách hàng có thể nhận được hỗ trợ sau sự cố.
+
+> Senior tip: Thông báo sự cố gửi khách hàng là sản phẩm của đội kỹ thuật, nhưng được viết cho người không kỹ thuật. Nếu bạn có thể viết một thông báo mà một người ngoài bộ kỹ thuật đọc hiểu và cảm thấy được tôn trọng, bạn đã làm đúng. Luôn có một câu what the customer should do next — thử lại đơn hàng, liên hệ hỗ trợ, hoặc chờ email tiếp theo.
+
+`,
+  follow: [
+    'How do you decide whether to offer compensation or a refund after an outage?',
+    'What is the difference between a customer-facing message and an internal postmortem?',
+    'How soon after an incident should the customer message go out?'
+  ],
+  tags: ['incident', 'communication', 'customer-facing', 'postmortem', 'english'],
+  lang: 'en'
+},
+{
+  id: 'english-328',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A product manager asks you to log full credit card numbers and CVV in application logs for easier debugging. How do you push back, and what do you offer instead?',
+  a: `**Tóm tắt:** Không bao giờ ghi số thẻ đầy đủ và mã CVV vào log ứng dụng. Điều này vi phạm PCI DSS (tiêu chuẩn bảo mật thẻ thanh toán) và tạo rủi ro rò rỉ dữ liệu thanh toán nghiêm trọng. Đẩy lùi yêu cầu bằng quy định, không bằng ý kiến cá nhân, và đề xuất thay thế: ghi chỉ bốn chữ số cuối của thẻ, mã liên kết giao dịch, hoặc ghi sự kiện không chứa dữ liệu nhạy cảm.
+
+### Tại sao yêu cầu này nguy hiểm
+
+- PCI DSS cấm lưu trữ mã CVV và ghi số thẻ đầy đủ vào log, dù log chỉ có nội bộ truy cập.
+- Log thường được sao lưu, gửi đến hệ thống theo dõi, hoặc truy cập bởi nhiều đội hơn so với cơ sở dữ liệu thanh toán.
+- Nếu log bị rò rỉ, hacker có đủ thông tin để mạo thẻ và gây thiệt hại trực tiếp cho khách hàng.
+
+### Cách đẩy lùi (không nói không trần)
+
+Hiểu mục đích của bạn là muốn gỡ lỗi nhanh hơn. Tuy nhiên, quy định PCI DSS cấm ghi số thẻ đầy đủ và mã CVV vào log, dù chỉ nội bộ. Nếu log bị rò rỉ, chúng tôi sẽ làm rò rỉ dữ liệu thanh toán của hàng nghìn khách hàng. Tôi đề xuất thay thế: ghi chỉ bốn chữ số cuối của thẻ, mã giao dịch duy nhất, và mã liên kết để đội kỹ thuật vẫn có thể truy vết sự cố mà không để lộ dữ liệu nhạy cảm.
+
+### Code: ghi log an toàn (masking)
+
+~~~java
+// Sai: ghi toàn bộ thông tin nhạy cảm
+// log.info("Charged card {} with CVV {}", cardNumber, cvv);  // KHONG LAM
+
+// Dung: chi ghi bon chu so cuoi va ma giao dich
+log.info("Processed charge transactionId={} lastFour={} amount={} status={}",
+    transactionId, cardNumber.substring(cardNumber.length() - 4), amount, status);
+~~~
+
+### Thay the chap nhan duoc
+
+| Thay vi ghi | Ghi thay vao do | Ly do |
+|---|---|---|
+| So the day du | Bon chu so cuoi | Du de khach hang nhan dien the, khong du de mao the |
+| Ma CVV | Khong gi | CVV khong duoc luu theo bat ky hinh thuc nao |
+| Ma the tho | Ma hoa hoac hash mot chieu neu can trung khop | Hash khong dao nguoc; ma hoa chi dung kem quan ly khoa nghiem ngat |
+| Chi tiet phan hoi tu cong thanh toan | Ma phan hoi va thong bao loi chung | Tranh de ro thong tin tai khoan |
+
+### Tra loi mau khi phong vien
+
+I would not log full card numbers or CVV under any circumstances. PCI DSS explicitly prohibits storing CVV and logging full PAN, even internally, because logs are backed up, shipped to observability systems, and accessed by more people than the payment database. If logs leak, attackers have enough to make fraudulent charges. I would push back using the regulation, not personal opinion, and offer a safer alternative: log only the last four digits of the card, a unique transaction ID, and a correlation ID so engineers can still trace issues. I would also log the gateway response code and a generic error message without exposing account details. Security is not negotiable on payment data.
+
+### Useful phrases
+
+- PCI DSS prohibits logging full card numbers and CVV.
+- Logs are backed up and accessed by more people than the payment database.
+- Log only the last four digits and a transaction ID.
+- Security is not negotiable on payment data.
+- I would push back using the regulation, not personal opinion.
+
+### Loi nguoi Viet hay mac
+
+- Noi toi khong muon lam thay vì noi quyen dinh PCI DSS.
+- Chi noi khong ma khong dua ra giai phap thay the kha thi.
+- Quen rang log co the duoc sao luu va truy cap boi nhieu doi.
+- Khong phan biet du lieu nhat cam the, CVV va du lieu thuong ma giao dich, trang thai.
+
+> Senior tip: Voi du lieu thanh toan, cau chot la security is not negotiable. Day lui bang quyen dinh PCI DSS, roi ngay lap tuc dua ra giai phap thay the an toan bon chu so cuoi, transaction ID, correlation ID. Dieu do cho thay ban khong chi can tro, ma con giup doi nhom dat muc dich gao loi ma khong vi pham bao mat.
+
+`,
+  follow: [
+    'What if the PM says competitors log card numbers for debugging?',
+    'How do you mask card numbers consistently across all services?',
+    'What is the difference between logging PAN and logging the last four digits?'
+  ],
+  tags: ['security', 'pci-dss', 'payment', 'pushback', 'logging', 'senior'],
+  lang: 'en'
+},
+{
+  id: 'english-329',
+  topic: 'english',
+  level: 'senior',
+  lang: 'en',
+  q: 'A product manager wants you to ship a new feature on top of a module you know is fragile and undocumented. How do you explain the technical debt and negotiate time to fix it first?',
+  a: `**Tóm tắt:** Khong noi module nay ban qua, toi can refactor. Thay vao do, dich technical debt thanh rui ro kinh doanh: thay doi cham hon, loi nhieu hon, va nguy co su co. De xuat chi tra mot phan co dinh cua dung luong team vi du 20% de giam no ky thuat, va chi ship tinh nay sau khi ổn định duong dan quan trong nhat.
+
+### Tai sao khong noi refactor truoc
+
+PM quan tam ngay ra mat va khach hang, khong quan tam cau truc code. Noi ban nghe nhu ly do ca nhan cua ky su. Phai noi rui ro: neu ship tren module nay, tinh nay se them loi, sua loi se tont gap nhieu lan, va sau nay moi thay doi deu cham hon.
+
+### Cach trinh bay cho PM
+
+| Thu PM nghe | Cach noi lai | Ly do |
+|---|---|---|
+| Module nay qua cu, can refactor. | Duong dan thanh toan nay chua co tai lai va de sinh loi khi thay doi. | Ro rang, lien quan den nghiep vu |
+| Toi can 2 tuan de lam sach code. | Toi de xuat danh 20% dung luong sprint trong 2 sprint toi de on dinh module, sau do ship tinh nay. | Co ke hoach, khong chan vin vi vien |
+| Neu khong refactor se co loi. | Lan cuoi chung ta sua module nay, loi sau ra mat tot 3 ngay xu ly khan cap. | Co so lieu thuc te |
+
+### Code: theo doi dung luong danh giam no ky thuat
+
+~~~java
+// Vi du: quy uoc moi sprint danh 20% story point cho giam no ky thuat
+public class SprintCapacity {
+    public static final double DEBT_REDUCTION_RATIO = 0.20; // 20%
+    public static int debtReductionPoints(int totalPoints) {
+        return (int) Math.round(totalPoints * DEBT_REDUCTION_RATIO);
+    }
+}
+~~~
+
+### Tuong thoothoa thoai dam phan
+
+Toi hieu tinh nay can ra mat som. Tuy nhien, module xu ly thanh toan nay chua co tai la va da gay loi hai lan trong quy nay. Neu ship tinh nay ngay, toi danh gia rui ro loi sau ra mat cao, va moi thay doi sau nay se cham hon gap hai. Toi de xuat hai lua chon: 1 ship tinh trong hai tuan, nhien chap nhan rui ro loi cao va can reserve thoi gian sua loi; hoac 2 danh mot tuan de them kiem thu va tai la cho module, roi ship tinh trong tuan sau. Ca hai deu dung han chung cua quy, chi khac chot chung ta chap nhan rui ro nao.
+
+### Tra loi mau khi phong vien
+
+I would not tell the product manager the module is messy and needs refactoring. That sounds like a personal preference. Instead, I translate technical debt into business risk: the payment module has no documentation and has already caused two incidents this quarter, so shipping on top of it means slower changes, more bugs, and a higher chance of a production incident. I would offer two options with dates: ship the feature in two weeks and accept the higher bug risk, or spend one week adding tests and documentation first, then ship the following week. Both fit the quarter deadline; they differ only in which risk we accept. I would also propose spending a fixed share of each sprint - say 20 percent - on debt reduction so it does not accumulate again.
+
+### Useful phrases
+
+- Technical debt means slower changes and more bugs.
+- The payment module has no documentation and caused two incidents this quarter.
+- I would offer two options with dates.
+- Both fit the deadline; they differ only in which risk we accept.
+- Spend 20 percent of each sprint on debt reduction.
+
+### Loi nguoi Viet hay mac
+
+- Noi code ban hay can refactor ma khong lien he voi nghiep vu.
+- Chi dua mot lua chon hoan de refactor, PM se tu choi.
+- Quen neu rui ro neu khong lam gi loi sau ra mat, cham hon sau nay.
+- Khong co ke hoach cu the dung luong, thoi gian de giam no ky thuat.
+
+> Senior tip: PM khong phan doi du lieu, chi phan doi y ki ca nhan. Hay luon kem theo so lieu loi bao nhieu lan, cham hon gap nhieu lan va dua ra it nhat hai lua chon kem ngay thang, de PM van cam thinh minh giu quyen quyet dinh. Giam no ky thuat khong phai lam sach code cho vui, la giam rui ro cho san pham.
+
+`,
+  follow: [
+    'How do you decide how much capacity to spend on debt reduction each sprint?',
+    'What if the PM insists on shipping now despite your risk assessment?',
+    'How do you measure whether technical debt is actually slowing the team down?'
+  ],
+  tags: ['technical-debt', 'negotiation', 'product-management', 'risk', 'senior'],
+  lang: 'en'
+},
+{
+  id: 'english-330',
+  topic: 'english',
+  level: 'lead',
+  lang: 'en',
+  q: 'You are ending your on-call week. What do you write in the handoff note so the next on-call engineer can operate the system safely without waking you?',
+  a: `**Tóm tắt:** Mot ghi nho ban giao truc dung la mot runbook song: su co dang mo, canh bao bi rung, giai phap tam thoi da biet, ai so huu dich vu, trang thai dong bang trien khai, va ai goi khi can. Viet cho nguoi thuc nua dem, met man, va khong muon goi ban.
+
+### Noi dung bat buoc trong ghi nho ban giao
+
+1. Su co dang mo — dich vu nao, anh huong muc nao, dang xu ly nhu the nao, ai phu trach, du kien khoi phuc khi nao.
+2. Canh bao bi rung — canh bao nao hay keu gia lam, nguyen nguyen tam thoi, lam gi de im lang tat hay bo qua ma khong gay ton hai.
+3. Giai phap tam thoi da biet — neu dich vu X bi cham, lam gi de giam the hai truoc khi sua goc vi du tat feature flag, restart pod, chuyen traffic.
+4. Su so huu dich vu — ai so huu tung dich vu, lien he nguoi thu hai neu nguoi dau tien khong may.
+5. Trang thai trien khai — co dong bang trien khai khong, ban phat hanh gan nhat di vao luc nao, co van de nao dang theo doi khong.
+6. Ai goi khi can — danh sach lien he cap hai, cap ba, va dieu kien de goi vi du loi P0 anh huong thanh toan.
+
+### Mau ghi nho ban giao (van ban)
+
+~~~text
+BAN GIAO TRUC — tuan ket thuc 2026-12-18
+
+1. Su co dang mo:
+   - Dich vu thanh toan payment-svc: latency p99 tang tu 200ms len 1.2s tu 17:00 hom nay. Nguyen ly nghi gi la ket noi DB replica bi cham. Dang theo doi, chua can can thiep. Phu trach: @oncall_backend toi, chuyen giao cho @alice san sang can thiep neu p99 > 3s.
+
+2. Canh bao bi rung:
+   - Alert CPU cao tren cache-svc: hay keu gia lam khi batch chay dem, khong can hanh dang neu CPU < 90% trong 10 phut. Khong tat hoan toan vi co the bo loi su co that.
+
+3. Giai phap tam thoi da biet:
+   - Neu payment-svc tra 500: restart pod theo tung lat drain truoc, cho 30 giay, khong restart cung luc tat ca.
+   - Neu Kafka consumer treo: tat feature flag new-checkout-flow de quay ve duong cu.
+
+4. Su so huu dich vu:
+   - Order API: team A @bob
+   - Payment service: team B @charlie
+   - Notification: team C @diana
+
+5. Trang thai trien khai:
+   - Dong bang trien khai: khong co the trien khai binh thuong.
+   - Phat hanh gan nhat: payment-svc v2.4.1 luc 10:00 hom nay, dang theo doi error rate hien 0.1%, nguong 1%.
+   - Khong co thay doi co so du lieu dang cho.
+
+6. Ai goi khi can:
+   - Loi P0 khong the thanh toan: goi @bob, sau do @charlie.
+   - Loi P1 giam hieu nang: xu ly truc, bao hom sau.
+   - Khong biet ai goi: goi team lead @eva.
+
+~~~
+
+### Nguyen tac viet ghi nho hieu qua
+
+- Viet cho nguoi thuc nua dem: ngan gon, co buoc lam ro, khong can suy luon nhieu.
+- Cap nhat hang ngay, khong chi viet cuoi tuan. Su co moi xay ra hom nay phai vao ghi nho ngay.
+- Co diem dung ro rang: khi nao tu xu ly, khi nao goi nguoi khac.
+
+### Tra loi mau khi phong vien
+
+I would write a handoff note that works for someone half-awake at two in the morning. It has six sections: open incidents, flaky alerts, known workarounds, service ownership, deploy status, and who to page. For open incidents, I state the service, impact, current mitigation, owner, and expected resolution. For flaky alerts, I name the alert, why it fires, and when it is safe to ignore without missing a real incident. Workarounds are concrete steps, such as restarting pods one batch at a time or disabling a feature flag. Ownership lists who owns each service and the backup contact. Deploy status notes any freeze and the last release with its error rate. Finally, the escalation list tells the next on-call exactly when to page the service owner and when to page the team lead. I update it daily, not just at the end of the week, so the handoff is always current.
+
+### Useful phrases
+
+- Open incidents su co dang mo
+- Flaky alerts canh bao rung, keu gia lam
+- Known workarounds giai phap tam thoi da biet
+- Service ownership su so huu dich vu
+- Deploy freeze dong bang trien khai
+- Escalation list danh sach leo thang goi khi can
+
+### Loi nguoi Viet hay mac
+
+- Chi viet cuoi tuan, bo qua su co moi xay ra trong tuan.
+- Viet mo ho: theo doi dich vu thay vì neu latency p99 > 3 giay, goi @alice.
+- Khong co diem dung: nguoi truc sau khong biet khi nao goi, khi nao tu xu ly.
+- Khong cap nhat lien he cap hai, dan den goi nham nguoi hoac goi sai luc.
+
+> Senior tip: Ghi nho ban giao truc khong phai thi luu quyen, la giam muc stress cho dong doi sau ban. Neu nguoi truc sau khong phai goi ban vao nua dem de hoi dich vu nay thu ai, ghi nho cua ban da thanh cong. Cap nhat hang ngay, co buoc lam ro, va luon co danh sach leo thang.
+
+`,
+  follow: [
+    'How do you decide which alerts are flaky and safe to ignore?',
+    'What do you do if the next on-call engineer is less experienced than you?',
+    'How do you keep the handoff note up to date without it becoming a burden?'
+  ],
+  tags: ['on-call', 'handoff', 'incident', 'operations', 'leadership', 'lead'],
+  lang: 'en'
 },
 );
