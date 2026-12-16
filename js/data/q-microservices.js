@@ -7315,7 +7315,7 @@ void replayingProcessedEventHasNoSecondEffect() throws Exception {
         {"eventId":"e-1","orderId":"o-1","amount":100}""";
     template.send("payment.captured", "o-1", evt);
     await().untilAsserted(() -> assertThat(ledgerRepo.countByOrderId("o-1")).isEqualTo(1));
-    template.send("payment.captured.DLT", "o-1", evt);    // replay: đưa lại message cũ
+    template.send("payment.captured", "o-1", evt);    // replay: đưa message từ DLT về topic gốc
     await().pollDelay(3, TimeUnit.SECONDS).atMost(8, TimeUnit.SECONDS)
           .untilAsserted(() -> assertThat(ledgerRepo.countByOrderId("o-1")).isEqualTo(1));
     assertThat(mailOutbox.count()).isZero();
@@ -7354,7 +7354,7 @@ Sau khi sửa (BATCH cộng @Transactional cộng dedup) và thêm ba lớp test
 Chi phí: hai ngày viết test, tiết kiệm khoảng 40 giờ xử lý sự cố mỗi năm; bug thứ hai chỉ crash test bắt được, sáu tháng happy path không thấy.
 
 ### Trả lời mẫu khi phỏng vấn
-"Em không chứng minh exactly-once bằng cách chạy vài request. Em viết bốn lớp test: bơm cùng event id nhiều lần để kiểm tra dedup; crash test ném lỗi sau khi ghi DB nhưng trước khi commit offset, rồi restart và assert sau restart; replay test đưa message cũ vào DLT; và reconciliation so sánh nguồn với đích theo cửa sổ giờ. Trên production em theo dõi duplicate_blocked_total, commit_failed_total, consumer lag và reconciliation_diff. Điểm em muốn nhấn mạnh là duplicate_blocked_total lớn hơn 0 là dấu hiệu tốt, vì nó chứng minh dedup đang chặn; còn reconciliation_diff phải bằng 0. Em cũng kiểm tra event id do producer sinh chứ không phải consumer, và TTL của inbox dài hơn thời gian replay, vì nếu không thì dedup chỉ là hình thức. Lần trước crash test bắt được bug ack trước commit làm mất 0,02% giao dịch, điều mà sáu tháng test happy path không thấy."
+"Em không chứng minh exactly-once bằng cách chạy vài request. Em viết bốn lớp test: bơm cùng event id nhiều lần để kiểm tra dedup; crash test ném lỗi sau khi ghi DB nhưng trước khi commit offset, rồi restart và assert sau restart; replay test đưa message cũ vào DLT; và reconciliation so sánh nguồn với đích theo cửa sổ giờ. Trên production em theo dõi duplicate_blocked_total, commit_failed_total, consumer lag và reconciliation_diff. Điểm em muốn nhấn mạnh là duplicate_blocked_total lớn hơn 0 là dấu hiệu tốt, vì nó chứng minh dedup đang chặn; còn reconciliation_diff phải bằng 0. Em cũng kiểm tra event id do producer sinh chứ không phải consumer, và TTL của inbox dài hơn thời gian replay, vì nếu không thì dedup chỉ là hình thức. Lần trước crash test bắt được bug ack trước commit làm mất 0,02% giao dịch, điều mà sáu tháng test happy path không thấy. Em kết luận bằng reconciliation hằng đêm so sánh tổng theo giờ giữa outbox và ledger, vì test chỉ chứng minh trong môi trường kiểm thử còn production mới là nơi crash và replay thật sự xảy ra."
 
 > Senior tip: exactly-once là một tuyên bố, không phải một dòng cấu hình. Hãy viết test cố tình làm nó sai: bơm trùng, kill giữa transaction, replay; rồi đo duplicate rate và reconciliation diff trên production. Thiếu hai metric đó, bạn không biết mình đúng hay chỉ đang may.`,
   follow: [
@@ -7391,7 +7391,7 @@ Chi phí: hai ngày viết test, tiết kiệm khoảng 40 giờ xử lý sự c
 4. Commit transaction database. Sau đó container Kafka mới commit offset cho M1.
 5. Nếu pod crash giữa bước 3 và commit offset: sau restart, message M1 được đọc lại, insert processed_event bị trùng -> bỏ qua. Không mất record và không cộng tiền hai lần.
 
-Vì sao cùng transaction: nếu tách ra, crash giữa hai bước lại sinh bản trung hoặc mất record.
+Vì sao cùng transaction: nếu tách ra, crash giữa hai bước lại sinh bản trùng hoặc mất record.
 Vì sao commit offset sau database: commit trước thì crash giữa làm mất message (at-most-once, không hợp với nghiệp vụ tiền).
 Spring Kafka mặc định tắt auto-commit và commit offset sau khi listener trả về.
 
@@ -7424,7 +7424,7 @@ ON CONFLICT (entry_id) DO NOTHING;   -- MySQL: INSERT IGNORE / ON DUPLICATE KEY 
 
 entry_id là idempotency key của sự kiện; trùng thì không ghi thêm.
 
-### TTL đồng bảng processed_event
+### TTL cho bảng processed_event
 Bảng này chỉ tăng, cần job định kỳ xóa bản ghi cũ (giữ 7-30 ngày, lớn hơn thời gian replay tối đa có thể).
 
 ### Bảng trả lời
@@ -7438,15 +7438,15 @@ Bảng này chỉ tăng, cần job định kỳ xóa bản ghi cũ (giữ 7-30 n
 1. Check-then-insert không có UNIQUE: hai request cùng lúc cùng thấy "chưa có" và cùng xử lý -> trùng. Dùng UNIQUE constraint của database.
 2. Insert processed_event và ghi nghiệp vụ ở hai transaction khác nhau: crash giữa hai transaction vẫn trùng. Phải cùng @Transactional.
 3. Commit offset trước khi ghi DB: crash làm mất record. Luôn commit sau.
-4. TTL quá ngắn: message bị chậm lại (retry vài giờ) sau khi key/xóa đã hết hạn -> xử lý lại. TTL phải lớn hơn thời gian trễ tối đa.
+4. TTL quá ngắn: message bị chậm lại (retry vài giờ) sau khi bản ghi processed_event đã bị xóa do hết TTL -> xử lý lại. TTL phải lớn hơn thời gian trễ tối đa.
 
 ### Ví dụ đời thực
-Hệ thống ví điện tử khoảng 1.800 sự kiện wallet.credit mỗi phút. Sau một đợt deploy làm consumer restart liên tục, hệ thống ghi nhận khoảng 0,6% đơn được cộng tiền vào ví hai lần; tiền trong ví vượt giao dịch ngân hàng khoảng 11 triệu đồng trong 40 phút. Điều tra: listener cập nhật số dư rồi mới để container commit offset, và không có bảng kiểm tra trùng; pod chết giữa hai bước nên message được đọc lại. Nguyên gốc: không có idempotent consumer. Xử lý: thêm bảng processed_event(event_id PRIMARY KEY), insert event_id và cập nhật số dư trong cùng @Transactional, event trung thì bỏ qua. Chỉ commit offset Kafka sau khi transaction DB commit. Kết quả: sau 48 giờ, số dòng trùng theo event_id = 0; số dư ví đối soát với ngân hàng khớp 100%.
+Hệ thống ví điện tử khoảng 1.800 sự kiện wallet.credit mỗi phút. Sau một đợt deploy làm consumer restart liên tục, hệ thống ghi nhận khoảng 0,6% đơn được cộng tiền vào ví hai lần; tiền trong ví vượt giao dịch ngân hàng khoảng 11 triệu đồng trong 40 phút. Điều tra: listener cập nhật số dư rồi mới để container commit offset, và không có bảng kiểm tra trùng; pod chết giữa hai bước nên message được đọc lại. Nguyên gốc: không có idempotent consumer. Xử lý: thêm bảng processed_event(event_id PRIMARY KEY), insert event_id và cập nhật số dư trong cùng @Transactional, event trùng thì bỏ qua. Chỉ commit offset Kafka sau khi transaction DB commit. Kết quả: sau 48 giờ, số dòng trùng theo event_id = 0; số dư ví đối soát với ngân hàng khớp 100%.
 
 ### Trả lời mẫu khi phỏng vấn
-Kafka theo at-least-once: nếu consumer bị gián đoạn trước khi commit offset, message sẽ được đọc lại, nên phải tự chặn xử lý lặp. Tạo bảng processed_event với event_id làm khóa chính; cùng transaction database, insert event_id rồi mới ghi nghiệp vụ, event trung thì bỏ qua. Chỉ commit offset Kafka sau khi transaction DB commit, vì commit trước ghi DB có thể mất record. Nếu nghiệp vụ đã có khóa tự nhiên như mã đơn hàng, dùng upsert ON CONFLICT DO NOTHING thay cho bảng riêng. Bảng processed_event đồng theo TTL 7-30 ngày. Kinh nghiệm: UNIQUE constraint bắt buộc — kiểm tra rồi insert không đủ khi nhiều request cùng lúc.
+Kafka theo at-least-once: nếu consumer bị gián đoạn trước khi commit offset, message sẽ được đọc lại, nên phải tự chặn xử lý lặp. Tạo bảng processed_event với event_id làm khóa chính; cùng transaction database, insert event_id rồi mới ghi nghiệp vụ, event trùng thì bỏ qua. Chỉ commit offset Kafka sau khi transaction DB commit, vì commit trước ghi DB có thể mất record. Nếu nghiệp vụ đã có khóa tự nhiên như mã đơn hàng, dùng upsert ON CONFLICT DO NOTHING thay cho bảng riêng. Bảng processed_event đồng theo TTL 7-30 ngày. Kinh nghiệm: UNIQUE constraint bắt buộc — kiểm tra rồi insert không đủ khi nhiều request cùng lúc. Tôi cũng giải thích cửa sổ crash: pod chết sau khi commit DB mà chưa commit offset thì message bị đọc lại, nhưng insert processed_event sẽ trùng nên bỏ qua; còn commit offset trước ghi DB thì mất record, nên thứ tự commit là bắt buộc. Cuối cùng tôi đặt TTL bảng processed_event dài hơn thời gian replay tối đa và theo dõi số bản ghi bị chặn để phát hiện retry bất thường.
 
-> Senior tip: theo dõi số bản ghi bị chặn bằng processed_event mỗi phút. Con số bằng 0 không có nghĩa hệ thống hoàn hảo, có thể nghĩa là bạn chưa bắt retry nên chưa gặp bản trung nào.`,
+> Senior tip: theo dõi số bản ghi bị chặn bằng processed_event mỗi phút. Con số bằng 0 không có nghĩa hệ thống hoàn hảo, có thể nghĩa là bạn chưa bắt được retry nên chưa gặp bản trùng nào.`,
   follow: [
     'Làm sao biết bảng processed_event đã quá lớn và cần job dọn?',
     'Side effect ngoài database (gọi API thứ ba) không hỗ trợ idempotency, bạn làm gì?',
@@ -7466,14 +7466,14 @@ Kafka theo at-least-once: nếu consumer bị gián đoạn trước khi commit 
 - **Offset**: số thứ tự message trong partition, tăng dần.
 - **Partition key**: khóa producer dùng để chọn partition (murmur2 hash của key chia lấy dư số partition).
 - **Sticky partitioner**: khi message không có key, producer gán các message liên tiếp vào cùng partition cho đến khi batch lại, không đảm bảo thứ tự theo nghiệp vụ.
-- **Idempotent producer**: producer gán PID và số thứ tự cho mỗi message để broker loại bản trung do retry (Kafka 3.x bật mặc định enable.idempotence=true; từ Kafka 0.11 trở lên có thể bật thủ công).
+- **Idempotent producer**: producer gán PID và số thứ tự cho mỗi message để broker loại bản trùng do retry (Kafka 3.x bật mặc định enable.idempotence=true; từ Kafka 0.11 trở lên có thể bật thủ công).
 - **max.in.flight.requests.per.connection**: số request chưa nhận phản hồi tối đa trên một kết nối producer.
 - **Consumer group**: trong một nhóm, mỗi partition chỉ thuộc một consumer, giữ thứ tự xử lý trên partition đó.
 
 ### Cơ chế (từng bước)
 1. Producer gửi event với key = orderId (bytes). Broker tính hash(key) % numPartitions -> mỗi event của cùng một đơn luôn vào cùng partition.
 2. Trong partition đó, offset tăng dần theo thứ tự commit; consumer của nhóm lấy theo thứ tự offset.
-3. Nếu producer gửi thất bại và retry: idempotent producer (PID + sequence number) + acks=all + max.in.flight.requests.per.connection <= 5 giúp broker loại bản trung và giữ thứ tự giữa các lần retry trên cùng một kết nối.
+3. Nếu producer gửi thất bại và retry: idempotent producer (PID + sequence number) + acks=all + max.in.flight.requests.per.connection <= 5 giúp broker loại bản trùng và giữ thứ tự giữa các lần retry trên cùng một kết nối.
 4. Consumer xử lý message theo thứ tự offset của partition mà nó phụ trách.
 
 ~~~java
@@ -7492,19 +7492,19 @@ public void on(OrderEvent evt) {
 |---|---|---|
 | Key null | event không có orderId | Sticky partitioner gán ngẫu nhiên -> thứ tự mất. Luôn có key là id aggregate. |
 | Tăng số partition | từ 6 lên 12 partition | Hash thay đổi, event mới của cùng đơn có thể vào partition khác trong khi event của chưa xử lý xong -> thứ tự bị xáo trộn. Đủ partition từ đầu; nếu phải tăng, chuyển sang topic mới hoặc đợi xử lý xong partition cũ. |
-| Producer retry không idempotent | timeout, gửi lại | Có thể bản trung hoặc thay đổi thứ tự. Bật enable.idempotence=true, acks=all, max.in.flight <= 5. |
+| Producer retry không idempotent | timeout, gửi lại | Có thể bị trùng bản hoặc thay đổi thứ tự. Bật enable.idempotence=true, acks=all, max.in.flight <= 5. |
 | Cần thứ tự toàn cục | tất cả đơn trên hệ thống | Phải dùng một partition -> toàn bộ topic qua một consumer, throughput bị hạn chế. Tránh nếu có thể. |
 
 ### Pattern sequence number + reorder buffer (khi không thể dùng một partition)
-Nếu nghiệp vụ bắt buộc thứ tự toàn cục nhưng cần nhiều partition (vì event từ nhiều nguồn), producer gán thêm sequenceNumber vào payload; consumer giữ buffer nhỏ, chỉ xử lý event có số tiếp theo, các event khác cho trong buffer có thời hạn. Trade-off: thêm độ trễ và bộ nhớ, chỉ dùng khi thực sự cần.
+Nếu nghiệp vụ bắt buộc thứ tự toàn cục nhưng cần nhiều partition (vì event từ nhiều nguồn), producer gán thêm sequenceNumber vào payload; consumer giữ buffer nhỏ, chỉ xử lý event có số tiếp theo, các event khác nằm trong buffer (có giới hạn thời gian chờ). Trade-off: thêm độ trễ và bộ nhớ, chỉ dùng khi thực sự cần.
 
 ### Ví dụ đời thực
-Hệ thống vận chuyển có topic order.events 6 partition, key = orderId. Năm 2023, team tăng partition lên 12 để tăng throughput. Triệu chứng: khách hàng nhận email "đơn hàng đã hủy" trước email "đơn hàng đã tạo" (Cancelled trước Created cho cùng một đơn). Điều tra: event Created của đơn 9998 vào partition 2 trước khi tăng, event Cancelled sau khi tăng rồi vào partition 5; hai partition được hai consumer khác xử lý song song -> thứ tự nghiệp vụ bị đảo. Nguyên gốc: đổi số partition làm thay đổi băm key -> partition. Xử lý: quay về 6 partition (đã đủ cho throughput 1.200 event/giây) và thêm kiểm thử tự động: gửi hai event cùng key liên tiếp, assert consumer xử lý đúng thứ tự. Kết quả: không còn khách hàng nhận thông báo sai thứ tự.
+Hệ thống vận chuyển có topic order.events 6 partition, key = orderId. Năm 2023, team tăng partition lên 12 để tăng throughput. Triệu chứng: khách hàng nhận email "đơn hàng đã hủy" trước email "đơn hàng đã tạo" (Cancelled trước Created cho cùng một đơn). Điều tra: event Created của đơn 9998 vào partition 2 trước khi tăng, event Cancelled sau khi tăng rồi vào partition 5; hai partition được hai consumer khác xử lý song song -> thứ tự nghiệp vụ bị đảo. Nguyên gốc: đổi số partition làm thay đổi băm key -> partition. Xử lý: tạo topic mới với 6 partition (đã đủ cho throughput 1.200 event/giây; số partition không thể giảm sau khi đã tăng) rồi chuyển producer sang topic mới sau khi xử lý xong dữ liệu cũ và thêm kiểm thử tự động: gửi hai event cùng key liên tiếp, assert consumer xử lý đúng thứ tự. Kết quả: không còn khách hàng nhận thông báo sai thứ tự.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi chọn key là id của aggregate (ví dụ orderId) để Kafka gom mọi event của cùng một đơn vào một partition, vì thứ tự chỉ được đảm bảo trong một partition. Trong consumer group mỗi partition chỉ thuộc một consumer, nên xử lý theo thứ tự offset là tự nhiên. Tôi lưu ý ba cách thứ tự bị hỏng: key null, tăng số partition làm đổi bảng băm key->partition, và retry producer không idempotent; nên bật enable.idempotence, acks=all và max.in.flight <= 5. Nếu thực sự cần thứ tự toàn cục, duy nhất là một partition, nhưng đó là nút thắt throughput, nên tránh và dùng sequence number trong payload nếu business bắt buộc. Kinh nghiệm: đủ partition từ đầu, không tăng partition của topic đã có thứ tự theo key.
+Tôi chọn key là id của aggregate (ví dụ orderId) để Kafka gom mọi event của cùng một đơn vào một partition, vì thứ tự chỉ được đảm bảo trong một partition. Trong consumer group mỗi partition chỉ thuộc một consumer, nên xử lý theo thứ tự offset là tự nhiên. Tôi lưu ý ba cách thứ tự bị hỏng: key null, tăng số partition làm đổi bảng băm key->partition, và retry producer không idempotent; nên bật enable.idempotence, acks=all và max.in.flight <= 5. Nếu thực sự cần thứ tự toàn cục, duy nhất là một partition, nhưng đó là nút thắt throughput, nên tránh và dùng sequence number trong payload nếu business bắt buộc. Kinh nghiệm: đủ partition từ đầu, không tăng partition của topic đã có thứ tự theo key. Tôi cũng lưu ý consumer trong cùng group chỉ có một consumer phụ trách mỗi partition, nên thứ tự offset được giữ tự nhiên; nếu producer mất key (null) thì sticky partitioner sẽ chia ngẫu nhiên và phá thứ tự, nên key theo orderId là bắt buộc. Khi build hệ thống lớn tôi kiểm thử tự động bằng cách gửi hai event liên tiếp cùng key và assert thứ tự xử lý ở consumer.
 
-> Senior tip: một partition xử lý được khoảng chục đến trăm nghìn event mỗi giây tùy theo kích thước bản; không tạo 100 partition cho topic chỉ có vài tram event mỗi ngày, mỗi partition là một tập tin log và nhiều partition làm tăng xử lý của broker và consumer rebalance.`,
+> Senior tip: một partition xử lý được khoảng chục đến trăm nghìn event mỗi giây tùy theo kích thước bản; không tạo 100 partition cho topic chỉ có vài trăm event mỗi ngày, mỗi partition là một tập tin log và nhiều partition làm tăng xử lý của broker và consumer rebalance.`,
   follow: [
     'Tại sao tăng số partition lại thay đổi băm key? Bạn xử lý ra sao?',
     'Producer gửi cùng key nhưng consumer vẫn nhận sai thứ tự, có thể ở đâu?',
@@ -7523,26 +7523,26 @@ Tôi chọn key là id của aggregate (ví dụ orderId) để Kafka gom mọi 
 - **Retry topic**: topic riêng (<tên gốc>.RETRY) chứa message thất bại, kèm header đếm số lần thử và lý do lỗi; listener riêng đọc và gửi lại sau độ trễ.
 - **Dead letter topic / DLT**: topic chứa message không xử lý được sau hết số lần retry, kèm header exception, stacktrace, topic/partition/offset gốc.
 - **DeadLetterPublishingRecoverer**: thành phần Spring Kafka publish record lỗi sang DLT sau hết retry.
-- **Fixed-delay listener**: listener đọc retry topic với độ trễ giữa các lần xử lý.
+- **Retry topic listener**: listener đọc retry topic, đợi backoff tăng dần rồi gửi lại topic gốc hoặc xử lý trực tiếp.
 - **Header**: metadata kèm message Kafka (cặp khóa-giá trị), dùng để lưu số lần retry, tên exception, topic gốc.
 - **Idempotent consumer**: xử lý cùng message nhiều lần vẫn cho kết quả như một lần (bắt buộc trong mô hình này).
 
 ### Cơ chế (từng bước)
 1. Listener gốc đọc message từ order.events, xử lý thất bại (vì ném SQLException do DB down).
-2. DefaultErrorHandler retry có hạn (ví dụ 3 lần, cách nhau 1s). Vẫn lỗi -> DeadLetterPublishingRecoverer publish message sang order.events.RETRY kèm header x-retry-count, x-exception-class, original-topic, failed-at.
+2. DefaultErrorHandler retry có hạn (ví dụ 3 lần, cách nhau 1s). Vẫn lỗi kéo dài (DB down nhiều phút) -> listener publish message sang retry topic (đặt tên minh họa order.events.RETRY; mặc định @RetryableTopic dùng dạng <topic gốc>-retry-..., DLT dạng <topic gốc>-dlt) kèm header x-retry-count, x-exception-class, original-topic, failed-at theo retry-topic pattern (Spring Kafka hỗ trợ sẵn bằng @RetryableTopic); DeadLetterPublishingRecoverer là biến thể publish thẳng sang DLT khi hết retry.
 3. Listener retry đọc order.events.RETRY, đợi backoff tăng dần (2s, 4s, 8s...), rồi gửi lại về order.events (hoặc xử lý trực tiếp).
-4. Nếu vẫn thất bại sau số lần tối đa -> publish sang order.events.DLT kèm toàn bộ metadata lỗi, rồi commit offset để partition gốc túc túc.
+4. Nếu vẫn thất bại sau số lần tối đa -> publish sang order.events.DLT kèm toàn bộ metadata lỗi, rồi commit offset để partition gốc tiếp tục xử lý các message khác.
 5. Sau DB khôi phục, đội ta đọc DLT, sửa dữ liệu/code, rồi replay message từ DLT về topic gốc. Consumer idempotent đảm bảo không xử lý trùng.
 
 ~~~java
-// Cau hinh loi tam thoi: retry vait lan roi sang DLT
+// Cau hinh loi tam thoi: retry vai lan roi sang DLT
 var recoverer = new DeadLetterPublishingRecoverer(kafkaTemplate,
     (rec, ex) -> new TopicPartition(rec.topic() + ".DLT", rec.partition()));
 var handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 3L));
 handler.addNotRetryableExceptions(DeserializationException.class); // sai format -> DLT ngay
 factory.setCommonErrorHandler(handler);
 
-// Retry topic pattern (yeu tuong): listener that bai tu dong publish vao retry topic
+// Retry topic pattern (ly tuong): listener that bai tu dong publish vao retry topic
 @KafkaListener(topics = "order.events", groupId = "shipping")
 public void on(OrderEvent evt, Acknowledgment ack) {
     try {
@@ -7557,7 +7557,7 @@ public void on(OrderEvent evt, Acknowledgment ack) {
 }
 ~~~
 
-Code trên là yêu tưởng; production nên dùng Spring Retry Topic hoặc DeadLetterPublishingRecoverer đã có sẵn thay cho viết tay.
+Đoạn retry-topic viết tay trên chỉ mang tính minh họa; production nên dùng @RetryableTopic của Spring Kafka (hoặc DeadLetterPublishingRecoverer cho biến thể DLT-only) đã có sẵn thay cho viết tay.
 
 ### Bảng trả lời
 | Cách | Ưu điểm | Nhược điểm |
@@ -7568,17 +7568,17 @@ Code trên là yêu tưởng; production nên dùng Spring Retry Topic hoặc De
 
 ### Lỗi hay gặp
 1. Consumer không idempotent: retry topic gửi lại message đã xử lý -> tiền được cộng hai lần. Luôn dedup theo event_id.
-2. Retry vô cùng: không giới hạn số lần -> message lỗi cuốn quay partition khác. Giới hạn số lần rồi sang DLT.
+2. Retry vô cùng: không giới hạn số lần -> message lỗi cứ quay lại làm tắc partition. Giới hạn số lần rồi sang DLT.
 3. Lỗi deserialize (sai schema): retry vô ích, phải DLT ngay qua addNotRetryableExceptions(DeserializationException.class).
 4. DLT không ai xem: DLT tích trăm triệu message, không ai replay. Đặt alert theo số message vào DLT.
 
 ### Ví dụ đời thực
-Hệ thống đơn hàng topic order.events, listener ghi vào PostgreSQL. Năm 2023, trong khoảng 10 phút DB bảo trì, listener ném SQLException liên tục. Nếu không có retry topic, 6 partition của topic bị đơ, consumer lag tăng từ 0 lên 800.000 message. Xử lý: listener publish thất bại sang order.events.RETRY kèm header x-retry-count, listener retry đọc sau backoff 2s/4s/8s, sau 3 lần vẫn lỗi -> order.events.DLT. Kết quả: partition gốc túc túc xử lý các event khác, lag chỉ tăng nhẹ; sau DB trở lại, đội ta replay 12.000 message trong DLT và xử lý xong trong 20 phút. Sự kiện trong DLT kèm header exception giúp đội ta biết chính xác DB down hay dữ liệu sai.
+Hệ thống đơn hàng topic order.events, listener ghi vào PostgreSQL. Năm 2023, trong khoảng 10 phút DB bảo trì, listener ném SQLException liên tục. Nếu không có retry topic, 6 partition của topic bị đơ, consumer lag tăng từ 0 lên 800.000 message. Xử lý: listener publish thất bại sang order.events.RETRY kèm header x-retry-count, listener retry đọc sau backoff 2s/4s/8s, sau 3 lần vẫn lỗi -> order.events.DLT. Kết quả: partition gốc tiếp tục xử lý các event khác, lag chỉ tăng nhẹ; sau DB trở lại, đội ta replay 12.000 message trong DLT và xử lý xong trong 20 phút. Sự kiện trong DLT kèm header exception giúp đội ta biết chính xác DB down hay dữ liệu sai.
 
 ### Trả lời mẫu khi phỏng vấn
-Với lỗi tạm thời như database downtime, tôi không để listener chờ mà đưa message sang retry topic kèm header đếm số lần và lý do lỗi. Sau backoff tăng dần, message được gửi lại; nếu hết số lần vẫn lỗi, chuyển sang dead letter topic kèm metadata exception, rồi commit offset để partition không bị đơ. Sau khôi phục, tôi replay DLT sau khi sửa lỗi. Mô hình này bắt buộc consumer idempotent vì retry topic có thể gửi lại message đã xử lý. Lỗi deserialize (sai schema) tôi đưa vào DLT ngay, không retry. Kinh nghiệm: luôn có alert trên số message vào DLT, DLT không được bỏ quên.
+Với lỗi tạm thời như database downtime, tôi không để listener chờ mà đưa message sang retry topic kèm header đếm số lần và lý do lỗi. Sau backoff tăng dần, message được gửi lại; nếu hết số lần vẫn lỗi, chuyển sang dead letter topic kèm metadata exception, rồi commit offset để partition không bị đơ. Sau khôi phục, tôi replay DLT sau khi sửa lỗi. Mô hình này bắt buộc consumer idempotent vì retry topic có thể gửi lại message đã xử lý. Lỗi deserialize (sai schema) tôi đưa vào DLT ngay, không retry. Kinh nghiệm: luôn có alert trên số message vào DLT, DLT không được bỏ quên. Về thứ tự commit, tôi chỉ commit offset gốc sau khi đã publish thành công sang retry topic hoặc DLT, để crash giữa chừng không làm mất message. Header tôi lưu số lần retry, tên exception, topic/partition/offset gốc và thời điểm lỗi, nên khi replay từ DLT tôi biết chính xác message lỗi vì DB down hay vì dữ liệu sai format. Tôi cũng đặt giới hạn số lần retry và backoff tăng dần để tránh bão retry làm quá tải database vừa hồi phục.
 
-> Senior tip: DLT không là thùng rác. Đặt alarm theo số message vào DLT và có quy trình replay sau mỗi lần sửa lỗi, ngược lại DLT sẽ trở thành kho lưu của các lỗi đã quên mất.`,
+> Senior tip: DLT không phải thùng rác. Đặt alarm theo số message vào DLT và có quy trình replay sau mỗi lần sửa lỗi, ngược lại DLT sẽ trở thành kho chứa các lỗi đã bị quên.`,
   follow: [
     'Sự phân biệt retry topic với DefaultErrorHandler blocking retry ở đâu?',
     'Header x-retry-count lưu gì và tại sao cần nó?',
@@ -7602,9 +7602,9 @@ Với lỗi tạm thời như database downtime, tôi không để listener ch�
 - **Deprecate**: đánh dấu field cũ "không khuyến dùng" trước khi xóa hoàn toàn, đợi mọi consumer ngừng dùng.
 - **Contract test**: kiểm thử tự động với mẫu payload cũ và mới để phát hiện breaking change trước deploy.
 
-### Các qui tác thay đổi JSON (từng bước)
+### Các quy tắc thay đổi JSON (từng bước)
 1. Thêm trường mới: luôn có giá trị mặc định (null hoặc giá trị hợp lệ), consumer cũ bỏ qua vì tolerant reader.
-2. Không đổi tên trường: nếu cần đổi tên, thêm trường mới, gửi cùng hai trong thời gian chuyển tiền, rồi xóa trường cũ.
+2. Không đổi tên trường: nếu cần đổi tên, thêm trường mới, gửi song song cả hai trường trong thời gian chuyển đổi, rồi xóa trường cũ.
 3. Không đổi nghĩa: số tiền từ USD sang cent phải là trường mới (amountCents), không reinterpret trường cũ.
 4. Xóa field: đánh dấu deprecated, đợi mọi consumer xác nhận không dùng nữa, rồi mới xóa trong phiên bản schema tiếp theo.
 5. Mỗi event có trường schemaVersion để consumer biết áp dụng logic đọc nào, đặc biệt khi replay event cũ.
@@ -7618,7 +7618,7 @@ public void on(PaymentEvent evt) {
 }
 ~~~
 
-Jackson mặc định **tắt** FAIL_ON_UNKNOWN_PROPERTIES (bỏ qua field lạ), nên consumer đã là tolerant reader sẵn; chỉ khi bật cờ này mới lỗi. Tuy nhiên đổi "2024-05-01" sang epoch millis là breaking ngầm.
+Jackson 2 mặc định **bật** FAIL_ON_UNKNOWN_PROPERTIES (gặp field lạ là lỗi ngay), nên consumer không tự là tolerant reader; Spring Boot 3.x mặc định tắt cờ này khi cấu hình ObjectMapper, nhưng mapper tùy biến bật lại thì thêm field mới cũng làm consumer lỗi. Tuy nhiên đổi "2024-05-01" sang epoch millis là breaking ngầm.
 
 ### Khi nào dùng Schema Registry/Avro
 JSON không dùng registry phù hợp team nhỏ, ít thay đổi. Nhiều team, consumer strongly-typed (Java/C++), cần kiểm tra tự động compatibility trước producer deploy -> dùng Schema Registry + Avro (BACKWARD_TRANSITIVE hoặc FULL_TRANSITIVE, xem câu khác). Registry chặn đăng ký schema breaking trên CI.
@@ -7639,10 +7639,10 @@ Với mỗi thay đổi, viết test serialize mẫu payload cũ và mới, dese
 4. Không có schemaVersion: consumer không biết event cũ hay mới khi replay, để xử lý sai.
 
 ### Ví dụ đời thực
-Hệ thống thanh toán gửi sự kiện payment.captured dạng JSON. Năm 2023, producer thêm field discountCode và cùng lúc đổi field amount từ USD sang cent (vẫn kiểu số). Consumer cũ (team khách hàng, deploy độc lập) bắt đầu hiển thị số tiền sai 100 lần và một số trường deserialize lỗi. Điều tra: không có schemaVersion, không có contract test, consumer cũ không dùng tolerant reader. Nguyên gốc: đổi nghĩa field không tạo field mới, và không có cơ chế kiểm tra compatibility. Xử lý: rollback field amount, thêm trường mới amountCents, deprecate amount, thêm schemaVersion: 2, consumer mới đọc amountCents, consumer cũ vẫn dùng amount trong khoảng chuyển tiền, contract test cho mẫu cũ và mới trong CI. Kết quả: 0 lỗi deserialize sau 2 tuần, 2 PR bị CI chặn do vi phạm qui tắc.
+Hệ thống thanh toán gửi sự kiện payment.captured dạng JSON. Năm 2023, producer thêm field discountCode và cùng lúc đổi field amount từ USD sang cent (vẫn kiểu số). Consumer cũ (team khách hàng, deploy độc lập) bắt đầu hiển thị số tiền sai 100 lần và một số trường deserialize lỗi. Điều tra: không có schemaVersion, không có contract test, consumer cũ không dùng tolerant reader. Nguyên gốc: đổi nghĩa field không tạo field mới, và không có cơ chế kiểm tra compatibility. Xử lý: rollback field amount, thêm trường mới amountCents, deprecate amount, thêm schemaVersion: 2, consumer mới đọc amountCents, consumer cũ vẫn dùng amount trong khoảng chuyển tiền, contract test cho mẫu cũ và mới trong CI. Kết quả: 0 lỗi deserialize sau 2 tuần, 2 PR bị CI chặn do vi phạm quy tắc.
 
 ### Trả lời mẫu khi phỏng vấn
-Không có Schema Registry thì tôi tự quyết contract trong payload: mỗi event có schemaVersion, consumer là tolerant reader chỉ đọc field mình cần. Producer chỉ được thêm field có giá trị mặc định; đổi tên, đổi kiểu, đổi đơn vị (vì USD sang cent) phải tạo field mới, không reinterpret trường cũ; xóa field phải qua deprecate. Mỗi thay đổi đi kèm contract test với mẫu payload cũ và mới trong CI. Nếu có nhiều team và consumer strongly-typed, tôi lên Schema Registry + Avro với chế độ BACKWARD_TRANSITIVE. Kinh nghiệm: phần lớn sự cố schema đến từ đổi định dạng ngày/số tiền, không phải thêm field.
+Không có Schema Registry thì tôi tự quyết contract trong payload: mỗi event có schemaVersion, consumer là tolerant reader chỉ đọc field mình cần. Producer chỉ được thêm field có giá trị mặc định; đổi tên, đổi kiểu, đổi đơn vị (vì USD sang cent) phải tạo field mới, không reinterpret trường cũ; xóa field phải qua deprecate. Mỗi thay đổi đi kèm contract test với mẫu payload cũ và mới trong CI. Nếu có nhiều team và consumer strongly-typed, tôi lên Schema Registry + Avro với chế độ BACKWARD_TRANSITIVE. Kinh nghiệm: phần lớn sự cố schema đến từ đổi định dạng ngày/số tiền, không phải thêm field. Tôi nhấn mạnh tolerant reader một cách thực tế: Jackson 2 mặc định bật FAIL_ON_UNKNOWN_PROPERTIES nên nếu tự tạo mapper thì phải tắt cờ này như Spring Boot 3.x mặc định làm, nếu không thêm field mới cũng làm consumer lỗi. Tôi cũng giữ nguyên nghĩa trường cũ trong suốt thời gian chuyển đổi, chỉ xóa sau khi mọi consumer xác nhận không còn đọc trường đó, và kiểm tra cả định dạng ngày/số tiền chứ không chỉ kiểm tra kiểu dữ liệu.
 
 > Senior tip: schemaVersion trong payload giúp consumer chọn logic đọc khi replay event cũ hai ba năm sau — thêm ngay từ bản event đầu tiên, không chờ đến khi cần.`,
   follow: [
@@ -7705,7 +7705,7 @@ Không nên serialize trực tiếp entity/domain class vào payload (thay đổ
 ### Bảng một hay nhiều bảng outbox
 | Cách | Ưu điểm | Nhược điểm |
 |---|---|---|
-| Một bảng outbox chung | Quản lý đơn, job đồng một nơi | Tất cả event cùng lượng, cột type phân loại |
+| Một bảng outbox chung | Quản lý đơn giản, một job relay duy nhất | Mọi event dùng chung một bảng nên phải lọc theo cột type |
 | Bảng outbox mỗi aggregate | Rõ ràng theo aggregate, dòng riêng | Nhiều bảng phải quản lý |
 
 ### Khi chọn polling vs CDC
@@ -7713,17 +7713,17 @@ Không nên serialize trực tiếp entity/domain class vào payload (thay đổ
 - **CDC Debezium**: không thêm tải query DB, độ trễ thấp, không đổi code domain, nhưng phải vận hành Kafka Connect và theo dõi replication slot (slot bị bỏ rơi lâu làm WAL phình, đĩa DB đầy).
 
 ### Lỗi hay gặp
-1. Outbox phình to: hàng trăm triệu dòng, polling chạy chậm. Dọn dòng đã gửi theo TTL 7-30 ngày; với CDC có thể xóa ngay trong cùng transaction vì Debezium vẫn đọc được sự kiện INSERT từ WAL.
+1. Outbox phình to: hàng trăm triệu dòng, polling chạy chậm. Dọn dòng đã gửi theo TTL 7-30 ngày; với CDC, Debezium không tự xóa dòng outbox — hoặc xóa dòng ngay trong cùng transaction lúc insert (WAL vẫn chứa INSERT để Debezium đọc, Outbox Event Router bỏ qua DELETE), hoặc chạy job xóa định kỳ các dòng cũ.
 2. Replication slot bị bỏ rơi: connector dừng lâu, PostgreSQL giữ WAL không xóa được, đĩa đầy. Đặt alert theo lag của slot và giới hạn max_slot_wal_keep_size.
 3. Consumer không idempotent: connector restart gửi lại event, tiền được cộng hai lần. Consumer dedup theo event_id trong cùng transaction DB (xem câu idempotent consumer).
 4. Thêm cột outbox không cập nhật router: header/field mới không xuất hiện ở Kafka. Viết integration test kiểm tra mapping sau mỗi thay đổi.
-5. Payload chứa dữ liệu nhạy cảm không cần thiết: outbox là contract ra ngoài, không rớt toàn bộ entity.
+5. Payload chứa dữ liệu nhạy cảm không cần thiết: outbox là contract ra ngoài, không nhồi nguyên entity vào payload.
 
 ### Ví dụ đời thực
-Hệ thống thương mại điện tử 50 dev, Order Service ghi Postgre và phát sự kiện đơn hàng lên Kafka topic order.events. Năm 2023, deploy mới thêm field discountId vào Order aggregate, lập trình viên viết orderRepo.save(order); kafkaTemplate.send(...).get();. Kết quả: 1% request crash giữa hai bước, event mất; 0,5% ngược lại, send thành công nhưng transaction bao ngoài rollback -> event ảo (consumer nhận đơn không tồn tại trong DB). Triệu chứng: dashboard doanh số thiếu 1,5% đơn, customer service không tìm thấy đơn. Điều tra: log thấy KafkaTimeoutException; audit log thấy đơn có những event không có. Nguyên gốc: dual-write problem. Xử lý: refactor dùng Transactional Outbox, ghi đơn và dòng outbox trong cùng @Transactional, Debezium Outbox Event Router đọc WAL publish order.events với key = orderId, consumer idempotent. Kết quả: sau 2 tuần không còn event mất hay event ảo; dashboard doanh số chính xác 99,99%; độ trễ thêm khoảng 100ms do relay.
+Hệ thống thương mại điện tử 50 dev, Order Service ghi PostgreSQL và phát sự kiện đơn hàng lên Kafka topic order.events. Năm 2023, deploy mới thêm field discountId vào Order aggregate, lập trình viên viết orderRepo.save(order); kafkaTemplate.send(...).get();. Kết quả: 1% request crash giữa hai bước, event mất; 0,5% ngược lại, send thành công nhưng transaction bao ngoài rollback -> event ảo (consumer nhận đơn không tồn tại trong DB). Triệu chứng: dashboard doanh số thiếu 1,5% đơn, customer service không tìm thấy đơn. Điều tra: log thấy KafkaTimeoutException; audit log thấy đơn có những event không có. Nguyên gốc: dual-write problem. Xử lý: refactor dùng Transactional Outbox, ghi đơn và dòng outbox trong cùng @Transactional, Debezium Outbox Event Router đọc WAL publish order.events với key = orderId, consumer idempotent. Kết quả: sau 2 tuần không còn event mất hay event ảo; dashboard doanh số chính xác 99,99%; độ trễ thêm khoảng 100ms do relay.
 
 ### Trả lời mẫu khi phỏng vấn
-Ghi database và publish Kafka là dual write vì hai hệ thống không có transaction chung. Tôi dùng Transactional Outbox: trong cùng transaction, ghi đơn hàng và dòng outbox chứa sự kiện. Sau đó Debezium đọc WAL, Outbox Event Router đẩy event ra topic với key là aggregateId để giữ thứ tự. Nếu không muốn vận hành Kafka Connect, polling với SKIP LOCKED cũng được. Vì Kafka Connect chỉ lưu offset sau khi Kafka xác nhận, restart connector có thể gửi lại nhưng không mất, nên consumer phải idempotent. Event trong outbox là contract riêng, không serialize trực tiếp entity domain. Theo dõi lag connector và kích thước WAL bị slot giữ, vì connector chết là business chậm theo.
+Ghi database và publish Kafka là dual write vì hai hệ thống không có transaction chung. Tôi dùng Transactional Outbox: trong cùng transaction, ghi đơn hàng và dòng outbox chứa sự kiện. Sau đó Debezium đọc WAL, Outbox Event Router đẩy event ra topic với key là aggregateId để giữ thứ tự. Nếu không muốn vận hành Kafka Connect, polling với SKIP LOCKED cũng được. Vì Kafka Connect chỉ lưu offset sau khi Kafka xác nhận, restart connector có thể gửi lại nhưng không mất, nên consumer phải idempotent. Event trong outbox là contract riêng, không serialize trực tiếp entity domain. Theo dõi lag connector và kích thước WAL bị slot giữ, vì connector chết là business chậm theo. Với polling relay tôi dùng SELECT ... FOR UPDATE SKIP LOCKED để nhiều instance không lấy trùng dòng, và chấp nhận độ trễ 100ms-1s để đổi lấy triển khai đơn giản, nhưng vẫn chỉ đạt at-least-once nên consumer bắt buộc idempotent. Tôi chọn CDC khi không muốn thêm tải query cho DB và chấp nhận vận hành Kafka Connect cùng replication slot; chọn polling khi team nhỏ, chưa có thói quen vận hành thêm hạ tầng.
 
 > Senior tip: CDC là thêm một thành phần phải vận hành như service thật — theo dõi trạng thái connector, độ trễ và kích thước WAL bị slot giữ, không chỉ để connector chạy yên lặng.`,
   follow: [
@@ -7741,13 +7741,13 @@ Ghi database và publish Kafka là dual write vì hai hệ thống không có tr
   a: `**Tóm tắt:** Exactly-once end-to-end qua mạng không thể (biến thể bài toán Hai Tướng: bên gửi không phân biệt được "bị mất message" với "đã tới nhưng phản hồi bị mất"). Thực tế hệ thống chọn at-least-once (không mất message, có thể trùng) cộng consumer idempotent = hiệu quả exactly-once: message có thể đến hai lần nhưng nghiệp vụ chỉ xảy ra một lần. Kafka transaction chỉ cho exactly-once khi cả đầu vào và đầu ra đều nằm trong Kafka (ví dụ Kafka Streams), không bao được database hay API ngoài.
 
 ### Thuật ngữ
-- **Exactly-once end-to-end**: message được xử lý đúng một lần từ đầu đến cuối — không thể bảo chỉ bằng broker khi có mạng giữa các hệ thống.
+- **Exactly-once end-to-end**: message được xử lý đúng một lần từ đầu đến cuối — không thể bảo đảm chỉ bằng broker khi có mạng giữa các hệ thống.
 - **At-least-once**: message được xử lý ít nhất một lần, có thể bị xử lý lại — mô hình mặc định thực tế của Kafka/RabbitMQ.
 - **Hiệu quả exactly-once (exactly-once effect)**: message có thể đến nhiều lần nhưng hệ quả nghiệp vụ chỉ xảy ra một lần, như consumer idempotent.
 - **Idempotent consumer**: xử lý cùng message nhiều lần cho kết quả giống một lần (dedup theo event_id hoặc natural key upsert).
 - **Kafka transaction**: nhóm nhiều ghi vào Kafka + commit offset thành một đơn vị nguyên tử, chỉ trong phạm vi Kafka.
 - **read_committed**: chế độ consumer chỉ đọc message thuộc transaction đã commit.
-- **Hai Tướng (Two Generals)**: bài toán phân lăn cho thực hai bên không thể thống nhất báo an luôn qua mạng không đáng tin cậy.
+- **Hai Tướng (Two Generals)**: bài toán cho thấy hai bên qua mạng không đáng tin cậy không thể chắc chắn tuyệt đối rằng thông điệp đã tới bên kia và được xử lý đúng một lần.
 
 ### Ba mức độ đảm bảo (bảng)
 | Mức | Cách đạt | Hệ quả | Dùng khi nào |
@@ -7780,9 +7780,9 @@ Ghi database và commit offset Kafka là hai hệ thống khác nhau (giống du
 Hệ thống đặt phòng khách sạn khoảng 2.000 sự kiện booking.created mỗi phút. Một đợt scaling làm consumer pod bị kill OOM ngay sau ghi database nhưng trước commit offset. Triệu chứng: 0,9% đặt phòng bị tạo hai đơn cùng mã tham chiếu, khách phàn nàn bị trừ tiền hai lần; khoảng 45 triệu đồng đơn hàng trùng trong 3 giờ. Điều tra: log thấy cùng eventId được xử lý hai lần, offset không tiến dần; không có bảng processed_event. Xử lý: thêm bảng processed_event(event_id PRIMARY KEY) cùng transaction với insert đặt phòng, commit offset sau DB commit; thêm metric duplicate_suppressed. Kết quả: đơn trùng xuống 0, metric duplicate_suppressed ổn định khoảng 0,4%/phút (biết hệ thống đang retry an toàn), đối soát database với cổng thanh toán khớp 100%.
 
 ### Trả lời mẫu khi phỏng vấn
-Exactly-once thực sự từ đầu đến cuối qua mạng không thể: bên gửi không phân biệt được message bị mất với đã tới nhưng phản hồi bị mất. Thực tế tôi chọn at-least-once: xử lý xong mới commit offset, chấp nhận message có thể đến hai lần. Để không xử lý lặp nghiệp vụ, consumer insert event_id vào bảng processed_event cùng transaction database với business write, trùng thì bỏ qua. Kafka transaction chỉ cho exactly-once nếu cả vào và ra đều là Kafka (như Kafka Streams), không bao được PostgreSQL hay API ngoài. Tôi lập chứng bằng event_id xuất hiện log, database và trace, theo dõi metric duplicate_suppressed, và đối soát định kỳ. Nếu chỉ một bản trùng quá cao (vì tiền), thiết kế idempotency key từ client và đối soát hệ thống ngoài. Kinh nghiệm: số bản trùng bị chặn không 0 là bình thường, bằng 0 có nghĩa bạn chưa bật retry.
+Exactly-once thực sự từ đầu đến cuối qua mạng không thể: bên gửi không phân biệt được message bị mất với đã tới nhưng phản hồi bị mất. Thực tế tôi chọn at-least-once: xử lý xong mới commit offset, chấp nhận message có thể đến hai lần. Để không xử lý lặp nghiệp vụ, consumer insert event_id vào bảng processed_event cùng transaction database với business write, trùng thì bỏ qua. Kafka transaction chỉ cho exactly-once nếu cả vào và ra đều là Kafka (như Kafka Streams), không bao được PostgreSQL hay API ngoài. Tôi lập chứng bằng event_id xuất hiện log, database và trace, theo dõi metric duplicate_suppressed, và đối soát định kỳ. Nếu rủi ro trùng lặp quá cao (nhất là với tiền), tôi thiết kế idempotency key từ client và đối soát với hệ thống ngoài. Kinh nghiệm: số bản trùng bị chặn không 0 là bình thường, bằng 0 có nghĩa bạn chưa bật retry. Tôi cũng nêu rõ TTL của bảng dedup phải dài hơn thời gian retry và replay tối đa, nếu không bản trùng sẽ quay lại sau khi khóa hết hạn.
 
-> Senior tip: hiệu quả exactly-once được mua bằng chi phí consumer idempotent (bảng dedup, TTL, đối soát). Trả lời đơn tác "có/không" với đối tác không có nghĩa; phải nói rõ phạm vi và chi phí hỗ trợ.`,
+> Senior tip: hiệu quả exactly-once được mua bằng chi phí consumer idempotent (bảng dedup, TTL, đối soát). Trả lời đối tác đơn giản "có/không" không có nghĩa; phải nói rõ phạm vi và chi phí hỗ trợ.`,
   follow: [
     'Tại sao exactly-once end-to-end qua mạng không thể?',
     'Kafka transaction bao được database không, tại sao?',
@@ -7848,9 +7848,9 @@ Quy tắc vàng: bắt đầu tách ở context có **ranh giới rõ, ít join,
 "Mỗi bảng phải có đúng một service chủ sở hữu; service khác đọc qua API hoặc nhận bản sao qua event, không bao giờ join bảng của người khác. Bảng tham chiếu như quốc gia, loại hàng có thể replicate bản sang mỗi service qua event; dữ liệu giao dịch như đơn hàng chỉ thuộc Order Service, và tên khách hàng tôi lưu snapshot trong đơn hàng thay vì join bảng khách của service khác. Về ranh giới, tôi bắt đầu tách ở context có ranh giới rõ, ít join, thay đổi độc lập như Catalog, không bắt đầu bằng Thanh toán. Dấu hiệu tách quá mảnh là hai service luôn deploy cùng nhau hoặc phải gọi 3–4 service cho một màn hình; điều đó là distributed monolith, hãy gộp lại. Trade-off của việc tách là thêm network call và eventual consistency, nên tôi chỉ tách khi có bằng chứng đau thật: module cần scale độc lập hoặc team chặn release của nhau. Tôi cũng luôn để bước xóa code cũ vào định nghĩa hoàn thành, để không chạy song song vĩnh viễn."
 
 ### Ví dụ đời thực
-  Một hệ thống bán lẻ 15 dev, monolith 500k dòng, 120 bảng. Năm 2023, Catalog và Marketing đều đọc bảng {{products}} và bảng {{customers}}. Khi tách Catalog Service, team muốn cả hai service cùng query bảng products — sau đó đổi cột {{price_type}} làm Catalog lỗi và Marketing cũng bị lũy theo. Điều tra: query log thấy 6 service join bảng products; schema migration của Catalog đổi kiểu cột từ INTEGER sang VARCHAR, Marketing query bị sai. Nguyên gốc: không có chủ sở hữu duy nhất, dữ liệu tham chiếu dùng chung gây coupled. Xử lý: (1) Catalog sở hữu bảng products, publish event {{ProductUpdated}} mỗi khi đổi, (2) Marketing lưu bảng {{product_read}} của riêng mình, cập nhật từ event, chỉ đọc local, (3) đơn hàng lưu snapshot tên sản phẩm tại thời điểm đặt, không join bảng products của Catalog. Kết quả: hai service deploy độc lập, schema products đổi 5 lần trong quý sau không làm lỗi Marketing; nhưng thêm 1 mạng hop khi Marketing cần sản phẩm mới nhất, độ trễ tăng 30ms. Đây là minh chứng: chia bảng theo chủ sở hữu + replicate dữ liệu tham chiếu giải quyết coupled, trade-off là eventual consistency.
+Một hệ thống bán lẻ 15 dev, monolith 500k dòng, 120 bảng. Năm 2023, Catalog và Marketing đều đọc bảng {{products}} và bảng {{customers}}. Khi tách Catalog Service, team muốn cả hai service cùng query bảng products — sau đó đổi cột {{price_type}} làm Catalog lỗi và Marketing cũng bị lây theo. Điều tra: query log thấy 6 service join bảng products; schema migration của Catalog đổi kiểu cột từ INTEGER sang VARCHAR, Marketing query bị sai. Nguyên gốc: không có chủ sở hữu duy nhất, dữ liệu tham chiếu dùng chung gây coupling chặt. Xử lý: (1) Catalog sở hữu bảng products, publish event {{ProductUpdated}} mỗi khi đổi, (2) Marketing lưu bảng {{product_read}} của riêng mình, cập nhật từ event, chỉ đọc local, (3) đơn hàng lưu snapshot tên sản phẩm tại thời điểm đặt, không join bảng products của Catalog. Kết quả: hai service deploy độc lập, schema products đổi 5 lần trong quý sau không làm lỗi Marketing; nhưng thêm một bước nhảy mạng khi Marketing cần sản phẩm mới nhất, độ trễ tăng 30ms. Đây là minh chứng: chia bảng theo chủ sở hữu + replicate dữ liệu tham chiếu giải quyết coupled, trade-off là eventual consistency.
 
-  > Senior tip: quan trọng nhất khi tách monolith không phải công nghệ, mà là ranh giới sở hữu dữ liệu. Nếu hai service vẫn phải đồng bộ bảng chung, bạn chưa tách được, chỉ chuyển monolith qua mạng.`,
+> Senior tip: quan trọng nhất khi tách monolith không phải công nghệ, mà là ranh giới sở hữu dữ liệu. Nếu hai service vẫn phải đồng bộ bảng chung, bạn chưa tách được, chỉ chuyển monolith qua mạng.`,
   follow: [
     'Nếu hai bounded context cần cùng dữ liệu khách hàng, bạn chọn shared kernel hay anti-corruption layer? Vì sao?',
     'Bản sao read-only của dữ liệu tham chiếu bị lệch bao lâu là chấp nhận được, và bạn đối soát thế nào?',
@@ -7871,7 +7871,7 @@ Quy tắc vàng: bắt đầu tách ở context có **ranh giới rõ, ít join,
 - **Fan-in**: BFF gộp kết quả từ nhiều service thành 1 response trả về client.
 - **Partial degradation**: khi một thành phần lỗi, hệ thống vẫn chạy với chức năng bị hạn chế thay vì hỏng toàn bộ.
 - **Fallback**: giá trị thay thế (danh sách rỗng, cache cũ, thông báo "tạm không hiển thị") khi downstream lỗi.
-- **Payload kèm theo**: dữ liệu dính kèm trong response, mobile chỉ muốn những trường cần hiển thị.
+- **Payload**: dữ liệu trong response trả về client; mobile chỉ cần những trường hiển thị, không cần toàn bộ đối tượng backend.
 - **Circuit breaker**: ngắt gọi luôn khi downstream đã yếu, thay vì chờ timeout mỗi lần.
 
 ### Thiết kế BFF cho mobile (từng bước)
@@ -7880,7 +7880,7 @@ Quy tắc vàng: bắt đầu tách ở context có **ranh giới rõ, ít join,
 3. **Timeout + circuit breaker riêng cho mỗi downstream**: mỗi service có cấu hình riêng (ví dụ promotion timeout 300ms, circuit breaker mở khi 50% lỗi). Không dùng chung cấu hình cho cả 5 service.
 4. **Fallback riêng theo từng trường**: promotion lỗi → trả mảng khuyến mãi rỗng + gắn cờ {{promotionUnavailable: true}}; khách hàng lỗi → hiển thị "Khách hàng" trắng, không crash màn hình.
 5. **Cắt gọt payload**: chỉ trả trường mobile hiển thị (id, tên, giá, ảnh nhỏ), không trả toàn bộ đối tượng JSON của backend (giảm dung lượng).
-6. **Không chứa logic nghiệp vụ**: BFF chỉ aggregate, map, filter; giảm giá, tính điểm stays trong backend service.
+6. **Không chứa logic nghiệp vụ**: BFF chỉ aggregate, map, filter; giảm giá, tính điểm ở lại trong backend service.
 
 ### Java: fan-out với fallback riêng từng service
 ~~~java
@@ -7901,7 +7901,7 @@ Lưu ý: {{join()}} ném lại exception của order-service nếu có; nên b�
 ### So sánh
 | Cách làm | Ưu điểm | Nhược điểm |
 |---|---|---|
-| Mobile gọi 5 service trực tiếp | đơn giản, không cần BFF | 5 round-trip, payload lớn, mobile khó chịu khi 1 service lỗi |
+| Mobile gọi 5 service trực tiếp | đơn giản, không cần BFF | 5 round-trip, payload lớn, một service lỗi là cả màn hình trắng |
 | Một BFF chung cho web và mobile | chỉ 1 service cần bảo trì | web và mobile cần payload khác nhau, BFF phức tạp hơn |
 | BFF riêng cho mobile (khuyên dùng) | payload gọn, mỗi màn hình 1 API, degrade riêng biệt | thêm 1 service phải vận hành, team frontend phải sở hữu |
 
@@ -7912,12 +7912,12 @@ Lưu ý: {{join()}} ném lại exception của order-service nếu có; nên b�
 4. **BFF chứa logic nghiệp vụ** (giảm giá khuyến mãi). Triệu chứng: BFF trở thành monolith thứ hai, khó bảo trì. Cách tránh: BFF chỉ aggregate/map/filter, business logic ở backend.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế BFF riêng cho mobile: một endpoint {{GET /api/v1/mobile/home}} gộp dữ liệu từ 5 service bằng fan-out song song với {{CompletableFuture.allOf()}}, mỗi downstream có timeout và circuit breaker riêng, và mỗi trường có fallback riêng — promotion-service lỗi thì màn hình vẫn hiện, chỉ mất phần khuyến mãi. Payload tôi cắt gọt lại chỉ chứa trường mobile hiển thị, giảm dung lượng xuống còn một phần so với trả toàn bộ đối tượng backend. BFF tôi chỉ làm aggregate, map, filter, không chứa logic nghiệp vụ như giảm giá hay tính điểm, để không trở thành monolith thứ hai. Trade-off là thêm một service phải vận hành và team frontend cần sở hữu BFF để deploy độc lập. Kinh nghiệm của tôi là luôn đo p99 của từng downstream trong BFF, vì một service chậm sẽ làm chậm toàn bộ màn hình nếu không có timeout riêng."
+"Tôi thiết kế BFF riêng cho mobile: một endpoint {{GET /api/v1/mobile/home}} gộp dữ liệu từ 5 service bằng fan-out song song với {{CompletableFuture.allOf()}}, mỗi downstream có timeout và circuit breaker riêng, và mỗi trường có fallback riêng — promotion-service lỗi thì màn hình vẫn hiện, chỉ mất phần khuyến mãi. Payload tôi cắt gọt lại chỉ chứa trường mobile hiển thị, giảm dung lượng xuống còn một phần so với trả toàn bộ đối tượng backend. BFF tôi chỉ làm aggregate, map, filter, không chứa logic nghiệp vụ như giảm giá hay tính điểm, để không trở thành monolith thứ hai. Trade-off là thêm một service phải vận hành và team frontend cần sở hữu BFF để deploy độc lập. Kinh nghiệm của tôi là luôn đo p99 của từng downstream trong BFF, vì một service chậm sẽ làm chậm toàn bộ màn hình nếu không có timeout riêng và đặt ngưỡng p99 riêng cho từng downstream để một service chậm không kéo chậm toàn bộ màn hình home."
 
 ### Ví dụ đời thực
-  Một công ty thương mại điện tử có app mobile, màn hình home gọi trực tiếp 5 API backend: đơn hàng, sản phẩm, khuyến mãi, khách hàng, thông báo. Năm 2023, mỗi lần reload màn hình là 5 round-trip, payload khoảng 80KB, thời gian load 2,5s; khi promotion-service chậm, toàn bộ trang home trắng vì code chờ hết 5 API rồi mới render. Điều tra: Jaeger trace thấy 5 span con gọi tuần tự, tổng 2,5s; metric promotion-service p99 1,2s. Nguyên gốc: không có BFF, gọi tuần tự, không có fallback, trả toàn bộ đối tượng backend. Xử lý: (1) xây BFF-mobile với endpoint {{/api/v1/mobile/home}}, (2) gọi 5 service song song, timeout 400ms cho mỗi service, (3) fallback: promotion lỗi trả mảng rỗng, khách hàng lỗi hiển thị mặc định, (4) DTO chỉ trả trường cần hiển thị. Kết quả: thời gian load giảm từ 2,5s xuống 700ms, payload từ 80KB xuống 12KB (giảm 85%), và khi promotion-service lỗi thì màn hình vẫn hiển thị đơn hàng và sản phẩm, chỉ phần khuyến mãi là trống. Đây là minh chứng: BFF với fan-out song song + fallback riêng biệt giảm latency và tách biệt lỗi giữa các phần màn hình.
+Một công ty thương mại điện tử có app mobile, màn hình home gọi trực tiếp 5 API backend: đơn hàng, sản phẩm, khuyến mãi, khách hàng, thông báo. Năm 2023, mỗi lần reload màn hình là 5 round-trip, payload khoảng 80KB, thời gian load 2,5s; khi promotion-service chậm, toàn bộ trang home trắng vì code chờ hết 5 API rồi mới render. Điều tra: Jaeger trace thấy 5 span con gọi tuần tự, tổng 2,5s; metric promotion-service p99 1,2s. Nguyên gốc: không có BFF, gọi tuần tự, không có fallback, trả toàn bộ đối tượng backend. Xử lý: (1) xây BFF-mobile với endpoint {{/api/v1/mobile/home}}, (2) gọi 5 service song song, timeout 400ms cho mỗi service, (3) fallback: promotion lỗi trả mảng rỗng, khách hàng lỗi hiển thị mặc định, (4) DTO chỉ trả trường cần hiển thị. Kết quả: thời gian load giảm từ 2,5s xuống 700ms, payload từ 80KB xuống 12KB (giảm 85%), và khi promotion-service lỗi thì màn hình vẫn hiển thị đơn hàng và sản phẩm, chỉ phần khuyến mãi là trống. Đây là minh chứng: BFF với fan-out song song + fallback riêng biệt giảm latency và tách biệt lỗi giữa các phần màn hình.
 
-  > Senior tip: BFF do team frontend sở hữu, deploy độc lập với backend. Nếu BFF có mã giảm giá hay tính điểm, thì nó đã trở thành monolith thứ hai — hãy dọn sạch ngay.`,
+> Senior tip: BFF do team frontend sở hữu, deploy độc lập với backend. Nếu BFF có mã giảm giá hay tính điểm, thì nó đã trở thành monolith thứ hai — hãy dọn sạch ngay.`,
   follow: [
     'BFF-mobile và BFF-web dùng chung source code hay tách riêng, vì sao?',
     'Timeout của từng downstream trong BFF nên nhỏ hơn tổng thời gian chờ của mobile bao nhiêu?',
@@ -7930,7 +7930,7 @@ Lưu ý: {{join()}} ném lại exception của order-service nếu có; nên b�
   topic: 'microservices',
   level: 'mid',
   q: 'Bạn chưa từng vận hành service mesh. Giải thích khái niệm sidecar proxy, data plane versus control plane, tại sao ứng dụng Java không cần code mTLS hay retry, và trade-off khi quyết định dùng hay không dùng mesh.',
-  a: `**Tóm tắt:** **Service mesh** là lớp hạ tầng chạy cùng ứng dụng (thường là proxy sidecar bên cạnh mỗi pod) lo mọi chuyện mạng: mTLS giữa các service, retry, timeout, cân bằng tải, theo dõi. **Data plane** là các proxy thực hiện forwarding; **control plane** là thành phần cấu hình và điều khiển các proxy. Ứng dụng Java không cần thêm thư viện hay code mTLS/retry vì proxy làm hết trong suốt, nhưng mesh trả giá bằng thêm một mạng nhảy, tốn RAM/CPU mỗi pod và phức tạp vận hành.
+  a: `**Tóm tắt:** **Service mesh** là lớp hạ tầng chạy cùng ứng dụng (thường là proxy sidecar bên cạnh mỗi pod) lo mọi chuyện mạng: mTLS giữa các service, retry, timeout, cân bằng tải, theo dõi. **Data plane** là các proxy thực hiện forwarding; **control plane** là thành phần cấu hình và điều khiển các proxy. Ứng dụng Java không cần thêm thư viện hay code mTLS/retry vì proxy làm hết trong suốt, nhưng mesh trả giá bằng thêm một bước nhảy mạng, tốn RAM/CPU mỗi pod và phức tạp vận hành.
 
 ### Thuật ngữ
 - **Sidecar proxy**: container chạy cùng pod ứng dụng, nhận toàn bộ traffic vào/ra pod.
@@ -7952,8 +7952,10 @@ Lưu ý: {{join()}} ném lại exception của order-service nếu có; nên b�
 ~~~seq
 title: Service mesh sidecar trong suốt
 actors: App A | Sidecar A | Sidecar B | App B
-App A -> Sidecar A: gọi order-service (biết không)
+App A -> Sidecar A: gọi order-service (app không biết proxy tồn tại)
 Sidecar A -> Sidecar B: mTLS handshake + chuyển tiếp
+Sidecar B -> App B: chuyển tiếp tới app đích
+App B --> Sidecar B: trả phản hồi
 Sidecar B --> Sidecar A: phản hồi
 Sidecar A --> App A: trả kết quả
 note Sidecar A..Sidecar B: retry, timeout, mTLS do proxy làm
@@ -7974,16 +7976,16 @@ note Sidecar A..Sidecar B: retry, timeout, mTLS do proxy làm
 3. **Bỏ qua chi phí vận hành**. Triệu chứng: nâng cấp mesh làm restart hàng trăm pod, team không kịp theo. Cách tránh: thử trên một namespace nhỏ trước, huấn luyện team vận hành.
 
 ### Trả lời mẫu khi phỏng vấn
-"Service mesh là lớp proxy chạy cùng ứng dụng (sidecar bên cạnh mỗi pod): data plane là các proxy chuyển tiếp traffic, control plane cấu hình và cấp chứng chỉ. Khi bật mesh, gọi từ app A đến app B đi qua sidecar của A, thực hiện mTLS với sidecar của B, rồi mới chuyển tiếp — ứng dụng Java không cần code mTLS, retry, hay circuit breaker vì toàn bộ là trong suốt. Trade-off là thêm một mạng nhảy, tốn RAM/CPU cho mỗi pod, và phải vận hành control plane. Tôi chỉ dùng mesh khi hệ thống có nhiều service (trên 10–15), đa ngôn ngữ, hoặc yêu cầu mTLS khắp nơi; với ít service và chỉ Java, Spring Cloud Resilience4j kết hợp K8s NetworkPolicy là đủ và đơn giản hơn. Kinh nghiệm của tôi là chọn một nơi duy nhất quản lý khả năng khôi phục (mesh hoặc code), không làm vừa và vừa để tránh gộp lớp bảo vệ."
+"Service mesh là lớp proxy chạy cùng ứng dụng (sidecar bên cạnh mỗi pod): data plane là các proxy chuyển tiếp traffic, control plane cấu hình và cấp chứng chỉ. Khi bật mesh, gọi từ app A đến app B đi qua sidecar của A, thực hiện mTLS với sidecar của B, rồi mới chuyển tiếp — ứng dụng Java không cần code mTLS, retry, hay circuit breaker vì toàn bộ là trong suốt. Trade-off là thêm một bước nhảy mạng, tốn RAM/CPU cho mỗi pod, và phải vận hành control plane. Tôi chỉ dùng mesh khi hệ thống có nhiều service (trên 10–15), đa ngôn ngữ, hoặc yêu cầu mTLS khắp nơi; với ít service và chỉ Java, Spring Cloud Resilience4j kết hợp K8s NetworkPolicy là đủ và đơn giản hơn. Kinh nghiệm của tôi là chọn một nơi duy nhất quản lý khả năng khôi phục (mesh hoặc code), không làm cả hai để tránh chồng lớp bảo vệ."
 
 ### Ví dụ đời thực
-  Một công ty logistic có 8 service viết bằng Java chạy trên Kubernetes. Năm 2023, team platform muốn cài Istio để có mTLS và observability tự động. Sau hai tháng cài đặt, hệ thống chỉ chạy 8 service, mỗi pod tốn thêm 150MB RAM cho sidecar, và nâng cấp Istio lần đầu làm restart 40 pod trong 20 phút. Quý sau, team bỏ mesh, quay lại Spring Cloud Gateway + Resilience4j cho retry/timeout và K8s NetworkPolicy cho giới hạn gọi service. Kết quả: giảm 12GB RAM cluster, thời gian deploy từ 20 phút xuống 5 phút, và các sự cố mạng vẫn được xử lý bằng circuit breaker trong code. Đây là minh chứng: mesh mang lại sức mạnh nhưng chi phí vận hành cao; với ít service và một ngôn ngữ, mesh là over-engineering.
+Một công ty logistic có 8 service viết bằng Java chạy trên Kubernetes. Năm 2023, team platform muốn cài Istio để có mTLS và observability tự động. Sau hai tháng cài đặt, hệ thống chỉ chạy 8 service, mỗi pod tốn thêm 150MB RAM cho sidecar, và nâng cấp Istio lần đầu làm restart 40 pod trong 20 phút. Quý sau, team bỏ mesh, quay lại Spring Cloud Gateway + Resilience4j cho retry/timeout và K8s NetworkPolicy cho giới hạn gọi service. Kết quả: giảm 12GB RAM cluster, thời gian deploy từ 20 phút xuống 5 phút, và các sự cố mạng vẫn được xử lý bằng circuit breaker trong code. Đây là minh chứng: mesh mang lại sức mạnh nhưng chi phí vận hành cao; với ít service và một ngôn ngữ, mesh là over-engineering.
 
-  > Senior tip: trước khi cài mesh, hãy hỏi "nếu không có mesh, tôi phải tự code gì?". Nếu câu trả lời là Resilience4j + NetworkPolicy làm được 80% nhu cầu, hãy giữ thư viện thay vì mesh. Mesh xứng đáng khi đội lớn, nhiều ngôn ngữ, và cần mTLS + chính sách truy cập tập trung.`,
+> Senior tip: trước khi cài mesh, hãy hỏi "nếu không có mesh, tôi phải tự code gì?". Nếu câu trả lời là Resilience4j + NetworkPolicy làm được 80% nhu cầu, hãy giữ thư viện thay vì mesh. Mesh xứng đáng khi đội lớn, nhiều ngôn ngữ, và cần mTLS + chính sách truy cập tập trung.`,
   follow: [
     'Sidecar proxy nằm ở đâu trong pod, và ứng dụng gọi service khác như thế nào không biết proxy tồn tại?',
     'Data plane và control plane khác nhau ra sao, thành phần nào nếu chết thì service ảnh hưởng ngay?',
-    'Khi nào bạn chấp nhận chi phí của mesh (tiêm RAM, vận hành phức tạp)?'
+    'Khi nào bạn chấp nhận chi phí của mesh (ăn thêm RAM, vận hành phức tạp)?'
   ],
   tags: ['service mesh', 'sidecar', 'data plane', 'control plane', 'mTLS'],
 },
