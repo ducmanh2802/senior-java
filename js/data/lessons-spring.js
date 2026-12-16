@@ -10370,4 +10370,1836 @@ Lỗi hay gặp khi cài bài tập này: trong AsyncJob lại chờ kết quả
       { type: 'doc', title: 'Spring Framework reference: Transaction management', url: 'https://docs.spring.io/spring-framework/reference/data-access/transaction.html', note: 'Mục về transaction interceptor và proxy' }
     ]
   },
-);
+  {
+    id: 'lesson-spring-033', track: 'spring', order: 33,
+    title: 'SmartLifecycle theo phase: thứ tự start/stop sau vòng đời bean và BeanPostProcessor', level: 'senior', minutes: 45,
+    goals: [
+      'Phân biệt hai mốc khác nhau: bean sẵn sàng (init xong, đã qua BeanPostProcessor) và component đã started (SmartLifecycle.start đã chạy)',
+      'Nêu đúng thứ tự phase khi start (tăng dần) và khi stop (giảm dần), gồm giá trị phase mặc định của SmartLifecycle',
+      'Giải thích isAutoStartup=false và biến thể stop(Runnable callback) mà LifecycleProcessor gọi thay cho stop() thường',
+      'Viết container nhỏ: refresh tạo bean và chạy BeanPostProcessor bọc proxy đo thời gian, start theo phase, stop ngược phase rồi mới destroy'
+    ],
+    body: `**Tóm tắt:** Các bài lesson-spring-023 và lesson-spring-029 đã dạy vòng đời bean từ lúc tạo instance, qua các callback init, tới lúc destroy khi đóng context. Bài này đi vào một mốc **nằm giữa hai mốc đó** mà ít người để ý: sau khi bean sẵn sàng, container còn gọi {{start()}} trên các bean implement {{SmartLifecycle}} theo từng **phase** (nhóm thứ tự): phase nhỏ start trước và stop sau, phase lớn start sau và stop trước. Hiểu mốc này giúp trả lời câu hỏi kinh điển "làm sao đảm bảo consumer Kafka chỉ bắt đầu nhận message sau khi hạ tầng sẵn sàng, và dừng nhận message trước khi connection pool đóng".
+
+### Thuật ngữ cần nắm trước
+
+- **SmartLifecycle**: interface của Spring cho các thành phần chạy nền có vòng đời start/stop rõ ràng, ví dụ listener container của Kafka, scheduler, web server nhúng. Ngoài {{start()}}, {{stop()}}, {{isRunning()}} (đang chạy hay chưa), nó có thêm ba thứ: {{getPhase()}} (số nguyên chỉ thứ tự), {{isAutoStartup()}} (có tự chạy lúc khởi động không) và biến thể {{stop(Runnable callback)}} nói ở dưới.
+- **Phase**: một số nguyên dùng để xếp thứ tự start/stop. Hình dung như thứ tự mở cửa của các quầy trong siêu thị buổi sáng: quầy chuẩn bị hàng mở trước, quầy thu ngân mở sau; lúc đóng cửa thì thu ngân đóng trước, quầy hàng đóng sau.
+- **LifecycleProcessor**: thành phần của container (bản mặc định là {{DefaultLifecycleProcessor}}) chịu trách nhiệm gọi start/stop lên mọi bean lifecycle theo phase. Bạn ít khi gọi trực tiếp; container tự gọi khi refresh và khi đóng.
+- **Bean ready vs component started**: bean **sẵn sàng** nghĩa là instance đã tạo xong, dependency đã inject, callback init đã chạy, BeanPostProcessor đã bọc proxy nếu cần. Component **started** nghĩa là thêm bước start() đã chạy: thread nhận việc đã mở, consumer đã subscribe, cổng mạng đã mở. Một bean có thể sẵn sàng từ rất lâu mà chưa started (ví dụ cấu hình {{isAutoStartup()}} trả false).
+
+### Timeline đầy đủ: proxy được tạo trước mốc start
+
+Khi ứng dụng khởi động, container thực hiện theo thứ tự rút gọn sau (chi tiết phần tạo bean xem lesson-spring-023):
+
+~~~flow
+title: Refresh: tạo bean, bọc proxy, rồi mới start theo phase
+dir: TB
+make[Tạo singleton, inject dependency] -> init[Chạy callback init]
+init -> bpp[BPP lượt after: tạo AOP proxy tại đây]
+bpp -> ready[(Bean sẵn sàng)]
+ready -> proc[LifecycleProcessor.onRefresh]
+proc -> asc[Start bean autoStartup: phase tăng dần]
+asc -> run[(Ứng dụng phục vụ)]
+~~~
+
+Điểm mấu chốt: **proxy được sinh ra ở lượt after của BeanPostProcessor, trước khi start() chạy**. Vì vậy lời gọi nghiệp vụ qua proxy (kể cả lời gọi phát sinh ngay sau đó) đều đi qua advice. Khi đóng context, thứ tự ngược lại: LifecycleProcessor gọi stop theo phase giảm dần **trước**, rồi container mới gọi các callback destroy ({{@PreDestroy}}...) lên từng bean. Consumer dừng nhận việc trước, sau đó mới tới lượt đóng pool mà nó dùng.
+
+### Phase: start tăng dần, stop giảm dần
+
+Quy tắc của Spring (ghi trong javadoc của {{SmartLifecycle}} và {{DefaultLifecycleProcessor}}):
+
+- Khởi động: phase **thấp nhất** start trước, kết thúc bằng phase **cao nhất**. Giá trị hợp lệ từ {{Integer.MIN_VALUE}} tới {{Integer.MAX_VALUE}}.
+- Tắt: đảo ngược hoàn toàn — phase cao stop trước, phase thấp stop sau.
+- Các bean **cùng một phase** không có thứ tự đảm bảo trong Spring thật (thứ tự tùy ý trong cùng phase). Bài tập dưới đây quy định chặt hơn để kiểm tra được: cùng phase thì theo thứ tự đăng ký lúc start, ngược thứ tự đăng ký lúc stop.
+- Quan hệ **dependsOn** (bean B khai báo phụ thuộc bean A) thắng phase: A luôn start trước B và stop sau B, kể cả khi số phase ngược lại. Bài tập không mô phỏng phần này.
+
+Bảng giá trị mặc định — đây là cái bẫy hay bị hỏi:
+
+| Loại bean | Phase mặc định | Lúc start | Lúc stop |
+|---|---|---|---|
+| {{SmartLifecycle}} không override {{getPhase()}} | {{Integer.MAX_VALUE}} | Gần như cuối cùng | Gần như đầu tiên |
+| {{Lifecycle}} thường (không phải Smart) | 0 | Ở giữa | Ở giữa (theo chiều ngược) |
+| {{SmartLifecycle}} tự đặt, ví dụ -100 hoặc 100 | Giá trị tự đặt | Theo số đã đặt | Ngược số đã đặt |
+
+Ví dụ điển hình: bean kiểm tra kết nối database đặt phase -100 (start rất sớm, stop rất muộn — hạ tầng nền phải sống lâu nhất), consumer Kafka đặt phase 100 (start muộn, khi hạ tầng đã sẵn sàng; stop sớm, trước khi hạ tầng đóng). Nếu consumer không override gì, nó nhận phase mặc định {{Integer.MAX_VALUE}} nên cũng start muộn và stop sớm — đúng ý đồ, nhưng nên ghi tường minh để người đọc code khỏi đoán.
+
+~~~java
+class KafkaConsumerBean implements SmartLifecycle {
+    private volatile boolean running;
+    public void start() { running = true; /* mở subscription, bắt đầu nhận message */ }
+    public void stop() { running = false; /* hủy subscription, chờ message đang xử lý xong */ }
+    public boolean isRunning() { return running; }
+    @Override public int getPhase() { return 100; }        // start muộn, stop sớm
+    // isAutoStartup() mặc định true: tự start lúc refresh, không cần override
+}
+~~~
+
+### isAutoStartup=false và cách start tường minh
+
+{{isAutoStartup()}} mặc định là {{true}}: container tự start bean ngay trong lúc refresh như timeline ở trên. Trả {{false}} nghĩa là bean chỉ là ứng viên, chờ được start tường minh — ví dụ một tác vụ chỉ nên chạy khi admin bấm nút qua API quản trị, hoặc một consumer chỉ mở sau bước cấu hình động. Lúc đó gọi {{context.start()}} (thao tác trên LifecycleProcessor) sẽ start mọi bean lifecycle **chưa running**, kể cả bean không tự động. Nhớ thêm một chốt chặn: LifecycleProcessor chỉ gọi start() lên bean mà {{isRunning()}} đang false, nên gọi start hai lần liên tiếp không mở hai bản sao — nhưng chỉ khi chính bean của bạn cập nhật cờ running đúng trong start/stop.
+
+### stop(Runnable callback): biến thể mà processor thực sự gọi
+
+Với {{SmartLifecycle}}, LifecycleProcessor **không** gọi {{stop()}} thường; nó gọi {{stop(Runnable callback)}} và bean **bắt buộc** phải chạy {{callback.run()}} sau khi đã dừng thật xong. Thiết kế này dành cho việc dừng bất đồng bộ: bean đóng subscription rồi chờ các message đang xử lý xong trên thread riêng, xong mới báo callback để processor chuyển sang phase tiếp theo. Bản mặc định của interface tự triển khai mẫu an toàn nhất: gọi {{stop()}} rồi chạy callback ngay.
+
+~~~java
+@Override public void stop(Runnable callback) {
+    stop();            // dừng thật tại đây (đóng subscription, chặn nhận việc mới)
+    callback.run();    // báo cho LifecycleProcessor: phase này đã dừng xong
+}
+~~~
+
+Quên {{callback.run()}} là lỗi kinh điển: processor chờ callback tới hạn {{spring.lifecycle.timeout-per-shutdown-phase}} (Spring Boot mặc định 30 giây cho mỗi phase) rồi mới đi tiếp và ghi cảnh báo. Hệ quả đo được: mỗi phase quên callback cộng thêm khoảng 30 giây chờ vô ích vào thời gian shutdown, nhân lên theo số phase. Quy tắc tự kiểm tra khi review: mọi đường thoát của stop(callback) — kể cả đường ném exception — đều phải chạm callback, thường bằng khối try/finally.
+
+### BeanPostProcessor bọc proxy đo thời gian nằm ở mốc nào
+
+Một BeanPostProcessor ở lượt after có thể bọc bean bằng proxy đo thời gian gọi method — đây chính là cơ chế Spring dùng để cài {{@Transactional}}, {{@Async}}... Proxy tồn tại **trước** mốc start, nên khi component started và bắt đầu xử lý việc, mọi lời gọi nghiệp vụ đều qua proxy và được đo. Một điểm cần phân biệt khi tự viết container mô phỏng: ở Spring thật, LifecycleProcessor lấy bean từ bean factory, nên nếu bean đã bị thay bằng proxy thì start/stop cũng đi qua proxy đó (proxy CGLIB là subclass của class thật nên giữ nguyên interface). Bài tập dưới đây quy định đơn giản và xác định hơn cho mục đích học: container giữ **object đã chạy init** để gọi start/stop/destroy, còn thứ cấp cho nơi dùng qua {{get}} là object cuối chuỗi post-processor (có thể là proxy). Quy định này giúp destroy luôn bám được method đánh dấu trên class thật.
+
+### Ví dụ đời thực: consumer nhận message khi pool đã đóng
+
+Một service có 6 replica, mỗi replica có consumer Kafka đặt phase 100 và một bean quản lý connection pool. Lúc đầu pool là bean Lifecycle thường (phase mặc định 0): khi deploy, pod cũ nhận tín hiệu tắt, container stop theo phase giảm dần nên consumer (100) dừng trước, pool (0) đóng sau — thứ tự đúng. Sau một đợt refactor, team viết lại bean pool thành SmartLifecycle và đặt getPhase() trả 300 với suy nghĩ "số lớn là quan trọng nhất, phải đóng sau cùng cho chắc". Họ quên rằng stop chạy **ngược** phase: phase 300 stop trước cả consumer. Kết quả: trong khoảng 15 giây cửa sổ shutdown, consumer vẫn đang xử lý các message còn dở trong khi pool đã đóng; khoảng 2.400 message bị ghi database thất bại, log ghi khoảng 300 lỗi kết nối, số message này bị redeliver sang replica khác và cuối cùng xử lý thành công — nhưng độ trễ xử lý tăng đột biến trong mỗi đợt deploy và log đầy lỗi khó hiểu. Cách sửa là đặt pool ở phase âm, ví dụ -100 (start sớm nhất, stop muộn nhất), giữ consumer ở phase dương; sau khi sửa, các đợt rollout không còn cụm lỗi kết nối lúc tắt pod.
+
+### Lỗi hay gặp trên production
+
+- **Tưởng phase mặc định của SmartLifecycle là 0**: thực ra là {{Integer.MAX_VALUE}}, khiến bean start gần cuối và stop gần đầu — thứ tự ngược hẳn với kỳ vọng của người mới.
+- **Quên cập nhật cờ running trong start/stop**: container gọi start lần hai vì {{isRunning()}} vẫn false, mở hai consumer trên cùng một bean, message bị xử lý trùng.
+- **stop(callback) không chạy callback**: shutdown treo tới hết timeout từng phase (mặc định 30 giây ở Boot), deploy chậm bất thường mà không có lỗi rõ ràng.
+- **Đặt việc chờ lâu trong start()**: start chạy ngay trong lúc refresh, chờ một việc không bao giờ xong là treo cả quá trình khởi động. start() nên mở tài nguyên, khởi động thread riêng rồi trả về nhanh; phần việc dài chạy trên thread đó.
+- **Chỉ dựa vào phase mà quên dependsOn**: quan hệ dependsOn thắng phase, nên thứ tự kỳ vọng theo số có thể bị đảo bởi khai báo phụ thuộc elsewhere trong cấu hình.
+- **Tự gọi bean.start() trực tiếp từ code nghiệp vụ**: bỏ qua LifecycleProcessor nên mất thứ tự phase, mất chốt chặn isRunning ở tầng container và mất khả năng stop đồng bộ khi đóng context.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "bean đã sẵn sàng và component đã started khác nhau thế nào, thứ tự start/stop quyết định ra sao", trả lời theo khung: sẵn sàng là hết mốc init và bọc proxy; started là mốc LifecycleProcessor gọi start theo phase tăng dần sau refresh; khi đóng thì stop giảm dần trước destroy. Đoạn trả lời mẫu:
+
+"Vòng đời bean có hai mốc hay bị nhầm. Mốc thứ nhất là bean sẵn sàng: instance đã tạo, dependency đã inject, callback khởi tạo đã chạy xong và BeanPostProcessor lượt after đã bọc proxy nếu cần, chẳng hạn proxy đo thời gian hay proxy transaction. Mốc thứ hai là started, do LifecycleProcessor điều khiển sau refresh: nó gọi start() lên các SmartLifecycle theo phase tăng dần, và khi đóng context thì stop theo phase giảm dần trước khi destroy từng bean. Phase càng nhỏ càng là hạ tầng nền sống lâu nhất, chẳng hạn kiểm tra kết nối đặt -100; consumer đặt 100 để start sau cùng và dừng đầu tiên. Hai bẫy tôi luôn kiểm tra khi review là quên gọi callback trong stop(Runnable) khiến shutdown chờ hết timeout từng phase, và tưởng phase mặc định của SmartLifecycle là 0 trong khi nó là Integer.MAX_VALUE."
+
+> Senior tip: với mọi SmartLifecycle quan trọng, hãy override getPhase() tường minh kèm một dòng chú thích "nhóm hạ tầng nền" hoặc "nhóm nhận việc", rồi viết một test khởi động/tắt ghi log thứ tự start/stop. Thứ tự đúng nhờ mặc định là thứ tự mong manh nhất — chỉ cần một lần refactor đổi interface là đảo ngược lặng lẽ.
+`,
+    exercises: [
+      {
+        title: 'Mini container: refresh tạo bean + BPP bọc proxy đo thời gian, start theo phase, stop ngược phase',
+        prompt: `Hoàn thiện {{PhaseContainer}} mô phỏng mốc start/stop theo phase nằm sau vòng đời bean. Container dùng constructor không tham số (bài này tập trung vào thứ tự lifecycle, không tập trung inject dependency):
+
+- {{register(Class type)}}: đăng ký bean theo thứ tự đăng ký; thứ tự này là tie-break (cách phân định khi hai bean cùng phase): lúc start giữ nguyên thứ tự đăng ký, lúc stop đảo ngược thứ tự đăng ký.
+- {{addPostProcessor(pp)}}: thêm BeanPostProcessor như các bài trước: lượt before chạy trước callback init, lượt after chạy sau init và được phép bọc proxy thay bean.
+- {{refresh()}}: tạo mọi singleton theo đúng thứ tự đăng ký (constructor không tham số, lượt beforeInit, method đánh dấu {{@Init}} nếu có, lượt afterInit), ghi lại **object đã chạy init** làm target lifecycle/destroy và object cuối chuỗi làm thứ cấp cho {{get}}; đánh dấu đã refresh; rồi start các bean implement {{SmartBean}} có {{isAutoStartup()}} true và chưa running, theo phase **tăng dần**.
+- {{startAll()}}: start mọi SmartBean chưa running (kể cả autoStartup false) theo cùng thứ tự phase tăng dần. Bean đã running thì bỏ qua.
+- **Lỗi khi start**: nếu một {{start()}} ném exception, container dừng luôn các bean đã start trong lượt này theo thứ tự ngược phase rồi ném {{IllegalStateException}} bọc nguyên nhân gốc.
+- {{get(type)}}: trả object cuối chuỗi post-processor; gọi trước refresh hoặc sau close ném {{IllegalStateException}}.
+- {{close()}}: dừng các SmartBean đang running theo phase **giảm dần** (chỉ gọi {{stop()}} thường, bài tập không mô phỏng biến thể callback), rồi chạy {{@Destroy}} trên target của từng singleton theo **thứ tự ngược thứ tự đăng ký**. Một bước stop/destroy ném lỗi không chặn các bước còn lại; sau khi xong hết mới ném lỗi đầu tiên. close lần hai không làm gì.
+
+Vật liệu có sẵn (không sửa): annotation {{@Init}}/{{@Destroy}}; interface {{PostProcessor}} với hai method default; interface {{SmartBean}} gồm {{start}} {{stop}} {{isRunning}} {{getPhase}} {{isAutoStartup}}; các fixture {{DbBean}} (phase -100, auto), {{CacheBean}} (phase 0, auto), {{ConsumerBean}} (phase 100, auto), {{ManualBean}} (phase 50, không auto), {{FailingStartBean}} (phase 200, start luôn ném), {{TimedWorker}} (implement {{Runnable}}, có @Init/@Destroy). Mỗi fixture ghi dấu vết vào {{Recorder.LOG}} dạng {{init:db}}, {{start:db}}, {{stop:db}}, {{destroy:db}}...`,
+        starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+interface SmartBean {
+    void start();
+    void stop();
+    boolean isRunning();
+    int getPhase();
+    boolean isAutoStartup();
+}
+
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+abstract class NamedPhaseBean implements SmartBean {
+    private final String name;
+    private final int phase;
+    private final boolean auto;
+    private boolean running;
+    NamedPhaseBean(String name, int phase, boolean auto) { this.name = name; this.phase = phase; this.auto = auto; }
+    @Init void init() { Recorder.LOG.add("init:" + name); }
+    @Destroy void destroy() { Recorder.LOG.add("destroy:" + name); }
+    public void start() { running = true; Recorder.LOG.add("start:" + name); }
+    public void stop() { running = false; Recorder.LOG.add("stop:" + name); }
+    public boolean isRunning() { return running; }
+    public int getPhase() { return phase; }
+    public boolean isAutoStartup() { return auto; }
+}
+class DbBean extends NamedPhaseBean { DbBean() { super("db", -100, true); } }
+class CacheBean extends NamedPhaseBean { CacheBean() { super("cache", 0, true); } }
+class ConsumerBean extends NamedPhaseBean { ConsumerBean() { super("consumer", 100, true); } }
+class ManualBean extends NamedPhaseBean { ManualBean() { super("manual", 50, false); } }
+class FailingStartBean extends NamedPhaseBean {
+    FailingStartBean() { super("failing", 200, true); }
+    @Override public void start() { Recorder.LOG.add("start-attempt:failing"); throw new IllegalStateException("cannot start"); }
+}
+class TimedWorker implements Runnable {
+    @Init void init() { Recorder.LOG.add("timed-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("timed-destroy"); }
+    public void run() { Recorder.LOG.add("timed-run"); }
+}
+
+class PhaseContainer {
+    private final List<Class<?>> registrations = new ArrayList<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private boolean refreshed;
+    private boolean closed;
+
+    void register(Class<?> type) {
+        // TODO: ghi lại thứ tự đăng ký
+        throw new UnsupportedOperationException("TODO");
+    }
+    void addPostProcessor(PostProcessor pp) {
+        // TODO: thêm post-processor, chạy theo thứ tự thêm
+        throw new UnsupportedOperationException("TODO");
+    }
+    void refresh() {
+        // TODO: tạo mọi singleton theo thứ tự đăng ký (beforeInit -> @Init -> afterInit),
+        // ghi target đã init, rồi start các SmartBean autoStartup theo phase tăng dần.
+        throw new UnsupportedOperationException("TODO");
+    }
+    void startAll() {
+        // TODO: start mọi SmartBean chưa running theo phase tăng dần, bỏ qua bean đã running
+        throw new UnsupportedOperationException("TODO");
+    }
+    @SuppressWarnings("unchecked")
+    <T> T get(Class<T> type) {
+        // TODO: trước refresh hoặc sau close ném IllegalStateException; còn lại trả object cuối chuỗi
+        throw new UnsupportedOperationException("TODO");
+    }
+    void close() {
+        // TODO: đánh dấu đóng, stop theo phase giảm dần, destroy theo thứ tự ngược đăng ký trên target
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+`,
+        tests: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+  static int passed = 0, total = 0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch (Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static List<String> snapshot() { return new ArrayList<>(Recorder.LOG); }
+  static List<String> starts() { List<String> out = new ArrayList<>(); for (String s : Recorder.LOG) if (s.startsWith("start:")) out.add(s); return out; }
+  static PhaseContainer scrambled() {
+    PhaseContainer c = new PhaseContainer();
+    c.register(ConsumerBean.class);
+    c.register(DbBean.class);
+    c.register(ManualBean.class);
+    c.register(CacheBean.class);
+    return c;
+  }
+  public static void main(String[] x) throws Exception {
+    check("refresh starts auto beans by phase ascending, manual stays off", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = scrambled();
+      c.refresh();
+      eq(starts(), List.of("start:db", "start:cache", "start:consumer"));
+      if (((SmartBean) c.get(ManualBean.class)).isRunning()) throw new AssertionError("manual must not autostart");
+      // mọi init xong trước start đầu tiên: proxy/init thuộc mốc sẵn sàng, start thuộc mốc sau
+      int firstStart = Recorder.LOG.indexOf("start:db");
+      for (String n : List.of("init:consumer", "init:db", "init:manual", "init:cache"))
+        if (Recorder.LOG.indexOf(n) < 0 || Recorder.LOG.indexOf(n) > firstStart) throw new AssertionError("init must precede start: " + Recorder.LOG);
+    });
+    check("startAll starts manual once and is idempotent", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = scrambled();
+      c.refresh();
+      c.startAll();
+      c.startAll();
+      long manualStarts = Recorder.LOG.stream().filter("start:manual"::equals).count();
+      eq(manualStarts, 1L);
+      if (!starts().contains("start:manual")) throw new AssertionError("manual not started: " + Recorder.LOG);
+    });
+    check("close stops descending phase then destroys reverse registration", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = scrambled();
+      c.refresh();
+      c.startAll();
+      Recorder.LOG.clear();
+      c.close();
+      eq(snapshot(), List.of(
+        "stop:consumer", "stop:manual", "stop:cache", "stop:db",
+        "destroy:cache", "destroy:manual", "destroy:db", "destroy:consumer"));
+    });
+    check("afterInit timing proxy wraps business calls, destroy stays on target", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = new PhaseContainer();
+      c.register(TimedWorker.class);
+      c.addPostProcessor(new PostProcessor() {
+        public Object afterInit(Object bean, String name) {
+          return Proxy.newProxyInstance(bean.getClass().getClassLoader(), bean.getClass().getInterfaces(),
+            (p, m, a) -> { long t0 = System.nanoTime(); Recorder.LOG.add("proxy:" + m.getName()); return m.invoke(bean, a); });
+        }
+      });
+      c.refresh();
+      Runnable r = (Runnable) c.get(TimedWorker.class);
+      r.run();
+      c.close();
+      eq(snapshot(), List.of("timed-init", "proxy:run", "timed-run", "timed-destroy"));
+    });
+    check("start failure rolls back already-started beans in reverse phase", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = new PhaseContainer();
+      c.register(DbBean.class);
+      c.register(CacheBean.class);
+      c.register(FailingStartBean.class);
+      try { c.refresh(); throw new AssertionError("expected IllegalStateException"); }
+      catch (IllegalStateException ok) {}
+      eq(Recorder.LOG.stream().filter(s -> s.startsWith("stop:")).toList(), List.of("stop:cache", "stop:db"));
+      if (!Recorder.LOG.contains("start-attempt:failing")) throw new AssertionError("failing start not attempted: " + Recorder.LOG);
+    });
+    check("guards: get before refresh and after close, close idempotent", () -> {
+      Recorder.LOG.clear();
+      PhaseContainer c = scrambled();
+      try { c.get(DbBean.class); throw new AssertionError("expected IllegalStateException before refresh"); }
+      catch (IllegalStateException ok) {}
+      c.refresh();
+      Recorder.LOG.clear();
+      c.close();
+      c.close();
+      long dbStops = Recorder.LOG.stream().filter("stop:db"::equals).count();
+      eq(dbStops, 1L);
+      try { c.get(DbBean.class); throw new AssertionError("expected IllegalStateException after close"); }
+      catch (IllegalStateException ok) {}
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+        reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Init {}
+@Retention(RetentionPolicy.RUNTIME) @interface Destroy {}
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+
+interface SmartBean {
+    void start();
+    void stop();
+    boolean isRunning();
+    int getPhase();
+    boolean isAutoStartup();
+}
+
+class Recorder { static final List<String> LOG = Collections.synchronizedList(new ArrayList<>()); }
+
+abstract class NamedPhaseBean implements SmartBean {
+    private final String name;
+    private final int phase;
+    private final boolean auto;
+    private boolean running;
+    NamedPhaseBean(String name, int phase, boolean auto) { this.name = name; this.phase = phase; this.auto = auto; }
+    @Init void init() { Recorder.LOG.add("init:" + name); }
+    @Destroy void destroy() { Recorder.LOG.add("destroy:" + name); }
+    public void start() { running = true; Recorder.LOG.add("start:" + name); }
+    public void stop() { running = false; Recorder.LOG.add("stop:" + name); }
+    public boolean isRunning() { return running; }
+    public int getPhase() { return phase; }
+    public boolean isAutoStartup() { return auto; }
+}
+class DbBean extends NamedPhaseBean { DbBean() { super("db", -100, true); } }
+class CacheBean extends NamedPhaseBean { CacheBean() { super("cache", 0, true); } }
+class ConsumerBean extends NamedPhaseBean { ConsumerBean() { super("consumer", 100, true); } }
+class ManualBean extends NamedPhaseBean { ManualBean() { super("manual", 50, false); } }
+class FailingStartBean extends NamedPhaseBean {
+    FailingStartBean() { super("failing", 200, true); }
+    @Override public void start() { Recorder.LOG.add("start-attempt:failing"); throw new IllegalStateException("cannot start"); }
+}
+class TimedWorker implements Runnable {
+    @Init void init() { Recorder.LOG.add("timed-init"); }
+    @Destroy void destroy() { Recorder.LOG.add("timed-destroy"); }
+    public void run() { Recorder.LOG.add("timed-run"); }
+}
+
+class PhaseContainer {
+    private final List<Class<?>> registrations = new ArrayList<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private boolean refreshed;
+    private boolean closed;
+
+    void register(Class<?> type) { registrations.add(type); }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+
+    private void invokeAnnotated(Object bean, Class<? extends Annotation> ann) {
+        for (Class<?> c = bean.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(ann) && m.getParameterCount() == 0) {
+                    m.setAccessible(true);
+                    try { m.invoke(bean); }
+                    catch (InvocationTargetException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                        if (cause instanceof Error) throw (Error) cause;
+                        throw new IllegalStateException(cause);
+                    } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+                }
+            }
+        }
+    }
+
+    private List<SmartBean> lifecycleBeans() {
+        List<SmartBean> out = new ArrayList<>();
+        for (Class<?> type : registrations) {
+            Object target = targets.get(type);
+            if (target instanceof SmartBean) out.add((SmartBean) target);
+        }
+        return out;
+    }
+
+    private void startCandidates(boolean onlyAuto) {
+        List<SmartBean> candidates = new ArrayList<>();
+        for (SmartBean b : lifecycleBeans()) {
+            if (b.isRunning()) continue;
+            if (onlyAuto && !b.isAutoStartup()) continue;
+            candidates.add(b);
+        }
+        candidates.sort(Comparator.comparingInt(SmartBean::getPhase));
+        List<SmartBean> started = new ArrayList<>();
+        try {
+            for (SmartBean b : candidates) { b.start(); started.add(b); }
+        } catch (RuntimeException e) {
+            for (int i = started.size() - 1; i >= 0; i--) {
+                try { started.get(i).stop(); } catch (RuntimeException ignored) {}
+            }
+            throw new IllegalStateException("start failed", e);
+        }
+    }
+
+    void refresh() {
+        if (refreshed) return;
+        if (closed) throw new IllegalStateException("closed");
+        for (Class<?> type : registrations) {
+            String name = type.getSimpleName();
+            Object bean;
+            try {
+                Constructor<?> ctor = type.getDeclaredConstructor();
+                ctor.setAccessible(true);
+                bean = ctor.newInstance();
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException("cannot create " + name, e); }
+            for (PostProcessor pp : processors) bean = pp.beforeInit(bean, name);
+            invokeAnnotated(bean, Init.class);
+            Object target = bean;
+            for (PostProcessor pp : processors) bean = pp.afterInit(bean, name);
+            targets.put(type, target);
+            singletons.put(type, bean);
+        }
+        refreshed = true;
+        startCandidates(true);
+    }
+
+    void startAll() {
+        if (!refreshed || closed) throw new IllegalStateException("not refreshed or closed");
+        startCandidates(false);
+    }
+
+    @SuppressWarnings("unchecked")
+    <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        if (!refreshed) throw new IllegalStateException("not refreshed");
+        if (!singletons.containsKey(type)) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        return (T) singletons.get(type);
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        RuntimeException firstFailure = null;
+        List<SmartBean> running = new ArrayList<>();
+        for (SmartBean b : lifecycleBeans()) if (b.isRunning()) running.add(b);
+        running.sort(Comparator.comparingInt(SmartBean::getPhase));
+        for (int i = running.size() - 1; i >= 0; i--) {
+            try { running.get(i).stop(); }
+            catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+        }
+        for (int i = registrations.size() - 1; i >= 0; i--) {
+            Object target = targets.get(registrations.get(i));
+            if (target == null) continue;
+            try { invokeAnnotated(target, Destroy.class); }
+            catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+        }
+        if (firstFailure != null) throw new IllegalStateException("close failed", firstFailure);
+    }
+}
+`,
+        hints: [
+          'Tạo bean trong refresh theo đúng thứ tự registrations và ghi hai map riêng: target đã qua lượt before (để start/stop/destroy) và object cuối chuỗi afterInit (để get trả về).',
+          'Start: lọc SmartBean chưa running (và autoStartup nếu là refresh), sắp xếp tăng dần theo getPhase bằng List.sort ổn định (cùng phase giữ nguyên thứ tự đăng ký), lỗi thì dừng ngược các bean đã start trong lượt này.',
+          'Stop lúc close: sắp xếp như trên rồi duyệt ngược từ cuối danh sách; destroy duyệt registrations ngược lại và gọi trên target đã lưu.'
+        ],
+        explain: `Bài tập tách bạch hai mốc mà lesson-spring-023 và 029 gộp lại: mốc sẵn sàng (tạo bean, init, BPP bọc proxy ở lượt after) và mốc started (LifecycleProcessor gọi start theo phase). Test đầu tiên dùng thứ tự đăng ký xáo trộn (consumer, db, manual, cache) để ép code phải sắp xếp theo phase chứ không chạy theo thứ tự đăng ký: kết quả start là db (-100), cache (0), consumer (100), còn manual (50 nhưng autoStartup false) đứng ngoài. Test đóng kiểm chứng chiều ngược: stop giảm dần phase rồi mới destroy ngược thứ tự đăng ký. Test proxy đo thời gian xác nhận proxy sinh ở lượt after là object được cấp qua get, trong khi destroy vẫn chạy trên target đã init. Test start thất bại kiểm tra cơ chế hoàn tác: các bean đã start trong lượt được dừng ngược thứ tự trước khi lỗi được ném ra.\n\nLỗi hay gặp:\n- Sắp xếp theo thứ tự đăng ký thay vì phase: test xáo trộn đăng ký bắt đúng.\n- Quên lọc isRunning/isAutoStartup: manual bị start lúc refresh hoặc bean bị start hai lần.\n- Lưu mỗi object cuối chuỗi (proxy) mà không giữ target: destroy không tìm thấy method đánh dấu trên class thật.\n- Đảo chiều stop: dùng cùng thứ tự tăng dần lúc đóng khiến consumer dừng sau hạ tầng.\n- Một lỗi stop chặn các stop/destroy còn lại thay vì gom lỗi đầu tiên rồi ném sau cùng.`
+      }
+    ],
+    check: [
+      {
+        q: 'Hai SmartBean A có getPhase()=10 và B có getPhase()=100, đều isAutoStartup()=true. Thứ tự start lúc refresh và stop lúc đóng context là gì?',
+        options: [
+          'Start A rồi B; stop B rồi A',
+          'Start B rồi A; stop A rồi B',
+          'Start và stop đều theo thứ tự đăng ký',
+          'Không có thứ tự vì phase chỉ dùng cho bean thường'
+        ],
+        answer: 0,
+        explain: 'LifecycleProcessor start theo phase tăng dần (nhỏ trước) và stop theo phase giảm dần (lớn trước), để hạ tầng phase nhỏ sống lâu nhất và consumer phase lớn dừng nhận việc đầu tiên.'
+      },
+      {
+        q: 'Một SmartLifecycle không override getPhase() thì phase mặc định là gì, và hệ quả là gì?',
+        options: [
+          '0, giống Lifecycle thường',
+          'Integer.MIN_VALUE, start đầu tiên và stop cuối cùng',
+          'Integer.MAX_VALUE, start gần cuối cùng và stop gần đầu tiên',
+          'Không xác định, container tự chọn ngẫu nhiên'
+        ],
+        answer: 2,
+        explain: 'Từ Spring 5.1, SmartLifecycle.DEFAULT_PHASE là Integer.MAX_VALUE (khác phase 0 của Lifecycle thường), nên bean mặc định start muộn và stop sớm. Đây là bẫy hay bị hỏi và hay gây bất ngờ khi refactor đổi interface.'
+      },
+      {
+        q: 'isAutoStartup() trả false nghĩa là gì?',
+        options: [
+          'Bean không bao giờ được start, kể cả khi gọi tường minh',
+          'Bean không tự start lúc refresh mà chờ được start tường minh qua LifecycleProcessor như context.start()',
+          'Bean chỉ được start khi có request đầu tiên',
+          'Bean bị loại khỏi container'
+        ],
+        answer: 1,
+        explain: 'Mặc định isAutoStartup() là true. Trả false chuyển bean thành ứng viên chờ start tường minh; LifecycleProcessor.start() sẽ start mọi bean chưa running, gồm cả bean không tự động.'
+      },
+      {
+        q: 'Một SmartLifecycle override stop(Runnable callback) nhưng quên gọi callback.run() ở một nhánh lỗi. Điều gì xảy ra khi đóng context?',
+        options: [
+          'Không sao, callback chỉ là gợi ý',
+          'LifecycleProcessor chờ tới timeout của phase đó (mặc định 30 giây ở Spring Boot) rồi mới đi tiếp, làm shutdown chậm bất thường',
+          'Bean tự khởi động lại để thử đóng lần nữa',
+          'Context đóng ngay và bỏ qua các bean còn lại'
+        ],
+        answer: 1,
+        explain: 'Processor gọi biến thể stop(callback) và chờ callback báo đã dừng thật xong; quên gọi ở bất kỳ nhánh nào cũng khiến nó chờ hết thời gian chờ của phase. Mọi đường thoát, kể cả đường ném lỗi, đều phải chạy callback, thường bằng khối finally.'
+      }
+    ],
+    related: ['spring-004', 'spring-010', 'spring-011'],
+    tags: ['SmartLifecycle', 'phase', 'LifecycleProcessor', 'BeanPostProcessor', 'isAutoStartup', 'start', 'stop']
+  },
+  {
+    id: 'lesson-spring-034', track: 'spring', order: 34,
+    title: '@Async lặng lẽ chạy đồng bộ: thiếu @EnableAsync và cách Spring chọn executor theo tên', level: 'senior', minutes: 45,
+    goals: [
+      'Chẩn đoán các nguyên nhân khiến @Async chạy đồng bộ trên thread caller mà không ném lỗi nào',
+      'Nêu đúng thứ tự phân giải executor: giá trị trong @Async, AsyncConfigurer, TaskExecutor bean duy nhất, bean tên taskExecutor, SimpleAsyncTaskExecutor',
+      'Giải thích @Async("tên") khớp theo tên bean hoặc qualifier value của Executor/TaskExecutor bean',
+      'Viết proxy mô phỏng: tắt kích hoạt thì trả target gốc, bật thì định tuyến theo tên executor với chuỗi fallback xác định'
+    ],
+    body: `**Tóm tắt:** Bài lesson-spring-024 đã dạy @Async chạy qua proxy trên thread pool và lesson-spring-028 đã dạy tính kích thước pool. Bài này xử lý một sự cố khác hẳn: method đánh dấu {{@Async}} nhưng vẫn chạy **đồng bộ trên thread của caller**, kết quả đúng, không một dòng lỗi, chỉ là request chậm bất thường. Nguyên nhân thường không nằm trong thân method mà ở một trong ba vòng ngoài nó: vòng kích hoạt (thiếu {{@EnableAsync}} thì không có proxy nào được tạo), vòng lời gọi (lời gọi không đi qua proxy), và vòng executor (ghi tên executor mà container không phân giải được như kỳ vọng).
+
+### Triệu chứng nhận diện trong 30 giây
+
+Một method {{@Async}} đúng nghĩa phải thỏa hai dấu hiệu: caller trả về gần như ngay lập tức, và thân method chạy trên thread của pool (tên thread do pool đặt, ví dụ {{task-1}} hay tiền tố tùy cấu hình). Dấu hiệu ngược lại — log in ra tên thread của caller, ví dụ {{http-nio-8080-exec-3}} của thread phục vụ HTTP — nghĩa là proxy không hề được hỏi: lời gọi đi thẳng vào object thật và chạy tại chỗ. Vì kết quả vẫn đúng nên lỗi này không bao giờ lộ qua exception, chỉ lộ qua độ trễ và tên thread trong log. Đó là lý do mọi bài học về @Async nên khuyên một thói quen: **log tên thread hiện tại** ở đầu method nền để kiểm chứng, thay vì chỉ kiểm tra kết quả.
+
+### Vòng 1: thiếu @EnableAsync thì không có proxy
+
+{{@EnableAsync}} là annotation đặt trên class {{@Configuration}} có nhiệm vụ đăng ký {{AsyncAnnotationBeanPostProcessor}} — một BeanPostProcessor (giới thiệu ở lesson-spring-023) bọc các bean có method {{@Async}} bằng proxy. Thiếu annotation này, container không đăng ký post-processor đó, bean không được bọc proxy async, và lời gọi nào cũng đi thẳng vào target: chạy đồng bộ, không lỗi, không cảnh báo.
+
+Một điểm dễ nhầm ở Spring Boot: Boot tự tạo một bean executor tên {{applicationTaskExecutor}} (khi không có Executor bean tùy chỉnh thay thế), nhưng có executor bean **không** đồng nghĩa cơ chế @Async đã bật. Bean executor chỉ là cái pool chờ việc; cái biến lời gọi thành việc nền là hệ thống proxy do {{@EnableAsync}} đăng ký. Team quên annotation này sau một đợt refactor cấu hình là tình huống production thật, xử lý ở ví dụ cuối bài.
+
+Cùng vòng này còn một nguyên nhân anh em: **tự tạo object bằng từ khóa new** trong code nghiệp vụ thay vì inject bean từ container. Object tự new không qua container nên không có proxy nào bọc nó, dù {{@EnableAsync}} có mặt. Triệu chứng giống hệt: tên thread vẫn là của caller.
+
+### Vòng 2: lời gọi phải đi qua proxy
+
+Nhắc lại ngắn gọn kết quả của lesson-spring-024: proxy chỉ chặn được lời gọi từ **bên ngoài** đi vào bean. Các trường hợp lời gọi không chạm proxy:
+
+| Trường hợp | Vì sao @Async bị bỏ qua |
+|---|---|
+| Gọi {{this.methodAsync()}} từ method khác cùng bean | Self-invocation: đi thẳng trên target, proxy không được hỏi |
+| Method async là {{private}} hoặc {{final}} | Proxy CGLIB (mặc định với Spring Boot) là subclass ghi đè method; method private/final không ghi đè được nên advice không áp |
+| Tự {{new}} bean thay vì inject | Object không qua container, không có proxy |
+| Đặt {{@Async}} lên method trong class {{@Configuration}} | Không được hỗ trợ theo tài liệu của annotation |
+
+Cách sửa chuẩn cho self-invocation đã nêu ở bài 024 (tách bean riêng, inject self qua proxy cẩn thận, hoặc submit việc thủ công qua executor). Bài này không lặp lại; điểm mới cần nhớ là khi điều tra sự cố "không async", hãy lần lượt loại trừ vòng 1 rồi vòng 2 trước khi nghi ngờ executor.
+
+### Vòng 3: executor nào được chọn — thứ tự phân giải
+
+Khi mọi thứ đã qua proxy, bước cuối là chọn executor để chạy việc. Spring phân giải theo thứ tự sau (tài liệu của {{@EnableAsync}} và {{AsyncAnnotationBeanPostProcessor}}):
+
+1. **Giá trị ghi trong {{@Async}}**: {{@Async("ioExecutor")}} khớp với bean Executor hoặc TaskExecutor có **tên bean** là ioExecutor hoặc có **qualifier value** (giá trị đặt bằng {{@Qualifier}}) tương ứng. Giá trị này ghi ở method thắng giá trị ghi ở class.
+2. **AsyncConfigurer**: nếu cấu hình bật async implement {{AsyncConfigurer}} và {{getAsyncExecutor()}} trả về executor khác null, đó là executor mặc định cho mọi method không ghi tên.
+3. **TaskExecutor bean duy nhất**: nếu context có đúng một bean kiểu {{TaskExecutor}}, nó được dùng. Bean {{applicationTaskExecutor}} mà Spring Boot tự tạo là một AsyncTaskExecutor nên nằm trong nhóm ứng viên này; bean được đánh dấu {{@Primary}} cũng thường được chọn khi phân giải theo kiểu.
+4. **Bean tên {{taskExecutor}}**: nếu không có ứng viên duy nhất ở bước 3, Spring tìm executor bean mang tên mặc định taskExecutor.
+5. **SimpleAsyncTaskExecutor**: không tìm được gì ở trên thì Spring tạo executor tạm, mỗi việc một thread mới (nguy hiểm đã phân tích ở bài 024 — đây là phương án cuối cùng, không phải mặc định mong muốn).
+
+~~~flow
+title: Thứ tự phân giải executor cho một lời gọi @Async
+dir: TB
+q{Annotation @Async có ghi tên không?}
+q -> named[Bean theo tên hoặc qualifier]
+named -> found{Bắt được bean?}
+found -> run1[(Chạy trên executor đó)]: có
+found -> ro[(Lộ lỗi cấu hình khi phân giải)]: không
+q -> cfg{AsyncConfigurer có trả executor?}: không ghi tên
+cfg -> run2[(Chạy trên executor của AsyncConfigurer)]: có
+cfg -> uniq{Có đúng một TaskExecutor bean?}: không
+uniq -> run3[(Chạy trên TaskExecutor duy nhất)]: có
+uniq -> tname{Có bean tên taskExecutor?}: không
+tname -> run4[(Chạy trên bean taskExecutor)]: có
+tname -> simple[(SimpleAsyncTaskExecutor mới)]: không
+~~~
+
+Ba hệ quả thực tế từ thứ tự này:
+
+- **Ghi tên là cách duy nhất không mơ hồ**. Với một executor duy nhất trong context, mọi thứ chạy ổn định nên không ai nhận ra thứ tự phân giải tồn tại. Khi thêm executor thứ hai (ví dụ tách pool CPU và pool IO như bài 024), các lời gọi không ghi tên bắt đầu phụ thuộc vào ứng viên duy nhất và {{@Primary}} — đổi cấu hình ở một nơi có thể lặng lẽ đổi executor của method ở nơi khác.
+- **Ghi sai tên**: qualifier không khớp bean nào sẽ lộ lỗi khi phân giải executor. Đừng đợi request đầu tiên mới biết: test nạp context và gọi thử một method async là cách bắt lỗi tên sai ngay trong CI.
+- **@Async("...") có thể là biểu thức động**: giá trị này được phân giải qua SpEL hoặc placeholder cấu hình (ví dụ trỏ vào thuộc tính môi trường), nên tên executor cuối cùng có thể khác chữ viết trong code. Khi debug, hãy kiểm tra giá trị sau phân giải chứ không chỉ nhìn annotation.
+
+Một ràng buộc chữ ký nữa: theo tài liệu của annotation, kiểu trả về của method @Async bị giới hạn ở {{void}} và {{Future}} ({{CompletableFuture}} là một dạng của Future nên được dùng rộng rãi). Method trả kiểu thường như String nằm ngoài hợp đồng được hỗ trợ — muốn trả kết quả theo cách async thì đổi kiểu trả về thành {{CompletableFuture}}.
+
+### Ví dụ đời thực: request 820 mili giây vì thiếu một annotation
+
+Một endpoint tạo đơn hàng có bước gửi email xác nhận đánh dấu {{@Async}}. Sau đợt refactor chuyển cấu hình từ XML sang Java config, p95 của endpoint tăng từ khoảng 50 mili giây lên 820 mili giây, trong khi tỉ lệ lỗi vẫn bằng 0 và email vẫn gửi thành công. Team kiểm tra log: dòng log đầu tiên của thân method gửi email mang tên thread {{http-nio-8080-exec-3}} — đúng thread đang phục vụ request, không phải thread pool nào cả. Kiểm tra sâu hơn: bean gửi email trong context là instance của class thật, không phải proxy (tên class không chứa dấu hiệu của subclass do CGLIB sinh ra). Nguyên nhân là class cấu hình mới quên annotation {{@EnableAsync}}; bản XML cũ có khai báo tương đương nhưng bị xóa trong đợt refactor. Cách sửa chỉ gồm một dòng thêm annotation vào class cấu hình. Sau khi sửa, cùng tải đo được p95 giảm xuống khoảng 45 mili giây, log của thân method email chuyển sang tên thread của pool, và 5.000 đơn trong đợt kiểm chứng vẫn gửi đủ email xác nhận. Bài học để lại trong đội: thêm một test kiểm tra tên thread khi gọi method async (bài tập dưới đây làm đúng việc đó), vì mọi test chỉ kiểm tra kết quả đều xanh trong cả hai trạng thái bật/tắt async.
+
+### Lỗi hay gặp trên production
+
+- **Quên {{@EnableAsync}} sau refactor cấu hình**: không proxy, chạy đồng bộ, không lỗi; chỉ lộ qua độ trễ và tên thread.
+- **Tự new bean nghiệp vụ**: object ngoài container không có proxy bất kể annotation đầy đủ đến đâu.
+- **@Async trên method private/final**: proxy CGLIB không ghi đè được method nên advice không áp; với proxy JDK trên interface thì chỉ method của interface mới bị chặn.
+- **Ghi sai tên executor trong @Async("...")**: lỗi cấu hình, lộ ra khi phân giải; phải test nạp context thay vì đợi người dùng gặp đầu tiên.
+- **Nhiều executor, method không ghi tên**: executor được chọn phụ thuộc ứng viên duy nhất và {{@Primary}}; thêm một bean executor mới có thể lặng lẽ đổi đích chạy của các method cũ.
+- **Kỳ vọng @Async trả String theo cách async**: kiểu trả về hợp lệ chỉ có void và Future; muốn lấy kết quả thì dùng CompletableFuture.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "@Async của tôi đánh dấu rồi mà vẫn chạy đồng bộ, bạn điều tra thế nào", trả lời theo khung ba vòng: kích hoạt, đường đi của lời gọi, executor. Đoạn trả lời mẫu:
+
+"Tôi điều tra theo ba vòng. Vòng một là kích hoạt: @Async chỉ có hiệu lực khi @EnableAsync đã đăng ký BeanPostProcessor tạo proxy, và bean phải do container quản lý chứ không phải tự new trong code. Vòng hai là đường đi của lời gọi: gọi this.methodAsync() là self-invocation bỏ qua proxy, còn method private hay final thì proxy lớp con không ghi đè được. Vòng ba là executor: Spring phân giải theo thứ tự tên ghi trong @Async, rồi AsyncConfigurer, rồi TaskExecutor bean duy nhất trong đó có applicationTaskExecutor của Boot, rồi bean tên taskExecutor, cuối cùng mới tới SimpleAsyncTaskExecutor. Dấu hiệu xác nhận nhanh nhất là tên thread trong log: nếu vẫn là thread HTTP thì proxy chưa từng được gọi. Tôi cũng luôn viết test khẳng định thread chạy việc khác thread của caller, vì test chỉ kiểm tra kết quả thì xanh cả khi async bị tắt lặng lẽ."
+
+> Senior tip: khi thêm executor thứ hai vào context, hãy rà soát mọi lời gọi @Async không ghi tên và gán tên tường minh cho chúng. Executor mặc định được chọn ngầm là một khoản nợ cấu hình: nó đúng hôm nay và đổi đích lặng lẽ vào ngày có người thêm bean executor mới.
+`,
+    exercises: [
+      {
+        title: 'AsyncRouter: tắt kích hoạt trả target gốc, bật thì định tuyến executor theo tên và chuỗi fallback',
+        prompt: `Hoàn thiện {{AsyncRouter.wrap(target, iface, enabled, executors)}} — proxy mô phỏng vòng kích hoạt và vòng chọn executor của @Async trong Spring, dùng {{java.lang.reflect.Proxy}}:
+
+- {{enabled}} false (mô phỏng thiếu {{@EnableAsync}}): trả về **chính target** (không proxy). Mọi lời gọi chạy đồng bộ trên thread caller, kể cả method có {{@Bg}}.
+- {{enabled}} true:
+  - Method không có {{@Bg}}: gọi target trực tiếp trên thread caller, unwrap exception của reflection.
+  - Method {{void}} có {{@Bg}}: phân giải executor, submit việc lên executor đó và trả {{null}} ngay; caller không bị chặn.
+  - Method trả {{CompletableFuture}} có {{@Bg}}: phân giải executor, chạy việc trên executor đó; nếu target tự trả một CompletableFuture thì phẳng hoá (lấy kết quả bên trong, unwrap exception của phép join) rồi hoàn thành future trả cho caller.
+- Phân giải executor theo đúng thứ tự xác định của bài tập (mô phỏng thứ tự Spring, quy định chặt để kiểm tra được):
+  1. Giá trị trong {{@Bg}} khác rỗng: lấy entry đúng tên đó trong map; không có thì ném {{IllegalStateException}}.
+  2. Entry tên {{default}}.
+  3. Entry tên {{taskExecutor}}.
+  4. Nếu map chỉ có đúng một entry thì dùng entry đó.
+  5. Còn lại ném {{IllegalStateException}} (mơ hồ: nhiều executor mà method không ghi tên và không có default/taskExecutor).
+
+Vật liệu có sẵn (không sửa): annotation {{@Bg}} với thuộc tính {{value}} mặc định rỗng (mô phỏng {{@Async("tenExecutor")}}); interface {{Worker}} gồm {{ioJob}} (@Bg("io"), trả CompletableFuture<String>), {{defaultJob}} (@Bg không tên), {{ghostJob}} (@Bg("ghost") không tồn tại trong map test), {{fire}} (@Bg void), {{here}} (không @Bg); {{WorkerImpl}} trả tên thread hiện tại kèm hậu tố, {{fire}} ghi vào {{Recorder.LOG}} và đếm xuống một latch.`,
+        starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Bg { String value() default ""; }
+
+interface Worker {
+    @Bg("io") CompletableFuture<String> ioJob();
+    @Bg CompletableFuture<String> defaultJob();
+    @Bg("ghost") CompletableFuture<String> ghostJob();
+    @Bg void fire();
+    String here();
+}
+class WorkerImpl implements Worker {
+    public CompletableFuture<String> ioJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":io"); }
+    public CompletableFuture<String> defaultJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":default"); }
+    public CompletableFuture<String> ghostJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":ghost"); }
+    public void fire() {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":fire");
+        Recorder.fireLatch.countDown();
+    }
+    public String here() { return Thread.currentThread().getName() + ":here"; }
+}
+class Recorder {
+    static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+    static volatile CountDownLatch fireLatch = new CountDownLatch(1);
+}
+
+class AsyncRouter {
+    static Object invokeUnwrapped(Object target, Method method, Object[] args) {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        } catch (IllegalAccessException e) { throw new RuntimeException(e); }
+    }
+    static ExecutorService resolveExecutor(Method method, Map<String, ExecutorService> executors) {
+        throw new UnsupportedOperationException("TODO");
+    }
+    static Object wrap(Object target, Class<?> iface, boolean enabled, Map<String, ExecutorService> executors) {
+        // TODO: enabled false thì trả target gốc; true thì bọc proxy định tuyến theo @Bg và resolveExecutor
+        throw new UnsupportedOperationException("TODO");
+    }
+}
+`,
+        tests: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+public class Main {
+  static int passed = 0, total = 0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch (Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static ExecutorService named(String name) { return Executors.newSingleThreadExecutor(r -> new Thread(r, name)); }
+  static void closeAll(Map<String, ExecutorService> m) { m.values().forEach(ExecutorService::shutdownNow); }
+  static String awaitCf(CompletableFuture<String> f) {
+    try { return f.get(5, TimeUnit.SECONDS); }
+    catch (Exception e) { throw new AssertionError(e); }
+  }
+  public static void main(String[] x) throws Exception {
+    check("disabled returns the target itself and runs inline on caller thread", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "default", named("default-thread"));
+      try {
+        WorkerImpl target = new WorkerImpl();
+        Object wrapped = AsyncRouter.wrap(target, Worker.class, false, ex);
+        if (wrapped != target) throw new AssertionError("disabled must return the target itself, no proxy");
+        Worker w = (Worker) wrapped;
+        eq(awaitCf(w.ioJob()), Thread.currentThread().getName() + ":io");
+      } finally { closeAll(ex); }
+    });
+    check("named routing sends io job to the io executor", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "default", named("default-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        eq(awaitCf(w.ioJob()), "io-thread:io");
+      } finally { closeAll(ex); }
+    });
+    check("unnamed falls back to default entry", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "default", named("default-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        eq(awaitCf(w.defaultJob()), "default-thread:default");
+      } finally { closeAll(ex); }
+    });
+    check("without default it falls back to taskExecutor entry", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "taskExecutor", named("task-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        eq(awaitCf(w.defaultJob()), "task-thread:default");
+      } finally { closeAll(ex); }
+    });
+    check("single-entry map is the last fallback", () -> {
+      Map<String, ExecutorService> ex = Map.of("only", named("only-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        eq(awaitCf(w.defaultJob()), "only-thread:default");
+      } finally { closeAll(ex); }
+    });
+    check("missing named executor fails fast", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "default", named("default-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        try { w.ghostJob(); throw new AssertionError("expected IllegalStateException"); }
+        catch (IllegalStateException ok) {}
+      } finally { closeAll(ex); }
+    });
+    check("ambiguous executors without names fail", () -> {
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "cpu", named("cpu-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        try { w.defaultJob(); throw new AssertionError("expected IllegalStateException"); }
+        catch (IllegalStateException ok) {}
+      } finally { closeAll(ex); }
+    });
+    check("void job runs on resolved executor, plain method stays inline", () -> {
+      Recorder.LOG.clear();
+      Recorder.fireLatch = new CountDownLatch(1);
+      Map<String, ExecutorService> ex = Map.of("io", named("io-thread"), "default", named("default-thread"));
+      try {
+        Worker w = (Worker) AsyncRouter.wrap(new WorkerImpl(), Worker.class, true, ex);
+        w.fire();
+        if (!Recorder.fireLatch.await(5, TimeUnit.SECONDS)) throw new AssertionError("fire never ran");
+        if (!Recorder.LOG.contains("default-thread:fire")) throw new AssertionError("void job must run on default executor: " + Recorder.LOG);
+        eq(w.here(), Thread.currentThread().getName() + ":here");
+      } catch (Exception e) { throw new AssertionError(e); }
+      finally { closeAll(ex); }
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+        reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface Bg { String value() default ""; }
+
+interface Worker {
+    @Bg("io") CompletableFuture<String> ioJob();
+    @Bg("ghost") CompletableFuture<String> ghostJob();
+    @Bg CompletableFuture<String> defaultJob();
+    @Bg void fire();
+    String here();
+}
+class WorkerImpl implements Worker {
+    public CompletableFuture<String> ioJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":io"); }
+    public CompletableFuture<String> defaultJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":default"); }
+    public CompletableFuture<String> ghostJob() { return CompletableFuture.completedFuture(Thread.currentThread().getName() + ":ghost"); }
+    public void fire() {
+        Recorder.LOG.add(Thread.currentThread().getName() + ":fire");
+        Recorder.fireLatch.countDown();
+    }
+    public String here() { return Thread.currentThread().getName() + ":here"; }
+}
+class Recorder {
+    static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+    static volatile CountDownLatch fireLatch = new CountDownLatch(1);
+}
+
+class AsyncRouter {
+    static Object invokeUnwrapped(Object target, Method method, Object[] args) {
+        try { return method.invoke(target, args); }
+        catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        } catch (IllegalAccessException e) { throw new RuntimeException(e); }
+    }
+    static ExecutorService resolveExecutor(Method method, Map<String, ExecutorService> executors) {
+        Bg ann = method.getAnnotation(Bg.class);
+        String qualifier = ann == null ? "" : ann.value();
+        if (qualifier != null && !qualifier.isEmpty()) {
+            ExecutorService e = executors.get(qualifier);
+            if (e == null) throw new IllegalStateException("No executor bean named '" + qualifier + "' for " + method.getName());
+            return e;
+        }
+        ExecutorService e = executors.get("default");
+        if (e != null) return e;
+        e = executors.get("taskExecutor");
+        if (e != null) return e;
+        if (executors.size() == 1) return executors.values().iterator().next();
+        throw new IllegalStateException("Ambiguous executor for " + method.getName() + ": " + executors.keySet());
+    }
+    static Object wrap(Object target, Class<?> iface, boolean enabled, Map<String, ExecutorService> executors) {
+        if (!enabled) return target;
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[] { iface }, (proxy, method, args) -> {
+            if (!method.isAnnotationPresent(Bg.class)) {
+                return invokeUnwrapped(target, method, args);
+            }
+            ExecutorService executor = resolveExecutor(method, executors);
+            if (method.getReturnType() == void.class) {
+                executor.execute(() -> invokeUnwrapped(target, method, args));
+                return null;
+            }
+            Callable<Object> task = () -> {
+                Object r = invokeUnwrapped(target, method, args);
+                if (r instanceof CompletableFuture) {
+                    try { return ((CompletableFuture<?>) r).join(); }
+                    catch (CompletionException ce) {
+                        Throwable cause = ce.getCause();
+                        if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                        if (cause instanceof Error) throw (Error) cause;
+                        throw ce;
+                    }
+                }
+                return r;
+            };
+            return CompletableFuture.supplyAsync(() -> {
+                try { return task.call(); }
+                catch (RuntimeException e) { throw e; }
+                catch (Error e) { throw e; }
+                catch (Exception e) { throw new CompletionException(e); }
+            }, executor);
+        });
+    }
+}
+`,
+        hints: [
+          'enabled false thì trả target nguyên vẹn, không tạo proxy: đó chính là mô phỏng thiếu @EnableAsync.',
+          'resolveExecutor đọc giá trị @Bg: khác rỗng thì tra map theo tên và ném IllegalStateException nếu không có; rỗng thì lần lượt thử khóa default, taskExecutor, rồi entry duy nhất.',
+          'Method CompletableFuture: target trả về một future đã hoàn thành, phải join phẳng hoá bên trong task chạy trên executor đã chọn thay vì hoàn thành future rỗng.'
+        ],
+        explain: `Bài tập kiểm chứng cả ba vòng của sự cố @Async lặng lẽ. Vòng kích hoạt được mô phỏng bằng cờ enabled: tắt thì wrap trả chính target, test khẳng định cùng một instance và tên thread trong kết quả là thread của caller — đúng triệu chứng production khi thiếu @EnableAsync. Vòng executor được kiểm bằng bốn test định tuyến: tên tường minh thắng, rồi default, rồi taskExecutor, rồi entry duy nhất, và hai trường hợp không phân giải được đều ném IllegalStateException ngay tại lời gọi thay vì lặng lẽ chạy tại chỗ hay vứt việc vào một pool mặc định không ai biết. Vòng lời gọi được giữ nguyên từ bài 024 ở mức tối thiểu: method không có @Bg vẫn chạy inline trên caller.\n\nĐiểm khác với Spring thật cần nói rõ: chuỗi fallback trong bài tập là quy định thu hẹp để kiểm tra xác định (unique theo kiểu được mô phỏng bằng entry duy nhất trong map). Thứ tự thật gồm AsyncConfigurer đứng trước ứng viên duy nhất, và phương án cuối cùng là SimpleAsyncTaskExecutor thay vì ném lỗi — chính phương án cuối lặng lẽ đó là lý do ta nên ghi tên executor tường minh và test nạp context.\n\nLỗi hay gặp:\n- Tạo proxy cả khi enabled false: test same-instance bắt đúng, và proxy làm mọi lời gọi đều trông như đã qua advisor.\n- Resolve executor bên trong task của thread nền: lúc đó ngữ cảnh caller đã mất và lỗi phân giải bị bọc vào future thay vì lộ ngay.\n- Quên phẳng hoá CompletableFuture của target: caller nhận future của future.\n- Không unwrap CompletionException khi join: caller thấy exception bao bọc thay vì lỗi gốc.`
+      }
+    ],
+    check: [
+      {
+        q: 'Log đầu thân một method @Async gửi email hiện thread http-nio-8080-exec-3 (thread HTTP) thay vì thread pool, và không có lỗi nào. Chẩn đoán đúng nhất là gì?',
+        options: [
+          'Email chạy nhanh nên thread pool tự trả thread HTTP để dùng lại',
+          'Lời gọi không qua proxy async: thiếu @EnableAsync, tự new bean, gọi this.*, hoặc method không ghi đè được',
+          '@Async mặc định dùng lại thread HTTP khi payload nhỏ',
+          'Executor đã đầy nên Spring tự chạy đồng bộ'
+        ],
+        answer: 1,
+        explain: 'Tên thread của caller xuất hiện trong thân method nghĩa là proxy không được hỏi. Các nguyên nhân kinh điển là thiếu @EnableAsync nên không có post-processor tạo proxy, bean tự new ngoài container, self-invocation qua this.*, hoặc method private/final không bị proxy lớp con ghi đè. Executor đầy sẽ gây chạy trên thread caller theo CallerRunsPolicy của một số pool cấu hình tay, nhưng đó là cấu hình reject tường minh chứ không phải mặc định của @Async.'
+      },
+      {
+        q: 'Một method @Async không ghi tên executor. Context có AsyncConfigurer trả executor riêng và đúng một TaskExecutor bean. Executor nào được chọn?',
+        options: [
+          'TaskExecutor bean duy nhất luôn thắng',
+          'Executor của AsyncConfigurer, vì nó đứng trước ứng viên duy nhất trong thứ tự phân giải',
+          'SimpleAsyncTaskExecutor',
+          'Bean tên taskExecutor nếu tồn tại, bất chấp AsyncConfigurer'
+        ],
+        answer: 1,
+        explain: 'Thứ tự phân giải của Spring Framework: giá trị trong @Async, rồi AsyncConfigurer.getAsyncExecutor() nếu trả khác null, rồi TaskExecutor bean duy nhất, rồi Executor bean tên taskExecutor, cuối cùng SimpleAsyncTaskExecutor.'
+      },
+      {
+        q: '@Async("ioExecutor") khớp với những bean nào?',
+        options: [
+          'Chỉ bean có tên ioExecutor',
+          'Bean Executor/TaskExecutor có tên bean ioExecutor hoặc có qualifier value tương ứng',
+          'Mọi Executor bean, Spring tự chọn pool rảnh nhất',
+          'Chỉ bean kiểu ThreadPoolTaskExecutor'
+        ],
+        answer: 1,
+        explain: 'Thuộc tính value của @Async là một qualifier: nó khớp theo tên bean hoặc qualifier value của Executor/TaskExecutor bean, và có thể được phân giải động qua SpEL hoặc placeholder cấu hình.'
+      },
+      {
+        q: 'Method đánh dấu @Async trả về String. Điều gì đúng theo hợp đồng của annotation?',
+        options: [
+          'Spring tự bọc String thành CompletableFuture<String>',
+          'Kiểu trả về hợp lệ chỉ gồm void và Future; muốn kết quả async phải đổi sang CompletableFuture',
+          'Method bị từ chối khởi động context ngay lập tức',
+          '@Async không liên quan kiểu trả về miễn method là public'
+        ],
+        answer: 1,
+        explain: 'Tài liệu của @Async giới hạn kiểu trả về ở void hoặc Future. Với Future, caller lấy kết quả hoặc exception qua future; với void, exception đi vào AsyncUncaughtExceptionHandler như bài lesson-spring-030 đã phân tích.'
+      }
+    ],
+    related: ['spring-009', 'spring-010', 'spring-003'],
+    tags: ['@Async', 'EnableAsync', 'executor', 'qualifier', 'proxy', 'chẩn đoán']
+  },
+  {
+    id: 'lesson-spring-035', track: 'spring', order: 35,
+    title: 'Bên trong một bean: populate, Aware và ba cặp callback init/destroy',
+    level: 'senior', minutes: 50,
+    goals: [
+      'Nêu đúng thứ tự trong một bean: constructor, postProcessAfterInstantiation và populate, Aware, beforeInit kèm @PostConstruct, InitializingBean, initMethod, afterInit',
+      'Giải thích vì sao field tiêm bằng @Autowired hay @Value còn null trong constructor nhưng đã có giá trị khi vào @PostConstruct',
+      'Giải thích hậu quả all-or-nothing khi một InstantiationAwareBeanPostProcessor trả về false: bỏ qua toàn bộ populate của bean đó',
+      'Phân biệt ba lớp destroy: @PreDestroy, DisposableBean.destroy và destroyMethod tùy chỉnh'
+    ],
+    body: `**Tóm tắt:** Lesson-spring-023 đã vẽ vòng đời bean ở mức tổng quan và chỗ tạo proxy, bài này đi sâu vào **thứ tự bên trong một bean duy nhất** — chỗ sinh ra hàng loạt câu hỏi phỏng vấn khó: vì sao field tiêm bằng {{@Autowired}} hay {{@Value}} còn null trong constructor mà đã có giá trị ở {{@PostConstruct}}, và vì sao một BeanPostProcessor trả false ở lượt {{postProcessAfterInstantiation}} khiến mọi field của bean thành null. Chuỗi đầy đủ là: constructor → {{postProcessAfterInstantiation}} rồi **populate** (đổ dependency vào field) → các callback **Aware** → lượt **beforeInit** gồm {{@PostConstruct}} → {{InitializingBean.afterPropertiesSet}} → initMethod → lượt **afterInit** (proxy ở đây). Khi đóng context, chuỗi hủy là hình ảnh đối xứng: {{@PreDestroy}} → {{DisposableBean.destroy}} → destroyMethod.
+
+### Thuật ngữ cần nắm trước
+
+- **Populate**: bước container gán giá trị vào các field **sau khi object đã được tạo**. Đời thường: nhà đã xây xong khung trong constructor, populate mới là bước lắp cửa, lắp bóng đèn. Field injection là populate, constructor injection thì không: tham số được giải quyết **trước** khi constructor chạy.
+- **Aware**: nhóm interface cho phép bean "tự biết" thông tin về chính nó và môi trường chứa nó, ví dụ tên bean, {{Environment}} (nguồn cấu hình như biến môi trường và property), hay chính {{ApplicationContext}}. Ví dụ đời thường: nhân viên được phát thẻ tên và biết mình thuộc phòng ban nào ngay trước giờ làm chính thức.
+- **InstantiationAwareBeanPostProcessor**: dạng mở rộng của BeanPostProcessor gắn với bước populate. Method quan trọng nhất của nó là {{postProcessAfterInstantiation(bean, beanName)}} trả về {{boolean}}: trả {{true}} thì container tiếp tục populate, trả {{false}} thì container **bỏ qua toàn bộ populate** của bean đó.
+- **DestructionAwareBeanPostProcessor**: đối tác phía hủy, có {{postProcessBeforeDestruction}} chạy trước các callback hủy của bean.
+- **InitializingBean / DisposableBean**: interface của Spring với một method khởi tạo {{afterPropertiesSet()}} và một method hủy {{destroy()}}. Bean implement chúng là bean tự khai báo "tôi cần bước chuẩn bị cuối" và "tôi cần bước dọn dẹp".
+- **@PostConstruct / @PreDestroy**: annotation chuẩn Jakarta (trước Spring 6 và Spring Boot 3 là {{javax.annotation}}, từ Spring 6 / Boot 3 chuyển sang {{jakarta.annotation}}; tên annotation giữ nguyên). Method được đánh dấu không được có tham số; Spring gọi mọi method được đánh dấu trên bean (kể cả method ở superclass) nên quy ước thực tế là chỉ khai báo một method cho mỗi annotation.
+- **initMethod / destroyMethod**: tên method khởi tạo và hủy **tùy chỉnh** khai báo qua thuộc tính initMethod trên {{@Bean}} hoặc bean definition. Lưu ý: annotation {{@Component}} thuần không có thuộc tính initMethod; muốn khai báo tên method tùy chỉnh phải dùng {{@Bean}} hoặc bean definition tường minh.
+
+### Bước 1 và 2: constructor chạy trước, populate chạy sau
+
+Khi container tạo một singleton, thứ tự hai bước đầu là:
+
+1. Container chọn constructor, giải quyết **tham số của constructor** (dependency tiêm qua constructor đã có sẵn trước khi thân constructor chạy), rồi gọi constructor.
+2. Container gọi {{postProcessAfterInstantiation}} của các InstantiationAware bean post processor. Đây chính là nơi {{AutowiredAnnotationBeanPostProcessor}} của Spring thực hiện tiêm field và setter đánh dấu {{@Autowired}}, {{@Value}} hay {{@Inject}}.
+3. Nếu hook ở bước 2 trả {{true}} (mặc định), container thực hiện **populate**: gán các giá trị property và dependency vào field bằng reflection.
+4. Nếu hook trả {{false}}, container bỏ qua **toàn bộ** bước 3: không gán property, không tiêm field nào. Đây là cơ chế all-or-nothing (được tất cả hoặc không được gì): không có chuyện tiêm một nửa.
+
+~~~java
+class ServerConfig {
+    private final int ctorPort;          // tiêm qua constructor: đã có giá trị ngay trong constructor
+    @Value("\${server.port}")            // tiêm qua field: LÚC NÀY vẫn là 0 trong constructor
+    private int fieldPort;
+
+    ServerConfig(@Value("\${server.port}") int ctorPort) {
+        this.ctorPort = ctorPort;
+        // ctorPort đã có giá trị, fieldPort VẪN là 0 vì populate chưa chạy
+    }
+
+    @PostConstruct
+    void validate() {
+        // populate đã xong: fieldPort đã có giá trị thật ở đây
+        if (fieldPort <= 0) throw new IllegalStateException("port chưa được tiêm");
+    }
+}
+~~~
+
+Hệ quả thực tế lớn nhất: **đọc field tiêm qua field hay setter ngay trong constructor luôn cho giá trị mặc định của Java** (null với kiểu object, 0 với int). Đây là lý do constructor injection được khuyến khích cho dependency bắt buộc: object không bao giờ tồn tại ở trạng thái thiếu dependency, và lỗi thiếu cấu hình lộ ra ngay lúc tạo bean thay vì nổ NullPointerException ở một method nào đó sau này.
+
+Ngược lại, **BeanPostProcessor ở lượt beforeInit đọc được field đã tiêm**, vì beforeInit chạy **sau** populate. Rất nhiều người nhầm thứ tự này: họ tưởng BPP beforeInit chạy trước injection rồi kết luận "BPP không thấy được @Autowired field". Đúng là {{postProcessAfterInstantiation}} chạy trước populate và có quyền chặn populate, nhưng lượt beforeInit thông thường thì chạy **sau** populate.
+
+### Bước 3: nhóm callback Aware
+
+Sau populate, container gọi invokeAwareMethods: bean lần lượt implement interface nào thì nhận thông tin đó, theo thứ tự gồm {{BeanNameAware}} (tên bean), {{BeanClassLoaderAware}}, {{BeanFactoryAware}}, {{EnvironmentAware}} (môi trường cấu hình), {{EmbeddedValueResolverAware}}, {{ResourceLoaderAware}}, {{ApplicationEventPublisherAware}}, {{MessageSourceAware}} và cuối cùng {{ApplicationContextAware}}. Trong thực tế code nghiệp vụ hay dùng nhất là {{ApplicationContextAware}} (tự tra cứu bean khác khi cần) và {{EnvironmentAware}} (đọc property linh hoạt hơn {{@Value}}).
+
+~~~flow
+title: Chuỗi tạo một bean từ constructor tới sẵn sàng
+dir: TB
+ctor[Constructor tạo bean] -> pai{postProcessAfterInstantiation trả false?}
+pai -> skip[Bỏ qua toàn bộ populate]: có
+pai -> pop[Populate: tiêm field và setter]: không
+pop -> aware[Nhóm Aware nhận tên, environment]
+skip -> aware
+aware -> before[beforeInit của các BPP]
+before -> post[Chạy @PostConstruct trên object cuối]
+post -> ibean[InitializingBean.afterPropertiesSet]
+ibean -> initm[initMethod tùy chỉnh nếu có]
+initm -> after[afterInit: bọc proxy AOP]
+after -> ready((Bean sẵn sàng, vào cache))
+~~~
+
+### Bước 4 đến 6: ba lớp init và chỗ proxy sinh ra
+
+Sau Aware, container chạy các BeanPostProcessor ở lượt beforeInit theo chuỗi truyền kết quả (processor trước đưa object cho processor sau). **@PostConstruct chạy ở ngay trong lượt này**: {{CommonAnnotationBeanPostProcessor}} là một BeanPostProcessor đặc biệt, method beforeInit của nó tìm method {{@PostConstruct}} và gọi. Vì vậy nói "@PostConstruct chạy trước afterPropertiesSet" chính xác hơn là nói "nó chạy ở đầu lượt beforeInit".
+
+Ngay sau lượt beforeInit, container gọi các init callback còn lại theo thứ tự:
+
+1. {{InitializingBean.afterPropertiesSet()}} nếu bean implement interface.
+2. **initMethod** tùy chỉnh nếu bean definition khai báo.
+
+Cuối cùng mới đến lượt afterInit của mọi BeanPostProcessor — đây là nơi cơ chế tự động tạo proxy AOP ({{AnnotationAwareAspectJAutoProxyCreator}}, cũng là một BeanPostProcessor) bọc bean cho {{@Transactional}}, {{@Async}}, {{@Cacheable}}. Object cuối cùng của chuỗi afterInit mới được đưa vào cache singleton và tiêm cho bean khác. Hệ quả đã nêu ở lesson-spring-023: gọi method transactional ngay trong {{@PostConstruct}} là gọi trên target gốc vì proxy chưa sinh ra.
+
+Nếu bean implement **cả** {{@PostConstruct}} **và** {{InitializingBean}}, cả hai đều chạy, {{@PostConstruct}} trước. Đây không phải lỗi nhưng là mùi thiết kế: hai nơi khởi tạo cùng một bean thường dẫn tới một nơi quên đồng bộ trạng thái. Chọn một cơ chế duy nhất cho mỗi bean là thói quen sạch hơn.
+
+### Phía hủy: ba lớp destroy đối xứng với ba lớp init
+
+Chỉ những bean khởi tạo **thành công** mới được đăng ký callback hủy; bean chết giữa chừng lúc tạo thì container không gọi destroy cho bean đó (lesson-spring-029 đã phân tích phía lỗi này). Khi context đóng, theo thứ tự ngược thứ tự tạo bean, mỗi bean trải qua:
+
+1. **DestructionAware BPP**: các {{postProcessBeforeDestruction}} chạy trước. {{@PreDestroy}} thực chất chạy ở mốc này vì CommonAnnotationBeanPostProcessor là một DestructionAware processor.
+2. **{{@PreDestroy}}** trên bean.
+3. **{{DisposableBean.destroy()}}** nếu bean implement interface.
+4. **destroyMethod** tùy chỉnh nếu có khai báo. Nếu destroyMethod trùng chính method {{destroy}} của DisposableBean, Spring có kiểm tra riêng để không gọi hai lần; trong thực tế nên cho destroyMethod một tên khác hẳn, ví dụ {{shutdown}}.
+
+| Lớp | Cách khai báo | Chạy khi nào |
+|---|---|---|
+| 1 | {{@PreDestroy}} | Đầu tiên, qua DestructionAware processor |
+| 2 | {{DisposableBean.destroy()}} | Sau @PreDestroy |
+| 3 | destroyMethod tùy chỉnh | Cuối cùng, sau DisposableBean |
+
+Một điểm cần nhớ khi lỗi xảy ra lúc hủy: Spring ghi log lỗi của từng callback hủy và **tiếp tục hủy các bean còn lại** thay vì dừng giữa chừng; callback hủy gây lỗi không được chặn các bean khác. Bài tập dưới đây mô phỏng đúng nguyên tắc này.
+
+### Ví dụ đời thực: @Value thành null vì một processor trả false
+
+Một service cấu hình listener mạng có cấu trúc: {{@Value}} tiêm cổng vào field, {{@PostConstruct}} validate cổng nằm trong khoảng 1024 đến 65535, {{afterPropertiesSet}} mở ServerSocket bằng cổng đó, initMethod {{startAcceptLoop}} bắt đầu nhận kết nối. Trong một đợt refactor, team thêm một BeanPostProcessor đo metric có đoạn: với các bean tên bắt đầu bằng nhóm tạm thời ít tốn kém thì trả false ở postProcessAfterInstantiation để bỏ qua tiêm cho nhẹ — ý định là bỏ qua bean log tạm, nhưng điều kiện tên vô tình khớp cả bean cấu hình listener. App khởi động báo lỗi: NullPointerException ở validate, log cho thấy cổng là null; kiểm tra cấu hình thì property vẫn đúng trong file. Điều tra theo chuỗi lifecycle: mock bean trong test vẫn qua vì test tự gán field; trên production bean thật bị bỏ qua populate nên {{@PostConstruct}} đọc cổng null. Cách sửa gồm hai phần: bỏ điều kiện tên mơ hồ và chỉ trả false cho một danh sách tên bean tường minh kèm unit test nạp context; từ đó team thêm quy tắc review: **mọi postProcessAfterInstantiation trả false phải kèm danh sách bean cụ thể trong code review**, vì hậu quả của nó là toàn bộ tiêm field của bean đó biến mất lặng lẽ.
+
+### Lỗi hay gặp trên production
+
+- **Đọc field @Autowired hay @Value trong constructor**: luôn là giá trị mặc định của Java. Cách sửa đúng là constructor injection cho dependency bắt buộc, hoặc chuyển logic đọc xuống {{@PostConstruct}} và các mốc sau.
+- **Tưởng BPP beforeInit chạy trước populate**: ngược lại, populate xảy ra ở mốc postProcessAfterInstantiation, trước Aware và trước beforeInit. BPP beforeInit đọc được field đã tiêm.
+- **Một processor trả false không chủ ý**: toàn bộ tiêm field của bean bị bỏ qua. Chỉ trả false trong tình huống thật sự muốn bean rỗng, và ghi rõ danh sách bean trong review.
+- **Implement cả @PostConstruct lẫn afterPropertiesSet cho cùng một việc**: cả hai đều chạy, dễ khởi tạo trùng tài nguyên (mở hai lần kết nối, đăng ký hai lần listener). Chọn một cơ chế.
+- **Kỳ vọng @PreDestroy chạy cho bean prototype**: container không quản lý vòng hủy của prototype; consumer phải tự đóng tài nguyên.
+- **Đặt tên destroyMethod là destroy**: dễ gây nhầm với DisposableBean.destroy. Đặt tên riêng như {{shutdown}} hay {{closeResources}}.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi sâu về lifecycle, trả lời theo chuỗi trong một bean và nhấn mạnh ba mốc dễ nhầm: populate xảy ra ở postProcessAfterInstantiation chứ không phải trong beforeInit, @PostConstruct chạy ở đầu lượt beforeInit, và proxy chỉ sinh ở afterInit. Đoạn trả lời mẫu:
+
+"Một bean singleton đi qua chuỗi: constructor với tham số đã giải quyết, rồi postProcessAfterInstantiation — đây là nơi AutowiredAnnotationBeanPostProcessor tiêm field và setter, và nếu một processor trả false thì toàn bộ populate bị bỏ qua; sau đó là nhóm Aware nhận tên bean, environment và application context; tiếp theo là lượt beforeInit trong đó @PostConstruct chạy ở đầu; rồi afterPropertiesSet của InitializingBean và initMethod tùy chỉnh; cuối cùng là afterInit, nơi proxy AOP được tạo và object cuối chuỗi mới là thứ được cache. Vì populate xảy ra trước @PostConstruct nên field @Value đã có giá trị ở đó, nhưng trong constructor field injection vẫn là giá trị mặc định của Java. Phía hủy đối xứng: @PreDestroy qua DestructionAware processor, rồi DisposableBean.destroy, rồi destroyMethod tùy chỉnh."
+
+> Senior tip: khi debug lỗi khởi động, hãy in thứ tự callback bằng một post-processor ghi log trong test trước khi đoán. Phần lớn lỗi cấu hình kiểu field null hay transaction không mở đều nằm ở một trong ba mốc: populate bị bỏ qua, callback đọc field quá sớm, hoặc gọi method nghiệp vụ trong @PostConstruct trước khi proxy sinh ra.
+`,
+    exercises: [
+      {
+        title: 'LifecycleContainer: populate có thể bị chặn, Aware sau populate, destroy ba lớp không chặn nhau',
+        prompt: `Hoàn thiện {{LifecycleContainer}} mô phỏng chuỗi callback trong một bean theo đúng thứ tự của Spring:\n- Tạo bean bằng constructor không tham số. Gọi mọi {{InstantiationAwarePP.afterInstantiation}}; nếu **bất kỳ** processor nào trả false thì bỏ qua toàn bộ populate (không gán field đã đăng ký).\n- Nếu populate chạy: gán các field đã đăng ký bằng {{registerFieldValue}} qua reflection.\n- Gọi Aware theo thứ tự: {{BeanNameAware.setBeanName}} với tên là tên đơn giản của class, rồi {{EnvironmentAware.setEnvironment}} với map đã đặt bằng {{setEnvironment}}.\n- Chạy chuỗi {{PostProcessor.beforeInit}} (kết quả processor trước truyền cho processor sau), rồi gọi mọi method đánh dấu {{@PostInit}} trên object cuối chuỗi.\n- Nếu bean là {{InitializingBean}} thì gọi {{afterPropertiesSet()}}; nếu có initMethod đã đăng ký thì gọi method không tham số đó.\n- Chạy chuỗi {{afterInit}}; object cuối chuỗi mới được cache và trả về từ {{get}}. Object để destroy là object đã qua chuỗi beforeInit.\n- {{close()}} duyệt bean theo thứ tự ngược lúc tạo. Với mỗi bean: gọi {{DestructionAwarePP.beforeDestruction}}, rồi method {{@PreDestroyCb}}, rồi {{DisposableBean.destroy()}} nếu có, rồi destroyMethod đã đăng ký — **trừ khi** destroyMethod trùng tên destroy trên bean DisposableBean thì bỏ qua để không gọi hai lần. Lỗi ở một callback hủy không được chặn các callback còn lại; lỗi đầu tiên được ném lại sau khi đóng xong dưới dạng {{IllegalStateException}}. Gọi close lần hai không làm gì; get sau close ném {{IllegalStateException}}.\n\nVật liệu có sẵn: annotations {{@PostInit}} và {{@PreDestroyCb}}; interfaces {{BeanNameAware}}, {{EnvironmentAware}}, {{InitializingBean}}, {{DisposableBean}}, {{PostProcessor}}, {{InstantiationAwarePP}}, {{DestructionAwarePP}}; fixture {{ConfigBean}} có field {{port}}, đủ ba lớp init và destroy; {{BrokenDestroyBean}} có @PreDestroyCb ném lỗi; {{TimedBean}} cho test proxy ở afterInit.`,
+        starter: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface PostInit {}
+@Retention(RetentionPolicy.RUNTIME) @interface PreDestroyCb {}
+
+interface BeanNameAware { void setBeanName(String name); }
+interface EnvironmentAware { void setEnvironment(Map<String, String> env); }
+interface InitializingBean { void afterPropertiesSet(); }
+interface DisposableBean { void destroy(); }
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+interface InstantiationAwarePP {
+    default boolean afterInstantiation(Object bean, String name) { return true; }
+}
+interface DestructionAwarePP {
+    default void beforeDestruction(Object bean, String name) {}
+}
+
+class Recorder {
+    static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+}
+
+class ConfigBean implements BeanNameAware, EnvironmentAware, InitializingBean, DisposableBean {
+    Object port;
+    ConfigBean() { Recorder.LOG.add("ctor"); }
+    public void setBeanName(String name) { Recorder.LOG.add("aware:name:" + name + ":port=" + port); }
+    public void setEnvironment(Map<String, String> env) { Recorder.LOG.add("aware:env:" + env.get("app.name")); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postConstruct:port=" + port); }
+    public void afterPropertiesSet() { Recorder.LOG.add("afterPropertiesSet:port=" + port); }
+    void boot() { Recorder.LOG.add("initMethod:boot"); }
+    @PreDestroyCb void preDestroy() { Recorder.LOG.add("preDestroy"); }
+    public void destroy() { Recorder.LOG.add("disposableDestroy"); }
+    void shutdown() { Recorder.LOG.add("destroyMethod:shutdown"); }
+}
+
+class BrokenDestroyBean implements DisposableBean {
+    BrokenDestroyBean() { Recorder.LOG.add("ctor:broken"); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postInit:broken"); }
+    @PreDestroyCb void preDestroy() {
+        Recorder.LOG.add("preDestroy:broken");
+        throw new IllegalStateException("broken preDestroy");
+    }
+    public void destroy() { Recorder.LOG.add("disposable:broken"); }
+}
+
+interface TimedTask extends Runnable {}
+class TimedBean implements TimedTask {
+    TimedBean() { Recorder.LOG.add("ctor:timed"); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postInit:timed"); }
+    @PreDestroyCb void preDestroy() { Recorder.LOG.add("preDestroy:timed"); }
+    public void run() { Recorder.LOG.add("run:timed"); }
+}
+
+class LifecycleContainer {
+    private final Set<Class<?>> defs = new LinkedHashSet<>();
+    private final Map<Class<?>, Map<String, Object>> fieldValues = new HashMap<>();
+    private final Map<Class<?>, String> initMethods = new HashMap<>();
+    private final Map<Class<?>, String> destroyMethods = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<InstantiationAwarePP> instProcessors = new ArrayList<>();
+    private final List<DestructionAwarePP> destProcessors = new ArrayList<>();
+    private Map<String, String> environment = Map.of();
+    private boolean closed;
+
+    void register(Class<?> type) { throw new UnsupportedOperationException("TODO"); }
+    void registerFieldValue(Class<?> type, String fieldName, Object value) { throw new UnsupportedOperationException("TODO"); }
+    void registerInitMethod(Class<?> type, String methodName) { throw new UnsupportedOperationException("TODO"); }
+    void registerDestroyMethod(Class<?> type, String methodName) { throw new UnsupportedOperationException("TODO"); }
+    void setEnvironment(Map<String, String> env) { throw new UnsupportedOperationException("TODO"); }
+    void addPostProcessor(PostProcessor pp) { throw new UnsupportedOperationException("TODO"); }
+    void addInstantiationProcessor(InstantiationAwarePP pp) { throw new UnsupportedOperationException("TODO"); }
+    void addDestructionProcessor(DestructionAwarePP pp) { throw new UnsupportedOperationException("TODO"); }
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) { throw new UnsupportedOperationException("TODO"); }
+    void close() { throw new UnsupportedOperationException("TODO"); }
+}
+`,
+        tests: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+public class Main {
+  static int passed = 0, total = 0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch (Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  static List<String> snap() { return new ArrayList<>(Recorder.LOG); }
+  static LifecycleContainer baseContainer() {
+    LifecycleContainer c = new LifecycleContainer();
+    c.register(ConfigBean.class);
+    c.registerFieldValue(ConfigBean.class, "port", 8080);
+    c.registerInitMethod(ConfigBean.class, "boot");
+    c.registerDestroyMethod(ConfigBean.class, "shutdown");
+    c.setEnvironment(Map.of("app.name", "demo"));
+    c.addInstantiationProcessor(new InstantiationAwarePP() {
+      public boolean afterInstantiation(Object bean, String name) { Recorder.LOG.add("afterInstantiation:" + name); return true; }
+    });
+    c.addPostProcessor(new PostProcessor() {
+      public Object beforeInit(Object bean, String name) { Recorder.LOG.add("before:" + name); return bean; }
+      public Object afterInit(Object bean, String name) { Recorder.LOG.add("after:" + name); return bean; }
+    });
+    c.addDestructionProcessor(new DestructionAwarePP() {
+      public void beforeDestruction(Object bean, String name) { Recorder.LOG.add("beforeDestruction:" + name); }
+    });
+    return c;
+  }
+  public static void main(String[] x) {
+    check("full init and destroy order inside one bean", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = baseContainer();
+      c.get(ConfigBean.class);
+      eq(snap(), List.of(
+        "ctor",
+        "afterInstantiation:ConfigBean",
+        "aware:name:ConfigBean:port=8080",
+        "aware:env:demo",
+        "before:ConfigBean",
+        "postConstruct:port=8080",
+        "afterPropertiesSet:port=8080",
+        "initMethod:boot",
+        "after:ConfigBean"));
+      Recorder.LOG.clear();
+      c.close();
+      eq(snap(), List.of(
+        "beforeDestruction:ConfigBean",
+        "preDestroy",
+        "disposableDestroy",
+        "destroyMethod:shutdown"));
+    });
+    check("afterInstantiation false skips populate but lifecycle continues", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = new LifecycleContainer();
+      c.register(ConfigBean.class);
+      c.registerFieldValue(ConfigBean.class, "port", 8080);
+      c.registerInitMethod(ConfigBean.class, "boot");
+      c.setEnvironment(Map.of("app.name", "demo"));
+      c.addInstantiationProcessor(new InstantiationAwarePP() {
+        public boolean afterInstantiation(Object bean, String name) { return false; }
+      });
+      c.get(ConfigBean.class);
+      if (!snap().contains("aware:name:ConfigBean:port=null")) throw new AssertionError("port must stay null when populate is skipped: " + snap());
+      if (!snap().contains("postConstruct:port=null")) throw new AssertionError("postConstruct must see null port: " + snap());
+      if (!snap().contains("initMethod:boot")) throw new AssertionError("initMethod must still run: " + snap());
+    });
+    check("destroyMethod named destroy is not called twice for DisposableBean", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = new LifecycleContainer();
+      c.register(ConfigBean.class);
+      c.registerDestroyMethod(ConfigBean.class, "destroy");
+      c.get(ConfigBean.class);
+      Recorder.LOG.clear();
+      c.close();
+      long count = snap().stream().filter("disposableDestroy"::equals).count();
+      eq(count, 1L);
+    });
+    check("destroy failure does not block other beans and surfaces after close", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = new LifecycleContainer();
+      c.register(ConfigBean.class);
+      c.registerDestroyMethod(ConfigBean.class, "shutdown");
+      c.register(BrokenDestroyBean.class);
+      c.get(ConfigBean.class);
+      c.get(BrokenDestroyBean.class);
+      Recorder.LOG.clear();
+      try { c.close(); throw new AssertionError("expected IllegalStateException from close"); }
+      catch (IllegalStateException ok) {}
+      List<String> log = snap();
+      if (!log.contains("disposable:broken")) throw new AssertionError("broken bean disposable must still run: " + log);
+      if (!log.contains("preDestroy")) throw new AssertionError("config bean must still be destroyed: " + log);
+      if (!log.contains("destroyMethod:shutdown")) throw new AssertionError("config destroyMethod must still run: " + log);
+      int brokenIdx = log.indexOf("preDestroy:broken");
+      int configIdx = log.indexOf("preDestroy");
+      if (!(brokenIdx >= 0 && configIdx > brokenIdx)) throw new AssertionError("reverse creation order expected: " + log);
+    });
+    check("afterInit proxy is cached while destroy runs on target", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = new LifecycleContainer();
+      c.register(TimedBean.class);
+      c.addPostProcessor(new PostProcessor() {
+        public Object afterInit(Object bean, String name) {
+          return Proxy.newProxyInstance(bean.getClass().getClassLoader(), bean.getClass().getInterfaces(),
+            (p, m, a) -> { Recorder.LOG.add("proxy:" + m.getName()); return m.invoke(bean, a); });
+        }
+      });
+      TimedTask t = (TimedTask) c.get(TimedBean.class);
+      if (!Proxy.isProxyClass(t.getClass())) throw new AssertionError("get must return the afterInit proxy");
+      t.run();
+      Recorder.LOG.clear();
+      c.close();
+      eq(snap(), List.of("preDestroy:timed"));
+    });
+    check("close is idempotent and get after close throws", () -> {
+      Recorder.LOG.clear();
+      LifecycleContainer c = new LifecycleContainer();
+      c.register(ConfigBean.class);
+      c.get(ConfigBean.class);
+      c.close();
+      Recorder.LOG.clear();
+      c.close();
+      eq(snap(), List.of());
+      try { c.get(ConfigBean.class); throw new AssertionError("expected IllegalStateException"); }
+      catch (IllegalStateException ok) {}
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+        reference: `
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+import java.util.*;
+
+@Retention(RetentionPolicy.RUNTIME) @interface PostInit {}
+@Retention(RetentionPolicy.RUNTIME) @interface PreDestroyCb {}
+
+interface BeanNameAware { void setBeanName(String name); }
+interface EnvironmentAware { void setEnvironment(Map<String, String> env); }
+interface InitializingBean { void afterPropertiesSet(); }
+interface DisposableBean { void destroy(); }
+
+interface PostProcessor {
+    default Object beforeInit(Object bean, String name) { return bean; }
+    default Object afterInit(Object bean, String name) { return bean; }
+}
+interface InstantiationAwarePP {
+    default boolean afterInstantiation(Object bean, String name) { return true; }
+}
+interface DestructionAwarePP {
+    default void beforeDestruction(Object bean, String name) {}
+}
+
+class Recorder {
+    static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+}
+
+class ConfigBean implements BeanNameAware, EnvironmentAware, InitializingBean, DisposableBean {
+    Object port;
+    ConfigBean() { Recorder.LOG.add("ctor"); }
+    public void setBeanName(String name) { Recorder.LOG.add("aware:name:" + name + ":port=" + port); }
+    public void setEnvironment(Map<String, String> env) { Recorder.LOG.add("aware:env:" + env.get("app.name")); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postConstruct:port=" + port); }
+    public void afterPropertiesSet() { Recorder.LOG.add("afterPropertiesSet:port=" + port); }
+    void boot() { Recorder.LOG.add("initMethod:boot"); }
+    @PreDestroyCb void preDestroy() { Recorder.LOG.add("preDestroy"); }
+    public void destroy() { Recorder.LOG.add("disposableDestroy"); }
+    void shutdown() { Recorder.LOG.add("destroyMethod:shutdown"); }
+}
+
+class BrokenDestroyBean implements DisposableBean {
+    BrokenDestroyBean() { Recorder.LOG.add("ctor:broken"); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postInit:broken"); }
+    @PreDestroyCb void preDestroy() {
+        Recorder.LOG.add("preDestroy:broken");
+        throw new IllegalStateException("broken preDestroy");
+    }
+    public void destroy() { Recorder.LOG.add("disposable:broken"); }
+}
+
+interface TimedTask extends Runnable {}
+class TimedBean implements TimedTask {
+    TimedBean() { Recorder.LOG.add("ctor:timed"); }
+    @PostInit void postConstruct() { Recorder.LOG.add("postInit:timed"); }
+    @PreDestroyCb void preDestroy() { Recorder.LOG.add("preDestroy:timed"); }
+    public void run() { Recorder.LOG.add("run:timed"); }
+}
+
+class LifecycleContainer {
+    private final Set<Class<?>> defs = new LinkedHashSet<>();
+    private final Map<Class<?>, Map<String, Object>> fieldValues = new HashMap<>();
+    private final Map<Class<?>, String> initMethods = new HashMap<>();
+    private final Map<Class<?>, String> destroyMethods = new HashMap<>();
+    private final Map<Class<?>, Object> singletons = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> targets = new LinkedHashMap<>();
+    private final List<Class<?>> creationOrder = new ArrayList<>();
+    private final List<PostProcessor> processors = new ArrayList<>();
+    private final List<InstantiationAwarePP> instProcessors = new ArrayList<>();
+    private final List<DestructionAwarePP> destProcessors = new ArrayList<>();
+    private Map<String, String> environment = Map.of();
+    private boolean closed;
+
+    void register(Class<?> type) { defs.add(type); }
+    void registerFieldValue(Class<?> type, String fieldName, Object value) {
+        fieldValues.computeIfAbsent(type, k -> new LinkedHashMap<>()).put(fieldName, value);
+    }
+    void registerInitMethod(Class<?> type, String methodName) { initMethods.put(type, methodName); }
+    void registerDestroyMethod(Class<?> type, String methodName) { destroyMethods.put(type, methodName); }
+    void setEnvironment(Map<String, String> env) { environment = env; }
+    void addPostProcessor(PostProcessor pp) { processors.add(pp); }
+    void addInstantiationProcessor(InstantiationAwarePP pp) { instProcessors.add(pp); }
+    void addDestructionProcessor(DestructionAwarePP pp) { destProcessors.add(pp); }
+
+    private static Object invokeNoArg(Object target, Method m) {
+        m.setAccessible(true);
+        try { return m.invoke(target); }
+        catch (IllegalAccessException e) { throw new IllegalStateException(e); }
+        catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IllegalStateException(cause);
+        }
+    }
+
+    private static List<Method> annotatedMethods(Class<?> type, Class<? extends Annotation> ann) {
+        List<Method> out = new ArrayList<>();
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.isAnnotationPresent(ann) && m.getParameterCount() == 0) out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private static Method findNoArgMethod(Class<?> type, String name) {
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            try { return c.getDeclaredMethod(name); }
+            catch (NoSuchMethodException ignored) {}
+        }
+        throw new IllegalStateException("No no-arg method " + name + " on " + type.getSimpleName());
+    }
+
+    private static void setFieldValue(Object bean, String fieldName, Object value) {
+        for (Class<?> c = bean.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                f.set(bean, value);
+                return;
+            } catch (NoSuchFieldException ignored) {
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        throw new IllegalStateException("No field " + fieldName + " on " + bean.getClass().getSimpleName());
+    }
+
+    @SuppressWarnings("unchecked") <T> T get(Class<T> type) {
+        if (closed) throw new IllegalStateException("closed");
+        if (singletons.containsKey(type)) return (T) singletons.get(type);
+        if (!defs.contains(type)) throw new IllegalStateException("Unregistered: " + type.getSimpleName());
+        String name = type.getSimpleName();
+        Object bean;
+        try {
+            Constructor<?> ctor = type.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            bean = ctor.newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot create " + name, e);
+        }
+        boolean populate = true;
+        for (InstantiationAwarePP pp : instProcessors) {
+            if (!pp.afterInstantiation(bean, name)) populate = false;
+        }
+        if (populate) {
+            Map<String, Object> values = fieldValues.getOrDefault(type, Map.of());
+            for (Map.Entry<String, Object> e : values.entrySet()) {
+                setFieldValue(bean, e.getKey(), e.getValue());
+            }
+        }
+        if (bean instanceof BeanNameAware) ((BeanNameAware) bean).setBeanName(name);
+        if (bean instanceof EnvironmentAware) ((EnvironmentAware) bean).setEnvironment(environment);
+        for (PostProcessor pp : processors) bean = pp.beforeInit(bean, name);
+        Object target = bean;
+        for (Method m : annotatedMethods(bean.getClass(), PostInit.class)) invokeNoArg(bean, m);
+        if (bean instanceof InitializingBean) ((InitializingBean) bean).afterPropertiesSet();
+        String initMethod = initMethods.get(type);
+        if (initMethod != null) invokeNoArg(bean, findNoArgMethod(bean.getClass(), initMethod));
+        for (PostProcessor pp : processors) bean = pp.afterInit(bean, name);
+        targets.put(type, target);
+        singletons.put(type, bean);
+        creationOrder.add(type);
+        return (T) bean;
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        RuntimeException firstFailure = null;
+        List<Class<?>> reversed = new ArrayList<>(creationOrder);
+        Collections.reverse(reversed);
+        for (Class<?> type : reversed) {
+            Object target = targets.get(type);
+            if (target == null) continue;
+            String name = type.getSimpleName();
+            for (DestructionAwarePP pp : destProcessors) {
+                try { pp.beforeDestruction(target, name); }
+                catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            }
+            for (Method m : annotatedMethods(target.getClass(), PreDestroyCb.class)) {
+                try { invokeNoArg(target, m); }
+                catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            }
+            if (target instanceof DisposableBean) {
+                try { ((DisposableBean) target).destroy(); }
+                catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            }
+            String destroyMethod = destroyMethods.get(type);
+            if (destroyMethod != null && !(target instanceof DisposableBean && "destroy".equals(destroyMethod))) {
+                try { invokeNoArg(target, findNoArgMethod(target.getClass(), destroyMethod)); }
+                catch (RuntimeException e) { if (firstFailure == null) firstFailure = e; }
+            }
+        }
+        if (firstFailure != null) throw new IllegalStateException("close failed", firstFailure);
+    }
+}
+`,
+        hints: [
+          'Chuỗi tạo bean phải giữ đúng thứ tự: constructor, afterInstantiation gộp cờ populate, gán field nếu populate, Aware name rồi env, beforeInit, @PostInit, afterPropertiesSet, initMethod, afterInit.',
+          'False từ bất kỳ InstantiationAwarePP nào cũng tắt populate cho cả bean; các processor còn lại vẫn được gọi để ghi log nhưng kết quả populate là false cuối cùng.',
+          'Destroy phải bọc từng callback trong try/catch riêng, gom lỗi đầu tiên và ném sau cùng; destroyMethod tên destroy trên DisposableBean thì bỏ qua.'
+        ],
+        explain: `Bài tập ép đúng ba vị trí dễ nhầm nhất của lifecycle trong một bean. Thứ nhất, populate nằm ở mốc postProcessAfterInstantiation: test thứ hai trả false và kiểm tra Aware đã thấy port null, chứng minh field injection xảy ra **trước** Aware chứ không phải trong beforeInit. Thứ hai, @PostConstruct chạy ngay sau chuỗi beforeInit và trước afterPropertiesSet rồi initMethod; test thứ nhất khóa toàn bộ thứ tự bằng danh sách log chính xác. Thứ ba, phía hủy gồm DestructionAware processor, @PreDestroyCb, DisposableBean.destroy và destroyMethod; test lỗi hủy kiểm tra một @PreDestroyCb ném lỗi không chặn disposable của chính bean đó lẫn toàn bộ chuỗi hủy của bean tạo trước, và lỗi chỉ được ném sau khi đóng xong.\n\nLỗi hay gặp: gán field trước khi gọi afterInstantiation (test false bắt đúng); gọi Aware trước populate (test thứ nhất có aware:name kèm port=8080 bắt đúng); quên lưu target trước chuỗi afterInit nên destroy chạy trên proxy; để một lỗi hủy dừng ngay close; gọi destroyMethod trùng DisposableBean.destroy thêm lần nữa.`
+      }
+    ],
+    check: [
+      {
+        q: 'Một bean có field tiêm bằng @Value và một @PostConstruct đọc field đó. Trong constructor, field có giá trị gì, và tới @PostConstruct thì sao?',
+        options: [
+          'Constructor thấy giá trị thật, @PostConstruct thấy giá trị mặc định',
+          'Constructor thấy giá trị mặc định của Java vì populate chưa chạy, @PostConstruct thấy giá trị thật vì populate xảy ra trước lượt beforeInit',
+          'Cả hai đều thấy giá trị mặc định vì @Value chỉ được xử lý khi có request',
+          'Constructor và @PostConstruct đều thấy giá trị thật vì field được gán lúc tạo instance'
+        ],
+        answer: 1,
+        explain: 'Constructor injection được giải quyết trước khi constructor chạy, còn field injection là populate diễn ra ở mốc postProcessAfterInstantiation, trước nhóm Aware và trước beforeInit. Vì @PostConstruct chạy ở đầu lượt beforeInit nên đã thấy field đầy đủ; trong constructor field tiêm qua field vẫn là giá trị mặc định của Java.'
+      },
+      {
+        q: 'Một InstantiationAwareBeanPostProcessor trả về false trong postProcessAfterInstantiation cho bean X. Điều gì xảy ra?',
+        options: [
+          'Chỉ các field @Autowired bị bỏ qua, @Value vẫn được tiêm',
+          'Bean X bị loại khỏi container',
+          'Toàn bộ populate của bean X bị bỏ qua: không tiêm field hay setter nào, nhưng các callback init và Aware vẫn chạy',
+          'Container dừng khởi động và báo lỗi cấu hình ngay'
+        ],
+        answer: 2,
+        explain: 'postProcessAfterInstantiation là chốt chặn của populate: trả false khiến container bỏ qua cả gán property lẫn tiêm dependency cho bean đó. Bean vẫn được tạo và đi qua Aware, beforeInit, @PostConstruct như thường, chỉ là field còn giá trị mặc định — đúng bẫy all-or-nothing được mô phỏng trong bài tập.'
+      },
+      {
+        q: 'Thứ tự đúng của ba lớp init sau populate là gì?',
+        options: [
+          'afterPropertiesSet, initMethod, @PostConstruct',
+          '@PostConstruct trong lượt beforeInit, afterPropertiesSet, initMethod; proxy AOP sinh ở afterInit sau cùng',
+          'initMethod, @PostConstruct, afterPropertiesSet',
+          'Tất cả chạy song song do container không đảm bảo thứ tự'
+        ],
+        answer: 1,
+        explain: 'CommonAnnotationBeanPostProcessor gọi @PostConstruct ở lượt beforeInit, sau đó container mới gọi InitializingBean.afterPropertiesSet và initMethod tùy chỉnh, cuối cùng lượt afterInit tạo proxy. Thứ tự này là xác định kể cả khi bean khai báo nhiều cơ chế cùng lúc.'
+      },
+      {
+        q: 'Bean implement DisposableBean và khai báo thêm destroyMethod tên là shutdown. Thứ tự hủy đúng là gì?',
+        options: [
+          'destroyMethod, @PreDestroy, DisposableBean.destroy',
+          '@PreDestroy qua DestructionAware processor, DisposableBean.destroy, rồi destroyMethod shutdown',
+          'DisposableBean.destroy, destroyMethod, @PreDestroy',
+          'Chỉ destroyMethod chạy vì nó được khai báo sau cùng'
+        ],
+        answer: 1,
+        explain: 'Phía hủy đối xứng với phía tạo: DestructionAware processor chạy @PreDestroy trước, tiếp theo DisposableBean.destroy, cuối cùng destroyMethod tùy chỉnh. Nếu destroyMethod trùng chính method destroy của DisposableBean thì Spring tránh gọi hai lần.'
+      }
+    ],
+    related: ['spring-002', 'spring-001'],
+    tags: ['lifecycle', 'populate', 'Aware', 'postProcessAfterInstantiation', '@PostConstruct', 'InitializingBean', 'DisposableBean']
+  },
+  {
+    id: 'lesson-spring-036', track: 'spring', order: 36,
+    title: '@Scheduled và TaskScheduler: pool một thread mặc định, fixedRate trôi và job chặn nhau',
+    level: 'senior', minutes: 45,
+    goals: [
+      'Phân biệt scheduler quyết định khi nào chạy với executor thực thi việc, và vai trò của @EnableScheduling',
+      'Giải thích mặc định pool lập lịch một thread và hệ quả một job dài làm mọi job khác trễ theo',
+      'Phân biệt fixedRate hẹn theo mốc lý tưởng có chạy bù khi quá hạn với fixedDelay đếm từ lúc hoàn thành',
+      'Nhận diện bẫy gọi this.jobAsync() trong method @Scheduled cùng bean khiến việc nặng nằm trên thread lập lịch'
+    ],
+    body: `**Tóm tắt:** Các bài lesson-spring-024 và 034 đã dạy @Async chạy việc nền trên executor qua proxy. Bài này xử lý một thành phần anh em ít được nhắc tới nhưng gây sự cố production rất thật: **@Scheduled**, việc định kỳ do đồng hồ kích hoạt. Hai khái niệm phải tách bạch ngay từ đầu: **scheduler** (bộ lập lịch, như chuông báo thức quyết định khi nào việc bắt đầu) khác **executor** (nhóm thread thực thi việc như công nhân). @Scheduled chạy trên một {{TaskScheduler}} riêng, và mặc định của pool lập lịch chỉ có **một thread duy nhất**: một job dài chặn mọi job khác trễ theo, còn fixedRate khi việc lâu hơn chu kỳ sẽ chạy bù liên tiếp chứ không chạy song song.
+
+### Thuật ngữ cần nắm trước
+
+- **Job định kỳ (scheduled job)**: một đoạn code tự chạy lại theo lịch thời gian mà không cần ai gọi, ví dụ đối soát giao dịch mỗi đêm, gửi báo cáo mỗi giờ.
+- **Scheduler / TaskScheduler**: thành phần của Spring giữ lịch và kích hoạt job đúng thời điểm. Có thể hình dung nó như đồng hồ bấm giờ của cả hệ thống.
+- **Trigger**: điều kiện thời gian quyết định lần chạy tiếp theo, ví dụ "mỗi 30 giây tính từ lần bắt đầu trước" hay "2 giờ sáng hằng ngày". Ba kiểu cấu hình hay dùng là fixedRate, fixedDelay và cron, cộng thêm initialDelay (trễ trước lần chạy đầu).
+- **Executor và @Async**: nhóm thread thực thi việc khi có lời gọi code. Khác scheduler ở chỗ @Async được kích hoạt bởi lời gọi method, còn @Scheduled được kích hoạt bởi thời gian. Một method có thể vừa được lên lịch vừa chạy nền trên executor, nhưng đó là hai quyết định độc lập.
+
+### @EnableScheduling và TaskScheduler được tạo thế nào
+
+Để @Scheduled có hiệu lực, class cấu hình phải có {{@EnableScheduling}}. Lúc đó Spring đăng ký {{ScheduledAnnotationBeanPostProcessor}} — một BeanPostProcessor (đã học ở lesson-spring-023) quét mọi bean tìm method gắn {{@Scheduled}}, tính trigger cho từng method và đăng ký một Runnable vào TaskScheduler bean của context. Khi tới hạn, TaskScheduler gọi Runnable đó, Runnable gọi method trên bean.
+
+Nếu team không tự khai báo TaskScheduler bean, Spring tự tạo một {{ThreadPoolTaskScheduler}} với **poolSize mặc định là 1**: chỉ một thread lập lịch duy nhất. Spring Boot cũng cho cấu hình qua property {{spring.task.scheduling.pool.size}} với giá trị mặc định là 1. Đây là điểm xuất phát của hầu hết sự cố trong bài: mọi job định kỳ trong ứng dụng mặc định xếp hàng dùng chung đúng một thread.
+
+~~~flow
+title: Từ @Scheduled tới thread lập lịch duy nhất
+dir: TB
+cfg[@EnableScheduling trên class cấu hình] -> scan[PostProcessor quét @Scheduled]
+scan -> reg[Đăng ký Runnable vào TaskScheduler]
+reg -> pool{Pool lập lịch có mấy thread?}
+pool -> one[Mặc định 1 thread: job xếp hàng]: một
+pool -> many[pool size lớn hơn: chạy song song]: nhiều
+one -> block[Job dài 90 giây chặn job ngắn đến hạn]
+many -> free[Job ngắn chạy đúng hạn nếu độc lập]
+~~~
+
+### Ba kiểu lịch: fixedRate, fixedDelay và initialDelay
+
+Giả sử chu kỳ là 10 giây và một lần chạy tốn 25 giây, ba kiểu cho kết quả rất khác nhau trên cùng một thread:
+
+- **initialDelay** cộng vào lần chạy đầu: job đăng ký lúc 0 với initialDelay là 5 giây thì lần đầu bắt đầu ở giây thứ 5. Mặc định initialDelay là 0, nghĩa là job có thể chạy ngay khi context khởi động xong — điểm hay gây bất ngờ khi job chạm database trong lúc các bean khác chưa sẵn sàng warm-up.
+- **fixedRate = 10 giây**: các lần chạy được hẹn theo mốc lý tưởng 0, 10, 20, 30... Việc dài 25 giây chiếm thread tới giây 25; các mốc 10 và 20 đã quá hạn nên hai lần chạy bị nợ được thực hiện **ngay liên tiếp** khi thread rảnh: 25-50, 50-75... Không có lần nào bị bỏ qua, và trên một thread thì không bao giờ song song; bù nợ kiểu này tạo ra các đợt chạy dồn dập đúng lúc hệ thống đang mệt.
+- **fixedDelay = 10 giây**: lần sau hẹn **10 giây sau khi lần trước kết thúc**: bắt đầu ở 0, 35, 70... Không bao giờ có nợ quá khứ, nhưng nhịp thực tế bị trôi dần theo thời gian chạy thực (drift): job tốn 25 giây với fixedDelay 10 giây thực chất chạy mỗi 35 giây chứ không phải mỗi 10 giây.
+
+~~~java
+class ScheduledJobs {
+    // Mỗi 30 giây kể từ mốc lý tưởng; trên 1 thread mà việc tốn 90 giây
+    // thì các lần chạy nợ sẽ đuổi nhau liên tiếp
+    @Scheduled(fixedRate = 30_000)
+    void reconcile() { /* đối soát, có thể tốn 90 giây */ }
+
+    // Cách 10 giây sau khi lần trước XONG mới chạy tiếp: không bao giờ dồn nợ
+    @Scheduled(fixedDelay = 10_000, initialDelay = 5_000)
+    void pingInternal() { /* việc ngắn */ }
+}
+~~~
+
+~~~flow
+title: fixedRate nợ quá khứ, fixedDelay đếm từ lúc xong
+dir: TB
+r0[Lần chạy lý tưởng ở mốc 0] -> work[Việc tốn 25 giây]
+work -> due{Đã qua các mốc 10 và 20?}
+due -> catchup[fixedRate: chạy bù liên tiếp]: có
+due -> wait[fixedDelay: hẹn 10 giây sau khi xong]: không
+~~~
+
+Kiểu thứ ba là **cron**: biểu thức sáu trường giây, phút, giờ, ngày trong tháng, tháng, thứ trong tuần (thêm được trường năm), ví dụ 0 0 2 * * * là 2 giờ sáng mỗi ngày. Cron được tính theo múi giờ mặc định của máy chủ trừ khi ghi thuộc tính zone tường minh bằng múi giờ IANA như Asia/Ho_Chi_Minh. Hai cạm bẫy cron hay gặp: nhiều instance ứng dụng cùng chạy một cron đúng cùng giây gây trùng lặp tác vụ (cần khóa ở tầng database hoặc cơ chế bầu chọn leader nếu tác vụ không idempotent, tức chạy lại nhiều lần cho cùng kết quả), và lịch âm hay giờ tiết kiệm ánh sáng daylight saving khiến một số ngày chạy lệch giờ so với kỳ vọng.
+
+### Một thread mặc định và hệ quả job chặn nhau
+
+Với pool lập lịch một thread, thứ tự thực thi do hàng đợi quyết định: việc nào đến hạn trước trong hàng đợi thì chạy trước, việc đến hạn sau phải chờ nếu thread đang bận. Hệ quả điển hình: job đối soát tốn 90 giây sẽ làm mọi job ngắn đến hạn trong khoảng đó trễ tối đa 90 giây, dù cấu hình của chúng ghi 5 giây một lần. Triệu chứng nhận diện là log thời gian bắt đầu của job ngắn bị lệch khỏi nhịp cấu hình đúng bằng thời lượng của job dài kề trước.
+
+Cách xử lý đúng có ba tầng, theo thứ tự tăng dần rủi ro:
+
+1. **Tách nhịp**: đổi job dài sang fixedDelay hoặc cron giờ thấp điểm để nó không nằm chung khung giờ với job ngắn nhạy trễ.
+2. **Tăng pool lập lịch**: đặt {{spring.task.scheduling.pool.size}} lớn hơn, ví dụ 3, chỉ khi các job thực sự độc lập; job cùng ghi một bảng vẫn tranh chấp khóa và tăng pool không cứu được.
+3. **Đẩy job dài ra executor riêng**: method lên lịch chỉ làm nhiệm vụ kích hoạt rồi ủy quyền việc nặng cho một executor riêng (qua @Async trên bean khác hoặc submit tường minh), giải phóng thread lập lịch ngay. Cách này nối đúng với bài @Async: scheduler lo **khi nào**, executor lo **chạy thế nào**.
+
+### Lỗi trong job không giết lịch, khác ScheduledExecutorService thuần
+
+Một khác biệt quan trọng với java.util.concurrent.ScheduledExecutorService thuần: ở tầng JDK thuần, nếu task của scheduleAtFixedRate ném exception thì mọi lần chạy sau bị hủy lặng lẽ. Spring bọc Runnable của job bằng lớp xử lý lỗi có ErrorHandler; bộ xử lý mặc định ghi log lỗi rồi lịch vẫn tiếp tục các lần sau. Hệ quả hai mặt: job lỗi nhất thời không làm mất lịch (tốt), nhưng cũng không tự động thử lại lần đã lỗi (retry) — lần chạy kế tiếp tự lo phần việc của nó. Nếu job cần đảm bảo hoàn tất, bản thân job phải tự ghi nhận trạng thái dở dang và xử lý ở lần chạy sau, thay vì kỳ vọng framework chạy bù phần việc đã lỗi.
+
+Tương tự, khi ứng dụng tắt, Spring cho TaskScheduler đóng executor lập lịch; cấu hình chờ việc đang chạy theo property {{spring.task.scheduling.shutdown.await-termination}} và thời hạn chờ đi kèm quyết định job đang dở có được chạy nốt hay bị cắt giữa chừng. Job ghi dữ liệu dài cần tính tới khả năng bị cắt này giống mọi graceful shutdown khác.
+
+### Bẫy @Async ngay trên chính method @Scheduled
+
+Điểm nối trực tiếp với lesson-spring-024: một method vừa gắn {{@Scheduled}} vừa gắn {{@Async}} sẽ được scheduler kích hoạt, nếu method đó cũng đi qua proxy async thì thân việc chạy trên executor riêng và thread lập lịch rảnh ngay. Nhưng nếu trong cùng bean, method định kỳ gọi {{this.motJobAsync()}} thì đó là self-invocation bỏ qua proxy: việc chạy **ngay trên thread lập lịch duy nhất**, dài thì chặn toàn bộ các job còn lại. Vì bệnh chỉ lộ qua độ trễ và tên thread trong log, dấu hiệu nhận diện vẫn là log tên thread: thân việc mang tên thread lập lịch thay vì tên thread của async executor.
+
+### Ví dụ đời thực: cảnh báo trễ 85 giây vì một job đối soát
+
+Một hệ thống thanh toán có hai job trên cùng scheduler mặc định: job đối soát chạy fixedRate 30 giây và job kiểm tra kênh thanh toán chạy fixedDelay 5 giây. Sau khi dữ liệu tăng, đối soát tốn khoảng 85 đến 95 giây mỗi lần. Dashboard cho thấy cảnh báo kênh trễ nhịp bất thường: các lần kiểm tra đáng lẽ cách nhau 5 giây lại có khoảng trống 90 giây đúng bằng thời lượng đối soát. Log đối chiếu cho thấy thread lập lịch duy nhất bị job đối soát giữ; job cảnh báo đến hạn xếp hàng chờ. Cách xử lý của team gồm ba bước: chuyển đối soát sang cron chạy lúc 2 giờ sáng với initialDelay rõ ràng vì nghiệp vụ chỉ cần kết quả hằng ngày; tăng pool lập lịch lên 2 cho các job ngắn còn lại; bổ sung metric thời lượng từng lần chạy và độ trễ so với lịch kỳ vọng để phát hiện sớm khi một job dài bất thường. Sau thay đổi, nhịp job cảnh báo ổn định ở 5 giây cộng thời gian chạy thực khoảng 200 mili giây, và p95 độ trễ cảnh báo giảm từ khoảng 88 giây xuống dưới 1 giây.
+
+### Lỗi hay gặp trên production
+
+- **Quên @EnableScheduling**: method @Scheduled không bao giờ chạy, không lỗi nào xuất hiện; chỉ phát hiện qua việc định kỳ không xảy ra. Kiểm tra bằng test nạp context và chờ lần chạy đầu với initialDelay nhỏ.
+- **Không biết pool lập lịch mặc định một thread**: một job dài lặng lẽ làm mọi job khác trễ. Luôn log tên thread và thời lượng từng lần chạy.
+- **Chọn fixedRate cho việc có thời lượng gần hoặc hơn chu kỳ**: tạo đợt chạy bù liên tiếp khi hệ thống đang chậm, trầm trọng thêm tải. Việc như vậy nên dùng fixedDelay hoặc cron.
+- **Kỳ vọng fixedDelay chạy đúng chu kỳ**: nhịp thực bằng chu kỳ cộng thời gian chạy thực; việc tốn 25 giây với fixedDelay 10 giây là mỗi 35 giây.
+- **Nhiều instance cùng chạy cron**: tác vụ trùng lặp trên từng replica. Cần khóa phân tán ở tầng lưu trữ hoặc thiết kế tác vụ idempotent.
+- **Gọi this.methodAsync() trong method @Scheduled cùng bean**: async bị bỏ qua, việc nặng nằm trên thread lập lịch duy nhất và chặn hết job khác. Tách bean hoặc submit tường minh qua executor.
+
+### Liên hệ phỏng vấn
+
+Khi được hỏi "@Scheduled của tôi cấu hình 5 giây mà log thấy chạy mỗi 90 giây, bạn điều tra thế nào", trả lời theo khung scheduler-excutor-trigger. Đoạn trả lời mẫu:
+
+"Tôi tách ba lớp. Lớp thứ nhất là kích hoạt: thiếu @EnableScheduling thì không có gì chạy, nhưng ở đây job vẫn chạy nên lớp này qua. Lớp thứ hai là thread lập lịch: mặc định pool chỉ có một thread, nên tôi đối chiếu log xem job 90 giây có phải đang giữ thread và job 5 giây xếp hàng phía sau không; dấu hiệu là khoảng trống của job ngắn đúng bằng thời lượng job dài. Lớp thứ ba là trigger: fixedRate hẹn theo mốc lý tưởng nên việc lâu hơn chu kỳ sẽ chạy bù liên tiếp, còn fixedDelay đếm từ lúc xong nên nhịp thực bằng chu kỳ cộng thời gian chạy. Cách sửa tùy nguyên nhân: tách job dài sang cron giờ thấp điểm hoặc executor riêng, tăng pool lập lịch chỉ khi các job độc lập, và thêm metric thời lượng từng lần chạy cùng độ trễ so với lịch để lần sau phát hiện sớm thay vì chờ cảnh báo nghiệp vụ."
+
+> Senior tip: mọi job định kỳ nên tự ghi hai số vào log ở mỗi lần chạy — thời điểm bắt đầu thực tế so với thời điểm kỳ vọng và thời lượng chạy. Khi một job bắt đầu dài bất thường, hai số này phân biệt ngay ba nguyên nhân: chính nó chậm đi, bị job khác chặn trên thread lập lịch, hay trigger bị hiểu sai. Thiếu chúng, bạn chỉ thấy triệu chứng trễ mà không có dữ kiện để kết luận.
+`,
+    exercises: [
+      {
+        title: 'MiniScheduler: mô phỏng thời gian ảo của scheduler một thread với fixedRate và fixedDelay',
+        prompt: `Hoàn thiện {{MiniScheduler}} mô phỏng bộ lập lịch **một thread** trên đồng hồ thời gian ảo (không dùng giờ thật, không tạo thread). Mỗi {{Job}} gồm tên, {{initialDelay}}, {{period}}, cờ {{fixedRate}} và {{duration}} (mỗi cấu hình trong bài tập đều theo cùng một đơn vị thời gian ảo).\n\n{{add(job)}}: đăng ký job theo thứ tự gọi; ném {{IllegalArgumentException}} nếu period nhỏ hơn hoặc bằng 0, hoặc duration hay initialDelay âm.\n\n{{runUntil(horizon)}}: trả về danh sách dòng log dạng \"tên@bắtĐầu-kếtThúc\" cho mọi lần chạy có thời điểm bắt đầu nhỏ hơn hoặc bằng horizon. Ngữ nghĩa chính xác:\n- Đồng hồ ảo t bắt đầu ở 0; mỗi job giữ mốc lý tưởng nextIdeal, khởi đầu bằng initialDelay.\n- Một worker duy nhất: luôn chọn job có nextIdeal nhỏ nhất, hòa thì theo thứ tự đăng ký. Thời điểm bắt đầu là giá trị lớn hơn trong t và nextIdeal (worker rảnh thì chờ tới mốc, bận thì chạy ngay khi xong việc trước).\n- Kết thúc bằng bắt đầu cộng duration; đồng hồ t nhảy tới kết thúc.\n- Cập nhật mốc tiếp theo: fixedRate thì nextIdeal cộng period (dù mốc mới đã ở quá khứ — lần chạy nợ sẽ được chọn ngay khi tới lượt, **không bỏ qua và không chạy song song**); fixedDelay thì nextIdeal bằng kết thúc cộng period.\n- Dừng khi lần chạy ứng viên tiếp theo có thời điểm bắt đầu lớn hơn horizon.\n\nVí dụ để tự kiểm chứng: một job fixedRate chu kỳ 20, duration 50, cộng một job fixedDelay chu kỳ 10, duration 2, initialDelay 5, với horizon 51 cho log [A@0-50, B@50-52] — job B đến hạn ở mốc 5 nhưng bị thread lập lịch duy nhất giữ bởi A.`,
+        starter: `
+import java.util.*;
+
+class Job {
+    final String name;
+    final long initialDelay;
+    final long period;
+    final boolean fixedRate;
+    final long duration;
+
+    Job(String name, long initialDelay, long period, boolean fixedRate, long duration) {
+        this.name = name;
+        this.initialDelay = initialDelay;
+        this.period = period;
+        this.fixedRate = fixedRate;
+        this.duration = duration;
+    }
+}
+
+class MiniScheduler {
+    private final List<Job> jobs = new ArrayList<>();
+
+    void add(Job job) { throw new UnsupportedOperationException("TODO"); }
+
+    List<String> runUntil(long horizon) { throw new UnsupportedOperationException("TODO"); }
+}
+`,
+        tests: `
+import java.util.*;
+public class Main {
+  static int passed = 0, total = 0;
+  static void check(String n, Runnable r) { total++; try { r.run(); passed++; System.out.println("PASS " + n); } catch (Throwable t) { System.out.println("FAIL " + n + ": " + t); } }
+  static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError("expected " + b + " got " + a); }
+  public static void main(String[] x) {
+    check("fixedDelay counts the next run from completion", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("A", 0, 10, false, 3));
+      eq(s.runUntil(30), List.of("A@0-3", "A@13-16", "A@26-29"));
+    });
+    check("fixedRate without contention runs on ideal marks", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("B", 0, 10, true, 3));
+      eq(s.runUntil(25), List.of("B@0-3", "B@10-13", "B@20-23"));
+    });
+    check("one scheduler thread: long job blocks the due job behind it", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("A", 0, 20, true, 50));
+      s.add(new Job("B", 5, 10, false, 2));
+      eq(s.runUntil(51), List.of("A@0-50", "B@50-52"));
+    });
+    check("fixedRate longer than period catches up back to back without skipping", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("A", 0, 10, true, 25));
+      eq(s.runUntil(100), List.of("A@0-25", "A@25-50", "A@50-75", "A@75-100", "A@100-125"));
+    });
+    check("fixedDelay longer than period never catches up", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("A", 0, 10, false, 25));
+      eq(s.runUntil(100), List.of("A@0-25", "A@35-60", "A@70-95"));
+    });
+    check("initialDelay and registration order break ties", () -> {
+      MiniScheduler s = new MiniScheduler();
+      s.add(new Job("B", 5, 100, false, 1));
+      s.add(new Job("A", 5, 100, false, 1));
+      eq(s.runUntil(10), List.of("B@5-6", "A@6-7"));
+    });
+    check("non positive period is rejected", () -> {
+      MiniScheduler s = new MiniScheduler();
+      try {
+        s.add(new Job("X", 0, 0, true, 1));
+        s.runUntil(10);
+        throw new AssertionError("expected IllegalArgumentException");
+      } catch (IllegalArgumentException ok) {}
+    });
+    System.out.println("RESULT " + passed + "/" + total);
+  }
+}
+`,
+        reference: `
+import java.util.*;
+
+class Job {
+    final String name;
+    final long initialDelay;
+    final long period;
+    final boolean fixedRate;
+    final long duration;
+
+    Job(String name, long initialDelay, long period, boolean fixedRate, long duration) {
+        this.name = name;
+        this.initialDelay = initialDelay;
+        this.period = period;
+        this.fixedRate = fixedRate;
+        this.duration = duration;
+    }
+}
+
+class MiniScheduler {
+    private final List<Job> jobs = new ArrayList<>();
+
+    void add(Job job) {
+        if (job.period <= 0 || job.duration < 0 || job.initialDelay < 0) {
+            throw new IllegalArgumentException("period must be positive, duration and initialDelay non negative");
+        }
+        jobs.add(job);
+    }
+
+    private static class State {
+        final Job job;
+        final int order;
+        long nextIdeal;
+        State(Job job, int order) {
+            this.job = job;
+            this.order = order;
+            this.nextIdeal = job.initialDelay;
+        }
+    }
+
+    List<String> runUntil(long horizon) {
+        List<State> states = new ArrayList<>();
+        for (int i = 0; i < jobs.size(); i++) states.add(new State(jobs.get(i), i));
+        List<String> log = new ArrayList<>();
+        long t = 0;
+        while (!states.isEmpty()) {
+            State best = null;
+            for (State s : states) {
+                if (best == null || s.nextIdeal < best.nextIdeal
+                        || (s.nextIdeal == best.nextIdeal && s.order < best.order)) {
+                    best = s;
+                }
+            }
+            long start = Math.max(t, best.nextIdeal);
+            if (start > horizon) break;
+            long end = start + best.job.duration;
+            log.add(best.job.name + "@" + start + "-" + end);
+            t = end;
+            if (best.job.fixedRate) {
+                best.nextIdeal = best.nextIdeal + best.job.period;
+            } else {
+                best.nextIdeal = end + best.job.period;
+            }
+        }
+        return log;
+    }
+}
+`,
+        hints: [
+          'Vòng lặp mô phỏng: mỗi bước chọn state có nextIdeal nhỏ nhất (hòa theo thứ tự đăng ký), tính start bằng giá trị lớn hơn của đồng hồ hiện tại và nextIdeal, dừng nếu start lớn hơn horizon.',
+          'fixedRate cập nhật nextIdeal bằng nextIdeal cũ cộng period — giữ nguyên mốc lý tưởng nên các lần nợ tự đuổi nhau liên tiếp; fixedDelay cập nhật bằng end cộng period.',
+          'Đừng dùng giờ thật hay thread thật: toàn bộ bài tập là số học trên đồng hồ ảo nên kết quả xác định tuyệt đối.'
+        ],
+        explain: `Bài tập biến ba hiện tượng production thành số học kiểm chứng được. Test chặn nhau cho thấy job B đến hạn ở mốc 5 nhưng bắt đầu ở mốc 50 vì worker duy nhất bận job A: đúng bệnh cảnh pool lập lịch một thread mặc định của Spring. Test fixedRate duration 25 chu kỳ 10 cho chuỗi bắt đầu 0, 25, 50, 75, 100: các mốc lý tưởng 10, 20, 30, 40 đã quá hạn nhưng không lần nào bị bỏ qua, chúng chạy bù liên tiếp ngay khi worker rảnh — khác với trực giác "trễ thì bỏ qua". Test fixedDelay cùng số liệu cho chuỗi 0, 35, 70: đếm từ lúc hoàn thành nên không bao giờ có nợ quá khứ, nhưng nhịp thực bị trôi thành chu kỳ cộng thời gian chạy.\n\nĐiểm mô phỏng cần nói rõ: Spring thật dùng thread thật và trigger tính theo giờ tường, còn ở đây đồng hồ ảo chỉ giữ phần quyết định thứ tự và mốc hẹn. Khi mang kiến thức về production, hãy nhớ thêm phần Spring thật có: lỗi trong job được ErrorHandler mặc định ghi log mà lịch vẫn chạy tiếp, và @Async được gọi qua proxy sang bean khác mới giải phóng thread lập lịch — gọi this.jobAsync() trong cùng bean thì việc vẫn nằm trên thread lập lịch như job đồng bộ thuần.`
+      }
+    ],
+    check: [
+      {
+        q: 'Ứng dụng không tự khai báo TaskScheduler bean. Pool lập lịch của @Scheduled mặc định có mấy thread, và hệ quả là gì?',
+        options: [
+          'Không giới hạn, executor tự tạo thread theo nhu cầu',
+          'Một thread duy nhất: job dài giữ thread khiến các job đến hạn xếp hàng chờ và trễ theo',
+          'Đúng số CPU của máy, tối thiểu 4',
+          'Pool lập lịch dùng chung với async executor mặc định'
+        ],
+        answer: 1,
+        explain: 'Spring tự tạo ThreadPoolTaskScheduler với poolSize mặc định 1 khi không có TaskScheduler bean tùy chỉnh, và Spring Boot cũng mặc định spring.task.scheduling.pool.size là 1. Một job dài vì thế làm mọi job ngắn đến hạn trong khoảng đó trễ theo đúng thời lượng job dài.'
+      },
+      {
+        q: 'Job fixedRate chu kỳ 10 giây, một lần chạy tốn 25 giây, scheduler một thread. Các lần bắt đầu tiếp theo diễn ra thế nào?',
+        options: [
+          'Bỏ qua các mốc đã quá hạn và chờ mốc lý tưởng kế tiếp trong tương lai',
+          'Chạy song song ba lần cùng lúc để bắt kịp nhịp',
+          'Các mốc quá hạn được chạy bù liên tiếp ngay khi thread rảnh, không bỏ qua lần nào và không song song',
+          'Job tự bị hủy vì chạy quá chu kỳ'
+        ],
+        answer: 2,
+        explain: 'fixedRate hẹn theo mốc lý tưởng cách đều chu kỳ; khi việc trước chưa xong, các mốc tới hạn xếp nợ và chạy bù liên tiếp ở thời điểm thread rảnh. Trên một thread không có song song, còn trên ScheduledExecutorService thuần nếu task ném exception thì lịch bị hủy — Spring thì bọc lớp xử lý lỗi nên lịch vẫn tiếp tục.'
+      },
+      {
+        q: 'Job fixedDelay chu kỳ 10 giây, thời lượng mỗi lần chạy là 25 giây. Nhịp thực tế giữa các lần bắt đầu là bao nhiêu?',
+        options: [
+          'Đúng 10 giây vì fixedDelay ép nhịp theo cấu hình',
+          'Khoảng 35 giây: fixedDelay đếm từ khi lần trước hoàn thành rồi cộng chu kỳ',
+          'Không xác định vì phụ thuộc thread pool',
+          '10 giây một lần nhưng các lần chạy chồng lên nhau'
+        ],
+        answer: 1,
+        explain: 'fixedDelay hẹn lần sau tại thời điểm hoàn thành cộng period, nên nhịp bắt đầu thực tế bằng thời gian chạy cộng chu kỳ: 25 cộng 10 bằng 35 giây. fixedDelay không bị nợ quá khứ như fixedRate, nhưng nhịp bị trôi dần theo thời gian chạy thực.'
+      },
+      {
+        q: 'Một method @Scheduled ném exception ở lần chạy thứ ba. Trong Spring, điều gì xảy ra với các lần chạy sau?',
+        options: [
+          'Lịch bị hủy vĩnh viễn giống ScheduledExecutorService thuần',
+          'ApplicationContext tự khởi động lại để chạy lại job',
+          'Lịch vẫn tiếp tục; ErrorHandler mặc định ghi log lỗi thay vì hủy lịch, và không tự động chạy lại lần đã lỗi',
+          'Exception bay lên thread HTTP gần nhất để xử lý'
+        ],
+        answer: 2,
+        explain: 'Spring bọc Runnable của job bằng lớp xử lý lỗi với LoggingErrorHandler mặc định: lỗi được ghi log rồi lịch chạy tiếp các lần sau. Khác biệt này với ScheduledExecutorService thuần (task ném lỗi thì hủy mọi lần sau) là điểm hay được hỏi; lưu ý Spring không tự retry phần việc của lần đã lỗi.'
+      }
+    ],
+    related: ['spring-011', 'spring-010'],
+    tags: ['@Scheduled', 'TaskScheduler', 'fixedRate', 'fixedDelay', 'cron', 'thread pool']
+  }
+)
