@@ -24,5 +24,5 @@ Xong: đổi dòng `Status:` thành `Status: DONE`, Notes ghi id đã thêm.
 - algo-177: In-Memory Event Bus with Pub/Sub (medium, event-bus, pub-sub, observer, concurrency)
 - algo-178: Cron-like Scheduled Task Executor (hard, scheduler, cron, quartz, concurrency)
 
-Tất cả có starter, tests, hints, solution, follow-up questions. Validate và check-owned đều OK.
+Tất cả có starter, tests, hints, solution, follow-up questions. Sửa lại tests của algo-178: mỗi test tạo JobScheduler riêng (không chia sẻ instance đã shutdown giữa các test). Validate và check-owned đều OK.
 Reviewed-by: verify-only (code/UI task)
