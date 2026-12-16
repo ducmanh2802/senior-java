@@ -16137,6 +16137,295 @@ Lý tưởng hơn, bỏ hẳn {{userId}} khỏi đường dẫn và chỉ dùng 
 - **Phương án mã hóa định danh**: mã hóa chỉ che giá trị khi truyền đi, người dùng hợp lệ vẫn đổi được sang mã hợp lệ của người khác nếu tự chế lại được cách mã hóa hoặc sao chép từ nguồn khác; bản chất vẫn thiếu kiểm tra quyền.
 
 > Senior tip: với mọi đường dẫn lồng nhau và mọi API nhận định danh từ client, hãy tự chất vấn "tôi đã kiểm tra đối tượng này thuộc về người gọi chưa" bằng hai tài khoản trong test tích hợp; đây là lỗi OWASP API Top 10 xuất hiện nhiều nhất ở các endpoint tưởng đã kiểm tra rồi.`,
+},
+{
+  id: 'qz-db-961',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `PostgreSQL mức SERIALIZABLE dùng Serializable Snapshot Isolation (SSI). Transaction A đọc các đơn hàng của khách hàng X ({{WHERE customer_id = X}}). Transaction B chèn một đơn hàng mới cho cùng khách X và commit. A sau đó cố UPDATE một đơn hàng trong tập đã đọc. PostgreSQL xử lý thế nào? (Chọn 2)`,
+  options: [
+    'A nhận lỗi SQLSTATE 40001 (could not serialize access) và phải retry, vì B chèn dòng mới làm thay đổi predicate lock của A',
+    'A UPDATE thành công vì chỉ đọc rồi sửa dòng cũ, dòng mới chèn không ảnh hưởng đến dòng A đã đọc',
+    'SSI dùng predicate lock nhẹ: A được cấp lock trên điều kiện {{customer_id = X}}; B chèn dòng khớp điều kiện đó gây xung đột đọc-ghi',
+    'Chỉ khi A và B cùng sửa CÙNG MỘT DÒNG thì mới có lỗi SERIALIZABLE',
+    'A có thể tránh lỗi bằng cách thêm {{FOR SHARE}} vào câu SELECT ban đầu'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: A nhận lỗi 40001; SSI dùng predicate lock trên điều kiện truy vấn, chèn dòng khớp điều kiện gây xung đột.**
+
+### Vì sao đúng
+PostgreSQL SERIALIZABLE không khoá dòng hay khoá bảng. Nó theo dõi **phụ thuộc đọc-ghi** (rw-dependencies) bằng **predicate lock** — một khóa logic trên *điều kiện* của câu SELECT. Khi A đọc {{WHERE customer_id = X}}, SSI ghi nhận A phụ thuộc vào "tập hợp các dòng customer_id = X". B chèn dòng mới cho cùng khách X làm thay đổi tập hợp đó → xung đột → A bị abort với lỗi 40001 khi cố UPDATE (lúc flush/commit).
+
+### Vì sao các phương án còn lại sai
+- **UPDATE thành công vì dòng mới không ảnh hưởng dòng cũ**: đúng về mặt dữ liệu dòng, nhưng SSI bảo vệ *tính toàn vẹn của tập kết quả đọc*, không chỉ từng dòng.
+- **Chỉ cùng sửa một dòng**: SERIALIZABLE phát hiện cả write skew (đọc tập, sửa một phần) và phantom (chèn/xoá dòng trong tập đọc).
+- **FOR SHARE tránh lỗi**: FOR SHARE là pessimistic lock, không thay đổi cơ chế SSI; nó chỉ ngăn transaction khác lấy FOR UPDATE/FOR SHARE trên các dòng đó, không ngăn INSERT dòng mới khớp predicate.
+
+### Cách xử lý
+Ứng dụng dùng SERIALIZABLE **bắt buộc** có retry cho SQLSTATE 40001 (Spring Retry quanh method {{@Transactional}}). Đặt isolation SERIALIZABLE chỉ cho các nghiệp vụ cực nhạy cảm (chuyển tiền, tồn kho flash sale) vì tỷ lệ abort và retry overhead cao.
+
+> Senior tip: đừng lẫn predicate lock của SSI (nội bộ, nhẹ) với table/index lock. Xem {{pg_locks}} cột {{locktype = 'predicate'}}. Nếu tỷ lệ abort quá cao, cân nhắc hạ xuống REPEATABLE READ + câu UPDATE có điều kiện hoặc FOR UPDATE trên tập đọc.`
+},
+{
+  id: 'qz-db-962',
+  topic: 'db', level: 'senior',
+  q: `Bảng {{events}} 50 triệu dòng, UPDATE/DELETE liên tục một tháng. {{pg_total_relation_size}} báo 200 GB nhưng số dòng thực tế vẫn 50 triệu. {{VACUUM (VERBOSE) events}} chạy xong báo "removed 0 row versions" và bảng vẫn 200 GB. {{VACUUM FULL events}} sau đó chạy 4 giờ và bảng co xuống 30 GB. Vì sao VACUUM thường không dọn được không gian?`,
+  options: [
+    'VACUUM thường chỉ đánh dấu trang trống để tái sử dụng, không trả lại không gian cho hệ điều hành; chỉ VACUUM FULL mới compact và trả lại',
+    'VACUUM thường bị cancel bởi autovacuum nên không dọn xong; cần tắt autovacuum trước',
+    'Bảng bị hỏng (corrupt) nên VACUUM thường không xử lý được, phải dùng FULL',
+    'VACUUM thường chỉ dọn dead tuple mà không rebuild index, nên dung lượng index vẫn giữ nguyên'
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: VACUUM thường chỉ đánh dấu trang trống (free space map) để tái dùng, không trả không gian cho OS; VACUUM FULL mới rewrite bảng và compact.**
+
+### Vì sao đúng
+PostgreSQL dùng MVCC: UPDATE/DELETE tạo phiên bản mới, bản cũ thành dead tuple. {{VACUUM}} (không FULL) quét bảng, xoá dead tuple khỏi các trang, cập nhật **Free Space Map (FSM)** để các INSERT sau dùng lại chỗ trống đó. **Nhưng các trang cuối bảng nếu vẫn còn tuple sống thì không được truncate**, và FSM không trả không gian về filesystem. Dung lượng vật lý ({{pg_total_relation_size}}) không giảm.
+
+{{VACUUM FULL}} tạo bản sao hoàn toàn mới của bảng và index (rewrite), bỏ qua mọi dead tuple và khoảng trống, sau đó đổi tên file → bảng nhỏ lại và trả không gian cho OS. Đổi lại: FULL lấy **ACCESS EXCLUSIVE lock** chặn mọi đọc/ghi trong suốt thời gian chạy (4 giờ ở ví dụ), và cần dung lượng đĩa tạm bằng kích thước bảng.
+
+### Khi nào dùng
+- VACUUM thường: chạy tự động (autovacuum) liên tục, an toàn, không chặn ghi.
+- VACUUM FULL: chỉ khi **cần trả không gian về OS gấp** (disk sắp hết) và có cửa sổ bảo trì cho phép khóa bảng nhiều giờ. Hoặc dùng {{pg_repack}} (extension) để compact **không khóa** bảng (tạo trigger theo dõi thay đổi, copy dần).
+
+### Mẹo
+Theo dõi bloat bằng {{pgstattuple}} hoặc query {{pg_class.reltuples vs pg_class.relpages}}. Nếu bloat > 30% và disk khan hiếm, cân nhắc pg_repack thay vì VACUUM FULL.
+
+> Senior tip: không bao giờ tắt autovacuum để "chạy VACUUM FULL thủ công". Autovacuum giữ bloat ở mức thấp; FULL là biện pháp khẩn cấp. Đặt {{autovacuum_vacuum_scale_factor}} nhỏ hơn cho bảng nóng để autovacuum chạy thường xuyên hơn.`
+},
+{
+  id: 'qz-db-963',
+  topic: 'db', level: 'senior',
+  q: `Bảng {{documents}} cột {{data JSONB}} (10 triệu dòng). Query tìm kiếm: SELECT * FROM documents WHERE data @> '{"status": "active"}'. Tạo index: {{CREATE INDEX ON documents USING GIN (data)}}. Query vẫn chạy Seq Scan. Nguyên nhân thường gặp là gì?`,
+  options: [
+    'GIN index không hỗ trợ operator {{@>}}; phải dùng {{jsonb_path_ops}}',
+    'GIN index mặc định dùng {{fastupdate}}: các thay đổi mới gom trong **pending list** trong bộ nhớ, chưa merge vào index chính; planner có thể bỏ qua nếu pending list quá lớn hoặc thống kê chưa cập nhật',
+    'JSONB path query cần index {{CREATE INDEX ON documents USING GIN (data jsonb_path_ops)}}; index GIN mặc định không dùng được cho {{@>}}',
+    'Phải dùng B-tree index trên {{data ->> \'status\'}} mới tìm được'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: GIN {{fastupdate}} gom thay đổi vào pending list; nếu pending list lớn hoặc thống kê cũ, planner có thể bỏ qua index.**
+
+### Vì sao đúng
+GIN index (Generalized Inverted Index) cho JSONB có cơ chế **fastupdate** (bật mặc định): INSERT/UPDATE không cập nhật cây index chính ngay mà ghi vào **pending list** trong bộ nhớ (mặc định {{gin_pending_list_limit = 4MB}}). Khi pending list đầy hoặc {{VACUUM}}/{{ANALYZE}} chạy, dữ liệu mới được **merge** vào cây index chính.
+
+Nếu bulk insert 1 triệu dòng rồi ngay query, pending list đầy, merge chưa kịp chạy, planner thấy index "chưa cập nhật" hoặc thống kê chưa phản ánh dữ liệu mới → có thể chọn Seq Scan. Chạy {{ANALYZE documents}} hoặc đợi autovacuum merge pending list sẽ giải quyết.
+
+### Operator {{@>}} (contains)
+Index GIN mặc định ({{jsonb_ops}}) **hỗ trợ** {{@>}}, {{?}}, {{?|}}, {{@?}} đầy đủ. {{jsonb_path_ops}} nhỏ hơn và nhanh hơn cho {{@>}} nhưng **không hỗ trợ** các operator {{?}}, {{?|}}. Nếu chỉ dùng {{@>}}, {{jsonb_path_ops}} là lựa chọn tốt hơn.
+
+### Cách kiểm tra
+~~~sql
+SELECT * FROM pg_stat_user_indexes WHERE relname = 'documents';
+-- xem idx_scan = 0 trong khi seq_scan lớn
+~~~
+Chạy {{ANALYZE}} rồi {{EXPLAIN}} lại.
+
+> Senior tip: bulk load JSONB nên tắt fastupdate tạm thời: {{CREATE INDEX ... WITH (fastupdate = off)}}; sau load xong bật lại {{ALTER INDEX ... SET (fastupdate = on)}}. Hoặc dùng {{pg_sleep}} đợi autovacuum merge.`
+},
+{
+  id: 'qz-db-964',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Bảng {{sensor_log}} 1 tỷ dòng, cột {{ts timestamptz}} tăng dần theo thời gian ghi (correlation ≈ 1). Dùng BRIN index: {{CREATE INDEX ON sensor_log USING BRIN (ts) WITH (pages_per_range = 128)}}. Query {{WHERE ts >= now() - interval '1 hour'}} nhanh, nhưng {{WHERE ts BETWEEN '2026-01-01' AND '2026-01-02'}} chậm và planner chọn Seq Scan. Phát biểu nào đúng? (Chọn 2)`,
+  options: [
+    'BRIN lưu giá trị min/max cho mỗi **range** (mặc định 128 trang = 1 MB). Với correlation cao, range nhỏ min/max chặt chẽ, planner có thể loại bỏ toàn bộ range không khớp',
+    'Query BETWEEN hai ngày bất kỳ (không phải gần nhất) có thể quét nhiều range, và nếu dữ liệu trong range lẫn lộn (correlation thấp) thì BRIN không hiệu quả; planner chuyển Seq Scan',
+    'BRIN chỉ hoạt động với cột số nguyên, không hỗ trợ timestamptz',
+    'pages_per_range = 128 quá lớn, phải giảm xuống 1 để BRIN chính xác',
+    'BRIN tự động chuyển thành B-tree khi dữ liệu lớn hơn 100 GB'
+  ],
+  answer: [0, 1],
+  explain: `**Đáp án đúng: BRIN tóm tắt min/max cho mỗi range; correlation cao giúp prune hiệu quả; correlation thấp hoặc query quét nhiều range làm BRIN kém hiệu quả.**
+
+### Vì sao đúng
+BRIN (Block Range Index) không lưu từng giá trị như B-tree. Nó chia bảng thành các **range** (mặc định 128 trang ≈ 1 MB), mỗi range lưu **min/max** của cột index.
+- Với {{ts}} ghi theo thứ tự thời gian (correlation ≈ 1), mỗi range chứa dữ liệu liền mốc, min/max rất chặt. Query thời gian gần nhất ({{ts >= now() - 1h}}) chỉ chạm vài range cuối → cực nhanh.
+- Query BETWEEN ngày cũ: nếu dữ liệu ngày đó ghi lẫn lộn (ví dụ backfill, migration) → correlation thấp trong các range đó → min/max trùm cả khoảng → planner không loại bỏ được range → Seq Scan nhanh hơn.
+
+{{pages_per_range}} nhỏ hơn (ví dụ 8, 16) làm range nhỏ hơn, min/max chặt hơn, index to hơn, phù hợp khi correlation thấp hoặc dữ liệu sửa/xoá nhiều. {{pages_per_range}} lớn hơn (128, 256) index nhỏ, phù hợp correlation cao, append-only.
+
+### Vì sao các phương án còn lại sai
+- **Chỉ hoạt động với số nguyên**: BRIN hỗ trợ mọi kiểu có operator class (timestamp, timestamptz, numeric, inet...).
+- **pages_per_range = 1 quá chính xác**: range 1 trang = 8 KB → index to gấp 128 lần, overhead lớn. Chỉ dùng khi dữ liệu cực loạn.
+- **Tự chuyển B-tree**: BRIN không tự chuyển; planner chỉ chọn Seq Scan khi ước tính BRIN kém hiệu quả.
+
+> Senior tip: BRIN cực nhỏ (thường 0.1–1% kích thước B-tree) và ghi nhanh. Dùng cho bảng append-only lớn (log, sensor, event) với correlation tốt. Kiểm tra correlation: {{SELECT correlation FROM pg_stats WHERE tablename = 'sensor_log' AND attname = 'ts'}}.`
+},
+{
+  id: 'qz-db-965',
+  topic: 'db', level: 'senior',
+  q: `Bảng {{orders}} (20 triệu dòng) có cột {{status text}} (giá trị: {{'NEW','PAID','SHIPPED','CANCELLED'}}). 99% là {{'SHIPPED'}}, 0.5% là {{'NEW'}}, 0.5% là {{'PAID'}}. Query hay chạy: {{SELECT id, status FROM orders WHERE status IN ('NEW','PAID')}}. Index nào tối ưu nhất?`,
+  options: [
+    'B-tree trên {{status}}',
+    'Partial index: {{CREATE INDEX ON orders (status) WHERE status IN (\'NEW\',\'PAID\')}}',
+    'Covering index: {{CREATE INDEX ON orders (status) INCLUDE (id)}}',
+    'Partial covering index: {{CREATE INDEX ON orders (status) INCLUDE (id) WHERE status IN (\'NEW\',\'PAID\')}}'
+  ],
+  answer: 3,
+  explain: `**Đáp án đúng: partial covering index — chỉ chứa dòng NEW/PAID, kèm cột id để Index Only Scan.**
+
+### Vì sao đúng
+- **Partial index** ({{WHERE status IN ('NEW','PAID')}}) chỉ lưu 1% dòng (200.000 thay vì 20 triệu). Index cực nhỏ, nằm gọn RAM, INSERT/UPDATE cho {{SHIPPED}}/{{CANCELLED}} (99% tải) **không cập nhật index**.
+- **INCLUDE (id)** đưa cột {{id}} vào lá index. Query chỉ cần {{id, status}} → **Index Only Scan** (không đọc heap), miễn visibility map cập nhật.
+- Kết hợp hai kỹ thuật cho index tối giản, nhanh nhất cho workload này.
+
+### Vì sao các phương án còn lại sai
+- **B-tree {{status}}**: chứa 20 triệu entry, 99% là {{SHIPPED}} vô dụng cho query này. Mọi INSERT {{SHIPPED}} đều cập nhật index.
+- **Partial index không INCLUDE**: vẫn phải đọc heap để lấy {{id}} (Index Scan, không Index Only Scan).
+- **Covering index không partial**: index to 20 triệu entry, cập nhật cho mọi status.
+
+### Lưu ý
+Query phải viết **đúng predicate** của partial index ({{status IN ('NEW','PAID')}}) thì planner mới dùng. Nếu dùng bind parameter {{status = ANY(?)}}, planner có thể không chứng minh được và bỏ qua.
+
+> Senior tip: partial index rất hợp với "trạng thái hiếm" ({{WHERE status = 'PENDING'}}, {{WHERE processed_at IS NULL}}). Kết hợp INCLUDE cho Index Only Scan.`
+},
+{
+  id: 'qz-db-966',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Ứng dụng dùng {{pg_advisory_lock(key)}} (session-level) để đảm bảo chỉ một instance chạy job migration. Instance A lấy lock, xử lý 10 phút, rồi **crash** (mất kết nối DB) trước khi gọi unlock. Instance B chạy job cùng lúc. Điều gì xảy ra? (Chọn 2)`,
+  options: [
+    'Lock tự giải phóng khi session của A kết thúc (do crash), B có thể lấy lock ngay lập tức',
+    'Lock **không** giải phóng; nó gắn với session, session chết thì lock biến mất theo — B có thể lấy ngay',
+    'Lock session-level tồn tại vĩnh viễn cho tới khi unlock tường minh, kể cả khi session chết; B bị chặn mãi',
+    'Nên dùng {{pg_advisory_xact_lock(key)}} (transaction-level): lock tự giải phóng khi transaction kết thúc (commit/rollback), an toàn hơn khi crash giữa chừng',
+    'Cả session-level lẫn transaction-level đều giữ lock vĩnh viễn sau crash; cần cleanup thủ công'
+  ],
+  answer: [1, 3],
+  explain: `**Đáp án đúng: session-level lock biến mất khi session chết (crash); transaction-level lock an toàn hơn vì tự giải phóng khi transaction kết thúc.**
+
+### Vì sao đúng
+PostgreSQL có hai loại advisory lock:
+- **Session-level** ({{pg_advisory_lock}}, {{pg_advisory_unlock}}): gắn với **session** (kết nối vật lý). Khi session kết thúc (client ngắt kết nối, crash, pool evict), **tất cả** session-level lock của session đó **tự động bị giải phóng**. Instance B có thể lấy lock ngay sau khi A crash.
+- **Transaction-level** ({{pg_advisory_xact_lock}}): gắn với **transaction**. Lock tự giải phóng khi transaction kết thúc (commit hoặc rollback). Nếu crash giữa transaction, transaction bị rollback → lock tự giải phóng. An toàn hơn vì không phụ thuộc vòng sống session (pool có thể reuse session).
+
+### Cạm bẫy
+Với HikariCP, session có thể bị **reuse** (trả về pool, lấy lại cho request khác). Nếu dùng session-level lock và **quên unlock**, session trả về pool vẫn giữ lock → request sau dùng session đó sẽ "vô tình" giữ lock. Transaction-level lock tránh được vấn đề này vì lock gắn với transaction, không gắn với session vật lý.
+
+### Khi nào dùng loại nào
+- Session-level: cần lock kéo dài qua nhiều transaction (ví dụ kéo dài cả quy trình migration nhiều bước, mỗi bước một transaction).
+- Transaction-level: lock chỉ trong một transaction (phổ biến hơn, an toàn hơn).
+
+> Senior tip: ưu tiên {{pg_advisory_xact_lock}} cho job đơn lẻ. Nếu bắt buộc session-level, **luôn** đặt trong {{try/finally}} gọi unlock, và cân nhắc {{pg_try_advisory_lock}} (không chờ, trả true/false) để tránh deadlock.`
+},
+{
+  id: 'qz-db-967',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Service Java dùng HikariCP ({{maximumPoolSize = 20}}) kết nối PostgreSQL. DBA cài PgBouncer ở chế độ **transaction pooling** giữa app và DB. Những thay đổi nào bắt buộc ở ứng dụng? (Chọn 2)`,
+  options: [
+    'Tắt prepared statement cache của driver ({{prepareThreshold = 0}}) hoặc dùng PgBouncer 1.21+ có hỗ trợ prepared statement qua protocol',
+    'Giảm HikariCP pool size xuống 1 vì PgBouncer đã pooling',
+    'Mọi {{SET session ...}}, {{LOCK TABLE}}, advisory lock session-level, named prepared statement không còn đúng ngữ nghĩa',
+    'Phải đổi sang pgjdbc-ng driver mới tương thích',
+    'Transaction pooling làm tăng latency do mỗi statement phải setup lại'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: tắt/adjust prepared statement; không dùng session-scoped feature (SET, advisory lock session-level, named prepared statement).**
+
+### Vì sao đúng
+PgBouncer **transaction pooling**: mỗi client transaction lấy một server connection từ pool PgBouncer, xong transaction thì trả connection. **Không giữ session** xuyên các transaction.
+
+Hệ quả bắt buộc thay đổi ở app:
+1. **Prepared statement**: driver JDBC cache prepared statement theo **connection vật lý**. Với transaction pooling, connection vật lý thay đổi mỗi transaction → prepared statement cache trên driver không tái dùng được, thậm chí gây lỗi "prepared statement does not exist". Giải pháp: tắt cache ({{prepareThreshold = 0}}), hoặc dùng PgBouncer 1.21+ (hỗ trợ prepared statement qua extended protocol) và bật {{pool_mode = transaction}} kèm cấu hình driver.
+2. **Session-scoped state**: {{SET timezone}}, {{SET search_path}}, {{SET statement_timeout}}, **advisory lock session-level**, **named prepared statement**, temporary table — tất cả **mất** khi transaction kết thúc vì server connection bị trả về pool và reset. Phải chuyển sang advisory lock transaction-level, hoặc set state ở đầu mỗi transaction.
+
+### Vì sao các phương án còn lại sai
+- **Giảm pool xuống 1**: HikariCP pool client-side vẫn cần đủ connection để xử lý song song request; PgBouncer pool server-side mới là nơi chia sẻ connection vật lý.
+- **Phải đổi driver**: pgjdbc (PostgreSQL JDBC driver chính thống) chạy tốt với PgBouncer nếu cấu hình đúng.
+- **Tăng latency**: transaction pooling **giảm** overhead tạo connection so với không pooling; overhead chỉ là reset session state giữa các transaction.
+
+> Senior tip: kiểm tra log PgBouncer {{pool_mode = transaction}}: nếu thấy "closing because: prepared statement", là driver đang cache prepared statement sai cách. Đặt {{spring.datasource.hikari.data-source-properties.prepareThreshold=0}} (Boot 3) để tắt.`
+},
+{
+  id: 'qz-db-968',
+  topic: 'db', level: 'senior',
+  q: `Bảng {{accounts}} có {{balance}}. Transaction A chạy {{SELECT ... FOR NO KEY UPDATE WHERE id = 1}} (để trừ tiền). Transaction B cùng lúc chạy {{SELECT ... FOR NO KEY UPDATE WHERE id = 1}} (cũng trừ tiền). Transaction C chạy {{SELECT ... FOR UPDATE WHERE id = 1}} (để cập nhật cột {{status}} không liên quan đến khoá ngoại). Ai chặn ai?`,
+  options: [
+    'A và B chặn nhau (cùng FOR NO KEY UPDATE), C chờ cả A và B',
+    'A và B **không** chặn nhau (FOR NO KEY UPDATE cho phép nhiều holder), C chờ A và B',
+    'C chặn A và B vì FOR UPDATE mạnh hơn FOR NO KEY UPDATE',
+    'C và A/B không chặn nhau vì khóa khác cột'
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: FOR NO KEY UPDATE cho phép nhiều transaction cùng giữ; FOR UPDATE chặn FOR NO KEY UPDATE.**
+
+### Vì sao đúng
+PostgreSQL có 4 lock mode cho {{SELECT ... FOR ...}} (từ yếu đến mạnh):
+1. **FOR KEY SHARE** (yếu nhất): dùng bởi FK reference check khi INSERT con.
+2. **FOR SHARE**: đọc an toàn, cho phép nhiều holder.
+3. **FOR NO KEY UPDATE**: dùng khi UPDATE **không đổi cột tham chiếu FK** (không đổi khoá chính/ngoại). **Nhiều transaction CÓ THỂ cùng giữ FOR NO KEY UPDATE trên cùng một dòng** — phù hợp trừ tiền, cộng điểm.
+4. **FOR UPDATE** (mạnh nhất): dùng khi UPDATE **có thể đổi khoá chính/ngoại**. **Chặn** mọi lock yếu hơn (KEY SHARE, SHARE, NO KEY UPDATE).
+
+Trong câu hỏi: A và B đều {{FOR NO KEY UPDATE}} → **cùng holder được**, không chặn nhau. C dùng {{FOR UPDATE}} → **chặn** A và B (và bị A/B chặn).
+
+### Khi nào dùng FOR NO KEY UPDATE
+UPDATE chỉ đổi cột {{balance}}, {{status}}, {{updated_at}}... **không đổi** {{id}} hay {{parent_id}} (FK). Driver/Hibernate không tự chọn; bạn dùng {{@Lock(LockModeType.PESSIMISTIC_FORCE_INCREMENT)}} hoặc native query {{FOR NO KEY UPDATE}}.
+
+### Vì sao quan trọng
+Nếu sai dùng {{FOR UPDATE}} cho trừ tiền (không đổi FK), mọi request trừ tiền sẽ **xếp hàng tuần tự** thay vì chạy song song. FOR NO KEY UPDATE cho phép song song hóa an toàn.
+
+> Senior tip: Hibernate {{LockModeType.PESSIMISTIC_WRITE}} sinh {{FOR UPDATE}}. Muốn {{FOR NO KEY UPDATE}} cần dùng native query hoặc {{LockModeType.PESSIMISTIC_READ}} (sinh {{FOR SHARE}}) — không có enum chuẩn cho NO KEY UPDATE. Kiểm tra bằng {{pg_locks}} cột {{locktype = 'tuple', mode = 'NoKeyUpdate'}}.`
+},
+{
+  id: 'qz-db-969',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `PostgreSQL Primary (14+) replication streaming sang Standby (hot_standby = on). Standby chạy query báo cáo lâu (5 phút). Primary UPDATE hàng loạt và commit. Standby query bị cancel với lỗi "canceling statement due to conflict with recovery". Nguyên nhân và cách giảm thiểu? (Chọn 2)`,
+  options: [
+    'Primary cập nhật dòng mà Standby đang đọc (qua snapshot); Standby phải cancel để không vi phạm MVCC. Tắt {{hot_standby_feedback}} sẽ làm Primary giữ WAL lâu hơn, giảm cancel',
+    'Standby query chạy quá lâu làm Primary chậm; cần giới hạn {{max_standby_streaming_delay}}',
+    '{{hot_standby_feedback = on}} làm Standby gửi {{xmin}} hiện tại về Primary, Primary giữ dead tuple lâu hơn, **giảm** cancel do vacuum conflict',
+    'Chỉ có VACUUM trên Primary mới gây conflict; UPDATE không bao giờ cancel query trên Standby',
+    'Cách duy nhất là tắt hot_standby (chỉ dùng standby cho failover, không cho query)'
+  ],
+  answer: [0, 2],
+  explain: `**Đáp án đúng: conflict do Standby đọc tuple mà Primary vacuum/xoá; hot_standby_feedback=on làm Primary giữ tuple lâu hơn, giảm cancel.**
+
+### Vì sao đúng
+Standby dùng **MVCC snapshot** của Primary. Khi Primary UPDATE/DELETE, tuple cũ thành dead tuple. Primary **VACUUM** dọn dead tuple khi không còn transaction nào cần. Nhưng Standby query đang giữ snapshot cũ ({{xmin}} cũ) → nếu Primary VACUUM dọn tuple đó, Standby snapshot trở nên không hợp lệ → **cancel query** (conflict with recovery).
+
+{{hot_standby_feedback = on}} (mặc định **off**): Standby định kỳ gửi {{xmin}} hiện tại (snapshot cũ nhất đang dùng) về Primary. Primary **không VACUUM** các dead tuple mà xmin của Standby vẫn cần → **giảm cancel**. Đổi lại: Primary bloat tăng, disk dùng nhiều hơn.
+
+Các loại conflict: buffer pin, lock, snapshot (vacuum cleanup), tablespace. {{max_standby_streaming_delay}} / {{max_standby_archive_delay}} chỉ giới hạn thời gian chờ trước khi cancel, **không ngăn** cancel.
+
+### Vì sao các phương án còn lại sai
+- **Tắt hot_standby_feedback làm giảm cancel**: ngược lại, tắt nó làm Primary VACUUM sớm hơn → **tăng** cancel.
+- **UPDATE không bao giờ cancel**: UPDATE tạo dead tuple; VACUUM sau đó dọn → cancel. Không phải UPDATE trực tiếp cancel.
+- **Tắt hot_standby**: quá cực đoan; rất nhiều hệ thống dùng standby cho báo cáo thành công với feedback bật.
+
+> Senior tip: bật {{hot_standby_feedback = on}} trên Standby chạy query báo cáo. Theo dõi Primary bloat bằng {{pgstattuple}}; nếu bloat quá cao, cân nhắc dedicated read replica (logical replication) thay vì streaming standby.`
+},
+{
+  id: 'qz-db-970',
+  topic: 'db', level: 'lead',
+  multi: true,
+  q: `Ứng dụng dùng JDBC PreparedStatement cache (driver cache) cho câu {{SELECT * FROM orders WHERE customer_id = ? AND status = ?}}. DBA chạy {{ALTER TABLE orders ALTER COLUMN status TYPE text}} (đổi từ varchar sang text). Sau đó app nhận lỗi "prepared statement does not exist" hoặc sai kết quả. Nguyên nhân và cách xử lý? (Chọn 2)`,
+  options: [
+    'DDL {{ALTER TYPE}} làm invalidates cached prepared statement trên server; driver vẫn giữ statement handle cũ và tái dùng → lỗi. Cần invalidates cache driver (đóng pool, restart app, hoặc set prepareThreshold=0)',
+    'Đổi varchar sang text không ảnh hưởng prepared statement vì hai kiểu tương thích',
+    'Chỉ cần REINDEX bảng là prepared statement tự động cập nhật',
+    'PostgreSQL không cache execution plan cho prepared statement; plan luôn sinh mới mỗi lần execute',
+    'Dùng {{DISCARD PLANS}} hoặc {{DEALLOCATE ALL}} trong session trước khi chạy DDL để dọn plan cũ'
+  ],
+  answer: [0, 3],
+  explain: `**Đáp án đúng: ALTER TYPE làm invalidate server-side prepared statement; driver cache không biết → tái dùng handle cũ gây lỗi. Cần invalidates cache driver hoặc dùng DISCARD PLANS.**
+
+### Vì sao đúng
+PostgreSQL **server-side prepared statement** (tạo khi driver JDBC.prepareStatement() chạy đủ lần vượt {{prepareThreshold}}) gắn liền với **OID của kiểu dữ liệu** tham số và cột. {{ALTER TABLE ... ALTER COLUMN ... TYPE}} thay đổi OID kiểu → server tự động **invalidate** prepared statement đó (và plan cache liên quan). Driver JDBC (pgjdbc) **không nhận được thông báo** invalidate; nó vẫn giữ {{PreparedStatement}} object và handle cũ. Lần execute sau dùng handle đã invalid → lỗi "prepared statement does not exist" (SQLState 26000).
+
+### Cách xử lý
+1. **Invalidates driver cache**: đóng HikariCP pool ({{pool.shutdown()}}), restart app, hoặc tắt cache {{prepareThreshold = 0}} (mỗi execute là portal unnamed, không cache).
+2. **DISCARD PLANS** / **DEALLOCATE ALL**: chạy trong session để dọn plan/statement cache trên server. Nên chạy **sau DDL, trước khi app tiếp tục**.
+3. **Flyway/Liquibase callback**: trong migration script, thêm {{DISCARD PLANS}} ở cuối hoặc dùng callback {{afterMigrate}} để invalidate pool.
+
+### Vì sao các phương án còn lại sai
+- **varchar/text tương thích**: đúng về mặt giá trị, nhưng **OID kiểu thay đổi** → prepared statement bị invalidate.
+- **REINDEX**: chỉ rebuild index, không invalidate prepared statement.
+- **Không cache plan**: sai, PostgreSQL có server-side prepared statement và generic plan cache (từ 12+).
+
+> Senior tip: mọi DDL đổi kiểu cột (ALTER TYPE, ALTER COLUMN TYPE, DROP/CREATE INDEX trên cột tham số) đều invalidate prepared statement. Quy trình deploy an toàn: (1) dừng traffic, (2) chạy migration, (3) DISCARD PLANS / restart pool, (4) mở traffic.`
 }
 );
 
