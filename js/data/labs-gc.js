@@ -7777,9 +7777,9 @@ at vn.file.service.FileTransferService.copyWithDirectBuffer(FileTransferService.
 **Thuật ngữ giải thích:**
 - **System.gc():** Gợi ý JVM chạy Full GC. **Không phải lệnh bắt buộc** (JVM có thể bỏ qua), nhưng G1 thường honor và chạy Full GC stop-the-world.
 - **RMI DistributedGC:** RMI gọi {{System.gc()}} trên tất cả máy khách khi DGC client/gc interval đến hạn (mặc định 1 giờ, có thể đặt ngắn). Gây Full GC đồng bộ trên nhiều instance.
-- **GC Cause "System":** GC log ghi {{Pause Full (System)}} hoặc {{Pause Full (GC Cause: System)}}. Phân biệt {{Pause Full (Allocation Failure)}} (heap đầy, alloc không kịp) và {{Pause Full (Concurrent Mode Failure)}} (marking không kịp).
+- **GC Cause "System":** GC log ghi {{Pause Full (System.gc())}} hoặc {{Pause Full (GC Cause: System)}}. Phân biệt {{Pause Full (Allocation Failure)}} (heap đầy, alloc không kịp) và {{Pause Full (Concurrent Mode Failure)}} (marking không kịp).
 
-**Triệu chứng:** Từ **09:00-12:00 ngày 15/11/2026**, p99 API {{POST /api/order}} spike từ 100 ms lên **2.5-3 giây** mỗi 10 phút (09:00, 09:10, 09:20...). GC log: {{Pause Full (System)}} 2800-3100ms. Heap used ổn định ~4 GB / 8 GB, young GC bình thường 20-40ms, không có Allocation Failure. Dev nghi memory leak và đề xuất tăng heap. Thread dump thấy {{main}} thread hoặc {{RMI TCP Connection}} thread gọi {{System.gc()}}.
+**Triệu chứng:** Từ **09:00-12:00 ngày 15/11/2026**, p99 API {{POST /api/order}} spike từ 100 ms lên **2.5-3 giây** mỗi 10 phút (09:00, 09:10, 09:20...). GC log: {{Pause Full (System.gc())}} 2800-3100ms. Heap used ổn định ~4 GB / 8 GB, young GC bình thường 20-40ms, không có Allocation Failure. Dev nghi memory leak và đề xuất tăng heap. Thread dump thấy {{main}} thread hoặc {{RMI TCP Connection}} thread gọi {{System.gc()}}.
 
 **Dữ liệu thu thập:** GC log JDK 17, thread dump, code tìm System.gc(), JVM flags RMI.`,
     artifacts: [
@@ -7792,10 +7792,10 @@ at vn.file.service.FileTransferService.copyWithDirectBuffer(FileTransferService.
 [2026-11-15T09:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 8192M
 [2026-11-15T09:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 8192M
 ... (young GC bình thường mỗi 2-3s, pause 20-40ms, heap 3-4 GB / 8 GB) ...
-[2026-11-15T09:00:01.100+0700][1.100s][info][gc] GC(100) Pause Full (System) 4200M->3800M(8192M) 2850.210ms
-[2026-11-15T09:10:01.200+0700][601.200s][info][gc] GC(101) Pause Full (System) 4100M->3750M(8192M) 3100.450ms
-[2026-11-15T09:20:01.300+0700][1201.300s][info][gc] GC(102) Pause Full (System) 4150M->3820M(8192M) 2900.112ms
-[2026-11-15T09:30:01.400+0700][1801.400s][info][gc] GC(103) Pause Full (System) 4200M->3800M(8192M) 2750.889ms
+[2026-11-15T09:00:01.100+0700][1.100s][info][gc] GC(100) Pause Full (System.gc()) 4200M->3800M(8192M) 2850.210ms
+[2026-11-15T09:10:01.200+0700][601.200s][info][gc] GC(101) Pause Full (System.gc()) 4100M->3750M(8192M) 3100.450ms
+[2026-11-15T09:20:01.300+0700][1201.300s][info][gc] GC(102) Pause Full (System.gc()) 4150M->3820M(8192M) 2900.112ms
+[2026-11-15T09:30:01.400+0700][1801.400s][info][gc] GC(103) Pause Full (System.gc()) 4200M->3800M(8192M) 2750.889ms
 ... (lặp lại mỗi 10 phút, heap không giảm đáng kể sau Full GC) ...`
       },
       {
@@ -7813,7 +7813,7 @@ at vn.file.service.FileTransferService.copyWithDirectBuffer(FileTransferService.
    at sun.rmi.transport.DGCClient$DirectorEntry$1.run(DGCClient.java:...)
    at java.security.AccessController.doPrivileged(Native Method)
    ...
-# GC log ghi Pause Full (System) mỗi 10 phút, khớp với HealthMonitor.runCheck và RMI DGC interval`
+# GC log ghi Pause Full (System.gc()) mỗi 10 phút, khớp với HealthMonitor.runCheck và RMI DGC interval`
       },
       {
         name: 'HealthMonitor.java',
@@ -7852,23 +7852,23 @@ public class HealthMonitor {
       }
     ],
     questions: [
-      'Tại sao Pause Full (System) xảy ra mỗi 10 phút dù heap chỉ 4 GB / 8 GB, không có Allocation Failure?',
+      'Tại sao Pause Full (System.gc()) xảy ra mỗi 10 phút dù heap chỉ 4 GB / 8 GB, không có Allocation Failure?',
       'GC Cause "System" khác gì với "Allocation Failure" và "Concurrent Mode Failure"?',
       'Từ thread dump, tìm ra ai gọi System.gc(). Giải thích RMI DGC để gọi System.gc() như thế nào.',
       'Sửa ngắn hạn và dài hạn. -XX:+DisableExplicitGC, tắt RMI DGC, hay xóa System.gc() trong code?'
     ],
     hints: [
-      'GC log: Pause Full (System) mỗi 10 phút (09:00, 09:10, 09:20...), heap 4 GB / 8 GB ổn định, không Allocation Failure.',
+      'GC log: Pause Full (System.gc()) mỗi 10 phút (09:00, 09:10, 09:20...), heap 4 GB / 8 GB ổn định, không Allocation Failure.',
       'Thread dump: {{main}} thread tại {{System.gc()}} (HealthMonitor.java:42) và {{RMI TCP Connection}} tại {{DGCClient}}.',
       'JDK 17: System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời. Nếu legacy bật {{-XX:+DisableExplicitGC}} thì System.gc() bị bỏ qua, Full GC không chạy.',
       'RMI DGC: {{-Dsun.rmi.dgc.client.gcInterval}} mặc định 3600000 ms (1 giờ). Nếu đặt ngắn (vd: 600000 ms = 10 phút) → RMI gọi System.gc() mỗi 10 phút trên mọi instance.'
     ],
-    answer: `**Tóm tắt:** Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, {{Pause Full (System)}} 2.8-3.1 giây, p99 API spike. Heap used ổn định ~4 GB / 8 GB, young GC bình thường, không Allocation Failure → **không phải heap đầy, không phải memory leak**. Nguyên nhân: {{HealthMonitor.runCheck()}} gọi {{System.gc()}} định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời. Sửa gốc: (1) Xóa {{System.gc()}} trong code (HealthMonitor), (2) Tắt RMI DGC hoặc đặt interval dài ({{-Dsun.rmi.dgc.client.gcInterval}} lớn), (3) Nếu cần trigger GC, dùng {{JMX}} hoặc {{jcmd GC.run}} thủ công thay vì System.gc() trong code.
+    answer: `**Tóm tắt:** Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, {{Pause Full (System.gc())}} 2.8-3.1 giây, p99 API spike. Heap used ổn định ~4 GB / 8 GB, young GC bình thường, không Allocation Failure → **không phải heap đầy, không phải memory leak**. Nguyên nhân: {{HealthMonitor.runCheck()}} gọi {{System.gc()}} định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời. Sửa gốc: (1) Xóa {{System.gc()}} trong code (HealthMonitor), (2) Tắt RMI DGC hoặc đặt interval dài ({{-Dsun.rmi.dgc.client.gcInterval}} lớn), (3) Nếu cần trigger GC, dùng {{JMX}} hoặc {{jcmd GC.run}} thủ công thay vì System.gc() trong code.
 
 ### Nguyên nhân gốc
 
 1. **System.gc() là gợi ý, không phải lệnh:** {{System.gc()}} gợi ý JVM chạy Full GC. JVM có thể bỏ qua (nếu -XX:+DisableExplicitGC) hoặc honor (chạy Full GC stop-the-world). G1 thường honor System.gc() khi không bị disable.
-2. **GC Cause "System":** GC log ghi {{Pause Full (System)}} → Full GC do code hoặc JMX yêu cầu, **không phải do heap đầy**. Phân biệt với {{Pause Full (Allocation Failure)}} (heap đầy, alloc không kịp) và {{Pause Full (Concurrent Mode Failure)}} (marking không kịp).
+2. **GC Cause "System":** GC log ghi {{Pause Full (System.gc())}} → Full GC do code hoặc JMX yêu cầu, **không phải do heap đầy**. Phân biệt với {{Pause Full (Allocation Failure)}} (heap đầy, alloc không kịp) và {{Pause Full (Concurrent Mode Failure)}} (marking không kịp).
 3. **HealthMonitor gọi System.gc():** {{HealthMonitor.runCheck()}} (line 42) gọi {{System.gc()}} trước khi lấy heap metric. Mỗi 10 phút (theo scheduler) → Full GC 3 giây, dừng toàn bộ ứng dụng.
 4. **RMI DistributedGC:** RMI DGCClient gọi System.gc() theo {{-Dsun.rmi.dgc.client.gcInterval}}. Nếu interval ngắn (vd: 10 phút) → Full GC đồng bộ. JDK 17+ tắt RMI theo mặc định, nhưng legacy code hoặc ứng dụng cũ vẫn bật.
 5. **JDK 17 System.gc():** Mặc định JDK 17 **không disable** System.gc() → System.gc() được honor, G1 chạy Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua System.gc(), hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời thay vì Full GC.
@@ -7878,7 +7878,7 @@ public class HealthMonitor {
 
 | Artifact | Dòng trích | Ý nghĩa |
 |---|---|---|
-| GC log | {{Pause Full (System)}} GC(100-103) | Full GC do System.gc(), không phải Allocation Failure |
+| GC log | {{Pause Full (System.gc())}} GC(100-103) | Full GC do System.gc(), không phải Allocation Failure |
 | GC log | 4200M->3800M, 4100M->3750M | Heap giảm ít, về ổn định → không leak |
 | Thread dump | {{System.gc()}} tại {{HealthMonitor.java:42}} (main thread) | Code gọi System.gc() định kỳ |
 | Thread dump | {{DGCClient$DirectorEntry$1.run}} (RMI thread) | RMI DGC gọi System.gc() |
@@ -7906,25 +7906,25 @@ public class HealthMonitor {
 
 2. **Nếu cần trigger GC điều khiển:** Dùng {{jcmd GC.run}} hoặc JMX {{GarbageCollectorMXBean}} thủ động, **không để trong code produkcja**.
 
-3. **Giám sát GC cause:** Alert khi GC log có {{Pause Full (System)}} → tìm nguồn gọi System.gc().
+3. **Giám sát GC cause:** Alert khi GC log có {{Pause Full (System.gc())}} → tìm nguồn gọi System.gc().
 
 ### Phòng ngừa
 
 - **Code review:** Cấm {{System.gc()}} và {{Runtime.getRuntime().gc()}} trong code production. Không dùng {{-XX:+DisableExplicitGC}} để che giấu việc gọi System.gc() trong code.
 - **Static analysis:** SpotBugs/SonarQube rule detect {{System.gc()}} / {{Runtime.gc()}}. Custom rule detect {{-XX:+DisableExplicitGC}} trong JVM flags (để không che giấu System.gc()).
-- **Test:** Load test, quan sát GC log: không được có {{Pause Full (System)}} định kỳ. Thread dump khi spike p99.
-- **Monitoring:** Alert GC log có {{Pause Full (System)}}. Theo dõi GC cause qua {{jdk.GCPause}} (JFR) hoặc {{jvm_gc_pause_seconds_max}} (Prometheus).
+- **Test:** Load test, quan sát GC log: không được có {{Pause Full (System.gc())}} định kỳ. Thread dump khi spike p99.
+- **Monitoring:** Alert GC log có {{Pause Full (System.gc())}}. Theo dõi GC cause qua {{jdk.GCPause}} (JFR) hoặc {{jvm_gc_pause_seconds_max}} (Prometheus).
 - **JDK 17:** System.gc() được honor mặc định (Full GC stop-the-world). Nếu muốn bỏ qua, dùng {{-XX:+DisableExplicitGC}}; nếu muốn GC đồng thời, dùng {{-XX:+ExplicitGCInvokesConcurrent}}. Không tắt trừ khi có lý do đặc biệt.
 
 ### Trả lời mẫu khi phỏng vấn
 
-"Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, Pause Full (System) 2.8-3.1 giây, p99 spike. Heap ổn định 4 GB / 8 GB, không Allocation Failure → không phải heap đầy, không leak. Nguyên nhân: HealthMonitor.runCheck() gọi System.gc() định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Sửa: xóa System.gc() trong code, tắt RMI DGC hoặc đặt interval dài. Nếu cần trigger GC, dùng jcmd GC.run hoặc JMX thủ động, không để trong code production."
+"Hệ thống đơn hàng heap 8 GB, G1GC. Mỗi 10 phút, Pause Full (System.gc()) 2.8-3.1 giây, p99 spike. Heap ổn định 4 GB / 8 GB, không Allocation Failure → không phải heap đầy, không leak. Nguyên nhân: HealthMonitor.runCheck() gọi System.gc() định kỳ, và/hoặc RMI DistributedGC (DGCClient) gọi System.gc() theo interval. JDK 17 System.gc() được honor mặc định → Full GC stop-the-world. Sửa: xóa System.gc() trong code, tắt RMI DGC hoặc đặt interval dài. Nếu cần trigger GC, dùng jcmd GC.run hoặc JMX thủ động, không để trong code production."
 
-> Senior tip: **System.gc() trong code production là "anti-pattern kinh điển"**. Nó gợi ý Full GC stop-the-world, làm p99 spike, không giải quyết bất kỳ vấn đề gì. JDK 17 honor System.gc() mặc định (Full GC stop-the-world), hãy xóa System.gc() khỏi code. Nếu cần xem heap usage, JMX / ManagementFactory trả về ngay, không cần System.gc() trước. RMI DGC là nguồn gọi System.gc() ẩn - kiểm tra -Dsun.rmi.dgc.*.GCInterval. GC log ghi Pause Full (System) là dấu hiệu rõ ràng: hãy tìm nguồn gọi, đừng trách heap.`,
+> Senior tip: **System.gc() trong code production là "anti-pattern kinh điển"**. Nó gợi ý Full GC stop-the-world, làm p99 spike, không giải quyết bất kỳ vấn đề gì. JDK 17 honor System.gc() mặc định (Full GC stop-the-world), hãy xóa System.gc() khỏi code. Nếu cần xem heap usage, JMX / ManagementFactory trả về ngay, không cần System.gc() trước. RMI DGC là nguồn gọi System.gc() ẩn - kiểm tra -Dsun.rmi.dgc.*.GCInterval. GC log ghi Pause Full (System.gc()) là dấu hiệu rõ ràng: hãy tìm nguồn gọi, đừng trách heap.`,
 
     rubric: [
       'Giải thích đúng cơ chế: System.gc() là gợi ý Full GC, G1 thường honor nếu không bị DisableExplicitGC. GC Cause "System" khác Allocation Failure / Concurrent Mode Failure.',
-      'Dẫn chứng: GC log Pause Full (System) mỗi 10 phút, heap 4 GB / 8 GB ổn định, không Allocation Failure. Thread dump: System.gc() tại HealthMonitor.java:42 và DGCClient (RMI).',
+      'Dẫn chứng: GC log Pause Full (System.gc()) mỗi 10 phút, heap 4 GB / 8 GB ổn định, không Allocation Failure. Thread dump: System.gc() tại HealthMonitor.java:42 và DGCClient (RMI).',
       'Giải thích JDK 17: System.gc() được honor mặc định → Full GC stop-the-world. Dùng {{-XX:+DisableExplicitGC}} để bỏ qua, hoặc {{-XX:+ExplicitGCInvokesConcurrent}} để GC đồng thời.',
       'Chỉ đúng gốc rễ: HealthMonitor.runCheck() gọi System.gc(), RMI DGC interval ngắn.',
       'Đề xuất có chiều sâu: xóa System.gc() trong code, giữ DisableExplicitGC, tắt RMI DGC / interval dài, dùng jcmd GC.run nếu cần; giải thích vì sao tăng heap không giúp (không phải heap đầy).'
@@ -12582,5 +12582,330 @@ spring.devtools.restart.exclude=META-INF
     'Đề xuất sửa đúng: tắt DevTools trên staging/production (spring.devtools.restart.enabled=false, chạy jar đóng gói, mỗi deploy là một JVM mới); ở máy dev giữ DevTools thì cắt tham chiếu giữ loader cũ (thread/executor dừng khi context close, gỡ static/ThreadLocal); tăng heap vô hiệu vì Metaspace ngoài heap, đổi trần Metaspace chỉ trì hoãn OOM.'
   ],
   tags: ['gc', 'metaspace', 'full-gc', 'metadata-gc-threshold', 'devtools', 'restartclassloader', 'jdk17']
+},
+{
+  id: 'lab-gc-066',
+  category: 'gc',
+  title: 'System.gc() gọi trực tiếp từ agent giám sát gây Full GC lặp mỗi 5 phút',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **order-processor** (Spring Boot 3.2, JDK 17.0.11, G1, {{-Xms24g -Xmx24g}}) chạy trên Kubernetes, xử lý đơn hàng, SLA p99 dưới 500 ms. Dữ liệu sống ổn định khoảng 18 GB. Một agent giám sát (hoặc thư viện thứ ba) gọi {{System.gc()}} định kỳ mỗi 5 phút qua JMX hoặc code, gây ra Full GC stop-the-world mỗi lần. p99 vọt từ 300 ms lên 4-5 giây trong vài giây, rồi bình thường lại. Heap sau GC ổn định ~18 GB, không OOM. Dev on-call nghi "heap leak" và đề xuất tăng heap 32 GB.
+
+**Triệu chứng:** Từ 14:00 đến 14:30 ngày 10/02/2027, Full GC xuất hiện mỗi 5 phút, mỗi lần 3,5-4,5 giây, chỉ trên một số pod có agent cài. Pod không có agent không có Full GC. GC log ghi nguyên nhân {{System}}.
+
+**Dữ liệu thu thập:** GC log, jstack luồng gọi System.gc, jcmd GC.runHeapInspection, và đoạn code hoặc cấu hình agent.`,
+  artifacts: [
+    {
+      name: 'gc-system-gc.log',
+      lang: 'text',
+      content: `[2027-02-10T14:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-02-10T14:00:00.012+0700][0.012s][info][gc,init] CPUs: 8 total, 8 available
+[2027-02-10T14:00:00.012+0700][0.012s][info][gc,init] Memory: 32768M
+[2027-02-10T14:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 24G
+[2027-02-10T14:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 24G
+... (young GC bình thường trước 14:00) ...
+[2027-02-10T14:00:15.340+0700][915.340s][info][gc] GC(120) Pause Full (System.gc()) 22500M->18100M(24576M) 3620.440ms
+[2027-02-10T14:05:15.560+0700][1455.560s][info][gc] GC(121) Pause Full (System.gc()) 22600M->18200M(24576M) 3850.220ms
+[2027-02-10T14:10:15.780+0700][1995.780s][info][gc] GC(122) Pause Full (System.gc()) 22700M->18150M(24576M) 4120.110ms
+[2027-02-10T14:15:16.000+0700][2536.000s][info][gc] GC(123) Pause Full (System.gc()) 22800M->18250M(24576M) 3980.770ms
+... (lặp lại mỗi 5 phút, heap sau GC ổn định ~18 GB) ...`
+    },
+    {
+      name: 'jstack-system-gc.txt',
+      lang: 'text',
+      content: `"Attach Listener" #5 daemon prio=9 os_prio=31 tid=0x00007f8a1c00a000 nid=0x1234 waiting on condition [0x00007f8a1c00a000]
+   java.lang.Thread.State: TIMED_WAITING (on object monitor)
+	at java.lang.Object.wait(Native Method)
+	at java.lang.Object.wait(Object.java:502)
+	at sun.misc.Signal$1.run(Signal.java:213)
+	at java.lang.Thread.run(Thread.java:834)
+
+"Signal Dispatcher" #4 daemon prio=9 os_prio=31 tid=0x00007f8a1c009800 nid=0x1235 runnable [0x00007f8a1c009800]
+   java.lang.Thread.State: RUNNABLE
+
+"monitoring-agent-gc" #23 prio=5 os_prio=31 tid=0x00007f8a1b123000 nid=0x1236 runnable [0x00007f8a1b123000]
+   java.lang.Thread.State: RUNNABLE
+	at vn.monitor.AgentScheduler.lambda$scheduleGc$0(AgentScheduler.java:42)
+	at vn.monitor.AgentScheduler$$Lambda$123.run(Unknown Source)
+	at java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:539)
+	at java.util.concurrent.FutureTask.run$$Lambda$.../Unknown Source
+	at java.util.concurrent.ScheduledThreadPoolExecutor$ScheduledFutureTask.run(ScheduledThreadPoolExecutor.java:305)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1149)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:834)
+
+"Finalizer" #3 daemon prio=8 os_prio=31 tid=0x00007f8a1c008800 nid=0x1237 in Object.wait() [0x00007f8a1c008800]
+   java.lang.Thread.State: WAITING (on object monitor)
+	at java.lang.Object.wait(Native Method)
+	at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:155)
+	at java.lang.ref.Finalizer$FinalizerThread.run(Finalizer.java:171)`
+
+    },
+    {
+      name: 'agent-config.yaml',
+      lang: 'text',
+      content: `# Cấu hình agent giám sát order-processor
+agent:
+  name: monitoring-agent
+  jmx:
+    enabled: true
+  gc:
+    # Gọi System.gc() mỗi 5 phút để "dọn rác bộ nhớ" (SAI)
+    enabled: true
+    intervalSeconds: 300
+    reason: "periodic cleanup"
+  metrics:
+    port: 9090
+`
+    }
+  ],
+  questions: [
+    'Tại sao p99 vọt lên 4-5 giây mỗi 5 phút, nhưng heap sau GC ổn định ~18 GB và không OOM? Đây có phải heap leak không?',
+    'Dẫn chứng từ GC log: nguyên nhân {{System.gc()}} của Pause Full, heap trước/sau Full GC, và khoảng cách 5 phút giữa các lần.',
+    'Dẫn chứng từ jstack: luồng nào gọi System.gc(), và tại sao Full GC stop-the-world trên heap 24 GB kéo dài 3,5-4,5 giây?',
+    'Sửa ngắn hạn và dài hạn, tại sao -XX:+DisableExplicitGC giúp, và tăng heap 32 GB có giải quyết gốc không?'
+  ],
+  hints: [
+    'GC log ghi {{Pause Full (System.gc())}} → Full GC được kích hoạt bởi System.gc(), không phải do hết heap hay Allocation Failure.',
+    'jstack cho thấy luồng {{monitoring-agent-gc}} gọi {{System.gc()}} qua {{AgentScheduler.java:42}}, chạy theo lịch trình mỗi 5 phút.',
+    'Heap sau GC ổn định ~18 GB ở mọi lần Full GC → không phải leak, là dữ liệu sống thật. Full GC chỉ dọn sạch rác tạm thời, heap về mức cũ ngay.',
+    '-XX:+DisableExplicitGC làm JVM bỏ qua các gọi System.gc() (trừ khi dùng jcmd GC.run), -XX:+ExplicitGCInvokesConcurrent chuyển thành concurrent GC ngắn hơn.'
+  ],
+  answer: `**Tóm tắt:** Một agent giám sát gọi {{System.gc()}} định kỳ mỗi 5 phút trên các pod order-processor. Mỗi lần gọi kích hoạt **Pause Full (System.gc())** stop-the-world trên heap 24 GB, pause 3,5-4,5 giây, p99 vọt lên 4-5 giây. Heap sau GC ổn định khoảng 18 GB ở mọi lần → không phải heap leak, là dữ liệu sống thật. Sửa gốc: tìm và bỏ qua các gọi {{System.gc()}}, dùng {{-XX:+DisableExplicitGC}} hoặc {{-XX:+ExplicitGCInvokesConcurrent}}, và cấu hình agent không gọi GC định kỳ. Tăng heap 32 GB chỉ làm Full GC lâu hơn, không chữa gốc.
+
+**Nguyên nhân gốc**
+
+1. **System.gc() gọi trực tiếp:** Agent giám sát gọi {{System.gc()}} mỗi 5 phút. Đây là yêu cầu JVM chạy Full GC ngay lập tức, không liên quan đến mức sử dụng heap. Một số thư viện thứ ba (RMI, JMX, một số APM agent) cũng có hành vi tương tự.
+2. **Full GC stop-the-world trên heap lớn:** Với heap 24 GB và dữ liệu sống 18 GB, Full GC phải quét và nén toàn bộ heap. Thời gian pause tỷ lệ với kích thước heap và dữ liệu sống: 3,5-4,5 giây mỗi lần.
+3. **Lặp lại định kỳ:** Agent gọi mỗi 5 phút → Full GC mỗi 5 phút → p99 spike mỗi 5 phút. Chỉ pod có agent mới bị, pod không agent bình thường → hiện tượng trông "ngẫu nhiên" khi nhìn toàn dịch vụ.
+
+**Dẫn chứng (trích dòng cụ thể)**
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{GC(120) Pause Full (System.gc()) 22500M->18100M(24576M) 3620.440ms}} | Full GC do System.gc(), pause 3,6 giây, heap về 18 GB |
+| GC log | {{GC(121) Pause Full (System.gc()) ... 14:05:15}} | Lặp lại mỗi 5 phút chính xác |
+| GC log | Heap sau GC 18100M, 18200M, 18150M, 18250M | ổn định ~18 GB, không tăng dần → không leak |
+| jstack | {{vn.monitor.AgentScheduler.lambda$scheduleGc$0(AgentScheduler.java:42)}} | Luồng agent gọi System.gc() |
+| jstack | Luồng {{monitoring-agent-gc}} trạng thái RUNNABLE | Agent đang chạy, không bị treo |
+| agent-config.yaml | {{gc.enabled: true, intervalSeconds: 300}} | Cấu hình agent gọi GC mỗi 5 phút |
+
+**Cách sửa**
+
+**Ngắn hạn (triệt despl ngay):**
+
+1. **Bật {{-XX:+DisableExplicitGC}}:** JVM bỏ qua tất cả các gọi {{System.gc()}} từ ứng dụng (trừ khi dùng {{jcmd GC.run}} thủ công). Thêm vào JAVA_OPTS:
+~~~yaml
+JAVA_OPTS: -Xms24g -Xmx24g -XX:+UseG1GC -XX:+DisableExplicitGC
+~~~
+
+2. **Hoặc {{-XX:+ExplicitGCInvokesConcurrent}}:** Chuyển System.gc() thành concurrent GC (không stop-the-world hoàn toàn), pause ngắn hơn. Có thể dùng kết hợp:
+~~~yaml
+JAVA_OPTS: -Xms24g -Xmx24g -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent -XX:G1RSetUpdatingPauseTimePercent=10
+~~~
+
+**Dài hạn (sửa gốc):**
+
+1. **Tìm và xóa gọi {{System.gc()}}:** Tìm trong code và dependencies:
+~~~bash
+grep -rn "System.gc()" --include="*.java" .
+grep -rn "Runtime.getRuntime().gc()" --include="*.java" .
+~~~
+2. **Cấu hình agent:** Tắt tùy chọn "gọi GC định kỳ" trong agent giám sát, hoặc thay bằng metric thu thập không can thiệp vào JVM.
+ 3. **Giám sát GC cause:** Theo dõi GC log, alert khi xuất hiện Pause Full với cause là {{System.gc()}}.
+
+**Tại sao tăng heap 32 GB không giải quyết gốc:** Full GC trên heap 32 GB với dữ liệu sống 18 GB sẽ kéo dài **6-8 giây** thay vì 3,5-4,5 giây, lâu hơn. Vẫn có pause mỗi 5 phút do System.gc(). Gốc là gọi GC trực tiếp, không phải heap nhỏ.
+
+**Phòng ngừa**
+
+- Code review: cấm gọi {{System.gc()}} và {{Runtime.getRuntime().gc()}} trong code ứng dụng, tìm bằng grep.
+- Alert GC cause: nếu GC log có {{Pause Full (System.gc())}} → thông báo ngay, đây là dấu hiệu gọi GC trực tiếp.
+- Kiểm tra agent/thư viện thứ ba: xem có tùy chọn bật/tắt gọi GC định kỳ không, tắt nếu có.
+- Dùng {{jcmd GC.run}} thay vì {{System.gc()}} khi cần buộc GC thủ công (chỉ trong môi trường test).
+- Theo dõi p99 theo từng pod: nếu một nhóm pod có spike định kỳ và nhóm khác không, nghi agent/config khác nhau.
+
+> Senior tip: System.gc() là "nút bấm Full GC" mà bất cứ ai cũng có thể nhấn — agent giám sát, thư viện thứ ba, hoặc dev cố ý gọi để "dọn rác". Trên heap lớn (10 GB+), mỗi lần nhấn là dừng toàn bộ ứng dụng vài giây. Khi p99 spike định kỳ mà heap sau GC không tăng, hãy nhìn GC cause trước khi nghi leak: cause là {{System.gc()}} có nghĩa là có người (hay cái gì đó) đang gọi System.gc(). Cách xử lý là DisableExplicitGC và tìm nguồn gọi, chứ không tăng heap.`,
+  rubric: [
+    'Phân biệt đúng: Pause Full (System.gc()) là do System.gc() gọi trực tiếp, không phải heap leak hay Allocation Failure; heap sau GC ổn định ~18 GB chứng minh không leak.',
+    'Dẫn chứng GC log: nguyên nhân {{System.gc()}}, pause 3,5-4,5 giây, lặp lại mỗi 5 phút, heap sau GC không tăng dần.',
+    'Dẫn chứng jstack: luồng {{monitoring-agent-gc}} gọi {{System.gc()}} qua {{AgentScheduler.java:42}}, cấu hình agent intervalSeconds: 300.',
+    'Đề xuất sửa đúng: -XX:+DisableExplicitGC (ngắn hạn), tìm và xóa gọi System.gc() + cấu hình agent không gọi GC (dài hạn); giải thích tăng heap 32 GB làm Full GC lâu hơn, không chữa gốc.',
+    'Phòng ngừa: grep cấm System.gc()/Runtime.gc(), alert GC cause System.gc(), theo dõi p99 theo từng pod.'
+  ],
+  tags: ['system-gc', 'explicit-gc', 'full-gc', 'stop-the-world', 'disable-explicit-gc', 'monitoring-agent', 'jdk17', 'gc-tuning']
+},
+{
+  id: 'lab-gc-067',
+  category: 'gc',
+  title: 'Lớp có finalize() nhiều đối tượng, hàng đợi Finalizer tràn, Old Gen tăng và Full GC lặp',
+  level: 'senior',
+  scenario: `**Bối cảnh:** Service **file-processing** (Spring Boot 3.2, JDK 17.0.11, G1, {{-Xms8g -Xmx8g}}) xử lý tệp log lớn. Mỗi tệp được đóng gói trong một đối tượng {{ProcessedFile}} có phương thức {{finalize()}} ghi log khi đối tượng bị hủy. Service tạo hàng triệu đối tượng {{ProcessedFile}} mỗi giờ nhưng không gọi close() rõ ràng, dựa vào garbage collector. Luồng Finalizer không xử lý kịp số lượng đối tượng cần finalize, hàng đợi Finalizer tràn, các đối tượng vẫn sống trong Old Gen vì chưa được finalize.
+
+**Triệu chứng:** Sau 6-8 giờ chạy, Old Gen tăng từ 2 GB lên 6 GB / 8 GB. Full GC xuất hiện liên tục, mỗi lần 1,5-2 giây, nhưng Old Gen chỉ giảm nhẹ. p99 API xử lý tệp tăng từ 100 ms lên 2-3 giây. Không có OutOfMemoryError. Dev nghi "memory leak" và đề xuất tăng heap 16 GB.
+
+**Dữ liệu thu thập:** GC log, jstack luồng Finalizer và Reference Handler, mã nguồn {{ProcessedFile}}.`,
+  artifacts: [
+    {
+      name: 'gc-finalizer.log',
+      lang: 'text',
+      content: `[2027-02-15T08:00:00.012+0700][0.012s][info][gc,init] Version: 17.0.11+7 (release)
+[2027-02-15T08:00:00.012+0700][0.012s][info][gc,init] CPUs: 4 total, 4 available
+[2027-02-15T08:00:00.012+0700][0.012s][info][gc,init] Memory: 16384M
+[2027-02-15T08:00:00.012+0700][0.012s][info][gc,init] Heap Min Capacity: 8G
+[2027-02-15T08:00:00.012+0700][0.012s][info][gc,init] Heap Max Capacity: 8G
+... (Old Gen tăng đều) ...
+[2027-02-15T14:00:00.340+0700][21600.340s][info][gc] GC(800) Pause Young (Normal) (G1 Evacuation Pause) 4500M->2100M(8192M) 12.401ms
+[2027-02-15T14:05:00.560+0700][21900.560s][info][gc] GC(801) Pause Full (Allocation Failure) 6200M->5900M(8192M) 1650.440ms
+[2027-02-15T14:10:00.780+0700][22200.780s][info][gc] GC(802) Pause Full (Allocation Failure) 6300M->6000M(8192M) 1720.220ms
+[2027-02-15T14:15:01.000+0700][22501.000s][info][gc] GC(803) Pause Full (Allocation Failure) 6400M->6100M(8192M) 1690.110ms
+... (Full GC lặp lại, Old Gen chỉ giảm nhẹ mỗi lần) ...`
+    },
+    {
+      name: 'jstack-finalizer.txt',
+      lang: 'text',
+      content: `"Finalizer" #3 daemon prio=8 os_prio=31 tid=0x00007f8a1c008800 nid=0x1237 in Object.wait() [0x00007f8a1c008800]
+   java.lang.Thread.State: WAITING (on object monitor)
+	at java.lang.Object.wait(Native Method)
+	at java.lang.ref.ReferenceQueue.remove(ReferenceQueue.java:155)
+	at java.lang.ref.Finalizer$FinalizerThread.run(Finalizer.java:171)
+
+"Reference Handler" #2 daemon prio=10 os_prio=31 tid=0x00007f8a1c007800 nid=0x1238 runnable [0x00007f8a1c007800]
+   java.lang.Thread.State: RUNNABLE
+	at java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+	at java.lang.ref.Reference$ReferenceHandler.run(Reference.java:193)
+
+"http-nio-8080-exec-5" #45 prio=5 os_prio=31 tid=0x00007f8a1b234000 nid=0x1239 runnable [0x00007f8a1b234000]
+   java.lang.Thread.State: RUNNABLE
+	at vn.fileprocess.ProcessedFile.<init>(ProcessedFile.java:28)
+	at vn.fileprocess.FileService.process(FileService.java:45)
+	at vn.fileprocess.FileController.upload(FileController.java:32)
+... (nhiều thread http-nio đang tạo ProcessedFile) ...`
+    },
+    {
+      name: 'ProcessedFile.java',
+      lang: 'text',
+      content: `package vn.fileprocess;
+
+import java.io.File;
+import java.io.IOException;
+
+public class ProcessedFile {
+    private final File file;
+    private final String fileId;
+
+    public ProcessedFile(File file) {
+        this.file = file;
+        this.fileId = file.getName();
+        // Không gọi close(), dựa vào finalize() để dọn dẹp
+    }
+
+    @Override
+    protected void finalize() throws Throwable {
+        try {
+            // Ghi log khi đối tượng bị hủy (không khuyến khích)
+            System.out.println("Finalizing " + fileId);
+        } finally {
+            super.finalize();
+        }
+    }
+}`
+    }
+  ],
+  questions: [
+    'Tại sao Old Gen tăng dù không có OutOfMemoryError, và tại sao Full GC lặp lại nhưng Old Gen chỉ giảm nhẹ?',
+    'Dẫn chứng từ GC log: Full GC (Allocation Failure) lặp lại, Old Gen 6200M->5900M, 6300M->6000M, 6400M->6100M, điều gì nói về đối tượng chưa được thu hồi?',
+    'Dẫn chứng từ jstack: luồng Finalizer đang ở trạng thái WAITING, tại sao nó không xử lý kịp hàng đợi?',
+    'Sửa ngắn hạn và dài hạn, tại sao tăng heap 16 GB không giải quyết gốc, và tại sao finalize() đã bị khuyên không dùng từ Java 9?'
+  ],
+  hints: [
+    'Đối tượng có finalize() không thể bị thu hồi ngay khi không còn tham chiếu; chúng vào hàng đợi Finalizer và chờ luồng Finalizer chạy finalize().',
+    'jstack: luồng Finalizer đang WAITING trên ReferenceQueue.remove(), có nghĩa là hàng đợi đang chờ xử lý, còn luồng Reference Handler đang RUNNABLE xử lý reference.',
+    'Full GC không thu hồi được đối tượng còn trong hàng đợi Finalizer (vẫn reachable từ ReferenceQueue), nên Old Gen chỉ giảm nhẹ sau mỗi lần GC.',
+    'finalize() đã được deprecated từ Java 9 (for removal) vì không thể dự đoán thời điểm chạy, không đảm bảo được gọi, và gây tải cho luồng Finalizer.'
+  ],
+  answer: `**Tóm tắt:** Service tạo hàng triệu đối tượng {{ProcessedFile}} có phương thức {{finalize()}}. Khi đối tượng không còn được tham chiếu, nó không bị thu hồi ngay mà được đưa vào hàng đợi Finalizer để chờ luồng Finalizer chạy {{finalize()}}. Luồng Finalizer không xử lý kịp tốc độ tạo đối tượng, hàng đợi tràn, hàng triệu đối tượng vẫn sống trong Old Gen. Full GC (Allocation Failure) lặp lại mỗi 1,5-2 giây nhưng Old Gen chỉ giảm nhẹ vì đối tượng chưa được finalize vẫn được xem là sống. Sửa gốc: không dùng {{finalize()}}, dùng {{try-with-resources}} và {{AutoCloseable}} để đóng tệp ngay lập tức, hoặc dùng {{Cleaner}} (Java 9+) thay thế. Tăng heap chỉ trì hoãn.
+
+**Nguyên nhân gốc**
+
+1. **finalize() delaying garbage collection:** Đối tượng có phương thức {{finalize()}} không thể bị thu hồi ngay khi unreachable. JVM đưa chúng vào hàng đợi Finalizer, luồng Finalizer chạy {{finalize()}} sau đó mới đánh dấu có thể thu hồi. Nếu tạo đối tượng nhanh hơn tốc độ xử lý của luồng Finalizer, hàng đợi tràn.
+2. **Hàng đợi Finalizer tràn:** Hàng triệu đối tượng {{ProcessedFile}} được tạo mỗi giờ, mỗi đối tượng vào hàng đợi Finalizer. Luồng Finalizer chỉ có một, xử lý tuần tự, không kịp theo kịp.
+3. **Đối tượng vẫn sống trong Old Gen:** Cho đến khi {{finalize()}} chạy xong, đối tượng vẫn reachable từ ReferenceQueue/hàng đợi Finalizer. Full GC không thu hồi được chúng → Old Gen chỉ giảm nhẹ sau mỗi lần GC.
+4. **Full GC lặp lại:** Old Gen ngày càng đầy do đối tượng chưa được finalize tích lũy, JVM kích hoạt Full GC (Allocation Failure) liên tục nhưng không giải phóng được nhiều bộ nhớ.
+
+**Dẫn chứng (trích dòng cụ thể)**
+
+| Artifact | Dòng trích | Ý nghĩa |
+|---|---|---|
+| GC log | {{GC(801) Pause Full (Allocation Failure) 6200M->5900M(8192M) 1650.440ms}} | Full GC 1,65 giây, Old Gen chỉ giảm 300 MB |
+| GC log | {{GC(802) Pause Full (Allocation Failure) 6300M->6000M(8192M) 1720.220ms}} | Lặp lại, Old Gen 6100-6400 MB, không về 2 GB |
+| GC log | Old Gen 6200M->5900M->6000M->6100M | Old Gen tăng dần, không quay về mức ban đầu 2 GB |
+| jstack | {{Finalizer ... WAITING (on object monitor)}} | Luồng Finalizer đang chờ, không xử lý kịp |
+| jstack | {{ReferenceHandler ... RUNNABLE}} | Xử lý reference nhưng Finalizer chậm hơn |
+| jstack | Nhiều thread {{http-nio-8080-exec-*}} tại {{ProcessedFile.<init>}} | Tạo đối tượng liên tục từ request HTTP |
+| ProcessedFile.java | {{protected void finalize() throws Throwable}} | Phương thức finalize() đã deprecated |
+
+**Cách sửa**
+
+**Ngắn hạn:**
+
+1. **Giảm tốc độ tạo đối tượng:** Tái sử dụng đối tượng {{ProcessedFile}} hoặc xử lý batch thay vì tạo mới mỗi tệp.
+2. **Gọi System.runFinalization() định kỳ (không khuyến khích production):** Buộc luồng Finalizer xử lý hàng đợi, nhưng chỉ là workaround tạm thời.
+
+**Dài hạn (sửa gốc):**
+
+1. **Không dùng {{finalize()}}:** {{finalize()}} đã bị deprecated (for removal) từ Java 9. Không thể dự đoán thời điểm chạy, không đảm bảo được gọi, và gây tải cho luồng Finalizer.
+2. **Dùng {{try-with-resources}} và {{AutoCloseable}}:** Đóng tệp ngay lập tức sau khi xử lý xong, không chờ GC:
+~~~java
+public class ProcessedFile implements AutoCloseable {
+    private final File file;
+    private final FileInputStream stream;
+
+    public ProcessedFile(File file) throws IOException {
+        this.file = file;
+        this.stream = new FileInputStream(file);
+    }
+
+    @Override
+    public void close() throws IOException {
+        stream.close();
+    }
+}
+
+// Sử dụng
+try (ProcessedFile pf = new ProcessedFile(file)) {
+    // xử lý tệp
+} // stream được đóng ngay lập tức, không cần finalize()
+~~~
+3. **Dùng {{Cleaner}} thay {{finalize()}} (Java 9+):** Nếu cần dọn dẹp tài nguyên native, dùng {{java.lang.ref.Cleaner}} với lambda dọn dẹp, controllable hơn và không gây tràn hàng đợi Finalizer:
+~~~java
+private static final Cleaner cleaner = Cleaner.create();
+private final Cleaner.Cleanable cleanable;
+
+public ProcessedFile(File file) {
+    this.file = file;
+    this.cleanable = cleaner.register(this, () -> {
+        // dọn dẹp tài nguyên
+    });
+}
+~~~
+
+**Tại sao tăng heap 16 GB không giải quyết gốc:** Heap 16 GB chỉ làm Old Gen to hơn, thời gian đến Full GC dài hơn (từ 6-8 giờ lên 12-16 giờ), nhưngFull GC vẫn xảy ra và pause lâu hơn (3-4 giây trên heap lớn). Đối tượng {{ProcessedFile}} chưa được finalize vẫn tích lũy, heap cuối cùng vẫn đầy. Gốc là {{finalize()}} giữ đối tượng trong Old Gen, phải bỏ phương thức này.
+
+**Phòng ngừa**
+
+- Code review: cấm dùng {{finalize()}} trong code production, tìm bằng grep finalize().
+- Thay bằng {{AutoCloseable}} + {{try-with-resources}} hoặc {{Cleaner}}.
+- Alert: Old Gen tăng đều > 100 MB/giờ trong 3 giờ liên tiếp, hoặc Full GC (Allocation Failure) xuất hiện > 5 lần trong 10 phút.
+- Theo dõi jstack luồng Finalizer: nếu luồng Finalizer luôn WAITING và hàng đợi ReferenceQueue dài, nghi tràn finalize().
+- Test tải: chạy xử lý tệp liên tục 8 giờ, theo dõi Old Gen growth và số lần Full GC.
+
+> Senior tip: {{finalize()}} là cái bẫy kinh điển của Java — đối tượng có finalize() không bao giờ bị thu hồi ngay lập tức, chúng phải qua hai vòng GC (một vòng để đưa vào hàng đợi Finalizer, một vòng sau khi finalize() chạy). Khi hàng triệu đối tượng có finalize() được tạo, luồng Finalizer đơn giản không kịp, Old Gen bị chiếm đóng bởi "đối tượng chờ chết", và Full GC liên tục không giải quyết được gì. Quy tắc: **bỏ finalize()**, dùng {{try-with-resources}} cho tài nguyên Java, {{Cleaner}} cho tài nguyên native. Từ Java 9, finalize() đã deprecated (for removal) và sẽ bị xóa trong phiên bản tương lai.`,
+  rubric: [
+    'Phân biệt đúng: finalize() làm đối tượng không thể thu hồi ngay, đưa vào hàng đợi Finalizer, luồng Finalizer không kịp xử lý, Old Gen tăng và Full GC lặp.',
+    'Dẫn chứng GC log: Full GC (Allocation Failure) lặp lại, Old Gen 6200M->5900M->6000M->6100M, không quay về 2 GB, pause 1,5-2 giây.',
+    'Dẫn chứng jstack: luồng Finalizer WAITING, nhiều thread http-nio đang tạo ProcessedFile, Object có finalize().',
+    'Đề xuất sửa đúng: bỏ finalize(), dùng try-with-resources/AutoCloseable hoặc Cleaner (Java 9+); giải thích tăng heap 16 GB chỉ trì hoãn và Full GC lâu hơn.',
+    'finalize() đã deprecated for removal từ Java 9, không thể dự đoán thời điểm chạy, không đảm bảo được gọi.'
+  ],
+  tags: ['finalize', 'finalizer', 'finalizer-queue', 'old-gen', 'full-gc', 'allocation-failure', 'autocloseable', 'cleaner', 'jdk9', 'jdk17', 'gc-tuning']
 }
 )

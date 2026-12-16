@@ -4519,6 +4519,8 @@ window.DATA_INDEX = {
     ["lab-gc-063","gc","Downstream chậm, retrystorm: log.debug nối payload 240 KB mỗi lần thử, young GC mỗi 300 ms","senior"],
     ["lab-gc-064","gc","Cache file Excel trong static Map không TTL: mảng byte[] 3 MB humongous tích lũy 20 ngày, Full GC lặp","senior"],
     ["lab-gc-065","gc","DevTools bật trên staging: nhiều RestartClassLoader cũ không unload được làm Metaspace tăng mãi, Full GC (Metadata GC Threshold) lặp","senior"],
+    ["lab-gc-066","gc","System.gc() gọi trực tiếp từ agent giám sát gây Full GC lặp mỗi 5 phút","senior"],
+    ["lab-gc-067","gc","Lớp có finalize() nhiều đối tượng, hàng đợi Finalizer tràn, Old Gen tăng và Full GC lặp","senior"],
     ["lab-sql-001","sql","Báo cáo giao dịch trong ngày quét 42 triệu dòng dù đã có index","senior"],
     ["lab-sql-002","sql","Đơn hàng seller console chậm dù optimizer đã dùng index","mid"],
     ["lab-sql-003","sql","Lịch sử giao dịch ví: 101 câu SQL cho một request","senior"],
