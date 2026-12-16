@@ -16182,6 +16182,242 @@ Một chuỗi bán lẻ xuất khoảng 12.000 hoá đơn mỗi ngày qua nhà c
     'Một số hoá đơn đã cấp nhưng tiến trình chết trước khi gửi: khoảng trống trong dãy số được giải thích với kiểm toán thế nào?'
   ],
   tags: ['e-invoice', 'tax-authority', 'invoice-chain', 'adjustment', 'unknown-state', 'reconciliation', 'system-design']
+},
+{
+  id: 'design-110',
+  topic: 'design',
+  level: 'mid',
+  q: 'Hệ thống đặt lịch khám cho 50 phòng khám: bệnh nhân chọn khung khám của bác sĩ, hệ thống giữ chỗ trong 15 phút chờ thanh toán, hết hạn thì giải phóng khung cho người khác. Bạn thiết kế giữ chỗ và xác nhận thanh toán sao cho không bán trùng một khung khám?',
+  a: `**Tóm tắt:** Mỗi khung khám (slot) là một dòng trạng thái TRỐNG → GIỮ (có hạn 15 phút) → ĐÃ ĐẶT. Giữ chỗ dùng **cập nhật có điều kiện** (conditional UPDATE): chỉ thành công khi slot còn TRỐNG, hoặc đang GIỮ nhưng đã quá hạn. Xác nhận thanh toán chỉ chuyển sang ĐÃ ĐẶT khi mã giữ chỗ khớp **và** slot chưa hết hạn. Hết hạn giữ chỗ tự giải phóng slot, không cần khóa phân tán.
+
+### Cái gì → vì sao cần
+- **Slot:** một khung 10–20 phút của một bác sĩ tại một phòng khám, xác định bởi (phòng khám, bác sĩ, thời gian bắt đầu).
+- **Trạng thái GIỮ:** khi bệnh nhân chọn slot, hệ thống giữ 15 phút để sang cổng thanh toán; trong lúc này slot không hiển thị là TRỐNG cho người khác, tránh hai người đặt cùng một khung.
+- **Cập nhật có điều kiện:** {{UPDATE appointment_slot SET status='HELD', hold_id=?, hold_until=? WHERE id=? AND (status='FREE' OR (status='HELD' AND hold_until < now()))}}. PostgreSQL khóa dòng khi cập nhật, giao dịch đến sau chờ và đánh giá lại điều kiện trên phiên bản mới → không có race condition (đua tranh) mà không cần lock riêng.
+- **Không cần distributed lock:** đặt lịch khám có tải thấp, phân chia theo phòng khám, một DB primary chịu được; distributed lock chỉ phù hợp khi mở bán vé concert với hàng trăm nghìn người cùng lúc (tình huống khác, đã có ở câu design-016).
+- **Hạn thanh toán ngắn hơn hold:** ví dụ hold 15 phút, link thanh toán hết hạn sau 12 phút, giảm ca "đã thanh toán nhưng hold đã hết".
+
+### Luồng xử lý từng bước
+1. Bệnh nhân chọn slot → hệ thống tạo pending payment, nhận {{holdId}}.
+2. Gọi {{holdSlot(slotId, holdId, holdUntil)}}: affected rows = 1 nghĩa là giữ thành công; = 0 nghĩa là slot đã bị người khác giữ, trả 409.
+3. Chuyển sang cổng thanh toán kèm {{holdId}} và idempotency key.
+4. Callback từ cổng thanh toán: {{confirmSlot(slotId, holdId)}} — chỉ chuyển ĐÃ ĐẶT khi {{hold_id}} khớp và {{hold_until > now()}}. Nếu affected rows = 0, hold đã hết hạn hoặc slot bị người khác giữ → không ép bán, tự động hoàn tiền.
+5. Job dọn dẹp giữ chỗ chạy mỗi 1–2 phút: {{UPDATE ... SET status='FREE', hold_id=NULL WHERE status='HELD' AND hold_until < now()}} — chỉ khớp những slot vẫn HELD và đã hết hạn, an toàn nếu chạy trùng.
+6. Nếu bệnh nhân thanh toán sau khi hold hết hạn (callback trễ): hệ thống hoàn tiền và thông báo, không bán trùng.
+
+### Mã Java (giản diện)
+~~~java
+public boolean holdSlot(long slotId, String holdId, Instant holdUntil) {
+    int rows = jdbcTemplate.update(
+        "UPDATE appointment_slot SET status = 'HELD', hold_id = ?, hold_until = ?"
+        + " WHERE id = ? AND (status = 'FREE' OR (status = 'HELD' AND hold_until < now()))",
+        holdId, holdUntil, slotId);
+    return rows == 1;
 }
 
+public boolean confirmSlot(long slotId, String holdId) {
+    int rows = jdbcTemplate.update(
+        "UPDATE appointment_slot SET status = 'BOOKED'"
+        + " WHERE id = ? AND hold_id = ? AND status = 'HELD' AND hold_until > now()",
+        slotId, holdId);
+    return rows == 1;
+}
+~~~
+{{holdUntil}} tính bằng {{now() + 15 phút}} trên cùng DB, tránh lệch giờ giữa ứng dụng và cơ sở dữ liệu.
+
+### Bảng trade-off
+| Cách giữ chỗ | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| Cột {{hold_until}} trong DB + job dọn dẹp | Transactional, đúng tuyệt đối, một nguồn sự thật | Ghi vào DB cho mỗi giữ/hủy | Phòng khám, tải giữ khá thấp |
+| Redis SET NX EX theo slot | Nhanh, TTL tự nhả | Redis không phải nguồn sự thật, vẫn cần ràng buộc DB khi xác nhận | Tải cực cao, chấp nhận có chỗ hiển thị stale |
+
+### Lỗi hay gặp trên production
+- Job dọn dẹp đọc danh sách slot HELD rồi cập nhật theo id mà **không kiểm tra lại** {{status = 'HELD'}} tại thời điểm ghi: nếu callback thanh toán vừa chuyển sang ĐÃ ĐẶT, job sẽ nhầm phóng lại slot đã bán → bán trùng. Phải dùng conditional UPDATE như trên.
+- Hold dài hơn link thanh toán: bệnh nhân trả xong nhưng slot đã hết hạn → không được ép bán, phải hoàn tiền.
+- Xuất sơ đồ khám từ cache không làm tươi sau khi giải phóng: bệnh nhân thấy slot TRỐNG nhưng đặt bị từ chối. Giải pháp: TTL cache ngắn (1–2 giây) hoặc pub/sub khi trạng thái đổi.
+- Bot giữ hàng loạt slot rồi bỏ: giới hạn số slot HELD mỗi bệnh nhân mỗi ngày, CAPTCHA, giữ thời gian ngắn.
+
+### Ví dụ đời thực
+Một chuỗi 50 phòng khám, khoảng 200 slot/phòng/ngày, giữ chỗ 15 phút. **Triệu chứng:** vào sáng thứ Bảy, khoảng 8% hẹn khám bị HELD quá hạn không thanh toán, đồng thời callback từ cổng thanh toán đến trễ 3 phút do mạng. Kênh cũ coi hết hạn là thất bại và tạo đơn mới, gây hơn 20 trường hợp hai đơn hợp lệ cho cùng một khung trong tháng. **Điều tra:** log booking service thấy 1.200 slot có {{hold_until < now()}} nhưng status vẫn HELD (job dọn chưa chạy), và 18 callback chuyển ĐÃ ĐẶT sau khi slot đã được người khác giữ. **Nguyên nhân gốc:** không có job dọn dẹp định kỳ, và callback không kiểm tra {{hold_until > now()}} trước khi xác nhận. **Xử lý:** (1) thêm job dọn dẹp HELD quá hạn mỗi 2 phút, chỉ cập nhật khi {{status='HELD' AND hold_until < now()}}; (2) callback chỉ xác nhận khi {{hold_id}} khớp và hold chưa hết, khác lại hoàn tiền; (3) cache sơ đồ khám TTL 2 giây. **Kết quả đo được:** sau một tháng, 0 khung khám bị bán hai lần, tỷ lệ slot HELD bị bỏ luôn dưới 5%.
+
+### Trả lời mẫu khi phỏng vấn
+"Khi thiết kế giữ chỗ khám cho 50 phòng khám, tôi bắt đầu từ một con số: khoảng 200 khung mỗi phòng mỗi ngày, giữ chỗ 15 phút, tải giữ khá thấp nên không cần distributed lock. Mỗi khung là một dòng trạng thái FREE → HELD → BOOKED. Giữ chỗ dùng conditional UPDATE: chỉ thành công khi slot còn FREE, hoặc HELD nhưng {{hold_until}} đã qua, PostgreSQL khóa dòng nên không có race condition. Xác nhận thanh toán dùng conditional UPDATE nữa: chỉ chuyển BOOKED khi {{hold_id}} khớp và {{hold_until > now()}}, nếu không thì hoàn tiền, không bao giờ ép bán sau khi hết hạn. Job dọn dẹp chạy mỗi 2 phút, chỉ giải phóng những slot vẫn HELD và đã quá hạn, nên chạy trùng cũng an toàn. Cache sơ đồ khám TTL ngắn để tránh hiển thị slot đã giải phóng. Trade-off: DB column đơn giản và transactional, Redis nhanh hơn nhưng vẫn cần ràng buộc DB khi xác nhận. Tôi cũng giới hạn số slot HELD mỗi bệnh nhân mỗi ngày để chặn bot giữ chỗ rồi bỏ."
+> Senior tip: thời gian giữ chỗ là quyết định kinh doanh, không chỉ kỹ thuật. Giữ dài thì bệnh nhân dễ bỏ quên, chỗ bị mắc kẹt; giữ ngắn thì bệnh nhân bận rộn chưa kịp thanh toán đã mất chỗ. Tôi thường chọn 15 phút cho khám thường, 10 phút cho khám gấp, và luôn để link thanh toán hết hạn sớm hơn hold 2–3 phút.`,
+  follow: [
+    'Bệnh nhân chọn 2–3 khung cùng lúc, giữ từng khung riêng hay giữ cả nhóm thành một đơn?',
+    'Callback thanh toán đến sau 10 phút nhưng hold chỉ 15 phút: bạn thiết kế lại thế nào?',
+    '50 phòng khám cùng một database: slot của phòng A có ảnh hưởng hiệu năng phòng B không?'
+  ],
+  tags: ['appointment', 'hold slot', 'TTL', 'conditional update', 'clinic'],
+  refs: [
+    { type: 'doc', title: 'PostgreSQL: Explicit Locking', url: 'https://www.postgresql.org/docs/current/explicit-locking.html' },
+  ]
+},
+{
+  id: 'design-111',
+  topic: 'design',
+  level: 'senior',
+  q: 'Thiết kế lịch bác sĩ cho chuỗi 50 phòng khám: mỗi bác sĩ có giờ làm việc khác nhau theo từng ngày, thời gian khám tùy loại (khám lại 10 phút, khám đầu 20 phút), nghỉ trưa và nghỉ phép. Bạn sinh khung khám trước hay tính khi cần, và xử lý nghỉ phép bác sĩ như thế nào?',
+  a: `**Tóm tắt:** Lịch bác sĩ là bộ khung khám lặp lại theo tuần: mỗi bác sĩ tại mỗi phòng khám có khung làm việc (giờ vào, giờ ra, giờ nghỉ) và thời gian khám theo loại khám. Hệ thống sinh slot trước N tuần (ví dụ 4 tuần) vào bảng {{appointment_slot}}, đánh chỉ mục để tìm slot trống nhanh; khi bác sĩ nghỉ phép, chặn các slot trong khoảng và xử lý hẹn đã đặt (hủy tự động hoặc chuyển sang bác sĩ khác), rồi thông báo bệnh nhân.
+
+### Cái gì → vì sao cần
+- **Khung làm việc tuần:** mỗi bác sĩ tại mỗi phòng khám có các ca làm việc theo thứ trong tuần (ví dụ thứ 2–6: 7h00–11h30 và 13h00–17h00, chủ nhật nghỉ), plus giờ nghỉ trưa không tạo slot.
+- **Thời gian khám theo loại:** khám lại 10 phút, khám đầu 20 phút, khám chuyên khoa 30 phút — slot phải có độ dài phù hợp, không dùng khung cố định cho mọi loại.
+- **Sinh trước N tuần:** hiển thị lịch 4 tuần trước trên app, bệnh nhân chọn trước; sau mỗi tuần mới, tự sinh thêm một tuần để cửa sổ hiển thị luôn 4 tuần.
+- **Nghỉ phép:** chặn slot trong ngày nghỉ (status BLOCKED); với slot đã có bệnh nhân đặt, hệ thống phải xử lý: hủy tự động và thông báo, hoặc chuyển sang bác sĩ khác cùng chuyên khoa, không được để slot BLOCKED mãi mà không xử lý.
+
+### Mô hình dữ liệu
+~~~text
+doctor_schedule: (doctor_id, clinic_id, day_of_week, start_at, end_at, break_start, break_end, is_off)
+appointment_slot: (id, doctor_id, clinic_id, start_at, end_at, visit_type, status, booking_id, version)
+-- UNIQUE(doctor_id, clinic_id, start_at, visit_type) chặn sinh trùng slot cùng loại
+-- Index (doctor_id, clinic_id, start_at) để tìm slot trống trong khoảng thời gian
+~~~
+
+### Tìm slot trống
+~~~sql
+SELECT id, start_at, end_at FROM appointment_slot
+WHERE doctor_id = ? AND clinic_id = ? AND status = 'FREE'
+  AND start_at >= ? AND start_at < ?
+ORDER BY start_at
+LIMIT 50;
+~~~
+Chỉ mục composite giúp truy vấn chỉ quét các slot của bác sĩ trong khoảng, không quét toàn bộ bảng.
+
+### Mã Java sinh khung (giản diện)
+~~~java
+public List<AppointmentSlot> generateSlots(long doctorId, long clinicId, LocalDate from, LocalDate to,
+                                           List<VisitTypeConfig> visitTypes) {
+    List<AppointmentSlot> slots = new ArrayList<>();
+    for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+        WorkShift shift = shiftRepository.findByDoctorAndDay(doctorId, clinicId, d.getDayOfWeek());
+        if (shift == null || shift.isOff()) continue; // bác sĩ nghỉ hết ngày này
+        for (VisitTypeConfig vt : visitTypes) {
+            LocalTime t = shift.start();
+            while (!t.plusMinutes(vt.durationMinutes()).isAfter(shift.end())) {
+                if (isBreakTime(t, shift)) { t = t.plusMinutes(vt.durationMinutes()); continue; }
+                slots.add(new AppointmentSlot(doctorId, clinicId,
+                    d.atTime(t), d.atTime(t).plusMinutes(vt.durationMinutes()), vt.code(), "FREE"));
+                t = t.plusMinutes(vt.durationMinutes());
+            }
+        }
+    }
+    return slotRepository.saveAll(slots); // UNIQUE(doctor_id, clinic_id, start_at, visit_type) chặn hai scheduler sinh trùng
+}
+~~~
+
+### Bảng trade-off
+| Cách làm | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| Sinh trước tất cả slot vào bảng | Tìm slot nhanh (chỉ mục), dễ hiển thị lịch, dễ chặn nghỉ phép | Lưu nhiều dòng, phải sinh lại khi giờ làm thay đổi | Lịch khám khám, App hiển thị sẵn |
+| Tính toán khi cần | Không lưu slot, giờ làm đổi áp dụng ngay | Tìm slot chậm hơn, khó chặn nghỉ phép chi tiết | Tài nguyên ít, lịch thay đổi liên tục |
+
+### Lỗi hay gặp trên production
+- Thay đổi giờ làm việc bác sĩ nhưng không xử lý các slot đã sinh và đã hiển thị: bệnh nhân đặt vào giờ đã chặn hoặc slot trống biến mất. Giải pháp: phiên bản phiên làm việc, khi đổi thì đánh BLOCKED slot tương lai và thông báo.
+- Giờ nghỉ trưa trùng với slot đã sinh: phải lọc break_time khi sinh, không chỉ lọc khi hiển thị.
+- Hai scheduler cùng chạy sinh slot cho cùng ngày → UNIQUE constraint ném lỗi, phải bắt lỗi và bỏ qua, không gây crash.
+- Múi giờ: lưu tất cả theo giờ phòng khám (Asia/Ho_Chi_Minh), không theo giờ server, để giờ khám không bị dịch khi server đổi múi giờ.
+
+### Ví dụ đời thực
+Chuỗi 50 phòng khám, trung bình 10 bác sĩ mỗi phòng, mỗi bác sĩ khoảng 50 slot/tuần → khoảng 25.000 slot/tuần, hiển thị 4 tuần trước. **Triệu chứng:** một bác sĩ nghỉ phép bất ngờ thứ 4, hệ thống không chặn slot thứ 5–6 của bác sĩ đó, bệnh nhân tiếp tục đặt 35 hẹn vào dịp bác sĩ vắng; điện thoại khám báo bác sĩ nghỉ, bệnh nhân phàn nàn. **Điều tra:** job sinh lịch chỉ chạy vào đầu tháng, không có chức năng "nghỉ phép ngắn hạn chặn slot"; các slot đã sinh trước đó giữ trạng thái TRỐNG nên bệnh nhân đặt được. **Nguyên nhân gốc:** sinh slot trước N tuần nhưng không có cơ chế chặn slot khi bác sĩ nghỉ ngoài lịch định sẵn. **Xử lý:** (1) thêm tính năng nghỉ phép: chọn ngày + bác sĩ, hệ thống đánh BLOCKED các slot trong ngày, với slot đã đặt thì tự hủy và gửi thông báo SMS/email; (2) hiển thị badge "bác sĩ nghỉ" trên các ngày đã chặn; (3) khi bác sĩ nghỉ, gợi ý bác sĩ cùng chuyên khoa tại phòng khám gần nhất. **Kết quả đo được:** sau khi triển khai, 0 hẹn khám rơi vào ngày bác sĩ nghỉ, số cuộc gọi phàn nàn giảm từ 15 xuống 0 mỗi tháng.
+
+### Trả lời mẫu khi phỏng vấn
+"Tôi bắt đầu bằng cách mô hình khung làm việc tuần của mỗi bác sĩ tại mỗi phòng khám: giờ vào, giờ ra, giờ nghỉ, và thời gian khám theo loại (khám lại 10 phút, khám đầu 20 phút). Hệ thống sinh slot trước 4 tuần vào bảng {{appointment_slot}} với ràng buộc UNIQUE(bác sĩ, phòng khám, thời gian bắt đầu, loại khám) để chặn sinh trùng, và đánh chỉ mục để tìm slot trống theo khoảng thời gian nhanh. Khi bác sĩ nghỉ phép, tôi đánh BLOCKED các slot trong ngày; đối với slot đã có bệnh nhân đặt, hệ thống tự hủy và thông báo hoặc chuyển sang bác sĩ cùng chuyên khoa, không để slot bị mắc kẹt. Tất cả thời gian lưu theo giờ phòng khám, không theo giờ server. Trade-off: sinh trước lên bảng tìm slot nhanh nhưng phải sinh lại khi giờ làm đổi; tính toán khi cần thì linh hoạt nhưng chậm hơn. Tôi từng xử lý trường hợp bác sĩ nghỉ bất ngờ mà hệ thống không chặn slot, gây 35 hẹn bị hủy — giải pháp là thêm tính năng nghỉ phép ngắn hạn chặn slot tự động và gợi ý bác sĩ thay thế."
+> Senior tip: lịch bác sĩ không chỉ là dữ liệu, nó ảnh hưởng trực tiếp đến doanh nghiệp (mỗi chỗ trống là một lượt khám bỏ lỡ). Nên có báo cáo "slot trống không có bác sĩ" và "bác sĩ có chỗ trống nhiều hơn bệnh nhân" để đội vận hành điều chỉnh sớm, chứ không chờ bệnh nhân phàn nàn.`,
+  follow: [
+    'Bác sĩ làm tại 2–3 phòng khám khác nhau: lịch được hợp nhất hay riêng?',
+    'Bệnh nhân đặt khám đúng giờ nhưng bác sĩ chậm 30 phút: slot kế tiếp bị đẩy như thế nào?',
+    'Nếu muốn cho phép bệnh nhân đặt khám lặp lại (ví dụ mỗi thứ 2 trong 3 tháng), bạn thiết kế như thế nào?'
+  ],
+  tags: ['doctor schedule', 'appointment slot', 'recurring schedule', 'clinic']
+},
+{
+  id: 'design-112',
+  topic: 'design',
+  level: 'lead',
+  q: 'Nhập file Excel 500.000 dòng (lịch khám / danh mục dịch vụ y tế) mà không làm treo ứng dụng: API không bị timeout, theo dõi tiến độ được, và lỗi từng dòng không làm fail toàn bộ file. Bạn thiết kế thế nào?',
+  a: `**Tóm tắt:** Không đọc toàn bộ file vào RAM (trình duyệt DOM của Excel như Apache POI XSSF với 500.000 dòng có thể bỏ hàng trăm megabyte RAM → hết bộ nhớ) và không xử lý trong một request HTTP (load balancer thường cắt sau 30–60 giây). Đúng: nhận file → lưu object storage → tạo ImportJob → trả jobId ngay → worker đọc file dòng demi dòng (streaming reader), validate từng dòng, ghi DB theo lô 500–1.000, lưu lỗi theo dòng, cập nhật tiến độ, và cho phép nhập lại cùng file mà không tạo dữ liệu trùng.
+
+### Cái gì → vì sao cần
+- **Streaming reader (event-model / SAX reader):** chỉ giữ một dòng trong RAM mỗi thời điểm, dùng ít hơn 10 MB, thay vì đọc toàn bộ workbook thành cây đối tượng (DOM) tốn hàng trăm MB. Thư viện phổ biến: Apache POI event model (XSSFReader + SAX), hoặc fastexcel (StreamingReader).
+- **Bất đồng bộ (asynchronous):** API trả 202 Accepted kèm jobId, client tra cứu tiến độ qua endpoint GET /imports kèm jobId; worker chạy nền, lỗi giữa chừng không làm mất cả công.
+- **Ghi theo lô (batch):** commit 500–1.000 dòng mỗi transaction; một transaction 500.000 dòng sẽ khóa bảng lâu, sinh WAL khổng lồ, và thất bại thì mất hết.
+- **Lỗi theo dòng:** dòng sai (định dạng, mã bác sĩ không tồn tại, giờ khám trùng) ghi vào bảng lỗi với số dòng và lý do, các dòng hợp lệ vẫn được nhập — không fail toàn bộ file vì một dòng.
+- **Nhập lại không trùng:** idempotency key = mã băm file + số dòng; upload lại cùng file sẽ bỏ qua dòng đã nhập, chỉ xử lý dòng mới/sửa.
+
+### Luồng xử lý
+1. Client upload file Excel → API lưu vào object storage (S3/minio), tạo {{ImportJob(status=PENDING, total=0, processed=0)}}, đẩy message vào hàng đợi, trả {{202 Accepted}} kèm {{jobId}}.
+2. Worker nhận jobId, đọc file từ object storage bằng streaming reader, không tải toàn bộ file vào RAM API.
+3. Mỗi dòng: validate (định dạng ngày, mã bác sĩ tồn tại, giờ khám trong khung làm việc, không trùng slot), dòng hợp lệ vào buffer; buffer đủ 1.000 → ghi DB theo một transaction, tăng {{processed}}, cập nhật tiến độ mỗi 1.000 dòng hoặc 2 giây (không cập nhật mỗi dòng để không đánh quá tải DB).
+4. Dòng sai: ghi vào {{import_error(job_id, row_no, raw, reason)}} với nội dung gốc của dòng, tiếp tục dòng sau.
+5. Xong: đặt {{ImportJob = DONE}}, lưu tổng thành công/thất bại; client xem tiến độ và tải danh sách lỗi để sửa nhập lại.
+6. Worker chết giữa chừng: khi khởi động lại, đọc {{last_processed_row}} (checkpoint) và tiếp tục từ đó; các dòng đã commit không xử lý lại nhờ idempotency key.
+
+### Mã Java (giản diện)
+~~~java
+public ImportResult importFile(Path file, String jobId) throws IOException {
+    // Dùng fastexcel StreamingReader hoặc POI event model (SAX) để đọc streaming
+    // Ví dụ với fastexcel: try (StreamingReader reader = StreamingReader.builder().open(Files.newInputStream(file)))
+    try (InputStream is = Files.newInputStream(file)) {
+        String fileHash = Hashing.sha256().hashStream(is).toString(); // băm nội dung file
+        // Reset stream để đọc lại
+        try (InputStream is2 = Files.newInputStream(file);
+             StreamingReader reader = StreamingReader.builder().open(is2)) { // fastexcel API
+            int batch = 0;
+            List<ImportRow> buffer = new ArrayList<>(1000);
+            // Cache danh sách mã bác sĩ hợp lệ và lịch làm việc trong RAM để validate nhanh, không query DB mỗi dòng
+            Set<String> validDoctorCodes = doctorRepository.findAllActiveCodes();
+            Map<Long, List<WorkShift>> doctorSchedules = shiftRepository.findAllByDoctorIds(validDoctorCodes.stream().map(Long::parseLong).toList());
+            
+            for (Row row : reader) {
+                if (row.getRowNum() == 0) continue; // bỏ dòng tiêu đề
+                ImportRow r = mapRow(row, validDoctorCodes, doctorSchedules); // validate dùng cache
+                if (r.invalid()) {
+                    errorStore.save(jobId, row.getRowNum(), r.raw(), r.reason()); // lỗi theo dòng, không fail file
+                    continue;
+                }
+                String idemKey = fileHash + ":" + row.getRowNum(); // nhập lại cùng file không tạo trùng
+                buffer.add(new ImportRow(r, idemKey));
+                if (buffer.size() >= 1000) { // ghi theo lô, không mở một transaction 500.000 dòng
+                    slotRepository.saveAll(buffer); buffer.clear(); batch++;
+                    progressStore.update(jobId, batch * 1000); // giới hạn cập nhật tiến độ
+                }
+            }
+            if (!buffer.isEmpty()) slotRepository.saveAll(buffer);
+            return new ImportResult(batch * 1000 + buffer.size(), errorStore.count(jobId));
+        }
+    }
+}
+~~~
+
+### Bảng trade-off
+| Thiết kế | Ưu | Nhược | Dùng khi |
+|---|---|---|---|
+| Streaming reader + ghi lô | Dùng ít RAM, không fail toàn bộ file vì một dòng, có tiến độ | Phức tạp hơn xử lý đồng bộ, cần hàng đợi và worker | File trên 50.000 dòng |
+| Đọc toàn bộ file (XSSF DOM) + xử lý đồng bộ | Code đơn giản | Hết bộ nhớ với 500.000 dòng, API timeout, fail toàn bộ file vì 1 dòng sai | File nhỏ dưới vài nghìn dòng |
+
+### Lỗi hay gặp trên production
+- Đọc toàn bộ 500.000 dòng vào RAM: heap tăng lên hàng trăm MB, ứng dụng bị OutOfMemoryError và khởi động lại; đồng thời ảnh hưởng các request khác chạy trên cùng JVM. Giải pháp: streaming reader (event model / fastexcel), giới hạn kích thước file upload (ví dụ 50 MB).
+- Mở một transaction cho toàn bộ file: bảng bị khóa lâu, WAL phình, lỗi giữa chừng làm mất 500.000 dòng đã xử lý. Giải pháp: commit theo lô 1.000.
+- Cập nhật tiến độ sau mỗi dòng: hàng trăm nghìn UPDATE vào bảng tiến độ cho θ DB. Giải pháp: cập nhật mỗi 1.000 dòng hoặc 2 giây.
+- Upload lại cùng file sau khi sửa vài dòng: nếu không có idempotency key, các dòng cũ được nhập lại → dữ liệu trùng, số liệu báo cáo sai. Giải pháp: idempotency key = mã băm file + số dòng, dùng {{ON CONFLICT DO NOTHING}} hoặc kiểm tra trước khi ghi.
+- Ô gộp (merged cells), tiêu đề khác nhau giữa các file: làm sai cột. Giải pháp: validate header trước khi xử lý, báo lỗi rõ ràng ở dòng 1.
+
+### Ví dụ đời thực
+Một phòng khám điện tử nhập file 500.000 dòng lịch khám của 50 phòng khám. **Triệu chứng:** dùng thư viện đọc Excel kiểu DOM, JVM heap 4GB đầy sau khoảng 200.000 dòng, ứng dụng bị OutOfMemoryError và khởi động lại; đồng thời API khám bị chậm vì cùng JVM. Lần sau chuyển sang streaming reader (event model) và ghi lô 1.000, toàn bộ file xử lý trong 8 phút, dùng ít hơn 200 MB RAM, 482 dòng sai (mã bác sĩ nghỉ việc, giờ khám ngoài khung làm việc) bị lưu vào bảng lỗi, 499.518 dòng thành công. **Điều tra:** heap dump xác nhận cây đối tượng workbook chiếm hơn 90% heap; log lỗi trước đó chỉ ghi "import thất bại" không biết dòng nào sai. **Nguyên nhân gốc:** không dùng streaming reader, không ghi lỗi theo dòng, không giới hạn tài nguyên cho job nhập. **Xử lý:** (1) streaming reader (POI event model / fastexcel); (2) commit theo lô 1.000; (3) bảng lỗi với số dòng và nội dung gốc; (4) worker nhập chạy trong nhóm riêng, giới hạn 2 job nhập đồng thời để không ảnh hưởng API đặt khám; (5) idempotency key cho nhập lại. **Kết quả đo được:** nhập 500.000 dòng ổn định dưới 10 phút, 0 OutOfMemory, API đặt khám không bị ảnh hưởng trong khi nhập.
+
+### Trả lời mẫu khi phỏng vấn
+"Với file 500.000 dòng, tôi không bao giờ đọc toàn bộ workbook vào RAM và không xử lý trong một request HTTP. Thiết kế: API lưu file vào object storage, tạo ImportJob, trả 202 Accepted kèm jobId; worker nền dùng streaming reader (chỉ giữ một dòng trong RAM), validate từng dòng, dòng sai ghi vào bảng lỗi kèm số dòng và lý do, dòng hợp lệ ghi DB theo lô 1.000 trong một transaction. Tiến độ cập nhật mỗi 1.000 dòng hoặc 2 giây để không cho θ cơ sở dữ liệu. Nếu worker chết giữa chừng, khởi động lại đọc checkpoint và tiếp tục; nhập lại cùng file không tạo trùng nhờ idempotency key (mã băm file + số dòng). Worker nhập chạy nhóm riêng, giới hạn số job đồng thời để không ảnh hưởng API đặt khám. Trade-off: code phức tạp hơn xử lý đồng bộ, nhưng là cách duy nhất ổn định với file lớn. Tôi từng chuyển từ đọc kiểu DOM sang streaming: heap giảm từ sắp đầy xuống dưới 200 MB, nhập 500.000 dòng trong 8 phút, 0 OutOfMemory."
+> Senior tip: nhập file lớn không chỉ là code, còn là quản trị tài nguyên. Một job nhập 500.000 dòng có thể ghi nhiều hơn toàn bộ traffic ngày hôm đó; tôi luôn giới hạn số job nhập đồng thời, chạy worker nhập nhóm riêng, và cảnh báo khi hàng đợi nhập tích luỹ quá 10 phút.`,
+  follow: [
+    'File Excel có nhiều sheet, mỗi sheet là một loại dữ liệu (lịch khám, danh mục bác sĩ, đơn giá dịch vụ): bạn nhập tuần tự hay song song?',
+    'Khách hàng sửa 200 dòng trong file đã nhập rồi upload lại: bạn chỉ xử lý 200 dòng đó hay toàn bộ file?',
+    'Khi nhập dữ liệu liên quan (ví dụ lịch khám tham chiếu bác sĩ), mã bác sĩ chưa tồn tại trong hệ thống: bạn chặn ngay hay tách sang bảng lỗi để xử lý sau?'
+  ],
+  tags: ['import excel', 'streaming', 'batch', 'memory', 'checkpoint', 'clinic'],
+  refs: [
+    { type: 'doc', title: 'Apache POI: Event Model', url: 'https://poi.apache.org/' },
+    { type: 'doc', title: 'fastexcel: StreamingReader', url: 'https://github.com/dhatim/fastexcel' },
+  ]
+},
 );
