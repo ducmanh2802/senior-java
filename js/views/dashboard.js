@@ -796,7 +796,7 @@
       const key = 'assess:' + n + ':' + it.k + ':' + (it.id || '');
       const lesson = it.k === 'lesson';
       const href = lesson ? '#/learn/' + encodeURIComponent(it.id) : it.k === 'questions' ? '#/bank/' + encodeURIComponent(it.id)
-        : it.k === 'review' ? '#/flash/' + encodeURIComponent(it.id) : '#/quiz';
+        : it.k === 'review' ? '#/flash/' + encodeURIComponent(it.id) : '#/quiz/' + encodeURIComponent(it.id);
       const icon = lesson ? '📖' : it.k === 'questions' ? '📚' : it.k === 'review' ? '🃏' : '✅';
       const title = lesson ? (it.t || it.id) : it.k === 'questions' ? tr('asQuestions', { t: it.t || '', n: it.n || 0 })
         : it.k === 'review' ? tr('asReview', { t: it.t || '', n: it.n || 0 }) : tr('asQuiz', { t: it.t || '' });

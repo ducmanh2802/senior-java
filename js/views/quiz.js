@@ -704,6 +704,7 @@ App.i18n.add({
       Q.correct = 0;
       Q.seconds = 0;
       Q.topics = [];
+      if (params && params[0] && App.topics().some(x => x.id === params[0])) Q.topics = [params[0]];
       viewGen++;
       Q.count = 10;          // effCount() caps it at the pool size
       Q.countAll = false;
