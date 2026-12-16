@@ -2075,7 +2075,7 @@ WHERE driver_id = :d AND status = 'AVAILABLE';
     { name: 'Requirements', minutes: 5, guide: `Chốt: số lượng hàng (1.000), giới hạn mỗi người (1), thời gian giữ chỗ chờ thanh toán (10 phút), có cần công bằng theo thứ tự đến không (thường chỉ cần "không oversell", không cần FIFO tuyệt đối). Non-functional: peak 50.000 RPS, p99 phản hồi "thành công/hết hàng" dưới 1 giây, không ảnh hưởng hệ thống khác. Hỏi: có chống bot không, thanh toán qua cổng nào, có cho huỷ đơn không. Out-of-scope: gợi ý sản phẩm, livestream.` },
     { name: 'Estimation', minutes: 5, guide: `50.000 RPS nhưng chỉ 1.000 request "thành công": 98% request chỉ cần trả "hết hàng" thật rẻ. Một DB quan hệ chịu vài nghìn UPDATE/giây trên **một dòng** tồn kho là trần (lock hàng đợi); Redis single-thread làm được khoảng 100.000 lệnh đơn giản/giây. Đơn giữ chỗ: 1.000 bản ghi, không đáng kể. Băng thông: 50.000 × 2 KB ≈ 100 MB/s ở edge, phải chặn sớm ở CDN/gateway.` },
     { name: 'API & data model', minutes: 5, guide: `POST /flash-sales/{saleId}/reservations (Idempotency-Key, userId từ token) → 201 {reservationId, expiresAt} hoặc 409 SOLD_OUT / 409 ALREADY_BOUGHT. GET /flash-sales/{saleId} (trạng thái, còn hàng hay không, qua cache). POST /reservations/{id}/pay. Dữ liệu: Redis key stock:{saleId} (số nguyên), set buyers:{saleId}; DB bảng reservation (id, sale_id, user_id, status PENDING/PAID/EXPIRED, expires_at, UNIQUE(sale_id, user_id)).` },
-    { name: 'High-level design', minutes: 15, guide: `CDN + trang tĩnh đếm ngược; gateway rate limit theo user/IP và chặn trước giờ mở; Redis Lua trừ kho nguyên tử + kiểm tra người mua; ghi reservation qua Kafka (hoặc ghi DB trực tiếp vì chỉ 1.000 dòng); worker hết hạn trả kho; thanh toán đi luồng thường. Tách hạ tầng flash sale (cluster Redis, service riêng) khỏi hệ thống đặt hàng chính.` },
+    { name: 'High-level design', minutes: 15, guide: `CDN + trang tĩnh đếm ngược; gateway rate limit theo user/IP và chặn trước giờ mở; Redis {{Lua}} trừ kho nguyên tử + kiểm tra người mua; ghi reservation qua Kafka (hoặc ghi DB trực tiếp vì chỉ 1.000 dòng); worker hết hạn trả kho; thanh toán đi luồng thường. Tách hạ tầng flash sale (cluster Redis, service riêng) khỏi hệ thống đặt hàng chính.` },
     { name: 'Deep dive', minutes: 15, guide: `Đào sâu: script Lua bảo đảm "kiểm tra + trừ" nguyên tử; Redis mất dữ liệu khi failover thì sao (đối soát với DB, giới hạn bằng UNIQUE và CHECK trong DB); trả hàng khi hết hạn và race với thanh toán đến muộn; chống bot (captcha, token xếp hàng, giới hạn thiết bị); hot key Redis; quan sát và kill switch.` }
   ],
   rubric: [
@@ -18274,6 +18274,458 @@ API gateway --> Client: trả 202 kèm payment id
     'Làm sao xử lý khi provider trả về số tiền khác với bill gốc?'
   ],
   related: ['design-005']
+},
+{
+  id: 'sd-116',
+  title: 'BNPL khi kỳ đầu vỡ: retry auto-debit theo ngày lương, cam kết trả nợ và cơ cấu lại lịch có kiểm soát',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho một công ty BNPL (mua trước trả sau). Hệ thống gốc đã có: duyệt hạn mức trong 3 giây tại quầy và online, sinh lịch trả nợ, nhắc nợ, tính phạt trễ hạn và đối soát với merchant (đối tác bán hàng) hằng ngày. Bài toán lần này chỉ xoáy vào việc xảy ra ngay sau đó: kỳ đầu tiên của nhiều hồ sơ bị trừ hụt. Auto-debit (ủy thác hệ thống tự trừ tiền trong tài khoản ngân hàng của khách vào ngày đến hạn) thất bại vì số dư không đủ, tài khoản đóng hoặc khách rút ủy thác. Hệ thống phải retry (thử trừ lại) thông minh theo ngày lương thay vì trừ liên tục, ghi nhận cam kết trả nợ khi khách hẹn ngày trả, trả thiếu một phần vẫn phân bổ đúng, và cơ cấu lại lịch (dời ngày trả) cho khách khó khăn tạm thời có kiểm soát. Quy mô của đề: 200.000 hồ sơ mới mỗi ngày, khoảng 8% kỳ đầu trừ hụt lần đầu, tiền chính xác tuyệt đối, lưu vết kiểm toán 10 năm. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ phạm vi: hệ thống duyệt và lịch trả gốc đã có, bài này chỉ xử lý hồ sơ từ lần auto-debit đầu tiên thất bại. Functional: ghi nhận từng lần thử trừ và lý do thất bại từ ngân hàng, lên lịch retry theo ngày lương khách khai hoặc ngày hệ thống suy ra từ lịch sử trả thành công, phân bổ tiền trả thiếu, ghi nhận cam kết trả nợ có ngày và số tiền, xét cơ cấu lại lịch, dừng mọi lần trừ trùng khi khách đã trả bằng kênh khác, đối soát kết quả trừ với file ngân hàng hằng đêm. Chốt chính sách của đề: grace period (thời gian ân hạn) 5 ngày không tính phí trễ nhưng đồng hồ quá hạn vẫn chạy, phí trễ 50.000 đồng cho mỗi kỳ quá hạn tối đa một lần mỗi kỳ, cơ cấu tối đa một lần trong đời khoản vay và chỉ khi quá hạn dưới 30 ngày. Non-functional: không trừ hai lần một kỳ, không gọi ngân hàng trừ tiền liên tục gây phí và khó chịu cho khách, mọi quyết định truy vết được. Out-of-scope: bán nợ, khởi kiện, thiết kế lại scoring duyệt hạn mức.` },
+    { name: 'Estimation', minutes: 5, guide: `Kỳ đầu đến hạn mỗi ngày ở trạng thái ổn định tương đương số hồ sơ mới, khoảng 200.000 kỳ/ngày. Trừ hụt lần đầu 8% cho khoảng 16.000 hồ sơ vào luồng thu hồi mỗi ngày. Mỗi hồ sơ thử lại trung bình 2,3 lần thì khoảng 36.800 lần gọi trừ tiền mỗi ngày; chạy trong cửa sổ đêm 2 giờ cho khoảng 5 lần/giây, tải ghi không đáng kể. Mỗi lần thử ghi một dòng khoảng 1 KB thì khoảng 37 MB/ngày, 10 năm khoảng 135 GB. Kết luận phải nói thành lời: nút thắt không nằm ở máy chủ mà ở lịch retry trùng ngày lương của hàng chục nghìn khách và ở việc đối soát file ngân hàng đúng từng dòng.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /collections/debit-attempts (worker nội bộ tạo lần thử, có mã duy nhất theo kỳ và số lần thử), GET /loans/{id}/next-actions cho app khách xem số còn thiếu, ngày thử lại kế tiếp, hạn cam kết; POST /loans/{id}/promise-to-pay {amount, promise_date, channel} khi khách hẹn trả; POST /loans/{id}/restructure-requests {reason_code, requested_new_due_day} để xét cơ cấu. Bảng: installment(plan_id, seq, due_date, total_minor, principal_component_minor, interest_component_minor, paid_minor, late_fee_minor, status, version), debit_attempt(id, plan_id, seq, attempt_no, amount_minor, bank_ref unique, result_code, status, attempted_at, UNIQUE(plan_id, seq, attempt_no)), promise_to_pay(id, plan_id, amount_minor, promise_date, status, kept_at, created_at), restructure_request(id, plan_id, reason_code, status, new_due_day, decision_by, decided_at, UNIQUE(plan_id) WHERE status = 'APPROVED' dạng partial index). Tiền lưu số nguyên đồng.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ: Job trừ tiền đêm -> cổng ngân hàng -> webhook hoặc file kết quả về -> Collection worker ghi debit_attempt và cập nhật kỳ theo version -> thành công thì kỳ PAID và hủy các lần thử còn lại, thất bại thì tính ngày thử lại kế tiếp dựa trên kết quả lỗi và ngày lương -> Notification nhắc trước ngày hẹn -> khách trả tay qua app thì kênh đó cũng ghi paid_minor và hủy các lần thử đang chờ. Vẽ ~~~seq cho một lần retry thành công sau khi khách đã trả thiếu một phần bằng kênh tay. Nhấn mạnh số tiền mỗi lần retry là số còn thiếu sau mọi khoản đã ghi sổ, không phải số tiền kỳ gốc.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu theo thứ tự: (1) phân loại mã lỗi ngân hàng và lịch retry khác nhau cho từng loại; (2) ví dụ số học một kỳ vỡ, trả thiếu rồi cure như thế nào, phí trễ vào lúc nào; (3) cam kết trả nợ thay đổi lịch retry ra sao và phá vỡ cam kết thì xử lý gì; (4) cơ cấu lại lịch: đủ điều kiện gì, đóng băng phí từ khi nào, lịch cũ giữ nguyên hay sửa; (5) race giữa trả tay, retry đang bay và job phí trễ chạy cùng đêm; (6) đối soát file ngân hàng và các chỉ số vận hành thu hồi.` }
+  ],
+  rubric: [
+    'Phân loại lỗi ngân hàng: số dư không đủ thì hẹn ngày lương, tài khoản đóng hoặc mất ủy thác thì dừng trừ và chuyển kênh liên hệ',
+    'Lịch retry có lý do và giới hạn: ít lần, giãn cách theo ngày lương, không trừ liên tục trong một ngày',
+    'Số tiền retry là số còn thiếu sau khi trừ tiền khách đã trả bằng kênh tay, không trừ lại toàn bộ kỳ',
+    'Waterfall phân bổ tiền trả thiếu: phí trễ đã phát sinh, lãi đến hạn, gốc đến hạn; kỳ chỉ chuyển PAID khi trả đủ',
+    'Phân biệt grace period với đồng hồ quá hạn: hết ân hạn mới tính phí, nhưng DPD chạy từ ngày sau hạn',
+    'Cam kết trả nợ ghi số tiền, ngày hẹn, kênh xác nhận; giữ lịch hẹn cộng một lần nhắc trước ngày, phá vỡ thì escalate theo nấc',
+    'Cơ cấu lại lịch có điều kiện, tối đa một lần, tạo phiên bản lịch mới, đóng băng phí trễ từ ngày duyệt chứ không xóa phí đã phát sinh',
+    'Chống race: version theo kỳ, kiểm tra đã có thanh toán cleared chưa trước mỗi lần trừ, hủy các lần chờ khi đã đủ nợ',
+    'Đối soát từng dòng file ngân hàng theo bank_ref, tách dòng treo chưa có kết quả khỏi dòng lệch số tiền',
+    'Giám sát tỉ lệ vỡ kỳ đầu, cure rate theo đợt quá hạn, tỉ lệ giữ cam kết, tái vỡ sau cơ cấu'
+  ],
+  reference: `**Tóm tắt:** Kỳ đầu vỡ không phải sự cố máy chủ mà là **bài toán lịch thu tiền và chính sách**. Ba trụ cột: (1) mỗi lần trừ hụt phải có mã lỗi và lịch thử lại khác nhau theo nguyên nhân, hẹn theo ngày lương của khách thay vì bắn liên tục; (2) tiền khách trả thiếu vẫn áp waterfall vào đúng kỳ đang nợ và số tiền thử lại lần sau là số còn thiếu, không bao giờ trừ lại toàn bộ kỳ; (3) cam kết trả nợ và cơ cấu lại lịch là hai quyết định nghiệp vụ có điều kiện, có hạn và có truy vết, không phải nút bấm xóa nợ của nhân viên.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Auto-debit (ủy thác thu nợ tự động):** khách ký trước cho phép hệ thống tự trừ tiền trong tài khoản ngân hàng vào ngày đến hạn. Giống bạn đăng ký tự động trừ tiền điện hằng tháng.
+- **NSF, số dư không đủ (non-sufficient funds):** ngân hàng từ chối trừ vì tài khoản không đủ số tiền của kỳ đó. Đây là lỗi tạm thời, vài ngày sau khi có lương có thể trừ lại được.
+- **Grace period (thời gian ân hạn):** số ngày sau ngày đến hạn mà hệ thống chưa tính phí trễ. Đề bài này chốt 5 ngày. Ân hạn không có nghĩa là chưa quá hạn.
+- **DPD (days past due, số ngày quá hạn):** từ ngày sau ngày đến hạn hệ thống bắt đầu đếm. Đến hạn ngày 5 mà chưa trả đủ thì ngày 6 là DPD 1, dù vẫn trong ân hạn 5 ngày. DPD dùng để xếp hàng thu hồi và báo cáo rủi ro.
+- **Phí trễ hạn (late fee):** khoản phạt cố định khi quá hạn. Đề chốt 50.000 đồng cho mỗi kỳ quá hạn, tối đa một lần trên mỗi kỳ, phát sinh khi hết ân hạn.
+- **Waterfall (thứ tự phân bổ tiền):** tiền khách trả thiếu được xếp hàng: phí trễ đã phát sinh, lãi đến hạn, cuối cùng gốc đến hạn. Đủ cả ba thì kỳ mới coi là đã trả.
+- **Cure (chữa lành hồ sơ):** trả đủ toàn bộ số còn thiếu của kỳ đang quá hạn để hồ sơ quay về trạng thái bình thường.
+- **Promise-to-pay, cam kết trả nợ:** khách hẹn trả một số tiền vào một ngày cụ thể, thường là ngày lương. Hệ thống ghi nhận và xếp lịch nhắc, lịch thử lại theo ngày đó.
+- **Cơ cấu lại lịch (forbearance, restructure):** dời ngày trả của các kỳ chưa trả sang ngày mới cho khách khó khăn tạm thời, kèm điều kiện và giới hạn số lần.
+- **Cleared (tiền đã về chắc chắn):** ngân hàng xác nhận tiền đã ghi có, khác với khách vừa bấm nút trả.
+- **Schedule revision (phiên bản lịch):** mỗi lần đổi lịch tạo một phiên bản mới, phiên bản cũ hết hiệu lực nhưng không bị sửa lại để kiểm toán còn truy vết.
+
+### Yêu cầu và quy mô
+- Hệ thống gốc đã duyệt hạn mức trong 3 giây, sinh lịch và nhắc nợ. Bài này bắt đầu từ lúc lần trừ đầu tiên thất bại.
+- 200.000 hồ sơ mới mỗi ngày, khoảng 8% kỳ đầu trừ hụt lần đầu, tức khoảng 16.000 hồ sơ cần xử lý thu hồi mỗi ngày.
+- Chính sách của đề: ân hạn 5 ngày không tính phí, phí trễ 50.000 đồng mỗi kỳ quá hạn tối đa một lần, cơ cấu tối đa một lần trong đời khoản vay và chỉ khi quá hạn dưới 30 ngày.
+- Không được trừ hai lần một kỳ, không được trừ lại số khách đã trả tay, và mọi lần thử đều phải đối soát được với ngân hàng.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Kỳ đầu đến hạn mỗi ngày ở trạng thái ổn định | tương đương hồ sơ mới | khoảng 200.000 kỳ/ngày |
+| Hồ sơ trừ hụt lần đầu | 200.000 x 8% | khoảng 16.000 hồ sơ/ngày |
+| Số lần thử trừ mỗi ngày | 16.000 x 2,3 lần trung bình | khoảng 36.800 lần/ngày |
+| Tải cửa sổ đêm 2 giờ | 36.800 / 7.200 giây | khoảng 5 lần/giây |
+| Lưu trữ lần thử | 36.800 x khoảng 1 KB | khoảng 37 MB/ngày, 10 năm khoảng 135 GB |
+
+Kết luận phải nói thành lời: hệ thống không cần máy khủng, cần lịch thử lại đúng ngày lương và đối soát đúng từng dòng với ngân hàng.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE installment (
+  plan_id     UUID NOT NULL,
+  seq         INT  NOT NULL,
+  due_date    DATE NOT NULL,
+  total_minor              BIGINT NOT NULL,
+  principal_component_minor BIGINT NOT NULL,
+  interest_component_minor  BIGINT NOT NULL,
+  paid_minor  BIGINT NOT NULL DEFAULT 0,
+  late_fee_minor BIGINT NOT NULL DEFAULT 0,
+  status      VARCHAR(20) NOT NULL,
+  version     BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (plan_id, seq)
+);
+CREATE TABLE debit_attempt (
+  id          UUID PRIMARY KEY,
+  plan_id     UUID NOT NULL,
+  seq         INT  NOT NULL,
+  attempt_no  INT  NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  bank_ref    VARCHAR(64) UNIQUE,
+  result_code VARCHAR(30),
+  status      VARCHAR(20) NOT NULL,
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (plan_id, seq, attempt_no)
+);
+CREATE TABLE promise_to_pay (
+  id           UUID PRIMARY KEY,
+  plan_id      UUID NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  promise_date DATE NOT NULL,
+  status       VARCHAR(20) NOT NULL,
+  kept_at      TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE restructure_request (
+  id           UUID PRIMARY KEY,
+  plan_id      UUID NOT NULL,
+  reason_code  VARCHAR(40) NOT NULL,
+  status       VARCHAR(20) NOT NULL,
+  new_due_day  INT,
+  decided_at   TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX uk_restructure_approved
+  ON restructure_request (plan_id)
+  WHERE status = 'APPROVED';
+~~~
+Tiền lưu số nguyên đồng. Số còn thiếu của một kỳ luôn tính bằng tổng kỳ cộng phí trễ đã phát sinh trừ paid_minor đã ghi sổ, không lưu một cột số dư tự sửa tay.
+
+### Ví dụ số học cốt lõi: một kỳ vỡ rồi cure
+Hồ sơ mẫu dùng lại trong cả bài: mua hàng 12.000.000 đồng, 6 kỳ, tổng lãi 600.000 đồng, tổng phải trả 12.600.000 đồng, mỗi kỳ 2.100.000 đồng gồm gốc 2.000.000 và lãi 100.000. Thực tế từng hồ sơ lưu phần gốc và lãi của từng kỳ riêng theo hợp đồng; bài này chia đều để dễ theo dõi số.
+Kỳ 1 đến hạn ngày 5. Lịch diễn biến:
+| Ngày | Sự kiện | Số tiền | Trạng thái kỳ 1 |
+|---|---|---|---|
+| Ngày 5, 20:00 | Auto-debit lần 1 thất bại, số dư chỉ có 1.300.000 | Thiếu 800.000 so với kỳ 2.100.000 | OVERDUE, DPD bắt đầu đếm từ ngày 6 |
+| Ngày 6 đến ngày 10 | Trong ân hạn 5 ngày sau ngày đến hạn, chưa tính phí trễ | Không phát sinh phí | DPD 1 đến DPD 5 |
+| Ngày 7 | Khách trả tay qua app 600.000 | Waterfall: phí trễ 0, lãi đến hạn 100.000, gốc 500.000 | Vẫn OVERDUE vì còn thiếu gốc đến hạn 1.500.000 |
+| Ngày 8 | Khách gọi tổng đài, hẹn trả ngày 11 là ngày lương | Ghi cam kết 1.550.000 ngày 11, xem mục dưới | Dừng bắn retry ngày 9 và ngày 10, nhắc trước ngày 11 |
+| Ngày 11, hết ân hạn từ cuối ngày 10 | Phí trễ 50.000 phát sinh cho kỳ này | Số còn thiếu thành 1.550.000 | OVERDUE, DPD 6 |
+| Ngày 11 | Khách trả 1.550.000, tiền cleared | Waterfall: phí 50.000, lãi 0 còn lại, gốc 1.500.000 | PAID, hồ sơ cure, hủy mọi lần thử còn chờ |
+
+Hai điểm phải nhấn khi phỏng vấn. Một là lần trả tay 600.000 không làm kỳ thành đã trả, vì waterfall mới trả được 100.000 lãi và 500.000 gốc; gốc đến hạn còn 1.500.000 vẫn quá hạn và DPD vẫn chạy trên phần còn thiếu. Hai là lần thử trừ sau ngày 7 chỉ được trừ 1.500.000 cộng phí đã phát sinh nếu có, không trừ lại 2.100.000. Hệ thống nào trừ lại toàn bộ kỳ sau khi khách đã trả một phần là trừ trùng tiền của khách.
+
+Vì sao cam kết ghi 1.550.000 mà không ghi 1.500.000: khách hẹn ngày 11, tức ngay sau khi ân hạn 5 ngày kết thúc cuối ngày 10, nên phí trễ 50.000 phát sinh trên kỳ này theo chính sách của đề và số phải trả để cure ngày 11 là gốc còn thiếu 1.500.000 cộng phí 50.000. Nếu khách trả đủ ngày 11, toàn bộ vào cure và không còn phí nào khác cho kỳ 1. Nếu hẹn ngày 11 mà không trả, cam kết bị đánh dấu phá vỡ và hồ sơ sang nấc thu hồi tiếp theo như mục cam kết bên dưới.
+
+### Máy trạng thái của một kỳ bị vỡ
+~~~text
+DUE --auto-debit OK--> PAID
+ |
+ +--thất bại tạm thời--> RETRY_SCHEDULED --retry OK--> PAID
+ |                            |
+ |                            +--trả tay một phần--> RETRY_SCHEDULED (số tiền giảm)
+ |                            |
+ |                            +--hết ân hạn--> OVERDUE (phát sinh phí một lần)
+ +--lỗi vĩnh viễn--> BLOCKED_DEBIT --khách trả tay--> PAID
+OVERDUE --cam kết trả nợ--> PROMISED --trả đủ đúng hẹn--> PAID
+                           |
+                           +--phá vỡ cam kết--> OVERDUE mức ưu tiên cao hơn
+OVERDUE --cơ cấu được duyệt--> RESTRUCTURED (lịch mới, phí đóng băng từ ngày duyệt)
+~~~
+BLOCKED_DEBIT là trạng thái khi ngân hàng báo tài khoản đóng hoặc khách đã rút ủy thác: hệ thống dừng hẳn việc gọi trừ tiền, vì gọi nữa chỉ tốn phí và bực mình cho khách, rồi chuyển sang nhắc khách trả tay bằng kênh khác hoặc cập nhật tài khoản nguồn mới có xác thực.
+
+### Phân loại lỗi ngân hàng và lịch thử lại
+| Mã kết quả từ ngân hàng | Ý nghĩa | Lịch thử lại | Việc kèm theo |
+|---|---|---|---|
+| INSUFFICIENT_FUNDS, số dư không đủ | Tạm thời, có thể có tiền khi có lương | Lần 2 vào ngày lương kế tiếp của khách nếu biết, không thì cộng 2 ngày rồi cộng 4 ngày | Nhắc khách trước ngày thử |
+| ACCOUNT_CLOSED, tài khoản đóng | Vĩnh viễn với tài khoản này | Không thử lại tài khoản này nữa | Mời khách cập nhật tài khoản nguồn mới hoặc trả tay |
+| MANDATE_REVOKED, khách đã rút ủy thác | Vĩnh viễn cho tới khi ký lại | Không thử lại | Liên hệ xin ký lại, không tự trừ bằng cách khác |
+| TIMEOUT_OR_UNKNOWN, chưa rõ kết quả | Có thể đã trừ tiền thành công | Không tạo lần trừ mới, truy vấn trạng thái theo bank_ref trước | Giữ kỳ ở trạng thái chờ xác nhận, đối soát file đêm |
+| SUCCESS, thành công | Đã thu đủ số tiền của lần thử | Hủy các lần thử còn chờ của kỳ này | Ghi paid_minor, phát sự kiện hủy nhắc nợ |
+
+Nguyên tắc xuyên suốt: lịch thử lại là kết quả của mã lỗi cộng ngày lương cộng số lần đã thử, ghi thành một dòng có lý do để kiểm toán đọc lại sau này cũng hiểu vì sao hôm đó hệ thống trừ lại. Giới hạn cứng của đề: tối đa 4 lần thử tự động cho một kỳ, sau đó chuyển hẳn sang cam kết, trả tay hoặc cơ cấu, không bắn vô hạn.
+
+### Kiến trúc
+~~~text
+Job trừ tiền đêm -> Cổng ngân hàng thu tiền
+                        |
+          webhook hoặc file kết quả về hằng đêm
+                        v
+Collection worker -> ghi debit_attempt, cập nhật kỳ theo version
+   |-> thành công: kỳ PAID, hủy lần thử đang chờ và nhắc nợ
+   |-> thất bại tạm thời: tính ngày thử lại theo mã lỗi và ngày lương
+   |-> thất bại vĩnh viễn: BLOCKED_DEBIT, dừng khoản trừ
+   |-> chưa rõ: truy vấn theo bank_ref, không trừ mới
+App khách và tổng đài -> trả tay, cam kết trả nợ, yêu cầu cơ cấu
+   -> mọi khoản cleared quay về cùng một Apply ghi paid_minor theo waterfall
+~~~
+
+~~~seq
+title: Retry thành công sau khi khách đã trả thiếu một phần
+actors: App khách | API | Collection service | Ngân hàng | DB | Notification service
+App khách -> API: trả tay 600.000 cho kỳ 1
+API -> DB: ghi paid_minor theo waterfall, tăng version kỳ
+Collection service -> Ngân hàng: retry số còn thiếu 1.500.000
+Ngân hàng --> Collection service: kết quả cleared kèm bank_ref
+Collection service -> DB: ghi attempt, kỳ thành PAID nếu đủ
+Collection service -> Notification service: hủy nhắc nợ kỳ này
+Notification service --> App khách: thông báo đã trả xong kỳ 1
+~~~
+- Trước mỗi lần gọi ngân hàng, worker đọc lại kỳ theo plan_id và seq, kiểm tra số còn thiếu hiện tại và version đã chụp lúc lên lịch. Version đổi nghĩa là khách vừa trả tay hoặc đã có cam kết, lần thử cũ phải hủy hoặc tính lại số tiền, không dùng con số đã lưu từ hôm qua.
+- Khi tiền cleared về, Apply chạy trong đúng một transaction: ghi debit_attempt, tăng paid_minor theo waterfall, đóng kỳ nếu đủ, hủy các lần thử đang chờ. Transaction này xong hết hoặc không có gì thay đổi.
+- File kết quả ngân hàng hằng đêm là nguồn đối soát thứ hai: mọi bank_ref đã gọi trừ phải có một dòng kết quả, có tiền ở ngân hàng mà sổ chưa ghi thì bổ sung qua Apply cùng cơ chế, không sửa tay paid_minor.
+
+### Cam kết trả nợ: hẹn có ghi chép thay vì hứa miệng
+- Khách hẹn qua app phải xác thực phiên đăng nhập, qua tổng đài phải ghi nhận kênh và nhân viên tiếp nhận. Một cam kết gồm số tiền tối thiểu phải trả, ngày hẹn, và kỳ nợ áp dụng.
+- Hiệu lực vận hành: hệ thống dời các lần retry tự động rơi vào trước ngày hẹn sang chính ngày hẹn, gửi một lần nhắc vào ngày trước ngày hẹn, và giữ nguyên waterfall khi tiền về. Cam kết không xóa nợ, không xóa phí đã phát sinh, chỉ đổi thời điểm hệ thống chủ động trừ.
+- Nếu đến ngày hẹn khách trả đủ số còn thiếu thì cam kết đánh dấu KEPT và hồ sơ cure như ví dụ trên. Nếu chỉ trả một phần đã hẹn thì cam kết vẫn tính là giữ một phần, số còn thiếu quay lại lịch retry có giới hạn.
+- Nếu qua ngày hẹn một ngày mà chưa có tiền cleared, cam kết đánh dấu BROKEN, hồ sơ nhảy lên hàng ưu tiên cao trong hàng đợi thu hồi và chỉ còn tối đa hai lần thử tự động nữa trước khi xét cơ cấu hoặc chuyển nấc xử lý theo chính sách công ty. Nhân viên không được tự gia hạn cam kết nhiều lần bằng tay mà không ghi lý do, vì đó là cách nợ xấu bị che giấu bằng kỳ vọng.
+
+### Cơ cấu lại lịch: giảm căng thẳng hôm nay, không xóa quá khứ
+Điều kiện xét của đề, phải đủ tất cả: khách có lý do khó khăn tạm thời ghi reason_code rõ ràng như mất việc chờ việc mới hoặc chậm lương, hồ sơ quá hạn dưới 30 ngày, chưa từng được cơ cấu trong đời khoản vay này, và khách đưa ra ngày trả mới gắn với nguồn thu mới.
+- Kỹ thuật: tạo schedule_revision mới với ngày trả dời sang ngày khách đề xuất, tổng số tiền và phần gốc lãi của các kỳ chưa trả giữ nguyên theo giả định của đề, phiên bản lịch cũ hết hiệu lực nhưng còn nguyên để truy vết. Job nhắc nợ, job phí và job trừ tiền từ đó chỉ đọc phiên bản đang hiệu lực.
+- Phí trễ: khoản phí đã phát sinh trước ngày duyệt vẫn giữ nguyên và phải trả theo waterfall. Từ ngày duyệt cơ cấu, phí của các kỳ được dời không phát sinh thêm cho tới ngày trả mới trong lịch đã duyệt. Nói ngắn gọn: đóng băng từ ngày duyệt, không xóa ngược quá khứ.
+- Nếu kỳ đầu theo lịch mới lại vỡ, hồ sơ không được cơ cấu lần hai trong đời khoản vay này theo chính sách của đề, mà chuyển sang xử lý nợ xấu theo quy trình lớn hơn ở ngoài bài này. Ghi rõ giới hạn này khi phỏng vấn để người nghe thấy bạn nghĩ tới lạm dụng cơ cấu.
+- Ví dụ nối tiếp: hồ sơ mẫu ở trên nếu khách mất việc và ngày 15 xin dời kỳ 1 từ ngày 5 sang ngày 25, hồ sơ đang DPD 10, chưa từng cơ cấu, được duyệt. Lịch mới mang kỳ 1 sang ngày 25 với cùng 2.100.000 cho kỳ đó, các kỳ sau cũng dời tương ứng, phí trễ đã phát sinh tới ngày 14 vẫn còn trên sổ và vào waterfall lần trả tới, từ ngày 15 tới ngày 25 không phát sinh thêm phí cho kỳ này.
+
+### Race hay gặp nhất: trả tay trùng retry đang bay
+Kịch bản: 20:00 hệ thống gọi ngân hàng trừ 1.500.000. 20:01 khách trả tay đúng 1.500.000 và tiền cleared ngay. 20:03 ngân hàng báo lần trừ tự động cũng thành công. Nếu mỗi kênh tự cộng paid_minor một cách độc lập, khách bị trừ hai lần cho cùng một phần nợ. Cách xử lý:
+1. Cả kênh tự động và kênh tay đều qua một Apply duy nhất cho kỳ, Apply kiểm tra paid_minor hiện tại và số còn thiếu trước khi cộng.
+2. Khi ngân hàng báo thành công cho lần trừ 20:00 nhưng lúc Apply thấy kỳ đã đủ nợ nhờ tiền tay, khoản tiền thừa không được lặng lẽ ghi thành trả trước kỳ sau nếu hợp đồng chưa cho phép. Nó thành một dòng treo chờ xử lý: hoàn lại theo kênh đã xác minh nếu ngân hàng cho phép thu hồi, hoặc ghi dư có có truy vết và báo cho khách theo đúng hợp đồng. Thà treo một dòng để xử lý ban ngày còn hơn tự động gộp và mất dấu tiền thừa của khách.
+3. Job tính phí trễ và job xét cơ cấu cũng đọc version kỳ: kỳ vừa cure thì job phí không phát sinh nữa, yêu cầu cơ cấu thuộc về kỳ vừa trả đủ thì đóng kèm lý do hồ sơ đã bình thường.
+
+### Đối soát với ngân hàng
+- Hằng đêm nhận file kết quả trừ tiền, khớp theo bank_ref với debit_attempt: ngân hàng đã trừ mà sổ chưa ghi là dòng phải bổ sung, sổ ghi PAID mà ngân hàng báo thất bại là dòng nguy hiểm phải mở lại kỳ và báo nhân sự trực, tiền không rõ kết quả tách riêng thành hàng chờ truy vấn.
+- Đối soát merchant là việc của hệ thống gốc, bài này không làm lại. Điểm nối duy nhất là dư nợ sau thu hồi dùng để tính tiền phải quyết toán với merchant ở cuối ngày, nên số liệu thu hồi phải chốt trước giờ đối soát merchant.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| File ngân hàng về chậm hoặc thiếu dòng | Không biết lần trừ nằm ở đâu | Giữ kỳ chờ xác nhận, không tạo lần trừ mới cho cùng bank_ref, alert vận hành |
+| Ngân hàng báo chưa rõ kết quả | Có thể đã trừ tiền | Truy vấn theo bank_ref trước khi retry, không trừ số trùng |
+| Khách trả tay trùng retry | Trừ hai lần cùng phần nợ | Một Apply duy nhất, kiểm tra số còn thiếu tại lúc ghi, dòng thừa treo xử lý ban ngày |
+| Job phí chạy trùng cơ cấu | Phí phát sinh cho kỳ vừa được dời | Job phí đọc lịch đang hiệu lực và version, kỳ đã cơ cấu thì đóng băng theo ngày duyệt |
+| Ngày lương của khách rơi cuối tuần hoặc ngày lễ ngân hàng | Retry đúng hẹn bị ngân hàng trả lỗi ngày nghỉ | Lịch retry rơi vào ngày làm việc ngân hàng tiếp theo, ghi lý do dời |
+| Nhân viên gia hạn cam kết hộ nhiều lần | Nợ xấu bị che, phí và DPD sai lệch | Mỗi lần gia hạn là một dòng có người duyệt và lý do, vượt giới hạn thì hệ thống chặn |
+
+### Giám sát
+- Tỉ lệ vỡ kỳ đầu theo kênh bán và theo merchant để phát hiện merchant đưa khách yếu chất lượng.
+- Cure rate theo DPD tức tỉ lệ hồ sơ trả đủ ở từng nấc 1 đến 7 ngày, 8 đến 30 ngày, trên 30 ngày.
+- Tỉ lệ thành công của lần thử thứ 1, 2, 3, 4 để biết lần retry nào còn ý nghĩa và lần nào nên cắt.
+- Tỉ lệ giữ cam kết trả nợ và tỉ lệ phá vỡ, số lần gia hạn trung bình trên một hồ sơ.
+- Tỉ lệ tái vỡ của hồ sơ đã cơ cấu, số dòng treo đối soát theo tuổi, số lần trừ bị hủy do khách vừa trả tay.
+
+### Ví dụ đời thực
+Một công ty BNPL giả định trong bài chạy đợt bán đồ học đường đầu năm học, kỳ đầu đến hạn dồn vào ngày 5 và ngày 20. Dữ liệu vận hành tháng đầu cho thấy khoảng 7,9% kỳ đầu trừ hụt lần đầu, phần lớn là mã số dư không đủ, và retry cách đều 1 ngày chỉ cứu được rất ít vì lương đa số khách về ngày 25 đến ngày mùng 1. Nhóm thu hồi đổi lịch retry theo ngày lương khách khai lúc mở hồ sơ cộng một lần thử cách 2 ngày cho khách chưa khai, đồng thời số tiền retry chuyển sang số còn thiếu sau tiền trả tay. Sau một chu kỳ, cure trong 7 ngày tăng từ khoảng 31% lên khoảng 44% trên giả định của ví dụ, còn số lần gọi trừ tiền trung bình trên một hồ sơ vỡ giảm vì không còn bắn mỗi ngày. Con số ở đây là minh họa cách đọc vận hành, điều phỏng vấn muốn nghe là bạn đo cure rate theo từng lần thử chứ không đếm số lần đã gọi ngân hàng như một thành tích.
+
+### Trả lời mẫu khi phỏng vấn
+Khi kỳ đầu vỡ, tôi không nhìn nó như một lỗi trừ tiền đơn giản mà như một hồ sơ cần lịch xử lý. Ngân hàng trả về mã lỗi thì tôi tách ngay tạm thời với vĩnh viễn: số dư không đủ thì lên lịch thử lại vào ngày lương, tài khoản đóng thì dừng trừ và mời khách cập nhật nguồn tiền. Tiền khách trả thiếu vào đâu tôi áp waterfall phí, lãi rồi gốc, và lần trừ sau chỉ trừ số còn thiếu chứ không trừ lại cả kỳ. Nếu khách hẹn ngày trả, tôi ghi thành cam kết có số tiền và ngày, dời lịch thử tới đúng ngày đó và nhắc trước một ngày. Cơ cấu lại lịch chỉ cho khách khó khăn tạm thời đúng điều kiện, tối đa một lần, tạo phiên bản lịch mới và đóng băng phí từ ngày duyệt, không xóa phí đã phát sinh. Cuối cùng mọi dòng tiền đều đối soát với file ngân hàng theo từng bank_ref, và tôi đo tỉ lệ cure theo từng nấc quá hạn để biết chiến lược nào thật sự cứu được hồ sơ.
+
+> Senior tip: trong thu hồi BNPL, mỗi lần gọi trừ tiền hụt đều tốn phí ngân hàng và tốn niềm tin của khách, nên lịch retry phải biện minh được bằng ngày lương hoặc bằng một cam kết cụ thể. Tôi luôn theo dõi tỉ lệ cure của từng lần thử: lần thử nào gần như không cứu thêm được hồ sơ nào thì cắt bỏ trước, dù trên giấy trông có vẻ chăm chỉ, vì chăm chỉ trừ tiền không phải là thu hồi giỏi.`,
+  followups: [
+    'Khách khai ngày lương sai hoặc cố tình khai sai để trì hoãn, bạn phát hiện và xử lý thế nào?',
+    'Tiền thừa do trừ trùng với trả tay phải hoàn trong bao lâu và theo kênh nào để không bị lợi dụng?',
+    'Nếu tỉ lệ vỡ kỳ đầu tăng gấp ba trong một đợt sale, hàng đợi thu hồi phình ra sao và ưu tiên xử lý theo thứ tự nào?',
+    'Cơ cấu một lần trong đời khoản vay có đủ linh hoạt cho khách vay nhiều lần trong năm năm không?'
+  ],
+  related: ['sd-112', 'sd-104']
+},
+{
+  id: 'sd-117',
+  title: 'eKYC mở tài khoản: một người nhiều hồ sơ — khôi phục phiên bỏ dở và chống mở trùng khi nộp song song',
+  kind: 'bank',
+  level: 'senior',
+  prompt: `Bạn là kiến trúc sư cho ngân hàng số dùng hệ thống eKYC (electronic Know Your Customer, xác minh danh tính điện tử để mở tài khoản online) gồm chụp CCCD (Căn cước Công dân) hai mặt, selfie kiểm tra người thật, đọc chip NFC trên CCCD, đối chiếu khuôn mặt, hàng đợi duyệt thủ công cho hồ sơ rủi ro và lưu ảnh an toàn. Đường thẳng đã chạy ổn định ở quy mô 50.000 hồ sơ quyết định mỗi ngày. Bài toán lần này xoáy vào rắc rối xảy ra trước khi có quyết định: buổi tối nhiều khách bỏ dở giữa chừng vì đọc NFC thất bại hoặc mất mạng, quay lại làm từ thiết bị khác và vô tình tạo ra hai, ba hồ sơ cùng một người; kẻ gian cũng có thể lợi dụng lúc nhiễu để mở hồ sơ trùng. Hệ thống phải cho khách khôi phục đúng phiên bỏ dở, không tạo hồ sơ trùng khi cùng một người nộp song song, và không chặn oan khách thật dùng chung máy trong gia đình. Quy mô: 50.000 hồ sơ quyết định mỗi ngày, đỉnh buổi tối, lưu vết kiểm toán đầy đủ. Bạn có 45 phút. Hãy trình bày.`,
+  phases: [
+    { name: 'Requirements', minutes: 5, guide: `Làm rõ phạm vi: luồng chụp, OCR, NFC, face match, liveness, hàng đợi duyệt và lưu ảnh đã có, bài này chỉ xử lý vòng đời phiên làm việc trước quyết định và chống trùng hồ sơ. Functional: tạo phiên, lưu tiến độ từng bước trên máy chủ, khôi phục phiên trên thiết bị mới có xác thực lại, hết hạn phiên bỏ dở thì dọn dữ liệu tạm, phát hiện cùng một CCCD xuất hiện ở nhiều phiên hoặc đã có tài khoản. Chốt chính sách của đề: một người đang có một hồ sơ đang chờ thì mọi phiên mới đều gắn vào hồ sơ đó thay vì tạo hồ sơ thứ hai, một người đã có tài khoản đang hoạt động thì không tự mở thêm mà chuyển duyệt thủ công, trùng thiết bị hoặc số điện thoại một mình không kết luận trùng người. Non-functional: tỉ lệ tạo trùng hồ sơ đã quyết định gần bằng 0, khôi phục thành công trong một lần thử với khách thật, không lộ thông tin hồ sơ của phiên kia cho phiên này. Out-of-scope: vòng đời xóa dữ liệu sinh trắc dài hạn đã có bài riêng, chống tấn công tiêm giả mạo đã có bài riêng.` },
+    { name: 'Estimation', minutes: 5, guide: `Giả định của đề: bắt đầu 62.000 phiên mỗi ngày, quyết định 50.000 hồ sơ mỗi ngày, bỏ dở trước quyết định 12.000 phiên tức khoảng 19%, cùng một người mở từ hai phiên trở lên khoảng 3% số phiên bắt đầu tức khoảng 1.860 trường hợp mỗi ngày. Đỉnh buổi tối 19 đến 22 giờ chiếm 35% số phiên bắt đầu, tức khoảng 21.700 phiên trong 3 giờ, trung bình khoảng 2 phiên/giây và đỉnh phút có thể gấp 5 lần, khoảng 10 phiên/giây, tải tạo phiên không đáng kể. Dữ liệu tạm của phiên bỏ dở: 12.000 phiên x khoảng 8 MB ảnh và video tạm giữ là khoảng 96 GB mỗi ngày, hết hạn sau 72 giờ thì khu tạm cần khoảng 300 GB lăn vòng. Đối chiếu khuôn mặt một-nhiều chỉ chạy cho tập nghi trùng khoảng 2% hồ sơ, tức khoảng 1.000 lần mỗi ngày, thay vì chạy cho cả 50.000 hồ sơ.` },
+    { name: 'API & data model', minutes: 5, guide: `API: POST /ekyc/sessions tạo phiên và trả session_token; GET /ekyc/sessions/{id} trả bước đã xong và bước phải làm tiếp để khôi phục; POST /ekyc/sessions/{id}/steps ghi nhận một bước xong kèm artifact; POST /ekyc/sessions/{id}/resume trên thiết bị mới kèm mã OTP gửi về số điện thoại đã khai; GET /ekyc/applications/{id}/status cho khách xem trạng thái hồ sơ duy nhất của mình. Bảng: ekyc_session(id, application_id nullable, device_id, step, status, expires_at), ekyc_application(id, identity_hash, identity_key_version, status, created_at) với partial unique index trên identity_hash khi trạng thái đang chờ hoặc đang hoạt động, session_step(session_id, step_name, artifact_ref, completed_at, PK(session_id, step_name)). identity_hash là HMAC của số CCCD đã chuẩn hóa bằng khóa bí mật trên máy chủ, kèm phiên bản khóa.` },
+    { name: 'High-level design', minutes: 15, guide: `Vẽ ba khái niệm tách nhau: session là lần làm việc trên một thiết bị, application là hồ sơ nghiệp vụ duy nhất, identity là con người suy ra từ số CCCD. Vẽ: Client -> API -> Session service ghi từng bước vào DB và artifact lên khu lưu tạm riêng -> ngay sau khi có số CCCD tin cậy từ chip NFC thì Identity service tính identity_hash và thử giữ chỗ trong ekyc_application -> trùng giữ chỗ thì phiên mới gắn vào application cũ -> face service chạy kiểm tra nghi trùng trên tập nhỏ -> quyết định auto hoặc hàng đợi duyệt thủ công. Vẽ ~~~seq cho khách đổi thiết bị giữa chừng và khôi phục đúng bước NFC.` },
+    { name: 'Deep dive', minutes: 15, guide: `Đào sâu theo thứ tự: (1) vì sao tách session khỏi application và vì sao chỉ NFC mới cho khóa trùng chính thức còn OCR chỉ là tín hiệu mềm; (2) mốc thời gian hai phiên song song cùng xin giữ chỗ và partial unique index phân xử thế nào; (3) cái gì được khôi phục, cái gì phải làm lại vì độ tươi của selfie và liveness khi đổi thiết bị; (4) đối chiếu một-nhiều khuôn mặt dùng làm tín hiệu nghi vấn ra sao và vì sao không tự động từ chối; (5) dọn phiên bỏ dở hết hạn và các lỗi vận hành như đổi khóa băm, OCR đọc sai số CCCD, gia đình dùng chung máy.` }
+  ],
+  rubric: [
+    'Tách session, application và identity thành ba khái niệm riêng, không dùng thiết bị hay số điện thoại làm khóa người',
+    'Khôi phục phiên dựa trên tiến độ từng bước lưu trên máy chủ, đổi thiết bị phải xác thực lại bằng OTP tới số đã khai',
+    'Số CCCD không lưu dạng thô để tra trùng: băm HMAC có khóa bí mật kèm phiên bản khóa, chỉ máy chủ tính được',
+    'Giữ chỗ một người một hồ sơ đang chờ bằng partial unique index, cơ sở dữ liệu phân xử race thay vì kiểm tra rồi ghi cách nhau',
+    'Chỉ dữ liệu chip NFC mới là khóa trùng chính thức, OCR đọc sai chỉ tạo cảnh báo mềm và đường sửa có kiểm chứng lại',
+    'Phiên trùng gắn vào hồ sơ đang chờ sẵn có và trả trạng thái hồ sơ đó, không tiết lộ chi tiết của phiên kia',
+    'Chính sách quyết định theo tình huống: trùng đang chờ thì gộp, đã có tài khoản hoạt động thì duyệt thủ công, trùng máy nhưng khác CCCD thì không chặn',
+    'Selfie và liveness hết hạn độ tươi thì bắt buộc làm lại khi khôi phục, không dùng lại vô thời hạn',
+    'Đối chiếu một-nhiều khuôn mặt chỉ chạy cho tập nghi vấn và chỉ là tín hiệu đưa vào duyệt thủ công, kèm ngưỡng chặt hơn đối chiếu một-một',
+    'Dọn phiên bỏ dở theo hạn rõ ràng trên khu lưu tạm riêng với số liệu theo từng bước bỏ cuộc'
+  ],
+  reference: `**Tóm tắt:** Trùng hồ sơ eKYC không chữa bằng việc nhắc khách đừng nộp hai lần, mà bằng **tách ba khái niệm**: phiên làm việc trên một thiết bị, hồ sơ nghiệp vụ của ngân hàng, và con người thật. Khách bỏ dở thì khôi phục từ tiến độ máy chủ đã ghi, khách mở hai phiên cùng lúc thì khóa giữ chỗ theo người trong cơ sở dữ liệu chọn ra đúng một hồ sơ thắng, còn khuôn mặt một-nhiều chỉ đóng vai trò tín hiệu nghi vấn đưa vào duyệt thủ công chứ không tự kết luận gian lận.
+
+### Giải thích thuật ngữ (đọc trước)
+- **Session, phiên làm việc:** một lần khách ngồi làm trên một thiết bị, từ lúc bấm bắt đầu mở tài khoản tới lúc xong hoặc bỏ dở. Đổi điện thoại là một phiên mới, dù vẫn là cùng một người.
+- **Application, hồ sơ:** đối tượng nghiệp vụ mà ngân hàng ra quyết định mở hay không mở tài khoản. Một người ở một thời điểm chỉ nên có một hồ sơ đang chờ.
+- **Identity, danh tính người:** con người thật đứng sau các phiên, trong bài này suy ra chủ yếu từ số CCCD đọc được trong chip.
+- **Bỏ dở (abandon):** khách dừng giữa chừng và không quay lại trong cùng một phiên, thường vì đọc NFC khó, ảnh mờ hoặc mất mạng ở nhà.
+- **Khôi phục (resume):** khách quay lại làm tiếp từ bước đã xong gần nhất thay vì làm lại từ đầu, kể cả khi đổi thiết bị.
+- **Chống trùng (dedupe):** phát hiện hai hồ sơ thực chất là cùng một người để gộp thành một, tránh mở hai tài khoản hoặc ra hai quyết định mâu thuẫn.
+- **HMAC:** cách băm có khóa bí mật, hiểu đơn giản là trộn số CCCD với một chìa khóa chỉ nằm trên máy chủ rồi băm ra một dãy khó đoán ngược. Hai lần băm cùng số và cùng khóa cho cùng một kết quả để so khớp, nhưng lộ dãy băm ra ngoài không đọc ngược được số CCCD.
+- **Partial unique index:** ràng buộc duy nhất có điều kiện trong PostgreSQL, ví dụ chỉ cấm trùng số CCCD băm trong các hồ sơ đang còn hiệu lực, còn hồ sơ đã hủy hoặc đã hết hạn thì không giữ chỗ nữa.
+- **Đối chiếu một-một (1:1):** so khuôn mặt selfie với ảnh chân dung trên CCCD của chính hồ sơ đó, trả lời câu có phải cùng một người trong hai ảnh này không.
+- **Đối chiếu một-nhiều (1:N):** lấy một khuôn mặt đi tìm trong kho nhiều khuôn mặt xem có người cũ nào giống không. Kho càng lớn, khả năng trùng ngẫu nhiên càng cao nên ngưỡng phải chặt hơn.
+- **Face embedding, vector khuôn mặt:** dãy số máy tính rút ra từ ảnh khuôn mặt sao cho hai ảnh cùng một người có dãy số gần nhau. Chỉ là tín hiệu so sánh, không dùng thay số CCCD để kết luận một mình.
+- **Độ tươi (freshness):** giới hạn thời gian một bằng chứng còn được chấp nhận. Selfie và liveness cũ quá hạn thì phải chụp lại khi khôi phục, vì đó là bằng chứng đang có mặt của người thật tại thời điểm nộp.
+
+### Yêu cầu và quy mô
+- 50.000 hồ sơ được ra quyết định mỗi ngày. Giả định của đề: 62.000 phiên bắt đầu mỗi ngày, 12.000 phiên bỏ dở tức khoảng 19%, và khoảng 1.860 trường hợp cùng một người mở từ hai phiên trở lên mỗi ngày.
+- Đỉnh buổi tối 19 đến 22 giờ chiếm 35% lượng bắt đầu, khoảng 21.700 phiên trong 3 giờ tức trung bình khoảng 2 phiên/giây, phút đỉnh gấp khoảng 5 lần.
+- Mục tiêu: số hồ sơ trùng lọt tới quyết định gần bằng 0, khách thật khôi phục được phiên trong một lần thử, và không thông báo nào làm lộ thông tin của phiên còn lại.
+- Phần đã có không thiết kế lại: cách đọc NFC, OCR, liveness, hàng đợi duyệt thủ công, mã hóa và lưu ảnh an toàn, vòng đời xóa dữ liệu dài hạn.
+
+### Ước lượng
+| Đại lượng | Phép tính | Kết quả |
+|---|---|---|
+| Phiên bắt đầu mỗi ngày | giả định của đề | khoảng 62.000 |
+| Phiên bỏ dở mỗi ngày | 62.000 - 50.000 | khoảng 12.000, tức khoảng 19% |
+| Cùng một người mở nhiều phiên | 62.000 x 3% | khoảng 1.860 trường hợp/ngày |
+| Phiên bắt đầu giờ đỉnh trung bình | 62.000 x 35% / 10.800 giây | khoảng 2 phiên/giây, phút đỉnh khoảng 10/giây |
+| Dữ liệu tạm của phiên bỏ dở | 12.000 x khoảng 8 MB | khoảng 96 GB/ngày lao vào khu tạm |
+| Khu tạm lăn vòng 72 giờ | 96 GB x 3 ngày | khoảng 300 GB cần chứa trước khi dọn |
+| Chạy đối chiếu một-nhiều khuôn mặt | 50.000 x 2% tập nghi trùng | khoảng 1.000 lần/ngày |
+
+Kết luận phải nói thành lời: tạo phiên và giữ chỗ không phải bài toán tải, nút thắt nằm ở phân xử trùng đúng và ở việc dọn khu tạm mỗi ngày.
+
+### Ba khái niệm, ba vòng đời
+| Khái niệm | Là gì | Đời sống | Ví dụ |
+|---|---|---|---|
+| Session | Lần làm việc trên một thiết bị | Hết hạn sau 72 giờ bỏ dở theo giả định của đề | S1 trên điện thoại cũ, S2 trên điện thoại mới |
+| Application | Hồ sơ chờ quyết định của ngân hàng | Từ lúc giữ chỗ người tới khi có quyết định hoặc hết hạn chờ | A1 là hồ sơ duy nhất mà cả S1 và S2 cùng trỏ về |
+| Identity | Con người thật | Tồn tại qua nhiều phiên và nhiều năm | Một số CCCD, băm ra một identity_hash |
+
+Nhầm lẫn kinh điển là dùng session làm hồ sơ: khách đổi máy một cái là hệ thống sinh hồ sơ mới. Nhầm lẫn ngược lại là dùng số điện thoại làm người: cả nhà dùng chung một máy bàn hoặc một số điện thoại gia đình sẽ bị gộp oan thành một người. Vì vậy khóa người ở bài này chỉ lấy từ số CCCD đã được chip NFC xác thực, các tín hiệu thiết bị và điện thoại chỉ dùng để gợi ý phiên cũ khi khôi phục, không dùng để kết luận trùng người.
+
+### Mô hình dữ liệu
+~~~sql
+CREATE TABLE ekyc_session (
+  id             UUID PRIMARY KEY,
+  application_id UUID,
+  device_id      VARCHAR(64),
+  phone_hash     VARCHAR(64),
+  step           VARCHAR(30) NOT NULL,
+  status         VARCHAR(20) NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE ekyc_application (
+  id                    UUID PRIMARY KEY,
+  identity_hash         VARCHAR(64),
+  identity_key_version  INT,
+  status                VARCHAR(30) NOT NULL,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at            TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX uk_application_identity_active
+  ON ekyc_application (identity_hash)
+  WHERE identity_hash IS NOT NULL
+    AND status IN ('WAITING','REVIEW','APPROVED_ACCOUNT');
+CREATE TABLE session_step (
+  session_id   UUID NOT NULL,
+  step_name    VARCHAR(30) NOT NULL,
+  artifact_ref VARCHAR(256),
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (session_id, step_name)
+);
+~~~
+Ba điểm phải giải thích khi phỏng vấn. Một là application lúc đầu identity_hash còn rỗng, chỉ khi số CCCD tin cậy xuất hiện mới điền và giữ chỗ. Hai là partial unique index chỉ áp cho hồ sơ đang chờ, đang duyệt thủ công hoặc đã thành tài khoản hoạt động, nên một hồ sơ từng bị từ chối hoặc đã hết hạn không chặn người ta nộp lại hợp lệ sau này. Ba là phone_hash chỉ để gợi ý khôi phục khi khách đổi máy, không nằm trong ràng buộc duy nhất.
+
+### Khi nào một phiên chính thức chạm vào khóa người
+1. Phiên mới được tạo trước, chưa có CCCD nên chưa có người. Hệ thống ghi nhận thiết bị, số điện thoại đã khai ở mức băm, và mốc hết hạn 72 giờ.
+2. Khách chụp CCCD và OCR đọc được số. Số này chỉ là tín hiệu mềm: nếu trùng một hồ sơ đang chờ, app gợi ý nhẹ khách khôi phục hồ sơ cũ thay vì nộp mới, nhưng chưa chặn cứng, vì OCR đọc sai một chữ số là chuyện thường với ảnh mờ và chữ nhỏ.
+3. Khách đọc chip NFC và máy chủ kiểm được dữ liệu trả về. Từ lúc này số CCCD được coi là tin cậy để giữ chỗ. Hệ thống tính HMAC của số đã chuẩn hóa bằng khóa hiện hành, ghi identity_hash kèm identity_key_version, rồi thử giữ chỗ.
+4. Giữ chỗ được thì phiên gắn vào application mới. Giữ chỗ trùng thì phiên gắn vào application đang chờ sẵn có, app chuyển sang màn hình trạng thái của hồ sơ đó. Trường hợp đã có tài khoản hoạt động vẫn đi tiếp vào hàng đợi duyệt thủ công theo chính sách của đề ở bảng chính sách bên dưới.
+5. Sau giữ chỗ mới chạy các bước đắt như đối chiếu khuôn mặt sâu và kiểm tra nghi trùng, để hồ sơ trùng không đốt tài nguyên tính toán và không lọt tới quyết định trước khi bị phát hiện.
+
+Vì sao không giữ chỗ ngay từ lúc OCR: khóa cứng xây trên dữ liệu đọc sai sẽ chặn oan người thật có số giống do OCR nhìn nhầm, và kẻ gian chỉ cần gõ một số CCCD người khác vào form là giữ chỗ được hồ sơ của nạn nhân. Chip NFC buộc phải có thẻ vật lý và chữ ký số của đơn vị phát hành, nên là mốc đủ tin để khóa một người.
+
+### Race song song: hai phiên cùng một người, cơ sở dữ liệu phân xử
+Mốc thời gian minh họa:
+| Giờ | Phiên S1 trên điện thoại | Phiên S2 trên máy tính bảng |
+|---|---|---|
+| 20:01:04 | Tạo S1 | Chưa có |
+| 20:01:40 | Đang chụp lại ảnh CCCD vì bị mờ | Tạo S2, đọc chip NFC xong trước |
+| 20:02:12 | Chưa xong | Giữ chỗ người thành công, sinh application A1 |
+| 20:02:31 | Đọc chip NFC xong, thử giữ chỗ | A1 đang ở bước đối chiếu khuôn mặt |
+| 20:02:31 | Nhận xung đột duy nhất, hệ thống gắn S1 vào A1 và trả trạng thái đang xử lý | Không bị ảnh hưởng |
+
+Điểm đáng nói: người thắng không phải người bắt đầu sớm hơn mà là người chạm mốc NFC tin cậy trước. Partial unique index là trọng tài, ứng dụng không cần khóa phân tán hay kiểm tra-rồi-ghi cách nhau vốn luôn có khe hở giữa hai lệnh. Phiên thua không bị xóa và không bị mắng là gian lận: nó được gắn vào chính hồ sơ đó, khách tiếp tục khôi phục ở bước đã xong. Nếu cả hai phiên cùng chạm giữ chỗ trong cùng một mili giây, transaction nào commit trước thắng, transaction kia nhận lỗi trùng và đi đường gắn vào hồ sơ thắng, kết quả vẫn đúng một hồ sơ.
+
+Thông điệp trả cho phiên thua phải kín: chỉ nói hồ sơ của chính khách đang ở trạng thái nào và bước tiếp theo là gì, không nói thiết bị nào, ai giữ chỗ hay có hồ sơ trùng trên thiết bị khác không, vì đó là thông tin kẻ gian có thể dùng để dò xem một số CCCD đã mở tài khoản chưa.
+
+### Khôi phục phiên bỏ dở và đổi thiết bị
+Tiến độ từng bước được ghi trên máy chủ tại session_step, không chỉ nằm trên máy khách. Khi mất mạng giữa chừng, client gửi lại artifact của bước hiện tại bằng upload nối tiếp lên khu tạm, máy chủ chỉ đánh dấu bước xong khi nhận đủ và kiểm tra định dạng.
+- Cùng thiết bị quay lại trong hạn: mở lại phiên, client đọc danh sách bước đã xong từ máy chủ và đi tiếp ở bước đầu tiên chưa xong.
+- Đổi thiết bị: phiên mới phải xác thực lại bằng mã OTP một lần gửi về số điện thoại đã khai ở phiên gốc, sau đó hệ thống gợi ý gắn phiên mới vào application sẵn có nếu số CCCD đã giữ chỗ. OTP ở đây để chứng minh cùng một người đang cầm số điện thoại đã khai, không phải để kết luận danh tính.
+- Độ tươi: ảnh selfie và video liveness chụp cách đây quá hạn độ tươi của đề, ví dụ quá 24 giờ, thì bắt buộc chụp lại khi khôi phục, kể cả khi CCCD và dữ liệu chip đã có. Phần chụp CCCD và dữ liệu NFC trong cùng một application còn hiệu lực có thể dùng lại theo chính sách đồng thuận của đề bài, vì đó là giấy tờ kiểm chứng được, còn khuôn mặt tại thời điểm nộp phải là bằng chứng mới.
+- Hết hạn 72 giờ: phiên bị đóng, artifact tạm trên khu tạm bị xóa theo vòng đời, nếu application chưa từng giữ chỗ người thì hết hạn luôn, còn application đã giữ chỗ mà chưa quyết định thì chuyển trạng thái chờ hết hạn và giải phóng giữ chỗ theo job quét đúng hạn.
+
+### Chính sách quyết định theo từng tình huống trùng
+| Tình huống | Xử lý tự động | Lý do |
+|---|---|---|
+| Cùng CCCD, một hồ sơ đang chờ quyết định | Gắn phiên mới vào hồ sơ đang chờ, làm tiếp từ bước đã xong | Đây là khách thật quay lại, không phải mở thêm |
+| Cùng CCCD, đã có tài khoản đang hoạt động | Không tự mở thêm, chuyển hàng đợi duyệt thủ công | Đề chốt chính sách một người một tài khoản hoạt động, nhân viên xử lý khiếu nại bị chiếm hồ sơ |
+| Cùng CCCD nhưng khuôn mặt selfie không khớp ảnh CCCD | Đóng băng hồ sơ ở trạng thái nghi vấn, hàng đợi gian lận xem thủ công | Có thể thẻ bị mượn hoặc ảnh bị giả, không tự từ chối vì có thể là ảnh mờ lỗi hệ thống |
+| Khác CCCD nhưng dùng chung thiết bị, IP hoặc số điện thoại | Xử lý độc lập bình thường | Gia đình dùng chung máy là bình thường, trùng thiết bị không phải trùng người |
+| OCR đọc trùng số đang chờ nhưng NFC đọc ra số khác | Tin NFC, hủy tín hiệu mềm của OCR và ghi vết đọc sai | Chip là nguồn tin cậy, OCR chỉ là đọc ảnh |
+
+### Đối chiếu một-nhiều khuôn mặt: tín hiệu nghi vấn, không phải phán quyết
+Chạy đối chiếu một-nhiều cho mọi hồ sơ sẽ rất tốn: mỗi hồ sơ phải tìm trong kho hàng triệu khuôn mặt của khách cũ. Bài này chỉ chạy khi có nghi trùng, ví dụ cùng thiết bị nộp nhiều CCCD khác nhau trong thời gian ngắn, khuôn mặt giống một hồ sơ đang chờ dưới tên khác, hoặc tỷ lệ bỏ dở và nộp lại bất thường theo cụm thiết bị.
+Ngưỡng của một-nhiều phải chặt hơn một-một vì kho tìm càng lớn thì càng dễ gặp một khuôn mặt lạ tình cờ giống. Kết quả đạt ngưỡng chỉ nâng mức nghi vấn và đưa vào hàng đợi duyệt thủ công có ngữ cảnh, nhân viên thấy cả ảnh gốc, điểm giống và số CCCD hai bên trước khi kết luận. Không bao giờ tự động từ chối chỉ dựa trên điểm giống một-nhiều, vì sinh đôi, anh em và ảnh cũ cách nhiều năm đều là nguồn dương tính giả có thật mà khách thật phải chịu.
+
+### Kiến trúc
+~~~text
+Client -> API -> Session service -> ekyc_session, session_step
+  |                    |
+  |                    +-> khu lưu tạm riêng cho artifact của phiên
+  |                    |      (hết hạn 72 giờ, xóa theo vòng đời)
+  |                    v
+  |              Identity service -> tính HMAC số CCCD
+  |                    |-> giữ chỗ trong ekyc_application
+  |                    |-> gắn phiên trùng vào hồ sơ đang chờ
+  |                    v
+  +-> Face service -> đối chiếu 1:1 cho hồ sơ chính
+                    -> đối chiếu 1:N chỉ cho tập nghi trùng
+  v
+Decision -> tự động quyết định hoặc hàng đợi duyệt thủ công
+~~~
+
+~~~seq
+title: Đổi thiết bị giữa chừng, khôi phục đúng bước NFC
+actors: Client | API | Session service | Identity service | DB | Face service
+Client -> API: mở lại phiên trên thiết bị mới
+API -> Session service: xác thực OTP rồi đọc tiến độ
+Session service -> DB: lấy các bước đã xong của phiên gốc
+Session service -> Identity service: gắn phiên vào hồ sơ sẵn có
+Identity service -> DB: giữ nguyên giữ chỗ người của hồ sơ
+DB --> Session service: bước tiếp theo là selfie kiểm tra người thật
+Session service --> Client: khôi phục từ bước selfie thay vì làm lại
+Client -> Face service: chụp lại selfie vì đã hết độ tươi
+Face service --> API: kết quả đối chiếu và cho đi tiếp
+~~~
+Khu lưu tạm của phiên tách riêng với kho lưu trữ hồ sơ đã quyết định: phiên bỏ dở chỉ sống tối đa 72 giờ ở khu tạm, hồ sơ được quyết định mới chuyển artifact sang kho dài hạn theo quy trình đã có. Tách hai nơi giúp job dọn phiên bỏ dở chạy mạnh tay trên khu tạm mà không chạm dữ liệu đã quyết định, và cũng tránh giữ ảnh của người bỏ cuộc lâu hơn mức cần.
+
+### Dọn phiên bỏ dở và giữ chỗ treo
+- Job quét mỗi giờ đóng các session quá expires_at, xóa artifact trên khu tạm theo danh sách từng bước, và ghi số lượng đã dọn theo bước bỏ cuộc. Tỉ lệ bỏ ở bước đọc NFC cao bất thường là tín hiệu phải sửa hướng dẫn trên giao diện, không phải tín hiệu để đổ lỗi cho khách.
+- Application đã giữ chỗ nhưng không tiến triển tới quyết định trong hạn chờ của đề thì hết hạn và giải phóng giữ chỗ. Nếu không có job này, một lần giữ chỗ lỗi sẽ khóa cứng một con người thật vô thời hạn.
+- Mọi lần giải phóng và đóng phiên đều ghi vết có thời điểm và lý do hệ thống, để khi khách khiếu nại bị chặn trùng oan, đội vận hành truy được giữ chỗ nào đã chặn và vì sao.
+
+### Failure modes
+| Sự cố | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| OCR đọc sai một chữ số CCCD | Tín hiệu mềm trùng nhầm, gợi ý khôi phục sai hồ sơ | Chỉ tin NFC cho khóa cứng, cho khách xem và sửa số do OCR đọc kèm chụp lại, ghi vết |
+| Đổi khóa băm HMAC mà không di chuyển dữ liệu cũ | Hồ sơ cũ băm bằng khóa cũ không khớp hồ sơ mới | Lưu identity_key_version cùng dãy băm, lúc tra cứu tính theo cả khóa cũ trong thời gian di chuyển và lập lịch băm lại |
+| Hai anh em dùng chung máy và số điện thoại | Bị nghi trùng oan nếu khóa theo thiết bị | Khóa người chỉ theo số CCCD từ chip, thiết bị chỉ là tín hiệu gợi ý khôi phục |
+| Khách mất điện thoại đang bỏ dở | Không khôi phục được bằng OTP về số đã khai | Cho xác thực thay thế tại quầy hoặc video call theo quy trình đã có, không tự khôi phục chỉ bằng cách biết số CCCD |
+| Giữ chỗ treo do job quyết định chết giữa chừng | Khách nộp lại bị chặn trùng vào hồ sơ không đi tiếp | Hạn chờ cho application đang giữ chỗ, job quét giải phóng và cảnh báo khi số giữ chỗ treo tăng |
+| Kẻ gian giữ chỗ bằng CCCD của nạn nhân | Nạn nhân bị gắn vào hồ sơ nghi vấn | Đối chiếu khuôn mặt không khớp thì đóng băng nghi vấn thay vì cho qua, nạn nhân có đường khiếu nại mở khóa tại hàng đợi thủ công |
+
+### Giám sát
+- Tỉ lệ chuyển từ bắt đầu phiên tới quyết định theo từng bước, để biết khách bỏ ở bước nào nhất.
+- Số trường hợp giữ chỗ trùng mỗi ngày và tỉ lệ trong đó là khách quay lại thật so với nghi vấn gian lận sau duyệt thủ công.
+- Tỉ lệ khiếu nại chặn trùng oan và thời gian xử lý khiếu nại, đây là chỉ số an toàn của chính sách chống trùng.
+- Số phiên quá hạn chưa dọn và dung lượng khu tạm theo ngày, cảnh báo khi job dọn ngừng chạy.
+- Thời gian khôi phục thành công sau đổi thiết bị và tỉ lệ khôi phục phải làm lại từ đầu vì hết độ tươi.
+
+### Ví dụ đời thực
+Một ngân hàng số giả định chạy chiến dịch mở tài khoản buổi tối ngày khuyến mãi. Giờ cao điểm, lượng bắt đầu phiên tăng khoảng gấp ba so với ngày thường, tỉ lệ đọc NFC thất bại trên máy cũ cao khiến nhiều khách bấm làm lại từ đầu trên máy của người thân. Trước khi có cơ chế phiên và giữ chỗ theo người, đội vận hành ghi nhận vài trăm hồ sơ trùng mỗi ngày lọt tới hàng đợi duyệt, nhân viên duyệt hai lần cho cùng một người và có trường hợp ra hai quyết định khác nhau. Sau khi tách phiên khỏi hồ sơ, gắn phiên trùng vào hồ sơ đang chờ và cho khôi phục theo bước đã xong, số hồ sơ trùng lọt tới hàng đợi giảm xuống mức vài chục mỗi ngày là các ca nghi vấn thật cần người xem, còn tỉ lệ bỏ dở toàn trình giảm vì khách không phải chụp lại giấy tờ đã xong. Con số ở đây là minh họa vận hành, điểm phỏng vấn muốn nghe là bạn đo trùng lọt tới quyết định và khiếu nại chặn oan cùng lúc, chứ không chỉ khoe đã chặn được nhiều trùng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi tách hệ thống thành ba lớp rõ ràng: phiên là lần làm việc trên một thiết bị nên hết hạn nhanh, hồ sơ là thứ ngân hàng ra quyết định, còn người thì suy ra từ số CCCD đọc trong chip NFC chứ không suy ra từ điện thoại hay thiết bị. Khách bỏ dở quay lại đổi máy thì khoảng OTP về số đã khai rồi khôi phục từ bước máy chủ đã ghi, riêng selfie quá hạn độ tươi thì chụp lại. Chống trùng tôi dựa vào một ràng buộc duy nhất có điều kiện trên số CCCD đã băm HMAC, nên hai phiên cùng một người nộp song song, cơ sở dữ liệu tự chọn một hồ sơ thắng và phiên còn lại gắn vào đúng hồ sơ đó. Đối chiếu một-nhiều khuôn mặt tôi chỉ chạy cho ca nghi vấn và chỉ dùng làm tín hiệu đưa vào duyệt thủ công, vì kho càng lớn càng dễ dương tính giả. Cuối cùng tôi đo cả hai phía, trùng lọt tới quyết định và khiếu nại bị chặn oan, để chính sách chống trùng không biến thành chính sách đuổi khách thật.
+
+> Senior tip: sai lầm đắt nhất trong chống trùng eKYC là khóa theo tín hiệu rẻ và sai như thiết bị hay số điện thoại, vì gia đình dùng chung máy là chuyện hằng ngày. Khóa cứng chỉ nên đặt trên thứ đắt để giả và đáng tin như dữ liệu chip, còn mọi tín hiệu yếu chỉ được gợi ý khôi phục hoặc nâng mức nghi vấn, không bao giờ được tự động từ chối khách.`,
+  followups: [
+    'Khách dùng chung một số điện thoại cho cả gia đình, bạn khôi phục phiên cho từng người thế nào mà không lẫn hồ sơ?',
+    'Một người đã có tài khoản hoạt động muốn mở tài khoản phụ thứ hai hợp lệ, chính sách và dữ liệu phải đổi gì?',
+    'Khi đổi khóa băm HMAC, làm sao tra trùng trong suốt thời gian di chuyển mà không mở khe hở?',
+    'Tỉ lệ giữ chỗ trùng tăng đột biến trong một giờ, bạn phân biệt khách thật quay lại với tấn công dò CCCD thế nào?'
+  ],
+  related: ['sd-113', 'sd-107']
 }
 
 ];

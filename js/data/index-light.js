@@ -4862,6 +4862,8 @@ window.DATA_INDEX = {
     {"id":"sd-113","title":"Hệ thống eKYC mở tài khoản online: chụp CCCD + selfie, đọc chip NFC, hàng đợi duyệt thủ công, lưu ảnh an toàn, 50.000 hồ sơ/ngày"},
     {"id":"sd-114","title":"Hệ thống tích điểm loyalty cho chuỗi bán lẻ 3.000 cửa hàng"},
     {"id":"sd-115","title":"Hệ thống thu hộ / thanh toán hoá đơn (điện, nước, học phí)"},
+    {"id":"sd-116","title":"BNPL khi kỳ đầu vỡ: retry auto-debit theo ngày lương, cam kết trả nợ và cơ cấu lại lịch có kiểm soát"},
+    {"id":"sd-117","title":"eKYC mở tài khoản: một người nhiều hồ sơ — khôi phục phiên bỏ dở và chống mở trùng khi nộp song song"},
   ],
   drills: [
     {"id":"drill-shadow-001","kind":"shadow","en":"I am a backend engineer with eight years of experience building Java services for fintech products."},
