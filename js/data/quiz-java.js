@@ -16751,5 +16751,302 @@ Lượt gọi accumulateAndGet (#1):
 - **Cùng lõi/cache**: sai cơ chế; bảo đảm là hợp đồng của mô hình bộ nhớ Java, đúng cả khi các thread ở khác lõi hay khác máy trong cùng JVM (cùng cache không phải điều kiện).
 
 > Senior tip: chuỗi cờ nhiều trạm rất dễ gãy khi ai đó sắp xếp lại thứ tự chương trình (ví dụ B ghi {{ready2}} trước khi đọc {{ready1}} cho "nhanh" thì chuỗi đứt ngay). Trên production, thường đơn giản và ít sai hơn là đóng gói toàn bộ dữ liệu vào một object bất biến rồi công bố qua **một** biến {{volatile}} duy nhất.`
+  },
+{
+  id: 'qz-core-130', topic: 'core', level: 'senior',
+  q: `Record {{Point(int x, int y)}} tự động có {{equals}}/{{hashCode}} dựa trên cả hai component. Đoạn code sau in ra gì?
+~~~java
+record Point(int x, int y) {}
+Set<Point> set = new HashSet<>();
+set.add(new Point(1, 2));
+set.add(new Point(1, 2));
+set.add(new Point(2, 1));
+System.out.println(set.size() + " " + set.contains(new Point(1, 2)));
+~~~`,
+  options: [
+    `2 true`,
+    `3 true`,
+    `2 false`,
+    `3 false`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: 2 true.**
+
+### Vì sao đúng
+Record tự sinh {{equals}} và {{hashCode}} so sánh **tất cả component** theo thứ tự khai báo. Hai {{new Point(1, 2)}} bằng nhau (x=1, y=2) → HashSet coi là trùng, chỉ giữ 1. {{new Point(2, 1)}} khác (x=2, y=1) → thêm mới. Size = 2. {{contains}} dùng {{equals}} nên tìm thấy {{Point(1, 2)}} → {{true}}.
+
+### Vì sao các phương án sai
+- **3 true**: record equals so sánh component, không phải identity. Hai object cùng component là bằng nhau.
+- **2 false**: contains dùng equals của record, khớp component → true.
+- **3 false**: kết hợp hai lỗi trên.
+
+> Senior tip: record là cách nhanh nhất có value object đúng contract. Nhớ rằng record chỉ **shallow immutable**: component kiểu collection vẫn mutable bên trong. Cần defensive copy trong compact constructor nếu component là List/Map.`
+},
+{
+  id: 'qz-core-131', topic: 'core', level: 'mid',
+  q: `Java 9+ thay đổi implement của {{String.substring}} so với Java 8. Đoạn code sau có rò rỉ bộ nhớ không?
+~~~java
+String big = "x".repeat(1_000_000); // 1 MB
+String small = big.substring(0, 10); // lấy 10 ký tự đầu
+// big không còn dùng tới, small được giữ lâu
+~~~`,
+  options: [
+    `Có rò rỉ: small vẫn giữ tham chiếu mảng char 1 MB của big (Java 8 behavior)`,
+    `Không rò rỉ: substring tạo bản copy chỉ 10 ký tự (Java 9+ behavior)`,
+    `Phụ thuộc JVM: một số JVM copy, một số share`,
+    `Có rò rỉ chỉ khi dùng -XX:-CompactStrings`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: không rò rỉ, substring tạo bản copy.**
+
+### Vì sao đúng
+Java 9 (JEP 254 Compact Strings + JEP 250) thay đổi {{String}} lưu nội dung bằng {{byte[]}} (Latin-1 hoặc UTF-16) thay vì {{char[]}}. {{substring}} **luôn tạo mảng mới** chỉ chứa đoạn cần lấy, không còn share mảng gốc. Java 6/7/8 dùng {{offset}}/{{count}} trên mảng {{char[]}} chung → giữ cả 1 MB dù chỉ cần 10 ký tự. Từ Java 9, vấn đề này đã fix.
+
+### Vì sao các phương án sai
+- **Vẫn giữ mảng 1 MB**: đó là hành vi Java 8 trở về trước.
+- **Phụ thuộc JVM**: hành vi này là spec của Java 9+, mọi JVM tuân chuẩn đều copy.
+- **-XX:-CompactStrings**: tắt compact strings (buộc dùng UTF-16) nhưng không ảnh hưởng logic substring; vẫn copy đoạn cần thiết.
+
+> Senior tip: nếu maintain code Java 8 cũ có {{substring}} giữ object lớn, hãy test kỹ khi nâng JDK. Trước Java 9, dùng {{new String(big.substring(...))}} để ép copy; từ Java 9 không cần nữa.`
+},
+{
+  id: 'qz-core-132', topic: 'core', level: 'senior',
+  q: `Wrapper type có cache giá trị nhỏ. Đâu là phát biểu **đúng** về cache của {{Boolean}}, {{Character}}, {{Byte}}?`,
+  options: [
+    `Boolean cache TRUE/FALSE (2 instance); Character cache 0..127; Byte cache -128..127; tất cả bắt buộc bởi JLS`,
+    `Boolean cache TRUE/FALSE; Character cache 0..127; Byte cache -128..127; chỉ Integer cache là bắt buộc JLS, các loại khác là implementation detail`,
+    `Boolean không cache (luôn new); Character cache toàn bộ Unicode; Byte cache -128..127`,
+    `Boolean cache TRUE/FALSE; Character cache 'A'..'Z' chỉ; Byte không cache`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: Boolean TRUE/FALSE, Character 0..127, Byte -128..127; tất cả bắt buộc bởi JLS.**
+
+### Vì sao đúng
+JLS 5.1.7 quy định bắt buộc boxing conversion cache cho: true/false, byte, ký tự 0..127 (ASCII), int/short -128..127. Do đó:
+- {{Boolean.valueOf(true)}} luôn trả {{Boolean.TRUE}}, {{false}} trả {{Boolean.FALSE}} — 2 instance cố định (bắt buộc JLS).
+- {{Character.valueOf}} cache 0..127 (bắt buộc JLS).
+- {{Byte}}, {{Short}}, {{Long}} cache -128..127 (bắt buộc JLS).
+
+### Vì sao các phương án sai
+- **Chỉ Integer bắt buộc JLS**: sai, JLS 5.1.7 cũng bắt buộc Boolean, Byte, Character (và Short, Long).
+- **Boolean không cache**: sai, Boolean có 2 singleton cố định.
+- **Character cache toàn bộ Unicode**: không thể cache 140k+ ký tự; chỉ cache 0..127.
+- **Byte không cache**: sai, cache -128..127.
+
+> Senior tip: quy tắc an toàn — so sánh wrapper dùng {{equals}}. Chỉ các kiểu trong khoảng cache của JLS (boolean, byte, char 0..127, int/short -128..127, long -128..127) mới an toàn dùng {{==}}. Cấu hình {{-XX:AutoBoxCacheMax}} chỉ ảnh hưởng Integer.`
+},
+{
+  id: 'qz-core-133', topic: 'core', level: 'senior',
+  q: `Java 9 cho phép dùng biến **effectively final** trực tiếp trong {{try-with-resources}} mà không khai báo mới. Code nào **compile**?
+~~~java
+AutoCloseable res = acquire(); // effectively final
+// Chọn 1 dòng dưới đây thay cho comment:
+~~~`,
+  options: [
+    `try (res) { use(res); }`,
+    `try (var r = res) { use(r); }`,
+    `try (final var r = res) { use(r); }`,
+    `try (AutoCloseable r = res) { use(r); }`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: dùng trực tiếp tên biến trong try-with-resources (try (res) { ... }).**
+
+### Vì sao đúng
+Java 9 (JEP 213) mở rộng {{try-with-resources}}: nếu biến đã là **effectively final** (hoặc {{final}} tường minh), bạn có thể dùng trực tiếp tên biến trong ngoặc {{try(...)}} mà không cần khai báo {{Type name = ...}} nữa. {{res}} ở ví dụ không bị gán lại sau {{acquire()}} → effectively final → hợp lệ.
+
+### Vì sao các phương án sai
+- **var r = res**: cú pháp {{try}} không cho phép {{var}} ở đấy (chỉ cho phép tên biến effectively final hoặc khai báo đầy đủ {{Type name = expr}}).
+- **final var r = res**: không hợp lệ trong {{try}} resource specification.
+- **AutoCloseable r = res**: khai báo đầy đủ kiểu **cũng được** (Java 7+), nhưng câu hỏi hỏi "Java 9 cho phép dùng biến effectively final trực tiếp" → đáp án thể hiện tính năng mới là {{try (res)}}.
+
+### Ví dụ cú pháp
+~~~java
+AutoCloseable res = acquire(); // effectively final
+try (res) {
+    use(res);
+} // res.close() tự động gọi
+~~~
+
+> Senior tip: tính năng này giúp code gọn khi resource đã có sẵn (ví dụ từ method trả về, hoặc field effectively final). Vẫn áp dụng quy tắc đóng LIFO và suppressed exception như cũ.`
+},
+{
+  id: 'qz-core-134', topic: 'core', level: 'senior',
+  q: `Hai resource {{R1}}, {{R2}} trong {{try-with-resources}}. {{try}} block ném exception, {{r1.close()}} ném, {{r2.close()}} cũng ném. Exception chính là gì? Thứ tự suppressed?
+~~~java
+try (R1 r1 = new R1(); R2 r2 = new R2()) {
+    throw new RuntimeException("body");
+} catch (Exception e) {
+    // e là gì? e.getSuppressed() thứ tự ra sao?
+}
+~~~`,
+  options: [
+    `Chính = "body"; suppressed = ["close2", "close1"] (r2 trước r1)`,
+    `Chính = "close1"; suppressed = ["body", "close2"]`,
+    `Chính = "body"; suppressed = ["close1", "close2"] (r1 trước r2)`,
+    `Chính = "close2"; suppressed = ["body", "close1"]`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: chính = body exception; suppressed = close2 rồi close1.**
+
+### Vì sao đúng
+Quy tắc {{try-with-resources}}:
+1. Exception từ **try block** là **primary** (chính).
+2. Resource **khai báo sau đóng trước** (LIFO). {{r2}} khai báo sau {{r1}} → {{r2.close()}} chạy trước.
+3. Exception từ {{close()}} bị gắn vào primary như **suppressed** theo thứ tự đóng.
+
+Diễn biến:
+- Try ném {{RuntimeException("body")}} → primary.
+- Đóng {{r2}} → ném {{IOException("close2")}} → suppressed[0].
+- Đóng {{r1}} → ném {{IOException("close1")}} → suppressed[1].
+- Ném primary kèm suppressed.
+
+### Vì sao các phương án sai
+- **Chính = close1**: exception try block luôn là primary (trừ khi try không ném, thì resource đầu tiên ném thành primary).
+- **Thứ tự close1, close2**: đóng LIFO → r2 trước r1.
+- **Chính = close2**: chỉ đúng khi try block **không ném**; khi try ném thì try block thắng.
+
+> Senior tip: luôn log {{e.getSuppressed()}}. Trên production, suppressed exception thường là manh mối gốc (mạng đứt khi close connection, disk full khi close file) mà exception chính chỉ là triệu chứng (query timeout).`
+},
+{
+  id: 'qz-core-135', topic: 'core', level: 'senior',
+  q: `Tại sao Java **không cho phép** tạo mảng generic {{new T[10]}} hay {{new List<String>[10]}}? Cách workaround đúng?`,
+  options: [
+    `Vì erasure mất T tại runtime; workaround: {{(T[]) new Object[10]}} (unchecked cast) hoặc dùng {{List<T>>}} thay mảng`,
+    `Vì array covariant nhưng generic invariant; workaround: {{new ArrayList<>(10)}} ép kiểu thành mảng`,
+    `Vì mảng không hỗ trợ generic; workaround: {{Array.newInstance(T.class, 10)}} (cần Class<T> token)`,
+    `Vì mảng lưu primitive; workaround: dùng {{T[]}} parameter trong method signature`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: erasure mất T → runtime không biết component type; workaround: cast {{Object[]}} hoặc dùng List.**
+
+### Vì sao đúng
+- Mảng Java **covariant** ({{String[]}} là subtype của {{Object[]}}) và **reified** (biết component type tại runtime, kiểm tra {{ArrayStoreException}}).
+- Generic **invariant** ({{List<String>>}} không phải subtype {{List<Object>>}}) và **erased** ({{T}} mất tại runtime).
+- Nếu cho phép {{new T[10]}}, runtime thấy {{new Object[10]}} → mất kiểm tra type safety, có thể gán sai kiểu vào mảng mà không bị {{ArrayStoreException}} → vi phạm soundness.
+- Workaround phổ biến: {{@SuppressWarnings("unchecked") T[] arr = (T[]) new Object[size];}} (an toàn nếu **không** để mảng rò rỉ ra ngoài scope generic), hoặc tốt hơn **dùng {{List<T>>}}**.
+
+### Vì sao các phương án sai
+- **Array covariant generic invariant**: đúng sự khác biệt nhưng không phải lý do cấm tạo mảng generic; lý do cốt lõi là erasure + reified array conflict.
+- **Array.newInstance(T.class, 10)**: {{T.class}} không hợp lệ vì {{T}} erased; cần truyền {{Class<T>}} token tường minh ({{Class<T> clazz}} parameter).
+- **Mảng lưu primitive**: mảng lưu được reference type; primitive có mảng riêng ({{int[]}}).
+
+> Senior tip: tránh mảng generic trong API public. Nếu buộc phải dùng (ví dụ {{toArray(T[]::new)}}), hãy {{@SuppressWarnings}} tại chỗ tạo và ghi chú rõ "chỉ dùng nội bộ, không expose". Collection an toàn và linh hoạt hơn.`
+},
+{
+  id: 'qz-core-136', topic: 'core', level: 'senior',
+  q: `Class cha và con đều có {{static}} block. Thứ tự chạy khi {{new Child()}} lần đầu?
+~~~java
+class Parent {
+    static { System.out.print("P"); }
+}
+class Child extends Parent {
+    static { System.out.print("C"); }
+}
+new Child();
+~~~`,
+  options: [
+    `PC`,
+    `CP`,
+    `PPC`,
+    `CCP`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: PC.**
+
+### Vì sao đúng
+Khởi tạo class (class initialization) theo JLS 12.4.2:
+1. JVM đảm bảo **superclass khởi tạo trước subclass**.
+2. Chạy {{static}} block của {{Parent}} theo thứ tự xuất hiện → in **P**.
+3. Chạy {{static}} block của {{Child}} → in **C**.
+3. Chỉ chạy **một lần** cho mỗi class (lần đầu truy cập chủ động: new, static field, static method, reflection...).
+
+### Vì sao các phương án sai
+- **CP**: con không thể chạy static trước cha.
+- **PPC/CCP**: static block chỉ chạy một lần mỗi class.
+
+> Senior tip: static block dùng để init static resource (config, connection pool, native library). Tránh logic phức tạp, exception trong static block làm {{ExceptionInInitializerError}} khó debug. Nếu cần lazy init, dùng holder idiom hoặc {{LazyInit}} pattern.`
+},
+{
+  id: 'qz-core-137', topic: 'core', level: 'mid',
+  q: `Method nhận mảng {{int[] arr}} và gán {{arr = new int[5]}}; cũng gọi {{arr[0] = 99}}. Caller có thấy thay đổi không?`,
+  options: [
+    `Gán mảng mới: caller KHÔNG thấy; gán arr[0]: caller THẤY (mutate nội dung)`,
+    `Cả hai caller đều thấy vì mảng là object pass-by-reference`,
+    `Cả hai caller đều KHÔNG thấy vì Java pass-by-value copy toàn bộ mảng`,
+    `Gán mảng mới: caller THẤY; gán arr[0]: caller KHÔNG thấy`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: gán mảng mới không ảnh hưởng caller; mutate phần tử (arr[0]=99) thì caller thấy.**
+
+### Vì sao đúng
+Java **luôn pass-by-value**. Với mảng (là object), giá trị truyền là **bản sao tham chiếu** trỏ đến cùng mảng trên heap.
+- {{arr = new int[5]}}: gán lại biến cục bộ {{arr}} trỏ sang mảng mới → **không ảnh hưởng** biến caller (vẫn trỏ mảng cũ).
+- {{arr[0] = 99}}: dùng bản sao tham chiếu để **mutate nội dung** mảng gốc → caller **thấy thay đổi** vì cùng một object mảng.
+
+### Vì sao các phương án sai
+- **Cả hai thấy**: nhầm pass-by-reference; gán lại tham chiếu cục bộ không lan ra caller.
+- **Cả hai không thấy**: nhầm copy toàn bộ mảng; Java không copy mảng khi truyền tham số.
+- **Ngược**: logic ngược.
+
+> Senior tip: nếu method cần trả mảng mới, hãy **return mảng mới** thay vì gán lại tham số. Để method "clear và fill" mảng caller, hãy mutate ({{Arrays.fill}}, vòng lặp) chứ không {{arr = new ...}}.`
+},
+{
+  id: 'qz-core-138', topic: 'core', level: 'senior',
+  q: `Tại sao **không nên** dùng wildcard ({{? extends T}}, {{? super T}}) trong **kiểu trả về** (return type) của method public API?`,
+  options: [
+    `Caller buộc phải dùng wildcard khi nhận kết quả, làm code rối và mất type safety khi dùng kết quả`,
+    `Compiler không cho phép wildcard trong return type (lỗi biên dịch)`,
+    `Wildcard trong return type gây runtime error do type erasure`,
+    `Chỉ ảnh hưởng performance, không ảnh hưởng API design`
+  ],
+  answer: 0,
+  explain: `**Đáp án đúng: caller buộc dùng wildcard, code rối, mất type safety khi dùng tiếp.**
+
+### Vì sao đúng
+- Wildcard là **type argument** cho caller, không phải kiểu cụ thể. Method trả {{List<? extends Number>}} ép caller phải khai báo biến nhận cũng là wildcard (hoặc {{Object}}).
+- Caller **không thể** thêm phần tử vào {{List<? extends Number>}} (chỉ đọc được {{Number}}, {{add}} chỉ {{null}}).
+- Caller **không thể** đọc kiểu cụ thể từ {{List<? super Number>}} (chỉ đọc được {{Object}}).
+- API public nên trả **kiểu cụ thể** ({{List<Number>}}, {{List<String>}}) hoặc **raw type** nếu legacy. Wildcard đặt ở **tham số** (input) để tăng linh hoạt cho caller (PECS).
+
+### Vì sao các phương án sai
+- **Compiler không cho phép**: wildcard trong return type **hợp lệ** biên dịch, chỉ là bad practice.
+- **Runtime error**: wildcard bị erase, không gây runtime error trực tiếp; vấn đề là compile-time usability.
+- **Chỉ ảnh hưởng performance**: sai, ảnh hưởng chính là API usability và type safety.
+
+> Senior tip: quy tắc Effective Java (Item 31): "Use bounded wildcards to increase API flexibility" — **chỉ ở tham số**. Return type nên cụ thể. Nếu cần trả nhiều kiểu, cân nhắc overload hoặc generic method {{<T> List<T> ...}} thay vì wildcard.`
+},
+{
+  id: 'qz-core-139', topic: 'core', level: 'senior',
+  q: `{{final}} field có guarantee đặc biệt trong JMM (Java Memory Model) về **safe publication**. Điều gì đúng?
+~~~java
+class Config {
+    final Map<String, String> settings = new HashMap<>();
+    Config() { settings.put("k", "v"); }
+}
+Config c = new Config(); // thread A
+// thread B đọc c.settings
+~~~`,
+  options: [
+    `Thread B chắc chắn thấy map không null, nhưng các entry bên trong (put) KHÔNG đảm bảo thấy (cần synchronized/volatile)`,
+    `Thread B chắc chắn thấy cả map và entry "k"->"v" nhờ final field semantics`,
+    `Thread B có thể thấy c.settings là null vì constructor chưa xong đã publish`,
+    `final chỉ ảnh hưởng compile-time, JMM không có guarantee đặc biệt`
+  ],
+  answer: 1,
+  explain: `**Đáp án đúng: final field semantics đảm bảo cả reference và trạng thái object (transitive) được nhìn thấy đúng.**
+
+### Vì sao đúng
+JMM (JLS 17.5) quy định **final field guarantee**: nếu object được khởi tạo đúng (không {{this}} escape trong constructor), thì:
+1. Thread khác đọc reference {{final}} field sau khi constructor xong **chắc chắn thấy giá trị đã gán** (không null, không stale).
+2. **Transitive guarantee**: mọi object đạt được qua final field (như {{settings}} map, và các entry bên trong map) cũng được **happens-before** từ ghi trong constructor → thread khác thấy trạng thái đầy đủ.
+
+Trong ví dụ: {{settings}} là {{final}}, gán {{new HashMap()}} trong constructor, {{put}} trong constructor. Thread B đọc {{c.settings}} thấy map không null **và** thấy entry {{"k"->"v"}}.
+
+### Vì sao các phương án sai
+- **Chỉ thấy map không null, không thấy entry**: sai, guarantee là transitive.
+- **Có thể thấy null**: chỉ xảy ra nếu {{this}} escape trong constructor (publish this trước khi constructor xong) — pattern nguy hiểm.
+- **Chỉ compile-time**: sai, JMM có happens-before edge cụ thể cho final field.
+
+> Senior tip: final field là cách nhẹ nhất để **safe publication** immutable object. Không cần volatile/synchronized nếu object thực sự immutable (tất cả field final, component immutable). Với component mutable (như HashMap), guarantee vẫn áp dụng cho **trạng thái tại thời điểm constructor kết thúc** — nhưng sửa đổi sau đó ({{settings.put}} ngoài constructor) **không** được bảo đảm; cần volatile hoặc concurrent map cho mutation tiếp theo.`
 },
 )
