@@ -11145,7 +11145,7 @@ capacity (burst tối đa), refillRate (token/giây). Mỗi request:
 
 ### Triển khai Lua nguyên tử
 Sai lầm: đọc token trong app, tính, ghi lại — hai request đồng thời cùng đọc tokens=1 và cùng được qua. Phải gộp vào một script:
-~~~text
+~~~lua
 -- KEYS[1]=rate:user:123, ARGV=capacity, refill, now_ms, cost
 local d = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
 local tokens = tonumber(d[1]); local ts = tonumber(d[2])
@@ -11183,7 +11183,7 @@ Chọn theo bài toán: API công khai dễ bị lạm dụng thì fail-closed c
 Gateway 5 instance, rate limit 100 req/phút/user. Trước khi có Lua, hai request đồng thời vượt 1–2 lần mỗi user (race). **Xử lý:** gộp vào Lua. **Kết quả:** không còn vượt, Redis thêm khoảng 0,5 ms/request. Khi Redis bảo trì, gateway fail-open 30 giây, backend chịu được vì có circuit breaker riêng.
 
 ### Trả lời mẫu khi phỏng vấn
-"Rate limiter phân tán cần trạng thái chung qua Redis và cập nhật nguyên tử bằng Lua, vì Redis chạy đơn luồng nên script là một khối không bị chen; nếu tách GET rồi tính rồi SET thì hai request đồng thời sẽ cùng đọc một giá trị và cùng được qua. Tôi thường chọn token bucket vì API có burst tự nhiên, hoặc sliding window counter nếu cần mượt hơn fixed window. Tôi dùng thời gian của Redis thay vì đồng hồ app để tránh lệch giờ. Khi Redis chết, tôi phải quyết định fail-open hay fail-closed: dịch vụ nội bộ tôi fail-open để giữ sẵn sàng, API công khai dễ lạm dụng tôi fail-closed có kiểm soát hoặc kết hợp circuit breaker. Tôi từng thấy race vượt 1–2 lần mỗi user trước khi chuyển sang Lua."
+"Rate limiter phân tán cần trạng thái chung qua Redis và cập nhật nguyên tử bằng Lua, vì Redis chạy đơn luồng nên script là một khối không bị chen; nếu tách GET rồi tính rồi SET thì hai request đồng thời sẽ cùng đọc một giá trị và cùng được qua. Tôi thường chọn token bucket vì API có burst tự nhiên, hoặc sliding window counter nếu cần mượt hơn fixed window. Tôi dùng thời gian của Redis thay vì đồng hồ app để tránh lệch giờ. Khi Redis chết, tôi phải quyết định fail-open hay fail-closed: dịch vụ nội bộ tôi fail-open để giữ sẵn sàng, API công khai dễ lạm dụng tôi fail-closed có kiểm soát hoặc kết hợp circuit breaker. Tôi từng thấy race vượt 1–2 lần mỗi user trước khi chuyển sang Lua. Quan trọng là luôn đặt TTL lớn hơn thời gian đầy xô, dùng redis.call('TIME') cho nhất quán, và test race condition bằng nhiều thread cùng lúc."
 
 > Senior tip: Lua script nên dùng redis.call('TIME') cho nhất quán, và luôn đặt TTL lớn hơn thời gian đầy xô — nếu không key bị xoá và user được reset burst.`,
   follow: ['Fixed window bị burst gấp đôi ở biên, bạn xử lý thế nào?', 'Làm sao rate limit theo nhiều chiều (user + IP + endpoint)?', 'Chi phí một lệnh Redis cho mỗi request có chấp nhận được không?'],
@@ -11244,7 +11244,7 @@ SELECT ... FOR UPDATE trên account row; hoặc dùng optimistic locking với v
 Ví MoMo-style: user chuyển 100k, mạng lag retry 3 lần. Nhờ idempotency_key, chỉ trừ 1 lần. Audit phát hiện một bug: update Redis trước commit DB dẫn đến số dư sai khi rollback; sửa thành update Redis sau commit + reconcile job mỗi 5 phút.
 
 ### Trả lời mẫu khi phỏng vấn
-"Tôi thiết kế ví theo double-entry ledger append-only làm source of truth, số dư nóng trong Redis chỉ là cache đọc nhanh. Mỗi giao dịch có idempotency key với unique constraint trong DB, xử lý trong transaction với row lock trên account để đảm bảo atomic và không trừ trùng. Capacity: 10 triệu user, đỉnh 5.000 TPS, ledger partition theo tháng, storage ~ 200 GB/năm. Hot account như ví hệ thống tách queue riêng để tránh contention. Redis mất thì rebuild từ DB. Audit bằng cách replay ledger."
+"Tôi thiết kế ví theo double-entry ledger append-only làm source of truth, số dư nóng trong Redis chỉ là cache đọc nhanh. Mỗi giao dịch có idempotency key với unique constraint trong DB, xử lý trong transaction với row lock trên account để đảm bảo atomic và không trừ trùng. Capacity: 10 triệu user, đỉnh 5.000 TPS, ledger partition theo tháng, storage ~ 200 GB/năm. Hot account như ví hệ thống tách queue riêng để tránh contention. Redis mất thì rebuild từ DB. Audit bằng cách replay ledger. Tôi luôn update cache sau commit DB và có reconcile job định kỳ so sánh Redis với DB để phát hiện lệch sớm."
 
 > Senior tip: Luôn update cache sau commit DB, và có reconcile job định kỳ so sánh Redis với DB để phát hiện lệch.`,
   follow: ['Làm sao xử lý giao dịch đa tiền tệ?', 'Nếu DB primary failover giữa chừng thì sao?', 'Làm sao scale hot account (ví hệ thống)?'],
@@ -11298,7 +11298,7 @@ Event có event_id duy nhất; consumer dùng idempotent processing (Redis SETNX
 Ban đầu dùng polling 5s: server load cao, UX chậm. Chuyển SSE + Kafka: notification < 200 ms, server load giảm 80%. Bug: user mở 2 tab cùng account nhận duplicate; fix bằng dedup theo event_id ở client và server.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hệ thống notification realtime: Wallet service publish event vào Kafka; Notification service consume, render template, dedup bằng event_id trong Redis; Gateway WebSocket giữ connection với client, scale horizontal với Redis Pub/Sub để broadcast; offline user nhận push qua FCM/APNs. Đảm bảo at-least-once với idempotent consumer, dead-letter queue cho lỗi. Capacity ~ 10.000 notification/s, gateway ~ 200 instance. Trade-off WebSocket vs SSE vs polling."
+"Hệ thống notification realtime: Wallet service publish event vào Kafka; Notification service consume, render template, dedup bằng event_id trong Redis; Gateway WebSocket giữ connection với client, scale horizontal với Redis Pub/Sub để broadcast; offline user nhận push qua FCM/APNs. Đảm bảo at-least-once với idempotent consumer, dead-letter queue cho lỗi. Capacity ~ 10.000 notification/s, gateway ~ 200 instance. Trade-off WebSocket vs SSE vs polling: WebSocket hai chiều nhưng stateful, SSE đơn giản HTTP-friendly, polling fallback. Luôn có fallback push cho offline user và dedup ở cả client và server để tránh duplicate khi reconnect."
 
 > Senior tip: Luôn có fallback push cho offline user và dedup ở cả client và server để tránh duplicate khi reconnect.`,
   follow: ['Làm sao xử lý user có nhiều device?', 'Thứ tự notification có quan trọng không?', 'Làm sao test load 10.000 notif/s?'],
@@ -11359,7 +11359,7 @@ API --> Client: paginated result
 Trước: query Postgres với LIKE '%merchant%' mất 2-5s và lock. Sau ES: p99 80ms, CTR filter tăng. Bug: duplicate document khi retry indexer; fix bằng idempotent index với _id = txn_id.
 
 ### Trả lời mẫu khi phỏng vấn
-"Để tra cứu sao kê nhanh tôi dùng CQRS: write vào Postgres ledger, read projection vào Elasticsearch qua Kafka consumer. Index theo tháng với ILM, mapping keyword cho filter và text analyzer cho full-text. Query dùng search_after cho deep paging. Eventual consistency chấp nhận được cho sao kê, lag < 2s. Capacity: 1 tỷ giao dịch/năm, ~ 500 GB, cluster 6-9 node. Idempotent index bằng txn_id tránh duplicate."
+"Để tra cứu sao kê nhanh tôi dùng CQRS: write vào Postgres ledger, read projection vào Elasticsearch qua Kafka consumer. Index theo tháng với ILM, mapping keyword cho filter và text analyzer cho full-text. Query dùng search_after cho deep paging. Eventual consistency chấp nhận được cho sao kê, lag < 2s. Capacity: 1 tỷ giao dịch/năm, ~ 500 GB, cluster 6-9 node. Idempotent index bằng txn_id tránh duplicate. Luôn đặt _id = transaction id trong ES để reindex/idempotent, và có reconciliation job so sánh count giữa DB và ES định kỳ."
 
 > Senior tip: Luôn đặt _id = transaction id trong ES để reindex/idempotent, và có reconciliation job so sánh count giữa DB và ES.`,
   follow: ['Làm sao đảm bảo consistency giữa DB và ES?', 'Khi reindex toàn bộ dữ liệu thì làm thế nào?', 'Chi phí lưu trữ ES có thể giảm thế nào?'],
@@ -11420,7 +11420,7 @@ Lưu feature values + rule fired + model score để audit và giải thích cho
 Một campaign fraud dùng device farm: velocity rule phát hiện 50 giao dịch/phút từ cùng device fingerprint -> block tự động. False positive ban đầu 2% (user đi du lịch) -> thêm IP geolocation + device trust score -> false positive xuống 0.3%.
 
 ### Trả lời mẫu khi phỏng vấn
-"Hệ thống fraud realtime: pipeline Flink/Kafka Streams tính feature velocity/profile; feature store Redis; Fraud engine gọi ML model scoring < 50ms; decision engine kết hợp rule + ML với 3 ngưỡng allow/review/block; case review vào queue async để human review giữ tiền. Latency budget < 100ms. Explainability lưu feature + SHAP. Trade-off sync vs async. False positive giảm bằng device trust + geolocation."
+"Hệ thống fraud realtime: pipeline Flink/Kafka Streams tính feature velocity/profile; feature store Redis; Fraud engine gọi ML model scoring < 50ms; decision engine kết hợp rule + ML với 3 ngưỡng allow/review/block; case review vào queue async để human review giữ tiền. Latency budget < 100ms. Explainability lưu feature + SHAP. Trade-off sync vs async. False positive giảm bằng device trust + geolocation. Luôn có human review queue và explainability (SHAP) để tuân thủ compliance và giảm false positive; monitor drift của model theo thời gian."
 
 > Senior tip: Luôn có human review queue và explainability (SHAP) để tuân thủ compliance và giảm false positive; monitor drift của model theo thời gian.`,
   follow: ['Làm sao xử lý cold start cho user mới?', 'Model drift xử lý thế nào?', 'Làm sao cân bằng false positive và false negative?'],
@@ -12829,6 +12829,22 @@ Phòng khám A có 10 bác sĩ, mỗi người 16 slot/ngày = 160 slot. Giờ c
 Tôi thiết kế slot như một state machine AVAILABLE/HELD/BOOKED với row-level lock pessimistic ở DB. Khi user chọn slot, transaction UPDATE với điều kiện status=AVAILABLE; nếu 0 row thì slot đã bị giữ. Hold có TTL 5 phút lưu cả DB (held_until) và Redis (backup tự hết hạn). Confirm đặt lịch dùng transaction: SELECT FOR UPDATE, kiểm tra hold hợp lệ, INSERT appointment với unique constraint (doctor_id, start_time) làm chốt chặn cuối cùng chống double-booking. Job quét mỗi 30s trả slot hết hạn về AVAILABLE. Lịch bác sĩ lưu ở bảng schedule, sinh slot theo tuần, có override nghỉ phép. Idempotency key trên confirm để retry an toàn. Ưu tiên correctness hơn throughput vì đặt lịch y tế không được trùng.
 
 > Senior tip: Unique constraint trên (doctor_id, start_time) là "phao cứu sinh" cuối cùng; mọi logic ở app chỉ là tối ưu UX, DB constraint mới là sự thật.
+
+### Sơ đồ sequence
+~~~seq
+title: Hold và confirm slot khám
+actors: Patient | API | Redis | DB
+Patient -> API: chọn slot
+API -> DB: UPDATE status=HELD WHERE id=? AND status=AVAILABLE
+DB --> API: rows affected
+API -> Redis: SET hold NX EX 300 (5 phút)
+Redis --> API: OK / fail
+API --> Patient: hold_token (JWT)
+Patient -> API: confirm với hold_token
+API -> DB: SELECT FOR UPDATE, check hold
+API -> DB: INSERT appointment, UPDATE BOOKED
+DB --> API: committed
+~~~
 `,
   follow: ['Nếu user giữ slot rồi đóng trình duyệt, làm sao trả slot nhanh nhất?', 'So sánh pessimistic lock vs optimistic lock trong bài toán đặt lịch.', 'Làm sao scale lên 500 phòng khám với hàng triệu slot/ngày?'],
   tags: ['booking', 'slot', 'hold', 'locking', 'scheduling']
@@ -12894,7 +12910,7 @@ Bảng import_job: status, total_rows, processed_rows, failed_rows, started_at, 
 File Excel 500k dòng, 50 cột, ~80MB. Synchronous: 4 phút, OOM tại 256MB heap, connection pool cạn → app treo. Async chunked: API trả 202 trong 200ms, worker parse streaming 5 phút, batch insert 500 batch × 1000 row, DB CPU 40%, progress cập nhật mỗi batch. Client thấy progress bar. Nếu fail ở row 300k, retry từ checkpoint, không import lại từ đầu.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi không xử lý import đồng bộ trong HTTP request. Client upload file lên S3 qua presigned URL, API tạo import_job với checksum SHA-256 và publish event Kafka. Worker download file, parse streaming bằng Apache POI XSSFReader để không OOM, chunk 1000 rows per transaction batch insert với upsert theo business key để idempotent. Progress cập nhật mỗi batch vào DB, client poll hoặc SSE. Lỗi từng row ghi vào bảng import_error, không fail cả job. Job retry 3 lần qua Kafka, fail cuối cùng vào DLQ. Backpressure qua consumer concurrency và connection pool. PostgreSQL COPY có thể dùng cho throughput cao hơn. Checksum chống duplicate import.
+Tôi không xử lý import đồng bộ trong HTTP request vì 500k dòng sẽ vượt timeout và gây OOM. Client upload file lên S3 qua presigned URL, API tạo import_job với checksum SHA-256 và publish event Kafka. Worker download file, parse streaming bằng Apache POI XSSFReader (event model) để không OOM, chunk 1000 rows per transaction batch insert với upsert theo business key để idempotent. Progress cập nhật mỗi batch vào DB, client poll hoặc SSE. Lỗi từng row ghi vào bảng import_error, không fail cả job. Job retry 3 lần qua Kafka, fail cuối cùng vào DLQ. Backpressure qua consumer concurrency và connection pool. PostgreSQL COPY có thể dùng cho throughput cao hơn. Checksum chống duplicate import. Pitfall quan trọng: không validate header trước, file chứa formula gây chậm, batch quá lớn dẫn transaction timeout.
 
 > Senior tip: Streaming parse (XSSFReader) là bắt buộc cho file lớn; load toàn bộ workbook vào heap là lý do số 1 gây OOM khi import Excel.
 `,
@@ -13337,7 +13353,7 @@ Worker -> DB: checkpoint offset
 File 500k dòng = 100k đơn × trung bình 5 dòng. Synchronous parse full workbook OOM tại 512MB. Streaming + buffer 500 parents: peak heap 80MB, flush mỗi 500 đơn, 200 flush, mỗi flush 2 transaction (parent+child). Fail ở offset 280k (row lỗi FK): checkpoint 279500, retry từ đó, 220k còn lại xử lý 4 phút. import_error có 12 row orphan → team sửa file và re-import chỉ phần lỗi (idempotent upsert không duplicate).
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi parse streaming bằng Apache POI XSSFReader, group theo parent key trong buffer 500 đơn để insert parent trước child trong cùng transaction. Mỗi flush thành công cập nhật checkpoint offset vào import_job; retry seek đến checkpoint, không import lại từ đầu. Upsert theo business key (order_number) đảm bảo idempotent. Row lỗi ghi import_error với row_number và raw payload, job tiếp tục; nếu > 5% lỗi thì fail job. Orphan child không silent fail. Pitfall là parent xuất hiện sau child trong file: tôi dùng pending-children map hoặc sort file trước. Memory peak ~80MB thay vì OOM, throughput ~2000 row/giây.
+Tôi parse streaming bằng Apache POI XSSFReader, group theo parent key trong buffer 500 đơn để insert parent trước child trong cùng transaction. Mỗi flush thành công cập nhật checkpoint offset vào import_job; retry seek đến checkpoint, không import lại từ đầu. Upsert theo business key (order_number) đảm bảo idempotent. Row lỗi ghi import_error với row_number và raw payload, job tiếp tục; nếu > 5% lỗi thì fail job. Orphan child không silent fail. Pitfall là parent xuất hiện sau child trong file: tôi dùng pending-children map hoặc sort file trước. Memory peak ~80MB thay vì OOM, throughput ~2000 row/giây. Lưu ý thêm: FK validate batch bằng query IN, checksum file phía client để phát hiện corrupt sớm, DLQ cho row lỗi không sửa được tự động.
 
 > Senior tip: Checkpoint + upsert là cặp bài trùng cho import lớn: checkpoint giúp resume, upsert giúp retry an toàn; thiếu một trong hai thì import fail giữa chừng là thảm hoạ.
 `,
@@ -13654,9 +13670,38 @@ ADR với em là ghi lại quyết định kiến trúc, tại sao chọn, và h
 50 phòng khám, 200 bác sĩ, 60k slot/ngày. Giờ cao điểm 500 bệnh nhân cùng chọn 1 slot. Redis lock + optimistic lock giảm lock wait 2s xuống 5ms, không overbooking, waitlist fill rate 85%.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế doctor_schedule lặp tuần, sinh appointment_slot trước 30 ngày. Hold slot dùng Redis SET NX EX 5 giây làm distributed lock, trong lock UPDATE DB status=HELD với optimistic lock, set hold_expires_at NOW()+10 phút, trả JWT hold_token. Confirm dùng token UPDATE status=BOOKED. pg_cron mỗi phút giải phóng slot HELD hết hạn. Chống overbooking bằng unique constraint + optimistic lock. Waitlist FIFO priority bệnh nhân cũ, notify top 1 khi cancel. Pitfall: timezone chi nhánh, clock skew dùng NOW() DB, bác sĩ nghỉ đột xuất override schedule + rebook.
+Tôi thiết kế doctor_schedule lặp tuần, sinh appointment_slot trước 30 ngày. Hold slot dùng Redis SET NX EX 5 giây làm distributed lock, trong lock UPDATE DB status=HELD với optimistic lock, set hold_expires_at NOW()+10 phút, trả JWT hold_token. Confirm dùng token UPDATE status=BOOKED. pg_cron mỗi phút giải phóng slot HELD hết hạn. Chống overbooking bằng unique constraint + optimistic lock. Waitlist FIFO priority bệnh nhân cũ, notify top 1 khi cancel. Pitfall: timezone chi nhánh, clock skew dùng NOW() DB, bác sĩ nghỉ đột xuất override schedule + rebook. Race condition giữa hold và confirm được giải quyết bằng row-level lock và version optimistic lock. Idempotency key trên confirm đảm bảo retry an toàn. Sinh slot trước giúp kiểm soát capacity, giảm lock contention so với sinh khi cần.
 
-> Senior tip: Hold slot là critical section ngắn. Dùng Redis lock cho tốc độ, DB constraint cho an toàn tuyệt đối. DB unique constraint là dòng phòng thủ cuối cùng.`,
+> Senior tip: Hold slot là critical section ngắn. Dùng Redis lock cho tốc độ, DB constraint cho an toàn tuyệt đối. DB unique constraint là dòng phòng thủ cuối cùng.
+
+### Sơ đồ sequence
+~~~seq
+title: Slot hold và confirm
+actors: Patient | API | Redis | DB
+Patient -> API: chọn slot
+API -> Redis: SET NX EX 5s (distributed lock)
+Redis --> API: OK / fail
+API -> DB: UPDATE status=HELD version++ WHERE id=? AND status=AVAILABLE
+DB --> API: rows affected
+API --> Patient: hold_token (JWT)
+Patient -> API: confirm với hold_token
+API -> DB: SELECT FOR UPDATE, check hold
+API -> DB: INSERT appointment, UPDATE BOOKED
+DB --> API: committed
+~~~
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Redis lock + DB optimistic | Nhanh, throughput cao | Phức tạp, clock skew |
+| Chỉ DB pessimistic lock | Đơn giản, chính xác | Contention cao |
+| Chỉ DB optimistic lock | Không lock wait | Retry nhiều khi xung đột |
+
+### Pitfall production
+- Clock skew giữa app và DB: dùng DB now() cho hold_expires_at.
+- Hold TTL quá ngắn: user chưa điền form đã hết.
+- Timezone chi nhánh: bác sĩ nghỉ "ngày X" theo giờ địa phương, không UTC server.
+- Bác sĩ nghỉ đột xuất: cần override schedule + rebook saga (xem design-074).`,
   follow: [
     'Làm sao xử lý khi bác sĩ có ca làm chia cắt?',
     'So sánh sinh slot trước vs sinh khi cần?',
@@ -13687,9 +13732,40 @@ Tôi thiết kế doctor_schedule lặp tuần, sinh appointment_slot trước 3
 File 500k dòng 80MB. DOM (XSSFWorkbook) OOM heap 4GB. Chuyển SAX, heap khoảng 50MB, import 500k rows trong 4 phút, checkpoint mỗi 1000 rows, retry từ row 349001 khi worker restart, WebSocket push progress realtime, 12 row lỗi vào DLQ.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi thiết kế import job: upload streaming S3, API trả 202 + jobId. Worker parse SAX XSSFReader, chỉ giữ 1 row heap khoảng 50MB. Validate format ngay, FK batch 1000. Upsert ON CONFLICT. Checkpoint mỗi 1000 rows. Retry từ checkpoint: parse lại từ đầu SAX, bỏ qua row đã xử lý (forward-only, không seek được). WebSocket progress. DLQ row lỗi. Alert error rate trên 5%. Pitfall: header row, merged cell, date format, encoding, memory leak nếu giữ row list.
+Tôi thiết kế import job: upload streaming S3, API trả 202 + jobId. Worker parse SAX XSSFReader, chỉ giữ 1 row heap khoảng 50MB. Validate format ngay, FK batch 1000 query IN. Upsert INSERT ON CONFLICT DO UPDATE. Checkpoint mỗi 1000 rows (processed_rows, checkpoint_offset). Retry từ checkpoint: parse lại từ đầu SAX, bỏ qua row đã xử lý (SAX forward-only, không seek được). WebSocket push progress realtime. DLQ row lỗi. Alert error rate trên 5%. Pitfall: header row, merged cell, date format, encoding, memory leak nếu giữ row list, formula evaluation chậm. Checksum file SHA-256 chống duplicate import. PostgreSQL COPY cho throughput cao hơn khi schema ổn định.
 
-> Senior tip: Không bao giờ load full workbook vào memory. SAX parser + checkpoint + retry từ offset là combo an toàn cho import lớn.`,
+> Senior tip: Không bao giờ load full workbook vào memory. SAX parser + checkpoint + retry từ offset là combo an toàn cho import lớn.
+
+### Sơ đồ sequence
+~~~seq
+title: Import Excel async SAX
+actors: Client | API | S3 | Worker | DB
+Client -> API: upload file (multipart stream)
+API -> S3: upload streaming
+API -> DB: insert import_job (PENDING, checksum)
+API --> Client: 202 Accepted + jobId
+Worker -> S3: download file
+Worker -> Worker: parse SAX XSSFReader (streaming)
+Worker -> DB: validate + upsert batch 1000 rows
+Worker -> DB: update checkpoint
+Worker -> API: progress update
+API --> Client: WebSocket progress
+~~~
+
+### Bảng trade-off
+| Cách | Throughput | Memory | Complexity |
+|---|---|---|---|
+| DOM (XSSFWorkbook) | Thấp | OOM risk | Thấp |
+| SAX (XSSFReader) streaming | Cao | Thấp (~50MB) | Trung bình |
+| Async chunked + checkpoint | Cao | Thấp | Cao |
+
+### Pitfall production
+- Apache POI DOM mặc định load toàn bộ → OOM. Phải dùng SAX streaming.
+- Batch quá lớn → transaction timeout. Giữ ≤ 1000 rows/batch.
+- Không validate header → import sai cột.
+- File chứa formula/merged cell → evaluate chậm hoặc lỗi.
+- SAX forward-only: retry phải parse lại từ đầu và skip checkpoint.
+- Memory leak nếu giữ reference row đã xử lý.`,
   follow: [
     'Làm sao xử lý file có merged cell và formula?',
     'So sánh import sync vs async cho file nhỏ (dưới 10k)?',
@@ -13718,9 +13794,35 @@ Tôi thiết kế import job: upload streaming S3, API trả 202 + jobId. Worker
 Hệ thống xuất 50k invoice/ngày. API thuế timeout 2% request. Outbox + retry exponential + jitter xử lý 98% trong 5 phút, DLQ 0.1% cần manual. Reconciliation hằng đêm phát hiện 3 invoice mismatch do clock skew, auto-retry fix.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi dùng outbox pattern: lưu invoice và outbox_event cùng transaction. Worker poll outbox FOR UPDATE SKIP LOCKED, build XML ký số, POST API thuế với idempotency key invoice_id. Retry exponential backoff + full jitter max 1h. Accepted lưu tax_code, rejected lưu reason. DLQ sau N retry. Reconciliation hằng ngày query từng invoice so sánh local, alert mismatch. Monitoring outbox age, retry count, DLQ size, mismatch count. Pitfall: clock skew, idempotency, partial failure, schema version thuế thay đổi.
+Tôi dùng outbox pattern: lưu invoice và outbox_event cùng transaction. Worker poll outbox FOR UPDATE SKIP LOCKED, build XML ký số, POST API thuế với idempotency key invoice_id. Retry exponential backoff + full jitter max 1h. Accepted lưu tax_code, rejected lưu reason. DLQ sau N retry. Reconciliation hằng ngày query từng invoice so sánh local, alert mismatch. Monitoring outbox age, retry count, DLQ size, mismatch count. Pitfall: clock skew, idempotency, partial failure, schema version thuế thay đổi. State machine rõ ràng PENDING→SUBMITTED→ACCEPTED/REJECTED. Lưu raw response để audit. Feature flag kill switch auto-disable nếu reject rate > 2%. V1 adapter giữ cho invoice cũ retry.
 
-> Senior tip: Outbox + idempotency là combo bắt buộc khi tích hợp bên ngoài. DB transaction đảm bảo event không mất; idempotency đảm bảo retry không duplicate.`,
+> Senior tip: Outbox + idempotency là combo bắt buộc khi tích hợp bên ngoài. DB transaction đảm bảo event không mất; idempotency đảm bảo retry không duplicate.
+
+### Sơ đồ sequence
+~~~seq
+title: Xuất hoá đơn điện tử outbox
+actors: App | DB | Worker | TaxAPI
+App -> DB: INSERT invoice + outbox_event (tx)
+Worker -> DB: poll outbox FOR UPDATE SKIP LOCKED
+Worker -> TaxAPI: POST invoice (Idempotency-Key)
+TaxAPI --> Worker: 200 accepted
+Worker -> DB: mark SENT + ACCEPTED
+~~~
+
+### Bảng trade-off
+| Pattern | Consistency | Complexity |
+|---|---|---|
+| Direct sync call | Weak (crash mất) | Thấp |
+| Outbox + worker | Eventual, at-least-once (không mất event) | Trung bình |
+| Saga + compensating | Eventual + compensation | Cao |
+
+### Pitfall production
+- Thuế API rate limit → queue + throttle.
+- Idempotency key phải stable (invoice_id), không dùng timestamp.
+- Clock skew: dùng server thuế trả về timestamp.
+- Không lưu raw response → không điều tra được.
+- Reconciliation phải idempotent và không gửi duplicate alert.
+- Schema thuế thay đổi: cần versioning + adapter (xem design-076).`,
   follow: [
     'Làm sao xử lý khi thuế không có API query batch, chỉ query từng hoá đơn?',
     'So sánh polling outbox vs CDC (Debezium)?',
@@ -13944,9 +14046,36 @@ Em không tách theo cảm tính mà theo số liệu. Em đo churn bằng git l
 50 phòng khám, giờ cao điểm 2000 confirm/phút. Client timeout 3s retry 2 lần. Trước fix: 0.3% double booking/ngày. Sau idempotent confirm + unique index: 0 double booking, retry trả appointment cũ trong 2ms.
 
 ### Trả lời mẫu khi phỏng vấn
-Tôi làm confirm idempotent theo hold_token. DB update có điều kiện status=HELD và hold_expires_at>NOW() và version. Nếu 0 row, kiểm tra slot đã BOOKED cùng patient thì trả appointment cũ. Unique partial index slot_id WHERE status IN HELD/BOOKED là phòng tuyến cuối. Client retry muộn sau khi hold hết hạn nhận 409 SLOT_EXPIRED phải hold lại. Audit log mọi attempt. Pitfall: clock skew dùng NOW() DB; version optimistic lock; partial failure giữa update slot và insert appointment.
+Tôi làm confirm idempotent theo hold_token để chống double booking khi client retry. DB update có điều kiện status=HELD và hold_expires_at>NOW() và version. Nếu 0 row affected, tôi kiểm tra slot đã BOOKED cùng patient thì trả appointment cũ thay vì báo lỗi. Unique partial index slot_id WHERE status IN HELD/BOOKED là phòng tuyến cuối cùng tại DB. Client retry muộn sau khi hold hết hạn nhận 409 SLOT_EXPIRED phải hold lại. Audit log mọi attempt để điều tra. Pitfall: clock skew dùng NOW() DB; version optimistic lock; partial failure giữa update slot và insert appointment cần compensation. Idempotency key + DB constraint là hai lớp phòng thủ, không tin client retry an toàn nếu thiếu một trong hai.
 
-> Senior tip: Idempotency key + DB constraint là hai lớp phòng thủ. Không tin client retry an toàn nếu không có cả hai.`,
+> Senior tip: Idempotency key + DB constraint là hai lớp phòng thủ. Không tin client retry an toàn nếu không có cả hai.
+
+### Sơ đồ sequence
+~~~seq
+title: Idempotent confirm slot khám
+actors: Patient | API | DB
+Patient -> API: confirm hold_token
+API -> DB: BEGIN
+API -> DB: UPDATE BOOKED WHERE HELD, chưa hết hạn, version=?
+DB --> API: rows affected
+API -> DB: 0 rows? SELECT slot BOOKED by patient
+DB --> API: existing appointment
+API -> DB: COMMIT
+API --> Patient: appointment_id (new or existing)
+~~~
+
+### Bảng trade-off
+| Cách | Ưu | Nhược |
+|---|---|---|
+| Idempotent confirm + unique index | An toàn tuyệt đối, retry nhanh | Cần unique partial index |
+| Chỉ idempotent key (không DB constraint) | Đơn giản | Race condition vẫn có thể double book |
+| Chỉ DB constraint (không idempotent key) | An toàn DB | Client retry nhận lỗi 500 thay vì appointment cũ |
+
+### Pitfall production
+- Clock skew: dùng DB now() cho hold_expires_at.
+- Version optimistic lock: retry khi version mismatch.
+- Partial failure: update slot thành công nhưng insert appointment fail → cần compensation/rollback.
+- Client retry muộn sau hold hết hạn: trả 409 SLOT_EXPIRED, client phải hold lại.`,
   follow: [
     'Làm sao xử lý khi payment capture thành công nhưng confirm booking thất bại?',
     'So sánh idempotency key client-generated vs server-generated?',
