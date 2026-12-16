@@ -1039,4 +1039,239 @@ Câu hỏi: giả định đĩa flush **chậm hơn** tốc độ ghi 500MB/s (t
 - **C (SAI):** tcp_tw_recycle **đã bị loại bỏ** từ Linux 4.12 (vấn đề NAT timestamp). Không dùng.
 - **E (SAI):** Tắt keep-alive tăng số connection open/close -> nhiều TIME_WAIT hơn, tệ hơn.`
   }
+,
+  {
+    id: 'qz-osnet-051',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'TCP 3-way handshake (SYN, SYN-ACK, ACK) thiết lập kết nối. Khi nào simultaneous open (cả hai bên gửi SYN cùng lúc) xảy ra, và kết quả là gì?',
+    options: [
+      'Simultaneous open không thể xảy ra do TCP thiết kế tránh race condition; kernel từ chối SYN thứ hai',
+      'Simultaneous open xảy ra khi cả hai endpoint chủ động connect() đến IP:port của nhau cùng lúc. Mỗi bên nhận SYN, gửi SYN-ACK, sau đó nhận ACK -> kết quả là **một** kết nối TCP duy nhất (không phải hai)',
+      'Simultaneous open tạo ra **hai** kết nối TCP riêng biệt (mỗi chiều một), dẫn đến waste port',
+      'Simultaneous open chỉ xảy ra trong TCP Fast Open (TFO) nơi data gửi kèm SYN'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** **Simultaneous open** = cả hai endpoint gọi {{connect()}} chủ động (active open) tới IP:port của nhau gần như cùng lúc. Kernel mỗi bên nhận được SYN khi đang ở trạng thái {{SYN_SENT}} (đã gửi SYN, chờ SYN-ACK). Theo RFC 793, khi nhận SYN ở {{SYN_SENT}}, kernel:
+- Gửi SYN-ACK (kết hợp ACK cho SYN nhận được + SYN riêng)
+- Chuyển sang {{SYN_RECEIVED}}
+- Khi nhận ACK cuối -> {{ESTABLISHED}}
+Kết quả: **một kết nối TCP duy nhất** (1 connection, 1 4-tuple). Hai luồng dữ liệu cùng chia sẻ connection này.
+
+**Tại sao các đáp án sai:**
+- **A:** Simultaneous open **có thể** xảy ra và được hỗ trợ đầy đủ trong TCP spec. Không bị từ chối.
+- **C:** Không tạo hai kết nối. Chỉ có một kết nối, cả hai chiều dùng chung.
+- **D:** Simultaneous open là tính năng TCP cơ bản (RFC 793), không gắn với TFO. TFO (RFC 7413) cho phép data trong SYN để giảm 1 RTT, hoạt động độc lập.` 
+  },
+  {
+    id: 'qz-osnet-052',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'TCP Retransmission Timeout (RTO) tính thế nào? Sau bao nhiêu lần retransmit kernel bỏ cuộc (mặc định Linux)?',
+    options: [
+      'RTO cố định 1 giây. Retransmit 5 lần rồi reset connection',
+      'RTO tính theo **Jacobson/Karels algorithm**: `SRTT` (smoothed RTT) + `4 * RTTVAR` (deviation). Mặc định Linux retransmit tối đa **15 lần** (`tcp_retries2=15`) trước khi báo `ETIMEDOUT` / reset',
+      'RTO = 3 * RTT trung bình. Retransmit 10 lần',
+      'RTO do ứng dụng đặt qua `SO_RCVTIMEO`. Kernel không quản lý retransmit'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** TCP RTO **không cố định**. Theo RFC 6298 / Jacobson-Karels:
+- {{SRTT}} = {{(1 - alpha) * SRTT + alpha * RTT_sample}} (alpha = 1/8)
+- {{RTTVAR}} = {{(1 - beta) * RTTVAR + beta * |SRTT - RTT_sample|}} (beta = 1/4)
+- {{RTO = SRTT + 4 * RTTVAR}} (clamp 1s..60s)
+Mỗi lần retransmit: **RTO nhân 2** (exponential backoff) cho đến ngưỡng 60s.
+Linux sysctl: {{tcp_retries2}} (mặc định **15**) = tổng số retransmit **data segment** trước khi kernel từ chối connection (gửi RST / báo {{ETIMEDOUT}} cho ứng dụng). {{tcp_retries1}} (mặc định 3) = số lần trước khi ICMP unreachable được xem xét.
+
+**TCP_USER_TIMEOUT** (socket option / sysctl {{tcp_user_timeout}}): Cho phép ứng dụng đặt **ngưỡng thời gian tối đa** data chưa ACK được phép tồn tại. Vượt ngưỡng -> kernel kill connection ngay, **không chờ** {{tcp_retries2}} lần. Dùng cho ứng dụng latency-sensitive (trading, gaming) muốn fail-fast.
+
+**Tại sao các đáp án sai:**
+- **A:** RTO không cố định 1s; backoff nhân 2; retry 15 lần không phải 5.
+- **C:** Công thức sai (không có 4*RTTVAR); retry count sai.
+- **D:** {{SO_RCVTIMEO}} chỉ giới hạn blocking {{recv()}} ở user-space, **không** ảnh hưởng RTO/retransmit kernel.` 
+  },
+  {
+    id: 'qz-osnet-053',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'TLS 1.3 PSK (Pre-Shared Key) modes: session resumption 0-RTT, external PSK, và resumption PSK. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Resumption PSK (session ticket) derive từ traffic secret của session trước. Client gửi ticket trong `pre_shared_key` extension, server validate và cho 0-RTT nếu ticket hợp lệ và `early_data` được phép',
+      'External PSK (như kết quả EAP, ticket từ hệ thống khác) **không** hỗ trợ 0-RTT; chỉ dùng cho authentication, handshake vẫn 1-RTT',
+      'Session ticket TLS 1.3 được mã hoá bằng key của server (AES-GCM). Server **không lưu state** session (stateless), ticket chứa toàn bộ secret cần thiết để resume',
+      '0-RTT data an toàn tuyệt đối chống replay vì dùng PSK mới derive mỗi session'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** **Resumption PSK** = session ticket. Server tạo ticket mã hoá (AES-GCM) chứa {{resumption_master_secret}} + metadata (creation time, age, cipher suite...). Client lưu ticket, lần sau gửi trong {{pre_shared_key}} extension. Server giải mã, verify age < lifetime, kiểm tra {{early_data}} extension -> cho 0-RTT.
+
+**C:** TLS 1.3 session ticket **stateless** ở server. Key mã hoá ticket chỉ server biết (xoay vòng định kỳ). Ticket chứa đủ secret để resume mà không cần server query DB/cache. Khác với TLS 1.2 session ID (server phải lưu state).
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** External PSK **HỖ TRỢ 0-RTT** nếu cả hai bên đồng ý dùng PSK đó cho early data (RFC 8446 §2.2). Ví dụ: PSK từ out-of-band distribution (EAP, Kerberos) có thể dùng cho 0-RTT nếu policy cho phép.
+- **D (SAI):** 0-RTT **KHÔNG** an toàn tuyệt đối chống replay. Data 0-RTT thiếu forward secrecy (dùng PSK cũ) và **có thể bị replay**. RFC 8446 §8 khuyến cáo **chỉ dùng 0-RTT cho request idempotent** (GET, PUT toàn bộ).` 
+  },
+  {
+    id: 'qz-osnet-054',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'HTTP/2 flow control: receiver quảng cáo {{SETTINGS_INITIAL_WINDOW_SIZE}} (mặc định 65535 byte) và gửi {{WINDOW_UPDATE}} khi đã xử lý data. Điều gì xảy ra khi sender vượt window?',
+    options: [
+      'Sender bị block ở user-space cho đến khi nhận {{WINDOW_UPDATE}}. Không có penalty ở protocol level',
+      'Sender **không được phép** gửi {{DATA}} frame vượt window. Nếu gửi -> receiver coi là **PROTOCOL_ERROR** (stream error), đóng stream bằng {{RST_STREAM}}',
+      'Receiver tự động mở rộng window (auto-tuning) nên sender không bao giờ bị chặn',
+      'Flow control chỉ áp dụng cho stream data, không áp dụng cho connection-level control frame (SETTINGS, PRIORITY)'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** HTTP/2 flow control là **hợp đồng cứng** giữa sender/receiver.
+- Mỗi stream có **send window** (mặc định 64KB). Sender **chỉ được gửi DATA frame** khi {{length <= window}}. Gửi DATA -> trừ window.
+- Receiver xử lý data -> giải phóng buffer -> gửi {{WINDOW_UPDATE}} (delta) cho stream (hoặc connection-level window) -> sender cộng window.
+- Nếu sender vi phạm (gửi DATA vượt window) -> receiver **PHẢI** coi là **PROTOCOL_ERROR** (RFC 9113 §5.2) -> gửi {{RST_STREAM}} cho stream đó (error code {{FLOW_CONTROL_ERROR}}). Connection vẫn sống, các stream khác không ảnh hưởng.
+- Connection-level flow control riêng (window cho control frames như SETTINGS) cũng hoạt động tương tự.
+
+**Tại sao các đáp án sai:**
+- **A:** Vi phạm flow control là **protocol error**, không chỉ "block user-space". Receiver bắt buộc RST_STREAM.
+- **C:** Receiver **không tự mở rộng** window. Window chỉ tăng khi receiver gửi {{WINDOW_UPDATE}} (ứng dụng xử lý xong data). Không có auto-tuning ở protocol level.
+- **D:** Flow control áp dụng cho **cả connection-level** (control frames) và **stream-level**. {{SETTINGS}} frame cũng bị giới hạn bởi connection window.` 
+  },
+  {
+    id: 'qz-osnet-055',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Linux io_uring (kernel 5.1+) so với epoll cho high-performance I/O. Khác biệt cốt lõi nào KHÔNG đúng?',
+    options: [
+      'io_uring dùng **shared submission/completion queue (SQ/CQ)** giữa user-kernel (mmap). Syscall chỉ cần khi SQ full hoặc CQ empty ({{io_uring_enter}}), giảm context switch mạnh so với epoll',
+      'io_uring hỗ trợ **async I/O thực sự** cho file (read/write) và network (send/recv/accept). epoll chỉ hỗ trợ network readiness, file I/O vẫn blocking',
+      'io_uring **bắt buộc** dùng {{O_DIRECT}} cho file I/O; không hỗ trợ buffered I/O qua page cache',
+      'io_uring có {{IOSQE_FIXED_FILE}} / {{IORING_REGISTER_FILES}} để pre-register fd, tránh tra bảng fd mỗi submit, giảm overhead'
+    ],
+    answer: 2,
+    explain: `**Đáp án đúng (C) — câu KHÔNG đúng:** io_uring **HỖ TRỢ** buffered I/O (thông thường) **và** {{O_DIRECT}}. Pre-register fd ({{IORING_REGISTER_FILES}}) dùng cho cả hai. Không ép buộc {{O_DIRECT}}.
+
+**Tại sao các đáp án khác ĐÚNG:**
+- **A:** io_uring dùng **ring buffer mmap** (SQ/CQ). User điền SQE (Submission Queue Entry), kernel xử lý, điền CQE (Completion Queue Entry). Chỉ gọi {{io_uring_enter}} khi cần notify kernel / reap completion. Giảm syscall ~10-100x so với epoll+read/write loop.
+- **B:** epoll chỉ báo **readiness** (socket ready). Đọc/ghi file qua epoll **không được** (regular file luôn "ready") -> phải dùng thread pool blocking. io_uring submit {{read}}/{{write}}/{{fsync}}/{{openat}}... cho file **async thực sự** (kernel dùng thread pool nội bộ {{io-wq}}).
+- **D:** {{IORING_REGISTER_FILES}} đăng ký mảng fd lên kernel. Submit SQE chỉ cần index vào mảng -> tránh {{fdget}}/{{fdput}} lock contention. Quan trọng cho high-throughput (vd: database, storage engine).` 
+  },
+  {
+    id: 'qz-osnet-056',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'JVM socket buffer tuning: {{SO_RCVBUF}} / {{SO_SNDBUF}} và Linux {{net.core.rmem_max}} / {{net.core.wmem_max}}. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'Java {{Socket.setReceiveBufferSize(n)}} / {{setSendBufferSize(n)}} gọi {{setsockopt(SO_RCVBUF/SNDBUF)}}. Kernel **nhân đôi** giá trị này (dành nửa cho metadata). Giá trị thực tế = {{2 * n}}, nhưng bị clamp bởi {{net.core.rmem_max}} / {{wmem_max}}',
+      'Để đạt throughput cao trên đường dài (high BDP), cần tăng **cả hai**: JVM buffer size VÀ sysctl {{rmem_max}}/{{wmem_max}} (vd 2.5MB cho 10Gbps cross-region). Chỉ tăng một bên không đủ',
+      '{{net.ipv4.tcp_rmem}} / {{tcp_wmem}} (min, default, max) **không** ảnh hưởng socket đã set {{SO_RCVBUF}}/{{SNDBUF}} qua setsockopt; setsockopt ghi đè hoàn toàn',
+      'Auto-tuning TCP ({{tcp_moderate_rcvbuf=1}}, mặc định bật) **tự động** điều chỉnh window dựa trên BDP, **bỏ qua** {{SO_RCVBUF}} do ứng dụng đặt. Không cần tune thủ công'
+    ],
+    answer: [0, 1],
+    explain: `**Đáp án đúng: A, B**
+
+**A:** Linux {{setsockopt(SO_RCVBUF, n)}} -> kernel lưu giá trị **{{2 * n}}** (một nửa cho data, một nửa cho metadata/struct sk_buff). {{getsockopt}} trả về giá trị **đã nhân 2**. Giá trị này bị clamp: {{min(2*n, net.core.rmem_max)}}. Tương tự {{SO_SNDBUF}} vs {{wmem_max}}.
+
+**B:** Throughput TCP ≈ {{window / RTT}}. Window tối đa = {{min(SO_RCVBUF_actual, tcp_rmem[2], rwnd từ peer)}}. Trên đường dài (RTT 100ms, 10Gbps) BDP ≈ 125MB. Cần {{rmem_max}}/{{wmem_max}} ≥ BDP **VÀ** JVM set buffer size lớn. Chỉ tăng sysctl mà JVM để mặc định (khoảng 128KB-256KB) -> window vẫn bị chặn ở JVM. Chỉ tăng JVM mà sysctl thấp -> kernel clamp.
+
+**Tại sao các đáp án sai:**
+- **C (SAI):** {{tcp_rmem}} / {{tcp_wmem}} **VẪN ÁNH HƯỞNG** socket đã set {{SO_RCVBUF}}. Kernel lấy **min(giá trị setsockopt, tcp_rmem[2])**. {{tcp_rmem[2]}} (max) là trần cứng cho auto-tuning VÀ cho giá trị setsockopt. Muốn buffer lớn phải tăng **cả hai**.
+- **D (SAI):** Auto-tuning **tuân thủ** {{SO_RCVBUF}}/{{SO_SNDBUF}} đặt thủ công. Nếu ứng dụng đặt buffer size -> auto-tuning dùng đó làm **tối thiểu** (floor) và có thể mở rộng lên đến {{tcp_rmem[2]}}. Không "bỏ qua". Nếu ứng dụng **không** đặt -> auto-tuning dùng {{tcp_rmem[1]}} (default) làm khởi đầu.` 
+  },
+  {
+    id: 'qz-osnet-057',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'QUIC connection migration: client đổi network (WiFi -> 4G), IP/port đổi. Server nhận packet trên path mới. Quy trình path validation để tránh off-path attack là gì?',
+    options: [
+      'Server thấy CID khớp connection cũ -> chấp nhận packet ngay, migrate connection, không cần validation vì CID bí mật',
+      'Server gửi **PATH_CHALLENGE** frame (random data) trên path mới. Client phải phản hồi **PATH_RESPONSE** với cùng data. Chỉ khi nhận PATH_RESPONSE hợp lệ, server mới migrate traffic sang path mới',
+      'Client gửi packet với CID mới (CID rotation) trên path mới. Server tra CID mới -> connection cũ -> migrate tự động',
+      'Migration chỉ xảy ra ở client. Server không tham gia; client tự chuyển traffic sang path mới khi thấy path cũ chết'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** QUIC **path validation** (RFC 9000 §8.2) bắt buộc để chống **off-path attack** (attacker đoán CID, gán packet giả với source IP spoofed để server migrate traffic đến attacker).
+- Server nhận packet trên path mới (IP/port mới) với CID hợp lệ -> **KHÔNG** migrate ngay.
+- Server gửi {{PATH_CHALLENGE}} (frame chứa random 8-byte) **trên path mới** (địa chỉ vừa nhận).
+- Client nhận challenge, phản hồi {{PATH_RESPONSE}} với **cùng 8-byte** đó.
+- Server verify response khớp -> xác nhận client **thực sự** kiểm soát path mới -> **migrate** connection (cập nhật peer address, chuyển congestion controller state).
+
+**CID rotation** (đổi CID định kỳ) là tính năng **privacy** (tránh linkability tracking), không phải cơ chế migration. Migration dùng CID **cũ** để liên kết connection.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** CID không đủ. Off-path attacker có thể brute-force/leak CID. **PHẢI** có path validation (challenge/response) mới migrate.
+- **C (SAI):** CID rotation khác migration. Migration dùng CID hiện tại. CID mới được cấp **sau** migration (server gửi {{NEW_CONNECTION_ID}}).
+- **D (SAI):** Server **PHẢI** tham gia validation. Client không tự quyết migrate; server mới update peer address.` 
+  },
+  {
+    id: 'qz-osnet-058',
+    topic: 'osnet',
+    level: 'senior',
+    q: 'Linux cgroups v2 Pressure Stall Information (PSI) tại {{/proc/pressure/cpu}}, {{/proc/pressure/memory}}, {{/proc/pressure/io}}. Metric nào phản ánh **container thực sự bị stall** do CPU throttling?',
+    options: [
+      'cpu {{some}} avg10: % thời gian **ít nhất một task** bị delay do CPU contention',
+      'cpu {{full}} avg10: % thời gian **tất cả task** bị delay (system-wide stall). Container single-threaded -> {{some}} = {{full}}',
+      'memory {{some}} avg60: % thời gian task bị delay do reclaim/swap. cpu metric không liên quan CPU throttling',
+      'io {{full}} avg300: % thời gian tất cả task bị I/O wait'
+    ],
+    answer: 0,
+    explain: `**Đáp án đúng (A):** PSI **cpu {{some}}** = phần trăm thời gian trong cửa sổ (avg10/avg60/avg300) mà **có ít nhất một task** trong cgroup bị **stalled** (runnable nhưng không được scheduled) do CPU contention (throttling, share tranh giành). Đây là metric tốt nhất để phát hiện container bị **CPU throttle** mà không cần đọc {{cpu.stat}}.
+
+- **cpu {{some}}**: ít nhất 1 task stall -> **phát hiện throttle sớm**, kể cả multi-thread app chỉ 1 thread bị throttle.
+- **cpu {{full}}**: **tất cả** task stall (system-wide). Chỉ xảy ra khi CPU cạn kiệt hoàn toàn (vd: single-thread app bị throttle 100%, hoặc multi-thread nhưng tất cả cùng chờ CPU). Thường bằng 0 cho app multi-thread.
+- **memory/io {{some/full}}**: liên quan memory reclaim/swap và I/O wait, **không** đo CPU throttling.
+
+**Senior tip:** Alert khi {{cpu.some.avg10 > 10%}} (bị throttle > 10% thời gian). Kết hợp {{cpu.stat}} {{throttled_usec}} để đo lường chính xác. PSI **namespace-aware** (đúng trong container), khác {{load average}} (xem câu 029).` 
+  },
+  {
+    id: 'qz-osnet-059',
+    topic: 'osnet',
+    level: 'senior',
+    multi: true,
+    q: 'TCP congestion control BBRv2/v3 (Linux 5.18+) so với BBRv1 và CUBIC. Chọn 2 khẳng định ĐÚNG (Chọn 2):',
+    options: [
+      'BBRv1 **không phản ứng với loss/ECN** -> chiếm bandwidth không công bằng với CUBIC trên buffer nông. BBRv2/v3 thêm **loss/ECN response**: phát hiện congestion qua ECN marking hoặc loss rate cao -> giảm pacing rate/cwnd',
+      'BBRv2/v3 **bắt buộc** ECN trên router/switch mới hoạt động; không có ECN thì fallback về CUBIC',
+      'BBRv3 (RFC 96xx draft) cải thiện **startup**: dùng {{pacing_gain}} giảm dần thay vì binary 1.25/0.75, giảm overshoot queue. CUBIC dùng {{HyStart++}} để thoát slow-start sớm hơn',
+      'BBR mọi phiên bản **luôn** đặt cwnd = 2 * BDP. CUBIC cwnd tăng theo hàm bậc 3 -> BBR ổn định hơn, không bao giờ overshoot'
+    ],
+    answer: [0, 2],
+    explain: `**Đáp án đúng: A, C**
+
+**A:** BBRv1 **loss-insensitive** (không giảm cwnd khi loss/ECN). Trên buffer nhỏ (shallow buffer) hoặc RED, BBRv1 đẩy pacing rate cao -> fill queue -> loss -> CUBIC rút cwnd, BBRv1 không -> BBR chiếm đa số bandwidth (**RTT unfairness**). **BBRv2/v3** thêm **congestion response**: thấy ECN marking (CE bit) hoặc loss rate vượt ngưỡng -> giảm {{pacing_gain}}/{{cwnd_gain}}, hành xử công bằng hơn.
+
+**C:** BBRv3 (Linux 6.6+, draft RFC) cải tiến **startup phase**: thay vì chu kỳ {{gain = [1.25, 0.75, 1, 1...]}} cố định, BBRv3 dùng {{pacing_gain}} **giảm dần mượt** (exponential decay) khi gần BDP, giảm **overshoot queue** (latency spike lúc startup). CUBIC dùng {{HyStart++}} (delay increase detection) để thoát slow-start sớm tránh bufferbloat.
+
+**Tại sao các đáp án sai:**
+- **B (SAI):** BBRv2/v3 **KHÔNG bắt buộc ECN**. Hoạt động tốt **không có ECN** (dùng loss rate làm signal thay thế). ECN giúp signal sớm/nhẹ hơn, nhưng không mandatory. Không fallback về CUBIC.
+- **D (SAI):** BBR **KHÔNG** "luôn đặt cwnd = 2*BDP". {{cwnd_gain}} thay đổi theo phase: Startup cao (2~4), Drain thấp (0.5), ProbeBW dao động (1.0, 1.25, 0.75...), ProbeRTT giảm (0.5). **Có overshoot** (đặc biệt BBRv1 startup). CUBIC cubic function cũng overshoot khi buffer lớn.` 
+  },
+  {
+    id: 'qz-osnet-060',
+    topic: 'osnet',
+    level: 'lead',
+    q: 'TLS 1.3 key schedule: từ shared secret (ECDHE) hoặc PSK, qua HKDF-Extract/Expand sinh ra traffic secret. Traffic secret dùng làm gì?',
+    options: [
+      'Traffic secret **mã hoá trực tiếp** application data (AES-GCM key = traffic secret)',
+      'Traffic secret là **input cho HKDF-Expand-Label** để derive **cipher key, IV, header protection key** cho từng epoch (handshake, early, application). Mỗi epoch có secret riêng',
+      'Traffic secret dùng để ký certificate verify message, không dùng cho mã hoá data',
+      'Traffic secret chỉ có ở server; client dùng pre-master secretderive key'
+    ],
+    answer: 1,
+    explain: `**Đáp án đúng (B):** TLS 1.3 **key schedule** (RFC 8446 §7.1) phân cấp:
+1. **Early secret** (từ PSK hoặc 0) -> derive {{client_early_traffic_secret}}, {{server_early_traffic_secret}} (cho 0-RTT).
+2. **Handshake secret** (từ ECDHE shared secret + early secret) -> derive {{client_handshake_traffic_secret}}, {{server_handshake_traffic_secret}} (mã hoá handshake message sau ServerHello).
+3. **Master secret** (từ handshake secret + finished hash) -> derive {{client_application_traffic_secret}}, {{server_application_traffic_secret}}, {{exporter_master_secret}}, {{resumption_master_secret}}.
+
+Mỗi **traffic secret** (early/handshake/application) **KHÔNG** dùng trực tiếp làm cipher key. Thay vào đó, qua **HKDF-Expand-Label** (RFC 8446 §7.3) derive:
+- **key** (16/32 byte cho AES-GCM/ChaCha20)
+- **IV** (12 byte nonce base)
+- **header protection key** (HP key cho packet number encryption)
+
+**Key update** (RFC 8446 §7.2): Application traffic secret có thể **rotate** (update) bằng {{HKDF-Expand-Label(secret, "traffic key update", "", Hash.length)}} -> traffic secret mới -> key/IV/HP key mới. Cho phép forward secrecy trong session dài.
+
+**Tại sao các đáp án sai:**
+- **A (SAI):** Traffic secret **không** dùng trực tiếp làm key. Phải qua HKDF-Expand-Label derive key/IV/HP. Dùng trực tiếp sẽ vi phạm key separation.
+- **C (SAI):** Traffic secret dùng cho **mã hoá data** (application epoch). CertificateVerify dùng {{handshake secret}} derive key ký.
+- **D (SAI):** Cả client và server **đều có** traffic secret riêng (client_application, server_application). Không chỉ server.` 
+  }
 );
