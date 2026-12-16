@@ -9137,4 +9137,304 @@ Recall 0.85 nghĩa là trung bình mỗi truy vấn bị sót khoảng 1 đến 
 
 > Senior tip: khi đổi tham số HNSW hay đổi kích thước kho dữ liệu, hãy đo lại ANN recall trên cùng một mẫu truy vấn cố định trước khi chạm vào cấu hình production. Một index trượt từ 0.97 xuống 0.85 sau đợt nạp dữ liệu lớn sẽ âm thầm làm giảm chất lượng truy hồi dù mọi metric ứng dụng khác chưa kịp báo động.`,
 },
+{
+  id: 'qz-aws-134', topic: 'aws', level: 'senior',
+  q: 'Một Lambda Java làm consumer (bên tiêu thụ message) cho SQS Standard queue (hàng đợi thông điệp) bằng event source mapping với batchSize = 100 (Lambda tự lấy tối đa 100 message mỗi lần gọi). Handler xử lý 98 message đầu và gửi email thành công, nhưng 2 message cuối có JSON lỗi định dạng nên handler ném exception. Kết quả quan sát được: cả 98 email đã gửi bị gửi lại hàng loạt. Cách cấu hình và viết handler nào xử lý đúng nhất?',
+  options: [
+    'Tăng Visibility Timeout (thời gian message bị ẩn sau khi lấy) lên mức tối đa 12 giờ để hai message lỗi có thêm thời gian được sửa tay, vì như vậy cả batch sẽ không bị gửi lại',
+    'Bật báo lỗi từng phần cho event source mapping bằng cách thêm ReportBatchItemFailures vào functionResponseTypes, và handler trả về danh sách batchItemFailures chỉ chứa đúng 2 message lỗi; 98 message thành công được xoá khỏi queue, chỉ 2 message lỗi quay lại sau visibility timeout để xử lý lại',
+    'Giảm batchSize xuống 1 là cách duy nhất đúng, vì với batch lớn hơn Lambda luôn bắt buộc gửi lại toàn bộ batch khi có bất kỳ một lỗi nào',
+    'Đặt batchSize lên 1000 kèm Long Polling (chờ lâu khi hàng đợi trống), mở rộng batch càng lớn thì lỗi của một message càng tự động bị bỏ qua êm thấm'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Mặc định, một lần gọi Lambda tiêu thụ SQS được xem là **toàn bộ thành công hoặc toàn bộ thất bại**: handler ném exception thì **cả batch** (tập message trong lần gọi đó) quay lại queue sau visibility timeout, nên 98 message đã xử lý xong cũng bị xử lý lại và gửi email trùng. Cơ chế ReportBatchItemFailures cho phép handler báo đúng những message nào thất bại, để chỉ chúng bị quay lại.
+
+### Cơ chế hoạt động từng bước
+1. Event source mapping là phần của Lambda tự polling (tự lấy message) từ SQS theo batchSize đã cấu hình, rồi gọi handler.
+2. Không có báo lỗi từng phần: handler trả về bình thường thì Lambda xoá cả batch khỏi queue; handler ném exception thì Lambda **không xoá message nào** trong batch. Hết visibility timeout, toàn bộ batch xuất hiện lại và được lấy lại ở lần gọi sau — đúng hiện tượng email trùng.
+3. Có ReportBatchItemFailures: handler không ném exception cho các lỗi nghiệp vụ từng message, mà gom danh sách message lỗi vào kết quả trả về:
+
+~~~java
+// Phần trả về dạng cấu trúc (giả lập): chỉ liệt kê 2 messageId bị lỗi
+batchItemFailures = [
+  { itemIdentifier: "msg-099" },   // JSON hỏng
+  { itemIdentifier: "msg-100" }    // thiếu trường bắt buộc
+]
+// => Lambda xoá 98 message còn lại, giữ riêng 2 message trên trong queue
+~~~
+
+4. Hai message lỗi bị ẩn trong visibility timeout rồi quay lại queue. Nếu lỗi là tạm thời (ví dụ downstream quá tải), lần xử lý sau có thể thành công; nếu lỗi vĩnh viễn, message sẽ lặp lại cho tới khi chạm maxReceiveCount (số lần giao tối đa) và bị đẩy sang DLQ (dead letter queue - hàng đợi chứa message không xử lý được để điều tra).
+
+### Vì sao các phương án còn lại sai
+- **Tăng visibility timeout lên 12 giờ**: chỉ làm chậm thời điểm toàn bộ batch quay lại, không ngăn được việc quay lại. Sau tối đa 12 giờ, cả 100 message vẫn được giao lại và 98 email vẫn trùng, chỉ là trùng muộn hơn.
+- **BatchSize = 1 là cách duy nhất**: sai ở chữ "duy nhất". BatchSize 1 đúng là tránh được trùng của các message khác, nhưng mỗi lần gọi Lambda chỉ xử lý một message nên chi phí gọi hàm và độ trễ tăng mạnh; cơ chế báo lỗi từng phần được tạo ra chính để xử lý đúng tình huống này mà vẫn giữ batch lớn.
+- **BatchSize 1000 + Long Polling**: Long Polling chỉ là kỹ thuật chờ của người lấy message khi queue trống, không liên quan tới xoá message. Exception vẫn làm cả batch thất bại, batch càng lớn số email trùng càng nhiều chứ không tự bỏ qua lỗi.
+
+> Senior tip: báo lỗi từng phần xử lý lỗi "một phần batch hỏng", nhưng vẫn nên đặt maxReceiveCount để message hỏng vĩnh viễn (poison message) rớt vào DLQ thay vì quay vòng vô hạn. Cuối cùng, gửi email vẫn phải idempotent (chặt chẽ về tính lặp lại: xử lý hai lần cho cùng một message mà kết quả bên ngoài như cũ) bằng khoá chống trùng phía nghiệp vụ, vì SQS Standard vốn giao ít nhất một lần (at-least-once) chứ không hứa đúng một lần duy nhất.`,
+},
+{
+  id: 'qz-aws-135', topic: 'aws', level: 'mid', multi: true,
+  q: 'Một SNS topic (kênh phát thông điệp dạng publish/subscribe) có một subscription tới SQS queue. Nhà sản xuất publish một JSON nghiệp vụ dạng {"orderId":"A1","amount":500000} lên topic. Consumer Java đọc message từ queue để parse nhưng luôn nhận được object lạ có nhiều trường metadata và parse trường nghiệp vụ không ra. Hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Bật RawMessageDelivery (thuộc tính bàn giao nguyên bản) trên subscription sẽ tắt luôn cơ chế mã hoá phía server (server-side encryption) của SQS queue',
+    'Với subscription SNS tới SQS, bật RawMessageDelivery = true trên subscription thì thân message nằm trong queue chính là nội dung gốc nhà sản xuất publish, không còn lớp envelope (lớp vỏ bọc metadata) của SNS bao quanh, consumer Java parse trực tiếp JSON nghiệp vụ',
+    'Bật RawMessageDelivery đảm bảo thứ tự giao message theo đúng thứ tự publish cho Standard topic và Standard queue',
+    'Mặc định envelope của SNS chứa các trường metadata như TopicArn, MessageId, Timestamp, Subject, và trường Message chứa chuỗi JSON gốc đã được escape (mã hoá các ký tự đặc biệt như dấu ngoặc kép thành chuỗi con); consumer mặc định phải đọc trường Message ra trước rồi mới parse tiếp JSON nghiệp vụ bên trong',
+    'SQS tự động bóc envelope của SNS ngay khi message được consumer đọc lần đầu, nên consumer không bao giờ cần xử lý envelope trong bất kỳ cấu hình nào'
+  ],
+  answer: [1, 3],
+  explain: `**Tóm tắt:** SNS mặc định bọc mỗi message nghiệp vụ vào một **envelope** là JSON metadata, trong đó trường {{Message}} chứa nội dung gốc dưới dạng chuỗi đã escape. Thuộc tính RawMessageDelivery trên subscription tới SQS bảo SNS bỏ lớp vỏ đó đi. Người mới hay nhầm envelope với chính message nghiệp vụ nên parse trượt.
+
+### Envelope mặc định trông như thế nào
+~~~text
+{
+  "Type" : "Notification",
+  "MessageId" : "9fd6…",
+  "TopicArn" : "arn:aws:sns:…:orders",
+  "Subject" : "order placed",
+  "Message" : "{\\"orderId\\":\\"A1\\",\\"amount\\":500000}",
+  "Timestamp" : "2026-12-16T01:00:00Z"
+}
+~~~
+Trường {{Message}} là một **chuỗi**, không phải object: dấu ngoặc kép bên trong JSON gốc bị escape thành dạng con, nên code đọc thẳng các trường orderId trong object ngoài luôn ra null. Consumer mặc định có hai lựa chọn: hoặc bóc trường {{Message}} rồi parse chuỗi đó thành JSON nghiệp vụ, hoặc bật {{RawMessageDelivery=true}} trên subscription để thân message trong queue chỉ còn là JSON gốc.
+
+### Vì sao các phương án còn lại sai
+- **Raw tắt mã hoá phía server**: mã hoá at-rest của queue (khi message nằm trên đĩa của SQS) là cấu hình riêng của queue, độc lập hoàn toàn với cách SNS đóng gói message trên đường truyền. Bật raw không đụng tới mã hoá.
+- **Raw đảm bảo thứ tự**: thứ tự là chuyện của Standard hay FIFO, không phải của cách đóng gói. Standard topic và Standard queue giao message theo hướng "ít nhất một lần, có thể không đúng thứ tự" bất kể có bật raw hay không; muốn thứ tự phải dùng FIFO topic đi cùng FIFO queue.
+- **SQS tự bóc envelope**: SQS chỉ lưu và giao đúng những gì được gửi vào. Nó không hiểu envelope của SNS và không có bước tự bóc; nếu không bật raw, consumer phải tự bóc trường Message như trên.
+
+> Senior tip: khi một service publish lên SNS và nhiều subscription khác nhau cần format khác nhau, hãy nghĩ theo từng subscription: SQS subscriber cần dữ liệu sạch cho consumer của mình thì bật raw, trong khi HTTPS endpoint thường lại cần metadata trong envelope để log, ký và xác minh nguồn phát (Lambda luôn nhận envelope, RawMessageDelivery không áp dụng cho Lambda). Quyết định này đặt ở tầng subscription, không phải đặt ở producer hay consumer.`,
+},
+{
+  id: 'qz-aws-136', topic: 'aws', level: 'senior',
+  q: 'Trên event bus (bus sự kiện) orders-bus của Amazon EventBridge (dịch vụ định tuyến sự kiện theo luật rule), đội kế toán đặt một rule để gửi event sang queue chỉ khi đồng thời thỏa: detail.state thuộc tập {PAID, REFUNDED} (một trong hai) và detail.amount (một con số JSON, đơn vị VND) lớn hơn 1.000.000. Pattern hiện tại viết nhánh amount bằng [{"prefix": "1000000"}] và không event số nào khớp, kể cả event PAID có amount = 2000000 dạng số JSON. Cách sửa pattern đúng là gì?',
+  options: [
+    'Giữ nguyên prefix cho amount, và yêu cầu nhà sản xuất đổi amount thành chuỗi bắt đầu bằng "1000000" như "1000000x" để khớp prefix',
+    'Tách state thành hai rule riêng, vì trong một pattern, các giá trị nằm trong mảng của cùng một trường là phép AND: event phải thỏa cả PAID lẫn REFUNDED cùng lúc mới khớp',
+    'Viết amount bằng toán tử numeric, ví dụ {"amount": [{"numeric": [">", 1000000]}]}, giữ mảng ["PAID", "REFUNDED"] cho state; các trường khác nhau trong cùng một pattern quan hệ với nhau bằng AND, còn các giá trị trong mảng của cùng một trường quan hệ bằng OR',
+    'EventBridge tự ép mọi chuỗi số thành số khi so khớp, nên giữ nguyên pattern và chỉ cần chờ thêm vài phút để rule học nhịp dữ liệu'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** Event pattern của EventBridge so khớp theo kiểu dữ liệu: toán tử numeric so trên **số JSON**, còn prefix so trên **chuỗi** theo quan hệ bắt đầu bằng. Pattern sai kiểu thì không bao giờ khớp, dù giá trị nhìn giống nhau trên màn hình. Cần nhớ một quy tắc nền: trường khác nhau là AND (mọi trường phải thỏa), giá trị trong mảng của cùng một trường là OR (thỏa một giá trị là đủ).
+
+### Pattern đúng
+~~~json
+{
+  "source": ["shop.orders"],
+  "detail-type": ["Order Status Changed"],
+  "detail": {
+    "state": ["PAID", "REFUNDED"],
+    "amount": [{ "numeric": [">", 1000000] }]
+  }
+}
+~~~
+Đọc từng dòng: {{state}} mảng hai giá trị nghĩa là state bằng PAID **hoặc** REFUNDED. Nhánh {{amount}} dùng toán tử numeric với dấu lớn hơn 1.000.000 trên số thật, khớp các event amount = 2000000 dạng số. Hai trường state và amount là AND nên event PAID nhưng amount nhỏ vẫn bị loại, đúng yêu cầu nghiệp vụ.
+
+### Vì sao các phương án còn lại sai
+- **Đổi amount thành chuỗi "1000000x"**: đây là cách hack làm méo dữ liệu thật chỉ để vừa pattern sai. Hơn nữa prefix "1000000" sẽ khớp cả chuỗi "10000001" (mười triệu lẻ một) lẫn "1000000x", trong khi số 999999 dạng chuỗi "999999" thì không khớp — nghĩa là logic số học bị thay bằng so khớp chữ cái, sai bản chất và mong manh khi producer đổi định dạng.
+- **Mảng cùng trường là AND**: ngược với ngữ nghĩa thật. Mảng ["PAID", "REFUNDED"] là OR; nếu hiểu thành AND thì không event nào có state vừa là PAID vừa là REFUNDED, rule sẽ chết hẳn. Tách hai rule là việc thừa và dễ làm lệch hành vi khi sửa một trong hai mà quên rule kia.
+- **EventBridge tự ép chuỗi thành số**: EventBridge so khớp có phân biệt kiểu. numeric chỉ khớp trường là số JSON; nếu producer gửi amount dạng chuỗi "2000000" thì numeric vẫn không khớp. Muốn dùng numeric, producer phải phát amount là số thật, và khi đổi contract này cần kiểm tra lại toàn bộ rule đang dùng trường đó.
+
+> Senior tip: hãy test pattern bằng tính năng test pattern trong console EventBridge trước khi deploy: dán event thật vào và xem khớp hay không. Hai lỗi gặp nhiều nhất là sai kiểu dữ liệu (số viết thành chuỗi) và sai chính tả chữ hoa thường của giá trị enum, vì so khớp của EventBridge phân biệt hoa thường — "paid" và "PAID" là hai giá trị khác nhau.`,
+},
+{
+  id: 'qz-aws-137', topic: 'aws', level: 'mid',
+  q: 'Ứng dụng ghi log JSON liên tục và cần đổ dữ liệu vào Amazon S3 (dịch vụ lưu trữ đối tượng) theo tiền tố (prefix) tách theo ngày và theo ứng dụng để buổi sau dùng Athena (dịch vụ truy vấn theo kiểu SQL trên file) phân tích. Đội không muốn tự viết consumer chạy liên tục, không muốn tự duy trì shard (phân đoạn luồng) hay checkpoint (điểm đã xử lý tới đâu). Dữ liệu tới S3 chậm vài phút là chấp nhận được, và không cần đọc lại dữ liệu cũ sau khi đã ghi xuống S3. Dịch vụ phù hợp nhất là gì?',
+  options: [
+    'Amazon Data Firehose (trước đây gọi là Kinesis Data Firehose): dịch vụ được quản lý toàn phần nhận từng bản ghi qua PutRecord hoặc PutRecordBatch, tự gom dữ liệu theo buffer (kho đệm) kích thước/thời gian cấu hình trước, nén tuỳ chọn và ghi thẳng xuống S3 theo prefix động theo ngày/ứng dụng, không cần mã consumer tự viết',
+    'Amazon Kinesis Data Streams, vì Data Streams là dịch vụ của AWS tự ghi dữ liệu xuống S3 nên đội không cần tự viết bất kỳ consumer nào',
+    'Amazon SNS topic, vì SNS tự lưu mọi message đã publish vào S3 theo lịch và tự chia file theo ngày',
+    'Amazon SQS queue dùng làm kho chứa log lâu dài, rồi một Lambda định kỳ quét toàn bộ queue đưa dữ liệu vào S3 mỗi ngày'
+  ],
+  answer: 0,
+  explain: `**Tóm tắt:** Bài toán này cần một đường ống "đổ dữ liệu một chiều xuống S3" được quản lý sẵn, không cần logic xử lý từng bản ghi tự viết. Đó chính là việc của Amazon Data Firehose: nó nhận bản ghi, tự gom vào buffer, rồi ghi file xuống S3 theo prefix cấu hình trước.
+
+### Firehose hoạt động thế nào
+1. Ứng dụng gọi PutRecord hoặc PutRecordBatch gửi từng dòng log JSON vào delivery stream. Firehose không yêu cầu ứng dụng quan tâm shard hay thứ tự đọc lại.
+2. Dữ liệu được gom trong buffer theo một trong hai mốc đạt trước: đủ dung lượng (thường cấu hình từ vài MB tới hàng chục MB) hoặc đủ thời gian chờ (thường 60–900 giây). Đây là lý do độ trễ vài phút trong đề bài hoàn toàn chấp nhận được.
+3. Khi buffer xả, Firehose ghi một file xuống S3, tự nén nếu cấu hình (ví dụ gzip hoặc định dạng cột parquet sau biến đổi), và đặt tên file theo mẫu prefix động: thư mục theo ngày và theo tên ứng dụng suy ra từ chính bản ghi hoặc từ thời điểm ghi.
+4. Tuỳ chọn, Firehose có thể gọi một Lambda biến đổi từng bản ghi trên đường đi (thêm trường, lọc bản ghi lỗi), nhưng việc ghi S3 vẫn do Firehose làm.
+
+### Đánh đổi cần nhớ
+Firehose là đường ống một chiều hướng xuống đích: sau khi dữ liệu đã ghi xuống S3, Firehose **không giữ bản sao để đọc lại hay phát lại** như Data Streams (vốn giữ dữ liệu trong retention window từ 24 giờ tới 365 ngày để consumer đọc lại). Bài toán ở đề bài nói rõ không cần khả năng đó, nên đánh đổi này không thiệt gì.
+
+### Vì sao các phương án còn lại sai
+- **Kinesis Data Streams tự ghi S3**: nhầm lẫn hai dịch vụ họ hàng. Data Streams chỉ là luồng dữ liệu trong bộ nhớ: dữ liệu nằm đó chờ consumer tự đọc theo vị trí. Không có consumer tự viết thì dữ liệu không tự chảy xuống S3. Chính phần tự viết consumer, tự duy trì shard và checkpoint là thứ đề bài muốn tránh.
+- **SNS tự lưu vào S3**: SNS là dịch vụ phân phối message tới subscriber đang lắng nghe, không phải kho lưu trữ. Message publish xong được giao cho subscriber rồi thôi; SNS không có lịch tự đổ file xuống S3 theo ngày.
+- **SQS làm kho log + Lambda quét định kỳ**: SQS là hàng đợi giao message cho consumer xử lý xong rồi xoá, dung lượng và thời gian lưu bị giới hạn (tối đa 14 ngày retention). Dùng queue làm kho chứa lâu dài là dùng sai mục đích: message bị xoá sau khi xử lý, và Lambda quét thủ công tự xây lại đúng phần Firehose đã quản lý sẵn.
+
+> Senior tip: lỗi vận hành gặp nhiều nhất với Firehose không phải mất dữ liệu mà là **file quá nhỏ**: buffer xả theo thời gian ngắn và lưu lượng thấp tạo ra hàng nghìn file vài KB, khiến Athena quét chậm và tốn chi phí nền. Hãy chỉnh buffer theo dung lượng thực tế của luồng và bật nén; khi cần partition theo ngày/tháng, dùng prefix động thay vì tạo nhiều delivery stream.`,
+},
+{
+  id: 'qz-aws-138', topic: 'aws', level: 'senior',
+  q: 'Một Lambda Java 21 bật SnapStart (tính năng chụp ảnh trạng thái heap sau khởi tạo để khôi phục nhanh). Code khởi tạo HikariCP pool (bể kết nối tới PostgreSQL) và Redis client ngay trong static initializer giai đoạn khởi tạo. Log cho thấy invoke đầu tiên trên mỗi môi trường thực thi mới sau restore thường cảnh báo kết nối đã đóng của Hikari và timeout "connection reset" phía Redis, các invoke sau trên cùng môi trường lại bình thường. Nguyên nhân và cách xử lý đúng là gì?',
+  options: [
+    'SnapStart snapshot không chứa heap nên mọi kết nối đều được tạo lại từ đầu; lỗi nằm ở việc tăng memory cho Lambda vì snapshot càng lớn thì connection càng hay bị đóng',
+    'Snapshot đóng băng trạng thái heap lúc khởi tạo, gồm cả biệt danh (handle) của các connection đã mở tới RDS/Redis; nhưng socket mạng thuộc về môi trường thực thi cũ nên không dùng lại được sau restore. Không giữ connection mở sẵn từ giai đoạn khởi tạo như tài nguyên sống: tạo mới hoặc kiểm tra tính sống khi dùng (validate on borrow trong pool, khởi tạo lười), và dùng hook afterRestore của CRaC (cơ chế Java chuẩn mà SnapStart dựa trên) để đóng pool cũ, làm mới kết nối và các handle bên ngoài khác ngay sau restore',
+    'Tắt SnapStart vĩnh viễn là cách duy nhất đúng, vì SnapStart không tương thích với bất kỳ thư viện kết nối bên ngoài nào',
+    'Tăng kích thước pool tĩnh lên thật lớn và đặt connectionTimeout thật dài trong cấu hình khởi tạo là đủ, vì pool càng lớn thì các kết nối cũ càng có cơ hội tự hồi phục'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** SnapStart chụp lại ảnh trạng thái heap (vùng bộ nhớ chứa object) của tiến trình sau giai đoạn khởi tạo. Heap được khôi phục, nhưng **kết nối mạng tới RDS hay Redis thì không khôi phục được**: đầu socket phía server và phía client thuộc về máy ảo cũ đã bị đóng băng. Object pool trong heap tưởng kết nối vẫn mở, cầm lên dùng thì mới phát hiện đầu kia đã chết.
+
+### Điều gì xảy ra trong lần invoke đầu sau restore
+1. Giai đoạn khởi tạo: static initializer tạo Hikari pool, pool mở sẵn vài kết nối tới PostgreSQL. Lambda chụp snapshot heap tại điểm này.
+2. Lần gọi đầu sau restore: một bản sao heap được nạp vào môi trường thực thi mới. Java object của pool và của từng connection vẫn nguyên vẹn trong bộ nhớ, mang theo nhận diện (descriptor) của socket cũ.
+3. Request đầu tiên mượn connection đó để truy vấn: phía máy chủ RDS có thể đã đóng phiên cũ từ lâu, socket trỏ vào hư không. Kết quả là lỗi "connection closed" của Hikari hoặc "connection reset" của Redis.
+4. Các invoke sau bình thường vì pool đã tự thay thế các connection hỏng bằng connection mới trong quá trình hoạt động, khớp với triệu chứng "chỉ lỗi ở invoke đầu trên mỗi môi trường mới".
+
+### Cách xử lý đúng
+- Đừng coi connection tạo lúc khởi tạo là dùng được sau restore. Cho phép pool **kiểm tra tính sống của connection khi mượn** (test-on-borrow) và tự loại connection chết, thay thế bằng connection mới; hoặc khởi tạo lười để connection đầu tiên được tạo sau restore, trong môi trường thật.
+- Dùng hook afterRestore của CRaC (Coordinated Restore at Checkpoint, giao diện chuẩn của JDK mà SnapStart xây dựng trên đó) để chạy đoạn dọn dẹp ngay sau khi khôi phục: đóng pool cũ, xoá các handle socket/HTTP client đã đóng băng, tạo lại kết nối mới và làm mới các secret hay token đã hết hạn trong lúc đóng băng.
+- Nguyên tắc tổng quát: bất cứ trạng thái nào gắn với thế giới bên ngoài (socket đang mở, file handle, phiên đăng nhập) đều không sống qua restore; chỉ trạng thái thuần trong bộ nhớ (bộ đệm tính toán, cấu hình đã phân tích) mới dùng lại an toàn.
+
+### Vì sao các phương án còn lại sai
+- **Snapshot không chứa heap / tăng memory**: sai tiền đề. Snapshot chứa heap chính là bản chất của SnapStart giúp bỏ qua chi phí khởi tạo JVM và Spring. Memory lớn hơn không sửa được socket chết, vì vấn đề là tính hợp lệ của kết nối, không phải dung lượng.
+- **Tắt SnapStart là duy nhất**: SnapStart tương thích tốt với đa số thư viện nếu code tôn trọng vòng đời trên: connection được validate hoặc làm mới sau restore thì hoạt động bình thường. Tắt SnapStart chỉ là phương án cuối khi không sửa được code, và đánh đổi bằng cold start quay lại mức cũ.
+- **Tăng pool size và timeout trong khởi tạo**: pool lớn hơn chỉ làm số connection chết trong snapshot nhiều hơn; timeout dài chỉ khiến request chờ lâu hơn trước khi phát hiện kết nối hỏng. Không cái nào làm socket của môi trường cũ sống lại.
+
+> Senior tip: quy tắc thực hành khi bật SnapStart là rà soát mọi thành phần khởi tạo tĩnh và tự hỏi "thứ này có đang giữ một tay cầm tới thế giới bên ngoài không". Bể kết nối, HTTP client có connection pool, thư viện đo lường gửi mạng theo chu kỳ đều nằm trong diện này. Đưa chúng vào diện lazy-initialization hoặc làm mới ở afterRestore sẽ loại bỏ gần hết lỗi kiểu "chỉ cold invoke đầu tiên mới hỏng".`,
+},
+{
+  id: 'qz-aws-139', topic: 'aws', level: 'lead', multi: true,
+  q: 'Ứng dụng Java đặt RDS Proxy (lớp trung gian quản lý kết nối) trước RDS PostgreSQL Multi-AZ (một primary và một standby đồng bộ trong cùng region, tự failover). Mục tiêu là tái sử dụng connection và failover trong suốt. Sau vài tuần, đội thấy Proxy tái sử dụng backend connection kém hơn kỳ vọng. Code của họ đặt cấu hình phiên bằng SET search_path trong connectionInitSql của HikariCP, và một số luồng tạo bảng tạm (temp table) trong phiên. Với cơ chế pinning (ghim connection) của RDS Proxy, hai phát biểu nào đúng? (Chọn 2)',
+  options: [
+    'Một số thao tác gắn với phiên như SET cấu hình phiên hay bảng tạm khiến backend connection bị pin (ghim) cho client đó trong một khoảng thời gian, nên Proxy không thả connection đó vào pool dùng chung cho client khác trong lúc bị pin; hiệu quả tái sử dụng connection vì vậy giảm đi',
+    'RDS Proxy luôn giữ một backend connection cố định cho từng phiên đăng nhập của client suốt vòng đời ứng dụng, và không bao giờ trả connection đó cho client khác sau khi transaction kết thúc',
+    'Pinning là hiện tượng của riêng Multi-AZ standby, nên tắt Multi-AZ và chạy một instance đơn lẻ sẽ làm pinning biến mất hoàn toàn',
+    'Proxy vẫn giúp failover của Multi-AZ trong suốt hơn với ứng dụng, vì endpoint của Proxy ổn định và Proxy tự mở kết nối backend mới tới instance vừa được thăng cấp làm primary, thay vì hàng loạt client phải tự phát hiện thay đổi; tuy nhiên các connection đang bị pin tại thời điểm failover vẫn có thể bị ngắt và request đang bay có thể lỗi một lần rồi thử lại',
+    'Muốn hết pinning triệt để, chỉ cần tăng số lượng connection tối đa của HikariCP thật lớn, vì Proxy sẽ tự bỏ qua các lệnh SET khi pool phía client đủ rộng'
+  ],
+  answer: [0, 3],
+  explain: `**Tóm tắt:** RDS Proxy gom connection theo **transaction** (đơn vị giao dịch): backend connection được mượn cho client trong một transaction và trả lại pool khi transaction kết thúc để client khác dùng. Pinning phá vỡ chu trình đó: khi code dùng tính năng gắn với **phiên** (session) kéo dài qua nhiều transaction, Proxy phải ghim backend connection cho một client và không dùng chung được nữa.
+
+### Vì sao SET và bảng tạm gây pinning
+- {{SET search_path = ...}} trong connectionInitSql đặt cấu hình cho toàn bộ phiên, tồn tại qua nhiều transaction. Nếu Proxy trả backend connection đó cho client khác, cấu hình phiên của client sau sẽ lẫn với client trước. Để tránh rò rỉ trạng thái, Proxy ghim connection lại cho tới khi phiên kết thúc hoặc có cơ chế đặt lại an toàn.
+- Bảng tạm tồn tại trong phiên; trả connection cho client khác sẽ lộ dữ liệu tạm hoặc mất bảng. Advisory lock, LISTEN/NOTIFY và các tính năng phiên khác cũng thuộc nhóm này.
+- Hệ quả đo được trên metric của Proxy: số connection đang bị pin tăng, tỉ lệ tái sử dụng pool giảm, và để chịu cùng tải, Proxy phải mở nhiều backend connection hơn tới RDS.
+
+### Đổi lại, Proxy giúp gì cho Multi-AZ
+Khi Multi-AZ failover, DNS của cụm đổi sang standby vừa được thăng cấp. Không có Proxy, hàng nghìn client phải tự phát hiện thay đổi, đóng connection cũ và mở lại ồ ạt — dễ tạo cơn bão kết nối (connection storm) đè lên primary mới. Với Proxy, ứng dụng nối tới endpoint ổn định của Proxy; Proxy tự phát hiện failover, mở backend connection mới tới primary mới và phân phối dần. Đánh đổi trung thực: request đang thực thi trên connection bị ngắt tại thời điểm failover vẫn có thể lỗi một lần, client cần retry ở tầng ứng dụng.
+
+### Vì sao các phương án còn lại sai
+- **Proxy giữ connection cố định suốt vòng đời client**: ngược với mô hình transaction pooling. Khi không bị pin, backend connection được trả về pool ngay khi transaction kết thúc và client khác mượn lại; chính cơ chế này giúp vài trăm client Java dùng chung một số backend connection nhỏ hơn nhiều.
+- **Pinning do Multi-AZ standby**: pinning là hành vi của tầng Proxy trước bất kỳ backend nào, kể cả instance đơn lẻ. Tắt Multi-AZ chỉ mất khả năng failover, còn SET trong phiên vẫn ghim connection như cũ.
+- **Tăng max pool của Hikari là hết pinning**: pool phía client rộng hơn không thay đổi việc Proxy có được phép dùng chung backend connection hay không. Lệnh SET vẫn bị Proxy tôn trọng và vẫn gây pin; muốn giảm pinning phải sửa code: chuyển SET cấu hình phiên thành SET LOCAL trong transaction (hết hiệu lực cuối transaction), hoặc bỏ bảng tạm dài hạn trong phiên.
+
+> Senior tip: trước khi bọc RDS Proxy, hãy rà soát code dùng session state (SET, bảng tạm, prepared statement gắn phiên, advisory lock) vì đó là nguyên nhân phổ biến nhất khiến lợi ích pooling không đạt kỳ vọng. Theo dõi metric pinning của Proxy sau khi đưa vào production: nếu tỉ lệ connection bị pin cao, hãy sửa các luồng vi phạm thay vì tăng số lượng backend connection tối đa, vì tăng trần connection chỉ che triệu chứng bằng tài nguyên máy chủ dữ liệu.`,
+},
+{
+  id: 'qz-aws-140', topic: 'aws', level: 'mid',
+  q: 'Bucket S3 có lifecycle (luật vòng đời tự động) chuyển object lên storage class STANDARD_IA (lớp lưu trữ cho dữ liệu truy cập ít) sau 30 ngày và xoá object sau 45 ngày kể từ ngày upload. Hoá đơn xuất hiện phí xoá sớm (early deletion fee) dù object đã "đủ 45 ngày tuổi" như lịch đã định. Vì sao bị tính phí và cần điều chỉnh thế nào?',
+  options: [
+    'S3 tính thời gian tối thiểu theo tuổi kể từ ngày tạo object, nên object 45 ngày tuổi đáng lẽ không bị tính phí; khoản phí này là sai và cần khiếu nại với AWS Support',
+    'Phí xoá sớm chỉ áp dụng với DEEP_ARCHIVE, nên khoản mục này thực ra là phí truy xuất dữ liệu của STANDARD_IA bị ghi nhãn nhầm',
+    'Lifecycle của S3 tự dời ngày xoá tới khi object đủ thời gian tối thiểu trong class hiện tại, nên nếu bị tính phí thì nguyên nhân là object đã bị ai đó tải xuống và ghi lại làm mới thời gian',
+    'Thời gian lưu trữ tối thiểu được tính theo thời gian object thực nằm trong từng storage class: STANDARD_IA yêu cầu tối thiểu 30 ngày nằm trong chính lớp đó, object chỉ ở IA 15 ngày (từ ngày 30 tới ngày 45) đã bị xoá nên bị tính phí phần thời gian còn thiếu; cần dời thao tác xoá hoặc chuyển tiếp đi sau khi object đã nằm đủ 30 ngày trong STANDARD_IA, hoặc bỏ qua lớp IA nếu vòng đời dữ liệu ngắn'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** S3 có khái niệm storage class (lớp lưu trữ): cùng một object nằm ở lớp Standard thì truy cập tự do, nằm ở lớp lạnh hơn như STANDARD_IA thì rẻ tiền lưu trữ mỗi ngày nhưng đổi lại S3 bắt buộc object nằm lại một số ngày tối thiểu trong lớp đó. Xoá hoặc chuyển đi trước hạn tối thiểu sẽ bị tính phí phần thời gian còn thiếu, gọi là early deletion fee.
+
+### Con số trong đề bài
+- Ngày 0: upload lên Standard.
+- Ngày 30: lifecycle chuyển object sang STANDARD_IA. Đồng hồ tối thiểu 30 ngày của lớp IA **bắt đầu chạy từ lúc này**, không phải từ ngày 0.
+- Ngày 45: lifecycle xoá object. Object mới ở IA được 15 ngày, thiếu 15 ngày so với tối thiểu 30 ngày.
+- Kết quả: S3 tính phí xoá sớm cho 15 ngày còn thiếu nhân với dung lượng object. Tổng tuổi 45 ngày của object không liên quan, vì mỗi lớp tính hạn của riêng nó.
+Các lớp lạnh khác có hạn dài hơn: họ Glacier tối thiểu 90 ngày trong lớp, DEEP_ARCHIVE tối thiểu 180 ngày.
+
+### Điều chỉnh đúng
+- Nếu nghiệp vụ cần xoá sau 45 ngày thật, đừng đi qua STANDARD_IA: để object ở Standard rồi xoá thẳng từ Standard, hoặc chuyển thẳng xuống lớp có hạn phù hợp với vòng đời.
+- Nếu muốn tiết kiệm bằng IA, đặt mốc xoá/chuyển tiếp sau mốc vào IA cộng tối thiểu 30 ngày (ở ví dụ này là từ ngày 60 trở đi).
+- Khi thiết kế lifecycle, luôn kiểm tra tổng thời gian nằm trong từng lớp với hạn tối thiểu của lớp đó, kể cả chuyển tiếp từ IA xuống Glacier trước hạn cũng tính là rời lớp sớm.
+
+### Vì sao các phương án còn lại sai
+- **Tính theo tuổi object / phí sai cần khiếu nại**: quy tắc tính theo thời gian nằm trong từng lớp là điều khoản công bố của S3 cho các lớp truy cập ít. Phí xuất hiện đúng như thiết kế lifecycle đã đặt, không phải lỗi tính phí.
+- **Chỉ DEEP_ARCHIVE có phí xoá sớm**: mọi lớp tối ưu cho truy cập ít đều có thời gian lưu tối thiểu, chỉ khác nhau độ dài: IA 30 ngày, Glacier 90 ngày, Deep Archive 180 ngày. Khoản mục trong đề nằm ở IA.
+- **Lifecycle tự dời ngày xoá**: lifecycle thực thi đúng lịch ngày đã đặt theo ngày sửa gần nhất của object. Nó không tự thương lượng lại lịch để tránh phí; tải xuống không làm mới đồng hồ thời gian nằm trong lớp, chỉ ghi đè nội dung mới làm object mới.
+
+> Senior tip: mỗi khi thêm rule lifecycle mới, hãy tính thử một object mẫu theo mốc ngày như ví dụ trên và đối chiếu hạn tối thiểu của mọi lớp trên đường đi của nó. Phần lớn phí xoá sớm trong thực tế đến từ lifecycle sao chép từ ví dụ trên mạng mà không ai cộng lại thời gian nằm trong từng lớp.`,
+},
+{
+  id: 'qz-aws-141', topic: 'aws', level: 'lead',
+  q: 'Cluster EKS (Kubernetes trên AWS) đang chuyển từ IRSA (IAM Roles for Service Accounts - gắn IAM role cho từng ServiceAccount của Kubernetes) sang EKS Pod Identity. IAM role mới có quyền s3:GetObject đúng bucket cần. ServiceAccount tên orders-worker nằm ở namespace prod, pod cùng ServiceAccount này vẫn nhận AccessDenied khi gọi S3. Kiểm tra cho thấy: một Pod Identity association đã tồn tại nhưng khai báo namespace là default chứ không phải prod. Cách xử lý đúng là gì?',
+  options: [
+    'Thêm annotation eks.amazonaws.com/role-arn trỏ tới role mới lên ServiceAccount orders-worker ở namespace prod, vì Pod Identity đọc role từ annotation này giống hệt IRSA',
+    'Gắn role mới vào node group để mọi pod trên node dùng chung quyền đó tạm thời, rồi tính tiếp sau',
+    'Pod Identity association gắn role theo cặp namespace + ServiceAccount: association hiện tại thuộc namespace default nên pod ở prod không khớp và không nhận credential. Xoá association cũ (namespace/ServiceAccount không sửa tại chỗ được) và tạo association mới cho đúng cặp (prod, orders-worker) trỏ tới role, chờ association có hiệu lực (eventually consistent, vài giây) và Pod Identity Agent trên node đang chạy khỏe',
+    'Pod Identity không cần IAM role nào cả, nó tự sinh quyền s3:GetObject cho mọi pod nên chỉ cần xoá role hiện tại là hết AccessDenied'
+  ],
+  answer: 2,
+  explain: `**Tóm tắt:** EKS Pod Identity cấp credential (thông tin định danh ngắn hạn để gọi AWS API) cho pod dựa trên một **association** khoá theo cặp namespace + ServiceAccount. Association nằm ở namespace default thì pod ở prod không khớp cặp này, dù tên ServiceAccount và role đều đúng. Sai lệch một trường trong cặp khoá là credential không bao giờ tới được pod.
+
+### Pod Identity hoạt động thế nào, khác IRSA ở đâu
+1. Admin tạo association gồm ba thành phần: cụm EKS, cặp (namespace, ServiceAccount), và ARN của IAM role.
+2. Trên mỗi node chạy Pod Identity Agent (DaemonSet - tập pod tự động chạy trên mọi node). Khi một pod thuộc cặp có association khởi động và cần gọi AWS API, agent cung cấp credential ngắn hạn của role tương ứng cho riêng pod đó.
+3. Khác với IRSA, Pod Identity không cần annotation trên ServiceAccount và không phụ thuộc OIDC provider của cụm để SDK tự gọi AssumeRoleWithWebIdentity; webhook do EKS quản lý vẫn gắn projected token và biến môi trường container credentials vào pod, còn agent trao đổi token đó qua AssumeRoleForPodIdentity. Nhưng điểm chung không đổi: bên dưới vẫn là một IAM role thật với policy quyền thật.
+4. Cặp khoá namespace + ServiceAccount là định danh của workload trong Kubernetes: cùng tên ServiceAccount ở hai namespace khác nhau là hai workload khác nhau hoàn toàn.
+
+### Áp vào sự cố
+Pod mang nhãn thuộc ServiceAccount orders-worker trong namespace prod. Association duy nhất hiện có lại khoá namespace default. Agent trên node tra cặp (prod, orders-worker), không thấy association, nên không cấp credential của role mới; pod rơi về AccessDenied (hoặc tệ hơn, lén dùng credential của node nếu chuỗi mặc định của SDK dò tới đó). Sửa bằng cách xoá association cũ ở namespace default và tạo association mới đúng cặp prod + orders-worker (UpdatePodIdentityAssociation không đổi được namespace/ServiceAccount), chờ vài giây để association có hiệu lực, và xác nhận Pod Identity Agent trên node của pod đang chạy.
+
+### Vì sao các phương án còn lại sai
+- **Thêm annotation role-arn**: annotation là cơ chế của IRSA, Pod Identity không đọc nó. Gắn annotation chỉ tạo thêm một đường IRSA song song có thể vô tình hoạt động, che mất việc association Pod Identity vẫn sai và để lại hai cơ chế cùng tồn tại khó kiểm soát.
+- **Gắn role vào node group**: mọi pod trên node dùng chung quyền này sẽ phá nguyên tắc quyền tối thiểu; một pod bị khai thác có thể dùng quyền S3 của pod khác. Đây là đường tắt tạm thời đi ngược mục đích chuyển sang Pod Identity.
+- **Pod Identity tự sinh quyền, xoá role đi**: Pod Identity chỉ là ống dẫn credential. Quyền thật vẫn nằm trong IAM policy của role được association trỏ tới; xoá role thì credential rỗng, AccessDenied vẫn còn.
+
+> Senior tip: khi di chuyển nhiều workload sang Pod Identity, hãy quản lý association bằng hạ tầng dạng mã (infrastructure as code) cùng với chính manifest Kubernetes của ServiceAccount, và thêm một kiểm tra khởi động cho pod in ra danh tính credential đang dùng (ví dụ gọi sts:GetCallerIdentity): ARN trả về phải là của role theo association, không phải của node role hay một role lạ. Sai namespace trong association là lỗi thầm lặng không sinh cảnh báo ở tầng cụm, nên bước kiểm tra này rẻ hơn nhiều so với lần điều tra thứ hai.`,
+},
+{
+  id: 'qz-aws-142', topic: 'aws', level: 'senior',
+  q: 'VPC (mạng riêng ảo) có private subnet ở hai Availability Zone (AZ - trung tâm dữ liệu tách biệt trong region). Một Interface VPC Endpoint (điểm nối riêng vào dịch vụ AWS bằng PrivateLink, gồm các mạng giao diện ENI ở trong subnet) cho Amazon Secrets Manager chỉ được tạo ENI ở AZ-a. Workload ở AZ-b lấy secret có độ trễ cao hơn và phát sinh chi phí truyền dữ liệu chéo AZ; khi AZ-a gặp sự cố một phần, workload ở AZ-b vẫn khỏe trong subnet của mình nhưng một số request lấy secret bị timeout. Private DNS đã bật trên endpoint. Cải thiện đúng nhất là gì?',
+  options: [
+    'Xoá Interface endpoint và cho mọi workload đi qua NAT Gateway ra internet tới endpoint công cộng của Secrets Manager, vì đường ra internet luôn sẵn sàng ở mọi AZ',
+    'Tạo thêm ENI của endpoint ở AZ-b (chọn một subnet cho mỗi AZ), giữ Private DNS để khi AZ-a impaired, regional DNS vẫn chọn được ENI khỏe ở AZ-b; Interface endpoint vốn được thiết kế gồm một ENI riêng cho mỗi subnet/AZ được chọn, và thiếu ENI ở một AZ khiến mọi traffic đều phải qua ENI ở AZ còn lại',
+    'Thêm một NAT Gateway nữa ở AZ-b, vì nguyên nhân timeout nằm ở việc subnet AZ-b thiếu đường ra internet',
+    'Tắt Private DNS trên endpoint, vì Private DNS chính là nguyên nhân traffic phải đi qua ENI duy nhất ở AZ-a'
+  ],
+  answer: 1,
+  explain: `**Tóm tắt:** Interface VPC Endpoint không phải một cửa ngõ dùng chung vô hình; nó gồm các ENI (elastic network interface - card mạng ảo) được đặt cứng vào từng subnet được chọn, và mỗi endpoint chọn tối đa một subnet cho mỗi AZ nên tối đa một ENI cho mỗi AZ. Chỉ đặt ENI ở AZ-a nghĩa là workload ở AZ-b phải gửi request chéo AZ tới ENI đó, kèm độ trễ, phí truyền chéo AZ và điểm nghẽn đơn khi AZ-a gặp vấn đề.
+
+### Cơ chế phân giải theo AZ
+1. Khi Private DNS bật và workload chạy trong VPC dùng bộ phân giải DNS của VPC, tên dịch vụ (ví dụ secretsmanager.region.amazonaws.com) được phân giải về địa chỉ IP private của các ENI endpoint.
+2. Regional Private DNS trả về các IP ENI khỏe và chọn theo kiểu round robin, không ưu tiên ENI cùng AZ với workload. Request từ AZ-b tới IP của ENI ở AZ-a phải đi qua hạ tầng nối hai AZ trong region: chậm hơn, tính phí truyền dữ liệu liên AZ theo dung lượng, và phụ thuộc sức khỏe của AZ-a.
+3. Endpoint đặt đủ ENI ở cả hai AZ đảm bảo luôn còn ENI khỏe để regional DNS chọn khi một AZ impaired, nên sự cố một phần ở AZ-a không kéo theo workload ở AZ-b. Muốn traffic luôn ở lại cùng AZ (và hết phí chéo AZ) thì phải gọi bằng zonal DNS name hoặc IP của ENI ở AZ-b, chứ regional Private DNS round-robin vẫn có thể chọn ENI ở AZ-a.
+
+### Lưu ý so với Gateway endpoint
+Gateway VPC Endpoint cho S3 và DynamoDB hoạt động khác hẳn: nó là route trong route table trỏ vào prefix list của dịch vụ, không có ENI nào. Vì vậy bài "một endpoint cho mọi AZ" chỉ đúng với gateway endpoint; với interface endpoint, quy tắc là **đặt ENI ở mọi AZ có workload cần tới dịch vụ**.
+
+### Vì sao các phương án còn lại sai
+- **Xoá endpoint, đi qua NAT ra internet**: từ bỏ lợi ích chính của endpoint riêng (không ra internet, kiểm soát bằng endpoint policy, không tốn phí NAT theo dung lượng). Đường internet không giải quyết việc cách ly AZ, lại thêm phí NAT Gateway data processing — đúng khoản phí mà endpoint sinh ra để tránh.
+- **Thêm NAT Gateway ở AZ-b**: workload không cần đường ra internet cho dịch vụ AWS có endpoint riêng; thiếu NAT không liên quan tới timeout lấy secret qua PrivateLink. NAT chỉ cần khi subnet private phải gọi điểm cuối ngoài AWS qua internet.
+- **Tắt Private DNS**: Private DNS là cơ chế giúp tên dịch vụ tự phân giải về ENI endpoint; tắt nó buộc workload dùng DNS công cộng và endpoint riêng mất tác dụng. Vấn đề là thiếu ENI ở AZ-b, không phải Private DNS.
+
+> Senior tip: khi viết mã hạ tầng, hãy khai báo Interface endpoint với một subnet được chọn cho mỗi AZ có workload, không phải một subnet đại diện. Một dấu hiệu để rà soát sớm là endpoint chưa có ENI ở một AZ nào đó (AZ đó mất đường vào riêng khi AZ còn lại impaired); còn phí chéo AZ vẫn có thể xảy ra khi dùng regional DNS round-robin dù đã đủ ENI, và chỉ hết khi chuyến gọi dùng zonal DNS/IP cùng AZ.`,
+},
+{
+  id: 'qz-aws-143', topic: 'aws', level: 'senior',
+  q: 'Một CloudWatch alarm (cảnh báo tự động theo ngưỡng metric) đặt trên CPUUtilization của các EC2 instance trong Auto Scaling group: period 60 giây, cần 3 trong 5 datapoint liên tiếp vượt trên 85% thì chuyển sang ALARM. Ban đêm Auto Scaling group scale-in (thu hẹp số instance), và mỗi đợt deploy instance dừng rồi khởi động lại; các đợt đó làm alarm nhảy qua lại INSUFFICIENT_DATA (trạng thái thiếu dữ liệu) và gửi thông báo nhiễu. Đội muốn: instance thật sự chạy mà CPU cao thì báo, giai đoạn cố ý dừng/scale-in không có metric thì không báo giả, và chấp nhận phải giám sát thêm cho khoảng mù này. Cấu hình nào hợp nhất?',
+  options: [
+    'Đặt TreatMissingData (cách xử lý datapoint thiếu) thành breaching, vì thiếu dữ liệu thì coi như vi phạm để alarm báo động sớm khi metric ngừng',
+    'Tăng số evaluation periods lên 60, vì đánh giá càng lâu thì giai đoạn thiếu dữ liệu tự nhiên bị che khuất hết',
+    'Đặt TreatMissingData thành missing, vì đây là lựa chọn mặc định sẽ tự ổn định trạng thái khác hẳn INSUFFICIENT_DATA',
+    'Đặt TreatMissingData thành notBreaching: datapoint thiếu được tính là không vi phạm, nên giai đoạn dừng/scale-in không kéo alarm sang ALARM, quy tắc 3-trong-5 chỉ áp trên dữ liệu có thật; đánh đổi là nếu agent đo metric chết thật thì alarm CPU sẽ không báo, nên cần thêm một alarm theo dõi sự có mặt của metric hoặc status check của instance'
+  ],
+  answer: 3,
+  explain: `**Tóm tắt:** CloudWatch alarm có vài trạng thái, và datapoint **thiếu** không tự nó là vi phạm hay không vi phạm — hành vi đó do tuỳ chọn TreatMissingData quyết định. Khi instance dừng cố ý, không có metric là bình thường; tính khoảng thiếu đó là không vi phạm giúp alarm chỉ phán xét trên dữ liệu thật, đổi lại phải giám sát riêng trường hợp metric chết thật.
+
+### Bốn lựa chọn xử lý dữ liệu thiếu
+- **breaching**: thiếu dữ liệu bị tính là vượt ngưỡng. Hợp với metric mà sự vắng mặt chính là tín hiệu hỏng (ví dụ "không có bản ghi thành công nào" đối với một đường ống luôn phải chạy), nhưng với EC2 scale-in thì báo giả mỗi đêm.
+- **notBreaching**: thiếu dữ liệu tính là không vi phạm. Alarm chỉ vào ALARM khi dữ liệu thật vượt ngưỡng đủ số datapoint yêu cầu (3 trong 5 ở đề bài). Đây là lựa chọn khớp yêu cầu "báo khi chạy thật và CPU cao".
+- **ignore**: giữ nguyên trạng thái alarm hiện tại khi thiếu dữ liệu. Đang OK thì ở yên OK, đang ALARM thì ở yên ALARM — hữu ích khi muốn tránh chớp trạng thái, nhưng có thể kẹt ở ALARM dài sau khi instance đã dừng.
+- **missing**: chuyển sang INSUFFICIENT_DATA khi thiếu dữ liệu — chính là hành vi gây nhiễu trong đề bài, vì trạng thái này được coi như một đợt sự kiện riêng và có thể kéo theo thông báo.
+
+### Vì sao các phương án còn lại sai
+- **breaching**: đổi khoảng dừng cố ý thành vi phạm, alarm sẽ báo mỗi lần scale-in và deploy. Đội vận hành bị bão thông báo giả và sẽ sớm học thói bỏ qua alarm, nguy hiểm hơn cả không có alarm.
+- **Tăng evaluation periods lên 60**: kéo dài thời gian đánh giá chỉ làm alarm chậm phản ứng với CPU cao thật; khoảng thiếu dữ liệu vẫn thiếu, chỉ là bị trải dài hơn, không giải quyết được việc alarm phán xét trên dữ liệu vắng mặt.
+- **missing**: đây là lựa chọn gây ra đúng trạng thái INSUFFICIENT_DATA đang cần tránh. Nhầm lẫn thường gặp là tưởng "missing" nghĩa là "bỏ qua cho êm", trong khi nó có nghĩa đen là chuyển alarm sang trạng thái thiếu dữ liệu.
+
+### Khoảng mù phải giám sát bù
+Với notBreaching, nếu tác nhân đo CPU trên instance chết thật hoặc pipeline metric đứt, alarm CPU sẽ im lặng vì không còn dữ liệu để phán xét. Bù bằng một alarm riêng theo dõi **sự có mặt** của dữ liệu (ví dụ alarm trên chính metric với lựa chọn thiếu dữ liệu là breaching ở mức nghiêm trọng thấp), hoặc alarm trên status check của EC2. Hai alarm tách bạch nhiệm vụ: một alarm đo giá trị khi có dữ liệu, một alarm đo việc có dữ liệu hay không.
+
+> Senior tip: mọi alarm trên metric của resource có vòng đời co giãn (instance trong Auto Scaling group, task serverless) đều cần quyết định rõ ràng về dữ liệu thiếu ngay khi tạo, thay vì để mặc định. Ghi lựa chọn TreatMissingData kèm lý do vào mô tả alarm sẽ cứu đội khỏi buổi điều tra lúc nửa đêm khi alarm "tự nhiên im" sau một thay đổi không ai nhớ đã đặt.`,
+},
 );
