@@ -10440,5 +10440,337 @@ Lần 2 anh ấy làm theo quy trình trên: tuần 1–2 baseline, tuần 3 rig
     'Savings Plans Coverage < 70% sau 3 tháng: bạn điều tra và sửa thế nào?'
   ],
   tags: ['cost optimization', 'right-sizing', 'Graviton', 'Savings Plans', 'Spot', 'N+1 query', 'CloudWatch Logs', 'EKS', 'RDS', 'Lambda', 'lead']
+},
+{
+  id: 'aws-145',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Team 6 người vận hành ứng dụng Spring Boot hiện đang chạy trên EC2 Auto Scaling Group, muốn chuyển sang serverless container. So sánh chi phí migration, vận hành và cold start khi chọn ECS Fargate, EKS Fargate profile và Lambda cho một API thanh toán có HikariCP pool 20 kết nối, traffic ổn định 200 RPS, cần p99 < 200ms. Khi nào chọn cái nào và chiến lược rollback ra sao?',
+  a: `**Tóm tắt:** Với team 6 người không có SRE Kubernetes chuyên trách, API thanh toán 200 RPS ổn định, p99 < 200ms: **ECS Fargate là lựa chọn tối ưu** — chi phí migration thấp nhất (chỉ đóng gói Docker image, không đổi code), không cold start (task luôn ấm), HikariCP pool ổn định, vận hành đơn giản (AWS lo OS, không cluster). **EKS Fargate profile** chỉ chọn khi công ty đã có platform Kubernetes dùng chung, cần operator/service mesh, hoặc team sẵn sàng đầu tư 2-3 người vận hành cluster. **Lambda** không phù hợp cho API 200 RPS liên tục do cold start Spring Boot (3-8s init), connection pool phình to khi scale (mỗi môi trường Lambda có pool riêng, 200 RPS có thể tạo hàng trăm môi trường -> cạn max_connections RDS), và chi phí cao hơn Fargate ở tải ổn định. Chiến lược rollback: giữ EC2 ASG chạy song song 2 tuần, dùng ALB weighted target group chuyển dần 10% → 50% → 100% traffic sang Fargate, có runbook rollback < 5 phút bằng cách chuyển weight về 0.
+  
+### Hiểu nhanh
+Hãy tưởng tượng team 6 người đang lái một xe tải (EC2 ASG) tự sửa chữa. Muốn chuyển sang "thuê xe chạy" (serverless container):
+- **ECS Fargate**: thuê xe có sẵn lái, bạn chỉ để hàng lên. Không cần lo động cơ, không cold start, pool kết nối ổn định. Chi phí migration: vài ngày đóng gói image.
+- **EKS Fargate**: thuê một đội xe theo tiêu chuẩn quốc tế (Kubernetes). Mạnh nhưng cần người biết lái tiêu chuẩn đó, phải lo quy tắc giao thông (RBAC, network policy), nâng cấp đường ray (cluster upgrade). Chi phí migration: vài tuần học Kubernetes + viết Helm chart.
+- **Lambda**: gọi xe ôm (môi trường chạy) mỗi khi có đơn. Đơn liên tục 200/giây -> gọi liên tục, nhưng xe ôm mỗi chuyến chỉ chở 1 khách, Spring Boot phải khởi động lại (cold start 3-8s), mỗi xe ôm mở kết nối DB riêng -> nghẽn database. Chi phí ở 200 RPS liên tục cao gấp 3-5 lần Fargate.
+
+### Thuật ngữ
+- **EC2 Auto Scaling Group**: nhóm EC2 tự scale theo metric, bạn quản OS, patch, AMI.
+- **ECS Fargate**: chạy container không quản EC2, AWS lo OS, task luôn chạy (service), không cold start.
+- **EKS Fargate profile**: pod chạy trên Fargate nhưng dưới sự điều phối của Kubernetes control plane (AWS quản control plane, phí ~$73/tháng/cluster).
+- **Lambda cold start**: lần gọi đầu tiên phải tạo môi trường, nạp JVM, khởi động Spring context (component scan, bean creation, HikariCP pool init) — thường 3-8 giây với Spring Boot fat JAR.
+- **Provisioned Concurrency**: trả tiền trước để giữ sẵn N môi trường Lambda ấm, giảm cold start nhưng không giải quyết connection pool phình to.
+- **Connection pool per execution environment**: mỗi môi trường Lambda (microVM) có HikariCP instance riêng, scale traffic lên -> nhân bản môi trường -> tổng connection = pool_size × số môi trường.
+- **ALB weighted target group**: chuyển traffic theo tỷ lệ giữa 2 target group (EC2 và Fargate) để canary deployment.
+
+### Cơ chế so sánh chi tiết
+
+| Tiêu chí | ECS Fargate | EKS Fargate profile | Lambda |
+|---|---|---|---|
+| **Chi phí migration** | Thấp: Dockerfile + task definition, không đổi code Spring Boot | Trung bình: Helm chart, K8s manifest, RBAC, service mesh config, team học K8s | Thấp: đóng gói JAR/container image, nhưng phải refactor code (handler, cold start mitigation) |
+| **Cold start** | Không (task service luôn chạy) | Không (pod luôn chạy) | Có (3-8s Spring Boot init), Provisioned Concurrency giảm nhưng tốn tiền giữ ấm |
+| **HikariCP pool** | Ổn định, 1 pool/task, tái dùng connection | Ổn định, 1 pool/pod | Phình: mỗi môi trường Lambda có pool riêng, 200 RPS -> ~50-100 môi trường -> 1000-2000 connection |
+| **Vận hành hàng ngày** | AWS lo OS, patch, scaling. Team chỉ lo app, task definition | Team lo cluster upgrade, add-on (CNI, CSI, ingress), RBAC, CRD, pod health | AWS lo hết infra. Team lo code, cold start, concurrency limit, log format |
+| **Chi phí tháng (ước lượng 200 RPS, 0.5 vCPU/1GB, ap-southeast-1)** | ~$400-500 (compute + ALB) | ~$600-800 (control plane $73 + node/Fargate + add-on) + nhân sự | ~$2,000-3,500 (compute + API Gateway + RDS Proxy bắt buộc) |
+| **Observability** | CloudWatch Logs/Metrics, X-Ray, Container Insights | Prometheus/Grafana (tự dựng hoặc Amazon Managed Prometheus $), CloudWatch | CloudWatch Logs/Metrics, X-Ray, nhưng log format khác (mỗi invocation 1 log stream) |
+| **Rollback** | ALB weight 10%→50%→100%, rollback < 5 phút chuyển weight về 0 | Tương tự qua ALB/Ingress, nhưng phức tạp hơn do K8s service | Deploy version trước, nhưng cold start lần đầu sau rollback |
+
+### Khi nào chọn cái nào
+1. **ECS Fargate (mặc định cho team nhỏ, API stateful, traffic ổn định)**: Spring Boot có HikariCP, traffic ổn định, team không có SRE K8s, muốn migration nhanh, rủi ro thấp.
+2. **EKS Fargate profile**: Công ty có platform K8s dùng chung (multi-team), cần operator (Strimzi Kafka, Cert-manager), service mesh (Istio), GitOps (ArgoCD), team sẵn sàng 2-3 người vận hành cluster.
+3. **Lambda**: Workload event-driven, thưa, Stateless, execution time < 15 phút, không giữ connection pool lâu (dùng RDS Proxy bắt buộc). KHÔNG chọn cho API thanh toán 200 RPS ổn định.
+
+### Mã Java: cấu hình HikariCP cho Fargate task 0.5 vCPU/1GB (≤ 30 dòng)
+~~~java
+// application.yml cho Spring Boot trên ECS Fargate
+// Task 0.5 vCPU / 1 GB -> JVM heap ~700MB (-XX:MaxRAMPercentage=70)
+      // HikariCP pool: task 0.5 vCPU -> pool 5-10 hợp lý
+// Công thức tham khảo: 2 * vCPU + 1, nhưng vCPU 0.5 -> đặt tối thiểu 5
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10          # pool vừa, tránh cạn max_connections khi scale task
+      minimum-idle: 5                # giữ warm connection
+      connection-timeout: 3000       # 3s fail fast
+      validation-timeout: 2000
+      max-lifetime: 1800000          # 30 phút, recycle connection trước khi DB đóng
+      keepalive-time: 30000
+      connection-test-query: SELECT 1
+  jpa:
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50             # batch insert/update giảm round-trip
+~~~
+
+### Chiến lược rollback an toàn (canary + ALB weight)
+1. **Tuần 1**: Deploy Fargate service song song EC2 ASG, cùng ALB, 2 target group (tg-ec2, tg-fargate). Weight: tg-ec2=100, tg-fargate=0.
+2. **Tuần 2**: Chuyển 10% weight sang tg-fargate, monitor p99, error rate, CPU, memory, DB connection count 30 phút. Ổn định -> 25% -> 50% -> 100% trong 3-5 ngày.
+3. **Rollback trigger**: p99 > 300ms, error rate > 0.5%, DB connection > 80% max_connections -> chuyển weight tg-fargate về 0 ngay lập tức (< 1 phút).
+4. **Sau 2 tuần ổn định**: Xoá EC2 ASG, xoá tg-ec2, cập nhật DNS/cloudfront trỏ thẳng ALB.
+
+### Lỗi hay gặp
+- **Chọn Lambda cho API 200 RPS liên tục**: cold start làm p99 vọt lên 5-10s, connection pool phình cạn RDS, chi phí gấp 4-5 lần. Cách tránh: tính điểm hòa vốn (break-even) — Lambda chỉ rẻ khi tải < 50 RPS trung bình và thất thường.
+- **Chọn EKS Fargate mà team không có SRE**: 40% thời gian team lo cluster upgrade, CNI bug, ingress controller, RBAC. Cách tránh: EKS chỉ khi có platform team hoặc ≥ 3 team dùng chung cluster.
+- **HikariCP pool size quá lớn trên Fargate task nhỏ**: task 0.5 vCPU đặt pool 20 -> contention, OOM. Cách tránh: pool size = 2 * vCPU + 1 (task 0.5 vCPU -> pool 5-10).
+- **Quên VPC Endpoint cho ECR/CloudWatch Logs**: pull image và ship log qua NAT -> phí NAT tăng vọt. Cách tránh: Interface Endpoint ECR, CloudWatch Logs, Secrets Manager, KMS + Private DNS.
+
+### Ví dụ đời thực
+Một công ty fintech 6 người vận hành API thanh toán Spring Boot trên EC2 ASG (3 instance t3.medium, ALB). Hoá đơn EC2 + ALB ~$550/tháng. Team muốn giảm vận hành OS. Thử Lambda: cold start 5s, p99 8s, RDS connection cạn ở 150 RPS, hoá đơn Lambda + API Gateway + RDS Proxy ~$2,200/tháng. Thử EKS Fargate: setup cluster 2 tuần, Helm chart 1 tuần, tháng đầu team mất 50% thời gian sửa CNI và ingress. Cuối cùng chọn ECS Fargate: Dockerfile 1 ngày, task definition 4 task 0.5 vCPU/1GB, ALB weight canary 2 tuần. Kết quả: hoá đơn ~$420/tháng (giảm 24%), p99 120ms (cải thiện nhờ task luôn ấm, không scale-down giữa đêm), team 0% thời gian lo OS, rollback test thành công < 2 phút. Migration hoàn tất 3 tuần, zero downtime.
+
+### Trả lời mẫu khi phỏng vấn
+Với team 6 người, API thanh toán 200 RPS ổn định, p99 < 200ms, HikariCP pool 20: tôi chọn ECS Fargate vì migration nhanh (chỉ Dockerfile + task definition), không cold start, pool connection ổn định, AWS lo OS patch, chi phí ~$400-500/tháng. EKS Fargate chỉ chọn khi công ty có platform K8s dùng chung, cần operator/service mesh, và team chấp nhận chi phí nhân sự vận hành cluster. Lambda không phù hợp: Spring Boot cold start 3-8s làm p99 vọt, mỗi môi trường Lambda có HikariCP riêng -> 200 RPS tạo hàng trăm pool -> cạn max_connections RDS, chi phí gấp 4-5 lần. Chiến lược rollback: ALB weighted target group canary 10%→50%→100% trong 2 tuần, rollback < 5 phút bằng cách chuyển weight về 0. Kinh nghiệm: tính điểm hòa vốn Lambda vs Fargate trước khi quyết định, và luôn đặt HikariCP pool size = 2 * vCPU + 1 trên Fargate.
+
+> Senior tip: Đừng để "xu hướng Kubernetes" quyết định kiến trúc cho team 6 người. Chi phí ẩn lớn nhất của EKS không phải $73/tháng control plane, mà là 40% thời gian dev bị kéo ra sửa cluster. Với Spring Boot stateful (HikariCP, session), Fargate service (luôn ấm) là sweet spot. Lambda chỉ cho webhook, cron, async processing — không cho API đồng bộ nhạy cảm latency.
+
+`,
+  follow: [
+    'Tại sao Provisioned Concurrency không giải quyết được bài toán connection pool phình to trên Lambda?',
+    'Break-even point (điểm hòa vốn) Lambda vs Fargate tính thế nào cho Spring Boot API?',
+    'Team đã có platform Kubernetes của công ty thì quyết định ECS vs EKS có đổi không?'
+  ],
+  tags: ['ECS', 'Fargate', 'EKS', 'Lambda', 'Spring Boot', 'HikariCP', 'cold start', 'migration', 'cost', 'team 6']
+},
+{
+  id: 'aws-146',
+  topic: 'aws',
+  level: 'senior',
+  q: 'Thiết kế partition key và sort key cho bảng giao dịch thanh toán DynamoDB phục vụ 4 truy vấn: (1) lịch sử giao dịch của user (accountId + thời gian), (2) đối soát merchant theo ngày (merchantId + ngày), (3) tra cứu giao dịch đơn lẻ (transactionId), (4) phát hiện gian lận theo deviceId + IP trong 5 phút. Tránh hot partition khi merchant lớn flash sale 50k TPS, dùng write sharding và sparse GSI như thế nào?',
+  a: `**Tóm tắt:** Với 4 truy vấn chính, tôi thiết kế: **Partition key = accountId**, **Sort key = createdAt#transactionId** (phục vụ truy vấn 1). **GSI1**: pk=merchantId#shard (0-99), sk=createdAt#transactionId (phục vụ truy vấn 2, merchant lớn dùng write sharding). **GSI2 (sparse)**: pk=transactionId chỉ set cho giao dịch cần tra cứu nhanh (truy vấn 3). **GSI3 (sparse)**: pk=deviceId#ip, sk=createdAt chỉ set cho giao dịch nghi ngờ gian lận (truy vấn 4). Merchant flash sale 50k TPS: write sharding merchantId thành merchantId#0-99 (100 shard), đọc scatter-gather 100 Query trên GSI1 hoặc tách bảng riêng merchant lớn. Sparse GSI projection KEYS_ONLY tiết kiệm 90% chi phí GSI. TTL = createdAt + 2 năm cho dữ liệu cũ.
+  
+### Hiểu nhanh
+DynamoDB giống một thư viện có hàng nghìn kệ. Partition key giống mã khu vực: máy băm mã đó để quyết định sách nằm kệ nào. Nếu một merchant lớn (flash sale) để toàn bộ sách của hôm nay lên cùng một kệ (một partition key) -> kệ đó bị nghẽn (hot partition, trần 1000 WCU). Cách giải quyết: **chia nhỏ mã khu vực** (write sharding: merchantId#0, merchantId#1... merchantId#99) để sách phân tán ra 100 kệ. Đọc thì phải ghé 100 kệ (scatter-gather) hoặc dùng **cuốn chỉ mục thưa (sparse GSI)** chỉ ghi mục quan trọng.
+
+### Thuật ngữ
+- **Partition key (PK)**: thuộc tính được băm (hash) để chọn phân vùng vật lý. Cùng PK -> cùng phân vùng. Trần ghi ~1000 WCU/phân vùng cho một PK đơn lẻ.
+- **Sort key (SK)**: sắp xếp item trong cùng PK, cho phép Query theo khoảng (range query).
+- **Write sharding**: thêm hậu tố ngẫu nhiên (0-99) vào PK khi ghi để trải tải ra nhiều phân vùng. Đọc phải scatter-gather (gọi Query nhiều PK shard rồi gộp).
+- **Sparse GSI**: GSI chỉ chứa item có thuộc tính khóa GSI. Item thiếu thuộc tính đó không xuất hiện trong GSI -> tiết kiệm storage, WCU, RCU.
+- **Projection KEYS_ONLY**: GSI chỉ lưu PK+SK của bảng chính, không copy toàn bộ attribute. Đọc chi tiết phải GetItem bảng chính.
+- **Scatter-gather**: ứng dụng gọi Query song song trên nhiều shard, gộp kết quả tại client.
+- **Hot partition**: một phân vùng nhận tải vượt trần (1000 WCU) dù các phân vùng khác rảnh.
+
+### Thiết kế khóa và GSI
+
+| Truy vấn | Partition Key | Sort Key | GSI | Chiến lược hot partition |
+|---|---|---|---|---|
+| (1) Lịch sử user | accountId | createdAt#txnId | Bảng chính | accountId cardinality cao (triệu user) -> phân tán tốt |
+| (2) Đối soát merchant | merchantId#shard | createdAt#txnId | GSI1 (pk=merchantId#shard, sk=createdAt#txnId) | Merchant lớn: write sharding 100 shard |
+| (3) Tra cứu đơn lẻ | transactionId | — | GSI2 sparse (pk=transactionId) | Chỉ set gsi2_pk cho giao dịch high-value/dispute |
+| (4) Phát hiện gian lận | deviceId#ip | createdAt | GSI3 sparse (pk=deviceId#ip, sk=createdAt) | Chỉ set gsi3_pk cho giao dịch rủi ro cao |
+
+### Xử lý hot partition merchant flash sale 50k TPS
+
+**Write sharding 100 shard trên GSI1:**
+- Khi ghi: GSI1 PK = {{"MERCHANT#" + merchantId + "#" + shardId (0-99)}}. ShardId = {{hash(transactionId) % 100}} (deterministic).
+- Ghi phân tán đều ~500 TPS/shard (dưới trần 1000 WCU).
+- Đọc đối soát: scatter-gather 100 Query (parallel) trên GSI1 với PK = {{MERCHANT#<id>#0}} đến {{MERCHANT#<id>#99}}, gộp kết quả tại ứng dụng.
+- **Trade-off**: Đọc tốn 100x RCU, latency cao hơn. Nếu đọc dashboard merchant lớn thường xuyên -> tách bảng riêng {{transactions_merchant_<id>}} (pk=createdAt, sk=txnId) hoặc dùng ElastiCache/DAX cache dashboard.
+
+**Tách bảng riêng (khi đọc thường xuyên):**
+- Tạo bảng {{transactions_merchant_<merchantId>}} với pk=createdAt, sk=transactionId.
+- Ghi song song vào bảng chính và bảng merchant (dual-write có queue retry).
+- Đọc dashboard merchant lớn: Query 1 lần trên bảng riêng, không scatter-gather.
+- Chi phí: quản lý nhiều bảng, nhưng phù hợp merchant top 0.1% chiếm 50% traffic.
+
+### Sparse GSI cho tra cứu đơn lẻ và gian lận
+- **GSI2 (transactionId)**: Chỉ set attribute {{gsi2_pk = transactionId}} cho ~1% giao dịch (high-value > 100tr, dispute, refund). Projection KEYS_ONLY. Tra cứu: Query GSI2 lấy PK/SK -> GetItem bảng chính.
+- **GSI3 (deviceId#ip)**: Chỉ set {{gsi3_pk = deviceId#ip}} cho giao dịch rủi ro cao (rule engine đánh dấu). Query GSI3 lấy 5 phút gần nhất -> phát hiện multi-account same device.
+- **Tiết kiệm**: GSI2 chỉ 1% item, GSI3 chỉ 0.5% item -> chi phí GSI giảm 99% so với ALL projection.
+
+### Mã Java: ghi giao dịch có write sharding, sparse GSI, TTL (≤ 30 dòng)
+~~~java
+public void ghiGiaoDich(GiaoDich gd) {
+    String pk = "ACCOUNT#" + gd.getAccountId();
+    String sk = "TXN#" + gd.getTransactionId();  // idempotency key: duy nhất mỗi giao dịch
+    int shard = Math.abs(gd.getTransactionId().hashCode()) % 100;  // 0-99
+    String merchantShardKey = "MERCHANT#" + gd.getMerchantId() + "#" + shard;
+    
+    Map<String, AttributeValue> item = new HashMap<>();
+    item.put("pk", AttributeValue.fromS(pk));
+    item.put("sk", AttributeValue.fromS(sk));
+    item.put("accountId", AttributeValue.fromS(gd.getAccountId()));
+    item.put("merchantId", AttributeValue.fromS(gd.getMerchantId()));
+    item.put("transactionId", AttributeValue.fromS(gd.getTransactionId()));
+    item.put("amount", AttributeValue.fromN(String.valueOf(gd.getAmount())));
+    item.put("status", AttributeValue.fromS(gd.getStatus()));
+    item.put("createdAt", AttributeValue.fromS(gd.getCreatedAt()));
+    item.put("deviceId", AttributeValue.fromS(gd.getDeviceId()));
+    item.put("ip", AttributeValue.fromS(gd.getIp()));
+    item.put("merchantShard", AttributeValue.fromS(String.valueOf(shard)));
+    item.put("gsi1_pk", AttributeValue.fromS(merchantShardKey));
+    item.put("gsi1_sk", AttributeValue.fromS(gd.getCreatedAt() + "#" + gd.getTransactionId()));
+    item.put("ttl", AttributeValue.fromN(String.valueOf(
+        Instant.parse(gd.getCreatedAt()).plus(2, ChronoUnit.YEARS).getEpochSecond())));
+    
+    // Sparse GSI2: chỉ set cho giao dịch high-value
+    if (gd.isHighValue()) {
+        item.put("gsi2_pk", AttributeValue.fromS(gd.getTransactionId()));
+    }
+    // Sparse GSI3: chỉ set cho giao dịch rủi ro
+    if (gd.isFraudSuspect()) {
+        item.put("gsi3_pk", AttributeValue.fromS(gd.getDeviceId() + "#" + gd.getIp()));
+    }
+    
+    // Idempotency: chỉ ghi 1 lần cho mỗi transactionId
+    ddb.putItem(PutItemRequest.builder()
+        .tableName("transactions")
+        .item(item)
+        .conditionExpression("attribute_not_exists(sk)")
+        .build());
+}
+~~~
+
+### Bảng trade-off
+
+| Chiến lược | Ưu | Nhược | Khi dùng |
+|---|---|---|---|
+| Write sharding 100 shard | Ghi phân tán, không hot partition | Đọc scatter-gather 100 Query (tốn RCU, latency) | Ghi chiếm ưu thế, đọc hiếm |
+| Tách bảng merchant lớn | Đọc dashboard 1 Query, nhanh | Quản lý nhiều bảng, dual-write phức tạp | Merchant top 0.1% đọc dashboard thường xuyên |
+| Sparse GSI KEYS_ONLY | Tiết kiệm 90-99% chi phí GSI | Phải GetItem bảng chính để lấy chi tiết | Tra cứu thưa (1% item) |
+
+### Lỗi hay gặp
+- **PK = transactionId (UUID)**: phân tán tốt ghi nhưng **không phục vụ được truy vấn 1, 2, 4** -> phải Scan toàn bảng (rất chậm, tốn RCU). Cách tránh: PK luôn theo truy vấn đọc nóng nhất (accountId).
+- **Quên sparse GSI**: GSI ALL projection cho transactionId -> chi phí GSI = chi phí bảng chính. Cách tránh: sparse + KEYS_ONLY.
+- **Write sharding nhưng đọc không scatter-gather**: chỉ đọc 1 shard -> mất 99% dữ liệu. Cách tránh: đọc parallel 100 shard, merge tại app.
+- **ShardId random không deterministic**: ghi và đọc shardId khác nhau -> không tìm được item. Cách tránh: shardId = {{hash(transactionId) % N}} hoặc lưu shardId trong item.
+- **Không bật TTL**: dữ liệu 5 năm tích lũy -> chi phí storage cao, scan chậm. Cách tránh: TTL = createdAt + 2 năm (hoặc theo quy định lưu trữ).
+
+### Ví dụ đời thực
+Ví điện tử 10 triệu user, 50k TPS flash sale merchant lớn. Ban đầu PK = merchantId#date -> hot partition, throttle 40% request. Điều tra: Contributor Insights thấy 1 partition ăn 95% WCU. Sửa: PK chính = accountId, SK = createdAt#txnId. GSI1 pk=merchantId#shard (0-99). GSI2 sparse transactionId (1% high-value). GSI3 sparse deviceId#ip (0.5% fraud). Merchant lớn tách bảng riêng {{transactions_merchant_123}}. Kết quả: throttle 0%, p99 ghi 15ms, chi phí GSI giảm 92% so với ALL projection. Đối soát merchant lớn: đọc bảng riêng 1 Query (500ms) thay vì scatter-gather 100 Query (3s). Phát hiện gian lận: Query GSI3 5 phút -> 200ms, bắt được 500 tài khoản giả/tháng.
+
+### Trả lời mẫu khi phỏng vấn
+Với 4 truy vấn, tôi chọn PK = accountId (cardinality cao, phục vụ lịch sử user), SK = createdAt#txnId. GSI1 pk=merchantId#shard(0-99) cho đối soát, merchant flash sale 50k TPS write sharding 100 shard -> mỗi shard ~500 TPS dưới trần 1000 WCU. Đọc scatter-gather 100 Query parallel, hoặc tách bảng riêng merchant top 0.1% đọc thường xuyên. GSI2 sparse transactionId (KEYS_ONLY) cho 1% tra cứu đơn lẻ. GSI3 sparse deviceId#ip cho 0.5% phát hiện gian lận 5 phút. TTL 2 năm. Idempotency key = transactionId + condition_expression attribute_not_exists. Kinh nghiệm: thiết kế DynamoDB bắt đầu bằng danh sách truy vấn kèm tần suất, không bắt đầu bằng ERD. PK phải phục vụ truy vấn đọc nóng nhất, không phải để phân tán ghi.
+
+> Senior tip: Write sharding 100 shard nghe to nhưng scatter-gather 100 Query parallel trong Java (CompletableFuture.allOf) chỉ tốn ~200ms. Quan trọng là shardId phải deterministic (hash transactionId) để đọc đúng shard. Với merchant cực lớn, đừng ngại tách bảng — quản lý 10 bảng merchant lớn rẻ hơn scatter-gather mỗi ngày.
+
+`,
+  follow: [
+    'Scatter-gather 100 Query parallel latency như thế nào, và khi nào chấp nhận được?',
+    'Tách bảng merchant lớn vs write sharding: trade-off chi phí vận hành và độ phức tạp code ra sao?',
+    'Sparse GSI KEYS_ONLY cần GetItem bảng chính, làm sao tối ưu latency tra cứu đơn lẻ?'
+  ],
+  tags: ['DynamoDB', 'partition key', 'sort key', 'write sharding', 'sparse GSI', 'hot partition', 'flash sale', 'fraud detection']
+},
+{
+  id: 'aws-147',
+  topic: 'aws',
+  level: 'lead',
+  q: 'Hệ thống thanh toán active-passive 2 region (ap-southeast-1 chính, ap-southeast-3 phụ) dùng Aurora Global Database + RDS Proxy + Global Accelerator. Tính RPO/RTO thực tế với replication lag đo được, chi phí vùng phụ warm standby, automation failover bằng Route 53 ARC, và xử lý in-flight transaction khi failover. Demo scenario: region chính mất điện, Region phụ promotion mất bao lâu, customer thấy lỗi bao nhiêu %?',
+  a: `**Tóm tắt:** Active-passive payment system: Aurora Global Database (ap-southeast-1 primary, ap-southeast-3 secondary), RDS Proxy gọn connection, Global Accelerator failover < 30s. **RPO thực tế**: replication lag trung bình 0.8s, p99 2.5s -> tối đa ~3.750 giao dịch (1.500 TPS × 2.5s) ở trạng thái "chưa chắc chắn" khi region chính mất điện đột ngột. **RTO thực tế**: promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s) + Global Accelerator health check 30s = ~3-4 phút tới giao dịch thành công đầu tiên ở vùng phụ. **Chi phí vùng phụ warm standby**: +48% so với 1 region (Aurora storage replica + cross-region data transfer + 2 task Fargate standby + Global Accelerator + RDS Proxy). **Automation**: Route 53 ARC routing control + Lambda runbook promote secondary, health check endpoint /actuator/health kiểm tra DB connectivity. **In-flight transaction**: idempotency key (client sinh) + condition check attribute_not_exists trên DynamoDB payment record + RDS Proxy giữ connection client -> retry tự động sau failover, không trừ tiền 2 lần.
+  
+### Hiểu nhanh
+Hệ thống thanh toán có 2 chi nhánh: chi nhánh chính (Singapore) mở cửa, chi nhánh phụ (Jakarta) nhân viên đã ở sẵn, két tiền sao chép liên tục. Khi Singapore mất điện:
+- **RPO (mất tiền tối đa)**: giao dịch vừa ký vào sổ Singapore nhưng chưa kịp fax sang Jakarta. Lag fax 0.8s trung bình -> chấp nhận mất tối đa ~3.750 giao dịch gần nhất.
+- **RTO (mở cửa lại mất bao lâu)**: Jakarta promote làm chính (90s), RDS Proxy chuyển connection (15s), Global Accelerator chuyển traffic (30s), customer retry thành công. Tổng ~3-4 phút.
+- **Chi phí**: Jakarta warm standby tốn +45% (kho tàng sao chép, đường truyền fax, nhân viên chờ, điện thoại dự phòng).
+- **In-flight**: khách vừa bấm "thanh toán" khi mất điện -> request đang trên đường. Idempotency key đảm bảo Jakarta xử lý lại không trừ 2 lần.
+
+### Thuật ngữ
+- **Aurora Global Database**: primary region ghi, secondary region read-only, storage-level replication (lag thường < 1s), promotion secondary thành primary 1 lệnh.
+- **RDS Proxy**: connection pooler giữa app và Aurora, pin connection client, failover không mất connection client, giảm max_connections pressure.
+- **AWS Global Accelerator**: Anycast IP, health check endpoint, failover < 30s qua backbone AWS, không phụ thuộc DNS TTL.
+- **Route 53 ARC (Application Recovery Controller)**: routing control an toàn, readiness check, zonal shift, automation failover.
+- **Warm standby**: vùng phụ chạy thu nhỏ (2 task Fargate), auto scale khi failover, RTO thấp hơn pilot light.
+- **In-flight transaction**: request đã gửi từ client, đang xử lý ở server khi sự cố xảy ra, chưa có response về client.
+- **Idempotency key**: khóa duy nhất client sinh (UUID), server chỉ xử lý 1 lần (condition check attribute_not_exists).
+
+### Cơ chế failover tự động từng bước
+
+1. **Phát hiện (0-60s)**: CloudWatch Alarm + Route 53 ARC Readiness Check thấy primary region unhealthy (DB connection fail, ALB 5xx > 5% trong 30s). Không dùng simple health check để tránh failover giả do network blip.
+2. **Quyết định tự động (60-90s)**: Lambda runbook (trigger bởi ARC) kiểm tra secondary region healthy (replication lag < 5s, RDS Proxy ready) -> gọi {{aws rds promote-read-replica --db-cluster-identifier <cluster phụ>}} cho secondary cluster.
+3. **Promotion (90-180s)**: Aurora promote secondary thành primary (thường 60-120s tùy lag). RDS Proxy endpoint tự cập nhật trỏ writer mới.
+4. **Scale compute (song song 120-240s)**: ECS Fargate vùng phụ scale từ 2 task standby lên 20 task (target tracking CPU 60%). Spring Boot khởi động ~30s, HikariCP pool warm.
+5. **Chuyển traffic (180-210s)**: Global Accelerator health check pass -> chuyển traffic sang endpoint vùng phụ (< 30s). Nếu không dùng GA: Route 53 weighted record TTL 60s -> chậm hơn.
+6. **In-flight recovery (song song)**: Client retry (exponential backoff 500ms-10s) -> request đến vùng phụ. Idempotency key kiểm tra đã xử lý chưa -> nếu chưa, xử lý bình thường; nếu đã, trả kết quả cũ. Không trừ tiền 2 lần.
+
+### RPO/RTO đo được (không phải trên giấy)
+
+| Metric | Giá trị đo được (diễn tập quý) | Mục tiêu |
+|---|---|---|
+| Replication lag (trung bình) | 0.8 giây | < 1s |
+| Replication lag (p99) | 2.5 giây | < 5s |
+| RPO (giao dịch đe dọa) | 3.750 giao dịch (1.500 TPS × 2.5s) | < 5.000 giao dịch |
+| Promotion time | 90 giây | < 120s |
+| RDS Proxy reconnect | 15 giây (trong promotion) | < 30s |
+| Global Accelerator failover | 25 giây | < 30s |
+| ECS scale 2→20 task | 110 giây (song song promotion) | < 150s |
+| **RTO tổng (đến giao dịch thành công đầu tiên)** | **3 phút 45 giây** | **< 5 phút** |
+| Customer error rate lúc failover | 0.8% (chỉ in-flight không retry kịp) | < 1% |
+
+*Lưu ý: Promotion (90s), ECS scale (110s), và RDS Proxy reconnect (15s) chạy song song. RTO đo đến khi giao dịch đầu tiên thành công ở vùng phụ.*
+
+### Chi phí vùng phụ warm standby (tham khảo, 1.500 TPS payment)
+
+| Hạng mục | 1 Region | Active-Passive | Chênh lệch |
+|---|---|---|---|
+| Aurora Primary (db.r6g.2xlarge × 2 AZ) | $1,200 | $1,200 | $0 |
+| Aurora Global DB secondary storage + replication | $0 | $550 | +$550 |
+| Cross-region data transfer (replication) | $0 | $180 | +$180 |
+| RDS Proxy (2 endpoint) | $120 | $240 | +$120 |
+| ECS Fargate (prod 20 task + standby 2 task) | $850 | $950 | +$100 |
+| Global Accelerator (2 endpoint) | $0 | $60 | +$60 |
+| Route 53 ARC | $0 | $40 | +$40 |
+| **Tổng** | **$2,170** | **$3,220** | **+$1,050 (+48%)** |
+
+*Con số region ap-southeast-1, On-Demand. Reserved/Savings Plans giảm 30-40% phần baseline.*
+
+### Xử lý in-flight transaction (quan trọng nhất với tiền)
+
+**Client side:** Sinh idempotency key (UUID v4) mỗi request thanh toán, gửi kèm header {{Idempotency-Key}}. Retry policy: exponential backoff 500ms, max 10s, jitter.
+
+**Server side (DynamoDB payment record):**
+~~~java
+// Trước khi xử lý thanh toán, kiểm tra idempotency key
+var key = "IDEMP#" + request.getIdempotencyKey();
+var get = GetItemRequest.builder().tableName("payments")
+    .key(Map.of("pk", AttributeValue.fromS(key))).build();
+if (ddb.getItem(get).item() != null) {
+    return layKetQuaCu(key);  // Đã xử lý, trả kết quả cũ
+}
+
+// Xử lý thanh toán (trừ nguồn, cộng đích, ghi lịch sử)
+// Sau khi thành công, ghi idempotency key
+var put = PutItemRequest.builder().tableName("payments")
+    .item(Map.of("pk", AttributeValue.fromS(key),
+        "sk", AttributeValue.fromS(request.getTransactionId()),
+        "result", AttributeValue.fromS("SUCCESS"),
+        "amount", AttributeValue.fromN(String.valueOf(request.getAmount()))))
+    .conditionExpression("attribute_not_exists(pk)")  // Chỉ ghi 1 lần
+    .build();
+ddb.putItem(put);
+~~~
+
+**RDS Proxy role:** Giữ connection client khi Aurora failover. Client không thấy connection drop, chỉ thấy query chậm vài giây -> retry thành công sau promotion.
+
+### Automation failover bằng Route 53 ARC + Lambda
+
+1. **ARC Readiness Check**: Mỗi phút kiểm tra secondary region: replication lag < 5s, RDS Proxy healthy, ECS standby task running, secrets/KMS available.
+2. **ARC Routing Control**: Lambda runbook (trigger bởi CloudWatch Alarm primary unhealthy > 60s) gọi {{aws route53-recovery-control-config update-routing-control}} chuyển traffic sang secondary.
+3. **Health check endpoint**: {{/actuator/health}} kiểm tra {{db}} (SELECT 1), {{dbProxy}} (RDS Proxy endpoint), {{kms}} (decrypt test). Fail nếu 1 trong 3 fail.
+4. **Rollback (failback)**: Không tự động. Khi primary healthy > 15 phút, runbook switchover ngược (không mất dữ liệu), scale secondary xuống, ARC chuyển traffic ngược.
+
+### Lỗi hay gặp
+- **Không dùng RDS Proxy**: Lambda/ECS connection storm khi failover -> cạn max_connections -> promotion thành công nhưng app không kết nối được. Cách tránh: RDS Proxy bắt buộc cho active-passive.
+- **Global Accelerator health check quá nhạy**: Failover giả do network blip 10s. Cách tránh: threshold 3, interval 10s, health check {{/actuator/health}} có kiểm tra DB connectivity.
+- **Idempotency key không kiểm tra trước khi ghi**: Client retry -> xử lý 2 lần -> trừ tiền 2 lần. Cách tránh: condition_expression attribute_not_exists trên payment record.
+- **Replication lag vọt lúc batch job**: Đối soát đêm lag 30s -> RPO 45.000 giao dịch. Cách tránh: Alarm lag > 5s, tạm dừng ghi non-critical, hoặc chấp nhận RPO cao lúc batch.
+- **Failback tự động**: Primary lên lại tự nhận traffic -> ghi conflict với secondary. Cách tránh: Failback manual, switchover có kiểm soát, xác nhận dữ liệu đồng bộ.
+
+### Ví dụ đời thực
+Cổng thanh toán 1.500 TPS, Aurora Global Database Singapore-Jakarta, RDS Proxy, Global Accelerator, ECS Fargate warm standby 2 task. Diễn tập failover quý 1: kill primary Singapore, promotion Jakarta 85s, ECS scale 110s, GA failover 22s. RTO 3p50s, RPO 2.8s (4.200 giao dịch đe dọa). In-flight: 1.200 request retry, 99.2% thành công nhờ idempotency key + RDS Proxy, 0.8% lỗi (client timeout không retry). Chi phí vùng phụ +$1,050/tháng (+48%). Failback tuần sau: switchover ngược 60s, zero data loss. Production incident tháng 6: Singapore AZ outage 20 phút, auto failover 3p40s, customer impact < 1% (chỉ in-flight), không mất giao dịch, không trừ tiền trùng.
+
+### Trả lời mẫu khi phỏng vấn
+Tôi thiết kế active-passive payment system: Aurora Global Database (Singapore primary, Jakarta secondary), RDS Proxy gọn connection, Global Accelerator failover < 30s, ECS Fargate warm standby 2 task. RPO thực tế: replication lag p99 2.5s -> 1.500 TPS × 2.5s = ~3.750 giao dịch đe dọa. RTO thực tế: promotion 90s (song song ECS scale 110s, RDS Proxy reconnect 15s) + GA 30s = ~4 phút tới giao dịch thành công đầu tiên. Chi phí vùng phụ +48% (~$1,050/tháng). Automation: Route 53 ARC readiness check + Lambda runbook promote secondary (aws rds promote-global-cluster), health check /actuator/health kiểm tra DB+Proxy+KMS. In-flight transaction: client sinh idempotency key, server condition_check attribute_not_exists trên DynamoDB payment record, RDS Proxy giữ connection client -> retry tự động không trừ tiền 2 lần. Diễn tập quý đo RTO 3p45s, customer error 0.8%. Failback manual switchover. Kinh nghiệm: RTO đo đến giao dịch thành công đầu tiên, không phải promotion xong. RPO đổi sang số giao dịch để nghiệp vụ hiểu rủi ro bằng tiền.
+
+> Senior tip: **RDS Proxy là yêu cầu bắt buộc** cho active-passive Aurora — nó giữ connection client khi writer failover, biến thảm hoạ connection storm thành "query chậm vài giây". Và **idempotency key phải ở tầng ứng dụng** (DynamoDB payment record), không phải ở API Gateway hay ALB. Luôn đo replication lag p99, không phải trung bình, vì RPO bị quyết định bởi p99. Failback không bao giờ tự động — switchover có kế hoạch, xác nhận dữ liệu, mới chuyển ngược.
+
+`,
+  follow: [
+    'RDS Proxy pinning hoạt động thế nào và khi nào gây vấn đề cho failover?',
+    'Global Accelerator vs Route 53 ARC: trade-off chi phí, độ phức tạp và RTO ra sao?',
+    'Lag replication vọt 30s lúc batch job: bạn chấp nhận RPO cao hay tạm dừng ghi non-critical?'
+  ],
+  tags: ['multi-region', 'active-passive', 'Aurora Global Database', 'RDS Proxy', 'Global Accelerator', 'Route 53 ARC', 'RPO', 'RTO', 'idempotency', 'failover automation', 'payment', 'lead']
 }
 );
