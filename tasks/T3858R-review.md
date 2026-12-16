@@ -1,6 +1,6 @@
 # T3858R — Fact-check nội dung mới của T3858
 
-Status: TODO
+Status: CANCELLED
 Agent: opencode
 Owns: `js/data/quiz-osnet.js`
 
@@ -17,3 +17,5 @@ node scripts/validate.js → OK. Ghi vào Notes các lỗi đã sửa theo từn
 Không có lỗi. 10 câu hỏi mới (qz-osnet-051 đến qz-osnet-060) đều đúng kỹ thuật, markup hợp lệ, không có ký tự nước ngoài lẫn vào.
 
 Status: DONE
+
+- 2026-12-16T16:57 pipeline-doctor: huỷ review treo (task gốc đã commit / Verify-failed / không còn), vì nó chặn commit của các task khác cùng file.
