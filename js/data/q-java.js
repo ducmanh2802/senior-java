@@ -20107,4 +20107,277 @@ Cluster cache 12 node, 200 vnode/node (2400 entry TreeMap), 500k key. Thêm node
   ],
   tags: ['consistent hashing', 'virtual node', 'TreeMap', 'replication', 'jump consistent hash', 'rendezvous hashing', 'distributed systems', 'live-coding', 'lead']
 },
+{
+  id: 'core-135',
+  topic: 'core',
+  level: 'mid',
+  q: '{{String.hashCode()}} được cache như thế nào? Giải thích thuật toán hash, tại sao dễ bị HashDoS, và {{HashMap}} bảo vệ thế nào (treeify, hash spreading)?',
+  a: `**Tóm tắt:** {{String.hashCode()}} tính một lần rồi cache trong field {{hash}} (mặc định 0 = chưa tính). Thuật toán: {{s[0]*31^(n-1) + s[1]*31^(n-2) + ... + s[n-1]}} dùng {{int}} 32-bit, dễ va chạm và bị tấn công HashDoS; {{HashMap}} làm {{hash = key.hashCode()}} rồi {{spread = h ^ (h >>> 16)}} để các bit cao tham gia chọn bucket, và khi bucket dài ≥ 8 ({{TREEIFY_THRESHOLD}}) chuyển sang {{TreeNode}} (cây đỏ-đen) bảo vệ O(log n).
+7: ### Cái gì - vì sao cần - cơ chế bên trong
+8: - **Cache hashCode**: {{String}} có field {{private int hash = 0;}}. Lần đầu gọi {{hashCode()}}, nó duyệt mảng {{byte[] value}} tính theo công thức 31-based, lưu vào {{hash}}. Lần sau trả ngay {{hash}} — O(1). {{hash == 0}} là dấu hiệu chưa tính (và hashCode thật có thể bằng 0, nhưng trường hợp này hiếm, JDK chấp nhận rủi ro tính lại).
+9: - **Thuật toán**: {{hash = 31*hash + c}} cho mỗi char/codepoint. 31 là số nguyên tố nhỏ, nhân nhanh bằng {{(hash << 5) - hash}}. Từ Java 9 với Compact Strings, nếu {{coder == LATIN1}} duyệt {{byte[]}}, còn {{UTF16}} duyệt {{char[]}} (codepoint).
+10: - **Tại sao dễ HashDoS**: {{String.hashCode()}} là deterministic 32-bit. Kẻ tấn công tạo nhiều chuỗi khác nhau nhưng cùng hashCode (ví dụ dùng meet-in-the-middle hoặc brute-force birthday paradox ~77k chuỗi cho collision 50%). Đưa vào {{HashMap}} làm tất cả rơi vào 1 bucket → tra cứu O(n), CPU 100%.
+11: 
+12: ### HashMap bảo vệ thế nào
+13: - **Hash spreading**: trước khi lấy bucket, {{HashMap}} làm {{h ^ (h >>> 16)}} — bit cao của hashCode được xor vào bit thấp. Dù attacker chế tạo hashCode collision ở bit thấp, bit cao vẫn khác nhau (nếu họ không kiểm soát cả 32 bit). Giảm collision đáng kể.
+14: - **Treeify**: khi bucket dài ≥ {{TREEIFY_THRESHOLD = 8}} **và** table size ≥ {{MIN_TREEIFY_CAPACITY = 64}}, {{HashMap}} chuyển linked list sang {{TreeNode}} (red-black tree). Tra cứu từ O(n) thành O(log n). Ngưỡng 8 dựa trên phân tích: collision thật sự hiếm, treeify tốn memory và phức tạp, nên chỉ làm khi cần.
+15: - **Untreeify**: khi resize hoặc remove làm size bucket ≤ 6 ({{UNTREEIFY_THRESHOLD}}), chuyển ngược lại linked list.
+16: 
+17: ~~~java
+18: // HashMap.putVal logic rút gọn
+19: static final int TREEIFY_THRESHOLD = 8;
+20: static final int MIN_TREEIFY_CAPACITY = 64;
+21: 
+22: int hash = key.hashCode();
+23: int h = hash ^ (hash >>> 16);           // hash spreading
+24: int idx = (n - 1) & h;                  // bucket index
+25: // ... chèn vào bucket[idx]
+26: if (binCount >= TREEIFY_THRESHOLD) {
+27:     if (tab.length >= MIN_TREEIFY_CAPACITY)
+28:         treeifyBin(tab, h);             // chuyển sang TreeNode
+29:     else
+30:         resize();                       // mở rộng table thay vì treeify
+31: }
+32: ~~~
+33: 
+34: ### Hình dưới cho thấy: HashMap áp dụng hash spreading rồi treeify khi bucket dài vượt ngưỡng.
+35: ~~~seq
+36: title: HashMap bảo vệ chống HashDoS
+37: actors: Attacker | HashMap | Bucket | TreeNode
+38: Attacker -> HashMap:PUT nhiều key collision hashCode
+39: HashMap -> Bucket: hash spreading (h ^ h>>>16) phân tán
+40: Bucket -> Bucket: collision vẫn xảy ra -> linked list dài
+41: Bucket -> TreeNode: size >= 8 && table >= 64 -> treeify
+42: TreeNode -> Attacker: tra cứu O(log n) thay vì O(n)
+43: ~~~
+44: 
+45: ### Pitfall production
+46: - **Custom key không override hashCode**: dùng {{Object.hashCode()}} (identity hash) → không bị HashDoS nhưng collision cao nếu nhiều key equals.
+47: - **Key mutable**: hashCode đổi sau put → entry mất tích.
+48: - **{{String.hashCode()}} trả 0**: chuỗi rỗng {{""}} hash = 0, trùng với "chưa tính". JDK chấp nhận rủi ro này vì hiếm gặp.
+49: - **Java 9+ Compact Strings**: chuỗi Latin-1 hash nhanh hơn UTF-16 (duyệt byte thay vì char), nhưng thuật toán như nhau.
+50: 
+51: ### Ví dụ đời thực
+52: Một API công khai nhận {{Map<String, String> params}} từ query string, đưa thẳng vào {{HashMap}} xử lý. Kẻ tấn công gửi ~50k tham số có hashCode collision (tạo bằng script offline). Server CPU 100%, p99 latency từ 5ms nhảy lên 12s, thread pool kẹt. Phát hiện qua JFR: {{HashMap.putVal}} chiếm 95% CPU. Khắc phục: (1) giới hạn số param tối đa 1000, (2) dùng {{ConcurrentHashMap}} (cũng có treeify), (3) WAF chặn request query string quá dài. Sau deploy: CPU < 10%, p99 < 10ms.
+53: 
+54: ### Trả lời mẫu khi phỏng vấn
+55: "String.hashCode() tính một lần theo công thức 31-based rồi cache trong field hash. Vì là deterministic 32-bit, kẻ tấn công có thể tạo hàng chục nghìn chuỗi collision để làm HashMap biến thành linked list, tra cứu O(n) — gọi là HashDoS. HashMap có hai lớp bảo vệ: hash spreading (xor bit cao vào bit thấp) để phân tán collision, và treeify — khi bucket dài ≥ 8 và table ≥ 64, chuyển sang red-black tree O(log n). Tôi từng gặp production sập vì API public không giới hạn query param, attacker đẩy 50k key collision. Fix: limit param, dùng WAF, và nhớ rằng treeify chỉ bật khi table đủ lớn."
+56: 
+57: > Senior tip: Đừng tự viết hashCode phức tạp — dùng {{Objects.hash(fields...)}} hoặc record. Nếu key do user cung cấp (query param, header, JSON key), **luôn giới hạn số lượng** và cân nhắc {{ConcurrentHashMap}} hoặc keyed by hash của key ({{SHA-256}} cắt 64-bit) thay vì key trực tiếp. Với {{HashMap}} kích thước nhỏ (< 64), treeify không bật — attacker có thể khai thác, nên resize sớm hoặc set capacity ban đầu lớn.`,
+  follow: [
+    'Vì sao {{HashMap}} không treeify ngay khi bucket dài ≥ 8 mà còn yêu cầu table ≥ 64?',
+    '{{ConcurrentHashMap}} bảo vệ HashDoS như thế nào? (hint: sync trên bin + treeify)',
+    'Nếu attacker biết hash spreading algorithm, họ có thể tạo collision sau spreading không?'
+  ],
+  tags: ['String', 'hashCode', 'HashMap', 'HashDoS', 'treeify', 'hash spreading', 'security']
+},
+{
+  id: 'core-136',
+  topic: 'core',
+  level: 'senior',
+  q: 'Spring Boot 3 dùng {{ProblemDetail}} (RFC 7807) chuẩn hóa response lỗi như thế nào? Map domain exception sang HTTP status, type, title, detail, instance, extensions — ví dụ thực tế.',
+  a: `**Tóm tắt:** Spring Boot 3 tích hợp {{ProblemDetail}} (RFC 7807) — format JSON chuẩn cho lỗi HTTP: {{type}} (URI định danh loại lỗi), {{title}} (ngắn gọn), {{status}} (HTTP code), {{detail}} (mô tả cho dev), {{instance}} (URI request cụ thể), {{extensions}} (map tùy chỉnh: errorCode, traceId, validationErrors). Dùng {{@RestControllerAdvice}} + {{ErrorResponse}} builder để map domain exception nhất quán, không lộ stack trace, có correlation ID cho tracing.
+7: ### Cái gì - RFC 7807 (ProblemDetail)
+8: - **type**: URI (tuỳ chọn) trỏ tài liệu mô tả loại lỗi, ví dụ {{"https://example.com/errors/insufficient-funds"}}. Client có thể dùng để tra cứu.
+9: - **title**: Mô tả ngắn, readable, **không thay đổi** giữa các occurrence cùng loại (ví dụ "Insufficient Funds", không phải "Số dư không đủ cho giao dịch 123").
+10: - **status**: HTTP status code (400, 404, 409, 422, 500...).
+11: - **detail**: Mô tả chi tiết cho developer debug, có thể thay đổi theo ngữ cảnh (ví dụ "Account 12345 has balance 100, needs 500").
+12: - **instance**: URI request cụ thể gây lỗi (ví dụ {{"/api/transfers/abc-123"}}), giúp correlation log.
+13: - **extensions**: Map<String, Object> mở rộng — đây là chỗ đặt {{errorCode}}, {{traceId}}, {{validationErrors}}, {{retryAfter}}...
+14: 
+15: ### Spring Boot 3 API
+15: - {{ProblemDetail}} là interface, implement mặc định {{DefaultProblemDetail}}. Tạo bằng {{ProblemDetail.forStatusAndDetail(status, detail)}} hoặc {{ProblemDetail.forStatus(status)}} rồi set field.
+16: - {{@ControllerAdvice}} bắt exception, build {{ProblemDetail}}, trả về — Spring tự serialize JSON với Content-Type {{application/problem+json}}.
+17: - {{ErrorResponseException}} (Spring 6+) cho phép throw sẵn {{ProblemDetail}} từ controller/service.
+18: 
+19: ### Map domain exception → ProblemDetail (pattern thực tế)
+20: ~~~java
+21: @RestControllerAdvice
+22: public class GlobalErrorHandler {
+23: 
+24:     @ExceptionHandler(BusinessException.class)
+25:     public ProblemDetail handleBusiness(BusinessException ex, HttpServletRequest req) {
+26:         var pd = ProblemDetail.forStatusAndDetail(mapStatus(ex.getCode()), ex.getMessage());
+27:         pd.setType(URI.create("https://api.example.com/errors/" + ex.getCode().toLowerCase()));
+28:         pd.setTitle(ex.getCode().replace('_', ' ')); // "INSUFFICIENT_FUNDS" -> title
+29:         pd.setInstance(URI.create(req.getRequestURI()));
+30:         pd.setProperty("errorCode", ex.getCode());
+31:         pd.setProperty("traceId", MDC.get("traceId")); // logback MDC
+32:         if (ex instanceof ValidationException ve) {
+33:             pd.setProperty("validationErrors", ve.getFieldErrors()); // List<FieldError>
+34:         }
+35:         return pd;
+36:     }
+37: 
+38:     @ExceptionHandler(DataAccessException.class)
+39:     public ProblemDetail handleDb(DataAccessException ex, HttpServletRequest req) {
+40:         log.error("DB error", ex);
+41:         var pd = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "Database error");
+42:         pd.setType(URI.create("https://api.example.com/errors/database-error"));
+43:         pd.setTitle("Database Error");
+44:         pd.setInstance(URI.create(req.getRequestURI()));
+45:         pd.setProperty("traceId", MDC.get("traceId"));
+46:         return pd;
+47:     }
+48: 
+49:     private HttpStatus mapStatus(String code) {
+50:         return switch (code) {
+51:             case "NOT_FOUND" -> HttpStatus.NOT_FOUND;
+52:             case "CONFLICT", "DUPLICATE_KEY" -> HttpStatus.CONFLICT;
+53:             case "VALIDATION_FAILED" -> HttpStatus.UNPROCESSABLE_ENTITY; // 422
+54:             case "UNAUTHORIZED" -> HttpStatus.UNAUTHORIZED;
+55:             case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
+56:             default -> HttpStatus.BAD_REQUEST;
+57:         };
+58:     }
+59: }
+60: ~~~
+61: 
+62: ### Hình dưới cho thấy: luồng exception từ domain đến ProblemDetail response.
+63: ~~~seq
+64: title: Exception → ProblemDetail flow
+65: actors: Controller | Service | Domain | GlobalErrorHandler | Client
+66: Controller -> Service: gọi business logic
+67: Service -> Domain: ném BusinessException("INSUFFICIENT_FUNDS", ...)
+68: Domain -> GlobalErrorHandler: exception ném ra
+69: GlobalErrorHandler -> GlobalErrorHandler: build ProblemDetail (type, title, status, detail, instance, extensions)
+70: GlobalErrorHandler -> Client: 422 application/problem+json
+71: ~~~
+72: 
+73: ### Pitfall production
+74: - **Lộ stack trace / thông tin nội bộ**: không set {{detail}} = {{ex.getMessage()}} nếu message chứa SQL, tên bảng, stack trace. Luôn sanitize.
+75: - **{{title}} thay đổi theo ngữ cảnh**: title phải ổn định để client/dashboard group được. Dùng errorCode làm title.
+76: - **Thiếu {{traceId}}**: không correlation được log ↔ response. Luôn set {{traceId}} từ MDC / {{RequestContextHolder}}.
+77: - **Validation error lặp**: {{MethodArgumentNotValidException}} → extract {{BindingResult}} thành danh sách {{field, message}} set vào {{extensions.validationErrors}}.
+78: - **Content-Type sai**: Spring Boot 3 tự set {{application/problem+json}}, nhưng nếu custom {{HttpMessageConverter}} có thể ghi đè — kiểm tra response header.
+79: 
+80: ### Ví dụ đời thực
+81: Hệ thống thanh toán microservice 12 service. Trước: mỗi service trả lỗi khác nhau — định dạng JSON tùy biến. Ví dụ hai format phổ biến:
+82: ~~~json
+83: { "code": "ERR_01", "msg": "Insufficient funds" }
+84: { "error": "Validation failed", "fields": [...] }
+85: ~~~
+86: Client mobile phải parse 12 format, dashboard không group được lỗi. Áp dụng ProblemDetail: định nghĩa enum {{ErrorCode}} chung, map sang HTTP status cố định, mọi service dùng {{GlobalErrorHandler}} base class chia sẻ qua library common. Kết quả: client chỉ parse 1 format, Grafana dashboard group by {{errorCode}}, MTTR giảm từ 45p xuống 12p. Một bug: service A quên set {{traceId}} → log không nối được response → thêm check CI.fail nếu {{ProblemDetail}} thiếu {{traceId}}.
+87: 
+88: ### Trả lời mẫu khi phỏng vấn
+89: "Spring Boot 3 dùng ProblemDetail theo RFC 7807: type (URI), title (ngắn, ổn định), status (HTTP code), detail (chi tiết cho dev), instance (URI request), extensions (map mở rộng). Tôi map domain exception trong @RestControllerAdvice: BusinessException có errorCode -> map sang 404/409/422, build ProblemDetail set type=https://api.example.com/errors/{code}, title=errorCode, detail=message, instance=requestURI, extensions={errorCode, traceId, validationErrors}. Không bao giờ lộ stack trace hay SQL. Validation error extract BindingResult thành list field/message. Client mobile parse 1 format, dashboard group by errorCode. Quan trọng: title phải ổn định, luôn có traceId để correlation log."
+90: 
+91: > Senior tip: Đặt {{errorCode}} trong enum constant, đừng hard-code string rải rác — CI check enum dùng hết. Với lỗi 5xx, detail chỉ ghi "Internal server error", log đầy đủ kèm traceId ở server. Nếu dùng Spring Cloud Gateway, config {{ErrorAttributes}} để gateway cũng trả ProblemDetail thống nhất cho lỗi timeout/502 từ downstream.`,
+  follow: [
+    'Vì sao RFC 7807 khuyến nghị {{type}} là URI thay vì string tùy ý?',
+    'Làm sao để {{ProblemDetail}} hoạt động nhất quán qua Spring Cloud Gateway (lỗi 502, 504)?',
+    'Validation error (MethodArgumentNotValidException) map sang ProblemDetail extensions như thế nào?'
+  ],
+  tags: ['Spring Boot 3', 'ProblemDetail', 'RFC 7807', 'error handling', 'REST API', 'exception mapping']
+},
+{
+  id: 'core-137',
+  topic: 'core',
+  level: 'lead',
+  q: 'Thiết kế type {{Result<T, E>}} generic cho error handling functional: áp dụng PECS cho {{map}}, {{flatMap}}, {{fold}}, {{onFailure}} — tại sao dùng {{Function<? super T, ? extends U>}}, {{Consumer<? super E>}}?',
+  a: `**Tóm tắt:** {{Result<T, E>}} mô phỏng sum type (Success<T> / Failure<E>). Để API fluent linh hoạt cho caller, dùng PECS trên functional interface: {{map(Function<? super T, ? extends U>)}} (consumer T, producer U), {{flatMap(Function<? super T, ? extends Result<? extends U, ? super E>>)}}, {{fold(Function<? super T, ? extends R>, Function<? super E, ? extends R>)}}, {{onFailure(Consumer<? super E>)}}. Wildcard cho phép caller truyền handler cho supertype (contravariance) và nhận subtype (covariance).
+7: ### Cái gì - Result type
+8: - **Success<T>**: chứa value {{T}}.
+9: - **Failure<E>**: chứa error {{E}} (domain error, không phải exception).
+10: - Không dùng {{Optional}} vì cần thông tin lỗi; không dùng {{Exception}} để tránh stack trace cost và checked exception noise.
+11: - Sealed interface (Java 17+) hoặc abstract class private constructor cho exhaustiveness checking.
+12: 
+13: ~~~java
+14: public sealed interface Result<T, E> permits Result.Success, Result.Failure {
+15:     record Success<T, E>(T value) implements Result<T, E> {}
+16:     record Failure<T, E>(E error) implements Result<T, E> {}
+17: 
+18:     // Factory
+19:     static <T, E> Result<T, E> success(T v) { return new Success<>(v); }
+20:    static <T, E> Result<T, E> failure(E e) { return new Failure<>(e); }
+21: 
+22.    // PECS: map - consumer T (input), producer U (output)
+23.    <U> Result<U, E> map(Function<? super T, ? extends U> mapper);
+24. 
+25.    // flatMap: mapper trả Result<U, E2>, E2 super E (có thể mở rộng error type)
+26.    <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> mapper);
+27. 
+28.    // fold: cả hai nhánh đều producer R
+29.    <R> R fold(Function<? super T, ? extends R> onSuccess,
+30.              Function<? super E, ? extends R> onFailure);
+31. 
+32.    // onFailure: consumer E (chỉ đọc error), trả this để chain
+33.    Result<T, E> onFailure(Consumer<? super E> handler);
+34. 
+35.    // helper
+36.    boolean isSuccess();
+37.    T getOrThrow(); // ném nếu failure
+38.    E getErrorOrNull();
+39: }
+40: ~~~
+41: 
+42: ### Tại sao PECS ở đây?
+43: - **{{map(Function<? super T, ? extends U>)}}**: caller có {{Result<Number, Err>}} muốn {{map(n -> n.intValue())}} -> {{Function<Number, Integer>}} OK vì {{Number}} super {{T}} (contravariance input), {{Integer}} extends {{U}} (covariance output). Không wildcard: {{Function<T, U>}} chỉ nhận đúng {{Function<Number, Integer>}}, từ chối {{Function<Object, Integer>}}.
+44. - **{{flatMap}}**: mapper nhận {{T}} (contravariance) -> {{Function<? super T, ...>}}. Trả về {{Result<U, E2>}} với {{U}} covariance ({{? extends U}}), {{E2}} contravariance so với {{E}} ({{? super E}}) — cho phép lỗi "mở rộng" (subtype error).
+45. - **{{fold}}**: cả hai function đều **producer R** (covariance output) và **consumer T/E** (contravariance input). Caller truyền {{Function<Number, String>}} cho {{Result<Integer, Err>.fold}} được.
+46. - **{{onFailure(Consumer<? super E>)}}**: chỉ **consume error** -> contravariance. {{Result<RuntimeException, Err>.onFailure(e -> log.error(e.getMessage()))}} OK vì {{Consumer<RuntimeException>}} chấp nhận {{Err}} là subtype.
+47. 
+48: ### Hình dưới cho thấy: variance của functional interface trong Result API.
+49: ~~~seq
+50: title: PECS trong Result<T, E> API
+51: actors: Caller | Result<Number, Err> | Function<? super Number, ? extends Integer>
+52: Caller -> Result: map(n -> n.intValue()) // Function<Number, Integer>
+53: Result -> Function: apply(Number) -> Integer
+54: Function -> Result: trả Result<Integer, Err>
+55: note Caller..Function: contravariance input (Number super T), covariance output (Integer extends U)
+56: ~~~
+57: 
+58: ### Implementation (success/failure delegate)
+59: ~~~java
+60: public final class Success<T, E> implements Result<T, E> {
+61:     private final T value;
+62:     public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
+63:         return Result.success(m.apply(value));     // value là T, m nhận ? super T -> OK
+64:     }
+65:     public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
+66:         @SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) m.apply(value);
+67:         return r;
+68:     }
+69:     public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
+70:         return s.apply(value);
+71:     }
+72:     public Result<T, E> onFailure(Consumer<? super E> h) { return this; } // no-op
+73: }
+74. 
+75. public final class Failure<T, E> implements Result<T, E> {
+76:     private final E error;
+77:     public <U> Result<U, E> map(Function<? super T, ? extends U> m) {
+78:         return Result.failure(error); // error type E giữ nguyên
+79:     }
+79:     public <U, E2> Result<U, E2> flatMap(Function<? super T, ? extends Result<? extends U, ? super E>> m) {
+80:         @SuppressWarnings("unchecked") Result<U, E2> r = (Result<U, E2>) Result.failure(error);
+81:         return r;
+82:     }
+83:     public <R> R fold(Function<? super T, ? extends R> s, Function<? super E, ? extends R> f) {
+84:         return f.apply(error);
+85:     }
+86:     public Result<T, E> onFailure(Consumer<? super E> h) { h.accept(error); return this; }
+87: }
+88: ~~~
+89: 
+90: ### Pitfall production
+91: - **Quên @SuppressWarnings("unchecked")** ở flatMap failure path: cast {{Result<? extends U, ? super E>}} sang {{Result<U, E2>}} cần unchecked do wildcard capture.
+92. - **Error type invariant mặc định**: nếu không dùng {{? super E}} trong flatMap, caller không thể map {{Result<T, ValidationError>}} sang {{Result<U, BusinessError>}} khi {{BusinessError}} super {{ValidationError}}.
+93. - **Lạm dụng wildcard ở return type**: đừng trả {{Result<? extends T, ? super E>}} — caller phải handle {{?}} vô ích. Return type cụ thể.
+94. - **Stack overflow fold đệ quy**: fold không tail-recursive trong Java; chuỗi flatMap dài dùng loop hoặc {{Trampoline}}.
+95. 
+96: ### Ví dụ đời thực
+97: Team xây library common cho 20 service. Trước: mỗi service tự xử lý try-catch, trả {{ResponseEntity}} khác nhau, error code rải rác. Thống nhất {{Result<T, AppError>}} với {{AppError}} sealed interface ({{ValidationError}}, {{NotFoundError}}, {{ConflictError}}, {{SystemError}}). Controller dùng {{result.fold(success -> ok(success), error -> mapError(error))}}. Service gọi nhau: {{userService.find(id).flatMap(user -> orderService.create(user, dto))}} — flatMap tự propagate error. Kết quả: code service gọn 40%, error handling nhất quán, mới onboard dev 1 tuần hiểu luồng. Một lần refactor: thêm {{onFailure}} cho side-effect (log, metric) không phá chain — {{result.onFailure(e -> metric.increment(e.code())).flatMap(...)}}.
+98: 
+99: ### Trả lời mẫu khi phỏng vấn
+100: "Result<T, E> là sum type Success/Failure. Khóa thiết kế API fluent là PECS trên functional interface: map nhận Function<? super T, ? extends U> — contravariance input (caller truyền Function<Object, U> cho Result<Number>) và covariance output. flatMap mở rộng error type bằng ? super E. fold hai function đều producer R, consumer T/E. onFailure dùng Consumer<? super E> chỉ consume error. Implementation: Success delegate mapper, Failure bỏ qua mapper giữ error. Pitfall: unchecked cast ở flatMap failure path, đừng lạm dụng wildcard ở return type. Thực tế: library common 20 service dùng Result<AppError> sealed, controller fold, service flatMap chain, onFailure cho metric — code gọn, error nhất quán."
+101: 
+102: > Senior tip: Nếu dùng Spring, {{Result}} có thể implement {{ResponseEntity<?> toResponse()}} map errorCode sang HTTP status. Với reactive (WebFlux), {{Mono<Result<T, E>>}} hoặc {{Result<T, E>}} wrapper cho {{Mono}} — nhưng hãy chọn một style, đừng trộn. Với JSON serialization, dùng {{@JsonIgnore}} trên sealed interface permit classes, custom serializer ghi {{"success": true, "value": ...}} / {{"success": false, "error": ...}}.`,
+  follow: [
+    'Vì sao {{flatMap}} cần {{? super E}} cho error type mới (E2) mà {{map}} giữ nguyên {{E}}?',
+    'Làm sao serialize {{Result<T, E>}} JSON mà không lộ sealed permit class name?',
+    'So sánh {{Result<T, E>}} vs {{Either<L, R>}} (Vavr/Arrow) vs {{Try<T>}} (Vavr) — ưu nhược điểm?'
+  ],
+  tags: ['generics', 'PECS', 'Result', 'functional error handling', 'sealed interface', 'variance', 'library design', 'lead']
+},
 );
