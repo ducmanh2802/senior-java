@@ -1627,6 +1627,7 @@ Entity {{Customer}} dùng Lombok {{@Data}} có quan hệ hai chiều với {{Add
 ### Trả lời mẫu khi phỏng vấn
 "equals và hashCode của entity phải ổn định qua cả vòng đời, kể cả khi id được sinh lúc persist và khi đối tượng là proxy của Hibernate. Tôi dùng business key bất biến nếu có; nếu không thì equals so id khi id khác null, hashCode là hằng số theo class. Lombok @Data rất rủi ro trên entity: nó sinh equals và hashCode từ mọi field, gồm cả field thay đổi và quan hệ, nên phá vỡ HashSet và có thể kích hoạt lazy loading; toString in mọi field nên gây lazy loading hàng loạt hoặc StackOverflowError với quan hệ hai chiều. Trên entity tôi chỉ dùng Getter, Setter có chọn lọc, tự viết equals, hashCode, toString, và đặt ArchUnit rule để cấm @Data trên entity."
 
+Tôi cũng khuyên viết ArchUnit rule cấm @Data/@EqualsAndHashCode trên class @Entity, và luôn xem xét Hibernate proxy khi so sánh đối tượng trong collection.
 > Senior tip: quy tắc đơn giản cho team: **entity dùng {{@Getter}} + {{@Setter}}, không dùng {{@Data}}**; {{equals}}/{{hashCode}} dựa trên business key nếu có, nếu không thì để Hibernate quản lý (identity) và tuyệt đối không đặt entity vào {{HashSet}} dựa trên {{equals}} tùy ý. Đồng thời luôn để {{@ToString}} chỉ in id và vài field an toàn.`,
   follow: [
     'Vì sao Hibernate khuyến nghị không override {{equals}}/{{hashCode}} theo quan hệ?',
@@ -3228,6 +3229,7 @@ Kết quả: API chi tiết đơn ổn định, không còn 500, thời gian ph�
 
 ### Trả lời mẫu khi phỏng vấn
 "{{JOIN FETCH}} và {{@EntityGraph}} đều sinh một câu SQL có LEFT JOIN, nên không có truy vấn thêm sau này, nhưng SQL phình to và không dùng được với phân trang. {{@BatchSize}} giữ quan hệ lazy, khi code truy cập collection thì gom nhiều lần tải thành query IN theo lô, nên N collection chỉ cần khoảng N chia batch size truy vấn. Với hai collection List, tôi không join cùng lúc vì sẽ bị {{MultipleBagFetchException}} do tích Descartes: một đơn có 3 sản phẩm và 2 lần thanh toán join ra 6 dòng, Hibernate không biết dòng nào là bản sao tích Cartesian hay phần tử hợp lệ của List. Tôi tách thành 2 truy vấn hoặc dùng DTO projection. Nếu API danh sách phải phân trang, tôi không fetch collection trong query chính, mà lấy id trước rồi fetch collection theo id đã lấy."
+Với dữ liệu lớn, tách query tránh OOM quan trọng hơn việc gộp mọi thứ vào một câu SQL.
 > Senior tip: hãy coi lựa chọn fetch là một **phân tích chi phí**, không phải một lựa chọn "đúng/sai". Một câu SQL có join 3 collection trả về 100 dòng cho 10 đơn có thể nhanh hơn 3 câu query riêng khi dữ liệu nhỏ; nhưng khi collection phình to, chính câu SQL đó lại là thứ làm OOM.`,
   follow: [
     'Vì sao Hibernate không thể gộp kết quả join của hai collection {{List}} cùng lúc?',
@@ -3322,6 +3324,7 @@ Kết quả: trang 10.000 phản hồi dưới 1 giây, heap ổn định, khôn
 
 ### Trả lời mẫu khi phỏng vấn
 "Cảnh báo {{HHH90003004}} có nghĩa Hibernate không thể áp dụng LIMIT của SQL khi câu lệnh có join collection, vì join nhân số dòng ra và LIMIT sẽ cắt sai số lượng đơn. Hibernate chọn cách tải toàn bộ tập kết quả về bộ nhớ rồi cắt, nên với hàng triệu đơn là OutOfMemoryError. Cách sửa chuẩn là tách thành 2 truy vấn: truy vấn 1 chỉ lấy id theo trang với LIMIT và ORDER BY ổn định, truy vấn 2 fetch collection theo danh sách id đã lấy, rồi sắp xếp lại theo thứ tự phân trang. Truy vấn đếm tổng cũng phải tách ra, không join collection, sao cho không bị tích Descartes. Nếu UI không cần hiển thị 'trang 5 của 120 trang', tôi dùng Slice để không cần truy vấn đếm."
+Tôi cũng bật hibernate.query.fail_on_pagination_over_collection_fetch=true để lỗi ném sớm thay vì OOM âm thầm trên production, và ưu tiên keyset pagination cho danh sách sâu.
 > Senior tip: cảnh báo {{HHH90003004}} thực chất là một **phát hiện quý**: nó cho biết ứng dụng đang âm thầm tải toàn bộ bảng về bộ nhớ. Trong production, chỉ cần bảng 5 triệu đơn là vài GB heap rồi.`,
   follow: [
     'Vì sao Hibernate không thể áp dụng LIMIT của SQL khi có collection fetch?',
@@ -3476,6 +3479,7 @@ Kết quả đo được: thời gian nạp giảm còn ~3 phút, heap ổn đ�
 ### Trả lời mẫu khi phỏng vấn
 "Khi nhập khoảng 1 triệu dòng, tôi tối ưu theo hai trục: giảm round-trip và không để persistence context phình to. Nếu vẫn dùng JPA/Hibernate, tôi bật {{hibernate.jdbc.batch_size}} (ví dụ 50-100), {{order_inserts}}, {{order_updates}}, và đảm bảo không dùng {{GenerationType.IDENTITY}} vì nó buộc lấy id sau mỗi insert làm mất batching; đồng thời flush/clear sau mỗi lô. Nhưng với khối lượng lớn và không cần đọc lại entity, tôi ưu tiên {{StatelessSession}} vì nó bỏ qua persistence context, không dirty-check, không cascade nên nhẹ hơn hẳn. Nếu chỉ là nạp dữ liệu thuần, {{JdbcTemplate.batchUpdate}} hoặc COPY của PostgreSQL còn nhanh hơn. Tôi cũng chú ý stream file thay vì load hết vào RAM, commit theo chunk để tránh transaction dài, và thiết kế retry idempotent bằng khoá nghiệp vụ hoặc bảng staging."
 
+Ngoài ra, tôi chia file CSV thành các chunk nhỏ, commit theo từng chunk để tránh transaction quá dài và undo log phình to.
 > Senior tip: với 1 triệu dòng, câu hỏi quan trọng nhất không phải "dùng thư viện nào" mà là **"dữ liệu này còn cần đọc lại trong quá trình ghi không?"**.`,
   follow: [
     'Vì sao {{@GeneratedValue(strategy = GenerationType.IDENTITY)}} làm mất hiệu quả của JDBC batching?',
@@ -3552,6 +3556,7 @@ Kết quả đo được: endpoint ổn định 1 query, p95 giảm còn ~90 ms,
 ### Trả lời mẫu khi phỏng vấn
 "Tôi ưu tiên trả DTO thay vì entity cho API vì entity là mô hình persistence, không phải hợp đồng API. Trả entity dễ gây N+1 hoặc {{LazyInitializationException}} khi serialize quan hệ lazy, lộ field nhạy cảm khi schema đổi, và làm API phụ thuộc cấu trúc bảng. Với Spring Data JPA, tôi thường dùng constructor expression trong {{@Query}} để DB chỉ select đúng cột cần và map thẳng vào record DTO, hoặc interface projection dạng closed khi truy vấn đơn giản; native query chỉ dùng khi JPQL không đủ và tôi chấp nhận rủi ro alias. Trong service nội bộ cần nghiệp vụ và update thì tôi vẫn dùng entity. Tôi cũng tắt OSIV và có test snapshot để đảm bảo DTO là hợp đồng ổn định."
 
+Tôi viết test snapshot JSON cho mỗi DTO để đảm bảo hợp đồng API không bị thay đổi ngầm khi domain thay đổi, và tắt OSIV để tránh lazy load ngoài transaction.
 > Senior tip: hãy coi DTO là **hợp đồng API** và viết test khẳng định hợp đồng đó (snapshot test hoặc kiểm tra danh sách field).`,
   follow: [
     'Khi nào interface projection vẫn load cả entity thay vì chỉ select các cột cần?',
@@ -3636,6 +3641,7 @@ Kết quả đo được: truy vấn đa hình chậm hơn ~15% (do join) nhưng
 ### Trả lời mẫu khi phỏng vấn
 "Với kế thừa trong JPA tôi cân nhắc ba chiến lược. {{SINGLE_TABLE}} dùng một bảng có cột discriminator, đọc/ghi nhanh và đơn giản nên là mặc định khi cây kế thừa phẳng và ít cột riêng. {{JOINED}} tách mỗi lớp thành một bảng, chuẩn hoá tốt và cho phép constraint riêng từng nhánh, đổi lại truy vấn đa hình phải join nên tốn hơn. {{TABLE_PER_CLASS}} gần như tôi tránh vì truy vấn đa hình phải {{UNION ALL}}, khó phân trang và không dùng được {{IDENTITY}}. Khi chọn, tôi hỏi: nhánh nào cần constraint DB riêng, tần suất truy vấn đa hình so với truy vấn theo nhánh, và chi phí migrate sau này ra sao. Với case {{Customer}} chỉ có {{Individual}}/{{Company}} và khác biệt ít, tôi bắt đầu bằng {{SINGLE_TABLE}}; nếu nhánh phình to và cần ràng buộc mạnh, tôi chuyển sang {{JOINED}} và chấp nhận chi phí join."
 
+Rủi ro lớn nhất là migrate dữ liệu sau khi đã vận hành trên production.
 > Senior tip: quyết định giữa {{SINGLE_TABLE}} và {{JOINED}} nên dựa trên câu hỏi "**nhánh nào có constraint riêng mà tôi cần DB bảo vệ?**".`,
   follow: [
     'Vì sao {{@MappedSuperclass}} không phải là kế thừa bảng trong JPA?',
@@ -3724,6 +3730,7 @@ RoutingDataSource -> Primary: Trả connection primary (tx ghi)
 ### Trả lời mẫu khi phỏng vấn
 "Tôi xem {{@Transactional(readOnly = true)}} là gợi ý cho hai lớp. Với Hibernate nó đặt {{FlushMode.MANUAL}}, tắt dirty checking và bỏ snapshot nên tiết kiệm CPU, tránh {{UPDATE}} ngầm. Với JDBC nó gọi {{Connection.setReadOnly(true)}}, tuỳ driver/DB có enforce hay không nên tôi coi đó là lưới an toàn chứ không phải tối ưu chắc chắn. Điều nó không làm là tự route sang read replica: để đọc replica tôi dùng {{AbstractRoutingDataSource}} dựa trên {{TransactionSynchronizationManager.isCurrentTransactionReadOnly()}} và bọc {{LazyConnectionDataSourceProxy}} để quyết định sau khi có transaction. Tôi cũng tách hai câu hỏi: query này có cần ghi không, và dữ liệu này có chấp nhận đọc trễ không. Với số dư hay trạng thái giao dịch ngân hàng tôi luôn đọc từ primary để đảm bảo read-your-writes, còn báo cáo/lịch sử mới cho đi replica."
 
+Tôi chỉ bật read-only ở method thực sự chỉ đọc, không bật chung cho toàn bộ repository vì có cả method ghi.
 > Senior tip: hãy tách hai quyết định: **"câu query này có cần ghi không?"** (dùng {{readOnly}} để tiết kiệm CPU) và **"dữ liệu này có được phép đọc bản cũ không?"** (quyết định định tuyến replica). Với hệ thống ngân hàng, số dư, hạn mức và trạng thái giao dịch luôn phải đọc từ primary.`,
   follow: [
     'Vì sao {{@Transactional(readOnly = true)}} có thể làm mất thay đổi dữ liệu mà không báo lỗi?',
