@@ -9142,6 +9142,233 @@ try (Connection conn = dataSource.getConnection()) {
   ],
   tags: ['postgresql', 'connection-leak', 'hikaricp', 'jdbc', 'transaction', 'idle-in-transaction', 'mvcc', 'vacuum', 'bloat'],
 },
+  {
+  id: 'lab-sql-108',
+  category: 'sql',
+  title: 'ALTER TABLE thêm CHECK constraint VALIDATE trên bảng hot chặn ghi trong 6 phút',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ **PayGateway** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL **15.6** trên RDS, pool HikariCP 32 kết nối) quản lý bảng {{orders}} (40 triệu dòng, khoảng 90 GB). Lúc 10:00 giờ cao điểm giao dịch, DBA chạy migration:
+
+{{ALTER TABLE orders ADD CONSTRAINT chk_amount_positive CHECK (amount > 0) VALIDATE;}}
+
+Câu này lấy **ACCESS EXCLUSIVE** lock (khóa cao nhất của PostgreSQL, cấm mọi truy cập khác) và phải **quét toàn bộ 40 triệu dòng** để xác nhận mọi row đã có tuân thủ ràng buộc. Trong thời gian quét, **mọi truy cập** vào bảng {{orders}} (SELECT, INSERT, UPDATE, DELETE) bị chặn, không chỉ ghi. API thanh toán và tra cứu đơn hàng trả 504 sau 30 giây, HikariCP báo "Connection is not available".
+
+**Việc bạn có.** Ba artifact: snapshot {{pg_stat_activity}} lúc 10:02, snapshot {{pg_locks}}, và log ứng dụng. Hãy tìm vì sao một câu lệnh "thêm ràng buộc dữ liệu" lại chặn ghi hàng phút, xử lý ngay thế nào, và sửa lâu dài ra sao.`,
+  artifacts: [
+    {
+      name: 'pg-stat-activity-1002.txt',
+      lang: 'text',
+      content: `-- 2026-12-01 10:02:15 +07, paydb-primary (PostgreSQL 15.6)
+paydb=# SELECT pid, state, wait_event_type, wait_event,
+        now() - xact_start AS xact_age, left(query, 90) AS query
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock' OR pid = 88102
+ORDER BY pid LIMIT 8;
+  pid  |  state   | wait_event_type | wait_event | xact_age | query
+-------+----------+-----------------+------------+----------+----------------------------------------------------------------
+ 88102 | active   | Lock            | relation   | 00:02:03 | ALTER TABLE orders ADD CONSTRAINT chk_amount_positive CHECK (amount > 0) VALIDATE
+ 90201 | active   | Lock            | relation   | 00:00:45 | INSERT INTO orders (customer_id, amount) VALUES (5012, 250000)
+ 90205 | active   | Lock            | relation   | 00:00:42 | UPDATE orders SET status = 'PAID' WHERE id = 9021003
+ 90218 | active   | Lock            | relation   | 00:00:38 | INSERT INTO orders (customer_id, amount) VALUES (5013, 180000)
+-- 240 phiên đang chờ lock trên orders, tất cả là INSERT/UPDATE/DELETE,
+-- xact_age từ 00:00:30 đến 00:02:03, chặn cùng ALTER TABLE pid 88102.
+`,
+    },
+    {
+      name: 'pg-locks-1002.txt',
+      lang: 'text',
+      content: `-- pg_locks snapshot 10:02:15
+locktype | relation | mode                  | granted | pid
+---------+----------+-----------------------+---------+-------
+relation | orders   | AccessExclusiveLock   | t       | 88102
+relation | orders   | RowExclusiveLock      | f       | 90201
+relation | orders   | RowExclusiveLock      | f       | 90205
+relation | orders   | RowExclusiveLock      | f       | 90218
+-- ACCESS EXCLUSIVE (pid 88102) không tương thích với mọi mode khóa khác,
+-- bao gồm RowExclusiveLock (ghi) và AccessShareLock (SELECT đọc), nên mọi truy cập phải chờ.
+-- Join pg_locks tự blocking: 240 hàng, blocking_pid = 88102.
+`,
+    },
+    {
+      name: 'app-pay.log',
+      lang: 'text',
+      content: `2026-12-01 10:00:30.112 WARN  HikariPool-1 - Connection is not available, request timed out after 30000ms.
+2026-12-01 10:00:35.441 ERROR c.s.PaymentController : POST /api/v1/payments -> 504 in 30012 ms
+2026-12-01 10:00:41.881 ERROR c.s.OrderController : PATCH /api/v1/orders/9021003/status -> 504 in 30011 ms
+-- connectionTimeout=30000ms. Giai đoạn ghi bị chặn từ 10:00 đến 10:06 (khi ALTER TABLE xong quét validate).
+-- Checkout và cập nhật trạng thái đơn hàng toàn bộ fails trong khoảng này.
+`,
+    },
+  ],
+  questions: [
+    'Tại sao ALTER TABLE ... ADD CONSTRAINT ... VALIDATE lại chặn ghi hàng phút, chứ không chỉ khóa ngắn như ADD COLUMN?',
+    'Lock mode nào được dùng, và nó chặn loại thao tác nào (SELECT có bị chặn không)?',
+    'Sửa ngắn hạn (khôi phục dịch vụ) và dài hạn (thêm ràng buộc an toàn trên bảng lớn) ra sao?',
+  ],
+  hints: [
+    'CHECK constraint với VALIDATE cần ACCESS EXCLUSIVE lock (khóa cao nhất, cấm đọc và ghi) và quét từng row để kiểm tra ràng buộc; quét 40 triệu dòng mất mấy phút, trong đó mọi truy cập bị chặn.',
+    'lock_timeout chỉ giúp việc chờ lock tự hủy sau timeout, không làm gián đoạn quét validate đã bắt đầu. Cần dừng migration nếu chờ lâu.',
+    'Thêm ràng buộc không kiểm tra dữ liệu cũ bằng NOT VALIDATE (chỉ cập nhật catalog, nhanh), rồi chạy VALIDATE CONSTRAINT riêng biệt ngoài giờ cao điểm hoặc với statement_timeout.',
+  ],
+  answer: `**Tóm tắt:** DBA chạy {{ALTER TABLE orders ADD CONSTRAINT chk_amount_positive CHECK (amount > 0) VALIDATE}} trên bảng {{orders}} 40 triệu dòng trong giờ cao điểm. Câu này lấy **ACCESS EXCLUSIVE** lock (khóa cao nhất, không tương thích với mọi mode khác, bao gồm AccessShareLock của SELECT) và **quét toàn bộ bảng** để validate ràng buộc, mất khoảng 6 phút. Trong khoảng đó **mọi truy cập** vào orders bị chặn -> 240 phiên chờ, HikariCP cạn 32 kết nối, API thanh toán trả 504. Sửa ngắn hạn: terminate ALTER TABLE ({{pg_terminate_backend(88102)}}) để giải phóng lock, ghi khôi phục ngay. Sửa dài hạn: thêm ràng buộc bằng {{NOT VALIDATE}} (chỉ sửa catalog, không quét, lock ngắn), sau đó chạy {{ALTER TABLE orders VALIDATE CONSTRAINT chk_amount_positive;}} ngoài giờ cao điểm hoặc chia validate theo batch; luôn đặt {{lock_timeout}} và {{statement_timeout}} cho migration.
+
+### Nguyên nhân gốc, từng bước
+1. 10:00 giờ cao điểm giao dịch. DBA chạy migration ALTER TABLE orders ADD CONSTRAINT chk_amount_positive CHECK (amount > 0) VALIDATE.
+2. PostgreSQL cần ACCESS EXCLUSIVE lock trên orders (khóa cao nhất) để thay đổi catalog và chặn mọi truy cập đọc/ghi trong khi validate.
+3. Câu lệnh phải quét tất cả 40 triệu dòng, kiểm tra amount > 0 cho mỗi dòng. Quét 40 triệu dòng trên đĩa mất khoảng 6 phút.
+4. Trong thời gian quét, ACCESS EXCLUSIVE không tương thích với mọi mode khóa khác -> mọi INSERT/UPDATE/DELETE **và SELECT** vào orders phải chờ, kể cả phần đọc. Checkout và cập nhật đơn hàng toàn bộ fails.
+5. App: 32 kết nối HikariCP bị dùng hết sau 30 giây, API trả 504 cho thanh toán và cập nhật trạng thái đơn.
+
+### Dẫn chứng
+- Artifact 1 (pg_stat_activity): pid 88102 state {{active}}, wait_event {{relation}}, xact_age 00:02:03, query ALTER TABLE ... VALIDATE. 240 phiên khác chờ lock, xact_age 00:00:30–00:02:03, đều là INSERT/UPDATE/DELETE.
+- Artifact 2 (pg_locks): pid 88102 giữ AccessExclusiveLock granted = true; các pid 90xxx giữ RowExclusiveLock/AccessShareLock granted = false.
+- Artifact 3 (app log): HikariCP timeout 30s từ 10:00:30; PaymentController/OrderController 504; khôi phục sau 10:06 khi ALTER TABLE xong.
+
+### Cách sửa ngắn hạn (trong sự cố)
+1. **Dừng migration**: {{SELECT pg_terminate_backend(88102);}} -> các phiên ghi chờ chạy lại ngay, lock giải phóng.
+2. **Đặt {{SET lock_timeout = '2s';}}** và {{SET statement_timeout = '30s';}} cho phiên migration sau này, để DDL tự hủy nếu không lấy được lock trong 2 giây thay vì chờ vô hạn.
+3. **Chạy migration ngoài giờ cao điểm** hoặc trong maintenance window.
+
+### Cách sửa dài hạn (thêm ràng buộc an toàn)
+1. {{ALTER TABLE orders ADD CONSTRAINT chk_amount_positive CHECK (amount > 0) NOT VALIDATE;}} — chỉ cập nhật catalog, không quét dữ liệu cũ, lock ngắn (milli giây).
+2. Chạy {{ALTER TABLE orders VALIDATE CONSTRAINT chk_amount_positive;}} ngoài giờ cao điểm, hoặc chia validate theo batch bằng cách tắt/rẽ constraint. Lưu ý VALIDATE vẫn quét toàn bảng nhưng có thể lên lịch.
+3. Dùng công cụ như {{pgroll}} hoặc thực hiện schema change trong maintenance window cho bảng > 10 triệu dòng.
+4. Quy tắc review migration: mọi ALTER TABLE thêm CHECK/FOREIGN KEY với VALIDATE trên bảng lớn phải có kế hoạch off-peak, có {{SET lock_timeout = ...;}}, và đã test trên bản sao dữ liệu thật.
+
+### Phòng ngừa
+- Cảnh báo khi số phiên {{wait_event_type = Lock}} trên cùng relation vượt ngưỡng (ví dụ > 50).
+- Dashboard theo dõi {{pg_stat_activity}} theo state và wait_event_type, đặc biệt là phiên xact_age lớn.
+- Checklist migration: chạy ngoài giờ cao điểm, có {{SET lock_timeout = ...;}} và {{SET statement_timeout = ...;}}, có rollback plan, test trên bản sao dữ liệu thật.
+- Không thêm CHECK/FOREIGN KEY với VALIDATE trực tiếp trên bảng production lớn trong giờ cao điểm; dùng NOT VALIDATE rồi validate riêng.
+
+> Senior tip: **ADD COLUMN (PG 11+) chỉ sửa catalog nên nhanh, nhưng ADD CONSTRAINT ... VALIDATE phải quét từng row và giữ ACCESS EXCLUSIVE suốt quét — trên bảng 40 triệu dòng là mấy phút, đủ để coi như outage đối với dịch vụ ghi.** Luôn phân biệt "thêm metadata" (nhanh) và "validate dữ liệu hiện có" (chậm, quét toàn bảng). Với bảng lớn, thêm NOT VALIDATE trước, validate sau trong maintenance window.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: ADD CONSTRAINT CHECK VALIDATE lấy ACCESS EXCLUSIVE và quét toàn bảng 40 triệu dòng, chặn mọi truy cập hàng phút',
+    'Dẫn chứng đúng: pid 88102 xact_age 2 phút, 240 phiên chờ RowExclusiveLock, HikariCP cạn 32 kết nối, API 504',
+    'Giải thích đúng lock mode: ACCESS EXCLUSIVE chặn mọi truy cập, bao gồm cả SELECT',
+    'Đề xuất sửa ngắn hạn đúng: terminate migration, lock_timeout 2s, statement_timeout, chạy ngoài giờ cao điểm',
+    'Đề xuất dài hạn đúng: NOT VALIDATE thêm nhanh, VALIDATE CONSTRAINT riêng ngoài giờ cao điểm, quy tắc review migration',
+    'Có phòng ngừa: cảnh báo lock queue, dashboard pg_stat_activity, checklist migration',
+  ],
+  tags: ['postgresql', 'alter-table', 'check-constraint', 'validate', 'share-row-exclusive-lock', 'lock-timeout', 'not-validate', 'migration', 'ddl'],
+  },
+  {
+  id: 'lab-sql-109',
+  category: 'sql',
+  title: 'Query OR ghép độ chính xác và khoảng thời gian: planner chọn Seq Scan dù có 2 index',
+  level: 'senior',
+  scenario: `**Bối cảnh.** Dịch vụ **OrderService** (Spring Boot 3.3, Hibernate 6.4, PostgreSQL **15.6** trên RDS, 8 vCPU / 64 GB RAM) có bảng {{orders}} (15 triệu dòng, khoảng 5 GB) với 2 index: {{idx_orders_status}} trên cột {{status}} và {{idx_orders_updated_at}} trên cột {{updated_at}}. API Danh sách đơn hàng cho phép lọc: đơn chờ (status = 'PENDING') hoặc đơn cập nhật gần đây (updated_at > '2026-11-20 00:00:00+07'):
+
+{{SELECT id, code, status, updated_at FROM orders WHERE status = 'PENDING' OR updated_at > '2026-11-20 00:00:00+07';}}
+
+Từ khi ra mắt, p99 của API nhảy từ 80 ms lên 2,4 giây; CPU RDS từ 20% lên 88% trong giờ cao điểm. EXPLAIN ANALYZE cho thấy **Seq Scan** trên {{orders}} với {{Filter: ((status = 'PENDING') OR (updated_at > ...))}} và {{Rows Removed by Filter: 14900000}}, dù cả 2 index đều tồn tại. Người dev cho rằng PostgreSQL "không dùng index vì OR".
+
+**Việc bạn có.** Ba artifact: plan EXPLAIN trước khi sửa, plan sau khi viết lại bằng UNION ALL, và log ứng dụng. Hãy tìm vì sao planner chọn Seq Scan, bạn xử lý ngay thế nào, và cách nào tối ưu bền vững.`,
+  artifacts: [
+    {
+      name: 'explain-before.txt',
+      lang: 'text',
+      content: `-- EXPLAIN (ANALYZE, BUFFERS) 2026-12-02 09:15:00 +07
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, code, status, updated_at FROM orders
+WHERE status = 'PENDING' OR updated_at > '2026-11-20 00:00:00+07';
+                                                            QUERY PLAN
+----------------------------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..387450.15 rows=120500 width=72) (actual time=12.345..2398.765 rows=112000 loops=1)
+   Filter: ((status = 'PENDING'::text) OR (updated_at > '2026-11-20 00:00:00+07'::timestamptz))
+   Rows Removed by Filter: 14888000
+   Buffers: shared hit=12000 read=128000
+ Planning Time: 0.234 ms
+ Execution Time: 2398.987 ms
+-- Bảng 15 triệu dòng. Seq Scan đọc toàn bộ bảng -> 2,4 giây.
+-- Có 2 index: idx_orders_status, idx_orders_updated_at. Nhưng planner chọn Seq Scan vì ước tính kết quả OR quá lớn,
+-- BitmapOr + đọc heap nhiều hơn so với Seq Scan.
+-- status = 'PENDING' khớp khoảng 100.000 dòng; updated_at > 1 tháng trước khớp khoảng 120.000 dòng;
+-- hợp lại (OR) khoảng 112.000 dòng nhưng planner không tin BitmapOr rẻ hơn Seq Scan.
+`,
+    },
+    {
+      name: 'explain-union-all.txt',
+      lang: 'text',
+      content: `-- Sau viết lại bằng UNION ALL, 2026-12-02 09:20:00 +07
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, code, status, updated_at FROM orders WHERE status = 'PENDING'
+UNION
+SELECT id, code, status, updated_at FROM orders WHERE updated_at > '2026-11-20 00:00:00+07';
+                                                             QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=... rows=112000 width=72) (actual time=8.123..14.567 rows=112000 loops=1)
+   ->  Append
+         ->  Index Scan using idx_orders_status on orders  (cost=... rows=100000 width=72) (actual time=0.543..4.321 rows=100000 loops=1)
+               Index Cond: (status = 'PENDING'::text)
+         ->  Index Scan using idx_orders_updated_at on orders  (cost=... rows=120000 width=72) (actual time=1.234..9.876 rows=120000 loops=1)
+               Index Cond: (updated_at > '2026-11-20 00:00:00+07'::timestamptz)
+-- Mỗi nhánh dùng đúng index của nó, sau đó UNION khử trùng. Execution Time: 14,9 ms (nhanh ~160 lần so với Seq Scan).
+`,
+    },
+    {
+      name: 'app-order.log',
+      lang: 'text',
+      content: `2026-12-02 09:14:50.101 DEBUG [http-nio-8080-exec-10] o.h.SQL : select o1_0.id,o1_0.code,o1_0.status,o1_0.updated_at from orders o1_0 where o1_0.status='PENDING' or o1_0.updated_at>?
+2026-12-02 09:14:52.500 WARN  c.s.OrderController : GET /api/v1/orders?filter=recent -> 200 in 2412 ms
+2026-12-02 09:14:53.112 WARN  HikariPool-1 - Connection is not available, request timed out after 30000ms.
+-- p99 nhảy 80 ms lên 2,4 giây; nhiều request cùng truy vấn chậm làm cạn pool.
+`,
+    },
+  ],
+  questions: [
+    'Tại sao planner chọn Seq Scan dù có 2 index trên status và updated_at?',
+    'Tại sao BitmapOr không được chọn cho câu OR này?',
+    'Viết lại bằng UNION ALL giúp gì, và trade-off là gì so với chỉ mục hợp lẻ?',
+  ],
+  hints: [
+    'BitmapOr chỉ dựng được khi mọi nhánh OR đều có index condition khớp. Ở đây cả 2 nhánh đều indexable (status =, updated_at >), nhưng planner ước tính tập kết quả OR quá lớn (~112.000/15 triệu dòng) nên BitmapOr + đọc heap đắt hơn Seq Scan.',
+    'UNION ALL tách mỗi nhánh ra dùng index riêng của mình (Index Scan trên idx_orders_status và idx_orders_updated_at), rồi UNION để khử trùng dòng trùng (đơn vừa PENDING vừa cập nhật gần đây).',
+    'Nếu truy vấn này chạy thường xuyên, chỉ mục hợp lẻ {{CREATE INDEX idx_orders_status_updated ON orders (status, updated_at);}} có thể phục vụ nhánh status = và lọc thêm updated_at, nhưng chỉ hữu ích khi status lọc chặt; còn UNION ALL linh hoạt hơn cho các điều kiện khác nhau.',
+  ],
+  answer: `**Tóm tắt:** Câu {{WHERE status = 'PENDING' OR updated_at > '2026-11-20'}} có 2 nhánh OR, mỗi nhánh có index riêng, nhưng planner chọn **Seq Scan toàn bảng 15 triệu dòng** (2,4 giây) vì ước tính kết quả OR khá lớn nên BitmapOr + đọc heap đắt hơn Seq Scan. Sửa: viết lại bằng {{UNION ALL}} — mỗi nhánh dùng Index Scan trên index của mình, rồi {{UNION}} khử trùng -> 14,9 ms (nhanh ~160 lần). Tối ưu bền vững: xét chỉ mục hợp lẻ {{(status, updated_at)}} nếu truy vấn thường lọc theo status, hoặc giữ UNION ALL cho các điều kiện linh hoạt.
+
+### Nguyên nhân gốc, từng bước
+1. Bảng orders 15 triệu dòng, 2 index: idx_orders_status (status) và idx_orders_updated_at (updated_at).
+2. Query OR giữa 2 điều kiện trên 2 cột khác nhau: status = 'PENDING' (equality) OR updated_at > ... (range).
+3. Planner xem xét BitmapOr: Bitmap Index Scan trên idx_orders_status kết hợp Bitmap Index Scan trên idx_orders_updated_at, rồi OR hai bitmap. Tuy nhiên planner ước tính tập kết quả khoảng 112.000 dòng (0,7% bảng) — đủ lớn mà chi phí BitmapOr + heap fetch (lấy tuple theo Tid) vượt quá chi phí Seq Scan đọc liên tiếp toàn bảng.
+4. Kết quả: planner chọn Seq Scan, đọc 15 triệu dòng, lọc bỏ 14,88 triệu, mất 2,4 giây. CPU RDS lên 88% do nhiều request cùng chạy query này, cạn HikariCP.
+
+### Dẫn chứng
+- Artifact 1 (EXPLAIN trước): **Seq Scan on orders**, Filter ((status = 'PENDING') OR (updated_at > ...)), **Rows Removed by Filter: 14888000**, **Execution Time: 2398.987 ms**. Cả 2 index tồn tại nhưng không dùng.
+- Artifact 2 (EXPLAIN sau UNION ALL): **Append** với 2 **Index Scan** (idx_orders_status rows=100000, idx_orders_updated_at rows=120000), rồi HashAggregate khử trùng, **Execution Time: 14.567 ms**.
+- Artifact 3 (app log): truy vấn chậm 2412 ms, sau đó HikariCP timeout 30s do pool bị cạn.
+
+### Cách sửa
+**Ngắn hạn (viết lại truy vấn):**
+Dùng {{UNION ALL}} tách mỗi nhánh OR, mỗi nhánh dùng đúng index của mình, rồi {{UNION}} (distinct) khử trùng:
+{{SELECT id, code, status, updated_at FROM orders WHERE status = 'PENDING'
+UNION
+SELECT id, code, status, updated_at FROM orders WHERE updated_at > '2026-11-20 00:00:00+07';}}
+Kết quả: mỗi nhánh Index Scan, tổng 14,9 ms, nhanh ~160 lần so với Seq Scan.
+
+**Dài hạn (chỉ mục và thiết kế):**
+- Nếu truy vấn này thường xuyên và thường lọc theo status (chặt), tạo chỉ mục hợp lẻ {{CREATE INDEX idx_orders_status_updated ON orders (status, updated_at);}} -> nhánh status = dùng Index Scan, còn lọc updated_at trong index. Lưu ý chỉ mục hợp lẻ chỉ giúp khi cột đầu (status) lọc chặt.
+- Giữ UNION ALL cho các điều kiện OR linh hoạt khác nhau (ví dụ status OR customer_id OR updated_at) vì chỉ mục hợp lẻ không phục vụ tất cả tổ hợp.
+- Luôn kèm {{EXPLAIN (ANALYZE, BUFFERS)}} trong PR thay đổi truy vấn, so sánh trên staging có dữ liệu tỉ lệ production.
+
+### Phòng ngừa
+- Cảnh báo p99 truy vấn tăng đột biến (> 500 ms) và truy vấn có Seq Scan trên bảng lớn.
+- Review mọi PR thay đổi truy vấn phải kèm EXPLAIN (ANALYZE, BUFFERS) trên staging dữ liệu thật.
+- Theo dõi chỉ mục chưa dùng (pg_stat_user_indexes idx_scan = 0) và chỉ mục trùng lặp.
+- Không hình dung "PostgreSQL không dùng index vì OR" — BitmapOr có thể dùng, nhưng planner chọn Seq Scan khi ước tính chi phí BitmapOr cao hơn.
+
+> Senior tip: **PostgreSQL có thể dùng index cho OR qua BitmapOr, nhưng chỉ khi planner tin rằng nó rẻ hơn Seq Scan.** Khi kết quả OR trả nhiều hàng, chi phí đọc heap theo Tid từ bitmap có thể vượt quá quét liên tiếp toàn bảng. UNION ALL là cách dự đoán được nhất: mỗi nhánh tự tin dùng index của mình, tránh bộ đánh giá số của planner trên toàn bộ OR. Luôn đo EXPLAIN ANALYZE trước khi quyết định thêm chỉ mục hợp lẻ.`,
+  rubric: [
+    'Chỉ đúng nguyên nhân: planner chọn Seq Scan vì ước tính kết quả OR lớn, BitmapOr + heap fetch đắt hơn Seq Scan, dù 2 index đều tồn tại',
+    'Dẫn chứng đúng: Seq Scan Rows Removed by Filter 14.88M, Execution Time 2,4 giây; sau UNION ALL 2 Index Scan, 14,9 ms',
+    'Giải thích đúng BitmapOr: mỗi nhánh OR phải có index condition; planner so sánh chi phí BitmapOr vs Seq Scan',
+    'Đề xuất sửa đúng: UNION ALL tách mỗi nhánh dùng index riêng, UNION khử trùng; chỉ mục hợp lẻ (status, updated_at) cho truy vấn thường xuyên',
+    'Có trade-off: UNION ALL linh hoạt hơn, chỉ mục hợp lẻ chỉ giúp khi cột đầu lọc chặt',
+    'Có phòng ngừa: EXPLAIN trong PR, cảnh báo Seq Scan bảng lớn, theo dõi chỉ mục chưa dùng',
+  ],
+  tags: ['postgresql', 'or-query', 'bitmapor', 'seq-scan', 'union-all', 'composite-index', 'query-optimization', 'explain-analyze'],
+  }
 );
 
 
